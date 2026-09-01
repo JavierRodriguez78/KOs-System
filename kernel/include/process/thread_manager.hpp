@@ -36,6 +36,8 @@ namespace kos {
             // Lightweight process identifier for user processes (separate from scheduler thread IDs)
             // 0 means no PID assigned (system threads or helper threads)
             uint32_t pid;
+            uint64_t disk_read_bytes;   // Accumulated filesystem read bytes by this thread
+            uint64_t disk_write_bytes;  // Accumulated filesystem write bytes by this thread
             ThreadEntry* next;          // Linked list
         };
 
@@ -100,6 +102,11 @@ namespace kos {
             void PrintUserThreads() const;
             // Look up PID for a given thread id (0 if none)
             uint32_t GetPid(uint32_t thread_id);
+            // Accumulate and query per-thread disk I/O counters.
+            void RecordThreadDiskIO(uint32_t thread_id, uint32_t read_bytes, uint32_t write_bytes);
+            bool GetThreadDiskIO(uint32_t thread_id, uint64_t& out_read_bytes, uint64_t& out_write_bytes);
+            // Access thread registry head for read-only iteration by diagnostics/UI tools.
+            ThreadEntry* GetThreadRegistryHead() const { return thread_registry; }
             
             // System threads
             Thread* GetMainThread() const { return main_thread; }

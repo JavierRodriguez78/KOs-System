@@ -22,6 +22,11 @@ public:
     static void RefreshProcessList();
     
 private:
+    enum class SortMode : uint8_t {
+        ByPriority = 0,
+        ByRuntime = 1,
+    };
+
     // Window and display state
     static uint32_t s_win_id;
     static bool s_ready;
@@ -36,12 +41,16 @@ private:
         uint8_t state;              // TaskState
         uint8_t priority;           // ThreadPriority
         uint32_t runtime_ticks;
+        uint32_t ram_kb;            // Approximate RAM usage (allocated stack)
+        uint8_t cpu_pct;            // CPU usage percentage in last sampling window
+        uint32_t disk_kb;           // Accumulated disk I/O (read+write) in KB
     };
     
     static ProcessInfo s_processes[MAX_PROCESSES];
     static uint32_t s_process_count;
     static uint32_t s_selected_index;
     static uint32_t s_scroll_offset;
+    static SortMode s_sort_mode;
     
     // UI Constants
     static const uint32_t COLUMN_WIDTH = 15;

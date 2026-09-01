@@ -19,7 +19,7 @@ public:
     // Spawn a new graphical terminal window. This will rebind the global
     // Terminal renderer to the new window, clear its buffer, and print a
     // fresh prompt. Returns the new window id or 0 on failure.
-    static uint32_t SpawnTerminal();
+    static uint32_t SpawnTerminal(bool startMinimized = false);
 };
 
 }}

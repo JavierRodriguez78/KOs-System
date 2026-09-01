@@ -3,6 +3,7 @@
 #include <console/logger.hpp>
 #include <lib/string.hpp>
 #include <lib/stdio.hpp>
+#include <process/thread_manager.hpp>
 
 using namespace kos::fs;
 using namespace kos::drivers;
@@ -12,6 +13,18 @@ using namespace kos::lib;
 
 static TTY tty;
 namespace kos { namespace sys { uint32_t CurrentListFlags(); } }
+
+static inline void RecordDiskReadBytes(int32_t n) {
+    if (n <= 0 || !kos::process::g_thread_manager) return;
+    uint32_t tid = kos::process::ThreadManagerAPI::GetCurrentThreadId();
+    if (tid) kos::process::g_thread_manager->RecordThreadDiskIO(tid, (uint32_t)n, 0);
+}
+
+static inline void RecordDiskWriteBytes(int32_t n) {
+    if (n <= 0 || !kos::process::g_thread_manager) return;
+    uint32_t tid = kos::process::ThreadManagerAPI::GetCurrentThreadId();
+    if (tid) kos::process::g_thread_manager->RecordThreadDiskIO(tid, 0, (uint32_t)n);
+}
 
 // Debug helpers to print hex values >8 bits using TTY's 8-bit WriteHex
 static void printHex16(uint16_t v) {
@@ -488,6 +501,7 @@ int32_t FAT32::WriteFile(const int8_t* path, const uint8_t* data, uint32_t len) 
             }
         }
         if (!AddFileEntryToDir(dirCl, short11, newCl, len)) return -1;
+        RecordDiskWriteBytes((int32_t)len);
         return (int32_t)len;
     }
     // Append to existing file
@@ -534,6 +548,7 @@ int32_t FAT32::WriteFile(const int8_t* path, const uint8_t* data, uint32_t len) 
     dirBuf[entryOff + 30] = (uint8_t)((fileSize >> 16) & 0xFF);
     dirBuf[entryOff + 31] = (uint8_t)((fileSize >> 24) & 0xFF);
     if (!WriteCluster(entryCl, dirBuf)) return -1;
+    RecordDiskWriteBytes((int32_t)len);
     return (int32_t)len;
 }
 
@@ -823,6 +838,7 @@ int32_t FAT32::ReadFile(const int8_t* path, uint8_t* outBuf, uint32_t maxLen) {
             if (next >= 0x0FFFFFF8 || next == 0) break;
             cluster = next;
         }
+        RecordDiskReadBytes((int32_t)bytesRead);
         return (int32_t)bytesRead;
     }
     return -1; // empty path

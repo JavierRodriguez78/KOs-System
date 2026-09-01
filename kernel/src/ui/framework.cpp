@@ -33,6 +33,30 @@ static bool g_user_focus_interaction = false;
 
 static int findIndexById(uint32_t id);
 
+static void DrawFrameRect(uint32_t x, uint32_t y, uint32_t w, uint32_t h,
+                          uint32_t hi, uint32_t lo) {
+    if (w == 0u || h == 0u) return;
+    Compositor::FillRect(x, y, w, 1u, hi);
+    Compositor::FillRect(x, y + h - 1u, w, 1u, lo);
+    Compositor::FillRect(x, y, 1u, h, hi);
+    Compositor::FillRect(x + w - 1u, y, 1u, h, lo);
+}
+
+static void RenderFramelessWindow(const WindowDesc& d) {
+    constexpr uint32_t kFrameHi = 0x66FFFFFFu;
+    constexpr uint32_t kFrameLo = 0x66000000u;
+    Compositor::FillRect(d.x, d.y, d.w, d.h, d.bg);
+    DrawFrameRect(d.x, d.y, d.w, d.h, kFrameHi, kFrameLo);
+}
+
+static void DrawFocusedAccent(const WindowDesc& d) {
+    constexpr uint32_t kFocusAccent = 0xFF3B82F6u;
+    const uint32_t accentY = d.y + TitleBarHeight();
+    if (accentY >= 2u) {
+        Compositor::FillRect(d.x, accentY - 2u, d.w, 2u, kFocusAccent);
+    }
+}
+
 static uint8_t zRoleRank(WindowRole role) {
     // Higher rank = more on-top preference.
     switch (role) {
@@ -305,9 +329,7 @@ uint32_t CreateWindowEx(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t
     win.needs_redraw = true;
     win.component = nullptr;
     // Put at top of z-order
-    // simple: ensure its index is the last in zorder
-    for (uint32_t i=0;i<g_count-1;++i) g_zorder[i]=g_zorder[i];
-    g_zorder[g_count-1]= (g_count-1);
+    g_zorder[g_count - 1] = (g_count - 1);
     // Respect role-based layering (dock/dialog/utility above normal windows).
     moveWindowToLayerTop((uint32_t)(g_count - 1));
     return win.id;
@@ -329,21 +351,13 @@ void RenderAll() {
         // Skip minimized windows; the taskbar will represent them
         if (g_windows[idx].state == WindowState::Minimized) continue;
         if (g_windows[idx].flags & WF_Frameless) {
-            const auto& d = g_windows[idx].desc;
-            Compositor::FillRect(d.x, d.y, d.w, d.h, d.bg);
-            Compositor::FillRect(d.x, d.y, d.w, 1, 0x66FFFFFFu);
-            Compositor::FillRect(d.x, d.y + d.h - 1, d.w, 1, 0x66000000u);
-            Compositor::FillRect(d.x, d.y, 1, d.h, 0x66FFFFFFu);
-            Compositor::FillRect(d.x + d.w - 1, d.y, 1, d.h, 0x66000000u);
+            RenderFramelessWindow(g_windows[idx].desc);
         } else {
             Compositor::DrawWindow(g_windows[idx].desc);
         }
         // Focus highlight: if focused, overlay a bright accent line under title bar
         if (g_windows[idx].id == g_focused_window && !(g_windows[idx].flags & WF_Frameless)) {
-            uint32_t x = g_windows[idx].desc.x;
-            uint32_t y = g_windows[idx].desc.y + TitleBarHeight(); // bottom of title bar
-            uint32_t w = g_windows[idx].desc.w;
-            Compositor::FillRect(x, y-2, w, 2, 0xFF3B82F6u); // 2px accent line
+            DrawFocusedAccent(g_windows[idx].desc);
         }
     }
 }
@@ -353,17 +367,54 @@ static int findIndexById(uint32_t id) {
     return -1;
 }
 
+static bool PointInRect(int x, int y, const Rect& r) {
+    return (uint32_t)x >= r.x && (uint32_t)x < r.x + r.w &&
+           (uint32_t)y >= r.y && (uint32_t)y < r.y + r.h;
+}
+
+static uint32_t WindowTitleBandHeight(const UIWindow& w) {
+    if (w.flags & WF_Frameless) return 0u;
+    const uint32_t th = TitleBarHeight();
+    return (w.desc.h < th) ? w.desc.h : th;
+}
+
+static HitRegion DetectTitleBarButtonRegion(const UIWindow& w, int x, int y) {
+    Rect rMin, rMax, rClose;
+    GetStandardButtonRects(w.desc, rMin, rMax, rClose);
+    if (PointInRect(x, y, rClose) && (w.flags & WF_Closable)) return HitRegion::ButtonClose;
+    if (PointInRect(x, y, rMax) && (w.flags & WF_Maximizable)) return HitRegion::ButtonMax;
+    if (PointInRect(x, y, rMin) && (w.flags & WF_Minimizable)) return HitRegion::ButtonMin;
+    return HitRegion::None;
+}
+
+static HitRegion DetectResizeRegion(const WindowDesc& d, int x, int y) {
+    const uint32_t bw = 4u;
+    bool leftEdge = (uint32_t)x >= d.x && (uint32_t)x < d.x + bw;
+    bool rightEdge = (uint32_t)x >= d.x + d.w - bw && (uint32_t)x < d.x + d.w;
+    bool topEdge = (uint32_t)y >= d.y && (uint32_t)y < d.y + bw;
+    bool bottomEdge = (uint32_t)y >= d.y + d.h - bw && (uint32_t)y < d.y + d.h;
+
+    if (leftEdge && topEdge) return HitRegion::ResizeTopLeft;
+    if (rightEdge && topEdge) return HitRegion::ResizeTopRight;
+    if (leftEdge && bottomEdge) return HitRegion::ResizeBottomLeft;
+    if (rightEdge && bottomEdge) return HitRegion::ResizeBottomRight;
+    if (leftEdge) return HitRegion::ResizeLeft;
+    if (rightEdge) return HitRegion::ResizeRight;
+    if (topEdge) return HitRegion::ResizeTop;
+    if (bottomEdge) return HitRegion::ResizeBottom;
+    return HitRegion::None;
+}
+
 bool HitTest(int x, int y, uint32_t& outWindowId, bool& onTitleBar) {
     // Walk z-order from front to back
     for (int32_t k = (int32_t)g_count - 1; k >= 0; --k) {
         uint32_t idx = g_zorder[k];
-        const auto& d = g_windows[idx].desc;
-        uint32_t th = (g_windows[idx].flags & WF_Frameless) ? 0 : TitleBarHeight();
-        uint32_t testH = d.h; // minimized windows are not hit-testable here
-        if (g_windows[idx].state == WindowState::Minimized) continue;
-        if ((uint32_t)x >= d.x && (uint32_t)x < d.x + d.w && (uint32_t)y >= d.y && (uint32_t)y < d.y + testH) {
-            outWindowId = g_windows[idx].id;
-            onTitleBar = (th != 0) && ((uint32_t)y < d.y + (testH < th ? testH : th));
+        const UIWindow& w = g_windows[idx];
+        if (w.state == WindowState::Minimized) continue;
+        if (PointInRect(x, y, {w.desc.x, w.desc.y, w.desc.w, w.desc.h})) {
+            outWindowId = w.id;
+            uint32_t titleBandH = WindowTitleBandHeight(w);
+            onTitleBar = (titleBandH != 0u) && ((uint32_t)y < w.desc.y + titleBandH);
             return true;
         }
     }
@@ -394,34 +445,30 @@ bool HitTestDetailed(int x, int y, uint32_t& outWindowId, HitRegion& region) {
     outWindowId = wid;
     int idx = findIndexById(wid);
     if (idx < 0) return false;
-    const auto& d = g_windows[idx].desc;
-    if (g_windows[idx].flags & WF_Frameless) {
+    const UIWindow& w = g_windows[idx];
+    const auto& d = w.desc;
+    if (w.flags & WF_Frameless) {
         region = HitRegion::Client;
         return true;
     }
-    // Title bar buttons first
-    Rect rMin, rMax, rClose; GetStandardButtonRects(d, rMin, rMax, rClose);
-    auto inRect=[&](const Rect& r){ return (uint32_t)x >= r.x && (uint32_t)x < r.x + r.w && (uint32_t)y >= r.y && (uint32_t)y < r.y + r.h; };
-    if (inRect(rClose) && (g_windows[idx].flags & WF_Closable)) { region = HitRegion::ButtonClose; return true; }
-    if (inRect(rMax) && (g_windows[idx].flags & WF_Maximizable)) { region = HitRegion::ButtonMax; return true; }
-    if (inRect(rMin) && (g_windows[idx].flags & WF_Minimizable)) { region = HitRegion::ButtonMin; return true; }
-    if (onTitle) { region = HitRegion::TitleBar; return true; }
-    // Resize edges (simplified): 4px border zones
-    const uint32_t bw = 4;
-    if (g_windows[idx].flags & WF_Resizable) {
-        bool leftEdge = (uint32_t)x >= d.x && (uint32_t)x < d.x + bw;
-        bool rightEdge = (uint32_t)x >= d.x + d.w - bw && (uint32_t)x < d.x + d.w;
-        bool topEdge = (uint32_t)y >= d.y && (uint32_t)y < d.y + bw;
-        bool bottomEdge = (uint32_t)y >= d.y + d.h - bw && (uint32_t)y < d.y + d.h;
-        if (leftEdge && topEdge) { region = HitRegion::ResizeTopLeft; return true; }
-        if (rightEdge && topEdge) { region = HitRegion::ResizeTopRight; return true; }
-        if (leftEdge && bottomEdge) { region = HitRegion::ResizeBottomLeft; return true; }
-        if (rightEdge && bottomEdge) { region = HitRegion::ResizeBottomRight; return true; }
-        if (leftEdge) { region = HitRegion::ResizeLeft; return true; }
-        if (rightEdge) { region = HitRegion::ResizeRight; return true; }
-        if (topEdge) { region = HitRegion::ResizeTop; return true; }
-        if (bottomEdge) { region = HitRegion::ResizeBottom; return true; }
+
+    // Title bar buttons first.
+    HitRegion buttonRegion = DetectTitleBarButtonRegion(w, x, y);
+    if (buttonRegion != HitRegion::None) {
+        region = buttonRegion;
+        return true;
     }
+
+    if (onTitle) { region = HitRegion::TitleBar; return true; }
+
+    if (w.flags & WF_Resizable) {
+        HitRegion resizeRegion = DetectResizeRegion(d, x, y);
+        if (resizeRegion != HitRegion::None) {
+            region = resizeRegion;
+            return true;
+        }
+    }
+
     region = HitRegion::Client;
     return true;
 }
@@ -609,153 +656,245 @@ bool GetWindowAt(uint32_t index, uint32_t& outId, WindowDesc& outDesc, WindowSta
     return true;
 }
 
+static bool IsResizeRegion(HitRegion hr) {
+    switch (hr) {
+        case HitRegion::ResizeLeft:
+        case HitRegion::ResizeRight:
+        case HitRegion::ResizeTop:
+        case HitRegion::ResizeBottom:
+        case HitRegion::ResizeTopLeft:
+        case HitRegion::ResizeTopRight:
+        case HitRegion::ResizeBottomLeft:
+        case HitRegion::ResizeBottomRight:
+            return true;
+        default:
+            return false;
+    }
+}
+
+static void EndInteractions() {
+    g_dragging = false;
+    g_dragWin = 0;
+    g_resizing = false;
+    g_resizeWin = 0;
+    g_resizeRegion = HitRegion::None;
+}
+
+static int ClampInt(int v, int lo, int hi) {
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return v;
+}
+
+static void ClampDragPosition(int& nx, int& ny, const Rect& a, const WindowDesc& d) {
+    int minX = (int)a.x;
+    int minY = (int)a.y;
+    int maxX = (int)(a.x + a.w - d.w);
+    int maxY = (int)(a.y + a.h - d.h);
+    nx = ClampInt(nx, minX, maxX);
+    ny = ClampInt(ny, minY, maxY);
+}
+
+static void ClampLeftResize(int& nx, int& nw, int x, int w, const Rect& a, int minW) {
+    if (nx < (int)a.x) nx = (int)a.x;
+    nw = (x + w) - nx;
+    if (nw < minW) {
+        nx = x + w - minW;
+        nw = minW;
+    }
+}
+
+static void ClampTopResize(int& ny, int& nh, int y, int h, const Rect& a, int minH) {
+    if (ny < (int)a.y) ny = (int)a.y;
+    nh = (y + h) - ny;
+    if (nh < minH) {
+        ny = y + h - minH;
+        nh = minH;
+    }
+}
+
+static int ClampRightResizeWidth(int nw, int x, const Rect& a, int minW) {
+    if (nw < minW) nw = minW;
+    if (x + nw > (int)(a.x + a.w)) nw = (int)(a.x + a.w) - x;
+    return nw;
+}
+
+static int ClampBottomResizeHeight(int nh, int y, const Rect& a, int minH) {
+    if (nh < minH) nh = minH;
+    if (y + nh > (int)(a.y + a.h)) nh = (int)(a.y + a.h) - y;
+    return nh;
+}
+
+static void UpdateDragInteraction(int mx, int my) {
+    WindowDesc d;
+    if (!GetWindowDesc(g_dragWin, d)) {
+        EndInteractions();
+        return;
+    }
+
+    Rect a = effectiveWorkArea();
+    int nx = mx - g_dragOffX;
+    int ny = my - g_dragOffY;
+    ClampDragPosition(nx, ny, a, d);
+
+    if ((uint32_t)nx != d.x || (uint32_t)ny != d.y) {
+        SetWindowPos(g_dragWin, (uint32_t)nx, (uint32_t)ny);
+        pushEvent(UIEventType::WindowMoved, g_dragWin, (uint32_t)nx, (uint32_t)ny);
+    }
+}
+
+static void EmitResizeMove(uint32_t windowId, int x, int y, int w, int h) {
+    SetWindowPos(windowId, (uint32_t)x, (uint32_t)y);
+    SetWindowSize(windowId, (uint32_t)w, (uint32_t)h);
+    pushEvent(UIEventType::WindowResized, windowId, (uint32_t)w, (uint32_t)h);
+}
+
+static void EmitResizeSize(uint32_t windowId, int w, int h) {
+    SetWindowSize(windowId, (uint32_t)w, (uint32_t)h);
+    pushEvent(UIEventType::WindowResized, windowId, (uint32_t)w, (uint32_t)h);
+}
+
+static void UpdateResizeInteraction(int mx, int my) {
+    WindowDesc d;
+    if (!GetWindowDesc(g_resizeWin, d)) {
+        EndInteractions();
+        return;
+    }
+
+    Rect a = effectiveWorkArea();
+    int x = (int)d.x;
+    int y = (int)d.y;
+    int w = (int)d.w;
+    int h = (int)d.h;
+    const int minW = 100;
+    const int minH = 60;
+
+    switch (g_resizeRegion) {
+        case HitRegion::ResizeLeft: {
+            int nx = mx;
+            int nw = 0;
+            ClampLeftResize(nx, nw, x, w, a, minW);
+            EmitResizeMove(g_resizeWin, nx, y, nw, h);
+            break;
+        }
+        case HitRegion::ResizeRight: {
+            int nw = mx - x;
+            nw = ClampRightResizeWidth(nw, x, a, minW);
+            EmitResizeSize(g_resizeWin, nw, h);
+            break;
+        }
+        case HitRegion::ResizeTop: {
+            int ny2 = my;
+            int nh = 0;
+            ClampTopResize(ny2, nh, y, h, a, minH);
+            EmitResizeMove(g_resizeWin, x, ny2, w, nh);
+            break;
+        }
+        case HitRegion::ResizeBottom: {
+            int nh = my - y;
+            nh = ClampBottomResizeHeight(nh, y, a, minH);
+            EmitResizeSize(g_resizeWin, w, nh);
+            break;
+        }
+        case HitRegion::ResizeTopLeft: {
+            int nx = mx;
+            int ny2 = my;
+            int nw = 0;
+            int nh = 0;
+            ClampLeftResize(nx, nw, x, w, a, minW);
+            ClampTopResize(ny2, nh, y, h, a, minH);
+            EmitResizeMove(g_resizeWin, nx, ny2, nw, nh);
+            break;
+        }
+        case HitRegion::ResizeTopRight: {
+            int ny2 = my;
+            int nw = mx - x;
+            int nh = 0;
+            nw = ClampRightResizeWidth(nw, x, a, minW);
+            ClampTopResize(ny2, nh, y, h, a, minH);
+            EmitResizeMove(g_resizeWin, x, ny2, nw, nh);
+            break;
+        }
+        case HitRegion::ResizeBottomLeft: {
+            int nx = mx;
+            int nw = 0;
+            int nh = my - y;
+            ClampLeftResize(nx, nw, x, w, a, minW);
+            nh = ClampBottomResizeHeight(nh, y, a, minH);
+            EmitResizeMove(g_resizeWin, nx, y, nw, nh);
+            break;
+        }
+        case HitRegion::ResizeBottomRight: {
+            int nw = mx - x;
+            int nh = my - y;
+            nw = ClampRightResizeWidth(nw, x, a, minW);
+            nh = ClampBottomResizeHeight(nh, y, a, minH);
+            EmitResizeSize(g_resizeWin, nw, nh);
+            break;
+        }
+        default:
+            break;
+    }
+}
+
+static bool TryBeginInteraction(int mx, int my) {
+    uint32_t wid;
+    HitRegion hr;
+    if (!HitTestDetailed(mx, my, wid, hr)) return false;
+
+    g_user_focus_interaction = true;
+    BringToFront(wid);
+    g_user_focus_interaction = false;
+
+    if (hr == HitRegion::ButtonClose) {
+        CloseWindow(wid);
+        return true;
+    }
+    if (hr == HitRegion::ButtonMin) {
+        MinimizeWindow(wid);
+        return true;
+    }
+    if (hr == HitRegion::ButtonMax) {
+        ToggleMaximize(wid);
+        return true;
+    }
+    if (hr == HitRegion::TitleBar) {
+        if (GetWindowState(wid) == WindowState::Minimized) {
+            RestoreWindow(wid);
+        }
+        WindowDesc d;
+        if (GetWindowDesc(wid, d)) {
+            g_dragging = true;
+            g_dragWin = wid;
+            g_dragOffX = mx - (int)d.x;
+            g_dragOffY = my - (int)d.y;
+        }
+        return false;
+    }
+
+    if (IsResizeRegion(hr)) {
+        g_resizing = true;
+        g_resizeWin = wid;
+        g_resizeRegion = hr;
+    }
+    return false;
+}
+
 // Simplified interaction update (mouse-based). No taskbar logic here yet.
 void UpdateInteractions() {
     int mx, my; uint8_t mb; kos::ui::GetMouseState(mx, my, mb);
     bool left = (mb & 1u) != 0;
     // Begin interaction if not already moving/resizing
     if (!g_dragging && !g_resizing && left) {
-        uint32_t wid; HitRegion hr;
-        if (HitTestDetailed(mx, my, wid, hr)) {
-            g_user_focus_interaction = true;
-            BringToFront(wid);
-            g_user_focus_interaction = false;
-            // Title bar buttons
-            if (hr == HitRegion::ButtonClose) {
-                CloseWindow(wid); return; // interaction consumed
-            } else if (hr == HitRegion::ButtonMin) {
-                MinimizeWindow(wid); return;
-            } else if (hr == HitRegion::ButtonMax) {
-                ToggleMaximize(wid); return;
-            } else if (hr == HitRegion::TitleBar) {
-                // Restore if minimized
-                if (GetWindowState(wid) == WindowState::Minimized) {
-                    RestoreWindow(wid);
-                }
-                WindowDesc d; GetWindowDesc(wid, d);
-                g_dragging = true; g_dragWin = wid; g_dragOffX = mx - (int)d.x; g_dragOffY = my - (int)d.y;
-            } else {
-                // Resizing regions
-                switch (hr) {
-                    case HitRegion::ResizeLeft:
-                    case HitRegion::ResizeRight:
-                    case HitRegion::ResizeTop:
-                    case HitRegion::ResizeBottom:
-                    case HitRegion::ResizeTopLeft:
-                    case HitRegion::ResizeTopRight:
-                    case HitRegion::ResizeBottomLeft:
-                    case HitRegion::ResizeBottomRight:
-                        g_resizing = true; g_resizeWin = wid; g_resizeRegion = hr; break;
-                    default: break;
-                }
-            }
+        if (TryBeginInteraction(mx, my)) {
+            return;
         }
     } else if (g_dragging && left) {
-        // Dragging move
-        WindowDesc d; GetWindowDesc(g_dragWin, d);
-        Rect a = effectiveWorkArea();
-        int nx = mx - g_dragOffX;
-        int ny = my - g_dragOffY;
-        int minX = (int)a.x;
-        int minY = (int)a.y;
-        int maxX = (int)(a.x + a.w - d.w);
-        int maxY = (int)(a.y + a.h - d.h);
-        if (nx < minX) nx = minX;
-        if (ny < minY) ny = minY;
-        if (nx > maxX) nx = maxX;
-        if (ny > maxY) ny = maxY;
-        if ((uint32_t)nx != d.x || (uint32_t)ny != d.y) {
-            SetWindowPos(g_dragWin, (uint32_t)nx, (uint32_t)ny);
-            pushEvent(UIEventType::WindowMoved, g_dragWin, (uint32_t)nx, (uint32_t)ny);
-        }
+        UpdateDragInteraction(mx, my);
     } else if (g_resizing && left) {
-        WindowDesc d; GetWindowDesc(g_resizeWin, d);
-        Rect a = effectiveWorkArea();
-        int x = (int)d.x; int y = (int)d.y; int w = (int)d.w; int h = (int)d.h;
-        const int minW = 100, minH = 60;
-        auto apply=[&](int nx,int ny,int nw,int nh){ SetWindowPos(g_resizeWin,(uint32_t)nx,(uint32_t)ny); SetWindowSize(g_resizeWin,(uint32_t)nw,(uint32_t)nh); pushEvent(UIEventType::WindowResized,g_resizeWin,(uint32_t)nw,(uint32_t)nh); };
-        switch (g_resizeRegion) {
-            case HitRegion::ResizeLeft: {
-                int nx = mx;
-                if (nx < (int)a.x) nx = (int)a.x;
-                int nw = (x + w) - nx;
-                if (nw < minW) { nx = x + w - minW; nw = minW; }
-                apply(nx,y,nw,h);
-                break;
-            }
-            case HitRegion::ResizeRight: {
-                int nw = mx - x;
-                if (nw < minW) nw = minW;
-                if (x + nw > (int)(a.x + a.w)) nw = (int)(a.x + a.w) - x;
-                SetWindowSize(g_resizeWin,(uint32_t)nw,(uint32_t)h);
-                pushEvent(UIEventType::WindowResized,g_resizeWin,(uint32_t)nw,(uint32_t)h);
-                break;
-            }
-            case HitRegion::ResizeTop: {
-                int ny2 = my;
-                if (ny2 < (int)a.y) ny2 = (int)a.y;
-                int nh = (y + h) - ny2;
-                if (nh < minH){ ny2 = y + h - minH; nh = minH; }
-                apply(x,ny2,w,nh);
-                break;
-            }
-            case HitRegion::ResizeBottom: {
-                int nh = my - y;
-                if (nh < minH) nh = minH;
-                if (y + nh > (int)(a.y + a.h)) nh = (int)(a.y + a.h) - y;
-                SetWindowSize(g_resizeWin,(uint32_t)w,(uint32_t)nh);
-                pushEvent(UIEventType::WindowResized,g_resizeWin,(uint32_t)w,(uint32_t)nh);
-                break;
-            }
-            case HitRegion::ResizeTopLeft: {
-                int nx = mx; int ny2 = my;
-                if (nx < (int)a.x) nx = (int)a.x;
-                if (ny2 < (int)a.y) ny2 = (int)a.y;
-                int nw = (x + w) - nx;
-                int nh = (y + h) - ny2;
-                if (nw < minW){ nx = x + w - minW; nw = minW; }
-                if (nh < minH){ ny2 = y + h - minH; nh = minH; }
-                apply(nx,ny2,nw,nh);
-                break;
-            }
-            case HitRegion::ResizeTopRight: {
-                int ny2 = my;
-                if (ny2 < (int)a.y) ny2 = (int)a.y;
-                int nw = mx - x;
-                int nh = (y + h) - ny2;
-                if (nw < minW) nw = minW;
-                if (x + nw > (int)(a.x + a.w)) nw = (int)(a.x + a.w) - x;
-                if (nh < minH){ ny2 = y + h - minH; nh = minH; }
-                apply(x,ny2,nw,nh);
-                break;
-            }
-            case HitRegion::ResizeBottomLeft: {
-                int nx = mx;
-                if (nx < (int)a.x) nx = (int)a.x;
-                int nw = (x + w) - nx;
-                int nh = my - y;
-                if (nw < minW){ nx = x + w - minW; nw = minW; }
-                if (nh < minH) nh = minH;
-                if (y + nh > (int)(a.y + a.h)) nh = (int)(a.y + a.h) - y;
-                apply(nx,y,nw,nh);
-                break;
-            }
-            case HitRegion::ResizeBottomRight: {
-                int nw = mx - x;
-                int nh = my - y;
-                if (nw < minW) nw = minW;
-                if (nh < minH) nh = minH;
-                if (x + nw > (int)(a.x + a.w)) nw = (int)(a.x + a.w) - x;
-                if (y + nh > (int)(a.y + a.h)) nh = (int)(a.y + a.h) - y;
-                SetWindowSize(g_resizeWin,(uint32_t)nw,(uint32_t)nh);
-                pushEvent(UIEventType::WindowResized,g_resizeWin,(uint32_t)nw,(uint32_t)nh);
-                break;
-            }
-            default: break;
-        }
+        UpdateResizeInteraction(mx, my);
     } else if ((g_dragging || g_resizing) && !left) {
-        g_dragging = false; g_dragWin = 0;
-        g_resizing = false; g_resizeWin = 0; g_resizeRegion = HitRegion::None;
+        EndInteractions();
     }
 }
 

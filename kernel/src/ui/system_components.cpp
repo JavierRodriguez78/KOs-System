@@ -12,6 +12,7 @@
 #include <drivers/gpu/vmsvga.hpp>
 #include <ui/input.hpp>
 #include <kernel/globals.hpp>
+#include <services/service_manager.hpp>
 
 namespace kos { namespace ui {
 
@@ -53,6 +54,43 @@ static void DrawGlyphScaled(uint32_t x, uint32_t y, const uint8_t* glyph,
     }
 }
 
+static char SanitizeGlyphChar(char c) {
+    return (c >= 32 && c <= 127) ? c : '?';
+}
+
+static void DrawGlyph8x8Shadowed(uint32_t x, uint32_t y, const uint8_t* glyph,
+                                 uint32_t fg, uint32_t shadow) {
+    if (shadow) kos::gfx::Compositor::DrawGlyph8x8(x + 1u, y + 1u, glyph, shadow, 0);
+    kos::gfx::Compositor::DrawGlyph8x8(x, y, glyph, fg, 0);
+}
+
+static void DrawText8x8Shadowed(uint32_t x, uint32_t y, const char* text,
+                                uint32_t fg, uint32_t shadow) {
+    if (!text) return;
+    for (uint32_t i = 0; text[i]; ++i) {
+        const uint8_t* glyph = kos::gfx::kFont8x8Basic[SanitizeGlyphChar(text[i]) - 32];
+        DrawGlyph8x8Shadowed(x + i * 8u, y, glyph, fg, shadow);
+    }
+}
+
+static void DrawText8x8ShadowedN(uint32_t x, uint32_t y, const char* text,
+                                 uint32_t maxChars, uint32_t fg, uint32_t shadow) {
+    if (!text) return;
+    for (uint32_t i = 0; text[i] && i < maxChars; ++i) {
+        const uint8_t* glyph = kos::gfx::kFont8x8Basic[SanitizeGlyphChar(text[i]) - 32];
+        DrawGlyph8x8Shadowed(x + i * 8u, y, glyph, fg, shadow);
+    }
+}
+
+static void DrawFrameRect(uint32_t x, uint32_t y, uint32_t w, uint32_t h,
+                          uint32_t hi, uint32_t lo) {
+    if (w == 0u || h == 0u) return;
+    kos::gfx::Compositor::FillRect(x, y, w, 1u, hi);
+    kos::gfx::Compositor::FillRect(x, y + h - 1u, w, 1u, lo);
+    kos::gfx::Compositor::FillRect(x, y, 1u, h, hi);
+    kos::gfx::Compositor::FillRect(x + w - 1u, y, 1u, h, lo);
+}
+
 static void BufPutChar(char* out, uint32_t outSize, uint32_t& p, char c) {
     if (p + 1u >= outSize) return;
     out[p++] = c;
@@ -77,6 +115,23 @@ static void BufPutDec(char* out, uint32_t outSize, uint32_t& p, uint32_t v) {
     while (ri) BufPutChar(out, outSize, p, rev[--ri]);
 }
 
+static void BufTerminate(char* out, uint32_t outSize, uint32_t p) {
+    if (outSize == 0u) return;
+    out[(p < outSize) ? p : (outSize - 1u)] = 0;
+}
+
+static void BufPutDec2(char* out, uint32_t outSize, uint32_t& p, uint32_t v) {
+    BufPutChar(out, outSize, p, static_cast<char>('0' + ((v / 10u) % 10u)));
+    BufPutChar(out, outSize, p, static_cast<char>('0' + (v % 10u)));
+}
+
+static void BufPutDec4(char* out, uint32_t outSize, uint32_t& p, uint32_t v) {
+    BufPutChar(out, outSize, p, static_cast<char>('0' + ((v / 1000u) % 10u)));
+    BufPutChar(out, outSize, p, static_cast<char>('0' + ((v / 100u) % 10u)));
+    BufPutChar(out, outSize, p, static_cast<char>('0' + ((v / 10u) % 10u)));
+    BufPutChar(out, outSize, p, static_cast<char>('0' + (v % 10u)));
+}
+
 // ============================================================================
 // Clock Component
 // ============================================================================
@@ -91,27 +146,16 @@ void ClockComponent::Render() {
     uint16_t year = 0; uint8_t month = 0, day = 0, hour = 0, minute = 0, second = 0;
     kos::sys::get_datetime(&year, &month, &day, &hour, &minute, &second);
 
-    auto w2 = [](char* buf, int& p, uint8_t v) {
-        buf[p++] = char('0' + (v / 10u));
-        buf[p++] = char('0' + (v % 10u));
-    };
-    auto w4 = [](char* buf, int& p, uint16_t v) {
-        buf[p++] = char('0' + ((v / 1000u) % 10u));
-        buf[p++] = char('0' + ((v / 100u)  % 10u));
-        buf[p++] = char('0' + ((v / 10u)   % 10u));
-        buf[p++] = char('0' + (v % 10u));
-    };
-
     const char sep = ((second & 1u) == 0u) ? ':' : ' ';
-    char timeBuf[12]; int tp = 0;
-    w2(timeBuf, tp, hour); timeBuf[tp++] = sep;
-    w2(timeBuf, tp, minute); timeBuf[tp++] = sep;
-    w2(timeBuf, tp, second); timeBuf[tp] = 0;
+    char timeBuf[12]; uint32_t tp = 0;
+    BufPutDec2(timeBuf, sizeof(timeBuf), tp, hour); BufPutChar(timeBuf, sizeof(timeBuf), tp, sep);
+    BufPutDec2(timeBuf, sizeof(timeBuf), tp, minute); BufPutChar(timeBuf, sizeof(timeBuf), tp, sep);
+    BufPutDec2(timeBuf, sizeof(timeBuf), tp, second); BufTerminate(timeBuf, sizeof(timeBuf), tp);
 
-    char dateBuf[16]; int dp = 0;
-    w4(dateBuf, dp, year); dateBuf[dp++] = '-';
-    w2(dateBuf, dp, month); dateBuf[dp++] = '-';
-    w2(dateBuf, dp, day); dateBuf[dp] = 0;
+    char dateBuf[16]; uint32_t dp = 0;
+    BufPutDec4(dateBuf, sizeof(dateBuf), dp, year); BufPutChar(dateBuf, sizeof(dateBuf), dp, '-');
+    BufPutDec2(dateBuf, sizeof(dateBuf), dp, month); BufPutChar(dateBuf, sizeof(dateBuf), dp, '-');
+    BufPutDec2(dateBuf, sizeof(dateBuf), dp, day); BufTerminate(dateBuf, sizeof(dateBuf), dp);
 
     constexpr uint32_t kPhosphor       = 0xFF39FF14u;
     constexpr uint32_t kPhosphorDim    = 0xFF1A7A08u;
@@ -128,11 +172,7 @@ void ClockComponent::Render() {
     uint32_t ch = d.h > 2 ? d.h - 2 : d.h;
 
     FillCheckerRect(cx, cy, cw, ch, kBgA, kBgB, 2);
-
-    kos::gfx::Compositor::FillRect(cx, cy, cw, 1, kBorderTop);
-    kos::gfx::Compositor::FillRect(cx, cy + ch - 1, cw, 1, kBorderBot);
-    kos::gfx::Compositor::FillRect(cx, cy, 1, ch, kBorderTop);
-    kos::gfx::Compositor::FillRect(cx + cw - 1, cy, 1, ch, kBorderBot);
+    DrawFrameRect(cx, cy, cw, ch, kBorderTop, kBorderBot);
 
     const uint32_t padY = 4u;
     uint32_t timeLen = static_cast<uint32_t>(tp);
@@ -150,13 +190,7 @@ void ClockComponent::Render() {
     uint32_t dateRowW = dateLen * 8u;
     uint32_t dateX = (cw > dateRowW) ? cx + (cw - dateRowW) / 2u : cx + 4u;
     uint32_t dateY = timeY + kScale * 8u + 4u;
-    for (uint32_t i = 0; i < dateLen; ++i) {
-        char c = dateBuf[i];
-        if (c < 32 || c > 127) c = '?';
-        const uint8_t* glyph = kos::gfx::kFont8x8Basic[c - 32];
-        kos::gfx::Compositor::DrawGlyph8x8(dateX + i*8 + 1, dateY + 1, glyph, kPhosphorShadow, 0);
-        kos::gfx::Compositor::DrawGlyph8x8(dateX + i*8, dateY, glyph, kPhosphorDim, 0);
-    }
+    DrawText8x8Shadowed(dateX, dateY, dateBuf, kPhosphorDim, kPhosphorShadow);
 }
 
 bool ClockComponent::OnInputEvent(const input::InputEvent& event) {
@@ -191,50 +225,96 @@ void SystemHudComponent::Render() {
     uint32_t ch = d.h > 2 ? d.h - 2 : d.h;
 
     FillCheckerRect(cx, cy, cw, ch, kBgA, kBgB, 2);
+    DrawFrameRect(cx, cy, cw, ch, kBorderHi, kBorderLo);
 
-    kos::gfx::Compositor::FillRect(cx, cy, cw, 1, kBorderHi);
-    kos::gfx::Compositor::FillRect(cx, cy + ch - 1, cw, 1, kBorderLo);
-    kos::gfx::Compositor::FillRect(cx, cy, 1, ch, kBorderHi);
-    kos::gfx::Compositor::FillRect(cx + cw - 1, cy, 1, ch, kBorderLo);
-
-    uint32_t totalRuntime = 0;
-    uint32_t idleRuntime = 0;
-    if (kos::process::g_scheduler) {
-        for (uint32_t tid = 1; tid <= 128; ++tid) {
-            kos::process::Thread* task = kos::process::g_scheduler->FindTask(tid);
-            if (!task || task->state == kos::process::TASK_TERMINATED) continue;
-            totalRuntime += task->total_runtime;
-            if (task->priority == kos::process::PRIORITY_IDLE) {
-                idleRuntime += task->total_runtime;
-            } else if (task->name && task->name[0] == 'i' && task->name[1] == 'd') {
-                idleRuntime += task->total_runtime;
-            }
+    bool doSample = false;
+    uint32_t nowMs = kos::services::ServiceManager::UptimeMs();
+    if (nowMs != 0u) {
+        if (last_sample_ms_ == 0u || (nowMs - last_sample_ms_) >= 250u) {
+            doSample = true;
+            last_sample_ms_ = nowMs;
+        }
+    } else {
+        // Fallback cadence before uptime is available: ~30Hz / 8 ≈ 266ms.
+        if (++sample_fallback_div_ >= 8u) {
+            sample_fallback_div_ = 0u;
+            doSample = true;
         }
     }
 
-    uint32_t dTotal = totalRuntime - prev_total_runtime_;
-    uint32_t dIdle = idleRuntime - prev_idle_runtime_;
-    if (dTotal > 0) {
-        uint32_t busy = (dIdle <= dTotal) ? (dTotal - dIdle) : 0u;
-        uint32_t pct = (busy * 100u) / dTotal;
-        if (pct > 100u) pct = 100u;
-        last_cpu_pct_ = static_cast<uint8_t>(pct);
-    }
-    prev_total_runtime_ = totalRuntime;
-    prev_idle_runtime_ = idleRuntime;
+    if (doSample) {
+        uint32_t totalRuntime = 0;
+        uint32_t idleRuntime = 0;
+        if (kos::process::g_scheduler) {
+            auto accountTask = [&](kos::process::Thread* task) {
+                if (!task || task->state == kos::process::TASK_TERMINATED) return;
+                totalRuntime += task->total_runtime;
+                if (task->priority == kos::process::PRIORITY_IDLE) {
+                    idleRuntime += task->total_runtime;
+                } else if (task->name && task->name[0] == 'i' && task->name[1] == 'd') {
+                    idleRuntime += task->total_runtime;
+                }
+            };
 
-    uint32_t totalFrames = 0;
-    uint32_t freeFrames = 0;
-    uint32_t heapSize = 0;
-    uint32_t heapUsed = 0;
-    if (kos::sys::table()) {
-        if (kos::sys::table()->get_total_frames) totalFrames = kos::sys::table()->get_total_frames();
-        if (kos::sys::table()->get_free_frames) freeFrames = kos::sys::table()->get_free_frames();
-        if (kos::sys::table()->get_heap_size) heapSize = kos::sys::table()->get_heap_size();
-        if (kos::sys::table()->get_heap_used) heapUsed = kos::sys::table()->get_heap_used();
+            accountTask(kos::process::g_scheduler->GetCurrentTask());
+            for (int prio = 0; prio < 5; ++prio) {
+                kos::process::Thread* task = kos::process::g_scheduler->GetReadyQueue(prio);
+                while (task) {
+                    accountTask(task);
+                    task = task->next;
+                }
+            }
+            kos::process::Thread* sleeping = kos::process::g_scheduler->GetSleepingTasks();
+            while (sleeping) {
+                accountTask(sleeping);
+                sleeping = sleeping->next;
+            }
+        }
+
+        uint32_t dTotal = totalRuntime - prev_total_runtime_;
+        uint32_t dIdle = idleRuntime - prev_idle_runtime_;
+        if (dTotal > 0) {
+            uint32_t busy = (dIdle <= dTotal) ? (dTotal - dIdle) : 0u;
+            uint32_t pct = (busy * 100u) / dTotal;
+            if (pct > 100u) pct = 100u;
+            last_cpu_pct_ = static_cast<uint8_t>(pct);
+        }
+        prev_total_runtime_ = totalRuntime;
+        prev_idle_runtime_ = idleRuntime;
+
+        uint32_t totalFrames = 0;
+        uint32_t freeFrames = 0;
+        uint32_t heapSize = last_heap_size_;
+        uint32_t heapUsed = last_heap_used_;
+        if (kos::sys::table()) {
+            if (kos::sys::table()->get_total_frames) totalFrames = kos::sys::table()->get_total_frames();
+            if (kos::sys::table()->get_free_frames) freeFrames = kos::sys::table()->get_free_frames();
+            if (kos::sys::table()->get_heap_size) heapSize = kos::sys::table()->get_heap_size();
+            if (kos::sys::table()->get_heap_used) heapUsed = kos::sys::table()->get_heap_used();
+        }
+        uint32_t usedFrames = (totalFrames >= freeFrames) ? (totalFrames - freeFrames) : 0u;
+        uint32_t memPct = (totalFrames > 0) ? ((usedFrames * 100u) / totalFrames) : 0u;
+        if (memPct > 100u) memPct = 100u;
+        last_mem_pct_ = static_cast<uint8_t>(memPct);
+        last_heap_used_ = heapUsed;
+        last_heap_size_ = heapSize;
+
+        uint8_t batPct = 0;
+        int32_t batRaw = kos::sys::get_battery_percent();
+        bool hasBatterySample = (batRaw >= 0 && batRaw <= 100);
+        if (hasBatterySample) {
+            batPct = static_cast<uint8_t>(batRaw);
+            last_bat_pct_ = static_cast<int16_t>(batPct);
+        } else if (last_bat_pct_ >= 0 && last_bat_pct_ <= 100) {
+            batPct = static_cast<uint8_t>(last_bat_pct_);
+            hasBatterySample = true;
+        }
+
+        cpu_history_[history_head_] = last_cpu_pct_;
+        mem_history_[history_head_] = last_mem_pct_;
+        bat_history_[history_head_] = hasBatterySample ? batPct : 0u;
+        history_head_ = (history_head_ + 1u) % SystemHudComponent::kHistoryLen;
     }
-    uint32_t usedFrames = (totalFrames >= freeFrames) ? (totalFrames - freeFrames) : 0u;
-    uint32_t memPct = (totalFrames > 0) ? ((usedFrames * 100u) / totalFrames) : 0u;
 
     auto colorByLoad = [&](uint32_t pct) -> uint32_t {
         if (pct >= 80u) return kRed;
@@ -243,75 +323,85 @@ void SystemHudComponent::Render() {
     };
 
     uint8_t batPct = 0;
-    int32_t batRaw = kos::sys::get_battery_percent();
-    bool hasBattery = (batRaw >= 0 && batRaw <= 100);
-    if (hasBattery) batPct = static_cast<uint8_t>(batRaw);
+    bool hasBattery = (last_bat_pct_ >= 0 && last_bat_pct_ <= 100);
+    if (hasBattery) batPct = static_cast<uint8_t>(last_bat_pct_);
 
-    auto drawText = [&](uint32_t x, uint32_t y, const char* text, uint32_t fg) {
-        for (uint32_t i = 0; text[i]; ++i) {
-            char c = text[i];
-            if (c < 32 || c > 127) c = '?';
-            const uint8_t* glyph = kos::gfx::kFont8x8Basic[c - 32];
-            kos::gfx::Compositor::DrawGlyph8x8(x + i*8 + 1, y + 1, glyph, kShadow, 0);
-            kos::gfx::Compositor::DrawGlyph8x8(x + i*8, y, glyph, fg, 0);
-        }
-    };
-
-    auto drawBar = [&](uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t pct, uint32_t fg) {
-        if (w < 2u || h < 2u) return;
-        if (pct > 100u) pct = 100u;
+    auto drawHistoryBar = [&](uint32_t x, uint32_t y, uint32_t w, uint32_t h,
+                              const uint8_t* history, uint32_t history_len,
+                              uint32_t history_head, uint32_t fg, bool enabled) {
+        if (w < 2u || h < 2u || !history || history_len == 0u) return;
         kos::gfx::Compositor::FillRect(x, y, w, h, kBarBg);
         kos::gfx::Compositor::FillRect(x, y, w, 1, kBorderHi);
         kos::gfx::Compositor::FillRect(x, y + h - 1, w, 1, kBorderLo);
         kos::gfx::Compositor::FillRect(x, y, 1, h, kBorderHi);
         kos::gfx::Compositor::FillRect(x + w - 1, y, 1, h, kBorderLo);
-        uint32_t fillW = (w > 2u) ? ((w - 2u) * pct) / 100u : 0u;
-        if (fillW > 0u) {
-            kos::gfx::Compositor::FillRect(x + 1u, y + 1u, fillW, h - 2u, fg);
+
+        if (!enabled || w <= 2u || h <= 2u) return;
+
+        uint32_t innerW = w - 2u;
+        uint32_t innerH = h - 2u;
+        for (uint32_t col = 0; col < innerW; ++col) {
+            uint32_t sampleBack = ((innerW - 1u - col) * history_len) / innerW;
+            uint32_t idx = (history_head + history_len - 1u - sampleBack) % history_len;
+            uint32_t pct = history[idx];
+            if (pct > 100u) pct = 100u;
+            uint32_t colH = (pct * innerH) / 100u;
+            if (colH == 0u && pct > 0u) colH = 1u;
+            if (colH > 0u) {
+                kos::gfx::Compositor::FillRect(x + 1u + col,
+                                               y + 1u + (innerH - colH),
+                                               1u,
+                                               colH,
+                                               fg);
+            }
         }
     };
 
-    auto appendDec = [](char* out, int& p, uint32_t v) {
-        char rev[12];
-        int ri = 0;
-        if (v == 0) rev[ri++] = '0';
-        while (v && ri < 12) { rev[ri++] = char('0' + (v % 10u)); v /= 10u; }
-        while (ri) out[p++] = rev[--ri];
-    };
+    char line1[40]; uint32_t p1 = 0;
+    BufPutStr(line1, sizeof(line1), p1, "CPU: ");
+    BufPutDec(line1, sizeof(line1), p1, last_cpu_pct_);
+    BufPutChar(line1, sizeof(line1), p1, '%');
+    BufTerminate(line1, sizeof(line1), p1);
 
-    char line1[40]; int p1 = 0;
-    line1[p1++] = 'C'; line1[p1++] = 'P'; line1[p1++] = 'U'; line1[p1++] = ':'; line1[p1++] = ' ';
-    appendDec(line1, p1, last_cpu_pct_); line1[p1++] = '%'; line1[p1] = 0;
+    char line2[64]; uint32_t p2 = 0;
+    BufPutStr(line2, sizeof(line2), p2, "MEM: ");
+    BufPutDec(line2, sizeof(line2), p2, last_mem_pct_);
+    BufPutStr(line2, sizeof(line2), p2, "% H:");
+    BufPutDec(line2, sizeof(line2), p2, last_heap_used_ / 1024u);
+    BufPutChar(line2, sizeof(line2), p2, '/');
+    BufPutDec(line2, sizeof(line2), p2, last_heap_size_ / 1024u);
+    BufPutChar(line2, sizeof(line2), p2, 'K');
+    BufTerminate(line2, sizeof(line2), p2);
 
-    char line2[64]; int p2 = 0;
-    line2[p2++] = 'M'; line2[p2++] = 'E'; line2[p2++] = 'M'; line2[p2++] = ':'; line2[p2++] = ' ';
-    appendDec(line2, p2, memPct); line2[p2++] = '%';
-    line2[p2++] = ' '; line2[p2++] = 'H'; line2[p2++] = ':';
-    appendDec(line2, p2, heapUsed / 1024u); line2[p2++] = '/'; appendDec(line2, p2, heapSize / 1024u); line2[p2++] = 'K';
-    line2[p2] = 0;
-
-    char line3[24]; int p3 = 0;
-    line3[p3++] = 'B'; line3[p3++] = 'A'; line3[p3++] = 'T'; line3[p3++] = ':'; line3[p3++] = ' ';
+    char line3[24]; uint32_t p3 = 0;
+    BufPutStr(line3, sizeof(line3), p3, "BAT: ");
     if (hasBattery) {
-        appendDec(line3, p3, batPct); line3[p3++] = '%';
+        BufPutDec(line3, sizeof(line3), p3, batPct);
+        BufPutChar(line3, sizeof(line3), p3, '%');
     } else {
-        line3[p3++] = 'N'; line3[p3++] = '/'; line3[p3++] = 'A';
+        BufPutStr(line3, sizeof(line3), p3, "A/C");
     }
-    line3[p3] = 0;
+    BufTerminate(line3, sizeof(line3), p3);
 
     uint32_t tx = cx + 4u;
     uint32_t cpuColor = colorByLoad(last_cpu_pct_);
-    uint32_t memColor = colorByLoad(memPct);
+    uint32_t memColor = colorByLoad(last_mem_pct_);
     uint32_t batColor = hasBattery ? colorByLoad(batPct) : kFgDim;
 
-    drawText(tx, cy + 2u, line1, cpuColor);
-    drawBar(tx + 72u, cy + 3u, 96u, 6u, last_cpu_pct_, cpuColor);
+    DrawText8x8Shadowed(tx, cy + 2u, line1, cpuColor, kShadow);
+    drawHistoryBar(tx + 72u, cy + 3u, 96u, 6u,
+                   cpu_history_, SystemHudComponent::kHistoryLen,
+                   history_head_, cpuColor, true);
 
-    drawText(tx, cy + 14u, line2, memColor);
-    drawBar(tx + 72u, cy + 15u, 96u, 6u, memPct, memColor);
+    DrawText8x8Shadowed(tx, cy + 14u, line2, memColor, kShadow);
+    drawHistoryBar(tx + 72u, cy + 15u, 96u, 6u,
+                   mem_history_, SystemHudComponent::kHistoryLen,
+                   history_head_, memColor, true);
 
-    drawText(tx, cy + 26u, line3, batColor);
-    drawBar(tx + 72u, cy + 27u, 96u, 6u, hasBattery ? static_cast<uint32_t>(batPct) : 0u, batColor);
+    DrawText8x8Shadowed(tx, cy + 26u, line3, batColor, kShadow);
+    drawHistoryBar(tx + 72u, cy + 27u, 96u, 6u,
+                   bat_history_, SystemHudComponent::kHistoryLen,
+                   history_head_, batColor, hasBattery);
 }
 
 bool SystemHudComponent::OnInputEvent(const input::InputEvent& event) {
@@ -753,10 +843,7 @@ void HardwareInfoComponent::Render() {
     if (!GetTabLayout(d, cx, cy, cw, ch, tabX, tabY, tabW)) return;
 
     FillCheckerRect(cx, cy, cw, ch, kBgA, kBgB, 2);
-    kos::gfx::Compositor::FillRect(cx, cy, cw, 1, kBorderHi);
-    kos::gfx::Compositor::FillRect(cx, cy + ch - 1, cw, 1, kBorderLo);
-    kos::gfx::Compositor::FillRect(cx, cy, 1, ch, kBorderHi);
-    kos::gfx::Compositor::FillRect(cx + cw - 1, cy, 1, ch, kBorderLo);
+    DrawFrameRect(cx, cy, cw, ch, kBorderHi, kBorderLo);
 
     for (uint32_t ti = 0; ti < kHwTabs; ++ti) {
         uint32_t tx = tabX + ti * tabW;
@@ -764,17 +851,13 @@ void HardwareInfoComponent::Render() {
         uint32_t a = active ? 0xFF2F5CA0u : 0xFF1A2A49u;
         uint32_t b = active ? 0xFF3A6DB8u : 0xFF1D3258u;
         FillCheckerRect(tx, tabY, tabW - 1u, kHwTabStripH, a, b, 2);
-        kos::gfx::Compositor::FillRect(tx, tabY, tabW - 1u, 1, kBorderHi);
-        kos::gfx::Compositor::FillRect(tx, tabY + kHwTabStripH - 1u, tabW - 1u, 1, kBorderLo);
+        kos::gfx::Compositor::FillRect(tx, tabY, tabW - 1u, 1u, kBorderHi);
+        kos::gfx::Compositor::FillRect(tx, tabY + kHwTabStripH - 1u, tabW - 1u, 1u, kBorderLo);
         const char* name = kTabTitles[ti];
         uint32_t len = 0; while (name[len]) ++len;
         uint32_t nameX = tx + ((tabW > len * 8u) ? ((tabW - len * 8u) / 2u) : 2u);
-        for (uint32_t c = 0; name[c]; ++c) {
-            char chv = name[c]; if (chv < 32 || chv > 127) chv = '?';
-            const uint8_t* glyph = kos::gfx::kFont8x8Basic[chv - 32];
-            kos::gfx::Compositor::DrawGlyph8x8(nameX + c * 8u + 1u, tabY + 6u, glyph, kShadow, 0);
-            kos::gfx::Compositor::DrawGlyph8x8(nameX + c * 8u, tabY + 5u, glyph, active ? 0xFFFFFFFFu : 0xFFC7DCF7u, 0);
-        }
+        DrawText8x8Shadowed(nameX, tabY + 5u, name,
+                            active ? 0xFFFFFFFFu : 0xFFC7DCF7u, kShadow);
     }
 
     uint32_t panelX = cx + 6u;
@@ -783,10 +866,7 @@ void HardwareInfoComponent::Render() {
     uint32_t panelH = (cy + ch > panelY + 6u) ? ((cy + ch) - panelY - 6u) : 0u;
     if (panelW < 10u || panelH < 10u) return;
     FillCheckerRect(panelX, panelY, panelW, panelH, kPanel, 0xFF13233Fu, 2);
-    kos::gfx::Compositor::FillRect(panelX, panelY, panelW, 1, kBorderHi);
-    kos::gfx::Compositor::FillRect(panelX, panelY + panelH - 1u, panelW, 1, kBorderLo);
-    kos::gfx::Compositor::FillRect(panelX, panelY, 1, panelH, kBorderHi);
-    kos::gfx::Compositor::FillRect(panelX + panelW - 1u, panelY, 1, panelH, kBorderLo);
+    DrawFrameRect(panelX, panelY, panelW, panelH, kBorderHi, kBorderLo);
 
     pci_btns_visible_ = false;
     pci_prev_btn_ = {0, 0, 0, 0};
@@ -821,30 +901,15 @@ void HardwareInfoComponent::Render() {
             uint32_t rowColor = (active_tab_ == HardwareTab::PCI && row >= 4u)
                 ? PciClassRowColor(pci_entries_[pci_page_ * kPciPageSize + (row - 4u)].cls)
                 : 0xFFFFFFFFu;
-            for (uint32_t i = 0; text[i] && i < maxValueChars; ++i) {
-                char c = text[i]; if (c < 32 || c > 127) c = '?';
-                const uint8_t* glyph = kos::gfx::kFont8x8Basic[c - 32];
-                kos::gfx::Compositor::DrawGlyph8x8(textX + i * 8u + 1u, y + 1u, glyph, kShadow, 0);
-                kos::gfx::Compositor::DrawGlyph8x8(textX + i * 8u, y, glyph, rowColor, 0);
-            }
+            DrawText8x8ShadowedN(textX, y, text, maxValueChars, rowColor, kShadow);
             continue;
         }
         uint32_t labelLen = static_cast<uint32_t>(split - text);
         uint32_t valueLen = 0; while (split[1 + valueLen]) ++valueLen;
         if (labelLen > maxLabelChars) labelLen = maxLabelChars;
         if (valueLen > maxValueChars) valueLen = maxValueChars;
-        for (uint32_t i = 0; i < labelLen; ++i) {
-            char c = text[i]; if (c < 32 || c > 127) c = '?';
-            const uint8_t* glyph = kos::gfx::kFont8x8Basic[c - 32];
-            kos::gfx::Compositor::DrawGlyph8x8(textX + i * 8u + 1u, y + 1u, glyph, kShadow, 0);
-            kos::gfx::Compositor::DrawGlyph8x8(textX + i * 8u, y, glyph, kLabel, 0);
-        }
-        for (uint32_t i = 0; i < valueLen; ++i) {
-            char c = split[1 + i]; if (c < 32 || c > 127) c = '?';
-            const uint8_t* glyph = kos::gfx::kFont8x8Basic[c - 32];
-            kos::gfx::Compositor::DrawGlyph8x8(valueX + i * 8u + 1u, y + 1u, glyph, kShadow, 0);
-            kos::gfx::Compositor::DrawGlyph8x8(valueX + i * 8u, y, glyph, kFg, 0);
-        }
+        DrawText8x8ShadowedN(textX, y, text, labelLen, kLabel, kShadow);
+        DrawText8x8ShadowedN(valueX, y, split + 1, valueLen, kFg, kShadow);
     }
 }
 
@@ -1029,10 +1094,7 @@ void FileBrowserComponent::Render() {
     if (cw < 120u || ch < 80u) return;
 
     FillCheckerRect(cx, cy, cw, ch, kBgA, kBgB, 2);
-    kos::gfx::Compositor::FillRect(cx, cy, cw, 1, kBorderHi);
-    kos::gfx::Compositor::FillRect(cx, cy + ch - 1, cw, 1, kBorderLo);
-    kos::gfx::Compositor::FillRect(cx, cy, 1, ch, kBorderHi);
-    kos::gfx::Compositor::FillRect(cx + cw - 1, cy, 1, ch, kBorderLo);
+    DrawFrameRect(cx, cy, cw, ch, kBorderHi, kBorderLo);
 
     const uint32_t hdrX = cx + 1u;
     const uint32_t hdrY = cy + 2u;
@@ -1044,25 +1106,14 @@ void FileBrowserComponent::Render() {
     const uint32_t upBtnX = hdrX + 2u, upBtnY = hdrY + 1u;
     up_btn_ = {upBtnX, upBtnY, upBtnW, upBtnH};
     kos::gfx::Compositor::FillRect(upBtnX, upBtnY, upBtnW, upBtnH, kBtn);
-    kos::gfx::Compositor::FillRect(upBtnX, upBtnY, upBtnW, 1, kBorderHi);
-    kos::gfx::Compositor::FillRect(upBtnX, upBtnY + upBtnH - 1, upBtnW, 1, kBorderLo);
-    {
-        const char* lbl = "^ Up";
-        for (uint32_t i = 0; lbl[i]; ++i) {
-            kos::gfx::Compositor::DrawGlyph8x8(upBtnX + 2u + i * 8u, upBtnY + 1u,
-                kos::gfx::kFont8x8Basic[lbl[i] - 32], kFgText, 0);
-        }
-    }
+    kos::gfx::Compositor::FillRect(upBtnX, upBtnY, upBtnW, 1u, kBorderHi);
+    kos::gfx::Compositor::FillRect(upBtnX, upBtnY + upBtnH - 1u, upBtnW, 1u, kBorderLo);
+    DrawText8x8Shadowed(upBtnX + 2u, upBtnY + 1u, "^ Up", kFgText, 0);
 
     const uint32_t pathX = upBtnX + upBtnW + 4u;
     const uint32_t pathY = hdrY + 4u;
     const uint32_t pathMaxChars = (hdrX + hdrW > pathX + 8u) ? ((hdrX + hdrW - pathX) / 8u) : 0u;
-    for (uint32_t i = 0; current_path_[i] && i < pathMaxChars; ++i) {
-        char c = current_path_[i]; if (c < 32 || c > 127) c = '?';
-        const uint8_t* glyph = kos::gfx::kFont8x8Basic[c - 32];
-        kos::gfx::Compositor::DrawGlyph8x8(pathX + i * 8u + 1u, pathY + 1u, glyph, kShadow, 0);
-        kos::gfx::Compositor::DrawGlyph8x8(pathX + i * 8u, pathY, glyph, kFgPath, 0);
-    }
+    DrawText8x8ShadowedN(pathX, pathY, current_path_, pathMaxChars, kFgPath, kShadow);
 
     const uint32_t bodyY = hdrY + kHeaderHeight + 1u;
     const uint32_t bodyH = (cy + ch > bodyY + 2u) ? (cy + ch - bodyY - 2u) : 0u;
@@ -1258,7 +1309,7 @@ void ProcessMonitorComponent::Render() {
             initialized_ = true;
             refresh_counter_ = 0;
         }
-    } else if (++refresh_counter_ >= 30u) {
+    } else if (++refresh_counter_ >= 6u) {
         kos::ui::ProcessViewer::RefreshProcessList();
         refresh_counter_ = 0;
     }
@@ -1392,16 +1443,11 @@ void AppMenuComponent::Render() {
     FillCheckerRect(d.x + 1, d.y + 1, d.w > 2 ? d.w - 2 : d.w, d.h > 2 ? d.h - 2 : d.h,
                     0xFF1A1A20u, 0xFF0F0F15u, 2);
 
-    // Draw border
     uint32_t cx = d.x + 1;
     uint32_t cy = d.y + 1;
     uint32_t cw = d.w > 2 ? d.w - 2 : d.w;
     uint32_t ch = d.h > 2 ? d.h - 2 : d.h;
-    
-    kos::gfx::Compositor::FillRect(cx, cy, cw, 1, kBorder);
-    kos::gfx::Compositor::FillRect(cx, cy + ch - 1, cw, 1, kBorder);
-    kos::gfx::Compositor::FillRect(cx, cy, 1, ch, kBorder);
-    kos::gfx::Compositor::FillRect(cx + cw - 1, cy, 1, ch, kBorder);
+    DrawFrameRect(cx, cy, cw, ch, kBorder, kBorder);
 
     // Draw app items
     uint32_t y = cy + kPadding;
@@ -1415,18 +1461,10 @@ void AppMenuComponent::Render() {
             kos::gfx::Compositor::FillRect(itemX - 2, itemY, itemW + 4, kItemHeight, kBgHi);
         }
 
-        // Draw app name
         uint32_t textColor = (i == highlighted_index_) ? kTextHi : kTextNormal;
         uint32_t textX = itemX + 4;
         uint32_t textY = itemY + 6;
-
-        const char* appName = apps_[i].name;
-        for (uint32_t j = 0; appName[j] && j < kItemNameMaxLen; ++j) {
-            char c = appName[j];
-            if (c < 32 || c > 127) c = '?';
-            const uint8_t* glyph = kos::gfx::kFont8x8Basic[c - 32];
-            kos::gfx::Compositor::DrawGlyph8x8(textX + j * 8, textY, glyph, textColor, kBgMain);
-        }
+        DrawText8x8ShadowedN(textX, textY, apps_[i].name, kItemNameMaxLen, textColor, 0);
 
         y += kItemHeight;
     }
@@ -1436,12 +1474,7 @@ void AppMenuComponent::Render() {
         const char* hint = "Click to launch";
         uint32_t hintX = cx + kPadding;
         uint32_t hintY = cy + ch - 14;
-        for (uint32_t j = 0; hint[j]; ++j) {
-            char c = hint[j];
-            if (c < 32 || c > 127) c = '?';
-            const uint8_t* glyph = kos::gfx::kFont8x8Basic[c - 32];
-            kos::gfx::Compositor::DrawGlyph8x8(hintX + j * 8, hintY, glyph, 0xFF888888u, kBgMain);
-        }
+        DrawText8x8Shadowed(hintX, hintY, hint, 0xFF888888u, 0);
     }
 
     ClearRedrawFlag();

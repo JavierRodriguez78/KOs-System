@@ -1,6 +1,75 @@
 {
     "tasks": [
         {
+            "type": "shell",
+            "label": "CMake: configure (debug-input-off)",
+            "command": "cmake",
+            "args": [
+                "--preset",
+                "debug-input-off"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "problemMatcher": [
+                "$gcc"
+            ]
+        },
+        {
+            "type": "shell",
+            "label": "CMake: build kernel_bin (debug-input-off)",
+            "command": "cmake",
+            "args": [
+                "--build",
+                "--preset",
+                "debug-input-off-all",
+                "--target",
+                "kernel_bin",
+                "-j2"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "problemMatcher": [
+                "$gcc"
+            ],
+            "group": "build"
+        },
+        {
+            "type": "shell",
+            "label": "CMake: build all (debug-input-off)",
+            "command": "cmake",
+            "args": [
+                "--build",
+                "--preset",
+                "debug-input-off-all",
+                "-j2"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "problemMatcher": [
+                "$gcc"
+            ]
+        },
+        {
+            "type": "shell",
+            "label": "CMake: build iso (debug-input-off)",
+            "command": "cmake",
+            "args": [
+                "--build",
+                "--preset",
+                "debug-input-off-iso",
+                "-j2"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "problemMatcher": [
+                "$gcc"
+            ]
+        },
+        {
             "type": "cppbuild",
             "label": "C/C++: gcc build active file",
             "command": "/usr/bin/gcc",

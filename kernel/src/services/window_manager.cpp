@@ -727,6 +727,18 @@ static void CreatePostLoginWindows() {
     uint32_t contentW = (area.w > pad * 2u) ? (area.w - pad * 2u) : area.w;
     uint32_t contentH = (area.h > pad * 2u) ? (area.h - pad * 2u) : area.h;
 
+    // Reserve a right column for File Browser on medium/large desktops to avoid overlap.
+    uint32_t rightColW = 0u;
+    if (contentW >= 920u && contentH >= 520u) {
+        rightColW = (contentW >= 1180u) ? 360u : 320u;
+        // Keep a minimum left working area for the process/hardware stack.
+        if (rightColW + gap + 520u > contentW) {
+            rightColW = (contentW > gap + 520u) ? (contentW - gap - 520u) : 0u;
+        }
+        if (rightColW < 260u) rightColW = 0u;
+    }
+    uint32_t leftColW = (rightColW > 0u && contentW > rightColW + gap) ? (contentW - rightColW - gap) : contentW;
+
     uint32_t hwH = (contentH > 380u) ? 220u : (contentH > 220u ? (contentH / 3u) : (contentH > 80u ? contentH - 80u : contentH));
     if (hwH < 96u) hwH = 96u;
     if (hwH + gap >= contentH) hwH = (contentH > gap + 64u) ? (contentH - gap - 64u) : contentH;
@@ -735,29 +747,20 @@ static void CreatePostLoginWindows() {
 
     uint32_t pmX = contentX;
     uint32_t pmY = contentY;
-    uint32_t pmW = contentW;
+    uint32_t pmW = leftColW;
 
     uint32_t hwX = contentX;
     uint32_t hwY = contentY + pmH + gap;
-    uint32_t hwW = contentW;
-    const bool smallDesktop = (contentH < 560u) || (contentW < 980u);
+    uint32_t hwW = leftColW;
 
     if (s_process_monitor_win_id == 0) {
         s_process_monitor_win_id = kos::ui::CreateWindowEx(pmX, pmY, pmW, pmH, 0xFF1F1F2E, "System Process Monitor",
                                  kos::ui::WindowRole::Normal,
                                  kos::ui::WF_Resizable | kos::ui::WF_Minimizable |
                                  kos::ui::WF_Maximizable | kos::ui::WF_Closable);
-        if (s_process_monitor_win_id) {
-            if (smallDesktop) {
-                kos::ui::MinimizeWindow(s_process_monitor_win_id);
-            }
-        }
     } else {
         kos::ui::SetWindowPos(s_process_monitor_win_id, pmX, pmY);
         kos::ui::SetWindowSize(s_process_monitor_win_id, pmW, pmH);
-        if (smallDesktop && kos::ui::GetWindowState(s_process_monitor_win_id) != kos::ui::WindowState::Minimized) {
-            kos::ui::MinimizeWindow(s_process_monitor_win_id);
-        }
     }
 
     if (s_hardware_info_win_id == 0) {
@@ -775,20 +778,19 @@ static void CreatePostLoginWindows() {
         kos::ui::SetWindowSize(s_hardware_info_win_id, hwW, hwH);
     }
 
-    if (smallDesktop && s_hardware_info_win_id) {
-        kos::ui::BringToFront(s_hardware_info_win_id);
-        kos::ui::SetFocusedWindow(s_hardware_info_win_id);
+    // File Browser window: dedicated right column on larger desktops; floating otherwise.
+    uint32_t fbX = kos::ui::kAutoCoord;
+    uint32_t fbY = kos::ui::kAutoCoord;
+    uint32_t fbW = 360u;
+    uint32_t fbH = 280u;
+    if (rightColW > 0u) {
+        fbX = contentX + leftColW + gap;
+        fbY = contentY;
+        fbW = rightColW;
+        fbH = contentH;
     }
 
-    // File Browser window: right column if wide enough, else floating minimized
     if (s_file_browser_win_id == 0) {
-        constexpr uint32_t fbW = 360u, fbH = 280u;
-        uint32_t fbX = kos::ui::kAutoCoord, fbY = kos::ui::kAutoCoord;
-        // Try to place it to the right of the hw info window if there's room
-        if (contentW > hwW + fbW + gap * 2u) {
-            fbX = hwX + hwW + gap;
-            fbY = hwY;
-        }
         s_file_browser_win_id = kos::ui::CreateWindowEx(
             fbX, fbY, fbW, fbH,
             0xFF0F1320u,
@@ -796,12 +798,37 @@ static void CreatePostLoginWindows() {
             kos::ui::WindowRole::Normal,
             kos::ui::WF_Resizable | kos::ui::WF_Minimizable |
             kos::ui::WF_Maximizable | kos::ui::WF_Closable);
-        if (s_file_browser_win_id) {
-            // Minimize on small desktops to avoid clutter
-            if (smallDesktop) {
-                kos::ui::MinimizeWindow(s_file_browser_win_id);
-            }
+    } else if (rightColW > 0u) {
+        kos::ui::SetWindowPos(s_file_browser_win_id, fbX, fbY);
+        kos::ui::SetWindowSize(s_file_browser_win_id, fbW, fbH);
+    }
+
+    // Startup policy: process monitor is the main window (maximized),
+    // the rest of desktop panes start minimized.
+    if (s_process_monitor_win_id) {
+        kos::ui::WindowState st = kos::ui::GetWindowState(s_process_monitor_win_id);
+        if (st == kos::ui::WindowState::Minimized) {
+            kos::ui::RestoreWindow(s_process_monitor_win_id);
+            st = kos::ui::GetWindowState(s_process_monitor_win_id);
         }
+        if (st != kos::ui::WindowState::Maximized) {
+            kos::ui::ToggleMaximize(s_process_monitor_win_id);
+        }
+        kos::ui::BringToFront(s_process_monitor_win_id);
+        kos::ui::SetFocusedWindow(s_process_monitor_win_id);
+    }
+
+    if (s_hardware_info_win_id &&
+        kos::ui::GetWindowState(s_hardware_info_win_id) != kos::ui::WindowState::Minimized) {
+        kos::ui::MinimizeWindow(s_hardware_info_win_id);
+    }
+    if (s_file_browser_win_id &&
+        kos::ui::GetWindowState(s_file_browser_win_id) != kos::ui::WindowState::Minimized) {
+        kos::ui::MinimizeWindow(s_file_browser_win_id);
+    }
+    if (s_mouse_win_id &&
+        kos::ui::GetWindowState(s_mouse_win_id) != kos::ui::WindowState::Minimized) {
+        kos::ui::MinimizeWindow(s_mouse_win_id);
     }
 
     RegisterProcessMonitorComponent(s_process_monitor_win_id);
@@ -815,7 +842,7 @@ static void CreatePostLoginWindows() {
     LaunchAutostartDesktopApplications();
 }
 
-uint32_t WindowManager::SpawnTerminal() {
+uint32_t WindowManager::SpawnTerminal(bool startMinimized) {
     if (!kos::gfx::IsAvailable()) return 0;
     // Terminal geometry: 80x25 8x8 cells + chrome
     uint32_t termW = 80 * 8 + 16; // padding
@@ -849,8 +876,11 @@ uint32_t WindowManager::SpawnTerminal() {
     } else {
         kos::gfx::Terminal::SetWindow(newId);
     }
-    kos::ui::BringToFront(newId);
-    kos::ui::SetFocusedWindow(newId);
+    uint32_t prevFocus = kos::ui::GetFocusedWindow();
+    if (!startMinimized) {
+        kos::ui::BringToFront(newId);
+        kos::ui::SetFocusedWindow(newId);
+    }
     // Ensure a clean buffer and fresh prompt (skip boot logs)
     kos::console::TTY::Clear();
     kos::console::TTY::DiscardPreinitBuffer();
@@ -870,6 +900,12 @@ uint32_t WindowManager::SpawnTerminal() {
     // If there was a previous terminal window, close it to avoid an empty placeholder
     if (oldId && oldId != newId) {
         kos::ui::CloseWindow(oldId);
+    }
+    if (startMinimized) {
+        kos::ui::MinimizeWindow(newId);
+        if (prevFocus) {
+            kos::ui::SetFocusedWindow(prevFocus);
+        }
     }
     ++s_terminal_counter;
     return newId;
@@ -1281,8 +1317,8 @@ void WindowManager::Tick() {
             }
             // Create desktop windows only after successful authentication.
             CreatePostLoginWindows();
-            // Spawn terminal now
-            WindowManager::SpawnTerminal();
+            // Spawn terminal minimized so Process Monitor remains as the main view.
+            WindowManager::SpawnTerminal(true);
         }
     }
     // Build taskbar model and render taskbar only after login.

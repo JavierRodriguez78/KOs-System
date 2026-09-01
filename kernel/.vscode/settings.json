@@ -52,5 +52,10 @@
         "service_manager.hpp": "c",
         "stddef.h": "c"
     },
-    "cmake.sourceDirectory": "/mnt/e/proyectos/KOs-System/kernel/cmake"
+    "cmake.sourceDirectory": "/mnt/e/proyectos/KOs-System",
+    "cmake.useCMakePresets": "always",
+    "cmake.configurePreset": "debug-input-off",
+    "cmake.buildPreset": "debug-input-off-all",
+    "cmake.defaultConfigurePreset": "debug-input-off",
+    "cmake.defaultBuildPreset": "debug-input-off-all"
 }

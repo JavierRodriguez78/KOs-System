@@ -263,7 +263,7 @@ set(QEMU_NET_OPTS -netdev user,id=net0 -device e1000,netdev=net0)
 set(QEMU_NET_OPTS_INBOUND -netdev user,id=net0,hostfwd=tcp::5555-:5555,hostfwd=udp::5555-:5555 -device e1000,netdev=net0)
 
 add_custom_target(qemu
-    COMMAND qemu-system-i386 -boot d -cdrom ${ISO_OUT} -drive file=${DISK_IMG},format=raw,if=ide,index=0 -m 512 -smp 1 -accel tcg,thread=single -display sdl,gl=off -machine usb=off -serial mon:stdio ${QEMU_NET_OPTS}
+    COMMAND qemu-system-i386 -boot d -cdrom ${ISO_OUT} -drive file=${DISK_IMG},format=raw,if=ide,index=0 -m 512 -smp 1 -accel tcg,thread=single -display gtk,gl=off -vga std -machine usb=off -serial mon:stdio ${QEMU_NET_OPTS}
     DEPENDS iso diskimg
     USES_TERMINAL
 )

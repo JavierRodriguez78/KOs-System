@@ -12,6 +12,7 @@ using namespace kos::memory;
 // You can enlarge if needed. For now, detect based on memUpper and cap.
 static uint32_t g_totalFrames = 0;
 static uint32_t g_freeFrames = 0;
+static uint32_t g_allocRover = 0;
 
 static const uint32_t MAX_FRAMES = 1024 * 1024; // up to 4 GiB / 4KiB = 1,048,576 frames; cap to 1M
 static uint32_t g_frameCap = 0; // frames managed
@@ -51,6 +52,9 @@ void PMM::Init(uint32_t memLowerKB, uint32_t memUpperKB,
     g_bitmapWords = ((g_frameCap + 31) / 32);
     // clear bitmap: 0 = free
     for (uint32_t i = 0; i < g_bitmapWords; ++i) g_bitmap[i] = 0;
+    if (g_bitmapWords && (g_frameCap & 31u)) {
+        g_bitmap[g_bitmapWords - 1] = ~((1u << (g_frameCap & 31u)) - 1u);
+    }
 
     // Reserve entire region below 1MB (0x100000) for BIOS/IVT/VGA/ROM
     // This includes 0x00000-0x9FFFF (conventional memory used by BIOS)
@@ -74,6 +78,7 @@ void PMM::Init(uint32_t memLowerKB, uint32_t memUpperKB,
     uint32_t used = 0;
     for (uint32_t f = 0; f < g_frameCap; ++f) if (bget(f)) ++used;
     g_freeFrames = g_frameCap - used;
+    g_allocRover = 0;
 
     char msg[80];
     // Simple decimal formatter
@@ -105,13 +110,29 @@ void PMM::markRangeFree(phys_addr_t start, phys_addr_t end)
 
 phys_addr_t PMM::AllocFrame()
 {
-    // First-fit
-    for (uint32_t f = 0; f < g_frameCap; ++f) {
-        if (!bget(f)) {
-            bset(f);
+    if (!g_freeFrames || !g_bitmapWords) {
+        return 0;
+    }
+
+    for (uint32_t pass = 0; pass < 2; ++pass) {
+        const uint32_t startWord = (pass == 0) ? g_allocRover : 0;
+        const uint32_t endWord = (pass == 0) ? g_bitmapWords : g_allocRover;
+        for (uint32_t w = startWord; w < endWord; ++w) {
+            uint32_t word = g_bitmap[w];
+            if (word == 0xFFFFFFFFu) {
+                continue;
+            }
+
+            uint32_t bit = (uint32_t)__builtin_ctz(~word);
+            uint32_t frame = (w << 5) + bit;
+            if (frame >= g_frameCap) {
+                break;
+            }
+
+            bset(frame);
             if (g_freeFrames) --g_freeFrames;
-            phys_addr_t pa = (phys_addr_t)f * PAGE_SIZE;
-            // Invariant: PMM allocations must be page-aligned
+            g_allocRover = w;
+            phys_addr_t pa = (phys_addr_t)frame * PAGE_SIZE;
             KASSERT((pa & (PAGE_SIZE - 1)) == 0);
             return pa;
         }

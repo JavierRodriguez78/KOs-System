@@ -1,6 +1,19 @@
 #include <fs/fat16.hpp>
+#include <process/thread_manager.hpp>
 
 using namespace kos::fs;
+
+static inline void RecordDiskReadBytes(int32_t n) {
+    if (n <= 0 || !kos::process::g_thread_manager) return;
+    uint32_t tid = kos::process::ThreadManagerAPI::GetCurrentThreadId();
+    if (tid) kos::process::g_thread_manager->RecordThreadDiskIO(tid, (uint32_t)n, 0);
+}
+
+static inline void RecordDiskWriteBytes(int32_t n) {
+    if (n <= 0 || !kos::process::g_thread_manager) return;
+    uint32_t tid = kos::process::ThreadManagerAPI::GetCurrentThreadId();
+    if (tid) kos::process::g_thread_manager->RecordThreadDiskIO(tid, 0, (uint32_t)n);
+}
 
 int32_t FAT16::WriteFile(const int8_t* path, const uint8_t* data, uint32_t len) {
     if (!mounted || !path || !data || len == 0) return -1;
@@ -66,6 +79,7 @@ int32_t FAT16::WriteFile(const int8_t* path, const uint8_t* data, uint32_t len) 
         } else {
             if (!AddFileEntryToDir(dirCl, short11, newCl, len)) return -1;
         }
+        RecordDiskWriteBytes((int32_t)len);
         return (int32_t)len;
     }
 
@@ -115,7 +129,9 @@ int32_t FAT16::WriteFile(const int8_t* path, const uint8_t* data, uint32_t len) 
                     sec[i+29] = (uint8_t)((fileSize >> 8) & 0xFF);
                     sec[i+30] = (uint8_t)((fileSize >> 16) & 0xFF);
                     sec[i+31] = (uint8_t)((fileSize >> 24) & 0xFF);
-                    return WriteSector(rootDirLBA + s, sec) ? (int32_t)len : -1;
+                    if (!WriteSector(rootDirLBA + s, sec)) return -1;
+                    RecordDiskWriteBytes((int32_t)len);
+                    return (int32_t)len;
                 }
             }
         }
@@ -127,7 +143,9 @@ int32_t FAT16::WriteFile(const int8_t* path, const uint8_t* data, uint32_t len) 
         dirBuf[entryOff + 29] = (uint8_t)((fileSize >> 8) & 0xFF);
         dirBuf[entryOff + 30] = (uint8_t)((fileSize >> 16) & 0xFF);
         dirBuf[entryOff + 31] = (uint8_t)((fileSize >> 24) & 0xFF);
-        return WriteCluster(entryCl, dirBuf) ? (int32_t)len : -1;
+        if (!WriteCluster(entryCl, dirBuf)) return -1;
+        RecordDiskWriteBytes((int32_t)len);
+        return (int32_t)len;
     }
 }
 #include <fs/fat16.hpp>
@@ -773,6 +791,7 @@ int32_t FAT16::ReadFile(const int8_t* path, uint8_t* outBuf, uint32_t maxLen) {
             uint32_t nxt = NextCluster(cl);
             if (nxt >= 0xFFF8 || nxt == 0) break; cl = nxt;
         }
+        RecordDiskReadBytes((int32_t)read);
         return (int32_t)read;
     }
     return -1; // empty path or root

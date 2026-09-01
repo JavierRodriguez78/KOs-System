@@ -3,5 +3,10 @@
         "functional": "cpp",
         "*.tcc": "cpp"
     },
-    "C_Cpp.errorSquiggles": "disabled"
+    "C_Cpp.errorSquiggles": "disabled",
+    "cmake.useCMakePresets": "always",
+    "cmake.configurePreset": "debug-input-off",
+    "cmake.buildPreset": "debug-input-off-all",
+    "cmake.defaultConfigurePreset": "debug-input-off",
+    "cmake.defaultBuildPreset": "debug-input-off-all"
 }

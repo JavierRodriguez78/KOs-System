@@ -236,6 +236,8 @@ void ThreadManager::AddThreadEntry(Thread* thread, SystemThreadType type,
     entry->parent_id = parent_id;
     entry->is_system = is_system;
     entry->pid = 0; // default: no PID unless assigned by SpawnProcess
+    entry->disk_read_bytes = 0;
+    entry->disk_write_bytes = 0;
     entry->next = thread_registry;
     
     thread_registry = entry;
@@ -453,6 +455,24 @@ uint32_t ThreadManager::GetPid(uint32_t thread_id) {
     return e ? e->pid : 0;
 }
 
+void ThreadManager::RecordThreadDiskIO(uint32_t thread_id, uint32_t read_bytes, uint32_t write_bytes) {
+    if (thread_id == 0 || (!read_bytes && !write_bytes)) return;
+    LockGuard lock(*manager_mutex);
+    ThreadEntry* e = FindThreadEntry(thread_id);
+    if (!e) return;
+    e->disk_read_bytes += read_bytes;
+    e->disk_write_bytes += write_bytes;
+}
+
+bool ThreadManager::GetThreadDiskIO(uint32_t thread_id, uint64_t& out_read_bytes, uint64_t& out_write_bytes) {
+    LockGuard lock(*manager_mutex);
+    ThreadEntry* e = FindThreadEntry(thread_id);
+    if (!e) return false;
+    out_read_bytes = e->disk_read_bytes;
+    out_write_bytes = e->disk_write_bytes;
+    return true;
+}
+
 // System thread implementations
 
 extern "C" void kernel_main_thread() {
@@ -540,9 +560,20 @@ namespace kos::process::ThreadManagerAPI {
     }
     
     void StartMultitasking() {
-        if (g_thread_manager) {
-            g_thread_manager->StartMultitasking();
+        // Core init may defer thread-manager bootstrap; initialize lazily here.
+        if (!g_thread_manager) {
+            if (!InitializeThreading()) {
+                Logger::LogStatus("ThreadManagerAPI::StartMultitasking failed to initialize threading", false);
+                return;
+            }
+        } else if (!g_thread_manager->IsThreadingActive()) {
+            if (!g_thread_manager->Initialize()) {
+                Logger::LogStatus("ThreadManagerAPI::StartMultitasking failed to activate threading", false);
+                return;
+            }
         }
+
+        g_thread_manager->StartMultitasking();
     }
     
     uint32_t CreateThread(void* entry_point, uint32_t stack_size,

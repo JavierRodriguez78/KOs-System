@@ -264,10 +264,11 @@ static uint8_t _ec_read(uint8_t reg) {
 static int32_t _acpi_ec_battery_percent() {
     if (!_ec_present()) return -1;
 
-    // Battery Status byte: bit 0 = present
+    // Read status primarily to validate EC responsiveness.
+    // Some firmware exposes different status-bit semantics, so do not reject
+    // solely by "present" flag here.
     uint8_t bst = _ec_read(0x00u);
     if (bst == 0xFFu) return -1;        // EC timed out
-    if (!(bst & 0x01u)) return -1;      // no battery
 
     // Remaining capacity — 16-bit LE at registers 0x02/0x03
     uint8_t rem_lo = _ec_read(0x02u);
