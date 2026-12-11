@@ -13,30 +13,9 @@
 #include <ui/input.hpp>
 #include <kernel/globals.hpp>
 #include <services/service_manager.hpp>
+#include <ui/theme.hpp>
 
 namespace kos { namespace ui {
-
-static void FillCheckerRect(uint32_t x, uint32_t y, uint32_t w, uint32_t h,
-                            uint32_t cA, uint32_t cB, uint32_t cell) {
-    if (cell == 0) cell = 1;
-    for (uint32_t j = 0; j < h; ++j) {
-        uint32_t i = 0;
-        while (i < w) {
-            uint32_t tx = (x + i) / cell;
-            uint32_t ty = (y + j) / cell;
-            uint32_t color = ((tx + ty) & 1u) ? cA : cB;
-            uint32_t segLen = 1;
-            while (i + segLen < w) {
-                uint32_t nextTx = (x + i + segLen) / cell;
-                uint32_t nextColor = ((nextTx + ty) & 1u) ? cA : cB;
-                if (nextColor != color) break;
-                ++segLen;
-            }
-            kos::gfx::Compositor::FillRect(x + i, y + j, segLen, 1, color);
-            i += segLen;
-        }
-    }
-}
 
 static void DrawGlyphScaled(uint32_t x, uint32_t y, const uint8_t* glyph,
                             uint32_t fg, uint32_t shadow, uint32_t scale) {
@@ -157,13 +136,12 @@ void ClockComponent::Render() {
     BufPutDec2(dateBuf, sizeof(dateBuf), dp, month); BufPutChar(dateBuf, sizeof(dateBuf), dp, '-');
     BufPutDec2(dateBuf, sizeof(dateBuf), dp, day); BufTerminate(dateBuf, sizeof(dateBuf), dp);
 
-    constexpr uint32_t kPhosphor       = 0xFF39FF14u;
-    constexpr uint32_t kPhosphorDim    = 0xFF1A7A08u;
-    constexpr uint32_t kPhosphorShadow = 0xFF041400u;
-    constexpr uint32_t kBgA = 0xFF020A02u;
-    constexpr uint32_t kBgB = 0xFF030C03u;
-    constexpr uint32_t kBorderTop = 0xFF22AA22u;
-    constexpr uint32_t kBorderBot = 0xFF001000u;
+    constexpr uint32_t kPhosphor       = theme::kTextPrimary;
+    constexpr uint32_t kPhosphorDim    = theme::kTextSecondary;
+    constexpr uint32_t kPhosphorShadow = 0xFF0A0E15u;
+    constexpr uint32_t kBgA = theme::kSurface;
+    constexpr uint32_t kBorderTop = theme::kBorderStrong;
+    constexpr uint32_t kBorderBot = theme::kBorder;
     constexpr uint32_t kScale = 2u;
     constexpr uint32_t kGlyphW2 = 8u * kScale;
 
@@ -171,7 +149,7 @@ void ClockComponent::Render() {
     uint32_t cw = d.w > 2 ? d.w - 2 : d.w;
     uint32_t ch = d.h > 2 ? d.h - 2 : d.h;
 
-    FillCheckerRect(cx, cy, cw, ch, kBgA, kBgB, 2);
+    kos::gfx::Compositor::FillRect(cx, cy, cw, ch, kBgA);
     DrawFrameRect(cx, cy, cw, ch, kBorderTop, kBorderBot);
 
     const uint32_t padY = 4u;
@@ -209,22 +187,21 @@ void SystemHudComponent::Render() {
     kos::gfx::WindowDesc d;
     if (!kos::ui::GetWindowDesc(wid, d)) return;
 
-    constexpr uint32_t kGreen    = 0xFF39FF14u;
-    constexpr uint32_t kYellow   = 0xFFF2E85Cu;
-    constexpr uint32_t kRed      = 0xFFFF5C5Cu;
-    constexpr uint32_t kFgDim    = 0xFF1A7A08u;
-    constexpr uint32_t kShadow   = 0xFF041400u;
-    constexpr uint32_t kBgA      = 0xFF020A02u;
-    constexpr uint32_t kBgB      = 0xFF030C03u;
-    constexpr uint32_t kBorderHi = 0xFF22AA22u;
-    constexpr uint32_t kBorderLo = 0xFF001000u;
-    constexpr uint32_t kBarBg    = 0xFF0A170Au;
+    constexpr uint32_t kGreen    = theme::kOk;
+    constexpr uint32_t kYellow   = theme::kWarn;
+    constexpr uint32_t kRed      = theme::kDanger;
+    constexpr uint32_t kFgDim    = theme::kTextMuted;
+    constexpr uint32_t kShadow   = 0;
+    constexpr uint32_t kBgA      = theme::kSurface;
+    constexpr uint32_t kBorderHi = theme::kBorderStrong;
+    constexpr uint32_t kBorderLo = theme::kBorder;
+    constexpr uint32_t kBarBg    = 0xFF0E131Bu;
 
     uint32_t cx = d.x + 1, cy = d.y + 1;
     uint32_t cw = d.w > 2 ? d.w - 2 : d.w;
     uint32_t ch = d.h > 2 ? d.h - 2 : d.h;
 
-    FillCheckerRect(cx, cy, cw, ch, kBgA, kBgB, 2);
+    kos::gfx::Compositor::FillRect(cx, cy, cw, ch, kBgA);
     DrawFrameRect(cx, cy, cw, ch, kBorderHi, kBorderLo);
 
     bool doSample = false;
@@ -331,10 +308,7 @@ void SystemHudComponent::Render() {
                               uint32_t history_head, uint32_t fg, bool enabled) {
         if (w < 2u || h < 2u || !history || history_len == 0u) return;
         kos::gfx::Compositor::FillRect(x, y, w, h, kBarBg);
-        kos::gfx::Compositor::FillRect(x, y, w, 1, kBorderHi);
-        kos::gfx::Compositor::FillRect(x, y + h - 1, w, 1, kBorderLo);
-        kos::gfx::Compositor::FillRect(x, y, 1, h, kBorderHi);
-        kos::gfx::Compositor::FillRect(x + w - 1, y, 1, h, kBorderLo);
+        DrawFrameRect(x, y, w, h, kBorderLo, kBorderLo);
 
         if (!enabled || w <= 2u || h <= 2u) return;
 
@@ -366,11 +340,7 @@ void SystemHudComponent::Render() {
     char line2[64]; uint32_t p2 = 0;
     BufPutStr(line2, sizeof(line2), p2, "MEM: ");
     BufPutDec(line2, sizeof(line2), p2, last_mem_pct_);
-    BufPutStr(line2, sizeof(line2), p2, "% H:");
-    BufPutDec(line2, sizeof(line2), p2, last_heap_used_ / 1024u);
-    BufPutChar(line2, sizeof(line2), p2, '/');
-    BufPutDec(line2, sizeof(line2), p2, last_heap_size_ / 1024u);
-    BufPutChar(line2, sizeof(line2), p2, 'K');
+    BufPutChar(line2, sizeof(line2), p2, '%');
     BufTerminate(line2, sizeof(line2), p2);
 
     char line3[24]; uint32_t p3 = 0;
@@ -829,35 +799,33 @@ void HardwareInfoComponent::Render() {
         refresh_ticks_ = 1u;
     }
 
-    constexpr uint32_t kBgA = 0xFF0B1220u;
-    constexpr uint32_t kBgB = 0xFF0E1628u;
-    constexpr uint32_t kPanel = 0xFF101D35u;
-    constexpr uint32_t kBorderHi = 0xFF6EA1EAu;
-    constexpr uint32_t kBorderLo = 0xFF163863u;
-    constexpr uint32_t kFg = 0xFFEAF4FFu;
-    constexpr uint32_t kLabel = 0xFF9FC0E8u;
-    constexpr uint32_t kShadow = 0xFF04070Fu;
-    constexpr uint32_t kBtn = 0xFF1B3258u;
+    constexpr uint32_t kBgA = theme::kSurface;
+    constexpr uint32_t kPanel = 0xFF1A2130u;
+    constexpr uint32_t kBorderHi = theme::kBorderStrong;
+    constexpr uint32_t kBorderLo = theme::kBorder;
+    constexpr uint32_t kFg = theme::kTextPrimary;
+    constexpr uint32_t kLabel = theme::kTextSecondary;
+    constexpr uint32_t kShadow = 0xFF0A0E15u;
+    constexpr uint32_t kBtn = theme::kSurfaceRaised;
 
     uint32_t cx, cy, cw, ch, tabX, tabY, tabW;
     if (!GetTabLayout(d, cx, cy, cw, ch, tabX, tabY, tabW)) return;
 
-    FillCheckerRect(cx, cy, cw, ch, kBgA, kBgB, 2);
+    kos::gfx::Compositor::FillRect(cx, cy, cw, ch, kBgA);
     DrawFrameRect(cx, cy, cw, ch, kBorderHi, kBorderLo);
 
     for (uint32_t ti = 0; ti < kHwTabs; ++ti) {
         uint32_t tx = tabX + ti * tabW;
         bool active = (ti == static_cast<uint32_t>(active_tab_));
-        uint32_t a = active ? 0xFF2F5CA0u : 0xFF1A2A49u;
-        uint32_t b = active ? 0xFF3A6DB8u : 0xFF1D3258u;
-        FillCheckerRect(tx, tabY, tabW - 1u, kHwTabStripH, a, b, 2);
-        kos::gfx::Compositor::FillRect(tx, tabY, tabW - 1u, 1u, kBorderHi);
-        kos::gfx::Compositor::FillRect(tx, tabY + kHwTabStripH - 1u, tabW - 1u, 1u, kBorderLo);
+        uint32_t tabBg = active ? theme::kTaskBtnFocused : theme::kSurfaceRaised;
+        kos::gfx::Compositor::FillRect(tx, tabY, tabW - 1u, kHwTabStripH, tabBg);
+        kos::gfx::Compositor::FillRect(tx, tabY + kHwTabStripH - (active ? 2u : 1u), tabW - 1u,
+                                       active ? 2u : 1u, active ? theme::kAccent : kBorderLo);
         const char* name = kTabTitles[ti];
         uint32_t len = 0; while (name[len]) ++len;
         uint32_t nameX = tx + ((tabW > len * 8u) ? ((tabW - len * 8u) / 2u) : 2u);
         DrawText8x8Shadowed(nameX, tabY + 5u, name,
-                            active ? 0xFFFFFFFFu : 0xFFC7DCF7u, kShadow);
+                            active ? 0xFFFFFFFFu : theme::kTextSecondary, kShadow);
     }
 
     uint32_t panelX = cx + 6u;
@@ -865,7 +833,7 @@ void HardwareInfoComponent::Render() {
     uint32_t panelW = (cw > 12u) ? (cw - 12u) : 0u;
     uint32_t panelH = (cy + ch > panelY + 6u) ? ((cy + ch) - panelY - 6u) : 0u;
     if (panelW < 10u || panelH < 10u) return;
-    FillCheckerRect(panelX, panelY, panelW, panelH, kPanel, 0xFF13233Fu, 2);
+    kos::gfx::Compositor::FillRect(panelX, panelY, panelW, panelH, kPanel);
     DrawFrameRect(panelX, panelY, panelW, panelH, kBorderHi, kBorderLo);
 
     pci_btns_visible_ = false;
@@ -879,8 +847,8 @@ void HardwareInfoComponent::Render() {
         pci_prev_btn_ = {prevX, by, btnW, btnH};
         pci_next_btn_ = {nextX, by, btnW, btnH};
         pci_btns_visible_ = true;
-        FillCheckerRect(prevX, by, btnW, btnH, kBtn, 0xFF25406Du, 2);
-        FillCheckerRect(nextX, by, btnW, btnH, kBtn, 0xFF25406Du, 2);
+        kos::gfx::Compositor::FillRect(prevX, by, btnW, btnH, kBtn);
+        kos::gfx::Compositor::FillRect(nextX, by, btnW, btnH, kBtn);
     }
 
     uint32_t textX = panelX + 6u;
@@ -1067,21 +1035,20 @@ void FileBrowserComponent::Render() {
 
     if (needs_refresh_) RefreshEntries();
 
-    constexpr uint32_t kBgA      = 0xFF0F1320u;
-    constexpr uint32_t kBgB      = 0xFF121728u;
-    constexpr uint32_t kHdrBg    = 0xFF141C30u;
-    constexpr uint32_t kSideBg   = 0xFF0C1022u;
-    constexpr uint32_t kSideAct  = 0xFF1E3158u;
-    constexpr uint32_t kPanel    = 0xFF111928u;
-    constexpr uint32_t kSelBg    = 0xFF1A3A6Au;
-    constexpr uint32_t kBorderHi = 0xFF4A6A9Au;
-    constexpr uint32_t kBorderLo = 0xFF1E2E50u;
-    constexpr uint32_t kFgDir    = 0xFFFFB84Du;
-    constexpr uint32_t kFgFile   = 0xFFB8CDE8u;
-    constexpr uint32_t kFgPath   = 0xFF7AAED8u;
-    constexpr uint32_t kFgText   = 0xFFE0EAFFu;
-    constexpr uint32_t kShadow   = 0xFF04070Fu;
-    constexpr uint32_t kBtn      = 0xFF1B3258u;
+    constexpr uint32_t kBgA      = theme::kSurface;
+    constexpr uint32_t kHdrBg    = 0xFF1A2130u;
+    constexpr uint32_t kSideBg   = 0xFF121821u;
+    constexpr uint32_t kSideAct  = theme::kTaskBtnFocused;
+    constexpr uint32_t kPanel    = 0xFF141A24u;
+    constexpr uint32_t kSelBg    = 0xFF27406Au;
+    constexpr uint32_t kBorderHi = theme::kBorderStrong;
+    constexpr uint32_t kBorderLo = theme::kBorder;
+    constexpr uint32_t kFgDir    = 0xFFFBBF4Bu;
+    constexpr uint32_t kFgFile   = theme::kTextPrimary;
+    constexpr uint32_t kFgPath   = theme::kTextSecondary;
+    constexpr uint32_t kFgText   = theme::kTextPrimary;
+    constexpr uint32_t kShadow   = 0xFF0A0E15u;
+    constexpr uint32_t kBtn      = theme::kSurfaceRaised;
 
     const uint32_t flags = kos::ui::GetWindowFlags(wid);
     const bool frameless = (flags & kos::ui::WF_Frameless) != 0u;
@@ -1093,7 +1060,7 @@ void FileBrowserComponent::Render() {
         : ((d.h > kos::ui::TitleBarHeight() + 2u) ? (d.h - kos::ui::TitleBarHeight() - 2u) : 0u);
     if (cw < 120u || ch < 80u) return;
 
-    FillCheckerRect(cx, cy, cw, ch, kBgA, kBgB, 2);
+    kos::gfx::Compositor::FillRect(cx, cy, cw, ch, kBgA);
     DrawFrameRect(cx, cy, cw, ch, kBorderHi, kBorderLo);
 
     const uint32_t hdrX = cx + 1u;
@@ -1159,7 +1126,7 @@ void FileBrowserComponent::Render() {
     const uint32_t mainX = sideX + sideW + 1u;
     const uint32_t mainW = (cx + cw > mainX + 4u) ? (cx + cw - mainX - 2u) : 0u;
     if (mainW < 20u) return;
-    FillCheckerRect(mainX, bodyY, mainW, bodyH, kPanel, 0xFF0E1828u, 2);
+    kos::gfx::Compositor::FillRect(mainX, bodyY, mainW, bodyH, kPanel);
     kos::gfx::Compositor::FillRect(mainX, bodyY, mainW, 1, kBorderHi);
 
     pager_visible_ = false;
@@ -1178,8 +1145,8 @@ void FileBrowserComponent::Render() {
         prev_btn_ = {prevX, by, btnW, btnH};
         next_btn_ = {nextX, by, btnW, btnH};
         pager_visible_ = true;
-        FillCheckerRect(prevX, by, btnW, btnH, kBtn, 0xFF25406Du, 2);
-        FillCheckerRect(nextX, by, btnW, btnH, kBtn, 0xFF25406Du, 2);
+        kos::gfx::Compositor::FillRect(prevX, by, btnW, btnH, kBtn);
+        kos::gfx::Compositor::FillRect(nextX, by, btnW, btnH, kBtn);
         kos::gfx::Compositor::FillRect(prevX, by, btnW, 1, kBorderHi);
         kos::gfx::Compositor::FillRect(nextX, by, btnW, 1, kBorderHi);
         const char* pl = "< Prev";
@@ -1433,15 +1400,15 @@ void AppMenuComponent::Render() {
     kos::gfx::WindowDesc d;
     if (!kos::ui::GetWindowDesc(wid, d)) return;
 
-    constexpr uint32_t kBgMain = 0xFF1A1A20u;
-    constexpr uint32_t kBgHi = 0xFF2E3E50u;
-    constexpr uint32_t kTextNormal = 0xFFE0E0E0u;
+    constexpr uint32_t kBgMain = theme::kSurface;
+    constexpr uint32_t kBgHi = theme::kTaskBtnFocused;
+    constexpr uint32_t kTextNormal = theme::kTextPrimary;
     constexpr uint32_t kTextHi = 0xFFFFFFFFu;
-    constexpr uint32_t kBorder = 0xFF4A4A50u;
+    constexpr uint32_t kBorder = theme::kBorderStrong;
 
     // Draw background
-    FillCheckerRect(d.x + 1, d.y + 1, d.w > 2 ? d.w - 2 : d.w, d.h > 2 ? d.h - 2 : d.h,
-                    0xFF1A1A20u, 0xFF0F0F15u, 2);
+    kos::gfx::Compositor::FillRect(d.x + 1, d.y + 1, d.w > 2 ? d.w - 2 : d.w, d.h > 2 ? d.h - 2 : d.h,
+                                   kBgMain);
 
     uint32_t cx = d.x + 1;
     uint32_t cy = d.y + 1;

@@ -26,6 +26,11 @@ public:
             kos::lib::serial_write("\n");
         }
     }
+    virtual void OnMouseAbsolute(int32_t x, int32_t y) override {
+        if (!kos::gfx::IsAvailable()) return;
+        kos::ui::SetCursorPos(x, y);
+        ++kos::g_mouse_ui_moves;
+    }
     virtual void OnMouseDown(uint8_t button) override {
         if (!kos::gfx::IsAvailable()) return;
         kos::ui::MouseButtonDown(button);

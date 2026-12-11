@@ -23,3 +23,8 @@ void MouseEventHandler::OnMouseMove(int x, int y)
 
 };
 
+
+void MouseEventHandler::OnMouseAbsolute(int32_t x, int32_t y)
+{
+
+};

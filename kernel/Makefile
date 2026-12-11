@@ -650,6 +650,58 @@ tree.elf/fast:
 .PHONY : tree.elf/fast
 
 #=============================================================================
+# Target rules for targets named process_monitor_app_obj
+
+# Build rule for target.
+process_monitor_app_obj: cmake_check_build_system
+	$(MAKE) $(MAKESILENT) -f CMakeFiles/Makefile2 process_monitor_app_obj
+.PHONY : process_monitor_app_obj
+
+# fast build rule for target.
+process_monitor_app_obj/fast:
+	$(MAKE) $(MAKESILENT) -f kernel/cmake/CMakeFiles/process_monitor_app_obj.dir/build.make kernel/cmake/CMakeFiles/process_monitor_app_obj.dir/build
+.PHONY : process_monitor_app_obj/fast
+
+#=============================================================================
+# Target rules for targets named process_monitor_app.elf
+
+# Build rule for target.
+process_monitor_app.elf: cmake_check_build_system
+	$(MAKE) $(MAKESILENT) -f CMakeFiles/Makefile2 process_monitor_app.elf
+.PHONY : process_monitor_app.elf
+
+# fast build rule for target.
+process_monitor_app.elf/fast:
+	$(MAKE) $(MAKESILENT) -f kernel/cmake/CMakeFiles/process_monitor_app.elf.dir/build.make kernel/cmake/CMakeFiles/process_monitor_app.elf.dir/build
+.PHONY : process_monitor_app.elf/fast
+
+#=============================================================================
+# Target rules for targets named hardware_info_app_obj
+
+# Build rule for target.
+hardware_info_app_obj: cmake_check_build_system
+	$(MAKE) $(MAKESILENT) -f CMakeFiles/Makefile2 hardware_info_app_obj
+.PHONY : hardware_info_app_obj
+
+# fast build rule for target.
+hardware_info_app_obj/fast:
+	$(MAKE) $(MAKESILENT) -f kernel/cmake/CMakeFiles/hardware_info_app_obj.dir/build.make kernel/cmake/CMakeFiles/hardware_info_app_obj.dir/build
+.PHONY : hardware_info_app_obj/fast
+
+#=============================================================================
+# Target rules for targets named hardware_info_app.elf
+
+# Build rule for target.
+hardware_info_app.elf: cmake_check_build_system
+	$(MAKE) $(MAKESILENT) -f CMakeFiles/Makefile2 hardware_info_app.elf
+.PHONY : hardware_info_app.elf
+
+# fast build rule for target.
+hardware_info_app.elf/fast:
+	$(MAKE) $(MAKESILENT) -f kernel/cmake/CMakeFiles/hardware_info_app.elf.dir/build.make kernel/cmake/CMakeFiles/hardware_info_app.elf.dir/build
+.PHONY : hardware_info_app.elf/fast
+
+#=============================================================================
 # Target rules for targets named lscpu_obj
 
 # Build rule for target.
@@ -1007,6 +1059,7 @@ help:
 	@echo "... echo.elf"
 	@echo "... free.elf"
 	@echo "... gdb"
+	@echo "... hardware_info_app.elf"
 	@echo "... hello.elf"
 	@echo "... ifconfig.elf"
 	@echo "... init.elf"
@@ -1020,6 +1073,7 @@ help:
 	@echo "... mkdir.elf"
 	@echo "... mv.elf"
 	@echo "... ping.elf"
+	@echo "... process_monitor_app.elf"
 	@echo "... pwd.elf"
 	@echo "... qemu"
 	@echo "... qemu-gtk"
@@ -1043,6 +1097,7 @@ help:
 	@echo "... date_obj"
 	@echo "... echo_obj"
 	@echo "... free_obj"
+	@echo "... hardware_info_app_obj"
 	@echo "... hello_obj"
 	@echo "... ifconfig_obj"
 	@echo "... init_obj"
@@ -1055,6 +1110,7 @@ help:
 	@echo "... mkdir_obj"
 	@echo "... mv_obj"
 	@echo "... ping_obj"
+	@echo "... process_monitor_app_obj"
 	@echo "... pwd_obj"
 	@echo "... reboot_obj"
 	@echo "... shutdown_obj"

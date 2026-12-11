@@ -26,16 +26,27 @@ namespace kos {
 
             // Begin a new frame (clears backbuffer with wallpaper color)
             static void BeginFrame(uint32_t wallpaper);
-            // Draw a simple window (solid fill + border + optional title bar)
-            static void DrawWindow(const WindowDesc& win);
+            // Draw window chrome: drop shadow, frame, title bar and control buttons.
+            // `focused` selects the active/inactive title bar style.
+            static void DrawWindow(const WindowDesc& win, bool focused = true);
             // Present backbuffer to the real framebuffer
             static void EndFrame();
 
-            // Draw a single 8x8 glyph into backbuffer at x,y with fg/bg colors (ARGB)
+            // Draw a single 8x8 glyph into backbuffer at x,y with fg/bg colors (ARGB).
+            // A bgARGB with zero alpha (e.g. 0) leaves background pixels untouched.
             static void DrawGlyph8x8(uint32_t x, uint32_t y, const uint8_t glyph[8], uint32_t fgARGB, uint32_t bgARGB);
 
             // Fill a rectangle in backbuffer with a solid color (clamped to screen)
             static void FillRect(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t color);
+
+            // Fill a rectangle with a vertical gradient from `top` to `bottom` (respects clip)
+            static void FillGradientV(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t top, uint32_t bottom);
+
+            // Darken already-drawn pixels in a rectangle; amount 0..255 (255 = black). Respects clip.
+            static void DarkenRect(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t amount);
+
+            // Soft drop shadow along the right and bottom edges of a rectangle.
+            static void DrawDropShadow(uint32_t x, uint32_t y, uint32_t w, uint32_t h);
 
             // Clip drawing operations to a window client region.
             static void SetClipRect(uint32_t x, uint32_t y, uint32_t w, uint32_t h);

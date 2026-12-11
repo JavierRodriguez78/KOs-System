@@ -107,7 +107,9 @@ set(KERNEL_BIN ${CMAKE_BINARY_DIR}/mykernel.bin)
 add_custom_command(
     OUTPUT ${KERNEL_BIN}
     COMMAND ld -melf_i386 -T ${KOS_ROOT_DIR}/linker.ld -o ${KERNEL_BIN} $<TARGET_OBJECTS:kernel_objs>
-    DEPENDS kernel_objs ${KOS_ROOT_DIR}/linker.ld
+    # Depend on the object files themselves (not only the target) so the
+    # kernel is relinked whenever any source file is recompiled.
+    DEPENDS kernel_objs $<TARGET_OBJECTS:kernel_objs> ${KOS_ROOT_DIR}/linker.ld
     VERBATIM
     COMMAND_EXPAND_LISTS
 )
@@ -240,7 +242,7 @@ add_custom_command(
     COMMAND ${CMAKE_COMMAND} -E copy ${KERNEL_BIN} ${ISO_BOOT_DIR}/mykernel.bin
     COMMAND ${CMAKE_COMMAND} -E copy ${KOS_ROOT_DIR}/arch/x86/boot/grub-cmake.cfg ${ISO_GRUB_DIR}/grub.cfg
     COMMAND grub-mkrescue --output=${ISO_OUT} ${ISO_DIR}
-    DEPENDS kernel_bin ${KOS_ROOT_DIR}/arch/x86/boot/grub-cmake.cfg
+    DEPENDS kernel_bin ${KERNEL_BIN} ${KOS_ROOT_DIR}/arch/x86/boot/grub-cmake.cfg
     VERBATIM
 )
 

@@ -39,6 +39,12 @@ namespace kos{
                     * @brief Called when the mouse is moved.
                     */
                     virtual void OnMouseMove(int32_t x, int32_t y);
+
+                    /*
+                    * @brief Called when an absolute pointing device reports a position.
+                    * @param x,y Cursor position in framebuffer pixels.
+                    */
+                    virtual void OnMouseAbsolute(int32_t x, int32_t y);
             };
         }
     }

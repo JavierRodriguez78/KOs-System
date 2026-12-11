@@ -55,10 +55,10 @@ private:
     // UI Constants
     static const uint32_t COLUMN_WIDTH = 15;
     static const uint32_t ROW_HEIGHT = 10;
-    static const uint32_t TEXT_COLOR = 0xFFFFFFFFu;      // White
-    static const uint32_t BG_COLOR = 0xFF1F1F2Eu;        // Dark background
-    static const uint32_t HEADER_COLOR = 0xFF4B5563u;    // Gray header
-    static const uint32_t SELECT_COLOR = 0xFF3B82F6u;    // Blue selection
+    static const uint32_t TEXT_COLOR = 0xFFE2E8F0u;      // theme::kTextPrimary
+    static const uint32_t BG_COLOR = 0xFF161C27u;        // theme::kSurface
+    static const uint32_t HEADER_COLOR = 0xFF232C3Bu;    // Muted header
+    static const uint32_t SELECT_COLOR = 0xFF2B4A7Au;    // Muted accent selection
     static const uint32_t PADDING = 8;
     
     // Helper functions

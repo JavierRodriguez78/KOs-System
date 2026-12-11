@@ -34,6 +34,7 @@
 #include <ui/window_registry.hpp>
 #include <ui/component.hpp>
 #include <ui/system_components.hpp>
+#include <ui/theme.hpp>
 using namespace kos::services;
 
 namespace kos { namespace services {
@@ -426,8 +427,6 @@ static void DispatchQueuedInputEvents() {
     }
 }
 
-static void FillCheckerRect(uint32_t x, uint32_t y, uint32_t w, uint32_t h,
-                            uint32_t cA, uint32_t cB, uint32_t cell = 2);
 static bool TryReadBatteryPercent(uint8_t& outPct) {
     int32_t pct = kos::sys::get_battery_percent();
     if (pct < 0 || pct > 100) return false;
@@ -435,76 +434,28 @@ static bool TryReadBatteryPercent(uint8_t& outPct) {
     return true;
 }
 
-static uint8_t blend8(uint8_t a, uint8_t b, uint32_t t, uint32_t max) {
-    if (max == 0) return b;
-    return static_cast<uint8_t>((static_cast<uint32_t>(a) * (max - t) + static_cast<uint32_t>(b) * t) / max);
-}
-
-static void FillCheckerRect(uint32_t x, uint32_t y, uint32_t w, uint32_t h,
-                            uint32_t cA, uint32_t cB, uint32_t cell) {
-    if (cell == 0) cell = 1;
-    // Optimized: group horizontal segments of the same color
-    for (uint32_t j = 0; j < h; ++j) {
-        uint32_t i = 0;
-        while (i < w) {
-            uint32_t tx = (x + i) / cell;
-            uint32_t ty = (y + j) / cell;
-            uint32_t color = ((tx + ty) & 1u) ? cA : cB;
-            uint32_t seg_len = 1;
-            while (i + seg_len < w) {
-                uint32_t next_tx = (x + i + seg_len) / cell;
-                uint32_t next_color = ((next_tx + ty) & 1u) ? cA : cB;
-                if (next_color != color) break;
-                ++seg_len;
-            }
-
-            kos::gfx::Compositor::FillRect(x + i, y + j, seg_len, 1, color);
-            i += seg_len;
-        }
-    }
-}
-
 static void RenderLoginBackdrop() {
     const auto& fb = kos::gfx::GetInfo();
     if (fb.width == 0 || fb.height == 0) return;
-
-    constexpr uint32_t kTop = 0xFF140A3Eu;
-    constexpr uint32_t kBottom = 0xFF2C1A68u;
-    constexpr uint32_t kGlowA = 0xFF2E6BAAu;
-    constexpr uint32_t kGlowB = 0xFF4A8DD2u;
-
-    for (uint32_t y = 0; y < fb.height; ++y) {
-        uint8_t r = blend8(static_cast<uint8_t>((kTop >> 16) & 0xFFu), static_cast<uint8_t>((kBottom >> 16) & 0xFFu), y, fb.height - 1);
-        uint8_t g = blend8(static_cast<uint8_t>((kTop >> 8) & 0xFFu), static_cast<uint8_t>((kBottom >> 8) & 0xFFu), y, fb.height - 1);
-        uint8_t b = blend8(static_cast<uint8_t>(kTop & 0xFFu), static_cast<uint8_t>(kBottom & 0xFFu), y, fb.height - 1);
-        r = static_cast<uint8_t>(r & 0xE0u);
-        g = static_cast<uint8_t>(g & 0xE0u);
-        b = static_cast<uint8_t>(b & 0xC0u);
-        if (y & 1u) {
-            if (r > 8u) r = static_cast<uint8_t>(r - 8u);
-            if (g > 8u) g = static_cast<uint8_t>(g - 8u);
-            if (b > 8u) b = static_cast<uint8_t>(b - 8u);
-        }
-        kos::gfx::Compositor::FillRect(0, y, fb.width, 1, 0xFF000000u | (static_cast<uint32_t>(r) << 16) |
-                                                      (static_cast<uint32_t>(g) << 8) | static_cast<uint32_t>(b));
-    }
-
-    uint32_t glowY = (fb.height * 4u) / 5u;
-    for (uint32_t i = 0; i < 4; ++i) {
-        uint32_t w = (fb.width / 6u) + i * (fb.width / 18u);
-        uint32_t h = 10u + i * 6u;
-        uint32_t x = (fb.width > w) ? ((fb.width - w) / 2u) : 0u;
-        uint32_t y = (glowY > (i * 5u)) ? (glowY - i * 5u) : 0u;
-        uint32_t color = (i < 2) ? kGlowB : kGlowA;
-        kos::gfx::Compositor::FillRect(x, y, w, h, color);
-    }
-
-    for (uint32_t i = 0; i < 40; ++i) {
+    namespace theme = kos::ui::theme;
+    kos::gfx::Compositor::FillGradientV(0, 0, fb.width, fb.height, theme::kLoginTop, theme::kLoginBottom);
+    // A few faint stars in the upper part of the screen.
+    for (uint32_t i = 0; i < 48; ++i) {
         uint32_t x = (i * 131u + 17u) % fb.width;
-        uint32_t y = (i * 67u + 29u) % (fb.height > 120 ? fb.height - 120 : fb.height);
-        kos::gfx::Compositor::FillRect(x, y, 1, 1, 0x66C7DDFFu);
+        uint32_t y = (i * 67u + 29u) % (fb.height > 2u ? fb.height / 2u : fb.height);
+        kos::gfx::Compositor::FillRect(x, y, 1, 1, (i % 3u) ? 0xFF5B6B8Cu : 0xFF8FA3C8u);
     }
 }
+
+static void RenderDesktopBackdrop() {
+    const auto& fb = kos::gfx::GetInfo();
+    if (fb.width == 0 || fb.height == 0) return;
+    kos::gfx::Compositor::FillGradientV(0, 0, fb.width, fb.height,
+                                        kos::ui::theme::kDesktopTop, kos::ui::theme::kDesktopBottom);
+}
+
+// Debug status line (framebuffer/window/input stats) in the top-left corner.
+static constexpr bool kShowDebugOverlay = false;
 
 static void deferred_shell_thread_entry() {
     kos::console::ThreadedShellAPI::StartShell();
@@ -532,6 +483,35 @@ static constexpr uint32_t kTaskbarHeight = 22;
 static constexpr uint32_t kTaskbarPad = 4;
 static constexpr uint32_t kTaskButtonW = 120;
 static constexpr uint32_t kTaskButtonH = 18;
+
+enum class TaskBtnStyle : uint8_t { Normal, Focused, Minimized, Launcher };
+
+static void DrawTaskbarButton(uint32_t x, uint32_t y, uint32_t w, uint32_t h,
+                              const char* label, TaskBtnStyle style) {
+    namespace theme = kos::ui::theme;
+    uint32_t bg = theme::kTaskBtn;
+    uint32_t fg = theme::kTextPrimary;
+    if (style == TaskBtnStyle::Focused) bg = theme::kTaskBtnFocused;
+    else if (style == TaskBtnStyle::Minimized) { bg = theme::kTaskBtnMinimized; fg = theme::kTextMuted; }
+    else if (style == TaskBtnStyle::Launcher) fg = theme::kAccentHover;
+    kos::gfx::Compositor::FillRect(x, y, w, h, bg);
+    kos::gfx::Compositor::FillRect(x, y, w, 1, theme::kTaskbarEdge);
+    if (style == TaskBtnStyle::Focused && h > 2) {
+        kos::gfx::Compositor::FillRect(x + 2, y + h - 2, w > 4 ? w - 4 : w, 2, theme::kAccent);
+    }
+    if (!label) return;
+    uint32_t len = 0;
+    while (label[len]) ++len;
+    const uint32_t maxChars = (w > 12) ? (w - 12) / 8 : 0;
+    if (len > maxChars) len = maxChars;
+    // Launcher glyphs are centered; window titles are left-aligned.
+    const uint32_t tx = (style == TaskBtnStyle::Launcher) ? x + (w - len * 8) / 2 : x + 6;
+    const uint32_t ty = y + (h > 8 ? (h - 8) / 2 : 0);
+    for (uint32_t i = 0; i < len; ++i) {
+        char ch = label[i]; if (ch < 32 || ch > 127) ch = '?';
+        kos::gfx::Compositor::DrawGlyph8x8(tx + i * 8, ty, kos::gfx::kFont8x8Basic[ch - 32], fg, 0);
+    }
+}
 
 static void TaskbarRebootSystem() {
     if (app_reboot) {
@@ -581,16 +561,28 @@ static void BuildTaskbarButtons() {
         if (!kos::ui::GetWindowAt(i, wid, d, st, fl)) continue;
         if (wid == s_mouse_win_id || wid == s_clock_win_id || wid == s_system_hud_win_id) continue;
         TaskbarButtonGeom& b = s_taskButtons[s_taskButtonCount++];
-        b.x = x;
-        b.y = y;
         b.w = kTaskButtonW;
         b.h = kTaskButtonH;
         b.winId = wid;
         b.minimized = (st == kos::ui::WindowState::Minimized);
         b.focused = (wid == kos::ui::GetFocusedWindow());
-        x += kTaskButtonW + 4;
-        if (x + kTaskButtonW + kTaskbarPad + rebootW + 4 > fb.width) break;
     }
+    // Keep buttons in creation order (window ids are allocated incrementally) so
+    // they don't shuffle under the cursor whenever the z-order changes.
+    for (uint32_t i = 1; i < s_taskButtonCount; ++i) {
+        TaskbarButtonGeom t = s_taskButtons[i];
+        uint32_t j = i;
+        while (j > 0 && s_taskButtons[j - 1].winId > t.winId) { s_taskButtons[j] = s_taskButtons[j - 1]; --j; }
+        s_taskButtons[j] = t;
+    }
+    uint32_t visible = 0;
+    for (; visible < s_taskButtonCount; ++visible) {
+        if (x + kTaskButtonW + kTaskbarPad + rebootW + 4 > fb.width) break;
+        s_taskButtons[visible].x = x;
+        s_taskButtons[visible].y = y;
+        x += kTaskButtonW + 4;
+    }
+    s_taskButtonCount = visible;
 }
 
 static uint32_t TaskbarHitTest(int mx, int my) {
@@ -679,7 +671,7 @@ static void CreatePostLoginWindows() {
         uint32_t cw = 142, ch = 36;
         uint32_t cx = (fb.width > cw + 8u) ? fb.width - cw - 8u : 0u;
         uint32_t cy = 8u;
-        s_clock_win_id = kos::ui::CreateWindowEx(cx, cy, cw, ch, 0xFF020A02u, "Clock",
+        s_clock_win_id = kos::ui::CreateWindowEx(cx, cy, cw, ch, kos::ui::theme::kSurface, "Clock",
                              kos::ui::WindowRole::Utility,
                              kos::ui::WF_Frameless);
     }
@@ -692,7 +684,7 @@ static void CreatePostLoginWindows() {
         if (fb.width > (clockW + hudW + 24u)) {
             hx = fb.width - clockW - hudW - 16u;
         }
-        s_system_hud_win_id = kos::ui::CreateWindowEx(hx, 8u, hudW, hudH, 0xFF020A02u, "SystemHUD",
+        s_system_hud_win_id = kos::ui::CreateWindowEx(hx, 8u, hudW, hudH, kos::ui::theme::kSurface, "SystemHUD",
                                   kos::ui::WindowRole::Utility,
                                   kos::ui::WF_Frameless);
     }
@@ -708,7 +700,7 @@ static void CreatePostLoginWindows() {
 
     if (s_mouse_win_id == 0) {
         uint32_t w = 280, h = 56;
-        s_mouse_win_id = kos::ui::CreateWindowEx(kos::ui::kAutoCoord, kos::ui::kAutoCoord, w, h, 0xFF0F0F10u, "Mouse",
+        s_mouse_win_id = kos::ui::CreateWindowEx(kos::ui::kAutoCoord, kos::ui::kAutoCoord, w, h, kos::ui::theme::kSurface, "Mouse",
                              kos::ui::WindowRole::Utility,
                              kos::ui::WF_Minimizable | kos::ui::WF_Closable);
         if (s_mouse_win_id) {
@@ -754,7 +746,7 @@ static void CreatePostLoginWindows() {
     uint32_t hwW = leftColW;
 
     if (s_process_monitor_win_id == 0) {
-        s_process_monitor_win_id = kos::ui::CreateWindowEx(pmX, pmY, pmW, pmH, 0xFF1F1F2E, "System Process Monitor",
+        s_process_monitor_win_id = kos::ui::CreateWindowEx(pmX, pmY, pmW, pmH, kos::ui::theme::kSurface, "System Process Monitor",
                                  kos::ui::WindowRole::Normal,
                                  kos::ui::WF_Resizable | kos::ui::WF_Minimizable |
                                  kos::ui::WF_Maximizable | kos::ui::WF_Closable);
@@ -862,7 +854,7 @@ uint32_t WindowManager::SpawnTerminal(bool startMinimized) {
         while(ri){ title[bi++] = rev[--ri]; }
         title[bi]=0;
     }
-    uint32_t newId = kos::ui::CreateWindow(kos::ui::kAutoCoord, kos::ui::kAutoCoord, termW, termH, 0xFF000000u, title);
+    uint32_t newId = kos::ui::CreateWindow(kos::ui::kAutoCoord, kos::ui::kAutoCoord, termW, termH, 0xFF0E131Bu, title);
     if (!newId) return 0;
 
     // Close previous terminal window if any, then rebind renderer to new window.
@@ -960,7 +952,7 @@ bool WindowManager::Start() {
     // Create a login window first, before any terminal. This is blocking.
     {
         uint32_t w = 320, h = 380;
-        s_login_win_id = kos::ui::CreateWindowEx(kos::ui::kAutoCoord, kos::ui::kAutoCoord, w, h, 0xFF101012u, "Login",
+        s_login_win_id = kos::ui::CreateWindowEx(kos::ui::kAutoCoord, kos::ui::kAutoCoord, w, h, kos::ui::theme::kSurface, "Login",
                      kos::ui::WindowRole::Dialog, kos::ui::WF_Frameless, 0);
         if (s_login_win_id) {
             s_login_active = true;
@@ -985,9 +977,9 @@ bool WindowManager::Start() {
     s_file_browser_win_id = 0;
 
     // Draw an initial frame immediately so the window is visible even before the service ticker runs
-    const uint32_t wallpaper = 0xFF1E1E20u; // dark gray background
-    kos::gfx::Compositor::BeginFrame(s_login_active ? 0xFF16061Eu : wallpaper);
-    if (s_login_active) RenderLoginBackdrop();
+    const uint32_t wallpaper = kos::ui::theme::kDesktopBottom;
+    kos::gfx::Compositor::BeginFrame(wallpaper);
+    if (s_login_active) RenderLoginBackdrop(); else RenderDesktopBackdrop();
     kos::ui::RenderAll();
     // Render each window client strictly by z-order to keep stacking coherent.
     RenderWindowContentsByZOrder();
@@ -1001,7 +993,7 @@ bool WindowManager::Start() {
     }
     
     // DEBUG OVERLAY (early): show fb + window stats if no windows visible
-    if (!s_login_active) {
+    if (kShowDebugOverlay && !s_login_active) {
         const auto& fbinfo = kos::gfx::GetInfo();
         uint32_t winCount = kos::ui::GetWindowCount();
         bool term = kos::gfx::Terminal::IsActive();
@@ -1085,16 +1077,24 @@ void WindowManager::Tick() {
             TaskbarShutdownSystem();
         }
     } else {
-        // Taskbar gets first dibs on clicks; otherwise defer to UI interactions
-        if (left) {
-            uint32_t tbWin = TaskbarHitTest(mx, my);
+        // Taskbar gets first dibs on clicks; otherwise defer to UI interactions.
+        // Only react on the press edge: acting while the button is held would
+        // toggle restore/minimize every frame. A press that started on the
+        // taskbar is not forwarded to the windows underneath until release.
+        static bool s_press_on_taskbar = false;
+        if (!left) s_press_on_taskbar = false;
+        uint32_t tbWin = (left && !s_prev_left) ? TaskbarHitTest(mx, my) : 0;
+        if (tbWin) s_press_on_taskbar = true;
+        if (s_press_on_taskbar && !tbWin) {
+            // Button still held after a taskbar press: swallow.
+        } else if (tbWin) {
             if (tbWin == kTaskbarSpawnBtnId) {
                 WindowManager::SpawnTerminal();
             } else if (tbWin == kTaskbarAppBtnId) {
                 ShowAppMenuWindow();
             } else if (tbWin == kTaskbarRebootBtnId) {
                 TaskbarRebootSystem();
-            } else if (tbWin) {
+            } else {
                 if (kos::ui::GetWindowState(tbWin) == kos::ui::WindowState::Minimized) {
                     kos::ui::RestoreWindow(tbWin);
                     kos::ui::BringToFront(tbWin);
@@ -1107,8 +1107,6 @@ void WindowManager::Tick() {
                         kos::ui::SetFocusedWindow(tbWin);
                     }
                 }
-            } else {
-                kos::ui::UpdateInteractions();
             }
         } else {
             kos::ui::UpdateInteractions();
@@ -1284,9 +1282,9 @@ void WindowManager::Tick() {
         }
     }
 
-    const uint32_t wallpaper = 0xFF1E1E20u; // dark gray background
-    kos::gfx::Compositor::BeginFrame(s_login_active ? 0xFF16061Eu : wallpaper);
-    if (s_login_active) RenderLoginBackdrop();
+    const uint32_t wallpaper = kos::ui::theme::kDesktopBottom;
+    kos::gfx::Compositor::BeginFrame(wallpaper);
+    if (s_login_active) RenderLoginBackdrop(); else RenderDesktopBackdrop();
     // Render frame and contents in z-order
     kos::ui::RenderAll();
     RenderWindowContentsByZOrder();
@@ -1326,91 +1324,27 @@ void WindowManager::Tick() {
         BuildTaskbarButtons();
         const auto& fbinfo = kos::gfx::GetInfo();
         uint32_t barY = fbinfo.height - kTaskbarHeight;
-        // Retro 8-bit taskbar palette.
-        FillCheckerRect(0, barY, fbinfo.width, kTaskbarHeight, 0xFF122A52u, 0xFF153160u, 2);
-        kos::gfx::Compositor::FillRect(0, barY, fbinfo.width, 1, 0xFF8FC2FFu);
-        kos::gfx::Compositor::FillRect(0, barY + kTaskbarHeight - 1, fbinfo.width, 1, 0xFF00183Cu);
-        // Spawn '+' button at far left
-        {
-            uint32_t x = kTaskbarPad;
-            uint32_t y = barY + (kTaskbarHeight - kTaskButtonH)/2;
-            uint32_t w = 20, h = kTaskButtonH;
-            uint32_t base = 0xFF1E3E78u;
-            FillCheckerRect(x, y, w, h, base, 0xFF22488Au, 2);
-            // Outline
-            kos::gfx::Compositor::FillRect(x, y, w, 1, 0xFF8FC2FFu);
-            kos::gfx::Compositor::FillRect(x, y + h - 1, w, 1, 0xFF00183Cu);
-            kos::gfx::Compositor::FillRect(x, y, 1, h, 0xFF8FC2FFu);
-            kos::gfx::Compositor::FillRect(x + w - 1, y, 1, h, 0xFF00183Cu);
-            // Draw '+' centered using 8x8 glyphs: '+' is ASCII 0x2B
-            const uint8_t* glyph = kos::gfx::kFont8x8Basic['+' - 32];
-            uint32_t gx = x + (w/2) - 4;
-            uint32_t gy = y + (h/2) - 4;
-            kos::gfx::Compositor::DrawGlyph8x8(gx + 1, gy + 1, glyph, 0xFF0A1020u, base);
-            kos::gfx::Compositor::DrawGlyph8x8(gx, gy, glyph, 0xFFFFE26Fu, base);
-        }
-        // App launcher button ('A') next to '+'
-        {
-            uint32_t x = kTaskbarPad + 20 + 4;
-            uint32_t y = barY + (kTaskbarHeight - kTaskButtonH)/2;
-            uint32_t w = 20, h = kTaskButtonH;
-            uint32_t base = 0xFF1E3E78u;
-            FillCheckerRect(x, y, w, h, base, 0xFF22488Au, 2);
-            kos::gfx::Compositor::FillRect(x, y, w, 1, 0xFF8FC2FFu);
-            kos::gfx::Compositor::FillRect(x, y + h - 1, w, 1, 0xFF00183Cu);
-            kos::gfx::Compositor::FillRect(x, y, 1, h, 0xFF8FC2FFu);
-            kos::gfx::Compositor::FillRect(x + w - 1, y, 1, h, 0xFF00183Cu);
-            const uint8_t* glyph = kos::gfx::kFont8x8Basic['A' - 32];
-            uint32_t gx = x + (w/2) - 4;
-            uint32_t gy = y + (h/2) - 4;
-            kos::gfx::Compositor::DrawGlyph8x8(gx + 1, gy + 1, glyph, 0xFF0A1020u, base);
-            kos::gfx::Compositor::DrawGlyph8x8(gx, gy, glyph, 0xFFFFE26Fu, base);
-        }
-        // Reboot button at far right
-        {
-            uint32_t w = 28, h = kTaskButtonH;
-            uint32_t x = fbinfo.width - kTaskbarPad - w;
-            uint32_t y = barY + (kTaskbarHeight - h)/2;
-            uint32_t base = 0xFF1E3E78u;
-            FillCheckerRect(x, y, w, h, base, 0xFF22488Au, 2);
-            // Outline
-            kos::gfx::Compositor::FillRect(x, y, w, 1, 0xFF8FC2FFu);
-            kos::gfx::Compositor::FillRect(x, y + h - 1, w, 1, 0xFF00183Cu);
-            kos::gfx::Compositor::FillRect(x, y, 1, h, 0xFF8FC2FFu);
-            kos::gfx::Compositor::FillRect(x + w - 1, y, 1, h, 0xFF00183Cu);
-            // Draw "R" centered.
-            const uint8_t* glyph = kos::gfx::kFont8x8Basic['R' - 32];
-            uint32_t gx = x + (w/2) - 4;
-            uint32_t gy = y + (h/2) - 4;
-            kos::gfx::Compositor::DrawGlyph8x8(gx + 1, gy + 1, glyph, 0xFF0A1020u, base);
-            kos::gfx::Compositor::DrawGlyph8x8(gx, gy, glyph, 0xFFFFE26Fu, base);
-        }
-        // Render buttons
+        namespace theme = kos::ui::theme;
+        kos::gfx::Compositor::FillGradientV(0, barY, fbinfo.width, kTaskbarHeight,
+                                            theme::kTaskbarTop, theme::kTaskbarBottom);
+        kos::gfx::Compositor::FillRect(0, barY, fbinfo.width, 1, theme::kTaskbarEdge);
+        const uint32_t btnY = barY + (kTaskbarHeight - kTaskButtonH) / 2;
+        // Launcher buttons: '+' spawns a terminal, 'A' opens apps, 'R' reboots.
+        DrawTaskbarButton(kTaskbarPad, btnY, 20, kTaskButtonH, "+", TaskBtnStyle::Launcher);
+        DrawTaskbarButton(kTaskbarPad + 20 + 4, btnY, 20, kTaskButtonH, "A", TaskBtnStyle::Launcher);
+        DrawTaskbarButton(fbinfo.width - kTaskbarPad - 28, btnY, 28, kTaskButtonH, "R", TaskBtnStyle::Launcher);
+        // Window buttons
         for (uint32_t i=0;i<s_taskButtonCount;++i) {
             const auto& b = s_taskButtons[i];
-            uint32_t base = b.focused ? 0xFF2E5AA8u : (b.minimized ? 0xFF1A2D4Eu : 0xFF1E3E78u);
-            uint32_t alt = b.focused ? 0xFF3364B8u : (b.minimized ? 0xFF1D345Au : 0xFF22488Au);
-            FillCheckerRect(b.x, b.y, b.w, b.h, base, alt, 2);
-            // Outline
-            kos::gfx::Compositor::FillRect(b.x, b.y, b.w, 1, 0xFF8FC2FFu);
-            kos::gfx::Compositor::FillRect(b.x, b.y + b.h - 1, b.w, 1, 0xFF00183Cu);
-            kos::gfx::Compositor::FillRect(b.x, b.y, 1, b.h, 0xFF8FC2FFu);
-            kos::gfx::Compositor::FillRect(b.x + b.w - 1, b.y, 1, b.h, 0xFF00183Cu);
-            // Title glyphs truncated
             kos::gfx::WindowDesc wd; kos::ui::GetWindowDesc(b.winId, wd);
             const char* title = wd.title ? wd.title : "(untitled)";
-            uint32_t maxChars = (b.w - 8) / 8; // padding left=4 right=4
-            uint32_t tx = b.x + 4; uint32_t ty = b.y + (b.h/2) - 4;
-            for (uint32_t ci=0; title[ci] && ci < maxChars; ++ci) {
-                char ch = title[ci]; if (ch < 32 || ch > 127) ch='?';
-                const uint8_t* glyph = kos::gfx::kFont8x8Basic[ch - 32];
-                kos::gfx::Compositor::DrawGlyph8x8(tx + ci*8 + 1, ty + 1, glyph, 0xFF0A1020u, base);
-                kos::gfx::Compositor::DrawGlyph8x8(tx + ci*8, ty, glyph, 0xFFFFE26Fu, base);
-            }
+            DrawTaskbarButton(b.x, b.y, b.w, b.h, title,
+                              b.minimized ? TaskBtnStyle::Minimized
+                                          : (b.focused ? TaskBtnStyle::Focused : TaskBtnStyle::Normal));
         }
     }
     // DEBUG OVERLAY (live)
-    if (!s_login_active) {
+    if (kShowDebugOverlay && !s_login_active) {
         const auto& fbinfo = kos::gfx::GetInfo();
         uint32_t winCount = kos::ui::GetWindowCount();
         bool term = kos::gfx::Terminal::IsActive();

@@ -2,6 +2,7 @@
 #include <ui/input.hpp>
 #include <ui/component.hpp>
 #include <lib/string.hpp>
+#include <ui/theme.hpp>
 
 using namespace kos::ui;
 using namespace kos::gfx;
@@ -43,17 +44,32 @@ static void DrawFrameRect(uint32_t x, uint32_t y, uint32_t w, uint32_t h,
 }
 
 static void RenderFramelessWindow(const WindowDesc& d) {
-    constexpr uint32_t kFrameHi = 0x66FFFFFFu;
-    constexpr uint32_t kFrameLo = 0x66000000u;
     Compositor::FillRect(d.x, d.y, d.w, d.h, d.bg);
-    DrawFrameRect(d.x, d.y, d.w, d.h, kFrameHi, kFrameLo);
+    DrawFrameRect(d.x, d.y, d.w, d.h, theme::kBorderStrong, theme::kBorder);
 }
 
-static void DrawFocusedAccent(const WindowDesc& d) {
-    constexpr uint32_t kFocusAccent = 0xFF3B82F6u;
-    const uint32_t accentY = d.y + TitleBarHeight();
-    if (accentY >= 2u) {
-        Compositor::FillRect(d.x, accentY - 2u, d.w, 2u, kFocusAccent);
+// Window titles are copied here so callers may pass temporary buffers.
+// Slots are keyed by window id and stay put when g_windows is compacted.
+static constexpr uint32_t kMaxTitleLen = 48;
+static char g_title_pool[16][kMaxTitleLen];
+static uint32_t g_title_owner[16];
+
+static const char* storeTitle(uint32_t windowId, const char* title) {
+    if (!title) return nullptr;
+    for (uint32_t s = 0; s < 16; ++s) {
+        if (g_title_owner[s] != 0) continue;
+        g_title_owner[s] = windowId;
+        uint32_t i = 0;
+        for (; title[i] && i < kMaxTitleLen - 1; ++i) g_title_pool[s][i] = title[i];
+        g_title_pool[s][i] = 0;
+        return g_title_pool[s];
+    }
+    return title; // pool exhausted: fall back to caller's pointer
+}
+
+static void releaseTitle(uint32_t windowId) {
+    for (uint32_t s = 0; s < 16; ++s) {
+        if (g_title_owner[s] == windowId) g_title_owner[s] = 0;
     }
 }
 
@@ -100,12 +116,14 @@ static Rect effectiveWorkArea() {
     return r;
 }
 
-static void clampWindowToArea(WindowDesc& d) {
+static void clampWindowToArea(WindowDesc& d, uint32_t flags = 0) {
     Rect a = effectiveWorkArea();
     if (a.w == 0 || a.h == 0) return;
 
-    const uint32_t minW = 100;
-    const uint32_t minH = 60;
+    // Frameless widgets (clock, HUD) may be smaller than a regular window.
+    const bool frameless = (flags & WF_Frameless) != 0;
+    const uint32_t minW = frameless ? 16 : 100;
+    const uint32_t minH = frameless ? 16 : 60;
 
     if (d.w < minW) d.w = minW;
     if (d.h < minH) d.h = minH;
@@ -269,7 +287,7 @@ static void pushEvent(UIEventType t, uint32_t wid, uint32_t x=0, uint32_t y=0) {
 
 bool Init() {
     g_count = 0; g_nextId = 1;
-    for (uint32_t i=0;i<16;++i) g_zorder[i]=i;
+    for (uint32_t i=0;i<16;++i) { g_zorder[i]=i; g_title_owner[i]=0; }
     g_focused_window = 0;
     g_auto_place_counter = 0;
     g_has_work_area = false;
@@ -315,11 +333,12 @@ uint32_t CreateWindowEx(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t
     if (x == kAutoCoord || y == kAutoCoord) {
         autoPlaceWindow(d, role, parentWindowId);
     } else {
-        clampWindowToArea(d);
+        clampWindowToArea(d, flags);
     }
 
     UIWindow& win = g_windows[g_count++];
     win.id = g_nextId++;
+    d.title = storeTitle(win.id, title);
     win.desc = d;
     win.flags = flags;
     win.state = WindowState::Normal;
@@ -353,11 +372,7 @@ void RenderAll() {
         if (g_windows[idx].flags & WF_Frameless) {
             RenderFramelessWindow(g_windows[idx].desc);
         } else {
-            Compositor::DrawWindow(g_windows[idx].desc);
-        }
-        // Focus highlight: if focused, overlay a bright accent line under title bar
-        if (g_windows[idx].id == g_focused_window && !(g_windows[idx].flags & WF_Frameless)) {
-            DrawFocusedAccent(g_windows[idx].desc);
+            Compositor::DrawWindow(g_windows[idx].desc, g_windows[idx].id == g_focused_window);
         }
     }
 }
@@ -492,7 +507,7 @@ bool SetWindowPos(uint32_t windowId, uint32_t nx, uint32_t ny) {
     int idx = findIndexById(windowId); if (idx < 0) return false;
     g_windows[idx].desc.x = nx;
     g_windows[idx].desc.y = ny;
-    clampWindowToArea(g_windows[idx].desc);
+    clampWindowToArea(g_windows[idx].desc, g_windows[idx].flags);
     g_windows[idx].needs_redraw = true;
     return true;
 }
@@ -501,7 +516,7 @@ bool SetWindowSize(uint32_t windowId, uint32_t nw, uint32_t nh) {
     int idx = findIndexById(windowId); if (idx < 0) return false;
     g_windows[idx].desc.w = nw;
     g_windows[idx].desc.h = nh;
-    clampWindowToArea(g_windows[idx].desc);
+    clampWindowToArea(g_windows[idx].desc, g_windows[idx].flags);
     g_windows[idx].needs_redraw = true;
     if (g_windows[idx].component) {
         g_windows[idx].component->OnWindowResized(g_windows[idx].desc.w, g_windows[idx].desc.h);
@@ -577,6 +592,7 @@ bool CloseWindow(uint32_t windowId) {
     // Shift window array left
     for (uint32_t i=(uint32_t)idx;i+1<g_count;++i) g_windows[i]=g_windows[i+1];
     --g_count;
+    releaseTitle(windowId);
     // Fix z-order indices referencing shifted windows
     for (uint32_t k=0;k<g_count;++k) if (g_zorder[k]>(uint32_t)idx) --g_zorder[k];
     if (g_focused_window==windowId) g_focused_window=0;
@@ -602,7 +618,7 @@ bool ToggleMaximize(uint32_t windowId) {
     if (w.state == WindowState::Maximized) {
         // Restore
         w.desc.x = w.restore.x; w.desc.y = w.restore.y; w.desc.w = w.restore.w; w.desc.h = w.restore.h;
-        clampWindowToArea(w.desc);
+        clampWindowToArea(w.desc, w.flags);
         w.state = WindowState::Normal;
         w.needs_redraw = true;
         pushEvent(UIEventType::WindowRestored, windowId);

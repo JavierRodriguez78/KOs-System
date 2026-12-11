@@ -230,12 +230,12 @@ const char* ProcessViewer::getPriorityString(uint8_t priority) {
 
 uint32_t ProcessViewer::getStateColor(uint8_t state) {
     switch (state) {
-        case 0: return 0xFF90EE90u; // Green - Ready
-        case 1: return 0xFF00FF00u; // Bright green - Running
-        case 2: return 0xFFFFFF00u; // Yellow - Blocked
-        case 3: return 0xFFFFA500u; // Orange - Sleeping
-        case 4: return 0xFFFF6347u; // Red - Suspended
-        case 5: return 0xFF808080u; // Gray - Terminated
+        case 0: return 0xFF86EFACu; // Green - Ready
+        case 1: return 0xFF4ADE80u; // Bright green - Running
+        case 2: return 0xFFFACC15u; // Yellow - Blocked
+        case 3: return 0xFFFB923Cu; // Orange - Sleeping
+        case 4: return 0xFFF87171u; // Red - Suspended
+        case 5: return 0xFF64748Bu; // Gray - Terminated
         default: return 0xFFFFFFFFu;
     }
 }
@@ -277,7 +277,7 @@ void ProcessViewer::drawProcessRow(uint32_t row, uint32_t y, const ProcessInfo& 
     
     const uint32_t padX = 4;
     uint32_t bg = selected ? SELECT_COLOR : BG_COLOR;
-    uint32_t fg = selected ? 0xFF000000u : TEXT_COLOR;
+    uint32_t fg = selected ? 0xFFFFFFFFu : TEXT_COLOR;
     
     // Draw background highlight if selected
     Compositor::FillRect(d.x, y, d.w, ROW_HEIGHT, bg);

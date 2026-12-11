@@ -5,6 +5,7 @@
 #include <lib/stdio.hpp>
 #include <lib/string.hpp>
 #include <console/tty.hpp>
+#include <ui/theme.hpp>
 
 using namespace kos::ui;
 using namespace kos::gfx;
@@ -150,19 +151,6 @@ static uint32_t textWidth(const char* text) {
     return width * 8u;
 }
 
-static void drawCheckerRect(uint32_t x, uint32_t y, uint32_t w, uint32_t h,
-                            uint32_t cA, uint32_t cB, uint32_t cell = 2) {
-    if (cell == 0) cell = 1;
-    for (uint32_t j = 0; j < h; ++j) {
-        for (uint32_t i = 0; i < w; ++i) {
-            uint32_t tileX = (i / cell);
-            uint32_t tileY = (j / cell);
-            uint32_t color = ((tileX + tileY) & 1u) ? cA : cB;
-            Compositor::FillRect(x + i, y + j, 1, 1, color);
-        }
-    }
-}
-
 void LoginScreen::OnPointerDown(int x, int y) {
     if (!s_ready || s_authenticated) return;
     WindowDesc d;
@@ -232,12 +220,13 @@ void LoginScreen::OnPointerDown(int x, int y) {
 }
 
 void LoginScreen::drawText(uint32_t x, uint32_t y, const char* text, uint32_t fg, uint32_t bg) {
-    const uint32_t shadow = 0xFF101010u;
+    // Text is drawn over whatever surface is underneath; bg is kept for API
+    // compatibility but glyph backgrounds are transparent.
+    (void)bg;
     for (uint32_t i=0; text[i]; ++i) {
         char ch = text[i]; if (ch < 32 || ch > 127) ch='?';
         const uint8_t* glyph = kos::gfx::kFont8x8Basic[ch - 32];
-        Compositor::DrawGlyph8x8(x + i*8 + 1, y + 1, glyph, shadow, bg);
-        Compositor::DrawGlyph8x8(x + i*8, y, glyph, fg, bg);
+        Compositor::DrawGlyph8x8(x + i*8, y, glyph, fg, 0);
     }
 }
 
@@ -251,16 +240,17 @@ void LoginScreen::Render() {
     uint32_t centerX = d.x + d.w / 2u;
     bool selectedUser = s_selected_user >= 0 && s_selected_user < s_user_count;
     // Clear entire client area first
-    drawCheckerRect(d.x, d.y + th, d.w, d.h > th ? d.h - th : 0, 0xFF080A12u, 0xFF0A0D16u, 2);
-    Compositor::FillRect(d.x, d.y, d.w, 1, 0x66FFFFFFu);
-    Compositor::FillRect(d.x, d.y + d.h - 1, d.w, 1, 0x66000000u);
-    Compositor::FillRect(d.x, d.y, 1, d.h, 0x66FFFFFFu);
-    Compositor::FillRect(d.x + d.w - 1, d.y, 1, d.h, 0x66000000u);
+    Compositor::DrawDropShadow(d.x, d.y, d.w, d.h);
+    Compositor::FillRect(d.x, d.y + th, d.w, d.h > th ? d.h - th : 0, theme::kSurface);
+    Compositor::FillRect(d.x, d.y, d.w, 3, theme::kAccent);
+    Compositor::FillRect(d.x, d.y + d.h - 1, d.w, 1, theme::kBorder);
+    Compositor::FillRect(d.x, d.y, 1, d.h, theme::kBorder);
+    Compositor::FillRect(d.x + d.w - 1, d.y, 1, d.h, theme::kBorder);
     // Title
     const char* title = "Welcome to KOS";
     drawText(centerX - textWidth(title) / 2u, y0, title, 0xFFFFFFFFu, d.bg);
     const char* subtitle = "Sign in to continue";
-    drawText(centerX - textWidth(subtitle) / 2u, y0 + 12, subtitle, 0xFFB7BCC7u, d.bg);
+    drawText(centerX - textWidth(subtitle) / 2u, y0 + 12, subtitle, theme::kTextSecondary, d.bg);
 
     // Header date/time from RTC
     {
@@ -276,7 +266,7 @@ void LoginScreen::Render() {
             appendDec2(dt, p, (int)second);
             dt[p] = 0;
             uint32_t dtX = centerX - (uint32_t)p * 4u;
-            drawText(dtX, y0 + 28, dt, 0xFF8F96A5u, d.bg);
+            drawText(dtX, y0 + 28, dt, theme::kTextMuted, d.bg);
         }
     }
 
@@ -285,11 +275,11 @@ void LoginScreen::Render() {
     uint32_t sessionCardY = y0 + 44;
     uint32_t sessionCardW = 216u;
     uint32_t sessionCardH = selectedUser ? 104u : 112u;
-    drawCheckerRect(sessionCardX, sessionCardY, sessionCardW, sessionCardH, 0xFF15171Cu, 0xFF171A20u, 2);
-    Compositor::FillRect(sessionCardX, sessionCardY, sessionCardW, 1, 0x22FFFFFFu);
-    Compositor::FillRect(sessionCardX, sessionCardY + sessionCardH - 1, sessionCardW, 1, 0x44000000u);
-    Compositor::FillRect(sessionCardX, sessionCardY, 1, sessionCardH, 0x22FFFFFFu);
-    Compositor::FillRect(sessionCardX + sessionCardW - 1, sessionCardY, 1, sessionCardH, 0x44000000u);
+    Compositor::FillRect(sessionCardX, sessionCardY, sessionCardW, sessionCardH, 0xFF1A2130u);
+    Compositor::FillRect(sessionCardX, sessionCardY, sessionCardW, 1, theme::kBorderStrong);
+    Compositor::FillRect(sessionCardX, sessionCardY + sessionCardH - 1, sessionCardW, 1, theme::kBorder);
+    Compositor::FillRect(sessionCardX, sessionCardY, 1, sessionCardH, theme::kBorder);
+    Compositor::FillRect(sessionCardX + sessionCardW - 1, sessionCardY, 1, sessionCardH, theme::kBorder);
 
     uint32_t avatarX = centerX - 24u;
     uint32_t avatarY = sessionCardY + 14u;
@@ -297,7 +287,7 @@ void LoginScreen::Render() {
     if (s_selected_user == 0) avatarBg = 0xFF2563EBu;
     else if (s_selected_user == 1) avatarBg = 0xFF7C3AEDu;
     else if (s_selected_user > 1) avatarBg = 0xFF0F766Eu;
-    Compositor::FillRect(avatarX - 2, avatarY - 2, 52, 52, 0xFF1D2028u);
+    Compositor::FillRect(avatarX - 2, avatarY - 2, 52, 52, theme::kBorderStrong);
     Compositor::FillRect(avatarX, avatarY, 48, 48, avatarBg);
     char initials[3] = {'?', 0, 0};
     if (selectedUser && s_users[s_selected_user][0]) {
@@ -309,38 +299,28 @@ void LoginScreen::Render() {
     drawText(avatarX + 16, avatarY + 18, initials, 0xFFFFFFFFu, avatarBg);
 
     const char* currentUser = selectedUser ? s_users[s_selected_user] : "guest";
-    uint32_t nameY = avatarY + 62;
-    drawText(centerX - textWidth(currentUser) / 2u, nameY, currentUser, 0xFFE5E7EBu, d.bg);
-
-    if (selectedUser) {
-        const char* prompt = "Select another user";
-        drawText(centerX - textWidth(prompt) / 2u, nameY + 12, prompt, 0xFF8F96A5u, d.bg);
-    } else {
-        const char* prompt = "Choose a user to sign in";
-        drawText(centerX - textWidth(prompt) / 2u, nameY + 12, prompt, 0xFF8F96A5u, d.bg);
-    }
 
     uint32_t selectorW = 164;
     uint32_t selectorX = centerX - selectorW / 2u;
     uint32_t selectorY = sessionCardY + sessionCardH - 28u;
     uint32_t selectorH = 16;
-    Compositor::FillRect(selectorX, selectorY, selectorW, selectorH, 0xFF1B1E25u);
-    Compositor::FillRect(selectorX, selectorY, selectorW, 1, 0x1AFFFFFFu);
-    drawText(selectorX + 8, selectorY + 4, currentUser, 0xFFE8ECF2u, 0xFF1B1E25u);
-    drawText(selectorX + selectorW - 18, selectorY + 4, s_user_menu_open ? "^" : "v", 0xFFA3ABBAu, 0xFF1B1E25u);
+    Compositor::FillRect(selectorX, selectorY, selectorW, selectorH, theme::kSurfaceRaised);
+    Compositor::FillRect(selectorX, selectorY + selectorH - 1, selectorW, 1, theme::kBorderStrong);
+    drawText(selectorX + 8, selectorY + 4, currentUser, theme::kTextPrimary, 0);
+    drawText(selectorX + selectorW - 18, selectorY + 4, s_user_menu_open ? "^" : "v", theme::kTextSecondary, 0);
 
     uint32_t listX = selectorX;
     uint32_t listY = selectorY + selectorH + 6;
     uint32_t listW = selectorW;
     uint32_t listH = (s_user_count > 0) ? (uint32_t)s_user_count * 12u + 8u : 18u;
     if (s_user_menu_open) {
-        drawCheckerRect(listX, listY, listW, listH, 0xFF191C23u, 0xFF1B1E26u, 2);
+        Compositor::FillRect(listX, listY, listW, listH, theme::kSurfaceRaised);
         if (s_user_count == 0) {
             drawText(listX + 8, listY + 5, "(no users)", 0xFF909090u, 0xFF191A1Fu);
         } else {
             for (int i = 0; i < s_user_count; ++i) {
                 uint32_t ry = listY + 4 + (uint32_t)i * 12;
-                uint32_t rowBg = (i == s_selected_user) ? 0xFF2C3342u : 0xFF191C23u;
+                uint32_t rowBg = (i == s_selected_user) ? theme::kTaskBtnFocused : theme::kSurfaceRaised;
                 uint32_t rowFg = (i == s_selected_user) ? 0xFFF1F5FBu : 0xFFD5DBE7u;
                 Compositor::FillRect(listX + 4, ry, listW - 8, 10, rowBg);
                 drawText(listX + 10, ry + 2, s_users[i], rowFg, rowBg);
@@ -356,9 +336,9 @@ void LoginScreen::Render() {
     
     uint32_t ux = formX; uint32_t uy = y0 + 170; uint32_t uw = fieldW;
     if (!selectedUser) {
-        drawText(formX, y0 + 158, "Username", 0xFFB0B0B0u, d.bg);
-        Compositor::FillRect(ux, uy, uw, 16, 0xFF222225u);
-        drawText(ux + 4, uy + 3, s_user, 0xFFFFFFFFu, 0xFF222225u);
+        drawText(formX, y0 + 158, "Username", theme::kTextSecondary, d.bg);
+        Compositor::FillRect(ux, uy, uw, 16, theme::kSurfaceRaised);
+        drawText(ux + 4, uy + 4, s_user, theme::kTextPrimary, 0);
         if (s_focus_user) {
             uint32_t cursorX = ux + 4 + (uint32_t)s_user_len * 8;
             Compositor::FillRect(cursorX, uy + 3, 2, 10, 0xFFFFFFFFu);
@@ -366,12 +346,12 @@ void LoginScreen::Render() {
     }
     
     // Password label and field
-    drawText(formX, passwordLabelY, selectedUser ? "Password for selected user" : "Password", 0xFFB0B0B0u, d.bg);
+    drawText(formX, passwordLabelY, "Password", theme::kTextSecondary, d.bg);
     uint32_t px = formX; uint32_t py = passwordFieldY; uint32_t pw = fieldW;
-    Compositor::FillRect(px, py, pw, 16, 0xFF222225u);
+    Compositor::FillRect(px, py, pw, 16, theme::kSurfaceRaised);
     // Masked password
     char masked[32]; for (int i=0;i<s_pass_len && i<31;++i) masked[i]='*'; masked[s_pass_len<31?s_pass_len:31]=0;
-    drawText(px + 4, py + 3, masked, 0xFFFFFFFFu, 0xFF222225u);
+    drawText(px + 4, py + 4, masked, theme::kTextPrimary, 0);
     // Draw cursor if focused on password field
     if (!s_focus_user) {
         uint32_t cursorX = px + 4 + (uint32_t)s_pass_len * 8;
@@ -381,31 +361,32 @@ void LoginScreen::Render() {
     // Focus indicator line under the active field
     bool focusUserField = (!selectedUser && s_focus_user);
     uint32_t fx = focusUserField ? ux : px; uint32_t fy = focusUserField ? uy : py; uint32_t fw = focusUserField ? uw : pw;
-    Compositor::FillRect(fx, fy + 16, fw, 2, 0xFF3B82F6u);
+    Compositor::FillRect(fx, fy + 16, fw, 2, theme::kAccent);
     
-    const char* hint1 = selectedUser ? "Enter=Sign In   Click user to switch" : "Enter=Sign In   Tab=Switch Field";
-    drawText(centerX - textWidth(hint1) / 2u, selectedUser ? (y0 + 200) : (y0 + 240), hint1, 0xFF909090u, d.bg);
+    const char* hint1 = selectedUser ? "Tab: password  Enter: sign in" : "Tab: switch field  Enter: sign in";
+    drawText(centerX - textWidth(hint1) / 2u, selectedUser ? (y0 + 200) : (y0 + 240), hint1, theme::kTextMuted, d.bg);
 
     // Session selector (Ubuntu-like option)
     uint32_t sx = centerX - 82u; uint32_t sy = selectedUser ? (y0 + 218) : (y0 + 256); uint32_t sw = 164; uint32_t sh = 16;
-    Compositor::FillRect(sx, sy, sw, sh, 0xFF22252Cu);
+    Compositor::FillRect(sx, sy, sw, sh, theme::kSurfaceRaised);
     const char* sess = (s_session_idx == 0) ? "Session: KOS Desktop" : "Session: Recovery";
-    drawText(sx + 4, sy + 4, sess, 0xFFE9EDF4u, 0xFF22252Cu);
+    drawText(sx + (sw - textWidth(sess)) / 2u, sy + 4, sess, theme::kTextSecondary, 0);
 
     // Sign in button
     uint32_t bx = centerX - 42u; uint32_t by = selectedUser ? (y0 + 240) : (y0 + 284); uint32_t bw = 84; uint32_t bh = 20;
-    Compositor::FillRect(bx, by, bw, bh, 0xFF3B82F6u);
-    drawText(bx + 10, by + 6, "Sign In", 0xFFFFFFFFu, 0xFF3B82F6u);
+    Compositor::FillRect(bx, by, bw, bh, theme::kAccent);
+    Compositor::FillRect(bx, by, bw, 1, theme::kAccentHover);
+    drawText(bx + (bw - textWidth("Sign In")) / 2u, by + 6, "Sign In", 0xFFFFFFFFu, 0);
 
     // Power options
     uint32_t rbX = centerX - 24u; uint32_t rbY = selectedUser ? (y0 + 266) : (y0 + 306); uint32_t rbW = 18; uint32_t rbH = 14;
     uint32_t sbX = centerX + 6u; uint32_t sbY = selectedUser ? (y0 + 266) : (y0 + 306); uint32_t sbW = 18; uint32_t sbH = 14;
-    uint32_t iconBg = 0xFF252932u;
-    uint32_t iconFg = 0xFFC7CFDEu;
+    uint32_t iconBg = theme::kSurfaceRaised;
+    uint32_t iconFg = theme::kTextSecondary;
     Compositor::FillRect(rbX, rbY, rbW, rbH, iconBg);
     Compositor::FillRect(sbX, sbY, sbW, rbH, iconBg);
-    Compositor::FillRect(rbX, rbY, rbW, 1, 0x1AFFFFFFu);
-    Compositor::FillRect(sbX, sbY, sbW, 1, 0x1AFFFFFFu);
+    Compositor::FillRect(rbX, rbY, rbW, 1, theme::kBorderStrong);
+    Compositor::FillRect(sbX, sbY, sbW, 1, theme::kBorderStrong);
 
     // Reboot icon: small loop + arrow tip
     Compositor::FillRect(rbX + 5, rbY + 4, 7, 1, iconFg);
@@ -423,6 +404,6 @@ void LoginScreen::Render() {
     Compositor::FillRect(sbX + 8, sbY + 2, 1, 4, iconFg);
     
     // Status/error message
-    if (s_message[0]) drawText(centerX - textWidth(s_message) / 2u, selectedUser ? (y0 + 290) : (y0 + 338), s_message, 0xFFFF6B6Bu, d.bg);
+    if (s_message[0]) drawText(centerX - textWidth(s_message) / 2u, selectedUser ? (y0 + 290) : (y0 + 338), s_message, theme::kTextError, d.bg);
     
 }

@@ -50,14 +50,14 @@ static inline void DrawGlyph8x8WithOrientation(uint32_t gx, uint32_t gy, const u
 static inline uint32_t vgaColorToRGB(uint8_t c) {
     // Simple 16-color palette mapping (rough approximations)
     switch (c & 0x0F) {
-        case 0: return 0xFF000000u; // black
+        case 0: return 0xFF0E131Bu; // black (theme background)
         case 1: return 0xFF0000AAu; // blue
         case 2: return 0xFF00AA00u; // green
         case 3: return 0xFF00AAAAu; // cyan
         case 4: return 0xFFAA0000u; // red
         case 5: return 0xFFAA00AAu; // magenta
         case 6: return 0xFFAA5500u; // brown/dk yellow
-        case 7: return 0xFFAAAAAAu; // light gray
+        case 7: return 0xFFCBD5E1u; // light gray (default text)
         case 8: return 0xFF555555u; // dark gray
         case 9: return 0xFF5555FFu; // light blue
         case 10: return 0xFF55FF55u; // light green

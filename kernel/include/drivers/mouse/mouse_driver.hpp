@@ -38,7 +38,21 @@ namespace kos{
                 // Debug: dump raw bytes for a short duration
                 bool dumpEnabled = false;
                 uint32_t dumpCount = 0; // number of bytes dumped
-        
+                // VMware/QEMU absolute pointer (vmmouse) state
+                bool vmAbsolute = false;
+                uint8_t vmButtons = 0;
+
+                // Feed one PS/2 byte coming from IRQ (source=1) or poll (source=2).
+                void ProcessByte(uint8_t b, uint8_t* buf, uint8_t& off, uint8_t source);
+                // Decode a complete 3-byte PS/2 packet (relative mode).
+                void DispatchPacket(const uint8_t* pkt);
+                // Emit button down/up events for changes against `buttons`.
+                void DispatchButtons(uint8_t newMask);
+                // Probe and enable the vmmouse absolute protocol. Returns true on success.
+                bool EnableVmMouse();
+                // Drain queued vmmouse packets and dispatch absolute positions.
+                void DrainVmMouse();
+
                 public:
                     /*
                     @ brief Constructor for MouseDriver.
@@ -69,6 +83,10 @@ namespace kos{
 
                     // Enable/disable debug raw byte dumping (printed via Logger)
                     void EnableDebugDump(bool on) { dumpEnabled = on; dumpCount = 0; }
+
+                    // True when the pointer is driven by the absolute vmmouse protocol
+                    // (host and guest cursor stay in sync under QEMU/VMware).
+                    bool IsAbsolute() const { return vmAbsolute; }
             };
         }
     }
