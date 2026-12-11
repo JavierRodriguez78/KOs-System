@@ -52,13 +52,23 @@ static inline BlockHeader* block_from_payload(void* ptr) {
     return ptr ? *(reinterpret_cast<BlockHeader**>(ptr) - 1) : nullptr;
 }
 
+// Uniprocessor kernel with a preemptive scheduler: the heap is protected by
+// disabling interrupts, so a thread can never be switched out (or an IRQ
+// handler re-enter) while it holds the lock.
+static uint32_t g_heapLockFlags = 0;
+
 static inline void lock_heap() {
+    uint32_t flags;
+    asm volatile("pushfl; popl %0; cli" : "=r"(flags) :: "memory");
     while (__sync_lock_test_and_set(&g_heapLock, 1u) != 0u) {
     }
+    g_heapLockFlags = flags;
 }
 
 static inline void unlock_heap() {
+    uint32_t flags = g_heapLockFlags;
     __sync_lock_release(&g_heapLock);
+    asm volatile("pushl %0; popfl" :: "r"(flags) : "memory", "cc");
 }
 
 static BlockHeader* create_block_at(virt_addr_t addr, uint32_t size, BlockHeader* prev) {

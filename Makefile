@@ -1,0 +1,69 @@
+# KOs-System — Docker helpers
+#
+# The kernel itself is built with CMake (see kernel/README.cmake.md).
+# These targets build a Docker image that compiles the OS from source and
+# runs it in QEMU, viewable in the browser (noVNC) or with a VNC client.
+#
+#   make docker-build              Build the image
+#   make docker-run                Run in the background, then open
+#                                  http://localhost:6080/vnc.html?autoconnect=1&resize=scale
+#   make docker-run PERSIST=1      Keep the data disk in a Docker volume between runs
+#   make docker-run VGA=std        Plain VGA instead of the VMware SVGA GPU backend
+#   make docker-run KVM=1          Use /dev/kvm (experimental: boot hangs in e1000 today)
+#   make docker-logs               Follow the serial console
+#   make docker-stop               Stop the container
+#   make docker-reset              Delete the persistent data volume
+#
+# Ports are bound to 127.0.0.1 only: VNC has no password.
+
+IMAGE       ?= kos-system
+CONTAINER   ?= kos
+NOVNC_PORT  ?= 6080
+VNC_PORT    ?= 5900
+VGA         ?= vmware
+MEM         ?= 512
+PERSIST     ?= 0
+KVM         ?= 0
+VOLUME      ?= kos-data
+
+DOCKER      ?= docker
+
+RUN_OPTS := --rm -d --name $(CONTAINER) \
+	-p 127.0.0.1:$(NOVNC_PORT):6080 \
+	-p 127.0.0.1:$(VNC_PORT):5900 \
+	-e KOS_VGA=$(VGA) -e KOS_MEM=$(MEM)
+
+ifeq ($(PERSIST),1)
+RUN_OPTS += -v $(VOLUME):/data
+endif
+
+# QEMU runs with TCG like the project's qemu targets; KVM is opt-in.
+ifeq ($(KVM),1)
+RUN_OPTS += --device /dev/kvm -e KOS_ACCEL=kvm
+endif
+
+.PHONY: docker-build docker-run docker-stop docker-logs docker-restart docker-reset docker-help
+
+docker-help:
+	@sed -n '3,18p' Makefile
+
+docker-build:
+	$(DOCKER) build -f docker/Dockerfile -t $(IMAGE) .
+
+docker-run:
+	$(DOCKER) run $(RUN_OPTS) $(IMAGE)
+	@echo ""
+	@echo "KOs is booting (~40 s). Open:"
+	@echo "  http://localhost:$(NOVNC_PORT)/vnc.html?autoconnect=1&resize=scale"
+	@echo "or a VNC client on localhost:$(VNC_PORT). Login: root / root"
+
+docker-stop:
+	-$(DOCKER) stop $(CONTAINER)
+
+docker-restart: docker-stop docker-run
+
+docker-logs:
+	$(DOCKER) logs -f $(CONTAINER)
+
+docker-reset:
+	-$(DOCKER) volume rm $(VOLUME)

@@ -1,0 +1,22 @@
+# Keep the build context to sources only: the image builds everything itself.
+.git
+build/
+output/
+disk.img
+disk.vdi
+**/*.iso
+**/*.elf
+**/*.o
+**/*.bin
+**/serial.log
+
+# In-tree CMake output (kernel/ is used as a build dir locally)
+**/CMakeFiles/
+**/CMakeCache.txt
+**/cmake_install.cmake
+kernel/Makefile
+kernel/iso/
+kernel/doc/
+
+# Keep the CMake sources
+!kernel/cmake/CMakeLists.txt

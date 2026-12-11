@@ -60,7 +60,9 @@ bool ThreadManager::Initialize() {
     }
     
     // Create main kernel thread (convert current execution context)
-    main_thread = ThreadFactory::CreateThread(1, (void*)kernel_main_thread, 8192, 
+    // Its stack is never used: the boot path is adopted as this thread when
+    // multitasking starts (see StartMultitasking).
+    main_thread = ThreadFactory::CreateThread(g_scheduler->AllocateTaskId(), (void*)kernel_main_thread, 1024,
                                              PRIORITY_CRITICAL, "kernel-main");
     if (!main_thread) {
         Logger::LogStatus("Failed to create main kernel thread", false);    
@@ -81,6 +83,10 @@ void ThreadManager::StartMultitasking() {
     }
 
     Logger::LogStatus("Starting multitasking environment", true);
+    // The code running right now (kernel_main) becomes the main thread.
+    if (g_scheduler && main_thread && g_scheduler->GetCurrentTask() == nullptr) {
+        g_scheduler->AdoptCurrentContext(main_thread);
+    }
     CreateSystemThreads();
     
     // Enable preemptive scheduling
@@ -94,7 +100,8 @@ void ThreadManager::CreateSystemThreads() {
     Logger::LogStatus("Creating system threads", true);
     
     // Create idle thread
-    uint32_t idle_id = CreateSystemThread((void*)idle_thread, 4096, 
+    // Qualified: the member `idle_thread` (Thread*) shadows the entry function.
+    uint32_t idle_id = CreateSystemThread((void*)&kos::process::idle_thread, 4096, 
                                          PRIORITY_IDLE, THREAD_IDLE, "idle-thread", main_thread->task_id);
     if (idle_id) {
         idle_thread = g_scheduler->FindTask(idle_id);
@@ -144,7 +151,8 @@ uint32_t ThreadManager::CreateUserThread(void* entry_point, uint32_t stack_size,
     if (!thread) return 0;
     
     LockGuard lock(*manager_mutex);
-    AddThreadEntry(thread, THREAD_USER_PROCESS, description, parent_id, false);
+    // The thread keeps its own copy of the name; callers often pass stack buffers.
+    AddThreadEntry(thread, THREAD_USER_PROCESS, thread->GetName(), parent_id, false);
         if (Logger::IsDebugEnabled()) {
             Logger::Log("Created user thread");
         }
@@ -356,15 +364,6 @@ struct ProcLaunchCtx {
 
 // Use fully qualified name for global filesystem pointer
 
-// Simple global slot to pass ProcLaunchCtx into the next spawned process thread
-namespace kos { namespace process {
-static ProcLaunchCtx* g_pl_ctx_slot = nullptr;
-ProcLaunchCtx* set_proc_launch_ctx_slot(ProcLaunchCtx* v) {
-    ProcLaunchCtx* prev = g_pl_ctx_slot;
-    g_pl_ctx_slot = v;
-    return prev;
-}
-}} // namespace kos::process
 
 static void elf_process_trampoline() {
     // Retrieve current thread id to resolve registry entry and free context after
@@ -372,8 +371,7 @@ static void elf_process_trampoline() {
     // We embedded the context pointer at the top of the stack space just before the stack base
     // Simpler: store context in thread description via registry lookup; here, we find it by thread id
     // For simplicity, we pass the context pointer via a static TLS-like slot
-    ProcLaunchCtx* ctx = g_pl_ctx_slot;
-    g_pl_ctx_slot = nullptr;
+    ProcLaunchCtx* ctx = cur ? (ProcLaunchCtx*)cur->user_arg : nullptr;
     if (!ctx) {
         Logger::Log("Spawn: missing context");
         SchedulerAPI::ExitThread();
@@ -417,15 +415,10 @@ uint32_t ThreadManager::SpawnProcess(const char* elf_path, const char* name, uin
         int j = 0; while (name[j] && j < (int)sizeof(ctx->name)-1) { ctx->name[j] = name[j]; ++j; } ctx->name[j] = 0;
     }
 
-    // Use a slot to pass ctx to the new thread just before creation
-    extern ProcLaunchCtx* set_proc_launch_ctx_slot(ProcLaunchCtx*);
-    auto prev = set_proc_launch_ctx_slot(ctx);
-    (void)prev;
+    // The context travels with the thread (Thread::user_arg).
     Thread* thread = g_scheduler->CreateTask((void*)elf_process_trampoline, stack_size, priority,
-                                             (name && *name) ? name : "proc");
+                                             (name && *name) ? name : "proc", ctx);
     if (!thread) {
-        // clear slot and free ctx
-        (void)set_proc_launch_ctx_slot(nullptr);
         Heap::Free(ctx);
         return 0;
     }
@@ -523,9 +516,18 @@ extern "C" void keyboard_thread() {
 extern "C" void idle_thread() {
     // Idle thread - runs when no other threads are ready
     while (true) {
-        // CPU can halt here to save power
-        SchedulerAPI::YieldThread();
+        if (g_scheduler) g_scheduler->ReapZombies();
+        if (g_scheduler && g_scheduler->HasOtherReadyTask()) {
+            SchedulerAPI::YieldThread();
+        } else {
+            asm volatile("sti; hlt");   // wait for the next interrupt
+        }
     }
+}
+
+void ThreadManager::OnThreadTerminated(uint32_t thread_id) {
+    LockGuard lock(*manager_mutex);
+    RemoveThreadEntry(thread_id);
 }
 
 extern "C" void command_executor_thread() {

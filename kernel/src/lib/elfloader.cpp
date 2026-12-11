@@ -5,6 +5,7 @@
 #include <memory/pmm.hpp>
 #include <memory/paging.hpp>
 #include <common/panic.hpp>
+#include <process/scheduler.hpp>
 
 using namespace kos::lib;
 using namespace kos::common;
@@ -42,7 +43,54 @@ struct Elf32_Phdr {
 static const uint32_t PT_LOAD = 1;
 static const uint16_t EM_386 = 3;
 
+// Every ELF app is linked at the same address and runs in the single kernel
+// address space, so only one thread may have an image loaded at a time.
+// Re-entry from the owning thread (an app exec'ing another) is allowed.
+namespace {
+    volatile uint32_t s_elf_owner = 0;   // thread id, 0 = free
+    uint32_t s_elf_depth = 0;
+
+    uint32_t CurrentThreadId() {
+        auto* sch = kos::process::g_scheduler;
+        auto* t = sch ? sch->GetCurrentTask() : nullptr;
+        return t ? t->task_id : 0xFFFFFFFFu;
+    }
+
+    void AcquireElfSlot() {
+        const uint32_t me = CurrentThreadId();
+        for (;;) {
+            uint32_t flags;
+            asm volatile("pushfl; popl %0; cli" : "=r"(flags) :: "memory");
+            bool ok = false;
+            if (s_elf_owner == 0 || s_elf_owner == me) {
+                s_elf_owner = me;
+                ++s_elf_depth;
+                ok = true;
+            }
+            asm volatile("pushl %0; popfl" :: "r"(flags) : "memory", "cc");
+            if (ok) return;
+            kos::process::SchedulerAPI::SleepThread(10);
+        }
+    }
+
+    void ReleaseElfSlot() {
+        uint32_t flags;
+        asm volatile("pushfl; popl %0; cli" : "=r"(flags) :: "memory");
+        if (s_elf_depth > 0 && --s_elf_depth == 0) s_elf_owner = 0;
+        asm volatile("pushl %0; popfl" :: "r"(flags) : "memory", "cc");
+    }
+}
+
+static bool LoadAndExecuteLocked(const uint8_t* image, uint32_t size);
+
 bool ELFLoader::LoadAndExecute(const uint8_t* image, uint32_t size) {
+    AcquireElfSlot();
+    bool ok = LoadAndExecuteLocked(image, size);
+    ReleaseElfSlot();
+    return ok;
+}
+
+static bool LoadAndExecuteLocked(const uint8_t* image, uint32_t size) {
     if (!image || size < sizeof(Elf32_Ehdr)) { TTY::Write((int8_t*)"ELF: too small\n"); return false; }
     const Elf32_Ehdr* eh = (const Elf32_Ehdr*)image;
     if (!(eh->e_ident[0] == 0x7F && eh->e_ident[1] == 'E' && eh->e_ident[2] == 'L' && eh->e_ident[3] == 'F')) { TTY::Write((int8_t*)"ELF: bad magic\n"); return false; }

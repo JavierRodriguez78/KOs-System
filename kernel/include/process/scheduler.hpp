@@ -26,23 +26,37 @@ namespace kos {
             void SetQuantum(uint32_t quantum) { quantum_ticks = quantum; }
         };
 
-        // Round-robin scheduler
+        // Priority scheduler with real context switches.
+        //
+        // Every switch happens on an interrupt frame: the timer IRQ preempts,
+        // and Yield/Sleep/Block/Exit raise a software interrupt (kYieldVector).
+        // All queue manipulation runs with interrupts disabled.
         class Scheduler {
         private:
             Thread* current_task;             // Currently running task
             Thread* ready_queues[5];          // Priority-based ready queues (one per priority)
             Thread* ready_queue_tails[5];     // Tail pointers for each priority queue
             Thread* sleeping_tasks;           // List of sleeping tasks
+            Thread* all_tasks;                // Every live task (linked via all_next)
+            Thread* zombie_tasks;             // Terminated tasks awaiting reaping (via next)
             uint32_t next_task_id;          // For generating unique task IDs
-            uint32_t current_tick;          // Current timer tick count
+            volatile uint32_t current_tick; // Current timer tick count
             TimerHandler* timer_handler;    // Timer interrupt handler
             bool scheduling_enabled;        // Whether preemptive scheduling is active
 
-            // Internal helper methods
+            // Internal helpers (call with interrupts disabled)
             void AddToReadyQueue(Thread* task);
             Thread* RemoveFromReadyQueue();
             Thread* GetHighestPriorityTask();
+            Thread* PeekHighestPriorityTask(Thread* exclude) const;
+            bool RemoveFromReadyQueues(Thread* task);
+            bool RemoveFromSleeping(Thread* task);
+            void UnlinkFromAll(Thread* task);
             void ProcessSleepingTasks();
+            void SetSliceFor(Thread* task);
+            uint32_t SwitchTo(Thread* next, uint32_t esp);
+            void RaiseSwitch();             // Software interrupt -> OnYieldInterrupt
+            bool CanSwitchNow() const;
 
         public:
             Scheduler();
@@ -50,7 +64,11 @@ namespace kos {
 
             // Core scheduling functions
             Thread* CreateTask(void* entry_point, uint32_t stack_size = 4096, 
-                           ThreadPriority priority = PRIORITY_NORMAL, const char* name = "unnamed");
+                           ThreadPriority priority = PRIORITY_NORMAL, const char* name = "unnamed",
+                           void* user_arg = nullptr);
+            uint32_t AllocateTaskId();
+            // Turn the code currently executing (the boot path) into a schedulable task.
+            void AdoptCurrentContext(Thread* boot_thread);
             void Schedule();                // Switch to next ready task
             void Yield();                   // Voluntarily give up CPU
             void TerminateCurrentTask();
@@ -63,15 +81,20 @@ namespace kos {
             bool KillTask(uint32_t task_id);
             bool SleepTask(uint32_t task_id, uint32_t milliseconds);
             bool SetTaskPriority(uint32_t task_id, ThreadPriority new_priority);
+            // Free terminated tasks. Must run in normal thread context.
+            void ReapZombies();
+            bool HasOtherReadyTask() const;
             
             // Thread information
             Thread* FindTask(uint32_t task_id);
             uint32_t GetTaskCount() const;
             uint32_t GetTaskCountByState(TaskState state) const;
             void PrintTaskList() const;
+            Thread* GetAllTasks() const { return all_tasks; }
 
-            // Timer integration
-            uint32_t OnTimerTick(uint32_t esp); // Called by timer interrupt - returns new ESP
+            // Interrupt integration (return the ESP to resume with)
+            uint32_t OnTimerTick(uint32_t esp);
+            uint32_t OnYieldInterrupt(uint32_t esp);
             void EnablePreemption();
             void DisablePreemption();
 
@@ -82,6 +105,7 @@ namespace kos {
             // Getters
             Thread* GetCurrentTask() const { return current_task; }
             bool IsSchedulingEnabled() const { return scheduling_enabled; }
+            uint32_t GetCurrentTick() const { return current_tick; }
 
             // Public accessor for ready queues
             Thread* GetReadyQueue(int prio) const { return ready_queues[prio]; }

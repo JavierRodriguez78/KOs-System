@@ -35,6 +35,15 @@ namespace kos {
             static uint32_t current_frequency;
         };
 
+        // Software interrupt used by Yield/Sleep/Block/Exit to switch threads.
+        class SchedulerYieldHandler : public InterruptHandler {
+        private:
+            Scheduler* scheduler;
+        public:
+            SchedulerYieldHandler(InterruptManager* interrupt_manager, Scheduler* sched);
+            virtual uint32_t HandleInterrupt(uint32_t esp) override;
+        };
+
         // Timer interrupt handler for scheduling
         class SchedulerTimerHandler : public InterruptHandler {
         private:

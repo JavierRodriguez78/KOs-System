@@ -841,9 +841,9 @@ static void CreatePostLoginWindows() {
 
 uint32_t WindowManager::SpawnTerminal(bool startMinimized) {
     if (!kos::gfx::IsAvailable()) return 0;
-    // Terminal geometry: 80x25 8x8 cells + chrome
+    // Terminal geometry: 80x25 cells of 8x16 (tall font) + chrome
     uint32_t termW = 80 * 8 + 16; // padding
-    uint32_t termH = 25 * 8 + 18 + 8; // title + padding
+    uint32_t termH = 25 * 16 + 18 + 8; // title + padding
     char title[32];
     // First window is "Shell", subsequent are "Shell N"
     if (s_terminal_counter <= 1) {
@@ -878,21 +878,12 @@ uint32_t WindowManager::SpawnTerminal(bool startMinimized) {
         kos::ui::BringToFront(newId);
         kos::ui::SetFocusedWindow(newId);
     }
-    // Ensure a clean buffer and fresh prompt (skip boot logs)
+    // Ensure a clean buffer (skip boot logs); the shell thread prints its
+    // own prompt into the fresh terminal.
     kos::console::TTY::Clear();
     kos::console::TTY::DiscardPreinitBuffer();
     kos::gfx::Terminal::Clear();
-    kos::console::TTY::SetColor(10, 0);
-    kos::console::TTY::Write((const int8_t*)"[GUI SHELL] ");
-    kos::console::TTY::SetAttr(0x07);
-    kos::console::TTY::Write((const int8_t*)"Mismo prompt y comandos que el entorno texto\n");
-    kos::console::TTY::SetAttr(0x07);
-    kos::console::TTY::SetColor(14, 0);
-    kos::console::TTY::Write((const int8_t*)"kos[00]:/");
-    kos::console::TTY::SetColor(11, 0);
-    kos::console::TTY::Write((const int8_t*)"");
-    kos::console::TTY::SetAttr(0x07);
-    kos::console::TTY::Write((const int8_t*)"$ ");
+    kos::console::ThreadedShellAPI::RequestPromptRedraw();
 
     // If there was a previous terminal window, close it to avoid an empty placeholder
     if (oldId && oldId != newId) {
@@ -1114,16 +1105,8 @@ void WindowManager::Tick() {
         if (s_taskbar_enabled && workH > kTaskbarHeight) workH -= kTaskbarHeight;
         kos::ui::SetWorkArea(0, workY, fb.width, workH);
     }
-    // One-time delayed logger unmute so boot logs and ServiceManager's status
-    // don't clobber the initial prompt line in the GUI terminal.
-    static bool s_unmuted = false;
-    static uint32_t s_unmute_delay = 0;
-    if (!s_unmuted) {
-        if (++s_unmute_delay >= 2) { // wait ~2 ticks (~66ms) after Start
-            kos::console::Logger::MuteTTY(false);
-            s_unmuted = true;
-        }
-    }
+    // Kernel log lines stay out of the GUI terminal (it belongs to the shell);
+    // they still reach the serial port and the journal.
     int mx, my; uint8_t mb; kos::ui::GetMouseState(mx, my, mb);
     // Ensure focus exists: prefer login when active, else terminal
     if (kos::ui::GetFocusedWindow() == 0) {
@@ -1365,17 +1348,6 @@ void WindowManager::Tick() {
             s_login_active = false;
             // Restore keyboard handler to shell - clear global override first
             ::kos::g_keyboard_handler_override = nullptr;
-            if (!s_shell_started) {
-                if (kos::console::ThreadedShellAPI::InitializeShell()) {
-                    uint32_t shellTid = kos::process::ThreadManagerAPI::CreateSystemThread(
-                        (void*)deferred_shell_thread_entry,
-                        kos::process::THREAD_SYSTEM_SERVICE, 8192, kos::process::PRIORITY_NORMAL, "shell");
-                    if (shellTid) {
-                        s_shell_started = true;
-                        kos::console::ThreadedShellAPI::ProcessKeyInput('\n');
-                    }
-                }
-            }
             static kos::console::ShellKeyboardHandler s_shell_handler;
             if (::kos::g_keyboard_driver_ptr) {
                 ::kos::g_keyboard_driver_ptr->SetHandler(&s_shell_handler);
@@ -1384,6 +1356,17 @@ void WindowManager::Tick() {
             CreatePostLoginWindows();
             // Spawn terminal minimized so Process Monitor remains as the main view.
             WindowManager::SpawnTerminal(true);
+            // Start the shell after the terminal exists so its welcome text
+            // and prompt land in the (already cleared) terminal buffer.
+            // ELF commands run on this thread's stack, so give it room.
+            if (!s_shell_started) {
+                if (kos::console::ThreadedShellAPI::InitializeShell()) {
+                    uint32_t shellTid = kos::process::ThreadManagerAPI::CreateSystemThread(
+                        (void*)deferred_shell_thread_entry,
+                        kos::process::THREAD_SYSTEM_SERVICE, 64 * 1024, kos::process::PRIORITY_NORMAL, "shell");
+                    if (shellTid) s_shell_started = true;
+                }
+            }
             kos::ui::RequestRedraw();
         }
     }

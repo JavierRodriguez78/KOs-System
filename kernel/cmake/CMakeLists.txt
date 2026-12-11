@@ -369,7 +369,7 @@ add_custom_command(
                 if [ -d ${KOS_ROOT_DIR}/../disk/etc/init.d ]; then \
                     MTOOLS_NO_VFAT=1 mcopy -i ${DISK_IMG} ${KOS_ROOT_DIR}/../disk/etc/init.d/* ::/ETC/INIT.D/ 2>/dev/null || true; \
                 fi; \
-                MTOOLS_NO_VFAT=1 mmd -i ${DISK_IMG} ::/USR/SHARE/DESKTOP || true; \
+                MTOOLS_NO_VFAT=1 mmd -i ${DISK_IMG} ::/USR ::/USR/SHARE ::/USR/SHARE/DESKTOP || true; \
                 if [ -d ${KOS_ROOT_DIR}/../disk/usr/share/desktop ]; then \
                     MTOOLS_NO_VFAT=1 mcopy -i ${DISK_IMG} ${KOS_ROOT_DIR}/../disk/usr/share/desktop/* ::/USR/SHARE/DESKTOP/ 2>/dev/null || true; \
                 fi; \

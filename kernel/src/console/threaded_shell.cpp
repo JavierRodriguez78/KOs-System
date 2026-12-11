@@ -55,7 +55,7 @@ extern "C" void cmd_logo32_thread();
 
 ThreadedShell::ThreadedShell() 
     : input_buffer_pos(0), shell_thread_id(0), command_count(0),
-      shell_mutex(nullptr), input_ready(false) {
+      shell_mutex(nullptr), input_ready(false), prompt_redraw_requested(false) {
     
     // Clear input buffer
     for (int i = 0; i < SHELL_BUFFER_SIZE; i++) {
@@ -181,8 +181,12 @@ void ThreadedShell::WaitForInput() {
     
     // Wait for input to be ready (set by OnKeyPressed when Enter is pressed)
     while (!input_ready) {
-        SchedulerAPI::YieldThread();
-        SchedulerAPI::SleepThread(10); // Small delay to prevent busy waiting
+        if (prompt_redraw_requested) {
+            prompt_redraw_requested = false;
+            ShowPrompt();
+            TTY::Write(input_buffer);
+        }
+        SchedulerAPI::SleepThread(10); // Sleep until the next key arrives
     }
 }
 
@@ -200,6 +204,22 @@ void ThreadedShell::ExecuteCommand() {
     // Reuse classic shell registry so graphical/threaded shell supports
     // the same built-in app commands (ls, pwd, mkdir, clear, etc.).
     if (auto* entry = kos::console::CommandRegistry::Find((const int8_t*)command)) {
+        // Embedded apps read their arguments through the sys API, like ELFs.
+        char argBuf[SHELL_BUFFER_SIZE];
+        const int8_t* argvReg[16];
+        int32_t argcReg = 0;
+        int bi = 0;
+        for (; input_buffer[bi] && bi < SHELL_BUFFER_SIZE - 1; ++bi) argBuf[bi] = input_buffer[bi];
+        argBuf[bi] = 0;
+        char* q = argBuf;
+        while (*q && argcReg < 16) {
+            while (*q == ' ') ++q;
+            if (!*q) break;
+            argvReg[argcReg++] = (const int8_t*)q;
+            while (*q && *q != ' ') ++q;
+            if (*q) *q++ = 0;
+        }
+        kos::sys::SetArgs(argcReg, argvReg, (const int8_t*)input_buffer);
         entry();
         input_buffer_pos = 0;
         return;
@@ -579,12 +599,11 @@ void ThreadedShell::ExecuteCommand() {
     uint32_t cmd_thread_id = CreateCommandThread(command, args);
 
     if (cmd_thread_id) {
-        TTY::Write("Command '");
-        TTY::Write(command);
-        TTY::Write("' started in thread ");
-        TTY::WriteHex(cmd_thread_id);
-        TTY::Write("\n");
         command_count++;
+        // Behave like a foreground job: the prompt returns when it finishes.
+        while (g_scheduler && g_scheduler->FindTask(cmd_thread_id)) {
+            SchedulerAPI::SleepThread(10);
+        }
     } else {
         // Fallback: try to execute as external ELF from /bin/<cmd>.elf
         // Build argv from command + args (space-separated)
@@ -724,7 +743,9 @@ void* ThreadedShell::GetCommandEntryPoint(const char* command) {
 }
 
 void ThreadedShell::OnKeyPressed(char key) {
-    kos::process::LockGuard lock(*shell_mutex);
+    // May run from the keyboard IRQ: never take a (yielding) mutex here.
+    // While a command is executing, the line is not being edited.
+    if (input_ready) return;
     
     if (key == '\n' || key == '\r') {
         input_ready = true;
@@ -909,6 +930,12 @@ namespace kos::console::ThreadedShellAPI {
     void ProcessKeyInput(char key) {
         if (g_threaded_shell) {
             g_threaded_shell->OnKeyPressed(key);
+        }
+    }
+    
+    void RequestPromptRedraw() {
+        if (g_threaded_shell) {
+            g_threaded_shell->RequestPromptRedraw();
         }
     }
     

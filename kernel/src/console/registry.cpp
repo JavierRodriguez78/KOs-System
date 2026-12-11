@@ -38,10 +38,6 @@ namespace kos{
             TTY tty;
             tty.Write("Hello from /Bin/hello!\n");
         }
-        static void cmd_echo() {
-            TTY tty;
-            tty.Write("Echo command executed.\n");
-        }
 
         // Weak declarations for optional app_* commands.
         extern "C" void app_ls() __attribute__((weak));
@@ -57,7 +53,7 @@ namespace kos{
         void CommandRegistry::Init() {
             // Register built-in demo commands
             Register((const int8_t*)"hello", &cmd_hello);
-            Register((const int8_t*)"echo", &cmd_echo);
+            // 'echo' is provided by /bin/echo.elf (real argument handling).
 
             // Register embedded application commands if linked into kernel
             if (app_ls)      Register((const int8_t*)"ls",     app_ls);

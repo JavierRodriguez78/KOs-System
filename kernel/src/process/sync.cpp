@@ -28,19 +28,21 @@ void Mutex::Lock() {
     }
     
     while (true) {
+        // Test-and-set must not be interrupted by a preempting thread.
+        uint32_t flags;
+        asm volatile("pushfl; popl %0; cli" : "=r"(flags) :: "memory");
+        bool acquired = false;
         if (!locked) {
             locked = true;
             owner_thread_id = current_thread;
-            return;
+            acquired = true;
+        } else if (owner_thread_id == current_thread) {
+            acquired = true;
         }
+        asm volatile("pushl %0; popfl" :: "r"(flags) : "memory", "cc");
+        if (acquired) return;
         
-        if (owner_thread_id == current_thread) {
-            return;
-        }
-        
-        if (g_scheduler) {
-            g_scheduler->Yield();
-        }
+        g_scheduler->Yield();
     }
 }
 
@@ -52,17 +54,18 @@ bool Mutex::TryLock() {
         current_thread = g_scheduler->GetCurrentTask()->task_id;
     }
     
+    uint32_t flags;
+    asm volatile("pushfl; popl %0; cli" : "=r"(flags) :: "memory");
+    bool acquired = false;
     if (!locked) {
         locked = true;
         owner_thread_id = current_thread;
-        return true;
+        acquired = true;
+    } else if (owner_thread_id == current_thread) {
+        acquired = true;
     }
-    
-    if (owner_thread_id == current_thread) {
-        return true;
-    }
-    
-    return false;
+    asm volatile("pushl %0; popfl" :: "r"(flags) : "memory", "cc");
+    return acquired;
 }
 
 void Mutex::Unlock() {

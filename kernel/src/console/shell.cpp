@@ -266,6 +266,7 @@ void Shell::ExecuteCommand(const int8_t* command) {
     const int8_t* prog = argv[0];
     // Try built-in registry commands first
     if (auto* entry = kos::console::CommandRegistry::Find(prog)) {
+        kos::sys::SetArgs(argc, argv, command);
         entry();
         return;
     }

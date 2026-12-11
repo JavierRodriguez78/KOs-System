@@ -58,6 +58,9 @@ namespace kos {
             uint32_t total_runtime;         // Total CPU time used (in timer ticks)
             const char* name;               // Thread name for debugging
             Thread* next;                   // Next task in queue (for linked list)
+            Thread* all_next;               // Next task in the scheduler's list of all live tasks
+            void* user_arg;                 // Opaque per-thread argument (set before first run)
+            char name_buf[32];              // Owned copy of the thread name
             
             // Constructors
             Thread();
@@ -109,7 +112,7 @@ namespace kos {
             
             // Debug info
             const char* GetName() const { return name; }
-            void SetName(const char* new_name) { name = new_name; }
+            void SetName(const char* new_name);
             uint32_t GetId() const { return task_id; }
             
             // Utility methods

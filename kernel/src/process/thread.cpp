@@ -1,4 +1,5 @@
 #include <process/thread.h>
+#include <process/scheduler.hpp>
 #include <memory/heap.hpp>
 #include <lib/string.hpp>
 #include <console/logger.hpp>
@@ -9,22 +10,30 @@ using namespace kos::memory;
 using namespace kos::lib;
 using namespace kos::console;
 
+// Landing pad for thread entry functions that return.
+static void thread_return_trampoline() {
+    SchedulerAPI::ExitThread();
+    for (;;) asm volatile("hlt");
+}
+
 // Thread implementation
 
 Thread::Thread() 
     : task_id(0), state(TASK_READY), priority(PRIORITY_NORMAL), 
       stack_base(nullptr), stack_size(0), time_slice(0), sleep_until(0), 
-      total_runtime(0), name("unnamed"), next(nullptr) {
+      total_runtime(0), name("unnamed"), next(nullptr), all_next(nullptr), user_arg(nullptr) {
     memset(&context, 0, sizeof(CPUContext));
+    name_buf[0] = 0;
 }
 
 Thread::Thread(uint32_t id, void* entry_point, uint32_t stack_sz, 
                ThreadPriority prio, const char* thread_name) 
     : task_id(id), state(TASK_READY), priority(prio), stack_base(nullptr),
       stack_size(stack_sz), time_slice(0), sleep_until(0), total_runtime(0), 
-      name(thread_name), next(nullptr) {
+      name(thread_name), next(nullptr), all_next(nullptr), user_arg(nullptr) {
     
     memset(&context, 0, sizeof(CPUContext));
+    name_buf[0] = 0;
     Initialize(id, entry_point, stack_sz, prio, thread_name);
 }
 
@@ -37,7 +46,7 @@ bool Thread::Initialize(uint32_t id, void* entry_point, uint32_t stack_sz,
     task_id = id;
     priority = prio;
     stack_size = stack_sz;
-    name = thread_name;
+    SetName(thread_name);
     state = TASK_READY;
     time_slice = ThreadFactory::CalculateTimeSlice(priority);
     
@@ -49,6 +58,16 @@ bool Thread::Initialize(uint32_t id, void* entry_point, uint32_t stack_sz,
     
     SetupInitialStack(entry_point);
     return true;
+}
+
+void Thread::SetName(const char* new_name) {
+    // Callers often pass stack buffers; keep our own copy.
+    uint32_t i = 0;
+    if (new_name) {
+        for (; new_name[i] && i < sizeof(name_buf) - 1; ++i) name_buf[i] = new_name[i];
+    }
+    name_buf[i] = 0;
+    name = name_buf;
 }
 
 void Thread::Cleanup() {
@@ -89,14 +108,23 @@ void Thread::SetupInitialStack(void* entry_point) {
     // Initialize CPU context
     memset(&context, 0, sizeof(CPUContext));
     
-    // Set up initial stack pointer (stack grows downward)
-    context.esp = (uint32_t)stack_base + stack_size - sizeof(uint32_t);
-    context.ss = 0x10;  // Kernel data segment
-    context.cs = 0x08;  // Kernel code segment
-    context.ds = 0x10;  // Data segment
-    context.es = 0x10;
-    context.fs = 0x10;
-    context.gs = 0x10;
+    // Set up initial stack pointer (stack grows downward). The top word is
+    // the return address of the entry function: if it returns, the thread
+    // exits cleanly instead of jumping to garbage.
+    uint32_t top = ((uint32_t)stack_base + stack_size) & ~0xFu;
+    context.esp = top - sizeof(uint32_t);
+    *(uint32_t*)context.esp = (uint32_t)&thread_return_trampoline;
+    // Use the selectors the kernel is running with (the GDT layout is not
+    // the conventional 0x08/0x10).
+    uint32_t cs_sel = 0, ds_sel = 0;
+    asm volatile("mov %%cs, %0" : "=r"(cs_sel));
+    asm volatile("mov %%ds, %0" : "=r"(ds_sel));
+    context.ss = ds_sel & 0xFFFF;
+    context.cs = cs_sel & 0xFFFF;
+    context.ds = ds_sel & 0xFFFF;
+    context.es = ds_sel & 0xFFFF;
+    context.fs = ds_sel & 0xFFFF;
+    context.gs = ds_sel & 0xFFFF;
     
     // Set entry point
     context.eip = (uint32_t)entry_point;

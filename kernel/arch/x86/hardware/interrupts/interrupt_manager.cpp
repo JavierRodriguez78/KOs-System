@@ -42,6 +42,7 @@ extern "C" {
 // https://wiki.osdev.org/Interrupt_Descriptor_Table
 InterruptManager::GateDescriptor InterruptManager::interruptDescriptorTable[IDT_MAX_INTERRUPTS];
 InterruptManager* InterruptManager::ActiveInterruptManager = 0;
+volatile uint32_t kos::arch::x86::hardware::interrupts::g_hw_irq_depth = 0;
 
 
 void InterruptManager::SetInterruptDescriptorTableEntry(uint8_t interrupt,
@@ -114,6 +115,8 @@ InterruptManager::InterruptManager(uint16_t hardwareInterruptOffset, GlobalDescr
     SetInterruptDescriptorTableEntry(hardwareInterruptOffset + IRQ_FPU, CodeSegment, &irq_0x0D, 0, IDT_INTERRUPT_GATE);
     SetInterruptDescriptorTableEntry(hardwareInterruptOffset + IRQ_PRIMARY_ATA, CodeSegment, &irq_0x0E, 0, IDT_INTERRUPT_GATE);
     SetInterruptDescriptorTableEntry(hardwareInterruptOffset + IRQ_SECONDARY_ATA, CodeSegment, &irq_0x0F, 0, IDT_INTERRUPT_GATE);
+    // Voluntary context switch (Yield/Sleep/Block/Exit). Stub irq_0x31 raises vector 0x20+0x31.
+    SetInterruptDescriptorTableEntry(hardwareInterruptOffset + IRQ_SYSTEM_CALL, CodeSegment, &irq_0x31, 0, IDT_INTERRUPT_GATE);
 
     programmableInterruptControllerMasterCommandPort.Write(PIC_ICW1_INIT_WITH_ICW4);
     programmableInterruptControllerSlaveCommandPort.Write(PIC_ICW1_INIT_WITH_ICW4);
@@ -263,9 +266,12 @@ uint32_t InterruptManager::DoHandleInterrupt(uint8_t interrupt, uint32_t esp)
     }
 #endif
 
+    const bool isHwIrq = (hardwareInterruptOffset <= interrupt && interrupt < hardwareInterruptOffset + IRQ_COUNT);
     if(handlers[interrupt] !=0)
     {
+        if (isHwIrq) ++g_hw_irq_depth;
         esp= handlers[interrupt]->HandleInterrupt(esp);
+        if (isHwIrq) --g_hw_irq_depth;
     }
     else if(interrupt != hardwareInterruptOffset)
     {

@@ -157,6 +157,7 @@ void Terminal::scrollIfNeeded() {
 void Terminal::PutChar(int8_t ch) {
     ++s_version;
     if (!IsActive()) return;
+    s_scrollOffset = 0; // new output snaps the view back to the cursor
     if (ch == '\n') {
         s_cursorCol = 0; ++s_cursorRow; scrollIfNeeded(); return;
     } else if (ch == '\r') {
@@ -199,12 +200,11 @@ void Terminal::Render() {
     if (maxRows == 0 || maxCols == 0) return;
     // Limit rendering to min(s_rows, maxRows) etc.
     uint32_t visibleRows = (s_rows < maxRows ? s_rows : maxRows);
-    // Determine highest starting row considering scrollOffset
-    uint32_t startRow = s_scrollOffset;
-    if (startRow + visibleRows > s_capacityRows) {
-        if (visibleRows <= s_capacityRows) startRow = s_capacityRows - visibleRows;
-        else startRow = 0;
-    }
+    if (visibleRows > s_capacityRows) visibleRows = s_capacityRows;
+    // Follow the cursor; s_scrollOffset is how many rows the user scrolled back.
+    uint32_t followStart = (s_cursorRow + 1 > visibleRows) ? (s_cursorRow + 1 - visibleRows) : 0;
+    uint32_t back = (s_scrollOffset < followStart) ? s_scrollOffset : followStart;
+    uint32_t startRow = followStart - back;
     uint32_t cols = (s_cols < maxCols ? s_cols : maxCols);
     // Draw glyphs using compositor backbuffer API
     for (uint32_t r=0; r<visibleRows; ++r) {
@@ -220,9 +220,14 @@ void Terminal::Render() {
             uint32_t gx = clientX + c * cw;
             uint32_t gy = clientY + r * ch;
             if (s_tallFont) {
-                // Draw 8x8 glyph twice vertically to synthesize 8x16
-                kos::gfx::Compositor::DrawGlyph8x8(gx, gy,      glyph8, fgRGB, bgRGB);
-                kos::gfx::Compositor::DrawGlyph8x8(gx, gy + 8,  glyph8, fgRGB, bgRGB);
+                // Scale the 8x8 glyph 2x vertically: each source row twice.
+                uint8_t top[8], bottom[8];
+                for (int i = 0; i < 4; ++i) {
+                    top[2*i] = top[2*i+1] = glyph8[i];
+                    bottom[2*i] = bottom[2*i+1] = glyph8[4+i];
+                }
+                kos::gfx::Compositor::DrawGlyph8x8(gx, gy,      top,    fgRGB, bgRGB);
+                kos::gfx::Compositor::DrawGlyph8x8(gx, gy + 8,  bottom, fgRGB, bgRGB);
             } else {
                 kos::gfx::Compositor::DrawGlyph8x8(gx, gy, glyph8, fgRGB, bgRGB);
             }
@@ -244,24 +249,17 @@ void Terminal::Render() {
     }
 }
 
+// s_scrollOffset = rows scrolled back from the cursor-following view.
 void Terminal::ScrollPageUp() {
     ++s_version;
-    if (s_scrollOffset > 0) {
-        uint32_t delta = s_rows; // page size = visible rows
-        if (delta > s_scrollOffset) delta = s_scrollOffset;
-        s_scrollOffset -= delta;
-    }
+    uint32_t maxBack = (s_cursorRow + 1 > s_rows) ? (s_cursorRow + 1 - s_rows) : 0;
+    s_scrollOffset += s_rows;
+    if (s_scrollOffset > maxBack) s_scrollOffset = maxBack;
 }
 
 void Terminal::ScrollPageDown() {
     ++s_version;
-    uint32_t maxStart = (s_capacityRows > s_rows ? s_capacityRows - s_rows : 0);
-    if (s_scrollOffset < maxStart) {
-        uint32_t delta = s_rows;
-        uint32_t remaining = maxStart - s_scrollOffset;
-        if (delta > remaining) delta = remaining;
-        s_scrollOffset += delta;
-    }
+    s_scrollOffset = (s_scrollOffset > s_rows) ? (s_scrollOffset - s_rows) : 0;
 }
 
 }} // namespace

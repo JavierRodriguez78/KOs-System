@@ -1,0 +1,49 @@
+# KOs-System in Docker
+#
+# Stage 1 builds the bootable ISO and the FAT32 data disk from source.
+# Stage 2 only carries QEMU + noVNC and runs the OS, showing its screen
+# over VNC (port 5900) and in the browser through noVNC (port 6080).
+#
+# Usually driven from the top-level Makefile: `make docker-build docker-run`.
+
+# ---------------------------------------------------------------- build ----
+FROM ubuntu:24.04 AS build
+
+ARG DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        build-essential gcc-multilib g++-multilib cmake \
+        grub-pc-bin grub-common xorriso mtools dosfstools \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /src
+COPY . .
+
+# Out-of-source build; the iso and diskimg targets also compile the /bin apps.
+RUN cmake -S /src -B /build -G "Unix Makefiles" \
+    && cmake --build /build --target iso diskimg -j"$(nproc)" \
+    && mkdir -p /out \
+    && cp /build/mykernel.iso /out/mykernel.iso \
+    && cp /src/disk.img /out/disk.img
+
+# -------------------------------------------------------------- runtime ----
+FROM ubuntu:24.04
+
+ARG DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        qemu-system-x86 novnc websockify \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=build /out/ /opt/kos/
+COPY docker/entrypoint.sh /usr/local/bin/kos-run
+RUN chmod +x /usr/local/bin/kos-run && mkdir -p /data
+
+# Runtime knobs (see entrypoint.sh)
+ENV KOS_VGA=vmware \
+    KOS_MEM=512 \
+    KOS_ACCEL=tcg
+
+# 5900 = VNC, 6080 = noVNC (http://localhost:6080/vnc.html)
+EXPOSE 5900 6080
+VOLUME ["/data"]
+
+ENTRYPOINT ["/usr/local/bin/kos-run"]

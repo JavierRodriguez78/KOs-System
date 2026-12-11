@@ -8,6 +8,6 @@ Categories=System;
 
 # KOS-specific extensions
 X-KOS-Position=TopCenter
-X-KOS-Autostart=true
+X-KOS-Autostart=false
 X-KOS-Category=System
 X-KOS-Priority=10

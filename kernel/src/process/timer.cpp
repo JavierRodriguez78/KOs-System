@@ -49,6 +49,16 @@ void PIT::SetFrequency(uint32_t frequency) {
     Logger::Log("PIT frequency set");
 }
 
+// SchedulerYieldHandler implementation
+SchedulerYieldHandler::SchedulerYieldHandler(InterruptManager* interrupt_manager, Scheduler* sched)
+    : InterruptHandler(interrupt_manager, kos::arch::x86::hardware::interrupts::kYieldVector),
+      scheduler(sched) {
+}
+
+uint32_t SchedulerYieldHandler::HandleInterrupt(uint32_t esp) {
+    return scheduler ? scheduler->OnYieldInterrupt(esp) : esp;
+}
+
 // SchedulerTimerHandler implementation
 SchedulerTimerHandler::SchedulerTimerHandler(InterruptManager* interrupt_manager, Scheduler* sched)
     : InterruptHandler(interrupt_manager, interrupt_manager->HardwareInterruptOffset() + 0), // IRQ0

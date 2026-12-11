@@ -22,7 +22,8 @@ namespace kos {
             uint32_t command_count;
             
             kos::process::Mutex* shell_mutex;
-            bool input_ready;
+            volatile bool input_ready;
+            volatile bool prompt_redraw_requested; // terminal was cleared/reopened
             
             // Internal methods
             void ShowWelcome();
@@ -44,6 +45,8 @@ namespace kos {
             
             // Input handling
             void OnKeyPressed(char key);
+            // Ask the shell thread to print its prompt (and pending input) again.
+            void RequestPromptRedraw() { prompt_redraw_requested = true; }
             
             // Status
             void GetStatus(uint32_t* total_commands, uint32_t* active_threads) const;
@@ -59,6 +62,7 @@ namespace kos {
             bool InitializeShell();
             void StartShell();
             void ProcessKeyInput(char key);
+            void RequestPromptRedraw();
             void ShowShellStatus();
         }
 
