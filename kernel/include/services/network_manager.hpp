@@ -74,6 +74,13 @@ namespace kos {
             */
             const NetConfig& Current() const { return cfg_; }
 
+            /*
+            * @brief Configuration of the started network service, if any
+            * @return Pointer to the active configuration, or nullptr if the
+            *         service has not been started (e.g. disabled in services.cfg)
+            */
+            static const NetConfig* ActiveConfig() { return s_self ? &s_self->cfg_ : nullptr; }
+
         private:
 
             /*

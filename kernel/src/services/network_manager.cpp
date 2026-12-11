@@ -223,6 +223,7 @@ bool NetworkManagerService::Start() {
         kos::lib::String::strncpy((int8_t*)cfg_.mode, (const int8_t*)"static", sizeof(cfg_.mode)-1);
         Logger::Log("NetworkManager: applied static defaults");
     }
+    s_self = this; // configuration is final: expose it (desktop network widget)
     logConfig("NetworkManager: configured");
     writeStateFiles();
 

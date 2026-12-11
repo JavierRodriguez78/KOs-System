@@ -78,6 +78,17 @@ private:
 };
 
 /**
+ * Desktop network widget: interface state, IP/prefix, gateway, MAC and DNS.
+ */
+class NetworkHudComponent : public BaseSystemComponent {
+public:
+    NetworkHudComponent() : BaseSystemComponent("NetworkHUD") {}
+
+    void Render() override;
+    bool OnInputEvent(const input::InputEvent& event) override;
+};
+
+/**
  * Wrapper component for Hardware Info (tabbed dashboard).
  */
 class HardwareInfoComponent : public BaseSystemComponent {

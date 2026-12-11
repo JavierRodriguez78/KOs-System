@@ -65,7 +65,8 @@ It is not intended for production use. It is meant to be read, run, broken and i
 ### Desktop
 - Compositor with a 1280×800 default mode, double buffering and redraws only when something changes.
 - Login screen, movable windows, a taskbar and an application menu fed by `.desktop` files.
-- Built-in apps: process monitor, hardware dashboard, file browser, clock and system tray (CPU, memory).
+- Built-in apps: process monitor, hardware dashboard, file browser and clock.
+- Desktop widgets: CPU/memory load with history graphs, and network status (interface, link, DHCP/static, IP/prefix, gateway, MAC and DNS).
 - Graphical terminal with scrollback (PageUp/PageDown).
 
 ### Shell and userland

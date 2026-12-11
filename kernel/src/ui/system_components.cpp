@@ -14,6 +14,9 @@
 #include <kernel/globals.hpp>
 #include <services/service_manager.hpp>
 #include <ui/theme.hpp>
+#include <services/network_manager.hpp>
+#include <net/interface.hpp>
+#include <net/nic.hpp>
 
 namespace kos { namespace ui {
 
@@ -377,6 +380,139 @@ void SystemHudComponent::Render() {
 bool SystemHudComponent::OnInputEvent(const input::InputEvent& event) {
     // SystemHUD is read-only, doesn't handle input
     return false;
+}
+
+// ---------------------------------------------------------------------------
+// NetworkHudComponent
+// ---------------------------------------------------------------------------
+
+// Prefix length of a dotted mask ("255.255.255.0" -> 24); -1 if unparsable.
+static int32_t NetMaskPrefix(const char* mask) {
+    if (!mask || !mask[0]) return -1;
+    uint32_t value = 0, octet = 0, parts = 0;
+    bool digit = false;
+    for (const char* p = mask; ; ++p) {
+        if (*p >= '0' && *p <= '9') {
+            octet = octet * 10u + (uint32_t)(*p - '0');
+            if (octet > 255u) return -1;
+            digit = true;
+        } else if (*p == '.' || *p == 0) {
+            if (!digit) return -1;
+            value = (value << 8) | octet;
+            octet = 0; digit = false; ++parts;
+            if (*p == 0) break;
+        } else {
+            return -1;
+        }
+    }
+    if (parts != 4) return -1;
+    int32_t bits = 0;
+    while (bits < 32 && (value & (0x80000000u >> bits))) ++bits;
+    return bits;
+}
+
+void NetworkHudComponent::Render() {
+    const uint32_t wid = GetWindowId();
+    if (!wid) return;
+    kos::gfx::WindowDesc d;
+    if (!kos::ui::GetWindowDesc(wid, d)) return;
+
+    const uint32_t cx = d.x + 1, cy = d.y + 1;
+    const uint32_t cw = d.w > 2 ? d.w - 2 : d.w;
+    const uint32_t ch = d.h > 2 ? d.h - 2 : d.h;
+    kos::gfx::Compositor::FillRect(cx, cy, cw, ch, theme::kSurface);
+    DrawFrameRect(cx, cy, cw, ch, theme::kBorderStrong, theme::kBorder);
+
+    // Gather state: the network service (config), the interface record and the NIC.
+    const kos::services::NetConfig* cfg = kos::services::NetworkManagerService::ActiveConfig();
+    const kos::net::iface::Interface& ifc = kos::net::iface::GetInterface();
+    uint8_t mac[6] = {0, 0, 0, 0, 0, 0};
+    const bool hasNic = kos_nic_get_mac(mac);
+    const bool configured = cfg && cfg->ip[0];
+    const bool up = hasNic && configured && ifc.up;
+
+    const char* ifname = ifc.name[0] ? ifc.name : ((cfg && cfg->ifname[0]) ? cfg->ifname : "eth0");
+
+    // Line 1: NET <if>  UP/DOWN  <MODE>
+    char name[16]; uint32_t pn = 0;
+    BufPutStr(name, sizeof(name), pn, "NET ");
+    BufPutStr(name, sizeof(name), pn, ifname);
+    BufTerminate(name, sizeof(name), pn);
+
+    const char* status = !hasNic ? "NO NIC" : (up ? "UP" : "DOWN");
+    const uint32_t statusColor = up ? theme::kOk : theme::kDanger;
+
+    char mode[12]; uint32_t pm = 0;
+    if (configured && cfg->mode[0]) {
+        for (uint32_t i = 0; cfg->mode[i] && pm + 1 < sizeof(mode); ++i) {
+            char c = cfg->mode[i];
+            if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
+            BufPutChar(mode, sizeof(mode), pm, c);
+        }
+    }
+    BufTerminate(mode, sizeof(mode), pm);
+
+    // Line 2/3 values
+    char ip[24]; uint32_t pi = 0;
+    if (configured) {
+        BufPutStr(ip, sizeof(ip), pi, cfg->ip);
+        int32_t prefix = NetMaskPrefix(cfg->mask);
+        if (prefix >= 0) {
+            BufPutChar(ip, sizeof(ip), pi, '/');
+            BufPutDec(ip, sizeof(ip), pi, (uint32_t)prefix);
+        }
+    } else {
+        BufPutStr(ip, sizeof(ip), pi, "not configured");
+    }
+    BufTerminate(ip, sizeof(ip), pi);
+
+    char macs[18]; uint32_t pc = 0;
+    if (hasNic) {
+        const char* hex = "0123456789abcdef";
+        for (int i = 0; i < 6; ++i) {
+            BufPutChar(macs, sizeof(macs), pc, hex[(mac[i] >> 4) & 0xF]);
+            BufPutChar(macs, sizeof(macs), pc, hex[mac[i] & 0xF]);
+            if (i != 5) BufPutChar(macs, sizeof(macs), pc, ':');
+        }
+    } else {
+        BufPutStr(macs, sizeof(macs), pc, "-");
+    }
+    BufTerminate(macs, sizeof(macs), pc);
+
+    const char* gw  = (configured && cfg->gw[0])  ? cfg->gw  : "-";
+    const char* dns = (configured && cfg->dns[0]) ? cfg->dns : "-";
+
+    // Layout: two label/value columns, 3 rows matching the CPU/MEM widget.
+    const uint32_t label = theme::kTextMuted;
+    const uint32_t value = theme::kTextPrimary;
+    const uint32_t x0 = cx + 6u;
+    const uint32_t x0v = x0 + 4u * 8u;
+    const uint32_t x1 = x0 + 24u * 8u;
+    const uint32_t x1v = x1 + 4u * 8u;
+    const uint32_t y0 = cy + 2u, y1 = cy + 14u, y2 = cy + 26u;
+
+    uint32_t nameLen = 0; while (name[nameLen]) ++nameLen;
+    DrawText8x8Shadowed(x0, y0, name, theme::kAccentHover, 0);
+    uint32_t sx = x0 + (nameLen + 2u) * 8u;
+    // Status dot + text
+    kos::gfx::Compositor::FillRect(sx, y0 + 1u, 6u, 6u, statusColor);
+    DrawText8x8Shadowed(sx + 10u, y0, status, statusColor, 0);
+    if (mode[0]) DrawText8x8Shadowed(x1, y0, mode, label, 0);
+
+    DrawText8x8Shadowed(x0, y1, "IP", label, 0);
+    DrawText8x8Shadowed(x0v, y1, ip, configured ? value : label, 0);
+    DrawText8x8Shadowed(x1, y1, "GW", label, 0);
+    DrawText8x8Shadowed(x1v, y1, gw, value, 0);
+
+    DrawText8x8Shadowed(x0, y2, "MAC", label, 0);
+    DrawText8x8Shadowed(x0v, y2, macs, value, 0);
+    DrawText8x8Shadowed(x1, y2, "DNS", label, 0);
+    DrawText8x8Shadowed(x1v, y2, dns, value, 0);
+}
+
+bool NetworkHudComponent::OnInputEvent(const input::InputEvent& event) {
+    (void)event;
+    return false; // read-only widget
 }
 
 // ============================================================================

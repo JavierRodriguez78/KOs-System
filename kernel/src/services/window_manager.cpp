@@ -54,6 +54,7 @@ static int s_kbd_evt_flash = 0;         // frames to flash indicator when keys a
 static bool s_shell_started = false;
 static uint32_t s_clock_win_id = 0; // desktop clock/date widget
 static uint32_t s_system_hud_win_id = 0; // desktop CPU/MEM/BAT widget
+static uint32_t s_network_hud_win_id = 0; // desktop network (IP/MAC) widget
 static uint32_t s_hardware_info_win_id = 0; // desktop hardware information window
 static constexpr uint32_t kDesktopClockTopInset = 56u; // reserved top strip to avoid overlap with top widgets
 
@@ -62,6 +63,7 @@ static uint32_t s_file_browser_win_id = 0;
 static kos::ui::ProcessMonitorComponent s_process_monitor_component;
 static kos::ui::ClockComponent s_clock_component;
 static kos::ui::SystemHudComponent s_system_hud_component;
+static kos::ui::NetworkHudComponent s_network_hud_component;
 static kos::ui::MouseDiagnosticComponent s_mouse_component;
 static kos::ui::HardwareInfoComponent s_hardware_info_component;
 static kos::ui::FileBrowserComponent s_file_browser_component;
@@ -361,6 +363,15 @@ static void RegisterSystemHudComponent(uint32_t windowId) {
     (void)kos::ui::SetWindowComponent(windowId, &s_system_hud_component);
 }
 
+static void RegisterNetworkHudComponent(uint32_t windowId) {
+    if (windowId == 0) return;
+    kos::ui::WindowRegistry& reg = kos::ui::WindowRegistry::Instance();
+    if (reg.GetComponent(windowId) != nullptr) return;
+    s_network_hud_component.BindWindow(windowId);
+    (void)reg.RegisterComponent(&s_network_hud_component, windowId);
+    (void)kos::ui::SetWindowComponent(windowId, &s_network_hud_component);
+}
+
 static void RegisterMouseComponent(uint32_t windowId) {
     if (windowId == 0) return;
     kos::ui::WindowRegistry& reg = kos::ui::WindowRegistry::Instance();
@@ -562,7 +573,8 @@ static void BuildTaskbarButtons() {
     for (uint32_t i = 0; i < kos::ui::GetWindowCount() && s_taskButtonCount < 16; ++i) {
         uint32_t wid; kos::gfx::WindowDesc d; kos::ui::WindowState st; uint32_t fl;
         if (!kos::ui::GetWindowAt(i, wid, d, st, fl)) continue;
-        if (wid == s_mouse_win_id || wid == s_clock_win_id || wid == s_system_hud_win_id) continue;
+        if (wid == s_mouse_win_id || wid == s_clock_win_id || wid == s_system_hud_win_id ||
+            wid == s_network_hud_win_id) continue;
         TaskbarButtonGeom& b = s_taskButtons[s_taskButtonCount++];
         b.w = kTaskButtonW;
         b.h = kTaskButtonH;
@@ -692,6 +704,19 @@ static void CreatePostLoginWindows() {
         s_system_hud_win_id = kos::ui::CreateWindowEx(hx, 8u, hudW, hudH, kos::ui::theme::kSurface, "SystemHUD",
                                   kos::ui::WindowRole::Utility,
                                   kos::ui::WF_Frameless);
+    }
+
+    // Network widget, left of the CPU/MEM widget (skipped if the screen is too narrow).
+    if (s_network_hud_win_id == 0) {
+        const auto& fb = kos::gfx::GetInfo();
+        const uint32_t netW = 360u, netH = 44u;
+        const uint32_t used = 142u + 176u + 24u; // clock + HUD + gaps
+        if (fb.width > used + netW + 8u) {
+            uint32_t nx = fb.width - used - netW;
+            s_network_hud_win_id = kos::ui::CreateWindowEx(nx, 8u, netW, netH, kos::ui::theme::kSurface, "NetworkHUD",
+                                       kos::ui::WindowRole::Utility,
+                                       kos::ui::WF_Frameless);
+        }
     }
 
     // Reserve a top strip so auto-positioned windows won't overlap the clock widget.
@@ -832,6 +857,7 @@ static void CreatePostLoginWindows() {
     RegisterMouseComponent(s_mouse_win_id);
     RegisterClockComponent(s_clock_win_id);
     RegisterSystemHudComponent(s_system_hud_win_id);
+    RegisterNetworkHudComponent(s_network_hud_win_id);
     RegisterHardwareInfoComponent(s_hardware_info_win_id);
     RegisterFileBrowserComponent(s_file_browser_win_id);
 
@@ -969,6 +995,7 @@ bool WindowManager::Start() {
     s_process_monitor_win_id = 0;
     s_clock_win_id = 0;
     s_system_hud_win_id = 0;
+    s_network_hud_win_id = 0;
     s_hardware_info_win_id = 0;
     s_file_browser_win_id = 0;
 
