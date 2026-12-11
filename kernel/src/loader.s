@@ -19,8 +19,8 @@ mb2_header_start:
     .short 5                # type: framebuffer
     .short 0                # flags: 0 (optional)
     .long 20                # size of this tag
-    .long 1024              # desired width
-    .long 768               # desired height
+    .long 1280              # desired width
+    .long 800               # desired height
     .long 32                # desired depth (bpp)
     .balign 8
 

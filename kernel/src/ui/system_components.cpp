@@ -793,10 +793,15 @@ void HardwareInfoComponent::Render() {
     kos::gfx::WindowDesc d;
     if (!kos::ui::GetWindowDesc(wid, d)) return;
 
-    if (refresh_ticks_ == 0u || ++refresh_ticks_ >= 45u) {
-        RefreshSnapshot();
-        BuildLinesForTab(active_tab_);
-        refresh_ticks_ = 1u;
+    // Time based (not frame based): the window manager only renders when
+    // something changes, so frame counts no longer measure time.
+    {
+        const uint32_t nowMs = kos::services::ServiceManager::UptimeMs();
+        if (refresh_ticks_ == 0u || nowMs == 0u || (nowMs - refresh_ticks_) >= 1500u) {
+            RefreshSnapshot();
+            BuildLinesForTab(active_tab_);
+            refresh_ticks_ = nowMs ? nowMs : 1u;
+        }
     }
 
     constexpr uint32_t kBgA = theme::kSurface;
@@ -1276,9 +1281,12 @@ void ProcessMonitorComponent::Render() {
             initialized_ = true;
             refresh_counter_ = 0;
         }
-    } else if (++refresh_counter_ >= 6u) {
-        kos::ui::ProcessViewer::RefreshProcessList();
-        refresh_counter_ = 0;
+    } else {
+        const uint32_t nowMs = kos::services::ServiceManager::UptimeMs();
+        if (nowMs == 0u || (nowMs - refresh_counter_) >= 1000u) {
+            kos::ui::ProcessViewer::RefreshProcessList();
+            refresh_counter_ = nowMs;
+        }
     }
 
     kos::ui::ProcessViewer::Render();

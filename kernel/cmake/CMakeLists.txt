@@ -265,7 +265,7 @@ set(QEMU_NET_OPTS -netdev user,id=net0 -device e1000,netdev=net0)
 set(QEMU_NET_OPTS_INBOUND -netdev user,id=net0,hostfwd=tcp::5555-:5555,hostfwd=udp::5555-:5555 -device e1000,netdev=net0)
 
 add_custom_target(qemu
-    COMMAND qemu-system-i386 -boot d -cdrom ${ISO_OUT} -drive file=${DISK_IMG},format=raw,if=ide,index=0 -m 512 -smp 1 -accel tcg,thread=single -display gtk,gl=off -vga vmware -machine usb=off -serial mon:stdio ${QEMU_NET_OPTS}
+    COMMAND qemu-system-i386 -boot d -cdrom ${ISO_OUT} -drive file=${DISK_IMG},format=raw,if=ide,index=0 -m 512 -smp 1 -accel tcg,thread=single -display gtk,gl=off,zoom-to-fit=on -vga vmware -machine usb=off -serial mon:stdio ${QEMU_NET_OPTS}
     DEPENDS iso diskimg
     USES_TERMINAL
 )
@@ -302,7 +302,7 @@ add_custom_target(gdb
 # - qemu-gtk: Uses GTK display backend and VMware SVGA (GPU backend); good on WSL/Wayland
 # - qemu-usb: Same as gtk but enables USB keyboard/mouse (your OS needs USB stack)
 add_custom_target(qemu-gtk
-    COMMAND qemu-system-i386 -boot d -cdrom ${ISO_OUT} -drive file=${DISK_IMG},format=raw,if=ide,index=0 -m 512 -smp 1 -accel tcg -display gtk,gl=off -vga vmware -machine usb=off -serial file:${CMAKE_BINARY_DIR}/serial.log ${QEMU_NET_OPTS}
+    COMMAND qemu-system-i386 -boot d -cdrom ${ISO_OUT} -drive file=${DISK_IMG},format=raw,if=ide,index=0 -m 512 -smp 1 -accel tcg -display gtk,gl=off,zoom-to-fit=on -vga vmware -machine usb=off -serial file:${CMAKE_BINARY_DIR}/serial.log ${QEMU_NET_OPTS}
     DEPENDS iso diskimg
     USES_TERMINAL
     COMMAND ${CMAKE_COMMAND} -E echo "Serial output saved to: ${CMAKE_BINARY_DIR}/serial.log"
@@ -311,13 +311,13 @@ add_custom_target(qemu-gtk
 # Same as qemu-gtk but with the plain Bochs/std VGA card (no GPU acceleration,
 # CPU compositor path). Useful to compare against the VMware SVGA backend.
 add_custom_target(qemu-gtk-std
-    COMMAND qemu-system-i386 -boot d -cdrom ${ISO_OUT} -drive file=${DISK_IMG},format=raw,if=ide,index=0 -m 512 -smp 1 -accel tcg -display gtk,gl=off -vga std -machine usb=off -serial file:${CMAKE_BINARY_DIR}/serial.log ${QEMU_NET_OPTS}
+    COMMAND qemu-system-i386 -boot d -cdrom ${ISO_OUT} -drive file=${DISK_IMG},format=raw,if=ide,index=0 -m 512 -smp 1 -accel tcg -display gtk,gl=off,zoom-to-fit=on -vga std -machine usb=off -serial file:${CMAKE_BINARY_DIR}/serial.log ${QEMU_NET_OPTS}
     DEPENDS iso diskimg
     USES_TERMINAL
 )
 
 add_custom_target(qemu-gtk-view
-    COMMAND qemu-system-i386 -boot d -cdrom ${ISO_OUT} -drive file=${DISK_IMG},format=raw,if=ide,index=0 -m 512 -smp 1 -accel tcg -display gtk,gl=off -vga vmware -machine usb=off -serial file:${CMAKE_BINARY_DIR}/serial.log ${QEMU_NET_OPTS} &
+    COMMAND qemu-system-i386 -boot d -cdrom ${ISO_OUT} -drive file=${DISK_IMG},format=raw,if=ide,index=0 -m 512 -smp 1 -accel tcg -display gtk,gl=off,zoom-to-fit=on -vga vmware -machine usb=off -serial file:${CMAKE_BINARY_DIR}/serial.log ${QEMU_NET_OPTS} &
     COMMAND sleep 2
     COMMAND tail -f ${CMAKE_BINARY_DIR}/serial.log
     DEPENDS iso diskimg
@@ -325,7 +325,7 @@ add_custom_target(qemu-gtk-view
 )
 
 add_custom_target(qemu-usb
-    COMMAND qemu-system-i386 -boot d -cdrom ${ISO_OUT} -drive file=${DISK_IMG},format=raw,if=ide,index=0 -m 512 -smp 1 -accel tcg -display gtk,gl=off -vga vmware -machine usb=on -device usb-kbd -device usb-mouse -serial file:${CMAKE_BINARY_DIR}/serial.log ${QEMU_NET_OPTS}
+    COMMAND qemu-system-i386 -boot d -cdrom ${ISO_OUT} -drive file=${DISK_IMG},format=raw,if=ide,index=0 -m 512 -smp 1 -accel tcg -display gtk,gl=off,zoom-to-fit=on -vga vmware -machine usb=on -device usb-kbd -device usb-mouse -serial file:${CMAKE_BINARY_DIR}/serial.log ${QEMU_NET_OPTS}
     DEPENDS iso diskimg
     USES_TERMINAL
     COMMAND ${CMAKE_COMMAND} -E echo "Serial output saved to: ${CMAKE_BINARY_DIR}/serial.log"
@@ -333,7 +333,7 @@ add_custom_target(qemu-usb
 
 # Debug-focused QEMU run with verbose logging and snapshot mode (no disk writes)
 add_custom_target(qemu-log
-    COMMAND qemu-system-i386 -snapshot -boot d -cdrom ${ISO_OUT} -drive file=${DISK_IMG},format=raw,if=ide,index=0 -m 512 -smp 1 -accel tcg -display gtk,gl=off -vga vmware -machine usb=off -serial mon:stdio -no-reboot -no-shutdown -d guest_errors,int
+    COMMAND qemu-system-i386 -snapshot -boot d -cdrom ${ISO_OUT} -drive file=${DISK_IMG},format=raw,if=ide,index=0 -m 512 -smp 1 -accel tcg -display gtk,gl=off,zoom-to-fit=on -vga vmware -machine usb=off -serial mon:stdio -no-reboot -no-shutdown -d guest_errors,int
     DEPENDS iso diskimg
     USES_TERMINAL
 )

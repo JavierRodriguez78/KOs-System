@@ -382,6 +382,17 @@ static int findIndexById(uint32_t id) {
     return -1;
 }
 
+bool RenderWindowFrame(uint32_t windowId) {
+    int idx = findIndexById(windowId);
+    if (idx < 0 || g_windows[idx].state == WindowState::Minimized) return false;
+    if (g_windows[idx].flags & WF_Frameless) {
+        RenderFramelessWindow(g_windows[idx].desc);
+    } else {
+        Compositor::DrawWindow(g_windows[idx].desc, g_windows[idx].id == g_focused_window);
+    }
+    return true;
+}
+
 static bool PointInRect(int x, int y, const Rect& r) {
     return (uint32_t)x >= r.x && (uint32_t)x < r.x + r.w &&
            (uint32_t)y >= r.y && (uint32_t)y < r.y + r.h;
@@ -545,6 +556,16 @@ bool InvalidateWindow(uint32_t windowId) {
     int idx = findIndexById(windowId); if (idx < 0) return false;
     g_windows[idx].needs_redraw = true;
     return true;
+}
+
+static volatile bool g_redraw_requested = true;
+
+void RequestRedraw() { g_redraw_requested = true; }
+
+bool ConsumeRedrawRequest() {
+    bool r = g_redraw_requested;
+    g_redraw_requested = false;
+    return r;
 }
 
 bool SetWindowComponent(uint32_t windowId, class IUIComponent* component) {

@@ -22,6 +22,7 @@
 #include <lib/stdio.hpp>
 #include <drivers/net/e1000/e1000_poll.h>
 #include <drivers/gpu/vmsvga.hpp>
+#include <graphics/gpu_accel.hpp>
 #include <process/thread_manager.hpp>
 #include <process/scheduler.hpp>
 #include <fs/filesystem.hpp>
@@ -420,8 +421,10 @@ static void DispatchQueuedInputEvents() {
         }
 
         bool handled = component->OnInputEvent(ev);
-        if (handled || ev.type == kos::input::EventType::MouseMove ||
-            ev.type == kos::input::EventType::MousePress || ev.type == kos::input::EventType::MouseRelease) {
+        // Plain pointer motion only matters if the component reacted to it;
+        // otherwise every mouse move would force a full redraw.
+        if (handled || ev.type == kos::input::EventType::MousePress ||
+            ev.type == kos::input::EventType::MouseRelease) {
             (void)kos::ui::InvalidateWindow(targetWindow);
         }
     }
@@ -626,6 +629,8 @@ static void RenderWindowContentsByZOrder() {
         uint32_t wid = 0; kos::gfx::WindowDesc d; kos::ui::WindowState st; uint32_t fl = 0;
         if (!kos::ui::GetWindowAt(i, wid, d, st, fl)) continue;
         if (st == kos::ui::WindowState::Minimized) continue;
+
+        kos::ui::RenderWindowFrame(wid);
 
         // Global content validator: clip all window content to its client area.
         uint32_t cx = d.x + 1;
@@ -980,8 +985,7 @@ bool WindowManager::Start() {
     const uint32_t wallpaper = kos::ui::theme::kDesktopBottom;
     kos::gfx::Compositor::BeginFrame(wallpaper);
     if (s_login_active) RenderLoginBackdrop(); else RenderDesktopBackdrop();
-    kos::ui::RenderAll();
-    // Render each window client strictly by z-order to keep stacking coherent.
+    // Frame + content per window, strictly back to front.
     RenderWindowContentsByZOrder();
     
     // *** STARTUP TEST: Write to serial to confirm it's working ***
@@ -1029,6 +1033,74 @@ bool WindowManager::Start() {
     return true;
 }
 
+// ---------------------------------------------------------------------------
+// Redraw-on-change. Composing a frame means repainting the whole desktop on
+// the CPU, so it is only done when something visible may have changed:
+//   - a redraw was requested (kos::ui::RequestRedraw) or a window is invalid
+//   - window list/geometry/state/z-order/focus changed (scene signature)
+//   - terminal content changed
+//   - keyboard input, mouse buttons, or pointer motion that is visible
+//     (software cursor, dragging, or the Mouse diagnostics window)
+//   - the wall-clock second changed (clock, login date, HUD/process data)
+// ---------------------------------------------------------------------------
+static uint32_t SceneSignature() {
+    uint32_t h = 2166136261u;
+    auto mix = [&](uint32_t v) { h = (h ^ v) * 16777619u; };
+    const uint32_t count = kos::ui::GetWindowCount();
+    mix(count);
+    mix(kos::ui::GetFocusedWindow());
+    mix(s_login_active ? 1u : 0u);
+    for (uint32_t i = 0; i < count; ++i) {
+        uint32_t wid = 0; kos::gfx::WindowDesc d; kos::ui::WindowState st; uint32_t fl = 0;
+        if (!kos::ui::GetWindowAt(i, wid, d, st, fl)) continue;
+        mix(wid); mix(d.x); mix(d.y); mix(d.w); mix(d.h);
+        mix((uint32_t)st); mix(fl); mix((uint32_t)d.title);
+    }
+    return h;
+}
+
+static bool NeedsRedraw(int mx, int my, uint8_t mb) {
+    static bool s_first = true;
+    static uint32_t s_sig = 0, s_term = 0, s_kbd = 0;
+    static uint8_t s_second = 0xFFu;
+    static int s_mx = -1, s_my = -1;
+    static uint8_t s_mb = 0;
+
+    bool redraw = s_first;
+    s_first = false;
+
+    if (kos::ui::ConsumeRedrawRequest()) redraw = true;
+
+    const uint32_t sig = SceneSignature();
+    if (sig != s_sig) { s_sig = sig; redraw = true; }
+
+    for (uint32_t i = 0; i < kos::ui::GetWindowCount() && !redraw; ++i) {
+        uint32_t wid = 0; kos::gfx::WindowDesc d; kos::ui::WindowState st; uint32_t fl = 0;
+        if (kos::ui::GetWindowAt(i, wid, d, st, fl) && kos::ui::WindowNeedsRedraw(wid)) redraw = true;
+    }
+
+    const uint32_t term = kos::gfx::Terminal::ContentVersion();
+    if (term != s_term) { s_term = term; redraw = true; }
+
+    const uint32_t kbd = ::kos::g_kbd_events;
+    if (kbd != s_kbd) { s_kbd = kbd; redraw = true; }
+
+    if (mb != s_mb) { s_mb = mb; redraw = true; }
+    if (mx != s_mx || my != s_my) {
+        s_mx = mx; s_my = my;
+        const bool swCursor = !kos::gfx::gpu::HardwareCursorActive();
+        const bool mouseWinShown = s_mouse_win_id &&
+            kos::ui::GetWindowState(s_mouse_win_id) != kos::ui::WindowState::Minimized;
+        if (swCursor || mb != 0 || mouseWinShown) redraw = true;
+    }
+
+    uint16_t year = 0; uint8_t month = 0, day = 0, hour = 0, minute = 0, second = 0;
+    kos::sys::get_datetime(&year, &month, &day, &hour, &minute, &second);
+    if (second != s_second) { s_second = second; redraw = true; }
+
+    return redraw;
+}
+
 void WindowManager::Tick() {
     // Poll E1000 for received packets
     e1000_rx_poll();
@@ -1062,7 +1134,9 @@ void WindowManager::Tick() {
     static bool s_prev_left = false;
     // Blocking login mode: no desktop interaction until auth succeeds.
     if (s_login_active) {
-        if (s_login_win_id) {
+        // Re-assert only when needed: BringToFront marks the window dirty,
+        // which would otherwise force a full redraw every tick.
+        if (s_login_win_id && kos::ui::GetFocusedWindow() != s_login_win_id) {
             kos::ui::BringToFront(s_login_win_id);
             kos::ui::SetFocusedWindow(s_login_win_id);
         }
@@ -1282,14 +1356,7 @@ void WindowManager::Tick() {
         }
     }
 
-    const uint32_t wallpaper = kos::ui::theme::kDesktopBottom;
-    kos::gfx::Compositor::BeginFrame(wallpaper);
-    if (s_login_active) RenderLoginBackdrop(); else RenderDesktopBackdrop();
-    // Render frame and contents in z-order
-    kos::ui::RenderAll();
-    RenderWindowContentsByZOrder();
-
-    // Login transition (state logic kept after rendering)
+    // Login transition: once authenticated, switch to the desktop.
     if (s_login_active) {
         // If authenticated, transition to normal terminal UI
         if (kos::ui::LoginScreen::Authenticated()) {
@@ -1317,11 +1384,23 @@ void WindowManager::Tick() {
             CreatePostLoginWindows();
             // Spawn terminal minimized so Process Monitor remains as the main view.
             WindowManager::SpawnTerminal(true);
+            kos::ui::RequestRedraw();
         }
     }
+
+    // Taskbar geometry is needed for hit-testing even on frames we skip.
+    if (s_taskbar_enabled && !s_login_active) BuildTaskbarButtons();
+
+    if (!NeedsRedraw(mx, my, mb)) return;
+
+    const uint32_t wallpaper = kos::ui::theme::kDesktopBottom;
+    kos::gfx::Compositor::BeginFrame(wallpaper);
+    if (s_login_active) RenderLoginBackdrop(); else RenderDesktopBackdrop();
+    // Render frame and contents per window, back to front
+    RenderWindowContentsByZOrder();
+
     // Build taskbar model and render taskbar only after login.
     if (s_taskbar_enabled && !s_login_active) {
-        BuildTaskbarButtons();
         const auto& fbinfo = kos::gfx::GetInfo();
         uint32_t barY = fbinfo.height - kTaskbarHeight;
         namespace theme = kos::ui::theme;
@@ -1364,6 +1443,10 @@ void WindowManager::Tick() {
     // Render cursor (style selectable) after all content
     kos::ui::RenderCursor();
     kos::gfx::Compositor::EndFrame();
+    for (uint32_t i = 0; i < kos::ui::GetWindowCount(); ++i) {
+        uint32_t wid = 0; kos::gfx::WindowDesc d; kos::ui::WindowState st; uint32_t fl = 0;
+        if (kos::ui::GetWindowAt(i, wid, d, st, fl)) (void)kos::ui::ConsumeWindowNeedsRedraw(wid);
+    }
 }
 
 }} // namespace

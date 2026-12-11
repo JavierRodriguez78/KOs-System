@@ -163,7 +163,7 @@ private:
     kos::gfx::Rect pci_prev_btn_ = {0, 0, 0, 0};
     kos::gfx::Rect pci_next_btn_ = {0, 0, 0, 0};
     bool pci_btns_visible_ = false;
-    uint32_t refresh_ticks_ = 0;
+    uint32_t refresh_ticks_ = 0;    // uptime ms of last snapshot (0 = never)
 
     static const char* kTabTitles[kHwTabs];
     uint32_t PciCfgRead(uint8_t bus, uint8_t device, uint8_t function, uint8_t offset) const;
@@ -253,7 +253,7 @@ public:
     
 private:
     bool initialized_ = false;
-    uint32_t refresh_counter_ = 0;
+    uint32_t refresh_counter_ = 0;  // uptime ms of last process-list refresh
 };
 
 /**

@@ -24,6 +24,9 @@ public:
     // Basic cursor/size helpers for console cursor operations
     static void MoveCursor(uint32_t col, uint32_t row);
     static void GetSize(uint32_t& outCols, uint32_t& outRows);
+    // Incremented on every visible change (text, colours, cursor, scroll) so
+    // the window manager can skip frames while the terminal is idle.
+    static uint32_t ContentVersion();
 private:
     struct Cell { char ch; uint8_t fg; uint8_t bg; };
     static Cell* s_buffer;
@@ -35,6 +38,7 @@ private:
     static bool s_tallFont; // 8x16 vs 8x8
     static uint32_t s_scrollOffset; // top row index for scrollback
     static uint32_t s_capacityRows; // total stored rows
+    static volatile uint32_t s_version;
     static void ensureCapacity();
     static void scrollIfNeeded();
     static void advanceCursor();

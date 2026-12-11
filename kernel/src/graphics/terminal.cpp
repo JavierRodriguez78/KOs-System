@@ -24,6 +24,9 @@ bool Terminal::s_ready = false;
 bool Terminal::s_tallFont = true;
 uint32_t Terminal::s_scrollOffset = 0;
 uint32_t Terminal::s_capacityRows = 0;
+volatile uint32_t Terminal::s_version = 0;
+
+uint32_t Terminal::ContentVersion() { return s_version; }
 
 // Some 8x16 bitmap sources encode leftmost pixel in MSB (bit7). Our rasterizer expects LSB-left.
 // Set this flag according to the font data orientation.
@@ -71,6 +74,7 @@ static inline uint32_t vgaColorToRGB(uint8_t c) {
 }
 
 bool Terminal::Initialize(uint32_t winId, uint32_t cols, uint32_t rows, bool useTallFont) {
+    ++s_version;
     if (s_ready) return true;
     s_cols = cols; s_rows = rows;
     s_tallFont = useTallFont;
@@ -91,7 +95,8 @@ void Terminal::Shutdown() {
 
 bool Terminal::IsActive() { return s_ready && s_windowId != 0; }
 
-void Terminal::SetWindow(uint32_t wid) { s_windowId = wid; }
+void Terminal::SetWindow(uint32_t wid) {
+    ++s_version; s_windowId = wid; }
 
 uint32_t Terminal::GetWindowId() { return s_windowId; }
 
@@ -100,9 +105,10 @@ extern "C" void Terminal_SetTallFont(int enable) {
     Terminal::SetTallFont(enable != 0);
 }
 
-void Terminal::SetTallFont(bool enable) { s_tallFont = enable; }
+void Terminal::SetTallFont(bool enable) { s_tallFont = enable; ++s_version; }
 
 void Terminal::Clear() {
+    ++s_version;
     if (!IsActive()) return;
     uint32_t count = s_cols * s_capacityRows;
     for (uint32_t i=0;i<count;++i) { s_buffer[i].ch=' '; s_buffer[i].fg=s_fg; s_buffer[i].bg=s_bg; }
@@ -114,6 +120,7 @@ void Terminal::SetColor(uint8_t fg, uint8_t bg) {
 }
 
 void Terminal::MoveCursor(uint32_t col, uint32_t row) {
+    ++s_version;
     if (!IsActive()) return;
     if (col >= s_cols) col = s_cols - 1;
     if (row >= s_capacityRows) row = s_capacityRows - 1;
@@ -148,6 +155,7 @@ void Terminal::scrollIfNeeded() {
 }
 
 void Terminal::PutChar(int8_t ch) {
+    ++s_version;
     if (!IsActive()) return;
     if (ch == '\n') {
         s_cursorCol = 0; ++s_cursorRow; scrollIfNeeded(); return;
@@ -237,6 +245,7 @@ void Terminal::Render() {
 }
 
 void Terminal::ScrollPageUp() {
+    ++s_version;
     if (s_scrollOffset > 0) {
         uint32_t delta = s_rows; // page size = visible rows
         if (delta > s_scrollOffset) delta = s_scrollOffset;
@@ -245,6 +254,7 @@ void Terminal::ScrollPageUp() {
 }
 
 void Terminal::ScrollPageDown() {
+    ++s_version;
     uint32_t maxStart = (s_capacityRows > s_rows ? s_capacityRows - s_rows : 0);
     if (s_scrollOffset < maxStart) {
         uint32_t delta = s_rows;

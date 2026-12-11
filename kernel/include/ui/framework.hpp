@@ -111,6 +111,10 @@ namespace kos {
                                     uint32_t flags = (WF_Minimizable | WF_Closable));
         // Render all windows using the compositor
         void RenderAll();
+        // Draw one window's frame (chrome). Rendering frame + content window
+        // by window, back to front, keeps lower windows from painting over
+        // the frames of the windows above them.
+        bool RenderWindowFrame(uint32_t windowId);
 
         // Hit-testing: returns topmost window under (x,y). onTitleBar=true when point is on the title bar area
     bool HitTest(int x, int y, uint32_t& outWindowId, bool& onTitleBar);
@@ -129,6 +133,10 @@ namespace kos {
         bool WindowNeedsRedraw(uint32_t windowId);
         bool ConsumeWindowNeedsRedraw(uint32_t windowId);
         bool InvalidateWindow(uint32_t windowId);
+        // Ask the window manager to render the next frame even if nothing it
+        // tracks changed (for content updated asynchronously). IRQ-safe.
+        void RequestRedraw();
+        bool ConsumeRedrawRequest();
         bool SetWindowComponent(uint32_t windowId, class IUIComponent* component);
         class IUIComponent* GetWindowComponent(uint32_t windowId);
     // Enumerate windows for UI components (like taskbar)
