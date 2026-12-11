@@ -3,6 +3,7 @@
 #include <lib/string.hpp>
 #include <common/panic.hpp>
 #include <common/types.hpp>
+#include <graphics/gpu_accel.hpp>
 
 using namespace kos;
 using namespace kos::kernel;
@@ -37,6 +38,10 @@ namespace {
         if (String::strstr(cmd, "panic=reboot") || String::strstr(cmd, "reboot_on_panic")) {
             kos::kernel::SetPanicReboot(true);
             Logger::Log("Panic: reboot-on-panic enabled via boot param");
+        }
+        if (String::strstr(cmd, "gpu=off")) {
+            kos::gfx::gpu::SetEnabled(false);
+            Logger::Log("Boot param: gpu=off (CPU compositor only)");
         }
         for (const char* p = cmd; *p; ++p) {
             if (*p == 'm') currentMouseMode = parseMousePollMode(p, currentMouseMode);

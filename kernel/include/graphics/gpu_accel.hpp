@@ -33,8 +33,17 @@ void ProbePCI();
 bool IsProbed();
 bool HasDevice();
 bool IsAccelerationEnabled();
+// Boot option "gpu=off" disables the accelerated backend (CPU compositor only).
+void SetEnabled(bool enabled);
 bool InitializeBackend(kos::common::uint32_t width, kos::common::uint32_t height);
-void PresentFrame(kos::common::uint32_t width, kos::common::uint32_t height);
+
+// Hardware cursor (composed by the device/host, independent of frame rate).
+bool InstallHardwareCursor(const kos::common::uint32_t* argb,
+                           kos::common::uint32_t width, kos::common::uint32_t height,
+                           kos::common::uint32_t hot_x, kos::common::uint32_t hot_y);
+bool HardwareCursorActive();
+// Safe to call from interrupt context.
+void MoveHardwareCursor(kos::common::int32_t x, kos::common::int32_t y);
 
 const GpuDeviceInfo& GetDeviceInfo();
 const char* ActiveBackendName();

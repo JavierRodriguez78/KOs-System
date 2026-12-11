@@ -1,6 +1,7 @@
 #include <ui/input.hpp>
 #include <graphics/framebuffer.hpp>
 #include <fs/filesystem.hpp>
+#include <graphics/gpu_accel.hpp>
 
 using namespace kos::ui;
 
@@ -193,6 +194,7 @@ void MouseMove(int dx, int dy) {
     g_lx_fp += (dx * g_sens_num * kFpOne) / g_sens_den;
     g_ly_fp += (dy * g_sens_num * kFpOne) / g_sens_den;
     ProjectLogicalToScreen();
+    kos::gfx::gpu::MoveHardwareCursor(g_mx, g_my);
 }
 
 void MouseButtonDown(uint8_t button) {
@@ -218,6 +220,7 @@ void SetCursorPos(int x, int y) {
     g_mx = x;
     g_my = y;
     ProjectScreenToLogical(x, y);
+    kos::gfx::gpu::MoveHardwareCursor(g_mx, g_my);
 }
 
 void SetMouseSensitivity(int num, int den) {

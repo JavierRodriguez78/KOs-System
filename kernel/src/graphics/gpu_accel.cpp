@@ -14,6 +14,8 @@ namespace {
 GpuDeviceInfo g_info = {false, false, false, false, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
 bool g_backend_ready = false;
 const char* g_backend_name = "cpu-fallback";
+bool g_enabled = true;
+bool g_hw_cursor = false;
 
 static inline bool IsDisplayClass(uint8_t class_id, uint8_t subclass_id) {
     if (class_id != 0x03u) return false;
@@ -120,9 +122,15 @@ bool HasDevice() { return g_info.present; }
 
 bool IsAccelerationEnabled() { return g_backend_ready; }
 
+void SetEnabled(bool enabled) { g_enabled = enabled; }
+
 bool InitializeBackend(uint32_t width, uint32_t height) {
     g_backend_ready = false;
     g_backend_name = "cpu-fallback";
+    if (!g_enabled) {
+        kos::console::Logger::LogKV("GPU backend", "disabled (gpu=off)");
+        return false;
+    }
     if (!g_info.present || !g_info.compatible) return false;
 
     if (IsVmwareSvga(g_info)) {
@@ -133,17 +141,25 @@ bool InitializeBackend(uint32_t width, uint32_t height) {
             return true;
         }
         kos::console::Logger::Log("GPU: VMSVGA init failed, falling back to CPU compositor");
-        return false;
     }
     return false;
 }
 
-void PresentFrame(uint32_t width, uint32_t height) {
-    if (!g_backend_ready) return;
-    if (g_backend_name == nullptr) return;
-    if (g_backend_name[0] == 'v') {
-        kos::drivers::gpu::vmsvga::PresentRect(0, 0, width, height);
-    }
+bool InstallHardwareCursor(const uint32_t* argb, uint32_t width, uint32_t height,
+                           uint32_t hot_x, uint32_t hot_y) {
+    g_hw_cursor = false;
+    if (!g_backend_ready) return false;
+    if (!kos::drivers::gpu::vmsvga::DefineCursor(argb, width, height, hot_x, hot_y)) return false;
+    g_hw_cursor = true;
+    kos::console::Logger::LogKV("GPU cursor", "hardware");
+    return true;
+}
+
+bool HardwareCursorActive() { return g_hw_cursor; }
+
+void MoveHardwareCursor(int32_t x, int32_t y) {
+    if (!g_hw_cursor) return;
+    kos::drivers::gpu::vmsvga::MoveCursor(x, y, true);
 }
 
 const GpuDeviceInfo& GetDeviceInfo() { return g_info; }

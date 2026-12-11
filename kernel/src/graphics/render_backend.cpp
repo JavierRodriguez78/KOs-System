@@ -58,9 +58,6 @@ bool Initialize(uint32_t width,
         g_state.backbuffer[i] = 0xFF000000u;
     }
 
-    if (gpu_backend && kos::drivers::gpu::vmsvga::IsReady()) {
-        kos::drivers::gpu::vmsvga::BindFramebuffer(framebuffer_base, width, height, pitch_bytes, bpp);
-    }
 
     g_state.ready = true;
     return true;
@@ -95,10 +92,6 @@ void Fill(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t color) {
             dst[col] = color;
         }
     }
-
-    if (g_state.gpu_backend && kos::drivers::gpu::vmsvga::IsReady()) {
-        kos::drivers::gpu::vmsvga::FillRect(x, y, w, h, color);
-    }
 }
 
 void Blit(uint32_t src_x,
@@ -128,10 +121,6 @@ void Blit(uint32_t src_x,
             kos::lib::String::memmove(dst, src, copy_w * 4u);
         }
     }
-
-    if (g_state.gpu_backend && kos::drivers::gpu::vmsvga::IsReady()) {
-        kos::drivers::gpu::vmsvga::BlitRect(src_x, src_y, dst_x, dst_y, copy_w, copy_h);
-    }
 }
 
 void Upload(const uint32_t* src,
@@ -150,17 +139,72 @@ void Upload(const uint32_t* src,
         const uint32_t* src_row = src + row * src_pitch_pixels;
         kos::lib::String::memmove(dst, src_row, copy_w * 4u);
     }
+}
 
-    if (g_state.gpu_backend && kos::drivers::gpu::vmsvga::IsReady()) {
-        kos::drivers::gpu::vmsvga::UploadRect(src, src_width, src_height, src_pitch_pixels, dst_x, dst_y);
+// GPU path: the device does not track framebuffer writes, so only rows that
+// differ from what is already in VRAM are copied, and each run of changed
+// rows is reported with one UPDATE rectangle. A static screen costs no VRAM
+// writes and no host refresh at all.
+static void PresentDirtyToDevice() {
+    constexpr uint32_t kMaxUpdatesPerFrame = 24;
+    const uint32_t width = g_state.width;
+    uint32_t updates = 0;
+    bool inBand = false;
+    uint32_t bandY = 0, bandX1 = 0, bandX2 = 0;
+    bool overflow = false;
+    uint32_t allX1 = width, allX2 = 0, allY1 = g_state.height, allY2 = 0;
+
+    auto flushBand = [&](uint32_t endY) {
+        if (!inBand) return;
+        inBand = false;
+        if (updates < kMaxUpdatesPerFrame) {
+            kos::drivers::gpu::vmsvga::UpdateRect(bandX1, bandY, bandX2 - bandX1, endY - bandY);
+            ++updates;
+        } else {
+            overflow = true;
+        }
+    };
+
+    for (uint32_t y = 0; y < g_state.height; ++y) {
+        const uint32_t* src = g_state.backbuffer + y * width;
+        uint32_t* dst = (uint32_t*)(g_state.framebuffer_base + y * g_state.pitch_bytes);
+        uint32_t x1 = 0;
+        while (x1 < width && src[x1] == dst[x1]) ++x1;
+        if (x1 == width) {
+            flushBand(y);
+            continue;
+        }
+        uint32_t x2 = width;
+        while (x2 > x1 && src[x2 - 1] == dst[x2 - 1]) --x2;
+        kos::lib::String::memmove(dst + x1, src + x1, (x2 - x1) * 4u);
+
+        if (!inBand) {
+            inBand = true;
+            bandY = y; bandX1 = x1; bandX2 = x2;
+        } else {
+            if (x1 < bandX1) bandX1 = x1;
+            if (x2 > bandX2) bandX2 = x2;
+        }
+        if (x1 < allX1) allX1 = x1;
+        if (x2 > allX2) allX2 = x2;
+        if (y < allY1) allY1 = y;
+        if (y + 1 > allY2) allY2 = y + 1;
     }
+    flushBand(g_state.height);
+
+    // Too many separate bands: one bounding UPDATE covers the remainder.
+    if (overflow && allX2 > allX1 && allY2 > allY1) {
+        kos::drivers::gpu::vmsvga::UpdateRect(allX1, allY1, allX2 - allX1, allY2 - allY1);
+        ++updates;
+    }
+    if (updates) kos::drivers::gpu::vmsvga::Flush();
 }
 
 void Present() {
     if (!g_state.ready || !g_state.framebuffer_base || !g_state.backbuffer) return;
 
-    if (g_state.gpu_backend && kos::drivers::gpu::vmsvga::IsReady()) {
-        kos::drivers::gpu::vmsvga::Present();
+    if (g_state.gpu_backend && g_state.bpp == 32 && kos::drivers::gpu::vmsvga::IsReady()) {
+        PresentDirtyToDevice();
         return;
     }
 
@@ -182,13 +226,6 @@ void Present() {
             }
         }
     }
-
-    // On VMSVGA guests, CPU writes to the linear framebuffer may require an
-    // explicit UPDATE command for the host to refresh the visible surface.
-    if (!g_state.gpu_backend && kos::drivers::gpu::vmsvga::IsReady()) {
-        kos::drivers::gpu::vmsvga::PresentRect(0, 0, g_state.width, g_state.height);
-    }
-
 }
 
 } // namespace render

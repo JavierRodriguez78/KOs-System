@@ -936,6 +936,19 @@ qemu-gtk/fast:
 .PHONY : qemu-gtk/fast
 
 #=============================================================================
+# Target rules for targets named qemu-gtk-std
+
+# Build rule for target.
+qemu-gtk-std: cmake_check_build_system
+	$(MAKE) $(MAKESILENT) -f CMakeFiles/Makefile2 qemu-gtk-std
+.PHONY : qemu-gtk-std
+
+# fast build rule for target.
+qemu-gtk-std/fast:
+	$(MAKE) $(MAKESILENT) -f kernel/cmake/CMakeFiles/qemu-gtk-std.dir/build.make kernel/cmake/CMakeFiles/qemu-gtk-std.dir/build
+.PHONY : qemu-gtk-std/fast
+
+#=============================================================================
 # Target rules for targets named qemu-gtk-view
 
 # Build rule for target.
@@ -1077,6 +1090,7 @@ help:
 	@echo "... pwd.elf"
 	@echo "... qemu"
 	@echo "... qemu-gtk"
+	@echo "... qemu-gtk-std"
 	@echo "... qemu-gtk-view"
 	@echo "... qemu-inbound-test"
 	@echo "... qemu-log"

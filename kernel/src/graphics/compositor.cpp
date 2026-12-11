@@ -8,6 +8,7 @@
 #include <ui/input.hpp>
 #include <ui/framework.hpp>
 #include <ui/theme.hpp>
+#include <ui/cursor.hpp>
 #include <graphics/font8x8_basic.hpp>
 #include <graphics/gpu_accel.hpp>
 #include <graphics/render_backend.hpp>
@@ -40,28 +41,34 @@ bool Compositor::Initialize() {
     const auto& fb = gfx::GetInfo();
     if (fb.type != 1 || (fb.bpp != 32 && fb.bpp != 24)) return false;
     s_width = fb.width; s_height = fb.height; s_pitchBytes = fb.pitch;
-    // Keep compositing on CPU for stability; VMSVGA backend init is skipped
-    // because some VBox configurations hang on FIFO register writes.
+    uint32_t fbPhys = (uint32_t)fb.addr;
+    // Accelerated presentation needs a 32bpp mode (the only depth QEMU's
+    // VMware SVGA supports). On failure the device stays in VBE mode and the
+    // CPU path below keeps working unchanged.
     s_gpu_backend = false;
-    kos::console::Logger::Log("[COMPOSITOR] forcing CPU backend (VMSVGA init bypass)");
+    if (fb.bpp == 32 && gpu::InitializeBackend(s_width, s_height)) {
+        s_gpu_backend = true;
+        fbPhys = kos::drivers::gpu::vmsvga::FramebufferPhys();
+        s_pitchBytes = kos::drivers::gpu::vmsvga::Pitch();
+    }
     // Map framebuffer if it's not identity-mapped (< 64 MiB)
     const uint32_t ID_MAP_END = 64 * 1024 * 1024;
     uint32_t fbBytes = s_height * s_pitchBytes;
     // round up to page size
     uint32_t mapSize = (fbBytes + 4095) & ~4095u;
-    if (fb.addr < ID_MAP_END) {
-        s_fbBase = (uint8_t*)(uint32_t)fb.addr;
+    if (fbPhys < ID_MAP_END) {
+        s_fbBase = (uint8_t*)fbPhys;
     } else {
         // Map to a fixed virtual address range
         const uint32_t VIRT_FB_BASE = 0x10000000u; // 256 MiB
         kos::memory::Paging::MapRange((virt_addr_t)VIRT_FB_BASE,
-                      (phys_addr_t)fb.addr,
+                      (phys_addr_t)fbPhys,
                                       mapSize,
                                       kos::memory::Paging::Present |
                                       kos::memory::Paging::RW |
                                       kos::memory::Paging::WriteThrough |
                                       kos::memory::Paging::CacheDisable);
-        const uint32_t expect = ((uint32_t)fb.addr) & 0xFFFFF000u;
+        const uint32_t expect = fbPhys & 0xFFFFF000u;
         const uint32_t got = ((uint32_t)kos::memory::Paging::GetPhys((virt_addr_t)VIRT_FB_BASE)) & 0xFFFFF000u;
         if (got != expect) {
             kos::console::Logger::Log("[COMPOSITOR] framebuffer map verify failed");
@@ -76,6 +83,16 @@ bool Compositor::Initialize() {
     }
 
     s_ready = true;
+    if (s_gpu_backend) {
+        uint32_t img[kos::ui::kCursorImageW * kos::ui::kCursorImageH];
+        uint32_t hotX = 0, hotY = 0;
+        kos::ui::BuildCursorImage(img, hotX, hotY);
+        if (gpu::InstallHardwareCursor(img, kos::ui::kCursorImageW, kos::ui::kCursorImageH, hotX, hotY)) {
+            int mx = 0, my = 0; uint8_t mb = 0;
+            kos::ui::GetMouseState(mx, my, mb);
+            gpu::MoveHardwareCursor(mx, my);
+        }
+    }
     // Basic diagnostics
     kos::console::Logger::Log("[COMPOSITOR] initialized");
     kos::console::Logger::LogKV("[COMPOSITOR] backend", BackendName());
@@ -152,9 +169,6 @@ void Compositor::DarkenRect(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint
     for (uint32_t j = 0; j < h; ++j) {
         uint32_t* row = bb + (y + j) * s_width + x;
         for (uint32_t i = 0; i < w; ++i) row[i] = darkenColor(row[i], amount);
-    }
-    if (s_gpu_backend) {
-        kos::gfx::render::Upload(bb + y * s_width + x, w, h, s_width, x, y);
     }
 }
 
@@ -273,9 +287,6 @@ void Compositor::DrawGlyph8x8(uint32_t x, uint32_t y, const uint8_t glyph[8], ui
             if (bits & (0x01u << (px - x))) row[px] = fgARGB;
             else if (opaqueBg) row[px] = bgARGB;
         }
-    }
-    if (s_gpu_backend) {
-        kos::gfx::render::Upload(bb + cy * s_width + cx, cw, ch, s_width, cx, cy);
     }
 }
 

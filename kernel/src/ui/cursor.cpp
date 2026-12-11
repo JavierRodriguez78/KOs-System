@@ -2,16 +2,51 @@
 #include <ui/input.hpp>
 #include <graphics/compositor.hpp>
 #include <graphics/framebuffer.hpp>
+#include <graphics/gpu_accel.hpp>
 
 namespace kos { namespace ui {
 
 static CursorStyle g_style = CursorStyle::Triangle;
+
+// Classic arrow (hotspot top-left): 0 = transparent, 1 = border, 2 = fill.
+static const uint8_t kArrowShape[18][12] = {
+    {1,0,0,0,0,0,0,0,0,0,0,0},
+    {1,1,0,0,0,0,0,0,0,0,0,0},
+    {1,2,1,0,0,0,0,0,0,0,0,0},
+    {1,2,2,1,0,0,0,0,0,0,0,0},
+    {1,2,2,2,1,0,0,0,0,0,0,0},
+    {1,2,2,2,2,1,0,0,0,0,0,0},
+    {1,2,2,2,2,2,1,0,0,0,0,0},
+    {1,2,2,2,2,2,2,1,0,0,0,0},
+    {1,2,2,2,2,2,2,2,1,0,0,0},
+    {1,2,2,2,2,2,2,2,2,1,0,0},
+    {1,2,2,2,2,2,2,1,1,1,0,0},
+    {1,2,2,1,2,2,2,1,0,0,0,0},
+    {1,2,1,0,1,2,2,2,1,0,0,0},
+    {1,1,0,0,1,2,2,2,1,0,0,0},
+    {0,0,0,0,0,1,2,2,2,1,0,0},
+    {0,0,0,0,0,1,2,2,2,1,0,0},
+    {0,0,0,0,0,0,1,2,2,1,0,0},
+    {0,0,0,0,0,0,1,1,1,0,0,0}
+};
+
+void BuildCursorImage(uint32_t* argb, uint32_t& hot_x, uint32_t& hot_y) {
+    hot_x = 0;
+    hot_y = 0;
+    for (uint32_t j = 0; j < kCursorImageH; ++j) {
+        for (uint32_t i = 0; i < kCursorImageW; ++i) {
+            const uint8_t px = kArrowShape[j][i];
+            argb[j * kCursorImageW + i] = (px == 0) ? 0x00000000u : (px == 1 ? 0xFF000000u : 0xFFFFFFFFu);
+        }
+    }
+}
 
 void SetCursorStyle(CursorStyle s) { g_style = s; }
 CursorStyle GetCursorStyle() { return g_style; }
 
 void RenderCursor() {
     if (!kos::gfx::IsAvailable()) return;
+    if (kos::gfx::gpu::HardwareCursorActive()) return;
     int mx, my; uint8_t mb; GetMouseState(mx, my, mb);
     const auto& fb = kos::gfx::GetInfo();
     if (mx < 0) mx = 0; if (my < 0) my = 0;
@@ -39,30 +74,10 @@ void RenderCursor() {
         case CursorStyle::Triangle: {
             // Classic arrow cursor (hotspot at mx,my): black outline + white interior.
             // 0 = transparent, 1 = border, 2 = fill.
-            static const uint8_t shape[18][12] = {
-                {1,0,0,0,0,0,0,0,0,0,0,0},
-                {1,1,0,0,0,0,0,0,0,0,0,0},
-                {1,2,1,0,0,0,0,0,0,0,0,0},
-                {1,2,2,1,0,0,0,0,0,0,0,0},
-                {1,2,2,2,1,0,0,0,0,0,0,0},
-                {1,2,2,2,2,1,0,0,0,0,0,0},
-                {1,2,2,2,2,2,1,0,0,0,0,0},
-                {1,2,2,2,2,2,2,1,0,0,0,0},
-                {1,2,2,2,2,2,2,2,1,0,0,0},
-                {1,2,2,2,2,2,2,2,2,1,0,0},
-                {1,2,2,2,2,2,2,1,1,1,0,0},
-                {1,2,2,1,2,2,2,1,0,0,0,0},
-                {1,2,1,0,1,2,2,2,1,0,0,0},
-                {1,1,0,0,1,2,2,2,1,0,0,0},
-                {0,0,0,0,0,1,2,2,2,1,0,0},
-                {0,0,0,0,0,1,2,2,2,1,0,0},
-                {0,0,0,0,0,0,1,2,2,1,0,0},
-                {0,0,0,0,0,0,1,1,1,0,0,0}
-            };
 
             for (int j = 0; j < 18; ++j) {
                 for (int i = 0; i < 12; ++i) {
-                    uint8_t px = shape[j][i];
+                    uint8_t px = kArrowShape[j][i];
                     if (px == 0) continue;
                     int x = mx + i;
                     int y = my + j;
