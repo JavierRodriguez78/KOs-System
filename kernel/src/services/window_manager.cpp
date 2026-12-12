@@ -1,3 +1,4 @@
+#include <arch/x86/hardware/cpu/smp.hpp>
 #include <services/window_manager.hpp>
 #include <graphics/compositor.hpp>
 #include <graphics/framebuffer.hpp>
@@ -56,7 +57,7 @@ static uint32_t s_clock_win_id = 0; // desktop clock/date widget
 static uint32_t s_system_hud_win_id = 0; // desktop CPU/MEM/BAT widget
 static uint32_t s_network_hud_win_id = 0; // desktop network (IP/MAC) widget
 static uint32_t s_hardware_info_win_id = 0; // desktop hardware information window
-static constexpr uint32_t kDesktopClockTopInset = 80u; // reserved top strip to avoid overlap with top widgets
+static uint32_t kDesktopClockTopInset = 80u; // reserved top strip to avoid overlap with top widgets (grows with the CPU widget)
 
 // ========== File Browser window state ==========
 static uint32_t s_file_browser_win_id = 0;
@@ -691,7 +692,10 @@ static void CreatePostLoginWindows() {
 
     if (s_system_hud_win_id == 0) {
         const auto& fb = kos::gfx::GetInfo();
-        const uint32_t hudW = 176u, hudH = 44u;
+        // Taller with several cores: one meter per core under CPU/MEM/BAT.
+        const uint32_t hudW = 176u;
+        const uint32_t hudH = kos::ui::SystemHudComponent::HeightFor(kos::arch::x86::smp::DetectedCount());
+        if (8u + hudH + 8u > kDesktopClockTopInset) kDesktopClockTopInset = 8u + hudH + 8u;
         const uint32_t clockW = 142u;
         uint32_t hx = 8u;
         if (fb.width > (clockW + hudW + 24u)) {

@@ -237,6 +237,21 @@ void SystemHudComponent::Render() {
             }
         }
 
+        // Per-core load over the same interval.
+        {
+            namespace smp = kos::arch::x86::smp;
+            uint32_t n = smp::OnlineCount();
+            if (n > SystemHudComponent::kMaxCores) n = SystemHudComponent::kMaxCores;
+            for (uint32_t i = 0; i < n; ++i) {
+                const uint32_t b = smp::g_cpus[i].busy_ticks, id = smp::g_cpus[i].idle_ticks;
+                const uint32_t db = b - prev_core_busy_[i], di = id - prev_core_idle_[i];
+                prev_core_busy_[i] = b; prev_core_idle_[i] = id;
+                if (db + di) core_pct_[i] = static_cast<uint8_t>((db * 100u) / (db + di));
+                core_history_[i][core_history_head_] = core_pct_[i];
+            }
+            core_history_head_ = (core_history_head_ + 1u) % SystemHudComponent::kCoreHistoryLen;
+        }
+
         uint32_t dTotal = totalRuntime - prev_total_runtime_;
         uint32_t dIdle = idleRuntime - prev_idle_runtime_;
         if (dTotal > 0) {
@@ -361,6 +376,57 @@ void SystemHudComponent::Render() {
     drawHistoryBar(tx + 72u, cy + 27u, 96u, 6u,
                    bat_history_, SystemHudComponent::kHistoryLen,
                    history_head_, batColor, hasBattery);
+
+    // One meter per core: "N pct% [history]", 2 per row (4 per row past 8
+    // cores, without the percentage).
+    namespace smp = kos::arch::x86::smp;
+    uint32_t cores = smp::OnlineCount();
+    if (cores > SystemHudComponent::kMaxCores) cores = SystemHudComponent::kMaxCores;
+    if (cores > 1u) {
+        const uint32_t sepY = cy + 37u;
+        kos::gfx::Compositor::FillRect(tx, sepY, (cw > 8u ? cw - 8u : cw), 1u, kBorderLo);
+        const uint32_t cols = (cores <= 8u) ? 2u : 4u;
+        const uint32_t colW = (cw - 8u) / cols;
+        for (uint32_t i = 0; i < cores; ++i) {
+            const uint32_t x = tx + (i % cols) * colW;
+            const uint32_t y = sepY + 3u + (i / cols) * 10u;
+            const uint32_t pct = core_pct_[i];
+            const uint32_t col = colorByLoad(pct);
+            char lbl[8]; uint32_t pl = 0;
+            if (i >= 10u) BufPutChar(lbl, sizeof(lbl), pl, static_cast<char>('0' + i / 10u));
+            BufPutChar(lbl, sizeof(lbl), pl, static_cast<char>('0' + i % 10u));
+            BufTerminate(lbl, sizeof(lbl), pl);
+            DrawText8x8Shadowed(x, y, lbl, kFgDim, kShadow);
+            const uint32_t barX = x + 18u;
+            uint32_t barW;
+            if (cols == 2u) {
+                char pc[8]; uint32_t pp = 0;
+                if (pct < 100u) BufPutChar(pc, sizeof(pc), pp, ' ');
+                if (pct < 10u) BufPutChar(pc, sizeof(pc), pp, ' ');
+                BufPutDec(pc, sizeof(pc), pp, pct);
+                BufPutChar(pc, sizeof(pc), pp, '%');
+                BufTerminate(pc, sizeof(pc), pp);
+                DrawText8x8Shadowed(barX, y, pc, col, kShadow);
+                barW = colW > 18u + 36u + 6u ? colW - 18u - 36u - 6u : 4u;
+                drawHistoryBar(barX + 36u, y + 1u, barW, 6u,
+                               core_history_[i], SystemHudComponent::kCoreHistoryLen,
+                               core_history_head_, col, true);
+            } else {
+                barW = colW > 18u + 4u ? colW - 18u - 4u : 4u;
+                drawHistoryBar(barX, y + 1u, barW, 6u,
+                               core_history_[i], SystemHudComponent::kCoreHistoryLen,
+                               core_history_head_, col, true);
+            }
+        }
+    }
+}
+
+uint32_t SystemHudComponent::HeightFor(uint32_t cpus) {
+    if (cpus > kMaxCores) cpus = kMaxCores;
+    if (cpus <= 1u) return 44u;
+    const uint32_t cols = (cpus <= 8u) ? 2u : 4u;
+    const uint32_t rows = (cpus + cols - 1u) / cols;
+    return 40u + 4u + rows * 10u + 2u;
 }
 
 bool SystemHudComponent::OnInputEvent(const input::InputEvent& event) {

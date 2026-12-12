@@ -59,9 +59,15 @@ public:
     
     void Render() override;
     bool OnInputEvent(const input::InputEvent& event) override;
-    
+
+    // Widget height for `cpus` processors: CPU/MEM/BAT rows plus one meter
+    // per core (2 per row, 4 per row past 8 cores) when there is more than one.
+    static uint32_t HeightFor(uint32_t cpus);
+
 private:
     static constexpr uint32_t kHistoryLen = 128u;
+    static constexpr uint32_t kMaxCores = 16u;
+    static constexpr uint32_t kCoreHistoryLen = 48u;
     uint32_t prev_total_runtime_ = 0;
     uint32_t prev_idle_runtime_ = 0;
     uint8_t last_cpu_pct_ = 0;
@@ -73,6 +79,11 @@ private:
     uint8_t mem_history_[kHistoryLen] = {};
     uint8_t bat_history_[kHistoryLen] = {};
     uint32_t history_head_ = 0;
+    uint32_t prev_core_busy_[kMaxCores] = {};
+    uint32_t prev_core_idle_[kMaxCores] = {};
+    uint8_t core_pct_[kMaxCores] = {};
+    uint8_t core_history_[kMaxCores][kCoreHistoryLen] = {};
+    uint32_t core_history_head_ = 0;
     uint32_t last_sample_ms_ = 0;
     uint8_t sample_fallback_div_ = 0;
 };

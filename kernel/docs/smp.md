@@ -36,6 +36,7 @@ subsystem safe for parallel use first.
 | `smpbench [N] [-t threads]` | Counts the primes below N (default 3000000) with 1 worker thread, then with one per CPU, and prints the speed-up and the blocks each worker took. |
 | `smpbench -s SECONDS` | Keeps every CPU busy for that long (watch the desktop CPU meter), then exits without waiting: the kernel ends the workers. |
 | `top` | One meter per CPU (two per row past 4), `CPU` column (processor each thread runs on), per-thread `CPU%` relative to one CPU (threads add up to n x 100%). `F6` can sort by `PROCESSOR`. |
+| Desktop CPU widget | Total `CPU:` plus, with more than one CPU, one meter per core (number, load and history; 2 per row, 4 per row without the percentage past 8 cores). The widget grows with the core count and the desktop work area moves down to match. |
 | `lscpu` | `CPU(s)` and `On-line CPU(s) list` from the processors the kernel started. |
 
 ## Program interface (`lib/libc/proc.h`)
