@@ -27,22 +27,56 @@ traceroute to www.google.es (216.58.205.67), 30 hops max, 60 byte packets
 | Command | Options | Notes |
 |---------|---------|-------|
 | `ping HOST` | `-c count` (default 4, `0` = until Ctrl+C), `-i interval` (s), `-s size` (bytes, max 1472), `-t ttl`, `-W timeout` (s) | iputils-style output and statistics. Ctrl+C or `q` stops it. |
-| `traceroute HOST` | `-m max_hops` (30), `-q probes` (3), `-w timeout` (s, 2) | ICMP echo probes with rising TTL, like `traceroute -I` or Windows `tracert`. |
+| `traceroute HOST` | `-I` ICMP / `-U` UDP probes, `-m max_hops` (30), `-q probes` (3), `-w timeout` (s, 2) | Probes with rising TTL. Default ICMP (like `traceroute -I` or `tracert`), switching to UDP (classic Linux traceroute, ports 33434+) when hop 1 is already the destination, i.e. a NAT answers the echoes itself. |
 | `ifconfig` | | Interface, addresses and MAC. |
 
 `HOST` is a name (resolved by DNS) or a dotted quad.
+
+### Route map (graphical desktop)
+
+On the graphical desktop `traceroute` also opens a **Route map** window: a world
+map where each hop is drawn at its location, linked in order, with a table of
+hop, address, country, AS and best round-trip time. The terminal line of each
+hop gets the same data (`[ES AS3352]`, `[LAN]`). The keyboard stays with the
+terminal, so Ctrl+C still stops the trace. In text mode nothing changes and no
+location queries are made.
+
+How hops are located (country level):
+
+- **Public addresses**: a DNS TXT query to Team Cymru's IP-to-ASN service,
+  `<d.c.b.a>.origin.asn.cymru.com`, answers
+  `"3352 | 80.58.0.0/16 | ES | ripencc | ..."`. The country's label point from
+  Natural Earth places the marker. Answers are cached (32 entries).
+- **This machine and private hops** (10/8, 172.16/12, 192.168/16, 100.64/10, ...):
+  a TXT query to `o-o.myaddr.l.google.com` returns the public address of the DNS
+  resolver and, when the resolver forwards it, the client's subnet
+  (`edns0-client-subnet`); that subnet (or the resolver) is located as above.
+- Several hops in one country are fanned out on a ring around its point.
+
+Limits: the country is the one the network is **registered** in, not where the
+router physically is. Large networks registered in one country (Google, Amazon,
+Cloudflare...) show there even when the hop is in a local data centre. The hop
+IP addresses (and, for "home", the resolver's view of your subnet) are sent to
+these public DNS services.
+
+The map data (`kernel/src/ui/world_map_data.cpp`: a 0.5° land mask and 236
+country points) is generated from Natural Earth (public domain) with
+`tools/gen_worldmap.py`; the script's header lists the source files.
 
 ## Architecture
 
 ```
 ping.c / traceroute.c                 apps (/bin)
-    │  kos_net_ping / kos_net_resolve / kos_uptime_us   (lib/libc/net.h)
+    │  kos_net_ping / kos_net_resolve / kos_net_geo / kos_routemap_* / kos_uptime_us
+    │                                   (lib/libc/net.h)
     ▼
 syscall table @ 0x00100000            src/lib/syscall_table_init.cpp
     ▼
 net::stack  (src/net/netstack.cpp)    Ethernet, ARP (cache + replies), IPv4,
     │                                 ICMP (echo, time exceeded, unreachable),
-    │                                 UDP, DNS client, TSC clock
+    │                                 UDP, DNS client (A, TXT), TSC clock
+    │           (src/net/geo.cpp)     country/AS lookup for the route map
+    │           (src/ui/route_map.cpp) route map window, drawn by the window manager
     ▼
 nic.cpp → e1000.cpp                   TX/RX descriptor rings, polled
 ```
@@ -93,8 +127,15 @@ make docker-run NET=tap    # routed NAT: traceroute shows every hop
   and ICMP "time exceeded" messages come back, so `traceroute` sees real hops.
   The container needs `--cap-add NET_ADMIN --device /dev/net/tun
   --sysctl net.ipv4.ip_forward=1`, which `make docker-run NET=tap` adds.
-  Under Docker Desktop (Windows/macOS) the hops beyond the Docker VM are hidden
-  by Docker Desktop's own userspace NAT; with Docker Engine on Linux they all show.
+  Under Docker Desktop (Windows/macOS/WSL) the hops beyond the Docker VM are
+  hidden by Docker Desktop's own userspace NAT, whatever the mode or probe type
+  (it does not return ICMP "time exceeded" to containers): a trace shows
+  10.0.2.2 and 172.17.0.1 and then `*`. In auto mode traceroute then stops after
+  3 silent hops and ends with the destination, reached by an ICMP echo (which
+  the NAT does relay), so the map still links your network to it. With Docker
+  Engine on Linux every hop shows.
+  **For real hops on Windows/WSL run QEMU directly** (`make qemu` in the build
+  directory).
 
 ### QEMU on the host
 
@@ -129,4 +170,5 @@ Look for these lines in the serial log / journal:
 | `From 10.0.2.15 ... Destination Host Unreachable` | The gateway did not answer ARP: wrong `GW` in `/etc/network.cfg` or no `-netdev`. |
 | `Name or service not known` | DNS server unreachable or wrong `DNS`; try an IP address. |
 | Internet pings time out, the gateway answers | Host `ping_group_range` (see above). |
-| `traceroute` shows the destination at hop 1 | QEMU user-mode NAT with ICMP sockets; use `NET=tap`. |
+| `traceroute` shows the destination at hop 1 | QEMU user-mode NAT with ICMP sockets; traceroute switches to UDP on its own (or use `-U`). |
+| `traceroute` stops after 172.17.0.1 | Docker Desktop's NAT; run QEMU directly on the host. |

@@ -19,6 +19,12 @@ struct KernelSyscallTable {
     int32_t (*net_resolve)(const char* name, uint32_t* ip_out);
     uint32_t (*uptime_us)(void);
     uint32_t (*uptime_ms)(void);
+    int32_t (*net_geo)(uint32_t ip, kos_geo_t* out);
+    int32_t (*routemap_open)(const char* host, uint32_t dst_ip);
+    int32_t (*routemap_hop)(uint32_t ttl, uint32_t ip, uint32_t rtt_us, int32_t status, const kos_geo_t* geo);
+    int32_t (*routemap_done)(int32_t reached);
+    int32_t (*net_probe_udp)(uint32_t dst_ip, uint16_t sport, uint16_t dport, uint8_t ttl,
+                             uint16_t payload_len, uint32_t timeout_ms, kos_ping_result_t* out);
 };
 
 // Access the kernel's syscall table
@@ -94,6 +100,40 @@ uint32_t kos_uptime_ms(void) {
     KernelSyscallTable* table = get_syscall_table();
     if (table && table->uptime_ms) return table->uptime_ms();
     return 0;
+}
+
+int32_t kos_net_geo(uint32_t ip, kos_geo_t* out) {
+    KernelSyscallTable* table = get_syscall_table();
+    if (table && table->net_geo) return table->net_geo(ip, out);
+    if (out) { out->kind = KOS_GEO_UNKNOWN; out->cc[0] = 0; out->asn = 0; }
+    return KOS_GEO_UNKNOWN;
+}
+
+int32_t kos_routemap_open(const char* host, uint32_t dst_ip) {
+    KernelSyscallTable* table = get_syscall_table();
+    if (table && table->routemap_open) return table->routemap_open(host, dst_ip);
+    return -1;
+}
+
+int32_t kos_routemap_hop(uint32_t ttl, uint32_t ip, uint32_t rtt_us, int32_t status, const kos_geo_t* geo) {
+    KernelSyscallTable* table = get_syscall_table();
+    if (table && table->routemap_hop) return table->routemap_hop(ttl, ip, rtt_us, status, geo);
+    return -1;
+}
+
+int32_t kos_routemap_done(int32_t reached) {
+    KernelSyscallTable* table = get_syscall_table();
+    if (table && table->routemap_done) return table->routemap_done(reached);
+    return -1;
+}
+
+int32_t kos_net_probe_udp(uint32_t dst_ip, uint16_t sport, uint16_t dport, uint8_t ttl,
+                          uint16_t payload_len, uint32_t timeout_ms, kos_ping_result_t* out) {
+    KernelSyscallTable* table = get_syscall_table();
+    if (table && table->net_probe_udp)
+        return table->net_probe_udp(dst_ip, sport, dport, ttl, payload_len, timeout_ms, out);
+    if (out) out->status = KOS_PING_ERROR;
+    return KOS_PING_ERROR;
 }
 
 } // extern "C"

@@ -31,8 +31,21 @@ uint64_t NowUs();
 int32_t Ping(uint32_t dst, uint16_t ident, uint16_t seq, uint8_t ttl,
              uint16_t payload_len, uint32_t timeout_ms, kos_ping_result_t* out);
 
+// One UDP probe (classic traceroute). See kos_net_probe_udp in lib/libc/net.h.
+int32_t ProbeUdp(uint32_t dst, uint16_t sport, uint16_t dport, uint8_t ttl,
+                 uint16_t payload_len, uint32_t timeout_ms, kos_ping_result_t* out);
+
 // DNS A lookup through the configured server (dotted quads parse directly).
 bool Resolve(const char* name, uint32_t* ip_out, uint32_t timeout_ms);
+
+// TXT records of name, one per line (out is NUL-terminated).
+bool ResolveTxt(const char* name, char* out, uint32_t out_size, uint32_t timeout_ms);
+
+// Country / AS of a public address via Team Cymru's DNS service
+// (<d.c.b.a>.origin.asn.cymru.com TXT). ip 0 = this machine; private ranges
+// are placed at this machine's location.
+// Results are cached. See kos_net_geo in lib/libc/net.h.
+int32_t GeoLookup(uint32_t ip, kos_geo_t* out);
 
 // Parse "a.b.c.d"; returns false if the text is not a dotted quad.
 bool ParseIp(const char* s, uint32_t* ip_out);

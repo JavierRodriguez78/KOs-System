@@ -81,10 +81,13 @@ struct ArpEntry { uint32_t ip; uint8_t mac[6]; bool used; };
 ArpEntry g_arp[ARP_CACHE_SIZE];
 int g_arp_next = 0;
 
-// An ICMP echo probe waiting for its answer.
+// An ICMP echo (a = ident, b = seq) or UDP (a = source port, b = destination
+// port) probe waiting for its answer.
 struct Probe {
     volatile bool active;
     volatile bool done;
+    uint8_t proto;
+    uint32_t dst;
     uint16_t ident, seq;
     kos_ping_result_t result;
     uint64_t t_recv_us;
@@ -223,10 +226,10 @@ bool ip_send(const uint8_t dst_mac[6], uint32_t dst, uint8_t proto, uint8_t ttl,
 
 // ---------------------------------------------------------------- receive path
 
-Probe* find_probe(uint16_t ident, uint16_t seq) {
+Probe* find_probe(uint8_t proto, uint16_t ident, uint16_t seq) {
     for (int i = 0; i < MAX_PROBES; ++i) {
         Probe& p = g_probes[i];
-        if (p.active && !p.done && p.ident == ident && p.seq == seq) return &p;
+        if (p.active && !p.done && p.proto == proto && p.ident == ident && p.seq == seq) return &p;
     }
     return nullptr;
 }
@@ -262,23 +265,30 @@ void on_icmp(const uint8_t* eth_src, const uint8_t* iph, const uint8_t* icmp, ui
     }
 
     if (type == ICMP_ECHO_REPLY) {
-        if (Probe* p = find_probe(rd16(icmp + 4), rd16(icmp + 6)))
+        if (Probe* p = find_probe(PROTO_ICMP, rd16(icmp + 4), rd16(icmp + 6)))
             complete_probe(p, KOS_PING_REPLY, src, iph[8], type, icmp[1], len);
         return;
     }
 
     if (type == ICMP_TIME_EXCEEDED || type == ICMP_UNREACHABLE) {
-        // The error quotes our original IP header + first 8 bytes of ICMP.
+        // The error quotes our original IP header + its first 8 payload bytes.
         const uint8_t* inner = icmp + 8;
         if (len < 8 + IP_HDR + 8) return;
         const uint32_t ihl = (uint32_t)(inner[0] & 0x0F) * 4;
-        if (ihl < IP_HDR || len < 8 + ihl + 8 || inner[9] != PROTO_ICMP) return;
+        if (ihl < IP_HDR || len < 8 + ihl + 8) return;
         const uint8_t* orig = inner + ihl;
-        if (orig[0] != ICMP_ECHO_REQUEST) return;
-        if (Probe* p = find_probe(rd16(orig + 4), rd16(orig + 6))) {
-            int32_t st = (type == ICMP_TIME_EXCEEDED) ? KOS_PING_TTL_EXCEEDED : KOS_PING_UNREACHABLE;
-            complete_probe(p, st, src, iph[8], type, icmp[1], len);
-        }
+        Probe* p = nullptr;
+        if (inner[9] == PROTO_ICMP && orig[0] == ICMP_ECHO_REQUEST)
+            p = find_probe(PROTO_ICMP, rd16(orig + 4), rd16(orig + 6));
+        else if (inner[9] == PROTO_UDP)
+            p = find_probe(PROTO_UDP, rd16(orig), rd16(orig + 2));
+        if (!p) return;
+        int32_t st = (type == ICMP_TIME_EXCEEDED) ? KOS_PING_TTL_EXCEEDED : KOS_PING_UNREACHABLE;
+        // UDP probes arrive when the destination refuses the port (traceroute's
+        // classic "port unreachable" end condition).
+        if (p->proto == PROTO_UDP && type == ICMP_UNREACHABLE && icmp[1] == 3 && src == p->dst)
+            st = KOS_PING_REPLY;
+        complete_probe(p, st, src, iph[8], type, icmp[1], len);
     }
 }
 
@@ -329,7 +339,7 @@ void on_frame(const uint8_t* frame, uint32_t len) {
 
 // ---------------------------------------------------------------- DNS
 
-uint32_t dns_build_query(const char* name, uint16_t id, uint8_t* out, uint32_t max) {
+uint32_t dns_build_query(const char* name, uint16_t id, uint16_t qtype, uint8_t* out, uint32_t max) {
     if (max < 12 + 256 + 4) return 0;
     wr16(out + 0, id);
     wr16(out + 2, 0x0100);        // recursion desired
@@ -349,7 +359,7 @@ uint32_t dns_build_query(const char* name, uint16_t id, uint8_t* out, uint32_t m
         }
     }
     out[pos++] = 0;
-    wr16(out + pos, 1); pos += 2; // type A
+    wr16(out + pos, qtype); pos += 2;
     wr16(out + pos, 1); pos += 2; // class IN
     return pos;
 }
@@ -364,7 +374,13 @@ uint32_t dns_skip_name(const uint8_t* m, uint32_t len, uint32_t pos) {
     return 0;
 }
 
-bool dns_parse(const uint8_t* m, uint32_t len, uint16_t id, uint32_t* ip_out) {
+constexpr uint16_t DNS_TYPE_A = 1;
+constexpr uint16_t DNS_TYPE_TXT = 16;
+
+// Find the first answer of type qtype (class IN). CNAMEs come first and are
+// skipped. Returns its rdata offset and length.
+bool dns_find_answer(const uint8_t* m, uint32_t len, uint16_t id, uint16_t qtype,
+                     uint32_t* rd_off, uint32_t* rd_len) {
     if (len < 12 || rd16(m) != id) return false;
     const uint16_t flags = rd16(m + 2);
     if (!(flags & 0x8000) || (flags & 0x000F) != 0) return false;
@@ -375,13 +391,13 @@ bool dns_parse(const uint8_t* m, uint32_t len, uint16_t id, uint32_t* ip_out) {
         if (pos == 0 || pos + 4 > len) return false;
         pos += 4;
     }
-    for (uint16_t i = 0; i < an; ++i) {          // CNAMEs come first; take the first A
+    for (uint16_t i = 0; i < an; ++i) {
         pos = dns_skip_name(m, len, pos);
         if (pos == 0 || pos + 10 > len) return false;
         const uint16_t type = rd16(m + pos), cls = rd16(m + pos + 2), rdlen = rd16(m + pos + 8);
         pos += 10;
         if (pos + rdlen > len) return false;
-        if (type == 1 && cls == 1 && rdlen == 4) { *ip_out = rd32(m + pos); return true; }
+        if (type == qtype && cls == 1) { *rd_off = pos; *rd_len = rdlen; return true; }
         pos += rdlen;
     }
     return false;
@@ -434,8 +450,10 @@ uint64_t NowUs() {
     return (rdtsc() - g_tsc_base) / g_tsc_per_us;
 }
 
-int32_t Ping(uint32_t dst, uint16_t ident, uint16_t seq, uint8_t ttl,
-             uint16_t payload_len, uint32_t timeout_ms, kos_ping_result_t* out) {
+namespace {
+
+int32_t probe(uint8_t proto, uint32_t dst, uint16_t a, uint16_t b, uint8_t ttl,
+              uint16_t payload_len, uint32_t timeout_ms, kos_ping_result_t* out) {
     kos_ping_result_t local;
     kos_ping_result_t* r = out ? out : &local;
     for (uint32_t i = 0; i < sizeof(*r); ++i) ((uint8_t*)r)[i] = 0;
@@ -461,24 +479,32 @@ int32_t Ping(uint32_t dst, uint16_t ident, uint16_t seq, uint8_t ttl,
         IrqGuard g;
         for (int i = 0; i < MAX_PROBES; ++i) if (!g_probes[i].active) { p = &g_probes[i]; break; }
         if (!p) return r->status;
-        p->ident = ident; p->seq = seq; p->done = false; p->active = true;
+        p->proto = proto; p->dst = dst; p->ident = a; p->seq = b;
+        p->done = false; p->active = true;
     }
 
     static uint8_t frame[ETH_HDR + ETH_MTU];
-    uint8_t* icmp = frame + ETH_HDR + IP_HDR;
-    const uint32_t len = 8u + payload_len;
+    uint8_t* hdr = frame + ETH_HDR + IP_HDR;
+    const uint32_t len = 8u + payload_len;   // ICMP and UDP headers are both 8 bytes
     uint64_t t0;
     bool sent;
     {
         IrqGuard g; // frame is shared: build and send in one go
-        icmp[0] = ICMP_ECHO_REQUEST; icmp[1] = 0;
-        wr16(icmp + 2, 0);
-        wr16(icmp + 4, ident);
-        wr16(icmp + 6, seq);
-        for (uint32_t i = 0; i < payload_len; ++i) icmp[8 + i] = (uint8_t)(0x10 + i);
-        wr16(icmp + 2, checksum(icmp, len));
+        for (uint32_t i = 0; i < payload_len; ++i) hdr[8 + i] = (uint8_t)(0x40 + i);
+        if (proto == PROTO_ICMP) {
+            hdr[0] = ICMP_ECHO_REQUEST; hdr[1] = 0;
+            wr16(hdr + 2, 0);
+            wr16(hdr + 4, a);
+            wr16(hdr + 6, b);
+            wr16(hdr + 2, checksum(hdr, len));
+        } else {
+            wr16(hdr + 0, a);
+            wr16(hdr + 2, b);
+            wr16(hdr + 4, (uint16_t)len);
+            wr16(hdr + 6, 0);                // checksum optional over IPv4
+        }
         t0 = NowUs();
-        sent = ip_send(mac, dst, PROTO_ICMP, ttl, frame, len);
+        sent = ip_send(mac, dst, proto, ttl, frame, len);
     }
 
     if (sent) {
@@ -503,57 +529,118 @@ int32_t Ping(uint32_t dst, uint16_t ident, uint16_t seq, uint8_t ttl,
     return r->status;
 }
 
+} // namespace
+
+int32_t Ping(uint32_t dst, uint16_t ident, uint16_t seq, uint8_t ttl,
+             uint16_t payload_len, uint32_t timeout_ms, kos_ping_result_t* out) {
+    return probe(PROTO_ICMP, dst, ident, seq, ttl, payload_len, timeout_ms, out);
+}
+
+int32_t ProbeUdp(uint32_t dst, uint16_t sport, uint16_t dport, uint8_t ttl,
+                 uint16_t payload_len, uint32_t timeout_ms, kos_ping_result_t* out) {
+    return probe(PROTO_UDP, dst, sport, dport, ttl, payload_len, timeout_ms, out);
+}
+
+namespace {
+
+// Send one DNS question and wait for the answer. On success the response is
+// in g_dns.buf (the caller holds g_dns.active) and *id_out is its id.
+bool dns_exchange(const char* name, uint16_t qtype, uint32_t timeout_ms, uint16_t* id_out) {
+    static uint16_t counter = 0;
+    uint8_t mac[6];
+    if (!arp_resolve(next_hop(g_cfg.dns), mac, 1000)) return false;
+    static uint8_t frame[ETH_HDR + ETH_MTU];
+    const int tries = 3;
+    const uint32_t per_try_ms = timeout_ms / tries ? timeout_ms / tries : 1;
+    for (int attempt = 0; attempt < tries; ++attempt) {
+        const uint16_t id = (uint16_t)(rdtsc() ^ (++counter * 0x9E37u));
+        const uint16_t port = (uint16_t)(49152u + ((id + counter) & 0x3FFF));
+        uint8_t* udp = frame + ETH_HDR + IP_HDR;
+        bool sent;
+        {
+            IrqGuard g;
+            const uint32_t qlen = dns_build_query(name, id, qtype, udp + UDP_HDR, ETH_MTU - IP_HDR - UDP_HDR);
+            if (qlen == 0) return false;
+            g_dns.port = port; g_dns.id = id; g_dns.done = false; g_dns.len = 0;
+            wr16(udp + 0, port);
+            wr16(udp + 2, 53);
+            wr16(udp + 4, (uint16_t)(UDP_HDR + qlen));
+            wr16(udp + 6, 0);       // checksum optional over IPv4
+            sent = ip_send(mac, g_cfg.dns, PROTO_UDP, 64, frame, UDP_HDR + qlen);
+        }
+        if (!sent) continue;
+        const uint64_t t0 = NowUs();
+        while (!g_dns.done && NowUs() - t0 < (uint64_t)per_try_ms * 1000u) {
+            Poll();
+            asm volatile("pause");
+        }
+        if (g_dns.done) { *id_out = id; return true; }
+    }
+    return false;
+}
+
+// Serialize DNS users: one query in flight at a time.
+struct DnsLock {
+    DnsLock() {
+        for (;;) {
+            { IrqGuard g; if (!g_dns.active) { g_dns.active = true; return; } }
+            Poll();
+        }
+    }
+    ~DnsLock() { IrqGuard g; g_dns.active = false; }
+};
+
+} // namespace
+
 bool Resolve(const char* name, uint32_t* ip_out, uint32_t timeout_ms) {
     if (!name || !ip_out || !*name) return false;
     if (ParseIp(name, ip_out)) return true;
     if (str_ieq(name, "localhost")) { *ip_out = 0x7F000001u; return true; }
     if (!g_ready || g_cfg.dns == 0) return false;
 
-    // One query at a time.
+    DnsLock lock;
+    uint16_t id;
+    if (!dns_exchange(name, DNS_TYPE_A, timeout_ms, &id)) return false;
+    IrqGuard g;
+    uint32_t off, len;
+    if (!dns_find_answer(g_dns.buf, g_dns.len, id, DNS_TYPE_A, &off, &len) || len != 4) return false;
+    *ip_out = rd32(g_dns.buf + off);
+    return true;
+}
+
+bool ResolveTxt(const char* name, char* out, uint32_t out_size, uint32_t timeout_ms) {
+    if (!name || !out || out_size == 0) return false;
+    out[0] = 0;
+    if (!g_ready || g_cfg.dns == 0) return false;
+
+    DnsLock lock;
+    uint16_t id;
+    if (!dns_exchange(name, DNS_TYPE_TXT, timeout_ms, &id)) return false;
+    IrqGuard g;
+    uint32_t off, len;
+    if (!dns_find_answer(g_dns.buf, g_dns.len, id, DNS_TYPE_TXT, &off, &len)) return false;
+    // Every TXT answer, one per line; each rdata is <length><bytes> strings.
+    uint32_t k = 0;
+    const uint8_t* m = g_dns.buf;
+    const uint32_t mlen = g_dns.len;
     for (;;) {
-        { IrqGuard g; if (!g_dns.active) { g_dns.active = true; break; } }
-        Poll();
-    }
-
-    static uint16_t counter = 0;
-    bool ok = false;
-    uint8_t mac[6];
-    if (arp_resolve(next_hop(g_cfg.dns), mac, 1000)) {
-        static uint8_t frame[ETH_HDR + ETH_MTU];
-        const int tries = 3;
-        const uint32_t per_try_ms = timeout_ms / tries ? timeout_ms / tries : 1;
-        for (int attempt = 0; attempt < tries && !ok; ++attempt) {
-            const uint16_t id = (uint16_t)(rdtsc() ^ (++counter * 0x9E37u));
-            const uint16_t port = (uint16_t)(49152u + ((id + counter) & 0x3FFF));
-            uint8_t* udp = frame + ETH_HDR + IP_HDR;
-            bool sent;
-            {
-                IrqGuard g;
-                const uint32_t qlen = dns_build_query(name, id, udp + UDP_HDR, ETH_MTU - IP_HDR - UDP_HDR);
-                if (qlen == 0) break;
-                g_dns.port = port; g_dns.id = id; g_dns.done = false; g_dns.len = 0;
-                wr16(udp + 0, port);
-                wr16(udp + 2, 53);
-                wr16(udp + 4, (uint16_t)(UDP_HDR + qlen));
-                wr16(udp + 6, 0);       // checksum optional over IPv4
-                sent = ip_send(mac, g_cfg.dns, PROTO_UDP, 64, frame, UDP_HDR + qlen);
-            }
-            if (!sent) continue;
-            const uint64_t t0 = NowUs();
-            while (!g_dns.done && NowUs() - t0 < (uint64_t)per_try_ms * 1000u) {
-                Poll();
-                asm volatile("pause");
-            }
-            if (g_dns.done) {
-                IrqGuard g;
-                ok = dns_parse(g_dns.buf, g_dns.len, id, ip_out);
-                if (!ok && g_dns.len >= 4 && (rd16(g_dns.buf + 2) & 0x000F) != 0) break; // NXDOMAIN etc.
-            }
+        const uint32_t end = off + len;
+        if (k && k + 1 < out_size) out[k++] = '\n';
+        while (off < end) {
+            uint32_t n = m[off++];
+            for (uint32_t i = 0; i < n && off < end; ++i, ++off)
+                if (k + 1 < out_size) out[k++] = (char)m[off];
         }
+        // Next record: name, type, class, ttl, rdlength, rdata
+        uint32_t pos = dns_skip_name(m, mlen, end);
+        if (pos == 0 || pos + 10 > mlen) break;
+        if (rd16(m + pos) != DNS_TYPE_TXT) break;
+        len = rd16(m + pos + 8);
+        off = pos + 10;
+        if (off + len > mlen) break;
     }
-
-    { IrqGuard g; g_dns.active = false; }
-    return ok;
+    out[k] = 0;
+    return k > 0;
 }
 
 bool ParseIp(const char* s, uint32_t* ip_out) {

@@ -4,6 +4,7 @@
 
 #include <lib/syscalls.hpp>
 #include <net/netstack.hpp>
+#include <ui/route_map.hpp>
 #include <console/logger.hpp>
 #include <drivers/net/e1000/e1000_poll.h>
 
@@ -20,6 +21,12 @@ struct KernelSyscallTable {
     int32_t (*net_resolve)(const char* name, uint32_t* ip_out);
     uint32_t (*uptime_us)(void);
     uint32_t (*uptime_ms)(void);
+    int32_t (*net_geo)(uint32_t ip, kos_geo_t* out);
+    int32_t (*routemap_open)(const char* host, uint32_t dst_ip);
+    int32_t (*routemap_hop)(uint32_t ttl, uint32_t ip, uint32_t rtt_us, int32_t status, const kos_geo_t* geo);
+    int32_t (*routemap_done)(int32_t reached);
+    int32_t (*net_probe_udp)(uint32_t dst_ip, uint16_t sport, uint16_t dport, uint8_t ttl,
+                             uint16_t payload_len, uint32_t timeout_ms, kos_ping_result_t* out);
 };
 
 extern "C" {
@@ -48,6 +55,18 @@ int32_t kernel_net_resolve(const char* name, uint32_t* ip_out) {
 uint32_t kernel_uptime_us() { return (uint32_t)stack::NowUs(); }
 uint32_t kernel_uptime_ms() { return (uint32_t)(stack::NowUs() / 1000u); }
 
+int32_t kernel_routemap_open(const char* host, uint32_t dst_ip) {
+    return kos::ui::routemap::Open(host, dst_ip) ? 0 : -1;
+}
+int32_t kernel_routemap_hop(uint32_t ttl, uint32_t ip, uint32_t rtt_us, int32_t status, const kos_geo_t* geo) {
+    kos::ui::routemap::AddHop(ttl, ip, rtt_us, status, geo);
+    return 0;
+}
+int32_t kernel_routemap_done(int32_t reached) {
+    kos::ui::routemap::Done(reached != 0);
+    return 0;
+}
+
 } // namespace
 
 namespace kos {
@@ -64,6 +83,11 @@ void InitializeSyscallTable() {
     table->net_resolve = kernel_net_resolve;
     table->uptime_us = kernel_uptime_us;
     table->uptime_ms = kernel_uptime_ms;
+    table->net_geo = net::stack::GeoLookup;
+    table->routemap_open = kernel_routemap_open;
+    table->routemap_hop = kernel_routemap_hop;
+    table->routemap_done = kernel_routemap_done;
+    table->net_probe_udp = net::stack::ProbeUdp;
 
     console::Logger::Log("Syscall table initialized at 0x00100000");
 }

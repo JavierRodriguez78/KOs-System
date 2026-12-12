@@ -21,6 +21,7 @@
 #include <lib/serial.hpp>
 #include <lib/stdio.hpp>
 #include <drivers/net/e1000/e1000_poll.h>
+#include <ui/route_map.hpp>
 #include <drivers/gpu/vmsvga.hpp>
 #include <graphics/gpu_accel.hpp>
 #include <process/thread_manager.hpp>
@@ -1199,6 +1200,9 @@ void WindowManager::Tick() {
 
     // Dispatch keyboard/mouse events that were captured by real drivers.
     DispatchQueuedInputEvents();
+
+    // A traceroute asked for its map window.
+    if (!s_login_active) kos::ui::routemap::Service();
     
     // Check if app menu selection was made
     if (s_app_menu_component.IsSelectionPending()) {
