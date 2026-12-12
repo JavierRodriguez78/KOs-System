@@ -5,5 +5,5 @@
 #include "top.c"
 
 int main(void) {
-    return top_main(0, 0);
+    return top_main();
 }

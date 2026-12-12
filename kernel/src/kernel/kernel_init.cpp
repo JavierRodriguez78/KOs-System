@@ -9,6 +9,7 @@
 #include <process/message_queue.hpp>
 #include <process/thread_manager.hpp>
 #include <console/logger.hpp>
+#include <arch/x86/hardware/cpu/smp.hpp>
 
 // Extern hook to expose timer handler to ServiceManager for uptime profiling
 namespace kos { 
@@ -41,10 +42,15 @@ namespace kos {
             kos::memory::Heap::Init((virt_addr_t)0x02000000, 2);
             Logger::LogStatus("Kernel heap initialized", true);
 
+            // Count the processors now (ACPI tables may be overwritten later);
+            // they are started once multitasking runs.
+            kos::arch::x86::smp::Detect();
+
             // Initialize scheduler and timer for preemptive multitasking
             kos::process::g_scheduler = new kos::process::Scheduler();
             kos::process::SchedulerTimerHandler* timer_handler = new kos::process::SchedulerTimerHandler(interrupts, kos::process::g_scheduler);
             (void)new kos::process::SchedulerYieldHandler(interrupts, kos::process::g_scheduler);
+            (void)new kos::process::CpuTimerHandler(interrupts, kos::process::g_scheduler);
             // Expose timer handler to ServiceManager for uptime profiling.
             kos::services::g_timer_handler_for_services = timer_handler;
             Logger::LogStatus("Scheduler initialized", true);

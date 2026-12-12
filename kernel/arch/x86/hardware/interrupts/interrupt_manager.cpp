@@ -6,6 +6,7 @@
 #include <common/panic.hpp>
 #include <kernel/input_debug.hpp>
 #include <lib/serial.hpp>
+#include <arch/x86/hardware/cpu/smp.hpp>
 using namespace kos::common;
 using namespace kos::arch::x86::hardware::interrupts;
 
@@ -35,6 +36,7 @@ extern "C" {
     void irq_0x08(); void irq_0x09(); void irq_0x0A(); void irq_0x0B();
     void irq_0x0C(); void irq_0x0D(); void irq_0x0E(); void irq_0x0F();
     void irq_0x31();
+    void vec_0x40();
 }
 
 
@@ -42,7 +44,6 @@ extern "C" {
 // https://wiki.osdev.org/Interrupt_Descriptor_Table
 InterruptManager::GateDescriptor InterruptManager::interruptDescriptorTable[IDT_MAX_INTERRUPTS];
 InterruptManager* InterruptManager::ActiveInterruptManager = 0;
-volatile uint32_t kos::arch::x86::hardware::interrupts::g_hw_irq_depth = 0;
 
 
 void InterruptManager::SetInterruptDescriptorTableEntry(uint8_t interrupt,
@@ -117,6 +118,8 @@ InterruptManager::InterruptManager(uint16_t hardwareInterruptOffset, GlobalDescr
     SetInterruptDescriptorTableEntry(hardwareInterruptOffset + IRQ_SECONDARY_ATA, CodeSegment, &irq_0x0F, 0, IDT_INTERRUPT_GATE);
     // Voluntary context switch (Yield/Sleep/Block/Exit). Stub irq_0x31 raises vector 0x20+0x31.
     SetInterruptDescriptorTableEntry(hardwareInterruptOffset + IRQ_SYSTEM_CALL, CodeSegment, &irq_0x31, 0, IDT_INTERRUPT_GATE);
+    // Local-APIC timer of the application processors (scheduler tick).
+    SetInterruptDescriptorTableEntry(kos::arch::x86::smp::kLapicTimerVector, CodeSegment, &vec_0x40, 0, IDT_INTERRUPT_GATE);
 
     programmableInterruptControllerMasterCommandPort.Write(PIC_ICW1_INIT_WITH_ICW4);
     programmableInterruptControllerSlaveCommandPort.Write(PIC_ICW1_INIT_WITH_ICW4);
@@ -266,12 +269,16 @@ uint32_t InterruptManager::DoHandleInterrupt(uint8_t interrupt, uint32_t esp)
     }
 #endif
 
-    const bool isHwIrq = (hardwareInterruptOffset <= interrupt && interrupt < hardwareInterruptOffset + IRQ_COUNT);
+    const bool isLapicTimer = (interrupt == kos::arch::x86::smp::kLapicTimerVector);
+    const bool isHwIrq = isLapicTimer ||
+        (hardwareInterruptOffset <= interrupt && interrupt < hardwareInterruptOffset + IRQ_COUNT);
     if(handlers[interrupt] !=0)
     {
-        if (isHwIrq) ++g_hw_irq_depth;
+        // Read the CPU before the handler: it may resume another thread.
+        volatile uint32_t& depth = kos::arch::x86::smp::This().irq_depth;
+        if (isHwIrq) ++depth;
         esp= handlers[interrupt]->HandleInterrupt(esp);
-        if (isHwIrq) --g_hw_irq_depth;
+        if (isHwIrq) --depth;
     }
     else if(interrupt != hardwareInterruptOffset)
     {
@@ -280,7 +287,7 @@ uint32_t InterruptManager::DoHandleInterrupt(uint8_t interrupt, uint32_t esp)
             // Divide-by-zero fault
             uint32_t* s = (uint32_t*)esp;
             const bool hasErrCode = false; // #DE has no error code
-            const uint32_t baseWords = 4 /*segs*/ + 8 /*pusha*/;
+            const uint32_t baseWords = 4 /*segs*/ + 8 /*pusha*/ + 1 /*vector*/;
             const uint32_t errAdj = hasErrCode ? 1u : 0u;
             uint32_t eip = s[baseWords + errAdj];
             uint32_t cs  = s[baseWords + errAdj + 1];
@@ -305,7 +312,7 @@ uint32_t InterruptManager::DoHandleInterrupt(uint8_t interrupt, uint32_t esp)
             // For #UD (0x06), no error code.
             uint32_t* s = (uint32_t*)esp;
             const bool hasErrCode = false; // for 0x06
-            const uint32_t baseWords = 4 /*segs*/ + 8 /*pusha*/;
+            const uint32_t baseWords = 4 /*segs*/ + 8 /*pusha*/ + 1 /*vector*/;
             const uint32_t errAdj = hasErrCode ? 1u : 0u;
             uint32_t eip = s[baseWords + errAdj];      // 16+32=48 bytes -> index 12
             uint32_t cs  = s[baseWords + errAdj + 1];
@@ -331,6 +338,10 @@ uint32_t InterruptManager::DoHandleInterrupt(uint8_t interrupt, uint32_t esp)
         }
     }
 
+    if (isLapicTimer) {
+        kos::arch::x86::smp::LapicEoi();
+        return esp;
+    }
     // hardarware interrupts must be acknowleged
     if(hardwareInterruptOffset <= interrupt && interrupt < hardwareInterruptOffset + IRQ_COUNT)
     {

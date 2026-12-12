@@ -31,6 +31,11 @@ namespace kos{
             int32_t loginUserLen = 0;
             int32_t retries_left = 3;
             uint32_t lock_until_ms = 0;
+            // A line typed at the prompt is run by Run() in the shell's own
+            // thread, never inside the keyboard interrupt that delivered Enter.
+            int8_t pendingLine[BUFFER_SIZE];
+            volatile bool pending = false;
+            volatile bool running = false;
             void PrintPrompt();
             void ExecuteCommand();
             void ExecuteCommand(const int8_t* command); // New overload to execute given command

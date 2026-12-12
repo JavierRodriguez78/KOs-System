@@ -21,7 +21,8 @@ static void thread_return_trampoline() {
 Thread::Thread() 
     : task_id(0), state(TASK_READY), priority(PRIORITY_NORMAL), 
       stack_base(nullptr), stack_size(0), time_slice(0), sleep_until(0), 
-      total_runtime(0), name("unnamed"), next(nullptr), all_next(nullptr), user_arg(nullptr) {
+      total_runtime(0), name("unnamed"), next(nullptr), all_next(nullptr), user_arg(nullptr),
+      user_fn(nullptr), cpu_affinity(0), last_cpu(0), on_cpu(0), kill_pending(0), suspend_pending(0) {
     memset(&context, 0, sizeof(CPUContext));
     name_buf[0] = 0;
 }
@@ -30,7 +31,8 @@ Thread::Thread(uint32_t id, void* entry_point, uint32_t stack_sz,
                ThreadPriority prio, const char* thread_name) 
     : task_id(id), state(TASK_READY), priority(prio), stack_base(nullptr),
       stack_size(stack_sz), time_slice(0), sleep_until(0), total_runtime(0), 
-      name(thread_name), next(nullptr), all_next(nullptr), user_arg(nullptr) {
+      name(thread_name), next(nullptr), all_next(nullptr), user_arg(nullptr),
+      user_fn(nullptr), cpu_affinity(0), last_cpu(0), on_cpu(0), kill_pending(0), suspend_pending(0) {
     
     memset(&context, 0, sizeof(CPUContext));
     name_buf[0] = 0;

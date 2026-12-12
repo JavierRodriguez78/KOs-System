@@ -2,6 +2,7 @@
 // cpu.cpp - x86 CPU info and stats for KOS
 #include <arch/x86/hardware/cpu/cpu.hpp>
 #include <lib/libc/stdio.h>
+#include <lib/libc/proc.h>
 #include <lib/string.hpp>
 
 using namespace kos::lib;
@@ -55,7 +56,7 @@ void cpu::GetCpuInfo(cpu::CpuInfo& info) {
     info.model = ((regs[0] >> 4) & 0xf) + ((regs[0] >> 12) & 0xf0);
     info.stepping = regs[0] & 0xf;
     info.logical = (regs[1] >> 16) & 0xff;
-    info.cores = 1; // For simplicity, single core
+    info.cores = (uint32_t)kos_cpu_count();   // processors the kernel brought up
     info.mhz = 0; // Not available via CPUID
 
     cpuid(0x80000002, 0, (uint32_t*)&info.brand[0]);
@@ -78,7 +79,7 @@ void cpu::PrintCpuInfo() {
         kos_printf("  Model: %u\n", info.model);
         kos_printf("  Stepping: %u\n", info.stepping);
         kos_printf("  Logical CPUs: %u\n", info.logical);
-        kos_printf("  Cores: %u\n", info.cores);
+        kos_printf("  CPUs online: %u\n", info.cores);
     }
 }
 

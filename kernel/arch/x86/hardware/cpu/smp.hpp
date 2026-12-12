@@ -1,0 +1,105 @@
+// smp.hpp - multiprocessor support: CPU discovery (ACPI MADT), local APIC,
+// application-processor start-up and per-CPU data.
+//
+// The bootstrap processor (BSP) keeps every legacy interrupt (PIC) and runs
+// the kernel's own threads. Application processors (APs) receive only their
+// local-APIC timer and run threads whose affinity allows it (see
+// Thread::cpu_affinity), so code that was written for one CPU stays on CPU 0.
+#pragma once
+#ifndef KOS_ARCH_X86_HARDWARE_CPU_SMP_HPP
+#define KOS_ARCH_X86_HARDWARE_CPU_SMP_HPP
+
+#include <common/types.hpp>
+
+namespace kos { namespace process { class Thread; } }
+
+namespace kos {
+namespace arch {
+namespace x86 {
+namespace smp {
+
+    using kos::common::uint8_t;
+    using kos::common::uint32_t;
+    using kos::common::uint16_t;
+
+    constexpr uint32_t kMaxCpus = 16;
+    constexpr uint8_t  kLapicTimerVector = 0x40;   // AP scheduler tick
+    constexpr uint8_t  kSpuriousVector   = 0xFF;
+    constexpr uint32_t kTickHz = 100;              // same rate as the PIT tick
+
+    // One per CPU. %gs points at the running CPU's entry, so `index` must stay
+    // the first field (read with movl %gs:0).
+    struct PerCpu {
+        uint32_t index;                    // 0 = BSP
+        uint32_t apic_id;
+        volatile uint32_t irq_depth;       // nested hardware interrupts in progress
+        kos::process::Thread* current;     // thread running on this CPU
+        kos::process::Thread* release;     // thread switched away from, still on its stack
+        kos::process::Thread* idle;        // this CPU's idle thread
+        volatile uint32_t busy_ticks;      // timer ticks spent running a non-idle thread
+        volatile uint32_t idle_ticks;      // timer ticks spent in the idle thread
+        volatile uint32_t online;          // 1 once the CPU schedules threads
+        uint32_t tlb_generation;           // page-table generation this CPU's TLB reflects
+        uint32_t reserved[6];
+    };
+
+    extern PerCpu g_cpus[kMaxCpus];
+    // Bumped whenever a page mapping changes. The CPU that changes it flushes
+    // its own TLB entry; the others reload CR3 before they next run a thread
+    // (programs are loaded at the same address with new frames each time).
+    extern volatile uint32_t g_tlb_generation;
+    inline void SyncTlb(PerCpu& c) {
+        const uint32_t g = g_tlb_generation;
+        if (c.tlb_generation != g) {
+            c.tlb_generation = g;
+            asm volatile("mov %%cr3, %%eax; mov %%eax, %%cr3" ::: "eax", "memory");
+        }
+    }
+    extern volatile bool g_percpu_ready;   // %gs selects a PerCpu on every online CPU
+
+    inline uint32_t CurrentCpu() {
+        if (!g_percpu_ready) return 0;
+        uint32_t v;
+        asm volatile("movl %%gs:0, %0" : "=r"(v));
+        return v;
+    }
+    inline PerCpu& This() { return g_cpus[CurrentCpu()]; }
+
+    // Discover the processors (ACPI MADT). Safe to call once paging is on.
+    void Detect();
+    // Install the per-CPU GDT/%gs on the BSP and wake every AP. Call from a
+    // thread once the scheduler is running (it waits on timer ticks).
+    void StartAps();
+
+    uint32_t DetectedCount();               // processors listed by the firmware (>= 1)
+    uint32_t OnlineCount();                 // processors scheduling threads (>= 1)
+    uint16_t GsSelector(uint32_t cpu);      // selector of a CPU's PerCpu segment
+    void LapicEoi();
+
+    // Simple spinlock that also disables interrupts on the owning CPU.
+    struct SpinLock {
+        volatile uint32_t value = 0;
+    };
+    inline uint32_t SpinLockIrqSave(SpinLock& l) {
+        uint32_t flags;
+        asm volatile("pushfl; popl %0; cli" : "=r"(flags) :: "memory");
+        for (;;) {
+            uint32_t old = 1;
+            asm volatile("xchgl %0, %1" : "+r"(old), "+m"(l.value) :: "memory");
+            if (old == 0) break;
+            while (l.value) asm volatile("rep; nop" ::: "memory");
+        }
+        return flags;
+    }
+    inline void SpinUnlockIrqRestore(SpinLock& l, uint32_t flags) {
+        asm volatile("" ::: "memory");
+        l.value = 0;
+        asm volatile("pushl %0; popfl" :: "r"(flags) : "memory", "cc");
+    }
+
+} // namespace smp
+} // namespace x86
+} // namespace arch
+} // namespace kos
+
+#endif

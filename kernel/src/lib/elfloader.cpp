@@ -83,9 +83,12 @@ namespace {
 
 static bool LoadAndExecuteLocked(const uint8_t* image, uint32_t size);
 
+void (*kos::lib::g_app_exit_hook)() = nullptr;
+
 bool ELFLoader::LoadAndExecute(const uint8_t* image, uint32_t size) {
     AcquireElfSlot();
     bool ok = LoadAndExecuteLocked(image, size);
+    if (g_app_exit_hook) g_app_exit_hook();
     ReleaseElfSlot();
     return ok;
 }

@@ -6,6 +6,13 @@
 .section .text
 
 .extern kos_int_handle
+.extern kos_int_finish
+
+# Every stub pushes its vector number and joins int_bottom. The frame the C
+# handler sees (and the scheduler saves/restores) is, from low to high:
+#   [gs fs es ds][edi esi ebp esp ebx edx ecx eax][vector][eip cs eflags]
+# The vector travels on the stack (not in a global) so that several CPUs can
+# take interrupts at the same time.
 
 
 .macro HandleException num
@@ -13,7 +20,7 @@
 .global isr_ex_\num
 _ZN3kos4arch3x863hardware10interrupts16InterruptManager19HandleException\num\()Ev:
 isr_ex_\num:
-    movb $\num, (interruptnumber)
+    pushl $\num
     jmp int_bottom
 .endm
 
@@ -23,7 +30,15 @@ isr_ex_\num:
 .global irq_\num
 _ZN3kos4arch3x863hardware10interrupts16InterruptManager26HandleInterruptRequest\num\()Ev:
 irq_\num:
-    movb $\num + IRQ_BASE, (interruptnumber)
+    pushl $\num + IRQ_BASE
+    jmp int_bottom
+.endm
+
+# Vectors outside the PIC range (local-APIC timer)
+.macro HandleVector num
+.global vec_\num
+vec_\num:
+    pushl $\num
     jmp int_bottom
 .endm
 
@@ -66,6 +81,7 @@ HandleInterruptRequest 0x0D
 HandleInterruptRequest 0x0E
 HandleInterruptRequest 0x0F
 HandleInterruptRequest 0x31
+HandleVector 0x40
 
 int_bottom:
 
@@ -82,12 +98,13 @@ int_bottom:
     #mov %eax, %eds
     #mov %eax, %ees
 
-    # C++ Handler aufrufen
+    # C++ handler(vector, esp) returns the frame to resume (maybe another thread's)
     pushl %esp
-    push (interruptnumber)
+    pushl 52(%esp)          # vector (after the 12 saved words and the esp just pushed)
     call kos_int_handle
     add $8, %esp
-    mov %eax, %esp # den stack wechseln
+    mov %eax, %esp          # switch stacks
+    call kos_int_finish     # the previous thread is off this CPU now
 
     # register laden
     pop %gs
@@ -95,6 +112,7 @@ int_bottom:
     pop %es
     pop %ds
     popa
+    add $4, %esp            # drop the vector
 
 .global _ZN3kos4arch3x863hardware10interrupts16InterruptManager15InterruptIgnoreEv
 .global interrupt_ignore
@@ -104,8 +122,5 @@ interrupt_ignore:
     iret
 
 
-.data
-    interruptnumber: .byte 0
-    
     # Mark stack as non-executable for the assembler/linker
     .section .note.GNU-stack,"",@progbits

@@ -60,7 +60,17 @@ namespace kos {
             Thread* next;                   // Next task in queue (for linked list)
             Thread* all_next;               // Next task in the scheduler's list of all live tasks
             void* user_arg;                 // Opaque per-thread argument (set before first run)
+            void* user_fn;                  // Function run by application worker threads
             char name_buf[32];              // Owned copy of the thread name
+
+            // Multiprocessor state (see Scheduler). Threads stay on CPU 0
+            // unless their affinity says otherwise: most kernel code assumes
+            // it never runs on two processors at once.
+            int8_t cpu_affinity;            // CPU allowed to run it, -1 = any
+            uint8_t last_cpu;               // CPU it last ran on
+            volatile uint8_t on_cpu;        // running, or still on its stack after a switch
+            volatile uint8_t kill_pending;  // terminate when it next leaves its CPU
+            volatile uint8_t suspend_pending; // suspend when it next leaves its CPU
             
             // Constructors
             Thread();

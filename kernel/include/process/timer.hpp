@@ -44,6 +44,15 @@ namespace kos {
             virtual uint32_t HandleInterrupt(uint32_t esp) override;
         };
 
+        // Local-APIC timer of the application processors: their scheduler tick.
+        class CpuTimerHandler : public InterruptHandler {
+        private:
+            Scheduler* scheduler;
+        public:
+            CpuTimerHandler(InterruptManager* interrupt_manager, Scheduler* sched);
+            virtual uint32_t HandleInterrupt(uint32_t esp) override;
+        };
+
         // Timer interrupt handler for scheduling
         class SchedulerTimerHandler : public InterruptHandler {
         private:

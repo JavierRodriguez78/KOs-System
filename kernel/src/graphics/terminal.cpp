@@ -292,6 +292,7 @@ void Terminal::MoveCursor(uint32_t col, uint32_t row) {
     t->cursorRow = row;
 }
 
+
 void Terminal::GetSize(uint32_t& outCols, uint32_t& outRows) {
     Term* t = get(Current());
     outCols = t ? t->cols : 80;
@@ -312,6 +313,29 @@ void Terminal::Write(const int8_t* s) {
     Term* t = get(Current());
     if (!t) return;
     while (*s) put_char(*t, *s++);
+}
+
+void Terminal::Screen(const uint16_t* cells, uint32_t cols, uint32_t rows) {
+    if (!cells) return;
+    IrqOff g;
+    ++g_version;
+    Term* t = get(Current());
+    if (!t) return;
+    const uint32_t total = t->cols * t->capacityRows;
+    for (uint32_t i = 0; i < total; ++i) { t->buffer[i].ch = ' '; t->buffer[i].fg = 7; t->buffer[i].bg = 0; }
+    const uint32_t h = rows < t->rows ? rows : t->rows;
+    const uint32_t w = cols < t->cols ? cols : t->cols;
+    for (uint32_t r = 0; r < h; ++r)
+        for (uint32_t c = 0; c < w; ++c) {
+            const uint16_t v = cells[r * cols + c];
+            Cell& d = t->buffer[r * t->cols + c];
+            d.ch = (char)(v & 0xFF);
+            d.fg = (uint8_t)((v >> 8) & 0x0F);
+            d.bg = (uint8_t)((v >> 12) & 0x0F);
+        }
+    t->scrollOffset = 0;
+    t->cursorRow = 0;
+    t->cursorCol = t->cols;      // off screen: no cursor block
 }
 
 void Terminal::Render() { RenderWindow(GetWindowId()); }

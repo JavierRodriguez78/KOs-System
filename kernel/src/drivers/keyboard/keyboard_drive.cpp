@@ -27,6 +27,57 @@ static inline void enqueue_key_event(kos::input::EventType type, uint8_t keyCode
 }
 }
 
+
+// Shift state and the keys the base tables below do not cover (set 1).
+static bool g_kbd_shift = false;
+
+// Extended (E0-prefixed) navigation keys -> internal codes (lib/libc/keys.h)
+static int8_t kbd_extended(uint8_t key) {
+    switch (key) {
+        case 0x48: return (int8_t)0xF3;  // Up
+        case 0x50: return (int8_t)0xF4;  // Down
+        case 0x4B: return (int8_t)0xF5;  // Left
+        case 0x4D: return (int8_t)0xF6;  // Right
+        case 0x47: return (int8_t)0xF7;  // Home
+        case 0x4F: return (int8_t)0xF8;  // End
+        case 0x53: return (int8_t)0xF9;  // Delete
+        case 0x52: return (int8_t)0xFA;  // Insert
+        default: return 0;
+    }
+}
+
+// Esc, function keys and punctuation missing from the main tables
+static int8_t kbd_extra(uint8_t key) {
+    if (key >= 0x3B && key <= 0x44) return (int8_t)(0xE1 + (key - 0x3B));   // F1..F10
+    switch (key) {
+        case 0x01: return 0x1B;              // Esc
+        case 0x57: return (int8_t)0xEB;      // F11
+        case 0x58: return (int8_t)0xEC;      // F12
+        case 0x0D: return '=';
+        case 0x1A: return '[';
+        case 0x1B: return ']';
+        case 0x27: return ';';
+        case 0x28: return '\'';
+        case 0x29: return '`';
+        case 0x2B: return '\\';
+        default: return 0;
+    }
+}
+
+// US layout shifted characters
+static int8_t kbd_shifted(int8_t ch) {
+    if (ch >= 'a' && ch <= 'z') return (int8_t)(ch - 'a' + 'A');
+    switch (ch) {
+        case '1': return '!'; case '2': return '@'; case '3': return '#'; case '4': return '$';
+        case '5': return '%'; case '6': return '^'; case '7': return '&'; case '8': return '*';
+        case '9': return '('; case '0': return ')'; case '-': return '_'; case '=': return '+';
+        case '[': return '{'; case ']': return '}'; case ';': return ':'; case '\'': return '"';
+        case '`': return '~'; case '\\': return '|'; case ',': return '<'; case '.': return '>';
+        case '/': return '?';
+        default: return ch;
+    }
+}
+
 // Complete PS/2 Keyboard Set 2 scancode map for make (press) codes only.
 // This is the primary input mode after keyboard reset; using full table for reliability.
 static int8_t map_set2_make(uint8_t key) {
@@ -209,6 +260,8 @@ uint32_t KeyboardDriver::HandleInterrupt(uint32_t esp)
     
     // Filter out ACK and other special bytes that should not be processed as scancodes
     // ACK (0xFA), RESEND (0xFE), and SELF_TEST_OK (0xAA) are responses to commands, not scancodes
+    // 0xAA is also the left Shift release code: only ignore it when Shift is up.
+    if (key == 0xAA && g_kbd_shift) { g_kbd_shift = false; return esp; }
     if (key == 0xFA || key == 0xFE || key == 0xAA) {
 #if KOS_INPUT_DEBUG
         kos::lib::serial_write("[I]");
@@ -276,6 +329,7 @@ uint32_t KeyboardDriver::HandleInterrupt(uint32_t esp)
             if (code == 0x1D) { // Left Ctrl release
                 ctrlLeft = false;
             }
+            if (code == 0x2A || code == 0x36) g_kbd_shift = false;  // Shift release
         }
         return esp;
     }
@@ -322,14 +376,20 @@ uint32_t KeyboardDriver::HandleInterrupt(uint32_t esp)
                     activeHandler->OnKeyDown('-');
                     enqueue_key_event(kos::input::EventType::KeyPress, (uint8_t)'-', kbd_modifiers(ctrlLeft, ctrlRight));
                     break; // Keypad '-' (E0 4A) on some layouts
-                default:
-                    // Unhandled E0 make code; optional debug
-                    // tty.Write("E0 "); tty.WriteHex(key);
+                default: {
+                    const int8_t nav = kbd_extended(key);
+                    if (nav) {
+                        activeHandler->OnKeyDown(nav);
+                        enqueue_key_event(kos::input::EventType::KeyPress, (uint8_t)nav, kbd_modifiers(ctrlLeft, ctrlRight));
+                        ++::kos::g_kbd_events;
+                    }
                     break;
+                }
             }
             return esp;
         }
 
+        if (key == 0x2A || key == 0x36) { g_kbd_shift = true; return esp; }  // Shift press
         int8_t ch = 0;
         switch(key)
         {
@@ -406,6 +466,8 @@ uint32_t KeyboardDriver::HandleInterrupt(uint32_t esp)
             }
         }
 
+        if (!ch) ch = kbd_extra(key);
+        if (ch && g_kbd_shift) ch = kbd_shifted(ch);
         // If we obtained a character, apply Ctrl mapping if needed and deliver
         if (ch) {
             if ((ctrlLeft || ctrlRight)) {
@@ -437,6 +499,7 @@ uint32_t KeyboardDriver::HandleInterrupt(uint32_t esp)
             
             activeHandler->OnKeyDown(ch);
             enqueue_key_event(kos::input::EventType::KeyPress, (uint8_t)ch, kbd_modifiers(ctrlLeft, ctrlRight));
+            ++::kos::g_kbd_events;
             
             // Debug: verify handler isn't null
 #if KOS_INPUT_DEBUG
@@ -530,6 +593,8 @@ bool KeyboardDriver::PollOnce() {
     uint8_t key = ps2.ReadData();
     
     // Filter out ACK and other special bytes - these should not be processed as scancodes
+    // 0xAA is also the left Shift release code: only ignore it when Shift is up.
+    if (key == 0xAA && g_kbd_shift) { g_kbd_shift = false; return true; }
     if (key == 0xFA || key == 0xFE || key == 0xAA) {
 #if KOS_INPUT_DEBUG
         kos::lib::serial_write("[P]");
@@ -571,6 +636,7 @@ bool KeyboardDriver::PollOnce() {
         uint8_t code = key & 0x7F;
         if (e0Prefix) { if (code == 0x1D) ctrlRight = false; e0Prefix=false; }
         else if (code == 0x1D) { ctrlLeft = false; }
+        else if (code == 0x2A || code == 0x36) { g_kbd_shift = false; }
         return true; // release handled
     }
     if (e0Prefix) {
@@ -597,8 +663,16 @@ bool KeyboardDriver::PollOnce() {
                 activeHandler->OnKeyDown('-');
                 enqueue_key_event(kos::input::EventType::KeyPress, (uint8_t)'-', kbd_modifiers(ctrlLeft, ctrlRight));
                 break;
-            default: break;
+            default: {
+                const int8_t nav = kbd_extended(key);
+                if (nav) {
+                    activeHandler->OnKeyDown(nav);
+                    enqueue_key_event(kos::input::EventType::KeyPress, (uint8_t)nav, kbd_modifiers(ctrlLeft, ctrlRight));
+                }
+                break;
+            }
         }
+        ++::kos::g_kbd_events;
         static bool s_first_poll_logged = false;
         if (!s_first_poll_logged) { Logger::LogKV("KBD", "first-poll"); s_first_poll_logged = true; }
 #if KOS_INPUT_DEBUG
@@ -607,6 +681,7 @@ bool KeyboardDriver::PollOnce() {
         ::kos::g_kbd_input_source = 2;
         return true;
     }
+    if (key == 0x2A || key == 0x36) { g_kbd_shift = true; return true; }  // Shift press
     int8_t ch = 0;
     switch(key) {
         case 0x0E: ch='\b'; break; case 0x0F: ch=0x09; break; // Tab
@@ -617,8 +692,11 @@ bool KeyboardDriver::PollOnce() {
         case 0x1C: ch='\n'; break; case 0x39: ch=' '; break; case 0x1D: ctrlLeft=true; break;
         default: break;
     }
+    if (!ch) ch = kbd_extra(key);
+    if (ch && g_kbd_shift) ch = kbd_shifted(ch);
     if (ch) {
         if ((ctrlLeft||ctrlRight) && ch >= 'a' && ch <= 'z') ch = (int8_t)(ch - 'a' + 1);
+        if ((ctrlLeft||ctrlRight) && ch >= 'A' && ch <= 'Z') ch = (int8_t)(ch - 'A' + 1);
         activeHandler->OnKeyDown(ch);
         enqueue_key_event(kos::input::EventType::KeyPress, (uint8_t)ch, kbd_modifiers(ctrlLeft, ctrlRight));
         static bool s_first_poll_logged = false;

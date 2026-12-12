@@ -36,6 +36,7 @@
 #include <memory/paging.hpp>
 #include <memory/heap.hpp>
 #include <process/scheduler.hpp>
+#include <arch/x86/hardware/cpu/smp.hpp>
 #include <process/pipe.hpp>
 #include <process/thread_manager.hpp>
 #include <process/timer.hpp>
@@ -219,6 +220,9 @@ extern "C" void kernelMain(const void* multiboot_structure, uint32_t multiboot_m
     // Start the threading system and threaded shell
     ThreadManagerAPI::StartMultitasking();
     Logger::LogStatus("Multitasking environment started", true);
+
+    // Wake the other processors (they run threads whose affinity allows it).
+    kos::arch::x86::smp::StartAps();
     // Services start before the thread manager: give networkd its thread now.
     kos::services::NetworkManagerService::StartWorker();
     // Now that multitasking is active, use a single ServiceManager tick driver per mode:

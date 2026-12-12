@@ -59,6 +59,16 @@ uint32_t SchedulerYieldHandler::HandleInterrupt(uint32_t esp) {
     return scheduler ? scheduler->OnYieldInterrupt(esp) : esp;
 }
 
+// CpuTimerHandler implementation
+CpuTimerHandler::CpuTimerHandler(InterruptManager* interrupt_manager, Scheduler* sched)
+    : InterruptHandler(interrupt_manager, kos::arch::x86::smp::kLapicTimerVector),
+      scheduler(sched) {
+}
+
+uint32_t CpuTimerHandler::HandleInterrupt(uint32_t esp) {
+    return scheduler ? scheduler->OnCpuTimerTick(esp) : esp;
+}
+
 // SchedulerTimerHandler implementation
 SchedulerTimerHandler::SchedulerTimerHandler(InterruptManager* interrupt_manager, Scheduler* sched)
     : InterruptHandler(interrupt_manager, interrupt_manager->HardwareInterruptOffset() + 0), // IRQ0

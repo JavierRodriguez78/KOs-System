@@ -1,3 +1,4 @@
+#include <arch/x86/hardware/cpu/smp.hpp>
 #include <process/thread_manager.hpp>
 #include <process/scheduler.hpp>
 #include <process/pipe.hpp>
@@ -105,6 +106,7 @@ void ThreadManager::CreateSystemThreads() {
                                          PRIORITY_IDLE, THREAD_IDLE, "idle-thread", main_thread->task_id);
     if (idle_id) {
         idle_thread = g_scheduler->FindTask(idle_id);
+        kos::arch::x86::smp::g_cpus[0].idle = idle_thread;   // CPU 0 idle-time accounting
             if (Logger::IsDebugEnabled()) {
                 Logger::Log("Created idle thread");
             }
@@ -140,6 +142,30 @@ uint32_t ThreadManager::CreateSystemThread(void* entry_point, uint32_t stack_siz
         Logger::Log("Created system thread");
     }
     return thread->task_id;
+}
+
+void ThreadManager::RegisterThread(Thread* thread, SystemThreadType type, const char* description,
+                                   uint32_t parent_id, bool is_system) {
+    if (!thread) return;
+    LockGuard lock(*manager_mutex);
+    AddThreadEntry(thread, type, description, parent_id, is_system);
+}
+
+uint32_t ThreadManager::CreateWorkerThread(void* entry_point, uint32_t stack_size, ThreadPriority priority,
+                                           const char* name, void* fn, void* arg, int32_t cpu,
+                                           uint32_t parent_id) {
+    if (!g_scheduler) return 0;
+    // Created stopped so that it is registered before it can run (and end).
+    Thread* thread = g_scheduler->CreateTask(entry_point, stack_size, priority, name, arg, cpu, false);
+    if (!thread) return 0;
+    thread->user_fn = fn;
+    {
+        LockGuard lock(*manager_mutex);
+        AddThreadEntry(thread, THREAD_USER_PROCESS, thread->GetName(), parent_id, false);
+    }
+    const uint32_t id = thread->task_id;
+    g_scheduler->ResumeTask(id);
+    return id;
 }
 
 uint32_t ThreadManager::CreateUserThread(void* entry_point, uint32_t stack_size,

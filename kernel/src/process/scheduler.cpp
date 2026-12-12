@@ -9,6 +9,7 @@
 using namespace kos::process;
 using namespace kos::memory;
 using namespace kos::console;
+namespace smp = kos::arch::x86::smp;
 
 namespace {
     // Save EFLAGS and disable interrupts; restore with irq_restore().
@@ -20,18 +21,22 @@ namespace {
     inline void irq_restore(uint32_t flags) {
         asm volatile("pushl %0; popfl" :: "r"(flags) : "memory", "cc");
     }
-    struct IrqSave {
-        uint32_t flags;
-        IrqSave() : flags(irq_save()) {}
-        ~IrqSave() { irq_restore(flags); }
-    };
 
     // Smallest stack we hand out: kernel commands and ELF apps run on it.
     constexpr uint32_t kMinStackSize = 16 * 1024;
+
+    // Words of the interrupt frame built by interruptstubs.s:
+    // [gs fs es ds][edi esi ebp esp ebx edx ecx eax][vector][eip cs eflags]
+    constexpr uint32_t kFrameWords = 16;
 }
 
 // Global scheduler instance
 Scheduler* kos::process::g_scheduler = nullptr;
+
+// Called by the interrupt stub once it is running on the stack it returns to.
+extern "C" void kos_int_finish() {
+    if (g_scheduler && smp::This().release) g_scheduler->FinishSwitch();
+}
 
 // TimerHandler implementation
 TimerHandler::TimerHandler(Scheduler* sched, uint32_t quantum) 
@@ -45,8 +50,9 @@ void TimerHandler::HandleTimerInterrupt(uint32_t esp) {
 }
 
 Scheduler::Scheduler() 
-    : current_task(nullptr), sleeping_tasks(nullptr), all_tasks(nullptr), zombie_tasks(nullptr),
+    : sleeping_tasks(nullptr), all_tasks(nullptr), zombie_tasks(nullptr),
       next_task_id(1), current_tick(0), timer_handler(nullptr), scheduling_enabled(false) {
+    for (uint32_t i = 0; i < smp::kMaxCpus; i++) current_task[i] = nullptr;
     for (int i = 0; i < 5; i++) {
         ready_queues[i] = nullptr;
         ready_queue_tails[i] = nullptr;
@@ -65,13 +71,19 @@ Scheduler::~Scheduler() {
     if (timer_handler) delete timer_handler;
 }
 
+uint32_t Scheduler::Lock() { return smp::SpinLockIrqSave(lock); }
+void Scheduler::Unlock(uint32_t flags) { smp::SpinUnlockIrqRestore(lock, flags); }
+void Scheduler::UnlockKeepIrqOff() { asm volatile("" ::: "memory"); lock.value = 0; }
+
 uint32_t Scheduler::AllocateTaskId() {
-    IrqSave g;
-    return next_task_id++;
+    uint32_t f = Lock();
+    uint32_t id = next_task_id++;
+    Unlock(f);
+    return id;
 }
 
 Thread* Scheduler::CreateTask(void* entry_point, uint32_t stack_size, ThreadPriority priority,
-                              const char* name, void* user_arg) {
+                              const char* name, void* user_arg, int32_t affinity, bool start) {
     if (stack_size < kMinStackSize) stack_size = kMinStackSize;
     Thread* new_task = ThreadFactory::CreateThread(AllocateTaskId(), entry_point, stack_size, priority, name);
     if (!new_task) {
@@ -79,25 +91,31 @@ Thread* Scheduler::CreateTask(void* entry_point, uint32_t stack_size, ThreadPrio
         return nullptr;
     }
     new_task->user_arg = user_arg;
+    new_task->cpu_affinity = (int8_t)affinity;
 
-    IrqSave g;
+    uint32_t f = Lock();
     new_task->all_next = all_tasks;
     all_tasks = new_task;
-    AddToReadyQueue(new_task);
+    if (start) AddToReadyQueue(new_task);
+    else new_task->state = TASK_SUSPENDED;
+    Unlock(f);
     return new_task;
 }
 
-void Scheduler::AdoptCurrentContext(Thread* boot_thread) {
-    if (!boot_thread) return;
-    IrqSave g;
+void Scheduler::AdoptCurrentContext(Thread* boot_thread, uint32_t cpu) {
+    if (!boot_thread || cpu >= smp::kMaxCpus) return;
+    uint32_t f = Lock();
     // The boot path keeps running on its own stack; the thread's context is
     // filled in the first time it is switched out.
     boot_thread->state = TASK_RUNNING;
     boot_thread->next = nullptr;
+    boot_thread->on_cpu = 1;
+    boot_thread->last_cpu = (uint8_t)cpu;
     boot_thread->all_next = all_tasks;
     all_tasks = boot_thread;
     SetSliceFor(boot_thread);
-    current_task = boot_thread;
+    current_task[cpu] = boot_thread;
+    Unlock(f);
 }
 
 void Scheduler::AddToReadyQueue(Thread* task) {
@@ -114,34 +132,19 @@ void Scheduler::AddToReadyQueue(Thread* task) {
     }
 }
 
-Thread* Scheduler::RemoveFromReadyQueue() {
-    return GetHighestPriorityTask();
-}
-
-Thread* Scheduler::GetHighestPriorityTask() {
-    for (int priority = 0; priority < 5; priority++) {
-        if (ready_queues[priority]) {
-            Thread* task = ready_queues[priority];
-            ready_queues[priority] = task->next;
-            if (!ready_queues[priority]) ready_queue_tails[priority] = nullptr;
-            task->next = nullptr;
-            return task;
-        }
-    }
-    return nullptr;
-}
-
-Thread* Scheduler::PeekHighestPriorityTask(Thread* exclude) const {
+// Best queued task this CPU may run now (FIFO within a priority).
+Thread* Scheduler::PeekHighestPriorityTask(Thread* exclude, uint32_t cpu) const {
     for (int priority = 0; priority < 5; priority++) {
         for (Thread* t = ready_queues[priority]; t; t = t->next) {
-            if (t != exclude) return t;
+            if (t != exclude && !t->on_cpu && CanRunOn(t, cpu)) return t;
         }
     }
     return nullptr;
 }
 
 bool Scheduler::HasOtherReadyTask() const {
-    return PeekHighestPriorityTask(current_task) != nullptr;
+    const uint32_t cpu = smp::CurrentCpu();
+    return PeekHighestPriorityTask(current_task[cpu], cpu) != nullptr;
 }
 
 bool Scheduler::RemoveFromReadyQueues(Thread* task) {
@@ -202,10 +205,11 @@ void Scheduler::SetSliceFor(Thread* task) {
     }
 }
 
-// Switch from current_task (interrupted at `esp`) to `next`. The caller has
-// already set current_task->state: RUNNING means "put back in the ready queue".
-uint32_t Scheduler::SwitchTo(Thread* next, uint32_t esp) {
-    Thread* prev = current_task;
+// Switch this CPU from its current task (interrupted at `esp`) to `next`
+// (already removed from the ready queue). The caller holds the lock and has
+// set the current task's state: RUNNING means "put back in the ready queue".
+uint32_t Scheduler::SwitchTo(Thread* next, uint32_t esp, uint32_t cpu) {
+    Thread* prev = current_task[cpu];
     if (next == prev) {
         prev->state = TASK_RUNNING;
         SetSliceFor(prev);
@@ -213,90 +217,151 @@ uint32_t Scheduler::SwitchTo(Thread* next, uint32_t esp) {
     }
     if (prev) {
         SaveContextFromInterrupt(&prev->context, esp);
-        if (prev->state == TASK_RUNNING) {
+        // Still on prev's stack until the stub switches: FinishSwitch() lets
+        // other CPUs have it (and reaps or stops it) once we are off it.
+        if (prev->state == TASK_RUNNING && !prev->kill_pending && !prev->suspend_pending)
             AddToReadyQueue(prev);
-        } else if (prev->state == TASK_TERMINATED) {
-            prev->next = zombie_tasks;
-            zombie_tasks = prev;
-        }
+        smp::g_cpus[cpu].release = prev;
     }
-    current_task = next;
+    current_task[cpu] = next;
     next->state = TASK_RUNNING;
+    next->on_cpu = 1;
+    next->last_cpu = (uint8_t)cpu;
     SetSliceFor(next);
+    smp::SyncTlb(smp::g_cpus[cpu]);
     return RestoreContextToInterrupt(&next->context);
 }
 
+void Scheduler::FinishSwitch() {
+    smp::PerCpu& c = smp::This();
+    Thread* t = c.release;
+    if (!t) return;
+    c.release = nullptr;
+    uint32_t f = Lock();
+    if (t->kill_pending && t->state != TASK_TERMINATED) {
+        RemoveFromReadyQueues(t);
+        RemoveFromSleeping(t);
+        t->state = TASK_TERMINATED;
+    } else if (t->suspend_pending) {
+        t->suspend_pending = 0;
+        if (t->state != TASK_TERMINATED) {
+            RemoveFromReadyQueues(t);
+            RemoveFromSleeping(t);
+            t->state = TASK_SUSPENDED;
+        }
+    }
+    if (t->state == TASK_TERMINATED) {
+        t->next = zombie_tasks;
+        zombie_tasks = t;
+    }
+    t->on_cpu = 0;
+    Unlock(f);
+}
+
 bool Scheduler::CanSwitchNow() const {
-    using namespace kos::arch::x86::hardware::interrupts;
-    return scheduling_enabled && current_task && g_hw_irq_depth == 0;
+    const uint32_t cpu = smp::CurrentCpu();
+    return scheduling_enabled && current_task[cpu] && smp::g_cpus[cpu].irq_depth == 0;
 }
 
 void Scheduler::RaiseSwitch() {
     asm volatile("int %0" :: "i"(kos::arch::x86::hardware::interrupts::kYieldVector) : "memory");
 }
 
-uint32_t Scheduler::OnTimerTick(uint32_t esp) {
-    current_tick++;
-    if (!scheduling_enabled || !current_task) return esp;
+// Timer tick on `cpu` (lock held): account the time and preempt if due.
+uint32_t Scheduler::Preempt(uint32_t cpu, uint32_t esp) {
+    Thread* cur = current_task[cpu];
+    if (!cur) return esp;
+    smp::PerCpu& c = smp::g_cpus[cpu];
 
-    current_task->total_runtime++;
-    if (current_task->time_slice > 0) current_task->time_slice--;
-
-    ProcessSleepingTasks();
+    cur->total_runtime++;
+    if (cur->time_slice > 0) cur->time_slice--;
+    if (cur == c.idle) c.idle_ticks++; else c.busy_ticks++;
+    smp::SyncTlb(c);
 
     // Only switch when the timer is the sole interrupt in progress; a nested
     // IRQ frame cannot be resumed from another thread.
-    using namespace kos::arch::x86::hardware::interrupts;
-    if (g_hw_irq_depth > 1) return esp;
+    if (c.irq_depth > 1) return esp;
 
-    Thread* candidate = PeekHighestPriorityTask(current_task);
+    Thread* candidate = PeekHighestPriorityTask(cur, cpu);
     if (!candidate) return esp;
 
-    const bool higher = (int)candidate->priority < (int)current_task->priority;
-    if (!higher && current_task->time_slice > 0) return esp;
+    const bool must_leave = cur->kill_pending || cur->suspend_pending || !CanRunOn(cur, cpu);
+    const bool higher = (int)candidate->priority < (int)cur->priority;
+    if (!must_leave && !higher && cur->time_slice > 0) return esp;
 
     // Slice expired (or a more important task woke up): hand the CPU to the
     // best task other than the current one so lower priorities never starve.
     RemoveFromReadyQueues(candidate);
-    return SwitchTo(candidate, esp);
+    return SwitchTo(candidate, esp, cpu);
+}
+
+uint32_t Scheduler::OnTimerTick(uint32_t esp) {
+    current_tick++;
+    if (!scheduling_enabled) return esp;
+    uint32_t f = Lock();
+    ProcessSleepingTasks();
+    esp = Preempt(smp::CurrentCpu(), esp);
+    Unlock(f);
+    return esp;
+}
+
+uint32_t Scheduler::OnCpuTimerTick(uint32_t esp) {
+    if (!scheduling_enabled) return esp;
+    uint32_t f = Lock();
+    esp = Preempt(smp::CurrentCpu(), esp);
+    Unlock(f);
+    return esp;
 }
 
 uint32_t Scheduler::OnYieldInterrupt(uint32_t esp) {
-    if (!current_task) return esp;
+    const uint32_t cpu = smp::CurrentCpu();
+    uint32_t f = Lock();
+    Thread* cur = current_task[cpu];
+    if (!cur) { Unlock(f); return esp; }
     ProcessSleepingTasks();
 
-    Thread* next = PeekHighestPriorityTask(current_task);
+    Thread* next = PeekHighestPriorityTask(cur, cpu);
     if (next) {
         RemoveFromReadyQueues(next);
-        return SwitchTo(next, esp);
+        esp = SwitchTo(next, esp, cpu);
+        Unlock(f);
+        return esp;
     }
 
     // Nobody else can run. A task that wanted to wait just keeps going;
     // its caller loops on its condition anyway.
-    switch (current_task->state) {
-        case TASK_SLEEPING:  RemoveFromSleeping(current_task); break;
+    switch (cur->state) {
+        case TASK_SLEEPING: RemoveFromSleeping(cur); break;
+        case TASK_READY:    RemoveFromReadyQueues(cur); break;   // woken up already
         case TASK_TERMINATED: {
-            // Nothing else can run: retire this task and wait for a wake-up.
-            // With current_task == nullptr the timer only advances the tick.
-            Thread* z = current_task;
-            z->next = zombie_tasks;
-            zombie_tasks = z;
-            current_task = nullptr;
+            // Nothing else can run: wait here (on the dead task's stack) for
+            // a wake-up. With no current task the timer only keeps time.
+            current_task[cpu] = nullptr;
             for (;;) {
+                UnlockKeepIrqOff();
                 asm volatile("sti; hlt; cli" ::: "memory");
+                Lock();
                 ProcessSleepingTasks();
-                Thread* n = GetHighestPriorityTask();
+                Thread* n = PeekHighestPriorityTask(nullptr, cpu);
                 if (n) {
-                    current_task = n;
+                    RemoveFromReadyQueues(n);
+                    current_task[cpu] = n;
                     n->state = TASK_RUNNING;
+                    n->on_cpu = 1;
+                    n->last_cpu = (uint8_t)cpu;
                     SetSliceFor(n);
-                    return RestoreContextToInterrupt(&n->context);
+                    smp::SyncTlb(smp::g_cpus[cpu]);
+                    smp::g_cpus[cpu].release = cur;    // reaped once off its stack
+                    esp = RestoreContextToInterrupt(&n->context);
+                    Unlock(f);
+                    return esp;
                 }
             }
         }
         default: break;
     }
-    current_task->state = TASK_RUNNING;
+    cur->state = TASK_RUNNING;
+    Unlock(f);
     return esp;
 }
 
@@ -311,31 +376,34 @@ void Scheduler::Yield() {
 }
 
 void Scheduler::TerminateCurrentTask() {
-    if (!current_task) return;
+    if (!GetCurrentTask()) return;
     if (!CanSwitchNow()) {
         // Cannot switch from here; park forever.
         for (;;) asm volatile("hlt");
     }
-    irq_save();
-    current_task->state = TASK_TERMINATED;
+    Lock();
+    GetCurrentTask()->state = TASK_TERMINATED;
+    UnlockKeepIrqOff();
     RaiseSwitch();
     for (;;) asm volatile("hlt");   // not reached
 }
 
 void Scheduler::BlockCurrentTask() {
     if (!CanSwitchNow()) return;
-    uint32_t f = irq_save();
-    current_task->state = TASK_BLOCKED;
+    uint32_t f = Lock();
+    GetCurrentTask()->state = TASK_BLOCKED;
+    UnlockKeepIrqOff();
     RaiseSwitch();
     irq_restore(f);
 }
 
 void Scheduler::UnblockTask(uint32_t task_id) {
-    IrqSave g;
+    uint32_t f = Lock();
     Thread* task = FindTask(task_id);
     if (task && task->state == TASK_BLOCKED) {
         AddToReadyQueue(task);
     }
+    Unlock(f);
 }
 
 void Scheduler::EnablePreemption() {
@@ -371,38 +439,67 @@ Thread* Scheduler::FindTask(uint32_t task_id) {
     return nullptr;
 }
 
+bool Scheduler::IsAlive(uint32_t task_id) {
+    uint32_t f = Lock();
+    const bool alive = FindTask(task_id) != nullptr;
+    Unlock(f);
+    return alive;
+}
+
 bool Scheduler::SuspendTask(uint32_t task_id) {
-    uint32_t f = irq_save();
+    const uint32_t cpu = smp::CurrentCpu();
+    uint32_t f = Lock();
     Thread* task = FindTask(task_id);
-    if (!task) { irq_restore(f); return false; }
-    if (task == current_task) {
-        if (!CanSwitchNow()) { irq_restore(f); return false; }
+    if (!task) { Unlock(f); return false; }
+    if (task == current_task[cpu]) {
+        if (!CanSwitchNow()) { Unlock(f); return false; }
         task->state = TASK_SUSPENDED;
+        UnlockKeepIrqOff();
         RaiseSwitch();
+        irq_restore(f);
+        return true;
+    }
+    if (task->on_cpu) {
+        // Running on another CPU (or just leaving one): it stops there.
+        task->suspend_pending = 1;
     } else {
         RemoveFromReadyQueues(task);
         RemoveFromSleeping(task);
         task->state = TASK_SUSPENDED;
     }
-    irq_restore(f);
+    Unlock(f);
     return true;
 }
 
 bool Scheduler::ResumeTask(uint32_t task_id) {
-    IrqSave g;
+    uint32_t f = Lock();
     Thread* task = FindTask(task_id);
-    if (!task || task->state != TASK_SUSPENDED) return false;
-    AddToReadyQueue(task);
-    return true;
+    bool ok = false;
+    if (task && task->suspend_pending) {
+        task->suspend_pending = 0;                 // not stopped yet: cancel
+        ok = true;
+    } else if (task && task->state == TASK_SUSPENDED) {
+        AddToReadyQueue(task);
+        ok = true;
+    }
+    Unlock(f);
+    return ok;
 }
 
 bool Scheduler::KillTask(uint32_t task_id) {
-    uint32_t f = irq_save();
+    const uint32_t cpu = smp::CurrentCpu();
+    uint32_t f = Lock();
     Thread* task = FindTask(task_id);
-    if (!task) { irq_restore(f); return false; }
-    if (task == current_task) {
-        irq_restore(f);
+    if (!task) { Unlock(f); return false; }
+    if (task == current_task[cpu]) {
+        Unlock(f);
         TerminateCurrentTask();
+        return true;
+    }
+    if (task->on_cpu) {
+        // Running on another CPU: it is retired when it leaves that CPU.
+        task->kill_pending = 1;
+        Unlock(f);
         return true;
     }
     RemoveFromReadyQueues(task);
@@ -410,7 +507,7 @@ bool Scheduler::KillTask(uint32_t task_id) {
     task->state = TASK_TERMINATED;
     task->next = zombie_tasks;
     zombie_tasks = task;
-    irq_restore(f);
+    Unlock(f);
     return true;
 }
 
@@ -418,11 +515,12 @@ bool Scheduler::SleepTask(uint32_t task_id, uint32_t milliseconds) {
     uint32_t ticks = (milliseconds * 100) / 1000;   // 100 Hz timer
     if (ticks == 0) ticks = 1;
 
-    uint32_t f = irq_save();
+    const uint32_t cpu = smp::CurrentCpu();
+    uint32_t f = Lock();
     Thread* task = FindTask(task_id);
-    if (!task) { irq_restore(f); return false; }
-    if (task == current_task && !CanSwitchNow()) {
-        irq_restore(f);
+    if (!task) { Unlock(f); return false; }
+    if (task == current_task[cpu] && !CanSwitchNow()) {
+        Unlock(f);
         // Cannot block here (inside an IRQ handler or before multitasking):
         // wait for the ticks to pass instead.
         uint32_t until = current_tick + ticks;
@@ -431,39 +529,56 @@ bool Scheduler::SleepTask(uint32_t task_id, uint32_t milliseconds) {
         }
         return true;
     }
-    if (task != current_task) {
+    if (task != current_task[cpu]) {
+        if (task->on_cpu) { Unlock(f); return false; }   // running elsewhere
         RemoveFromReadyQueues(task);
     }
     task->state = TASK_SLEEPING;
     task->sleep_until = current_tick + ticks;
     task->next = sleeping_tasks;
     sleeping_tasks = task;
-    if (task == current_task) {
+    if (task == current_task[cpu]) {
+        UnlockKeepIrqOff();
         RaiseSwitch();
+        irq_restore(f);
+        return true;
     }
-    irq_restore(f);
+    Unlock(f);
     return true;
 }
 
 bool Scheduler::SetTaskPriority(uint32_t task_id, ThreadPriority new_priority) {
-    IrqSave g;
+    uint32_t f = Lock();
     Thread* task = FindTask(task_id);
-    if (!task) return false;
+    if (!task) { Unlock(f); return false; }
     const bool queued = (task->state == TASK_READY) && RemoveFromReadyQueues(task);
     task->priority = new_priority;
     if (queued) AddToReadyQueue(task);
+    Unlock(f);
     return true;
+}
+
+bool Scheduler::SetTaskAffinity(uint32_t task_id, int32_t cpu) {
+    if (cpu >= (int32_t)smp::OnlineCount()) return false;
+    uint32_t f = Lock();
+    Thread* task = FindTask(task_id);
+    if (task) task->cpu_affinity = (int8_t)(cpu < 0 ? -1 : cpu);
+    Unlock(f);
+    return task != nullptr;
 }
 
 void Scheduler::ReapZombies() {
     for (;;) {
         Thread* z;
         {
-            IrqSave g;
+            uint32_t f = Lock();
             z = zombie_tasks;
+            if (z) {
+                zombie_tasks = z->next;
+                UnlinkFromAll(z);
+            }
+            Unlock(f);
             if (!z) return;
-            zombie_tasks = z->next;
-            UnlinkFromAll(z);
         }
         if (g_thread_manager) g_thread_manager->OnThreadTerminated(z->task_id);
         ThreadFactory::DestroyThread(z);
@@ -473,13 +588,13 @@ void Scheduler::ReapZombies() {
 void Scheduler::PrintTaskList() const {
     TTY::Write("=== Task List ===\n");
     
-    if (current_task) {
+    if (Thread* cur = GetCurrentTask()) {
         TTY::Write("RUNNING: ID=");
-        TTY::WriteHex(current_task->task_id);
+        TTY::WriteHex(cur->task_id);
         TTY::Write(" Priority=");
-        TTY::WriteHex(current_task->priority);
+        TTY::WriteHex(cur->priority);
         TTY::Write(" Runtime=");
-        TTY::WriteHex(current_task->total_runtime);
+        TTY::WriteHex(cur->total_runtime);
         TTY::Write("\n");
     }
     
@@ -536,24 +651,26 @@ void Scheduler::SaveContextFromInterrupt(CPUContext* context, uint32_t esp) {
     context->ecx = stack[10];
     context->eax = stack[11];
     
+    // stack[12] is the vector number pushed by the stub.
     // Restore CPU-saved registers
-    context->eip = stack[12];
-    context->cs = stack[13];
-    context->eflags = stack[14];
+    context->eip = stack[13];
+    context->cs = stack[14];
+    context->eflags = stack[15];
     
     // For kernel tasks, we don't have ESP/SS on stack
     // Set them to current kernel values
-    context->esp = esp + 15 * sizeof(uint32_t); // Point after interrupt frame
+    context->esp = esp + kFrameWords * sizeof(uint32_t); // Point after interrupt frame
     context->ss = context->ds; // Kernel data segment
 }
 
 uint32_t Scheduler::RestoreContextToInterrupt(CPUContext* context) {
     // Allocate space for interrupt stack frame
-    uint32_t new_esp = context->esp - 15 * sizeof(uint32_t);
+    uint32_t new_esp = context->esp - kFrameWords * sizeof(uint32_t);
     uint32_t* stack = (uint32_t*)new_esp;
     
-    // Set up segment registers (will be popped by interrupt return stub)
-    stack[0] = context->gs;
+    // Set up segment registers (will be popped by interrupt return stub).
+    // %gs selects the per-CPU data of the CPU the thread resumes on.
+    stack[0] = smp::g_percpu_ready ? smp::GsSelector(smp::CurrentCpu()) : context->gs;
     stack[1] = context->fs;
     stack[2] = context->es;
     stack[3] = context->ds;
@@ -568,10 +685,11 @@ uint32_t Scheduler::RestoreContextToInterrupt(CPUContext* context) {
     stack[10] = context->ecx;
     stack[11] = context->eax;
     
-    // Set up CPU registers (will be popped by iret)
-    stack[12] = context->eip;
-    stack[13] = context->cs;
-    stack[14] = context->eflags;
+    // Vector slot (dropped by the stub), then CPU registers (popped by iret)
+    stack[12] = 0;
+    stack[13] = context->eip;
+    stack[14] = context->cs;
+    stack[15] = context->eflags;
     
     return new_esp;
 }
@@ -621,6 +739,11 @@ namespace kos::process::SchedulerAPI {
     bool SetThreadPriority(uint32_t thread_id, ThreadPriority priority) {
         if (!g_scheduler) return false;
         return g_scheduler->SetTaskPriority(thread_id, priority);
+    }
+
+    bool SetThreadAffinity(uint32_t thread_id, int32_t cpu) {
+        if (!g_scheduler) return false;
+        return g_scheduler->SetTaskAffinity(thread_id, cpu);
     }
     
     uint32_t GetCurrentThreadId() {

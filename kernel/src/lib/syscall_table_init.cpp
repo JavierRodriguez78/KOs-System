@@ -3,10 +3,17 @@
 // The layout must match KernelSyscallTable in syscall_app_stubs.cpp: only append.
 
 #include <lib/syscalls.hpp>
+#include <lib/libc/proc.h>
 #include <net/netstack.hpp>
 #include <ui/route_map.hpp>
 #include <console/logger.hpp>
 #include <drivers/net/e1000/e1000_poll.h>
+#include <process/scheduler.hpp>
+#include <process/thread_manager.hpp>
+#include <graphics/terminal.hpp>
+#include <graphics/framebuffer.hpp>
+#include <arch/x86/hardware/cpu/smp.hpp>
+#include <lib/elfloader.hpp>
 
 #define SYSCALL_TABLE_ADDR 0x00100000
 
@@ -27,6 +34,15 @@ struct KernelSyscallTable {
     int32_t (*routemap_done)(int32_t reached);
     int32_t (*net_probe_udp)(uint32_t dst_ip, uint16_t sport, uint16_t dport, uint8_t ttl,
                              uint16_t payload_len, uint32_t timeout_ms, kos_ping_result_t* out);
+    int32_t (*proc_list)(kos_proc_t* out, int32_t max);
+    int32_t (*proc_control)(uint32_t tid, int32_t op, int32_t arg);
+    void (*sleep_ms)(uint32_t ms);
+    void (*term_size)(uint32_t* cols, uint32_t* rows);
+    void (*term_screen)(const uint16_t* cells, uint32_t cols, uint32_t rows);
+    int32_t (*cpu_count)(void);
+    int32_t (*cpu_stats)(kos_cpu_t* out, int32_t max);
+    uint32_t (*thread_create)(kos_thread_fn fn, void* arg, int32_t cpu);
+    int32_t (*thread_join)(uint32_t tid);
 };
 
 extern "C" {
@@ -67,12 +83,191 @@ int32_t kernel_routemap_done(int32_t reached) {
     return 0;
 }
 
+// ---- threads (top)
+
+struct IrqOff {
+    uint32_t f;
+    IrqOff() { asm volatile("pushf; pop %0; cli" : "=r"(f) :: "memory"); }
+    ~IrqOff() { if (f & 0x200) asm volatile("sti" ::: "memory"); }
+};
+
+uint8_t proc_state(kos::process::TaskState st) {
+    using namespace kos::process;
+    switch (st) {
+        case TASK_RUNNING:    return KOS_PROC_RUNNING;
+        case TASK_READY:      return KOS_PROC_READY;
+        case TASK_BLOCKED:    return KOS_PROC_BLOCKED;
+        case TASK_SLEEPING:   return KOS_PROC_SLEEPING;
+        case TASK_SUSPENDED:  return KOS_PROC_SUSPENDED;
+        default:              return KOS_PROC_ZOMBIE;
+    }
+}
+
+int32_t kernel_proc_list(kos_proc_t* out, int32_t max) {
+    using namespace kos::process;
+    if (!out || max <= 0 || !g_thread_manager) return 0;
+    const uint32_t self = g_scheduler && g_scheduler->GetCurrentTask() ? g_scheduler->GetCurrentTask()->task_id : 0;
+    int32_t n = 0;
+    IrqOff g;   // the registry and the threads must not change while copied
+    for (ThreadEntry* e = g_thread_manager->GetThreadRegistryHead(); e && n < max; e = e->next) {
+        Thread* t = e->thread;
+        if (!t) continue;
+        kos_proc_t& p = out[n++];
+        p.tid = t->task_id;
+        p.pid = e->pid;
+        p.parent = e->parent_id;
+        p.runtime = t->GetTotalRuntime();
+        p.stack_size = t->GetStackSize();
+        p.disk_read_kb = (uint32_t)(e->disk_read_bytes >> 10);
+        p.disk_write_kb = (uint32_t)(e->disk_write_bytes >> 10);
+        p.state = (t->task_id == self) ? (uint8_t)KOS_PROC_RUNNING : proc_state(t->GetState());
+        p.priority = (uint8_t)t->GetPriority();
+        p.type = (uint8_t)e->type;
+        p.flags = (uint8_t)((e->is_system ? KOS_PROC_F_SYSTEM : 0) | (t->task_id == self ? KOS_PROC_F_CURRENT : 0));
+        const char* nm = t->GetName() ? t->GetName() : "";
+        uint32_t i = 0;
+        for (; nm[i] && i + 1 < sizeof(p.name); ++i) p.name[i] = nm[i];
+        p.name[i] = 0;
+        p.cpu = t->last_cpu;
+        p.affinity = t->cpu_affinity;
+        p.reserved[0] = p.reserved[1] = 0;
+    }
+    return n;
+}
+
+int32_t kernel_proc_control(uint32_t tid, int32_t op, int32_t arg) {
+    using namespace kos::process;
+    if (!g_thread_manager || !tid) return -2;
+    ThreadEntry* e = g_thread_manager->GetThreadEntry(tid);
+    if (!e || !e->thread) return -2;
+    // Threads the system cannot live without, and the caller itself.
+    const uint32_t self = SchedulerAPI::GetCurrentThreadId();
+    Thread* mainT = g_thread_manager->GetMainThread();
+    Thread* idleT = g_thread_manager->GetIdleThread();
+    const bool vital = tid == self ||
+                       (mainT && mainT->task_id == tid) || (idleT && idleT->task_id == tid) ||
+                       e->type == THREAD_IDLE || e->type == THREAD_KEYBOARD || e->type == THREAD_TIMER;
+    switch (op) {
+        case KOS_PROC_OP_KILL:
+            if (vital) return -1;
+            return ThreadManagerAPI::TerminateThread(tid) ? 0 : -2;
+        case KOS_PROC_OP_SUSPEND:
+            if (vital) return -1;
+            return SchedulerAPI::SuspendThread(tid) ? 0 : -2;
+        case KOS_PROC_OP_RESUME:
+            return SchedulerAPI::ResumeThread(tid) ? 0 : -2;
+        case KOS_PROC_OP_PRIORITY:
+            if (vital || arg < (int32_t)PRIORITY_HIGH || arg > (int32_t)PRIORITY_LOW) return -1;
+            return SchedulerAPI::SetThreadPriority(tid, (ThreadPriority)arg) ? 0 : -2;
+        default:
+            return -2;
+    }
+}
+
+void kernel_sleep_ms(uint32_t ms) { kos::process::SchedulerAPI::SleepThread(ms ? ms : 1); }
+
+void kernel_term_size(uint32_t* cols, uint32_t* rows) {
+    uint32_t c = 80, r = 25;
+    if (kos::gfx::IsAvailable() && kos::gfx::Terminal::Current() != kos::gfx::Terminal::kNone)
+        kos::gfx::Terminal::GetSize(c, r);
+    if (cols) *cols = c;
+    if (rows) *rows = r;
+}
+
+void kernel_term_screen(const uint16_t* cells, uint32_t cols, uint32_t rows) {
+    if (!cells || !cols || !rows) return;
+    if (kos::gfx::IsAvailable() && kos::gfx::Terminal::Current() != kos::gfx::Terminal::kNone) {
+        kos::gfx::Terminal::Screen(cells, cols, rows);
+        return;
+    }
+    // Text mode: straight into VGA text memory (80x25)
+    volatile uint16_t* vga = (volatile uint16_t*)0xB8000;
+    for (uint32_t r = 0; r < 25; ++r)
+        for (uint32_t c = 0; c < 80; ++c)
+            vga[r * 80 + c] = (r < rows && c < cols) ? cells[r * cols + c] : (uint16_t)0x0720;
+}
+
+// ---- Processors and application worker threads ----
+
+namespace smp = kos::arch::x86::smp;
+
+int32_t kernel_cpu_count() { return (int32_t)smp::OnlineCount(); }
+
+int32_t kernel_cpu_stats(kos_cpu_t* out, int32_t max) {
+    if (!out || max <= 0) return 0;
+    int32_t n = (int32_t)smp::OnlineCount();
+    if (n > max) n = max;
+    for (int32_t i = 0; i < n; ++i) {
+        const smp::PerCpu& c = smp::g_cpus[i];
+        out[i].busy_ticks = c.busy_ticks;
+        out[i].idle_ticks = c.idle_ticks;
+        out[i].online = (uint8_t)c.online;
+        out[i].apic_id = (uint8_t)c.apic_id;
+        out[i].reserved[0] = out[i].reserved[1] = 0;
+    }
+    return n;
+}
+
+// Workers of the program running now; ended when it exits (its code and data
+// are about to be replaced by the next program).
+constexpr uint32_t kMaxWorkers = 64;
+uint32_t s_workers[kMaxWorkers];
+uint32_t s_worker_count = 0;
+uint32_t s_worker_serial = 0;
+
+void app_worker_entry() {
+    using namespace kos::process;
+    Thread* self = g_scheduler ? g_scheduler->GetCurrentTask() : nullptr;
+    if (!self || !self->user_fn) return;
+    ((kos_thread_fn)self->user_fn)(self->user_arg);
+}
+
+uint32_t kernel_thread_create(kos_thread_fn fn, void* arg, int32_t cpu) {
+    using namespace kos::process;
+    if (!fn || !g_thread_manager || s_worker_count >= kMaxWorkers) return 0;
+    if (cpu < 0) cpu = -1;
+    if (cpu >= (int32_t)smp::OnlineCount()) return 0;
+    char name[16] = "worker-";
+    uint32_t serial = ++s_worker_serial, i = 7;
+    char digits[10]; uint32_t nd = 0;
+    do { digits[nd++] = (char)('0' + serial % 10); serial /= 10; } while (serial && nd < sizeof(digits));
+    while (nd && i + 1 < sizeof(name)) name[i++] = digits[--nd];
+    name[i] = 0;
+    const uint32_t tid = g_thread_manager->CreateWorkerThread((void*)&app_worker_entry, 64 * 1024, PRIORITY_LOW,
+                                                              name, (void*)fn, arg, cpu,
+                                                              SchedulerAPI::GetCurrentThreadId());
+    if (tid) s_workers[s_worker_count++] = tid;
+    return tid;
+}
+
+int32_t kernel_thread_join(uint32_t tid) {
+    using namespace kos::process;
+    if (!tid || !g_scheduler) return -1;
+    int32_t idx = -1;
+    for (uint32_t i = 0; i < s_worker_count; ++i) if (s_workers[i] == tid) { idx = (int32_t)i; break; }
+    if (idx < 0) return -1;
+    while (g_scheduler->IsAlive(tid)) SchedulerAPI::SleepThread(5);
+    s_workers[idx] = s_workers[--s_worker_count];
+    return 0;
+}
+
+void kernel_app_exit_cleanup() {
+    using namespace kos::process;
+    if (!s_worker_count || !g_scheduler) return;
+    for (uint32_t i = 0; i < s_worker_count; ++i)
+        if (g_scheduler->IsAlive(s_workers[i])) SchedulerAPI::KillThread(s_workers[i]);
+    for (uint32_t i = 0; i < s_worker_count; ++i)
+        for (int t = 0; t < 200 && g_scheduler->IsAlive(s_workers[i]); ++t) SchedulerAPI::SleepThread(5);
+    s_worker_count = 0;
+}
+
 } // namespace
 
 namespace kos {
 namespace sys {
 
 void InitializeSyscallTable() {
+    static_assert(sizeof(KernelSyscallTable) <= 0x400, "syscall table outgrew its reserved area (linker.ld)");
     KernelSyscallTable* table = (KernelSyscallTable*)SYSCALL_TABLE_ADDR;
     table->get_net_config = kos_sys_syscall_get_net_config;
     table->get_mac_address = kos_sys_syscall_get_mac_address;
@@ -88,6 +283,16 @@ void InitializeSyscallTable() {
     table->routemap_hop = kernel_routemap_hop;
     table->routemap_done = kernel_routemap_done;
     table->net_probe_udp = net::stack::ProbeUdp;
+    table->proc_list = kernel_proc_list;
+    table->proc_control = kernel_proc_control;
+    table->sleep_ms = kernel_sleep_ms;
+    table->term_size = kernel_term_size;
+    table->term_screen = kernel_term_screen;
+    table->cpu_count = kernel_cpu_count;
+    table->cpu_stats = kernel_cpu_stats;
+    table->thread_create = kernel_thread_create;
+    table->thread_join = kernel_thread_join;
+    kos::lib::g_app_exit_hook = kernel_app_exit_cleanup;
 
     console::Logger::Log("Syscall table initialized at 0x00100000");
 }

@@ -2,6 +2,7 @@
 #include <memory/pmm.hpp>
 #include <console/logger.hpp>
 #include <common/panic.hpp>
+#include <arch/x86/hardware/cpu/smp.hpp>
 
 // Linker-provided section boundary symbols (global C linkage)
 extern "C" {
@@ -21,7 +22,11 @@ struct PageTableEntry { uint32_t value; } __attribute__((packed));
 
 static PageDirectoryEntry* g_pageDirectory = nullptr; // must be page-aligned
 
-static inline void invlpg(void* m) { asm volatile("invlpg (%0)" : : "r"(m) : "memory"); }
+// Flush this CPU's entry; other CPUs see the new generation and reload CR3.
+static inline void invlpg(void* m) {
+    asm volatile("invlpg (%0)" : : "r"(m) : "memory");
+    kos::arch::x86::smp::g_tlb_generation = kos::arch::x86::smp::g_tlb_generation + 1;
+}
 
 static inline void load_cr3(uint32_t phys) { asm volatile("mov %0, %%cr3" : : "r"(phys) : "memory"); }
 static inline uint32_t read_cr0() { uint32_t v; asm volatile("mov %%cr0, %0" : "=r"(v)); return v; }

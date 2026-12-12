@@ -8,6 +8,7 @@
 #   make docker-run                Run in the background, then open
 #                                  http://localhost:6080/vnc.html?autoconnect=1&resize=scale
 #   make docker-run PERSIST=1      Keep the data disk in a Docker volume between runs
+#   make docker-run CPUS=8         Processors for the guest (default 4, max 16)
 #   make docker-run VGA=std        Plain VGA instead of the VMware SVGA GPU backend
 #   make docker-run KVM=1          Use /dev/kvm (experimental: boot hangs in e1000 today)
 #   make docker-run NET=tap        Routed NAT instead of QEMU user-mode networking, so
@@ -24,6 +25,7 @@ NOVNC_PORT  ?= 6080
 VNC_PORT    ?= 5900
 VGA         ?= vmware
 MEM         ?= 512
+CPUS        ?= 4
 PERSIST     ?= 0
 KVM         ?= 0
 NET         ?= user
@@ -34,7 +36,7 @@ DOCKER      ?= docker
 RUN_OPTS := --rm -d --name $(CONTAINER) \
 	-p 127.0.0.1:$(NOVNC_PORT):6080 \
 	-p 127.0.0.1:$(VNC_PORT):5900 \
-	-e KOS_VGA=$(VGA) -e KOS_MEM=$(MEM) -e KOS_NET=$(NET)
+	-e KOS_VGA=$(VGA) -e KOS_MEM=$(MEM) -e KOS_CPUS=$(CPUS) -e KOS_NET=$(NET)
 
 ifeq ($(PERSIST),1)
 RUN_OPTS += -v $(VOLUME):/data
@@ -53,7 +55,7 @@ endif
 .PHONY: docker-build docker-run docker-stop docker-logs docker-restart docker-reset docker-help
 
 docker-help:
-	@sed -n '3,20p' Makefile
+	@sed -n '3,21p' Makefile
 
 docker-build:
 	$(DOCKER) build -f docker/Dockerfile -t $(IMAGE) .

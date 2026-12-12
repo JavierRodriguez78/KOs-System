@@ -21,6 +21,10 @@ SECTIONS
     /* Code (RX) */
     .text ALIGN(4K) :
     {
+        /* Table of kernel entry points for applications, filled at boot at
+           this fixed address (see syscall_table_init.cpp): keep code clear. */
+        kos_syscall_table = .;
+        . += 0x400;
         *(.multiboot)
         *(.text*)
         /* text only */

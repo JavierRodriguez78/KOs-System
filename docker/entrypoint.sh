@@ -3,6 +3,7 @@
 #
 #   KOS_VGA    vmware (GPU backend, default) | std
 #   KOS_MEM    guest RAM in MB (default 512)
+#   KOS_CPUS   processors for the guest (default 4, 1-16; KOs uses all of them)
 #   KOS_ACCEL  tcg (default, what the project's qemu targets use) | kvm | auto
 #              (KVM currently hangs in the e1000 driver during boot)
 #   KOS_NET    user (default: QEMU user-mode NAT; ping works, traceroute
@@ -48,7 +49,7 @@ fi
 # noVNC (browser) -> websockify -> QEMU VNC on 5900
 websockify --web /usr/share/novnc 6080 localhost:5900 >/tmp/websockify.log 2>&1 &
 
-echo "[kos] VGA=${KOS_VGA} MEM=${KOS_MEM}MB ACCEL=${accel}"
+echo "[kos] VGA=${KOS_VGA} MEM=${KOS_MEM}MB CPUS=${KOS_CPUS:-4} ACCEL=${accel}"
 echo "[kos] Browser: http://localhost:6080/vnc.html?autoconnect=1&resize=scale"
 echo "[kos] VNC client: localhost:5900"
 echo "[kos] Serial console follows (docker logs)"
@@ -56,7 +57,7 @@ echo "[kos] Serial console follows (docker logs)"
 exec qemu-system-i386 \
     -boot d -cdrom /opt/kos/mykernel.iso \
     -drive file=/data/disk.img,format=raw,if=ide,index=0 \
-    -m "${KOS_MEM:-512}" -smp 1 -accel "$accel" \
+    -m "${KOS_MEM:-512}" -smp "${KOS_CPUS:-4}" -accel "$accel" \
     -vga "${KOS_VGA:-vmware}" -machine usb=off \
     -display vnc=0.0.0.0:0 \
     -serial stdio \

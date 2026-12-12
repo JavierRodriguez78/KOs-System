@@ -43,10 +43,9 @@ namespace kos
             {
                 namespace interrupts
                 {
-                    // Nesting depth of hardware IRQ handlers currently running.
-                    // Code that would block or switch threads must not do so
-                    // while this is non-zero (we are on an interrupted stack).
-                    extern volatile kos::common::uint32_t g_hw_irq_depth;
+                    // The nesting depth of hardware IRQ handlers is kept per CPU
+                    // (smp::PerCpu::irq_depth): code that would block or switch
+                    // threads must not do so while it is non-zero.
                     // Software interrupt used for voluntary context switches.
                     constexpr kos::common::uint8_t kYieldVector = 0x51;
 

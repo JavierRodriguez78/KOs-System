@@ -1,6 +1,7 @@
 #include <lib/libc/stdio.h>
 #include <lib/libc/stdint.h>
 #include <lib/libc/string.h>
+#include <lib/libc/proc.h>
 #include "app.hpp"
 
 static void print_field(const int8_t* key, const int8_t* val) {
@@ -39,7 +40,7 @@ static inline int cpuid_available() {
         "pushf\n\t"
         "pop %%eax\n\t"
         "xor %%ecx, %%eax\n\t"
-        "setz %%al\n\t"
+        "setnz %%al\n\t"          /* the ID bit could be toggled: CPUID exists */
         "movzx %%al, %0\n\t"
         : "=r"(supported)
         :
@@ -101,15 +102,15 @@ extern "C" void app_lscpu(void) {
     print_field((const int8_t*)"CPU op-mode(s):", (const int8_t*)"32-bit");
     print_field((const int8_t*)"Byte Order:", (const int8_t*)"Little Endian");
 
-    // Report total logical CPUs from CPUID
-    print_field_u((const int8_t*)"CPU(s):", logical);
+    // Processors the kernel brought up (all of them run threads)
+    const uint32_t online = (uint32_t)kos_cpu_count();
+    print_field_u((const int8_t*)"CPU(s):", online);
     // Show cores detail
     print_field_u((const int8_t*)"Core(s) per socket:", cores);
-    // Online CPUs: assume all logical CPUs are online for display
-    // Format as 0-(logical-1)
+    print_field_u((const int8_t*)"Thread(s) per pkg:", logical);
     char online_buf[16];
-    if (logical > 1) {
-        int n = snprintf((char*)online_buf, sizeof(online_buf), "0-%u", (unsigned)(logical-1));
+    if (online > 1) {
+        int n = snprintf((char*)online_buf, sizeof(online_buf), "0-%u", (unsigned)(online-1));
         (void)n;
         print_field((const int8_t*)"On-line CPU(s) list:", (const int8_t*)online_buf);
     } else {

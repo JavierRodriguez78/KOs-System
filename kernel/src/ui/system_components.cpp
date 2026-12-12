@@ -1,3 +1,4 @@
+#include <arch/x86/hardware/cpu/smp.hpp>
 #include <ui/system_components.hpp>
 #include <input/event_queue.hpp>
 #include <ui/framework.hpp>
@@ -224,31 +225,15 @@ void SystemHudComponent::Render() {
     }
 
     if (doSample) {
+        // Busy share of all CPUs: each one counts its timer ticks as busy or idle.
         uint32_t totalRuntime = 0;
         uint32_t idleRuntime = 0;
-        if (kos::process::g_scheduler) {
-            auto accountTask = [&](kos::process::Thread* task) {
-                if (!task || task->state == kos::process::TASK_TERMINATED) return;
-                totalRuntime += task->total_runtime;
-                if (task->priority == kos::process::PRIORITY_IDLE) {
-                    idleRuntime += task->total_runtime;
-                } else if (task->name && task->name[0] == 'i' && task->name[1] == 'd') {
-                    idleRuntime += task->total_runtime;
-                }
-            };
-
-            accountTask(kos::process::g_scheduler->GetCurrentTask());
-            for (int prio = 0; prio < 5; ++prio) {
-                kos::process::Thread* task = kos::process::g_scheduler->GetReadyQueue(prio);
-                while (task) {
-                    accountTask(task);
-                    task = task->next;
-                }
-            }
-            kos::process::Thread* sleeping = kos::process::g_scheduler->GetSleepingTasks();
-            while (sleeping) {
-                accountTask(sleeping);
-                sleeping = sleeping->next;
+        {
+            namespace smp = kos::arch::x86::smp;
+            const uint32_t n = smp::OnlineCount();
+            for (uint32_t i = 0; i < n; ++i) {
+                totalRuntime += smp::g_cpus[i].busy_ticks + smp::g_cpus[i].idle_ticks;
+                idleRuntime += smp::g_cpus[i].idle_ticks;
             }
         }
 
@@ -835,7 +820,8 @@ void HardwareInfoComponent::BuildLinesForTab(HardwareTab tab) {
         case HardwareTab::Overview:
             AppendLine("System Hardware Dashboard");
             AppendKV("CPU", snapshot_.cpuBrand);
-            kos::sys::snprintf(buf, sizeof(buf), "%s | %u logical cores", snapshot_.cpuVendor, snapshot_.cpuLogical);
+            kos::sys::snprintf(buf, sizeof(buf), "%s | %u CPUs online", snapshot_.cpuVendor,
+                               kos::arch::x86::smp::OnlineCount());
             AppendKV("CPU Detail", buf);
             if (snapshot_.display.valid) {
                 FormatPciSummary(buf, sizeof(buf), PciVendorName(snapshot_.display.vendor, snapshot_.display.device),

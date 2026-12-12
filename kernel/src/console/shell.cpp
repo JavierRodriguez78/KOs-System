@@ -119,15 +119,26 @@ void Shell::Run() {
     // Regardless of filesystem presence, use "/" as the starting directory
     SetCwd((const int8_t*)"/");
     // Welcome will be printed after successful login
+    // Keys arrive through InputChar() from the keyboard interrupt. Commands
+    // are run here, in this thread, with interrupts enabled: a program can
+    // sleep, be preempted and read further keys (top, ping, ...).
     while (true) {
-        // In a real kernel, input would come from keyboard interrupts
-        // Here, input is handled via InputChar() called by the keyboard handler
+        if (pending) {
+            running = true;
+            pending = false;
+            ExecuteCommand(pendingLine);
+            running = false;
+            if (mode == Mode::Normal) PrintPrompt();
+        }
+        SchedulerAPI::SleepThread(10);
     }
 }
 
 void Shell::InputChar(int8_t c) {
     // Normalize CR to LF and handle Enter immediately
     if (c == '\r') c = '\n';
+    // While a command runs, its keys belong to it (it reads them with kos_key_poll).
+    if (pending || running) return;
     // Handle login modes separately
     if (mode != Mode::Normal) {
         // Enforce timeout lock if set
@@ -158,6 +169,9 @@ void Shell::InputChar(int8_t c) {
                 buffer[bufferIndex] = 0;
                 auto* usvc = kos::services::GetUserService();
                 bool ok = (usvc && usvc->Login(loginUser, buffer));
+                // Wipe the password: the same buffer holds the next command line.
+                for (int32_t i = 0; i < BUFFER_SIZE; ++i) buffer[i] = 0;
+                bufferIndex = 0;
                 tty.Write("\n");
                 if (ok) {
                     tty.Write("Welcome to KOS Shell\n");
@@ -194,9 +208,10 @@ void Shell::InputChar(int8_t c) {
     if (c == '\n') {
         tty.PutChar('\n');
         buffer[bufferIndex] = 0;
-        ExecuteCommand();
+        if (bufferIndex == 0) { PrintPrompt(); return; }
+        for (int32_t i = 0; i <= bufferIndex; ++i) pendingLine[i] = buffer[i];
         bufferIndex = 0;
-        PrintPrompt();
+        pending = true;                       // Run() executes it and prints the prompt
         return;
     } else if (c == '\b' || c == 127) { // Backspace
         if (bufferIndex > 0) {

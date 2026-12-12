@@ -58,6 +58,9 @@ public:
     // Incremented on every visible change (text, colours, cursor, scroll) so
     // the window manager can skip frames while the terminals are idle.
     static uint32_t ContentVersion();
+    // Full-screen programs: replace the current terminal's screen with cells
+    // ((attr << 8) | ch), clear the rest and hide the cursor.
+    static void Screen(const uint16_t* cells, uint32_t cols, uint32_t rows);
     // Scrollback of the terminal in window winId (0: the current terminal)
     static void ScrollPageUp(uint32_t winId = 0);
     static void ScrollPageDown(uint32_t winId = 0);

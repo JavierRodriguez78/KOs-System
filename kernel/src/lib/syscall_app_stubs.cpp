@@ -2,6 +2,7 @@
 // Apps can call kernel functions through this table
 
 #include <lib/syscalls.hpp>
+#include <lib/libc/proc.h>
 #include <lib/libc/net.h>
 
 // Fixed address for syscall table - must match kernel's definition
@@ -25,6 +26,15 @@ struct KernelSyscallTable {
     int32_t (*routemap_done)(int32_t reached);
     int32_t (*net_probe_udp)(uint32_t dst_ip, uint16_t sport, uint16_t dport, uint8_t ttl,
                              uint16_t payload_len, uint32_t timeout_ms, kos_ping_result_t* out);
+    int32_t (*proc_list)(kos_proc_t* out, int32_t max);
+    int32_t (*proc_control)(uint32_t tid, int32_t op, int32_t arg);
+    void (*sleep_ms)(uint32_t ms);
+    void (*term_size)(uint32_t* cols, uint32_t* rows);
+    void (*term_screen)(const uint16_t* cells, uint32_t cols, uint32_t rows);
+    int32_t (*cpu_count)(void);
+    int32_t (*cpu_stats)(kos_cpu_t* out, int32_t max);
+    uint32_t (*thread_create)(kos_thread_fn fn, void* arg, int32_t cpu);
+    int32_t (*thread_join)(uint32_t tid);
 };
 
 // Access the kernel's syscall table
@@ -134,6 +144,53 @@ int32_t kos_net_probe_udp(uint32_t dst_ip, uint16_t sport, uint16_t dport, uint8
         return table->net_probe_udp(dst_ip, sport, dport, ttl, payload_len, timeout_ms, out);
     if (out) out->status = KOS_PING_ERROR;
     return KOS_PING_ERROR;
+}
+
+int32_t kos_proc_list(kos_proc_t* out, int32_t max) {
+    KernelSyscallTable* table = get_syscall_table();
+    return (table && table->proc_list) ? table->proc_list(out, max) : 0;
+}
+
+int32_t kos_proc_control(uint32_t tid, int32_t op, int32_t arg) {
+    KernelSyscallTable* table = get_syscall_table();
+    return (table && table->proc_control) ? table->proc_control(tid, op, arg) : -2;
+}
+
+void kos_sleep_ms(uint32_t ms) {
+    KernelSyscallTable* table = get_syscall_table();
+    if (table && table->sleep_ms) table->sleep_ms(ms);
+}
+
+void kos_term_size(uint32_t* cols, uint32_t* rows) {
+    KernelSyscallTable* table = get_syscall_table();
+    if (table && table->term_size) { table->term_size(cols, rows); return; }
+    if (cols) *cols = 80;
+    if (rows) *rows = 25;
+}
+
+void kos_term_screen(const uint16_t* cells, uint32_t cols, uint32_t rows) {
+    KernelSyscallTable* table = get_syscall_table();
+    if (table && table->term_screen) table->term_screen(cells, cols, rows);
+}
+
+int32_t kos_cpu_count(void) {
+    KernelSyscallTable* table = get_syscall_table();
+    return (table && table->cpu_count) ? table->cpu_count() : 1;
+}
+
+int32_t kos_cpu_stats(kos_cpu_t* out, int32_t max) {
+    KernelSyscallTable* table = get_syscall_table();
+    return (table && table->cpu_stats) ? table->cpu_stats(out, max) : 0;
+}
+
+uint32_t kos_thread_create(kos_thread_fn fn, void* arg, int32_t cpu) {
+    KernelSyscallTable* table = get_syscall_table();
+    return (table && table->thread_create) ? table->thread_create(fn, arg, cpu) : 0;
+}
+
+int32_t kos_thread_join(uint32_t tid) {
+    KernelSyscallTable* table = get_syscall_table();
+    return (table && table->thread_join) ? table->thread_join(tid) : -1;
 }
 
 } // extern "C"

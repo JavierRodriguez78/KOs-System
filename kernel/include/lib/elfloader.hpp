@@ -14,6 +14,10 @@ namespace kos {
             static bool LoadAndExecute(const uint8_t* image, uint32_t size);
         };
 
+        // Called after a program returns, before its memory can be reused
+        // (ends the worker threads it left running).
+        extern void (*g_app_exit_hook)();
+
     }
 }
 

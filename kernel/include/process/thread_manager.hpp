@@ -112,6 +112,13 @@ namespace kos {
             Thread* GetMainThread() const { return main_thread; }
             Thread* GetShellThread() const { return shell_thread; }
             Thread* GetIdleThread() const { return idle_thread; }
+            // Add a thread created elsewhere (e.g. a CPU's idle thread) to the registry.
+            void RegisterThread(Thread* thread, SystemThreadType type, const char* description,
+                                uint32_t parent_id, bool is_system);
+            // Thread running fn(arg) for an application, on CPU `cpu` (-1 = any).
+            uint32_t CreateWorkerThread(void* entry_point, uint32_t stack_size, ThreadPriority priority,
+                                        const char* name, void* fn, void* arg, int32_t cpu,
+                                        uint32_t parent_id);
             
             // Thread lifecycle callbacks
             void OnThreadCreated(uint32_t thread_id);
