@@ -1,167 +1,132 @@
 # Networking in KOS
 
-## Current Status
-
-The kernel now includes:
-- ✅ **NetworkManager service** - Configuration and orchestration (registered in kernel services)
-- ✅ **E1000 driver** - Basic hardware detection and MMIO mapping
-- ✅ **Network stack components** - IPv4, ARP, ICMP, Ethernet frame handling
-- ✅ **RX dispatch** - Packet routing to protocol handlers
-- ⚠️ **Partial TX/RX** - Infrastructure present but descriptor rings not yet implemented
-
-## Service Configuration
-
-The `NetworkManager` kernel service handles network configuration:
-
-- Reads `/etc/network.cfg` (or `/ETC/NETWORK.CFG`) with keys: IFNAME, MODE, IP, MASK, GW, DNS.
-- If `MODE=dhcp`, it fills well-known QEMU NAT defaults when values are missing:
-  - IP: 10.0.2.15, MASK: 255.255.255.0, GW: 10.0.2.2, DNS: 10.0.2.3.
-- Persists state for userland in:
-  - `/var/run/net/if0.addr`, `/var/run/net/gw`, `/var/run/net/dns` and a minimal `/etc/resolv.conf`.
-- Logs configuration to the journal (if enabled) and console.
-
-Enabling the service:
-
-- Toggle in `/etc/services.cfg` (case-insensitive on FAT): `service.network=on`.
-- Default config is provided at `disk/etc/NETWORK.CFG`.
-
-## Current Limitations
-
-### Hardware Drivers
-- ✅ E1000 (82540EM) - Device detection and MMIO mapping implemented
-- ⚠️ TX/RX descriptor rings not yet implemented
-- ❌ RTL8139/RTL8169/RTL8822be - Only probe stubs exist
-- ❌ No interrupt handling for packet reception
-
-### Network Stack  
-- ✅ IPv4 packet building and parsing
-- ✅ ARP cache and resolution
-- ✅ ICMP echo request/reply support
-- ✅ Ethernet frame encapsulation
-- ❌ No UDP/TCP implementation yet
-- ❌ No socket API for userspace
-
-### Applications
-- ⚠️ `ping` - Framework ready but requires `KOS_NET_HAVE_RAW_ICMP` flag
-- ⚠️ `ifconfig` - Can display config but cannot modify interfaces
-- ❌ No DHCP client yet
-
-## What Works Now
-
-1. **Network configuration** - NetworkManager service starts and configures network settings
-2. **Hardware detection** - E1000 NIC is detected and MAC address is read
-3. **MMIO access** - Driver can read/write E1000 registers
-4. **Packet routing** - RX dispatch routes packets to protocol handlers
-5. **Protocol handling** - IPv4, ARP, ICMP handlers are in place
-
-## What Doesn't Work Yet
-
-1. **Actual packet transmission** - TX descriptor ring not implemented
-2. **Packet reception** - RX descriptor ring and IRQ handler not implemented  
-3. **Internet connectivity** - Cannot send/receive real packets
-4. **Ping functionality** - Requires packet TX/RX to work
-
-## Next Steps to Enable Internet Connectivity
-
-### HIGH PRIORITY (blocking connectivity):
-
-1. **Implement E1000 TX descriptor ring**
-   - Allocate ring buffer in memory
-   - Configure TDBAL/TDBAH/TDLEN registers
-   - Implement packet queuing in `e1000_tx_impl()`
-   - Update TDT register to signal hardware
-
-2. **Implement E1000 RX descriptor ring**
-   - Allocate ring buffer and packet buffers
-   - Configure RDBAL/RDBAH/RDLEN registers  
-   - Register IRQ handler for packet reception
-   - Call `e1000_submit_rx_frame()` when packets arrive
-
-3. **Enable interrupts for E1000**
-   - Configure IMS register
-   - Register IRQ handler in kernel
-   - Enable IRQ line in PIC
-
-### MEDIUM PRIORITY (for full functionality):
-
-4. **Define KOS_NET_HAVE_RAW_ICMP**
-   - Add to build configuration
-   - Test ping command with real hardware
-
-5. **Implement DHCP client**
-   - UDP/BOOTP over raw Ethernet
-   - Obtain and apply lease
-
-6. **Add TCP/UDP support**
-   - Consider integrating lwIP or custom implementation
-
-## Testing Recommendations
-
-When testing networking:
-
-1. **Check logs for**:
-   - "NetworkManager: starting"
-   - "e1000: device detected"
-   - "e1000.mac: XX:XX:XX:XX:XX:XX"
-   - "e1000: driver activated successfully"
-
-2. **Use these commands**:
-   - `ifconfig` - View network interface status
-   - `lshw` - Check hardware detection
-   - `ss` - View socket/service status (when implemented)
-   - `ping` - Test connectivity (after TX/RX rings implemented)
-
-3. **QEMU network options**:
-   ```bash
-   # User-mode networking (NAT)
-   qemu-system-x86_64 -netdev user,id=net0 -device e1000,netdev=net0
-   
-   # Bridge mode (requires host setup)
-   qemu-system-x86_64 -netdev bridge,id=net0 -device e1000,netdev=net0
-   ```
-
-## Architecture Overview
+KOS has a small IPv4 stack in the kernel that reaches the Internet through the
+Intel e1000 NIC: `ping` and `traceroute` send real ICMP packets, and hostnames
+resolve through a real DNS server.
 
 ```
-Application Layer
-    ↓
-  ping.c (KOS_NET_HAVE_RAW_ICMP)
-    ↓
-raw_icmp.cpp (ICMP echo send/receive)
-    ↓
-ipv4_packet.cpp (IPv4 packet building)
-    ↓
-ethernet.cpp (Frame encapsulation)
-    ↓
-nic.cpp (Hardware abstraction)
-    ↓
-e1000.cpp (Driver implementation)
-    ↓
-Hardware (Intel 82540EM NIC)
+root@kos:/# ping -c 3 www.google.es
+PING www.google.es (216.58.204.163) 56(84) bytes of data.
+64 bytes from 216.58.204.163: icmp_seq=1 ttl=62 time=16.135 ms
+64 bytes from 216.58.204.163: icmp_seq=2 ttl=62 time=16.651 ms
+64 bytes from 216.58.204.163: icmp_seq=3 ttl=62 time=14.937 ms
+
+--- www.google.es ping statistics ---
+3 packets transmitted, 3 received, 0% packet loss, time 2015ms
+rtt min/avg/max/mdev = 14.937/15.907/16.651/0.732 ms
+
+root@kos:/# traceroute www.google.es
+traceroute to www.google.es (216.58.205.67), 30 hops max, 60 byte packets
+ 1  10.0.2.2  1.204 ms  0.152 ms  0.161 ms
+ 2  172.17.0.1  0.274 ms  0.191 ms  0.203 ms
+ 3  216.58.205.67  21.760 ms  73.685 ms  19.902 ms
 ```
 
-## Roadmap
+## Commands
 
-### Phase 1: Basic Connectivity (In Progress)
-- [x] E1000 device detection
-- [x] MMIO mapping and register access
-- [x] MAC address reading
-- [ ] TX descriptor ring
-- [ ] RX descriptor ring + IRQ
-- [ ] Ping command functionality
+| Command | Options | Notes |
+|---------|---------|-------|
+| `ping HOST` | `-c count` (default 4, `0` = until Ctrl+C), `-i interval` (s), `-s size` (bytes, max 1472), `-t ttl`, `-W timeout` (s) | iputils-style output and statistics. Ctrl+C or `q` stops it. |
+| `traceroute HOST` | `-m max_hops` (30), `-q probes` (3), `-w timeout` (s, 2) | ICMP echo probes with rising TTL, like `traceroute -I` or Windows `tracert`. |
+| `ifconfig` | | Interface, addresses and MAC. |
 
-### Phase 2: Protocol Support
-- [ ] UDP implementation
-- [ ] DHCP client
-- [ ] DNS resolution
-- [ ] TCP implementation
+`HOST` is a name (resolved by DNS) or a dotted quad.
 
-### Phase 3: Userspace Integration
-- [ ] Socket API for applications
-- [ ] Network utilities (netstat, route, etc.)
-- [ ] Configuration tools
+## Architecture
 
----
+```
+ping.c / traceroute.c                 apps (/bin)
+    │  kos_net_ping / kos_net_resolve / kos_uptime_us   (lib/libc/net.h)
+    ▼
+syscall table @ 0x00100000            src/lib/syscall_table_init.cpp
+    ▼
+net::stack  (src/net/netstack.cpp)    Ethernet, ARP (cache + replies), IPv4,
+    │                                 ICMP (echo, time exceeded, unreachable),
+    │                                 UDP, DNS client, TSC clock
+    ▼
+nic.cpp → e1000.cpp                   TX/RX descriptor rings, polled
+```
 
-*Last updated: December 2025*
-*Status: Active development - Basic hardware support implemented*
+- **Byte order.** Every header field is written and read byte by byte in network
+  order; addresses inside the stack are host-order integers
+  (`a.b.c.d == a<<24 | b<<16 | c<<8 | d`).
+- **Routing.** Destinations on the local subnet are reached directly; everything
+  else goes through the gateway's MAC (resolved by ARP and cached).
+- **Receive path.** Frames are processed as soon as the RX ring is polled: by
+  the blocking calls themselves (so latency does not depend on the 100 Hz
+  timer), by the `networkd` thread every 10 ms and by the window manager tick.
+  The e1000 rings are protected by disabling interrupts while they are touched.
+- **Replies.** The stack answers ARP requests for its address and ICMP echo
+  requests (so the host can ping KOS).
+- **Timing.** Round-trip times come from the TSC, calibrated at start-up against a
+  50 ms one-shot of PIT channel 2 (`netstack: TSC MHz` in the log).
+- **Limits.** No IP fragmentation, no TCP yet, one DNS query at a time, up to four
+  ICMP probes in flight.
+
+## Configuration
+
+The `NetworkManager` service reads `/etc/network.cfg` (keys IFNAME, MODE, IP,
+MASK, GW, DNS). With `MODE=dhcp` it uses the QEMU defaults: IP 10.0.2.15/24,
+gateway 10.0.2.2, DNS 10.0.2.3 (there is no DHCP client yet). It then starts the
+stack (`netstack: up, ip: ...` in the log) and writes `/var/run/net/*` and
+`/etc/resolv.conf` for userland.
+
+## Running with Internet access
+
+The guest needs a network backend that forwards ICMP and DNS.
+
+### Docker (recommended)
+
+```bash
+make docker-build
+make docker-run            # QEMU user-mode NAT: ping and DNS work
+make docker-run NET=tap    # routed NAT: traceroute shows every hop
+```
+
+- **`NET=user`** (default) uses QEMU's user-mode NAT (slirp). `ping` and DNS work,
+  but slirp sends echo requests through a host ICMP socket and answers them
+  itself: it reports a fixed `ttl=255` and the guest's TTL is lost, so
+  `traceroute` shows the destination as hop 1.
+- **`NET=tap`** connects QEMU to a tap device inside the container
+  (10.0.2.2 and 10.0.2.3 live on it), which routes and masquerades the guest's
+  traffic and sends DNS to the container's resolver. TTLs drop at every router
+  and ICMP "time exceeded" messages come back, so `traceroute` sees real hops.
+  The container needs `--cap-add NET_ADMIN --device /dev/net/tun
+  --sysctl net.ipv4.ip_forward=1`, which `make docker-run NET=tap` adds.
+  Under Docker Desktop (Windows/macOS) the hops beyond the Docker VM are hidden
+  by Docker Desktop's own userspace NAT; with Docker Engine on Linux they all show.
+
+### QEMU on the host
+
+The CMake `qemu*` targets use `-netdev user,id=net0 -device e1000,netdev=net0`.
+Pinging the gateway (10.0.2.2) and DNS always work. What happens to traffic for
+the Internet depends on whether the host lets unprivileged users open ICMP
+sockets:
+
+```bash
+cat /proc/sys/net/ipv4/ping_group_range            # "1 0" means not allowed
+sudo sysctl -w net.ipv4.ping_group_range="0 2147483647"
+```
+
+| `ping_group_range` | `ping` to the Internet | `traceroute` |
+|--------------------|------------------------|--------------|
+| allowed (Docker's default) | works (`ttl=255`, made up by slirp) | destination shown as hop 1 |
+| `1 0` (WSL/Ubuntu default) | times out | real hops (slirp forwards probes as UDP with the guest's TTL), but the destination itself does not answer |
+
+For both at once use Docker with `NET=tap`, or a tap/bridge backend on the host.
+
+## Troubleshooting
+
+Look for these lines in the serial log / journal:
+
+- `e1000: driver activated with TX/RX rings`
+- `netstack: up, ip: 10.0.2.15` and `netstack: TSC MHz: ...`
+- `NetworkManager: IPv4 stack ready [ OK ]`
+
+| Symptom | Likely cause |
+|---------|--------------|
+| `ping: network unavailable` | No e1000 NIC (add `-device e1000,netdev=net0`) or the network service is off in `/etc/services.cfg`. |
+| `From 10.0.2.15 ... Destination Host Unreachable` | The gateway did not answer ARP: wrong `GW` in `/etc/network.cfg` or no `-netdev`. |
+| `Name or service not known` | DNS server unreachable or wrong `DNS`; try an IP address. |
+| Internet pings time out, the gateway answers | Host `ping_group_range` (see above). |
+| `traceroute` shows the destination at hop 1 | QEMU user-mode NAT with ICMP sockets; use `NET=tap`. |

@@ -5,6 +5,11 @@
 #   KOS_MEM    guest RAM in MB (default 512)
 #   KOS_ACCEL  tcg (default, what the project's qemu targets use) | kvm | auto
 #              (KVM currently hangs in the e1000 driver during boot)
+#   KOS_NET    user (default: QEMU user-mode NAT; ping works, traceroute
+#              only shows one hop) | tap (routed NAT through a tap device in
+#              the container: TTLs drop at each real router, so traceroute
+#              shows every hop; needs --cap-add NET_ADMIN --device /dev/net/tun
+#              --sysctl net.ipv4.ip_forward=1, which `make docker-run NET=tap` adds)
 #
 # The data disk lives in /data/disk.img. If /data is a volume the disk
 # persists between runs; otherwise each container starts from a clean copy.
@@ -18,6 +23,26 @@ fi
 accel="${KOS_ACCEL:-tcg}"
 if [ "$accel" = "auto" ]; then
     if [ -w /dev/kvm ]; then accel=kvm; else accel=tcg; fi
+fi
+
+# Guest network. The guest's defaults (MODE=dhcp in /etc/network.cfg) are
+# 10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3 in both modes.
+net="${KOS_NET:-user}"
+if [ "$net" = "tap" ]; then
+    ns=$(awk '/^nameserver/ { print $2; exit }' /etc/resolv.conf)
+    ip tuntap add dev tap0 mode tap
+    ip addr add 10.0.2.2/24 dev tap0
+    ip addr add 10.0.2.3/24 dev tap0
+    ip link set tap0 up
+    # DNS sent to 10.0.2.3 goes to the container's resolver.
+    iptables -t nat -A PREROUTING -i tap0 -d 10.0.2.3 -p udp --dport 53 -j DNAT --to-destination "$ns"
+    iptables -t nat -A PREROUTING -i tap0 -d 10.0.2.3 -p tcp --dport 53 -j DNAT --to-destination "$ns"
+    iptables -t nat -A POSTROUTING -s 10.0.2.0/24 ! -o tap0 -j MASQUERADE
+    set -- -netdev tap,id=net0,ifname=tap0,script=no,downscript=no "$@"
+    echo "[kos] NET=tap (routed NAT, DNS via $ns)"
+else
+    set -- -netdev user,id=net0 "$@"
+    echo "[kos] NET=user (QEMU user-mode NAT)"
 fi
 
 # noVNC (browser) -> websockify -> QEMU VNC on 5900
@@ -35,5 +60,5 @@ exec qemu-system-i386 \
     -vga "${KOS_VGA:-vmware}" -machine usb=off \
     -display vnc=0.0.0.0:0 \
     -serial stdio \
-    -netdev user,id=net0 -device e1000,netdev=net0 \
+    -device e1000,netdev=net0 \
     "$@"

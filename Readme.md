@@ -71,7 +71,7 @@ It is not intended for production use. It is meant to be read, run, broken and i
 
 ### Shell and userland
 - Shell with the same prompt and commands in text and graphics mode; system commands run in their own threads.
-- Userland programs: `ls`, `cat`, `echo`, `pwd`, `cd`, `mkdir`, `mv`, `tree`, `free`, `date`, `top`, `lscpu`, `lshw`, `ifconfig`, `ping`, `ss`, `reboot`, `shutdown` and more.
+- Userland programs: `ls`, `cat`, `echo`, `pwd`, `cd`, `mkdir`, `mv`, `tree`, `free`, `date`, `top`, `lscpu`, `lshw`, `ifconfig`, `ping`, `traceroute`, `ss`, `reboot`, `shutdown` and more.
 - Kernel services: user accounts and login, journal, network manager (IPv4, ARP, ICMP, UDP, DNS), init daemon with `services.cfg`.
 
 ## Quick start with Docker

@@ -138,16 +138,6 @@ add_library(app_support_objs OBJECT
     ${KOS_ROOT_DIR}/src/libc/stdio.c
     ${KOS_ROOT_DIR}/src/libc/tokenize.c
     ${KOS_ROOT_DIR}/arch/x86/hardware/cpu/cpu.cpp
-    ${KOS_ROOT_DIR}/src/net/raw_icmp_shim.cpp
-    ${KOS_ROOT_DIR}/src/net/raw_icmp.cpp
-    ${KOS_ROOT_DIR}/src/net/icmp.cpp
-    ${KOS_ROOT_DIR}/src/net/ipv4_packet.cpp
-    ${KOS_ROOT_DIR}/src/net/ipv4.cpp
-    ${KOS_ROOT_DIR}/src/net/arp.cpp
-    ${KOS_ROOT_DIR}/src/net/arp_cache.cpp
-    ${KOS_ROOT_DIR}/src/net/nic.cpp
-    ${KOS_ROOT_DIR}/src/net/udp.cpp
-    ${KOS_ROOT_DIR}/src/net/dns.cpp
     ${KOS_ROOT_DIR}/src/lib/syscall_app_stubs.cpp
 )
 target_include_directories(app_support_objs PRIVATE ${KOS_INCLUDE_DIR} ${KOS_ROOT_DIR})
@@ -206,6 +196,7 @@ add_app(init)
 add_app(cat)
 add_app(top)
 add_app(ping)
+add_app(traceroute)
 add_app(reboot)
 add_app(date)
 add_app(shutdown)
@@ -222,7 +213,7 @@ add_app(ss)
 add_app(sshd)
 
 # Convenience aggregate
-add_custom_target(apps DEPENDS hello.elf echo.elf ls.elf mkdir.elf memtest.elf pwd.elf cd.elf free.elf lshw.elf clear.elf init.elf cat.elf top.elf ping.elf reboot.elf date.elf shutdown.elf mv.elf tree.elf process_monitor_app.elf hardware_info_app.elf lscpu.elf kcursers_demo.elf ifconfig.elf ss.elf sshd.elf)
+add_custom_target(apps DEPENDS hello.elf echo.elf ls.elf mkdir.elf memtest.elf pwd.elf cd.elf free.elf lshw.elf clear.elf init.elf cat.elf top.elf ping.elf traceroute.elf reboot.elf date.elf shutdown.elf mv.elf tree.elf process_monitor_app.elf hardware_info_app.elf lscpu.elf kcursers_demo.elf ifconfig.elf ss.elf sshd.elf)
 
 # Ensure apps are built before kernel
 add_dependencies(kernel_bin apps)
@@ -361,7 +352,10 @@ add_custom_command(
                 MTOOLS_NO_VFAT=1 mmd -i ${DISK_IMG} ::/BIN || true; \
                 MTOOLS_NO_VFAT=1 mmd -i ${DISK_IMG} ::/HOME || true; \
                 MTOOLS_NO_VFAT=1 mmd -i ${DISK_IMG} ::/ETC || true; \
-                MTOOLS_NO_VFAT=1 mcopy -i ${DISK_IMG} ${KOS_ROOT_DIR}/../disk/bin/*.elf ::/BIN || true; \
+                for f in ${KOS_ROOT_DIR}/../disk/bin/*.elf; do \
+                    n=$(basename $f .elf | cut -c1-8 | tr a-z A-Z); \
+                    MTOOLS_NO_VFAT=1 mcopy -o -i ${DISK_IMG} $f ::/BIN/$n.ELF || true; \
+                done; \
                 if ls ${KOS_ROOT_DIR}/../disk/etc/*.CFG >/dev/null 2>&1; then \
                     MTOOLS_NO_VFAT=1 mcopy -i ${DISK_IMG} ${KOS_ROOT_DIR}/../disk/etc/*.CFG ::/ETC/ 2>/dev/null || true; \
                 fi; \

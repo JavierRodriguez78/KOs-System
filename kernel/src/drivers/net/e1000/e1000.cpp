@@ -297,8 +297,6 @@ void E1000Driver::rx_poll() {
             break;
         }
         
-        Logger::Log("e1000: RX packet received!");
-        
         // Process only complete, error-free packets
         const bool complete = (desc->status & (1u << 1)) != 0; // EOP
         if (complete && desc->length > 0 && desc->errors == 0) {
@@ -342,20 +340,20 @@ void E1000Driver::snapshot_rx_registers() {
     Logger::LogKV("e1000.rx.rdt", buf);
 }
 
+// Interrupts off while touching a ring: the stack, the window manager tick and
+// the networkd thread all poll, and preemption must not interleave them.
+namespace {
+struct RingGuard {
+    uint32_t flags;
+    RingGuard() { asm volatile("pushf; pop %0; cli" : "=r"(flags) :: "memory"); }
+    ~RingGuard() { if (flags & 0x200) asm volatile("sti" ::: "memory"); }
+};
+}
+
 static bool e1000_tx_impl(const kos::common::uint8_t* frame, kos::common::uint32_t len) {
-    Logger::Log("e1000_tx_impl: called");
-    if (!g_e1000_instance) {
-        Logger::Log("e1000_tx_impl: no instance");
-        return false;
-    }
-    
-    bool result = g_e1000_instance->tx_send(frame, len);
-    if (result) {
-        Logger::Log("e1000_tx_impl: sent");
-    } else {
-        Logger::Log("e1000_tx_impl: failed");
-    }
-    return result;
+    if (!g_e1000_instance) return false;
+    RingGuard g;
+    return g_e1000_instance->tx_send(frame, len);
 }
 
 // Provide a simple RX submission hook the low-level ISR/poll can call
@@ -367,6 +365,7 @@ extern "C" void e1000_submit_rx_frame(const kos::common::uint8_t* frame, kos::co
 // Global function to poll RX from external callers (e.g., timer or main loop)
 extern "C" void e1000_rx_poll() {
     if (g_e1000_instance) {
+        RingGuard g;
         g_e1000_instance->rx_poll();
     }
 }

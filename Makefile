@@ -10,6 +10,8 @@
 #   make docker-run PERSIST=1      Keep the data disk in a Docker volume between runs
 #   make docker-run VGA=std        Plain VGA instead of the VMware SVGA GPU backend
 #   make docker-run KVM=1          Use /dev/kvm (experimental: boot hangs in e1000 today)
+#   make docker-run NET=tap        Routed NAT instead of QEMU user-mode networking, so
+#                                  traceroute shows real hops (needs NET_ADMIN + /dev/net/tun)
 #   make docker-logs               Follow the serial console
 #   make docker-stop               Stop the container
 #   make docker-reset              Delete the persistent data volume
@@ -24,6 +26,7 @@ VGA         ?= vmware
 MEM         ?= 512
 PERSIST     ?= 0
 KVM         ?= 0
+NET         ?= user
 VOLUME      ?= kos-data
 
 DOCKER      ?= docker
@@ -31,10 +34,15 @@ DOCKER      ?= docker
 RUN_OPTS := --rm -d --name $(CONTAINER) \
 	-p 127.0.0.1:$(NOVNC_PORT):6080 \
 	-p 127.0.0.1:$(VNC_PORT):5900 \
-	-e KOS_VGA=$(VGA) -e KOS_MEM=$(MEM)
+	-e KOS_VGA=$(VGA) -e KOS_MEM=$(MEM) -e KOS_NET=$(NET)
 
 ifeq ($(PERSIST),1)
 RUN_OPTS += -v $(VOLUME):/data
+endif
+
+# NET=tap: QEMU plugs into a tap device and the container routes/NATs it.
+ifeq ($(NET),tap)
+RUN_OPTS += --cap-add NET_ADMIN --device /dev/net/tun --sysctl net.ipv4.ip_forward=1
 endif
 
 # QEMU runs with TCG like the project's qemu targets; KVM is opt-in.
@@ -45,7 +53,7 @@ endif
 .PHONY: docker-build docker-run docker-stop docker-logs docker-restart docker-reset docker-help
 
 docker-help:
-	@sed -n '3,18p' Makefile
+	@sed -n '3,20p' Makefile
 
 docker-build:
 	$(DOCKER) build -f docker/Dockerfile -t $(IMAGE) .

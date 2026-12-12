@@ -30,7 +30,7 @@ FROM ubuntu:24.04
 
 ARG DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        qemu-system-x86 novnc websockify \
+        qemu-system-x86 novnc websockify iproute2 iptables \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=build /out/ /opt/kos/
@@ -40,7 +40,8 @@ RUN chmod +x /usr/local/bin/kos-run && mkdir -p /data
 # Runtime knobs (see entrypoint.sh)
 ENV KOS_VGA=vmware \
     KOS_MEM=512 \
-    KOS_ACCEL=tcg
+    KOS_ACCEL=tcg \
+    KOS_NET=user
 
 # 5900 = VNC, 6080 = noVNC (http://localhost:6080/vnc.html)
 EXPOSE 5900 6080

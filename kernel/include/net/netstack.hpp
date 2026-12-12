@@ -1,0 +1,45 @@
+#pragma once
+
+// Minimal in-kernel IPv4 stack: Ethernet + ARP + IPv4 + ICMP + UDP + DNS client.
+//
+// Frames come from the NIC driver (kos_nic_driver_rx) and are handled right
+// away; replies the stack must give (ARP replies, ICMP echo replies) are sent
+// from that same path. Blocking calls (Ping, Resolve) poll the NIC themselves
+// so they do not depend on the 100 Hz timer for latency.
+//
+// IPv4 addresses are host-order integers: a.b.c.d == (a<<24)|(b<<16)|(c<<8)|d.
+
+#include <lib/libc/net.h>
+
+namespace kos {
+namespace net {
+namespace stack {
+
+// Configure the interface and hook the NIC receive path. Safe to call again.
+void Init(uint32_t ip, uint32_t mask, uint32_t gateway, uint32_t dns);
+
+// True once Init ran and a NIC can transmit.
+bool IsReady();
+
+// Drain the NIC receive ring (safe from any thread).
+void Poll();
+
+// Monotonic clock (TSC calibrated against the PIT).
+uint64_t NowUs();
+
+// One ICMP echo probe. See kos_net_ping in lib/libc/net.h.
+int32_t Ping(uint32_t dst, uint16_t ident, uint16_t seq, uint8_t ttl,
+             uint16_t payload_len, uint32_t timeout_ms, kos_ping_result_t* out);
+
+// DNS A lookup through the configured server (dotted quads parse directly).
+bool Resolve(const char* name, uint32_t* ip_out, uint32_t timeout_ms);
+
+// Parse "a.b.c.d"; returns false if the text is not a dotted quad.
+bool ParseIp(const char* s, uint32_t* ip_out);
+
+// Format an address as "a.b.c.d" (out needs 16 bytes).
+void FormatIp(uint32_t ip, char* out);
+
+} // namespace stack
+} // namespace net
+} // namespace kos

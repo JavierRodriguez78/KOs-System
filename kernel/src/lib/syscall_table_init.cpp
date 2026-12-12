@@ -1,13 +1,10 @@
 // Syscall table initialization for kernel
-// This sets up function pointers at a fixed address so apps can call kernel functions
+// This sets up function pointers at a fixed address so apps can call kernel functions.
+// The layout must match KernelSyscallTable in syscall_app_stubs.cpp: only append.
 
 #include <lib/syscalls.hpp>
-#include <net/ipv4.hpp>
-#include <net/nic.hpp>
-#include <net/dns.hpp>
-#include <lib/string.hpp>
+#include <net/netstack.hpp>
 #include <console/logger.hpp>
-#include <lib/stdio.hpp>
 #include <drivers/net/e1000/e1000_poll.h>
 
 #define SYSCALL_TABLE_ADDR 0x00100000
@@ -18,50 +15,40 @@ struct KernelSyscallTable {
     int (*send_ethernet_frame)(const kos::common::uint8_t* frame, kos::common::uint32_t len);
     void (*rx_poll)(void);
     int (*dns_resolve)(const char* hostname, char* ip_out, int ip_out_size);
+    int32_t (*net_ping)(uint32_t dst_ip, uint16_t ident, uint16_t seq, uint8_t ttl,
+                        uint16_t payload_len, uint32_t timeout_ms, kos_ping_result_t* out);
+    int32_t (*net_resolve)(const char* name, uint32_t* ip_out);
+    uint32_t (*uptime_us)(void);
+    uint32_t (*uptime_ms)(void);
 };
 
-// Forward declarations of the actual syscall implementations
 extern "C" {
     int kos_sys_syscall_get_net_config(kos::sys::NetConfig* config);
     int kos_sys_syscall_get_mac_address(kos::common::uint8_t mac[6]);
     int kos_sys_syscall_send_ethernet_frame(const kos::common::uint8_t* frame, kos::common::uint32_t len);
-    int kernel_dns_resolve(const char* hostname, char* ip_out, int ip_out_size);
 }
 
-// Kernel-side DNS resolve implementation
+namespace {
+
+using namespace kos::net;
+
+// Legacy string-returning resolver kept for old binaries.
 int kernel_dns_resolve(const char* hostname, char* ip_str_out, int ip_str_size) {
-    kos::console::Logger::Log("kernel_dns_resolve called");
-    kos::console::Logger::LogKV("  hostname", hostname);
-    
     if (!hostname || !ip_str_out || ip_str_size < 16) return -1;
-    
-    uint32_t ip_be = 0;
-    bool resolved = kos::net::dns::dns_resolve(hostname, 0, 5000, &ip_be);
-    
-    kos::console::Logger::LogKV("  resolved", resolved ? "true" : "false");
-    
-    if (!resolved) return -1;
-    
-    // Convert IP to dotted decimal string
-    unsigned char b1 = (ip_be >> 24) & 0xFF;
-    unsigned char b2 = (ip_be >> 16) & 0xFF;
-    unsigned char b3 = (ip_be >> 8) & 0xFF;
-    unsigned char b4 = ip_be & 0xFF;
-    
-    // Simple IP formatting
-    char* p = ip_str_out;
-    auto write_num = [&p](unsigned char n) {
-        if (n >= 100) { *p++ = '0' + n/100; n %= 100; *p++ = '0' + n/10; n %= 10; }
-        else if (n >= 10) { *p++ = '0' + n/10; n %= 10; }
-        *p++ = '0' + n;
-    };
-    write_num(b1); *p++ = '.';
-    write_num(b2); *p++ = '.';
-    write_num(b3); *p++ = '.';
-    write_num(b4); *p = '\0';
-    
+    uint32_t ip = 0;
+    if (!stack::Resolve(hostname, &ip, 3000)) return -1;
+    stack::FormatIp(ip, ip_str_out);
     return 0;
 }
+
+int32_t kernel_net_resolve(const char* name, uint32_t* ip_out) {
+    return stack::Resolve(name, ip_out, 3000) ? 0 : -1;
+}
+
+uint32_t kernel_uptime_us() { return (uint32_t)stack::NowUs(); }
+uint32_t kernel_uptime_ms() { return (uint32_t)(stack::NowUs() / 1000u); }
+
+} // namespace
 
 namespace kos {
 namespace sys {
@@ -73,7 +60,11 @@ void InitializeSyscallTable() {
     table->send_ethernet_frame = kos_sys_syscall_send_ethernet_frame;
     table->rx_poll = e1000_rx_poll;
     table->dns_resolve = kernel_dns_resolve;
-    
+    table->net_ping = net::stack::Ping;
+    table->net_resolve = kernel_net_resolve;
+    table->uptime_us = kernel_uptime_us;
+    table->uptime_ms = kernel_uptime_ms;
+
     console::Logger::Log("Syscall table initialized at 0x00100000");
 }
 

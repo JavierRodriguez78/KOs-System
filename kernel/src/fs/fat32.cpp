@@ -800,11 +800,28 @@ int32_t FAT32::ReadFile(const int8_t* path, uint8_t* outBuf, uint32_t maxLen) {
     const int8_t* p = path + 1; // skip leading '/'
     int8_t comp[13];
     while (*p) {
-        // Extract next component
-        int ci = 0; while (*p && *p != '/' && ci < 12) comp[ci++] = *p++;
-        comp[ci] = 0;
+        // Extract next component. Long names map to their truncated 8.3 form
+        // (first 8 chars of the base, first 3 of the extension), the same
+        // form the disk image tools store: traceroute.elf -> TRACEROU.ELF.
+        const int8_t* start = p;
+        while (*p && *p != '/') ++p;
+        const int32_t len = (int32_t)(p - start);
         if (*p == '/') ++p; // skip '/'
-        if (ci == 0) continue; // skip redundant slashes
+        if (len == 0) continue; // skip redundant slashes
+        int ci = 0;
+        if (start[0] == '.') {
+            for (int32_t i = 0; i < len && ci < 12; ++i) comp[ci++] = start[i]; // "." and ".."
+        } else {
+            int32_t dot = -1;
+            for (int32_t i = 0; i < len; ++i) if (start[i] == '.') dot = i;
+            const int32_t baseLen = (dot < 0) ? len : dot;
+            for (int32_t i = 0; i < baseLen && ci < 8; ++i) comp[ci++] = start[i];
+            if (dot >= 0) {
+                comp[ci++] = '.';
+                for (int32_t i = dot + 1, n = 0; i < len && n < 3; ++i, ++n) comp[ci++] = start[i];
+            }
+        }
+        comp[ci] = 0;
 
         // Uppercase for 8.3 short-name compare
         for (int i = 0; comp[i]; ++i) if (comp[i] >= 'a' && comp[i] <= 'z') comp[i] -= ('a' - 'A');
