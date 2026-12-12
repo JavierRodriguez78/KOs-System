@@ -1,4 +1,6 @@
 #include <console/threaded_shell.hpp>
+#include <graphics/terminal.hpp>
+#include <process/thread_manager.hpp>
 #include <console/shell.hpp>
 #include <process/thread_manager.hpp>
 #include <process/scheduler.hpp>
@@ -55,7 +57,9 @@ extern "C" void cmd_logo32_thread();
 
 ThreadedShell::ThreadedShell() 
     : input_buffer_pos(0), shell_thread_id(0), command_count(0),
-      shell_mutex(nullptr), input_ready(false), prompt_redraw_requested(false) {
+      shell_mutex(nullptr), input_ready(false), prompt_redraw_requested(false),
+      terminal(-1), stop_requested(false), running_command(false) {
+    cwd[0] = '/'; cwd[1] = 0;
     
     // Clear input buffer
     for (int i = 0; i < SHELL_BUFFER_SIZE; i++) {
@@ -84,9 +88,10 @@ bool ThreadedShell::Initialize() {
         s_registry_initialized = true;
     }
 
-    // Create shell input pipe
-    uint32_t pipe_id = PipeAPI::CreatePipe("shell-input", 1024, 32);
-    if (!pipe_id) {
+    // Create shell input pipe (shared by every shell)
+    static uint32_t s_pipe_id = 0;
+    if (!s_pipe_id) s_pipe_id = PipeAPI::CreatePipe("shell-input", 1024, 32);
+    if (!s_pipe_id) {
         Logger::Log("Failed to create shell input pipe");
         return false;
     }
@@ -103,9 +108,14 @@ void ThreadedShell::Start() {
         Thread* current = g_scheduler->GetCurrentTask();
         shell_thread_id = current ? current->task_id : 0;
     }
-    
-    // Initialize working directory to filesystem root
-    kos::sys::SetCwd((const int8_t*)"/");
+#ifndef KOS_BUILD_APPS
+    // Everything this thread prints goes to its own terminal window.
+    if (terminal >= 0) kos::gfx::Terminal::BindThread(shell_thread_id, terminal);
+#endif
+
+    // Working directory starts at the filesystem root
+    cwd[0] = '/'; cwd[1] = 0;
+    if (this == g_threaded_shell) kos::sys::SetCwd((const int8_t*)"/");
 
     ShowWelcome();
     MainLoop();
@@ -119,11 +129,12 @@ void ThreadedShell::ShowWelcome() {
 }
 
 void ThreadedShell::MainLoop() {
-    while (true) {
+    while (!stop_requested) {
         ShowPrompt();
         
         // Wait for a complete command line to be entered
         WaitForInput();
+        if (stop_requested) break;
         
         if (input_buffer_pos > 0) {
             ExecuteCommand();
@@ -146,7 +157,7 @@ void ThreadedShell::ShowPrompt() {
     TTY::Write("@kos:");
 
     // Current directory with basename colorized (closest VGA color to #27F5E7 = light cyan 11)
-    const int8_t* cwd = kos::sys::table()->cwd ? kos::sys::table()->cwd : (const int8_t*)"/";
+    const int8_t* cwd = (const int8_t*)this->cwd;
     const int8_t* last_slash = nullptr;
     for (const int8_t* p = cwd; *p; ++p) if (*p == '/') last_slash = p;
     if (!last_slash) {
@@ -190,7 +201,43 @@ void ThreadedShell::WaitForInput() {
     }
 }
 
+// External programs load at their fixed link address and share the argv /
+// cwd / key-queue state of the sys API: one command line runs at a time,
+// whichever terminal it comes from.
+static volatile uint32_t s_exec_owner = 0;   // shell thread id running a command
+
 void ThreadedShell::ExecuteCommand() {
+    if (input_buffer_pos == 0) return;
+    bool told = false;
+    for (;;) {
+        {
+            uint32_t f;
+            asm volatile("pushf; pop %0; cli" : "=r"(f) :: "memory");
+            const bool got = (s_exec_owner == 0);
+            if (got) s_exec_owner = shell_thread_id ? shell_thread_id : 1;
+            if (f & 0x200) asm volatile("sti" ::: "memory");
+            if (got) break;
+        }
+        if (!told) { TTY::Write("(waiting for the command running in another terminal)\n"); told = true; }
+        if (stop_requested) return;
+        SchedulerAPI::SleepThread(20);
+    }
+    running_command = true;
+    kos::sys::SetCwd((const int8_t*)cwd);
+    RunCommandLine();
+    // cd changes the shared cwd: keep it as this shell's
+    const int8_t* now = kos::sys::table()->cwd;
+    if (now && now[0]) {
+        uint32_t i = 0;
+        for (; now[i] && i + 1 < sizeof(cwd); ++i) cwd[i] = (char)now[i];
+        cwd[i] = 0;
+    }
+    running_command = false;
+    s_exec_owner = 0;
+    input_buffer_pos = 0;
+}
+
+void ThreadedShell::RunCommandLine() {
     if (input_buffer_pos == 0) return;
     
     // Null-terminate command
@@ -704,9 +751,13 @@ uint32_t ThreadedShell::CreateCommandThread(const char* command, const char* arg
     }
     thread_name[name_pos] = '\0';
     
-    // Create command thread
-    return g_thread_manager->CreateUserThread(entry_point, 4096, PRIORITY_NORMAL, 
-                                            thread_name, shell_thread_id);
+    // Create command thread; its output goes to this shell's terminal
+    uint32_t tid = g_thread_manager->CreateUserThread(entry_point, 4096, PRIORITY_NORMAL,
+                                                      thread_name, shell_thread_id);
+#ifndef KOS_BUILD_APPS
+    if (tid && terminal >= 0) kos::gfx::Terminal::BindThread(tid, terminal);
+#endif
+    return tid;
 }
 
 void* ThreadedShell::GetCommandEntryPoint(const char* command) {
@@ -746,6 +797,10 @@ void ThreadedShell::OnKeyPressed(char key) {
     // May run from the keyboard IRQ: never take a (yielding) mutex here.
     // While a command is executing, the line is not being edited.
     if (input_ready) return;
+#ifndef KOS_BUILD_APPS
+    // Echo into this shell's terminal, whatever thread is interrupted.
+    kos::gfx::Terminal::Target echo(terminal);
+#endif
     
     if (key == '\n' || key == '\r') {
         input_ready = true;
@@ -939,6 +994,60 @@ namespace kos::console::ThreadedShellAPI {
         }
     }
     
+    // Shells of the graphical terminals (slot 0 is g_threaded_shell's)
+    static ThreadedShell* s_shells[kos::gfx::Terminal::kMaxTerminals];
+    static ThreadedShell* volatile s_pending = nullptr;
+
+    static void extra_shell_entry() {
+        ThreadedShell* sh = s_pending;
+        s_pending = nullptr;
+        if (sh) sh->Start();
+        // Window closed: the thread ends here (the shell object is kept for reuse).
+    }
+
+    bool SpawnShellForTerminal(int32_t term) {
+        if (term < 0 || term >= kos::gfx::Terminal::kMaxTerminals || !g_thread_manager) return false;
+        ThreadedShell* sh = new ThreadedShell();
+        if (!sh) return false;
+        if (!sh->Initialize()) { delete sh; return false; }
+        sh->SetTerminal(term);
+        // Hand the shell to its thread (one spawn at a time).
+        for (int i = 0; i < 100 && s_pending; ++i) SchedulerAPI::SleepThread(5);
+        if (s_pending) { delete sh; return false; }
+        s_pending = sh;
+        uint32_t tid = kos::process::ThreadManagerAPI::CreateSystemThread(
+            (void*)extra_shell_entry, kos::process::THREAD_SYSTEM_SERVICE, 64 * 1024,
+            kos::process::PRIORITY_NORMAL, "shell");
+        if (!tid) { s_pending = nullptr; delete sh; return false; }
+        s_shells[term] = sh;
+        if (!g_threaded_shell) g_threaded_shell = sh;   // the "main" shell for legacy callers
+        return true;
+    }
+
+    ThreadedShell* ShellForWindow(uint32_t winId) {
+#ifndef KOS_BUILD_APPS
+        const int32_t term = kos::gfx::Terminal::ForWindow(winId);
+        if (term < 0) return nullptr;
+        return s_shells[term];
+#else
+        (void)winId;
+#endif
+        return nullptr;
+    }
+
+    void StopShellForTerminal(int32_t term) {
+        if (term < 0 || term >= kos::gfx::Terminal::kMaxTerminals) return;
+        ThreadedShell* sh = s_shells[term];
+        s_shells[term] = nullptr;
+        if (!sh) return;
+        sh->RequestStop();
+        if (g_threaded_shell == sh) {                    // promote another open shell
+            g_threaded_shell = nullptr;
+            for (int i = 0; i < kos::gfx::Terminal::kMaxTerminals; ++i)
+                if (s_shells[i]) { g_threaded_shell = s_shells[i]; break; }
+        }
+    }
+
     void ShowShellStatus() {
         if (g_threaded_shell) {
             uint32_t commands, threads;

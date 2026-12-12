@@ -6,48 +6,61 @@
 
 namespace kos { namespace gfx {
 
-// Simple graphical terminal that mirrors VGA TTY output when active.
-// Not a full emulator; stores characters & fg/bg colors.
+// Graphical terminals that mirror TTY output: one text buffer (characters and
+// fg/bg colours, with scrollback) per terminal window. Not a full emulator.
+//
+// Several terminals can be open at once. Output goes to the terminal of the
+// thread that writes (BindThread: a shell thread and the commands it runs),
+// or to an explicit target (Target, e.g. key echo from the keyboard IRQ);
+// unbound threads write to the focused terminal, else the first one.
+// The static calls below act on that current terminal.
 class Terminal {
 public:
+    static constexpr int32_t kMaxTerminals = 8;
+    static constexpr int32_t kNone = -1;
+
+    // --- instances
+    static int32_t Create(uint32_t winId, uint32_t cols = 80, uint32_t rows = 25, bool useTallFont = true);
+    static void Destroy(int32_t term);                 // frees it; its threads' output is dropped
+    static int32_t ForWindow(uint32_t winId);          // kNone if winId is not a terminal
+    static uint32_t WindowOf(int32_t term);
+    static int32_t Count();
+
+    // --- output routing
+    static void BindThread(uint32_t threadId, int32_t term);
+    static int32_t ThreadTerminal(uint32_t threadId);  // kNone if unbound
+    static int32_t Current();                          // kNone if output should be dropped
+    // Route output of this CPU to term for the scope (interrupts are off meanwhile).
+    class Target {
+    public:
+        explicit Target(int32_t term);
+        ~Target();
+    private:
+        int32_t prev_;
+        uint32_t flags_;
+    };
+
+    // --- legacy single-terminal API (acts on Current())
     static bool Initialize(uint32_t winId, uint32_t cols = 80, uint32_t rows = 25, bool useTallFont = true);
     static void Shutdown();
     static void PutChar(int8_t c);
     static void Write(const int8_t* s);
     static void Clear();
     static void SetColor(uint8_t fg, uint8_t bg);
-    static void Render(); // draw into window area (called each frame)
-    static void SetWindow(uint32_t wid); // change window id (after creation)
-    static void SetTallFont(bool enable); // runtime toggle (8x16 vs 8x8)
-    static bool IsActive();
-    static uint32_t GetWindowId();
-    // Basic cursor/size helpers for console cursor operations
+    static void RenderWindow(uint32_t winId);          // draw a terminal window's text (each frame)
+    static void Render();                              // RenderWindow of the current terminal
+    static void SetWindow(uint32_t wid);               // rebind the current terminal's window
+    static void SetTallFont(bool enable);              // runtime toggle (8x16 vs 8x8), all terminals
+    static bool IsActive();                            // any terminal open
+    static uint32_t GetWindowId();                     // window of the current terminal
     static void MoveCursor(uint32_t col, uint32_t row);
     static void GetSize(uint32_t& outCols, uint32_t& outRows);
     // Incremented on every visible change (text, colours, cursor, scroll) so
-    // the window manager can skip frames while the terminal is idle.
+    // the window manager can skip frames while the terminals are idle.
     static uint32_t ContentVersion();
-private:
-    struct Cell { char ch; uint8_t fg; uint8_t bg; };
-    static Cell* s_buffer;
-    static uint32_t s_cols, s_rows;
-    static uint32_t s_cursorCol, s_cursorRow;
-    static uint8_t s_fg, s_bg;
-    static uint32_t s_windowId;
-    static bool s_ready;
-    static bool s_tallFont; // 8x16 vs 8x8
-    static uint32_t s_scrollOffset; // top row index for scrollback
-    static uint32_t s_capacityRows; // total stored rows
-    static volatile uint32_t s_version;
-    static void ensureCapacity();
-    static void scrollIfNeeded();
-    static void advanceCursor();
-    static void pageDown();
-    static void pageUp();
-public:
-    // Scroll control (exposed for future keybindings)
-    static void ScrollPageUp();
-    static void ScrollPageDown();
+    // Scrollback of the terminal in window winId (0: the current terminal)
+    static void ScrollPageUp(uint32_t winId = 0);
+    static void ScrollPageDown(uint32_t winId = 0);
 };
 
 }} // namespace

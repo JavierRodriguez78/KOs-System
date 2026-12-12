@@ -52,7 +52,6 @@ static bool s_taskbar_enabled = true;
 static uint32_t s_terminal_counter = 1; // for titling Shell N
 static uint32_t s_prev_kbd_ev = 0;      // track keyboard event counter
 static int s_kbd_evt_flash = 0;         // frames to flash indicator when keys arrive
-static bool s_shell_started = false;
 static uint32_t s_clock_win_id = 0; // desktop clock/date widget
 static uint32_t s_system_hud_win_id = 0; // desktop CPU/MEM/BAT widget
 static uint32_t s_network_hud_win_id = 0; // desktop network (IP/MAC) widget
@@ -472,10 +471,6 @@ static void RenderDesktopBackdrop() {
 // Debug status line (framebuffer/window/input stats) in the top-left corner.
 static constexpr bool kShowDebugOverlay = false;
 
-static void deferred_shell_thread_entry() {
-    kos::console::ThreadedShellAPI::StartShell();
-}
-
 class LoginKeyboardHandler : public kos::drivers::keyboard::KeyboardEventHandler {
 public:
     virtual void OnKeyDown(int8_t c) override {
@@ -671,8 +666,8 @@ static void RenderWindowContentsByZOrder() {
             continue;
         }
 
-        if (!s_login_active && kos::gfx::Terminal::IsActive() && wid == kos::gfx::Terminal::GetWindowId()) {
-            kos::gfx::Terminal::Render();
+        if (!s_login_active && kos::gfx::Terminal::ForWindow(wid) != kos::gfx::Terminal::kNone) {
+            kos::gfx::Terminal::RenderWindow(wid);
             kos::gfx::Compositor::ClearClipRect();
             continue;
         }
@@ -889,32 +884,24 @@ uint32_t WindowManager::SpawnTerminal(bool startMinimized) {
     uint32_t newId = kos::ui::CreateWindow(kos::ui::kAutoCoord, kos::ui::kAutoCoord, termW, termH, 0xFF0E131Bu, title);
     if (!newId) return 0;
 
-    // Close previous terminal window if any, then rebind renderer to new window.
-    // Ensure the terminal backend is initialized before rendering/writing to it.
-    uint32_t oldId = kos::gfx::Terminal::GetWindowId();
-    if (!kos::gfx::Terminal::IsActive()) {
-        if (!kos::gfx::Terminal::Initialize(newId, 80, 25, true)) {
-            kos::ui::CloseWindow(newId);
-            return 0;
-        }
-    } else {
-        kos::gfx::Terminal::SetWindow(newId);
+    // Each terminal window has its own text buffer and its own shell; the
+    // others stay open until the user closes them.
+    const int32_t term = kos::gfx::Terminal::Create(newId, 80, 25, true);
+    if (term == kos::gfx::Terminal::kNone) {
+        kos::ui::CloseWindow(newId);
+        return 0;
     }
     uint32_t prevFocus = kos::ui::GetFocusedWindow();
     if (!startMinimized) {
         kos::ui::BringToFront(newId);
         kos::ui::SetFocusedWindow(newId);
     }
-    // Ensure a clean buffer (skip boot logs); the shell thread prints its
-    // own prompt into the fresh terminal.
-    kos::console::TTY::Clear();
+    // Boot messages buffered before the first terminal are not shown.
     kos::console::TTY::DiscardPreinitBuffer();
-    kos::gfx::Terminal::Clear();
-    kos::console::ThreadedShellAPI::RequestPromptRedraw();
-
-    // If there was a previous terminal window, close it to avoid an empty placeholder
-    if (oldId && oldId != newId) {
-        kos::ui::CloseWindow(oldId);
+    if (!kos::console::ThreadedShellAPI::SpawnShellForTerminal(term)) {
+        kos::gfx::Terminal::Destroy(term);
+        kos::ui::CloseWindow(newId);
+        return 0;
     }
     if (startMinimized) {
         kos::ui::MinimizeWindow(newId);
@@ -1203,6 +1190,15 @@ void WindowManager::Tick() {
 
     // A traceroute asked for its map window.
     if (!s_login_active) kos::ui::routemap::Service();
+    // Terminal windows closed by the user: stop their shell, free the buffer.
+    for (int32_t t = 0; t < kos::gfx::Terminal::kMaxTerminals; ++t) {
+        const uint32_t w = kos::gfx::Terminal::WindowOf(t);
+        kos::gfx::WindowDesc d;
+        if (w && !kos::ui::GetWindowDesc(w, d)) {
+            kos::console::ThreadedShellAPI::StopShellForTerminal(t);
+            kos::gfx::Terminal::Destroy(t);
+        }
+    }
     
     // Check if app menu selection was made
     if (s_app_menu_component.IsSelectionPending()) {
@@ -1386,18 +1382,9 @@ void WindowManager::Tick() {
             // Create desktop windows only after successful authentication.
             CreatePostLoginWindows();
             // Spawn terminal minimized so Process Monitor remains as the main view.
+            // The terminal starts its own shell thread (64 KiB stack: ELF
+            // commands run on it).
             WindowManager::SpawnTerminal(true);
-            // Start the shell after the terminal exists so its welcome text
-            // and prompt land in the (already cleared) terminal buffer.
-            // ELF commands run on this thread's stack, so give it room.
-            if (!s_shell_started) {
-                if (kos::console::ThreadedShellAPI::InitializeShell()) {
-                    uint32_t shellTid = kos::process::ThreadManagerAPI::CreateSystemThread(
-                        (void*)deferred_shell_thread_entry,
-                        kos::process::THREAD_SYSTEM_SERVICE, 64 * 1024, kos::process::PRIORITY_NORMAL, "shell");
-                    if (shellTid) s_shell_started = true;
-                }
-            }
             kos::ui::RequestRedraw();
         }
     }

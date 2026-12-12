@@ -27,57 +27,37 @@ ShellKeyboardHandler::~ShellKeyboardHandler(){
 
 
 void ShellKeyboardHandler::OnKeyDown(int8_t c){
-    // Offer key to app-facing queue so applications can poll (non-blocking)
+    #ifndef KOS_BUILD_APPS
+    // Graphical desktop: the key belongs to the focused terminal window, to
+    // its line editor or, while it runs a command, to that program.
+    if (kos::gfx::IsAvailable() && kos::gfx::Terminal::IsActive()) {
+        const uint32_t focused = kos::ui::GetFocusedWindow();
+        if (kos::gfx::Terminal::ForWindow(focused) != kos::gfx::Terminal::kNone) {
+            if (c == (int8_t)0xF1) { kos::gfx::Terminal::ScrollPageUp(focused); return; }   // PageUp
+            if (c == (int8_t)0xF2) { kos::gfx::Terminal::ScrollPageDown(focused); return; } // PageDown
+            kos::console::ThreadedShell* sh = kos::console::ThreadedShellAPI::ShellForWindow(focused);
+            if (!sh || sh->IsRunningCommand()) sys_offer_key(c);
+            if (sh) sh->OnKeyPressed(c);
+            return;
+        }
+        // Another window has the focus: programs polling keys may still read it.
+        sys_offer_key(c);
+        if (focused == 0 && kos::console::g_threaded_shell)
+            kos::console::g_threaded_shell->OnKeyPressed(c);
+        return;
+    }
+    #endif
+    // Text mode (or no terminal yet): offer the key to applications, then to the shell.
     sys_offer_key(c);
-    // Always prioritize routing to shell in graphics mode to avoid input blockage.
-    // In text mode, legacy behavior remains unchanged.
-    bool consumed = false;
     bool graphics = false;
     #ifndef KOS_BUILD_APPS
     graphics = kos::gfx::IsAvailable();
     #endif
-    if (graphics) {
-        // Do not let stdio consume keys in graphics mode; terminal window displays TTY output.
-        consumed = false;
-    } else {
-        consumed = kos::sys::TryDeliverKey(c);
-    }
-    #ifndef KOS_BUILD_APPS
-    // Handle scrollback navigation when terminal focused
-    if (kos::gfx::Terminal::IsActive()) {
-        uint32_t focused = kos::ui::GetFocusedWindow();
-        // Accept input if terminal is focused OR focus is unset
-        if (focused == 0 || focused == kos::gfx::Terminal::GetWindowId()) {
-            if (c == (int8_t)0xF1) { // PageUp
-                kos::gfx::Terminal::ScrollPageUp();
-                return;
-            } else if (c == (int8_t)0xF2) { // PageDown
-                kos::gfx::Terminal::ScrollPageDown();
-                return;
-            }
-        }
-    }
-    #endif
-    // Route to shell: in graphics mode require terminal focus (or no focus)
-    bool routeToShell = true;
-    #ifndef KOS_BUILD_APPS
-    if (kos::gfx::Terminal::IsActive()) {
-        uint32_t focused = kos::ui::GetFocusedWindow();
-        routeToShell = (focused == 0 || focused == kos::gfx::Terminal::GetWindowId());
-    } else {
-        routeToShell = !consumed; // fallback behavior
-    }
-    #else
-    routeToShell = !consumed;
-    #endif
-
-    if (routeToShell) {
-        // Optional: could add debug echo here if needed
-        // Priority: threaded shell if available, otherwise fallback to original shell
-        if (kos::console::g_threaded_shell) {
-            kos::console::g_threaded_shell->OnKeyPressed(c);
-        } else if (kos::g_shell) {
-            kos::g_shell->InputChar(c);
-        }
+    bool consumed = graphics ? false : kos::sys::TryDeliverKey(c);
+    if (consumed) return;
+    if (kos::console::g_threaded_shell) {
+        kos::console::g_threaded_shell->OnKeyPressed(c);
+    } else if (kos::g_shell) {
+        kos::g_shell->InputChar(c);
     }
 }

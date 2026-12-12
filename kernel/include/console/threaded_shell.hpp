@@ -24,13 +24,18 @@ namespace kos {
             kos::process::Mutex* shell_mutex;
             volatile bool input_ready;
             volatile bool prompt_redraw_requested; // terminal was cleared/reopened
+            int32_t terminal;                      // graphical terminal it reads from / writes to (-1: any)
+            volatile bool stop_requested;          // its window was closed
+            volatile bool running_command;         // a command line is executing
+            char cwd[128];                         // this shell's working directory
             
             // Internal methods
             void ShowWelcome();
             void MainLoop();
             void ShowPrompt();
             void WaitForInput();
-            void ExecuteCommand();
+            void ExecuteCommand();      // one command line, serialized with other shells
+            void RunCommandLine();
             void ParseCommandLine(const char* cmdline, char* command, char* args);
             uint32_t CreateCommandThread(const char* command, const char* args);
             void* GetCommandEntryPoint(const char* command);
@@ -47,6 +52,13 @@ namespace kos {
             void OnKeyPressed(char key);
             // Ask the shell thread to print its prompt (and pending input) again.
             void RequestPromptRedraw() { prompt_redraw_requested = true; }
+            // Graphical terminal of this shell (-1 = whichever is current)
+            void SetTerminal(int32_t term) { terminal = term; }
+            int32_t GetTerminal() const { return terminal; }
+            // Make Start() return (the terminal window was closed)
+            void RequestStop() { stop_requested = true; input_ready = true; }
+            // True while a command runs: keys then belong to the program
+            bool IsRunningCommand() const { return running_command; }
             
             // Status
             void GetStatus(uint32_t* total_commands, uint32_t* active_threads) const;
@@ -64,6 +76,12 @@ namespace kos {
             void ProcessKeyInput(char key);
             void RequestPromptRedraw();
             void ShowShellStatus();
+            // One shell per graphical terminal: start a shell thread for term
+            bool SpawnShellForTerminal(int32_t term);
+            // Shell reading the terminal shown in window winId (nullptr if none)
+            ThreadedShell* ShellForWindow(uint32_t winId);
+            // Stop the shell of term (its window is gone)
+            void StopShellForTerminal(int32_t term);
         }
 
     } // namespace console

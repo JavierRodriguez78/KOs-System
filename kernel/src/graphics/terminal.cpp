@@ -4,6 +4,7 @@
 #include <ui/framework.hpp>
 #include <lib/string.hpp>
 #include <memory/heap.hpp>
+#include <process/scheduler.hpp>
 
 using namespace kos::gfx;
 using namespace kos::ui;
@@ -12,21 +13,86 @@ using namespace kos::memory;
 
 namespace kos { namespace gfx {
 
-Terminal::Cell* Terminal::s_buffer = nullptr;
-uint32_t Terminal::s_cols = 0;
-uint32_t Terminal::s_rows = 0;
-uint32_t Terminal::s_cursorCol = 0;
-uint32_t Terminal::s_cursorRow = 0;
-uint8_t Terminal::s_fg = 7; // light gray default
-uint8_t Terminal::s_bg = 0; // black
-uint32_t Terminal::s_windowId = 0;
-bool Terminal::s_ready = false;
-bool Terminal::s_tallFont = true;
-uint32_t Terminal::s_scrollOffset = 0;
-uint32_t Terminal::s_capacityRows = 0;
-volatile uint32_t Terminal::s_version = 0;
+namespace {
 
-uint32_t Terminal::ContentVersion() { return s_version; }
+struct Cell { char ch; uint8_t fg; uint8_t bg; };
+
+struct Term {
+    bool used;
+    uint32_t windowId;
+    Cell* buffer;
+    uint32_t cols, rows;
+    uint32_t capacityRows;   // stored rows (scrollback)
+    uint32_t cursorCol, cursorRow;
+    uint8_t fg, bg;
+    uint32_t scrollOffset;   // rows scrolled back from the cursor-following view
+};
+
+Term g_terms[Terminal::kMaxTerminals];
+volatile uint32_t g_version = 0;
+bool g_tallFont = true;
+int32_t g_override = Terminal::kNone;   // Target scope
+
+// Output owner of each thread (a shell and the commands it starts).
+struct Binding { uint32_t tid; int32_t term; bool dead; };
+constexpr uint32_t kMaxBindings = 64;
+Binding g_bind[kMaxBindings];
+uint32_t g_bind_next = 0;
+
+struct IrqOff {
+    uint32_t f;
+    IrqOff() { asm volatile("pushf; pop %0; cli" : "=r"(f) :: "memory"); }
+    ~IrqOff() { if (f & 0x200) asm volatile("sti" ::: "memory"); }
+};
+
+Term* get(int32_t t) {
+    if (t < 0 || t >= Terminal::kMaxTerminals || !g_terms[t].used) return nullptr;
+    return &g_terms[t];
+}
+
+uint32_t current_tid() {
+    using kos::process::g_scheduler;
+    if (!g_scheduler) return 0;
+    auto* cur = g_scheduler->GetCurrentTask();
+    return cur ? cur->task_id : 0;
+}
+
+void clear_term(Term& t) {
+    const uint32_t count = t.cols * t.capacityRows;
+    for (uint32_t i = 0; i < count; ++i) { t.buffer[i].ch = ' '; t.buffer[i].fg = t.fg; t.buffer[i].bg = t.bg; }
+    t.cursorCol = 0; t.cursorRow = 0; t.scrollOffset = 0;
+}
+
+void scroll_if_needed(Term& t) {
+    if (t.cursorRow < t.capacityRows) return;
+    // Keep appending on the last row: shift everything up one row.
+    t.cursorRow = t.capacityRows - 1;
+    for (uint32_t r = 1; r < t.capacityRows; ++r) {
+        Cell* dst = &t.buffer[(r - 1) * t.cols];
+        Cell* src = &t.buffer[r * t.cols];
+        for (uint32_t c = 0; c < t.cols; ++c) dst[c] = src[c];
+    }
+    Cell* last = &t.buffer[(t.capacityRows - 1) * t.cols];
+    for (uint32_t c = 0; c < t.cols; ++c) { last[c].ch = ' '; last[c].fg = t.fg; last[c].bg = t.bg; }
+}
+
+void put_char(Term& t, int8_t ch) {
+    t.scrollOffset = 0; // new output snaps the view back to the cursor
+    if (ch == '\n') { t.cursorCol = 0; ++t.cursorRow; scroll_if_needed(t); return; }
+    if (ch == '\r') { t.cursorCol = 0; return; }
+    if (ch == '\t') { for (int i = 0; i < 4; ++i) put_char(t, ' '); return; }
+    if (ch == '\b') { if (t.cursorCol > 0) --t.cursorCol; return; }
+    if (t.cursorRow >= t.capacityRows) scroll_if_needed(t);
+    const uint32_t idx = t.cursorRow * t.cols + t.cursorCol;
+    if (idx < t.cols * t.capacityRows) {
+        t.buffer[idx].ch = (char)ch; t.buffer[idx].fg = t.fg; t.buffer[idx].bg = t.bg;
+    }
+    ++t.cursorCol;
+    if (t.cursorCol >= t.cols) { t.cursorCol = 0; ++t.cursorRow; }
+    scroll_if_needed(t);
+}
+
+} // namespace
 
 // Some 8x16 bitmap sources encode leftmost pixel in MSB (bit7). Our rasterizer expects LSB-left.
 // Set this flag according to the font data orientation.
@@ -73,153 +139,217 @@ static inline uint32_t vgaColorToRGB(uint8_t c) {
     return 0xFF000000u;
 }
 
+int32_t Terminal::Create(uint32_t winId, uint32_t cols, uint32_t rows, bool useTallFont) {
+    if (!winId || !cols || !rows) return kNone;
+    int32_t slot = kNone;
+    {
+        IrqOff g;
+        for (int32_t i = 0; i < kMaxTerminals; ++i) if (!g_terms[i].used) { slot = i; break; }
+        if (slot == kNone) return kNone;
+        g_terms[slot].used = true;          // reserve
+        g_terms[slot].windowId = 0;
+    }
+    Term& t = g_terms[slot];
+    t.cols = cols; t.rows = rows;
+    t.capacityRows = rows * 8;              // up to 8 screens of scrollback
+    t.fg = 7; t.bg = 0;
+    t.buffer = (Cell*)Heap::Alloc(cols * t.capacityRows * sizeof(Cell));
+    if (!t.buffer) { IrqOff g; t.used = false; return kNone; }
+    clear_term(t);
+    g_tallFont = useTallFont;
+    { IrqOff g; t.windowId = winId; ++g_version; }
+    return slot;
+}
+
+void Terminal::Destroy(int32_t term) {
+    Cell* buf = nullptr;
+    {
+        IrqOff g;
+        Term* t = get(term);
+        if (!t) return;
+        buf = t->buffer;
+        t->used = false; t->windowId = 0; t->buffer = nullptr;
+        for (uint32_t i = 0; i < kMaxBindings; ++i)
+            if (g_bind[i].tid && g_bind[i].term == term) g_bind[i].dead = true;
+        ++g_version;
+    }
+    if (buf) Heap::Free(buf);
+}
+
+int32_t Terminal::ForWindow(uint32_t winId) {
+    if (!winId) return kNone;
+    for (int32_t i = 0; i < kMaxTerminals; ++i)
+        if (g_terms[i].used && g_terms[i].windowId == winId) return i;
+    return kNone;
+}
+
+uint32_t Terminal::WindowOf(int32_t term) {
+    Term* t = get(term);
+    return t ? t->windowId : 0;
+}
+
+int32_t Terminal::Count() {
+    int32_t n = 0;
+    for (int32_t i = 0; i < kMaxTerminals; ++i) if (g_terms[i].used && g_terms[i].windowId) ++n;
+    return n;
+}
+
+void Terminal::BindThread(uint32_t threadId, int32_t term) {
+    if (!threadId) return;
+    IrqOff g;
+    for (uint32_t i = 0; i < kMaxBindings; ++i)
+        if (g_bind[i].tid == threadId) { g_bind[i].term = term; g_bind[i].dead = false; return; }
+    Binding& b = g_bind[g_bind_next];
+    g_bind_next = (g_bind_next + 1) % kMaxBindings;
+    b.tid = threadId; b.term = term; b.dead = false;
+}
+
+int32_t Terminal::ThreadTerminal(uint32_t threadId) {
+    if (!threadId) return kNone;
+    for (uint32_t i = 0; i < kMaxBindings; ++i)
+        if (g_bind[i].tid == threadId && !g_bind[i].dead) return g_bind[i].term;
+    return kNone;
+}
+
+int32_t Terminal::Current() {
+    if (g_override != kNone) return get(g_override) ? g_override : kNone;
+    const uint32_t tid = current_tid();
+    if (tid) {
+        for (uint32_t i = 0; i < kMaxBindings; ++i) {
+            if (g_bind[i].tid != tid) continue;
+            if (g_bind[i].dead) return kNone;           // its terminal was closed
+            if (get(g_bind[i].term)) return g_bind[i].term;
+            break;
+        }
+    }
+    // Unbound: the focused terminal, else the first open one.
+    const int32_t f = ForWindow(kos::ui::GetFocusedWindow());
+    if (f != kNone) return f;
+    for (int32_t i = 0; i < kMaxTerminals; ++i) if (g_terms[i].used && g_terms[i].windowId) return i;
+    return kNone;
+}
+
+Terminal::Target::Target(int32_t term) {
+    asm volatile("pushf; pop %0; cli" : "=r"(flags_) :: "memory");
+    prev_ = g_override;
+    g_override = term;
+}
+
+Terminal::Target::~Target() {
+    g_override = prev_;
+    if (flags_ & 0x200) asm volatile("sti" ::: "memory");
+}
+
+uint32_t Terminal::ContentVersion() { return g_version; }
+
 bool Terminal::Initialize(uint32_t winId, uint32_t cols, uint32_t rows, bool useTallFont) {
-    ++s_version;
-    if (s_ready) return true;
-    s_cols = cols; s_rows = rows;
-    s_tallFont = useTallFont;
-    s_capacityRows = rows * 8; // allow up to 8x visible rows in scrollback
-    s_scrollOffset = 0;
-    uint32_t count = cols * s_capacityRows;
-    s_buffer = (Cell*)Heap::Alloc(count * sizeof(Cell));
-    if (!s_buffer) return false;
-    for (uint32_t i=0;i<count;++i) { s_buffer[i].ch=' '; s_buffer[i].fg=s_fg; s_buffer[i].bg=s_bg; }
-    s_cursorCol = 0; s_cursorRow = 0; s_windowId = winId;
-    s_ready = true;
-    return true;
+    if (ForWindow(winId) != kNone) return true;
+    return Create(winId, cols, rows, useTallFont) != kNone;
 }
 
 void Terminal::Shutdown() {
-    s_ready = false; s_buffer = nullptr;
+    for (int32_t i = 0; i < kMaxTerminals; ++i) Destroy(i);
 }
 
-bool Terminal::IsActive() { return s_ready && s_windowId != 0; }
+bool Terminal::IsActive() { return Count() > 0; }
+
+uint32_t Terminal::GetWindowId() { return WindowOf(Current()); }
 
 void Terminal::SetWindow(uint32_t wid) {
-    ++s_version; s_windowId = wid; }
-
-uint32_t Terminal::GetWindowId() { return s_windowId; }
+    IrqOff g;
+    Term* t = get(Current());
+    if (t) { t->windowId = wid; ++g_version; }
+}
 
 // Runtime tall font toggle API (simple): adjust flag via public method; caller may Clear() for visual reset
 extern "C" void Terminal_SetTallFont(int enable) {
     Terminal::SetTallFont(enable != 0);
 }
 
-void Terminal::SetTallFont(bool enable) { s_tallFont = enable; ++s_version; }
+void Terminal::SetTallFont(bool enable) { g_tallFont = enable; ++g_version; }
 
 void Terminal::Clear() {
-    ++s_version;
-    if (!IsActive()) return;
-    uint32_t count = s_cols * s_capacityRows;
-    for (uint32_t i=0;i<count;++i) { s_buffer[i].ch=' '; s_buffer[i].fg=s_fg; s_buffer[i].bg=s_bg; }
-    s_cursorCol = 0; s_cursorRow = 0; s_scrollOffset = 0;
+    IrqOff g;
+    ++g_version;
+    Term* t = get(Current());
+    if (t) clear_term(*t);
 }
 
 void Terminal::SetColor(uint8_t fg, uint8_t bg) {
-    s_fg = (fg & 0x0F); s_bg = (bg & 0x0F);
+    IrqOff g;
+    Term* t = get(Current());
+    if (t) { t->fg = (fg & 0x0F); t->bg = (bg & 0x0F); }
 }
 
 void Terminal::MoveCursor(uint32_t col, uint32_t row) {
-    ++s_version;
-    if (!IsActive()) return;
-    if (col >= s_cols) col = s_cols - 1;
-    if (row >= s_capacityRows) row = s_capacityRows - 1;
-    s_cursorCol = col;
-    s_cursorRow = row;
+    IrqOff g;
+    ++g_version;
+    Term* t = get(Current());
+    if (!t) return;
+    if (col >= t->cols) col = t->cols - 1;
+    if (row >= t->capacityRows) row = t->capacityRows - 1;
+    t->cursorCol = col;
+    t->cursorRow = row;
 }
 
 void Terminal::GetSize(uint32_t& outCols, uint32_t& outRows) {
-    outCols = s_cols;
-    outRows = s_rows;
-}
-
-void Terminal::advanceCursor() {
-    ++s_cursorCol;
-    if (s_cursorCol >= s_cols) { s_cursorCol = 0; ++s_cursorRow; }
-    scrollIfNeeded();
-}
-
-void Terminal::scrollIfNeeded() {
-    if (s_cursorRow < s_capacityRows) return;
-    // Move cursor back to last buffer row allowing continuous append
-    s_cursorRow = s_capacityRows - 1;
-    // Shift all rows up by one for infinite scroll style
-    for (uint32_t r=1; r<s_capacityRows; ++r) {
-        Cell* dst = &s_buffer[(r-1)*s_cols];
-        Cell* src = &s_buffer[r*s_cols];
-        for (uint32_t c=0;c<s_cols;++c) dst[c] = src[c];
-    }
-    // Clear last row
-    Cell* last = &s_buffer[(s_capacityRows-1)*s_cols];
-    for (uint32_t c=0;c<s_cols;++c) { last[c].ch=' '; last[c].fg=s_fg; last[c].bg=s_bg; }
+    Term* t = get(Current());
+    outCols = t ? t->cols : 80;
+    outRows = t ? t->rows : 25;
 }
 
 void Terminal::PutChar(int8_t ch) {
-    ++s_version;
-    if (!IsActive()) return;
-    s_scrollOffset = 0; // new output snaps the view back to the cursor
-    if (ch == '\n') {
-        s_cursorCol = 0; ++s_cursorRow; scrollIfNeeded(); return;
-    } else if (ch == '\r') {
-        s_cursorCol = 0; return;
-    } else if (ch == '\t') {
-        for (int i=0;i<4;++i) PutChar(' '); return;
-    } else if (ch == '\b') {
-        if (s_cursorCol > 0) { --s_cursorCol; }
-        return;
-    }
-    if (s_cursorRow >= s_capacityRows) scrollIfNeeded();
-    uint32_t idx = s_cursorRow * s_cols + s_cursorCol;
-    if (idx < s_cols * s_capacityRows) {
-        s_buffer[idx].ch = (char)ch;
-        s_buffer[idx].fg = s_fg;
-        s_buffer[idx].bg = s_bg;
-    }
-    advanceCursor();
+    IrqOff g;
+    ++g_version;
+    Term* t = get(Current());
+    if (t) put_char(*t, ch);
 }
 
 void Terminal::Write(const int8_t* s) {
-    if (!IsActive() || !s) return;
-    while (*s) { PutChar(*s++); }
+    if (!s) return;
+    IrqOff g;
+    ++g_version;
+    Term* t = get(Current());
+    if (!t) return;
+    while (*s) put_char(*t, *s++);
 }
 
-void Terminal::Render() {
-    if (!IsActive()) return;
-    // Obtain window rectangle
-    kos::gfx::WindowDesc desc; if (!kos::ui::GetWindowDesc(s_windowId, desc)) return;
-    // Compute drawable client area (skip title bar ~18px)
+void Terminal::Render() { RenderWindow(GetWindowId()); }
+
+void Terminal::RenderWindow(uint32_t winId) {
+    Term* tp = get(ForWindow(winId));
+    if (!tp || !tp->buffer) return;
+    const Term& t = *tp;
+    kos::gfx::WindowDesc desc; if (!kos::ui::GetWindowDesc(winId, desc)) return;
+    // Client area (below the ~18 px title bar)
     uint32_t clientX = desc.x;
-    uint32_t clientY = desc.y + 18; // title bar
+    uint32_t clientY = desc.y + 18;
     uint32_t clientW = desc.w;
     uint32_t clientH = (desc.h > 18) ? (desc.h - 18) : 0;
     if (clientH == 0) return;
-    // Character cell size (8x8)
-    const uint32_t cw = 8; const uint32_t ch = s_tallFont ? 16u : 8u;
+    const uint32_t cw = 8; const uint32_t ch = g_tallFont ? 16u : 8u;
     uint32_t maxRows = clientH / ch;
     uint32_t maxCols = clientW / cw;
     if (maxRows == 0 || maxCols == 0) return;
-    // Limit rendering to min(s_rows, maxRows) etc.
-    uint32_t visibleRows = (s_rows < maxRows ? s_rows : maxRows);
-    if (visibleRows > s_capacityRows) visibleRows = s_capacityRows;
-    // Follow the cursor; s_scrollOffset is how many rows the user scrolled back.
-    uint32_t followStart = (s_cursorRow + 1 > visibleRows) ? (s_cursorRow + 1 - visibleRows) : 0;
-    uint32_t back = (s_scrollOffset < followStart) ? s_scrollOffset : followStart;
+    uint32_t visibleRows = (t.rows < maxRows ? t.rows : maxRows);
+    if (visibleRows > t.capacityRows) visibleRows = t.capacityRows;
+    // Follow the cursor; scrollOffset is how many rows the user scrolled back.
+    uint32_t followStart = (t.cursorRow + 1 > visibleRows) ? (t.cursorRow + 1 - visibleRows) : 0;
+    uint32_t back = (t.scrollOffset < followStart) ? t.scrollOffset : followStart;
     uint32_t startRow = followStart - back;
-    uint32_t cols = (s_cols < maxCols ? s_cols : maxCols);
-    // Draw glyphs using compositor backbuffer API
-    for (uint32_t r=0; r<visibleRows; ++r) {
+    uint32_t cols = (t.cols < maxCols ? t.cols : maxCols);
+    for (uint32_t r = 0; r < visibleRows; ++r) {
         uint32_t bufferRow = startRow + r;
-        for (uint32_t c=0; c<cols; ++c) {
-            const Cell& cell = s_buffer[bufferRow * s_cols + c];
+        for (uint32_t c = 0; c < cols; ++c) {
+            const Cell& cell = t.buffer[bufferRow * t.cols + c];
             uint32_t fgRGB = vgaColorToRGB(cell.fg);
             uint32_t bgRGB = vgaColorToRGB(cell.bg);
             char chv = cell.ch;
             if (chv < 32 || chv > 127) chv = '?';
-            // Use 8x8 base font for both modes; for tall mode, we draw it twice vertically to form 8x16.
             const uint8_t* glyph8 = kFont8x8Basic[chv - 32];
             uint32_t gx = clientX + c * cw;
             uint32_t gy = clientY + r * ch;
-            if (s_tallFont) {
+            if (g_tallFont) {
                 // Scale the 8x8 glyph 2x vertically: each source row twice.
                 uint8_t top[8], bottom[8];
                 for (int i = 0; i < 4; ++i) {
@@ -233,14 +363,15 @@ void Terminal::Render() {
             }
         }
     }
-    // Cursor: draw as inverse block by swapping fg/bg on a space glyph
-    if (s_cursorRow >= startRow && s_cursorRow < startRow + visibleRows && s_cursorCol < cols) {
-        uint32_t gx = clientX + s_cursorCol * cw;
-        uint32_t gy = clientY + (s_cursorRow - startRow) * ch;
-        uint32_t fg = vgaColorToRGB(s_bg);
-        uint32_t bg = vgaColorToRGB(s_fg);
+    // Cursor: inverse block, only in the focused terminal
+    if (kos::ui::GetFocusedWindow() != winId) return;
+    if (t.cursorRow >= startRow && t.cursorRow < startRow + visibleRows && t.cursorCol < cols) {
+        uint32_t gx = clientX + t.cursorCol * cw;
+        uint32_t gy = clientY + (t.cursorRow - startRow) * ch;
+        uint32_t fg = vgaColorToRGB(t.bg);
+        uint32_t bg = vgaColorToRGB(t.fg);
         static const uint8_t space[8] = {0,0,0,0,0,0,0,0};
-        if (s_tallFont) {
+        if (g_tallFont) {
             kos::gfx::Compositor::DrawGlyph8x8(gx, gy,     space, fg, bg);
             kos::gfx::Compositor::DrawGlyph8x8(gx, gy + 8, space, fg, bg);
         } else {
@@ -249,17 +380,22 @@ void Terminal::Render() {
     }
 }
 
-// s_scrollOffset = rows scrolled back from the cursor-following view.
-void Terminal::ScrollPageUp() {
-    ++s_version;
-    uint32_t maxBack = (s_cursorRow + 1 > s_rows) ? (s_cursorRow + 1 - s_rows) : 0;
-    s_scrollOffset += s_rows;
-    if (s_scrollOffset > maxBack) s_scrollOffset = maxBack;
+void Terminal::ScrollPageUp(uint32_t winId) {
+    IrqOff g;
+    ++g_version;
+    Term* t = get(winId ? ForWindow(winId) : Current());
+    if (!t) return;
+    uint32_t maxBack = (t->cursorRow + 1 > t->rows) ? (t->cursorRow + 1 - t->rows) : 0;
+    t->scrollOffset += t->rows;
+    if (t->scrollOffset > maxBack) t->scrollOffset = maxBack;
 }
 
-void Terminal::ScrollPageDown() {
-    ++s_version;
-    s_scrollOffset = (s_scrollOffset > s_rows) ? (s_scrollOffset - s_rows) : 0;
+void Terminal::ScrollPageDown(uint32_t winId) {
+    IrqOff g;
+    ++g_version;
+    Term* t = get(winId ? ForWindow(winId) : Current());
+    if (!t) return;
+    t->scrollOffset = (t->scrollOffset > t->rows) ? (t->scrollOffset - t->rows) : 0;
 }
 
 }} // namespace
