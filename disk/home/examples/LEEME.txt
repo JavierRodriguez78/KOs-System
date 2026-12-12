@@ -1,6 +1,12 @@
 Ejemplos para kcc, el compilador de C de KOs.
 
+Con el entorno de desarrollo (IDE):
+
   cd /home/examples
+  ide hola.c          F5 compila, F9 compila y ejecuta, F1 muestra las teclas
+
+Desde el shell:
+
   kcc hola.c          crea hola.elf
   ./hola uno dos      lo ejecuta
 

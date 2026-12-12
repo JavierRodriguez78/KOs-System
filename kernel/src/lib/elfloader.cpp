@@ -4,6 +4,7 @@
 #include <lib/string.hpp>
 #include <memory/pmm.hpp>
 #include <memory/paging.hpp>
+#include <memory/heap.hpp>
 #include <common/panic.hpp>
 #include <process/scheduler.hpp>
 
@@ -87,10 +88,89 @@ static bool LoadAndExecuteLocked(const uint8_t* image, uint32_t size);
 
 void (*kos::lib::g_app_exit_hook)() = nullptr;
 
+// Programs are mapped somewhere in [kAppLo, kAppHi). A page there that maps to
+// a frame other than its own address belongs to a loaded program (the rest is
+// the boot identity mapping).
+namespace {
+    const uint32_t kAppLo = 0x00400000u;
+    const uint32_t kAppHi = 0x02000000u;
+    int32_t s_last_exit = 0;
+
+    // The pages of a program that is waiting for the program it started.
+    struct ParkedProgram {
+        uint32_t* pages = nullptr;   // (va, frame | flags) pairs
+        uint32_t count = 0;
+    };
+
+    inline uint32_t ProgramFrame(uint32_t va) {
+        const uint32_t pa = (uint32_t)Paging::GetPhys(va) & 0xFFFFF000u;
+        return (pa && pa != va) ? pa : 0;
+    }
+
+    // Unmaps the caller's pages, keeping their frames, so the new program
+    // gets its own memory at the same addresses.
+    bool ParkProgram(ParkedProgram& p) {
+        uint32_t n = 0;
+        for (uint32_t va = kAppLo; va < kAppHi; va += PAGE_SIZE) if (ProgramFrame(va)) ++n;
+        p.count = 0;
+        // (the kernel's delete does not free: use the heap directly)
+        p.pages = n ? (uint32_t*)Heap::Alloc(n * 2 * sizeof(uint32_t), 8) : nullptr;
+        if (n && !p.pages) return false;
+        for (uint32_t va = kAppLo; va < kAppHi; va += PAGE_SIZE) {
+            const uint32_t pa = ProgramFrame(va);
+            if (!pa) continue;
+            p.pages[p.count * 2] = va;
+            p.pages[p.count * 2 + 1] = pa | (Paging::GetFlags(va) & (Paging::Present | Paging::RW | Paging::User));
+            ++p.count;
+            Paging::UnmapPage(va);
+        }
+        Paging::FlushAll();
+        return true;
+    }
+
+    // Returns every page a program left mapped to the allocator.
+    void ReleaseProgramMemory() {
+        for (uint32_t va = kAppLo; va < kAppHi; va += PAGE_SIZE) {
+            const uint32_t pa = ProgramFrame(va);
+            if (!pa) continue;
+            PMM::FreeFrame(pa);
+            Paging::UnmapPage(va);
+        }
+        Paging::FlushAll();
+    }
+
+    // Frees the finished program's memory and maps the caller's pages back.
+    void UnparkProgram(ParkedProgram& p) {
+        ReleaseProgramMemory();
+        for (uint32_t i = 0; i < p.count; ++i) {
+            const uint32_t e = p.pages[i * 2 + 1];
+            Paging::MapPage(p.pages[i * 2], e & 0xFFFFF000u, e & 0xFFFu);
+        }
+        Paging::FlushAll();
+        if (p.pages) Heap::Free(p.pages);
+        p.pages = nullptr; p.count = 0;
+    }
+}
+
+int32_t ELFLoader::LastExitCode() { return s_last_exit; }
+
 bool ELFLoader::LoadAndExecute(const uint8_t* image, uint32_t size) {
     AcquireElfSlot();
+    // A program starting another one (exec/run): its memory is put aside while
+    // the other program runs and comes back when it returns.
+    ParkedProgram parked;
+    const bool nested = s_elf_depth > 1;
+    if (nested && !ParkProgram(parked)) {
+        ReleaseElfSlot();
+        TTY::Write((int8_t*)"ELF: out of memory\n");
+        return false;
+    }
+    s_last_exit = -1;
     bool ok = LoadAndExecuteLocked(image, size);
     if (g_app_exit_hook) g_app_exit_hook();
+    // The program's memory goes back at once (its worker threads are gone)
+    if (nested) UnparkProgram(parked);
+    else ReleaseProgramMemory();
     ReleaseElfSlot();
     return ok;
 }
@@ -347,7 +427,7 @@ static bool LoadAndExecuteLocked(const uint8_t* image, uint32_t size) {
     int (*entry)() = (int (*)())entryVA;
     // Transfer control to program entry and execute
     if (entry) {
-        (void)entry();
+        s_last_exit = entry();
         return true;
     }
     TTY::Write((int8_t*)"ELF: null entry\n");

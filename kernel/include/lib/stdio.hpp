@@ -84,6 +84,11 @@ namespace kos {
             int32_t (*writefile)(const int8_t* path, const uint8_t* data, uint32_t len, int32_t append);
             // Delete a file (not under /bin). 0 on success, negative on error.
             int32_t (*remove)(const int8_t* path);
+            // Run a command line ("kcc -o a.elf a.c", "./a") like the shell does
+            // and come back. If out is given, the program's output goes there
+            // instead of the screen. Returns 0 and its exit code in *exit_code,
+            // -1 if the program is not found, -2 if it could not be loaded.
+            int32_t (*run)(const int8_t* cmdline, int8_t* out, uint32_t out_size, int32_t* exit_code);
         };
 
         /*

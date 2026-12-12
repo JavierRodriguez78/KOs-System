@@ -5,6 +5,7 @@
 #include <console/tty.hpp>
 #include <fs/filesystem.hpp>
 #include <lib/elfloader.hpp>
+#include <lib/string.hpp>
 #include <memory/pmm.hpp>
 #include <memory/heap.hpp>
 #include <memory/paging.hpp>
@@ -674,6 +675,71 @@ namespace kos { namespace sys {
     uint32_t CurrentListFlags() { return g_list_flags; }
 }}
 
+// Run a command line from a program and return to it (see ApiTable::run).
+extern "C" int32_t sys_run(const int8_t* cmdline, int8_t* out, uint32_t out_size, int32_t* exit_code) {
+    if (exit_code) *exit_code = -1;
+    if (!kos::fs::g_fs_ptr || !cmdline) return -1;
+    // Split into arguments ("double quotes" group words)
+    static int8_t words[256];
+    const int8_t* argv[16];
+    int32_t argc = 0;
+    uint32_t w = 0;
+    for (const int8_t* p = cmdline; *p && argc < 16;) {
+        while (*p == ' ') ++p;
+        if (!*p) break;
+        argv[argc++] = &words[w];
+        bool quoted = false;
+        while (*p && (quoted || *p != ' ')) {
+            if (*p == '"') { quoted = !quoted; ++p; continue; }
+            if (w + 1 < sizeof(words)) words[w++] = *p;
+            ++p;
+        }
+        if (w < sizeof(words)) words[w++] = 0;
+    }
+    if (!argc) return -1;
+
+    // The caller keeps its arguments and directory
+    int32_t savedArgc = g_argc;
+    const int8_t* savedVec[16];
+    int8_t savedStorage[sizeof(g_argv_storage)];
+    int8_t savedCmd[128], savedCwd[128];
+    for (int i = 0; i < 16; ++i) savedVec[i] = g_argv_vec[i];
+    kos::lib::String::memmove(savedStorage, g_argv_storage, sizeof(g_argv_storage));
+    kos::lib::String::memmove(savedCmd, api_cmdline_buf(), 128);
+    kos::lib::String::memmove(savedCwd, api_cwd_buf(), 128);
+
+    static uint8_t elfBuf[256 * 1024];
+    int8_t path[176];
+    int32_t n = kos::sys::ReadProgram(argv[0], elfBuf, sizeof(elfBuf), path, sizeof(path));
+    int32_t rc = -1;
+    if (n > 0) {
+        kos::sys::SetArgs(argc, argv, cmdline);
+        // The caller's memory is put aside while the program runs, so output
+        // is collected in the kernel and copied to `out` once it is back.
+        static int8_t captured[32 * 1024];
+        const bool capture = out && out_size;
+        if (capture) TTY::BeginCapture(captured, sizeof(captured));
+        const bool ok = kos::lib::ELFLoader::LoadAndExecute(elfBuf, (uint32_t)n);
+        if (capture) {
+            uint32_t len = TTY::EndCapture();
+            if (len >= out_size) len = out_size - 1;
+            kos::lib::String::memmove(out, captured, len);
+            out[len] = 0;
+        }
+        if (ok) { rc = 0; if (exit_code) *exit_code = kos::lib::ELFLoader::LastExitCode(); }
+        else rc = -2;
+    }
+
+    g_argc = savedArgc;
+    for (int i = 0; i < 16; ++i) g_argv_vec[i] = savedVec[i];
+    kos::lib::String::memmove(g_argv_storage, savedStorage, sizeof(g_argv_storage));
+    kos::lib::String::memmove(api_cmdline_buf(), savedCmd, 128);
+    kos::lib::String::memmove(api_cwd_buf(), savedCwd, 128);
+    table()->cmdline = api_cmdline_buf();
+    table()->cwd = api_cwd_buf();
+    return rc;
+}
+
 extern "C" void InitSysApi() {
     ApiTable* t = table();
     t->putc = &sys_putc;
@@ -724,4 +790,5 @@ extern "C" void InitSysApi() {
     // Writing and deleting files (refused under /bin)
     t->writefile = &sys_writefile;
     t->remove = &sys_remove;
+    t->run = &sys_run;
 }

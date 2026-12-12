@@ -62,6 +62,9 @@ typedef struct ApiTableC {
     int32_t (*writefile)(const int8_t* path, const uint8_t* data, uint32_t len, int32_t append);
     // Delete a file (not under /bin). 0 on success, negative on error.
     int32_t (*remove)(const int8_t* path);
+    // Run a command line like the shell and come back (output to out if given).
+    // 0 = ran (exit code in *exit_code), -1 = not found, -2 = could not load.
+    int32_t (*run)(const int8_t* cmdline, int8_t* out, uint32_t out_size, int32_t* exit_code);
 } ApiTableC;
 
 static inline ApiTableC* kos_sys_table(void) {
@@ -191,6 +194,11 @@ static inline int32_t kos_writefile(const int8_t* path, const uint8_t* data, uin
 }
 static inline int32_t kos_remove(const int8_t* path) {
     if (kos_sys_table()->remove) return kos_sys_table()->remove(path);
+    return -1;
+}
+
+static inline int32_t kos_run(const int8_t* cmdline, int8_t* out, uint32_t out_size, int32_t* exit_code) {
+    if (kos_sys_table()->run) return kos_sys_table()->run(cmdline, out, out_size, exit_code);
     return -1;
 }
 

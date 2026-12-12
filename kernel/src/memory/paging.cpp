@@ -129,6 +129,15 @@ phys_addr_t Paging::GetPhys(virt_addr_t vaddr)
     return (pt[pti].value & 0xFFFFF000) | ((uint32_t)vaddr & 0xFFF);
 }
 
+uint32_t Paging::GetFlags(virt_addr_t vaddr)
+{
+    PageTableEntry* pt = ensureTable((uint32_t)vaddr, false);
+    if (!pt) return 0;
+    uint32_t pti = pte_index((uint32_t)vaddr);
+    if (!(pt[pti].value & Present)) return 0;
+    return pt[pti].value & 0xFFF;
+}
+
 void Paging::MapRange(virt_addr_t vaddr, phys_addr_t paddr, uint32_t size, uint32_t flags)
 {
     uint32_t off = 0;

@@ -14,6 +14,53 @@ Options: `-o OUT` output file, `-D NAME[=VAL]` define a macro, `-v` show
 sizes, `-h` help. Several source files can be given; they are compiled as one
 translation unit.
 
+## The IDE
+
+`ide` (`/bin/IDE.ELF`) is a full-screen editor to write, compile and run
+programs without leaving it. It works in the desktop terminal and in text mode.
+
+```
+ide hola.c      # opens (or creates) hola.c
+ide             # a new program from a template; F2 or F9 asks for its name
+```
+
+| Key | Action |
+| --- | --- |
+| F1 | help |
+| F2, Ctrl+S | save |
+| F3, Ctrl+O | open another file |
+| F5 | compile (`kcc -o NAME.elf NAME.c`); errors show in a panel and the cursor jumps to the line and column of the first one |
+| F8 | go to the next error |
+| F9 | compile if needed, then run the program full screen; a key brings back the editor |
+| F6 | arguments passed to the program by F9 |
+| Ctrl+F, F7/Ctrl+N | find, find next |
+| Ctrl+G | go to a line |
+| Ctrl+Z | undo |
+| Ctrl+K, Ctrl+U | cut the line (repeat to cut several), paste |
+| Esc | close the output panel |
+| F10, Ctrl+Q | quit (asks to save changes) |
+
+The editor colours C syntax, indents new lines automatically (one more level
+after `{`, one less when typing `}`) and turns tabs into spaces.
+
+## Programs that start programs
+
+The API call `run` (slot 31; `kos_run()` in `lib/libc/stdio.h`, `system()` in
+programs built by kcc) runs a command line like the shell does and returns to
+the caller with the exit code:
+
+```c
+int code = system("./otro 1 2");   /* in a kcc program */
+```
+
+Every program is linked at the same address, so the ELF loader puts the
+caller's pages aside while the other program runs (they are unmapped, not
+copied), frees the other program's memory when it ends and maps the caller's
+pages back. `run` can also collect the program's output in a buffer instead of
+the screen: the IDE uses that to show kcc's messages. The caller's arguments
+and working directory are kept. A program's memory is returned as soon as it
+ends.
+
 ## /bin belongs to the system
 
 `/bin` only holds the system's programs. Nothing user-made can be written
@@ -23,6 +70,7 @@ there:
 - The kernel's `writefile` and `remove` calls (API table slots 29 and 30)
   return -2 for any path under `/bin`, so no program can bypass the rule.
 - `rm` uses the same `remove` call and explains the refusal.
+- The IDE cannot save sources there either.
 
 ## Running programs
 

@@ -1511,14 +1511,19 @@ static const char* pname(int c) {
 }
 static void expect(int c) { if (!consume(c)) error3(cur(), "expected '", pname(c), "'"); }
 /* A missing ';' is reported at the end of the previous token, like gcc. */
-static void expect_semi(void) {
-    if (consume(';')) return;
+/* Reports a missing token right after the previous one when the next token
+   is on another line (where the user forgot it), else at the next token. */
+static void error_missing(const char* after_msg, const char* here_msg) {
     if (tp > 0 && g_toks[tp - 1].line != cur()->line) {
         Tok t = g_toks[tp - 1];
         t.pos = t.pos ? t.pos + t.slen : 0;
-        error_at(&t, "expected ';' after this");
+        error_at(&t, after_msg);
     }
-    error_at(cur(), "expected ';'");
+    error_at(cur(), here_msg);
+}
+static void expect_semi(void) {
+    if (consume(';')) return;
+    error_missing("expected ';' after this", "expected ';'");
 }
 static int kw_of(Tok* t) { return t->kind == T_ID ? g_idents[t->id].kw : 0; }
 static int is_kw(int k) { return kw_of(cur()) == k; }
@@ -2492,9 +2497,14 @@ static void stmt(void) {
         g_nnodes = saved_nodes;
         /* the step is parsed now but emitted after the body */
         int step_start = tp;
-        int depth = 0;
+        int depth = 0, line_break = -1;
         while (!(depth == 0 && is_p(')'))) {
-            if (cur()->kind == T_EOF) error_at(t, "unterminated 'for'");
+            if (cur()->kind == T_EOF || (depth == 0 && (is_p('{') || is_p(';')))) {
+                if (line_break > 0) tp = line_break;   /* most likely where it is missing */
+                error_missing("expected ')' after this to close 'for ('", "expected ')' to close 'for ('");
+            }
+            if (line_break < 0 && depth == 0 && tp > step_start && g_toks[tp - 1].line != cur()->line)
+                line_break = tp;
             if (is_p('(')) ++depth;
             if (is_p(')')) --depth;
             ++tp;

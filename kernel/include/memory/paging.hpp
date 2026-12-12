@@ -16,6 +16,8 @@ namespace kos {
                 static void MapPage(virt_addr_t vaddr, phys_addr_t paddr, uint32_t flags);
                 static void UnmapPage(virt_addr_t vaddr);
                 static phys_addr_t GetPhys(virt_addr_t vaddr);
+                // Flag bits (low 12 bits) of the page's entry; 0 if not present
+                static uint32_t GetFlags(virt_addr_t vaddr);
                 static void UnmapRange(virt_addr_t vaddr, uint32_t size);
                 static void FlushAll();
 

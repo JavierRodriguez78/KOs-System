@@ -44,7 +44,29 @@ static void preterm_try_flush() {
 }
 #endif
 
+    static int8_t* s_cap_buf = nullptr;
+    static uint32_t s_cap_size = 0;
+    static uint32_t s_cap_len = 0;
+
+    static inline void cap_put(int8_t c) {
+        if (s_cap_len + 1 < s_cap_size) { s_cap_buf[s_cap_len++] = c; s_cap_buf[s_cap_len] = 0; }
+    }
+
+    void TTY::BeginCapture(int8_t* buf, uint32_t size) {
+        s_cap_len = 0;
+        s_cap_size = (buf && size) ? size : 0;
+        s_cap_buf = s_cap_size ? buf : nullptr;
+        if (s_cap_buf) s_cap_buf[0] = 0;
+    }
+
+    uint32_t TTY::EndCapture() {
+        const uint32_t n = s_cap_len;
+        s_cap_buf = nullptr; s_cap_size = 0; s_cap_len = 0;
+        return n;
+    }
+
     void TTY::Clear(){
+        if (s_cap_buf) return;
         vga.Clear();
         #ifndef KOS_BUILD_APPS
         preterm_store((const int8_t*)"\f"); // marker
@@ -53,6 +75,7 @@ static void preterm_try_flush() {
     }
 
     void TTY::PutChar(int8_t c){
+        if (s_cap_buf) { cap_put(c); return; }
         vga.PutChar(c);
         #ifndef KOS_BUILD_APPS
         if (kos::gfx::Terminal::IsActive()) {
@@ -65,6 +88,7 @@ static void preterm_try_flush() {
     }
 
     void TTY::Write(const int8_t* str){
+        if (s_cap_buf) { while (str && *str) cap_put(*str++); return; }
         vga.Write(str);
         #ifndef KOS_BUILD_APPS
         if (kos::gfx::Terminal::IsActive()) {
@@ -77,10 +101,11 @@ static void preterm_try_flush() {
     }
 
     void TTY::WriteHex(uint8_t key){
-        vga.WriteHex(key);
         // Hex output converts to two characters; we mimic with simple hex digits
         const char* hex = "0123456789ABCDEF";
         char buf[3]; buf[0] = hex[(key >> 4) & 0xF]; buf[1] = hex[key & 0xF]; buf[2] = 0;
+        if (s_cap_buf) { cap_put(buf[0]); cap_put(buf[1]); return; }
+        vga.WriteHex(key);
         #ifndef KOS_BUILD_APPS
         if (kos::gfx::Terminal::IsActive()) {
             preterm_try_flush();
@@ -92,6 +117,7 @@ static void preterm_try_flush() {
     }
 
     void TTY::SetColor(uint8_t fg, uint8_t bg){
+        if (s_cap_buf) return;
         vga.SetColor(fg, bg);
         #ifndef KOS_BUILD_APPS
         if (kos::gfx::Terminal::IsActive()) {
@@ -101,6 +127,7 @@ static void preterm_try_flush() {
     }
 
     void TTY::SetAttr(uint8_t a){
+        if (s_cap_buf) return;
         vga.SetAttr(a);
         // Propagate attribute to graphical terminal when active
         // VGA text mode attribute format: [BG(3):I][FG(3):I]

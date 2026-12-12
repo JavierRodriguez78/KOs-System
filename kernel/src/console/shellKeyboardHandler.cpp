@@ -33,9 +33,13 @@ void ShellKeyboardHandler::OnKeyDown(int8_t c){
     if (kos::gfx::IsAvailable() && kos::gfx::Terminal::IsActive()) {
         const uint32_t focused = kos::ui::GetFocusedWindow();
         if (kos::gfx::Terminal::ForWindow(focused) != kos::gfx::Terminal::kNone) {
-            if (c == (int8_t)0xF1) { kos::gfx::Terminal::ScrollPageUp(focused); return; }   // PageUp
-            if (c == (int8_t)0xF2) { kos::gfx::Terminal::ScrollPageDown(focused); return; } // PageDown
             kos::console::ThreadedShell* sh = kos::console::ThreadedShellAPI::ShellForWindow(focused);
+            // PageUp/PageDown scroll the terminal, unless a program is running:
+            // then they are its keys (editors, pagers).
+            if (!sh || !sh->IsRunningCommand()) {
+                if (c == (int8_t)0xF1) { kos::gfx::Terminal::ScrollPageUp(focused); return; }   // PageUp
+                if (c == (int8_t)0xF2) { kos::gfx::Terminal::ScrollPageDown(focused); return; } // PageDown
+            }
             if (!sh || sh->IsRunningCommand()) sys_offer_key(c);
             if (sh) sh->OnKeyPressed(c);
             return;

@@ -16,6 +16,10 @@ namespace kos {
                 ~TTY() = default;
                 static void Clear();
                 static void Write(const int8_t* s);
+                // Send all output into buf instead of the screen until EndCapture,
+                // which returns the captured length (buf is kept NUL-terminated).
+                static void BeginCapture(int8_t* buf, uint32_t size);
+                static uint32_t EndCapture();
                 static void PutChar(const int8_t c);
                 static void WriteHex(uint8_t key);
                 // Color helpers

@@ -11,7 +11,11 @@ namespace kos {
         public:
             // Load an ELF32 image from memory and execute entry.
             // Returns true if executed (and returned), false on parse/load error.
+            // A program may run another one: the caller's memory is kept and
+            // restored when the other program returns.
             static bool LoadAndExecute(const uint8_t* image, uint32_t size);
+            // Value returned by the last program's entry point (-1 if it did not run).
+            static int32_t LastExitCode();
         };
 
         // Called after a program returns, before its memory can be reused

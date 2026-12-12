@@ -129,6 +129,7 @@ struct __kos_api {
     int (*enumdir)(const char* path, void* callback, void* userdata);
     int (*writefile)(const char* path, const char* data, unsigned len, int append);
     int (*remove)(const char* path);
+    int (*run)(const char* cmdline, char* out, unsigned out_size, int* exit_code);
 };
 struct __kos_sys {
     void* __r0[8];
@@ -581,6 +582,15 @@ long ftell(FILE* f) { return f->kind == __KCC_READ ? f->pos : f->len; }
 void rewind(FILE* f) { fseek(f, 0, SEEK_SET); }
 int remove(const char* path) { return __API->remove(path) < 0 ? -1 : 0; }
 int rename(const char* from, const char* to) { return __API->rename(from, to) < 0 ? -1 : 0; }
+/* Runs a command line like the shell ("ls", "./other 1 2") and returns its
+   exit code, or -1 if it could not be started. */
+int system(const char* cmd) {
+    int code = -1;
+    if (!cmd) return 1;
+    fflush(stdout);
+    if (__API->run(cmd, 0, 0, &code) < 0) return -1;
+    return code;
+}
 
 /* Whole-file helpers */
 int readfile(const char* path, char* buf, int max) { return __API->readfile(path, buf, max); }
