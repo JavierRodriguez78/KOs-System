@@ -48,6 +48,10 @@ extern "C" void sys_offer_key(int8_t c) {
     g_app_key_tail = next_tail;
 }
 
+// Drops keys typed before a program starts (e.g. while the previous program was
+// still running): they were meant for the shell, not for the new program.
+extern "C" void sys_flush_keys() { g_app_key_head = g_app_key_tail; }
+
 extern "C" int32_t sys_key_poll(int8_t* out) {
     if (g_app_key_head == g_app_key_tail) return 0;
     int8_t c = g_app_key_buf[g_app_key_head];
@@ -541,6 +545,37 @@ static void normalize_abs_path(const int8_t* inPath, const int8_t* cwd, int8_t* 
     outBuf[out] = 0;
 }
 
+// /bin holds the system's programs: programs may not write or delete there.
+static bool is_protected_path(const int8_t* abs) {
+    auto lower = [](int8_t c) -> int8_t { return (c >= 'A' && c <= 'Z') ? (int8_t)(c + 32) : c; };
+    if (abs[0] != '/' || lower(abs[1]) != 'b' || lower(abs[2]) != 'i' || lower(abs[3]) != 'n') return false;
+    return abs[4] == 0 || abs[4] == '/';
+}
+
+extern "C" int32_t sys_writefile(const int8_t* path, const uint8_t* data, uint32_t len, int32_t append) {
+    if (!kos::fs::g_fs_ptr || !path || !path[0] || (len && !data)) return -1;
+    int8_t absBuf[160];
+    const int8_t* cwd = table()->cwd ? table()->cwd : (const int8_t*)"/";
+    normalize_abs_path(path, cwd, absBuf, (int)sizeof(absBuf));
+    if (is_protected_path(absBuf)) return -2;
+    if (!append) {
+        const int32_t r = kos::fs::g_fs_ptr->Remove(absBuf);
+        if (r == -2) return -3;                       // a directory
+    }
+    if (len == 0) return 0;
+    return kos::fs::g_fs_ptr->WriteFile(absBuf, data, len);
+}
+
+extern "C" int32_t sys_remove(const int8_t* path) {
+    if (!kos::fs::g_fs_ptr || !path || !path[0]) return -1;
+    int8_t absBuf[160];
+    const int8_t* cwd = table()->cwd ? table()->cwd : (const int8_t*)"/";
+    normalize_abs_path(path, cwd, absBuf, (int)sizeof(absBuf));
+    if (is_protected_path(absBuf)) return -2;
+    const int32_t r = kos::fs::g_fs_ptr->Remove(absBuf);
+    return r == -2 ? -3 : r;
+}
+
 extern "C" int32_t sys_chdir(const int8_t* path) {
     // Resolve path relative to current cwd
     int8_t absBuf[160];
@@ -556,6 +591,38 @@ extern "C" int32_t sys_chdir(const int8_t* path) {
 }
 
 namespace kos { namespace sys {
+    int32_t ReadProgram(const int8_t* command, uint8_t* buf, uint32_t maxLen,
+                        int8_t* outPath, uint32_t outSize) {
+        if (!kos::fs::g_fs_ptr || !command || !command[0] || !outPath || outSize < 8) return -1;
+        bool hasSlash = false;
+        int len = 0;
+        for (; command[len]; ++len) if (command[len] == '/') hasSlash = true;
+        int8_t path[176];
+        if (!hasSlash) {
+            if (len + 9 >= (int)sizeof(path)) return -1;
+            const char* pre = "/bin/";
+            int o = 0;
+            for (int i = 0; pre[i]; ++i) path[o++] = pre[i];
+            for (int i = 0; i < len; ++i) path[o++] = command[i];
+            path[o++] = '.'; path[o++] = 'e'; path[o++] = 'l'; path[o++] = 'f'; path[o] = 0;
+        } else {
+            const int8_t* cwd = table()->cwd ? table()->cwd : (const int8_t*)"/";
+            normalize_abs_path(command, cwd, path, 160);
+        }
+        int32_t n = kos::fs::g_fs_ptr->ReadFile(path, buf, maxLen);
+        if (n <= 0 && hasSlash) {
+            int o = 0; while (path[o]) ++o;
+            if (o + 5 < (int)sizeof(path)) {
+                path[o] = '.'; path[o+1] = 'e'; path[o+2] = 'l'; path[o+3] = 'f'; path[o+4] = 0;
+                n = kos::fs::g_fs_ptr->ReadFile(path, buf, maxLen);
+            }
+        }
+        uint32_t i = 0;
+        for (; path[i] && i + 1 < outSize; ++i) outPath[i] = path[i];
+        outPath[i] = 0;
+        return n;
+    }
+
     // Setter utilities for the kernel/shell to populate before launching an app
     void SetArgs(int32_t argc, const int8_t** argv, const int8_t* cmdline) {
         if (argc < 0) argc = 0;
@@ -654,4 +721,7 @@ extern "C" void InitSysApi() {
     t->net_list_sockets = &sys_net_list_sockets;
     // Directory enumeration
     t->enumdir = &sys_enumdir;
+    // Writing and deleting files (refused under /bin)
+    t->writefile = &sys_writefile;
+    t->remove = &sys_remove;
 }

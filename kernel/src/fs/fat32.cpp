@@ -311,15 +311,23 @@ bool FAT32::WriteCluster(uint32_t cluster, const uint8_t* buf) {
 }
 
 uint32_t FAT32::AllocateCluster() {
-    // Scan FAT entries directly based on FAT size (more robust than deriving totalClusters)
+    // Scan FAT entries directly based on FAT size (more robust than deriving totalClusters).
+    // Each FAT sector is read once (128 entries) and the scan resumes where the last
+    // allocation stopped, wrapping around, so writing a file is not quadratic.
     uint32_t entries = bpb.sectorsPerFAT * 512 / 4; // 4 bytes per FAT32 entry
     if (entries < 3) return 0; // not valid
     uint8_t sec[512];
-    for (uint32_t cl = 2; cl < entries; ++cl) {
+    uint32_t loaded = 0xFFFFFFFFu;
+    uint32_t cl = (allocHint >= 2 && allocHint < entries) ? allocHint : 2;
+    for (uint32_t n = 2; n < entries; ++n, ++cl) {
+        if (cl >= entries) cl = 2;
         uint32_t fatOffset = cl * 4;
         uint32_t fatSector = fatStartLBA + (fatOffset / 512);
         uint32_t entOffset = fatOffset % 512;
-        if (!ReadSector(fatSector, sec)) return 0;
+        if (fatSector != loaded) {
+            if (!ReadSector(fatSector, sec)) return 0;
+            loaded = fatSector;
+        }
         uint32_t val = (uint32_t)sec[entOffset] |
                        ((uint32_t)sec[entOffset + 1] << 8) |
                        ((uint32_t)sec[entOffset + 2] << 16) |
@@ -327,8 +335,9 @@ uint32_t FAT32::AllocateCluster() {
         val &= 0x0FFFFFFF;
         if (val == 0x00000000) {
             // Mark allocated with EOC
-            if (UpdateFAT(cl, 0x0FFFFFF8)) return cl;
-            return 0;
+            if (!UpdateFAT(cl, 0x0FFFFFF8)) return 0;
+            allocHint = cl + 1;
+            return cl;
         }
     }
     return 0;
@@ -550,6 +559,52 @@ int32_t FAT32::WriteFile(const int8_t* path, const uint8_t* data, uint32_t len) 
     if (!WriteCluster(entryCl, dirBuf)) return -1;
     RecordDiskWriteBytes((int32_t)len);
     return (int32_t)len;
+}
+
+int32_t FAT32::Remove(const int8_t* path) {
+    if (!mountedFlag || !path || path[0] != '/') return -1;
+    // Walk to the parent directory (same rules as WriteFile).
+    uint32_t dirCl = bpb.rootCluster;
+    const int8_t* p = path + 1;
+    int8_t comp[13];
+    int8_t finalName[13]; finalName[0] = 0;
+    while (*p) {
+        int ci = 0; while (*p && *p != '/' && ci < 12) comp[ci++] = *p++; comp[ci] = 0;
+        while (*p && *p != '/') ++p;          // over-long component: no match below
+        if (*p == '/') ++p;
+        if (ci == 0) continue;
+        const int8_t* q = p; while (*q == '/') ++q;
+        for (int i = 0; comp[i]; ++i) if (comp[i] >= 'a' && comp[i] <= 'z') comp[i] -= ('a' - 'A');
+        if (*q == 0) { for (int i = 0; i < 13; ++i) finalName[i] = comp[i]; break; }
+        uint32_t childCl = 0, childSz = 0;
+        if (!FindShortNameInDirCluster(dirCl, comp, childCl, childSz)) return -1;
+        dirCl = childCl;
+    }
+    if (!finalName[0]) return -1;
+    uint8_t short11[11]; bool ok83 = false;
+    PackShortName11(finalName, short11, ok83, true);
+    if (!ok83) return -1;
+    uint32_t entryCl = 0, entryOff = 0, startCl = 0, fileSize = 0; uint8_t attr = 0;
+    if (!FindShortEntryWithOffset(dirCl, short11, entryCl, entryOff, startCl, fileSize, attr)) return -1;
+    if (attr & 0x10) return -2;                // directory
+    // Mark the entry and the long-name entries just before it as deleted.
+    uint8_t* dirBuf = (uint8_t*)0x3E000;       // scratch
+    if (!ReadCluster(entryCl, dirBuf)) return -1;
+    dirBuf[entryOff] = 0xE5;
+    for (int32_t off = (int32_t)entryOff - 32; off >= 0; off -= 32) {
+        if (dirBuf[off + 11] != 0x0F || dirBuf[off] == 0xE5) break;
+        dirBuf[off] = 0xE5;
+    }
+    if (!WriteCluster(entryCl, dirBuf)) return -1;
+    // Free the cluster chain.
+    uint32_t cl = startCl;
+    uint32_t guard = 0;
+    while (cl >= 2 && cl < 0x0FFFFFF8 && guard++ < 0x100000u) {
+        uint32_t next = NextCluster(cl);
+        if (!UpdateFAT(cl, 0)) return -1;
+        cl = next;
+    }
+    return 0;
 }
 
 bool FAT32::AddEntryToDirCluster(uint32_t dirCluster, const uint8_t shortName11[11], uint32_t startCluster, bool isDir) {

@@ -1012,6 +1012,7 @@ void Shell::ExecuteCommand(const int8_t* command) {
         tty.Write("  mqsend <q> <r> <msg> - Send IPC message\n");
         tty.Write("  mqrecv <q> [n] - Receive IPC message\n");
         tty.Write("  <cmd>          - Execute /bin/<cmd>.elf from filesystem\n");
+        tty.Write("  ./prog         - Execute a program by path (prog or prog.elf)\n");
         tty.Write("  whoami         - Print current user\n");
         tty.Write("  su <u> <p>     - Switch user (login)\n");
         tty.Write("  adduser <u> <p>- Add user (root)\n");
@@ -1019,52 +1020,23 @@ void Shell::ExecuteCommand(const int8_t* command) {
         return;
     }
 
-    // Build /bin/<prog>
-    int8_t path[64];
-    int32_t cmdLen = String::strlen(prog);
-    // "/bin/" (5 chars) + command + null terminator must fit
-    if (cmdLen + 5 + 1 > (int32_t)sizeof(path)) {
-        tty.Write("Command too long\n");
-        return;
-    }
-    // Build path: "/bin/" + command
-    path[0] = '/'; path[1] = 'b'; path[2] = 'i'; path[3] = 'n'; path[4] = '/';
-    // Safe copy of program name into path buffer
-    String::memmove(path + 5, prog, (uint32_t)cmdLen);
-    path[5 + cmdLen] = 0;
-    // Try to execute /bin/<cmd>.elf as ELF32
-    int8_t elfPath[80];
-    int32_t baseLen = String::strlen(path);
-    if (baseLen + 4 < (int32_t)sizeof(elfPath)) {
-        // Copy base path into elfPath
-        String::memmove(elfPath, path, (uint32_t)baseLen);
-        elfPath[baseLen] = '.';
-        elfPath[baseLen+1] = 'e';
-            elfPath[baseLen+2] = 'l'; 
-            elfPath[baseLen+3] = 'f'; 
-            elfPath[baseLen+4] = 0;
-            if (kos::fs::g_fs_ptr) {
-                static uint8_t elfBuf[256*1024]; // 256 KB buffer for apps
-                int32_t n = kos::fs::g_fs_ptr->ReadFile(elfPath, elfBuf, sizeof(elfBuf));
-                if (n > 0) {
-                    tty.Write((int8_t*)"Loading ELF ");
-                    tty.Write(elfPath);
-                    tty.Write((int8_t*)" size=");
-                    tty.WriteHex((n >> 8) & 0xFF);
-                    tty.WriteHex(n & 0xFF);
-                    tty.Write((int8_t*)"...\n");
-                    // Set args into system API for the app to read
-                    SetArgs(argc, argv, command);
-                    if (!ELFLoader::LoadAndExecute(elfBuf, (uint32_t)n)) {
-                        tty.Write("ELF load failed\n");
-                    }
-                    return;
-                } else {
-                    tty.Write((int8_t*)"ReadFile failed or empty\n");
-                }
+    // /bin/<prog>.elf, or a path such as ./hello or /home/hello.elf
+    if (kos::fs::g_fs_ptr) {
+        static uint8_t elfBuf[256*1024]; // 256 KB buffer for apps
+        int8_t elfPath[176];
+        int32_t n = kos::sys::ReadProgram(prog, elfBuf, sizeof(elfBuf), elfPath, sizeof(elfPath));
+        if (n > 0) {
+            // Set args into system API for the app to read
+            SetArgs(argc, argv, command);
+            if (!ELFLoader::LoadAndExecute(elfBuf, (uint32_t)n)) {
+                tty.Write("ELF load failed\n");
             }
+            return;
         }
-    tty.Write("Command not found: ");
+    }
+    bool isPath = false;
+    for (const char* c = prog; *c; ++c) if (*c == '/') isPath = true;
+    tty.Write(isPath ? "No such program: " : "Command not found: ");
     tty.Write(prog);
     tty.PutChar('\n');
     

@@ -158,7 +158,7 @@ function(add_app NAME)
         OUTPUT ${APP_ELF}
         COMMAND ${CMAKE_COMMAND} -E make_directory ${KOS_ROOT_DIR}/../disk/bin
         COMMAND ld -melf_i386 -e main -Ttext 0x01000000 -o ${APP_ELF} $<TARGET_OBJECTS:${NAME}_obj> $<TARGET_OBJECTS:app_support_objs>
-        DEPENDS ${NAME}_obj app_support_objs
+        DEPENDS ${NAME}_obj app_support_objs $<TARGET_OBJECTS:${NAME}_obj> $<TARGET_OBJECTS:app_support_objs>
         VERBATIM
         COMMAND_EXPAND_LISTS
     )
@@ -177,7 +177,7 @@ function(add_app_cpp NAME)
         OUTPUT ${APP_ELF}
         COMMAND ${CMAKE_COMMAND} -E make_directory ${KOS_ROOT_DIR}/../disk/bin
         COMMAND ld -melf_i386 -e main -Ttext 0x01000000 -o ${APP_ELF} $<TARGET_OBJECTS:${NAME}_obj> $<TARGET_OBJECTS:app_support_objs>
-        DEPENDS ${NAME}_obj app_support_objs
+        DEPENDS ${NAME}_obj app_support_objs $<TARGET_OBJECTS:${NAME}_obj> $<TARGET_OBJECTS:app_support_objs>
         VERBATIM
         COMMAND_EXPAND_LISTS
     )
@@ -207,6 +207,31 @@ add_app(mv)
 add_app(tree)
 add_app(process_monitor_app)
 add_app(smpbench)
+add_app(rm)
+
+# kcc, the C compiler: its runtime library (kcc_rt.c) is embedded as data and
+# compiled by kcc itself together with every program.
+add_library(kcc_obj OBJECT ${KOS_ROOT_DIR}/application/kcc.c)
+target_include_directories(kcc_obj PRIVATE ${KOS_INCLUDE_DIR} ${KOS_ROOT_DIR}/application)
+target_compile_options(kcc_obj PRIVATE -m32 -march=i386 -mno-sse -mno-mmx -mno-sse2 -ffreestanding -fno-builtin -fno-stack-protector -O1)
+set(KCC_RT_OBJ ${CMAKE_BINARY_DIR}/kcc_rt.o)
+add_custom_command(
+    OUTPUT ${KCC_RT_OBJ}
+    COMMAND ld -r -b binary -m elf_i386 -o ${KCC_RT_OBJ} kcc_rt.c
+    WORKING_DIRECTORY ${KOS_ROOT_DIR}/application
+    DEPENDS ${KOS_ROOT_DIR}/application/kcc_rt.c
+    VERBATIM
+)
+set(KCC_ELF ${KOS_ROOT_DIR}/../disk/bin/kcc.elf)
+add_custom_command(
+    OUTPUT ${KCC_ELF}
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${KOS_ROOT_DIR}/../disk/bin
+    COMMAND ld -melf_i386 -z noexecstack -e main -Ttext 0x01000000 -o ${KCC_ELF} $<TARGET_OBJECTS:kcc_obj> ${KCC_RT_OBJ} $<TARGET_OBJECTS:app_support_objs>
+    DEPENDS kcc_obj ${KCC_RT_OBJ} app_support_objs $<TARGET_OBJECTS:kcc_obj> $<TARGET_OBJECTS:app_support_objs>
+    VERBATIM
+    COMMAND_EXPAND_LISTS
+)
+add_custom_target(kcc.elf ALL DEPENDS ${KCC_ELF})
 add_app(hardware_info_app)
 add_app_cpp(lscpu)
 add_app_cpp(kcursers_demo)
@@ -217,7 +242,7 @@ add_app(ss)
 add_app(sshd)
 
 # Convenience aggregate
-add_custom_target(apps DEPENDS hello.elf echo.elf ls.elf mkdir.elf memtest.elf pwd.elf cd.elf free.elf lshw.elf clear.elf init.elf cat.elf top.elf ping.elf traceroute.elf reboot.elf date.elf shutdown.elf mv.elf tree.elf process_monitor_app.elf hardware_info_app.elf lscpu.elf kcursers_demo.elf ifconfig.elf ss.elf sshd.elf smpbench.elf)
+add_custom_target(apps DEPENDS hello.elf echo.elf ls.elf mkdir.elf memtest.elf pwd.elf cd.elf free.elf lshw.elf clear.elf init.elf cat.elf top.elf ping.elf traceroute.elf reboot.elf date.elf shutdown.elf mv.elf tree.elf process_monitor_app.elf hardware_info_app.elf lscpu.elf kcursers_demo.elf ifconfig.elf ss.elf sshd.elf smpbench.elf rm.elf kcc.elf)
 
 # Ensure apps are built before kernel
 add_dependencies(kernel_bin apps)
@@ -378,6 +403,10 @@ add_custom_command(
                 if [ -d ${KOS_ROOT_DIR}/../disk/usr/share/desktop ]; then \
                     MTOOLS_NO_VFAT=1 mcopy -i ${DISK_IMG} ${KOS_ROOT_DIR}/../disk/usr/share/desktop/* ::/USR/SHARE/DESKTOP/ 2>/dev/null || true; \
                 fi; \
+                MTOOLS_NO_VFAT=1 mmd -i ${DISK_IMG} ::/HOME/EXAMPLES || true; \
+                if [ -d ${KOS_ROOT_DIR}/../disk/home/examples ]; then \
+                    MTOOLS_NO_VFAT=1 mcopy -i ${DISK_IMG} ${KOS_ROOT_DIR}/../disk/home/examples/* ::/HOME/EXAMPLES/ 2>/dev/null || true; \
+                fi; \
             else \
                 echo 'mtools unavailable; using loop-mount (sudo)'; \
                 mkdir -p ${KOS_ROOT_DIR}/.diskmnt; \
@@ -394,6 +423,10 @@ add_custom_command(
                 sudo mkdir -p ${KOS_ROOT_DIR}/.diskmnt/USR/SHARE/DESKTOP; \
                 if [ -d ${KOS_ROOT_DIR}/../disk/usr/share/desktop ]; then \
                     sudo cp ${KOS_ROOT_DIR}/../disk/usr/share/desktop/* ${KOS_ROOT_DIR}/.diskmnt/USR/SHARE/DESKTOP/ 2>/dev/null || true; \
+                fi; \
+                sudo mkdir -p ${KOS_ROOT_DIR}/.diskmnt/HOME/EXAMPLES; \
+                if [ -d ${KOS_ROOT_DIR}/../disk/home/examples ]; then \
+                    sudo cp ${KOS_ROOT_DIR}/../disk/home/examples/* ${KOS_ROOT_DIR}/.diskmnt/HOME/EXAMPLES/ 2>/dev/null || true; \
                 fi; \
                 sync; \
                 sudo umount ${KOS_ROOT_DIR}/.diskmnt; \

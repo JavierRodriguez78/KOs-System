@@ -38,6 +38,10 @@ namespace kos {
             //  - Same-directory rename for files and directories
             //  - Cross-directory move for files only (no overwrite)
             virtual int32_t Rename(const int8_t* src, const int8_t* dst) override;
+            // Delete a regular file (8.3 name, or the short alias of a long
+            // name): frees its cluster chain and marks its entries deleted.
+            // Returns 0 on success, -1 if missing, -2 if it is a directory.
+            virtual int32_t Remove(const int8_t* path) override;
 
         private:
             BlockDevice* dev;
@@ -59,6 +63,7 @@ namespace kos {
             uint32_t NextCluster(uint32_t cluster);
             bool UpdateFAT(uint32_t cluster, uint32_t value);
             uint32_t AllocateCluster();
+            uint32_t allocHint = 2; // where the next free-cluster search starts
             bool FindShortNameInDirCluster(uint32_t dirCluster, const int8_t* shortName83, uint32_t& outStartCluster, uint32_t& outFileSize);
             bool AddEntryToDirCluster(uint32_t dirCluster, const uint8_t shortName11[11], uint32_t startCluster, bool isDir);
             void PackShortName11(const int8_t* name83, uint8_t out11[11], bool& okIs83, bool upperOnly = true);

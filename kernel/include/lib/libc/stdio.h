@@ -57,6 +57,11 @@ typedef struct ApiTableC {
     int32_t (*net_list_sockets)(void* out, int32_t max, int32_t want_tcp, int32_t want_udp, int32_t listening_only);
     // Enumerate directory entries. Calls callback for each entry. Returns count or <0 on error.
     int32_t (*enumdir)(const int8_t* path, int32_t (*callback)(const void* entry, void* userdata), void* userdata);
+    // Write a file: replaces it, or appends when append != 0. Paths under
+    // /bin are refused (-2). Returns bytes written or a negative error.
+    int32_t (*writefile)(const int8_t* path, const uint8_t* data, uint32_t len, int32_t append);
+    // Delete a file (not under /bin). 0 on success, negative on error.
+    int32_t (*remove)(const int8_t* path);
 } ApiTableC;
 
 static inline ApiTableC* kos_sys_table(void) {
@@ -177,6 +182,15 @@ typedef int32_t (*kos_enumdir_callback_t)(const void* entry, void* userdata);
 static inline int32_t kos_enumdir(const int8_t* path, kos_enumdir_callback_t callback, void* userdata) {
     if (kos_sys_table()->enumdir)
         return kos_sys_table()->enumdir(path, callback, userdata);
+    return -1;
+}
+
+static inline int32_t kos_writefile(const int8_t* path, const uint8_t* data, uint32_t len, int32_t append) {
+    if (kos_sys_table()->writefile) return kos_sys_table()->writefile(path, data, len, append);
+    return -1;
+}
+static inline int32_t kos_remove(const int8_t* path) {
+    if (kos_sys_table()->remove) return kos_sys_table()->remove(path);
     return -1;
 }
 

@@ -304,7 +304,8 @@ void ThreadedShell::RunCommandLine() {
         TTY::Write("  logo           - Show KOS logo (threaded)\n");
         TTY::Write("  logo32         - Show KOS logo on framebuffer (threaded)\n");
         TTY::Write("\nExternal Apps:\n");
-        TTY::Write("  <cmd> [args]   - Executes /bin/<cmd>.elf if present on disk (e.g., ls, echo)\n\n");
+        TTY::Write("  <cmd> [args]   - Executes /bin/<cmd>.elf if present on disk (e.g., ls, echo)\n");
+        TTY::Write("  ./prog [args]  - Executes a program by path (prog or prog.elf), e.g. one built with kcc\n\n");
         // Clear input buffer and return
         input_buffer_pos = 0;
         return;
@@ -672,36 +673,28 @@ void ThreadedShell::RunCommandLine() {
             if (*p) { *p = 0; ++p; }
         }
 
-        // Build /bin/<command>.elf path
-        int8_t path[64];
-        int cLen = kos::lib::String::strlen((const int8_t*)command);
-        if (cLen + 5 + 4 + 1 < (int)sizeof(path)) {
-            path[0] = '/'; path[1] = 'b'; path[2] = 'i'; path[3] = 'n'; path[4] = '/';
-            kos::lib::String::memmove(path + 5, (const int8_t*)command, (uint32_t)cLen);
-            path[5 + cLen] = 0;
-            int8_t elfPath[80];
-            int baseLen = kos::lib::String::strlen(path);
-            kos::lib::String::memmove(elfPath, path, (uint32_t)baseLen);
-            elfPath[baseLen] = '.'; elfPath[baseLen+1] = 'e'; elfPath[baseLen+2] = 'l'; elfPath[baseLen+3] = 'f'; elfPath[baseLen+4] = 0;
-            if (kos::fs::g_fs_ptr) {
-                static uint8_t elfBuf[256*1024];
-                int32_t n = kos::fs::g_fs_ptr->ReadFile(elfPath, elfBuf, sizeof(elfBuf));
-                if (n > 0) {
-                    // Pass args to app and execute
-                    kos::sys::SetArgs(argc, argv, (const int8_t*)input_buffer);
-                    if (!kos::lib::ELFLoader::LoadAndExecute(elfBuf, (uint32_t)n)) {
-                        TTY::Write((const int8_t*)"ELF load failed\n");
-                    }
-                } else {
-                    TTY::Write((const int8_t*)"Unknown command: ");
-                    TTY::Write((const int8_t*)command);
-                    TTY::Write((const int8_t*)"\n");
+        // /bin/<command>.elf, or a path such as ./hello or /home/hello.elf
+        if (kos::fs::g_fs_ptr) {
+            static uint8_t elfBuf[256*1024];
+            int8_t elfPath[176];
+            kos::sys::SetCwd((const int8_t*)cwd);
+            int32_t n = kos::sys::ReadProgram((const int8_t*)command, elfBuf, sizeof(elfBuf),
+                                              elfPath, sizeof(elfPath));
+            if (n > 0) {
+                // Pass args to app and execute
+                kos::sys::SetArgs(argc, argv, (const int8_t*)input_buffer);
+                if (!kos::lib::ELFLoader::LoadAndExecute(elfBuf, (uint32_t)n)) {
+                    TTY::Write((const int8_t*)"ELF load failed\n");
                 }
             } else {
-                TTY::Write((const int8_t*)"No filesystem mounted; cannot run external commands\n");
+                bool isPath = false;
+                for (const int8_t* c = (const int8_t*)command; *c; ++c) if (*c == '/') isPath = true;
+                TTY::Write((const int8_t*)(isPath ? "No such program: " : "Unknown command: "));
+                TTY::Write((const int8_t*)command);
+                TTY::Write((const int8_t*)"\n");
             }
         } else {
-            TTY::Write((const int8_t*)"Command name too long\n");
+            TTY::Write((const int8_t*)"No filesystem mounted; cannot run external commands\n");
         }
     }
     

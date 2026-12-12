@@ -7,6 +7,8 @@
 #include <common/panic.hpp>
 #include <process/scheduler.hpp>
 
+extern "C" void sys_flush_keys();
+
 using namespace kos::lib;
 using namespace kos::common;
 using namespace kos::console;
@@ -107,6 +109,16 @@ static bool LoadAndExecuteLocked(const uint8_t* image, uint32_t size) {
     if (eh->e_phentsize != sizeof(Elf32_Phdr)) { TTY::Write((int8_t*)"ELF: phentsize mismatch\n"); return false; }
     // Load PT_LOAD segments by memcpy into their p_vaddr
     const Elf32_Phdr* ph = (const Elf32_Phdr*)(image + eh->e_phoff);
+    // Programs live below the kernel heap (0x02000000): mapping fresh frames
+    // over it would wipe kernel memory, so larger programs are refused.
+    for (uint16_t i = 0; i < eh->e_phnum; ++i) {
+        if (ph[i].p_type != PT_LOAD) continue;
+        const uint32_t end = ph[i].p_vaddr + ph[i].p_memsz;
+        if (ph[i].p_vaddr < 0x00400000u || end < ph[i].p_vaddr || end > 0x02000000u) {
+            TTY::Write((int8_t*)"ELF: program does not fit in the 16 MiB for programs (0x01000000-0x02000000)\n");
+            return false;
+        }
+    }
     for (uint16_t i = 0; i < eh->e_phnum; ++i) {
         if (ph[i].p_type != PT_LOAD) continue;
         if (ph[i].p_offset + ph[i].p_filesz > size) { TTY::Write((int8_t*)"ELF: segment exceeds image\n"); return false; }
@@ -123,6 +135,12 @@ static bool LoadAndExecuteLocked(const uint8_t* image, uint32_t size) {
         // For now, allocate fresh frames for the app segment; a more advanced loader could honor p_paddr
         for (uint32_t off = 0; off < mapSize; off += PAGE_SIZE) {
             // Proactively unmap any existing identity mappings for this page
+            // A frame left there by the previous program (anything but the
+            // boot identity mapping) is returned to the allocator first.
+            {
+                const uint32_t old = (uint32_t)Paging::GetPhys(vpage + off) & 0xFFFFF000u;
+                if (old && old != vpage + off) PMM::FreeFrame(old);
+            }
             Paging::UnmapPage(vpage + off);
             pa = PMM::AllocFrame();
             if (!pa) { TTY::Write((int8_t*)"ELF: OOM frames\n"); return false; }
@@ -325,6 +343,7 @@ static bool LoadAndExecuteLocked(const uint8_t* image, uint32_t size) {
         // asm volatile("hlt");
     }
 
+    sys_flush_keys();
     int (*entry)() = (int (*)())entryVA;
     // Transfer control to program entry and execute
     if (entry) {

@@ -1,0 +1,13 @@
+Ejemplos para kcc, el compilador de C de KOs.
+
+  cd /home/examples
+  kcc hola.c          crea hola.elf
+  ./hola uno dos      lo ejecuta
+
+hola.c     primer programa y argumentos
+adivina.c  juego: scanf, rand y time
+primos.c   criba de Eratostenes con malloc (./primos 500000)
+agenda.c   structs, qsort y ficheros
+
+kcc -h muestra las opciones. Los programas no pueden ir a /bin:
+esa carpeta es para los programas del sistema.

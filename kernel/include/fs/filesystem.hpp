@@ -40,6 +40,8 @@ namespace kos {
             // Rename or move a file or directory. Default: unsupported (-1).
             // Paths are absolute and normalized by caller.
             virtual int32_t Rename(const int8_t* src, const int8_t* dst) { (void)src; (void)dst; return -1; }
+            // Delete a regular file and free its clusters. Default: unsupported (-1).
+            virtual int32_t Remove(const int8_t* path) { (void)path; return -1; }
             // Enumerate directory entries. Calls callback for each entry.
             // Returns number of entries enumerated, or -1 on error.
             virtual int32_t EnumDir(const int8_t* path, DirEnumCallback callback, void* userdata) {

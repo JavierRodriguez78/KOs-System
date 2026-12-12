@@ -78,6 +78,12 @@ namespace kos {
             int32_t (*net_list_sockets)(void* out, int32_t max, int32_t want_tcp, int32_t want_udp, int32_t listening_only);
             // Enumerate directory entries. Calls callback for each entry. Returns count or <0 on error.
             int32_t (*enumdir)(const int8_t* path, int32_t (*callback)(const void*, void*), void* userdata);
+            // Write a file: replaces it, or appends when append != 0. Paths
+            // under /bin are refused (-2): that folder holds the system's
+            // programs. Returns bytes written or a negative error.
+            int32_t (*writefile)(const int8_t* path, const uint8_t* data, uint32_t len, int32_t append);
+            // Delete a file (not under /bin). 0 on success, negative on error.
+            int32_t (*remove)(const int8_t* path);
         };
 
         /*
@@ -188,6 +194,12 @@ namespace kos {
     // Kernel-side utilities exposed here for convenience so users can include a single header
     void SetArgs(int argc, const int8_t** argv, const int8_t* cmdline);
     void SetCwd(const int8_t* path);
+    // Read the program a shell command names into buf. A plain name runs
+    // /bin/<name>.elf; a name with a '/' (./hello, /home/hello.elf) is a path
+    // relative to the current directory, tried as given and with ".elf".
+    // Returns its size (<= 0 if not found) and its absolute path in outPath.
+    int32_t ReadProgram(const int8_t* command, uint8_t* buf, uint32_t maxLen,
+                        int8_t* outPath, uint32_t outSize);
 
     // Kernel-side helpers (if needed) to call into API
     static inline int32_t readfile(const int8_t* path, uint8_t* outBuf, uint32_t maxLen) {
