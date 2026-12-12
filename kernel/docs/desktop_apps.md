@@ -60,5 +60,6 @@ disk I/O. It is refreshed every second.
   **Resume** (C) suspend and continue a thread; **Priority +/-** (`+`/`-`)
   change its priority between High and Low.
 - Threads the system needs (main, idle, keyboard, timer) are refused, as in
-  `top`. Ending a shell that runs a program frees the turn that programs
-  share, so the other terminals can run programs again.
+  `top`. Ending a shell that runs a program frees that program's memory
+  (see [processes.md](processes.md)); its terminal window stays open but no
+  longer answers.

@@ -115,6 +115,13 @@ is now `[gs fs es ds][pusha][vector][eip cs eflags]`. The nesting depth of
 hardware interrupts is per CPU (`PerCpu::irq_depth`). The local-APIC timer
 is acknowledged with a local-APIC EOI, and PIC interrupts with the PIC.
 
+A switch to a thread of another program also changes the page directory.
+The scheduler only records it (`PerCpu::pending_cr3`, offset 40) and builds
+the resumed thread's frame in a per-CPU buffer (`PerCpu::staged_frame`,
+offset 44). The stub loads CR3 after it leaves the old stack, switches to the
+new one and copies the frame there: either stack may be private memory of its
+program (see [processes.md](processes.md)).
+
 ### TLB
 
 Every program has its own page directory (see `docs/processes.md`); a
@@ -137,7 +144,7 @@ code (`app_ifconfig`). A `static_assert` keeps it within that space.
 | `arch/x86/hardware/cpu/smp.hpp/.cpp` | Discovery, per-CPU data, local APIC, AP start-up, spinlock |
 | `arch/x86/hardware/cpu/ap_trampoline.s` | Real-mode to protected-mode start-up code for the APs |
 | `src/process/scheduler.cpp` | Multi-CPU scheduler, `kos_int_finish` |
-| `arch/x86/hardware/interrupts/interruptstubs.s` | Re-entrant stubs, vector `0x40` |
+| `arch/x86/hardware/interrupts/interruptstubs.s` | Re-entrant stubs, vector `0x40`, CR3 and frame hand-over on a switch |
 | `src/process/timer.cpp` | `CpuTimerHandler` (AP tick) |
 | `src/lib/syscall_table_init.cpp` | `kos_cpu_*`, `kos_thread_*`, ending a program's workers |
 | `application/smpbench.c` | Parallel prime counting benchmark |

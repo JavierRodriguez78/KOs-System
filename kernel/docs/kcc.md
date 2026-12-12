@@ -112,9 +112,11 @@ Programs are linked at 0x01000000 and must end below 0x02000000, where the
 kernel heap starts: that 16 MiB region is private to each program, and the
 ELF loader refuses larger ones. (The read-only page of file headers the linker
 puts at 0x00FFF000 is not loaded.) The file itself must be
-under 256 KB (the shells' load buffer). Keys typed before a program starts are
-discarded, so input typed during a long compilation does not leak into the
-next program.
+under 256 KB (the load buffer each run allocates). Keys typed before a program
+starts are discarded, so input typed during a long compilation does not leak
+into the next program. Every terminal has its own key queue: a program only
+reads the keys typed in its own terminal, and programs in other terminals keep
+running meanwhile.
 
 ## The language
 

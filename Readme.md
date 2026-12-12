@@ -16,7 +16,7 @@
 
 ---
 
-KOs-System is a learning project: a monolithic kernel that boots through GRUB, brings up its own memory management, interrupt handling, preemptive scheduler and drivers, and ends in a small graphical desktop with a login screen, windows, a taskbar and a shell that runs ELF programs from a FAT32 disk.
+KOs-System is a learning project: a monolithic kernel that boots through GRUB, brings up its own memory management, interrupt handling, a preemptive multiprocessor scheduler and drivers, and ends in a small graphical desktop with a login screen, windows, a taskbar and terminals that run ELF programs from a FAT32 disk, several at the same time, each in its own memory. It even ships a C compiler and an IDE, so you can write, build and run programs inside KOs itself.
 
 It is not intended for production use. It is meant to be read, run, broken and improved.
 
@@ -48,13 +48,16 @@ It is not intended for production use. It is meant to be read, run, broken and i
 - Multiboot 1 (text mode) and Multiboot 2 (graphics mode) boot through GRUB.
 - GDT, IDT, PIC remapping, exception diagnostics and a PIT-driven system tick (100 Hz).
 - Physical memory manager (bitmap), paging and a kernel heap.
+- **One address space per program**: every program gets its own page directory, with a private 16 MiB program region and its own arguments and working directory, so programs in different terminals run at the same time.
+- **SMP**: all the CPUs QEMU provides (up to 16) are started through ACPI/MADT and the local APIC, and run threads.
 - Boot stages with timing summary, kernel panic handling and a serial console for logs.
 
 ### Processes and multitasking
 - **Preemptive priority scheduler** with real context switches: the timer preempts, and `yield`, `sleep`, `block` and `exit` switch through a software interrupt.
-- Five priority levels with time slices, plus an idle thread that halts the CPU.
+- Five priority levels with time slices, plus an idle thread per CPU that halts it.
 - Threads, mutexes, semaphores, condition variables, pipes and message queues.
-- ELF32 loader: programs in `/bin/*.elf` run from the shell or as spawned processes.
+- ELF32 loader: programs in `/bin/*.elf` run from the shell or as spawned processes. Programs can start other programs (`system()`), create worker threads that run on any CPU, and their memory is freed when they end or are ended.
+- Per-terminal key queues and a locked filesystem, so concurrent programs do not get in each other's way.
 
 ### Drivers
 - PS/2 keyboard and mouse, including the **VMware absolute pointer** (the mouse stays in sync with the host cursor under QEMU).
@@ -64,14 +67,15 @@ It is not intended for production use. It is meant to be read, run, broken and i
 
 ### Desktop
 - Compositor with a 1280×800 default mode, double buffering and redraws only when something changes.
-- Login screen, movable windows, a taskbar and an application menu fed by `.desktop` files.
-- Built-in apps: process monitor, hardware dashboard, file browser and clock.
+- Login screen, movable windows, a taskbar and an application launcher fed by `.desktop` files (mouse or keyboard).
+- Built-in apps: **IDE** for C programs, **process monitor** (per-CPU meters, sortable thread list, end/stop/resume/priority), hardware dashboard, file browser and clock.
 - Desktop widgets: CPU/memory load with history graphs, and network status (interface, link, DHCP/static, IP/prefix, gateway, MAC and DNS).
 - Graphical terminal with scrollback (PageUp/PageDown).
 
 ### Shell and userland
 - Shell with the same prompt and commands in text and graphics mode; system commands run in their own threads.
-- Userland programs: `ls`, `cat`, `echo`, `pwd`, `cd`, `mkdir`, `mv`, `tree`, `free`, `date`, `top`, `lscpu`, `lshw`, `ifconfig`, `ping`, `traceroute`, `ss`, `reboot`, `shutdown` and more.
+- Userland programs: `ls`, `cat`, `echo`, `pwd`, `cd`, `mkdir`, `mv`, `rm`, `tree`, `free`, `date`, `top` (htop-like, per-CPU), `lscpu`, `lshw`, `ifconfig`, `ping`, `traceroute`, `ss`, `smpbench`, `reboot`, `shutdown` and more.
+- **`kcc`**, a C compiler that runs inside KOs and writes ELF programs, and **`ide`**, a text-mode editor that compiles and runs them.
 - Kernel services: user accounts and login, journal, network manager (IPv4, ARP, ICMP, UDP, DNS), init daemon with `services.cfg`.
 
 ## Quick start with Docker
@@ -105,6 +109,8 @@ Pass them on the command line, for example `make docker-run VGA=std MEM=1024`.
 |---|---|---|
 | `VGA` | `vmware` | Graphics card: `vmware` (VMware SVGA backend, hardware cursor) or `std` (plain VGA, CPU compositor). |
 | `MEM` | `512` | Guest RAM in MB. |
+| `CPUS` | `4` | Processors for the guest (1 to 16). |
+| `NET` | `user` | `tap` uses a routed NAT instead of QEMU user-mode networking, so `traceroute` shows real hops (needs `NET_ADMIN` and `/dev/net/tun`). |
 | `PERSIST` | `0` | `1` keeps the data disk in the Docker volume `kos-data`, so files survive restarts. With `0` every run starts from a clean disk. |
 | `KVM` | `0` | `1` passes `/dev/kvm` to QEMU. Experimental: boot currently hangs in the e1000 driver under KVM, so TCG is the default. |
 | `NOVNC_PORT` | `6080` | Host port for the browser client. |
@@ -177,6 +183,8 @@ cmake --build build --target qemu-gtk
 | `qemu-inbound-test` | Headless | Forwards host port 5555 (TCP/UDP) for network tests. |
 | `debug` / `gdb` | SDL window | Start halted with a GDB stub; `gdb` also attaches GDB. |
 
+QEMU gets 4 CPUs by default; change it with `cmake -S . -B build -DKOS_CPUS=8` (1 to 16).
+
 The GRUB menu offers three entries: **graphic mode** (default), **graphic mode (debug)** and **text mode**.
 
 ## Using KOs
@@ -193,8 +201,11 @@ On the login screen press <kbd>Tab</kbd> to move to the password field and <kbd>
 ### Desktop
 
 - The taskbar lists open windows; click one to focus, minimize or restore it.
-- <kbd>+</kbd> opens a new terminal, <kbd>A</kbd> opens the application menu and <kbd>R</kbd> reboots.
+- <kbd>+</kbd> opens a new terminal, <kbd>A</kbd> opens the application launcher and <kbd>R</kbd> reboots.
+- The launcher opens an entry with a click, or with the arrows (or its first letter) and <kbd>Enter</kbd>; <kbd>Esc</kbd> or a click outside closes it. Entries come from `/usr/share/desktop/*.desktop` ([desktop apps](kernel/docs/desktop_apps.md)).
 - The terminal starts minimized: click **Shell** in the taskbar.
+- Every terminal runs its own programs: start `top` in one and keep working in another. Keys go only to the program of the terminal you type in.
+- The **Process Monitor** shows every thread with its CPU, core, time, stack and disk I/O; select one to end, stop, resume it or change its priority.
 
 ### Shell
 
@@ -210,7 +221,18 @@ root@kos:/# threads       # every thread with its state and priority
 
 Any command that is not built in runs `/bin/<command>.elf` from the data disk. To add your own program, drop a C file in `kernel/application/`, register it in `kernel/cmake/CMakeLists.txt` and rebuild the `diskimg` target.
 
-Further reading: [networking](kernel/docs/networking.md), [user management](kernel/docs/user_management.md) and [boot stages](kernel/docs/boot_stages.md).
+### Writing C programs inside KOs
+
+```text
+root@kos:/# cd home
+root@kos:/home# kcc hola.c          # writes hola.elf next to the source
+root@kos:/home# ./hola
+root@kos:/home# ide hola.c          # editor: F5 compiles, F9 runs
+```
+
+The desktop **IDE** (launcher, or open a `.c` file from the file browser) does the same in a window: **Compile** (F5) shows the errors and jumps to the first one, **Run** (F9) runs the program in a terminal. Examples live in `/home/examples`. `/bin` is reserved for system programs. See [kcc](kernel/docs/kcc.md).
+
+Further reading: [programs and their memory](kernel/docs/processes.md), [multiprocessor support](kernel/docs/smp.md), [desktop apps](kernel/docs/desktop_apps.md), [kcc and the IDE](kernel/docs/kcc.md), [networking](kernel/docs/networking.md), [user management](kernel/docs/user_management.md) and [boot stages](kernel/docs/boot_stages.md).
 
 ## Debugging
 
@@ -236,11 +258,12 @@ KOs-System/
 ├── Makefile                 Docker helpers (make docker-*)
 ├── CMakeLists.txt           Top-level CMake entry point
 ├── docker/                  Dockerfile and QEMU entrypoint
-├── disk/                    Files copied into disk.img (/bin, /etc, /usr/share/desktop)
+├── disk/                    Files copied into disk.img (/bin, /etc, /home, /usr/share/desktop)
 ├── docs/media/              Logo and screenshots
 └── kernel/
-    ├── arch/x86/            Boot files, GDT, interrupts, PIC, RTC
-    ├── application/         Userland programs built as /bin/*.elf
+    ├── arch/x86/            Boot files, GDT, interrupts, PIC, RTC, SMP (local APIC, AP start-up)
+    ├── application/         Userland programs built as /bin/*.elf (including kcc and ide)
+    ├── docs/                Design notes (processes, SMP, kcc, desktop apps, networking...)
     ├── cmake/               Build definition (targets, apps, ISO, QEMU)
     ├── include/             Kernel headers
     └── src/
@@ -248,11 +271,11 @@ KOs-System/
         ├── drivers/         Keyboard, mouse, ATA, GPU, network, USB, VGA
         ├── fs/              FAT16 / FAT32
         ├── graphics/        Framebuffer, compositor, terminal
-        ├── memory/          PMM, paging, heap
+        ├── memory/          PMM, paging and per-program address spaces, heap
         ├── net/             Ethernet, ARP, IPv4, ICMP, UDP, DNS
-        ├── process/         Scheduler, threads, sync, pipes, message queues
+        ├── process/         Multi-CPU scheduler, threads, sync, pipes, message queues
         ├── services/        Service manager, window manager, users, network
-        └── ui/              Widgets, login screen, cursor, input
+        └── ui/              Widgets, login screen, launcher, IDE, process monitor
 ```
 
 ## Roadmap
@@ -266,10 +289,12 @@ KOs-System/
 - [x] Preemptive multitasking
 - [x] Graphical desktop with login, windows and shell
 - [x] ELF loader and userland programs
-- [ ] User mode (ring 3) and per-process address spaces
+- [x] SMP support
+- [x] Per-program address spaces and programs running side by side
+- [x] C compiler (kcc) and IDE inside KOs
+- [ ] User mode (ring 3) and memory protection between kernel and programs
 - [ ] Complete e1000 TX/RX and a TCP stack
 - [ ] Full USB stack
-- [ ] SMP support
 
 ## Contributing
 

@@ -66,3 +66,25 @@ keep their own state.
 - Frames: the physical allocator and the paging code take spinlocks with
   interrupts off.
 - Output capture (`TTY::BeginCapture`) is per thread.
+
+## Files
+
+| File | Role |
+|------|------|
+| `src/memory/paging.cpp`, `include/memory/paging.hpp` | `AddressSpace`: page directories per program, kernel changes copied into each |
+| `src/memory/pmm.cpp` | Frame allocator lock, `AllocLowFrame` for page tables |
+| `src/lib/elfloader.cpp` | Loads a program into a new space, kernel stack for nested runs |
+| `src/process/scheduler.cpp` | `Thread::page_dir` on every switch, freeing spaces when threads are reaped |
+| `arch/x86/hardware/interrupts/interruptstubs.s` | CR3 load and frame copy between the two stacks |
+| `src/lib/sysapi.cpp` | Arguments and directory in the API page, key queue per terminal, `RunCommand` |
+| `src/lib/syscall_table_init.cpp` | Worker threads per program |
+| `src/fs/filesystem.cpp` | `LockedFilesystem` |
+
+## Known limits
+
+- Each program has 16 MiB (0x01000000-0x02000000) and its file must be under
+  256 KB.
+- Programs run in ring 0: they cannot overwrite each other by accident, but
+  this is not protection against a malicious program.
+- A shell ended from the process monitor leaves its terminal window open but
+  frozen.
