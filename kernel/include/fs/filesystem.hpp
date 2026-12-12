@@ -49,6 +49,31 @@ namespace kos {
             }
         };
         extern Filesystem* g_fs_ptr;
+
+        // The mounted filesystem behind one lock: programs in several
+        // terminals (and desktop windows) use the disk at the same time, and
+        // the FAT drivers keep shared buffers. The lock is recursive, so a
+        // directory listing's callback may read files.
+        class LockedFilesystem : public Filesystem {
+        public:
+            explicit LockedFilesystem(Filesystem* inner = nullptr) : inner_(inner) {}
+            void SetInner(Filesystem* inner) { inner_ = inner; }
+            bool Mount() override;
+            void ListRoot() override;
+            void DebugInfo() override;
+            void ListDir(const int8_t* path) override;
+            bool DirExists(const int8_t* path) override;
+            int32_t ReadFile(const int8_t* path, uint8_t* outBuf, uint32_t maxLen) override;
+            int32_t WriteFile(const int8_t* path, const uint8_t* data, uint32_t len) override;
+            int32_t Mkdir(const int8_t* path, int32_t parents) override;
+            int32_t Rename(const int8_t* src, const int8_t* dst) override;
+            int32_t Remove(const int8_t* path) override;
+            int32_t EnumDir(const int8_t* path, DirEnumCallback callback, void* userdata) override;
+        private:
+            Filesystem* inner_;
+        };
+        // Mounts `fs` behind the lock as g_fs_ptr
+        void SetMountedFilesystem(Filesystem* fs);
         // ...existing code...
     }
 }

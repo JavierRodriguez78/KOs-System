@@ -1,4 +1,5 @@
 #include <process/scheduler.hpp>
+#include <memory/paging.hpp>
 #include <process/thread.h>
 #include <process/thread_manager.hpp>
 #include <memory/heap.hpp>
@@ -205,6 +206,17 @@ void Scheduler::SetSliceFor(Thread* task) {
     }
 }
 
+// The address space of `t` is loaded by the interrupt stub once it leaves the
+// current thread's stack (see PerCpu::pending_cr3).
+static void PrepareSpace(uint32_t cpu, Thread* t) {
+    const uint32_t want = t->page_dir ? t->page_dir : kos::memory::AddressSpace::KernelDirectory();
+    uint32_t cur;
+    asm volatile("mov %%cr3, %0" : "=r"(cur));
+    cur &= 0xFFFFF000u;
+    if (!smp::g_percpu_ready) { kos::memory::AddressSpace::Activate(t->page_dir); return; }
+    smp::g_cpus[cpu].pending_cr3 = (cur != want) ? want : 0;
+}
+
 // Switch this CPU from its current task (interrupted at `esp`) to `next`
 // (already removed from the ready queue). The caller holds the lock and has
 // set the current task's state: RUNNING means "put back in the ready queue".
@@ -229,6 +241,7 @@ uint32_t Scheduler::SwitchTo(Thread* next, uint32_t esp, uint32_t cpu) {
     next->last_cpu = (uint8_t)cpu;
     SetSliceFor(next);
     smp::SyncTlb(smp::g_cpus[cpu]);
+    PrepareSpace(cpu, next);
     return RestoreContextToInterrupt(&next->context);
 }
 
@@ -337,6 +350,8 @@ uint32_t Scheduler::OnYieldInterrupt(uint32_t esp) {
             // Nothing else can run: wait here (on the dead task's stack) for
             // a wake-up. With no current task the timer only keeps time.
             current_task[cpu] = nullptr;
+            // Off its program's memory: that may be freed once it is reaped
+            kos::memory::AddressSpace::Activate(0);
             for (;;) {
                 UnlockKeepIrqOff();
                 asm volatile("sti; hlt; cli" ::: "memory");
@@ -351,6 +366,7 @@ uint32_t Scheduler::OnYieldInterrupt(uint32_t esp) {
                     n->last_cpu = (uint8_t)cpu;
                     SetSliceFor(n);
                     smp::SyncTlb(smp::g_cpus[cpu]);
+                    PrepareSpace(cpu, n);
                     smp::g_cpus[cpu].release = cur;    // reaped once off its stack
                     esp = RestoreContextToInterrupt(&n->context);
                     Unlock(f);
@@ -581,6 +597,11 @@ void Scheduler::ReapZombies() {
             if (!z) return;
         }
         if (g_thread_manager) g_thread_manager->OnThreadTerminated(z->task_id);
+        // Its program's memory goes when no thread is left in it
+        const uint32_t pd = z->page_dir;
+        z->page_dir = 0;
+        if (pd) kos::memory::AddressSpace::Release(pd);
+        kos::memory::AddressSpace::ReleaseOwnedBy(z->task_id);
         ThreadFactory::DestroyThread(z);
     }
 }
@@ -663,10 +684,21 @@ void Scheduler::SaveContextFromInterrupt(CPUContext* context, uint32_t esp) {
     context->ss = context->ds; // Kernel data segment
 }
 
+// Frames of threads about to resume, one per CPU (see PerCpu::staged_frame)
+static uint32_t s_frame_stage[smp::kMaxCpus][kFrameWords];
+
 uint32_t Scheduler::RestoreContextToInterrupt(CPUContext* context) {
     // Allocate space for interrupt stack frame
     uint32_t new_esp = context->esp - kFrameWords * sizeof(uint32_t);
     uint32_t* stack = (uint32_t*)new_esp;
+    // The thread's stack may be private memory of its program, mapped only
+    // once its page directory is loaded: the frame is built here and the
+    // interrupt stub copies it onto the stack after the switch.
+    if (smp::g_percpu_ready) {
+        const uint32_t cpu = smp::CurrentCpu();
+        stack = s_frame_stage[cpu];
+        smp::g_cpus[cpu].staged_frame = stack;
+    }
     
     // Set up segment registers (will be popped by interrupt return stub).
     // %gs selects the per-CPU data of the CPU the thread resumes on.

@@ -263,7 +263,7 @@ bool start_ap(uint32_t cpu) {
     TrampolineData* d = (TrampolineData*)(kTrampoline + (uint32_t)(ap_tr_data - ap_trampoline_start));
     uint32_t v;
     asm volatile("mov %%cr0, %0" : "=r"(v)); d->cr0 = v;
-    asm volatile("mov %%cr3, %0" : "=r"(v)); d->cr3 = v;
+    d->cr3 = kos::memory::AddressSpace::KernelDirectory();   // not a program's
     asm volatile("mov %%cr4, %0" : "=r"(v)); d->cr4 = v;
     d->stack = (uint32_t)top;
     d->jump_offset = (uint32_t)&ap_main;

@@ -50,7 +50,7 @@ bool ScanAndMountFilesystems()
         if (cands[i].fs32->Mount()) {
             Logger::LogKV("FAT32 mounted on", cands[i].name);
             Logger::LogStatus("Filesystem ready", true);
-            g_fs_ptr = cands[i].fs32;
+            SetMountedFilesystem(cands[i].fs32);
             return true;
         } else {
             Logger::LogKV("Not FAT32 at", cands[i].name);
@@ -58,7 +58,7 @@ bool ScanAndMountFilesystems()
             if (cands[i].fs16->Mount()) {
                 Logger::LogKV("FAT16 mounted on", cands[i].name);
                 Logger::LogStatus("Filesystem ready", true);
-                g_fs_ptr = cands[i].fs16;
+                SetMountedFilesystem(cands[i].fs16);
                 return true;
             }
         }

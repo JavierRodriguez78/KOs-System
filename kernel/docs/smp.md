@@ -117,10 +117,11 @@ is acknowledged with a local-APIC EOI, and PIC interrupts with the PIC.
 
 ### TLB
 
-Programs are loaded at the same virtual address with new physical frames
-each time. Every mapping change bumps `smp::g_tlb_generation`. A CPU whose
-TLB is older reloads CR3 before it runs another thread (and at each tick),
-so workers never see the previous program's pages.
+Every program has its own page directory (see `docs/processes.md`); a
+thread switch to another program loads it. Every mapping change bumps
+`smp::g_tlb_generation`. A CPU whose TLB is older reloads CR3 before it runs
+another thread (and at each tick), so a program's workers on other CPUs see
+its new pages.
 
 ### Syscall table
 

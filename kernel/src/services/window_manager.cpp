@@ -1446,6 +1446,11 @@ void WindowManager::Tick() {
         if (s_idle_ticks >= 150) { // ~5 seconds at 30Hz
             s_idle_ticks = 0;
             auto& ps2 = kos::drivers::ps2::PS2Controller::Instance();
+            // The controller's replies (config byte 0x43, ACKs) arrive in the
+            // keyboard's data port: with interrupts on, the keyboard handler
+            // took them for keys (0x43 is F9). Nothing else reads it meanwhile.
+            uint32_t irqFlags;
+            asm volatile("pushfl; popl %0; cli" : "=r"(irqFlags) :: "memory");
 
             // Ensure both PS/2 ports are enabled
             ps2.WaitWrite(); ps2.WriteCommand(0xAE); // enable keyboard port
@@ -1478,6 +1483,7 @@ void WindowManager::Tick() {
                     break;
                 }
             }
+            asm volatile("pushl %0; popfl" :: "r"(irqFlags) : "memory", "cc");
         }
     }
 

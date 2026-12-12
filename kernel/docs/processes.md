@@ -1,0 +1,68 @@
+# Programs and their memory
+
+Every program (an ELF from `/bin` or built by kcc) runs in its own address
+space, so programs in different terminals run at the same time: `top` in one
+terminal, a kcc build in another and a build in the desktop IDE do not wait
+for each other.
+
+## Address spaces
+
+`kos::memory::AddressSpace` (in `memory/paging.hpp`) is a page directory per
+program. It shares the kernel's page tables, except for:
+
+- the program region, 0x01000000-0x02000000 (16 MiB), with page tables of its
+  own that start empty. Every program is linked at 0x01000000, and each one
+  gets its own frames there;
+- the first page table, which it copies, so that the API page at 0x0007F000
+  is private: it holds the program's arguments (`argc`/`argv`), command line
+  and working directory after the function table.
+
+A new program starts with a copy of its caller's API page. When it ends, its
+working directory goes back to the caller (that is how `cd`, a program, changes
+the shell's directory). `ApiTable::run` keeps the caller's arguments and
+directory as they were.
+
+The kernel's own changes reach every program at once: a new kernel page table
+(the heap grows) is copied into every directory, and changes to the first table
+are copied into each private copy. Page directories and tables come from the
+frames below 16 MiB (`PMM::AllocLowFrame`), which every address space maps
+one-to-one; other memory is handed out from above 16 MiB first.
+
+A thread records its address space in `Thread::page_dir` (0 = the kernel's).
+A thread switch to another program loads its directory in the interrupt stub,
+after it leaves the old thread's stack and before it uses the new one: either
+one may be private memory of its program (kcc runs on a 512 KiB stack in its
+own data). For the same reason the scheduler builds the resumed thread's
+interrupt frame in a per-CPU buffer (`PerCpu::staged_frame`), and the stub
+copies it onto the new stack.
+
+## Lifetime
+
+`ELFLoader::LoadAndExecute` creates the space, switches the calling thread into
+it, loads and runs the program, and switches back. References keep a space
+alive:
+
+- each thread in it (app worker threads, `thread_create`, inherit their
+  creator's space);
+- the program while it runs. That reference also holds the caller's space.
+
+When the program returns, its workers are ended and its memory is freed as soon
+as the last of them is gone. If the thread running a program is ended (process
+monitor, `top`), reaping it drops all of these references, so its memory and
+its caller's go back too.
+
+A thread that sets arguments or a directory (shells, the IDE's build thread)
+gets a space of its own with only the API page, so shells in several terminals
+keep their own state.
+
+## Shared state
+
+- Keys: every terminal has its own queue. Keys typed in a terminal's window go
+  to the program running there; `key_poll` reads the queue of the calling
+  thread's terminal (workers are bound to their creator's terminal). Programs
+  without a terminal share one queue.
+- Files: the mounted filesystem sits behind a lock (`fs::LockedFilesystem`),
+  recursive and dropped if its holder is ended.
+- Frames: the physical allocator and the paging code take spinlocks with
+  interrupts off.
+- Output capture (`TTY::BeginCapture`) is per thread.

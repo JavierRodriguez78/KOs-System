@@ -1,4 +1,6 @@
 #include <lib/elfloader.hpp>
+#include <lib/stdio.hpp>
+#include <lib/sysapi.hpp>
 #include <console/tty.hpp>
 #include <console/logger.hpp>
 #include <lib/string.hpp>
@@ -46,142 +48,130 @@ struct Elf32_Phdr {
 static const uint32_t PT_LOAD = 1;
 static const uint16_t EM_386 = 3;
 
-// Every ELF app is linked at the same address and runs in the single kernel
-// address space, so only one thread may have an image loaded at a time.
-// Re-entry from the owning thread (an app exec'ing another) is allowed.
+// Every ELF app is linked at the same address (0x01000000) but runs in its
+// own address space: programs in different terminals run at the same time,
+// and a program that starts another one keeps its memory untouched.
 namespace {
-    volatile uint32_t s_elf_owner = 0;   // thread id, 0 = free
-    uint32_t s_elf_depth = 0;
+    using kos::process::Thread;
 
-    uint32_t CurrentThreadId() {
+    Thread* CurrentThread() {
         auto* sch = kos::process::g_scheduler;
-        auto* t = sch ? sch->GetCurrentTask() : nullptr;
-        return t ? t->task_id : 0xFFFFFFFFu;
+        return sch ? sch->GetCurrentTask() : nullptr;
     }
 
-    void AcquireElfSlot() {
-        const uint32_t me = CurrentThreadId();
-        for (;;) {
-            // A program whose thread was ended (top, process monitor) never
-            // gave the slot back: it is free again.
-            const uint32_t owner = s_elf_owner;
-            const bool owner_gone = owner && owner != me && kos::process::g_scheduler &&
-                                    !kos::process::g_scheduler->IsAlive(owner);
-            uint32_t flags;
-            asm volatile("pushfl; popl %0; cli" : "=r"(flags) :: "memory");
-            bool ok = false;
-            if (owner_gone && s_elf_owner == owner) { s_elf_owner = 0; s_elf_depth = 0; }
-            if (s_elf_owner == 0 || s_elf_owner == me) {
-                s_elf_owner = me;
-                ++s_elf_depth;
-                ok = true;
-            }
-            asm volatile("pushl %0; popfl" :: "r"(flags) : "memory", "cc");
-            if (ok) return;
-            kos::process::SchedulerAPI::SleepThread(10);
-        }
-    }
-
-    void ReleaseElfSlot() {
+    // Moves the calling thread into `pd` (0 = the kernel's) at once.
+    void SwitchThreadSpace(Thread* self, uint32_t pd) {
         uint32_t flags;
         asm volatile("pushfl; popl %0; cli" : "=r"(flags) :: "memory");
-        if (s_elf_depth > 0 && --s_elf_depth == 0) s_elf_owner = 0;
+        self->page_dir = pd;
+        AddressSpace::Activate(pd);
         asm volatile("pushl %0; popfl" :: "r"(flags) : "memory", "cc");
     }
 }
 
-static bool LoadAndExecuteLocked(const uint8_t* image, uint32_t size);
+static bool LoadAndExecuteLocked(const uint8_t* image, uint32_t size, int32_t* exitCode);
 
-void (*kos::lib::g_app_exit_hook)() = nullptr;
+void (*kos::lib::g_app_exit_hook)(uint32_t) = nullptr;
 
-// Programs are mapped somewhere in [kAppLo, kAppHi). A page there that maps to
-// a frame other than its own address belongs to a loaded program (the rest is
-// the boot identity mapping).
-namespace {
-    const uint32_t kAppLo = 0x00400000u;
-    const uint32_t kAppHi = 0x02000000u;
-    int32_t s_last_exit = 0;
-
-    // The pages of a program that is waiting for the program it started.
-    struct ParkedProgram {
-        uint32_t* pages = nullptr;   // (va, frame | flags) pairs
-        uint32_t count = 0;
-    };
-
-    inline uint32_t ProgramFrame(uint32_t va) {
-        const uint32_t pa = (uint32_t)Paging::GetPhys(va) & 0xFFFFF000u;
-        return (pa && pa != va) ? pa : 0;
-    }
-
-    // Unmaps the caller's pages, keeping their frames, so the new program
-    // gets its own memory at the same addresses.
-    bool ParkProgram(ParkedProgram& p) {
-        uint32_t n = 0;
-        for (uint32_t va = kAppLo; va < kAppHi; va += PAGE_SIZE) if (ProgramFrame(va)) ++n;
-        p.count = 0;
-        // (the kernel's delete does not free: use the heap directly)
-        p.pages = n ? (uint32_t*)Heap::Alloc(n * 2 * sizeof(uint32_t), 8) : nullptr;
-        if (n && !p.pages) return false;
-        for (uint32_t va = kAppLo; va < kAppHi; va += PAGE_SIZE) {
-            const uint32_t pa = ProgramFrame(va);
-            if (!pa) continue;
-            p.pages[p.count * 2] = va;
-            p.pages[p.count * 2 + 1] = pa | (Paging::GetFlags(va) & (Paging::Present | Paging::RW | Paging::User));
-            ++p.count;
-            Paging::UnmapPage(va);
-        }
-        Paging::FlushAll();
-        return true;
-    }
-
-    // Returns every page a program left mapped to the allocator.
-    void ReleaseProgramMemory() {
-        for (uint32_t va = kAppLo; va < kAppHi; va += PAGE_SIZE) {
-            const uint32_t pa = ProgramFrame(va);
-            if (!pa) continue;
-            PMM::FreeFrame(pa);
-            Paging::UnmapPage(va);
-        }
-        Paging::FlushAll();
-    }
-
-    // Frees the finished program's memory and maps the caller's pages back.
-    void UnparkProgram(ParkedProgram& p) {
-        ReleaseProgramMemory();
-        for (uint32_t i = 0; i < p.count; ++i) {
-            const uint32_t e = p.pages[i * 2 + 1];
-            Paging::MapPage(p.pages[i * 2], e & 0xFFFFF000u, e & 0xFFFu);
-        }
-        Paging::FlushAll();
-        if (p.pages) Heap::Free(p.pages);
-        p.pages = nullptr; p.count = 0;
-    }
+int32_t ELFLoader::LastExitCode() {
+    Thread* self = CurrentThread();
+    return self ? self->last_exit : -1;
 }
 
-int32_t ELFLoader::LastExitCode() { return s_last_exit; }
+bool ELFLoader::EnsureThreadSpace() {
+    Thread* self = CurrentThread();
+    auto* sch = kos::process::g_scheduler;
+    if (!self || !sch || !sch->IsSchedulingEnabled()) return false;
+    if (self->page_dir) return true;
+    const uint32_t pd = AddressSpace::Create();    // its one reference is the thread's
+    if (!pd) return false;
+    SwitchThreadSpace(self, pd);
+    return true;
+}
+
+namespace {
+    struct LaunchArgs {
+        const uint8_t* image;
+        uint32_t size;
+        bool ok;
+    };
+
+    void LoadAndExecuteHere(LaunchArgs* a) {
+        Thread* self = CurrentThread();
+        const uint32_t parent = self->page_dir;
+        const uint32_t pd = AddressSpace::Create();     // the running program's reference
+        if (!pd) { TTY::Write((int8_t*)"ELF: out of memory\n"); a->ok = false; return; }
+        // While the program runs, the space also carries the thread's reference to
+        // the caller's memory: if the thread is ended, both are let go.
+        AddressSpace::SetOwner(pd, self->task_id, parent);
+        AddressSpace::Retain(pd);                       // the thread's reference
+        SwitchThreadSpace(self, pd);
+
+        int32_t code = -1;
+        a->ok = LoadAndExecuteLocked(a->image, a->size, &code);
+
+        // A program that changed directory (cd) leaves it to its caller
+        int8_t cwd[128];
+        const int8_t* now = kos::sys::table()->cwd;
+        uint32_t n = 0;
+        if (now) for (; now[n] && n + 1 < sizeof(cwd); ++n) cwd[n] = now[n];
+        cwd[n] = 0;
+
+        SwitchThreadSpace(self, parent);
+        AddressSpace::Release(pd);
+        if (n) kos::sys::SetCwd(cwd);
+        self->last_exit = code;
+        // Its worker threads end with it; the memory goes with the last of them
+        if (g_app_exit_hook) g_app_exit_hook(pd);
+        AddressSpace::SetOwner(pd, 0, 0);
+        AddressSpace::Release(pd);
+    }
+
+    void LoadAndExecuteTrampoline(LaunchArgs* a) { LoadAndExecuteHere(a); }
+}
+
+// fn(arg) on the stack whose top is `top`; back on the caller's stack after.
+extern "C" void kos_call_on_stack(uint32_t top, void (*fn)(void*), void* arg);
+asm(".text\n"
+    ".globl kos_call_on_stack\n"
+    "kos_call_on_stack:\n"
+    "    pushl %ebp\n"
+    "    movl %esp, %ebp\n"
+    "    movl 8(%ebp), %eax\n"
+    "    andl $0xFFFFFFF0, %eax\n"
+    "    movl 12(%ebp), %ecx\n"
+    "    movl 16(%ebp), %edx\n"
+    "    movl %eax, %esp\n"
+    "    subl $12, %esp\n"
+    "    pushl %edx\n"
+    "    call *%ecx\n"
+    "    movl %ebp, %esp\n"
+    "    popl %ebp\n"
+    "    ret\n");
 
 bool ELFLoader::LoadAndExecute(const uint8_t* image, uint32_t size) {
-    AcquireElfSlot();
-    // A program starting another one (exec/run): its memory is put aside while
-    // the other program runs and comes back when it returns.
-    ParkedProgram parked;
-    const bool nested = s_elf_depth > 1;
-    if (nested && !ParkProgram(parked)) {
-        ReleaseElfSlot();
-        TTY::Write((int8_t*)"ELF: out of memory\n");
-        return false;
+    if (!CurrentThread()) { TTY::Write((int8_t*)"ELF: programs run in a thread\n"); return false; }
+    uint32_t esp;
+    asm volatile("mov %%esp, %0" : "=r"(esp));
+    if (esp < AddressSpace::kProgramBase || esp >= AddressSpace::kProgramEnd) {
+        LaunchArgs a = { image, size, false };
+        LoadAndExecuteHere(&a);
+        return a.ok;
     }
-    s_last_exit = -1;
-    bool ok = LoadAndExecuteLocked(image, size);
-    if (g_app_exit_hook) g_app_exit_hook();
-    // The program's memory goes back at once (its worker threads are gone)
-    if (nested) UnparkProgram(parked);
-    else ReleaseProgramMemory();
-    ReleaseElfSlot();
+    // Called from a program running on a stack of its own memory (kcc does
+    // that), which the new program cannot see: go on on a kernel stack.
+    const uint32_t kStack = 64 * 1024;
+    uint8_t* block = (uint8_t*)Heap::Alloc(kStack + sizeof(LaunchArgs), 16);
+    if (!block) { TTY::Write((int8_t*)"ELF: out of memory\n"); return false; }
+    LaunchArgs* a = (LaunchArgs*)(block + kStack);
+    a->image = image; a->size = size; a->ok = false;
+    kos_call_on_stack((uint32_t)block + kStack, (void (*)(void*))&LoadAndExecuteTrampoline, a);
+    const bool ok = a->ok;
+    Heap::Free(block);
     return ok;
 }
 
-static bool LoadAndExecuteLocked(const uint8_t* image, uint32_t size) {
+static bool LoadAndExecuteLocked(const uint8_t* image, uint32_t size, int32_t* exitCode) {
     if (!image || size < sizeof(Elf32_Ehdr)) { TTY::Write((int8_t*)"ELF: too small\n"); return false; }
     const Elf32_Ehdr* eh = (const Elf32_Ehdr*)image;
     if (!(eh->e_ident[0] == 0x7F && eh->e_ident[1] == 'E' && eh->e_ident[2] == 'L' && eh->e_ident[3] == 'F')) { TTY::Write((int8_t*)"ELF: bad magic\n"); return false; }
@@ -197,16 +187,24 @@ static bool LoadAndExecuteLocked(const uint8_t* image, uint32_t size) {
     const Elf32_Phdr* ph = (const Elf32_Phdr*)(image + eh->e_phoff);
     // Programs live below the kernel heap (0x02000000): mapping fresh frames
     // over it would wipe kernel memory, so larger programs are refused.
+    // The linker puts the file headers in a read-only page of their own just
+    // below the code (0x00FFF000). Programs never use it, and it lies outside
+    // their region: it is not loaded.
+    auto headersOnly = [&](const Elf32_Phdr& p) {
+        const uint32_t PF_X = 0x1, PF_W = 0x2;
+        return p.p_offset == 0 && (p.p_flags & (PF_X | PF_W)) == 0 &&
+               p.p_vaddr + p.p_memsz <= AddressSpace::kProgramBase;
+    };
     for (uint16_t i = 0; i < eh->e_phnum; ++i) {
-        if (ph[i].p_type != PT_LOAD) continue;
+        if (ph[i].p_type != PT_LOAD || headersOnly(ph[i])) continue;
         const uint32_t end = ph[i].p_vaddr + ph[i].p_memsz;
-        if (ph[i].p_vaddr < 0x00400000u || end < ph[i].p_vaddr || end > 0x02000000u) {
+        if (ph[i].p_vaddr < AddressSpace::kProgramBase || end < ph[i].p_vaddr || end > AddressSpace::kProgramEnd) {
             TTY::Write((int8_t*)"ELF: program does not fit in the 16 MiB for programs (0x01000000-0x02000000)\n");
             return false;
         }
     }
     for (uint16_t i = 0; i < eh->e_phnum; ++i) {
-        if (ph[i].p_type != PT_LOAD) continue;
+        if (ph[i].p_type != PT_LOAD || headersOnly(ph[i])) continue;
         if (ph[i].p_offset + ph[i].p_filesz > size) { TTY::Write((int8_t*)"ELF: segment exceeds image\n"); return false; }
         uint8_t* dst = (uint8_t*)ph[i].p_vaddr;
         const uint8_t* src = image + ph[i].p_offset;
@@ -220,14 +218,8 @@ static bool LoadAndExecuteLocked(const uint8_t* image, uint32_t size) {
         uint32_t pa;
         // For now, allocate fresh frames for the app segment; a more advanced loader could honor p_paddr
         for (uint32_t off = 0; off < mapSize; off += PAGE_SIZE) {
-            // Proactively unmap any existing identity mappings for this page
-            // A frame left there by the previous program (anything but the
-            // boot identity mapping) is returned to the allocator first.
-            {
-                const uint32_t old = (uint32_t)Paging::GetPhys(vpage + off) & 0xFFFFF000u;
-                if (old && old != vpage + off) PMM::FreeFrame(old);
-            }
-            Paging::UnmapPage(vpage + off);
+            // Segments may share a page: keep the frame already there
+            if (Paging::GetPhys(vpage + off)) continue;
             pa = PMM::AllocFrame();
             if (!pa) { TTY::Write((int8_t*)"ELF: OOM frames\n"); return false; }
             // Kernel invariant: PMM must return page-aligned frames
@@ -433,7 +425,7 @@ static bool LoadAndExecuteLocked(const uint8_t* image, uint32_t size) {
     int (*entry)() = (int (*)())entryVA;
     // Transfer control to program entry and execute
     if (entry) {
-        s_last_exit = entry();
+        *exitCode = entry();
         return true;
     }
     TTY::Write((int8_t*)"ELF: null entry\n");

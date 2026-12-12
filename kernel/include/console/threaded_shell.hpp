@@ -89,15 +89,6 @@ namespace kos {
             ThreadedShell* ShellForWindow(uint32_t winId);
             // Stop the shell of term (its window is gone)
             void StopShellForTerminal(int32_t term);
-            // Programs share the argv/cwd/key state of the sys API, so one
-            // command line runs at a time in the whole system. Kernel code
-            // that runs programs (the IDE's builds) takes the same turn.
-            // owner: a thread id; waits while another owner runs. Returns
-            // false if *cancel became true while waiting.
-            bool AcquireExecTurn(uint32_t owner, volatile bool* cancel = nullptr);
-            void ReleaseExecTurn(uint32_t owner);
-            // True while some command line or program is running
-            bool ExecTurnBusy();
         }
 
     } // namespace console

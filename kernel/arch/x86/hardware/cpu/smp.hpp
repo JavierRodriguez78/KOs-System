@@ -40,8 +40,18 @@ namespace smp {
         volatile uint32_t idle_ticks;      // timer ticks spent in the idle thread
         volatile uint32_t online;          // 1 once the CPU schedules threads
         uint32_t tlb_generation;           // page-table generation this CPU's TLB reflects
-        uint32_t reserved[6];
+        // Page directory to load when the interrupt stub switches stacks (0 =
+        // none): a thread switch to another program changes it there, off the
+        // old thread's stack and before the new one (either may be private
+        // memory of its program). Offset 40: used by interruptstubs.s.
+        volatile uint32_t pending_cr3;
+        // Interrupt frame of the thread being resumed, copied by the stub onto
+        // its stack once that stack is mapped (0 = none). Offset 44.
+        uint32_t* volatile staged_frame;
+        uint32_t reserved[4];
     };
+    static_assert(__builtin_offsetof(PerCpu, pending_cr3) == 40, "interruptstubs.s reads %gs:40");
+    static_assert(__builtin_offsetof(PerCpu, staged_frame) == 44, "interruptstubs.s reads %gs:44");
 
     extern PerCpu g_cpus[kMaxCpus];
     // Bumped whenever a page mapping changes. The CPU that changes it flushes

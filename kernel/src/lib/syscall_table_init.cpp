@@ -208,12 +208,19 @@ int32_t kernel_cpu_stats(kos_cpu_t* out, int32_t max) {
     return n;
 }
 
-// Workers of the program running now; ended when it exits (its code and data
-// are about to be replaced by the next program).
-constexpr uint32_t kMaxWorkers = 64;
-uint32_t s_workers[kMaxWorkers];
+// Worker threads of the running programs, with the address space of the
+// program that created them; ended when that program exits.
+constexpr uint32_t kMaxWorkers = 128;
+struct Worker { uint32_t tid; uint32_t pd; };
+Worker s_workers[kMaxWorkers];
 uint32_t s_worker_count = 0;
 uint32_t s_worker_serial = 0;
+
+uint32_t current_space() {
+    using namespace kos::process;
+    Thread* self = g_scheduler ? g_scheduler->GetCurrentTask() : nullptr;
+    return self ? self->page_dir : 0;
+}
 
 void app_worker_entry() {
     using namespace kos::process;
@@ -224,41 +231,68 @@ void app_worker_entry() {
 
 uint32_t kernel_thread_create(kos_thread_fn fn, void* arg, int32_t cpu) {
     using namespace kos::process;
-    if (!fn || !g_thread_manager || s_worker_count >= kMaxWorkers) return 0;
+    if (!fn || !g_thread_manager) return 0;
+    {
+        IrqOff g;
+        if (s_worker_count >= kMaxWorkers) return 0;
+    }
     if (cpu < 0) cpu = -1;
     if (cpu >= (int32_t)smp::OnlineCount()) return 0;
     char name[16] = "worker-";
-    uint32_t serial = ++s_worker_serial, i = 7;
+    uint32_t serial = 1, i = 7;
+    asm volatile("lock xaddl %0, %1" : "+r"(serial), "+m"(s_worker_serial) :: "memory", "cc");
+    ++serial;
     char digits[10]; uint32_t nd = 0;
     do { digits[nd++] = (char)('0' + serial % 10); serial /= 10; } while (serial && nd < sizeof(digits));
     while (nd && i + 1 < sizeof(name)) name[i++] = digits[--nd];
     name[i] = 0;
+    const uint32_t me = SchedulerAPI::GetCurrentThreadId();
     const uint32_t tid = g_thread_manager->CreateWorkerThread((void*)&app_worker_entry, 64 * 1024, PRIORITY_LOW,
-                                                              name, (void*)fn, arg, cpu,
-                                                              SchedulerAPI::GetCurrentThreadId());
-    if (tid) s_workers[s_worker_count++] = tid;
+                                                              name, (void*)fn, arg, cpu, me);
+    if (!tid) return 0;
+    // Its output and keys are those of the program's terminal
+    const int32_t term = kos::gfx::Terminal::ThreadTerminal(me);
+    if (term != kos::gfx::Terminal::kNone) kos::gfx::Terminal::BindThread(tid, term);
+    IrqOff g;
+    if (s_worker_count < kMaxWorkers) s_workers[s_worker_count++] = { tid, current_space() };
     return tid;
 }
 
 int32_t kernel_thread_join(uint32_t tid) {
     using namespace kos::process;
     if (!tid || !g_scheduler) return -1;
-    int32_t idx = -1;
-    for (uint32_t i = 0; i < s_worker_count; ++i) if (s_workers[i] == tid) { idx = (int32_t)i; break; }
-    if (idx < 0) return -1;
+    const uint32_t pd = current_space();
+    bool known = false;
+    {
+        IrqOff g;
+        for (uint32_t i = 0; i < s_worker_count; ++i)
+            if (s_workers[i].tid == tid && s_workers[i].pd == pd) { known = true; break; }
+    }
+    if (!known) return -1;
     while (g_scheduler->IsAlive(tid)) SchedulerAPI::SleepThread(5);
-    s_workers[idx] = s_workers[--s_worker_count];
+    IrqOff g;
+    for (uint32_t i = 0; i < s_worker_count; ++i)
+        if (s_workers[i].tid == tid) { s_workers[i] = s_workers[--s_worker_count]; break; }
     return 0;
 }
 
-void kernel_app_exit_cleanup() {
+// Ends the workers a program (address space `pd`) left running.
+void kernel_app_exit_cleanup(uint32_t pd) {
     using namespace kos::process;
-    if (!s_worker_count || !g_scheduler) return;
-    for (uint32_t i = 0; i < s_worker_count; ++i)
-        if (g_scheduler->IsAlive(s_workers[i])) SchedulerAPI::KillThread(s_workers[i]);
-    for (uint32_t i = 0; i < s_worker_count; ++i)
-        for (int t = 0; t < 200 && g_scheduler->IsAlive(s_workers[i]); ++t) SchedulerAPI::SleepThread(5);
-    s_worker_count = 0;
+    if (!g_scheduler || !pd) return;
+    uint32_t mine[kMaxWorkers];
+    uint32_t n = 0;
+    {
+        IrqOff g;
+        for (uint32_t i = 0; i < s_worker_count;) {
+            if (s_workers[i].pd == pd) { mine[n++] = s_workers[i].tid; s_workers[i] = s_workers[--s_worker_count]; }
+            else ++i;
+        }
+    }
+    for (uint32_t i = 0; i < n; ++i)
+        if (g_scheduler->IsAlive(mine[i])) SchedulerAPI::KillThread(mine[i]);
+    for (uint32_t i = 0; i < n; ++i)
+        for (int t = 0; t < 200 && g_scheduler->IsAlive(mine[i]); ++t) SchedulerAPI::SleepThread(5);
 }
 
 } // namespace

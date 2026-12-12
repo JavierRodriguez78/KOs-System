@@ -24,6 +24,28 @@ static uint32_t* g_bitmap = nullptr;
 // We'll put a fixed array in BSS and use only what we need.
 static uint32_t s_bitmap_storage[32768];
 
+// Frames below 16 MiB are identity-mapped in every address space (the kernel
+// image lives there too): they are kept for page directories and tables, which
+// the kernel edits through their physical address. Everything else is handed
+// out from above that line first.
+static const uint32_t kLowWords = (16u * 1024u * 1024u / PAGE_SIZE) / 32u;
+
+// Several CPUs (and preempted threads) allocate frames at once.
+static volatile uint32_t g_pmmLock = 0;
+namespace {
+struct PmmGuard {
+    uint32_t flags;
+    PmmGuard() {
+        asm volatile("pushf; pop %0; cli" : "=r"(flags) :: "memory");
+        while (__sync_lock_test_and_set(&g_pmmLock, 1u)) asm volatile("pause");
+    }
+    ~PmmGuard() {
+        __sync_lock_release(&g_pmmLock);
+        if (flags & 0x200) asm volatile("sti" ::: "memory");
+    }
+};
+}
+
 static inline void bset(uint32_t idx) { g_bitmap[idx >> 5] |= (1u << (idx & 31)); }
 static inline void bclr(uint32_t idx) { g_bitmap[idx >> 5] &= ~(1u << (idx & 31)); }
 static inline bool bget(uint32_t idx) { return (g_bitmap[idx >> 5] >> (idx & 31)) & 1u; }
@@ -78,7 +100,7 @@ void PMM::Init(uint32_t memLowerKB, uint32_t memUpperKB,
     uint32_t used = 0;
     for (uint32_t f = 0; f < g_frameCap; ++f) if (bget(f)) ++used;
     g_freeFrames = g_frameCap - used;
-    g_allocRover = 0;
+    g_allocRover = (g_bitmapWords > kLowWords) ? kLowWords : 0;
 
     char msg[80];
     // Simple decimal formatter
@@ -93,6 +115,7 @@ void PMM::Init(uint32_t memLowerKB, uint32_t memUpperKB,
 void PMM::markRangeUsed(phys_addr_t start, phys_addr_t end)
 {
     if (end <= start) return;
+    PmmGuard g;
     uint32_t s = (uint32_t)(start / PAGE_SIZE);
     uint32_t e = (uint32_t)((end + PAGE_SIZE - 1) / PAGE_SIZE);
     if (e > g_frameCap) e = g_frameCap;
@@ -102,42 +125,49 @@ void PMM::markRangeUsed(phys_addr_t start, phys_addr_t end)
 void PMM::markRangeFree(phys_addr_t start, phys_addr_t end)
 {
     if (end <= start) return;
+    PmmGuard g;
     uint32_t s = (uint32_t)(start / PAGE_SIZE);
     uint32_t e = (uint32_t)((end + PAGE_SIZE - 1) / PAGE_SIZE);
     if (e > g_frameCap) e = g_frameCap;
     for (uint32_t f = s; f < e; ++f) if (bget(f)) { bclr(f); ++g_freeFrames; }
 }
 
-phys_addr_t PMM::AllocFrame()
+// First free frame in bitmap words [from, to), or 0.
+static phys_addr_t take_frame(uint32_t from, uint32_t to)
 {
-    if (!g_freeFrames || !g_bitmapWords) {
-        return 0;
-    }
-
-    for (uint32_t pass = 0; pass < 2; ++pass) {
-        const uint32_t startWord = (pass == 0) ? g_allocRover : 0;
-        const uint32_t endWord = (pass == 0) ? g_bitmapWords : g_allocRover;
-        for (uint32_t w = startWord; w < endWord; ++w) {
-            uint32_t word = g_bitmap[w];
-            if (word == 0xFFFFFFFFu) {
-                continue;
-            }
-
-            uint32_t bit = (uint32_t)__builtin_ctz(~word);
-            uint32_t frame = (w << 5) + bit;
-            if (frame >= g_frameCap) {
-                break;
-            }
-
-            bset(frame);
-            if (g_freeFrames) --g_freeFrames;
-            g_allocRover = w;
-            phys_addr_t pa = (phys_addr_t)frame * PAGE_SIZE;
-            KASSERT((pa & (PAGE_SIZE - 1)) == 0);
-            return pa;
-        }
+    for (uint32_t w = from; w < to; ++w) {
+        const uint32_t word = g_bitmap[w];
+        if (word == 0xFFFFFFFFu) continue;
+        const uint32_t frame = (w << 5) + (uint32_t)__builtin_ctz(~word);
+        if (frame >= g_frameCap) return 0;
+        bset(frame);
+        if (g_freeFrames) --g_freeFrames;
+        return (phys_addr_t)frame * PAGE_SIZE;
     }
     return 0;
+}
+
+phys_addr_t PMM::AllocFrame()
+{
+    PmmGuard g;
+    if (!g_freeFrames || !g_bitmapWords) return 0;
+    // Above 16 MiB first (from the rover), then the low frames as a last resort.
+    const uint32_t lo = (g_bitmapWords > kLowWords) ? kLowWords : 0;
+    if (g_allocRover < lo) g_allocRover = lo;
+    phys_addr_t pa = take_frame(g_allocRover, g_bitmapWords);
+    if (!pa) pa = take_frame(lo, g_allocRover);
+    if (!pa) pa = take_frame(0, lo);
+    if (pa && (uint32_t)(pa / PAGE_SIZE / 32) >= lo) g_allocRover = (uint32_t)(pa / PAGE_SIZE / 32);
+    KASSERT((pa & (PAGE_SIZE - 1)) == 0);
+    return pa;
+}
+
+phys_addr_t PMM::AllocLowFrame()
+{
+    PmmGuard g;
+    if (!g_freeFrames || !g_bitmapWords) return 0;
+    const uint32_t lo = (g_bitmapWords > kLowWords) ? kLowWords : g_bitmapWords;
+    return take_frame(0, lo);
 }
 
 void PMM::FreeFrame(phys_addr_t addr)
@@ -145,6 +175,7 @@ void PMM::FreeFrame(phys_addr_t addr)
     // Invariant: freeing must be page-aligned
     KASSERT(((uint32_t)addr & (PAGE_SIZE - 1)) == 0);
     uint32_t f = (uint32_t)(addr / PAGE_SIZE);
+    PmmGuard g;
     if (f < g_frameCap && bget(f)) { bclr(f); ++g_freeFrames; }
 }
 

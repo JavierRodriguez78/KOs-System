@@ -4,12 +4,17 @@
 #include <lib/libc/stdio.h>
 #include <lib/socket.hpp>
 #include <console/tty.hpp>
+#include <console/logger.hpp>
 #include <fs/filesystem.hpp>
 #include <lib/elfloader.hpp>
 #include <lib/string.hpp>
 #include <memory/pmm.hpp>
 #include <memory/heap.hpp>
 #include <memory/paging.hpp>
+#include <process/scheduler.hpp>
+#ifndef KOS_BUILD_APPS
+#include <graphics/terminal.hpp>
+#endif
 #include <arch/x86/hardware/pci/peripheral_component_inter_constants.hpp>
 #include <arch/x86/hardware/rtc/rtc.hpp>
 
@@ -34,32 +39,67 @@ extern "C" int sys_get_process_info(char* buffer, int maxlen) {
     return ps_service_getinfo(buffer, maxlen);
 }
 
-// --- Simple app-facing key queue ---
-// Keys offered by keyboard handler are enqueued here so apps can poll them.
-static volatile int g_app_key_head = 0;
-static volatile int g_app_key_tail = 0;
-static int8_t g_app_key_buf[256];
+// --- App-facing key queues ---
+// One queue per terminal (keys typed in its window go to the program running
+// there) and one for programs without a terminal (text mode, or keys typed
+// while another kind of window has the focus).
+namespace {
+    struct KeyQueue {
+        volatile int head = 0;
+        volatile int tail = 0;
+        int8_t buf[256];
+    };
+#ifndef KOS_BUILD_APPS
+    constexpr int32_t kKeyQueues = kos::gfx::Terminal::kMaxTerminals + 1;
+#else
+    constexpr int32_t kKeyQueues = 1;
+#endif
+    KeyQueue g_key_queues[kKeyQueues];
 
-extern "C" void sys_offer_key(int8_t c) {
-    int next_tail = (g_app_key_tail + 1) & 0xFF;
-    if (next_tail == g_app_key_head) {
-        // Buffer full: drop key
-        return;
+    KeyQueue& shared_queue() { return g_key_queues[kKeyQueues - 1]; }
+    KeyQueue* terminal_queue(int32_t term) {
+        return (term >= 0 && term < kKeyQueues - 1) ? &g_key_queues[term] : nullptr;
     }
-    g_app_key_buf[g_app_key_tail] = c;
-    g_app_key_tail = next_tail;
+    // The queue of the calling program: its terminal's, or the shared one
+    KeyQueue& my_queue() {
+#ifndef KOS_BUILD_APPS
+        if (KeyQueue* q = terminal_queue(kos::gfx::Terminal::ThreadTerminal(kos::process::SchedulerAPI::GetCurrentThreadId())))
+            return *q;
+#endif
+        return shared_queue();
+    }
+    void push_key(KeyQueue& q, int8_t c) {
+        const int next_tail = (q.tail + 1) & 0xFF;
+        if (next_tail == q.head) return;   // full: drop the key
+        q.buf[q.tail] = c;
+        q.tail = next_tail;
+    }
+}
+
+extern "C" void sys_offer_key(int8_t c) { push_key(shared_queue(), c); }
+
+extern "C" void sys_offer_key_to_terminal(int32_t term, int8_t c) {
+    KeyQueue* q = terminal_queue(term);
+    push_key(q ? *q : shared_queue(), c);
 }
 
 // Drops keys typed before a program starts (e.g. while the previous program was
 // still running): they were meant for the shell, not for the new program.
-extern "C" void sys_flush_keys() { g_app_key_head = g_app_key_tail; }
+extern "C" void sys_flush_keys() { KeyQueue& q = my_queue(); q.head = q.tail; }
 
 extern "C" int32_t sys_key_poll(int8_t* out) {
-    if (g_app_key_head == g_app_key_tail) return 0;
-    int8_t c = g_app_key_buf[g_app_key_head];
-    g_app_key_head = (g_app_key_head + 1) & 0xFF;
-    if (out) *out = c;
-    return 1;
+    KeyQueue& q = my_queue();
+    uint32_t flags;
+    asm volatile("pushfl; popl %0; cli" : "=r"(flags) :: "memory");   // workers poll too
+    int32_t got = 0;
+    if (q.head != q.tail) {
+        const int8_t c = q.buf[q.head];
+        q.head = (q.head + 1) & 0xFF;
+        if (out) *out = c;
+        got = 1;
+    }
+    asm volatile("pushl %0; popfl" :: "r"(flags) : "memory", "cc");
+    return got;
 }
 
 extern "C" void sys_putc(int8_t c) { TTY::PutChar(c); }
@@ -370,16 +410,20 @@ extern "C" int32_t sys_readfile(const int8_t* path, uint8_t* outBuf, uint32_t ma
 extern "C" int32_t sys_exec(const int8_t* path, int32_t argc, const int8_t** argv, const int8_t* cmdline) {
     if (!kos::fs::g_fs_ptr || !path) return -1;
     // Load file
-    static uint8_t elfBuf[256*1024];
-    int32_t n = kos::fs::g_fs_ptr->ReadFile(path, elfBuf, sizeof(elfBuf));
+    const uint32_t kElfMax = 256 * 1024;
+    uint8_t* elfBuf = (uint8_t*)kos::memory::Heap::Alloc(kElfMax, 16);
+    if (!elfBuf) return -1;
+    int32_t n = kos::fs::g_fs_ptr->ReadFile(path, elfBuf, kElfMax);
     if (n <= 0) {
+        kos::memory::Heap::Free(elfBuf);
         TTY::Write((const int8_t*)"exec: not found: "); TTY::Write(path); TTY::PutChar('\n');
         return -1;
     }
     // Pass args and cmdline into API table
     kos::sys::SetArgs(argc, argv, cmdline ? cmdline : path);
-    if (!kos::lib::ELFLoader::LoadAndExecute(elfBuf, (uint32_t)n)) return -1;
-    return 0;
+    const bool ok = kos::lib::ELFLoader::LoadAndExecute(elfBuf, (uint32_t)n);
+    kos::memory::Heap::Free(elfBuf);
+    return ok ? 0 : -1;
 }
 extern "C" int32_t sys_mkdir(const int8_t* path, int32_t parents) {
     if (kos::fs::g_fs_ptr) {
@@ -467,24 +511,32 @@ extern "C" int32_t sys_enumdir(const int8_t* path, int32_t (*callback)(const voi
     return kos::fs::g_fs_ptr->EnumDir(absBuf, enumdir_adapter, &cbData);
 }
 
-// --- Simple argument storage for current process/app ---
-static int32_t g_argc = 0;
-static const int8_t* g_argv_vec[16];
-static int8_t g_argv_storage[512];
+// --- Arguments and directory of the current program ---
+// They live in the API page at 0x0007F000, which every program has a copy of
+// (see AddressSpace): programs running at once each see their own.
+// Layout: [ApiTable][cmdline 128][cwd 128][ApiArgs]
+struct ApiArgs {
+    int32_t argc;
+    const int8_t* vec[16];
+    int8_t storage[512];
+};
+static_assert(sizeof(kos::sys::ApiTable) + 256 + sizeof(ApiArgs) <= 4096, "API page overflow");
 
-// Helpers: place cmdline and cwd buffers inside the API table page at 0x0007F000
-// Layout: [ApiTable][cmdline 128][cwd 128]
 static inline int8_t* api_cmdline_buf() {
     return (int8_t*)((uint32_t)kos::sys::table() + sizeof(kos::sys::ApiTable));
 }
 static inline int8_t* api_cwd_buf() {
     return api_cmdline_buf() + 128;
 }
+static inline ApiArgs* api_args() {
+    return (ApiArgs*)(api_cwd_buf() + 128);
+}
 
-extern "C" int32_t sys_get_argc() { return g_argc; }
+extern "C" int32_t sys_get_argc() { return api_args()->argc; }
 extern "C" const int8_t* sys_get_arg(int32_t index) {
-    if (index < 0 || index >= g_argc) return nullptr;
-    return g_argv_vec[index];
+    ApiArgs* a = api_args();
+    if (index < 0 || index >= a->argc) return nullptr;
+    return a->vec[index];
 }
 
 // Memory information system calls
@@ -627,8 +679,12 @@ namespace kos { namespace sys {
 
     // Setter utilities for the kernel/shell to populate before launching an app
     void SetArgs(int32_t argc, const int8_t** argv, const int8_t* cmdline) {
+        // A thread setting arguments gets a page of its own first, so that
+        // other threads launching programs at the same time do not see them.
+        kos::lib::ELFLoader::EnsureThreadSpace();
+        ApiArgs* a = api_args();
         if (argc < 0) argc = 0;
-        if (argc > (int32_t)(sizeof(g_argv_vec)/sizeof(g_argv_vec[0]))) argc = (int32_t)(sizeof(g_argv_vec)/sizeof(g_argv_vec[0]));
+        if (argc > 16) argc = 16;
         
         // Copy cmdline into API page buffer so apps (even in user mode) can read it
         int8_t* dstCmd = api_cmdline_buf();
@@ -641,27 +697,28 @@ namespace kos { namespace sys {
 
         // Copy argv strings into a contiguous storage and set pointers
         int storagePos = 0;
-        g_argc = 0;
+        int32_t n = 0;
         for (int32_t i = 0; i < argc; ++i) {
             const int8_t* s = (argv ? argv[i] : nullptr);
-            if (!s) { g_argv_vec[g_argc] = nullptr; ++g_argc; continue; }
+            if (!s) { a->vec[n++] = nullptr; continue; }
             // copy token
             int start = storagePos;
-            while (*s && storagePos < (int)sizeof(g_argv_storage) - 1) { g_argv_storage[storagePos++] = *s++; }
-            if (storagePos >= (int)sizeof(g_argv_storage) - 1) { // out of space
-                g_argv_storage[(int)sizeof(g_argv_storage) - 1] = 0;
+            while (*s && storagePos < (int)sizeof(a->storage) - 1) { a->storage[storagePos++] = *s++; }
+            if (storagePos >= (int)sizeof(a->storage) - 1) { // out of space
+                a->storage[(int)sizeof(a->storage) - 1] = 0;
                 break;
             }
-            g_argv_storage[storagePos++] = 0;
-            g_argv_vec[g_argc] = &g_argv_storage[start];
-            ++g_argc;
+            a->storage[storagePos++] = 0;
+            a->vec[n++] = &a->storage[start];
         }
+        a->argc = n;
 
         // Ensure table()->cmdline points to the API page buffer
         table()->cmdline = dstCmd;
     }
 
     void SetCwd(const int8_t* path) {
+        kos::lib::ELFLoader::EnsureThreadSpace();
         // Store CWD string inside API page so user apps can read it safely
         int8_t* dst = api_cwd_buf();
         int i = 0;
@@ -685,7 +742,7 @@ int32_t kos::sys::RunCommand(const int8_t* cmdline, int8_t* out, uint32_t out_si
     if (exit_code) *exit_code = -1;
     if (!kos::fs::g_fs_ptr || !cmdline) return -1;
     // Split into arguments ("double quotes" group words)
-    static int8_t words[256];
+    int8_t words[256];
     const int8_t* argv[16];
     int32_t argc = 0;
     uint32_t w = 0;
@@ -703,29 +760,35 @@ int32_t kos::sys::RunCommand(const int8_t* cmdline, int8_t* out, uint32_t out_si
     }
     if (!argc) return -1;
 
-    // The caller keeps its arguments and directory
-    int32_t savedArgc = g_argc;
-    const int8_t* savedVec[16];
-    int8_t savedStorage[sizeof(g_argv_storage)];
-    int8_t savedCmd[128], savedCwd[128];
-    for (int i = 0; i < 16; ++i) savedVec[i] = g_argv_vec[i];
-    kos::lib::String::memmove(savedStorage, g_argv_storage, sizeof(g_argv_storage));
-    kos::lib::String::memmove(savedCmd, api_cmdline_buf(), 128);
-    kos::lib::String::memmove(savedCwd, api_cwd_buf(), 128);
+    // The caller keeps its arguments and directory (the program starts with
+    // a copy of them, then they are put back)
+    kos::lib::ELFLoader::EnsureThreadSpace();
+    struct Saved { ApiArgs args; int8_t cmd[128]; int8_t cwd[128]; };
+    const uint32_t kElfMax = 256 * 1024;
+    const uint32_t kCaptureMax = 32 * 1024;
+    Saved* saved = (Saved*)kos::memory::Heap::Alloc(sizeof(Saved), 4);
+    uint8_t* elfBuf = (uint8_t*)kos::memory::Heap::Alloc(kElfMax, 16);
+    int8_t* captured = (out && out_size) ? (int8_t*)kos::memory::Heap::Alloc(kCaptureMax, 4) : nullptr;
+    if (!saved || !elfBuf || (out && out_size && !captured)) {
+        if (saved) kos::memory::Heap::Free(saved);
+        if (elfBuf) kos::memory::Heap::Free(elfBuf);
+        if (captured) kos::memory::Heap::Free(captured);
+        return -1;
+    }
+    kos::lib::String::memmove(&saved->args, api_args(), sizeof(ApiArgs));
+    kos::lib::String::memmove(saved->cmd, api_cmdline_buf(), 128);
+    kos::lib::String::memmove(saved->cwd, api_cwd_buf(), 128);
 
-    static uint8_t elfBuf[256 * 1024];
     int8_t path[176];
-    int32_t n = kos::sys::ReadProgram(argv[0], elfBuf, sizeof(elfBuf), path, sizeof(path));
+    int32_t n = kos::sys::ReadProgram(argv[0], elfBuf, kElfMax, path, sizeof(path));
     int32_t rc = -1;
     if (n > 0) {
         kos::sys::SetArgs(argc, argv, cmdline);
-        // The caller's memory is put aside while the program runs, so output
-        // is collected in the kernel and copied to `out` once it is back.
-        static int8_t captured[32 * 1024];
-        const bool capture = out && out_size;
-        if (capture) TTY::BeginCapture(captured, sizeof(captured));
+        // The program cannot see the caller's memory, so output is collected
+        // in the kernel and copied to `out` once it is back.
+        if (captured) TTY::BeginCapture(captured, kCaptureMax);
         const bool ok = kos::lib::ELFLoader::LoadAndExecute(elfBuf, (uint32_t)n);
-        if (capture) {
+        if (captured) {
             uint32_t len = TTY::EndCapture();
             if (len >= out_size) len = out_size - 1;
             kos::lib::String::memmove(out, captured, len);
@@ -735,13 +798,14 @@ int32_t kos::sys::RunCommand(const int8_t* cmdline, int8_t* out, uint32_t out_si
         else rc = -2;
     }
 
-    g_argc = savedArgc;
-    for (int i = 0; i < 16; ++i) g_argv_vec[i] = savedVec[i];
-    kos::lib::String::memmove(g_argv_storage, savedStorage, sizeof(g_argv_storage));
-    kos::lib::String::memmove(api_cmdline_buf(), savedCmd, 128);
-    kos::lib::String::memmove(api_cwd_buf(), savedCwd, 128);
+    kos::lib::String::memmove(api_args(), &saved->args, sizeof(ApiArgs));
+    kos::lib::String::memmove(api_cmdline_buf(), saved->cmd, 128);
+    kos::lib::String::memmove(api_cwd_buf(), saved->cwd, 128);
     table()->cmdline = api_cmdline_buf();
     table()->cwd = api_cwd_buf();
+    kos::memory::Heap::Free(saved);
+    kos::memory::Heap::Free(elfBuf);
+    if (captured) kos::memory::Heap::Free(captured);
     return rc;
 }
 
@@ -764,6 +828,7 @@ extern "C" void InitSysApi() {
     // Initialize cmdline and cwd buffers within API page
     int8_t* cmdBuf = api_cmdline_buf(); cmdBuf[0] = 0;
     int8_t* cwdBuf = api_cwd_buf(); cwdBuf[0] = '/'; cwdBuf[1] = 0; cwdBuf[2] = 0;
+    api_args()->argc = 0;
     t->cmdline  = cmdBuf;
     t->mkdir    = &sys_mkdir;
     t->chdir    = &sys_chdir;

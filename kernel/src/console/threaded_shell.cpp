@@ -213,26 +213,6 @@ void ThreadedShell::WaitForInput() {
     }
 }
 
-// External programs load at their fixed link address and share the argv /
-// cwd / key-queue state of the sys API: one command line runs at a time,
-// whichever terminal it comes from.
-static volatile uint32_t s_exec_owner = 0;   // thread id running a command
-
-static bool TryTakeExecTurn(uint32_t owner) {
-    // The thread holding the turn was ended (from top or the process
-    // monitor) while it ran a program: the turn is free again.
-    const uint32_t holder = s_exec_owner;
-    const bool holder_gone = holder && holder != owner && holder != 1 && g_scheduler &&
-                             !g_scheduler->IsAlive(holder);
-    uint32_t f;
-    asm volatile("pushf; pop %0; cli" : "=r"(f) :: "memory");
-    if (holder_gone && s_exec_owner == holder) s_exec_owner = 0;
-    const bool got = (s_exec_owner == 0 || s_exec_owner == owner);
-    if (got) s_exec_owner = owner;
-    if (f & 0x200) asm volatile("sti" ::: "memory");
-    return got;
-}
-
 bool ThreadedShell::QueueCommand(const char* line) {
     if (!line || queued_tail - queued_head >= kQueueLines) return false;
     char* dst = queued[queued_tail % kQueueLines];
@@ -245,17 +225,12 @@ bool ThreadedShell::QueueCommand(const char* line) {
 
 void ThreadedShell::ExecuteCommand() {
     if (input_buffer_pos == 0) return;
-    bool told = false;
-    const uint32_t owner = shell_thread_id ? shell_thread_id : 1;
-    while (!TryTakeExecTurn(owner)) {
-        if (!told) { TTY::Write("(waiting for the command running in another terminal)\n"); told = true; }
-        if (stop_requested) return;
-        SchedulerAPI::SleepThread(20);
-    }
+    // Every program runs in its own memory: commands in other terminals run
+    // at the same time. The shell thread's own API page holds its directory.
     running_command = true;
     kos::sys::SetCwd((const int8_t*)cwd);
     RunCommandLine();
-    // cd changes the shared cwd: keep it as this shell's
+    // cd changes the directory in this thread's API page: keep it as the shell's
     const int8_t* now = kos::sys::table()->cwd;
     if (now && now[0]) {
         uint32_t i = 0;
@@ -263,7 +238,6 @@ void ThreadedShell::ExecuteCommand() {
         cwd[i] = 0;
     }
     running_command = false;
-    s_exec_owner = 0;
     input_buffer_pos = 0;
 }
 
@@ -705,17 +679,21 @@ void ThreadedShell::RunCommandLine() {
 
         // /bin/<command>.elf, or a path such as ./hello or /home/hello.elf
         if (kos::fs::g_fs_ptr) {
-            static uint8_t elfBuf[256*1024];
+            // One buffer per run: other terminals load programs at the same time
+            const uint32_t kElfMax = 256 * 1024;
+            uint8_t* elfBuf = (uint8_t*)kos::memory::Heap::Alloc(kElfMax, 16);
             int8_t elfPath[176];
             kos::sys::SetCwd((const int8_t*)cwd);
-            int32_t n = kos::sys::ReadProgram((const int8_t*)command, elfBuf, sizeof(elfBuf),
-                                              elfPath, sizeof(elfPath));
+            int32_t n = elfBuf ? kos::sys::ReadProgram((const int8_t*)command, elfBuf, kElfMax,
+                                                       elfPath, sizeof(elfPath)) : -1;
             if (n > 0) {
                 // Pass args to app and execute
                 kos::sys::SetArgs(argc, argv, (const int8_t*)input_buffer);
                 if (!kos::lib::ELFLoader::LoadAndExecute(elfBuf, (uint32_t)n)) {
                     TTY::Write((const int8_t*)"ELF load failed\n");
                 }
+            } else if (!elfBuf) {
+                TTY::Write((const int8_t*)"Out of memory\n");
             } else {
                 bool isPath = false;
                 for (const int8_t* c = (const int8_t*)command; *c; ++c) if (*c == '/') isPath = true;
@@ -723,6 +701,7 @@ void ThreadedShell::RunCommandLine() {
                 TTY::Write((const int8_t*)command);
                 TTY::Write((const int8_t*)"\n");
             }
+            if (elfBuf) kos::memory::Heap::Free(elfBuf);
         } else {
             TTY::Write((const int8_t*)"No filesystem mounted; cannot run external commands\n");
         }
@@ -1058,21 +1037,6 @@ namespace kos::console::ThreadedShellAPI {
         return nullptr;
     }
 
-    bool AcquireExecTurn(uint32_t owner, volatile bool* cancel) {
-        if (!owner) owner = 1;
-        while (!TryTakeExecTurn(owner)) {
-            if (cancel && *cancel) return false;
-            SchedulerAPI::SleepThread(20);
-        }
-        return true;
-    }
-
-    void ReleaseExecTurn(uint32_t owner) {
-        if (!owner) owner = 1;
-        if (s_exec_owner == owner) s_exec_owner = 0;
-    }
-
-    bool ExecTurnBusy() { return s_exec_owner != 0; }
 
     void StopShellForTerminal(int32_t term) {
         if (term < 0 || term >= kos::gfx::Terminal::kMaxTerminals) return;

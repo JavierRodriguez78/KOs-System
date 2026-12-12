@@ -21,6 +21,9 @@ namespace kos {
 
                 // Allocate one 4KiB frame; returns physical address or 0 on failure
                 static phys_addr_t AllocFrame();
+                // A frame below 16 MiB, identity-mapped in every address space
+                // (for page directories and tables); 0 if none is left.
+                static phys_addr_t AllocLowFrame();
                 static void FreeFrame(phys_addr_t addr);
 
                 static uint32_t TotalFrames();

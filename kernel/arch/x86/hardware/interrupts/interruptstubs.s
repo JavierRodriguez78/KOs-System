@@ -103,7 +103,30 @@ int_bottom:
     pushl 52(%esp)          # vector (after the 12 saved words and the esp just pushed)
     call kos_int_handle
     add $8, %esp
+    # Switching to a thread of another program: load its page directory now,
+    # off the old stack and before the new one (either may be private memory).
+    cmpb $0, _ZN3kos4arch3x863smp14g_percpu_readyE
+    je 1f
+    movl %gs:40, %ecx       # PerCpu::pending_cr3
+    test %ecx, %ecx
+    jz 1f
+    movl $0, %gs:40
+    movl %ecx, %cr3
+1:
     mov %eax, %esp          # switch stacks
+    # The resumed thread's frame, built by the scheduler, goes onto its stack
+    # now that the stack is mapped (esi, edi and ecx are popped from it below).
+    cmpb $0, _ZN3kos4arch3x863smp14g_percpu_readyE
+    je 2f
+    movl %gs:44, %esi       # PerCpu::staged_frame
+    test %esi, %esi
+    jz 2f
+    movl $0, %gs:44
+    movl %esp, %edi
+    movl $16, %ecx
+    cld
+    rep movsl
+2:
     call kos_int_finish     # the previous thread is off this CPU now
 
     # register laden

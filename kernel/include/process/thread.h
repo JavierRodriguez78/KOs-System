@@ -71,6 +71,8 @@ namespace kos {
             volatile uint8_t on_cpu;        // running, or still on its stack after a switch
             volatile uint8_t kill_pending;  // terminate when it next leaves its CPU
             volatile uint8_t suspend_pending; // suspend when it next leaves its CPU
+            uint32_t page_dir;              // address space it runs in (0 = the kernel's)
+            int32_t last_exit;              // value returned by the last program it ran
             
             // Constructors
             Thread();

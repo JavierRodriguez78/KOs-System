@@ -66,9 +66,8 @@ a click places the cursor, a click on the scrollbar moves a page.
   Ctrl+G, Ctrl+Z, Ctrl+K, Ctrl+U, F6, F8, Esc). Closing the window keeps
   the text: opening the IDE again shows it as it was.
 
-One program runs at a time in the whole system (they share the argument and
-folder state). A build started while a program runs in a terminal waits for
-it, and the status bar says so.
+Every program runs in its own memory (see `docs/processes.md`): a build runs
+while programs keep running in the terminals.
 
 ## Programs that start programs
 
@@ -80,13 +79,14 @@ the caller with the exit code:
 int code = system("./otro 1 2");   /* in a kcc program */
 ```
 
-Every program is linked at the same address, so the ELF loader puts the
-caller's pages aside while the other program runs (they are unmapped, not
-copied), frees the other program's memory when it ends and maps the caller's
-pages back. `run` can also collect the program's output in a buffer instead of
-the screen: the IDE uses that to show kcc's messages. The caller's arguments
-and working directory are kept. A program's memory is returned as soon as it
-ends.
+Every program is linked at the same address, but each one gets its own
+address space, so the caller's memory stays as it is while the other program
+runs; the other program's memory is freed when it ends. The caller cannot be
+seen from the program it started: `run` collects the program's output in a
+kernel buffer and copies it to the caller's buffer afterwards (the IDE uses
+that to show kcc's messages). A caller running on a stack in its own memory
+(kcc does) is moved to a kernel stack for the call. The caller's arguments
+and working directory are kept.
 
 ## /bin belongs to the system
 
@@ -109,7 +109,9 @@ Both shells (desktop terminal and text mode) resolve a command like this
   current directory, first as given, then with `.elf` appended.
 
 Programs are linked at 0x01000000 and must end below 0x02000000, where the
-kernel heap starts; the ELF loader refuses larger ones. The file itself must be
+kernel heap starts: that 16 MiB region is private to each program, and the
+ELF loader refuses larger ones. (The read-only page of file headers the linker
+puts at 0x00FFF000 is not loaded.) The file itself must be
 under 256 KB (the shells' load buffer). Keys typed before a program starts are
 discarded, so input typed during a long compilation does not leak into the
 next program.

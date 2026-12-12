@@ -1,6 +1,7 @@
 #include <fs/filesystem.hpp>
 #include <console/shell.hpp>
 #include <lib/string.hpp>
+#include <process/scheduler.hpp>
 
 
 using namespace kos::fs;
@@ -37,3 +38,83 @@ namespace kos{
 }
 
 namespace kos { namespace fs { Filesystem* g_fs_ptr = nullptr; } }
+
+// ---- LockedFilesystem
+namespace {
+    volatile uint32_t s_fs_owner = 0;   // thread id holding the lock, 0 = free
+    uint32_t s_fs_depth = 0;
+
+    inline bool cas(volatile uint32_t* p, uint32_t expect, uint32_t want) {
+        uint32_t prev;
+        asm volatile("lock cmpxchgl %2, %1" : "=a"(prev), "+m"(*p) : "r"(want), "0"(expect) : "memory", "cc");
+        return prev == expect;
+    }
+
+    uint32_t fs_me() {
+        auto* sch = kos::process::g_scheduler;
+        auto* t = sch ? sch->GetCurrentTask() : nullptr;
+        return t ? t->task_id : 0xFFFFFFFFu;    // before threads: the boot code
+    }
+
+    void fs_lock() {
+        const uint32_t me = fs_me();
+        if (s_fs_owner == me) { ++s_fs_depth; return; }
+        for (uint32_t spins = 0;; ++spins) {
+            if (cas(&s_fs_owner, 0u, me)) { s_fs_depth = 1; return; }
+            // A thread ended while it held the lock (process monitor) gives it up
+            const uint32_t holder = s_fs_owner;
+            auto* sch = kos::process::g_scheduler;
+            if (holder && holder != 0xFFFFFFFFu && sch && (spins & 15) == 15 && !sch->IsAlive(holder))
+                cas(&s_fs_owner, holder, 0u);
+            if (sch && sch->IsSchedulingEnabled()) {
+                if (spins < 8) kos::process::SchedulerAPI::YieldThread();
+                else kos::process::SchedulerAPI::SleepThread(1);
+            } else {
+                asm volatile("pause");
+            }
+        }
+    }
+
+    void fs_unlock() {
+        if (s_fs_owner != fs_me()) return;
+        if (--s_fs_depth == 0) __sync_lock_release(&s_fs_owner);
+    }
+
+    struct FsGuard {
+        FsGuard() { fs_lock(); }
+        ~FsGuard() { fs_unlock(); }
+    };
+
+    kos::fs::LockedFilesystem s_locked_fs;
+}
+
+namespace kos { namespace fs {
+    void SetMountedFilesystem(Filesystem* fs) {
+        s_locked_fs.SetInner(fs);
+        g_fs_ptr = fs ? &s_locked_fs : nullptr;
+    }
+
+    bool LockedFilesystem::Mount() { FsGuard g; return inner_ && inner_->Mount(); }
+    void LockedFilesystem::ListRoot() { FsGuard g; if (inner_) inner_->ListRoot(); }
+    void LockedFilesystem::DebugInfo() { FsGuard g; if (inner_) inner_->DebugInfo(); }
+    void LockedFilesystem::ListDir(const int8_t* path) { FsGuard g; if (inner_) inner_->ListDir(path); }
+    bool LockedFilesystem::DirExists(const int8_t* path) { FsGuard g; return inner_ && inner_->DirExists(path); }
+    int32_t LockedFilesystem::ReadFile(const int8_t* path, uint8_t* outBuf, uint32_t maxLen) {
+        FsGuard g; return inner_ ? inner_->ReadFile(path, outBuf, maxLen) : -1;
+    }
+    int32_t LockedFilesystem::WriteFile(const int8_t* path, const uint8_t* data, uint32_t len) {
+        FsGuard g; return inner_ ? inner_->WriteFile(path, data, len) : -1;
+    }
+    int32_t LockedFilesystem::Mkdir(const int8_t* path, int32_t parents) {
+        FsGuard g; return inner_ ? inner_->Mkdir(path, parents) : -1;
+    }
+    int32_t LockedFilesystem::Rename(const int8_t* src, const int8_t* dst) {
+        FsGuard g; return inner_ ? inner_->Rename(src, dst) : -1;
+    }
+    int32_t LockedFilesystem::Remove(const int8_t* path) {
+        FsGuard g; return inner_ ? inner_->Remove(path) : -1;
+    }
+    int32_t LockedFilesystem::EnumDir(const int8_t* path, DirEnumCallback callback, void* userdata) {
+        FsGuard g; return inner_ ? inner_->EnumDir(path, callback, userdata) : -1;
+    }
+}}

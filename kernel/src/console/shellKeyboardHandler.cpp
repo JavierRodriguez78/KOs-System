@@ -16,6 +16,7 @@ using namespace kos::console;
 
 
 extern "C" void sys_offer_key(int8_t c);
+extern "C" void sys_offer_key_to_terminal(int32_t term, int8_t c);
 
 
 ShellKeyboardHandler::ShellKeyboardHandler(){
@@ -32,7 +33,8 @@ void ShellKeyboardHandler::OnKeyDown(int8_t c){
     // its line editor or, while it runs a command, to that program.
     if (kos::gfx::IsAvailable() && kos::gfx::Terminal::IsActive()) {
         const uint32_t focused = kos::ui::GetFocusedWindow();
-        if (kos::gfx::Terminal::ForWindow(focused) != kos::gfx::Terminal::kNone) {
+        const int32_t term = kos::gfx::Terminal::ForWindow(focused);
+        if (term != kos::gfx::Terminal::kNone) {
             kos::console::ThreadedShell* sh = kos::console::ThreadedShellAPI::ShellForWindow(focused);
             // PageUp/PageDown scroll the terminal, unless a program is running:
             // then they are its keys (editors, pagers).
@@ -40,7 +42,9 @@ void ShellKeyboardHandler::OnKeyDown(int8_t c){
                 if (c == (int8_t)0xF1) { kos::gfx::Terminal::ScrollPageUp(focused); return; }   // PageUp
                 if (c == (int8_t)0xF2) { kos::gfx::Terminal::ScrollPageDown(focused); return; } // PageDown
             }
-            if (!sh || sh->IsRunningCommand()) sys_offer_key(c);
+            // Each terminal has its own queue: programs in other terminals
+            // never see these keys.
+            if (!sh || sh->IsRunningCommand()) sys_offer_key_to_terminal(term, c);
             if (sh) sh->OnKeyPressed(c);
             return;
         }

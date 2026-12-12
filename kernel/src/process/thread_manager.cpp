@@ -1,3 +1,4 @@
+#include <memory/paging.hpp>
 #include <arch/x86/hardware/cpu/smp.hpp>
 #include <process/thread_manager.hpp>
 #include <process/scheduler.hpp>
@@ -159,6 +160,11 @@ uint32_t ThreadManager::CreateWorkerThread(void* entry_point, uint32_t stack_siz
     Thread* thread = g_scheduler->CreateTask(entry_point, stack_size, priority, name, arg, cpu, false);
     if (!thread) return 0;
     thread->user_fn = fn;
+    // It runs the creating program's code: same memory
+    if (Thread* creator = g_scheduler->GetCurrentTask()) {
+        thread->page_dir = creator->page_dir;
+        if (thread->page_dir) kos::memory::AddressSpace::Retain(thread->page_dir);
+    }
     {
         LockGuard lock(*manager_mutex);
         AddThreadEntry(thread, THREAD_USER_PROCESS, thread->GetName(), parent_id, false);
@@ -409,9 +415,11 @@ static void elf_process_trampoline() {
     argv0v[0] = argv0;
     kos::sys::SetArgs(1, argv0v, (const int8_t*)ctx->path);
 
-    static uint8_t elfBuf[256*1024];
-    int32_t n = kos::fs::g_fs_ptr ? kos::fs::g_fs_ptr->ReadFile((const int8_t*)ctx->path, elfBuf, sizeof(elfBuf)) : -1;
+    const uint32_t kElfMax = 256 * 1024;
+    uint8_t* elfBuf = (uint8_t*)Heap::Alloc(kElfMax, 16);
+    int32_t n = (elfBuf && kos::fs::g_fs_ptr) ? kos::fs::g_fs_ptr->ReadFile((const int8_t*)ctx->path, elfBuf, kElfMax) : -1;
     if (n <= 0) {
+        if (elfBuf) Heap::Free(elfBuf);
         TTY::Write((const int8_t*)"spawn: not found: "); TTY::Write((const int8_t*)ctx->path); TTY::PutChar('\n');
         // free ctx
         Heap::Free(ctx);
@@ -419,6 +427,7 @@ static void elf_process_trampoline() {
         return;
     }
     bool ok = kos::lib::ELFLoader::LoadAndExecute(elfBuf, (uint32_t)n);
+    Heap::Free(elfBuf);
     // free ctx after return
     Heap::Free(ctx);
     (void)ok;

@@ -30,6 +30,31 @@ namespace kos {
                 enum Flags { Present=1, RW=2, User=4, WriteThrough=8, CacheDisable=16, Accessed=32 }; 
         };      
 
+
+        // A program's own memory: a page directory sharing the kernel's
+        // mappings, with private pages for the program region
+        // (0x01000000-0x02000000) and its own API page (0x7F000).
+        // Directories are named by their physical address; 0 is the kernel's.
+        class AddressSpace {
+            public:
+                static constexpr uint32_t kProgramBase = 0x01000000u;
+                static constexpr uint32_t kProgramEnd = 0x02000000u;
+                // New space with one reference and a copy of the current API page; 0 if out of memory
+                static uint32_t Create();
+                static void Retain(uint32_t pd);
+                // Drops a reference; the last one frees the program's memory
+                static void Release(uint32_t pd);
+                // The thread running the space's program holds one reference
+                // to it and one to `parent`, the space it left; if that thread
+                // is ended, ReleaseOwnedBy drops both.
+                static void SetOwner(uint32_t pd, uint32_t tid, uint32_t parent);
+                static void ReleaseOwnedBy(uint32_t tid);
+                // Load `pd` (0 = kernel) on this CPU
+                static void Activate(uint32_t pd);
+                static uint32_t KernelDirectory();
+                static uint32_t Count();
+                static uint32_t ProgramPages(uint32_t pd);
+        };
     }
 }
 

@@ -425,7 +425,6 @@ void make_elf_name() {
 
 struct BuildJob {
     volatile int state = 0;            // 0 idle, 1 running, 2 finished
-    volatile bool waiting = false;     // waiting for another program to end
     char cmd[320];
     char cwd[128];
     char out[16 * 1024];
@@ -436,18 +435,12 @@ struct BuildJob {
 BuildJob g_job;
 
 void build_thread_entry() {
-    uint32_t me = kos::process::ThreadManagerAPI::GetCurrentThreadId();
-    if (!me) me = 0x1DE;
-    g_job.waiting = kos::console::ThreadedShellAPI::ExecTurnBusy();
-    kos::ui::RequestRedraw();
-    kos::console::ThreadedShellAPI::AcquireExecTurn(me);
-    g_job.waiting = false;
+    // kcc runs in its own memory, beside the programs running in terminals
     kos::sys::SetCwd((const int8_t*)g_job.cwd);
     int32_t code = -1;
     g_job.out[0] = 0;
     g_job.rc = kos::sys::RunCommand((const int8_t*)g_job.cmd, (int8_t*)g_job.out, sizeof(g_job.out), &code);
     g_job.code = code;
-    kos::console::ThreadedShellAPI::ReleaseExecTurn(me);
     g_job.state = 2;
     kos::ui::RequestRedraw();
 }
@@ -1014,7 +1007,7 @@ void IdeComponent::Render() {
         const char* m = g_msg;
         char busy[96];
         if (g_job.state == 1) {
-            scopy(busy, sizeof(busy), g_job.waiting ? "Waiting for the program running in a terminal..." : "Compiling...");
+            scopy(busy, sizeof(busy), "Compiling...");
             m = busy;
         }
         draw_text(L.cx + 6, sy, m, (g_job.state == 1) ? kMsgText : g_msg_color, (L.cw - 180) / kCharW);
@@ -1099,9 +1092,6 @@ void IdeComponent::Service() {
         g_job.state = 0;
         finish_build();
         invalidate();
-    } else if (g_job.state == 1) {
-        static bool s_last_waiting = false;
-        if (g_job.waiting != s_last_waiting) { s_last_waiting = g_job.waiting; invalidate(); }
     }
 }
 
