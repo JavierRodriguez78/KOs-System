@@ -1,0 +1,13 @@
+[Desktop Entry]
+Name=File Browser
+Comment=Browse the disk, open sources
+Exec=builtin:files
+Icon=files.png
+Type=Application
+Terminal=false
+Categories=System;
+
+X-KOS-Position=Center
+X-KOS-Autostart=false
+X-KOS-Category=System
+X-KOS-Priority=6

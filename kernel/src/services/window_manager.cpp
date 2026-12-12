@@ -74,13 +74,16 @@ static kos::ui::AppMenuComponent s_app_menu_component;
 struct DesktopAppEntry {
     char name[48];
     char exec[96];
+    char comment[64];
     bool autostart;
+    bool terminal;        // console program: runs in a new terminal window
     uint32_t priority;
 };
 
 static DesktopAppEntry s_desktop_apps[16];
 static uint32_t s_desktop_app_count = 0;
 static uint32_t s_app_menu_win_id = 0;
+static constexpr uint32_t kTaskbarHeight = 22;
 
 static uint32_t StrLen(const char* s) {
     if (!s) return 0;
@@ -141,7 +144,9 @@ static uint32_t ParseU32(const char* s, uint32_t fallback) {
 static bool ParseDesktopEntryBuffer(const char* text, uint32_t len, DesktopAppEntry& out) {
     out.name[0] = 0;
     out.exec[0] = 0;
+    out.comment[0] = 0;
     out.autostart = false;
+    out.terminal = true;  // KOs programs are console programs
     out.priority = 100u;
     if (!text || len == 0) return false;
 
@@ -183,6 +188,10 @@ static bool ParseDesktopEntryBuffer(const char* text, uint32_t len, DesktopAppEn
             StrCopy(out.name, sizeof(out.name), value);
         } else if (StrEq(key, "Exec")) {
             StrCopy(out.exec, sizeof(out.exec), value);
+        } else if (StrEq(key, "Comment")) {
+            StrCopy(out.comment, sizeof(out.comment), value);
+        } else if (StrEq(key, "Terminal")) {
+            out.terminal = !(StrEq(value, "false") || StrEq(value, "0") || StrEq(value, "no"));
         } else if (StrEq(key, "X-KOS-Autostart")) {
             out.autostart = StrEq(value, "true") || StrEq(value, "1") || StrEq(value, "yes");
         } else if (StrEq(key, "X-KOS-Priority")) {
@@ -220,17 +229,73 @@ static bool DiscoverDesktopEntryCallback(const kos::fs::DirEntry* entry, void* u
     return true;
 }
 
+static void RegisterProcessMonitorComponent(uint32_t windowId);
+static void RegisterHardwareInfoComponent(uint32_t windowId);
+static void RegisterFileBrowserComponent(uint32_t windowId);
+
+// Show one of the desktop's own windows; it is made again if it was closed.
+static void ShowDesktopWindow(uint32_t& winId, uint32_t w, uint32_t h, uint32_t bg, const char* title,
+                              void (*registerComponent)(uint32_t)) {
+    kos::gfx::WindowDesc d;
+    if (!winId || !kos::ui::GetWindowDesc(winId, d)) {
+        if (winId) kos::ui::WindowRegistry::Instance().UnregisterComponent(winId);
+        winId = kos::ui::CreateWindowEx(kos::ui::kAutoCoord, kos::ui::kAutoCoord, w, h, bg, title,
+                                        kos::ui::WindowRole::Normal,
+                                        kos::ui::WF_Resizable | kos::ui::WF_Minimizable |
+                                        kos::ui::WF_Maximizable | kos::ui::WF_Closable);
+        if (!winId) return;
+        registerComponent(winId);
+    } else if (kos::ui::GetWindowState(winId) == kos::ui::WindowState::Minimized) {
+        kos::ui::RestoreWindow(winId);
+    }
+    kos::ui::BringToFront(winId);
+    kos::ui::SetFocusedWindow(winId);
+    kos::ui::InvalidateWindow(winId);
+}
+
+static bool StartsWith(const char* s, const char* prefix) {
+    while (*prefix) if (*s++ != *prefix++) return false;
+    return true;
+}
+
 static bool LaunchDesktopApp(const DesktopAppEntry& app) {
     // Desktop tools built into the kernel ("builtin:NAME")
-    if (app.exec[0] == 'b' && app.exec[1] == 'u' && app.exec[2] == 'i' && app.exec[3] == 'l' &&
-        app.exec[4] == 't' && app.exec[5] == 'i' && app.exec[6] == 'n' && app.exec[7] == ':') {
+    if (StartsWith(app.exec, "builtin:")) {
         const char* name = app.exec + 8;
-        if (name[0] == 'i' && name[1] == 'd' && name[2] == 'e' && name[3] == 0) {
+        if (StrEq(name, "ide")) {
             kos::ui::ide::Open();
-            return true;
+        } else if (StrEq(name, "terminal")) {
+            WindowManager::SpawnTerminal(false);
+        } else if (StrEq(name, "files")) {
+            ShowDesktopWindow(s_file_browser_win_id, 360, 420, 0xFF0F1320u, "File Browser", RegisterFileBrowserComponent);
+        } else if (StrEq(name, "processes")) {
+            ShowDesktopWindow(s_process_monitor_win_id, 720, 420, kos::ui::theme::kSurface, "System Process Monitor",
+                              RegisterProcessMonitorComponent);
+        } else if (StrEq(name, "hardware")) {
+            ShowDesktopWindow(s_hardware_info_win_id, 640, 260, 0xFF0F1420u, "System Hardware Info",
+                              RegisterHardwareInfoComponent);
+        } else {
+            kos::lib::serial_write("[WM] unknown builtin app: ");
+            kos::lib::serial_write(app.exec);
+            kos::lib::serial_write("\n");
+            return false;
         }
-        return false;
+        return true;
     }
+
+    // Console programs run in a new terminal, as if typed there
+    if (app.terminal) {
+        const uint32_t win = WindowManager::SpawnTerminal(false);
+        kos::console::ThreadedShell* sh = win ? kos::console::ThreadedShellAPI::ShellForWindow(win) : nullptr;
+        if (!sh || !sh->QueueCommand(app.exec)) {
+            kos::lib::serial_write("[WM] app launch failed: ");
+            kos::lib::serial_write(app.exec);
+            kos::lib::serial_write("\n");
+            return false;
+        }
+        return true;
+    }
+
     uint32_t pid = 0;
     uint32_t tid = kos::process::ThreadManagerAPI::SpawnProcess(
         app.exec,
@@ -285,46 +350,6 @@ static void LaunchAutostartDesktopApplications() {
     }
 }
 
-static void ShowAppMenuWindow() {
-    if (s_desktop_app_count == 0u) return;
-    
-    // If menu window already exists, just toggle visibility/focus
-    if (s_app_menu_win_id != 0) {
-        kos::gfx::WindowDesc d;
-        if (kos::ui::GetWindowDesc(s_app_menu_win_id, d)) {
-            // Window exists, restore and focus it
-            if (kos::ui::GetWindowState(s_app_menu_win_id) == kos::ui::WindowState::Minimized) {
-                kos::ui::RestoreWindow(s_app_menu_win_id);
-            }
-            kos::ui::BringToFront(s_app_menu_win_id);
-            kos::ui::SetFocusedWindow(s_app_menu_win_id);
-            return;
-        }
-    }
-    
-    // Create new menu window
-    uint32_t menuWin = kos::ui::CreateDialogWindow(0, 280, 180, 0xFF1A1A20u, "Applications");
-    if (menuWin == 0) return;
-    
-    s_app_menu_win_id = menuWin;
-    
-    // Update component with current app list
-    kos::ui::AppMenuComponent::DesktopAppEntry appsCopy[16];
-    for (uint32_t i = 0; i < s_desktop_app_count; ++i) {
-        appsCopy[i].autostart = s_desktop_apps[i].autostart;
-        appsCopy[i].priority = s_desktop_apps[i].priority;
-        StrCopy(appsCopy[i].name, sizeof(appsCopy[i].name), s_desktop_apps[i].name);
-        StrCopy(appsCopy[i].exec, sizeof(appsCopy[i].exec), s_desktop_apps[i].exec);
-    }
-    s_app_menu_component.SetAppList(appsCopy, s_desktop_app_count);
-    s_app_menu_component.BindWindow(menuWin);
-    
-    // Register component
-    kos::ui::WindowRegistry& reg = kos::ui::WindowRegistry::Instance();
-    (void)reg.RegisterComponent(&s_app_menu_component, menuWin);
-    (void)kos::ui::SetWindowComponent(menuWin, &s_app_menu_component);
-}
-
 static void CloseAppMenuWindow() {
     if (s_app_menu_win_id != 0) {
         // Close it (a minimized menu would stay in the taskbar, one more
@@ -335,20 +360,78 @@ static void CloseAppMenuWindow() {
     }
 }
 
+// The "A" taskbar button: opens the menu above it, or closes it when open.
+static void ShowAppMenuWindow() {
+    if (s_app_menu_win_id != 0) {
+        kos::gfx::WindowDesc d;
+        if (kos::ui::GetWindowDesc(s_app_menu_win_id, d)) { CloseAppMenuWindow(); return; }
+        kos::ui::WindowRegistry::Instance().UnregisterComponent(s_app_menu_win_id);
+        s_app_menu_win_id = 0;
+    }
+
+    // Read the entries again: .desktop files may have changed
+    DiscoverDesktopApplications();
+
+    // Ordered by priority, then name
+    kos::ui::AppMenuComponent::DesktopAppEntry apps[16];
+    const uint32_t count = s_desktop_app_count;
+    for (uint32_t i = 0; i < count; ++i) {
+        apps[i].autostart = s_desktop_apps[i].autostart;
+        apps[i].priority = s_desktop_apps[i].priority;
+        StrCopy(apps[i].name, sizeof(apps[i].name), s_desktop_apps[i].name);
+        StrCopy(apps[i].exec, sizeof(apps[i].exec), s_desktop_apps[i].exec);
+        StrCopy(apps[i].comment, sizeof(apps[i].comment), s_desktop_apps[i].comment);
+    }
+    auto before = [](const kos::ui::AppMenuComponent::DesktopAppEntry& a,
+                     const kos::ui::AppMenuComponent::DesktopAppEntry& b) {
+        if (a.priority != b.priority) return a.priority < b.priority;
+        for (uint32_t i = 0;; ++i) {
+            char x = a.name[i], y = b.name[i];
+            if (x >= 'A' && x <= 'Z') x = (char)(x - 'A' + 'a');
+            if (y >= 'A' && y <= 'Z') y = (char)(y - 'A' + 'a');
+            if (x != y || !x) return x < y;
+        }
+    };
+    for (uint32_t i = 1; i < count; ++i) {
+        kos::ui::AppMenuComponent::DesktopAppEntry key = apps[i];
+        int32_t j = static_cast<int32_t>(i) - 1;
+        while (j >= 0 && before(key, apps[j])) { apps[j + 1] = apps[j]; --j; }
+        apps[j + 1] = key;
+    }
+
+    // Above the taskbar, next to the "A" button
+    const auto& fb = kos::gfx::GetInfo();
+    const uint32_t w = kos::ui::AppMenuComponent::kWidth;
+    const uint32_t h = kos::ui::TitleBarHeight() + 2u + kos::ui::AppMenuComponent::ContentHeightFor(count ? count : 1u);
+    const uint32_t x = 4u;
+    const uint32_t y = (fb.height > h + kTaskbarHeight + 4u) ? fb.height - kTaskbarHeight - 4u - h : 0u;
+    const uint32_t menuWin = kos::ui::CreateWindowEx(x, y, w, h, kos::ui::theme::kSurface, "Applications",
+                                                     kos::ui::WindowRole::Normal, kos::ui::WF_Closable);
+    if (menuWin == 0) return;
+    s_app_menu_win_id = menuWin;
+
+    s_app_menu_component.SetAppList(apps, count);
+    s_app_menu_component.BindWindow(menuWin);
+    kos::ui::WindowRegistry::Instance().RegisterComponent(&s_app_menu_component, menuWin);
+    (void)kos::ui::SetWindowComponent(menuWin, &s_app_menu_component);
+    kos::ui::BringToFront(menuWin);
+    kos::ui::SetFocusedWindow(menuWin);
+}
+
 static void ProcessAppMenuSelection() {
     if (s_app_menu_win_id == 0) return;
-    
     const kos::ui::AppMenuComponent::DesktopAppEntry* selected = s_app_menu_component.GetSelectedApp();
-    if (selected && selected->name[0] != 0) {
-        DesktopAppEntry appToLaunch;
-        appToLaunch.autostart = selected->autostart;
-        appToLaunch.priority = selected->priority;
-        StrCopy(appToLaunch.name, sizeof(appToLaunch.name), selected->name);
-        StrCopy(appToLaunch.exec, sizeof(appToLaunch.exec), selected->exec);
-        
-        (void)LaunchDesktopApp(appToLaunch);
-        CloseAppMenuWindow();
+    if (!selected || selected->name[0] == 0) return;
+    DesktopAppEntry app{};
+    bool found = false;
+    for (uint32_t i = 0; i < s_desktop_app_count && !found; ++i) {
+        if (StrEq(s_desktop_apps[i].name, selected->name) && StrEq(s_desktop_apps[i].exec, selected->exec)) {
+            app = s_desktop_apps[i];
+            found = true;
+        }
     }
+    CloseAppMenuWindow();            // first, so the new window keeps the focus
+    if (found) (void)LaunchDesktopApp(app);
 }
 
 static void RegisterClockComponent(uint32_t windowId) {
@@ -504,7 +587,6 @@ static constexpr uint32_t kTaskbarRebootBtnId = 0xFFFFFFFEu;
 extern "C" void app_reboot() __attribute__((weak));
 extern "C" void app_shutdown() __attribute__((weak));
 
-static constexpr uint32_t kTaskbarHeight = 22;
 static constexpr uint32_t kTaskbarPad = 4;
 static constexpr uint32_t kTaskButtonW = 120;
 static constexpr uint32_t kTaskButtonH = 18;
@@ -1220,10 +1302,23 @@ void WindowManager::Tick() {
         }
     }
     
-    // Check if app menu selection was made
+    // App menu: an app was chosen, Esc, or a click elsewhere closes it
     if (s_app_menu_component.IsSelectionPending()) {
-        ProcessAppMenuSelection();
         s_app_menu_component.ClearSelectionPending();
+        ProcessAppMenuSelection();
+    }
+    if (s_app_menu_component.IsClosePending()) {
+        s_app_menu_component.ClearClosePending();
+        CloseAppMenuWindow();
+    }
+    if (s_app_menu_win_id) {
+        kos::gfx::WindowDesc d;
+        if (!kos::ui::GetWindowDesc(s_app_menu_win_id, d)) {          // closed with its X
+            kos::ui::WindowRegistry::Instance().UnregisterComponent(s_app_menu_win_id);
+            s_app_menu_win_id = 0;
+        } else if (kos::ui::GetFocusedWindow() != s_app_menu_win_id && !s_prev_left) {
+            CloseAppMenuWindow();
+        }
     }
 
     s_prev_left = left;

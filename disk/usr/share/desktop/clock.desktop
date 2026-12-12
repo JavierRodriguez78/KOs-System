@@ -1,13 +1,13 @@
 [Desktop Entry]
-Name=Clock
-Comment=System clock displaying date and time
+Name=Date and Time
+Comment=Print the date and time
 Exec=/bin/date.elf
 Icon=clock.png
 Type=Application
+Terminal=true
 Categories=System;
 
-# KOS-specific extensions
-X-KOS-Position=TopCenter
+X-KOS-Position=Center
 X-KOS-Autostart=false
 X-KOS-Category=System
-X-KOS-Priority=10
+X-KOS-Priority=40

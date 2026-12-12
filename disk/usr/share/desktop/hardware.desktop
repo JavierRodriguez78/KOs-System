@@ -1,9 +1,10 @@
 [Desktop Entry]
 Name=Hardware Info
-Comment=Hardware information tool
-Exec=/bin/hardware_info_app.elf
+Comment=CPU, memory, disks and devices
+Exec=builtin:hardware
 Icon=hardware.png
 Type=Application
+Terminal=false
 Categories=System;
 
 X-KOS-Position=Center

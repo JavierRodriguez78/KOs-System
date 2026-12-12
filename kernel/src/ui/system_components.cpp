@@ -1641,119 +1641,132 @@ bool MouseDiagnosticComponent::OnInputEvent(const input::InputEvent& event) {
 // App Menu Component
 // ============================================================================
 
-void AppMenuComponent::Render() {
-    const uint32_t wid = GetWindowId();
-    if (!wid) return;
-
+namespace {
+// Client area of a framed window (below the title bar)
+bool MenuClientRect(uint32_t wid, uint32_t& cx, uint32_t& cy, uint32_t& cw, uint32_t& ch) {
     kos::gfx::WindowDesc d;
-    if (!kos::ui::GetWindowDesc(wid, d)) return;
+    if (!wid || !kos::ui::GetWindowDesc(wid, d)) return false;
+    const uint32_t tb = kos::ui::TitleBarHeight();
+    if (d.w < 4 || d.h < tb + 4) return false;
+    cx = d.x + 1; cy = d.y + tb + 1;
+    cw = d.w - 2; ch = d.h - tb - 2;
+    return true;
+}
+}
 
-    constexpr uint32_t kBgMain = theme::kSurface;
-    constexpr uint32_t kBgHi = theme::kTaskBtnFocused;
-    constexpr uint32_t kTextNormal = theme::kTextPrimary;
-    constexpr uint32_t kTextHi = 0xFFFFFFFFu;
-    constexpr uint32_t kBorder = theme::kBorderStrong;
+int32_t AppMenuComponent::ItemAt(int32_t mx, int32_t my) const {
+    uint32_t cx, cy, cw, ch;
+    if (!MenuClientRect(GetWindowId(), cx, cy, cw, ch)) return -1;
+    const int32_t top = (int32_t)(cy + kPadding);
+    if (mx < (int32_t)cx || mx >= (int32_t)(cx + cw) || my < top) return -1;
+    const uint32_t idx = (uint32_t)(my - top) / kItemHeight;
+    if (idx >= app_count_) return -1;
+    if (top + (int32_t)((idx + 1) * kItemHeight) > (int32_t)(cy + ch)) return -1;
+    return (int32_t)idx;
+}
 
-    // Draw background
-    kos::gfx::Compositor::FillRect(d.x + 1, d.y + 1, d.w > 2 ? d.w - 2 : d.w, d.h > 2 ? d.h - 2 : d.h,
-                                   kBgMain);
+void AppMenuComponent::Render() {
+    uint32_t cx, cy, cw, ch;
+    if (!MenuClientRect(GetWindowId(), cx, cy, cw, ch)) return;
 
-    uint32_t cx = d.x + 1;
-    uint32_t cy = d.y + 1;
-    uint32_t cw = d.w > 2 ? d.w - 2 : d.w;
-    uint32_t ch = d.h > 2 ? d.h - 2 : d.h;
-    DrawFrameRect(cx, cy, cw, ch, kBorder, kBorder);
+    kos::gfx::Compositor::FillRect(cx, cy, cw, ch, theme::kSurface);
 
-    // Draw app items
+    if (app_count_ == 0) {
+        DrawText8x8Shadowed(cx + 10, cy + 12, "No applications in /usr/share/desktop", theme::kTextMuted, 0);
+        ClearRedrawFlag();
+        return;
+    }
+
+    const uint32_t maxChars = (cw > 60u) ? (cw - 52u) / 8u : 1u;
     uint32_t y = cy + kPadding;
-    for (uint32_t i = 0; i < app_count_ && y + kItemHeight <= cy + ch; ++i) {
-        uint32_t itemX = cx + kPadding;
-        uint32_t itemW = cw > 2 * kPadding ? cw - 2 * kPadding : 4;
-        uint32_t itemY = y;
-
-        // Highlight selected item
-        if (i == highlighted_index_) {
-            kos::gfx::Compositor::FillRect(itemX - 2, itemY, itemW + 4, kItemHeight, kBgHi);
+    for (uint32_t i = 0; i < app_count_ && y + kItemHeight <= cy + ch; ++i, y += kItemHeight) {
+        const bool hi = (i == highlighted_index_);
+        const uint32_t ix = cx + 4, iw = cw > 8 ? cw - 8 : cw;
+        if (hi) {
+            kos::gfx::Compositor::FillRect(ix, y + 1, iw, kItemHeight - 2, theme::kTaskBtnFocused);
+            kos::gfx::Compositor::FillRect(ix, y + 1, 3, kItemHeight - 2, theme::kAccent);
         }
+        // A small badge with the first letter
+        const uint32_t bx = ix + 10, by = y + (kItemHeight - 20) / 2;
+        kos::gfx::Compositor::FillRect(bx, by, 20, 20, hi ? theme::kAccent : theme::kSurfaceHover);
+        const char letter[2] = { apps_[i].name[0], 0 };
+        DrawText8x8Shadowed(bx + 6, by + 6, letter, 0xFFFFFFFFu, 0);
 
-        uint32_t textColor = (i == highlighted_index_) ? kTextHi : kTextNormal;
-        uint32_t textX = itemX + 4;
-        uint32_t textY = itemY + 6;
-        DrawText8x8ShadowedN(textX, textY, apps_[i].name, kItemNameMaxLen, textColor, 0);
-
-        y += kItemHeight;
+        const uint32_t tx = bx + 30;
+        DrawText8x8ShadowedN(tx, y + 7, apps_[i].name, maxChars, hi ? 0xFFFFFFFFu : theme::kTextPrimary, 0);
+        if (apps_[i].comment[0])
+            DrawText8x8ShadowedN(tx, y + 21, apps_[i].comment, maxChars, hi ? theme::kTextSecondary : theme::kTextMuted, 0);
     }
 
-    // Draw hint at bottom
-    if (app_count_ > 0 && y + 16 <= cy + ch) {
-        const char* hint = "Click to launch";
-        uint32_t hintX = cx + kPadding;
-        uint32_t hintY = cy + ch - 14;
-        DrawText8x8Shadowed(hintX, hintY, hint, 0xFF888888u, 0);
-    }
+    // Hint at the bottom
+    const uint32_t hy = cy + ch - kHintHeight;
+    kos::gfx::Compositor::FillRect(cx, hy, cw, 1, theme::kBorder);
+    DrawText8x8Shadowed(cx + 10, hy + 7, "Click or Enter: open   Esc: close", theme::kTextMuted, 0);
 
     ClearRedrawFlag();
 }
 
 bool AppMenuComponent::OnInputEvent(const input::InputEvent& event) {
-    const uint32_t wid = GetWindowId();
-    if (wid == 0) return false;
+    if (!GetWindowId()) return false;
 
-    kos::gfx::WindowDesc d;
-    if (!kos::ui::GetWindowDesc(wid, d)) return false;
-
-    uint32_t cy = d.y + 1;
-    uint32_t itemStartY = cy + kPadding;
-
+    if (event.type == input::EventType::MouseMove) {
+        const int32_t idx = ItemAt(event.mouse_data.x, event.mouse_data.y);
+        if (idx >= 0 && (uint32_t)idx != highlighted_index_) {
+            highlighted_index_ = (uint32_t)idx;
+            InvalidateContent();
+            kos::ui::InvalidateWindow(GetWindowId());
+        }
+        return idx >= 0;
+    }
+    // One click opens the entry, on release: closing the menu on the press
+    // would let the rest of the click land on the window below it.
     if (event.type == input::EventType::MousePress && (event.mouse_data.buttons & 1u)) {
-        // Check which app item was clicked (left button = bit 0)
-        if (event.mouse_data.y >= itemStartY && event.mouse_data.y < itemStartY + app_count_ * kItemHeight) {
-            uint32_t relativeY = event.mouse_data.y - itemStartY;
-            uint32_t clickedIndex = relativeY / kItemHeight;
-            if (clickedIndex < app_count_) {
-                // Check for double-click
-                uint32_t now = event.timestamp_ms;
-                if (clickedIndex == highlighted_index_ && last_click_time_ > 0 && (now - last_click_time_) < 500) {
-                    // Double-click detected
-                    selection_pending_ = true;
-                    last_click_time_ = 0;
-                    InvalidateContent();
-                    return true;
-                }
-                
-                // Single click - just highlight
-                highlighted_index_ = clickedIndex;
-                last_click_time_ = now;
-                InvalidateContent();
-                return true;
+        const int32_t idx = ItemAt(event.mouse_data.x, event.mouse_data.y);
+        pressed_index_ = idx;
+        if (idx < 0) return false;
+        highlighted_index_ = (uint32_t)idx;
+        InvalidateContent();
+        return true;
+    }
+    if (event.type == input::EventType::MouseRelease) {
+        const int32_t idx = ItemAt(event.mouse_data.x, event.mouse_data.y);
+        const bool open = (idx >= 0 && idx == pressed_index_);
+        pressed_index_ = -1;
+        if (!open) return false;
+        selection_pending_ = true;
+        InvalidateContent();
+        return true;
+    }
+    if (event.type == input::EventType::KeyPress) {
+        // Keys arrive as characters / KOs key codes (0xF3 up, 0xF4 down, ...)
+        const uint32_t key = event.key_data.key_code & 0xFFu;
+        if (key == 0xF3u) {                                  // Up
+            highlighted_index_ = highlighted_index_ > 0 ? highlighted_index_ - 1 : (app_count_ ? app_count_ - 1 : 0);
+        } else if (key == 0xF4u) {                           // Down
+            highlighted_index_ = (highlighted_index_ + 1 < app_count_) ? highlighted_index_ + 1 : 0;
+        } else if (key == 0xF7u || key == 0xF1u) {           // Home, PgUp
+            highlighted_index_ = 0;
+        } else if (key == 0xF8u || key == 0xF2u) {           // End, PgDn
+            highlighted_index_ = app_count_ ? app_count_ - 1 : 0;
+        } else if (key == '\n' || key == '\r' || key == ' ') {
+            if (app_count_) selection_pending_ = true;
+        } else if (key == 27u) {                             // Esc
+            close_pending_ = true;
+        } else {
+            // A letter jumps to the next entry starting with it
+            char c = (char)key;
+            if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+            if (!(c >= 'a' && c <= 'z')) return false;
+            for (uint32_t k = 1; k <= app_count_; ++k) {
+                const uint32_t i = (highlighted_index_ + k) % app_count_;
+                char f = apps_[i].name[0];
+                if (f >= 'A' && f <= 'Z') f = (char)(f - 'A' + 'a');
+                if (f == c) { highlighted_index_ = i; break; }
             }
         }
-    } else if (event.type == input::EventType::KeyPress) {
-        // Keyboard navigation: Up/Down arrows and Enter
-        uint32_t keyCode = event.key_data.key_code & 0xFFu;  // Mask to 8-bit scancode
-        uint32_t newIndex = highlighted_index_;
-        
-        if (keyCode == 0x48 && highlighted_index_ > 0) {
-            // Up arrow (scancode 0x48)
-            newIndex = highlighted_index_ - 1;
-        } else if (keyCode == 0x50 && highlighted_index_ + 1 < app_count_) {
-            // Down arrow (scancode 0x50)
-            newIndex = highlighted_index_ + 1;
-        } else if (keyCode == 0x1C) {
-            // Enter key (scancode 0x1C)
-            selection_pending_ = true;
-            InvalidateContent();
-            return true;
-        }
-        
-        if (newIndex != highlighted_index_) {
-            highlighted_index_ = newIndex;
-            last_click_time_ = 0;  // Reset double-click timer on navigation
-            InvalidateContent();
-            return true;
-        }
+        InvalidateContent();
+        return true;
     }
-
     return false;
 }
 

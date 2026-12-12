@@ -1,0 +1,13 @@
+[Desktop Entry]
+Name=Top
+Comment=CPU per core and processes
+Exec=/bin/top.elf
+Icon=top.png
+Type=Application
+Terminal=true
+Categories=System;
+
+X-KOS-Position=Center
+X-KOS-Autostart=false
+X-KOS-Category=System
+X-KOS-Priority=25

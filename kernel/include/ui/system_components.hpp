@@ -302,59 +302,58 @@ public:
     struct DesktopAppEntry {
         char name[48];
         char exec[96];
+        char comment[64];
         bool autostart;
         uint32_t priority;
     };
-    
+
     AppMenuComponent() : BaseSystemComponent("AppMenu") {}
-    
+
     void Render() override;
     bool OnInputEvent(const input::InputEvent& event) override;
-    
+
     // Set the app list from window manager
     void SetAppList(const DesktopAppEntry* apps, uint32_t count) {
         if (!apps || count > kMaxApps) return;
-        for (uint32_t i = 0; i < count; ++i) {
-            apps_[i] = apps[i];
-        }
+        for (uint32_t i = 0; i < count; ++i) apps_[i] = apps[i];
         app_count_ = count;
         highlighted_index_ = 0;
         selection_pending_ = false;
+        close_pending_ = false;
+        pressed_index_ = -1;
     }
-    
+
+    // Window size that shows count entries
+    static uint32_t ContentHeightFor(uint32_t count) { return kPadding + count * kItemHeight + kHintHeight; }
+    static constexpr uint32_t kWidth = 340u;
+
     // Get selected app for launching
     const DesktopAppEntry* GetSelectedApp() const {
-        if (highlighted_index_ < app_count_) {
-            return &apps_[highlighted_index_];
-        }
-        return nullptr;
+        return (highlighted_index_ < app_count_) ? &apps_[highlighted_index_] : nullptr;
     }
-    
-    // Check if app was selected for launching (double-click or Enter)
-    bool IsSelectionPending() const {
-        return selection_pending_;
-    }
-    
-    // Clear the selection pending flag
-    void ClearSelectionPending() {
-        selection_pending_ = false;
-    }
-    
+
+    // An app was chosen (click or Enter)
+    bool IsSelectionPending() const { return selection_pending_; }
+    void ClearSelectionPending() { selection_pending_ = false; }
+    // The menu should close (Esc)
+    bool IsClosePending() const { return close_pending_; }
+    void ClearClosePending() { close_pending_ = false; }
+
 private:
     static constexpr uint32_t kMaxApps = 16u;
-    static constexpr uint32_t kItemHeight = 24u;
-    static constexpr uint32_t kPadding = 8u;
-    static constexpr uint32_t kItemNameMaxLen = 32u;
-    
+    static constexpr uint32_t kItemHeight = 36u;
+    static constexpr uint32_t kPadding = 6u;
+    static constexpr uint32_t kHintHeight = 20u;
+
     DesktopAppEntry apps_[kMaxApps]{};
     uint32_t app_count_ = 0;
     uint32_t highlighted_index_ = 0;
     bool selection_pending_ = false;
-    uint32_t last_click_time_ = 0;
-    
-    uint32_t GetItemY(uint32_t index) const {
-        return kPadding + index * kItemHeight;
-    }
+    bool close_pending_ = false;
+    int32_t pressed_index_ = -1;     // entry under the last press
+
+    // Entry under screen point (mx, my), or -1
+    int32_t ItemAt(int32_t mx, int32_t my) const;
 };
 
 }}  // namespace kos::ui

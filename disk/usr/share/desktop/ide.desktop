@@ -4,9 +4,10 @@ Comment=Write, compile and run C programs
 Exec=builtin:ide
 Icon=ide.png
 Type=Application
+Terminal=false
 Categories=Development;
 
 X-KOS-Position=Center
 X-KOS-Autostart=false
 X-KOS-Category=Development
-X-KOS-Priority=30
+X-KOS-Priority=10

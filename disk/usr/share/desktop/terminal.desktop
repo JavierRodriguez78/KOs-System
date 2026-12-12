@@ -1,0 +1,13 @@
+[Desktop Entry]
+Name=Terminal
+Comment=A new shell window
+Exec=builtin:terminal
+Icon=terminal.png
+Type=Application
+Terminal=false
+Categories=System;
+
+X-KOS-Position=Center
+X-KOS-Autostart=false
+X-KOS-Category=System
+X-KOS-Priority=5

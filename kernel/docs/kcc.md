@@ -45,7 +45,7 @@ after `{`, one less when typing `}`) and turns tabs into spaces.
 
 ## The desktop IDE
 
-On the desktop, **A → IDE (C)** (double-click) opens the same tools in a
+On the desktop, **A → IDE (C)** opens the same tools in a
 window, and clicking a `.c`, `.h` or `.txt` file twice in the File Browser
 opens it there. It has a toolbar (New, Open, Save, Compile, Run, Args,
 Help), line numbers, C colours and a status bar with the line and column;
