@@ -15,6 +15,7 @@
 #include <services/service_manager.hpp>
 #include <ui/theme.hpp>
 #include <services/network_manager.hpp>
+#include <net/netstack.hpp>
 #include <net/interface.hpp>
 #include <net/nic.hpp>
 
@@ -508,6 +509,46 @@ void NetworkHudComponent::Render() {
     DrawText8x8Shadowed(x0v, y2, macs, value, 0);
     DrawText8x8Shadowed(x1, y2, "DNS", label, 0);
     DrawText8x8Shadowed(x1v, y2, dns, value, 0);
+
+    // Lines 4/5: what the Internet sees (public address, provider).
+    const uint32_t y3 = cy + 38u, y4 = cy + 50u;
+    if (cy + ch < y4 + 8u) return;            // widget too short for them
+    kos::services::PublicNetInfo pub;
+    const bool havePub = up && kos::services::NetworkManagerService::PublicInfo(pub);
+    char pubs[24]; uint32_t pp = 0;
+    char asn[16];  uint32_t pa = 0;
+    char isp[64];  uint32_t ps = 0;
+    if (havePub && pub.state == 1) {
+        char t[16];
+        kos::net::stack::FormatIp(pub.ip, t);
+        BufPutStr(pubs, sizeof(pubs), pp, t);
+        if (pub.asn) {
+            BufPutStr(asn, sizeof(asn), pa, "AS");
+            BufPutDec(asn, sizeof(asn), pa, pub.asn);
+            if (pub.cc[0]) { BufPutChar(asn, sizeof(asn), pa, ' '); BufPutStr(asn, sizeof(asn), pa, pub.cc); }
+        }
+        BufPutStr(isp, sizeof(isp), ps, pub.isp[0] ? pub.isp : "-");
+    } else {
+        const char* msg = !up ? "-" : (havePub && pub.state == 2) ? "unavailable" : "looking up...";
+        BufPutStr(pubs, sizeof(pubs), pp, msg);
+        BufPutStr(isp, sizeof(isp), ps, "-");
+    }
+    BufTerminate(pubs, sizeof(pubs), pp);
+    BufTerminate(asn, sizeof(asn), pa);
+    // Fit the provider name to the widget width.
+    const uint32_t maxChars = (cw > (x0v - cx) + 6u) ? (cw - (x0v - cx) - 6u) / 8u : 0u;
+    if (ps > maxChars && maxChars > 3u) { ps = maxChars - 2u; BufPutStr(isp, sizeof(isp), ps, ".."); }
+    BufTerminate(isp, sizeof(isp), ps);
+
+    const bool known = havePub && pub.state == 1;
+    DrawText8x8Shadowed(x0, y3, "PUB", label, 0);
+    DrawText8x8Shadowed(x0v, y3, pubs, known ? value : label, 0);
+    if (asn[0]) {
+        DrawText8x8Shadowed(x1, y3, "AS", label, 0);
+        DrawText8x8Shadowed(x1v, y3, asn, value, 0);
+    }
+    DrawText8x8Shadowed(x0, y4, "ISP", label, 0);
+    DrawText8x8Shadowed(x0v, y4, isp, known ? theme::kAccentHover : label, 0);
 }
 
 bool NetworkHudComponent::OnInputEvent(const input::InputEvent& event) {

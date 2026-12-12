@@ -57,7 +57,7 @@ static uint32_t s_clock_win_id = 0; // desktop clock/date widget
 static uint32_t s_system_hud_win_id = 0; // desktop CPU/MEM/BAT widget
 static uint32_t s_network_hud_win_id = 0; // desktop network (IP/MAC) widget
 static uint32_t s_hardware_info_win_id = 0; // desktop hardware information window
-static constexpr uint32_t kDesktopClockTopInset = 56u; // reserved top strip to avoid overlap with top widgets
+static constexpr uint32_t kDesktopClockTopInset = 80u; // reserved top strip to avoid overlap with top widgets
 
 // ========== File Browser window state ==========
 static uint32_t s_file_browser_win_id = 0;
@@ -710,7 +710,7 @@ static void CreatePostLoginWindows() {
     // Network widget, left of the CPU/MEM widget (skipped if the screen is too narrow).
     if (s_network_hud_win_id == 0) {
         const auto& fb = kos::gfx::GetInfo();
-        const uint32_t netW = 360u, netH = 44u;
+        const uint32_t netW = 360u, netH = 68u;   // 5 rows: link, IP, MAC, public IP, provider
         const uint32_t used = 142u + 176u + 24u; // clock + HUD + gaps
         if (fb.width > used + netW + 8u) {
             uint32_t nx = fb.width - used - netW;

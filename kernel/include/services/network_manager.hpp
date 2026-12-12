@@ -19,6 +19,17 @@ namespace kos {
             char dns[16];
         };
 
+        /*
+        * @brief What the Internet sees of this machine (filled in the background)
+        */
+        struct PublicNetInfo {
+            volatile uint32_t state; // 0 looking up, 1 known, 2 no answer
+            uint32_t ip;             // public IPv4 (host order), 0 if unknown
+            uint32_t asn;            // provider's autonomous system
+            char cc[4];              // provider's country (ISO 3166 alpha-2)
+            char isp[48];            // provider name
+        };
+
         // Minimal Network Manager service
         // NOTE: This is a configuration/orchestration stub. It does not provide a NIC driver
         // or TCP/IP stack yet. It reads desired config and exposes the selected values to logs
@@ -81,6 +92,18 @@ namespace kos {
             */
             static const NetConfig* ActiveConfig() { return s_self ? &s_self->cfg_ : nullptr; }
 
+            /*
+            * @brief Public address and provider, looked up by the networkd thread
+            * @param out Receives a consistent copy
+            * @return False until the service has started
+            */
+            static bool PublicInfo(PublicNetInfo& out);
+
+            /*
+            * @brief Create the networkd thread if Start() ran before multitasking
+            */
+            static void StartWorker();
+
         private:
 
             /*
@@ -96,6 +119,12 @@ namespace kos {
             * Attempts to configure the network interface using DHCP.
             */
             bool tryDhcpStub();
+
+            /*
+            * @brief Ask a DHCP server for the address configuration
+            * @return True if a lease was obtained (cfg_ is filled from it)
+            */
+            bool runDhcp();
 
             /*
             * @brief Write network state files

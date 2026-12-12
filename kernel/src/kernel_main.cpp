@@ -43,6 +43,7 @@
 #include <services/service_manager.hpp>
 #include <services/service_manager.hpp>
 #include <services/banner_service.hpp>
+#include <services/network_manager.hpp>
 #include <services/time_service.hpp>
 #include <services/filesystem_service.hpp>
 #include <lib/elfloader.hpp>
@@ -218,6 +219,8 @@ extern "C" void kernelMain(const void* multiboot_structure, uint32_t multiboot_m
     // Start the threading system and threaded shell
     ThreadManagerAPI::StartMultitasking();
     Logger::LogStatus("Multitasking environment started", true);
+    // Services start before the thread manager: give networkd its thread now.
+    kos::services::NetworkManagerService::StartWorker();
     // Now that multitasking is active, use a single ServiceManager tick driver per mode:
     // - Graphics mode: main kernel loop (reliable and already confirmed running)
     // - Text mode: background service-manager thread

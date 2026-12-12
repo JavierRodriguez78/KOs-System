@@ -106,6 +106,31 @@ bool NetworkManagerService::loadConfig() {
     return true;
 }
 
+static void ip_to_str(uint32_t ip, char* out, uint32_t size) {
+    char t[16];
+    kos::net::stack::FormatIp(ip, t);
+    String::strncpy((int8_t*)out, (const int8_t*)t, size - 1);
+    out[size - 1] = 0;
+}
+
+bool NetworkManagerService::runDhcp() {
+    // The stack runs unconfigured (accepting any destination) during the exchange.
+    kos::net::stack::Init(0, 0, 0, 0);
+    kos::net::stack::DhcpLease lease{};
+    if (!kos::net::stack::Dhcp(&lease, 6000)) {
+        Logger::Log("NetworkManager: DHCP: no answer, using defaults");
+        return false;
+    }
+    ip_to_str(lease.ip, cfg_.ip, sizeof(cfg_.ip));
+    ip_to_str(lease.mask, cfg_.mask, sizeof(cfg_.mask));
+    if (lease.gateway) ip_to_str(lease.gateway, cfg_.gw, sizeof(cfg_.gw));
+    if (lease.dns && cfg_.dns[0] == 0) ip_to_str(lease.dns, cfg_.dns, sizeof(cfg_.dns));
+    char srv[16];
+    kos::net::stack::FormatIp(lease.server, srv);
+    Logger::LogKV("NetworkManager: DHCP lease from", srv);
+    return true;
+}
+
 bool NetworkManagerService::tryDhcpStub() {
     // This is a placeholder that assumes QEMU user-mode defaults.
     // If mode=dhcp or no static IP provided, fill with common NAT defaults.
@@ -160,8 +185,13 @@ void NetworkManagerService::writeStateFiles() {
 bool NetworkManagerService::Start() {
     Logger::Log("NetworkManager: starting");
     loadConfig();
-    // If DHCP requested, fill known defaults (stub). Real DHCP requires NIC + UDP/IP.
+    // DHCP: ask the network; without an answer fall back to QEMU user-mode defaults.
+    bool leased = false;
+    if (cfg_.mode[0] == 0 || String::strcmp((const uint8_t*)cfg_.mode, (const uint8_t*)"dhcp") == 0)
+        leased = runDhcp();
     tryDhcpStub();
+    if (!leased && String::strcmp((const uint8_t*)cfg_.mode, (const uint8_t*)"dhcp") == 0)
+        String::strncpy((int8_t*)cfg_.mode, (const int8_t*)"default", sizeof(cfg_.mode)-1);
     // If still missing configuration, apply a simple static default suitable for bridged networks
     if (cfg_.ip[0] == 0 || cfg_.mask[0] == 0 || cfg_.gw[0] == 0) {
         kos::lib::String::strncpy((int8_t*)cfg_.ip,   (const int8_t*)"192.168.1.50", sizeof(cfg_.ip)-1);
@@ -230,26 +260,72 @@ bool NetworkManagerService::Start() {
                           parse_ipv4_be(cfg_.gw), parse_ipv4_be(cfg_.dns));
     Logger::LogStatus("NetworkManager: IPv4 stack ready", kos::net::stack::IsReady());
 
-    // Spawn a lightweight worker thread so service is visible in 'top'
-    if (threadId_ == 0 && kos::process::g_thread_manager) {
-        s_self = this;
-        threadId_ = kos::process::ThreadManagerAPI::CreateSystemThread((void*)worker_trampoline,
-                        kos::process::THREAD_SYSTEM_SERVICE, 2048, kos::process::PRIORITY_LOW, "networkd");
-        if (threadId_) Logger::LogKV("NetworkManager: worker thread", "started");
-    }
+    // Worker thread: NIC polling and the public address lookup. Before
+    // multitasking the kernel calls StartWorker() later.
+    StartWorker();
     return true;
 }
 
 // Static members
 NetworkManagerService* NetworkManagerService::s_self = nullptr;
 
+void NetworkManagerService::StartWorker() {
+    NetworkManagerService* self = s_self;
+    if (!self || self->threadId_ != 0 || !kos::process::g_thread_manager) return;
+    self->threadId_ = kos::process::ThreadManagerAPI::CreateSystemThread((void*)worker_trampoline,
+                    kos::process::THREAD_SYSTEM_SERVICE, 8192, kos::process::PRIORITY_LOW, "networkd");
+    if (self->threadId_) Logger::LogKV("NetworkManager: worker thread", "started");
+}
+
+static PublicNetInfo s_public = {0, 0, 0, {0}, {0}};
+
+bool NetworkManagerService::PublicInfo(PublicNetInfo& out) {
+    if (!s_self) return false;
+    uint32_t flags;
+    asm volatile("pushf; pop %0; cli" : "=r"(flags) :: "memory");
+    out = *const_cast<const PublicNetInfo*>(&s_public);
+    if (flags & 0x200) asm volatile("sti" ::: "memory");
+    return true;
+}
+
+// Public address, then the provider's AS, country and name (all over DNS).
+static bool refresh_public() {
+    PublicNetInfo info = {2, 0, 0, {0}, {0}};
+    uint32_t ip = 0;
+    if (kos::net::stack::PublicAddress(&ip)) {
+        info.ip = ip;
+        kos_geo_t geo;
+        kos::net::stack::GeoLookup(ip, &geo);
+        info.asn = geo.asn;
+        for (int i = 0; i < 3; ++i) info.cc[i] = geo.cc[i];
+        if (geo.asn) kos::net::stack::AsName(geo.asn, info.isp, sizeof(info.isp));
+        info.state = 1;
+    }
+    // Keep the last good answer through a failed refresh.
+    if (info.state != 1 && s_public.state == 1) return false;
+    uint32_t flags;
+    asm volatile("pushf; pop %0; cli" : "=r"(flags) :: "memory");
+    s_public = info;
+    if (flags & 0x200) asm volatile("sti" ::: "memory");
+    if (info.state == 1) {
+        char a[16];
+        kos::net::stack::FormatIp(info.ip, a);
+        Logger::LogKV("NetworkManager: public IP", a);
+        if (info.isp[0]) Logger::LogKV("NetworkManager: provider", info.isp);
+    }
+    return info.state == 1;
+}
+
 void NetworkManagerService::worker_trampoline() {
-    // Network service worker: polls RX and monitors link status
+    // Network service worker: drains the NIC and keeps the public address fresh.
+    uint64_t next_lookup = 0;
     for (;;) {
-        // Poll E1000 RX ring for incoming packets
-        e1000_rx_poll();
-        
-        // Sleep to avoid busy-waiting
+        kos::net::stack::Poll();
+        if (kos::net::stack::IsReady() && kos::net::stack::NowUs() >= next_lookup) {
+            const bool ok = refresh_public();
+            // Every 10 minutes once known; retry after 30 s while it fails.
+            next_lookup = kos::net::stack::NowUs() + (ok ? 600ull : 30ull) * 1000000ull;
+        }
         SchedulerAPI::SleepThread(10); // Poll every 10ms
     }
 }

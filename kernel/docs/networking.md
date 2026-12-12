@@ -74,7 +74,7 @@ syscall table @ 0x00100000            src/lib/syscall_table_init.cpp
     ▼
 net::stack  (src/net/netstack.cpp)    Ethernet, ARP (cache + replies), IPv4,
     │                                 ICMP (echo, time exceeded, unreachable),
-    │                                 UDP, DNS client (A, TXT), TSC clock
+    │                                 UDP, DNS client (A, TXT), DHCP client, TSC clock
     │           (src/net/geo.cpp)     country/AS lookup for the route map
     │           (src/ui/route_map.cpp) route map window, drawn by the window manager
     ▼
@@ -100,10 +100,32 @@ nic.cpp → e1000.cpp                   TX/RX descriptor rings, polled
 ## Configuration
 
 The `NetworkManager` service reads `/etc/network.cfg` (keys IFNAME, MODE, IP,
-MASK, GW, DNS). With `MODE=dhcp` it uses the QEMU defaults: IP 10.0.2.15/24,
-gateway 10.0.2.2, DNS 10.0.2.3 (there is no DHCP client yet). It then starts the
-stack (`netstack: up, ip: ...` in the log) and writes `/var/run/net/*` and
-`/etc/resolv.conf` for userland.
+MASK, GW, DNS). With `MODE=dhcp` it runs a DHCP exchange (DISCOVER, OFFER,
+REQUEST, ACK; `NetworkManager: DHCP lease from: ...` in the log) and takes the
+address, mask, gateway and DNS server from the lease (a `DNS=` key in the file
+wins over the lease's). Without an answer within 6 s it falls back to the QEMU
+defaults (IP 10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3) and the desktop
+widget shows `DEFAULT` instead of `DHCP`. The lease is not renewed. It then
+starts the stack (`netstack: up, ip: ...` in the log) and writes
+`/var/run/net/*` and `/etc/resolv.conf` for userland.
+
+### Desktop network widget
+
+Top right of the desktop: link state and mode (DHCP / DEFAULT / STATIC), the
+machine's address, gateway, MAC and DNS server, then what the Internet sees:
+
+- `PUB`: the public address of your connection. The `networkd` thread asks
+  Google's authoritative name servers (216.239.32.10, 216.239.34.10) for
+  `o-o.myaddr.l.google.com` TXT, which they answer with the address the query
+  came from. Refreshed every 10 minutes (every 30 s while it fails).
+- `AS`: the provider's autonomous system and country (Team Cymru, as for the
+  route map).
+- `ISP`: the provider's registered name, from `AS<n>.asn.cymru.com` TXT.
+
+With QEMU user networking the machine's own address is the virtual one
+(10.0.2.15), behind QEMU's NAT: your PC's LAN address is not visible from
+inside. With a bridged network the DHCP client gets an address from your
+router like any other machine on the LAN.
 
 ## Running with Internet access
 

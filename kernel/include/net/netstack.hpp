@@ -41,6 +41,29 @@ bool Resolve(const char* name, uint32_t* ip_out, uint32_t timeout_ms);
 // TXT records of name, one per line (out is NUL-terminated).
 bool ResolveTxt(const char* name, char* out, uint32_t out_size, uint32_t timeout_ms);
 
+// TXT records of name asked directly to server (e.g. an authoritative one).
+bool ResolveTxtVia(uint32_t server, const char* name, char* out, uint32_t out_size,
+                   uint32_t timeout_ms);
+
+// Address configuration obtained from a DHCP server.
+struct DhcpLease {
+    uint32_t ip, mask, gateway, dns, server, lease_s;
+};
+
+// Run DISCOVER / OFFER / REQUEST / ACK on the NIC. Call after Init(0, 0, 0, 0)
+// (the stack then accepts frames for any address), then Init again with the
+// lease. The lease is not renewed.
+bool Dhcp(DhcpLease* out, uint32_t timeout_ms);
+
+// This network's public IPv4 address (the NAT's outside address): asks
+// Google's authoritative servers for o-o.myaddr.l.google.com TXT, which
+// answer with the address the query came from.
+bool PublicAddress(uint32_t* ip_out);
+
+// Name of an autonomous system ("TELEFONICA DE ESPANA S.A.U.") from Team
+// Cymru (AS<n>.asn.cymru.com TXT).
+bool AsName(uint32_t asn, char* out, uint32_t out_size);
+
 // Country / AS of a public address via Team Cymru's DNS service
 // (<d.c.b.a>.origin.asn.cymru.com TXT). ip 0 = this machine; private ranges
 // are placed at this machine's location.

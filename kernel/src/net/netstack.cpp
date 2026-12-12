@@ -98,10 +98,20 @@ Probe g_probes[MAX_PROBES];
 struct DnsWait {
     volatile bool active;
     volatile bool done;
+    uint32_t server;
     uint16_t port, id;
     uint8_t buf[512];
     uint32_t len;
 } g_dns;
+
+// DHCP exchange in progress (one at a time, from Dhcp()).
+struct DhcpWait {
+    volatile bool active;
+    volatile bool done;
+    uint32_t xid;
+    uint8_t buf[576];
+    uint32_t len;
+} g_dhcp;
 
 uint16_t g_ip_id = 1;
 
@@ -299,10 +309,16 @@ void on_udp(const uint8_t* iph, const uint8_t* udp, uint32_t len) {
     if (ulen < UDP_HDR || ulen > len) return;
     ulen -= UDP_HDR;
     if (g_dns.active && !g_dns.done && sport == 53 && dport == g_dns.port &&
-        rd32(iph + 12) == g_cfg.dns && ulen <= sizeof(g_dns.buf)) {
+        rd32(iph + 12) == g_dns.server && ulen <= sizeof(g_dns.buf)) {
         copy(g_dns.buf, udp + UDP_HDR, ulen);
         g_dns.len = ulen;
         g_dns.done = true;
+    }
+    if (g_dhcp.active && !g_dhcp.done && sport == 67 && dport == 68 &&
+        ulen >= 240 && ulen <= sizeof(g_dhcp.buf) && rd32(udp + UDP_HDR + 4) == g_dhcp.xid) {
+        copy(g_dhcp.buf, udp + UDP_HDR, ulen);
+        g_dhcp.len = ulen;
+        g_dhcp.done = true;
     }
 }
 
@@ -331,7 +347,7 @@ void on_frame(const uint8_t* frame, uint32_t len) {
     if (checksum(p, ihl) != 0) return;
     if ((rd16(p + 6) & 0x3FFF) != 0) return;            // fragments: not supported
     const uint32_t dst = rd32(p + 16);
-    if (dst != g_cfg.ip && dst != 0xFFFFFFFFu) return;
+    if (dst != g_cfg.ip && dst != 0xFFFFFFFFu && g_cfg.ip != 0) return;
 
     if (p[9] == PROTO_ICMP) on_icmp(frame + 6, p, p + ihl, total - ihl);
     else if (p[9] == PROTO_UDP) on_udp(p, p + ihl, total - ihl);
@@ -545,10 +561,11 @@ namespace {
 
 // Send one DNS question and wait for the answer. On success the response is
 // in g_dns.buf (the caller holds g_dns.active) and *id_out is its id.
-bool dns_exchange(const char* name, uint16_t qtype, uint32_t timeout_ms, uint16_t* id_out) {
+bool dns_exchange(uint32_t server, const char* name, uint16_t qtype, uint32_t timeout_ms,
+                  uint16_t* id_out) {
     static uint16_t counter = 0;
     uint8_t mac[6];
-    if (!arp_resolve(next_hop(g_cfg.dns), mac, 1000)) return false;
+    if (!arp_resolve(next_hop(server), mac, 1000)) return false;
     static uint8_t frame[ETH_HDR + ETH_MTU];
     const int tries = 3;
     const uint32_t per_try_ms = timeout_ms / tries ? timeout_ms / tries : 1;
@@ -561,12 +578,12 @@ bool dns_exchange(const char* name, uint16_t qtype, uint32_t timeout_ms, uint16_
             IrqGuard g;
             const uint32_t qlen = dns_build_query(name, id, qtype, udp + UDP_HDR, ETH_MTU - IP_HDR - UDP_HDR);
             if (qlen == 0) return false;
-            g_dns.port = port; g_dns.id = id; g_dns.done = false; g_dns.len = 0;
+            g_dns.server = server; g_dns.port = port; g_dns.id = id; g_dns.done = false; g_dns.len = 0;
             wr16(udp + 0, port);
             wr16(udp + 2, 53);
             wr16(udp + 4, (uint16_t)(UDP_HDR + qlen));
             wr16(udp + 6, 0);       // checksum optional over IPv4
-            sent = ip_send(mac, g_cfg.dns, PROTO_UDP, 64, frame, UDP_HDR + qlen);
+            sent = ip_send(mac, server, PROTO_UDP, 64, frame, UDP_HDR + qlen);
         }
         if (!sent) continue;
         const uint64_t t0 = NowUs();
@@ -596,11 +613,11 @@ bool Resolve(const char* name, uint32_t* ip_out, uint32_t timeout_ms) {
     if (!name || !ip_out || !*name) return false;
     if (ParseIp(name, ip_out)) return true;
     if (str_ieq(name, "localhost")) { *ip_out = 0x7F000001u; return true; }
-    if (!g_ready || g_cfg.dns == 0) return false;
+    if (!g_ready || g_cfg.dns == 0 || g_cfg.ip == 0) return false;
 
     DnsLock lock;
     uint16_t id;
-    if (!dns_exchange(name, DNS_TYPE_A, timeout_ms, &id)) return false;
+    if (!dns_exchange(g_cfg.dns, name, DNS_TYPE_A, timeout_ms, &id)) return false;
     IrqGuard g;
     uint32_t off, len;
     if (!dns_find_answer(g_dns.buf, g_dns.len, id, DNS_TYPE_A, &off, &len) || len != 4) return false;
@@ -609,13 +626,18 @@ bool Resolve(const char* name, uint32_t* ip_out, uint32_t timeout_ms) {
 }
 
 bool ResolveTxt(const char* name, char* out, uint32_t out_size, uint32_t timeout_ms) {
+    return ResolveTxtVia(g_cfg.dns, name, out, out_size, timeout_ms);
+}
+
+bool ResolveTxtVia(uint32_t server, const char* name, char* out, uint32_t out_size,
+                   uint32_t timeout_ms) {
     if (!name || !out || out_size == 0) return false;
     out[0] = 0;
-    if (!g_ready || g_cfg.dns == 0) return false;
+    if (!g_ready || server == 0 || g_cfg.ip == 0) return false;
 
     DnsLock lock;
     uint16_t id;
-    if (!dns_exchange(name, DNS_TYPE_TXT, timeout_ms, &id)) return false;
+    if (!dns_exchange(server, name, DNS_TYPE_TXT, timeout_ms, &id)) return false;
     IrqGuard g;
     uint32_t off, len;
     if (!dns_find_answer(g_dns.buf, g_dns.len, id, DNS_TYPE_TXT, &off, &len)) return false;
@@ -673,6 +695,124 @@ void FormatIp(uint32_t ip, char* out) {
         if (shift) out[k++] = '.';
     }
     out[k] = 0;
+}
+
+
+// ---------------------------------------------------------------- DHCP
+
+namespace {
+
+constexpr uint8_t DHCP_DISCOVER = 1, DHCP_OFFER = 2, DHCP_REQUEST = 3, DHCP_ACK = 5, DHCP_NAK = 6;
+
+bool dhcp_option(const uint8_t* m, uint32_t len, uint8_t code, const uint8_t** val, uint32_t* vlen) {
+    uint32_t pos = 240;
+    while (pos < len) {
+        const uint8_t c = m[pos];
+        if (c == 255) break;
+        if (c == 0) { ++pos; continue; }
+        if (pos + 2 > len) break;
+        const uint32_t n = m[pos + 1];
+        if (pos + 2 + n > len) break;
+        if (c == code) { *val = m + pos + 2; *vlen = n; return true; }
+        pos += 2 + n;
+    }
+    return false;
+}
+
+uint32_t dhcp_opt_ip(const uint8_t* m, uint32_t len, uint8_t code) {
+    const uint8_t* v; uint32_t n;
+    return (dhcp_option(m, len, code, &v, &n) && n >= 4) ? rd32(v) : 0;
+}
+
+uint8_t dhcp_type(const uint8_t* m, uint32_t len) {
+    const uint8_t* v; uint32_t n;
+    return (dhcp_option(m, len, 53, &v, &n) && n == 1) ? v[0] : 0;
+}
+
+// Broadcast a DISCOVER or REQUEST (requested ip / server id when non-zero).
+bool dhcp_send(uint8_t type, uint32_t xid, uint32_t req_ip, uint32_t server) {
+    static uint8_t frame[ETH_HDR + IP_HDR + UDP_HDR + 300];
+    IrqGuard g;
+    uint8_t* udp = frame + ETH_HDR + IP_HDR;
+    uint8_t* b = udp + UDP_HDR;
+    for (uint32_t i = 0; i < 300; ++i) b[i] = 0;
+    b[0] = 1; b[1] = 1; b[2] = 6;                 // BOOTREQUEST, Ethernet, 6-byte MAC
+    wr32(b + 4, xid);
+    wr16(b + 10, 0x8000);                         // ask for broadcast replies
+    copy(b + 28, g_cfg.mac, 6);
+    wr32(b + 236, 0x63825363);                    // magic cookie
+    uint32_t o = 240;
+    b[o++] = 53; b[o++] = 1; b[o++] = type;
+    b[o++] = 61; b[o++] = 7; b[o++] = 1; copy(b + o, g_cfg.mac, 6); o += 6;
+    if (req_ip) { b[o++] = 50; b[o++] = 4; wr32(b + o, req_ip); o += 4; }
+    if (server) { b[o++] = 54; b[o++] = 4; wr32(b + o, server); o += 4; }
+    b[o++] = 12; b[o++] = 3; b[o++] = 'k'; b[o++] = 'o'; b[o++] = 's';   // host name
+    b[o++] = 55; b[o++] = 4; b[o++] = 1; b[o++] = 3; b[o++] = 6; b[o++] = 51;
+    b[o++] = 255;
+    const uint32_t len = 300;                     // BOOTP minimum size
+    wr16(udp + 0, 68);
+    wr16(udp + 2, 67);
+    wr16(udp + 4, (uint16_t)(UDP_HDR + len));
+    wr16(udp + 6, 0);
+    return ip_send(BROADCAST, 0xFFFFFFFFu, PROTO_UDP, 64, frame, UDP_HDR + len);
+}
+
+// Wait for a reply of type want (or a NAK); returns its type, 0 on timeout.
+uint8_t dhcp_wait(uint8_t want, uint32_t timeout_ms) {
+    const uint64_t t0 = NowUs();
+    while (NowUs() - t0 < (uint64_t)timeout_ms * 1000u) {
+        Poll();
+        if (g_dhcp.done) {
+            IrqGuard g;
+            const uint8_t t = dhcp_type(g_dhcp.buf, g_dhcp.len);
+            if (t == want || t == DHCP_NAK) return t;
+            g_dhcp.done = false;                  // not ours to take: keep waiting
+        }
+        asm volatile("pause");
+    }
+    return 0;
+}
+
+} // namespace
+
+bool Dhcp(DhcpLease* out, uint32_t timeout_ms) {
+    if (!out || !g_ready) return false;
+    const uint32_t tries = 3;
+    const uint32_t step = timeout_ms / (tries * 2) ? timeout_ms / (tries * 2) : 1;
+    bool ok = false;
+    for (uint32_t attempt = 0; attempt < tries && !ok; ++attempt) {
+        const uint32_t xid = (uint32_t)rdtsc() ^ 0x4B4F5300u;     // "KOS"
+        { IrqGuard g; g_dhcp.xid = xid; g_dhcp.done = false; g_dhcp.len = 0; g_dhcp.active = true; }
+
+        if (!dhcp_send(DHCP_DISCOVER, xid, 0, 0) || dhcp_wait(DHCP_OFFER, step) != DHCP_OFFER) continue;
+        uint32_t offered, server;
+        {
+            IrqGuard g;
+            offered = rd32(g_dhcp.buf + 16);                      // yiaddr
+            server = dhcp_opt_ip(g_dhcp.buf, g_dhcp.len, 54);
+            if (!server) server = rd32(g_dhcp.buf + 20);          // siaddr
+            g_dhcp.done = false;
+        }
+        if (!offered || !dhcp_send(DHCP_REQUEST, xid, offered, server) ||
+            dhcp_wait(DHCP_ACK, step) != DHCP_ACK) continue;
+
+        IrqGuard g;
+        const uint8_t* m = g_dhcp.buf;
+        const uint32_t len = g_dhcp.len;
+        out->ip = rd32(m + 16);
+        out->mask = dhcp_opt_ip(m, len, 1);
+        out->gateway = dhcp_opt_ip(m, len, 3);
+        out->dns = dhcp_opt_ip(m, len, 6);
+        out->server = server;
+        out->lease_s = dhcp_opt_ip(m, len, 51);
+        if (!out->mask) {                                         // classful guess
+            const uint32_t a = out->ip >> 24;
+            out->mask = a < 128 ? 0xFF000000u : a < 192 ? 0xFFFF0000u : 0xFFFFFF00u;
+        }
+        ok = out->ip != 0;
+    }
+    { IrqGuard g; g_dhcp.active = false; }
+    return ok;
 }
 
 } // namespace stack

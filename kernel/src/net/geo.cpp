@@ -109,25 +109,83 @@ bool g_home_known = false;
 const kos_geo_t& home() {
     if (g_home_known) return g_home;
     clear(&g_home);
-    char txt[160];
-    if (!ResolveTxt("o-o.myaddr.l.google.com", txt, sizeof(txt), 2000)) return g_home; // retry next time
-    uint32_t resolver = 0, client = 0;
-    const char* ecs = "edns0-client-subnet ";
-    for (const char* line = txt; *line;) {
-        const char* a = line; const char* b = ecs;
-        while (*b && *a == *b) { ++a; ++b; }
-        if (*b == 0) (void)parse_ip_prefix(a, &client);
-        else if (!resolver) (void)parse_ip_prefix(line, &resolver);
-        while (*line && *line != '\n') ++line;
-        if (*line) ++line;
+    // Best: this network's exact public address.
+    uint32_t ip = 0;
+    if (!PublicAddress(&ip)) {
+        // Otherwise the resolver's view: client subnet (ECS) or the resolver itself.
+        char txt[160];
+        if (!ResolveTxt("o-o.myaddr.l.google.com", txt, sizeof(txt), 2000)) return g_home; // retry later
+        uint32_t resolver = 0, client = 0;
+        const char* ecs = "edns0-client-subnet ";
+        for (const char* line = txt; *line;) {
+            const char* a = line; const char* b = ecs;
+            while (*b && *a == *b) { ++a; ++b; }
+            if (*b == 0) (void)parse_ip_prefix(a, &client);
+            else if (!resolver) (void)parse_ip_prefix(line, &resolver);
+            while (*line && *line != '\n') ++line;
+            if (*line) ++line;
+        }
+        ip = client ? client : resolver;
     }
-    const uint32_t ip = client ? client : resolver;
     if (ip && !is_private(ip)) g_home = lookup_public(ip);
     g_home_known = true;
     return g_home;
 }
 
 } // namespace
+
+bool PublicAddress(uint32_t* ip_out) {
+    static uint32_t cached = 0;
+    static uint64_t cached_at = 0;
+    if (!ip_out) return false;
+    if (cached && NowUs() - cached_at < 600ull * 1000000ull) { *ip_out = cached; return true; }
+    // ns1.google.com, ns2.google.com: authoritative for o-o.myaddr.l.google.com,
+    // so the address they see is ours (not a resolver's).
+    const uint32_t servers[2] = {0xD8EF200Au /* 216.239.32.10 */, 0xD8EF220Au /* 216.239.34.10 */};
+    for (uint32_t i = 0; i < 2; ++i) {
+        char txt[64];
+        uint32_t ip = 0;
+        if (ResolveTxtVia(servers[i], "o-o.myaddr.l.google.com", txt, sizeof(txt), 1500) &&
+            parse_ip_prefix(txt, &ip) && ip && !is_private(ip)) {
+            cached = ip; cached_at = NowUs();
+            *ip_out = ip;
+            return true;
+        }
+    }
+    return false;
+}
+
+// "3352 | ES | ripencc | 1995-05-31 | Telefonica_de_EspaNa - TELEFONICA DE ESPANA S.A.U., ES"
+// -> "TELEFONICA DE ESPANA S.A.U." (the organisation after " - " when present).
+bool AsName(uint32_t asn, char* out, uint32_t out_size) {
+    if (!out || out_size == 0) return false;
+    out[0] = 0;
+    if (!asn) return false;
+    char name[32];
+    char* p = name;
+    *p++ = 'A'; *p++ = 'S';
+    p = put_uint(p, asn);
+    const char* suffix = ".asn.cymru.com";
+    while (*suffix) *p++ = *suffix++;
+    *p = 0;
+    char txt[200];
+    if (!ResolveTxt(name, txt, sizeof(txt), 2000)) return false;
+    const char* t = txt;
+    for (int field = 0; *t && *t != '\n' && field < 4; ++t) if (*t == '|') ++field;
+    while (*t == ' ') ++t;
+    const char* end = t;
+    while (*end && *end != '\n') ++end;
+    // Drop the trailing ", CC"
+    if (end - t > 4 && end[-4] == ',' && end[-3] == ' ') end -= 4;
+    // Prefer the organisation after " - "
+    for (const char* q = t; q + 3 <= end; ++q)
+        if (q[0] == ' ' && q[1] == '-' && q[2] == ' ') { t = q + 3; break; }
+    uint32_t k = 0;
+    for (; t < end && k + 1 < out_size; ++t) out[k++] = (*t == '_') ? ' ' : *t;
+    while (k && out[k - 1] == ' ') --k;
+    out[k] = 0;
+    return k > 0;
+}
 
 int32_t GeoLookup(uint32_t ip, kos_geo_t* out) {
     kos_geo_t g;
