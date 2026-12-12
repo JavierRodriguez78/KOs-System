@@ -192,6 +192,18 @@ void ThreadedShell::WaitForInput() {
     
     // Wait for input to be ready (set by OnKeyPressed when Enter is pressed)
     while (!input_ready) {
+        if (queued_head != queued_tail) {          // a line queued by the system
+            const char* q = queued[queued_head % kQueueLines];
+            uint32_t n = 0;
+            while (q[n] && n < SHELL_BUFFER_SIZE - 1) { input_buffer[n] = q[n]; ++n; }
+            input_buffer[n] = 0;
+            input_buffer_pos = n;
+            queued_head = queued_head + 1;
+            TTY::Write(input_buffer);
+            TTY::Write("\n");
+            input_ready = true;
+            break;
+        }
         if (prompt_redraw_requested) {
             prompt_redraw_requested = false;
             ShowPrompt();
@@ -204,20 +216,32 @@ void ThreadedShell::WaitForInput() {
 // External programs load at their fixed link address and share the argv /
 // cwd / key-queue state of the sys API: one command line runs at a time,
 // whichever terminal it comes from.
-static volatile uint32_t s_exec_owner = 0;   // shell thread id running a command
+static volatile uint32_t s_exec_owner = 0;   // thread id running a command
+
+static bool TryTakeExecTurn(uint32_t owner) {
+    uint32_t f;
+    asm volatile("pushf; pop %0; cli" : "=r"(f) :: "memory");
+    const bool got = (s_exec_owner == 0 || s_exec_owner == owner);
+    if (got) s_exec_owner = owner;
+    if (f & 0x200) asm volatile("sti" ::: "memory");
+    return got;
+}
+
+bool ThreadedShell::QueueCommand(const char* line) {
+    if (!line || queued_tail - queued_head >= kQueueLines) return false;
+    char* dst = queued[queued_tail % kQueueLines];
+    uint32_t i = 0;
+    for (; line[i] && i + 1 < sizeof(queued[0]); ++i) dst[i] = line[i];
+    dst[i] = 0;
+    queued_tail = queued_tail + 1;
+    return true;
+}
 
 void ThreadedShell::ExecuteCommand() {
     if (input_buffer_pos == 0) return;
     bool told = false;
-    for (;;) {
-        {
-            uint32_t f;
-            asm volatile("pushf; pop %0; cli" : "=r"(f) :: "memory");
-            const bool got = (s_exec_owner == 0);
-            if (got) s_exec_owner = shell_thread_id ? shell_thread_id : 1;
-            if (f & 0x200) asm volatile("sti" ::: "memory");
-            if (got) break;
-        }
+    const uint32_t owner = shell_thread_id ? shell_thread_id : 1;
+    while (!TryTakeExecTurn(owner)) {
         if (!told) { TTY::Write("(waiting for the command running in another terminal)\n"); told = true; }
         if (stop_requested) return;
         SchedulerAPI::SleepThread(20);
@@ -1027,6 +1051,22 @@ namespace kos::console::ThreadedShellAPI {
 #endif
         return nullptr;
     }
+
+    bool AcquireExecTurn(uint32_t owner, volatile bool* cancel) {
+        if (!owner) owner = 1;
+        while (!TryTakeExecTurn(owner)) {
+            if (cancel && *cancel) return false;
+            SchedulerAPI::SleepThread(20);
+        }
+        return true;
+    }
+
+    void ReleaseExecTurn(uint32_t owner) {
+        if (!owner) owner = 1;
+        if (s_exec_owner == owner) s_exec_owner = 0;
+    }
+
+    bool ExecTurnBusy() { return s_exec_owner != 0; }
 
     void StopShellForTerminal(int32_t term) {
         if (term < 0 || term >= kos::gfx::Terminal::kMaxTerminals) return;

@@ -37,6 +37,7 @@
 #include <ui/window_registry.hpp>
 #include <ui/component.hpp>
 #include <ui/system_components.hpp>
+#include <ui/ide_component.hpp>
 #include <ui/theme.hpp>
 using namespace kos::services;
 
@@ -220,6 +221,16 @@ static bool DiscoverDesktopEntryCallback(const kos::fs::DirEntry* entry, void* u
 }
 
 static bool LaunchDesktopApp(const DesktopAppEntry& app) {
+    // Desktop tools built into the kernel ("builtin:NAME")
+    if (app.exec[0] == 'b' && app.exec[1] == 'u' && app.exec[2] == 'i' && app.exec[3] == 'l' &&
+        app.exec[4] == 't' && app.exec[5] == 'i' && app.exec[6] == 'n' && app.exec[7] == ':') {
+        const char* name = app.exec + 8;
+        if (name[0] == 'i' && name[1] == 'd' && name[2] == 'e' && name[3] == 0) {
+            kos::ui::ide::Open();
+            return true;
+        }
+        return false;
+    }
     uint32_t pid = 0;
     uint32_t tid = kos::process::ThreadManagerAPI::SpawnProcess(
         app.exec,
@@ -316,7 +327,10 @@ static void ShowAppMenuWindow() {
 
 static void CloseAppMenuWindow() {
     if (s_app_menu_win_id != 0) {
-        kos::ui::MinimizeWindow(s_app_menu_win_id);
+        // Close it (a minimized menu would stay in the taskbar, one more
+        // each time an application is launched)
+        kos::ui::WindowRegistry::Instance().UnregisterComponent(s_app_menu_win_id);
+        kos::ui::CloseWindow(s_app_menu_win_id);
         s_app_menu_win_id = 0;
     }
 }
@@ -1194,6 +1208,8 @@ void WindowManager::Tick() {
 
     // A traceroute asked for its map window.
     if (!s_login_active) kos::ui::routemap::Service();
+    // The IDE: finished builds, programs to start, its window closed
+    if (!s_login_active) kos::ui::ide::Service();
     // Terminal windows closed by the user: stop their shell, free the buffer.
     for (int32_t t = 0; t < kos::gfx::Terminal::kMaxTerminals; ++t) {
         const uint32_t w = kos::gfx::Terminal::WindowOf(t);

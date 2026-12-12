@@ -1,5 +1,6 @@
 
 #include <lib/stdio.hpp>
+#include <lib/sysapi.hpp>
 #include <lib/libc/stdio.h>
 #include <lib/socket.hpp>
 #include <console/tty.hpp>
@@ -677,6 +678,10 @@ namespace kos { namespace sys {
 
 // Run a command line from a program and return to it (see ApiTable::run).
 extern "C" int32_t sys_run(const int8_t* cmdline, int8_t* out, uint32_t out_size, int32_t* exit_code) {
+    return kos::sys::RunCommand(cmdline, out, out_size, exit_code);
+}
+
+int32_t kos::sys::RunCommand(const int8_t* cmdline, int8_t* out, uint32_t out_size, int32_t* exit_code) {
     if (exit_code) *exit_code = -1;
     if (!kos::fs::g_fs_ptr || !cmdline) return -1;
     // Split into arguments ("double quotes" group words)

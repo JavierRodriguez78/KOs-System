@@ -2,6 +2,7 @@
 #include <drivers/vga/vga.hpp>
 #ifndef KOS_BUILD_APPS
 #include <graphics/terminal.hpp>
+#include <process/scheduler.hpp>
 #endif
 
 using namespace kos::common;
@@ -44,9 +45,26 @@ static void preterm_try_flush() {
 }
 #endif
 
+    // Output capture belongs to one thread: the others keep writing to the
+    // screen (a build in the background must not swallow a terminal's output).
     static int8_t* s_cap_buf = nullptr;
     static uint32_t s_cap_size = 0;
     static uint32_t s_cap_len = 0;
+    static uint32_t s_cap_thread = 0;
+
+    static inline uint32_t current_thread_id() {
+    #ifndef KOS_BUILD_APPS
+        auto* sch = kos::process::g_scheduler;
+        auto* t = sch ? sch->GetCurrentTask() : nullptr;
+        return t ? t->task_id : 0;
+    #else
+        return 0;
+    #endif
+    }
+
+    static inline bool capturing() {
+        return s_cap_buf && current_thread_id() == s_cap_thread;
+    }
 
     static inline void cap_put(int8_t c) {
         if (s_cap_len + 1 < s_cap_size) { s_cap_buf[s_cap_len++] = c; s_cap_buf[s_cap_len] = 0; }
@@ -55,6 +73,7 @@ static void preterm_try_flush() {
     void TTY::BeginCapture(int8_t* buf, uint32_t size) {
         s_cap_len = 0;
         s_cap_size = (buf && size) ? size : 0;
+        s_cap_thread = current_thread_id();
         s_cap_buf = s_cap_size ? buf : nullptr;
         if (s_cap_buf) s_cap_buf[0] = 0;
     }
@@ -66,7 +85,7 @@ static void preterm_try_flush() {
     }
 
     void TTY::Clear(){
-        if (s_cap_buf) return;
+        if (capturing()) return;
         vga.Clear();
         #ifndef KOS_BUILD_APPS
         preterm_store((const int8_t*)"\f"); // marker
@@ -75,7 +94,7 @@ static void preterm_try_flush() {
     }
 
     void TTY::PutChar(int8_t c){
-        if (s_cap_buf) { cap_put(c); return; }
+        if (capturing()) { cap_put(c); return; }
         vga.PutChar(c);
         #ifndef KOS_BUILD_APPS
         if (kos::gfx::Terminal::IsActive()) {
@@ -88,7 +107,7 @@ static void preterm_try_flush() {
     }
 
     void TTY::Write(const int8_t* str){
-        if (s_cap_buf) { while (str && *str) cap_put(*str++); return; }
+        if (capturing()) { while (str && *str) cap_put(*str++); return; }
         vga.Write(str);
         #ifndef KOS_BUILD_APPS
         if (kos::gfx::Terminal::IsActive()) {
@@ -104,7 +123,7 @@ static void preterm_try_flush() {
         // Hex output converts to two characters; we mimic with simple hex digits
         const char* hex = "0123456789ABCDEF";
         char buf[3]; buf[0] = hex[(key >> 4) & 0xF]; buf[1] = hex[key & 0xF]; buf[2] = 0;
-        if (s_cap_buf) { cap_put(buf[0]); cap_put(buf[1]); return; }
+        if (capturing()) { cap_put(buf[0]); cap_put(buf[1]); return; }
         vga.WriteHex(key);
         #ifndef KOS_BUILD_APPS
         if (kos::gfx::Terminal::IsActive()) {
@@ -117,7 +136,7 @@ static void preterm_try_flush() {
     }
 
     void TTY::SetColor(uint8_t fg, uint8_t bg){
-        if (s_cap_buf) return;
+        if (capturing()) return;
         vga.SetColor(fg, bg);
         #ifndef KOS_BUILD_APPS
         if (kos::gfx::Terminal::IsActive()) {
@@ -127,7 +146,7 @@ static void preterm_try_flush() {
     }
 
     void TTY::SetAttr(uint8_t a){
-        if (s_cap_buf) return;
+        if (capturing()) return;
         vga.SetAttr(a);
         // Propagate attribute to graphical terminal when active
         // VGA text mode attribute format: [BG(3):I][FG(3):I]

@@ -28,6 +28,10 @@ namespace kos {
             volatile bool stop_requested;          // its window was closed
             volatile bool running_command;         // a command line is executing
             char cwd[128];                         // this shell's working directory
+            // Command lines to run as if typed (e.g. a program started by the IDE)
+            static constexpr int kQueueLines = 4;
+            char queued[kQueueLines][160];
+            volatile int queued_head = 0, queued_tail = 0;
             
             // Internal methods
             void ShowWelcome();
@@ -57,6 +61,9 @@ namespace kos {
             int32_t GetTerminal() const { return terminal; }
             // Make Start() return (the terminal window was closed)
             void RequestStop() { stop_requested = true; input_ready = true; }
+            // Run line as if the user typed it, after the lines already queued.
+            // Returns false if the queue is full.
+            bool QueueCommand(const char* line);
             // True while a command runs: keys then belong to the program
             bool IsRunningCommand() const { return running_command; }
             
@@ -82,6 +89,15 @@ namespace kos {
             ThreadedShell* ShellForWindow(uint32_t winId);
             // Stop the shell of term (its window is gone)
             void StopShellForTerminal(int32_t term);
+            // Programs share the argv/cwd/key state of the sys API, so one
+            // command line runs at a time in the whole system. Kernel code
+            // that runs programs (the IDE's builds) takes the same turn.
+            // owner: a thread id; waits while another owner runs. Returns
+            // false if *cancel became true while waiting.
+            bool AcquireExecTurn(uint32_t owner, volatile bool* cancel = nullptr);
+            void ReleaseExecTurn(uint32_t owner);
+            // True while some command line or program is running
+            bool ExecTurnBusy();
         }
 
     } // namespace console

@@ -1,5 +1,6 @@
 #include <arch/x86/hardware/cpu/smp.hpp>
 #include <ui/system_components.hpp>
+#include <ui/ide_component.hpp>
 #include <input/event_queue.hpp>
 #include <ui/framework.hpp>
 #include <ui/process_viewer.hpp>
@@ -1249,6 +1250,16 @@ bool FileBrowserComponent::HandleMouseClick(int mx, int my) {
                 if (entries_[ei].isDir) {
                     NavigateInto(entries_[ei].name);
                     RefreshEntries();
+                } else if (kos::ui::ide::IsEditableFile(reinterpret_cast<const char*>(entries_[ei].name))) {
+                    // Sources and text files open in the IDE
+                    char path[160];
+                    uint32_t p = 0;
+                    for (; current_path_[p] && p + 1u < sizeof(path); ++p) path[p] = current_path_[p];
+                    if (p > 0 && path[p - 1] != '/' && p + 1u < sizeof(path)) path[p++] = '/';
+                    for (uint32_t i = 0; entries_[ei].name[i] && p + 1u < sizeof(path); ++i)
+                        path[p++] = static_cast<char>(entries_[ei].name[i]);
+                    path[p] = 0;
+                    kos::ui::ide::Open(path);
                 }
                 selected_ = -1;
             } else {

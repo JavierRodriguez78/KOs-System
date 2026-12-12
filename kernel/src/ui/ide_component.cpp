@@ -1,0 +1,1164 @@
+// Graphical IDE: write, compile (kcc) and run C programs from a desktop window.
+//
+// The editor keeps one document in static buffers, so closing the window does
+// not lose it: opening the IDE again shows it as it was. Builds run kcc in a
+// background thread (the desktop keeps responding) and their output fills a
+// panel whose errors can be clicked. Programs run in a terminal window, in
+// the folder of the source, so they can read the keyboard and print.
+
+#include <ui/ide_component.hpp>
+#include <ui/framework.hpp>
+#include <ui/window_registry.hpp>
+#include <ui/theme.hpp>
+#include <input/event_queue.hpp>
+#include <graphics/compositor.hpp>
+#include <graphics/framebuffer.hpp>
+#include <graphics/font8x8_basic.hpp>
+#include <fs/filesystem.hpp>
+#include <lib/stdio.hpp>
+#include <lib/sysapi.hpp>
+#include <console/threaded_shell.hpp>
+#include <process/thread_manager.hpp>
+#include <services/window_manager.hpp>
+
+namespace kos { namespace ui {
+
+namespace {
+
+// ------------------------------------------------------------------ helpers
+
+uint32_t slen(const char* s) { uint32_t n = 0; while (s && s[n]) ++n; return n; }
+void scopy(char* d, uint32_t size, const char* s) {
+    uint32_t i = 0;
+    for (; s && s[i] && i + 1 < size; ++i) d[i] = s[i];
+    d[i] = 0;
+}
+void sappend(char* d, uint32_t size, const char* s) {
+    uint32_t n = slen(d);
+    for (uint32_t i = 0; s && s[i] && n + 1 < size; ++i) d[n++] = s[i];
+    d[n] = 0;
+}
+void utoa10(uint32_t v, char* out) {
+    char t[12]; int n = 0;
+    do { t[n++] = (char)('0' + v % 10); v /= 10; } while (v);
+    for (int i = 0; i < n; ++i) out[i] = t[n - 1 - i];
+    out[n] = 0;
+}
+bool starts_with(const char* s, uint32_t n, const char* pre) {
+    uint32_t m = slen(pre);
+    if (m > n) return false;
+    for (uint32_t i = 0; i < m; ++i) if (s[i] != pre[i]) return false;
+    return true;
+}
+void move_bytes(char* dst, const char* src, int n) {
+    if (n <= 0 || dst == src) return;
+    if (dst < src) for (int i = 0; i < n; ++i) dst[i] = src[i];
+    else for (int i = n - 1; i >= 0; --i) dst[i] = src[i];
+}
+char lower(char c) { return (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c; }
+
+// ------------------------------------------------------------------ colours
+
+constexpr uint32_t kEdBg       = 0xFF141A24u;
+constexpr uint32_t kCurLineBg  = 0xFF1C2433u;
+constexpr uint32_t kGutterBg   = 0xFF10151Du;
+constexpr uint32_t kGutterFg   = 0xFF4E5B6Eu;
+constexpr uint32_t kGutterCur  = 0xFFC8D0DCu;
+constexpr uint32_t kGutterErr  = 0xFFB0303Au;
+constexpr uint32_t kText       = 0xFFD8DEE9u;
+constexpr uint32_t kKeyword    = 0xFFC792EAu;
+constexpr uint32_t kType       = 0xFF82AAFFu;
+constexpr uint32_t kString     = 0xFFC3E88Du;
+constexpr uint32_t kNumber     = 0xFFF78C6Cu;
+constexpr uint32_t kComment    = 0xFF697098u;
+constexpr uint32_t kPreproc    = 0xFF89DDFFu;
+constexpr uint32_t kCursor     = 0xFFFFCC00u;
+constexpr uint32_t kFoundBg    = 0xFF6B5A1Eu;
+constexpr uint32_t kBarBg      = 0xFF1A2130u;
+constexpr uint32_t kBtnBg      = theme::kSurfaceRaised;
+constexpr uint32_t kBtnBorder  = theme::kBorderStrong;
+constexpr uint32_t kBtnText    = theme::kTextPrimary;
+constexpr uint32_t kBtnKey     = theme::kTextMuted;
+constexpr uint32_t kStatusBg   = 0xFF243350u;
+constexpr uint32_t kPanelBg    = 0xFF0E131Bu;
+constexpr uint32_t kPanelText  = 0xFFB8C2D0u;
+constexpr uint32_t kPanelSel   = 0xFF27406Au;
+constexpr uint32_t kOkBg       = 0xFF1F6B3Au;
+constexpr uint32_t kFailBg     = 0xFF8E2A33u;
+constexpr uint32_t kMsgText    = 0xFFFDE68Au;
+constexpr uint32_t kErrText    = 0xFFFCA5A5u;
+constexpr uint32_t kScrollBg   = 0xFF10151Du;
+constexpr uint32_t kScrollFg   = 0xFF3A465Au;
+
+constexpr uint32_t kCharW = 8, kLineH = 16;
+constexpr uint32_t kToolbarH = 26, kStatusH = 18, kPanelHeadH = 18, kScrollW = 10;
+
+// 8x8 font drawn twice as tall (as in the terminals)
+void draw_char(uint32_t x, uint32_t y, char c, uint32_t fg) {
+    if (c < 32 || c > 126) c = '?';
+    const uint8_t* g = kos::gfx::kFont8x8Basic[c - 32];
+    uint8_t top[8], bot[8];
+    for (int i = 0; i < 4; ++i) {
+        top[2 * i] = top[2 * i + 1] = g[i];
+        bot[2 * i] = bot[2 * i + 1] = g[4 + i];
+    }
+    kos::gfx::Compositor::DrawGlyph8x8(x, y, top, fg, 0);
+    kos::gfx::Compositor::DrawGlyph8x8(x, y + 8, bot, fg, 0);
+}
+uint32_t draw_text(uint32_t x, uint32_t y, const char* s, uint32_t fg, uint32_t max = 0xFFFFu) {
+    for (uint32_t i = 0; s && s[i] && i < max; ++i, x += kCharW) draw_char(x, y, s[i], fg);
+    return x;
+}
+
+// ------------------------------------------------------------------ document
+
+constexpr int kTextMax = 128 * 1024;
+constexpr int kMaxLines = 8192;
+char g_txt[kTextMax];
+int g_len = 0;
+int g_ls[kMaxLines + 1];
+int g_nl = 1;
+int g_cur = 0, g_want = -1, g_top = 0, g_left = 0;
+bool g_mod = false;
+uint32_t g_gen = 1;
+char g_path[128];
+char g_elf[136];
+char g_args[96];
+char g_iobuf[kTextMax];
+
+void reindex() {
+    g_nl = 0;
+    g_ls[g_nl++] = 0;
+    for (int i = 0; i < g_len && g_nl < kMaxLines; ++i)
+        if (g_txt[i] == '\n') g_ls[g_nl++] = i + 1;
+    g_ls[g_nl] = g_len + 1;
+}
+int line_of(int pos) {
+    int lo = 0, hi = g_nl - 1;
+    while (lo < hi) { int mid = (lo + hi + 1) / 2; if (g_ls[mid] <= pos) lo = mid; else hi = mid - 1; }
+    return lo;
+}
+int line_end(int l) { return (l + 1 < g_nl) ? g_ls[l + 1] - 1 : g_len; }
+int line_len(int l) { return line_end(l) - g_ls[l]; }
+
+// Undo: inserted or deleted text; consecutive typing is one step
+struct Undo { bool ins; int pos, len, off; };
+constexpr int kMaxUndo = 2048;
+Undo g_undo[kMaxUndo];
+int g_nundo = 0;
+char g_upool[64 * 1024];
+int g_upool_used = 0;
+
+void record(bool ins, int pos, const char* s, int n) {
+    if (n <= 0) return;
+    if (g_nundo && ins && n == 1 && s[0] != '\n') {
+        Undo& u = g_undo[g_nundo - 1];
+        if (u.ins && u.pos + u.len == pos && u.off + u.len == g_upool_used &&
+            g_upool_used < (int)sizeof(g_upool)) {
+            g_upool[g_upool_used++] = s[0]; ++u.len;
+            return;
+        }
+    }
+    if (n > (int)sizeof(g_upool)) { g_nundo = 0; g_upool_used = 0; return; }
+    if (g_nundo == kMaxUndo || g_upool_used + n > (int)sizeof(g_upool)) { g_nundo = 0; g_upool_used = 0; }
+    g_undo[g_nundo] = {ins, pos, n, g_upool_used};
+    move_bytes(g_upool + g_upool_used, s, n);
+    g_upool_used += n;
+    ++g_nundo;
+}
+
+char g_msg[128];
+uint32_t g_msg_color = kMsgText;
+void say(const char* m, uint32_t color = kMsgText) { scopy(g_msg, sizeof(g_msg), m); g_msg_color = color; }
+
+bool ins_text(int pos, const char* s, int n, bool rec = true) {
+    if (n <= 0) return false;
+    if (g_len + n > kTextMax) { say("The file is too big for the editor", kErrText); return false; }
+    move_bytes(g_txt + pos + n, g_txt + pos, g_len - pos);
+    move_bytes(g_txt + pos, s, n);
+    g_len += n;
+    if (rec) record(true, pos, s, n);
+    g_mod = true; ++g_gen;
+    reindex();
+    return true;
+}
+void del_text(int pos, int n, bool rec = true) {
+    if (pos < 0 || n <= 0 || pos + n > g_len) return;
+    if (rec) record(false, pos, g_txt + pos, n);
+    move_bytes(g_txt + pos, g_txt + pos + n, g_len - pos - n);
+    g_len -= n;
+    g_mod = true; ++g_gen;
+    reindex();
+}
+void do_undo() {
+    if (!g_nundo) { say("Nothing to undo"); return; }
+    Undo u = g_undo[--g_nundo];
+    if (u.ins) { del_text(u.pos, u.len, false); g_cur = u.pos; }
+    else { ins_text(u.pos, g_upool + u.off, u.len, false); g_cur = u.pos + u.len; }
+    g_upool_used = u.off;
+    g_want = -1;
+}
+
+void set_text(const char* s, int n) {
+    g_len = 0;
+    for (int i = 0; i < n && g_len < kTextMax - 4; ++i) {
+        char c = s[i];
+        if (c == '\r') continue;
+        if (c == '\t') {                       // tabs become spaces (stops of 4)
+            int col = 0, j = g_len;
+            while (j > 0 && g_txt[j - 1] != '\n') { --j; ++col; }
+            do { g_txt[g_len++] = ' '; ++col; } while ((col & 3) && g_len < kTextMax - 4);
+            continue;
+        }
+        g_txt[g_len++] = c;
+    }
+    reindex();
+    g_cur = 0; g_want = -1; g_top = 0; g_left = 0;
+    g_nundo = 0; g_upool_used = 0;
+    g_mod = false; ++g_gen;
+}
+
+// ------------------------------------------------------------------ build output panel
+
+char g_out[16 * 1024];
+int g_out_len = 0;
+int g_out_ls[256];
+int g_out_nl = 0;
+bool g_panel = false, g_panel_ok = false;
+int g_panel_top = 0, g_panel_sel = -1;
+char g_panel_title[160];
+struct Diag { int line, col, out_line; bool error; };
+Diag g_diags[64];
+int g_ndiags = 0, g_diag_cur = -1, g_err_line = -1;
+uint32_t g_built_gen = 0;
+
+int out_line_len(int l) {
+    int s = g_out_ls[l], e = s;
+    while (e < g_out_len && g_out[e] != '\n') ++e;
+    return e - s;
+}
+void index_output() {
+    g_out_nl = 0;
+    if (!g_out_len) return;
+    g_out_ls[g_out_nl++] = 0;
+    for (int i = 0; i < g_out_len && g_out_nl < 255; ++i)
+        if (g_out[i] == '\n' && i + 1 < g_out_len) g_out_ls[g_out_nl++] = i + 1;
+}
+// "PATH:LINE: error: ..." then the source line and a line with "^"
+void parse_diags() {
+    g_ndiags = 0; g_diag_cur = -1; g_err_line = -1;
+    const uint32_t plen = slen(g_path);
+    for (int l = 0; l < g_out_nl && g_ndiags < 64; ++l) {
+        const char* s = g_out + g_out_ls[l];
+        const int n = out_line_len(l);
+        if (n <= (int)plen + 2 || !starts_with(s, (uint32_t)n, g_path) || s[plen] != ':') continue;
+        int i = (int)plen + 1, line = 0;
+        if (s[i] < '0' || s[i] > '9') continue;
+        while (i < n && s[i] >= '0' && s[i] <= '9') line = line * 10 + (s[i++] - '0');
+        if (i >= n || s[i] != ':') continue;
+        int col = 0;
+        if (l + 2 < g_out_nl) {
+            const char* c = g_out + g_out_ls[l + 2];
+            int cn = out_line_len(l + 2), k = 0;
+            while (k < cn && c[k] == ' ') ++k;
+            if (k < cn && c[k] == '^') col = k >= 2 ? k - 2 : 0;
+        }
+        bool err = false;
+        for (int k = i; k + 7 <= n; ++k) if (starts_with(s + k, (uint32_t)(n - k), " error:")) { err = true; break; }
+        g_diags[g_ndiags] = {line > 0 ? line - 1 : 0, col, l, err};
+        if (err && g_err_line < 0) g_err_line = line > 0 ? line - 1 : 0;
+        ++g_ndiags;
+    }
+}
+
+void goto_line_col(int line, int col) {
+    if (line >= g_nl) line = g_nl - 1;
+    if (line < 0) line = 0;
+    if (col > line_len(line)) col = line_len(line);
+    g_cur = g_ls[line] + col;
+    g_want = -1;
+}
+void select_diag(int d) {
+    if (d < 0 || d >= g_ndiags) return;
+    g_diag_cur = d;
+    goto_line_col(g_diags[d].line, g_diags[d].col);
+    g_panel = true;
+    g_panel_sel = g_diags[d].out_line;
+}
+void next_diag() {
+    if (!g_ndiags) { say("No errors"); return; }
+    select_diag((g_diag_cur + 1) % g_ndiags);
+}
+
+// ------------------------------------------------------------------ syntax colours
+
+const char* const kKeywords[] = {
+    "if", "else", "while", "for", "do", "switch", "case", "default", "break", "continue",
+    "return", "goto", "sizeof", "typedef", "struct", "union", "enum", "static", "extern",
+    "const", "volatile", "register", "auto", "inline", "NULL", "true", "false", nullptr
+};
+const char* const kTypes[] = {
+    "int", "char", "short", "long", "void", "unsigned", "signed", "float", "double",
+    "size_t", "FILE", "bool", "uint8_t", "uint16_t", "uint32_t", "int8_t", "int16_t",
+    "int32_t", "va_list", nullptr
+};
+bool in_list(const char* const* list, const char* s, int n) {
+    for (int i = 0; list[i]; ++i) {
+        if ((int)slen(list[i]) != n) continue;
+        int k = 0;
+        while (k < n && list[i][k] == s[k]) ++k;
+        if (k == n) return true;
+    }
+    return false;
+}
+bool ident_char(char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+}
+constexpr int kLineAttr = 1024;
+uint32_t g_lcol[kLineAttr];
+
+// Colours one line (into g_lcol when colour); returns whether a /* comment
+// is still open at its end.
+bool colour_line(const char* s, int n, bool in_comment, bool colour) {
+    int first = 0;
+    while (first < n && s[first] == ' ') ++first;
+    const bool preproc = !in_comment && first < n && s[first] == '#';
+    int i = 0;
+    while (i < n) {
+        uint32_t c = preproc ? kPreproc : kText;
+        const int start = i;
+        if (in_comment) {
+            while (i < n && !(s[i] == '*' && i + 1 < n && s[i + 1] == '/')) ++i;
+            if (i < n) { i += 2; in_comment = false; }
+            c = kComment;
+        } else if (s[i] == '/' && i + 1 < n && s[i + 1] == '/') {
+            i = n; c = kComment;
+        } else if (s[i] == '/' && i + 1 < n && s[i + 1] == '*') {
+            i += 2; in_comment = true;
+            while (i < n && !(s[i] == '*' && i + 1 < n && s[i + 1] == '/')) ++i;
+            if (i < n) { i += 2; in_comment = false; }
+            c = kComment;
+        } else if (s[i] == '"' || s[i] == '\'') {
+            const char q = s[i++];
+            while (i < n && s[i] != q) { if (s[i] == '\\') ++i; ++i; }
+            if (i < n) ++i;
+            if (i > n) i = n;
+            c = kString;
+        } else if (s[i] >= '0' && s[i] <= '9') {
+            while (i < n && (ident_char(s[i]) || s[i] == '.')) ++i;
+            if (!preproc) c = kNumber;
+        } else if (ident_char(s[i])) {
+            while (i < n && ident_char(s[i])) ++i;
+            if (!preproc) {
+                if (in_list(kKeywords, s + start, i - start)) c = kKeyword;
+                else if (in_list(kTypes, s + start, i - start)) c = kType;
+            }
+        } else {
+            ++i;
+        }
+        if (colour) for (int k = start; k < i && k < kLineAttr; ++k) g_lcol[k] = c;
+    }
+    return in_comment;
+}
+
+// ------------------------------------------------------------------ prompts
+
+enum class Prompt : uint8_t { None, Open, SaveAs, Find, GotoLine, Args, Discard };
+enum class Pending : uint8_t { None, New, OpenPrompt, OpenPath, Run };
+Prompt g_prompt = Prompt::None;
+char g_input[128];
+Pending g_pending = Pending::None;
+char g_pending_path[128];
+bool g_help = false;
+char g_find[64];
+int g_found_len = 0;
+char g_clip[8 * 1024];
+int g_clip_len = 0;
+bool g_last_cut = false;
+
+const char* prompt_label() {
+    switch (g_prompt) {
+        case Prompt::Open: return "Open: ";
+        case Prompt::SaveAs: return "Save as: ";
+        case Prompt::Find: return "Find: ";
+        case Prompt::GotoLine: return "Go to line: ";
+        case Prompt::Args: return "Arguments for Run: ";
+        case Prompt::Discard: return "Unsaved changes.  S = save   D = discard   Esc = cancel";
+        default: return "";
+    }
+}
+void start_prompt(Prompt p, const char* initial = "") {
+    g_prompt = p;
+    scopy(g_input, sizeof(g_input), initial);
+}
+
+// Folder for relative names: the current file's, else /home
+void base_dir(char* out, uint32_t size) {
+    if (!g_path[0]) { scopy(out, size, "/home"); return; }
+    scopy(out, size, g_path);
+    int cut = -1;
+    for (int i = 0; out[i]; ++i) if (out[i] == '/') cut = i;
+    if (cut <= 0) scopy(out, size, "/");
+    else out[cut] = 0;
+}
+void make_path(const char* in, char* out, uint32_t size) {
+    while (*in == ' ') ++in;
+    if (in[0] == '/') { scopy(out, size, in); return; }
+    base_dir(out, size);
+    if (slen(out) > 1) sappend(out, size, "/");
+    if (in[0] == '.' && in[1] == '/') in += 2;
+    sappend(out, size, in);
+}
+
+// hola.c -> hola.elf next to it (base name cut to 8 characters: FAT 8.3)
+void make_elf_name() {
+    const char* base = g_path;
+    for (const char* p = g_path; *p; ++p) if (*p == '/') base = p + 1;
+    uint32_t o = 0;
+    for (const char* p = g_path; p < base && o + 14 < sizeof(g_elf); ++p) g_elf[o++] = *p;
+    for (uint32_t i = 0; base[i] && base[i] != '.' && i < 8; ++i) g_elf[o++] = base[i];
+    g_elf[o] = 0;
+    sappend(g_elf, sizeof(g_elf), ".elf");
+}
+
+// ------------------------------------------------------------------ build thread
+
+struct BuildJob {
+    volatile int state = 0;            // 0 idle, 1 running, 2 finished
+    volatile bool waiting = false;     // waiting for another program to end
+    char cmd[320];
+    char cwd[128];
+    char out[16 * 1024];
+    int32_t rc = 0, code = 0;
+    bool run_after = false;
+    uint32_t gen = 0;
+};
+BuildJob g_job;
+
+void build_thread_entry() {
+    uint32_t me = kos::process::ThreadManagerAPI::GetCurrentThreadId();
+    if (!me) me = 0x1DE;
+    g_job.waiting = kos::console::ThreadedShellAPI::ExecTurnBusy();
+    kos::ui::RequestRedraw();
+    kos::console::ThreadedShellAPI::AcquireExecTurn(me);
+    g_job.waiting = false;
+    kos::sys::SetCwd((const int8_t*)g_job.cwd);
+    int32_t code = -1;
+    g_job.out[0] = 0;
+    g_job.rc = kos::sys::RunCommand((const int8_t*)g_job.cmd, (int8_t*)g_job.out, sizeof(g_job.out), &code);
+    g_job.code = code;
+    kos::console::ThreadedShellAPI::ReleaseExecTurn(me);
+    g_job.state = 2;
+    kos::ui::RequestRedraw();
+}
+
+// ------------------------------------------------------------------ window and layout
+
+IdeComponent g_ide;
+uint32_t g_win = 0;
+uint32_t g_run_win = 0;
+
+struct Layout {
+    bool ok = false;
+    uint32_t cx, cy, cw, ch;
+    uint32_t edY, edH, rows;
+    uint32_t gutW, textX, cols;
+    uint32_t sbX;                       // scrollbar
+    uint32_t panelY, panelH, panelLines;
+    uint32_t statusY;
+};
+
+enum Btn { B_New, B_Open, B_Save, B_Compile, B_Run, B_Args, B_Help, B_Count };
+const char* const kBtnLabel[B_Count] = {"New", "Open", "Save", "Compile", "Run", "Args", "Help"};
+const char* const kBtnShortcut[B_Count]   = {"", "", "^S", "F5", "F9", "F6", "F1"};
+kos::gfx::Rect g_btn[B_Count];
+
+uint32_t digits(int v) { uint32_t d = 1; while (v >= 10) { v /= 10; ++d; } return d; }
+
+Layout layout() {
+    Layout L;
+    kos::gfx::WindowDesc d;
+    if (!g_win || !kos::ui::GetWindowDesc(g_win, d)) return L;
+    const uint32_t tb = kos::ui::TitleBarHeight();
+    if (d.w < 200 || d.h < tb + 120) return L;
+    L.cx = d.x + 1; L.cy = d.y + tb + 1;
+    L.cw = d.w - 2; L.ch = d.h - tb - 2;
+    L.statusY = L.cy + L.ch - kStatusH;
+    L.edY = L.cy + kToolbarH;
+    uint32_t avail = L.statusY - L.edY;
+    L.panelH = 0; L.panelLines = 0;
+    if (g_panel && g_out_nl) {
+        uint32_t lines = (uint32_t)g_out_nl;
+        if (lines > 7) lines = 7;
+        while (lines > 1 && avail < kPanelHeadH + lines * kLineH + 4 * kLineH) --lines;
+        if (avail >= kPanelHeadH + lines * kLineH + 3 * kLineH) {
+            L.panelLines = lines;
+            L.panelH = kPanelHeadH + lines * kLineH;
+        }
+    }
+    L.panelY = L.statusY - L.panelH;
+    L.edH = L.panelY - L.edY;
+    L.rows = L.edH / kLineH;
+    if (L.rows < 1) L.rows = 1;
+    L.gutW = (digits(g_nl) + 2) * kCharW;
+    if (L.gutW < 5 * kCharW) L.gutW = 5 * kCharW;
+    L.textX = L.cx + L.gutW + 4;
+    L.sbX = L.cx + L.cw - kScrollW;
+    L.cols = (L.sbX > L.textX) ? (L.sbX - L.textX) / kCharW : 1;
+    if (L.cols < 1) L.cols = 1;
+    L.ok = true;
+    return L;
+}
+
+void keep_cursor_visible(const Layout& L) {
+    const int cl = line_of(g_cur), cc = g_cur - g_ls[cl];
+    if (cl < g_top) g_top = cl;
+    if (cl >= g_top + (int)L.rows) g_top = cl - (int)L.rows + 1;
+    if (g_top < 0) g_top = 0;
+    if (cc < g_left) g_left = cc;
+    if (cc >= g_left + (int)L.cols) g_left = cc - (int)L.cols + 1;
+}
+
+void invalidate() {
+    if (g_win) kos::ui::InvalidateWindow(g_win);
+    g_ide.InvalidateContent();
+}
+
+// ------------------------------------------------------------------ commands
+
+bool save_now() {
+    if (!g_path[0]) { start_prompt(Prompt::SaveAs, "/home/"); return false; }
+    auto* t = kos::sys::table();
+    int32_t r = (t && t->writefile) ? t->writefile((const int8_t*)g_path, (const uint8_t*)g_txt, (uint32_t)g_len, 0) : -1;
+    if (r == -2) { say("Cannot save in /bin: it holds the system's programs", kErrText); return false; }
+    if (r < 0 || (g_len && r != g_len)) { say("Could not save the file", kErrText); return false; }
+    g_mod = false;
+    char m[160] = "Saved "; sappend(m, sizeof(m), g_path);
+    say(m);
+    return true;
+}
+
+void load_path(const char* path) {
+    scopy(g_path, sizeof(g_path), path);
+    int32_t n = kos::fs::g_fs_ptr ? kos::fs::g_fs_ptr->ReadFile((const int8_t*)g_path, (uint8_t*)g_iobuf, sizeof(g_iobuf)) : -1;
+    if (n < 0) { set_text("", 0); say("New file: it is created when you save"); }
+    else {
+        set_text(g_iobuf, n);
+        if (n >= (int32_t)sizeof(g_iobuf)) say("The file was cut: it is too big for the editor", kErrText);
+        else say("");
+    }
+    g_panel = false; g_out_nl = 0; g_ndiags = 0; g_err_line = -1; g_built_gen = 0;
+}
+
+void new_document() {
+    static const char kTemplate[] =
+        "#include <stdio.h>\n\nint main(void) {\n    printf(\"Hello from KOs!\\n\");\n    return 0;\n}\n";
+    g_path[0] = 0;
+    set_text(kTemplate, (int)sizeof(kTemplate) - 1);
+    g_cur = g_ls[4] + 4;
+    g_panel = false; g_out_nl = 0; g_ndiags = 0; g_err_line = -1; g_built_gen = 0;
+    say("New program: Run (F9) asks where to save it");
+}
+
+void start_build(bool run_after);
+
+void do_pending() {
+    const Pending p = g_pending;
+    g_pending = Pending::None;
+    switch (p) {
+        case Pending::New: new_document(); break;
+        case Pending::OpenPrompt: start_prompt(Prompt::Open, ""); break;
+        case Pending::OpenPath: load_path(g_pending_path); break;
+        case Pending::Run: start_build(true); break;
+        default: break;
+    }
+}
+
+// Runs the pending action, asking first when there are unsaved changes
+void guarded(Pending p, const char* path = nullptr) {
+    g_pending = p;
+    if (path) scopy(g_pending_path, sizeof(g_pending_path), path);
+    if (g_mod) start_prompt(Prompt::Discard);
+    else do_pending();
+}
+
+void start_build(bool run_after) {
+    if (g_job.state == 1) { say("A build is already running"); return; }
+    if (g_mod || !g_path[0]) {
+        if (!g_path[0]) { g_pending = run_after ? Pending::Run : Pending::None; start_prompt(Prompt::SaveAs, "/home/"); return; }
+        if (!save_now()) return;
+    }
+    make_elf_name();
+    scopy(g_job.cmd, sizeof(g_job.cmd), "kcc -o ");
+    sappend(g_job.cmd, sizeof(g_job.cmd), g_elf);
+    sappend(g_job.cmd, sizeof(g_job.cmd), " ");
+    sappend(g_job.cmd, sizeof(g_job.cmd), g_path);
+    base_dir(g_job.cwd, sizeof(g_job.cwd));
+    g_job.run_after = run_after;
+    g_job.gen = g_gen;
+    g_job.state = 1;
+    uint32_t tid = kos::process::ThreadManagerAPI::CreateSystemThread(
+        (void*)build_thread_entry, kos::process::THREAD_SYSTEM_SERVICE, 32 * 1024,
+        kos::process::PRIORITY_NORMAL, "ide-build");
+    if (!tid) { g_job.state = 0; say("Could not start the build", kErrText); return; }
+    say("Compiling...");
+}
+
+void launch_program() {
+    char dir[128]; base_dir(dir, sizeof(dir));
+    char cd[160] = "cd "; sappend(cd, sizeof(cd), dir);
+    char run[256]; scopy(run, sizeof(run), g_elf);
+    if (g_args[0]) { sappend(run, sizeof(run), " "); sappend(run, sizeof(run), g_args); }
+
+    kos::console::ThreadedShell* sh = nullptr;
+    kos::gfx::WindowDesc d;
+    if (g_run_win && kos::ui::GetWindowDesc(g_run_win, d)) {
+        sh = kos::console::ThreadedShellAPI::ShellForWindow(g_run_win);
+        if (sh && sh->IsRunningCommand()) sh = nullptr;     // still busy: use another one
+    }
+    if (sh) {
+        if (kos::ui::GetWindowState(g_run_win) == WindowState::Minimized) kos::ui::RestoreWindow(g_run_win);
+        kos::ui::BringToFront(g_run_win);
+        kos::ui::SetFocusedWindow(g_run_win);
+    } else {
+        g_run_win = kos::services::WindowManager::SpawnTerminal(false);
+        sh = g_run_win ? kos::console::ThreadedShellAPI::ShellForWindow(g_run_win) : nullptr;
+    }
+    if (!sh) { say("Could not open a terminal to run the program", kErrText); return; }
+    sh->QueueCommand(cd);
+    sh->QueueCommand(run);
+    char m[160] = "Running "; sappend(m, sizeof(m), g_elf); sappend(m, sizeof(m), " in a terminal");
+    say(m);
+}
+
+void finish_build() {
+    g_out_len = 0;
+    for (; g_job.out[g_out_len] && g_out_len < (int)sizeof(g_out) - 1; ++g_out_len) g_out[g_out_len] = g_job.out[g_out_len];
+    g_out[g_out_len] = 0;
+    if (g_job.rc == -1) { scopy(g_out, sizeof(g_out), "kcc was not found in /bin\n"); g_out_len = (int)slen(g_out); }
+    index_output();
+    parse_diags();
+    g_panel = true; g_panel_top = 0; g_panel_sel = -1;
+    g_panel_ok = (g_job.rc == 0 && g_job.code == 0);
+    if (g_panel_ok) {
+        scopy(g_panel_title, sizeof(g_panel_title), "Build OK: ");
+        sappend(g_panel_title, sizeof(g_panel_title), g_elf);
+        g_built_gen = g_job.gen;
+        say("");
+        if (g_job.run_after) launch_program();
+    } else {
+        scopy(g_panel_title, sizeof(g_panel_title), "Build failed");
+        g_built_gen = 0;
+        say("");
+        if (g_ndiags) next_diag();
+    }
+}
+
+void run_program() {
+    if (g_job.state == 1) { say("A build is running"); return; }
+    if (!g_mod && g_path[0] && g_built_gen == g_gen) { launch_program(); return; }
+    start_build(true);
+}
+
+void cut_line() {
+    const int l = line_of(g_cur);
+    const int s = g_ls[l], e = (l + 1 < g_nl) ? g_ls[l + 1] : g_len;
+    if (s == e) return;
+    if (!g_last_cut) g_clip_len = 0;
+    const int n = e - s;
+    if (g_clip_len + n > (int)sizeof(g_clip)) { say("Too much text to cut at once", kErrText); return; }
+    move_bytes(g_clip + g_clip_len, g_txt + s, n);
+    g_clip_len += n;
+    del_text(s, n);
+    g_cur = s; g_want = -1;
+}
+
+void find_next(int from) {
+    const int n = (int)slen(g_find);
+    if (!n) return;
+    for (int pass = 0; pass < 2; ++pass) {
+        const int start = pass ? 0 : from;
+        const int end = pass ? from : g_len;
+        for (int i = start; i + n <= g_len && i < end + n; ++i) {
+            int k = 0;
+            while (k < n && g_txt[i + k] == g_find[k]) ++k;
+            if (k == n) {
+                g_cur = i; g_want = -1; g_found_len = n;
+                if (pass) say("Search wrapped to the beginning");
+                return;
+            }
+        }
+    }
+    char m[100] = "Not found: "; sappend(m, sizeof(m), g_find);
+    say(m, kErrText);
+}
+
+void insert_newline() {
+    const int l = line_of(g_cur);
+    int indent = 0;
+    while (g_ls[l] + indent < g_cur && g_txt[g_ls[l] + indent] == ' ') ++indent;
+    int p = g_cur - 1;
+    while (p >= g_ls[l] && g_txt[p] == ' ') --p;
+    if (p >= g_ls[l] && g_txt[p] == '{') indent += 4;
+    if (indent > 120) indent = 120;
+    char buf[124];
+    buf[0] = '\n';
+    for (int i = 0; i < indent; ++i) buf[1 + i] = ' ';
+    if (ins_text(g_cur, buf, indent + 1)) g_cur += indent + 1;
+}
+
+void insert_char(char c) {
+    if (c == '}') {                          // on a blank line: one level back
+        const int l = line_of(g_cur);
+        bool blank = true;
+        for (int i = g_ls[l]; i < g_cur; ++i) if (g_txt[i] != ' ') blank = false;
+        if (blank && g_cur - g_ls[l] >= 4) { del_text(g_cur - 4, 4); g_cur -= 4; }
+    }
+    if (ins_text(g_cur, &c, 1)) ++g_cur;
+}
+
+void accept_prompt() {
+    const Prompt p = g_prompt;
+    g_prompt = Prompt::None;
+    switch (p) {
+        case Prompt::Open: {
+            if (!g_input[0]) break;
+            char path[128]; make_path(g_input, path, sizeof(path));
+            load_path(path);
+            break;
+        }
+        case Prompt::SaveAs: {
+            if (!g_input[0] || g_input[slen(g_input) - 1] == '/') { say("Write a file name, like /home/prog.c", kErrText); g_pending = Pending::None; break; }
+            char path[128]; make_path(g_input, path, sizeof(path));
+            scopy(g_path, sizeof(g_path), path);
+            if (save_now()) do_pending();
+            else g_pending = Pending::None;
+            break;
+        }
+        case Prompt::Find:
+            scopy(g_find, sizeof(g_find), g_input);
+            find_next(g_cur);
+            break;
+        case Prompt::GotoLine: {
+            int v = 0;
+            for (int i = 0; g_input[i] >= '0' && g_input[i] <= '9'; ++i) v = v * 10 + (g_input[i] - '0');
+            if (v > 0) goto_line_col(v - 1, 0);
+            break;
+        }
+        case Prompt::Args:
+            scopy(g_args, sizeof(g_args), g_input);
+            say(g_args[0] ? "Run (F9) passes these arguments" : "Run (F9) passes no arguments");
+            break;
+        default: break;
+    }
+}
+
+bool prompt_key(uint8_t c) {
+    if (g_prompt == Prompt::Discard) {
+        if (c == 's' || c == 'S') {
+            g_prompt = Prompt::None;
+            if (!g_path[0]) { start_prompt(Prompt::SaveAs, "/home/"); return true; }
+            if (save_now()) do_pending(); else g_pending = Pending::None;
+        } else if (c == 'd' || c == 'D') {
+            g_prompt = Prompt::None;
+            g_mod = false;
+            do_pending();
+        } else if (c == 27) {
+            g_prompt = Prompt::None;
+            g_pending = Pending::None;
+        }
+        return true;
+    }
+    const uint32_t n = slen(g_input);
+    if (c == '\n' || c == '\r') accept_prompt();
+    else if (c == 27) { g_prompt = Prompt::None; g_pending = Pending::None; }
+    else if (c == 8 || c == 127) { if (n) g_input[n - 1] = 0; }
+    else if (c >= 32 && c < 127 && n + 1 < sizeof(g_input)) { g_input[n] = (char)c; g_input[n + 1] = 0; }
+    return true;
+}
+
+void button(Btn b) {
+    switch (b) {
+        case B_New: guarded(Pending::New); break;
+        case B_Open: guarded(Pending::OpenPrompt); break;
+        case B_Save: save_now(); break;
+        case B_Compile: start_build(false); break;
+        case B_Run: run_program(); break;
+        case B_Args: start_prompt(Prompt::Args, g_args); break;
+        case B_Help: g_help = true; break;
+        default: break;
+    }
+}
+
+bool edit_key(uint8_t c, const Layout& L) {
+    const int l = line_of(g_cur), col = g_cur - g_ls[l];
+    bool cut = false;
+    switch (c) {
+        case 0xF3: case 0xF4: case 0xF1: case 0xF2: {        // Up Down PgUp PgDn
+            if (g_want < 0) g_want = col;
+            int step = (c == 0xF3 || c == 0xF4) ? 1 : (int)L.rows - 1;
+            if (step < 1) step = 1;
+            int nl = (c == 0xF3 || c == 0xF1) ? l - step : l + step;
+            if (nl < 0) nl = 0;
+            if (nl >= g_nl) nl = g_nl - 1;
+            g_cur = g_ls[nl] + (g_want < line_len(nl) ? g_want : line_len(nl));
+            if (c == 0xF1) g_top -= step;
+            if (c == 0xF2) g_top += step;
+            if (g_top > g_nl - 1) g_top = g_nl - 1;
+            if (g_top < 0) g_top = 0;
+            g_last_cut = false;
+            return true;
+        }
+        case 0xF5: if (g_cur > 0) --g_cur; g_want = -1; break;          // Left
+        case 0xF6: if (g_cur < g_len) ++g_cur; g_want = -1; break;      // Right
+        case 0xF7: {                                                     // Home
+            int first = 0;
+            while (first < line_len(l) && g_txt[g_ls[l] + first] == ' ') ++first;
+            g_cur = g_ls[l] + (col == first ? 0 : first);
+            g_want = -1;
+            break;
+        }
+        case 0xF8: g_cur = line_end(l); g_want = -1; break;             // End
+        case 0xF9: if (g_cur < g_len) del_text(g_cur, 1); g_want = -1; break;   // Delete
+        case 8: case 127: if (g_cur > 0) { del_text(g_cur - 1, 1); --g_cur; } g_want = -1; break;
+        case '\n': case '\r': insert_newline(); g_want = -1; break;
+        case '\t': {
+            const char sp[4] = {' ', ' ', ' ', ' '};
+            const int n = 4 - (col & 3);
+            if (ins_text(g_cur, sp, n)) g_cur += n;
+            g_want = -1;
+            break;
+        }
+        case 0xE1: g_help = true; break;                                 // F1
+        case 0xE2: case 19: save_now(); break;                           // F2, Ctrl+S
+        case 0xE3: case 15: guarded(Pending::OpenPrompt); break;         // F3, Ctrl+O
+        case 0xE5: start_build(false); break;                            // F5
+        case 0xE6: start_prompt(Prompt::Args, g_args); break;            // F6
+        case 0xE7: case 14:                                              // F7, Ctrl+N
+            if (!g_find[0]) start_prompt(Prompt::Find, "");
+            else find_next(g_cur + 1);
+            break;
+        case 0xE8: next_diag(); break;                                   // F8
+        case 0xE9: run_program(); break;                                 // F9
+        case 6: start_prompt(Prompt::Find, g_find); break;               // Ctrl+F
+        case 7: start_prompt(Prompt::GotoLine, ""); break;               // Ctrl+G
+        case 26: do_undo(); break;                                       // Ctrl+Z
+        case 11: cut_line(); cut = true; break;                          // Ctrl+K
+        case 21: if (g_clip_len && ins_text(g_cur, g_clip, g_clip_len)) g_cur += g_clip_len; g_want = -1; break;
+        case 27: if (g_panel) { g_panel = false; g_panel_sel = -1; } break;
+        default:
+            if (c >= 32 && c < 127) { insert_char((char)c); g_want = -1; }
+            else return false;
+            break;
+    }
+    g_last_cut = cut;
+    return true;
+}
+
+// ------------------------------------------------------------------ drawing
+
+void draw_button(uint32_t x, uint32_t y, Btn b) {
+    const uint32_t w = (slen(kBtnLabel[b]) + (kBtnShortcut[b][0] ? slen(kBtnShortcut[b]) + 1 : 0)) * kCharW + 12;
+    const uint32_t h = kToolbarH - 6;
+    kos::gfx::Compositor::FillRect(x, y, w, h, kBtnBg);
+    kos::gfx::Compositor::FillRect(x, y, w, 1, kBtnBorder);
+    kos::gfx::Compositor::FillRect(x, y + h - 1, w, 1, theme::kBorder);
+    uint32_t tx = draw_text(x + 6, y + 2, kBtnLabel[b], kBtnText);
+    if (kBtnShortcut[b][0]) draw_text(tx + kCharW, y + 2, kBtnShortcut[b], kBtnKey);
+    g_btn[b] = {x, y, w, h};
+}
+
+void draw_help(const Layout& L) {
+    static const char* const lines[] = {
+        "KOs IDE - write, compile and run C programs",
+        "",
+        "F5        Compile with kcc. Click an error to go to it",
+        "F9        Compile if needed and run in a terminal",
+        "F6        Arguments for the program",
+        "F8        Next error          Esc    close the output",
+        "Ctrl+S    Save                Ctrl+O Open",
+        "Ctrl+F    Find   F7 next      Ctrl+G Go to line",
+        "Ctrl+Z    Undo                Ctrl+K Cut line  Ctrl+U Paste",
+        "",
+        "hola.c is compiled to hola.elf next to it,",
+        "never into /bin: it holds the system's programs.",
+        "Closing the window keeps the text for next time.",
+        "",
+        "Press a key or click to continue.",
+        nullptr
+    };
+    uint32_t n = 0; while (lines[n]) ++n;
+    uint32_t bw = 62 * kCharW, bh = (n + 2) * kLineH;
+    if (bw > L.cw - 20) bw = L.cw - 20;
+    if (bh > L.ch - 20) bh = L.ch - 20;
+    const uint32_t bx = L.cx + (L.cw - bw) / 2, by = L.cy + (L.ch - bh) / 2;
+    kos::gfx::Compositor::DrawDropShadow(bx, by, bw, bh);
+    kos::gfx::Compositor::FillRect(bx, by, bw, bh, theme::kSurfaceRaised);
+    kos::gfx::Compositor::FillRect(bx, by, bw, 1, theme::kAccent);
+    for (uint32_t i = 0; i < n; ++i)
+        draw_text(bx + 12, by + kLineH / 2 + i * kLineH, lines[i], i == 0 ? theme::kAccentHover : theme::kTextPrimary,
+                  (bw - 24) / kCharW);
+}
+
+}  // namespace
+
+// ------------------------------------------------------------------ component
+
+bool IdeComponent::IsModified() const { return g_mod; }
+void IdeComponent::Load(const char* path) { load_path(path); InvalidateContent(); }
+void IdeComponent::OnWindowResized(uint32_t, uint32_t) { InvalidateContent(); }
+
+void IdeComponent::Render() {
+    Layout L = layout();
+    if (!L.ok) return;
+    using kos::gfx::Compositor;
+    keep_cursor_visible(L);
+
+    // Toolbar
+    Compositor::FillRect(L.cx, L.cy, L.cw, kToolbarH, kBarBg);
+    Compositor::FillRect(L.cx, L.cy + kToolbarH - 1, L.cw, 1, theme::kBorder);
+    uint32_t bx = L.cx + 4;
+    const uint32_t by = L.cy + 3;
+    for (int b = 0; b < B_Count; ++b) {
+        if (b == B_Compile || b == B_Help) bx += 8;
+        draw_button(bx, by, (Btn)b);
+        bx += g_btn[b].w + 4;
+    }
+    {
+        char name[160];
+        scopy(name, sizeof(name), g_path[0] ? g_path : "(untitled)");
+        if (g_mod) sappend(name, sizeof(name), " *");
+        const uint32_t room = (L.cx + L.cw > bx + 16) ? (L.cx + L.cw - bx - 16) / kCharW : 0;
+        uint32_t len = slen(name);
+        const char* shown = name;
+        if (len > room) shown = name + (len - room);
+        if (room) draw_text(L.cx + L.cw - 8 - slen(shown) * kCharW, by + 2, shown, g_mod ? kMsgText : theme::kTextSecondary);
+    }
+
+    // Editor
+    Compositor::FillRect(L.cx, L.edY, L.cw, L.edH, kEdBg);
+    Compositor::FillRect(L.cx, L.edY, L.gutW, L.edH, kGutterBg);
+    bool in_comment = false;
+    for (int l = 0; l < g_top && l < g_nl; ++l) in_comment = colour_line(g_txt + g_ls[l], line_len(l), in_comment, false);
+    const int cl = line_of(g_cur), cc = g_cur - g_ls[cl];
+    for (uint32_t r = 0; r < L.rows; ++r) {
+        const int l = g_top + (int)r;
+        if (l >= g_nl) break;
+        const uint32_t y = L.edY + r * kLineH;
+        if (l == cl) Compositor::FillRect(L.cx + L.gutW, y, L.sbX - L.cx - L.gutW, kLineH, kCurLineBg);
+        char num[12]; utoa10((uint32_t)l + 1, num);
+        if (l == g_err_line) Compositor::FillRect(L.cx, y, L.gutW, kLineH, kGutterErr);
+        draw_text(L.cx + L.gutW - (slen(num) + 1) * kCharW, y, num,
+                  l == g_err_line ? 0xFFFFFFFFu : (l == cl ? kGutterCur : kGutterFg));
+        const char* s = g_txt + g_ls[l];
+        const int n = line_len(l);
+        in_comment = colour_line(s, n < kLineAttr ? n : kLineAttr, in_comment, true);
+        for (int c = g_left; c < n && c - g_left < (int)L.cols; ++c) {
+            const uint32_t x = L.textX + (uint32_t)(c - g_left) * kCharW;
+            if (g_found_len && g_ls[l] + c >= g_cur && g_ls[l] + c < g_cur + g_found_len)
+                Compositor::FillRect(x, y, kCharW, kLineH, kFoundBg);
+            if (s[c] != ' ') draw_char(x, y, s[c], c < kLineAttr ? g_lcol[c] : kText);
+        }
+    }
+    // Cursor
+    if (g_prompt == Prompt::None && cl >= g_top && cl < g_top + (int)L.rows && cc >= g_left) {
+        const uint32_t x = L.textX + (uint32_t)(cc - g_left) * kCharW;
+        if (x < L.sbX) Compositor::FillRect(x, L.edY + (uint32_t)(cl - g_top) * kLineH, 2, kLineH, kCursor);
+    }
+    // Scrollbar
+    Compositor::FillRect(L.sbX, L.edY, kScrollW, L.edH, kScrollBg);
+    if (g_nl > (int)L.rows) {
+        uint32_t th = L.edH * L.rows / (uint32_t)g_nl;
+        if (th < 12) th = 12;
+        const uint32_t ty = L.edY + (L.edH - th) * (uint32_t)g_top / (uint32_t)(g_nl - (int)L.rows > 0 ? g_nl - (int)L.rows : 1);
+        Compositor::FillRect(L.sbX + 2, ty, kScrollW - 4, th, kScrollFg);
+    }
+
+    // Build output
+    if (L.panelH) {
+        const uint32_t hb = g_panel_ok ? kOkBg : kFailBg;
+        Compositor::FillRect(L.cx, L.panelY, L.cw, kPanelHeadH, hb);
+        draw_text(L.cx + 6, L.panelY + 1, g_panel_title, 0xFFFFFFFFu, (L.cw - 200) / kCharW);
+        const char* hint = g_ndiags ? "F8 next error   Esc close" : "Esc close";
+        draw_text(L.cx + L.cw - (slen(hint) + 1) * kCharW, L.panelY + 1, hint, 0xFFE5E7EBu);
+        if (g_panel_sel >= 0) {
+            if (g_panel_sel < g_panel_top) g_panel_top = g_panel_sel;
+            if (g_panel_sel >= g_panel_top + (int)L.panelLines) g_panel_top = g_panel_sel - (int)L.panelLines + 1;
+        }
+        if (g_panel_top > g_out_nl - (int)L.panelLines) g_panel_top = g_out_nl - (int)L.panelLines;
+        if (g_panel_top < 0) g_panel_top = 0;
+        const uint32_t py = L.panelY + kPanelHeadH;
+        Compositor::FillRect(L.cx, py, L.cw, L.panelLines * kLineH, kPanelBg);
+        for (uint32_t r = 0; r < L.panelLines; ++r) {
+            const int l = g_panel_top + (int)r;
+            if (l >= g_out_nl) break;
+            const uint32_t y = py + r * kLineH;
+            if (l == g_panel_sel) Compositor::FillRect(L.cx, y, L.cw, kLineH, kPanelSel);
+            const char* s = g_out + g_out_ls[l];
+            const int n = out_line_len(l);
+            for (int c = 0; c < n && (uint32_t)(c + 2) * kCharW < L.cw; ++c)
+                if (s[c] != ' ') draw_char(L.cx + 6 + (uint32_t)c * kCharW, y, s[c] == '\t' ? ' ' : s[c], kPanelText);
+        }
+    }
+
+    // Status bar: prompt, message or position
+    Compositor::FillRect(L.cx, L.statusY, L.cw, kStatusH, kStatusBg);
+    const uint32_t sy = L.statusY + 1;
+    if (g_prompt != Prompt::None) {
+        uint32_t x = draw_text(L.cx + 6, sy, prompt_label(), kMsgText);
+        if (g_prompt != Prompt::Discard) {
+            x = draw_text(x, sy, g_input, 0xFFFFFFFFu, (L.cx + L.cw - x) / kCharW - 1);
+            Compositor::FillRect(x, sy, kCharW, kLineH, kCursor);
+        }
+    } else {
+        const char* m = g_msg;
+        char busy[96];
+        if (g_job.state == 1) {
+            scopy(busy, sizeof(busy), g_job.waiting ? "Waiting for the program running in a terminal..." : "Compiling...");
+            m = busy;
+        }
+        draw_text(L.cx + 6, sy, m, (g_job.state == 1) ? kMsgText : g_msg_color, (L.cw - 180) / kCharW);
+        char pos[48] = "Ln ", num[12];
+        utoa10((uint32_t)cl + 1, num); sappend(pos, sizeof(pos), num);
+        sappend(pos, sizeof(pos), ", Col ");
+        utoa10((uint32_t)cc + 1, num); sappend(pos, sizeof(pos), num);
+        draw_text(L.cx + L.cw - (slen(pos) + 1) * kCharW, sy, pos, theme::kTextPrimary);
+    }
+
+    if (g_help) draw_help(L);
+    ClearRedrawFlag();
+}
+
+bool IdeComponent::OnInputEvent(const input::InputEvent& ev) {
+    Layout L = layout();
+    if (!L.ok) return false;
+    if (ev.type == input::EventType::KeyPress) {
+        const uint8_t c = (uint8_t)(ev.key_data.key_code & 0xFFu);
+        if (!c) return false;
+        g_found_len = 0;
+        if (g_help) { g_help = false; InvalidateContent(); return true; }
+        if (g_prompt != Prompt::None) { prompt_key(c); InvalidateContent(); return true; }
+        g_msg[0] = 0;
+        const bool handled = edit_key(c, L);
+        if (handled) InvalidateContent();
+        return handled;
+    }
+    if (ev.type != input::EventType::MousePress || !(ev.mouse_data.buttons & 1u)) return false;
+    const int mx = ev.mouse_data.x, my = ev.mouse_data.y;
+    if (g_help) { g_help = false; InvalidateContent(); return true; }
+    auto in = [](int x, int y, const kos::gfx::Rect& r) {
+        return x >= (int)r.x && x < (int)(r.x + r.w) && y >= (int)r.y && y < (int)(r.y + r.h);
+    };
+    for (int b = 0; b < B_Count; ++b) {
+        if (in(mx, my, g_btn[b])) {
+            if (g_prompt != Prompt::None && g_prompt != Prompt::Discard) g_prompt = Prompt::None;
+            if (g_prompt == Prompt::None) { g_msg[0] = 0; button((Btn)b); }
+            InvalidateContent();
+            return true;
+        }
+    }
+    if (g_prompt == Prompt::Discard) return true;
+    // Output panel: a click on a message line goes to its error
+    if (L.panelH && my >= (int)(L.panelY + kPanelHeadH) && my < (int)L.statusY) {
+        const int l = g_panel_top + (my - (int)(L.panelY + kPanelHeadH)) / (int)kLineH;
+        for (int d = 0; d < g_ndiags; ++d) {
+            const int first = g_diags[d].out_line;
+            const int last = (d + 1 < g_ndiags) ? g_diags[d + 1].out_line - 1 : g_out_nl - 1;
+            if (l >= first && l <= last) { select_diag(d); break; }
+        }
+        InvalidateContent();
+        return true;
+    }
+    // Scrollbar: a page up or down
+    if (mx >= (int)L.sbX && my >= (int)L.edY && my < (int)(L.edY + L.edH)) {
+        const int half = (int)(L.edY + L.edH / 2);
+        g_top += (my < half) ? -(int)L.rows : (int)L.rows;
+        if (g_top > g_nl - (int)L.rows) g_top = g_nl - (int)L.rows;
+        if (g_top < 0) g_top = 0;
+        const int cl = line_of(g_cur);
+        if (cl < g_top || cl >= g_top + (int)L.rows) goto_line_col(g_top, 0);
+        InvalidateContent();
+        return true;
+    }
+    // Text: place the cursor
+    if (my >= (int)L.edY && my < (int)(L.edY + L.rows * kLineH) && mx >= (int)L.cx && mx < (int)L.sbX) {
+        if (g_prompt != Prompt::None) g_prompt = Prompt::None;
+        int l = g_top + (my - (int)L.edY) / (int)kLineH;
+        if (l >= g_nl) l = g_nl - 1;
+        int col = (mx < (int)L.textX) ? 0 : g_left + (mx - (int)L.textX + (int)kCharW / 2) / (int)kCharW;
+        goto_line_col(l, col);
+        g_found_len = 0;
+        InvalidateContent();
+        return true;
+    }
+    return false;
+}
+
+void IdeComponent::Service() {
+    if (g_job.state == 2) {
+        g_job.state = 0;
+        finish_build();
+        invalidate();
+    } else if (g_job.state == 1) {
+        static bool s_last_waiting = false;
+        if (g_job.waiting != s_last_waiting) { s_last_waiting = g_job.waiting; invalidate(); }
+    }
+}
+
+// ------------------------------------------------------------------ window management
+
+namespace ide {
+
+bool IsEditableFile(const char* name) {
+    const char* dot = nullptr;
+    for (const char* p = name; p && *p; ++p) if (*p == '.') dot = p;
+    if (!dot) return false;
+    char ext[5] = {0};
+    for (int i = 0; i < 4 && dot[1 + i]; ++i) ext[i] = lower(dot[1 + i]);
+    return (ext[0] == 'c' && !ext[1]) || (ext[0] == 'h' && !ext[1]) ||
+           (ext[0] == 't' && ext[1] == 'x' && ext[2] == 't' && !ext[3]);
+}
+
+void Open(const char* path) {
+    kos::gfx::WindowDesc d;
+    const bool exists = g_win && kos::ui::GetWindowDesc(g_win, d);
+    if (!exists) {
+        const auto& fb = kos::gfx::GetInfo();
+        uint32_t w = 800, h = 560;
+        if (fb.width && w > fb.width - 40) w = fb.width - 40;
+        if (fb.height && h > fb.height - 80) h = fb.height - 80;
+        g_win = kos::ui::CreateWindow(kos::ui::kAutoCoord, kos::ui::kAutoCoord, w, h, kEdBg, "IDE");
+        if (!g_win) return;
+        g_ide.Bind(g_win);
+        kos::ui::WindowRegistry::Instance().RegisterComponent(&g_ide, g_win);
+        kos::ui::SetWindowComponent(g_win, &g_ide);
+        static bool s_first = true;
+        if (s_first && !path) new_document();
+        s_first = false;
+    } else if (kos::ui::GetWindowState(g_win) == WindowState::Minimized) {
+        kos::ui::RestoreWindow(g_win);
+    }
+    kos::ui::BringToFront(g_win);
+    kos::ui::SetFocusedWindow(g_win);
+    if (path && path[0]) {
+        bool same = true;
+        for (uint32_t i = 0; path[i] || g_path[i]; ++i) if (lower(path[i]) != lower(g_path[i])) { same = false; break; }
+        if (!same) guarded(Pending::OpenPath, path);
+    }
+    invalidate();
+}
+
+void Service() {
+    kos::gfx::WindowDesc d;
+    if (g_win && !kos::ui::GetWindowDesc(g_win, d)) {   // closed: the text stays for next time
+        kos::ui::WindowRegistry::Instance().UnregisterComponent(g_win);
+        g_win = 0;
+        g_help = false;
+        g_prompt = Prompt::None;
+    }
+    g_ide.Service();     // a build may finish after the window was closed
+}
+
+}  // namespace ide
+
+}}  // namespace kos::ui

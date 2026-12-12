@@ -1,5 +1,6 @@
 //View https://wiki.osdev.org/Mouse_Input
 
+#include <services/service_manager.hpp>
 #include <drivers/mouse/mouse_driver.hpp>
 #include <drivers/mouse/mouse_constants.hpp>
 #include <drivers/mouse/mouse_stats.hpp>
@@ -26,7 +27,7 @@ static inline void enqueue_mouse_event(kos::input::EventType type) {
 
     kos::input::InputEvent ev{};
     ev.type = type;
-    ev.timestamp_ms = 0;
+    ev.timestamp_ms = kos::services::ServiceManager::UptimeMs();
     ev.target_window = 0;
     ev.mouse_data.x = mx;
     ev.mouse_data.y = my;

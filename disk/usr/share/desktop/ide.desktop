@@ -1,0 +1,12 @@
+[Desktop Entry]
+Name=IDE (C)
+Comment=Write, compile and run C programs
+Exec=builtin:ide
+Icon=ide.png
+Type=Application
+Categories=Development;
+
+X-KOS-Position=Center
+X-KOS-Autostart=false
+X-KOS-Category=Development
+X-KOS-Priority=30

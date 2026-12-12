@@ -1,3 +1,4 @@
+#include <services/service_manager.hpp>
 #include <drivers/keyboard/keyboard_driver.hpp>
 #include <drivers/ps2/ps2.hpp>
 #include <console/logger.hpp>
@@ -19,7 +20,7 @@ static inline uint32_t kbd_modifiers(bool ctrlLeft, bool ctrlRight) {
 static inline void enqueue_key_event(kos::input::EventType type, uint8_t keyCode, uint32_t modifiers) {
     kos::input::InputEvent ev{};
     ev.type = type;
-    ev.timestamp_ms = 0;
+    ev.timestamp_ms = kos::services::ServiceManager::UptimeMs();
     ev.target_window = 0;
     ev.key_data.key_code = keyCode;
     ev.key_data.modifiers = modifiers;

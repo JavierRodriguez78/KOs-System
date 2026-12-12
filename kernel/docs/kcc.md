@@ -43,6 +43,33 @@ ide             # a new program from a template; F2 or F9 asks for its name
 The editor colours C syntax, indents new lines automatically (one more level
 after `{`, one less when typing `}`) and turns tabs into spaces.
 
+## The desktop IDE
+
+On the desktop, **A → IDE (C)** (double-click) opens the same tools in a
+window, and clicking a `.c`, `.h` or `.txt` file twice in the File Browser
+opens it there. It has a toolbar (New, Open, Save, Compile, Run, Args,
+Help), line numbers, C colours and a status bar with the line and column;
+a click places the cursor, a click on the scrollbar moves a page.
+
+- **Compile (F5)** saves the file and runs kcc in the background, so the
+  desktop keeps working. The result fills a panel under the text: green when
+  it built, red with kcc's messages when not. The line of the first error is
+  marked in red and the cursor goes to it; clicking a message (or F8) goes
+  to its error.
+- **Run (F9)** compiles if the text changed, then runs the program in a
+  terminal window, in the folder of the source (`cd /home`, then
+  `/home/hola.elf`), so it can read the keyboard. The same terminal is used
+  again while it is open and idle.
+- A new program has no name until it is saved: Save or Run asks for one
+  (relative names go to `/home`). It cannot be saved in `/bin`.
+- The keys of the terminal `ide` work too (Ctrl+S, Ctrl+O, Ctrl+F, F7,
+  Ctrl+G, Ctrl+Z, Ctrl+K, Ctrl+U, F6, F8, Esc). Closing the window keeps
+  the text: opening the IDE again shows it as it was.
+
+One program runs at a time in the whole system (they share the argument and
+folder state). A build started while a program runs in a terminal waits for
+it, and the status bar says so.
+
 ## Programs that start programs
 
 The API call `run` (slot 31; `kos_run()` in `lib/libc/stdio.h`, `system()` in
