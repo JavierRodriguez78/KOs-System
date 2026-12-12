@@ -600,87 +600,15 @@ void FAT32::ListRoot() {
         tty.Write("FAT32 not mounted\n");
         return;
     }
-    uint32_t flags = kos::sys::CurrentListFlags();
-
-    uint8_t sector[512];
-    uint32_t lba = ClusterToLBA(bpb.rootCluster);
-    if (!ReadSector(lba, sector)) {
-        tty.Write("FAT32: Error leyendo clúster raíz en LBA ");
-        printHex32(lba);
-        tty.PutChar('\n');
-        return;
-    }
-
-    // Iterate directory entries (32 bytes each)
-    int col = 0; const int colWidth = 16; const int colsPerRow = 4;
-    for (int32_t i = 0; i < 512; i += 32) {
-        uint8_t firstByte = sector[i];
-        if (firstByte == 0x00) break; // no more entries
-        if (firstByte == 0xE5) continue; // deleted
-        uint8_t attr = sector[i + 11];
-        if (attr == 0x0F) continue; // long name entry
-
-        // Short name 8.3
-        int8_t name[13];
-        int32_t idx = 0;
-        for (int32_t j = 0; j < 8; ++j) {
-            int8_t c = (int8_t)sector[i + j];
-            if (c == ' ') break;
-            name[idx++] = c;
-        }
-        // Extension
-        int8_t ext[4];
-        int32_t e = 0;
-        for (int32_t j = 0; j < 3; ++j) {
-            int8_t c = (int8_t)sector[i + 8 + j];
-            if (c == ' ') break;
-            ext[e++] = c;
-        }
-        name[idx] = 0;
-    // Filter . and .. unless -a
-    if (!(flags & (1u<<1))) { if (e == 0 && ((idx == 1 && name[0] == '.') || (idx == 2 && name[0] == '.' && name[1] == '.'))) continue; }
-        // Build display string
-        int8_t display[20]; int di = 0;
-        for (int k = 0; k < idx && di < (int)sizeof(display) - 1; ++k) display[di++] = name[k];
-        if (!(attr & 0x10) && e > 0) {
-            if (di < (int)sizeof(display) - 1) display[di++] = '.';
-            for (int k = 0; k < e && di < (int)sizeof(display) - 1; ++k) display[di++] = ext[k];
-        }
-        if (attr & 0x10) { if (di < (int)sizeof(display) - 1) display[di++] = '/'; }
-        display[di] = 0;
-        if (flags & 1u) {
-            // long listing: show type, name, size, timestamp (YYYY-MM-DD HH:MM) in decimal
-            uint32_t size = (uint32_t)sector[i + 28] | ((uint32_t)sector[i + 29] << 8) | ((uint32_t)sector[i + 30] << 16) | ((uint32_t)sector[i + 31] << 24);
-            uint16_t time = (uint16_t)sector[i + 22] | ((uint16_t)sector[i + 23] << 8);
-            uint16_t date = (uint16_t)sector[i + 24] | ((uint16_t)sector[i + 25] << 8);
-            uint32_t year = 1980 + ((date >> 9) & 0x7F);
-            uint32_t month = (date >> 5) & 0x0F;
-            uint32_t day = date & 0x1F;
-            uint32_t hour = (time >> 11) & 0x1F;
-            uint32_t min = (time >> 5) & 0x3F;
-            tty.Write((const int8_t*)((attr & 0x10) ? "d " : "- "));
-            tty.Write((const int8_t*)" "); tty.Write(display);
-            tty.Write((const int8_t*)"  ");
-            kos::sys::printf((const int8_t*)"%10u  %04u-%02u-%02u %02u:%02u\n", size, year, month, day, hour, min);
-        } else {
-            int len = di;
-            if (attr & 0x10) TTY::SetColor(10, 0);
-            tty.Write(display);
-            if (attr & 0x10) TTY::SetAttr(0x07);
-            for (int s = len; s < colWidth; ++s) tty.PutChar(' ');
-            if (++col >= colsPerRow) { tty.PutChar('\n'); col = 0; }
-        }
-    }
-    if (col > 0 && !(flags & 1u)) tty.PutChar('\n');
+    ListDir((const int8_t*)"/");
 }
 
 void FAT32::ListDir(const int8_t* path) {
     if (!mountedFlag) { tty.Write((const int8_t*)"FAT32 not mounted\n"); return; }
-    if (!path || (path[0] == '/' && path[1] == 0)) { ListRoot(); return; }
     uint32_t flags = kos::sys::CurrentListFlags();
-    // Traverse path components from root cluster
+    // Traverse path components from root cluster ("/" or none: the root itself)
     uint32_t dirCl = bpb.rootCluster;
-    const int8_t* p = (path[0] == '/') ? (path + 1) : path;
+    const int8_t* p = !path ? (const int8_t*)"" : (path[0] == '/') ? (path + 1) : path;
     int8_t comp[13];
     while (*p) {
         int ci = 0; while (*p && *p != '/' && ci < 12) comp[ci++] = *p++;
@@ -696,11 +624,14 @@ void FAT32::ListDir(const int8_t* path) {
         dirCl = childCl;
     }
     uint8_t* clusterBuf = (uint8_t*)0x22000;
-    if (!ReadCluster(dirCl, clusterBuf)) { tty.Write((const int8_t*)"ls: read dir failed\n"); return; }
     uint32_t bytesPerCluster = bpb.bytesPerSector * bpb.sectorsPerCluster;
     int col = 0; const int colWidth = 16; const int colsPerRow = 4;
+    // A directory spans a chain of clusters: walk all of it.
+    bool end = false;
+    for (uint32_t cl = dirCl; !end && cl >= 2 && cl < 0x0FFFFFF8; ) {
+    if (!ReadCluster(cl, clusterBuf)) { tty.Write((const int8_t*)"ls: read dir failed\n"); break; }
     for (uint32_t i = 0; i < bytesPerCluster; i += 32) {
-        uint8_t fb = clusterBuf[i]; if (fb == 0x00) break; if (fb == 0xE5) continue; uint8_t attr = clusterBuf[i+11]; if (attr == 0x0F) continue;
+        uint8_t fb = clusterBuf[i]; if (fb == 0x00) { end = true; break; } if (fb == 0xE5) continue; uint8_t attr = clusterBuf[i+11]; if (attr == 0x0F) continue;
         int8_t name[13]; int ni=0; for (int j=0;j<8;++j){ int8_t c=(int8_t)clusterBuf[i+j]; if(c==' ') break; name[ni++]=c; } name[ni]=0;
         int8_t ext[4]; int ei=0; for (int j=0;j<3;++j){ int8_t c=(int8_t)clusterBuf[i+8+j]; if(c==' ') break; ext[ei++]=c; } ext[ei]=0;
         if (!(flags & (1u<<1))) { if (ei==0 && ((ni==1 && name[0]=='.') || (ni==2 && name[0]=='.' && name[1]=='.'))) continue; }
@@ -731,6 +662,11 @@ void FAT32::ListDir(const int8_t* path) {
             for (int s=len; s<colWidth; ++s) tty.PutChar(' ');
             if (++col >= colsPerRow) { tty.PutChar('\n'); col=0; }
         }
+    }
+    if (end) break;
+    uint32_t next = NextCluster(cl);
+    if (next == 0 || next >= 0x0FFFFFF8) break;
+    cl = next;
     }
     if (col > 0 && !(flags & 1u)) tty.PutChar('\n');
 }
