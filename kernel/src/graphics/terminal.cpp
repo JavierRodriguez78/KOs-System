@@ -17,6 +17,35 @@ namespace {
 
 struct Cell { char ch; uint8_t fg; uint8_t bg; };
 
+constexpr uint32_t kScrollbackScreens = 8;
+constexpr uint32_t kMaxTerminalBufferBytes = 4u * 1024u * 1024u;
+constexpr uint32_t kCellBytes = sizeof(Cell);
+constexpr uint32_t kMaxTerminalCells = kMaxTerminalBufferBytes / kCellBytes;
+
+struct TerminalBufferLayout {
+    uint32_t capacityRows;
+    uint32_t bytes;
+};
+
+constexpr TerminalBufferLayout terminal_buffer_layout(uint32_t cols, uint32_t rows) {
+    // Bound the products before multiplying. The per-terminal ceiling also
+    // leaves room for heap overhead and bounds the 32-bit cell indices.
+    if (!cols || !rows || rows > kMaxTerminalCells / cols / kScrollbackScreens) {
+        return {0, 0};
+    }
+    const uint32_t capacityRows = rows * kScrollbackScreens;
+    return {capacityRows, cols * capacityRows * kCellBytes};
+}
+
+constexpr uint32_t kMaxRowsForOneColumn = kMaxTerminalCells / kScrollbackScreens;
+static_assert(terminal_buffer_layout(80, 25).capacityRows == 200);
+static_assert(terminal_buffer_layout(80, 25).bytes == 80u * 200u * kCellBytes);
+static_assert(terminal_buffer_layout(0, 25).bytes == 0);
+static_assert(terminal_buffer_layout(80, 0).bytes == 0);
+static_assert(terminal_buffer_layout(1, kMaxRowsForOneColumn).bytes != 0);
+static_assert(terminal_buffer_layout(1, kMaxRowsForOneColumn + 1).bytes == 0);
+static_assert(terminal_buffer_layout(kMaxRowsForOneColumn + 1, 1).bytes == 0);
+
 struct Term {
     bool used;
     uint32_t windowId;
@@ -140,7 +169,9 @@ static inline uint32_t vgaColorToRGB(uint8_t c) {
 }
 
 int32_t Terminal::Create(uint32_t winId, uint32_t cols, uint32_t rows, bool useTallFont) {
-    if (!winId || !cols || !rows) return kNone;
+    if (!winId) return kNone;
+    const auto layout = terminal_buffer_layout(cols, rows);
+    if (!layout.bytes) return kNone;
     int32_t slot = kNone;
     {
         IrqOff g;
@@ -151,9 +182,9 @@ int32_t Terminal::Create(uint32_t winId, uint32_t cols, uint32_t rows, bool useT
     }
     Term& t = g_terms[slot];
     t.cols = cols; t.rows = rows;
-    t.capacityRows = rows * 8;              // up to 8 screens of scrollback
+    t.capacityRows = layout.capacityRows;
     t.fg = 7; t.bg = 0;
-    t.buffer = (Cell*)Heap::Alloc(cols * t.capacityRows * sizeof(Cell));
+    t.buffer = (Cell*)Heap::Alloc(layout.bytes);
     if (!t.buffer) { IrqOff g; t.used = false; return kNone; }
     clear_term(t);
     g_tallFont = useTallFont;
