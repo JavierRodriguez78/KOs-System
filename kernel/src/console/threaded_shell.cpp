@@ -219,8 +219,14 @@ void ThreadedShell::WaitForInput() {
 static volatile uint32_t s_exec_owner = 0;   // thread id running a command
 
 static bool TryTakeExecTurn(uint32_t owner) {
+    // The thread holding the turn was ended (from top or the process
+    // monitor) while it ran a program: the turn is free again.
+    const uint32_t holder = s_exec_owner;
+    const bool holder_gone = holder && holder != owner && holder != 1 && g_scheduler &&
+                             !g_scheduler->IsAlive(holder);
     uint32_t f;
     asm volatile("pushf; pop %0; cli" : "=r"(f) :: "memory");
+    if (holder_gone && s_exec_owner == holder) s_exec_owner = 0;
     const bool got = (s_exec_owner == 0 || s_exec_owner == owner);
     if (got) s_exec_owner = owner;
     if (f & 0x200) asm volatile("sti" ::: "memory");

@@ -1514,13 +1514,14 @@ void FileBrowserComponent::OnWindowResized(uint32_t width, uint32_t height) {
 // ============================================================================
 
 void ProcessMonitorComponent::Render() {
-    if (!initialized_) {
-        const uint32_t window_id = GetWindowId();
-        if (window_id != 0) {
-            kos::ui::ProcessViewer::Initialize(window_id);
-            initialized_ = true;
-            refresh_counter_ = 0;
-        }
+    const uint32_t window_id = GetWindowId();
+    if (!window_id) return;
+    // The window is made anew when it is opened again after being closed
+    if (!initialized_ || bound_window_ != window_id) {
+        kos::ui::ProcessViewer::Initialize(window_id);
+        bound_window_ = window_id;
+        initialized_ = true;
+        refresh_counter_ = kos::services::ServiceManager::UptimeMs();
     } else {
         const uint32_t nowMs = kos::services::ServiceManager::UptimeMs();
         if (nowMs == 0u || (nowMs - refresh_counter_) >= 1000u) {
@@ -1528,17 +1529,23 @@ void ProcessMonitorComponent::Render() {
             refresh_counter_ = nowMs;
         }
     }
-
     kos::ui::ProcessViewer::Render();
+    ClearRedrawFlag();
 }
 
 bool ProcessMonitorComponent::OnInputEvent(const input::InputEvent& event) {
+    if (!initialized_ || bound_window_ != GetWindowId()) return false;
+    bool used = false;
     if (event.type == input::EventType::KeyPress) {
-        kos::ui::ProcessViewer::OnKeyDown(static_cast<int8_t>(event.key_data.key_code & 0xFFu));
-        InvalidateContent();
-        return true;
+        used = kos::ui::ProcessViewer::OnKeyDown(static_cast<int8_t>(event.key_data.key_code & 0xFFu));
+    } else if (event.type == input::EventType::MousePress && (event.mouse_data.buttons & 1u)) {
+        used = kos::ui::ProcessViewer::OnMouseDown(event.mouse_data.x, event.mouse_data.y);
     }
-    return false;
+    if (used) {
+        InvalidateContent();
+        kos::ui::InvalidateWindow(GetWindowId());
+    }
+    return used;
 }
 
 void ProcessMonitorComponent::OnWindowResized(uint32_t width, uint32_t height) {

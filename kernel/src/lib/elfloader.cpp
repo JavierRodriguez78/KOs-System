@@ -62,9 +62,15 @@ namespace {
     void AcquireElfSlot() {
         const uint32_t me = CurrentThreadId();
         for (;;) {
+            // A program whose thread was ended (top, process monitor) never
+            // gave the slot back: it is free again.
+            const uint32_t owner = s_elf_owner;
+            const bool owner_gone = owner && owner != me && kos::process::g_scheduler &&
+                                    !kos::process::g_scheduler->IsAlive(owner);
             uint32_t flags;
             asm volatile("pushfl; popl %0; cli" : "=r"(flags) :: "memory");
             bool ok = false;
+            if (owner_gone && s_elf_owner == owner) { s_elf_owner = 0; s_elf_depth = 0; }
             if (s_elf_owner == 0 || s_elf_owner == me) {
                 s_elf_owner = me;
                 ++s_elf_depth;

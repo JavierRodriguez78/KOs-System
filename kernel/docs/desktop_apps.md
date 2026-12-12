@@ -45,3 +45,20 @@ KOs programs print to a terminal and read its keys, so they need
 
 A window that is already open is brought to the front; one that was closed
 is opened again.
+
+## System Process Monitor
+
+The process monitor window (`builtin:processes`) shows one meter per CPU,
+memory and kernel heap use, and every thread with its state, priority, the
+core it runs on, its CPU share (of one CPU, as in `top`), CPU time, stack and
+disk I/O. It is refreshed every second.
+
+- Click a row, or use the arrows, PgUp/PgDn and Home/End, to select a
+  thread. Click a column header to sort by it; click it again to reverse.
+  P, T and N sort by CPU, time and name.
+- **End** (Del or K) asks first; Y or Enter confirms. **Stop** (S) and
+  **Resume** (C) suspend and continue a thread; **Priority +/-** (`+`/`-`)
+  change its priority between High and Low.
+- Threads the system needs (main, idle, keyboard, timer) are refused, as in
+  `top`. Ending a shell that runs a program frees the turn that programs
+  share, so the other terminals can run programs again.

@@ -1,562 +1,575 @@
+// System Process Monitor: the desktop's graphical view of the threads.
+//
+// It reads the same data as top (kos_kernel_proc_list / kos_kernel_cpu_stats)
+// and acts on threads through kos_kernel_proc_control, so the same threads are
+// protected. A thread's CPU% is relative to one CPU: with n CPUs the threads
+// add up to n x 100%.
+
 #include <ui/process_viewer.hpp>
 #include <ui/framework.hpp>
-#include <process/thread_manager.hpp>
-#include <graphics/framebuffer.hpp>
-#include <lib/string.hpp>
-#include <console/tty.hpp>
+#include <ui/theme.hpp>
+#include <graphics/compositor.hpp>
+#include <graphics/font8x8_basic.hpp>
+#include <lib/libc/proc.h>
+#include <lib/stdio.hpp>
+#include <services/service_manager.hpp>
 
-using namespace kos::ui;
-using namespace kos::gfx;
-using namespace kos::process;
+extern "C" {
+int32_t kos_kernel_proc_list(kos_proc_t* out, int32_t max);
+int32_t kos_kernel_proc_control(uint32_t tid, int32_t op, int32_t arg);
+int32_t kos_kernel_cpu_stats(kos_cpu_t* out, int32_t max);
+}
 
-// Static member definitions
-uint32_t ProcessViewer::s_win_id = 0;
-bool     ProcessViewer::s_ready = false;
-ProcessViewer::ProcessInfo ProcessViewer::s_processes[ProcessViewer::MAX_PROCESSES];
-uint32_t ProcessViewer::s_process_count = 0;
-uint32_t ProcessViewer::s_selected_index = 0;
-uint32_t ProcessViewer::s_scroll_offset = 0;
-ProcessViewer::SortMode ProcessViewer::s_sort_mode = ProcessViewer::SortMode::ByPriority;
+using kos::gfx::Compositor;
+
+namespace kos { namespace ui {
 
 namespace {
-static constexpr uint32_t kRuntimeSnapshotCap = 16u;
 
-struct RuntimeSnapshot {
-    uint32_t thread_id;
-    uint32_t runtime_ticks;
-};
+// ------------------------------------------------------------------ state
 
-static RuntimeSnapshot g_prev_runtime[kRuntimeSnapshotCap];
-static uint32_t g_prev_runtime_count = 0;
-static uint32_t g_prev_total_runtime_sum = 0;
+constexpr uint32_t kMaxThreads = 96;
+constexpr uint32_t kMaxCpus = 16;
 
-static uint32_t FindPrevRuntime(uint32_t threadId) {
-    for (uint32_t i = 0; i < g_prev_runtime_count; ++i) {
-        if (g_prev_runtime[i].thread_id == threadId) {
-            return g_prev_runtime[i].runtime_ticks;
-        }
-    }
-    return 0;
+kos_proc_t g_procs[kMaxThreads];
+uint32_t g_cpu10[kMaxThreads];          // CPU share of each thread, tenths of % of one CPU
+uint32_t g_nprocs = 0;
+uint32_t g_order[kMaxThreads];           // display order (indexes into g_procs)
+struct Prev { uint32_t tid, runtime; };
+Prev g_prev[kMaxThreads];
+uint32_t g_nprev = 0;
+
+kos_cpu_t g_cpus[kMaxCpus], g_cpus_prev[kMaxCpus];
+uint32_t g_ncpu = 1;
+uint32_t g_cpu_pct10[kMaxCpus];
+uint32_t g_total_pct10 = 0;
+uint32_t g_mem_total_kb = 0, g_mem_used_kb = 0, g_heap_total_kb = 0, g_heap_used_kb = 0;
+uint32_t g_last_sample_ms = 0;
+
+uint32_t g_win = 0;
+uint32_t g_sel_tid = 0;                  // the selection follows the thread
+uint32_t g_top_row = 0;                  // first row shown
+
+enum Col : uint8_t { C_TID, C_NAME, C_STATE, C_PRIO, C_CORE, C_CPU, C_TIME, C_STACK, C_DISK, C_COUNT };
+const char* const kColName[C_COUNT] = {"TID", "Name", "State", "Priority", "Core", "CPU%", "Time", "Stack", "Disk"};
+const uint32_t kColChars[C_COUNT] = {5, 17, 10, 10, 6, 8, 11, 8, 8};
+const bool kColRight[C_COUNT] = {true, false, false, false, true, true, true, true, true};
+Col g_sort = C_CPU;
+bool g_desc = true;
+
+// Confirmation and the status line
+uint32_t g_confirm_tid = 0;              // asking whether to end this thread
+char g_msg[96];
+uint32_t g_msg_color = 0;
+uint32_t g_msg_until = 0;
+
+// Clickable areas of the last frame
+struct Area { uint32_t x, y, w, h; };
+enum Btn { B_END, B_STOP, B_RESUME, B_UP, B_DOWN, B_YES, B_NO, B_COUNT };
+Area g_btn[B_COUNT];
+bool g_btn_on[B_COUNT];
+Area g_head[C_COUNT];
+Area g_rows;                             // the list (rows of kRowH)
+Area g_scroll;
+uint32_t g_visible_rows = 1;
+
+constexpr uint32_t kRowH = 14, kHeadH = 16, kBarH = 24, kPad = 8;
+
+// ------------------------------------------------------------------ helpers
+
+uint32_t slen(const char* s) { uint32_t n = 0; while (s && s[n]) ++n; return n; }
+char* put(char* o, const char* s) { while (*s) *o++ = *s++; *o = 0; return o; }
+char* put_uint(char* o, uint32_t v) {
+    char t[12]; int n = 0;
+    do { t[n++] = (char)('0' + v % 10); v /= 10; } while (v);
+    while (n) *o++ = t[--n];
+    *o = 0;
+    return o;
 }
+char* put_2(char* o, uint32_t v) { *o++ = (char)('0' + (v / 10) % 10); *o++ = (char)('0' + v % 10); *o = 0; return o; }
+char* put_tenths(char* o, uint32_t v10) { o = put_uint(o, v10 / 10); *o++ = '.'; *o++ = (char)('0' + v10 % 10); *o = 0; return o; }
+// KiB -> 512K / 12.3M
+char* put_kb(char* o, uint32_t kb) {
+    if (kb < 1024u) { o = put_uint(o, kb); return put(o, "K"); }
+    o = put_tenths(o, kb * 10u / 1024u);
+    return put(o, "M");
+}
+// timer ticks (100 Hz) -> m:ss.cc
+char* put_time(char* o, uint32_t cs) {
+    o = put_uint(o, cs / 6000u); *o++ = ':';
+    o = put_2(o, (cs / 100u) % 60u); *o++ = '.';
+    return put_2(o, cs % 100u);
 }
 
-void ProcessViewer::Initialize(uint32_t windowId) {
-    s_win_id = windowId;
-    s_ready = (s_win_id != 0);
-    s_selected_index = 0;
-    s_scroll_offset = 0;
-    s_process_count = 0;
-    RefreshProcessList();
-}
-
-void ProcessViewer::RefreshProcessList() {
-    s_process_count = 0;
-
-    auto appendTask = [&](Thread* task, uint32_t pidHint, const char* altName) {
-        if (!task || task->state == TASK_TERMINATED) return;
-        if (s_process_count >= MAX_PROCESSES) return;
-
-        for (uint32_t i = 0; i < s_process_count; ++i) {
-            if (s_processes[i].thread_id == task->task_id) return;
-        }
-
-        ProcessInfo& proc = s_processes[s_process_count++];
-        proc.thread_id = task->task_id;
-        proc.pid = pidHint;
-
-        const char* name = task->name ? task->name : altName;
-        if (name) {
-            int j = 0;
-            while (name[j] && j < 31) {
-                proc.name[j] = name[j];
-                ++j;
-            }
-            proc.name[j] = 0;
-        } else {
-            proc.name[0] = 0;
-        }
-
-        proc.state = (uint8_t)task->state;
-        proc.priority = (uint8_t)task->priority;
-        proc.runtime_ticks = task->total_runtime;
-        proc.ram_kb = (task->stack_size + 1023u) / 1024u;
-        proc.cpu_pct = 0;
-        proc.disk_kb = 0;
-        if (g_thread_manager) {
-            uint64_t rd = 0, wr = 0;
-            if (g_thread_manager->GetThreadDiskIO(task->task_id, rd, wr)) {
-                uint64_t total = rd + wr;
-                proc.disk_kb = (uint32_t)((total + 1023u) / 1024u);
-            }
-        }
-    };
-
-    if (g_thread_manager) {
-        ThreadEntry* entry = g_thread_manager->GetThreadRegistryHead();
-        while (entry && s_process_count < MAX_PROCESSES) {
-            Thread* task = entry->thread;
-            appendTask(task, entry->pid, entry->description);
-            entry = entry->next;
-        }
-    }
-
-    // Fallback path for runtime modes where thread manager is unavailable/empty.
-    if (s_process_count == 0 && g_scheduler) {
-        appendTask(g_scheduler->GetCurrentTask(),
-                   g_thread_manager ? g_thread_manager->GetPid(g_scheduler->GetCurrentTask() ? g_scheduler->GetCurrentTask()->task_id : 0) : 0,
-                   nullptr);
-
-        for (int prio = 0; prio < 5 && s_process_count < MAX_PROCESSES; ++prio) {
-            Thread* task = g_scheduler->GetReadyQueue(prio);
-            while (task && s_process_count < MAX_PROCESSES) {
-                uint32_t pid = g_thread_manager ? g_thread_manager->GetPid(task->task_id) : 0;
-                appendTask(task, pid, nullptr);
-                task = task->next;
-            }
-        }
-
-        Thread* sleeping = g_scheduler->GetSleepingTasks();
-        while (sleeping && s_process_count < MAX_PROCESSES) {
-            uint32_t pid = g_thread_manager ? g_thread_manager->GetPid(sleeping->task_id) : 0;
-            appendTask(sleeping, pid, nullptr);
-            sleeping = sleeping->next;
-        }
-    }
-
-    if (s_process_count > 1) {
-        auto comesBefore = [&](const ProcessInfo& a, const ProcessInfo& b) {
-            if (s_sort_mode == SortMode::ByPriority) {
-                // Lower numeric value means higher scheduler priority (Critical=0 ... Idle=4).
-                if (a.priority != b.priority) return a.priority < b.priority;
-                // For equal priority, show most active task first.
-                if (a.runtime_ticks != b.runtime_ticks) return a.runtime_ticks > b.runtime_ticks;
-            } else {
-                // Runtime mode: most active task first.
-                if (a.runtime_ticks != b.runtime_ticks) return a.runtime_ticks > b.runtime_ticks;
-                // Secondary key keeps high-priority tasks ahead for identical runtime.
-                if (a.priority != b.priority) return a.priority < b.priority;
-            }
-            // Stable tie-breaker.
-            return a.thread_id < b.thread_id;
-        };
-
-        // Small fixed-size list: insertion sort is simple and deterministic.
-        for (uint32_t i = 1; i < s_process_count; ++i) {
-            ProcessInfo key = s_processes[i];
-            uint32_t j = i;
-            while (j > 0 && comesBefore(key, s_processes[j - 1])) {
-                s_processes[j] = s_processes[j - 1];
-                --j;
-            }
-            s_processes[j] = key;
-        }
-    }
-
-    uint32_t total_runtime_sum = 0;
-    for (uint32_t i = 0; i < s_process_count; ++i) {
-        total_runtime_sum += s_processes[i].runtime_ticks;
-    }
-
-    uint32_t delta_total = 0;
-    if (total_runtime_sum >= g_prev_total_runtime_sum) {
-        delta_total = total_runtime_sum - g_prev_total_runtime_sum;
-    }
-
-    if (delta_total > 0) {
-        for (uint32_t i = 0; i < s_process_count; ++i) {
-            uint32_t prev = FindPrevRuntime(s_processes[i].thread_id);
-            uint32_t delta = (s_processes[i].runtime_ticks >= prev) ? (s_processes[i].runtime_ticks - prev) : 0;
-            uint32_t pct = (delta * 100u) / delta_total;
-            if (pct > 100u) pct = 100u;
-            s_processes[i].cpu_pct = (uint8_t)pct;
-        }
-    }
-
-    g_prev_runtime_count = s_process_count;
-    for (uint32_t i = 0; i < s_process_count; ++i) {
-        g_prev_runtime[i].thread_id = s_processes[i].thread_id;
-        g_prev_runtime[i].runtime_ticks = s_processes[i].runtime_ticks;
-    }
-    g_prev_total_runtime_sum = total_runtime_sum;
-    
-    // Reset selection if needed
-    if (s_selected_index >= s_process_count && s_process_count > 0) {
-        s_selected_index = s_process_count - 1;
+void text(uint32_t x, uint32_t y, const char* s, uint32_t fg, uint32_t maxChars = 0xFFFFu) {
+    for (uint32_t i = 0; s && s[i] && i < maxChars; ++i) {
+        char c = s[i];
+        if (c < 32 || c > 126) c = '?';
+        Compositor::DrawGlyph8x8(x + i * 8u, y, kos::gfx::kFont8x8Basic[c - 32], fg, 0);
     }
 }
 
-void ProcessViewer::drawText(uint32_t x, uint32_t y, const char* text, uint32_t fg, uint32_t bg) {
-    if (!text) return;
-    for (uint32_t i = 0; text[i]; ++i) {
-        char ch = text[i];
-        if (ch < 32 || ch > 127) ch = '?';
-        const uint8_t* glyph = kFont8x8Basic[ch - 32];
-        Compositor::DrawGlyph8x8(x + i * 8, y, glyph, fg, bg);
-    }
+bool inside(int32_t x, int32_t y, const Area& a) {
+    return a.w && x >= (int32_t)a.x && x < (int32_t)(a.x + a.w) && y >= (int32_t)a.y && y < (int32_t)(a.y + a.h);
 }
 
-void ProcessViewer::drawTextN(uint32_t x, uint32_t y, const char* text, uint32_t len, uint32_t fg, uint32_t bg) {
-    if (!text) return;
-    for (uint32_t i = 0; i < len && text[i]; ++i) {
-        char ch = text[i];
-        if (ch < 32 || ch > 127) ch = '?';
-        const uint8_t* glyph = kFont8x8Basic[ch - 32];
-        Compositor::DrawGlyph8x8(x + i * 8, y, glyph, fg, bg);
-    }
+void say(const char* m, uint32_t color) {
+    uint32_t i = 0;
+    for (; m[i] && i + 1 < sizeof(g_msg); ++i) g_msg[i] = m[i];
+    g_msg[i] = 0;
+    g_msg_color = color;
+    g_msg_until = kos::services::ServiceManager::UptimeMs() + 5000u;
 }
 
-const char* ProcessViewer::getStateString(uint8_t state) {
-    switch (state) {
-        case 0: return "Ready";
-        case 1: return "Running";
-        case 2: return "Blocked";
-        case 3: return "Sleeping";
-        case 4: return "Suspended";
-        case 5: return "Terminated";
-        default: return "Unknown";
+const char* state_name(uint8_t s) {
+    switch (s) {
+        case KOS_PROC_RUNNING: return "Running";
+        case KOS_PROC_READY: return "Ready";
+        case KOS_PROC_BLOCKED: return "Blocked";
+        case KOS_PROC_SLEEPING: return "Sleeping";
+        case KOS_PROC_SUSPENDED: return "Stopped";
+        default: return "Ended";
     }
 }
-
-const char* ProcessViewer::getPriorityString(uint8_t priority) {
-    switch (priority) {
+uint32_t state_color(uint8_t s) {
+    switch (s) {
+        case KOS_PROC_RUNNING: return 0xFF4ADE80u;
+        case KOS_PROC_READY: return 0xFF86EFACu;
+        case KOS_PROC_BLOCKED: return 0xFFFACC15u;
+        case KOS_PROC_SLEEPING: return 0xFF94A3B8u;
+        case KOS_PROC_SUSPENDED: return 0xFFF87171u;
+        default: return 0xFF64748Bu;
+    }
+}
+const char* prio_name(uint8_t p) {
+    switch (p) {
         case 0: return "Critical";
         case 1: return "High";
         case 2: return "Normal";
         case 3: return "Low";
         case 4: return "Idle";
-        default: return "Unknown";
+        default: return "?";
+    }
+}
+uint32_t load_color(uint32_t pct10) {
+    if (pct10 >= 800u) return 0xFFF87171u;
+    if (pct10 >= 500u) return 0xFFFACC15u;
+    return 0xFF4ADE80u;
+}
+
+int32_t find_tid(uint32_t tid) {
+    for (uint32_t i = 0; i < g_nprocs; ++i) if (g_procs[i].tid == tid) return (int32_t)i;
+    return -1;
+}
+int32_t sel_row() {
+    for (uint32_t r = 0; r < g_nprocs; ++r) if (g_procs[g_order[r]].tid == g_sel_tid) return (int32_t)r;
+    return -1;
+}
+
+int cmp_name(const char* a, const char* b) {
+    for (uint32_t i = 0;; ++i) {
+        char x = a[i], y = b[i];
+        if (x >= 'A' && x <= 'Z') x = (char)(x - 'A' + 'a');
+        if (y >= 'A' && y <= 'Z') y = (char)(y - 'A' + 'a');
+        if (x != y || !x) return (x > y) - (x < y);
+    }
+}
+// true if a goes before b
+bool before(uint32_t ia, uint32_t ib) {
+    const kos_proc_t& a = g_procs[ia];
+    const kos_proc_t& b = g_procs[ib];
+    int r = 0;
+    switch (g_sort) {
+        case C_TID: r = (a.tid > b.tid) - (a.tid < b.tid); break;
+        case C_NAME: r = cmp_name(a.name, b.name); break;
+        case C_STATE: r = (a.state > b.state) - (a.state < b.state); break;
+        case C_PRIO: r = (a.priority > b.priority) - (a.priority < b.priority); break;
+        case C_CORE: r = (a.cpu > b.cpu) - (a.cpu < b.cpu); break;
+        case C_CPU: r = (g_cpu10[ia] > g_cpu10[ib]) - (g_cpu10[ia] < g_cpu10[ib]); break;
+        case C_TIME: r = (a.runtime > b.runtime) - (a.runtime < b.runtime); break;
+        case C_STACK: r = (a.stack_size > b.stack_size) - (a.stack_size < b.stack_size); break;
+        case C_DISK: {
+            const uint32_t da = a.disk_read_kb + a.disk_write_kb, db = b.disk_read_kb + b.disk_write_kb;
+            r = (da > db) - (da < db);
+            break;
+        }
+        default: break;
+    }
+    if (g_desc) r = -r;
+    if (r) return r < 0;
+    return a.tid < b.tid;
+}
+
+void sort_rows() {
+    for (uint32_t i = 0; i < g_nprocs; ++i) g_order[i] = i;
+    for (uint32_t i = 1; i < g_nprocs; ++i) {
+        const uint32_t key = g_order[i];
+        uint32_t j = i;
+        while (j > 0 && before(key, g_order[j - 1])) { g_order[j] = g_order[j - 1]; --j; }
+        g_order[j] = key;
     }
 }
 
-uint32_t ProcessViewer::getStateColor(uint8_t state) {
-    switch (state) {
-        case 0: return 0xFF86EFACu; // Green - Ready
-        case 1: return 0xFF4ADE80u; // Bright green - Running
-        case 2: return 0xFFFACC15u; // Yellow - Blocked
-        case 3: return 0xFFFB923Cu; // Orange - Sleeping
-        case 4: return 0xFFF87171u; // Red - Suspended
-        case 5: return 0xFF64748Bu; // Gray - Terminated
-        default: return 0xFFFFFFFFu;
+void keep_selection_visible() {
+    const int32_t r = sel_row();
+    if (r < 0) return;
+    if ((uint32_t)r < g_top_row) g_top_row = (uint32_t)r;
+    if ((uint32_t)r >= g_top_row + g_visible_rows) g_top_row = (uint32_t)r - g_visible_rows + 1;
+}
+
+void move_selection(int32_t delta) {
+    if (!g_nprocs) return;
+    int32_t r = sel_row();
+    if (r < 0) r = 0;
+    else r += delta;
+    if (r < 0) r = 0;
+    if (r >= (int32_t)g_nprocs) r = (int32_t)g_nprocs - 1;
+    g_sel_tid = g_procs[g_order[r]].tid;
+    g_confirm_tid = 0;
+    keep_selection_visible();
+}
+
+const kos_proc_t* selected() {
+    const int32_t i = find_tid(g_sel_tid);
+    return i >= 0 ? &g_procs[i] : nullptr;
+}
+
+void report(int32_t r, const char* done) {
+    const kos_proc_t* p = selected();
+    char m[96], *o = m;
+    if (r == 0) {
+        o = put(o, p ? p->name : "thread"); o = put(o, " ");
+        put(o, done);
+        say(m, 0xFF86EFACu);
+    } else if (r == -1) {
+        say("Refused: the system needs this thread", 0xFFFCA5A5u);
+    } else {
+        say("The thread could not be changed", 0xFFFCA5A5u);
     }
 }
 
-void ProcessViewer::drawHeader() {
-    WindowDesc d;
-    if (!GetWindowDesc(s_win_id, d)) return;
-    
-    const uint32_t th = TitleBarHeight();
-    const uint32_t padX = 4;
-    const uint32_t padY = 4;
-    uint32_t y = d.y + th + padY;
-    
-    // Clear header area
-    Compositor::FillRect(d.x, y, d.w, ROW_HEIGHT + 2, HEADER_COLOR);
-    
-    // Column headers
-    uint32_t x = d.x + padX;
-    drawText(x, y + 2, "ID", TEXT_COLOR, HEADER_COLOR);
-    x += 4u * 8u;
-    drawText(x, y + 2, "Name", TEXT_COLOR, HEADER_COLOR);
-    x += 16u * 8u;
-    drawText(x, y + 2, "State", TEXT_COLOR, HEADER_COLOR);
-    x += 10u * 8u;
-    drawText(x, y + 2, "Priority", TEXT_COLOR, HEADER_COLOR);
-    x += 10u * 8u;
-    drawText(x, y + 2, "Runtime", TEXT_COLOR, HEADER_COLOR);
-    x += 8u * 8u;
-    drawText(x, y + 2, "RAM", TEXT_COLOR, HEADER_COLOR);
-    x += 8u * 8u;
-    drawText(x, y + 2, "CPU", TEXT_COLOR, HEADER_COLOR);
-    x += 6u * 8u;
-    drawText(x, y + 2, "Disk", TEXT_COLOR, HEADER_COLOR);
+void act(Btn b) {
+    const kos_proc_t* p = selected();
+    if (!p && b != B_NO) { say("Select a thread first", 0xFFFDE68Au); return; }
+    switch (b) {
+        case B_END: {
+            g_confirm_tid = p->tid;
+            break;
+        }
+        case B_YES: {
+            const uint32_t tid = g_confirm_tid;
+            g_confirm_tid = 0;
+            if (!tid) break;
+            const int32_t r = kos_kernel_proc_control(tid, KOS_PROC_OP_KILL, 0);
+            report(r, "ended");
+            break;
+        }
+        case B_NO: g_confirm_tid = 0; break;
+        case B_STOP: report(kos_kernel_proc_control(p->tid, KOS_PROC_OP_SUSPEND, 0), "stopped"); break;
+        case B_RESUME: report(kos_kernel_proc_control(p->tid, KOS_PROC_OP_RESUME, 0), "resumed"); break;
+        case B_UP:
+            if (p->priority <= 1) { say("Already at the highest priority allowed", 0xFFFDE68Au); break; }
+            report(kos_kernel_proc_control(p->tid, KOS_PROC_OP_PRIORITY, p->priority - 1), "has a higher priority");
+            break;
+        case B_DOWN:
+            if (p->priority >= 3) { say("Already at the lowest priority allowed", 0xFFFDE68Au); break; }
+            report(kos_kernel_proc_control(p->tid, KOS_PROC_OP_PRIORITY, p->priority + 1), "has a lower priority");
+            break;
+        default: break;
+    }
+    if (b != B_END && b != B_NO) ProcessViewer::RefreshProcessList();
 }
 
-void ProcessViewer::drawProcessRow(uint32_t row, uint32_t y, const ProcessInfo& proc, bool selected) {
-    WindowDesc d;
-    if (!GetWindowDesc(s_win_id, d)) return;
-    
-    const uint32_t padX = 4;
-    uint32_t bg = selected ? SELECT_COLOR : BG_COLOR;
-    uint32_t fg = selected ? 0xFFFFFFFFu : TEXT_COLOR;
-    
-    // Draw background highlight if selected
-    Compositor::FillRect(d.x, y, d.w, ROW_HEIGHT, bg);
-    
-    uint32_t x = d.x + padX;
-    
-    // Thread ID
-    char id_str[8];
-    int id_len = 0;
-    {
-        uint32_t v = proc.thread_id;
-        char rev[8];
-        int ri = 0;
-        if (v == 0) rev[ri++] = '0';
-        else {
-            while (v && ri < 8) { rev[ri++] = char('0' + (v % 10)); v /= 10; }
-        }
-        while (ri > 0) id_str[id_len++] = rev[--ri];
-        id_str[id_len] = 0;
-    }
-    drawText(x, y + 1, id_str, fg, bg);
-    x += 4u * 8u;
-    
-    // Process Name
-    drawTextN(x, y + 1, proc.name, 15, fg, bg);
-    x += 16u * 8u;
-    
-    // State (with color)
-    const char* state_str = getStateString(proc.state);
-    uint32_t state_color = getStateColor(proc.state);
-    drawText(x, y + 1, state_str, state_color, bg);
-    x += 10u * 8u;
-    
-    // Priority
-    const char* prio_str = getPriorityString(proc.priority);
-    drawText(x, y + 1, prio_str, fg, bg);
-    x += 10u * 8u;
-    
-    // Runtime (in ticks)
-    char runtime_str[12];
-    int rt_len = 0;
-    {
-        uint32_t v = proc.runtime_ticks;
-        char rev[12];
-        int ri = 0;
-        if (v == 0) rev[ri++] = '0';
-        else {
-            while (v && ri < 12) { rev[ri++] = char('0' + (v % 10)); v /= 10; }
-        }
-        while (ri > 0) runtime_str[rt_len++] = rev[--ri];
-        runtime_str[rt_len] = 0;
-    }
-    drawText(x, y + 1, runtime_str, fg, bg);
-    x += 8u * 8u;
-
-    // RAM (approximate, allocated stack)
-    char ram_str[10];
-    int ram_len = 0;
-    {
-        uint32_t v = proc.ram_kb;
-        char rev[8];
-        int ri = 0;
-        if (v == 0) rev[ri++] = '0';
-        else {
-            while (v && ri < 8) { rev[ri++] = char('0' + (v % 10)); v /= 10; }
-        }
-        while (ri > 0) ram_str[ram_len++] = rev[--ri];
-        ram_str[ram_len++] = 'K';
-        ram_str[ram_len] = 0;
-    }
-    drawText(x, y + 1, ram_str, fg, bg);
-    x += 8u * 8u;
-
-    // CPU usage (% over last sampling window)
-    char cpu_str[6];
-    int cpu_len = 0;
-    {
-        uint32_t v = proc.cpu_pct;
-        char rev[4];
-        int ri = 0;
-        if (v == 0) rev[ri++] = '0';
-        else {
-            while (v && ri < 4) { rev[ri++] = char('0' + (v % 10)); v /= 10; }
-        }
-        while (ri > 0) cpu_str[cpu_len++] = rev[--ri];
-        cpu_str[cpu_len++] = '%';
-        cpu_str[cpu_len] = 0;
-    }
-    drawText(x, y + 1, cpu_str, fg, bg);
-    x += 6u * 8u;
-
-    // Disk I/O total (read + write), accumulated since process start.
-    char disk_str[10];
-    int dk_len = 0;
-    {
-        uint32_t v = proc.disk_kb;
-        char rev[8];
-        int ri = 0;
-        if (v == 0) rev[ri++] = '0';
-        else {
-            while (v && ri < 8) { rev[ri++] = char('0' + (v % 10)); v /= 10; }
-        }
-        while (ri > 0) disk_str[dk_len++] = rev[--ri];
-        disk_str[dk_len++] = 'K';
-        disk_str[dk_len] = 0;
-    }
-    drawText(x, y + 1, disk_str, fg, bg);
+bool client(uint32_t& cx, uint32_t& cy, uint32_t& cw, uint32_t& ch) {
+    kos::gfx::WindowDesc d;
+    if (!g_win || !kos::ui::GetWindowDesc(g_win, d)) return false;
+    const uint32_t tb = kos::ui::TitleBarHeight();
+    if (d.w < 120 || d.h < tb + 80) return false;
+    cx = d.x + 1; cy = d.y + tb + 1; cw = d.w - 2; ch = d.h - tb - 2;
+    return true;
 }
 
-void ProcessViewer::drawProcessList() {
-    WindowDesc d;
-    if (!GetWindowDesc(s_win_id, d)) return;
-    
-    const uint32_t th = TitleBarHeight();
-    const uint32_t padY = 4;
-    
-    // Calculate visible rows
-    uint32_t header_y = d.y + th + padY;
-    uint32_t content_start_y = header_y + ROW_HEIGHT + 2;
-    uint32_t available_height = (d.y + d.h) - content_start_y;
-    uint32_t visible_rows = available_height / ROW_HEIGHT;
-    
-    // Clear content area
-    Compositor::FillRect(d.x, content_start_y, d.w, available_height, BG_COLOR);
-    
-    // Draw visible process rows
-    for (uint32_t i = 0; i < visible_rows && (s_scroll_offset + i) < s_process_count; i++) {
-        uint32_t proc_idx = s_scroll_offset + i;
-        uint32_t row_y = content_start_y + (i * ROW_HEIGHT);
-        bool is_selected = (proc_idx == s_selected_index);
-        drawProcessRow(i, row_y, s_processes[proc_idx], is_selected);
-    }
-    
-    // Draw footer with process and backend counts for quick runtime diagnostics.
-    uint32_t footer_y = d.y + d.h - 10;
-    char footer[96];
-    int footer_len = 0;
-    const char* prefix = "Processes: ";
-    for (int i = 0; prefix[i] && footer_len < 60; i++) {
-        footer[footer_len++] = prefix[i];
-    }
-    // Add count
-    {
-        uint32_t v = s_process_count;
-        char rev[8];
-        int ri = 0;
-        if (v == 0) rev[ri++] = '0';
-        else {
-            while (v && ri < 8) { rev[ri++] = char('0' + (v % 10)); v /= 10; }
-        }
-        while (ri > 0 && footer_len < 60) footer[footer_len++] = rev[--ri];
-    }
-
-    const char* sortTag = (s_sort_mode == SortMode::ByPriority) ? " SORT:P" : " SORT:T";
-    for (int i = 0; sortTag[i] && footer_len < 90; ++i) {
-        footer[footer_len++] = sortTag[i];
-    }
-
-    const char* tmTag = " TM:";
-    for (int i = 0; tmTag[i] && footer_len < 90; ++i) {
-        footer[footer_len++] = tmTag[i];
-    }
-    if (g_thread_manager) {
-        uint32_t v = g_thread_manager->GetThreadCount();
-        char rev[8];
-        int ri = 0;
-        if (v == 0) rev[ri++] = '0';
-        else {
-            while (v && ri < 8) { rev[ri++] = char('0' + (v % 10)); v /= 10; }
-        }
-        while (ri > 0 && footer_len < 90) footer[footer_len++] = rev[--ri];
-    } else if (footer_len < 90) {
-        footer[footer_len++] = '-';
-    }
-
-    const char* schTag = " SCH:";
-    for (int i = 0; schTag[i] && footer_len < 90; ++i) {
-        footer[footer_len++] = schTag[i];
-    }
-    if (g_scheduler) {
-        uint32_t v = g_scheduler->GetTaskCount();
-        char rev[8];
-        int ri = 0;
-        if (v == 0) rev[ri++] = '0';
-        else {
-            while (v && ri < 8) { rev[ri++] = char('0' + (v % 10)); v /= 10; }
-        }
-        while (ri > 0 && footer_len < 90) footer[footer_len++] = rev[--ri];
-    } else if (footer_len < 90) {
-        footer[footer_len++] = '-';
-    }
-
-    footer[footer_len] = 0;
-    drawText(d.x + 4, footer_y, footer, TEXT_COLOR, BG_COLOR);
+uint32_t draw_button(uint32_t x, uint32_t y, Btn b, const char* label, bool enabled, uint32_t accent = 0) {
+    const uint32_t w = slen(label) * 8u + 14u, h = kBarH - 6u;
+    Compositor::FillRect(x, y, w, h, accent ? accent : theme::kSurfaceRaised);
+    Compositor::FillRect(x, y, w, 1, theme::kBorderStrong);
+    text(x + 7, y + 5, label, enabled ? theme::kTextPrimary : theme::kTextMuted);
+    g_btn[b] = {x, y, w, h};
+    g_btn_on[b] = enabled;
+    return x + w + 6u;
 }
 
-void ProcessViewer::handleSelection() {
-    // Refresh the process list to get latest information
+}  // namespace
+
+// ------------------------------------------------------------------ API
+
+void ProcessViewer::Initialize(uint32_t windowId) {
+    g_win = windowId;
+    g_top_row = 0;
+    g_confirm_tid = 0;
     RefreshProcessList();
 }
 
-void ProcessViewer::OnKeyDown(int8_t c) {
-    if (!s_ready) return;
+void ProcessViewer::RefreshProcessList() {
+    const int32_t n = kos_kernel_proc_list(g_procs, (int32_t)kMaxThreads);
+    g_nprocs = n > 0 ? (uint32_t)n : 0;
 
-    switch (c) {
-        case 'P':
-        case 'p':
-            s_sort_mode = SortMode::ByPriority;
-            RefreshProcessList();
-            return;
-        case 'T':
-        case 't':
-            s_sort_mode = SortMode::ByRuntime;
-            RefreshProcessList();
-            return;
-        case 'S':
-        case 's':
-            s_sort_mode = (s_sort_mode == SortMode::ByPriority) ? SortMode::ByRuntime : SortMode::ByPriority;
-            RefreshProcessList();
-            return;
-        default:
-            break;
+    // Time each thread ran since the previous sample
+    uint32_t delta[kMaxThreads];
+    for (uint32_t i = 0; i < g_nprocs; ++i) {
+        uint32_t before_rt = g_procs[i].runtime;
+        for (uint32_t j = 0; j < g_nprev; ++j)
+            if (g_prev[j].tid == g_procs[i].tid) { before_rt = g_prev[j].runtime; break; }
+        delta[i] = g_procs[i].runtime - before_rt;
     }
 
-    if (s_process_count == 0) return;
-    
-    switch (c) {
-        case 'U': // Up arrow
-        case 'u':
-            if (s_selected_index > 0) {
-                s_selected_index--;
-                if (s_selected_index < s_scroll_offset) {
-                    s_scroll_offset = s_selected_index;
-                }
-            }
-            break;
-            
-        case 'D': // Down arrow
-        case 'd':
-            if (s_selected_index < s_process_count - 1) {
-                s_selected_index++;
-                // Adjust scroll if needed
-                WindowDesc d;
-                if (GetWindowDesc(s_win_id, d)) {
-                    uint32_t th = TitleBarHeight();
-                    uint32_t available_height = (d.y + d.h) - (d.y + th + 30);
-                    uint32_t visible_rows = available_height / ROW_HEIGHT;
-                    if (s_selected_index >= s_scroll_offset + visible_rows) {
-                        s_scroll_offset = s_selected_index - visible_rows + 1;
-                    }
-                }
-            }
-            break;
-            
-        case 'R': // Refresh
-        case 'r':
-            handleSelection();
-            break;
-            
-        case '\n': // Enter - could perform action on selected process
-            // TODO: Show action menu or process details
-            break;
+    // Busy share of each CPU; a thread's share is relative to one CPU
+    const int32_t nc = kos_kernel_cpu_stats(g_cpus, (int32_t)kMaxCpus);
+    uint32_t per_cpu_ticks = 0;
+    if (nc > 0) {
+        g_ncpu = (uint32_t)nc;
+        uint32_t sum_busy = 0, sum_all = 0;
+        for (uint32_t c = 0; c < g_ncpu; ++c) {
+            const uint32_t db = g_cpus[c].busy_ticks - g_cpus_prev[c].busy_ticks;
+            const uint32_t di = g_cpus[c].idle_ticks - g_cpus_prev[c].idle_ticks;
+            g_cpu_pct10[c] = (db + di) ? (db * 1000u + (db + di) / 2) / (db + di) : 0;
+            sum_busy += db; sum_all += db + di;
+            g_cpus_prev[c] = g_cpus[c];
+        }
+        g_total_pct10 = sum_all ? (sum_busy * 1000u + sum_all / 2) / sum_all : 0;
+        per_cpu_ticks = sum_all / g_ncpu;
+    } else {
+        g_ncpu = 1;
+        for (uint32_t i = 0; i < g_nprocs; ++i) per_cpu_ticks += delta[i];
     }
+    for (uint32_t i = 0; i < g_nprocs; ++i) {
+        const uint32_t v = per_cpu_ticks ? (delta[i] * 1000u + per_cpu_ticks / 2) / per_cpu_ticks : 0;
+        g_cpu10[i] = v > 1000u ? 1000u : v;
+    }
+    g_nprev = g_nprocs;
+    for (uint32_t i = 0; i < g_nprocs; ++i) g_prev[i] = {g_procs[i].tid, g_procs[i].runtime};
+
+    // Memory: 4 KiB frames and the kernel heap
+    if (kos::sys::ApiTable* t = kos::sys::table()) {
+        const uint32_t tf = t->get_total_frames ? t->get_total_frames() : 0;
+        const uint32_t ff = t->get_free_frames ? t->get_free_frames() : 0;
+        g_mem_total_kb = tf * 4u;
+        g_mem_used_kb = (tf - ff) * 4u;
+        g_heap_total_kb = t->get_heap_size ? t->get_heap_size() / 1024u : 0;
+        g_heap_used_kb = t->get_heap_used ? t->get_heap_used() / 1024u : 0;
+    }
+
+    sort_rows();
+    if (find_tid(g_sel_tid) < 0) g_sel_tid = g_nprocs ? g_procs[g_order[0]].tid : 0;
+    if (g_confirm_tid && find_tid(g_confirm_tid) < 0) g_confirm_tid = 0;
+    if (g_top_row + 1 > g_nprocs) g_top_row = g_nprocs ? g_nprocs - 1 : 0;
+    g_last_sample_ms = kos::services::ServiceManager::UptimeMs();
 }
 
 void ProcessViewer::Render() {
-    if (!s_ready) return;
-    
-    WindowDesc d;
-    if (!GetWindowDesc(s_win_id, d)) return;
-    
-    const uint32_t th = TitleBarHeight();
-    
-    // Clear entire client area
-    Compositor::FillRect(d.x, d.y + th, d.w, d.h > th ? d.h - th : 0, BG_COLOR);
-    
-    // Draw header
-    drawHeader();
-    
-    // Draw process list
-    drawProcessList();
+    uint32_t cx, cy, cw, ch;
+    if (!client(cx, cy, cw, ch)) return;
+    for (uint32_t b = 0; b < B_COUNT; ++b) g_btn[b] = {0, 0, 0, 0};
+
+    Compositor::FillRect(cx, cy, cw, ch, theme::kSurface);
+    char buf[128];
+
+    // ---- Summary: one meter per CPU, then memory
+    const uint32_t meterW = 230u;
+    uint32_t perLine = (cw > 2 * kPad) ? (cw - 2 * kPad) / meterW : 1;
+    if (perLine < 1) perLine = 1;
+    uint32_t y = cy + kPad;
+    for (uint32_t c = 0; c < g_ncpu; ++c) {
+        const uint32_t x = cx + kPad + (c % perLine) * meterW;
+        const uint32_t yy = y + (c / perLine) * 14u;
+        char* o = put(buf, "CPU"); put_uint(o, c);
+        text(x, yy + 2, buf, theme::kTextSecondary);
+        const uint32_t bx = x + 40u, bw = 120u;
+        Compositor::FillRect(bx, yy, bw, 11, 0xFF0F141Du);
+        const uint32_t fill = bw * (g_cpu_pct10[c] > 1000u ? 1000u : g_cpu_pct10[c]) / 1000u;
+        if (fill) Compositor::FillRect(bx, yy, fill, 11, load_color(g_cpu_pct10[c]));
+        o = put_tenths(buf, g_cpu_pct10[c]); put(o, "%");
+        text(bx + bw + 8u, yy + 2, buf, theme::kTextPrimary);
+    }
+    y += ((g_ncpu + perLine - 1) / perLine) * 14u + 4u;
+    {
+        char* o = put(buf, "CPU ");
+        o = put_tenths(o, g_total_pct10); o = put(o, "%   Memory ");
+        o = put_kb(o, g_mem_used_kb); o = put(o, " / "); o = put_kb(o, g_mem_total_kb);
+        o = put(o, "   Kernel heap "); o = put_kb(o, g_heap_used_kb); o = put(o, " / "); o = put_kb(o, g_heap_total_kb);
+        o = put(o, "   Threads "); put_uint(o, g_nprocs);
+        text(cx + kPad, y + 2, buf, theme::kTextPrimary, (cw - 2 * kPad) / 8u);
+    }
+    y += 16u;
+
+    // ---- Column headers (click to sort)
+    const uint32_t listX = cx + kPad, scrollW = 10u;
+    const uint32_t listW = cw > 2 * kPad + scrollW ? cw - 2 * kPad - scrollW : cw;
+    Compositor::FillRect(cx, y, cw, kHeadH, 0xFF232C3Bu);
+    uint32_t colX[C_COUNT];
+    {
+        uint32_t x = listX;
+        for (uint32_t c = 0; c < C_COUNT; ++c) {
+            colX[c] = x;
+            const uint32_t w = kColChars[c] * 8u;
+            g_head[c] = {x, y, w, kHeadH};
+            const bool sorted = (c == g_sort);
+            char* o = put(buf, kColName[c]);
+            if (sorted) put(o, g_desc ? " v" : " ^");
+            const uint32_t tw = slen(buf) * 8u;
+            const uint32_t tx = kColRight[c] && tw + 8u < w ? x + w - tw - 8u : x;
+            if (x < listX + listW) text(tx, y + 4, buf, sorted ? theme::kAccentHover : theme::kTextPrimary);
+            x += w;
+        }
+    }
+    y += kHeadH;
+
+    // ---- Rows
+    const uint32_t barY = cy + ch - kBarH;
+    const uint32_t rowsH = barY > y + 4 ? barY - y - 4 : kRowH;
+    g_visible_rows = rowsH / kRowH;
+    if (g_visible_rows < 1) g_visible_rows = 1;
+    if (g_nprocs > g_visible_rows && g_top_row > g_nprocs - g_visible_rows) g_top_row = g_nprocs - g_visible_rows;
+    if (g_nprocs <= g_visible_rows) g_top_row = 0;
+    g_rows = {listX, y, listW, g_visible_rows * kRowH};
+    for (uint32_t r = 0; r < g_visible_rows && g_top_row + r < g_nprocs; ++r) {
+        const kos_proc_t& p = g_procs[g_order[g_top_row + r]];
+        const uint32_t cpu10 = g_cpu10[g_order[g_top_row + r]];
+        const uint32_t ry = y + r * kRowH;
+        const bool sel = (p.tid == g_sel_tid);
+        const bool confirming = (p.tid == g_confirm_tid);
+        if (confirming) Compositor::FillRect(listX, ry, listW, kRowH, 0xFF7F1D1Du);
+        else if (sel) Compositor::FillRect(listX, ry, listW, kRowH, 0xFF2B4A7Au);
+        else if (r & 1) Compositor::FillRect(listX, ry, listW, kRowH, 0xFF19202Cu);
+        const uint32_t fg = sel ? 0xFFFFFFFFu : theme::kTextPrimary;
+        const uint32_t ty = ry + 3;
+        for (uint32_t c = 0; c < C_COUNT; ++c) {
+            uint32_t color = fg;
+            switch (c) {
+                case C_TID: put_uint(buf, p.tid); break;
+                case C_NAME: put(buf, p.name); break;
+                case C_STATE: put(buf, state_name(p.state)); color = sel ? fg : state_color(p.state); break;
+                case C_PRIO: put(buf, prio_name(p.priority)); break;
+                case C_CORE: put_uint(buf, p.cpu); break;
+                case C_CPU:
+                    put_tenths(buf, cpu10);
+                    if (!sel) color = (p.priority == 4) ? theme::kTextMuted : (cpu10 >= 500u ? 0xFFFACC15u : fg);
+                    break;
+                case C_TIME: put_time(buf, p.runtime); break;
+                case C_STACK: put_kb(buf, p.stack_size / 1024u); break;
+                case C_DISK: put_kb(buf, p.disk_read_kb + p.disk_write_kb); break;
+                default: buf[0] = 0; break;
+            }
+            const uint32_t w = kColChars[c] * 8u;
+            const uint32_t maxc = kColChars[c] - 1u;
+            uint32_t tw = slen(buf); if (tw > maxc) tw = maxc;
+            const uint32_t tx = kColRight[c] ? colX[c] + w - (tw + 1u) * 8u : colX[c];
+            if (colX[c] < listX + listW) text(tx, ty, buf, color, maxc);
+        }
+    }
+
+    // ---- Scrollbar
+    const uint32_t sx = listX + listW;
+    g_scroll = {sx, y, scrollW, g_visible_rows * kRowH};
+    Compositor::FillRect(sx + 2, y, scrollW - 4, g_visible_rows * kRowH, 0xFF10151Du);
+    if (g_nprocs > g_visible_rows) {
+        const uint32_t total = g_visible_rows * kRowH;
+        uint32_t th = total * g_visible_rows / g_nprocs;
+        if (th < 10) th = 10;
+        const uint32_t ty = y + (total - th) * g_top_row / (g_nprocs - g_visible_rows);
+        Compositor::FillRect(sx + 2, ty, scrollW - 4, th, 0xFF3A465Au);
+    }
+
+    // ---- Bottom bar: actions, or the question before ending a thread
+    Compositor::FillRect(cx, barY, cw, kBarH, 0xFF1A2130u);
+    Compositor::FillRect(cx, barY, cw, 1, theme::kBorder);
+    uint32_t bx = cx + kPad;
+    const uint32_t by = barY + 3;
+    const bool any = selected() != nullptr;
+    if (g_confirm_tid) {
+        const int32_t i = find_tid(g_confirm_tid);
+        char* o = put(buf, "End ");
+        o = put(o, i >= 0 ? g_procs[i].name : "thread");
+        o = put(o, " (TID "); o = put_uint(o, g_confirm_tid); put(o, ")?");
+        text(bx, by + 5, buf, 0xFFFDE68Au);
+        bx += slen(buf) * 8u + 12u;
+        bx = draw_button(bx, by, B_YES, "Yes, end it  Y", true, 0xFF8E2A33u);
+        bx = draw_button(bx, by, B_NO, "No  N", true);
+    } else {
+        bx = draw_button(bx, by, B_END, "End  Del", any);
+        bx = draw_button(bx, by, B_STOP, "Stop  S", any);
+        bx = draw_button(bx, by, B_RESUME, "Resume  C", any);
+        bx = draw_button(bx, by, B_UP, "Priority +", any);
+        bx = draw_button(bx, by, B_DOWN, "Priority -", any);
+        const uint32_t now = kos::services::ServiceManager::UptimeMs();
+        const char* m = (g_msg[0] && (int32_t)(g_msg_until - now) > 0) ? g_msg
+                                                                        : "Click a column to sort it";
+        const uint32_t color = (m == g_msg) ? g_msg_color : theme::kTextMuted;
+        if (bx + 40 < cx + cw) text(bx + 8, by + 5, m, color, (cx + cw - bx - 16) / 8u);
+    }
 }
+
+bool ProcessViewer::OnKeyDown(int8_t ch) {
+    const uint8_t c = (uint8_t)ch;
+    if (g_confirm_tid) {
+        if (c == 'y' || c == 'Y' || c == '\n' || c == '\r') act(B_YES);
+        else if (c == 'n' || c == 'N' || c == 27) act(B_NO);
+        return true;
+    }
+    switch (c) {
+        case 0xF3: move_selection(-1); break;                                // Up
+        case 0xF4: move_selection(1); break;                                 // Down
+        case 0xF1: move_selection(-(int32_t)(g_visible_rows - 1)); break;    // PgUp
+        case 0xF2: move_selection((int32_t)(g_visible_rows - 1)); break;     // PgDn
+        case 0xF7: move_selection(-(int32_t)kMaxThreads); break;             // Home
+        case 0xF8: move_selection((int32_t)kMaxThreads); break;              // End
+        case 0xF9: case 'k': case 'K': act(B_END); break;                    // Delete
+        case 's': case 'S': act(B_STOP); break;
+        case 'c': case 'C': act(B_RESUME); break;
+        case '+': case ']': act(B_UP); break;
+        case '-': case '[': act(B_DOWN); break;
+        case 'r': case 'R': RefreshProcessList(); break;
+        case 'p': case 'P': g_sort = C_CPU; g_desc = true; sort_rows(); keep_selection_visible(); break;
+        case 't': case 'T': g_sort = C_TIME; g_desc = true; sort_rows(); keep_selection_visible(); break;
+        case 'n': case 'N': g_sort = C_NAME; g_desc = false; sort_rows(); keep_selection_visible(); break;
+        case 27: g_msg[0] = 0; break;
+        default: return false;
+    }
+    return true;
+}
+
+bool ProcessViewer::OnMouseDown(int32_t x, int32_t y) {
+    for (uint32_t b = 0; b < B_COUNT; ++b) {
+        if (inside(x, y, g_btn[b])) {
+            if (g_btn_on[b]) act((Btn)b);
+            return true;
+        }
+    }
+    for (uint32_t c = 0; c < C_COUNT; ++c) {
+        if (inside(x, y, g_head[c])) {
+            if (g_sort == (Col)c) g_desc = !g_desc;
+            else { g_sort = (Col)c; g_desc = (c != C_NAME && c != C_TID); }
+            sort_rows();
+            keep_selection_visible();
+            return true;
+        }
+    }
+    if (inside(x, y, g_scroll)) {
+        const bool up = y < (int32_t)(g_scroll.y + g_scroll.h / 2);
+        if (up) g_top_row = g_top_row > g_visible_rows ? g_top_row - g_visible_rows : 0;
+        else g_top_row += g_visible_rows;
+        if (g_nprocs > g_visible_rows && g_top_row > g_nprocs - g_visible_rows) g_top_row = g_nprocs - g_visible_rows;
+        return true;
+    }
+    if (inside(x, y, g_rows)) {
+        const uint32_t r = g_top_row + (uint32_t)(y - (int32_t)g_rows.y) / kRowH;
+        if (r < g_nprocs) {
+            g_sel_tid = g_procs[g_order[r]].tid;
+            if (g_confirm_tid != g_sel_tid) g_confirm_tid = 0;
+        }
+        return true;
+    }
+    return false;
+}
+
+}}  // namespace kos::ui

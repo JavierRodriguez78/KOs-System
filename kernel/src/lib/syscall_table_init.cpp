@@ -263,6 +263,11 @@ void kernel_app_exit_cleanup() {
 
 } // namespace
 
+// The same thread and CPU data for kernel code (the desktop's process monitor)
+extern "C" int32_t kos_kernel_proc_list(kos_proc_t* out, int32_t max) { return kernel_proc_list(out, max); }
+extern "C" int32_t kos_kernel_proc_control(uint32_t tid, int32_t op, int32_t arg) { return kernel_proc_control(tid, op, arg); }
+extern "C" int32_t kos_kernel_cpu_stats(kos_cpu_t* out, int32_t max) { return kernel_cpu_stats(out, max); }
+
 namespace kos {
 namespace sys {
 

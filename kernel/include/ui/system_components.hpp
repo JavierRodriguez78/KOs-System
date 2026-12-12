@@ -276,6 +276,7 @@ public:
 private:
     bool initialized_ = false;
     uint32_t refresh_counter_ = 0;  // uptime ms of last process-list refresh
+    uint32_t bound_window_ = 0;     // window the viewer draws into
 };
 
 /**
