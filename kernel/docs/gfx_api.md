@@ -1,9 +1,8 @@
 # Graphics API for applications (`<kos/gfx.h>`)
 
-Status: **ABI defined (#5); windows open and close (#6)**. `present` (#7)
-and `next_event` (#8) are next: until then `present` returns
-`KOS_GFX_E_UNSUPPORTED` and `next_event` returns 0. A demo program (#9)
-validates the whole API. Tracking issue: #4.
+Status: **ABI defined (#5); windows open and close (#6); frames are
+presented (#7)**. `next_event` (#8) is next: until then it returns 0. A demo
+program (#9) validates the whole API. Tracking issue: #4.
 
 An ELF32 program opens a window, draws into a pixel buffer it owns, hands the
 buffer to the desktop and reads keyboard, focus and close events. The 3D
@@ -61,14 +60,23 @@ Windows still open when a process ends are closed for it.
 
 ## Testing
 
-`gfxtest` (in `/bin`) checks the window part of the API and prints a
-PASS/FAIL line per check: two windows open with different handles; bad
+`gfxtest` (in `/bin`) checks the API and prints a PASS/FAIL line per check:
+presenting packed and padded rows and the exact minimum length; refusing a
+short length, bad strides, a stride that overflows 32 bits, a buffer that
+wraps past 4 GiB, an unmapped or misaligned buffer, a size different from the
+window and an unknown format; two windows open with different handles; bad
 descriptions are refused; a child process (`gfxtest child H`) cannot use the
 parent's handle; a closed handle and made-up handles are refused; the
 per-process limit holds; window B is left open on purpose and must vanish
 when the program exits. `gfxtest hold` waits 5 s before exiting, to look at
 the windows. In text mode it checks that `open` returns
 `KOS_GFX_E_UNAVAILABLE`.
+
+`gfxtest pattern` shows a 320×200 pattern with padded rows for 6 s: eight
+bars (white, yellow, cyan, green, magenta, red, blue, black) over the top
+half and a red ramp from black (row 100) to full red (row 199). The row
+padding is green and the program fills its buffer with green right after
+presenting: no green may appear in the window.
 
 ## Return codes
 
@@ -108,9 +116,12 @@ A frame is described by `kos_gfx_surface_t`:
   `stride * (height - 1) + width * 4` (the last row needs no padding).
 - `pixels` — first pixel of the top row, 4-byte aligned.
 
-The desktop checks every field, with overflow-safe arithmetic, **before**
-reading a pixel. A bad surface returns `KOS_GFX_E_INVALID` and leaves the
-window as it was.
+The desktop checks every field, with 64-bit arithmetic so nothing can
+overflow, **before** reading a pixel: the size must match the window, the
+stride and length must cover every row, the buffer may not wrap past 4 GiB
+and every page of it must be mapped in the program's address space. A bad
+surface returns `KOS_GFX_E_INVALID` (`KOS_GFX_E_UNSUPPORTED` for an unknown
+format) and leaves the window as it was.
 
 ### Ownership
 
@@ -119,8 +130,17 @@ The program owns its buffer. The desktop reads it only during
 keeps the pointer. As soon as the call returns the program may draw the next
 frame into the same buffer or free it; the frame already delivered does not
 change. Programs never get a pointer to the framebuffer or to the desktop's
-surface. The window is black until the first `present`, and the desktop
-scales it like its own windows.
+surface. The window is black until the first `present`.
+
+Each window holds two frames in the desktop: `present` copies into the back
+one (setting the ignored top byte opaque) and then swaps them, so the screen
+never shows a half-copied frame. Presents to the same window from several
+threads take turns. The compositor draws one window pixel per screen pixel
+(it has no scaling), and the client area is exactly the surface size.
+
+Surface memory comes from the kernel heap and is limited to 32 MiB for all
+programs together (two frames per window; a full 1024×768 window takes
+6 MiB). Opening a window beyond that returns `KOS_GFX_E_NO_MEMORY`.
 
 ## Events
 

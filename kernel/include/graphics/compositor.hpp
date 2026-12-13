@@ -39,6 +39,11 @@ namespace kos {
             // Fill a rectangle in backbuffer with a solid color (clamped to screen)
             static void FillRect(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t color);
 
+            // Copy a w x h image of opaque pixels (0xFFRRGGBB, `pitchPixels` per
+            // row) to x,y, one pixel per screen pixel. Respects the clip rect.
+            static void DrawImage(uint32_t x, uint32_t y, uint32_t w, uint32_t h,
+                                  const uint32_t* pixels, uint32_t pitchPixels);
+
             // Fill a rectangle with a vertical gradient from `top` to `bottom` (respects clip)
             static void FillGradientV(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t top, uint32_t bottom);
 

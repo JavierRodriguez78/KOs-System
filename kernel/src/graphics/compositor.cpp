@@ -153,6 +153,15 @@ static inline uint32_t darkenColor(uint32_t c, uint32_t amount) {
     return 0xFF000000u | (r << 16) | (g << 8) | b;
 }
 
+void Compositor::DrawImage(uint32_t x, uint32_t y, uint32_t w, uint32_t h,
+                           const uint32_t* pixels, uint32_t pitchPixels) {
+    if (!s_ready || !pixels || pitchPixels < w) return;
+    uint32_t cx = x, cy = y, cw = w, ch = h;
+    if (!clipToTarget(cx, cy, cw, ch, s_width, s_height)) return;
+    const uint32_t* src = pixels + (cy - y) * pitchPixels + (cx - x);
+    kos::gfx::render::Upload(src, cw, ch, pitchPixels, cx, cy);
+}
+
 void Compositor::FillGradientV(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t top, uint32_t bottom) {
     if (!s_ready || h == 0) return;
     const uint32_t span = (h > 1) ? h - 1 : 1;

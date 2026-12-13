@@ -5,6 +5,14 @@
 //   gfxtest hold       the same, but wait 5 s before exiting (to look at it)
 //   gfxtest child H    used by gfxtest itself: try to use handle H, which
 //                      belongs to another process
+//   gfxtest pattern    show a 320x200 test pattern (padded rows) for 6 s,
+//                      after scribbling over the buffer without presenting:
+//                      the window must keep showing the pattern
+//
+// The pattern: eight vertical bars in the top half (white, yellow, cyan,
+// green, magenta, red, blue, black) and a red ramp in the bottom half, from
+// black on row 100 to full red on row 199. The row padding is filled with
+// green 0x00FF00, which must never appear.
 //
 // Prints one PASS/FAIL line per check and a summary. In text mode the only
 // check is that opening a window returns KOS_GFX_E_UNAVAILABLE.
@@ -47,11 +55,96 @@ static uint32_t parse_hex(const char* s) {
     return v;
 }
 
+#define PW 320
+#define PH 200
+#define PAD 16                       /* pixels of padding per row */
+static uint32_t g_buf[(PW + PAD) * PH];
+
+static const uint32_t kBars[8] = {
+    0xFFFFFF, 0xFFFF00, 0x00FFFF, 0x00FF00, 0xFF00FF, 0xFF0000, 0x0000FF, 0x000000
+};
+
+// Draw the pattern with `pitch` pixels per row (PW or PW + PAD).
+static void draw_pattern(uint32_t pitch) {
+    for (uint32_t y = 0; y < PH; ++y) {
+        uint32_t* row = g_buf + y * pitch;
+        for (uint32_t x = 0; x < PW; ++x)
+            row[x] = y < PH / 2 ? kBars[x / (PW / 8)] : KOS_GFX_RGB((y - PH / 2) * 255 / (PH / 2 - 1), 0, 0);
+        for (uint32_t x = PW; x < pitch; ++x) row[x] = 0x00FF00;
+    }
+}
+
+static kos_gfx_surface_t surface(uint32_t pitch) {
+    kos_gfx_surface_t sf;
+    sf.struct_size = sizeof sf;
+    sf.format = KOS_GFX_FORMAT_XRGB8888;
+    sf.width = PW;
+    sf.height = PH;
+    sf.stride = pitch * 4;
+    sf.length = pitch * 4 * PH;
+    sf.pixels = g_buf;
+    return sf;
+}
+
+static int pattern(void) {
+    kos_gfx_window_desc_t d = desc(PW, PH, "gfxtest pattern");
+    kos_gfx_window_t w = 0;
+    check("open pattern window", kos_gfx_open(&d, &w), KOS_GFX_OK);
+    if (!w) return 1;
+    draw_pattern(PW + PAD);
+    kos_gfx_surface_t sf = surface(PW + PAD);
+    check("present padded pattern", kos_gfx_present(w, &sf), KOS_GFX_OK);
+    // Changing the buffer after present must not touch the delivered frame
+    for (uint32_t i = 0; i < sizeof g_buf / 4; ++i) g_buf[i] = 0x00FF00;
+    kos_sleep_ms(6000);
+    kos_gfx_close(w);
+    return g_fail ? 1 : 0;
+}
+
+static void present_checks(kos_gfx_window_t w) {
+    kos_gfx_surface_t sf;
+    draw_pattern(PW);
+    sf = surface(PW);
+    check("present 320x200, packed rows", kos_gfx_present(w, &sf), KOS_GFX_OK);
+    draw_pattern(PW + PAD);
+    sf = surface(PW + PAD);
+    check("present 320x200, padded rows", kos_gfx_present(w, &sf), KOS_GFX_OK);
+    sf.length = sf.stride * (PH - 1) + PW * 4;
+    check("length = exact minimum (last row unpadded)", kos_gfx_present(w, &sf), KOS_GFX_OK);
+    sf.length -= 1;
+    check("length one byte short refused", kos_gfx_present(w, &sf), KOS_GFX_E_INVALID);
+
+    sf = surface(PW); sf.stride = PW * 4 - 4;
+    check("stride below width*4 refused", kos_gfx_present(w, &sf), KOS_GFX_E_INVALID);
+    sf = surface(PW); sf.stride = PW * 4 + 2;
+    check("stride not a multiple of 4 refused", kos_gfx_present(w, &sf), KOS_GFX_E_INVALID);
+    sf = surface(PW); sf.stride = 0x40000000u; sf.length = 0xFFFFFFFFu;
+    check("stride*height overflowing 32 bits refused", kos_gfx_present(w, &sf), KOS_GFX_E_INVALID);
+    sf = surface(PW); sf.pixels = (const void*)0xFFFFF000u; sf.length = 0xFFFFFFFFu;
+    check("buffer wrapping past 4 GiB refused", kos_gfx_present(w, &sf), KOS_GFX_E_INVALID);
+    sf = surface(PW); sf.pixels = (const void*)0x01F00000u;
+    check("unmapped buffer refused", kos_gfx_present(w, &sf), KOS_GFX_E_INVALID);
+    sf = surface(PW); sf.pixels = (const uint8_t*)g_buf + 2;
+    check("misaligned buffer refused", kos_gfx_present(w, &sf), KOS_GFX_E_INVALID);
+    sf = surface(PW); sf.pixels = 0;
+    check("null pixels refused", kos_gfx_present(w, &sf), KOS_GFX_E_INVALID);
+    sf = surface(PW); sf.width = PW - 1;
+    check("size different from the window refused", kos_gfx_present(w, &sf), KOS_GFX_E_INVALID);
+    sf = surface(PW); sf.format = 2;
+    check("unknown format refused", kos_gfx_present(w, &sf), KOS_GFX_E_UNSUPPORTED);
+    sf = surface(PW); sf.struct_size = 8;
+    check("short struct_size refused", kos_gfx_present(w, &sf), KOS_GFX_E_INVALID);
+    check("null surface refused", kos_gfx_present(w, 0), KOS_GFX_E_INVALID);
+}
+
 static int child(const char* hex) {
     kos_gfx_window_t h = parse_hex(hex);
     kos_gfx_event_t ev;
     check("child: close of another process's window refused", kos_gfx_close(h), KOS_GFX_E_HANDLE);
     check("child: events of another process's window refused", kos_gfx_next_event(h, &ev, 0), KOS_GFX_E_HANDLE);
+    draw_pattern(PW);
+    kos_gfx_surface_t sf = surface(PW);
+    check("child: present to another process's window refused", kos_gfx_present(h, &sf), KOS_GFX_E_HANDLE);
     return g_fail ? 1 : 0;
 }
 
@@ -59,6 +152,7 @@ int main(void) {
     const int32_t argc = kos_argc();
     const char* a1 = argc > 1 ? (const char*)kos_argv(1) : "";
     if (strcmp(a1, "child") == 0) return child(argc > 2 ? (const char*)kos_argv(2) : "0");
+    if (strcmp(a1, "pattern") == 0) return pattern();
 
     kos_gfx_window_desc_t d = desc(320, 200, "gfxtest A");
     kos_gfx_window_t a = 0, b = 0;
@@ -72,6 +166,8 @@ int main(void) {
     check("open window B (200x120)", kos_gfx_open(&d, &b), KOS_GFX_OK);
     check("handles differ and are not 0", a && b && a != b, 1);
     kos_printf("     A = %x, B = %x\n", a, b);
+
+    present_checks(a);
 
     // Bad descriptions
     kos_gfx_window_t x = 0;
@@ -102,6 +198,10 @@ int main(void) {
     check("close A again (stale handle) refused", kos_gfx_close(a), KOS_GFX_E_HANDLE);
     kos_gfx_event_t ev;
     check("stale handle refused by next_event", kos_gfx_next_event(a, &ev, 0), KOS_GFX_E_HANDLE);
+    {
+        kos_gfx_surface_t sf = surface(PW);
+        check("stale handle refused by present", kos_gfx_present(a, &sf), KOS_GFX_E_HANDLE);
+    }
     check("made-up handle refused", kos_gfx_close(0x12345678u), KOS_GFX_E_HANDLE);
     check("handle 0 refused", kos_gfx_close(KOS_GFX_NO_WINDOW), KOS_GFX_E_HANDLE);
     check("B still valid", kos_gfx_next_event(b, &ev, 0), 0);

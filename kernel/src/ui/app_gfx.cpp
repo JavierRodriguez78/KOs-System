@@ -13,6 +13,7 @@
 #include <graphics/compositor.hpp>
 #include <graphics/framebuffer.hpp>
 #include <memory/heap.hpp>
+#include <memory/paging.hpp>
 #include <process/scheduler.hpp>
 #include <arch/x86/hardware/cpu/smp.hpp>
 #include <kernel/globals.hpp>
@@ -30,6 +31,11 @@ namespace smp = kos::arch::x86::smp;
 constexpr uint32_t kMaxSlots = 8;
 // How long Open waits for the window manager to create the window.
 constexpr uint32_t kOpenWaitMs = 2000;
+// Memory for window surfaces, all programs together. Each window holds two
+// frames (front and back); 32 MiB is five full-size (1024x768) windows.
+constexpr uint32_t kSurfaceBudget = 32u * 1024u * 1024u;
+// Smallest kos_gfx_surface_t a program can pass (ABI version 1).
+constexpr uint32_t kSurfaceV1Size = 28;
 
 enum class State : uint8_t {
     Free = 0,
@@ -58,7 +64,16 @@ struct Slot {
     uint32_t owner_tid;    // thread that opened it
     uint32_t width, height;
     char     title[KOS_GFX_TITLE_MAX];
-    uint32_t* pixels;      // the desktop's copy of the window content (XRGB8888)
+    // The desktop's copies of the window content, width x height, packed.
+    // `front` is the last complete frame (what Render draws); Present copies
+    // the next one into `back` and then swaps them, so a frame is never
+    // shown half-copied and never changes once delivered.
+    uint32_t* front;
+    uint32_t* back;
+    uint32_t  surface_bytes;   // both buffers, counted in g_surface_bytes
+    bool      presenting;      // a Present is copying into `back`
+    const uint32_t* drawing;   // buffer Render is reading, or null
+    uint32_t  frames;          // frames presented
     uint32_t wm_window;    // framework window id, 0 until created
     bool     close_requested;  // the user clicked the close button
     AppWindowComponent comp;
@@ -66,6 +81,7 @@ struct Slot {
 
 Slot g_slots[kMaxSlots];
 smp::SpinLock g_lock;
+uint32_t g_surface_bytes = 0;     // surface memory held by all windows
 volatile uint32_t g_wm_tid = 0;   // the window manager's thread, once known
 
 struct Locked {
@@ -114,7 +130,24 @@ void AppWindowComponent::Render() {
     const uint32_t cx = d.x + 1, cy = d.y + TitleBarHeight() + 1;
     const uint32_t cw = d.w > 2 ? d.w - 2 : 0;
     const uint32_t ch = d.h > TitleBarHeight() + 2 ? d.h - TitleBarHeight() - 2 : 0;
-    Compositor::FillRect(cx, cy, cw, ch, 0xFF000000u);
+    const uint32_t* px;
+    uint32_t w, h;
+    {
+        Locked g;
+        Slot& s = g_slots[slot];
+        px = (s.state == State::Open || s.state == State::Closing) ? s.front : nullptr;
+        w = s.width;
+        h = s.height;
+        s.drawing = px;
+    }
+    // One window pixel per screen pixel: the compositor has no scaling, and
+    // the window's client area is exactly the surface size.
+    if (px) Compositor::DrawImage(cx, cy, w, h, px, w);
+    else Compositor::FillRect(cx, cy, cw, ch, 0xFF000000u);
+    if (w < cw) Compositor::FillRect(cx + w, cy, cw - w, ch, 0xFF000000u);
+    if (h < ch) Compositor::FillRect(cx, cy + h, w < cw ? w : cw, ch - h, 0xFF000000u);
+    Locked g;
+    g_slots[slot].drawing = nullptr;
 }
 
 bool AppWindowComponent::OnCloseRequested() {
@@ -126,16 +159,21 @@ bool AppWindowComponent::OnCloseRequested() {
 }
 
 // Window manager side: remove the desktop window and free the surface.
-void teardown(uint32_t i) {
+// Returns false (try again next tick) while a Present is still copying.
+bool teardown(uint32_t i) {
     uint32_t win;
-    uint32_t* px;
+    uint32_t *front, *back;
     {
         Locked g;
         Slot& s = g_slots[i];
+        if (s.presenting) return false;
         win = s.wm_window;
-        px = s.pixels;
+        front = s.front;
+        back = s.back;
+        g_surface_bytes -= s.surface_bytes;
         s.wm_window = 0;
-        s.pixels = nullptr;
+        s.front = s.back = nullptr;
+        s.surface_bytes = 0;
     }
     if (win) {
         (void)WindowRegistry::Instance().UnregisterComponent(win);
@@ -143,10 +181,57 @@ void teardown(uint32_t i) {
         if (kos::ui::GetWindowDesc(win, d)) kos::ui::CloseWindow(win);
         kos::ui::RequestRedraw();
     }
-    if (px) kos::memory::Heap::Free(px);
+    if (front) kos::memory::Heap::Free(front);
+    if (back) kos::memory::Heap::Free(back);
     Locked g;
     g_slots[i].comp.window = 0;
     g_slots[i].state = State::Free;
+    return true;
+}
+
+// Release a slot Open could not finish (called by the opener).
+void abandon(uint32_t i) {
+    uint32_t *front, *back;
+    {
+        Locked g;
+        Slot& s = g_slots[i];
+        front = s.front;
+        back = s.back;
+        g_surface_bytes -= s.surface_bytes;
+        s.front = s.back = nullptr;
+        s.surface_bytes = 0;
+        s.state = State::Free;
+    }
+    if (front) kos::memory::Heap::Free(front);
+    if (back) kos::memory::Heap::Free(back);
+}
+
+// Every page of [p, p + len) is mapped in the caller's address space.
+bool readable(const void* p, uint32_t len) {
+    const uint32_t start = (uint32_t)p & ~0xFFFu;
+    const uint32_t end = (uint32_t)p + len;          // no wrap: checked by the caller
+    for (uint32_t a = start; a < end; a += 0x1000u) {
+        if (!kos::memory::Paging::GetPhys((virt_addr_t)a)) return false;
+        if (a + 0x1000u < a) break;
+    }
+    return true;
+}
+
+// Checks a surface against a window of w x h. KOS_GFX_OK or an error.
+int32_t check_surface(const kos_gfx_surface_t* sf, uint32_t w, uint32_t h) {
+    if (!sf) return KOS_GFX_E_INVALID;
+    if (sf->struct_size < kSurfaceV1Size) return KOS_GFX_E_INVALID;
+    if (sf->format != KOS_GFX_FORMAT_XRGB8888) return KOS_GFX_E_UNSUPPORTED;
+    if (sf->width != w || sf->height != h) return KOS_GFX_E_INVALID;
+    const uint32_t row = w * 4u;                     // w <= 1024: no overflow
+    if (sf->stride < row || (sf->stride & 3u)) return KOS_GFX_E_INVALID;
+    const uint32_t addr = (uint32_t)sf->pixels;
+    if (!addr || (addr & 3u)) return KOS_GFX_E_INVALID;
+    const uint64_t need = (uint64_t)sf->stride * (uint64_t)(h - 1u) + row;
+    if ((uint64_t)sf->length < need) return KOS_GFX_E_INVALID;
+    if ((uint64_t)addr + need > 0x100000000ull) return KOS_GFX_E_INVALID;
+    if (!readable(sf->pixels, (uint32_t)need)) return KOS_GFX_E_INVALID;
+    return KOS_GFX_OK;
 }
 
 uint32_t create_window(uint32_t i) {
@@ -204,7 +289,11 @@ int32_t Open(const kos_gfx_window_desc_t* desc, kos_gfx_window_t* out) {
             if (st == State::Free && idx < 0) idx = (int32_t)i;
         }
         if (mine >= KOS_GFX_MAX_WINDOWS || idx < 0) return KOS_GFX_E_LIMIT;
+        const uint32_t two = desc->width * desc->height * 8u;   // <= 6 MiB
+        if (g_surface_bytes + two > kSurfaceBudget) return KOS_GFX_E_NO_MEMORY;
+        g_surface_bytes += two;
         Slot& s = g_slots[idx];
+        s.surface_bytes = two;
         s.state = State::Reserved;      // not visible to the API or Service yet
         s.owner_pd = pd;
         s.owner_tid = tid;
@@ -216,28 +305,31 @@ int32_t Open(const kos_gfx_window_desc_t* desc, kos_gfx_window_t* out) {
             s.title[k] = (c >= 32 && c < 127) ? c : '?';
         }
         s.title[k] = 0;
-        s.pixels = nullptr;
+        s.front = s.back = nullptr;
+        s.presenting = false;
+        s.drawing = nullptr;
+        s.frames = 0;
         s.wm_window = 0;
         s.close_requested = false;
         s.comp.window = 0;
         next_gen(s);
     }
 
-    // The surface the window shows: starts black.
+    // The two frames the window shows: it starts black.
     const uint32_t bytes = desc->width * desc->height * 4u;   // <= 1024*768*4, no overflow
-    uint32_t* px = (uint32_t*)kos::memory::Heap::Alloc(bytes, 16);
-    if (!px) {
-        Locked g;
-        g_slots[idx].state = State::Free;
+    uint32_t* front = (uint32_t*)kos::memory::Heap::Alloc(bytes, 16);
+    uint32_t* back = front ? (uint32_t*)kos::memory::Heap::Alloc(bytes, 16) : nullptr;
+    { Locked g; g_slots[idx].front = front; g_slots[idx].back = back; }
+    if (!front || !back) {
+        abandon((uint32_t)idx);
         return KOS_GFX_E_NO_MEMORY;
     }
-    for (uint32_t i = 0; i < bytes / 4u; ++i) px[i] = 0;
+    for (uint32_t i = 0; i < bytes / 4u; ++i) front[i] = 0xFF000000u;
 
     kos_gfx_window_t handle;
     {
         Locked g;
         Slot& s = g_slots[idx];
-        s.pixels = px;
         s.state = State::Pending;
         handle = make_handle((uint32_t)idx, s.gen);
     }
@@ -250,9 +342,7 @@ int32_t Open(const kos_gfx_window_desc_t* desc, kos_gfx_window_t* out) {
             { Locked g; st = g_slots[idx].state; }
             if (st == State::Open) break;
             if (st == State::Failed) {
-                uint32_t* p;
-                { Locked g; p = g_slots[idx].pixels; g_slots[idx].pixels = nullptr; g_slots[idx].state = State::Free; }
-                if (p) kos::memory::Heap::Free(p);
+                abandon((uint32_t)idx);
                 return KOS_GFX_E_LIMIT;
             }
             if (waited >= kOpenWaitMs) {
@@ -269,12 +359,58 @@ int32_t Open(const kos_gfx_window_desc_t* desc, kos_gfx_window_t* out) {
 
 int32_t Present(kos_gfx_window_t window, const kos_gfx_surface_t* surface) {
     if (!graphics_desktop()) return KOS_GFX_E_UNAVAILABLE;
+    const uint32_t pd = current_pd();
+    uint32_t w, h;
+    int32_t i;
     {
         Locked g;
-        if (lookup(window, current_pd()) < 0) return KOS_GFX_E_HANDLE;
+        i = lookup(window, pd);
+        if (i < 0) return KOS_GFX_E_HANDLE;
+        w = g_slots[i].width;
+        h = g_slots[i].height;
     }
-    if (!surface) return KOS_GFX_E_INVALID;
-    return KOS_GFX_E_UNSUPPORTED;   // presenting arrives with issue #7
+    // Everything about the program's buffer is checked before a pixel is read.
+    const int32_t bad = check_surface(surface, w, h);
+    if (bad != KOS_GFX_OK) return bad;
+    const uint8_t* src = (const uint8_t*)surface->pixels;
+    const uint32_t stride = surface->stride;
+
+    // Claim the back buffer: one Present at a time per window, and not while
+    // the window manager is still drawing it (it was the front a moment ago).
+    uint32_t* dst = nullptr;
+    for (;;) {
+        {
+            Locked g;
+            if (lookup(window, pd) != i) return KOS_GFX_E_HANDLE;   // closed meanwhile
+            Slot& s = g_slots[i];
+            if (!s.presenting && s.drawing != s.back) {
+                s.presenting = true;
+                dst = s.back;
+                break;
+            }
+        }
+        kos::process::SchedulerAPI::SleepThread(1);
+    }
+
+    // Copy outside the lock; the top byte is ignored (XRGB) and set opaque.
+    for (uint32_t y = 0; y < h; ++y) {
+        const uint32_t* in = (const uint32_t*)(src + y * stride);
+        uint32_t* out = dst + y * w;
+        for (uint32_t x = 0; x < w; ++x) out[x] = in[x] | 0xFF000000u;
+    }
+
+    {
+        Locked g;
+        Slot& s = g_slots[i];
+        s.presenting = false;
+        if (s.back == dst && (s.state == State::Pending || s.state == State::Open)) {
+            s.back = s.front;
+            s.front = dst;
+            ++s.frames;
+        }
+    }
+    kos::ui::RequestRedraw();
+    return KOS_GFX_OK;
 }
 
 int32_t NextEvent(kos_gfx_window_t window, kos_gfx_event_t* out, uint32_t timeout_ms) {
