@@ -252,6 +252,8 @@ Hold an arrow key to move the square of the focused window; <kbd>Esc</kbd> or th
 
 `cube3d` draws a textured cube with the [CPU 3D renderer](kernel/docs/gfx3d.md): arrows turn it, space stops it, `c` and `d` switch culling and the depth buffer, <kbd>Esc</kbd> quits; it prints its frame rate (`cube3d 640 480` for a bigger window).
 
+**Faro de Bruma** is an original 2D platform game for the graphical desktop. In the KOs desktop terminal run `cd /home/examples`, `kcc faro.c` and `./faro`. The executable is built inside KOs, next to its source. Use Left/Right to move, Space or Up to jump, R to restart and Esc to exit. Collect six optional crystals, jump on the patrols and reach the lighthouse. It uses `<kos/gfx.h>` for graphics and needs neither GPU acceleration nor audio.
+
 Programs compiled in KOs with `kcc` can use the same API and the [CPU 3D renderer](kernel/docs/gfx3d.md) (`<kos/gfx3d.h>`). Two examples are in `/home/examples`: open `ventana.c` (2D) or `cubo.c` (a textured spinning cube) with `ide` and press <kbd>F9</kbd>.
 
 Further reading: [programs and their memory](kernel/docs/processes.md), [multiprocessor support](kernel/docs/smp.md), [desktop apps](kernel/docs/desktop_apps.md), [kcc and the IDE](kernel/docs/kcc.md), [graphics API](kernel/docs/gfx_api.md), [3D renderer](kernel/docs/gfx3d.md), [networking](kernel/docs/networking.md), [user management](kernel/docs/user_management.md) and [boot stages](kernel/docs/boot_stages.md).
