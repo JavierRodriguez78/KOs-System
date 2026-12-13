@@ -5,6 +5,7 @@
 
 #include <drivers/audio/hda/hda_codec.hpp>
 #include <drivers/audio/hda/hda_path.hpp>
+#include <drivers/audio/hda/hda_stream.hpp>
 
 #include <cstdio>
 #include <cstring>
@@ -13,11 +14,14 @@
 #include <map>
 #include <deque>
 #include <tuple>
+#include <memory>
 
 using namespace kos::drivers::audio::hda;
 using kos::common::uint8_t;
 using kos::common::uint16_t;
 using kos::common::uint32_t;
+#include <cstdint>      // the tests use std::uint64_t (kos::common::uint64_t differs on 64-bit hosts)
+using kos::common::int16_t;
 
 static int g_failed = 0;
 // Variadic so that braces with commas ({a, b}) can appear in the condition
@@ -154,6 +158,56 @@ static const std::vector<std::string> kQemuDuplexText = {
 
 struct Pending { uint32_t due; uint32_t resp; uint32_t ex; };
 
+// DMA pages in host memory with made-up physical addresses. Freed pages are
+// poisoned and remembered, so reads of freed memory by the simulated DMA
+// engine are caught.
+class FakeDma final : public DmaAllocator {
+public:
+    struct Page { std::unique_ptr<uint8_t[]> mem; bool freed = false; };
+    std::map<uint32_t, Page> pages;     // phys -> page
+    uint32_t next_phys = 0x01000000;
+    uint32_t allocs = 0, frees = 0;
+    uint32_t fail_after = 0xFFFFFFFFu;   // allocations that succeed before failing
+    bool Alloc(DmaPage* p) override {
+        if (allocs >= fail_after) return false;
+        ++allocs;
+        Page pg;
+        pg.mem.reset(new uint8_t[kPageBytes]);
+        std::memset(pg.mem.get(), 0xA5, kPageBytes);   // not zero: Open must clear it
+        p->cpu = pg.mem.get();
+        p->phys = next_phys;
+        pages[next_phys] = std::move(pg);
+        next_phys += kPageBytes;
+        return true;
+    }
+    void Free(const DmaPage& p) override {
+        auto it = pages.find(p.phys);
+        if (it == pages.end() || it->second.freed) { ++bad_frees; return; }
+        it->second.freed = true;
+        std::memset(it->second.mem.get(), 0x5A, kPageBytes);
+        ++frees;
+    }
+    uint32_t bad_frees = 0;
+    uint32_t Live() const { uint32_t n = 0; for (auto& kv : pages) if (!kv.second.freed) ++n; return n; }
+    // Controller side: read at a physical address; counts reads of freed pages
+    bool Read(uint32_t phys, void* out, uint32_t n, uint32_t* violations) {
+        auto it = pages.upper_bound(phys);
+        if (it == pages.begin()) { ++*violations; return false; }
+        --it;
+        if (phys + n > it->first + kPageBytes) { ++*violations; return false; }
+        if (it->second.freed) ++*violations;
+        std::memcpy(out, it->second.mem.get() + (phys - it->first), n);
+        return true;
+    }
+};
+
+class FakeLock final : public StreamLock {
+public:
+    uint32_t depth = 0, max_depth = 0, locks = 0;
+    uint32_t Lock() override { ++locks; if (++depth > max_depth) max_depth = depth; return 0; }
+    void Unlock(uint32_t) override { --depth; }
+};
+
 class FakeController final : public RegisterIo {
 public:
     // Behaviour
@@ -170,6 +224,19 @@ public:
     bool unsolicited_before_each = false;
     bool foreign_before_each = false;    // a response from codec 7 before each real one
 
+    // Stream DMA engine (one output descriptor)
+    FakeDma* dma_pages = nullptr;        // where BDL and buffers are read from
+    uint32_t stream_sd = 0;              // descriptor offset emulated (0: none)
+    bool run_ignores_clear = false;      // RUN cannot be cleared, a stream reset stops it
+    bool run_stuck_hard = false;         // nothing stops it
+    bool srst_stuck = false;             // stream reset never completes
+    uint32_t dese_after_frames = 0;      // raise a descriptor error after this many frames
+    uint32_t fifoe_after_frames = 0;
+    uint16_t fifo_bytes = 256;           // SD_FIFOS: the engine fetches this far ahead of LPIB
+    std::vector<int16_t> played;         // every sample the engine sent to the codec
+    uint32_t dma_violations = 0;         // reads outside live DMA pages
+    uint32_t frames_consumed = 0;
+
     // Observations
     uint32_t now = 1000;
     uint32_t commands = 0;            // commands taken from the CORB or ICOI
@@ -183,10 +250,20 @@ public:
     DmaBuffer Buffer() { return DmaBuffer{dma, kDmaPhys, 0}; }
 
     uint8_t Read8(uint32_t o) override { Tick(); return regs_[o]; }
-    uint16_t Read16(uint32_t o) override { Tick(); return Get16(o); }
-    uint32_t Read32(uint32_t o) override { Tick(); return Get16(o) | (uint32_t)Get16(o + 2) << 16; }
+    uint16_t Read16(uint32_t o) override {
+        Tick();
+        if (stream_sd && o == stream_sd + SD_FIFOS) return fifo_bytes;
+        return Get16(o);
+    }
+    uint32_t Read32(uint32_t o) override {
+        Tick();
+        if (o == INTSTS) return IntSts();
+        return Get16(o) | (uint32_t)Get16(o + 2) << 16;
+    }
     void Write8(uint32_t o, uint8_t v) override {
         Tick();
+        if (stream_sd && o == stream_sd + SD_CTL) { WriteSdCtl(v); return; }
+        if (stream_sd && o == stream_sd + SD_STS) { regs_[o] = (uint8_t)(regs_[o] & ~v); return; }
         if (o == RIRBSTS) {
             const uint8_t old = regs_[o];
             regs_[o] = (uint8_t)(old & ~v);
@@ -293,7 +370,97 @@ private:
         }
     }
 
-    void Tick() { ++now; Deliver(); }
+    void Tick() { ++now; Deliver(); StreamStep(); }
+
+    // ---- stream engine
+    uint32_t bdl_index_ = 0, entry_off_ = 0, frame_acc_ = 0;   // fetch pointer
+    std::vector<int16_t> fifo_;          // fetched, not yet played (LPIB counts played)
+    bool srst_pending_clear_ = false;
+
+    uint32_t StreamIndex() const { return (stream_sd - SD_BASE) / SD_STRIDE; }
+    uint32_t IntSts() const {
+        uint32_t v = 0;
+        if (stream_sd && (regs_[stream_sd + SD_STS] & (SDSTS_BCIS | SDSTS_FIFOE | SDSTS_DESE))) v |= 1u << StreamIndex();
+        return v;
+    }
+    void WriteSdCtl(uint8_t v) {
+        uint8_t& ctl = regs_[stream_sd + SD_CTL];
+        const bool running = ctl & SDCTL_RUN;
+        if (v & SDCTL_SRST) {
+            // Stream reset: everything but the reset bit goes back to 0 ...
+            if (!run_stuck_hard) {
+                ctl = SDCTL_SRST;
+                regs_[stream_sd + SD_STS] = 0;
+                PutLpib(0);
+                bdl_index_ = entry_off_ = frame_acc_ = 0;
+                fifo_.clear();
+            } else ctl = (uint8_t)(SDCTL_SRST | SDCTL_RUN);
+            return;
+        }
+        uint8_t nv = v;
+        if (running && !(v & SDCTL_RUN) && (run_ignores_clear || run_stuck_hard)) nv |= SDCTL_RUN;
+        if (!running && (v & SDCTL_RUN)) {
+            bdl_index_ = 0; entry_off_ = 0; frame_acc_ = 0;
+            fifo_.clear();
+            ctl = nv;
+            for (uint32_t i = 0; i < fifo_bytes / 4u; ++i) Fetch();     // fill the FIFO at start
+            return;
+        }
+        if (srst_stuck && (ctl & SDCTL_SRST)) nv |= SDCTL_SRST;
+        ctl = nv;
+    }
+    void PutLpib(uint32_t v) { Put16(stream_sd + SD_LPIB, (uint16_t)v); Put16(stream_sd + SD_LPIB + 2, (uint16_t)(v >> 16)); }
+    uint32_t Reg32At(uint32_t o) const { return Get16(o) | (uint32_t)Get16(o + 2) << 16; }
+
+    void StreamStep() {
+        if (!stream_sd || !dma_pages || !(regs_[stream_sd + SD_CTL] & SDCTL_RUN)) return;
+        frame_acc_ += 48;                       // 48 kHz: 0.048 frames per microsecond
+        while (frame_acc_ >= 1000) { frame_acc_ -= 1000; ConsumeFrame(); }
+    }
+    // DMA: read the next frame at the fetch pointer into the FIFO
+    void Fetch() {
+        const uint32_t bdl = Reg32At(stream_sd + SD_BDPL);
+        uint32_t entry[4];
+        if (!dma_pages->Read(bdl + bdl_index_ * 16, entry, 16, &dma_violations)) return;
+        int16_t lr[2] = {0, 0};
+        dma_pages->Read(entry[0] + entry_off_, lr, 4, &dma_violations);
+        fifo_.push_back(lr[0]); fifo_.push_back(lr[1]);
+        entry_off_ += 4;
+        if (entry_off_ >= entry[2]) {
+            entry_off_ = 0;
+            if ((entry[3] & BDL_IOC) && (regs_[stream_sd + SD_CTL] & SDCTL_IOCE)) regs_[stream_sd + SD_STS] |= SDSTS_BCIS;
+            bdl_index_ = bdl_index_ >= Get16(stream_sd + SD_LVI) ? 0 : bdl_index_ + 1;
+        }
+    }
+    // Link: play the oldest fetched frame, LPIB advances, fetch one more
+    void ConsumeFrame() {
+        if (fifo_.size() < 2) Fetch();
+        if (fifo_.size() < 2) return;
+        played.push_back(fifo_[0]); played.push_back(fifo_[1]);
+        fifo_.erase(fifo_.begin(), fifo_.begin() + 2);
+        ++frames_consumed;
+        uint32_t lpib = Reg32At(stream_sd + SD_LPIB) + 4;
+        const uint32_t cbl = Reg32At(stream_sd + SD_CBL);
+        if (cbl && lpib >= cbl) lpib = 0;
+        PutLpib(lpib);
+        Fetch();
+        if (dese_after_frames && frames_consumed == dese_after_frames) {
+            regs_[stream_sd + SD_STS] |= SDSTS_DESE;
+            regs_[stream_sd + SD_CTL] &= (uint8_t)~SDCTL_RUN;   // the engine halts
+        }
+        if (fifoe_after_frames && frames_consumed == fifoe_after_frames) regs_[stream_sd + SD_STS] |= SDSTS_FIFOE;
+    }
+
+public:
+    // Let time pass; deliver the stream interrupt to `handler` when asserted
+    template <typename Handler>
+    void Run(uint32_t us, Handler handler, bool deliver_irqs = true) {
+        for (uint32_t t = 0; t < us; ++t) {
+            Tick();
+            if (deliver_irqs && (IntSts() & Reg32At(INTCTL)) && (Reg32At(INTCTL) & INTCTL_GIE)) handler();
+        }
+    }
+private:
 };
 
 inline std::vector<std::string> Describe(const Codec& c) {
@@ -312,7 +479,7 @@ inline bool SameText(const std::vector<std::string>& got, const std::vector<std:
     return false;
 }
 
-static Codec g_codec;   // large: keep off the stack
+inline Codec g_codec;   // large: keep off the stack
 
 // A richer codec: mixers and selectors, ranges, a long-form list, overrides,
 // a power widget, a digital pin and a modem group.

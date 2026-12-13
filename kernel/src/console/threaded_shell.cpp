@@ -287,6 +287,7 @@ void ThreadedShell::RunCommandLine() {
         TTY::Write("  yield          - Yield CPU to other threads\n");
         TTY::Write("  rxsnap         - One-shot E1000 RX register snapshot\n");
         TTY::Write("  hdainfo        - HD Audio controller and codec topology\n");
+        TTY::Write("  hdatone [hz] [ms] [stall_ms] - Play a test tone (stall: writer pause)\n");
         TTY::Write("  mousespace [w h]- Calibrate mouse to desktop resolution\n");
         TTY::Write("  mousespace auto - Auto calibrate mouse desktop space\n");
         TTY::Write("\nThread Management:\n");
@@ -349,6 +350,27 @@ void ThreadedShell::RunCommandLine() {
     if (String::strcmp((const int8_t*)command, (const int8_t*)"hdainfo", 7) == 0 && command[7] == '\0') {
         kos::drivers::audio::hda::HdaDriver::Describe(
             [](void*, const char* line) { TTY::Write(line); TTY::Write("\n"); }, nullptr);
+        input_buffer_pos = 0;
+        return;
+    }
+
+    // Fast-path: HD Audio test tone, played from this thread
+    if (String::strcmp((const int8_t*)command, (const int8_t*)"hdatone", 7) == 0 && command[7] == '\0') {
+        uint32_t v[3] = {440, 2000, 0};                 // Hz, ms, writer stall in ms
+        const char* p = args;
+        for (int i = 0; i < 3 && p && *p; ++i) {
+            while (*p == ' ') ++p;
+            if (*p < '0' || *p > '9') break;
+            uint32_t n = 0;
+            while (*p >= '0' && *p <= '9' && n < 100000000u) n = n * 10 + (uint32_t)(*p++ - '0');
+            v[i] = n;
+        }
+        if (v[0] < 20 || v[0] > 20000 || v[1] == 0 || v[1] > 60000 || v[2] > 10000) {
+            TTY::Write("usage: hdatone [20..20000 Hz] [1..60000 ms] [stall 0..10000 ms]\n");
+        } else {
+            kos::drivers::audio::hda::HdaDriver::PlayTone(v[0], v[1], v[2],
+                [](void*, const char* line) { TTY::Write(line); TTY::Write("\n"); }, nullptr);
+        }
         input_buffer_pos = 0;
         return;
     }

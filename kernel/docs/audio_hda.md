@@ -26,6 +26,9 @@ Stream DMA comes next (#32). The programming interface is in
 | `tests/hda/fake_hda.hpp` | Simulated controller and codecs shared by the host tests |
 | `tests/hda/test_hda_path.cpp` | Host tests of the output route |
 | `tests/hda/test_hda_codec.cpp` | Host tests of the transports and enumeration against a simulated controller and codecs |
+| `include/drivers/audio/hda/hda_stream.hpp`, `src/drivers/audio/hda/hda_stream.cpp` | Output stream: BDL, ring, position, underruns, interrupt, stop. No kernel dependencies |
+| `src/drivers/audio/hda/hda_pcm.cpp` | Kernel side of playback: DMA pages, spin lock, IRQ handler, blocking output, `hdatone` |
+| `tests/hda/test_hda_stream.cpp` | Host tests of the stream against a simulated DMA engine |
 
 `HdaDriver` is registered in `InitDrivers` next to the network drivers, and
 `Activate()` runs with the others during hardware stage 2.
@@ -311,6 +314,90 @@ step audible:
 - The search goes through 3 mixers or selectors at most.
 - Only stereo DACs with 16-bit samples at 44.1 or 48 kHz are used.
 
+## PCM playback (#32)
+
+`OutputStream` drives one output stream descriptor: the first output one
+(index `ISS`, 4 in QEMU) with stream tag 1. The DAC is told the tag with
+`SET_CONVERTER_STREAM (1 << 4)` when the stream opens, and 0 when it closes.
+
+**Memory.** A ring of 8 periods of 1024 frames (S16LE stereo, 4 KiB each,
+170 ms at 48 kHz) plus one page for the BDL. 4 periods were tried first and
+were not enough: in QEMU a 2 ms sleep of the writer sometimes takes 60–80 ms
+to return, more than the 3 writable periods (64 ms) of a 4-period ring. Every page is a 4 KiB-aligned
+heap page, so the 128-byte alignment of the BDL and buffers holds. Pages are
+zeroed before the controller sees them. Every BDL entry has IOC set, so
+there is one interrupt per period.
+
+**Position.** `played_` and `written_` count bytes since the start in 64 bits.
+LPIB is read under the lock (in the IRQ, and in every call of the writer)
+and its change, modulo the ring, is added to `played_`. A missed interrupt
+costs nothing as long as someone reads LPIB within one ring. The writer may
+fill up to one ring ahead of the period being played; every period the
+controller has finished is zeroed.
+
+**Underrun.** The controller fetches up to `SD_FIFOS` bytes past LPIB, so
+`played_ + FIFOS` is what it has already taken. When the writer is behind
+that point:
+
+- the periods it has not filled were zeroed, so silence plays, never stale
+  data;
+- the stream counts one underrun per gap and records where the first one
+  happened;
+- writing resumes at the first period boundary past the FIFO. Late samples
+  are not played late forever, and none disappear into the FIFO.
+
+After `EndOfData` (draining), running out is the end, not an underrun.
+
+**Interrupt.** One handler on the controller's PCI IRQ line, registered only
+when an output route exists. Under the spin lock it:
+
+- acknowledges the stream status;
+- counts FIFO errors;
+- updates the position and clears finished periods.
+
+There is no allocation, mixing or logging in it. A descriptor error stops
+the stream and puts it in `Error`; the writer then gets nothing more
+accepted.
+
+**Stop.** In order:
+
+1. Mute: the amplifiers, then the pin.
+2. Clear `RUN` and the stream's interrupt enables, then wait up to 10 ms for
+   `RUN` to read 0.
+3. If it does not, try a stream reset (`StoppedByReset`).
+4. If the engine is still running, the ring is never freed (`NotStopped`,
+   quarantined): memory the controller may still read is never returned to
+   the heap.
+
+**API.** `HdaDriver::OutputOpen`, `OutputWrite` (blocking, starts the
+stream when the ring is full), `OutputDrain`, `OutputClose` and
+`OutputStats`. When the stream makes no progress for 500 ms, the blocking
+calls give up instead of hanging. One stream at a time; programs get their
+own streams in #34.
+
+**`hdatone [hz] [ms] [stall_ms]`** plays a sine from a 256-entry table with a
+32-bit phase accumulator. With `stall_ms` the writer sleeps half-way, which
+forces an underrun. In QEMU (`hda-duplex`, captured with
+`-audiodev wav,...`):
+
+```
+hdatone: 440 Hz, 3000 ms at 48000 Hz: 144000 frames written, 144155 played, 2938 ms
+  ring 8 x 1024 frames, 17 wraps, 140 irqs, 0 underruns, 0 fifo errors, 0 descriptor errors
+  drained, stopped, ring freed, longest writer wait 62 ms
+hdatone: 440 Hz, 2000 ms at 48000 Hz: 96000 frames written, 108529 played, 2216 ms, 12288 silent frames from frame 48170
+  ring 8 x 1024 frames, 13 wraps, 105 irqs, 1 underruns, 0 fifo errors, 0 descriptor errors
+  drained, stopped, ring freed, longest writer wait 63 ms
+```
+
+The second run is `hdatone 440 2000 400`. "longest writer wait" is the
+longest a 2 ms sleep of the writer actually took: the scheduling latency the
+ring has to cover.
+
+The WAV of three 3-second tones (440, 1000 and 440 Hz) plus the forced stall
+measures exactly those frequencies. Its only discontinuities are at the
+changes between tones and at the edges of the stall. The 400 ms stall leaves
+256 ms of silence: the stall minus the buffered ring.
+
 ## Testing
 
 Host tests (with AddressSanitizer and UBSan):
@@ -397,6 +484,40 @@ control, as QEMU does. The tests cover:
   - a codec that stops answering during setup;
   - a route without a mute;
   - a route that cannot be silenced.
+
+`test_hda_stream.cpp` adds a DMA engine to `FakeController`. It plays
+48 kHz from the BDL in host memory, with a 256-byte FIFO ahead of LPIB, and
+records every sample sent to the codec. `FakeDma` poisons freed pages and
+counts every read of them by the engine. The writer sends a counter, so the
+played samples must be 1, 2, 3, ... with silence only in between. The tests
+cover:
+
+- the descriptor programming (BDL, CBL, LVI, format, tag, zeroed pages);
+- a tone over 11 laps of the ring, with every sample played once and in
+  order;
+- underruns:
+  - two gaps: silence, then recovery, one underrun per gap;
+  - a writer late by less than the FIFO;
+- missed interrupts (polling alone);
+- the writer never overwriting unplayed data;
+- stopping:
+  - a clean stop, with no DMA afterwards;
+  - a stop that needs a stream reset;
+  - an unstoppable engine whose memory is kept;
+- errors:
+  - a descriptor error;
+  - a FIFO error;
+- every allocation failure in `Open`, and a stuck stream reset;
+- end of data;
+- the IRQ taking the lock and ignoring interrupts that are not its own.
+
+Mutating `hda_stream.cpp` showed:
+
+- all 28 mutations are detected, among them the IOC bit, CBL, LVI, the tag,
+  both zeroings, the underrun rules, the FIFO, the write limit, the
+  acknowledge, the quarantine and the stream reset;
+- an earlier catch-up limit on cleared periods survived mutation: that code
+  could never run, so it was deleted.
 
 Each of 18 deliberate breakages of `hda_path.cpp` makes a test fail. A
 missing depth limit is caught by UBSan, because the route overflows its
