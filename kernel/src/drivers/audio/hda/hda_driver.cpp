@@ -53,6 +53,8 @@ CommandTransport* g_cmd = nullptr;
 Codec g_codecs[kMaxCodecs];
 uint32_t g_codec_count = 0;
 uint32_t g_codecs_skipped = 0;
+OutputPath g_path = {};
+const Codec* g_path_codec = nullptr;
 
 void LogLine(void*, const char* line) { Logger::Log(line); }
 
@@ -170,6 +172,34 @@ void EnumerateCodecs(uint16_t mask) {
         DescribeCodec(c, LogLine, nullptr);
     }
     if (g_codecs_skipped) LogDec("hda: codecs beyond the limit, skipped", g_codecs_skipped);
+}
+
+// The first codec, in address order, with a usable analog output gets the
+// route; it is left muted until a stream starts (#32).
+void SetupOutput() {
+    for (uint32_t i = 0; i < g_codec_count; ++i) {
+        const Codec& c = g_codecs[i];
+        char t[48];
+        kos::sys::snprintf(t, sizeof t, "hda.output: codec %u, pins by preference:", c.address);
+        Logger::Log(t);
+        OutputPath p;
+        if (FindOutputPath(c, &p, LogLine, nullptr) != PathResult::Ok) continue;
+        const PathReport r = ConfigurePath(*g_cmd, c, &p, LogLine, nullptr);
+        if (r.result != PathResult::Ok) {
+            Logger::LogKV("hda: output route not set up", PathResultName(r.result));
+            continue;
+        }
+        g_path = p;
+        g_path_codec = &c;
+        DescribePath(c, g_path, LogLine, nullptr);
+        kos::sys::snprintf(t, sizeof t, "%u commands, %u read-back warnings", r.commands, r.mismatches);
+        Logger::LogKV("hda.output", t);
+        return;
+    }
+    Logger::Log("hda: no codec has a usable analog output: audio unavailable");
+}
+
+void LogCommandStats() {
     const CommandStats& st = g_cmd->Stats();
     char t[96];
     kos::sys::snprintf(t, sizeof t, "%u sent, %u answered, %u timeouts, %u stale, %u unsolicited",
@@ -197,6 +227,15 @@ void HdaDriver::Describe(LineSink sink, void* ctx) {
                        g_cmd->Name(), st.sent, st.answered, st.timeouts, st.dropped_stale, st.dropped_unsol);
     sink(ctx, t);
     for (uint32_t i = 0; i < g_codec_count; ++i) DescribeCodec(g_codecs[i], sink, ctx);
+    if (g_path_codec) DescribePath(*g_path_codec, g_path, sink, ctx);
+    else sink(ctx, "output: none (see the boot log for why)");
+}
+
+const OutputPath* HdaDriver::Output() { return g_path.valid ? &g_path : nullptr; }
+
+CmdStatus HdaDriver::SetOutputMuted(bool muted) {
+    if (!g_cmd || !g_path_codec) return CmdStatus::NotReady;
+    return SetPathMuted(*g_cmd, *g_path_codec, &g_path, muted);
 }
 
 const ControllerInfo& HdaDriver::Info() { return g_info; }
@@ -268,6 +307,8 @@ void HdaDriver::Activate() {
     if (r.codec_mask == 0) { Logger::Log("hda: no codec on the link"); return; }
     if (!StartCommands(pci)) return;
     EnumerateCodecs(r.codec_mask);
+    SetupOutput();
+    LogCommandStats();
 }
 
 }}}} // namespace

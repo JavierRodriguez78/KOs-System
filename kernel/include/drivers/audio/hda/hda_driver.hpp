@@ -8,6 +8,7 @@
 #include <drivers/driver.hpp>
 #include <drivers/audio/hda/hda_controller.hpp>
 #include <drivers/audio/hda/hda_codec.hpp>
+#include <drivers/audio/hda/hda_path.hpp>
 
 namespace kos { namespace drivers { namespace audio { namespace hda {
 
@@ -41,7 +42,11 @@ public:
     // How commands reach the codecs, or nullptr when they do not answer.
     // Not thread-safe: today only the boot thread sends commands.
     static CommandTransport* Commands();
-    // Controller, transport and codec topology as text (the "hdainfo" command)
+    // The analog output route, set up and muted at boot; nullptr when none.
+    static const OutputPath* Output();
+    // Unmute when a stream starts, mute when it stops (#32). Not thread-safe.
+    static CmdStatus SetOutputMuted(bool muted);
+    // Controller, transport, codec topology and output route as text (the "hdainfo" command)
     static void Describe(LineSink sink, void* ctx);
 };
 
