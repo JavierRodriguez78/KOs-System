@@ -461,6 +461,10 @@ void Poll() {
     e1000_rx_poll();
 }
 
+void EnsureClock() {
+    if (g_tsc_per_us == 0) calibrate_clock();
+}
+
 uint64_t NowUs() {
     if (g_tsc_per_us == 0) return 0;
     return (rdtsc() - g_tsc_base) / g_tsc_per_us;

@@ -27,6 +27,10 @@ void Poll();
 // Monotonic clock (TSC calibrated against the PIT).
 uint64_t NowUs();
 
+// Calibrate the clock now if nobody has yet (needs no interrupts): for code
+// that measures time before the network starts, such as drivers.
+void EnsureClock();
+
 // One ICMP echo probe. See kos_net_ping in lib/libc/net.h.
 int32_t Ping(uint32_t dst, uint16_t ident, uint16_t seq, uint8_t ttl,
              uint16_t payload_len, uint32_t timeout_ms, kos_ping_result_t* out);
