@@ -14,6 +14,11 @@ hola.c     primer programa y argumentos
 adivina.c  juego: scanf, rand y time
 primos.c   criba de Eratostenes con malloc (./primos 500000)
 agenda.c   structs, qsort y ficheros
+ventana.c  graficos 2D: una ventana, un lienzo y las flechas (<kos/gfx.h>)
+cubo.c     graficos 3D: cubo con textura que gira (<kos/gfx3d.h>)
+
+ventana y cubo abren ventanas: ejecutalos desde el escritorio (el
+terminal o el IDE), no en modo texto.
 
 kcc -h muestra las opciones. Los programas no pueden ir a /bin:
 esa carpeta es para los programas del sistema.

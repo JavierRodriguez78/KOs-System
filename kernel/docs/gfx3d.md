@@ -1,16 +1,18 @@
 # 3D renderer for applications (`<kos/gfx3d.h>`)
 
 Status: **API defined (#10); triangles are rasterized (#11); geometry is
-transformed, clipped and projected (#12); depth buffer (#13)**: programs
-can draw opaque coloured meshes with a camera, perspective and hidden
-surfaces removed. Textures (#14) follow (until then they are ignored); a
-textured cube demo (#15) validates it in QEMU. Tracking issue: #4.
+transformed, clipped and projected (#12); depth buffer (#13); UV textures
+(#14)**: programs can draw opaque meshes, coloured or textured, with a
+camera, perspective and hidden surfaces removed. A textured cube demo (#15)
+validates it in QEMU. Tracking issue: #4.
 
 A small software renderer that programs link with. It draws triangles into a
 colour buffer the program owns and the program shows that buffer with
-`kos_gfx_present()` from the [graphics API](gfx_api.md). It is not part of
-the kernel or the compositor, and it uses no GPU: there is no OpenGL,
-Vulkan, shader or 3D acceleration.
+`kos_gfx_present()` from the [graphics API](gfx_api.md). It always runs in
+the calling program's thread, on the program's memory: it is not part of
+the compositor, and it uses no GPU (there is no OpenGL, Vulkan, shader or
+3D acceleration). Programs built with gcc link their own copy; programs
+compiled by kcc use the copy built into the kernel image (see below).
 
 ## Design choices
 
@@ -43,10 +45,14 @@ Vulkan, shader or 3D acceleration.
   `KOS_G3D_DEPTH_BYTES(w, h)` bytes, 4-byte aligned. Values are private to
   the library; smaller is nearer. Optional: without a depth buffer
   triangles are painted in the order they are drawn.
-- **Textures:** `kos_g3d_texture_t` — XRGB8888 texels, opaque, power-of-two
-  width and height from 1 to `KOS_G3D_MAX_TEXTURE` (1024), stride in bytes.
-  One sampling mode: nearest texel, perspective-correct, repeating outside
-  0..1. No image loaders, transparency, bilinear filtering or mipmaps.
+- **Textures:** `kos_g3d_texture_t` — XRGB8888 texels (top byte ignored),
+  opaque, first row at the top, power-of-two width and height from 1 to
+  `KOS_G3D_MAX_TEXTURE` (1024), stride in bytes (rows may be padded). One
+  sampling mode, fixed: nearest texel, perspective-correct, repeating
+  outside 0..1 — the texel at `u` is `floor(u × width) mod width`, so
+  `(u, v) = (0, 0)` is the top-left corner of the first texel and `u = 1`
+  wraps to the first column again. No image loaders, transparency, bilinear
+  filtering or mipmaps.
 - **Vertices:** `kos_g3d_vertex_t` (24 bytes) — position `x, y, z` in model
   space, texture coordinates `u, v` (`KOS_FX_ONE` spans the texture once)
   and a `color` interpolated across untextured triangles. Textured triangles
@@ -209,11 +215,56 @@ the buffer again, which the program can reuse or release.
 - **Limits:** the same as the target (1..1024 × 1..1024, so at most
   4 MiB); only `width × height` values are ever written.
 
-## Linking it into a program
+## Textures
 
-`add_app(NAME GFX3D)` in `kernel/cmake/CMakeLists.txt` links the library
-into a program. The library needs nothing from outside itself: no libgcc,
-no libc, no floating point.
+`kos_g3d_set_texture(ctx, tex)` checks the description (power-of-two sizes
+up to 1024, stride, non-null aligned pixels): an invalid one is rejected
+with `KOS_GFX_E_INVALID` and the current texture stays. Triangles drawn
+while a texture is set take their colour from it and ignore the vertex
+colours; `kos_g3d_set_texture(ctx, NULL)` returns to vertex colours. The
+texture is not copied and must stay valid while it is set.
+
+**Perspective correction.** `u`, `v` are interpolated linearly in clip
+space while clipping, which is exact in 3D. On screen they are not linear,
+but `u / w`, `v / w` and `1 / w` are; per polygon:
+
+- `1 / w` is scaled to `q = 2^24 × w_min / w` (so `1 ≤ q ≤ 2^24`),
+- the coordinates are converted to texel units (16.16) and moved by whole
+  repeats so the smallest is between one and two repeats (the image is the
+  same, the numbers stay positive). A triangle may span at most 16384
+  texels; beyond that its coordinates are clamped.
+
+The rasterizer interpolates `q`, `u × q` and `v × q` as planes (64-bit,
+scaled to keep the products in range) and, for each pixel, divides: the
+quotient always fits 32 bits, so on i386 it is a single `divl` instruction
+(two per pixel), and plain C division on the build machine, which gives
+the same result. The texel is then the integer part masked by the size.
+
+## Using it from a program
+
+- **Programs built with gcc** (`kernel/application`): `add_app(NAME GFX3D)`
+  in `kernel/cmake/CMakeLists.txt` links the library into the program. The
+  library needs nothing from outside itself: no libgcc, no libc, no
+  floating point.
+- **Programs compiled by kcc** (in KOs, from the shell or the IDE): kcc has
+  no `long long`, which the library needs, so it cannot compile it. The
+  kernel links the same objects and appends their functions to the syscall
+  table (`g3d_*` after `gfx_close`); kcc's runtime declares the types and
+  constants of `<kos/gfx.h>` and `<kos/gfx3d.h>` and calls through the
+  table. The code still runs in the program's thread on its memory, as a
+  linked library would. `KOS_FX(0.5)` needs floating point, so kcc
+  programs write `KOS_FX_RATIO(1, 2)`.
+
+Two examples for kcc are in `/home/examples`:
+
+- `ventana.c` — 2D: a 320×200 window, a canvas drawn every frame and a
+  square moved with the arrow keys.
+- `cubo.c` — 3D: a textured cube spinning in a 320×240 window (arrows turn
+  and zoom, space switches texture and vertex colours) that prints its
+  frames per second on exit: 46 fps (21 ms per frame) in QEMU with TCG.
+
+Open one with `ide cubo.c` and press F9, or run `kcc cubo.c` and `./cubo`
+in a desktop terminal.
 
 ## Tests
 
@@ -284,6 +335,27 @@ stage:
   written past `width × height`; after `destroy` calls fail and the old
   buffers are untouched. A fixed scene (two interpenetrating cubes) has a
   pinned hash.
+
+`kernel/tests/gfx3d/test_texture.c` tests texturing:
+
+- **Exact mapping and edge UVs:** a square facing the camera covers pixels
+  16..47, so each texel of an 8×8 texture must be exactly a 4×4 block, with
+  texel (0, 0) at the top-left. Also checked pixel by pixel: UV 0..2
+  (repeats twice), −1..0, 0.5..1.5 (wraps at 1), 1..0, coordinates around
+  1000 and −2000, 4×1, 1×1, 64×64 (minified) and 1024×2 textures, padded
+  texture rows, vertex colours and the texel top byte ignored.
+- **Perspective:** a face turned 60 degrees, a floor crossing the near
+  plane and 300 random triangles with UV −40..40 compared with a reference
+  in doubles (ray through the pixel centre, barycentric weights of the hit
+  in 3D). A pixel may differ only where the exact coordinate is within
+  rounding of a texel boundary; none differs elsewhere. Affine mapping
+  would differ at most of the turned face's pixels.
+- **Invalid textures** (non-power-of-two, zero, over 1024, bad stride, null
+  or misaligned pixels) are rejected and the current texture stays;
+  `set_texture(NULL)` returns to vertex colours; UV spans of ±30000 are
+  clamped without overflow. A textured cube's hash is pinned.
+
+The untextured scenes of the other test programs keep their hashes.
 
 The target first checks with `tests/gfx3d/check_no_libgcc.sh` that the
 i386 objects need no symbol from outside the library.

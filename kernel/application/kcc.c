@@ -691,7 +691,7 @@ static void start_if(Src* S, int value) {
 static const char* g_std_headers[] = {
     "stdio.h", "stdlib.h", "string.h", "strings.h", "ctype.h", "stdarg.h", "stdbool.h", "stddef.h",
     "stdint.h", "limits.h", "time.h", "assert.h", "conio.h", "unistd.h", "kos.h", "errno.h",
-    "inttypes.h", "memory.h", "malloc.h", "iso646.h", 0
+    "inttypes.h", "memory.h", "malloc.h", "iso646.h", "kos/gfx.h", "kos/gfx3d.h", 0
 };
 
 static void do_include(Src* S) {

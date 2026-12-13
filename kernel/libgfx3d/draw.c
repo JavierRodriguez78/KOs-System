@@ -52,6 +52,8 @@ static void intersect(g3d_cvert_t* r, const g3d_cvert_t* in, const g3d_cvert_t* 
     r->z = lerp(in->z, out->z, t);
     r->w = lerp(in->w, out->w, t);
     for (int k = 0; k < G3D_NATTR; ++k) r->a[k] = lerp(in->a[k], out->a[k], t);
+    r->u = lerp(in->u, out->u, t);
+    r->v = lerp(in->v, out->v, t);
     /* Put the corner exactly on the plane: rounding must not leave it out */
     switch (p) {
     case PLANE_W:      if (r->w < G3D_W_MIN) r->w = G3D_W_MIN; break;
@@ -113,8 +115,50 @@ uint32_t g3d_clip_project(const g3d_cvert_t* c0, const g3d_cvert_t* c1, const g3
         out[i].y = to_screen((int64_t)v->w - v->y, v->w, (int64_t)height * (G3D_SUB_ONE / 2), ymax);
         out[i].z = (uint32_t)to_screen(v->z, v->w, G3D_DEPTH_ONE, (int32_t)G3D_DEPTH_ONE);   /* z / w */
         for (int k = 0; k < G3D_NATTR; ++k) out[i].a[k] = v->a[k];
+        out[i].w = v->w < G3D_W_MIN ? G3D_W_MIN : v->w;
+        out[i].u = v->u;
+        out[i].v = v->v;
+        out[i].q = 0;
+        out[i].tu = out[i].tv = 0;
     }
     return n;
+}
+
+/* floor(a / b) for b > 0 */
+static int64_t floor_div(int64_t a, int64_t b) {
+    int64_t q = g3d_div64(a, b);
+    if (q * b > a) --q;
+    return q;
+}
+
+/* Texel coordinates of one axis: c (16.16, 1.0 = the texture) times size,
+   moved by whole repeats so the smallest is in [size, 2 * size) texels,
+   and kept within G3D_TEX_SPAN texels of it */
+static void texel_axis(g3d_rvert_t* p, uint32_t n, uint32_t size, int axis) {
+    int64_t t[G3D_MAX_POLY], lo = 0;
+    for (uint32_t i = 0; i < n; ++i) {
+        t[i] = (int64_t)(axis ? p[i].v : p[i].u) * size;     /* texel units, 16.16 */
+        if (i == 0 || t[i] < lo) lo = t[i];
+    }
+    const int64_t repeat = (int64_t)size << 16;
+    const int64_t base = (floor_div(lo, repeat) - 1) * repeat;
+    const int64_t limit = (int64_t)G3D_TEX_SPAN << 16;
+    for (uint32_t i = 0; i < n; ++i) {
+        int64_t v = t[i] - base;                              /* >= repeat */
+        if (v > limit) v = limit;
+        if (axis) p[i].tv = (int32_t)v; else p[i].tu = (int32_t)v;
+    }
+}
+
+void g3d_prepare_texture(g3d_rvert_t* p, uint32_t n, const kos_g3d_texture_t* tex) {
+    int32_t wmin = p[0].w;
+    for (uint32_t i = 1; i < n; ++i) if (p[i].w < wmin) wmin = p[i].w;
+    for (uint32_t i = 0; i < n; ++i) {
+        int64_t q = g3d_div64((int64_t)wmin << G3D_Q_BITS, p[i].w);   /* 2^24 * w_min / w */
+        p[i].q = q < 1 ? 1u : (uint32_t)q;
+    }
+    texel_axis(p, n, tex->width, 0);
+    texel_axis(p, n, tex->height, 1);
 }
 
 /* ------------------------------------------------------------------ drawing */
@@ -137,6 +181,8 @@ static void transform(const kos_g3d_mat4_t* m, const kos_g3d_vertex_t* v, g3d_cv
     out->a[G3D_ATTR_R] = (int32_t)((v->color >> 16) & 0xFFu) << 16;
     out->a[G3D_ATTR_G] = (int32_t)((v->color >> 8) & 0xFFu) << 16;
     out->a[G3D_ATTR_B] = (int32_t)(v->color & 0xFFu) << 16;
+    out->u = v->u;
+    out->v = v->v;
 }
 
 /* Twice the signed area on screen (y down): negative when the corners turn
@@ -164,6 +210,7 @@ static void draw_triangle(kos_g3d_context_t* ctx, const g3d_raster_target_t* rt,
     if (area == 0) return;
     if (ctx->cull == KOS_G3D_CULL_BACK && area > 0) return;
     if (ctx->cull == KOS_G3D_CULL_FRONT && area < 0) return;
+    if (rt->texture) g3d_prepare_texture(poly, n, rt->texture);
     for (uint32_t i = 1; i + 1 < n; ++i) {
         ctx->stats_pixels += g3d_raster_triangle(rt, &poly[0], &poly[i], &poly[i + 1]);
         ++ctx->stats_triangles;
@@ -178,6 +225,7 @@ static void raster_target(const kos_g3d_context_t* ctx, g3d_raster_target_t* rt)
     rt->height = ctx->target.height;
     rt->stride = ctx->target.stride;
     rt->depth = ctx->depth;
+    rt->texture = ctx->texture;
 }
 
 int32_t kos_g3d_draw_triangles(kos_g3d_context_t* ctx, const kos_g3d_vertex_t* v, uint32_t count) {

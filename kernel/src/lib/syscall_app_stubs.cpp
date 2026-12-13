@@ -4,6 +4,7 @@
 #include <lib/syscalls.hpp>
 #include <lib/libc/proc.h>
 #include <kos/gfx.h>
+#include <kos/gfx3d.h>
 #include <lib/libc/net.h>
 
 // Fixed address for syscall table - must match kernel's definition
@@ -41,6 +42,33 @@ struct KernelSyscallTable {
     int32_t (*gfx_present)(kos_gfx_window_t window, const kos_gfx_surface_t* surface);
     int32_t (*gfx_next_event)(kos_gfx_window_t window, kos_gfx_event_t* out, uint32_t timeout_ms);
     int32_t (*gfx_close)(kos_gfx_window_t window);
+    // 3D renderer (<kos/gfx3d.h>): the copy of libgfx3d built into the kernel,
+    // for programs that cannot link it themselves (kcc programs). It runs in
+    // the caller's thread on the caller's memory, like a linked library.
+    int32_t (*g3d_init)(kos_g3d_context_t* ctx, const kos_g3d_target_t* target, uint32_t* depth, uint32_t depth_bytes);
+    void (*g3d_destroy)(kos_g3d_context_t* ctx);
+    int32_t (*g3d_clear)(kos_g3d_context_t* ctx, uint32_t flags, uint32_t color);
+    int32_t (*g3d_set_model)(kos_g3d_context_t* ctx, const kos_g3d_mat4_t* m);
+    int32_t (*g3d_set_view)(kos_g3d_context_t* ctx, const kos_g3d_mat4_t* m);
+    int32_t (*g3d_set_projection)(kos_g3d_context_t* ctx, const kos_g3d_mat4_t* m);
+    int32_t (*g3d_set_cull)(kos_g3d_context_t* ctx, uint32_t mode);
+    int32_t (*g3d_set_texture)(kos_g3d_context_t* ctx, const kos_g3d_texture_t* tex);
+    int32_t (*g3d_draw_triangles)(kos_g3d_context_t* ctx, const kos_g3d_vertex_t* v, uint32_t count);
+    int32_t (*g3d_draw_indexed)(kos_g3d_context_t* ctx, const kos_g3d_vertex_t* v, uint32_t vertex_count,
+                                const uint16_t* indices, uint32_t index_count);
+    int32_t (*g3d_surface)(const kos_g3d_context_t* ctx, kos_gfx_surface_t* out);
+    void (*g3d_mat4_identity)(kos_g3d_mat4_t* out);
+    void (*g3d_mat4_mul)(kos_g3d_mat4_t* out, const kos_g3d_mat4_t* a, const kos_g3d_mat4_t* b);
+    void (*g3d_mat4_translate)(kos_g3d_mat4_t* out, kos_fx x, kos_fx y, kos_fx z);
+    void (*g3d_mat4_scale)(kos_g3d_mat4_t* out, kos_fx x, kos_fx y, kos_fx z);
+    void (*g3d_mat4_rotate_x)(kos_g3d_mat4_t* out, int32_t angle);
+    void (*g3d_mat4_rotate_y)(kos_g3d_mat4_t* out, int32_t angle);
+    void (*g3d_mat4_rotate_z)(kos_g3d_mat4_t* out, int32_t angle);
+    int32_t (*g3d_mat4_perspective)(kos_g3d_mat4_t* out, int32_t fov_y, kos_fx aspect, kos_fx near_z, kos_fx far_z);
+    void (*g3d_mat4_look_at)(kos_g3d_mat4_t* out, const kos_g3d_vec3_t* eye, const kos_g3d_vec3_t* target,
+                             const kos_g3d_vec3_t* up);
+    kos_fx (*g3d_sin)(int32_t angle);
+    kos_fx (*g3d_cos)(int32_t angle);
 };
 
 // Access the kernel's syscall table

@@ -162,7 +162,12 @@ version of the same name.
 - string and ctype: the usual `str*`, `mem*` and `is*`/`to*` functions;
 - time: `time`, `clock` (ms), `sleep`, `usleep`, `sleep_ms`;
 - KOs extras: `kbhit`, `getch`, `clear_screen`, `set_color`, `cpu_count`,
-  `thread_create`, `thread_join`.
+  `thread_create`, `thread_join`;
+- graphics: windows with `<kos/gfx.h>` ([graphics API](gfx_api.md)) and
+  the 3D renderer of `<kos/gfx3d.h>` ([3D renderer](gfx3d.md)), with the
+  same names as for gcc programs. They need the desktop; see
+  `/home/examples/ventana.c` and `cubo.c`. No floating point here either:
+  write `KOS_FX_RATIO(1, 2)` for 0.5.
 
 ## How it works
 

@@ -493,9 +493,9 @@ static void test_near_plane(void) {
 
     /* Corner attributes at the cut: colour interpolated where the edge
        crosses the near plane */
-    g3d_cvert_t a = { 0, 0, KOS_FX_ONE, KOS_FX_INT(2), { 0, 0, 0 } };
-    g3d_cvert_t b = { 0, 0, -KOS_FX_INT(3), KOS_FX_INT(2), { KOS_FX_INT(200), 0, 0 } };   /* z = -3: behind */
-    g3d_cvert_t c = { KOS_FX_ONE, KOS_FX_ONE, KOS_FX_ONE, KOS_FX_INT(2), { 0, 0, 0 } };
+    g3d_cvert_t a = { 0, 0, KOS_FX_ONE, KOS_FX_INT(2), { 0, 0, 0 }, 0, 0 };
+    g3d_cvert_t b = { 0, 0, -KOS_FX_INT(3), KOS_FX_INT(2), { KOS_FX_INT(200), 0, 0 }, 0, 0 };   /* z = -3: behind */
+    g3d_cvert_t c = { KOS_FX_ONE, KOS_FX_ONE, KOS_FX_ONE, KOS_FX_INT(2), { 0, 0, 0 }, 0, 0 };
     g3d_rvert_t out[G3D_MAX_POLY];
     const uint32_t n = g3d_clip_project(&a, &b, &c, 64, 64, out);
     int found = 0;
@@ -652,6 +652,7 @@ static void test_fuzz(void) {
                 *f[j] = big ? (int32_t)(g_rng ^ (g_rng << 13)) : (int32_t)((int32_t)(g_rng >> 8) % (8 << 16));
             }
             for (int j = 0; j < G3D_NATTR; ++j) c[k].a[j] = 0;
+            c[k].u = c[k].v = 0;
         }
         g3d_rvert_t out[G3D_MAX_POLY];
         const uint32_t w = 1 + (uint32_t)(i % 1024), h = 1 + (uint32_t)((i * 7) % 1024);
