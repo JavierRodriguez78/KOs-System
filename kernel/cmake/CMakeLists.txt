@@ -158,6 +158,32 @@ add_library(gfx3d_example OBJECT ${KOS_ROOT_DIR}/tests/gfx3d_example.c)
 target_include_directories(gfx3d_example PRIVATE ${KOS_INCLUDE_DIR})
 target_compile_options(gfx3d_example PRIVATE -std=c11 -Wall -Wextra -Werror)
 
+# libgfx3d: the CPU 3D renderer programs link with (kernel/docs/gfx3d.md).
+# Built with the applications' flags; it must not need libgcc (programs are
+# linked without it), which gfx3d_tests checks.
+set(GFX3D_SOURCES
+    ${KOS_ROOT_DIR}/libgfx3d/raster.c
+    ${KOS_ROOT_DIR}/libgfx3d/context.c
+)
+add_library(gfx3d OBJECT ${GFX3D_SOURCES})
+target_include_directories(gfx3d PRIVATE ${KOS_INCLUDE_DIR} ${KOS_ROOT_DIR}/libgfx3d)
+target_compile_options(gfx3d PRIVATE -std=c11 -O2 -Wall -Wextra -Werror)
+
+# Its tests run on the build machine, no QEMU:
+#   cmake --build <build> --target gfx3d_tests
+# G3D_TEST_PPM=<dir> in the environment also writes the test images.
+set(GFX3D_TEST_BIN ${CMAKE_BINARY_DIR}/gfx3d_tests)
+add_custom_target(gfx3d_tests
+    COMMAND sh ${KOS_ROOT_DIR}/tests/gfx3d/check_no_libgcc.sh $<TARGET_OBJECTS:gfx3d>
+    COMMAND cc -std=c11 -O2 -Wall -Wextra -Werror
+            -I${KOS_ROOT_DIR}/tests/gfx3d/host -I${KOS_INCLUDE_DIR} -I${KOS_ROOT_DIR}/libgfx3d
+            ${KOS_ROOT_DIR}/tests/gfx3d/test_raster.c ${GFX3D_SOURCES} -o ${GFX3D_TEST_BIN}
+    COMMAND ${GFX3D_TEST_BIN}
+    DEPENDS gfx3d
+    COMMAND_EXPAND_LISTS
+    VERBATIM
+)
+
 function(add_app NAME)
     # C apps by default
     add_library(${NAME}_obj OBJECT ${KOS_ROOT_DIR}/application/${NAME}.c)

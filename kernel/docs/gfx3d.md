@@ -1,8 +1,9 @@
 # 3D renderer for applications (`<kos/gfx3d.h>`)
 
-Status: **API defined (#10)**. The rasterizer (#11), transforms and clipping
-(#12), depth buffer (#13) and textures (#14) follow; a textured cube demo
-(#15) validates it in QEMU. Tracking issue: #4.
+Status: **API defined (#10); triangles are rasterized (#11)**. Transforms
+and clipping (#12), the depth buffer (#13) and textures (#14) follow; a
+textured cube demo (#15) validates it in QEMU. Until #12 the draw calls are
+not available to programs. Tracking issue: #4.
 
 A small software renderer that programs link with. It draws triangles into a
 colour buffer the program owns and the program shows that buffer with
@@ -122,6 +123,54 @@ fields are private: only its size is part of the header.
 | `kos_g3d_draw_indexed(ctx, v, n, idx, count)` | triangles from an index list |
 | `kos_g3d_surface(ctx, &surface)` | describe the target for `kos_gfx_present` |
 | `kos_g3d_mat4_*`, `kos_g3d_sin/cos` | matrices and trigonometry in fixed point |
+
+## Rasterizer
+
+`kernel/libgfx3d/raster.c` draws one triangle given in screen coordinates
+(24.8 fixed point: 8 bits of sub-pixel precision) into a colour buffer:
+
+- Edge functions in 64-bit integers, evaluated at pixel centres and stepped
+  one pixel at a time. A pixel is written when its centre is inside all
+  three edges; a centre exactly on an edge counts for top and left edges
+  only, so triangles sharing an edge cover each pixel on it exactly once.
+- Either winding is drawn (culling is decided before, from the projected
+  triangle). A triangle with zero area writes nothing.
+- Only the triangle's bounding box clipped to the target is visited, so
+  nothing is ever written outside the target or into row padding, however
+  far the corners are.
+- Colours are planes over the screen: their gradients are computed once per
+  triangle (one 64-bit division each, done by `g3d_div64`, as programs are
+  linked without libgcc) and added per pixel.
+
+The library sources are in `kernel/libgfx3d/` (target `gfx3d`, built with
+the applications' flags). `g3d_internal.h` is the internal interface the
+tests use.
+
+## Tests
+
+The renderer is plain C, so its tests run on the build machine, without
+QEMU or a window:
+
+```sh
+cmake --build ~/.cache/kos-system/build --target gfx3d_tests
+G3D_TEST_PPM=/tmp/g3d cmake --build ~/.cache/kos-system/build --target gfx3d_tests   # also write the images
+```
+
+`kernel/tests/gfx3d/test_raster.c` compares the rasterizer pixel by pixel
+with a reference written independently from the rules above (doubles, no
+incremental stepping): coverage must match exactly and colours within one
+level. It covers the inside of triangles with known pixel counts, shared
+edges (a split quad, a fan of 24 triangles around an off-grid centre and
+edges through pixel centres: every pixel drawn exactly once), triangles
+outside the target, partly outside or huge (a canary frame and row padding
+must stay untouched), zero-area triangles, both windings and the 64-bit
+division. A fixed scene's hash guards against unnoticed changes. The target
+first checks with `tests/gfx3d/check_no_libgcc.sh` that the i386 objects
+need no libgcc or floating-point helpers.
+
+The host build is 64-bit; a `lib/libc/stdint.h` shim in `tests/gfx3d/host`
+maps the KOs header to the host's. Built for i386 the same scene gives the
+same hash.
 
 ## Example
 
