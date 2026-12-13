@@ -71,11 +71,11 @@ It is not intended for production use. It is meant to be read, run, broken and i
 - Built-in apps: **IDE** for C programs, **process monitor** (per-CPU meters, sortable thread list, end/stop/resume/priority), hardware dashboard, file browser and clock.
 - Desktop widgets: CPU/memory load with history graphs, and network status (interface, link, DHCP/static, IP/prefix, gateway, MAC and DNS).
 - Graphical terminal with scrollback (PageUp/PageDown).
-- Graphics API for programs, `<kos/gfx.h>`: ELF programs open their own windows, present XRGB8888 frames and read keyboard, focus and close events (try `gfxdemo`).
+- Graphics API for programs, `<kos/gfx.h>`: ELF programs open their own windows, present XRGB8888 frames and read keyboard, focus and close events (try `gfxdemo`), plus a CPU 3D renderer, `<kos/gfx3d.h>`, with perspective, depth buffer and textures (try `cube3d`).
 
 ### Shell and userland
 - Shell with the same prompt and commands in text and graphics mode; system commands run in their own threads.
-- Userland programs: `ls`, `cat`, `echo`, `pwd`, `cd`, `mkdir`, `mv`, `rm`, `tree`, `free`, `date`, `top` (htop-like, per-CPU), `lscpu`, `lshw`, `ifconfig`, `ping`, `traceroute`, `ss`, `smpbench`, `gfxdemo`, `reboot`, `shutdown` and more.
+- Userland programs: `ls`, `cat`, `echo`, `pwd`, `cd`, `mkdir`, `mv`, `rm`, `tree`, `free`, `date`, `top` (htop-like, per-CPU), `lscpu`, `lshw`, `ifconfig`, `ping`, `traceroute`, `ss`, `smpbench`, `gfxdemo`, `cube3d`, `reboot`, `shutdown` and more.
 - **`kcc`**, a C compiler that runs inside KOs and writes ELF programs, and **`ide`**, a text-mode editor that compiles and runs them.
 - Kernel services: user accounts and login, journal, network manager (IPv4, ARP, ICMP, UDP, DNS), init daemon with `services.cfg`.
 
@@ -243,6 +243,8 @@ root@kos:/# gfxdemo 2        # two windows, to try focus changes
 ```
 
 Hold an arrow key to move the square of the focused window; <kbd>Esc</kbd> or the close button closes a window. In text mode the demo says it needs the graphical desktop.
+
+`cube3d` draws a textured cube with the [CPU 3D renderer](kernel/docs/gfx3d.md): arrows turn it, space stops it, `c` and `d` switch culling and the depth buffer, <kbd>Esc</kbd> quits; it prints its frame rate (`cube3d 640 480` for a bigger window).
 
 Programs compiled in KOs with `kcc` can use the same API and the [CPU 3D renderer](kernel/docs/gfx3d.md) (`<kos/gfx3d.h>`). Two examples are in `/home/examples`: open `ventana.c` (2D) or `cubo.c` (a textured spinning cube) with `ide` and press <kbd>F9</kbd>.
 
