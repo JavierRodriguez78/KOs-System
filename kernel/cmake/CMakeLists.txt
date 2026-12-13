@@ -188,6 +188,18 @@ target_compile_options(gfx3d PRIVATE -std=c11 -O2 -Wall -Wextra -Werror
 set(GFX3D_TEST_FLAGS -std=c11 -O1 -g -Wall -Wextra -Werror
     -fsanitize=address,undefined -fno-sanitize-recover=all
     -I${KOS_ROOT_DIR}/tests/gfx3d/host -I${KOS_INCLUDE_DIR} -I${KOS_ROOT_DIR}/libgfx3d)
+# Host tests of the HDA controller reset against a simulated controller:
+#   cmake --build <build> --target hda_tests
+set(HDA_TEST_FLAGS -std=c++17 -O1 -g -Wall -Wextra -Werror
+    -fsanitize=address,undefined -fno-sanitize-recover=all -I${KOS_INCLUDE_DIR})
+add_custom_target(hda_tests
+    COMMAND c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/hda/test_hda_reset.cpp
+            ${KOS_ROOT_DIR}/src/drivers/audio/hda/hda_controller.cpp -o ${CMAKE_BINARY_DIR}/hda_test_reset
+    COMMAND ${CMAKE_BINARY_DIR}/hda_test_reset
+    COMMAND_EXPAND_LISTS
+    VERBATIM
+)
+
 add_custom_target(gfx3d_tests
     COMMAND sh ${KOS_ROOT_DIR}/tests/gfx3d/check_no_libgcc.sh $<TARGET_OBJECTS:gfx3d>
     COMMAND cc ${GFX3D_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/gfx3d/test_raster.c ${GFX3D_SOURCES}

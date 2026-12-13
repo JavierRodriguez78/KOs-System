@@ -7,6 +7,7 @@
 #include <drivers/net/e1000/e1000.hpp>
 #include <drivers/net/rtl8169/rtl8169.hpp>
 #include <drivers/net/rtl8822be/rtl8822be.hpp>
+#include <drivers/audio/hda/hda_driver.hpp>
 #include <drivers/ps2/ps2.hpp>
 #include <drivers/usb/usb_core.hpp>
 #include <arch/x86/hardware/pci/peripheral_component_intercontroller.hpp>
@@ -75,6 +76,9 @@ namespace kos {
             registerDriver("E1000 driver registered", &nic_e1000);
             registerDriver("RTL8169 driver registered", &nic_rtl8169);
             registerDriver("RTL8822BE driver registered", &nic_rtl8822be);
+            // Intel HD Audio: finds and resets the controller, if there is one
+            static kos::drivers::audio::hda::HdaDriver audio_hda;
+            registerDriver("HD Audio driver registered", &audio_hda);
             PeripheralComponentIntercontroller PCIController;
             PCIController.SelectDrivers(&drvManager);
             Logger::Log("Initializing Hardware, Stage 2");
