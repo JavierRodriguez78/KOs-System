@@ -244,6 +244,8 @@ root@kos:/# gfxdemo 2        # two windows, to try focus changes
 
 Hold an arrow key to move the square of the focused window; <kbd>Esc</kbd> or the close button closes a window. In text mode the demo says it needs the graphical desktop.
 
+Programs compiled in KOs with `kcc` can use the same API and the [CPU 3D renderer](kernel/docs/gfx3d.md) (`<kos/gfx3d.h>`). Two examples are in `/home/examples`: open `ventana.c` (2D) or `cubo.c` (a textured spinning cube) with `ide` and press <kbd>F9</kbd>.
+
 Further reading: [programs and their memory](kernel/docs/processes.md), [multiprocessor support](kernel/docs/smp.md), [desktop apps](kernel/docs/desktop_apps.md), [kcc and the IDE](kernel/docs/kcc.md), [graphics API](kernel/docs/gfx_api.md), [networking](kernel/docs/networking.md), [user management](kernel/docs/user_management.md) and [boot stages](kernel/docs/boot_stages.md).
 
 ## Debugging

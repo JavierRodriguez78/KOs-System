@@ -109,10 +109,12 @@ set(KERNEL_BIN ${CMAKE_BINARY_DIR}/mykernel.bin)
 
 add_custom_command(
     OUTPUT ${KERNEL_BIN}
-    COMMAND ld -melf_i386 -T ${KOS_ROOT_DIR}/linker.ld -o ${KERNEL_BIN} $<TARGET_OBJECTS:kernel_objs>
+    # libgfx3d is linked in too: the syscall table offers it to programs that
+    # cannot link it themselves (kcc programs)
+    COMMAND ld -melf_i386 -T ${KOS_ROOT_DIR}/linker.ld -o ${KERNEL_BIN} $<TARGET_OBJECTS:kernel_objs> $<TARGET_OBJECTS:gfx3d>
     # Depend on the object files themselves (not only the target) so the
     # kernel is relinked whenever any source file is recompiled.
-    DEPENDS kernel_objs $<TARGET_OBJECTS:kernel_objs> ${KOS_ROOT_DIR}/linker.ld
+    DEPENDS kernel_objs $<TARGET_OBJECTS:kernel_objs> gfx3d $<TARGET_OBJECTS:gfx3d> ${KOS_ROOT_DIR}/linker.ld
     VERBATIM
     COMMAND_EXPAND_LISTS
 )
@@ -188,9 +190,12 @@ add_custom_target(gfx3d_tests
             -o ${CMAKE_BINARY_DIR}/gfx3d_test_pipeline
     COMMAND cc ${GFX3D_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/gfx3d/test_depth.c ${GFX3D_SOURCES} -lm
             -o ${CMAKE_BINARY_DIR}/gfx3d_test_depth
+    COMMAND cc ${GFX3D_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/gfx3d/test_texture.c ${GFX3D_SOURCES} -lm
+            -o ${CMAKE_BINARY_DIR}/gfx3d_test_texture
     COMMAND ${CMAKE_BINARY_DIR}/gfx3d_test_raster
     COMMAND ${CMAKE_BINARY_DIR}/gfx3d_test_pipeline
     COMMAND ${CMAKE_BINARY_DIR}/gfx3d_test_depth
+    COMMAND ${CMAKE_BINARY_DIR}/gfx3d_test_texture
     DEPENDS gfx3d
     COMMAND_EXPAND_LISTS
     VERBATIM

@@ -5,7 +5,8 @@
  *
  * It draws triangles into a colour buffer the program owns, in the same
  * XRGB8888 format <kos/gfx.h> presents; kos_g3d_surface() describes that
- * buffer for kos_gfx_present(). Nothing here runs in the kernel or the
+ * buffer for kos_gfx_present(). It runs in the program's thread (programs
+ * built by kcc call the copy in the kernel image); nothing runs in the
  * compositor, and nothing uses the GPU: no OpenGL, Vulkan or shaders.
  *
  * Numbers are 16.16 fixed point (kos_fx), not float: KOs does not save the
@@ -89,15 +90,18 @@ kos_fx kos_g3d_cos(int32_t angle);
 
 typedef struct kos_g3d_vertex {
     kos_fx   x, y, z;      /* position in model space */
-    kos_fx   u, v;         /* texture coordinates: 0..KOS_FX_ONE spans the texture */
+    kos_fx   u, v;         /* texture coordinates: 0..KOS_FX_ONE spans the texture,
+                              (0, 0) is the top-left corner of its first row */
     uint32_t color;        /* 0x00RRGGBB, interpolated across untextured triangles */
 } kos_g3d_vertex_t;
 
 /* ---- Textures ----------------------------------------------------------- */
 
-/* Opaque XRGB8888 texels the program owns. Width and height are powers of
-   two from 1 to KOS_G3D_MAX_TEXTURE. Sampling is nearest-texel, perspective
-   correct, and repeats outside 0..1 (u = 1.25 samples like u = 0.25). */
+/* Opaque XRGB8888 texels the program owns (the top byte is ignored), first
+   row at the top. Width and height are powers of two from 1 to
+   KOS_G3D_MAX_TEXTURE. Sampling is nearest-texel, perspective correct, and
+   repeats outside 0..1 (u = 1.25 samples like u = 0.25): the texel at u is
+   floor(u * width) modulo width. */
 typedef struct kos_g3d_texture {
     const uint32_t* pixels;
     uint32_t width, height;

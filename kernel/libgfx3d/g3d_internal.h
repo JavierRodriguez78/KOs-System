@@ -42,11 +42,24 @@ enum {
 #define G3D_DEPTH_FRAC  6
 #define G3D_DEPTH_CLEAR 0xFFFFFFFFu
 
+/* Texturing, perspective-correct: u / w, v / w and 1 / w are linear on
+   screen. Per polygon, 1 / w is scaled to q = 2^G3D_Q_BITS * w_min / w (so
+   1 <= q <= 2^24) and the texture coordinates are moved by whole repeats
+   to be positive, in texel units 16.16, below G3D_TEX_SPAN texels. Each
+   pixel then divides (u * q) by q with a 64 / 32-bit division whose
+   quotient fits 32 bits. */
+#define G3D_Q_BITS   24
+#define G3D_TEX_SPAN 16384               /* texels a triangle may span (2^14) */
+
 /* A triangle corner on screen */
 typedef struct g3d_rvert {
     int32_t  x, y;                      /* 24.8 pixels */
     uint32_t z;                         /* depth, 0..G3D_DEPTH_ONE */
     int32_t  a[G3D_NATTR];              /* 16.16 */
+    int32_t  w;                         /* clip-space w, 16.16, >= G3D_W_MIN */
+    int32_t  u, v;                      /* texture coordinates as given, 16.16 */
+    uint32_t q;                         /* prepared by g3d_prepare_texture: 1..2^24 */
+    int32_t  tu, tv;                    /* texel units 16.16, 0..2^30 */
 } g3d_rvert_t;
 
 /* What the rasterizer draws into */
@@ -55,7 +68,23 @@ typedef struct g3d_raster_target {
     uint32_t  width, height;
     uint32_t  stride;                   /* bytes */
     uint32_t* depth;                    /* width * height values, or NULL: no depth test */
+    const kos_g3d_texture_t* texture;   /* NULL: vertex colours; else corners need q, tu, tv */
 } g3d_raster_target_t;
+
+/* Fill q, tu and tv of a projected polygon's corners for `tex` */
+void g3d_prepare_texture(g3d_rvert_t* p, uint32_t n, const kos_g3d_texture_t* tex);
+
+/* n / d for d != 0 when the quotient fits 32 bits ((n >> 32) < d): the
+   i386 divl instruction, or C division elsewhere (same result) */
+static inline uint32_t g3d_udiv64_32(uint64_t n, uint32_t d) {
+#if defined(__i386__)
+    uint32_t q, r;
+    __asm__("divl %4" : "=a"(q), "=d"(r) : "a"((uint32_t)n), "d"((uint32_t)(n >> 32)), "rm"(d) : "cc");
+    return q;
+#else
+    return (uint32_t)(n / d);
+#endif
+}
 
 /* Fill the pixels whose centres lie inside the triangle (top-left rule on
    the edges), with the colour interpolated from its corners. With a depth
@@ -74,6 +103,7 @@ uint32_t g3d_raster_triangle(const g3d_raster_target_t* t,
 typedef struct g3d_cvert {
     int32_t x, y, z, w;
     int32_t a[G3D_NATTR];
+    int32_t u, v;                       /* texture coordinates, 16.16 */
 } g3d_cvert_t;
 
 /* Smallest w kept by clipping (16.16): projection divides by w >= this */

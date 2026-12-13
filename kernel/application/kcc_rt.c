@@ -95,6 +95,92 @@ typedef char* va_list;
 #define KEY_LEFT 0xF5
 #define KEY_RIGHT 0xF6
 
+/* ---- Graphics: <kos/gfx.h> (windows) and <kos/gfx3d.h> (3D renderer) ----
+   The same types, constants and functions as the headers used by programs
+   built with gcc (kernel/include/kos/gfx.h, gfx3d.h); see kernel/docs. The
+   3D renderer itself is the copy built into the kernel. kcc has no floating
+   point, so KOS_FX(0.5) is not available: use KOS_FX_RATIO(1, 2). */
+typedef uint32_t kos_gfx_window_t;
+#define KOS_GFX_ABI_VERSION 1
+#define KOS_GFX_NO_WINDOW 0
+#define KOS_GFX_OK 0
+#define KOS_GFX_E_INVALID (-1)
+#define KOS_GFX_E_UNAVAILABLE (-2)
+#define KOS_GFX_E_NO_MEMORY (-3)
+#define KOS_GFX_E_LIMIT (-4)
+#define KOS_GFX_E_HANDLE (-5)
+#define KOS_GFX_E_UNSUPPORTED (-6)
+#define KOS_GFX_MAX_WIDTH 1024
+#define KOS_GFX_MAX_HEIGHT 768
+#define KOS_GFX_MAX_WINDOWS 4
+#define KOS_GFX_TITLE_MAX 48
+#define KOS_GFX_FORMAT_XRGB8888 1
+#define KOS_GFX_RGB(r, g, b) ((((uint32_t)(r) & 255) << 16) | (((uint32_t)(g) & 255) << 8) | ((uint32_t)(b) & 255))
+typedef struct kos_gfx_window_desc {
+    uint32_t struct_size, abi_version, width, height, format, flags;
+    char title[48];
+} kos_gfx_window_desc_t;
+typedef struct kos_gfx_surface {
+    uint32_t struct_size, format, width, height, stride, length;
+    const void* pixels;
+} kos_gfx_surface_t;
+#define KOS_GFX_EVENT_NONE 0
+#define KOS_GFX_EVENT_KEY_DOWN 1
+#define KOS_GFX_EVENT_KEY_UP 2
+#define KOS_GFX_EVENT_FOCUS_IN 3
+#define KOS_GFX_EVENT_FOCUS_OUT 4
+#define KOS_GFX_EVENT_CLOSE 5
+#define KOS_GFX_EVENT_OVERFLOW 6
+#define KOS_GFX_EVF_REPEAT 1
+#define KOS_GFX_MOD_SHIFT 1
+#define KOS_GFX_MOD_CTRL 2
+#define KOS_GFX_MOD_ALT 4
+#define KOS_GFX_KEY_ESCAPE 0x1B
+#define KOS_GFX_KEY_ENTER 0x0D
+#define KOS_GFX_KEY_BACKSPACE 0x08
+#define KOS_GFX_KEY_TAB 0x09
+#define KOS_GFX_KEY_SPACE 0x20
+#define KOS_GFX_KEY_UP 0x100
+#define KOS_GFX_KEY_DOWN 0x101
+#define KOS_GFX_KEY_LEFT 0x102
+#define KOS_GFX_KEY_RIGHT 0x103
+typedef struct kos_gfx_event {
+    uint32_t type, window, key, text, modifiers, flags, count, time_ms;
+} kos_gfx_event_t;
+
+typedef int32_t kos_fx;
+#define KOS_FX_SHIFT 16
+#define KOS_FX_ONE 65536
+#define KOS_FX_HALF 32768
+#define KOS_FX_INT(i) ((kos_fx)((int32_t)(i) * 65536))
+#define KOS_FX_RATIO(n, d) ((kos_fx)(((int32_t)(n) * 65536) / (int32_t)(d)))
+#define KOS_G3D_TURN 65536
+#define KOS_G3D_DEG(d) ((int32_t)((int32_t)(d) * 65536 / 360))
+#define KOS_G3D_MAX_SIZE 1024
+#define KOS_G3D_MAX_TEXTURE 1024
+#define KOS_G3D_MAX_VERTICES 65535
+typedef struct kos_g3d_vec3 { kos_fx x, y, z; } kos_g3d_vec3_t;
+typedef struct kos_g3d_mat4 { kos_fx m[16]; } kos_g3d_mat4_t;
+typedef struct kos_g3d_vertex { kos_fx x, y, z, u, v; uint32_t color; } kos_g3d_vertex_t;
+typedef struct kos_g3d_texture { const uint32_t* pixels; uint32_t width, height, stride; } kos_g3d_texture_t;
+typedef struct kos_g3d_target { uint32_t* pixels; uint32_t width, height, stride; } kos_g3d_target_t;
+#define KOS_G3D_DEPTH_BYTES(w, h) ((uint32_t)(w) * (uint32_t)(h) * 4)
+#define KOS_G3D_CULL_NONE 0
+#define KOS_G3D_CULL_BACK 1
+#define KOS_G3D_CULL_FRONT 2
+#define KOS_G3D_CLEAR_COLOR 1
+#define KOS_G3D_CLEAR_DEPTH 2
+typedef struct kos_g3d_context {
+    uint32_t magic;
+    kos_g3d_target_t target;
+    uint32_t* depth;
+    uint32_t cull;
+    const kos_g3d_texture_t* texture;
+    kos_g3d_mat4_t model, view, projection, mvp;
+    uint32_t mvp_dirty, stats_triangles, stats_pixels;
+    uint32_t reserved[5];
+} kos_g3d_context_t;
+
 /* ---- The system: KOs' API table (0x7F000) and kernel table (0x100000) ---- */
 struct __kos_api {
     void (*putc)(char c);
@@ -141,12 +227,74 @@ struct __kos_sys {
     void* __r20;
     unsigned (*thread_create)(void (*fn)(void*), void* arg, int cpu);
     int (*thread_join)(unsigned tid);
+    int32_t (*gfx_open)(const kos_gfx_window_desc_t* desc, kos_gfx_window_t* out);
+    int32_t (*gfx_present)(kos_gfx_window_t window, const kos_gfx_surface_t* surface);
+    int32_t (*gfx_next_event)(kos_gfx_window_t window, kos_gfx_event_t* out, uint32_t timeout_ms);
+    int32_t (*gfx_close)(kos_gfx_window_t window);
+    int32_t (*g3d_init)(kos_g3d_context_t* ctx, const kos_g3d_target_t* target, uint32_t* depth, uint32_t depth_bytes);
+    void (*g3d_destroy)(kos_g3d_context_t* ctx);
+    int32_t (*g3d_clear)(kos_g3d_context_t* ctx, uint32_t flags, uint32_t color);
+    int32_t (*g3d_set_model)(kos_g3d_context_t* ctx, const kos_g3d_mat4_t* m);
+    int32_t (*g3d_set_view)(kos_g3d_context_t* ctx, const kos_g3d_mat4_t* m);
+    int32_t (*g3d_set_projection)(kos_g3d_context_t* ctx, const kos_g3d_mat4_t* m);
+    int32_t (*g3d_set_cull)(kos_g3d_context_t* ctx, uint32_t mode);
+    int32_t (*g3d_set_texture)(kos_g3d_context_t* ctx, const kos_g3d_texture_t* tex);
+    int32_t (*g3d_draw_triangles)(kos_g3d_context_t* ctx, const kos_g3d_vertex_t* v, uint32_t count);
+    int32_t (*g3d_draw_indexed)(kos_g3d_context_t* ctx, const kos_g3d_vertex_t* v, uint32_t vertex_count,
+                                const uint16_t* indices, uint32_t index_count);
+    int32_t (*g3d_surface)(const kos_g3d_context_t* ctx, kos_gfx_surface_t* out);
+    void (*g3d_mat4_identity)(kos_g3d_mat4_t* out);
+    void (*g3d_mat4_mul)(kos_g3d_mat4_t* out, const kos_g3d_mat4_t* a, const kos_g3d_mat4_t* b);
+    void (*g3d_mat4_translate)(kos_g3d_mat4_t* out, kos_fx x, kos_fx y, kos_fx z);
+    void (*g3d_mat4_scale)(kos_g3d_mat4_t* out, kos_fx x, kos_fx y, kos_fx z);
+    void (*g3d_mat4_rotate_x)(kos_g3d_mat4_t* out, int32_t angle);
+    void (*g3d_mat4_rotate_y)(kos_g3d_mat4_t* out, int32_t angle);
+    void (*g3d_mat4_rotate_z)(kos_g3d_mat4_t* out, int32_t angle);
+    int32_t (*g3d_mat4_perspective)(kos_g3d_mat4_t* out, int32_t fov_y, kos_fx aspect, kos_fx near_z, kos_fx far_z);
+    void (*g3d_mat4_look_at)(kos_g3d_mat4_t* out, const kos_g3d_vec3_t* eye, const kos_g3d_vec3_t* target,
+                             const kos_g3d_vec3_t* up);
+    kos_fx (*g3d_sin)(int32_t angle);
+    kos_fx (*g3d_cos)(int32_t angle);
 };
 #define __API ((struct __kos_api*)0x7F000)
 #define __SYS ((struct __kos_sys*)0x100000)
 
 int main();
 void exit(int code);
+
+/* ---- Graphics functions (see the types above) ---- */
+int32_t kos_gfx_open(const kos_gfx_window_desc_t* d, kos_gfx_window_t* out) { return __SYS->gfx_open(d, out); }
+int32_t kos_gfx_present(kos_gfx_window_t w, const kos_gfx_surface_t* s) { return __SYS->gfx_present(w, s); }
+int32_t kos_gfx_next_event(kos_gfx_window_t w, kos_gfx_event_t* e, uint32_t ms) { return __SYS->gfx_next_event(w, e, ms); }
+int32_t kos_gfx_close(kos_gfx_window_t w) { return __SYS->gfx_close(w); }
+int32_t kos_g3d_init(kos_g3d_context_t* c, const kos_g3d_target_t* t, uint32_t* depth, uint32_t bytes) { return __SYS->g3d_init(c, t, depth, bytes); }
+void kos_g3d_destroy(kos_g3d_context_t* c) { __SYS->g3d_destroy(c); }
+int32_t kos_g3d_clear(kos_g3d_context_t* c, uint32_t flags, uint32_t color) { return __SYS->g3d_clear(c, flags, color); }
+int32_t kos_g3d_set_model(kos_g3d_context_t* c, const kos_g3d_mat4_t* m) { return __SYS->g3d_set_model(c, m); }
+int32_t kos_g3d_set_view(kos_g3d_context_t* c, const kos_g3d_mat4_t* m) { return __SYS->g3d_set_view(c, m); }
+int32_t kos_g3d_set_projection(kos_g3d_context_t* c, const kos_g3d_mat4_t* m) { return __SYS->g3d_set_projection(c, m); }
+int32_t kos_g3d_set_cull(kos_g3d_context_t* c, uint32_t mode) { return __SYS->g3d_set_cull(c, mode); }
+int32_t kos_g3d_set_texture(kos_g3d_context_t* c, const kos_g3d_texture_t* t) { return __SYS->g3d_set_texture(c, t); }
+int32_t kos_g3d_draw_triangles(kos_g3d_context_t* c, const kos_g3d_vertex_t* v, uint32_t n) { return __SYS->g3d_draw_triangles(c, v, n); }
+int32_t kos_g3d_draw_indexed(kos_g3d_context_t* c, const kos_g3d_vertex_t* v, uint32_t nv, const uint16_t* idx, uint32_t ni) {
+    return __SYS->g3d_draw_indexed(c, v, nv, idx, ni);
+}
+int32_t kos_g3d_surface(const kos_g3d_context_t* c, kos_gfx_surface_t* out) { return __SYS->g3d_surface(c, out); }
+void kos_g3d_mat4_identity(kos_g3d_mat4_t* o) { __SYS->g3d_mat4_identity(o); }
+void kos_g3d_mat4_mul(kos_g3d_mat4_t* o, const kos_g3d_mat4_t* a, const kos_g3d_mat4_t* b) { __SYS->g3d_mat4_mul(o, a, b); }
+void kos_g3d_mat4_translate(kos_g3d_mat4_t* o, kos_fx x, kos_fx y, kos_fx z) { __SYS->g3d_mat4_translate(o, x, y, z); }
+void kos_g3d_mat4_scale(kos_g3d_mat4_t* o, kos_fx x, kos_fx y, kos_fx z) { __SYS->g3d_mat4_scale(o, x, y, z); }
+void kos_g3d_mat4_rotate_x(kos_g3d_mat4_t* o, int32_t a) { __SYS->g3d_mat4_rotate_x(o, a); }
+void kos_g3d_mat4_rotate_y(kos_g3d_mat4_t* o, int32_t a) { __SYS->g3d_mat4_rotate_y(o, a); }
+void kos_g3d_mat4_rotate_z(kos_g3d_mat4_t* o, int32_t a) { __SYS->g3d_mat4_rotate_z(o, a); }
+int32_t kos_g3d_mat4_perspective(kos_g3d_mat4_t* o, int32_t fov, kos_fx aspect, kos_fx n, kos_fx f) {
+    return __SYS->g3d_mat4_perspective(o, fov, aspect, n, f);
+}
+void kos_g3d_mat4_look_at(kos_g3d_mat4_t* o, const kos_g3d_vec3_t* e, const kos_g3d_vec3_t* t, const kos_g3d_vec3_t* u) {
+    __SYS->g3d_mat4_look_at(o, e, t, u);
+}
+kos_fx kos_g3d_sin(int32_t a) { return __SYS->g3d_sin(a); }
+kos_fx kos_g3d_cos(int32_t a) { return __SYS->g3d_cos(a); }
 
 /* ---- strings and memory ---- */
 size_t strlen(const char* s) { const char* p = s; while (*p) ++p; return p - s; }

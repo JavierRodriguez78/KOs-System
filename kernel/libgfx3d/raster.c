@@ -46,6 +46,44 @@ static inline uint32_t channel(int64_t v) {
     return v < 0 ? 0u : (v > 255 ? 255u : (uint32_t)v);
 }
 
+/* A plane over the screen through three corner values c0..c2 (any int64 up
+   to 2^46): value at the first pixel centre (dx, dy from corner 0, 24.8)
+   and steps per pixel. The differences are scaled down to 2^34 before the
+   products so they stay in 64 bits; the gradients are capped at 2^42. */
+typedef struct { int64_t start, gx, gy; } plane_t;
+
+static plane_t make_plane(int64_t c0, int64_t c1, int64_t c2, int64_t x10, int64_t y10, int64_t x20,
+                          int64_t y20, int64_t area, int64_t dx, int64_t dy) {
+    int64_t d1 = c1 - c0, d2 = c2 - c0;
+    const int64_t m1 = d1 < 0 ? -d1 : d1, m2 = d2 < 0 ? -d2 : d2;
+    int s = 0;
+    while (((m1 > m2 ? m1 : m2) >> s) >= ((int64_t)1 << 34)) ++s;
+    d1 >>= s;                                     /* arithmetic shift: no 64-bit division */
+    d2 >>= s;
+    plane_t p;
+    p.gx = g3d_div64((d1 * y20 - d2 * y10) * G3D_SUB_ONE, area);
+    p.gy = g3d_div64((d2 * x10 - d1 * x20) * G3D_SUB_ONE, area);
+    const int64_t cap = ((int64_t)1 << 42) >> s;
+    if (p.gx > cap) p.gx = cap;
+    if (p.gx < -cap) p.gx = -cap;
+    if (p.gy > cap) p.gy = cap;
+    if (p.gy < -cap) p.gy = -cap;
+    p.gx *= (int64_t)1 << s;
+    p.gy *= (int64_t)1 << s;
+    p.start = c0 + ((p.gx * dx + p.gy * dy) >> G3D_SUB_BITS);
+    return p;
+}
+
+/* Texel coordinate from u * q and q: (uq << 16) / q in texel units 16.16,
+   saturated where rounding pushed the plane outside its range */
+static inline uint32_t tex_coord(int64_t uq, int64_t q) {
+    if (q < 1) q = 1;
+    if (q > ((int64_t)1 << G3D_Q_BITS)) q = (int64_t)1 << G3D_Q_BITS;
+    if (uq < 0) return 0;
+    if ((uq >> 16) >= q) return 0xFFFFFFFFu;               /* quotient would not fit */
+    return g3d_udiv64_32((uint64_t)uq << 16, (uint32_t)q);
+}
+
 uint32_t g3d_raster_triangle(const g3d_raster_target_t* t,
                              const g3d_rvert_t* v0, const g3d_rvert_t* v1, const g3d_rvert_t* v2) {
     if (!t || !t->pixels || !t->width || !t->height) return 0;
@@ -122,6 +160,21 @@ uint32_t g3d_raster_triangle(const g3d_raster_target_t* t,
         row_z = (int64_t)v0->z * (1 << G3D_DEPTH_FRAC) + ((zx * (cx - v0->x) + zy * (cy - v0->y)) >> G3D_SUB_BITS);
     }
 
+    /* Texture planes: q, tu * q and tv * q are linear on screen */
+    const kos_g3d_texture_t* tex = t->texture;
+    plane_t pq = { 0, 0, 0 }, pu = { 0, 0, 0 }, pv = { 0, 0, 0 };
+    uint32_t umask = 0, vmask = 0;
+    if (tex) {
+        const int64_t dx = cx - v0->x, dy = cy - v0->y;
+        pq = make_plane(v0->q, v1->q, v2->q, x10, y10, x20, y20, area, dx, dy);
+        pu = make_plane(((int64_t)v0->tu * v0->q) >> 16, ((int64_t)v1->tu * v1->q) >> 16,
+                        ((int64_t)v2->tu * v2->q) >> 16, x10, y10, x20, y20, area, dx, dy);
+        pv = make_plane(((int64_t)v0->tv * v0->q) >> 16, ((int64_t)v1->tv * v1->q) >> 16,
+                        ((int64_t)v2->tv * v2->q) >> 16, x10, y10, x20, y20, area, dx, dy);
+        umask = tex->width - 1u;
+        vmask = tex->height - 1u;
+    }
+
     uint32_t written = 0;
     uint8_t* row = (uint8_t*)t->pixels + (uint32_t)py0 * t->stride;
     uint32_t* zrow = t->depth ? t->depth + (uint32_t)py0 * t->width : (uint32_t*)0;
@@ -129,6 +182,7 @@ uint32_t g3d_raster_triangle(const g3d_raster_target_t* t,
         int64_t e0 = row_e[0], e1 = row_e[1], e2 = row_e[2];
         int64_t r = row_a[G3D_ATTR_R], g = row_a[G3D_ATTR_G], b = row_a[G3D_ATTR_B];
         int64_t z = row_z;
+        int64_t q = pq.start, uq = pu.start, vq = pv.start;
         uint32_t* out = (uint32_t*)row;
         for (int32_t px = px0; px <= px1; ++px) {
             if ((e0 | e1 | e2) >= 0) {            /* all three non-negative */
@@ -141,17 +195,25 @@ uint32_t g3d_raster_triangle(const g3d_raster_target_t* t,
                     else write = 0;
                 }
                 if (write) {
-                    out[px] = (channel(r) << 16) | (channel(g) << 8) | channel(b);
+                    if (tex) {
+                        const uint32_t tx = (tex_coord(uq, q) >> 16) & umask;
+                        const uint32_t ty = (tex_coord(vq, q) >> 16) & vmask;
+                        out[px] = *(const uint32_t*)((const uint8_t*)tex->pixels + ty * tex->stride + tx * 4u) & 0x00FFFFFFu;
+                    } else {
+                        out[px] = (channel(r) << 16) | (channel(g) << 8) | channel(b);
+                    }
                     ++written;
                 }
             }
             e0 += step_x[0]; e1 += step_x[1]; e2 += step_x[2];
             r += ax[G3D_ATTR_R]; g += ax[G3D_ATTR_G]; b += ax[G3D_ATTR_B];
             z += zx;
+            q += pq.gx; uq += pu.gx; vq += pv.gx;
         }
         for (int k = 0; k < 3; ++k) row_e[k] += step_y[k];
         for (int k = 0; k < G3D_NATTR; ++k) row_a[k] += ay[k];
         row_z += zy;
+        pq.start += pq.gy; pu.start += pu.gy; pv.start += pv.gy;
         if (zrow) zrow += t->width;
     }
     return written;
