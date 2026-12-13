@@ -14,7 +14,9 @@
 #   make docker-run NET=tap        Routed NAT instead of QEMU user-mode networking, so
 #                                  traceroute shows real hops (needs NET_ADMIN + /dev/net/tun)
 #   make docker-run AUDIO=wav      Intel HDA with its output in output/kos-audio.wav
-#                                  (written completely on docker-stop; noVNC has no sound)
+#                                  (written completely on docker-stop). The default,
+#                                  AUDIO=none, has the card but discards the sound
+#                                  (noVNC carries none); AUDIO=off removes the card
 #   make docker-run AUDIO=wav AUDIO_TEST=440:1000
 #                                  ... and KOs plays that tone once at boot
 #   make docker-logs               Follow the serial console
@@ -34,7 +36,7 @@ PERSIST     ?= 0
 KVM         ?= 0
 NET         ?= user
 VOLUME      ?= kos-data
-AUDIO       ?= off
+AUDIO       ?= none
 AUDIO_TEST  ?=
 AUDIO_OUT   ?= $(CURDIR)/output
 
@@ -54,10 +56,9 @@ ifeq ($(NET),tap)
 RUN_OPTS += --cap-add NET_ADMIN --device /dev/net/tun --sysctl net.ipv4.ip_forward=1
 endif
 
-# Audio is opt-in: AUDIO=wav writes the guest's sound to $(AUDIO_OUT)/kos-audio.wav.
-ifneq ($(AUDIO),off)
+# Audio: an Intel HDA card is there by default (AUDIO=none: its sound is
+# discarded); AUDIO=wav writes it to $(AUDIO_OUT)/kos-audio.wav, AUDIO=off removes it.
 RUN_OPTS += -e KOS_AUDIO=$(AUDIO)
-endif
 ifeq ($(AUDIO),wav)
 RUN_OPTS += -v $(AUDIO_OUT):/out
 endif
