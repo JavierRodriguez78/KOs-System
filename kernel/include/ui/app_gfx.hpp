@@ -1,0 +1,29 @@
+#pragma once
+
+// Backend of the application graphics API (<kos/gfx.h>, kernel/docs/gfx_api.md).
+//
+// Programs call these through the syscall table from their own threads. The
+// desktop windows behind them are created, drawn and destroyed only on the
+// window manager's thread (Service), so the API never touches the window
+// framework directly. That split is what a later IPC backend would keep.
+
+#include <kos/gfx.h>
+
+namespace kos { namespace ui { namespace appgfx {
+
+int32_t Open(const kos_gfx_window_desc_t* desc, kos_gfx_window_t* out);
+int32_t Present(kos_gfx_window_t window, const kos_gfx_surface_t* surface);
+int32_t NextEvent(kos_gfx_window_t window, kos_gfx_event_t* out, uint32_t timeout_ms);
+int32_t Close(kos_gfx_window_t window);
+
+// A program (address space `pd`) ended: close the windows it left open.
+void ProcessExit(uint32_t pd);
+
+// Window manager tick: create requested windows, tear down closed ones and
+// those of programs that are gone.
+void Service();
+
+// Windows of programs currently open (for diagnostics).
+uint32_t OpenCount();
+
+}}}

@@ -45,6 +45,13 @@ public:
     virtual void OnFocusChanged(bool focused) { }
 
     /**
+     * Called when the user clicks the window's close button. Return true to
+     * keep the window open (the component closes it later itself); false
+     * lets the window manager close it at once.
+     */
+    virtual bool OnCloseRequested() { return false; }
+
+    /**
      * Mark component as needing redraw. Called automatically on state changes.
      */
     virtual void InvalidateContent() { }

@@ -3,6 +3,7 @@
 
 #include <lib/syscalls.hpp>
 #include <lib/libc/proc.h>
+#include <kos/gfx.h>
 #include <lib/libc/net.h>
 
 // Fixed address for syscall table - must match kernel's definition
@@ -35,6 +36,11 @@ struct KernelSyscallTable {
     int32_t (*cpu_stats)(kos_cpu_t* out, int32_t max);
     uint32_t (*thread_create)(kos_thread_fn fn, void* arg, int32_t cpu);
     int32_t (*thread_join)(uint32_t tid);
+    // Graphics API for programs (<kos/gfx.h>)
+    int32_t (*gfx_open)(const kos_gfx_window_desc_t* desc, kos_gfx_window_t* out);
+    int32_t (*gfx_present)(kos_gfx_window_t window, const kos_gfx_surface_t* surface);
+    int32_t (*gfx_next_event)(kos_gfx_window_t window, kos_gfx_event_t* out, uint32_t timeout_ms);
+    int32_t (*gfx_close)(kos_gfx_window_t window);
 };
 
 // Access the kernel's syscall table
@@ -191,6 +197,26 @@ uint32_t kos_thread_create(kos_thread_fn fn, void* arg, int32_t cpu) {
 int32_t kos_thread_join(uint32_t tid) {
     KernelSyscallTable* table = get_syscall_table();
     return (table && table->thread_join) ? table->thread_join(tid) : -1;
+}
+
+int32_t kos_gfx_open(const kos_gfx_window_desc_t* desc, kos_gfx_window_t* out) {
+    KernelSyscallTable* table = get_syscall_table();
+    return (table && table->gfx_open) ? table->gfx_open(desc, out) : KOS_GFX_E_UNAVAILABLE;
+}
+
+int32_t kos_gfx_present(kos_gfx_window_t window, const kos_gfx_surface_t* surface) {
+    KernelSyscallTable* table = get_syscall_table();
+    return (table && table->gfx_present) ? table->gfx_present(window, surface) : KOS_GFX_E_UNAVAILABLE;
+}
+
+int32_t kos_gfx_next_event(kos_gfx_window_t window, kos_gfx_event_t* out, uint32_t timeout_ms) {
+    KernelSyscallTable* table = get_syscall_table();
+    return (table && table->gfx_next_event) ? table->gfx_next_event(window, out, timeout_ms) : KOS_GFX_E_UNAVAILABLE;
+}
+
+int32_t kos_gfx_close(kos_gfx_window_t window) {
+    KernelSyscallTable* table = get_syscall_table();
+    return (table && table->gfx_close) ? table->gfx_close(window) : KOS_GFX_E_UNAVAILABLE;
 }
 
 } // extern "C"

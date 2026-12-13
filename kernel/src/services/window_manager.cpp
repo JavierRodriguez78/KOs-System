@@ -38,6 +38,7 @@
 #include <ui/component.hpp>
 #include <ui/system_components.hpp>
 #include <ui/ide_component.hpp>
+#include <ui/app_gfx.hpp>
 #include <ui/theme.hpp>
 using namespace kos::services;
 
@@ -1292,6 +1293,8 @@ void WindowManager::Tick() {
     if (!s_login_active) kos::ui::routemap::Service();
     // The IDE: finished builds, programs to start, its window closed
     if (!s_login_active) kos::ui::ide::Service();
+    // Windows opened by programs through <kos/gfx.h>
+    if (!s_login_active) kos::ui::appgfx::Service();
     // Terminal windows closed by the user: stop their shell, free the buffer.
     for (int32_t t = 0; t < kos::gfx::Terminal::kMaxTerminals; ++t) {
         const uint32_t w = kos::gfx::Terminal::WindowOf(t);

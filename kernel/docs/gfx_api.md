@@ -1,8 +1,9 @@
 # Graphics API for applications (`<kos/gfx.h>`)
 
-Status: **ABI defined (issue #5)**. The desktop backend is not implemented
-yet: `open` (#6), `present` (#7) and `next_event` (#8) come next, and a demo
-program (#9) validates them. Tracking issue: #4.
+Status: **ABI defined (#5); windows open and close (#6)**. `present` (#7)
+and `next_event` (#8) are next: until then `present` returns
+`KOS_GFX_E_UNSUPPORTED` and `next_event` returns 0. A demo program (#9)
+validates the whole API. Tracking issue: #4.
 
 An ELF32 program opens a window, draws into a pixel buffer it owns, hands the
 buffer to the desktop and reads keyboard, focus and close events. The 3D
@@ -31,6 +32,43 @@ or another process's handle, returns `KOS_GFX_E_HANDLE`, even if a new window
 took the same internal slot (handles carry a generation counter).
 
 Windows still open when a process ends are closed for it.
+
+## How it is built
+
+- Programs reach the backend (`kernel/src/ui/app_gfx.cpp`) through four
+  entries appended to the syscall table. The backend keeps a table of 8
+  window slots for the whole desktop (the window framework holds 16 windows
+  and the desktop uses several), shared under a spinlock by program threads
+  on any CPU and the window manager.
+- A process is its address space: each window records the one that opened it
+  and the opening thread. `kos_gfx_open` reserves a slot, allocates the
+  window's surface (black) and waits up to 2 s for the window manager to
+  create the desktop window, which gets the focus. Program threads never call
+  the window framework; only the window manager's thread does, in
+  `appgfx::Service()` on each tick. That boundary is where an IPC backend
+  would go later.
+- `kos_gfx_close` invalidates the handle at once; the window manager removes
+  the window and frees the surface on its next tick.
+- When a program ends, the ELF loader's exit hook closes the windows of its
+  address space. If the thread that opened a window is killed, the window
+  manager notices it is gone and closes the window too.
+- The close button does not destroy an application window: it is recorded
+  (and becomes a `CLOSE` event with #8) and the window stays until the
+  program closes it. Components opt in to this with
+  `IUIComponent::OnCloseRequested()`.
+- Application windows have a fixed size (no resize or maximize). The window
+  frame adds 2 pixels to the width and the title bar plus 2 to the height.
+
+## Testing
+
+`gfxtest` (in `/bin`) checks the window part of the API and prints a
+PASS/FAIL line per check: two windows open with different handles; bad
+descriptions are refused; a child process (`gfxtest child H`) cannot use the
+parent's handle; a closed handle and made-up handles are refused; the
+per-process limit holds; window B is left open on purpose and must vanish
+when the program exits. `gfxtest hold` waits 5 s before exiting, to look at
+the windows. In text mode it checks that `open` returns
+`KOS_GFX_E_UNAVAILABLE`.
 
 ## Return codes
 
