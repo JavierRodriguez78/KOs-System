@@ -204,6 +204,19 @@ void send_ipi(uint32_t apic_id, uint32_t low) {
     wait_icr_idle();
 }
 
+} // namespace
+
+void SendWake(uint32_t cpu) {
+    if (cpu >= kMaxCpus || !g_cpus[cpu].online || !g_percpu_ready || cpu == CurrentCpu()) return;
+    // One ICR per CPU: keep an interrupt on this CPU from sending in between
+    uint32_t flags;
+    asm volatile("pushfl; popl %0; cli" : "=r"(flags) :: "memory");
+    send_ipi(g_cpus[cpu].apic_id, 0x4000u | kWakeVector);     // fixed delivery, assert
+    asm volatile("pushl %0; popfl" :: "r"(flags) : "memory", "cc");
+}
+
+namespace {
+
 // Measure how many LAPIC timer counts (divide by 16) elapse in one PIT tick.
 void calibrate_timer() {
     lapic_write(LAPIC_TIMER_DIV, 0x3);

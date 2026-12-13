@@ -425,7 +425,13 @@ static bool LoadAndExecuteLocked(const uint8_t* image, uint32_t size, int32_t* e
     int (*entry)() = (int (*)())entryVA;
     // Transfer control to program entry and execute
     if (entry) {
+        // The program runs on any CPU: what it calls in the kernel that is
+        // only safe on CPU 0 takes it there for the call (process/cpu0.hpp).
+        // Loading it and cleaning up after it stay on CPU 0.
+        auto* sch = kos::process::g_scheduler;
+        const int32_t affinity = sch ? sch->SetCurrentAffinity(-1) : 0;
         *exitCode = entry();
+        if (sch) sch->SetCurrentAffinity(affinity);
         return true;
     }
     TTY::Write((int8_t*)"ELF: null entry\n");

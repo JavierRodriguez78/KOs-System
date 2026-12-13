@@ -51,6 +51,7 @@ namespace kos {
             kos::process::SchedulerTimerHandler* timer_handler = new kos::process::SchedulerTimerHandler(interrupts, kos::process::g_scheduler);
             (void)new kos::process::SchedulerYieldHandler(interrupts, kos::process::g_scheduler);
             (void)new kos::process::CpuTimerHandler(interrupts, kos::process::g_scheduler);
+            (void)new kos::process::WakeIpiHandler(interrupts, kos::process::g_scheduler);
             // Expose timer handler to ServiceManager for uptime profiling.
             kos::services::g_timer_handler_for_services = timer_handler;
             Logger::LogStatus("Scheduler initialized", true);

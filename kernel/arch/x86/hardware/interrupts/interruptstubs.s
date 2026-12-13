@@ -82,6 +82,7 @@ HandleInterruptRequest 0x0E
 HandleInterruptRequest 0x0F
 HandleInterruptRequest 0x31
 HandleVector 0x40
+HandleVector 0x41
 
 int_bottom:
 
