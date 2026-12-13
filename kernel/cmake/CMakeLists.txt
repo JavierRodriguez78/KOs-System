@@ -196,6 +196,11 @@ add_custom_target(hda_tests
     COMMAND c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/hda/test_hda_reset.cpp
             ${KOS_ROOT_DIR}/src/drivers/audio/hda/hda_controller.cpp -o ${CMAKE_BINARY_DIR}/hda_test_reset
     COMMAND ${CMAKE_BINARY_DIR}/hda_test_reset
+    COMMAND c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/hda/test_hda_codec.cpp
+            ${KOS_ROOT_DIR}/src/drivers/audio/hda/hda_controller.cpp
+            ${KOS_ROOT_DIR}/src/drivers/audio/hda/hda_command.cpp
+            ${KOS_ROOT_DIR}/src/drivers/audio/hda/hda_codec.cpp -o ${CMAKE_BINARY_DIR}/hda_test_codec
+    COMMAND ${CMAKE_BINARY_DIR}/hda_test_codec
     COMMAND_EXPAND_LISTS
     VERBATIM
 )
