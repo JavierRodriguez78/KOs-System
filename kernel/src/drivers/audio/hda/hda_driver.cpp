@@ -231,6 +231,17 @@ void HdaDriver::Describe(LineSink sink, void* ctx) {
     else sink(ctx, "output: none (see the boot log for why)");
 }
 
+namespace {
+kos::arch::x86::hardware::interrupts::InterruptManager* g_interrupts = nullptr;
+}
+
+HdaDriver::HdaDriver(kos::arch::x86::hardware::interrupts::InterruptManager* interrupts) {
+    g_interrupts = interrupts;
+}
+
+kos::arch::x86::hardware::interrupts::InterruptManager* HdaDriver::Interrupts() { return g_interrupts; }
+RegisterIo* HdaDriver::Io() { return g_info.ready ? &g_io : nullptr; }
+
 const OutputPath* HdaDriver::Output() { return g_path.valid ? &g_path : nullptr; }
 
 CmdStatus HdaDriver::SetOutputMuted(bool muted) {
@@ -308,6 +319,7 @@ void HdaDriver::Activate() {
     if (!StartCommands(pci)) return;
     EnumerateCodecs(r.codec_mask);
     SetupOutput();
+    if (g_path.valid) SetupInterrupt();
     LogCommandStats();
 }
 

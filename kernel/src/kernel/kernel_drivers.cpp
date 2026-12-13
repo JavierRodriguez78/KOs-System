@@ -77,7 +77,7 @@ namespace kos {
             registerDriver("RTL8169 driver registered", &nic_rtl8169);
             registerDriver("RTL8822BE driver registered", &nic_rtl8822be);
             // Intel HD Audio: finds and resets the controller, if there is one
-            static kos::drivers::audio::hda::HdaDriver audio_hda;
+            static kos::drivers::audio::hda::HdaDriver audio_hda(interrupts);
             registerDriver("HD Audio driver registered", &audio_hda);
             PeripheralComponentIntercontroller PCIController;
             PCIController.SelectDrivers(&drvManager);
