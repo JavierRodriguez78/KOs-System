@@ -422,10 +422,15 @@ cmake -S . -B <build> -DKOS_AUDIO=pa     # then: cmake --build <build> --target 
 To listen, log in and run `hdatone 440 2000` in a terminal. On WSL use
 `pa`: WSLg provides a PulseAudio server.
 
-**Docker.** `make docker-run AUDIO=wav` writes `output/kos-audio.wav`. The
-WAV header is completed when QEMU exits, on `make docker-stop`. Add
-`AUDIO_TEST=440:1000` to have KOs play a tone at boot. `AUDIO=none` gives
-the device without output.
+**Docker.** Containers have the Intel HDA card by default (`AUDIO=none`):
+programs find a device and play, and the sound is discarded.
+
+- `make docker-run AUDIO=wav` writes the sound to `output/kos-audio.wav`.
+  The WAV header is completed when QEMU exits, on `make docker-stop`.
+- `AUDIO=off` removes the card.
+- Add `AUDIO_TEST=440:1000` to have KOs play a tone at boot.
+
+Unlike Docker, the CMake `qemu*` targets stay opt-in (`KOS_AUDIO=off`).
 
 noVNC carries only the screen, not the sound. To hear KOs, run QEMU on the
 host with a host backend.

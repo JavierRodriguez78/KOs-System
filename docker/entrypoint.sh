@@ -11,10 +11,11 @@
 #              the container: TTLs drop at each real router, so traceroute
 #              shows every hop; needs --cap-add NET_ADMIN --device /dev/net/tun
 #              --sysctl net.ipv4.ip_forward=1, which `make docker-run NET=tap` adds)
-#   KOS_AUDIO  off (default: no sound card) | wav (Intel HDA, output written to
-#              /out/kos-audio.wav; mount /out, `make docker-run AUDIO=wav` does)
-#              | none (Intel HDA, output discarded). noVNC carries no sound:
-#              to listen, run QEMU on the host (see kernel/docs/audio_hda.md).
+#   KOS_AUDIO  none (default: Intel HDA, output discarded, so programs have a
+#              sound card) | wav (Intel HDA, output written to /out/kos-audio.wav;
+#              mount /out, `make docker-run AUDIO=wav` does) | off (no sound
+#              card). noVNC carries no sound: to listen, run QEMU on the host
+#              (see kernel/docs/audio_hda.md).
 #   KOS_AUDIO_TEST  <hz>:<ms>[:<stall_ms>]: KOs plays that tone once at boot
 #              (QEMU fw_cfg opt/kos/audiotest) and logs "audiotest: ..." lines
 #
@@ -53,7 +54,7 @@ else
 fi
 
 # Audio (opt-in). The WAV header is completed when QEMU exits (docker stop).
-case "${KOS_AUDIO:-off}" in
+case "${KOS_AUDIO:-none}" in
     off) ;;
     wav)
         mkdir -p /out

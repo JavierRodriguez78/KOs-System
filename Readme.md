@@ -118,7 +118,7 @@ Pass them on the command line, for example `make docker-run VGA=std MEM=1024`.
 | `NET` | `user` | `tap` uses a routed NAT instead of QEMU user-mode networking, so `traceroute` shows real hops (needs `NET_ADMIN` and `/dev/net/tun`). |
 | `PERSIST` | `0` | `1` keeps the data disk in the Docker volume `kos-data`, so files survive restarts. With `0` every run starts from a clean disk. |
 | `KVM` | `0` | `1` passes `/dev/kvm` to QEMU. Experimental: boot currently hangs in the e1000 driver under KVM, so TCG is the default. |
-| `AUDIO` | `off` | `wav` adds an Intel HD Audio card whose output is written to `output/kos-audio.wav` (complete after `make docker-stop`); `none` adds the card and discards its output. noVNC carries no sound. |
+| `AUDIO` | `none` | The guest has an Intel HD Audio card, so programs such as `audiodemo` find a device. `none` discards its sound (noVNC carries no sound); `wav` writes it to `output/kos-audio.wav` (complete after `make docker-stop`); `off` removes the card. |
 | `AUDIO_TEST` | (empty) | `<hz>:<ms>`, for example `440:1000`: KOs plays that tone once at boot (for checking the WAV). |
 | `NOVNC_PORT` | `6080` | Host port for the browser client. |
 | `VNC_PORT` | `5900` | Host port for VNC clients. |
