@@ -208,7 +208,7 @@ static void test_colour(void) {
 
 /* Coverage counts: draw each triangle into its own image and add up */
 static void count_coverage(uint32_t w, uint32_t h, const g3d_rvert_t* tris, int ntris, uint8_t* counts) {
-    memset(counts, 0, w * h);
+    memset(counts, 0, (size_t)w * (size_t)h);
     for (int t = 0; t < ntris; ++t) {
         Image im;
         image_init(&im, w, h, 0);
