@@ -295,12 +295,31 @@ static void test_end_of_data_is_not_underrun() {
     r.Feed(1500);                                            // a short sound, less than the ring
     r.s.Start();
     EXPECT(r.DrainFor(200000));
+    EXPECT(r.s.UnplayedFrames() == 0);
     r.Run(100000);                                           // keeps running on silence
     EXPECT(r.s.Stats().underruns == 0);
-    EXPECT(r.Feed(10) == 0);                                 // no writes after the end
+    EXPECT(r.Feed(1000) == 1000);                            // more data after the end plays on ...
+    EXPECT(r.s.UnplayedFrames() == 1000);
+    EXPECT(r.DrainFor(200000));
+    EXPECT(r.s.Stats().underruns == 0);                      // ... and is not an underrun either
     r.s.Close();
     std::uint64_t n;
-    EXPECT(CounterIntact(r.h.played, &n) && n == 1500);
+    EXPECT(CounterIntact(r.h.played, &n) && n == 2500);
+}
+
+// UnplayedFrames counts written data only, never the silence of a gap
+static void test_unplayed_frames() {
+    StreamRig r;
+    EXPECT(r.Open());
+    EXPECT(r.Feed(4096) == 4096 && r.s.UnplayedFrames() == 4096);
+    r.s.Start();
+    r.Run(20000);                                            // ~960 frames
+    const uint32_t u = r.s.UnplayedFrames();
+    EXPECT(u < 4096 - 900 && u > 4096 - 1100);
+    r.Run(150000);                                           // runs dry: a gap
+    EXPECT(r.s.Stats().underruns == 1 && r.s.UnplayedFrames() == 0);
+    EXPECT(r.Feed(500) == 500 && r.s.UnplayedFrames() == 500);   // the gap's silence is not counted
+    r.s.Close();
 }
 
 static void test_irq_uses_lock_and_ignores_others() {
@@ -330,6 +349,7 @@ int main() {
         {"FIFO error counted", test_fifo_error_counted},
         {"open failures release everything", test_open_failures_release_everything},
         {"end of data is not an underrun", test_end_of_data_is_not_underrun},
+        {"unplayed frames", test_unplayed_frames},
         {"IRQ takes the lock, ignores others", test_irq_uses_lock_and_ignores_others},
     };
     int run = 0;

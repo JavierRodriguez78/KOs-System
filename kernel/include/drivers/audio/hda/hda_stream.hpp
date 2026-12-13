@@ -117,7 +117,7 @@ public:
     constexpr OutputStream() : io_(nullptr), alloc_(nullptr), lock_(nullptr), cfg_{0, 0, 0, 0}, sd_(0),
         state_(StreamState::Closed), bdl_{nullptr, 0}, pages_{}, period_bytes_(0), ring_bytes_(0), fifo_bytes_(0),
         written_(0), played_(0), cleared_periods_(0), last_lpib_(0), stats_{0, 0, 0, 0, 0, 0, 0, 0, 0},
-        quarantined_(false), eod_(false), starving_(false) {}
+        quarantined_(false), eod_(false), starving_(false), skip_end_(0) {}
 
     // Allocate the ring, reset the descriptor and program it. Not running.
     bool Open(RegisterIo& io, DmaAllocator& alloc, StreamLock& lock, const StreamConfig& cfg);
@@ -129,10 +129,13 @@ public:
     // Frames that Write would take now / frames queued and not yet played
     uint32_t FreeFrames();
     uint32_t QueuedFrames();
+    // Frames of written data (not underrun silence) not played yet
+    uint32_t UnplayedFrames();
     // Bring played_ up to date from LPIB (also clears finished periods)
     void Poll();
-    // No more data will come: running out is the end, not an underrun.
-    // Write takes nothing after it.
+    // No more data will come for now: running out is the end, not an
+    // underrun. A later Write cancels it and plays on (after the silence the
+    // FIFO already took, if the end was reached).
     void EndOfData();
     // EndOfData was called and everything written has been played
     bool Drained();
@@ -170,6 +173,7 @@ private:
     bool quarantined_;
     bool eod_;                  // EndOfData: no underruns, no more writes
     bool starving_;             // in an underrun gap: counted once until data comes
+    uint64_t skip_end_;         // where data resumed after the last gap (silence before it)
 
     void UpdateLocked();        // caller holds the lock
     uint64_t WriteLimitLocked() const;
