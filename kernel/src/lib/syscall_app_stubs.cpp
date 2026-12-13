@@ -5,6 +5,7 @@
 #include <lib/libc/proc.h>
 #include <kos/gfx.h>
 #include <kos/gfx3d.h>
+#include <kos/audio.h>
 #include <lib/libc/net.h>
 
 // Fixed address for syscall table - must match kernel's definition
@@ -69,6 +70,17 @@ struct KernelSyscallTable {
                              const kos_g3d_vec3_t* up);
     kos_fx (*g3d_sin)(int32_t angle);
     kos_fx (*g3d_cos)(int32_t angle);
+    // Audio API for programs (<kos/audio.h>, #34)
+    int32_t (*audio_device_count)(void);
+    int32_t (*audio_device_info)(uint32_t index, kos_audio_device_info_t* out);
+    int32_t (*audio_open)(const kos_audio_stream_desc_t* desc, kos_audio_stream_t* out);
+    int32_t (*audio_stream_info)(kos_audio_stream_t s, kos_audio_stream_info_t* out);
+    int32_t (*audio_write)(kos_audio_stream_t s, const void* data, uint32_t frames, uint32_t timeout_ms);
+    int32_t (*audio_status)(kos_audio_stream_t s, kos_audio_status_t* out);
+    int32_t (*audio_wait)(kos_audio_stream_t s, uint32_t min_free, uint32_t timeout_ms);
+    int32_t (*audio_drain)(kos_audio_stream_t s, uint32_t timeout_ms);
+    int32_t (*audio_stop)(kos_audio_stream_t s);
+    int32_t (*audio_close)(kos_audio_stream_t s);
 };
 
 // Access the kernel's syscall table
@@ -245,6 +257,57 @@ int32_t kos_gfx_next_event(kos_gfx_window_t window, kos_gfx_event_t* out, uint32
 int32_t kos_gfx_close(kos_gfx_window_t window) {
     KernelSyscallTable* table = get_syscall_table();
     return (table && table->gfx_close) ? table->gfx_close(window) : KOS_GFX_E_UNAVAILABLE;
+}
+
+// Audio (<kos/audio.h>). A kernel without the service: no device.
+int32_t kos_audio_device_count(void) {
+    KernelSyscallTable* t = get_syscall_table();
+    return (t && t->audio_device_count) ? t->audio_device_count() : 0;
+}
+
+int32_t kos_audio_device_info(uint32_t index, kos_audio_device_info_t* out) {
+    KernelSyscallTable* t = get_syscall_table();
+    return (t && t->audio_device_info) ? t->audio_device_info(index, out) : KOS_AUDIO_E_UNAVAILABLE;
+}
+
+int32_t kos_audio_open(const kos_audio_stream_desc_t* desc, kos_audio_stream_t* out) {
+    KernelSyscallTable* t = get_syscall_table();
+    return (t && t->audio_open) ? t->audio_open(desc, out) : KOS_AUDIO_E_UNAVAILABLE;
+}
+
+int32_t kos_audio_stream_info(kos_audio_stream_t s, kos_audio_stream_info_t* out) {
+    KernelSyscallTable* t = get_syscall_table();
+    return (t && t->audio_stream_info) ? t->audio_stream_info(s, out) : KOS_AUDIO_E_HANDLE;
+}
+
+int32_t kos_audio_write(kos_audio_stream_t s, const void* data, uint32_t frames, uint32_t timeout_ms) {
+    KernelSyscallTable* t = get_syscall_table();
+    return (t && t->audio_write) ? t->audio_write(s, data, frames, timeout_ms) : KOS_AUDIO_E_HANDLE;
+}
+
+int32_t kos_audio_status(kos_audio_stream_t s, kos_audio_status_t* out) {
+    KernelSyscallTable* t = get_syscall_table();
+    return (t && t->audio_status) ? t->audio_status(s, out) : KOS_AUDIO_E_HANDLE;
+}
+
+int32_t kos_audio_wait(kos_audio_stream_t s, uint32_t min_free, uint32_t timeout_ms) {
+    KernelSyscallTable* t = get_syscall_table();
+    return (t && t->audio_wait) ? t->audio_wait(s, min_free, timeout_ms) : KOS_AUDIO_E_HANDLE;
+}
+
+int32_t kos_audio_drain(kos_audio_stream_t s, uint32_t timeout_ms) {
+    KernelSyscallTable* t = get_syscall_table();
+    return (t && t->audio_drain) ? t->audio_drain(s, timeout_ms) : KOS_AUDIO_E_HANDLE;
+}
+
+int32_t kos_audio_stop(kos_audio_stream_t s) {
+    KernelSyscallTable* t = get_syscall_table();
+    return (t && t->audio_stop) ? t->audio_stop(s) : KOS_AUDIO_E_HANDLE;
+}
+
+int32_t kos_audio_close(kos_audio_stream_t s) {
+    KernelSyscallTable* t = get_syscall_table();
+    return (t && t->audio_close) ? t->audio_close(s) : KOS_AUDIO_E_HANDLE;
 }
 
 } // extern "C"

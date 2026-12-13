@@ -105,6 +105,7 @@ bool OutputStream::Open(RegisterIo& io, DmaAllocator& alloc, StreamLock& lock, c
     last_lpib_ = 0;
     eod_ = false;
     starving_ = false;
+    skip_end_ = 0;
     stats_ = StreamStats{0, 0, 0, 0, 0, 0, 0, 0, 0};
     state_ = StreamState::Ready;
     return true;
@@ -153,6 +154,7 @@ void OutputStream::UpdateLocked() {
         const uint64_t resume = (fetched / period_bytes_ + 1) * period_bytes_;
         stats_.skipped_frames += (resume - written_) / kFrameBytes;
         written_ = resume;
+        skip_end_ = resume;
     }
 }
 
@@ -181,7 +183,8 @@ uint32_t OutputStream::FreeFrames() {
     Locked g(*lock_);
     UpdateLocked();
     if (state_ != StreamState::Ready && state_ != StreamState::Running) return 0;
-    return (uint32_t)((WriteLimitLocked() - written_) / kFrameBytes);
+    const uint64_t limit = WriteLimitLocked();
+    return limit > written_ ? (uint32_t)((limit - written_) / kFrameBytes) : 0;
 }
 
 uint32_t OutputStream::QueuedFrames() {
@@ -191,12 +194,33 @@ uint32_t OutputStream::QueuedFrames() {
     return written_ > played_ ? (uint32_t)((written_ - played_) / kFrameBytes) : 0;
 }
 
+uint32_t OutputStream::UnplayedFrames() {
+    if (!lock_) return 0;
+    Locked g(*lock_);
+    UpdateLocked();
+    // Data before the last gap has all been played; from skip_end_ on it is data
+    const uint64_t from = played_ > skip_end_ ? played_ : skip_end_;
+    return written_ > from ? (uint32_t)((written_ - from) / kFrameBytes) : 0;
+}
+
 uint32_t OutputStream::Write(const int16_t* samples, uint32_t frames) {
     if (!lock_) return 0;
     Locked g(*lock_);
     UpdateLocked();
-    if ((state_ != StreamState::Ready && state_ != StreamState::Running) || eod_) return 0;
-    uint64_t room = (WriteLimitLocked() - written_) / kFrameBytes;
+    if (state_ != StreamState::Ready && state_ != StreamState::Running) return 0;
+    if (frames && eod_) {
+        // More data after the end: play on, past what the FIFO has taken
+        eod_ = false;
+        const uint64_t fetched = state_ == StreamState::Running ? played_ + fifo_bytes_ : 0;
+        if (written_ < fetched) {
+            const uint64_t resume = (fetched / period_bytes_ + 1) * period_bytes_;
+            stats_.skipped_frames += (resume - written_) / kFrameBytes;
+            written_ = resume;
+            skip_end_ = resume;
+        }
+    }
+    const uint64_t limit = WriteLimitLocked();
+    uint64_t room = limit > written_ ? (limit - written_) / kFrameBytes : 0;
     uint32_t n = frames < room ? frames : (uint32_t)room;
     uint32_t left = n * kFrameBytes;
     const uint8_t* src = reinterpret_cast<const uint8_t*>(samples);

@@ -87,6 +87,25 @@ void HdaDriver::SetupInterrupt() {
     g_irq_ready = true;
 }
 
+namespace {
+volatile uint32_t g_claimed = 0;
+// Atomic test-and-set (xchg works on every x86, unlike cmpxchg on i386 builds)
+inline uint32_t Exchange(volatile uint32_t* p, uint32_t v) {
+    asm volatile("xchgl %0, %1" : "+r"(v), "+m"(*p) :: "memory");
+    return v;
+}
+}
+
+bool HdaDriver::OutputClaim() { return Exchange(&g_claimed, 1u) == 0; }
+void HdaDriver::OutputRelease() { Exchange(&g_claimed, 0u); }
+
+uint32_t HdaDriver::OutputFree() { return g_stream.FreeFrames(); }
+uint32_t HdaDriver::OutputWriteNow(const int16_t* samples, uint32_t frames) { return g_stream.Write(samples, frames); }
+void HdaDriver::OutputEndOfData() { g_stream.EndOfData(); }
+bool HdaDriver::OutputDrained() { return g_stream.Drained(); }
+uint32_t HdaDriver::OutputUnplayed() { return g_stream.UnplayedFrames(); }
+bool HdaDriver::OutputFailed() { return g_stream.State() == StreamState::Error; }
+
 bool HdaDriver::OutputOpen() {
     const OutputPath* p = Output();
     if (!p || !Io() || !Commands()) return false;
@@ -118,6 +137,8 @@ bool WaitProgress(uint64_t* last_played, uint32_t* since_ms) {
 }
 
 } // namespace
+
+bool HdaDriver::OutputStart() { return StartPlaying(); }
 
 uint32_t HdaDriver::OutputWrite(const int16_t* samples, uint32_t frames) {
     uint32_t done = 0;
@@ -189,7 +210,8 @@ void Say(LineSink sink, void* ctx, const TextLine& l) { sink(ctx, l.Str()); }
 bool HdaDriver::PlayTone(uint32_t freq, uint32_t ms, uint32_t stall_ms, LineSink sink, void* ctx) {
     const OutputPath* p = Output();
     if (!p) { sink(ctx, "hdatone: no audio output (see hdainfo)"); return false; }
-    if (!OutputOpen()) { sink(ctx, "hdatone: cannot open the output stream"); return false; }
+    if (!OutputClaim()) { sink(ctx, "hdatone: the output is in use (a program is playing)"); return false; }
+    if (!OutputOpen()) { OutputRelease(); sink(ctx, "hdatone: cannot open the output stream"); return false; }
     const uint32_t rate = p->rate;
     const uint32_t total = (uint32_t)((uint64_t)rate * ms / 1000);
     const uint32_t inc = (uint32_t)(((uint64_t)freq << 32) / rate);   // phase step, 2^32 = one cycle
@@ -218,6 +240,7 @@ bool HdaDriver::PlayTone(uint32_t freq, uint32_t ms, uint32_t stall_ms, LineSink
     const bool drained = written == total && OutputDrain();
     const StreamStats st = OutputStats();
     const StopResult stop = OutputClose();
+    OutputRelease();
     const uint32_t elapsed = NowMs() - t0;
 
     TextLine a;

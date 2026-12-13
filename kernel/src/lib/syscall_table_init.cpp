@@ -6,6 +6,8 @@
 #include <lib/libc/proc.h>
 #include <kos/gfx.h>
 #include <kos/gfx3d.h>
+#include <kos/audio.h>
+#include <audio/audio_kernel.hpp>
 #include <net/netstack.hpp>
 #include <ui/route_map.hpp>
 #include <ui/app_gfx.hpp>
@@ -79,6 +81,17 @@ struct KernelSyscallTable {
                              const kos_g3d_vec3_t* up);
     kos_fx (*g3d_sin)(int32_t angle);
     kos_fx (*g3d_cos)(int32_t angle);
+    // Audio API for programs (<kos/audio.h>, #34)
+    int32_t (*audio_device_count)(void);
+    int32_t (*audio_device_info)(uint32_t index, kos_audio_device_info_t* out);
+    int32_t (*audio_open)(const kos_audio_stream_desc_t* desc, kos_audio_stream_t* out);
+    int32_t (*audio_stream_info)(kos_audio_stream_t s, kos_audio_stream_info_t* out);
+    int32_t (*audio_write)(kos_audio_stream_t s, const void* data, uint32_t frames, uint32_t timeout_ms);
+    int32_t (*audio_status)(kos_audio_stream_t s, kos_audio_status_t* out);
+    int32_t (*audio_wait)(kos_audio_stream_t s, uint32_t min_free, uint32_t timeout_ms);
+    int32_t (*audio_drain)(kos_audio_stream_t s, uint32_t timeout_ms);
+    int32_t (*audio_stop)(kos_audio_stream_t s);
+    int32_t (*audio_close)(kos_audio_stream_t s);
 };
 
 extern "C" {
@@ -317,6 +330,7 @@ void kernel_app_exit_cleanup(uint32_t pd) {
     using namespace kos::process;
     if (!pd) return;
     kos::ui::appgfx::ProcessExit(pd);     // windows it left open
+    kos::audio::ProcessExit(pd);          // audio streams it left open
     if (!g_scheduler) return;
     uint32_t mine[kMaxWorkers];
     uint32_t n = 0;
@@ -400,6 +414,16 @@ void InitializeSyscallTable() {
     table->g3d_mat4_look_at = kos_g3d_mat4_look_at;
     table->g3d_sin = kos_g3d_sin;
     table->g3d_cos = kos_g3d_cos;
+    table->audio_device_count = kos::audio::api::DeviceCount;
+    table->audio_device_info = kos::audio::api::DeviceInfo;
+    table->audio_open = kos::audio::api::Open;
+    table->audio_stream_info = kos::audio::api::StreamInfo;
+    table->audio_write = kos::audio::api::Write;
+    table->audio_status = kos::audio::api::Status;
+    table->audio_wait = kos::audio::api::Wait;
+    table->audio_drain = kos::audio::api::Drain;
+    table->audio_stop = kos::audio::api::Stop;
+    table->audio_close = kos::audio::api::Close;
     kos::lib::g_app_exit_hook = kernel_app_exit_cleanup;
 
     console::Logger::Log("Syscall table initialized at 0x00100000");

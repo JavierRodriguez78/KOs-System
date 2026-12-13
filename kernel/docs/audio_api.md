@@ -1,8 +1,9 @@
 # Audio API for applications (`<kos/audio.h>`)
 
-Status: **contract defined (#28)**. The header, its layout checks and a
-compile-only example are in the build. The Intel HDA driver (#29–#33) and
-the service behind these functions (#34) come next. Tracking issue: #27.
+Status: **implemented for one output and one stream at a time (#34)**.
+Programs can play through the Intel HDA driver (#29–#33); mixing several
+streams (#35) and format conversion (#36) come next. Tracking issue: #27.
+How the service works is described in "Implementation" below.
 
 An ELF32 program opens a playback stream, writes PCM frames into it and the
 audio service plays them. The service copies the frames, so the program can
@@ -230,6 +231,113 @@ Room left for what is planned, without breaking programs already built:
 
 Programs still run in ring 0: the API organises access to the sound
 hardware, it does not isolate programs from one another.
+
+## Implementation (#34)
+
+**Files:**
+
+| File | Role |
+|---|---|
+| `include/audio/audio_service.hpp`, `src/audio/audio_service.cpp` | The service: handles, validation, queues, states, waiting. No kernel dependencies |
+| `include/audio/audio_kernel.hpp`, `src/audio/audio_kernel.cpp` | Kernel side: locks, clock, heap, the HDA backend, the `audiod` thread, the syscall table entries |
+| `src/lib/syscall_app_stubs.cpp`, `src/lib/syscall_table_init.cpp` | `kos_audio_*` in programs → the table at `0x00100000` → the service |
+| `application/audiodemo.c` | Demo and conformance checks (`audiodemo`) |
+| `tests/audio/test_audio_service.cpp` | Host tests (`audio_tests`) |
+
+**Threads:**
+
+- **Program threads** call the API. They validate the arguments, copy the
+  frames into the stream's queue (a ring of `buffer_frames`) and wait by
+  sleeping 2 ms at a time. The copy runs under a spin lock, at most 4096
+  frames per hold.
+- **`audiod`**, a kernel thread, calls `Service::Pump()` every 2 ms while a
+  stream plays (20 ms when idle). Each step:
+  - moves queued frames into the hardware ring (170 ms) until it is full,
+    because the next step may come 60–80 ms late under QEMU;
+  - widens mono to stereo;
+  - opens, starts and drains the hardware stream.
+- **Stop and close** silence the hardware in the caller's thread: they mute
+  the output and stop its DMA before returning. That is why a stop is heard
+  at once.
+
+The service never sleeps holding the spin lock. A hardware lock
+(`xchg`-based, sleeping) serialises the pump and stops, because the codec
+commands are not thread-safe.
+
+**Counters:**
+
+- `played` counts the program's frames the hardware has played. The driver
+  reports what it has not played yet without the underrun silence
+  (`OutputStream::UnplayedFrames`).
+- `underruns` counts the gaps the hardware played silence in.
+- `delay_frames` is the queue plus what the hardware still holds.
+
+**Limits for now:**
+
+- One stream open on the device at a time. A second open, from any process,
+  gets `KOS_AUDIO_E_LIMIT`; mixing is #35.
+- The device's own rate only (48 kHz on QEMU); 44.1 kHz needs conversion
+  (#36). Mono is accepted and widened.
+- The default buffer is 8192 frames and the default start is one period
+  (1024 frames).
+
+**Sharing the output.** `hdatone` and the service each claim the output
+first (`HdaDriver::OutputClaim`). While a program plays, `hdatone` answers
+"the output is in use". If `hdatone` is playing when a program starts, that
+program's stream goes to `ERROR`.
+
+**Process exit.** `kernel_app_exit_cleanup` calls
+`kos::audio::ProcessExit(pd)`. It closes the streams of that address space,
+discarding their sound, and logs
+`audio: closed stream(s) left open by an exiting process`.
+
+**Checks.** Programs run in ring 0, so the service does not try to protect
+memory. It refuses null pointers, sizes and reserved fields as the contract
+says, frame counts over `0x7FFFFFFF`, and data buffers that wrap past 4 GiB.
+
+### Tests
+
+`cmake --build <build> --target audio_tests` runs 18 host tests with
+ASan/UBSan. They use a simulated clock: sleeping advances it, runs the pump
+every 2 ms (60 ms in one test) and lets a fake device play 48 frames per ms
+while recording every frame. The writer sends a counter, so lost, repeated
+or reordered frames are caught. A hook plays "another thread" at a chosen
+moment. The tests cover:
+
+- no device, device info, open validation and negotiation, clamps;
+- handles of other processes, stale handles, the device limit;
+- writes: partial, non-blocking, with a timeout, bad arguments;
+- 2 s played and drained with every frame once, including with a service
+  thread 60 ms late;
+- mono widening, start threshold, `wait`;
+- drains: empty, short, timed out, written to meanwhile, restarted, and
+  raced by a write right as it ends;
+- `stop` silencing at once, with the stream still usable afterwards;
+- another thread stopping or closing during `write`, `wait` and `drain`;
+- underrun counted and recovered, the delay estimate;
+- process exit, device failure, failed open and start, no memory.
+
+Every one of 39 deliberate breakages of `audio_service.cpp` fails a test,
+except three that change nothing (equivalent mutants):
+
+- a `timeout == 0` shortcut that the timeout check that follows also covers;
+- `ProcessExit` gathering every stream, which only closes its own because
+  of the owner lookup after it;
+- an extra stop condition in `wait`. A stop empties the queue, so the wait
+  returns anyway; that condition was removed.
+
+`audiodemo` in QEMU (`hda-duplex`, captured to a WAV) gives
+`55 passed, 0 failed`, both on the desktop and from the text-mode console:
+
+- 1.5 s of 440 Hz is played and drained: 72000 frames in about 1530 ms,
+  0 underruns;
+- a stop cuts an 880 Hz tone after about 275 ms and nothing more plays;
+- a child process cannot use the parent's stream;
+- a child that exits with its stream open has it closed for it.
+
+The WAV holds exactly the 440 Hz tone and the cut 880 Hz tone. Without a
+sound card, `audiodemo` reports 0 devices, `open` returns
+`KOS_AUDIO_E_UNAVAILABLE`, and it passes.
 
 ## Out of scope for now
 
