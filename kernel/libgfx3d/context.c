@@ -30,6 +30,7 @@ int32_t kos_g3d_init(kos_g3d_context_t* ctx, const kos_g3d_target_t* target,
     kos_g3d_mat4_identity(&ctx->projection);
     kos_g3d_mat4_identity(&ctx->mvp);
     ctx->magic = G3D_MAGIC;
+    if (depth) kos_g3d_clear(ctx, KOS_G3D_CLEAR_DEPTH, 0);    /* the first frame starts clear */
     return KOS_GFX_OK;
 }
 
@@ -53,7 +54,7 @@ int32_t kos_g3d_clear(kos_g3d_context_t* ctx, uint32_t flags, uint32_t color) {
     }
     if ((flags & KOS_G3D_CLEAR_DEPTH) && ctx->depth) {
         const uint32_t n = t->width * t->height;
-        for (uint32_t i = 0; i < n; ++i) ctx->depth[i] = 0xFFFFFFFFu;    /* farthest */
+        for (uint32_t i = 0; i < n; ++i) ctx->depth[i] = G3D_DEPTH_CLEAR;    /* farther than anything */
     }
     return KOS_GFX_OK;
 }

@@ -186,8 +186,11 @@ add_custom_target(gfx3d_tests
             -o ${CMAKE_BINARY_DIR}/gfx3d_test_raster
     COMMAND cc ${GFX3D_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/gfx3d/test_pipeline.c ${GFX3D_SOURCES} -lm
             -o ${CMAKE_BINARY_DIR}/gfx3d_test_pipeline
+    COMMAND cc ${GFX3D_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/gfx3d/test_depth.c ${GFX3D_SOURCES} -lm
+            -o ${CMAKE_BINARY_DIR}/gfx3d_test_depth
     COMMAND ${CMAKE_BINARY_DIR}/gfx3d_test_raster
     COMMAND ${CMAKE_BINARY_DIR}/gfx3d_test_pipeline
+    COMMAND ${CMAKE_BINARY_DIR}/gfx3d_test_depth
     DEPENDS gfx3d
     COMMAND_EXPAND_LISTS
     VERBATIM

@@ -143,8 +143,9 @@ typedef struct kos_g3d_context {
 
 /* Start a context drawing into `target`. `depth` is NULL (no depth test:
    triangles are painted in submission order) or a buffer of at least
-   depth_bytes >= KOS_G3D_DEPTH_BYTES(width, height). Matrices start as the
-   identity, culling as KOS_G3D_CULL_BACK, no texture. Nothing is copied:
+   depth_bytes >= KOS_G3D_DEPTH_BYTES(width, height), which init clears.
+   Matrices start as the identity, culling as KOS_G3D_CULL_BACK, no
+   texture. Nothing is copied:
    target and depth must stay valid until kos_g3d_destroy. Returns
    KOS_GFX_E_INVALID for a null pointer, a size out of range, a bad stride
    or a depth buffer that is too small. */

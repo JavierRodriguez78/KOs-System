@@ -106,22 +106,53 @@ uint32_t g3d_raster_triangle(const g3d_raster_target_t* t,
         row_a[k] = v0->a[k] + ((ax[k] * (cx - v0->x) + ay[k] * (cy - v0->y)) >> G3D_SUB_BITS);
     }
 
+    /* Depth plane, in units of 2^-G3D_DEPTH_FRAC. Corners are at most 2^28
+       and positions 2^19, so the numerators stay under 2^62; gradients are
+       capped at 2^40 (meaningless beyond) to keep the products in 64 bits. */
+    int64_t row_z = 0, zx = 0, zy = 0;
+    if (t->depth) {
+        const int64_t d1 = (int64_t)v1->z - v0->z, d2 = (int64_t)v2->z - v0->z;
+        zx = g3d_div64((d1 * y20 - d2 * y10) * (G3D_SUB_ONE << G3D_DEPTH_FRAC), area);
+        zy = g3d_div64((d2 * x10 - d1 * x20) * (G3D_SUB_ONE << G3D_DEPTH_FRAC), area);
+        const int64_t cap = (int64_t)1 << 40;
+        if (zx > cap) zx = cap;
+        if (zx < -cap) zx = -cap;
+        if (zy > cap) zy = cap;
+        if (zy < -cap) zy = -cap;
+        row_z = (int64_t)v0->z * (1 << G3D_DEPTH_FRAC) + ((zx * (cx - v0->x) + zy * (cy - v0->y)) >> G3D_SUB_BITS);
+    }
+
     uint32_t written = 0;
     uint8_t* row = (uint8_t*)t->pixels + (uint32_t)py0 * t->stride;
+    uint32_t* zrow = t->depth ? t->depth + (uint32_t)py0 * t->width : (uint32_t*)0;
     for (int32_t py = py0; py <= py1; ++py, row += t->stride) {
         int64_t e0 = row_e[0], e1 = row_e[1], e2 = row_e[2];
         int64_t r = row_a[G3D_ATTR_R], g = row_a[G3D_ATTR_G], b = row_a[G3D_ATTR_B];
+        int64_t z = row_z;
         uint32_t* out = (uint32_t*)row;
         for (int32_t px = px0; px <= px1; ++px) {
             if ((e0 | e1 | e2) >= 0) {            /* all three non-negative */
-                out[px] = (channel(r) << 16) | (channel(g) << 8) | channel(b);
-                ++written;
+                int write = 1;
+                if (zrow) {
+                    int64_t zi = z >> G3D_DEPTH_FRAC;
+                    if (zi < 0) zi = 0;
+                    if (zi > (int64_t)G3D_DEPTH_ONE) zi = G3D_DEPTH_ONE;
+                    if ((uint32_t)zi < zrow[px]) zrow[px] = (uint32_t)zi;   /* strictly nearer */
+                    else write = 0;
+                }
+                if (write) {
+                    out[px] = (channel(r) << 16) | (channel(g) << 8) | channel(b);
+                    ++written;
+                }
             }
             e0 += step_x[0]; e1 += step_x[1]; e2 += step_x[2];
             r += ax[G3D_ATTR_R]; g += ax[G3D_ATTR_G]; b += ax[G3D_ATTR_B];
+            z += zx;
         }
         for (int k = 0; k < 3; ++k) row_e[k] += step_y[k];
         for (int k = 0; k < G3D_NATTR; ++k) row_a[k] += ay[k];
+        row_z += zy;
+        if (zrow) zrow += t->width;
     }
     return written;
 }

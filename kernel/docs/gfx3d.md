@@ -1,11 +1,10 @@
 # 3D renderer for applications (`<kos/gfx3d.h>`)
 
 Status: **API defined (#10); triangles are rasterized (#11); geometry is
-transformed, clipped and projected (#12)**: programs can draw coloured
-meshes with a camera and perspective. The depth buffer (#13) and textures
-(#14) follow (until then triangles are painted in submission order and
-textures are ignored); a textured cube demo (#15) validates it in QEMU.
-Tracking issue: #4.
+transformed, clipped and projected (#12); depth buffer (#13)**: programs
+can draw opaque coloured meshes with a camera, perspective and hidden
+surfaces removed. Textures (#14) follow (until then they are ignored); a
+textured cube demo (#15) validates it in QEMU. Tracking issue: #4.
 
 A small software renderer that programs link with. It draws triangles into a
 colour buffer the program owns and the program shows that buffer with
@@ -41,9 +40,9 @@ Vulkan, shader or 3D acceleration.
   multiple of 4; rows may be padded). `kos_g3d_surface()` fills a
   `kos_gfx_surface_t` for it.
 - **Depth:** one `uint32_t` per pixel, packed (width per row),
-  `KOS_G3D_DEPTH_BYTES(w, h)` bytes. Values are private to the library;
-  smaller is nearer. Optional: without a depth buffer triangles are painted
-  in the order they are drawn.
+  `KOS_G3D_DEPTH_BYTES(w, h)` bytes, 4-byte aligned. Values are private to
+  the library; smaller is nearer. Optional: without a depth buffer
+  triangles are painted in the order they are drawn.
 - **Textures:** `kos_g3d_texture_t` — XRGB8888 texels, opaque, power-of-two
   width and height from 1 to `KOS_G3D_MAX_TEXTURE` (1024), stride in bytes.
   One sampling mode: nearest texel, perspective-correct, repeating outside
@@ -185,6 +184,31 @@ quarter-wave table with linear interpolation (within 1/65536 of the exact
 value), matrix products in 64 bits, `look_at` normalising with an integer
 square root.
 
+## Depth buffer
+
+The program provides the buffer (`KOS_G3D_DEPTH_BYTES(width, height)`
+bytes, the library never allocates) to `kos_g3d_init`, which rejects one
+that is too small or misaligned (`KOS_GFX_E_INVALID`) and clears it, so
+the first frame draws even if the memory held garbage.
+`kos_g3d_clear(ctx, KOS_G3D_CLEAR_DEPTH, …)` resets it to "farthest" and
+must be called once per frame, with the colour; clearing only the colour
+keeps the previous frame's depths and hides what is behind them.
+`kos_g3d_destroy` forgets the pointer: later calls fail and never touch
+the buffer again, which the program can reuse or release.
+
+- **Values:** `z / w` of clip space, 28 bits: 0 on the near plane,
+  `2^28` on the far plane. The cleared value (`0xFFFFFFFF`) is farther than
+  anything drawn. For the perspective projection `z / w` is linear on
+  screen, so it is computed at each corner after clipping and interpolated
+  as a plane, with 6 extra fractional bits in the per-pixel steps.
+- **Test:** per pixel, after coverage: a pixel is written, colour and
+  depth, only when its depth is **strictly less** than the stored one. At
+  equal depth the first triangle drawn stays. Opaque triangles therefore
+  give the same image in any order, except where two have exactly the same
+  depth at a pixel centre.
+- **Limits:** the same as the target (1..1024 × 1..1024, so at most
+  4 MiB); only `width × height` values are ever written.
+
 ## Linking it into a program
 
 `add_app(NAME GFX3D)` in `kernel/cmake/CMakeLists.txt` links the library
@@ -241,6 +265,25 @@ stage:
   pixel twice and leave no gap, and 200000 random clip-space triangles with
   extreme values all project inside the agreed domain.
 - **Culling, errors** (a bad index draws nothing) and a fixed scene's hash.
+
+`kernel/tests/gfx3d/test_depth.c` tests the depth buffer:
+
+- **Order:** overlapping squares, two triangles piercing each other and 300
+  random pairs drawn in both orders give identical colour and depth
+  buffers.
+- **Values:** the stored depth of a tilted quad is `z / w` at each pixel
+  centre, against a ray–plane intersection in doubles (tolerance 2^-18 plus
+  the depth change over 1/128 pixel, as corners are snapped to 1/256);
+  equal depth keeps the first triangle; near the far plane depth stays
+  ≤ 1 and geometry beyond it is not drawn.
+- **Clearing:** after clearing between frames the far square of frame 2 is
+  drawn whole; a colour-only clear leaves it hidden; `init` clears a buffer
+  full of zeros; without a depth buffer triangles are painted in order.
+- **Sizes and lifetime:** a buffer one value short, empty or misaligned and
+  targets out of range are rejected, exact sizes accepted; nothing is
+  written past `width × height`; after `destroy` calls fail and the old
+  buffers are untouched. A fixed scene (two interpenetrating cubes) has a
+  pinned hash.
 
 The target first checks with `tests/gfx3d/check_no_libgcc.sh` that the
 i386 objects need no symbol from outside the library.
