@@ -18,6 +18,8 @@
 #include <arch/x86/hardware/cpu/smp.hpp>
 #include <kernel/globals.hpp>
 #include <console/logger.hpp>
+#include <services/service_manager.hpp>
+#include <net/netstack.hpp>
 
 namespace kos { namespace ui { namespace appgfx {
 
@@ -36,6 +38,11 @@ constexpr uint32_t kOpenWaitMs = 2000;
 constexpr uint32_t kSurfaceBudget = 32u * 1024u * 1024u;
 // Smallest kos_gfx_surface_t a program can pass (ABI version 1).
 constexpr uint32_t kSurfaceV1Size = 28;
+// Keys a window can hold down at once (more are still delivered, but a
+// focus change cannot release them).
+constexpr uint32_t kMaxDownKeys = 16;
+// Scancodes waiting for the window manager (filled by the keyboard IRQ).
+constexpr uint32_t kRawRing = 128;
 
 enum class State : uint8_t {
     Free = 0,
@@ -75,7 +82,14 @@ struct Slot {
     const uint32_t* drawing;   // buffer Render is reading, or null
     uint32_t  frames;          // frames presented
     uint32_t wm_window;    // framework window id, 0 until created
-    bool     close_requested;  // the user clicked the close button
+    // Events waiting for the program: a ring of KOS_GFX_EVENT_QUEUE.
+    struct Queued { kos_gfx_event_t ev; uint32_t seq; };
+    Queued   q[KOS_GFX_EVENT_QUEUE];
+    uint32_t q_head, q_count;
+    uint32_t dropped;      // KEY_DOWN events lost to a full queue, not yet reported
+    // Keys this window got a KEY_DOWN for and no KEY_UP yet
+    uint32_t down[kMaxDownKeys];
+    uint32_t ndown;
     AppWindowComponent comp;
 };
 
@@ -83,6 +97,7 @@ Slot g_slots[kMaxSlots];
 smp::SpinLock g_lock;
 uint32_t g_surface_bytes = 0;     // surface memory held by all windows
 volatile uint32_t g_wm_tid = 0;   // the window manager's thread, once known
+uint32_t g_seq = 0;               // order of events across windows
 
 struct Locked {
     uint32_t flags;
@@ -121,6 +136,244 @@ void next_gen(Slot& s) {
     if (s.gen == 0) s.gen = 1;
 }
 
+// The clock programs read with kos_uptime_ms() (calibrated TSC), so event
+// times and timeouts agree with theirs; the timer tick count until it is set.
+uint32_t now_ms() {
+    const uint64_t us = kos::net::stack::NowUs();
+    return us ? (uint32_t)(us / 1000u) : kos::services::ServiceManager::UptimeMs();
+}
+
+// ------------------------------------------------------------- event queues
+// All with the lock held.
+
+void q_append(Slot& s, const kos_gfx_event_t& ev) {
+    Slot::Queued& e = s.q[(s.q_head + s.q_count) % KOS_GFX_EVENT_QUEUE];
+    e.ev = ev;
+    e.seq = ++g_seq;
+    ++s.q_count;
+}
+
+// Queue an event for slot i. When the queue is full only KEY_DOWN events are
+// lost (counted, then reported by an OVERFLOW event): a KEY_UP, FOCUS_* or
+// CLOSE takes the place of the oldest queued KEY_DOWN instead, so a program
+// never misses a release, a focus change or a close request.
+void push_event(uint32_t i, uint32_t type, uint32_t key, uint32_t text, uint32_t mods,
+                uint32_t flags, uint32_t time) {
+    Slot& s = g_slots[i];
+    kos_gfx_event_t ev;
+    ev.type = type;
+    ev.window = make_handle(i, s.gen);
+    ev.key = key;
+    ev.text = text;
+    ev.modifiers = mods;
+    ev.flags = flags;
+    ev.count = 0;
+    ev.time_ms = time;
+    const uint32_t N = KOS_GFX_EVENT_QUEUE;
+    if (s.dropped && s.q_count + 2u <= N) {
+        kos_gfx_event_t ov = ev;
+        ov.type = KOS_GFX_EVENT_OVERFLOW;
+        ov.key = ov.text = ov.modifiers = ov.flags = 0;
+        ov.count = s.dropped;
+        s.dropped = 0;
+        q_append(s, ov);
+    }
+    if (s.q_count < N) { q_append(s, ev); return; }
+    if (type == KOS_GFX_EVENT_KEY_DOWN) { ++s.dropped; return; }
+    uint32_t k = 0;
+    while (k < s.q_count && s.q[(s.q_head + k) % N].ev.type != KOS_GFX_EVENT_KEY_DOWN) ++k;
+    if (k == s.q_count) k = 0;                    // nothing but must-keep events: lose the oldest
+    for (; k + 1 < s.q_count; ++k) s.q[(s.q_head + k) % N] = s.q[(s.q_head + k + 1) % N];
+    --s.q_count;
+    ++s.dropped;
+    q_append(s, ev);
+}
+
+// Take slot i's next event into *out. False when it has none.
+bool pop_event(uint32_t i, kos_gfx_event_t* out) {
+    Slot& s = g_slots[i];
+    if (s.q_count) {
+        *out = s.q[s.q_head].ev;
+        s.q_head = (s.q_head + 1u) % KOS_GFX_EVENT_QUEUE;
+        --s.q_count;
+        return true;
+    }
+    if (s.dropped) {                              // lost events and nothing after them
+        out->type = KOS_GFX_EVENT_OVERFLOW;
+        out->window = make_handle(i, s.gen);
+        out->key = out->text = out->modifiers = out->flags = 0;
+        out->count = s.dropped;
+        out->time_ms = now_ms();
+        s.dropped = 0;
+        return true;
+    }
+    return false;
+}
+
+// ------------------------------------------------------------- keyboard
+
+struct Raw { uint8_t code; uint8_t ext; uint8_t release; uint32_t time; };
+Raw g_raw[kRawRing];
+uint32_t g_raw_head = 0, g_raw_count = 0;
+uint8_t g_raw_e0 = 0, g_raw_skip = 0;
+smp::SpinLock g_raw_lock;
+
+// Set-1 scancode -> KOS_GFX_KEY_* or the unshifted ASCII character (US layout).
+uint32_t key_code(uint8_t code, bool ext) {
+    if (ext) {
+        switch (code) {
+            case 0x1C: return KOS_GFX_KEY_ENTER;       // keypad Enter
+            case 0x1D: return KOS_GFX_KEY_CTRL;        // right Ctrl
+            case 0x38: return KOS_GFX_KEY_ALT;         // right Alt / AltGr
+            case 0x35: return '/';                     // keypad /
+            default: break;                            // navigation keys: same as the keypad's
+        }
+    }
+    static const char kMain[0x3A] = {
+        0, 0, '1','2','3','4','5','6','7','8','9','0','-','=', 0, 0,
+        'q','w','e','r','t','y','u','i','o','p','[',']', 0, 0, 'a','s',
+        'd','f','g','h','j','k','l',';','\'','`', 0, '\\','z','x','c','v',
+        'b','n','m',',','.','/', 0, '*', 0, ' '
+    };
+    switch (code) {
+        case 0x01: return KOS_GFX_KEY_ESCAPE;
+        case 0x0E: return KOS_GFX_KEY_BACKSPACE;
+        case 0x0F: return KOS_GFX_KEY_TAB;
+        case 0x1C: return KOS_GFX_KEY_ENTER;
+        case 0x1D: return KOS_GFX_KEY_CTRL;
+        case 0x2A: case 0x36: return KOS_GFX_KEY_SHIFT;
+        case 0x38: return KOS_GFX_KEY_ALT;
+        case 0x47: return KOS_GFX_KEY_HOME;
+        case 0x48: return KOS_GFX_KEY_UP;
+        case 0x49: return KOS_GFX_KEY_PAGEUP;
+        case 0x4B: return KOS_GFX_KEY_LEFT;
+        case 0x4D: return KOS_GFX_KEY_RIGHT;
+        case 0x4F: return KOS_GFX_KEY_END;
+        case 0x50: return KOS_GFX_KEY_DOWN;
+        case 0x51: return KOS_GFX_KEY_PAGEDOWN;
+        case 0x52: return KOS_GFX_KEY_INSERT;
+        case 0x53: return KOS_GFX_KEY_DELETE;
+        case 0x4A: return '-';                         // keypad -
+        case 0x4E: return '+';                         // keypad +
+        case 0x57: return KOS_GFX_KEY_F1 + 10;
+        case 0x58: return KOS_GFX_KEY_F1 + 11;
+        default: break;
+    }
+    if (code >= 0x3B && code <= 0x44) return KOS_GFX_KEY_F1 + (code - 0x3Bu);
+    if (code < sizeof(kMain) && kMain[code]) return (uint32_t)(uint8_t)kMain[code];
+    return KOS_GFX_KEY_UNKNOWN;
+}
+
+// Character a key produces with the given modifiers (US layout), 0 if none.
+uint32_t key_text(uint32_t key, uint32_t mods) {
+    switch (key) {
+        case KOS_GFX_KEY_ENTER: return '\n';
+        case KOS_GFX_KEY_TAB: return '\t';
+        case KOS_GFX_KEY_BACKSPACE: return '\b';
+        case KOS_GFX_KEY_ESCAPE: return 0x1B;
+        default: break;
+    }
+    if (key < 0x20 || key > 0x7E) return 0;
+    char c = (char)key;
+    if (mods & KOS_GFX_MOD_SHIFT) {
+        static const char kFrom[] = "1234567890-=[];'`\\,./";
+        static const char kTo[]   = "!@#$%^&*()_+{}:\"~|<>?";
+        if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
+        else for (uint32_t k = 0; kFrom[k]; ++k) if (kFrom[k] == c) { c = kTo[k]; break; }
+    }
+    if ((mods & KOS_GFX_MOD_CTRL) && ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')))
+        return (uint32_t)((c | 0x20) - 'a' + 1);       // Ctrl+letter: 1..26
+    return (uint32_t)(uint8_t)c;
+}
+
+// Window manager state of the keyboard as programs see it
+uint32_t g_mods = 0;                  // KOS_GFX_MOD_*
+uint8_t  g_mod_down = 0;              // bit per modifier key (left/right kept apart)
+int32_t  g_focus_slot = -1;           // slot with the keyboard, -1 none
+uint32_t g_focus_gen = 0;
+
+void update_mods(uint8_t code, bool ext, bool release) {
+    uint8_t bit = 0;
+    if (!ext && code == 0x2A) bit = 0x01;            // left Shift
+    else if (!ext && code == 0x36) bit = 0x02;       // right Shift
+    else if (code == 0x1D) bit = ext ? 0x08 : 0x04;  // Ctrl
+    else if (code == 0x38) bit = ext ? 0x20 : 0x10;  // Alt
+    if (!bit) return;
+    if (release) g_mod_down = (uint8_t)(g_mod_down & ~bit); else g_mod_down = (uint8_t)(g_mod_down | bit);
+    g_mods = ((g_mod_down & 0x03) ? KOS_GFX_MOD_SHIFT : 0) |
+             ((g_mod_down & 0x0C) ? KOS_GFX_MOD_CTRL : 0) |
+             ((g_mod_down & 0x30) ? KOS_GFX_MOD_ALT : 0);
+}
+
+// Slot i lost the keyboard: release what it holds, then tell it. Lock held.
+void focus_out(uint32_t i, uint32_t time) {
+    Slot& s = g_slots[i];
+    for (uint32_t k = 0; k < s.ndown; ++k)
+        push_event(i, KOS_GFX_EVENT_KEY_UP, s.down[k], 0, g_mods, 0, time);
+    s.ndown = 0;
+    push_event(i, KOS_GFX_EVENT_FOCUS_OUT, 0, 0, g_mods, 0, time);
+}
+
+// Follow the desktop's focus and hand the queued scancodes to the window
+// that has it. Window manager thread only.
+void deliver_keyboard() {
+    const uint32_t time = now_ms();
+    const uint32_t focused = kos::ui::GetFocusedWindow();
+    {
+        Locked g;
+        int32_t now = -1;
+        for (uint32_t i = 0; i < kMaxSlots && focused; ++i)
+            if (g_slots[i].state == State::Open && g_slots[i].wm_window == focused) { now = (int32_t)i; break; }
+        const bool same = now == g_focus_slot && (now < 0 || g_slots[now].gen == g_focus_gen);
+        if (!same) {
+            if (g_focus_slot >= 0 && g_slots[g_focus_slot].state == State::Open &&
+                g_slots[g_focus_slot].gen == g_focus_gen)
+                focus_out((uint32_t)g_focus_slot, time);
+            if (now >= 0) {
+                g_slots[now].ndown = 0;
+                push_event((uint32_t)now, KOS_GFX_EVENT_FOCUS_IN, 0, 0, g_mods, 0, time);
+            }
+            g_focus_slot = now;
+            g_focus_gen = now >= 0 ? g_slots[now].gen : 0;
+        }
+    }
+
+    Raw batch[kRawRing];
+    uint32_t n = 0;
+    {
+        const uint32_t f = smp::SpinLockIrqSave(g_raw_lock);
+        while (g_raw_count && n < kRawRing) {
+            batch[n++] = g_raw[g_raw_head];
+            g_raw_head = (g_raw_head + 1u) % kRawRing;
+            --g_raw_count;
+        }
+        smp::SpinUnlockIrqRestore(g_raw_lock, f);
+    }
+    if (!n) return;
+    Locked g;
+    for (uint32_t r = 0; r < n; ++r) {
+        const Raw& k = batch[r];
+        update_mods(k.code, k.ext != 0, k.release != 0);
+        const uint32_t key = key_code(k.code, k.ext != 0);
+        if (key == KOS_GFX_KEY_UNKNOWN || g_focus_slot < 0) continue;
+        const uint32_t i = (uint32_t)g_focus_slot;
+        Slot& s = g_slots[i];
+        if (s.state != State::Open || s.gen != g_focus_gen) continue;
+        uint32_t d = 0;
+        while (d < s.ndown && s.down[d] != key) ++d;
+        if (k.release) {
+            if (d == s.ndown) continue;               // pressed before the window had focus
+            s.down[d] = s.down[--s.ndown];
+            push_event(i, KOS_GFX_EVENT_KEY_UP, key, 0, g_mods, 0, k.time);
+        } else {
+            const bool repeat = d < s.ndown;          // the keyboard's own auto-repeat
+            if (!repeat && s.ndown < kMaxDownKeys) s.down[s.ndown++] = key;
+            push_event(i, KOS_GFX_EVENT_KEY_DOWN, key, key_text(key, g_mods), g_mods,
+                       repeat ? KOS_GFX_EVF_REPEAT : 0, k.time);
+        }
+    }
+}
+
 // ------------------------------------------------------------- the window
 
 void AppWindowComponent::Render() {
@@ -153,8 +406,8 @@ void AppWindowComponent::Render() {
 bool AppWindowComponent::OnCloseRequested() {
     // The program decides: the window stays until it calls kos_gfx_close().
     Locked g;
-    Slot& s = g_slots[slot];
-    if (s.state == State::Open) s.close_requested = true;
+    if (g_slots[slot].state == State::Open)
+        push_event(slot, KOS_GFX_EVENT_CLOSE, 0, 0, g_mods, 0, now_ms());
     return true;
 }
 
@@ -310,7 +563,9 @@ int32_t Open(const kos_gfx_window_desc_t* desc, kos_gfx_window_t* out) {
         s.drawing = nullptr;
         s.frames = 0;
         s.wm_window = 0;
-        s.close_requested = false;
+        s.q_head = s.q_count = 0;
+        s.dropped = 0;
+        s.ndown = 0;
         s.comp.window = 0;
         next_gen(s);
     }
@@ -414,14 +669,40 @@ int32_t Present(kos_gfx_window_t window, const kos_gfx_surface_t* surface) {
 }
 
 int32_t NextEvent(kos_gfx_window_t window, kos_gfx_event_t* out, uint32_t timeout_ms) {
-    (void)timeout_ms;
     if (!graphics_desktop()) return KOS_GFX_E_UNAVAILABLE;
-    if (window != KOS_GFX_NO_WINDOW) {
+    const uint32_t pd = current_pd();
+    {
         Locked g;
-        if (lookup(window, current_pd()) < 0) return KOS_GFX_E_HANDLE;
+        if (window != KOS_GFX_NO_WINDOW && lookup(window, pd) < 0) return KOS_GFX_E_HANDLE;
     }
     if (!out) return KOS_GFX_E_INVALID;
-    return 0;                       // events arrive with issue #8
+    const uint32_t start = now_ms();
+    for (;;) {
+        {
+            Locked g;
+            if (window != KOS_GFX_NO_WINDOW) {
+                const int32_t i = lookup(window, pd);
+                if (i < 0) return KOS_GFX_E_HANDLE;             // closed while waiting
+                if (pop_event((uint32_t)i, out)) return 1;
+            } else {
+                // The oldest event among this process's windows
+                int32_t best = -1;
+                for (uint32_t i = 0; i < kMaxSlots; ++i) {
+                    const Slot& s = g_slots[i];
+                    if ((s.state != State::Pending && s.state != State::Open) || s.owner_pd != pd) continue;
+                    if (!s.q_count && !s.dropped) continue;
+                    if (best < 0 || !s.q_count ||
+                        (g_slots[best].q_count && s.q[s.q_head].seq < g_slots[best].q[g_slots[best].q_head].seq))
+                        best = (int32_t)i;
+                    if (!s.q_count) break;                       // report lost events first
+                }
+                if (best >= 0 && pop_event((uint32_t)best, out)) return 1;
+            }
+        }
+        // Waiting sleeps this thread only; the window manager never waits for it.
+        if (timeout_ms == 0 || now_ms() - start >= timeout_ms) return 0;
+        kos::process::SchedulerAPI::SleepThread(2);
+    }
 }
 
 int32_t Close(kos_gfx_window_t window) {
@@ -494,7 +775,7 @@ void Service() {
                     Locked g;
                     g_slots[i].wm_window = 0;
                     g_slots[i].comp.window = 0;
-                    g_slots[i].close_requested = true;
+                    push_event(i, KOS_GFX_EVENT_CLOSE, 0, 0, g_mods, 0, now_ms());
                 }
                 break;
             }
@@ -509,6 +790,39 @@ void Service() {
                 break;
         }
     }
+    deliver_keyboard();
+}
+
+void OnScancode(uint8_t b) {
+    const uint32_t f = smp::SpinLockIrqSave(g_raw_lock);
+    if (g_raw_skip) --g_raw_skip;                            // rest of a Pause sequence
+    else if (b == 0xE1) g_raw_skip = 5;                      // Pause: E1 1D 45 E1 9D C5
+    else if (b == 0xE0) g_raw_e0 = 1;
+    else if (b == 0xF0) g_raw_skip = 1;                      // stray set-2 break: skip its code
+    else {
+        const uint8_t code = b & 0x7Fu;
+        const uint8_t ext = g_raw_e0;
+        g_raw_e0 = 0;
+        // E0 2A / E0 37: the fake Shift and the PrintScreen key
+        if (!(ext && (code == 0x2A || code == 0x36 || code == 0x37)) && g_raw_count < kRawRing) {
+            Raw& r = g_raw[(g_raw_head + g_raw_count) % kRawRing];
+            r.code = code;
+            r.ext = ext;
+            r.release = (b & 0x80u) ? 1 : 0;
+            r.time = now_ms();
+            ++g_raw_count;
+        }
+    }
+    smp::SpinUnlockIrqRestore(g_raw_lock, f);
+    if (g_raw_count) kos::ui::RequestRedraw();               // wake the window manager
+}
+
+bool IsAppWindow(uint32_t windowId) {
+    if (!windowId) return false;
+    Locked g;
+    for (uint32_t i = 0; i < kMaxSlots; ++i)
+        if (g_slots[i].state == State::Open && g_slots[i].wm_window == windowId) return true;
+    return false;
 }
 
 uint32_t OpenCount() {

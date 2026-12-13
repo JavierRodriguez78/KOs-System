@@ -7,6 +7,7 @@
 #include <kernel/input_debug.hpp>
 #include <lib/serial.hpp>
 #include <input/event_queue.hpp>
+#include <ui/app_gfx.hpp>
 using namespace kos::drivers::keyboard;
 using namespace kos::console;
 
@@ -254,6 +255,9 @@ uint32_t KeyboardDriver::HandleInterrupt(uint32_t esp)
     
     auto& ps2 = kos::drivers::ps2::PS2Controller::Instance();
     uint8_t key = ps2.ReadData();
+    // Program windows (<kos/gfx.h>) get presses and releases of every key.
+    // 0xAA is a left Shift release only while Shift is down (else self-test).
+    if (key != 0xFA && key != 0xFE && (key != 0xAA || g_kbd_shift)) kos::ui::appgfx::OnScancode(key);
 
 #if KOS_INPUT_DEBUG
     const char* hex = "0123456789ABCDEF";
@@ -592,6 +596,7 @@ bool KeyboardDriver::PollOnce() {
     static bool s_tty_notified = false;
 #endif
     uint8_t key = ps2.ReadData();
+    if (key != 0xFA && key != 0xFE && (key != 0xAA || g_kbd_shift)) kos::ui::appgfx::OnScancode(key);
     
     // Filter out ACK and other special bytes - these should not be processed as scancodes
     // 0xAA is also the left Shift release code: only ignore it when Shift is up.

@@ -16,6 +16,13 @@ int32_t Present(kos_gfx_window_t window, const kos_gfx_surface_t* surface);
 int32_t NextEvent(kos_gfx_window_t window, kos_gfx_event_t* out, uint32_t timeout_ms);
 int32_t Close(kos_gfx_window_t window);
 
+// Every keyboard scancode byte (set 1) the driver reads, prefixes included.
+// Safe in the keyboard interrupt: it only queues the byte for Service.
+void OnScancode(uint8_t byte);
+
+// The window is a program's window (its keys are not offered elsewhere).
+bool IsAppWindow(uint32_t windowId);
+
 // A program (address space `pd`) ended: close the windows it left open.
 void ProcessExit(uint32_t pd);
 
