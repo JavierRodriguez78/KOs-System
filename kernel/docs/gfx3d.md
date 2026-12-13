@@ -1,9 +1,11 @@
 # 3D renderer for applications (`<kos/gfx3d.h>`)
 
-Status: **API defined (#10); triangles are rasterized (#11)**. Transforms
-and clipping (#12), the depth buffer (#13) and textures (#14) follow; a
-textured cube demo (#15) validates it in QEMU. Until #12 the draw calls are
-not available to programs. Tracking issue: #4.
+Status: **API defined (#10); triangles are rasterized (#11); geometry is
+transformed, clipped and projected (#12)**: programs can draw coloured
+meshes with a camera and perspective. The depth buffer (#13) and textures
+(#14) follow (until then triangles are painted in submission order and
+textures are ignored); a textured cube demo (#15) validates it in QEMU.
+Tracking issue: #4.
 
 A small software renderer that programs link with. It draws triangles into a
 colour buffer the program owns and the program shows that buffer with
@@ -60,7 +62,8 @@ Vulkan, shader or 3D acceleration.
   `B` first. Each vertex is transformed by `projection × view × model`.
 - **Angles:** `KOS_G3D_TURN` (65536) is a full turn; `KOS_G3D_DEG(d)`
   converts degrees. Rotations are counter-clockwise looking from the
-  positive axis towards the origin.
+  positive axis towards the origin. `kos_g3d_mat4_perspective` takes a
+  vertical field of view from 1 to 179 degrees.
 - **Clip space:** after the projection a point is visible when
   `−w ≤ x ≤ w`, `−w ≤ y ≤ w` and `0 ≤ z ≤ w` (`z = 0` on the near plane,
   `z = w` on the far plane). `kos_g3d_mat4_perspective` builds such a
@@ -83,7 +86,9 @@ Vulkan, shader or 3D acceleration.
   the depth buffer holds (at equal depth the first triangle drawn stays). Clearing depth resets every
   pixel to "farthest".
 - **Range:** model coordinates should stay within ±32767 and the products
-  of the matrices within the 16.16 range; larger values are not detected.
+  of the matrices within the 16.16 range. Larger values are saturated, not
+  detected: the picture is then wrong, but nothing is written outside the
+  target.
 
 ## Errors
 
@@ -146,6 +151,46 @@ The library sources are in `kernel/libgfx3d/` (target `gfx3d`, built with
 the applications' flags). `g3d_internal.h` is the internal interface the
 tests use.
 
+## Geometry stage
+
+`kernel/libgfx3d/draw.c` takes each triangle of a draw call through:
+
+1. **Transform:** each vertex by `projection × view × model` (recomputed
+   only when a matrix changes), in 64-bit products saturated to 16.16:
+   clip-space `x, y, z, w`.
+2. **Clip, before dividing by `w`:** a triangle with all corners outside
+   one plane is dropped; one crossing planes is cut by Sutherland–Hodgman
+   against `w ≥ G3D_W_MIN` (16/65536, a guard for projections other than
+   the perspective one) and the six planes of the view volume. A new corner
+   is interpolated from the corner inside the plane, so an edge shared by
+   two triangles is cut at the same point whichever way it is walked, and
+   it is then put exactly on the plane. Colours are interpolated with it.
+   At most 10 corners are left.
+3. **Project:** `x_screen = (x / w + 1) × width / 2` and
+   `y_screen = (1 − y / w) × height / 2`, in 24.8. After clipping `w` is
+   positive and `|x|, |y| ≤ w`, so no division is by zero or by a negative
+   number, and the results are clamped to the **agreed domain of clipped
+   vertices: `0 ≤ x ≤ width × 256` and `0 ≤ y ≤ height × 256`**. That is
+   all the rasterizer receives.
+4. **Cull:** by the sign of the projected polygon's area (counter-clockwise
+   as seen is front-facing).
+5. **Rasterize:** the polygon as a fan of triangles. They share edges, so
+   the top-left rule draws every pixel of the polygon once.
+
+`stats_triangles` and `stats_pixels` in the context count the triangles
+rasterized and the pixels written since `kos_g3d_init`.
+
+The maths (`math.c`) is integer too: sine and cosine from a 257-entry
+quarter-wave table with linear interpolation (within 1/65536 of the exact
+value), matrix products in 64 bits, `look_at` normalising with an integer
+square root.
+
+## Linking it into a program
+
+`add_app(NAME GFX3D)` in `kernel/cmake/CMakeLists.txt` links the library
+into a program. The library needs nothing from outside itself: no libgcc,
+no libc, no floating point.
+
 ## Tests
 
 The renderer is plain C, so its tests run on the build machine, without
@@ -156,6 +201,10 @@ cmake --build ~/.cache/kos-system/build --target gfx3d_tests
 G3D_TEST_PPM=/tmp/g3d cmake --build ~/.cache/kos-system/build --target gfx3d_tests   # also write the images
 ```
 
+Both test programs are built with the address and undefined-behaviour
+sanitizers, so a division by zero, an overflow or an out-of-bounds access
+fails the run.
+
 `kernel/tests/gfx3d/test_raster.c` compares the rasterizer pixel by pixel
 with a reference written independently from the rules above (doubles, no
 incremental stepping): coverage must match exactly and colours within one
@@ -164,20 +213,48 @@ edges (a split quad, a fan of 24 triangles around an off-grid centre and
 edges through pixel centres: every pixel drawn exactly once), triangles
 outside the target, partly outside or huge (a canary frame and row padding
 must stay untouched), zero-area triangles, both windings and the 64-bit
-division. A fixed scene's hash guards against unnoticed changes. The target
-first checks with `tests/gfx3d/check_no_libgcc.sh` that the i386 objects
-need no libgcc or floating-point helpers.
+division. A fixed scene's hash guards against unnoticed changes.
+
+`kernel/tests/gfx3d/test_pipeline.c` tests the maths and the geometry
+stage:
+
+- **Maths:** sine and cosine of all 65536 angles against libm, matrix
+  products against doubles, the direction of each rotation, the
+  perspective matrix (near plane at `z/w = 0`, far at 1, scale against
+  `cot(fov / 2)` for every field of view from 1 to 179 degrees, bad
+  arguments rejected) and `look_at`.
+- **Camera and perspective, exactly:** scenes that project onto pixel
+  boundaries, so the pixels are known: a square at depth 2 covers pixels
+  16..47 of a 64×64 target; twice as far, 24..39; moving the camera or the
+  model shifts it by the expected pixels; a 96×48 target keeps it square.
+- **Against a reference:** a pipeline written independently in doubles
+  (same matrices, Sutherland–Hodgman, point-in-polygon at pixel centres).
+  Fixed point rounds differently, so a pixel may differ only when its centre
+  is within 0.05 px of an edge. Compared: a turning cube drawn indexed with
+  back faces culled, a floor crossing the near plane, a camera stepping
+  through a triangle in 161 steps (no jumps between frames) and 400 random
+  triangles and cameras.
+- **Clipping:** attributes at a cut, geometry outside the view (behind the
+  camera, including a triangle that would land on screen if divided by its
+  negative `w`, past the far plane, on each side) paints nothing, a huge
+  triangle fills the target exactly, triangles sharing clipped edges draw no
+  pixel twice and leave no gap, and 200000 random clip-space triangles with
+  extreme values all project inside the agreed domain.
+- **Culling, errors** (a bad index draws nothing) and a fixed scene's hash.
+
+The target first checks with `tests/gfx3d/check_no_libgcc.sh` that the
+i386 objects need no symbol from outside the library.
 
 The host build is 64-bit; a `lib/libc/stdint.h` shim in `tests/gfx3d/host`
-maps the KOs header to the host's. Built for i386 the same scene gives the
-same hash.
+maps the KOs header to the host's. Built for i386 the same scenes give the
+same hashes.
 
 ## Example
 
 `kernel/tests/gfx3d_example.c` is a minimal program (a spinning coloured
 triangle in a window). The build compiles it as target `gfx3d_example`
-with the applications' flags and `-Werror`; it is linked into a program
-once the renderer exists.
+with the applications' flags and `-Werror`; the demo of #15 is the
+complete program.
 
 ```c
 static uint32_t color[320 * 200], depth[320 * 200];

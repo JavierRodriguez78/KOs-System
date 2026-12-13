@@ -1,7 +1,7 @@
 /* Minimal use of the 3D renderer API (<kos/gfx3d.h>): one coloured, spinning
  * triangle in a 320x200 window. Compiled (not linked) by the normal build as
  * target gfx3d_example, with the applications' -m32 flags and -Werror, to
- * keep the header usable from C. The renderer itself arrives with #11-#14.
+ * keep the header usable from C. Depth (#13) and textures (#14) come later.
  *
  * Everything lives in static memory the program owns: the library never
  * allocates. */
