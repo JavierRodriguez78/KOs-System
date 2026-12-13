@@ -17,6 +17,7 @@
 #include <graphics/framebuffer.hpp>
 #include <arch/x86/hardware/cpu/smp.hpp>
 #include <lib/elfloader.hpp>
+#include <process/cpu0.hpp>
 
 #define SYSCALL_TABLE_ADDR 0x00100000
 
@@ -345,29 +346,34 @@ namespace sys {
 void InitializeSyscallTable() {
     static_assert(sizeof(KernelSyscallTable) <= 0x400, "syscall table outgrew its reserved area (linker.ld)");
     KernelSyscallTable* table = (KernelSyscallTable*)SYSCALL_TABLE_ADDR;
-    table->get_net_config = kos_sys_syscall_get_net_config;
-    table->get_mac_address = kos_sys_syscall_get_mac_address;
-    table->send_ethernet_frame = kos_sys_syscall_send_ethernet_frame;
-    table->rx_poll = e1000_rx_poll;
-    table->dns_resolve = kernel_dns_resolve;
-    table->net_ping = net::stack::Ping;
-    table->net_resolve = kernel_net_resolve;
+    using kos::process::OnCpu0;
+    // Programs run on any CPU. Entries wrapped in OnCpu0 use kernel code
+    // that is only safe on CPU 0 (see process/cpu0.hpp); the others (clock,
+    // sleep, CPU statistics, the graphics API under its spinlock, the 3D
+    // renderer working on the caller's memory) run where the caller is.
+    table->get_net_config = OnCpu0<&kos_sys_syscall_get_net_config>::Call;
+    table->get_mac_address = OnCpu0<&kos_sys_syscall_get_mac_address>::Call;
+    table->send_ethernet_frame = OnCpu0<&kos_sys_syscall_send_ethernet_frame>::Call;
+    table->rx_poll = OnCpu0<&e1000_rx_poll>::Call;
+    table->dns_resolve = OnCpu0<&kernel_dns_resolve>::Call;
+    table->net_ping = OnCpu0<&net::stack::Ping>::Call;
+    table->net_resolve = OnCpu0<&kernel_net_resolve>::Call;
     table->uptime_us = kernel_uptime_us;
     table->uptime_ms = kernel_uptime_ms;
-    table->net_geo = net::stack::GeoLookup;
-    table->routemap_open = kernel_routemap_open;
-    table->routemap_hop = kernel_routemap_hop;
-    table->routemap_done = kernel_routemap_done;
-    table->net_probe_udp = net::stack::ProbeUdp;
-    table->proc_list = kernel_proc_list;
-    table->proc_control = kernel_proc_control;
+    table->net_geo = OnCpu0<&net::stack::GeoLookup>::Call;
+    table->routemap_open = OnCpu0<&kernel_routemap_open>::Call;
+    table->routemap_hop = OnCpu0<&kernel_routemap_hop>::Call;
+    table->routemap_done = OnCpu0<&kernel_routemap_done>::Call;
+    table->net_probe_udp = OnCpu0<&net::stack::ProbeUdp>::Call;
+    table->proc_list = OnCpu0<&kernel_proc_list>::Call;
+    table->proc_control = OnCpu0<&kernel_proc_control>::Call;
     table->sleep_ms = kernel_sleep_ms;
-    table->term_size = kernel_term_size;
-    table->term_screen = kernel_term_screen;
+    table->term_size = OnCpu0<&kernel_term_size>::Call;
+    table->term_screen = OnCpu0<&kernel_term_screen>::Call;
     table->cpu_count = kernel_cpu_count;
     table->cpu_stats = kernel_cpu_stats;
-    table->thread_create = kernel_thread_create;
-    table->thread_join = kernel_thread_join;
+    table->thread_create = OnCpu0<&kernel_thread_create>::Call;
+    table->thread_join = OnCpu0<&kernel_thread_join>::Call;
     table->gfx_open = kos::ui::appgfx::Open;
     table->gfx_present = kos::ui::appgfx::Present;
     table->gfx_next_event = kos::ui::appgfx::NextEvent;

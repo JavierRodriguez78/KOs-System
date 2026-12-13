@@ -56,6 +56,12 @@ namespace kos {
             static bool CanRunOn(const Thread* t, uint32_t cpu) {
                 return t->cpu_affinity < 0 || (uint32_t)t->cpu_affinity == cpu;
             }
+            // CPU 0 runs every kernel thread: threads free to run anywhere
+            // go to another CPU first if one is idle. Returns that CPU, or -1.
+            int32_t IdleOtherCpu(uint32_t cpu) const;
+            bool LeaveForOtherCpu(const Thread* t, uint32_t cpu) const {
+                return cpu == 0 && t->cpu_affinity < 0 && t->priority != PRIORITY_IDLE && IdleOtherCpu(cpu) >= 0;
+            }
             uint32_t Lock();                // spinlock + interrupts off; returns EFLAGS
             void Unlock(uint32_t flags);
             void UnlockKeepIrqOff();
@@ -95,6 +101,10 @@ namespace kos {
             bool SleepTask(uint32_t task_id, uint32_t milliseconds);
             bool SetTaskPriority(uint32_t task_id, ThreadPriority new_priority);
             bool SetTaskAffinity(uint32_t task_id, int32_t cpu);
+            // Sets the running thread's affinity (CPU index or -1) and, if it
+            // is on a CPU it may no longer use, moves it before returning.
+            // Returns the previous affinity. Thread context only.
+            int32_t SetCurrentAffinity(int32_t cpu);
             bool IsAlive(uint32_t task_id);   // exists and has not terminated
             // Free terminated tasks. Must run in normal thread context.
             void ReapZombies();
@@ -111,6 +121,7 @@ namespace kos {
             uint32_t OnTimerTick(uint32_t esp);      // CPU 0 (PIT): advances the global tick
             uint32_t OnCpuTimerTick(uint32_t esp);   // other CPUs (local APIC timer)
             uint32_t OnYieldInterrupt(uint32_t esp);
+            uint32_t OnWakeIpi(uint32_t esp);        // smp::kWakeVector
             // After an interrupt switched stacks: the previous thread may now
             // run elsewhere (or be reaped, or stopped as requested).
             void FinishSwitch();

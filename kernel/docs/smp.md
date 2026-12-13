@@ -1,8 +1,9 @@
 # Multiprocessor support in KOS
 
 KOS starts every processor the firmware lists and runs threads on all of
-them. `top` shows one meter per CPU, and programs can spread work over the
-cores with worker threads:
+them. Programs run on whichever CPU is free: several programs at once each
+get a core of their own. `top` shows one meter per CPU, and a program can
+also spread its own work over the cores with worker threads:
 
 ```
 root@kos:/# smpbench
@@ -10,6 +11,10 @@ smpbench: primes below 3000000, 4 CPU(s) online
   1 thread : 216816 primes in 2271 ms
   4 threads: 216816 primes in 599 ms  (speed-up x3.79)
 ```
+
+Programs on separate CPUs (QEMU, `-smp 4`): three `cube3d` started from
+three terminals run on CPUs 1, 2 and 3 at about 90 fps each, while CPU 0
+keeps the desktop. Before, all three shared CPU 0 with it.
 
 (QEMU with `-smp 4`. `make run`-style targets and `make docker-run` give the
 guest 4 CPUs by default: `cmake -DKOS_CPUS=N` or `make docker-run CPUS=N`
@@ -20,14 +25,32 @@ several processors, to try it.)
 
 | CPU | Runs |
 |-----|------|
-| CPU 0 (bootstrap processor) | Every legacy interrupt (PIC: timer, keyboard, mouse, disk, NIC), the kernel's own threads (desktop, shells, services, network), and worker threads when it has time |
-| CPUs 1..n-1 (application processors) | Their own idle thread (`idle-cpuN`) and worker threads created by programs |
+| CPU 0 (bootstrap processor) | Every legacy interrupt (PIC: timer, keyboard, mouse, disk, NIC), the kernel's own threads (desktop, shells, services, network), the kernel services programs call (see below), and programs when no other CPU is free |
+| CPUs 1..n-1 (application processors) | Their own idle thread (`idle-cpuN`), programs and their worker threads |
 
 Most of the kernel (window manager, terminals, file system, network stack)
 was written for a single processor, so its threads keep `cpu_affinity = 0`
-and never run on two CPUs at once. Worker threads (`kos_thread_create`) may
-run on any CPU. Moving more of the kernel to other CPUs means making each
-subsystem safe for parallel use first.
+and never run on two CPUs at once. Programs are different:
+
+- **A program runs on any CPU.** The loader sets its thread's affinity to
+  -1 while the program's code runs (loading it and cleaning up after it
+  stay on CPU 0). Its worker threads (`kos_thread_create`) also run on any
+  CPU, or on the one they ask for.
+- **Kernel services move it to CPU 0 for the call.** Entry points that use
+  single-CPU kernel code (printing, keys, files, `exec`, the network,
+  process lists, creating threads) are wrapped in `OnCpu0`
+  (`include/process/cpu0.hpp`): the thread's affinity becomes 0, it
+  yields, CPU 0 picks it up, and when the call returns its affinity is
+  restored. This also makes those calls safe from worker threads.
+- **Some calls run where the caller is.** Already safe on any CPU: the
+  clock, `sleep_ms`, CPU counts and statistics, the memory figures, the
+  program's arguments, the graphics API (`<kos/gfx.h>`, under its spinlock)
+  and the 3D renderer (`<kos/gfx3d.h>`, which only touches the caller's
+  memory). A program that mostly computes and draws therefore stays on
+  its CPU; one that prints all the time spends much of it on CPU 0.
+
+Moving more of the kernel off CPU 0 means making each subsystem safe for
+parallel use first.
 
 ## Commands
 
@@ -50,9 +73,10 @@ uint32_t kos_atomic_add(volatile uint32_t* p, uint32_t v);   // lock xadd, retur
 uint32_t kos_atomic_xchg(volatile uint32_t* p, uint32_t v);
 ```
 
-A worker runs `fn(arg)` in parallel with the program's main thread. It must
-only compute and use the atomics: printing, files and the network are not
-safe from other CPUs and stay in the main thread. Workers still running when
+A worker runs `fn(arg)` in parallel with the program's main thread. It may
+call the same services as the main thread (those that need CPU 0 take it
+there), but they all go through CPU 0 one at a time: workers should mostly
+compute. Workers still running when
 the program returns are terminated before its memory is reused.
 `kos_proc_t` reports each thread's `cpu` and `affinity`.
 
@@ -96,6 +120,16 @@ with interrupts disabled. Each CPU has its own current thread.
   account time and preempt.
 - A CPU picks the best ready thread that its affinity allows (`cpu_affinity`
   is the CPU index or -1 for any).
+- CPU 0 leaves threads that may run anywhere to the other CPUs: while one
+  of them is idle, CPU 0 does not pick such a thread, and if it is running
+  one (back from a kernel service) it hands it over at its next tick.
+- A thread whose affinity no longer allows the CPU it is on yields
+  (`Scheduler::SetCurrentAffinity`). Once off its stack (`FinishSwitch`),
+  the CPU that should take it gets a wake-up IPI (vector `0x41`) instead of
+  waiting for its next tick: CPU 0 for a kernel service, or an idle CPU for
+  a thread CPU 0 hands over. On that IPI a CPU switches if it is idle or
+  the waiting thread has a higher priority; otherwise at the end of the
+  slice.
 - `on_cpu` marks a thread that is running, or whose stack is still in use
   after a switch. Nobody else may pick it until the interrupt stub has moved
   to the next thread's stack and called `kos_int_finish()`
@@ -144,7 +178,8 @@ code (`app_ifconfig`). A `static_assert` keeps it within that space.
 | `arch/x86/hardware/cpu/smp.hpp/.cpp` | Discovery, per-CPU data, local APIC, AP start-up, spinlock |
 | `arch/x86/hardware/cpu/ap_trampoline.s` | Real-mode to protected-mode start-up code for the APs |
 | `src/process/scheduler.cpp` | Multi-CPU scheduler, `kos_int_finish` |
-| `arch/x86/hardware/interrupts/interruptstubs.s` | Re-entrant stubs, vector `0x40`, CR3 and frame hand-over on a switch |
+| `include/process/cpu0.hpp` | `Cpu0Scope` and `OnCpu0`: running a kernel service on CPU 0 |
+| `arch/x86/hardware/interrupts/interruptstubs.s` | Re-entrant stubs, vectors `0x40` (local-APIC timer) and `0x41` (wake-up IPI), CR3 and frame hand-over on a switch |
 | `src/process/timer.cpp` | `CpuTimerHandler` (AP tick) |
 | `src/lib/syscall_table_init.cpp` | `kos_cpu_*`, `kos_thread_*`, ending a program's workers |
 | `application/smpbench.c` | Parallel prime counting benchmark |

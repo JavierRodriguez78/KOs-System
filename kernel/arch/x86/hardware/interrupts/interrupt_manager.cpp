@@ -37,6 +37,7 @@ extern "C" {
     void irq_0x0C(); void irq_0x0D(); void irq_0x0E(); void irq_0x0F();
     void irq_0x31();
     void vec_0x40();
+    void vec_0x41();
 }
 
 
@@ -120,6 +121,8 @@ InterruptManager::InterruptManager(uint16_t hardwareInterruptOffset, GlobalDescr
     SetInterruptDescriptorTableEntry(hardwareInterruptOffset + IRQ_SYSTEM_CALL, CodeSegment, &irq_0x31, 0, IDT_INTERRUPT_GATE);
     // Local-APIC timer of the application processors (scheduler tick).
     SetInterruptDescriptorTableEntry(kos::arch::x86::smp::kLapicTimerVector, CodeSegment, &vec_0x40, 0, IDT_INTERRUPT_GATE);
+    // Wake-up IPI between processors (a thread waits for the target CPU).
+    SetInterruptDescriptorTableEntry(kos::arch::x86::smp::kWakeVector, CodeSegment, &vec_0x41, 0, IDT_INTERRUPT_GATE);
 
     programmableInterruptControllerMasterCommandPort.Write(PIC_ICW1_INIT_WITH_ICW4);
     programmableInterruptControllerSlaveCommandPort.Write(PIC_ICW1_INIT_WITH_ICW4);
@@ -269,7 +272,9 @@ uint32_t InterruptManager::DoHandleInterrupt(uint8_t interrupt, uint32_t esp)
     }
 #endif
 
-    const bool isLapicTimer = (interrupt == kos::arch::x86::smp::kLapicTimerVector);
+    // Local-APIC sources (timer, wake-up IPI): acknowledged with a local-APIC EOI
+    const bool isLapicTimer = (interrupt == kos::arch::x86::smp::kLapicTimerVector ||
+                               interrupt == kos::arch::x86::smp::kWakeVector);
     const bool isHwIrq = isLapicTimer ||
         (hardwareInterruptOffset <= interrupt && interrupt < hardwareInterruptOffset + IRQ_COUNT);
     if(handlers[interrupt] !=0)

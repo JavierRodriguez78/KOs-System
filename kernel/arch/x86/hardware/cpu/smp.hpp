@@ -24,6 +24,7 @@ namespace smp {
 
     constexpr uint32_t kMaxCpus = 16;
     constexpr uint8_t  kLapicTimerVector = 0x40;   // AP scheduler tick
+    constexpr uint8_t  kWakeVector       = 0x41;   // IPI: a thread is waiting for this CPU
     constexpr uint8_t  kSpuriousVector   = 0xFF;
     constexpr uint32_t kTickHz = 100;              // same rate as the PIT tick
 
@@ -85,6 +86,9 @@ namespace smp {
     uint32_t OnlineCount();                 // processors scheduling threads (>= 1)
     uint16_t GsSelector(uint32_t cpu);      // selector of a CPU's PerCpu segment
     void LapicEoi();
+    // Interrupts `cpu` (if online and not the caller) so that it looks at the
+    // ready queues now instead of at its next tick.
+    void SendWake(uint32_t cpu);
 
     // Simple spinlock that also disables interrupts on the owning CPU.
     struct SpinLock {

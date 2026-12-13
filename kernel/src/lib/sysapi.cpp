@@ -17,6 +17,7 @@
 #endif
 #include <arch/x86/hardware/pci/peripheral_component_inter_constants.hpp>
 #include <arch/x86/hardware/rtc/rtc.hpp>
+#include <process/cpu0.hpp>
 
 using namespace kos::sys;
 using namespace kos::console;
@@ -811,17 +812,18 @@ int32_t kos::sys::RunCommand(const int8_t* cmdline, int8_t* out, uint32_t out_si
 
 extern "C" void InitSysApi() {
     ApiTable* t = table();
-    t->putc = &sys_putc;
-    t->puts = &sys_puts;
-    t->hex  = &sys_hex;
-    t->listroot = &sys_listroot;
-    t->listdir = &sys_listdir;
-    t->listdir_ex = &sys_listdir_ex;
-    t->clear = &sys_clear;
+    using kos::process::OnCpu0;   // services only safe on CPU 0 (process/cpu0.hpp)
+    t->putc = &OnCpu0<&sys_putc>::Call;
+    t->puts = &OnCpu0<&sys_puts>::Call;
+    t->hex = &OnCpu0<&sys_hex>::Call;
+    t->listroot = &OnCpu0<&sys_listroot>::Call;
+    t->listdir = &OnCpu0<&sys_listdir>::Call;
+    t->listdir_ex = &OnCpu0<&sys_listdir_ex>::Call;
+    t->clear = &OnCpu0<&sys_clear>::Call;
     // IMPORTANT: follow the exact struct field order declared in headers
     // After 'clear', expose color controls, then args and paths
-    t->set_attr = &sys_set_attr;
-    t->set_color = &sys_set_color;
+    t->set_attr = &OnCpu0<&sys_set_attr>::Call;
+    t->set_color = &OnCpu0<&sys_set_color>::Call;
     // Then: get_argc, get_arg, cmdline, mkdir, chdir, cwd
     t->get_argc = &sys_get_argc;
     t->get_arg  = &sys_get_arg;
@@ -830,8 +832,8 @@ extern "C" void InitSysApi() {
     int8_t* cwdBuf = api_cwd_buf(); cwdBuf[0] = '/'; cwdBuf[1] = 0; cwdBuf[2] = 0;
     api_args()->argc = 0;
     t->cmdline  = cmdBuf;
-    t->mkdir    = &sys_mkdir;
-    t->chdir    = &sys_chdir;
+    t->mkdir = &OnCpu0<&sys_mkdir>::Call;
+    t->chdir = &OnCpu0<&sys_chdir>::Call;
     t->cwd      = cwdBuf;
     // Memory information functions
     t->get_total_frames = &sys_get_total_frames;
@@ -839,26 +841,26 @@ extern "C" void InitSysApi() {
     t->get_heap_size = &sys_get_heap_size;
     t->get_heap_used = &sys_get_heap_used;
     // Hardware helpers
-    t->pci_cfg_read = &sys_pci_cfg_read;
+    t->pci_cfg_read = &OnCpu0<&sys_pci_cfg_read>::Call;
     // New APIs
-    t->readfile = &sys_readfile;
-    t->exec = &sys_exec;
+    t->readfile = &OnCpu0<&sys_readfile>::Call;
+    t->exec = &OnCpu0<&sys_exec>::Call;
     // Process info provider for tools like 'top'
-    t->get_process_info = &sys_get_process_info;
+    t->get_process_info = &OnCpu0<&sys_get_process_info>::Call;
     // App key polling
-    t->key_poll = &sys_key_poll;
+    t->key_poll = &OnCpu0<&sys_key_poll>::Call;
     // Date/time API
-    t->get_datetime = &sys_get_datetime;
+    t->get_datetime = &OnCpu0<&sys_get_datetime>::Call;
     // Battery API
-    t->get_battery_percent = &sys_get_battery_percent;
+    t->get_battery_percent = &OnCpu0<&sys_get_battery_percent>::Call;
     // File rename/move
-    t->rename = &sys_rename;
+    t->rename = &OnCpu0<&sys_rename>::Call;
     // Networking: socket enumeration (stub)
-    t->net_list_sockets = &sys_net_list_sockets;
+    t->net_list_sockets = &OnCpu0<&sys_net_list_sockets>::Call;
     // Directory enumeration
-    t->enumdir = &sys_enumdir;
+    t->enumdir = &OnCpu0<&sys_enumdir>::Call;
     // Writing and deleting files (refused under /bin)
-    t->writefile = &sys_writefile;
-    t->remove = &sys_remove;
-    t->run = &sys_run;
+    t->writefile = &OnCpu0<&sys_writefile>::Call;
+    t->remove = &OnCpu0<&sys_remove>::Call;
+    t->run = &OnCpu0<&sys_run>::Call;
 }

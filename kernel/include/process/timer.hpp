@@ -53,6 +53,16 @@ namespace kos {
             virtual uint32_t HandleInterrupt(uint32_t esp) override;
         };
 
+        // Wake-up IPI (smp::kWakeVector): another CPU left a thread that only
+        // this CPU may run, or this CPU is idle and there is work.
+        class WakeIpiHandler : public InterruptHandler {
+        private:
+            Scheduler* scheduler;
+        public:
+            WakeIpiHandler(InterruptManager* interrupt_manager, Scheduler* sched);
+            virtual uint32_t HandleInterrupt(uint32_t esp) override;
+        };
+
         // Timer interrupt handler for scheduling
         class SchedulerTimerHandler : public InterruptHandler {
         private:

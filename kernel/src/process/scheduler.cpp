@@ -137,10 +137,20 @@ void Scheduler::AddToReadyQueue(Thread* task) {
 Thread* Scheduler::PeekHighestPriorityTask(Thread* exclude, uint32_t cpu) const {
     for (int priority = 0; priority < 5; priority++) {
         for (Thread* t = ready_queues[priority]; t; t = t->next) {
-            if (t != exclude && !t->on_cpu && CanRunOn(t, cpu)) return t;
+            if (t != exclude && !t->on_cpu && CanRunOn(t, cpu) && !LeaveForOtherCpu(t, cpu)) return t;
         }
     }
     return nullptr;
+}
+
+int32_t Scheduler::IdleOtherCpu(uint32_t cpu) const {
+    const uint32_t n = smp::OnlineCount();
+    for (uint32_t i = 0; i < n; ++i) {
+        if (i == cpu || !smp::g_cpus[i].online) continue;
+        const Thread* t = current_task[i];
+        if (!t || t == smp::g_cpus[i].idle) return (int32_t)i;
+    }
+    return -1;
 }
 
 bool Scheduler::HasOtherReadyTask() const {
@@ -268,7 +278,17 @@ void Scheduler::FinishSwitch() {
         zombie_tasks = t;
     }
     t->on_cpu = 0;
+    // Now that others may take it: tell the CPU that should, so it does not
+    // wait for its next tick (a thread moving to CPU 0 for a kernel service,
+    // or a free thread CPU 0 hands to an idle CPU).
+    int32_t wake = -1;
+    if (t->state == TASK_READY) {
+        const uint32_t cpu = c.index;
+        if (t->cpu_affinity >= 0 && (uint32_t)t->cpu_affinity != cpu) wake = t->cpu_affinity;
+        else if (t->cpu_affinity < 0 && cpu == 0) wake = IdleOtherCpu(cpu);
+    }
     Unlock(f);
+    if (wake >= 0) smp::SendWake((uint32_t)wake);
 }
 
 bool Scheduler::CanSwitchNow() const {
@@ -298,7 +318,8 @@ uint32_t Scheduler::Preempt(uint32_t cpu, uint32_t esp) {
     Thread* candidate = PeekHighestPriorityTask(cur, cpu);
     if (!candidate) return esp;
 
-    const bool must_leave = cur->kill_pending || cur->suspend_pending || !CanRunOn(cur, cpu);
+    const bool must_leave = cur->kill_pending || cur->suspend_pending || !CanRunOn(cur, cpu) ||
+                            LeaveForOtherCpu(cur, cpu);
     const bool higher = (int)candidate->priority < (int)cur->priority;
     if (!must_leave && !higher && cur->time_slice > 0) return esp;
 
@@ -322,6 +343,27 @@ uint32_t Scheduler::OnCpuTimerTick(uint32_t esp) {
     if (!scheduling_enabled) return esp;
     uint32_t f = Lock();
     esp = Preempt(smp::CurrentCpu(), esp);
+    Unlock(f);
+    return esp;
+}
+
+// Another CPU asked this one to look at the ready queues: switch now if the
+// thread it runs is the idle thread, must leave, or is less important than
+// the waiting one. Equal priorities wait for the end of the slice.
+uint32_t Scheduler::OnWakeIpi(uint32_t esp) {
+    if (!scheduling_enabled) return esp;
+    const uint32_t cpu = smp::CurrentCpu();
+    uint32_t f = Lock();
+    Thread* cur = current_task[cpu];
+    smp::PerCpu& c = smp::g_cpus[cpu];
+    if (cur && c.irq_depth <= 1) {
+        Thread* next = PeekHighestPriorityTask(cur, cpu);
+        if (next && (cur == c.idle || (int)next->priority < (int)cur->priority ||
+                     !CanRunOn(cur, cpu) || LeaveForOtherCpu(cur, cpu))) {
+            RemoveFromReadyQueues(next);
+            esp = SwitchTo(next, esp, cpu);
+        }
+    }
     Unlock(f);
     return esp;
 }
@@ -572,6 +614,20 @@ bool Scheduler::SetTaskPriority(uint32_t task_id, ThreadPriority new_priority) {
     if (queued) AddToReadyQueue(task);
     Unlock(f);
     return true;
+}
+
+int32_t Scheduler::SetCurrentAffinity(int32_t cpu) {
+    if (cpu < 0) cpu = -1;
+    const uint32_t f = Lock();
+    Thread* self = current_task[smp::CurrentCpu()];
+    if (!self) { Unlock(f); return cpu; }
+    const int32_t prev = self->cpu_affinity;
+    self->cpu_affinity = (int8_t)cpu;
+    Unlock(f);
+    // Off a CPU it may not use: yield until another CPU takes it (the switch
+    // wakes that CPU; see FinishSwitch). Not possible inside an interrupt.
+    while (!CanRunOn(self, smp::CurrentCpu()) && CanSwitchNow()) Yield();
+    return prev;
 }
 
 bool Scheduler::SetTaskAffinity(uint32_t task_id, int32_t cpu) {
