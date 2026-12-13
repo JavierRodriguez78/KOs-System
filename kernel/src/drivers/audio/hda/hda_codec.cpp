@@ -2,6 +2,7 @@
 // No kernel dependencies: the host tests build this file too.
 
 #include <drivers/audio/hda/hda_codec.hpp>
+#include <drivers/audio/hda/hda_text.hpp>
 
 namespace kos { namespace drivers { namespace audio { namespace hda {
 
@@ -213,30 +214,7 @@ const char* ConnectivityName(uint32_t cfg) {
 
 namespace {
 
-class Line {
-public:
-    Line() { buf_[0] = 0; }
-    Line& S(const char* s) { while (*s && len_ < kCap) buf_[len_++] = *s++; buf_[len_] = 0; return *this; }
-    Line& C(char ch) { if (len_ < kCap) buf_[len_++] = ch; buf_[len_] = 0; return *this; }
-    Line& U(uint32_t v) {
-        char t[11]; int n = 0;
-        do { t[n++] = (char)('0' + v % 10); v /= 10; } while (v);
-        while (n) C(t[--n]);
-        return *this;
-    }
-    Line& H(uint32_t v, int digits) {
-        static const char k[] = "0123456789abcdef";
-        S("0x");
-        for (int i = digits - 1; i >= 0; --i) C(k[(v >> (4 * i)) & 0xF]);
-        return *this;
-    }
-    const char* Str() const { return buf_; }
-    bool Empty() const { return len_ == 0; }
-private:
-    static constexpr uint32_t kCap = 191;
-    char buf_[kCap + 1];
-    uint32_t len_ = 0;
-};
+using Line = TextLine;
 
 void Rates(Line& l, uint32_t pcm) {
     static const uint32_t rates[12] = {8000, 11025, 16000, 22050, 32000, 44100, 48000, 88200, 96000, 176400, 192000, 384000};
