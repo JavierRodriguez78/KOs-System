@@ -159,6 +159,12 @@ target_compile_options(gfx_abi_check PRIVATE -std=c11 -Wall -Wextra -Werror)
 add_library(gfx3d_example OBJECT ${KOS_ROOT_DIR}/tests/gfx3d_example.c)
 target_include_directories(gfx3d_example PRIVATE ${KOS_INCLUDE_DIR})
 target_compile_options(gfx3d_example PRIVATE -std=c11 -Wall -Wextra -Werror)
+# Audio ABI (<kos/audio.h>): layout checks and a minimal program, compiled
+# only (the service behind it comes later; see kernel/docs/audio_api.md).
+add_library(audio_abi_check OBJECT ${KOS_ROOT_DIR}/tests/audio_abi_check.c
+                                   ${KOS_ROOT_DIR}/tests/audio_example.c)
+target_include_directories(audio_abi_check PRIVATE ${KOS_INCLUDE_DIR})
+target_compile_options(audio_abi_check PRIVATE -std=c11 -Wall -Wextra -Werror)
 
 # libgfx3d: the CPU 3D renderer programs link with (kernel/docs/gfx3d.md);
 # add_app(NAME GFX3D) links it into a program. Built with the applications'
