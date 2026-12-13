@@ -29,6 +29,8 @@ Stream DMA comes next (#32). The programming interface is in
 | `include/drivers/audio/hda/hda_stream.hpp`, `src/drivers/audio/hda/hda_stream.cpp` | Output stream: BDL, ring, position, underruns, interrupt, stop. No kernel dependencies |
 | `src/drivers/audio/hda/hda_pcm.cpp` | Kernel side of playback: DMA pages, spin lock, IRQ handler, blocking output, `hdatone` |
 | `tests/hda/test_hda_stream.cpp` | Host tests of the stream against a simulated DMA engine |
+| `include/drivers/qemu/fw_cfg.hpp`, `src/drivers/qemu/fw_cfg.cpp` | QEMU fw_cfg reader: named files the host passes to the guest |
+| `../tools/audio_test.py` | Boots KOs headless with audio to a WAV and checks the tone |
 
 `HdaDriver` is registered in `InitDrivers` next to the network drivers, and
 `Activate()` runs with the others during hardware stage 2.
@@ -397,6 +399,92 @@ The WAV of three 3-second tones (440, 1000 and 440 Hz) plus the forced stall
 measures exactly those frequencies. Its only discontinuities are at the
 changes between tones and at the edges of the stall. The 400 ms stall leaves
 256 ms of silence: the stall minus the buffered ring.
+
+## Audio in QEMU (#33)
+
+Audio is opt-in everywhere. Normal runs have no sound card and boot as
+before.
+
+**CMake targets.** The `KOS_AUDIO` cache variable adds an Intel HDA
+controller with an `hda-duplex` codec to every `qemu*` target:
+
+| `-DKOS_AUDIO=` | Effect |
+|---|---|
+| `off` (default) | no audio device |
+| `wav` | output written to `<build>/kos-audio.wav`: headless, no host sound needed |
+| `none` | output discarded (exercises the driver only) |
+| `pa`, `pipewire`, `alsa`, `sdl`, `coreaudio`, `dsound` | played through that host backend, to listen locally |
+
+```
+cmake -S . -B <build> -DKOS_AUDIO=pa     # then: cmake --build <build> --target qemu
+```
+
+To listen, log in and run `hdatone 440 2000` in a terminal. On WSL use
+`pa`: WSLg provides a PulseAudio server.
+
+**Docker.** `make docker-run AUDIO=wav` writes `output/kos-audio.wav`. The
+WAV header is completed when QEMU exits, on `make docker-stop`. Add
+`AUDIO_TEST=440:1000` to have KOs play a tone at boot. `AUDIO=none` gives
+the device without output.
+
+noVNC carries only the screen, not the sound. To hear KOs, run QEMU on the
+host with a host backend.
+
+**Self-test.** When QEMU passes
+`-fw_cfg name=opt/kos/audiotest,string=<hz>:<ms>[:<stall_ms>]`, KOs:
+
+1. waits one second after multitasking starts;
+2. plays that tone once in a thread of its own, the same way `hdatone` does
+   (same sine table, phase starting at 0, so the output is deterministic);
+3. logs `audiotest: ...` lines on the serial port, ending with
+   `audiotest: done ok` or `audiotest: done FAILED`.
+
+QEMU splits option values at commas, hence the colons. Without that
+fw_cfg file nothing happens. fw_cfg is read at ports `0x510`/`0x511`; on
+hardware that is not QEMU the signature does not match and nothing is read.
+
+**Automatic check.** Two ways to run it:
+
+```
+cmake --build <build> --target audio-test
+python3 tools/audio_test.py run [--hz 440] [--ms 1000] [--stall 0] [--iso ...] [--out DIR]
+python3 tools/audio_test.py check FILE.wav [--hz ...] [--ms ...]
+```
+
+`run` boots the ISO with `-display none`, Intel HDA, the `wav` backend and
+the fw_cfg file. It waits for `audiotest: done` (300 s at most), stops QEMU
+with SIGTERM so the WAV is closed, and checks the WAV:
+
+- it is not silent (peak ≥ 1000);
+- the frequency, from rising zero crossings, is within 1 %;
+- the non-silent duration is within 5 %;
+- with `--stall`, there is a silent gap;
+- KOs said `done ok`.
+
+The exit status is 0 on pass, 1 on a failed check, and 2 on a usage or
+QEMU error. Only the Python standard library is needed.
+
+The run takes about 11 s:
+
+```
+kos: audiotest: start 440 Hz, 1000 ms, stall 0 ms
+kos: hdatone: 440 Hz, 1000 ms at 48000 Hz: 48000 frames written, 48341 played, 978 ms
+kos: ring 8 x 1024 frames, 5 wraps, 47 irqs, 0 underruns, 0 fifo errors, 0 descriptor errors
+kos: drained, stopped, ring freed, longest writer wait 32 ms
+kos: audiotest: done ok
+wav: .../audio.wav, 44100 Hz, 42649 frames (967 ms)
+wav: peak 12000, 440.00 Hz, 967 ms of sound in 1 segment(s)
+audio test: PASS
+```
+
+QEMU's `wav` backend resamples to 44.1 kHz. It also loses the last ~30 ms
+that are still in its mixing buffer when the stream stops: 1000 ms measures
+967–970 ms, and 3000 ms measures 2974 ms. `--stall 400` gives one underrun
+and a 256 ms gap.
+
+The checker was also run against wrong expectations and failed each one as
+it should: 450 Hz, 1200 ms, and a silent file. With the fw_cfg file but no
+HDA card, KOs logs `done FAILED` and keeps running.
 
 ## Testing
 

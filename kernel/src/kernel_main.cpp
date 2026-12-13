@@ -6,6 +6,7 @@
 #include <drivers/driver.hpp>
 #include <drivers/keyboard/keyboard.hpp>
 #include <drivers/keyboard/keyboard_driver.hpp>
+#include <drivers/audio/hda/hda_driver.hpp>
 #include <drivers/mouse/mouse_driver.hpp>
 #include <drivers/vga/vga.hpp>
 #include <drivers/net/rtl8139/rtl8139.hpp>
@@ -225,6 +226,8 @@ extern "C" void kernelMain(const void* multiboot_structure, uint32_t multiboot_m
     kos::arch::x86::smp::StartAps();
     // Services start before the thread manager: give networkd its thread now.
     kos::services::NetworkManagerService::StartWorker();
+    // Opt-in audio self-test (QEMU fw_cfg opt/kos/audiotest); no-op otherwise
+    kos::drivers::audio::hda::HdaDriver::StartSelfTest();
     // Now that multitasking is active, use a single ServiceManager tick driver per mode:
     // - Graphics mode: main kernel loop (reliable and already confirmed running)
     // - Text mode: background service-manager thread

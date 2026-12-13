@@ -118,6 +118,8 @@ Pass them on the command line, for example `make docker-run VGA=std MEM=1024`.
 | `NET` | `user` | `tap` uses a routed NAT instead of QEMU user-mode networking, so `traceroute` shows real hops (needs `NET_ADMIN` and `/dev/net/tun`). |
 | `PERSIST` | `0` | `1` keeps the data disk in the Docker volume `kos-data`, so files survive restarts. With `0` every run starts from a clean disk. |
 | `KVM` | `0` | `1` passes `/dev/kvm` to QEMU. Experimental: boot currently hangs in the e1000 driver under KVM, so TCG is the default. |
+| `AUDIO` | `off` | `wav` adds an Intel HD Audio card whose output is written to `output/kos-audio.wav` (complete after `make docker-stop`); `none` adds the card and discards its output. noVNC carries no sound. |
+| `AUDIO_TEST` | (empty) | `<hz>:<ms>`, for example `440:1000`: KOs plays that tone once at boot (for checking the WAV). |
 | `NOVNC_PORT` | `6080` | Host port for the browser client. |
 | `VNC_PORT` | `5900` | Host port for VNC clients. |
 | `IMAGE` / `CONTAINER` | `kos-system` / `kos` | Image and container names. |
@@ -169,6 +171,8 @@ This produces:
 | `diskimg` | 128 MB FAT32 `disk.img` populated from `disk/`. |
 | `vdi` | VirtualBox disk converted from `disk.img`. |
 | `docs` | Doxygen API documentation (needs `doxygen` and `graphviz`). |
+| `hda_tests` | Host tests of the HD Audio driver (reset, codecs, output route, DMA stream) with ASan/UBSan. |
+| `audio-test` | Boots the ISO headless with Intel HDA writing to a WAV, has KOs play a 440 Hz tone and checks its frequency and duration ([`tools/audio_test.py`](tools/audio_test.py)). |
 | `gfx3d_tests` | Builds and runs the host tests of the 3D renderer (rasterizer, pipeline, depth, textures) with ASan/UBSan, after checking that the i386 library needs no libgcc. |
 
 ## Running in QEMU
@@ -190,6 +194,8 @@ cmake --build build --target qemu-gtk
 | `debug` / `gdb` | SDL window | Start halted with a GDB stub; `gdb` also attaches GDB. |
 
 QEMU gets 4 CPUs by default; change it with `cmake -S . -B build -DKOS_CPUS=8` (1 to 16).
+
+Audio is off by default. `-DKOS_AUDIO=pa` (or `pipewire`, `alsa`, `sdl`) adds an Intel HD Audio card played through that host backend; `-DKOS_AUDIO=wav` writes its output to `build/kos-audio.wav` instead. Try it with `hdatone 440 2000` in a KOs terminal. See [`kernel/docs/audio_hda.md`](kernel/docs/audio_hda.md).
 
 The GRUB menu offers three entries: **graphic mode** (default), **graphic mode (debug)** and **text mode**.
 
