@@ -2,7 +2,8 @@
 
 Status: **the 2D API is complete (#5–#9)**: windows open and close,
 frames are presented, and keyboard, focus and close events are delivered.
-`gfxdemo` shows it working. The CPU 3D renderer (#10–#15) comes next.
+`gfxdemo` shows it working. The CPU 3D renderer built on top of it is
+described in [gfx3d.md](gfx3d.md) (#10–#15).
 Tracking issue: #4.
 
 An ELF32 program opens a window, draws into a pixel buffer it owns, hands the
