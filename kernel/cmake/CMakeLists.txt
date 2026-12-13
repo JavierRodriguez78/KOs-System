@@ -152,6 +152,11 @@ target_compile_definitions(app_support_objs PRIVATE KOS_BUILD_APPS=1)
 add_library(gfx_abi_check OBJECT ${KOS_ROOT_DIR}/tests/gfx_abi_check.c)
 target_include_directories(gfx_abi_check PRIVATE ${KOS_INCLUDE_DIR})
 target_compile_options(gfx_abi_check PRIVATE -std=c11 -Wall -Wextra -Werror)
+# Minimal 3D renderer example (<kos/gfx3d.h>), compiled only: keeps the
+# header usable from C with the applications' flags.
+add_library(gfx3d_example OBJECT ${KOS_ROOT_DIR}/tests/gfx3d_example.c)
+target_include_directories(gfx3d_example PRIVATE ${KOS_INCLUDE_DIR})
+target_compile_options(gfx3d_example PRIVATE -std=c11 -Wall -Wextra -Werror)
 
 function(add_app NAME)
     # C apps by default
