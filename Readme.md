@@ -71,10 +71,11 @@ It is not intended for production use. It is meant to be read, run, broken and i
 - Built-in apps: **IDE** for C programs, **process monitor** (per-CPU meters, sortable thread list, end/stop/resume/priority), hardware dashboard, file browser and clock.
 - Desktop widgets: CPU/memory load with history graphs, and network status (interface, link, DHCP/static, IP/prefix, gateway, MAC and DNS).
 - Graphical terminal with scrollback (PageUp/PageDown).
+- Graphics API for programs, `<kos/gfx.h>`: ELF programs open their own windows, present XRGB8888 frames and read keyboard, focus and close events (try `gfxdemo`).
 
 ### Shell and userland
 - Shell with the same prompt and commands in text and graphics mode; system commands run in their own threads.
-- Userland programs: `ls`, `cat`, `echo`, `pwd`, `cd`, `mkdir`, `mv`, `rm`, `tree`, `free`, `date`, `top` (htop-like, per-CPU), `lscpu`, `lshw`, `ifconfig`, `ping`, `traceroute`, `ss`, `smpbench`, `reboot`, `shutdown` and more.
+- Userland programs: `ls`, `cat`, `echo`, `pwd`, `cd`, `mkdir`, `mv`, `rm`, `tree`, `free`, `date`, `top` (htop-like, per-CPU), `lscpu`, `lshw`, `ifconfig`, `ping`, `traceroute`, `ss`, `smpbench`, `gfxdemo`, `reboot`, `shutdown` and more.
 - **`kcc`**, a C compiler that runs inside KOs and writes ELF programs, and **`ide`**, a text-mode editor that compiles and runs them.
 - Kernel services: user accounts and login, journal, network manager (IPv4, ARP, ICMP, UDP, DNS), init daemon with `services.cfg`.
 
@@ -232,7 +233,18 @@ root@kos:/home# ide hola.c          # editor: F5 compiles, F9 runs
 
 The desktop **IDE** (launcher, or open a `.c` file from the file browser) does the same in a window: **Compile** (F5) shows the errors and jumps to the first one, **Run** (F9) runs the program in a terminal. Examples live in `/home/examples`. `/bin` is reserved for system programs. See [kcc](kernel/docs/kcc.md).
 
-Further reading: [programs and their memory](kernel/docs/processes.md), [multiprocessor support](kernel/docs/smp.md), [desktop apps](kernel/docs/desktop_apps.md), [kcc and the IDE](kernel/docs/kcc.md), [networking](kernel/docs/networking.md), [user management](kernel/docs/user_management.md) and [boot stages](kernel/docs/boot_stages.md).
+### Graphical programs
+
+Programs built with the project's toolchain can open windows through `<kos/gfx.h>` ([graphics API](kernel/docs/gfx_api.md)). On the desktop, run the demo from a terminal:
+
+```text
+root@kos:/# gfxdemo          # one 320x200 window
+root@kos:/# gfxdemo 2        # two windows, to try focus changes
+```
+
+Hold an arrow key to move the square of the focused window; <kbd>Esc</kbd> or the close button closes a window. In text mode the demo says it needs the graphical desktop.
+
+Further reading: [programs and their memory](kernel/docs/processes.md), [multiprocessor support](kernel/docs/smp.md), [desktop apps](kernel/docs/desktop_apps.md), [kcc and the IDE](kernel/docs/kcc.md), [graphics API](kernel/docs/gfx_api.md), [networking](kernel/docs/networking.md), [user management](kernel/docs/user_management.md) and [boot stages](kernel/docs/boot_stages.md).
 
 ## Debugging
 
