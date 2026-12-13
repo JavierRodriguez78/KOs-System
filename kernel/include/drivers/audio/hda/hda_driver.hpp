@@ -8,6 +8,12 @@
 #include <drivers/driver.hpp>
 #include <drivers/audio/hda/hda_controller.hpp>
 #include <drivers/audio/hda/hda_codec.hpp>
+#include <drivers/audio/hda/hda_path.hpp>
+#include <drivers/audio/hda/hda_stream.hpp>
+
+namespace kos { namespace arch { namespace x86 { namespace hardware { namespace interrupts {
+class InterruptManager;
+}}}}}
 
 namespace kos { namespace drivers { namespace audio { namespace hda {
 
@@ -26,6 +32,10 @@ struct ControllerInfo {
 
 class HdaDriver : public kos::drivers::Driver {
 public:
+    // The interrupt manager is used only when a controller with an output
+    // route is found: then the stream's IRQ line is claimed.
+    explicit HdaDriver(kos::arch::x86::hardware::interrupts::InterruptManager* interrupts);
+
     // Scans PCI, maps the registers and resets the controller. Without a
     // controller it only logs that there is none.
     void Activate() override;
@@ -41,8 +51,35 @@ public:
     // How commands reach the codecs, or nullptr when they do not answer.
     // Not thread-safe: today only the boot thread sends commands.
     static CommandTransport* Commands();
-    // Controller, transport and codec topology as text (the "hdainfo" command)
+    // The analog output route, set up and muted at boot; nullptr when none.
+    static const OutputPath* Output();
+    // Unmute when a stream starts, mute when it stops (#32). Not thread-safe.
+    static CmdStatus SetOutputMuted(bool muted);
+    // Controller, transport, codec topology and output route as text (the "hdainfo" command)
     static void Describe(LineSink sink, void* ctx);
+
+    // PCM output inside the kernel (#32): S16LE stereo at Output()->rate.
+    // One stream at a time; callers serialise (programs get streams in #34).
+    // Open the stream (muted, not running).
+    static bool OutputOpen();
+    // Blocking write: starts the stream once the ring is full, then waits for
+    // room. Returns the frames taken; fewer when the stream fails or makes no
+    // progress for 500 ms.
+    static uint32_t OutputWrite(const int16_t* samples, uint32_t frames);
+    // Play what was written (starting if needed) and wait until it has played.
+    static bool OutputDrain();
+    // Mute, stop the DMA engine (confirmed) and free the ring.
+    static StopResult OutputClose();
+    static StreamStats OutputStats();
+    // The "hdatone" test: a sine for `ms`; with stall_ms, the writer stops
+    // half-way for that long (underrun). Reports through sink.
+    static bool PlayTone(uint32_t freq, uint32_t ms, uint32_t stall_ms, LineSink sink, void* ctx);
+
+    static kos::arch::x86::hardware::interrupts::InterruptManager* Interrupts();
+    static RegisterIo* Io();
+
+private:
+    static void SetupInterrupt();
 };
 
 }}}} // namespace

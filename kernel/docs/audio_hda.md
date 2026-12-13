@@ -5,9 +5,11 @@ The first stages of the HD Audio driver:
 - **#29.** The kernel finds the controller on PCI, maps its registers, reads
   what it can do and resets it to a known state.
 - **#30.** It then talks to the codecs and reads their topology.
+- **#31.** It picks an analog output and sets up a route from a DAC to it,
+  muted.
 
-The output path and stream DMA come later (#31, #32). The programming
-interface is in [audio_api.md](audio_api.md).
+Stream DMA comes next (#32). The programming interface is in
+[audio_api.md](audio_api.md).
 
 ## Files
 
@@ -19,7 +21,14 @@ interface is in [audio_api.md](audio_api.md).
 | `include/drivers/audio/hda/hda_command.hpp`, `src/drivers/audio/hda/hda_command.cpp` | Command transports: CORB/RIRB and the immediate interface. No kernel dependencies |
 | `include/drivers/audio/hda/hda_codec.hpp`, `src/drivers/audio/hda/hda_codec.cpp` | Codec enumeration and its text description. No kernel dependencies |
 | `tests/hda/test_hda_reset.cpp` | Host tests of the reset against a simulated controller |
+| `include/drivers/audio/hda/hda_path.hpp`, `src/drivers/audio/hda/hda_path.cpp` | Output route: choice, search, programming, mute/unmute. No kernel dependencies |
+| `include/drivers/audio/hda/hda_text.hpp` | The fixed-size text line the diagnostics are built with |
+| `tests/hda/fake_hda.hpp` | Simulated controller and codecs shared by the host tests |
+| `tests/hda/test_hda_path.cpp` | Host tests of the output route |
 | `tests/hda/test_hda_codec.cpp` | Host tests of the transports and enumeration against a simulated controller and codecs |
+| `include/drivers/audio/hda/hda_stream.hpp`, `src/drivers/audio/hda/hda_stream.cpp` | Output stream: BDL, ring, position, underruns, interrupt, stop. No kernel dependencies |
+| `src/drivers/audio/hda/hda_pcm.cpp` | Kernel side of playback: DMA pages, spin lock, IRQ handler, blocking output, `hdatone` |
+| `tests/hda/test_hda_stream.cpp` | Host tests of the stream against a simulated DMA engine |
 
 `HdaDriver` is registered in `InitDrivers` next to the network drivers, and
 `Activate()` runs with the others during hardware stage 2.
@@ -211,6 +220,184 @@ QEMU's `hda-micro` codec gives the same layout as `hda-duplex`, with
 `speaker` and `mic-in` pins. `-device intel-hda` with no codec logs
 `hda: no codec on the link`.
 
+## Output route (#31)
+
+The route is found from the topology read in #30. No node number of any
+particular codec appears in the code.
+
+**Pin choice.** Only pins that meet all of these are candidates:
+
+- they can drive an output;
+- they are not digital;
+- their configuration default does not say "no physical connection";
+- they have at least one input.
+
+Candidates are tried in this order:
+
+1. by default device: line-out, then speaker, then headphones, then other
+   outputs, then jacks whose default use is an input;
+2. then by association;
+3. then by sequence;
+4. then by node number.
+
+**Route.** A breadth-first search goes from the pin through mixers and
+selectors to a DAC. It finds the shortest route, at most 5 widgets including
+the pin and the DAC; ties go to the earlier connection. A DAC is usable if it
+is analog and stereo, and supports PCM with 16-bit samples at 48 kHz, or at
+44.1 kHz when 48 kHz is missing. The format word (`0x0011` for 48 kHz 16-bit
+stereo) is the same one `SDnFMT` will take in #32.
+
+**When nothing is usable,** the log says why, pin by pin. For a pin, it says
+whether it is input only, digital, not connected, or has no route. Each DAC
+the search reached but could not use gets a line of its own:
+
+```
+hda.output: codec 0, pins by preference:
+  pin 0x05 line-out/jack: no route to a usable DAC within 5 widgets
+    dac 0x02 reachable but unusable: digital
+    dac 0x03 reachable but unusable: mono
+  pin 0x06 spdif-out/jack: digital
+hda: no codec has a usable analog output: audio unavailable
+```
+
+The first codec, in address order, that has a route is used.
+
+**Programming.** `ConfigurePath` does the following:
+
+1. Powers the function group to D0. It polls for the actual state at most 64
+   times, then gives a warning instead of waiting longer.
+2. Powers the route's widgets that have their own power control.
+3. Sets the DAC's format, and stream tag 0, so the DAC is not attached to any
+   stream until #32.
+4. Selects the route's input on selectors, and on pins with several inputs.
+5. Mutes every input of the route's mixers. Inputs that are not on the route
+   stay muted for good.
+6. Sets the route's amplifiers to 0 dB (their offset step), but muted.
+7. Disables the pin's output.
+8. Turns on the external amplifier (EAPD) when the pin has one. The route is
+   still muted.
+
+**Read-back.** It then reads back the format, the selections, the amplifiers
+and the pin control. A value the codec did not keep is reported as a warning,
+not an error.
+
+**QEMU and pin control.** QEMU refuses to change pin control (it always reads
+`0x40`), so in QEMU the silence comes from the DAC's muted amplifier, which
+QEMU does honour:
+
+```
+  pin 0x03 line-out/jack: chosen
+    warning: pin control of 0x03 reads 0x0040, expected 0x0000
+output: codec 0 pin 0x03 line-out <- 0x02 audio-out, 48000 Hz 16-bit stereo (format 0x0011), muted (pin always enabled: silenced by the amps)
+```
+
+If the pin stays enabled and no amplifier on the route can mute, the route
+could not be kept silent. `ConfigurePath` then fails with `CannotSilence`, and
+the driver does not use that route.
+
+**Mute and unmute.** `SetPathMuted` (`HdaDriver::SetOutputMuted`) is for
+starting and stopping a stream (#32). Neither direction makes an intermediate
+step audible:
+
+- **Unmuting:** enable the pin output first (plus headphone drive on headphone
+  pins), then unmute the amplifiers at 0 dB.
+- **Muting:** mute the amplifiers first, then disable the pin.
+
+`hdainfo` shows the route and whether it is muted.
+
+**Limitations.** These are not promises of universal compatibility:
+
+- Codecs that need vendor verbs, coefficients or GPIO, for example to power
+  an external amplifier, will set up a route but stay silent.
+- Only one output is driven. A laptop with a speaker and a headphone jack gets
+  the speaker, because jack detection is not done.
+- The search goes through 3 mixers or selectors at most.
+- Only stereo DACs with 16-bit samples at 44.1 or 48 kHz are used.
+
+## PCM playback (#32)
+
+`OutputStream` drives one output stream descriptor: the first output one
+(index `ISS`, 4 in QEMU) with stream tag 1. The DAC is told the tag with
+`SET_CONVERTER_STREAM (1 << 4)` when the stream opens, and 0 when it closes.
+
+**Memory.** A ring of 8 periods of 1024 frames (S16LE stereo, 4 KiB each,
+170 ms at 48 kHz) plus one page for the BDL. 4 periods were tried first and
+were not enough: in QEMU a 2 ms sleep of the writer sometimes takes 60–80 ms
+to return, more than the 3 writable periods (64 ms) of a 4-period ring. Every page is a 4 KiB-aligned
+heap page, so the 128-byte alignment of the BDL and buffers holds. Pages are
+zeroed before the controller sees them. Every BDL entry has IOC set, so
+there is one interrupt per period.
+
+**Position.** `played_` and `written_` count bytes since the start in 64 bits.
+LPIB is read under the lock (in the IRQ, and in every call of the writer)
+and its change, modulo the ring, is added to `played_`. A missed interrupt
+costs nothing as long as someone reads LPIB within one ring. The writer may
+fill up to one ring ahead of the period being played; every period the
+controller has finished is zeroed.
+
+**Underrun.** The controller fetches up to `SD_FIFOS` bytes past LPIB, so
+`played_ + FIFOS` is what it has already taken. When the writer is behind
+that point:
+
+- the periods it has not filled were zeroed, so silence plays, never stale
+  data;
+- the stream counts one underrun per gap and records where the first one
+  happened;
+- writing resumes at the first period boundary past the FIFO. Late samples
+  are not played late forever, and none disappear into the FIFO.
+
+After `EndOfData` (draining), running out is the end, not an underrun.
+
+**Interrupt.** One handler on the controller's PCI IRQ line, registered only
+when an output route exists. Under the spin lock it:
+
+- acknowledges the stream status;
+- counts FIFO errors;
+- updates the position and clears finished periods.
+
+There is no allocation, mixing or logging in it. A descriptor error stops
+the stream and puts it in `Error`; the writer then gets nothing more
+accepted.
+
+**Stop.** In order:
+
+1. Mute: the amplifiers, then the pin.
+2. Clear `RUN` and the stream's interrupt enables, then wait up to 10 ms for
+   `RUN` to read 0.
+3. If it does not, try a stream reset (`StoppedByReset`).
+4. If the engine is still running, the ring is never freed (`NotStopped`,
+   quarantined): memory the controller may still read is never returned to
+   the heap.
+
+**API.** `HdaDriver::OutputOpen`, `OutputWrite` (blocking, starts the
+stream when the ring is full), `OutputDrain`, `OutputClose` and
+`OutputStats`. When the stream makes no progress for 500 ms, the blocking
+calls give up instead of hanging. One stream at a time; programs get their
+own streams in #34.
+
+**`hdatone [hz] [ms] [stall_ms]`** plays a sine from a 256-entry table with a
+32-bit phase accumulator. With `stall_ms` the writer sleeps half-way, which
+forces an underrun. In QEMU (`hda-duplex`, captured with
+`-audiodev wav,...`):
+
+```
+hdatone: 440 Hz, 3000 ms at 48000 Hz: 144000 frames written, 144155 played, 2938 ms
+  ring 8 x 1024 frames, 17 wraps, 140 irqs, 0 underruns, 0 fifo errors, 0 descriptor errors
+  drained, stopped, ring freed, longest writer wait 62 ms
+hdatone: 440 Hz, 2000 ms at 48000 Hz: 96000 frames written, 108529 played, 2216 ms, 12288 silent frames from frame 48170
+  ring 8 x 1024 frames, 13 wraps, 105 irqs, 1 underruns, 0 fifo errors, 0 descriptor errors
+  drained, stopped, ring freed, longest writer wait 63 ms
+```
+
+The second run is `hdatone 440 2000 400`. "longest writer wait" is the
+longest a 2 ms sleep of the writer actually took: the scheduling latency the
+ring has to cover.
+
+The WAV of three 3-second tones (440, 1000 and 440 Hz) plus the forced stall
+measures exactly those frequencies. Its only discontinuities are at the
+changes between tones and at the edges of the stall. The 400 ms stall leaves
+256 ms of silence: the stall minus the buffered ring.
+
 ## Testing
 
 Host tests (with AddressSanitizer and UBSan):
@@ -270,8 +457,90 @@ does: `CORBRP` reset clears itself, and the controller pauses after
   - nonsense counts (255 groups, 255 widgets, backward ranges, over-long
     lists) stay within the limits.
 
-Mutation check: each of these changes makes a test fail (the widget limit
-one is caught by AddressSanitizer):
+`test_hda_path.cpp` uses codecs that keep what SET verbs change, so the
+tests read back the codec's own state. The QEMU codec model also refuses pin
+control, as QEMU does. The tests cover:
+
+- **QEMU's codec:**
+  - the route `0x03 <- 0x02` and its format;
+  - muted at 0 dB after setup;
+  - unmuting and muting again.
+- **Safety:**
+  - enumeration and the route choice send no SET verb;
+  - setup never writes an unmuted amplifier or an enabled pin;
+  - unmuting enables the pin before the amplifiers, and muting reverses that.
+- **Choice and search:**
+  - a route through a mixer: pin selection, EAPD, headphone drive, and the
+    mixer's other inputs kept muted;
+  - pin preference, with fallback to the speaker;
+  - the exact diagnostic text when no output is usable (digital, mono and
+    8-bit-only DACs; digital, unconnected and input-only pins);
+  - a DAC with only 44.1 kHz;
+  - the depth limit, and the shortest route winning with the selector switched;
+  - cycles.
+- **Codec behaviour:**
+  - values the codec does not keep produce warnings;
+  - the power-state wait is bounded;
+  - a codec that stops answering during setup;
+  - a route without a mute;
+  - a route that cannot be silenced.
+
+`test_hda_stream.cpp` adds a DMA engine to `FakeController`. It plays
+48 kHz from the BDL in host memory, with a 256-byte FIFO ahead of LPIB, and
+records every sample sent to the codec. `FakeDma` poisons freed pages and
+counts every read of them by the engine. The writer sends a counter, so the
+played samples must be 1, 2, 3, ... with silence only in between. The tests
+cover:
+
+- the descriptor programming (BDL, CBL, LVI, format, tag, zeroed pages);
+- a tone over 11 laps of the ring, with every sample played once and in
+  order;
+- underruns:
+  - two gaps: silence, then recovery, one underrun per gap;
+  - a writer late by less than the FIFO;
+- missed interrupts (polling alone);
+- the writer never overwriting unplayed data;
+- stopping:
+  - a clean stop, with no DMA afterwards;
+  - a stop that needs a stream reset;
+  - an unstoppable engine whose memory is kept;
+- errors:
+  - a descriptor error;
+  - a FIFO error;
+- every allocation failure in `Open`, and a stuck stream reset;
+- end of data;
+- the IRQ taking the lock and ignoring interrupts that are not its own.
+
+Mutating `hda_stream.cpp` showed:
+
+- all 28 mutations are detected, among them the IOC bit, CBL, LVI, the tag,
+  both zeroings, the underrun rules, the FIFO, the write limit, the
+  acknowledge, the quarantine and the stream reset;
+- an earlier catch-up limit on cleared periods survived mutation: that code
+  could never run, so it was deleted.
+
+Each of 18 deliberate breakages of `hda_path.cpp` makes a test fail. A
+missing depth limit is caught by UBSan, because the route overflows its
+array. The other 17 are:
+
+- no pin ranking;
+- digital or 8-bit DACs, or unconnected pins, accepted;
+- no cycle guard;
+- 44.1 kHz preferred over 48 kHz;
+- no input selection;
+- mixer inputs not muted;
+- setup unmuting;
+- the pin left on;
+- unmute order swapped;
+- no headphone drive;
+- wrong gain;
+- unbounded power poll;
+- no `CannotSilence`;
+- not stopping after a failed command;
+- no EAPD.
+
+Mutation check of the transports and enumeration: each of these changes makes
+a test fail (the widget limit one is caught by AddressSanitizer):
 
 - `RINTCTL` off;
 - no resync after a timeout;
