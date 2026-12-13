@@ -9,6 +9,11 @@
 //                      after scribbling over the buffer without presenting:
 //                      the window must keep showing the pattern
 //
+//   gfxtest keys       open windows "keys A" and "keys B" and log every event
+//                      (also to /home/gfxkeys.log) until both are closed with
+//                      their close buttons. Pressing 's' in a window stops
+//                      reading events for 5 s, to fill the queue.
+//
 // The pattern: eight vertical bars in the top half (white, yellow, cyan,
 // green, magenta, red, blue, black) and a red ramp in the bottom half, from
 // black on row 100 to full red on row 199. The row padding is filled with
@@ -21,6 +26,7 @@
 #include <lib/libc/string.h>
 #include <lib/libc/stdint.h>
 #include <lib/libc/proc.h>
+#include <lib/libc/net.h>
 #include <kos/gfx.h>
 
 static int g_fail = 0, g_pass = 0;
@@ -137,6 +143,79 @@ static void present_checks(kos_gfx_window_t w) {
     check("null surface refused", kos_gfx_present(w, 0), KOS_GFX_E_INVALID);
 }
 
+static const char* ev_name(uint32_t t) {
+    switch (t) {
+        case KOS_GFX_EVENT_KEY_DOWN: return "KEY_DOWN";
+        case KOS_GFX_EVENT_KEY_UP: return "KEY_UP";
+        case KOS_GFX_EVENT_FOCUS_IN: return "FOCUS_IN";
+        case KOS_GFX_EVENT_FOCUS_OUT: return "FOCUS_OUT";
+        case KOS_GFX_EVENT_CLOSE: return "CLOSE";
+        case KOS_GFX_EVENT_OVERFLOW: return "OVERFLOW";
+        default: return "?";
+    }
+}
+
+static void fill(kos_gfx_window_t w, uint32_t color) {
+    for (uint32_t i = 0; i < 160 * 80; ++i) g_buf[i] = color;
+    kos_gfx_surface_t sf = { sizeof sf, KOS_GFX_FORMAT_XRGB8888, 160, 80, 160 * 4, 160 * 80 * 4, g_buf };
+    kos_gfx_present(w, &sf);
+}
+
+static int keys(void) {
+    kos_gfx_window_t win[2] = { 0, 0 };
+    const char* names[2] = { "keys A", "keys B" };
+    for (int k = 0; k < 2; ++k) {
+        kos_gfx_window_desc_t d = desc(160, 80, names[k]);
+        if (kos_gfx_open(&d, &win[k]) != KOS_GFX_OK) { kos_printf("open failed\n"); return 1; }
+        fill(win[k], 0x404040);
+    }
+    kos_writefile((const int8_t*)"/home/gfxkeys.log", (const uint8_t*)"", 0, 0);
+    uint32_t n = 0;
+    while (win[0] || win[1]) {
+        kos_gfx_event_t ev;
+        const int32_t r = kos_gfx_next_event(KOS_GFX_NO_WINDOW, &ev, 100);
+        if (r < 0) { kos_printf("next_event error %d\n", r); break; }
+        if (r == 0) continue;
+        const int k = ev.window == win[0] ? 0 : (ev.window == win[1] ? 1 : -1);
+        char line[96];
+        snprintf(line, sizeof line, "%u %c %s key=%x text=%x mods=%x%s%s count=%u\n", ++n,
+                 k == 0 ? 'A' : (k == 1 ? 'B' : '?'), ev_name(ev.type), ev.key, ev.text, ev.modifiers,
+                 (ev.flags & KOS_GFX_EVF_REPEAT) ? " REPEAT" : "", "", ev.count);
+        kos_puts((const int8_t*)line);
+        kos_writefile((const int8_t*)"/home/gfxkeys.log", (const uint8_t*)line, strlen(line), 1);
+        if (k < 0) continue;
+        if (ev.type == KOS_GFX_EVENT_FOCUS_IN) fill(win[k], 0x00A000);
+        if (ev.type == KOS_GFX_EVENT_FOCUS_OUT) fill(win[k], 0x404040);
+        if (ev.type == KOS_GFX_EVENT_KEY_DOWN && ev.key == 's' && !(ev.flags & KOS_GFX_EVF_REPEAT)) {
+            kos_puts((const int8_t*)"stalling 5 s\n");
+            kos_sleep_ms(5000);
+        }
+        if (ev.type == KOS_GFX_EVENT_CLOSE) { kos_gfx_close(win[k]); win[k] = 0; }
+    }
+    kos_puts((const int8_t*)"keys: both windows closed\n");
+    return 0;
+}
+
+static void event_checks(kos_gfx_window_t w) {
+    kos_gfx_event_t ev;
+    // Drain what is queued (FOCUS_IN and FOCUS_OUT from opening the windows)
+    while (kos_gfx_next_event(w, &ev, 0) > 0) { }
+    uint32_t t0 = kos_uptime_ms();
+    int32_t r = kos_gfx_next_event(w, &ev, 0);
+    uint32_t dt = kos_uptime_ms() - t0;
+    check("timeout 0 returns at once with no event", r, 0);
+    check("timeout 0 took under 20 ms", dt < 20, 1);
+    t0 = kos_uptime_ms();
+    r = kos_gfx_next_event(w, &ev, 200);
+    dt = kos_uptime_ms() - t0;
+    check("timeout 200 ms returns 0 with no event", r, 0);
+    check("timeout 200 ms waited 200..400 ms", dt >= 200 && dt < 400, 1);
+    if (!(dt >= 200 && dt < 400)) kos_printf("     waited %u ms\n", dt);
+    check("null event pointer refused", kos_gfx_next_event(w, 0, 0), KOS_GFX_E_INVALID);
+    while (kos_gfx_next_event(KOS_GFX_NO_WINDOW, &ev, 0) > 0) { }   // the other window's focus events
+    check("any-window wait returns 0 with no event", kos_gfx_next_event(KOS_GFX_NO_WINDOW, &ev, 0), 0);
+}
+
 static int child(const char* hex) {
     kos_gfx_window_t h = parse_hex(hex);
     kos_gfx_event_t ev;
@@ -153,6 +232,7 @@ int main(void) {
     const char* a1 = argc > 1 ? (const char*)kos_argv(1) : "";
     if (strcmp(a1, "child") == 0) return child(argc > 2 ? (const char*)kos_argv(2) : "0");
     if (strcmp(a1, "pattern") == 0) return pattern();
+    if (strcmp(a1, "keys") == 0) return keys();
 
     kos_gfx_window_desc_t d = desc(320, 200, "gfxtest A");
     kos_gfx_window_t a = 0, b = 0;
@@ -168,6 +248,7 @@ int main(void) {
     kos_printf("     A = %x, B = %x\n", a, b);
 
     present_checks(a);
+    event_checks(a);
 
     // Bad descriptions
     kos_gfx_window_t x = 0;
@@ -204,6 +285,7 @@ int main(void) {
     }
     check("made-up handle refused", kos_gfx_close(0x12345678u), KOS_GFX_E_HANDLE);
     check("handle 0 refused", kos_gfx_close(KOS_GFX_NO_WINDOW), KOS_GFX_E_HANDLE);
+    while (kos_gfx_next_event(b, &ev, 0) > 0) { }      // its focus events
     check("B still valid", kos_gfx_next_event(b, &ev, 0), 0);
 
     // Per-process limit: B plus three more, then refused

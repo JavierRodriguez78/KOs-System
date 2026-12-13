@@ -1,8 +1,8 @@
 # Graphics API for applications (`<kos/gfx.h>`)
 
 Status: **ABI defined (#5); windows open and close (#6); frames are
-presented (#7)**. `next_event` (#8) is next: until then it returns 0. A demo
-program (#9) validates the whole API. Tracking issue: #4.
+presented (#7); keyboard, focus and close events are delivered (#8)**. A
+demo program (#9) validates the whole API. Tracking issue: #4.
 
 An ELF32 program opens a window, draws into a pixel buffer it owns, hands the
 buffer to the desktop and reads keyboard, focus and close events. The 3D
@@ -51,12 +51,19 @@ Windows still open when a process ends are closed for it.
 - When a program ends, the ELF loader's exit hook closes the windows of its
   address space. If the thread that opened a window is killed, the window
   manager notices it is gone and closes the window too.
-- The close button does not destroy an application window: it is recorded
-  (and becomes a `CLOSE` event with #8) and the window stays until the
-  program closes it. Components opt in to this with
+- The close button does not destroy an application window: it queues a
+  `CLOSE` event and the window stays until the program closes it. Components opt in to this with
   `IUIComponent::OnCloseRequested()`.
 - Application windows have a fixed size (no resize or maximize). The window
   frame adds 2 pixels to the width and the title bar plus 2 to the height.
+
+- Keyboard: the driver hands every scancode byte (press and release) to
+  `appgfx::OnScancode`, which only stores it in a small ring (safe in the
+  interrupt). On each tick the window manager follows the desktop focus
+  (sending `KEY_UP` for held keys and `FOCUS_OUT` to the window that lost it,
+  `FOCUS_IN` to the new one) and turns the stored scancodes into events for
+  the focused window. The character translation the shell uses is not
+  touched.
 
 ## Testing
 
@@ -71,6 +78,19 @@ per-process limit holds; window B is left open on purpose and must vanish
 when the program exits. `gfxtest hold` waits 5 s before exiting, to look at
 the windows. In text mode it checks that `open` returns
 `KOS_GFX_E_UNAVAILABLE`.
+
+It also checks that `next_event` with `timeout_ms = 0` returns at once, that
+a 200 ms timeout waits 200 ms, and refuses a null event pointer.
+
+`gfxtest keys` opens windows "keys A" and "keys B" (the focused one is green)
+and logs every event to the terminal and to `/home/gfxkeys.log` until both
+are closed with their close buttons. Pressing `s` in a window makes it stop
+reading events for 5 s, so the queue can be overflowed. Checked in QEMU by
+injecting keys: a held arrow (one `KEY_DOWN`, `REPEAT`s, one `KEY_UP`),
+Shift+a (`text` 'A', `mods` 1), changing focus while an arrow is held (the
+old window gets `KEY_UP` then `FOCUS_OUT`, the new one only `FOCUS_IN`), 90
+presses while stalled (62 delivered, then `OVERFLOW` with count 28, and the
+final `KEY_UP` kept) and `CLOSE` from both close buttons.
 
 `gfxtest pattern` shows a 320×200 pattern with padded rows for 6 s: eight
 bars (white, yellow, cyan, green, magenta, red, blue, black) over the top
@@ -155,23 +175,34 @@ programs together (two frames per window; a full 1024×768 window takes
 | `CLOSE` | the user asked to close (close button); the window stays open until the program calls `kos_gfx_close()` |
 | `OVERFLOW` | the queue was full; `count` events were dropped before this one |
 
-Key events go only to the focused window. `key` is a `KOS_GFX_KEY_*` code for
+Key events go only to the focused window, and keys typed in a program's
+window are not offered to other programs or to the shell. `key` is a `KOS_GFX_KEY_*` code for
 special keys, or the ASCII code of the key's unshifted character (`'a'`,
 `'1'`); `text` holds the character it produces with the current modifiers
 (`'A'`, `'!'`) or 0. `modifiers` has `KOS_GFX_MOD_SHIFT/CTRL/ALT`. `time_ms`
-is the uptime when the event happened.
+is the uptime when the event happened, on the same clock as
+`kos_uptime_ms()`. Keys follow the US layout; Ctrl+letter produces 1..26 in
+`text`.
+
+Holding a key repeats it: the keyboard itself sends the key again, and the
+desktop marks every `KEY_DOWN` of a key that is already down with
+`KOS_GFX_EVF_REPEAT`. No timer runs for it.
 
 ### Queue
 
-Each window has a bounded queue of `KOS_GFX_EVENT_QUEUE` events. When it is
-full, new events are dropped and counted; the next event the program takes
-after making room is an `OVERFLOW` with that count. `FOCUS_*` and `CLOSE` are
-never dropped (they replace the oldest key event instead), so a program
-always learns that it lost focus or should close.
+Each window has a bounded queue of `KOS_GFX_EVENT_QUEUE` (64) events. When it
+is full, only `KEY_DOWN` events are dropped (and counted). `KEY_UP`,
+`FOCUS_*` and `CLOSE` are never lost: each takes the place of the oldest
+queued `KEY_DOWN`, so a program always learns that a key was released, that
+it lost focus or that it should close. The count of dropped events comes as
+an `OVERFLOW` event: queued in order before the next event once there is
+room again, or returned when the program has taken everything else.
 
 ### Waiting
 
-`timeout_ms = 0` returns at once and never blocks. A positive timeout sleeps
+`timeout_ms = 0` returns at once and never blocks. With
+`KOS_GFX_NO_WINDOW` the oldest event of all the process's windows comes
+first. A positive timeout sleeps
 the calling thread (not the desktop) until an event arrives or the time runs
 out. The desktop only appends to queues; it never waits for a program, so a
 program that stops reading events cannot freeze it.

@@ -4,6 +4,7 @@
 #ifndef KOS_BUILD_APPS
 #include <graphics/terminal.hpp>
 #include <ui/framework.hpp>
+#include <ui/app_gfx.hpp>
 #endif
 #include <drivers/keyboard/keyboard.hpp>
 #include <lib/stdio.hpp>
@@ -48,6 +49,8 @@ void ShellKeyboardHandler::OnKeyDown(int8_t c){
             if (sh) sh->OnKeyPressed(c);
             return;
         }
+        // A program's own window gets its keys through kos_gfx_next_event only.
+        if (focused && kos::ui::appgfx::IsAppWindow(focused)) return;
         // Another window has the focus: programs polling keys may still read it.
         sys_offer_key(c);
         if (focused == 0 && kos::console::g_threaded_shell)
