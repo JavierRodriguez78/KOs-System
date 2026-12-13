@@ -69,12 +69,15 @@ void kos_g3d_mat4_scale(kos_g3d_mat4_t* out, kos_fx x, kos_fx y, kos_fx z);
 void kos_g3d_mat4_rotate_x(kos_g3d_mat4_t* out, int32_t angle);
 void kos_g3d_mat4_rotate_y(kos_g3d_mat4_t* out, int32_t angle);
 void kos_g3d_mat4_rotate_z(kos_g3d_mat4_t* out, int32_t angle);
-/* Perspective projection. fov_y: vertical field of view (KOS_G3D_TURN
-   units, 1..32767), aspect: width / height, 0 < near < far. Returns
-   KOS_GFX_E_INVALID (and leaves out untouched) for values outside those. */
+/* Perspective projection. fov_y: vertical field of view in KOS_G3D_TURN
+   units, KOS_G3D_DEG(1)..KOS_G3D_DEG(179); aspect: width / height > 0;
+   0 < near < far. Returns KOS_GFX_E_INVALID (and leaves out untouched) for
+   values outside those or a matrix whose terms do not fit kos_fx (an
+   extreme aspect, or near and far too close for their size). */
 int32_t kos_g3d_mat4_perspective(kos_g3d_mat4_t* out, int32_t fov_y, kos_fx aspect,
                                  kos_fx near_z, kos_fx far_z);
-/* View matrix of a camera at `eye` looking at `target`, `up` roughly up */
+/* View matrix of a camera at `eye` looking at `target`, `up` roughly up.
+   The identity when eye == target or up is zero or along the view. */
 void kos_g3d_mat4_look_at(kos_g3d_mat4_t* out, const kos_g3d_vec3_t* eye,
                           const kos_g3d_vec3_t* target, const kos_g3d_vec3_t* up);
 
@@ -134,7 +137,8 @@ typedef struct kos_g3d_context {
     kos_g3d_mat4_t model, view, projection, mvp;
     uint32_t  mvp_dirty;
     uint32_t  stats_triangles;     /* triangles that reached the rasterizer */
-    uint32_t  reserved[6];
+    uint32_t  stats_pixels;        /* pixels they wrote */
+    uint32_t  reserved[5];
 } kos_g3d_context_t;
 
 /* Start a context drawing into `target`. `depth` is NULL (no depth test:

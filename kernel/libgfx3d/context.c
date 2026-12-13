@@ -2,10 +2,6 @@
 
 #include "g3d_internal.h"
 
-static void mat_identity(kos_g3d_mat4_t* m) {
-    for (int i = 0; i < 16; ++i) m->m[i] = (i % 5 == 0) ? KOS_FX_ONE : 0;
-}
-
 static int initialised(const kos_g3d_context_t* ctx) { return ctx && ctx->magic == G3D_MAGIC; }
 
 int32_t g3d_check_target(const kos_g3d_target_t* t) {
@@ -29,10 +25,10 @@ int32_t kos_g3d_init(kos_g3d_context_t* ctx, const kos_g3d_target_t* target,
     ctx->target = *target;
     ctx->depth = depth;
     ctx->cull = KOS_G3D_CULL_BACK;
-    mat_identity(&ctx->model);
-    mat_identity(&ctx->view);
-    mat_identity(&ctx->projection);
-    mat_identity(&ctx->mvp);
+    kos_g3d_mat4_identity(&ctx->model);
+    kos_g3d_mat4_identity(&ctx->view);
+    kos_g3d_mat4_identity(&ctx->projection);
+    kos_g3d_mat4_identity(&ctx->mvp);
     ctx->magic = G3D_MAGIC;
     return KOS_GFX_OK;
 }

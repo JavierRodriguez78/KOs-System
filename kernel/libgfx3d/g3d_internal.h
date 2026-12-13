@@ -14,6 +14,10 @@
 
 #define G3D_MAGIC 0x4733444Bu          /* "G3DK": the context was initialised */
 
+/* KOs' <lib/libc/stdint.h> has the types but not their limits */
+#define G3D_I32_MAX ((int64_t)0x7FFFFFFF)
+#define G3D_I32_MIN (-G3D_I32_MAX - 1)
+
 /* Screen positions handed to the rasterizer are 24.8 fixed point: pixels
    with 8 bits of sub-pixel precision. Pixel (px, py) has its centre at
    (px * 256 + 128, py * 256 + 128). */
@@ -48,6 +52,35 @@ typedef struct g3d_raster_target {
    pixels written: 0 for a zero-area triangle or one outside the target. */
 uint32_t g3d_raster_triangle(const g3d_raster_target_t* t,
                              const g3d_rvert_t* v0, const g3d_rvert_t* v1, const g3d_rvert_t* v2);
+
+/* ---- Geometry stage (draw.c) ---------------------------------------------
+
+   A vertex in clip space: x, y, z, w in 16.16 (saturated to 32 bits) and
+   its attributes. Visible when -w <= x <= w, -w <= y <= w, 0 <= z <= w. */
+typedef struct g3d_cvert {
+    int32_t x, y, z, w;
+    int32_t a[G3D_NATTR];
+} g3d_cvert_t;
+
+/* Smallest w kept by clipping (16.16): projection divides by w >= this */
+#define G3D_W_MIN 16
+
+/* A triangle clipped by the 7 planes (w >= G3D_W_MIN and the 6 of the view
+   volume) has at most 3 + 7 corners */
+#define G3D_MAX_POLY 10
+
+/* Clip triangle (c0, c1, c2) to the view volume and project the polygon
+   left onto a width x height screen. Returns its number of corners (0 when
+   nothing is visible, else 3..G3D_MAX_POLY), written to out in order.
+   Every corner satisfies 0 <= x <= width * 256 and 0 <= y <= height * 256
+   (24.8): that is the domain the rasterizer receives. A new corner on an
+   edge depends only on the edge's two ends, not on their order, so
+   triangles sharing an edge are cut at the same point. */
+uint32_t g3d_clip_project(const g3d_cvert_t* c0, const g3d_cvert_t* c1, const g3d_cvert_t* c2,
+                          uint32_t width, uint32_t height, g3d_rvert_t out[G3D_MAX_POLY]);
+
+/* v saturated to the int32 range */
+int32_t g3d_sat32(int64_t v);
 
 /* n / d rounded towards zero, without libgcc. d != 0. */
 int64_t g3d_div64(int64_t n, int64_t d);

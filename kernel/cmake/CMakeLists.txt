@@ -158,34 +158,47 @@ add_library(gfx3d_example OBJECT ${KOS_ROOT_DIR}/tests/gfx3d_example.c)
 target_include_directories(gfx3d_example PRIVATE ${KOS_INCLUDE_DIR})
 target_compile_options(gfx3d_example PRIVATE -std=c11 -Wall -Wextra -Werror)
 
-# libgfx3d: the CPU 3D renderer programs link with (kernel/docs/gfx3d.md).
-# Built with the applications' flags; it must not need libgcc (programs are
-# linked without it), which gfx3d_tests checks.
+# libgfx3d: the CPU 3D renderer programs link with (kernel/docs/gfx3d.md);
+# add_app(NAME GFX3D) links it into a program. Built with the applications'
+# flags; it must be self-contained (programs have no libgcc, libc or
+# memcpy), which gfx3d_tests checks first.
 set(GFX3D_SOURCES
     ${KOS_ROOT_DIR}/libgfx3d/raster.c
     ${KOS_ROOT_DIR}/libgfx3d/context.c
+    ${KOS_ROOT_DIR}/libgfx3d/math.c
+    ${KOS_ROOT_DIR}/libgfx3d/draw.c
 )
 add_library(gfx3d OBJECT ${GFX3D_SOURCES})
 target_include_directories(gfx3d PRIVATE ${KOS_INCLUDE_DIR} ${KOS_ROOT_DIR}/libgfx3d)
-target_compile_options(gfx3d PRIVATE -std=c11 -O2 -Wall -Wextra -Werror)
+target_compile_options(gfx3d PRIVATE -std=c11 -O2 -Wall -Wextra -Werror
+    -m32 -march=i386 -mno-sse -mno-mmx -mno-sse2 -ffreestanding -fno-builtin -fno-stack-protector)
 
-# Its tests run on the build machine, no QEMU:
+# Its tests run on the build machine, no QEMU, with the address and
+# undefined-behaviour sanitizers (a division by zero or an overflow fails):
 #   cmake --build <build> --target gfx3d_tests
 # G3D_TEST_PPM=<dir> in the environment also writes the test images.
-set(GFX3D_TEST_BIN ${CMAKE_BINARY_DIR}/gfx3d_tests)
+set(GFX3D_TEST_FLAGS -std=c11 -O1 -g -Wall -Wextra -Werror
+    -fsanitize=address,undefined -fno-sanitize-recover=all
+    -I${KOS_ROOT_DIR}/tests/gfx3d/host -I${KOS_INCLUDE_DIR} -I${KOS_ROOT_DIR}/libgfx3d)
 add_custom_target(gfx3d_tests
     COMMAND sh ${KOS_ROOT_DIR}/tests/gfx3d/check_no_libgcc.sh $<TARGET_OBJECTS:gfx3d>
-    COMMAND cc -std=c11 -O2 -Wall -Wextra -Werror
-            -I${KOS_ROOT_DIR}/tests/gfx3d/host -I${KOS_INCLUDE_DIR} -I${KOS_ROOT_DIR}/libgfx3d
-            ${KOS_ROOT_DIR}/tests/gfx3d/test_raster.c ${GFX3D_SOURCES} -o ${GFX3D_TEST_BIN}
-    COMMAND ${GFX3D_TEST_BIN}
+    COMMAND cc ${GFX3D_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/gfx3d/test_raster.c ${GFX3D_SOURCES}
+            -o ${CMAKE_BINARY_DIR}/gfx3d_test_raster
+    COMMAND cc ${GFX3D_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/gfx3d/test_pipeline.c ${GFX3D_SOURCES} -lm
+            -o ${CMAKE_BINARY_DIR}/gfx3d_test_pipeline
+    COMMAND ${CMAKE_BINARY_DIR}/gfx3d_test_raster
+    COMMAND ${CMAKE_BINARY_DIR}/gfx3d_test_pipeline
     DEPENDS gfx3d
     COMMAND_EXPAND_LISTS
     VERBATIM
 )
 
 function(add_app NAME)
-    # C apps by default
+    # C apps by default. add_app(NAME GFX3D) also links libgfx3d.
+    set(EXTRA_OBJS "")
+    if("GFX3D" IN_LIST ARGN)
+        set(EXTRA_OBJS $<TARGET_OBJECTS:gfx3d>)
+    endif()
     add_library(${NAME}_obj OBJECT ${KOS_ROOT_DIR}/application/${NAME}.c)
     target_include_directories(${NAME}_obj PRIVATE ${KOS_INCLUDE_DIR} ${KOS_ROOT_DIR}/application)
     target_compile_options(${NAME}_obj PRIVATE -m32 -march=i386 -mno-sse -mno-mmx -mno-sse2 -ffreestanding -fno-builtin -fno-stack-protector)
@@ -194,8 +207,8 @@ function(add_app NAME)
     add_custom_command(
         OUTPUT ${APP_ELF}
         COMMAND ${CMAKE_COMMAND} -E make_directory ${KOS_ROOT_DIR}/../disk/bin
-        COMMAND ld -melf_i386 -e main -Ttext 0x01000000 -o ${APP_ELF} $<TARGET_OBJECTS:${NAME}_obj> $<TARGET_OBJECTS:app_support_objs>
-        DEPENDS ${NAME}_obj app_support_objs $<TARGET_OBJECTS:${NAME}_obj> $<TARGET_OBJECTS:app_support_objs>
+        COMMAND ld -melf_i386 -e main -Ttext 0x01000000 -o ${APP_ELF} $<TARGET_OBJECTS:${NAME}_obj> ${EXTRA_OBJS} $<TARGET_OBJECTS:app_support_objs>
+        DEPENDS ${NAME}_obj app_support_objs $<TARGET_OBJECTS:${NAME}_obj> ${EXTRA_OBJS} $<TARGET_OBJECTS:app_support_objs>
         VERBATIM
         COMMAND_EXPAND_LISTS
     )
