@@ -2,9 +2,9 @@
 
 Status: **API defined (#10); triangles are rasterized (#11); geometry is
 transformed, clipped and projected (#12); depth buffer (#13); UV textures
-(#14)**: programs can draw opaque meshes, coloured or textured, with a
-camera, perspective and hidden surfaces removed. A textured cube demo (#15)
-validates it in QEMU. Tracking issue: #4.
+(#14); validated in QEMU by the `cube3d` demo (#15)**: programs can draw
+opaque meshes, coloured or textured, with a camera, perspective and hidden
+surfaces removed. Tracking issue: #4.
 
 A small software renderer that programs link with. It draws triangles into a
 colour buffer the program owns and the program shows that buffer with
@@ -240,6 +240,72 @@ quotient always fits 32 bits, so on i386 it is a single `divl` instruction
 (two per pixel), and plain C division on the build machine, which gives
 the same result. The texel is then the integer part masked by the size.
 
+## Demo: `cube3d`
+
+`kernel/application/cube3d.c` is an ELF32 program built with gcc that links
+the library (`add_app(cube3d GFX3D)`). It renders a textured cube in
+perspective into its own buffer and shows it with `kos_gfx_present`: it
+never touches the framebuffer. On the desktop, from a terminal:
+
+```text
+root@kos:/# cube3d               # 320x240 window
+root@kos:/# cube3d 640 480       # any size from 64x64 to 640x480
+```
+
+| Key | Action |
+|---|---|
+| arrows | turn the cube (held: 90 degrees per second) |
+| space | stop / start spinning on its own |
+| `z` / `x` | camera closer / farther |
+| `t` | texture or vertex colours |
+| `c` | back-face culling on / off (starts off) |
+| `d` | depth buffer on / off (starts on) |
+| Esc, close button | quit |
+
+It starts with culling **off**: the back faces are drawn and only the depth
+buffer hides them. The frame is green while the window has the keyboard and
+grey when it does not. Every 5 seconds, and on exit, it prints the frame
+rate, the time per frame and the part of it spent rendering (clear and
+draw), measured with `kos_uptime_us`. In text mode it says it needs the
+desktop.
+
+### Validation in QEMU
+
+Booted headless and driven through QMP (keys and absolute mouse events),
+with screenshots compared pixel by pixel over the window:
+
+| Check | Result |
+|---|---|
+| The cube shows, textured, in perspective, in a window | yes (320x240 and 640x480) |
+| Paused (space), 2 s apart | 0 pixels differ |
+| Culling on with depth on | 0 pixels differ: depth alone hid the back faces |
+| Depth off (culling off) | 4134 pixels differ: back faces drawn over front ones |
+| Depth on again | 0 pixels differ from before |
+| Right arrow held 1 s | 10454 pixels differ: it turned |
+| Click on the terminal | frame turns grey, picture otherwise unchanged |
+| Left arrow held while unfocused | 0 pixels differ: keys do not reach it |
+| Click back on the cube, left arrow held | frame green, 13013 pixels differ |
+| Close button | window gone, summary printed, exit code 0 |
+| Esc | same |
+
+### Measurements
+
+For reference, not a promise: QEMU 8.2.2 with TCG (no KVM), `-smp 2`,
+`-m 512`, `-vga std`, desktop at 1280x800, host Intel Core i7-9700F at
+3.0 GHz, under WSL2. The cube spins on its own, culling off (12 triangles
+reach the rasterizer, about half of them hidden by depth), 64x64 texture.
+
+| Window | Frames per second | ms per frame | of which rendering |
+|---|---|---|---|
+| 320x240 | 31 | 31.8 | 26.8 |
+| 640x480 | 12 | 78.2 | 63.6 |
+
+The rest of each frame is the copy into the window and the compositor.
+Rendering scales with the pixels covered (four times the pixels, about 2.4
+times the time). With culling on fewer pixels are shaded: the kcc example
+`cubo.c` (320x240, culling on, 32x32 texture) runs at about 46 fps on the
+same configuration.
+
 ## Using it from a program
 
 - **Programs built with gcc** (`kernel/application`): `add_app(NAME GFX3D)`
@@ -254,6 +320,13 @@ the same result. The texel is then the integer part masked by the size.
   table. The code still runs in the program's thread on its memory, as a
   linked library would. `KOS_FX(0.5)` needs floating point, so kcc
   programs write `KOS_FX_RATIO(1, 2)`.
+
+  This is a deliberate exception to the scope of #4 ("the 3D renderer is
+  linked with the application; no rasterizer is added to the kernel"): the
+  copy in the kernel image is only a library for kcc programs, called from
+  and running in their thread. The compositor still only receives finished
+  XRGB8888 frames through `kos_gfx_present`, and programs built with gcc,
+  such as `cube3d`, link their own copy.
 
 Two examples for kcc are in `/home/examples`:
 
