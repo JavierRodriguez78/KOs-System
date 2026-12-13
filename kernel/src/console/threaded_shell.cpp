@@ -1,4 +1,5 @@
 #include <console/threaded_shell.hpp>
+#include <drivers/audio/hda/hda_driver.hpp>
 #include <graphics/terminal.hpp>
 #include <process/thread_manager.hpp>
 #include <console/shell.hpp>
@@ -285,6 +286,7 @@ void ThreadedShell::RunCommandLine() {
         TTY::Write("  threads        - Show all threads (threaded)\n");
         TTY::Write("  yield          - Yield CPU to other threads\n");
         TTY::Write("  rxsnap         - One-shot E1000 RX register snapshot\n");
+        TTY::Write("  hdainfo        - HD Audio controller and codec topology\n");
         TTY::Write("  mousespace [w h]- Calibrate mouse to desktop resolution\n");
         TTY::Write("  mousespace auto - Auto calibrate mouse desktop space\n");
         TTY::Write("\nThread Management:\n");
@@ -339,6 +341,14 @@ void ThreadedShell::RunCommandLine() {
         } else {
             TTY::Write("Scheduler not initialized\n");
         }
+        input_buffer_pos = 0;
+        return;
+    }
+
+    // Fast-path: HD Audio topology read at boot (no hardware access)
+    if (String::strcmp((const int8_t*)command, (const int8_t*)"hdainfo", 7) == 0 && command[7] == '\0') {
+        kos::drivers::audio::hda::HdaDriver::Describe(
+            [](void*, const char* line) { TTY::Write(line); TTY::Write("\n"); }, nullptr);
         input_buffer_pos = 0;
         return;
     }

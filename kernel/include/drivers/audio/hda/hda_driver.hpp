@@ -7,6 +7,7 @@
 
 #include <drivers/driver.hpp>
 #include <drivers/audio/hda/hda_controller.hpp>
+#include <drivers/audio/hda/hda_codec.hpp>
 
 namespace kos { namespace drivers { namespace audio { namespace hda {
 
@@ -33,6 +34,15 @@ public:
     static const ControllerInfo& Info();
     // Mapped BAR0, or nullptr when the controller is not ready.
     static volatile uint8_t* Registers();
+
+    // Codecs read at boot (at most kMaxCodecs).
+    static uint32_t CodecCount();
+    static const Codec* GetCodec(uint32_t index);
+    // How commands reach the codecs, or nullptr when they do not answer.
+    // Not thread-safe: today only the boot thread sends commands.
+    static CommandTransport* Commands();
+    // Controller, transport and codec topology as text (the "hdainfo" command)
+    static void Describe(LineSink sink, void* ctx);
 };
 
 }}}} // namespace
