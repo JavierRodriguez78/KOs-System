@@ -59,9 +59,20 @@ public:
     static void Describe(LineSink sink, void* ctx);
 
     // PCM output inside the kernel (#32): S16LE stereo at Output()->rate.
-    // One stream at a time; callers serialise (programs get streams in #34).
+    // One user at a time: claim the output first (the audio service for
+    // programs, or hdatone), release it after OutputClose.
+    static bool OutputClaim();
+    static void OutputRelease();
     // Open the stream (muted, not running).
     static bool OutputOpen();
+    // Non-blocking pieces, for the audio service (#34):
+    static uint32_t OutputFree();                                   // frames a write takes now
+    static uint32_t OutputWriteNow(const int16_t* samples, uint32_t frames);
+    static bool OutputStart();                                      // run the DMA, unmute
+    static void OutputEndOfData();
+    static bool OutputDrained();
+    static uint32_t OutputUnplayed();                               // written data not heard yet
+    static bool OutputFailed();
     // Blocking write: starts the stream once the ring is full, then waits for
     // room. Returns the frames taken; fewer when the stream fails or makes no
     // progress for 500 ms.
@@ -74,6 +85,12 @@ public:
     // The "hdatone" test: a sine for `ms`; with stall_ms, the writer stops
     // half-way for that long (underrun). Reports through sink.
     static bool PlayTone(uint32_t freq, uint32_t ms, uint32_t stall_ms, LineSink sink, void* ctx);
+    // Opt-in boot self-test (#33): when QEMU passes
+    //   -fw_cfg name=opt/kos/audiotest,string=<hz>:<ms>[:<stall_ms>]
+    // a thread plays that tone once and logs "audiotest: ..." lines, ending
+    // with "audiotest: done ok" or "audiotest: done FAILED". Without the
+    // file it does nothing. Call once multitasking runs.
+    static void StartSelfTest();
 
     static kos::arch::x86::hardware::interrupts::InterruptManager* Interrupts();
     static RegisterIo* Io();

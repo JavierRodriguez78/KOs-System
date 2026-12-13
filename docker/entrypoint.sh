@@ -11,6 +11,13 @@
 #              the container: TTLs drop at each real router, so traceroute
 #              shows every hop; needs --cap-add NET_ADMIN --device /dev/net/tun
 #              --sysctl net.ipv4.ip_forward=1, which `make docker-run NET=tap` adds)
+#   KOS_AUDIO  none (default: Intel HDA, output discarded, so programs have a
+#              sound card) | wav (Intel HDA, output written to /out/kos-audio.wav;
+#              mount /out, `make docker-run AUDIO=wav` does) | off (no sound
+#              card). noVNC carries no sound: to listen, run QEMU on the host
+#              (see kernel/docs/audio_hda.md).
+#   KOS_AUDIO_TEST  <hz>:<ms>[:<stall_ms>]: KOs plays that tone once at boot
+#              (QEMU fw_cfg opt/kos/audiotest) and logs "audiotest: ..." lines
 #
 # The data disk lives in /data/disk.img. If /data is a volume the disk
 # persists between runs; otherwise each container starts from a clean copy.
@@ -44,6 +51,25 @@ if [ "$net" = "tap" ]; then
 else
     set -- -netdev user,id=net0 "$@"
     echo "[kos] NET=user (QEMU user-mode NAT)"
+fi
+
+# Audio (opt-in). The WAV header is completed when QEMU exits (docker stop).
+case "${KOS_AUDIO:-none}" in
+    off) ;;
+    wav)
+        mkdir -p /out
+        set -- -audiodev wav,id=snd0,path=/out/kos-audio.wav -device intel-hda -device hda-duplex,audiodev=snd0 "$@"
+        echo "[kos] AUDIO=wav -> /out/kos-audio.wav" ;;
+    none)
+        set -- -audiodev none,id=snd0 -device intel-hda -device hda-duplex,audiodev=snd0 "$@"
+        echo "[kos] AUDIO=none (Intel HDA, output discarded)" ;;
+    *)
+        echo "[kos] unknown KOS_AUDIO=${KOS_AUDIO} (off, wav or none)" >&2
+        exit 2 ;;
+esac
+if [ -n "${KOS_AUDIO_TEST:-}" ]; then
+    set -- -fw_cfg "name=opt/kos/audiotest,string=${KOS_AUDIO_TEST}" "$@"
+    echo "[kos] audio self-test: ${KOS_AUDIO_TEST}"
 fi
 
 # noVNC (browser) -> websockify -> QEMU VNC on 5900

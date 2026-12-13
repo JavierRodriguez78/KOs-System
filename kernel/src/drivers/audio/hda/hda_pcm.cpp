@@ -13,6 +13,8 @@
 #include <process/scheduler.hpp>
 #include <console/logger.hpp>
 #include <net/netstack.hpp>
+#include <drivers/qemu/fw_cfg.hpp>
+#include <process/thread_manager.hpp>
 
 using namespace kos::console;
 using kos::arch::x86::hardware::interrupts::InterruptManager;
@@ -85,6 +87,25 @@ void HdaDriver::SetupInterrupt() {
     g_irq_ready = true;
 }
 
+namespace {
+volatile uint32_t g_claimed = 0;
+// Atomic test-and-set (xchg works on every x86, unlike cmpxchg on i386 builds)
+inline uint32_t Exchange(volatile uint32_t* p, uint32_t v) {
+    asm volatile("xchgl %0, %1" : "+r"(v), "+m"(*p) :: "memory");
+    return v;
+}
+}
+
+bool HdaDriver::OutputClaim() { return Exchange(&g_claimed, 1u) == 0; }
+void HdaDriver::OutputRelease() { Exchange(&g_claimed, 0u); }
+
+uint32_t HdaDriver::OutputFree() { return g_stream.FreeFrames(); }
+uint32_t HdaDriver::OutputWriteNow(const int16_t* samples, uint32_t frames) { return g_stream.Write(samples, frames); }
+void HdaDriver::OutputEndOfData() { g_stream.EndOfData(); }
+bool HdaDriver::OutputDrained() { return g_stream.Drained(); }
+uint32_t HdaDriver::OutputUnplayed() { return g_stream.UnplayedFrames(); }
+bool HdaDriver::OutputFailed() { return g_stream.State() == StreamState::Error; }
+
 bool HdaDriver::OutputOpen() {
     const OutputPath* p = Output();
     if (!p || !Io() || !Commands()) return false;
@@ -116,6 +137,8 @@ bool WaitProgress(uint64_t* last_played, uint32_t* since_ms) {
 }
 
 } // namespace
+
+bool HdaDriver::OutputStart() { return StartPlaying(); }
 
 uint32_t HdaDriver::OutputWrite(const int16_t* samples, uint32_t frames) {
     uint32_t done = 0;
@@ -187,7 +210,8 @@ void Say(LineSink sink, void* ctx, const TextLine& l) { sink(ctx, l.Str()); }
 bool HdaDriver::PlayTone(uint32_t freq, uint32_t ms, uint32_t stall_ms, LineSink sink, void* ctx) {
     const OutputPath* p = Output();
     if (!p) { sink(ctx, "hdatone: no audio output (see hdainfo)"); return false; }
-    if (!OutputOpen()) { sink(ctx, "hdatone: cannot open the output stream"); return false; }
+    if (!OutputClaim()) { sink(ctx, "hdatone: the output is in use (a program is playing)"); return false; }
+    if (!OutputOpen()) { OutputRelease(); sink(ctx, "hdatone: cannot open the output stream"); return false; }
     const uint32_t rate = p->rate;
     const uint32_t total = (uint32_t)((uint64_t)rate * ms / 1000);
     const uint32_t inc = (uint32_t)(((uint64_t)freq << 32) / rate);   // phase step, 2^32 = one cycle
@@ -216,6 +240,7 @@ bool HdaDriver::PlayTone(uint32_t freq, uint32_t ms, uint32_t stall_ms, LineSink
     const bool drained = written == total && OutputDrain();
     const StreamStats st = OutputStats();
     const StopResult stop = OutputClose();
+    OutputRelease();
     const uint32_t elapsed = NowMs() - t0;
 
     TextLine a;
@@ -237,6 +262,56 @@ bool HdaDriver::PlayTone(uint32_t freq, uint32_t ms, uint32_t stall_ms, LineSink
     c.S(", longest writer wait ").U(g_max_sleep_ms).S(" ms");
     Say(sink, ctx, c);
     return drained && stop != StopResult::NotStopped;
+}
+
+// ---------------------------------------------------------- boot self-test
+
+namespace {
+
+uint32_t g_test_args[3] = {440, 1000, 0};       // Hz, ms, writer stall
+
+// "<hz>:<ms>[:<stall_ms>]" (or with commas): false when malformed
+bool ParseTestArgs(const char* s, uint32_t out[3]) {
+    for (int i = 0; i < 3; ++i) {
+        if (*s < '0' || *s > '9') return i >= 2;
+        uint32_t n = 0;
+        while (*s >= '0' && *s <= '9') { if (n > 100000000u) return false; n = n * 10 + (uint32_t)(*s++ - '0'); }
+        out[i] = n;
+        if (*s == ':' || *s == ',') ++s;
+        else if (*s == 0 || *s == '\n' || *s == ' ') return i >= 1;
+        else return false;
+    }
+    return true;
+}
+
+void SelfTestThread() {
+    kos::process::SchedulerAPI::SleepThread(1000);      // let the boot settle
+    const uint32_t* a = g_test_args;
+    TextLine l;
+    l.S("audiotest: start ").U(a[0]).S(" Hz, ").U(a[1]).S(" ms, stall ").U(a[2]).S(" ms");
+    Logger::Log(l.Str());
+    const bool ok = HdaDriver::PlayTone(a[0], a[1], a[2],
+        [](void*, const char* line) { Logger::Log(line); }, nullptr);
+    Logger::Log(ok ? "audiotest: done ok" : "audiotest: done FAILED");
+    for (;;) kos::process::SchedulerAPI::SleepThread(60000);
+}
+
+} // namespace
+
+void HdaDriver::StartSelfTest() {
+    char arg[64];
+    if (kos::drivers::qemu::FwCfgRead("opt/kos/audiotest", arg, sizeof(arg)) < 0) return;
+    uint32_t v[3] = {440, 1000, 0};
+    if (!ParseTestArgs(arg, v) || v[0] < 20 || v[0] > 20000 || v[1] == 0 || v[1] > 60000 || v[2] > 10000) {
+        Logger::Log("audiotest: bad opt/kos/audiotest (want <hz>:<ms>[:<stall_ms>])");
+        Logger::Log("audiotest: done FAILED");
+        return;
+    }
+    g_test_args[0] = v[0]; g_test_args[1] = v[1]; g_test_args[2] = v[2];
+    const uint32_t tid = kos::process::ThreadManagerAPI::CreateSystemThread(
+        (void*)SelfTestThread, kos::process::THREAD_SYSTEM_SERVICE, 16 * 1024,
+        kos::process::PRIORITY_NORMAL, "audiotest");
+    if (!tid) { Logger::Log("audiotest: no thread"); Logger::Log("audiotest: done FAILED"); }
 }
 
 }}}} // namespace

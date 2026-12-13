@@ -55,3 +55,5 @@ build/
 /kernel/disk.vdi
 disk.img
 disk.vdi
+# Audio captured by the QEMU audio profile (#33)
+output/kos-audio.wav

@@ -192,6 +192,17 @@ set(GFX3D_TEST_FLAGS -std=c11 -O1 -g -Wall -Wextra -Werror
 #   cmake --build <build> --target hda_tests
 set(HDA_TEST_FLAGS -std=c++17 -O1 -g -Wall -Wextra -Werror
     -fsanitize=address,undefined -fno-sanitize-recover=all -I${KOS_INCLUDE_DIR})
+# Host tests of the PCM service behind <kos/audio.h> (#34). The public header
+# brings the OS's own <lib/libc/stdint.h>; on the host the system one is used.
+set(AUDIO_TEST_FLAGS -std=c++17 -O1 -g -Wall -Wextra -Werror
+    -fsanitize=address,undefined -fno-sanitize-recover=all
+    -DLIBC__STDINT_H -include stdint.h -I${KOS_INCLUDE_DIR})
+add_custom_target(audio_tests
+    COMMAND c++ ${AUDIO_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/audio/test_audio_service.cpp
+            ${KOS_ROOT_DIR}/src/audio/audio_service.cpp -o ${CMAKE_BINARY_DIR}/audio_test_service
+    COMMAND ${CMAKE_BINARY_DIR}/audio_test_service
+    COMMENT "Building and running the audio service host tests"
+    VERBATIM)
 add_custom_target(hda_tests
     COMMAND c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/hda/test_hda_reset.cpp
             ${KOS_ROOT_DIR}/src/drivers/audio/hda/hda_controller.cpp -o ${CMAKE_BINARY_DIR}/hda_test_reset
@@ -303,6 +314,7 @@ add_app(smpbench)
 add_app(rm)
 add_app(ide)
 add_app(gfxtest)
+add_app(audiodemo)
 add_app(gfxdemo)
 add_app(cube3d GFX3D)
 
@@ -339,7 +351,7 @@ add_app(ss)
 add_app(sshd)
 
 # Convenience aggregate
-add_custom_target(apps DEPENDS hello.elf echo.elf ls.elf mkdir.elf memtest.elf pwd.elf cd.elf free.elf lshw.elf clear.elf init.elf cat.elf top.elf ping.elf traceroute.elf reboot.elf date.elf shutdown.elf mv.elf tree.elf process_monitor_app.elf hardware_info_app.elf lscpu.elf kcursers_demo.elf ifconfig.elf ss.elf sshd.elf smpbench.elf rm.elf kcc.elf ide.elf gfxtest.elf gfxdemo.elf cube3d.elf)
+add_custom_target(apps DEPENDS hello.elf echo.elf ls.elf mkdir.elf memtest.elf pwd.elf cd.elf free.elf lshw.elf clear.elf init.elf cat.elf top.elf ping.elf traceroute.elf reboot.elf date.elf shutdown.elf mv.elf tree.elf process_monitor_app.elf hardware_info_app.elf lscpu.elf kcursers_demo.elf ifconfig.elf ss.elf sshd.elf smpbench.elf rm.elf kcc.elf ide.elf gfxtest.elf gfxdemo.elf cube3d.elf audiodemo.elf)
 
 # Ensure apps are built before kernel
 add_dependencies(kernel_bin apps)
@@ -386,36 +398,55 @@ endif()
 
 # Network configuration for E1000 NIC with user-mode networking (NAT)
 set(QEMU_NET_OPTS -netdev user,id=net0 -device e1000,netdev=net0)
+# Audio profile (#33), opt-in; normal runs get no sound card at all.
+#   -DKOS_AUDIO=off   (default) no audio device
+#   -DKOS_AUDIO=wav   Intel HDA, output written to <build>/kos-audio.wav (headless/CI)
+#   -DKOS_AUDIO=none  Intel HDA, output discarded (driver only)
+#   -DKOS_AUDIO=pa | pipewire | alsa | sdl | coreaudio | dsound
+#                     Intel HDA played through that host backend, to listen locally
+# The "audio-test" target boots headless and checks a tone automatically.
+set(KOS_AUDIO "off" CACHE STRING "QEMU audio profile: off, wav, none, or a host backend (pa, pipewire, alsa, sdl, ...)")
+set(QEMU_AUDIO_OPTS)
+if(KOS_AUDIO STREQUAL "wav")
+    set(QEMU_AUDIO_OPTS -audiodev wav,id=snd0,path=${CMAKE_BINARY_DIR}/kos-audio.wav -device intel-hda -device hda-duplex,audiodev=snd0)
+elseif(NOT KOS_AUDIO STREQUAL "off" AND NOT KOS_AUDIO STREQUAL "")
+    set(QEMU_AUDIO_OPTS -audiodev ${KOS_AUDIO},id=snd0 -device intel-hda -device hda-duplex,audiodev=snd0)
+endif()
+add_custom_target(audio-test
+    COMMAND python3 ${KOS_ROOT_DIR}/../tools/audio_test.py run --iso ${ISO_OUT} --out ${CMAKE_BINARY_DIR}/audio-test
+    DEPENDS ${ISO_OUT}
+    USES_TERMINAL
+    COMMENT "Booting KOs headless with Intel HDA -> WAV and checking a 440 Hz tone")
 set(QEMU_NET_OPTS_INBOUND -netdev user,id=net0,hostfwd=tcp::5555-:5555,hostfwd=udp::5555-:5555 -device e1000,netdev=net0)
 
 add_custom_target(qemu
-    COMMAND qemu-system-i386 -boot d -cdrom ${ISO_OUT} -drive file=${DISK_IMG},format=raw,if=ide,index=0 -m 512 -smp ${KOS_CPUS} -accel tcg -display gtk,gl=off,zoom-to-fit=on -vga vmware -machine usb=off -serial mon:stdio ${QEMU_NET_OPTS}
+    COMMAND qemu-system-i386 -boot d -cdrom ${ISO_OUT} -drive file=${DISK_IMG},format=raw,if=ide,index=0 -m 512 -smp ${KOS_CPUS} -accel tcg -display gtk,gl=off,zoom-to-fit=on -vga vmware -machine usb=off -serial mon:stdio ${QEMU_NET_OPTS} ${QEMU_AUDIO_OPTS}
     DEPENDS iso diskimg
     USES_TERMINAL
 )
 
 add_custom_target(qemu-vvfat
-    COMMAND qemu-system-i386 -boot d -cdrom ${ISO_OUT} -drive file=fat:rw:${KOS_ROOT_DIR}/disk,format=raw,if=ide,index=0 -m 512 -smp ${KOS_CPUS} -accel tcg -display sdl,gl=off -machine usb=off -serial mon:stdio ${QEMU_NET_OPTS}
+    COMMAND qemu-system-i386 -boot d -cdrom ${ISO_OUT} -drive file=fat:rw:${KOS_ROOT_DIR}/disk,format=raw,if=ide,index=0 -m 512 -smp ${KOS_CPUS} -accel tcg -display sdl,gl=off -machine usb=off -serial mon:stdio ${QEMU_NET_OPTS} ${QEMU_AUDIO_OPTS}
     DEPENDS iso
     USES_TERMINAL
 )
 
 # Read-only QEMU run (avoids write-lock on disk.img). Good for quick boot/log checks.
 add_custom_target(qemu-ro
-    COMMAND qemu-system-i386 -snapshot -boot d -cdrom ${ISO_OUT} -drive file=${DISK_IMG},format=raw,if=ide,index=0 -m 512 -smp ${KOS_CPUS} -accel tcg -display sdl,gl=off -machine usb=off -serial mon:stdio ${QEMU_NET_OPTS}
+    COMMAND qemu-system-i386 -snapshot -boot d -cdrom ${ISO_OUT} -drive file=${DISK_IMG},format=raw,if=ide,index=0 -m 512 -smp ${KOS_CPUS} -accel tcg -display sdl,gl=off -machine usb=off -serial mon:stdio ${QEMU_NET_OPTS} ${QEMU_AUDIO_OPTS}
     DEPENDS iso
     USES_TERMINAL
 )
 
 add_custom_target(debug
-    COMMAND qemu-system-i386 -boot d -cdrom ${ISO_OUT} -drive file=fat:rw:${KOS_ROOT_DIR}/disk,format=raw,if=ide,index=0 -s -S -m 512 -smp ${KOS_CPUS} -accel tcg,thread=single -display sdl,gl=off -machine usb=off -serial mon:stdio ${QEMU_NET_OPTS}
+    COMMAND qemu-system-i386 -boot d -cdrom ${ISO_OUT} -drive file=fat:rw:${KOS_ROOT_DIR}/disk,format=raw,if=ide,index=0 -s -S -m 512 -smp ${KOS_CPUS} -accel tcg,thread=single -display sdl,gl=off -machine usb=off -serial mon:stdio ${QEMU_NET_OPTS} ${QEMU_AUDIO_OPTS}
     DEPENDS iso
     USES_TERMINAL
 )
 
 add_custom_target(gdb
     COMMAND ${CMAKE_COMMAND} -E echo ">>> Start Qemu in Debug && GDB mode..."
-    COMMAND qemu-system-i386 -boot d -cdrom ${ISO_OUT} -drive file=fat:rw:${KOS_ROOT_DIR}/disk,format=raw,if=ide,index=0 -s -S -m 512 -smp ${KOS_CPUS} -accel tcg,thread=single -display sdl,gl=off -machine usb=off -serial mon:stdio ${QEMU_NET_OPTS} &
+    COMMAND qemu-system-i386 -boot d -cdrom ${ISO_OUT} -drive file=fat:rw:${KOS_ROOT_DIR}/disk,format=raw,if=ide,index=0 -s -S -m 512 -smp ${KOS_CPUS} -accel tcg,thread=single -display sdl,gl=off -machine usb=off -serial mon:stdio ${QEMU_NET_OPTS} ${QEMU_AUDIO_OPTS} &
     COMMAND sleep 1
     COMMAND gdb -x ${KOS_ROOT_DIR}/.gdbinit
     DEPENDS iso
@@ -426,7 +457,7 @@ add_custom_target(gdb
 # - qemu-gtk: Uses GTK display backend and VMware SVGA (GPU backend); good on WSL/Wayland
 # - qemu-usb: Same as gtk but enables USB keyboard/mouse (your OS needs USB stack)
 add_custom_target(qemu-gtk
-    COMMAND qemu-system-i386 -boot d -cdrom ${ISO_OUT} -drive file=${DISK_IMG},format=raw,if=ide,index=0 -m 512 -smp ${KOS_CPUS} -accel tcg -display gtk,gl=off,zoom-to-fit=on -vga vmware -machine usb=off -serial file:${CMAKE_BINARY_DIR}/serial.log ${QEMU_NET_OPTS}
+    COMMAND qemu-system-i386 -boot d -cdrom ${ISO_OUT} -drive file=${DISK_IMG},format=raw,if=ide,index=0 -m 512 -smp ${KOS_CPUS} -accel tcg -display gtk,gl=off,zoom-to-fit=on -vga vmware -machine usb=off -serial file:${CMAKE_BINARY_DIR}/serial.log ${QEMU_NET_OPTS} ${QEMU_AUDIO_OPTS}
     DEPENDS iso diskimg
     USES_TERMINAL
     COMMAND ${CMAKE_COMMAND} -E echo "Serial output saved to: ${CMAKE_BINARY_DIR}/serial.log"
@@ -435,13 +466,13 @@ add_custom_target(qemu-gtk
 # Same as qemu-gtk but with the plain Bochs/std VGA card (no GPU acceleration,
 # CPU compositor path). Useful to compare against the VMware SVGA backend.
 add_custom_target(qemu-gtk-std
-    COMMAND qemu-system-i386 -boot d -cdrom ${ISO_OUT} -drive file=${DISK_IMG},format=raw,if=ide,index=0 -m 512 -smp ${KOS_CPUS} -accel tcg -display gtk,gl=off,zoom-to-fit=on -vga std -machine usb=off -serial file:${CMAKE_BINARY_DIR}/serial.log ${QEMU_NET_OPTS}
+    COMMAND qemu-system-i386 -boot d -cdrom ${ISO_OUT} -drive file=${DISK_IMG},format=raw,if=ide,index=0 -m 512 -smp ${KOS_CPUS} -accel tcg -display gtk,gl=off,zoom-to-fit=on -vga std -machine usb=off -serial file:${CMAKE_BINARY_DIR}/serial.log ${QEMU_NET_OPTS} ${QEMU_AUDIO_OPTS}
     DEPENDS iso diskimg
     USES_TERMINAL
 )
 
 add_custom_target(qemu-gtk-view
-    COMMAND qemu-system-i386 -boot d -cdrom ${ISO_OUT} -drive file=${DISK_IMG},format=raw,if=ide,index=0 -m 512 -smp ${KOS_CPUS} -accel tcg -display gtk,gl=off,zoom-to-fit=on -vga vmware -machine usb=off -serial file:${CMAKE_BINARY_DIR}/serial.log ${QEMU_NET_OPTS} &
+    COMMAND qemu-system-i386 -boot d -cdrom ${ISO_OUT} -drive file=${DISK_IMG},format=raw,if=ide,index=0 -m 512 -smp ${KOS_CPUS} -accel tcg -display gtk,gl=off,zoom-to-fit=on -vga vmware -machine usb=off -serial file:${CMAKE_BINARY_DIR}/serial.log ${QEMU_NET_OPTS} ${QEMU_AUDIO_OPTS} &
     COMMAND sleep 2
     COMMAND tail -f ${CMAKE_BINARY_DIR}/serial.log
     DEPENDS iso diskimg
@@ -449,7 +480,7 @@ add_custom_target(qemu-gtk-view
 )
 
 add_custom_target(qemu-usb
-    COMMAND qemu-system-i386 -boot d -cdrom ${ISO_OUT} -drive file=${DISK_IMG},format=raw,if=ide,index=0 -m 512 -smp ${KOS_CPUS} -accel tcg -display gtk,gl=off,zoom-to-fit=on -vga vmware -machine usb=on -device usb-kbd -device usb-mouse -serial file:${CMAKE_BINARY_DIR}/serial.log ${QEMU_NET_OPTS}
+    COMMAND qemu-system-i386 -boot d -cdrom ${ISO_OUT} -drive file=${DISK_IMG},format=raw,if=ide,index=0 -m 512 -smp ${KOS_CPUS} -accel tcg -display gtk,gl=off,zoom-to-fit=on -vga vmware -machine usb=on -device usb-kbd -device usb-mouse -serial file:${CMAKE_BINARY_DIR}/serial.log ${QEMU_NET_OPTS} ${QEMU_AUDIO_OPTS}
     DEPENDS iso diskimg
     USES_TERMINAL
     COMMAND ${CMAKE_COMMAND} -E echo "Serial output saved to: ${CMAKE_BINARY_DIR}/serial.log"
