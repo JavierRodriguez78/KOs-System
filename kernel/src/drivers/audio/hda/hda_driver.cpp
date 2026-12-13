@@ -1,9 +1,10 @@
-// Intel HDA controller detection and reset (#29). See
-// kernel/docs/audio_hda.md.
+// Intel HDA controller: detection and reset (#29), codec commands and
+// topology (#30). See kernel/docs/audio_hda.md.
 
 #include <drivers/audio/hda/hda_driver.hpp>
 #include <arch/x86/hardware/pci/peripheral_component_intercontroller.hpp>
 #include <memory/paging.hpp>
+#include <memory/heap.hpp>
 #include <console/logger.hpp>
 #include <net/netstack.hpp>
 #include <lib/stdio.hpp>
@@ -30,7 +31,8 @@ volatile uint8_t* g_regs = nullptr;
 
 class MmioIo final : public RegisterIo {
 public:
-    explicit MmioIo(volatile uint8_t* base) : base_(base) {}
+    constexpr MmioIo() : base_(nullptr) {}
+    void SetBase(volatile uint8_t* base) { base_ = base; }
     uint8_t  Read8(uint32_t o) override { return *(volatile uint8_t*)(base_ + o); }
     uint16_t Read16(uint32_t o) override { return *(volatile uint16_t*)(base_ + o); }
     uint32_t Read32(uint32_t o) override { return *(volatile uint32_t*)(base_ + o); }
@@ -41,6 +43,18 @@ public:
 private:
     volatile uint8_t* base_;
 };
+
+// Constant-initialised (constexpr constructors): usable without global
+// constructors having run, and alive after Activate for the later stages.
+MmioIo g_io;
+CorbRirb g_corb;
+Immediate g_immediate;
+CommandTransport* g_cmd = nullptr;
+Codec g_codecs[kMaxCodecs];
+uint32_t g_codec_count = 0;
+uint32_t g_codecs_skipped = 0;
+
+void LogLine(void*, const char* line) { Logger::Log(line); }
 
 // kos::sys::snprintf has no field widths: hex digits are written here.
 void Hex(char* out, uint32_t v, int digits) {
@@ -88,7 +102,102 @@ bool FindController(PeripheralComponentIntercontroller& pci) {
     return g_info.present;
 }
 
+void SetBusMaster(PeripheralComponentIntercontroller& pci, bool on) {
+    const uint16_t b = g_info.bus, d = g_info.device, f = g_info.function;
+    uint32_t cmd = pci.Read(b, d, f, PCI_COMMAND) & 0xFFFFu;
+    cmd = on ? (cmd | PCI_CMD_BUS_MASTER) : (cmd & ~PCI_CMD_BUS_MASTER);
+    pci.Write(b, d, f, PCI_COMMAND, cmd);
+}
+
+// Does the codec at `cad` answer on transport t?
+bool Answers(CommandTransport& t, uint32_t cad) {
+    uint32_t v;
+    return t.Send(MakeVerb(cad, 0, verb::GET_PARAMETER, param::VENDOR_ID), &v) == CmdStatus::Ok;
+}
+
+uint32_t LowestCodec(uint16_t mask) {
+    for (uint32_t i = 0; i < 15; ++i) if (mask & (1u << i)) return i;
+    return 0;
+}
+
+// CORB/RIRB first; the immediate interface when the rings cannot start or
+// the first codec does not answer through them.
+bool StartCommands(PeripheralComponentIntercontroller& pci) {
+    const uint32_t probe = LowestCodec(g_info.reset.codec_mask);
+    // One page holds both rings: physically contiguous and 128-byte aligned
+    void* page = kos::memory::Heap::Alloc(4096, 4096);
+    const uint32_t phys = page ? (uint32_t)kos::memory::Paging::GetPhys((virt_addr_t)(uintptr_t)page) : 0;
+    if (page && phys) {
+        SetBusMaster(pci, true);
+        DmaBuffer buf{page, phys, 0};
+        const RingResult rr = g_corb.Start(g_io, buf);
+        if (rr == RingResult::Ok && Answers(g_corb, probe)) {
+            g_cmd = &g_corb;
+            char t[48];
+            kos::sys::snprintf(t, sizeof t, "CORB/RIRB, %u/%u entries", g_corb.CorbEntries(), g_corb.RirbEntries());
+            Logger::LogKV("hda.commands", t);
+            return true;
+        }
+        Logger::LogKV("hda: CORB/RIRB unusable", rr == RingResult::Ok ? "no response" : RingResultName(rr));
+        g_corb.Stop();
+        SetBusMaster(pci, false);
+        // The page stays allocated: the controller may still hold its address
+    } else {
+        Logger::Log("hda: no DMA page for CORB/RIRB");
+    }
+    g_immediate.Start(g_io);
+    if (Answers(g_immediate, probe)) {
+        g_cmd = &g_immediate;
+        Logger::LogKV("hda.commands", "immediate (one command at a time, no DMA)");
+        return true;
+    }
+    Logger::Log("hda: codecs do not answer: topology not read");
+    return false;
+}
+
+void EnumerateCodecs(uint16_t mask) {
+    for (uint32_t cad = 0; cad < 15; ++cad) {
+        if (!(mask & (1u << cad))) continue;
+        if (g_codec_count >= kMaxCodecs) { ++g_codecs_skipped; continue; }
+        Codec& c = g_codecs[g_codec_count];
+        if (!EnumerateCodec(*g_cmd, (uint8_t)cad, &c)) {
+            char t[40];
+            kos::sys::snprintf(t, sizeof t, "codec %u did not identify itself", cad);
+            Logger::LogKV("hda", t);
+            continue;
+        }
+        ++g_codec_count;
+        DescribeCodec(c, LogLine, nullptr);
+    }
+    if (g_codecs_skipped) LogDec("hda: codecs beyond the limit, skipped", g_codecs_skipped);
+    const CommandStats& st = g_cmd->Stats();
+    char t[96];
+    kos::sys::snprintf(t, sizeof t, "%u sent, %u answered, %u timeouts, %u stale, %u unsolicited",
+                       st.sent, st.answered, st.timeouts, st.dropped_stale, st.dropped_unsol);
+    Logger::LogKV("hda.commands", t);
+}
+
 } // namespace
+
+uint32_t HdaDriver::CodecCount() { return g_codec_count; }
+const Codec* HdaDriver::GetCodec(uint32_t i) { return i < g_codec_count ? &g_codecs[i] : nullptr; }
+CommandTransport* HdaDriver::Commands() { return g_cmd; }
+
+void HdaDriver::Describe(LineSink sink, void* ctx) {
+    if (!g_info.present) { sink(ctx, "no HD Audio controller"); return; }
+    char t[96];
+    kos::sys::snprintf(t, sizeof t, "controller %x:%x, HDA %u.%u, %u out / %u in streams, %s",
+                       g_info.vendor_id, g_info.device_id, g_info.caps.version_major, g_info.caps.version_minor,
+                       g_info.caps.output_streams, g_info.caps.input_streams,
+                       g_info.ready ? "reset ok" : "not ready");
+    sink(ctx, t);
+    if (!g_cmd) { sink(ctx, "no command transport: codecs not read"); return; }
+    const CommandStats& st = g_cmd->Stats();
+    kos::sys::snprintf(t, sizeof t, "commands (%s): %u sent, %u ok, %u timeouts, %u stale, %u unsol",
+                       g_cmd->Name(), st.sent, st.answered, st.timeouts, st.dropped_stale, st.dropped_unsol);
+    sink(ctx, t);
+    for (uint32_t i = 0; i < g_codec_count; ++i) DescribeCodec(g_codecs[i], sink, ctx);
+}
 
 const ControllerInfo& HdaDriver::Info() { return g_info; }
 volatile uint8_t* HdaDriver::Registers() { return g_info.ready ? g_regs : nullptr; }
@@ -132,7 +241,8 @@ void HdaDriver::Activate() {
     g_regs = reinterpret_cast<volatile uint8_t*>(kVirtBase);
 
     kos::net::stack::EnsureClock();       // bounded waits need the clock
-    MmioIo io(g_regs);
+    g_io.SetBase(g_regs);
+    MmioIo& io = g_io;
     g_info.caps = ReadCapabilities(io);
     const Capabilities& c = g_info.caps;
     char ver[40];
@@ -153,7 +263,11 @@ void HdaDriver::Activate() {
     kos::sys::snprintf(t, sizeof t, "enter %u us, leave %u us, total %u us", r.enter_us, r.leave_us, r.total_us);
     Logger::LogKV("hda.reset", t);
     LogHex("hda.codecs (STATESTS)", r.codec_mask, 4);
-    Logger::LogStatus("hda: controller reset, codecs not touched yet", true);
+    Logger::LogStatus("hda: controller reset", true);
+
+    if (r.codec_mask == 0) { Logger::Log("hda: no codec on the link"); return; }
+    if (!StartCommands(pci)) return;
+    EnumerateCodecs(r.codec_mask);
 }
 
 }}}} // namespace

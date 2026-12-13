@@ -1,9 +1,13 @@
-# Intel HD Audio: detecting and resetting the controller
+# Intel HD Audio: controller and codecs
 
-First stage of the HD Audio driver (issue #29). The kernel finds the
-controller on PCI, maps its registers, reads what it can do and resets it to
-a known state. The codecs, the output path and DMA come in later stages
-(#30, #31 and #32); the programming interface is in [audio_api.md](audio_api.md).
+The first stages of the HD Audio driver:
+
+- **#29.** The kernel finds the controller on PCI, maps its registers, reads
+  what it can do and resets it to a known state.
+- **#30.** It then talks to the codecs and reads their topology.
+
+The output path and stream DMA come later (#31, #32). The programming
+interface is in [audio_api.md](audio_api.md).
 
 ## Files
 
@@ -12,7 +16,10 @@ a known state. The codecs, the output path and DMA come in later stages
 | `include/drivers/audio/hda/hda_regs.hpp` | Register offsets and bits (HDA specification 1.0a, section 3.3) |
 | `include/drivers/audio/hda/hda_controller.hpp`, `src/drivers/audio/hda/hda_controller.cpp` | Reading capabilities, the reset and the safe state. No kernel dependencies: the host tests build the same file |
 | `include/drivers/audio/hda/hda_driver.hpp`, `src/drivers/audio/hda/hda_driver.cpp` | Kernel driver: PCI search, BAR0 mapping, clock, logs |
-| `tests/hda/test_hda_reset.cpp` | Host tests against a simulated controller |
+| `include/drivers/audio/hda/hda_command.hpp`, `src/drivers/audio/hda/hda_command.cpp` | Command transports: CORB/RIRB and the immediate interface. No kernel dependencies |
+| `include/drivers/audio/hda/hda_codec.hpp`, `src/drivers/audio/hda/hda_codec.cpp` | Codec enumeration and its text description. No kernel dependencies |
+| `tests/hda/test_hda_reset.cpp` | Host tests of the reset against a simulated controller |
+| `tests/hda/test_hda_codec.cpp` | Host tests of the transports and enumeration against a simulated controller and codecs |
 
 `HdaDriver` is registered in `InitDrivers` next to the network drivers, and
 `Activate()` runs with the others during hardware stage 2.
@@ -27,7 +34,8 @@ a known state. The codecs, the output path and DMA come in later stages
   register block is mapped uncached at kernel address `0x15040000`, just after
   the e1000's.
 - **PCI command register:** memory decoding is turned on and bus mastering is
-  turned off. Nothing does DMA yet; #30 turns bus mastering on when it sets up
+  turned off here. It is turned on only when the CORB/RIRB rings are set up
+  (see below), and off again if they cannot be used.
   the CORB/RIRB rings.
 
 If no device is found, the only effect is the line
@@ -96,12 +104,112 @@ hda.version: 1.0, 4 out / 4 in / 0 bidir streams
 hda.gcap: 0x4401
 hda.reset: enter 59 us, leave 52 us, total 2189 us
 hda.codecs (STATESTS): 0x0001
-hda: controller reset, codecs not touched yet [ OK ]
+hda: controller reset [ OK ]
+hda.commands: CORB/RIRB, 256/256 entries
+codec 0: vendor 0x1af4 device 0x0022 rev 0x00100101, 1 function group(s), 4 widgets, 31 commands
+  group 0x01 audio, nodes 0x02+4 rates 16000,22050,32000,44100,48000,88200,96000 bits 16
+    0x02 audio-out stereo rates 16000,22050,32000,44100,48000,88200,96000 bits 16 out-amp 75 steps mute
+    0x03 pin stereo line-out/jack [out] cfg 0x00004010 ctl 0x40 <- 0x02
+    0x04 audio-in stereo rates 16000,22050,32000,44100,48000,88200,96000 bits 16 in-amp 75 steps mute <- 0x05
+    0x05 pin stereo line-in/jack [in] cfg 0x00805020 ctl 0x20
+hda.commands: 32 sent, 32 answered, 0 timeouts, 0 stale, 0 unsolicited
 ```
 
 `ich9-intel-hda` (8086:293E) gives the same result. Other programs can read
 the result through `HdaDriver::Info()`. `HdaDriver::Registers()` returns the
 mapped block only if the reset succeeded.
+
+## Codec commands (#30)
+
+A command is a 32-bit word: the codec address (bits 31:28), the node (27:20)
+and a 12-bit verb with an 8-bit payload. The answer is one 32-bit word. Two
+transports implement `CommandTransport::Send(cmd, &response)`.
+
+**CORB/RIRB (normal path).**
+
+- **Memory.** One 4 KiB heap page holds both rings: the CORB (256 × 4 bytes)
+  at offset 0 and the RIRB (256 × 8 bytes) at offset 1024. Within one page the
+  memory is physically contiguous and 128-byte aligned. The address comes from
+  `Paging::GetPhys`. PCI DMA on x86 is cache-coherent, so `volatile` accesses
+  are enough.
+- **Setup.**
+  1. Stop both engines.
+  2. Pick the largest supported size.
+  3. Program the bases.
+  4. Reset `CORBRP`. Some controllers clear the reset bit on their own, as
+     QEMU does: the driver accepts that, but still waits for the bit to read 0.
+  5. Reset `RIRBWP` and set `RINTCNT` = 1.
+  6. Start both engines.
+
+  Every step has a 1 ms limit.
+- **`RIRBCTL.RINTCTL` is on, but `INTCTL` stays 0.** Responses are polled, so
+  no IRQ is raised. QEMU (like some hardware) stops after `RINTCNT` responses
+  until software clears `RIRBSTS.RINTFL`, and it only sets that bit when
+  `RINTCTL` is on. Without it the second command never got an answer.
+- **Polling.** `Send` writes the command, advances `CORBWP` and polls
+  `RIRBWP`. After each response it clears `RINTFL`.
+
+**Correlation.** One command is outstanding at a time. A response is accepted
+only if it is solicited (bit 4 of the extended word clear) and comes from the
+codec the command went to (bits 3:0). Anything else is dropped and counted:
+unsolicited responses, responses from other codecs, and late responses.
+
+**Late responses.** After a timeout, the next `Send` first waits 1 ms and
+drops whatever arrives, so a late response to the old command cannot answer
+the new one. If a response comes later than the timeout plus that 1 ms, from
+the same codec, it would be taken as the answer to the next command; no
+specification-conforming codec is that slow. RIRB overruns are counted.
+
+**Immediate interface (fallback).** `ICOI`/`ICII`/`ICIS`, one command at a
+time and no DMA. It is used when the rings cannot start or when the first
+codec does not answer through them. The rings are then stopped and bus
+mastering is turned off. The specification makes this interface optional;
+QEMU has it, and it gives the same topology.
+
+**Limits.** Each command times out after 10 ms. A codec is abandoned after
+3 unanswered commands, which costs at most about 35 ms per codec. A dead link
+therefore never stops the boot.
+
+## Codec topology (#30)
+
+For each codec bit in `STATESTS` (at most 4 codecs are kept), the driver reads
+the following, using only GET verbs, so a walk changes nothing in the codec:
+
+- **Root node:** the vendor and device ID, the revision and the function
+  groups. A vendor ID of 0 or all ones means there is no codec.
+- **Each function group:** its type. Audio groups also get their
+  capabilities, PCM rates and sample sizes, formats, default amplifiers and
+  power states. Modem and vendor groups are listed but not walked.
+- **Each widget of an audio group:**
+  - type (converter, mixer, selector, pin, power, ...) and capabilities;
+  - amplifier and format capabilities: the group's, unless the widget
+    overrides them;
+  - pins: pin capabilities, configuration default and pin control;
+  - the connection list, short or long form, with ranges expanded;
+  - the selected input (not for mixers);
+  - the power state, when the widget has power control.
+
+**Bounds** on values the codec reports:
+
+| Value | Limit |
+|---|---|
+| Function groups | 2 per codec |
+| Widgets | 64 per codec |
+| Node numbers | stay below 0x100 (a command cannot address higher ones) |
+| Connections kept | 16 per widget; longer lists are flagged as truncated |
+| Connection list length | 64; a longer one is flagged as invalid |
+
+Ranges that go backwards or are too large are skipped and flagged. A failed
+command marks the widget `INCOMPLETE`.
+
+**Results.** The topology stays in `HdaDriver::GetCodec(i)` for the output
+path (#31). It is logged at boot, and the shell command `hdainfo` prints it
+again together with the controller and the transport statistics. The same
+codec always produces the same text.
+
+QEMU's `hda-micro` codec gives the same layout as `hda-duplex`, with
+`speaker` and `mic-in` pins. `-device intel-hda` with no codec logs
+`hda: no codec on the link`.
 
 ## Testing
 
@@ -133,6 +241,48 @@ The tests cover these cases:
 Removing any step of the reset (stopping DMA, the hold, the codec wait, the
 version check, the safe state on failure, clearing `STATESTS`) makes at
 least one test fail.
+
+`test_hda_codec.cpp` uses `FakeController`. It runs the CORB/RIRB by "DMA"
+into host memory, implements the immediate interface, and behaves as QEMU
+does: `CORBRP` reset clears itself, and the controller pauses after
+`RINTCNT` responses. It answers with configurable codecs. The tests cover:
+
+- **Rings:**
+  - starting them, with a self-clearing or a read-back `CORBRP` reset;
+  - 16-entry rings;
+  - no supported size, a stuck reset and a stuck start, each within its time
+    limit;
+  - 600 commands, so both rings wrap;
+  - the QEMU stall when `RINTCTL` is off (a regression test).
+- **Responses:**
+  - a silent codec times out;
+  - a late response is not taken for the next command;
+  - unsolicited responses and responses from another codec are dropped;
+  - an overrun is counted;
+  - a slow codec still answers in time.
+- **Topology:**
+  - the `hda-duplex` text exactly as QEMU printed it, through both transports;
+  - a richer codec: mixer, selector, ranges, a long-form list, overrides, a
+    power widget, a digital pin, a modem group and a truncated list, with its
+    expected text;
+  - a codec that stops answering mid-walk is abandoned within its time limit;
+  - an absent codec, and one that answers all zeros;
+  - nonsense counts (255 groups, 255 widgets, backward ranges, over-long
+    lists) stay within the limits.
+
+Mutation check: each of these changes makes a test fail (the widget limit
+one is caught by AddressSanitizer):
+
+- `RINTCTL` off;
+- no resync after a timeout;
+- no codec address check;
+- no unsolicited check;
+- no command timeout;
+- no abandoning a silent codec;
+- no widget limit;
+- no range expansion;
+- no cap on the list length;
+- amplifier capabilities not inherited from the group.
 
 In QEMU, add the card with:
 
