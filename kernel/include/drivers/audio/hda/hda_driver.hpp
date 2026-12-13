@@ -74,6 +74,12 @@ public:
     // The "hdatone" test: a sine for `ms`; with stall_ms, the writer stops
     // half-way for that long (underrun). Reports through sink.
     static bool PlayTone(uint32_t freq, uint32_t ms, uint32_t stall_ms, LineSink sink, void* ctx);
+    // Opt-in boot self-test (#33): when QEMU passes
+    //   -fw_cfg name=opt/kos/audiotest,string=<hz>:<ms>[:<stall_ms>]
+    // a thread plays that tone once and logs "audiotest: ..." lines, ending
+    // with "audiotest: done ok" or "audiotest: done FAILED". Without the
+    // file it does nothing. Call once multitasking runs.
+    static void StartSelfTest();
 
     static kos::arch::x86::hardware::interrupts::InterruptManager* Interrupts();
     static RegisterIo* Io();
