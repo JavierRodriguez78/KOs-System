@@ -1,0 +1,127 @@
+// gfxtest: checks the window part of the graphics API (<kos/gfx.h>).
+//
+//   gfxtest            run the checks, keep window B open and exit (the
+//                      desktop must close it for the program)
+//   gfxtest hold       the same, but wait 5 s before exiting (to look at it)
+//   gfxtest child H    used by gfxtest itself: try to use handle H, which
+//                      belongs to another process
+//
+// Prints one PASS/FAIL line per check and a summary. In text mode the only
+// check is that opening a window returns KOS_GFX_E_UNAVAILABLE.
+
+#include <lib/libc/stdio.h>
+#include <lib/libc/string.h>
+#include <lib/libc/stdint.h>
+#include <lib/libc/proc.h>
+#include <kos/gfx.h>
+
+static int g_fail = 0, g_pass = 0;
+
+static void check(const char* what, int32_t got, int32_t want) {
+    if (got == want) { ++g_pass; kos_printf("PASS %s\n", what); }
+    else { ++g_fail; kos_printf("FAIL %s: got %d, want %d\n", what, got, want); }
+}
+
+static kos_gfx_window_desc_t desc(uint32_t w, uint32_t h, const char* title) {
+    kos_gfx_window_desc_t d;
+    memset(&d, 0, sizeof d);
+    d.struct_size = sizeof d;
+    d.abi_version = KOS_GFX_ABI_VERSION;
+    d.width = w;
+    d.height = h;
+    d.format = KOS_GFX_FORMAT_XRGB8888;
+    uint32_t i = 0;
+    for (; title[i] && i + 1 < sizeof d.title; ++i) d.title[i] = title[i];
+    return d;
+}
+
+static uint32_t parse_hex(const char* s) {
+    uint32_t v = 0;
+    for (; s && *s; ++s) {
+        char c = *s;
+        if (c >= '0' && c <= '9') v = v * 16 + (uint32_t)(c - '0');
+        else if (c >= 'a' && c <= 'f') v = v * 16 + (uint32_t)(c - 'a' + 10);
+        else if (c >= 'A' && c <= 'F') v = v * 16 + (uint32_t)(c - 'A' + 10);
+        else break;
+    }
+    return v;
+}
+
+static int child(const char* hex) {
+    kos_gfx_window_t h = parse_hex(hex);
+    kos_gfx_event_t ev;
+    check("child: close of another process's window refused", kos_gfx_close(h), KOS_GFX_E_HANDLE);
+    check("child: events of another process's window refused", kos_gfx_next_event(h, &ev, 0), KOS_GFX_E_HANDLE);
+    return g_fail ? 1 : 0;
+}
+
+int main(void) {
+    const int32_t argc = kos_argc();
+    const char* a1 = argc > 1 ? (const char*)kos_argv(1) : "";
+    if (strcmp(a1, "child") == 0) return child(argc > 2 ? (const char*)kos_argv(2) : "0");
+
+    kos_gfx_window_desc_t d = desc(320, 200, "gfxtest A");
+    kos_gfx_window_t a = 0, b = 0;
+    int32_t r = kos_gfx_open(&d, &a);
+    if (r == KOS_GFX_E_UNAVAILABLE) {
+        kos_printf("PASS no graphical desktop: open returns KOS_GFX_E_UNAVAILABLE\n");
+        return 0;
+    }
+    check("open window A (320x200)", r, KOS_GFX_OK);
+    d = desc(200, 120, "gfxtest B");
+    check("open window B (200x120)", kos_gfx_open(&d, &b), KOS_GFX_OK);
+    check("handles differ and are not 0", a && b && a != b, 1);
+    kos_printf("     A = %x, B = %x\n", a, b);
+
+    // Bad descriptions
+    kos_gfx_window_t x = 0;
+    d = desc(0, 100, "bad");
+    check("width 0 refused", kos_gfx_open(&d, &x), KOS_GFX_E_INVALID);
+    d = desc(KOS_GFX_MAX_WIDTH + 1, 100, "bad");
+    check("width over the maximum refused", kos_gfx_open(&d, &x), KOS_GFX_E_INVALID);
+    d = desc(100, 100, "bad"); d.format = 2;
+    check("unknown format refused", kos_gfx_open(&d, &x), KOS_GFX_E_UNSUPPORTED);
+    d = desc(100, 100, "bad"); d.abi_version = KOS_GFX_ABI_VERSION + 1;
+    check("newer ABI version refused", kos_gfx_open(&d, &x), KOS_GFX_E_UNSUPPORTED);
+    d = desc(100, 100, "bad"); d.struct_size = 8;
+    check("short struct_size refused", kos_gfx_open(&d, &x), KOS_GFX_E_INVALID);
+    check("null desc refused", kos_gfx_open(0, &x), KOS_GFX_E_INVALID);
+
+    // Another process may not use our handles
+    {
+        char cmd[48];
+        snprintf(cmd, sizeof cmd, "gfxtest child %x", a);
+        int32_t code = -1;
+        int32_t rr = kos_run((const int8_t*)cmd, 0, 0, &code);
+        check("child process ran", rr, 0);
+        check("child process saw its access refused", code, 0);
+    }
+
+    // Close A: the handle dies, even for this process
+    check("close A", kos_gfx_close(a), KOS_GFX_OK);
+    check("close A again (stale handle) refused", kos_gfx_close(a), KOS_GFX_E_HANDLE);
+    kos_gfx_event_t ev;
+    check("stale handle refused by next_event", kos_gfx_next_event(a, &ev, 0), KOS_GFX_E_HANDLE);
+    check("made-up handle refused", kos_gfx_close(0x12345678u), KOS_GFX_E_HANDLE);
+    check("handle 0 refused", kos_gfx_close(KOS_GFX_NO_WINDOW), KOS_GFX_E_HANDLE);
+    check("B still valid", kos_gfx_next_event(b, &ev, 0), 0);
+
+    // Per-process limit: B plus three more, then refused
+    kos_gfx_window_t more[KOS_GFX_MAX_WINDOWS];
+    uint32_t opened = 0;
+    int32_t last = KOS_GFX_OK;
+    for (uint32_t i = 0; i < KOS_GFX_MAX_WINDOWS; ++i) {
+        d = desc(80, 60, "gfxtest extra");
+        last = kos_gfx_open(&d, &more[i]);
+        if (last != KOS_GFX_OK) break;
+        ++opened;
+    }
+    check("windows beyond the per-process limit refused", last, KOS_GFX_E_LIMIT);
+    kos_printf("     opened %u extra windows before the limit\n", opened);
+    for (uint32_t i = 0; i < opened; ++i) kos_gfx_close(more[i]);
+
+    if (strcmp(a1, "hold") == 0) kos_sleep_ms(5000);
+
+    kos_printf("gfxtest: %d passed, %d failed. Window B is left open on purpose.\n", g_pass, g_fail);
+    return g_fail ? 1 : 0;
+}

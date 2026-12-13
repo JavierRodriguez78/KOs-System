@@ -147,6 +147,12 @@ target_include_directories(app_support_objs PRIVATE ${KOS_INCLUDE_DIR} ${KOS_ROO
 target_compile_options(app_support_objs PRIVATE -m32 -march=i386 -mno-sse -mno-mmx -mno-sse2)
 target_compile_definitions(app_support_objs PRIVATE KOS_BUILD_APPS=1)
 
+# Compile-time check of the public graphics ABI (<kos/gfx.h>) on i386.
+# Compiled only: a layout change in the header fails the build.
+add_library(gfx_abi_check OBJECT ${KOS_ROOT_DIR}/tests/gfx_abi_check.c)
+target_include_directories(gfx_abi_check PRIVATE ${KOS_INCLUDE_DIR})
+target_compile_options(gfx_abi_check PRIVATE -std=c11 -Wall -Wextra -Werror)
+
 function(add_app NAME)
     # C apps by default
     add_library(${NAME}_obj OBJECT ${KOS_ROOT_DIR}/application/${NAME}.c)
@@ -209,6 +215,7 @@ add_app(process_monitor_app)
 add_app(smpbench)
 add_app(rm)
 add_app(ide)
+add_app(gfxtest)
 
 # kcc, the C compiler: its runtime library (kcc_rt.c) is embedded as data and
 # compiled by kcc itself together with every program.
@@ -243,7 +250,7 @@ add_app(ss)
 add_app(sshd)
 
 # Convenience aggregate
-add_custom_target(apps DEPENDS hello.elf echo.elf ls.elf mkdir.elf memtest.elf pwd.elf cd.elf free.elf lshw.elf clear.elf init.elf cat.elf top.elf ping.elf traceroute.elf reboot.elf date.elf shutdown.elf mv.elf tree.elf process_monitor_app.elf hardware_info_app.elf lscpu.elf kcursers_demo.elf ifconfig.elf ss.elf sshd.elf smpbench.elf rm.elf kcc.elf ide.elf)
+add_custom_target(apps DEPENDS hello.elf echo.elf ls.elf mkdir.elf memtest.elf pwd.elf cd.elf free.elf lshw.elf clear.elf init.elf cat.elf top.elf ping.elf traceroute.elf reboot.elf date.elf shutdown.elf mv.elf tree.elf process_monitor_app.elf hardware_info_app.elf lscpu.elf kcursers_demo.elf ifconfig.elf ss.elf sshd.elf smpbench.elf rm.elf kcc.elf ide.elf gfxtest.elf)
 
 # Ensure apps are built before kernel
 add_dependencies(kernel_bin apps)

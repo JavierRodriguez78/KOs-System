@@ -1,6 +1,7 @@
 #include <ui/framework.hpp>
 #include <ui/input.hpp>
 #include <ui/component.hpp>
+#include <ui/window_registry.hpp>
 #include <lib/string.hpp>
 #include <ui/theme.hpp>
 
@@ -884,6 +885,8 @@ static bool TryBeginInteraction(int mx, int my) {
     g_user_focus_interaction = false;
 
     if (hr == HitRegion::ButtonClose) {
+        IUIComponent* c = WindowRegistry::Instance().GetComponent(wid);
+        if (c && c->OnCloseRequested()) return true;   // the owner closes it
         CloseWindow(wid);
         return true;
     }

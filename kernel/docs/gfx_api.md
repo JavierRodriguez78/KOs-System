@@ -1,0 +1,208 @@
+# Graphics API for applications (`<kos/gfx.h>`)
+
+Status: **ABI defined (#5); windows open and close (#6)**. `present` (#7)
+and `next_event` (#8) are next: until then `present` returns
+`KOS_GFX_E_UNSUPPORTED` and `next_event` returns 0. A demo program (#9)
+validates the whole API. Tracking issue: #4.
+
+An ELF32 program opens a window, draws into a pixel buffer it owns, hands the
+buffer to the desktop and reads keyboard, focus and close events. The 3D
+renderer planned in #10–#15 is a library linked into the program that
+presents through this same API; the kernel gets no rasterizer.
+
+## What is public
+
+Only `kernel/include/kos/gfx.h`. It needs nothing but `<lib/libc/stdint.h>`;
+no compositor, window-manager or framebuffer type is visible to programs.
+Programs get:
+
+| Function | Purpose |
+|---|---|
+| `kos_gfx_open(desc, &win)` | open a window with a client area of `width × height` |
+| `kos_gfx_present(win, surface)` | copy one frame from the program's buffer into the window |
+| `kos_gfx_next_event(win, &ev, timeout_ms)` | take the next event of one window, or of any (`KOS_GFX_NO_WINDOW`) |
+| `kos_gfx_close(win)` | close the window and free what the desktop holds for it |
+
+## Handles
+
+`kos_gfx_window_t` is an opaque 32-bit value; `0` (`KOS_GFX_NO_WINDOW`) is
+never valid. Programs must not interpret it. A handle is valid only in the
+process that opened the window and until `kos_gfx_close()`. A closed handle,
+or another process's handle, returns `KOS_GFX_E_HANDLE`, even if a new window
+took the same internal slot (handles carry a generation counter).
+
+Windows still open when a process ends are closed for it.
+
+## How it is built
+
+- Programs reach the backend (`kernel/src/ui/app_gfx.cpp`) through four
+  entries appended to the syscall table. The backend keeps a table of 8
+  window slots for the whole desktop (the window framework holds 16 windows
+  and the desktop uses several), shared under a spinlock by program threads
+  on any CPU and the window manager.
+- A process is its address space: each window records the one that opened it
+  and the opening thread. `kos_gfx_open` reserves a slot, allocates the
+  window's surface (black) and waits up to 2 s for the window manager to
+  create the desktop window, which gets the focus. Program threads never call
+  the window framework; only the window manager's thread does, in
+  `appgfx::Service()` on each tick. That boundary is where an IPC backend
+  would go later.
+- `kos_gfx_close` invalidates the handle at once; the window manager removes
+  the window and frees the surface on its next tick.
+- When a program ends, the ELF loader's exit hook closes the windows of its
+  address space. If the thread that opened a window is killed, the window
+  manager notices it is gone and closes the window too.
+- The close button does not destroy an application window: it is recorded
+  (and becomes a `CLOSE` event with #8) and the window stays until the
+  program closes it. Components opt in to this with
+  `IUIComponent::OnCloseRequested()`.
+- Application windows have a fixed size (no resize or maximize). The window
+  frame adds 2 pixels to the width and the title bar plus 2 to the height.
+
+## Testing
+
+`gfxtest` (in `/bin`) checks the window part of the API and prints a
+PASS/FAIL line per check: two windows open with different handles; bad
+descriptions are refused; a child process (`gfxtest child H`) cannot use the
+parent's handle; a closed handle and made-up handles are refused; the
+per-process limit holds; window B is left open on purpose and must vanish
+when the program exits. `gfxtest hold` waits 5 s before exiting, to look at
+the windows. In text mode it checks that `open` returns
+`KOS_GFX_E_UNAVAILABLE`.
+
+## Return codes
+
+| Code | Value | Meaning |
+|---|---|---|
+| `KOS_GFX_OK` | 0 | success (`next_event` returns 1 for "one event", 0 for "none") |
+| `KOS_GFX_E_INVALID` | -1 | bad argument: null pointer, wrong `struct_size`, size out of range, bad stride or length |
+| `KOS_GFX_E_UNAVAILABLE` | -2 | no graphical desktop (the system booted in text mode) |
+| `KOS_GFX_E_NO_MEMORY` | -3 | the desktop could not allocate the window's surface |
+| `KOS_GFX_E_LIMIT` | -4 | the process already has `KOS_GFX_MAX_WINDOWS` windows, or the desktop is full |
+| `KOS_GFX_E_HANDLE` | -5 | stale handle, or a window of another process |
+| `KOS_GFX_E_UNSUPPORTED` | -6 | unknown pixel format, flag or newer `abi_version` |
+
+Codes may be appended later. Treat any other negative value as a failure.
+
+## Limits
+
+| Constant | Value |
+|---|---|
+| `KOS_GFX_MAX_WIDTH × KOS_GFX_MAX_HEIGHT` | 1024 × 768 client pixels |
+| `KOS_GFX_MAX_WINDOWS` | 4 open windows per process |
+| `KOS_GFX_TITLE_MAX` | 48 bytes, NUL included |
+| `KOS_GFX_EVENT_QUEUE` | 64 queued events per window |
+
+## Pixels: XRGB8888
+
+`KOS_GFX_FORMAT_XRGB8888` is the only format. Each pixel is a little-endian
+`uint32_t` `0x00RRGGBB` (bytes in memory: B, G, R, X); the top byte is
+ignored. `KOS_GFX_RGB(r, g, b)` builds one.
+
+A frame is described by `kos_gfx_surface_t`:
+
+- `width`, `height` — must equal the window's client size.
+- `stride` — bytes from the start of one row to the next; at least
+  `width * 4` and a multiple of 4. Rows may be padded.
+- `length` — bytes readable from `pixels`; at least
+  `stride * (height - 1) + width * 4` (the last row needs no padding).
+- `pixels` — first pixel of the top row, 4-byte aligned.
+
+The desktop checks every field, with overflow-safe arithmetic, **before**
+reading a pixel. A bad surface returns `KOS_GFX_E_INVALID` and leaves the
+window as it was.
+
+### Ownership
+
+The program owns its buffer. The desktop reads it only during
+`kos_gfx_present()` and copies the pixels into a surface of its own: it never
+keeps the pointer. As soon as the call returns the program may draw the next
+frame into the same buffer or free it; the frame already delivered does not
+change. Programs never get a pointer to the framebuffer or to the desktop's
+surface. The window is black until the first `present`, and the desktop
+scales it like its own windows.
+
+## Events
+
+`kos_gfx_event_t` is 32 bytes. `type` is one of:
+
+| Type | Meaning |
+|---|---|
+| `KEY_DOWN` | key pressed; repeated while held, with `KOS_GFX_EVF_REPEAT` in `flags` |
+| `KEY_UP` | key released |
+| `FOCUS_IN` | the window now receives the keyboard |
+| `FOCUS_OUT` | the window lost the keyboard; a `KEY_UP` was queued first for every key it still had down, so no key stays stuck |
+| `CLOSE` | the user asked to close (close button); the window stays open until the program calls `kos_gfx_close()` |
+| `OVERFLOW` | the queue was full; `count` events were dropped before this one |
+
+Key events go only to the focused window. `key` is a `KOS_GFX_KEY_*` code for
+special keys, or the ASCII code of the key's unshifted character (`'a'`,
+`'1'`); `text` holds the character it produces with the current modifiers
+(`'A'`, `'!'`) or 0. `modifiers` has `KOS_GFX_MOD_SHIFT/CTRL/ALT`. `time_ms`
+is the uptime when the event happened.
+
+### Queue
+
+Each window has a bounded queue of `KOS_GFX_EVENT_QUEUE` events. When it is
+full, new events are dropped and counted; the next event the program takes
+after making room is an `OVERFLOW` with that count. `FOCUS_*` and `CLOSE` are
+never dropped (they replace the oldest key event instead), so a program
+always learns that it lost focus or should close.
+
+### Waiting
+
+`timeout_ms = 0` returns at once and never blocks. A positive timeout sleeps
+the calling thread (not the desktop) until an event arrives or the time runs
+out. The desktop only appends to queues; it never waits for a program, so a
+program that stops reading events cannot freeze it.
+
+## ABI and compatibility
+
+- 32-bit x86, ELF32, cdecl, `int32_t` returns. Programs call the API through
+  the kernel's syscall table at `0x00100000`; the four entries are appended
+  to it, never inserted.
+- Structure sizes and field offsets are fixed and checked at build time by
+  `kernel/tests/gfx_abi_check.c` (target `gfx_abi_check`) and by
+  `_Static_assert`s in the header itself on i386.
+- Changes are **append-only**: new fields go at the end of a structure, new
+  constants get new values, nothing is reordered, resized or redefined.
+- Every input structure starts with `struct_size`. The desktop reads only the
+  fields that fit in the size the program built against and treats missing
+  ones as 0, so old programs keep working when a structure grows.
+- `desc.abi_version` is `KOS_GFX_ABI_VERSION` at build time (1 today). The
+  desktop accepts every version up to its own and returns
+  `KOS_GFX_E_UNSUPPORTED` for a newer one.
+
+## Not in scope
+
+- Programs still run in ring 0. The API organises access to the screen; it is
+  not a security boundary.
+- No mouse events yet, no window resizing by the program, no transparency.
+- No OpenGL, Vulkan, shaders or GPU 3D. The backend is reached by a direct
+  call today and is meant to be replaceable by IPC later without changing
+  this header.
+
+## Example
+
+```c
+#include <kos/gfx.h>
+
+static uint32_t frame[320 * 200];
+
+int main(void) {
+    kos_gfx_window_desc_t d = { sizeof d, KOS_GFX_ABI_VERSION, 320, 200,
+                                KOS_GFX_FORMAT_XRGB8888, 0, "Demo" };
+    kos_gfx_window_t w;
+    if (kos_gfx_open(&d, &w) != KOS_GFX_OK) return 1;   /* text mode: -2 */
+
+    kos_gfx_surface_t s = { sizeof s, KOS_GFX_FORMAT_XRGB8888, 320, 200,
+                            320 * 4, sizeof frame, frame };
+    for (;;) {
+        /* ... draw into frame ... */
+        kos_gfx_present(w, &s);
+        kos_gfx_event_t ev;
+        while (kos_gfx_next_event(w, &ev, 0) > 0)
+            if (ev.type == KOS_GFX_EVENT_CLOSE) { kos_gfx_close(w); return 0; }
+    }
+}
+```

@@ -4,8 +4,10 @@
 
 #include <lib/syscalls.hpp>
 #include <lib/libc/proc.h>
+#include <kos/gfx.h>
 #include <net/netstack.hpp>
 #include <ui/route_map.hpp>
+#include <ui/app_gfx.hpp>
 #include <console/logger.hpp>
 #include <drivers/net/e1000/e1000_poll.h>
 #include <process/scheduler.hpp>
@@ -43,6 +45,11 @@ struct KernelSyscallTable {
     int32_t (*cpu_stats)(kos_cpu_t* out, int32_t max);
     uint32_t (*thread_create)(kos_thread_fn fn, void* arg, int32_t cpu);
     int32_t (*thread_join)(uint32_t tid);
+    // Graphics API for programs (<kos/gfx.h>)
+    int32_t (*gfx_open)(const kos_gfx_window_desc_t* desc, kos_gfx_window_t* out);
+    int32_t (*gfx_present)(kos_gfx_window_t window, const kos_gfx_surface_t* surface);
+    int32_t (*gfx_next_event)(kos_gfx_window_t window, kos_gfx_event_t* out, uint32_t timeout_ms);
+    int32_t (*gfx_close)(kos_gfx_window_t window);
 };
 
 extern "C" {
@@ -279,7 +286,9 @@ int32_t kernel_thread_join(uint32_t tid) {
 // Ends the workers a program (address space `pd`) left running.
 void kernel_app_exit_cleanup(uint32_t pd) {
     using namespace kos::process;
-    if (!g_scheduler || !pd) return;
+    if (!pd) return;
+    kos::ui::appgfx::ProcessExit(pd);     // windows it left open
+    if (!g_scheduler) return;
     uint32_t mine[kMaxWorkers];
     uint32_t n = 0;
     {
@@ -331,6 +340,10 @@ void InitializeSyscallTable() {
     table->cpu_stats = kernel_cpu_stats;
     table->thread_create = kernel_thread_create;
     table->thread_join = kernel_thread_join;
+    table->gfx_open = kos::ui::appgfx::Open;
+    table->gfx_present = kos::ui::appgfx::Present;
+    table->gfx_next_event = kos::ui::appgfx::NextEvent;
+    table->gfx_close = kos::ui::appgfx::Close;
     kos::lib::g_app_exit_hook = kernel_app_exit_cleanup;
 
     console::Logger::Log("Syscall table initialized at 0x00100000");
