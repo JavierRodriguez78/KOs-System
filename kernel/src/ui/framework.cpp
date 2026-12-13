@@ -500,6 +500,23 @@ bool HitTestDetailed(int x, int y, uint32_t& outWindowId, HitRegion& region) {
     return true;
 }
 
+// The focused window went away (closed or minimized): the keyboard goes to
+// the topmost window still on screen that takes it, as on other desktops,
+// instead of to no window. Desktop widgets (Utility, Dock) never take it.
+static void focusTopmostAfterLoss() {
+    g_focused_window = 0;
+    for (uint32_t k = g_count; k-- > 0;) {
+        UIWindow& w = g_windows[g_zorder[k]];
+        if (w.state == WindowState::Minimized) continue;
+        if (w.role != WindowRole::Normal && w.role != WindowRole::Dialog) continue;
+        g_focused_window = w.id;
+        w.needs_redraw = true;
+        if (w.component) w.component->OnFocusChanged(true);
+        pushEvent(UIEventType::WindowFocused, w.id);
+        return;
+    }
+}
+
 bool BringToFront(uint32_t windowId) {
     int idx = findIndexById(windowId); if (idx < 0) return false;
     // Move to top but constrained by role layer policy.
@@ -617,8 +634,9 @@ bool CloseWindow(uint32_t windowId) {
     releaseTitle(windowId);
     // Fix z-order indices referencing shifted windows
     for (uint32_t k=0;k<g_count;++k) if (g_zorder[k]>(uint32_t)idx) --g_zorder[k];
-    if (g_focused_window==windowId) g_focused_window=0;
+    const bool hadFocus = (g_focused_window == windowId);
     pushEvent(UIEventType::WindowClosed, windowId);
+    if (hadFocus) focusTopmostAfterLoss();
     return true;
 }
 
@@ -628,8 +646,9 @@ bool MinimizeWindow(uint32_t windowId) {
     g_windows[idx].state = WindowState::Minimized;
     g_windows[idx].needs_redraw = true;
     if (g_windows[idx].component) g_windows[idx].component->OnVisibilityChanged(false);
-    if (g_focused_window == windowId) g_focused_window = 0;
+    const bool hadFocus = (g_focused_window == windowId);
     pushEvent(UIEventType::WindowMinimized, windowId);
+    if (hadFocus) focusTopmostAfterLoss();
     return true;
 }
 
@@ -924,8 +943,15 @@ static bool TryBeginInteraction(int mx, int my) {
 void UpdateInteractions() {
     int mx, my; uint8_t mb; kos::ui::GetMouseState(mx, my, mb);
     bool left = (mb & 1u) != 0;
+    // A click acts once, when the button goes down. While it stays down the
+    // window under the pointer may already be another one (the clicked one
+    // was closed or minimized): it must not get the click too, nor a
+    // maximize button toggle on every frame.
+    static bool s_prev_left = false;
+    const bool pressed = left && !s_prev_left;
+    s_prev_left = left;
     // Begin interaction if not already moving/resizing
-    if (!g_dragging && !g_resizing && left) {
+    if (!g_dragging && !g_resizing && pressed) {
         if (TryBeginInteraction(mx, my)) {
             return;
         }
