@@ -1,8 +1,9 @@
 # Graphics API for applications (`<kos/gfx.h>`)
 
-Status: **ABI defined (#5); windows open and close (#6); frames are
-presented (#7); keyboard, focus and close events are delivered (#8)**. A
-demo program (#9) validates the whole API. Tracking issue: #4.
+Status: **the 2D API is complete (#5–#9)**: windows open and close,
+frames are presented, and keyboard, focus and close events are delivered.
+`gfxdemo` shows it working. The CPU 3D renderer (#10–#15) comes next.
+Tracking issue: #4.
 
 An ELF32 program opens a window, draws into a pixel buffer it owns, hands the
 buffer to the desktop and reads keyboard, focus and close events. The 3D
@@ -64,6 +65,48 @@ Windows still open when a process ends are closed for it.
   `FOCUS_IN` to the new one) and turns the stored scancodes into events for
   the focused window. The character translation the shell uses is not
   touched.
+
+## Demo: `gfxdemo`
+
+`kernel/application/gfxdemo.c` is built like every program in
+`kernel/application/` (`add_app(gfxdemo)` in `kernel/cmake/CMakeLists.txt`)
+and lands in `/bin/gfxdemo.elf` on the data disk. Run it from a terminal on
+the desktop:
+
+| Command | What it does |
+|---|---|
+| `gfxdemo` | opens one 320×200 window |
+| `gfxdemo 2` | opens two windows ("gfxdemo A" and "gfxdemo B"), to try focus changes |
+
+Expected result:
+
+- Each window shows a dark grid with a square in the middle (orange in A,
+  blue in B). The frame is **green** while the window has the keyboard and
+  **grey** when it does not; the newest window starts with the focus.
+- Holding an arrow key moves the focused window's square at 120 pixels per
+  second and lights the bar on that edge; releasing the key stops it.
+- Clicking the other window while an arrow is held stops the first square
+  at once (the desktop releases the key for it) and moves the green frame.
+- <kbd>Esc</kbd> or the close button closes a window. When the last one is
+  closed the program prints a summary and the terminal prompt returns:
+
+  ```text
+  gfxdemo: closed cleanly. frames 55, key downs 4 (+0 repeats), key ups 3,
+  focus in 3 / out 2, close requests 1, overflows 0
+  ```
+
+- In text mode it prints `gfxdemo: needs the graphical desktop (this is text
+  mode)` and exits with 1; the system boots and works as before.
+
+It needs no 3D GPU: it runs with plain VGA/VBE (`-vga std`) as well as the
+VMware SVGA backend.
+
+Checked in QEMU (headless, keys and clicks injected over QMP, squares found
+by colour in screenshots): holding Right moved B's square ~120 px/s with its
+bar lit and stopped on release; holding Up and clicking A stopped B's square
+(identical positions one second apart, no stuck key) and swapped the frame
+colours; Left moved A's square; Esc closed A, the close button closed B and
+the summary above was printed.
 
 ## Testing
 
