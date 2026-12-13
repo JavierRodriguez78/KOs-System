@@ -16,7 +16,7 @@
 
 ---
 
-KOs-System is a learning project: a monolithic kernel that boots through GRUB, brings up its own memory management, interrupt handling, a preemptive multiprocessor scheduler and drivers, and ends in a small graphical desktop with a login screen, windows, a taskbar and terminals that run ELF programs from a FAT32 disk, several at the same time, each in its own memory. It even ships a C compiler and an IDE, so you can write, build and run programs inside KOs itself.
+KOs-System is a learning project: a monolithic kernel that boots through GRUB, brings up its own memory management, interrupt handling, a preemptive multiprocessor scheduler and drivers, and ends in a small graphical desktop with a login screen, windows, a taskbar and terminals that run ELF programs from a FAT32 disk, several at the same time, each in its own memory and spread over the CPUs. Programs can open their own windows and draw 2D or 3D graphics (a CPU renderer with perspective, depth buffer and textures). It even ships a C compiler and an IDE, so you can write, build and run programs, graphical ones included, inside KOs itself.
 
 It is not intended for production use. It is meant to be read, run, broken and improved.
 
@@ -49,14 +49,14 @@ It is not intended for production use. It is meant to be read, run, broken and i
 - GDT, IDT, PIC remapping, exception diagnostics and a PIT-driven system tick (100 Hz).
 - Physical memory manager (bitmap), paging and a kernel heap.
 - **One address space per program**: every program gets its own page directory, with a private 16 MiB program region and its own arguments and working directory, so programs in different terminals run at the same time.
-- **SMP**: all the CPUs QEMU provides (up to 16) are started through ACPI/MADT and the local APIC, and run threads.
+- **SMP**: all the CPUs QEMU provides (up to 16) are started through ACPI/MADT and the local APIC, and run threads. **Programs run on whichever CPU is free**, so several programs each get a core; kernel services that are only safe on one CPU (terminals, files, network) run on CPU 0 for the length of the call, and processors wake each other with an IPI ([multiprocessor support](kernel/docs/smp.md)).
 - Boot stages with timing summary, kernel panic handling and a serial console for logs.
 
 ### Processes and multitasking
 - **Preemptive priority scheduler** with real context switches: the timer preempts, and `yield`, `sleep`, `block` and `exit` switch through a software interrupt.
 - Five priority levels with time slices, plus an idle thread per CPU that halts it.
 - Threads, mutexes, semaphores, condition variables, pipes and message queues.
-- ELF32 loader: programs in `/bin/*.elf` run from the shell or as spawned processes. Programs can start other programs (`system()`), create worker threads that run on any CPU, and their memory is freed when they end or are ended.
+- ELF32 loader: programs in `/bin/*.elf` run from the shell or as spawned processes, on any CPU. Programs can start other programs (`system()`), create worker threads that also run on any CPU, and their memory is freed when they end or are ended.
 - Per-terminal key queues and a locked filesystem, so concurrent programs do not get in each other's way.
 
 ### Drivers
@@ -71,7 +71,11 @@ It is not intended for production use. It is meant to be read, run, broken and i
 - Built-in apps: **IDE** for C programs, **process monitor** (per-CPU meters, sortable thread list, end/stop/resume/priority), hardware dashboard, file browser and clock.
 - Desktop widgets: CPU/memory load with history graphs, and network status (interface, link, DHCP/static, IP/prefix, gateway, MAC and DNS).
 - Graphical terminal with scrollback (PageUp/PageDown).
-- Graphics API for programs, `<kos/gfx.h>`: ELF programs open their own windows, present XRGB8888 frames and read keyboard, focus and close events (try `gfxdemo`), plus a CPU 3D renderer, `<kos/gfx3d.h>`, with perspective, depth buffer and textures (try `cube3d`).
+
+### Graphics for programs
+- **2D API, `<kos/gfx.h>`** ([graphics API](kernel/docs/gfx_api.md)): ELF programs open their own windows (up to 4 each), present XRGB8888 frames and read keyboard, focus and close events. A stable C ABI: no framebuffer pointers, no compositor classes. Try `gfxdemo`.
+- **CPU 3D renderer, `<kos/gfx3d.h>`** ([3D renderer](kernel/docs/gfx3d.md)): 16.16 fixed point (no FPU), model/view/projection matrices, clipping against the view volume, back-face culling, a depth buffer and perspective-correct UV textures. It draws into the program's own buffer and shows it through the 2D API. Try `cube3d`: about 98 fps at 320x240 in QEMU with 2 CPUs.
+- Both work from programs built with gcc and from programs compiled inside KOs with `kcc`; `/home/examples` has `ventana.c` (2D) and `cubo.c` (3D) to run from the IDE.
 
 ### Shell and userland
 - Shell with the same prompt and commands in text and graphics mode; system commands run in their own threads.
@@ -165,6 +169,7 @@ This produces:
 | `diskimg` | 128 MB FAT32 `disk.img` populated from `disk/`. |
 | `vdi` | VirtualBox disk converted from `disk.img`. |
 | `docs` | Doxygen API documentation (needs `doxygen` and `graphviz`). |
+| `gfx3d_tests` | Builds and runs the host tests of the 3D renderer (rasterizer, pipeline, depth, textures) with ASan/UBSan, after checking that the i386 library needs no libgcc. |
 
 ## Running in QEMU
 
@@ -207,6 +212,7 @@ On the login screen press <kbd>Tab</kbd> to move to the password field and <kbd>
 - The terminal starts minimized: click **Shell** in the taskbar.
 - Every terminal runs its own programs: start `top` in one and keep working in another. Keys go only to the program of the terminal you type in.
 - The **Process Monitor** shows every thread with its CPU, core, time, stack and disk I/O; select one to end, stop, resume it or change its priority.
+- Programs started from different terminals run on different cores: start `cube3d` in three terminals (<kbd>+</kbd>) with 4 CPUs and the Process Monitor shows them on CPUs 1, 2 and 3 while CPU 0 keeps the desktop.
 
 ### Shell
 
@@ -248,7 +254,7 @@ Hold an arrow key to move the square of the focused window; <kbd>Esc</kbd> or th
 
 Programs compiled in KOs with `kcc` can use the same API and the [CPU 3D renderer](kernel/docs/gfx3d.md) (`<kos/gfx3d.h>`). Two examples are in `/home/examples`: open `ventana.c` (2D) or `cubo.c` (a textured spinning cube) with `ide` and press <kbd>F9</kbd>.
 
-Further reading: [programs and their memory](kernel/docs/processes.md), [multiprocessor support](kernel/docs/smp.md), [desktop apps](kernel/docs/desktop_apps.md), [kcc and the IDE](kernel/docs/kcc.md), [graphics API](kernel/docs/gfx_api.md), [networking](kernel/docs/networking.md), [user management](kernel/docs/user_management.md) and [boot stages](kernel/docs/boot_stages.md).
+Further reading: [programs and their memory](kernel/docs/processes.md), [multiprocessor support](kernel/docs/smp.md), [desktop apps](kernel/docs/desktop_apps.md), [kcc and the IDE](kernel/docs/kcc.md), [graphics API](kernel/docs/gfx_api.md), [3D renderer](kernel/docs/gfx3d.md), [networking](kernel/docs/networking.md), [user management](kernel/docs/user_management.md) and [boot stages](kernel/docs/boot_stages.md).
 
 ## Debugging
 
@@ -279,9 +285,11 @@ KOs-System/
 └── kernel/
     ├── arch/x86/            Boot files, GDT, interrupts, PIC, RTC, SMP (local APIC, AP start-up)
     ├── application/         Userland programs built as /bin/*.elf (including kcc and ide)
-    ├── docs/                Design notes (processes, SMP, kcc, desktop apps, networking...)
+    ├── docs/                Design notes (processes, SMP, kcc, graphics, 3D, networking...)
     ├── cmake/               Build definition (targets, apps, ISO, QEMU)
-    ├── include/             Kernel headers
+    ├── include/             Kernel headers (kos/gfx.h and kos/gfx3d.h: the graphics APIs for programs)
+    ├── libgfx3d/            CPU 3D renderer, linked into programs (and into the kernel for kcc programs)
+    ├── tests/gfx3d/         Host tests of the 3D renderer
     └── src/
         ├── console/         TTY, logger, shells
         ├── drivers/         Keyboard, mouse, ATA, GPU, network, USB, VGA
@@ -291,7 +299,7 @@ KOs-System/
         ├── net/             Ethernet, ARP, IPv4, ICMP, UDP, DNS
         ├── process/         Multi-CPU scheduler, threads, sync, pipes, message queues
         ├── services/        Service manager, window manager, users, network
-        └── ui/              Widgets, login screen, launcher, IDE, process monitor
+        └── ui/              Widgets, login screen, launcher, IDE, process monitor, program windows
 ```
 
 ## Roadmap
@@ -307,7 +315,10 @@ KOs-System/
 - [x] ELF loader and userland programs
 - [x] SMP support
 - [x] Per-program address spaces and programs running side by side
+- [x] Programs spread over the CPUs
 - [x] C compiler (kcc) and IDE inside KOs
+- [x] Graphics API for programs: windows, frames and events
+- [x] CPU 3D renderer with depth buffer and textures
 - [ ] User mode (ring 3) and memory protection between kernel and programs
 - [ ] Complete e1000 TX/RX and a TCP stack
 - [ ] Full USB stack
