@@ -33,10 +33,20 @@ enum {
     G3D_NATTR
 };
 
+/* Depth: z / w of clip space, 0 on the near plane to G3D_DEPTH_ONE on the
+   far plane. It is linear on screen, so it is interpolated like a colour,
+   with G3D_DEPTH_FRAC extra bits in the per-pixel steps. The depth buffer
+   is cleared to G3D_DEPTH_CLEAR, farther than any depth drawn. */
+#define G3D_DEPTH_BITS  28
+#define G3D_DEPTH_ONE   ((uint32_t)1 << G3D_DEPTH_BITS)
+#define G3D_DEPTH_FRAC  6
+#define G3D_DEPTH_CLEAR 0xFFFFFFFFu
+
 /* A triangle corner on screen */
 typedef struct g3d_rvert {
-    int32_t x, y;                       /* 24.8 pixels */
-    int32_t a[G3D_NATTR];               /* 16.16 */
+    int32_t  x, y;                      /* 24.8 pixels */
+    uint32_t z;                         /* depth, 0..G3D_DEPTH_ONE */
+    int32_t  a[G3D_NATTR];              /* 16.16 */
 } g3d_rvert_t;
 
 /* What the rasterizer draws into */
@@ -44,12 +54,16 @@ typedef struct g3d_raster_target {
     uint32_t* pixels;
     uint32_t  width, height;
     uint32_t  stride;                   /* bytes */
+    uint32_t* depth;                    /* width * height values, or NULL: no depth test */
 } g3d_raster_target_t;
 
 /* Fill the pixels whose centres lie inside the triangle (top-left rule on
-   the edges), with the colour interpolated from its corners. Either
-   winding is drawn. Writes stay inside the target. Returns the number of
-   pixels written: 0 for a zero-area triangle or one outside the target. */
+   the edges), with the colour interpolated from its corners. With a depth
+   buffer a pixel is written only when its interpolated depth is strictly
+   less than the stored one, which it then replaces. Either winding is
+   drawn. Writes stay inside the target. Returns the number of pixels
+   written: 0 for a zero-area triangle, one outside the target or one
+   hidden everywhere. */
 uint32_t g3d_raster_triangle(const g3d_raster_target_t* t,
                              const g3d_rvert_t* v0, const g3d_rvert_t* v1, const g3d_rvert_t* v2);
 

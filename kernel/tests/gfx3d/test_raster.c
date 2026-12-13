@@ -42,6 +42,7 @@ static void image_init(Image* im, uint32_t w, uint32_t h, uint32_t pad) {
     im->t.width = w;
     im->t.height = h;
     im->t.stride = im->pitch * 4;
+    im->t.depth = NULL;                      /* depth is tested in test_depth.c */
     for (uint32_t y = 0; y < h; ++y)
         for (uint32_t x = 0; x < w; ++x) im->t.pixels[y * im->pitch + x] = BG;
 }
@@ -83,6 +84,7 @@ static g3d_rvert_t V(double x, double y, uint32_t c) {
     g3d_rvert_t v;
     v.x = (int32_t)(x * 256.0);
     v.y = (int32_t)(y * 256.0);
+    v.z = 0;
     v.a[G3D_ATTR_R] = (int32_t)((c >> 16) & 255) << 16;
     v.a[G3D_ATTR_G] = (int32_t)((c >> 8) & 255) << 16;
     v.a[G3D_ATTR_B] = (int32_t)(c & 255) << 16;

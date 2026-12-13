@@ -111,6 +111,7 @@ uint32_t g3d_clip_project(const g3d_cvert_t* c0, const g3d_cvert_t* c1, const g3
         const g3d_cvert_t* v = &buf[cur][i];
         out[i].x = to_screen((int64_t)v->x + v->w, v->w, (int64_t)width * (G3D_SUB_ONE / 2), xmax);
         out[i].y = to_screen((int64_t)v->w - v->y, v->w, (int64_t)height * (G3D_SUB_ONE / 2), ymax);
+        out[i].z = (uint32_t)to_screen(v->z, v->w, G3D_DEPTH_ONE, (int32_t)G3D_DEPTH_ONE);   /* z / w */
         for (int k = 0; k < G3D_NATTR; ++k) out[i].a[k] = v->a[k];
     }
     return n;
@@ -176,6 +177,7 @@ static void raster_target(const kos_g3d_context_t* ctx, g3d_raster_target_t* rt)
     rt->width = ctx->target.width;
     rt->height = ctx->target.height;
     rt->stride = ctx->target.stride;
+    rt->depth = ctx->depth;
 }
 
 int32_t kos_g3d_draw_triangles(kos_g3d_context_t* ctx, const kos_g3d_vertex_t* v, uint32_t count) {
