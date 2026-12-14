@@ -1,5 +1,5 @@
-// Kernel side of the audio service (#34): Platform and Backend for the real
-// machine, the audiod thread, and the syscall table entries.
+// Kernel side of the audio service (#34, mixing #35): Platform and Backend
+// for the real machine, the audiod thread, and the syscall table entries.
 
 #include <audio/audio_kernel.hpp>
 #include <audio/audio_service.hpp>
@@ -56,6 +56,7 @@ public:
         if (!p) return false;
         d->rate = p->rate;
         d->period_frames = kos::drivers::audio::hda::kPeriodFrames;
+        d->ring_frames = HdaDriver::OutputRingFrames();
         d->name = "Intel HDA analog out";
         return true;
     }
@@ -71,7 +72,7 @@ public:
     void EndOfData() override { HdaDriver::OutputEndOfData(); }
     bool Drained() override { return HdaDriver::OutputDrained(); }
     uint32_t Unplayed() override { return HdaDriver::OutputUnplayed(); }
-    uint32_t Underruns() override { return HdaDriver::OutputStats().underruns; }
+    uint32_t Rewind(uint32_t keep, uint32_t max) override { return HdaDriver::OutputRewind(keep, max); }
     bool Failed() override { return HdaDriver::OutputFailed(); }
     void Close() override {
         if (!open_) return;
@@ -127,6 +128,10 @@ int32_t Wait(kos_audio_stream_t s, uint32_t min_free, uint32_t timeout_ms) { Rea
 int32_t Drain(kos_audio_stream_t s, uint32_t timeout_ms) { Ready(); return g_service.Drain(s, timeout_ms); }
 int32_t Stop(kos_audio_stream_t s) { Ready(); return g_service.Stop(s); }
 int32_t Close(kos_audio_stream_t s) { Ready(); return g_service.Close(s); }
+int32_t SetVolume(kos_audio_stream_t s, uint32_t v, uint32_t m) { Ready(); return g_service.SetVolume(s, v, m); }
+int32_t GetVolume(kos_audio_stream_t s, uint32_t* v, uint32_t* m) { Ready(); return g_service.GetVolume(s, v, m); }
+int32_t SetMasterVolume(uint32_t d, uint32_t v, uint32_t m) { Ready(); return g_service.SetMasterVolume(d, v, m); }
+int32_t GetMasterVolume(uint32_t d, uint32_t* v, uint32_t* m) { Ready(); return g_service.GetMasterVolume(d, v, m); }
 }
 
 }} // namespace

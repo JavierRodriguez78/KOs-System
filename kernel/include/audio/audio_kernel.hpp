@@ -1,6 +1,6 @@
 #pragma once
 
-// Kernel side of the audio service (#34): the instance behind <kos/audio.h>,
+// Kernel side of the audio service (#34, #35): the instance behind <kos/audio.h>,
 // its "audiod" thread and the functions the syscall table points to.
 
 #include <kos/audio.h>
@@ -26,6 +26,10 @@ int32_t Wait(kos_audio_stream_t s, uint32_t min_free, uint32_t timeout_ms);
 int32_t Drain(kos_audio_stream_t s, uint32_t timeout_ms);
 int32_t Stop(kos_audio_stream_t s);
 int32_t Close(kos_audio_stream_t s);
+int32_t SetVolume(kos_audio_stream_t s, uint32_t volume, uint32_t muted);
+int32_t GetVolume(kos_audio_stream_t s, uint32_t* volume, uint32_t* muted);
+int32_t SetMasterVolume(uint32_t device, uint32_t volume, uint32_t muted);
+int32_t GetMasterVolume(uint32_t device, uint32_t* volume, uint32_t* muted);
 }
 
 }} // namespace

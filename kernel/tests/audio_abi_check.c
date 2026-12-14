@@ -15,7 +15,7 @@
 #define OFF(t, f) __builtin_offsetof(t, f)
 
 CHECK(sizeof(void*) == 4);
-CHECK(KOS_AUDIO_ABI_VERSION == 1u);
+CHECK(KOS_AUDIO_ABI_VERSION == 2u);
 
 CHECK(sizeof(kos_audio_stream_t) == 4);
 
@@ -80,3 +80,14 @@ CHECK(KOS_AUDIO_STATE_STOPPED == 1u && KOS_AUDIO_STATE_PLAYING == 2u &&
       KOS_AUDIO_STATE_DRAINING == 3u && KOS_AUDIO_STATE_ERROR == 4u);
 CHECK(KOS_AUDIO_MAX_STREAMS == 4u && KOS_AUDIO_NAME_MAX == 32u && KOS_AUDIO_MAX_CHANNELS == 2u);
 CHECK(KOS_AUDIO_BUFFER_MIN == 256u && KOS_AUDIO_BUFFER_MAX == 96000u);
+CHECK(KOS_AUDIO_DEVICE_STREAMS == 8u && KOS_AUDIO_VOLUME_UNITY == 0x10000u);
+
+/* The functions keep their signatures (a program built against them calls
+   through these exact types). */
+static int32_t (*const check_set_volume)(kos_audio_stream_t, uint32_t, uint32_t) = kos_audio_set_volume;
+static int32_t (*const check_get_volume)(kos_audio_stream_t, uint32_t*, uint32_t*) = kos_audio_get_volume;
+static int32_t (*const check_set_master)(uint32_t, uint32_t, uint32_t) = kos_audio_set_master_volume;
+static int32_t (*const check_get_master)(uint32_t, uint32_t*, uint32_t*) = kos_audio_get_master_volume;
+void* audio_abi_check_functions[] = {
+    (void*)check_set_volume, (void*)check_get_volume, (void*)check_set_master, (void*)check_get_master,
+};

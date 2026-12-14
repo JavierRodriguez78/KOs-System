@@ -3,6 +3,7 @@
 
   audio_test.py run   [--iso PATH] [--hz 440] [--ms 1000] [--stall 0] [--out DIR]
   audio_test.py check WAV [--hz 440] [--ms 1000] [--stall 0]
+  audio_test.py tones WAV --hz 440 --hz 660 [--together-ms 500]
 
 `run` boots the ISO headless with an Intel HDA controller whose output goes
 to a WAV file (QEMU's `wav` audio backend: no host sound device needed). It
@@ -17,11 +18,18 @@ The WAV passes when:
   - with --stall, there is a silent gap inside the sound (the underrun).
 `run` also needs "audiotest: done ok" from KOs.
 
+`tones` checks a WAV with several programs playing at once (#35, the mixer):
+each --hz must be heard for at least --min-ms, and all of them together for
+at least --together-ms. It measures each frequency in 1024-frame windows
+(Hann window, Goertzel); a tone counts as heard in a window when its
+amplitude there is above --min-amp.
+
 Exit status 0 on success, 1 on a failed check, 2 on a usage or QEMU error.
 Only the Python standard library is used.
 """
 
 import argparse
+import math
 import os
 import signal
 import struct
@@ -97,6 +105,45 @@ def check_wav(path, hz, ms, stall, min_peak, freq_tol, dur_tol):
             failures.append('sound lasts %.0f ms, expected %d ms +-%.1f%%' % (dur_ms, ms, dur_tol * 100))
         if stall and not gaps:
             failures.append('a %d ms writer stall left no silent gap' % stall)
+    for f in failures:
+        print('FAIL: ' + f)
+    return not failures
+
+
+WINDOW = 1024
+
+
+def tone_amplitudes(left, rate, hz):
+    """Amplitude of `hz` in each WINDOW-frame window (Hann, Goertzel)."""
+    coeff = 2.0 * math.cos(2.0 * math.pi * hz / rate)
+    hann = [0.5 - 0.5 * math.cos(2.0 * math.pi * k / (WINDOW - 1)) for k in range(WINDOW)]
+    out = []
+    for start in range(0, len(left) - WINDOW + 1, WINDOW):
+        s1 = s2 = 0.0
+        for k in range(WINDOW):
+            s0 = left[start + k] * hann[k] + coeff * s1 - s2
+            s2, s1 = s1, s0
+        power = s1 * s1 + s2 * s2 - coeff * s1 * s2
+        out.append(2.0 * math.sqrt(max(power, 0.0)) / (WINDOW * 0.5))   # 0.5: the Hann window's gain
+    return out
+
+
+def check_tones(path, freqs, min_amp, min_ms, together_ms):
+    rate, n, left = analyse(path)
+    amps = [tone_amplitudes(left, rate, hz) for hz in freqs]
+    win_ms = WINDOW * 1000.0 / rate
+    heard = [[a > min_amp for a in amp] for amp in amps]
+    together = sum(1 for w in zip(*heard) if all(w))
+    print('wav: %s, %d Hz, %d frames (%.0f ms)' % (path, rate, n, n * 1000.0 / rate if rate else 0))
+    failures = []
+    for hz, h, amp in zip(freqs, heard, amps):
+        ms = sum(h) * win_ms
+        print('wav: %d Hz heard for %.0f ms, peak amplitude %.0f' % (hz, ms, max(amp, default=0)))
+        if ms < min_ms:
+            failures.append('%d Hz heard for %.0f ms, expected at least %d ms' % (hz, ms, min_ms))
+    print('wav: all together for %.0f ms' % (together * win_ms))
+    if together * win_ms < together_ms:
+        failures.append('the tones were heard together for %.0f ms, expected at least %d ms' % (together * win_ms, together_ms))
     for f in failures:
         print('FAIL: ' + f)
     return not failures
@@ -181,6 +228,12 @@ def run(args):
 def main():
     p = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     sub = p.add_subparsers(dest='mode', required=True)
+    t = sub.add_parser('tones')
+    t.add_argument('wav')
+    t.add_argument('--hz', type=int, action='append', required=True, help='a frequency that must be heard (repeat)')
+    t.add_argument('--min-amp', type=float, default=1000.0)
+    t.add_argument('--min-ms', type=int, default=300)
+    t.add_argument('--together-ms', type=int, default=300)
     for name in ('run', 'check'):
         s = sub.add_parser(name)
         if name == 'check':
@@ -198,6 +251,14 @@ def main():
         s.add_argument('--freq-tol', type=float, default=0.01)
         s.add_argument('--dur-tol', type=float, default=0.05)
     args = p.parse_args()
+    if args.mode == 'tones':
+        try:
+            ok = check_tones(args.wav, args.hz, args.min_amp, args.min_ms, args.together_ms)
+        except (OSError, ValueError, wave.Error) as e:
+            print('cannot read %s: %s' % (args.wav, e))
+            return 2
+        print('audio tones: %s' % ('PASS' if ok else 'FAIL'))
+        return 0 if ok else 1
     if args.mode == 'check':
         try:
             ok = check_wav(args.wav, args.hz, args.ms, args.stall, args.min_peak, args.freq_tol, args.dur_tol)

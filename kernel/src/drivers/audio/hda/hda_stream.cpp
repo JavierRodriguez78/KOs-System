@@ -203,6 +203,33 @@ uint32_t OutputStream::UnplayedFrames() {
     return written_ > from ? (uint32_t)((written_ - from) / kFrameBytes) : 0;
 }
 
+uint32_t OutputStream::Rewind(uint32_t keep_frames, uint32_t max_frames) {
+    if (!lock_) return 0;
+    Locked g(*lock_);
+    UpdateLocked();
+    if (state_ != StreamState::Ready && state_ != StreamState::Running) return 0;
+    // Never before data the controller may have fetched, nor before a gap
+    uint64_t floor = state_ == StreamState::Running ? played_ + fifo_bytes_ : 0;
+    floor = (floor + kFrameBytes - 1) / kFrameBytes * kFrameBytes;
+    if (floor < skip_end_) floor = skip_end_;
+    floor += (uint64_t)keep_frames * kFrameBytes;
+    if (written_ <= floor) return 0;
+    uint64_t n = (written_ - floor) / kFrameBytes;
+    if (n > max_frames) n = max_frames;
+    uint32_t left = (uint32_t)n * kFrameBytes;
+    written_ -= left;
+    uint64_t at = written_;
+    while (left) {
+        const uint32_t off = (uint32_t)(at % ring_bytes_);
+        const uint32_t slot = off / period_bytes_, in = off % period_bytes_;
+        uint32_t chunk = period_bytes_ - in;
+        if (chunk > left) chunk = left;
+        Zero(static_cast<uint8_t*>(pages_[slot].cpu) + in, chunk);
+        at += chunk; left -= chunk;
+    }
+    return (uint32_t)n;
+}
+
 uint32_t OutputStream::Write(const int16_t* samples, uint32_t frames) {
     if (!lock_) return 0;
     Locked g(*lock_);

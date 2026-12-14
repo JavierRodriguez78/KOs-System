@@ -92,6 +92,11 @@ struct KernelSyscallTable {
     int32_t (*audio_drain)(kos_audio_stream_t s, uint32_t timeout_ms);
     int32_t (*audio_stop)(kos_audio_stream_t s);
     int32_t (*audio_close)(kos_audio_stream_t s);
+    // Volume (<kos/audio.h> ABI 2, #35)
+    int32_t (*audio_set_volume)(kos_audio_stream_t s, uint32_t volume, uint32_t muted);
+    int32_t (*audio_get_volume)(kos_audio_stream_t s, uint32_t* volume, uint32_t* muted);
+    int32_t (*audio_set_master_volume)(uint32_t device, uint32_t volume, uint32_t muted);
+    int32_t (*audio_get_master_volume)(uint32_t device, uint32_t* volume, uint32_t* muted);
 };
 
 extern "C" {
@@ -424,6 +429,10 @@ void InitializeSyscallTable() {
     table->audio_drain = kos::audio::api::Drain;
     table->audio_stop = kos::audio::api::Stop;
     table->audio_close = kos::audio::api::Close;
+    table->audio_set_volume = kos::audio::api::SetVolume;
+    table->audio_get_volume = kos::audio::api::GetVolume;
+    table->audio_set_master_volume = kos::audio::api::SetMasterVolume;
+    table->audio_get_master_volume = kos::audio::api::GetMasterVolume;
     kos::lib::g_app_exit_hook = kernel_app_exit_cleanup;
 
     console::Logger::Log("Syscall table initialized at 0x00100000");

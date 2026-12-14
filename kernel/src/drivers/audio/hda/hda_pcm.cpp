@@ -104,6 +104,8 @@ uint32_t HdaDriver::OutputWriteNow(const int16_t* samples, uint32_t frames) { re
 void HdaDriver::OutputEndOfData() { g_stream.EndOfData(); }
 bool HdaDriver::OutputDrained() { return g_stream.Drained(); }
 uint32_t HdaDriver::OutputUnplayed() { return g_stream.UnplayedFrames(); }
+uint32_t HdaDriver::OutputRewind(uint32_t keep, uint32_t max) { return g_stream.Rewind(keep, max); }
+uint32_t HdaDriver::OutputRingFrames() { return kPeriods * kPeriodFrames; }
 bool HdaDriver::OutputFailed() { return g_stream.State() == StreamState::Error; }
 
 bool HdaDriver::OutputOpen() {

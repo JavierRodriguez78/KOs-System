@@ -1,9 +1,10 @@
 # Audio API for applications (`<kos/audio.h>`)
 
-Status: **implemented for one output and one stream at a time (#34)**.
-Programs can play through the Intel HDA driver (#29–#33); mixing several
-streams (#35) and format conversion (#36) come next. Tracking issue: #27.
-How the service works is described in "Implementation" below.
+Status: **implemented for one output, with up to eight streams mixed
+(#34, #35)**. Programs play through the Intel HDA driver (#29–#33), at the
+same time, each with its own volume. Format conversion (#36) comes next.
+Tracking issue: #27. How the service works is described in "Implementation"
+below.
 
 An ELF32 program opens a playback stream, writes PCM frames into it and the
 audio service plays them. The service copies the frames, so the program can
@@ -39,6 +40,10 @@ visible to programs. It has no 64-bit types, so kcc programs can use it too.
 | `kos_audio_drain(s, timeout_ms)` | play what is queued, then stop |
 | `kos_audio_stop(s)` | discard what is queued and stop now |
 | `kos_audio_close(s)` | stop and free the stream |
+| `kos_audio_set_volume(s, volume, muted)` | the stream's volume and mute (ABI 2) |
+| `kos_audio_get_volume(s, &volume, &muted)` | read them back (ABI 2) |
+| `kos_audio_set_master_volume(dev, volume, muted)` | the device's volume and mute, for every stream (ABI 2) |
+| `kos_audio_get_master_volume(dev, &volume, &muted)` | read them back (ABI 2) |
 
 A complete program is in `kernel/tests/audio_example.c`: it opens the
 default output, writes one second of a 440 Hz tone, drains and closes.
@@ -120,6 +125,40 @@ They are deliberately different:
 - **`kos_audio_close()`** stops (discards), then frees the stream. To let a
   sound finish, drain first.
 
+### Several streams, volume and mute
+
+Up to `KOS_AUDIO_DEVICE_STREAMS` (8) streams can be open on the device, from
+any processes, and at most `KOS_AUDIO_MAX_STREAMS` (4) in one process. Every
+stream that plays is mixed into the device's output: they sound together.
+
+- **Volume** is a linear gain from 0 (silence) to `KOS_AUDIO_VOLUME_UNITY`
+  (`0x10000`: the samples as written). Half of it is about -6 dB. It never
+  amplifies.
+- **Mute** silences a stream and keeps its volume for when it is unmuted.
+  A muted stream still plays: its frames are consumed at the device's pace
+  and count as played. Use `stop` to pause.
+- The **master volume and mute** of the device scale every stream on it,
+  from every process. They are shared and last until the system restarts.
+  A stream's gain is its own volume times the master volume.
+- **Saturation.** The mix is clipped to the 16-bit range: two loud streams
+  give flat tops, never a wrap-around to the other sign.
+- A change is **heard within about one period**. The service mixes again
+  what the hardware has not fetched yet. It applies to the sound from that
+  moment, not to the frames written after the call: frames already queued
+  play at the new volume.
+- A stream opens at unity, not muted.
+
+Streams are independent:
+
+- A stream that starts while others play is heard within about one period.
+  It does not wait for the sound already written for the others.
+- A program that writes late does not hold the others up. The service
+  waits for it only while the hardware still holds about half its ring
+  (85 ms). After that it plays the others and that stream gets a gap, which
+  counts as one of its underruns.
+- Stopping, closing, draining, muting or exiting with a stream open never
+  interrupts the other streams.
+
 ### Blocking and non-blocking
 
 - **`write`** never takes part of a frame. The data is copied before it
@@ -138,8 +177,8 @@ They are deliberately different:
   returns `KOS_AUDIO_E_TIMEOUT` if the timeout ends first; the drain goes on,
   and calling `drain` again keeps waiting. Frames written meanwhile are
   played as part of the drain.
-- **`status`, `stream_info`, `stop`, `close` and the device functions never
-  wait.**
+- **`status`, `stream_info`, `stop`, `close`, the volume functions and the
+  device functions never wait.**
 
 Waiting only sleeps the calling thread. The audio service, interrupts and
 the desktop are never held up by a program.
@@ -162,8 +201,8 @@ polls with `wait` and timeout 0 writes from a frame loop (a game, a demo).
     `KOS_AUDIO_E_HANDLE` on close.
   - A waiting `drain` returns `KOS_AUDIO_E_STOPPED` on stop, or
     `KOS_AUDIO_E_HANDLE` on close.
-- Streams of different processes are independent. Once mixing exists (#35),
-  they play at the same time.
+- Streams of different processes are independent and play at the same
+  time (mixed).
 
 ## Errors
 
@@ -171,10 +210,10 @@ Functions return `KOS_AUDIO_OK` (0) or a non-negative count, or one of:
 
 | Code | When |
 |---|---|
-| `KOS_AUDIO_E_INVALID` (-1) | null pointer, `struct_size` too small, reserved field not 0, `frames` over `0x7FFFFFFF`, `min_free` out of range |
+| `KOS_AUDIO_E_INVALID` (-1) | null pointer, `struct_size` too small, reserved field not 0, `frames` over `0x7FFFFFFF`, `min_free` out of range, volume over `KOS_AUDIO_VOLUME_UNITY`, mute other than 0 or 1 |
 | `KOS_AUDIO_E_UNAVAILABLE` (-2) | no output device, or no device with that id |
 | `KOS_AUDIO_E_NO_MEMORY` (-3) | the stream buffer could not be allocated |
-| `KOS_AUDIO_E_LIMIT` (-4) | more than `KOS_AUDIO_MAX_STREAMS` (4) streams in the process, or the device is full |
+| `KOS_AUDIO_E_LIMIT` (-4) | more than `KOS_AUDIO_MAX_STREAMS` (4) streams in the process, or `KOS_AUDIO_DEVICE_STREAMS` (8) on the device |
 | `KOS_AUDIO_E_HANDLE` (-5) | stale handle, closed stream, or a stream of another process |
 | `KOS_AUDIO_E_UNSUPPORTED` (-6) | format, channels, rate, flag or ABI version not offered |
 | `KOS_AUDIO_E_TIMEOUT` (-7) | `drain` timed out (it goes on) |
@@ -211,7 +250,9 @@ As for `<kos/gfx.h>`:
 
 - **Sizes and versions.** Structures carry `struct_size`, and the open
   descriptor also carries `abi_version`. The service accepts every version up
-  to its own.
+  to its own. Version 2 (#35) appended the volume functions,
+  `KOS_AUDIO_VOLUME_UNITY` and `KOS_AUDIO_DEVICE_STREAMS`; programs built
+  for version 1 run unchanged.
 - **Append only.** Fields, constants and functions are only ever appended;
   existing ones never move, change size or change meaning.
 - **Reserved fields.** Each structure has four `reserved` words: 0 on input
@@ -224,7 +265,6 @@ Room left for what is planned, without breaking programs already built:
 
 | Planned | How it fits |
 |---|---|
-| Per-stream volume (#35) | a new function, e.g. `kos_audio_set_volume`, appended to the syscall table |
 | Mono and 44.1 kHz (#36) | the device lists them in `channels_max` and `rates`; no new types |
 | More sample formats | new `KOS_AUDIO_FORMAT_*` values and bits |
 | Recording, more devices | new `KOS_AUDIO_DEV_*` flags and `desc.flags` bits |
@@ -232,15 +272,16 @@ Room left for what is planned, without breaking programs already built:
 Programs still run in ring 0: the API organises access to the sound
 hardware, it does not isolate programs from one another.
 
-## Implementation (#34)
+## Implementation (#34, #35)
 
 **Files:**
 
 | File | Role |
 |---|---|
-| `include/audio/audio_service.hpp`, `src/audio/audio_service.cpp` | The service: handles, validation, queues, states, waiting. No kernel dependencies |
+| `include/audio/audio_service.hpp`, `src/audio/audio_service.cpp` | The service: handles, validation, queues, states, waiting, the mixer. No kernel dependencies |
 | `include/audio/audio_kernel.hpp`, `src/audio/audio_kernel.cpp` | Kernel side: locks, clock, heap, the HDA backend, the `audiod` thread, the syscall table entries |
 | `src/lib/syscall_app_stubs.cpp`, `src/lib/syscall_table_init.cpp` | `kos_audio_*` in programs → the table at `0x00100000` → the service |
+| `src/drivers/audio/hda/hda_stream.cpp` | The hardware ring, including `Rewind` for the mixer (see `audio_hda.md`) |
 | `application/audiodemo.c` | Demo and conformance checks (`audiodemo`) |
 | `tests/audio/test_audio_service.cpp` | Host tests (`audio_tests`) |
 
@@ -250,36 +291,70 @@ hardware, it does not isolate programs from one another.
   frames into the stream's queue (a ring of `buffer_frames`) and wait by
   sleeping 2 ms at a time. The copy runs under a spin lock, at most 4096
   frames per hold.
-- **`audiod`**, a kernel thread, calls `Service::Pump()` every 2 ms while a
-  stream plays (20 ms when idle). Each step:
-  - moves queued frames into the hardware ring (170 ms) until it is full,
-    because the next step may come 60–80 ms late under QEMU;
-  - widens mono to stereo;
-  - opens, starts and drains the hardware stream.
-- **Stop and close** silence the hardware in the caller's thread: they mute
-  the output and stop its DMA before returning. That is why a stop is heard
-  at once.
+- **`audiod`**, a kernel thread, calls `Service::Pump()` every 2 ms while
+  the device is open (20 ms when idle). Each step mixes the queues of the
+  playing streams into the hardware ring (170 ms) until it is full, because
+  the next step may come 60–80 ms late under QEMU. It also opens, starts,
+  drains and closes the hardware stream: there is one for all the streams.
+- **Stop, close, process exit and volume changes** act in the caller's
+  thread, under the hardware lock, so they are heard at once (see
+  "Mixing again" below).
 
 The service never sleeps holding the spin lock. A hardware lock
-(`xchg`-based, sleeping) serialises the pump and stops, because the codec
-commands are not thread-safe.
+(`xchg`-based, sleeping) serialises the pump, stops and volume changes,
+because the codec commands are not thread-safe.
 
-**Counters:**
+**Mixing.** The mixer works in blocks of up to 1024 frames:
 
-- `played` counts the program's frames the hardware has played. The driver
-  reports what it has not played yet without the underrun silence
-  (`OutputStream::UnplayedFrames`).
-- `underruns` counts the gaps the hardware played silence in.
-- `delay_frames` is the queue plus what the hardware still holds.
+- Each stream gives up to a block from its queue. Mono is widened to stereo
+  here. The frames are kept in the stream's *history*, a stereo ring as long
+  as the hardware ring (32 KiB at 8192 frames), indexed by device position.
+- The block is the sum of each stream's history times its gain
+  (`volume × master`, Q16), clipped to 16 bits. Unity gain adds the samples
+  unchanged.
+- How much to mix: as much as every playing stream has queued, so a
+  stream's sound has no holes while its program keeps up. When the hardware
+  holds less than half its ring, the mixer goes on with the streams that
+  have data. A playing stream left short gets a gap: one underrun, counted
+  once until data comes again. A draining stream is never waited for.
+- Each stream records the runs of device positions its frames went to (up
+  to 8 not yet heard). That gives its own `played` and `delay` even though
+  it shares the hardware.
 
-**Limits for now:**
+**Mixing again.** The hardware ring is up to 170 ms ahead of what is heard.
+Without care, a stop, a new stream or a volume change would only be heard
+after it. So the service takes back what the controller has not fetched
+(`Backend::Rewind`), keeping one period of margin, and mixes those positions
+again from the histories:
 
-- One stream open on the device at a time. A second open, from any process,
-  gets `KOS_AUDIO_E_LIMIT`; mixing is #35.
+- **stop, close or process exit** of one stream while others play: its
+  frames are left out (at most the kept period of it is still heard). When
+  it is the only stream, the hardware is closed instead, as in #34.
+- **a volume or mute change**: everything is mixed again with the new gains.
+- **a stream starting**, or coming back after a gap, joins right after the
+  kept period, or right after its own last frame. With less queued than
+  the span taken back, it fills what it can. It stays "behind" and its next
+  write mixes again from where its sound ends, so its sound has no hole.
+
+**Counters, per stream:**
+
+- `played` counts the program's frames the hardware has played. It is
+  computed from the stream's runs and the device position, refreshed every
+  pump step. A muted stream's frames count too. After a stop with other
+  streams playing, the kept period counts as played: it will be heard.
+- `underruns` counts the gaps in the stream's own sound, while it was
+  `PLAYING`: the mixer went on without it, or the hardware ran dry.
+- `delay_frames` is the queue plus everything the hardware holds (any
+  stream's sound): a frame written now plays after all of it.
+
+**Limits:**
+
+- 8 streams on the device (`KOS_AUDIO_DEVICE_STREAMS`), 4 per process.
 - The device's own rate only (48 kHz on QEMU); 44.1 kHz needs conversion
   (#36). Mono is accepted and widened.
 - The default buffer is 8192 frames and the default start is one period
-  (1024 frames).
+  (1024 frames). Each stream also takes its history: one heap block of
+  queue + 32 KiB.
 
 **Sharing the output.** `hdatone` and the service each claim the output
 first (`HdaDriver::OutputClaim`). While a program plays, `hdatone` answers
@@ -289,7 +364,8 @@ program's stream goes to `ERROR`.
 **Process exit.** `kernel_app_exit_cleanup` calls
 `kos::audio::ProcessExit(pd)`. It closes the streams of that address space,
 discarding their sound, and logs
-`audio: closed stream(s) left open by an exiting process`.
+`audio: closed stream(s) left open by an exiting process`. Other processes'
+streams play on.
 
 **Checks.** Programs run in ring 0, so the service does not try to protect
 memory. It refuses null pointers, sizes and reserved fields as the contract
@@ -297,15 +373,20 @@ says, frame counts over `0x7FFFFFFF`, and data buffers that wrap past 4 GiB.
 
 ### Tests
 
-`cmake --build <build> --target audio_tests` runs 18 host tests with
+`cmake --build <build> --target audio_tests` runs 31 host tests with
 ASan/UBSan. They use a simulated clock: sleeping advances it, runs the pump
-every 2 ms (60 ms in one test) and lets a fake device play 48 frames per ms
-while recording every frame. The writer sends a counter, so lost, repeated
-or reordered frames are caught. A hook plays "another thread" at a chosen
-moment. The tests cover:
+every 2 ms (60 ms in two tests) and lets a fake device play 48 frames per ms
+while recording every frame. Its `Rewind` takes back from what it has not
+played yet. The writer sends a counter, so lost, repeated or reordered
+frames are caught. With two streams, each writes its counter on its own
+channel, so the mix stays readable. Hooks play "another thread" at a chosen
+moment: on the clock, right as a drain ends, or while the mixer works.
+
+The tests cover, for one stream (#34):
 
 - no device, device info, open validation and negotiation, clamps;
-- handles of other processes, stale handles, the device limit;
+- handles of other processes, stale handles, the limits per process and
+  per device;
 - writes: partial, non-blocking, with a timeout, bad arguments;
 - 2 s played and drained with every frame once, including with a service
   thread 60 ms late;
@@ -317,26 +398,69 @@ moment. The tests cover:
 - underrun counted and recovered, the delay estimate;
 - process exit, device failure, failed open and start, no memory.
 
-Every one of 39 deliberate breakages of `audio_service.cpp` fails a test,
-except three that change nothing (equivalent mutants):
+And for mixing (#35):
 
-- a `timeout == 0` shortcut that the timeout check that follows also covers;
-- `ProcessExit` gathering every stream, which only closes its own because
-  of the owner lookup after it;
-- an extra stop condition in `wait`. A stop empties the queue, so the wait
-  returns anyway; that condition was removed.
+- two programs at once: every frame of each, once and in order, in one
+  hardware session and in real time;
+- saturation: the sum clipped, never wrapped round;
+- volume, mute, master volume and mute, and their arguments. A change is
+  heard within a period, and the period of margin is always kept;
+- one stream stopped, closed by its process exiting, drained, or muted
+  while another plays: the other loses nothing and has no underrun;
+- a program that stops writing does not hold the others up, and its gap is
+  its own underrun;
+- a stream joining while the ring is full is heard within a period. Joining
+  with little queued and writing on in small pieces, or writing while the
+  mixer works, leaves no hole in its sound;
+- eight streams, mono and stereo, with the pump 60 ms late.
 
-`audiodemo` in QEMU (`hda-duplex`, captured to a WAV) gives
-`55 passed, 0 failed`, both on the desktop and from the text-mode console:
+**Deliberate breakages.** In #34, every one of 39 breakages of
+`audio_service.cpp` failed a test, except three that change nothing
+(equivalent mutants).
 
-- 1.5 s of 440 Hz is played and drained: 72000 frames in about 1530 ms,
-  0 underruns;
-- a stop cuts an 880 Hz tone after about 275 ms and nothing more plays;
-- a child process cannot use the parent's stream;
-- a child that exits with its stream open has it closed for it.
+For the mixer, 34 breakages were tried and 29 fail a test. Among them:
 
-The WAV holds exactly the 440 Hz tone and the cut 880 Hz tone. Without a
-sound card, `audiodemo` reports 0 devices, `open` returns
+- no remix on stop, volume, master volume or join;
+- no margin;
+- no saturation;
+- volume, mute or master volume ignored;
+- not waiting for slow streams, or waiting too long;
+- underruns not counted;
+- `played` wrong after a stop;
+- a drain that ends before it is heard;
+- a stream behind the mix taking frames where they leave a hole.
+
+The five left change nothing that can be observed:
+
+- the device limit, which the 8 slots also enforce;
+- the merging of runs: a stream would need more than 8 gaps within one
+  ring, and each gap takes half a ring;
+- forgetting runs already heard, an optimisation;
+- mixing again when the volume did not change;
+- a second guard on a joining stream that ran short.
+
+**In QEMU.** `audiodemo` (`hda-duplex`, captured to a WAV) gives
+`90 passed, 0 failed` on the desktop. Besides the #34 checks:
+
+- 1.5 s of 440 Hz is played and drained (72000 frames, 0 underruns), and a
+  stop cuts an 880 Hz tone at once;
+- a process opens three more streams; a fifth is refused; the volume and
+  master volume calls check their arguments and read back;
+- three times, `audiodemo` queues 2 s of 440 Hz and runs another program
+  meanwhile. That program either plays 660 Hz for 1 s, plays 660 Hz while
+  turning itself down, muting and unmuting, or exits with its stream open.
+  Each time every frame of the 440 Hz stream is played, with 0 underruns.
+
+`tools/audio_test.py tones audio.wav --hz 440 --hz 660 --together-ms 1500`
+on that WAV gives: 440 Hz for 7.4 s, 660 Hz for 1.8 s, both together for
+1.8 s, peak 15969 (the two tones add up, unclipped).
+
+Measured in 23 ms windows, the 660 Hz program while it changes its volume
+goes from 8000 to 4000 (half), to 0 (muted), and back to 8000. The 440 Hz
+program stays at 8000 the whole time.
+
+`tools/audio_test.py run` (the #33 tone, through `hdatone`) still passes.
+Without a sound card, `audiodemo` reports 0 devices, `open` returns
 `KOS_AUDIO_E_UNAVAILABLE`, and it passes.
 
 ## Out of scope for now

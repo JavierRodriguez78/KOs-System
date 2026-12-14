@@ -81,6 +81,11 @@ struct KernelSyscallTable {
     int32_t (*audio_drain)(kos_audio_stream_t s, uint32_t timeout_ms);
     int32_t (*audio_stop)(kos_audio_stream_t s);
     int32_t (*audio_close)(kos_audio_stream_t s);
+    // Volume (<kos/audio.h> ABI 2, #35)
+    int32_t (*audio_set_volume)(kos_audio_stream_t s, uint32_t volume, uint32_t muted);
+    int32_t (*audio_get_volume)(kos_audio_stream_t s, uint32_t* volume, uint32_t* muted);
+    int32_t (*audio_set_master_volume)(uint32_t device, uint32_t volume, uint32_t muted);
+    int32_t (*audio_get_master_volume)(uint32_t device, uint32_t* volume, uint32_t* muted);
 };
 
 // Access the kernel's syscall table
@@ -308,6 +313,26 @@ int32_t kos_audio_stop(kos_audio_stream_t s) {
 int32_t kos_audio_close(kos_audio_stream_t s) {
     KernelSyscallTable* t = get_syscall_table();
     return (t && t->audio_close) ? t->audio_close(s) : KOS_AUDIO_E_HANDLE;
+}
+
+int32_t kos_audio_set_volume(kos_audio_stream_t s, uint32_t volume, uint32_t muted) {
+    KernelSyscallTable* t = get_syscall_table();
+    return (t && t->audio_set_volume) ? t->audio_set_volume(s, volume, muted) : KOS_AUDIO_E_HANDLE;
+}
+
+int32_t kos_audio_get_volume(kos_audio_stream_t s, uint32_t* volume, uint32_t* muted) {
+    KernelSyscallTable* t = get_syscall_table();
+    return (t && t->audio_get_volume) ? t->audio_get_volume(s, volume, muted) : KOS_AUDIO_E_HANDLE;
+}
+
+int32_t kos_audio_set_master_volume(uint32_t device, uint32_t volume, uint32_t muted) {
+    KernelSyscallTable* t = get_syscall_table();
+    return (t && t->audio_set_master_volume) ? t->audio_set_master_volume(device, volume, muted) : KOS_AUDIO_E_UNAVAILABLE;
+}
+
+int32_t kos_audio_get_master_volume(uint32_t device, uint32_t* volume, uint32_t* muted) {
+    KernelSyscallTable* t = get_syscall_table();
+    return (t && t->audio_get_master_volume) ? t->audio_get_master_volume(device, volume, muted) : KOS_AUDIO_E_UNAVAILABLE;
 }
 
 } // extern "C"

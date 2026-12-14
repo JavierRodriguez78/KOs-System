@@ -139,6 +139,14 @@ public:
     void EndOfData();
     // EndOfData was called and everything written has been played
     bool Drained();
+    // Take back up to `max_frames` of the newest written data that the
+    // controller has not fetched, keeping the first `keep_frames` past what
+    // it has fetched (they may be on their way before the caller writes
+    // again). The slots taken back are cleared to silence and the next Write
+    // goes there. Returns the frames taken back. For the mixer (#35): it
+    // rewrites what is not heard yet when a stream stops, starts or changes
+    // volume.
+    uint32_t Rewind(uint32_t keep_frames, uint32_t max_frames);
     // IRQ: true if this stream raised it (status acknowledged, progress updated)
     bool HandleInterrupt();
     // Stop the DMA engine and confirm it; then the controller no longer reads the ring

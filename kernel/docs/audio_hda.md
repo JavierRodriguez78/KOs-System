@@ -350,6 +350,15 @@ that point:
 
 After `EndOfData` (draining), running out is the end, not an underrun.
 
+**Rewind (#35).** `Rewind(keep_frames, max_frames)` takes back the newest
+written data the controller has not fetched, so the mixer can write it
+again (a stream stopped, started or changed volume). It never goes before
+`played_ + FIFOS` plus `keep_frames` (the audio service keeps one period:
+what may already be on its way while it mixes again), nor before the last
+underrun gap. The slots taken back are zeroed, so if nothing replaces them
+silence plays, never the old mix; `written_` moves back and the next
+`Write` goes there.
+
 **Interrupt.** One handler on the controller's PCI IRQ line, registered only
 when an output route exists. Under the spin lock it:
 
@@ -375,7 +384,9 @@ accepted.
 stream when the ring is full), `OutputDrain`, `OutputClose` and
 `OutputStats`. When the stream makes no progress for 500 ms, the blocking
 calls give up instead of hanging. One stream at a time; programs get their
-own streams in #34.
+own streams in #34, and the audio service mixes them into this one (#35)
+with the non-blocking calls (`OutputWriteNow`, `OutputFree`,
+`OutputUnplayed`, `OutputRewind`, `OutputRingFrames`).
 
 **`hdatone [hz] [ms] [stall_ms]`** plays a sine from a 256-entry table with a
 32-bit phase accumulator. With `stall_ms` the writer sleeps half-way, which
@@ -602,7 +613,10 @@ cover:
   - a FIFO error;
 - every allocation failure in `Open`, and a stuck stream reset;
 - end of data;
-- the IRQ taking the lock and ignoring interrupts that are not its own.
+- the IRQ taking the lock and ignoring interrupts that are not its own;
+- rewinding (#35): taking back unfetched data and writing it again plays
+  every sample once, never inside the FIFO or the kept margin, never before
+  an underrun gap.
 
 Mutating `hda_stream.cpp` showed:
 
