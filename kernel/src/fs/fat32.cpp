@@ -456,6 +456,7 @@ bool FAT32::AddFileEntryToDir(uint32_t dirCluster, const uint8_t shortName11[11]
 }
 
 int32_t FAT32::WriteFile(const int8_t* path, const uint8_t* data, uint32_t len) {
+    ++fsGen;                    // cached read positions may now be wrong
     if (!mountedFlag || !path || !data || len == 0) return -1;
     if (path[0] != '/') return -1;
     // Traverse directories to the parent directory of target file
@@ -562,6 +563,7 @@ int32_t FAT32::WriteFile(const int8_t* path, const uint8_t* data, uint32_t len) 
 }
 
 int32_t FAT32::Remove(const int8_t* path) {
+    ++fsGen;                    // cached read positions may now be wrong
     if (!mountedFlag || !path || path[0] != '/') return -1;
     // Walk to the parent directory (same rules as WriteFile).
     uint32_t dirCl = bpb.rootCluster;
@@ -782,9 +784,9 @@ bool FAT32::FindShortNameInDirCluster(uint32_t dirCluster, const int8_t* shortNa
     return false;
 }
 
-int32_t FAT32::ReadFile(const int8_t* path, uint8_t* outBuf, uint32_t maxLen) {
-    if (!mountedFlag) return -1;
-    if (!path || path[0] != '/') return -1;
+bool FAT32::ResolvePath(const int8_t* path, uint32_t& outStartCluster, uint32_t& outFileSize) {
+    if (!mountedFlag) return false;
+    if (!path || path[0] != '/') return false;
 
     // Traverse arbitrary path components from root cluster
     uint32_t dirCluster = bpb.rootCluster;
@@ -821,38 +823,92 @@ int32_t FAT32::ReadFile(const int8_t* path, uint8_t* outBuf, uint32_t maxLen) {
         const int8_t* q = p; while (*q == '/') ++q; bool isLast = (*q == 0);
 
         uint32_t entryCl = 0, entrySize = 0;
-        if (!FindShortNameInDirCluster(dirCluster, comp, entryCl, entrySize)) return -1; // component not found
+        if (!FindShortNameInDirCluster(dirCluster, comp, entryCl, entrySize)) return false; // component not found
 
         if (!isLast) {
             // Must be a directory; descend (we don't validate attr here due to short helper, but paths are created as dirs by Mkdir)
             dirCluster = entryCl;
             continue;
         }
-
-        // Last component: treat as file and read its FAT chain
-        uint32_t toRead = (entrySize < maxLen) ? entrySize : maxLen;
-        uint32_t bytesRead = 0;
-        uint8_t* dst = outBuf;
-        uint32_t cluster = entryCl;
-        uint32_t bytesPerCluster = bpb.bytesPerSector * bpb.sectorsPerCluster;
-        uint8_t* clBuf = (uint8_t*)0x30000; // scratch
-        while (cluster >= 2 && cluster < 0x0FFFFFF8 && bytesRead < toRead) {
-            if (!ReadCluster(cluster, clBuf)) break;
-            uint32_t chunk = bytesPerCluster;
-            if (bytesRead + chunk > toRead) chunk = toRead - bytesRead;
-            kos::lib::String::memmove(dst + bytesRead, clBuf, chunk);
-            bytesRead += chunk;
-            uint32_t next = NextCluster(cluster);
-            if (next >= 0x0FFFFFF8 || next == 0) break;
-            cluster = next;
-        }
-        RecordDiskReadBytes((int32_t)bytesRead);
-        return (int32_t)bytesRead;
+        outStartCluster = entryCl;
+        outFileSize = entrySize;
+        return true;
     }
-    return -1; // empty path
+    return false; // empty path
+}
+
+int32_t FAT32::ReadFile(const int8_t* path, uint8_t* outBuf, uint32_t maxLen) {
+    uint32_t entryCl = 0, entrySize = 0;
+    if (!ResolvePath(path, entryCl, entrySize)) return -1;
+
+    // Read its FAT chain
+    uint32_t toRead = (entrySize < maxLen) ? entrySize : maxLen;
+    uint32_t bytesRead = 0;
+    uint8_t* dst = outBuf;
+    uint32_t cluster = entryCl;
+    uint32_t bytesPerCluster = bpb.bytesPerSector * bpb.sectorsPerCluster;
+    uint8_t* clBuf = (uint8_t*)0x30000; // scratch
+    while (cluster >= 2 && cluster < 0x0FFFFFF8 && bytesRead < toRead) {
+        if (!ReadCluster(cluster, clBuf)) break;
+        uint32_t chunk = bytesPerCluster;
+        if (bytesRead + chunk > toRead) chunk = toRead - bytesRead;
+        kos::lib::String::memmove(dst + bytesRead, clBuf, chunk);
+        bytesRead += chunk;
+        uint32_t next = NextCluster(cluster);
+        if (next >= 0x0FFFFFF8 || next == 0) break;
+        cluster = next;
+    }
+    RecordDiskReadBytes((int32_t)bytesRead);
+    return (int32_t)bytesRead;
+}
+
+int32_t FAT32::ReadAt(const int8_t* path, uint32_t offset, uint8_t* outBuf, uint32_t len, uint32_t* size) {
+    uint32_t first = 0, fileSize = 0;
+    if (!outBuf || !ResolvePath(path, first, fileSize)) return -1;
+    if (size) *size = fileSize;
+    if (offset >= fileSize || len == 0) return 0;
+    if (len > fileSize - offset) len = fileSize - offset;
+    if (first < 2 || first >= 0x0FFFFFF8) return -1;
+
+    const uint32_t bytesPerCluster = bpb.bytesPerSector * bpb.sectorsPerCluster;
+    const uint32_t index = offset / bytesPerCluster;
+    // Walk to the cluster holding `offset`: from where the last read of
+    // this file stopped when that is not past it, else from the start
+    uint32_t cluster = first, at = 0;
+    if (hintGen == fsGen && hintFirst == first && hintCluster >= 2 && hintIndex <= index) {
+        cluster = hintCluster;
+        at = hintIndex;
+    }
+    while (at < index) {
+        const uint32_t next = NextCluster(cluster);
+        if (next < 2 || next >= 0x0FFFFFF8) return -1;   // chain shorter than the size says
+        cluster = next;
+        ++at;
+    }
+
+    uint8_t* clBuf = (uint8_t*)0x30000; // scratch
+    uint32_t done = 0, inCluster = offset % bytesPerCluster;
+    for (;;) {
+        if (!ReadCluster(cluster, clBuf)) break;
+        uint32_t chunk = bytesPerCluster - inCluster;
+        if (chunk > len - done) chunk = len - done;
+        kos::lib::String::memmove(outBuf + done, clBuf + inCluster, chunk);
+        done += chunk;
+        inCluster = 0;
+        hintGen = fsGen; hintFirst = first; hintIndex = at; hintCluster = cluster;
+        if (done >= len) break;
+        const uint32_t next = NextCluster(cluster);
+        if (next < 2 || next >= 0x0FFFFFF8) break;
+        cluster = next;
+        ++at;
+    }
+    if (done == 0) return -1;
+    RecordDiskReadBytes((int32_t)done);
+    return (int32_t)done;
 }
 
 int32_t FAT32::Mkdir(const int8_t* path, int32_t parents) {
+    ++fsGen;                    // cached read positions may now be wrong
     if (!mountedFlag || !path) {
         tty.Write((const int8_t*)"FAT32: Mkdir invalid (not mounted or null path)\n");
         return -1;
@@ -937,6 +993,7 @@ void FAT32::DebugInfo() {
 // (No DebugInfo method; detailed logs are printed during Mount())
 
 int32_t FAT32::Rename(const int8_t* src, const int8_t* dst) {
+    ++fsGen;                    // cached read positions may now be wrong
     if (!mountedFlag || !src || !dst) return -1;
     if (src[0] != '/' || dst[0] != '/') return -1;
 

@@ -65,6 +65,11 @@ typedef struct ApiTableC {
     // Run a command line like the shell and come back (output to out if given).
     // 0 = ran (exit code in *exit_code), -1 = not found, -2 = could not load.
     int32_t (*run)(const int8_t* cmdline, int8_t* out, uint32_t out_size, int32_t* exit_code);
+    // Read up to len bytes of a file from byte `offset`, without reading what
+    // comes before it (for big files: read them in blocks). Returns the bytes
+    // read, 0 at or past the end, -1 if missing or unreadable. *size (if not
+    // null) gets the file's size. Relative paths start at the cwd.
+    int32_t (*readfile_at)(const int8_t* path, uint32_t offset, uint8_t* buf, uint32_t len, uint32_t* size);
 } ApiTableC;
 
 static inline ApiTableC* kos_sys_table(void) {
@@ -108,6 +113,12 @@ static inline uint32_t kos_get_heap_used(void) { return kos_sys_table()->get_hea
 static inline uint32_t kos_pci_cfg_read(uint8_t bus, uint8_t device, uint8_t function, uint8_t offset) {
     if (kos_sys_table()->pci_cfg_read) return kos_sys_table()->pci_cfg_read(bus, device, function, offset);
     return 0xFFFFFFFFu;
+}
+
+// Part of a file: up to len bytes from byte offset (see ApiTableC.readfile_at)
+static inline int32_t kos_readfile_at(const int8_t* path, uint32_t offset, uint8_t* buf, uint32_t len, uint32_t* size) {
+    if (kos_sys_table()->readfile_at) return kos_sys_table()->readfile_at(path, offset, buf, len, size);
+    return -1;
 }
 
 // File read wrapper for apps

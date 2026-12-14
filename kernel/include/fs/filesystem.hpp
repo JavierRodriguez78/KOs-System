@@ -35,6 +35,14 @@ namespace kos {
                 (void)maxLen;
                 return -1;
             }
+            // Read up to len bytes from byte `offset` of a file, without
+            // reading what comes before it. Returns the bytes read (0 at or
+            // past the end) or -1; *size gets the file's size when not null.
+            // Default: unsupported (-1).
+            virtual int32_t ReadAt(const int8_t* path, uint32_t offset, uint8_t* outBuf, uint32_t len, uint32_t* size) {
+                (void)path; (void)offset; (void)outBuf; (void)len; (void)size;
+                return -1;
+            }
             virtual int32_t WriteFile(const int8_t* path, const uint8_t* data, uint32_t len);
             virtual int32_t Mkdir(const int8_t* path, int32_t parents) { (void)path; (void)parents; return -1; }
             // Rename or move a file or directory. Default: unsupported (-1).
@@ -64,6 +72,7 @@ namespace kos {
             void ListDir(const int8_t* path) override;
             bool DirExists(const int8_t* path) override;
             int32_t ReadFile(const int8_t* path, uint8_t* outBuf, uint32_t maxLen) override;
+            int32_t ReadAt(const int8_t* path, uint32_t offset, uint8_t* outBuf, uint32_t len, uint32_t* size) override;
             int32_t WriteFile(const int8_t* path, const uint8_t* data, uint32_t len) override;
             int32_t Mkdir(const int8_t* path, int32_t parents) override;
             int32_t Rename(const int8_t* src, const int8_t* dst) override;

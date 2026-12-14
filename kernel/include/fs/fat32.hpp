@@ -72,8 +72,16 @@ namespace kos {
             // return the cluster that contains the entry plus the byte offset inside that cluster.
             bool FindShortEntryWithOffset(uint32_t dirCluster, const uint8_t shortName11[11], uint32_t& outClusterContaining, uint32_t& outEntryOffset, uint32_t& outStartCluster, uint32_t& outFileSize, uint8_t& outAttr);
             bool AddFileEntryToDir(uint32_t dirCluster, const uint8_t shortName11[11], uint32_t startCluster, uint32_t initialSize);
+            // A path to the first cluster and size of its last component
+            bool ResolvePath(const int8_t* path, uint32_t& outStartCluster, uint32_t& outFileSize);
+            // Where the last ReadAt stopped, so reading a file in order does
+            // not walk its cluster chain from the start each time. Any change
+            // to the disk (fsGen) makes it stale.
+            uint32_t fsGen = 0;
+            uint32_t hintGen = 0xFFFFFFFFu, hintFirst = 0, hintIndex = 0, hintCluster = 0;
         public:
             virtual int32_t ReadFile(const int8_t* path, uint8_t* outBuf, uint32_t maxLen) override;
+            virtual int32_t ReadAt(const int8_t* path, uint32_t offset, uint8_t* outBuf, uint32_t len, uint32_t* size) override;
             virtual int32_t Mkdir(const int8_t* path, int32_t parents) override;
             virtual int32_t EnumDir(const int8_t* path, DirEnumCallback callback, void* userdata) override;
     };

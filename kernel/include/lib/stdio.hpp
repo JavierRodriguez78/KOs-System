@@ -89,6 +89,10 @@ namespace kos {
             // instead of the screen. Returns 0 and its exit code in *exit_code,
             // -1 if the program is not found, -2 if it could not be loaded.
             int32_t (*run)(const int8_t* cmdline, int8_t* out, uint32_t out_size, int32_t* exit_code);
+            // Read up to len bytes of a file from byte `offset` (relative
+            // paths from the cwd). Returns bytes read, 0 at or past the end,
+            // -1 if missing or unreadable; *size gets the file size if not null.
+            int32_t (*readfile_at)(const int8_t* path, uint32_t offset, uint8_t* buf, uint32_t len, uint32_t* size);
         };
 
         /*
