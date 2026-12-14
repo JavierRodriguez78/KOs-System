@@ -16,7 +16,7 @@
 
 ---
 
-KOs-System is a learning project: a monolithic kernel that boots through GRUB, brings up its own memory management, interrupt handling, a preemptive multiprocessor scheduler and drivers, and ends in a small graphical desktop with a login screen, windows, a taskbar and terminals that run ELF programs from a FAT32 disk, several at the same time, each in its own memory and spread over the CPUs. Programs can open their own windows and draw 2D or 3D graphics (a CPU renderer with perspective, depth buffer and textures). It even ships a C compiler and an IDE, so you can write, build and run programs, graphical ones included, inside KOs itself.
+KOs-System is a learning project: a monolithic kernel that boots through GRUB, brings up its own memory management, interrupt handling, a preemptive multiprocessor scheduler and drivers, and ends in a small graphical desktop with a login screen, windows, a taskbar and terminals that run ELF programs from a FAT32 disk, several at the same time, each in its own memory and spread over the CPUs. Programs can open their own windows and draw 2D or 3D graphics (a CPU renderer with perspective, depth buffer and textures). It plays sound too: an Intel HD Audio driver, a mixer that several programs share, and a WAV player. It even ships a C compiler and an IDE, so you can write, build and run programs, graphical ones included, inside KOs itself.
 
 It is not intended for production use. It is meant to be read, run, broken and improved.
 
@@ -63,12 +63,13 @@ It is not intended for production use. It is meant to be read, run, broken and i
 - PS/2 keyboard and mouse, including the **VMware absolute pointer** (the mouse stays in sync with the host cursor under QEMU).
 - ATA disk access with **FAT32** (and FAT16) filesystem support.
 - Framebuffer graphics through VESA/Bochs VGA and a **VMware SVGA II** backend with a hardware cursor and accelerated screen updates.
+- **Intel HD Audio**: controller reset, codec discovery, an analog output route and DMA playback ([HD Audio driver](kernel/docs/audio_hda.md)).
 - PCI enumeration, RTC, network cards (Intel e1000 plus Realtek drivers in progress) and an early USB (UHCI/HID) stack.
 
 ### Desktop
 - Compositor with a 1280×800 default mode, double buffering and redraws only when something changes.
 - Login screen, movable windows, a taskbar and an application launcher fed by `.desktop` files (mouse or keyboard).
-- Built-in apps: **IDE** for C programs, **process monitor** (per-CPU meters, sortable thread list, end/stop/resume/priority), hardware dashboard, file browser and clock.
+- Built-in apps: **IDE** for C programs, **process monitor** (per-CPU meters, sortable thread list, end/stop/resume/priority), hardware dashboard (CPU, graphics, memory, storage, network, **audio**, PCI and controllers), file browser and clock.
 - Desktop widgets: CPU/memory load with history graphs, and network status (interface, link, DHCP/static, IP/prefix, gateway, MAC and DNS).
 - Graphical terminal with scrollback (PageUp/PageDown).
 
@@ -77,9 +78,15 @@ It is not intended for production use. It is meant to be read, run, broken and i
 - **CPU 3D renderer, `<kos/gfx3d.h>`** ([3D renderer](kernel/docs/gfx3d.md)): 16.16 fixed point (no FPU), model/view/projection matrices, clipping against the view volume, back-face culling, a depth buffer and perspective-correct UV textures. It draws into the program's own buffer and shows it through the 2D API. Try `cube3d`: about 98 fps at 320x240 in QEMU with 2 CPUs.
 - Both work from programs built with gcc and from programs compiled inside KOs with `kcc`; `/home/examples` has `ventana.c` (2D) and `cubo.c` (3D) to run from the IDE.
 
+### Sound
+- **Audio API, `<kos/audio.h>`** ([audio API](kernel/docs/audio_api.md)): programs open playback streams and write PCM frames. Up to eight streams play at once and are **mixed**, each with its own volume and mute, under a master volume. Mono is widened to stereo, and **44.1 kHz is converted** to the card's 48 kHz (and back), with exact duration and pitch.
+- **`playwav`** ([WAV player](kernel/docs/playwav.md)) plays WAV files from the disk in blocks, so a file of several minutes uses as little memory as a short one. It refuses truncated or inconsistent files with the reason, and Esc stops it.
+- An original startup chime in `/usr/share/sounds/startup.wav`.
+- The sound card shows in the hardware dashboard and in `lshw`, and `hdainfo` dumps the controller and codecs. In Docker the sound plays through the host's PulseAudio (WSLg on Windows).
+
 ### Shell and userland
 - Shell with the same prompt and commands in text and graphics mode; system commands run in their own threads.
-- Userland programs: `ls`, `cat`, `echo`, `pwd`, `cd`, `mkdir`, `mv`, `rm`, `tree`, `free`, `date`, `top` (htop-like, per-CPU), `lscpu`, `lshw`, `ifconfig`, `ping`, `traceroute`, `ss`, `smpbench`, `gfxdemo`, `cube3d`, `reboot`, `shutdown` and more.
+- Userland programs: `ls`, `cat`, `echo`, `pwd`, `cd`, `mkdir`, `mv`, `rm`, `tree`, `free`, `date`, `top` (htop-like, per-CPU), `lscpu`, `lshw`, `ifconfig`, `ping`, `traceroute`, `ss`, `smpbench`, `gfxdemo`, `cube3d`, `playwav`, `audiodemo`, `reboot`, `shutdown` and more.
 - **`kcc`**, a C compiler that runs inside KOs and writes ELF programs, and **`ide`**, a text-mode editor that compiles and runs them.
 - Kernel services: user accounts and login, journal, network manager (IPv4, ARP, ICMP, UDP, DNS), init daemon with `services.cfg`.
 
@@ -93,6 +100,8 @@ make docker-run      # boot KOs in the background
 ```
 
 After about 40 seconds open **<http://localhost:6080/vnc.html?autoconnect=1&resize=scale>** and log in as `root` / `root`. Any VNC client on `localhost:5900` works too.
+
+Sound plays through the host's PulseAudio when there is one: WSLg on Windows, PulseAudio or PipeWire on Linux (`AUDIO=auto`, see the options below). Try `playwav /usr/share/sounds/startup.wav` in a KOs terminal.
 
 ### Make targets
 
@@ -197,9 +206,7 @@ cmake --build build --target qemu-gtk
 
 QEMU gets 4 CPUs by default; change it with `cmake -S . -B build -DKOS_CPUS=8` (1 to 16).
 
-Audio is off by default. `-DKOS_AUDIO=pa` (or `pipewire`, `alsa`, `sdl`) adds an Intel HD Audio card played through that host backend; `-DKOS_AUDIO=wav` writes its output to `build/kos-audio.wav` instead. Try it with `hdatone 440 2000` in a KOs terminal. See [`kernel/docs/audio_hda.md`](kernel/docs/audio_hda.md).
-
-`playwav /usr/share/sounds/startup.wav` plays KOs's startup chime, an original sound made by `tools/make_wav.py chime`. `playwav FILE.WAV` plays a WAV file from the disk (16-bit PCM, mono or stereo, 44.1 or 48 kHz). It reads the file in blocks, so long files take no more memory than short ones. Esc stops it, and `playwav -i FILE.WAV` only checks the file. [`tools/make_wav.py`](tools/make_wav.py) makes test files; copy them to the disk image with `mcopy`. See [`kernel/docs/playwav.md`](kernel/docs/playwav.md).
+Audio is off by default. `-DKOS_AUDIO=pa` (or `pipewire`, `alsa`, `sdl`) adds an Intel HD Audio card played through that host backend; `-DKOS_AUDIO=wav` writes its output to `build/kos-audio.wav` instead. See [Sound](#sound-1) for what to play, and [`kernel/docs/audio_hda.md`](kernel/docs/audio_hda.md).
 
 The GRUB menu offers three entries: **graphic mode** (default), **graphic mode (debug)** and **text mode**.
 
@@ -276,7 +283,21 @@ Press Enter to skip the opening or choose **Jugar** in the menu. Use Left/Right 
 
 Programs compiled in KOs with `kcc` can use the same API and the [CPU 3D renderer](kernel/docs/gfx3d.md) (`<kos/gfx3d.h>`). Two examples are in `/home/examples`: open `ventana.c` (2D) or `cubo.c` (a textured spinning cube) with `ide` and press <kbd>F9</kbd>.
 
-Further reading: [programs and their memory](kernel/docs/processes.md), [multiprocessor support](kernel/docs/smp.md), [desktop apps](kernel/docs/desktop_apps.md), [kcc and the IDE](kernel/docs/kcc.md), [graphics API](kernel/docs/gfx_api.md), [3D renderer](kernel/docs/gfx3d.md), [networking](kernel/docs/networking.md), [user management](kernel/docs/user_management.md) and [boot stages](kernel/docs/boot_stages.md).
+### Sound
+
+With a sound card (Docker has one by default; with CMake, configure with `-DKOS_AUDIO=pa`):
+
+```text
+root@kos:/# playwav /usr/share/sounds/startup.wav     # the startup chime
+root@kos:/# playwav -i song.wav                       # only check a file and show its format
+root@kos:/# audiodemo play 440 2000                   # a 440 Hz tone for 2 s
+root@kos:/# hdatone 440 2000                          # the same, straight through the driver
+root@kos:/# hdainfo                                   # controller, codecs and output route
+```
+
+`playwav` plays 16-bit PCM WAV, mono or stereo, at 44.1 or 48 kHz; Esc or `q` stops it. It reads the file in blocks, so long files take no more memory than short ones. Several programs can play at once: the service mixes them. [`tools/make_wav.py`](tools/make_wav.py) makes test files (tones, the startup chime, broken files) on the host; copy them to the disk image with `mcopy`. See the [WAV player](kernel/docs/playwav.md) and the [audio API](kernel/docs/audio_api.md) to play sound from your own programs.
+
+Further reading: [programs and their memory](kernel/docs/processes.md), [multiprocessor support](kernel/docs/smp.md), [desktop apps](kernel/docs/desktop_apps.md), [kcc and the IDE](kernel/docs/kcc.md), [graphics API](kernel/docs/gfx_api.md), [3D renderer](kernel/docs/gfx3d.md), [audio API](kernel/docs/audio_api.md), [HD Audio driver](kernel/docs/audio_hda.md), [WAV player](kernel/docs/playwav.md), [networking](kernel/docs/networking.md), [user management](kernel/docs/user_management.md) and [boot stages](kernel/docs/boot_stages.md).
 
 ## Debugging
 
@@ -302,19 +323,21 @@ KOs-System/
 ├── Makefile                 Docker helpers (make docker-*)
 ├── CMakeLists.txt           Top-level CMake entry point
 ├── docker/                  Dockerfile and QEMU entrypoint
-├── disk/                    Files copied into disk.img (/bin, /etc, /home, /usr/share/desktop)
+├── disk/                    Files copied into disk.img (/bin, /etc, /home, /usr/share/desktop, /usr/share/sounds)
+├── tools/                   Host scripts: audio checks in QEMU, WAV maker, Faro's art, world map (tools/README.md)
 ├── docs/media/              Logo and screenshots
 └── kernel/
     ├── arch/x86/            Boot files, GDT, interrupts, PIC, RTC, SMP (local APIC, AP start-up)
     ├── application/         Userland programs built as /bin/*.elf (including kcc and ide)
     ├── docs/                Design notes (processes, SMP, kcc, graphics, 3D, networking...)
     ├── cmake/               Build definition (targets, apps, ISO, QEMU)
-    ├── include/             Kernel headers (kos/gfx.h and kos/gfx3d.h: the graphics APIs for programs)
+    ├── include/             Kernel headers (kos/gfx.h, kos/gfx3d.h and kos/audio.h: the APIs for programs)
     ├── libgfx3d/            CPU 3D renderer, linked into programs (and into the kernel for kcc programs)
-    ├── tests/gfx3d/         Host tests of the 3D renderer
+    ├── tests/               Host tests: 3D renderer, audio service, HD Audio driver, WAV parser, Faro
     └── src/
+        ├── audio/           Audio service: streams, mixer, volume, rate conversion
         ├── console/         TTY, logger, shells
-        ├── drivers/         Keyboard, mouse, ATA, GPU, network, USB, VGA
+        ├── drivers/         Keyboard, mouse, ATA, GPU, HD Audio, network, USB, VGA
         ├── fs/              FAT16 / FAT32
         ├── graphics/        Framebuffer, compositor, terminal
         ├── memory/          PMM, paging and per-program address spaces, heap
@@ -341,6 +364,9 @@ KOs-System/
 - [x] C compiler (kcc) and IDE inside KOs
 - [x] Graphics API for programs: windows, frames and events
 - [x] CPU 3D renderer with depth buffer and textures
+- [x] Sound: Intel HD Audio driver, audio API with mixing, volume and 44.1/48 kHz conversion
+- [x] WAV playback from the disk (`playwav`), sound in Docker through the host's PulseAudio
+- [ ] Compressed music (#38) and sound on real hardware (#39, #40)
 - [ ] User mode (ring 3) and memory protection between kernel and programs
 - [ ] Complete e1000 TX/RX and a TCP stack
 - [ ] Full USB stack

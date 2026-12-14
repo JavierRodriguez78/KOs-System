@@ -1,15 +1,19 @@
 # Intel HD Audio: controller and codecs
 
-The first stages of the HD Audio driver:
+The Intel HD Audio driver, stage by stage:
 
 - **#29.** The kernel finds the controller on PCI, maps its registers, reads
   what it can do and resets it to a known state.
 - **#30.** It then talks to the codecs and reads their topology.
 - **#31.** It picks an analog output and sets up a route from a DAC to it,
   muted.
+- **#32.** It plays PCM through a DMA ring of buffer descriptors.
+- **#33.** QEMU gets an Intel HDA card, and a self-test checks the sound it
+  plays.
 
-Stream DMA comes next (#32). The programming interface is in
-[audio_api.md](audio_api.md).
+Programs do not use the driver directly. They use the audio service and its
+API, [`<kos/audio.h>`](audio_api.md): streams, mixing, volume and rate
+conversion (#34–#36). [`playwav`](playwav.md) plays WAV files (#37).
 
 ## Files
 
@@ -447,18 +451,30 @@ cmake -S . -B <build> -DKOS_AUDIO=pa     # then: cmake --build <build> --target 
 To listen, log in and run `hdatone 440 2000` in a terminal. On WSL use
 `pa`: WSLg provides a PulseAudio server.
 
-**Docker.** Containers have the Intel HDA card by default (`AUDIO=none`):
-programs find a device and play, and the sound is discarded.
+**Docker.** Containers always have the Intel HDA card, so programs find a
+device. noVNC carries only the screen, so the sound reaches the host
+another way, chosen with `AUDIO`:
 
-- `make docker-run AUDIO=wav` writes the sound to `output/kos-audio.wav`.
-  The WAV header is completed when QEMU exits, on `make docker-stop`.
-- `AUDIO=off` removes the card.
-- Add `AUDIO_TEST=440:1000` to have KOs play a tone at boot.
+- `auto` (default): `pa` when the host has a PulseAudio socket, `none`
+  otherwise.
+- `pa`: the container plays through the host's PulseAudio, at 48 kHz.
+  `make docker-run` mounts the socket at `/run/kos-pulse/native`, along with
+  the pulse cookie when there is one. The socket is WSLg's
+  `/mnt/wslg/PulseServer` on Windows/WSL2, which plays through Windows'
+  speakers, or `$XDG_RUNTIME_DIR/pulse/native` on Linux (PulseAudio or
+  PipeWire). `PULSE_SOCKET=/path` picks another one.
+- `none`: the sound is discarded.
+- `wav`: the sound is written to `output/kos-audio.wav`. The WAV header is
+  completed when QEMU exits, on `make docker-stop`.
+- `off`: no card.
+
+Add `AUDIO_TEST=440:1000` to have KOs play a tone at boot.
+
+The image takes QEMU's PulseAudio driver (`audio-pa.so`, 27 KB) from
+`qemu-system-gui` without installing that package, which would bring GTK
+and SDL. Only `libpulse0` is added with it.
 
 Unlike Docker, the CMake `qemu*` targets stay opt-in (`KOS_AUDIO=off`).
-
-noVNC carries only the screen, not the sound. To hear KOs, run QEMU on the
-host with a host backend.
 
 **Self-test.** When QEMU passes
 `-fw_cfg name=opt/kos/audiotest,string=<hz>:<ms>[:<stall_ms>]`, KOs:
