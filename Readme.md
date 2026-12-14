@@ -118,7 +118,7 @@ Pass them on the command line, for example `make docker-run VGA=std MEM=1024`.
 | `NET` | `user` | `tap` uses a routed NAT instead of QEMU user-mode networking, so `traceroute` shows real hops (needs `NET_ADMIN` and `/dev/net/tun`). |
 | `PERSIST` | `0` | `1` keeps the data disk in the Docker volume `kos-data`, so files survive restarts. With `0` every run starts from a clean disk. |
 | `KVM` | `0` | `1` passes `/dev/kvm` to QEMU. Experimental: boot currently hangs in the e1000 driver under KVM, so TCG is the default. |
-| `AUDIO` | `none` | The guest has an Intel HD Audio card, so programs such as `audiodemo` find a device. `none` discards its sound (noVNC carries no sound); `wav` writes it to `output/kos-audio.wav` (complete after `make docker-stop`); `off` removes the card. |
+| `AUDIO` | `auto` | The guest has an Intel HD Audio card, so programs such as `audiodemo` find a device. `pa` plays its sound through the host's PulseAudio: WSLg on Windows (`/mnt/wslg/PulseServer`), or PulseAudio/PipeWire on Linux (`$XDG_RUNTIME_DIR/pulse/native`). The socket is mounted in the container, since noVNC carries no sound. `auto` picks `pa` when one of those sockets exists, else `none`, which discards the sound. `wav` writes it to `output/kos-audio.wav` (complete after `make docker-stop`); `off` removes the card. Set `PULSE_SOCKET=/path` for another socket. |
 | `AUDIO_TEST` | (empty) | `<hz>:<ms>`, for example `440:1000`: KOs plays that tone once at boot (for checking the WAV). |
 | `NOVNC_PORT` | `6080` | Host port for the browser client. |
 | `VNC_PORT` | `5900` | Host port for VNC clients. |
@@ -199,7 +199,7 @@ QEMU gets 4 CPUs by default; change it with `cmake -S . -B build -DKOS_CPUS=8` (
 
 Audio is off by default. `-DKOS_AUDIO=pa` (or `pipewire`, `alsa`, `sdl`) adds an Intel HD Audio card played through that host backend; `-DKOS_AUDIO=wav` writes its output to `build/kos-audio.wav` instead. Try it with `hdatone 440 2000` in a KOs terminal. See [`kernel/docs/audio_hda.md`](kernel/docs/audio_hda.md).
 
-`playwav FILE.WAV` plays a WAV file from the disk (16-bit PCM, mono or stereo, 44.1 or 48 kHz). It reads the file in blocks, so long files take no more memory than short ones. Esc stops it, and `playwav -i FILE.WAV` only checks the file. [`tools/make_wav.py`](tools/make_wav.py) makes test files; copy them to the disk image with `mcopy`. See [`kernel/docs/playwav.md`](kernel/docs/playwav.md).
+`playwav /usr/share/sounds/startup.wav` plays KOs's startup chime, an original sound made by `tools/make_wav.py chime`. `playwav FILE.WAV` plays a WAV file from the disk (16-bit PCM, mono or stereo, 44.1 or 48 kHz). It reads the file in blocks, so long files take no more memory than short ones. Esc stops it, and `playwav -i FILE.WAV` only checks the file. [`tools/make_wav.py`](tools/make_wav.py) makes test files; copy them to the disk image with `mcopy`. See [`kernel/docs/playwav.md`](kernel/docs/playwav.md).
 
 The GRUB menu offers three entries: **graphic mode** (default), **graphic mode (debug)** and **text mode**.
 

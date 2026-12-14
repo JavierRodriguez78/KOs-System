@@ -116,6 +116,19 @@ found unnecessary and removed: a clamp of the pad byte, and the valid-bits
 check of the extensible format. The one left is equivalent: without the
 check of a RIFF size under 4, such a file still fails as "no fmt chunk".
 
+## The startup sound
+
+`/usr/share/sounds/startup.wav` (`disk/usr/share/sounds/` in the repository)
+is a 2.4 s chime, 48 kHz stereo, 450 KiB:
+
+- four soft, bell-like notes rising G4–C5–E5–G5 over a quiet C3/C4 pad;
+- the notes spread from left to right;
+- peak at −6 dBFS, and it fades to silence at the end.
+
+It is original, synthesised by `tools/make_wav.py chime`, which writes it
+again identically. Play it with `playwav /usr/share/sounds/startup.wav`.
+Nothing plays it at boot yet.
+
 [`tools/make_wav.py`](../../tools/make_wav.py) makes test files:
 
 - `tone` writes a tone at any rate, mono or stereo, of any length. With

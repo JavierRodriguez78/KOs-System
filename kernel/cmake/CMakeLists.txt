@@ -539,6 +539,10 @@ add_custom_command(
                 if [ -d ${KOS_ROOT_DIR}/../disk/usr/share/desktop ]; then \
                     MTOOLS_NO_VFAT=1 mcopy -i ${DISK_IMG} ${KOS_ROOT_DIR}/../disk/usr/share/desktop/* ::/USR/SHARE/DESKTOP/ 2>/dev/null || true; \
                 fi; \
+                MTOOLS_NO_VFAT=1 mmd -i ${DISK_IMG} ::/USR/SHARE/SOUNDS || true; \
+                if [ -d ${KOS_ROOT_DIR}/../disk/usr/share/sounds ]; then \
+                    MTOOLS_NO_VFAT=1 mcopy -i ${DISK_IMG} ${KOS_ROOT_DIR}/../disk/usr/share/sounds/* ::/USR/SHARE/SOUNDS/ 2>/dev/null || true; \
+                fi; \
                 MTOOLS_NO_VFAT=1 mmd -i ${DISK_IMG} ::/HOME/EXAMPLES || true; \
                 if [ -d ${KOS_ROOT_DIR}/../disk/home/examples ]; then \
                     MTOOLS_NO_VFAT=1 mcopy -s -i ${DISK_IMG} ${KOS_ROOT_DIR}/../disk/home/examples/* ::/HOME/EXAMPLES/ 2>/dev/null || true; \
@@ -559,6 +563,10 @@ add_custom_command(
                 sudo mkdir -p ${KOS_ROOT_DIR}/.diskmnt/USR/SHARE/DESKTOP; \
                 if [ -d ${KOS_ROOT_DIR}/../disk/usr/share/desktop ]; then \
                     sudo cp ${KOS_ROOT_DIR}/../disk/usr/share/desktop/* ${KOS_ROOT_DIR}/.diskmnt/USR/SHARE/DESKTOP/ 2>/dev/null || true; \
+                fi; \
+                sudo mkdir -p ${KOS_ROOT_DIR}/.diskmnt/USR/SHARE/SOUNDS; \
+                if [ -d ${KOS_ROOT_DIR}/../disk/usr/share/sounds ]; then \
+                    sudo cp ${KOS_ROOT_DIR}/../disk/usr/share/sounds/* ${KOS_ROOT_DIR}/.diskmnt/USR/SHARE/SOUNDS/ 2>/dev/null || true; \
                 fi; \
                 sudo mkdir -p ${KOS_ROOT_DIR}/.diskmnt/HOME/EXAMPLES; \
                 if [ -d ${KOS_ROOT_DIR}/../disk/home/examples ]; then \

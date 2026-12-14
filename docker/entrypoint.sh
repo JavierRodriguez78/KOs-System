@@ -14,8 +14,9 @@
 #   KOS_AUDIO  none (default: Intel HDA, output discarded, so programs have a
 #              sound card) | wav (Intel HDA, output written to /out/kos-audio.wav;
 #              mount /out, `make docker-run AUDIO=wav` does) | off (no sound
-#              card). noVNC carries no sound: to listen, run QEMU on the host
-#              (see kernel/docs/audio_hda.md).
+#              card) | pa (Intel HDA played through the host's PulseAudio:
+#              mount its socket at /run/kos-pulse/native, `make docker-run`
+#              does when it finds one). noVNC carries no sound itself.
 #   KOS_AUDIO_TEST  <hz>:<ms>[:<stall_ms>]: KOs plays that tone once at boot
 #              (QEMU fw_cfg opt/kos/audiotest) and logs "audiotest: ..." lines
 #
@@ -56,6 +57,14 @@ fi
 # Audio (opt-in). The WAV header is completed when QEMU exits (docker stop).
 case "${KOS_AUDIO:-none}" in
     off) ;;
+    pa)
+        # The host's PulseAudio socket, mounted by `make docker-run AUDIO=pa`
+        if [ ! -S /run/kos-pulse/native ]; then
+            echo "[kos] AUDIO=pa needs the host's PulseAudio socket at /run/kos-pulse/native" >&2
+            exit 2
+        fi
+        set -- -audiodev pa,id=snd0,server=unix:/run/kos-pulse/native,out.frequency=48000 -device intel-hda -device hda-duplex,audiodev=snd0 "$@"
+        echo "[kos] AUDIO=pa (Intel HDA played through the host's PulseAudio)" ;;
     wav)
         mkdir -p /out
         set -- -audiodev wav,id=snd0,path=/out/kos-audio.wav -device intel-hda -device hda-duplex,audiodev=snd0 "$@"
@@ -64,7 +73,7 @@ case "${KOS_AUDIO:-none}" in
         set -- -audiodev none,id=snd0 -device intel-hda -device hda-duplex,audiodev=snd0 "$@"
         echo "[kos] AUDIO=none (Intel HDA, output discarded)" ;;
     *)
-        echo "[kos] unknown KOS_AUDIO=${KOS_AUDIO} (off, wav or none)" >&2
+        echo "[kos] unknown KOS_AUDIO=${KOS_AUDIO} (off, none, pa or wav)" >&2
         exit 2 ;;
 esac
 if [ -n "${KOS_AUDIO_TEST:-}" ]; then
