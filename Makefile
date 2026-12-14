@@ -13,10 +13,14 @@
 #   make docker-run KVM=1          Use /dev/kvm (experimental: boot hangs in e1000 today)
 #   make docker-run NET=tap        Routed NAT instead of QEMU user-mode networking, so
 #                                  traceroute shows real hops (needs NET_ADMIN + /dev/net/tun)
+#   make docker-run AUDIO=pa       Intel HDA played through the host's PulseAudio
+#                                  (WSLg on Windows, PulseAudio or PipeWire on Linux).
+#                                  The default, AUDIO=auto, does this when it finds the
+#                                  host's sound socket and is AUDIO=none otherwise
 #   make docker-run AUDIO=wav      Intel HDA with its output in output/kos-audio.wav
-#                                  (written completely on docker-stop). The default,
-#                                  AUDIO=none, has the card but discards the sound
-#                                  (noVNC carries none); AUDIO=off removes the card
+#                                  (written completely on docker-stop). AUDIO=none has
+#                                  the card but discards the sound (noVNC carries none);
+#                                  AUDIO=off removes the card
 #   make docker-run AUDIO=wav AUDIO_TEST=440:1000
 #                                  ... and KOs plays that tone once at boot
 #   make docker-logs               Follow the serial console
@@ -36,8 +40,11 @@ PERSIST     ?= 0
 KVM         ?= 0
 NET         ?= user
 VOLUME      ?= kos-data
-AUDIO       ?= none
+AUDIO       ?= auto
 AUDIO_TEST  ?=
+# The host's PulseAudio socket: WSLg's on Windows, else the user's own
+PULSE_SOCKET ?= $(firstword $(wildcard /mnt/wslg/PulseServer $(XDG_RUNTIME_DIR)/pulse/native /run/user/$(shell id -u)/pulse/native))
+PULSE_COOKIE ?= $(firstword $(wildcard $(HOME)/.config/pulse/cookie))
 AUDIO_OUT   ?= $(CURDIR)/output
 
 DOCKER      ?= docker
@@ -56,9 +63,23 @@ ifeq ($(NET),tap)
 RUN_OPTS += --cap-add NET_ADMIN --device /dev/net/tun --sysctl net.ipv4.ip_forward=1
 endif
 
-# Audio: an Intel HDA card is there by default (AUDIO=none: its sound is
-# discarded); AUDIO=wav writes it to $(AUDIO_OUT)/kos-audio.wav, AUDIO=off removes it.
+# Audio: an Intel HDA card is there by default. AUDIO=pa plays it through the
+# host's PulseAudio (the socket is mounted in the container), AUDIO=none
+# discards it, AUDIO=wav writes it to $(AUDIO_OUT)/kos-audio.wav, AUDIO=off
+# removes the card. AUDIO=auto is pa when the host has a sound socket.
+ifeq ($(AUDIO),auto)
+override AUDIO := $(if $(PULSE_SOCKET),pa,none)
+endif
 RUN_OPTS += -e KOS_AUDIO=$(AUDIO)
+ifeq ($(AUDIO),pa)
+ifeq ($(PULSE_SOCKET),)
+$(error AUDIO=pa: no PulseAudio socket found; pass PULSE_SOCKET=/path/to/pulse/native)
+endif
+RUN_OPTS += -v $(PULSE_SOCKET):/run/kos-pulse/native
+ifneq ($(PULSE_COOKIE),)
+RUN_OPTS += -v $(PULSE_COOKIE):/run/kos-pulse/cookie:ro -e PULSE_COOKIE=/run/kos-pulse/cookie
+endif
+endif
 ifeq ($(AUDIO),wav)
 RUN_OPTS += -v $(AUDIO_OUT):/out
 endif
@@ -85,6 +106,7 @@ docker-run:
 	@echo "KOs is booting (~40 s). Open:"
 	@echo "  http://localhost:$(NOVNC_PORT)/vnc.html?autoconnect=1&resize=scale"
 	@echo "or a VNC client on localhost:$(VNC_PORT). Login: root / root"
+	@echo "Audio: $(AUDIO)$(if $(filter pa,$(AUDIO)), (through $(PULSE_SOCKET)),)"
 
 docker-stop:
 	-$(DOCKER) stop $(CONTAINER)

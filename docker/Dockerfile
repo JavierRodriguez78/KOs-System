@@ -29,9 +29,16 @@ RUN cmake -S /src -B /build -G "Unix Makefiles" \
 FROM ubuntu:24.04
 
 ARG DEBIAN_FRONTEND=noninteractive
+# QEMU's PulseAudio driver (AUDIO=pa) is a 27 KB module shipped in
+# qemu-system-gui, which would also bring GTK and SDL: take only the module
+# (same version as qemu-system-x86, from the same package lists) and libpulse0
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        qemu-system-x86 novnc websockify iproute2 iptables \
-    && rm -rf /var/lib/apt/lists/*
+        qemu-system-x86 novnc websockify iproute2 iptables libpulse0 \
+    && cd /tmp && apt-get download qemu-system-gui \
+    && dpkg-deb -x qemu-system-gui_*.deb gui \
+    && cp gui/usr/lib/x86_64-linux-gnu/qemu/audio-pa.so /usr/lib/x86_64-linux-gnu/qemu/ \
+    && qemu-system-i386 -audiodev help | grep -qx pa \
+    && rm -rf /tmp/gui /tmp/*.deb /var/lib/apt/lists/*
 
 COPY --from=build /out/ /opt/kos/
 COPY docker/entrypoint.sh /usr/local/bin/kos-run
