@@ -76,7 +76,8 @@ int32_t Service::DeviceInfo(uint32_t index, kos_audio_device_info_t* out) {
     out->id = kDeviceId;
     out->flags = KOS_AUDIO_DEV_OUTPUT | KOS_AUDIO_DEV_DEFAULT;
     out->formats = KOS_AUDIO_FORMAT_BIT(KOS_AUDIO_FORMAT_S16LE);
-    out->rates = d.rate == 48000 ? KOS_AUDIO_RATE_48000 : KOS_AUDIO_RATE_44100;
+    // Its own rate, and the other one converted by the service (#36)
+    out->rates = KOS_AUDIO_RATE_44100 | KOS_AUDIO_RATE_48000;
     out->channels_max = KOS_AUDIO_MAX_CHANNELS;          // mono is widened to stereo by the mixer
     out->preferred.sample_format = KOS_AUDIO_FORMAT_S16LE;
     out->preferred.channels = 2;
@@ -98,7 +99,8 @@ int32_t Service::Open(const kos_audio_stream_desc_t* desc, kos_audio_stream_t* o
     const uint32_t format = desc->format.sample_format ? desc->format.sample_format : KOS_AUDIO_FORMAT_S16LE;
     const uint32_t channels = desc->format.channels ? desc->format.channels : 2;
     const uint32_t rate = desc->format.rate ? desc->format.rate : d.rate;
-    if (format != KOS_AUDIO_FORMAT_S16LE || channels < 1 || channels > KOS_AUDIO_MAX_CHANNELS || rate != d.rate)
+    if (format != KOS_AUDIO_FORMAT_S16LE || channels < 1 || channels > KOS_AUDIO_MAX_CHANNELS ||
+        (rate != 44100 && rate != 48000))
         return KOS_AUDIO_E_UNSUPPORTED;
 
     uint32_t buffer = desc->buffer_frames ? desc->buffer_frames : kDefaultBufferFrames;
@@ -143,6 +145,9 @@ int32_t Service::Open(const kos_audio_stream_desc_t* desc, kos_audio_stream_t* o
             s.hist = reinterpret_cast<int16_t*>(queue + queue_bytes);
             s.hist_frames = hist_frames;
             s.volume = KOS_AUDIO_VOLUME_UNITY;
+            s.rs = rate != d.rate;
+            s.rs_in = rate;
+            s.rs_out = d.rate;
             *out = Handle(free_slot, s.gen);
             queue = nullptr;
             result = KOS_AUDIO_OK;
@@ -229,9 +234,12 @@ int32_t Service::Status(kos_audio_stream_t h, kos_audio_status_t* out) {
     Guard g(*p_);
     const int32_t i = Lookup(h, p_->Owner());
     if (i < 0) return KOS_AUDIO_E_HANDLE;
-    const Stream& s = slots_[i];
+    Stream& s = slots_[i];
+    // Counts in the stream's own frames; the device's are converted
     const uint32_t unplayed = UnplayedLocked(s);
-    const uint64_t played = s.played_base + s.handed - unplayed;
+    uint64_t played = s.played_base + s.in_taken - Min64(ToStream(s, unplayed), s.in_taken);
+    if (played < s.played_shown) played = s.played_shown;
+    s.played_shown = played;
     // A frame written now comes after everything the device holds
     const uint32_t lead = s.joined ? (uint32_t)(mix_pos_ - play_pos_) : 0;
     ZeroBytes(out, sizeof(*out));
@@ -242,7 +250,7 @@ int32_t Service::Status(kos_audio_stream_t h, kos_audio_status_t* out) {
     out->played_lo = (uint32_t)played;
     out->played_hi = (uint32_t)(played >> 32);
     out->underruns = s.underruns;
-    out->delay_frames = s.count + (lead > unplayed ? lead : unplayed);
+    out->delay_frames = s.count + (uint32_t)ToStream(s, lead > unplayed ? lead : unplayed);
     return s.state == KOS_AUDIO_STATE_ERROR ? KOS_AUDIO_E_DEVICE : KOS_AUDIO_OK;
 }
 
@@ -309,7 +317,7 @@ void* Service::StopSlot(uint32_t i, bool close) {
     {
         Guard g(*p_);
         Stream& s = slots_[i];
-        s.head = s.count = 0;
+        ClearQueue(s);
         ++s.stop_seq;
         if (s.state != KOS_AUDIO_STATE_ERROR) s.state = KOS_AUDIO_STATE_STOPPED;
         joined = s.joined;
@@ -436,31 +444,103 @@ uint32_t Service::UnplayedLocked(const Stream& s) const {
     return (uint32_t)Min64(n, s.handed);
 }
 
-void Service::TakeLocked(uint32_t i, uint64_t at, uint32_t n) {
-    if (!n) return;
-    Stream& s = slots_[i];
-    for (uint32_t k = 0; k < n; ++k) {
-        const int16_t* f = reinterpret_cast<const int16_t*>(s.queue + ((s.head + k) % s.buffer_frames) * s.frame_bytes);
-        int16_t* o = s.hist + ((at + k) % s.hist_frames) * 2;
-        o[0] = f[0];
-        o[1] = s.channels == 2 ? f[1] : f[0];      // mono to both channels
+void Service::ClearQueue(Stream& s) {
+    s.head = s.count = 0;
+    s.rs_have = false;                           // the next sound starts afresh
+    s.rs_phase = s.rs_skip = 0;
+}
+
+uint64_t Service::ToStream(const Stream& s, uint64_t device_frames) {
+    if (!s.rs) return device_frames;
+    return (device_frames * s.rs_in + s.rs_out - 1) / s.rs_out;
+}
+
+void Service::PeekFrame(const Stream& s, int16_t out[2]) const {
+    const int16_t* f = reinterpret_cast<const int16_t*>(s.queue + s.head * s.frame_bytes);
+    out[0] = f[0];
+    out[1] = s.channels == 2 ? f[1] : f[0];      // mono to both channels
+}
+
+void Service::PopFrame(Stream& s, int16_t out[2]) {
+    PeekFrame(s, out);
+    s.head = (s.head + 1) % s.buffer_frames;
+    --s.count;
+    ++s.in_taken;
+}
+
+uint32_t Service::AvailLocked(const Stream& s) const {
+    if (!s.rs) return s.count;
+    // Output j needs the queued frame after the one it starts from:
+    // p + j * in < c * out, c = frames queued after x0 (one more, the last
+    // one held, when draining)
+    int64_t c;
+    uint64_t p;
+    if (!s.rs_have) {
+        if (!s.count) return 0;
+        c = (int64_t)s.count - 1;
+        p = 0;
+    } else {
+        c = (int64_t)s.count - s.rs_skip;
+        p = s.rs_phase;
     }
-    s.head = (s.head + n) % s.buffer_frames;
-    s.count -= n;
-    s.handed += n;
+    if (s.state == KOS_AUDIO_STATE_DRAINING) ++c;
+    if (c <= 0) return 0;
+    const uint64_t num = (uint64_t)c * s.rs_out;
+    if (num <= p) return 0;
+    return (uint32_t)Min64((num - p - 1) / s.rs_in + 1, 0x7FFFFFFFu);
+}
+
+uint32_t Service::TakeLocked(uint32_t i, uint64_t at, uint32_t n) {
+    if (!n) return 0;
+    Stream& s = slots_[i];
+    uint32_t k = 0;
+    if (!s.rs) {
+        for (; k < n && s.count; ++k) {
+            int16_t* o = s.hist + ((at + k) % s.hist_frames) * 2;
+            PopFrame(s, o);
+        }
+    } else {
+        // Linear interpolation, the phase kept from block to block: no step
+        // at block edges, no drift (the step is in/out exactly)
+        const bool flush = s.state == KOS_AUDIO_STATE_DRAINING;
+        while (s.rs_skip && s.count) { PopFrame(s, s.rs_x0); --s.rs_skip; }
+        if (!s.rs_skip && !s.rs_have && s.count) { PopFrame(s, s.rs_x0); s.rs_have = true; s.rs_phase = 0; }
+        while (k < n && s.rs_have && !s.rs_skip) {
+            int16_t x1[2];
+            if (s.count) PeekFrame(s, x1);
+            else if (flush) { x1[0] = s.rs_x0[0]; x1[1] = s.rs_x0[1]; }   // the last frame, held
+            else break;
+            int16_t* o = s.hist + ((at + k) % s.hist_frames) * 2;
+            for (int c = 0; c < 2; ++c) {
+                const int64_t v = (int64_t)s.rs_x0[c] * s.rs_out + ((int64_t)x1[c] - s.rs_x0[c]) * s.rs_phase;
+                o[c] = (int16_t)((v >= 0 ? v + s.rs_out / 2 : v - (int64_t)(s.rs_out / 2)) / (int64_t)s.rs_out);
+            }
+            ++k;
+            s.rs_phase += s.rs_in;
+            while (s.rs_phase >= s.rs_out) {
+                s.rs_phase -= s.rs_out;
+                if (s.count) PopFrame(s, s.rs_x0);
+                else if (flush) { s.rs_have = false; s.rs_phase = 0; break; }   // the end of its sound
+                else ++s.rs_skip;                // passed a frame not written yet
+            }
+        }
+    }
+    if (!k) return 0;
+    s.handed += k;
     s.starving = false;
     if (s.nruns && s.runs[s.nruns - 1].end == at) {
-        s.runs[s.nruns - 1].end += n;
-        return;
+        s.runs[s.nruns - 1].end += k;
+        return k;
     }
     if (s.nruns == kRuns) {
         // Many gaps not heard yet: merge the two oldest runs. The gap between
         // them then counts as not played until the device has passed it.
         s.runs[0].end = s.runs[1].end;
-        for (uint32_t k = 1; k + 1 < kRuns; ++k) s.runs[k] = s.runs[k + 1];
+        for (uint32_t m = 1; m + 1 < kRuns; ++m) s.runs[m] = s.runs[m + 1];
         --s.nruns;
     }
-    s.runs[s.nruns++] = Run{at, at + n};
+    s.runs[s.nruns++] = Run{at, at + k};
+    return k;
 }
 
 void Service::TruncateLocked(uint32_t i, uint64_t at) {
@@ -475,6 +555,7 @@ void Service::TruncateLocked(uint32_t i, uint64_t at) {
     }
     s.nruns = keep;
     s.handed -= Min64(dropped, s.handed);
+    s.in_taken -= Min64(ToStream(s, dropped), s.in_taken);
 }
 
 void Service::Render(uint64_t from, uint32_t n) {
@@ -506,17 +587,17 @@ void Service::Render(uint64_t from, uint32_t n) {
 
 void Service::JoinLocked(uint32_t i) {
     Stream& s = slots_[i];
-    if (!s.joined) { s.nruns = 0; s.handed = 0; }
+    if (!s.joined) { s.nruns = 0; s.handed = 0; s.in_taken = 0; }
     s.joined = true;
     s.starving = false;
 }
 
 void Service::LeaveLocked(uint32_t i) {
     Stream& s = slots_[i];
-    s.played_base += s.handed;
-    s.handed = 0;
+    s.played_base += s.in_taken;
+    s.handed = s.in_taken = 0;
     s.nruns = 0;
-    s.joined = s.starving = false;
+    s.joined = s.starving = false;              // the converter goes on where it was
 }
 
 bool Service::OpenDevice() {
@@ -539,7 +620,7 @@ void Service::CloseDevice(bool error) {
     for (uint32_t i = 0; i < kSlots; ++i) {
         Stream& s = slots_[i];
         if (!s.used || !s.joined) continue;
-        s.handed -= UnplayedLocked(s);           // never heard
+        s.in_taken -= Min64(ToStream(s, UnplayedLocked(s)), s.in_taken);   // never heard
         LeaveLocked(i);
         if (error) s.state = KOS_AUDIO_STATE_ERROR;
     }
@@ -576,8 +657,7 @@ uint32_t Service::Remix(int32_t exclude, uint32_t join_mask, uint32_t max_drop) 
             for (uint32_t i = 0; i < kSlots; ++i) {
                 if (next[i] < at || next[i] >= at + n) continue;
                 const uint32_t want = (uint32_t)(at + n - next[i]);
-                const uint32_t c = Min(want, slots_[i].count);
-                TakeLocked(i, next[i], c);
+                const uint32_t c = TakeLocked(i, next[i], Min(want, AvailLocked(slots_[i])));
                 next[i] = c == want ? next[i] + c : ~0ull;
             }
         }
@@ -604,8 +684,11 @@ uint32_t Service::Step() {
             Stream& s = slots_[i];
             if (!s.used || (s.state != KOS_AUDIO_STATE_PLAYING && s.state != KOS_AUDIO_STATE_DRAINING)) continue;
             if (s.joined) ++joined;
-            if (s.count && (!s.joined || s.starving || Behind(s))) joiners |= 1u << i;
-            if (!s.joined && !s.count && s.state == KOS_AUDIO_STATE_DRAINING) s.state = KOS_AUDIO_STATE_STOPPED;
+            if (AvailLocked(s) && (!s.joined || s.starving || Behind(s))) joiners |= 1u << i;
+            if (!s.joined && !AvailLocked(s) && s.state == KOS_AUDIO_STATE_DRAINING) {
+                s.state = KOS_AUDIO_STATE_STOPPED;
+                ClearQueue(s);                       // a frame too few to make one device frame
+            }
         }
     }
     if (!joined && !joiners) {
@@ -651,7 +734,7 @@ uint32_t Service::Step() {
             for (uint32_t i = 0; i < kSlots; ++i) {
                 const Stream& s = slots_[i];
                 if (!s.used || !s.joined) continue;
-                const uint32_t avail = Behind(s) ? 0 : s.count;
+                const uint32_t avail = Behind(s) ? 0 : AvailLocked(s);
                 if (avail > most) most = avail;
                 if (s.state == KOS_AUDIO_STATE_PLAYING && !s.starving) { waiting = true; wait_n = Min(wait_n, avail); }
             }
@@ -662,8 +745,7 @@ uint32_t Service::Step() {
                 Stream& s = slots_[i];
                 if (!s.used || !s.joined) continue;
                 const bool was_dry = s.starving;
-                const uint32_t c = Behind(s) ? 0 : Min(n, s.count);
-                TakeLocked(i, mix_pos_, c);
+                const uint32_t c = Behind(s) ? 0 : TakeLocked(i, mix_pos_, Min(n, AvailLocked(s)));
                 // Short of this block while playing: a gap in its sound
                 if (c < n && s.state == KOS_AUDIO_STATE_PLAYING && (c || !was_dry)) { ++s.underruns; s.starving = true; }
             }
@@ -704,8 +786,8 @@ uint32_t Service::Step() {
             s.nruns -= k;
             if (s.state == KOS_AUDIO_STATE_PLAYING) {
                 need_data = true;
-                if (!s.count && !lead && !s.starving) { ++s.underruns; s.starving = true; }
-            } else if (s.count) {
+                if (!AvailLocked(s) && !lead && !s.starving) { ++s.underruns; s.starving = true; }
+            } else if (AvailLocked(s)) {
                 need_data = true;                // draining, frames left
             }
         }
@@ -719,7 +801,10 @@ uint32_t Service::Step() {
             // A write that came in meanwhile is played in a new session
             for (uint32_t i = 0; i < kSlots; ++i) {
                 Stream& s = slots_[i];
-                if (s.used && s.state == KOS_AUDIO_STATE_DRAINING && !s.count) s.state = KOS_AUDIO_STATE_STOPPED;
+                if (s.used && s.state == KOS_AUDIO_STATE_DRAINING && !AvailLocked(s)) {
+                    s.state = KOS_AUDIO_STATE_STOPPED;
+                    ClearQueue(s);
+                }
             }
         }
         return kWaitStepMs;
@@ -729,7 +814,7 @@ uint32_t Service::Step() {
         Guard g(*p_);
         for (uint32_t i = 0; i < kSlots; ++i) {
             Stream& s = slots_[i];
-            if (s.used && s.joined && s.state == KOS_AUDIO_STATE_DRAINING && !s.count && !UnplayedLocked(s)) {
+            if (s.used && s.joined && s.state == KOS_AUDIO_STATE_DRAINING && !AvailLocked(s) && !UnplayedLocked(s)) {
                 LeaveLocked(i);
                 s.state = KOS_AUDIO_STATE_STOPPED;
             }

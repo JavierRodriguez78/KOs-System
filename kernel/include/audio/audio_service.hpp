@@ -135,6 +135,15 @@ private:
         uint32_t stop_seq;          // stop/close count: waiting calls notice it
         uint32_t volume;            // 0..KOS_AUDIO_VOLUME_UNITY
         bool muted;
+        // Rate conversion (#36), when rate != the device's: linear
+        // interpolation with an exact rational phase. The output frame sits
+        // at x0 + rs_phase / rs_out of the way to the next queued frame.
+        bool rs;                    // converts
+        uint32_t rs_in, rs_out;     // stream rate, device rate
+        bool rs_have;               // rs_x0 holds the current frame
+        int16_t rs_x0[2];
+        uint32_t rs_phase;          // 0..rs_out-1
+        uint32_t rs_skip;           // frames already passed, not queued yet (rs_in > rs_out)
         // In the mix. Changed under both locks; Status reads them under the state lock.
         bool joined;                // its frames go into the device session
         bool starving;              // ran dry while playing: counted once until data comes
@@ -142,8 +151,11 @@ private:
         uint32_t hist_frames;
         Run runs[kRuns];            // where its frames are, oldest first
         uint32_t nruns;
-        uint64_t handed;            // frames it gave the mix since it joined
-        uint64_t played_base;       // frames played before that
+        uint64_t handed;            // device frames it gave the mix since it joined
+        uint64_t in_taken;          // its own frames those came from
+        uint64_t played_base;       // its own frames played before that
+        uint64_t played_shown;      // the most Status reported: converting, the
+                                    // estimate may wobble a frame; it never goes back
         uint32_t underruns;
     };
 
@@ -181,9 +193,17 @@ private:
     // again: `exclude` (or -1) drops out of it, streams in join_mask add
     // their queued frames to it. Returns the frames taken back.
     uint32_t Remix(int32_t exclude, uint32_t join_mask, uint32_t max_drop);
-    // Move n queued frames of stream i to its history at device positions
-    // at.. (state lock held)
-    void TakeLocked(uint32_t i, uint64_t at, uint32_t n);
+    // Make up to n device frames of stream i from its queue (converting the
+    // rate if needed) into its history at device positions at..; returns
+    // how many (state lock held)
+    uint32_t TakeLocked(uint32_t i, uint64_t at, uint32_t n);
+    // Device frames stream s can give now (state lock held)
+    uint32_t AvailLocked(const Stream& s) const;
+    // Device frames as the stream's own frames (rounded up)
+    static uint64_t ToStream(const Stream& s, uint64_t device_frames);
+    static void ClearQueue(Stream& s);       // empty it, and the converter's state
+    void PopFrame(Stream& s, int16_t out[2]);
+    void PeekFrame(const Stream& s, int16_t out[2]) const;
     // Forget stream i's frames from device position `at` on (state lock held)
     void TruncateLocked(uint32_t i, uint64_t at);
     // Mix device positions [from, from + n) into stage_ (n <= kStageFrames)

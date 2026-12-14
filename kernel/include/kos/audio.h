@@ -91,7 +91,11 @@ typedef uint32_t kos_audio_stream_t;
 #define KOS_AUDIO_FORMAT_BIT(f)   (1u << (f))
 
 /* Sample rates a device offers (kos_audio_device_info_t.rates). Streams give
-   their rate in Hz (kos_audio_format_t.rate). */
+   their rate in Hz (kos_audio_format_t.rate). A device plays at one rate,
+   its preferred.rate; a stream at the other offered rate is converted by the
+   service (linear interpolation): same duration and pitch, no step between
+   writes. Its counts (played, queued, delay) stay in its own frames; while
+   it plays, "played" may lag the sound by a frame. */
 #define KOS_AUDIO_RATE_44100      0x01u
 #define KOS_AUDIO_RATE_48000      0x02u
 
