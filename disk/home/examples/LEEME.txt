@@ -17,7 +17,13 @@ agenda.c   structs, qsort y ficheros
 ventana.c  graficos 2D: una ventana, un lienzo y las flechas (<kos/gfx.h>)
 cubo.c     graficos 3D: cubo con textura que gira (<kos/gfx3d.h>)
 
-faro.c     plataformas 2D: kcc faro.c y ./faro (flechas, Espacio, R y Esc)
+faro.c       plataformas 2D: kcc faro.c y ./faro
+faro-src/        modulos C del juego: nivel, fisica, graficos, menu y ventana.
+faro-art.bmp atlas de texturas. Dejalo junto a faro.c y la carpeta faro-src/.
+
+Faro: Intro para omitir la presentacion o elegir en el menu. Flechas para
+moverse, Espacio o Arriba para saltar, R para reiniciar, Esc para volver
+al menu. Desde el menu, Salir o Esc cierran el juego.
 
 ventana, cubo y faro abren ventanas: ejecutalos desde el escritorio (el
 terminal o el IDE), no en modo texto.

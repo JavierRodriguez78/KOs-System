@@ -533,7 +533,7 @@ add_custom_command(
                 fi; \
                 MTOOLS_NO_VFAT=1 mmd -i ${DISK_IMG} ::/HOME/EXAMPLES || true; \
                 if [ -d ${KOS_ROOT_DIR}/../disk/home/examples ]; then \
-                    MTOOLS_NO_VFAT=1 mcopy -i ${DISK_IMG} ${KOS_ROOT_DIR}/../disk/home/examples/* ::/HOME/EXAMPLES/ 2>/dev/null || true; \
+                    MTOOLS_NO_VFAT=1 mcopy -s -i ${DISK_IMG} ${KOS_ROOT_DIR}/../disk/home/examples/* ::/HOME/EXAMPLES/ 2>/dev/null || true; \
                 fi; \
             else \
                 echo 'mtools unavailable; using loop-mount (sudo)'; \
@@ -554,7 +554,7 @@ add_custom_command(
                 fi; \
                 sudo mkdir -p ${KOS_ROOT_DIR}/.diskmnt/HOME/EXAMPLES; \
                 if [ -d ${KOS_ROOT_DIR}/../disk/home/examples ]; then \
-                    sudo cp ${KOS_ROOT_DIR}/../disk/home/examples/* ${KOS_ROOT_DIR}/.diskmnt/HOME/EXAMPLES/ 2>/dev/null || true; \
+                    sudo cp -R ${KOS_ROOT_DIR}/../disk/home/examples/* ${KOS_ROOT_DIR}/.diskmnt/HOME/EXAMPLES/ 2>/dev/null || true; \
                 fi; \
                 sync; \
                 sudo umount ${KOS_ROOT_DIR}/.diskmnt; \

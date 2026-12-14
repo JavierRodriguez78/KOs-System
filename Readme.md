@@ -171,7 +171,7 @@ This produces:
 | `diskimg` | 128 MB FAT32 `disk.img` populated from `disk/`. |
 | `vdi` | VirtualBox disk converted from `disk.img`. |
 | `docs` | Doxygen API documentation (needs `doxygen` and `graphviz`). |
-| `audio_tests` | Host tests of the audio service behind `<kos/audio.h>` (streams, queues, drain/stop, process exit, mixing, volume) with ASan/UBSan. |
+| `audio_tests` | Host tests of the audio service behind `<kos/audio.h>` (streams, queues, drain/stop, process exit, mixing, volume, 44.1/48 kHz conversion) with ASan/UBSan. |
 | `hda_tests` | Host tests of the HD Audio driver (reset, codecs, output route, DMA stream) with ASan/UBSan. |
 | `audio-test` | Boots the ISO headless with Intel HDA writing to a WAV, has KOs play a 440 Hz tone and checks its frequency and duration ([`tools/audio_test.py`](tools/audio_test.py)). |
 | `gfx3d_tests` | Builds and runs the host tests of the 3D renderer (rasterizer, pipeline, depth, textures) with ASan/UBSan, after checking that the i386 library needs no libgcc. |
@@ -259,7 +259,17 @@ Hold an arrow key to move the square of the focused window; <kbd>Esc</kbd> or th
 
 `cube3d` draws a textured cube with the [CPU 3D renderer](kernel/docs/gfx3d.md): arrows turn it, space stops it, `c` and `d` switch culling and the depth buffer, <kbd>Esc</kbd> quits; it prints its frame rate (`cube3d 640 480` for a bigger window).
 
-**Faro de Bruma** is an original 2D platform game for the graphical desktop. In the KOs desktop terminal run `cd /home/examples`, `kcc faro.c` and `./faro`. The executable is built inside KOs, next to its source. Use Left/Right to move, Space or Up to jump, R to restart and Esc to exit. Collect six optional crystals, jump on the patrols and reach the lighthouse. It uses `<kos/gfx.h>` for graphics and needs neither GPU acceleration nor audio.
+**Faro de Bruma** is an original 2D platform game for the graphical desktop. From the KOs desktop terminal:
+
+    cd /home/examples
+    kcc faro.c
+    ./faro
+
+The source is split by responsibility inside `disk/home/examples/faro-src/`: `game/` holds the level and physics, `gfx/` the BMP loader and drawing, `ui/` the intro/menu state, and `app/` the KOs window and event loop. Keep the whole `faro-src/` folder beside `faro.c` in the guest. The latter is a small entry point that includes the modules so the single-file `kcc faro.c` command still works.
+
+The original pixel art lives in `/home/examples/faro-art.bmp`: a scrolling coastal backdrop, animated sprites, terrain, and a lighthouse. The game loads this atlas at startup (keep it on disk beside the source). To recreate the BMP from the repository, run `python3 tools/draw_faro_atlas.py` on the host. No image library is needed in KOs.
+
+Press Enter to skip the opening or choose **Jugar** in the menu. Use Left/Right to move, Space or Up to jump, R to restart and Esc to return to the menu. Choose **Salir** or press Esc in the menu to close the game. Collect six optional crystals, jump on the patrols and reach the lighthouse. It uses `<kos/gfx.h>` without GPU acceleration or audio.
 
 Programs compiled in KOs with `kcc` can use the same API and the [CPU 3D renderer](kernel/docs/gfx3d.md) (`<kos/gfx3d.h>`). Two examples are in `/home/examples`: open `ventana.c` (2D) or `cubo.c` (a textured spinning cube) with `ide` and press <kbd>F9</kbd>.
 

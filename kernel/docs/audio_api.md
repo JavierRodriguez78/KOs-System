@@ -1,8 +1,9 @@
 # Audio API for applications (`<kos/audio.h>`)
 
-Status: **implemented for one output, with up to eight streams mixed
-(#34, #35)**. Programs play through the Intel HDA driver (#29–#33), at the
-same time, each with its own volume. Format conversion (#36) comes next.
+Status: **implemented for one output, with up to eight streams mixed and
+44.1/48 kHz converted (#34–#36)**. Programs play through the Intel HDA
+driver (#29–#33), at the same time, each with its own volume, mono or
+stereo, at 44.1 or 48 kHz.
 Tracking issue: #27. How the service works is described in "Implementation"
 below.
 
@@ -81,9 +82,34 @@ device.
 - `kos_audio_stream_info()` tells what the stream got. Programs write in that
   format.
 
-The first output is S16LE, 48 kHz, stereo. Mono and 44.1 kHz will be
-accepted once the service converts them (#36); a device then lists them in
-`rates` and `channels_max`, with no change to the ABI.
+The output is S16LE, stereo, at the device's rate (48 kHz on QEMU's HDA).
+Streams may be mono (widened to both channels) and at 44.1 or 48 kHz: the
+device lists both in `rates`. Its `preferred.rate` is the one it plays at;
+other rates are refused (`KOS_AUDIO_E_UNSUPPORTED`).
+
+### Rate conversion (#36)
+
+A stream at the other rate is converted by the service, per stream, before
+mixing:
+
+- **Linear interpolation** between two neighbouring frames. Output frame
+  `j` is at input position `j × in / out`, kept as an exact fraction (a
+  phase from 0 to `out − 1`). There is no rounding drift: 1 s of 44.1 kHz
+  becomes exactly 48000 frames, and the pitch is unchanged.
+- **The state is kept between writes** (the last frame and the phase), so
+  block sizes do not matter: the output is the same, sample for sample, as
+  converting the whole sound at once. An underrun keeps it too; the sound
+  goes on where it stopped.
+- **Drain** plays the last frame out: N frames give `ceil(N × out / in)`
+  output frames. **Stop** drops the state with the queue; the next sound
+  starts from its own first frame.
+- **Counts stay in the stream's own frames:** `queued_frames`,
+  `free_frames`, `delay_frames` and `played`. While it plays, `played` is
+  an estimate within a frame or two. It never goes back or past what was
+  written, and is exact once drained.
+- **Tolerance:** linear interpolation slightly softens the top of the
+  spectrum (a 10 kHz tone at 44.1 kHz loses about 1.5 dB) and adds a little
+  aliasing of the highest frequencies. Duration and pitch are exact.
 
 ## Streams
 
@@ -265,14 +291,14 @@ Room left for what is planned, without breaking programs already built:
 
 | Planned | How it fits |
 |---|---|
-| Mono and 44.1 kHz (#36) | the device lists them in `channels_max` and `rates`; no new types |
+| Mono and 44.1 kHz (#36), done | the device lists them in `channels_max` and `rates`; no new types |
 | More sample formats | new `KOS_AUDIO_FORMAT_*` values and bits |
 | Recording, more devices | new `KOS_AUDIO_DEV_*` flags and `desc.flags` bits |
 
 Programs still run in ring 0: the API organises access to the sound
 hardware, it does not isolate programs from one another.
 
-## Implementation (#34, #35)
+## Implementation (#34–#36)
 
 **Files:**
 
@@ -350,8 +376,8 @@ again from the histories:
 **Limits:**
 
 - 8 streams on the device (`KOS_AUDIO_DEVICE_STREAMS`), 4 per process.
-- The device's own rate only (48 kHz on QEMU); 44.1 kHz needs conversion
-  (#36). Mono is accepted and widened.
+- 44.1 and 48 kHz, converted to the device's rate (see "Rate conversion").
+  Mono is accepted and widened.
 - The default buffer is 8192 frames and the default start is one period
   (1024 frames). Each stream also takes its history: one heap block of
   queue + 32 KiB.
@@ -373,7 +399,7 @@ says, frame counts over `0x7FFFFFFF`, and data buffers that wrap past 4 GiB.
 
 ### Tests
 
-`cmake --build <build> --target audio_tests` runs 31 host tests with
+`cmake --build <build> --target audio_tests` runs 38 host tests with
 ASan/UBSan. They use a simulated clock: sleeping advances it, runs the pump
 every 2 ms (60 ms in two tests) and lets a fake device play 48 frames per ms
 while recording every frame. Its `Rewind` takes back from what it has not
@@ -414,6 +440,21 @@ And for mixing (#35):
   mixer works, leaves no hole in its sound;
 - eight streams, mono and stereo, with the pump 60 ms late.
 
+And for rate conversion (#36). The writer sends a tone that is never 0 in
+blocks of varying odd sizes, and the output is compared, sample for sample,
+with the whole sound converted at once:
+
+- 44.1 kHz on a 48 kHz device, 48 kHz on a 44.1 kHz device, and mono:
+  exact, 2 s long, every frame played, real time;
+- a writer just in time (100 ms ahead, 10 ms at a time): the mixer takes
+  the queue to its last frame again and again, with no false underrun;
+- an underrun in the middle: the sound goes on with no step;
+- stop, then a new sound: it is converted from its own first frame;
+- a 44.1 kHz stream joining a 48 kHz one already playing: the 48 kHz one
+  loses nothing, and the other is exact;
+- `played` checked after every write: never going back, never past what
+  was written.
+
 **Deliberate breakages.** In #34, every one of 39 breakages of
 `audio_service.cpp` failed a test, except three that change nothing
 (equivalent mutants).
@@ -439,6 +480,12 @@ The five left change nothing that can be observed:
 - mixing again when the volume did not change;
 - a second guard on a joining stream that ran short.
 
+For the converter, 14 breakages were tried: 13 fail a test or hang a drain.
+They include rounding, holding the last frame, skipping frames, the frames
+available off by one, the state kept after a stop, and the counts in
+device frames. The one left, resetting the phase when a sound starts, is
+equivalent: the phase is already 0 there.
+
 **In QEMU.** `audiodemo` (`hda-duplex`, captured to a WAV) gives
 `90 passed, 0 failed` on the desktop. Besides the #34 checks:
 
@@ -458,6 +505,16 @@ on that WAV gives: 440 Hz for 7.4 s, 660 Hz for 1.8 s, both together for
 Measured in 23 ms windows, the 660 Hz program while it changes its volume
 goes from 8000 to 4000 (half), to 0 (muted), and back to 8000. The 440 Hz
 program stays at 8000 the whole time.
+
+With #36, `audiodemo` gives `109 passed, 0 failed`. The device lists
+44.1 and 48 kHz, the other rate is accepted and keeps it, and 32000 Hz is
+refused. A 44.1 kHz program (660 Hz, 1 s) plays while the 440 Hz stream
+does, and then 1 s at 44.1 kHz plays in 1103 ms with every frame and no
+underrun.
+
+`audiodemo play 1000 2000 44100`, captured at 48 kHz, measures
+999.999 Hz. Its largest step between samples is 1080, smaller than the
+native 48 kHz tone's (1175): there is no step at block edges.
 
 `tools/audio_test.py run` (the #33 tone, through `hdatone`) still passes.
 Without a sound card, `audiodemo` reports 0 devices, `open` returns

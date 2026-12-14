@@ -3,7 +3,9 @@
 //   audiodemo              run the checks, then play 1.5 s of 440 Hz, drain,
 //                          check that stop silences a second tone at once,
 //                          and play 440 Hz while other programs play too
-//   audiodemo play HZ MS   only play a tone (to listen to it)
+//   audiodemo play HZ MS [RATE]  only play a tone (to listen to it), at the
+//                          device's rate or at RATE (44100 or 48000: the
+//                          service converts the other one)
 //   audiodemo volplay HZ MS  used by audiodemo itself: play a tone, turning
 //                          it down, muting and unmuting it on the way
 //   audiodemo child H      used by audiodemo itself: try to use stream H,
@@ -172,9 +174,10 @@ static int leak(void) {
     return 0;                                   // exit with the stream open
 }
 
-static int play_only(uint32_t hz, uint32_t ms) {
+static int play_only(uint32_t hz, uint32_t ms, uint32_t rate) {
     kos_audio_stream_desc_t d = desc(0, 0);
     kos_audio_stream_t s = 0;
+    d.format.rate = rate;
     int32_t r = kos_audio_open(&d, &s);
     if (r != KOS_AUDIO_OK) { kos_printf("audiodemo: cannot open the audio output (%d)\n", r); return 1; }
     kos_audio_stream_info_t si;
@@ -185,10 +188,10 @@ static int play_only(uint32_t hz, uint32_t ms) {
     r = kos_audio_drain(s, KOS_AUDIO_FOREVER);
     int32_t rc;
     kos_audio_status_t st = status(s, &rc);
-    kos_printf("audiodemo: %u Hz, %u frames queued, %u played, %u underruns, drain %d\n",
-               hz, done, st.played_lo, st.underruns, r);
+    kos_printf("audiodemo: %u Hz at %u Hz, %u frames queued, %u played, %u underruns, drain %d\n",
+               hz, si.format.rate, done, st.played_lo, st.underruns, r);
     kos_audio_close(s);
-    return r == KOS_AUDIO_OK ? 0 : 1;
+    return r == KOS_AUDIO_OK && st.played_lo == done ? 0 : 1;
 }
 
 // A tone whose volume changes on the way: full, half, muted, full again.
@@ -268,7 +271,8 @@ int main(void) {
     if (strcmp(a1, "volplay") == 0)
         return volplay(argc > 2 ? parse_u((const char*)kos_argv(2)) : 660, argc > 3 ? parse_u((const char*)kos_argv(3)) : 1000);
     if (strcmp(a1, "play") == 0)
-        return play_only(argc > 2 ? parse_u((const char*)kos_argv(2)) : 440, argc > 3 ? parse_u((const char*)kos_argv(3)) : 1000);
+        return play_only(argc > 2 ? parse_u((const char*)kos_argv(2)) : 440, argc > 3 ? parse_u((const char*)kos_argv(3)) : 1000,
+                         argc > 4 ? parse_u((const char*)kos_argv(4)) : 0);
 
     kos_audio_stream_desc_t d;
     kos_audio_stream_t s = 0, x = 0;
@@ -296,6 +300,7 @@ int main(void) {
     check("device_info", kos_audio_device_info(0, &di), KOS_AUDIO_OK);
     kos_printf("device %u \"%s\": rate %u, channels %u, flags 0x%x\n", di.id, di.name, di.preferred.rate, di.channels_max, di.flags);
     check_true("device is the default output", (di.flags & (KOS_AUDIO_DEV_OUTPUT | KOS_AUDIO_DEV_DEFAULT)) == (KOS_AUDIO_DEV_OUTPUT | KOS_AUDIO_DEV_DEFAULT));
+    check_true("device takes 44100 and 48000 Hz", (di.rates & (KOS_AUDIO_RATE_44100 | KOS_AUDIO_RATE_48000)) == (KOS_AUDIO_RATE_44100 | KOS_AUDIO_RATE_48000));
 
     // Opening: validation and negotiation
     d = desc(0, 0); d.struct_size = 8;
@@ -315,6 +320,21 @@ int main(void) {
     check("6 channels refused", kos_audio_open(&d, &x), KOS_AUDIO_E_UNSUPPORTED);
     d = desc(0, 0); d.format.rate = 22050;
     check("22050 Hz refused (no silent fallback)", kos_audio_open(&d, &x), KOS_AUDIO_E_UNSUPPORTED);
+    d = desc(0, 0); d.format.rate = 32000;
+    check("32000 Hz refused", kos_audio_open(&d, &x), KOS_AUDIO_E_UNSUPPORTED);
+    {
+        // The other common rate is converted (#36): it keeps its own rate
+        kos_audio_stream_info_t ri;
+        uint32_t other = di.preferred.rate == 48000 ? 44100 : 48000;
+        memset(&ri, 0, sizeof ri);
+        ri.struct_size = sizeof ri;
+        d = desc(0, 0); d.format.rate = other;
+        check("the other rate accepted (converted)", kos_audio_open(&d, &x), KOS_AUDIO_OK);
+        check("its stream_info", kos_audio_stream_info(x, &ri), KOS_AUDIO_OK);
+        check("it keeps its own rate", (int32_t)ri.format.rate, (int32_t)other);
+        check("close it", kos_audio_close(x), KOS_AUDIO_OK);
+        x = 0;
+    }
 
     // A small stream that starts only when full: partial and non-blocking writes
     d = desc(4800, 4800);
@@ -453,5 +473,27 @@ int main(void) {
     play_alongside("with a 660 Hz program", "audiodemo play 660 1000");
     play_alongside("with a program changing its volume", "audiodemo volplay 660 1000");
     play_alongside("with a program exiting with its stream open", "audiodemo leak");
+    play_alongside("with a 44.1 kHz program", "audiodemo play 660 1000 44100");
+
+    // Rate conversion (#36): 1 s at 44.1 kHz lasts 1 s, every frame played
+    d = desc(KOS_AUDIO_BUFFER_MAX, 0);
+    d.format.rate = 44100;
+    check("44.1 kHz: open", kos_audio_open(&d, &s), KOS_AUDIO_OK);
+    {
+        uint32_t queued = 0, phase = 0, step = phase_step(440, 44100), t0 = kos_uptime_ms(), ms;
+        while (queued < 44100) {
+            uint32_t n = 44100 - queued > 1024 ? 1024 : 44100 - queued;
+            phase = tone(g_buf, n, phase, step);
+            queued += (uint32_t)kos_audio_write(s, g_buf, n, 0);
+        }
+        check("44.1 kHz: drain", kos_audio_drain(s, KOS_AUDIO_FOREVER), KOS_AUDIO_OK);
+        ms = kos_uptime_ms() - t0;
+        kos_audio_status_t st = status(s, &rc);
+        kos_printf("44.1 kHz: 44100 frames in %u ms, %u played, %u underruns\n", ms, st.played_lo, st.underruns);
+        check("44.1 kHz: every frame played", (int32_t)st.played_lo, 44100);
+        check("44.1 kHz: no underrun", (int32_t)st.underruns, 0);
+        check_true("44.1 kHz: 1 s of sound lasts about 1 s", ms >= 950 && ms <= 1400);
+    }
+    check("44.1 kHz: close", kos_audio_close(s), KOS_AUDIO_OK);
     return summary("");
 }

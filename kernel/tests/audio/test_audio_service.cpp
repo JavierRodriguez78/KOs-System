@@ -12,6 +12,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <cmath>
 #include <cstring>
 #include <algorithm>
 #include <cstdint>
@@ -252,13 +253,13 @@ static void test_device_info() {
     EXPECT(r.s.DeviceInfo(1, &di) == KOS_AUDIO_E_UNAVAILABLE);
     EXPECT(r.s.DeviceInfo(0, &di) == KOS_AUDIO_OK);
     EXPECT(di.struct_size == sizeof di && di.id == 1 && di.flags == (KOS_AUDIO_DEV_OUTPUT | KOS_AUDIO_DEV_DEFAULT));
-    EXPECT(di.formats == KOS_AUDIO_FORMAT_BIT(KOS_AUDIO_FORMAT_S16LE) && di.rates == KOS_AUDIO_RATE_48000);
+    EXPECT(di.formats == KOS_AUDIO_FORMAT_BIT(KOS_AUDIO_FORMAT_S16LE) && di.rates == (KOS_AUDIO_RATE_44100 | KOS_AUDIO_RATE_48000));
     EXPECT(di.channels_max == 2 && di.preferred.sample_format == 1 && di.preferred.channels == 2 && di.preferred.rate == 48000);
     EXPECT(!di.reserved[0] && !di.reserved[1] && !di.reserved[2] && !di.reserved[3]);
     EXPECT(std::strcmp(di.name, "Fake HDA analog out") == 0);
     Rig q;
     q.hw.rate = 44100;
-    EXPECT(q.s.DeviceInfo(0, &di) == KOS_AUDIO_OK && di.rates == KOS_AUDIO_RATE_44100 && di.preferred.rate == 44100);
+    EXPECT(q.s.DeviceInfo(0, &di) == KOS_AUDIO_OK && di.rates == (KOS_AUDIO_RATE_44100 | KOS_AUDIO_RATE_48000) && di.preferred.rate == 44100);
     q.hw.rate = 32000;                                       // nothing the API can describe
     EXPECT(q.s.DeviceCount() == 0);
 }
@@ -279,7 +280,8 @@ static void test_open_validation() {
     d = r.Desc(); d.device = 2;               EXPECT(r.s.Open(&d, &h) == KOS_AUDIO_E_UNAVAILABLE);
     d = r.Desc(); d.format.sample_format = 2; EXPECT(r.s.Open(&d, &h) == KOS_AUDIO_E_UNSUPPORTED);
     d = r.Desc(); d.format.channels = 3;      EXPECT(r.s.Open(&d, &h) == KOS_AUDIO_E_UNSUPPORTED);
-    d = r.Desc(); d.format.rate = 44100;      EXPECT(r.s.Open(&d, &h) == KOS_AUDIO_E_UNSUPPORTED);
+    d = r.Desc(); d.format.rate = 32000;      EXPECT(r.s.Open(&d, &h) == KOS_AUDIO_E_UNSUPPORTED);
+    d = r.Desc(); d.format.rate = 22050;      EXPECT(r.s.Open(&d, &h) == KOS_AUDIO_E_UNSUPPORTED);
     EXPECT(h == 0 && r.p.live.empty() && r.s.OpenStreams() == 0);
 
     // Zeros get the device's own format; sizes take defaults and clamps
@@ -1037,6 +1039,194 @@ static void test_write_while_mixing_behind() {
 }
 
 // Eight streams at once, mono and stereo, with the pump 60 ms late
+// ---- Rate conversion (#36) ----
+
+// A tone that never reaches 0 (silence in the output is then a gap, not
+// sound): left 21000 + 10000 sin, right its negative
+static std::vector<int16_t> Tone(uint32_t frames, uint32_t rate, uint32_t channels = 2, double hz = 1000) {
+    std::vector<int16_t> v;
+    for (uint32_t i = 0; i < frames; ++i) {
+        const int16_t x = (int16_t)std::lround(21000 + 10000 * std::sin(2 * M_PI * hz * i / rate));
+        v.push_back(x);
+        if (channels == 2) v.push_back((int16_t)-x);
+    }
+    return v;
+}
+
+// The reference: the whole sound converted at once (stereo out). The
+// service, block by block, must give exactly this
+static std::vector<int16_t> Converted(const std::vector<int16_t>& in, uint32_t channels, uint32_t rin, uint32_t rout) {
+    const uint64_t n = in.size() / channels;
+    const uint64_t outs = (n * rout + rin - 1) / rin;
+    std::vector<int16_t> o;
+    for (uint64_t j = 0; j < outs; ++j) {
+        const uint64_t pos = j * rin, i = pos / rout, ph = pos % rout;
+        for (uint32_t c = 0; c < 2; ++c) {
+            const uint32_t cc = channels == 2 ? c : 0;
+            const int64_t x0 = in[i * channels + cc];
+            const int64_t x1 = i + 1 < n ? in[(i + 1) * channels + cc] : x0;
+            const int64_t v = x0 * rout + (x1 - x0) * (int64_t)ph;
+            o.push_back((int16_t)((v >= 0 ? v + rout / 2 : v - (int64_t)(rout / 2)) / (int64_t)rout));
+        }
+    }
+    return o;
+}
+
+static std::vector<int16_t> NonSilent(const std::vector<int16_t>& played) {
+    std::vector<int16_t> o;
+    for (size_t i = 0; i + 1 < played.size(); i += 2)
+        if (played[i] || played[i + 1]) { o.push_back(played[i]); o.push_back(played[i + 1]); }
+    return o;
+}
+
+static kos_audio_stream_t OpenRate(Rig& r, uint32_t rate, uint32_t channels = 2, uint32_t buffer = 0) {
+    kos_audio_stream_desc_t d = r.Desc(channels, buffer);
+    d.format.rate = rate;
+    kos_audio_stream_t h = 0;
+    EXPECT(r.s.Open(&d, &h) == KOS_AUDIO_OK && h != 0);
+    return h;
+}
+
+// Writes v in blocks of odd, varying sizes, not waiting: time passes when
+// the queue is full. Checks the status as it goes: the frames played are
+// the stream's own, never more than written, never going back
+static void WriteBlocks(Rig& r, kos_audio_stream_t h, const std::vector<int16_t>& v, uint32_t channels,
+                        uint32_t seed, uint64_t written_before = 0) {
+    const uint32_t frames = (uint32_t)(v.size() / channels);
+    uint32_t done = 0, x = seed;
+    uint64_t last = 0;
+    while (done < frames) {
+        x = x * 1103515245u + 12345u;
+        const uint32_t want = std::min<uint32_t>(frames - done, 1 + (x >> 16) % 2999);
+        const int32_t w = r.s.Write(h, v.data() + done * channels, want, 0);
+        EXPECT(w >= 0);
+        done += w > 0 ? (uint32_t)w : 0;
+        if (w < (int32_t)want) r.p.Advance(3);
+        const kos_audio_status_t st = r.Status(h);
+        EXPECT(Played(st) >= last && Played(st) <= written_before + done);
+        last = Played(st);
+    }
+}
+
+static void Convert(uint32_t stream_rate, uint32_t device_rate, uint32_t channels) {
+    Rig r;
+    r.hw.rate = device_rate;
+    kos_audio_stream_t h = OpenRate(r, stream_rate, channels);
+    kos_audio_stream_info_t si;
+    std::memset(&si, 0, sizeof si);
+    si.struct_size = sizeof si;
+    EXPECT(r.s.StreamInfo(h, &si) == KOS_AUDIO_OK && si.format.rate == stream_rate && si.format.channels == channels);
+    const std::vector<int16_t> in = Tone(stream_rate * 2, stream_rate, channels);
+    WriteBlocks(r, h, in, channels, stream_rate + channels);
+    EXPECT(r.s.Drain(h, KOS_AUDIO_FOREVER) == KOS_AUDIO_OK);
+    const kos_audio_status_t st = r.Status(h);
+    EXPECT(st.state == KOS_AUDIO_STATE_STOPPED && st.underruns == 0 && st.delay_frames == 0 && st.queued_frames == 0);
+    EXPECT(Played(st) == stream_rate * 2);
+    const std::vector<int16_t> ref = Converted(in, channels, stream_rate, device_rate);
+    EXPECT(ref.size() == 2u * device_rate * 2);              // still 2 s: same length, same pitch
+    EXPECT(NonSilent(r.hw.played) == ref);
+    EXPECT(r.p.now >= 2000 && r.p.now < 2300);
+    EXPECT(r.s.Close(h) == KOS_AUDIO_OK && r.p.live.empty() && r.p.bad == 0);
+}
+
+// A writer just in time: 100 ms ahead (less than the ring), then about 10 ms of sound every
+// 10 ms. The mixer takes the queue down to its last frame again and again:
+// what the converter says it can give must be exact, or it counts
+// underruns that never happened
+static void ConvertJustInTime(uint32_t stream_rate, uint32_t device_rate) {
+    Rig r;
+    r.hw.rate = device_rate;
+    kos_audio_stream_t h = OpenRate(r, stream_rate, 2, 16384);
+    const std::vector<int16_t> in = Tone(stream_rate * 2, stream_rate);
+    const uint32_t frames = stream_rate * 2;
+    uint32_t done = 0, k = 0;
+    const uint32_t first = stream_rate / 10;
+    EXPECT(r.s.Write(h, in.data(), first, 0) == (int32_t)first);
+    done = first;
+    while (done < frames) {
+        r.p.Advance(10);
+        const uint32_t n = std::min<uint32_t>(frames - done, stream_rate / 100 + (k++ % 2 ? 7 : -5));
+        EXPECT(r.s.Write(h, in.data() + 2 * done, n, 0) == (int32_t)n);
+        done += n;
+    }
+    EXPECT(r.s.Drain(h, KOS_AUDIO_FOREVER) == KOS_AUDIO_OK);
+    const kos_audio_status_t st = r.Status(h);
+    EXPECT(st.underruns == 0 && Played(st) == frames);
+    EXPECT(NonSilent(r.hw.played) == Converted(in, 2, stream_rate, device_rate));
+    r.s.Close(h);
+}
+
+static void test_convert_just_in_time() {
+    ConvertJustInTime(44100, 48000);
+    ConvertJustInTime(48000, 44100);
+}
+
+static void test_convert_44100_to_48000() { Convert(44100, 48000, 2); }
+static void test_convert_48000_to_44100() { Convert(48000, 44100, 2); }
+static void test_convert_mono() { Convert(44100, 48000, 1); }
+
+// The writer is late: an underrun, then more sound. The converter keeps its
+// phase and last frame: the sound goes on as if there was no gap
+static void test_convert_across_underrun() {
+    Rig r;
+    kos_audio_stream_t h = OpenRate(r, 44100);
+    const std::vector<int16_t> in = Tone(60000, 44100);
+    const std::vector<int16_t> a(in.begin(), in.begin() + 2 * 30001), b(in.begin() + 2 * 30001, in.end());
+    WriteBlocks(r, h, a, 2, 7);
+    r.p.Advance(1500);                                       // it runs dry
+    EXPECT(r.Status(h).underruns == 1);
+    WriteBlocks(r, h, b, 2, 9, 30001);
+    EXPECT(r.s.Drain(h, KOS_AUDIO_FOREVER) == KOS_AUDIO_OK);
+    EXPECT(Played(r.Status(h)) == 60000 && r.Status(h).underruns == 1);
+    EXPECT(NonSilent(r.hw.played) == Converted(in, 2, 44100, 48000));
+    r.s.Close(h);
+}
+
+// Stop drops what was queued, the converter's state too: the next sound
+// starts from its own first frame
+static void test_convert_stop_starts_afresh() {
+    Rig r;
+    kos_audio_stream_t h = OpenRate(r, 44100);
+    WriteBlocks(r, h, Tone(30000, 44100), 2, 3);
+    r.p.Advance(200);
+    EXPECT(r.s.Stop(h) == KOS_AUDIO_OK);
+    const size_t before = NonSilent(r.hw.played).size();
+    const std::vector<int16_t> in = Tone(20000, 44100, 2, 700);
+    WriteBlocks(r, h, in, 2, 5, 1u << 30);
+    EXPECT(r.s.Drain(h, KOS_AUDIO_FOREVER) == KOS_AUDIO_OK);
+    const std::vector<int16_t> all = NonSilent(r.hw.played), ref = Converted(in, 2, 44100, 48000);
+    EXPECT(all.size() == before + ref.size());
+    EXPECT(std::vector<int16_t>(all.end() - ref.size(), all.end()) == ref);
+    r.s.Close(h);
+}
+
+// A 44.1 kHz stream joins a 48 kHz one already playing (the join rewinds
+// and remixes): the 48 kHz one plays on, the other is converted exactly
+static void test_convert_joins_a_playing_stream() {
+    Rig r;
+    kos_audio_stream_t a = r.OpenOk(2, 96000);
+    std::vector<int16_t> ones(2 * 96000, 1);
+    EXPECT(r.s.Write(a, ones.data(), 96000, 0) == 96000);    // 2 s of (1, 1)
+    r.p.Advance(500);
+    kos_audio_stream_t b = OpenRate(r, 44100);
+    const std::vector<int16_t> in = Tone(44100, 44100);     // 1 s
+    WriteBlocks(r, b, in, 2, 11);
+    r.s.Drain(b, 0);
+    EXPECT(r.s.Drain(a, KOS_AUDIO_FOREVER) == KOS_AUDIO_OK && r.s.Drain(b, KOS_AUDIO_FOREVER) == KOS_AUDIO_OK);
+    size_t only_a = 0;
+    std::vector<int16_t> got;
+    for (size_t i = 0; i + 1 < r.hw.played.size(); i += 2) {
+        const int16_t l = r.hw.played[i], rr = r.hw.played[i + 1];
+        if (l == 1 && rr == 1) ++only_a;
+        else if (l || rr) { got.push_back((int16_t)(l - 1)); got.push_back((int16_t)(rr - 1)); }
+    }
+    EXPECT(only_a + got.size() / 2 == 96000);                // a: every frame, once, no gap
+    EXPECT(got == Converted(in, 2, 44100, 48000));
+    EXPECT(r.Status(a).underruns == 0 && r.Status(b).underruns == 0 && Played(r.Status(b)) == 44100);
+    r.s.Close(a);
+    r.s.Close(b);
+}
+
 static void test_many_streams_late_pump() {
     Rig r;
     r.p.pump_every = 60;
@@ -1109,6 +1299,13 @@ int main() {
         {"a stream joining is heard within a period", test_join_latency},
         {"joining short, then writing on: no hole", test_join_short_then_keep_writing},
         {"a write while mixing a stream behind: no hole", test_write_while_mixing_behind},
+        {"44.1 kHz on a 48 kHz device: exact, any block sizes", test_convert_44100_to_48000},
+        {"48 kHz on a 44.1 kHz device: exact, any block sizes", test_convert_48000_to_44100},
+        {"mono 44.1 kHz widened and converted", test_convert_mono},
+        {"converting across an underrun: the phase goes on", test_convert_across_underrun},
+        {"converting for a writer just in time: no false underrun", test_convert_just_in_time},
+        {"stop, then a new sound converted afresh", test_convert_stop_starts_afresh},
+        {"a 44.1 kHz stream joins a 48 kHz one", test_convert_joins_a_playing_stream},
         {"eight streams with a late pump", test_many_streams_late_pump},
     };
     int run = 0;
