@@ -102,6 +102,9 @@ namespace kos { namespace fs {
     int32_t LockedFilesystem::ReadFile(const int8_t* path, uint8_t* outBuf, uint32_t maxLen) {
         FsGuard g; return inner_ ? inner_->ReadFile(path, outBuf, maxLen) : -1;
     }
+    int32_t LockedFilesystem::ReadAt(const int8_t* path, uint32_t offset, uint8_t* outBuf, uint32_t len, uint32_t* size) {
+        FsGuard g; return inner_ ? inner_->ReadAt(path, offset, outBuf, len, size) : -1;
+    }
     int32_t LockedFilesystem::WriteFile(const int8_t* path, const uint8_t* data, uint32_t len) {
         FsGuard g; return inner_ ? inner_->WriteFile(path, data, len) : -1;
     }

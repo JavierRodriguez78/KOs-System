@@ -407,6 +407,15 @@ extern "C" int32_t sys_readfile(const int8_t* path, uint8_t* outBuf, uint32_t ma
     return kos::fs::g_fs_ptr->ReadFile(absBuf, outBuf, maxLen);
 }
 
+// Part of a file from a byte offset; returns bytes read, 0 at the end, or -1
+extern "C" int32_t sys_readfile_at(const int8_t* path, uint32_t offset, uint8_t* buf, uint32_t len, uint32_t* size) {
+    if (!kos::fs::g_fs_ptr || !buf || !path || !path[0]) return -1;
+    int8_t absBuf[160];
+    const int8_t* cwd = table()->cwd ? table()->cwd : (const int8_t*)"/";
+    normalize_abs_path(path, cwd, absBuf, (int)sizeof(absBuf));
+    return kos::fs::g_fs_ptr->ReadAt(absBuf, offset, buf, len, size);
+}
+
 // Execute an ELF32 by path with argv; returns 0 on success
 extern "C" int32_t sys_exec(const int8_t* path, int32_t argc, const int8_t** argv, const int8_t* cmdline) {
     if (!kos::fs::g_fs_ptr || !path) return -1;
@@ -863,4 +872,5 @@ extern "C" void InitSysApi() {
     t->writefile = &OnCpu0<&sys_writefile>::Call;
     t->remove = &OnCpu0<&sys_remove>::Call;
     t->run = &OnCpu0<&sys_run>::Call;
+    t->readfile_at = &OnCpu0<&sys_readfile_at>::Call;
 }

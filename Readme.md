@@ -172,6 +172,7 @@ This produces:
 | `vdi` | VirtualBox disk converted from `disk.img`. |
 | `docs` | Doxygen API documentation (needs `doxygen` and `graphviz`). |
 | `audio_tests` | Host tests of the audio service behind `<kos/audio.h>` (streams, queues, drain/stop, process exit, mixing, volume, 44.1/48 kHz conversion) with ASan/UBSan. |
+| `wav_tests` | Host tests of the WAV parser of `playwav` (valid, truncated, inconsistent and damaged files) with ASan/UBSan. |
 | `hda_tests` | Host tests of the HD Audio driver (reset, codecs, output route, DMA stream) with ASan/UBSan. |
 | `audio-test` | Boots the ISO headless with Intel HDA writing to a WAV, has KOs play a 440 Hz tone and checks its frequency and duration ([`tools/audio_test.py`](tools/audio_test.py)). |
 | `gfx3d_tests` | Builds and runs the host tests of the 3D renderer (rasterizer, pipeline, depth, textures) with ASan/UBSan, after checking that the i386 library needs no libgcc. |
@@ -197,6 +198,8 @@ cmake --build build --target qemu-gtk
 QEMU gets 4 CPUs by default; change it with `cmake -S . -B build -DKOS_CPUS=8` (1 to 16).
 
 Audio is off by default. `-DKOS_AUDIO=pa` (or `pipewire`, `alsa`, `sdl`) adds an Intel HD Audio card played through that host backend; `-DKOS_AUDIO=wav` writes its output to `build/kos-audio.wav` instead. Try it with `hdatone 440 2000` in a KOs terminal. See [`kernel/docs/audio_hda.md`](kernel/docs/audio_hda.md).
+
+`playwav FILE.WAV` plays a WAV file from the disk (16-bit PCM, mono or stereo, 44.1 or 48 kHz). It reads the file in blocks, so long files take no more memory than short ones. Esc stops it, and `playwav -i FILE.WAV` only checks the file. [`tools/make_wav.py`](tools/make_wav.py) makes test files; copy them to the disk image with `mcopy`. See [`kernel/docs/playwav.md`](kernel/docs/playwav.md).
 
 The GRUB menu offers three entries: **graphic mode** (default), **graphic mode (debug)** and **text mode**.
 
