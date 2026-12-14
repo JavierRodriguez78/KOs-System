@@ -12,6 +12,8 @@
 #include <drivers/mouse/mouse_stats.hpp>
 #include <drivers/ps2/ps2.hpp>
 #include <drivers/gpu/vmsvga.hpp>
+#include <drivers/audio/hda/hda_driver.hpp>
+#include <audio/audio_kernel.hpp>
 #include <ui/input.hpp>
 #include <kernel/globals.hpp>
 #include <services/service_manager.hpp>
@@ -613,7 +615,7 @@ bool NetworkHudComponent::OnInputEvent(const input::InputEvent& event) {
 // ============================================================================
 
 const char* HardwareInfoComponent::kTabTitles[kHwTabs] = {
-    "Overview", "CPU", "Graphics", "Memory", "Storage", "Network", "PCI", "Controllers"
+    "Overview", "CPU", "Graphics", "Memory", "Storage", "Network", "Audio", "PCI", "Controllers"
 };
 
 static void HwBufPutHexFixed(char* out, uint32_t outSize, uint32_t& p, uint32_t v, uint32_t digits) {
@@ -716,6 +718,11 @@ const char* HardwareInfoComponent::PciClassName(uint8_t cls, uint8_t subclass) c
     }
     if (cls == 0x02u) return "Network";
     if (cls == 0x03u) return "Display";
+    if (cls == 0x04u) {
+        if (subclass == 0x01u) return "Audio";      // legacy audio (AC'97...)
+        if (subclass == 0x03u) return "HD Audio";
+        return "Multimedia";
+    }
     if (cls == 0x0Cu) return "SerialBus";
     return "Other";
 }
@@ -723,6 +730,8 @@ const char* HardwareInfoComponent::PciClassName(uint8_t cls, uint8_t subclass) c
 const char* HardwareInfoComponent::PciVendorName(uint16_t vendor, uint16_t device) const {
     if (vendor == 0x8086u) {
         if (device == 0x100Eu) return "Intel e1000";
+        if (device == 0x2668u) return "Intel HDA (ICH6)";
+        if (device == 0x293Eu) return "Intel HDA (ICH9)";
         return "Intel";
     }
     if (vendor == 0x10ECu) {
@@ -742,6 +751,7 @@ uint32_t HardwareInfoComponent::PciClassRowColor(uint8_t cls) const {
         case 0x01: return 0xFFFFD27Au;
         case 0x02: return 0xFF8BF7B2u;
         case 0x03: return 0xFF8EC8FFu;
+        case 0x04: return 0xFFF2B8FFu;
         case 0x0C: return 0xFF9EE5E7u;
         default:   return 0xFFEAF4FFu;
     }
@@ -800,6 +810,95 @@ void HardwareInfoComponent::CpuidRegs(uint32_t eaxIn, uint32_t ecxIn, uint32_t r
         "cpuid"
         : "=a"(regs[0]), "=b"(regs[1]), "=c"(regs[2]), "=d"(regs[3])
         : "a"(eaxIn), "c"(ecxIn));
+}
+
+const char* HardwareInfoComponent::CodecVendorName(uint16_t vendor) const {
+    switch (vendor) {
+        case 0x1AF4: return "QEMU";
+        case 0x10EC: return "Realtek";
+        case 0x8086: return "Intel";
+        case 0x14F1: return "Conexant";
+        case 0x111D: return "IDT";
+        case 0x11D4: return "Analog Devices";
+        case 0x1106: return "VIA";
+        case 0x10DE: return "NVIDIA";
+        case 0x1002: return "AMD";
+        case 0x8384: return "SigmaTel";
+        case 0x434D: return "C-Media";
+        case 0x15AD: return "VMware";
+        default:     return "Unknown";
+    }
+}
+
+// One line for the Overview tab
+void HardwareInfoComponent::FormatAudioOverview(char* out, uint32_t outSize) {
+    using kos::drivers::audio::hda::HdaDriver;
+    const auto& info = HdaDriver::Info();
+    const auto* path = HdaDriver::Output();
+    if (info.present) {
+        kos::sys::snprintf(out, outSize, "%s | %s", PciVendorName(info.vendor_id, info.device_id),
+                           path ? "analog output ready" : (info.ready ? "no output route" : "not ready"));
+    } else if (snapshot_.audio.valid) {
+        kos::sys::snprintf(out, outSize, "%s | no driver", PciVendorName(snapshot_.audio.vendor, snapshot_.audio.device));
+    } else {
+        kos::sys::snprintf(out, outSize, "No sound card");
+    }
+}
+
+void HardwareInfoComponent::BuildAudioLines(char* buf, uint32_t bufSize) {
+    using namespace kos::drivers::audio::hda;
+    AppendLine("Audio Devices");
+    const ControllerInfo& info = HdaDriver::Info();
+    if (!info.present) {
+        if (snapshot_.audio.valid) {
+            // A multimedia device KOs has no driver for (AC'97, USB audio bridge...)
+            FormatPciSummary(buf, bufSize, PciVendorName(snapshot_.audio.vendor, snapshot_.audio.device),
+                             snapshot_.audio.bus, snapshot_.audio.dev, snapshot_.audio.fn,
+                             snapshot_.audio.vendor, snapshot_.audio.device);
+            AppendKV("PCI Device", buf);
+            AppendKV("Driver", "None (only Intel HD Audio is supported)");
+        } else {
+            AppendKV("Controller", "No sound card");
+        }
+        AppendKV("Programs", "See 0 devices");
+        return;
+    }
+    FormatPciSummary(buf, bufSize, PciVendorName(info.vendor_id, info.device_id),
+                     (uint8_t)info.bus, (uint8_t)info.device, (uint8_t)info.function,
+                     info.vendor_id, info.device_id);
+    AppendKV("Controller", buf);
+    kos::sys::snprintf(buf, bufSize, "%s | HDA %u.%u | %u out / %u in streams | IRQ %u",
+                       info.ready ? "Ready" : "Reset failed",
+                       info.caps.version_major, info.caps.version_minor,
+                       info.caps.output_streams, info.caps.input_streams, info.irq_line);
+    AppendKV("State", buf);
+    const uint32_t codecs = HdaDriver::CodecCount();
+    if (codecs == 0u) AppendKV("Codec", "None answered");
+    for (uint32_t i = 0; i < codecs && i < 3u; ++i) {
+        const Codec* c = HdaDriver::GetCodec(i);
+        if (!c || !c->valid) continue;
+        const uint16_t cv = (uint16_t)(c->vendor_id >> 16);
+        char id[16];
+        FormatPciId(id, sizeof(id), cv, (uint16_t)(c->vendor_id & 0xFFFFu));
+        kos::sys::snprintf(buf, bufSize, "%s | %s | address %u | %u widgets",
+                           CodecVendorName(cv), id, c->address, c->widget_count);
+        AppendKV("Codec", buf);
+    }
+    const OutputPath* path = HdaDriver::Output();
+    if (path) {
+        kos::sys::snprintf(buf, bufSize, "Analog | pin %u -> DAC %u | %u Hz stereo 16-bit",
+                           path->Pin(), path->Dac(), path->rate);
+        AppendKV("Output", buf);
+    } else {
+        AppendKV("Output", "No usable analog output");
+    }
+    const kos::audio::Summary s = kos::audio::GetSummary();
+    kos::sys::snprintf(buf, bufSize, "%s | %u stream(s) open",
+                       s.running ? "audiod running" : "not running", s.streams);
+    AppendKV("Service", buf);
+    kos::sys::snprintf(buf, bufSize, "%u%%%s", (s.master_volume * 100u + KOS_AUDIO_VOLUME_UNITY / 2u) / KOS_AUDIO_VOLUME_UNITY,
+                       s.master_muted ? " | muted" : "");
+    AppendKV("Master Volume", buf);
 }
 
 const char* HardwareInfoComponent::InputSourceName(uint8_t src) const {
@@ -862,6 +961,7 @@ void HardwareInfoComponent::RefreshSnapshot() {
     ScanPciClass(0x03u, snapshot_.display, snapshot_.displayCount);
     ScanPciClass(0x01u, snapshot_.storage, snapshot_.storageCount);
     ScanPciClass(0x02u, snapshot_.network, snapshot_.networkCount);
+    ScanPciClass(0x04u, snapshot_.audio, snapshot_.audioCount);
     ScanPciAllDevices();
 
     snapshot_.vmsvgaReady = kos::drivers::gpu::vmsvga::IsReady();
@@ -900,6 +1000,8 @@ void HardwareInfoComponent::BuildLinesForTab(HardwareTab tab) {
             }
             kos::sys::snprintf(buf, sizeof(buf), "%u/%u MiB used  (%u MiB free)", usedMiB, totalMiB, freeMiB);
             AppendKV("Memory", buf);
+            FormatAudioOverview(buf, sizeof(buf));
+            AppendKV("Audio", buf);
             break;
         case HardwareTab::CPU:
             AppendLine("CPU Information");
@@ -929,6 +1031,9 @@ void HardwareInfoComponent::BuildLinesForTab(HardwareTab tab) {
             AppendLine("Network Adapters");
             if (snapshot_.network.valid) AppendKV("Primary Adapter", PciVendorName(snapshot_.network.vendor, snapshot_.network.device));
             else AppendKV("Primary Adapter", "No PCI network adapter");
+            break;
+        case HardwareTab::Audio:
+            BuildAudioLines(buf, sizeof(buf));
             break;
         case HardwareTab::PCI: {
             AppendLine("PCI Device Inventory");

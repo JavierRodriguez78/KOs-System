@@ -1,8 +1,10 @@
 // lshw-like hardware info printer for KOS
-// Prints CPU brand, vendor, features; memory stats; and basic PCI device list
+// Prints CPU brand, vendor, features; memory stats; network and audio
+// devices; and basic PCI device list
 #include <lib/libc/stdio.h>
 #include <lib/libc/stdint.h>
 #include <lib/libc/string.h>
+#include <kos/audio.h>
 #include "app.h"
 
 // Inline cpuid helper (i386)
@@ -143,6 +145,62 @@ static void print_net_devices(void) {
     if (!found) kos_puts((const int8_t*)"  (none)\n");
 }
 
+static const char* decode_audio_name(uint16_t vendor, uint16_t device, uint8_t subclass) {
+    if (vendor == 0x8086 && device == 0x2668) return "Intel HD Audio (ICH6)";     // QEMU intel-hda
+    if (vendor == 0x8086 && device == 0x293E) return "Intel HD Audio (ICH9)";     // QEMU ich9-intel-hda
+    if (subclass == 0x03) return "HD Audio controller";
+    if (subclass == 0x01) return "Audio device";
+    return "Multimedia device";
+}
+
+// PCI multimedia devices (class 0x04), then what programs see through
+// <kos/audio.h>: a device only counts there when KOs has a driver for it
+static void print_audio_devices(void) {
+    kos_puts((const int8_t*)"Audio devices:\n");
+    int found = 0;
+    for (uint8_t bus = 0; bus < 8; ++bus) {
+        for (uint8_t dev = 0; dev < 32; ++dev) {
+            uint8_t functions = 1;
+            uint8_t header_type = (uint8_t)pci_config_read(bus, dev, 0, 0x0E);
+            if (header_type & 0x80) functions = 8;
+            for (uint8_t fn = 0; fn < functions; ++fn) {
+                uint16_t vendor = (uint16_t)pci_config_read(bus, dev, fn, 0x00);
+                if (vendor == 0xFFFF) { if (fn == 0) break; else continue; }
+                if ((uint8_t)pci_config_read(bus, dev, fn, 0x0B) != 0x04) continue;   // 0x04 = Multimedia
+                uint16_t device = (uint16_t)pci_config_read(bus, dev, fn, 0x02);
+                uint8_t subclass = (uint8_t)pci_config_read(bus, dev, fn, 0x0A);
+                uint8_t int_line = (uint8_t)pci_config_read(bus, dev, fn, 0x3C);
+                kos_printf((const int8_t*)"  %02X:%02X.%u  %s  vendor=%04X device=%04X subclass=%02X  IRQ=%u\n",
+                           bus, dev, fn, (const int8_t*)decode_audio_name(vendor, device, subclass),
+                           vendor, device, subclass, int_line);
+                found = 1;
+            }
+        }
+    }
+    if (!found) kos_puts((const int8_t*)"  (none)\n");
+
+    int32_t n = kos_audio_device_count();
+    if (n <= 0) {
+        if (found) kos_puts((const int8_t*)"  No driver for it: programs see 0 audio outputs\n");
+        return;
+    }
+    for (int32_t i = 0; i < n; ++i) {
+        kos_audio_device_info_t di;
+        memset(&di, 0, sizeof di);
+        di.struct_size = sizeof di;
+        if (kos_audio_device_info((uint32_t)i, &di) != KOS_AUDIO_OK) continue;
+        uint32_t vol = 0, muted = 0;
+        kos_audio_get_master_volume(di.id, &vol, &muted);
+        kos_printf((const int8_t*)"  Output %u: %s, %u Hz, up to %u channels, 16-bit%s\n",
+                   di.id, (const int8_t*)di.name, di.preferred.rate, di.channels_max,
+                   (di.flags & KOS_AUDIO_DEV_DEFAULT) ? (const int8_t*)" (default)" : (const int8_t*)"");
+        kos_printf((const int8_t*)"    Master volume: %u%%%s\n",
+                   (vol * 100u + KOS_AUDIO_VOLUME_UNITY / 2u) / KOS_AUDIO_VOLUME_UNITY,
+                   muted ? (const int8_t*)", muted" : (const int8_t*)"");
+    }
+    kos_puts((const int8_t*)"  Codec and route details: hdainfo\n");
+}
+
 static void print_memory_info(void) {
     uint32_t total_frames = kos_get_total_frames();
     uint32_t free_frames = kos_get_free_frames();
@@ -166,6 +224,8 @@ void app_lshw(void) {
     print_memory_info();
     kos_puts((const int8_t*)"\n");
     print_net_devices();
+    kos_puts((const int8_t*)"\n");
+    print_audio_devices();
     kos_puts((const int8_t*)"\n");
     print_pci_devices();
 }

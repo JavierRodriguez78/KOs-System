@@ -130,6 +130,20 @@ hda.commands: 32 sent, 32 answered, 0 timeouts, 0 stale, 0 unsolicited
 the result through `HdaDriver::Info()`. `HdaDriver::Registers()` returns the
 mapped block only if the reset succeeded.
 
+## Where it shows
+
+- **System Hardware** (desktop): the Overview tab has an "Audio" line, and
+  the Audio tab shows the controller (PCI location, IDs, HDA version, stream
+  counts, IRQ), each codec (vendor, ID, address, widgets), the analog output
+  route and rate, whether `audiod` runs, the streams open and the master
+  volume. The PCI tab names class 04 ("HD Audio") and the Intel HDA IDs.
+  Without a card it says "No sound card"; a multimedia device KOs has no
+  driver for is shown as such.
+- **`lshw`** (terminal): an "Audio devices" section lists PCI multimedia
+  devices, then the outputs programs see through `<kos/audio.h>` and their
+  master volume.
+- **`hdainfo`** (terminal): the full controller, codec and route dump.
+
 ## Codec commands (#30)
 
 A command is a 32-bit word: the codec address (bits 31:28), the node (27:20)
