@@ -991,7 +991,7 @@ void Shell::ExecuteCommand(const int8_t* command) {
     tty.Write("  mousespace auto - Auto calibrate mouse desktop space\n");
     tty.Write("  mousedbg on/off- Dump raw mouse bytes (IRQ/POLL)\n");
     tty.Write("  cursor [style] - Show or set cursor style (crosshair|triangle)\n");
-        tty.Write("  lshw           - Hardware info: CPU, memory, PCI\n");
+        tty.Write("  lshw           - Hardware info: CPU, memory, network, audio, PCI\n");
     tty.Write("  reboot         - Reboot (root only)\n");
     tty.Write("  shutdown       - Power off (root only)\n");
         

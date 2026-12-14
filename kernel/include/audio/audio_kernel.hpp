@@ -14,6 +14,15 @@ void StartService();
 // A program (address space `pd`) ended: close the streams it left open.
 void ProcessExit(uint32_t pd);
 
+// For hardware panels (System Hardware): the service's state. Never waits.
+struct Summary {
+    bool     running;           // the audiod thread runs (there is an output)
+    uint32_t streams;           // streams open, all processes
+    uint32_t master_volume;     // 0..KOS_AUDIO_VOLUME_UNITY
+    bool     master_muted;
+};
+Summary GetSummary();
+
 // The syscall table entries, one per <kos/audio.h> function
 namespace api {
 int32_t DeviceCount();

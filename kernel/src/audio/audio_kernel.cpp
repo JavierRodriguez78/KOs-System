@@ -90,6 +90,7 @@ KernelPlatform g_platform;
 HdaBackend g_backend;
 Service g_service;
 bool g_ready = false;
+bool g_running = false;
 
 void Ready() {
     if (!g_ready) { g_service.Init(g_platform, g_backend); g_ready = true; }
@@ -110,11 +111,22 @@ void StartService() {
     const uint32_t tid = kos::process::ThreadManagerAPI::CreateSystemThread(
         (void*)AudiodThread, kos::process::THREAD_SYSTEM_SERVICE, 16 * 1024,
         kos::process::PRIORITY_HIGH, "audiod");
+    g_running = tid != 0;
     Logger::Log(tid ? "audio: service started (audiod)" : "audio: cannot start the audiod thread");
 }
 
 void ProcessExit(uint32_t pd) {
     if (g_ready && pd) g_service.ProcessExit(pd);
+}
+
+Summary GetSummary() {
+    Ready();
+    Summary s{g_running, g_service.OpenStreams(), KOS_AUDIO_VOLUME_UNITY, false};
+    uint32_t muted = 0;
+    if (g_service.GetMasterVolume(KOS_AUDIO_DEFAULT_DEVICE, &s.master_volume, &muted) != KOS_AUDIO_OK)
+        s.master_volume = KOS_AUDIO_VOLUME_UNITY;
+    s.master_muted = muted != 0;
+    return s;
 }
 
 namespace api {

@@ -149,6 +149,8 @@ private:
         uint32_t storageCount;
         PciDeviceSummary network;
         uint32_t networkCount;
+        PciDeviceSummary audio;     // first PCI multimedia device (class 04)
+        uint32_t audioCount;
         bool vmsvgaReady;
         const char* renderBackend;
         bool keyboardDriverReady;
@@ -166,6 +168,7 @@ private:
         Memory,
         Storage,
         Network,
+        Audio,
         PCI,
         Controllers,
         Count
@@ -204,6 +207,9 @@ private:
     void ScanPciAllDevices();
     void CpuidRegs(uint32_t eaxIn, uint32_t ecxIn, uint32_t regs[4]) const;
     const char* InputSourceName(uint8_t src) const;
+    const char* CodecVendorName(uint16_t vendor) const;
+    void BuildAudioLines(char* buf, uint32_t bufSize);
+    void FormatAudioOverview(char* out, uint32_t outSize);
     void RefreshSnapshot();
     void BuildLinesForTab(HardwareTab tab);
     bool GetTabLayout(const kos::gfx::WindowDesc& d,
