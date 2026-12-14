@@ -72,6 +72,8 @@ public:
     static void OutputEndOfData();
     static bool OutputDrained();
     static uint32_t OutputUnplayed();                               // written data not heard yet
+    static uint32_t OutputRewind(uint32_t keep_frames, uint32_t max_frames); // take back unfetched data (#35)
+    static uint32_t OutputRingFrames();                             // frames the ring holds
     static bool OutputFailed();
     // Blocking write: starts the stream once the ring is full, then waits for
     // room. Returns the frames taken; fewer when the stream fails or makes no

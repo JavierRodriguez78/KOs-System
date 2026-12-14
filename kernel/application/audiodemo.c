@@ -1,8 +1,11 @@
 // audiodemo: checks the audio API (<kos/audio.h>) and plays a tone with it.
 //
 //   audiodemo              run the checks, then play 1.5 s of 440 Hz, drain,
-//                          and check that stop silences a second tone at once
+//                          check that stop silences a second tone at once,
+//                          and play 440 Hz while other programs play too
 //   audiodemo play HZ MS   only play a tone (to listen to it)
+//   audiodemo volplay HZ MS  used by audiodemo itself: play a tone, turning
+//                          it down, muting and unmuting it on the way
 //   audiodemo child H      used by audiodemo itself: try to use stream H,
 //                          which belongs to another process
 //   audiodemo leak         used by audiodemo itself: open a stream, queue
@@ -150,6 +153,7 @@ static int child(const char* hex) {
     status(h, &rc);
     check("child: status of another process's stream refused", rc, KOS_AUDIO_E_HANDLE);
     check("child: stop of another process's stream refused", kos_audio_stop(h), KOS_AUDIO_E_HANDLE);
+    check("child: volume of another process's stream refused", kos_audio_set_volume(h, 0, 1), KOS_AUDIO_E_HANDLE);
     check("child: close of another process's stream refused", kos_audio_close(h), KOS_AUDIO_E_HANDLE);
     return g_fail;
 }
@@ -187,11 +191,82 @@ static int play_only(uint32_t hz, uint32_t ms) {
     return r == KOS_AUDIO_OK ? 0 : 1;
 }
 
+// A tone whose volume changes on the way: full, half, muted, full again.
+// Its exit code is the number of failed checks.
+static int volplay(uint32_t hz, uint32_t ms) {
+    kos_audio_stream_desc_t d = desc(0, 0);
+    kos_audio_stream_t s = 0;
+    uint32_t v = 0, m = 0, part, rate;
+    if (kos_audio_open(&d, &s) != KOS_AUDIO_OK) return 1;
+    kos_audio_stream_info_t si;
+    memset(&si, 0, sizeof si);
+    si.struct_size = sizeof si;
+    kos_audio_stream_info(s, &si);
+    rate = si.format.rate;
+    part = ms / 4;
+    play(s, rate, hz, part);
+    check("volplay: half volume", kos_audio_set_volume(s, KOS_AUDIO_VOLUME_UNITY / 2, 0), KOS_AUDIO_OK);
+    play(s, rate, hz, part);
+    check("volplay: mute", kos_audio_set_volume(s, KOS_AUDIO_VOLUME_UNITY / 2, 1), KOS_AUDIO_OK);
+    check("volplay: get_volume", kos_audio_get_volume(s, &v, &m), KOS_AUDIO_OK);
+    check_true("volplay: half and muted", v == KOS_AUDIO_VOLUME_UNITY / 2 && m == 1);
+    play(s, rate, hz, part);
+    check("volplay: full volume, unmuted", kos_audio_set_volume(s, KOS_AUDIO_VOLUME_UNITY, 0), KOS_AUDIO_OK);
+    play(s, rate, hz, part);
+    check("volplay: drain", kos_audio_drain(s, KOS_AUDIO_FOREVER), KOS_AUDIO_OK);
+    kos_audio_close(s);
+    return g_fail;
+}
+
+// Queue 2 s of 440 Hz in one stream and run `cmd` (another program) while it
+// plays: the two are mixed, and nothing the other one does may cut ours
+static void play_alongside(const char* what, const char* cmd) {
+    kos_audio_stream_desc_t d = desc(KOS_AUDIO_BUFFER_MAX, 0);
+    kos_audio_stream_t s = 0;
+    int32_t rc, code = -1;
+    uint32_t queued = 0, total, phase = 0, step, t0;
+    char line[96];
+    kos_audio_status_t st;
+    snprintf(line, sizeof line, "%s: open", what);
+    check(line, kos_audio_open(&d, &s), KOS_AUDIO_OK);
+    kos_audio_stream_info_t si;
+    memset(&si, 0, sizeof si);
+    si.struct_size = sizeof si;
+    kos_audio_stream_info(s, &si);
+    total = si.buffer_frames;                   // 2 s at 48 kHz
+    step = phase_step(440, si.format.rate);
+    while (queued < total) {
+        uint32_t n = total - queued > 1024 ? 1024 : total - queued;
+        phase = tone(g_buf, n, phase, step);
+        queued += (uint32_t)kos_audio_write(s, g_buf, n, 0);
+    }
+    t0 = kos_uptime_ms();
+    snprintf(line, sizeof line, "%s: the other program ran", what);
+    check(line, kos_run((const int8_t*)cmd, 0, 0, &code), 0);
+    snprintf(line, sizeof line, "%s: the other program passed", what);
+    check(line, code, 0);
+    st = status(s, &rc);
+    kos_printf("%s: other program took %u ms; ours played %u of %u, %u underruns\n",
+               what, kos_uptime_ms() - t0, st.played_lo, queued, st.underruns);
+    snprintf(line, sizeof line, "%s: ours kept playing meanwhile", what);
+    check_true(line, st.played_lo > 0 && st.state == KOS_AUDIO_STATE_PLAYING);
+    snprintf(line, sizeof line, "%s: drain", what);
+    check(line, kos_audio_drain(s, KOS_AUDIO_FOREVER), KOS_AUDIO_OK);
+    st = status(s, &rc);
+    snprintf(line, sizeof line, "%s: every frame of ours played", what);
+    check(line, (int32_t)st.played_lo, (int32_t)queued);
+    snprintf(line, sizeof line, "%s: no underrun in ours", what);
+    check(line, (int32_t)st.underruns, 0);
+    kos_audio_close(s);
+}
+
 int main(void) {
     int32_t argc = kos_argc();
     const char* a1 = argc > 1 ? (const char*)kos_argv(1) : "";
     if (strcmp(a1, "child") == 0) return child(argc > 2 ? (const char*)kos_argv(2) : "0");
     if (strcmp(a1, "leak") == 0) return leak();
+    if (strcmp(a1, "volplay") == 0)
+        return volplay(argc > 2 ? parse_u((const char*)kos_argv(2)) : 660, argc > 3 ? parse_u((const char*)kos_argv(3)) : 1000);
     if (strcmp(a1, "play") == 0)
         return play_only(argc > 2 ? parse_u((const char*)kos_argv(2)) : 440, argc > 3 ? parse_u((const char*)kos_argv(3)) : 1000);
 
@@ -250,8 +325,29 @@ int main(void) {
     check("stream_info", kos_audio_stream_info(s, &si), KOS_AUDIO_OK);
     kos_printf("stream: %u Hz, %u ch, buffer %u, period %u, start %u\n",
                si.format.rate, si.format.channels, si.buffer_frames, si.period_frames, si.start_frames);
-    d = desc(0, 0);
-    check("second stream refused while one is open", kos_audio_open(&d, &x), KOS_AUDIO_E_LIMIT);
+    // Several streams at once (mixed); at most KOS_AUDIO_MAX_STREAMS per process
+    {
+        kos_audio_stream_t more[KOS_AUDIO_MAX_STREAMS];
+        uint32_t i, v = 0, m = 1;
+        d = desc(0, 0);
+        for (i = 0; i + 1 < KOS_AUDIO_MAX_STREAMS; ++i)
+            check("another stream opens while one is open", kos_audio_open(&d, &more[i]), KOS_AUDIO_OK);
+        check("one stream too many for a process refused", kos_audio_open(&d, &x), KOS_AUDIO_E_LIMIT);
+        x = more[0];
+        check("get_volume of a new stream", kos_audio_get_volume(x, &v, &m), KOS_AUDIO_OK);
+        check_true("a stream opens at unity, not muted", v == KOS_AUDIO_VOLUME_UNITY && m == 0);
+        check("volume over unity refused", kos_audio_set_volume(x, KOS_AUDIO_VOLUME_UNITY + 1, 0), KOS_AUDIO_E_INVALID);
+        check("mute other than 0 or 1 refused", kos_audio_set_volume(x, 0, 2), KOS_AUDIO_E_INVALID);
+        check("set_volume", kos_audio_set_volume(x, KOS_AUDIO_VOLUME_UNITY / 4, 1), KOS_AUDIO_OK);
+        check("get_volume with null pointers", kos_audio_get_volume(x, 0, 0), KOS_AUDIO_OK);
+        kos_audio_get_volume(x, &v, &m);
+        check_true("volume and mute read back", v == KOS_AUDIO_VOLUME_UNITY / 4 && m == 1);
+        check("master volume of a device that does not exist", kos_audio_get_master_volume(7, &v, &m), KOS_AUDIO_E_UNAVAILABLE);
+        check("get_master_volume", kos_audio_get_master_volume(KOS_AUDIO_DEFAULT_DEVICE, &v, &m), KOS_AUDIO_OK);
+        check("master volume over unity refused", kos_audio_set_master_volume(0, KOS_AUDIO_VOLUME_UNITY + 1, 0), KOS_AUDIO_E_INVALID);
+        check("set_master_volume (unity, not muted)", kos_audio_set_master_volume(di.id, KOS_AUDIO_VOLUME_UNITY, 0), KOS_AUDIO_OK);
+        for (i = 0; i + 1 < KOS_AUDIO_MAX_STREAMS; ++i) kos_audio_close(more[i]);
+    }
     check("write: null data refused", kos_audio_write(s, 0, 10, 0), KOS_AUDIO_E_INVALID);
     check("write: frame count over 0x7FFFFFFF refused", kos_audio_write(s, g_buf, 0x80000000u, 0), KOS_AUDIO_E_INVALID);
     check("write of 0 frames", kos_audio_write(s, g_buf, 0, 0), 0);
@@ -352,5 +448,10 @@ int main(void) {
         kos_printf("stopped after %u of %u frames\n", played_at_stop, total);
     }
     check("close", kos_audio_close(s), KOS_AUDIO_OK);
+
+    // Mixing (#35): another program plays while we do
+    play_alongside("with a 660 Hz program", "audiodemo play 660 1000");
+    play_alongside("with a program changing its volume", "audiodemo volplay 660 1000");
+    play_alongside("with a program exiting with its stream open", "audiodemo leak");
     return summary("");
 }

@@ -322,6 +322,50 @@ static void test_unplayed_frames() {
     r.s.Close();
 }
 
+// Rewind takes back unfetched data (cleared to silence) and the next writes
+// replace it: what plays is still every frame once, in order
+static void test_rewind_rewrites_unfetched_data() {
+    StreamRig r;
+    EXPECT(r.Open());
+    EXPECT(r.Feed(4096) == 4096);
+    EXPECT(r.s.Rewind(0, 100) == 100);                       // not running: anything goes
+    EXPECT(r.s.UnplayedFrames() == 3996);
+    r.next = 3997; r.handed = 3996;
+    r.s.Start();
+    r.Run(20000);                                            // ~960 played, the FIFO 64 ahead
+    const uint32_t before = r.s.UnplayedFrames();
+    const uint32_t back = r.s.Rewind(256, 0xFFFFFFFFu);
+    // Kept: the FIFO (64 frames) and 256 more past LPIB
+    EXPECT(back > 0 && before - back >= 256 + 64 && before - back <= 256 + 64 + 64);
+    EXPECT(r.s.UnplayedFrames() == before - back);
+    EXPECT(r.s.Rewind(256, 0xFFFFFFFFu) == 0);               // nothing more to take
+    EXPECT(r.s.Rewind(0, 10) == 10);                         // max_frames is a limit
+    r.next = (uint32_t)(r.handed - back - 10 + 1);           // write those frames again
+    r.handed -= back + 10;
+    r.PlayAll(12000);
+    EXPECT(r.DrainFor(200000));
+    EXPECT(r.s.Stats().underruns == 0);
+    r.s.Close();
+    std::uint64_t n;
+    EXPECT(CounterIntact(r.h.played, &n) && n == 12000);
+    EXPECT(r.h.dma_violations == 0);
+}
+
+// After a gap, data before the gap is never taken back
+static void test_rewind_stops_at_a_gap() {
+    StreamRig r;
+    EXPECT(r.Open());
+    r.Feed(4096);
+    r.s.Start();
+    r.Run(150000);                                           // dry: a gap
+    EXPECT(r.s.Stats().underruns == 1);
+    EXPECT(r.s.Rewind(0, 0xFFFFFFFFu) == 0);
+    EXPECT(r.Feed(500) == 500);
+    EXPECT(r.s.Rewind(0, 0xFFFFFFFFu) == 500);               // the new data only
+    EXPECT(r.s.UnplayedFrames() == 0);
+    r.s.Close();
+}
+
 static void test_irq_uses_lock_and_ignores_others() {
     StreamRig r;
     EXPECT(r.Open());
@@ -351,6 +395,8 @@ int main() {
         {"end of data is not an underrun", test_end_of_data_is_not_underrun},
         {"unplayed frames", test_unplayed_frames},
         {"IRQ takes the lock, ignores others", test_irq_uses_lock_and_ignores_others},
+        {"rewind rewrites unfetched data", test_rewind_rewrites_unfetched_data},
+        {"rewind stops at a gap", test_rewind_stops_at_a_gap},
     };
     int run = 0;
     for (auto& t : tests) {

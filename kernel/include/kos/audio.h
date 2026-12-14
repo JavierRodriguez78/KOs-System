@@ -34,7 +34,7 @@ extern "C" {
 
 /* ---- Version ------------------------------------------------------------ */
 
-#define KOS_AUDIO_ABI_VERSION 1u
+#define KOS_AUDIO_ABI_VERSION 2u   /* 2: volume and mute (kos_audio_set_volume...) */
 
 /* ---- Handles ------------------------------------------------------------ */
 
@@ -75,6 +75,7 @@ typedef uint32_t kos_audio_stream_t;
 /* ---- Limits ------------------------------------------------------------- */
 
 #define KOS_AUDIO_MAX_STREAMS     4u      /* open streams per process */
+#define KOS_AUDIO_DEVICE_STREAMS  8u      /* open streams on a device, all processes */
 #define KOS_AUDIO_NAME_MAX        32u     /* bytes in name[], NUL included */
 #define KOS_AUDIO_MAX_CHANNELS    2u
 #define KOS_AUDIO_BUFFER_MIN      256u    /* frames a stream buffer can hold, at least */
@@ -225,6 +226,28 @@ int32_t kos_audio_stop(kos_audio_stream_t stream);
 /* Close: like kos_audio_stop(), then free the stream. The handle is invalid
    afterwards. To let queued sound finish, drain before closing. */
 int32_t kos_audio_close(kos_audio_stream_t stream);
+
+/* ---- Volume (ABI version 2) --------------------------------------------- */
+
+/* Volume is a linear gain: KOS_AUDIO_VOLUME_UNITY plays the samples as
+   written, 0 is silence, half of it is about -6 dB. It never amplifies.
+   Mute silences without losing the volume. A stream's sound is scaled by
+   its own volume and by the device's master volume; the mix of all streams
+   is clipped to the 16-bit range (saturation). Changes are heard within
+   about one period. A stream opens at unity, not muted; the master volume
+   is shared by every program and lasts until the system restarts. */
+#define KOS_AUDIO_VOLUME_UNITY    0x10000u
+
+/* Set a stream's volume (0..KOS_AUDIO_VOLUME_UNITY) and mute (0 or 1). */
+int32_t kos_audio_set_volume(kos_audio_stream_t stream, uint32_t volume, uint32_t muted);
+
+/* Read them back; either pointer may be null. */
+int32_t kos_audio_get_volume(kos_audio_stream_t stream, uint32_t* volume, uint32_t* muted);
+
+/* The same for a whole device (an id, or KOS_AUDIO_DEFAULT_DEVICE): every
+   stream on it, from any process. */
+int32_t kos_audio_set_master_volume(uint32_t device, uint32_t volume, uint32_t muted);
+int32_t kos_audio_get_master_volume(uint32_t device, uint32_t* volume, uint32_t* muted);
 
 /* ---- Layout checks (i386 ELF32) ----------------------------------------- */
 
