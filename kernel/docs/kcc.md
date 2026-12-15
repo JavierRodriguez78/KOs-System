@@ -69,6 +69,52 @@ a click places the cursor, a click on the scrollbar moves a page.
 Every program runs in its own memory (see `docs/processes.md`): a build runs
 while programs keep running in the terminals.
 
+
+### Opening a KCC project in the desktop IDE
+
+Double-click **FARO.KCC** under **/home/examples** in the file browser, or
+open **/home/examples/faro.kcc** with **Open (Ctrl+O)** in the desktop IDE.
+The IDE shows **Faro de Bruma** and loads the C file listed as the entry point
+without compiling or launching it. An invalid manifest or an unreadable entry
+leaves the previous project and document in place. To return to single-file
+mode, open a C, header or text file directly, or choose **New**.
+
+```ini
+format=1
+name=Faro de Bruma
+author=Javier Rodríguez
+entry=faro.c
+output=faro.elf
+run.cwd=.
+tree.dir=faro-src
+asset=faro-art.bmp
+```
+
+- Required: `format`, `name`, `entry` (.c), `output` (.elf) and `run.cwd`.
+  Optional: `author`. Repeat `tree.dir`, `asset` and `run.arg` up to eight
+  times each. Every other field must occur at most once.
+- Use LF or CRLF and one `key=value` per line. Blank lines and lines that
+  start with `#` after trimming are ignored. Spaces around the key and at the
+  ends of the value are ignored. The manifest is limited to 4,096 bytes;
+  names, authors and individual arguments to 63 bytes each.
+- Paths are relative to the manifest directory. Use FAT 8.3 components
+  containing letters, digits, hyphens or underscores; fully resolved paths
+  must fit in 127 bytes. `run.cwd=.` means the project directory. Absolute
+  paths, backslashes, empty components and `.`/`..` path components outside
+  that special case are rejected rather than truncated.
+- This step only opens the project. Its tree, F5/F9 project-target support,
+  and cross-file diagnostics follow in separate changes. Single-file
+  F5/F9 and terminal usage are unchanged.
+
+Run the standalone parser test from the repository root:
+
+```sh
+g++ -std=c++20 -Wall -Wextra -Werror -Ikernel/include \
+  kernel/src/ui/kcc_project.cpp kernel/tests/kcc_project/test_kcc_project.cpp \
+  -o /tmp/test-kcc-project
+/tmp/test-kcc-project
+```
+
 ## Programs that start programs
 
 The API call `run` (slot 31; `kos_run()` in `lib/libc/stdio.h`, `system()` in
