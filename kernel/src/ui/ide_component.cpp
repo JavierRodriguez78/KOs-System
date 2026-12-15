@@ -7,6 +7,7 @@
 // the folder of the source, so they can read the keyboard and print.
 
 #include <ui/ide_component.hpp>
+#include <ui/kcc_project.hpp>
 #include <ui/framework.hpp>
 #include <ui/window_registry.hpp>
 #include <ui/theme.hpp>
@@ -125,6 +126,8 @@ char g_path[128];
 char g_elf[136];
 char g_args[96];
 char g_iobuf[kTextMax];
+kcc_project::Manifest g_project{}, g_project_candidate{};
+char g_manifest_buf[kcc_project::kManifestMax];
 
 void reindex() {
     g_nl = 0;
@@ -364,9 +367,10 @@ bool colour_line(const char* s, int n, bool in_comment, bool colour) {
 // ------------------------------------------------------------------ prompts
 
 enum class Prompt : uint8_t { None, Open, SaveAs, Find, GotoLine, Args, Discard };
-enum class Pending : uint8_t { None, New, OpenPrompt, OpenPath, Run };
+enum class Pending : uint8_t { None, New, OpenPath, Run };
 Prompt g_prompt = Prompt::None;
 char g_input[128];
+uint32_t g_input_overflow = 0;
 Pending g_pending = Pending::None;
 char g_pending_path[128];
 bool g_help = false;
@@ -389,6 +393,7 @@ const char* prompt_label() {
 }
 void start_prompt(Prompt p, const char* initial = "") {
     g_prompt = p;
+    g_input_overflow = 0;
     scopy(g_input, sizeof(g_input), initial);
 }
 
@@ -401,13 +406,21 @@ void base_dir(char* out, uint32_t size) {
     if (cut <= 0) scopy(out, size, "/");
     else out[cut] = 0;
 }
-void make_path(const char* in, char* out, uint32_t size) {
+bool make_path(const char* in, char* out, uint32_t size) {
     while (*in == ' ') ++in;
-    if (in[0] == '/') { scopy(out, size, in); return; }
-    base_dir(out, size);
-    if (slen(out) > 1) sappend(out, size, "/");
+    if (in[0] == '/') {
+        if (slen(in) >= size) return false;
+        scopy(out, size, in);
+        return true;
+    }
     if (in[0] == '.' && in[1] == '/') in += 2;
+    if (!in[0]) return false;
+    base_dir(out, size);
+    const bool slash = slen(out) > 1;
+    if (slen(out) + (slash ? 1u : 0u) + slen(in) >= size) return false;
+    if (slash) sappend(out, size, "/");
     sappend(out, size, in);
+    return true;
 }
 
 // hola.c -> hola.elf next to it (base name cut to 8 characters: FAT 8.3)
@@ -531,7 +544,97 @@ bool save_now() {
     return true;
 }
 
+void reset_build_view() {
+    g_panel = false; g_out_nl = 0; g_ndiags = 0; g_err_line = -1; g_built_gen = 0;
+}
+
+void say_manifest_error(kcc_project::Result result) {
+    char msg[128] = ".kcc: ";
+    if (result.line) {
+        char number[12];
+        utoa10(result.line, number);
+        sappend(msg, sizeof(msg), "line ");
+        sappend(msg, sizeof(msg), number);
+        sappend(msg, sizeof(msg), ": ");
+    }
+    sappend(msg, sizeof(msg), result.error);
+    say(msg, kErrText);
+}
+
+// set_text expands tabs and drops CRs. Verify that opening the entry will not
+// silently discard text or lines before we replace the current document.
+bool project_entry_fits(const char* data, uint32_t size) {
+    uint32_t len = 0, col = 0, lines = 1;
+    for (uint32_t i = 0; i < size; ++i) {
+        const auto c = static_cast<unsigned char>(data[i]);
+        if (c == '\r') continue;
+        if (c == '\n') { ++lines; ++len; col = 0; }
+        else if (c == '\t') { const uint32_t spaces = 4 - (col & 3); len += spaces; col += spaces; }
+        else {
+            if (c < 32 || c == 127) return false;
+            ++len; ++col;
+        }
+        if (len >= kTextMax - 4 || lines > kMaxLines) return false;
+    }
+    return true;
+}
+
+// FAT32::DirExists only tests name resolution, not the directory bit.
+bool project_has_regular_file(kos::fs::Filesystem& fs, const char* path) {
+    char dir[kcc_project::kPathSize];
+    scopy(dir, sizeof(dir), path);
+    uint32_t split = slen(dir);
+    while (split > 0 && dir[split - 1] != '/') --split;
+    if (!split) return false;
+    dir[split > 1 ? split - 1 : 1] = 0;
+    struct Lookup { const char* name; bool found; } lookup{path + split, false};
+    const int32_t count = fs.EnumDir(reinterpret_cast<const int8_t*>(dir),
+        [](const kos::fs::DirEntry* e, void* context) {
+            auto& match = *static_cast<Lookup*>(context);
+            for (uint32_t i = 0; ; ++i) {
+                if (lower(e->name[i]) != lower(match.name[i])) return true;
+                if (!e->name[i]) break;
+            }
+            match.found = !e->isDir && !(e->attr & 0x08u);
+            return false;
+        }, &lookup);
+    return count >= 0 && lookup.found;
+}
+
+void load_project(const char* path) {
+    if (g_job.state != 0) { say("Wait for the current build to finish", kErrText); return; }
+    auto* fs = kos::fs::g_fs_ptr;
+    uint32_t size = 0;
+    const auto* manifest_path = reinterpret_cast<const int8_t*>(path);
+    const int32_t n = fs ? fs->ReadAt(manifest_path, 0,
+        reinterpret_cast<uint8_t*>(g_manifest_buf), sizeof(g_manifest_buf), &size) : -1;
+    if (n < 0) { say("Cannot read .kcc manifest", kErrText); return; }
+    if (size > sizeof(g_manifest_buf)) { say(".kcc manifest exceeds 4096 bytes", kErrText); return; }
+    if (static_cast<uint32_t>(n) != size) { say("Incomplete .kcc read", kErrText); return; }
+    const auto result = kcc_project::Parse(path, g_manifest_buf, size, g_project_candidate);
+    if (result.error) { say_manifest_error(result); return; }
+
+    const auto* entry = reinterpret_cast<const int8_t*>(g_project_candidate.entry);
+    uint32_t entry_size = 0;
+    const int32_t read = project_has_regular_file(*fs, g_project_candidate.entry) ?
+        fs->ReadAt(entry, 0, reinterpret_cast<uint8_t*>(g_iobuf), sizeof(g_iobuf), &entry_size) : -1;
+    if (read < 0) { say("Cannot read the project entry file", kErrText); return; }
+    if (entry_size >= sizeof(g_iobuf) || static_cast<uint32_t>(read) != entry_size ||
+        !project_entry_fits(g_iobuf, entry_size)) {
+        say("Project entry is not editable text or exceeds editor limits", kErrText);
+        return;
+    }
+    g_project = g_project_candidate;
+    scopy(g_path, sizeof(g_path), g_project.entry);
+    set_text(g_iobuf, read);
+    reset_build_view();
+    say("Project opened (entry loaded)");
+}
+
 void load_path(const char* path) {
+    if (slen(path) >= sizeof(g_path)) { say("File path is too long", kErrText); return; }
+    if (kcc_project::IsManifestPath(path)) { load_project(path); return; }
+    g_project.path[0] = 0;
     scopy(g_path, sizeof(g_path), path);
     int32_t n = kos::fs::g_fs_ptr ? kos::fs::g_fs_ptr->ReadFile((const int8_t*)g_path, (uint8_t*)g_iobuf, sizeof(g_iobuf)) : -1;
     if (n < 0) { set_text("", 0); say("New file: it is created when you save"); }
@@ -540,16 +643,17 @@ void load_path(const char* path) {
         if (n >= (int32_t)sizeof(g_iobuf)) say("The file was cut: it is too big for the editor", kErrText);
         else say("");
     }
-    g_panel = false; g_out_nl = 0; g_ndiags = 0; g_err_line = -1; g_built_gen = 0;
+    reset_build_view();
 }
 
 void new_document() {
     static const char kTemplate[] =
         "#include <stdio.h>\n\nint main(void) {\n    printf(\"Hello from KOs!\\n\");\n    return 0;\n}\n";
+    g_project.path[0] = 0;
     g_path[0] = 0;
     set_text(kTemplate, (int)sizeof(kTemplate) - 1);
     g_cur = g_ls[4] + 4;
-    g_panel = false; g_out_nl = 0; g_ndiags = 0; g_err_line = -1; g_built_gen = 0;
+    reset_build_view();
     say("New program: Run (F9) asks where to save it");
 }
 
@@ -560,7 +664,6 @@ void do_pending() {
     g_pending = Pending::None;
     switch (p) {
         case Pending::New: new_document(); break;
-        case Pending::OpenPrompt: start_prompt(Prompt::Open, ""); break;
         case Pending::OpenPath: load_path(g_pending_path); break;
         case Pending::Run: start_build(true); break;
         default: break;
@@ -569,13 +672,21 @@ void do_pending() {
 
 // Runs the pending action, asking first when there are unsaved changes
 void guarded(Pending p, const char* path = nullptr) {
+    if (path && slen(path) >= sizeof(g_pending_path)) { say("File path is too long", kErrText); return; }
     g_pending = p;
     if (path) scopy(g_pending_path, sizeof(g_pending_path), path);
     if (g_mod) start_prompt(Prompt::Discard);
     else do_pending();
 }
 
+bool project_build_unavailable() {
+    if (!g_project.path[0]) return false;
+    say("Project build and run are not available yet", kErrText);
+    return true;
+}
+
 void start_build(bool run_after) {
+    if (project_build_unavailable()) return;
     if (g_job.state == 1) { say("A build is already running"); return; }
     if (g_mod || !g_path[0]) {
         if (!g_path[0]) { g_pending = run_after ? Pending::Run : Pending::None; start_prompt(Prompt::SaveAs, "/home/"); return; }
@@ -648,6 +759,7 @@ void finish_build() {
 }
 
 void run_program() {
+    if (project_build_unavailable()) return;
     if (g_job.state == 1) { say("A build is running"); return; }
     if (!g_mod && g_path[0] && g_built_gen == g_gen) { launch_program(); return; }
     start_build(true);
@@ -713,19 +825,31 @@ void insert_char(char c) {
 void accept_prompt() {
     const Prompt p = g_prompt;
     g_prompt = Prompt::None;
+    if (g_input_overflow) {
+        g_pending = Pending::None;
+        say("Input is too long", kErrText);
+        return;
+    }
     switch (p) {
         case Prompt::Open: {
             if (!g_input[0]) break;
-            char path[128]; make_path(g_input, path, sizeof(path));
-            load_path(path);
+            char path[128];
+            if (!make_path(g_input, path, sizeof(path))) { say("Invalid or too long file path", kErrText); break; }
+            guarded(Pending::OpenPath, path);
             break;
         }
         case Prompt::SaveAs: {
             if (!g_input[0] || g_input[slen(g_input) - 1] == '/') { say("Write a file name, like /home/prog.c", kErrText); g_pending = Pending::None; break; }
-            char path[128]; make_path(g_input, path, sizeof(path));
+            char path[128], previous[128];
+            if (!make_path(g_input, path, sizeof(path)) || kcc_project::IsManifestPath(path)) {
+                say("Invalid source path (use .c, .h or .txt)", kErrText);
+                g_pending = Pending::None;
+                break;
+            }
+            scopy(previous, sizeof(previous), g_path);
             scopy(g_path, sizeof(g_path), path);
             if (save_now()) do_pending();
-            else g_pending = Pending::None;
+            else { scopy(g_path, sizeof(g_path), previous); g_pending = Pending::None; }
             break;
         }
         case Prompt::Find:
@@ -754,7 +878,8 @@ bool prompt_key(uint8_t c) {
             if (save_now()) do_pending(); else g_pending = Pending::None;
         } else if (c == 'd' || c == 'D') {
             g_prompt = Prompt::None;
-            g_mod = false;
+            // The new document clears g_mod on success. If opening a project
+            // fails, keep the old document and its dirty state.
             do_pending();
         } else if (c == 27) {
             g_prompt = Prompt::None;
@@ -765,15 +890,20 @@ bool prompt_key(uint8_t c) {
     const uint32_t n = slen(g_input);
     if (c == '\n' || c == '\r') accept_prompt();
     else if (c == 27) { g_prompt = Prompt::None; g_pending = Pending::None; }
-    else if (c == 8 || c == 127) { if (n) g_input[n - 1] = 0; }
-    else if (c >= 32 && c < 127 && n + 1 < sizeof(g_input)) { g_input[n] = (char)c; g_input[n + 1] = 0; }
+    else if (c == 8 || c == 127) {
+        if (g_input_overflow) --g_input_overflow;
+        else if (n) g_input[n - 1] = 0;
+    } else if (c >= 32 && c < 127) {
+        if (n + 1 < sizeof(g_input)) { g_input[n] = (char)c; g_input[n + 1] = 0; }
+        else if (g_input_overflow < 0xFFFFFFFFu) ++g_input_overflow;
+    }
     return true;
 }
 
 void button(Btn b) {
     switch (b) {
         case B_New: guarded(Pending::New); break;
-        case B_Open: guarded(Pending::OpenPrompt); break;
+        case B_Open: start_prompt(Prompt::Open); break;
         case B_Save: save_now(); break;
         case B_Compile: start_build(false); break;
         case B_Run: run_program(); break;
@@ -824,7 +954,7 @@ bool edit_key(uint8_t c, const Layout& L) {
         }
         case 0xE1: g_help = true; break;                                 // F1
         case 0xE2: case 19: save_now(); break;                           // F2, Ctrl+S
-        case 0xE3: case 15: guarded(Pending::OpenPrompt); break;         // F3, Ctrl+O
+        case 0xE3: case 15: start_prompt(Prompt::Open); break;         // F3, Ctrl+O
         case 0xE5: start_build(false); break;                            // F5
         case 0xE6: start_prompt(Prompt::Args, g_args); break;            // F6
         case 0xE7: case 14:                                              // F7, Ctrl+N
@@ -919,12 +1049,17 @@ void IdeComponent::Render() {
     }
     {
         char name[160];
-        scopy(name, sizeof(name), g_path[0] ? g_path : "(untitled)");
+        scopy(name, sizeof(name), g_project.path[0] ? g_project.name : (g_path[0] ? g_path : "(untitled)"));
         if (g_mod) sappend(name, sizeof(name), " *");
         const uint32_t room = (L.cx + L.cw > bx + 16) ? (L.cx + L.cw - bx - 16) / kCharW : 0;
         uint32_t len = slen(name);
         const char* shown = name;
-        if (len > room) shown = name + (len - room);
+        if (len > room) {
+            if (g_project.path[0]) {
+                name[room] = 0;
+                if (g_mod && room) name[room - 1] = '*';
+            } else shown = name + (len - room);
+        }
         if (room) draw_text(L.cx + L.cw - 8 - slen(shown) * kCharW, by + 2, shown, g_mod ? kMsgText : theme::kTextSecondary);
     }
 
@@ -1100,6 +1235,7 @@ void IdeComponent::Service() {
 namespace ide {
 
 bool IsEditableFile(const char* name) {
+    if (kcc_project::IsManifestPath(name)) return true;
     const char* dot = nullptr;
     for (const char* p = name; p && *p; ++p) if (*p == '.') dot = p;
     if (!dot) return false;
@@ -1133,7 +1269,7 @@ void Open(const char* path) {
     if (path && path[0]) {
         bool same = true;
         for (uint32_t i = 0; path[i] || g_path[i]; ++i) if (lower(path[i]) != lower(g_path[i])) { same = false; break; }
-        if (!same) guarded(Pending::OpenPath, path);
+        if (!same || g_project.path[0]) guarded(Pending::OpenPath, path);
     }
     invalidate();
 }

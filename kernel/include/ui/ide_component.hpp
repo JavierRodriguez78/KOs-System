@@ -31,7 +31,7 @@ namespace ide {
     void Open(const char* path = nullptr);
     // Per-tick work of the window manager (closed window, finished builds).
     void Service();
-    // True for files the IDE opens from the file browser (.c, .h, .txt)
+    // True for files the IDE opens from the file browser (.c, .h, .txt, .kcc)
     bool IsEditableFile(const char* name);
 }
 

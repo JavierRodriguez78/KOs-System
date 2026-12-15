@@ -1356,7 +1356,7 @@ bool FileBrowserComponent::HandleMouseClick(int mx, int my) {
                     NavigateInto(entries_[ei].name);
                     RefreshEntries();
                 } else if (kos::ui::ide::IsEditableFile(reinterpret_cast<const char*>(entries_[ei].name))) {
-                    // Sources and text files open in the IDE
+                    // Sources, text files and .kcc manifests open in the IDE
                     char path[160];
                     uint32_t p = 0;
                     for (; current_path_[p] && p + 1u < sizeof(path); ++p) path[p] = current_path_[p];

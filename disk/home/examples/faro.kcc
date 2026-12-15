@@ -1,0 +1,8 @@
+format=1
+name=Faro de Bruma
+author=Javier Rodríguez
+entry=faro.c
+output=faro.elf
+run.cwd=.
+tree.dir=faro-src
+asset=faro-art.bmp
