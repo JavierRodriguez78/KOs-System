@@ -1,4 +1,4 @@
-// virtio-gpu: PCI transport and control queue (#45). See
+// virtio-gpu: PCI transport and control queue (#45), VirGL contexts (#46). See
 // include/drivers/gpu/virtio_gpu.hpp and kernel/docs/virtio_gpu.md.
 
 #include <drivers/gpu/virtio_gpu.hpp>
@@ -35,8 +35,24 @@ constexpr uint16_t kQueueEntries = 64;
 Info g_info = {};
 vio::Device g_dev;
 vio::Virtqueue g_ctrl;
-vio::DmaBuffer g_io_page = {nullptr, 0, 0};    // command at 0, response at 2048
+vio::DmaBuffer g_cmd_page = {nullptr, 0, 0};   // the command being sent
+vio::DmaBuffer g_resp_page = {nullptr, 0, 0};  // and its response
 kos::arch::x86::smp::SpinLock g_lock;
+
+VirglReport g_virgl = {};
+uint8_t g_capset[VirtioGpuDriver::kMaxResponse];   // the capset answer, read once at boot
+uint32_t g_ctx_used = 0;                           // bit i: context id i + 1 is open
+kos::arch::x86::smp::SpinLock g_ctx_lock;
+
+// Probe and contexts send their commands through the control queue
+class QueuePort final : public CommandPort {
+public:
+    uint32_t Command(const void* cmd, uint32_t cmd_len, void* resp, uint32_t resp_len,
+                     uint32_t* written) override {
+        return VirtioGpuDriver::Command(cmd, cmd_len, resp, resp_len, written);
+    }
+};
+QueuePort g_port;
 
 void Hex(char* out, uint32_t v, int digits) {
     static const char k[] = "0123456789ABCDEF";
@@ -223,6 +239,7 @@ const char* ResponseName(uint32_t type) {
         case resp::OK_NODATA: return "OK_NODATA";
         case resp::OK_DISPLAY_INFO: return "OK_DISPLAY_INFO";
         case resp::OK_CAPSET_INFO: return "OK_CAPSET_INFO";
+        case resp::OK_CAPSET: return "OK_CAPSET";
         case resp::ERR_UNSPEC: return "ERR_UNSPEC";
         case resp::ERR_OUT_OF_MEMORY: return "ERR_OUT_OF_MEMORY";
         case resp::ERR_INVALID_SCANOUT_ID: return "ERR_INVALID_SCANOUT_ID";
@@ -238,6 +255,45 @@ VirtioGpuDriver::VirtioGpuDriver() {}
 
 const Info& VirtioGpuDriver::GetInfo() { return g_info; }
 bool VirtioGpuDriver::Ready() { return g_info.stage == Stage::Ready; }
+bool VirtioGpuDriver::Ready3d() { return Ready() && g_info.three_d == Virgl3d::Ready; }
+const VirglReport& VirtioGpuDriver::GetVirgl() { return g_virgl; }
+
+bool VirtioGpuDriver::OpenContext(const char* name, uint32_t* ctx_id) {
+    if (ctx_id) *ctx_id = 0;
+    if (!ctx_id || !Ready3d()) return false;
+    uint32_t id = 0;
+    uint32_t flags = kos::arch::x86::smp::SpinLockIrqSave(g_ctx_lock);
+    for (uint32_t i = 0; i < kMaxContexts; ++i) {
+        if (!(g_ctx_used & (1u << i))) { g_ctx_used |= 1u << i; id = i + 1; break; }
+    }
+    kos::arch::x86::smp::SpinUnlockIrqRestore(g_ctx_lock, flags);
+    if (!id) return false;
+    if (CreateContext(g_port, id, name) != resp::OK_NODATA) {
+        // Refused, or no answer (the device was reset and holds nothing)
+        flags = kos::arch::x86::smp::SpinLockIrqSave(g_ctx_lock);
+        g_ctx_used &= ~(1u << (id - 1));
+        kos::arch::x86::smp::SpinUnlockIrqRestore(g_ctx_lock, flags);
+        return false;
+    }
+    flags = kos::arch::x86::smp::SpinLockIrqSave(g_ctx_lock);
+    ++g_info.contexts_open;
+    kos::arch::x86::smp::SpinUnlockIrqRestore(g_ctx_lock, flags);
+    *ctx_id = id;
+    return true;
+}
+
+void VirtioGpuDriver::CloseContext(uint32_t ctx_id) {
+    if (ctx_id == 0 || ctx_id > kMaxContexts) return;
+    uint32_t flags = kos::arch::x86::smp::SpinLockIrqSave(g_ctx_lock);
+    const bool open = g_ctx_used & (1u << (ctx_id - 1));
+    kos::arch::x86::smp::SpinUnlockIrqRestore(g_ctx_lock, flags);
+    if (!open) return;
+    if (Ready()) DestroyContext(g_port, ctx_id);    // after a reset there is nothing to destroy
+    flags = kos::arch::x86::smp::SpinLockIrqSave(g_ctx_lock);
+    g_ctx_used &= ~(1u << (ctx_id - 1));
+    --g_info.contexts_open;
+    kos::arch::x86::smp::SpinUnlockIrqRestore(g_ctx_lock, flags);
+}
 
 uint32_t VirtioGpuDriver::Command(const void* cmd, uint32_t cmd_len, void* resp, uint32_t resp_len,
                                   uint32_t* written) {
@@ -247,21 +303,22 @@ uint32_t VirtioGpuDriver::Command(const void* cmd, uint32_t cmd_len, void* resp,
     const uint32_t flags = kos::arch::x86::smp::SpinLockIrqSave(g_lock);
     uint32_t type = 0;
     if (g_info.stage == Stage::Ready) {
-        uint8_t* page = (uint8_t*)g_io_page.virt;
-        CopyBytes(page, cmd, cmd_len);
-        for (uint32_t i = 0; i < resp_len; ++i) page[kMaxCommand + i] = 0;
+        uint8_t* out = (uint8_t*)g_cmd_page.virt;
+        uint8_t* in = (uint8_t*)g_resp_page.virt;
+        CopyBytes(out, cmd, cmd_len);
+        for (uint32_t i = 0; i < resp_len; ++i) in[i] = 0;
         const vio::Segment segs[2] = {
-            { g_io_page.phys, cmd_len, false },
-            { g_io_page.phys + kMaxCommand, resp_len, true },
+            { g_cmd_page.phys, cmd_len, false },
+            { g_resp_page.phys, resp_len, true },
         };
         uint32_t got = 0;
         ++g_info.commands;
         const vio::QueueResult r = g_ctrl.Call(segs, 2, kCommandTimeoutUs, &got);
         if (r == vio::QueueResult::Ok && got >= sizeof(CtrlHeader)) {
-            CopyBytes(resp, page + kMaxCommand, resp_len);
-            type = ((const CtrlHeader*)(page + kMaxCommand))->type;
+            CopyBytes(resp, in, resp_len);
+            type = ((const CtrlHeader*)in)->type;
             if (type >= resp::ERR_UNSPEC) ++g_info.errors; else ++g_info.ok;
-            if (written) *written = got;
+            if (written) *written = got < resp_len ? got : resp_len;
         } else {
             if (r == vio::QueueResult::Timeout) ++g_info.timeouts; else ++g_info.errors;
             GiveUp(nullptr, r == vio::QueueResult::Ok ? "response shorter than its header" : vio::QueueResultName(r));
@@ -308,7 +365,7 @@ void VirtioGpuDriver::Activate() {
     }
 
     vio::DmaBuffer qmem;
-    if (!AllocPage(&qmem) || !AllocPage(&g_io_page)) { GiveUp(&pci, "no memory for the queue"); return; }
+    if (!AllocPage(&qmem) || !AllocPage(&g_cmd_page) || !AllocPage(&g_resp_page)) { GiveUp(&pci, "no memory for the queue"); return; }
     SetCommand(pci, true);
     const vio::QueueResult qr = g_dev.SetupQueue(kControlQueue, qmem, kQueueEntries, &g_ctrl);
     if (qr != vio::QueueResult::Ok) { GiveUp(&pci, vio::QueueResultName(qr)); return; }
@@ -337,7 +394,7 @@ void VirtioGpuDriver::Activate() {
         }
         ++g_info.scanouts_enabled;
     }
-    char line[96];
+    char line[160];
     kos::sys::snprintf(line, sizeof line, "%u queues, control queue %u entries, %u scanout(s), %u capset(s)",
                        g_info.num_queues, g_info.control_queue_size, g_info.num_scanouts, g_info.num_capsets);
     Logger::LogKV("virtio-gpu", line);
@@ -349,10 +406,33 @@ void VirtioGpuDriver::Activate() {
                        g_info.scanouts_enabled, g_info.first_width, g_info.first_height, g_info.query_us);
     Logger::LogKV("virtio-gpu.display", line);
     Logger::LogStatus("virtio-gpu: control queue ready", true);
+
+    // 3D (#46): only with VIRGL, a VirGL capset and a context that answers
+    const uint32_t t1 = (uint32_t)kos::net::stack::NowUs();
+    Probe(g_port, (g_info.features_accepted & F_VIRGL) != 0, g_info.num_capsets, kMaxContexts,
+          g_capset, sizeof g_capset, &g_virgl);
+    g_info.three_d_us = (uint32_t)kos::net::stack::NowUs() - t1;
+    g_info.three_d = g_virgl.result;
+    const VirglReport& v = g_virgl;
+    if (v.result == Virgl3d::Ready) {
+        kos::sys::snprintf(line, sizeof line, "capset %s v%u (%u bytes), GLSL %u, %u render targets, tex %u",
+                           v.caps.capset_id == capset::VIRGL2 ? "VIRGL2" : "VIRGL", v.caps.capset_version,
+                           v.caps.size, v.caps.glsl_level, v.caps.max_render_targets, v.caps.max_texture_2d_size);
+        Logger::LogKV("virtio-gpu.virgl", line);
+        kos::sys::snprintf(line, sizeof line, "\"%s\" (%s)", v.caps.renderer[0] ? v.caps.renderer : "-",
+                           HostRendererName(v.host));
+        Logger::LogKV("virtio-gpu.host-renderer", line);
+        kos::sys::snprintf(line, sizeof line, "context created, used and destroyed in %u us", g_info.three_d_us);
+        Logger::LogKV("virtio-gpu.3d", line);
+        Logger::LogStatus("virtio-gpu: VirGL 3D ready (virtual GPU)", true);
+    } else {
+        Logger::LogKV("virtio-gpu: 3D not used", Virgl3dName(v.result));
+        if (v.failed_command) Logger::LogKV("virtio-gpu.3d answered", ResponseName(v.failed_response));
+    }
 }
 
 void VirtioGpuDriver::Describe(LineSink sink, void* ctx) {
-    char line[128];
+    char line[160];
     const Info& i = g_info;
     switch (i.stage) {
         case Stage::Absent:
@@ -390,6 +470,38 @@ void VirtioGpuDriver::Describe(LineSink sink, void* ctx) {
     kos::sys::snprintf(line, sizeof line, "  commands %u: %u ok, %u errors, %u timeouts; GET_DISPLAY_INFO in %u us",
                        i.commands, i.ok, i.errors, i.timeouts, i.query_us);
     sink(ctx, line);
+
+    const VirglReport& v = g_virgl;
+    for (uint32_t k = 0; k < v.capset_count; ++k) {
+        const CapsetInfo& c = v.capsets[k];
+        const char* name = c.id == capset::VIRGL ? "VIRGL" : c.id == capset::VIRGL2 ? "VIRGL2" :
+                           c.id == capset::GFXSTREAM ? "GFXSTREAM" : c.id == capset::VENUS ? "VENUS" :
+                           c.id == capset::CROSS_DOMAIN ? "CROSS_DOMAIN" : "?";
+        kos::sys::snprintf(line, sizeof line, "  capset %u: %s (id %u), version %u, %u bytes",
+                           k, name, c.id, c.max_version, c.max_size);
+        sink(ctx, line);
+    }
+    if (VirtioGpuDriver::Ready3d()) {
+        kos::sys::snprintf(line, sizeof line, "  3D: VirGL ready (virtual GPU in QEMU), probe %u us, %u context(s) open",
+                           i.three_d_us, i.contexts_open);
+        sink(ctx, line);
+        kos::sys::snprintf(line, sizeof line, "  virgl caps v%u from %s: GLSL %u, %u render targets, %u samples, tex %u",
+                           v.caps.max_version, v.caps.capset_id == capset::VIRGL2 ? "VIRGL2" : "VIRGL",
+                           v.caps.glsl_level, v.caps.max_render_targets, v.caps.max_samples,
+                           v.caps.max_texture_2d_size);
+        sink(ctx, line);
+        kos::sys::snprintf(line, sizeof line, "  host renderer: \"%s\" (%s)",
+                           v.caps.renderer[0] ? v.caps.renderer : "-", HostRendererName(v.host));
+        sink(ctx, line);
+    } else {
+        kos::sys::snprintf(line, sizeof line, "  3D: no, %s", Virgl3dName(i.three_d));
+        sink(ctx, line);
+        if (v.failed_command) {
+            kos::sys::snprintf(line, sizeof line, "  failed command 0x%x answered %s",
+                               v.failed_command, ResponseName(v.failed_response));
+            sink(ctx, line);
+        }
+    }
 }
 
 }}}} // namespace kos::drivers::gpu::virtio_gpu

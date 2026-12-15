@@ -1,14 +1,16 @@
 #ifndef KOS_DRIVERS_GPU_VIRTIO_GPU_HPP
 #define KOS_DRIVERS_GPU_VIRTIO_GPU_HPP
 
-// virtio-gpu: PCI transport and control queue (#45). See
-// kernel/docs/virtio_gpu.md.
+// virtio-gpu: PCI transport and control queue (#45), VirGL 3D contexts
+// (#46). See kernel/docs/virtio_gpu.md.
 //
 // At boot it looks for a modern virtio-gpu (1AF4:1050), maps its
-// structures, negotiates VERSION_1 (and VIRGL when offered, for #46), sets
-// the control queue up and asks for the display information. That answer
-// is the proof the device works. Nothing is drawn yet and the display stays
-// with the existing VGA/SVGA backend.
+// structures, negotiates VERSION_1 (and VIRGL when offered), sets the
+// control queue up and asks for the display information. That answer is the
+// proof the device works. With VIRGL it then reads the VirGL capability set
+// and creates, uses and destroys a 3D context: only then is 3D Ready3d().
+// Nothing is drawn yet and the display stays with the existing VGA/SVGA
+// backend.
 //
 // A missing device, a feature it lacks or a timeout leave it alone and boot
 // goes on: every wait is bounded and the device is reset after a failure.
@@ -16,6 +18,7 @@
 #include <drivers/driver.hpp>
 #include <drivers/virtio/virtio_pci.hpp>
 #include <drivers/gpu/virtio_gpu_proto.hpp>
+#include <drivers/gpu/virgl_probe.hpp>
 
 namespace kos { namespace drivers { namespace gpu { namespace virtio_gpu {
 
@@ -46,6 +49,10 @@ struct Info {
     uint32_t query_us;                   // how long that command took
     // Control queue statistics
     uint32_t commands, ok, errors, timeouts;
+    // 3D (#46): how the VirGL probe ended and how long it took
+    Virgl3d  three_d;
+    uint32_t three_d_us;
+    uint32_t contexts_open;          // contexts opened with OpenContext, not closed yet
 };
 
 using LineSink = void (*)(void* ctx, const char* line);
@@ -57,14 +64,28 @@ public:
 
     static const Info& GetInfo();
     static bool Ready();
+    // 3D usable: VIRGL negotiated, a VirGL capset read, and a context
+    // created, used and destroyed at boot. A 2D-only virtio-gpu is Ready()
+    // but never Ready3d(). This is VirGL in QEMU, a virtual device: it says
+    // nothing about a physical GPU on the host.
+    static bool Ready3d();
+    static const VirglReport& GetVirgl();
+
+    // 3D contexts for later work (#47): ids 1..kMaxContexts. OpenContext
+    // returns false (nothing kept) when 3D is not ready, all ids are taken
+    // or the device refuses; CloseContext frees the id even if the device
+    // no longer answers.
+    static constexpr uint32_t kMaxContexts = 32;
+    static bool OpenContext(const char* name, uint32_t* ctx_id);
+    static void CloseContext(uint32_t ctx_id);
 
     // Send one command on the control queue and wait for its response.
-    // Both are copied through the driver's DMA page (at most kMaxCommand
+    // Both are copied through the driver's DMA pages (at most kMaxCommand
     // and kMaxResponse bytes). Returns the response type
     // (virtio_gpu::resp::*), or 0 when the queue failed: the device is then
     // reset and Ready() turns false. Serialised: one command at a time.
-    static constexpr uint32_t kMaxCommand = 2048;
-    static constexpr uint32_t kMaxResponse = 2048;
+    static constexpr uint32_t kMaxCommand = 4096;
+    static constexpr uint32_t kMaxResponse = 4096;
     static uint32_t Command(const void* cmd, uint32_t cmd_len, void* resp, uint32_t resp_len,
                             uint32_t* written = nullptr);
 
