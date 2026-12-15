@@ -232,6 +232,13 @@ add_custom_target(ogg_tests
             ${KOS_ROOT_DIR}/tests/ogg/short.ogg 96000
     COMMENT "Building and running the Ogg Vorbis decoder host tests"
     VERBATIM)
+# The VirtIO PCI transport and split virtqueues (#45): a simulated device
+add_custom_target(virtio_tests
+    COMMAND c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/virtio/test_virtio_pci.cpp
+            ${KOS_ROOT_DIR}/src/drivers/virtio/virtio_pci.cpp -o ${CMAKE_BINARY_DIR}/virtio_test_pci
+    COMMAND ${CMAKE_BINARY_DIR}/virtio_test_pci
+    COMMENT "Building and running the VirtIO transport host tests"
+    VERBATIM)
 add_custom_target(hda_tests
     COMMAND c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/hda/test_hda_reset.cpp
             ${KOS_ROOT_DIR}/src/drivers/audio/hda/hda_controller.cpp -o ${CMAKE_BINARY_DIR}/hda_test_reset
