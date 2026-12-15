@@ -17,11 +17,12 @@ compiled by kcc use the copy built into the kernel image (see below).
 ## Design choices
 
 - **Fixed point, not float.** Every number is `kos_fx`, 16.16 fixed point
-  (`KOS_FX_ONE` = 1.0). KOs does not save the x87 FPU state when it switches
-  threads, so two programs using floating point at once could corrupt each
-  other; `kcc` has no floating point either. Fixed point also gives
+  (`KOS_FX_ONE` = 1.0). `kcc` has no floating point, and the library is
+  also built into the kernel for kcc programs. Fixed point also gives
   bit-identical pixels everywhere, which lets the tests compare images
-  exactly on the build machine and in QEMU. `KOS_FX(0.5)` converts a
+  exactly on the build machine and in QEMU. (When the renderer was written
+  KOs did not save the x87 FPU state between threads; it has since #84, see
+  [processes](processes.md#floating-point).) `KOS_FX(0.5)` converts a
   constant (folded by the compiler: no FPU instruction is emitted);
   `KOS_FX_INT(i)` and `KOS_FX_RATIO(n, d)` work on any integer.
 - **The program owns all memory.** KOs programs have no allocator, so the

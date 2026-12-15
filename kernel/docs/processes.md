@@ -67,6 +67,32 @@ keep their own state.
   interrupts off.
 - Output capture (`TTY::BeginCapture`) is per thread.
 
+## Floating point
+
+Every thread has its own x87 FPU state (#84): the eight registers, the
+control word (rounding and precision) and the status word.
+
+- **On a switch** the scheduler saves the state of the thread leaving the
+  CPU with `FNSAVE` and loads the state of the next one with `FRSTOR`
+  (`Thread::fpu_state`, 108 bytes). Both work on every x86 CPU and need no
+  alignment or CR4 setup. A thread that never ran starts with `FNINIT`.
+- **The kernel never uses the FPU**: it is built without float code, so the
+  state on the CPU while an interrupt is handled is still the interrupted
+  thread's. Kernel code must stay that way.
+- **Programs** start with a clean FPU (`FNINIT` before `main`) and leave a
+  clean one, even when they run in a thread that ran another program.
+- **Cost:** a save and a load on every switch, also for threads that do not
+  use the FPU (a few hundred cycles; switches happen every few ms).
+- **Not saved:** SSE/MMX registers. Programs are built with `-mno-sse
+  -mno-mmx`, and CR4 does not enable SSE.
+
+`fputest [THREADS] [SECONDS]` checks it: each thread sets its own rounding
+mode, fills the eight registers and spins long enough to be switched out,
+then checks that the registers, the control word and a rounding in its own
+mode are still its own. Half of the workers share CPU 0 with the main thread.
+Before #84, 667 of 4621 rounds lost their state on one CPU in QEMU; now
+every round passes on 1 and 4 CPUs.
+
 ## Files
 
 | File | Role |
@@ -74,7 +100,7 @@ keep their own state.
 | `src/memory/paging.cpp`, `include/memory/paging.hpp` | `AddressSpace`: page directories per program, kernel changes copied into each |
 | `src/memory/pmm.cpp` | Frame allocator lock, `AllocLowFrame` for page tables |
 | `src/lib/elfloader.cpp` | Loads a program into a new space, kernel stack for nested runs |
-| `src/process/scheduler.cpp` | `Thread::page_dir` on every switch, freeing spaces when threads are reaped |
+| `src/process/scheduler.cpp` | `Thread::page_dir` and the FPU state on every switch, freeing spaces when threads are reaped |
 | `arch/x86/hardware/interrupts/interruptstubs.s` | CR3 load and frame copy between the two stacks |
 | `src/lib/sysapi.cpp` | Arguments and directory in the API page, key queue per terminal, `RunCommand` |
 | `src/lib/syscall_table_init.cpp` | Worker threads per program |
