@@ -193,7 +193,7 @@ QueueResult Device::SetupQueue(uint16_t index, const DmaBuffer& mem, uint16_t ma
     q->desc_ = base;
     q->avail_ = base + AvailOffset((uint16_t)n);
     q->used_ = base + UsedOffset((uint16_t)n);
-    for (uint16_t i = 0; i < n; ++i) {
+    for (uint32_t i = 0; i < n; ++i) {
         q->next_[i] = (uint16_t)(i + 1u);
         q->pending_[i] = 0;
         q->done_len_[i] = 0;
