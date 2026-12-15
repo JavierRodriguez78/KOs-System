@@ -73,6 +73,11 @@ namespace kos {
             volatile uint8_t suspend_pending; // suspend when it next leaves its CPU
             uint32_t page_dir;              // address space it runs in (0 = the kernel's)
             int32_t last_exit;              // value returned by the last program it ran
+            // x87 FPU state while the thread is off its CPU (FNSAVE image).
+            // fpu_saved = 0: never saved, it starts with a freshly
+            // initialised FPU (see Scheduler::SwitchTo).
+            uint8_t fpu_state[108];
+            uint8_t fpu_saved;
             
             // Constructors
             Thread();

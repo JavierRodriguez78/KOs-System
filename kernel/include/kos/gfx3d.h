@@ -9,9 +9,9 @@
  * built by kcc call the copy in the kernel image); nothing runs in the
  * compositor, and nothing uses the GPU: no OpenGL, Vulkan or shaders.
  *
- * Numbers are 16.16 fixed point (kos_fx), not float: KOs does not save the
- * x87 state between threads, kcc has no floating point, and fixed point
- * gives the same pixels on every machine (tests compare them exactly).
+ * Numbers are 16.16 fixed point (kos_fx), not float: kcc has no floating
+ * point, and fixed point gives the same pixels on every machine (tests
+ * compare them exactly).
  *
  * The library never allocates. The program provides the context, the colour
  * buffer, the depth buffer and the textures, and they must stay valid while

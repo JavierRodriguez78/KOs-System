@@ -49,6 +49,7 @@ It is not intended for production use. It is meant to be read, run, broken and i
 - GDT, IDT, PIC remapping, exception diagnostics and a PIT-driven system tick (100 Hz).
 - Physical memory manager (bitmap), paging and a kernel heap.
 - **One address space per program**: every program gets its own page directory, with a private 16 MiB program region and its own arguments and working directory, so programs in different terminals run at the same time.
+- **Floating point in every thread**: the scheduler saves and restores each thread's x87 FPU state, so programs and their worker threads can compute in `float`/`double` at the same time (`fputest` checks it).
 - **SMP**: all the CPUs QEMU provides (up to 16) are started through ACPI/MADT and the local APIC, and run threads. **Programs run on whichever CPU is free**, so several programs each get a core; kernel services that are only safe on one CPU (terminals, files, network) run on CPU 0 for the length of the call, and processors wake each other with an IPI ([multiprocessor support](kernel/docs/smp.md)).
 - Boot stages with timing summary, kernel panic handling and a serial console for logs.
 
@@ -86,7 +87,7 @@ It is not intended for production use. It is meant to be read, run, broken and i
 
 ### Shell and userland
 - Shell with the same prompt and commands in text and graphics mode; system commands run in their own threads.
-- Userland programs: `ls`, `cat`, `echo`, `pwd`, `cd`, `mkdir`, `mv`, `rm`, `tree`, `free`, `date`, `top` (htop-like, per-CPU), `lscpu`, `lshw`, `ifconfig`, `ping`, `traceroute`, `ss`, `smpbench`, `gfxdemo`, `cube3d`, `playwav`, `audiodemo`, `reboot`, `shutdown` and more.
+- Userland programs: `ls`, `cat`, `echo`, `pwd`, `cd`, `mkdir`, `mv`, `rm`, `tree`, `free`, `date`, `top` (htop-like, per-CPU), `lscpu`, `lshw`, `ifconfig`, `ping`, `traceroute`, `ss`, `smpbench`, `fputest`, `gfxdemo`, `cube3d`, `playwav`, `audiodemo`, `reboot`, `shutdown` and more.
 - **`kcc`**, a C compiler that runs inside KOs and writes ELF programs, and **`ide`**, a text-mode editor that compiles and runs them.
 - Kernel services: user accounts and login, journal, network manager (IPv4, ARP, ICMP, UDP, DNS), init daemon with `services.cfg`.
 
@@ -360,6 +361,7 @@ KOs-System/
 - [x] ELF loader and userland programs
 - [x] SMP support
 - [x] Per-program address spaces and programs running side by side
+- [x] Per-thread x87 FPU state
 - [x] Programs spread over the CPUs
 - [x] C compiler (kcc) and IDE inside KOs
 - [x] Graphics API for programs: windows, frames and events

@@ -430,7 +430,10 @@ static bool LoadAndExecuteLocked(const uint8_t* image, uint32_t size, int32_t* e
         // Loading it and cleaning up after it stay on CPU 0.
         auto* sch = kos::process::g_scheduler;
         const int32_t affinity = sch ? sch->SetCurrentAffinity(-1) : 0;
+        // A clean FPU for the program (the thread may have run another)
+        asm volatile("fninit" ::: "memory");
         *exitCode = entry();
+        asm volatile("fninit" ::: "memory");
         if (sch) sch->SetCurrentAffinity(affinity);
         return true;
     }

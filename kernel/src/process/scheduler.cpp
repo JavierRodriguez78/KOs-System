@@ -227,6 +227,20 @@ static void PrepareSpace(uint32_t cpu, Thread* t) {
     smp::g_cpus[cpu].pending_cr3 = (cur != want) ? want : 0;
 }
 
+// x87 FPU state, saved and restored at every switch. Programs may compute in
+// floating point; the kernel itself never uses the FPU (it is built without
+// float code), so the state on the CPU is always the interrupted thread's.
+// FNSAVE/FRSTOR work on every x86 CPU and need no alignment or CR4 setup.
+static inline void SaveFpu(Thread* t) {
+    asm volatile("fnsave %0" : "=m"(t->fpu_state) :: "memory");   // also re-initialises the FPU
+    t->fpu_saved = 1;
+}
+
+static inline void LoadFpu(Thread* t) {
+    if (t->fpu_saved) asm volatile("frstor %0" :: "m"(t->fpu_state) : "memory");
+    else asm volatile("fninit" ::: "memory");                       // a new thread
+}
+
 // Switch this CPU from its current task (interrupted at `esp`) to `next`
 // (already removed from the ready queue). The caller holds the lock and has
 // set the current task's state: RUNNING means "put back in the ready queue".
@@ -239,6 +253,7 @@ uint32_t Scheduler::SwitchTo(Thread* next, uint32_t esp, uint32_t cpu) {
     }
     if (prev) {
         SaveContextFromInterrupt(&prev->context, esp);
+        SaveFpu(prev);
         // Still on prev's stack until the stub switches: FinishSwitch() lets
         // other CPUs have it (and reaps or stops it) once we are off it.
         if (prev->state == TASK_RUNNING && !prev->kill_pending && !prev->suspend_pending)
@@ -252,6 +267,7 @@ uint32_t Scheduler::SwitchTo(Thread* next, uint32_t esp, uint32_t cpu) {
     SetSliceFor(next);
     smp::SyncTlb(smp::g_cpus[cpu]);
     PrepareSpace(cpu, next);
+    LoadFpu(next);
     return RestoreContextToInterrupt(&next->context);
 }
 
@@ -409,6 +425,7 @@ uint32_t Scheduler::OnYieldInterrupt(uint32_t esp) {
                     SetSliceFor(n);
                     smp::SyncTlb(smp::g_cpus[cpu]);
                     PrepareSpace(cpu, n);
+                    LoadFpu(n);
                     smp::g_cpus[cpu].release = cur;    // reaped once off its stack
                     esp = RestoreContextToInterrupt(&n->context);
                     Unlock(f);
