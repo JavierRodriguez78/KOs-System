@@ -6,6 +6,7 @@
 #include <kos/gfx.h>
 #include <kos/gfx3d.h>
 #include <kos/audio.h>
+#include <kos/mac.h>
 #include <lib/libc/net.h>
 
 // Fixed address for syscall table - must match kernel's definition
@@ -92,6 +93,7 @@ struct KernelSyscallTable {
                            uint32_t depth_bytes, const kos_g3d_options_t* options, kos_g3d_backend_info_t* info);
     int32_t (*g3d_backend_info)(const kos_g3d_context_t* ctx, kos_g3d_backend_info_t* info);
     const char* (*g3d_reason_text)(uint32_t reason);
+    int32_t (*mac_command)(uint32_t action);
 };
 
 // Access the kernel's syscall table
@@ -339,6 +341,11 @@ int32_t kos_audio_set_master_volume(uint32_t device, uint32_t volume, uint32_t m
 int32_t kos_audio_get_master_volume(uint32_t device, uint32_t* volume, uint32_t* muted) {
     KernelSyscallTable* t = get_syscall_table();
     return (t && t->audio_get_master_volume) ? t->audio_get_master_volume(device, volume, muted) : KOS_AUDIO_E_UNAVAILABLE;
+}
+
+int32_t kos_mac_command(uint32_t action) {
+    const auto* t = get_syscall_table();
+    return t->mac_command ? t->mac_command(action) : KOS_MAC_UNAVAILABLE;
 }
 
 } // extern "C"

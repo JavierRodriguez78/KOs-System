@@ -208,3 +208,15 @@ Look for these lines in the serial log / journal:
   settings are retained. The change can interrupt existing connections.
 - This controls KOs Ethernet frames on the local link, not the public IP,
   browser identity or the physical host's adapter when KOs runs in a VM.
+
+The same command is packaged as `/bin/mac.elf` on new FAT32 disk images.
+Both entry points use the same permission check and network implementation.
+Installing a newer ISO does not update an existing persistent FAT disk.
+With the VM stopped and the disk backed up, copy the new binary from the
+matching build without recreating the disk:
+
+```sh
+mcopy -o -i /path/to/persistent/disk.img disk/bin/mac.elf ::/BIN/MAC.ELF
+```
+
+A new `mac.elf` needs the matching updated KOs kernel.

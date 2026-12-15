@@ -7,8 +7,10 @@
 #include <kos/gfx.h>
 #include <kos/gfx3d.h>
 #include <kos/audio.h>
+#include <kos/mac.h>
 #include <audio/audio_kernel.hpp>
 #include <net/netstack.hpp>
+#include <net/mac_command.hpp>
 #include <ui/route_map.hpp>
 #include <ui/app_gfx.hpp>
 #include <console/logger.hpp>
@@ -102,6 +104,7 @@ struct KernelSyscallTable {
                            uint32_t depth_bytes, const kos_g3d_options_t* options, kos_g3d_backend_info_t* info);
     int32_t (*g3d_backend_info)(const kos_g3d_context_t* ctx, kos_g3d_backend_info_t* info);
     const char* (*g3d_reason_text)(uint32_t reason);
+    int32_t (*mac_command)(uint32_t action);
 };
 
 extern "C" {
@@ -441,6 +444,7 @@ void InitializeSyscallTable() {
     table->g3d_init_ex = kos_g3d_init_ex;
     table->g3d_backend_info = kos_g3d_backend_info;
     table->g3d_reason_text = kos_g3d_reason_text;
+    table->mac_command = kos::net::MacCommand;
     kos::lib::g_app_exit_hook = kernel_app_exit_cleanup;
 
     console::Logger::Log("Syscall table initialized at 0x00100000");
