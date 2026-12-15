@@ -102,9 +102,20 @@ asset=faro-art.bmp
   must fit in 127 bytes. `run.cwd=.` means the project directory. Absolute
   paths, backslashes, empty components and `.`/`..` path components outside
   that special case are rejected rather than truncated.
-- This step only opens the project. Its tree, F5/F9 project-target support,
-  and cross-file diagnostics follow in separate changes. Single-file
-  F5/F9 and terminal usage are unchanged.
+- The left **Project** pane shows the manifest, entry, declared directories and
+  assets. Expand a directory to load its children; the view keeps at most 128
+  entries and eight levels and marks the pane if entries reach those limits.
+  **Tree (F4)** hides or shows it; a narrow window hides it until widened.
+- Click to select, then click again to open (the +/- marker toggles a folder
+  immediately). With the tree focused, use arrows, Home/End, Page Up/Down,
+  and Enter. Esc or Tab returns focus to the editor. Clicking the tree's
+  scrollbar pages it without moving the editor. Text files open in the same
+  document slot, with the usual save/discard/cancel prompt. Binary assets
+  show their name and size in the status bar without replacing the document.
+- Editing the manifest text doesn't change the active project immediately;
+  reopen the manifest to load its new settings. Project-target F5/F9 and
+  cross-file diagnostics follow separately. Single-file and terminal use
+  are unchanged.
 
 Run the standalone parser test from the repository root:
 
@@ -113,6 +124,16 @@ g++ -std=c++20 -Wall -Wextra -Werror -Ikernel/include \
   kernel/src/ui/kcc_project.cpp kernel/tests/kcc_project/test_kcc_project.cpp \
   -o /tmp/test-kcc-project
 /tmp/test-kcc-project
+```
+
+
+Run the tree model tests (lazy visibility, case-insensitive paths and bounds):
+
+```sh
+g++ -std=c++20 -Wall -Wextra -Werror -Ikernel/include \
+  kernel/src/ui/kcc_project.cpp kernel/src/ui/kcc_tree.cpp \
+  kernel/tests/kcc_project/test_kcc_tree.cpp -o /tmp/test-kcc-tree
+/tmp/test-kcc-tree
 ```
 
 ## Programs that start programs

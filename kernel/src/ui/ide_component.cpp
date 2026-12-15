@@ -8,6 +8,7 @@
 
 #include <ui/ide_component.hpp>
 #include <ui/kcc_project.hpp>
+#include <ui/kcc_tree.hpp>
 #include <ui/framework.hpp>
 #include <ui/window_registry.hpp>
 #include <ui/theme.hpp>
@@ -92,6 +93,7 @@ constexpr uint32_t kScrollBg   = 0xFF10151Du;
 constexpr uint32_t kScrollFg   = 0xFF3A465Au;
 
 constexpr uint32_t kCharW = 8, kLineH = 16;
+constexpr uint32_t kTreeHeadH = 20, kTreeWidth = 224;
 constexpr uint32_t kToolbarH = 26, kStatusH = 18, kPanelHeadH = 18, kScrollW = 10;
 
 // 8x8 font drawn twice as tall (as in the terminals)
@@ -128,6 +130,9 @@ char g_args[96];
 char g_iobuf[kTextMax];
 kcc_project::Manifest g_project{}, g_project_candidate{};
 char g_manifest_buf[kcc_project::kManifestMax];
+kcc_tree::Tree g_tree;
+int g_tree_selected = kcc_tree::kRoot, g_tree_top = 0;
+bool g_tree_open = false, g_tree_focus = false;
 
 void reindex() {
     g_nl = 0;
@@ -367,7 +372,7 @@ bool colour_line(const char* s, int n, bool in_comment, bool colour) {
 // ------------------------------------------------------------------ prompts
 
 enum class Prompt : uint8_t { None, Open, SaveAs, Find, GotoLine, Args, Discard };
-enum class Pending : uint8_t { None, New, OpenPath, Run };
+enum class Pending : uint8_t { None, New, OpenPath, ProjectDocument, Run };
 Prompt g_prompt = Prompt::None;
 char g_input[128];
 uint32_t g_input_overflow = 0;
@@ -469,14 +474,15 @@ struct Layout {
     uint32_t cx, cy, cw, ch;
     uint32_t edY, edH, rows;
     uint32_t gutW, textX, cols;
+    uint32_t editX, editW, treeW, treeRows;
     uint32_t sbX;                       // scrollbar
     uint32_t panelY, panelH, panelLines;
     uint32_t statusY;
 };
 
-enum Btn { B_New, B_Open, B_Save, B_Compile, B_Run, B_Args, B_Help, B_Count };
-const char* const kBtnLabel[B_Count] = {"New", "Open", "Save", "Compile", "Run", "Args", "Help"};
-const char* const kBtnShortcut[B_Count]   = {"", "", "^S", "F5", "F9", "F6", "F1"};
+enum Btn { B_New, B_Open, B_Save, B_Compile, B_Run, B_Args, B_Help, B_Tree, B_Count };
+const char* const kBtnLabel[B_Count] = {"New", "Open", "Save", "Compile", "Run", "Args", "Help", "Tree"};
+const char* const kBtnShortcut[B_Count]   = {"", "", "^S", "F5", "F9", "F6", "F1", "F4"};
 kos::gfx::Rect g_btn[B_Count];
 
 uint32_t digits(int v) { uint32_t d = 1; while (v >= 10) { v /= 10; ++d; } return d; }
@@ -508,7 +514,12 @@ Layout layout() {
     if (L.rows < 1) L.rows = 1;
     L.gutW = (digits(g_nl) + 2) * kCharW;
     if (L.gutW < 5 * kCharW) L.gutW = 5 * kCharW;
-    L.textX = L.cx + L.gutW + 4;
+    L.treeW = g_project.path[0] && g_tree_open && L.cw >= 480 ? kTreeWidth : 0;
+    L.treeRows = L.edH > kTreeHeadH ? (L.edH - kTreeHeadH) / kLineH : 0;
+    if (!L.treeRows) L.treeW = 0;
+    L.editX = L.cx + L.treeW;
+    L.editW = L.cw - L.treeW;
+    L.textX = L.editX + L.gutW + 4;
     L.sbX = L.cx + L.cw - kScrollW;
     L.cols = (L.sbX > L.textX) ? (L.sbX - L.textX) / kCharW : 1;
     if (L.cols < 1) L.cols = 1;
@@ -563,7 +574,7 @@ void say_manifest_error(kcc_project::Result result) {
 
 // set_text expands tabs and drops CRs. Verify that opening the entry will not
 // silently discard text or lines before we replace the current document.
-bool project_entry_fits(const char* data, uint32_t size) {
+bool project_text_fits(const char* data, uint32_t size) {
     uint32_t len = 0, col = 0, lines = 1;
     for (uint32_t i = 0; i < size; ++i) {
         const auto c = static_cast<unsigned char>(data[i]);
@@ -580,14 +591,14 @@ bool project_entry_fits(const char* data, uint32_t size) {
 }
 
 // FAT32::DirExists only tests name resolution, not the directory bit.
-bool project_has_regular_file(kos::fs::Filesystem& fs, const char* path) {
+bool project_has_path(kos::fs::Filesystem& fs, const char* path, bool directory = false) {
     char dir[kcc_project::kPathSize];
     scopy(dir, sizeof(dir), path);
     uint32_t split = slen(dir);
     while (split > 0 && dir[split - 1] != '/') --split;
     if (!split) return false;
     dir[split > 1 ? split - 1 : 1] = 0;
-    struct Lookup { const char* name; bool found; } lookup{path + split, false};
+    struct Lookup { const char* name; bool directory, found; } lookup{path + split, directory, false};
     const int32_t count = fs.EnumDir(reinterpret_cast<const int8_t*>(dir),
         [](const kos::fs::DirEntry* e, void* context) {
             auto& match = *static_cast<Lookup*>(context);
@@ -595,10 +606,30 @@ bool project_has_regular_file(kos::fs::Filesystem& fs, const char* path) {
                 if (lower(e->name[i]) != lower(match.name[i])) return true;
                 if (!e->name[i]) break;
             }
-            match.found = !e->isDir && !(e->attr & 0x08u);
+            match.found = e->isDir == match.directory && !(e->attr & 0x08u);
             return false;
         }, &lookup);
     return count >= 0 && lookup.found;
+}
+
+bool load_project_text(const char* path) {
+    auto* fs = kos::fs::g_fs_ptr;
+    uint32_t size = 0;
+    const int32_t n = fs && project_has_path(*fs, path) ?
+        fs->ReadAt(reinterpret_cast<const int8_t*>(path), 0,
+            reinterpret_cast<uint8_t*>(g_iobuf), sizeof(g_iobuf), &size) : -1;
+    if (n < 0) { say("Cannot read the project file", kErrText); return false; }
+    if (size >= sizeof(g_iobuf) || static_cast<uint32_t>(n) != size ||
+        !project_text_fits(g_iobuf, size)) {
+        say("Project file is not editable text or exceeds editor limits", kErrText);
+        return false;
+    }
+    scopy(g_path, sizeof(g_path), path);
+    set_text(g_iobuf, n);
+    reset_build_view();
+    g_tree_focus = false;
+    say("");
+    return true;
 }
 
 void load_project(const char* path) {
@@ -614,20 +645,12 @@ void load_project(const char* path) {
     const auto result = kcc_project::Parse(path, g_manifest_buf, size, g_project_candidate);
     if (result.error) { say_manifest_error(result); return; }
 
-    const auto* entry = reinterpret_cast<const int8_t*>(g_project_candidate.entry);
-    uint32_t entry_size = 0;
-    const int32_t read = project_has_regular_file(*fs, g_project_candidate.entry) ?
-        fs->ReadAt(entry, 0, reinterpret_cast<uint8_t*>(g_iobuf), sizeof(g_iobuf), &entry_size) : -1;
-    if (read < 0) { say("Cannot read the project entry file", kErrText); return; }
-    if (entry_size >= sizeof(g_iobuf) || static_cast<uint32_t>(read) != entry_size ||
-        !project_entry_fits(g_iobuf, entry_size)) {
-        say("Project entry is not editable text or exceeds editor limits", kErrText);
-        return;
-    }
+    if (!load_project_text(g_project_candidate.entry)) return;
     g_project = g_project_candidate;
-    scopy(g_path, sizeof(g_path), g_project.entry);
-    set_text(g_iobuf, read);
-    reset_build_view();
+    g_tree.Reset(g_project);
+    g_tree_selected = kcc_tree::kRoot;
+    g_tree_top = 0;
+    g_tree_open = true;
     say("Project opened (entry loaded)");
 }
 
@@ -665,6 +688,7 @@ void do_pending() {
     switch (p) {
         case Pending::New: new_document(); break;
         case Pending::OpenPath: load_path(g_pending_path); break;
+        case Pending::ProjectDocument: load_project_text(g_pending_path); break;
         case Pending::Run: start_build(true); break;
         default: break;
     }
@@ -677,6 +701,128 @@ void guarded(Pending p, const char* path = nullptr) {
     if (path) scopy(g_pending_path, sizeof(g_pending_path), path);
     if (g_mod) start_prompt(Prompt::Discard);
     else do_pending();
+}
+
+const char* path_base(const char* path) {
+    const char* base = path;
+    for (const char* p = path; *p; ++p) if (*p == '/') base = p + 1;
+    return base;
+}
+
+const char* tree_label(int id) {
+    const auto& node = g_tree.Get(id);
+    if (id == kcc_tree::kRoot) return g_project.name;
+    return node.parent == kcc_tree::kRoot ?
+        node.path + slen(g_project.root) + (g_project.root[1] ? 1u : 0u) : path_base(node.path);
+}
+
+void tree_toggle(int id) {
+    auto& node = g_tree.Get(id);
+    if (node.kind == kcc_tree::Kind::Root) { node.expanded = !node.expanded; return; }
+    if (node.kind != kcc_tree::Kind::Directory) return;
+    if (node.expanded) { node.expanded = false; return; }
+    if (!node.listed) {
+        if (node.depth >= kcc_tree::kMaxDepth) {
+            g_tree.MarkLimited();
+            say("Project tree depth limit reached", kErrText);
+            return;
+        }
+        auto* fs = kos::fs::g_fs_ptr;
+        struct Scan { int parent, seen; } scan{id, 0};
+        const int32_t count = fs && project_has_path(*fs, node.path, true) ?
+            fs->EnumDir(reinterpret_cast<const int8_t*>(node.path),
+            [](const kos::fs::DirEntry* e, void* context) {
+                auto& scan = *static_cast<Scan*>(context);
+                if (++scan.seen > kcc_tree::kMaxNodes) { g_tree.MarkLimited(); return false; }
+                if (!(e->attr & 0x08u)) g_tree.AppendEntry(scan.parent, e->name, e->isDir, e->size);
+                return true;
+            }, &scan) : -1;
+        if (count < 0) { say("Could not list the project directory", kErrText); return; }
+        node.listed = true;
+    }
+    node.expanded = true;
+}
+
+void tree_activate(int id) {
+    const auto& node = g_tree.Get(id);
+    if (node.kind == kcc_tree::Kind::Root || node.kind == kcc_tree::Kind::Directory) {
+        tree_toggle(id);
+    } else if (node.kind == kcc_tree::Kind::Text) {
+        if (kcc_tree::EqualPath(node.path, g_path)) g_tree_focus = false;
+        else guarded(Pending::ProjectDocument, node.path);
+    } else {
+        uint32_t size = node.size;
+        uint8_t dummy = 0;
+        auto* fs = kos::fs::g_fs_ptr;
+        const auto* path = reinterpret_cast<const int8_t*>(node.path);
+        const bool known = node.size_known || (fs && project_has_path(*fs, node.path) &&
+            fs->ReadAt(path, 0, &dummy, 0, &size) >= 0);
+        char msg[128] = "Read-only asset: ";
+        sappend(msg, sizeof(msg), path_base(node.path));
+        if (known) {
+            char bytes[12];
+            utoa10(size, bytes);
+            sappend(msg, sizeof(msg), " (");
+            sappend(msg, sizeof(msg), bytes);
+            sappend(msg, sizeof(msg), " bytes)");
+        } else sappend(msg, sizeof(msg), " (unavailable)");
+        say(msg, known ? kMsgText : kErrText);
+    }
+}
+
+int tree_row(const int* rows, int count) {
+    for (int i = 0; i < count; ++i) if (rows[i] == g_tree_selected) return i;
+    g_tree_selected = kcc_tree::kRoot;
+    return 0;
+}
+
+void tree_scroll(int delta, int rows, int count) {
+    int max = count > rows ? count - rows : 0;
+    g_tree_top += delta;
+    if (g_tree_top < 0) g_tree_top = 0;
+    if (g_tree_top > max) g_tree_top = max;
+}
+
+void tree_visibility() {
+    if (!g_project.path[0]) return;
+    g_tree_open = !g_tree_open;
+    g_tree_focus = g_tree_open;
+}
+
+bool tree_key(uint8_t c, const Layout& L) {
+    if (!L.treeW || !g_tree_focus) return false;
+    int rows[kcc_tree::kMaxNodes];
+    const int count = g_tree.Visible(rows), page = static_cast<int>(L.treeRows);
+    int index = tree_row(rows, count);
+    auto& node = g_tree.Get(g_tree_selected);
+    switch (c) {
+        case 27: case 9: g_tree_focus = false; return true; // Esc, Tab: back to editor
+        case 0xF3: --index; break; // up
+        case 0xF4: ++index; break; // down
+        case 0xF1: index -= page; break;
+        case 0xF2: index += page; break;
+        case 0xF7: index = 0; break; // home
+        case 0xF8: index = count - 1; break; // end
+        case 0xF5: // left: close folder or go to parent
+            if (node.expanded) tree_toggle(g_tree_selected);
+            else if (node.parent != kcc_tree::kNone) g_tree_selected = node.parent;
+            index = tree_row(rows, count);
+            break;
+        case 0xF6: // right: open folder or select first child
+            if (node.kind == kcc_tree::Kind::Root || node.kind == kcc_tree::Kind::Directory) {
+                if (!node.expanded) tree_toggle(g_tree_selected);
+                else if (node.first != kcc_tree::kNone) ++index;
+            }
+            break;
+        case '\n': case '\r': case ' ': tree_activate(g_tree_selected); return true;
+        default: return c >= 32 && c < 127; // don't type into the document while the tree has focus
+    }
+    if (index < 0) index = 0;
+    if (index >= count) index = count - 1;
+    g_tree_selected = rows[index];
+    if (index < g_tree_top) g_tree_top = index;
+    if (index >= g_tree_top + page) g_tree_top = index - page + 1;
+    return true;
 }
 
 bool project_build_unavailable() {
@@ -908,6 +1054,7 @@ void button(Btn b) {
         case B_Compile: start_build(false); break;
         case B_Run: run_program(); break;
         case B_Args: start_prompt(Prompt::Args, g_args); break;
+        case B_Tree: tree_visibility(); break;
         case B_Help: g_help = true; break;
         default: break;
     }
@@ -980,8 +1127,12 @@ bool edit_key(uint8_t c, const Layout& L) {
 
 // ------------------------------------------------------------------ drawing
 
+uint32_t button_width(Btn b) {
+    return (slen(kBtnLabel[b]) + (kBtnShortcut[b][0] ? slen(kBtnShortcut[b]) + 1 : 0)) * kCharW + 12;
+}
+
 void draw_button(uint32_t x, uint32_t y, Btn b) {
-    const uint32_t w = (slen(kBtnLabel[b]) + (kBtnShortcut[b][0] ? slen(kBtnShortcut[b]) + 1 : 0)) * kCharW + 12;
+    const uint32_t w = button_width(b);
     const uint32_t h = kToolbarH - 6;
     kos::gfx::Compositor::FillRect(x, y, w, h, kBtnBg);
     kos::gfx::Compositor::FillRect(x, y, w, 1, kBtnBorder);
@@ -1023,6 +1174,72 @@ void draw_help(const Layout& L) {
                   (bw - 24) / kCharW);
 }
 
+void draw_tree(const Layout& L) {
+    if (!L.treeW) return;
+    using kos::gfx::Compositor;
+    const uint32_t right = L.editX - 1, stripX = right - kScrollW;
+    const uint32_t body = L.edY + kTreeHeadH;
+    Compositor::FillRect(L.cx, L.edY, L.treeW, L.edH, kPanelBg);
+    Compositor::FillRect(right, L.edY, 1, L.edH, theme::kBorder);
+    Compositor::FillRect(L.cx, L.edY, L.treeW - 1, kTreeHeadH - 1, kBarBg);
+    draw_text(L.cx + 6, L.edY + 2, g_tree.Limited() ? "PROJECT (limited)" : "PROJECT",
+              g_tree_focus ? theme::kAccentHover : theme::kTextSecondary);
+    draw_text(right - 31, L.edY + 2, "[-]", kBtnKey);
+    int rows[kcc_tree::kMaxNodes];
+    const int count = g_tree.Visible(rows);
+    tree_scroll(0, static_cast<int>(L.treeRows), count);
+    for (uint32_t r = 0; r < L.treeRows && g_tree_top + static_cast<int>(r) < count; ++r) {
+        const int id = rows[g_tree_top + r];
+        const auto& node = g_tree.Get(id);
+        const uint32_t y = body + r * kLineH;
+        const bool dir = node.kind == kcc_tree::Kind::Root || node.kind == kcc_tree::Kind::Directory;
+        const bool active = !dir && kcc_tree::EqualPath(g_path, node.path);
+        if (id == g_tree_selected)
+            Compositor::FillRect(L.cx + 1, y, stripX - L.cx - 1, kLineH, g_tree_focus ? kPanelSel : kCurLineBg);
+        const uint32_t x = L.cx + 5 + node.depth * kCharW;
+        draw_char(x, y, dir ? (node.expanded ? '-' : '+') : active ? '>' : node.kind == kcc_tree::Kind::Asset ? '#' : ' ',
+                  active ? theme::kAccentHover : kBtnKey);
+        draw_text(x + 2 * kCharW, y, tree_label(id), active ? theme::kAccentHover : kText,
+                  (stripX - x - 2 * kCharW) / kCharW);
+    }
+    if (count > static_cast<int>(L.treeRows)) {
+        Compositor::FillRect(stripX, body, kScrollW, L.edH - kTreeHeadH, kScrollBg);
+        const uint32_t h = L.edH - kTreeHeadH;
+        const uint32_t raw = h * L.treeRows / count;
+        const uint32_t thumb = raw < 8 ? 8 : raw;
+        const uint32_t y = body + (h - thumb) * g_tree_top / (count - L.treeRows);
+        Compositor::FillRect(stripX + 2, y, kScrollW - 4, thumb, kScrollFg);
+    }
+}
+
+bool tree_click(int x, int y, const Layout& L) {
+    if (!L.treeW || x < static_cast<int>(L.cx) || x >= static_cast<int>(L.editX) ||
+        y < static_cast<int>(L.edY) || y >= static_cast<int>(L.edY + L.edH)) return false;
+    g_tree_focus = true;
+    if (y < static_cast<int>(L.edY + kTreeHeadH)) {
+        if (x >= static_cast<int>(L.editX - 34)) tree_visibility();
+        return true;
+    }
+    int rows[kcc_tree::kMaxNodes];
+    const int count = g_tree.Visible(rows);
+    const int relative_y = y - static_cast<int>(L.edY + kTreeHeadH);
+    if (x >= static_cast<int>(L.editX - kScrollW - 1)) {
+        const int page = static_cast<int>(L.treeRows);
+        tree_scroll(relative_y < static_cast<int>(L.edH - kTreeHeadH) / 2 ? -page : page, page, count);
+        return true;
+    }
+    const int row = g_tree_top + relative_y / static_cast<int>(kLineH);
+    if (row < count && relative_y / static_cast<int>(kLineH) < static_cast<int>(L.treeRows)) {
+        const int id = rows[row];
+        const auto& node = g_tree.Get(id);
+        const bool dir = node.kind == kcc_tree::Kind::Root || node.kind == kcc_tree::Kind::Directory;
+        const bool activate = id == g_tree_selected || (dir && x < static_cast<int>(L.cx + 21 + node.depth * kCharW));
+        g_tree_selected = id;
+        if (activate) tree_activate(id);
+    }
+    return true;
+}
+
 }  // namespace
 
 // ------------------------------------------------------------------ component
@@ -1043,7 +1260,9 @@ void IdeComponent::Render() {
     uint32_t bx = L.cx + 4;
     const uint32_t by = L.cy + 3;
     for (int b = 0; b < B_Count; ++b) {
+        if (b == B_Tree && !g_project.path[0]) { g_btn[b] = {}; continue; }
         if (b == B_Compile || b == B_Help) bx += 8;
+        if (bx + button_width((Btn)b) > L.cx + L.cw) { g_btn[b] = {}; continue; }
         draw_button(bx, by, (Btn)b);
         bx += g_btn[b].w + 4;
     }
@@ -1064,8 +1283,9 @@ void IdeComponent::Render() {
     }
 
     // Editor
-    Compositor::FillRect(L.cx, L.edY, L.cw, L.edH, kEdBg);
-    Compositor::FillRect(L.cx, L.edY, L.gutW, L.edH, kGutterBg);
+    draw_tree(L);
+    Compositor::FillRect(L.editX, L.edY, L.editW, L.edH, kEdBg);
+    Compositor::FillRect(L.editX, L.edY, L.gutW, L.edH, kGutterBg);
     bool in_comment = false;
     for (int l = 0; l < g_top && l < g_nl; ++l) in_comment = colour_line(g_txt + g_ls[l], line_len(l), in_comment, false);
     const int cl = line_of(g_cur), cc = g_cur - g_ls[cl];
@@ -1073,10 +1293,10 @@ void IdeComponent::Render() {
         const int l = g_top + (int)r;
         if (l >= g_nl) break;
         const uint32_t y = L.edY + r * kLineH;
-        if (l == cl) Compositor::FillRect(L.cx + L.gutW, y, L.sbX - L.cx - L.gutW, kLineH, kCurLineBg);
+        if (l == cl) Compositor::FillRect(L.editX + L.gutW, y, L.sbX - L.editX - L.gutW, kLineH, kCurLineBg);
         char num[12]; utoa10((uint32_t)l + 1, num);
-        if (l == g_err_line) Compositor::FillRect(L.cx, y, L.gutW, kLineH, kGutterErr);
-        draw_text(L.cx + L.gutW - (slen(num) + 1) * kCharW, y, num,
+        if (l == g_err_line) Compositor::FillRect(L.editX, y, L.gutW, kLineH, kGutterErr);
+        draw_text(L.editX + L.gutW - (slen(num) + 1) * kCharW, y, num,
                   l == g_err_line ? 0xFFFFFFFFu : (l == cl ? kGutterCur : kGutterFg));
         const char* s = g_txt + g_ls[l];
         const int n = line_len(l);
@@ -1089,7 +1309,7 @@ void IdeComponent::Render() {
         }
     }
     // Cursor
-    if (g_prompt == Prompt::None && cl >= g_top && cl < g_top + (int)L.rows && cc >= g_left) {
+    if (g_prompt == Prompt::None && !(L.treeW && g_tree_focus) && cl >= g_top && cl < g_top + (int)L.rows && cc >= g_left) {
         const uint32_t x = L.textX + (uint32_t)(cc - g_left) * kCharW;
         if (x < L.sbX) Compositor::FillRect(x, L.edY + (uint32_t)(cl - g_top) * kLineH, 2, kLineH, kCursor);
     }
@@ -1133,9 +1353,13 @@ void IdeComponent::Render() {
     Compositor::FillRect(L.cx, L.statusY, L.cw, kStatusH, kStatusBg);
     const uint32_t sy = L.statusY + 1;
     if (g_prompt != Prompt::None) {
-        uint32_t x = draw_text(L.cx + 6, sy, prompt_label(), kMsgText);
-        if (g_prompt != Prompt::Discard) {
-            x = draw_text(x, sy, g_input, 0xFFFFFFFFu, (L.cx + L.cw - x) / kCharW - 1);
+        const uint32_t right = L.cx + L.cw - 4;
+        uint32_t x = draw_text(L.cx + 6, sy, prompt_label(), kMsgText, (right - L.cx - 6) / kCharW);
+        if (g_prompt != Prompt::Discard && x + kCharW <= right) {
+            const uint32_t available = (right - x) / kCharW - 1;
+            const uint32_t len = slen(g_input);
+            const char* visible = g_input + (len > available ? len - available : 0);
+            x = draw_text(x, sy, visible, 0xFFFFFFFFu, available);
             Compositor::FillRect(x, sy, kCharW, kLineH, kCursor);
         }
     } else {
@@ -1167,9 +1391,18 @@ bool IdeComponent::OnInputEvent(const input::InputEvent& ev) {
         if (g_help) { g_help = false; InvalidateContent(); return true; }
         if (g_prompt != Prompt::None) { prompt_key(c); InvalidateContent(); return true; }
         g_msg[0] = 0;
-        const bool handled = edit_key(c, L);
+        if (c == 0xE4 && g_project.path[0]) { tree_visibility(); InvalidateContent(); return true; } // F4
+        const bool handled = tree_key(c, L) || edit_key(c, L);
         if (handled) InvalidateContent();
         return handled;
+    }
+    if (ev.type == input::EventType::MouseScroll && L.treeW && g_tree_focus &&
+        g_prompt == Prompt::None && !g_help) {
+        int rows[kcc_tree::kMaxNodes];
+        const int delta = ev.scroll_data.dy > 0 ? -3 : ev.scroll_data.dy < 0 ? 3 : 0;
+        tree_scroll(delta, static_cast<int>(L.treeRows), g_tree.Visible(rows));
+        InvalidateContent();
+        return true;
     }
     if (ev.type != input::EventType::MousePress || !(ev.mouse_data.buttons & 1u)) return false;
     const int mx = ev.mouse_data.x, my = ev.mouse_data.y;
@@ -1186,6 +1419,7 @@ bool IdeComponent::OnInputEvent(const input::InputEvent& ev) {
         }
     }
     if (g_prompt == Prompt::Discard) return true;
+    if (g_prompt == Prompt::None && tree_click(mx, my, L)) { InvalidateContent(); return true; }
     // Output panel: a click on a message line goes to its error
     if (L.panelH && my >= (int)(L.panelY + kPanelHeadH) && my < (int)L.statusY) {
         const int l = g_panel_top + (my - (int)(L.panelY + kPanelHeadH)) / (int)kLineH;
@@ -1209,7 +1443,8 @@ bool IdeComponent::OnInputEvent(const input::InputEvent& ev) {
         return true;
     }
     // Text: place the cursor
-    if (my >= (int)L.edY && my < (int)(L.edY + L.rows * kLineH) && mx >= (int)L.cx && mx < (int)L.sbX) {
+    if (my >= (int)L.edY && my < (int)(L.edY + L.rows * kLineH) && mx >= (int)L.editX && mx < (int)L.sbX) {
+        g_tree_focus = false;
         if (g_prompt != Prompt::None) g_prompt = Prompt::None;
         int l = g_top + (my - (int)L.edY) / (int)kLineH;
         if (l >= g_nl) l = g_nl - 1;
