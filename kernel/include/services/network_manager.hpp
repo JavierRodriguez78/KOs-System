@@ -104,6 +104,9 @@ namespace kos {
             */
             static void StartWorker();
 
+            // CPU 0, terminal/root only. Returns a printable status on failure.
+            static const char* ChangeMac(const uint8_t mac[6]);
+
         private:
 
             /*
@@ -125,6 +128,7 @@ namespace kos {
             * @return True if a lease was obtained (cfg_ is filled from it)
             */
             bool runDhcp();
+            void publishConfig();
 
             /*
             * @brief Write network state files
@@ -144,6 +148,7 @@ namespace kos {
             * Provides access to the current network configuration.
             */
             NetConfig cfg_{};
+            bool dhcp_configured_ = false;
             
             // Optional worker thread so the service is visible in 'top'
             /*

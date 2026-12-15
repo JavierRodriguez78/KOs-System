@@ -194,3 +194,17 @@ Look for these lines in the serial log / journal:
 | Internet pings time out, the gateway answers | Host `ping_group_range` (see above). |
 | `traceroute` shows the destination at hop 1 | QEMU user-mode NAT with ICMP sockets; traceroute switches to UDP on its own (or use `-U`). |
 | `traceroute` stops after 172.17.0.1 | Docker Desktop's NAT; run QEMU directly on the host. |
+
+## Session MAC for the E1000 Ethernet adapter
+
+- `mac` shows the active and original addresses.
+- `mac random` chooses a new locally administered unicast MAC and applies it to
+  the E1000 adapter and the IPv4 stack. `mac restore` reapplies the address
+  read when the adapter was initialized. Changing it requires root.
+- The NET widget shows **ACT** (active, cyan) and **ORG** (original, amber).
+  The driver's permanent address is not rewritten; the change is session-only.
+- DHCP is requested again after a change. If DHCP does not answer, the command
+  attempts to restore the previous MAC and IPv4 configuration. Static IPv4
+  settings are retained. The change can interrupt existing connections.
+- This controls KOs Ethernet frames on the local link, not the public IP,
+  browser identity or the physical host's adapter when KOs runs in a VM.

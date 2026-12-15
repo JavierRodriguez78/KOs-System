@@ -148,12 +148,12 @@ void calibrate_clock() {
 // ---------------------------------------------------------------- link layer
 
 bool send_frame(const uint8_t dst_mac[6], uint16_t type, uint8_t* frame, uint32_t payload_len) {
+    IrqGuard g;
     copy(frame, dst_mac, 6);
     copy(frame + 6, g_cfg.mac, 6);
     wr16(frame + 12, type);
     uint32_t len = ETH_HDR + payload_len;
     if (len < 60) { for (uint32_t i = len; i < 60; ++i) frame[i] = 0; len = 60; }
-    IrqGuard g;
     return kos_nic_send_frame(frame, len);
 }
 
@@ -175,6 +175,7 @@ void arp_store(uint32_t ip, const uint8_t mac[6]) {
 }
 
 void arp_send(uint16_t op, const uint8_t dst_mac[6], const uint8_t target_mac[6], uint32_t target_ip) {
+    IrqGuard g;
     uint8_t frame[64];
     uint8_t* a = frame + ETH_HDR;
     wr16(a + 0, 1);              // hardware: Ethernet
@@ -452,6 +453,21 @@ void Init(uint32_t ip, uint32_t mask, uint32_t gateway, uint32_t dns) {
     // Learn the gateway's MAC now so the first ping does not pay for it.
     uint8_t mac[6];
     if (gateway) arp_resolve(gateway, mac, 200);
+}
+
+bool ChangeLinkMac(const uint8_t mac[6], bool unconfigure_ip) {
+    IrqGuard g;
+    if (g_dhcp.active || !kos_nic_apply_mac(mac)) return false;
+    copy(g_cfg.mac, mac, 6);
+    for (auto& entry : g_arp) entry.used = false;
+    g_arp_next = 0;
+    if (unconfigure_ip) g_cfg.ip = g_cfg.mask = g_cfg.gw = g_cfg.dns = 0;
+    return true;
+}
+
+void AnnounceAddress() {
+    IrqGuard g;
+    if (g_cfg.ip) arp_send(1, BROADCAST, ZERO_MAC, g_cfg.ip);
 }
 
 bool IsReady() { return g_ready; }

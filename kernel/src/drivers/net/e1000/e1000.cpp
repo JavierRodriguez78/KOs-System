@@ -50,7 +50,7 @@ void E1000Driver::mmio_write32(uint32_t reg, uint32_t val) {
     *addr = val;
 }
 
-void E1000Driver::read_mac_address() {
+void E1000Driver::read_mac_address(uint8_t mac[6]) {
     Logger::Log("e1000: Reading MAC address from hardware...");
     
     uint32_t ral = mmio_read32(REG_RAL0);
@@ -62,7 +62,6 @@ void E1000Driver::read_mac_address() {
     kos::sys::snprintf(buf, sizeof(buf), "0x%08X", rah);
     Logger::LogKV("e1000.RAH0", buf);
     
-    uint8_t mac[6];
     mac[0] = (uint8_t)(ral & 0xFF);
     mac[1] = (uint8_t)((ral >> 8) & 0xFF);
     mac[2] = (uint8_t)((ral >> 16) & 0xFF);
@@ -70,14 +69,27 @@ void E1000Driver::read_mac_address() {
     mac[4] = (uint8_t)(rah & 0xFF);
     mac[5] = (uint8_t)((rah >> 8) & 0xFF);
     
-    kos_nic_set_mac(mac);
-    
-    // Log MAC address
-    char mac_str[32];
-    kos::sys::snprintf(mac_str, sizeof(mac_str), "%02x:%02x:%02x:%02x:%02x:%02x",
-                       mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+    char mac_str[18];
+    kos_nic_format_mac(mac, mac_str);
     Logger::LogKV("e1000.mac", mac_str);
-    Logger::Log("e1000: MAC address set in NIC layer");
+}
+
+bool E1000Driver::set_mac_address(const uint8_t mac[6]) {
+    if (!mmio_base_) return false;
+    constexpr uint32_t valid = 1u << 31;
+    const uint32_t old_low = mmio_read32(REG_RAL0), old_high = mmio_read32(REG_RAH0);
+    const uint32_t low = uint32_t(mac[0]) | (uint32_t(mac[1]) << 8) |
+                         (uint32_t(mac[2]) << 16) | (uint32_t(mac[3]) << 24);
+    const uint32_t high = (old_high & 0x7FFF0000u) | valid |
+                          uint32_t(mac[4]) | (uint32_t(mac[5]) << 8);
+    mmio_write32(REG_RAH0, old_high & ~valid);
+    mmio_write32(REG_RAL0, low);
+    mmio_write32(REG_RAH0, high);
+    if (mmio_read32(REG_RAL0) == low && mmio_read32(REG_RAH0) == high) return true;
+    mmio_write32(REG_RAH0, high & ~valid);
+    mmio_write32(REG_RAL0, old_low);
+    mmio_write32(REG_RAH0, old_high);
+    return false;
 }
 
 bool E1000Driver::init_hardware() {
@@ -98,9 +110,6 @@ bool E1000Driver::init_hardware() {
     ctrl |= (1 << 6);  // SLU (Set Link Up)
     ctrl &= ~(1 << 11); // Clear LRST
     mmio_write32(REG_CTRL, ctrl);
-    
-    // Read MAC address from hardware
-    read_mac_address();
     
     // Initialize TX ring
     if (!init_tx_ring()) {
@@ -434,6 +443,11 @@ void E1000Driver::Activate() {
             
             // Register TX function
             kos_nic_register_tx(e1000_tx_impl);
+            uint8_t original[6];
+            read_mac_address(original);
+            kos_nic_register_mac(original, [](const uint8_t mac[6]) {
+                return g_e1000_instance && g_e1000_instance->set_mac_address(mac);
+            });
             Logger::Log("e1000: TX function registered successfully");
             Logger::Log("e1000: driver activated with TX/RX rings");
         } else {

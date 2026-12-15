@@ -19,8 +19,10 @@ extern "C" {
     // Drivers call this to submit a received frame to the stack.
     void kos_nic_driver_rx(const uint8_t* frame, uint32_t len);
 
-        // NIC MAC address management: driver sets, stack reads.
-        void kos_nic_set_mac(const uint8_t mac[6]);
-        bool kos_nic_get_mac(uint8_t mac_out[6]);
-
+    // A driver registers its hardware programming hook at activation.
+    void kos_nic_register_mac(const uint8_t mac[6], bool (*apply)(const uint8_t[6]));
+    bool kos_nic_apply_mac(const uint8_t mac[6]);
+    bool kos_nic_get_mac(uint8_t mac_out[6]);
+    bool kos_nic_get_original_mac(uint8_t mac_out[6]);
+    void kos_nic_format_mac(const uint8_t mac[6], char out[18]);
 }

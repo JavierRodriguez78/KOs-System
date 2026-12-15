@@ -521,18 +521,10 @@ void NetworkHudComponent::Render() {
     }
     BufTerminate(ip, sizeof(ip), pi);
 
-    char macs[18]; uint32_t pc = 0;
-    if (hasNic) {
-        const char* hex = "0123456789abcdef";
-        for (int i = 0; i < 6; ++i) {
-            BufPutChar(macs, sizeof(macs), pc, hex[(mac[i] >> 4) & 0xF]);
-            BufPutChar(macs, sizeof(macs), pc, hex[mac[i] & 0xF]);
-            if (i != 5) BufPutChar(macs, sizeof(macs), pc, ':');
-        }
-    } else {
-        BufPutStr(macs, sizeof(macs), pc, "-");
-    }
-    BufTerminate(macs, sizeof(macs), pc);
+    char macs[18] = "-", original_text[18] = "-";
+    uint8_t original[6];
+    if (hasNic) kos_nic_format_mac(mac, macs);
+    if (kos_nic_get_original_mac(original)) kos_nic_format_mac(original, original_text);
 
     const char* gw  = (configured && cfg->gw[0])  ? cfg->gw  : "-";
     const char* dns = (configured && cfg->dns[0]) ? cfg->dns : "-";
@@ -559,13 +551,16 @@ void NetworkHudComponent::Render() {
     DrawText8x8Shadowed(x1, y1, "GW", label, 0);
     DrawText8x8Shadowed(x1v, y1, gw, value, 0);
 
-    DrawText8x8Shadowed(x0, y2, "MAC", label, 0);
-    DrawText8x8Shadowed(x0v, y2, macs, value, 0);
+    DrawText8x8Shadowed(x0, y2, "ACT", label, 0);
+    DrawText8x8Shadowed(x0v, y2, macs, hasNic ? theme::kAccentHover : label, 0);
     DrawText8x8Shadowed(x1, y2, "DNS", label, 0);
     DrawText8x8Shadowed(x1v, y2, dns, value, 0);
 
-    // Lines 4/5: what the Internet sees (public address, provider).
-    const uint32_t y3 = cy + 38u, y4 = cy + 50u;
+    DrawText8x8Shadowed(x0, cy + 38u, "ORG", label, 0);
+    DrawText8x8Shadowed(x0v, cy + 38u, original_text, hasNic ? 0xFFF9C76Bu : label, 0);
+
+    // Lines 5/6: what the Internet sees (public address, provider).
+    const uint32_t y3 = cy + 50u, y4 = cy + 62u;
     if (cy + ch < y4 + 8u) return;            // widget too short for them
     kos::services::PublicNetInfo pub;
     const bool havePub = up && kos::services::NetworkManagerService::PublicInfo(pub);

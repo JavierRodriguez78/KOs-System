@@ -808,10 +808,11 @@ static void CreatePostLoginWindows() {
     // Network widget, left of the CPU/MEM widget (skipped if the screen is too narrow).
     if (s_network_hud_win_id == 0) {
         const auto& fb = kos::gfx::GetInfo();
-        const uint32_t netW = 360u, netH = 68u;   // 5 rows: link, IP, MAC, public IP, provider
+        const uint32_t netW = 360u, netH = 78u;   // 6 rows, including active and original MAC
         const uint32_t used = 142u + 176u + 24u; // clock + HUD + gaps
         if (fb.width > used + netW + 8u) {
             uint32_t nx = fb.width - used - netW;
+            if (8u + netH + 8u > kDesktopClockTopInset) kDesktopClockTopInset = 8u + netH + 8u;
             s_network_hud_win_id = kos::ui::CreateWindowEx(nx, 8u, netW, netH, kos::ui::theme::kSurface, "NetworkHUD",
                                        kos::ui::WindowRole::Utility,
                                        kos::ui::WF_Frameless);
