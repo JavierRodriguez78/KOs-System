@@ -2,7 +2,8 @@
 
 Status: **the 2D API is complete (#5–#9)**: windows open and close,
 frames are presented, and keyboard, focus and close events are delivered.
-`gfxdemo` shows it working. The CPU 3D renderer built on top of it is
+Since ABI 2 windows can also get mouse events (see "Mouse").
+`gfxdemo` shows it working, and `player` uses the mouse. The CPU 3D renderer built on top of it is
 described in [gfx3d.md](gfx3d.md) (#10–#15).
 Tracking issue: #4.
 
@@ -218,6 +219,9 @@ programs together (two frames per window; a full 1024×768 window takes
 | `FOCUS_OUT` | the window lost the keyboard; a `KEY_UP` was queued first for every key it still had down, so no key stays stuck |
 | `CLOSE` | the user asked to close (close button); the window stays open until the program calls `kos_gfx_close()` |
 | `OVERFLOW` | the queue was full; `count` events were dropped before this one |
+| `MOUSE_DOWN` | a mouse button pressed over the client area (ABI 2) |
+| `MOUSE_UP` | that button released, wherever the pointer is (ABI 2) |
+| `MOUSE_MOVE` | the pointer moved (ABI 2) |
 
 Key events go only to the focused window, and keys typed in a program's
 window are not offered to other programs or to the shell. `key` is a `KOS_GFX_KEY_*` code for
@@ -232,12 +236,43 @@ Holding a key repeats it: the keyboard itself sends the key again, and the
 desktop marks every `KEY_DOWN` of a key that is already down with
 `KOS_GFX_EVF_REPEAT`. No timer runs for it.
 
+### Mouse
+
+Mouse events go only to windows opened with `abi_version` 2 or later, so
+programs built before ABI 2 never see an event type they do not know.
+
+- **Press:** a press over the client area gives `MOUSE_DOWN`. A press on
+  the title bar or the frame is the desktop's (moving or focusing the
+  window).
+- **Holding a button:** after a press the window holds the mouse until its
+  buttons are released. It gets every `MOUSE_MOVE` and the `MOUSE_UP` even
+  outside its area, so a program can drag a slider past its end.
+- **No button held:** `MOUSE_MOVE` comes only while the pointer is over the
+  client area.
+- **Pointer fields:** the pointer travels in the key fields. Read it with
+  the macros:
+
+  | Macro | Field | Meaning |
+  |---|---|---|
+  | `KOS_GFX_MOUSE_X(ev)`, `KOS_GFX_MOUSE_Y(ev)` | `key`, `text` | position from the client area's top-left pixel, signed; may be outside the area while a button is held |
+  | `KOS_GFX_MOUSE_BUTTON(ev)` | `flags` | `DOWN`/`UP`: the button that changed (`KOS_GFX_BUTTON_LEFT`, `RIGHT`, `MIDDLE`) |
+  | `KOS_GFX_MOUSE_BUTTONS(ev)` | `count` | the buttons held after the event |
+
+- **Moves are merged:** a `MOUSE_MOVE` replaces one still waiting at the
+  end of the queue. When the queue is full, moves are dropped without
+  being counted.
+
+In the desktop, `AppWindowComponent::OnInputEvent` (`src/ui/app_gfx.cpp`)
+turns the window manager's mouse events into these. The window manager
+asks `appgfx::MouseCapture()` which window holds the mouse before its own
+hit test.
+
 ### Queue
 
 Each window has a bounded queue of `KOS_GFX_EVENT_QUEUE` (64) events. When it
-is full, only `KEY_DOWN` events are dropped (and counted). `KEY_UP`,
-`FOCUS_*` and `CLOSE` are never lost: each takes the place of the oldest
-queued `KEY_DOWN`, so a program always learns that a key was released, that
+is full, only `KEY_DOWN` events are dropped (and counted), and `MOUSE_MOVE`
+(not counted). `KEY_UP`, `MOUSE_DOWN/UP`, `FOCUS_*` and `CLOSE` are never
+lost: each takes the place of the oldest queued `KEY_DOWN` or `MOUSE_MOVE`, so a program always learns that a key was released, that
 it lost focus or that it should close. The count of dropped events comes as
 an `OVERFLOW` event: queued in order before the next event once there is
 room again, or returned when the program has taken everything else.
@@ -264,15 +299,17 @@ program that stops reading events cannot freeze it.
 - Every input structure starts with `struct_size`. The desktop reads only the
   fields that fit in the size the program built against and treats missing
   ones as 0, so old programs keep working when a structure grows.
-- `desc.abi_version` is `KOS_GFX_ABI_VERSION` at build time (1 today). The
+- `desc.abi_version` is `KOS_GFX_ABI_VERSION` at build time (2 today). The
   desktop accepts every version up to its own and returns
   `KOS_GFX_E_UNSUPPORTED` for a newer one.
+- ABI 2 added the mouse events. The event structure did not change: mouse
+  events reuse its fields, and only windows opened with version 2 get them.
 
 ## Not in scope
 
 - Programs still run in ring 0. The API organises access to the screen; it is
   not a security boundary.
-- No mouse events yet, no window resizing by the program, no transparency.
+- No mouse wheel, no window resizing by the program, no transparency.
 - No OpenGL, Vulkan, shaders or GPU 3D. The backend is reached by a direct
   call today and is meant to be replaceable by IPC later without changing
   this header.

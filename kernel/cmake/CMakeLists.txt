@@ -142,6 +142,7 @@ add_library(app_support_objs OBJECT
     ${KOS_ROOT_DIR}/src/drivers/vga/vga.cpp
     ${KOS_ROOT_DIR}/src/libc/stdio.c
     ${KOS_ROOT_DIR}/src/libc/tokenize.c
+    ${KOS_ROOT_DIR}/src/graphics/font8x8_basic.cpp
     ${KOS_ROOT_DIR}/arch/x86/hardware/cpu/cpu.cpp
     ${KOS_ROOT_DIR}/src/lib/syscall_app_stubs.cpp
 )
@@ -351,6 +352,7 @@ add_app(audiodemo)
 add_app(playwav)
 add_app(fputest)
 add_app(playogg VORBIS)
+add_app(player VORBIS)
 add_app(gfxdemo)
 add_app(cube3d GFX3D)
 
@@ -387,7 +389,7 @@ add_app(ss)
 add_app(sshd)
 
 # Convenience aggregate
-add_custom_target(apps DEPENDS hello.elf echo.elf ls.elf mkdir.elf memtest.elf pwd.elf cd.elf free.elf lshw.elf clear.elf init.elf cat.elf top.elf ping.elf traceroute.elf reboot.elf date.elf shutdown.elf mv.elf tree.elf process_monitor_app.elf hardware_info_app.elf lscpu.elf kcursers_demo.elf ifconfig.elf ss.elf sshd.elf smpbench.elf rm.elf kcc.elf ide.elf gfxtest.elf gfxdemo.elf cube3d.elf audiodemo.elf playwav.elf fputest.elf playogg.elf)
+add_custom_target(apps DEPENDS hello.elf echo.elf ls.elf mkdir.elf memtest.elf pwd.elf cd.elf free.elf lshw.elf clear.elf init.elf cat.elf top.elf ping.elf traceroute.elf reboot.elf date.elf shutdown.elf mv.elf tree.elf process_monitor_app.elf hardware_info_app.elf lscpu.elf kcursers_demo.elf ifconfig.elf ss.elf sshd.elf smpbench.elf rm.elf kcc.elf ide.elf gfxtest.elf gfxdemo.elf cube3d.elf audiodemo.elf playwav.elf fputest.elf playogg.elf player.elf)
 
 # Ensure apps are built before kernel
 add_dependencies(kernel_bin apps)

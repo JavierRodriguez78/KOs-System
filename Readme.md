@@ -16,7 +16,7 @@
 
 ---
 
-KOs-System is a learning project: a monolithic kernel that boots through GRUB, brings up its own memory management, interrupt handling, a preemptive multiprocessor scheduler and drivers, and ends in a small graphical desktop with a login screen, windows, a taskbar and terminals that run ELF programs from a FAT32 disk, several at the same time, each in its own memory and spread over the CPUs. Programs can open their own windows and draw 2D or 3D graphics (a CPU renderer with perspective, depth buffer and textures). It plays sound too: an Intel HD Audio driver, a mixer that several programs share, and WAV and Ogg Vorbis players. It even ships a C compiler and an IDE, so you can write, build and run programs, graphical ones included, inside KOs itself.
+KOs-System is a learning project: a monolithic kernel that boots through GRUB, brings up its own memory management, interrupt handling, a preemptive multiprocessor scheduler and drivers, and ends in a small graphical desktop with a login screen, windows, a taskbar and terminals that run ELF programs from a FAT32 disk, several at the same time, each in its own memory and spread over the CPUs. Programs can open their own windows and draw 2D or 3D graphics (a CPU renderer with perspective, depth buffer and textures). It plays sound too: an Intel HD Audio driver, a mixer that several programs share, and a music player window for WAV and Ogg Vorbis. It even ships a C compiler and an IDE, so you can write, build and run programs, graphical ones included, inside KOs itself.
 
 It is not intended for production use. It is meant to be read, run, broken and improved.
 
@@ -75,7 +75,7 @@ It is not intended for production use. It is meant to be read, run, broken and i
 - Graphical terminal with scrollback (PageUp/PageDown).
 
 ### Graphics for programs
-- **2D API, `<kos/gfx.h>`** ([graphics API](kernel/docs/gfx_api.md)): ELF programs open their own windows (up to 4 each), present XRGB8888 frames and read keyboard, focus and close events. A stable C ABI: no framebuffer pointers, no compositor classes. Try `gfxdemo`.
+- **2D API, `<kos/gfx.h>`** ([graphics API](kernel/docs/gfx_api.md)): ELF programs open their own windows (up to 4 each), present XRGB8888 frames and read keyboard, mouse, focus and close events. A stable C ABI: no framebuffer pointers, no compositor classes. Try `gfxdemo`.
 - **CPU 3D renderer, `<kos/gfx3d.h>`** ([3D renderer](kernel/docs/gfx3d.md)): 16.16 fixed point (no FPU), model/view/projection matrices, clipping against the view volume, back-face culling, a depth buffer and perspective-correct UV textures. It draws into the program's own buffer and shows it through the 2D API. Try `cube3d`: about 98 fps at 320x240 in QEMU with 2 CPUs.
 - Both work from programs built with gcc and from programs compiled inside KOs with `kcc`; `/home/examples` has `ventana.c` (2D) and `cubo.c` (3D) to run from the IDE.
 
@@ -83,12 +83,13 @@ It is not intended for production use. It is meant to be read, run, broken and i
 - **Audio API, `<kos/audio.h>`** ([audio API](kernel/docs/audio_api.md)): programs open playback streams and write PCM frames. Up to eight streams play at once and are **mixed**, each with its own volume and mute, under a master volume. Mono is widened to stereo, and **44.1 kHz is converted** to the card's 48 kHz (and back), with exact duration and pitch.
 - **`playwav`** ([WAV player](kernel/docs/playwav.md)) plays WAV files from the disk in blocks, so a file of several minutes uses as little memory as a short one. It refuses truncated or inconsistent files with the reason, and Esc stops it.
 - **`playogg`** ([Ogg Vorbis player](kernel/docs/playogg.md)) plays compressed music: a 24 s song takes 158 KB instead of 4.5 MB. It decodes in the program (stb_vorbis), one checked Ogg page at a time, in fixed memory; a damaged or cut file stops with the reason.
+- **Music Player** ([player](kernel/docs/player.md)): a window that lists the WAV and Ogg files on the disk and plays them with the mouse or the keyboard: play/pause (resuming where it paused), stop, previous/next, a progress bar to jump in WAV files, and volume. Open it from the application menu or with `player`.
 - An original startup chime in `/usr/share/sounds/startup.wav`.
 - The sound card shows in the hardware dashboard and in `lshw`, and `hdainfo` dumps the controller and codecs. In Docker the sound plays through the host's PulseAudio (WSLg on Windows).
 
 ### Shell and userland
 - Shell with the same prompt and commands in text and graphics mode; system commands run in their own threads.
-- Userland programs: `ls`, `cat`, `echo`, `pwd`, `cd`, `mkdir`, `mv`, `rm`, `tree`, `free`, `date`, `top` (htop-like, per-CPU), `lscpu`, `lshw`, `ifconfig`, `ping`, `traceroute`, `ss`, `smpbench`, `fputest`, `gfxdemo`, `cube3d`, `playwav`, `playogg`, `audiodemo`, `reboot`, `shutdown` and more.
+- Userland programs: `ls`, `cat`, `echo`, `pwd`, `cd`, `mkdir`, `mv`, `rm`, `tree`, `free`, `date`, `top` (htop-like, per-CPU), `lscpu`, `lshw`, `ifconfig`, `ping`, `traceroute`, `ss`, `smpbench`, `fputest`, `gfxdemo`, `cube3d`, `playwav`, `playogg`, `player`, `audiodemo`, `reboot`, `shutdown` and more.
 - **`kcc`**, a C compiler that runs inside KOs and writes ELF programs, and **`ide`**, a text-mode editor that compiles and runs them.
 - Kernel services: user accounts and login, journal, network manager (IPv4, ARP, ICMP, UDP, DNS), init daemon with `services.cfg`.
 
@@ -294,6 +295,7 @@ With a sound card (Docker has one by default; with CMake, configure with `-DKOS_
 root@kos:/# playwav /usr/share/sounds/startup.wav     # the startup chime
 root@kos:/# playwav -i song.wav                       # only check a file and show its format
 root@kos:/# playogg /usr/share/sounds/faro.ogg        # an Ogg Vorbis song
+root@kos:/# player                                    # the Music Player window (also in the A menu)
 root@kos:/# audiodemo play 440 2000                   # a 440 Hz tone for 2 s
 root@kos:/# hdatone 440 2000                          # the same, straight through the driver
 root@kos:/# hdainfo                                   # controller, codecs and output route
@@ -301,7 +303,7 @@ root@kos:/# hdainfo                                   # controller, codecs and o
 
 `playwav` plays 16-bit PCM WAV, mono or stereo, at 44.1 or 48 kHz; Esc or `q` stops it. It reads the file in blocks, so long files take no more memory than short ones. Several programs can play at once: the service mixes them. `playogg` plays Ogg Vorbis at the same rates and channels. [`tools/make_wav.py`](tools/make_wav.py) and [`tools/make_ogg.py`](tools/make_ogg.py) make test files (tones, the startup chime, a test tune, broken files) on the host; copy them to the disk image with `mcopy`. See the [WAV player](kernel/docs/playwav.md), the [Ogg Vorbis player](kernel/docs/playogg.md) and the [audio API](kernel/docs/audio_api.md) to play sound from your own programs.
 
-Further reading: [programs and their memory](kernel/docs/processes.md), [multiprocessor support](kernel/docs/smp.md), [desktop apps](kernel/docs/desktop_apps.md), [kcc and the IDE](kernel/docs/kcc.md), [graphics API](kernel/docs/gfx_api.md), [3D renderer](kernel/docs/gfx3d.md), [audio API](kernel/docs/audio_api.md), [HD Audio driver](kernel/docs/audio_hda.md), [WAV player](kernel/docs/playwav.md), [Ogg Vorbis player](kernel/docs/playogg.md), [networking](kernel/docs/networking.md), [user management](kernel/docs/user_management.md) and [boot stages](kernel/docs/boot_stages.md).
+Further reading: [programs and their memory](kernel/docs/processes.md), [multiprocessor support](kernel/docs/smp.md), [desktop apps](kernel/docs/desktop_apps.md), [kcc and the IDE](kernel/docs/kcc.md), [graphics API](kernel/docs/gfx_api.md), [3D renderer](kernel/docs/gfx3d.md), [audio API](kernel/docs/audio_api.md), [HD Audio driver](kernel/docs/audio_hda.md), [WAV player](kernel/docs/playwav.md), [Ogg Vorbis player](kernel/docs/playogg.md), [Music Player](kernel/docs/player.md), [networking](kernel/docs/networking.md), [user management](kernel/docs/user_management.md) and [boot stages](kernel/docs/boot_stages.md).
 
 ## Debugging
 
@@ -372,6 +374,7 @@ KOs-System/
 - [x] Sound: Intel HD Audio driver, audio API with mixing, volume and 44.1/48 kHz conversion
 - [x] WAV playback from the disk (`playwav`), sound in Docker through the host's PulseAudio
 - [x] Ogg Vorbis playback (`playogg`)
+- [x] Music Player window, and mouse events for program windows
 - [ ] Sound on real hardware (#39, #40)
 - [ ] User mode (ring 3) and memory protection between kernel and programs
 - [ ] Complete e1000 TX/RX and a TCP stack

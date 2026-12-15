@@ -7,6 +7,7 @@
 // closed handle never names the next window put in the same slot.
 
 #include <ui/app_gfx.hpp>
+#include <input/event_queue.hpp>
 #include <ui/component.hpp>
 #include <ui/framework.hpp>
 #include <ui/window_registry.hpp>
@@ -59,7 +60,7 @@ public:
     uint32_t window = 0;
     uint32_t GetWindowId() const override { return window; }
     void Render() override;
-    bool OnInputEvent(const kos::input::InputEvent&) override { return false; }
+    bool OnInputEvent(const kos::input::InputEvent& ev) override;
     bool OnCloseRequested() override;
     const char* GetName() const override { return "AppWindow"; }
 };
@@ -90,6 +91,9 @@ struct Slot {
     // Keys this window got a KEY_DOWN for and no KEY_UP yet
     uint32_t down[kMaxDownKeys];
     uint32_t ndown;
+    uint32_t abi;          // abi_version the program opened it with
+    uint32_t mbuttons;     // mouse buttons down that started over the window
+    int32_t  last_mx, last_my;   // last pointer position sent (MOVE filter)
     AppWindowComponent comp;
 };
 
@@ -158,7 +162,7 @@ void q_append(Slot& s, const kos_gfx_event_t& ev) {
 // CLOSE takes the place of the oldest queued KEY_DOWN instead, so a program
 // never misses a release, a focus change or a close request.
 void push_event(uint32_t i, uint32_t type, uint32_t key, uint32_t text, uint32_t mods,
-                uint32_t flags, uint32_t time) {
+                uint32_t flags, uint32_t time, uint32_t count = 0) {
     Slot& s = g_slots[i];
     kos_gfx_event_t ev;
     ev.type = type;
@@ -167,7 +171,7 @@ void push_event(uint32_t i, uint32_t type, uint32_t key, uint32_t text, uint32_t
     ev.text = text;
     ev.modifiers = mods;
     ev.flags = flags;
-    ev.count = 0;
+    ev.count = count;
     ev.time_ms = time;
     const uint32_t N = KOS_GFX_EVENT_QUEUE;
     if (s.dropped && s.q_count + 2u <= N) {
@@ -178,10 +182,18 @@ void push_event(uint32_t i, uint32_t type, uint32_t key, uint32_t text, uint32_t
         s.dropped = 0;
         q_append(s, ov);
     }
+    // Pointer moves are merged: only the newest one waiting matters
+    if (type == KOS_GFX_EVENT_MOUSE_MOVE && s.q_count &&
+        s.q[(s.q_head + s.q_count - 1u) % N].ev.type == KOS_GFX_EVENT_MOUSE_MOVE) {
+        s.q[(s.q_head + s.q_count - 1u) % N].ev = ev;
+        return;
+    }
     if (s.q_count < N) { q_append(s, ev); return; }
+    if (type == KOS_GFX_EVENT_MOUSE_MOVE) return;            // dropped, not counted
     if (type == KOS_GFX_EVENT_KEY_DOWN) { ++s.dropped; return; }
     uint32_t k = 0;
-    while (k < s.q_count && s.q[(s.q_head + k) % N].ev.type != KOS_GFX_EVENT_KEY_DOWN) ++k;
+    while (k < s.q_count && s.q[(s.q_head + k) % N].ev.type != KOS_GFX_EVENT_KEY_DOWN &&
+           s.q[(s.q_head + k) % N].ev.type != KOS_GFX_EVENT_MOUSE_MOVE) ++k;
     if (k == s.q_count) k = 0;                    // nothing but must-keep events: lose the oldest
     for (; k + 1 < s.q_count; ++k) s.q[(s.q_head + k) % N] = s.q[(s.q_head + k + 1) % N];
     --s.q_count;
@@ -403,6 +415,50 @@ void AppWindowComponent::Render() {
     g_slots[slot].drawing = nullptr;
 }
 
+// Mouse events for windows opened with ABI 2 (window manager thread). The
+// desktop hands every mouse event to the window under the pointer; a window
+// that got a press keeps the pointer until its buttons are up: the window
+// manager asks MouseCapture() before its own hit test.
+bool AppWindowComponent::OnInputEvent(const kos::input::InputEvent& ev) {
+    using kos::input::EventType;
+    if (ev.type != EventType::MousePress && ev.type != EventType::MouseRelease &&
+        ev.type != EventType::MouseMove) return false;
+    kos::gfx::WindowDesc d;
+    if (!window || !kos::ui::GetWindowDesc(window, d)) return false;
+    const int32_t x = ev.mouse_data.x - (int32_t)(d.x + 1);
+    const int32_t y = ev.mouse_data.y - (int32_t)(d.y + TitleBarHeight() + 1);
+    Locked g;
+    Slot& s = g_slots[slot];
+    if (s.state != State::Open || s.abi < 2) return false;
+    const bool inside = x >= 0 && y >= 0 && (uint32_t)x < s.width && (uint32_t)y < s.height;
+    const uint32_t now = ev.mouse_data.buttons & 0x07u;
+    const uint32_t t = ev.timestamp_ms ? ev.timestamp_ms : now_ms();
+    if (ev.type == EventType::MousePress) {
+        if (!inside) return false;                     // the title bar, the frame
+        uint32_t changed = now & ~s.mbuttons;
+        if (!changed) changed = KOS_GFX_BUTTON_LEFT;
+        changed &= (0u - changed);                     // one button per event
+        s.mbuttons |= changed;
+        push_event(slot, KOS_GFX_EVENT_MOUSE_DOWN, (uint32_t)x, (uint32_t)y, g_mods, changed, t, s.mbuttons);
+    } else if (ev.type == EventType::MouseRelease) {
+        uint32_t changed = s.mbuttons & ~now;
+        if (!changed) return false;                    // pressed elsewhere
+        while (changed) {
+            const uint32_t b = changed & (0u - changed);
+            changed &= ~b;
+            s.mbuttons &= ~b;
+            push_event(slot, KOS_GFX_EVENT_MOUSE_UP, (uint32_t)x, (uint32_t)y, g_mods, b, t, s.mbuttons);
+        }
+    } else {
+        if (!inside && !s.mbuttons) return false;
+        if (x == s.last_mx && y == s.last_my) return false;
+        push_event(slot, KOS_GFX_EVENT_MOUSE_MOVE, (uint32_t)x, (uint32_t)y, g_mods, 0, t, s.mbuttons);
+    }
+    s.last_mx = x;
+    s.last_my = y;
+    return false;           // nothing of the desktop's own to redraw
+}
+
 bool AppWindowComponent::OnCloseRequested() {
     // The program decides: the window stays until it calls kos_gfx_close().
     Locked g;
@@ -566,6 +622,9 @@ int32_t Open(const kos_gfx_window_desc_t* desc, kos_gfx_window_t* out) {
         s.q_head = s.q_count = 0;
         s.dropped = 0;
         s.ndown = 0;
+        s.abi = desc->abi_version;
+        s.mbuttons = 0;
+        s.last_mx = s.last_my = -100000;
         s.comp.window = 0;
         next_gen(s);
     }
@@ -734,6 +793,14 @@ void ProcessExit(uint32_t pd) {
         kos::console::Logger::Log("gfx: closed windows left open by an exiting program");
         kos::ui::RequestRedraw();
     }
+}
+
+uint32_t MouseCapture() {
+    Locked g;
+    for (uint32_t i = 0; i < kMaxSlots; ++i)
+        if (g_slots[i].state == State::Open && g_slots[i].mbuttons && g_slots[i].wm_window)
+            return g_slots[i].wm_window;
+    return 0;
 }
 
 void Service() {

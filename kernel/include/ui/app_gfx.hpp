@@ -26,6 +26,11 @@ bool IsAppWindow(uint32_t windowId);
 // A program (address space `pd`) ended: close the windows it left open.
 void ProcessExit(uint32_t pd);
 
+// The desktop window of a program window that holds the mouse (a button
+// pressed over it and not released yet), or 0. Mouse events go there
+// instead of to the window under the pointer.
+uint32_t MouseCapture();
+
 // Window manager tick: create requested windows, tear down closed ones and
 // those of programs that are gone.
 void Service();
