@@ -4,14 +4,18 @@ Status: **API defined (#10); triangles are rasterized (#11); geometry is
 transformed, clipped and projected (#12); depth buffer (#13); UV textures
 (#14); validated in QEMU by the `cube3d` demo (#15)**: programs can draw
 opaque meshes, coloured or textured, with a camera, perspective and hidden
-surfaces removed. Tracking issue: #4.
+surfaces removed. Tracking issue: #4. **Backends (#44):** the contract for a
+3D device behind the same API, and how the renderer is chosen, are defined
+(see "Backends"). No device driver offers one yet, so the CPU always draws.
+GPU tracking issue: #43.
 
 A small software renderer that programs link with. It draws triangles into a
 colour buffer the program owns and the program shows that buffer with
 `kos_gfx_present()` from the [graphics API](gfx_api.md). It always runs in
 the calling program's thread, on the program's memory: it is not part of
-the compositor, and it uses no GPU (there is no OpenGL, Vulkan, shader or
-3D acceleration). Programs built with gcc link their own copy; programs
+the compositor. Today it uses no GPU (there is no OpenGL, Vulkan, shader or
+3D acceleration); version 2 defines how a 3D device can take its place
+behind the same API (see "Backends"). Programs built with gcc link their own copy; programs
 compiled by kcc use the copy built into the kernel image (see below).
 
 ## Design choices
@@ -133,7 +137,146 @@ fields are private: only its size is part of the header.
 | `kos_g3d_draw_triangles(ctx, v, count)` | triangles from consecutive vertices |
 | `kos_g3d_draw_indexed(ctx, v, n, idx, count)` | triangles from an index list |
 | `kos_g3d_surface(ctx, &surface)` | describe the target for `kos_gfx_present` |
+| `kos_g3d_init_ex(ctx, target, depth, bytes, &options, &info)` | `init` with a choice of backend (version 2) |
+| `kos_g3d_backend_info(ctx, &info)` | who draws and why |
+| `kos_g3d_reason_text(reason)` | that reason in words |
 | `kos_g3d_mat4_*`, `kos_g3d_sin/cos` | matrices and trigonometry in fixed point |
+
+## Backends
+
+Since version 2 (#44) the same API can be served by two backends:
+
+- the **CPU** renderer described in this document;
+- a **3D device**: a GPU, starting with virtio-gpu/VirGL in QEMU (#45–#51).
+
+Whichever draws, the program calls the same functions and gets the same
+validation and errors. The results always land in the program's colour
+buffer, which it presents as before. Programs written for version 1 keep
+working unchanged.
+
+### Modes
+
+`kos_g3d_init` uses `KOS_G3D_MODE_AUTO`. `kos_g3d_init_ex` takes the mode in
+`kos_g3d_options_t`:
+
+| Mode | Who draws |
+|---|---|
+| `KOS_G3D_MODE_AUTO` (default) | the device if it is usable, else the CPU |
+| `KOS_G3D_MODE_SOFTWARE` | the CPU always; the device is not even asked (to compare and diagnose) |
+| `KOS_G3D_MODE_HARDWARE` | the device or nothing: without a usable one `init_ex` returns `KOS_GFX_E_UNAVAILABLE` and the context stays uninitialised. It never falls back to the CPU silently |
+
+### When a device is usable
+
+Finding a card is not enough. A device is used only when all of these hold:
+
+1. **Its driver reached the last stage** (`G3D_STAGE_READY_3D`) and created a
+   3D context that answers. The stages before it all mean "no":
+   - absent;
+   - found on the PCI bus but not started;
+   - failed while starting;
+   - display only (2D, a framebuffer).
+2. **It has every capability the API offers** (`KOS_G3D_CAPS_REQUIRED`):
+   - triangles with clipping and perspective;
+   - the depth test;
+   - textures;
+   - culling.
+
+   A device with part of them is not used: a program may ask for any of them
+   at any time.
+3. **The target fits** the device's largest size.
+4. **It speaks this library's interface version** (`G3D_DEVICE_INTERFACE`).
+5. **It created a context for this target** (`open` succeeded).
+
+`kos_g3d_init_ex` fills a `kos_g3d_backend_info_t` with the outcome, also
+when it fails. `kos_g3d_backend_info` gives it later. Its fields:
+
+| Field | Meaning |
+|---|---|
+| `backend` | `CPU`, `DEVICE`, or `NONE` (failed) |
+| `mode` | the mode asked for |
+| `reason` | why (below) |
+| `device_caps`, `device_name` | the device looked at, if any |
+
+| Reason | Text (`kos_g3d_reason_text`) | Auto mode | Hardware mode |
+|---|---|---|---|
+| `DEVICE_READY` | 3D device ready | device | device |
+| `SOFTWARE_MODE` | software mode requested | CPU (software mode) | — |
+| `NO_DEVICE` | no 3D device | CPU | error |
+| `NOT_STARTED` | 3D device found but not started | CPU | error |
+| `DISPLAY_ONLY` | device only displays (no 3D) | CPU | error |
+| `MISSING_CAPS` | 3D device lacks a required feature | CPU | error |
+| `TARGET_TOO_LARGE` | target larger than the 3D device allows | CPU | error |
+| `OPEN_FAILED` | 3D device could not create a context | CPU | error |
+| `INTERFACE` | 3D device interface not supported | CPU | error |
+| `DEVICE_LOST` | 3D device lost | CPU, after a loss | every call fails |
+
+`cube3d` prints it, e.g. `cube3d: renderer CPU (auto: no 3D device)`. Its
+window title ends in `CPU` or `GPU`. `cube3d --software` and
+`cube3d --hardware` force a mode; today `--hardware` stops with
+`cube3d: no renderer (hardware mode): no 3D device`.
+
+### Losing the device
+
+A device can stop working while in use: a reset, a timeout, a removed card.
+The device reports it on the call that finds out. That call draws nothing
+and returns `KOS_GFX_E_DEVICE_LOST`. Then:
+
+- **Auto mode:**
+  - The context has moved to the CPU and closed the device's context.
+  - The CPU depth buffer is cleared. What the frame drew before the loss
+    stays in the colour buffer.
+  - The program should draw the frame again from its `kos_g3d_clear`.
+    `cube3d` does that and prints `3D device lost, the CPU draws from now on`.
+  - A program that ignores the error gets one incomplete frame, then
+    correct frames.
+- **Hardware mode:**
+  - Every later clear and draw returns `KOS_GFX_E_DEVICE_LOST`. No CPU
+    fallback, no pixels written.
+  - `kos_g3d_backend_info` says `DEVICE`, `DEVICE_LOST`.
+  - The program calls `kos_g3d_destroy`. It may then try `kos_g3d_init_ex`
+    again, which fails while the device is still gone.
+
+In both modes, setting matrices, culling or the texture never fails for a
+loss: that state is the library's and is sent with every draw.
+
+### Device contract
+
+`kernel/libgfx3d/g3d_device.h` is the internal interface a driver
+implements (`g3d_device_t`). It is not public: programs only see
+`<kos/gfx3d.h>`.
+
+- **`query`** reports the stage, the capabilities, the largest target and
+  a name. It never fails.
+- **`open` / `close`:** `open` creates a context for a target, with a depth
+  buffer of the device's own when the program gave one. `close` accepts any
+  handle `open` gave, lost or not.
+- **`clear` and `draw`** receive only calls the library has already
+  validated, so the device never sees an invalid one. A draw carries:
+  - the combined matrix (projection × view × model);
+  - the culling mode and the texture;
+  - the vertices and, for indexed draws, the indices.
+- **Results:**
+  - The colour buffer holds the result when `clear` or `draw` returns: the
+    device writes it back. Presenting device surfaces without that copy is
+    #52.
+  - Pixels follow this document's rules: coverage, culling, depth and
+    sampling. They need not be bit-identical to the CPU's.
+  - The program's depth buffer is not used while the device draws. It must
+    still be given, because the CPU takes over after a loss.
+- **Return values:**
+  - `KOS_GFX_OK`;
+  - `KOS_GFX_E_DEVICE_LOST`: the device stopped working, and every later call
+    on that handle returns it too;
+  - any other negative code: that call failed and drew nothing.
+
+**Where the device comes from.** Programs link libgfx3d (kcc programs use
+the kernel's copy), and the library asks `g3d_get_device()`. Today nothing
+sets it, so `kos_g3d_init` always picks the CPU with `NO_DEVICE`. Connecting
+the virtio-gpu driver is #51.
+
+**Context layout.** The context's size (320 bytes on i386) did not change.
+Five reserved words now hold the backend, the mode and reason, and the
+device's handle, pointer and capabilities.
 
 ## Rasterizer
 
@@ -412,6 +555,49 @@ stage:
   written past `width × height`; after `destroy` calls fail and the old
   buffers are untouched. A fixed scene (two interpenetrating cubes) has a
   pinned hash.
+
+`kernel/tests/gfx3d/test_backend.c` tests the backend choice (#44) with
+a simulated device. The device can be put at any stage, with any
+capabilities and size limit. When it draws, it hands the work to a CPU
+context of its own: its pictures must equal the CPU renderer's, which
+checks that the library passes it the right matrix, culling, texture and
+vertices. It covers:
+
+- **The choice:** every stage, capability set, size and interface version,
+  in each mode (table-driven).
+- **No device:** `kos_g3d_init` (as version 1 programs call it) gives the
+  CPU; hardware mode fails with `NO_DEVICE` and leaves the context
+  unusable.
+- **A ready device:** chosen in auto and hardware mode, never asked in
+  software mode. Invalid calls are rejected without reaching it.
+  Initialising again without destroy closes its old context, and destroy
+  closes it once.
+- **Each unusable device:**
+  - absent;
+  - found only;
+  - failed;
+  - 2D only;
+  - triangles only;
+  - without textures;
+  - too small;
+  - `open` failing;
+  - another interface version.
+
+  For each, auto mode draws the right picture on the CPU and hardware mode
+  is refused with that reason.
+- **Loss in auto mode,** at the clear and at each draw of a frame:
+  - reported once;
+  - the device context closed;
+  - the CPU depth buffer cleared at that moment;
+  - the frame drawn again is identical to the CPU's, without the device.
+- **Loss in hardware mode:**
+  - every clear and draw fails and no pixel changes;
+  - setting state still works;
+  - destroy does not close twice;
+  - a new hardware `init` is refused.
+- **Options and info:** unknown mode or flag, short structures (only
+  `struct_size` bytes are written), a bad target refused before the
+  device is asked, long device names cut, and every reason's text.
 
 `kernel/tests/gfx3d/test_texture.c` tests texturing:
 

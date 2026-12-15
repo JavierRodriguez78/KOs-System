@@ -97,6 +97,11 @@ struct KernelSyscallTable {
     int32_t (*audio_get_volume)(kos_audio_stream_t s, uint32_t* volume, uint32_t* muted);
     int32_t (*audio_set_master_volume)(uint32_t device, uint32_t volume, uint32_t muted);
     int32_t (*audio_get_master_volume)(uint32_t device, uint32_t* volume, uint32_t* muted);
+    // 3D backends (<kos/gfx3d.h> version 2, #44)
+    int32_t (*g3d_init_ex)(kos_g3d_context_t* ctx, const kos_g3d_target_t* target, uint32_t* depth,
+                           uint32_t depth_bytes, const kos_g3d_options_t* options, kos_g3d_backend_info_t* info);
+    int32_t (*g3d_backend_info)(const kos_g3d_context_t* ctx, kos_g3d_backend_info_t* info);
+    const char* (*g3d_reason_text)(uint32_t reason);
 };
 
 extern "C" {
@@ -433,6 +438,9 @@ void InitializeSyscallTable() {
     table->audio_get_volume = kos::audio::api::GetVolume;
     table->audio_set_master_volume = kos::audio::api::SetMasterVolume;
     table->audio_get_master_volume = kos::audio::api::GetMasterVolume;
+    table->g3d_init_ex = kos_g3d_init_ex;
+    table->g3d_backend_info = kos_g3d_backend_info;
+    table->g3d_reason_text = kos_g3d_reason_text;
     kos::lib::g_app_exit_hook = kernel_app_exit_cleanup;
 
     console::Logger::Log("Syscall table initialized at 0x00100000");

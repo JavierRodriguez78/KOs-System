@@ -176,6 +176,7 @@ set(GFX3D_SOURCES
     ${KOS_ROOT_DIR}/libgfx3d/context.c
     ${KOS_ROOT_DIR}/libgfx3d/math.c
     ${KOS_ROOT_DIR}/libgfx3d/draw.c
+    ${KOS_ROOT_DIR}/libgfx3d/backend.c
 )
 add_library(gfx3d OBJECT ${GFX3D_SOURCES})
 target_include_directories(gfx3d PRIVATE ${KOS_INCLUDE_DIR} ${KOS_ROOT_DIR}/libgfx3d)
@@ -266,10 +267,13 @@ add_custom_target(gfx3d_tests
             -o ${CMAKE_BINARY_DIR}/gfx3d_test_depth
     COMMAND cc ${GFX3D_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/gfx3d/test_texture.c ${GFX3D_SOURCES} -lm
             -o ${CMAKE_BINARY_DIR}/gfx3d_test_texture
+    COMMAND cc ${GFX3D_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/gfx3d/test_backend.c ${GFX3D_SOURCES} -lm
+            -o ${CMAKE_BINARY_DIR}/gfx3d_test_backend
     COMMAND ${CMAKE_BINARY_DIR}/gfx3d_test_raster
     COMMAND ${CMAKE_BINARY_DIR}/gfx3d_test_pipeline
     COMMAND ${CMAKE_BINARY_DIR}/gfx3d_test_depth
     COMMAND ${CMAKE_BINARY_DIR}/gfx3d_test_texture
+    COMMAND ${CMAKE_BINARY_DIR}/gfx3d_test_backend
     DEPENDS gfx3d
     COMMAND_EXPAND_LISTS
     VERBATIM

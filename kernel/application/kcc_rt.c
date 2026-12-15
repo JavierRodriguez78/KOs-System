@@ -110,6 +110,7 @@ typedef uint32_t kos_gfx_window_t;
 #define KOS_GFX_E_LIMIT (-4)
 #define KOS_GFX_E_HANDLE (-5)
 #define KOS_GFX_E_UNSUPPORTED (-6)
+#define KOS_GFX_E_DEVICE_LOST (-7)
 #define KOS_GFX_MAX_WIDTH 1024
 #define KOS_GFX_MAX_HEIGHT 768
 #define KOS_GFX_MAX_WINDOWS 4
@@ -180,6 +181,34 @@ typedef struct kos_g3d_context {
     uint32_t mvp_dirty, stats_triangles, stats_pixels;
     uint32_t reserved[5];
 } kos_g3d_context_t;
+/* Backends (<kos/gfx3d.h> version 2, kernel/docs/gfx3d.md#backends) */
+#define KOS_G3D_MODE_AUTO 0
+#define KOS_G3D_MODE_SOFTWARE 1
+#define KOS_G3D_MODE_HARDWARE 2
+#define KOS_G3D_BACKEND_NONE 0
+#define KOS_G3D_BACKEND_CPU 1
+#define KOS_G3D_BACKEND_DEVICE 2
+#define KOS_G3D_REASON_NONE 0
+#define KOS_G3D_REASON_DEVICE_READY 1
+#define KOS_G3D_REASON_SOFTWARE_MODE 2
+#define KOS_G3D_REASON_NO_DEVICE 3
+#define KOS_G3D_REASON_NOT_STARTED 4
+#define KOS_G3D_REASON_DISPLAY_ONLY 5
+#define KOS_G3D_REASON_MISSING_CAPS 6
+#define KOS_G3D_REASON_TARGET_TOO_LARGE 7
+#define KOS_G3D_REASON_OPEN_FAILED 8
+#define KOS_G3D_REASON_DEVICE_LOST 9
+#define KOS_G3D_REASON_INTERFACE 10
+#define KOS_G3D_CAP_TRIANGLES 1
+#define KOS_G3D_CAP_DEPTH 2
+#define KOS_G3D_CAP_TEXTURES 4
+#define KOS_G3D_CAP_CULL 8
+#define KOS_G3D_CAPS_REQUIRED 15
+typedef struct kos_g3d_options { uint32_t struct_size, mode, flags; } kos_g3d_options_t;
+typedef struct kos_g3d_backend_info {
+    uint32_t struct_size, backend, mode, reason, device_caps;
+    char device_name[32];
+} kos_g3d_backend_info_t;
 
 /* ---- The system: KOs' API table (0x7F000) and kernel table (0x100000) ---- */
 struct __kos_api {
@@ -255,6 +284,11 @@ struct __kos_sys {
                              const kos_g3d_vec3_t* up);
     kos_fx (*g3d_sin)(int32_t angle);
     kos_fx (*g3d_cos)(int32_t angle);
+    void* __audio[14];               /* <kos/audio.h>: not offered to kcc programs */
+    int32_t (*g3d_init_ex)(kos_g3d_context_t* ctx, const kos_g3d_target_t* target, uint32_t* depth,
+                           uint32_t depth_bytes, const kos_g3d_options_t* options, kos_g3d_backend_info_t* info);
+    int32_t (*g3d_backend_info)(const kos_g3d_context_t* ctx, kos_g3d_backend_info_t* info);
+    const char* (*g3d_reason_text)(uint32_t reason);
 };
 #define __API ((struct __kos_api*)0x7F000)
 #define __SYS ((struct __kos_sys*)0x100000)
@@ -295,6 +329,12 @@ void kos_g3d_mat4_look_at(kos_g3d_mat4_t* o, const kos_g3d_vec3_t* e, const kos_
 }
 kos_fx kos_g3d_sin(int32_t a) { return __SYS->g3d_sin(a); }
 kos_fx kos_g3d_cos(int32_t a) { return __SYS->g3d_cos(a); }
+int32_t kos_g3d_init_ex(kos_g3d_context_t* c, const kos_g3d_target_t* t, uint32_t* depth, uint32_t bytes,
+                        const kos_g3d_options_t* o, kos_g3d_backend_info_t* i) {
+    return __SYS->g3d_init_ex(c, t, depth, bytes, o, i);
+}
+int32_t kos_g3d_backend_info(const kos_g3d_context_t* c, kos_g3d_backend_info_t* i) { return __SYS->g3d_backend_info(c, i); }
+const char* kos_g3d_reason_text(uint32_t r) { return __SYS->g3d_reason_text(r); }
 
 /* ---- strings and memory ---- */
 size_t strlen(const char* s) { const char* p = s; while (*p) ++p; return p - s; }

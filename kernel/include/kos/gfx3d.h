@@ -7,7 +7,8 @@
  * XRGB8888 format <kos/gfx.h> presents; kos_g3d_surface() describes that
  * buffer for kos_gfx_present(). It runs in the program's thread (programs
  * built by kcc call the copy in the kernel image); nothing runs in the
- * compositor, and nothing uses the GPU: no OpenGL, Vulkan or shaders.
+ * compositor. No OpenGL, Vulkan or shaders. Version 2 lets a 3D device
+ * (a GPU) draw instead, behind the same functions: see "Backends" below.
  *
  * Numbers are 16.16 fixed point (kos_fx), not float: kcc has no floating
  * point, and fixed point gives the same pixels on every machine (tests
@@ -24,7 +25,7 @@
 extern "C" {
 #endif
 
-#define KOS_G3D_VERSION 1u
+#define KOS_G3D_VERSION 2u     /* 2: backends and their selection (kos_g3d_init_ex) */
 
 /* ---- Fixed point -------------------------------------------------------- */
 
@@ -44,7 +45,9 @@ typedef int32_t kos_fx;                       /* 16.16: 0x00010000 is 1.0 */
 
 /* ---- Return codes (shared with <kos/gfx.h>) ----------------------------- */
 /* KOS_GFX_OK, KOS_GFX_E_INVALID (bad argument or size),
-   KOS_GFX_E_UNSUPPORTED (unknown flag or mode). */
+   KOS_GFX_E_UNSUPPORTED (unknown flag or mode),
+   KOS_GFX_E_UNAVAILABLE (KOS_G3D_MODE_HARDWARE and no usable 3D device),
+   KOS_GFX_E_DEVICE_LOST (the 3D device stopped working; see below). */
 
 /* ---- Limits ------------------------------------------------------------- */
 
@@ -142,8 +145,71 @@ typedef struct kos_g3d_context {
     uint32_t  mvp_dirty;
     uint32_t  stats_triangles;     /* triangles that reached the rasterizer */
     uint32_t  stats_pixels;        /* pixels they wrote */
-    uint32_t  reserved[5];
+    uint32_t  backend;             /* KOS_G3D_BACKEND_*: who draws (version 2) */
+    uint32_t  selection;           /* mode | reason << 8 */
+    uint32_t  device_handle;       /* the device's context, while backend is DEVICE */
+    const void* device;            /* the device that context belongs to */
+    uint32_t  device_caps;
 } kos_g3d_context_t;
+
+/* ---- Backends (version 2) ------------------------------------------------
+
+   Who draws: the CPU renderer of this library, or a 3D device (a GPU) behind
+   the same functions. Either way the results land in the program's colour
+   buffer, the same calls are accepted and rejected, and the program does
+   not change. kos_g3d_init picks the backend in KOS_G3D_MODE_AUTO.
+
+   A device is used only when it is ready to draw: its driver started, it
+   created a 3D context, and it has every capability below. A device that
+   was only detected (a PCI card), that only displays (2D) or that failed to
+   start is never chosen. kernel/docs/gfx3d.md#backends has the full rules. */
+
+/* How to choose (kos_g3d_options_t.mode) */
+#define KOS_G3D_MODE_AUTO      0u  /* the device when it is ready, else the CPU (default) */
+#define KOS_G3D_MODE_SOFTWARE  1u  /* the CPU, always: to compare or diagnose */
+#define KOS_G3D_MODE_HARDWARE  2u  /* the device or nothing: init fails with
+                                      KOS_GFX_E_UNAVAILABLE, never a silent CPU fallback */
+
+/* Who draws (kos_g3d_backend_info_t.backend) */
+#define KOS_G3D_BACKEND_NONE   0u  /* not initialised, or the init failed */
+#define KOS_G3D_BACKEND_CPU    1u  /* this library, in the program's thread */
+#define KOS_G3D_BACKEND_DEVICE 2u  /* a 3D device */
+
+/* Why (kos_g3d_backend_info_t.reason); kos_g3d_reason_text() names them */
+#define KOS_G3D_REASON_NONE             0u  /* not initialised */
+#define KOS_G3D_REASON_DEVICE_READY     1u  /* a 3D device is ready: it draws */
+#define KOS_G3D_REASON_SOFTWARE_MODE    2u  /* KOS_G3D_MODE_SOFTWARE asked for the CPU */
+#define KOS_G3D_REASON_NO_DEVICE        3u  /* no 3D device in the system */
+#define KOS_G3D_REASON_NOT_STARTED      4u  /* a device was found but its driver did not start */
+#define KOS_G3D_REASON_DISPLAY_ONLY     5u  /* the device only displays (2D): no 3D */
+#define KOS_G3D_REASON_MISSING_CAPS     6u  /* the device lacks a capability this API needs */
+#define KOS_G3D_REASON_TARGET_TOO_LARGE 7u  /* the target is larger than the device draws */
+#define KOS_G3D_REASON_OPEN_FAILED      8u  /* the device could not create a context for it */
+#define KOS_G3D_REASON_DEVICE_LOST      9u  /* the device stopped working while in use */
+#define KOS_G3D_REASON_INTERFACE        10u /* the device speaks an interface this library does not know */
+
+/* What a device can do (kos_g3d_backend_info_t.device_caps). A device is
+   chosen only with all of KOS_G3D_CAPS_REQUIRED: everything this API offers. */
+#define KOS_G3D_CAP_TRIANGLES  0x01u  /* clipped, perspective-projected triangles, vertex colours */
+#define KOS_G3D_CAP_DEPTH      0x02u  /* depth test and clear */
+#define KOS_G3D_CAP_TEXTURES   0x04u  /* nearest, repeating, perspective-correct textures up to KOS_G3D_MAX_TEXTURE */
+#define KOS_G3D_CAP_CULL       0x08u  /* back- and front-face culling */
+#define KOS_G3D_CAPS_REQUIRED  0x0Fu
+
+typedef struct kos_g3d_options {
+    uint32_t struct_size;   /* sizeof(kos_g3d_options_t) */
+    uint32_t mode;          /* KOS_G3D_MODE_* */
+    uint32_t flags;         /* none yet: 0 */
+} kos_g3d_options_t;
+
+typedef struct kos_g3d_backend_info {
+    uint32_t struct_size;   /* set by the caller: sizeof(kos_g3d_backend_info_t) */
+    uint32_t backend;       /* KOS_G3D_BACKEND_* */
+    uint32_t mode;          /* the mode asked for */
+    uint32_t reason;        /* KOS_G3D_REASON_* */
+    uint32_t device_caps;   /* KOS_G3D_CAP_* of the device looked at, 0 without one */
+    char     device_name[32]; /* that device's name, NUL-terminated; "" without one */
+} kos_g3d_backend_info_t;
 
 /* Start a context drawing into `target`. `depth` is NULL (no depth test:
    triangles are painted in submission order) or a buffer of at least
@@ -155,6 +221,34 @@ typedef struct kos_g3d_context {
    or a depth buffer that is too small. */
 int32_t kos_g3d_init(kos_g3d_context_t* ctx, const kos_g3d_target_t* target,
                      uint32_t* depth, uint32_t depth_bytes);
+
+/* kos_g3d_init with a choice of backend. `options` NULL is
+   KOS_G3D_MODE_AUTO (what kos_g3d_init does). `info`, when not NULL, gets
+   the backend chosen and why, also when the call fails, so a program can
+   say why KOS_G3D_MODE_HARDWARE was refused. Returns KOS_GFX_E_UNSUPPORTED
+   for an unknown mode or flag, KOS_GFX_E_UNAVAILABLE in hardware mode
+   without a usable device, else as kos_g3d_init. With the device, the
+   program's depth buffer is not used (the device has its own) but must
+   still be given, as the CPU takes over if the device is lost. */
+int32_t kos_g3d_init_ex(kos_g3d_context_t* ctx, const kos_g3d_target_t* target,
+                        uint32_t* depth, uint32_t depth_bytes,
+                        const kos_g3d_options_t* options, kos_g3d_backend_info_t* info);
+
+/* The backend a context uses and why. After a device loss in auto mode it
+   says KOS_G3D_BACKEND_CPU, KOS_G3D_REASON_DEVICE_LOST. */
+int32_t kos_g3d_backend_info(const kos_g3d_context_t* ctx, kos_g3d_backend_info_t* info);
+
+/* A short English text for a KOS_G3D_REASON_* value ("no 3D device") */
+const char* kos_g3d_reason_text(uint32_t reason);
+
+/* Device loss. When the device stops working, the call that finds out
+   draws nothing and returns KOS_GFX_E_DEVICE_LOST. Then:
+   - KOS_G3D_MODE_AUTO: the context has moved to the CPU. The depth buffer
+     was cleared; what the frame drew before stays in the colour buffer.
+     Draw the frame again (from its kos_g3d_clear); it continues on the CPU.
+   - KOS_G3D_MODE_HARDWARE: every later clear and draw returns
+     KOS_GFX_E_DEVICE_LOST. Call kos_g3d_destroy; kos_g3d_init_ex can try
+     again. Setting matrices, culling or the texture never fails for it. */
 
 /* Forget the buffers and texture; the context can be initialised again.
    The library holds nothing else, so nothing leaks. */

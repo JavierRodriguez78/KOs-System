@@ -53,7 +53,7 @@ CHECK(OFF(kos_gfx_event_t, time_ms) == 28);
 /* Constants are part of the ABI too: values never change. */
 CHECK(KOS_GFX_OK == 0 && KOS_GFX_E_INVALID == -1 && KOS_GFX_E_UNAVAILABLE == -2 &&
       KOS_GFX_E_NO_MEMORY == -3 && KOS_GFX_E_LIMIT == -4 && KOS_GFX_E_HANDLE == -5 &&
-      KOS_GFX_E_UNSUPPORTED == -6);
+      KOS_GFX_E_UNSUPPORTED == -6 && KOS_GFX_E_DEVICE_LOST == -7);
 CHECK(KOS_GFX_FORMAT_XRGB8888 == 1u);
 CHECK(KOS_GFX_EVENT_KEY_DOWN == 1u && KOS_GFX_EVENT_KEY_UP == 2u &&
       KOS_GFX_EVENT_FOCUS_IN == 3u && KOS_GFX_EVENT_FOCUS_OUT == 4u &&

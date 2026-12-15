@@ -1,10 +1,17 @@
-// cube3d: a textured cube drawn by the CPU 3D renderer (<kos/gfx3d.h>) and
+// cube3d: a textured cube drawn by the 3D renderer (<kos/gfx3d.h>) and
 // shown with the graphics API (<kos/gfx.h>). It never touches the
 // framebuffer: every frame is rendered into the program's own buffer and
 // handed to kos_gfx_present.
 //
 //   cube3d                 320x240 window
 //   cube3d WIDTH HEIGHT    another size, up to 640x480
+//   --software             always the CPU renderer (to compare)
+//   --hardware             a 3D device or nothing: fails, with the reason,
+//                          when there is no usable one
+//
+// It prints which renderer draws and why ("CPU (auto: no 3D device)"), and
+// the window title says it too. Without an option a ready 3D device is
+// used and otherwise the CPU (kernel/docs/gfx3d.md#backends).
 //
 // Keys (while the window has the focus):
 //   arrows      turn the cube (held: 90 degrees per second)
@@ -85,11 +92,37 @@ static uint32_t parse(const char* s) {
 
 static const char* on_off(int v) { return v ? "on" : "off"; }
 
+static const char* mode_name(uint32_t m) {
+    return m == KOS_G3D_MODE_SOFTWARE ? "software" : m == KOS_G3D_MODE_HARDWARE ? "hardware" : "auto";
+}
+
+static const char* backend_name(uint32_t b) {
+    return b == KOS_G3D_BACKEND_DEVICE ? "3D device" : b == KOS_G3D_BACKEND_CPU ? "CPU" : "none";
+}
+
 int main(void) {
     uint32_t w = 320, h = 240;
-    if (kos_argc() > 2) {
-        w = parse((const char*)kos_argv(1));
-        h = parse((const char*)kos_argv(2));
+    kos_g3d_options_t opts = { sizeof opts, KOS_G3D_MODE_AUTO, 0 };
+    const char* size_args[2];
+    int sizes = 0;
+    for (int i = 1; i < kos_argc(); ++i) {
+        const char* a = (const char*)kos_argv(i);
+        if (strcmp(a, "--software") == 0) opts.mode = KOS_G3D_MODE_SOFTWARE;
+        else if (strcmp(a, "--hardware") == 0) opts.mode = KOS_G3D_MODE_HARDWARE;
+        else if (strcmp(a, "--auto") == 0) opts.mode = KOS_G3D_MODE_AUTO;
+        else if (sizes < 2) size_args[sizes++] = a;
+        else {
+            kos_printf("cube3d: usage: cube3d [WIDTH HEIGHT] [--software | --hardware]\n");
+            return 1;
+        }
+    }
+    if (sizes == 1) {
+        kos_printf("cube3d: give both WIDTH and HEIGHT\n");
+        return 1;
+    }
+    if (sizes == 2) {
+        w = parse(size_args[0]);
+        h = parse(size_args[1]);
         if (w < 64 || h < 64 || w > MAX_W || h > MAX_H) {
             kos_printf("cube3d: size must be from 64x64 to %ux%u\n", MAX_W, MAX_H);
             return 1;
@@ -102,6 +135,21 @@ int main(void) {
     }
     make_texture();
 
+    // Choose the renderer before opening the window: --hardware without a
+    // usable device stops here, with the reason
+    kos_g3d_target_t target = { g_color, w, h, w * 4 };
+    kos_g3d_backend_info_t info;
+    memset(&info, 0, sizeof info);
+    info.struct_size = sizeof info;
+    int32_t r = kos_g3d_init_ex(&g_ctx, &target, g_depth, KOS_G3D_DEPTH_BYTES(w, h), &opts, &info);
+    if (r != KOS_GFX_OK) {
+        kos_printf("cube3d: no renderer (%s mode): %s%s%s\n", mode_name(opts.mode),
+                   kos_g3d_reason_text(info.reason), info.device_name[0] ? ", device " : "", info.device_name);
+        return 1;
+    }
+    kos_printf("cube3d: renderer %s (%s: %s)%s%s\n", backend_name(info.backend), mode_name(opts.mode),
+               kos_g3d_reason_text(info.reason), info.device_name[0] ? ", device " : "", info.device_name);
+
     kos_gfx_window_desc_t d;
     memset(&d, 0, sizeof d);
     d.struct_size = sizeof d;
@@ -109,21 +157,21 @@ int main(void) {
     d.width = w;
     d.height = h;
     d.format = KOS_GFX_FORMAT_XRGB8888;
-    snprintf(d.title, sizeof d.title, "cube3d %ux%u", w, h);
+    snprintf(d.title, sizeof d.title, "cube3d %ux%u %s", w, h, info.backend == KOS_G3D_BACKEND_DEVICE ? "GPU" : "CPU");
     kos_gfx_window_t win;
-    int32_t r = kos_gfx_open(&d, &win);
+    r = kos_gfx_open(&d, &win);
     if (r == KOS_GFX_E_UNAVAILABLE) {
         kos_printf("cube3d: needs the graphical desktop (this is text mode)\n");
+        kos_g3d_destroy(&g_ctx);
         return 1;
     }
     if (r != KOS_GFX_OK) {
         kos_printf("cube3d: cannot open a window (error %d)\n", r);
+        kos_g3d_destroy(&g_ctx);
         return 1;
     }
 
-    kos_g3d_target_t target = { g_color, w, h, w * 4 };
     int depth_on = 1, cull_on = 0, texture_on = 1, spinning = 1, focused = 1;
-    kos_g3d_init(&g_ctx, &target, g_depth, KOS_G3D_DEPTH_BYTES(w, h));
     kos_g3d_set_cull(&g_ctx, KOS_G3D_CULL_NONE);
     const kos_g3d_texture_t tex = { g_texels, TEX, TEX, TEX * 4 };
     kos_g3d_set_texture(&g_ctx, &tex);
@@ -176,7 +224,12 @@ int main(void) {
                     break;
                 case 'd':
                     depth_on = !depth_on;          // a context without a depth buffer paints in order
-                    kos_g3d_init(&g_ctx, &target, depth_on ? g_depth : (uint32_t*)0, KOS_G3D_DEPTH_BYTES(w, h));
+                    if (kos_g3d_init_ex(&g_ctx, &target, depth_on ? g_depth : (uint32_t*)0,
+                                        KOS_G3D_DEPTH_BYTES(w, h), &opts, &info) != KOS_GFX_OK) {
+                        kos_printf("cube3d: renderer lost: %s\n", kos_g3d_reason_text(info.reason));
+                        quit = 1;
+                        break;
+                    }
                     kos_g3d_set_cull(&g_ctx, cull_on ? KOS_G3D_CULL_BACK : KOS_G3D_CULL_NONE);
                     kos_g3d_set_texture(&g_ctx, texture_on ? &tex : (const kos_g3d_texture_t*)0);
                     kos_g3d_set_projection(&g_ctx, &proj);
@@ -206,8 +259,18 @@ int main(void) {
         kos_g3d_set_model(&g_ctx, &model);
 
         const uint32_t t0 = kos_uptime_us();
-        kos_g3d_clear(&g_ctx, KOS_G3D_CLEAR_COLOR | KOS_G3D_CLEAR_DEPTH, KOS_GFX_RGB(16, 24, 40));
-        kos_g3d_draw_indexed(&g_ctx, k_cube, 24, g_indices, 36);
+        int32_t fr = kos_g3d_clear(&g_ctx, KOS_G3D_CLEAR_COLOR | KOS_G3D_CLEAR_DEPTH, KOS_GFX_RGB(16, 24, 40));
+        if (fr == KOS_GFX_OK) fr = kos_g3d_draw_indexed(&g_ctx, k_cube, 24, g_indices, 36);
+        if (fr == KOS_GFX_E_DEVICE_LOST) {
+            kos_g3d_backend_info(&g_ctx, &info);
+            if (info.backend != KOS_G3D_BACKEND_CPU) {          // hardware mode: nothing left to draw with
+                kos_printf("cube3d: 3D device lost\n");
+                break;
+            }
+            kos_printf("cube3d: 3D device lost, the CPU draws from now on\n");
+            kos_g3d_clear(&g_ctx, KOS_G3D_CLEAR_COLOR | KOS_G3D_CLEAR_DEPTH, KOS_GFX_RGB(16, 24, 40));
+            kos_g3d_draw_indexed(&g_ctx, k_cube, 24, g_indices, 36);
+        }
         const uint32_t t1 = kos_uptime_us();
         frame_border(w, h, focused ? KOS_GFX_RGB(32, 192, 64) : KOS_GFX_RGB(96, 96, 96));
         kos_gfx_present(win, &surface);

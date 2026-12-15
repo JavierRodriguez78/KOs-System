@@ -10,6 +10,7 @@
  * a fan of triangles. */
 
 #include "g3d_internal.h"
+#include "g3d_device.h"
 
 /* ------------------------------------------------------------------ clipping */
 
@@ -219,6 +220,28 @@ static void draw_triangle(kos_g3d_context_t* ctx, const g3d_raster_target_t* rt,
 
 static int initialised(const kos_g3d_context_t* ctx) { return ctx && ctx->magic == G3D_MAGIC; }
 
+/* A validated draw call, on the device: 1 if it went there (*rc is set) */
+static int on_device(kos_g3d_context_t* ctx, const kos_g3d_vertex_t* v, uint32_t vertex_count,
+                     const uint16_t* indices, uint32_t index_count, int32_t* rc) {
+    if (ctx->backend != KOS_G3D_BACKEND_DEVICE) return 0;
+    const g3d_device_t* dev = (const g3d_device_t*)ctx->device;
+    if (!dev) {                                     /* hardware mode, lost earlier */
+        *rc = KOS_GFX_E_DEVICE_LOST;
+        return 1;
+    }
+    update_mvp(ctx);
+    g3d_device_draw_t d;
+    d.mvp = &ctx->mvp;
+    d.cull = ctx->cull;
+    d.texture = ctx->texture;
+    d.vertices = v;
+    d.vertex_count = vertex_count;
+    d.indices = indices;
+    d.index_count = index_count;
+    *rc = g3d_device_result(ctx, dev->draw(ctx->device_handle, &d));
+    return 1;
+}
+
 static void raster_target(const kos_g3d_context_t* ctx, g3d_raster_target_t* rt) {
     rt->pixels = ctx->target.pixels;
     rt->width = ctx->target.width;
@@ -231,6 +254,8 @@ static void raster_target(const kos_g3d_context_t* ctx, g3d_raster_target_t* rt)
 int32_t kos_g3d_draw_triangles(kos_g3d_context_t* ctx, const kos_g3d_vertex_t* v, uint32_t count) {
     if (!initialised(ctx) || count % 3u || count > KOS_G3D_MAX_VERTICES || (count && !v))
         return KOS_GFX_E_INVALID;
+    int32_t rc;
+    if (on_device(ctx, v, count, 0, 0, &rc)) return rc;
     update_mvp(ctx);
     g3d_raster_target_t rt;
     raster_target(ctx, &rt);
@@ -245,6 +270,8 @@ int32_t kos_g3d_draw_indexed(kos_g3d_context_t* ctx, const kos_g3d_vertex_t* v, 
         return KOS_GFX_E_INVALID;
     for (uint32_t i = 0; i < index_count; ++i)    /* all checked first: a bad call draws nothing */
         if (indices[i] >= vertex_count) return KOS_GFX_E_INVALID;
+    int32_t rc;
+    if (on_device(ctx, v, vertex_count, indices, index_count, &rc)) return rc;
     update_mvp(ctx);
     g3d_raster_target_t rt;
     raster_target(ctx, &rt);
