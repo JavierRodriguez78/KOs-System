@@ -532,6 +532,57 @@ The checker was also run against wrong expectations and failed each one as
 it should: 450 Hz, 1200 ms, and a silent file. With the fw_cfg file but no
 HDA card, KOs logs `done FAILED` and keeps running.
 
+## Real hardware (#39, #40)
+
+**Status: blocked. No physical machine has been tested.** Sound on real
+hardware is not supported. #39 closed with this section as its documented
+block; #40 waits for a machine.
+
+KOs cannot yet run on a typical PC far enough to test sound. What stops it
+today:
+
+| What | Why it blocks |
+|---|---|
+| **Boot** | `mykernel.iso` boots through BIOS only: its El Torito catalogue has no EFI image. A UEFI-only machine needs CSM (legacy boot) turned on. |
+| **Disk** | Only an ATA/IDE driver exists, no AHCI. A SATA disk in AHCI mode, and a USB stick, are not seen, so the FAT32 disk with the programs, the users and the sounds is missing. |
+| **Keyboard and mouse** | USB supports UHCI only, not EHCI or xHCI. A USB keyboard works only if the firmware emulates PS/2. |
+| **Sound card** | The driver takes PCI class 04, subclass 03 (HD Audio). Many recent Intel laptops route sound through a DSP (SST/SOF) instead: that needs a different driver, not this one. |
+| **Codec quirks** | Codecs that need vendor verbs, coefficients or GPIO to power an amplifier get a route but stay silent (see "Output route"). |
+
+**What already works without a disk.** The kernel logs the controller, the
+codecs and the chosen route while it boots (see "What the log shows").
+`hdainfo` prints the same again from the shell. When nothing matches, the
+driver logs why and boot goes on:
+
+- no controller (checked in QEMU);
+- a controller with no codec (checked in QEMU);
+- a codec with no usable analog output (host test `test_hda_path`).
+
+**Choosing a machine (#39).** Look for one with all of these:
+
+- classic HD Audio: PCI class `0x0403`, with no SOF/SST DSP;
+- an analog line-out or headphone jack;
+- legacy BIOS boot, or UEFI with CSM;
+- SATA that can be set to IDE/compatibility mode;
+- a PS/2 keyboard, or a firmware that emulates one.
+
+Desktops from before about 2015 usually fit.
+
+**Testing on it (#40).**
+
+1. Write `mykernel.iso` to a CD or a USB stick (the ISO is hybrid).
+2. Boot it and note the `hda.*` and `codec` lines of the boot log.
+3. Copy `disk.img` to an IDE-mode disk. Then play a tone, a WAV, stop, and
+   play again, starting at a low volume.
+
+Record:
+
+- the PCI ID and the codec ID;
+- the quirks needed;
+- the exact step where it fails, if it does.
+
+Do not declare support for anything beyond that machine.
+
 ## Testing
 
 Host tests (with AddressSanitizer and UBSan):

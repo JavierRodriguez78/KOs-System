@@ -375,7 +375,7 @@ KOs-System/
 - [x] WAV playback from the disk (`playwav`), sound in Docker through the host's PulseAudio
 - [x] Ogg Vorbis playback (`playogg`)
 - [x] Music Player window, and mouse events for program windows
-- [ ] Sound on real hardware (#39, #40)
+- [ ] Sound on real hardware (#40); blocked until a machine is available, see [what stops it](kernel/docs/audio_hda.md#real-hardware-39-40)
 - [ ] User mode (ring 3) and memory protection between kernel and programs
 - [ ] Complete e1000 TX/RX and a TCP stack
 - [ ] Full USB stack
