@@ -32,6 +32,8 @@ X-KOS-Autostart=false
 
 KOs programs print to a terminal and read its keys, so they need
 `Terminal=true`; without a terminal their output is not shown.
+A program with a window of its own (`<kos/gfx.h>`) needs no terminal: the
+Music Player (`player.desktop`) uses `Terminal=false`.
 
 `builtin:` opens a window of the desktop itself:
 

@@ -1,0 +1,13 @@
+[Desktop Entry]
+Name=Music Player
+Comment=Play WAV and Ogg Vorbis files
+Exec=/bin/player.elf
+Icon=player.png
+Type=Application
+Terminal=false
+Categories=AudioVideo;
+
+X-KOS-Position=Center
+X-KOS-Autostart=false
+X-KOS-Category=Multimedia
+X-KOS-Priority=30

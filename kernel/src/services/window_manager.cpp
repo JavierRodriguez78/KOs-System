@@ -512,7 +512,9 @@ static void DispatchQueuedInputEvents() {
             ev.type == kos::input::EventType::MouseRelease) {
             bool onTitle = false;
             uint32_t hitWindow = 0;
-            if (kos::ui::HitTest(ev.mouse_data.x, ev.mouse_data.y, hitWindow, onTitle)) {
+            if (const uint32_t held = kos::ui::appgfx::MouseCapture()) {
+                targetWindow = held;            // a program window holds the mouse
+            } else if (kos::ui::HitTest(ev.mouse_data.x, ev.mouse_data.y, hitWindow, onTitle)) {
                 targetWindow = hitWindow;
             }
         }
