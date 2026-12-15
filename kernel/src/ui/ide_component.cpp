@@ -129,6 +129,7 @@ char g_elf[136];
 char g_args[96];
 char g_iobuf[kTextMax];
 kcc_project::Manifest g_project{}, g_project_candidate{};
+uint32_t g_project_session = 0;
 char g_manifest_buf[kcc_project::kManifestMax];
 kcc_tree::Tree g_tree;
 int g_tree_selected = kcc_tree::kRoot, g_tree_top = 0;
@@ -442,15 +443,18 @@ void make_elf_name() {
 // ------------------------------------------------------------------ build thread
 
 struct BuildJob {
-    volatile int state = 0;            // 0 idle, 1 running, 2 finished
+    int state = 0;            // 0 idle, 1 running, 2 finished
     char cmd[320];
     char cwd[128];
     char out[16 * 1024];
     int32_t rc = 0, code = 0;
-    bool run_after = false;
-    uint32_t gen = 0;
+    bool run_after = false, project = false;
+    uint32_t gen = 0, project_session = 0;
+    kcc_project::BuildPlan plan;
 };
 BuildJob g_job;
+int build_state() { return __atomic_load_n(&g_job.state, __ATOMIC_ACQUIRE); }
+void set_build_state(int state) { __atomic_store_n(&g_job.state, state, __ATOMIC_RELEASE); }
 
 void build_thread_entry() {
     // kcc runs in its own memory, beside the programs running in terminals
@@ -459,7 +463,7 @@ void build_thread_entry() {
     g_job.out[0] = 0;
     g_job.rc = kos::sys::RunCommand((const int8_t*)g_job.cmd, (int8_t*)g_job.out, sizeof(g_job.out), &code);
     g_job.code = code;
-    g_job.state = 2;
+    set_build_state(2);
     kos::ui::RequestRedraw();
 }
 
@@ -633,7 +637,7 @@ bool load_project_text(const char* path) {
 }
 
 void load_project(const char* path) {
-    if (g_job.state != 0) { say("Wait for the current build to finish", kErrText); return; }
+    if (build_state() != 0) { say("Wait for the current build to finish", kErrText); return; }
     auto* fs = kos::fs::g_fs_ptr;
     uint32_t size = 0;
     const auto* manifest_path = reinterpret_cast<const int8_t*>(path);
@@ -647,6 +651,7 @@ void load_project(const char* path) {
 
     if (!load_project_text(g_project_candidate.entry)) return;
     g_project = g_project_candidate;
+    ++g_project_session;
     g_tree.Reset(g_project);
     g_tree_selected = kcc_tree::kRoot;
     g_tree_top = 0;
@@ -658,6 +663,7 @@ void load_path(const char* path) {
     if (slen(path) >= sizeof(g_path)) { say("File path is too long", kErrText); return; }
     if (kcc_project::IsManifestPath(path)) { load_project(path); return; }
     g_project.path[0] = 0;
+    ++g_project_session;
     scopy(g_path, sizeof(g_path), path);
     int32_t n = kos::fs::g_fs_ptr ? kos::fs::g_fs_ptr->ReadFile((const int8_t*)g_path, (uint8_t*)g_iobuf, sizeof(g_iobuf)) : -1;
     if (n < 0) { set_text("", 0); say("New file: it is created when you save"); }
@@ -673,6 +679,7 @@ void new_document() {
     static const char kTemplate[] =
         "#include <stdio.h>\n\nint main(void) {\n    printf(\"Hello from KOs!\\n\");\n    return 0;\n}\n";
     g_project.path[0] = 0;
+    ++g_project_session;
     g_path[0] = 0;
     set_text(kTemplate, (int)sizeof(kTemplate) - 1);
     g_cur = g_ls[4] + 4;
@@ -825,40 +832,59 @@ bool tree_key(uint8_t c, const Layout& L) {
     return true;
 }
 
-bool project_build_unavailable() {
-    if (!g_project.path[0]) return false;
-    say("Project build and run are not available yet", kErrText);
-    return true;
-}
-
 void start_build(bool run_after) {
-    if (project_build_unavailable()) return;
-    if (g_job.state == 1) { say("A build is already running"); return; }
+    if (build_state() != 0) { say("A build is already running"); return; }
+    const bool project = g_project.path[0] != 0;
+    if (project) {
+        const auto* error = kcc_project::PlanBuild(g_project, run_after, g_job.plan);
+        if (error) { say(error, kErrText); return; }
+        auto* fs = kos::fs::g_fs_ptr;
+        if (run_after && (!fs || (g_job.plan.cwd[1] && !project_has_path(*fs, g_job.plan.cwd, true)))) {
+            say("Project run.cwd is not a directory", kErrText);
+            return;
+        }
+    }
+    const bool reopen = project && g_mod && kcc_project::IsManifestPath(g_path);
     if (g_mod || !g_path[0]) {
         if (!g_path[0]) { g_pending = run_after ? Pending::Run : Pending::None; start_prompt(Prompt::SaveAs, "/home/"); return; }
         if (!save_now()) return;
     }
-    make_elf_name();
-    scopy(g_job.cmd, sizeof(g_job.cmd), "kcc -o ");
-    sappend(g_job.cmd, sizeof(g_job.cmd), g_elf);
-    sappend(g_job.cmd, sizeof(g_job.cmd), " ");
-    sappend(g_job.cmd, sizeof(g_job.cmd), g_path);
-    base_dir(g_job.cwd, sizeof(g_job.cwd));
+    if (reopen) {
+        say("Manifest saved. Reopen it before compiling or running", kErrText);
+        return;
+    }
+    if (project) {
+        scopy(g_job.cmd, sizeof(g_job.cmd), g_job.plan.compile);
+        scopy(g_job.cwd, sizeof(g_job.cwd), g_project.root);
+    } else {
+        make_elf_name();
+        scopy(g_job.cmd, sizeof(g_job.cmd), "kcc -o ");
+        sappend(g_job.cmd, sizeof(g_job.cmd), g_elf);
+        sappend(g_job.cmd, sizeof(g_job.cmd), " ");
+        sappend(g_job.cmd, sizeof(g_job.cmd), g_path);
+        base_dir(g_job.cwd, sizeof(g_job.cwd));
+        scopy(g_job.plan.output, sizeof(g_job.plan.output), g_elf);
+    }
     g_job.run_after = run_after;
+    g_job.project = project;
+    g_job.project_session = g_project_session;
     g_job.gen = g_gen;
-    g_job.state = 1;
+    set_build_state(1);
     uint32_t tid = kos::process::ThreadManagerAPI::CreateSystemThread(
         (void*)build_thread_entry, kos::process::THREAD_SYSTEM_SERVICE, 32 * 1024,
         kos::process::PRIORITY_NORMAL, "ide-build");
-    if (!tid) { g_job.state = 0; say("Could not start the build", kErrText); return; }
+    if (!tid) { set_build_state(0); say("Could not start the build", kErrText); return; }
     say("Compiling...");
 }
 
-void launch_program() {
-    char dir[128]; base_dir(dir, sizeof(dir));
-    char cd[160] = "cd "; sappend(cd, sizeof(cd), dir);
-    char run[256]; scopy(run, sizeof(run), g_elf);
-    if (g_args[0]) { sappend(run, sizeof(run), " "); sappend(run, sizeof(run), g_args); }
+void launch_program(const kcc_project::BuildPlan* plan = nullptr) {
+    char dir[128], cd[160] = "cd ", run[256];
+    if (!plan) {
+        base_dir(dir, sizeof(dir));
+        sappend(cd, sizeof(cd), dir);
+        scopy(run, sizeof(run), g_elf);
+        if (g_args[0]) { sappend(run, sizeof(run), " "); sappend(run, sizeof(run), g_args); }
+    }
 
     kos::console::ThreadedShell* sh = nullptr;
     kos::gfx::WindowDesc d;
@@ -875,15 +901,21 @@ void launch_program() {
         sh = g_run_win ? kos::console::ThreadedShellAPI::ShellForWindow(g_run_win) : nullptr;
     }
     if (!sh) { say("Could not open a terminal to run the program", kErrText); return; }
-    sh->QueueCommand(cd);
-    sh->QueueCommand(run);
-    char m[160] = "Running "; sappend(m, sizeof(m), g_elf); sappend(m, sizeof(m), " in a terminal");
+    const bool queued = plan ? sh->QueueProgram(plan->run, plan->cwd)
+                             : (sh->QueueCommand(cd) && sh->QueueCommand(run));
+    if (!queued) { say("Could not queue the program in the terminal", kErrText); return; }
+    char m[160] = "Running ";
+    sappend(m, sizeof(m), plan ? plan->output : g_elf);
+    sappend(m, sizeof(m), " in a terminal");
     say(m);
 }
 
 void finish_build() {
+    // Switching documents within the same project does not retarget the job.
+    // Leaving the project (or changing a single-file target) drops its UI result and auto-run.
+    if (g_job.project_session != g_project_session || (!g_job.project && g_job.gen != g_gen)) return;
     g_out_len = 0;
-    for (; g_job.out[g_out_len] && g_out_len < (int)sizeof(g_out) - 1; ++g_out_len) g_out[g_out_len] = g_job.out[g_out_len];
+    for (; g_out_len < (int)sizeof(g_out) - 1 && g_job.out[g_out_len]; ++g_out_len) g_out[g_out_len] = g_job.out[g_out_len];
     g_out[g_out_len] = 0;
     if (g_job.rc == -1) { scopy(g_out, sizeof(g_out), "kcc was not found in /bin\n"); g_out_len = (int)slen(g_out); }
     index_output();
@@ -892,10 +924,10 @@ void finish_build() {
     g_panel_ok = (g_job.rc == 0 && g_job.code == 0);
     if (g_panel_ok) {
         scopy(g_panel_title, sizeof(g_panel_title), "Build OK: ");
-        sappend(g_panel_title, sizeof(g_panel_title), g_elf);
-        g_built_gen = g_job.gen;
+        sappend(g_panel_title, sizeof(g_panel_title), g_job.project ? g_job.plan.output : g_elf);
+        if (!g_job.project) g_built_gen = g_job.gen;
         say("");
-        if (g_job.run_after) launch_program();
+        if (g_job.run_after) launch_program(g_job.project ? &g_job.plan : nullptr);
     } else {
         scopy(g_panel_title, sizeof(g_panel_title), "Build failed");
         g_built_gen = 0;
@@ -905,10 +937,14 @@ void finish_build() {
 }
 
 void run_program() {
-    if (project_build_unavailable()) return;
-    if (g_job.state == 1) { say("A build is running"); return; }
-    if (!g_mod && g_path[0] && g_built_gen == g_gen) { launch_program(); return; }
+    if (build_state() != 0) { say("A build is running"); return; }
+    if (!g_project.path[0] && !g_mod && g_path[0] && g_built_gen == g_gen) { launch_program(); return; }
     start_build(true);
+}
+
+void prompt_run_args() {
+    if (g_project.path[0]) say("Set project arguments with run.arg in the manifest");
+    else start_prompt(Prompt::Args, g_args);
 }
 
 void cut_line() {
@@ -1053,7 +1089,7 @@ void button(Btn b) {
         case B_Save: save_now(); break;
         case B_Compile: start_build(false); break;
         case B_Run: run_program(); break;
-        case B_Args: start_prompt(Prompt::Args, g_args); break;
+        case B_Args: prompt_run_args(); break;
         case B_Tree: tree_visibility(); break;
         case B_Help: g_help = true; break;
         default: break;
@@ -1103,7 +1139,7 @@ bool edit_key(uint8_t c, const Layout& L) {
         case 0xE2: case 19: save_now(); break;                           // F2, Ctrl+S
         case 0xE3: case 15: start_prompt(Prompt::Open); break;         // F3, Ctrl+O
         case 0xE5: start_build(false); break;                            // F5
-        case 0xE6: start_prompt(Prompt::Args, g_args); break;            // F6
+        case 0xE6: prompt_run_args(); break;            // F6
         case 0xE7: case 14:                                              // F7, Ctrl+N
             if (!g_find[0]) start_prompt(Prompt::Find, "");
             else find_next(g_cur + 1);
@@ -1147,7 +1183,7 @@ void draw_help(const Layout& L) {
         "KOs IDE - write, compile and run C programs",
         "",
         "F5        Compile with kcc. Click an error to go to it",
-        "F9        Compile if needed and run in a terminal",
+        "F9        Run in a terminal; projects always rebuild",
         "F6        Arguments for the program",
         "F8        Next error          Esc    close the output",
         "Ctrl+S    Save                Ctrl+O Open",
@@ -1365,11 +1401,11 @@ void IdeComponent::Render() {
     } else {
         const char* m = g_msg;
         char busy[96];
-        if (g_job.state == 1) {
+        if (build_state() == 1) {
             scopy(busy, sizeof(busy), "Compiling...");
             m = busy;
         }
-        draw_text(L.cx + 6, sy, m, (g_job.state == 1) ? kMsgText : g_msg_color, (L.cw - 180) / kCharW);
+        draw_text(L.cx + 6, sy, m, (build_state() == 1) ? kMsgText : g_msg_color, (L.cw - 180) / kCharW);
         char pos[48] = "Ln ", num[12];
         utoa10((uint32_t)cl + 1, num); sappend(pos, sizeof(pos), num);
         sappend(pos, sizeof(pos), ", Col ");
@@ -1458,9 +1494,9 @@ bool IdeComponent::OnInputEvent(const input::InputEvent& ev) {
 }
 
 void IdeComponent::Service() {
-    if (g_job.state == 2) {
-        g_job.state = 0;
+    if (build_state() == 2) {
         finish_build();
+        set_build_state(0);
         invalidate();
     }
 }
