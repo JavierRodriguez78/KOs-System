@@ -19,7 +19,7 @@ Layers, from the hardware up:
 | Controller driver (Intel HDA, #29–#32) | PCI, MMIO registers, codec verbs, DMA descriptors, interrupts |
 | PCM service (#34–#36) | streams, queues, mixing, volume, format conversion |
 | `<kos/audio.h>` | handles, frames, formats: nothing below |
-| Programs | samples; file formats are theirs: WAV in [`playwav`](playwav.md) (#37), compressed music (#38) |
+| Programs | samples; file formats are theirs: WAV in [`playwav`](playwav.md) (#37), Ogg Vorbis in [`playogg`](playogg.md) (#38) |
 
 The kernel never parses music files.
 

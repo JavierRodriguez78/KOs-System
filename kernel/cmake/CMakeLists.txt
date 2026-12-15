@@ -181,6 +181,17 @@ target_include_directories(gfx3d PRIVATE ${KOS_INCLUDE_DIR} ${KOS_ROOT_DIR}/libg
 target_compile_options(gfx3d PRIVATE -std=c11 -O2 -Wall -Wextra -Werror
     -m32 -march=i386 -mno-sse -mno-mmx -mno-sse2 -ffreestanding -fno-builtin -fno-stack-protector)
 
+# Ogg Vorbis decoder of playogg (#38): stb_vorbis (public domain, unmodified)
+# behind application/ogg/vorbis_dec.c. Built without the host's libc: the
+# shim headers give it memcpy & co. (KOs's libc), x87 math and a heapsort.
+# Floating point is safe in programs since #84 (the FPU is saved per thread).
+add_library(vorbis_dec OBJECT ${KOS_ROOT_DIR}/application/ogg/vorbis_dec.c)
+target_compile_definitions(vorbis_dec PRIVATE KOS_OGG_SHIM=1)
+target_compile_options(vorbis_dec PRIVATE -std=c11 -O2 -nostdinc
+    -I${KOS_ROOT_DIR}/application/ogg/shim
+    -m32 -march=i386 -mno-sse -mno-mmx -mno-sse2 -ffreestanding -fno-builtin -fno-stack-protector
+    -fno-pic -w)
+
 # Its tests run on the build machine, no QEMU, with the address and
 # undefined-behaviour sanitizers (a division by zero or an overflow fails):
 #   cmake --build <build> --target gfx3d_tests
@@ -209,6 +220,15 @@ add_custom_target(wav_tests
             ${KOS_ROOT_DIR}/tests/wav/test_wav_parse.c -o ${CMAKE_BINARY_DIR}/wav_test_parse
     COMMAND ${CMAKE_BINARY_DIR}/wav_test_parse
     COMMENT "Building and running the WAV parser host tests"
+    VERBATIM)
+# The Ogg Vorbis decoder of playogg (#38): the test tune decoded page by page
+# against stb_vorbis on the whole file, cut and damaged files, x87 math
+add_custom_target(ogg_tests
+    COMMAND cc -std=c11 -O1 -g -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all -w
+            ${KOS_ROOT_DIR}/tests/ogg/test_vorbis_dec.c -lm -o ${CMAKE_BINARY_DIR}/ogg_test_decoder
+    COMMAND ${CMAKE_BINARY_DIR}/ogg_test_decoder ${KOS_ROOT_DIR}/../disk/usr/share/sounds/faro.ogg 1152000
+            ${KOS_ROOT_DIR}/tests/ogg/short.ogg 96000
+    COMMENT "Building and running the Ogg Vorbis decoder host tests"
     VERBATIM)
 add_custom_target(hda_tests
     COMMAND c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/hda/test_hda_reset.cpp
@@ -255,10 +275,16 @@ add_custom_target(gfx3d_tests
 )
 
 function(add_app NAME)
-    # C apps by default. add_app(NAME GFX3D) also links libgfx3d.
+    # C apps by default. add_app(NAME GFX3D) also links libgfx3d,
+    # add_app(NAME VORBIS) the Ogg Vorbis decoder.
     set(EXTRA_OBJS "")
+    set(EXTRA_TARGETS "")
     if("GFX3D" IN_LIST ARGN)
         set(EXTRA_OBJS $<TARGET_OBJECTS:gfx3d>)
+    endif()
+    if("VORBIS" IN_LIST ARGN)
+        set(EXTRA_OBJS $<TARGET_OBJECTS:vorbis_dec>)
+        set(EXTRA_TARGETS vorbis_dec)
     endif()
     add_library(${NAME}_obj OBJECT ${KOS_ROOT_DIR}/application/${NAME}.c)
     target_include_directories(${NAME}_obj PRIVATE ${KOS_INCLUDE_DIR} ${KOS_ROOT_DIR}/application)
@@ -269,7 +295,7 @@ function(add_app NAME)
         OUTPUT ${APP_ELF}
         COMMAND ${CMAKE_COMMAND} -E make_directory ${KOS_ROOT_DIR}/../disk/bin
         COMMAND ld -melf_i386 -e main -Ttext 0x01000000 -o ${APP_ELF} $<TARGET_OBJECTS:${NAME}_obj> ${EXTRA_OBJS} $<TARGET_OBJECTS:app_support_objs>
-        DEPENDS ${NAME}_obj app_support_objs $<TARGET_OBJECTS:${NAME}_obj> ${EXTRA_OBJS} $<TARGET_OBJECTS:app_support_objs>
+        DEPENDS ${NAME}_obj app_support_objs ${EXTRA_TARGETS} $<TARGET_OBJECTS:${NAME}_obj> ${EXTRA_OBJS} $<TARGET_OBJECTS:app_support_objs>
         VERBATIM
         COMMAND_EXPAND_LISTS
     )
@@ -324,6 +350,7 @@ add_app(gfxtest)
 add_app(audiodemo)
 add_app(playwav)
 add_app(fputest)
+add_app(playogg VORBIS)
 add_app(gfxdemo)
 add_app(cube3d GFX3D)
 
@@ -360,7 +387,7 @@ add_app(ss)
 add_app(sshd)
 
 # Convenience aggregate
-add_custom_target(apps DEPENDS hello.elf echo.elf ls.elf mkdir.elf memtest.elf pwd.elf cd.elf free.elf lshw.elf clear.elf init.elf cat.elf top.elf ping.elf traceroute.elf reboot.elf date.elf shutdown.elf mv.elf tree.elf process_monitor_app.elf hardware_info_app.elf lscpu.elf kcursers_demo.elf ifconfig.elf ss.elf sshd.elf smpbench.elf rm.elf kcc.elf ide.elf gfxtest.elf gfxdemo.elf cube3d.elf audiodemo.elf playwav.elf fputest.elf)
+add_custom_target(apps DEPENDS hello.elf echo.elf ls.elf mkdir.elf memtest.elf pwd.elf cd.elf free.elf lshw.elf clear.elf init.elf cat.elf top.elf ping.elf traceroute.elf reboot.elf date.elf shutdown.elf mv.elf tree.elf process_monitor_app.elf hardware_info_app.elf lscpu.elf kcursers_demo.elf ifconfig.elf ss.elf sshd.elf smpbench.elf rm.elf kcc.elf ide.elf gfxtest.elf gfxdemo.elf cube3d.elf audiodemo.elf playwav.elf fputest.elf playogg.elf)
 
 # Ensure apps are built before kernel
 add_dependencies(kernel_bin apps)
