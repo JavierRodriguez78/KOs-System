@@ -57,6 +57,7 @@ typedef uint32_t kos_gfx_window_t;
 #define KOS_GFX_E_LIMIT        (-4)  /* too many windows for this process or the desktop */
 #define KOS_GFX_E_HANDLE       (-5)  /* stale handle, or a window of another process */
 #define KOS_GFX_E_UNSUPPORTED  (-6)  /* unknown pixel format, ABI version or flag */
+#define KOS_GFX_E_DEVICE_LOST  (-7)  /* <kos/gfx3d.h>: the 3D device stopped working */
 
 /* ---- Limits ------------------------------------------------------------- */
 

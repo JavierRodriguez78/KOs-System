@@ -1,6 +1,7 @@
 /* Context of libgfx3d: buffers, state and clearing (see <kos/gfx3d.h>). */
 
 #include "g3d_internal.h"
+#include "g3d_device.h"
 
 static int initialised(const kos_g3d_context_t* ctx) { return ctx && ctx->magic == G3D_MAGIC; }
 
@@ -12,7 +13,7 @@ int32_t g3d_check_target(const kos_g3d_target_t* t) {
     return KOS_GFX_OK;
 }
 
-int32_t kos_g3d_init(kos_g3d_context_t* ctx, const kos_g3d_target_t* target,
+int32_t g3d_init_cpu(kos_g3d_context_t* ctx, const kos_g3d_target_t* target,
                      uint32_t* depth, uint32_t depth_bytes) {
     if (!ctx) return KOS_GFX_E_INVALID;
     if (g3d_check_target(target) != KOS_GFX_OK) return KOS_GFX_E_INVALID;
@@ -20,6 +21,7 @@ int32_t kos_g3d_init(kos_g3d_context_t* ctx, const kos_g3d_target_t* target,
         if (((uintptr_t)depth & 3u) || depth_bytes < KOS_G3D_DEPTH_BYTES(target->width, target->height))
             return KOS_GFX_E_INVALID;
     }
+    if (initialised(ctx)) g3d_device_release(ctx);     /* init again without destroy */
     uint8_t* p = (uint8_t*)ctx;
     for (uint32_t i = 0; i < sizeof *ctx; ++i) p[i] = 0;
     ctx->target = *target;
@@ -30,12 +32,13 @@ int32_t kos_g3d_init(kos_g3d_context_t* ctx, const kos_g3d_target_t* target,
     kos_g3d_mat4_identity(&ctx->projection);
     kos_g3d_mat4_identity(&ctx->mvp);
     ctx->magic = G3D_MAGIC;
-    if (depth) kos_g3d_clear(ctx, KOS_G3D_CLEAR_DEPTH, 0);    /* the first frame starts clear */
+    if (depth) g3d_clear_cpu(ctx, KOS_G3D_CLEAR_DEPTH, 0);    /* the first frame starts clear */
     return KOS_GFX_OK;
 }
 
 void kos_g3d_destroy(kos_g3d_context_t* ctx) {
     if (!ctx) return;
+    if (initialised(ctx)) g3d_device_release(ctx);
     uint8_t* p = (uint8_t*)ctx;
     for (uint32_t i = 0; i < sizeof *ctx; ++i) p[i] = 0;    /* magic too: unusable until init */
 }
@@ -43,6 +46,16 @@ void kos_g3d_destroy(kos_g3d_context_t* ctx) {
 int32_t kos_g3d_clear(kos_g3d_context_t* ctx, uint32_t flags, uint32_t color) {
     if (!initialised(ctx)) return KOS_GFX_E_INVALID;
     if (flags & ~(KOS_G3D_CLEAR_COLOR | KOS_G3D_CLEAR_DEPTH)) return KOS_GFX_E_UNSUPPORTED;
+    if (ctx->backend == KOS_G3D_BACKEND_DEVICE) {
+        const g3d_device_t* dev = (const g3d_device_t*)ctx->device;
+        if (!dev) return KOS_GFX_E_DEVICE_LOST;           /* hardware mode, lost earlier */
+        return g3d_device_result(ctx, dev->clear(ctx->device_handle, flags, color & 0x00FFFFFFu));
+    }
+    g3d_clear_cpu(ctx, flags, color);
+    return KOS_GFX_OK;
+}
+
+void g3d_clear_cpu(kos_g3d_context_t* ctx, uint32_t flags, uint32_t color) {
     const kos_g3d_target_t* t = &ctx->target;
     if (flags & KOS_G3D_CLEAR_COLOR) {
         color &= 0x00FFFFFFu;
@@ -56,7 +69,6 @@ int32_t kos_g3d_clear(kos_g3d_context_t* ctx, uint32_t flags, uint32_t color) {
         const uint32_t n = t->width * t->height;
         for (uint32_t i = 0; i < n; ++i) ctx->depth[i] = G3D_DEPTH_CLEAR;    /* farther than anything */
     }
-    return KOS_GFX_OK;
 }
 
 int32_t kos_g3d_set_model(kos_g3d_context_t* ctx, const kos_g3d_mat4_t* m) {

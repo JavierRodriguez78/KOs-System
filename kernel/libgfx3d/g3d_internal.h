@@ -132,4 +132,23 @@ int64_t g3d_div64(int64_t n, int64_t d);
 /* Shared by the library: checks a target description. */
 int32_t g3d_check_target(const kos_g3d_target_t* t);
 
+/* ---- Backends (context.c, backend.c) ----------------------------------- */
+
+#if defined(__i386__)
+/* Programs and the kernel's copy (for kcc programs) share this layout */
+_Static_assert(sizeof(kos_g3d_context_t) == 320, "kos_g3d_context_t changed size");
+#endif
+
+/* kos_g3d_init's checks and set-up of the CPU state, no backend chosen.
+   An initialised context's device is released first. */
+int32_t g3d_init_cpu(kos_g3d_context_t* ctx, const kos_g3d_target_t* target,
+                     uint32_t* depth, uint32_t depth_bytes);
+/* The CPU's clear, flags already checked */
+void g3d_clear_cpu(kos_g3d_context_t* ctx, uint32_t flags, uint32_t color);
+/* Close the context's device context, if it has one */
+void g3d_device_release(kos_g3d_context_t* ctx);
+/* A device call's result. KOS_GFX_E_DEVICE_LOST releases the device and,
+   in auto mode, moves the context to the CPU; it is returned as is. */
+int32_t g3d_device_result(kos_g3d_context_t* ctx, int32_t rc);
+
 #endif
