@@ -46,6 +46,7 @@ namespace kos {
                         * @brief Send a packet using TX ring
                         */
                         bool tx_send(const uint8_t* data, uint32_t len);
+                        bool set_mac_address(const uint8_t mac[6]);
                         
                         /*
                         * @brief Poll for received packets
@@ -79,7 +80,7 @@ namespace kos {
                         /*
                         * @brief Read MAC address from device
                         */
-                        void read_mac_address();
+                        void read_mac_address(uint8_t mac[6]);
                         
                         /*
                         * @brief Log the E1000 device information.

@@ -17,6 +17,8 @@ namespace stack {
 
 // Configure the interface and hook the NIC receive path. Safe to call again.
 void Init(uint32_t ip, uint32_t mask, uint32_t gateway, uint32_t dns);
+bool ChangeLinkMac(const uint8_t mac[6], bool unconfigure_ip);
+void AnnounceAddress();
 
 // True once Init ran and a NIC can transmit.
 bool IsReady();

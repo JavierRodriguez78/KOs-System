@@ -167,19 +167,21 @@ void NetworkManagerService::writeStateFiles() {
     const int8_t* ipPath = (const int8_t*)"/var/run/net/if0.addr";
     const int8_t* gwPath = (const int8_t*)"/var/run/net/gw";
     const int8_t* dnsPath = (const int8_t*)"/var/run/net/dns";
-    // Write content (each followed by \n)
-    if (cfg_.ip[0])  { fs->WriteFile(ipPath,  (const uint8_t*)cfg_.ip,  kos::lib::String::strlen((const int8_t*)cfg_.ip)); fs->WriteFile(ipPath, (const uint8_t*)"\n", 1); }
-    if (cfg_.gw[0])  { fs->WriteFile(gwPath,  (const uint8_t*)cfg_.gw,  kos::lib::String::strlen((const int8_t*)cfg_.gw)); fs->WriteFile(gwPath, (const uint8_t*)"\n", 1); }
-    if (cfg_.dns[0]) { fs->WriteFile(dnsPath, (const uint8_t*)cfg_.dns, kos::lib::String::strlen((const int8_t*)cfg_.dns)); fs->WriteFile(dnsPath,(const uint8_t*)"\n", 1); }
-
-    // Also create a minimal resolv.conf
-    const int8_t* resolv = (const int8_t*)"/etc/resolv.conf";
-    if (cfg_.dns[0]) {
-        const char* head = "nameserver ";
-        fs->WriteFile(resolv, (const uint8_t*)head, (uint32_t)kos::lib::String::strlen((const int8_t*)head));
-        fs->WriteFile(resolv, (const uint8_t*)cfg_.dns, (uint32_t)kos::lib::String::strlen((const int8_t*)cfg_.dns));
-        fs->WriteFile(resolv, (const uint8_t*)"\n", 1);
-    }
+    // Replace these generated files rather than appending each DHCP lease.
+    auto write_line = [fs](const int8_t* path, const char* prefix, const char* value) {
+        char buf[64];
+        uint32_t n = 0;
+        fs->Remove(path);
+        if (!value[0]) return;
+        for (; *prefix && n + 1 < sizeof(buf); ++prefix) buf[n++] = *prefix;
+        for (; *value && n + 1 < sizeof(buf); ++value) buf[n++] = *value;
+        buf[n++] = '\n';
+        fs->WriteFile(path, reinterpret_cast<const uint8_t*>(buf), n);
+    };
+    write_line(ipPath, "", cfg_.ip);
+    write_line(gwPath, "", cfg_.gw);
+    write_line(dnsPath, "", cfg_.dns);
+    write_line((const int8_t*)"/etc/resolv.conf", "nameserver ", cfg_.dns);
 }
 
 bool NetworkManagerService::Start() {
@@ -187,11 +189,12 @@ bool NetworkManagerService::Start() {
     loadConfig();
     // DHCP: ask the network; without an answer fall back to QEMU user-mode defaults.
     bool leased = false;
-    if (cfg_.mode[0] == 0 || String::strcmp((const uint8_t*)cfg_.mode, (const uint8_t*)"dhcp") == 0)
-        leased = runDhcp();
+    dhcp_configured_ = cfg_.mode[0] == 0 ||
+        String::strcmp((const uint8_t*)cfg_.mode, (const uint8_t*)"dhcp") == 0;
+    if (dhcp_configured_) leased = runDhcp();
     tryDhcpStub();
-    if (!leased && String::strcmp((const uint8_t*)cfg_.mode, (const uint8_t*)"dhcp") == 0)
-        String::strncpy((int8_t*)cfg_.mode, (const int8_t*)"default", sizeof(cfg_.mode)-1);
+    if (!leased && dhcp_configured_)
+        String::strncpy((int8_t*)cfg_.mode, (const int8_t*)"default", sizeof(cfg_.mode));
     // If still missing configuration, apply a simple static default suitable for bridged networks
     if (cfg_.ip[0] == 0 || cfg_.mask[0] == 0 || cfg_.gw[0] == 0) {
         kos::lib::String::strncpy((int8_t*)cfg_.ip,   (const int8_t*)"192.168.1.50", sizeof(cfg_.ip)-1);
@@ -207,6 +210,15 @@ bool NetworkManagerService::Start() {
     logConfig("NetworkManager: configured");
     writeStateFiles();
 
+    publishConfig();
+
+    // Worker thread: NIC polling and the public address lookup. Before
+    // multitasking the kernel calls StartWorker() later.
+    StartWorker();
+    return true;
+}
+
+void NetworkManagerService::publishConfig() {
     // Publish config into in-kernel IPv4 stub so future stack can read it
     Config ipcfg{};
     String::strncpy((int8_t*)ipcfg.ip,   (const int8_t*)cfg_.ip,   sizeof(ipcfg.ip)-1);
@@ -224,35 +236,14 @@ bool NetworkManagerService::Start() {
     SetConfig(ipcfg);
 
     // Publish a minimal interface state for eth0
-    Interface ifc{};
+    Interface ifc = GetInterface();
     kos::lib::String::strncpy((int8_t*)ifc.name, (const int8_t*)cfg_.ifname, sizeof(ifc.name)-1);
-    // Try to read MAC from NIC layer if available
-    {
-        uint8_t macb[6];
-        if (kos_nic_get_mac(macb)) {
-            char macstr[18];
-            // Manually format MAC as xx:xx:xx:xx:xx:xx
-            const char hexchars[] = "0123456789abcdef";
-            int pos = 0;
-            for (int i = 0; i < 6; ++i) {
-                uint8_t b = macb[i];
-                macstr[pos++] = hexchars[(b >> 4) & 0xF];
-                macstr[pos++] = hexchars[b & 0xF];
-                if (i != 5) macstr[pos++] = ':';
-            }
-            macstr[pos] = '\0';
-            kos::lib::String::strncpy((int8_t*)ifc.mac, (const int8_t*)macstr, sizeof(ifc.mac)-1);
-        } else {
-            kos::lib::String::strncpy((int8_t*)ifc.mac, (const int8_t*)"00:00:00:00:00:00", sizeof(ifc.mac)-1);
-        }
-    }
+    uint8_t mac[6]{};
+    kos_nic_get_mac(mac);
+    kos_nic_format_mac(mac, ifc.mac);
     ifc.mtu = 1500;
-    ifc.up = true;        // configuration applied
-    ifc.running = true;   // mark running once NIC is present; will reflect link later
-    ifc.rx_packets = 0;
-    ifc.rx_bytes = 0;
-    ifc.tx_packets = 0;
-    ifc.tx_bytes = 0;
+    ifc.up = cfg_.ip[0] != 0;
+    ifc.running = kos_nic_get_mac(mac);
     SetInterface(ifc);
 
     // Bring up the IPv4 stack (ARP/IP/ICMP/UDP/DNS) on the active NIC.
@@ -260,10 +251,48 @@ bool NetworkManagerService::Start() {
                           parse_ipv4_be(cfg_.gw), parse_ipv4_be(cfg_.dns));
     Logger::LogStatus("NetworkManager: IPv4 stack ready", kos::net::stack::IsReady());
 
-    // Worker thread: NIC polling and the public address lookup. Before
-    // multitasking the kernel calls StartWorker() later.
-    StartWorker();
-    return true;
+}
+
+const char* NetworkManagerService::ChangeMac(const uint8_t mac[6]) {
+    auto* self = s_self;
+    if (!self) return "Enable the NETWORK service first.";
+    static bool busy = false;
+    if (__atomic_exchange_n(&busy, true, __ATOMIC_ACQUIRE)) return "A MAC change is already running.";
+    struct Release { bool& busy; ~Release() { __atomic_store_n(&busy, false, __ATOMIC_RELEASE); } } release{busy};
+
+    uint8_t previous[6];
+    if (!kos_nic_get_mac(previous)) return "No supported Ethernet adapter.";
+    bool same = true;
+    for (int i = 0; i < 6; ++i) if (mac[i] != previous[i]) same = false;
+    if (same) return nullptr;
+
+    const auto old = self->cfg_;
+    const bool dynamic = self->dhcp_configured_;
+    if (!kos::net::stack::ChangeLinkMac(mac, dynamic)) return "The adapter could not apply the MAC.";
+    if (dynamic) {
+        auto cfg = GetInterface();
+        cfg.up = false;
+        SetInterface(cfg);
+        self->cfg_.ip[0] = self->cfg_.gw[0] = 0;
+        if (!self->runDhcp()) {
+            if (!kos::net::stack::ChangeLinkMac(previous, true)) {
+                // Do not publish the old address under a different MAC.
+                self->cfg_.mask[0] = self->cfg_.dns[0] = 0;
+                self->publishConfig();
+                self->writeStateFiles();
+                return "DHCP failed and the adapter could not restore the previous MAC.";
+            }
+            self->cfg_ = old;
+            self->publishConfig();
+            kos::net::stack::AnnounceAddress();
+            return "DHCP did not respond; the previous MAC and IP were restored.";
+        }
+        String::strncpy((int8_t*)self->cfg_.mode, (const int8_t*)"dhcp", sizeof(self->cfg_.mode)-1);
+    }
+    self->publishConfig();
+    self->writeStateFiles();
+    kos::net::stack::AnnounceAddress();
+    return nullptr;
 }
 
 // Static members
