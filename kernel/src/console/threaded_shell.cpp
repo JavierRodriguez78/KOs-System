@@ -1,3 +1,4 @@
+#include <lib/sysapi.hpp>
 #include <console/threaded_shell.hpp>
 #include <drivers/audio/hda/hda_driver.hpp>
 #include <graphics/terminal.hpp>
@@ -185,6 +186,7 @@ void ThreadedShell::WaitForInput() {
     // Reset input state for new command
     input_buffer_pos = 0;
     input_ready = false;
+    launch_cwd[0] = 0;
     
     // Clear input buffer
     for (int i = 0; i < SHELL_BUFFER_SIZE; i++) {
@@ -193,13 +195,19 @@ void ThreadedShell::WaitForInput() {
     
     // Wait for input to be ready (set by OnKeyPressed when Enter is pressed)
     while (!input_ready) {
-        if (queued_head != queued_tail) {          // a line queued by the system
-            const char* q = queued[queued_head % kQueueLines];
+        const uint32_t head = __atomic_load_n(&queued_head, __ATOMIC_RELAXED);
+        if (head != __atomic_load_n(&queued_tail, __ATOMIC_ACQUIRE)) {
+            const auto& job = queued[head % kQueueLines];
+            const char* q = job.text;
+            for (uint32_t i = 0; i < sizeof(launch_cwd); ++i) {
+                launch_cwd[i] = job.cwd[i];
+                if (!launch_cwd[i]) break;
+            }
             uint32_t n = 0;
             while (q[n] && n < SHELL_BUFFER_SIZE - 1) { input_buffer[n] = q[n]; ++n; }
             input_buffer[n] = 0;
             input_buffer_pos = n;
-            queued_head = queued_head + 1;
+            __atomic_store_n(&queued_head, head + 1, __ATOMIC_RELEASE);
             TTY::Write(input_buffer);
             TTY::Write("\n");
             input_ready = true;
@@ -215,12 +223,29 @@ void ThreadedShell::WaitForInput() {
 }
 
 bool ThreadedShell::QueueCommand(const char* line) {
-    if (!line || queued_tail - queued_head >= kQueueLines) return false;
-    char* dst = queued[queued_tail % kQueueLines];
-    uint32_t i = 0;
-    for (; line[i] && i + 1 < sizeof(queued[0]); ++i) dst[i] = line[i];
-    dst[i] = 0;
-    queued_tail = queued_tail + 1;
+    return Enqueue(line, "");
+}
+
+bool ThreadedShell::QueueProgram(const char* line, const char* working_dir) {
+    if (!line || line[0] != '/' || !working_dir || working_dir[0] != '/') return false;
+    return Enqueue(line, working_dir);
+}
+
+bool ThreadedShell::Enqueue(const char* line, const char* working_dir) {
+    if (!line) return false;
+    // The window manager and IDE submit on the UI thread; the shell consumes.
+    const uint32_t tail = __atomic_load_n(&queued_tail, __ATOMIC_RELAXED);
+    if (tail - __atomic_load_n(&queued_head, __ATOMIC_ACQUIRE) >= kQueueLines) return false;
+    auto& dst = queued[tail % kQueueLines];
+    auto copy = [](char* out, uint32_t capacity, const char* in) {
+        uint32_t i = 0;
+        for (; in[i] && i + 1 < capacity; ++i) out[i] = in[i];
+        out[i] = 0;
+        return !in[i];
+    };
+    if (!copy(dst.text, sizeof(dst.text), line) || !copy(dst.cwd, sizeof(dst.cwd), working_dir))
+        return false;
+    __atomic_store_n(&queued_tail, tail + 1, __ATOMIC_RELEASE);
     return true;
 }
 
@@ -230,7 +255,14 @@ void ThreadedShell::ExecuteCommand() {
     // at the same time. The shell thread's own API page holds its directory.
     running_command = true;
     kos::sys::SetCwd((const int8_t*)cwd);
-    RunCommandLine();
+    if (launch_cwd[0]) {
+        if (kos::sys::table()->chdir((const int8_t*)launch_cwd) != 0)
+            TTY::Write("Cannot enter the project working directory\n");
+        else if (kos::sys::RunCommand((const int8_t*)input_buffer, nullptr, 0, nullptr) != 0)
+            TTY::Write("Cannot load the project ELF\n");
+    } else {
+        RunCommandLine();
+    }
     // cd changes the directory in this thread's API page: keep it as the shell's
     const int8_t* now = kos::sys::table()->cwd;
     if (now && now[0]) {

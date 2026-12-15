@@ -30,8 +30,11 @@ namespace kos {
             char cwd[128];                         // this shell's working directory
             // Command lines to run as if typed (e.g. a program started by the IDE)
             static constexpr int kQueueLines = 4;
-            char queued[kQueueLines][160];
-            volatile int queued_head = 0, queued_tail = 0;
+            struct QueuedLine { char text[160], cwd[128]; };
+            QueuedLine queued[kQueueLines];
+            char launch_cwd[128]{}; // Nonempty only for an IDE project launch.
+            uint32_t queued_head = 0, queued_tail = 0;
+            bool Enqueue(const char* line, const char* working_dir);
             
             // Internal methods
             void ShowWelcome();
@@ -64,6 +67,8 @@ namespace kos {
             // Run line as if the user typed it, after the lines already queued.
             // Returns false if the queue is full.
             bool QueueCommand(const char* line);
+            // Queue directory and ELF command together; a failed chdir never runs the ELF.
+            bool QueueProgram(const char* line, const char* working_dir);
             // True while a command runs: keys then belong to the program
             bool IsRunningCommand() const { return running_command; }
             

@@ -81,6 +81,38 @@ bool IsManifestPath(const char* path) {
     return path && Extension({path, Length(path)}, "kcc");
 }
 
+const char* PlanBuild(const Manifest& project, bool run_after, BuildPlan& out) {
+    auto append = [](char* dst, uint32_t capacity, const char* text) {
+        const auto n = Length(dst);
+        return Copy(dst + n, capacity - n, {text, Length(text)});
+    };
+    out.compile[0] = out.run[0] = 0;
+    if (!append(out.compile, sizeof(out.compile), "/bin/kcc.elf -o ") ||
+        !append(out.compile, sizeof(out.compile), project.output) ||
+        !append(out.compile, sizeof(out.compile), " ") ||
+        !append(out.compile, sizeof(out.compile), project.entry))
+        return "Project compile command exceeds 255 bytes";
+    Copy(out.output, sizeof(out.output), {project.output, Length(project.output)});
+    Copy(out.cwd, sizeof(out.cwd), {project.cwd, Length(project.cwd)});
+    if (!run_after) return nullptr;
+
+    if (!append(out.run, sizeof(out.run), project.output))
+        return "Project run command exceeds 127 bytes";
+    for (uint32_t i = 0; i < project.arg_count; ++i) {
+        bool quote = false;
+        for (const char* p = project.args[i]; *p; ++p) {
+            if (*p == '"' || *p == '\t') return "run.arg cannot contain quotes or tabs";
+            if (*p == ' ') quote = true;
+        }
+        // RunCommand removes double quotes while preserving spaces inside them.
+        if (!append(out.run, sizeof(out.run), quote ? " \"" : " ") ||
+            !append(out.run, sizeof(out.run), project.args[i]) ||
+            (quote && !append(out.run, sizeof(out.run), "\"")))
+            return "Project run command exceeds 127 bytes";
+    }
+    return nullptr;
+}
+
 Result Parse(const char* path, const char* data, uint32_t size, Manifest& out) {
     const uint32_t length = Length(path);
     if (length < 2 || length >= kPathSize || path[0] != '/' || !IsManifestPath(path) ||

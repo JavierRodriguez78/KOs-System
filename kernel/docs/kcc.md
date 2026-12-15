@@ -112,10 +112,21 @@ asset=faro-art.bmp
   scrollbar pages it without moving the editor. Text files open in the same
   document slot, with the usual save/discard/cancel prompt. Binary assets
   show their name and size in the status bar without replacing the document.
-- Editing the manifest text doesn't change the active project immediately;
-  reopen the manifest to load its new settings. Project-target F5/F9 and
-  cross-file diagnostics follow separately. Single-file and terminal use
-  are unchanged.
+- With a project open, **F5** saves the active document if modified and
+  compiles only `entry` into `output` in the background. For example, with
+  `faro-src/game/sim.c` open, it still compiles `faro.c`.
+- **F9** always rebuilds a project, so it sees edits to included files.
+  It only launches the configured ELF after a successful compilation,
+  in `run.cwd`. If you leave the project during a build, that build can
+  finish, but it no longer launches a program from the previous project.
+- Each `run.arg` is one argument, including any interior spaces; literal
+  double quotes and tabs are not supported. The assembled run command must
+  fit in 127 bytes and the compile command in 255 bytes; longer commands are
+  rejected, not truncated. F6 still applies only to standalone files.
+- Reopen the manifest after saving it to load the new settings. Faro
+  looks for `faro-art.bmp` in the working directory first and uses
+  `/home/examples/faro-art.bmp` as a fallback for existing launches.
+  Cross-file diagnostics are a separate step.
 
 Run the standalone parser test from the repository root:
 

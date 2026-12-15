@@ -21,6 +21,17 @@ struct Manifest {
     uint32_t dir_count, asset_count, arg_count;
 };
 
+struct BuildPlan {
+    char compile[256]; // RunCommand's token buffer (including terminators).
+    char run[128];    // Must also fit in the command line exposed to ELF apps.
+    char cwd[kPathSize];
+    char output[kPathSize];
+};
+
+// Build from the validated manifest, never the active editor document.
+// Returns an explanation if the requested command would be truncated.
+const char* PlanBuild(const Manifest& project, bool run_after, BuildPlan& out);
+
 struct Result {
     const char* error;  // nullptr on success
     uint32_t line;      // 0 for errors not associated with a line

@@ -51,6 +51,31 @@ int main() {
     assert(project.arg_count == 2 && std::strcmp(project.args[0], "first value") == 0 &&
            std::strcmp(project.args[1], "key=value") == 0);
 
+    BuildPlan plan{};
+    assert(!PlanBuild(project, true, plan));
+    assert(std::strcmp(plan.compile, "/bin/kcc.elf -o /home/examples/faro.elf /home/examples/faro.c") == 0);
+    assert(std::strcmp(plan.run, "/home/examples/faro.elf \"first value\" key=value") == 0);
+    assert(std::strcmp(plan.cwd, "/home/examples") == 0);
+    assert(std::strcmp(plan.output, "/home/examples/faro.elf") == 0);
+
+    const auto args = [](const std::string& tail) {
+        return "format=1\nname=Test\nentry=src/start.c\noutput=out/prog.elf\nrun.cwd=data\n" + tail;
+    };
+    assert(!ParseText(args("run.arg=\"bad\"")).error);
+    assert(PlanBuild(project, true, plan));
+    assert(!PlanBuild(project, false, plan) && !plan.run[0]);
+    assert(!ParseText(args("run.arg=bad\targ")).error);
+    assert(PlanBuild(project, true, plan));
+    // 27-byte executable path, two separators, and 98 bytes in the arguments.
+    const std::string limit = "run.arg=" + std::string(63, 'a') + "\nrun.arg=" + std::string(35, 'b');
+    assert(!ParseText(args(limit)).error);
+    assert(!PlanBuild(project, true, plan) && std::strlen(plan.run) == 127);
+    assert(std::strcmp(plan.cwd, "/home/examples/data") == 0);
+    assert(!ParseText(args(limit + "b")).error);
+    assert(PlanBuild(project, true, plan));
+    assert(!ParseText(args("run.arg=ok"), "/12345678/12345678/12345678/12345678/12345678/12345678/12345678/12345678/12345678/12345678/12345678/12345678/x.kcc").error);
+    assert(PlanBuild(project, false, plan)); // Two valid paths do not fit together.
+
     const auto minimal = "format=1\nname=x\nentry=SRC/A.C\noutput=A.ELF\nrun.cwd=bin";
     assert(!ParseText(minimal, "/X.KCC").error);
     assert(std::strcmp(project.cwd, "/bin") == 0 && std::strcmp(project.entry, "/SRC/A.C") == 0);
