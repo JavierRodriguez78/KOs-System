@@ -126,7 +126,12 @@ asset=faro-art.bmp
 - Reopen the manifest after saving it to load the new settings. Faro
   looks for `faro-art.bmp` in the working directory first and uses
   `/home/examples/faro-art.bmp` as a fallback for existing launches.
-  Cross-file diagnostics are a separate step.
+- Click a diagnostic (or its source excerpt) or press **F8** to open its
+  file at the reported line and column. The output panel stays open while
+  browsing project files. If the editor has unsaved changes, choose
+  save, discard or cancel before switching files. Diagnostics outside
+  the project, or pointing at a missing or unreadable file, remain in
+  the output without replacing the open document.
 
 Run the standalone parser test from the repository root:
 
@@ -146,6 +151,36 @@ g++ -std=c++20 -Wall -Wextra -Werror -Ikernel/include \
   kernel/tests/kcc_project/test_kcc_tree.cpp -o /tmp/test-kcc-tree
 /tmp/test-kcc-tree
 ```
+
+Run the diagnostic parser tests (paths, severities, caret columns and scope):
+
+```sh
+g++ -std=c++20 -Wall -Wextra -Werror -Ikernel/include \
+  kernel/src/ui/kcc_diagnostic.cpp kernel/tests/kcc_project/test_kcc_diagnostic.cpp \
+  -o /tmp/test-kcc-diagnostic
+/tmp/test-kcc-diagnostic
+```
+
+### Test project diagnostics in QEMU
+
+Use a disposable disk or QEMU snapshot, not an existing persistent disk.
+Open `/home/examples/faro.kcc`, expand `faro-src/GAME` and open `SIM.C`.
+In the declaration of `faro_game_reset`, replace `void` with `zvoid` and
+press F5 to save and compile. Open `faro.c` from the tree: the output should
+stay visible. Click the error to return to the exact location in `SIM.C`.
+Open `faro.c` again and verify the same jump with F8. Restore the original
+type and press F9; Faro should open its textured menu. Esc exits the game;
+the IDE remains open. Repeat with a syntax error in a header (for example
+in a typedef in `GAME.H`); the diagnostic should open the header, not the
+entry point. Finally, open and run `/home/examples/hola.c` as a standalone
+file.
+
+Verification (#72): on disposable QEMU disks, both click and F8 selected
+SIM.C at line 16 and F8 opened GAME.H at line 6. Cancel preserved unsaved
+text; discard switched files. After the fix, F9 opened Faro's textured menu,
+and the standalone hello program still ran. A separate test selected an
+include warning at line 1, column 11 and kept an out-of-project diagnostic
+visible without opening the external header.
 
 ## Programs that start programs
 
