@@ -239,6 +239,7 @@ static const char* ident_str(int id) {
 static void error_id(const Tok* t, const char* a, int id, const char* c) { error3(t, a, ident_str(id), c); }
 static void warn_at(const Tok* t, const char* msg) {
     show_location(t); ostr("warning: "); ostr(msg); ochar('\n');
+    show_line(t);
 }
 
 static char* str_alloc(int n) {
@@ -695,6 +696,7 @@ static const char* g_std_headers[] = {
 };
 
 static void do_include(Src* S) {
+    const int include_line = S->line;
     int sp = 0;
     skip_blanks(S, 1, &sp);
     if (S->p >= S->end || (*S->p != '"' && *S->p != '<')) lex_error(S, "#include expects \"file\" or <file>");
@@ -713,7 +715,7 @@ static void do_include(Src* S) {
     int stdh = 0;
     for (int i = 0; g_std_headers[i]; ++i) if (k_streq(name, g_std_headers[i])) stdh = 1;
     if (sys) {
-        if (!stdh) { g_errtok.file = S->file; g_errtok.line = S->line; g_errtok.pos = n0; warn_at(&g_errtok, "unknown system header ignored (the runtime provides the C library)"); }
+        if (!stdh) { g_errtok.file = S->file; g_errtok.line = include_line; g_errtok.pos = n0; warn_at(&g_errtok, "unknown system header ignored (the runtime provides the C library)"); }
         return;
     }
     char path[200];
@@ -723,7 +725,7 @@ static void do_include(Src* S) {
         int dl = k_strlen(path);
         k_memcpy(path + dl, name, nlen + 1);
     }
-    g_errtok.file = S->file; g_errtok.line = S->line; g_errtok.pos = n0;
+    g_errtok.file = S->file; g_errtok.line = include_line; g_errtok.pos = n0;
     int f = load_file(path, &g_errtok);
     if (f < 0) {
         if (stdh) return;                  /* "stdio.h": the runtime has it */

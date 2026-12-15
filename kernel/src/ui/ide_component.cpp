@@ -8,6 +8,7 @@
 
 #include <ui/ide_component.hpp>
 #include <ui/kcc_project.hpp>
+#include <ui/kcc_diagnostic.hpp>
 #include <ui/kcc_tree.hpp>
 #include <ui/framework.hpp>
 #include <ui/window_registry.hpp>
@@ -45,12 +46,6 @@ void utoa10(uint32_t v, char* out) {
     do { t[n++] = (char)('0' + v % 10); v /= 10; } while (v);
     for (int i = 0; i < n; ++i) out[i] = t[n - 1 - i];
     out[n] = 0;
-}
-bool starts_with(const char* s, uint32_t n, const char* pre) {
-    uint32_t m = slen(pre);
-    if (m > n) return false;
-    for (uint32_t i = 0; i < m; ++i) if (s[i] != pre[i]) return false;
-    return true;
 }
 void move_bytes(char* dst, const char* src, int n) {
     if (n <= 0 || dst == src) return;
@@ -236,8 +231,7 @@ int g_out_nl = 0;
 bool g_panel = false, g_panel_ok = false;
 int g_panel_top = 0, g_panel_sel = -1;
 char g_panel_title[160];
-struct Diag { int line, col, out_line; bool error; };
-Diag g_diags[64];
+kcc_diagnostic::Diagnostic g_diags[64];
 int g_ndiags = 0, g_diag_cur = -1, g_err_line = -1;
 uint32_t g_built_gen = 0;
 
@@ -253,31 +247,33 @@ void index_output() {
     for (int i = 0; i < g_out_len && g_out_nl < 255; ++i)
         if (g_out[i] == '\n' && i + 1 < g_out_len) g_out_ls[g_out_nl++] = i + 1;
 }
-// "PATH:LINE: error: ..." then the source line and a line with "^"
-void parse_diags() {
-    g_ndiags = 0; g_diag_cur = -1; g_err_line = -1;
-    const uint32_t plen = slen(g_path);
-    for (int l = 0; l < g_out_nl && g_ndiags < 64; ++l) {
-        const char* s = g_out + g_out_ls[l];
-        const int n = out_line_len(l);
-        if (n <= (int)plen + 2 || !starts_with(s, (uint32_t)n, g_path) || s[plen] != ':') continue;
-        int i = (int)plen + 1, line = 0;
-        if (s[i] < '0' || s[i] > '9') continue;
-        while (i < n && s[i] >= '0' && s[i] <= '9') line = line * 10 + (s[i++] - '0');
-        if (i >= n || s[i] != ':') continue;
-        int col = 0;
-        if (l + 2 < g_out_nl) {
-            const char* c = g_out + g_out_ls[l + 2];
-            int cn = out_line_len(l + 2), k = 0;
-            while (k < cn && c[k] == ' ') ++k;
-            if (k < cn && c[k] == '^') col = k >= 2 ? k - 2 : 0;
+bool diag_in_current_document(const kcc_diagnostic::Diagnostic& d) {
+    return d.navigable && (!g_project.path[0] || kcc_tree::EqualPath(d.path, g_path));
+}
+
+void refresh_error_line() {
+    g_err_line = -1;
+    for (int d = 0; d < g_ndiags; ++d)
+        if (g_diags[d].severity == kcc_diagnostic::Severity::Error &&
+            diag_in_current_document(g_diags[d])) {
+            g_err_line = g_diags[d].line;
+            return;
         }
-        bool err = false;
-        for (int k = i; k + 7 <= n; ++k) if (starts_with(s + k, (uint32_t)(n - k), " error:")) { err = true; break; }
-        g_diags[g_ndiags] = {line > 0 ? line - 1 : 0, col, l, err};
-        if (err && g_err_line < 0) g_err_line = line > 0 ? line - 1 : 0;
-        ++g_ndiags;
+}
+
+void parse_diags(const char* cwd, const char* root) {
+    g_ndiags = 0; g_diag_cur = -1;
+    for (int l = 0; l < g_out_nl && g_ndiags < 64; ++l) {
+        const int cn = l + 2 < g_out_nl ? out_line_len(l + 2) : 0;
+        auto& d = g_diags[g_ndiags];
+        if (kcc_diagnostic::Parse(g_out + g_out_ls[l], out_line_len(l),
+                                  cn ? g_out + g_out_ls[l + 2] : nullptr, cn,
+                                  cwd, root, g_path, l, d)) {
+            ++g_ndiags;
+            l = d.end_row;
+        }
     }
+    refresh_error_line();
 }
 
 void goto_line_col(int line, int col) {
@@ -287,15 +283,9 @@ void goto_line_col(int line, int col) {
     g_cur = g_ls[line] + col;
     g_want = -1;
 }
-void select_diag(int d) {
-    if (d < 0 || d >= g_ndiags) return;
-    g_diag_cur = d;
-    goto_line_col(g_diags[d].line, g_diags[d].col);
-    g_panel = true;
-    g_panel_sel = g_diags[d].out_line;
-}
+void select_diag(int d);
 void next_diag() {
-    if (!g_ndiags) { say("No errors"); return; }
+    if (!g_ndiags) { say("No diagnostics"); return; }
     select_diag((g_diag_cur + 1) % g_ndiags);
 }
 
@@ -373,12 +363,13 @@ bool colour_line(const char* s, int n, bool in_comment, bool colour) {
 // ------------------------------------------------------------------ prompts
 
 enum class Prompt : uint8_t { None, Open, SaveAs, Find, GotoLine, Args, Discard };
-enum class Pending : uint8_t { None, New, OpenPath, ProjectDocument, Run };
+enum class Pending : uint8_t { None, New, OpenPath, ProjectDocument, Diagnostic, Run };
 Prompt g_prompt = Prompt::None;
 char g_input[128];
 uint32_t g_input_overflow = 0;
 Pending g_pending = Pending::None;
 char g_pending_path[128];
+int g_pending_diag = -1;
 bool g_help = false;
 char g_find[64];
 int g_found_len = 0;
@@ -560,7 +551,7 @@ bool save_now() {
 }
 
 void reset_build_view() {
-    g_panel = false; g_out_nl = 0; g_ndiags = 0; g_err_line = -1; g_built_gen = 0;
+    g_panel = false; g_out_nl = 0; g_ndiags = 0; g_diag_cur = -1; g_err_line = -1; g_built_gen = 0;
 }
 
 void say_manifest_error(kcc_project::Result result) {
@@ -616,7 +607,7 @@ bool project_has_path(kos::fs::Filesystem& fs, const char* path, bool directory 
     return count >= 0 && lookup.found;
 }
 
-bool load_project_text(const char* path) {
+bool load_project_text(const char* path, bool keep_output = true) {
     auto* fs = kos::fs::g_fs_ptr;
     uint32_t size = 0;
     const int32_t n = fs && project_has_path(*fs, path) ?
@@ -630,7 +621,8 @@ bool load_project_text(const char* path) {
     }
     scopy(g_path, sizeof(g_path), path);
     set_text(g_iobuf, n);
-    reset_build_view();
+    if (keep_output) refresh_error_line();
+    else reset_build_view();
     g_tree_focus = false;
     say("");
     return true;
@@ -649,7 +641,7 @@ void load_project(const char* path) {
     const auto result = kcc_project::Parse(path, g_manifest_buf, size, g_project_candidate);
     if (result.error) { say_manifest_error(result); return; }
 
-    if (!load_project_text(g_project_candidate.entry)) return;
+    if (!load_project_text(g_project_candidate.entry, false)) return;
     g_project = g_project_candidate;
     ++g_project_session;
     g_tree.Reset(g_project);
@@ -689,6 +681,26 @@ void new_document() {
 
 void start_build(bool run_after);
 
+void jump_to_diag(int index) {
+    if (index < 0 || index >= g_ndiags) return;
+    const auto& d = g_diags[index];
+    g_panel = true;
+    g_panel_sel = d.row;
+    g_diag_cur = index;
+    if (!d.navigable) { say("Diagnostic is outside the project or has an invalid path", kErrText); return; }
+    if (!diag_in_current_document(d)) {
+        if (!g_project.path[0] || !ide::IsEditableFile(d.path)) {
+            say("Diagnostic file is not editable in this project", kErrText);
+            return;
+        }
+        if (!load_project_text(d.path)) return;
+    }
+    goto_line_col(d.line, d.col);
+    g_found_len = 0;
+    g_tree_focus = false;
+    say("");
+}
+
 void do_pending() {
     const Pending p = g_pending;
     g_pending = Pending::None;
@@ -696,6 +708,7 @@ void do_pending() {
         case Pending::New: new_document(); break;
         case Pending::OpenPath: load_path(g_pending_path); break;
         case Pending::ProjectDocument: load_project_text(g_pending_path); break;
+        case Pending::Diagnostic: jump_to_diag(g_pending_diag); break;
         case Pending::Run: start_build(true); break;
         default: break;
     }
@@ -708,6 +721,19 @@ void guarded(Pending p, const char* path = nullptr) {
     if (path) scopy(g_pending_path, sizeof(g_pending_path), path);
     if (g_mod) start_prompt(Prompt::Discard);
     else do_pending();
+}
+
+void select_diag(int index) {
+    if (index < 0 || index >= g_ndiags) return;
+    if (build_state() != 0) { say("Wait for the current build to finish"); return; }
+    const auto& d = g_diags[index];
+    if (d.navigable && g_project.path[0] && ide::IsEditableFile(d.path) &&
+        !diag_in_current_document(d)) {
+        g_pending_diag = index;
+        guarded(Pending::Diagnostic);
+    } else {
+        jump_to_diag(index);
+    }
 }
 
 const char* path_base(const char* path) {
@@ -919,7 +945,7 @@ void finish_build() {
     g_out[g_out_len] = 0;
     if (g_job.rc == -1) { scopy(g_out, sizeof(g_out), "kcc was not found in /bin\n"); g_out_len = (int)slen(g_out); }
     index_output();
-    parse_diags();
+    parse_diags(g_job.cwd, g_job.project ? g_job.cwd : nullptr);
     g_panel = true; g_panel_top = 0; g_panel_sel = -1;
     g_panel_ok = (g_job.rc == 0 && g_job.code == 0);
     if (g_panel_ok) {
@@ -932,7 +958,15 @@ void finish_build() {
         scopy(g_panel_title, sizeof(g_panel_title), "Build failed");
         g_built_gen = 0;
         say("");
-        if (g_ndiags) next_diag();
+        // Preserve the familiar automatic jump, but only within this document.
+        // Opening another file is an explicit click or F8, so it cannot discard edits.
+        if (g_prompt == Prompt::None && !g_mod)
+            for (int i = 0; i < g_ndiags; ++i)
+                if (g_diags[i].severity == kcc_diagnostic::Severity::Error &&
+                    diag_in_current_document(g_diags[i])) {
+                    jump_to_diag(i);
+                    break;
+                }
     }
 }
 
@@ -1185,7 +1219,7 @@ void draw_help(const Layout& L) {
         "F5        Compile with kcc. Click an error to go to it",
         "F9        Run in a terminal; projects always rebuild",
         "F6        Arguments for the program",
-        "F8        Next error          Esc    close the output",
+        "F8        Next diagnostic          Esc    close the output",
         "Ctrl+S    Save                Ctrl+O Open",
         "Ctrl+F    Find   F7 next      Ctrl+G Go to line",
         "Ctrl+Z    Undo                Ctrl+K Cut line  Ctrl+U Paste",
@@ -1363,7 +1397,7 @@ void IdeComponent::Render() {
         const uint32_t hb = g_panel_ok ? kOkBg : kFailBg;
         Compositor::FillRect(L.cx, L.panelY, L.cw, kPanelHeadH, hb);
         draw_text(L.cx + 6, L.panelY + 1, g_panel_title, 0xFFFFFFFFu, (L.cw - 200) / kCharW);
-        const char* hint = g_ndiags ? "F8 next error   Esc close" : "Esc close";
+        const char* hint = g_ndiags ? "F8 next   Esc close" : "Esc close";
         draw_text(L.cx + L.cw - (slen(hint) + 1) * kCharW, L.panelY + 1, hint, 0xFFE5E7EBu);
         if (g_panel_sel >= 0) {
             if (g_panel_sel < g_panel_top) g_panel_top = g_panel_sel;
@@ -1460,8 +1494,8 @@ bool IdeComponent::OnInputEvent(const input::InputEvent& ev) {
     if (L.panelH && my >= (int)(L.panelY + kPanelHeadH) && my < (int)L.statusY) {
         const int l = g_panel_top + (my - (int)(L.panelY + kPanelHeadH)) / (int)kLineH;
         for (int d = 0; d < g_ndiags; ++d) {
-            const int first = g_diags[d].out_line;
-            const int last = (d + 1 < g_ndiags) ? g_diags[d + 1].out_line - 1 : g_out_nl - 1;
+            const int first = g_diags[d].row;
+            const int last = g_diags[d].end_row;
             if (l >= first && l <= last) { select_diag(d); break; }
         }
         InvalidateContent();
