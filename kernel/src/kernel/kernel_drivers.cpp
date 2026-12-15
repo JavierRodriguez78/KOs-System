@@ -8,6 +8,7 @@
 #include <drivers/net/rtl8169/rtl8169.hpp>
 #include <drivers/net/rtl8822be/rtl8822be.hpp>
 #include <drivers/audio/hda/hda_driver.hpp>
+#include <drivers/gpu/virtio_gpu.hpp>
 #include <drivers/ps2/ps2.hpp>
 #include <drivers/usb/usb_core.hpp>
 #include <arch/x86/hardware/pci/peripheral_component_intercontroller.hpp>
@@ -79,6 +80,9 @@ namespace kos {
             // Intel HD Audio: finds and resets the controller, if there is one
             static kos::drivers::audio::hda::HdaDriver audio_hda(interrupts);
             registerDriver("HD Audio driver registered", &audio_hda);
+            // virtio-gpu: transport and control queue (#45), if QEMU has one
+            static kos::drivers::gpu::virtio_gpu::VirtioGpuDriver gpu_virtio;
+            registerDriver("virtio-gpu driver registered", &gpu_virtio);
             PeripheralComponentIntercontroller PCIController;
             PCIController.SelectDrivers(&drvManager);
             Logger::Log("Initializing Hardware, Stage 2");

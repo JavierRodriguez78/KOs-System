@@ -76,7 +76,7 @@ It is not intended for production use. It is meant to be read, run, broken and i
 
 ### Graphics for programs
 - **2D API, `<kos/gfx.h>`** ([graphics API](kernel/docs/gfx_api.md)): ELF programs open their own windows (up to 4 each), present XRGB8888 frames and read keyboard, mouse, focus and close events. A stable C ABI: no framebuffer pointers, no compositor classes. Try `gfxdemo`.
-- **CPU 3D renderer, `<kos/gfx3d.h>`** ([3D renderer](kernel/docs/gfx3d.md)): 16.16 fixed point (no FPU), model/view/projection matrices, clipping against the view volume, back-face culling, a depth buffer and perspective-correct UV textures. It draws into the program's own buffer and shows it through the 2D API. Try `cube3d`: about 98 fps at 320x240 in QEMU with 2 CPUs. The API is ready for a GPU behind it: `auto`, `software` and `hardware` modes and the reason for the choice ([backends](kernel/docs/gfx3d.md#backends); no GPU driver yet).
+- **CPU 3D renderer, `<kos/gfx3d.h>`** ([3D renderer](kernel/docs/gfx3d.md)): 16.16 fixed point (no FPU), model/view/projection matrices, clipping against the view volume, back-face culling, a depth buffer and perspective-correct UV textures. It draws into the program's own buffer and shows it through the 2D API. Try `cube3d`: about 98 fps at 320x240 in QEMU with 2 CPUs. The API is ready for a GPU behind it: `auto`, `software` and `hardware` modes and the reason for the choice ([backends](kernel/docs/gfx3d.md#backends)). First step towards it: a [virtio-gpu driver](kernel/docs/virtio_gpu.md) starts the device in QEMU and talks to it over its control queue (`gpuinfo`); it does not draw yet.
 - Both work from programs built with gcc and from programs compiled inside KOs with `kcc`; `/home/examples` has `ventana.c` (2D) and `cubo.c` (3D) to run from the IDE.
 
 ### Sound
@@ -187,6 +187,7 @@ This produces:
 | `wav_tests` | Host tests of the WAV parser of `playwav` (valid, truncated, inconsistent and damaged files) with ASan/UBSan. |
 | `ogg_tests` | Host tests of the Ogg Vorbis decoder of `playogg` (exact decoding against stb_vorbis, cut and damaged files, x87 math) with ASan/UBSan. |
 | `hda_tests` | Host tests of the HD Audio driver (reset, codecs, output route, DMA stream) with ASan/UBSan. |
+| `virtio_tests` | Host tests of the VirtIO PCI transport and virtqueues of the virtio-gpu driver, against a simulated device, with ASan/UBSan. |
 | `audio-test` | Boots the ISO headless with Intel HDA writing to a WAV, has KOs play a 440 Hz tone and checks its frequency and duration ([`tools/audio_test.py`](tools/audio_test.py)). |
 | `gfx3d_tests` | Builds and runs the host tests of the 3D renderer (rasterizer, pipeline, depth, textures, backend choice) with ASan/UBSan, after checking that the i386 library needs no libgcc. |
 
@@ -303,7 +304,7 @@ root@kos:/# hdainfo                                   # controller, codecs and o
 
 `playwav` plays 16-bit PCM WAV, mono or stereo, at 44.1 or 48 kHz; Esc or `q` stops it. It reads the file in blocks, so long files take no more memory than short ones. Several programs can play at once: the service mixes them. `playogg` plays Ogg Vorbis at the same rates and channels. [`tools/make_wav.py`](tools/make_wav.py) and [`tools/make_ogg.py`](tools/make_ogg.py) make test files (tones, the startup chime, a test tune, broken files) on the host; copy them to the disk image with `mcopy`. See the [WAV player](kernel/docs/playwav.md), the [Ogg Vorbis player](kernel/docs/playogg.md) and the [audio API](kernel/docs/audio_api.md) to play sound from your own programs.
 
-Further reading: [programs and their memory](kernel/docs/processes.md), [multiprocessor support](kernel/docs/smp.md), [desktop apps](kernel/docs/desktop_apps.md), [kcc and the IDE](kernel/docs/kcc.md), [graphics API](kernel/docs/gfx_api.md), [3D renderer](kernel/docs/gfx3d.md), [audio API](kernel/docs/audio_api.md), [HD Audio driver](kernel/docs/audio_hda.md), [WAV player](kernel/docs/playwav.md), [Ogg Vorbis player](kernel/docs/playogg.md), [Music Player](kernel/docs/player.md), [networking](kernel/docs/networking.md), [user management](kernel/docs/user_management.md) and [boot stages](kernel/docs/boot_stages.md).
+Further reading: [programs and their memory](kernel/docs/processes.md), [multiprocessor support](kernel/docs/smp.md), [desktop apps](kernel/docs/desktop_apps.md), [kcc and the IDE](kernel/docs/kcc.md), [graphics API](kernel/docs/gfx_api.md), [3D renderer](kernel/docs/gfx3d.md), [virtio-gpu](kernel/docs/virtio_gpu.md), [audio API](kernel/docs/audio_api.md), [HD Audio driver](kernel/docs/audio_hda.md), [WAV player](kernel/docs/playwav.md), [Ogg Vorbis player](kernel/docs/playogg.md), [Music Player](kernel/docs/player.md), [networking](kernel/docs/networking.md), [user management](kernel/docs/user_management.md) and [boot stages](kernel/docs/boot_stages.md).
 
 ## Debugging
 
