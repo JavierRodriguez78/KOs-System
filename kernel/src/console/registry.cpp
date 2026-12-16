@@ -65,7 +65,10 @@ namespace kos{
             // 'echo' is provided by /bin/echo.elf (real argument handling).
 
             // Register embedded application commands if linked into kernel
-            if (app_ls)      Register((const int8_t*)"ls",     app_ls);
+            if (app_ls) {
+                Register((const int8_t*)"ls", app_ls);
+                Register((const int8_t*)"dir", app_ls);
+            }
             if (app_mkdir)   Register((const int8_t*)"mkdir",  app_mkdir);
             if (app_pwd)     Register((const int8_t*)"pwd",    app_pwd);
             if (app_clear)   Register((const int8_t*)"clear",  app_clear);

@@ -65,7 +65,7 @@ namespace kos {
             bool UpdateFAT(uint32_t cluster, uint32_t value);
             uint32_t AllocateCluster();
             uint32_t allocHint = 2; // where the next free-cluster search starts
-            struct DirPosition { uint32_t first, lba; uint16_t offset; };
+            struct DirPosition { uint32_t first, lba; uint16_t offset; uint16_t time = 0, date = 0; };
             struct DirectorySlot { uint32_t lba; uint16_t off; };
             struct DirectoryGroup {
                 DirectorySlot slots[vfat::SlotCount+1];

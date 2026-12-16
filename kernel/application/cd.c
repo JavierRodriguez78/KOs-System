@@ -36,13 +36,18 @@ void app_cd(void) {
             return;
         }
         target = a1;
+    } else if (argc == 3 && strcmp(kos_argv(1), "--") == 0) {
+        target = kos_argv(2);
     } else {
         print_help();
         return;
     }
+    if (!target || !target[0]) { kos_puts("cd: empty path\n"); return; }
 
     int32_t rc = kos_chdir(target);
-    if (rc < 0) {
+    if (rc == KOS_PATH_TOO_LONG) {
+        kos_puts("cd: path too long (127 bytes resolved)\n");
+    } else if (rc < 0) {
         kos_printf((const int8_t*)"cd: cannot change directory to '%s'\n", target);
     }
 }

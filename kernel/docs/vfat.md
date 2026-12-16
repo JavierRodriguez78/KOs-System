@@ -102,10 +102,44 @@ archivos desde la elección hasta publicar la entrada.
 | Driver FAT32: leer, enumerar y modificar | Componentes UTF-8 y alias 8.3. |
 | Syscalls existentes de archivo | Hasta 159 bytes de ruta normalizada; CWD hasta 127. Rechazo explícito si no cabe. |
 | Cargador ELF | Usa el resolver del driver, mantiene el límite de tamaño ELF y las rutas de arranque; unos pocos alias históricos de `/BIN` son explícitos. |
-| Consolas y utilidades | El driver y la API crean nombres UTF-8; el flujo de argumentos, comillas y presentación en las consolas queda en #122. |
+| Consolas y utilidades | `ls`/`dir`, `cd`, `cat`, `mkdir`, `mv` y `rm` aceptan rutas largas, dentro de los límites de la ABI. |
 | Explorador | Sigue usando la enumeración 8.3; migración y glifos en #123. |
 | IDE y KCC | Sin cambios en manifiesto, árbol, compilación o ruta de salida; #124. |
 | Generador de imágenes | Imagen de arranque normal sin cambios; prueba con imagen temporal y snapshot. |
+
+## Rutas largas en ambas terminales (issue #122)
+
+Usa comillas para que un nombre con espacios sea un solo argumento.
+Ambas terminales conservan UTF-8 en `argv` y despachan la misma lista de
+argumentos, sin reconstruir el comando a partir de los nombres de archivo.
+
+```text
+dir -l "/Documentos de prueba/Copia de trabajo"
+cd "/Documentos de prueba/Copia de trabajo"
+cat "Texto de edici\u{f3}n.txt"
+mkdir "Secci\u{f3}n nueva"
+mv "Texto de edici\u{f3}n.txt" "Secci\u{f3}n nueva/Informe.txt"
+rm "Secci\u{f3}n nueva/Informe.txt"
+```
+
+- Las comillas simples son literales. Dentro de comillas dobles o sin
+  comillas, `\u{HEX}` introduce un carácter Unicode, incluso con el
+  teclado US actual. No se requiere cambiar la distribución del teclado.
+  Los argumentos que ya llegan en UTF-8 se conservan.
+- El listado muestra las rutas largas entre comillas. Como estos dos
+  terminales todavía usan glifos de un byte, los caracteres no ASCII se
+  muestran como escapes reversibles. `ls -l` muestra también el alias
+  8.3, útil para nombres que superan los límites de la terminal. No
+  cambia la representación UTF-8 en el driver. No añade un teclado
+  español ni una fuente Unicode.
+- Una línea admite hasta 255 bytes y 16 tokens, incluido el comando.
+  Las comillas incompletas, escapes Unicode inválidos o exceso de
+  argumentos no ejecutan el comando. La ruta normalizada admite 159
+  bytes (127 para `cd`); si no cabe, se rechaza sin truncar. El campo
+  histórico de texto `cmdline` mantiene su tamaño; las utilidades leen
+  `argv`. Un nombre que empieza por guion puede pasarse con `--` o
+  con el prefijo `./`.
+- El Explorador y KCC se actualizan por separado.
 
 ## Prueba reproducible
 
@@ -127,3 +161,14 @@ asignar el siguiente clúster. No es una simulación de pérdida eléctrica.
 `KOS_VFAT_READ_TEST` está apagado por defecto. El target `iso` también actualiza `output/mykernel.iso` en la
 copia donde se compila, así que para uso normal volver a compilar sin la
 opción de prueba.
+
+Para comprobar ambas terminales en QEMU con el mismo ISO de prueba:
+
+```sh
+python3 tools/vfat_shell_test.py /tmp/kos-vfat-probe/mykernel.iso
+```
+
+El script arranca por separado los modos de texto y gráfico, inicia
+sesión con la cuenta del disco desechable y comprueba el listado, la
+lectura relativa y absoluta, los alias 8.3, `mkdir`, `mv` y `rm`.
+Al apagar cada VM, comprueba los resultados con mtools y fsck.fat.

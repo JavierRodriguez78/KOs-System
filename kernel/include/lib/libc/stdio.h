@@ -213,6 +213,8 @@ static inline int32_t kos_run(const int8_t* cmdline, int8_t* out, uint32_t out_s
     return -1;
 }
 
+#define KOS_PATH_TOO_LONG (-4)
+
 // Flags for kos_listdir_ex
 #define KOS_LS_FLAG_LONG  (1u << 0)  // Show long listing: attrs, size, date
 #define KOS_LS_FLAG_ALL   (1u << 1)  // Include hidden and dot entries

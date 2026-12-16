@@ -38,9 +38,11 @@ void app_mkdir(void) {
     // Process each directory argument
     for (; i < argc; ++i) {
         const int8_t* path = kos_argv(i);
-        if (!path) continue;
+        if (!path || !path[0]) { kos_puts("mkdir: empty path\n"); continue; }
         int32_t rc = kos_mkdir(path, make_parents);
-        if (rc < 0) {
+        if (rc == KOS_PATH_TOO_LONG) {
+            kos_puts("mkdir: path too long (159 bytes resolved)\n");
+        } else if (rc < 0) {
             app_log((const int8_t*)"mkdir: failed to create '%s'\n", path);
         } else {
             app_log((const int8_t*)"created: %s\n", path);

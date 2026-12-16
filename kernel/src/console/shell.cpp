@@ -2,6 +2,10 @@
 #include <console/shell.hpp>
 #include <console/tty.hpp>
 #include <lib/string.hpp>
+#include <lib/command_line.hpp>
+#ifdef KOS_VFAT_READ_TEST
+#include "vfat_shell_probe.hpp"
+#endif
 #include <drivers/keyboard/keyboard.hpp>
 #include <fs/filesystem.hpp>
 #include <lib/elfloader.hpp>
@@ -122,7 +126,16 @@ void Shell::Run() {
     // Keys arrive through InputChar() from the keyboard interrupt. Commands
     // are run here, in this thread, with interrupts enabled: a program can
     // sleep, be preempted and read further keys (top, ping, ...).
+#ifdef KOS_VFAT_READ_TEST
+    bool tested = false;
+#endif
     while (true) {
+#ifdef KOS_VFAT_READ_TEST
+        if (!tested && mode == Mode::Normal) {
+            tested = true;
+            RunVfatShellProbe("vfat-shell-text", [&](const char* line) { ExecuteCommand(line); });
+        }
+#endif
         if (pending) {
             running = true;
             pending = false;
@@ -207,6 +220,13 @@ void Shell::InputChar(int8_t c) {
     }
     if (c == '\n') {
         tty.PutChar('\n');
+        if (lineOverflow) {
+            lineOverflow = false;
+            bufferIndex = 0;
+            tty.Write(command_line::Message(command_line::TooLong));
+            PrintPrompt();
+            return;
+        }
         buffer[bufferIndex] = 0;
         if (bufferIndex == 0) { PrintPrompt(); return; }
         for (int32_t i = 0; i <= bufferIndex; ++i) pendingLine[i] = buffer[i];
@@ -227,6 +247,7 @@ void Shell::InputChar(int8_t c) {
             case 3: // Ctrl+C: cancel current line
                 tty.Write("^C\n");
                 bufferIndex = 0;
+                lineOverflow = false;
                 PrintPrompt();
                 return;
             case 12: // Ctrl+L: clear screen
@@ -234,6 +255,7 @@ void Shell::InputChar(int8_t c) {
                 PrintPrompt();
                 return;
             case 21: // Ctrl+U: kill line
+                lineOverflow = false;
                 while (bufferIndex > 0) {
                     bufferIndex--;
                     tty.Write("\b \b");
@@ -243,7 +265,8 @@ void Shell::InputChar(int8_t c) {
                 // Ignore other control chars in shell (do not echo)
                 return;
         }
-    } else if (bufferIndex < BUFFER_SIZE - 1) {
+    } else if (!lineOverflow && uint8_t(c) >= 32) {
+        if (bufferIndex == BUFFER_SIZE - 1) { lineOverflow = true; return; }
         buffer[bufferIndex++] = c;
         tty.PutChar(c);
     }
@@ -258,26 +281,11 @@ void Shell::ExecuteCommand(const int8_t* command) {
     if (command == nullptr) return;
     if (*command == 0) return;
 
-        // Parse program name and arguments from command line without mutating original buffer
-        // Make a local mutable copy to split tokens
-        int8_t localBuf[BUFFER_SIZE];
-        int iCopy = 0;
-        for (; command[iCopy] && iCopy < BUFFER_SIZE - 1; ++iCopy) localBuf[iCopy] = command[iCopy];
-        localBuf[iCopy] = 0;
-
-        const int32_t MAX_ARGS = 16;
-        const int8_t* argv[MAX_ARGS];
-        int32_t argc = 0;
-        int8_t* p = localBuf;
-        while (*p == ' ') ++p;
-        while (*p && argc < MAX_ARGS) {
-            argv[argc++] = p;
-            while (*p && *p != ' ') ++p;
-            if (!*p) break;
-            *p++ = 0; // terminate token
-            while (*p == ' ') ++p; // skip spaces before next token
-    }
-    if (argc == 0) return;
+    int8_t words[command_line::Capacity];
+    const int8_t* argv[command_line::MaxArgs];
+    const int32_t argc = command_line::Parse(command, words, argv);
+    if (argc < 0) { tty.Write(command_line::Message(argc)); return; }
+    if (!argc || !argv[0][0]) return;
     const int8_t* prog = argv[0];
     // Try built-in registry commands first
     if (auto* entry = kos::console::CommandRegistry::Find(prog)) {
@@ -1025,6 +1033,7 @@ void Shell::ExecuteCommand(const int8_t* command) {
         static uint8_t elfBuf[256*1024]; // 256 KB buffer for apps
         int8_t elfPath[176];
         int32_t n = kos::sys::ReadProgram(prog, elfBuf, sizeof(elfBuf), elfPath, sizeof(elfPath));
+        if (n == kos::sys::kPathTooLong) { tty.Write("shell: program path too long\n"); return; }
         if (n > 0) {
             // Set args into system API for the app to read
             SetArgs(argc, argv, command);

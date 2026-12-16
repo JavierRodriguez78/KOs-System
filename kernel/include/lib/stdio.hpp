@@ -10,6 +10,8 @@ using namespace kos::common;
 
 namespace kos { 
     namespace sys {
+        // Negative path result for file operations; the syscall ABI is unchanged.
+        inline constexpr int32_t kPathTooLong = -4;
         /*
         *@brief System API function table
         */
