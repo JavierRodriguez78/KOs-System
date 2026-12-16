@@ -1,0 +1,129 @@
+# Nombres largos en FAT32 (VFAT): primer hito
+
+Seguimiento: [#115](https://github.com/JavierRodriguez78/KOs-System/issues/115).
+Este corte permite resolver, leer, crear, renombrar y borrar nombres VFAT en FAT32.
+También permite mover archivos entre directorios del mismo volumen.
+No convierte el disco ni cambia el formato FAT16.
+
+## Contrato del driver
+
+- La entrada VFAT contiene hasta **255 unidades UTF-16LE**. Un carácter
+  suplementario ocupa dos unidades. El driver convierte a **UTF-8 válido**,
+  permite hasta **765 bytes** por nombre y **1.023 bytes** por ruta interna
+  (sin contar el NUL). No trunca nombres para hacerlos coincidir.
+- Se rechazan codificaciones inválidas, controles, caracteres prohibidos
+  por FAT y espacios o puntos finales. `.` y `..` se procesan como
+  componentes de navegación, no como nombres largos. No hay normalización
+  Unicode; se compara sin distinguir mayúsculas ASCII y latinas básicas
+  (incluidos acentos), y por código exacto en los demás alfabetos. Esto no es
+  una promesa de colación Unicode completa de Windows.
+- Cuando no hay una secuencia válida, el nombre disponible es su alias
+  corto. Se verifican orden, tipo, checksum, campo de clúster, longitud,
+  terminador, relleno y UTF-16. Se descartan etiquetas de volumen. Los
+  alias siguen el juego de un solo byte histórico; la conversión completa
+  de páginas OEM queda pendiente.
+- `EnumDirV2` es un contrato **interno** del kernel: nombre visible, alias,
+  atributos y tamaño. `EnumDir` y la tabla de syscalls conservan el
+  tamaño y la representación de `DirEntry` (8.3). No exponer esta
+  estructura directamente a Ring 3: coordinar una interfaz con tamaño y
+  versión explícitos en [#109](https://github.com/JavierRodriguez78/KOs-System/issues/109).
+- Las mutaciones usan tanto el nombre visible como su alias para localizar
+  una entrada. Se rechazan las cadenas corruptas o ambiguas en vez de adivinar
+  qué ranuras pertenecen al archivo.
+
+## Planificación de alias (issue #119)
+
+Planificar y escribir son operaciones separadas. Al planificar un nombre
+nuevo, FAT32 comprueba primero si ese nombre ya existe, comparándolo
+contra los nombres largos **y** los alias del directorio. Un nombre que
+solo cambia de mayúsculas no crea otra entrada. Después elige:
+
+1. Su alias 8.3 directo, si se puede representar y está disponible.
+   Al crear nombres ASCII que caben de forma exacta en 8.3, el driver
+   mantiene la convención histórica de almacenar el alias en mayúsculas.
+2. En otro caso, un prefijo limpio, `~1`, `~2`, etc.; hasta tres bytes de
+   extensión. Los espacios y puntos del prefijo se omiten, y los caracteres
+   que no se pueden representar como alias se representan con `_`.
+   Se comprueba cada candidato contra ambos tipos de nombre.
+
+Los nombres de dispositivo reservados se rechazan. El resultado depende
+solo del estado del directorio; no se reasignan alias que ya están en uso.
+Un error de lectura o el agotamiento de candidatos no autoriza una
+escritura. La comprobación de los nombres cortos existentes usa esta misma
+política. La inserción de grupos LFN conserva el bloqueo de la capa de
+archivos desde la elección hasta publicar la entrada.
+
+## Creación y escritura (issue #120)
+
+- Un grupo se guarda en ranuras contiguas del directorio, aunque crucen
+  sectores o clústeres. Se pueden usar ranuras borradas o extender el
+  directorio con clústeres nuevos. Si se consume el fin del directorio,
+  se conserva un marcador al final o un EOC real.
+- Primero se preparan datos y slots LFN. El sector con la entrada corta se
+  escribe al final. Ante un fallo recuperable se restauran los sectores
+  tocados y se liberan las nuevas cadenas. Si la restauración falla, el
+  driver deja de aceptar escrituras durante ese montaje. **No es un
+  sistema transaccional ante un corte eléctrico**; no hay journal.
+- Reemplazar contenido usa una cadena nueva y conserva la entrada
+  anterior hasta comprobar que se pudo publicar el nuevo tamaño y
+  clúster. Añadir datos no modifica el contenido anterior al EOF.
+  Se admiten archivos vacíos sin asignar un clúster de datos.
+- Se actualizan ambas copias FAT cuando están configuradas en espejo.
+  El número de clústeres libres de FSInfo se marca desconocido para no
+  anunciar una cifra obsoleta. Los volúmenes con FAT activa no
+  espejada no aceptan escrituras en este corte.
+- `mkdir -p` publica cada carpeta por separado. Si falla en una carpeta
+  posterior, las carpetas anteriores que ya se crearon se conservan.
+
+## Renombrado, movimiento y borrado (issue #121)
+
+- Se pueden renombrar archivos y carpetas dentro de su directorio. Un
+  archivo se puede mover a otro directorio del mismo volumen. **No se
+  mueven carpetas entre directorios**: eso exigiría actualizar `..` y
+  comprobar los descendientes. No se sobrescribe un destino existente.
+- Renombrar conserva los atributos, marcas de tiempo, tamaño y clúster de
+  datos. Al cambiar el nombre desaparecen los alias que ya no correspondan.
+  Un cambio solo de mayúsculas puede conservar el alias de la misma entrada.
+- Se valida la secuencia LFN original, aunque cruce un sector o clúster.
+  La entrada corta y las ranuras correspondientes se actualizan con las
+  copias previas de ambos directorios disponibles para recuperar un fallo.
+  Si el destino no cabe o falla la escritura, se conserva el origen
+  siempre que el medio permita restaurar los sectores.
+- Se borran archivos y carpetas vacías, nunca el árbol de una carpeta
+  con contenido. El driver retira el grupo del directorio antes de liberar
+  los clústeres. Si el dispositivo sigue fallando e impide liberar la cadena
+  o restaurar sectores, se bloquean escrituras hasta el siguiente montaje
+  y se debe revisar el volumen. No hay garantía ante un corte eléctrico.
+
+## Límites de los consumidores
+
+| Consumidor | Compatibilidad en este corte |
+| --- | --- |
+| Driver FAT32: leer, enumerar y modificar | Componentes UTF-8 y alias 8.3. |
+| Syscalls existentes de archivo | Hasta 159 bytes de ruta normalizada; CWD hasta 127. Rechazo explícito si no cabe. |
+| Cargador ELF | Usa el resolver del driver, mantiene el límite de tamaño ELF y las rutas de arranque; unos pocos alias históricos de `/BIN` son explícitos. |
+| Consolas y utilidades | El driver y la API crean nombres UTF-8; el flujo de argumentos, comillas y presentación en las consolas queda en #122. |
+| Explorador | Sigue usando la enumeración 8.3; migración y glifos en #123. |
+| IDE y KCC | Sin cambios en manifiesto, árbol, compilación o ruta de salida; #124. |
+| Generador de imágenes | Imagen de arranque normal sin cambios; prueba con imagen temporal y snapshot. |
+
+## Prueba reproducible
+
+Desde la copia de desarrollo, generar una ISO de prueba y ejecutar:
+
+```sh
+cmake -S . -B /tmp/kos-vfat-probe -DKOS_VFAT_READ_TEST=ON -DKOS_CPUS=1
+cmake --build /tmp/kos-vfat-probe --target iso -j4
+bash tools/vfat_read_test.sh /tmp/kos-vfat-probe/mykernel.iso
+```
+
+El script no usa `disk.img` del proyecto. Genera volúmenes desechables
+FAT32/FAT16 y valida lectura cruzando clústeres, alias, enumeración y
+regresión corta. En otro disco temporal, escribe desde KOs; después usa
+`mtools` y `fsck.fat -n` para comprobar los nombres, alias, contenido y
+estructuras del volumen después de reiniciar KOs. En la prueba se simula un fallo al publicar la
+entrada corta (incluso si la escritura había llegado al disco) y otro al
+asignar el siguiente clúster. No es una simulación de pérdida eléctrica.
+`KOS_VFAT_READ_TEST` está apagado por defecto. El target `iso` también actualiza `output/mykernel.iso` en la
+copia donde se compila, así que para uso normal volver a compilar sin la
+opción de prueba.

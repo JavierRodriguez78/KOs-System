@@ -13,6 +13,10 @@
 #include <process/thread_manager.hpp>
 #include <application/init/service.hpp>
 
+#ifdef KOS_VFAT_READ_TEST
+#include "vfat_kernel_probe.hpp"
+#endif
+
 using namespace kos;
 using namespace kos::services;
 using namespace kos::fs;
@@ -46,6 +50,9 @@ void RegisterAndStartServices()
     WindowManager::SetMousePollMode(kos::g_mouse_poll_mode);
     ServiceManager::InitAndStart();
     Logger::Log("Kernel: services started");
+#ifdef KOS_VFAT_READ_TEST
+    if (g_fs_ptr) RunVfatReadTest(*g_fs_ptr);
+#endif
     // NOTE: Do NOT call StartManagerThread() here — multitasking is not active yet.
     // Thread creation before StartMultitasking() results in a thread that never runs.
     // StartManagerThread() is called from kernel_main.cpp after StartMultitasking().

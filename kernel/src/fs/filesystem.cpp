@@ -108,6 +108,9 @@ namespace kos { namespace fs {
     int32_t LockedFilesystem::WriteFile(const int8_t* path, const uint8_t* data, uint32_t len) {
         FsGuard g; return inner_ ? inner_->WriteFile(path, data, len) : -1;
     }
+    int32_t LockedFilesystem::WriteFileMode(const int8_t* path, const uint8_t* data, uint32_t len, bool append) {
+        FsGuard g; return inner_ ? inner_->WriteFileMode(path,data,len,append) : -1;
+    }
     int32_t LockedFilesystem::Mkdir(const int8_t* path, int32_t parents) {
         FsGuard g; return inner_ ? inner_->Mkdir(path, parents) : -1;
     }
@@ -117,6 +120,10 @@ namespace kos { namespace fs {
     int32_t LockedFilesystem::Remove(const int8_t* path) {
         FsGuard g; return inner_ ? inner_->Remove(path) : -1;
     }
+    int32_t LockedFilesystem::EnumDirV2(const int8_t* path, DirEnumCallbackV2 callback, void* userdata) {
+        FsGuard g; return inner_ ? inner_->EnumDirV2(path, callback, userdata) : -1;
+    }
+
     int32_t LockedFilesystem::EnumDir(const int8_t* path, DirEnumCallback callback, void* userdata) {
         FsGuard g; return inner_ ? inner_->EnumDir(path, callback, userdata) : -1;
     }
