@@ -27,7 +27,7 @@ using namespace kos::common;
 static uint32_t g_list_flags = 0; // flags used by listdir_ex
 
 // Forward declaration for path normalization used by sys_listdir and sys_chdir
-static void normalize_abs_path(const int8_t* inPath, const int8_t* cwd, int8_t* outBuf, int outSize);
+static bool normalize_abs_path(const int8_t* inPath, const int8_t* cwd, int8_t* outBuf, int outSize);
 
 #ifdef __cplusplus
 extern "C" {
@@ -356,7 +356,7 @@ extern "C" void sys_listdir(const int8_t* path) {
     int8_t absBuf[160];
     const int8_t* cwd = table()->cwd ? table()->cwd : (const int8_t*)"/";
     const int8_t* use = path && path[0] ? path : cwd;
-    normalize_abs_path(use, cwd, absBuf, (int)sizeof(absBuf));
+    if (!normalize_abs_path(use, cwd, absBuf, (int)sizeof(absBuf))) { TTY::Write("ls: path too long\n"); return; }
     // Treat any form of root ("/" or only slashes) as ListRoot
     bool isRoot = (absBuf[0] == '/') && (absBuf[1] == 0);
     if (isRoot) { kos::fs::g_fs_ptr->ListRoot(); return; }
@@ -380,7 +380,7 @@ extern "C" void sys_listdir_ex(const int8_t* path, uint32_t flags) {
     int8_t absBuf[160];
     const int8_t* cwd = table()->cwd ? table()->cwd : (const int8_t*)"/";
     const int8_t* use = path && path[0] ? path : cwd;
-    normalize_abs_path(use, cwd, absBuf, (int)sizeof(absBuf));
+    if (!normalize_abs_path(use, cwd, absBuf, (int)sizeof(absBuf))) { TTY::Write("ls: path too long\n"); g_list_flags = 0; return; }
     // Root always lists root
     if (absBuf[0] == '/' && absBuf[1] == 0) { kos::fs::g_fs_ptr->ListRoot(); g_list_flags = 0; return; }
     // Optional safety: if DirExists says no for '/', still list root
@@ -403,7 +403,7 @@ extern "C" int32_t sys_readfile(const int8_t* path, uint8_t* outBuf, uint32_t ma
     int8_t absBuf[160];
     const int8_t* cwd = table()->cwd ? table()->cwd : (const int8_t*)"/";
     const int8_t* in = (path && path[0]) ? path : (const int8_t*)"/";
-    normalize_abs_path(in, cwd, absBuf, (int)sizeof(absBuf));
+    if (!normalize_abs_path(in, cwd, absBuf, (int)sizeof(absBuf))) return -1;
     return kos::fs::g_fs_ptr->ReadFile(absBuf, outBuf, maxLen);
 }
 
@@ -412,7 +412,7 @@ extern "C" int32_t sys_readfile_at(const int8_t* path, uint32_t offset, uint8_t*
     if (!kos::fs::g_fs_ptr || !buf || !path || !path[0]) return -1;
     int8_t absBuf[160];
     const int8_t* cwd = table()->cwd ? table()->cwd : (const int8_t*)"/";
-    normalize_abs_path(path, cwd, absBuf, (int)sizeof(absBuf));
+    if (!normalize_abs_path(path, cwd, absBuf, (int)sizeof(absBuf))) return -1;
     return kos::fs::g_fs_ptr->ReadAt(absBuf, offset, buf, len, size);
 }
 
@@ -441,20 +441,37 @@ extern "C" int32_t sys_mkdir(const int8_t* path, int32_t parents) {
         int8_t absBuf[160];
         const int8_t* cwd = table()->cwd ? table()->cwd : (const int8_t*)"/";
         const int8_t* in = path && path[0] ? path : (const int8_t*)"/";
-        normalize_abs_path(in, cwd, absBuf, (int)sizeof(absBuf));
+        if (!normalize_abs_path(in, cwd, absBuf, (int)sizeof(absBuf))) return -1;
     return kos::fs::g_fs_ptr->Mkdir(absBuf, parents);
     }
     TTY::Write((const int8_t*)"mkdir: no filesystem mounted\n");
     return -1;
 }
 
+static bool is_protected_path(const int8_t* abs);
+
+// A literal "." or ".." must not become a deletable or renameable
+// directory simply because path normalization strips it.
+static bool has_mutation_leaf(const int8_t* path) {
+    if (!path) return false;
+    unsigned n=0;
+    while (n<=kos::fs::vfat::MaxPathBytes && path[n]) ++n;
+    if (n>kos::fs::vfat::MaxPathBytes) return false;
+    while (n && path[n-1]=='/') --n;
+    unsigned j=n;
+    while (j && path[j-1]!='/') --j;
+    const auto len=n-j;
+    return len && !(len==1 && path[j]=='.') && !(len==2 && path[j]=='.' && path[j+1]=='.');
+}
+
 // Rename syscall: absolute, normalized, call into filesystem
 extern "C" int32_t sys_rename(const int8_t* src, const int8_t* dst) {
-    if (!kos::fs::g_fs_ptr || !src || !dst) return -1;
+    if (!kos::fs::g_fs_ptr || !has_mutation_leaf(src) || !has_mutation_leaf(dst)) return -1;
     int8_t absSrc[160], absDst[160];
     const int8_t* cwd = table()->cwd ? table()->cwd : (const int8_t*)"/";
-    normalize_abs_path(src, cwd, absSrc, (int)sizeof(absSrc));
-    normalize_abs_path(dst, cwd, absDst, (int)sizeof(absDst));
+    if (!normalize_abs_path(src, cwd, absSrc, (int)sizeof(absSrc))) return -1;
+    if (!normalize_abs_path(dst, cwd, absDst, (int)sizeof(absDst))) return -1;
+    if (is_protected_path(absSrc) || is_protected_path(absDst)) return -2;
     return kos::fs::g_fs_ptr->Rename(absSrc, absDst);
 }
 
@@ -515,7 +532,7 @@ extern "C" int32_t sys_enumdir(const int8_t* path, int32_t (*callback)(const voi
     int8_t absBuf[160];
     const int8_t* cwd = table()->cwd ? table()->cwd : (const int8_t*)"/";
     const int8_t* use = path && path[0] ? path : cwd;
-    normalize_abs_path(use, cwd, absBuf, (int)sizeof(absBuf));
+    if (!normalize_abs_path(use, cwd, absBuf, (int)sizeof(absBuf))) return -1;
     
     EnumdirCallbackData cbData = { callback, userdata };
     return kos::fs::g_fs_ptr->EnumDir(absBuf, enumdir_adapter, &cbData);
@@ -570,43 +587,38 @@ extern "C" uint32_t sys_get_heap_used() {
 }
 
 // Helper: normalize and make absolute path based on cwd
-static void normalize_abs_path(const int8_t* inPath, const int8_t* cwd, int8_t* outBuf, int outSize) {
-    if (!inPath || !outBuf || outSize <= 0) { if (outSize > 0) outBuf[0] = 0; return; }
-    int8_t tmp[160];
-    if (inPath[0] == '/') {
-        // copy inPath into tmp
-        int i = 0; for (; inPath[i] && i < (int)sizeof(tmp)-1; ++i) tmp[i] = inPath[i]; tmp[i] = 0;
-    } else {
-        // join cwd + '/' + inPath
-        const int8_t* base = cwd ? cwd : (const int8_t*)"/";
-        int i = 0; for (; base[i] && i < (int)sizeof(tmp)-1; ++i) tmp[i] = base[i];
-        if (i == 0 || tmp[i-1] != '/') { if (i < (int)sizeof(tmp)-1) tmp[i++] = '/'; }
-        int j = 0; while (inPath[j] && i < (int)sizeof(tmp)-1) tmp[i++] = inPath[j++];
-        tmp[i] = 0;
-    }
-
-    // normalize tmp into outBuf
-    outBuf[0] = '/'; int out = 1;
-    int segStart[32]; int segCount = 0;
-    const int8_t* s = tmp;
-    while (*s) {
-        while (*s == '/') ++s;
-        if (!*s) break;
-        int8_t seg[80]; int k = 0;
-        while (*s && *s != '/' && k < (int)sizeof(seg)-1) { seg[k++] = *s++; }
-        seg[k] = 0;
-        if (k == 0) continue;
-        if (seg[0] == '.' && seg[1] == 0) continue;
-        if (seg[0] == '.' && seg[1] == '.' && seg[2] == 0) {
-            if (segCount > 0) { out = segStart[--segCount]; }
-            continue;
+static bool normalize_abs_path(const int8_t* inPath, const int8_t* cwd, int8_t* out, int cap) {
+    if (!inPath || !out || cap < 2) return false;
+    int pos = 1;
+    out[0] = '/';
+    auto consume = [&](const int8_t* path) {
+        while (*path) {
+            if (*path == '/') { ++path; continue; }
+            const int8_t* part = path;
+            int n = 0;
+            while (*path && *path != '/') {
+                if (++n >= cap) return false;
+                ++path;
+            }
+            if (n == 1 && part[0] == '.') continue;
+            if (n == 2 && part[0] == '.' && part[1] == '.') {
+                while (pos > 1 && out[pos-1] != '/') --pos;
+                if (pos > 1) --pos;
+                continue;
+            }
+            const int sep = pos > 1 ? 1 : 0;
+            if (pos + sep + n >= cap) return false;
+            if (sep) out[pos++] = '/';
+            for (int i = 0; i < n; ++i) out[pos++] = part[i];
         }
-        if (out > 1 && out < outSize-1 && outBuf[out-1] != '/') outBuf[out++] = '/';
-        segStart[segCount++] = out;
-        for (int t = 0; seg[t] && out < outSize-1; ++t) outBuf[out++] = seg[t];
+        return true;
+    };
+    if ((inPath[0] != '/' && cwd && !consume(cwd)) || !consume(inPath)) {
+        out[0] = 0;
+        return false;
     }
-    if (out > 1 && outBuf[out-1] == '/') --out;
-    outBuf[out] = 0;
+    out[pos] = 0;
+    return true;
 }
 
 // /bin holds the system's programs: programs may not write or delete there.
@@ -620,21 +632,16 @@ extern "C" int32_t sys_writefile(const int8_t* path, const uint8_t* data, uint32
     if (!kos::fs::g_fs_ptr || !path || !path[0] || (len && !data)) return -1;
     int8_t absBuf[160];
     const int8_t* cwd = table()->cwd ? table()->cwd : (const int8_t*)"/";
-    normalize_abs_path(path, cwd, absBuf, (int)sizeof(absBuf));
+    if (!normalize_abs_path(path, cwd, absBuf, (int)sizeof(absBuf))) return -1;
     if (is_protected_path(absBuf)) return -2;
-    if (!append) {
-        const int32_t r = kos::fs::g_fs_ptr->Remove(absBuf);
-        if (r == -2) return -3;                       // a directory
-    }
-    if (len == 0) return 0;
-    return kos::fs::g_fs_ptr->WriteFile(absBuf, data, len);
+    return kos::fs::g_fs_ptr->WriteFileMode(absBuf,data,len,append != 0);
 }
 
 extern "C" int32_t sys_remove(const int8_t* path) {
-    if (!kos::fs::g_fs_ptr || !path || !path[0]) return -1;
+    if (!kos::fs::g_fs_ptr || !has_mutation_leaf(path)) return -1;
     int8_t absBuf[160];
     const int8_t* cwd = table()->cwd ? table()->cwd : (const int8_t*)"/";
-    normalize_abs_path(path, cwd, absBuf, (int)sizeof(absBuf));
+    if (!normalize_abs_path(path, cwd, absBuf, (int)sizeof(absBuf))) return -1;
     if (is_protected_path(absBuf)) return -2;
     const int32_t r = kos::fs::g_fs_ptr->Remove(absBuf);
     return r == -2 ? -3 : r;
@@ -644,7 +651,7 @@ extern "C" int32_t sys_chdir(const int8_t* path) {
     // Resolve path relative to current cwd
     int8_t absBuf[160];
     const int8_t* cwd = table()->cwd ? table()->cwd : (const int8_t*)"/";
-    normalize_abs_path(path ? path : (const int8_t*)"/", cwd, absBuf, (int)sizeof(absBuf));
+    if (!normalize_abs_path(path ? path : (const int8_t*)"/", cwd, absBuf, 128)) return -1;
     // Validate directory exists using filesystem if available
     if (kos::fs::g_fs_ptr && !kos::fs::g_fs_ptr->DirExists(absBuf)) {
         // Do not print here; let the caller decide how to report errors
@@ -671,7 +678,7 @@ namespace kos { namespace sys {
             path[o++] = '.'; path[o++] = 'e'; path[o++] = 'l'; path[o++] = 'f'; path[o] = 0;
         } else {
             const int8_t* cwd = table()->cwd ? table()->cwd : (const int8_t*)"/";
-            normalize_abs_path(command, cwd, path, 160);
+            if (!normalize_abs_path(command, cwd, path, 160)) return -1;
         }
         int32_t n = kos::fs::g_fs_ptr->ReadFile(path, buf, maxLen);
         if (n <= 0 && hasSlash) {

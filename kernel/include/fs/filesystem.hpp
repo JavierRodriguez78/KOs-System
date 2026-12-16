@@ -2,6 +2,7 @@
 #define __KOS__FS__FILESYSTEM_H
 
 #include <common/types.hpp>
+#include <fs/vfat_name.hpp>
 
 using namespace kos::common;
 
@@ -19,6 +20,18 @@ namespace kos {
         // Returns true to continue enumeration, false to stop
         typedef bool (*DirEnumCallback)(const DirEntry* entry, void* userdata);
         
+        // Kernel API only. The existing DirEntry layouts in syscalls and
+        // standalone applications remain unchanged.
+        struct DirEntryV2 {
+            int8_t name[vfat::MaxNameBytes + 1];
+            int8_t shortName[13];
+            uint32_t size;
+            uint8_t attr;
+            bool isDir;
+            bool hasLongName;
+        };
+        using DirEnumCallbackV2 = bool (*)(const DirEntryV2*, void*);
+
         class Filesystem {
         public:
             virtual ~Filesystem() {}
@@ -44,6 +57,16 @@ namespace kos {
                 return -1;
             }
             virtual int32_t WriteFile(const int8_t* path, const uint8_t* data, uint32_t len);
+            // User write mode. Drivers can override to publish replacement
+            // data without deleting the directory record first.
+            virtual int32_t WriteFileMode(const int8_t* path, const uint8_t* data, uint32_t len, bool append) {
+                if (!append) {
+                    const int32_t r=Remove(path);
+                    if (r==-2) return -3;
+                    if (r==-3) return -1;
+                }
+                return len ? WriteFile(path,data,len) : 0;
+            }
             virtual int32_t Mkdir(const int8_t* path, int32_t parents) { (void)path; (void)parents; return -1; }
             // Rename or move a file or directory. Default: unsupported (-1).
             // Paths are absolute and normalized by caller.
@@ -54,6 +77,21 @@ namespace kos {
             // Returns number of entries enumerated, or -1 on error.
             virtual int32_t EnumDir(const int8_t* path, DirEnumCallback callback, void* userdata) {
                 (void)path; (void)callback; (void)userdata; return -1;
+            }
+            virtual int32_t EnumDirV2(const int8_t* path, DirEnumCallbackV2 callback, void* userdata) {
+                if (!callback) return -1;
+                struct Context { DirEnumCallbackV2 cb; void* data; } ctx{callback, userdata};
+                return EnumDir(path, [](const DirEntry* src, void* opaque) {
+                    auto& c = *static_cast<Context*>(opaque);
+                    DirEntryV2 e{};
+                    for (unsigned i = 0; i < sizeof(src->name); ++i) {
+                        e.name[i] = e.shortName[i] = src->name[i];
+                        if (!src->name[i]) break;
+                    }
+                    e.name[sizeof(src->name)-1] = e.shortName[sizeof(src->name)-1] = 0;
+                    e.size = src->size; e.attr = src->attr; e.isDir = src->isDir;
+                    return c.cb(&e,c.data);
+                }, &ctx);
             }
         };
         extern Filesystem* g_fs_ptr;
@@ -74,10 +112,12 @@ namespace kos {
             int32_t ReadFile(const int8_t* path, uint8_t* outBuf, uint32_t maxLen) override;
             int32_t ReadAt(const int8_t* path, uint32_t offset, uint8_t* outBuf, uint32_t len, uint32_t* size) override;
             int32_t WriteFile(const int8_t* path, const uint8_t* data, uint32_t len) override;
+            int32_t WriteFileMode(const int8_t* path, const uint8_t* data, uint32_t len, bool append) override;
             int32_t Mkdir(const int8_t* path, int32_t parents) override;
             int32_t Rename(const int8_t* src, const int8_t* dst) override;
             int32_t Remove(const int8_t* path) override;
             int32_t EnumDir(const int8_t* path, DirEnumCallback callback, void* userdata) override;
+            int32_t EnumDirV2(const int8_t* path, DirEnumCallbackV2 callback, void* userdata) override;
         private:
             Filesystem* inner_;
         };
