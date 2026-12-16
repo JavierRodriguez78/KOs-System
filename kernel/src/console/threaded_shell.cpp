@@ -15,6 +15,10 @@
 #include <console/logo.hpp>
 #include <graphics/framebuffer.hpp>
 #include <lib/string.hpp>
+#include <lib/command_line.hpp>
+#ifdef KOS_VFAT_READ_TEST
+#include "vfat_shell_probe.hpp"
+#endif
 #include <lib/elfloader.hpp>
 #include <lib/stdio.hpp>
 #include <fs/filesystem.hpp>
@@ -121,6 +125,17 @@ void ThreadedShell::Start() {
     if (this == g_threaded_shell) kos::sys::SetCwd((const int8_t*)"/");
 
     ShowWelcome();
+#ifdef KOS_VFAT_READ_TEST
+    RunVfatShellProbe("vfat-shell-graphics", [&](const char* line) {
+        input_buffer_pos = 0;
+        while (line[input_buffer_pos] && input_buffer_pos + 1 < sizeof(input_buffer)) {
+            input_buffer[input_buffer_pos] = line[input_buffer_pos];
+            ++input_buffer_pos;
+        }
+        input_buffer[input_buffer_pos] = 0;
+        ExecuteCommand();
+    });
+#endif
     MainLoop();
 }
 
@@ -187,6 +202,7 @@ void ThreadedShell::WaitForInput() {
     // Reset input state for new command
     input_buffer_pos = 0;
     input_ready = false;
+    lineOverflow = false;
     launch_cwd[0] = 0;
     
     // Clear input buffer
@@ -252,6 +268,11 @@ bool ThreadedShell::Enqueue(const char* line, const char* working_dir) {
 
 void ThreadedShell::ExecuteCommand() {
     if (input_buffer_pos == 0) return;
+    if (lineOverflow) {
+        TTY::Write(command_line::Message(command_line::TooLong));
+        input_buffer_pos = 0;
+        return;
+    }
     // Every program runs in its own memory: commands in other terminals run
     // at the same time. The shell thread's own API page holds its directory.
     running_command = true;
@@ -281,30 +302,17 @@ void ThreadedShell::RunCommandLine() {
     // Null-terminate command
     input_buffer[input_buffer_pos] = '\0';
     
-    // Parse command and arguments
-    char command[64];
-    char args[256];
-    ParseCommandLine(input_buffer, command, args);
+    int8_t words[command_line::Capacity];
+    const int8_t* argv[command_line::MaxArgs];
+    const char* args = "";
+    const int32_t argc = command_line::Parse(input_buffer, words, argv, &args);
+    if (argc < 0) { TTY::Write(command_line::Message(argc)); return; }
+    if (!argc || !argv[0][0]) return;
+    const char* command = argv[0];
 
-    // Reuse classic shell registry so graphical/threaded shell supports
-    // the same built-in app commands (ls, pwd, mkdir, clear, etc.).
-    if (auto* entry = kos::console::CommandRegistry::Find((const int8_t*)command)) {
-        // Embedded apps read their arguments through the sys API, like ELFs.
-        char argBuf[SHELL_BUFFER_SIZE];
-        const int8_t* argvReg[16];
-        int32_t argcReg = 0;
-        int bi = 0;
-        for (; input_buffer[bi] && bi < SHELL_BUFFER_SIZE - 1; ++bi) argBuf[bi] = input_buffer[bi];
-        argBuf[bi] = 0;
-        char* q = argBuf;
-        while (*q && argcReg < 16) {
-            while (*q == ' ') ++q;
-            if (!*q) break;
-            argvReg[argcReg++] = (const int8_t*)q;
-            while (*q && *q != ' ') ++q;
-            if (*q) *q++ = 0;
-        }
-        kos::sys::SetArgs(argcReg, argvReg, (const int8_t*)input_buffer);
+    // Embedded apps and ELFs receive the same complete argv.
+    if (auto* entry = kos::console::CommandRegistry::Find(argv[0])) {
+        kos::sys::SetArgs(argc, argv, input_buffer);
         entry();
         input_buffer_pos = 0;
         return;
@@ -732,25 +740,6 @@ void ThreadedShell::RunCommandLine() {
         }
     } else {
         // Fallback: try to execute as external ELF from /bin/<cmd>.elf
-        // Build argv from command + args (space-separated)
-        const int32_t MAX_ARGS = 16;
-        const int8_t* argv[MAX_ARGS];
-        int32_t argc = 0;
-        // argv[0] = command
-        argv[argc++] = (const int8_t*)command;
-        // Tokenize args into argv[1..]
-        char argsCopy[256];
-        int ap = 0; while (args[ap] && ap < (int)sizeof(argsCopy)-1) { argsCopy[ap] = args[ap]; ++ap; }
-        argsCopy[ap] = 0;
-        char* p = argsCopy;
-        while (*p && argc < MAX_ARGS) {
-            while (*p == ' ') ++p;
-            if (!*p) break;
-            argv[argc++] = (int8_t*)p;
-            while (*p && *p != ' ') ++p;
-            if (*p) { *p = 0; ++p; }
-        }
-
         // /bin/<command>.elf, or a path such as ./hello or /home/hello.elf
         if (kos::fs::g_fs_ptr) {
             // One buffer per run: other terminals load programs at the same time
@@ -768,6 +757,8 @@ void ThreadedShell::RunCommandLine() {
                 }
             } else if (!elfBuf) {
                 TTY::Write((const int8_t*)"Out of memory\n");
+            } else if (n == kos::sys::kPathTooLong) {
+                TTY::Write("shell: program path too long\n");
             } else {
                 bool isPath = false;
                 for (const int8_t* c = (const int8_t*)command; *c; ++c) if (*c == '/') isPath = true;
@@ -783,29 +774,6 @@ void ThreadedShell::RunCommandLine() {
     
     // Clear input buffer
     input_buffer_pos = 0;
-}
-
-void ThreadedShell::ParseCommandLine(const char* cmdline, char* command, char* args) {
-    int cmd_pos = 0;
-    int arg_pos = 0;
-    bool in_args = false;
-    
-    // Extract command and arguments
-    for (int i = 0; cmdline[i] && i < SHELL_BUFFER_SIZE; i++) {
-        if (cmdline[i] == ' ' && !in_args) {
-            in_args = true;
-            continue;
-        }
-        
-        if (!in_args && cmd_pos < 63) {
-            command[cmd_pos++] = cmdline[i];
-        } else if (in_args && arg_pos < 255) {
-            args[arg_pos++] = cmdline[i];
-        }
-    }
-    
-    command[cmd_pos] = '\0';
-    args[arg_pos] = '\0';
 }
 
 uint32_t ThreadedShell::CreateCommandThread(const char* command, const char* args) {
@@ -888,7 +856,8 @@ void ThreadedShell::OnKeyPressed(char key) {
             input_buffer[input_buffer_pos] = '\0';
             TTY::Write("\b \b"); // Erase character on screen
         }
-    } else if (key >= 32 && key <= 126 && input_buffer_pos < SHELL_BUFFER_SIZE - 1) {
+    } else if (!lineOverflow && key >= 32 && key <= 126) {
+        if (input_buffer_pos == SHELL_BUFFER_SIZE - 1) { lineOverflow = true; return; }
         // Printable character
         input_buffer[input_buffer_pos++] = key;
         char str[2] = {key, '\0'};

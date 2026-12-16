@@ -23,7 +23,11 @@ void app_ls(void) {
         if (strcmp(a, (const int8_t*)"--") == 0) { ++i; break; }
         break; // first non-option
     }
-    if (i < argc) path = kos_argv(i);
+    if (argc - i > 1) { print_usage(); return; }
+    if (i < argc) {
+        path = kos_argv(i);
+        if (!path || !path[0]) { kos_puts("ls: empty path\n"); return; }
+    }
 
     // For display, compute what directory we're listing. If no explicit path, show CWD.
     const int8_t* display = path;

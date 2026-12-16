@@ -24,9 +24,10 @@ namespace kos{
         private:
             enum class Mode { LoginUser, LoginPass, Normal };
             Mode mode = Mode::Normal;
-            static const int32_t BUFFER_SIZE = 128;
+            static const int32_t BUFFER_SIZE = 256;
             int8_t buffer[BUFFER_SIZE];
             int32_t bufferIndex;
+            bool lineOverflow = false;
             int8_t loginUser[32];
             int32_t loginUserLen = 0;
             int32_t retries_left = 3;

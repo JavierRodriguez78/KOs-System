@@ -919,52 +919,60 @@ void FAT32::ListDir(const int8_t* path) {
         tty.PutChar('\n');
         return;
     }
-    uint8_t* clusterBuf = (uint8_t*)0x22000;
-    uint32_t bytesPerCluster = bpb.bytesPerSector * bpb.sectorsPerCluster;
-    int col = 0; const int colWidth = 16; const int colsPerRow = 4;
-    // A directory spans a chain of clusters: walk all of it.
-    bool end = false;
-    for (uint32_t cl = dirCl; !end && cl >= 2 && cl < 0x0FFFFFF8; ) {
-    if (!ReadCluster(cl, clusterBuf)) { tty.Write((const int8_t*)"ls: read dir failed\n"); break; }
-    for (uint32_t i = 0; i < bytesPerCluster; i += 32) {
-        uint8_t fb = clusterBuf[i]; if (fb == 0x00) { end = true; break; } if (fb == 0xE5) continue; uint8_t attr = clusterBuf[i+11]; if (attr == 0x0F) continue;
-        int8_t name[13]; int ni=0; for (int j=0;j<8;++j){ int8_t c=(int8_t)clusterBuf[i+j]; if(c==' ') break; name[ni++]=c; } name[ni]=0;
-        int8_t ext[4]; int ei=0; for (int j=0;j<3;++j){ int8_t c=(int8_t)clusterBuf[i+8+j]; if(c==' ') break; ext[ei++]=c; } ext[ei]=0;
-        if (!(flags & (1u<<1))) { if (ei==0 && ((ni==1 && name[0]=='.') || (ni==2 && name[0]=='.' && name[1]=='.'))) continue; }
-        // Build display
-        int8_t display[20]; int di=0;
-        for (int k=0; k<ni && di < (int)sizeof(display)-1; ++k) display[di++]=name[k];
-        if (!(attr & 0x10) && ei>0) { if (di < (int)sizeof(display)-1) display[di++]='.'; for (int k=0;k<ei && di < (int)sizeof(display)-1; ++k) display[di++]=ext[k]; }
-        if (attr & 0x10) { if (di < (int)sizeof(display)-1) display[di++] = '/'; }
-        display[di]=0;
-        if (flags & 1u) {
-            uint32_t size = (uint32_t)clusterBuf[i + 28] | ((uint32_t)clusterBuf[i + 29] << 8) | ((uint32_t)clusterBuf[i + 30] << 16) | ((uint32_t)clusterBuf[i + 31] << 24);
-            uint16_t time = (uint16_t)clusterBuf[i + 22] | ((uint16_t)clusterBuf[i + 23] << 8);
-            uint16_t date = (uint16_t)clusterBuf[i + 24] | ((uint16_t)clusterBuf[i + 25] << 8);
-            uint32_t year = 1980 + ((date >> 9) & 0x7F);
-            uint32_t month = (date >> 5) & 0x0F;
-            uint32_t day = date & 0x1F;
-            uint32_t hour = (time >> 11) & 0x1F;
-            uint32_t min = (time >> 5) & 0x3F;
-            tty.Write((const int8_t*)((attr & 0x10) ? "d " : "- "));
-            tty.Write((const int8_t*)" "); tty.Write(display);
-            tty.Write((const int8_t*)"  ");
-            kos::sys::printf((const int8_t*)"%10u  %04u-%02u-%02u %02u:%02u\n", size, year, month, day, hour, min);
+    struct ListLayout { uint32_t flags; unsigned column; } layout{flags, 0};
+    const int32_t count = WalkDirectory(dirCl, [](const DirEntryV2& e, const DirPosition& p, void* raw) {
+        auto& display = *static_cast<ListLayout*>(raw);
+        const bool details = (display.flags & 1u) != 0;
+        const int8_t* name = e.name;
+        if (!(display.flags & 2u) && name[0] == '.' &&
+            (!name[1] || (name[1] == '.' && !name[2]))) return true;
+        // Put long entries on their own lines. The current consoles use
+        // byte glyphs; render UTF-8 as reversible shell escapes, not '?'.
+        if (e.hasLongName && display.column) { tty.PutChar('\n'); display.column = 0; }
+        if (details) tty.Write(e.isDir ? "d  " : "-  ");
+        if (!details && e.isDir) tty.SetColor(10, 0);
+        unsigned len = 0;
+        if (e.hasLongName) {
+            const int8_t* end = name;
+            while (*end) ++end;
+            tty.PutChar('"');
+            for (const int8_t* it = name; it < end;) {
+                uint32_t cp = 0;
+                if (!vfat::ReadUtf8(it, end, cp)) break; // already validated by WalkDirectory
+                if (cp < 0x80) tty.PutChar(char(cp));
+                else {
+                    constexpr char hex[] = "0123456789abcdef";
+                    tty.Write("\\u{");
+                    unsigned shift = 20;
+                    while (shift && !(cp >> shift)) shift -= 4;
+                    for (;;) {
+                        tty.PutChar(hex[(cp >> shift) & 15u]);
+                        if (!shift) break;
+                        shift -= 4;
+                    }
+                    tty.PutChar('}');
+                }
+            }
+            tty.PutChar('"');
         } else {
-            int len = di;
-            if (attr & 0x10) TTY::SetColor(10,0);
-            tty.Write(display);
-            if (attr & 0x10) TTY::SetAttr(0x07);
-            for (int s=len; s<colWidth; ++s) tty.PutChar(' ');
-            if (++col >= colsPerRow) { tty.PutChar('\n'); col=0; }
+            for (; name[len]; ++len) tty.PutChar(name[len]);
         }
-    }
-    if (end) break;
-    uint32_t next = NextCluster(cl);
-    if (next == 0 || next >= 0x0FFFFFF8) break;
-    cl = next;
-    }
-    if (col > 0 && !(flags & 1u)) tty.PutChar('\n');
+        if (e.isDir) { tty.PutChar('/'); ++len; }
+        if (!details && e.isDir) tty.SetAttr(0x07);
+        if (details) {
+            if (e.hasLongName) { tty.Write(" ["); tty.Write(e.shortName); tty.PutChar(']'); }
+            kos::sys::printf("  %10u  %04u-%02u-%02u %02u:%02u\n", e.size,
+                1980u + ((p.date >> 9) & 0x7f), (p.date >> 5) & 0xf, p.date & 0x1f,
+                (p.time >> 11) & 0x1f, (p.time >> 5) & 0x3f);
+        } else if (e.hasLongName) tty.PutChar('\n');
+        else {
+            for (unsigned i = len; i < 16; ++i) tty.PutChar(' ');
+            if (++display.column == 4) { tty.PutChar('\n'); display.column = 0; }
+        }
+        return true;
+    }, &layout);
+    if (layout.column) tty.PutChar('\n');
+    if (count < 0) tty.Write("ls: read dir failed\n");
 }
 
 bool FAT32::DirExists(const int8_t* path) {
@@ -1035,7 +1043,9 @@ int32_t FAT32::WalkDirectory(uint32_t dir, EntryVisitor visit, void* context) {
                 const uint32_t first = ((uint32_t(e[20]) | (uint32_t(e[21]) << 8)) << 16) |
                                        (uint32_t(e[26]) | (uint32_t(e[27]) << 8));
                 ++count;
-                if (!visit(entry, {first & 0x0fffffffu, lba+s, uint16_t(i)}, context)) return count;
+                if (!visit(entry, {first & 0x0fffffffu, lba+s, uint16_t(i),
+                                   uint16_t(e[22] | (uint16_t(e[23]) << 8)),
+                                   uint16_t(e[24] | (uint16_t(e[25]) << 8))}, context)) return count;
             }
         }
         uint32_t next;

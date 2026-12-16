@@ -27,8 +27,8 @@ void app_mv(void) {
         break;
     }
 
-    if (i + 1 >= argc) {
-        kos_puts((const int8_t*)"mv: missing operand\n");
+    if (argc - i != 2) {
+        kos_puts((const int8_t*)"mv: expected exactly two paths\n");
         print_help();
         return;
     }
@@ -42,10 +42,12 @@ void app_mv(void) {
     }
 
     int32_t rc = kos_rename(src, dst);
-    if (rc < 0) {
-        // Explain limitation and suggest workaround.
-        app_log((const int8_t*)"mv: operation not supported by kernel API yet.\n");
-        app_log((const int8_t*)"Hint: use cp + rm once those commands exist, or add a rename syscall.\n");
+    if (rc == KOS_PATH_TOO_LONG) {
+        kos_puts("mv: path too long (159 bytes resolved)\n");
+    } else if (rc == -2) {
+        kos_puts("mv: /bin holds the system's programs\n");
+    } else if (rc < 0) {
+        kos_puts("mv: cannot move path (check source, destination and volume)\n");
     } else {
         app_log((const int8_t*)"moved: %s -> %s\n", src, dst);
     }

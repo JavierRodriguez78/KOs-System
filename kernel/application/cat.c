@@ -39,8 +39,9 @@ void app_cat(void) {
 
     for (; i < argc; ++i) {
         const int8_t* path = kos_argv(i);
-        if (!path || !path[0]) continue;
+        if (!path || !path[0]) { kos_puts("cat: empty path\n"); continue; }
         int32_t n = kos_readfile(path, buf, sizeof(buf));
+        if (n == KOS_PATH_TOO_LONG) { kos_puts("cat: path too long (159 bytes resolved)\n"); continue; }
         if (n < 0) {
             kos_puts((const int8_t*)"cat: cannot read file: ");
             kos_puts(path);

@@ -1,3 +1,4 @@
+#include <lib/command_line.hpp>
 
 #include <lib/stdio.hpp>
 #include <lib/sysapi.hpp>
@@ -403,7 +404,7 @@ extern "C" int32_t sys_readfile(const int8_t* path, uint8_t* outBuf, uint32_t ma
     int8_t absBuf[160];
     const int8_t* cwd = table()->cwd ? table()->cwd : (const int8_t*)"/";
     const int8_t* in = (path && path[0]) ? path : (const int8_t*)"/";
-    if (!normalize_abs_path(in, cwd, absBuf, (int)sizeof(absBuf))) return -1;
+    if (!normalize_abs_path(in, cwd, absBuf, (int)sizeof(absBuf))) return kos::sys::kPathTooLong;
     return kos::fs::g_fs_ptr->ReadFile(absBuf, outBuf, maxLen);
 }
 
@@ -441,7 +442,7 @@ extern "C" int32_t sys_mkdir(const int8_t* path, int32_t parents) {
         int8_t absBuf[160];
         const int8_t* cwd = table()->cwd ? table()->cwd : (const int8_t*)"/";
         const int8_t* in = path && path[0] ? path : (const int8_t*)"/";
-        if (!normalize_abs_path(in, cwd, absBuf, (int)sizeof(absBuf))) return -1;
+        if (!normalize_abs_path(in, cwd, absBuf, (int)sizeof(absBuf))) return kos::sys::kPathTooLong;
     return kos::fs::g_fs_ptr->Mkdir(absBuf, parents);
     }
     TTY::Write((const int8_t*)"mkdir: no filesystem mounted\n");
@@ -469,8 +470,8 @@ extern "C" int32_t sys_rename(const int8_t* src, const int8_t* dst) {
     if (!kos::fs::g_fs_ptr || !has_mutation_leaf(src) || !has_mutation_leaf(dst)) return -1;
     int8_t absSrc[160], absDst[160];
     const int8_t* cwd = table()->cwd ? table()->cwd : (const int8_t*)"/";
-    if (!normalize_abs_path(src, cwd, absSrc, (int)sizeof(absSrc))) return -1;
-    if (!normalize_abs_path(dst, cwd, absDst, (int)sizeof(absDst))) return -1;
+    if (!normalize_abs_path(src, cwd, absSrc, (int)sizeof(absSrc))) return kos::sys::kPathTooLong;
+    if (!normalize_abs_path(dst, cwd, absDst, (int)sizeof(absDst))) return kos::sys::kPathTooLong;
     if (is_protected_path(absSrc) || is_protected_path(absDst)) return -2;
     return kos::fs::g_fs_ptr->Rename(absSrc, absDst);
 }
@@ -641,7 +642,7 @@ extern "C" int32_t sys_remove(const int8_t* path) {
     if (!kos::fs::g_fs_ptr || !has_mutation_leaf(path)) return -1;
     int8_t absBuf[160];
     const int8_t* cwd = table()->cwd ? table()->cwd : (const int8_t*)"/";
-    if (!normalize_abs_path(path, cwd, absBuf, (int)sizeof(absBuf))) return -1;
+    if (!normalize_abs_path(path, cwd, absBuf, (int)sizeof(absBuf))) return kos::sys::kPathTooLong;
     if (is_protected_path(absBuf)) return -2;
     const int32_t r = kos::fs::g_fs_ptr->Remove(absBuf);
     return r == -2 ? -3 : r;
@@ -651,7 +652,7 @@ extern "C" int32_t sys_chdir(const int8_t* path) {
     // Resolve path relative to current cwd
     int8_t absBuf[160];
     const int8_t* cwd = table()->cwd ? table()->cwd : (const int8_t*)"/";
-    if (!normalize_abs_path(path ? path : (const int8_t*)"/", cwd, absBuf, 128)) return -1;
+    if (!normalize_abs_path(path ? path : (const int8_t*)"/", cwd, absBuf, 128)) return kos::sys::kPathTooLong;
     // Validate directory exists using filesystem if available
     if (kos::fs::g_fs_ptr && !kos::fs::g_fs_ptr->DirExists(absBuf)) {
         // Do not print here; let the caller decide how to report errors
@@ -665,12 +666,15 @@ namespace kos { namespace sys {
     int32_t ReadProgram(const int8_t* command, uint8_t* buf, uint32_t maxLen,
                         int8_t* outPath, uint32_t outSize) {
         if (!kos::fs::g_fs_ptr || !command || !command[0] || !outPath || outSize < 8) return -1;
+        // Both shells can run dir even when ls is only present as an ELF.
+        if (command[0] == 'd' && command[1] == 'i' && command[2] == 'r' && !command[3])
+            command = "ls";
         bool hasSlash = false;
         int len = 0;
         for (; command[len]; ++len) if (command[len] == '/') hasSlash = true;
         int8_t path[176];
         if (!hasSlash) {
-            if (len + 9 >= (int)sizeof(path)) return -1;
+            if (len >= 151) return kPathTooLong;
             const char* pre = "/bin/";
             int o = 0;
             for (int i = 0; pre[i]; ++i) path[o++] = pre[i];
@@ -678,12 +682,12 @@ namespace kos { namespace sys {
             path[o++] = '.'; path[o++] = 'e'; path[o++] = 'l'; path[o++] = 'f'; path[o] = 0;
         } else {
             const int8_t* cwd = table()->cwd ? table()->cwd : (const int8_t*)"/";
-            if (!normalize_abs_path(command, cwd, path, 160)) return -1;
+            if (!normalize_abs_path(command, cwd, path, 160)) return kPathTooLong;
         }
         int32_t n = kos::fs::g_fs_ptr->ReadFile(path, buf, maxLen);
         if (n <= 0 && hasSlash) {
             int o = 0; while (path[o]) ++o;
-            if (o + 5 < (int)sizeof(path)) {
+            if (o + 4 < 160) {
                 path[o] = '.'; path[o+1] = 'e'; path[o+2] = 'l'; path[o+3] = 'f'; path[o+4] = 0;
                 n = kos::fs::g_fs_ptr->ReadFile(path, buf, maxLen);
             }
@@ -758,24 +762,13 @@ extern "C" int32_t sys_run(const int8_t* cmdline, int8_t* out, uint32_t out_size
 int32_t kos::sys::RunCommand(const int8_t* cmdline, int8_t* out, uint32_t out_size, int32_t* exit_code) {
     if (exit_code) *exit_code = -1;
     if (!kos::fs::g_fs_ptr || !cmdline) return -1;
-    // Split into arguments ("double quotes" group words)
-    int8_t words[256];
-    const int8_t* argv[16];
-    int32_t argc = 0;
-    uint32_t w = 0;
-    for (const int8_t* p = cmdline; *p && argc < 16;) {
-        while (*p == ' ') ++p;
-        if (!*p) break;
-        argv[argc++] = &words[w];
-        bool quoted = false;
-        while (*p && (quoted || *p != ' ')) {
-            if (*p == '"') { quoted = !quoted; ++p; continue; }
-            if (w + 1 < sizeof(words)) words[w++] = *p;
-            ++p;
-        }
-        if (w < sizeof(words)) words[w++] = 0;
-    }
-    if (!argc) return -1;
+    int8_t words[kos::lib::command_line::Capacity];
+    const int8_t* argv[kos::lib::command_line::MaxArgs];
+    // Keep the IDE/programmatic run ABI's double-quote-only interpretation
+    // of literal apostrophes and backslashes, but enforce bounded input.
+    const int32_t argc = kos::lib::command_line::Parse(cmdline, words, argv, nullptr,
+        kos::lib::command_line::Syntax::LegacyRun);
+    if (argc <= 0 || !argv[0][0]) return -1;
 
     // The caller keeps its arguments and directory (the program starts with
     // a copy of them, then they are put back)

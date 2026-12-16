@@ -17,6 +17,7 @@ namespace kos {
         class ThreadedShell {
         private:
             char input_buffer[SHELL_BUFFER_SIZE];
+            bool lineOverflow = false;
             uint32_t input_buffer_pos;
             uint32_t shell_thread_id;
             uint32_t command_count;
@@ -43,7 +44,6 @@ namespace kos {
             void WaitForInput();
             void ExecuteCommand();      // one command line, serialized with other shells
             void RunCommandLine();
-            void ParseCommandLine(const char* cmdline, char* command, char* args);
             uint32_t CreateCommandThread(const char* command, const char* args);
             void* GetCommandEntryPoint(const char* command);
             
