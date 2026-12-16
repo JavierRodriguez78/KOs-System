@@ -237,7 +237,8 @@ add_custom_target(ogg_tests
             ${KOS_ROOT_DIR}/tests/ogg/short.ogg 96000
     COMMENT "Building and running the Ogg Vorbis decoder host tests"
     VERBATIM)
-# The VirtIO PCI transport and split virtqueues (#45), the VirGL probe (#46): simulated devices
+# The VirtIO PCI transport and split virtqueues (#45), the VirGL probe (#46),
+# VirGL resources, transfers and fences (#47): simulated devices
 add_custom_target(virtio_tests
     COMMAND c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/virtio/test_virtio_pci.cpp
             ${KOS_ROOT_DIR}/src/drivers/virtio/virtio_pci.cpp -o ${CMAKE_BINARY_DIR}/virtio_test_pci
@@ -245,7 +246,10 @@ add_custom_target(virtio_tests
     COMMAND c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/virtio/test_virgl.cpp
             ${KOS_ROOT_DIR}/src/drivers/gpu/virgl_probe.cpp -o ${CMAKE_BINARY_DIR}/virtio_test_virgl
     COMMAND ${CMAKE_BINARY_DIR}/virtio_test_virgl
-    COMMENT "Building and running the VirtIO transport and VirGL probe host tests"
+    COMMAND c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/virtio/test_virgl_resources.cpp
+            ${KOS_ROOT_DIR}/src/drivers/gpu/virgl_resources.cpp -o ${CMAKE_BINARY_DIR}/virtio_test_virgl_resources
+    COMMAND ${CMAKE_BINARY_DIR}/virtio_test_virgl_resources
+    COMMENT "Building and running the VirtIO transport and VirGL host tests"
     VERBATIM)
 add_custom_target(hda_tests
     COMMAND c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/hda/test_hda_reset.cpp

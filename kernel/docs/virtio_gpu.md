@@ -1,6 +1,6 @@
-# virtio-gpu: PCI transport, control queue and VirGL contexts
+# virtio-gpu: PCI transport, control queue, VirGL contexts and resources
 
-Status: **#45 and #46 done.**
+Status: **#45, #46 and #47 done.**
 
 - **#45:** KOs finds a virtio-gpu in QEMU and starts it. It sets up the
   control queue and gets an answer to a simple query (the display
@@ -8,6 +8,10 @@ Status: **#45 and #46 done.**
 - **#46:** with the 3D variant (`virtio-gpu-gl-pci`) it reads the VirGL
   capability set, then creates a 3D context, uses it and destroys it. A
   2D-only virtio-gpu is never taken for a 3D device.
+- **#47:** contexts hold vertex, index, color and depth resources backed
+  by guest memory. Data is uploaded and read back, ordered by fences. Every
+  size and wait is bounded, and a failure leaves nothing alive on the
+  device.
 
 Nothing is drawn through it yet: the screen stays with the existing
 VGA/SVGA framebuffer, and the 3D renderer still uses the CPU.
@@ -18,7 +22,6 @@ Next steps:
 
 | Issue | What it adds |
 |---|---|
-| #47 | resources, transfers and synchronisation |
 | #48 | a first triangle drawn by the device |
 | #51 | choosing the device for [`<kos/gfx3d.h>`](gfx3d.md#backends) |
 
@@ -29,9 +32,11 @@ Next steps:
 | `include/drivers/virtio/virtio_pci.hpp`, `src/drivers/virtio/virtio_pci.cpp` | VirtIO 1.0 over PCI and split virtqueues. Generic and testable: it only sees configuration space, registers, memory and a clock |
 | `include/drivers/gpu/virtio_gpu_proto.hpp` | the virtio-gpu control protocol used so far |
 | `include/drivers/gpu/virgl_probe.hpp`, `src/drivers/gpu/virgl_probe.cpp` | VirGL capsets and contexts. Pure protocol logic behind a `CommandPort` |
-| `include/drivers/gpu/virtio_gpu.hpp`, `src/drivers/gpu/virtio_gpu.cpp` | the kernel driver: PCI, mapping, DMA memory, the boot query and 3D probe, context ids, `gpuinfo` |
+| `include/drivers/gpu/virgl_resources.hpp`, `src/drivers/gpu/virgl_resources.cpp` | 3D contexts, resources, transfers, fences and the boot self-test (`Gpu3d`). Pure protocol logic behind a `CommandPort` and a `DmaMemory` |
+| `include/drivers/gpu/virtio_gpu.hpp`, `src/drivers/gpu/virtio_gpu.cpp` | the kernel driver: PCI, mapping, DMA memory, the boot query, 3D probe and resource self-test, `gpuinfo` |
 | `tests/virtio/test_virtio_pci.cpp` | transport host tests against a simulated device |
 | `tests/virtio/test_virgl.cpp` | VirGL probe host tests against a simulated control queue |
+| `tests/virtio/test_virgl_resources.cpp` | resource host tests against a simulated device and simulated memory |
 
 ## QEMU configurations
 
@@ -107,7 +112,8 @@ interrupts are enabled.
    408-byte response go through two more DMA pages, one each. The device
    must answer `OK_DISPLAY_INFO`.
 9. **3D**, when `VIRGL` was accepted: see
-   [3D capabilities and contexts](#3d-capabilities-and-contexts).
+   [3D capabilities and contexts](#3d-capabilities-and-contexts), then
+   [resources, transfers and fences](#resources-transfers-and-fences).
 
 Boot log in QEMU (`-device virtio-gpu-pci`):
 
@@ -154,7 +160,8 @@ before the next:
    answers.
 6. **`CTX_DESTROY`.**
 
-Only then does `Ready3d()` hold. #51 maps it to `G3D_STAGE_READY_3D`. A
+`Ready3d()` also needs the [resource self-test](#the-boot-self-test) to
+pass. #51 maps it to `G3D_STAGE_READY_3D`. A
 virtio-gpu that is `Ready()` but not `Ready3d()` is `G3D_STAGE_DISPLAY_ONLY`.
 
 **Failures** give a reason, and leave nothing behind:
@@ -182,10 +189,7 @@ with:
 KOs never calls it a physical GPU. #53 checks that on the host side.
 
 **Contexts for later steps.** `OpenContext(name, &id)` and `CloseContext(id)`
-hand out ids 1..32. Each id is taken under a spinlock before `CTX_CREATE`,
-and given back if the device refuses or stops answering. `CloseContext`
-sends `CTX_DESTROY` only while the device works: after a reset there is
-nothing left to destroy.
+hand out ids 1..32 (see [resources](#resources-transfers-and-fences)).
 
 Command and response now use one 4 KiB DMA page each, so a capset up to
 4072 bytes fits.
@@ -200,6 +204,7 @@ virtio-gpu: control queue ready [ OK ]
 virtio-gpu.virgl: capset VIRGL2 v2 (1384 bytes), GLSL 450, 8 render targets, tex 16384
 virtio-gpu.host-renderer: "LLVMPIPE (LLVM 20.1.2, 256 bits)" (software on the host CPU)
 virtio-gpu.3d: context created, used and destroyed in 21571 us
+virtio-gpu.resources: 3 cycles: 12 resources, 21 transfers, 12 fences in 64408 us
 virtio-gpu: VirGL 3D ready (virtual GPU) [ OK ]
 ```
 
@@ -215,6 +220,8 @@ virtio-gpu: 3D not used: the device does not offer VIRGL (2D only)
   capset 0: VIRGL (id 1), version 1, 308 bytes
   capset 1: VIRGL2 (id 2), version 2, 1384 bytes
   3D: VirGL ready (virtual GPU in QEMU), probe 14484 us, 0 context(s) open
+  resources: self-test 64408 us; 0 alive (0 KiB), 12 created, 12 destroyed
+  transfers 21, fences 12 (last 12), nothing stuck
   virgl caps v2 from VIRGL2: GLSL 450, 8 render targets, 4 samples, tex 16384
   host renderer: "LLVMPIPE (LLVM 20.1.2, 256 bits)" (software on the host CPU)
 ```
@@ -223,6 +230,135 @@ or `3D: no, <reason>`, plus the failed command and its answer.
 
 The first command on a VirGL device takes about 30 ms: QEMU starts its
 renderer then. That is well inside the 500 ms limit.
+
+## Resources, transfers and fences
+
+`Gpu3d` (`virgl_resources.cpp`) owns the 3D contexts and their
+resources. Like the probe, it sees the device only through a
+`CommandPort`, and guest memory only through a `DmaMemory`. The driver
+holds one instance and serialises every call with a spinlock. Its
+`OpenContext`, `CloseContext`, `CreateResource`, `DestroyResource`,
+`ResourceData`, `Upload`, `Download` and `Fence` forward to it.
+
+**Resources.** Four kinds:
+
+| Kind | Target | Format | Bind |
+|---|---|---|---|
+| vertex | buffer, `width` bytes, height 1 | `R8_UNORM` (64) | `VERTEX_BUFFER` |
+| index | buffer, `width` bytes, height 1 | `R8_UNORM` (64) | `INDEX_BUFFER` |
+| color | 2D texture | `B8G8R8A8_UNORM` (1) | `RENDER_TARGET \| SAMPLER_VIEW` |
+| depth | 2D texture | `Z24_UNORM_S8_UINT` (19) | `DEPTH_STENCIL` |
+
+Creating one takes three commands; a refusal undoes what came before it:
+
+1. `RESOURCE_CREATE_3D`, with a device-wide id from 1 to 128;
+2. `RESOURCE_ATTACH_BACKING`: zeroed guest memory, whole pages from the
+   kernel heap. Adjacent physical pages are merged into one range. The
+   device is given exactly the bytes in use, not the rounding;
+3. `CTX_ATTACH_RESOURCE`. virglrenderer transfers in a context only
+   resources attached to it.
+
+Destroying one: `CTX_DETACH_RESOURCE`, then `RESOURCE_UNREF`. QEMU also
+takes the backing back on `RESOURCE_UNREF`, so the memory is freed only
+once that is answered. `CloseContext` destroys the context's resources
+first, then sends `CTX_DESTROY`.
+
+**Limits.** Each is checked before anything is sent:
+
+| What | Limit |
+|---|---|
+| contexts | 32 |
+| resources | 128 on the device, 32 per context |
+| one resource | 8 MiB (a 1920×1080 color buffer fits) |
+| all backing together | 32 MiB |
+| a texture side | the caps' `max_texture_2d_size` (16384 in QEMU 8.2), else 2048 |
+| backing ranges | 254: one `ATTACH_BACKING` must fit the 4 KiB command page. A heap so fragmented that a resource needs more gets `Fragmented` |
+
+**Transfers.** `Data()` is the guest copy: 4 bytes a pixel for textures,
+rows `width × 4` bytes apart. A `Region` selects part of it: bytes
+`x..x+w` for buffers, a rectangle for textures. With none, the whole
+resource. Regions are checked without overflow.
+
+- **`Upload`** sends `TRANSFER_TO_HOST_3D`. When it returns the device has
+  copied the data, and the guest copy may change again.
+- **`Download`** sends `TRANSFER_FROM_HOST_3D` with a fence. When it
+  returns, the guest copy holds the result of all the work sent before.
+- **Depth cannot be read back.** QEMU 8.2's virglrenderer (llvmpipe)
+  answers a depth read-back with zeros, so `Download` refuses depth
+  resources (`BadArgs`) and sends nothing. Depth contents come from
+  clearing and drawing (#50).
+
+The box gives `x, y, w, h` (`z` 0, `d` 1). `offset` is where the box
+starts in the guest copy: `x` for buffers, `y × stride + x × 4` for
+textures. The stride is 0 for buffers.
+
+**Fences.** `Fence(ctx)` sends an empty `SUBMIT_3D` with `FLAG_FENCE`.
+QEMU holds the answer until virglrenderer has finished all the work before
+it. It polls fences every 10 ms, so a fence costs a few milliseconds.
+
+- **Ids:** fence ids increase across all contexts, because QEMU 8.2 keeps
+  one timeline.
+- **Echo:** the answer must echo `FLAG_FENCE` and the fence id. Otherwise
+  the result is `BadFence`.
+- **Range:** virglrenderer keeps 32-bit fence ids, so they stop at
+  `0x7FFFFFFF` (`TooMany`). At 100 fences a second that is 248 days.
+
+Every wait is the control queue's 500 ms.
+
+**Failures** return a reason (`Gpu3dResult`). `Stats` records the last
+command refused or unanswered and what it answered.
+
+| Case | What happens |
+|---|---|
+| a bad size, region, context or resource; a limit reached; no memory | refused before anything is sent |
+| `RESOURCE_CREATE_3D` refused | the memory is freed |
+| `ATTACH_BACKING` or `CTX_ATTACH_RESOURCE` refused | `RESOURCE_UNREF`, then the memory is freed |
+| `RESOURCE_UNREF` refused | the resource is *stuck*: its id is never handed out again. Its backing is abandoned if the device may hold it, and freed if `ATTACH_BACKING` had been refused |
+| `CTX_DETACH_RESOURCE` refused | `RESOURCE_UNREF` still runs. When answered, the resource is gone and only the detach is reported |
+| `CTX_DESTROY` refused | the context id is free anyway |
+
+**Losing the device.** A command with no answer within 500 ms makes the
+driver reset the device, which drops every context and resource. `Gpu3d`
+then marks itself *lost*:
+
+- every call returns `Lost` and nothing more is sent;
+- `CloseContext` still frees the id;
+- memory the device had been given is *abandoned*, never freed or reused,
+  in case the device ignored the reset. This matches the driver's own DMA
+  pages. Memory the device never saw is freed.
+
+`gpuinfo` shows how much was abandoned or stuck.
+
+### The boot self-test
+
+After the probe, the driver runs `SelfTest` three times. Each cycle:
+
+1. opens a context;
+2. creates a 4196-byte vertex buffer (two pages), a 1536-byte index
+   buffer, and 64×48 color and depth textures;
+3. fills each with a pattern and uploads it;
+4. sends a fence;
+5. clears the guest copies, then downloads and compares the buffers and
+   the color texture (not depth, which cannot be read back);
+6. closes the context.
+
+Afterwards no context, resource or byte of backing may be left.
+
+In QEMU this takes about 64 ms: 12 resources, 21 transfers and 12 fences.
+`Ready3d()` needs it to pass. If it fails, the log names the step, the
+resource kind and the command that failed:
+
+```
+virtio-gpu: 3D not used: resources failed: <reason> at <step> (<kind>), cycle <n>; command 0x... answered ...
+```
+
+For a comparison it also gives the first byte that differs.
+
+QEMU prints `Unknown format is 19` once per depth texture, while creating
+it. The likely source is virglrenderer trying a GBM buffer first, which
+has no such format, before it falls back to a GL texture. The creation is
+answered `OK_NODATA`, and the texture is uploaded, attached and freed
+normally.
 
 ## Virtqueue
 
@@ -294,8 +430,12 @@ queue failed.
 
 ## Tests
 
-`cmake --build ~/.cache/kos-system/build --target virtio_tests` runs 73
-transport checks and 86 VirGL probe checks, with ASan and UBSan.
+`cmake --build ~/.cache/kos-system/build --target virtio_tests` runs, with
+ASan and UBSan:
+
+- 73 transport checks;
+- 86 VirGL probe checks;
+- 609 resource checks.
 
 The simulated device behaves like a real one:
 
@@ -372,6 +512,61 @@ What is checked:
   nothing sent after it.
 - **Context helpers and the renderer classification.**
 
+The resource tests run against a simulated device that keeps contexts and
+resources as virglrenderer does: each resource has its parameters, its
+guest backing and its own storage on the host. It reads the backing
+through the physical addresses it was given, from simulated memory. That
+memory hands out contiguous or scattered pages, and tracks what is still
+allocated. The device checks every command (sizes, ids, ranges inside
+allocated memory, a transfer outside the resource or not attached to the
+context, fence ids that do not increase). It can refuse any command, or
+stop answering at the n-th one of a type.
+
+What is checked:
+
+- **Lifecycle:**
+  - each kind created with the right target, format and bind;
+  - the backing is a single range of exactly the bytes used, and starts
+    zeroed;
+  - whole and partial uploads, with their offsets and strides;
+  - fenced downloads with increasing fence ids;
+  - depth: uploaded, never downloaded;
+  - destroy and close: everything detached and unreferenced, all memory
+    freed.
+- **Many cycles:** 25 self-test cycles in a row, then 3 more on the same
+  object. No leak: 100 allocations, 100 frees.
+- **Backing:**
+  - scattered pages, one range each, data intact;
+  - exactly 254 ranges, then one page more: `Fragmented`, with nothing
+    sent and the memory back;
+  - a 1920×1080 color buffer as one range;
+  - an allocation that fails, a page without a physical address.
+- **Limits:**
+  - zero sizes, a buffer of height 2, a texture over `max_texture`, over
+    8 MiB, an unknown kind;
+  - regions out of bounds or overflowing;
+  - another context's resource;
+  - 32 resources a context, 128 on the device, 32 MiB of backing, 32
+    contexts;
+  - no `Init`, or no memory.
+- **Refusals:**
+  - at each creation step: the steps before undone and the memory freed;
+    the id reused afterwards;
+  - a refused unref after a refused attach: stuck, with the backing
+    abandoned or freed as appropriate;
+  - destroy with the detach or the unref refused;
+  - `CTX_DESTROY`, transfers and fences refused;
+  - a fence answered without its id.
+- **Lost device:** silence at the first and at the second of each of the
+  ten commands during a self-test.
+  - The result is `Lost`, naming the command, and nothing is sent after.
+  - Contexts, resources and bytes are back to zero.
+  - The memory still allocated is exactly what was abandoned.
+  - Afterwards every call is `Lost`, and silence before the device saw the
+    memory frees it.
+- **Self-test failures:** a corrupted read-back (with the byte reported),
+  the depth texture refused in the second cycle, no device.
+
 In QEMU (headless, 2 CPUs):
 
 - **Without virtio-gpu:** boot unchanged.
@@ -386,3 +581,6 @@ In QEMU (headless, 2 CPUs):
   - The host renderer is llvmpipe.
 - **With `virtio-gpu-pci`:** 3D not used (2D only), and the rest is
   unchanged.
+- **Resource self-test:** it passes with `virtio-gpu-gl-pci` and with
+  `virtio-vga-gl`, three cycles in about 64 ms. The boot then completes as
+  before.

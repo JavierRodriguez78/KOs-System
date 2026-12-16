@@ -1,9 +1,10 @@
 #ifndef KOS_DRIVERS_GPU_VIRTIO_GPU_PROTO_HPP
 #define KOS_DRIVERS_GPU_VIRTIO_GPU_PROTO_HPP
 
-// The virtio-gpu control protocol (VirtIO 1.1+, section 5.7): what #45 and
-// #46 use (the control header, GET_DISPLAY_INFO, the device configuration,
-// capsets and 3D contexts). Little endian, packed as the device expects.
+// The virtio-gpu control protocol (VirtIO 1.1+, section 5.7): what #45, #46
+// and #47 use (the control header, GET_DISPLAY_INFO, the device
+// configuration, capsets, 3D contexts, 3D resources and their transfers).
+// Little endian, packed as the device expects.
 
 #include <common/types.hpp>
 
@@ -36,11 +37,18 @@ struct Config {
 // Command and response types (5.7.6.7)
 namespace cmd {
 constexpr uint32_t GET_DISPLAY_INFO = 0x0100;
+constexpr uint32_t RESOURCE_UNREF   = 0x0102;
+constexpr uint32_t RESOURCE_ATTACH_BACKING = 0x0106;
 constexpr uint32_t GET_CAPSET_INFO  = 0x0108;
 constexpr uint32_t GET_CAPSET       = 0x0109;
 // 3D (VIRGL feature)
 constexpr uint32_t CTX_CREATE       = 0x0200;
 constexpr uint32_t CTX_DESTROY      = 0x0201;
+constexpr uint32_t CTX_ATTACH_RESOURCE = 0x0202;
+constexpr uint32_t CTX_DETACH_RESOURCE = 0x0203;
+constexpr uint32_t RESOURCE_CREATE_3D  = 0x0204;
+constexpr uint32_t TRANSFER_TO_HOST_3D = 0x0205;
+constexpr uint32_t TRANSFER_FROM_HOST_3D = 0x0206;
 constexpr uint32_t SUBMIT_3D        = 0x0207;
 }
 namespace resp {
@@ -56,6 +64,8 @@ constexpr uint32_t ERR_INVALID_CONTEXT_ID = 0x1204;
 constexpr uint32_t ERR_INVALID_PARAMETER = 0x1205;
 }
 
+// hdr.flags: answer only once the device has finished this command and all
+// work before it; the answer echoes the flag and fence_id
 constexpr uint32_t FLAG_FENCE = 1;
 
 struct CtrlHeader {
@@ -130,12 +140,84 @@ struct CmdSubmit {
     uint32_t padding;
 } __attribute__((packed));
 
+// 3D resources (#47). Values from virglrenderer's virgl_hw.h / Gallium.
+namespace virgl_hw {
+constexpr uint32_t TARGET_BUFFER     = 0;     // PIPE_BUFFER
+constexpr uint32_t TARGET_TEXTURE_2D = 2;     // PIPE_TEXTURE_2D
+constexpr uint32_t FORMAT_B8G8R8A8_UNORM    = 1;
+constexpr uint32_t FORMAT_Z24_UNORM_S8_UINT = 19;
+constexpr uint32_t FORMAT_R8_UNORM          = 64;   // what buffers are made of
+constexpr uint32_t BIND_DEPTH_STENCIL = 1u << 0;
+constexpr uint32_t BIND_RENDER_TARGET = 1u << 1;
+constexpr uint32_t BIND_SAMPLER_VIEW  = 1u << 3;
+constexpr uint32_t BIND_VERTEX_BUFFER = 1u << 4;
+constexpr uint32_t BIND_INDEX_BUFFER  = 1u << 5;
+}
+
+struct ResourceCreate3d {
+    CtrlHeader hdr;
+    uint32_t resource_id;
+    uint32_t target;            // virgl_hw::TARGET_*
+    uint32_t format;            // virgl_hw::FORMAT_*
+    uint32_t bind;              // virgl_hw::BIND_*
+    uint32_t width, height, depth;
+    uint32_t array_size;
+    uint32_t last_level;
+    uint32_t nr_samples;
+    uint32_t flags;
+    uint32_t padding;
+} __attribute__((packed));
+
+struct ResourceUnref {
+    CtrlHeader hdr;
+    uint32_t resource_id;
+    uint32_t padding;
+} __attribute__((packed));
+
+// Guest memory behind a resource: nr_entries MemEntry follow the command
+struct ResourceAttachBacking {
+    CtrlHeader hdr;
+    uint32_t resource_id;
+    uint32_t nr_entries;
+} __attribute__((packed));
+
+struct MemEntry {
+    uint64_t addr;              // guest physical
+    uint32_t length;
+    uint32_t padding;
+} __attribute__((packed));
+
+// CTX_ATTACH_RESOURCE / CTX_DETACH_RESOURCE: hdr.ctx_id names the context
+struct CtxResource {
+    CtrlHeader hdr;
+    uint32_t resource_id;
+    uint32_t padding;
+} __attribute__((packed));
+
+struct Box { uint32_t x, y, z, w, h, d; } __attribute__((packed));
+
+// TRANSFER_TO_HOST_3D / TRANSFER_FROM_HOST_3D, in hdr.ctx_id. offset: where
+// the box starts in the guest backing; stride: bytes per row (0: a buffer)
+struct TransferHost3d {
+    CtrlHeader hdr;
+    Box      box;
+    uint64_t offset;
+    uint32_t resource_id;
+    uint32_t level;
+    uint32_t stride;
+    uint32_t layer_stride;
+} __attribute__((packed));
+
 static_assert(sizeof(CtrlHeader) == 24, "virtio_gpu_ctrl_hdr is 24 bytes");
 static_assert(sizeof(RespDisplayInfo) == 24 + 16 * 24, "virtio_gpu_resp_display_info is 408 bytes");
 static_assert(sizeof(GetCapsetInfo) == 32 && sizeof(RespCapsetInfo) == 40, "capset info sizes");
 static_assert(sizeof(GetCapset) == 32, "virtio_gpu_get_capset is 32 bytes");
 static_assert(sizeof(CtxCreate) == 96, "virtio_gpu_ctx_create is 96 bytes");
 static_assert(sizeof(CmdSubmit) == 32, "virtio_gpu_cmd_submit is 32 bytes");
+static_assert(sizeof(ResourceCreate3d) == 72, "virtio_gpu_resource_create_3d is 72 bytes");
+static_assert(sizeof(ResourceUnref) == 32 && sizeof(CtxResource) == 32, "unref / ctx_resource sizes");
+static_assert(sizeof(ResourceAttachBacking) == 32 && sizeof(MemEntry) == 16, "attach_backing sizes");
+static_assert(sizeof(TransferHost3d) == 72, "virtio_gpu_transfer_host_3d is 72 bytes");
 
 const char* ResponseName(uint32_t type);
 
