@@ -34,6 +34,7 @@ struct InputEvent {
             int32_t x;
             int32_t y;
             uint8_t buttons;  // bit 0=left, bit 1=right, bit 2=middle
+            uint8_t changed_button;  // one bit on a button edge, 0 on motion
         } mouse_data;
         
         struct {

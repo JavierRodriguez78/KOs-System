@@ -33,7 +33,7 @@ inline void RunVfatExplorerProbe(FileBrowserComponent& b) {
         e.type = input::EventType::MousePress;
         e.mouse_data.x = r.x + 1;
         e.mouse_data.y = r.y + r.h / 2;
-        e.mouse_data.buttons = 1;
+        e.mouse_data.buttons = 1; e.mouse_data.changed_button = 1;
         return b.OnInputEvent(e);
     };
     auto key = [&](unsigned k) {

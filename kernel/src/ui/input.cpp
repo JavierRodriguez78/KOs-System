@@ -197,6 +197,10 @@ void MouseMove(int dx, int dy) {
     kos::gfx::gpu::MoveHardwareCursor(g_mx, g_my);
 }
 
+static volatile bool s_desktop_menu_active = false;
+void SetDesktopMenuActive(bool active) { s_desktop_menu_active = active; }
+bool DesktopMenuActive() { return s_desktop_menu_active; }
+
 void MouseButtonDown(uint8_t button) {
     if (button < 1 || button > 3) return;
     g_mb |= (1u << (button - 1));

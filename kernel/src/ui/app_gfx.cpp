@@ -1,3 +1,4 @@
+#include <ui/input.hpp>
 // Backend of the application graphics API (see include/ui/app_gfx.hpp).
 //
 // A fixed table of slots holds the windows programs open. Program threads
@@ -224,7 +225,8 @@ bool pop_event(uint32_t i, kos_gfx_event_t* out) {
 
 // ------------------------------------------------------------- keyboard
 
-struct Raw { uint8_t code; uint8_t ext; uint8_t release; uint32_t time; };
+struct Raw { uint8_t code; uint8_t ext; uint8_t release; bool consumed; uint32_t time; };
+bool g_menu_keys[256];
 Raw g_raw[kRawRing];
 uint32_t g_raw_head = 0, g_raw_count = 0;
 uint8_t g_raw_e0 = 0, g_raw_skip = 0;
@@ -328,9 +330,9 @@ void focus_out(uint32_t i, uint32_t time) {
 
 // Follow the desktop's focus and hand the queued scancodes to the window
 // that has it. Window manager thread only.
-void deliver_keyboard() {
+void deliver_keyboard(bool desktop_menu_captures_keys) {
     const uint32_t time = now_ms();
-    const uint32_t focused = kos::ui::GetFocusedWindow();
+    const uint32_t focused = desktop_menu_captures_keys ? 0 : kos::ui::GetFocusedWindow();
     {
         Locked g;
         int32_t now = -1;
@@ -367,7 +369,7 @@ void deliver_keyboard() {
         const Raw& k = batch[r];
         update_mods(k.code, k.ext != 0, k.release != 0);
         const uint32_t key = key_code(k.code, k.ext != 0);
-        if (key == KOS_GFX_KEY_UNKNOWN || g_focus_slot < 0) continue;
+        if (k.consumed || key == KOS_GFX_KEY_UNKNOWN || g_focus_slot < 0) continue;
         const uint32_t i = (uint32_t)g_focus_slot;
         Slot& s = g_slots[i];
         if (s.state != State::Open || s.gen != g_focus_gen) continue;
@@ -433,23 +435,32 @@ bool AppWindowComponent::OnInputEvent(const kos::input::InputEvent& ev) {
     const bool inside = x >= 0 && y >= 0 && (uint32_t)x < s.width && (uint32_t)y < s.height;
     const uint32_t now = ev.mouse_data.buttons & 0x07u;
     const uint32_t t = ev.timestamp_ms ? ev.timestamp_ms : now_ms();
+    const uint32_t changed = ev.mouse_data.changed_button & 7u;
     if (ev.type == EventType::MousePress) {
-        if (!inside) return false;                     // the title bar, the frame
-        uint32_t changed = now & ~s.mbuttons;
-        if (!changed) changed = KOS_GFX_BUTTON_LEFT;
-        changed &= (0u - changed);                     // one button per event
+        if (!inside || !changed || (s.mbuttons & changed)) return false;
+        if (changed == KOS_GFX_BUTTON_RIGHT && kos::ui::GetFocusedWindow() != window) {
+            kos::ui::BringToFront(window);
+            kos::ui::SetFocusedWindow(window);
+        }
         s.mbuttons |= changed;
         push_event(slot, KOS_GFX_EVENT_MOUSE_DOWN, (uint32_t)x, (uint32_t)y, g_mods, changed, t, s.mbuttons);
-    } else if (ev.type == EventType::MouseRelease) {
-        uint32_t changed = s.mbuttons & ~now;
-        if (!changed) return false;                    // pressed elsewhere
-        while (changed) {
-            const uint32_t b = changed & (0u - changed);
-            changed &= ~b;
+    } else {
+        // Reconcile an edge lost to a full input queue when the next packet
+        // arrives. Never invent a press from buttons held on another window.
+        uint32_t released = s.mbuttons & ~now;
+        const bool had_capture = s.mbuttons != 0;
+        while (released) {
+            const uint32_t b = released & (0u - released);
+            released &= ~b;
             s.mbuttons &= ~b;
             push_event(slot, KOS_GFX_EVENT_MOUSE_UP, (uint32_t)x, (uint32_t)y, g_mods, b, t, s.mbuttons);
         }
-    } else {
+        if (ev.type == EventType::MouseRelease) {
+            if (!had_capture) return false;
+            s.last_mx = x;
+            s.last_my = y;
+            return false;
+        }
         if (!inside && !s.mbuttons) return false;
         if (x == s.last_mx && y == s.last_my) return false;
         push_event(slot, KOS_GFX_EVENT_MOUSE_MOVE, (uint32_t)x, (uint32_t)y, g_mods, 0, t, s.mbuttons);
@@ -803,7 +814,7 @@ uint32_t MouseCapture() {
     return 0;
 }
 
-void Service() {
+void Service(bool desktop_menu_captures_keys) {
     g_wm_tid = current_tid();
     auto* sch = kos::process::g_scheduler;
     for (uint32_t i = 0; i < kMaxSlots; ++i) {
@@ -857,7 +868,7 @@ void Service() {
                 break;
         }
     }
-    deliver_keyboard();
+    deliver_keyboard(desktop_menu_captures_keys);
 }
 
 void OnScancode(uint8_t b) {
@@ -870,12 +881,20 @@ void OnScancode(uint8_t b) {
         const uint8_t code = b & 0x7Fu;
         const uint8_t ext = g_raw_e0;
         g_raw_e0 = 0;
+        // Assign the whole key gesture to the menu at the input boundary.
+        // The menu may dismiss before the app queue is drained or key-up arrives.
+        const bool released = (b & 0x80u) != 0;
+        bool& held_by_menu = g_menu_keys[code + (ext ? 128u : 0u)];
+        if (!released && kos::ui::DesktopMenuActive()) held_by_menu = true;
+        const bool consumed = held_by_menu;
+        if (released) held_by_menu = false;
         // E0 2A / E0 37: the fake Shift and the PrintScreen key
         if (!(ext && (code == 0x2A || code == 0x36 || code == 0x37)) && g_raw_count < kRawRing) {
             Raw& r = g_raw[(g_raw_head + g_raw_count) % kRawRing];
             r.code = code;
             r.ext = ext;
-            r.release = (b & 0x80u) ? 1 : 0;
+            r.release = released;
+            r.consumed = consumed;
             r.time = now_ms();
             ++g_raw_count;
         }

@@ -657,6 +657,15 @@ if(KOS_RING3_TSS_TEST)
         VERBATIM)
 endif()
 
+add_custom_target(context-menu-test
+    COMMAND cc -std=c11 -Wall -Wextra -Werror -I "${KOS_INCLUDE_DIR}"
+            "${KOS_ROOT_DIR}/../tools/tests/context_menu_test.c" -o "${CMAKE_BINARY_DIR}/context-menu-unit"
+    COMMAND "${CMAKE_BINARY_DIR}/context-menu-unit"
+    COMMAND python3 "${KOS_ROOT_DIR}/../tools/context_menu_test.py" "${ISO_OUT}" "${KOS_SEED}"
+    DEPENDS iso diskimg
+    USES_TERMINAL
+    VERBATIM)
+
 add_custom_target(disk-local
     COMMAND python3 "${KOS_DISK_TOOL}" init "${KOS_SEED}" "${DISK_IMG}"
     DEPENDS diskimg
