@@ -2,7 +2,7 @@
 #define KOS_DRIVERS_GPU_VIRTIO_GPU_HPP
 
 // virtio-gpu: PCI transport and control queue (#45), VirGL 3D contexts
-// (#46), 3D resources, transfers and fences (#47). See
+// (#46), 3D resources, transfers and fences (#47), drawing (#48). See
 // kernel/docs/virtio_gpu.md.
 //
 // At boot it looks for a modern virtio-gpu (1AF4:1050), maps its
@@ -11,8 +11,9 @@
 // proof the device works. With VIRGL it then reads the VirGL capability set
 // and creates, uses and destroys a 3D context. Then a self-test creates
 // vertex, index, color and depth resources, uploads, fences and reads them
-// back, three times over: only then is 3D Ready3d(). Nothing is drawn yet
-// and the display stays with the existing VGA/SVGA backend.
+// back, three times over. Last, the device draws a triangle into a texture
+// and every pixel is checked: only then is 3D Ready3d(). Nothing of it is
+// shown: the display stays with the existing VGA/SVGA backend.
 //
 // A missing device, a feature it lacks or a timeout leave it alone and boot
 // goes on: every wait is bounded and the device is reset after a failure.
@@ -22,6 +23,7 @@
 #include <drivers/gpu/virtio_gpu_proto.hpp>
 #include <drivers/gpu/virgl_probe.hpp>
 #include <drivers/gpu/virgl_resources.hpp>
+#include <drivers/gpu/virgl_draw.hpp>
 
 namespace kos { namespace drivers { namespace gpu { namespace virtio_gpu {
 
@@ -62,6 +64,10 @@ struct Info {
     ResourceKind resources_kind;
     uint32_t resources_us;
     bool resources_tried;
+    // Drawing (#48): how the boot triangle ended and how long it took
+    bool draw_tried;
+    DrawReport draw;
+    uint32_t draw_us;
 };
 
 using LineSink = void (*)(void* ctx, const char* line);
@@ -74,8 +80,8 @@ public:
     static const Info& GetInfo();
     static bool Ready();
     // 3D usable: VIRGL negotiated, a VirGL capset read, a context created,
-    // used and destroyed, and the resource self-test passed at boot. A
-    // 2D-only virtio-gpu is Ready() but never Ready3d(). This is VirGL in
+    // used and destroyed, and the resource self-test and the triangle passed
+    // at boot. A 2D-only virtio-gpu is Ready() but never Ready3d(). This is VirGL in
     // QEMU, a virtual device: it says nothing about a physical GPU on the
     // host.
     static bool Ready3d();
@@ -99,6 +105,8 @@ public:
     static Gpu3dResult Upload(uint32_t ctx, uint32_t res, const Region* region = nullptr);
     static Gpu3dResult Download(uint32_t ctx, uint32_t res, const Region* region = nullptr);
     static Gpu3dResult Fence(uint32_t ctx);
+    // VirGL commands, built with CommandStream (#48)
+    static Gpu3dResult Submit(uint32_t ctx, const uint32_t* dwords, uint32_t count);
     static Gpu3d::Stats ResourceStats();
 
     // Send one command on the control queue and wait for its response.

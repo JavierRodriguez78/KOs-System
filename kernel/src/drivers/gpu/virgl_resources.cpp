@@ -426,6 +426,34 @@ Gpu3dResult Gpu3d::Fence(uint32_t ctx) {
     return Gpu3dResult::Ok;
 }
 
+Gpu3dResult Gpu3d::Submit(uint32_t ctx, const uint32_t* dwords, uint32_t count) {
+    if (!port_) return Gpu3dResult::NotReady;
+    if (lost_) return Gpu3dResult::Lost;
+    if (!Ctx(ctx)) return Gpu3dResult::BadContext;
+    if (!dwords || count == 0 || count > kMaxSubmitDwords) return Gpu3dResult::BadArgs;
+    // Whole commands only, counting the draws
+    uint32_t draws = 0;
+    for (uint32_t i = 0; i < count;) {
+        const uint32_t len = virgl_cmd::LengthOf(dwords[i]);
+        if (len > count - i - 1) return Gpu3dResult::BadArgs;
+        if (virgl_cmd::CommandOf(dwords[i]) == virgl_cmd::DRAW_VBO) ++draws;
+        i += len + 1;
+    }
+    CmdSubmit* s = (CmdSubmit*)cmd_;
+    Zero(s, sizeof *s);
+    Header(&s->hdr, cmd::SUBMIT_3D, ctx);
+    s->size = count * 4;
+    uint32_t* body = (uint32_t*)(cmd_ + sizeof *s);
+    for (uint32_t i = 0; i < count; ++i) body[i] = dwords[i];
+    CtrlHeader r;
+    Zero(&r, sizeof r);
+    const uint32_t t = Send(cmd_, (uint32_t)sizeof *s + count * 4, &r, sizeof r);
+    if (t != resp::OK_NODATA) return Refused(cmd::SUBMIT_3D, t);
+    ++stats_.submits;
+    stats_.draws += draws;
+    return Gpu3dResult::Ok;
+}
+
 namespace {
 
 struct TestResource {

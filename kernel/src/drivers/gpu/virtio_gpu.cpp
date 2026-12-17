@@ -1,5 +1,5 @@
 // virtio-gpu: PCI transport and control queue (#45), VirGL contexts (#46),
-// resources, transfers and fences (#47). See
+// resources, transfers and fences (#47), drawing (#48). See
 // include/drivers/gpu/virtio_gpu.hpp and kernel/docs/virtio_gpu.md.
 
 #include <drivers/gpu/virtio_gpu.hpp>
@@ -282,7 +282,8 @@ const Info& VirtioGpuDriver::GetInfo() { return g_info; }
 bool VirtioGpuDriver::Ready() { return g_info.stage == Stage::Ready; }
 bool VirtioGpuDriver::Ready3d() {
     return Ready() && g_info.three_d == Virgl3d::Ready && g_info.resources_tried &&
-           g_info.resources == Gpu3dResult::Ok;
+           g_info.resources == Gpu3dResult::Ok && g_info.draw_tried &&
+           g_info.draw.result == Gpu3dResult::Ok;
 }
 const VirglReport& VirtioGpuDriver::GetVirgl() { return g_virgl; }
 
@@ -332,6 +333,11 @@ Gpu3dResult VirtioGpuDriver::Fence(uint32_t ctx) {
     return g_gpu3d.Fence(ctx);
 }
 
+Gpu3dResult VirtioGpuDriver::Submit(uint32_t ctx, const uint32_t* dwords, uint32_t count) {
+    Lock3d l;
+    return g_gpu3d.Submit(ctx, dwords, count);
+}
+
 Gpu3d::Stats VirtioGpuDriver::ResourceStats() {
     Lock3d l;
     return g_gpu3d.GetStats();
@@ -369,6 +375,51 @@ uint32_t VirtioGpuDriver::Command(const void* cmd, uint32_t cmd_len, void* resp,
     kos::arch::x86::smp::SpinUnlockIrqRestore(g_lock, flags);
     return type;
 }
+
+namespace {
+
+// The triangle (#48): the device draws it, the CPU only checks the pixels
+void DrawAtBoot() {
+    DrawReport& d = g_info.draw;
+    const uint32_t t0 = (uint32_t)kos::net::stack::NowUs();
+    Gpu3d::Stats gs;
+    {
+        Lock3d l;
+        DrawTest(g_gpu3d, &d);
+        gs = g_gpu3d.GetStats();
+    }
+    g_info.draw_us = (uint32_t)kos::net::stack::NowUs() - t0;
+    g_info.draw_tried = true;
+    char line[160];
+    if (d.result == Gpu3dResult::Ok) {
+        kos::sys::snprintf(line, sizeof line, "triangle %ux%u: %u DRAW_VBO in %u submits, %u us",
+                           d.width, d.height, d.draws, d.submits, g_info.draw_us);
+        Logger::LogKV("virtio-gpu.draw", line);
+        char c[12], b[12];
+        Hex(c, d.center, 8); Hex(b, d.background, 8);
+        kos::sys::snprintf(line, sizeof line, "correct pixels: %u inside, %u outside (%u at edges not judged); center %s, background %s",
+                           d.inside, d.outside, d.edge, c, b);
+        Logger::LogKV("virtio-gpu.draw", line);
+        kos::sys::snprintf(line, sizeof line, "VirGL, drawn by the host with \"%s\" (%s)",
+                           g_virgl.caps.renderer[0] ? g_virgl.caps.renderer : "-", HostRendererName(g_virgl.host));
+        Logger::LogKV("virtio-gpu.draw-backend", line);
+        Logger::LogStatus("virtio-gpu: VirGL 3D ready (virtual GPU)", true);
+        return;
+    }
+    if (d.result == Gpu3dResult::Mismatch) {
+        char got[12], want[12];
+        Hex(got, d.got, 8); Hex(want, d.want, 8);
+        kos::sys::snprintf(line, sizeof line, "%s at %s, pixel %u,%u is %s, expected %s",
+                           Gpu3dResultName(d.result), d.step ? d.step : "?", d.bad_x, d.bad_y, got, want);
+    } else {
+        kos::sys::snprintf(line, sizeof line, "%s at %s; command 0x%x answered %s",
+                           Gpu3dResultName(d.result), d.step ? d.step : "?",
+                           gs.last_command, ResponseName(gs.last_response));
+    }
+    Logger::LogKV("virtio-gpu: 3D not used: drawing failed", line);
+}
+
+} // namespace
 
 void VirtioGpuDriver::Activate() {
     PeripheralComponentIntercontroller pci;
@@ -485,7 +536,7 @@ void VirtioGpuDriver::Activate() {
             kos::sys::snprintf(line, sizeof line, "%u cycles: %u resources, %u transfers, %u fences in %u us",
                                st.cycles_done, st.resources, st.transfers, st.fences, g_info.resources_us);
             Logger::LogKV("virtio-gpu.resources", line);
-            Logger::LogStatus("virtio-gpu: VirGL 3D ready (virtual GPU)", true);
+            DrawAtBoot();
         } else {
             const Gpu3d::Stats& gs = g_gpu3d.GetStats();
             kos::sys::snprintf(line, sizeof line, "%s at %s (%s), cycle %u; command 0x%x answered %s",
@@ -566,6 +617,9 @@ void VirtioGpuDriver::Describe(LineSink sink, void* ctx) {
                            gs.transfers, gs.fences, (uint32_t)gs.last_fence,
                            (gs.stuck || gs.abandoned_bytes) ? "" : ", nothing stuck");
         sink(ctx, line);
+        kos::sys::snprintf(line, sizeof line, "  drawing: boot triangle correct, %u us; %u submits, %u DRAW_VBO since boot",
+                           i.draw_us, gs.submits, gs.draws);
+        sink(ctx, line);
         if (gs.stuck || gs.abandoned_bytes) {
             kos::sys::snprintf(line, sizeof line, "  %u resource(s) the device kept, %u KiB abandoned",
                                gs.stuck, gs.abandoned_bytes / 1024);
@@ -579,7 +633,21 @@ void VirtioGpuDriver::Describe(LineSink sink, void* ctx) {
         kos::sys::snprintf(line, sizeof line, "  host renderer: \"%s\" (%s)",
                            v.caps.renderer[0] ? v.caps.renderer : "-", HostRendererName(v.host));
         sink(ctx, line);
-    } else if (i.three_d == Virgl3d::Ready && i.resources_tried) {
+    } else if (i.draw_tried && i.draw.result != Gpu3dResult::Ok) {
+        kos::sys::snprintf(line, sizeof line, "  3D: no, the boot triangle failed: %s at %s",
+                           Gpu3dResultName(i.draw.result), i.draw.step ? i.draw.step : "?");
+        sink(ctx, line);
+        if (i.draw.result == Gpu3dResult::Mismatch) {
+            Hex(oh, i.draw.got, 8); Hex(ol, i.draw.want, 8);
+            kos::sys::snprintf(line, sizeof line, "  pixel %u,%u is %s, expected %s",
+                               i.draw.bad_x, i.draw.bad_y, oh, ol);
+            sink(ctx, line);
+        } else if (gs.last_command) {
+            kos::sys::snprintf(line, sizeof line, "  failed command 0x%x answered %s",
+                               gs.last_command, ResponseName(gs.last_response));
+            sink(ctx, line);
+        }
+    } else if (i.three_d == Virgl3d::Ready && i.resources_tried && i.resources != Gpu3dResult::Ok) {
         kos::sys::snprintf(line, sizeof line, "  3D: no, the resource self-test failed: %s at %s (%s)",
                            Gpu3dResultName(i.resources), i.resources_step ? i.resources_step : "?",
                            ResourceKindName(i.resources_kind));

@@ -1,9 +1,10 @@
 #ifndef KOS_DRIVERS_GPU_VIRTIO_GPU_PROTO_HPP
 #define KOS_DRIVERS_GPU_VIRTIO_GPU_PROTO_HPP
 
-// The virtio-gpu control protocol (VirtIO 1.1+, section 5.7): what #45, #46
-// and #47 use (the control header, GET_DISPLAY_INFO, the device
-// configuration, capsets, 3D contexts, 3D resources and their transfers).
+// The virtio-gpu control protocol (VirtIO 1.1+, section 5.7): what #45 to
+// #48 use (the control header, GET_DISPLAY_INFO, the device configuration,
+// capsets, 3D contexts, 3D resources and their transfers, and the VirGL
+// commands SUBMIT_3D carries).
 // Little endian, packed as the device expects.
 
 #include <common/types.hpp>
@@ -146,12 +147,49 @@ constexpr uint32_t TARGET_BUFFER     = 0;     // PIPE_BUFFER
 constexpr uint32_t TARGET_TEXTURE_2D = 2;     // PIPE_TEXTURE_2D
 constexpr uint32_t FORMAT_B8G8R8A8_UNORM    = 1;
 constexpr uint32_t FORMAT_Z24_UNORM_S8_UINT = 19;
+constexpr uint32_t FORMAT_R32G32B32A32_FLOAT = 31;  // a vertex attribute
 constexpr uint32_t FORMAT_R8_UNORM          = 64;   // what buffers are made of
 constexpr uint32_t BIND_DEPTH_STENCIL = 1u << 0;
 constexpr uint32_t BIND_RENDER_TARGET = 1u << 1;
 constexpr uint32_t BIND_SAMPLER_VIEW  = 1u << 3;
 constexpr uint32_t BIND_VERTEX_BUFFER = 1u << 4;
 constexpr uint32_t BIND_INDEX_BUFFER  = 1u << 5;
+}
+
+// The VirGL commands inside SUBMIT_3D (#48), from virglrenderer's
+// virgl_protocol.h: a header dword, then `length` dwords
+namespace virgl_cmd {
+constexpr uint32_t CREATE_OBJECT         = 1;     // the header's object type says what
+constexpr uint32_t BIND_OBJECT           = 2;
+constexpr uint32_t SET_VIEWPORT_STATE    = 4;
+constexpr uint32_t SET_FRAMEBUFFER_STATE = 5;
+constexpr uint32_t SET_VERTEX_BUFFERS    = 6;
+constexpr uint32_t CLEAR                 = 7;
+constexpr uint32_t DRAW_VBO              = 8;
+constexpr uint32_t BIND_SHADER           = 31;
+
+constexpr uint32_t OBJ_BLEND = 1;
+constexpr uint32_t OBJ_RASTERIZER = 2;
+constexpr uint32_t OBJ_DSA = 3;                   // depth, stencil, alpha
+constexpr uint32_t OBJ_SHADER = 4;
+constexpr uint32_t OBJ_VERTEX_ELEMENTS = 5;
+constexpr uint32_t OBJ_SURFACE = 8;
+
+constexpr uint32_t SHADER_VERTEX = 0;
+constexpr uint32_t SHADER_FRAGMENT = 1;
+constexpr uint32_t kShaderTokens = 300;           // room for the parsed TGSI, as Mesa asks
+constexpr uint32_t BLEND_WRITE_RGBA = 0xFu << 27; // per target: the color mask
+constexpr uint32_t RS_DEPTH_CLIP = 1u << 1;
+constexpr uint32_t RS_HALF_PIXEL_CENTER = 1u << 29;
+constexpr uint32_t CLEAR_COLOR0 = 1u << 2;
+constexpr uint32_t PRIM_TRIANGLES = 4;
+
+constexpr uint32_t kMaxPayload = 0xFFFF;          // the length field
+constexpr uint32_t Header(uint32_t command, uint32_t object, uint32_t length) {
+    return command | object << 8 | length << 16;
+}
+constexpr uint32_t CommandOf(uint32_t header) { return header & 0xFF; }
+constexpr uint32_t LengthOf(uint32_t header) { return header >> 16; }
 }
 
 struct ResourceCreate3d {
