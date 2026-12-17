@@ -229,6 +229,8 @@ public:
     void Render() override;
     bool OnInputEvent(const input::InputEvent& event) override;
     void OnWindowResized(uint32_t width, uint32_t height) override;
+    void OnFocusChanged(bool focused) override;
+    bool OnCloseRequested() override;
     
 private:
     static constexpr uint32_t kPageSize = 16u;
@@ -242,30 +244,45 @@ private:
         const char* path;
     };
 
-    char current_path_[128] = {'/', '\0'};
-    kos::fs::DirEntry entries_[64]{};
+    static constexpr uint32_t kMaxEntries = 64u;
+    enum class Action : uint8_t { None, NewFolder, Rename, Delete };
+    char current_path_[kos::fs::vfat::MaxPathBytes + 1] = {'/', '\0'};
+    kos::fs::DirEntryV2* entries_ = nullptr;
     uint32_t entry_count_ = 0;
     uint32_t page_ = 0;
+    uint32_t rows_per_page_ = kPageSize;
     int32_t selected_ = -1;
     bool needs_refresh_ = true;
+    bool has_more_ = false;
+    bool list_error_ = false;
+    Action action_ = Action::None;
+    const char* status_ = nullptr;
+    // At most eight ASCII characters per UTF-16 unit in escaped input.
+    char input_[8u * kos::fs::vfat::MaxUnits + 1]{};
+    uint32_t input_size_ = 0;
 
-    kos::gfx::Rect up_btn_ = {0, 0, 0, 0};
+    kos::gfx::Rect up_btn_ = {};
     kos::gfx::Rect sidebar_btns_[kBookmarkCount]{};
+    kos::gfx::Rect action_btns_[3]{};
     kos::gfx::Rect item_rects_[kPageSize]{};
-    kos::gfx::Rect prev_btn_ = {0, 0, 0, 0};
-    kos::gfx::Rect next_btn_ = {0, 0, 0, 0};
+    kos::gfx::Rect prev_btn_ = {};
+    kos::gfx::Rect next_btn_ = {};
     uint32_t visible_count_ = 0;
     bool pager_visible_ = false;
 
     static const Bookmark kBookmarks[kBookmarkCount];
-    static bool EnumDirCallback(const kos::fs::DirEntry* entry, void* userdata);
-    uint32_t StrLen(const char* s) const;
-    void StrCopy(char* dst, uint32_t dstSize, const char* src) const;
+    static bool EnumDirCallback(const kos::fs::DirEntryV2* entry, void* userdata);
     void GoUp();
     void NavigateTo(const char* path);
-    void NavigateInto(const int8_t* entryName);
+    void OpenEntry(uint32_t index);
     void RefreshEntries();
+    void StartAction(Action action);
+    void ApplyAction();
     bool HandleMouseClick(int mx, int my);
+    bool HandleKey(uint8_t key);
+#ifdef KOS_VFAT_READ_TEST
+    friend void RunVfatExplorerProbe(FileBrowserComponent&);
+#endif
 };
 
 /**

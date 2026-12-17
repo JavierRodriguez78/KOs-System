@@ -1539,6 +1539,19 @@ void IdeComponent::Service() {
 
 namespace ide {
 
+#ifdef KOS_VFAT_READ_TEST
+bool ProbeDocument(const char* path, char first) {
+    for (unsigned i = 0;; ++i) {
+        if (path[i] != g_path[i]) return false;
+        if (!path[i]) return g_len > 0 && g_txt[0] == first;
+    }
+}
+#endif
+
+bool CanOpenPath(const char* path) {
+    return path && slen(path) < sizeof(g_path) && slen(path) < sizeof(g_pending_path);
+}
+
 bool IsEditableFile(const char* name) {
     if (kcc_project::IsManifestPath(name)) return true;
     const char* dot = nullptr;

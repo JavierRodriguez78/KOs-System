@@ -449,8 +449,6 @@ extern "C" int32_t sys_mkdir(const int8_t* path, int32_t parents) {
     return -1;
 }
 
-static bool is_protected_path(const int8_t* abs);
-
 // A literal "." or ".." must not become a deletable or renameable
 // directory simply because path normalization strips it.
 static bool has_mutation_leaf(const int8_t* path) {
@@ -472,7 +470,7 @@ extern "C" int32_t sys_rename(const int8_t* src, const int8_t* dst) {
     const int8_t* cwd = table()->cwd ? table()->cwd : (const int8_t*)"/";
     if (!normalize_abs_path(src, cwd, absSrc, (int)sizeof(absSrc))) return kos::sys::kPathTooLong;
     if (!normalize_abs_path(dst, cwd, absDst, (int)sizeof(absDst))) return kos::sys::kPathTooLong;
-    if (is_protected_path(absSrc) || is_protected_path(absDst)) return -2;
+    if (kos::sys::IsProtectedPath(absSrc) || kos::sys::IsProtectedPath(absDst)) return -2;
     return kos::fs::g_fs_ptr->Rename(absSrc, absDst);
 }
 
@@ -623,7 +621,7 @@ static bool normalize_abs_path(const int8_t* inPath, const int8_t* cwd, int8_t* 
 }
 
 // /bin holds the system's programs: programs may not write or delete there.
-static bool is_protected_path(const int8_t* abs) {
+bool kos::sys::IsProtectedPath(const int8_t* abs) {
     auto lower = [](int8_t c) -> int8_t { return (c >= 'A' && c <= 'Z') ? (int8_t)(c + 32) : c; };
     if (abs[0] != '/' || lower(abs[1]) != 'b' || lower(abs[2]) != 'i' || lower(abs[3]) != 'n') return false;
     return abs[4] == 0 || abs[4] == '/';
@@ -634,7 +632,7 @@ extern "C" int32_t sys_writefile(const int8_t* path, const uint8_t* data, uint32
     int8_t absBuf[160];
     const int8_t* cwd = table()->cwd ? table()->cwd : (const int8_t*)"/";
     if (!normalize_abs_path(path, cwd, absBuf, (int)sizeof(absBuf))) return -1;
-    if (is_protected_path(absBuf)) return -2;
+    if (kos::sys::IsProtectedPath(absBuf)) return -2;
     return kos::fs::g_fs_ptr->WriteFileMode(absBuf,data,len,append != 0);
 }
 
@@ -643,7 +641,7 @@ extern "C" int32_t sys_remove(const int8_t* path) {
     int8_t absBuf[160];
     const int8_t* cwd = table()->cwd ? table()->cwd : (const int8_t*)"/";
     if (!normalize_abs_path(path, cwd, absBuf, (int)sizeof(absBuf))) return kos::sys::kPathTooLong;
-    if (is_protected_path(absBuf)) return -2;
+    if (kos::sys::IsProtectedPath(absBuf)) return -2;
     const int32_t r = kos::fs::g_fs_ptr->Remove(absBuf);
     return r == -2 ? -3 : r;
 }
