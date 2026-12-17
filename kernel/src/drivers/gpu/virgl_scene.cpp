@@ -67,6 +67,7 @@ int32_t Repeats(int32_t a, int32_t b, int32_t c) {
 
 Gpu3dResult Scene3d::Open(Gpu3d& gpu, uint32_t width, uint32_t height, bool with_depth) {
     *this = Scene3d();
+    width_ = width;
     Gpu3dResult r = gpu.OpenContext("kos-gfx3d", &ctx_);
     if (r != Gpu3dResult::Ok) { ctx_ = 0; return r; }
     r = gpu.CreateResource(ctx_, ResourceKind::Color, width, height, &color_);
@@ -261,6 +262,12 @@ Gpu3dResult Scene3d::Draw(Gpu3d& gpu, const SceneDraw& d) {
 Gpu3dResult Scene3d::ReadBack(Gpu3d& gpu) {
     if (!ctx_) return Gpu3dResult::BadContext;
     return gpu.Download(ctx_, color_);
+}
+
+Gpu3dResult Scene3d::UploadRows(Gpu3d& gpu, uint32_t first, uint32_t count) {
+    if (!ctx_) return Gpu3dResult::BadContext;
+    const Region rows = { 0, first, width_, count };
+    return gpu.Upload(ctx_, color_, &rows);
 }
 
 // ------------------------------------------------------------- the check

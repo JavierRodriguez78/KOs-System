@@ -5,10 +5,13 @@
 #include "g3d_internal.h"
 #include "g3d_device.h"
 
-static const g3d_device_t* g_device;    /* NULL: no device */
+static const g3d_device_t* g_device;    /* NULL: the system's, if any */
 
 void g3d_set_device(const g3d_device_t* dev) { g_device = dev; }
-const g3d_device_t* g3d_get_device(void) { return g_device; }
+const g3d_device_t* g3d_get_device(void) { return g_device ? g_device : g3d_system_device(); }
+
+/* In a program, its system call stubs replace it and ask the kernel */
+__attribute__((weak)) const g3d_device_t* g3d_system_device(void) { return 0; }
 
 uint32_t g3d_select(uint32_t mode, const g3d_device_status_t* status, uint32_t dev_interface,
                     const kos_g3d_target_t* target, uint32_t* reason) {
@@ -96,7 +99,7 @@ int32_t kos_g3d_init_ex(kos_g3d_context_t* ctx, const kos_g3d_target_t* target,
         return rc;
     }
 
-    const g3d_device_t* dev = mode == KOS_G3D_MODE_SOFTWARE ? 0 : g_device;
+    const g3d_device_t* dev = mode == KOS_G3D_MODE_SOFTWARE ? 0 : g3d_get_device();
     g3d_device_status_t st;
     zero(&st, sizeof st);
     if (dev && dev->interface == G3D_DEVICE_INTERFACE) dev->query(&st);

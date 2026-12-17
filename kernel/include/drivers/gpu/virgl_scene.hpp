@@ -41,6 +41,9 @@ public:
     // The target -> Pixels(), after all the drawing. XRGB8888 with an
     // undefined top byte, top row first. Valid until Close
     Gpu3dResult ReadBack(Gpu3d& gpu);
+    // Rows of Pixels() -> the target: what something else drew there
+    Gpu3dResult UploadRows(Gpu3d& gpu, uint32_t first, uint32_t count);
+    uint8_t* Pixels(uint32_t* stride = nullptr) { if (stride) *stride = stride_; return pixels_; }
     const uint8_t* Pixels(uint32_t* stride = nullptr) const { if (stride) *stride = stride_; return pixels_; }
     uint32_t Draws() const { return draws_; }           // DRAW_VBO commands the device took
     uint32_t TextureUploads() const { return uploads_; }
@@ -61,7 +64,7 @@ private:
     Gpu3dResult Drop(Gpu3d& gpu, uint32_t slot);
 
     uint32_t ctx_ = 0, color_ = 0, depth_ = 0, vertices_ = 0;
-    uint32_t stride_ = 0;
+    uint32_t stride_ = 0, width_ = 0;
     uint8_t* pixels_ = nullptr;
     uint8_t* batch_ = nullptr;
     uint32_t used_ = 0;                                 // vertices of it the device may still read
