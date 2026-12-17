@@ -24,6 +24,7 @@
 #include <drivers/gpu/virgl_probe.hpp>
 #include <drivers/gpu/virgl_resources.hpp>
 #include <drivers/gpu/virgl_draw.hpp>
+#include <kos/gpu.h>
 
 namespace kos { namespace drivers { namespace gpu { namespace virtio_gpu {
 
@@ -123,6 +124,9 @@ public:
     static constexpr uint32_t kMaxResponse = 4096;
     static uint32_t Command(const void* cmd, uint32_t cmd_len, void* resp, uint32_t resp_len,
                             uint32_t* written = nullptr);
+
+    // For hardware listings: <kos/gpu.h> and System Hardware
+    static int32_t Query(kos_gpu_info_t* out);
 
     // The "gpuinfo" shell command
     static void Describe(LineSink sink, void* ctx);

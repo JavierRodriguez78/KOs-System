@@ -6,6 +6,7 @@
 #include <lib/libc/proc.h>
 #include <kos/gfx.h>
 #include <kos/gfx3d.h>
+#include <drivers/gpu/virtio_gpu.hpp>
 #include <kos/audio.h>
 #include <kos/mac.h>
 #include <audio/audio_kernel.hpp>
@@ -105,6 +106,7 @@ struct KernelSyscallTable {
     int32_t (*g3d_backend_info)(const kos_g3d_context_t* ctx, kos_g3d_backend_info_t* info);
     const char* (*g3d_reason_text)(uint32_t reason);
     int32_t (*mac_command)(uint32_t action);
+    int32_t (*gpu_info)(kos_gpu_info_t* out);       // <kos/gpu.h>
 };
 
 extern "C" {
@@ -445,6 +447,7 @@ void InitializeSyscallTable() {
     table->g3d_backend_info = kos_g3d_backend_info;
     table->g3d_reason_text = kos_g3d_reason_text;
     table->mac_command = kos::net::MacCommand;
+    table->gpu_info = kos::drivers::gpu::virtio_gpu::VirtioGpuDriver::Query;
     kos::lib::g_app_exit_hook = kernel_app_exit_cleanup;
 
     console::Logger::Log("Syscall table initialized at 0x00100000");

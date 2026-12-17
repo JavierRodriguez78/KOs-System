@@ -18,6 +18,7 @@
 #include <drivers/mouse/mouse_stats.hpp>
 #include <drivers/ps2/ps2.hpp>
 #include <drivers/gpu/vmsvga.hpp>
+#include <drivers/gpu/virtio_gpu.hpp>
 #include <drivers/audio/hda/hda_driver.hpp>
 #include <audio/audio_kernel.hpp>
 #include <ui/input.hpp>
@@ -744,6 +745,9 @@ const char* HardwareInfoComponent::PciVendorName(uint16_t vendor, uint16_t devic
     if (vendor == 0x15ADu) return "VMware";
     if (vendor == 0x1234u) return "QEMU";
     if (vendor == 0x80EEu) return "VirtualBox";
+    if (vendor == 0x1AF4u) return device == 0x1050u ? "VirtIO GPU" : "VirtIO";
+    if (vendor == 0x10DEu) return "NVIDIA";
+    if (vendor == 0x1002u) return "AMD";
     return "Unknown";
 }
 
@@ -829,6 +833,53 @@ const char* HardwareInfoComponent::CodecVendorName(uint16_t vendor) const {
         case 0x15AD: return "VMware";
         default:     return "Unknown";
     }
+}
+
+// One line for the Overview tab: who draws 3D
+void HardwareInfoComponent::Format3dOverview(char* out, uint32_t outSize) {
+    kos_gpu_info_t g = {};
+    g.struct_size = sizeof g;
+    (void)kos::drivers::gpu::virtio_gpu::VirtioGpuDriver::Query(&g);
+    if (g.state == KOS_GPU_READY_3D) {
+        kos::sys::snprintf(out, outSize, "%s%s", g.renderer[0] ? g.renderer : "VirGL ready",
+                           g.host == KOS_GPU_HOST_SOFTWARE ? " | host CPU" : "");
+    } else if (g.state != KOS_GPU_NONE) {
+        kos::sys::snprintf(out, outSize, "VirtIO GPU | no 3D: %s", g.reason);
+    } else {
+        kos::sys::snprintf(out, outSize, "No 3D device");
+    }
+}
+
+void HardwareInfoComponent::BuildGraphicsLines(char* buf, uint32_t bufSize) {
+    AppendLine("Graphics Adapters");
+    uint32_t shown = 0;
+    for (uint32_t i = 0; i < pci_entry_count_ && shown < 4u; ++i) {
+        const PciListEntry& e = pci_entries_[i];
+        if (e.cls != 0x03u) continue;
+        FormatPciSummary(buf, bufSize, PciVendorName(e.vendor, e.device), e.bus, e.dev, e.fn, e.vendor, e.device);
+        AppendKV("Adapter", buf);
+        ++shown;
+    }
+    if (!shown) AppendKV("Adapter", "No PCI display adapter");
+    AppendKV("Desktop Drawn By", snapshot_.renderBackend);
+    AppendKV("VMSVGA", snapshot_.vmsvgaReady ? "Ready" : "Disabled");
+    kos_gpu_info_t g = {};
+    g.struct_size = sizeof g;
+    (void)kos::drivers::gpu::virtio_gpu::VirtioGpuDriver::Query(&g);
+    if (g.state == KOS_GPU_NONE) { AppendKV("3D", "No 3D device"); return; }
+    if (g.state != KOS_GPU_READY_3D) {
+        kos::sys::snprintf(buf, bufSize, "%s: %s", g.state == KOS_GPU_NOT_STARTED ? "Not started" : "No", g.reason);
+        AppendKV("3D", buf);
+        return;
+    }
+    kos::sys::snprintf(buf, bufSize, "VirGL ready | GLSL %u | textures up to %u", g.glsl, g.max_texture);
+    AppendKV("3D", buf);
+    kos::sys::snprintf(buf, bufSize, "%s%s", g.renderer[0] ? g.renderer : "Not reported",
+                       g.host == KOS_GPU_HOST_SOFTWARE ? " | host CPU" : "");
+    AppendKV("3D Drawn By Host", buf);
+    kos::sys::snprintf(buf, bufSize, "%u contexts | %u resources, %u KiB | %u draws",
+                       g.contexts, g.resources, g.resource_kib, g.draws);
+    AppendKV("3D In Use", buf);
 }
 
 // One line for the Overview tab
@@ -999,6 +1050,8 @@ void HardwareInfoComponent::BuildLinesForTab(HardwareTab tab) {
             } else {
                 AppendKV("Graphics", "No PCI display adapter");
             }
+            Format3dOverview(buf, sizeof(buf));
+            AppendKV("3D", buf);
             kos::sys::snprintf(buf, sizeof(buf), "%u/%u MiB used  (%u MiB free)", usedMiB, totalMiB, freeMiB);
             AppendKV("Memory", buf);
             FormatAudioOverview(buf, sizeof(buf));
@@ -1013,9 +1066,7 @@ void HardwareInfoComponent::BuildLinesForTab(HardwareTab tab) {
             kos::sys::snprintf(buf, sizeof(buf), "%u", snapshot_.cpuStepping); AppendKV("Stepping", buf);
             break;
         case HardwareTab::Graphics:
-            AppendLine("Graphics Adapter");
-            AppendKV("Render Backend", snapshot_.renderBackend);
-            AppendKV("VMSVGA", snapshot_.vmsvgaReady ? "Ready" : "Disabled");
+            BuildGraphicsLines(buf, sizeof(buf));
             break;
         case HardwareTab::Memory:
             AppendLine("Memory State");

@@ -210,6 +210,8 @@ private:
     const char* CodecVendorName(uint16_t vendor) const;
     void BuildAudioLines(char* buf, uint32_t bufSize);
     void FormatAudioOverview(char* out, uint32_t outSize);
+    void BuildGraphicsLines(char* buf, uint32_t bufSize);
+    void Format3dOverview(char* out, uint32_t outSize);
     void RefreshSnapshot();
     void BuildLinesForTab(HardwareTab tab);
     bool GetTabLayout(const kos::gfx::WindowDesc& d,

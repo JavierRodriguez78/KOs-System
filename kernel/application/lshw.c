@@ -1,10 +1,11 @@
 // lshw-like hardware info printer for KOS
-// Prints CPU brand, vendor, features; memory stats; network and audio
-// devices; and basic PCI device list
+// Prints CPU brand, vendor, features; memory stats; display, network and
+// audio devices; and basic PCI device list
 #include <lib/libc/stdio.h>
 #include <lib/libc/stdint.h>
 #include <lib/libc/string.h>
 #include <kos/audio.h>
+#include <kos/gpu.h>
 #include "app.h"
 
 // Inline cpuid helper (i386)
@@ -201,6 +202,66 @@ static void print_audio_devices(void) {
     kos_puts((const int8_t*)"  Codec and route details: hdainfo\n");
 }
 
+static const char* decode_display_name(uint16_t vendor, uint16_t device) {
+    if (vendor == 0x1AF4 && device == 0x1050) return "VirtIO GPU";
+    if (vendor == 0x15AD && device == 0x0405) return "VMware SVGA II";
+    if (vendor == 0x1234 && device == 0x1111) return "QEMU standard VGA";
+    if (vendor == 0x80EE) return "VirtualBox graphics";
+    if (vendor == 0x10DE) return "NVIDIA graphics";
+    if (vendor == 0x1002) return "AMD graphics";
+    if (vendor == 0x8086) return "Intel graphics";
+    return "Display controller";
+}
+
+// The 3D device behind a PCI display device, when KOs drives one there
+static void print_3d(const kos_gpu_info_t* g) {
+    if (g->state == KOS_GPU_NOT_STARTED) {
+        kos_printf((const int8_t*)"    Not started: %s\n", (const int8_t*)g->reason);
+        return;
+    }
+    if (g->state != KOS_GPU_READY_3D) {
+        kos_printf((const int8_t*)"    3D: no, %s\n", (const int8_t*)g->reason);
+        return;
+    }
+    kos_printf((const int8_t*)"    3D: VirGL ready, GLSL %u, textures up to %u\n", g->glsl, g->max_texture);
+    kos_printf((const int8_t*)"    Drawn by the host with: %s%s\n",
+               g->renderer[0] ? (const int8_t*)g->renderer : (const int8_t*)"(not reported)",
+               g->host == KOS_GPU_HOST_SOFTWARE ? (const int8_t*)", on its CPU" : (const int8_t*)"");
+    kos_printf((const int8_t*)"    In use: %u contexts, %u resources (%u KiB), %u draws since boot\n",
+               g->contexts, g->resources, g->resource_kib, g->draws);
+}
+
+// PCI display devices (class 0x03), with the state of the 3D one
+static void print_display_devices(void) {
+    kos_puts((const int8_t*)"Display devices:\n");
+    kos_gpu_info_t g;
+    memset(&g, 0, sizeof g);
+    g.struct_size = sizeof g;
+    if (kos_gpu_info(&g) != 0) g.state = KOS_GPU_NONE;
+    int found = 0;
+    for (uint8_t bus = 0; bus < 8; ++bus) {
+        for (uint8_t dev = 0; dev < 32; ++dev) {
+            uint8_t functions = 1;
+            uint8_t header_type = (uint8_t)pci_config_read(bus, dev, 0, 0x0E);
+            if (header_type & 0x80) functions = 8;
+            for (uint8_t fn = 0; fn < functions; ++fn) {
+                uint16_t vendor = (uint16_t)pci_config_read(bus, dev, fn, 0x00);
+                if (vendor == 0xFFFF) { if (fn == 0) break; else continue; }
+                if ((uint8_t)pci_config_read(bus, dev, fn, 0x0B) != 0x03) continue;   // 0x03 = Display
+                uint16_t device = (uint16_t)pci_config_read(bus, dev, fn, 0x02);
+                uint8_t subclass = (uint8_t)pci_config_read(bus, dev, fn, 0x0A);
+                kos_printf((const int8_t*)"  %02X:%02X.%u  %s  vendor=%04X device=%04X subclass=%02X\n",
+                           bus, dev, fn, (const int8_t*)decode_display_name(vendor, device),
+                           vendor, device, subclass);
+                if (g.state != KOS_GPU_NONE && g.bus == bus && g.device == dev && g.function == fn) print_3d(&g);
+                found = 1;
+            }
+        }
+    }
+    if (!found) kos_puts((const int8_t*)"  (none)\n");
+    else if (g.state != KOS_GPU_NONE) kos_puts((const int8_t*)"  More about the VirtIO GPU: gpuinfo\n");
+}
+
 static void print_memory_info(void) {
     uint32_t total_frames = kos_get_total_frames();
     uint32_t free_frames = kos_get_free_frames();
@@ -222,6 +283,8 @@ void app_lshw(void) {
     print_cpuid_info();
     kos_puts((const int8_t*)"\n");
     print_memory_info();
+    kos_puts((const int8_t*)"\n");
+    print_display_devices();
     kos_puts((const int8_t*)"\n");
     print_net_devices();
     kos_puts((const int8_t*)"\n");
