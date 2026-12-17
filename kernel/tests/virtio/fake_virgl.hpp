@@ -123,6 +123,11 @@ struct FakeGpu final : CommandPort {
     uint32_t max_entries = 0;               // the largest ATTACH_BACKING seen
     uint32_t last_entries = 0;
     TransferHost3d last_transfer = {};
+    // Bytes of buffers drawn since the last fence: the host writes buffers
+    // without waiting for the GPU (GL_MAP_UNSYNCHRONIZED_BIT)
+    struct Busy { uint32_t res, from, to; };
+    std::vector<Busy> busy;
+    int overwritten = 0;                    // uploads over them
     // The renderer: what a SUBMIT_3D with commands does (none: nothing)
     std::function<void(uint32_t ctx, const uint32_t* dwords, uint32_t count)> on_submit;
 
@@ -182,6 +187,7 @@ struct FakeGpu final : CommandPort {
         if (h->flags & FLAG_FENCE) {
             if (h->fence_id <= last_fence) ++protocol_errors;
             last_fence = h->fence_id;
+            busy.clear();
         }
         if (h->type == refuse && refuse_skip-- == 0) return answer(refuse_with);
         switch (h->type) {
@@ -201,7 +207,7 @@ struct FakeGpu final : CommandPort {
                 if (buffer ? (c->format != virgl_hw::FORMAT_R8_UNORM || c->height != 1)
                            : (c->target != virgl_hw::TARGET_TEXTURE_2D ||
                               (c->format != virgl_hw::FORMAT_B8G8R8A8_UNORM &&
-                               c->format != virgl_hw::FORMAT_Z24_UNORM_S8_UINT))) break;
+                               c->format != virgl_hw::FORMAT_S8_UINT_Z24_UNORM))) break;
                 if (c->depth != 1 || c->array_size != 1 || c->last_level || c->nr_samples || !c->bind) break;
                 Res n;
                 n.target = c->target; n.format = c->format; n.bind = c->bind;
@@ -272,6 +278,8 @@ struct FakeGpu final : CommandPort {
                     break;
                 }
                 const bool up = h->type == cmd::TRANSFER_TO_HOST_3D;
+                if (up && buffer)
+                    for (const Busy& u : busy) overwritten += u.res == t->resource_id && b.x < u.to && u.from < b.x + b.w;
                 for (uint32_t y = 0; y < b.h; ++y) {
                     const u64 goff = t->offset + (u64)y * t->stride;
                     uint8_t* hostrow = &rs.host[((size_t)(b.y + y) * rs.width + b.x) * bpp];

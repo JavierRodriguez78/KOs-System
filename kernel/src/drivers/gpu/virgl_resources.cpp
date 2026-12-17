@@ -210,7 +210,7 @@ Gpu3dResult Gpu3d::CreateResource(uint32_t ctx, ResourceKind kind, uint32_t widt
             bind = virgl_hw::BIND_RENDER_TARGET | virgl_hw::BIND_SAMPLER_VIEW;
             break;
         case ResourceKind::Depth:
-            format = virgl_hw::FORMAT_Z24_UNORM_S8_UINT;
+            format = virgl_hw::FORMAT_S8_UINT_Z24_UNORM;
             bind = virgl_hw::BIND_DEPTH_STENCIL;
             break;
         default: return Gpu3dResult::BadArgs;

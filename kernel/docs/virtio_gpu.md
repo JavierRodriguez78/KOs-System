@@ -1,6 +1,6 @@
 # virtio-gpu: PCI transport, control queue, VirGL contexts, resources and drawing
 
-Status: **#45 to #49 done.**
+Status: **#45 to #50 done.**
 
 - **#45:** KOs finds a virtio-gpu in QEMU and starts it. It sets up the
   control queue and gets an answer to a simple query (the display
@@ -15,6 +15,9 @@ Status: **#45 to #49 done.**
 - **#48:** the device draws a triangle into a texture. KOs sends the state,
   the shaders and one draw command, then checks every pixel.
 - **#49:** `gputri` shows such a triangle in a window on the desktop.
+- **#50:** it draws what [`<kos/gfx3d.h>`](gfx3d.md) draws: a matrix, depth,
+  back-face culling and textures. A scene is compared with the CPU
+  renderer's at boot, and by `gpuscene` in a window.
 
 The picture reaches the window through a copy in memory, a diagnostic path
 (#52 is the fast one). The desktop itself stays with the existing VGA/SVGA
@@ -26,7 +29,6 @@ Next steps:
 
 | Issue | What it adds |
 |---|---|
-| #50 | depth and textures |
 | #51 | choosing the device for [`<kos/gfx3d.h>`](gfx3d.md#backends) |
 | #52 | presenting without copying each frame through the CPU |
 
@@ -40,11 +42,14 @@ Next steps:
 | `include/drivers/gpu/virgl_resources.hpp`, `src/drivers/gpu/virgl_resources.cpp` | 3D contexts, resources, transfers, fences and the boot self-test (`Gpu3d`). Pure protocol logic behind a `CommandPort` and a `DmaMemory` |
 | `include/drivers/gpu/virgl_draw.hpp`, `src/drivers/gpu/virgl_draw.cpp` | the VirGL command stream (`CommandStream`), the boot triangle (`DrawTest`) and the one `gputri` shows (`TurningTriangle`) |
 | `include/drivers/gpu/virgl_memory.hpp`, `src/drivers/gpu/virgl_memory.cpp` | the host card's memory (`MemoryMonitor`) |
+| `include/drivers/gpu/virgl_scene.hpp`, `src/drivers/gpu/virgl_scene.cpp` | gfx3d's drawing with VirGL (`Scene3d`) and its check against the CPU renderer (`SceneCheck`, `SceneTest`) |
+| `include/ui/gpu_scene.hpp`, `src/ui/gpu_scene.cpp` | the `gpuscene` command |
 | `include/ui/gpu_triangle.hpp`, `src/ui/gpu_triangle.cpp` | the `gputri` command: window, keys, timing |
 | `include/drivers/gpu/virtio_gpu.hpp`, `src/drivers/gpu/virtio_gpu.cpp` | the kernel driver: PCI, mapping, DMA memory, the boot query, 3D probe, resource self-test and triangle, `gpuinfo` |
 | `tests/virtio/test_virtio_pci.cpp` | transport host tests against a simulated device |
 | `tests/virtio/test_virgl.cpp` | VirGL probe host tests against a simulated control queue |
 | `tests/virtio/test_virgl_resources.cpp` | resource host tests against a simulated device and simulated memory |
+| `tests/virtio/test_virgl_scene.cpp` | depth, culling and texture host tests, against libgfx3d |
 | `tests/virtio/test_virgl_memory.cpp` | card memory host tests, on the same simulated device |
 
 ## QEMU configurations
@@ -286,7 +291,7 @@ holds one instance and serialises every call with a spinlock. Its
 | vertex | buffer, `width` bytes, height 1 | `R8_UNORM` (64) | `VERTEX_BUFFER` |
 | index | buffer, `width` bytes, height 1 | `R8_UNORM` (64) | `INDEX_BUFFER` |
 | color | 2D texture | `B8G8R8A8_UNORM` (1) | `RENDER_TARGET \| SAMPLER_VIEW` |
-| depth | 2D texture | `Z24_UNORM_S8_UINT` (19) | `DEPTH_STENCIL` |
+| depth | 2D texture | `S8_UINT_Z24_UNORM` (20) | `DEPTH_STENCIL` |
 
 Creating one takes three commands; a refusal undoes what came before it:
 
@@ -320,12 +325,19 @@ resource. Regions are checked without overflow.
 
 - **`Upload`** sends `TRANSFER_TO_HOST_3D`. When it returns the device has
   copied the data, and the guest copy may change again.
+- **Buffers are not synchronized.** virglrenderer writes them with
+  `GL_MAP_UNSYNCHRONIZED_BIT`: an upload over vertices that a draw has not
+  read yet changes that draw. Use another part of the buffer, or `Fence`
+  first. llvmpipe hides the mistake; a real GPU does not.
 - **`Download`** sends `TRANSFER_FROM_HOST_3D` with a fence. When it
   returns, the guest copy holds the result of all the work sent before.
 - **Depth cannot be read back.** QEMU 8.2's virglrenderer (llvmpipe)
   answers a depth read-back with zeros, so `Download` refuses depth
   resources (`BadArgs`) and sends nothing. Depth contents come from
   clearing and drawing (#50).
+- **The depth format is 20**, `S8_UINT_Z24_UNORM`. virglrenderer does not know
+  19, `Z24_UNORM_S8_UINT`. QEMU still answers OK, and whatever uses the
+  resource later draws nothing.
 
 The box gives `x, y, w, h` (`z` 0, `d` 1). `offset` is where the box
 starts in the guest copy: `x` for buffers, `y × stride + x × 4` for
@@ -524,6 +536,78 @@ the *virtual* GPU drawing; what the host uses for it is the renderer named.
 The code runs on the driver's `Gpu3d` through `VirtioGpuDriver::With3d`,
 one step at a time.
 
+## Depth and textures
+
+`Scene3d` (`virgl_scene.cpp`) draws what [`<kos/gfx3d.h>`](gfx3d.md) does,
+with the same arguments and rules. Connecting it to the library is #51. It is
+not a general OpenGL: there is no blending, lighting, mipmaps or other
+formats.
+
+| gfx3d's rule | With VirGL |
+|---|---|
+| view volume `0 <= z <= w` | the matrix's z row is sent as `2 z - w`, for `-w <= z <= w` |
+| nearer wins, equal does not | depth test `LESS`, 24 bits, cleared to 1 |
+| what lies on the far plane is drawn | the viewport ends at `1 - 2^-20` |
+| the front is counter-clockwise on screen | `front_ccw`; one rasterizer object per culling mode |
+| colors are interpolated across the screen | `LINEAR` input |
+| textures in perspective, nearest texel, repeating | `PERSPECTIVE` input, a sampler with both |
+| a texture's top byte is ignored | the sampler view reads alpha as 1 |
+
+- **Vertices:** 24 bytes each, indices resolved. The buffer holds 3072. Each
+  draw uses a part not used since the last fence; when it is full, a fence,
+  and from the start. A larger draw is split.
+- **Texture coordinates:** whole repeats are taken off per triangle, so far
+  coordinates keep their precision.
+- **Textures:** the last four stay on the device. Each draw compares the
+  program's texels with the copy sent, and sends them again only if they
+  changed. With no room left, the older ones go.
+- **Matrix:** four shader constants. The vertex shader multiplies.
+
+### The check, and its tolerance
+
+After the boot triangle, one 200 x 150 scene is drawn by the device and by
+the CPU renderer, from the same calls: a textured cube, a triangle through
+it, and a floor tilted away with a repeating texture. The nearest is drawn
+first, so without a depth test the floor covers the rest.
+
+Two renderers do not round alike. Each pixel is one of these:
+
+- **same:** each channel within 3 of 255 of the CPU's;
+- **moved:** not so, but one of its 8 neighbours in the CPU's picture is. It
+  is an edge, of a triangle or a texel, that fell on the other side of a
+  pixel's center;
+- **wrong:** neither. A face seen almost edge on can give one or two.
+
+The scene is right with at most 6 wrong and 1% (300) moved, of 30000.
+
+| Host renderer | Moved, at boot | `gpuscene` while turning |
+|---|---|---|
+| llvmpipe | 8 | at most 9, every frame right |
+| D3D12, GeForce GTX 1660 Ti | 8 | at most 14, every frame right |
+
+The host tests measure the other side: each kind of mistake tried there (see
+[Tests](#tests)) is over twice a limit.
+
+```
+virtio-gpu.scene: 200x150, against the CPU renderer: 29992 pixels the same, 8 moved, 0 wrong; 123263 us
+virtio-gpu: depth and textures ready [ OK ]
+```
+
+If it is not right, the log and `gpuinfo` say what failed and the first wrong
+pixel, and `VirtioGpuDriver::ReadyScene()` stays false. The rest of 3D goes
+on.
+
+### Seeing it: `gpuscene`
+
+`gpuscene` in a desktop shell opens a window with the device's picture on
+the left and the CPU's on the right, the cube turning. Every frame is
+compared. Space stops it and Esc closes it; then it says how many frames were
+not right, and the time of each renderer. One at a time.
+
+At this size the GPU is not faster: 12-18 ms a draw with D3D12, 8 ms with
+llvmpipe, 9-14 ms for the CPU renderer. Most of it is the wait for each
+command, not the triangles.
+
 ## Where it shows
 
 - **System Hardware** (desktop): the Overview tab has a "3D" line with the
@@ -640,6 +724,7 @@ ASan and UBSan:
 - 87 VirGL probe checks;
 - 609 resource checks;
 - 325 drawing checks;
+- 583 depth, culling and texture checks;
 - 122 card memory checks.
 
 The simulated device behaves like a real one:
@@ -793,6 +878,23 @@ What is checked:
   which way is up; draws ignored; opened and closed 40 times, two at once;
   refusal, silence and a device lost while turning.
 
+The depth and texture tests have a fuller renderer, again with its own code
+in floating point: clipping, depth, culling, constants, samplers. libgfx3d is
+the reference.
+
+- **The scene** at boot's angle and at 74 others, twice round.
+- **Mistakes that must be found:** no depth test, depth reversed or not
+  cleared, culling swapped, affine textures, a linear filter, no repeat, u and
+  v swapped, red and blue swapped, no texture, no matrix, one pixel to the
+  right, colors in perspective, a triangle missing.
+- **Rules:** the far plane, equal depths, each clear alone, each culling mode,
+  no depth buffer.
+- **Textures:** row stride, the top byte, changed in place, 30000 repeats
+  either way, more than are kept, no room left.
+- **Vertices:** draws larger than the buffer, indices, and no upload over
+  vertices still in use.
+- **Refusal and silence** at every command of the check.
+
 In QEMU (headless, 2 CPUs):
 
 - **Without virtio-gpu:** boot unchanged.
@@ -812,6 +914,9 @@ In QEMU (headless, 2 CPUs):
   before.
 - **Boot triangle:** drawn and correct with `virtio-gpu-gl-pci` and with
   `virtio-vga-gl`, in about 90 ms.
+- **Boot scene and `gpuscene`** with `virtio-gpu-gl-pci`, on llvmpipe and on
+  D3D12 (NVIDIA): right, in 120-210 ms at boot. With `virtio-gpu-pci`, or no
+  virtio-gpu, `gpuscene` says there is no 3D device.
 - **`gputri`** with `virtio-vga-gl`, driven by injected keys and clicks:
   - the triangle turns in its window; Space removes it and brings it back;
   - closed with Esc and with the close button, and started again. Then

@@ -16,6 +16,11 @@ uint32_t F32(int32_t n, uint32_t shift) {
     return sign | (e << 23) | (m & 0x7FFFFFu);
 }
 
+uint32_t F32Wide(int64_t n, uint32_t shift) {
+    while ((n > 0x7FFFFFFF || n < -(int64_t)0x7FFFFFFF) && shift) { n /= 2; --shift; }
+    return F32((int32_t)n, shift);
+}
+
 bool CommandStream::Begin(uint32_t command, uint32_t object, uint32_t dwords) {
     if (overflow_ || dwords > virgl_cmd::kMaxPayload || cap_ - n_ < dwords + 1) {
         overflow_ = true;
@@ -33,10 +38,11 @@ void CommandStream::CreateBlend(uint32_t handle) {
     for (uint32_t i = 0; i < 8; ++i) Dw(i == 0 ? virgl_cmd::BLEND_WRITE_RGBA : 0);
 }
 
-void CommandStream::CreateRasterizer(uint32_t handle) {
+void CommandStream::CreateRasterizer(uint32_t handle, uint32_t cull) {
     if (!Begin(virgl_cmd::CREATE_OBJECT, virgl_cmd::OBJ_RASTERIZER, 9)) return;
     Dw(handle);
-    Dw(virgl_cmd::RS_DEPTH_CLIP | virgl_cmd::RS_HALF_PIXEL_CENTER);     // cull none, fill both
+    Dw(virgl_cmd::RS_DEPTH_CLIP | virgl_cmd::RS_HALF_PIXEL_CENTER |     // fill both faces
+       (cull ? cull | virgl_cmd::RS_FRONT_CCW : 0));
     Dw(F32(1));                                     // point size
     Dw(0);                                          // point sprites
     Dw(0);                                          // line stipple, clip planes
@@ -46,10 +52,11 @@ void CommandStream::CreateRasterizer(uint32_t handle) {
     Dw(0);
 }
 
-void CommandStream::CreateDsa(uint32_t handle) {
+void CommandStream::CreateDsa(uint32_t handle, bool depth) {
     if (!Begin(virgl_cmd::CREATE_OBJECT, virgl_cmd::OBJ_DSA, 5)) return;
     Dw(handle);
-    for (uint32_t i = 0; i < 4; ++i) Dw(0);
+    Dw(depth ? virgl_cmd::DSA_DEPTH_TEST | virgl_cmd::DSA_DEPTH_WRITE | virgl_cmd::DSA_DEPTH_LESS : 0);
+    for (uint32_t i = 0; i < 3; ++i) Dw(0);
 }
 
 void CommandStream::CreateShader(uint32_t handle, uint32_t stage, const char* tgsi) {
@@ -93,6 +100,50 @@ void CommandStream::CreateSurface(uint32_t handle, uint32_t resource, uint32_t f
     Dw(0);                                          // layers
 }
 
+void CommandStream::CreateSamplerView(uint32_t handle, uint32_t resource) {
+    if (!Begin(virgl_cmd::CREATE_OBJECT, virgl_cmd::OBJ_SAMPLER_VIEW, 6)) return;
+    Dw(handle);
+    Dw(resource);
+    Dw(virgl_hw::FORMAT_B8G8R8A8_UNORM | virgl_hw::TARGET_TEXTURE_2D << 24);
+    Dw(0);                                          // layers
+    Dw(0);                                          // levels
+    Dw(virgl_cmd::SWIZZLE_RGB1);
+}
+
+void CommandStream::CreateSampler(uint32_t handle) {
+    if (!Begin(virgl_cmd::CREATE_OBJECT, virgl_cmd::OBJ_SAMPLER_STATE, 9)) return;
+    Dw(handle);
+    Dw(virgl_cmd::SAMPLER_NO_MIPMAPS);
+    for (uint32_t i = 0; i < 7; ++i) Dw(0);         // lod bias, lowest, highest; border color
+}
+
+void CommandStream::DestroyObject(uint32_t object_type, uint32_t handle) {
+    if (!Begin(virgl_cmd::DESTROY_OBJECT, object_type, 1)) return;
+    Dw(handle);
+}
+
+void CommandStream::SetSamplerView(uint32_t handle) {
+    if (!Begin(virgl_cmd::SET_SAMPLER_VIEWS, 0, 3)) return;
+    Dw(virgl_cmd::SHADER_FRAGMENT);
+    Dw(0);                                          // first slot
+    Dw(handle);
+}
+
+void CommandStream::BindSampler(uint32_t handle) {
+    if (!Begin(virgl_cmd::BIND_SAMPLER_STATES, 0, 3)) return;
+    Dw(virgl_cmd::SHADER_FRAGMENT);
+    Dw(0);                                          // first slot
+    Dw(handle);
+}
+
+void CommandStream::SetConstants(uint32_t stage, const uint32_t* dwords, uint32_t count) {
+    if (count > virgl_cmd::kMaxPayload - 2) { overflow_ = true; return; }
+    if (!Begin(virgl_cmd::SET_CONSTANT_BUFFER, 0, 2 + count)) return;
+    Dw(stage);
+    Dw(0);                                          // buffer 0
+    for (uint32_t i = 0; i < count; ++i) Dw(dwords[i]);
+}
+
 void CommandStream::Bind(uint32_t object_type, uint32_t handle) {
     if (!Begin(virgl_cmd::BIND_OBJECT, object_type, 1)) return;
     Dw(handle);
@@ -111,15 +162,16 @@ void CommandStream::SetFramebuffer(uint32_t color_surface, uint32_t depth_surfac
     Dw(color_surface);
 }
 
-void CommandStream::SetViewport(uint32_t width, uint32_t height) {
+void CommandStream::SetViewport(uint32_t width, uint32_t height, uint32_t far_gap) {
+    const uint32_t half_depth = far_gap ? F32((1 << far_gap) - 1, far_gap + 1) : F32(1, 1);
     if (!Begin(virgl_cmd::SET_VIEWPORT_STATE, 0, 7)) return;
     Dw(0);                                          // first viewport
     Dw(F32((int32_t)width, 1));                     // scale
     Dw(F32(-(int32_t)height, 1));
-    Dw(F32(1, 1));
+    Dw(half_depth);
     Dw(F32((int32_t)width, 1));                     // translate
     Dw(F32((int32_t)height, 1));
-    Dw(F32(1, 1));
+    Dw(half_depth);
 }
 
 void CommandStream::SetVertexBuffer(uint32_t resource, uint32_t stride, uint32_t offset) {
@@ -129,9 +181,9 @@ void CommandStream::SetVertexBuffer(uint32_t resource, uint32_t stride, uint32_t
     Dw(resource);
 }
 
-void CommandStream::ClearColor(const uint32_t rgba[4]) {
+void CommandStream::Clear(uint32_t buffers, const uint32_t rgba[4]) {
     if (!Begin(virgl_cmd::CLEAR, 0, 8)) return;
-    Dw(virgl_cmd::CLEAR_COLOR0);
+    Dw(buffers);
     for (uint32_t i = 0; i < 4; ++i) Dw(rgba[i]);
     Dw(0);                                          // depth, a double: 1.0
     Dw(0x3FF00000u);

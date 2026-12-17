@@ -26,6 +26,7 @@
 #include <services/user_service.hpp>
 #include <drivers/net/e1000/e1000_poll.h>
 #include <ui/input.hpp>
+#include <ui/gpu_scene.hpp>
 #include <ui/gpu_triangle.hpp>
 
 using namespace kos::console;
@@ -332,6 +333,7 @@ void ThreadedShell::RunCommandLine() {
         TTY::Write("  hdainfo        - HD Audio controller and codec topology\n");
         TTY::Write("  gpuinfo        - virtio-gpu device and control queue\n");
         TTY::Write("  gputri         - Window with a triangle drawn by the virtual GPU\n");
+        TTY::Write("  gpuscene       - Depth and textures: virtual GPU and CPU side by side\n");
         TTY::Write("  hdatone [hz] [ms] [stall_ms] - Play a test tone (stall: writer pause)\n");
         TTY::Write("  mousespace [w h]- Calibrate mouse to desktop resolution\n");
         TTY::Write("  mousespace auto - Auto calibrate mouse desktop space\n");
@@ -410,6 +412,14 @@ void ThreadedShell::RunCommandLine() {
     // Fast-path: a triangle drawn by VirGL, in a window run by this thread (#49)
     if (String::strcmp((const int8_t*)command, (const int8_t*)"gputri", 6) == 0 && command[6] == '\0') {
         kos::ui::RunGpuTriangle(
+            [](void*, const char* line) { TTY::Write(line); TTY::Write("\n"); }, nullptr);
+        input_buffer_pos = 0;
+        return;
+    }
+
+    // Fast-path: depth and textures, the device against the CPU (#50)
+    if (String::strcmp((const int8_t*)command, (const int8_t*)"gpuscene", 8) == 0 && command[8] == '\0') {
+        kos::ui::RunGpuScene(
             [](void*, const char* line) { TTY::Write(line); TTY::Write("\n"); }, nullptr);
         input_buffer_pos = 0;
         return;

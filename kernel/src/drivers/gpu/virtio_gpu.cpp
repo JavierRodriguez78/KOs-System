@@ -322,6 +322,9 @@ bool VirtioGpuDriver::Passed3d() {
            g_info.resources == Gpu3dResult::Ok && g_info.draw_tried &&
            g_info.draw.result == Gpu3dResult::Ok;
 }
+bool VirtioGpuDriver::ReadyScene() {
+    return Ready3d() && g_info.scene_tried && g_info.scene.result == Gpu3dResult::Ok;
+}
 const VirglReport& VirtioGpuDriver::GetVirgl() { return g_virgl; }
 
 HostMemory VirtioGpuDriver::Memory() {
@@ -443,6 +446,32 @@ void DescribeMemory(char* out, uint32_t size) {
     kos::sys::snprintf(out, size, "total %s, available to KOs %s (asked in %u us)", total, free_, g_memory_us);
 }
 
+// The scene (#50), drawn by the device and by the CPU renderer, compared
+void SceneAtBoot() {
+    SceneReport& s = g_info.scene;
+    char line[160];
+    uint32_t* work = (uint32_t*)kos::memory::Heap::Alloc(SceneCheck::kWorkBytes, 16);
+    if (!work) { Logger::Log("virtio-gpu: depth and textures not checked: no memory"); return; }
+    const uint32_t t0 = (uint32_t)kos::net::stack::NowUs();
+    {
+        Lock3d l;
+        SceneTest(g_gpu3d, work, &s);
+    }
+    g_info.scene_us = (uint32_t)kos::net::stack::NowUs() - t0;
+    g_info.scene_tried = true;
+    kos::memory::Heap::Free(work);
+    if (s.result == Gpu3dResult::Ok) {
+        kos::sys::snprintf(line, sizeof line, "%ux%u, against the CPU renderer: %u pixels the same, %u moved, %u wrong; %u us",
+                           SceneCheck::kWidth, SceneCheck::kHeight, s.same, s.moved, s.wrong, g_info.scene_us);
+        Logger::LogKV("virtio-gpu.scene", line);
+        Logger::LogStatus("virtio-gpu: depth and textures ready", true);
+        return;
+    }
+    kos::sys::snprintf(line, sizeof line, "%s at %s; %u moved, %u wrong, first %u,%u is 0x%x, expected 0x%x",
+                       Gpu3dResultName(s.result), s.step ? s.step : "?", s.moved, s.wrong, s.bad_x, s.bad_y, s.got, s.want);
+    Logger::LogKV("virtio-gpu: depth and textures not used", line);
+}
+
 // The triangle (#48): the device draws it, the CPU only checks the pixels
 void DrawAtBoot() {
     DrawReport& d = g_info.draw;
@@ -481,6 +510,7 @@ void DrawAtBoot() {
             Logger::LogKV("virtio-gpu.host-memory", line);
         }
         Logger::LogStatus("virtio-gpu: VirGL 3D ready (virtual GPU)", true);
+        SceneAtBoot();
         return;
     }
     if (d.result == Gpu3dResult::Mismatch) {
@@ -747,6 +777,15 @@ void VirtioGpuDriver::Describe(LineSink sink, void* ctx) {
         sink(ctx, line);
         kos::sys::snprintf(line, sizeof line, "  drawing: boot triangle correct, %u us; %u submits, %u DRAW_VBO since boot",
                            i.draw_us, gs.submits, gs.draws);
+        sink(ctx, line);
+        if (VirtioGpuDriver::ReadyScene()) {
+            kos::sys::snprintf(line, sizeof line, "  depth and textures: boot scene as the CPU's (%u moved, %u wrong of %u), %u us",
+                               i.scene.moved, i.scene.wrong, SceneCheck::kWidth * SceneCheck::kHeight, i.scene_us);
+        } else {
+            kos::sys::snprintf(line, sizeof line, "  depth and textures: no, %s at %s",
+                               i.scene_tried ? Gpu3dResultName(i.scene.result) : "not checked",
+                               i.scene.step ? i.scene.step : "boot");
+        }
         sink(ctx, line);
         if (gs.stuck || gs.abandoned_bytes) {
             kos::sys::snprintf(line, sizeof line, "  %u resource(s) the device kept, %u KiB abandoned",

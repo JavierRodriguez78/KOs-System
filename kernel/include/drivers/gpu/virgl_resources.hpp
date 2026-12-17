@@ -121,6 +121,8 @@ public:
     // Guest copy -> device (TRANSFER_TO_HOST_3D). Done when it returns: the
     // guest copy may be changed again. region nullptr: the whole resource.
     Gpu3dResult Upload(uint32_t ctx, uint32_t res, const Region* region = nullptr);
+    // A Vertex or Index part that a draw may still be reading must not be
+    // uploaded again before a Fence or Download: the host does not wait.
     // Device -> guest copy (TRANSFER_FROM_HOST_3D), fenced: when it returns
     // the guest copy holds the result of all the work sent before. Not for
     // Depth (BadArgs): virglrenderer answers but returns zeros.
