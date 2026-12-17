@@ -20,7 +20,7 @@ using namespace kos::drivers;
 using namespace kos::drivers::mouse;
 
 namespace {
-static inline void enqueue_mouse_event(kos::input::EventType type) {
+static inline void enqueue_mouse_event(kos::input::EventType type, uint8_t changed = 0) {
     int mx = 0, my = 0;
     uint8_t buttons = 0;
     kos::ui::GetMouseState(mx, my, buttons);
@@ -32,6 +32,7 @@ static inline void enqueue_mouse_event(kos::input::EventType type) {
     ev.mouse_data.x = mx;
     ev.mouse_data.y = my;
     ev.mouse_data.buttons = buttons;
+    ev.mouse_data.changed_button = changed;
     (void)kos::input::InputEventQueue::Instance().Enqueue(ev);
 }
 
@@ -274,10 +275,10 @@ void MouseDriver::DispatchButtons(uint8_t newMask)
         if (wasDown == isDown) continue;
         if (isDown) {
             handler->OnMouseDown(i + 1);
-            enqueue_mouse_event(kos::input::EventType::MousePress);
+            enqueue_mouse_event(kos::input::EventType::MousePress, mask);
         } else {
             handler->OnMouseUp(i + 1);
-            enqueue_mouse_event(kos::input::EventType::MouseRelease);
+            enqueue_mouse_event(kos::input::EventType::MouseRelease, mask);
         }
     }
     buttons = newMask & 0x07;

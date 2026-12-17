@@ -338,3 +338,27 @@ int main(void) {
     }
 }
 ```
+
+### Right-click menus in applications
+
+Use ABI 2 and `KOS_GFX_EVENT_MOUSE_DOWN` with
+`KOS_GFX_MOUSE_BUTTON(ev) == KOS_GFX_BUTTON_RIGHT`. The app receives the button
+that changed, not a guess based on other buttons held at the time. The desktop
+keeps the click for the topmost window's client area under the pointer (or an
+app's existing pointer capture). Empty desktop and the taskbar do not click
+through to the focused app. ABI 1 still receives no pointer events.
+
+Use the client coordinates to place and draw your own menu. The optional
+[`<kos/context_menu.h>`](../include/kos/context_menu.h) helpers clamp the menu to
+the surface and match a left release to the row where it began. You decide the
+labels, paint with your app, and act on the returned row index. Esc dismisses
+the example menu without closing the window.
+
+Try `gfxdemo`: right-click its client area and choose **Center square**,
+**Change color**, or **Close window**. A right-click on the empty desktop instead
+offers Terminal, Files, IDE and Applications. Use left-click or the arrow keys
+and Enter to select, or Esc or an outside click to dismiss.
+
+Run `cmake --build build --target context-menu-test` (after configuring
+`build`) to verify menu hit-testing and clicks in QEMU using a disposable
+copy of the FAT disk template.

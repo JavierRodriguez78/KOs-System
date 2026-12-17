@@ -1498,7 +1498,7 @@ bool IdeComponent::OnInputEvent(const input::InputEvent& ev) {
         InvalidateContent();
         return true;
     }
-    if (ev.type != input::EventType::MousePress || !(ev.mouse_data.buttons & 1u)) return false;
+    if (ev.type != input::EventType::MousePress || ev.mouse_data.changed_button != 1u) return false;
     const int mx = ev.mouse_data.x, my = ev.mouse_data.y;
     if (g_help) { g_help = false; InvalidateContent(); return true; }
     auto in = [](int x, int y, const kos::gfx::Rect& r) {

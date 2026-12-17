@@ -1337,7 +1337,7 @@ void HardwareInfoComponent::Render() {
 }
 
 bool HardwareInfoComponent::OnInputEvent(const input::InputEvent& event) {
-    if (event.type == input::EventType::MousePress) {
+    if (event.type == input::EventType::MousePress && event.mouse_data.changed_button == 1u) {
         bool handled = HandleTabClick(event.mouse_data.x, event.mouse_data.y);
         handled = HandlePciPagerClick(event.mouse_data.x, event.mouse_data.y) || handled;
         return handled;
@@ -1872,7 +1872,7 @@ void FileBrowserComponent::Render() {
 
 bool FileBrowserComponent::OnInputEvent(const input::InputEvent& event) {
     bool handled = false;
-    if (event.type == input::EventType::MousePress && (event.mouse_data.buttons & 1u))
+    if (event.type == input::EventType::MousePress && (event.mouse_data.changed_button == 1u))
         handled = HandleMouseClick(event.mouse_data.x, event.mouse_data.y);
     else if (event.type == input::EventType::KeyPress)
         handled = HandleKey(static_cast<uint8_t>(event.key_data.key_code));
@@ -1936,7 +1936,7 @@ bool ProcessMonitorComponent::OnInputEvent(const input::InputEvent& event) {
     bool used = false;
     if (event.type == input::EventType::KeyPress) {
         used = kos::ui::ProcessViewer::OnKeyDown(static_cast<int8_t>(event.key_data.key_code & 0xFFu));
-    } else if (event.type == input::EventType::MousePress && (event.mouse_data.buttons & 1u)) {
+    } else if (event.type == input::EventType::MousePress && (event.mouse_data.changed_button == 1u)) {
         used = kos::ui::ProcessViewer::OnMouseDown(event.mouse_data.x, event.mouse_data.y);
     }
     if (used) {
@@ -2125,7 +2125,7 @@ bool AppMenuComponent::OnInputEvent(const input::InputEvent& event) {
     }
     // One click opens the entry, on release: closing the menu on the press
     // would let the rest of the click land on the window below it.
-    if (event.type == input::EventType::MousePress && (event.mouse_data.buttons & 1u)) {
+    if (event.type == input::EventType::MousePress && (event.mouse_data.changed_button == 1u)) {
         const int32_t idx = ItemAt(event.mouse_data.x, event.mouse_data.y);
         pressed_index_ = idx;
         if (idx < 0) return false;
@@ -2133,7 +2133,7 @@ bool AppMenuComponent::OnInputEvent(const input::InputEvent& event) {
         InvalidateContent();
         return true;
     }
-    if (event.type == input::EventType::MouseRelease) {
+    if (event.type == input::EventType::MouseRelease && event.mouse_data.changed_button == 1u) {
         const int32_t idx = ItemAt(event.mouse_data.x, event.mouse_data.y);
         const bool open = (idx >= 0 && idx == pressed_index_);
         pressed_index_ = -1;

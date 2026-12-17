@@ -711,7 +711,7 @@ static int on_event(const kos_gfx_event_t* e) {
             if (KOS_GFX_MOUSE_BUTTON(*e) == KOS_GFX_BUTTON_LEFT) on_mouse_down(KOS_GFX_MOUSE_X(*e), KOS_GFX_MOUSE_Y(*e));
             break;
         case KOS_GFX_EVENT_MOUSE_UP:
-            g_drag = 0;
+            if (KOS_GFX_MOUSE_BUTTON(*e) == KOS_GFX_BUTTON_LEFT) g_drag = 0;
             break;
         case KOS_GFX_EVENT_MOUSE_MOVE:
             g_mx = KOS_GFX_MOUSE_X(*e);

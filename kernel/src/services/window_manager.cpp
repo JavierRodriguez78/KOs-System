@@ -41,6 +41,7 @@
 #include <ui/ide_component.hpp>
 #include <ui/app_gfx.hpp>
 #include <ui/theme.hpp>
+#include <kos/context_menu.h>
 using namespace kos::services;
 
 namespace kos { namespace services {
@@ -86,6 +87,14 @@ static DesktopAppEntry s_desktop_apps[16];
 static uint32_t s_desktop_app_count = 0;
 static uint32_t s_app_menu_win_id = 0;
 static constexpr uint32_t kTaskbarHeight = 22;
+
+static kos_context_menu_t s_context_menu{};
+static bool s_context_left = false;    // swallow the release of a menu click
+static bool s_context_mouse_tick = false;
+static bool s_context_keyboard_tick = false;
+static constexpr const char* kContextLabels[] = {
+    "Open Terminal", "Open Files", "Open IDE", "Applications"
+};
 
 static uint32_t StrLen(const char* s) {
     if (!s) return 0;
@@ -499,6 +508,112 @@ static void RegisterFileBrowserComponent(uint32_t windowId) {
     (void)kos::ui::SetWindowComponent(windowId, &s_file_browser_component);
 }
 
+static void CloseDesktopContextMenu() {
+    kos_menu_close(&s_context_menu);
+    kos::ui::SetDesktopMenuActive(false);
+    kos::ui::RequestRedraw();
+}
+
+static void DesktopContextAction(int row) {
+    switch (row) {
+        case 0: WindowManager::SpawnTerminal(false); break;
+        case 1:
+            ShowDesktopWindow(s_file_browser_win_id, 360, 420, 0xFF0F1320u,
+                              "File Browser", RegisterFileBrowserComponent);
+            break;
+        case 2: kos::ui::ide::Open(); break;
+        case 3: ShowAppMenuWindow(); break;
+    }
+}
+
+static void DrawDesktopContextMenu() {
+    using kos::gfx::Compositor;
+    namespace theme = kos::ui::theme;
+    const auto& m = s_context_menu;
+    const int h = m.row_height * m.rows;
+    Compositor::FillRect(m.x, m.y, m.width, h, theme::kBorder);
+    Compositor::FillRect(m.x + 1, m.y + 1, m.width - 2, h - 2, theme::kSurface);
+    for (int i = 0; i < m.rows; ++i) {
+        const int y = m.y + i * m.row_height;
+        if (m.hover == i)
+            Compositor::FillRect(m.x + 2, y + 2, m.width - 4, m.row_height - 4, theme::kTaskBtnFocused);
+        const char* label = kContextLabels[i];
+        for (int j = 0; label[j]; ++j)
+            Compositor::DrawGlyph8x8(m.x + 10 + j * 8, y + (m.row_height - 8) / 2,
+                kos::gfx::kFont8x8Basic[label[j] - 32], theme::kTextPrimary, 0);
+    }
+}
+
+static bool DesktopContextInput(const kos::input::InputEvent& ev, bool bare_desktop) {
+    using kos::input::EventType;
+    if (s_login_active) return false;
+    auto& m = s_context_menu;
+    if (ev.type == EventType::KeyPress || ev.type == EventType::KeyRelease) {
+        if (!m.open && !s_context_keyboard_tick) return false;
+        s_context_keyboard_tick = true;
+        if (m.open && ev.type == EventType::KeyPress) {
+            const uint8_t key = ev.key_data.key_code;
+            if (key == 27) CloseDesktopContextMenu();
+            else if (key == '\n' || key == '\r') {
+                const int item = m.hover;
+                CloseDesktopContextMenu();
+                DesktopContextAction(item);
+            } else if (key == 0xF3 || key == 0xF4) {
+                if (m.hover < 0) m.hover = key == 0xF3 ? m.rows - 1 : 0;
+                else m.hover = (m.hover + m.rows + (key == 0xF3 ? -1 : 1)) % m.rows;
+                kos::ui::RequestRedraw();
+            }
+        }
+        return true;
+    }
+    const bool press = ev.type == EventType::MousePress;
+    const bool release = ev.type == EventType::MouseRelease;
+    if (!press && !release && ev.type != EventType::MouseMove) return false;
+    const uint8_t button = ev.mouse_data.changed_button;
+    const int x = ev.mouse_data.x, y = ev.mouse_data.y;
+    if (s_context_left && !m.open) {
+        if (release && button == 1u) {
+            s_context_left = false;
+            s_context_mouse_tick = true;
+            return true;
+        }
+    }
+    if (m.open) {
+        s_context_mouse_tick = true;
+        if (press && button == 2u) {
+            const bool inside = kos_menu_item_at(&m, x, y) >= 0;
+            CloseDesktopContextMenu();
+            if (inside || !bare_desktop) return true;
+            // Another right click on bare desktop moves the menu.
+        } else {
+            const int row = kos_menu_item_at(&m, x, y);
+            if (ev.type == EventType::MouseMove) {
+                if (m.hover != row) { m.hover = row; kos::ui::RequestRedraw(); }
+            } else if (press && button == 1u) {
+                s_context_left = true;
+                if (row < 0) CloseDesktopContextMenu();
+                else { m.pressed = m.hover = row; kos::ui::RequestRedraw(); }
+            } else if (release && button == 1u && s_context_left) {
+                s_context_left = false;
+                const int item = kos_menu_release(&m, x, y);
+                CloseDesktopContextMenu();
+                DesktopContextAction(item);
+            }
+            return true;
+        }
+    }
+    if (!bare_desktop || !press || button != 2u || (ev.mouse_data.buttons & 1u)) return false;
+    const auto& fb = kos::gfx::GetInfo();
+    const int max_y = (int)fb.height - (s_taskbar_enabled ? (int)kTaskbarHeight : 0);
+    if (!kos_menu_open(&m, x, y, 168, 22, sizeof(kContextLabels) / sizeof(*kContextLabels),
+                       (int)fb.width, max_y)) return false;
+    CloseAppMenuWindow();
+    kos::ui::SetDesktopMenuActive(true);
+    s_context_mouse_tick = s_context_keyboard_tick = true;
+    kos::ui::RequestRedraw();
+    return true;
+}
+
 static void DispatchQueuedInputEvents() {
     kos::input::InputEvent ev{};
     uint32_t processed = 0;
@@ -508,20 +623,23 @@ static void DispatchQueuedInputEvents() {
         ++processed;
 
         uint32_t targetWindow = ev.target_window;
-        if (ev.type == kos::input::EventType::MouseMove ||
-            ev.type == kos::input::EventType::MousePress ||
-            ev.type == kos::input::EventType::MouseRelease) {
+        const bool pointer = ev.type == kos::input::EventType::MouseMove ||
+            ev.type == kos::input::EventType::MousePress || ev.type == kos::input::EventType::MouseRelease;
+        if (pointer) {
             bool onTitle = false;
             uint32_t hitWindow = 0;
-            if (const uint32_t held = kos::ui::appgfx::MouseCapture()) {
-                targetWindow = held;            // a program window holds the mouse
-            } else if (kos::ui::HitTest(ev.mouse_data.x, ev.mouse_data.y, hitWindow, onTitle)) {
+            const auto bar_y = (int)kos::gfx::GetInfo().height - (int)kTaskbarHeight;
+            const bool over_taskbar = !s_login_active && s_taskbar_enabled && ev.mouse_data.y >= bar_y;
+            const uint32_t capture = kos::ui::appgfx::MouseCapture();
+            if (capture) targetWindow = capture;
+            else if (!over_taskbar && kos::ui::HitTest(ev.mouse_data.x, ev.mouse_data.y, hitWindow, onTitle))
                 targetWindow = hitWindow;
-            }
-        }
-
-        if (targetWindow == 0) {
-            targetWindow = kos::ui::GetFocusedWindow();
+            if (DesktopContextInput(ev, !targetWindow && !over_taskbar)) continue;
+            // Pointer events belong to the hit window or the capture, never
+            // to a focused window behind bare desktop or the taskbar.
+        } else {
+            if (DesktopContextInput(ev, false)) continue;
+            if (!targetWindow) targetWindow = kos::ui::GetFocusedWindow();
         }
 
         if (targetWindow == 0) {
@@ -1236,6 +1354,12 @@ void WindowManager::Tick() {
     }
     bool left = (mb & 1u) != 0;
     static bool s_prev_left = false;
+    s_context_mouse_tick = s_context_menu.open || s_context_left;
+    s_context_keyboard_tick = s_context_menu.open;
+    // Process a visible menu before snapshot-based window dragging/taskbar
+    // clicks so a consumed click cannot also activate something underneath.
+    DispatchQueuedInputEvents();
+    if (!left) s_context_left = false;
     // Blocking login mode: no desktop interaction until auth succeeds.
     if (s_login_active) {
         // Re-assert only when needed: BringToFront marks the window dirty,
@@ -1254,7 +1378,7 @@ void WindowManager::Tick() {
         } else if (la == kos::ui::LoginAction::Shutdown) {
             TaskbarShutdownSystem();
         }
-    } else {
+    } else if (!s_context_mouse_tick) {
         // Taskbar gets first dibs on clicks; otherwise defer to UI interactions.
         // Only react on the press edge: acting while the button is held would
         // toggle restore/minimize every frame. A press that started on the
@@ -1291,15 +1415,12 @@ void WindowManager::Tick() {
         }
     }
 
-    // Dispatch keyboard/mouse events that were captured by real drivers.
-    DispatchQueuedInputEvents();
-
     // A traceroute asked for its map window.
     if (!s_login_active) kos::ui::routemap::Service();
     // The IDE: finished builds, programs to start, its window closed
     if (!s_login_active) kos::ui::ide::Service();
     // Windows opened by programs through <kos/gfx.h>
-    if (!s_login_active) kos::ui::appgfx::Service();
+    if (!s_login_active) kos::ui::appgfx::Service(s_context_keyboard_tick);
     // Terminal windows closed by the user: stop their shell, free the buffer.
     for (int32_t t = 0; t < kos::gfx::Terminal::kMaxTerminals; ++t) {
         const uint32_t w = kos::gfx::Terminal::WindowOf(t);
@@ -1570,6 +1691,7 @@ void WindowManager::Tick() {
     }
     // Optional animation: move the demo window horizontally (simple effect)
     // For now, leave static to keep it predictable.
+    if (!s_login_active && s_context_menu.open) DrawDesktopContextMenu();
     // Render cursor (style selectable) after all content
     kos::ui::RenderCursor();
     kos::gfx::Compositor::EndFrame();

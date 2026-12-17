@@ -13,6 +13,8 @@ void InitInput();
 void MouseMove(int dx, int dy);
 void MouseButtonDown(uint8_t button);
 void MouseButtonUp(uint8_t button);
+void SetDesktopMenuActive(bool active);
+bool DesktopMenuActive();
 
 // Retrieve current cursor x,y and buttons bitmask (bit0=left, bit1=right, bit2=middle)
 void GetMouseState(int& x, int& y, uint8_t& buttons);

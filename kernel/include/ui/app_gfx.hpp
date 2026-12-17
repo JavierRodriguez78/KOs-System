@@ -33,7 +33,7 @@ uint32_t MouseCapture();
 
 // Window manager tick: create requested windows, tear down closed ones and
 // those of programs that are gone.
-void Service();
+void Service(bool desktop_menu_captures_keys = false);
 
 // Windows of programs currently open (for diagnostics).
 uint32_t OpenCount();

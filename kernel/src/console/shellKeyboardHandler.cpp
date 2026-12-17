@@ -5,6 +5,7 @@
 #include <graphics/terminal.hpp>
 #include <ui/framework.hpp>
 #include <ui/app_gfx.hpp>
+#include <ui/input.hpp>
 #endif
 #include <drivers/keyboard/keyboard.hpp>
 #include <lib/stdio.hpp>
@@ -30,6 +31,7 @@ ShellKeyboardHandler::~ShellKeyboardHandler(){
 
 void ShellKeyboardHandler::OnKeyDown(int8_t c){
     #ifndef KOS_BUILD_APPS
+    if (kos::ui::DesktopMenuActive()) return;
     // Graphical desktop: the key belongs to the focused terminal window, to
     // its line editor or, while it runs a command, to that program.
     if (kos::gfx::IsAvailable() && kos::gfx::Terminal::IsActive()) {
