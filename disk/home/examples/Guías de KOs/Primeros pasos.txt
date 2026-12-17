@@ -1,0 +1,5 @@
+Ejemplos de KOs
+
+Abre Faro.kcc en el IDE, pulsa F5 para compilar y F9 para jugar.
+El directorio faro-src contiene las fuentes y faro-art.bmp las texturas.
+En la terminal puedes probar: ls "/home/examples/Guías de KOs"

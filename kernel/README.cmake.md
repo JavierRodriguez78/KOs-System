@@ -23,10 +23,15 @@ cmake --build . --target iso
 ```
 ISO will be at `build/mykernel.iso` and copied to `../output/mykernel.iso` relative to the kernel folder.
 
-## Create dis image
+## Build a new FAT32 template
 ```
 cmake --build . --target diskimg
 ```
+
+The template is `build/images/kos-seed.img`. The image build needs Python 3,
+dosfstools and mtools; it does not mount any host disk. `disk-local` creates
+the repository's working `disk.img` only if it does not exist. See
+[offline copy and VFAT test instructions](docs/vfat.md#imágenes-de-compilación-y-discos-persistentes).
 
 ## Run in QEMU
 
@@ -35,7 +40,7 @@ sudo apt-get install dosfstools mtools qemu-system-i386
 
 
 ```
-cmake --build . --target qemu      # requires ./disk.img (real HDD image)
+cmake --build . --target qemu      # initializes a separate working disk only if needed
 # or
 cmake --build . --target qemu-vvfat  # maps ./disk folder as drive
 ```

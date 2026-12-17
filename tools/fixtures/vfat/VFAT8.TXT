@@ -1,0 +1,1 @@
+KOs VFAT fixture: short 8.3 entry.

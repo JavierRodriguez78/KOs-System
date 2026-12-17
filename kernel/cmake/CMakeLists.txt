@@ -417,7 +417,17 @@ add_app(ss)
 add_app(sshd)
 
 # Convenience aggregate
-add_custom_target(apps DEPENDS hello.elf echo.elf ls.elf mkdir.elf memtest.elf pwd.elf cd.elf free.elf lshw.elf clear.elf init.elf cat.elf top.elf ping.elf mac.elf traceroute.elf reboot.elf date.elf shutdown.elf mv.elf tree.elf process_monitor_app.elf hardware_info_app.elf lscpu.elf kcursers_demo.elf ifconfig.elf ss.elf sshd.elf smpbench.elf rm.elf kcc.elf ide.elf gfxtest.elf gfxdemo.elf cube3d.elf audiodemo.elf playwav.elf fputest.elf playogg.elf player.elf)
+set(KOS_APPS
+    hello echo ls mkdir memtest pwd cd free lshw clear init cat top ping
+    mac traceroute reboot date shutdown mv tree process_monitor_app hardware_info_app lscpu kcursers_demo ifconfig ss sshd
+    smpbench rm kcc ide gfxtest gfxdemo cube3d audiodemo playwav fputest playogg player)
+set(KOS_APP_TARGETS)
+set(KOS_APP_FILES)
+foreach(name IN LISTS KOS_APPS)
+    list(APPEND KOS_APP_TARGETS ${name}.elf)
+    list(APPEND KOS_APP_FILES ${KOS_ROOT_DIR}/../disk/bin/${name}.elf)
+endforeach()
+add_custom_target(apps DEPENDS ${KOS_APP_TARGETS})
 
 # Ensure apps are built before kernel
 add_dependencies(kernel_bin apps)
@@ -452,8 +462,11 @@ add_custom_command(TARGET iso POST_BUILD
 # -----------------------
 # QEMU helpers
 # -----------------------
-# Define disk image path early so qemu targets can reference it
-set(DISK_IMG ${KOS_ROOT_DIR}/../disk.img)
+# QEMU's writable disk is not a build output or a target of clean.
+set(DISK_IMG "${KOS_ROOT_DIR}/../disk.img")
+set(KOS_ARTIFACT_DIR "${CMAKE_BINARY_DIR}/images")
+set(KOS_SEED "${KOS_ARTIFACT_DIR}/kos-seed.img")
+set(KOS_VFAT_FIXTURE "${KOS_ARTIFACT_DIR}/kos-vfat-fixture.img")
 
 # Processors the guest gets (KOs starts all of them, see docs/smp.md).
 # Override with: cmake -DKOS_CPUS=8 ..   (KOs handles up to 16)
@@ -487,7 +500,7 @@ set(QEMU_NET_OPTS_INBOUND -netdev user,id=net0,hostfwd=tcp::5555-:5555,hostfwd=u
 
 add_custom_target(qemu
     COMMAND qemu-system-i386 -boot d -cdrom ${ISO_OUT} -drive file=${DISK_IMG},format=raw,if=ide,index=0 -m 512 -smp ${KOS_CPUS} -accel tcg -display gtk,gl=off,zoom-to-fit=on -vga vmware -machine usb=off -serial mon:stdio ${QEMU_NET_OPTS} ${QEMU_AUDIO_OPTS}
-    DEPENDS iso diskimg
+    DEPENDS iso disk-local
     USES_TERMINAL
 )
 
@@ -500,7 +513,7 @@ add_custom_target(qemu-vvfat
 # Read-only QEMU run (avoids write-lock on disk.img). Good for quick boot/log checks.
 add_custom_target(qemu-ro
     COMMAND qemu-system-i386 -snapshot -boot d -cdrom ${ISO_OUT} -drive file=${DISK_IMG},format=raw,if=ide,index=0 -m 512 -smp ${KOS_CPUS} -accel tcg -display sdl,gl=off -machine usb=off -serial mon:stdio ${QEMU_NET_OPTS} ${QEMU_AUDIO_OPTS}
-    DEPENDS iso
+    DEPENDS iso disk-local
     USES_TERMINAL
 )
 
@@ -524,7 +537,7 @@ add_custom_target(gdb
 # - qemu-usb: Same as gtk but enables USB keyboard/mouse (your OS needs USB stack)
 add_custom_target(qemu-gtk
     COMMAND qemu-system-i386 -boot d -cdrom ${ISO_OUT} -drive file=${DISK_IMG},format=raw,if=ide,index=0 -m 512 -smp ${KOS_CPUS} -accel tcg -display gtk,gl=off,zoom-to-fit=on -vga vmware -machine usb=off -serial file:${CMAKE_BINARY_DIR}/serial.log ${QEMU_NET_OPTS} ${QEMU_AUDIO_OPTS}
-    DEPENDS iso diskimg
+    DEPENDS iso disk-local
     USES_TERMINAL
     COMMAND ${CMAKE_COMMAND} -E echo "Serial output saved to: ${CMAKE_BINARY_DIR}/serial.log"
 )
@@ -533,7 +546,7 @@ add_custom_target(qemu-gtk
 # CPU compositor path). Useful to compare against the VMware SVGA backend.
 add_custom_target(qemu-gtk-std
     COMMAND qemu-system-i386 -boot d -cdrom ${ISO_OUT} -drive file=${DISK_IMG},format=raw,if=ide,index=0 -m 512 -smp ${KOS_CPUS} -accel tcg -display gtk,gl=off,zoom-to-fit=on -vga std -machine usb=off -serial file:${CMAKE_BINARY_DIR}/serial.log ${QEMU_NET_OPTS} ${QEMU_AUDIO_OPTS}
-    DEPENDS iso diskimg
+    DEPENDS iso disk-local
     USES_TERMINAL
 )
 
@@ -541,13 +554,13 @@ add_custom_target(qemu-gtk-view
     COMMAND qemu-system-i386 -boot d -cdrom ${ISO_OUT} -drive file=${DISK_IMG},format=raw,if=ide,index=0 -m 512 -smp ${KOS_CPUS} -accel tcg -display gtk,gl=off,zoom-to-fit=on -vga vmware -machine usb=off -serial file:${CMAKE_BINARY_DIR}/serial.log ${QEMU_NET_OPTS} ${QEMU_AUDIO_OPTS} &
     COMMAND sleep 2
     COMMAND tail -f ${CMAKE_BINARY_DIR}/serial.log
-    DEPENDS iso diskimg
+    DEPENDS iso disk-local
     USES_TERMINAL
 )
 
 add_custom_target(qemu-usb
     COMMAND qemu-system-i386 -boot d -cdrom ${ISO_OUT} -drive file=${DISK_IMG},format=raw,if=ide,index=0 -m 512 -smp ${KOS_CPUS} -accel tcg -display gtk,gl=off,zoom-to-fit=on -vga vmware -machine usb=on -device usb-kbd -device usb-mouse -serial file:${CMAKE_BINARY_DIR}/serial.log ${QEMU_NET_OPTS} ${QEMU_AUDIO_OPTS}
-    DEPENDS iso diskimg
+    DEPENDS iso disk-local
     USES_TERMINAL
     COMMAND ${CMAKE_COMMAND} -E echo "Serial output saved to: ${CMAKE_BINARY_DIR}/serial.log"
 )
@@ -555,7 +568,7 @@ add_custom_target(qemu-usb
 # Debug-focused QEMU run with verbose logging and snapshot mode (no disk writes)
 add_custom_target(qemu-log
     COMMAND qemu-system-i386 -snapshot -boot d -cdrom ${ISO_OUT} -drive file=${DISK_IMG},format=raw,if=ide,index=0 -m 512 -smp ${KOS_CPUS} -accel tcg -display gtk,gl=off,zoom-to-fit=on -vga vmware -machine usb=off -serial mon:stdio -no-reboot -no-shutdown -d guest_errors,int
-    DEPENDS iso diskimg
+    DEPENDS iso disk-local
     USES_TERMINAL
 )
 
@@ -563,104 +576,59 @@ add_custom_target(qemu-log
 # host can connect to localhost:5555 (TCP/UDP) to force inbound packets toward guest.
 add_custom_target(qemu-inbound-test
     COMMAND qemu-system-i386 -snapshot -boot d -cdrom ${ISO_OUT} -drive file=${DISK_IMG},format=raw,if=ide,index=0 -m 512 -smp ${KOS_CPUS} -accel tcg -display none -serial file:${CMAKE_BINARY_DIR}/serial-inbound.log -monitor none ${QEMU_NET_OPTS_INBOUND}
-    DEPENDS iso diskimg
+    DEPENDS iso disk-local
     USES_TERMINAL
 )
 
 # -----------------------
-set(DISK_IMG ${KOS_ROOT_DIR}/../disk.img)
+set(KOS_DISK_SOURCE "${KOS_ROOT_DIR}/../disk")
+set(KOS_DISK_TOOL "${KOS_ROOT_DIR}/../tools/disk_image.py")
+file(GLOB_RECURSE KOS_DISK_CONTENT CONFIGURE_DEPENDS
+    "${KOS_DISK_SOURCE}/etc/*" "${KOS_DISK_SOURCE}/home/examples/*"
+    "${KOS_DISK_SOURCE}/usr/share/desktop/*" "${KOS_DISK_SOURCE}/usr/share/sounds/*")
+file(GLOB_RECURSE KOS_FIXTURE_CONTENT CONFIGURE_DEPENDS
+    "${KOS_ROOT_DIR}/../tools/fixtures/vfat/*")
 
 add_custom_command(
-    OUTPUT ${DISK_IMG}
-    COMMAND ${CMAKE_COMMAND} -E echo "Creating FAT32 disk image at ${DISK_IMG}"
-    COMMAND ${CMAKE_COMMAND} -E remove -f ${DISK_IMG}
-    COMMAND dd if=/dev/zero of=${DISK_IMG} bs=1M count=128
-    COMMAND mkfs.vfat -F 32 -n KOS_DISK ${DISK_IMG}
-        # Prefer mtools if available; else fallback to loop-mount (requires sudo)
-        COMMAND /bin/sh -c "if command -v mmd >/dev/null 2>&1 && mmd -V >/dev/null 2>&1; then \
-                echo 'Using mtools to populate disk'; \
-                MTOOLS_NO_VFAT=1 mmd -i ${DISK_IMG} ::/BIN || true; \
-                MTOOLS_NO_VFAT=1 mmd -i ${DISK_IMG} ::/HOME || true; \
-                MTOOLS_NO_VFAT=1 mmd -i ${DISK_IMG} ::/ETC || true; \
-                for f in ${KOS_ROOT_DIR}/../disk/bin/*.elf; do \
-                    n=$(basename $f .elf | cut -c1-8 | tr a-z A-Z); \
-                    MTOOLS_NO_VFAT=1 mcopy -o -i ${DISK_IMG} $f ::/BIN/$n.ELF || true; \
-                done; \
-                if ls ${KOS_ROOT_DIR}/../disk/etc/*.CFG >/dev/null 2>&1; then \
-                    MTOOLS_NO_VFAT=1 mcopy -i ${DISK_IMG} ${KOS_ROOT_DIR}/../disk/etc/*.CFG ::/ETC/ 2>/dev/null || true; \
-                fi; \
-                MTOOLS_NO_VFAT=1 mmd -i ${DISK_IMG} ::/ETC/INIT.D || true; \
-                if [ -d ${KOS_ROOT_DIR}/../disk/etc/init.d ]; then \
-                    MTOOLS_NO_VFAT=1 mcopy -i ${DISK_IMG} ${KOS_ROOT_DIR}/../disk/etc/init.d/* ::/ETC/INIT.D/ 2>/dev/null || true; \
-                fi; \
-                MTOOLS_NO_VFAT=1 mmd -i ${DISK_IMG} ::/USR ::/USR/SHARE ::/USR/SHARE/DESKTOP || true; \
-                if [ -d ${KOS_ROOT_DIR}/../disk/usr/share/desktop ]; then \
-                    MTOOLS_NO_VFAT=1 mcopy -i ${DISK_IMG} ${KOS_ROOT_DIR}/../disk/usr/share/desktop/* ::/USR/SHARE/DESKTOP/ 2>/dev/null || true; \
-                fi; \
-                MTOOLS_NO_VFAT=1 mmd -i ${DISK_IMG} ::/USR/SHARE/SOUNDS || true; \
-                if [ -d ${KOS_ROOT_DIR}/../disk/usr/share/sounds ]; then \
-                    MTOOLS_NO_VFAT=1 mcopy -i ${DISK_IMG} ${KOS_ROOT_DIR}/../disk/usr/share/sounds/* ::/USR/SHARE/SOUNDS/ 2>/dev/null || true; \
-                fi; \
-                MTOOLS_NO_VFAT=1 mmd -i ${DISK_IMG} ::/HOME/EXAMPLES || true; \
-                if [ -d ${KOS_ROOT_DIR}/../disk/home/examples ]; then \
-                    MTOOLS_NO_VFAT=1 mcopy -s -i ${DISK_IMG} ${KOS_ROOT_DIR}/../disk/home/examples/* ::/HOME/EXAMPLES/ 2>/dev/null || true; \
-                fi; \
-            else \
-                echo 'mtools unavailable; using loop-mount (sudo)'; \
-                mkdir -p ${KOS_ROOT_DIR}/.diskmnt; \
-                sudo mount -o loop ${DISK_IMG} ${KOS_ROOT_DIR}/.diskmnt; \
-                sudo mkdir -p ${KOS_ROOT_DIR}/.diskmnt/BIN ${KOS_ROOT_DIR}/.diskmnt/HOME ${KOS_ROOT_DIR}/.diskmnt/ETC; \
-                sudo cp ${KOS_ROOT_DIR}/../disk/bin/*.elf ${KOS_ROOT_DIR}/.diskmnt/BIN/ 2>/dev/null || true; \
-                if ls ${KOS_ROOT_DIR}/../disk/etc/*.CFG >/dev/null 2>&1; then \
-                    sudo cp ${KOS_ROOT_DIR}/../disk/etc/*.CFG ${KOS_ROOT_DIR}/.diskmnt/ETC/ 2>/dev/null || true; \
-                fi; \
-                sudo mkdir -p ${KOS_ROOT_DIR}/.diskmnt/ETC/INIT.D; \
-                if [ -d ${KOS_ROOT_DIR}/../disk/etc/init.d ]; then \
-                    sudo cp ${KOS_ROOT_DIR}/../disk/etc/init.d/* ${KOS_ROOT_DIR}/.diskmnt/ETC/INIT.D/ 2>/dev/null || true; \
-                fi; \
-                sudo mkdir -p ${KOS_ROOT_DIR}/.diskmnt/USR/SHARE/DESKTOP; \
-                if [ -d ${KOS_ROOT_DIR}/../disk/usr/share/desktop ]; then \
-                    sudo cp ${KOS_ROOT_DIR}/../disk/usr/share/desktop/* ${KOS_ROOT_DIR}/.diskmnt/USR/SHARE/DESKTOP/ 2>/dev/null || true; \
-                fi; \
-                sudo mkdir -p ${KOS_ROOT_DIR}/.diskmnt/USR/SHARE/SOUNDS; \
-                if [ -d ${KOS_ROOT_DIR}/../disk/usr/share/sounds ]; then \
-                    sudo cp ${KOS_ROOT_DIR}/../disk/usr/share/sounds/* ${KOS_ROOT_DIR}/.diskmnt/USR/SHARE/SOUNDS/ 2>/dev/null || true; \
-                fi; \
-                sudo mkdir -p ${KOS_ROOT_DIR}/.diskmnt/HOME/EXAMPLES; \
-                if [ -d ${KOS_ROOT_DIR}/../disk/home/examples ]; then \
-                    sudo cp -R ${KOS_ROOT_DIR}/../disk/home/examples/* ${KOS_ROOT_DIR}/.diskmnt/HOME/EXAMPLES/ 2>/dev/null || true; \
-                fi; \
-                sync; \
-                sudo umount ${KOS_ROOT_DIR}/.diskmnt; \
-                rmdir ${KOS_ROOT_DIR}/.diskmnt; \
-            fi"
-    DEPENDS apps
-    VERBATIM
-)
-
-add_custom_target(diskimg DEPENDS ${DISK_IMG})
-
-# -----------------------
-# Optional: Convert raw disk.img to VirtualBox VDI
-# Requires: VBoxManage available in PATH
-# Usage: make vdi
-# -----------------------
-set(DISK_VDI ${KOS_ROOT_DIR}/disk.vdi)
+    OUTPUT "${KOS_SEED}"
+    COMMAND python3 "${KOS_DISK_TOOL}" build --outdir "${KOS_ARTIFACT_DIR}"
+            --source "${KOS_DISK_SOURCE}" --apps ${KOS_APPS}
+    DEPENDS apps ${KOS_APP_FILES} ${KOS_DISK_CONTENT} "${KOS_DISK_TOOL}"
+    COMMENT "Building a new FAT32 template (no changes to disk.img)"
+    VERBATIM)
+add_custom_target(diskimg DEPENDS "${KOS_SEED}")
 
 add_custom_command(
-    OUTPUT ${DISK_VDI}
-    COMMAND ${CMAKE_COMMAND} -E echo "Converting raw disk image to VDI: ${DISK_IMG} -> ${DISK_VDI}"
-    COMMAND /bin/sh -c "if command -v VBoxManage >/dev/null 2>&1; then \
-            VBoxManage convertfromraw ${DISK_IMG} ${DISK_VDI} --format VDI; \
-        else \
-            echo 'VBoxManage not found. Install VirtualBox or ensure VBoxManage is in PATH.'; \
-            exit 1; \
-        fi"
-    DEPENDS ${DISK_IMG}
-    VERBATIM
-)
+    OUTPUT "${KOS_VFAT_FIXTURE}"
+    COMMAND python3 "${KOS_DISK_TOOL}" build --outdir "${KOS_ARTIFACT_DIR}"
+            --source "${KOS_DISK_SOURCE}" --fixture --apps ${KOS_APPS}
+    DEPENDS apps ${KOS_APP_FILES} ${KOS_DISK_CONTENT} ${KOS_FIXTURE_CONTENT} "${KOS_DISK_TOOL}"
+    COMMENT "Building an isolated VFAT test disk"
+    VERBATIM)
+add_custom_target(diskimg-vfat-fixture DEPENDS "${KOS_VFAT_FIXTURE}")
 
-add_custom_target(vdi DEPENDS ${DISK_VDI})
+add_custom_target(vfat-image-test
+    COMMAND python3 "${KOS_ROOT_DIR}/../tools/vfat_image_test.py"
+            "${ISO_OUT}" "${KOS_SEED}" "${KOS_VFAT_FIXTURE}"
+    DEPENDS iso diskimg diskimg-vfat-fixture
+    USES_TERMINAL
+    VERBATIM)
+
+add_custom_target(disk-local
+    COMMAND python3 "${KOS_DISK_TOOL}" init "${KOS_SEED}" "${DISK_IMG}"
+    DEPENDS diskimg
+    VERBATIM)
+
+# A VDI is derived from the clean template, never the existing writable disk.
+find_program(KOS_VBOXMANAGE VBoxManage)
+if(KOS_VBOXMANAGE)
+    add_custom_target(vdi
+        COMMAND "${KOS_VBOXMANAGE}" convertfromraw "${KOS_SEED}" "${KOS_ARTIFACT_DIR}/kos-seed.vdi" --format VDI
+        DEPENDS diskimg VERBATIM)
+else()
+    add_custom_target(vdi COMMAND "${CMAKE_COMMAND}" -E echo "VBoxManage not found"
+                          COMMAND "${CMAKE_COMMAND}" -E false VERBATIM)
+endif()
 
 # -----------------------
 # Doxygen documentation

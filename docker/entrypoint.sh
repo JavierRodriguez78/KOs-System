@@ -24,9 +24,21 @@
 # persists between runs; otherwise each container starts from a clean copy.
 set -e
 
+if [ -L /data/disk.img ] || { [ -e /data/disk.img ] && [ ! -f /data/disk.img ]; }; then
+    echo "[kos] refusing non-regular /data/disk.img" >&2
+    exit 1
+fi
 if [ ! -f /data/disk.img ]; then
-    echo "[kos] creating /data/disk.img from the image"
-    cp /opt/kos/disk.img /data/disk.img
+    echo "[kos] initializing a new disk from the template"
+    stage=$(mktemp /data/.kos-seed.XXXXXX)
+    trap 'rm -f -- "$stage"' EXIT
+    cp /opt/kos/disk.img "$stage"
+    # Winning a concurrent copy must not overwrite the other working disk.
+    if ! ln -T -- "$stage" /data/disk.img; then
+        [ -f /data/disk.img ] && [ ! -L /data/disk.img ] || exit 1
+    fi
+    rm -f -- "$stage"
+    trap - EXIT
 fi
 
 accel="${KOS_ACCEL:-tcg}"
