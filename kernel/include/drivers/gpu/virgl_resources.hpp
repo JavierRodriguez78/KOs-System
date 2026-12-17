@@ -75,6 +75,8 @@ public:
     // ATTACH_BACKING must fit one 4 KiB command: 32 bytes + 16 per range
     static constexpr uint32_t kMaxBackingRanges = (4096 - 32) / 16;
     static constexpr uint32_t kDefaultMaxTexture = 2048;     // when the caps do not say (v1)
+    // One SUBMIT_3D must fit one 4 KiB command: 32 bytes + 4 per dword
+    static constexpr uint32_t kMaxSubmitDwords = (4096 - 32) / 4;
     static constexpr uint32_t kLastFenceId = 0x7FFFFFFFu;     // virglrenderer keeps 32-bit fence ids
 
     struct Stats {
@@ -82,6 +84,7 @@ public:
         uint32_t resources;         // alive on the device
         uint32_t bytes;             // their backing
         uint32_t created, destroyed, transfers, fences;
+        uint32_t submits, draws;    // command buffers taken, and the DRAW_VBO commands in them
         uint64_t last_fence;        // the last fence the device signalled
         uint32_t stuck;             // resources the device refused to free (their id stays taken)
         uint32_t abandoned_bytes;   // backing never freed: the device might still use it
@@ -125,6 +128,11 @@ public:
     // An empty fenced SUBMIT_3D: returns once the device has finished
     // everything sent before it.
     Gpu3dResult Fence(uint32_t ctx);
+    // Send VirGL commands to the context (SUBMIT_3D), see virgl_draw.hpp.
+    // The headers' lengths must add up to count dwords, at most
+    // kMaxSubmitDwords (BadArgs). Ok means the device took them: QEMU does
+    // not report a command its renderer rejects, only its effect is missing.
+    Gpu3dResult Submit(uint32_t ctx, const uint32_t* dwords, uint32_t count);
 
 private:
     struct Context {
@@ -160,7 +168,7 @@ private:
     Stats stats_ = {};
     Context ctx_[kMaxContexts] = {};
     Resource res_[kMaxResources] = {};
-    uint8_t cmd_[4096] = {};        // ATTACH_BACKING is built here
+    uint8_t cmd_[4096] = {};        // ATTACH_BACKING and SUBMIT_3D are built here
 };
 
 // The check the driver runs at boot (#47): `cycles` times, open a context,

@@ -1,6 +1,6 @@
-# virtio-gpu: PCI transport, control queue, VirGL contexts and resources
+# virtio-gpu: PCI transport, control queue, VirGL contexts, resources and drawing
 
-Status: **#45, #46 and #47 done.**
+Status: **#45, #46, #47 and #48 done.**
 
 - **#45:** KOs finds a virtio-gpu in QEMU and starts it. It sets up the
   control queue and gets an answer to a simple query (the display
@@ -12,8 +12,10 @@ Status: **#45, #46 and #47 done.**
   by guest memory. Data is uploaded and read back, ordered by fences. Every
   size and wait is bounded, and a failure leaves nothing alive on the
   device.
+- **#48:** the device draws a triangle into a texture. KOs sends the state,
+  the shaders and one draw command, then checks every pixel.
 
-Nothing is drawn through it yet: the screen stays with the existing
+Nothing it draws is shown yet: the screen stays with the existing
 VGA/SVGA framebuffer, and the 3D renderer still uses the CPU.
 
 Tracking issue: #43.
@@ -22,7 +24,8 @@ Next steps:
 
 | Issue | What it adds |
 |---|---|
-| #48 | a first triangle drawn by the device |
+| #49 | showing the rendered target on the QEMU screen |
+| #50 | depth and textures |
 | #51 | choosing the device for [`<kos/gfx3d.h>`](gfx3d.md#backends) |
 
 ## Files
@@ -33,7 +36,8 @@ Next steps:
 | `include/drivers/gpu/virtio_gpu_proto.hpp` | the virtio-gpu control protocol used so far |
 | `include/drivers/gpu/virgl_probe.hpp`, `src/drivers/gpu/virgl_probe.cpp` | VirGL capsets and contexts. Pure protocol logic behind a `CommandPort` |
 | `include/drivers/gpu/virgl_resources.hpp`, `src/drivers/gpu/virgl_resources.cpp` | 3D contexts, resources, transfers, fences and the boot self-test (`Gpu3d`). Pure protocol logic behind a `CommandPort` and a `DmaMemory` |
-| `include/drivers/gpu/virtio_gpu.hpp`, `src/drivers/gpu/virtio_gpu.cpp` | the kernel driver: PCI, mapping, DMA memory, the boot query, 3D probe and resource self-test, `gpuinfo` |
+| `include/drivers/gpu/virgl_draw.hpp`, `src/drivers/gpu/virgl_draw.cpp` | the VirGL command stream (`CommandStream`) and the boot triangle (`DrawTest`) |
+| `include/drivers/gpu/virtio_gpu.hpp`, `src/drivers/gpu/virtio_gpu.cpp` | the kernel driver: PCI, mapping, DMA memory, the boot query, 3D probe, resource self-test and triangle, `gpuinfo` |
 | `tests/virtio/test_virtio_pci.cpp` | transport host tests against a simulated device |
 | `tests/virtio/test_virgl.cpp` | VirGL probe host tests against a simulated control queue |
 | `tests/virtio/test_virgl_resources.cpp` | resource host tests against a simulated device and simulated memory |
@@ -113,7 +117,8 @@ interrupts are enabled.
    must answer `OK_DISPLAY_INFO`.
 9. **3D**, when `VIRGL` was accepted: see
    [3D capabilities and contexts](#3d-capabilities-and-contexts), then
-   [resources, transfers and fences](#resources-transfers-and-fences).
+   [resources, transfers and fences](#resources-transfers-and-fences) and
+   [drawing](#drawing).
 
 Boot log in QEMU (`-device virtio-gpu-pci`):
 
@@ -160,8 +165,8 @@ before the next:
    answers.
 6. **`CTX_DESTROY`.**
 
-`Ready3d()` also needs the [resource self-test](#the-boot-self-test) to
-pass. #51 maps it to `G3D_STAGE_READY_3D`. A
+`Ready3d()` also needs the [resource self-test](#the-boot-self-test) and
+the [boot triangle](#the-boot-triangle) to pass. #51 maps it to `G3D_STAGE_READY_3D`. A
 virtio-gpu that is `Ready()` but not `Ready3d()` is `G3D_STAGE_DISPLAY_ONLY`.
 
 **Failures** give a reason, and leave nothing behind:
@@ -205,6 +210,9 @@ virtio-gpu.virgl: capset VIRGL2 v2 (1384 bytes), GLSL 450, 8 render targets, tex
 virtio-gpu.host-renderer: "LLVMPIPE (LLVM 20.1.2, 256 bits)" (software on the host CPU)
 virtio-gpu.3d: context created, used and destroyed in 21571 us
 virtio-gpu.resources: 3 cycles: 12 resources, 21 transfers, 12 fences in 64408 us
+virtio-gpu.draw: triangle 128x64: 1 DRAW_VBO in 2 submits, 94341 us
+virtio-gpu.draw: correct pixels: 2230 inside, 5458 outside (504 at edges not judged); center 0xFF565356, background 0xFF400080
+virtio-gpu.draw-backend: VirGL, drawn by the host with "LLVMPIPE (LLVM 20.1.2, 256 bits)" (software on the host CPU)
 virtio-gpu: VirGL 3D ready (virtual GPU) [ OK ]
 ```
 
@@ -220,8 +228,9 @@ virtio-gpu: 3D not used: the device does not offer VIRGL (2D only)
   capset 0: VIRGL (id 1), version 1, 308 bytes
   capset 1: VIRGL2 (id 2), version 2, 1384 bytes
   3D: VirGL ready (virtual GPU in QEMU), probe 14484 us, 0 context(s) open
-  resources: self-test 64408 us; 0 alive (0 KiB), 12 created, 12 destroyed
-  transfers 21, fences 12 (last 12), nothing stuck
+  resources: self-test 64408 us; 0 alive (0 KiB), 14 created, 14 destroyed
+  transfers 24, fences 14 (last 14), nothing stuck
+  drawing: boot triangle correct, 94341 us; 2 submits, 1 DRAW_VBO since boot
   virgl caps v2 from VIRGL2: GLSL 450, 8 render targets, 4 samples, tex 16384
   host renderer: "LLVMPIPE (LLVM 20.1.2, 256 bits)" (software on the host CPU)
 ```
@@ -360,6 +369,69 @@ has no such format, before it falls back to a GL texture. The creation is
 answered `OK_NODATA`, and the texture is uploaded, attached and freed
 normally.
 
+## Drawing
+
+`Gpu3d::Submit(ctx, dwords, count)` sends VirGL commands with `SUBMIT_3D`;
+`CommandStream` (`virgl_draw.cpp`) builds them. Each command is a header
+dword (`command | object type << 8 | length << 16`) and `length` dwords
+more.
+
+- **Size:** one submit carries at most 1016 dwords, what fits the 4 KiB
+  command page.
+- **Whole commands:** `Submit` walks the headers first. Lengths that do not
+  add up to `count` are `BadArgs`, and nothing is sent.
+- **Overflow:** a command that does not fit a `CommandStream` is left out
+  whole, and `Overflowed()` stays true.
+- **Counts:** `Stats.submits` and `Stats.draws` count the buffers the device
+  took and the `DRAW_VBO` commands in them.
+- **Rejected commands are silent.** QEMU answers `OK_NODATA` even when
+  virglrenderer rejects a command or a shader. `Ok` from `Submit` only means
+  the buffer was taken. The proof that something was drawn is the pixels.
+- **No FPU:** floats are built as bits from integers (`F32(n, shift)` is
+  n / 2^shift).
+
+Shaders travel as TGSI text, which virglrenderer translates to GLSL.
+
+### The boot triangle
+
+After the resource self-test the driver runs `DrawTest`, in a context of
+its own:
+
+1. create a 128×64 color target and a 96-byte vertex buffer. The buffer
+   holds three vertices with position and color: red, green and blue.
+   Upload it;
+2. first submit: blend, rasterizer, depth/stencil, the two shaders, vertex
+   layout, surface, framebuffer, viewport, vertex buffer, and a `CLEAR` to
+   the background. Read back: **every pixel must be the background**;
+3. second submit: **a single `DRAW_VBO`**. Read back and check each pixel:
+
+   | Pixel center | Expected |
+   |---|---|
+   | inside, a pixel or more from every edge | the color interpolated from the three corners |
+   | outside, a pixel or more from an edge | the background |
+   | nearer to an edge | not judged: rasterizers may differ |
+
+   The tolerance is 4 of 255 per channel.
+4. close the context; nothing may be left.
+
+The two submits differ only in the draw, so the triangle can only come from
+it. The guest copy is overwritten before each read-back, so old data cannot
+pass. KOs writes three vertices and judges pixels; its CPU renderer is not
+involved. The triangle has no symmetry and the target is not square, so a
+flipped or swapped axis fails too. The viewport puts y = +1 on row 0.
+
+It takes about 90 ms in QEMU with llvmpipe, shader compilation included.
+The log names the backend: VirGL and the host's renderer. *Who* rasterizes
+on the host is the host's claim: here it is llvmpipe, the host CPU, so this
+shows a virtual GPU drawing and not a physical one (#53).
+
+`Ready3d()` needs it to pass. If it fails, boot goes on without 3D:
+
+```
+virtio-gpu: 3D not used: drawing failed: <reason> at <step>, pixel x,y is 0x..., expected 0x...
+virtio-gpu: 3D not used: drawing failed: <reason> at <step>; command 0x... answered ...
+```
+
 ## Virtqueue
 
 `Virtqueue::Submit` posts a chain of buffers, device-readable ones first.
@@ -435,7 +507,8 @@ ASan and UBSan:
 
 - 73 transport checks;
 - 86 VirGL probe checks;
-- 609 resource checks.
+- 609 resource checks;
+- 159 drawing checks.
 
 The simulated device behaves like a real one:
 
@@ -567,6 +640,24 @@ What is checked:
 - **Self-test failures:** a corrupted read-back (with the byte reported),
   the depth texture refused in the second cycle, no device.
 
+The drawing tests add a small renderer behind `SUBMIT_3D`. It checks every
+command's length and handles, keeps the objects, and rasterizes in floating
+point with its own code. A draw with state missing draws nothing and, as in
+QEMU, is answered OK.
+
+What is checked:
+
+- **`F32`** against the compiler's floats; the dwords of each kind of
+  command; overflow.
+- **`Submit`:** the largest size, one dword more, truncated commands, draws
+  counted by command, refusal, silence.
+- **The triangle:** one draw sent and one done, nothing left; again with
+  scattered memory.
+- **Wrong drawing is found:** draws ignored, clears ignored, all commands
+  ignored, y flipped, red and blue swapped, wrong size, colors ignored, a
+  corrupted read-back.
+- **Refusal and silence** at each command type.
+
 In QEMU (headless, 2 CPUs):
 
 - **Without virtio-gpu:** boot unchanged.
@@ -584,3 +675,5 @@ In QEMU (headless, 2 CPUs):
 - **Resource self-test:** it passes with `virtio-gpu-gl-pci` and with
   `virtio-vga-gl`, three cycles in about 64 ms. The boot then completes as
   before.
+- **Boot triangle:** drawn and correct with `virtio-gpu-gl-pci` and with
+  `virtio-vga-gl`, in about 90 ms.
