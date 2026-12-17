@@ -9,7 +9,10 @@
 #                                  http://localhost:6080/vnc.html?autoconnect=1&resize=scale
 #   make docker-run PERSIST=1      Keep the data disk in a Docker volume between runs
 #   make docker-run CPUS=8         Processors for the guest (default 4, max 16)
-#   make docker-run VGA=std        Plain VGA instead of the VMware SVGA GPU backend
+#   make docker-run VGA=vmware     The VMware SVGA card as the display, also with 3D, which is
+#                                  then copied frame by frame. The default, VGA=auto, lets the
+#                                  virtio-gpu draw the whole desktop when there is 3D and is
+#                                  vmware otherwise. VGA=std: plain VGA
 #   make docker-run GPU=off        No 3D. The default, GPU=auto, adds a virtio-gpu with VirGL
 #                                  drawn by the host's GPU when Docker can reach one
 #                                  (Windows GPU through WSL, /dev/dri on Linux); see
@@ -38,7 +41,7 @@ IMAGE       ?= kos-system
 CONTAINER   ?= kos
 NOVNC_PORT  ?= 6080
 VNC_PORT    ?= 5900
-VGA         ?= vmware
+VGA         ?= auto
 MEM         ?= 512
 CPUS        ?= 4
 PERSIST     ?= 0
@@ -93,7 +96,8 @@ ifneq ($(AUDIO_TEST),)
 RUN_OPTS += -e KOS_AUDIO_TEST=$(AUDIO_TEST)
 endif
 
-# 3D: a virtio-gpu with VirGL next to the normal display (VGA=...), drawn by
+# 3D: a virtio-gpu with VirGL, the display itself (VGA=auto) or next to it
+# (VGA=vmware or std), drawn by
 #   GPU=d3d12  the Windows GPU, from WSL: /dev/dxg and Windows' D3D12 libraries
 #   GPU=dri    a Linux GPU with a Mesa driver, through /dev/dri
 #   GPU=soft   the host's CPU (llvmpipe); QEMU still needs a /dev/dri render node

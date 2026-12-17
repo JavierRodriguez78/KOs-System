@@ -13,6 +13,7 @@
 #include <graphics/gpu_accel.hpp>
 #include <graphics/render_backend.hpp>
 #include <drivers/gpu/vmsvga.hpp>
+#include <drivers/gpu/virtio_display.hpp>
 #include <drivers/mouse/mouse_stats.hpp>
 
 using namespace kos::gfx;
@@ -83,11 +84,15 @@ bool Compositor::Initialize() {
     }
 
     s_ready = true;
-    if (s_gpu_backend) {
+    // A virtio-gpu with 3D that is the display KOs booted on draws the
+    // desktop itself (#52)
+    if (gpu::Enabled()) {
         uint32_t img[kos::ui::kCursorImageW * kos::ui::kCursorImageH];
         uint32_t hotX = 0, hotY = 0;
         kos::ui::BuildCursorImage(img, hotX, hotY);
-        if (gpu::InstallHardwareCursor(img, kos::ui::kCursorImageW, kos::ui::kCursorImageH, hotX, hotY)) {
+        if (s_gpu_backend ? gpu::InstallHardwareCursor(img, kos::ui::kCursorImageW, kos::ui::kCursorImageH, hotX, hotY)
+                          : kos::drivers::gpu::virtio_display::Open(s_width, s_height, (uint32_t)fb.addr, img,
+                                kos::ui::kCursorImageW, kos::ui::kCursorImageH, hotX, hotY)) {
             int mx = 0, my = 0; uint8_t mb = 0;
             kos::ui::GetMouseState(mx, my, mb);
             gpu::MoveHardwareCursor(mx, my);
@@ -107,11 +112,15 @@ void Compositor::Shutdown() {
 
 bool Compositor::IsUsingGpuBackend() { return s_gpu_backend; }
 
-const char* Compositor::BackendName() { return s_gpu_backend ? gpu::ActiveBackendName() : "cpu"; }
+const char* Compositor::BackendName() {
+    if (kos::drivers::gpu::virtio_display::Active()) return "virtio-gpu (virgl)";
+    return s_gpu_backend ? gpu::ActiveBackendName() : "cpu";
+}
 
 void Compositor::BeginFrame(uint32_t wallpaper) {
     if (!s_ready) return;
     s_clip_enabled = false;
+    kos::gfx::render::ClearSurfaces();
     kos::gfx::render::Fill(0, 0, s_width, s_height, wallpaper);
 }
 
@@ -145,12 +154,14 @@ static inline uint32_t lerpColor(uint32_t a, uint32_t b, uint32_t t, uint32_t ma
     return 0xFF000000u | (r << 16) | (g << 8) | bl;
 }
 
+// Black over it. A transparent pixel (over a surface) becomes as much less so
 static inline uint32_t darkenColor(uint32_t c, uint32_t amount) {
     const uint32_t keep = 256u - (amount > 255u ? 255u : amount);
     const uint32_t r = (((c >> 16) & 0xFFu) * keep) >> 8;
     const uint32_t g = (((c >> 8) & 0xFFu) * keep) >> 8;
     const uint32_t b = ((c & 0xFFu) * keep) >> 8;
-    return 0xFF000000u | (r << 16) | (g << 8) | b;
+    const uint32_t a = 255u - (((255u - (c >> 24)) * keep) >> 8);
+    return (a << 24) | (r << 16) | (g << 8) | b;
 }
 
 void Compositor::DrawImage(uint32_t x, uint32_t y, uint32_t w, uint32_t h,
@@ -160,6 +171,26 @@ void Compositor::DrawImage(uint32_t x, uint32_t y, uint32_t w, uint32_t h,
     if (!clipToTarget(cx, cy, cw, ch, s_width, s_height)) return;
     const uint32_t* src = pixels + (cy - y) * pitchPixels + (cx - x);
     kos::gfx::render::Upload(src, cw, ch, pitchPixels, cx, cy);
+}
+
+void Compositor::DrawSurface(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t surface) {
+    if (!s_ready) return;
+    uint32_t cx = x, cy = y, cw = w, ch = h;
+    if (!clipToTarget(cx, cy, cw, ch, s_width, s_height)) return;
+    if (!kos::drivers::gpu::virtio_display::Active()) {
+        kos::gfx::render::Fill(cx, cy, cw, ch, 0);
+        return;
+    }
+    kos::gfx::render::AddSurface(x, y, w, h, surface);
+    uint32_t* bb = BackbufferPixels();
+    for (uint32_t j = 0; j < ch; ++j)
+        for (uint32_t i = 0; i < cw; ++i) bb[(cy + j) * s_width + cx + i] = 0;
+}
+
+void Compositor::SurfaceChanged() { kos::drivers::gpu::virtio_display::SurfaceChanged(); }
+
+void Compositor::RefreshSurfaces() {
+    if (s_ready && !kos::gfx::render::Refresh()) kos::ui::RequestRedraw();
 }
 
 void Compositor::FillGradientV(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t top, uint32_t bottom) {
@@ -288,6 +319,8 @@ void Compositor::DrawGlyph8x8(uint32_t x, uint32_t y, const uint8_t glyph[8], ui
     uint32_t* bb = BackbufferPixels();
     if (!bb) return;
     const bool opaqueBg = (bgARGB >> 24) != 0;
+    fgARGB |= 0xFF000000u;
+    bgARGB |= 0xFF000000u;
     for (uint32_t py = cy; py < cy + ch; ++py) {
         const uint8_t bits = glyph[py - y];
         uint32_t* row = bb + py * s_width;

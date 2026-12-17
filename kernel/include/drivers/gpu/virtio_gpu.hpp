@@ -136,6 +136,13 @@ public:
     // call this class.
     static Gpu3dResult With3d(Gpu3dResult (*fn)(Gpu3d& gpu, void* arg), void* arg);
 
+    // Is the framebuffer at this physical address the device's own (a
+    // virtio-vga)? Then what its scanout shows is what the user sees
+    static bool OwnsFramebuffer(uint32_t phys);
+    // Resets the device and stops using it, as when it does not answer. A
+    // virtio-vga shows its framebuffer again
+    static void Abandon(const char* why);
+
     // Send one command on the control queue and wait for its response.
     // Both are copied through the driver's DMA pages (at most kMaxCommand
     // and kMaxResponse bytes). Returns the response type

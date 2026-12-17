@@ -289,6 +289,8 @@ struct __kos_sys {
                            uint32_t depth_bytes, const kos_g3d_options_t* options, kos_g3d_backend_info_t* info);
     int32_t (*g3d_backend_info)(const kos_g3d_context_t* ctx, kos_g3d_backend_info_t* info);
     const char* (*g3d_reason_text)(uint32_t reason);
+    void* __r5[5];
+    int32_t (*g3d_present)(kos_g3d_context_t* ctx, kos_gfx_window_t window);
 };
 #define __API ((struct __kos_api*)0x7F000)
 #define __SYS ((struct __kos_sys*)0x100000)
@@ -335,6 +337,7 @@ int32_t kos_g3d_init_ex(kos_g3d_context_t* c, const kos_g3d_target_t* t, uint32_
 }
 int32_t kos_g3d_backend_info(const kos_g3d_context_t* c, kos_g3d_backend_info_t* i) { return __SYS->g3d_backend_info(c, i); }
 const char* kos_g3d_reason_text(uint32_t r) { return __SYS->g3d_reason_text(r); }
+int32_t kos_g3d_present(kos_g3d_context_t* c, kos_gfx_window_t w) { return __SYS->g3d_present(c, w); }
 
 /* ---- strings and memory ---- */
 size_t strlen(const char* s) { const char* p = s; while (*p) ++p; return p - s; }

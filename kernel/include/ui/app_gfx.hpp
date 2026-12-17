@@ -13,6 +13,12 @@ namespace kos { namespace ui { namespace appgfx {
 
 int32_t Open(const kos_gfx_window_desc_t* desc, kos_gfx_window_t* out);
 int32_t Present(kos_gfx_window_t window, const kos_gfx_surface_t* surface);
+// A frame a 3D device holds (#52): `surface` is a handle of gfx3d_device,
+// never a pointer. The window shows the device's newest frame of it until
+// the next present of either kind; when it is gone the window is black.
+int32_t PresentSurface(kos_gfx_window_t window, uint32_t surface, uint32_t width, uint32_t height);
+// Would a frame of that size be taken? KOS_GFX_OK or Present's error
+int32_t CheckWindow(kos_gfx_window_t window, uint32_t width, uint32_t height);
 int32_t NextEvent(kos_gfx_window_t window, kos_gfx_event_t* out, uint32_t timeout_ms);
 int32_t Close(kos_gfx_window_t window);
 

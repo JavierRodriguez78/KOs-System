@@ -42,6 +42,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && cp gui/usr/lib/x86_64-linux-gnu/qemu/audio-pa.so /usr/lib/x86_64-linux-gnu/qemu/ \
     && qemu-system-i386 -audiodev help | grep -qx pa \
     && qemu-system-i386 -device help | grep -q '"virtio-gpu-gl-pci"' \
+    && qemu-system-i386 -device help | grep -q '"virtio-vga-gl"' \
     && rm -rf /tmp/gui /tmp/*.deb /var/lib/apt/lists/*
 
 COPY --from=build /out/ /opt/kos/
@@ -49,7 +50,7 @@ COPY docker/entrypoint.sh /usr/local/bin/kos-run
 RUN chmod +x /usr/local/bin/kos-run && mkdir -p /data
 
 # Runtime knobs (see entrypoint.sh)
-ENV KOS_VGA=vmware \
+ENV KOS_VGA=auto \
     KOS_MEM=512 \
     KOS_ACCEL=tcg \
     KOS_NET=user \

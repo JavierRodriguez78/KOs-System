@@ -1645,7 +1645,10 @@ void WindowManager::Tick() {
     // Taskbar geometry is needed for hit-testing even on frames we skip.
     if (s_taskbar_enabled && !s_login_active) BuildTaskbarButtons();
 
-    if (!NeedsRedraw(mx, my, mb)) return;
+    if (!NeedsRedraw(mx, my, mb)) {
+        kos::gfx::Compositor::RefreshSurfaces();
+        return;
+    }
 
     const uint32_t wallpaper = kos::ui::theme::kDesktopBottom;
     kos::gfx::Compositor::BeginFrame(wallpaper);

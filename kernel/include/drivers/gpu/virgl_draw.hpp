@@ -30,8 +30,10 @@ public:
     uint32_t Count() const { return n_; }
     bool Overflowed() const { return overflow_; }
 
-    // One color target: no blending, all four channels written
-    void CreateBlend(uint32_t handle);
+    // One color target, all four channels written. over: what is drawn is
+    // laid over the target by its alpha, which its color is already
+    // multiplied by; else it replaces it
+    void CreateBlend(uint32_t handle, bool over = false);
     // Filled triangles, pixel centers at .5, depth clipping. cull: 0 (both
     // faces drawn), RS_CULL_BACK or RS_CULL_FRONT; the front is the face
     // seen counter-clockwise on screen
@@ -44,8 +46,8 @@ public:
     // Attributes in vertex buffer 0; offsets in bytes
     struct VertexElement { uint32_t offset, format; };
     void CreateVertexElements(uint32_t handle, const VertexElement* e, uint32_t count);
-    // A BGRA8 texture a shader reads: its color, alpha 1
-    void CreateSamplerView(uint32_t handle, uint32_t resource);
+    // A BGRA8 texture a shader reads: its color, and its alpha or 1
+    void CreateSamplerView(uint32_t handle, uint32_t resource, bool alpha = false);
     // Nearest texel, repeating, no mipmaps
     void CreateSampler(uint32_t handle);
     // A texture seen as a render target or depth buffer (level 0)
@@ -63,8 +65,10 @@ public:
     void SetFramebuffer(uint32_t color_surface, uint32_t depth_surface);
     // The whole width x height target, y up in NDC: y = +1 is row 0. Depth
     // z / w from -1..1 to 0..1, or to 0..1 - 2^-far_gap when far_gap is
-    // given: then the far plane itself is nearer than a cleared buffer
-    void SetViewport(uint32_t width, uint32_t height, uint32_t far_gap = 0);
+    // given: then the far plane itself is nearer than a cleared buffer.
+    // scanout: for a ResourceKind::Scanout, whose rows the host keeps
+    // bottom up; it turns transfers over for such a target, but not drawing
+    void SetViewport(uint32_t width, uint32_t height, uint32_t far_gap = 0, bool scanout = false);
     void SetVertexBuffer(uint32_t resource, uint32_t stride, uint32_t offset);
     // r, g, b, a: F32 bits
     void ClearColor(const uint32_t rgba[4]) { Clear(1u << 2, rgba); }

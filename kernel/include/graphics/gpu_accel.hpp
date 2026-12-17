@@ -35,6 +35,7 @@ bool HasDevice();
 bool IsAccelerationEnabled();
 // Boot option "gpu=off" disables the accelerated backend (CPU compositor only).
 void SetEnabled(bool enabled);
+bool Enabled();
 bool InitializeBackend(kos::common::uint32_t width, kos::common::uint32_t height);
 
 // Hardware cursor (composed by the device/host, independent of frame rate).

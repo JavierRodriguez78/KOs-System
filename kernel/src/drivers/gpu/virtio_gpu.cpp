@@ -4,6 +4,7 @@
 
 #include <drivers/gpu/virtio_gpu.hpp>
 #include <drivers/gpu/gfx3d_device.hpp>
+#include <drivers/gpu/virtio_display.hpp>
 #include <arch/x86/hardware/pci/peripheral_component_intercontroller.hpp>
 #include <arch/x86/hardware/cpu/smp.hpp>
 #include <memory/paging.hpp>
@@ -400,6 +401,22 @@ Gpu3dResult VirtioGpuDriver::With3d(Gpu3dResult (*fn)(Gpu3d& gpu, void* arg), vo
 Gpu3d::Stats VirtioGpuDriver::ResourceStats() {
     Lock3d l;
     return OwnStats();
+}
+
+bool VirtioGpuDriver::OwnsFramebuffer(uint32_t phys) {
+    if (g_info.stage == Stage::Absent || !phys) return false;
+    PeripheralComponentIntercontroller pci;
+    for (uint32_t bar = 0; bar < 6; ++bar) {
+        const uint32_t v = pci.Read(g_info.bus, g_info.device, g_info.function, PCI_BAR0 + 4u * bar);
+        if (!(v & 1u) && (v & 0xFFFFFFF0u) == phys) return true;        // it starts the video memory
+    }
+    return false;
+}
+
+void VirtioGpuDriver::Abandon(const char* why) {
+    const uint32_t flags = kos::arch::x86::smp::SpinLockIrqSave(g_lock);
+    if (g_info.stage == Stage::Ready) GiveUp(nullptr, why);
+    kos::arch::x86::smp::SpinUnlockIrqRestore(g_lock, flags);
 }
 
 uint32_t VirtioGpuDriver::Command(const void* cmd, uint32_t cmd_len, void* resp, uint32_t resp_len,
@@ -806,6 +823,18 @@ void VirtioGpuDriver::Describe(LineSink sink, void* ctx) {
         kos::sys::snprintf(line, sizeof line, "  host renderer: \"%s\" (%s)",
                            v.caps.renderer[0] ? v.caps.renderer : "-", HostRendererName(v.host));
         sink(ctx, line);
+        const gfx3d_device::Frames shown = gfx3d_device::GetFrames();
+        const virtio_display::Stats ds = virtio_display::GetStats();
+        if (virtio_display::Active()) {
+            kos::sys::snprintf(line, sizeof line, "  desktop: drawn by this device; %u frames, %u without sending pixels, %u uploads (%u KiB)",
+                               ds.frames, ds.refreshes, ds.uploads, ds.upload_kib);
+        } else {
+            kos::sys::snprintf(line, sizeof line, "  desktop: not drawn by this device: %s", ds.why ? ds.why : "?");
+        }
+        sink(ctx, line);
+        kos::sys::snprintf(line, sizeof line, "  program frames: %u shown without a copy, %u by a diagnostic copy; %u read-backs after a draw",
+                           shown.on_device, shown.copied, shown.read_back);
+        sink(ctx, line);
         const HostMemory m = Memory();
         if (m.total_kib == kMemoryUnknown && m.free_kib == kMemoryUnknown) {
             sink(ctx, "  host card memory: not reported");
@@ -842,7 +871,8 @@ void VirtioGpuDriver::Describe(LineSink sink, void* ctx) {
             sink(ctx, line);
         }
     } else {
-        kos::sys::snprintf(line, sizeof line, "  3D: no, %s", Virgl3dName(i.three_d));
+        kos::sys::snprintf(line, sizeof line, "  3D: no, %s",
+                           i.three_d == Virgl3d::Ready ? "it worked until the device failed" : Virgl3dName(i.three_d));
         sink(ctx, line);
         if (v.failed_command) {
             kos::sys::snprintf(line, sizeof line, "  failed command 0x%x answered %s",

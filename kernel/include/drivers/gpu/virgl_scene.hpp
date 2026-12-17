@@ -29,9 +29,17 @@ class Scene3d {
 public:
     // A context with a color target, a depth buffer if asked for, and the
     // state. On failure nothing is kept
-    Gpu3dResult Open(Gpu3d& gpu, uint32_t width, uint32_t height, bool with_depth);
+    // share_with: a context that shows the frames (#52), or 0. Then there are
+    // two color targets: one to draw into while the other is shown
+    Gpu3dResult Open(Gpu3d& gpu, uint32_t width, uint32_t height, bool with_depth, uint32_t share_with = 0);
     void Close(Gpu3d& gpu);
     uint32_t Context() const { return ctx_; }
+    // With share_with: the frame drawn becomes Front(), and the next goes to
+    // the other target, whose contents are some older frame. Commands run
+    // in the order they are sent, whatever their context: what uses Front()
+    // sees this frame whole, and before the next one overwrites it
+    Gpu3dResult Swap(Gpu3d& gpu);
+    uint32_t Front() const { return front_; }           // a resource, 0 before the first Swap
 
     // flags: KOS_G3D_CLEAR_*; color: 0x00RRGGBB
     Gpu3dResult Clear(Gpu3d& gpu, uint32_t flags, uint32_t color);
@@ -64,6 +72,8 @@ private:
     Gpu3dResult Drop(Gpu3d& gpu, uint32_t slot);
 
     uint32_t ctx_ = 0, color_ = 0, depth_ = 0, vertices_ = 0;
+    uint32_t front_ = 0, other_ = 0;                    // other_: the target not drawn into
+    bool second_ = false;                               // drawing into the second one
     uint32_t stride_ = 0, width_ = 0;
     uint8_t* pixels_ = nullptr;
     uint8_t* batch_ = nullptr;

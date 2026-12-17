@@ -39,6 +39,8 @@ struct Config {
 namespace cmd {
 constexpr uint32_t GET_DISPLAY_INFO = 0x0100;
 constexpr uint32_t RESOURCE_UNREF   = 0x0102;
+constexpr uint32_t SET_SCANOUT      = 0x0103;
+constexpr uint32_t RESOURCE_FLUSH   = 0x0104;
 constexpr uint32_t RESOURCE_ATTACH_BACKING = 0x0106;
 constexpr uint32_t GET_CAPSET_INFO  = 0x0108;
 constexpr uint32_t GET_CAPSET       = 0x0109;
@@ -157,6 +159,7 @@ constexpr uint32_t BIND_RENDER_TARGET = 1u << 1;
 constexpr uint32_t BIND_SAMPLER_VIEW  = 1u << 3;
 constexpr uint32_t BIND_VERTEX_BUFFER = 1u << 4;
 constexpr uint32_t BIND_INDEX_BUFFER  = 1u << 5;
+constexpr uint32_t RESOURCE_Y_0_TOP   = 1u << 0;  // flags: shown on a display, row 0 on top
 }
 
 // The VirGL commands inside SUBMIT_3D (#48), from virglrenderer's
@@ -189,6 +192,9 @@ constexpr uint32_t SHADER_VERTEX = 0;
 constexpr uint32_t SHADER_FRAGMENT = 1;
 constexpr uint32_t kShaderTokens = 300;           // room for the parsed TGSI, as Mesa asks
 constexpr uint32_t BLEND_WRITE_RGBA = 0xFu << 27; // per target: the color mask
+// per target: color + dest * (1 - alpha), for colors already multiplied by
+// their alpha (PIPE_BLENDFACTOR_ONE 1, INV_SRC_ALPHA 0x13)
+constexpr uint32_t BLEND_OVER = 1u | 1u << 4 | 0x13u << 9 | 1u << 17 | 0x13u << 22;
 constexpr uint32_t RS_DEPTH_CLIP = 1u << 1;
 constexpr uint32_t RS_CULL_FRONT = 1u << 8;
 constexpr uint32_t RS_CULL_BACK = 2u << 8;
@@ -199,6 +205,7 @@ constexpr uint32_t DSA_DEPTH_WRITE = 1u << 1;
 constexpr uint32_t DSA_DEPTH_LESS = 1u << 2;      // PIPE_FUNC_LESS
 constexpr uint32_t SAMPLER_NO_MIPMAPS = 2u << 11; // the rest 0: repeat, nearest texel
 constexpr uint32_t SWIZZLE_RGB1 = 0 | 1u << 3 | 2u << 6 | 5u << 9;
+constexpr uint32_t SWIZZLE_RGBA = 0 | 1u << 3 | 2u << 6 | 3u << 9;
 constexpr uint32_t CLEAR_DEPTH = 1u << 0;
 constexpr uint32_t CLEAR_COLOR0 = 1u << 2;
 constexpr uint32_t PRIM_TRIANGLES = 4;
@@ -254,6 +261,22 @@ struct MemEntry {
     uint32_t padding;
 } __attribute__((packed));
 
+// What a scanout (a display) shows: a part of a resource. resource_id 0: nothing
+struct SetScanout {
+    CtrlHeader hdr;
+    Rect     r;
+    uint32_t scanout_id;
+    uint32_t resource_id;
+} __attribute__((packed));
+
+// A part of a resource changed: the displays showing it are updated
+struct ResourceFlush {
+    CtrlHeader hdr;
+    Rect     r;
+    uint32_t resource_id;
+    uint32_t padding;
+} __attribute__((packed));
+
 // CTX_ATTACH_RESOURCE / CTX_DETACH_RESOURCE: hdr.ctx_id names the context
 struct CtxResource {
     CtrlHeader hdr;
@@ -284,6 +307,7 @@ static_assert(sizeof(CmdSubmit) == 32, "virtio_gpu_cmd_submit is 32 bytes");
 static_assert(sizeof(ResourceCreate3d) == 72, "virtio_gpu_resource_create_3d is 72 bytes");
 static_assert(sizeof(ResourceUnref) == 32 && sizeof(CtxResource) == 32, "unref / ctx_resource sizes");
 static_assert(sizeof(ResourceAttachBacking) == 32 && sizeof(MemEntry) == 16, "attach_backing sizes");
+static_assert(sizeof(SetScanout) == 48 && sizeof(ResourceFlush) == 48, "scanout / flush sizes");
 static_assert(sizeof(TransferHost3d) == 72, "virtio_gpu_transfer_host_3d is 72 bytes");
 
 const char* ResponseName(uint32_t type);

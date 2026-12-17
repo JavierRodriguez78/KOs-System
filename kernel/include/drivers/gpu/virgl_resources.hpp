@@ -40,6 +40,7 @@ enum class ResourceKind : uint8_t {
     Index,      // buffer: width = bytes
     Color,      // 2D BGRA8 render target and texture, 4 bytes a pixel
     Depth,      // 2D depth 24 + stencil 8, 4 bytes a pixel
+    Scanout,    // 2D BGRA8 render target a display shows; no guest memory: never transferred
 };
 
 const char* ResourceKindName(ResourceKind k);
@@ -113,6 +114,16 @@ public:
     // Detached from the context, then RESOURCE_UNREF; its backing is freed
     // once the device has let it go.
     Gpu3dResult DestroyResource(uint32_t ctx, uint32_t res);
+
+    // Lets another open context use a resource of ctx: draw with it, not
+    // transfer or destroy it. Ends with the resource or that context.
+    Gpu3dResult Share(uint32_t ctx, uint32_t res, uint32_t with);
+
+    // A display shows the Scanout resource from now on (SET_SCANOUT)...
+    Gpu3dResult SetScanout(uint32_t ctx, uint32_t res, uint32_t scanout);
+    // ...and what was drawn in that part of it, by the commands before this
+    // one (RESOURCE_FLUSH)
+    Gpu3dResult Flush(uint32_t ctx, uint32_t res, const Region* region = nullptr);
 
     // The guest copy: write it before Upload, read it after Download.
     // nullptr for a resource that is not the context's.

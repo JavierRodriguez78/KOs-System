@@ -100,6 +100,7 @@ struct KernelSyscallTable {
     const struct g3d_device* (*g3d_system_device)(void);   // libgfx3d's 3D device (#51)
     int32_t (*kcc_project_create)(const kos_kcc_project_settings_t*, char*, char*);
     int32_t (*kcc_project_plan)(const char*, kos_kcc_project_plan_t*, char*);
+    int32_t (*g3d_present)(kos_g3d_context_t* ctx, kos_gfx_window_t window);       // <kos/gfx3d.h> version 3 (#52)
 };
 
 // Access the kernel's syscall table
