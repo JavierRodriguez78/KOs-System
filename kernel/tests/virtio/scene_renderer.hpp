@@ -167,7 +167,7 @@ struct SceneRenderer {
                 V v = {};
                 double o[4] = {};
                 for (int r = 0; r < 4; ++r)
-                    for (int c = 0; c < 4; ++c) o[r] += (ignore_constants ? (r == c) : s.constants[r * 4 + c]) * pos[c];
+                    for (int c = 0; c < 4; ++c) o[r] += static_cast<double>(ignore_constants ? (r == c) : s.constants[r * 4 + c]) * static_cast<double>(pos[c]);
                 v.x = o[0]; v.y = o[1]; v.z = o[2]; v.w = o[3];
                 v.uv[0] = uv[swap_uv]; v.uv[1] = uv[!swap_uv];
                 for (int c = 0; c < 4; ++c) v.c[c] = b->host[at + el[8] + (size_t)c] / 255.0;
