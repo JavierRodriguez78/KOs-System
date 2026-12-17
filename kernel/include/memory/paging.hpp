@@ -20,6 +20,10 @@ namespace kos {
                 static uint32_t GetFlags(virt_addr_t vaddr);
                 static void UnmapRange(virt_addr_t vaddr, uint32_t size);
                 static void FlushAll();
+                // Enable supervisor write protection once boot has populated
+                // the fixed legacy call table. APs inherit the BSP CR0.
+                static void EnableWriteProtection();
+                static bool WriteProtectionEnabled();
 
             // Convenience helpers
             static void MapRange(virt_addr_t vaddr, phys_addr_t paddr, uint32_t size, uint32_t flags);
@@ -41,6 +45,24 @@ namespace kos {
                 static constexpr uint32_t kProgramEnd = 0x02000000u;
                 // New space with one reference and a copy of the current API page; 0 if out of memory
                 static uint32_t Create();
+                // Build an inactive user directory with no legacy API page.
+                // Its first reference belongs to the kernel caller. Do not
+                // assign it to schedulable threads until the Ring 3 switch exists.
+                static uint32_t CreateUser();
+                // Allocate zeroed, owned pages, or leave the space unchanged.
+                // The caller must exclusively own an inactive staging space.
+                static bool MapUserPages(uint32_t pd, virt_addr_t first,
+                                         uint32_t count, bool writable);
+                // Present/User/RW as effective across BOTH levels of the walk.
+                static uint32_t EffectiveFlags(uint32_t pd, virt_addr_t address);
+                // Checked, bounded initializer for a private staging space.
+                // Writes via the supervisor physical alias, not via a user VA.
+                static bool InitializeUserPage(uint32_t pd, virt_addr_t page,
+                                               const void* src, uint32_t bytes);
+#ifdef KOS_RING3_PAGING_TEST
+                static void TestFailAllocAfter(int32_t successful);
+                static phys_addr_t TestPhysicalAddress(uint32_t pd, virt_addr_t address);
+#endif
                 static void Retain(uint32_t pd);
                 // Drops a reference; the last one frees the program's memory
                 static void Release(uint32_t pd);

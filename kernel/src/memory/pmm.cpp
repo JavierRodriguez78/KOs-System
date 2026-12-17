@@ -170,8 +170,19 @@ phys_addr_t PMM::AllocLowFrame()
     return take_frame(0, lo);
 }
 
+phys_addr_t PMM::AllocUserFrame()
+{
+    const phys_addr_t pa = AllocLowFrame();
+    if (pa) {
+        auto* p = reinterpret_cast<volatile uint32_t*>(pa);
+        for (uint32_t i = 0; i < PAGE_SIZE / sizeof(uint32_t); ++i) p[i] = 0;
+    }
+    return pa;
+}
+
 void PMM::FreeFrame(phys_addr_t addr)
 {
+    if (!addr) return;  // 0 is the allocation failure sentinel, never a frame to free.
     // Invariant: freeing must be page-aligned
     KASSERT(((uint32_t)addr & (PAGE_SIZE - 1)) == 0);
     uint32_t f = (uint32_t)(addr / PAGE_SIZE);

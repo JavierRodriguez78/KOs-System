@@ -8,6 +8,7 @@
 #include <services/service.hpp>
 #include <console/logger.hpp>
 #include <kernel/globals.hpp>
+#include <memory/paging.hpp>
 #include <lib/elfloader.hpp>
 #include <lib/syscalls.hpp>
 #include <process/thread_manager.hpp>
@@ -15,6 +16,9 @@
 
 #ifdef KOS_VFAT_READ_TEST
 #include "vfat_kernel_probe.hpp"
+#endif
+#ifdef KOS_RING3_PAGING_TEST
+#include "ring3_paging_probe.hpp"
 #endif
 
 using namespace kos;
@@ -34,6 +38,12 @@ void RegisterAndStartServices()
 {
     // Initialize syscall table so apps can call kernel functions
     sys::InitializeSyscallTable();
+    // The fixed table is part of the read-only text mapping. Enable WP
+    // after its boot-only writes and before starting other processors.
+    memory::Paging::EnableWriteProtection();
+#ifdef KOS_RING3_PAGING_TEST
+    RunRing3PagingTest();
+#endif
     
     // Register built-in services and start them based on configuration
     ServiceManager::Register(&g_fs_service);

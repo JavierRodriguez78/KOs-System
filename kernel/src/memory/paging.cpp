@@ -42,12 +42,23 @@ namespace {
         uint32_t refs;        // threads using it + one while its program runs
         uint32_t owner;       // thread running its program (0 = none)
         uint32_t parent;      // the owner's reference to the space it came from
+        bool isolated;       // no legacy API; shared kernel PDEs are supervisor
     };
     Space s_spaces[kMaxSpaces];
     volatile uint32_t s_spaceCount = 0;
     bool s_paging_on = false;
 
     volatile uint32_t g_pagingLock = 0;
+#ifdef KOS_RING3_PAGING_TEST
+    int32_t s_failAfter = -1;
+#endif
+    phys_addr_t allocate_isolated(bool user_frame) {
+#ifdef KOS_RING3_PAGING_TEST
+        if (s_failAfter == 0) return 0;
+        if (s_failAfter > 0) --s_failAfter;
+#endif
+        return user_frame ? PMM::AllocUserFrame() : PMM::AllocLowFrame();
+    }
     struct PagingGuard {
         uint32_t flags;
         PagingGuard() {
@@ -82,6 +93,26 @@ static inline void write_cr0(uint32_t v) { asm volatile("mov %0, %%cr0" : : "r"(
 static inline uint32_t pde_index(uint32_t addr) { return (addr >> 22) & 0x3FF; }
 static inline uint32_t pte_index(uint32_t addr) { return (addr >> 12) & 0x3FF; }
 
+static constexpr uint32_t kPageMask = 0xFFFFF000u;
+static constexpr uint32_t kLargePage = 1u << 7;
+static constexpr uint32_t kCr0Wp = 1u << 16;
+
+static PageTableEntry* table_for(uint32_t pde) {
+    if (!(pde & Paging::Present) || (pde & kLargePage)) return nullptr;
+    return reinterpret_cast<PageTableEntry*>(pde & kPageMask);
+}
+
+static uint32_t walk_pte(const PageDirectoryEntry* dir, uint32_t va) {
+    const auto* table = table_for(dir[pde_index(va)].value);
+    return table ? table[pte_index(va)].value : 0;
+}
+
+static uint32_t effective(const PageDirectoryEntry* dir, uint32_t va) {
+    const uint32_t pde = dir[pde_index(va)].value;
+    // KOs uses 4 KiB pages; fail closed if an unsupported PDE is encountered.
+    return pde & walk_pte(dir, va) & (Paging::Present | Paging::RW | Paging::User);
+}
+
 // The directory that maps `pdi`: the running program's own for the program
 // region, the kernel's for everything else.
 static PageDirectoryEntry* dirFor(uint32_t pdi) {
@@ -93,7 +124,11 @@ static PageDirectoryEntry* dirFor(uint32_t pdi) {
 static void propagatePde(uint32_t pdi) {
     if (is_private(pdi) || pdi == 0) return;
     for (uint32_t i = 0; i < kMaxSpaces; ++i)
-        if (s_spaces[i].pd) ((PageDirectoryEntry*)s_spaces[i].pd)[pdi].value = g_pageDirectory[pdi].value;
+        if (s_spaces[i].pd) {
+            uint32_t value = g_pageDirectory[pdi].value;
+            if (s_spaces[i].isolated) value &= ~Paging::User;
+            ((PageDirectoryEntry*)s_spaces[i].pd)[pdi].value = value;
+        }
 }
 
 // An entry of the kernel's first table changed: copy it to every private copy.
@@ -101,13 +136,20 @@ static void propagatePte0(uint32_t pti) {
     if (pti == kApiPte) return;
     const PageTableEntry* k = (const PageTableEntry*)(g_pageDirectory[0].value & 0xFFFFF000u);
     for (uint32_t i = 0; i < kMaxSpaces; ++i)
-        if (s_spaces[i].pt0) ((PageTableEntry*)s_spaces[i].pt0)[pti].value = k[pti].value;
+        if (s_spaces[i].pt0 && (!s_spaces[i].isolated || pti != 0)) {
+            ((PageTableEntry*)s_spaces[i].pt0)[pti].value =
+                s_spaces[i].isolated ? k[pti].value & ~Paging::User : k[pti].value;
+        }
 }
 
 static PageTableEntry* ensureTable(uint32_t vaddr, bool create, bool user=false)
 {
     uint32_t pdi = pde_index(vaddr);
     PageDirectoryEntry* dir = dirFor(pdi);
+    if (create && is_private(pdi)) {
+        const Space* active = find_space(reinterpret_cast<uint32_t>(dir));
+        if (active && active->isolated) return nullptr;
+    }
     if (!(dir[pdi].value & 1)) {
         if (!create) return nullptr;
         // Tables are edited through their physical address: they come from
@@ -152,6 +194,10 @@ void Paging::MapPage(virt_addr_t vaddr, phys_addr_t paddr, uint32_t flags)
 void Paging::UnmapPage(virt_addr_t vaddr)
 {
     PagingGuard g;
+    if (is_private(pde_index(vaddr))) {
+        const Space* active = find_space(read_cr3());
+        if (active && active->isolated) return;
+    }
     PageTableEntry* pt = ensureTable((uint32_t)vaddr, false);
     if (!pt) return;
     uint32_t pti = pte_index((uint32_t)vaddr);
@@ -207,6 +253,10 @@ void Paging::MapRange(virt_addr_t vaddr, phys_addr_t paddr, uint32_t size, uint3
 void Paging::RemapPageFlags(virt_addr_t vaddr, uint32_t flags)
 {
     PagingGuard g;
+    if (is_private(pde_index(vaddr))) {
+        const Space* active = find_space(read_cr3());
+        if (active && active->isolated) return;
+    }
     PageTableEntry* pt = ensureTable((uint32_t)vaddr, (flags & User) != 0, (flags & User) != 0);
     if (!pt) return;
     uint32_t pti = pte_index((uint32_t)vaddr);
@@ -272,6 +322,14 @@ void Paging::Init(phys_addr_t kernelStart, phys_addr_t kernelEnd)
 }
 
 
+void Paging::EnableWriteProtection() {
+    write_cr0(read_cr0() | kCr0Wp);
+}
+
+bool Paging::WriteProtectionEnabled() {
+    return (read_cr0() & kCr0Wp) != 0;
+}
+
 // ---- AddressSpace
 
 uint32_t AddressSpace::KernelDirectory() { return (uint32_t)g_pageDirectory; }
@@ -306,10 +364,118 @@ uint32_t AddressSpace::Create() {
     const uint8_t* from = (const uint8_t*)(kApiPte << 12);
     uint8_t* to = (uint8_t*)api;
     for (uint32_t i = 0; i < PAGE_SIZE; ++i) to[i] = from[i];
-    slot->pd = pd; slot->pt0 = pt0; slot->api = api; slot->refs = 1; slot->owner = 0; slot->parent = 0;
+    slot->pd = pd; slot->pt0 = pt0; slot->api = api; slot->refs = 1; slot->owner = 0; slot->parent = 0; slot->isolated = false;
     s_spaceCount = s_spaceCount + 1;
     return pd;
 }
+
+uint32_t AddressSpace::CreateUser() {
+    if (!s_paging_on || !Paging::WriteProtectionEnabled()) return 0;
+    PagingGuard guard;
+    Space* slot = nullptr;
+    for (auto& space : s_spaces) if (!space.pd) { slot = &space; break; }
+    if (!slot) return 0;
+    const uint32_t pd = allocate_isolated(false);
+    if (!pd) return 0;
+    const uint32_t pt0 = allocate_isolated(false);
+    if (!pt0) { PMM::FreeFrame(pd); return 0; }
+
+    auto* directory = reinterpret_cast<PageDirectoryEntry*>(pd);
+    auto* low = reinterpret_cast<PageTableEntry*>(pt0);
+    const auto* source = table_for(g_pageDirectory[0].value);
+    for (uint32_t i = 0; i < 1024; ++i) {
+        directory[i].value = is_private(i) ? 0 : g_pageDirectory[i].value & ~Paging::User;
+        low[i].value = (i == 0 || i == kApiPte) ? 0 : source[i].value & ~Paging::User;
+    }
+    directory[0].value = pt0 | (g_pageDirectory[0].value & 0xFFFu & ~Paging::User);
+    *slot = {pd, pt0, 0, 1, 0, 0, true};
+    s_spaceCount = s_spaceCount + 1;
+    return pd;
+}
+
+bool AddressSpace::MapUserPages(uint32_t pd, virt_addr_t first, uint32_t count, bool writable) {
+    if (!count || (first & (PAGE_SIZE - 1)) || first < kProgramBase ||
+        first >= kProgramEnd || count > (kProgramEnd - first) / PAGE_SIZE) return false;
+
+    PagingGuard guard;
+    const auto* space = find_space(pd);
+    if (!space || !space->isolated || space->refs != 1 || space->owner || read_cr3() == pd) return false;
+    auto* dir = reinterpret_cast<PageDirectoryEntry*>(pd);
+    for (uint32_t i = 0; i < count; ++i)
+        if (walk_pte(dir, first + i * PAGE_SIZE) & Paging::Present) return false;
+
+    uint32_t added = 0;
+    uint32_t new_tables = 0;
+    for (; added < count; ++added) {
+        const uint32_t va = first + added * PAGE_SIZE;
+        const uint32_t pdi = pde_index(va);
+        auto* table = table_for(dir[pdi].value);
+        if (!table) {
+            const uint32_t pt = allocate_isolated(false);
+            if (!pt) break;
+            table = reinterpret_cast<PageTableEntry*>(pt);
+            for (uint32_t i = 0; i < 1024; ++i) table[i].value = 0;
+            dir[pdi].value = pt | Paging::Present | Paging::RW | Paging::User;
+            new_tables |= 1u << (pdi - kPrivFirstPde);
+        }
+        const uint32_t pa = allocate_isolated(true);
+        if (!pa) break;
+        table[pte_index(va)].value = pa | Paging::Present | Paging::User |
+            (writable ? uint32_t(Paging::RW) : 0u);
+    }
+    if (added == count) return true;
+
+    while (added) {
+        const uint32_t va = first + (--added) * PAGE_SIZE;
+        auto* table = table_for(dir[pde_index(va)].value);
+        const uint32_t pti = pte_index(va);
+        const uint32_t frame = table[pti].value & kPageMask;
+        table[pti].value = 0;
+        PMM::FreeFrame(frame);
+    }
+    for (uint32_t pdi = kPrivFirstPde; pdi < kPrivEndPde; ++pdi) {
+        if (!(new_tables & (1u << (pdi - kPrivFirstPde)))) continue;
+        const uint32_t frame = dir[pdi].value & kPageMask;
+        dir[pdi].value = 0;
+        PMM::FreeFrame(frame);
+    }
+    return false;
+}
+
+uint32_t AddressSpace::EffectiveFlags(uint32_t pd, virt_addr_t address) {
+    PagingGuard guard;
+    const auto* s = find_space(pd);
+    const auto* dir = s ? reinterpret_cast<PageDirectoryEntry*>(pd) :
+                         (pd == 0 ? g_pageDirectory : nullptr);
+    if (!dir) return 0;
+    const uint32_t flags = effective(dir, address);
+    return flags & Paging::Present ? flags : 0;
+}
+
+bool AddressSpace::InitializeUserPage(uint32_t pd, virt_addr_t page, const void* src, uint32_t bytes) {
+    if (!src || bytes > PAGE_SIZE || page < kProgramBase ||
+        page >= kProgramEnd || (page & (PAGE_SIZE - 1))) return false;
+    PagingGuard guard;
+    const auto* s = find_space(pd);
+    if (!s || !s->isolated || s->refs != 1 || s->owner || read_cr3() == pd) return false;
+    const auto* dir = reinterpret_cast<PageDirectoryEntry*>(pd);
+    if ((effective(dir, page) & (Paging::Present | Paging::User)) !=
+        (Paging::Present | Paging::User)) return false;
+    auto* to = reinterpret_cast<uint8_t*>(walk_pte(dir, page) & kPageMask);
+    auto* from = static_cast<const uint8_t*>(src);
+    for (uint32_t i = 0; i < bytes; ++i) to[i] = from[i];
+    return true;
+}
+
+#ifdef KOS_RING3_PAGING_TEST
+void AddressSpace::TestFailAllocAfter(int32_t successful) { s_failAfter = successful; }
+phys_addr_t AddressSpace::TestPhysicalAddress(uint32_t pd, virt_addr_t address) {
+    PagingGuard guard;
+    if (!find_space(pd)) return 0;
+    const uint32_t pte = walk_pte(reinterpret_cast<PageDirectoryEntry*>(pd), address);
+    return pte & Paging::Present ? (pte & kPageMask) | (address & (PAGE_SIZE - 1)) : 0;
+}
+#endif
 
 void AddressSpace::Retain(uint32_t pd) {
     PagingGuard g;
@@ -338,7 +504,7 @@ void AddressSpace::Release(uint32_t pd) {
             if (t[i].value & Paging::Present) PMM::FreeFrame(t[i].value & 0xFFFFF000u);
         PMM::FreeFrame((uint32_t)t);
     }
-    for (uint32_t i = 0; i < 3; ++i) PMM::FreeFrame(frames[i]);
+    for (auto frame : frames) if (frame) PMM::FreeFrame(frame);
 }
 
 void AddressSpace::SetOwner(uint32_t pd, uint32_t tid, uint32_t parent) {

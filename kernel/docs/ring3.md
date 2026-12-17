@@ -104,3 +104,34 @@ Este contrato separa el primer ELF aislado (#106) de la migración de aplicacion
   modo legado no permitido. Verificar que ningún rechazo desemboca en Ring 0.
   Una página de prueba cooperativa no sustituye la comprobación de permisos
   efectivos de PDE/PTE ni la revisión de los alias del kernel.
+
+## Estado de #99: directorios de usuario preparados en kernel
+
+- CreateUser deja ausentes la página cero, ApiTable y la ventana privada hasta
+  asignar páginas. Las tablas compartidas siguen siendo supervisor; sus
+  actualizaciones nunca propagan el bit User del PDE a un directorio aislado.
+  La tabla fija de 1 MiB conserva su dirección solo para compatibilidad,
+  inaccesible desde CPL 3.
+- MapUserPages reserva páginas propias inicialmente a cero, con permisos
+  explícitos y sin aceptar un frame suministrado por el llamante. Rechaza
+  solapamientos, rangos fuera de la ventana privada y asignaciones por encima
+  de los recursos disponibles. Un fallo libera únicamente páginas o tablas
+  de esa operación. El cargador futuro reservará los huecos de pila y guarda
+  descritos arriba. InitializeUserPage permite rellenar una página de un
+  espacio provisional a través de su alias supervisor sin abrir su PTE a
+  escritura. Estas APIs exigen una referencia exclusiva mientras se prepara
+  el directorio, que aún no se puede poner en ejecución.
+- Se usa el pool de RAM baja de PMM (por debajo de 16 MiB) para mantener el
+  alias de kernel estable y permitir el borrado inicial incluso si está
+  activo un espacio legado: la ventana virtual de 16–32 MiB se superpone
+  a parte del mapeo identidad. El tamaño virtual no garantiza 16 MiB de
+  memoria física disponible. No se amplía el soporte de mapas de firmware.
+- CR0.WP se activa después de inicializar la tabla de llamadas fija y antes
+  de iniciar los AP. Se retiraron escrituras de diagnóstico del cargador que
+  asumían que un segmento de solo lectura era escribible por el supervisor.
+- Prueba: configurar con `cmake -S . -B build-ring3 -DKOS_RING3_PAGING_TEST=ON`
+  y ejecutar `cmake --build build-ring3 --target ring3-paging-test`. El
+  comprobador usa QEMU con 1 y 4 vCPU, sin disco persistente. Verifica
+  permisos PDE/PTE, propagación supervisor, aislamiento de frames,
+  rollback tras fallos de asignación, liberación y arranque del kernel.
+  No entra en Ring 3 ni certifica hardware físico.

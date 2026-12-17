@@ -24,6 +24,9 @@ namespace kos {
                 // A frame below 16 MiB, identity-mapped in every address space
                 // (for page directories and tables); 0 if none is left.
                 static phys_addr_t AllocLowFrame();
+                // A fresh user frame with a stable supervisor identity alias.
+                // Returns 0 instead of using frames outside the low RAM pool.
+                static phys_addr_t AllocUserFrame();
                 static void FreeFrame(phys_addr_t addr);
 
                 static uint32_t TotalFrames();

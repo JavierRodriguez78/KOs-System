@@ -107,6 +107,11 @@ if(KOS_VFAT_READ_TEST)
     target_compile_definitions(kernel_objs PRIVATE KOS_VFAT_READ_TEST)
     target_include_directories(kernel_objs PRIVATE "${KOS_ROOT_DIR}/../tools/tests")
 endif()
+option(KOS_RING3_PAGING_TEST "Enable the Ring 3 paging probe" OFF)
+if(KOS_RING3_PAGING_TEST)
+    target_compile_definitions(kernel_objs PRIVATE KOS_RING3_PAGING_TEST)
+    target_include_directories(kernel_objs PRIVATE "${KOS_ROOT_DIR}/../tools/tests")
+endif()
 target_include_directories(kernel_objs PRIVATE ${KOS_INCLUDE_DIR} ${KOS_ROOT_DIR})
 
 # Link kernel using ld and the provided linker script
@@ -625,6 +630,14 @@ if(KOS_VFAT_READ_TEST)
         COMMAND python3 "${KOS_ROOT_DIR}/../tools/vfat_shell_test.py" "${ISO_OUT}"
         COMMAND python3 "${KOS_ROOT_DIR}/../tools/vfat_explorer_test.py" "${ISO_OUT}"
         DEPENDS vfat-image-test
+        USES_TERMINAL
+        VERBATIM)
+endif()
+
+if(KOS_RING3_PAGING_TEST)
+    add_custom_target(ring3-paging-test
+        COMMAND python3 "${KOS_ROOT_DIR}/../tools/ring3_paging_test.py" "${ISO_OUT}"
+        DEPENDS iso
         USES_TERMINAL
         VERBATIM)
 endif()
