@@ -522,6 +522,19 @@ the *virtual* GPU drawing; what the host uses for it is the renderer named.
 The code runs on the driver's `Gpu3d` through `VirtioGpuDriver::With3d`,
 one step at a time.
 
+## Where it shows
+
+- **System Hardware** (desktop): the Overview tab has a "3D" line with the
+  host's renderer. The Graphics tab lists every PCI display adapter, what
+  draws the desktop, and the 3D state: GLSL level, largest texture, the
+  host's renderer, and what is in use now. The PCI tab names the device.
+- **`lshw`** and **`hardware`** (terminal): a "Display devices"
+  section with the same for each adapter.
+- **`gpuinfo`** (terminal): the full report.
+
+Without 3D they give the reason, e.g. `the device does not offer VIRGL (2D
+only)`. Programs read it with `kos_gpu_info()` from `<kos/gpu.h>`.
+
 ## Virtqueue
 
 `Virtqueue::Submit` posts a chain of buffers, device-readable ones first.

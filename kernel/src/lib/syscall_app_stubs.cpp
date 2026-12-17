@@ -5,6 +5,7 @@
 #include <lib/libc/proc.h>
 #include <kos/gfx.h>
 #include <kos/gfx3d.h>
+#include <kos/gpu.h>
 #include <kos/audio.h>
 #include <kos/mac.h>
 #include <lib/libc/net.h>
@@ -94,6 +95,7 @@ struct KernelSyscallTable {
     int32_t (*g3d_backend_info)(const kos_g3d_context_t* ctx, kos_g3d_backend_info_t* info);
     const char* (*g3d_reason_text)(uint32_t reason);
     int32_t (*mac_command)(uint32_t action);
+    int32_t (*gpu_info)(kos_gpu_info_t* out);       // <kos/gpu.h>
 };
 
 // Access the kernel's syscall table
@@ -341,6 +343,11 @@ int32_t kos_audio_set_master_volume(uint32_t device, uint32_t volume, uint32_t m
 int32_t kos_audio_get_master_volume(uint32_t device, uint32_t* volume, uint32_t* muted) {
     KernelSyscallTable* t = get_syscall_table();
     return (t && t->audio_get_master_volume) ? t->audio_get_master_volume(device, volume, muted) : KOS_AUDIO_E_UNAVAILABLE;
+}
+
+int32_t kos_gpu_info(kos_gpu_info_t* out) {
+    KernelSyscallTable* t = get_syscall_table();
+    return (t && t->gpu_info) ? t->gpu_info(out) : -1;
 }
 
 int32_t kos_mac_command(uint32_t action) {

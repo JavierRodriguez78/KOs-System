@@ -565,6 +565,48 @@ void VirtioGpuDriver::Activate() {
     }
 }
 
+int32_t VirtioGpuDriver::Query(kos_gpu_info_t* out) {
+    if (!out || out->struct_size < sizeof(kos_gpu_info_t)) return -1;
+    const uint32_t size = out->struct_size;
+    *out = kos_gpu_info_t{};
+    out->struct_size = size;
+    const Info& i = g_info;
+    if (i.stage == Stage::Absent) return 0;
+    out->bus = i.bus;
+    out->device = i.device;
+    out->function = i.function;
+    out->vendor_id = vio::kPciVendorVirtio;
+    out->device_id = i.pci_device_id;
+    const char* why = "";
+    if (i.stage != Stage::Ready) {
+        out->state = KOS_GPU_NOT_STARTED;
+        why = i.why ? i.why : "not started";
+    } else if (Ready3d()) {
+        out->state = KOS_GPU_READY_3D;
+    } else {
+        out->state = KOS_GPU_NO_3D;
+        why = i.three_d != Virgl3d::Ready ? Virgl3dName(i.three_d)
+            : !i.resources_tried ? "3D not tested"
+            : i.resources != Gpu3dResult::Ok ? Gpu3dResultName(i.resources)
+            : Gpu3dResultName(i.draw.result);
+    }
+    kos::sys::snprintf(out->reason, sizeof out->reason, "%s", why);
+    if (i.three_d == Virgl3d::Ready) {
+        const VirglCaps& c = g_virgl.caps;
+        out->glsl = c.glsl_level;
+        out->max_texture = c.max_texture_2d_size;
+        out->host = g_virgl.host == HostRenderer::Software ? KOS_GPU_HOST_SOFTWARE
+                  : g_virgl.host == HostRenderer::Reported ? KOS_GPU_HOST_REPORTED : KOS_GPU_HOST_UNKNOWN;
+        kos::sys::snprintf(out->renderer, sizeof out->renderer, "%s", c.renderer);
+    }
+    const Gpu3d::Stats s = ResourceStats();
+    out->contexts = s.contexts;
+    out->resources = s.resources;
+    out->resource_kib = s.bytes / 1024;
+    out->draws = s.draws;
+    return 0;
+}
+
 void VirtioGpuDriver::Describe(LineSink sink, void* ctx) {
     char line[160];
     const Info& i = g_info;
