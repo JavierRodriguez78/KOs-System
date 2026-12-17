@@ -139,7 +139,7 @@ rm "Secci\u{f3}n nueva/Informe.txt"
   histórico de texto `cmdline` mantiene su tamaño; las utilidades leen
   `argv`. Un nombre que empieza por guion puede pasarse con `--` o
   con el prefijo `./`.
-- El árbol de proyectos de KCC se actualiza por separado.
+- El IDE KCC admite rutas VFAT en [proyectos de formato 1](kcc.md#opening-a-kcc-project-in-the-desktop-ide).
 
 ## Explorador de archivos
 

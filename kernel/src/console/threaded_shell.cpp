@@ -244,7 +244,8 @@ bool ThreadedShell::QueueCommand(const char* line) {
 }
 
 bool ThreadedShell::QueueProgram(const char* line, const char* working_dir) {
-    if (!line || line[0] != '/' || !working_dir || working_dir[0] != '/') return false;
+    if (!line || (line[0] != '/' && !(line[0] == '"' && line[1] == '/')) ||
+        !working_dir || working_dir[0] != '/') return false;
     return Enqueue(line, working_dir);
 }
 

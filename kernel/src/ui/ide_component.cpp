@@ -9,6 +9,10 @@
 #include <ui/ide_component.hpp>
 #include <ui/kcc_project.hpp>
 #include <ui/kcc_diagnostic.hpp>
+#include <ui/file_browser_names.hpp>
+#ifdef KOS_VFAT_READ_TEST
+#include <lib/serial.hpp>
+#endif
 #include <ui/kcc_tree.hpp>
 #include <ui/framework.hpp>
 #include <ui/window_registry.hpp>
@@ -420,15 +424,17 @@ bool make_path(const char* in, char* out, uint32_t size) {
     return true;
 }
 
-// hola.c -> hola.elf next to it (base name cut to 8 characters: FAT 8.3)
-void make_elf_name() {
-    const char* base = g_path;
-    for (const char* p = g_path; *p; ++p) if (*p == '/') base = p + 1;
-    uint32_t o = 0;
-    for (const char* p = g_path; p < base && o + 14 < sizeof(g_elf); ++p) g_elf[o++] = *p;
-    for (uint32_t i = 0; base[i] && base[i] != '.' && i < 8; ++i) g_elf[o++] = base[i];
-    g_elf[o] = 0;
-    sappend(g_elf, sizeof(g_elf), ".elf");
+// Use the full basename so two long source names cannot share an output.
+bool make_elf_name() {
+    uint32_t n = slen(g_path), base = 0, ext = n;
+    for (uint32_t i = 0; i < n; ++i) {
+        if (g_path[i] == '/') { base = i + 1; ext = n; }
+        else if (g_path[i] == '.') ext = i;
+    }
+    if (ext <= base || ext + 5 > kcc_project::kPathSize) return false;
+    for (uint32_t i = 0; i < ext; ++i) g_elf[i] = g_path[i];
+    scopy(g_elf + ext, sizeof(g_elf) - ext, ".elf");
+    return true;
 }
 
 // ------------------------------------------------------------------ build thread
@@ -594,13 +600,11 @@ bool project_has_path(kos::fs::Filesystem& fs, const char* path, bool directory 
     if (!split) return false;
     dir[split > 1 ? split - 1 : 1] = 0;
     struct Lookup { const char* name; bool directory, found; } lookup{path + split, directory, false};
-    const int32_t count = fs.EnumDir(reinterpret_cast<const int8_t*>(dir),
-        [](const kos::fs::DirEntry* e, void* context) {
+    const int32_t count = fs.EnumDirV2(reinterpret_cast<const int8_t*>(dir),
+        [](const kos::fs::DirEntryV2* e, void* context) {
             auto& match = *static_cast<Lookup*>(context);
-            for (uint32_t i = 0; ; ++i) {
-                if (lower(e->name[i]) != lower(match.name[i])) return true;
-                if (!e->name[i]) break;
-            }
+            if (!kcc_tree::EqualPath(e->name, match.name) &&
+                !kcc_tree::EqualPath(e->shortName, match.name)) return true;
             match.found = e->isDir == match.directory && !(e->attr & 0x08u);
             return false;
         }, &lookup);
@@ -763,9 +767,10 @@ void tree_toggle(int id) {
         auto* fs = kos::fs::g_fs_ptr;
         struct Scan { int parent, seen; } scan{id, 0};
         const int32_t count = fs && project_has_path(*fs, node.path, true) ?
-            fs->EnumDir(reinterpret_cast<const int8_t*>(node.path),
-            [](const kos::fs::DirEntry* e, void* context) {
+            fs->EnumDirV2(reinterpret_cast<const int8_t*>(node.path),
+            [](const kos::fs::DirEntryV2* e, void* context) {
                 auto& scan = *static_cast<Scan*>(context);
+                if (kcc_tree::EqualPath(e->name, ".") || kcc_tree::EqualPath(e->name, "..")) return true;
                 if (++scan.seen > kcc_tree::kMaxNodes) { g_tree.MarkLimited(); return false; }
                 if (!(e->attr & 0x08u)) g_tree.AppendEntry(scan.parent, e->name, e->isDir, e->size);
                 return true;
@@ -883,11 +888,13 @@ void start_build(bool run_after) {
         scopy(g_job.cmd, sizeof(g_job.cmd), g_job.plan.compile);
         scopy(g_job.cwd, sizeof(g_job.cwd), g_project.root);
     } else {
-        make_elf_name();
-        scopy(g_job.cmd, sizeof(g_job.cmd), "kcc -o ");
-        sappend(g_job.cmd, sizeof(g_job.cmd), g_elf);
-        sappend(g_job.cmd, sizeof(g_job.cmd), " ");
-        sappend(g_job.cmd, sizeof(g_job.cmd), g_path);
+        if (!make_elf_name()) { say("Output path is too long", kErrText); return; }
+        scopy(g_job.cmd, sizeof(g_job.cmd), "/bin/kcc.elf -o");
+        if (!kcc_project::AppendCommandArg(g_job.cmd, 255, g_elf) ||
+            !kcc_project::AppendCommandArg(g_job.cmd, 255, g_path)) {
+            say("Build command exceeds 254 bytes or contains invalid characters", kErrText);
+            return;
+        }
         base_dir(g_job.cwd, sizeof(g_job.cwd));
         scopy(g_job.plan.output, sizeof(g_job.plan.output), g_elf);
     }
@@ -904,11 +911,14 @@ void start_build(bool run_after) {
 }
 
 void launch_program(const kcc_project::BuildPlan* plan = nullptr) {
-    char dir[128], cd[160] = "cd ", run[256];
+    char dir[kcc_project::kPathSize], run[128] = {};
     if (!plan) {
         base_dir(dir, sizeof(dir));
-        sappend(cd, sizeof(cd), dir);
-        scopy(run, sizeof(run), g_elf);
+        if (!kcc_project::AppendCommandArg(run, sizeof(run), g_elf) ||
+            (g_args[0] && slen(run) + 1u + slen(g_args) >= sizeof(run))) {
+            say("Run command exceeds 127 bytes", kErrText);
+            return;
+        }
         if (g_args[0]) { sappend(run, sizeof(run), " "); sappend(run, sizeof(run), g_args); }
     }
 
@@ -927,8 +937,7 @@ void launch_program(const kcc_project::BuildPlan* plan = nullptr) {
         sh = g_run_win ? kos::console::ThreadedShellAPI::ShellForWindow(g_run_win) : nullptr;
     }
     if (!sh) { say("Could not open a terminal to run the program", kErrText); return; }
-    const bool queued = plan ? sh->QueueProgram(plan->run, plan->cwd)
-                             : (sh->QueueCommand(cd) && sh->QueueCommand(run));
+    const bool queued = plan ? sh->QueueProgram(plan->run, plan->cwd) : sh->QueueProgram(run, dir);
     if (!queued) { say("Could not queue the program in the terminal", kErrText); return; }
     char m[160] = "Running ";
     sappend(m, sizeof(m), plan ? plan->output : g_elf);
@@ -1269,8 +1278,20 @@ void draw_tree(const Layout& L) {
         const uint32_t x = L.cx + 5 + node.depth * kCharW;
         draw_char(x, y, dir ? (node.expanded ? '-' : '+') : active ? '>' : node.kind == kcc_tree::Kind::Asset ? '#' : ' ',
                   active ? theme::kAccentHover : kBtnKey);
-        draw_text(x + 2 * kCharW, y, tree_label(id), active ? theme::kAccentHover : kText,
-                  (stripX - x - 2 * kCharW) / kCharW);
+        file_browser_names::DrawLabel(tree_label(id), (stripX - x - 2 * kCharW) / kCharW,
+            [=](unsigned col, uint32_t cp) {
+                const auto accent = file_browser_names::LatinAccent(cp);
+                const auto at = x + (2u + col) * kCharW;
+                const auto fg = active ? theme::kAccentHover : kText;
+                draw_char(at, y, accent.base ? accent.base : static_cast<char>(cp), fg);
+                if (accent.mark) {
+                    const uint8_t mark[8] = {
+                        static_cast<uint8_t>(accent.mark == 1 ? 0x10 : accent.mark == 2 ? 0x2c : 0x24),
+                        static_cast<uint8_t>(accent.mark == 1 ? 0x08 : accent.mark == 2 ? 0x1a : 0),
+                    };
+                    Compositor::DrawGlyph8x8(at, y, mark, fg, 0);
+                }
+            });
     }
     if (count > static_cast<int>(L.treeRows)) {
         Compositor::FillRect(stripX, body, kScrollW, L.edH - kTreeHeadH, kScrollBg);
@@ -1310,6 +1331,9 @@ bool tree_click(int x, int y, const Layout& L) {
     return true;
 }
 
+#ifdef KOS_VFAT_READ_TEST
+#include "vfat_kcc_probe.hpp"
+#endif
 }  // namespace
 
 // ------------------------------------------------------------------ component
@@ -1601,6 +1625,9 @@ void Service() {
         g_prompt = Prompt::None;
     }
     g_ide.Service();     // a build may finish after the window was closed
+#ifdef KOS_VFAT_READ_TEST
+    run_vfat_kcc_probe();
+#endif
 }
 
 }  // namespace ide

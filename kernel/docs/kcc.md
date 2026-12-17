@@ -97,11 +97,19 @@ asset=faro-art.bmp
   start with `#` after trimming are ignored. Spaces around the key and at the
   ends of the value are ignored. The manifest is limited to 4,096 bytes;
   names, authors and individual arguments to 63 bytes each.
-- Paths are relative to the manifest directory. Use FAT 8.3 components
-  containing letters, digits, hyphens or underscores; fully resolved paths
-  must fit in 127 bytes. `run.cwd=.` means the project directory. Absolute
-  paths, backslashes, empty components and `.`/`..` path components outside
-  that special case are rejected rather than truncated.
+- Project paths are relative to the manifest directory. Format 1 accepts
+  UTF-8 VFAT names with spaces and accents without changing existing
+  8.3 projects. Use the actual file names (or their existing 8.3 aliases).
+  Resolved paths are limited to 127 bytes by the IDE and working-directory
+  buffer. Absolute paths, backslashes, empty components and `.`/`..` in
+  manifest paths are rejected. The exception is `run.cwd=.`, which means
+  the project directory.
+- Use double quotes around a source include such as
+  `#include "fuentes de edición/calcular.h"`. Includes are relative to the
+  file that refers to them. In project builds, `../` may reach another
+  directory inside the project, but cannot leave its root. Absolute quoted
+  includes are rejected in project builds. The compiler rejects paths
+  longer than its 159-byte file I/O limit instead of opening a truncated path.
 - The left **Project** pane shows the manifest, entry, declared directories and
   assets. Expand a directory to load its children; the view keeps at most 128
   entries and eight levels and marks the pane if entries reach those limits.
@@ -121,7 +129,7 @@ asset=faro-art.bmp
   finish, but it no longer launches a program from the previous project.
 - Each `run.arg` is one argument, including any interior spaces; literal
   double quotes and tabs are not supported. The assembled run command must
-  fit in 127 bytes and the compile command in 255 bytes; longer commands are
+  fit in 127 bytes and the compile command in 254 bytes; longer commands are
   rejected, not truncated. F6 still applies only to standalone files.
 - Reopen the manifest after saving it to load the new settings. Faro
   looks for `faro-art.bmp` in the working directory first and uses
@@ -181,6 +189,17 @@ text; discard switched files. After the fix, F9 opened Faro's textured menu,
 and the standalone hello program still ran. A separate test selected an
 include warning at line 1, column 11 and kept an out-of-project diagnostic
 visible without opening the external header.
+
+### Test VFAT projects in QEMU
+
+From a build made with `KOS_VFAT_READ_TEST=ON`, run
+`python3 tools/vfat_kcc_test.py /tmp/kos-vfat-probe/mykernel.iso`.
+This test uses a disposable FAT32 image. It compiles an 8.3 project,
+opens and expands a VFAT project, rejects an include outside its root,
+uses F8 to go to the offending header, saves the correction with F5,
+and launches Faro with F9. Faro loads an accented atlas filename from
+the configured working directory, with no stock atlas on the disk
+to hide a working-directory bug.
 
 ## Programs that start programs
 

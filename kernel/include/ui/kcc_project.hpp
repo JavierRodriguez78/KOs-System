@@ -7,7 +7,7 @@ namespace kos::ui::kcc_project {
 
 using kos::common::uint32_t;
 
-constexpr uint32_t kPathSize = 128;
+constexpr uint32_t kPathSize = 128; // Matches the current KOs working-directory buffer.
 constexpr uint32_t kManifestMax = 4096;
 constexpr uint32_t kMaxDirs = 8, kMaxAssets = 8, kMaxArgs = 8;
 constexpr uint32_t kArgSize = 64;
@@ -30,6 +30,8 @@ struct BuildPlan {
 
 // Build from the validated manifest, never the active editor document.
 // Returns an explanation if the requested command would be truncated.
+// Serialize a token for the existing double-quote-only command lexer.
+bool AppendCommandArg(char* dst, uint32_t capacity, const char* text);
 const char* PlanBuild(const Manifest& project, bool run_after, BuildPlan& out);
 
 struct Result {

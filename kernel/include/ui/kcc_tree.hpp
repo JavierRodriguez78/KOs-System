@@ -31,7 +31,7 @@ public:
     const Node& Get(int i) const { return nodes_[i]; }
     Node& Get(int i) { return nodes_[i]; }
 
-    int AppendEntry(int parent, const char* short_name, bool dir, uint32_t size);
+    int AppendEntry(int parent, const char* visible_name, bool dir, uint32_t size);
     int Visible(int (&rows)[kMaxNodes]) const;
     bool Limited() const { return limited_; }
     void MarkLimited() { limited_ = true; }

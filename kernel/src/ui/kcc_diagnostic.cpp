@@ -1,11 +1,11 @@
 #include <ui/kcc_diagnostic.hpp>
+#include <fs/vfat_name.hpp>
 
 namespace kos::ui::kcc_diagnostic {
 namespace {
 
 constexpr int kPathSize = kcc_project::kPathSize;
 
-char lower(char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c + 'a' - 'A') : c; }
 
 bool parts(char* out, int& used, const char* src, int size) {
     for (int i = 0; i < size;) {
@@ -23,7 +23,8 @@ bool parts(char* out, int& used, const char* src, int size) {
             if (used > 1) --used;
             continue;
         }
-        if (used + (used > 1 ? 1 : 0) + n >= kPathSize) return false;
+        if (!kos::fs::vfat::ValidateComponent(src + start, n) ||
+            used + (used > 1 ? 1 : 0) + n >= kPathSize) return false;
         if (used > 1) out[used++] = '/';
         for (int p = start; p < i; ++p) out[used++] = src[p];
     }
@@ -48,12 +49,10 @@ bool normalize(const char* src, int size, const char* cwd, char* out) {
 bool matches(const char* path, const char* root, bool subtree) {
     if (!root || root[0] != '/') return false;
     if (subtree && !root[1]) return path[0] == '/' && path[1] != 0;
-    int i = 0;
-    while (root[i]) {
-        if (lower(root[i]) != lower(path[i])) return false;
-        ++i;
-    }
-    return subtree ? path[i] == '/' : !path[i];
+    const int n = length(root);
+    const int pn = length(path);
+    if (pn < n || (subtree ? path[n] != '/' : path[n] != 0)) return false;
+    return kos::fs::vfat::Equal(root, path, n);
 }
 
 bool prefix(const char* text, int n, const char* word) {
