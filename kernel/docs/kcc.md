@@ -338,3 +338,15 @@ flechas y Enter, y cerrar con Esc.
 La prueba `cmake --build build --target ide-project-wizard-test` usa QEMU
 y una copia desechable del disco para comprobar cancelación, colisión,
 persistencia del proyecto y ejecución desde su menú contextual.
+
+En el IDE de texto (`ide`), **F4** abre **IDE actions**. Elige **New project**
+con las flechas y Enter, rellena los mismos cuatro campos y confirma con
+`y`. **Esc** cancela. El resultado usa el mismo formato y la misma creación
+segura sobre FAT32 que el IDE gráfico. También puedes abrir un proyecto con
+`ide "/home/mi proyecto/project.kcc"` o con F3, y compilar/ejecutar con F5/F9.
+F9 usa `run.cwd` y los `run.arg` del manifiesto. El IDE vuelve al directorio
+anterior después de cada operación.
+
+La prueba `cmake --build build --target text-ide-project-test` arranca KOs
+en modo texto y usa el teclado real en QEMU para comprobar el asistente,
+la protección de carpetas existentes, F9 y la reapertura del proyecto.

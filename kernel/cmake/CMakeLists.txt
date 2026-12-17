@@ -679,6 +679,12 @@ add_custom_target(ide-project-wizard-test
     USES_TERMINAL
     VERBATIM)
 
+add_custom_target(text-ide-project-test
+    COMMAND python3 "${KOS_ROOT_DIR}/../tools/text_ide_project_test.py" "${ISO_OUT}" "${KOS_SEED}"
+    DEPENDS iso diskimg
+    USES_TERMINAL
+    VERBATIM)
+
 add_custom_target(disk-local
     COMMAND python3 "${KOS_DISK_TOOL}" init "${KOS_SEED}" "${DISK_IMG}"
     DEPENDS diskimg

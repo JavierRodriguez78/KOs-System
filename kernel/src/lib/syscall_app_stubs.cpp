@@ -1,3 +1,4 @@
+#include <kos/kcc_project.h>
 // Syscall table: fixed memory location where kernel stores function pointers
 // Apps can call kernel functions through this table
 
@@ -96,6 +97,8 @@ struct KernelSyscallTable {
     const char* (*g3d_reason_text)(uint32_t reason);
     int32_t (*mac_command)(uint32_t action);
     int32_t (*gpu_info)(kos_gpu_info_t* out);       // <kos/gpu.h>
+    int32_t (*kcc_project_create)(const kos_kcc_project_settings_t*, char*, char*);
+    int32_t (*kcc_project_plan)(const char*, kos_kcc_project_plan_t*, char*);
 };
 
 // Access the kernel's syscall table
@@ -353,6 +356,16 @@ int32_t kos_gpu_info(kos_gpu_info_t* out) {
 int32_t kos_mac_command(uint32_t action) {
     const auto* t = get_syscall_table();
     return t->mac_command ? t->mac_command(action) : KOS_MAC_UNAVAILABLE;
+}
+
+int32_t kos_kcc_project_create(const kos_kcc_project_settings_t* settings, char* manifest, char* error) {
+    KernelSyscallTable* t = get_syscall_table();
+    return t->kcc_project_create ? t->kcc_project_create(settings, manifest, error) : -1;
+}
+
+int32_t kos_kcc_project_plan(const char* manifest, kos_kcc_project_plan_t* plan, char* error) {
+    KernelSyscallTable* t = get_syscall_table();
+    return t->kcc_project_plan ? t->kcc_project_plan(manifest, plan, error) : -1;
 }
 
 } // extern "C"
