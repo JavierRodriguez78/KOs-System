@@ -61,3 +61,9 @@ output/kos-audio.wav
 # Optional packaged VFAT image artifacts
 /output/kos-seed.img
 /output/kos-vfat-fixture.img
+
+# Optional Faro VFAT fixture and verification artifacts
+/output/faro-windows-input/
+/output/faro-windows-result/
+/output/faro-desde-windows.img
+/output/faro-qemu-results/

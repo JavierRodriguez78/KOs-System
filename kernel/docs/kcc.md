@@ -194,12 +194,10 @@ visible without opening the external header.
 
 From a build made with `KOS_VFAT_READ_TEST=ON`, run
 `python3 tools/vfat_kcc_test.py /tmp/kos-vfat-probe/mykernel.iso`.
-This test uses a disposable FAT32 image. It compiles an 8.3 project,
-opens and expands a VFAT project, rejects an include outside its root,
-uses F8 to go to the offending header, saves the correction with F5,
-and launches Faro with F9. Faro loads an accented atlas filename from
-the configured working directory, with no stock atlas on the disk
-to hide a working-directory bug.
+It runs both a short-name and a VFAT Faro project, including F5/F8/F9,
+and edits the same long-path header again after reboot. See
+[the full VFAT round-trip](vfat.md#ida-y-vuelta-de-faro-126) for the matrix,
+isolated Windows procedure, and verification limits.
 
 ## Programs that start programs
 

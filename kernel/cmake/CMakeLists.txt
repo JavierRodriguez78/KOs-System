@@ -614,6 +614,17 @@ add_custom_target(vfat-image-test
     USES_TERMINAL
     VERBATIM)
 
+if(KOS_VFAT_READ_TEST)
+    add_custom_target(vfat-roundtrip-test
+        COMMAND python3 "${KOS_ROOT_DIR}/../tools/vfat_kcc_test.py" "${ISO_OUT}"
+        COMMAND bash "${KOS_ROOT_DIR}/../tools/vfat_read_test.sh" "${ISO_OUT}"
+        COMMAND python3 "${KOS_ROOT_DIR}/../tools/vfat_shell_test.py" "${ISO_OUT}"
+        COMMAND python3 "${KOS_ROOT_DIR}/../tools/vfat_explorer_test.py" "${ISO_OUT}"
+        DEPENDS vfat-image-test
+        USES_TERMINAL
+        VERBATIM)
+endif()
+
 add_custom_target(disk-local
     COMMAND python3 "${KOS_DISK_TOOL}" init "${KOS_SEED}" "${DISK_IMG}"
     DEPENDS diskimg
