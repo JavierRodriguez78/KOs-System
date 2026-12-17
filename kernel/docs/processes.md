@@ -5,6 +5,8 @@ space, so programs in different terminals run at the same time: `top` in one
 terminal, a kcc build in another and a build in the desktop IDE do not wait
 for each other.
 
+For the planned user/kernel boundary, see the [Ring 3 isolation contract](ring3.md).
+
 ## Address spaces
 
 `kos::memory::AddressSpace` (in `memory/paging.hpp`) is a page directory per
