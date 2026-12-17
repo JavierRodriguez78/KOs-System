@@ -53,7 +53,7 @@ int main() {
 
     BuildPlan plan{};
     assert(!PlanBuild(project, true, plan));
-    assert(std::strcmp(plan.compile, "/bin/kcc.elf -o /home/examples/faro.elf /home/examples/faro.c") == 0);
+    assert(std::strcmp(plan.compile, "/bin/kcc.elf --project -o ./faro.elf ./faro.c") == 0);
     assert(std::strcmp(plan.run, "/home/examples/faro.elf \"first value\" key=value") == 0);
     assert(std::strcmp(plan.cwd, "/home/examples") == 0);
     assert(std::strcmp(plan.output, "/home/examples/faro.elf") == 0);
@@ -74,7 +74,7 @@ int main() {
     assert(!ParseText(args(limit + "b")).error);
     assert(PlanBuild(project, true, plan));
     assert(!ParseText(args("run.arg=ok"), "/12345678/12345678/12345678/12345678/12345678/12345678/12345678/12345678/12345678/12345678/12345678/12345678/x.kcc").error);
-    assert(PlanBuild(project, false, plan)); // Two valid paths do not fit together.
+    assert(!PlanBuild(project, false, plan)); // Compile paths are relative to the project root.
 
     const auto minimal = "format=1\nname=x\nentry=SRC/A.C\noutput=A.ELF\nrun.cwd=bin";
     assert(!ParseText(minimal, "/X.KCC").error);
@@ -89,7 +89,12 @@ int main() {
     Reject(Replace("format = 1", "format = \t"), "Empty", 2);
     Reject(std::string(kValid) + "\nname=second", "Duplicate", 14);
     Reject(std::string(kValid) + "\n" + std::string(1, '\0'), "character", 14);
-    Reject(Replace("faro.c", "filename9.c"), "Entry", 5);
+    assert(!ParseText(Replace("faro.c", "archivo de edici\u00f3n.c"),
+                      "/home/Versi\u00f3n de pruebas/FARO.KCC").error);
+    assert(!PlanBuild(project, true, plan));
+    assert(std::strstr(plan.compile, "\"./archivo de edici\u00f3n.c\""));
+    assert(plan.run[0] == '"' && plan.run[1] == '/');
+    assert(std::strstr(plan.run, "Versi\u00f3n de pruebas"));
     Reject(Replace("faro.c", "faro.cpp"), "Entry", 5);
     Reject(Replace("faro.c", "../faro.c"), "Entry", 5);
     Reject(Replace("faro.c", "/faro.c"), "Entry", 5);
@@ -99,7 +104,8 @@ int main() {
     Reject(Replace("faro.elf", "faro.c"), "Output", 6);
     Reject(Replace("run.cwd=.", "run.cwd=.."), "run.cwd", 7);
     Reject(Replace("faro-src", "faro-src/"), "tree.dir", 8);
-    Reject(Replace("faro-art.bmp", "asset.long"), "asset", 10);
+    assert(!ParseText(Replace("faro-art.bmp", "asset.long")).error);
+    Reject(Replace("faro-art.bmp", "bad?.bmp"), "asset", 10);
     Reject(Replace("Faro de Bruma", std::string(64, 'x').c_str()), "name", 3);
     Reject(Replace("first value", std::string(64, 'x').c_str()), "run.arg", 12);
     Reject(std::string(kManifestMax + 1, ' '), "4096", 0);

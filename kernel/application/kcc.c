@@ -248,15 +248,49 @@ static char* str_alloc(int n) {
 }
 
 /* Path helpers --------------------------------------------------------- */
-static void path_dir(const char* path, char* out, int max) {
-    int n = k_strlen(path), cut = -1;
-    for (int i = 0; i < n; ++i) if (path[i] == '/') cut = i;
-    if (cut < 0) { out[0] = 0; return; }
-    if (cut + 2 > max) cut = max - 2;
-    k_memcpy(out, path, cut + 1); out[cut + 1] = 0;
-}
+enum { KCC_PATH = 160 };  /* current sys_readfile/sys_writefile limit */
+static const char* g_project_root;
 
+/* The IDE supplies the validated project cwd. Includes may move to a sibling
+ * (../gfx/foo.h), but cannot cross that root at any point in normalization. */
+static int resolve_path(const char* base, const char* input, char out[KCC_PATH]) {
+    int used = 1, floor = 1;
+    if (!input || !input[0] || !base || base[0] != '/') return 0;
+    out[0] = '/'; out[1] = 0;
+    if (g_project_root) {
+        floor = k_strlen(g_project_root);
+        if (input[0] == '/' || floor < 1 || floor >= KCC_PATH ||
+            k_strlen(base) < floor || !k_memeq(base, g_project_root, floor) ||
+            (floor > 1 && base[floor] && base[floor] != '/')) return 0;
+    }
+    if (input[0] != '/') {
+        used = k_strlen(base);
+        if (used >= KCC_PATH) return 0;
+        k_memcpy(out, base, used + 1);
+    }
+    for (const char* p = input; *p;) {
+        while (*p == '/') ++p;
+        if (!*p) break;
+        const char* part = p;
+        while (*p && *p != '/') ++p;
+        int n = (int)(p - part);
+        if (n == 1 && part[0] == '.') continue;
+        if (n == 2 && part[0] == '.' && part[1] == '.') {
+            if (used == floor) { if (g_project_root) return 0; continue; }
+            while (used > floor && out[used - 1] != '/') --used;
+            if (used > floor) --used;
+            continue;
+        }
+        int slash = used > 1;
+        if (used + slash + n >= KCC_PATH) return 0;
+        if (slash) out[used++] = '/';
+        k_memcpy(out + used, part, n); used += n;
+    }
+    out[used] = 0;
+    return used > 1;
+}
 static int load_file(const char* path, const Tok* where) {
+    if (k_strlen(path) >= (int)sizeof(g_files[0].name)) error_at(where, "source path too long");
     if (g_nfiles >= MAX_FILES) error_at(where, "too many source files");
     int room = FILE_POOL - g_filepool_used - 1;
     if (room <= 0) error_at(where, "sources too large");
@@ -266,7 +300,7 @@ static int load_file(const char* path, const Tok* where) {
     buf[n] = 0;
     g_filepool_used += n + 1;
     SrcFile* f = &g_files[g_nfiles];
-    int pl = k_strlen(path); if (pl > 159) pl = 159;
+    int pl = k_strlen(path);
     k_memcpy(f->name, path, pl); f->name[pl] = 0;
     f->buf = buf; f->len = n;
     return g_nfiles++;
@@ -705,12 +739,14 @@ static void do_include(Src* S) {
     ++S->p;
     const char* n0 = S->p;
     while (S->p < S->end && *S->p != close && *S->p != '\n') ++S->p;
-    if (*S->p != close) lex_error(S, "unterminated #include file name");
+    if (S->p >= S->end || *S->p != close) lex_error(S, "unterminated #include file name");
     int nlen = (int)(S->p - n0);
     ++S->p;
     skip_line(S);
-    char name[160];
-    if (nlen > 150) lex_error(S, "#include file name too long");
+    char name[KCC_PATH];
+    if (!nlen || nlen >= KCC_PATH) lex_error(S, "invalid or too long #include file name");
+    for (int i = 0; i < nlen; ++i)
+        if ((u8)n0[i] < 32 || (u8)n0[i] == 127) lex_error(S, "invalid #include file name");
     k_memcpy(name, n0, nlen); name[nlen] = 0;
     int stdh = 0;
     for (int i = 0; g_std_headers[i]; ++i) if (k_streq(name, g_std_headers[i])) stdh = 1;
@@ -718,14 +754,20 @@ static void do_include(Src* S) {
         if (!stdh) { g_errtok.file = S->file; g_errtok.line = include_line; g_errtok.pos = n0; warn_at(&g_errtok, "unknown system header ignored (the runtime provides the C library)"); }
         return;
     }
-    char path[200];
-    if (name[0] == '/') { k_memcpy(path, name, nlen + 1); }
-    else {
-        path_dir(S->file >= 0 ? g_files[S->file].name : "", path, 160);
-        int dl = k_strlen(path);
-        k_memcpy(path + dl, name, nlen + 1);
+    char path[KCC_PATH], dir[KCC_PATH];
+    const char* enclosing = S->file >= 0 ? g_files[S->file].name : "";
+    const char* cwd = (const char*)kos_cwd();
+    int slash = 0;
+    for (int i = 0; enclosing[i]; ++i) if (enclosing[i] == '/') slash = i;
+    const char* base = cwd && cwd[0] == '/' ? cwd : "/";
+    if (enclosing[0] == '/') {
+        int n = slash ? slash : 1;
+        k_memcpy(dir, enclosing, n); dir[n] = 0;
+        base = dir;
     }
     g_errtok.file = S->file; g_errtok.line = include_line; g_errtok.pos = n0;
+    if (!resolve_path(base, name, path))
+        error_at(&g_errtok, "include path too long or outside project");
     int f = load_file(path, &g_errtok);
     if (f < 0) {
         if (stdh) return;                  /* "stdio.h": the runtime has it */
@@ -2843,35 +2885,9 @@ static void init_compiler(void) {
     g_errtok.file = -1;
 }
 
-static int is_bin_path(const char* p) {
-    /* resolve against the current directory to see whether it lands in /bin */
-    char abs[200]; int o = 0;
-    if (p[0] != '/') {
-        const char* cwd = (const char*)kos_cwd();
-        if (!cwd) cwd = "/";
-        int n = k_strlen(cwd); if (n > 150) n = 150;
-        k_memcpy(abs, cwd, n); o = n;
-        if (o == 0 || abs[o - 1] != '/') abs[o++] = '/';
-    }
-    int pl = k_strlen(p); if (pl > 190 - o) pl = 190 - o;
-    k_memcpy(abs + o, p, pl); o += pl; abs[o] = 0;
-    /* normalize . and .. */
-    char norm[200]; int nn = 0; int seg[40]; int ns = 0;
-    for (int i = 0; i < o;) {
-        while (i < o && abs[i] == '/') ++i;
-        int s0 = i;
-        while (i < o && abs[i] != '/') ++i;
-        int len = i - s0;
-        if (len == 0 || (len == 1 && abs[s0] == '.')) continue;
-        if (len == 2 && abs[s0] == '.' && abs[s0 + 1] == '.') { if (ns) nn = seg[--ns]; continue; }
-        if (ns < 40) seg[ns++] = nn;
-        norm[nn++] = '/';
-        k_memcpy(norm + nn, abs + s0, len); nn += len;
-    }
-    norm[nn] = 0;
-    if (nn < 4) return 0;
-    char b = norm[1] | 32, i2 = norm[2] | 32, n2 = norm[3] | 32;
-    return norm[0] == '/' && b == 'b' && i2 == 'i' && n2 == 'n' && (norm[4] == 0 || norm[4] == '/');
+static int is_bin_path(const char* path) {
+    return path[0] == '/' && (path[1] | 32) == 'b' && (path[2] | 32) == 'i' &&
+           (path[3] | 32) == 'n' && (!path[4] || path[4] == '/');
 }
 
 static void usage(void) {
@@ -2887,14 +2903,16 @@ static int kcc_main(void) {
     int argc = kos_argc();
     const char* srcs[16]; int nsrc = 0;
     const char* out = 0;
-    int verbose = 0;
+    int verbose = 0, project = 0;
     init_compiler();
+    g_project_root = 0;
     if (kcc_setjmp(&g_err_jb)) { oflush(); return 1; }
     for (int i = 1; i < argc; ++i) {
         const char* a = (const char*)kos_argv(i);
         if (!a) continue;
         if (k_streq(a, "-h") || k_streq(a, "--help")) { usage(); oflush(); return 0; }
         if (k_streq(a, "-o")) { if (i + 1 >= argc) { usage(); oflush(); return 1; } out = (const char*)kos_argv(++i); continue; }
+        if (k_streq(a, "--project")) { project = 1; continue; }
         if (k_streq(a, "-v")) { verbose = 1; continue; }
         if (a[0] == '-' && a[1] == 'D') {
             const char* d = a[2] ? a + 2 : (i + 1 < argc ? (const char*)kos_argv(++i) : "");
@@ -2910,20 +2928,34 @@ static int kcc_main(void) {
     }
     if (!nsrc) { usage(); oflush(); return 1; }
 
-    /* output name: dir/base.elf, base cut to 8 characters (FAT 8.3) */
-    char outbuf[200];
+    const char* cwd = (const char*)kos_cwd();
+    if (!cwd || !cwd[0]) cwd = "/";
+    if (project) {
+        if (!out) { ostr("kcc: --project requires an explicit output\n"); oflush(); return 1; }
+        g_project_root = cwd;
+    }
+
+    /* Preserve legacy default names for short ASCII inputs. Use the complete
+     * basename for VFAT inputs: never cut a UTF-8 character or pick a sibling. */
+    char outbuf[KCC_PATH], absout[KCC_PATH];
     if (!out) {
         const char* s = srcs[0];
         int n = k_strlen(s), slash = -1, dot = -1;
         for (int i = 0; i < n; ++i) { if (s[i] == '/') slash = i; if (s[i] == '.') dot = i; }
         if (dot <= slash) dot = n;
-        int bl = dot - slash - 1; if (bl > 8) bl = 8;
-        if (slash + 1 + bl + 5 > 190) { ostr("kcc: path too long\n"); oflush(); return 1; }
+        int bl = dot - slash - 1;
+        if (!bl || slash + 1 + bl + 5 > KCC_PATH) {
+            ostr("kcc: default output path too long; use -o\n"); oflush(); return 1;
+        }
         k_memcpy(outbuf, s, slash + 1);
         k_memcpy(outbuf + slash + 1, s + slash + 1, bl);
         k_memcpy(outbuf + slash + 1 + bl, ".elf", 5);
         out = outbuf;
     }
+    if (!resolve_path(cwd, out, absout)) {
+        ostr("kcc: output path too long or outside project\n"); oflush(); return 1;
+    }
+    out = absout;
     if (is_bin_path(out)) {
         ostr("kcc: will not write into /bin: it holds the system's programs. Use -o to pick another place.\n");
         oflush(); return 1;
@@ -2937,7 +2969,11 @@ static int kcc_main(void) {
     tokenize_file(0);
     int prelude_end = g_ntoks;
     for (int i = 0; i < nsrc; ++i) {
-        int f = load_file(srcs[i], 0);
+        char source[KCC_PATH];
+        if (!resolve_path(cwd, srcs[i], source)) {
+            ostr("kcc: source path too long or outside project\n"); oflush(); return 1;
+        }
+        int f = load_file(source, 0);
         if (f < 0) { ostr("kcc: cannot read "); ostr(srcs[i]); ochar('\n'); oflush(); return 1; }
         tokenize_file(f);
     }

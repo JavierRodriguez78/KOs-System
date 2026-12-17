@@ -1,9 +1,9 @@
 #include <ui/kcc_tree.hpp>
+#include <fs/vfat_name.hpp>
 
 namespace kos::ui::kcc_tree {
 namespace {
 
-char Lower(char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c + 'a' - 'A') : c; }
 uint32_t Length(const char* s) {
     uint32_t n = 0;
     while (s[n]) ++n;
@@ -17,16 +17,7 @@ bool AppendChecked(char (&dest)[kcc_project::kPathSize], const char* dir, const 
     const uint32_t prefix = Length(dir), slash = prefix == 1 && dir[0] == '/' ? 0u : 1u;
     const uint32_t n = Length(name);
     if (!n || prefix + slash + n >= sizeof(dest)) return false;
-    uint32_t base = 0, ext = 0;
-    bool dot = false;
-    for (uint32_t i = 0; i < n; ++i) {
-        const char c = Lower(name[i]);
-        if (c == '.' && base && !dot) dot = true;
-        else if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
-            if (dot ? ++ext > 3 : ++base > 8) return false;
-        } else return false;
-    }
-    if (!base || (dot && !ext)) return false;
+    if (!kos::fs::vfat::ValidateComponent(name, n) || kos::fs::vfat::Reserved(name, n)) return false;
     for (uint32_t i = 0; i < prefix; ++i) dest[i] = dir[i];
     if (slash) dest[prefix] = '/';
     for (uint32_t i = 0; i <= n; ++i) dest[prefix + slash + i] = name[i];
@@ -36,8 +27,7 @@ bool AppendChecked(char (&dest)[kcc_project::kPathSize], const char* dir, const 
 }  // namespace
 
 bool EqualPath(const char* a, const char* b) {
-    while (*a && Lower(*a) == Lower(*b)) { ++a; ++b; }
-    return Lower(*a) == Lower(*b);
+    return kos::fs::vfat::Equal(a, b, Length(b));
 }
 
 bool IsTextPath(const char* path) {
@@ -85,10 +75,10 @@ void Tree::Reset(const kcc_project::Manifest& project) {
         Add(kRoot, project.assets[i], IsTextPath(project.assets[i]) ? Kind::Text : Kind::Asset);
 }
 
-int Tree::AppendEntry(int parent, const char* short_name, bool dir, uint32_t size) {
+int Tree::AppendEntry(int parent, const char* visible_name, bool dir, uint32_t size) {
     if (parent < 0 || parent >= used_ || nodes_[parent].kind != Kind::Directory) return kNone;
     char path[kcc_project::kPathSize];
-    if (!AppendChecked(path, nodes_[parent].path, short_name)) { limited_ = true; return kNone; }
+    if (!AppendChecked(path, nodes_[parent].path, visible_name)) { limited_ = true; return kNone; }
     return Add(parent, path, dir ? Kind::Directory : IsTextPath(path) ? Kind::Text : Kind::Asset, size, !dir);
 }
 

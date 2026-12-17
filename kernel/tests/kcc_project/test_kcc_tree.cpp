@@ -39,7 +39,9 @@ int main() {
     assert(tree.Visible(rows) == 10);
     assert(tree.AppendEntry(src, "..", true, 0) == kNone);
     assert(tree.AppendEntry(src, "../hi.c", false, 1) == kNone);
-    assert(tree.AppendEntry(src, "OVERLONG9.H", false, 2) == kNone);
+    const int accent = tree.AppendEntry(src, "Archivo de edici\u00f3n.H", false, 2);
+    assert(accent != kNone);
+    assert(EqualPath(tree.Get(accent).path, "/HOME/EXAMPLES/faro-src/archivo de EDICI\u00d3N.h"));
     assert(tree.Limited());
 
     tree.Reset(p);

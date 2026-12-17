@@ -1,4 +1,5 @@
 #include <ui/kcc_project.hpp>
+#include <fs/vfat_name.hpp>
 
 namespace kos::ui::kcc_project {
 namespace {
@@ -28,28 +29,18 @@ bool Extension(Span s, const char* ext) {
     for (uint32_t i = 0; i < len; ++i) if (Lower(s.data[s.size - len + i]) != ext[i]) return false;
     return true;
 }
-bool NameChar(char c) {
-    c = Lower(c);
-    return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-';
-}
-bool ShortPath(Span s) {
+bool RelativePath(Span s) {
+    namespace vfat = kos::fs::vfat;
     if (!s.size) return false;
-    uint32_t base = 0, ext = 0;
-    bool dot = false;
-    for (uint32_t i = 0; i < s.size; ++i) {
-        const char c = s.data[i];
-        if (c == '/') {
-            if (!base || (dot && !ext)) return false;
-            base = ext = 0; dot = false;
-        } else if (c == '.') {
-            if (!base || dot) return false;
-            dot = true;
-        } else {
-            if (!NameChar(c)) return false;
-            if (dot ? ++ext > 3 : ++base > 8) return false;
-        }
+    for (uint32_t start = 0;;) {
+        uint32_t end = start;
+        while (end < s.size && s.data[end] != '/') ++end;
+        const auto* part = reinterpret_cast<const kos::common::int8_t*>(s.data + start);
+        if (!vfat::ValidateComponent(part, end - start) || vfat::Reserved(part, end - start))
+            return false; // includes empty components, "." and ".."
+        if (end == s.size) return true;
+        start = end + 1;
     }
-    return base && (!dot || ext);
 }
 bool Copy(char* out, uint32_t capacity, Span s) {
     if (s.size >= capacity) return false;
@@ -61,7 +52,7 @@ bool Resolve(char* out, const char* root, Span relative, bool allow_root = false
     const uint32_t base = Length(root);
     if (allow_root && Equals(relative, ".")) return Copy(out, kPathSize, {root, base});
     const uint32_t join = base == 1 ? 0u : 1u;
-    if (!ShortPath(relative) || base + join + relative.size >= kPathSize) return false;
+    if (!RelativePath(relative) || base + join + relative.size >= kPathSize) return false;
     Copy(out, kPathSize, {root, base});
     if (join) out[base] = '/';
     return Copy(out + base + join, kPathSize - base - join, relative);
@@ -81,33 +72,50 @@ bool IsManifestPath(const char* path) {
     return path && Extension({path, Length(path)}, "kcc");
 }
 
+bool AppendCommandArg(char* dst, uint32_t capacity, const char* text) {
+    const uint32_t start = Length(dst), n = Length(text);
+    bool quote = !n;
+    for (const char* p = text; *p; ++p) {
+        if (*p == '"' || static_cast<unsigned char>(*p) < 32 || *p == 127) return false;
+        if (*p == ' ') quote = true;
+    }
+    const uint32_t need = (start ? 1u : 0u) + n + (quote ? 2u : 0u);
+    if (start + need >= capacity) return false;
+    uint32_t used = start;
+    if (start) dst[used++] = ' ';
+    if (quote) dst[used++] = '"';
+    for (uint32_t i = 0; i < n; ++i) dst[used++] = text[i];
+    if (quote) dst[used++] = '"';
+    dst[used] = 0;
+    return true;
+}
+
 const char* PlanBuild(const Manifest& project, bool run_after, BuildPlan& out) {
-    auto append = [](char* dst, uint32_t capacity, const char* text) {
-        const auto n = Length(dst);
-        return Copy(dst + n, capacity - n, {text, Length(text)});
-    };
-    out.compile[0] = out.run[0] = 0;
-    if (!append(out.compile, sizeof(out.compile), "/bin/kcc.elf -o ") ||
-        !append(out.compile, sizeof(out.compile), project.output) ||
-        !append(out.compile, sizeof(out.compile), " ") ||
-        !append(out.compile, sizeof(out.compile), project.entry))
-        return "Project compile command exceeds 255 bytes";
+    const auto offset = Length(project.root) + (project.root[1] ? 1u : 0u);
+    char entry[kPathSize + 2], output[kPathSize + 2];
+    // Compile from the project directory with bounded, relative arguments.
+    // The leading "./" makes files starting with '-' ordinary operands.
+    entry[0] = output[0] = '.'; entry[1] = output[1] = '/';
+    if (!Copy(entry + 2, sizeof(entry) - 2, {project.entry + offset, Length(project.entry + offset)}) ||
+        !Copy(output + 2, sizeof(output) - 2, {project.output + offset, Length(project.output + offset)}))
+        return "Invalid project build paths";
+    constexpr char prefix[] = "/bin/kcc.elf --project -o";
+    Copy(out.compile, sizeof(out.compile), {prefix, sizeof(prefix) - 1});
+    out.run[0] = 0;
+    if (!AppendCommandArg(out.compile, sizeof(out.compile) - 1u, output) ||
+        !AppendCommandArg(out.compile, sizeof(out.compile) - 1u, entry))
+        return "Project compile command exceeds 254 bytes";
     Copy(out.output, sizeof(out.output), {project.output, Length(project.output)});
     Copy(out.cwd, sizeof(out.cwd), {project.cwd, Length(project.cwd)});
     if (!run_after) return nullptr;
 
-    if (!append(out.run, sizeof(out.run), project.output))
+    if (!AppendCommandArg(out.run, sizeof(out.run), project.output))
         return "Project run command exceeds 127 bytes";
     for (uint32_t i = 0; i < project.arg_count; ++i) {
-        bool quote = false;
-        for (const char* p = project.args[i]; *p; ++p) {
-            if (*p == '"' || *p == '\t') return "run.arg cannot contain quotes or tabs";
-            if (*p == ' ') quote = true;
-        }
-        // RunCommand removes double quotes while preserving spaces inside them.
-        if (!append(out.run, sizeof(out.run), quote ? " \"" : " ") ||
-            !append(out.run, sizeof(out.run), project.args[i]) ||
-            (quote && !append(out.run, sizeof(out.run), "\"")))
+        for (const char* p = project.args[i]; *p; ++p)
+            if (*p == '"' || static_cast<unsigned char>(*p) < 32 || *p == 127)
+                return "run.arg cannot contain quotes or controls";
+        if (!AppendCommandArg(out.run, sizeof(out.run), project.args[i]))
             return "Project run command exceeds 127 bytes";
     }
     return nullptr;
@@ -116,7 +124,7 @@ const char* PlanBuild(const Manifest& project, bool run_after, BuildPlan& out) {
 Result Parse(const char* path, const char* data, uint32_t size, Manifest& out) {
     const uint32_t length = Length(path);
     if (length < 2 || length >= kPathSize || path[0] != '/' || !IsManifestPath(path) ||
-        !ShortPath({path + 1, length - 1})) return {"Invalid .kcc path (FAT 8.3)", 0};
+        !RelativePath({path + 1, length - 1})) return {"Invalid or too long .kcc path (max 127 UTF-8 bytes)", 0};
     if (!data || !size) return {"Empty .kcc manifest", 0};
     if (size > kManifestMax) return {".kcc manifest exceeds 4096 bytes", 0};
     uint32_t split = length - 1;
@@ -157,22 +165,22 @@ Result Parse(const char* path, const char* data, uint32_t size, Manifest& out) {
             case Author: if (!Copy(out.author, sizeof(out.author), val)) return {"Author is too long", line}; break;
             case Entry:
                 if (!Extension(val, "c") || !Resolve(out.entry, out.root, val))
-                    return {"Entry must be a relative 8.3 .c path", line};
+                    return {"Entry: relative .c path required (max 127 bytes resolved)", line};
                 break;
             case Output:
                 if (!Extension(val, "elf") || !Resolve(out.output, out.root, val))
-                    return {"Output must be a relative 8.3 .elf path", line};
+                    return {"Output: relative .elf path required (max 127 bytes resolved)", line};
                 break;
             case Cwd:
-                if (!Resolve(out.cwd, out.root, val, true)) return {"Invalid run.cwd (relative 8.3 path)", line};
+                if (!Resolve(out.cwd, out.root, val, true)) return {"Invalid run.cwd (relative path; max 127 bytes resolved)", line};
                 break;
             case Dir:
                 if (out.dir_count == kMaxDirs) return {"Too many tree.dir entries", line};
-                if (!Resolve(out.dirs[out.dir_count], out.root, val)) return {"Invalid tree.dir (relative 8.3 path)", line};
+                if (!Resolve(out.dirs[out.dir_count], out.root, val)) return {"Invalid tree.dir (relative path; max 127 bytes resolved)", line};
                 ++out.dir_count; break;
             case Asset:
                 if (out.asset_count == kMaxAssets) return {"Too many asset entries", line};
-                if (!Resolve(out.assets[out.asset_count], out.root, val)) return {"Invalid asset (relative 8.3 path)", line};
+                if (!Resolve(out.assets[out.asset_count], out.root, val)) return {"Invalid asset (relative path; max 127 bytes resolved)", line};
                 ++out.asset_count; break;
             case Arg:
                 if (out.arg_count == kMaxArgs) return {"Too many run.arg entries", line};
