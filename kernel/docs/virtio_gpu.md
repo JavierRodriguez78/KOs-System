@@ -39,11 +39,13 @@ Next steps:
 | `include/drivers/gpu/virgl_probe.hpp`, `src/drivers/gpu/virgl_probe.cpp` | VirGL capsets and contexts. Pure protocol logic behind a `CommandPort` |
 | `include/drivers/gpu/virgl_resources.hpp`, `src/drivers/gpu/virgl_resources.cpp` | 3D contexts, resources, transfers, fences and the boot self-test (`Gpu3d`). Pure protocol logic behind a `CommandPort` and a `DmaMemory` |
 | `include/drivers/gpu/virgl_draw.hpp`, `src/drivers/gpu/virgl_draw.cpp` | the VirGL command stream (`CommandStream`), the boot triangle (`DrawTest`) and the one `gputri` shows (`TurningTriangle`) |
+| `include/drivers/gpu/virgl_memory.hpp`, `src/drivers/gpu/virgl_memory.cpp` | the host card's memory (`MemoryMonitor`) |
 | `include/ui/gpu_triangle.hpp`, `src/ui/gpu_triangle.cpp` | the `gputri` command: window, keys, timing |
 | `include/drivers/gpu/virtio_gpu.hpp`, `src/drivers/gpu/virtio_gpu.cpp` | the kernel driver: PCI, mapping, DMA memory, the boot query, 3D probe, resource self-test and triangle, `gpuinfo` |
 | `tests/virtio/test_virtio_pci.cpp` | transport host tests against a simulated device |
 | `tests/virtio/test_virgl.cpp` | VirGL probe host tests against a simulated control queue |
 | `tests/virtio/test_virgl_resources.cpp` | resource host tests against a simulated device and simulated memory |
+| `tests/virtio/test_virgl_memory.cpp` | card memory host tests, on the same simulated device |
 
 ## QEMU configurations
 
@@ -528,12 +530,37 @@ one step at a time.
   host's renderer. The Graphics tab lists every PCI display adapter, what
   draws the desktop, and the 3D state: GLSL level, largest texture, the
   host's renderer, and what is in use now. The PCI tab names the device.
+- **The desktop's CPU/MEM widget:** with 3D, two more rows, `GPU` and
+  `VRAM`.
 - **`lshw`** and **`hardware`** (terminal): a "Display devices"
   section with the same for each adapter.
 - **`gpuinfo`** (terminal): the full report.
 
 Without 3D they give the reason, e.g. `the device does not offer VIRGL (2D
 only)`. Programs read it with `kos_gpu_info()` from `<kos/gpu.h>`.
+
+## Memory and use
+
+**Memory.** VirGL's `GET_MEMORY_INFO` (command 50) makes the host write the
+card's total and available memory, in KiB, to the guest pages of a buffer.
+It is asked only when the caps have `CAP_V2_MEMINFO` and the host does not
+draw in software: llvmpipe would report the host's RAM. The driver keeps one
+context and one 4 KiB buffer for it, not counted in the "in use" figures,
+and asks again when the answer is 2 seconds old. It takes about 1 ms.
+
+*Available* is what the host's GL driver says this program, QEMU, can still
+use. With D3D12 (WSL) that is the budget Windows gives QEMU, not the card's
+free memory: 5179 MiB where `nvidia-smi` said about 4500 free. It does
+follow what KOs allocates: each 8 MiB texture lowered it by 8.4 MiB. `VRAM`
+in the widget is the part not available to KOs.
+
+**Use.** VirGL does not tell a guest the card's load. `GPU` in the widget is
+the share of time KOs spends waiting for 3D commands: 0% while KOs draws
+nothing, whatever other programs do on the host. It includes copying data
+and QEMU's own work, so it is an upper bound of the GPU's work for KOs.
+
+`kos_gpu_info()` gives both: `memory_total_kib`, `memory_free_kib` and the
+counter `busy_us`.
 
 ## Virtqueue
 
@@ -610,9 +637,10 @@ queue failed.
 ASan and UBSan:
 
 - 73 transport checks;
-- 86 VirGL probe checks;
+- 87 VirGL probe checks;
 - 609 resource checks;
-- 325 drawing checks.
+- 325 drawing checks;
+- 122 card memory checks.
 
 The simulated device behaves like a real one:
 

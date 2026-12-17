@@ -253,6 +253,10 @@ add_custom_target(virtio_tests
             ${KOS_ROOT_DIR}/src/drivers/gpu/virgl_resources.cpp ${KOS_ROOT_DIR}/src/drivers/gpu/virgl_draw.cpp
             -o ${CMAKE_BINARY_DIR}/virtio_test_virgl_draw
     COMMAND ${CMAKE_BINARY_DIR}/virtio_test_virgl_draw
+    COMMAND c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/virtio/test_virgl_memory.cpp
+            ${KOS_ROOT_DIR}/src/drivers/gpu/virgl_resources.cpp ${KOS_ROOT_DIR}/src/drivers/gpu/virgl_memory.cpp
+            -o ${CMAKE_BINARY_DIR}/virtio_test_virgl_memory
+    COMMAND ${CMAKE_BINARY_DIR}/virtio_test_virgl_memory
     COMMENT "Building and running the VirtIO transport and VirGL host tests"
     VERBATIM)
 add_custom_target(hda_tests

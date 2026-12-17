@@ -76,13 +76,17 @@ struct VirglCaps {
     uint32_t max_render_targets;
     uint32_t max_samples;
     uint32_t max_texture_2d_size;   // v2 only, else 0
+    uint32_t bits_v2;               // v2 only: CAP_V2_*
     char     renderer[64];          // v2 only, NUL-terminated, printable
 };
 
 constexpr uint32_t kMaxCapsets = 8;
 constexpr uint32_t kVirglCapsV1Size = 308;      // sizeof(struct virgl_caps_v1)
 constexpr uint32_t kVirglCapsV2Texture2d = 484; // offsetof(virgl_caps_v2, max_texture_2d_size)
+constexpr uint32_t kVirglCapsV2Bits2 = 688;     // offsetof(virgl_caps_v2, capability_bits_v2)
 constexpr uint32_t kVirglCapsV2Renderer = 696;  // offsetof(virgl_caps_v2, renderer)
+
+constexpr uint32_t CAP_V2_MEMINFO = 1u << 3;     // GET_MEMORY_INFO works
 
 struct VirglReport {
     Virgl3d      result;

@@ -60,9 +60,10 @@ public:
     void Render() override;
     bool OnInputEvent(const input::InputEvent& event) override;
 
-    // Widget height for `cpus` processors: CPU/MEM/BAT rows plus one meter
-    // per core (2 per row, 4 per row past 8 cores) when there is more than one.
-    static uint32_t HeightFor(uint32_t cpus);
+    // Widget height for `cpus` processors: CPU/MEM/BAT rows, GPU/VRAM rows
+    // when `gpu`, plus one meter per core (2 per row, 4 per row past 8
+    // cores) when there is more than one.
+    static uint32_t HeightFor(uint32_t cpus, bool gpu);
 
 private:
     static constexpr uint32_t kHistoryLen = 128u;
@@ -78,6 +79,13 @@ private:
     uint8_t cpu_history_[kHistoryLen] = {};
     uint8_t mem_history_[kHistoryLen] = {};
     uint8_t bat_history_[kHistoryLen] = {};
+    // With a 3D device only: how busy KOs keeps it, and the host card's memory
+    uint8_t last_gpu_pct_ = 0;
+    int16_t last_vram_pct_ = -1;        // -1: the host does not say
+    uint32_t prev_gpu_busy_us_ = 0;
+    uint32_t prev_gpu_sample_us_ = 0;
+    uint8_t gpu_history_[kHistoryLen] = {};
+    uint8_t vram_history_[kHistoryLen] = {};
     uint32_t history_head_ = 0;
     uint32_t prev_core_busy_[kMaxCores] = {};
     uint32_t prev_core_idle_[kMaxCores] = {};

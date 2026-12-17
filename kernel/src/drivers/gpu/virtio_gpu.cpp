@@ -77,10 +77,43 @@ class QueuePort final : public CommandPort {
 public:
     uint32_t Command(const void* cmd, uint32_t cmd_len, void* resp, uint32_t resp_len,
                      uint32_t* written) override {
-        return VirtioGpuDriver::Command(cmd, cmd_len, resp, resp_len, written);
+        const uint32_t type = ((const CtrlHeader*)cmd)->type;
+        const uint32_t t0 = (uint32_t)kos::net::stack::NowUs();
+        const uint32_t r = VirtioGpuDriver::Command(cmd, cmd_len, resp, resp_len, written);
+        if (count_busy && type >= cmd::CTX_CREATE) busy_us += (uint32_t)kos::net::stack::NowUs() - t0;
+        return r;
     }
+    uint32_t busy_us = 0;       // in 3D commands (under g_3d_lock)
+    bool count_busy = true;     // off for the memory monitor
 };
 QueuePort g_port;
+
+// The host card's memory, under g_3d_lock
+MemoryMonitor g_monitor;
+HostMemory g_memory = { kMemoryUnknown, kMemoryUnknown };
+uint32_t g_memory_at = 0;       // when it was read
+uint32_t g_memory_us = 0;       // how long that took
+bool g_memory_on = false;       // the host can say, and has not failed
+
+Gpu3dResult ReadMemory() {
+    const uint32_t t0 = (uint32_t)kos::net::stack::NowUs();
+    g_port.count_busy = false;
+    const Gpu3dResult r = g_monitor.Read(g_gpu3d, &g_memory);
+    g_port.count_busy = true;
+    g_memory_at = (uint32_t)kos::net::stack::NowUs();
+    g_memory_us = g_memory_at - t0;
+    if (r != Gpu3dResult::Ok) g_memory_on = false;
+    return r;
+}
+
+Gpu3d::Stats OwnStats() {
+    Gpu3d::Stats s = g_gpu3d.GetStats();
+    if (g_monitor.Open()) {
+        if (s.contexts) --s.contexts;
+        if (s.resources) { --s.resources; s.bytes -= MemoryMonitor::kBytes; }
+    }
+    return s;
+}
 
 void Hex(char* out, uint32_t v, int digits) {
     static const char k[] = "0123456789ABCDEF";
@@ -283,26 +316,38 @@ VirtioGpuDriver::VirtioGpuDriver() {}
 
 const Info& VirtioGpuDriver::GetInfo() { return g_info; }
 bool VirtioGpuDriver::Ready() { return g_info.stage == Stage::Ready; }
-bool VirtioGpuDriver::Ready3d() {
-    return Ready() && g_info.three_d == Virgl3d::Ready && g_info.resources_tried &&
+bool VirtioGpuDriver::Ready3d() { return Ready() && Passed3d(); }
+bool VirtioGpuDriver::Passed3d() {
+    return g_info.three_d == Virgl3d::Ready && g_info.resources_tried &&
            g_info.resources == Gpu3dResult::Ok && g_info.draw_tried &&
            g_info.draw.result == Gpu3dResult::Ok;
 }
 const VirglReport& VirtioGpuDriver::GetVirgl() { return g_virgl; }
+
+HostMemory VirtioGpuDriver::Memory() {
+    Lock3d l;
+    if (g_memory_on && (uint32_t)kos::net::stack::NowUs() - g_memory_at >= kMemoryMaxAgeUs) ReadMemory();
+    return g_memory;
+}
+
+uint32_t VirtioGpuDriver::BusyUs() {
+    Lock3d l;
+    return g_port.busy_us;
+}
 
 bool VirtioGpuDriver::OpenContext(const char* name, uint32_t* ctx_id) {
     if (ctx_id) *ctx_id = 0;
     if (!ctx_id || !Ready3d()) return false;
     Lock3d l;
     const bool ok = g_gpu3d.OpenContext(name, ctx_id) == Gpu3dResult::Ok;
-    g_info.contexts_open = g_gpu3d.GetStats().contexts;
+    g_info.contexts_open = OwnStats().contexts;
     return ok;
 }
 
 void VirtioGpuDriver::CloseContext(uint32_t ctx_id) {
     Lock3d l;
     g_gpu3d.CloseContext(ctx_id);
-    g_info.contexts_open = g_gpu3d.GetStats().contexts;
+    g_info.contexts_open = OwnStats().contexts;
 }
 
 Gpu3dResult VirtioGpuDriver::CreateResource(uint32_t ctx, ResourceKind kind, uint32_t width, uint32_t height,
@@ -344,13 +389,13 @@ Gpu3dResult VirtioGpuDriver::Submit(uint32_t ctx, const uint32_t* dwords, uint32
 Gpu3dResult VirtioGpuDriver::With3d(Gpu3dResult (*fn)(Gpu3d& gpu, void* arg), void* arg) {
     Lock3d l;
     const Gpu3dResult r = fn(g_gpu3d, arg);
-    g_info.contexts_open = g_gpu3d.GetStats().contexts;
+    g_info.contexts_open = OwnStats().contexts;
     return r;
 }
 
 Gpu3d::Stats VirtioGpuDriver::ResourceStats() {
     Lock3d l;
-    return g_gpu3d.GetStats();
+    return OwnStats();
 }
 
 uint32_t VirtioGpuDriver::Command(const void* cmd, uint32_t cmd_len, void* resp, uint32_t resp_len,
@@ -388,6 +433,16 @@ uint32_t VirtioGpuDriver::Command(const void* cmd, uint32_t cmd_len, void* resp,
 
 namespace {
 
+void DescribeMemory(char* out, uint32_t size) {
+    const HostMemory m = g_memory;
+    char total[24], free_[24];
+    if (m.total_kib == kMemoryUnknown) kos::sys::snprintf(total, sizeof total, "unknown");
+    else kos::sys::snprintf(total, sizeof total, "%u MiB", m.total_kib / 1024);
+    if (m.free_kib == kMemoryUnknown) kos::sys::snprintf(free_, sizeof free_, "unknown");
+    else kos::sys::snprintf(free_, sizeof free_, "%u MiB", m.free_kib / 1024);
+    kos::sys::snprintf(out, size, "total %s, available to KOs %s (asked in %u us)", total, free_, g_memory_us);
+}
+
 // The triangle (#48): the device draws it, the CPU only checks the pixels
 void DrawAtBoot() {
     DrawReport& d = g_info.draw;
@@ -413,6 +468,18 @@ void DrawAtBoot() {
         kos::sys::snprintf(line, sizeof line, "VirGL, drawn by the host with \"%s\" (%s)",
                            g_virgl.caps.renderer[0] ? g_virgl.caps.renderer : "-", HostRendererName(g_virgl.host));
         Logger::LogKV("virtio-gpu.draw-backend", line);
+        // A software renderer would report the host's RAM: not a card's memory
+        if ((g_virgl.caps.bits_v2 & CAP_V2_MEMINFO) && g_virgl.host != HostRenderer::Software) {
+            Gpu3dResult r;
+            {
+                Lock3d l;
+                g_memory_on = true;
+                r = ReadMemory();
+            }
+            if (r == Gpu3dResult::Ok) DescribeMemory(line, sizeof line);
+            else kos::sys::snprintf(line, sizeof line, "not read: %s", Gpu3dResultName(r));
+            Logger::LogKV("virtio-gpu.host-memory", line);
+        }
         Logger::LogStatus("virtio-gpu: VirGL 3D ready (virtual GPU)", true);
         return;
     }
@@ -566,12 +633,18 @@ void VirtioGpuDriver::Activate() {
 }
 
 int32_t VirtioGpuDriver::Query(kos_gpu_info_t* out) {
-    if (!out || out->struct_size < sizeof(kos_gpu_info_t)) return -1;
-    const uint32_t size = out->struct_size;
-    *out = kos_gpu_info_t{};
-    out->struct_size = size;
+    // The first version ended before memory_total_kib
+    if (!out || out->struct_size < __builtin_offsetof(kos_gpu_info_t, memory_total_kib)) return -1;
+    kos_gpu_info_t full = {};
+    full.struct_size = out->struct_size;
+    const uint32_t n = out->struct_size < sizeof full ? out->struct_size : sizeof full;
+    if (g_info.stage != Stage::Absent) FillInfo(&full);
+    CopyBytes(out, &full, n);
+    return 0;
+}
+
+void VirtioGpuDriver::FillInfo(kos_gpu_info_t* out) {
     const Info& i = g_info;
-    if (i.stage == Stage::Absent) return 0;
     out->bus = i.bus;
     out->device = i.device;
     out->function = i.function;
@@ -604,7 +677,10 @@ int32_t VirtioGpuDriver::Query(kos_gpu_info_t* out) {
     out->resources = s.resources;
     out->resource_kib = s.bytes / 1024;
     out->draws = s.draws;
-    return 0;
+    const HostMemory m = Memory();
+    out->memory_total_kib = m.total_kib;
+    out->memory_free_kib = m.free_kib;
+    out->busy_us = BusyUs();
 }
 
 void VirtioGpuDriver::Describe(LineSink sink, void* ctx) {
@@ -684,6 +760,17 @@ void VirtioGpuDriver::Describe(LineSink sink, void* ctx) {
         sink(ctx, line);
         kos::sys::snprintf(line, sizeof line, "  host renderer: \"%s\" (%s)",
                            v.caps.renderer[0] ? v.caps.renderer : "-", HostRendererName(v.host));
+        sink(ctx, line);
+        const HostMemory m = Memory();
+        if (m.total_kib == kMemoryUnknown && m.free_kib == kMemoryUnknown) {
+            sink(ctx, "  host card memory: not reported");
+        } else {
+            char mem[100];
+            DescribeMemory(mem, sizeof mem);
+            kos::sys::snprintf(line, sizeof line, "  host card memory: %s", mem);
+            sink(ctx, line);
+        }
+        kos::sys::snprintf(line, sizeof line, "  time in 3D commands since boot: %u ms", BusyUs() / 1000);
         sink(ctx, line);
     } else if (i.draw_tried && i.draw.result != Gpu3dResult::Ok) {
         kos::sys::snprintf(line, sizeof line, "  3D: no, the boot triangle failed: %s at %s",

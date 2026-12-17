@@ -23,6 +23,8 @@ extern "C" {
 #define KOS_GPU_HOST_SOFTWARE  1u   /* the host's CPU (llvmpipe...) */
 #define KOS_GPU_HOST_REPORTED  2u   /* another name: possibly a physical GPU */
 
+#define KOS_GPU_MEMORY_UNKNOWN 0xFFFFFFFFu  /* the host does not say */
+
 typedef struct kos_gpu_info {
     uint32_t struct_size;       /* in: sizeof(kos_gpu_info_t) */
     uint32_t state;             /* KOS_GPU_* */
@@ -37,6 +39,10 @@ typedef struct kos_gpu_info {
     uint32_t draws;             /* draw commands since boot */
     char     renderer[64];      /* the host's renderer, "" when not reported */
     char     reason[64];        /* why there is no 3D, "" when there is */
+    /* Appended later: zero from a kernel without them */
+    uint32_t memory_total_kib;  /* the host card's memory, or KOS_GPU_MEMORY_UNKNOWN */
+    uint32_t memory_free_kib;   /* what the host says KOs could still use, or the same; at most 2 s old */
+    uint32_t busy_us;           /* time spent in 3D commands since boot; wraps around */
 } kos_gpu_info_t;
 
 /* 0, or -1: bad argument, or a kernel without this call. */
