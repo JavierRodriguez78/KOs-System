@@ -1,3 +1,4 @@
+#include <ui/kcc_project_bridge.hpp>
 // Syscall table initialization for kernel
 // This sets up function pointers at a fixed address so apps can call kernel functions.
 // The layout must match KernelSyscallTable in syscall_app_stubs.cpp: only append.
@@ -109,6 +110,8 @@ struct KernelSyscallTable {
     int32_t (*mac_command)(uint32_t action);
     int32_t (*gpu_info)(kos_gpu_info_t* out);       // <kos/gpu.h>
     const struct g3d_device* (*g3d_system_device)(void);   // libgfx3d's 3D device (#51)
+    int32_t (*kcc_project_create)(const kos_kcc_project_settings_t*, char*, char*);
+    int32_t (*kcc_project_plan)(const char*, kos_kcc_project_plan_t*, char*);
 };
 
 extern "C" {
@@ -452,6 +455,8 @@ void InitializeSyscallTable() {
     table->mac_command = kos::net::MacCommand;
     table->gpu_info = kos::drivers::gpu::virtio_gpu::VirtioGpuDriver::Query;
     table->g3d_system_device = kos::drivers::gpu::gfx3d_device::Get;
+    table->kcc_project_create = OnCpu0<&kos::ui::kcc_project_bridge::Create>::Call;
+    table->kcc_project_plan = OnCpu0<&kos::ui::kcc_project_bridge::ReadPlan>::Call;
     kos::lib::g_app_exit_hook = kernel_app_exit_cleanup;
 
     console::Logger::Log("Syscall table initialized at 0x00100000");

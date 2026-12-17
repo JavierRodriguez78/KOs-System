@@ -1,6 +1,6 @@
 // ide: a full-screen editor to write, compile (kcc) and run C programs.
 //
-// Usage: ide [FILE.c]
+// Usage: ide [FILE.c | PROJECT.kcc]
 //
 // The screen is a cell buffer handed to the terminal in one call
 // (kos_term_screen), so it works in the desktop terminal and in text mode.
@@ -20,6 +20,7 @@
 #include <lib/libc/proc.h>
 #include <lib/libc/keys.h>
 #include <lib/libc/net.h>
+#include <kos/kcc_project.h>
 
 // ---------------------------------------------------------------- colours
 
@@ -178,6 +179,9 @@ static void do_undo(void) {
 static char fname[128];
 static char out_name[136];
 static char run_args[96];
+static char project_manifest[128];
+static kos_kcc_project_plan_t active_project;
+static uint32_t built_gen = 0xFFFFFFFFu;
 
 static void set_text(const char* s, int n) {
     tlen = 0;
@@ -201,6 +205,7 @@ static void set_text(const char* s, int n) {
 static uint8_t iobuf[TEXT_MAX];
 
 static void load(const char* name) {
+    project_manifest[0] = 0;
     scopy(fname, sizeof(fname), name);
     int32_t n = kos_readfile((const int8_t*)fname, iobuf, sizeof(iobuf));
     if (n < 0) { set_text("", 0); say("New file", AT_MSG); return; }
@@ -210,6 +215,65 @@ static void load(const char* name) {
 }
 
 static int prompt(const char* label, char* buf, uint32_t size);
+
+static int is_project(const char* name) {
+    uint32_t n = (uint32_t)strlen(name);
+    if (n < 5 || name[n - 4] != '.') return 0;
+    return (name[n - 3] == 'k' || name[n - 3] == 'K') &&
+           (name[n - 2] == 'c' || name[n - 2] == 'C') &&
+           (name[n - 1] == 'c' || name[n - 1] == 'C');
+}
+
+static int open_project(const char* name) {
+    char absolute[128] = "", error[128] = "";
+    if (!name[0]) return 0;
+    if (name[0] != '/') {
+        const char* cwd = (const char*)kos_cwd();
+        const uint32_t len = cwd ? (uint32_t)strlen(cwd) : 0;
+        if (len + 1u + strlen(name) >= sizeof(absolute)) {
+            say("Project path is too long", AT_FAIL); return 0;
+        }
+        scopy(absolute, sizeof(absolute), len ? cwd : "/");
+        if (absolute[strlen(absolute) - 1] != '/') sappend(absolute, sizeof(absolute), "/");
+        if (name[0] == '.' && name[1] == '/') name += 2;
+    } else if (strlen(name) >= sizeof(absolute)) {
+        say("Project path is too long", AT_FAIL); return 0;
+    }
+    sappend(absolute, sizeof(absolute), name);
+
+    kos_kcc_project_plan_t plan;
+    if (kos_kcc_project_plan(absolute, &plan, error) != 0) {
+        say(error[0] ? error : "Project support needs a newer KOs kernel", AT_FAIL);
+        return 0;
+    }
+    uint32_t size = 0;
+    const int32_t n = kos_readfile_at((const int8_t*)plan.entry, 0, iobuf, sizeof(iobuf), &size);
+    if (n < 0 || (uint32_t)n != size || size >= sizeof(iobuf) - 4) {
+        say("Cannot open the project entry or it is too large", AT_FAIL); return 0;
+    }
+    // A project entry is text. Reject it before changing the current document.
+    uint32_t expanded = 0, col = 0, lines = 1;
+    for (uint32_t i = 0; i < size; ++i) {
+        const uint8_t c = iobuf[i];
+        if (c == '\r') continue;
+        if (c == '\n') { ++expanded; ++lines; col = 0; }
+        else if (c == '\t') { const uint32_t k = 4 - (col & 3); expanded += k; col += k; }
+        else {
+            if (c < 32 || c == 127) { say("Project entry is not text", AT_FAIL); return 0; }
+            ++expanded; ++col;
+        }
+        if (expanded >= sizeof(txt) - 4 || lines > MAXLINES) {
+            say("Project entry exceeds editor limits", AT_FAIL); return 0;
+        }
+    }
+    scopy(project_manifest, sizeof(project_manifest), absolute);
+    scopy(fname, sizeof(fname), plan.entry);
+    active_project = plan;
+    set_text((const char*)iobuf, n);
+    built_gen = 0xFFFFFFFFu;
+    say("Project opened (entry loaded)", AT_MSG);
+    return 1;
+}
 
 static int save(void) {
     if (!fname[0]) {
@@ -399,7 +463,8 @@ static void draw_help(void) {
         "KOs IDE - write, compile and run C programs",
         "",
         "F1          this help",
-        "F2  Ctrl+S  save                F3  Ctrl+O  open another file",
+        "F2  Ctrl+S  save                F3  Ctrl+O  open file or project",
+        "F4          actions and New Project (keyboard menu)",
         "F5          compile with kcc    F9          compile and run",
         "F6          arguments for F9    F8          go to the next error",
         "Ctrl+F      find                F7  Ctrl+N  find next",
@@ -536,7 +601,7 @@ static void render(void) {
         text(1, by, message, message_attr, W - 2);
     } else {
         static const char* const keys[] = {
-            "1", "Help", "2", "Save", "3", "Open", "5", "Compile", "6", "Args",
+            "1", "Help", "2", "Save", "3", "Open", "4", "Menu", "5", "Compile", "6", "Args",
             "8", "Error", "9", "Run", "10", "Quit", 0
         };
         uint32_t kx = 0;
@@ -616,20 +681,50 @@ static int may_discard(void) {
 
 // ---------------------------------------------------------------- compile and run
 
-static uint32_t built_gen = 0xFFFFFFFFu;
+static int begin_project_command(const char* cwd, char saved[128]) {
+    const char* prior = (const char*)kos_cwd();
+    if (!prior || !prior[0] || strlen(prior) >= 128) {
+        say("Cannot save the current folder", AT_FAIL); return 0;
+    }
+    scopy(saved, 128, prior);
+    if (kos_chdir((const int8_t*)cwd) != 0) {
+        say("Cannot enter the project folder", AT_FAIL); return 0;
+    }
+    return 1;
+}
 
 static int compile(void) {
     if ((modified || !fname[0]) && !save()) return 0;
-    make_out_name();
     char cmd[320] = "kcc -o ";
-    sappend(cmd, sizeof(cmd), out_name);
-    sappend(cmd, sizeof(cmd), " ");
-    sappend(cmd, sizeof(cmd), fname);
+    const int project = project_manifest[0] != 0;
+    char previous_cwd[128];
+    if (project) {
+        char error[128] = "";
+        kos_kcc_project_plan_t refreshed;
+        if (kos_kcc_project_plan(project_manifest, &refreshed, error) != 0) {
+            say(error[0] ? error : "Cannot read project settings", AT_FAIL); return 0;
+        }
+        if (strcmp(refreshed.entry, fname) != 0) {
+            say("Project entry changed; reopen the .kcc file", AT_FAIL); return 0;
+        }
+        active_project = refreshed;
+        scopy(cmd, sizeof(cmd), active_project.compile);
+        scopy(out_name, sizeof(out_name), active_project.output);
+        if (!begin_project_command(active_project.build_cwd, previous_cwd)) return 0;
+    } else {
+        make_out_name();
+        sappend(cmd, sizeof(cmd), out_name);
+        sappend(cmd, sizeof(cmd), " ");
+        sappend(cmd, sizeof(cmd), fname);
+    }
     say("Compiling...", AT_MSG);
     render();
     int32_t code = -1;
     out[0] = 0;
     int32_t r = kos_run((const int8_t*)cmd, (int8_t*)out, sizeof(out), &code);
+    if (project && kos_chdir((const int8_t*)previous_cwd) != 0) {
+        say("Build returned but the previous folder no longer exists", AT_FAIL); return 0;
+    }
     out_len = (int)strlen(out);
     if (r == -1) {
         scopy(out, sizeof(out), "kcc was not found in /bin\n");
@@ -653,19 +748,27 @@ static int compile(void) {
 }
 
 static void run_program(void) {
-    if (built_gen != edit_gen || modified) {
+    const int project = project_manifest[0] != 0;
+    if (project || built_gen != edit_gen || modified) {
         if (!compile()) return;
     }
-    char cmd[320] = "";
-    int has_slash = 0;
-    for (const char* p = out_name; *p; ++p) if (*p == '/') has_slash = 1;
-    if (!has_slash) scopy(cmd, sizeof(cmd), "./");
-    sappend(cmd, sizeof(cmd), out_name);
-    if (run_args[0]) { sappend(cmd, sizeof(cmd), " "); sappend(cmd, sizeof(cmd), run_args); }
+    char cmd[320] = "", previous_cwd[128];
+    if (project) {
+        scopy(cmd, sizeof(cmd), active_project.run);
+        if (!begin_project_command(active_project.run_cwd, previous_cwd)) return;
+    } else {
+        int has_slash = 0;
+        for (const char* p = out_name; *p; ++p) if (*p == '/') has_slash = 1;
+        if (!has_slash) scopy(cmd, sizeof(cmd), "./");
+        sappend(cmd, sizeof(cmd), out_name);
+        if (run_args[0]) { sappend(cmd, sizeof(cmd), " "); sappend(cmd, sizeof(cmd), run_args); }
+    }
 
     kos_clear();
     int32_t code = -1;
     int32_t r = kos_run((const int8_t*)cmd, 0, 0, &code);
+    if (project && kos_chdir((const int8_t*)previous_cwd) != 0)
+        say("The previous working folder no longer exists", AT_FAIL);
     char m[96];
     if (r < 0) scopy(m, sizeof(m), "\n[could not start the program]");
     else {
@@ -743,6 +846,60 @@ static void insert_char(char c) {
 
 // ---------------------------------------------------------------- main loop
 
+static int handle_key(int8_t c);
+
+static void new_project(void) {
+    kos_kcc_project_settings_t fields = {0};
+    scopy(fields.parent, sizeof(fields.parent), "/home");
+    scopy(fields.output, sizeof(fields.output), "main.elf");
+    if (!prompt("Project name/folder: ", fields.name, sizeof(fields.name)) || !fields.name[0] ||
+        !prompt("Author (optional): ", fields.author, sizeof(fields.author)) ||
+        !prompt("Parent (existing under /home): ", fields.parent, sizeof(fields.parent)) ||
+        !prompt("Output ELF: ", fields.output, sizeof(fields.output))) return;
+    if (ask_yes_no_cancel("Create project.kcc and main.c? y/n ") != 1 || !may_discard()) return;
+    char error[128] = "", manifest[128] = "";
+    if (kos_kcc_project_create(&fields, manifest, error) != 0) {
+        say(error[0] ? error : "Project support needs a newer KOs kernel", AT_FAIL);
+        return;
+    }
+    if (open_project(manifest)) {
+        panel_open = 0; out_nl = 0; ndiags = 0; err_line = -1;
+        say("Project created (main.c opened)", AT_MSG);
+    }
+}
+
+static void action_menu(void) {
+    static const char* labels[] = {"New project", "Open file or project", "Save", "Compile",
+                                  "Run", "Find", "Cut line", "Paste"};
+    static const int8_t shortcuts[] = {0, KOS_KEY_F3, KOS_KEY_F2, KOS_KEY_F5, KOS_KEY_F9, 6, 11, 21};
+    enum { rows = sizeof(labels) / sizeof(*labels) };
+    int selected = 0;
+    for (;;) {
+        render();
+        if (W < 24 || H < rows + 5) { say("Enlarge the terminal to open the actions menu", AT_FAIL); return; }
+        const uint32_t wide = W < 38 ? W - 2 : 36;
+        const uint32_t x = (W - wide) / 2, y = (H - rows - 4) / 2;
+        for (uint32_t i = 0; i < rows + 4; ++i) fill(x, y + i, wide, ' ', AT_BOX);
+        text(x + 2, y + 1, "IDE actions", AT_BOX_KEY, wide - 4);
+        for (int i = 0; i < rows; ++i) {
+            const uint8_t attr = i == selected ? AT_TITLE : AT_BOX;
+            fill(x + 1, y + 2 + i, wide - 2, ' ', attr);
+            text(x + 2, y + 2 + i, labels[i], attr, wide - 4);
+        }
+        text(x + 2, y + rows + 2, "Arrows / Enter / Esc", AT_BOX_KEY, wide - 4);
+        kos_term_screen(scr, W, H);
+        const int8_t ch = getkey();
+        if (ch == KOS_KEY_ESC || ch == KOS_KEY_F4 || ch == 3) return;
+        if (ch == KOS_KEY_UP) selected = (selected + rows - 1) % rows;
+        else if (ch == KOS_KEY_DOWN) selected = (selected + 1) % rows;
+        else if (ch == 10 || ch == 13) {
+            if (!selected) new_project();
+            else handle_key(shortcuts[selected]);
+            return;
+        }
+    }
+}
+
 static int handle_key(int8_t c) {
     int l = line_of(cur), col = cur - ls[l];
     int cut = 0;
@@ -800,13 +957,18 @@ static int handle_key(int8_t c) {
         if (!may_discard()) break;
         char name[128] = "";
         if (prompt("Open: ", name, sizeof(name)) && name[0]) {
-            load(name);
+            if (is_project(name)) { if (!open_project(name)) break; }
+            else load(name);
             panel_open = 0; out_nl = 0; ndiags = 0; err_line = -1; built_gen = 0xFFFFFFFFu;
         }
         break;
     }
+    case KOS_KEY_F4: action_menu(); break;
     case KOS_KEY_F5: compile(); break;
-    case KOS_KEY_F6: prompt("Arguments for F9: ", run_args, sizeof(run_args)); break;
+    case KOS_KEY_F6:
+        if (project_manifest[0]) say("Project arguments come from run.arg in the .kcc file", AT_MSG);
+        else prompt("Arguments for F9: ", run_args, sizeof(run_args));
+        break;
     case KOS_KEY_F8: next_diag(); break;
     case KOS_KEY_F9: run_program(); break;
     case 6 /* Ctrl+F */:
@@ -850,10 +1012,13 @@ int main(void) {
     int32_t argc = kos_sys_table()->get_argc ? kos_sys_table()->get_argc() : 0;
     const int8_t* arg = (argc > 1 && kos_sys_table()->get_arg) ? kos_sys_table()->get_arg(1) : 0;
     if (arg && (arg[0] == '-' && (arg[1] == 'h' || arg[1] == '-'))) {
-        kos_puts((const int8_t*)"Usage: ide [FILE.c]\n  Edit, compile (F5) and run (F9) C programs. F1 inside shows the keys.\n");
+        kos_puts((const int8_t*)"Usage: ide [FILE.c | PROJECT.kcc]\n  Edit, compile (F5) and run (F9) C programs. F1 inside shows the keys.\n");
         return 0;
     }
-    if (arg) load((const char*)arg);
+    if (arg) {
+        if (is_project((const char*)arg)) open_project((const char*)arg);
+        else load((const char*)arg);
+    }
     else set_text("", 0);
     if (!arg) {
         static const char kTemplate[] =

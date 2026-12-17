@@ -1,10 +1,9 @@
 #pragma once
 #include <ui/kcc_project.hpp>
+#include <kos/kcc_project.h>
 
 namespace kos::ui::kcc_scaffold {
-    struct Settings {
-        char name[64], author[64], parent[kcc_project::kPathSize], output[64];
-    };
+    using Settings = kos_kcc_project_settings_t;
 
     // Validates build paths and creates main.c/project.kcc without replacing
     // an existing directory. Returns nullptr on success.
