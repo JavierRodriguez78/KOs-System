@@ -71,6 +71,8 @@ namespace kos {
             // Rename or move a file or directory. Default: unsupported (-1).
             // Paths are absolute and normalized by caller.
             virtual int32_t Rename(const int8_t* src, const int8_t* dst) { (void)src; (void)dst; return -1; }
+            virtual bool CanPublishDirectory() const { return false; }
+
             // Delete a regular file and free its clusters. Default: unsupported (-1).
             virtual int32_t Remove(const int8_t* path) { (void)path; return -1; }
             // Enumerate directory entries. Calls callback for each entry.
@@ -123,6 +125,10 @@ namespace kos {
         };
         // Mounts `fs` behind the lock as g_fs_ptr
         void SetMountedFilesystem(Filesystem* fs);
+        // Compound desktop operations share the mount's normal filesystem lock.
+        // The callback must not hold any other filesystem lock.
+        int32_t WithMountedFilesystem(int32_t (*work)(Filesystem&, void*), void* context);
+
         // ...existing code...
     }
 }
