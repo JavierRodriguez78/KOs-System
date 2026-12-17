@@ -1,4 +1,5 @@
 #include <process/thread.h>
+#include <arch/x86/memory/tss.hpp>
 #include <process/scheduler.hpp>
 #include <memory/heap.hpp>
 #include <lib/string.hpp>
@@ -75,7 +76,16 @@ void Thread::SetName(const char* new_name) {
 
 void Thread::Cleanup() {
     FreeStack();
+    kos::arch::x86::tss::FreeEntryStack(entry_stack_top_);
+    entry_stack_top_ = 0;
     state = TASK_TERMINATED;
+}
+
+bool Thread::PrepareEntryStack() {
+    if (entry_stack_top_) return true;
+    if (on_cpu) return false;
+    entry_stack_top_ = kos::arch::x86::tss::AllocateEntryStack();
+    return entry_stack_top_ != 0;
 }
 
 bool Thread::AllocateStack(uint32_t size) {

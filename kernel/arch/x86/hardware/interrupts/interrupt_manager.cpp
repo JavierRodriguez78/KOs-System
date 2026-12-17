@@ -38,6 +38,9 @@ extern "C" {
     void irq_0x31();
     void vec_0x40();
     void vec_0x41();
+#ifdef KOS_RING3_TSS_TEST
+    void kos_tss_probe_gate();
+#endif
 }
 
 
@@ -123,6 +126,10 @@ InterruptManager::InterruptManager(uint16_t hardwareInterruptOffset, GlobalDescr
     SetInterruptDescriptorTableEntry(kos::arch::x86::smp::kLapicTimerVector, CodeSegment, &vec_0x40, 0, IDT_INTERRUPT_GATE);
     // Wake-up IPI between processors (a thread waits for the target CPU).
     SetInterruptDescriptorTableEntry(kos::arch::x86::smp::kWakeVector, CodeSegment, &vec_0x41, 0, IDT_INTERRUPT_GATE);
+#ifdef KOS_RING3_TSS_TEST
+    // Dedicated fixture, not present as a DPL3 gate in normal builds.
+    SetInterruptDescriptorTableEntry(0x80, CodeSegment, &kos_tss_probe_gate, 3, IDT_INTERRUPT_GATE);
+#endif
 
     programmableInterruptControllerMasterCommandPort.Write(PIC_ICW1_INIT_WITH_ICW4);
     programmableInterruptControllerSlaveCommandPort.Write(PIC_ICW1_INIT_WITH_ICW4);

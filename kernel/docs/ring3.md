@@ -135,3 +135,32 @@ Este contrato separa el primer ELF aislado (#106) de la migración de aplicacion
   permisos PDE/PTE, propagación supervisor, aislamiento de frames,
   rollback tras fallos de asignación, liberación y arranque del kernel.
   No entra en Ring 3 ni certifica hardware físico.
+
+## Estado de #100: selectores y pila de entrada de cada CPU
+
+La GDT mantiene los selectores de código y datos de kernel y los hace planos
+en la tabla activa del SMP. Añade CS/DS de usuario (0x23/0x2B), conserva GS
+por CPU y reserva un descriptor TSS32 independiente para cada CPU. El BSP y
+cada AP cargan TR antes de admitir el uso del procesador. El TSS solo sirve
+para seleccionar SS0/ESP0; no se usa el cambio de tarea por hardware. El
+offset del mapa de E/S cae fuera del límite del TSS: con IOPL 0 no se
+conceden permisos de acceso a puertos.
+
+El hilo que vaya a retornar a CPL 3 debe preparar su pila privilegiada antes
+de hacerse ejecutable. Cada hilo que opta tiene 16 KiB supervisor y una
+página no presente debajo. Se usa una ventana dedicada desde 0xD7800000,
+entre el heap y las ventanas MMIO documentadas. El planificador actualiza
+ESP0 en la CPU local con IRQs desactivadas y limpia el valor para hilos de
+kernel o cuando no hay un hilo activo. La liberación queda ligada al ciclo
+de vida del hilo, después de que ya no se esté ejecutando en su pila. Un hilo
+sin pila preparada no es apto para retornar a usuario (#101).
+
+Prueba: configurar con `cmake -S . -B build-tss -DKOS_RING3_TSS_TEST=ON`
+y ejecutar `cmake --build build-tss --target ring3-tss-test`. Cada CPU
+comprueba GDTR/TR, el descriptor ocupado y el límite de E/S. En la ISO de
+prueba hace una entrada controlada desde CPL 3 para dos pilas distintas:
+el frame de hardware de cinco palabras debe quedar en la dirección exacta
+dada por ESP0, con CS/SS de usuario e IOPL 0. Se comprueban las guardas y el
+arranque completo con 1 y 4 vCPU. La puerta de prueba no se compila en una
+ISO normal. El soporte de imágenes ELF y el retorno general del planificador
+siguen reservados a las entregas posteriores.
