@@ -35,6 +35,7 @@ namespace kos {
             int32_t WriteFileMode(const int8_t* path, const uint8_t* data, uint32_t len, bool append) override;
             // Rename in place (files/directories) or move a file to another directory; never overwrite.
             virtual int32_t Rename(const int8_t* src, const int8_t* dst) override;
+    bool CanPublishDirectory() const override { return true; }
             // Delete a file or empty directory and free its clusters. -2 means not empty.
             virtual int32_t Remove(const int8_t* path) override;
 

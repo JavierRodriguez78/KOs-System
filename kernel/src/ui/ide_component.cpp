@@ -8,6 +8,8 @@
 
 #include <ui/ide_component.hpp>
 #include <ui/kcc_project.hpp>
+#include <ui/kcc_scaffold.hpp>
+#include <kos/context_menu.h>
 #include <ui/kcc_diagnostic.hpp>
 #include <ui/file_browser_names.hpp>
 #ifdef KOS_VFAT_READ_TEST
@@ -15,6 +17,7 @@
 #endif
 #include <ui/kcc_tree.hpp>
 #include <ui/framework.hpp>
+#include <ui/input.hpp>
 #include <ui/window_registry.hpp>
 #include <ui/theme.hpp>
 #include <input/event_queue.hpp>
@@ -367,7 +370,26 @@ bool colour_line(const char* s, int n, bool in_comment, bool colour) {
 // ------------------------------------------------------------------ prompts
 
 enum class Prompt : uint8_t { None, Open, SaveAs, Find, GotoLine, Args, Discard };
-enum class Pending : uint8_t { None, New, OpenPath, ProjectDocument, Diagnostic, Run };
+enum class Pending : uint8_t { None, New, CreateProject, OpenPath, ProjectDocument, Diagnostic, Run };
+void open_project_setup(bool reset = true);
+void create_project();
+uint32_t g_setup_win = 0;
+kcc_scaffold::Settings g_setup{};
+uint32_t g_setup_field = 0;
+bool g_setup_replace = true;
+const char* g_setup_error = nullptr;
+kos_context_menu_t g_context{};
+bool g_context_tree = false, g_context_left = false;
+
+class ProjectSetup final : public BaseSystemComponent {
+public:
+    ProjectSetup() : BaseSystemComponent("Project setup") {}
+    void Bind(uint32_t id) { BindWindow(id); }
+    void Render() override;
+    bool OnInputEvent(const input::InputEvent& ev) override;
+    bool OnCloseRequested() override;
+};
+ProjectSetup g_setup_ui;
 Prompt g_prompt = Prompt::None;
 char g_input[128];
 uint32_t g_input_overflow = 0;
@@ -710,6 +732,7 @@ void do_pending() {
     g_pending = Pending::None;
     switch (p) {
         case Pending::New: new_document(); break;
+        case Pending::CreateProject: create_project(); break;
         case Pending::OpenPath: load_path(g_pending_path); break;
         case Pending::ProjectDocument: load_project_text(g_pending_path); break;
         case Pending::Diagnostic: jump_to_diag(g_pending_diag); break;
@@ -725,6 +748,155 @@ void guarded(Pending p, const char* path = nullptr) {
     if (path) scopy(g_pending_path, sizeof(g_pending_path), path);
     if (g_mod) start_prompt(Prompt::Discard);
     else do_pending();
+}
+
+// New is a real transient window. Cancel, Escape and the title-bar X
+// never touch disk or the current editor buffer.
+void close_project_setup() {
+    if (!g_setup_win) return;
+    const auto id = g_setup_win;
+    g_setup_win = 0;
+    WindowRegistry::Instance().UnregisterComponent(id);
+    CloseWindow(id);
+    g_setup_ui.Bind(0);
+    SetFocusedWindow(g_win);
+    invalidate();
+}
+
+void open_project_setup(bool reset) {
+    if (build_state() != 0) { say("Wait for the current build to finish", kErrText); return; }
+    if (g_setup_win) { BringToFront(g_setup_win); SetFocusedWindow(g_setup_win); return; }
+    if (reset) {
+        g_setup = {};
+        scopy(g_setup.parent, sizeof(g_setup.parent), "/home");
+        scopy(g_setup.output, sizeof(g_setup.output), "main.elf");
+        g_setup_field = 0;
+        g_setup_replace = true;
+        g_setup_error = nullptr;
+    }
+    kos::gfx::Rect work{};
+    if (!GetWorkArea(work) || work.w < 292 || work.h < 258) {
+        say("Not enough space to open New Project", kErrText); return;
+    }
+    const uint32_t width = work.w < 492 ? work.w : 492;
+    g_setup_win = CreateDialogWindow(g_win, width, 258, kPanelBg, "New Project", WF_Closable);
+    if (!g_setup_win) { say("Could not open New Project", kErrText); return; }
+    g_setup_ui.Bind(g_setup_win);
+    if (!WindowRegistry::Instance().RegisterComponent(&g_setup_ui, g_setup_win)) {
+        close_project_setup();
+        say("Could not register New Project window", kErrText);
+        return;
+    }
+    SetWindowComponent(g_setup_win, &g_setup_ui);
+    BringToFront(g_setup_win);
+    SetFocusedWindow(g_setup_win);
+}
+
+void create_project() {
+    if (build_state() != 0) { say("Wait for the current build to finish", kErrText); return; }
+    char path[kcc_project::kPathSize] = {};
+    if (const char* error = kcc_scaffold::Create(g_setup, path)) {
+        g_setup_error = error;
+        open_project_setup(false);
+        if (!g_setup_win) say(error, kErrText);
+        return;
+    }
+    load_project(path);
+    if (kcc_tree::EqualPath(g_project.path, path)) say("Project created (main.c opened)");
+}
+
+char* setup_value(uint32_t& cap) {
+    switch (g_setup_field) {
+        case 0: cap = sizeof(g_setup.name); return g_setup.name;
+        case 1: cap = sizeof(g_setup.author); return g_setup.author;
+        case 2: cap = sizeof(g_setup.parent); return g_setup.parent;
+        default: cap = sizeof(g_setup.output); return g_setup.output;
+    }
+}
+
+void ProjectSetup::Render() {
+    using kos::gfx::Compositor;
+    kos::gfx::WindowDesc d;
+    if (!GetWindowDesc(g_setup_win, d)) return;
+    const uint32_t x = d.x + 1, y = d.y + TitleBarHeight() + 1;
+    const uint32_t w = d.w - 2;
+    Compositor::FillRect(x, y, w, d.h - TitleBarHeight() - 2, kPanelBg);
+    draw_text(x + 10, y + 7, "Project settings", kText);
+    const char* labels[] = {"Project name / folder", "Author (optional)", "Parent folder", "Executable"};
+    const char* values[] = {g_setup.name, g_setup.author, g_setup.parent, g_setup.output};
+    for (uint32_t i = 0; i < 4; ++i) {
+        const uint32_t row = y + 28 + i * 36;
+        draw_text(x + 10, row, labels[i], theme::kTextSecondary);
+        Compositor::FillRect(x + 9, row + 16, w - 18, 19, g_setup_field == i ? kPanelSel : kBtnBg);
+        const uint32_t chars = (w - 30) / kCharW;
+        const uint32_t len = slen(values[i]);
+        const char* text = values[i] + (len > chars - 1 ? len - (chars - 1) : 0);
+        const uint32_t cursor = draw_text(x + 13, row + 17, text, kText, chars);
+        if (g_setup_field == i) Compositor::FillRect(cursor, row + 18, 2, 14, kCursor);
+    }
+    draw_text(x + 10, y + 176, g_setup_error ? g_setup_error : "Creates project.kcc and main.c",
+              g_setup_error ? kErrText : kMsgText, (w - 20) / kCharW);
+    Compositor::FillRect(x + 10, y + 199, 110, 22, g_setup_field == 4 ? kPanelSel : kBtnBg);
+    Compositor::FillRect(x + 128, y + 199, 100, 22, g_setup_field == 5 ? kPanelSel : kBtnBg);
+    draw_text(x + 18, y + 202, "Create", kText);
+    draw_text(x + 136, y + 202, "Cancel", kText);
+    ClearRedrawFlag();
+}
+
+bool ProjectSetup::OnInputEvent(const input::InputEvent& ev) {
+    if (!g_setup_win) return false;
+    bool submit = false;
+    if (ev.type == input::EventType::KeyPress) {
+        const auto key = static_cast<uint8_t>(ev.key_data.key_code);
+        if (key == 27) { close_project_setup(); return true; }
+        if (key == 9 || key == 0xF4 || key == 0xF3) {
+            g_setup_field = (g_setup_field + (key == 0xF3 ? 5 : 1)) % 6;
+            g_setup_replace = true;
+        } else if (key == 13 || key == 10) {
+            if (g_setup_field == 5) { close_project_setup(); return true; }
+            submit = true;
+        } else if (g_setup_field < 4) {
+            uint32_t cap = 0;
+            char* value = setup_value(cap);
+            const uint32_t n = slen(value);
+            if (key == 8 || key == 127) {
+                if (n) value[n - 1] = 0;
+                g_setup_replace = false;
+            } else if (key == 21) { // Ctrl+U clears the active field.
+                value[0] = 0;
+                g_setup_replace = false;
+            } else if (key >= 32 && key < 127) {
+                const uint32_t pos = g_setup_replace ? 0 : n;
+                if (pos + 1 < cap) { value[pos] = key; value[pos + 1] = 0; }
+                g_setup_replace = false;
+            }
+        }
+    } else if (ev.type == input::EventType::MousePress && ev.mouse_data.changed_button == 1u) {
+        kos::gfx::WindowDesc d;
+        if (!GetWindowDesc(g_setup_win, d)) return false;
+        const int x = ev.mouse_data.x - (int)d.x - 1;
+        const int y = ev.mouse_data.y - (int)d.y - (int)TitleBarHeight() - 1;
+        if (x >= 9 && x < (int)d.w - 11 && y >= 28 && y < 172) {
+            g_setup_field = (y - 28) / 36;
+            g_setup_replace = true;
+        } else if (y >= 199 && y < 221) {
+            if (x >= 10 && x < 120) submit = true;
+            if (x >= 128 && x < 228) { close_project_setup(); return true; }
+        }
+    } else return false;
+    if (submit) {
+        close_project_setup();
+        guarded(Pending::CreateProject);
+    } else {
+        InvalidateContent();
+        InvalidateWindow(g_setup_win);
+    }
+    return true;
+}
+
+bool ProjectSetup::OnCloseRequested() {
+    close_project_setup();
+    return true;
 }
 
 void select_diag(int index) {
@@ -1127,7 +1299,7 @@ bool prompt_key(uint8_t c) {
 
 void button(Btn b) {
     switch (b) {
-        case B_New: guarded(Pending::New); break;
+        case B_New: open_project_setup(); break;
         case B_Open: start_prompt(Prompt::Open); break;
         case B_Save: save_now(); break;
         case B_Compile: start_build(false); break;
@@ -1219,6 +1391,132 @@ void draw_button(uint32_t x, uint32_t y, Btn b) {
     uint32_t tx = draw_text(x + 6, y + 2, kBtnLabel[b], kBtnText);
     if (kBtnShortcut[b][0]) draw_text(tx + kCharW, y + 2, kBtnShortcut[b], kBtnKey);
     g_btn[b] = {x, y, w, h};
+}
+
+static const char* const kEditorMenu[] = {
+    "Save file", "Compile", "Run", "Find", "Cut line", "Paste", "New file (standalone)"
+};
+static const char* const kTreeMenu[] = {
+    "Open / toggle / details", "Copy path", "Refresh project tree", "Compile project", "Run project"
+};
+
+void context_action(int row) {
+    if (g_context_tree) {
+        switch (row) {
+            case 0: tree_activate(g_tree_selected); break;
+            case 1:
+                scopy(g_clip, sizeof(g_clip), g_tree.Get(g_tree_selected).path);
+                g_clip_len = slen(g_clip);
+                g_last_cut = false;
+                say("Path copied (paste in editor with Ctrl+U)");
+                break;
+            case 2:
+                g_tree.Reset(g_project);
+                g_tree_selected = kcc_tree::kRoot;
+                g_tree_top = 0;
+                g_tree_focus = true;
+                say("Project tree refreshed");
+                break;
+            case 3: button(B_Compile); break;
+            case 4: button(B_Run); break;
+        }
+    } else {
+        switch (row) {
+            case 0: button(B_Save); break;
+            case 1: button(B_Compile); break;
+            case 2: button(B_Run); break;
+            case 3: start_prompt(Prompt::Find, g_find); break;
+            case 4: edit_key(11, layout()); break;
+            case 5: edit_key(21, layout()); break;
+            case 6: guarded(Pending::New); break;
+        }
+    }
+}
+
+void draw_context_menu(const Layout& L) {
+    using kos::gfx::Compositor;
+    const auto& m = g_context;
+    const auto* labels = g_context_tree ? kTreeMenu : kEditorMenu;
+    const int x = L.cx + m.x, y = L.cy + m.y, h = m.rows * m.row_height;
+    Compositor::FillRect(x, y, m.width, h, theme::kBorder);
+    Compositor::FillRect(x + 1, y + 1, m.width - 2, h - 2, kPanelBg);
+    for (int i = 0; i < m.rows; ++i) {
+        const int top = y + i * m.row_height;
+        if (i == m.hover) Compositor::FillRect(x + 2, top + 2, m.width - 4, m.row_height - 4, kPanelSel);
+        draw_text(x + 8, top + (m.row_height - 16) / 2, labels[i], kText, (m.width - 16) / kCharW);
+    }
+}
+
+bool context_input(const input::InputEvent& ev, const Layout& L) {
+    using input::EventType;
+    if (!g_context.open && (g_help || g_prompt != Prompt::None)) return false;
+    if (ev.type == EventType::KeyPress && g_context.open) {
+        const uint8_t key = ev.key_data.key_code;
+        if (key == 27) kos_menu_close(&g_context);
+        else if (key == 10 || key == 13) {
+            const int row = g_context.hover;
+            kos_menu_close(&g_context);
+            context_action(row);
+        } else if (key == 0xF3 || key == 0xF4) {
+            const int d = key == 0xF3 ? -1 : 1;
+            const int n = g_context.rows;
+            g_context.hover = g_context.hover < 0 ? (d < 0 ? n - 1 : 0) : (g_context.hover + n + d) % n;
+        }
+        return true;
+    }
+    if (ev.type != EventType::MousePress && ev.type != EventType::MouseRelease &&
+        ev.type != EventType::MouseMove) return false;
+    const int mx = ev.mouse_data.x, my = ev.mouse_data.y;
+    const int x = mx - (int)L.cx, y = my - (int)L.cy;
+    const uint8_t button_bit = ev.mouse_data.changed_button;
+    if (ev.type == EventType::MousePress && button_bit == 2u) {
+        kos_menu_close(&g_context);
+        if (ev.mouse_data.buttons & 1u) return true;
+        if (x < 0 || x >= (int)L.cw || my < (int)L.edY || my >= (int)(L.edY + L.edH))
+            return false;
+        g_context_tree = L.treeW && x < (int)L.treeW;
+        if (g_context_tree) {
+            int rows[kcc_tree::kMaxNodes];
+            const int count = g_tree.Visible(rows);
+            const int row = my < (int)(L.edY + kTreeHeadH) ? -1 :
+                g_tree_top + (my - (int)(L.edY + kTreeHeadH)) / (int)kLineH;
+            g_tree_selected = row >= 0 && row < count ? rows[row] : kcc_tree::kRoot;
+            g_tree_focus = true;
+        } else {
+            g_tree_focus = false;
+            if (mx < (int)L.sbX) {
+                int line = g_top + (my - (int)L.edY) / (int)kLineH;
+                if (line >= g_nl) line = g_nl - 1;
+                const int col = mx < (int)L.textX ? 0 :
+                    g_left + (mx - (int)L.textX + (int)kCharW / 2) / (int)kCharW;
+                goto_line_col(line, col);
+                g_found_len = 0;
+            }
+        }
+        const int rows = g_context_tree ? sizeof(kTreeMenu) / sizeof(*kTreeMenu) :
+                                         sizeof(kEditorMenu) / sizeof(*kEditorMenu);
+        const int row_height = L.ch >= (uint32_t)(22 * rows) ? 22 : 16;
+        if (kos_menu_open(&g_context, x, y, L.cw < 210 ? L.cw : 210,
+                          row_height, rows, L.cw, L.ch)) {
+            BringToFront(g_win);
+            SetFocusedWindow(g_win);
+        }
+        return true;
+    }
+    if (ev.type == EventType::MouseRelease && button_bit == 1u && g_context_left) {
+        g_context_left = false;
+        if (g_context.open) context_action(kos_menu_release(&g_context, x, y));
+        return true;
+    }
+    if (!g_context.open) return false;
+    const int row = kos_menu_item_at(&g_context, x, y);
+    if (ev.type == EventType::MouseMove) g_context.hover = row;
+    if (ev.type == EventType::MousePress && button_bit == 1u) {
+        g_context_left = true;
+        if (row < 0) kos_menu_close(&g_context);
+        else g_context.pressed = g_context.hover = row;
+    }
+    return true;
 }
 
 void draw_help(const Layout& L) {
@@ -1472,12 +1770,18 @@ void IdeComponent::Render() {
     }
 
     if (g_help) draw_help(L);
+    if (g_context.open) draw_context_menu(L);
     ClearRedrawFlag();
 }
 
 bool IdeComponent::OnInputEvent(const input::InputEvent& ev) {
+    if (g_setup_win) {
+        SetFocusedWindow(g_setup_win);
+        return true;
+    }
     Layout L = layout();
     if (!L.ok) return false;
+    if (context_input(ev, L)) { InvalidateContent(); return true; }
     if (ev.type == input::EventType::KeyPress) {
         const uint8_t c = (uint8_t)(ev.key_data.key_code & 0xFFu);
         if (!c) return false;
@@ -1608,6 +1912,11 @@ void Open(const char* path) {
     }
     kos::ui::BringToFront(g_win);
     kos::ui::SetFocusedWindow(g_win);
+    if (g_setup_win) {
+        BringToFront(g_setup_win);
+        SetFocusedWindow(g_setup_win);
+        return;
+    }
     if (path && path[0]) {
         bool same = true;
         for (uint32_t i = 0; path[i] || g_path[i]; ++i) if (lower(path[i]) != lower(g_path[i])) { same = false; break; }
@@ -1618,10 +1927,27 @@ void Open(const char* path) {
 
 void Service() {
     kos::gfx::WindowDesc d;
+    if (g_setup_win && !GetWindowDesc(g_setup_win, d)) close_project_setup();
+    if (g_setup_win && GetFocusedWindow() == g_win) SetFocusedWindow(g_setup_win);
+    if (g_context.open && GetFocusedWindow() != g_win) {
+        kos_menu_close(&g_context);
+        g_context_left = false;
+        invalidate();
+    }
+    if (g_context_left) {
+        int mx, my; uint8_t buttons;
+        kos::ui::GetMouseState(mx, my, buttons);
+        if (!(buttons & 1u)) {
+            g_context_left = false;
+            kos_menu_close(&g_context);
+            invalidate();
+        }
+    }
     if (g_win && !kos::ui::GetWindowDesc(g_win, d)) {   // closed: the text stays for next time
         kos::ui::WindowRegistry::Instance().UnregisterComponent(g_win);
         g_win = 0;
         g_help = false;
+        kos_menu_close(&g_context);
         g_prompt = Prompt::None;
     }
     g_ide.Service();     // a build may finish after the window was closed

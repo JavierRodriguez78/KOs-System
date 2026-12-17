@@ -86,12 +86,20 @@ namespace {
     };
 
     kos::fs::LockedFilesystem s_locked_fs;
+    kos::fs::Filesystem* s_inner_fs = nullptr;
 }
 
 namespace kos { namespace fs {
     void SetMountedFilesystem(Filesystem* fs) {
+        FsGuard g;
+        s_inner_fs = fs;
         s_locked_fs.SetInner(fs);
         g_fs_ptr = fs ? &s_locked_fs : nullptr;
+    }
+
+    int32_t WithMountedFilesystem(int32_t (*work)(Filesystem&, void*), void* context) {
+        FsGuard g;
+        return s_inner_fs && work ? work(*s_inner_fs, context) : -1;
     }
 
     bool LockedFilesystem::Mount() { FsGuard g; return inner_ && inner_->Mount(); }

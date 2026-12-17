@@ -315,3 +315,26 @@ stack and keeps every table in static pools (about 12 MiB of bss).
 `ld -r -b binary` and linked in as `_binary_kcc_rt_c_start/_end`. The examples
 in `disk/home/examples` are copied to `/home/examples` when `disk.img` is
 created.
+
+### Crear un proyecto desde el IDE
+
+**New** abre **New Project**. Indica el nombre de la carpeta/proyecto, el
+autor (opcional), una carpeta existente bajo `/home` y el nombre del
+ejecutable `.elf`. **Create** prepara `project.kcc` y `main.c` en la nueva
+carpeta y abre `main.c` con su árbol. `run.cwd=.` mantiene la ejecución
+en la carpeta del proyecto. El disco debe ser FAT32 y permitir escritura.
+
+**Cancel**, **Esc** y la **X** no crean nada. No se reemplaza una carpeta
+existente; si hay texto sin guardar, el IDE conserva su confirmación al
+crear. El IDE tampoco publica una carpeta incompleta: prepara los dos
+archivos primero y después publica el directorio con un renombrado local.
+
+Clic derecho en el **editor**: guardar, compilar, ejecutar, buscar, cortar
+línea, pegar o abrir un archivo nuevo sin proyecto. Clic derecho en el
+**árbol**: abrir/expandir/ver detalles, copiar la ruta, refrescar, compilar
+o ejecutar el proyecto. Se puede seleccionar con el ratón o con las
+flechas y Enter, y cerrar con Esc.
+
+La prueba `cmake --build build --target ide-project-wizard-test` usa QEMU
+y una copia desechable del disco para comprobar cancelación, colisión,
+persistencia del proyecto y ejecución desde su menú contextual.
