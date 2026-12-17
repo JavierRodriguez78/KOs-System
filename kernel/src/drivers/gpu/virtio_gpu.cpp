@@ -338,6 +338,13 @@ Gpu3dResult VirtioGpuDriver::Submit(uint32_t ctx, const uint32_t* dwords, uint32
     return g_gpu3d.Submit(ctx, dwords, count);
 }
 
+Gpu3dResult VirtioGpuDriver::With3d(Gpu3dResult (*fn)(Gpu3d& gpu, void* arg), void* arg) {
+    Lock3d l;
+    const Gpu3dResult r = fn(g_gpu3d, arg);
+    g_info.contexts_open = g_gpu3d.GetStats().contexts;
+    return r;
+}
+
 Gpu3d::Stats VirtioGpuDriver::ResourceStats() {
     Lock3d l;
     return g_gpu3d.GetStats();

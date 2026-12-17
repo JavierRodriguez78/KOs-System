@@ -156,7 +156,7 @@ void CommandStream::DrawTriangles(uint32_t first_vertex, uint32_t vertex_count) 
 
 namespace {
 
-// Handles of the test's objects
+// Handles of the triangle's objects (each in a context of its own)
 enum : uint32_t { kBlend = 1, kRaster, kDsa, kVs, kFs, kElements, kSurface };
 
 // Position and color go through; the color is interpolated
@@ -283,6 +283,32 @@ void FillVertices(uint8_t* data) {
     }
 }
 
+// Everything a triangle needs but the clear and the draw: state objects,
+// shaders, the target and the vertex buffer (x y z w r g b a, floats)
+constexpr uint32_t kSetupDwords = 256;
+void TriangleState(CommandStream& s, uint32_t color, uint32_t vertices, uint32_t width, uint32_t height) {
+    s.CreateBlend(kBlend);
+    s.Bind(virgl_cmd::OBJ_BLEND, kBlend);
+    s.CreateRasterizer(kRaster);
+    s.Bind(virgl_cmd::OBJ_RASTERIZER, kRaster);
+    s.CreateDsa(kDsa);
+    s.Bind(virgl_cmd::OBJ_DSA, kDsa);
+    s.CreateShader(kVs, virgl_cmd::SHADER_VERTEX, kVertexShader);
+    s.BindShader(kVs, virgl_cmd::SHADER_VERTEX);
+    s.CreateShader(kFs, virgl_cmd::SHADER_FRAGMENT, kFragmentShader);
+    s.BindShader(kFs, virgl_cmd::SHADER_FRAGMENT);
+    const CommandStream::VertexElement elements[2] = {
+        { 0, virgl_hw::FORMAT_R32G32B32A32_FLOAT },
+        { 16, virgl_hw::FORMAT_R32G32B32A32_FLOAT },
+    };
+    s.CreateVertexElements(kElements, elements, 2);
+    s.Bind(virgl_cmd::OBJ_VERTEX_ELEMENTS, kElements);
+    s.CreateSurface(kSurface, color, virgl_hw::FORMAT_B8G8R8A8_UNORM);
+    s.SetFramebuffer(kSurface, 0);
+    s.SetViewport(width, height);
+    s.SetVertexBuffer(vertices, kVertexBytes, 0);
+}
+
 // Set up, clear, check; draw, check. Returns Ok, or names the step
 Gpu3dResult Run(Gpu3d& gpu, uint32_t ctx, DrawReport* out) {
     Gpu3dResult r;
@@ -299,28 +325,9 @@ Gpu3dResult Run(Gpu3d& gpu, uint32_t ctx, DrawReport* out) {
     if (r != Gpu3dResult::Ok) return r;
 
     out->step = "clear";
-    uint32_t buf[256];
-    CommandStream setup(buf, sizeof buf / sizeof buf[0]);
-    setup.CreateBlend(kBlend);
-    setup.Bind(virgl_cmd::OBJ_BLEND, kBlend);
-    setup.CreateRasterizer(kRaster);
-    setup.Bind(virgl_cmd::OBJ_RASTERIZER, kRaster);
-    setup.CreateDsa(kDsa);
-    setup.Bind(virgl_cmd::OBJ_DSA, kDsa);
-    setup.CreateShader(kVs, virgl_cmd::SHADER_VERTEX, kVertexShader);
-    setup.BindShader(kVs, virgl_cmd::SHADER_VERTEX);
-    setup.CreateShader(kFs, virgl_cmd::SHADER_FRAGMENT, kFragmentShader);
-    setup.BindShader(kFs, virgl_cmd::SHADER_FRAGMENT);
-    const CommandStream::VertexElement elements[2] = {
-        { 0, virgl_hw::FORMAT_R32G32B32A32_FLOAT },
-        { 16, virgl_hw::FORMAT_R32G32B32A32_FLOAT },
-    };
-    setup.CreateVertexElements(kElements, elements, 2);
-    setup.Bind(virgl_cmd::OBJ_VERTEX_ELEMENTS, kElements);
-    setup.CreateSurface(kSurface, color, virgl_hw::FORMAT_B8G8R8A8_UNORM);
-    setup.SetFramebuffer(kSurface, 0);
-    setup.SetViewport(kWidth, kHeight);
-    setup.SetVertexBuffer(vertices, kVertexBytes, 0);
+    uint32_t buf[kSetupDwords];
+    CommandStream setup(buf, kSetupDwords);
+    TriangleState(setup, color, vertices, kWidth, kHeight);
     const uint32_t background[4] = { F32(1, 2), F32(0), F32(1, 1), F32(1) };
     setup.ClearColor(background);
     if (setup.Overflowed()) return Gpu3dResult::BadArgs;
@@ -333,7 +340,7 @@ Gpu3dResult Run(Gpu3d& gpu, uint32_t ctx, DrawReport* out) {
     if (!Check(pixels, stride, false, out)) return Gpu3dResult::Mismatch;
 
     out->step = "draw";
-    CommandStream draw(buf, sizeof buf / sizeof buf[0]);
+    CommandStream draw(buf, kSetupDwords);
     draw.DrawTriangles(0, 3);
     r = gpu.Submit(ctx, draw.Data(), draw.Count());
     if (r != Gpu3dResult::Ok) return r;
@@ -376,6 +383,83 @@ bool DrawTest(Gpu3d& gpu, DrawReport* out) {
         out->step = "leak";
     }
     return out->result == Gpu3dResult::Ok;
+}
+
+Gpu3dResult TurningTriangle::Open(Gpu3d& gpu) {
+    draws_ = 0;
+    Gpu3dResult r = gpu.OpenContext("kos-gputri", &ctx_);
+    if (r != Gpu3dResult::Ok) return r;
+    r = gpu.CreateResource(ctx_, ResourceKind::Color, kWidth, kHeight, &color_);
+    if (r == Gpu3dResult::Ok) r = gpu.CreateResource(ctx_, ResourceKind::Vertex, 3 * kVertexBytes, 1, &vertices_);
+    if (r == Gpu3dResult::Ok) {
+        pixels_ = gpu.Data(ctx_, color_);
+        corners_ = gpu.Data(ctx_, vertices_);
+        uint32_t buf[kSetupDwords];
+        CommandStream s(buf, kSetupDwords);
+        TriangleState(s, color_, vertices_, kWidth, kHeight);
+        r = s.Overflowed() ? Gpu3dResult::BadArgs : gpu.Submit(ctx_, s.Data(), s.Count());
+    }
+    if (r != Gpu3dResult::Ok) Close(gpu);
+    return r;
+}
+
+void TurningTriangle::Close(Gpu3d& gpu) {
+    if (ctx_) gpu.CloseContext(ctx_);
+    ctx_ = color_ = vertices_ = 0;
+    pixels_ = corners_ = nullptr;
+}
+
+namespace {
+// Background 16, 24, 40 (of 255), as in cube3d
+constexpr uint32_t kTurningBackground = 0xFF101828u;
+// The corners at 0, 120 and 240 degrees: cosine and sine, 16.16
+constexpr int32_t kCos120 = -32768, kSin120 = 56756;
+} // namespace
+
+Gpu3dResult TurningTriangle::Render(Gpu3d& gpu, int32_t cos, int32_t sin, bool draw) {
+    if (!ctx_) return Gpu3dResult::BadContext;
+    const int32_t c3[3] = { 65536, kCos120, kCos120 }, s3[3] = { 0, kSin120, -kSin120 };
+    uint32_t* v = (uint32_t*)corners_;
+    for (int i = 0; i < 3; ++i) {
+        const int32_t c = (int32_t)(((int64_t)cos * c3[i] - (int64_t)sin * s3[i]) >> 16);
+        const int32_t s = (int32_t)(((int64_t)sin * c3[i] + (int64_t)cos * s3[i]) >> 16);
+        // 96 pixels from the center: 0.8 of half the height, 0.6 of half the width
+        *v++ = F32(c * 3 / 5, 16);
+        *v++ = F32(s * 4 / 5, 16);
+        *v++ = 0;
+        *v++ = F32(1);
+        for (int k = 0; k < 3; ++k) *v++ = F32(k == i ? 1 : 0);
+        *v++ = F32(1);
+    }
+    Gpu3dResult r = gpu.Upload(ctx_, vertices_);
+    if (r != Gpu3dResult::Ok) return r;
+    uint32_t buf[32];
+    CommandStream s(buf, 32);
+    const uint32_t background[4] = { F32(1, 4), F32(3, 5), F32(5, 5), F32(1) };
+    s.ClearColor(background);
+    if (draw) s.DrawTriangles(0, 3);
+    r = gpu.Submit(ctx_, s.Data(), s.Count());
+    if (r != Gpu3dResult::Ok) return r;
+    if (draw) ++draws_;
+    return gpu.Fence(ctx_);
+}
+
+Gpu3dResult TurningTriangle::ReadBack(Gpu3d& gpu) {
+    if (!ctx_) return Gpu3dResult::BadContext;
+    return gpu.Download(ctx_, color_);
+}
+
+TurningTriangle::Seen TurningTriangle::Look(bool triangle) const {
+    Seen seen = { 0, 0, false };
+    if (!pixels_) return seen;
+    for (uint32_t i = 0; i < kReadBackBytes; i += 4) {
+        if (!Near(Pixel(pixels_ + i), kTurningBackground)) ++seen.pixels;
+    }
+    seen.center = Pixel(pixels_ + (kHeight / 2 * kWidth + kWidth / 2) * 4);
+    if (!triangle) { seen.right = seen.pixels == 0; return seen; }
+    const uint32_t slack = kArea * 3 / 100;
+    seen.right = seen.pixels >= kArea - slack && seen.pixels <= kArea + slack && Near(seen.center, 0xFF555555u);
+    return seen;
 }
 
 }}}} // namespace kos::drivers::gpu::virtio_gpu

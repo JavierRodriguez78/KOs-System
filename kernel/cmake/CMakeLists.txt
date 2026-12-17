@@ -238,7 +238,7 @@ add_custom_target(ogg_tests
     COMMENT "Building and running the Ogg Vorbis decoder host tests"
     VERBATIM)
 # The VirtIO PCI transport and split virtqueues (#45), the VirGL probe (#46),
-# VirGL resources, transfers and fences (#47), drawing (#48): simulated devices
+# VirGL resources, transfers and fences (#47), drawing (#48, #49): simulated devices
 add_custom_target(virtio_tests
     COMMAND c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/virtio/test_virtio_pci.cpp
             ${KOS_ROOT_DIR}/src/drivers/virtio/virtio_pci.cpp -o ${CMAKE_BINARY_DIR}/virtio_test_pci
