@@ -14,7 +14,7 @@ from vfat_shell_test import host, until
 
 FOLDER = "::/Carpeta de edición"
 FIRST = "Mismo prefijo con espacios archivo uno.txt"
-SECOND = "Mismo prefijo con espacios archivo dos.txt"
+SECOND = "Mismo prefijo con espacios archivo dos.C"
 DEEP = "Directorio con ruta de prueba " + "x" * 140
 
 
@@ -31,7 +31,7 @@ def prepare(work, image):
     desktop.write_text("[Desktop Entry]\nName=File Browser\nExec=builtin:files\nX-KOS-Autostart=true\n")
     host("mcopy", "-i", image, desktop, "::/USR/SHARE/DESKTOP/")
     payload = work / "payload"
-    for filename, body in ((FIRST, b"AAAA\n"), (SECOND, b"BBBB\n")):
+    for filename, body in ((FIRST, b"AAAA\n"), (SECOND, b"BBBB\n"), ("Archivo vacío.txt", b""), ("No editable.bin", b"\x00\x80")):
         payload.write_bytes(body)
         host("mcopy", "-i", image, payload, FOLDER + "/" + filename)
 
@@ -93,6 +93,11 @@ def run(iso, work):
         raise RuntimeError("Second file modified")
     if "Más profundo" not in host("mdir", "-i", image, FOLDER + "/" + DEEP).decode(errors="replace"):
         raise RuntimeError("The folder in the long absolute path was not persisted")
+    dest = FOLDER + "/Sección nueva/"
+    if host("mtype", "-i", image, dest + SECOND) != b"BBBB\n":
+        raise RuntimeError("Copy did not preserve the file's bytes")
+    if host("mtype", "-i", image, dest + "Archivo vacío.txt") != b"":
+        raise RuntimeError("Empty file was not preserved")
     host("fsck.fat", "-n", image)
     print("VFAT Explorer: PASS (UI events, IDE, mutations and clean FAT32)")
 

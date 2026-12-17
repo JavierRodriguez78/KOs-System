@@ -18,7 +18,7 @@ inline void RunVfatExplorerProbe(FileBrowserComponent& b) {
     namespace names = file_browser_names;
     const char* folder = "Carpeta de edici\u00f3n";
     const char* a = "Mismo prefijo con espacios archivo uno.txt";
-    const char* c = "Mismo prefijo con espacios archivo dos.txt";
+    const char* c = "Mismo prefijo con espacios archivo dos.C";
     auto check = [](bool ok, const char* what) {
         if (!ok) {
             kos::lib::serial_write("vfat-explorer: FAIL ");
@@ -27,14 +27,29 @@ inline void RunVfatExplorerProbe(FileBrowserComponent& b) {
         }
         return ok;
     };
-    auto click = [&](kos::gfx::Rect r) {
+    auto send_mouse = [&](kos::gfx::Rect r, unsigned button, input::EventType type) {
         if (!r.w || !r.h) return false;
         input::InputEvent e{};
-        e.type = input::EventType::MousePress;
+        e.type = type;
         e.mouse_data.x = r.x + 1;
         e.mouse_data.y = r.y + r.h / 2;
-        e.mouse_data.buttons = 1; e.mouse_data.changed_button = 1;
+        e.mouse_data.buttons = type == input::EventType::MousePress ? button : 0;
+        e.mouse_data.changed_button = button;
         return b.OnInputEvent(e);
+    };
+    auto click = [&](kos::gfx::Rect r) {
+        const bool ok = send_mouse(r, 1, input::EventType::MousePress);
+        send_mouse(r, 1, input::EventType::MouseRelease);
+        return ok;
+    };
+    auto menu = [&](kos::gfx::Rect r, FileBrowserComponent::Menu item) {
+        if (!send_mouse(r, 2, input::EventType::MousePress) || !b.menu_.open) return false;
+        send_mouse(r, 2, input::EventType::MouseRelease);
+        b.Render();
+        const uint32_t height = b.menu_.row_height;
+        return click({b.client_.x + static_cast<uint32_t>(b.menu_.x),
+                      b.client_.y + static_cast<uint32_t>(b.menu_.y) + static_cast<unsigned>(item) * height,
+                      static_cast<uint32_t>(b.menu_.width), height});
     };
     auto key = [&](unsigned k) {
         input::InputEvent e{};
@@ -55,8 +70,14 @@ inline void RunVfatExplorerProbe(FileBrowserComponent& b) {
     if (!check(names::Equal(b.current_path_, "/Carpeta de edici\u00f3n"), "full path")) return;
     const auto second = row(c);
     // The real browser event opens the IDE; inspect the loaded file, not just its row.
-    if (!check(click(second) && click(second), "open second file with same visible prefix") ||
-        !check(ide::ProbeDocument("/Carpeta de edici\u00f3n/Mismo prefijo con espacios archivo dos.txt", 'B'),
+    if (!check(click(second), "select editable .C file") ||
+        !check(!ide::ProbeDocument("/Carpeta de edici\u00f3n/Mismo prefijo con espacios archivo dos.C", 'B'),
+               "single click only selects") ||
+        !check((b.last_click_ms_ -= 451u, click(second)), "slow click still selects") ||
+        !check(!ide::ProbeDocument("/Carpeta de edici\u00f3n/Mismo prefijo con espacios archivo dos.C", 'B'),
+               "slow clicks are not a double-click") ||
+        !check(click(second), "double-click editable .C file with same visible prefix") ||
+        !check(ide::ProbeDocument("/Carpeta de edici\u00f3n/Mismo prefijo con espacios archivo dos.C", 'B'),
                "IDE loaded the exact file and payload")) return;
     BringToFront(b.GetWindowId());
     SetFocusedWindow(b.GetWindowId());
@@ -66,6 +87,41 @@ inline void RunVfatExplorerProbe(FileBrowserComponent& b) {
     key('\n');
     if (!check(fs->DirExists("/Carpeta de edici\u00f3n/Secci\u00f3n nueva"), "folder created with accent")) return;
     b.Render();
+    using Menu = FileBrowserComponent::Menu;
+    if (!check(menu(row("No editable.bin"), Menu::Open) &&
+               ide::ProbeDocument("/Carpeta de edici\u00f3n/Mismo prefijo con espacios archivo dos.C", 'B'),
+               "opening non-editable data from menu is disabled")) return;
+    if (!check(menu(row(c), Menu::Copy) && b.has_copy_, "copy editable file via context menu")) return;
+    if (!check(click(row("Secci\u00f3n nueva")) && click(row("Secci\u00f3n nueva")), "open destination folder")) return;
+    b.Render();
+    auto blank = [&]() {
+        auto r = b.list_area_;
+        r.y += r.h > 4 ? r.h - 4 : 0; r.h = 3;
+        return r;
+    };
+    const char* copied = "/Carpeta de edici\u00f3n/Secci\u00f3n nueva/Mismo prefijo con espacios archivo dos.C";
+    uint8_t bytes[8]{};
+    if (!check(menu(blank(), Menu::Paste), "paste via background menu") ||
+        !check(fs->ReadFile(copied, bytes, sizeof(bytes)) == 5 && bytes[0] == 'B', "copy bytes persisted")) return;
+    b.Render();
+    if (!check(menu(blank(), Menu::Paste) && names::Equal(b.status_, "Name already exists; nothing overwritten"),
+               "second paste refuses overwrite")) return;
+    b.Render();
+    if (!check(menu(row(c), Menu::Open) && ide::ProbeDocument(copied, 'B'), "Edit in IDE opens copied file")) return;
+    BringToFront(b.GetWindowId());
+    SetFocusedWindow(b.GetWindowId());
+    b.Render();
+    if (!check(click(b.up_btn_), "back to source")) return;
+    b.Render();
+    if (!check(menu(row("Archivo vac\u00edo.txt"), Menu::Copy), "copy empty file")) return;
+    if (!check(click(row("Secci\u00f3n nueva")) && click(row("Secci\u00f3n nueva")), "open destination again")) return;
+    b.Render();
+    if (!check(menu(blank(), Menu::Paste) &&
+               fs->ReadFile("/Carpeta de edici\u00f3n/Secci\u00f3n nueva/Archivo vac\u00edo.txt", bytes, sizeof(bytes)) == 0,
+               "paste empty file")) return;
+    b.Render();
+    if (!check(click(b.up_btn_), "return to source again")) return;
+    b.Render();
     if (!check(click(row(a)) && click(b.action_btns_[1]), "rename first file")) return;
     key(21);
     type("Texto renombrado \\u{F1}.txt");
@@ -73,14 +129,28 @@ inline void RunVfatExplorerProbe(FileBrowserComponent& b) {
     uint8_t data = 0;
     if (!check(fs->ReadFile("/Carpeta de edici\u00f3n/Texto renombrado \u00f1.txt", &data, 1) == 1 && data == 'A',
                "renamed the first file") ||
-        !check(fs->ReadFile("/Carpeta de edici\u00f3n/Mismo prefijo con espacios archivo dos.txt", &data, 1) == 1 && data == 'B',
+        !check(fs->ReadFile("/Carpeta de edici\u00f3n/Mismo prefijo con espacios archivo dos.C", &data, 1) == 1 && data == 'B',
                "left second file untouched")) return;
     b.Render();
-    if (!check(click(row("Texto renombrado \u00f1.txt")) && click(b.action_btns_[2]), "prepare deletion")) return;
+    if (!check(menu(row("Texto renombrado \u00f1.txt"), Menu::Delete), "context menu prepares deletion")) return;
+    b.Render();
+    if (!check(b.cancel_btn_.w && b.delete_btn_.w, "confirmation has two buttons")) return;
     key('\n'); // Never delete on an accidental Enter.
-    if (!check(fs->ReadFile("/Carpeta de edici\u00f3n/Texto renombrado \u00f1.txt", &data, 1) == 1, "Enter did not delete")) return;
-    key('y');
-    if (!check(fs->ReadFile("/Carpeta de edici\u00f3n/Texto renombrado \u00f1.txt", &data, 1) < 0, "confirmed deletion")) return;
+    if (!check(click(b.cancel_btn_) &&
+               fs->ReadFile("/Carpeta de edici\u00f3n/Texto renombrado \u00f1.txt", &data, 1) == 1,
+               "Enter and Cancel did not delete")) return;
+    b.Render();
+    if (!check(click(row("Texto renombrado \u00f1.txt")) && key(0xf9), "Delete key requests confirmation")) return;
+    b.Render();
+    key(27u);
+    if (!check(fs->ReadFile("/Carpeta de edici\u00f3n/Texto renombrado \u00f1.txt", &data, 1) == 1,
+               "Escape did not delete")) return;
+    b.Render();
+    if (!check(menu(row("Texto renombrado \u00f1.txt"), Menu::Delete), "reopen confirmation")) return;
+    b.Render();
+    if (!check(click(b.delete_btn_) &&
+               fs->ReadFile("/Carpeta de edici\u00f3n/Texto renombrado \u00f1.txt", &data, 1) < 0,
+               "explicit Delete button removes file")) return;
     b.Render();
     char deep[180] = "Directorio con ruta de prueba ";
     unsigned len = names::Length(deep);
