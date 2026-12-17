@@ -10,6 +10,11 @@
 #   make docker-run PERSIST=1      Keep the data disk in a Docker volume between runs
 #   make docker-run CPUS=8         Processors for the guest (default 4, max 16)
 #   make docker-run VGA=std        Plain VGA instead of the VMware SVGA GPU backend
+#   make docker-run GPU=off        No 3D. The default, GPU=auto, adds a virtio-gpu with VirGL
+#                                  drawn by the host's GPU when Docker can reach one
+#                                  (Windows GPU through WSL, /dev/dri on Linux); see
+#                                  gpuinfo and gputri in the KOs shell
+#   make docker-run GPU=soft       3D drawn by the host's CPU (llvmpipe), to compare
 #   make docker-run KVM=1          Use /dev/kvm (experimental: boot hangs in e1000 today)
 #   make docker-run NET=tap        Routed NAT instead of QEMU user-mode networking, so
 #                                  traceroute shows real hops (needs NET_ADMIN + /dev/net/tun)
@@ -38,6 +43,7 @@ MEM         ?= 512
 CPUS        ?= 4
 PERSIST     ?= 0
 KVM         ?= 0
+GPU         ?= auto
 NET         ?= user
 VOLUME      ?= kos-data
 AUDIO       ?= auto
@@ -87,6 +93,36 @@ ifneq ($(AUDIO_TEST),)
 RUN_OPTS += -e KOS_AUDIO_TEST=$(AUDIO_TEST)
 endif
 
+# 3D: a virtio-gpu with VirGL next to the normal display (VGA=...), drawn by
+#   GPU=d3d12  the Windows GPU, from WSL: /dev/dxg and Windows' D3D12 libraries
+#   GPU=dri    a Linux GPU with a Mesa driver, through /dev/dri
+#   GPU=soft   the host's CPU (llvmpipe); QEMU still needs a /dev/dri render node
+#   GPU=off    no virtio-gpu
+# GPU=auto takes the first of d3d12 and dri the host has, else off. If it then
+# does not work in the container, KOs starts without 3D and the log says so.
+RENDER_NODE := $(firstword $(wildcard /dev/dri/renderD*))
+WSL_D3D12   := $(and $(wildcard /dev/dxg),$(wildcard /usr/lib/wsl/lib/libd3d12.so))
+ifeq ($(GPU),auto)
+RUN_OPTS += -e KOS_GPU_OPTIONAL=1
+override GPU := $(if $(RENDER_NODE),$(if $(WSL_D3D12),d3d12,dri),off)
+endif
+ifeq ($(filter $(GPU),d3d12 dri soft off),)
+$(error GPU=$(GPU): use auto, d3d12, dri, soft or off)
+endif
+RUN_OPTS += -e KOS_GPU=$(GPU)
+ifneq ($(GPU),off)
+ifeq ($(RENDER_NODE),)
+$(error GPU=$(GPU): no render node (/dev/dri/renderD*) on this host)
+endif
+RUN_OPTS += --device /dev/dri
+endif
+ifeq ($(GPU),d3d12)
+ifeq ($(WSL_D3D12),)
+$(error GPU=d3d12: needs WSL with /dev/dxg and /usr/lib/wsl/lib/libd3d12.so)
+endif
+RUN_OPTS += --device /dev/dxg -v /usr/lib/wsl:/usr/lib/wsl:ro
+endif
+
 # QEMU runs with TCG like the project's qemu targets; KVM is opt-in.
 ifeq ($(KVM),1)
 RUN_OPTS += --device /dev/kvm -e KOS_ACCEL=kvm
@@ -95,7 +131,7 @@ endif
 .PHONY: docker-build docker-run docker-stop docker-logs docker-restart docker-reset docker-help
 
 docker-help:
-	@sed -n '3,26p' Makefile
+	@sed -n '3,33p' Makefile
 
 docker-build:
 	$(DOCKER) build -f docker/Dockerfile -t $(IMAGE) .
@@ -106,6 +142,7 @@ docker-run:
 	@echo "KOs is booting (~40 s). Open:"
 	@echo "  http://localhost:$(NOVNC_PORT)/vnc.html?autoconnect=1&resize=scale"
 	@echo "or a VNC client on localhost:$(VNC_PORT). Login: root / root"
+	@echo "3D: $(GPU)$(if $(filter off,$(GPU)),, (type gpuinfo or gputri in the KOs shell))"
 	@echo "Audio: $(AUDIO)$(if $(filter pa,$(AUDIO)), (through $(PULSE_SOCKET)),)"
 
 docker-stop:

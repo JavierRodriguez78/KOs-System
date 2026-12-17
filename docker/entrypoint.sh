@@ -2,6 +2,12 @@
 # Boot KOs in QEMU inside the container.
 #
 #   KOS_VGA    vmware (GPU backend, default) | std
+#   KOS_GPU    off (default) | d3d12 | dri | soft: adds a virtio-gpu with VirGL
+#              next to KOS_VGA. d3d12: drawn by the Windows GPU through WSL (needs
+#              /dev/dxg, /usr/lib/wsl and a /dev/dri render node); dri: by a Mesa
+#              driver on /dev/dri; soft: by the CPU (llvmpipe, also needs /dev/dri).
+#              `make docker-run` passes what each one needs
+#   KOS_GPU_OPTIONAL  1: if that 3D does not work, go on without it
 #   KOS_MEM    guest RAM in MB (default 512)
 #   KOS_CPUS   processors for the guest (default 4, 1-16; KOs uses all of them)
 #   KOS_ACCEL  tcg (default, what the project's qemu targets use) | kvm | auto
@@ -93,6 +99,37 @@ if [ -n "${KOS_AUDIO_TEST:-}" ]; then
     echo "[kos] audio self-test: ${KOS_AUDIO_TEST}"
 fi
 
+# 3D. QEMU draws VirGL with EGL on a render node; VNC still shows the screen.
+display="-display vnc=0.0.0.0:0"
+gpu="${KOS_GPU:-off}"
+case "$gpu" in
+    off) ;;
+    d3d12)
+        export GALLIUM_DRIVER=d3d12
+        export LD_LIBRARY_PATH="/usr/lib/wsl/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ;;
+    dri) ;;
+    soft)
+        export LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe ;;
+    *)
+        echo "[kos] unknown KOS_GPU=$gpu (off, d3d12, dri or soft)" >&2
+        exit 2 ;;
+esac
+if [ "$gpu" != off ]; then
+    # Start QEMU once with nothing but the 3D device: it quits at once if it can
+    if echo quit | timeout 20 qemu-system-i386 -nodefaults -S -machine pc -display egl-headless \
+            -device virtio-gpu-gl-pci -monitor stdio >/tmp/gpu-check.log 2>&1; then
+        display="-display egl-headless -vnc 0.0.0.0:0"
+        set -- -device virtio-gpu-gl-pci "$@"
+        echo "[kos] GPU=$gpu (virtio-gpu with VirGL; the log below names the host renderer)"
+    else
+        echo "[kos] GPU=$gpu does not work here:" >&2
+        sed 's/^/[kos]   /' /tmp/gpu-check.log >&2
+        [ "${KOS_GPU_OPTIONAL:-0}" = 1 ] || exit 2
+        unset GALLIUM_DRIVER LIBGL_ALWAYS_SOFTWARE
+        echo "[kos] starting without 3D" >&2
+    fi
+fi
+
 # noVNC (browser) -> websockify -> QEMU VNC on 5900
 websockify --web /usr/share/novnc 6080 localhost:5900 >/tmp/websockify.log 2>&1 &
 
@@ -101,12 +138,13 @@ echo "[kos] Browser: http://localhost:6080/vnc.html?autoconnect=1&resize=scale"
 echo "[kos] VNC client: localhost:5900"
 echo "[kos] Serial console follows (docker logs)"
 
+# shellcheck disable=SC2086  # $display is several words
 exec qemu-system-i386 \
     -boot d -cdrom /opt/kos/mykernel.iso \
     -drive file=/data/disk.img,format=raw,if=ide,index=0 \
     -m "${KOS_MEM:-512}" -smp "${KOS_CPUS:-4}" -accel "$accel" \
     -vga "${KOS_VGA:-vmware}" -machine usb=off \
-    -display vnc=0.0.0.0:0 \
+    $display \
     -serial stdio \
     -device e1000,netdev=net0 \
     "$@"

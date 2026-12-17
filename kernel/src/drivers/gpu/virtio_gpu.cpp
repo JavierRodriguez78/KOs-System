@@ -31,6 +31,9 @@ constexpr uint32_t PCI_CMD_BUS_MASTER = 0x0004;
 constexpr uint32_t PCI_CMD_INTX_DISABLE = 0x0400;     // completions are polled
 
 constexpr uint32_t kCommandTimeoutUs = 500000;
+// The first command also waits for QEMU to start its 3D renderer: 0.4 s seen
+// with the host's GPU behind D3D12
+constexpr uint32_t kFirstCommandTimeoutUs = 5000000;
 constexpr uint16_t kQueueEntries = 64;
 
 Info g_info = {};
@@ -367,8 +370,8 @@ uint32_t VirtioGpuDriver::Command(const void* cmd, uint32_t cmd_len, void* resp,
             { g_resp_page.phys, resp_len, true },
         };
         uint32_t got = 0;
-        ++g_info.commands;
-        const vio::QueueResult r = g_ctrl.Call(segs, 2, kCommandTimeoutUs, &got);
+        const uint32_t limit = g_info.commands++ ? kCommandTimeoutUs : kFirstCommandTimeoutUs;
+        const vio::QueueResult r = g_ctrl.Call(segs, 2, limit, &got);
         if (r == vio::QueueResult::Ok && got >= sizeof(CtrlHeader)) {
             CopyBytes(resp, in, resp_len);
             type = ((const CtrlHeader*)in)->type;
