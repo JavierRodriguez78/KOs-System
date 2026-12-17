@@ -65,3 +65,22 @@ disk I/O. It is refreshed every second.
   `top`. Ending a shell that runs a program frees that program's memory
   (see [processes.md](processes.md)); its terminal window stays open but no
   longer answers.
+
+
+## File Browser
+
+A single click selects an item; double-click a folder to enter it. Double-click
+a `.c`, `.h`, `.txt` or `.kcc` file (case-insensitive) to open it in the IDE.
+For a project manifest, the IDE opens the project rather than treating it as
+ordinary text. The File Browser does not run other file types on double-click.
+
+Right-click a row or empty space in the list for Open / Edit in IDE, Copy file,
+Paste, Rename, Delete, New folder and Refresh. Actions that do not apply are
+dimmed. Copy/Paste (`Ctrl+C` / `Ctrl+V`) handles one regular file of up to 1 MiB
+on FAT32, including empty files and long names. Paste into another folder; it
+never replaces an existing name or 8.3 alias. A folder is not copied recursively.
+
+Delete opens a confirmation showing the file or folder name. Choose **Delete**
+(or press `Y`) to remove it permanently; `Esc`, `N` or **Cancel** leave it
+alone. `Enter` does not confirm deletion. Protected system paths and nonempty
+folders cannot be removed through this dialog.

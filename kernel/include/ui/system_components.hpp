@@ -2,6 +2,7 @@
 #define KOS_UI_SYSTEM_COMPONENTS_HPP
 
 #include <ui/component.hpp>
+#include <kos/context_menu.h>
 #include <fs/filesystem.hpp>
 #include <graphics/compositor.hpp>
 
@@ -247,7 +248,7 @@ private:
     static constexpr uint32_t kSidebarWidth = 80u;
     static constexpr uint32_t kHeaderHeight = 16u;
     static constexpr uint32_t kRowHeight = 12u;
-    static constexpr uint32_t kBookmarkCount = 5u;
+    static constexpr uint32_t kBookmarkCount = 6u;
 
     struct Bookmark {
         const char* label;
@@ -256,6 +257,9 @@ private:
 
     static constexpr uint32_t kMaxEntries = 64u;
     enum class Action : uint8_t { None, NewFolder, Rename, Delete };
+    enum class Menu : uint8_t { Open, Copy, Paste, Rename, Delete, NewFolder, Refresh };
+    static constexpr unsigned kMenuCount = 7;
+    static constexpr uint32_t kCopyLimit = 1024u * 1024u;
     char current_path_[kos::fs::vfat::MaxPathBytes + 1] = {'/', '\0'};
     kos::fs::DirEntryV2* entries_ = nullptr;
     uint32_t entry_count_ = 0;
@@ -270,6 +274,15 @@ private:
     // At most eight ASCII characters per UTF-16 unit in escaped input.
     char input_[8u * kos::fs::vfat::MaxUnits + 1]{};
     uint32_t input_size_ = 0;
+
+    char copy_dir_[sizeof(current_path_)]{};
+    kos::fs::DirEntryV2 copy_entry_{};
+    bool has_copy_ = false;
+    int32_t last_clicked_ = -1;
+    uint32_t last_click_ms_ = 0;
+    kos_context_menu_t menu_{};
+    kos::gfx::Rect client_{}, list_area_{}, cancel_btn_{}, delete_btn_{};
+    bool menu_left_ = false, confirm_left_ = false;
 
     kos::gfx::Rect up_btn_ = {};
     kos::gfx::Rect sidebar_btns_[kBookmarkCount]{};
@@ -288,7 +301,14 @@ private:
     void RefreshEntries();
     void StartAction(Action action);
     void ApplyAction();
+    void CopySelection();
+    void Paste();
+    bool MenuEnabled(Menu action) const;
+    void ChooseMenu(int row);
+    bool HandleOverlay(const input::InputEvent& event);
     bool HandleMouseClick(int mx, int my);
+    int32_t RowAt(int mx, int my) const;
+    void RenderOverlay();
     bool HandleKey(uint8_t key);
 #ifdef KOS_VFAT_READ_TEST
     friend void RunVfatExplorerProbe(FileBrowserComponent&);
