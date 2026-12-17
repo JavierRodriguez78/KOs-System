@@ -8,10 +8,17 @@
 #include <drivers/gpu/gfx3d_device.hpp>
 #include <drivers/gpu/virgl_gfx3d.hpp>
 #include <drivers/gpu/virtio_gpu.hpp>
+#include <drivers/gpu/virtio_display.hpp>
+#include <ui/app_gfx.hpp>
 #include <process/scheduler.hpp>
 #include <console/logger.hpp>
 #include <lib/stdio.hpp>
 #include <g3d_device.h>
+
+// For the kernel's copy of libgfx3d (kcc programs): its own is weak
+extern "C" int32_t kos_gfx_present(kos_gfx_window_t window, const kos_gfx_surface_t* surface) {
+    return kos::ui::appgfx::Present(window, surface);
+}
 
 namespace kos { namespace drivers { namespace gpu { namespace gfx3d_device {
 
@@ -21,6 +28,8 @@ using namespace kos::drivers::gpu::virtio_gpu;
 using kos::console::Logger;
 
 Gfx3dTable g_table;
+gfx3d_device::Frames g_frames = { 0, 0, 0 };
+using Route = virtio_gpu::Frames;
 
 uint32_t Thread() { return kos::process::SchedulerAPI::GetCurrentThreadId(); }
 uint32_t Space() {
@@ -37,7 +46,8 @@ void Query(g3d_device_status_t* out) {
                        i.three_d == Virgl3d::Ready ? "virtio-gpu (virgl)" : "virtio-gpu");
     if (VirtioGpuDriver::ReadyScene()) {
         out->stage = G3D_STAGE_READY_3D;
-        out->caps = KOS_G3D_CAPS_REQUIRED;
+        out->caps = KOS_G3D_CAPS_REQUIRED | KOS_G3D_CAP_PRESENT |
+                    (virtio_display::Active() ? KOS_G3D_CAP_NO_COPY : 0u);
         const uint32_t side = VirtioGpuDriver::GetVirgl().caps.max_texture_2d_size;
         out->max_size = side && side < KOS_G3D_MAX_SIZE ? side : KOS_G3D_MAX_SIZE;
     } else if (i.stage == Stage::Ready && i.three_d == Virgl3d::NoVirglFeature) {
@@ -57,21 +67,27 @@ int32_t Failed(const char* what, const Gfx3dContext* c) {
     return KOS_GFX_E_DEVICE_LOST;
 }
 
-struct OpenArgs { const kos_g3d_target_t* target; bool depth; uint32_t space, thread, handle; };
+struct OpenArgs { const kos_g3d_target_t* target; uint32_t flags, space, thread, handle; Route route; };
 Gpu3dResult OpenStep(Gpu3d& g, void* a) {
     OpenArgs& o = *(OpenArgs*)a;
-    return g_table.Open(g, *o.target, o.depth, o.space, o.thread, &o.handle);
+    const uint32_t desktop = virtio_display::ContextLocked();
+    o.route = !(o.flags & G3D_OPEN_DEVICE_PIXELS) ? Route::Program : desktop ? Route::OnDevice : Route::Copied;
+    return g_table.Open(g, *o.target, (o.flags & G3D_OPEN_DEPTH) != 0, o.space, o.thread, &o.handle, o.route, desktop);
 }
 
-int32_t Open(const kos_g3d_target_t* target, uint32_t with_depth, uint32_t* handle) {
+int32_t Open(const kos_g3d_target_t* target, uint32_t flags, uint32_t* handle) {
     Service();                          // killed programs may hold the last ones
-    OpenArgs o = { target, with_depth != 0, Space(), Thread(), 0 };
+    OpenArgs o = { target, flags, Space(), Thread(), 0, Route::Program };
     const Gpu3dResult r = VirtioGpuDriver::With3d(OpenStep, &o);
     *handle = o.handle;
-    char line[120];
+    char line[160];
     kos::sys::snprintf(line, sizeof line, "gfx3d: thread %u, %ux%u%s: %s%s", o.thread, target->width, target->height,
-                       with_depth ? " with depth" : "", r == Gpu3dResult::Ok ? "virtio-gpu (virgl) draws" : "no 3D context: ",
-                       r == Gpu3dResult::Ok ? "" : Gpu3dResultName(r));
+                       (flags & G3D_OPEN_DEPTH) ? " with depth" : "",
+                       r == Gpu3dResult::Ok ? "virtio-gpu (virgl) draws, " : "no 3D context: ",
+                       r != Gpu3dResult::Ok ? Gpu3dResultName(r)
+                       : o.route == Route::OnDevice ? "the desktop shows its frames without a copy"
+                       : o.route == Route::Copied ? "each frame is read back (diagnostic copy)"
+                       : "each draw is read back (diagnostic copy)");
     Logger::Log(line);
     return r == Gpu3dResult::Ok ? KOS_GFX_OK : KOS_GFX_E_NO_MEMORY;
 }
@@ -83,6 +99,7 @@ void Close(uint32_t handle) {
         g_table.Close(g, ((CloseArgs*)a)->handle, ((CloseArgs*)a)->space);
         return Gpu3dResult::Ok;
     }, &c);
+    virtio_display::SurfaceChanged();       // if a window still shows it: black
 }
 
 struct Work { Gfx3dContext* context; uint32_t flags, color; const SceneDraw* draw; };
@@ -109,18 +126,47 @@ int32_t Draw(uint32_t handle, const g3d_device_draw_t* d) {
     Gpu3dResult r = VirtioGpuDriver::With3d([](Gpu3d& g, void* a) {
         return ((Work*)a)->context->Draw(g, *((Work*)a)->draw);
     }, &w);
+    if (r == Gpu3dResult::Ok && w.context->Where() != Route::Program) return KOS_GFX_OK;
     if (r == Gpu3dResult::Ok)
         r = VirtioGpuDriver::With3d([](Gpu3d& g, void* a) { return ((Work*)a)->context->ReadBack(g); }, &w);
     if (r != Gpu3dResult::Ok) return Failed("draw", w.context);
     w.context->GivePixels();
+    ++g_frames.read_back;
     return KOS_GFX_OK;
 }
 
-const g3d_device_t g_device = { G3D_DEVICE_INTERFACE, Query, Open, Close, Clear, Draw };
+int32_t Present(uint32_t handle, kos_gfx_window_t window) {
+    Work w = { g_table.Find(handle, Space()), 0, 0, nullptr };
+    if (!w.context) return Failed("present", nullptr);
+    const kos_g3d_target_t& t = w.context->Target();
+    // Before the frame is given up: a bad window changes nothing
+    const int32_t bad = kos::ui::appgfx::CheckWindow(window, t.width, t.height);
+    if (bad != KOS_GFX_OK) return bad;
+    const bool direct = w.context->Where() == Route::OnDevice;
+    const Gpu3dResult r = direct
+        ? VirtioGpuDriver::With3d([](Gpu3d& g, void* a) { return ((Work*)a)->context->Swap(g); }, &w)
+        : VirtioGpuDriver::With3d([](Gpu3d& g, void* a) { return ((Work*)a)->context->ReadBack(g); }, &w);
+    if (r != Gpu3dResult::Ok) return Failed("present", w.context);
+    if (direct) {
+        ++g_frames.on_device;
+        return kos::ui::appgfx::PresentSurface(window, handle, t.width, t.height);
+    }
+    w.context->GivePixels();
+    ++g_frames.copied;
+    const kos_gfx_surface_t s = { sizeof s, KOS_GFX_FORMAT_XRGB8888, t.width, t.height, t.stride,
+                                  t.stride * (t.height - 1u) + t.width * 4u, t.pixels };
+    return kos::ui::appgfx::Present(window, &s);
+}
+
+const g3d_device_t g_device = { G3D_DEVICE_INTERFACE, Query, Open, Close, Clear, Draw, Present };
 
 } // namespace
 
 const g3d_device* Get() { return &g_device; }
+
+uint32_t FrontLocked(uint32_t handle) { return g_table.Front(handle); }
+
+Frames GetFrames() { return g_frames; }
 
 void Install() {
     g3d_set_device(&g_device);
@@ -142,6 +188,7 @@ void ProcessExit(uint32_t space) {
         g_table.CloseSpace(g, ((CloseArgs*)a)->space);
         return Gpu3dResult::Ok;
     }, &c);
+    virtio_display::SurfaceChanged();
 }
 
 void Service() {
@@ -155,6 +202,7 @@ void Service() {
             g_table.CloseThread(g, ((CloseArgs*)a)->thread);
             return Gpu3dResult::Ok;
         }, &c);
+        virtio_display::SurfaceChanged();
     }
 }
 

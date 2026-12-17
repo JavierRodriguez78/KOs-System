@@ -20,6 +20,18 @@ void ProcessExit(kos::common::uint32_t space);
 // Frees the contexts of threads that were killed. From the window manager
 void Service();
 
+// The resource with the last frame of a context, for the desktop (#52); 0
+// when there is none. With the 3D lock held
+kos::common::uint32_t FrontLocked(kos::common::uint32_t handle);
+
+// Frames programs have shown since boot, by route
+struct Frames {
+    kos::common::uint32_t on_device;    // never in memory
+    kos::common::uint32_t copied;       // kos_g3d_present without a display to share: read back once
+    kos::common::uint32_t read_back;    // draws copied to a program that looks at its pixels
+};
+Frames GetFrames();
+
 }}}} // namespace kos::drivers::gpu::gfx3d_device
 
 #endif

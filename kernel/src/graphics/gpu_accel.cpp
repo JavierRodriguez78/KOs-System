@@ -4,6 +4,7 @@
 #include <arch/x86/hardware/pci/peripheral_component_inter_constants.hpp>
 #include <console/logger.hpp>
 #include <drivers/gpu/vmsvga.hpp>
+#include <drivers/gpu/virtio_display.hpp>
 
 namespace kos {
 namespace gfx {
@@ -123,6 +124,7 @@ bool HasDevice() { return g_info.present; }
 bool IsAccelerationEnabled() { return g_backend_ready; }
 
 void SetEnabled(bool enabled) { g_enabled = enabled; }
+bool Enabled() { return g_enabled; }
 
 bool InitializeBackend(uint32_t width, uint32_t height) {
     g_backend_ready = false;
@@ -155,9 +157,10 @@ bool InstallHardwareCursor(const uint32_t* argb, uint32_t width, uint32_t height
     return true;
 }
 
-bool HardwareCursorActive() { return g_hw_cursor; }
+bool HardwareCursorActive() { return g_hw_cursor || kos::drivers::gpu::virtio_display::Active(); }
 
 void MoveHardwareCursor(int32_t x, int32_t y) {
+    kos::drivers::gpu::virtio_display::MoveCursor(x, y);
     if (!g_hw_cursor) return;
     kos::drivers::gpu::vmsvga::MoveCursor(x, y, true);
 }

@@ -82,6 +82,7 @@ struct Slot {
     uint32_t  surface_bytes;   // both buffers, counted in g_surface_bytes
     bool      presenting;      // a Present is copying into `back`
     const uint32_t* drawing;   // buffer Render is reading, or null
+    uint32_t  surface;         // shown instead of `front`: a 3D device's frame (#52), or 0
     uint32_t  frames;          // frames presented
     uint32_t wm_window;    // framework window id, 0 until created
     // Events waiting for the program: a ring of KOS_GFX_EVENT_QUEUE.
@@ -398,10 +399,11 @@ void AppWindowComponent::Render() {
     const uint32_t cw = d.w > 2 ? d.w - 2 : 0;
     const uint32_t ch = d.h > TitleBarHeight() + 2 ? d.h - TitleBarHeight() - 2 : 0;
     const uint32_t* px;
-    uint32_t w, h;
+    uint32_t w, h, surface;
     {
         Locked g;
         Slot& s = g_slots[slot];
+        surface = s.surface;
         px = (s.state == State::Open || s.state == State::Closing) ? s.front : nullptr;
         w = s.width;
         h = s.height;
@@ -409,7 +411,8 @@ void AppWindowComponent::Render() {
     }
     // One window pixel per screen pixel: the compositor has no scaling, and
     // the window's client area is exactly the surface size.
-    if (px) Compositor::DrawImage(cx, cy, w, h, px, w);
+    if (px && surface) Compositor::DrawSurface(cx, cy, w, h, surface);
+    else if (px) Compositor::DrawImage(cx, cy, w, h, px, w);
     else Compositor::FillRect(cx, cy, cw, ch, 0xFF000000u);
     if (w < cw) Compositor::FillRect(cx + w, cy, cw - w, ch, 0xFF000000u);
     if (h < ch) Compositor::FillRect(cx, cy + h, w < cw ? w : cw, ch - h, 0xFF000000u);
@@ -493,6 +496,7 @@ bool teardown(uint32_t i) {
         g_surface_bytes -= s.surface_bytes;
         s.wm_window = 0;
         s.front = s.back = nullptr;
+        s.surface = 0;
         s.surface_bytes = 0;
     }
     if (win) {
@@ -519,6 +523,7 @@ void abandon(uint32_t i) {
         back = s.back;
         g_surface_bytes -= s.surface_bytes;
         s.front = s.back = nullptr;
+        s.surface = 0;
         s.surface_bytes = 0;
         s.state = State::Free;
     }
@@ -628,6 +633,7 @@ int32_t Open(const kos_gfx_window_desc_t* desc, kos_gfx_window_t* out) {
         s.front = s.back = nullptr;
         s.presenting = false;
         s.drawing = nullptr;
+        s.surface = 0;
         s.frames = 0;
         s.wm_window = 0;
         s.q_head = s.q_count = 0;
@@ -731,10 +737,40 @@ int32_t Present(kos_gfx_window_t window, const kos_gfx_surface_t* surface) {
         if (s.back == dst && (s.state == State::Pending || s.state == State::Open)) {
             s.back = s.front;
             s.front = dst;
+            s.surface = 0;
             ++s.frames;
         }
     }
     kos::ui::RequestRedraw();
+    return KOS_GFX_OK;
+}
+
+int32_t CheckWindow(kos_gfx_window_t window, uint32_t width, uint32_t height) {
+    if (!graphics_desktop()) return KOS_GFX_E_UNAVAILABLE;
+    const uint32_t pd = current_pd();
+    Locked g;
+    const int32_t i = lookup(window, pd);
+    if (i < 0) return KOS_GFX_E_HANDLE;
+    return g_slots[i].width == width && g_slots[i].height == height ? KOS_GFX_OK : KOS_GFX_E_INVALID;
+}
+
+int32_t PresentSurface(kos_gfx_window_t window, uint32_t surface, uint32_t width, uint32_t height) {
+    const int32_t bad = CheckWindow(window, width, height);
+    if (bad != KOS_GFX_OK) return bad;
+    const uint32_t pd = current_pd();
+    bool same;
+    {
+        Locked g;
+        const int32_t i = lookup(window, pd);
+        if (i < 0) return KOS_GFX_E_HANDLE;
+        Slot& s = g_slots[i];
+        same = s.surface == surface;
+        s.surface = surface;
+        ++s.frames;
+    }
+    // The desktop leaves a hole for it once; then only the device has work
+    if (same) Compositor::SurfaceChanged();
+    else kos::ui::RequestRedraw();
     return KOS_GFX_OK;
 }
 

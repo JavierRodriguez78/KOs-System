@@ -51,10 +51,9 @@ struct SceneRenderer {
         return Attached(ctx, o->second.d[0], bind);
     }
     void Run(uint32_t ctx, const uint32_t* d, uint32_t n) {
-        const size_t created = gpu.count(cmd::CTX_CREATE);
-        if (!contexts.count(ctx) || (contexts[ctx].born != created && gpu.contexts.size() == 1)) {
+        if (!contexts.count(ctx) || contexts[ctx].born != gpu.born[ctx]) {
             contexts[ctx] = State();
-            contexts[ctx].born = created;
+            contexts[ctx].born = gpu.born[ctx];
         }
         for (uint32_t i = 0; i < n;) {
             const uint32_t len = d[i] >> 16;

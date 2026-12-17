@@ -92,7 +92,7 @@ static int32_t sim_draw(uint32_t handle, const g3d_device_draw_t* d) {
     return kos_g3d_draw_triangles(&sim.inner, d->vertices, d->vertex_count);
 }
 
-static g3d_device_t sim_dev = { G3D_DEVICE_INTERFACE, sim_query, sim_open, sim_close, sim_clear, sim_draw };
+static g3d_device_t sim_dev = { G3D_DEVICE_INTERFACE, sim_query, sim_open, sim_close, sim_clear, sim_draw, 0 };
 
 static void sim_reset(uint32_t stage, uint32_t caps) {
     if (sim.inner_open) kos_g3d_destroy(&sim.inner);
@@ -440,7 +440,7 @@ static void test_options_and_info(void) {
     CHECK("unknown mode", kos_g3d_init_ex(&g_s.ctx, &g_s.t, 0, 0, &o, &i) == KOS_GFX_E_UNSUPPORTED &&
                           i.backend == KOS_G3D_BACKEND_NONE && sim.opens == 0);
     o.mode = KOS_G3D_MODE_AUTO;
-    o.flags = 1;
+    o.flags = 2;
     CHECK("unknown flag", kos_g3d_init_ex(&g_s.ctx, &g_s.t, 0, 0, &o, 0) == KOS_GFX_E_UNSUPPORTED);
     o.struct_size = 8;                              /* built before `flags`: read as 0 */
     CHECK("short options", kos_g3d_init_ex(&g_s.ctx, &g_s.t, 0, 0, &o, 0) == KOS_GFX_OK &&
@@ -480,6 +480,89 @@ static void test_options_and_info(void) {
     g3d_set_device(0);
 }
 
+/* ---- Frames left to the device (#52) ----------------------------------- */
+
+static int      g_shown_by_device, g_shown_from_memory;
+static int32_t  g_present_result;
+static const void* g_shown_pixels;
+static uint32_t g_open_flags, g_shown_window;
+
+/* The library's own is weak, as in a program */
+int32_t kos_gfx_present(kos_gfx_window_t window, const kos_gfx_surface_t* surface) {
+    ++g_shown_from_memory;
+    g_shown_window = window;
+    g_shown_pixels = surface->pixels;
+    return KOS_GFX_OK;
+}
+static int32_t sim_present(uint32_t handle, kos_gfx_window_t window) {
+    if (handle != sim.open_handle) return KOS_GFX_E_HANDLE;
+    ++g_shown_by_device;
+    g_shown_window = window;
+    return g_present_result;
+}
+static int32_t flags_open(const kos_g3d_target_t* target, uint32_t flags, uint32_t* handle) {
+    g_open_flags = flags;
+    return sim_open(target, flags & G3D_OPEN_DEPTH, handle);
+}
+
+static void test_device_pixels(void) {
+    static Scene s;
+    const kos_g3d_target_t target = { s.color, W, H, W * 4 };
+    kos_g3d_options_t o = { sizeof o, KOS_G3D_MODE_AUTO, KOS_G3D_FLAG_DEVICE_PIXELS };
+    kos_g3d_backend_info_t info;
+    memset(&info, 0, sizeof info);
+    info.struct_size = sizeof info;
+    const uint32_t extra[3] = { 0, KOS_G3D_CAP_PRESENT, KOS_G3D_CAP_PRESENT | KOS_G3D_CAP_NO_COPY };
+    for (int k = 0; k < 3; ++k) for (uint32_t flag = 0; flag < 2; ++flag) {
+        sim_reset(G3D_STAGE_READY_3D, KOS_G3D_CAPS_REQUIRED | extra[k]);
+        sim_dev.open = flags_open;
+        sim_dev.present = k ? sim_present : 0;              /* an older device has none */
+        g_shown_by_device = g_shown_from_memory = 0;
+        g_present_result = KOS_GFX_OK;
+        o.flags = flag;
+        memset(&s.ctx, 0, sizeof s.ctx);
+        CHECK("flag accepted", kos_g3d_init_ex(&s.ctx, &target, s.depth, sizeof s.depth, &o, &info) == KOS_GFX_OK);
+        CHECK("flag reaches a device that knows it", g_open_flags == (G3D_OPEN_DEPTH | (flag && k ? G3D_OPEN_DEVICE_PIXELS : 0)));
+        CHECK("route", info.frames == (flag && k == 2 ? KOS_G3D_FRAMES_DEVICE : KOS_G3D_FRAMES_COPIED));
+        info.frames = 99;
+        CHECK("route later", kos_g3d_backend_info(&s.ctx, &info) == KOS_GFX_OK && info.reason == KOS_G3D_REASON_DEVICE_READY &&
+              info.frames == (flag && k == 2 ? KOS_G3D_FRAMES_DEVICE : KOS_G3D_FRAMES_COPIED));
+        CHECK("present", kos_g3d_present(&s.ctx, 0x77) == KOS_GFX_OK && g_shown_window == 0x77);
+        CHECK("who shows it", g_shown_by_device == (flag && k ? 1 : 0) && g_shown_from_memory == 1 - g_shown_by_device);
+        if (flag && k) {
+            g_present_result = KOS_GFX_E_HANDLE;            /* a bad window: the device stays */
+            CHECK("window error", kos_g3d_present(&s.ctx, 1) == KOS_GFX_E_HANDLE && s.ctx.backend == KOS_G3D_BACKEND_DEVICE);
+            g_present_result = KOS_GFX_E_DEVICE_LOST;       /* found out at present */
+            CHECK("lost", kos_g3d_present(&s.ctx, 1) == KOS_GFX_E_DEVICE_LOST && s.ctx.backend == KOS_G3D_BACKEND_CPU && sim.closes == 1);
+            CHECK("lost: from memory", kos_g3d_present(&s.ctx, 2) == KOS_GFX_OK && g_shown_from_memory == 1 && g_shown_pixels == s.color);
+            CHECK("lost: route", kos_g3d_backend_info(&s.ctx, &info) == KOS_GFX_OK && info.frames == KOS_G3D_FRAMES_MEMORY &&
+                  info.reason == KOS_G3D_REASON_DEVICE_LOST);
+        }
+        kos_g3d_destroy(&s.ctx);
+    }
+    /* Hardware mode: lost for good */
+    sim_reset(G3D_STAGE_READY_3D, KOS_G3D_CAPS_REQUIRED | KOS_G3D_CAP_PRESENT);
+    o.mode = KOS_G3D_MODE_HARDWARE;
+    o.flags = KOS_G3D_FLAG_DEVICE_PIXELS;
+    CHECK("hardware", kos_g3d_init_ex(&s.ctx, &target, 0, 0, &o, 0) == KOS_GFX_OK && g_open_flags == G3D_OPEN_DEVICE_PIXELS);
+    g_present_result = KOS_GFX_E_DEVICE_LOST;
+    CHECK("hardware lost", kos_g3d_present(&s.ctx, 1) == KOS_GFX_E_DEVICE_LOST && kos_g3d_present(&s.ctx, 1) == KOS_GFX_E_DEVICE_LOST);
+    kos_g3d_destroy(&s.ctx);
+    CHECK("destroyed", kos_g3d_present(&s.ctx, 1) == KOS_GFX_E_INVALID && kos_g3d_present(0, 1) == KOS_GFX_E_INVALID);
+    /* The CPU, with or without the flag; info of a version 2 program */
+    o.mode = KOS_G3D_MODE_SOFTWARE;
+    struct { kos_g3d_backend_info_t i; } old;
+    memset(&old, 0x5A, sizeof old);
+    old.i.struct_size = 13 * 4;
+    CHECK("cpu", kos_g3d_init_ex(&s.ctx, &target, s.depth, sizeof s.depth, &o, &old.i) == KOS_GFX_OK &&
+          old.i.backend == KOS_G3D_BACKEND_CPU && old.i.frames == 0x5A5A5A5Au);
+    g_shown_from_memory = 0;
+    CHECK("cpu present", kos_g3d_present(&s.ctx, 3) == KOS_GFX_OK && g_shown_from_memory == 1);
+    kos_g3d_destroy(&s.ctx);
+    sim_dev.open = sim_open;
+    sim_dev.present = 0;
+}
+
 int main(void) {
     test_select_table();
     test_no_device();
@@ -489,6 +572,7 @@ int main(void) {
     test_loss_depth();
     test_loss_hardware();
     test_options_and_info();
+    test_device_pixels();
     printf("gfx3d backend tests: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }

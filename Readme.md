@@ -63,7 +63,7 @@ It is not intended for production use. It is meant to be read, run, broken and i
 ### Drivers
 - PS/2 keyboard and mouse, including the **VMware absolute pointer** (the mouse stays in sync with the host cursor under QEMU).
 - ATA disk access with **FAT32** (and FAT16) filesystem support.
-- Framebuffer graphics through VESA/Bochs VGA and a **VMware SVGA II** backend with a hardware cursor and accelerated screen updates.
+- Framebuffer graphics through VESA/Bochs VGA and a **VMware SVGA II** backend with a hardware cursor and accelerated screen updates. With a VirGL virtio-gpu as the display, the desktop is [composed by the GPU](kernel/docs/virtio_gpu.md#the-desktop-on-the-device).
 - **Intel HD Audio**: controller reset, codec discovery, an analog output route and DMA playback ([HD Audio driver](kernel/docs/audio_hda.md)).
 - PCI enumeration, RTC, network cards (Intel e1000 plus Realtek drivers in progress) and an early USB (UHCI/HID) stack.
 
@@ -124,8 +124,8 @@ Pass them on the command line, for example `make docker-run VGA=std MEM=1024`.
 
 | Variable | Default | Description |
 |---|---|---|
-| `VGA` | `vmware` | Graphics card: `vmware` (VMware SVGA backend, hardware cursor) or `std` (plain VGA, CPU compositor). |
-| `GPU` | `auto` | 3D: a virtio-gpu with VirGL next to the normal display, drawn by the host's GPU. `d3d12` uses the Windows GPU from WSL (`/dev/dxg`), `dri` a Linux GPU with a Mesa driver (`/dev/dri`), `soft` the host's CPU (to compare), `off` none. `auto` takes `d3d12` or `dri` if the host has it, else `off`, and boots without 3D if it does not work. Type `gpuinfo` (it names the renderer), `gputri`, `gpuscene` or `cube3d` in the KOs shell. |
+| `VGA` | `auto` | Graphics card: `virtio` (the virtio-gpu draws the desktop; 3D windows are shown without a copy), `vmware` (VMware SVGA backend, hardware cursor) or `std` (plain VGA, CPU compositor). `auto` is `virtio` when there is 3D (`GPU`), else `vmware`. |
+| `GPU` | `auto` | 3D: a virtio-gpu with VirGL, drawn by the host's GPU. `d3d12` uses the Windows GPU from WSL (`/dev/dxg`), `dri` a Linux GPU with a Mesa driver (`/dev/dri`), `soft` the host's CPU (to compare), `off` none. `auto` takes `d3d12` or `dri` if the host has it, else `off`, and boots without 3D if it does not work. Type `gpuinfo` (it names the renderer), `gputri`, `gpuscene` or `cube3d` in the KOs shell. |
 | `MEM` | `512` | Guest RAM in MB. |
 | `CPUS` | `4` | Processors for the guest (1 to 16). |
 | `NET` | `user` | `tap` uses a routed NAT instead of QEMU user-mode networking, so `traceroute` shows real hops (needs `NET_ADMIN` and `/dev/net/tun`). |
@@ -191,7 +191,7 @@ This produces:
 | `wav_tests` | Host tests of the WAV parser of `playwav` (valid, truncated, inconsistent and damaged files) with ASan/UBSan. |
 | `ogg_tests` | Host tests of the Ogg Vorbis decoder of `playogg` (exact decoding against stb_vorbis, cut and damaged files, x87 math) with ASan/UBSan. |
 | `hda_tests` | Host tests of the HD Audio driver (reset, codecs, output route, DMA stream) with ASan/UBSan. |
-| `virtio_tests` | Host tests of the virtio-gpu driver (VirtIO PCI transport and virtqueues, VirGL contexts, resources, drawing, depth and textures, and gfx3d on it), against a simulated device, with ASan/UBSan. |
+| `virtio_tests` | Host tests of the virtio-gpu driver (VirtIO PCI transport and virtqueues, VirGL contexts, resources, drawing, depth and textures, gfx3d on it, and the desktop it puts together), against a simulated device, with ASan/UBSan. |
 | `audio-test` | Boots the ISO headless with Intel HDA writing to a WAV, has KOs play a 440 Hz tone and checks its frequency and duration ([`tools/audio_test.py`](tools/audio_test.py)). |
 | `gfx3d_tests` | Builds and runs the host tests of the 3D renderer (rasterizer, pipeline, depth, textures, backend choice) with ASan/UBSan, after checking that the i386 library needs no libgcc. |
 
@@ -281,7 +281,7 @@ root@kos:/# gfxdemo 2        # two windows, to try focus changes
 
 Hold an arrow key to move the square of the focused window; <kbd>Esc</kbd> or the close button closes a window. In text mode the demo says it needs the graphical desktop.
 
-`cube3d` draws a textured cube with the [3D renderer](kernel/docs/gfx3d.md): arrows turn it, space stops it, `c` and `d` switch culling and the depth buffer, <kbd>Esc</kbd> quits; it prints which renderer draws and its frame rate (`cube3d 640 480` for a bigger window, `--software` or `--hardware` to force the renderer).
+`cube3d` draws a textured cube with the [3D renderer](kernel/docs/gfx3d.md): arrows turn it, space stops it, `c` and `d` switch culling and the depth buffer, <kbd>Esc</kbd> quits; it prints which renderer draws and its frame rate (`cube3d 640 480` for a bigger window, `--software` or `--hardware` to force the renderer, `--copy` to read every frame back into memory).
 
 **Faro de Bruma** is an original 2D platform game for the graphical desktop. From the KOs desktop terminal:
 

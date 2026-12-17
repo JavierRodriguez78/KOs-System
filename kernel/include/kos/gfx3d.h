@@ -25,7 +25,8 @@
 extern "C" {
 #endif
 
-#define KOS_G3D_VERSION 2u     /* 2: backends and their selection (kos_g3d_init_ex) */
+#define KOS_G3D_VERSION 3u     /* 2: backends and their selection (kos_g3d_init_ex)
+                                  3: frames shown by the device (kos_g3d_present) */
 
 /* ---- Fixed point -------------------------------------------------------- */
 
@@ -146,7 +147,7 @@ typedef struct kos_g3d_context {
     uint32_t  stats_triangles;     /* triangles that reached the rasterizer */
     uint32_t  stats_pixels;        /* pixels they wrote */
     uint32_t  backend;             /* KOS_G3D_BACKEND_*: who draws (version 2) */
-    uint32_t  selection;           /* mode | reason << 8 */
+    uint32_t  selection;           /* mode | reason << 8 | flags << 16 */
     uint32_t  device_handle;       /* the device's context, while backend is DEVICE */
     const void* device;            /* the device that context belongs to */
     uint32_t  device_caps;
@@ -195,11 +196,30 @@ typedef struct kos_g3d_context {
 #define KOS_G3D_CAP_TEXTURES   0x04u  /* nearest, repeating, perspective-correct textures up to KOS_G3D_MAX_TEXTURE */
 #define KOS_G3D_CAP_CULL       0x08u  /* back- and front-face culling */
 #define KOS_G3D_CAPS_REQUIRED  0x0Fu
+/* Not required: how the device's frames reach a window (version 3) */
+#define KOS_G3D_CAP_PRESENT    0x10u  /* it shows them itself: KOS_G3D_FLAG_DEVICE_PIXELS works */
+#define KOS_G3D_CAP_NO_COPY    0x20u  /* and without copying them to memory */
+
+/* kos_g3d_options_t.flags (version 3).
+   DEVICE_PIXELS: the program neither reads nor writes its colour buffer. It
+   draws with this library only, starts every frame with a clear of the
+   colour (and of the depth, with one) and shows it with kos_g3d_present().
+   A device then keeps the pixels to itself instead of copying them to the
+   buffer after every draw. With the CPU nothing changes. The buffer must be
+   given all the same: the CPU draws there if the device is lost. */
+#define KOS_G3D_FLAG_DEVICE_PIXELS 0x1u
+
+/* How frames reach the window (kos_g3d_backend_info_t.frames) */
+#define KOS_G3D_FRAMES_MEMORY  0u  /* drawn in the colour buffer by the CPU */
+#define KOS_G3D_FRAMES_COPIED  1u  /* drawn by the device, then copied to the colour buffer:
+                                      right, but slow; for comparing and diagnosing, and
+                                      where the desktop is not drawn by that device */
+#define KOS_G3D_FRAMES_DEVICE  2u  /* drawn and shown by the device: never in memory */
 
 typedef struct kos_g3d_options {
     uint32_t struct_size;   /* sizeof(kos_g3d_options_t) */
     uint32_t mode;          /* KOS_G3D_MODE_* */
-    uint32_t flags;         /* none yet: 0 */
+    uint32_t flags;         /* KOS_G3D_FLAG_* */
 } kos_g3d_options_t;
 
 typedef struct kos_g3d_backend_info {
@@ -209,6 +229,7 @@ typedef struct kos_g3d_backend_info {
     uint32_t reason;        /* KOS_G3D_REASON_* */
     uint32_t device_caps;   /* KOS_G3D_CAP_* of the device looked at, 0 without one */
     char     device_name[32]; /* that device's name, NUL-terminated; "" without one */
+    uint32_t frames;        /* KOS_G3D_FRAMES_* (version 3) */
 } kos_g3d_backend_info_t;
 
 /* Start a context drawing into `target`. `depth` is NULL (no depth test:
@@ -279,8 +300,17 @@ int32_t kos_g3d_draw_triangles(kos_g3d_context_t* ctx, const kos_g3d_vertex_t* v
 int32_t kos_g3d_draw_indexed(kos_g3d_context_t* ctx, const kos_g3d_vertex_t* v, uint32_t vertex_count,
                              const uint16_t* indices, uint32_t index_count);
 
-/* Describe the colour buffer for kos_gfx_present(). */
+/* Describe the colour buffer for kos_gfx_present(). Not for a context with
+   KOS_G3D_FLAG_DEVICE_PIXELS, whose buffer may be out of date. */
 int32_t kos_g3d_surface(const kos_g3d_context_t* ctx, kos_gfx_surface_t* out);
+
+/* Show the frame in a window of the target's size (version 3). It works with
+   every context; with KOS_G3D_FLAG_DEVICE_PIXELS and a device whose frames
+   the desktop can show (KOS_G3D_FRAMES_DEVICE) nothing is copied to memory.
+   With that flag the colour and depth are undefined afterwards: clear both.
+   Returns the codes of kos_gfx_present(), or KOS_GFX_E_DEVICE_LOST: then
+   the frame was not shown; draw it again, as after a lost draw. */
+int32_t kos_g3d_present(kos_g3d_context_t* ctx, kos_gfx_window_t window);
 
 #ifdef __cplusplus
 }

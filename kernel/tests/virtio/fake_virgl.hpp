@@ -103,13 +103,14 @@ struct FakeMemory final : DmaMemory {
 
 struct FakeGpu final : CommandPort {
     struct Res {
-        uint32_t target, format, bind, width, height;
+        uint32_t target, format, bind, width, height, flags;
         std::vector<MemEntry> backing;
         std::vector<uint8_t> host;     // the device's own copy
         std::set<uint32_t> in;         // contexts it is attached to
     };
     FakeMemory* mem = nullptr;
     std::set<uint32_t> contexts;
+    std::map<uint32_t, size_t> born;        // when each was created: ids are used again
     std::map<uint32_t, Res> res;
     std::vector<uint32_t> log;
     uint32_t refuse = 0, refuse_skip = 0;   // refuse `refuse` after letting refuse_skip of them through
@@ -128,6 +129,11 @@ struct FakeGpu final : CommandPort {
     struct Busy { uint32_t res, from, to; };
     std::vector<Busy> busy;
     int overwritten = 0;                    // uploads over them
+    // What the display shows: the scanout's resource, and its pixels as of
+    // the last RESOURCE_FLUSH of each part
+    uint32_t scanout = 0;
+    std::vector<uint32_t> screen;
+    Rect last_flush = {};
     // The renderer: what a SUBMIT_3D with commands does (none: nothing)
     std::function<void(uint32_t ctx, const uint32_t* dwords, uint32_t count)> on_submit;
 
@@ -194,6 +200,7 @@ struct FakeGpu final : CommandPort {
             case cmd::CTX_CREATE:
                 if (cmd_len != sizeof(CtxCreate) || h->ctx_id == 0 || contexts.count(h->ctx_id)) break;
                 contexts.insert(h->ctx_id);
+                born[h->ctx_id] = log.size();
                 return answer(resp::OK_NODATA);
             case cmd::CTX_DESTROY:
                 if (!contexts.count(h->ctx_id)) break;
@@ -211,9 +218,10 @@ struct FakeGpu final : CommandPort {
                 if (c->depth != 1 || c->array_size != 1 || c->last_level || c->nr_samples || !c->bind) break;
                 Res n;
                 n.target = c->target; n.format = c->format; n.bind = c->bind;
-                n.width = c->width; n.height = c->height;
+                n.width = c->width; n.height = c->height; n.flags = c->flags;
                 n.host.assign((size_t)c->width * c->height * Bpp(n), 0);
                 res[c->resource_id] = n;
+                for (Busy& b : busy) if (b.res == c->resource_id) b.to = b.from;    // another's, freed
                 return answer(resp::OK_NODATA);
             }
             case cmd::RESOURCE_ATTACH_BACKING: {
@@ -248,7 +256,31 @@ struct FakeGpu final : CommandPort {
                 else if (!it->second.in.erase(h->ctx_id)) break;
                 return answer(resp::OK_NODATA);
             }
+            case cmd::SET_SCANOUT: {
+                const SetScanout* s = (const SetScanout*)cmd;
+                if (cmd_len != sizeof *s || s->scanout_id) return answer(resp::ERR_INVALID_SCANOUT_ID);
+                auto it = res.find(s->resource_id);
+                if (it == res.end()) return answer(resp::ERR_INVALID_RESOURCE_ID);
+                if (!(it->second.flags & virgl_hw::RESOURCE_Y_0_TOP) || s->r.x || s->r.y ||
+                    s->r.width != it->second.width || s->r.height != it->second.height) break;
+                scanout = s->resource_id;
+                screen.assign((size_t)s->r.width * s->r.height, 0xDEADBEEF);
+                return answer(resp::OK_NODATA);
+            }
+            case cmd::RESOURCE_FLUSH: {
+                const ResourceFlush* f = (const ResourceFlush*)cmd;
+                auto it = res.find(f->resource_id);
+                if (cmd_len != sizeof *f || it == res.end()) return answer(resp::ERR_INVALID_RESOURCE_ID);
+                const Res& rs = it->second;
+                if (!f->r.width || !f->r.height || f->r.x + f->r.width > rs.width || f->r.y + f->r.height > rs.height) break;
+                last_flush = f->r;
+                if (f->resource_id == scanout)
+                    for (uint32_t y = f->r.y; y < f->r.y + f->r.height; ++y)
+                        std::memcpy(&screen[y * rs.width + f->r.x], &rs.host[((size_t)y * rs.width + f->r.x) * 4], f->r.width * 4);
+                return answer(resp::OK_NODATA);
+            }
             case cmd::RESOURCE_UNREF: {
+                if (((const ResourceUnref*)cmd)->resource_id == scanout) scanout = 0;
                 const ResourceUnref* u = (const ResourceUnref*)cmd;
                 if (cmd_len != sizeof *u || !res.erase(u->resource_id)) return answer(resp::ERR_INVALID_RESOURCE_ID);
                 return answer(resp::OK_NODATA);

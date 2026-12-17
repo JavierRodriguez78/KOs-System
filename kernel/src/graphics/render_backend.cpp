@@ -2,6 +2,7 @@
 
 #include <graphics/gpu_accel.hpp>
 #include <drivers/gpu/vmsvga.hpp>
+#include <drivers/gpu/virtio_display.hpp>
 #include <console/logger.hpp>
 #include <lib/string.hpp>
 #include <memory/heap.hpp>
@@ -27,6 +28,11 @@ struct BackendState {
 };
 
 BackendState g_state = {false, false, 0, 0, 0, 0, nullptr, nullptr};
+
+// The surfaces of the frame in the backbuffer, the lowest first
+namespace display = kos::drivers::gpu::virtio_display;
+display::Surface g_surfaces[display::kMaxSurfaces];
+uint32_t g_surface_count = 0;
 
 static inline uint32_t MinU32(uint32_t a, uint32_t b) { return (a < b) ? a : b; }
 
@@ -85,6 +91,7 @@ void Fill(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t color) {
 
     w = MinU32(w, g_state.width - x);
     h = MinU32(h, g_state.height - y);
+    color |= 0xFF000000u;           // only AddSurface leaves anything transparent
 
     for (uint32_t row = 0; row < h; ++row) {
         uint32_t* dst = g_state.backbuffer + (y + row) * g_state.width + x;
@@ -200,8 +207,21 @@ static void PresentDirtyToDevice() {
     if (updates) kos::drivers::gpu::vmsvga::Flush();
 }
 
+void AddSurface(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t surface) {
+    if (!g_state.ready || g_surface_count == display::kMaxSurfaces) return;
+    g_surfaces[g_surface_count++] = { x, y, w, h, surface };
+}
+
+void ClearSurfaces() { g_surface_count = 0; }
+
+bool Refresh() {
+    return !g_state.ready || display::Refresh(g_surfaces, g_surface_count);
+}
+
 void Present() {
     if (!g_state.ready || !g_state.framebuffer_base || !g_state.backbuffer) return;
+
+    if (display::Present(g_state.backbuffer, g_surfaces, g_surface_count)) return;
 
     if (g_state.gpu_backend && g_state.bpp == 32 && kos::drivers::gpu::vmsvga::IsReady()) {
         PresentDirtyToDevice();

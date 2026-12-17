@@ -51,7 +51,7 @@ static int32_t Draw(uint32_t h, const g3d_device_draw_t* d) {
     c->GivePixels();
     return KOS_GFX_OK;
 }
-static const g3d_device_t g_dev = { G3D_DEVICE_INTERFACE, Query, Open, Close, Clear, Draw };
+static const g3d_device_t g_dev = { G3D_DEVICE_INTERFACE, Query, Open, Close, Clear, Draw, nullptr };
 extern "C" const g3d_device_t* g3d_system_device(void) { return g_os.rig ? &g_dev : nullptr; }
 
 struct Machine : SceneRig {

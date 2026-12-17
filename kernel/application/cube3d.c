@@ -1,13 +1,16 @@
 // cube3d: a textured cube drawn by the 3D renderer (<kos/gfx3d.h>) and
 // shown with the graphics API (<kos/gfx.h>). It never touches the
-// framebuffer: every frame is rendered into the program's own buffer and
-// handed to kos_gfx_present.
+// framebuffer: the CPU renders each frame into the program's own buffer, a
+// 3D device where it likes, and kos_g3d_present shows it.
 //
 //   cube3d                 320x240 window
 //   cube3d WIDTH HEIGHT    another size, up to 640x480
 //   --software             always the CPU renderer (to compare)
 //   --hardware             a 3D device or nothing: fails, with the reason,
 //                          when there is no usable one
+//   --copy                 look at every frame in memory, as a program that
+//                          uses its pixels would: the device's are copied
+//                          back after each draw (to compare)
 //
 // It prints which renderer draws and why ("CPU (auto: no 3D device)"), and
 // the window title says it too. Without an option a ready 3D device is
@@ -78,10 +81,44 @@ static void make_texture(void) {
         for (uint32_t x = 0; x < 8; ++x) g_texels[y * TEX + x] = KOS_GFX_RGB(220, 40, 40);
 }
 
-static void frame_border(uint32_t w, uint32_t h, uint32_t c) {
-    for (uint32_t y = 0; y < h; ++y)
-        for (uint32_t x = 0; x < w; ++x)
-            if (x < BORDER || y < BORDER || x >= w - BORDER || y >= h - BORDER) g_color[y * w + x] = c;
+// The border is drawn with triangles as the rest: the pixels may never be in
+// g_color. Without matrices x and y go from -1 to 1 and z from 0, the nearest
+static int32_t frame_border(uint32_t w, uint32_t h, uint32_t c) {
+    const kos_fx r = KOS_FX_ONE - KOS_FX_RATIO(2 * BORDER, (int32_t)w), l = -r;
+    const kos_fx t = KOS_FX_ONE - KOS_FX_RATIO(2 * BORDER, (int32_t)h), b = -t;
+    const kos_g3d_vertex_t v[8] = {
+        { N, P, 16, 0, 0, c }, { P, P, 16, 0, 0, c }, { P, N, 16, 0, 0, c }, { N, N, 16, 0, 0, c },
+        { l, t, 16, 0, 0, c }, { r, t, 16, 0, 0, c }, { r, b, 16, 0, 0, c }, { l, b, 16, 0, 0, c },
+    };
+    static const uint16_t idx[24] = { 0,4,5, 0,5,1, 1,5,6, 1,6,2, 2,6,7, 2,7,3, 3,7,4, 3,4,0 };
+    kos_g3d_mat4_t id;
+    kos_g3d_mat4_identity(&id);
+    kos_g3d_set_projection(&g_ctx, &id);
+    kos_g3d_set_view(&g_ctx, &id);
+    kos_g3d_set_model(&g_ctx, &id);
+    kos_g3d_set_texture(&g_ctx, (const kos_g3d_texture_t*)0);
+    kos_g3d_set_cull(&g_ctx, KOS_G3D_CULL_NONE);
+    return kos_g3d_draw_indexed(&g_ctx, v, 8, idx, 24);
+}
+
+// What a frame shows
+static struct {
+    kos_g3d_mat4_t proj, view, model;
+    kos_g3d_texture_t tex;
+    int texture_on, cull_on, focused;
+} g_scene;
+
+static int32_t draw_frame(uint32_t w, uint32_t h) {
+    int32_t r = kos_g3d_clear(&g_ctx, KOS_G3D_CLEAR_COLOR | KOS_G3D_CLEAR_DEPTH, KOS_GFX_RGB(16, 24, 40));
+    if (r != KOS_GFX_OK) return r;
+    kos_g3d_set_projection(&g_ctx, &g_scene.proj);
+    kos_g3d_set_view(&g_ctx, &g_scene.view);
+    kos_g3d_set_model(&g_ctx, &g_scene.model);
+    kos_g3d_set_texture(&g_ctx, g_scene.texture_on ? &g_scene.tex : (const kos_g3d_texture_t*)0);
+    kos_g3d_set_cull(&g_ctx, g_scene.cull_on ? KOS_G3D_CULL_BACK : KOS_G3D_CULL_NONE);
+    r = kos_g3d_draw_indexed(&g_ctx, k_cube, 24, g_indices, 36);
+    if (r != KOS_GFX_OK) return r;
+    return frame_border(w, h, g_scene.focused ? KOS_GFX_RGB(32, 192, 64) : KOS_GFX_RGB(96, 96, 96));
 }
 
 static uint32_t parse(const char* s) {
@@ -96,23 +133,29 @@ static const char* mode_name(uint32_t m) {
     return m == KOS_G3D_MODE_SOFTWARE ? "software" : m == KOS_G3D_MODE_HARDWARE ? "hardware" : "auto";
 }
 
+static const char* frames_name(uint32_t f) {
+    return f == KOS_G3D_FRAMES_DEVICE ? "shown by the device, no copy"
+         : f == KOS_G3D_FRAMES_COPIED ? "copied from the device (diagnostic copy)" : "drawn in memory";
+}
+
 static const char* backend_name(uint32_t b) {
     return b == KOS_G3D_BACKEND_DEVICE ? "3D device" : b == KOS_G3D_BACKEND_CPU ? "CPU" : "none";
 }
 
 int main(void) {
     uint32_t w = 320, h = 240;
-    kos_g3d_options_t opts = { sizeof opts, KOS_G3D_MODE_AUTO, 0 };
+    kos_g3d_options_t opts = { sizeof opts, KOS_G3D_MODE_AUTO, KOS_G3D_FLAG_DEVICE_PIXELS };
     const char* size_args[2];
     int sizes = 0;
     for (int i = 1; i < kos_argc(); ++i) {
         const char* a = (const char*)kos_argv(i);
         if (strcmp(a, "--software") == 0) opts.mode = KOS_G3D_MODE_SOFTWARE;
         else if (strcmp(a, "--hardware") == 0) opts.mode = KOS_G3D_MODE_HARDWARE;
+        else if (strcmp(a, "--copy") == 0) opts.flags = 0;
         else if (strcmp(a, "--auto") == 0) opts.mode = KOS_G3D_MODE_AUTO;
         else if (sizes < 2) size_args[sizes++] = a;
         else {
-            kos_printf("cube3d: usage: cube3d [WIDTH HEIGHT] [--software | --hardware]\n");
+            kos_printf("cube3d: usage: cube3d [WIDTH HEIGHT] [--software | --hardware] [--copy]\n");
             return 1;
         }
     }
@@ -150,6 +193,8 @@ int main(void) {
     kos_printf("cube3d: renderer %s (%s: %s)%s%s\n", backend_name(info.backend), mode_name(opts.mode),
                kos_g3d_reason_text(info.reason), info.device_name[0] ? ", device " : "", info.device_name);
 
+    kos_printf("cube3d: frames %s\n", frames_name(info.frames));
+
     kos_gfx_window_desc_t d;
     memset(&d, 0, sizeof d);
     d.struct_size = sizeof d;
@@ -171,18 +216,15 @@ int main(void) {
         return 1;
     }
 
-    int depth_on = 1, cull_on = 0, texture_on = 1, spinning = 1, focused = 1;
-    kos_g3d_set_cull(&g_ctx, KOS_G3D_CULL_NONE);
-    const kos_g3d_texture_t tex = { g_texels, TEX, TEX, TEX * 4 };
-    kos_g3d_set_texture(&g_ctx, &tex);
-    kos_g3d_mat4_t proj;
-    kos_g3d_mat4_perspective(&proj, KOS_G3D_DEG(60), (kos_fx)((w << 16) / h), KOS_FX(0.1), KOS_FX_INT(100));
-    kos_g3d_set_projection(&g_ctx, &proj);
-    kos_gfx_surface_t surface;
-    kos_g3d_surface(&g_ctx, &surface);
+    int depth_on = 1, spinning = 1;
+    g_scene.tex.pixels = g_texels;
+    g_scene.tex.width = g_scene.tex.height = TEX;
+    g_scene.tex.stride = TEX * 4;
+    g_scene.texture_on = g_scene.focused = 1;
+    kos_g3d_mat4_perspective(&g_scene.proj, KOS_G3D_DEG(60), (kos_fx)((w << 16) / h), KOS_FX(0.1), KOS_FX_INT(100));
 
     kos_printf("cube3d %ux%u: arrows turn, space spins, z/x zoom, t texture, c culling, d depth, Esc quits\n", w, h);
-    kos_printf("cube3d: culling %s, depth %s\n", on_off(cull_on), on_off(depth_on));
+    kos_printf("cube3d: culling %s, depth %s\n", on_off(g_scene.cull_on), on_off(depth_on));
 
     int32_t yaw = KOS_G3D_DEG(30), pitch = KOS_G3D_DEG(20);
     kos_fx distance = KOS_FX_INT(4);
@@ -195,8 +237,8 @@ int main(void) {
         kos_gfx_event_t ev;
         while ((r = kos_gfx_next_event(win, &ev, 0)) > 0) {
             if (ev.type == KOS_GFX_EVENT_CLOSE) { quit = 1; break; }
-            if (ev.type == KOS_GFX_EVENT_FOCUS_IN) focused = 1;
-            if (ev.type == KOS_GFX_EVENT_FOCUS_OUT) { focused = 0; held_l = held_r = held_u = held_d = 0; }
+            if (ev.type == KOS_GFX_EVENT_FOCUS_IN) g_scene.focused = 1;
+            if (ev.type == KOS_GFX_EVENT_FOCUS_OUT) { g_scene.focused = 0; held_l = held_r = held_u = held_d = 0; }
             if (ev.type != KOS_GFX_EVENT_KEY_DOWN && ev.type != KOS_GFX_EVENT_KEY_UP) continue;
             const int down = ev.type == KOS_GFX_EVENT_KEY_DOWN;
             switch (ev.key) {
@@ -213,14 +255,12 @@ int main(void) {
                 case 'z': if (distance > KOS_FX(2.5)) distance -= KOS_FX(0.25); break;
                 case 'x': if (distance < KOS_FX_INT(12)) distance += KOS_FX(0.25); break;
                 case 't':
-                    texture_on = !texture_on;
-                    kos_g3d_set_texture(&g_ctx, texture_on ? &tex : (const kos_g3d_texture_t*)0);
-                    kos_printf("cube3d: texture %s\n", on_off(texture_on));
+                    g_scene.texture_on = !g_scene.texture_on;
+                    kos_printf("cube3d: texture %s\n", on_off(g_scene.texture_on));
                     break;
                 case 'c':
-                    cull_on = !cull_on;
-                    kos_g3d_set_cull(&g_ctx, cull_on ? KOS_G3D_CULL_BACK : KOS_G3D_CULL_NONE);
-                    kos_printf("cube3d: culling %s, depth %s\n", on_off(cull_on), on_off(depth_on));
+                    g_scene.cull_on = !g_scene.cull_on;
+                    kos_printf("cube3d: culling %s, depth %s\n", on_off(g_scene.cull_on), on_off(depth_on));
                     break;
                 case 'd':
                     depth_on = !depth_on;          // a context without a depth buffer paints in order
@@ -230,10 +270,7 @@ int main(void) {
                         quit = 1;
                         break;
                     }
-                    kos_g3d_set_cull(&g_ctx, cull_on ? KOS_G3D_CULL_BACK : KOS_G3D_CULL_NONE);
-                    kos_g3d_set_texture(&g_ctx, texture_on ? &tex : (const kos_g3d_texture_t*)0);
-                    kos_g3d_set_projection(&g_ctx, &proj);
-                    kos_printf("cube3d: culling %s, depth %s\n", on_off(cull_on), on_off(depth_on));
+                    kos_printf("cube3d: culling %s, depth %s\n", on_off(g_scene.cull_on), on_off(depth_on));
                     break;
                 default: break;
             }
@@ -250,17 +287,16 @@ int main(void) {
         if (spinning) yaw += (int32_t)(SPIN_PER_S * (int32_t)dt / 1000);
 
         // Camera on +Z looking at the cube; the cube turns by yaw and pitch
-        kos_g3d_mat4_t view, ry, rx, model;
-        kos_g3d_mat4_translate(&view, 0, 0, -distance);
+        kos_g3d_mat4_t ry, rx;
+        kos_g3d_mat4_translate(&g_scene.view, 0, 0, -distance);
         kos_g3d_mat4_rotate_y(&ry, yaw);
         kos_g3d_mat4_rotate_x(&rx, pitch);
-        kos_g3d_mat4_mul(&model, &rx, &ry);
-        kos_g3d_set_view(&g_ctx, &view);
-        kos_g3d_set_model(&g_ctx, &model);
+        kos_g3d_mat4_mul(&g_scene.model, &rx, &ry);
 
         const uint32_t t0 = kos_uptime_us();
-        int32_t fr = kos_g3d_clear(&g_ctx, KOS_G3D_CLEAR_COLOR | KOS_G3D_CLEAR_DEPTH, KOS_GFX_RGB(16, 24, 40));
-        if (fr == KOS_GFX_OK) fr = kos_g3d_draw_indexed(&g_ctx, k_cube, 24, g_indices, 36);
+        int32_t fr = draw_frame(w, h);
+        uint32_t t1 = kos_uptime_us();
+        if (fr == KOS_GFX_OK) fr = kos_g3d_present(&g_ctx, win);
         if (fr == KOS_GFX_E_DEVICE_LOST) {
             kos_g3d_backend_info(&g_ctx, &info);
             if (info.backend != KOS_G3D_BACKEND_CPU) {          // hardware mode: nothing left to draw with
@@ -269,12 +305,10 @@ int main(void) {
                 break;
             }
             kos_printf("cube3d: 3D device lost, the CPU draws from now on\n");
-            kos_g3d_clear(&g_ctx, KOS_G3D_CLEAR_COLOR | KOS_G3D_CLEAR_DEPTH, KOS_GFX_RGB(16, 24, 40));
-            kos_g3d_draw_indexed(&g_ctx, k_cube, 24, g_indices, 36);
+            draw_frame(w, h);
+            t1 = kos_uptime_us();
+            kos_g3d_present(&g_ctx, win);
         }
-        const uint32_t t1 = kos_uptime_us();
-        frame_border(w, h, focused ? KOS_GFX_RGB(32, 192, 64) : KOS_GFX_RGB(96, 96, 96));
-        kos_gfx_present(win, &surface);
         render_us += t1 - t0;
         period_render_us += t1 - t0;
         ++frames;

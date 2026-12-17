@@ -11,6 +11,7 @@ namespace {
 // Handles of the objects in the context
 enum : uint32_t {
     kBlend = 1, kDsa, kVs, kFsColor, kFsTexture, kElements, kSampler, kColorSurface, kDepthSurface,
+    kSecondSurface,
     kRaster,                                    // + KOS_G3D_CULL_*: three of them
     kView = kRaster + 3,                        // + texture slot
 };
@@ -65,12 +66,17 @@ int32_t Repeats(int32_t a, int32_t b, int32_t c) {
 
 } // namespace
 
-Gpu3dResult Scene3d::Open(Gpu3d& gpu, uint32_t width, uint32_t height, bool with_depth) {
+Gpu3dResult Scene3d::Open(Gpu3d& gpu, uint32_t width, uint32_t height, bool with_depth, uint32_t share_with) {
     *this = Scene3d();
     width_ = width;
     Gpu3dResult r = gpu.OpenContext("kos-gfx3d", &ctx_);
     if (r != Gpu3dResult::Ok) { ctx_ = 0; return r; }
     r = gpu.CreateResource(ctx_, ResourceKind::Color, width, height, &color_);
+    if (r == Gpu3dResult::Ok && share_with) {
+        r = gpu.CreateResource(ctx_, ResourceKind::Color, width, height, &other_);
+        if (r == Gpu3dResult::Ok) r = gpu.Share(ctx_, color_, share_with);
+        if (r == Gpu3dResult::Ok) r = gpu.Share(ctx_, other_, share_with);
+    }
     if (r == Gpu3dResult::Ok && with_depth) r = gpu.CreateResource(ctx_, ResourceKind::Depth, width, height, &depth_);
     if (r == Gpu3dResult::Ok) r = gpu.CreateResource(ctx_, ResourceKind::Vertex, kBatch * kVertexBytes, 1, &vertices_);
     if (r == Gpu3dResult::Ok) {
@@ -100,6 +106,7 @@ Gpu3dResult Scene3d::Open(Gpu3d& gpu, uint32_t width, uint32_t height, bool with
         s.BindSampler(kSampler);
         s.CreateSurface(kColorSurface, color_, virgl_hw::FORMAT_B8G8R8A8_UNORM);
         if (with_depth) s.CreateSurface(kDepthSurface, depth_, virgl_hw::FORMAT_S8_UINT_Z24_UNORM);
+        if (other_) s.CreateSurface(kSecondSurface, other_, virgl_hw::FORMAT_B8G8R8A8_UNORM);
         s.SetFramebuffer(kColorSurface, with_depth ? (uint32_t)kDepthSurface : 0);
         s.SetViewport(width, height, kFarGap);
         s.SetVertexBuffer(vertices_, kVertexBytes, 0);
@@ -114,6 +121,21 @@ Gpu3dResult Scene3d::Open(Gpu3d& gpu, uint32_t width, uint32_t height, bool with
 void Scene3d::Close(Gpu3d& gpu) {
     if (ctx_) gpu.CloseContext(ctx_);           // with its resources
     *this = Scene3d();
+}
+
+Gpu3dResult Scene3d::Swap(Gpu3d& gpu) {
+    if (!ctx_) return Gpu3dResult::BadContext;
+    if (!other_) return Gpu3dResult::BadArgs;
+    uint32_t buf[8];
+    CommandStream s(buf, 8);
+    s.SetFramebuffer(second_ ? kColorSurface : kSecondSurface, depth_ ? (uint32_t)kDepthSurface : 0);
+    const Gpu3dResult r = gpu.Submit(ctx_, s.Data(), s.Count());
+    if (r != Gpu3dResult::Ok) return r;
+    front_ = color_;
+    color_ = other_;
+    other_ = front_;
+    second_ = !second_;
+    return r;
 }
 
 Gpu3dResult Scene3d::Clear(Gpu3d& gpu, uint32_t flags, uint32_t color) {

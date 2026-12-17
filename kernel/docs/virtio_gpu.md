@@ -1,6 +1,6 @@
-# virtio-gpu: PCI transport, control queue, VirGL contexts, resources and drawing
+# virtio-gpu: PCI transport, control queue, VirGL contexts, resources, drawing and the desktop
 
-Status: **#45 to #51 done.**
+Status: **#45 to #52 done.**
 
 - **#45:** KOs finds a virtio-gpu in QEMU and starts it. It sets up the
   control queue and gets an answer to a simple query (the display
@@ -21,17 +21,13 @@ Status: **#45 to #51 done.**
 - **#51:** programs using `<kos/gfx3d.h>`, such as `cube3d`, draw with it
   when it is ready ([how it is chosen](gfx3d.md#backends)).
 
-The picture reaches the window through a copy in memory, a diagnostic path
-(#52 is the fast one). The desktop itself stays with the existing VGA/SVGA
-framebuffer.
+- **#52:** when the virtio-gpu is also the display, it puts the whole
+  [desktop](#the-desktop-on-the-device) together, and 3D windows are shown
+  without passing through memory. With another display card each frame is
+  copied, and KOs says so ("diagnostic copy").
 
-Tracking issue: #43.
-
-Next steps:
-
-| Issue | What it adds |
-|---|---|
-| #52 | presenting without copying each frame through the CPU |
+Tracking issue: #43. Next: #53, a reproducible profile that tells from the
+host whether a hardware GPU did the work.
 
 ## Files
 
@@ -45,6 +41,8 @@ Next steps:
 | `include/drivers/gpu/virgl_memory.hpp`, `src/drivers/gpu/virgl_memory.cpp` | the host card's memory (`MemoryMonitor`) |
 | `include/drivers/gpu/virgl_scene.hpp`, `src/drivers/gpu/virgl_scene.cpp` | gfx3d's drawing with VirGL (`Scene3d`) and its check against the CPU renderer (`SceneCheck`, `SceneTest`) |
 | `include/drivers/gpu/virgl_gfx3d.hpp`, `src/drivers/gpu/virgl_gfx3d.cpp` | the contexts programs open through gfx3d: the program's buffer, owners |
+| `include/drivers/gpu/virgl_present.hpp`, `src/drivers/gpu/virgl_present.cpp` | the desktop's picture: programs' frames, the desktop over them, the pointer (`Presenter`) |
+| `include/drivers/gpu/virtio_display.hpp`, `src/drivers/gpu/virtio_display.cpp` | the display the compositor uses: what changed, when to draw, giving the screen back |
 | `include/drivers/gpu/gfx3d_device.hpp`, `src/drivers/gpu/gfx3d_device.cpp` | the device libgfx3d asks: state, locks, log |
 | `include/ui/gpu_scene.hpp`, `src/ui/gpu_scene.cpp` | the `gpuscene` command |
 | `include/ui/gpu_triangle.hpp`, `src/ui/gpu_triangle.cpp` | the `gputri` command: window, keys, timing |
@@ -53,7 +51,8 @@ Next steps:
 | `tests/virtio/test_virgl.cpp` | VirGL probe host tests against a simulated control queue |
 | `tests/virtio/test_virgl_resources.cpp` | resource host tests against a simulated device and simulated memory |
 | `tests/virtio/test_virgl_gfx3d.cpp` | the whole gfx3d library drawing with the simulated device |
-| `tests/virtio/scene_renderer.hpp` | the simulated renderer of these two |
+| `tests/virtio/test_virgl_present.cpp` | the desktop on the device: windows, movement, closing, failures |
+| `tests/virtio/scene_renderer.hpp` | the simulated renderer of the scene and gfx3d tests |
 | `tests/virtio/test_virgl_scene.cpp` | depth, culling and texture host tests, against libgfx3d |
 | `tests/virtio/test_virgl_memory.cpp` | card memory host tests, on the same simulated device |
 
@@ -65,7 +64,7 @@ Next steps:
 | `-device virtio-gpu-pci` (with the usual `-vga std`) | **supported.** A second display device: the desktop stays on the VGA, and virtio-gpu answers its queue |
 | `-vga none -device virtio-vga` | **supported.** The same device with VGA compatibility, as the only display. The desktop keeps using its VGA framebuffer (no scanout is set), and the queue answers |
 | `-display egl-headless -device virtio-gpu-gl-pci` | **3D ready.** The 3D variant. It needs QEMU with an OpenGL display (`egl-headless`, or `sdl`/`gtk` with `gl=on`). With `-display none`, QEMU 8.2 refuses the device at start (`failed to open module ... qemu_egl_display`) |
-| `-display egl-headless -vga none -device virtio-vga-gl` | **3D ready**, as the only display |
+| `-display egl-headless -vga none -device virtio-vga-gl` | **3D ready**, and [the desktop is drawn by it](#the-desktop-on-the-device) |
 
 Only modern (VirtIO 1.0) devices are used, PCI ID `1AF4:1050`. virtio-gpu
 has no legacy interface.
@@ -87,8 +86,9 @@ GALLIUM_DRIVER=d3d12 LD_LIBRARY_PATH=/usr/lib/wsl/lib qemu-system-i386 ...
 
 The string then names the GPU, e.g. `D3D12 (NVIDIA GeForce GTX 1660 Ti)`.
 
-**In Docker** `make docker-run` does all this. It adds a
-`virtio-gpu-gl-pci` next to the usual display, so the desktop stays on it.
+**In Docker** `make docker-run` does all this. With 3D the display is a
+`virtio-vga-gl` (`VGA=auto`). `VGA=vmware` or `VGA=std` keeps that card as
+the display and adds a `virtio-gpu-gl-pci`: the route with a copy.
 `GPU=auto` (the default) picks what the host has:
 
 | `GPU=` | Who draws | What the container gets |
@@ -499,7 +499,7 @@ Each frame:
    one `DRAW_VBO`, and waits for a fence;
 2. **Read back (diagnostic):** one `TRANSFER_FROM_HOST_3D` of the whole
    target, always 300 KiB. This is bounded and slow by design, not the way
-   to present 3D: that is #52. The window title says `(read back)`;
+   to present 3D: that is [below](#the-desktop-on-the-device). The window title says `(read back)`;
 3. the copy is checked and handed to the desktop like any program's frame
    (`appgfx::Present`).
 
@@ -615,6 +615,76 @@ not right, and the time of each renderer. One at a time.
 At this size the GPU is not faster: 12-18 ms a draw with D3D12, 8 ms with
 llvmpipe, 9-14 ms for the CPU renderer. Most of it is the wait for each
 command, not the triangles.
+
+## The desktop on the device
+
+When the virtio-gpu has 3D and is the display KOs booted on, the device
+draws the desktop, and a 3D program's frame is never in the guest's memory.
+"Is the display" means the boot framebuffer is in one of its BARs: QEMU with
+`-vga none -device virtio-vga-gl`.
+
+**One frame of the desktop** is one `SUBMIT_3D` with up to 18 textured
+quads, drawn into a `Scanout` resource, then one `RESOURCE_FLUSH` of the
+part that changed:
+
+1. **the programs' frames,** opaque, from the window at the bottom to the
+   one on top;
+2. **the desktop** as the CPU drew it, over them, with alpha. It is
+   transparent where a 3D frame is visible, so a window, a menu or a shadow
+   on top of one comes out right;
+3. **the pointer.**
+
+The CPU sends only the rows of the desktop that changed. If nothing but a 3D
+frame or the pointer did, it sends no pixels.
+
+**References, not pointers.** A window keeps the program's gfx3d handle (a
+number with a generation). The handle is turned into a resource while the
+frame is put together, under the lock every 3D command takes. The frame of a
+program that closed, or ended, is found to be gone and shows black. A later
+program that gets the same slot has another handle.
+
+**Order.** Each program has two color targets: it draws in one and the
+desktop shows the other. `kos_g3d_present` swaps them. All commands go
+through one queue, which the device runs in order, so a frame is drawn
+before the desktop that uses it, and shown before the program draws there
+again. No fence is needed, and nothing waits for the GPU.
+
+**Before taking the screen** the same quads are drawn in a 32×16 target that
+can be read back, and checked: which way is up, colors, alpha, clipping.
+That is the only read-back of this route.
+
+**The screen's own target is upside down.** virglrenderer keeps it bottom
+up. It turns transfers over for such a target but not drawing, so KOs draws
+it with the viewport turned over.
+
+**If anything fails** (a command refused, no answer) the device is reset.
+`virtio-vga` then shows its VGA framebuffer again and the CPU goes on drawing
+the desktop there. 3D programs get `DEVICE_LOST`, as with any loss.
+
+**When frames are copied.** KOs names each case:
+
+| Case | Route | `cube3d` says | Read-backs |
+|---|---|---|---|
+| the virtio-gpu is the display | shown by the device | `frames shown by the device, no copy` | none |
+| another card is the display | diagnostic copy | `frames copied from the device (diagnostic copy)` | one a frame |
+| the program wants its pixels in memory (`cube3d --copy`, programs older than #52) | diagnostic copy | the same | one a draw |
+| no 3D, or `--software` | the CPU draws | `frames drawn in memory` | none |
+
+`gpuinfo` counts them:
+
+```
+desktop: drawn by this device; 349 frames, 233 without sending pixels, 330 uploads (45316 KiB)
+program frames: 3599 shown without a copy, 0 by a diagnostic copy; 0 read-backs after a draw
+```
+
+**What it gives:** see the [measurements](gfx3d.md#measurements). The
+desktop is put together 30 times a second at most, so a program that
+presents more often has frames nobody sees.
+
+**Limits.** 3D windows need a `kos_g3d_present` with
+`KOS_G3D_FLAG_DEVICE_PIXELS`. `gputri` and `gpuscene` keep reading back: they
+check the pixels. QEMU itself reads the screen on the host to send it by VNC
+(`egl-headless`); that is outside the guest.
 
 ## Where it shows
 
@@ -734,6 +804,7 @@ ASan and UBSan:
 - 325 drawing checks;
 - 583 depth, culling and texture checks;
 - 435 checks of gfx3d on the device;
+- 1053 checks of the desktop on the device;
 - 122 card memory checks.
 
 The simulated device behaves like a real one:
@@ -918,6 +989,21 @@ finds it:
 - **Owners:** another program's handle, old handles, a program that ends
   without closing, a killed thread.
 
+The desktop tests have a renderer for textured quads with alpha, and a
+simulated screen that shows only what was flushed:
+
+- **Taking the screen:** each command refused or unanswered at each step, and
+  a renderer that blends wrong, is upside down, ignores the alpha rule or
+  draws nothing: the screen is never taken and nothing is left.
+- **Two windows:** overlapped, under a menu and a shadow, moved partly off the
+  screen, brought to the front, closed. A half-drawn frame is never seen, a
+  closed program's slot used again does not show in the old window, and not
+  one `TRANSFER_FROM_HOST_3D` is sent.
+- **Eight windows at once,** opened and closed four times: no resource and no
+  byte more than before.
+- **Frames copied:** one read-back a frame, however many draws.
+- **The device lost or refusing** while the desktop is drawn.
+
 In QEMU (headless, 2 CPUs):
 
 - **Without virtio-gpu:** boot unchanged.
@@ -948,3 +1034,15 @@ In QEMU (headless, 2 CPUs):
   - its shell ended from System Process Monitor: the window goes, and the
     next `gputri` frees the context left behind;
   - with `virtio-gpu-pci` it says there is no 3D device.
+- **The desktop on the device,** with `-vga none -device virtio-vga-gl`, on
+  D3D12 (NVIDIA) and on llvmpipe, from screenshots of the VNC screen:
+  - two `cube3d` at once, each under and over other windows;
+  - on D3D12, one dragged over the other and over two shells, and closed:
+    nothing left behind;
+  - `cube3d --software` and `gputri` in the same desktop;
+  - a shell running `cube3d` ended from System Process Monitor: no context or
+    resource of it stays;
+  - the device given up while drawing (a test build): the desktop and the
+    cube go on with the CPU, on the same screen.
+- **With `-vga vmware -device virtio-gpu-gl-pci`:** the desktop stays on the
+  VMware card and `cube3d` reports the diagnostic copy.

@@ -32,6 +32,7 @@ const char* ResourceKindName(ResourceKind k) {
         case ResourceKind::Index: return "index";
         case ResourceKind::Color: return "color";
         case ResourceKind::Depth: return "depth";
+        case ResourceKind::Scanout: return "scanout";
     }
     return "?";
 }
@@ -200,7 +201,7 @@ Gpu3dResult Gpu3d::CreateResource(uint32_t ctx, ResourceKind kind, uint32_t widt
     if (!c) return Gpu3dResult::BadContext;
 
     // What it is and how big
-    uint32_t target = virgl_hw::TARGET_TEXTURE_2D, format = 0, bind = 0, stride = 0;
+    uint32_t target = virgl_hw::TARGET_TEXTURE_2D, format = 0, bind = 0, stride = 0, flags = 0;
     uint64_t size = 0;
     switch (kind) {
         case ResourceKind::Vertex: bind = virgl_hw::BIND_VERTEX_BUFFER; break;
@@ -213,8 +214,14 @@ Gpu3dResult Gpu3d::CreateResource(uint32_t ctx, ResourceKind kind, uint32_t widt
             format = virgl_hw::FORMAT_S8_UINT_Z24_UNORM;
             bind = virgl_hw::BIND_DEPTH_STENCIL;
             break;
+        case ResourceKind::Scanout:
+            format = virgl_hw::FORMAT_B8G8R8A8_UNORM;
+            bind = virgl_hw::BIND_RENDER_TARGET;
+            flags = virgl_hw::RESOURCE_Y_0_TOP;
+            break;
         default: return Gpu3dResult::BadArgs;
     }
+    const bool backed = kind != ResourceKind::Scanout;
     if (width == 0 || height == 0) return Gpu3dResult::BadArgs;
     if (IsBuffer(kind)) {
         if (height != 1) return Gpu3dResult::BadArgs;
@@ -227,6 +234,7 @@ Gpu3dResult Gpu3d::CreateResource(uint32_t ctx, ResourceKind kind, uint32_t widt
         size = (uint64_t)stride * height;
     }
     if (size > kMaxResourceBytes) return Gpu3dResult::BadArgs;
+    if (!backed) size = stride = 0;
     if (c->resources >= kMaxResourcesPerContext) return Gpu3dResult::TooMany;
     const uint32_t alloc = ((uint32_t)size + kPage - 1) & ~(kPage - 1);
     if (stats_.bytes + alloc > kMaxTotalBytes) return Gpu3dResult::NoMemory;
@@ -235,8 +243,8 @@ Gpu3dResult Gpu3d::CreateResource(uint32_t ctx, ResourceKind kind, uint32_t widt
     if (!id) return Gpu3dResult::TooMany;
 
     // Its guest backing, as physical ranges (adjacent pages merged)
-    uint8_t* mem = (uint8_t*)mem_->Alloc(alloc);
-    if (!mem) return Gpu3dResult::NoMemory;
+    uint8_t* mem = backed ? (uint8_t*)mem_->Alloc(alloc) : nullptr;
+    if (backed && !mem) return Gpu3dResult::NoMemory;
     Zero(mem, alloc);
     ResourceAttachBacking* ab = (ResourceAttachBacking*)cmd_;
     MemEntry* e = (MemEntry*)(cmd_ + sizeof *ab);
@@ -252,7 +260,7 @@ Gpu3dResult Gpu3d::CreateResource(uint32_t ctx, ResourceKind kind, uint32_t widt
         ++n;
     }
     // The device sees the bytes in use only, not the rounding (less than a page)
-    e[n - 1].length -= alloc - (uint32_t)size;
+    if (backed) e[n - 1].length -= alloc - (uint32_t)size;
 
     // 1. The resource
     ResourceCreate3d cr;
@@ -266,11 +274,12 @@ Gpu3dResult Gpu3d::CreateResource(uint32_t ctx, ResourceKind kind, uint32_t widt
     cr.height = height;
     cr.depth = 1;
     cr.array_size = 1;
+    cr.flags = flags;
     CtrlHeader r;
     Zero(&r, sizeof r);
     uint32_t t = Send(&cr, sizeof cr, &r, sizeof r);
     if (t != resp::OK_NODATA) {
-        mem_->Free(mem, alloc);         // the device never saw it
+        if (mem) mem_->Free(mem, alloc);        // the device never saw it
         return Refused(cmd::RESOURCE_CREATE_3D, t);
     }
     Resource& rs = res_[id - 1];
@@ -288,10 +297,12 @@ Gpu3dResult Gpu3d::CreateResource(uint32_t ctx, ResourceKind kind, uint32_t widt
     stats_.bytes += alloc;
 
     // 2. Its backing, 3. in the context. A refusal undoes the resource
-    Header(&ab->hdr, cmd::RESOURCE_ATTACH_BACKING, ctx);
-    ab->resource_id = id;
-    ab->nr_entries = n;
-    t = Send(cmd_, (uint32_t)(sizeof *ab + n * sizeof(MemEntry)), &r, sizeof r);
+    if (backed) {
+        Header(&ab->hdr, cmd::RESOURCE_ATTACH_BACKING, ctx);
+        ab->resource_id = id;
+        ab->nr_entries = n;
+        t = Send(cmd_, (uint32_t)(sizeof *ab + n * sizeof(MemEntry)), &r, sizeof r);
+    }
     uint32_t failed = cmd::RESOURCE_ATTACH_BACKING;
     if (t == resp::OK_NODATA) {
         CtxResource a;
@@ -357,6 +368,65 @@ Gpu3dResult Gpu3d::DestroyResource(uint32_t ctx, uint32_t res) {
     return Refused(cmd::RESOURCE_UNREF, t);
 }
 
+Gpu3dResult Gpu3d::Share(uint32_t ctx, uint32_t res, uint32_t with) {
+    if (!port_) return Gpu3dResult::NotReady;
+    if (lost_) return Gpu3dResult::Lost;
+    if (!Ctx(ctx) || !Ctx(with) || ctx == with) return Gpu3dResult::BadContext;
+    if (!Res(ctx, res)) return Gpu3dResult::BadResource;
+    CtxResource a;
+    Zero(&a, sizeof a);
+    Header(&a.hdr, cmd::CTX_ATTACH_RESOURCE, with);
+    a.resource_id = res;
+    CtrlHeader r;
+    Zero(&r, sizeof r);
+    const uint32_t t = Send(&a, sizeof a, &r, sizeof r);
+    return t == resp::OK_NODATA ? Gpu3dResult::Ok : Refused(cmd::CTX_ATTACH_RESOURCE, t);
+}
+
+Gpu3dResult Gpu3d::SetScanout(uint32_t ctx, uint32_t res, uint32_t scanout) {
+    if (!port_) return Gpu3dResult::NotReady;
+    if (lost_) return Gpu3dResult::Lost;
+    if (!Ctx(ctx)) return Gpu3dResult::BadContext;
+    const Resource* rs = Res(ctx, res);
+    if (!rs || rs->kind != ResourceKind::Scanout) return Gpu3dResult::BadResource;
+    if (scanout >= kMaxScanouts) return Gpu3dResult::BadArgs;
+    virtio_gpu::SetScanout s;
+    Zero(&s, sizeof s);
+    Header(&s.hdr, cmd::SET_SCANOUT, 0);
+    s.r.width = rs->width;
+    s.r.height = rs->height;
+    s.scanout_id = scanout;
+    s.resource_id = res;
+    CtrlHeader r;
+    Zero(&r, sizeof r);
+    const uint32_t t = Send(&s, sizeof s, &r, sizeof r);
+    return t == resp::OK_NODATA ? Gpu3dResult::Ok : Refused(cmd::SET_SCANOUT, t);
+}
+
+Gpu3dResult Gpu3d::Flush(uint32_t ctx, uint32_t res, const Region* region) {
+    if (!port_) return Gpu3dResult::NotReady;
+    if (lost_) return Gpu3dResult::Lost;
+    if (!Ctx(ctx)) return Gpu3dResult::BadContext;
+    const Resource* rs = Res(ctx, res);
+    if (!rs || rs->kind != ResourceKind::Scanout) return Gpu3dResult::BadResource;
+    Region g = { 0, 0, rs->width, rs->height };
+    if (region) g = *region;
+    if (g.w == 0 || g.h == 0 || g.x > rs->width || g.w > rs->width - g.x ||
+        g.y > rs->height || g.h > rs->height - g.y) return Gpu3dResult::BadArgs;
+    ResourceFlush f;
+    Zero(&f, sizeof f);
+    Header(&f.hdr, cmd::RESOURCE_FLUSH, 0);
+    f.r.x = g.x;
+    f.r.y = g.y;
+    f.r.width = g.w;
+    f.r.height = g.h;
+    f.resource_id = res;
+    CtrlHeader r;
+    Zero(&r, sizeof r);
+    const uint32_t t = Send(&f, sizeof f, &r, sizeof r);
+    return t == resp::OK_NODATA ? Gpu3dResult::Ok : Refused(cmd::RESOURCE_FLUSH, t);
+}
+
 uint8_t* Gpu3d::Data(uint32_t ctx, uint32_t res, uint32_t* bytes, uint32_t* stride) {
     Resource* rs = (port_ && !lost_ && Ctx(ctx)) ? Res(ctx, res) : nullptr;
     if (bytes) *bytes = rs ? rs->size : 0;
@@ -372,6 +442,7 @@ Gpu3dResult Gpu3d::Transfer(uint32_t ctx, uint32_t res, const Region* region, bo
     if (!rs) return Gpu3dResult::BadResource;
     // virglrenderer answers a depth read-back but returns zeros: refuse it
     if (!to_host && rs->kind == ResourceKind::Depth) return Gpu3dResult::BadArgs;
+    if (!rs->mem) return Gpu3dResult::BadArgs;          // a Scanout
     const bool buffer = IsBuffer(rs->kind);
     Region g = { 0, 0, rs->width, rs->height };
     if (region) g = *region;

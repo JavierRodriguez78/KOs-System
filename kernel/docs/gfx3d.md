@@ -138,6 +138,7 @@ fields are private: only its size is part of the header.
 | `kos_g3d_surface(ctx, &surface)` | describe the target for `kos_gfx_present` |
 | `kos_g3d_init_ex(ctx, target, depth, bytes, &options, &info)` | `init` with a choice of backend (version 2) |
 | `kos_g3d_backend_info(ctx, &info)` | who draws and why |
+| `kos_g3d_present(ctx, window)` | show the frame, from wherever it is (version 3) |
 | `kos_g3d_reason_text(reason)` | that reason in words |
 | `kos_g3d_mat4_*`, `kos_g3d_sin/cos` | matrices and trigonometry in fixed point |
 
@@ -147,12 +148,47 @@ Since version 2 (#44) the same API can be served by two backends:
 
 - the **CPU** renderer described in this document;
 - a **3D device**: a GPU. Today that is virtio-gpu with VirGL in QEMU
-  (#45–#51).
+  (#45–#52).
 
 Whichever draws, the program calls the same functions and gets the same
-validation and errors. The results always land in the program's colour
-buffer, which it presents as before. Programs written for version 1 keep
-working unchanged.
+validation and errors. Unless it [asks otherwise](#frames-that-stay-in-the-device),
+the results land in its colour buffer, which it presents as before. Programs
+written for version 1 keep working unchanged.
+
+### Frames that stay in the device
+
+Copying every picture from the device to the colour buffer, and from there to
+the screen, costs more than drawing it. A program that does not look at its
+pixels says so (version 3, #52):
+
+```c
+kos_g3d_options_t o = { sizeof o, KOS_G3D_MODE_AUTO, KOS_G3D_FLAG_DEVICE_PIXELS };
+kos_g3d_init_ex(&ctx, &target, depth, sizeof depth, &o, &info);
+/* each frame */
+kos_g3d_clear(&ctx, KOS_G3D_CLEAR_COLOR | KOS_G3D_CLEAR_DEPTH, color);
+kos_g3d_draw_triangles(&ctx, v, n);
+kos_g3d_present(&ctx, window);          /* not kos_gfx_present */
+```
+
+It promises to:
+
+- draw with this library only, never in the colour buffer by hand;
+- clear colour and depth at the start of every frame;
+- show the frame with `kos_g3d_present`, and draw it again if that returns
+  `KOS_GFX_E_DEVICE_LOST`.
+
+The colour buffer must still be given: the CPU draws there without a device,
+or after losing it. `info.frames` says which way the frames go:
+
+| `frames` | Meaning |
+|---|---|
+| `KOS_G3D_FRAMES_MEMORY` | the CPU draws them in the colour buffer |
+| `KOS_G3D_FRAMES_COPIED` | the device draws them and they are copied to the colour buffer. A diagnostic route: once a frame with the flag, after every draw without it |
+| `KOS_G3D_FRAMES_DEVICE` | the device draws and shows them: never in memory |
+
+The last one needs the [desktop drawn by that same
+device](virtio_gpu.md#the-desktop-on-the-device). `kos_g3d_present` works
+with every context, so the same program runs in all three.
 
 ### Modes
 
@@ -265,12 +301,15 @@ implements (`g3d_device_t`). It is not public: programs only see
   - the vertices and, for indexed draws, the indices.
 - **Results:**
   - The colour buffer holds the result when `clear` or `draw` returns: the
-    device writes it back. Presenting device surfaces without that copy is
-    #52.
+    device writes it back. Not so for a context opened with
+    `G3D_OPEN_DEVICE_PIXELS`, whose frames leave with `present`.
   - Pixels follow this document's rules: coverage, culling, depth and
     sampling. They need not be bit-identical to the CPU's.
   - The program's depth buffer is not used while the device draws. It must
     still be given, because the CPU takes over after a loss.
+- **`present`** (only with `KOS_G3D_CAP_PRESENT`) shows what was drawn since
+  the last one in a window. With `KOS_G3D_CAP_NO_COPY` too, without copying
+  it to memory.
 - **Return values:**
   - `KOS_GFX_OK`;
   - `KOS_GFX_E_DEVICE_LOST`: the device stopped working, and every later call
@@ -303,8 +342,8 @@ init.
 - **The program's buffer stays the truth.** A clear fills it. Before a draw it
   is compared with the last result, and rows the program changed are sent to
   the device; after it, the result is copied back. So a program can paint a
-  background or a frame by hand, as with the CPU. Doing without these copies
-  is #52.
+  background or a frame by hand, as with the CPU. With
+  `KOS_G3D_FLAG_DEVICE_PIXELS` none of this is done.
 - **Any failure is a loss.** If the device refuses a command or there is no
   memory for a texture, that context is finished and the call returns
   `KOS_GFX_E_DEVICE_LOST`: auto mode goes on with the CPU instead of showing
@@ -432,12 +471,13 @@ the same result. The texel is then the integer part masked by the size.
 
 `kernel/application/cube3d.c` is an ELF32 program built with gcc that links
 the library (`add_app(cube3d GFX3D)`). It renders a textured cube in
-perspective into its own buffer and shows it with `kos_gfx_present`: it
-never touches the framebuffer. On the desktop, from a terminal:
+perspective and shows it with `kos_g3d_present`: it never touches the
+framebuffer. On the desktop, from a terminal:
 
 ```text
 root@kos:/# cube3d               # 320x240 window
 root@kos:/# cube3d 640 480       # any size from 64x64 to 640x480
+root@kos:/# cube3d --copy        # a 3D device's pixels copied back after each draw
 ```
 
 | Key | Action |
@@ -497,7 +537,7 @@ times the pixels, about four times the time). With culling on fewer pixels
 are shaded: the kcc example `cubo.c` (320x240, culling on, 32x32 texture)
 went from about 46 fps to about 200.
 
-With the 3D device (#51), same machine, `-vga vmware -device
+With the 3D device, as of #51 (every draw copied back), same machine, `-vga vmware -device
 virtio-gpu-gl-pci`, the host drawing with D3D12 on a GeForce GTX 1660 Ti;
 each run 16 s:
 
@@ -507,8 +547,20 @@ each run 16 s:
 | 640x480 | 35 fps, 28.0 ms per frame (19.7 rendering) | 24 fps, 40.5 ms (32.9 rendering) |
 
 "Rendering" includes copying the picture back from the device into the
-program's buffer; #52 is about avoiding that, and #53 about measuring where
-the time goes.
+program's buffer. Without that copy (#52), same machine and host GPU, a
+640x480 window, each run 12-14 s:
+
+| Route | Frames presented | Per frame (rendering) |
+|---|---|---|
+| shown by the device (`-vga none -device virtio-vga-gl`) | 276 fps | 3.6 ms (3.2) |
+| copied once a frame (`-vga vmware -device virtio-gpu-gl-pci`) | 69 fps | 14.2 ms (3.4) |
+| copied after each draw (`--copy`, two draws a frame since #52) | 20 fps | 49.9 ms (46.4) |
+| CPU (`--software`) | 25 fps | 38.5 ms (35.0) |
+
+These are the frames the program hands over. The desktop shows at most 30 a
+second, and without a copy nothing waits for the GPU to finish one: the first
+row is the cost of a frame for KOs, not the GPU's. Measuring that from the
+host is #53.
 
 Also checked there, with the device:
 
@@ -651,6 +703,9 @@ vertices. It covers:
 
   For each, auto mode draws the right picture on the CPU and hardware mode
   is refused with that reason.
+- **Frames left to the device:** the flag with a device that cannot present,
+  one that copies and one that does not; the route reported; a loss found at
+  `kos_g3d_present`, in auto and hardware mode.
 - **Loss in auto mode,** at the clear and at each draw of a frame:
   - reported once;
   - the device context closed;

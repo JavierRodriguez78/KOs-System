@@ -30,12 +30,12 @@ bool CommandStream::Begin(uint32_t command, uint32_t object, uint32_t dwords) {
     return true;
 }
 
-void CommandStream::CreateBlend(uint32_t handle) {
+void CommandStream::CreateBlend(uint32_t handle, bool over) {
     if (!Begin(virgl_cmd::CREATE_OBJECT, virgl_cmd::OBJ_BLEND, 11)) return;
     Dw(handle);
     Dw(0);                                          // one state for all targets, no dithering
     Dw(0);                                          // logic op, unused
-    for (uint32_t i = 0; i < 8; ++i) Dw(i == 0 ? virgl_cmd::BLEND_WRITE_RGBA : 0);
+    for (uint32_t i = 0; i < 8; ++i) Dw(i == 0 ? virgl_cmd::BLEND_WRITE_RGBA | (over ? virgl_cmd::BLEND_OVER : 0) : 0);
 }
 
 void CommandStream::CreateRasterizer(uint32_t handle, uint32_t cull) {
@@ -100,14 +100,14 @@ void CommandStream::CreateSurface(uint32_t handle, uint32_t resource, uint32_t f
     Dw(0);                                          // layers
 }
 
-void CommandStream::CreateSamplerView(uint32_t handle, uint32_t resource) {
+void CommandStream::CreateSamplerView(uint32_t handle, uint32_t resource, bool alpha) {
     if (!Begin(virgl_cmd::CREATE_OBJECT, virgl_cmd::OBJ_SAMPLER_VIEW, 6)) return;
     Dw(handle);
     Dw(resource);
     Dw(virgl_hw::FORMAT_B8G8R8A8_UNORM | virgl_hw::TARGET_TEXTURE_2D << 24);
     Dw(0);                                          // layers
     Dw(0);                                          // levels
-    Dw(virgl_cmd::SWIZZLE_RGB1);
+    Dw(alpha ? virgl_cmd::SWIZZLE_RGBA : virgl_cmd::SWIZZLE_RGB1);
 }
 
 void CommandStream::CreateSampler(uint32_t handle) {
@@ -162,12 +162,12 @@ void CommandStream::SetFramebuffer(uint32_t color_surface, uint32_t depth_surfac
     Dw(color_surface);
 }
 
-void CommandStream::SetViewport(uint32_t width, uint32_t height, uint32_t far_gap) {
+void CommandStream::SetViewport(uint32_t width, uint32_t height, uint32_t far_gap, bool scanout) {
     const uint32_t half_depth = far_gap ? F32((1 << far_gap) - 1, far_gap + 1) : F32(1, 1);
     if (!Begin(virgl_cmd::SET_VIEWPORT_STATE, 0, 7)) return;
     Dw(0);                                          // first viewport
     Dw(F32((int32_t)width, 1));                     // scale
-    Dw(F32(-(int32_t)height, 1));
+    Dw(F32(scanout ? (int32_t)height : -(int32_t)height, 1));
     Dw(half_depth);
     Dw(F32((int32_t)width, 1));                     // translate
     Dw(F32((int32_t)height, 1));

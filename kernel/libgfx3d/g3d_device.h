@@ -15,7 +15,9 @@
  *   the device). Pixels follow <kos/gfx3d.h>'s rules (coverage, culling,
  *   depth, texture sampling); they need not be bit-identical to the CPU.
  * - When clear() or draw() returns, the program's colour buffer holds the
- *   result: the device writes it back before returning.
+ *   result: the device writes it back before returning. Not so for a
+ *   context opened with G3D_OPEN_DEVICE_PIXELS: its frames leave the device
+ *   with present() only.
  * - The device keeps its own depth buffer; the program's is not touched.
  * - A call returns KOS_GFX_OK, KOS_GFX_E_DEVICE_LOST when the device no
  *   longer works (from then on every call on that handle returns it), or
@@ -45,6 +47,10 @@ enum g3d_device_stage {
     G3D_STAGE_READY_3D,             /* a 3D context was created and answers */
 };
 
+/* open()'s flags. The second is sent only to a device with KOS_G3D_CAP_PRESENT */
+#define G3D_OPEN_DEPTH          1u  /* with a depth buffer of the device's own */
+#define G3D_OPEN_DEVICE_PIXELS  2u  /* the program does not look at its colour buffer (#52) */
+
 typedef struct g3d_device_status {
     uint32_t stage;                 /* g3d_device_stage */
     uint32_t caps;                  /* KOS_G3D_CAP_* */
@@ -68,12 +74,16 @@ typedef struct g3d_device_draw {
 typedef struct g3d_device {
     uint32_t interface;             /* G3D_DEVICE_INTERFACE */
     void     (*query)(g3d_device_status_t* out);
-    /* A context drawing into `target` (checked, at most max_size), with a
-       depth buffer of the device's own when with_depth. */
-    int32_t  (*open)(const kos_g3d_target_t* target, uint32_t with_depth, uint32_t* handle);
+    /* A context drawing into `target` (checked, at most max_size) */
+    int32_t  (*open)(const kos_g3d_target_t* target, uint32_t flags, uint32_t* handle);
     void     (*close)(uint32_t handle);
     int32_t  (*clear)(uint32_t handle, uint32_t flags, uint32_t color);
     int32_t  (*draw)(uint32_t handle, const g3d_device_draw_t* draw);
+    /* Only with KOS_G3D_CAP_PRESENT (older devices end here). For contexts
+       with G3D_OPEN_DEVICE_PIXELS: the window shows what was drawn since
+       the last present(). What the target then holds is undefined. The
+       codes of kos_gfx_present(), or KOS_GFX_E_DEVICE_LOST. */
+    int32_t  (*present)(uint32_t handle, kos_gfx_window_t window);
 } g3d_device_t;
 
 /* The device the library asks, or NULL: none. It is the one set with

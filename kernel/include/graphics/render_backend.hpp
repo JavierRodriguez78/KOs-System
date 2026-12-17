@@ -45,7 +45,18 @@ void Upload(const kos::common::uint32_t* src,
             kos::common::uint32_t dst_x,
             kos::common::uint32_t dst_y);
 
+// A frame a 3D device holds (#52), named by its gfx3d_device handle, shows at
+// x, y, under the backbuffer: where it must show, the caller makes the
+// backbuffer transparent (0). Until ClearSurfaces
+void AddSurface(kos::common::uint32_t x, kos::common::uint32_t y,
+                kos::common::uint32_t w, kos::common::uint32_t h,
+                kos::common::uint32_t surface);
+void ClearSurfaces();
+
 void Present();
+// Shows the surfaces' newest frames and the mouse pointer again, if there is
+// something new; the backbuffer has not changed. False: draw everything again
+bool Refresh();
 
 } // namespace render
 } // namespace gfx

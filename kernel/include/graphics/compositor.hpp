@@ -44,6 +44,17 @@ namespace kos {
             static void DrawImage(uint32_t x, uint32_t y, uint32_t w, uint32_t h,
                                   const uint32_t* pixels, uint32_t pitchPixels);
 
+            // Show a frame a 3D device holds (#52) at x,y, one pixel per screen
+            // pixel: `surface` is a gfx3d_device handle. What is drawn over it
+            // later covers it. Black when the desktop is not drawn by that
+            // device. Respects the clip rect.
+            static void DrawSurface(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t surface);
+            // A surface on the screen has a new frame. From any thread
+            static void SurfaceChanged();
+            // Shows those frames, and the mouse pointer where it is now,
+            // without drawing the desktop again. Does nothing without news
+            static void RefreshSurfaces();
+
             // Fill a rectangle with a vertical gradient from `top` to `bottom` (respects clip)
             static void FillGradientV(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t top, uint32_t bottom);
 
