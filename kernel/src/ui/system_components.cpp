@@ -1,6 +1,12 @@
 #include <arch/x86/hardware/cpu/smp.hpp>
 #include <ui/system_components.hpp>
 #include <ui/ide_component.hpp>
+#include <ui/file_browser_names.hpp>
+#include <lib/sysapi.hpp>
+#include <memory/heap.hpp>
+#ifdef KOS_VFAT_READ_TEST
+#include "vfat_explorer_probe.hpp"
+#endif
 #include <input/event_queue.hpp>
 #include <ui/framework.hpp>
 #include <ui/process_viewer.hpp>
@@ -1244,62 +1250,182 @@ const FileBrowserComponent::Bookmark FileBrowserComponent::kBookmarks[kBookmarkC
     { "/var/log", "/var/log" },
 };
 
-bool FileBrowserComponent::EnumDirCallback(const kos::fs::DirEntry* entry, void* userdata) {
-    if (!userdata || !entry) return false;
-    FileBrowserComponent* self = reinterpret_cast<FileBrowserComponent*>(userdata);
-    if (self->entry_count_ < 64u) {
-        self->entries_[self->entry_count_++] = *entry;
-    }
-    return self->entry_count_ < 64u;
+namespace fbname = file_browser_names;
+namespace vfat = kos::fs::vfat;
+
+static void DrawFileLabel(uint32_t x, uint32_t y, const char* text, uint32_t cols,
+                          uint32_t fg, uint32_t shadow = 0) {
+    fbname::DrawLabel(text, cols, [=](unsigned col, uint32_t cp) {
+        const auto accent = fbname::LatinAccent(cp);
+        const uint8_t* glyph = kos::gfx::kFont8x8Basic[(accent.base ? accent.base : cp) - 32u];
+        uint8_t accented[8] = {};
+        if (accent.mark) {
+            const bool upper = accent.base >= 'A' && accent.base <= 'Z';
+            for (unsigned i = 2; i < 8; ++i) accented[i] = glyph[upper ? i - 1 : i];
+            if (accent.base == 'i') accented[2] = 0;
+            accented[0] = accent.mark == 1 ? 0x10 : accent.mark == 2 ? 0x2c : 0x24;
+            accented[1] = accent.mark == 1 ? 0x08 : accent.mark == 2 ? 0x1a : 0;
+            glyph = accented;
+        }
+        DrawGlyph8x8Shadowed(x + col * 8u, y, glyph, fg, shadow);
+    });
 }
 
-uint32_t FileBrowserComponent::StrLen(const char* s) const {
-    uint32_t n = 0;
-    while (s[n]) ++n;
-    return n;
-}
-
-void FileBrowserComponent::StrCopy(char* dst, uint32_t dstSize, const char* src) const {
-    uint32_t i = 0;
-    while (src[i] && i + 1u < dstSize) { dst[i] = src[i]; ++i; }
-    dst[i] = 0;
+bool FileBrowserComponent::EnumDirCallback(const kos::fs::DirEntryV2* entry, void* userdata) {
+    auto& self = *static_cast<FileBrowserComponent*>(userdata);
+    if (!entry || (entry->attr & 8u) || fbname::Equal(entry->name, ".") ||
+        fbname::Equal(entry->name, "..")) return true;
+    if (self.entry_count_ == kMaxEntries) { self.has_more_ = true; return false; }
+    self.entries_[self.entry_count_++] = *entry;
+    return true;
 }
 
 void FileBrowserComponent::GoUp() {
-    uint32_t len = StrLen(current_path_);
+    unsigned len = fbname::Length(current_path_);
     if (len <= 1u) return;
-    int32_t i = static_cast<int32_t>(len) - 1;
-    while (i > 0 && current_path_[i] != '/') --i;
-    if (i == 0) current_path_[1] = 0;
-    else current_path_[i] = 0;
-    needs_refresh_ = true;
-    page_ = 0;
-    selected_ = -1;
+    while (len > 1u && current_path_[len - 1] != '/') --len;
+    current_path_[len > 1u ? len - 1u : 1u] = 0;
+    NavigateTo(current_path_);
 }
 
 void FileBrowserComponent::NavigateTo(const char* path) {
-    StrCopy(current_path_, sizeof(current_path_), path);
+    const auto len = fbname::Length(path);
+    if (len >= sizeof(current_path_)) { status_ = "Path too long"; return; }
+    for (unsigned i = 0; i <= len; ++i) current_path_[i] = path[i];
     needs_refresh_ = true;
     page_ = 0;
     selected_ = -1;
+    status_ = nullptr;
+    action_ = Action::None;
 }
 
-void FileBrowserComponent::NavigateInto(const int8_t* entryName) {
-    uint32_t baseLen = StrLen(current_path_);
-    char newPath[128];
-    for (uint32_t i = 0; i < baseLen && i < 127u; ++i) newPath[i] = current_path_[i];
-    uint32_t p = baseLen;
-    if (p > 0 && newPath[p - 1] != '/' && p + 1u < 128u) newPath[p++] = '/';
-    for (uint32_t i = 0; entryName[i] && p + 1u < 128u; ++i) newPath[p++] = static_cast<char>(entryName[i]);
-    newPath[p] = 0;
-    NavigateTo(newPath);
+void FileBrowserComponent::OpenEntry(uint32_t index) {
+    if (index >= entry_count_) return;
+    const auto& entry = entries_[index];
+    char path[sizeof(current_path_)];
+    if (!fbname::Join(current_path_, entry.name, path, sizeof(path))) {
+        status_ = "Path too long"; return;
+    }
+    auto* fs = kos::fs::g_fs_ptr;
+    if (entry.isDir) {
+        if (fs && fs->DirExists(path)) { NavigateTo(path); RefreshEntries(); }
+        else { RefreshEntries(); status_ = "Folder no longer available"; }
+    } else if (kos::ui::ide::IsEditableFile(entry.name)) {
+        if (!kos::ui::ide::CanOpenPath(path)) { status_ = "Path too long for IDE"; return; }
+        uint8_t byte = 0;
+        if (!fs || fs->ReadFile(path, &byte, 1) < 0) { status_ = "File no longer available"; return; }
+        kos::ui::ide::Open(path);
+    } else status_ = "No viewer for this file";
 }
 
 void FileBrowserComponent::RefreshEntries() {
     entry_count_ = 0;
-    if (!kos::fs::g_fs_ptr) { needs_refresh_ = false; return; }
-    kos::fs::g_fs_ptr->EnumDir(reinterpret_cast<const int8_t*>(current_path_), EnumDirCallback, this);
+    selected_ = -1;
+    visible_count_ = 0;
+    pager_visible_ = false;
+    has_more_ = false;
+    auto* fs = kos::fs::g_fs_ptr;
+    // Allocate the directory cache only when the Explorer is opened.
+    if (fs && !entries_)
+        entries_ = static_cast<kos::fs::DirEntryV2*>(
+            kos::memory::Heap::Alloc(sizeof(kos::fs::DirEntryV2) * kMaxEntries));
+    list_error_ = fs && (!entries_ || fs->EnumDirV2(current_path_, EnumDirCallback, this) < 0);
+    if (list_error_) entry_count_ = 0;
     needs_refresh_ = false;
+}
+
+void FileBrowserComponent::StartAction(Action action) {
+    if (!kos::fs::g_fs_ptr || list_error_) return;
+    if (kos::sys::IsProtectedPath(current_path_)) {
+        status_ = "System folder is protected"; return;
+    }
+    if (action != Action::NewFolder && (selected_ < 0 || static_cast<unsigned>(selected_) >= entry_count_)) {
+        status_ = "Select a file or folder first"; return;
+    }
+    action_ = action;
+    status_ = nullptr;
+    input_[0] = 0;
+    input_size_ = 0;
+    if (action == Action::Rename)
+        input_size_ = fbname::EscapeName(entries_[selected_].name, input_, sizeof(input_));
+}
+
+void FileBrowserComponent::ApplyAction() {
+    const auto action = action_;
+    char target[sizeof(current_path_)], source[sizeof(current_path_)], name[vfat::MaxNameBytes + 1];
+    if (action != Action::Delete) {
+        if (!fbname::DecodeName(input_, name)) { status_ = "Invalid name; accents: \\u{HEX}"; return; }
+        if (!fbname::Join(current_path_, name, target, sizeof(target))) { status_ = "Path too long"; return; }
+        if (kos::sys::IsProtectedPath(target)) { status_ = "System folder is protected"; return; }
+    }
+    auto* fs = kos::fs::g_fs_ptr;
+    if (!fs) { action_ = Action::None; status_ = "No filesystem mounted"; return; }
+    if (action != Action::NewFolder) {
+        if (selected_ < 0 || static_cast<unsigned>(selected_) >= entry_count_) {
+            action_ = Action::None; status_ = "Selection changed"; return;
+        }
+        const auto& entry = entries_[selected_];
+        if (!fbname::Join(current_path_, entry.name, source, sizeof(source))) { status_ = "Path too long"; return; }
+        if (kos::sys::IsProtectedPath(source)) { action_ = Action::None; status_ = "System folder is protected"; return; }
+        // Re-check the selected name and alias; never mutate via the clipped label.
+        struct SourceCheck { const kos::fs::DirEntryV2& entry; bool found; } check{entry, false};
+        const auto result = fs->EnumDirV2(current_path_, [](const kos::fs::DirEntryV2* e, void* context) {
+            auto& c = *static_cast<SourceCheck*>(context);
+            if (!fbname::Equal(e->name, c.entry.name) || !fbname::Equal(e->shortName, c.entry.shortName) ||
+                e->isDir != c.entry.isDir) return true;
+            c.found = true;
+            return false;
+        }, &check);
+        if (result < 0 || !check.found) {
+            action_ = Action::None;
+            RefreshEntries();
+            status_ = "Selection changed; select it again";
+            return;
+        }
+    }
+    int32_t result = -1;
+    if (action == Action::NewFolder) {
+        if (fs->DirExists(target)) { status_ = "Folder already exists"; return; }
+        result = fs->Mkdir(target, 0);
+    } else if (action == Action::Rename) result = fs->Rename(source, target);
+    else if (action == Action::Delete) result = fs->Remove(source);
+    action_ = Action::None;
+    RefreshEntries();
+    status_ = result == 0 ? (action == Action::Delete ? "Deleted" :
+                             action == Action::Rename ? "Renamed" : "Folder created")
+             : result == -2 && action == Action::Delete ? "Folder is not empty"
+             : "Operation rejected by filesystem";
+}
+
+bool FileBrowserComponent::HandleKey(uint8_t key) {
+    if (action_ != Action::None) {
+        if (key == 27u) { action_ = Action::None; status_ = nullptr; }
+        else if (key == '\r' || key == '\n') {
+            if (action_ != Action::Delete) ApplyAction();
+        } else if (action_ == Action::Delete) {
+            if (key == 'y' || key == 'Y') ApplyAction();
+            else if (key == 'n' || key == 'N') { action_ = Action::None; status_ = nullptr; }
+        } else if (key == 8u) {
+            if (input_size_) input_[--input_size_] = 0;
+            status_ = nullptr;
+        } else if (key == 21u) { // Ctrl+U clears the active name prompt.
+            input_[input_size_ = 0] = 0;
+            status_ = nullptr;
+        } else if (key >= 32u && key <= 126u && input_size_ + 1u < sizeof(input_)) {
+            input_[input_size_++] = static_cast<char>(key);
+            input_[input_size_] = 0;
+            status_ = nullptr;
+        }
+        return true;
+    }
+    if ((key == '\r' || key == '\n') && selected_ >= 0) {
+        const auto selected = selected_;
+        selected_ = -1;
+        OpenEntry(selected);
+        return true;
+    }
+    if (key == 0xe2) { StartAction(Action::Rename); return true; } // F2
+    return false;
 }
 
 bool FileBrowserComponent::HandleMouseClick(int mx, int my) {
@@ -1312,6 +1438,13 @@ bool FileBrowserComponent::HandleMouseClick(int mx, int my) {
                 py >= static_cast<int>(r.y) && py < static_cast<int>(r.y + r.h));
     };
 
+    if (action_ != Action::None) return true;
+    for (unsigned i = 0; i < 3; ++i) {
+        if (!inRect(mx, my, action_btns_[i])) continue;
+        StartAction(static_cast<Action>(i + 1u));
+        return true;
+    }
+    status_ = nullptr;
     if (inRect(mx, my, up_btn_)) {
         GoUp();
         RefreshEntries();
@@ -1327,41 +1460,32 @@ bool FileBrowserComponent::HandleMouseClick(int mx, int my) {
     }
 
     if (pager_visible_) {
-        uint32_t pc = (entry_count_ + kPageSize - 1u) / kPageSize;
+        uint32_t pc = (entry_count_ + rows_per_page_ - 1u) / rows_per_page_;
         if (pc == 0u) pc = 1u;
         if (inRect(mx, my, prev_btn_) && page_ > 0u) {
             --page_;
+            visible_count_ = 0;
+            pager_visible_ = false;
             selected_ = -1;
             return true;
         }
         if (inRect(mx, my, next_btn_) && page_ + 1u < pc) {
             ++page_;
+            visible_count_ = 0;
+            pager_visible_ = false;
             selected_ = -1;
             return true;
         }
     }
 
-    const uint32_t eStart = page_ * kPageSize;
+    const uint32_t eStart = page_ * rows_per_page_;
     for (uint32_t ri = 0; ri < visible_count_; ++ri) {
         if (item_rects_[ri].w == 0) continue;
         if (inRect(mx, my, item_rects_[ri])) {
             const uint32_t ei = eStart + ri;
             if (selected_ == static_cast<int32_t>(ei)) {
-                if (entries_[ei].isDir) {
-                    NavigateInto(entries_[ei].name);
-                    RefreshEntries();
-                } else if (kos::ui::ide::IsEditableFile(reinterpret_cast<const char*>(entries_[ei].name))) {
-                    // Sources, text files and .kcc manifests open in the IDE
-                    char path[160];
-                    uint32_t p = 0;
-                    for (; current_path_[p] && p + 1u < sizeof(path); ++p) path[p] = current_path_[p];
-                    if (p > 0 && path[p - 1] != '/' && p + 1u < sizeof(path)) path[p++] = '/';
-                    for (uint32_t i = 0; entries_[ei].name[i] && p + 1u < sizeof(path); ++i)
-                        path[p++] = static_cast<char>(entries_[ei].name[i]);
-                    path[p] = 0;
-                    kos::ui::ide::Open(path);
-                }
                 selected_ = -1;
+                OpenEntry(ei);
             } else {
                 selected_ = static_cast<int32_t>(ei);
             }
@@ -1403,6 +1527,11 @@ void FileBrowserComponent::Render() {
     const uint32_t ch = frameless
         ? ((d.h > 2u) ? d.h - 2u : d.h)
         : ((d.h > kos::ui::TitleBarHeight() + 2u) ? (d.h - kos::ui::TitleBarHeight() - 2u) : 0u);
+    visible_count_ = 0;
+    pager_visible_ = false;
+    up_btn_ = {};
+    for (auto& r : sidebar_btns_) r = {};
+    for (auto& r : action_btns_) r = {};
     if (cw < 120u || ch < 80u) return;
 
     kos::gfx::Compositor::FillRect(cx, cy, cw, ch, kBgA);
@@ -1425,9 +1554,22 @@ void FileBrowserComponent::Render() {
     const uint32_t pathX = upBtnX + upBtnW + 4u;
     const uint32_t pathY = hdrY + 4u;
     const uint32_t pathMaxChars = (hdrX + hdrW > pathX + 8u) ? ((hdrX + hdrW - pathX) / 8u) : 0u;
-    DrawText8x8ShadowedN(pathX, pathY, current_path_, pathMaxChars, kFgPath, kShadow);
+    DrawFileLabel(pathX, pathY, current_path_, pathMaxChars, kFgPath, kShadow);
 
-    const uint32_t bodyY = hdrY + kHeaderHeight + 1u;
+    const uint32_t toolbarY = hdrY + kHeaderHeight + 1u;
+    const uint32_t toolbarH = hdrW >= 226u ? 15u : 0u;
+    if (toolbarH) {
+        const char* labels[] = {"New folder", "Rename", "Delete"};
+        const uint32_t widths[] = {88, 64, 64};
+        uint32_t x = hdrX + 2u;
+        for (unsigned i = 0; i < 3; ++i) {
+            action_btns_[i] = {x, toolbarY, widths[i], toolbarH - 1u};
+            kos::gfx::Compositor::FillRect(x, toolbarY, widths[i], toolbarH - 1u, kBtn);
+            DrawText8x8Shadowed(x + 4u, toolbarY + 3u, labels[i], kFgText, kShadow);
+            x += widths[i] + 2u;
+        }
+    }
+    const uint32_t bodyY = toolbarY + toolbarH;
     const uint32_t bodyH = (cy + ch > bodyY + 2u) ? (cy + ch - bodyY - 2u) : 0u;
     if (bodyH == 0u) return;
 
@@ -1438,7 +1580,7 @@ void FileBrowserComponent::Render() {
 
     {
         const char* lbl = "PLACES";
-        for (uint32_t i = 0; lbl[i]; ++i) {
+        for (uint32_t i = 0; lbl[i] && 8u * (i + 1u) + 4u <= sideW; ++i) {
             kos::gfx::Compositor::DrawGlyph8x8(sideX + 4u + i * 8u, bodyY + 3u,
                 kos::gfx::kFont8x8Basic[lbl[i] - 32], kBorderHi, 0);
         }
@@ -1448,15 +1590,10 @@ void FileBrowserComponent::Render() {
     const uint32_t sideMaxChars = (sideW > 8u) ? (sideW - 8u) / 8u : 0u;
     for (uint32_t bi = 0; bi < kBookmarkCount; ++bi) {
         const uint32_t bY = sideItemY + bi * (kRowHeight + 2u);
+        if (bY + kRowHeight + 2u > bodyY + bodyH) break;
         sidebar_btns_[bi] = {sideX, bY, sideW, kRowHeight + 2u};
         const char* bp = kBookmarks[bi].path;
-        uint32_t bpLen = StrLen(bp), fpLen = StrLen(current_path_);
-        bool active = (fpLen == bpLen);
-        if (active) {
-            for (uint32_t ci = 0; ci < fpLen; ++ci) {
-                if (current_path_[ci] != bp[ci]) { active = false; break; }
-            }
-        }
+        const bool active = fbname::Equal(current_path_, bp);
         if (active) {
             kos::gfx::Compositor::FillRect(sideX, bY, sideW, kRowHeight + 2u, kSideAct);
             kos::gfx::Compositor::FillRect(sideX, bY, 2u, kRowHeight + 2u, kFgDir);
@@ -1477,14 +1614,19 @@ void FileBrowserComponent::Render() {
     pager_visible_ = false;
     prev_btn_ = {0, 0, 0, 0};
     next_btn_ = {0, 0, 0, 0};
-    uint32_t footerH = 0u;
-    uint32_t pageCount = (entry_count_ + kPageSize - 1u) / kPageSize;
+    constexpr uint32_t statusH = 23u;
+    const uint32_t rowsWithoutPager = bodyH > statusH + 4u ? (bodyH - statusH - 4u) / kRowHeight : 0u;
+    const bool needsPager = entry_count_ > (rowsWithoutPager < kPageSize ? rowsWithoutPager : kPageSize);
+    const uint32_t footerH = statusH + (needsPager ? 14u : 0u);
+    const uint32_t listH = bodyH > footerH + 4u ? bodyH - footerH - 4u : 0u;
+    const uint32_t maxVisRows = listH / kRowHeight < kPageSize ? listH / kRowHeight : kPageSize;
+    rows_per_page_ = maxVisRows ? maxVisRows : 1u;
+    uint32_t pageCount = (entry_count_ + rows_per_page_ - 1u) / rows_per_page_;
     if (pageCount == 0u) pageCount = 1u;
     if (page_ >= pageCount) page_ = pageCount - 1u;
-    if (pageCount > 1u) {
-        footerH = 14u;
+    if (needsPager && maxVisRows && mainW >= 116u) {
         constexpr uint32_t btnW = 50u, btnH = 12u;
-        const uint32_t by = (bodyY + bodyH > btnH + 2u) ? (bodyY + bodyH - btnH - 2u) : bodyY;
+        const uint32_t by = bodyY + bodyH - statusH - btnH - 2u;
         const uint32_t nextX = (mainX + mainW > btnW + 6u) ? (mainX + mainW - btnW - 4u) : mainX;
         const uint32_t prevX = (nextX > btnW + 6u) ? (nextX - btnW - 4u) : mainX;
         prev_btn_ = {prevX, by, btnW, btnH};
@@ -1515,15 +1657,13 @@ void FileBrowserComponent::Render() {
     }
 
     const uint32_t listY = bodyY + 2u;
-    const uint32_t listH = (bodyH > footerH + 4u) ? (bodyH - footerH - 4u) : 0u;
-    uint32_t maxVisRows = listH / kRowHeight;
-    if (maxVisRows > kPageSize) maxVisRows = kPageSize;
-    const uint32_t eStart = page_ * kPageSize;
-    const uint32_t eEnd = (eStart + maxVisRows < entry_count_) ? (eStart + maxVisRows) : entry_count_;
+    const uint32_t eStart = page_ * rows_per_page_;
+    const uint32_t eEnd = (eStart + maxVisRows < entry_count_) ? eStart + maxVisRows : entry_count_;
     visible_count_ = eEnd - eStart;
 
-    const uint32_t kSizeW = 56u;
-    const uint32_t maxNameCh = (mainW > kSizeW + 30u) ? ((mainW - kSizeW - 30u) / 8u) : 0u;
+    const bool showSize = mainW >= 146u;
+    const uint32_t nameReserve = showSize ? 86u : 32u;
+    const uint32_t maxNameCh = mainW > nameReserve ? (mainW - nameReserve) / 8u : 0u;
 
     for (uint32_t ri = 0; ri < maxVisRows; ++ri) {
         const uint32_t ei = eStart + ri;
@@ -1545,17 +1685,10 @@ void FileBrowserComponent::Render() {
             kos::gfx::Compositor::DrawGlyph8x8(mainX + 2u + i * 8u, ry + 2u,
                 kos::gfx::kFont8x8Basic[iconStr[i] - 32], iconC, 0);
 
-        const int8_t* name = entries_[ei].name;
         const uint32_t fgCol = isDir ? kFgDir : kFgFile;
-        for (uint32_t i = 0; name[i] && i < maxNameCh; ++i) {
-            char c = static_cast<char>(name[i]);
-            if (c < 32 || c > 127) continue;
-            const uint8_t* glyph = kos::gfx::kFont8x8Basic[c - 32];
-            kos::gfx::Compositor::DrawGlyph8x8(mainX + 28u + i * 8u + 1u, ry + 3u, glyph, kShadow, 0);
-            kos::gfx::Compositor::DrawGlyph8x8(mainX + 28u + i * 8u, ry + 2u, glyph, fgCol, 0);
-        }
+        DrawFileLabel(mainX + 28u, ry + 2u, entries_[ei].name, maxNameCh, fgCol, kShadow);
 
-        if (!isDir && entries_[ei].size > 0) {
+        if (showSize && !isDir && entries_[ei].size > 0) {
             char szBuf[12]; uint32_t sp = 0;
             const uint32_t sz = entries_[ei].size;
             if (sz >= 1024u * 1024u) {
@@ -1578,34 +1711,85 @@ void FileBrowserComponent::Render() {
         }
     }
 
-    if (!kos::fs::g_fs_ptr || entry_count_ == 0) {
-        const char* msg = kos::fs::g_fs_ptr ? "Empty directory" : "No filesystem mounted";
-        for (uint32_t i = 0; msg[i]; ++i)
-            kos::gfx::Compositor::DrawGlyph8x8(mainX + 8u + i * 8u, listY + 4u,
-                kos::gfx::kFont8x8Basic[msg[i] - 32], 0xFF8AA0C0u, 0);
+    const uint32_t statusCols = (mainW - 8u) / 8u;
+    if ((!kos::fs::g_fs_ptr || list_error_ || entry_count_ == 0) && bodyH >= statusH + 15u) {
+        const char* msg = !kos::fs::g_fs_ptr ? "No disk" :
+                          list_error_ ? "Cannot list folder" : "Empty directory";
+        DrawFileLabel(mainX + 4u, listY + 2u, msg, statusCols, kFgPath);
     }
-
-    char infoBuf[32]; uint32_t ip = 0;
-    BufPutDec(infoBuf, sizeof(infoBuf), ip, entry_count_);
-    BufPutStr(infoBuf, sizeof(infoBuf), ip, " item(s)");
-    infoBuf[ip] = 0;
-    const uint32_t infoY = (bodyY + bodyH > 10u) ? (bodyY + bodyH - 10u) : bodyY;
-    for (uint32_t i = 0; infoBuf[i]; ++i)
-        kos::gfx::Compositor::DrawGlyph8x8(mainX + 4u + i * 8u, infoY,
-            kos::gfx::kFont8x8Basic[infoBuf[i] - 32], kBorderHi, 0);
+    if (bodyH >= statusH) {
+        const uint32_t infoY = bodyY + bodyH - statusH;
+        const uint32_t textX = mainX + 4u;
+        kos::gfx::Compositor::FillRect(mainX, infoY, mainW, statusH, kHdrBg);
+        if (action_ == Action::NewFolder || action_ == Action::Rename) {
+            DrawFileLabel(textX, infoY + 2u, status_ ? status_ :
+                action_ == Action::Rename ? "Rename: Enter / Esc / Ctrl+U" : "New folder: Enter / Esc", statusCols, kFgPath);
+            const uint32_t offset = input_size_ > statusCols ? input_size_ - statusCols : 0u;
+            DrawText8x8ShadowedN(textX, infoY + 12u, input_ + offset, statusCols, kFgText, 0);
+        } else if (action_ == Action::Delete && selected_ >= 0) {
+            char confirm[36];
+            uint32_t n = 0;
+            BufPutStr(confirm, sizeof(confirm), n, "Del Y/N: ");
+            BufPutStr(confirm, sizeof(confirm), n, entries_[selected_].shortName);
+            confirm[n] = 0;
+            DrawFileLabel(textX, infoY + 2u, confirm, statusCols, kFgDir);
+            DrawFileLabel(textX, infoY + 12u, entries_[selected_].name, statusCols, kFgText);
+        } else if (status_) DrawFileLabel(textX, infoY + 2u, status_, statusCols, kFgDir);
+        else if (selected_ >= 0 && static_cast<unsigned>(selected_) < entry_count_) {
+            DrawFileLabel(textX, infoY + 2u, entries_[selected_].name, statusCols, kFgText);
+            char alias[24]; uint32_t n = 0;
+            BufPutStr(alias, sizeof(alias), n, "8.3: ");
+            BufPutStr(alias, sizeof(alias), n, entries_[selected_].shortName);
+            alias[n] = 0;
+            DrawFileLabel(textX, infoY + 12u, alias, statusCols, kFgPath);
+        } else {
+            char info[32]; uint32_t n = 0;
+            BufPutDec(info, sizeof(info), n, entry_count_);
+            BufPutStr(info, sizeof(info), n, has_more_ ? "+ items (limit 64)" : " item(s)");
+            info[n] = 0;
+            DrawFileLabel(textX, infoY + 2u, info, statusCols, kFgPath);
+        }
+    }
+    ClearRedrawFlag();
+#ifdef KOS_VFAT_READ_TEST
+    RunVfatExplorerProbe(*this);
+#endif
 }
 
 bool FileBrowserComponent::OnInputEvent(const input::InputEvent& event) {
-    if (event.type == input::EventType::MousePress) {
-        return HandleMouseClick(event.mouse_data.x, event.mouse_data.y);
+    bool handled = false;
+    if (event.type == input::EventType::MousePress && (event.mouse_data.buttons & 1u))
+        handled = HandleMouseClick(event.mouse_data.x, event.mouse_data.y);
+    else if (event.type == input::EventType::KeyPress)
+        handled = HandleKey(static_cast<uint8_t>(event.key_data.key_code));
+    if (handled) { InvalidateContent(); kos::ui::InvalidateWindow(GetWindowId()); }
+    return handled;
+}
+
+void FileBrowserComponent::OnFocusChanged(bool focused) {
+    if (!focused && action_ != Action::None) {
+        action_ = Action::None;
+        status_ = nullptr;
+        InvalidateContent();
     }
-    return false;
+}
+
+bool FileBrowserComponent::OnCloseRequested() {
+    kos::memory::Heap::Free(entries_);
+    entries_ = nullptr;
+    entry_count_ = visible_count_ = 0;
+    selected_ = -1;
+    needs_refresh_ = true;
+    pager_visible_ = false;
+    action_ = Action::None;
+    status_ = nullptr;
+    return false; // proceed with the framework's normal close
 }
 
 void FileBrowserComponent::OnWindowResized(uint32_t width, uint32_t height) {
     (void)width;
     (void)height;
-    needs_refresh_ = true;
+    if (action_ == Action::None) selected_ = -1;
     InvalidateContent();
 }
 

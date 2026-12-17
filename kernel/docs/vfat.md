@@ -139,7 +139,28 @@ rm "Secci\u{f3}n nueva/Informe.txt"
   histórico de texto `cmdline` mantiene su tamaño; las utilidades leen
   `argv`. Un nombre que empieza por guion puede pasarse con `--` o
   con el prefijo `./`.
-- El Explorador y KCC se actualizan por separado.
+- El árbol de proyectos de KCC se actualiza por separado.
+
+## Explorador de archivos
+
+- Muestra el nombre largo y conserva la ruta completa para navegar o
+  actuar sobre el elemento. Las filas estrechas terminan en puntos
+  suspensivos. Al seleccionar una, se ve también su alias 8.3. Los
+  acentos españoles y la ñ tienen glifo; otros caracteres se dibujan
+  como escapes `\u{HEX}`, sin recortar el escape a medias.
+- Pulsa una fila para seleccionarla; vuelve a pulsarla o usa Enter para
+  abrirla. Los archivos de texto y código se abren en el IDE con su
+  ruta exacta. Si excede los 127 bytes del IDE, se indica el límite en
+  lugar de abrir otra ruta. Los proyectos KCC conservan sus propios
+  límites.
+- `New folder` crea una carpeta; `Rename` (o F2) cambia el nombre;
+  `Delete` pide confirmación explícita con Y. Esc cancela. Para escribir
+  acentos con el teclado actual, usa `\u{F3}` para ó, por ejemplo
+  `Secci\u{F3}n nueva`. Ctrl+U limpia el campo de nombre.
+- Las escrituras dependen del driver. No se sobrescribe al renombrar,
+  no se borra de forma recursiva y `/bin` sigue protegido. Se mantienen
+  el límite de 64 entradas visibles por directorio (paginadas) y el
+  límite de 1.023 bytes por ruta del driver VFAT.
 
 ## Prueba reproducible
 
@@ -172,3 +193,8 @@ El script arranca por separado los modos de texto y gráfico, inicia
 sesión con la cuenta del disco desechable y comprueba el listado, la
 lectura relativa y absoluta, los alias 8.3, `mkdir`, `mv` y `rm`.
 Al apagar cada VM, comprueba los resultados con mtools y fsck.fat.
+
+Para comprobar el Explorador: `python3 tools/vfat_explorer_test.py /tmp/kos-vfat-probe/mykernel.iso`.
+La prueba usa la ventana real con eventos de interfaz, comprueba el
+archivo exacto abierto en el IDE, las acciones sobre un disco temporal
+y el resultado en el host mediante mtools y fsck.fat.

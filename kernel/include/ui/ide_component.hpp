@@ -33,6 +33,7 @@ namespace ide {
     void Service();
     // True for files the IDE opens from the file browser (.c, .h, .txt, .kcc)
     bool IsEditableFile(const char* name);
+    bool CanOpenPath(const char* path);
 }
 
 }}  // namespace kos::ui
