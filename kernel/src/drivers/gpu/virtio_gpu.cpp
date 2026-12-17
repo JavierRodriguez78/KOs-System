@@ -3,6 +3,7 @@
 // include/drivers/gpu/virtio_gpu.hpp and kernel/docs/virtio_gpu.md.
 
 #include <drivers/gpu/virtio_gpu.hpp>
+#include <drivers/gpu/gfx3d_device.hpp>
 #include <arch/x86/hardware/pci/peripheral_component_intercontroller.hpp>
 #include <arch/x86/hardware/cpu/smp.hpp>
 #include <memory/paging.hpp>
@@ -526,9 +527,7 @@ void DrawAtBoot() {
     Logger::LogKV("virtio-gpu: 3D not used: drawing failed", line);
 }
 
-} // namespace
-
-void VirtioGpuDriver::Activate() {
+void Start() {
     PeripheralComponentIntercontroller pci;
     g_info.stage = Stage::Absent;
     if (!FindDevice(pci)) {
@@ -579,7 +578,7 @@ void VirtioGpuDriver::Activate() {
     q.type = cmd::GET_DISPLAY_INFO;
     static RespDisplayInfo di;
     const uint32_t t0 = (uint32_t)kos::net::stack::NowUs();
-    const uint32_t type = Command(&q, sizeof q, &di, sizeof di);
+    const uint32_t type = VirtioGpuDriver::Command(&q, sizeof q, &di, sizeof di);
     g_info.query_us = (uint32_t)kos::net::stack::NowUs() - t0;
     if (type != resp::OK_DISPLAY_INFO) {
         if (g_info.stage == Stage::Ready) GiveUp(&pci, "GET_DISPLAY_INFO was refused");
@@ -609,7 +608,7 @@ void VirtioGpuDriver::Activate() {
 
     // 3D (#46): only with VIRGL, a VirGL capset and a context that answers
     const uint32_t t1 = (uint32_t)kos::net::stack::NowUs();
-    Probe(g_port, (g_info.features_accepted & F_VIRGL) != 0, g_info.num_capsets, kMaxContexts,
+    Probe(g_port, (g_info.features_accepted & F_VIRGL) != 0, g_info.num_capsets, VirtioGpuDriver::kMaxContexts,
           g_capset, sizeof g_capset, &g_virgl);
     g_info.three_d_us = (uint32_t)kos::net::stack::NowUs() - t1;
     g_info.three_d = g_virgl.result;
@@ -660,6 +659,13 @@ void VirtioGpuDriver::Activate() {
         Logger::LogKV("virtio-gpu: 3D not used", Virgl3dName(v.result));
         if (v.failed_command) Logger::LogKV("virtio-gpu.3d answered", ResponseName(v.failed_response));
     }
+}
+
+} // namespace
+
+void VirtioGpuDriver::Activate() {
+    Start();
+    gfx3d_device::Install();        // whatever happened: programs are told why there is no 3D
 }
 
 int32_t VirtioGpuDriver::Query(kos_gpu_info_t* out) {

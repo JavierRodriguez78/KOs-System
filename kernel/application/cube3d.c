@@ -186,7 +186,7 @@ int main(void) {
 
     int32_t yaw = KOS_G3D_DEG(30), pitch = KOS_G3D_DEG(20);
     kos_fx distance = KOS_FX_INT(4);
-    int held_l = 0, held_r = 0, held_u = 0, held_d = 0, quit = 0;
+    int held_l = 0, held_r = 0, held_u = 0, held_d = 0, quit = 0, lost = 0;
     uint32_t frames = 0, period_frames = 0, render_us = 0, period_render_us = 0;
     const uint32_t start = kos_uptime_ms();
     uint32_t last = start, period_start = start;
@@ -264,7 +264,8 @@ int main(void) {
         if (fr == KOS_GFX_E_DEVICE_LOST) {
             kos_g3d_backend_info(&g_ctx, &info);
             if (info.backend != KOS_G3D_BACKEND_CPU) {          // hardware mode: nothing left to draw with
-                kos_printf("cube3d: 3D device lost\n");
+                kos_printf("cube3d: stopped (%s mode): %s\n", mode_name(info.mode), kos_g3d_reason_text(info.reason));
+                lost = 1;
                 break;
             }
             kos_printf("cube3d: 3D device lost, the CPU draws from now on\n");
@@ -298,5 +299,5 @@ int main(void) {
                    w, h, frames, ms, frames * 1000 / ms, ms / frames, (ms * 10 / frames) % 10,
                    render_us / frames / 1000, (render_us / frames / 100) % 10);
     }
-    return 0;
+    return lost;
 }

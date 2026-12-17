@@ -4,18 +4,17 @@ Status: **API defined (#10); triangles are rasterized (#11); geometry is
 transformed, clipped and projected (#12); depth buffer (#13); UV textures
 (#14); validated in QEMU by the `cube3d` demo (#15)**: programs can draw
 opaque meshes, coloured or textured, with a camera, perspective and hidden
-surfaces removed. Tracking issue: #4. **Backends (#44):** the contract for a
-3D device behind the same API, and how the renderer is chosen, are defined
-(see "Backends"). No device driver offers one yet, so the CPU always draws.
-GPU tracking issue: #43.
+surfaces removed. Tracking issue: #4. **Backends (#44, #51):** in QEMU with
+VirGL the [virtio-gpu](virtio_gpu.md) draws, behind the same API; without it,
+the CPU (see "Backends"). GPU tracking issue: #43.
 
 A small software renderer that programs link with. It draws triangles into a
 colour buffer the program owns and the program shows that buffer with
 `kos_gfx_present()` from the [graphics API](gfx_api.md). It always runs in
 the calling program's thread, on the program's memory: it is not part of
-the compositor. Today it uses no GPU (there is no OpenGL, Vulkan, shader or
-3D acceleration); version 2 defines how a 3D device can take its place
-behind the same API (see "Backends"). Programs built with gcc link their own copy; programs
+the compositor. Since version 2 a 3D device can take its place behind the
+same API (see "Backends"). There is no OpenGL, Vulkan or shader for programs.
+Programs built with gcc link their own copy; programs
 compiled by kcc use the copy built into the kernel image (see below).
 
 ## Design choices
@@ -147,7 +146,8 @@ fields are private: only its size is part of the header.
 Since version 2 (#44) the same API can be served by two backends:
 
 - the **CPU** renderer described in this document;
-- a **3D device**: a GPU, starting with virtio-gpu/VirGL in QEMU (#45–#51).
+- a **3D device**: a GPU. Today that is virtio-gpu with VirGL in QEMU
+  (#45–#51).
 
 Whichever draws, the program calls the same functions and gets the same
 validation and errors. The results always land in the program's colour
@@ -212,8 +212,16 @@ when it fails. `kos_g3d_backend_info` gives it later. Its fields:
 
 `cube3d` prints it, e.g. `cube3d: renderer CPU (auto: no 3D device)`. Its
 window title ends in `CPU` or `GPU`. `cube3d --software` and
-`cube3d --hardware` force a mode; today `--hardware` stops with
-`cube3d: no renderer (hardware mode): no 3D device`.
+`cube3d --hardware` force a mode. What it says in each QEMU profile:
+
+| QEMU | `cube3d` | `cube3d --hardware` |
+|---|---|---|
+| `-device virtio-gpu-gl-pci` | `renderer 3D device (auto: 3D device ready), device virtio-gpu (virgl)` | the same, `hardware` |
+| `-device virtio-gpu-pci` (2D) | `renderer CPU (auto: device only displays (no 3D)), device virtio-gpu` | `no renderer (hardware mode): device only displays (no 3D), device virtio-gpu` |
+| `-vga std` or `-vga vmware` alone | `renderer CPU (auto: no 3D device)` | `no renderer (hardware mode): no 3D device` |
+
+A ready device is used even if it is slower than the CPU (see
+"Measurements"): auto mode looks at what works, not at speed.
 
 ### Losing the device
 
@@ -269,10 +277,46 @@ implements (`g3d_device_t`). It is not public: programs only see
     on that handle returns it too;
   - any other negative code: that call failed and drew nothing.
 
-**Where the device comes from.** Programs link libgfx3d (kcc programs use
-the kernel's copy), and the library asks `g3d_get_device()`. Today nothing
-sets it, so `kos_g3d_init` always picks the CPU with `NO_DEVICE`. Connecting
-the virtio-gpu driver is #51.
+**Where the device comes from.** The library asks `g3d_get_device()` at each
+init.
+
+- **The kernel's copy** (kcc programs use it) has the device set at boot.
+- **A program's own copy** gets it from the kernel: `g3d_system_device()` in
+  its system call stubs reads a pointer from the call table. The library has
+  a weak version that answers "none", for the host tests.
+- A program built before #51 has a library that does not ask: it keeps
+  drawing with the CPU until it is built again.
+
+### virtio-gpu as the device
+
+`src/drivers/gpu/gfx3d_device.cpp` implements the contract on
+[`Scene3d`](virtio_gpu.md#depth-and-textures).
+
+| virtio-gpu | Stage told |
+|---|---|
+| not on the PCI bus | `ABSENT` |
+| did not start, or stopped answering | `FAILED` |
+| does not offer VIRGL | `DISPLAY_ONLY` |
+| a boot check failed (context, resources, triangle, scene) | `FAILED` |
+| the [boot scene](virtio_gpu.md#the-check-and-its-tolerance) was right | `READY_3D`, with every capability |
+
+- **The program's buffer stays the truth.** A clear fills it. Before a draw it
+  is compared with the last result, and rows the program changed are sent to
+  the device; after it, the result is copied back. So a program can paint a
+  background or a frame by hand, as with the CPU. Doing without these copies
+  is #52.
+- **Any failure is a loss.** If the device refuses a command or there is no
+  memory for a texture, that context is finished and the call returns
+  `KOS_GFX_E_DEVICE_LOST`: auto mode goes on with the CPU instead of showing
+  half a picture. The kernel log has the cause (`gfx3d: draw failed, ...`).
+  Other contexts are not affected, unless the device itself is gone.
+- **At most 8 contexts at once.** The next program gets `OPEN_FAILED`: the CPU
+  in auto mode.
+- **Contexts belong to a program.** Its handles mean nothing to another one.
+  They are freed when it ends, also without `kos_g3d_destroy`, and by the
+  window manager when its thread is killed.
+- **The log** says at boot what programs will use (`gfx3d: programs draw
+  with: ...`), and each context opened.
 
 **Context layout.** The context's size (320 bytes on i386) did not change.
 Five reserved words now hold the backend, the mode and reason, and the
@@ -452,6 +496,28 @@ is the copy into the window. Rendering scales with the pixels covered (four
 times the pixels, about four times the time). With culling on fewer pixels
 are shaded: the kcc example `cubo.c` (320x240, culling on, 32x32 texture)
 went from about 46 fps to about 200.
+
+With the 3D device (#51), same machine, `-vga vmware -device
+virtio-gpu-gl-pci`, the host drawing with D3D12 on a GeForce GTX 1660 Ti;
+each run 16 s:
+
+| Window | 3D device | CPU (`--software`) |
+|---|---|---|
+| 320x240 | 92 fps, 10.8 ms per frame (8.9 rendering) | 95 fps, 10.4 ms (8.5 rendering) |
+| 640x480 | 35 fps, 28.0 ms per frame (19.7 rendering) | 24 fps, 40.5 ms (32.9 rendering) |
+
+"Rendering" includes copying the picture back from the device into the
+program's buffer; #52 is about avoiding that, and #53 about measuring where
+the time goes.
+
+Also checked there, with the device:
+
+- depth, culling and texture keys, which start a new context when needed;
+- the device lost while drawing, forced with a test build: auto prints
+  `3D device lost, the CPU draws from now on` and goes on; `--hardware` prints
+  `stopped (hardware mode): 3D device lost` and ends with code 1;
+- its shell ended from System Process Monitor: no 3D context or resource
+  stays.
 
 ## Using it from a program
 

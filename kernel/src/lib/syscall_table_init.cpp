@@ -8,6 +8,7 @@
 #include <kos/gfx.h>
 #include <kos/gfx3d.h>
 #include <drivers/gpu/virtio_gpu.hpp>
+#include <drivers/gpu/gfx3d_device.hpp>
 #include <kos/audio.h>
 #include <kos/mac.h>
 #include <audio/audio_kernel.hpp>
@@ -108,6 +109,7 @@ struct KernelSyscallTable {
     const char* (*g3d_reason_text)(uint32_t reason);
     int32_t (*mac_command)(uint32_t action);
     int32_t (*gpu_info)(kos_gpu_info_t* out);       // <kos/gpu.h>
+    const struct g3d_device* (*g3d_system_device)(void);   // libgfx3d's 3D device (#51)
     int32_t (*kcc_project_create)(const kos_kcc_project_settings_t*, char*, char*);
     int32_t (*kcc_project_plan)(const char*, kos_kcc_project_plan_t*, char*);
 };
@@ -349,6 +351,7 @@ void kernel_app_exit_cleanup(uint32_t pd) {
     if (!pd) return;
     kos::ui::appgfx::ProcessExit(pd);     // windows it left open
     kos::audio::ProcessExit(pd);          // audio streams it left open
+    kos::drivers::gpu::gfx3d_device::ProcessExit(pd);   // 3D contexts it left open
     if (!g_scheduler) return;
     uint32_t mine[kMaxWorkers];
     uint32_t n = 0;
@@ -451,6 +454,7 @@ void InitializeSyscallTable() {
     table->g3d_reason_text = kos_g3d_reason_text;
     table->mac_command = kos::net::MacCommand;
     table->gpu_info = kos::drivers::gpu::virtio_gpu::VirtioGpuDriver::Query;
+    table->g3d_system_device = kos::drivers::gpu::gfx3d_device::Get;
     table->kcc_project_create = OnCpu0<&kos::ui::kcc_project_bridge::Create>::Call;
     table->kcc_project_plan = OnCpu0<&kos::ui::kcc_project_bridge::ReadPlan>::Call;
     kos::lib::g_app_exit_hook = kernel_app_exit_cleanup;

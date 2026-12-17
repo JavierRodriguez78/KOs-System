@@ -1,6 +1,6 @@
 # virtio-gpu: PCI transport, control queue, VirGL contexts, resources and drawing
 
-Status: **#45 to #50 done.**
+Status: **#45 to #51 done.**
 
 - **#45:** KOs finds a virtio-gpu in QEMU and starts it. It sets up the
   control queue and gets an answer to a simple query (the display
@@ -18,10 +18,12 @@ Status: **#45 to #50 done.**
 - **#50:** it draws what [`<kos/gfx3d.h>`](gfx3d.md) draws: a matrix, depth,
   back-face culling and textures. A scene is compared with the CPU
   renderer's at boot, and by `gpuscene` in a window.
+- **#51:** programs using `<kos/gfx3d.h>`, such as `cube3d`, draw with it
+  when it is ready ([how it is chosen](gfx3d.md#backends)).
 
 The picture reaches the window through a copy in memory, a diagnostic path
 (#52 is the fast one). The desktop itself stays with the existing VGA/SVGA
-framebuffer, and the 3D renderer still uses the CPU.
+framebuffer.
 
 Tracking issue: #43.
 
@@ -29,7 +31,6 @@ Next steps:
 
 | Issue | What it adds |
 |---|---|
-| #51 | choosing the device for [`<kos/gfx3d.h>`](gfx3d.md#backends) |
 | #52 | presenting without copying each frame through the CPU |
 
 ## Files
@@ -43,12 +44,16 @@ Next steps:
 | `include/drivers/gpu/virgl_draw.hpp`, `src/drivers/gpu/virgl_draw.cpp` | the VirGL command stream (`CommandStream`), the boot triangle (`DrawTest`) and the one `gputri` shows (`TurningTriangle`) |
 | `include/drivers/gpu/virgl_memory.hpp`, `src/drivers/gpu/virgl_memory.cpp` | the host card's memory (`MemoryMonitor`) |
 | `include/drivers/gpu/virgl_scene.hpp`, `src/drivers/gpu/virgl_scene.cpp` | gfx3d's drawing with VirGL (`Scene3d`) and its check against the CPU renderer (`SceneCheck`, `SceneTest`) |
+| `include/drivers/gpu/virgl_gfx3d.hpp`, `src/drivers/gpu/virgl_gfx3d.cpp` | the contexts programs open through gfx3d: the program's buffer, owners |
+| `include/drivers/gpu/gfx3d_device.hpp`, `src/drivers/gpu/gfx3d_device.cpp` | the device libgfx3d asks: state, locks, log |
 | `include/ui/gpu_scene.hpp`, `src/ui/gpu_scene.cpp` | the `gpuscene` command |
 | `include/ui/gpu_triangle.hpp`, `src/ui/gpu_triangle.cpp` | the `gputri` command: window, keys, timing |
 | `include/drivers/gpu/virtio_gpu.hpp`, `src/drivers/gpu/virtio_gpu.cpp` | the kernel driver: PCI, mapping, DMA memory, the boot query, 3D probe, resource self-test and triangle, `gpuinfo` |
 | `tests/virtio/test_virtio_pci.cpp` | transport host tests against a simulated device |
 | `tests/virtio/test_virgl.cpp` | VirGL probe host tests against a simulated control queue |
 | `tests/virtio/test_virgl_resources.cpp` | resource host tests against a simulated device and simulated memory |
+| `tests/virtio/test_virgl_gfx3d.cpp` | the whole gfx3d library drawing with the simulated device |
+| `tests/virtio/scene_renderer.hpp` | the simulated renderer of these two |
 | `tests/virtio/test_virgl_scene.cpp` | depth, culling and texture host tests, against libgfx3d |
 | `tests/virtio/test_virgl_memory.cpp` | card memory host tests, on the same simulated device |
 
@@ -200,8 +205,10 @@ before the next:
 6. **`CTX_DESTROY`.**
 
 `Ready3d()` also needs the [resource self-test](#the-boot-self-test) and
-the [boot triangle](#the-boot-triangle) to pass. #51 maps it to `G3D_STAGE_READY_3D`. A
-virtio-gpu that is `Ready()` but not `Ready3d()` is `G3D_STAGE_DISPLAY_ONLY`.
+the [boot triangle](#the-boot-triangle) to pass. Programs
+draw with the device only if the [boot scene](#the-check-and-its-tolerance)
+was right too (`ReadyScene()`): what they are told in each case is in
+[virtio-gpu as the device](gfx3d.md#virtio-gpu-as-the-device).
 
 **Failures** give a reason, and leave nothing behind:
 
@@ -539,7 +546,8 @@ one step at a time.
 ## Depth and textures
 
 `Scene3d` (`virgl_scene.cpp`) draws what [`<kos/gfx3d.h>`](gfx3d.md) does,
-with the same arguments and rules. Connecting it to the library is #51. It is
+with the same arguments and rules. `gfx3d_device.cpp` offers it to the
+library: see [virtio-gpu as the device](gfx3d.md#virtio-gpu-as-the-device). It is
 not a general OpenGL: there is no blending, lighting, mipmaps or other
 formats.
 
@@ -725,6 +733,7 @@ ASan and UBSan:
 - 609 resource checks;
 - 325 drawing checks;
 - 583 depth, culling and texture checks;
+- 435 checks of gfx3d on the device;
 - 122 card memory checks.
 
 The simulated device behaves like a real one:
@@ -894,6 +903,20 @@ the reference.
 - **Vertices:** draws larger than the buffer, indices, and no upload over
   vertices still in use.
 - **Refusal and silence** at every command of the check.
+
+The gfx3d tests use the public API only, with the device found as a program
+finds it:
+
+- **Modes:** auto, software and hardware with a ready device and with each
+  state that is not; the pictures are compared with the CPU's.
+- **The program's buffer:** a background never cleared, pixels written between
+  draws, a stride with padding, depth cleared alone.
+- **Opening fails:** each command refused or unanswered, all contexts taken.
+- **Loss in use:** each command refused or unanswered, at the first calls and
+  later. The call draws nothing; auto goes on with the CPU's exact picture,
+  hardware keeps failing.
+- **Owners:** another program's handle, old handles, a program that ends
+  without closing, a killed thread.
 
 In QEMU (headless, 2 CPUs):
 
