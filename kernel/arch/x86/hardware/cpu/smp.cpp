@@ -1,3 +1,7 @@
+#include <arch/x86/memory/tss.hpp>
+#ifdef KOS_RING3_TSS_TEST
+#include "ring3_tss_probe.hpp"
+#endif
 // smp.cpp - processor discovery and application-processor start-up.
 #include <arch/x86/hardware/cpu/smp.hpp>
 #include <memory/paging.hpp>
@@ -23,6 +27,7 @@ namespace kos {
 namespace arch {
 namespace x86 {
 namespace smp {
+namespace xtss = kos::arch::x86::tss;
 
 PerCpu g_cpus[kMaxCpus];
 volatile bool g_percpu_ready = false;
@@ -64,7 +69,9 @@ volatile uint32_t* s_lapic = nullptr;
 uint32_t s_timer_count = 0;           // LAPIC timer count for one 10 ms tick
 volatile uint32_t s_online = 1;
 uint16_t s_gs_base_selector = 0;      // selector of g_cpus[0]'s segment
-uint64_t s_gdt[4 + kMaxCpus] __attribute__((aligned(8)));
+constexpr uint16_t kFirstTssIndex = xtss::kFirstGsIndex + kMaxCpus;
+uint64_t s_gdt[kFirstTssIndex + kMaxCpus] __attribute__((aligned(8)));
+xtss::TaskState s_tss[kMaxCpus] __attribute__((aligned(16)));
 
 inline uint32_t lapic_read(uint32_t reg) { return s_lapic[reg / 4]; }
 inline void lapic_write(uint32_t reg, uint32_t v) { s_lapic[reg / 4] = v; (void)s_lapic[LAPIC_ID / 4]; }
@@ -237,11 +244,29 @@ void install_percpu_gdt() {
     uint32_t old_entries = (cur.limit + 1u) / 8u;
     if (old_entries > 4) old_entries = 4;
     for (uint32_t i = 0; i < 4; ++i) s_gdt[i] = i < old_entries ? old[i] : 0;
-    for (uint32_t i = 0; i < kMaxCpus; ++i)
-        s_gdt[4 + i] = make_descriptor((uint32_t)&g_cpus[i], 0xFFFFFu, 0x92, 0xC);
+    // Keep the boot selectors, but SS0 must cover the guarded kernel
+    // stack arena above the legacy 64 MiB segment limit.
+    s_gdt[xtss::kKernelCodeIndex] = make_descriptor(0, 0xFFFFFu, 0x9A, 0xC);
+    s_gdt[xtss::kKernelDataIndex] = make_descriptor(0, 0xFFFFFu, 0x92, 0xC);
+    s_gdt[xtss::kUserCodeIndex] = make_descriptor(0, 0xFFFFFu, 0xFA, 0xC);
+    s_gdt[xtss::kUserDataIndex] = make_descriptor(0, 0xFFFFFu, 0xF2, 0xC);
+    for (uint32_t i = 0; i < kMaxCpus; ++i) {
+        s_gdt[xtss::kFirstGsIndex + i] = make_descriptor((uint32_t)&g_cpus[i], 0xFFFFFu, 0x92, 0xC);
+        // Present, DPL 0, available 32-bit TSS, byte granularity.
+        s_tss[i].io_map_base = sizeof(xtss::TaskState);
+        s_gdt[kFirstTssIndex + i] = make_descriptor((uint32_t)&s_tss[i],
+                                                    sizeof(xtss::TaskState) - 1, 0x89, 0);
+    }
     DescriptorPointer np = {(uint16_t)(sizeof(s_gdt) - 1), (uint32_t)s_gdt};
     asm volatile("lgdt %0" :: "m"(np) : "memory");
-    s_gs_base_selector = 4 * 8;
+    s_gs_base_selector = xtss::kFirstGsIndex * 8;
+}
+
+void load_tss(uint32_t cpu) {
+    s_tss[cpu].ss0 = xtss::kKernelData;
+    s_tss[cpu].esp0 = 0;  // kernel-only tasks never enter from CPL3
+    const uint16_t sel = (kFirstTssIndex + cpu) << 3;
+    asm volatile("ltr %0" :: "r"(sel) : "memory");
 }
 
 void load_gs(uint32_t cpu) {
@@ -314,6 +339,13 @@ uint32_t DetectedCount() { return s_detected; }
 uint32_t OnlineCount() { return s_online; }
 uint16_t GsSelector(uint32_t cpu) { return (uint16_t)(s_gs_base_selector + cpu * 8u); }
 
+void SetEntryThread(const kos::process::Thread* thread) {
+    if (!g_percpu_ready) return;
+    // Only the local CPU writes its TSS; scheduling calls with IRQs off.
+    // The test path does the same. Clear on kernel-only/idle contexts.
+    s_tss[CurrentCpu()].esp0 = thread ? thread->EntryStackTop() : 0;
+}
+
 void LapicEoi() {
     if (s_lapic) s_lapic[LAPIC_EOI / 4] = 0;
 }
@@ -339,7 +371,11 @@ void StartAps() {
     install_percpu_gdt();
     g_cpus[0].online = 1;
     load_gs(0);
+    load_tss(0);
     g_percpu_ready = true;
+#ifdef KOS_RING3_TSS_TEST
+    RunRing3TssProbe(0, kFirstTssIndex << 3, s_tss[0]);
+#endif
 
     if (s_detected < 2) return;
 
@@ -397,6 +433,7 @@ extern "C" void ap_main(uint32_t cpu) {
         const uint16_t sel = GsSelector(cpu);
         asm volatile("movw %0, %%gs" :: "r"(sel) : "memory");
     }
+    load_tss(cpu);
     asm volatile("fninit");
     c.tlb_generation = g_tlb_generation;      // CR3 was just loaded
     lapic_write(LAPIC_SVR, 0x100u | kSpuriousVector);
@@ -406,6 +443,9 @@ extern "C" void ap_main(uint32_t cpu) {
     lapic_write(LAPIC_TIMER_INIT, s_timer_count);
 
     if (g_scheduler) g_scheduler->AdoptCurrentContext(c.idle, cpu);
+#ifdef KOS_RING3_TSS_TEST
+    RunRing3TssProbe(cpu, (kFirstTssIndex + cpu) << 3, s_tss[cpu]);
+#endif
     __sync_synchronize();
     c.online = 1;
     ap_idle_loop();

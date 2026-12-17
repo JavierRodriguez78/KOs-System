@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 
 
-def run(iso: Path, cpus: int) -> None:
+def run(iso: Path, cpus: int, tss: bool) -> None:
     with tempfile.TemporaryDirectory(prefix="kos-ring3-") as directory:
         serial = Path(directory) / "serial.log"
         cmd = [
@@ -25,9 +25,11 @@ def run(iso: Path, cpus: int) -> None:
                     if "ring3-paging: FAIL" in log or vm.poll() is not None:
                         break
                     smp_online = cpus == 1 or f"SMP: {cpus} of {cpus} CPUs online" in log
-                    if (smp_online and "ring3-paging: PASS" in log
-                            and "Multitasking environment started" in log):
-                        print(f"ring3-paging: PASS ({cpus} vCPU, kernel reached multitasking)")
+                    probe = (all(f"ring3-tss: CPU {i:02} PASS" in log for i in range(cpus))
+                             if tss else "ring3-paging: PASS" in log)
+                    if smp_online and probe and "BOOT STAGE: Complete" in log:
+                        kind = "ring3-tss" if tss else "ring3-paging"
+                        print(f"{kind}: PASS ({cpus} vCPU, completed boot)")
                         return
                     time.sleep(0.25)
                 print(log[-12000:], file=sys.stderr)
@@ -45,7 +47,8 @@ def run(iso: Path, cpus: int) -> None:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2 or not (iso := Path(sys.argv[1]).resolve()).is_file():
-        raise SystemExit("usage: ring3_paging_test.py <paging-test.iso>")
+    if (len(sys.argv) not in (2, 3) or sys.argv[2:] not in ([], ["--tss"])
+            or not (iso := Path(sys.argv[1]).resolve()).is_file()):
+        raise SystemExit("usage: ring3_paging_test.py <test.iso> [--tss]")
     for cpus in (1, 4):
-        run(iso, cpus)
+        run(iso, cpus, len(sys.argv) == 3)

@@ -85,6 +85,8 @@ namespace smp {
     uint32_t DetectedCount();               // processors listed by the firmware (>= 1)
     uint32_t OnlineCount();                 // processors scheduling threads (>= 1)
     uint16_t GsSelector(uint32_t cpu);      // selector of a CPU's PerCpu segment
+    // Update the local privileged stack while interrupts are disabled.
+    void SetEntryThread(const kos::process::Thread* thread);
     void LapicEoi();
     // Interrupts `cpu` (if online and not the caller) so that it looks at the
     // ready queues now instead of at its next tick.

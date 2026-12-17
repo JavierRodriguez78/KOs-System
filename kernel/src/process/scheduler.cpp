@@ -116,6 +116,7 @@ void Scheduler::AdoptCurrentContext(Thread* boot_thread, uint32_t cpu) {
     all_tasks = boot_thread;
     SetSliceFor(boot_thread);
     current_task[cpu] = boot_thread;
+    smp::SetEntryThread(boot_thread);
     Unlock(f);
 }
 
@@ -261,6 +262,7 @@ uint32_t Scheduler::SwitchTo(Thread* next, uint32_t esp, uint32_t cpu) {
         smp::g_cpus[cpu].release = prev;
     }
     current_task[cpu] = next;
+    smp::SetEntryThread(next);
     next->state = TASK_RUNNING;
     next->on_cpu = 1;
     next->last_cpu = (uint8_t)cpu;
@@ -408,6 +410,7 @@ uint32_t Scheduler::OnYieldInterrupt(uint32_t esp) {
             // Nothing else can run: wait here (on the dead task's stack) for
             // a wake-up. With no current task the timer only keeps time.
             current_task[cpu] = nullptr;
+            smp::SetEntryThread(nullptr);
             // Off its program's memory: that may be freed once it is reaped
             kos::memory::AddressSpace::Activate(0);
             for (;;) {
@@ -419,6 +422,7 @@ uint32_t Scheduler::OnYieldInterrupt(uint32_t esp) {
                 if (n) {
                     RemoveFromReadyQueues(n);
                     current_task[cpu] = n;
+                    smp::SetEntryThread(n);
                     n->state = TASK_RUNNING;
                     n->on_cpu = 1;
                     n->last_cpu = (uint8_t)cpu;

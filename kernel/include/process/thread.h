@@ -119,6 +119,9 @@ namespace kos {
             // Stack management
             bool AllocateStack(uint32_t size);
             void FreeStack();
+            // Opt in before making the thread runnable; not its normal stack.
+            bool PrepareEntryStack();
+            uint32_t EntryStackTop() const { return entry_stack_top_; }
             uint32_t* GetStackBase() const { return stack_base; }
             uint32_t GetStackSize() const { return stack_size; }
             
@@ -138,6 +141,7 @@ namespace kos {
             void PrintInfo() const;
 
         private:
+            uint32_t entry_stack_top_ = 0;
             void SetupInitialStack(void* entry_point);
         };
 
