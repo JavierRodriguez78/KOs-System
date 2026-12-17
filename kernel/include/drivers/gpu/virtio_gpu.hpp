@@ -108,6 +108,11 @@ public:
     // VirGL commands, built with CommandStream (#48)
     static Gpu3dResult Submit(uint32_t ctx, const uint32_t* dwords, uint32_t count);
     static Gpu3d::Stats ResourceStats();
+    // Runs fn on the driver's Gpu3d, for code written against it (and tested
+    // without a device). Interrupts are off and the 3D lock is held
+    // meanwhile: a step or two at a time, never a whole frame. fn must not
+    // call this class.
+    static Gpu3dResult With3d(Gpu3dResult (*fn)(Gpu3d& gpu, void* arg), void* arg);
 
     // Send one command on the control queue and wait for its response.
     // Both are copied through the driver's DMA pages (at most kMaxCommand

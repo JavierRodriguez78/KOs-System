@@ -339,6 +339,69 @@ static void test_errors() {
     EXPECT(!DrawTest(t.g3d, &r) && r.result == Gpu3dResult::NoMemory && !std::strcmp(r.step, "create") && t.Clean());
 }
 
+static void test_turning() {
+    std::printf("the turning triangle\n");
+    DrawRig t;
+    TurningTriangle tri;
+    EXPECT(!tri.Look(false).right && tri.Render(t.g3d, 65536, 0, true) == Gpu3dResult::BadContext);
+    EXPECT(tri.Open(t.g3d) == Gpu3dResult::Ok && tri.Context() && tri.Pixels());
+    uint32_t drawn = 0;
+    int wrong = 0;
+    for (int deg = 0; deg < 360; deg += 5) {
+        const int32_t c = (int32_t)std::lround(std::cos(deg * M_PI / 180) * 65536);
+        const int32_t s = (int32_t)std::lround(std::sin(deg * M_PI / 180) * 65536);
+        // Without the draw: no triangle, whatever the last frame held
+        EXPECT(tri.Render(t.g3d, c, s, false) == Gpu3dResult::Ok && tri.ReadBack(t.g3d) == Gpu3dResult::Ok);
+        TurningTriangle::Seen seen = tri.Look(false);
+        wrong += !seen.right || seen.pixels != 0 || tri.Look(true).right || tri.Draws() != drawn;
+        EXPECT(tri.Render(t.g3d, c, s, true) == Gpu3dResult::Ok && tri.ReadBack(t.g3d) == Gpu3dResult::Ok);
+        seen = tri.Look(true);
+        wrong += !seen.right || tri.Look(false).right || tri.Draws() != ++drawn;
+    }
+    EXPECT(wrong == 0 && (uint32_t)t.r.draws == drawn && t.r.bad == 0 && t.r.dropped == 0);
+    // Angle 0 points right; 90 degrees, up (row 0 is the top)
+    auto lit = [&](uint32_t x, uint32_t y) { return tri.Pixels()[(y * 320 + x) * 4 + 2] > 200; };
+    EXPECT(tri.Render(t.g3d, 65536, 0, true) == Gpu3dResult::Ok && tri.ReadBack(t.g3d) == Gpu3dResult::Ok && lit(250, 120));
+    EXPECT(tri.Render(t.g3d, 0, 65536, true) == Gpu3dResult::Ok && tri.ReadBack(t.g3d) == Gpu3dResult::Ok && lit(160, 30));
+    // Draws ignored: found at once
+    t.r.ignore_draws = true;
+    EXPECT(tri.Render(t.g3d, 65536, 0, true) == Gpu3dResult::Ok && tri.ReadBack(t.g3d) == Gpu3dResult::Ok);
+    EXPECT(!tri.Look(true).right && tri.Look(true).pixels == 0);
+    tri.Close(t.g3d);
+    tri.Close(t.g3d);
+    EXPECT(t.Clean() && t.gpu.protocol_errors == 0 && !tri.Pixels());
+
+    // Two at once, opened and closed many times: nothing left
+    DrawRig m;
+    bool ok = true;
+    for (int i = 0; i < 40; ++i) {
+        TurningTriangle a, b;
+        ok = ok && a.Open(m.g3d) == Gpu3dResult::Ok && b.Open(m.g3d) == Gpu3dResult::Ok && a.Context() != b.Context();
+        a.Close(m.g3d);
+        b.Close(m.g3d);
+        ok = ok && m.Clean();
+    }
+    EXPECT(ok && m.mem.allocs == m.mem.frees);
+
+    // Opening it: refusal and silence at each command
+    for (uint32_t type : { cmd::CTX_CREATE, cmd::RESOURCE_CREATE_3D, cmd::RESOURCE_ATTACH_BACKING,
+                           cmd::CTX_ATTACH_RESOURCE, cmd::SUBMIT_3D }) {
+        DrawRig r;
+        r.gpu.refuse = type;
+        EXPECT(tri.Open(r.g3d) == Gpu3dResult::Refused && !tri.Context() && r.Clean());
+        DrawRig h;
+        h.gpu.hang = type;
+        EXPECT(tri.Open(h.g3d) == Gpu3dResult::Lost && !tri.Context() && h.g3d.GetStats().contexts == 0);
+    }
+    // Lost while turning: each step says so, and it still closes
+    DrawRig l;
+    EXPECT(tri.Open(l.g3d) == Gpu3dResult::Ok);
+    l.gpu.hang = cmd::TRANSFER_TO_HOST_3D;
+    EXPECT(tri.Render(l.g3d, 65536, 0, true) == Gpu3dResult::Lost && tri.ReadBack(l.g3d) == Gpu3dResult::Lost);
+    tri.Close(l.g3d);
+    EXPECT(l.g3d.GetStats().contexts == 0 && l.mem.LiveBytes() == l.g3d.GetStats().abandoned_bytes);
+}
+
 int main() {
     test_f32();
     test_stream();
@@ -346,6 +409,7 @@ int main() {
     test_triangle();
     test_wrong_drawing();
     test_errors();
+    test_turning();
     std::printf("%d checks, %d failed\n", g_checks, g_failed);
     return g_failed ? 1 : 0;
 }

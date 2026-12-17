@@ -1,6 +1,6 @@
 # virtio-gpu: PCI transport, control queue, VirGL contexts, resources and drawing
 
-Status: **#45, #46, #47 and #48 done.**
+Status: **#45 to #49 done.**
 
 - **#45:** KOs finds a virtio-gpu in QEMU and starts it. It sets up the
   control queue and gets an answer to a simple query (the display
@@ -14,9 +14,11 @@ Status: **#45, #46, #47 and #48 done.**
   device.
 - **#48:** the device draws a triangle into a texture. KOs sends the state,
   the shaders and one draw command, then checks every pixel.
+- **#49:** `gputri` shows such a triangle in a window on the desktop.
 
-Nothing it draws is shown yet: the screen stays with the existing
-VGA/SVGA framebuffer, and the 3D renderer still uses the CPU.
+The picture reaches the window through a copy in memory, a diagnostic path
+(#52 is the fast one). The desktop itself stays with the existing VGA/SVGA
+framebuffer, and the 3D renderer still uses the CPU.
 
 Tracking issue: #43.
 
@@ -24,9 +26,9 @@ Next steps:
 
 | Issue | What it adds |
 |---|---|
-| #49 | showing the rendered target on the QEMU screen |
 | #50 | depth and textures |
 | #51 | choosing the device for [`<kos/gfx3d.h>`](gfx3d.md#backends) |
+| #52 | presenting without copying each frame through the CPU |
 
 ## Files
 
@@ -36,7 +38,8 @@ Next steps:
 | `include/drivers/gpu/virtio_gpu_proto.hpp` | the virtio-gpu control protocol used so far |
 | `include/drivers/gpu/virgl_probe.hpp`, `src/drivers/gpu/virgl_probe.cpp` | VirGL capsets and contexts. Pure protocol logic behind a `CommandPort` |
 | `include/drivers/gpu/virgl_resources.hpp`, `src/drivers/gpu/virgl_resources.cpp` | 3D contexts, resources, transfers, fences and the boot self-test (`Gpu3d`). Pure protocol logic behind a `CommandPort` and a `DmaMemory` |
-| `include/drivers/gpu/virgl_draw.hpp`, `src/drivers/gpu/virgl_draw.cpp` | the VirGL command stream (`CommandStream`) and the boot triangle (`DrawTest`) |
+| `include/drivers/gpu/virgl_draw.hpp`, `src/drivers/gpu/virgl_draw.cpp` | the VirGL command stream (`CommandStream`), the boot triangle (`DrawTest`) and the one `gputri` shows (`TurningTriangle`) |
+| `include/ui/gpu_triangle.hpp`, `src/ui/gpu_triangle.cpp` | the `gputri` command: window, keys, timing |
 | `include/drivers/gpu/virtio_gpu.hpp`, `src/drivers/gpu/virtio_gpu.cpp` | the kernel driver: PCI, mapping, DMA memory, the boot query, 3D probe, resource self-test and triangle, `gpuinfo` |
 | `tests/virtio/test_virtio_pci.cpp` | transport host tests against a simulated device |
 | `tests/virtio/test_virgl.cpp` | VirGL probe host tests against a simulated control queue |
@@ -432,6 +435,68 @@ virtio-gpu: 3D not used: drawing failed: <reason> at <step>, pixel x,y is 0x...,
 virtio-gpu: 3D not used: drawing failed: <reason> at <step>; command 0x... answered ...
 ```
 
+## Showing it: `gputri`
+
+Type `gputri` in a desktop shell, with QEMU started with a VirGL device
+(`-display gtk,gl=on` or `sdl,gl=on` to look at it, and `-device
+virtio-vga-gl` or `virtio-gpu-gl-pci`). A 320×240 window shows a triangle
+that turns 40 degrees a second, with a red, a green and a blue corner.
+
+| Key | What it does |
+|---|---|
+| Space | leaves the `DRAW_VBO` command out of the frames, or puts it back |
+| Esc, or the close button | closes it. It can be started again |
+
+Each frame:
+
+1. **The virtual GPU draws:** KOs uploads three vertices, sends a clear and
+   one `DRAW_VBO`, and waits for a fence;
+2. **Read back (diagnostic):** one `TRANSFER_FROM_HOST_3D` of the whole
+   target, always 300 KiB. This is bounded and slow by design, not the way
+   to present 3D: that is #52. The window title says `(read back)`;
+3. the copy is checked and handed to the desktop like any program's frame
+   (`appgfx::Present`).
+
+**Rasterized by the GPU, or just copied?** KOs never writes the pixels of
+the triangle. To show it, `gputri` starts with the same frame twice, first
+without its `DRAW_VBO`. The vertices, the clear, the fence and both copies
+are the same:
+
+```
+gputri: drawn by VirGL on the virtual GPU; host renderer "LLVMPIPE (LLVM 20.1.2, 256 bits)" (software on the host CPU)
+gputri: same copies without DRAW_VBO: 0 triangle pixels; with it: 11970 (expected about 11972)
+gputri: the virtual GPU rasterizes the triangle; KOs only copies the finished picture
+gputri: Space leaves DRAW_VBO out / puts it back, Esc closes
+```
+
+Space does the same by hand: the triangle goes, the copies go on. Every
+frame is checked too: with the draw, the area within 3% and the mix of the
+three colors at the center; without it, background only. On exit:
+
+```
+gputri: 75 frames, 62 DRAW_VBO, 0 frames with wrong pixels
+gputri: per frame: GPU draw 6440 us, read back 501 us (300 KiB, diagnostic only), present 1644 us
+```
+
+The lines also go to the kernel log. As with the boot triangle, this shows
+the *virtual* GPU drawing; what the host uses for it is the renderer named.
+
+**Limits and cleaning up:**
+
+- About 16 frames a second. The control queue is polled with interrupts
+  off, so each frame holds one CPU for some milliseconds.
+- At most four at once.
+- Closing frees the context, its resources and their memory (`gpuinfo`
+  shows 0 alive).
+- If its thread is killed, the desktop closes the window, and the next
+  `gputri` frees the context it left.
+- A lost device, a refused command or a window error ends it with the
+  reason. The desktop does not depend on it.
+- Without 3D it says so and draws nothing: there is no CPU fallback.
+
+The code runs on the driver's `Gpu3d` through `VirtioGpuDriver::With3d`,
+one step at a time.
+
 ## Virtqueue
 
 `Virtqueue::Submit` posts a chain of buffers, device-readable ones first.
@@ -508,7 +573,7 @@ ASan and UBSan:
 - 73 transport checks;
 - 86 VirGL probe checks;
 - 609 resource checks;
-- 159 drawing checks.
+- 325 drawing checks.
 
 The simulated device behaves like a real one:
 
@@ -657,6 +722,9 @@ What is checked:
   ignored, y flipped, red and blue swapped, wrong size, colors ignored, a
   corrupted read-back.
 - **Refusal and silence** at each command type.
+- **The turning triangle:** 72 angles, each without and with the draw;
+  which way is up; draws ignored; opened and closed 40 times, two at once;
+  refusal, silence and a device lost while turning.
 
 In QEMU (headless, 2 CPUs):
 
@@ -677,3 +745,11 @@ In QEMU (headless, 2 CPUs):
   before.
 - **Boot triangle:** drawn and correct with `virtio-gpu-gl-pci` and with
   `virtio-vga-gl`, in about 90 ms.
+- **`gputri`** with `virtio-vga-gl`, driven by injected keys and clicks:
+  - the triangle turns in its window; Space removes it and brings it back;
+  - closed with Esc and with the close button, and started again. Then
+    `gpuinfo` shows no context and no resource alive;
+  - two at once, in two shells;
+  - its shell ended from System Process Monitor: the window goes, and the
+    next `gputri` frees the context left behind;
+  - with `virtio-gpu-pci` it says there is no 3D device.

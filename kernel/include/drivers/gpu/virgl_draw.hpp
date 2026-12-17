@@ -85,6 +85,44 @@ struct DrawReport {
 
 bool DrawTest(Gpu3d& gpu, DrawReport* out);
 
+// The triangle "gputri" shows on the desktop (#49): it turns, and every
+// frame is drawn by the device and copied back for the window. That copy is
+// a diagnostic path, not the fast one (#52). Frame by frame the caller can
+// leave the DRAW_VBO out: all the rest, copies included, stays the same, so
+// what then goes missing is what the device rasterizes.
+class TurningTriangle {
+public:
+    static constexpr uint32_t kWidth = 320, kHeight = 240;
+
+    // A context with its target, vertices and state. On failure nothing is kept
+    Gpu3dResult Open(Gpu3d& gpu);
+    void Close(Gpu3d& gpu);
+    uint32_t Context() const { return ctx_; }
+
+    // Vertices for an angle (its cosine and sine, 16.16), clear, then one
+    // DRAW_VBO if `draw`. Returns when the device has finished.
+    Gpu3dResult Render(Gpu3d& gpu, int32_t cos, int32_t sin, bool draw);
+    // The target -> Pixels(): the diagnostic copy, kReadBackBytes of them
+    Gpu3dResult ReadBack(Gpu3d& gpu);
+    static constexpr uint32_t kReadBackBytes = kWidth * kHeight * 4;
+    // B8G8R8A8, rows kWidth * 4 bytes apart, top row first. Valid until Close
+    const uint8_t* Pixels() const { return pixels_; }
+    uint32_t Draws() const { return draws_; }       // DRAW_VBO commands the device took
+
+    // What the last ReadBack holds: pixels that are not background, and
+    // whether they are right (with a triangle: its area within 3% and the
+    // mix of its three colors at the center; without: none at all)
+    struct Seen { uint32_t pixels; uint32_t center; bool right; };
+    Seen Look(bool triangle) const;
+    static constexpr uint32_t kArea = 11972;        // 3 * sqrt(3) / 4 * 96^2
+
+private:
+    uint32_t ctx_ = 0, color_ = 0, vertices_ = 0;
+    uint32_t draws_ = 0;
+    uint8_t* pixels_ = nullptr;
+    uint8_t* corners_ = nullptr;
+};
+
 }}}} // namespace kos::drivers::gpu::virtio_gpu
 
 #endif
