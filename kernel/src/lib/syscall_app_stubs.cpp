@@ -96,6 +96,7 @@ struct KernelSyscallTable {
     const char* (*g3d_reason_text)(uint32_t reason);
     int32_t (*mac_command)(uint32_t action);
     int32_t (*gpu_info)(kos_gpu_info_t* out);       // <kos/gpu.h>
+    const struct g3d_device* (*g3d_system_device)(void);   // libgfx3d's 3D device (#51)
 };
 
 // Access the kernel's syscall table
@@ -348,6 +349,13 @@ int32_t kos_audio_get_master_volume(uint32_t device, uint32_t* volume, uint32_t*
 int32_t kos_gpu_info(kos_gpu_info_t* out) {
     KernelSyscallTable* t = get_syscall_table();
     return (t && t->gpu_info) ? t->gpu_info(out) : -1;
+}
+
+// libgfx3d in a program asks for the kernel's 3D device here: this replaces
+// its own, weak version
+const struct g3d_device* g3d_system_device(void) {
+    KernelSyscallTable* t = get_syscall_table();
+    return (t && t->g3d_system_device) ? t->g3d_system_device() : nullptr;
 }
 
 int32_t kos_mac_command(uint32_t action) {

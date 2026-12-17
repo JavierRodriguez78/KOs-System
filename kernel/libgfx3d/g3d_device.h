@@ -29,6 +29,10 @@
 
 #include <kos/gfx3d.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #define G3D_DEVICE_INTERFACE 1u     /* g3d_device_t.interface this library speaks */
 
 /* How far a device got. Each stage includes the ones before it: only
@@ -60,6 +64,7 @@ typedef struct g3d_device_draw {
     uint32_t                 index_count;
 } g3d_device_draw_t;
 
+/* A program calls these in the kernel, through the pointer. */
 typedef struct g3d_device {
     uint32_t interface;             /* G3D_DEVICE_INTERFACE */
     void     (*query)(g3d_device_status_t* out);
@@ -71,12 +76,15 @@ typedef struct g3d_device {
     int32_t  (*draw)(uint32_t handle, const g3d_device_draw_t* draw);
 } g3d_device_t;
 
-/* The device the library asks, or NULL: none. In KOs no driver offers one
-   yet (#51 connects virtio-gpu), so kos_g3d_init always chooses the CPU. The
-   tests install a simulated one. The library reads it at every init; a
+/* The device the library asks, or NULL: none. It is the one set with
+   g3d_set_device (the kernel's copy of the library; the tests, a simulated
+   one), else g3d_system_device(). The library reads it at every init; a
    context keeps the device it opened. */
 void g3d_set_device(const g3d_device_t* dev);
 const g3d_device_t* g3d_get_device(void);
+/* For a program: the kernel's device, from the system call table (#51). NULL
+   when nothing replaces the library's own, as in the tests. */
+const g3d_device_t* g3d_system_device(void);
 
 /* The choice, from the mode and what the device reports. Pure: it calls
    nothing. `status` NULL means no device; `dev_interface` is the device's
@@ -84,5 +92,9 @@ const g3d_device_t* g3d_get_device(void);
    (hardware mode without a usable device) and sets *reason. */
 uint32_t g3d_select(uint32_t mode, const g3d_device_status_t* status, uint32_t dev_interface,
                     const kos_g3d_target_t* target, uint32_t* reason);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

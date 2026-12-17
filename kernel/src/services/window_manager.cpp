@@ -40,6 +40,7 @@
 #include <ui/system_components.hpp>
 #include <ui/ide_component.hpp>
 #include <ui/app_gfx.hpp>
+#include <drivers/gpu/gfx3d_device.hpp>
 #include <ui/theme.hpp>
 #include <kos/context_menu.h>
 using namespace kos::services;
@@ -1421,6 +1422,8 @@ void WindowManager::Tick() {
     if (!s_login_active) kos::ui::ide::Service();
     // Windows opened by programs through <kos/gfx.h>
     if (!s_login_active) kos::ui::appgfx::Service(s_context_keyboard_tick);
+    // 3D contexts of programs that were killed
+    kos::drivers::gpu::gfx3d_device::Service();
     // Terminal windows closed by the user: stop their shell, free the buffer.
     for (int32_t t = 0; t < kos::gfx::Terminal::kMaxTerminals; ++t) {
         const uint32_t w = kos::gfx::Terminal::WindowOf(t);

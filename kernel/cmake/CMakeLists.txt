@@ -119,7 +119,7 @@ if(KOS_RING3_TSS_TEST)
     target_include_directories(kernel_objs PRIVATE "${KOS_ROOT_DIR}/../tools/tests")
     target_sources(kernel_objs PRIVATE "${KOS_ROOT_DIR}/../tools/tests/ring3_tss_probe.s")
 endif()
-target_include_directories(kernel_objs PRIVATE ${KOS_INCLUDE_DIR} ${KOS_ROOT_DIR})
+target_include_directories(kernel_objs PRIVATE ${KOS_INCLUDE_DIR} ${KOS_ROOT_DIR} ${KOS_ROOT_DIR}/libgfx3d)
 
 # Link kernel using ld and the provided linker script
 set(KERNEL_BIN ${CMAKE_BINARY_DIR}/mykernel.bin)
@@ -251,7 +251,7 @@ add_custom_target(ogg_tests
     VERBATIM)
 # The VirtIO PCI transport and split virtqueues (#45), the VirGL probe (#46),
 # VirGL resources, transfers and fences (#47), drawing (#48, #49), depth and textures
-# (#50, against libgfx3d): simulated devices
+# (#50, against libgfx3d), and libgfx3d drawing with them (#51): simulated devices
 add_custom_target(virtio_tests
     COMMAND c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/virtio/test_virtio_pci.cpp
             ${KOS_ROOT_DIR}/src/drivers/virtio/virtio_pci.cpp -o ${CMAKE_BINARY_DIR}/virtio_test_pci
@@ -276,6 +276,12 @@ add_custom_target(virtio_tests
             ${KOS_ROOT_DIR}/src/drivers/gpu/virgl_scene.cpp ${CMAKE_BINARY_DIR}/virtio_test_gfx3d.o
             -o ${CMAKE_BINARY_DIR}/virtio_test_virgl_scene
     COMMAND ${CMAKE_BINARY_DIR}/virtio_test_virgl_scene
+    COMMAND c++ -I${KOS_ROOT_DIR}/tests/gfx3d/host ${HDA_TEST_FLAGS} -I${KOS_ROOT_DIR}/libgfx3d
+            ${KOS_ROOT_DIR}/tests/virtio/test_virgl_gfx3d.cpp
+            ${KOS_ROOT_DIR}/src/drivers/gpu/virgl_resources.cpp ${KOS_ROOT_DIR}/src/drivers/gpu/virgl_draw.cpp
+            ${KOS_ROOT_DIR}/src/drivers/gpu/virgl_scene.cpp ${KOS_ROOT_DIR}/src/drivers/gpu/virgl_gfx3d.cpp
+            ${CMAKE_BINARY_DIR}/virtio_test_gfx3d.o -o ${CMAKE_BINARY_DIR}/virtio_test_virgl_gfx3d
+    COMMAND ${CMAKE_BINARY_DIR}/virtio_test_virgl_gfx3d
     COMMENT "Building and running the VirtIO transport and VirGL host tests"
     VERBATIM)
 add_custom_target(hda_tests
