@@ -261,3 +261,88 @@ Desmonta el VHD antes de compartirlo o convertirlo a **otro** fichero para
 QEMU (conserva el original). La prueba Windows utiliza recursos
 equivalentes a los de Linux, no exige que los alias generados ni la imagen
 sean idénticos byte a byte.
+
+## Ida y vuelta de Faro (#126)
+
+### Suite automatizada (Linux/WSL + QEMU)
+
+```sh
+cmake -S . -B build-vfat -DKOS_VFAT_READ_TEST=ON -DKOS_CPUS=1
+cmake --build build-vfat --target vfat-roundtrip-test -j4
+```
+
+La suite solo usa imágenes temporales. Abre un proyecto Faro 8.3 y otro
+VFAT sobre una partición MBR/FAT32. Prueba F5/F9 en ambos, y en VFAT usa
+el árbol y F8 para abrir la cabecera anidada con el nombre exacto. Guarda
+una corrección, arranca el mismo disco en una VM nueva, verifica los
+primeros bytes guardados y escribe una segunda versión. En ambas fases
+mtools verifica el nombre visible, los bytes y el mismo alias 8.3. Verifica
+también que los recursos y fuentes del proyecto corto no cambian.
+`fsck.fat -n` comprueba una extracción temporal de la partición final.
+
+El atlas largo solo está en `run.cwd`; la imagen de prueba no contiene
+`/home/examples/faro-art.bmp`. Cada ejecución deja una marca solo tras
+cargar el atlas y presentar un fotograma. La marca del primer F9 no puede
+hacer que pase el segundo. La matriz repite las pruebas de Unicode
+(UTF-8/UTF-16), de disco lleno, fallos de escritura inyectados, remontaje,
+terminales, Explorador y creación de imágenes.
+
+Esto no simula un corte de corriente. VFAT no tiene diario ni garantiza
+la atomicidad de una operación interrumpida. En caso de apagado
+imprevisto, comprueba fuera de línea **una copia** con `fsck.fat -n` antes
+de intentar repararla.
+
+### Prueba manual con Windows nativo
+
+1. Compila las aplicaciones y genera el árbol de prueba en una carpeta
+   nueva y accesible desde Windows:
+
+   ```sh
+   cmake --build build-vfat --target apps
+   python3 tools/vfat_kcc_test.py --stage output/faro-windows-input
+   ```
+
+2. En Administración de discos de Windows, crea y monta un **VHDX
+   desechable nuevo** con una sola partición MBR/FAT32, letra asignada y
+   etiqueta `KOSVFAT`. Copia el árbol con PowerShell desde este repositorio:
+
+   ```powershell
+   .\tools\vfat_fixture_windows.ps1 -VhdPath "C:\Temp\kos-vfat-fixture-faro.vhdx" -FaroTree .\output\faro-windows-input
+   ```
+
+3. Desmonta el VHDX y conviértelo a un **fichero nuevo**, nunca a un
+   dispositivo ni al disco de trabajo. Desde WSL, en el repositorio:
+
+   ```sh
+   test ! -e output/faro-desde-windows.img && test ! -L output/faro-desde-windows.img &&
+     qemu-img convert -f vhdx -O raw /mnt/c/Temp/kos-vfat-fixture-faro.vhdx output/faro-desde-windows.img
+   python3 tools/vfat_kcc_test.py build-vfat/mykernel.iso --windows-raw output/faro-desde-windows.img --result-dir output/faro-windows-result
+   ```
+
+   KOs prueba una copia, compara el SHA-256 del original, y deja los dos
+   registros, `results.json` y `faro-verified.img` en el directorio de
+   resultados nuevo. La procedencia Windows la confirma quien hizo la
+   copia, no el programa.
+
+4. Convierte el resultado a **otro VHDX** nuevo con `qemu-img convert -f
+   raw -O vhdx` y un nombre `kos-vfat-fixture-*.vhdx`. Móntalo en solo
+   lectura. PowerShell verifica que Windows enumera la cabecera con
+   el nombre largo exacto, su hash final y las pruebas de ambos juegos:
+
+   ```powershell
+   .\tools\vfat_fixture_windows.ps1 -VhdPath "C:\Temp\kos-vfat-fixture-verificado.vhdx" -FaroTree .\output\faro-windows-input -VerifyOnly -ResultsJson .\output\faro-windows-result\results.json
+   ```
+
+### Resultados del 17 de diciembre de 2026
+
+- WSL/QEMU: pasaron el recorrido individual y la matriz completa en la
+  repetición: imágenes, Faro, lectura FAT16 y lectura/escritura FAT32,
+  terminal de texto, terminal gráfica y Explorador.
+- Una primera ejecución de la matriz devolvió
+  `kcc: cannot write /LEGACY/FARO.ELF`. No reapareció al repetir la
+  matriz; no se atribuye a una causa ni se afirma que esté corregido.
+
+**Validación nativa Windows pendiente:** el procedimiento está preparado,
+pero una ejecución con Linux/mtools no sustituye la copia y la lectura
+sobre FAT32 montado por Windows. No declarar cerrado el hito #115 solo
+con la validación en QEMU.
