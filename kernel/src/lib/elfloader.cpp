@@ -263,17 +263,6 @@ static bool LoadAndExecuteLocked(const uint8_t* image, uint32_t size, int32_t* e
                     return false;
                 }
                 
-                // First test: try writing directly to physical address via identity mapping
-                TTY::Write((int8_t*)" phys_test:");
-                if (pa < 64*1024*1024) {
-                    uint8_t* physPtr = (uint8_t*)pa;
-                    physPtr[0] = 0x11; physPtr[1] = 0x22; physPtr[2] = 0x33; physPtr[3] = 0x44;
-                    TTY::WriteHex(physPtr[0]); TTY::WriteHex(physPtr[1]); TTY::WriteHex(physPtr[2]); TTY::WriteHex(physPtr[3]);
-                } else {
-                    TTY::Write((int8_t*)"N/A");
-                }
-                
-                // Test the mapping by writing and reading back with more detail
                 uint8_t* pagePtr = (uint8_t*)(vpage + off);
                 pagePtr[0] = 0xAA; pagePtr[1] = 0xBB; pagePtr[2] = 0xCC; pagePtr[3] = 0xDD;
                 TTY::Write((int8_t*)" virt_test:");
@@ -370,13 +359,6 @@ static bool LoadAndExecuteLocked(const uint8_t* image, uint32_t size, int32_t* e
             TTY::PutChar(nyb < 10 ? ('0'+nyb) : ('A'+nyb-10));
         }
         
-        // Debug: Check if the issue is that our copy never happened
-        TTY::Write((int8_t*)" test_write:");
-        uint8_t* testPtr = (uint8_t*)entryVA;
-        uint8_t oldVal = testPtr[0];
-        testPtr[0] = 0xAA;  // Write test pattern
-        TTY::WriteHex(testPtr[0]); // Should show AA if writable
-        testPtr[0] = oldVal;  // Restore
         TTY::Write((int8_t*)" dst:");
         uint8_t* p = (uint8_t*)entryVA;
         for (int i = 0; i < 8; ++i) {
