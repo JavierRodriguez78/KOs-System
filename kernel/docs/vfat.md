@@ -198,3 +198,66 @@ Para comprobar el Explorador: `python3 tools/vfat_explorer_test.py /tmp/kos-vfat
 La prueba usa la ventana real con eventos de interfaz, comprueba el
 archivo exacto abierto en el IDE, las acciones sobre un disco temporal
 y el resultado en el host mediante mtools y fsck.fat.
+
+## Imágenes de compilación y discos persistentes
+
+- `diskimg` prepara `build/images/kos-seed.img`: plantilla FAT32 con
+  `/bin/*.elf` y configuración de arranque corta. Los recursos de
+  `/home/examples` y `/usr/share/sounds` conservan nombres VFAT.
+- `diskimg-vfat-fixture` prepara `build/images/kos-vfat-fixture.img`
+  con los recursos de `tools/fixtures/vfat/`, incluidos el fichero 8.3
+  `VFAT8.TXT` y `Recursos de edición/Plano del faro.txt`.
+- `disk-local` y los objetivos habituales de QEMU inicializan
+  `disk.img` en la raíz del proyecto solo si falta. `diskimg`,
+  `diskimg-vfat-fixture` y `clean` no lo modifican. Si el disco ya es
+  FAT16, no se convierte. Docker solo copia la plantilla a `/data/disk.img`
+  cuando no existe; actualizar la imagen no sustituye un volumen existente.
+- La compilación trabaja en un fichero nuevo, lo comprueba con
+  `fsck.fat -n` y publica el resultado solo cuando la copia termina.
+
+### Linux y WSL
+
+```sh
+cmake -S . -B build
+cmake --build build --target vfat-image-test -j4
+```
+
+La prueba arranca con QEMU en modo snapshot, verifica los binarios y
+recursos con mtools, y compara el SHA-256 de un disco FAT16 temporal antes
+y después de pasarlo al inicializador. No usa el disco de trabajo.
+
+Para copiar un fichero fuera de línea, apaga primero QEMU o el contenedor
+que usa el disco y trabaja sobre **una copia nueva**. Por ejemplo, en
+Linux con GNU `cp`:
+
+```sh
+test ! -e disco-vfat-copia.img && test ! -L disco-vfat-copia.img &&
+  cp --no-clobber -- disk.img disco-vfat-copia.img
+fsck.fat -n disco-vfat-copia.img
+```
+
+Solo después de confirmar que la copia es **FAT32**, copia un recurso con
+`mcopy -i disco-vfat-copia.img 'Notas de edición.txt' ::/HOME/` y verifica
+el nombre con `mdir -i disco-vfat-copia.img ::/HOME`. Omite
+`MTOOLS_NO_VFAT` para nombres largos. No formatees ni conviertas el
+disco original para actualizar su contenido.
+
+### Fixture equivalente en Windows
+
+En Administración de discos, crea un **VHD/VHDX desechable nuevo** de
+128 MiB, por ejemplo `kos-vfat-fixture-windows.vhdx`. Selecciona solo ese
+disco virtual nuevo, inicialízalo como MBR y crea un único volumen FAT32
+etiquetado `KOSVFAT`, con letra. No uses un disco físico ni un VHD con datos.
+Desde el repositorio:
+
+```powershell
+.\tools\vfat_fixture_windows.ps1 -VhdPath "C:\Temp\kos-vfat-fixture-windows.vhdx"
+```
+
+El script no monta, formatea ni borra discos. Solo copia al VHD indicado
+si está montado, el volumen es FAT32 y aún no existe `HOME`. Lee de vuelta
+los mismos recursos y compara sus SHA-256; `-VerifyOnly` solo verifica.
+Desmonta el VHD antes de compartirlo o convertirlo a **otro** fichero para
+QEMU (conserva el original). La prueba Windows utiliza recursos
+equivalentes a los de Linux, no exige que los alias generados ni la imagen
+sean idénticos byte a byte.

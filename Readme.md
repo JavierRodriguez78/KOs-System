@@ -171,7 +171,7 @@ This produces:
 | Kernel binary | `build/mykernel.bin` |
 | Bootable ISO | `build/mykernel.iso` (also copied to `output/`) |
 | Userland programs | `disk/bin/*.elf` |
-| FAT32 data disk with `/bin`, `/etc` and the desktop entries | `disk.img` |
+| FAT32 template with apps, startup configuration and examples | `build/images/kos-seed.img` |
 
 ### Build targets
 
@@ -180,8 +180,11 @@ This produces:
 | `all` (default) | Kernel binary and all userland apps. |
 | `apps` | Only the `/bin/*.elf` programs. |
 | `iso` | GRUB bootable ISO. |
-| `diskimg` | 128 MB FAT32 `disk.img` populated from `disk/`. |
-| `vdi` | VirtualBox disk converted from `disk.img`. |
+| `diskimg` | Build the 128 MiB FAT32 template in `build/images/`, leaving `disk.img` alone. |
+| `disk-local` | Initialize a new working `disk.img` from the template only if absent. |
+| `diskimg-vfat-fixture` | Build an isolated FAT32 image with 8.3 and VFAT test resources. |
+| `vfat-image-test` | Boot the isolated image and verify that an existing FAT16 disk stays unchanged. |
+| `vdi` | Convert the clean template to `build/images/kos-seed.vdi`; never converts the working disk. |
 | `docs` | Doxygen API documentation (needs `doxygen` and `graphviz`). |
 | `audio_tests` | Host tests of the audio service behind `<kos/audio.h>` (streams, queues, drain/stop, process exit, mixing, volume, 44.1/48 kHz conversion) with ASan/UBSan. |
 | `wav_tests` | Host tests of the WAV parser of `playwav` (valid, truncated, inconsistent and damaged files) with ASan/UBSan. |
@@ -192,6 +195,11 @@ This produces:
 | `gfx3d_tests` | Builds and runs the host tests of the 3D renderer (rasterizer, pipeline, depth, textures, backend choice) with ASan/UBSan, after checking that the i386 library needs no libgcc. |
 
 ## Running in QEMU
+
+The normal QEMU targets create `disk.img` on first run. Later builds,
+including `clean`, do not regenerate or convert that working disk. For a
+throwaway boot or instructions for copying resources offline, see
+[the VFAT image guide](kernel/docs/vfat.md#imágenes-de-compilación-y-discos-persistentes).
 
 ```bash
 cmake --build build --target qemu-gtk
@@ -248,7 +256,7 @@ root@kos:/# ps            # scheduler view: running, ready and sleeping tasks
 root@kos:/# threads       # every thread with its state and priority
 ```
 
-Any command that is not built in runs `/bin/<command>.elf` from the data disk. To add your own program, drop a C file in `kernel/application/`, register it in `kernel/cmake/CMakeLists.txt` and rebuild the `diskimg` target.
+Any command that is not built in runs `/bin/<command>.elf` from the data disk. To add your own program, drop a C file in `kernel/application/`, register it in `kernel/cmake/CMakeLists.txt` and rebuild the `diskimg` target. For an existing working disk, copy the new executable offline; rebuilding only updates the template.
 
 ### Writing C programs inside KOs
 
@@ -330,7 +338,7 @@ KOs-System/
 ├── Makefile                 Docker helpers (make docker-*)
 ├── CMakeLists.txt           Top-level CMake entry point
 ├── docker/                  Dockerfile and QEMU entrypoint
-├── disk/                    Files copied into disk.img (/bin, /etc, /home, /usr/share/desktop, /usr/share/sounds)
+├── disk/                    Sources for the FAT32 image template (/bin, /etc, /home, /usr/share)
 ├── tools/                   Host scripts: audio checks in QEMU, WAV maker, Faro's art, world map (tools/README.md)
 ├── docs/media/              Logo and screenshots
 └── kernel/

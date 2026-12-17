@@ -12,7 +12,7 @@ FROM ubuntu:24.04 AS build
 ARG DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
         build-essential gcc-multilib g++-multilib cmake \
-        grub-pc-bin grub-common xorriso mtools dosfstools \
+        grub-pc-bin grub-common xorriso mtools dosfstools python3 \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /src
@@ -23,7 +23,7 @@ RUN cmake -S /src -B /build -G "Unix Makefiles" \
     && cmake --build /build --target iso diskimg -j"$(nproc)" \
     && mkdir -p /out \
     && cp /build/mykernel.iso /out/mykernel.iso \
-    && cp /src/disk.img /out/disk.img
+    && cp /build/images/kos-seed.img /out/disk.img
 
 # -------------------------------------------------------------- runtime ----
 FROM ubuntu:24.04
