@@ -29,7 +29,7 @@ static void test_lifecycle() {
     const FakeGpu::Res& col = t.gpu.res[cb];
     EXPECT(col.target == virgl_hw::TARGET_TEXTURE_2D && col.format == virgl_hw::FORMAT_B8G8R8A8_UNORM);
     EXPECT(col.bind == (virgl_hw::BIND_RENDER_TARGET | virgl_hw::BIND_SAMPLER_VIEW));
-    EXPECT(t.gpu.res[db].format == virgl_hw::FORMAT_Z24_UNORM_S8_UINT && t.gpu.res[db].bind == virgl_hw::BIND_DEPTH_STENCIL);
+    EXPECT(t.gpu.res[db].format == virgl_hw::FORMAT_S8_UINT_Z24_UNORM && t.gpu.res[db].bind == virgl_hw::BIND_DEPTH_STENCIL);
     // Backing: one range (contiguous pages) of exactly the size used, attached to the context
     EXPECT(v.backing.size() == 1 && v.backing[0].length == 5000);
     EXPECT(col.backing.size() == 1 && col.backing[0].length == 100 * 30 * 4);

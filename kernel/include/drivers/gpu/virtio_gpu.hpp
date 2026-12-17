@@ -25,6 +25,7 @@
 #include <drivers/gpu/virgl_resources.hpp>
 #include <drivers/gpu/virgl_draw.hpp>
 #include <drivers/gpu/virgl_memory.hpp>
+#include <drivers/gpu/virgl_scene.hpp>
 #include <kos/gpu.h>
 
 namespace kos { namespace drivers { namespace gpu { namespace virtio_gpu {
@@ -70,6 +71,10 @@ struct Info {
     bool draw_tried;
     DrawReport draw;
     uint32_t draw_us;
+    // Depth and textures (#50): how the boot scene ended and how long it took
+    bool scene_tried;
+    SceneReport scene;
+    uint32_t scene_us;
 };
 
 using LineSink = void (*)(void* ctx, const char* line);
@@ -89,6 +94,9 @@ public:
     static bool Ready3d();
     // The same, but stays true when the device is lost later
     static bool Passed3d();
+    // And it draws what <kos/gfx3d.h> asks for (depth, culling, textures) as
+    // the CPU renderer does: the boot scene was right
+    static bool ReadyScene();
     static const VirglReport& GetVirgl();
 
     // The host card's memory (kMemoryUnknown where the host does not say),

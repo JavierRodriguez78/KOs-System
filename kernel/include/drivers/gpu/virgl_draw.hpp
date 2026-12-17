@@ -17,6 +17,8 @@ using kos::common::int64_t;
 
 // The bits of the IEEE single n / 2^shift (|n| <= 2^24: exact)
 uint32_t F32(int32_t n, uint32_t shift = 0);
+// The same for a wider n, rounded towards zero
+uint32_t F32Wide(int64_t n, uint32_t shift);
 
 // Writes VirGL commands into the caller's buffer. One that does not fit is
 // left out whole and Overflowed() stays true: do not submit it then.
@@ -30,26 +32,44 @@ public:
 
     // One color target: no blending, all four channels written
     void CreateBlend(uint32_t handle);
-    // Filled triangles, both faces, pixel centers at .5, depth clipping
-    void CreateRasterizer(uint32_t handle);
-    // No depth, stencil or alpha test
-    void CreateDsa(uint32_t handle);
+    // Filled triangles, pixel centers at .5, depth clipping. cull: 0 (both
+    // faces drawn), RS_CULL_BACK or RS_CULL_FRONT; the front is the face
+    // seen counter-clockwise on screen
+    void CreateRasterizer(uint32_t handle, uint32_t cull = 0);
+    // No stencil or alpha test. depth: draw where strictly nearer, and
+    // store the new depth; else no depth test
+    void CreateDsa(uint32_t handle, bool depth = false);
     // TGSI text. stage: virgl_cmd::SHADER_*
     void CreateShader(uint32_t handle, uint32_t stage, const char* tgsi);
     // Attributes in vertex buffer 0; offsets in bytes
     struct VertexElement { uint32_t offset, format; };
     void CreateVertexElements(uint32_t handle, const VertexElement* e, uint32_t count);
-    // A color texture seen as a render target (level 0)
+    // A BGRA8 texture a shader reads: its color, alpha 1
+    void CreateSamplerView(uint32_t handle, uint32_t resource);
+    // Nearest texel, repeating, no mipmaps
+    void CreateSampler(uint32_t handle);
+    // A texture seen as a render target or depth buffer (level 0)
     void CreateSurface(uint32_t handle, uint32_t resource, uint32_t format);
 
+    void DestroyObject(uint32_t object_type, uint32_t handle);
+
     void Bind(uint32_t object_type, uint32_t handle);
+    // The fragment shader's texture and sampler 0
+    void SetSamplerView(uint32_t handle);
+    void BindSampler(uint32_t handle);
+    // The stage's CONST[0] on: dwords of F32 bits, 4 per constant
+    void SetConstants(uint32_t stage, const uint32_t* dwords, uint32_t count);
     void BindShader(uint32_t handle, uint32_t stage);
     void SetFramebuffer(uint32_t color_surface, uint32_t depth_surface);
-    // The whole width x height target, y up in NDC: y = +1 is row 0
-    void SetViewport(uint32_t width, uint32_t height);
+    // The whole width x height target, y up in NDC: y = +1 is row 0. Depth
+    // z / w from -1..1 to 0..1, or to 0..1 - 2^-far_gap when far_gap is
+    // given: then the far plane itself is nearer than a cleared buffer
+    void SetViewport(uint32_t width, uint32_t height, uint32_t far_gap = 0);
     void SetVertexBuffer(uint32_t resource, uint32_t stride, uint32_t offset);
     // r, g, b, a: F32 bits
-    void ClearColor(const uint32_t rgba[4]);
+    void ClearColor(const uint32_t rgba[4]) { Clear(1u << 2, rgba); }
+    // buffers: CLEAR_COLOR0 and CLEAR_DEPTH (to 1, the farthest)
+    void Clear(uint32_t buffers, const uint32_t rgba[4]);
     void DrawTriangles(uint32_t first_vertex, uint32_t vertex_count);
 
 private:

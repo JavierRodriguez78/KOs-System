@@ -250,7 +250,8 @@ add_custom_target(ogg_tests
     COMMENT "Building and running the Ogg Vorbis decoder host tests"
     VERBATIM)
 # The VirtIO PCI transport and split virtqueues (#45), the VirGL probe (#46),
-# VirGL resources, transfers and fences (#47), drawing (#48, #49): simulated devices
+# VirGL resources, transfers and fences (#47), drawing (#48, #49), depth and textures
+# (#50, against libgfx3d): simulated devices
 add_custom_target(virtio_tests
     COMMAND c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/virtio/test_virtio_pci.cpp
             ${KOS_ROOT_DIR}/src/drivers/virtio/virtio_pci.cpp -o ${CMAKE_BINARY_DIR}/virtio_test_pci
@@ -269,6 +270,12 @@ add_custom_target(virtio_tests
             ${KOS_ROOT_DIR}/src/drivers/gpu/virgl_resources.cpp ${KOS_ROOT_DIR}/src/drivers/gpu/virgl_memory.cpp
             -o ${CMAKE_BINARY_DIR}/virtio_test_virgl_memory
     COMMAND ${CMAKE_BINARY_DIR}/virtio_test_virgl_memory
+    COMMAND cc ${GFX3D_TEST_FLAGS} -r -nostdlib ${GFX3D_SOURCES} -o ${CMAKE_BINARY_DIR}/virtio_test_gfx3d.o
+    COMMAND c++ -I${KOS_ROOT_DIR}/tests/gfx3d/host ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/virtio/test_virgl_scene.cpp
+            ${KOS_ROOT_DIR}/src/drivers/gpu/virgl_resources.cpp ${KOS_ROOT_DIR}/src/drivers/gpu/virgl_draw.cpp
+            ${KOS_ROOT_DIR}/src/drivers/gpu/virgl_scene.cpp ${CMAKE_BINARY_DIR}/virtio_test_gfx3d.o
+            -o ${CMAKE_BINARY_DIR}/virtio_test_virgl_scene
+    COMMAND ${CMAKE_BINARY_DIR}/virtio_test_virgl_scene
     COMMENT "Building and running the VirtIO transport and VirGL host tests"
     VERBATIM)
 add_custom_target(hda_tests

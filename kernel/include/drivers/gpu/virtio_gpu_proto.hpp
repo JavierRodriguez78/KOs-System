@@ -146,8 +146,11 @@ namespace virgl_hw {
 constexpr uint32_t TARGET_BUFFER     = 0;     // PIPE_BUFFER
 constexpr uint32_t TARGET_TEXTURE_2D = 2;     // PIPE_TEXTURE_2D
 constexpr uint32_t FORMAT_B8G8R8A8_UNORM    = 1;
-constexpr uint32_t FORMAT_Z24_UNORM_S8_UINT = 19;
-constexpr uint32_t FORMAT_R32G32B32A32_FLOAT = 31;  // a vertex attribute
+constexpr uint32_t FORMAT_S8_UINT_Z24_UNORM = 20;  // depth in the low bits; hosts refuse 19, the other order
+constexpr uint32_t FORMAT_R32G32_FLOAT       = 29;  // vertex attributes
+constexpr uint32_t FORMAT_R32G32B32_FLOAT    = 30;
+constexpr uint32_t FORMAT_R32G32B32A32_FLOAT = 31;
+constexpr uint32_t FORMAT_R8G8B8A8_UNORM     = 67;
 constexpr uint32_t FORMAT_R8_UNORM          = 64;   // what buffers are made of
 constexpr uint32_t BIND_DEPTH_STENCIL = 1u << 0;
 constexpr uint32_t BIND_RENDER_TARGET = 1u << 1;
@@ -161,11 +164,15 @@ constexpr uint32_t BIND_INDEX_BUFFER  = 1u << 5;
 namespace virgl_cmd {
 constexpr uint32_t CREATE_OBJECT         = 1;     // the header's object type says what
 constexpr uint32_t BIND_OBJECT           = 2;
+constexpr uint32_t DESTROY_OBJECT        = 3;
 constexpr uint32_t SET_VIEWPORT_STATE    = 4;
 constexpr uint32_t SET_FRAMEBUFFER_STATE = 5;
 constexpr uint32_t SET_VERTEX_BUFFERS    = 6;
 constexpr uint32_t CLEAR                 = 7;
 constexpr uint32_t DRAW_VBO              = 8;
+constexpr uint32_t SET_SAMPLER_VIEWS     = 10;
+constexpr uint32_t SET_CONSTANT_BUFFER   = 12;
+constexpr uint32_t BIND_SAMPLER_STATES   = 18;
 constexpr uint32_t BIND_SHADER           = 31;
 constexpr uint32_t GET_MEMORY_INFO       = 50;    // a buffer: MemoryInfo is written to its guest pages
 
@@ -174,6 +181,8 @@ constexpr uint32_t OBJ_RASTERIZER = 2;
 constexpr uint32_t OBJ_DSA = 3;                   // depth, stencil, alpha
 constexpr uint32_t OBJ_SHADER = 4;
 constexpr uint32_t OBJ_VERTEX_ELEMENTS = 5;
+constexpr uint32_t OBJ_SAMPLER_VIEW = 6;
+constexpr uint32_t OBJ_SAMPLER_STATE = 7;
 constexpr uint32_t OBJ_SURFACE = 8;
 
 constexpr uint32_t SHADER_VERTEX = 0;
@@ -181,7 +190,16 @@ constexpr uint32_t SHADER_FRAGMENT = 1;
 constexpr uint32_t kShaderTokens = 300;           // room for the parsed TGSI, as Mesa asks
 constexpr uint32_t BLEND_WRITE_RGBA = 0xFu << 27; // per target: the color mask
 constexpr uint32_t RS_DEPTH_CLIP = 1u << 1;
+constexpr uint32_t RS_CULL_FRONT = 1u << 8;
+constexpr uint32_t RS_CULL_BACK = 2u << 8;
+constexpr uint32_t RS_FRONT_CCW = 1u << 15;       // as seen on screen, row 0 on top
 constexpr uint32_t RS_HALF_PIXEL_CENTER = 1u << 29;
+constexpr uint32_t DSA_DEPTH_TEST = 1u << 0;
+constexpr uint32_t DSA_DEPTH_WRITE = 1u << 1;
+constexpr uint32_t DSA_DEPTH_LESS = 1u << 2;      // PIPE_FUNC_LESS
+constexpr uint32_t SAMPLER_NO_MIPMAPS = 2u << 11; // the rest 0: repeat, nearest texel
+constexpr uint32_t SWIZZLE_RGB1 = 0 | 1u << 3 | 2u << 6 | 5u << 9;
+constexpr uint32_t CLEAR_DEPTH = 1u << 0;
 constexpr uint32_t CLEAR_COLOR0 = 1u << 2;
 constexpr uint32_t PRIM_TRIANGLES = 4;
 
