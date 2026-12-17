@@ -167,6 +167,7 @@ constexpr uint32_t SET_VERTEX_BUFFERS    = 6;
 constexpr uint32_t CLEAR                 = 7;
 constexpr uint32_t DRAW_VBO              = 8;
 constexpr uint32_t BIND_SHADER           = 31;
+constexpr uint32_t GET_MEMORY_INFO       = 50;    // a buffer: MemoryInfo is written to its guest pages
 
 constexpr uint32_t OBJ_BLEND = 1;
 constexpr uint32_t OBJ_RASTERIZER = 2;
@@ -191,6 +192,16 @@ constexpr uint32_t Header(uint32_t command, uint32_t object, uint32_t length) {
 constexpr uint32_t CommandOf(uint32_t header) { return header & 0xFF; }
 constexpr uint32_t LengthOf(uint32_t header) { return header >> 16; }
 }
+
+// virgl_memory_info, in KiB. A host writes only the fields it knows
+struct MemoryInfo {
+    uint32_t total_device_memory;
+    uint32_t avail_device_memory;
+    uint32_t total_staging_memory;
+    uint32_t avail_staging_memory;
+    uint32_t device_memory_evicted;
+    uint32_t nr_device_memory_evictions;
+};
 
 struct ResourceCreate3d {
     CtrlHeader hdr;

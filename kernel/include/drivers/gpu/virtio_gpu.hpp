@@ -24,6 +24,7 @@
 #include <drivers/gpu/virgl_probe.hpp>
 #include <drivers/gpu/virgl_resources.hpp>
 #include <drivers/gpu/virgl_draw.hpp>
+#include <drivers/gpu/virgl_memory.hpp>
 #include <kos/gpu.h>
 
 namespace kos { namespace drivers { namespace gpu { namespace virtio_gpu {
@@ -86,7 +87,18 @@ public:
     // QEMU, a virtual device: it says nothing about a physical GPU on the
     // host.
     static bool Ready3d();
+    // The same, but stays true when the device is lost later
+    static bool Passed3d();
     static const VirglReport& GetVirgl();
+
+    // The host card's memory (kMemoryUnknown where the host does not say),
+    // asked again when the last answer is older than kMemoryMaxAgeUs
+    static constexpr uint32_t kMemoryMaxAgeUs = 2000000;
+    static HostMemory Memory();
+    // Microseconds KOs has spent waiting for 3D commands since boot (wraps).
+    // Over an interval, this is how busy KOs keeps the GPU: the host does
+    // not tell its guests the card's real load.
+    static uint32_t BusyUs();
 
     // 3D contexts: ids 1..kMaxContexts. OpenContext returns false (nothing
     // kept) when 3D is not ready, all ids are taken or the device refuses;
@@ -108,6 +120,7 @@ public:
     static Gpu3dResult Fence(uint32_t ctx);
     // VirGL commands, built with CommandStream (#48)
     static Gpu3dResult Submit(uint32_t ctx, const uint32_t* dwords, uint32_t count);
+    // Without the memory monitor's own context and buffer
     static Gpu3d::Stats ResourceStats();
     // Runs fn on the driver's Gpu3d, for code written against it (and tested
     // without a device). Interrupts are off and the 3D lock is held
@@ -130,6 +143,9 @@ public:
 
     // The "gpuinfo" shell command
     static void Describe(LineSink sink, void* ctx);
+
+private:
+    static void FillInfo(kos_gpu_info_t* out);
 };
 
 }}}} // namespace kos::drivers::gpu::virtio_gpu

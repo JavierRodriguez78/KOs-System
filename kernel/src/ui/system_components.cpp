@@ -219,6 +219,9 @@ void SystemHudComponent::Render() {
     kos::gfx::Compositor::FillRect(cx, cy, cw, ch, kBgA);
     DrawFrameRect(cx, cy, cw, ch, kBorderHi, kBorderLo);
 
+    using kos::drivers::gpu::virtio_gpu::VirtioGpuDriver;
+    const bool gpu = VirtioGpuDriver::Passed3d();
+
     bool doSample = false;
     uint32_t nowMs = kos::services::ServiceManager::UptimeMs();
     if (nowMs != 0u) {
@@ -301,6 +304,24 @@ void SystemHudComponent::Render() {
             hasBatterySample = true;
         }
 
+        if (gpu) {
+            const uint32_t busy = VirtioGpuDriver::BusyUs();
+            const uint32_t now = static_cast<uint32_t>(kos::net::stack::NowUs());
+            const uint32_t wall = now - prev_gpu_sample_us_;
+            if (prev_gpu_sample_us_ != 0u && wall >= 100u) {
+                uint32_t pct = (busy - prev_gpu_busy_us_) / (wall / 100u);
+                last_gpu_pct_ = static_cast<uint8_t>(pct > 100u ? 100u : pct);
+            }
+            prev_gpu_busy_us_ = busy;
+            prev_gpu_sample_us_ = now;
+            const kos::drivers::gpu::virtio_gpu::HostMemory m = VirtioGpuDriver::Memory();
+            const uint32_t totalMiB = m.total_kib / 1024u, freeMiB = m.free_kib / 1024u;
+            const uint32_t unknown = kos::drivers::gpu::virtio_gpu::kMemoryUnknown;
+            last_vram_pct_ = (m.total_kib == unknown || m.free_kib == unknown || totalMiB == 0u || freeMiB > totalMiB)
+                ? -1 : static_cast<int16_t>((totalMiB - freeMiB) * 100u / totalMiB);
+            gpu_history_[history_head_] = last_gpu_pct_;
+            vram_history_[history_head_] = last_vram_pct_ < 0 ? 0u : static_cast<uint8_t>(last_vram_pct_);
+        }
         cpu_history_[history_head_] = last_cpu_pct_;
         mem_history_[history_head_] = last_mem_pct_;
         bat_history_[history_head_] = hasBatterySample ? batPct : 0u;
@@ -382,8 +403,41 @@ void SystemHudComponent::Render() {
                    mem_history_, SystemHudComponent::kHistoryLen,
                    history_head_, memColor, true);
 
-    DrawText8x8Shadowed(tx, cy + 26u, line3, batColor, kShadow);
-    drawHistoryBar(tx + 72u, cy + 27u, 96u, 6u,
+    uint32_t batY = cy + 26u;
+    if (gpu) {
+        char line[24]; uint32_t p = 0;
+        BufPutStr(line, sizeof(line), p, "GPU: ");
+        BufPutDec(line, sizeof(line), p, last_gpu_pct_);
+        BufPutChar(line, sizeof(line), p, '%');
+        BufTerminate(line, sizeof(line), p);
+        const uint32_t gpuColor = colorByLoad(last_gpu_pct_);
+        DrawText8x8Shadowed(tx, batY, line, gpuColor, kShadow);
+        drawHistoryBar(tx + 72u, batY + 1u, 96u, 6u,
+                       gpu_history_, SystemHudComponent::kHistoryLen,
+                       history_head_, gpuColor, true);
+        batY += 12u;
+
+        const bool known = last_vram_pct_ >= 0;
+        const uint32_t vram = known ? static_cast<uint32_t>(last_vram_pct_) : 0u;
+        p = 0;
+        BufPutStr(line, sizeof(line), p, vram < 100u ? "VRAM: " : "VRAM:");   // 9 characters at most
+        if (known) {
+            BufPutDec(line, sizeof(line), p, vram);
+            BufPutChar(line, sizeof(line), p, '%');
+        } else {
+            BufPutStr(line, sizeof(line), p, "N/A");
+        }
+        BufTerminate(line, sizeof(line), p);
+        const uint32_t vramColor = known ? colorByLoad(vram) : kFgDim;
+        DrawText8x8Shadowed(tx, batY, line, vramColor, kShadow);
+        drawHistoryBar(tx + 72u, batY + 1u, 96u, 6u,
+                       vram_history_, SystemHudComponent::kHistoryLen,
+                       history_head_, vramColor, known);
+        batY += 12u;
+    }
+
+    DrawText8x8Shadowed(tx, batY, line3, batColor, kShadow);
+    drawHistoryBar(tx + 72u, batY + 1u, 96u, 6u,
                    bat_history_, SystemHudComponent::kHistoryLen,
                    history_head_, batColor, hasBattery);
 
@@ -393,7 +447,7 @@ void SystemHudComponent::Render() {
     uint32_t cores = smp::OnlineCount();
     if (cores > SystemHudComponent::kMaxCores) cores = SystemHudComponent::kMaxCores;
     if (cores > 1u) {
-        const uint32_t sepY = cy + 37u;
+        const uint32_t sepY = batY + 11u;
         kos::gfx::Compositor::FillRect(tx, sepY, (cw > 8u ? cw - 8u : cw), 1u, kBorderLo);
         const uint32_t cols = (cores <= 8u) ? 2u : 4u;
         const uint32_t colW = (cw - 8u) / cols;
@@ -431,12 +485,13 @@ void SystemHudComponent::Render() {
     }
 }
 
-uint32_t SystemHudComponent::HeightFor(uint32_t cpus) {
+uint32_t SystemHudComponent::HeightFor(uint32_t cpus, bool gpu) {
+    const uint32_t gpuH = gpu ? 24u : 0u;
     if (cpus > kMaxCores) cpus = kMaxCores;
-    if (cpus <= 1u) return 44u;
+    if (cpus <= 1u) return 44u + gpuH;
     const uint32_t cols = (cpus <= 8u) ? 2u : 4u;
     const uint32_t rows = (cpus + cols - 1u) / cols;
-    return 40u + 4u + rows * 10u + 2u;
+    return 40u + gpuH + 4u + rows * 10u + 2u;
 }
 
 bool SystemHudComponent::OnInputEvent(const input::InputEvent& event) {
@@ -877,6 +932,14 @@ void HardwareInfoComponent::BuildGraphicsLines(char* buf, uint32_t bufSize) {
     kos::sys::snprintf(buf, bufSize, "%s%s", g.renderer[0] ? g.renderer : "Not reported",
                        g.host == KOS_GPU_HOST_SOFTWARE ? " | host CPU" : "");
     AppendKV("3D Drawn By Host", buf);
+    if (g.memory_total_kib == KOS_GPU_MEMORY_UNKNOWN) {
+        AppendKV("3D Card Memory", "Not reported by the host");
+    } else {
+        const uint32_t total = g.memory_total_kib / 1024u;
+        if (g.memory_free_kib == KOS_GPU_MEMORY_UNKNOWN) kos::sys::snprintf(buf, bufSize, "%u MiB", total);
+        else kos::sys::snprintf(buf, bufSize, "%u MiB | %u MiB available to KOs", total, g.memory_free_kib / 1024u);
+        AppendKV("3D Card Memory", buf);
+    }
     kos::sys::snprintf(buf, bufSize, "%u contexts | %u resources, %u KiB | %u draws",
                        g.contexts, g.resources, g.resource_kib, g.draws);
     AppendKV("3D In Use", buf);

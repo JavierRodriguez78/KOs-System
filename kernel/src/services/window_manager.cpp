@@ -36,6 +36,7 @@
 #include <input/event_queue.hpp>
 #include <ui/window_registry.hpp>
 #include <ui/component.hpp>
+#include <drivers/gpu/virtio_gpu.hpp>
 #include <ui/system_components.hpp>
 #include <ui/ide_component.hpp>
 #include <ui/app_gfx.hpp>
@@ -56,7 +57,7 @@ static uint32_t s_terminal_counter = 1; // for titling Shell N
 static uint32_t s_prev_kbd_ev = 0;      // track keyboard event counter
 static int s_kbd_evt_flash = 0;         // frames to flash indicator when keys arrive
 static uint32_t s_clock_win_id = 0; // desktop clock/date widget
-static uint32_t s_system_hud_win_id = 0; // desktop CPU/MEM/BAT widget
+static uint32_t s_system_hud_win_id = 0; // desktop CPU/MEM/GPU/BAT widget
 static uint32_t s_network_hud_win_id = 0; // desktop network (IP/MAC) widget
 static uint32_t s_hardware_info_win_id = 0; // desktop hardware information window
 static uint32_t kDesktopClockTopInset = 80u; // reserved top strip to avoid overlap with top widgets (grows with the CPU widget)
@@ -791,9 +792,10 @@ static void CreatePostLoginWindows() {
 
     if (s_system_hud_win_id == 0) {
         const auto& fb = kos::gfx::GetInfo();
-        // Taller with several cores: one meter per core under CPU/MEM/BAT.
+        // Taller with several cores (one meter each) and with a 3D device.
         const uint32_t hudW = 176u;
-        const uint32_t hudH = kos::ui::SystemHudComponent::HeightFor(kos::arch::x86::smp::DetectedCount());
+        const uint32_t hudH = kos::ui::SystemHudComponent::HeightFor(kos::arch::x86::smp::DetectedCount(),
+            kos::drivers::gpu::virtio_gpu::VirtioGpuDriver::Passed3d());
         if (8u + hudH + 8u > kDesktopClockTopInset) kDesktopClockTopInset = 8u + hudH + 8u;
         const uint32_t clockW = 142u;
         uint32_t hx = 8u;

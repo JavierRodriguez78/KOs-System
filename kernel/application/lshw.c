@@ -227,6 +227,12 @@ static void print_3d(const kos_gpu_info_t* g) {
     kos_printf((const int8_t*)"    Drawn by the host with: %s%s\n",
                g->renderer[0] ? (const int8_t*)g->renderer : (const int8_t*)"(not reported)",
                g->host == KOS_GPU_HOST_SOFTWARE ? (const int8_t*)", on its CPU" : (const int8_t*)"");
+    if (g->memory_total_kib && g->memory_total_kib != KOS_GPU_MEMORY_UNKNOWN) {
+        kos_printf((const int8_t*)"    Memory of the host's card: %u MiB", g->memory_total_kib / 1024);
+        if (g->memory_free_kib != KOS_GPU_MEMORY_UNKNOWN)
+            kos_printf((const int8_t*)", %u MiB available to KOs", g->memory_free_kib / 1024);
+        kos_puts((const int8_t*)"\n");
+    }
     kos_printf((const int8_t*)"    In use: %u contexts, %u resources (%u KiB), %u draws since boot\n",
                g->contexts, g->resources, g->resource_kib, g->draws);
 }

@@ -45,6 +45,7 @@ static Capset virgl(uint32_t id, const char* renderer = nullptr) {
     put32(c.data, 284, 4);                 // max_samples
     if (id == capset::VIRGL2) {
         put32(c.data, kVirglCapsV2Texture2d, 16384);
+        put32(c.data, kVirglCapsV2Bits2, CAP_V2_MEMINFO);
         if (renderer) std::memcpy(&c.data[kVirglCapsV2Renderer], renderer, std::strlen(renderer));
     }
     return c;
@@ -161,6 +162,7 @@ static void test_ready() {
         EXPECT(r.caps.capset_id == capset::VIRGL2 && r.caps.capset_version == 2 && r.caps.size == 1384);
         EXPECT(r.caps.max_version == 2 && r.caps.glsl_level == 450 && r.caps.max_render_targets == 8);
         EXPECT(r.caps.max_samples == 4 && r.caps.max_texture_2d_size == 16384);
+        EXPECT(r.caps.bits_v2 == CAP_V2_MEMINFO);
         EXPECT(std::strcmp(r.caps.renderer, "LLVMPIPE (LLVM 20.1.2, 256 bits)") == 0);
         EXPECT(r.host == HostRenderer::Software);
         // The sequence, the context id it was given, and nothing left behind
@@ -180,7 +182,7 @@ static void test_ready() {
         VirglReport r = probe(g);
         EXPECT(r.result == Virgl3d::Ready);
         EXPECT(r.caps.capset_id == capset::VIRGL && r.caps.size == kVirglCapsV1Size);
-        EXPECT(r.caps.max_texture_2d_size == 0 && r.caps.renderer[0] == 0);
+        EXPECT(r.caps.max_texture_2d_size == 0 && r.caps.renderer[0] == 0 && r.caps.bits_v2 == 0);
         EXPECT(r.host == HostRenderer::Unknown);
         EXPECT(g.contexts.empty() && g.protocol_errors == 0);
     }

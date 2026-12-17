@@ -50,6 +50,7 @@ bool ParseCaps(const uint8_t* data, uint32_t size, VirglCaps* caps) {
     if (caps->max_version == 0) return false;
     if (caps->capset_id == capset::VIRGL2) {
         if (size >= kVirglCapsV2Texture2d + 4) caps->max_texture_2d_size = Le32(data + kVirglCapsV2Texture2d);
+        if (size >= kVirglCapsV2Bits2 + 4) caps->bits_v2 = Le32(data + kVirglCapsV2Bits2);
         if (size >= kVirglCapsV2Renderer + sizeof caps->renderer) {
             uint32_t i = 0;
             for (; i + 1 < sizeof caps->renderer; ++i) {
