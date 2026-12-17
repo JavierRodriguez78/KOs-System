@@ -125,6 +125,7 @@ Pass them on the command line, for example `make docker-run VGA=std MEM=1024`.
 | Variable | Default | Description |
 |---|---|---|
 | `VGA` | `vmware` | Graphics card: `vmware` (VMware SVGA backend, hardware cursor) or `std` (plain VGA, CPU compositor). |
+| `GPU` | `auto` | 3D: a virtio-gpu with VirGL next to the normal display, drawn by the host's GPU. `d3d12` uses the Windows GPU from WSL (`/dev/dxg`), `dri` a Linux GPU with a Mesa driver (`/dev/dri`), `soft` the host's CPU (to compare), `off` none. `auto` takes `d3d12` or `dri` if the host has it, else `off`, and boots without 3D if it does not work. Type `gpuinfo` (it names the renderer) or `gputri` in the KOs shell. |
 | `MEM` | `512` | Guest RAM in MB. |
 | `CPUS` | `4` | Processors for the guest (1 to 16). |
 | `NET` | `user` | `tap` uses a routed NAT instead of QEMU user-mode networking, so `traceroute` shows real hops (needs `NET_ADMIN` and `/dev/net/tun`). |
@@ -139,7 +140,7 @@ Pass them on the command line, for example `make docker-run VGA=std MEM=1024`.
 > [!NOTE]
 > Ports are published on `127.0.0.1` only because the VNC server has no password. The keyboard layout inside KOs is Spanish, so a few symbols may differ from what your browser layout sends.
 
-The Docker files live in [`docker/`](docker): the multi-stage [`Dockerfile`](docker/Dockerfile) and the [`entrypoint.sh`](docker/entrypoint.sh) that launches QEMU. Inside the container the entrypoint also honours `KOS_VGA`, `KOS_MEM` and `KOS_ACCEL`.
+The Docker files live in [`docker/`](docker): the multi-stage [`Dockerfile`](docker/Dockerfile) and the [`entrypoint.sh`](docker/entrypoint.sh) that launches QEMU. Inside the container the entrypoint also honours `KOS_VGA`, `KOS_GPU`, `KOS_MEM` and `KOS_ACCEL`.
 
 ## Building from source
 

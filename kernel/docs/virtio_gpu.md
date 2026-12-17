@@ -61,10 +61,34 @@ has no legacy interface.
 **VirGL on WSL.** `egl-headless` needs a DRM render node (`/dev/dri/renderD128`).
 The user running QEMU must be allowed to open it: it belongs to the group
 `render`. Without that, QEMU stops with `egl: no drm render node available`.
-Once it can open the node, QEMU 8.2 on this WSL host still renders with
-**llvmpipe**. Mesa prints `MESA-LOADER: failed to retrieve device
-information`, and the VirGL renderer string reads `LLVMPIPE (...)`: the host
-does the 3D work on its CPU. KOs reports exactly that (see below).
+Once it can open the node, QEMU 8.2 on WSL renders with **llvmpipe** by
+default: Mesa prints `MESA-LOADER: failed to retrieve device information`,
+and the VirGL renderer string reads `LLVMPIPE (...)`. The host does the 3D
+work on its CPU.
+
+To use the Windows GPU, ask Mesa for its D3D12 driver and let it find
+Windows' libraries:
+
+```
+GALLIUM_DRIVER=d3d12 LD_LIBRARY_PATH=/usr/lib/wsl/lib qemu-system-i386 ...
+```
+
+The string then names the GPU, e.g. `D3D12 (NVIDIA GeForce GTX 1660 Ti)`.
+
+**In Docker** `make docker-run` does all this. It adds a
+`virtio-gpu-gl-pci` next to the usual display, so the desktop stays on it.
+`GPU=auto` (the default) picks what the host has:
+
+| `GPU=` | Who draws | What the container gets |
+|---|---|---|
+| `d3d12` | the Windows GPU, from WSL | `/dev/dri`, `/dev/dxg`, `/usr/lib/wsl` (read only) |
+| `dri` | a Linux GPU with a Mesa driver | `/dev/dri` |
+| `soft` | the host's CPU (llvmpipe), to compare | `/dev/dri` |
+| `off` | no virtio-gpu | |
+
+The entrypoint first starts QEMU with nothing but the 3D device. If that
+fails, it prints why; `auto` then boots without 3D, and a mode asked for by
+name stops.
 
 ## Start-up
 
@@ -240,8 +264,9 @@ virtio-gpu: 3D not used: the device does not offer VIRGL (2D only)
 
 or `3D: no, <reason>`, plus the failed command and its answer.
 
-The first command on a VirGL device takes about 30 ms: QEMU starts its
-renderer then. That is well inside the 500 ms limit.
+The first command on a VirGL device is slow, because QEMU starts its
+renderer then: about 30 ms with llvmpipe, 280 to 400 ms with an NVIDIA GPU
+behind D3D12 in WSL. That one may take up to 5 s, later ones 500 ms.
 
 ## Resources, transfers and fences
 
@@ -533,7 +558,8 @@ leaves the device alone.
 | Wait | Limit |
 |---|---|
 | reset completes | 100 ms |
-| a control command is answered | 500 ms |
+| the first control command is answered | 5 s |
+| any later one | 500 ms |
 
 Each failure gives a reason in the log (`virtio-gpu: not used: <why>`) and
 in `gpuinfo`:
