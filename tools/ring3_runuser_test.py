@@ -87,13 +87,13 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None):
 
                         def command(text):
                             for c in text:
-                                key({" ": "spc", "'": "apostrophe", ".": "dot", "/": "slash"}.get(c, c))
+                                key({" ": "spc", "'": "apostrophe", ".": "dot", "/": "slash", "-": "minus"}.get(c, c))
                             key("ret")
 
                         def screen():
                             q("pmemsave", val=0xB8000, size=4000, filename=str(dump))
                             raw = dump.read_bytes()[::2]
-                            return "\n".join(raw[i:i + 80].decode("ascii", "replace")
+                            return "\n".join(raw[i:i + 80].decode("ascii", "replace").rstrip(" \0")
                                              for i in range(0, len(raw), 80))
 
                         def visible(fragment):
@@ -172,7 +172,17 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None):
                             command("/home/users/0/demo.uelf direct")
                             visible("argv: direct")
                             visible("Ring 3 program finished with code 42")
-                        command("echo mustnotrun")
+                        command("echo -n -- 'isolated echo'")
+                        visible("\nisolated echoroot@kos:")
+                        command("pwd")
+                        visible("\n/home\n")
+                        if isolated_elf:
+                            command("ifconfig")
+                            visible("eth0 (Ring 3)")
+                            command("ifconfig up")
+                            visible("Ring 3 supports read-only diagnostics")
+                            visible("Ring 3 program finished with code 1")
+                        command("echo.elf mustnotrun")
                         visible("Ring 0 programs are disabled")
                         command("runuser survived")
                         visible("argv: survived")

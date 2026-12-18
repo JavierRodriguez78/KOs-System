@@ -769,9 +769,10 @@ namespace kos { namespace sys {
 
 // IDE frontends use the same explicit commands through RunCommand. These
 // do not consult the legacy loader even on an invalid artifact or a fault.
+extern "C" const uint8_t kos_hello_user_begin[], kos_hello_user_end[];
 extern "C" const uint8_t kos_kcc_user_begin[], kos_kcc_user_end[];
-static int32_t run_isolated_kcc(bool build, bool direct, int32_t argc, const char* const* argv,
-                                char* out, uint32_t capacity, int32_t* code) {
+static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const char* const* argv,
+                                char* out, uint32_t capacity, int32_t* code, bool bundled = false) {
     auto output = [&](const char* text, uint32_t n) {
         if (out && capacity) {
             if (n >= capacity) n = capacity - 1;
@@ -810,13 +811,16 @@ static int32_t run_isolated_kcc(bool build, bool direct, int32_t argc, const cha
     if (term >= 0 && window) { context.terminal = term; context.terminal_window = window; }
 #endif
     char path[KOS_SC_CWD_CAPACITY];
-    if (!normalize_abs_path(argv[build ? 3 : (direct ? 0 : 1)], context.cwd, path, sizeof(path)) ||
-        !kos::lib::UserBuildPathAllowed(path, context.uid))
+    if (!bundled && (!normalize_abs_path(argv[build ? 3 : (direct ? 0 : 1)], context.cwd, path, sizeof(path)) ||
+        !kos::lib::UserBuildPathAllowed(path, context.uid)))
         return failure("Ring 3: choose a .uelf output under /home/users/<UID>\n");
 
     kos::lib::UserElf program;
     kos::lib::UserElfResult prepared;
-    if (build) {
+    if (bundled) {
+        const uint32_t bytes = (uint32_t)kos_hello_user_end - (uint32_t)kos_hello_user_begin;
+        prepared = program.Prepare(kos_hello_user_begin, bytes, argc, argv);
+    } else if (build) {
         for (uint32_t i = 0; (context.build_target[i] = path[i]); ++i) {}
         const uint32_t bytes = (uint32_t)kos_kcc_user_end - (uint32_t)kos_kcc_user_begin;
         prepared = program.Prepare(kos_kcc_user_begin, bytes, argc, argv);
@@ -834,7 +838,7 @@ static int32_t run_isolated_kcc(bool build, bool direct, int32_t argc, const cha
     }
     if (prepared != kos::lib::UserElfResult::Ok)
         return failure("Ring 3: isolated ELF preparation failed\n");
-    const auto child = program.Start(build ? "kcc-user" : "kcc-program", true, 0, &context);
+    const auto child = program.Start(bundled ? argv[0] : (build ? "kcc-user" : "kcc-program"), true, 0, &context);
     if (!child) return failure("Ring 3: could not start the isolated process\n");
     char captured[kos::process::kUserConsoleCapacity + 1];
     kos::process::ChildStatus done{};
@@ -853,7 +857,7 @@ static int32_t run_isolated_kcc(bool build, bool direct, int32_t argc, const cha
          kos::gfx::Terminal::ThreadTerminal(scheduler->GetCurrentTask()->task_id) != context.terminal))
         return -2;
 #ifdef KOS_RING3_KCC_TEST
-    if (!build) {
+    if (!build && !bundled) {
         char status[48];
         captured[done.written] = 0;
         kos::lib::serial_write(captured);
@@ -863,7 +867,7 @@ static int32_t run_isolated_kcc(bool build, bool direct, int32_t argc, const cha
 #endif
     output(captured, done.written);
     if (code) *code = int32_t(done.code);
-    else if (!build && !(out && capacity)) {
+    else if (!build && (!bundled || done.code != 0) && !(out && capacity)) {
         char line[52];
         kos::sys::snprintf(line, sizeof(line), "[Ring 3 program finished with code %u]\n", done.code);
         TTY::Write(line);
@@ -889,11 +893,18 @@ int32_t kos::sys::RunIsolatedCommand(int32_t argc, const int8_t* const* argv,
                                       int8_t* out, uint32_t capacity, int32_t* code) {
     if (argc <= 0 || !argv || !argv[0] || !argv[0][0]) return kNotIsolatedCommand;
     if (kos::lib::String::strcmp(argv[0], "kcc-user") == 0)
-        return run_isolated_kcc(true, false, argc, argv, out, capacity, code);
+        return run_isolated_program(true, false, argc, argv, out, capacity, code);
     if (kos::lib::String::strcmp(argv[0], "run-kcc-user") == 0)
-        return run_isolated_kcc(false, false, argc, argv, out, capacity, code);
+        return run_isolated_program(false, false, argc, argv, out, capacity, code);
+    // Exact names of bundled applets. Do not treat arbitrary paths as applets
+    // and do not load a similarly named legacy executable on failure.
+    if (!kos::kernel::LegacyExecutionEnabled() &&
+        (kos::lib::String::strcmp(argv[0], "echo") == 0 ||
+         kos::lib::String::strcmp(argv[0], "pwd") == 0 ||
+         kos::lib::String::strcmp(argv[0], "ifconfig") == 0))
+        return run_isolated_program(false, true, argc, argv, out, capacity, code, true);
     if (IsIsolatedProgramName(argv[0]))
-        return run_isolated_kcc(false, true, argc, argv, out, capacity, code);
+        return run_isolated_program(false, true, argc, argv, out, capacity, code);
     return kNotIsolatedCommand;
 }
 
