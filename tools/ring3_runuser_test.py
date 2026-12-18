@@ -15,7 +15,7 @@ sys.dont_write_bytecode = True
 from context_menu_test import wait
 
 
-def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None):
+def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, fresh_home=False):
     with tempfile.TemporaryDirectory(prefix="kos-runuser-") as directory:
         work = Path(directory)
         disk, serial, qmp, dump = (work / name for name in ("disk.img", "serial.log", "qmp.sock", "vga.bin"))
@@ -131,6 +131,11 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None):
                         visible("argv: segundo")
                         visible("cwd: /home")
                         wait(lambda: screen().count("runuser: exit 42") >= 2, "second exit status", 25)
+                        if fresh_home:
+                            command("mkdir -p 'users/0/fresh home/child folder'")
+                            command("tree 'users/0/fresh home'")
+                            visible("|-- child folder/")
+                            visible("1 directories, 0 files")
                         if io:
                             def output_after(text, expected, status):
                                 command(text)
@@ -164,6 +169,25 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None):
                             visible("ls: access denied: /etc")
                             command("cat users/21/private.txt")
                             visible("cat: access denied: users/21/private.txt")
+                            command("mkdir 'users/0/absent parent/sub'")
+                            visible("mkdir: not found: users/0/absent parent/sub")
+                            command("mkdir -p 'users/0/my tree/deep leaf'")
+                            command("mkdir -p 'users/0/my tree/deep leaf'")
+                            command("mkdir 'users/0/my tree'")
+                            visible("mkdir: already exists: users/0/my tree")
+                            command("mkdir -p users/21/not-allowed")
+                            visible("mkdir: access denied: users/21/not-allowed")
+                            command("mkdir -p examples/not-allowed")
+                            visible("mkdir: access denied: examples/not-allowed")
+                            command("mkdir -p users/0/../21/escaped")
+                            visible("mkdir: access denied: users/0/../21/escaped")
+                            command("tree 'users/0/my tree'")
+                            visible("|-- deep leaf/")
+                            visible("1 directories, 0 files")
+                            command("tree -d 1 'users/0/my tree'")
+                            visible("[tree: depth or entry limit reached]")
+                            command("tree users/21")
+                            visible("tree: access denied: users/21")
                             command("cd users/0")
                             visible("root@kos:/home/users/0")
                             output_after("runuser append notes.txt alpha", "", 0)
@@ -222,11 +246,21 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None):
                         vm.kill()
                         vm.wait()
 
+        if fresh_home:
+            subprocess.run(["mdir", "-i", str(disk), "::/home/users/0/fresh home/child folder/"],
+                           check=True, stdout=subprocess.DEVNULL)
+            subprocess.run(["fsck.fat", "-n", str(disk)], check=True)
         if io:
             for path, data in (("::/home/users/0/notes.txt", b"alphabeta"),
                                ("::/home/users/0/readonly.txt", b"ring3fixture\n"),
                                ("::/home/users/21/private.txt", b"ring3fixture\n")):
                 assert subprocess.check_output(["mtype", "-i", str(disk), path]) == data, path
+            assert subprocess.run(["mdir", "-i", str(disk), "::/home/users/0/my tree/deep leaf/"],
+                                  capture_output=True).returncode == 0
+            for forbidden in ("::/home/users/0/absent parent", "::/home/users/21/not-allowed",
+                              "::/home/users/21/escaped", "::/home/examples/not-allowed"):
+                assert subprocess.run(["mdir", "-i", str(disk), forbidden],
+                                      capture_output=True).returncode != 0, forbidden
             subprocess.run(["fsck.fat", "-n", str(disk)], check=True)
         print(f"runuser: PASS ({cpus} vCPU, shell, argv/exit, protected launch policy"
               + (", FAT32 I/O and terminal input" if io else "")
@@ -235,14 +269,15 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) not in (3, 4, 5) or (len(sys.argv) == 4 and sys.argv[3] not in ("--io", "--net")) or (
+    if len(sys.argv) not in (3, 4, 5) or (len(sys.argv) == 4 and sys.argv[3] not in ("--io", "--net", "--fresh-home")) or (
             len(sys.argv) == 5 and sys.argv[3] != "--policy"):
-        raise SystemExit("usage: ring3_runuser_test.py <iso> <seed> [--io|--net|--policy <elf>]")
+        raise SystemExit("usage: ring3_runuser_test.py <iso> <seed> [--io|--net|--fresh-home|--policy <elf>]")
     iso, seed = [Path(p).resolve(strict=True) for p in sys.argv[1:3]]
     mode = sys.argv[3] if len(sys.argv) > 3 else ""
     elf = Path(sys.argv[4]).resolve(strict=True) if mode == "--policy" else None
     cpus = [int(os.environ["KOS_QEMU_CPUS"])] if "KOS_QEMU_CPUS" in os.environ else [1, 4]
     for cpu in cpus:
-        run(iso, seed, cpu, io=mode == "--io", net=mode == "--net", adapter=mode == "--net", isolated_elf=elf)
+        run(iso, seed, cpu, io=mode == "--io", net=mode == "--net", adapter=mode == "--net", isolated_elf=elf,
+            fresh_home=mode == "--fresh-home")
     if mode == "--net" and 1 in cpus:
         run(iso, seed, 1, net=True, adapter=False)

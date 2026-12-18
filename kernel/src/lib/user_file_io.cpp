@@ -68,14 +68,20 @@ bool Within(const char* path, const char* root) {
     }
     return *path == 0 || *path == '/';
 }
-bool Allowed(const char* path, uint32_t uid, uint32_t mode) {
-    if (uid == 0xFFFFFFFFu) return false;
-    if (mode != KOS_SC_OPEN_APPEND && Within(path, "/home/examples")) return true;
-    char own[12 + 10 + 1] = "/home/users/";
+void PrivateRoot(uint32_t uid, char (&own)[23]) {
+    const char prefix[] = "/home/users/";
+    for (uint32_t i = 0; i < sizeof(prefix) - 1; ++i) own[i] = prefix[i];
     char reverse[10];
     uint32_t digits = 0;
     do { reverse[digits++] = char('0' + uid % 10); uid /= 10; } while (uid);
     for (uint32_t i = 0; i < digits; ++i) own[12+i] = reverse[digits-1-i];
+    own[12+digits] = 0;
+}
+bool Allowed(const char* path, uint32_t uid, uint32_t mode) {
+    if (uid == 0xFFFFFFFFu) return false;
+    if (mode != KOS_SC_OPEN_APPEND && Within(path, "/home/examples")) return true;
+    char own[23];
+    PrivateRoot(uid, own);
     return Within(path, own);
 }
 
@@ -212,6 +218,54 @@ int32_t PublishUserBuild(uint32_t ptr, uint32_t size, uint32_t reserved) {
     return result;
 }
 
+// Only the caller's own directory can be created or traversed for
+// mkdir. Privileged provisioning uses literal parents and the trusted UID.
+static int32_t MakeUserDirectory(process::Scheduler& scheduler, uint32_t ptr,
+                                 uint32_t flags, uint32_t reserved) {
+    if (reserved || (flags & ~KOS_SC_MKDIR_PARENTS)) return KOS_SC_E_ARGUMENT;
+    char raw[KOS_SC_PATH_CAPACITY];
+    uint32_t bytes = 0;
+    const auto copied = uaccess::CopyStringFromUser(raw, sizeof(raw), ptr, bytes);
+    if (copied == uaccess::Result::Unterminated) return KOS_SC_E_TOO_LONG;
+    if (copied != uaccess::Result::Ok) return KOS_SC_E_ADDRESS;
+    kos_user_process_info_t info{};
+    if (!scheduler.GetCurrentUserProcessInfo(info)) return KOS_SC_E_CONTEXT;
+    struct Request {
+        char path[KOS_SC_PATH_CAPACITY];
+        char own[23];
+        bool parents;
+    } request{};
+    request.parents = flags == KOS_SC_MKDIR_PARENTS;
+    if (!bytes || !Normalize(raw, info.cwd, request.path)) return KOS_SC_E_ARGUMENT;
+    if (!Allowed(request.path, info.uid, KOS_SC_OPEN_APPEND)) return KOS_SC_E_ACCESS;
+    PrivateRoot(info.uid, request.own);
+    uint32_t levels = 0;
+    for (const char* segment = request.path + 1; *segment;) {
+        const auto* start = segment;
+        while (*segment && *segment != '/') ++segment;
+        if (++levels > 11 || vfat::Reserved(start, segment - start)) return KOS_SC_E_ARGUMENT;
+        if (*segment) ++segment;
+    }
+    int32_t result;
+    return fs::TryWithMountedFilesystem([](fs::Filesystem& disk, void* opaque) -> int32_t {
+        const auto& r = *static_cast<Request*>(opaque);
+        if (!disk.SupportsUserFileIo()) return KOS_SC_E_UNSUPPORTED;
+        if (!disk.DirExists(r.own)) {
+            if (!r.parents) return KOS_SC_E_NOT_FOUND;
+            if (!disk.DirExists("/home")) return KOS_SC_E_NOT_FOUND;
+            if ((!disk.DirExists("/home/users") && disk.Mkdir("/home/users", 0) != 0) ||
+                disk.Mkdir(r.own, 0) != 0)
+                return KOS_SC_E_IO;
+        }
+        if (disk.DirExists(r.path)) return r.parents ? KOS_SC_OK : KOS_SC_E_EXISTS;
+        Search stat{};
+        const auto checked = StatLeaf(disk, r.path, stat);
+        if (stat.found) return KOS_SC_E_EXISTS;
+        if (checked < 0 && !r.parents) return checked;
+        return disk.Mkdir(r.path, r.parents ? 1 : 0) == 0 ? KOS_SC_OK : KOS_SC_E_IO;
+    }, &request, result) ? result : KOS_SC_E_AGAIN;
+}
+
 int32_t DispatchUserFileIo(uint32_t op, uint32_t a, uint32_t b, uint32_t c) {
     // Current ATA/FAT services are CPU0-only. Do not migrate a CPL3 frame
     // mid-syscall; the launcher pins the file-enabled pilot to CPU0.
@@ -219,6 +273,7 @@ int32_t DispatchUserFileIo(uint32_t op, uint32_t a, uint32_t b, uint32_t c) {
     auto& scheduler = *process::g_scheduler;
     auto* task = scheduler.GetCurrentTask();
     if (!task || !task->reclaim_storage) return KOS_SC_E_CONTEXT;
+    if (op == KOS_SC_FILE_MKDIR) return MakeUserDirectory(scheduler, a, b, c);
     auto* table = static_cast<Table*>(task->user_file_table);
     if (op == KOS_SC_FILE_OPEN) {
         if (b > KOS_SC_OPEN_DIRECTORY || c) return KOS_SC_E_ARGUMENT;

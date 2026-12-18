@@ -39,11 +39,12 @@ nivel, la tarea, CR3 y su pila privilegiada antes de despachar.
 | 1 | 10, FILE_CLOSE | handle, 0, 0 | 0. El identificador deja de ser válido. |
 | 1 | 11, FILE_LIST | handle, destino, 776 | 1 con una entrada, 0 al final. Dos uint32_t (tamaño del archivo, flags con bit 0 directorio) y 768 bytes de nombre UTF-8 terminado en NUL. |
 | 1 | 12, BUILD_PUBLISH | dirección de lectura, tamaño, 0 | Bytes publicados (hasta 64 KiB). Solo el compilador integrado tiene la concesión sobre el destino .uelf; el usuario no pasa una ruta. |
+| 1 | 24, FILE_MKDIR | ruta UTF-8 terminada en NUL, flags, 0 | 0 al crear el directorio. Solo en FAT32, CPU 0, bajo la raíz del UID del proceso. Flag 1: crear padres y aceptar que el destino ya sea un directorio. Sin ese flag, -17 si existe. |
 
 Errores: -1 contexto no apto, -2 ruta no encontrada, -5 fallo de E/S,
 -9 handle no concedido, inválido o de modo incorrecto, -11 reintentar
 (montaje ocupado o entrada vacía), -13 acceso denegado, -14 búfer
-inaccesible, -22 argumentos inválidos, -28 límite agotado, -36 ruta
+inaccesible, -17 destino existente, -22 argumentos inválidos, -28 límite agotado, -36 ruta
 sin NUL dentro de 512 bytes, -38 operación desconocida, -93 versión
 no soportada y -95 sistema de archivos o CPU no admitidos en el piloto.
 Las asignaciones de esta versión no se reinterpretarán.
@@ -93,6 +94,14 @@ recolector libera la tabla antes de notificar salida, excepción o
 cancelación. No hay herencia implícita de handles. La lista no es una
 instantánea si otro programa modifica el directorio, y los handles de
 archivos están asociados a rutas, no a inodos estables.
+
+FILE_MKDIR valida y normaliza la ruta antes de escribir. No crea nada en
+/home/examples ni bajo otro UID. La opción de padres puede inicializar
+el directorio del propio UID, creando el contenedor fijo /home/users
+si no existe; no crea otras rutas del sistema. Se permiten como máximo
+ocho niveles dentro del directorio privado por llamada. Si FAT32 falla
+al crear padres, pueden quedar los que ya estaban creados; no se
+sobrescriben archivos ni se habilita renombrado o borrado.
 
 El kernel resuelve las rutas desde el directorio copiado al arrancar.
 Normaliza separadores y segmentos punto antes de comprobar permisos.

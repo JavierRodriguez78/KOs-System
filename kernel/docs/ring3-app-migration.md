@@ -9,7 +9,7 @@ los ejemplos de disco. Los nombres de comandos no son rutas ni privilegios.
 | Lote | Programas | Trabajo pendiente |
 | --- | --- | --- |
 | Consola básica | echo, pwd, ifconfig | Primer lote: invocación por nombre con código en CPL3; ifconfig es solo consulta. Los .elf legados permanecen bloqueados en modo protegido. |
-| Consola y archivos | hello, cat, ls/dir, tree, mkdir, mv, rm, cd, clear | cat y ls/dir ya funcionan por nombre con salida incremental. Pendientes: tree y operaciones que modifican directorios; límites y permisos por fichero. cd y clear son acciones de la shell, no de un hijo. No convertir la lectura de toda la máquina en el permiso por defecto. |
+| Consola y archivos | hello, cat, ls/dir, tree, mkdir, mv, rm, cd, clear | cat, ls/dir, tree y mkdir funcionan por nombre. tree está acotado y mkdir solo crea en el directorio privado del usuario. Pendientes: mv y rm. cd y clear son acciones de la shell, no de un hijo. No convertir la lectura de toda la máquina en el permiso por defecto. |
 | Información y rendimiento | date, free, lscpu, lshw, hardware_info_app, top, process_monitor_app, memtest, fputest, smpbench | Exponer instantáneas de solo lectura y operaciones específicas; memtest solo sobre páginas propias, nunca memoria física arbitraria. |
 | Red | ping, traceroute, ss, sshd, mac | APIs de diagnóstico y sockets acotados. sshd requiere su propia revisión y prerrequisitos de red. Cualquier cambio de configuración, incluido mac, se autoriza en el kernel. |
 | Administración y arranque | init, reboot, shutdown | Conservar el init de confianza del kernel. Migrar servicios externos con permisos explícitos; validar al usuario y el permiso antes de reiniciar o apagar. |
@@ -31,7 +31,16 @@ El acceso se limita a /home/examples y al directorio privado del usuario;
 cd no otorga permisos sobre la nueva ruta. Los nombres de ficheros de
 otros usuarios y de directorios del sistema no se revelan.
 La salida larga se puede recorrer con Re Pág / Av Pág tras el comando.
-No se añaden permisos de escritura al migrar estos comandos.
+cat, ls y tree solo leen. mkdir crea carpetas únicamente bajo
+/home/users/<UID>; mkdir -p puede crear los padres y, si falta, la
+carpeta privada de ese UID. tree -L 2 limita la profundidad y -a incluye
+entradas ocultas. Si tree alcanza sus límites de profundidad o número de
+entradas, lo indica. mv y rm todavía no se han migrado.
+
+Para validar este lote, el target ring3-user-io-test usa discos FAT32
+desechables. El runner tools/ring3_runuser_test.py también admite
+--fresh-home para comprobar el alta del directorio privado desde una
+imagen nueva.
 
 ## Criterio por lote
 
