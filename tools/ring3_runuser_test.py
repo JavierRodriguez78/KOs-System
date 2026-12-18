@@ -426,6 +426,22 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
                             command("runuser ifconfig up")
                             visible("Ring 3 supports read-only diagnostics")
                             visible("runuser: exit 1")
+                            command("ss --help")
+                            visible("Usage: ss [-tulnp]")
+                            command("ss")
+                            visible("ss: TCP/UDP socket listing unavailable in Ring 3.")
+                            command("ss -tulnp")
+                            wait(lambda: "ss: TCP/UDP socket listing unavailable in Ring 3." in
+                                 screen().rsplit("ss -tulnp", 1)[-1],
+                                 "accept combined ss options")
+                            command("ss -z")
+                            wait(lambda: "Ring 3 program finished with code 2" in
+                                 screen().rsplit("ss -z", 1)[-1],
+                                 "reject unsupported ss option")
+                            command("ss.elf")
+                            wait(lambda: "Ring 0 programs are disabled" in
+                                 screen().rsplit("ss.elf", 1)[-1],
+                                 "protected mode refuses legacy ss ELF")
                         if isolated_elf:
                             boot = serial.read_text(errors="replace")
                             assert "Execution mode: PROTECTED" in boot
