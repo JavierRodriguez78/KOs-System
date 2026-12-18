@@ -356,6 +356,131 @@ static int date_command(int argc, char** argv) {
     return emit("\n") ? 0 : 1;
 }
 
+struct cpu_regs { uint32_t a, b, c, d; };
+
+static int has_cpuid(void) {
+    uint32_t saved, changed;
+    __asm__ volatile ("pushfl; popl %0; movl %0, %1; xorl $0x200000, %1;"
+                      "pushl %1; popfl; pushfl; popl %1; pushl %0; popfl"
+                      : "=&r"(saved), "=&r"(changed) :: "cc", "memory");
+    return ((saved ^ changed) & 0x200000u) != 0;
+}
+
+static struct cpu_regs cpuid(uint32_t leaf, uint32_t subleaf) {
+    struct cpu_regs r;
+    __asm__ volatile ("cpuid" : "=a"(r.a), "=b"(r.b), "=c"(r.c), "=d"(r.d)
+                      : "a"(leaf), "c"(subleaf));
+    return r;
+}
+
+static void word_text(char* dest, uint32_t word) {
+    for (unsigned i = 0; i < 4; ++i) dest[i] = (char)(word >> (8u*i));
+}
+
+static int print_cpu(const kos_user_hardware_info_t* hw) {
+    if (!emit("Execution ABI: i386\nCPUs online: ") || !emit_size(hw->online_cpus) ||
+        !emit("\n")) return 0;
+    if (!has_cpuid()) return emit("CPU identification unavailable\n");
+    const struct cpu_regs base = cpuid(0, 0);
+    char vendor[13];
+    word_text(vendor, base.b); word_text(vendor+4, base.d); word_text(vendor+8, base.c);
+    vendor[12] = 0;
+    if (!emit("CPU vendor: ") || !emit(vendor) || !emit("\n")) return 0;
+    const struct cpu_regs extended = cpuid(0x80000000u, 0);
+    if (extended.a >= 0x80000004u) {
+        char brand[49];
+        for (unsigned i = 0; i < 3; ++i) {
+            const struct cpu_regs row = cpuid(0x80000002u + i, 0);
+            char* p = brand + 16*i;
+            word_text(p, row.a); word_text(p+4, row.b);
+            word_text(p+8, row.c); word_text(p+12, row.d);
+        }
+        brand[48] = 0;
+        const char* text = brand;
+        while (*text == ' ') ++text;
+        if (*text && (!emit("CPU model name: ") || !emit(text) || !emit("\n"))) return 0;
+    }
+    if (base.a < 1u) return 1;
+    const struct cpu_regs r = cpuid(1, 0);
+    const uint32_t base_family = (r.a >> 8) & 15u;
+    const uint32_t family = base_family + (base_family == 15u ? (r.a >> 20) & 255u : 0u);
+    const uint32_t model = ((r.a >> 4) & 15u) +
+                           ((base_family == 6u || base_family == 15u) ? ((r.a >> 12) & 240u) : 0u);
+    if (!emit("CPU family: ") || !emit_size(family) || !emit(" model: ") ||
+        !emit_size(model) || !emit(" stepping: ") || !emit_size(r.a & 15u) || !emit("\n"))
+        return 0;
+    if (!emit("CPUID features:")) return 0;
+    if ((r.d & (1u << 25)) && !emit(" sse")) return 0;
+    if ((r.d & (1u << 26)) && !emit(" sse2")) return 0;
+    if ((r.c & (1u << 0)) && !emit(" sse3")) return 0;
+    if ((r.c & (1u << 9)) && !emit(" ssse3")) return 0;
+    if ((r.c & (1u << 19)) && !emit(" sse4.1")) return 0;
+    if ((r.c & (1u << 20)) && !emit(" sse4.2")) return 0;
+    return emit("\n");
+}
+
+static int out_hex(uint32_t value, uint32_t digits) {
+    const char* hex = "0123456789abcdef";
+    char text[5];
+    text[digits] = 0;
+    while (digits > 0) { text[--digits] = hex[value & 15u]; value >>= 4; }
+    return emit(text);
+}
+
+static const char* pci_category(uint8_t cls) {
+    switch (cls) {
+        case 0x01: return "storage";
+        case 0x02: return "network";
+        case 0x03: return "display";
+        case 0x04: return "multimedia";
+        case 0x06: return "bridge";
+        case 0x0C: return "serial/USB";
+        default:   return "other";
+    }
+}
+
+static int hardware_command(int argc, char** argv, int list_devices) {
+    if (argc != 1) {
+        const int help = argc == 2 && (eq(argv[1], "-h") || eq(argv[1], "--help"));
+        const char* usage = eq(argv[0], "hardware_info_app") ? "Usage: hardware_info_app [-h]\n" :
+                            list_devices ? "Usage: lshw [-h]\n" : "Usage: lscpu [-h]\n";
+        return emit(usage) && help ? 0 : 1;
+    }
+    kos_user_hardware_info_t hw;
+    if (snapshot(KOS_SC_HARDWARE_INFO, &hw, sizeof(hw)) != KOS_SC_OK ||
+        hw.size != sizeof(hw) || !hw.online_cpus || hw.pci_count > KOS_USER_PCI_LIMIT) {
+        emit("hardware information unavailable\n");
+        return 1;
+    }
+    if (!print_cpu(&hw)) return 1;
+    if (!list_devices) return 0;
+
+    kos_user_memory_info_t mem;
+    if (snapshot(KOS_SC_MEMORY_INFO, &mem, sizeof(mem)) != KOS_SC_OK ||
+        mem.size != sizeof(mem) || mem.page_bytes != 4096) {
+        if (!emit("Physical memory: unavailable\n")) return 1;
+    } else if (!emit("Physical memory: ") || !emit_size(mem.total_frames * 4u) || !emit(" KiB\n")) {
+        return 1;
+    }
+    if (!emit("PCI boot inventory: ") || !emit_size(hw.pci_count) || !emit("\n")) return 1;
+    for (uint32_t i = 0; i < hw.pci_count; ++i) {
+        kos_user_pci_entry_t e;
+        const int32_t code = kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, KOS_SC_PCI_ENTRY),
+                                              (uint32_t)&e, sizeof(e), i);
+        if (code != KOS_SC_OK || e.size != sizeof(e)) {
+            emit("PCI inventory entry unavailable\n");
+            return 1;
+        }
+        if (!out_hex(e.bus, 2) || !emit(":") || !out_hex(e.slot, 2) || !emit(".") ||
+            !out_hex(e.function, 1) || !emit(" ") || !out_hex(e.vendor, 4) || !emit(":") ||
+            !out_hex(e.device, 4) || !emit(" class ") || !out_hex(e.class_id, 2) ||
+            !emit("/") || !out_hex(e.subclass, 2) || !emit(" ") ||
+            !emit(pci_category(e.class_id)) || !emit("\n")) return 1;
+    }
+    if ((hw.flags & KOS_USER_PCI_TRUNCATED) && !emit("[PCI inventory limit reached]\n")) return 1;
+    return 0;
+}
+
 static int free_command(int argc, char** argv) {
     if (argc != 1) {
         if (argc == 2 && (eq(argv[1], "-h") || eq(argv[1], "--help")))
@@ -626,6 +751,9 @@ int main(int argc, char** argv) {
     if ((cs & 3) != 3 || demo_revision != 1) return 1;
     if (argc > 0 && (eq(argv[0], "top") || eq(argv[0], "process_monitor_app")))
         return top_command(argc, argv);
+    if (argc > 0 && eq(argv[0], "lscpu")) return hardware_command(argc, argv, 0);
+    if (argc > 0 && (eq(argv[0], "lshw") || eq(argv[0], "hardware_info_app")))
+        return hardware_command(argc, argv, 1);
     if (argc > 0 && eq(argv[0], "date")) return date_command(argc, argv);
     if (argc > 0 && eq(argv[0], "smpbench-worker")) return kos_user_smpbench_worker(argc, argv);
     if (argc > 0 && eq(argv[0], "fputest")) return kos_user_fputest(argc, argv);

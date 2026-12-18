@@ -44,6 +44,8 @@ nivel, la tarea, CR3 y su pila privilegiada antes de despachar.
 | 1 | 26, FILE_REMOVE | ruta UTF-8, 0, 0 | 0 al eliminar un archivo. Rechaza directorios, aunque estén vacíos, y archivos de solo lectura. |
 | 1 | 27, RTC_INFO | destino, 12, 0 | 0. Tamaño de estructura y fecha/hora del RTC en campos numéricos; no cambia el reloj. |
 | 1 | 28, MEMORY_INFO | destino, 24, 0 | 0. Tamaño de estructura, tamaño de página, páginas físicas totales/libres y bytes de heap mapeados/en uso. Sin direcciones. |
+| 1 | 29, HARDWARE_INFO | destino, 16, 0 | CPUs en línea, número de entradas PCI y bit 0 si se alcanzó el límite del inventario. |
+| 1 | 30, PCI_ENTRY | destino, 16, índice | Registro ya inventariado: bus, ranura, función, fabricante, dispositivo, clase, subclase, interfaz y revisión. -2 si el índice no existe. |
 | 1 | 31, PROCESS_LIST | destino, 1040, 0 | 0. Hasta 32 procesos Ring 3 activos del mismo UID, incluido el solicitante. Sin hilos del kernel, otros UID, rutas ni punteros. |
 | 1 | 32, SLEEP_TICKS | ticks (1–100), 0, 0 | 0 al reanudar; -11 si no puede cambiar de tarea. Cada tick del planificador equivale a 10 ms. |
 
@@ -266,6 +268,16 @@ UTC ni de sincronización de red. MEMORY_INFO devuelve cantidades
 agregadas y los contadores de heap se leen juntos sin esperar su
 bloqueo; -11 indica que el bloqueo está ocupado. No se exponen punteros,
 rangos físicos, registros de E/S ni mapas de memoria.
+
+## Inventario de hardware de usuario
+
+lscpu consulta CPUID en usuario para identificar el procesador y marca
+por separado las CPU activas según el kernel. No interpreta las
+capacidades anunciadas como extensiones habilitadas por el sistema.
+lshw y hardware_info_app usan el inventario PCI de arranque, de hasta 96 entradas, y los
+contadores de memoria. Las consultas no tienen parámetros para elegir
+un puerto o registro ni vuelven a escanear el bus; no exponen direcciones
+BAR, MMIO, imágenes de configuración ni líneas de interrupción.
 
 ## Monitor de procesos de usuario
 

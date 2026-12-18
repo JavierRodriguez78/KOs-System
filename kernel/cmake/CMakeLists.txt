@@ -944,6 +944,10 @@ add_custom_target(ring3-smpbench-test
     COMMAND python3 "${KOS_ROOT_DIR}/../tools/ring3_runuser_test.py" "${ISO_OUT}" "${KOS_SEED}" --smpbench
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 
+add_custom_target(ring3-hardware-test
+    COMMAND python3 "${KOS_ROOT_DIR}/../tools/ring3_runuser_test.py" "${ISO_OUT}" "${KOS_SEED}" --hardware
+    DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+
 add_custom_target(ring3-net-test
     COMMAND python3 "${KOS_ROOT_DIR}/../tools/ring3_runuser_test.py" "${ISO_OUT}" "${KOS_SEED}" --net
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
