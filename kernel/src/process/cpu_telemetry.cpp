@@ -75,6 +75,11 @@ void sampler_entry() {
         Build(prev, cur, latencies, kept, events, max, s);
         s.seq = ++seq;
         s.ready_tasks = g_scheduler ? g_scheduler->CountReadyTasks() : 0;
+        if (g_scheduler) {                              // the background quota in force (#78)
+            uint32_t q, left, expired;
+            g_scheduler->GetBackgroundQuota(q, left, expired);
+            s.quota_permille = (int32_t)q;
+        }
         s.ram_total_kib = memory::PMM::TotalFrames() * 4u;
         s.ram_free_kib = memory::PMM::FreeFrames() * 4u;
         s.cost_us = (uint32_t)(NowUs() - t0);
@@ -87,14 +92,15 @@ void sampler_entry() {
     }
 }
 
-// One background worker of `cpuload`: fixed chunks of integer work, each
-// reported as one unit, until the load's end
+// One worker of `cpuload`: fixed chunks of integer work until the load's
+// end. A background worker reports each chunk as one unit.
 void load_entry() {
+    const bool background = g_scheduler->GetCurrentTask()->background;
     uint32_t x = 0x9E3779B9u ^ (uint32_t)NowUs();
     while (NowUs() < g_load_end_us) {
         for (uint32_t i = 0; i < 20000; ++i) x = x * 1664525u + 1013904223u;
         asm volatile("" :: "r"(x));                     // keep the work
-        AddBackgroundWork(1);
+        if (background) AddBackgroundWork(1);
     }
 }
 
@@ -161,7 +167,7 @@ void Format(const Sample& s, char* out, uint32_t size) {
         s.cost_us);
 }
 
-uint32_t StartLoad(uint32_t threads, uint32_t seconds) {
+uint32_t StartLoad(uint32_t threads, uint32_t seconds, bool background) {
     if (!g_scheduler || threads == 0 || seconds == 0) return 0;
     if (threads > 16) threads = 16;
     if (seconds > 600) seconds = 600;
@@ -170,11 +176,11 @@ uint32_t StartLoad(uint32_t threads, uint32_t seconds) {
     const uint32_t cpus = smp::OnlineCount();
     uint32_t started = 0;
     for (uint32_t i = 0; i < threads; ++i) {
-        // Created stopped, marked as background, then started
+        // Created stopped, marked (or not) as background, then started
         Thread* t = g_scheduler->CreateTask((void*)&load_entry, 8192, PRIORITY_NORMAL, "cpuload", nullptr,
                                             (int32_t)(i % (cpus ? cpus : 1)), false);
         if (!t) break;
-        t->background = true;
+        t->background = background;
         if (g_scheduler->ResumeTask(t->task_id)) ++started;
     }
     return started;

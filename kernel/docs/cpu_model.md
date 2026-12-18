@@ -4,8 +4,8 @@ The second piece of the adaptive CPU work (#77). Given one telemetry
 sample ([CPU telemetry](cpu_telemetry.md), #80), a small perceptron scores
 five changes to the background CPU quota: −10, −5, 0, +5 or +10 percentage
 points from the quota in force. It only proposes. Applying a change is the
-job of the quota (#78) and the adaptive service (#82), and neither exists
-yet. Nothing here touches the scheduler.
+job of the adaptive service (#82), through the quota's control
+([cpu_quota.md](cpu_quota.md), #78). Nothing here touches the scheduler.
 
 The code is in [`cpu_model.hpp`](../include/process/cpu_model.hpp) and
 `kernel/src/process/cpu_model.cpp`: plain C++ with fixed buffers, no
@@ -56,7 +56,7 @@ same files.
 | `BadVersion` | The format or feature version is not the built-in one |
 | `NotFinite` | A weight, bias, mean or scale is NaN or infinite |
 | `BadNormalization` | A scale is zero or below |
-| `IncompleteInput` | The window is incomplete, a signal is missing, or there is no quota. Until #78 there is never one, so today nothing is ever proposed |
+| `IncompleteInput` | The window is incomplete, a signal is missing, or the quota is unknown (−1). Since #78 the sample always carries the quota in force |
 | `NotFiniteInput` | An input is NaN or infinite |
 | `NotFiniteOutput` | A score overflowed |
 
@@ -121,5 +121,5 @@ Results: on the host, 283 checks, 32/32 actions, a largest score error of
 root@kos:/# cpumodel test
 cpumodel: test checks=283 failed=0 first_line=0 vectors=32 actions=32 max_err_e9=953 PASS
 root@kos:/# cpumodel
-cpumodel: 6-8-5, 101 parameters, format 1, features 1. No trained weights loaded (#81): no change proposed. Last sample: not usable (incomplete window, or no quota until #78)
+cpumodel: 6-8-5, 101 parameters, format 1, features 1. No trained weights loaded (#81): no change proposed. Last sample: usable
 ```

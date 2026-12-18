@@ -52,7 +52,7 @@ struct Sample {
     uint32_t background_ticks = 0;
     uint32_t background_permille = kNone;  // of all CPUs' ticks
     uint32_t background_units = 0;
-    int32_t quota_permille = -1;     // background CPU quota: -1, no control yet (#78)
+    int32_t quota_permille = -1;     // background CPU quota in force (#78; 1000 = no limit); -1 unknown
     uint32_t cost_us = 0;            // the sampler's own time for this sample
 };
 
@@ -86,7 +86,7 @@ void Format(const Sample& s, char* out, uint32_t size);
 // `cpuload THREADS SECONDS`: a controlled background load. Each thread is a
 // background task pinned to a CPU in turn, at normal priority, counting work
 // units. Returns the threads started.
-uint32_t StartLoad(uint32_t threads, uint32_t seconds);
+uint32_t StartLoad(uint32_t threads, uint32_t seconds, bool background = true);
 #endif
 
 }}}  // namespace kos::process::telemetry

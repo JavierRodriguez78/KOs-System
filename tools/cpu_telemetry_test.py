@@ -52,118 +52,144 @@ def parse(lines):
     return samples
 
 
-def run(iso, seed, work, cpus):
-    disk, qmp, serial = work / "disk.img", work / "qmp.sock", work / "serial.log"
-    shutil.copyfile(seed, disk)
-    cmd = ["qemu-system-i386", "-accel", "tcg", "-m", "512", "-smp", str(cpus),
-           "-boot", "d", "-cdrom", str(iso), "-drive", f"file={disk},format=raw,if=ide,snapshot=on",
-           "-display", "none", "-vga", "std", "-nic", "none", "-monitor", "none", "-machine", "usb=off",
-           "-serial", f"file:{serial}", "-qmp", f"unix:{qmp},server=on,wait=off"]
+class Desktop:
+    """KOs booted in QEMU on a throwaway copy of the seed disk, logged in,
+    with a desktop terminal open. Also used by cpu_quota_test.py."""
 
-    def log():
-        return serial.read_text(errors="replace") if serial.exists() else ""
+    def __init__(self, iso, seed, work, cpus):
+        self.work, self.cpus = work, cpus
+        self.serial, self.qmp_path = work / "serial.log", work / "qmp.sock"
+        disk = work / "disk.img"
+        shutil.copyfile(seed, disk)
+        self.cmd = ["qemu-system-i386", "-accel", "tcg", "-m", "512", "-smp", str(cpus),
+                    "-boot", "d", "-cdrom", str(iso), "-drive", f"file={disk},format=raw,if=ide,snapshot=on",
+                    "-display", "none", "-vga", "std", "-nic", "none", "-monitor", "none", "-machine", "usb=off",
+                    "-serial", f"file:{self.serial}", "-qmp", f"unix:{self.qmp_path},server=on,wait=off"]
+        self.lock = threading.Lock()
+        self.stop = threading.Event()
+        self.mover = None
 
-    def stat_lines():
-        return [l[len("cpustat: "):] for l in log().splitlines() if l.startswith("cpustat: ")]
-
-    with subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as vm:
+    def __enter__(self):
+        self.vm = subprocess.Popen(self.cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
-            wait(qmp.exists, "QMP socket", 20)
+            wait(self.qmp_path.exists, "QMP socket", 20)
             sock = socket.socket(socket.AF_UNIX)
             sock.settimeout(10)
-            sock.connect(str(qmp))
-            stream = sock.makefile("rwb")
-            json.loads(stream.readline())
-            lock = threading.Lock()
-
-            def q(name, **a):
-                with lock:
-                    stream.write(json.dumps({"execute": name, "arguments": a}).encode() + b"\n")
-                    stream.flush()
-                    while True:
-                        reply = json.loads(stream.readline())
-                        if "error" in reply:
-                            raise RuntimeError(reply["error"])
-                        if "return" in reply:
-                            return reply["return"]
-
-            def key(code):
-                q("send-key", keys=[{"type": "qcode", "data": code}], **{"hold-time": 45})
-                time.sleep(0.16)
-
-            def move(x, y):
-                q("input-send-event", events=[{"type": "abs", "data": {"axis": "x", "value": x * 32767 // (W - 1)}},
-                                              {"type": "abs", "data": {"axis": "y", "value": y * 32767 // (H - 1)}}])
-
-            def click(x, y):
-                move(x, y)
-                time.sleep(0.15)
-                for down in (True, False):
-                    q("input-send-event", events=[{"type": "btn", "data": {"down": down, "button": "left"}}])
-                    time.sleep(0.15)
-
-            def typ(text):
-                names = {" ": "spc"}
-                for ch in text:
-                    key(names.get(ch, ch))
-                key("ret")
-
-            q("qmp_capabilities")
-            wait(lambda: "BOOT STAGE: Complete" in log(), "kernel startup", 120)
-            wait(lambda: "CPU telemetry: one sample a second" in log(), "the telemetry sampler", 30)
+            sock.connect(str(self.qmp_path))
+            self.stream = sock.makefile("rwb")
+            json.loads(self.stream.readline())
+            self.q("qmp_capabilities")
+            wait(lambda: "BOOT STAGE: Complete" in self.log(), "kernel startup", 120)
+            wait(lambda: "CPU telemetry: one sample a second" in self.log(), "the telemetry sampler", 30)
             for code in ("tab", *"root", "ret"):
-                key(code)
+                self.key(code)
             time.sleep(8)
-            click(480, 789)                  # the taskbar's Shell button
+            self.click(480, 789)             # the taskbar's Shell button
             time.sleep(6)
-
-            # Mouse motion at a fixed rate, in the free desktop area, all along
-            stop = threading.Event()
-            def mover():
-                i = 0
-                while not stop.is_set():
-                    move(760 + (i % 40) * 8, 200 + (i % 25) * 6)
-                    i += 1
-                    stop.wait(1 / MOVES_PER_S)
-            t = threading.Thread(target=mover, daemon=True)
-            t.start()
-
-            def take(n, after):
-                before = len(stat_lines())
-                time.sleep(after)
-                typ(f"cpustat {n}")
-                lines = wait(lambda: stat_lines() if len(stat_lines()) >= before + n else None,
-                             f"cpustat {n}", 30)
-                return parse(lines[before:before + n])
-
-            rest = take(6, 8)
-            typ(f"cpuload {cpus} 25")
-            wait(lambda: "cpuload: " in log(), "cpuload", 15)
-            load = take(6, 9)
-            # Under load the terminal may still be drawing the last output:
-            # give it time, and type a command again if it never ran
-            def command(text, pattern):
-                for _ in range(3):
-                    time.sleep(2)
-                    typ(text)
-                    try:
-                        return wait(lambda: re.search(pattern, log()), text, 20).group(0)
-                    except RuntimeError:
-                        key("ret")
-                raise RuntimeError(f"no output from {text!r}")
-            model = command("cpumodel test", r"cpumodel: test .*")
-            status = command("cpumodel", r"cpumodel: 6-8-5.*")
-            stop.set()
-            t.join(timeout=5)
-            q("quit")
-            vm.wait(timeout=20)
-        except Exception:
-            print(log()[-5000:], file=sys.stderr)
+        except BaseException:
+            self.__exit__(*sys.exc_info())
             raise
+        return self
+
+    def __exit__(self, kind, value, tb):
+        self.stop.set()
+        if self.mover:
+            self.mover.join(timeout=5)
+        if kind:
+            print(self.log()[-5000:], file=sys.stderr)
+        try:
+            if kind is None:
+                self.q("quit")
+                self.vm.wait(timeout=20)
         finally:
-            if vm.poll() is None:
-                vm.send_signal(signal.SIGTERM)
-                vm.wait(timeout=10)
+            if self.vm.poll() is None:
+                self.vm.send_signal(signal.SIGTERM)
+                self.vm.wait(timeout=10)
+        return False
+
+    def log(self):
+        return self.serial.read_text(errors="replace") if self.serial.exists() else ""
+
+    def q(self, name, **a):
+        with self.lock:
+            self.stream.write(json.dumps({"execute": name, "arguments": a}).encode() + b"\n")
+            self.stream.flush()
+            while True:
+                reply = json.loads(self.stream.readline())
+                if "error" in reply:
+                    raise RuntimeError(reply["error"])
+                if "return" in reply:
+                    return reply["return"]
+
+    def key(self, code):
+        self.q("send-key", keys=[{"type": "qcode", "data": code}], **{"hold-time": 45})
+        time.sleep(0.16)
+
+    def move(self, x, y):
+        self.q("input-send-event", events=[{"type": "abs", "data": {"axis": "x", "value": x * 32767 // (W - 1)}},
+                                           {"type": "abs", "data": {"axis": "y", "value": y * 32767 // (H - 1)}}])
+
+    def click(self, x, y):
+        self.move(x, y)
+        time.sleep(0.15)
+        for down in (True, False):
+            self.q("input-send-event", events=[{"type": "btn", "data": {"down": down, "button": "left"}}])
+            time.sleep(0.15)
+
+    def typ(self, text):
+        names = {" ": "spc", "-": "minus"}
+        for ch in text:
+            self.key(names.get(ch, ch))
+        self.key("ret")
+
+    def start_mouse(self):
+        """Mouse motion at a fixed rate in the free desktop area, until exit:
+        input the desktop must handle all along"""
+        def mover():
+            i = 0
+            while not self.stop.is_set():
+                self.move(760 + (i % 40) * 8, 200 + (i % 25) * 6)
+                i += 1
+                self.stop.wait(1 / MOVES_PER_S)
+        self.mover = threading.Thread(target=mover, daemon=True)
+        self.mover.start()
+
+    def command(self, text, pattern, settle=2.0):
+        """Types a command and returns its new serial line matching `pattern`.
+        Under load the terminal may still be drawing the last output: wait
+        `settle` seconds first, and type it again if it never ran."""
+        for _ in range(3):
+            before = len(re.findall(pattern, self.log()))
+            time.sleep(settle)
+            self.typ(text)
+            try:
+                return wait(lambda: (m := re.findall(pattern, self.log()))[before:] and m[before], text, 20)
+            except RuntimeError:
+                self.key("ret")
+                settle = 2.0
+        raise RuntimeError(f"no output from {text!r}")
+
+    def stat_lines(self):
+        return [l[len("cpustat: "):] for l in self.log().splitlines() if l.startswith("cpustat: ")]
+
+    def samples(self, n, after):
+        """Waits `after` seconds, then returns the last n cpustat samples"""
+        before = len(self.stat_lines())
+        time.sleep(after)
+        self.typ(f"cpustat {n}")
+        lines = wait(lambda: self.stat_lines() if len(self.stat_lines()) >= before + n else None,
+                     f"cpustat {n}", 30)
+        return parse(lines[before:before + n])
+
+
+def run(iso, seed, work, cpus):
+    with Desktop(iso, seed, work, cpus) as d:
+        d.start_mouse()
+        rest = d.samples(6, 8)
+        d.command(f"cpuload {cpus} 25", r"cpuload: .*")
+        load = d.samples(6, 9)
+        model = d.command("cpumodel test", r"cpumodel: test .*")
+        status = d.command("cpumodel", r"cpumodel: 6-8-5.*")
     return rest, load, model, status
 
 
@@ -178,11 +204,13 @@ def check(rest, load, cpus, model=None, status=None):
         seqs = [s["seq"] for s in group]
         expect(seqs == list(range(seqs[0], seqs[0] + len(seqs))), f"{name}: samples not consecutive: {seqs}")
         complete = [s for s in group if s["complete"] == 1]
-        expect(len(complete) >= len(group) - 1, f"{name}: {len(group) - len(complete)} incomplete windows")
+        # A late wake-up of the sampler (TCG, a busy host) makes a long
+        # window and a short one, both honestly marked incomplete
+        expect(len(complete) * 3 >= len(group) * 2, f"{name}: {len(group) - len(complete)} incomplete windows")
         for s in group:
             tag = f"{name} seq {s['seq']}"
             expect(s["cpus"] == cpus, f"{tag}: {s['cpus']} CPUs, expected {cpus}")
-            expect(s["quota"] is None, f"{tag}: a quota is reported before #78 exists")
+            expect(s["quota"] == 100.0, f"{tag}: background quota {s['quota']}%, the control is off (#78)")
             expect(0 < s["ram_free_kib"] <= s["ram_total_kib"], f"{tag}: RAM {s['ram_free_kib']}/{s['ram_total_kib']} KiB")
             expect(s["cost_us"] < 2000, f"{tag}: sampler took {s['cost_us']} us")
             if s["complete"]:
