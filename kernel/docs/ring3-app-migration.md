@@ -10,7 +10,7 @@ los ejemplos de disco. Los nombres de comandos no son rutas ni privilegios.
 | --- | --- | --- |
 | Consola básica | echo, pwd, ifconfig | Primer lote: invocación por nombre con código en CPL3; ifconfig es solo consulta. Los .elf legados permanecen bloqueados en modo protegido. |
 | Consola y archivos | hello, cat, ls/dir, tree, mkdir, mv, rm, cd, clear | cat, ls/dir, tree, mkdir, mv y rm funcionan por nombre. tree está acotado; la escritura se limita al espacio privado del usuario. mv no sobrescribe y rm no borra directorios. cd y clear son acciones de la shell, no de un hijo. No convertir la lectura de toda la máquina en el permiso por defecto. |
-| Información y rendimiento | date, free, lscpu, lshw, hardware_info_app, top, process_monitor_app, memtest, fputest, smpbench | date y free migrados con instantáneas de solo lectura; el lanzador de reloj del escritorio ejecuta date en Ring 3. top y process_monitor_app son monitores Ring 3 de solo lectura para procesos del propio UID, con muestras acotadas y salida con q. El monitor gráfico integrado conserva su política previa. memtest ejecuta la libc en Ring 3, solo sobre buffers privados. Pendientes: los demás indicadores y las pruebas de FPU y SMP. |
+| Información y rendimiento | date, free, lscpu, lshw, hardware_info_app, top, process_monitor_app, memtest, fputest, smpbench | date y free migrados con instantáneas de solo lectura; el lanzador de reloj del escritorio ejecuta date en Ring 3. top y process_monitor_app son monitores Ring 3 de solo lectura para procesos del propio UID, con muestras acotadas y salida con q. El monitor gráfico integrado conserva su política previa. memtest ejecuta la libc en Ring 3, solo sobre buffers privados. fputest verifica el estado x87 del proceso al dormir y reanudar. Pendientes: los demás indicadores y la prueba de SMP. |
 | Red | ping, traceroute, ss, sshd, mac | APIs de diagnóstico y sockets acotados. sshd requiere su propia revisión y prerrequisitos de red. Cualquier cambio de configuración, incluido mac, se autoriza en el kernel. |
 | Administración y arranque | init, reboot, shutdown | Conservar el init de confianza del kernel. Migrar servicios externos con permisos explícitos; validar al usuario y el permiso antes de reiniciar o apagar. |
 | Herramientas de desarrollo | kcc, ide, kcursers_demo | Ampliar el modo aislado de KCC y del IDE gráfico a los flujos que aún requieren LEGACY, incluido el IDE de texto y la terminal interactiva. |
@@ -52,6 +52,15 @@ memcmp y las dos direcciones de memmove con solapamiento. Las operaciones
 cruzan el límite entre dos páginas privadas del proceso. No examina la RAM
 física ni acepta rangos de direcciones. El ELF legado sigue bloqueado.
 El target ring3-memtest-test verifica el comportamiento con 1 y 4 CPU.
+
+## Probar fputest
+
+Ejecuta fputest en la terminal protegida. Verifica los ocho registros x87,
+la palabra de control y los cuatro modos de redondeo tras suspensiones
+del proceso. A diferencia del programa legado, no crea hilos ni acepta
+argumentos de duración o afinidad: es una comprobación breve, no una
+prueba de carga multinúcleo. El ELF legado sigue bloqueado.
+El target ring3-fputest-test prueba esta ruta con 1 y 4 CPU.
 
 ## Criterio por lote
 
