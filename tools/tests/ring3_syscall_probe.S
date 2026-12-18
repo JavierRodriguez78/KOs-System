@@ -57,6 +57,15 @@ kos_ring3_syscall_begin:
     cmpl $0, 12(%esp)
     jne 2f
 
+    # Valid writable buffer, but this ordinary probe has no MAC status grant.
+    movl $0x12344321, (%esp)
+    movl $KOS_SC_ENCODE(1, KOS_SC_MAC_STATUS), %eax
+    int $KOS_SC_VECTOR
+    cmpl $KOS_SC_E_ACCESS, %eax
+    jne 2f
+    cmpl $0x12344321, (%esp)
+    jne 2f
+
     movl $KOS_SC_ENCODE(1, KOS_SC_YIELD), %eax
     int $KOS_SC_VECTOR
     cmpl $KOS_SC_E_ARGUMENT, %eax  # still carrying the description arguments
