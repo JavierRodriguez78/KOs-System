@@ -201,16 +201,18 @@ static int pwd(int argc, char** argv) {
     return emit(info.cwd) && emit("\n") ? 0 : 1;
 }
 
+static const char* file_error(int32_t status) {
+    return status == KOS_SC_E_ACCESS ? "access denied: " :
+           status == KOS_SC_E_NOT_FOUND ? "not found: " :
+           status == KOS_SC_E_EXISTS ? "already exists: " :
+           status == KOS_SC_E_IS_DIR ? "is a directory: " :
+           status == KOS_SC_E_TOO_LONG ? "path too long: " :
+           status == KOS_SC_E_ARGUMENT ? "invalid path or request: " :
+           status == KOS_SC_E_UNSUPPORTED ? "filesystem unsupported: " : "I/O failed: ";
+}
+
 static int file_problem(const char* tool, const char* path, int32_t status) {
-    emit(tool); emit(": ");
-    emit(status == KOS_SC_E_ACCESS ? "access denied: " :
-         status == KOS_SC_E_NOT_FOUND ? "not found: " :
-         status == KOS_SC_E_EXISTS ? "already exists: " :
-         status == KOS_SC_E_TOO_LONG ? "path too long: " :
-         status == KOS_SC_E_ARGUMENT ? "invalid path or request: " :
-         status == KOS_SC_E_UNSUPPORTED ? "filesystem unsupported: " : "I/O failed: ");
-    emit(path);
-    emit("\n");
+    emit(tool); emit(": "); emit(file_error(status)); emit(path); emit("\n");
     return 1;
 }
 
@@ -379,6 +381,38 @@ static int tree_command(int argc, char** argv) {
            emit_size(stats.files) && emit(" files\n") ? 0 : 1;
 }
 
+static int mv_command(int argc, char** argv) {
+    static const char usage[] = "Usage: mv [--] <source> <destination>\n";
+    int i = 1;
+    if (i < argc && (eq(argv[i], "-h") || eq(argv[i], "--help")))
+        return emit(usage) ? 0 : 1;
+    if (i < argc && eq(argv[i], "--")) ++i;
+    else if (i < argc && argv[i][0] == '-') { emit(usage); return 1; }
+    if (argc - i != 2) { emit(usage); return 1; }
+    const int32_t result = call(KOS_SC_FILE_RENAME, (uint32_t)argv[i], (uint32_t)argv[i+1], 0);
+    if (result != KOS_SC_OK) {
+        emit("mv: "); emit(file_error(result));
+        emit(argv[i]); emit(" -> "); emit(argv[i+1]); emit("\n");
+        return 1;
+    }
+    return 0;
+}
+
+static int rm_command(int argc, char** argv) {
+    static const char usage[] = "Usage: rm [--] <file> [file...]; no recursive deletion\n";
+    int i = 1, failed = 0;
+    if (i < argc && (eq(argv[i], "-h") || eq(argv[i], "--help")))
+        return emit(usage) ? 0 : 1;
+    if (i < argc && eq(argv[i], "--")) ++i;
+    else if (i < argc && argv[i][0] == '-') { emit(usage); return 1; }
+    if (argc == i) { emit(usage); return 1; }
+    for (; i < argc; ++i) {
+        const int32_t result = call(KOS_SC_FILE_REMOVE, (uint32_t)argv[i], 0, 0);
+        if (result != KOS_SC_OK) failed |= file_problem("rm", argv[i], result);
+    }
+    return failed;
+}
+
 int main(int argc, char** argv) {
     uint16_t cs;
     __asm__ volatile ("movw %%cs, %0" : "=r"(cs));
@@ -388,6 +422,8 @@ int main(int argc, char** argv) {
     if (argc > 0 && eq(argv[0], "cat")) return cat(argc, argv);
     if (argc > 0 && eq(argv[0], "tree")) return tree_command(argc, argv);
     if (argc > 0 && eq(argv[0], "mkdir")) return mkdir_command(argc, argv);
+    if (argc > 0 && eq(argv[0], "mv")) return mv_command(argc, argv);
+    if (argc > 0 && eq(argv[0], "rm")) return rm_command(argc, argv);
     if (argc > 0 && (eq(argv[0], "ls") || eq(argv[0], "dir"))) return ls(argc, argv);
     if (argc > 0 && eq(argv[0], "ifconfig")) {
         if (argc == 1) return ifconfig();

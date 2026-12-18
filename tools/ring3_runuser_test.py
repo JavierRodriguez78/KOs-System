@@ -15,14 +15,15 @@ sys.dont_write_bytecode = True
 from context_menu_test import wait
 
 
-def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, fresh_home=False):
+def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, fresh_home=False, mutate=False):
     with tempfile.TemporaryDirectory(prefix="kos-runuser-") as directory:
         work = Path(directory)
         disk, serial, qmp, dump = (work / name for name in ("disk.img", "serial.log", "qmp.sock", "vga.bin"))
         shutil.copyfile(seed, disk)
-        if io:
+        if io or mutate:
             for folder in ("::/home/users", "::/home/users/0", "::/home/users/21"):
                 subprocess.run(["mmd", "-i", str(disk), folder], check=True)
+        if io:
             fixture = work / "fixture.txt"
             fixture.write_bytes(b"ring3fixture\n")
             for path in ("::/home/examples/Nice Name.txt", "::/home/users/0/readonly.txt",
@@ -37,6 +38,26 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
             for path in paths:
                 subprocess.run(["mcopy", "-i", str(disk), str(fixture), path], check=True)
             subprocess.run(["mattrib", "+h", "-i", str(disk), "::/home/examples/Hidden Leaf.txt"], check=True)
+        if mutate:
+            # Mutators run only on a fresh copy of the FAT32 fixture.
+            for folder in ("target", "folder before", "empty folder"):
+                subprocess.run(["mmd", "-i", str(disk), f"::/home/users/0/{folder}"], check=True)
+            payload = work / "mutation.txt"
+            fixture_files = {
+                "0/From Leaf.txt": b"move fixture\n",
+                "0/Keep Leaf.txt": b"do not replace\n",
+                "0/Drop Leaf.txt": b"delete fixture\n",
+                "0/Drop Second.txt": b"delete second fixture\n",
+                "0/Protected.txt": b"protected fixture\n",
+                "0/folder before/child.txt": b"inside the renamed directory\n",
+                "21/Other User.txt": b"other user's fixture\n",
+            }
+            for rel, contents in fixture_files.items():
+                payload.write_bytes(contents)
+                subprocess.run(["mcopy", "-i", str(disk), str(payload), f"::/home/users/{rel}"],
+                               check=True)
+            subprocess.run(["mattrib", "+r", "-i", str(disk), "::/home/users/0/Protected.txt"],
+                           check=True)
         if isolated_elf:
             for folder in ("::/home/users", "::/home/users/0"):
                 if subprocess.run(["mdir", "-i", str(disk), folder], capture_output=True).returncode:
@@ -200,6 +221,43 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
                             visible("runuser: type one key")
                             key("z")
                             visible("key: z")
+                        if mutate:
+                            if not io:
+                                command("cd users/0")
+                            visible("root@kos:/home/users/0")
+                            command("mv 'from leaf.txt' 'keep leaf.txt'")
+                            visible("mv: already exists:")
+                            command("mv 'from leaf.txt' ../21/stolen.txt")
+                            visible("mv: access denied:")
+                            command("mv '../21/other user.txt' incoming.txt")
+                            visible("mv: access denied: ../21/other user.txt")
+                            command("mv protected.txt altered.txt")
+                            visible("mv: access denied: protected.txt")
+                            command("mv 'from leaf.txt' 'target/moved leaf.txt'")
+                            command("cat 'target/moved leaf.txt'")
+                            visible("\nmove fixture\n")
+                            command("mv 'folder before' 'folder after'")
+                            command("mv 'folder after' 'target/must not move'")
+                            visible("mv: I/O failed: folder after")
+                            command("tree 'folder after'")
+                            visible("1 files")
+                            command("rm -r 'folder after'")
+                            visible("no recursive deletion")
+                            command("rm 'empty folder'")
+                            visible("rm: is a directory: empty folder")
+                            command("rm ../21/other.txt")
+                            visible("rm: access denied: ../21/other.txt")
+                            command("rm /home/examples/hola.c")
+                            visible("rm: access denied: /home/examples/hola.c")
+                            command("rm protected.txt")
+                            visible("rm: access denied: protected.txt")
+                            command("rm 'drop leaf.txt/.'")
+                            visible("rm: invalid path or request:")
+                            command("cat 'drop leaf.txt'")
+                            visible("\ndelete fixture\n")
+                            command("rm -- 'drop leaf.txt' 'drop second.txt'")
+                            command("cat 'drop leaf.txt'")
+                            visible("cat: not found: drop leaf.txt")
                         if net:
                             command("runuser ifconfig")
                             visible("runuser: exit 0")
@@ -225,7 +283,7 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
                         command("echo -n -- 'isolated echo'")
                         visible("\nisolated echoroot@kos:")
                         command("pwd")
-                        visible("\n/home/users/0\n" if io else "\n/home\n")
+                        visible("\n/home/users/0\n" if io or mutate else "\n/home\n")
                         if isolated_elf:
                             command("ifconfig")
                             visible("eth0 (Ring 3)")
@@ -262,22 +320,42 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
                 assert subprocess.run(["mdir", "-i", str(disk), forbidden],
                                       capture_output=True).returncode != 0, forbidden
             subprocess.run(["fsck.fat", "-n", str(disk)], check=True)
+        if mutate:
+            for rel, data in {
+                "0/target/moved leaf.txt": b"move fixture\n",
+                "0/Keep Leaf.txt": b"do not replace\n",
+                "0/Protected.txt": b"protected fixture\n",
+                "0/folder after/child.txt": b"inside the renamed directory\n",
+                "21/Other User.txt": b"other user's fixture\n",
+            }.items():
+                assert subprocess.check_output(["mtype", "-i", str(disk), f"::/home/users/{rel}"]) == data, rel
+            for rel in ("0/From Leaf.txt", "0/Drop Leaf.txt", "0/Drop Second.txt",
+                        "0/altered.txt", "0/incoming.txt", "0/folder before",
+                        "0/target/must not move", "21/stolen.txt"):
+                result = subprocess.run(["mdir", "-i", str(disk), f"::/home/users/{rel}"],
+                                        capture_output=True)
+                assert result.returncode != 0, rel
+            for path in ("::/home/users/0/empty folder", "::/home/examples/hola.c"):
+                subprocess.run(["mdir", "-i", str(disk), path], check=True, stdout=subprocess.DEVNULL)
+            if not io:
+                subprocess.run(["fsck.fat", "-n", str(disk)], check=True)
         print(f"runuser: PASS ({cpus} vCPU, shell, argv/exit, protected launch policy"
               + (", FAT32 I/O and terminal input" if io else "")
+              + (", private rename and unlink" if mutate else "")
               + (", read-only network with " + ("e1000" if adapter else "no NIC") if net else "")
               + ")")
 
 
 if __name__ == "__main__":
-    if len(sys.argv) not in (3, 4, 5) or (len(sys.argv) == 4 and sys.argv[3] not in ("--io", "--net", "--fresh-home")) or (
+    if len(sys.argv) not in (3, 4, 5) or (len(sys.argv) == 4 and sys.argv[3] not in ("--io", "--net", "--fresh-home", "--mutate")) or (
             len(sys.argv) == 5 and sys.argv[3] != "--policy"):
-        raise SystemExit("usage: ring3_runuser_test.py <iso> <seed> [--io|--net|--fresh-home|--policy <elf>]")
+        raise SystemExit("usage: ring3_runuser_test.py <iso> <seed> [--io|--net|--fresh-home|--mutate|--policy <elf>]")
     iso, seed = [Path(p).resolve(strict=True) for p in sys.argv[1:3]]
     mode = sys.argv[3] if len(sys.argv) > 3 else ""
     elf = Path(sys.argv[4]).resolve(strict=True) if mode == "--policy" else None
     cpus = [int(os.environ["KOS_QEMU_CPUS"])] if "KOS_QEMU_CPUS" in os.environ else [1, 4]
     for cpu in cpus:
         run(iso, seed, cpu, io=mode == "--io", net=mode == "--net", adapter=mode == "--net", isolated_elf=elf,
-            fresh_home=mode == "--fresh-home")
+            fresh_home=mode == "--fresh-home", mutate=mode in ("--io", "--mutate"))
     if mode == "--net" and 1 in cpus:
         run(iso, seed, 1, net=True, adapter=False)

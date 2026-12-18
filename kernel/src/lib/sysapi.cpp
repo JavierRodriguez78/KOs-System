@@ -776,7 +776,9 @@ static bool is_file_applet(const char* name) {
            kos::lib::String::strcmp(name, "ls") == 0 ||
            kos::lib::String::strcmp(name, "dir") == 0 ||
            kos::lib::String::strcmp(name, "tree") == 0 ||
-           kos::lib::String::strcmp(name, "mkdir") == 0;
+           kos::lib::String::strcmp(name, "mkdir") == 0 ||
+           kos::lib::String::strcmp(name, "mv") == 0 ||
+           kos::lib::String::strcmp(name, "rm") == 0;
 }
 
 static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const char* const* argv,

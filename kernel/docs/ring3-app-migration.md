@@ -9,7 +9,7 @@ los ejemplos de disco. Los nombres de comandos no son rutas ni privilegios.
 | Lote | Programas | Trabajo pendiente |
 | --- | --- | --- |
 | Consola básica | echo, pwd, ifconfig | Primer lote: invocación por nombre con código en CPL3; ifconfig es solo consulta. Los .elf legados permanecen bloqueados en modo protegido. |
-| Consola y archivos | hello, cat, ls/dir, tree, mkdir, mv, rm, cd, clear | cat, ls/dir, tree y mkdir funcionan por nombre. tree está acotado y mkdir solo crea en el directorio privado del usuario. Pendientes: mv y rm. cd y clear son acciones de la shell, no de un hijo. No convertir la lectura de toda la máquina en el permiso por defecto. |
+| Consola y archivos | hello, cat, ls/dir, tree, mkdir, mv, rm, cd, clear | cat, ls/dir, tree, mkdir, mv y rm funcionan por nombre. tree está acotado; la escritura se limita al espacio privado del usuario. mv no sobrescribe y rm no borra directorios. cd y clear son acciones de la shell, no de un hijo. No convertir la lectura de toda la máquina en el permiso por defecto. |
 | Información y rendimiento | date, free, lscpu, lshw, hardware_info_app, top, process_monitor_app, memtest, fputest, smpbench | Exponer instantáneas de solo lectura y operaciones específicas; memtest solo sobre páginas propias, nunca memoria física arbitraria. |
 | Red | ping, traceroute, ss, sshd, mac | APIs de diagnóstico y sockets acotados. sshd requiere su propia revisión y prerrequisitos de red. Cualquier cambio de configuración, incluido mac, se autoriza en el kernel. |
 | Administración y arranque | init, reboot, shutdown | Conservar el init de confianza del kernel. Migrar servicios externos con permisos explícitos; validar al usuario y el permiso antes de reiniciar o apagar. |
@@ -35,12 +35,15 @@ cat, ls y tree solo leen. mkdir crea carpetas únicamente bajo
 /home/users/<UID>; mkdir -p puede crear los padres y, si falta, la
 carpeta privada de ese UID. tree -L 2 limita la profundidad y -a incluye
 entradas ocultas. Si tree alcanza sus límites de profundidad o número de
-entradas, lo indica. mv y rm todavía no se han migrado.
+entradas, lo indica. mv acepta dos rutas exactas del espacio privado:
+mueve archivos entre carpetas y permite renombrar un directorio dentro
+de su padre, sin sobrescribir. rm solo borra archivos, nunca directorios
+ni recursivamente.
 
 Para validar este lote, el target ring3-user-io-test usa discos FAT32
 desechables. El runner tools/ring3_runuser_test.py también admite
 --fresh-home para comprobar el alta del directorio privado desde una
-imagen nueva.
+imagen nueva, o --mutate para probar solo mv, rm y su política de acceso.
 
 ## Criterio por lote
 

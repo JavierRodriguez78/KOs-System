@@ -34,6 +34,8 @@
 #define KOS_SC_NET_INFO        22
 #define KOS_SC_PROC_CANCEL     23
 #define KOS_SC_FILE_MKDIR      24
+#define KOS_SC_FILE_RENAME     25
+#define KOS_SC_FILE_REMOVE     26
 #define KOS_SC_MKDIR_PARENTS    1
 #define KOS_KCC_USER_ELF_FLAGS 0x4B4F5301
 #define KOS_KCC_USER_IMAGE_MAX (64 * 1024)
@@ -61,6 +63,7 @@
 #define KOS_SC_E_AGAIN          (-11)
 #define KOS_SC_E_ACCESS         (-13)
 #define KOS_SC_E_EXISTS         (-17)
+#define KOS_SC_E_IS_DIR         (-21)
 #define KOS_SC_E_TOO_LONG       (-36)
 #define KOS_SC_E_UNSUPPORTED    (-95)
 #define KOS_SC_E_ADDRESS        (-14)
