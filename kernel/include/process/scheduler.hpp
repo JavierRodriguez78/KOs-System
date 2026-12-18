@@ -2,6 +2,7 @@
 #ifndef __KOS__PROCESS__SCHEDULER_H
 #define __KOS__PROCESS__SCHEDULER_H
 
+#include <process/cpu_quota.hpp>
 #include <common/types.hpp>
 #include <kos/user_process_monitor.h>
 #include <memory/memory.hpp>
@@ -63,6 +64,9 @@ namespace kos {
             volatile uint32_t current_tick; // Current timer tick count
             TimerHandler* timer_handler;    // Timer interrupt handler
             bool scheduling_enabled;        // Whether preemptive scheduling is active
+            // The background CPU quota (#78, cpu_quota.hpp), under `lock`
+            kos::process::quota::QuotaBudget bg_budget;
+            uint32_t RunningBackground() const;
 
             // Reserved before a child runs: reporting a fault needs no
             // allocation. Only the creating thread can collect the result.
@@ -211,6 +215,11 @@ namespace kos {
             // Tasks waiting in the ready queues, the CPUs' idle threads not
             // counted (CPU telemetry)
             uint32_t CountReadyTasks();
+            // The background CPU quota (#78): set it (permille, held for
+            // `lease_ticks`; kNormal = no limit), and read it back. Only
+            // quota::QuotaControl (cpu_quota.cpp) should set it.
+            void SetBackgroundQuota(uint32_t permille, uint32_t lease_ticks);
+            void GetBackgroundQuota(uint32_t& permille, uint32_t& ticks_left, uint32_t& expirations);
             // Public accessor for ready queues
             Thread* GetReadyQueue(int prio) const { return ready_queues[prio]; }
             Thread* GetReadyQueueTail(int prio) const { return ready_queue_tails[prio]; }    

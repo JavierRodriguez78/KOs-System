@@ -3,9 +3,10 @@
 First step of the adaptive CPU work (#77): measure before acting. Once a
 second the kernel records how busy the CPUs are, how quickly the desktop
 handles input, how much memory is free and how much background work got
-done. The CPU model ([cpu_model.md](cpu_model.md), #79) and the adaptive service (#82) will read these samples, and a background
-quota (#78) will act on them. Nothing here changes how the scheduler
-behaves.
+done. The CPU model ([cpu_model.md](cpu_model.md), #79) and the adaptive
+service (#82) will read these samples, and the background quota
+([cpu_quota.md](cpu_quota.md), #78) is what they act on. Taking samples
+changes nothing in how the scheduler behaves.
 
 The samples hold counts and times only. They never record which key was
 pressed, where the mouse was or what was typed.
@@ -16,7 +17,7 @@ In a desktop terminal:
 
 ```text
 root@kos:/# cpustat 3
-seq=54 window_us=999540 complete=1 cpus=2 ticks=201 cpu_pct=12.4 ready=3 input=5 p50_us=12299 p95_us=33275 max_us=33275 dropped=0 ram_free_kib=116912 ram_total_kib=131072 bg_ticks=0 bg_pct=0.0 bg_units=0 quota=none cost_us=22
+seq=54 window_us=999540 complete=1 cpus=2 ticks=201 cpu_pct=12.4 ready=3 input=5 p50_us=12299 p95_us=33275 max_us=33275 dropped=0 ram_free_kib=116912 ram_total_kib=131072 bg_ticks=0 bg_pct=0.0 bg_units=0 quota=100.0 cost_us=22
 ...
 root@kos:/# cpuload 2 15
 cpuload: 2 background threads for 15 s
@@ -44,7 +45,7 @@ same lines also go to the serial log, prefixed `cpustat: `. In the kernel,
 | `ram_free_kib`, `ram_total_kib` | KiB | Frames free and managed by the physical frame allocator (`PMM`). Read only: a signal, nothing manages memory from it. With QEMU's `-m 512` it manages 128 MiB |
 | `bg_ticks`, `bg_pct` | ticks, % | Ticks spent running background tasks, and their share of all ticks |
 | `bg_units` | | Work units background tasks reported: how far they got, not only how long they ran |
-| `quota` | | The background CPU quota in force: `none` until #78 adds one. No value is invented in the meantime |
+| `quota` | % | The background CPU quota in force ([cpu_quota.md](cpu_quota.md)): 100.0 is the normal policy, no limit |
 | `cost_us` | µs | The sampler's own time for this sample |
 
 **Background tasks** are the ones a quota may limit. A task is one only if
@@ -93,10 +94,14 @@ starts `cpuload` with one thread per CPU, and takes six more. It checks:
 - the units: windows of 0.9-1.1 s, about 100 ticks per CPU per second, free
   memory no larger than the total, latencies ordered p50 ≤ p95 ≤ max, no
   latency without input;
-- consecutive samples, and at most one incomplete window in each set;
+- consecutive samples, and at most a third of the windows incomplete in
+  each set (under TCG, on a busy host, the sampler sometimes wakes up
+  ~100 ms late: that window and the next one are honestly marked
+  incomplete);
 - no background work at rest; during the load, CPU at 90% or more and a
   clear background share with work units;
-- that the input reaches the desktop, that the quota reads `none`, and that
+- that the input reaches the desktop, that the quota reads 100% (the
+  control is off by default), and that
   the sampler costs less than 2 ms.
 
 QEMU 8.2, TCG, on an Intel Core i7-9700F (medians of complete windows):
@@ -123,6 +128,7 @@ What the numbers show:
   barely changes, because the desktop and the load share the CPU in equal
   slices.
 - **The worst case grows with the load** (p95 from 39 to 74 ms with 4 CPUs).
-  These are the windows a background quota could improve. Whether it does
+  These are the windows a background quota ([cpu_quota.md](cpu_quota.md))
+  could improve. Whether it does
   is for #83 to measure, against a fixed rule.
 - **The sampler costs about 25 µs a second**: 0.003% of a CPU.

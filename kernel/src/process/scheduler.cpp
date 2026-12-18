@@ -224,8 +224,14 @@ void Scheduler::AddToReadyQueue(Thread* task) {
 
 // Best queued task this CPU may run now (FIFO within a priority).
 Thread* Scheduler::PeekHighestPriorityTask(Thread* exclude, uint32_t cpu) const {
+    // Background tasks only while the quota's budget has room (#78). The
+    // current task is leaving if it is the one excluded: its CPU is free.
+    uint32_t running = RunningBackground();
+    if (exclude && exclude->background && current_task[cpu] == exclude && running) --running;
+    const bool throttled = !bg_budget.AllowsMore(smp::OnlineCount(), running);
     for (int priority = 0; priority < 5; priority++) {
         for (Thread* t = ready_queues[priority]; t; t = t->next) {
+            if (t->background && throttled) continue;          // background budget spent (#78)
             if (t != exclude && !t->on_cpu && CanRunOn(t, cpu) && !LeaveForOtherCpu(t, cpu)) return t;
         }
     }
@@ -460,6 +466,7 @@ uint32_t Scheduler::Preempt(uint32_t cpu, uint32_t esp) {
     if (cur->time_slice > 0) cur->time_slice--;
     if (cur == c.idle) c.idle_ticks++; else c.busy_ticks++;
     if (cur->background) c.background_ticks++;
+    bg_budget.OnTick(current_tick, cur->background);
     smp::SyncTlb(c);
 
     // Only switch when the timer is the sole interrupt in progress; a nested
@@ -470,7 +477,8 @@ uint32_t Scheduler::Preempt(uint32_t cpu, uint32_t esp) {
     if (!candidate) return esp;
 
     const bool must_leave = cur->kill_pending || cur->suspend_pending || !CanRunOn(cur, cpu) ||
-                            LeaveForOtherCpu(cur, cpu);
+                            LeaveForOtherCpu(cur, cpu) ||
+                            (cur->background && bg_budget.Over(smp::OnlineCount(), RunningBackground()));
     const bool higher = (int)candidate->priority < (int)cur->priority;
     if (!must_leave && !higher && cur->time_slice > 0) return esp;
 
@@ -510,6 +518,7 @@ uint32_t Scheduler::OnWakeIpi(uint32_t esp) {
     if (cur && c.irq_depth <= 1) {
         Thread* next = PeekHighestPriorityTask(cur, cpu);
         if (next && (cur == c.idle || cur->kill_pending || (int)next->priority < (int)cur->priority ||
+                     (cur->background && bg_budget.Over(smp::OnlineCount(), RunningBackground())) ||
                      !CanRunOn(cur, cpu) || LeaveForOtherCpu(cur, cpu))) {
             RemoveFromReadyQueues(next);
             esp = SwitchTo(next, esp, cpu);
@@ -1160,6 +1169,31 @@ bool Scheduler::SuspendTask(uint32_t task_id) {
     }
     Unlock(f);
     return true;
+}
+
+uint32_t Scheduler::RunningBackground() const {
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < smp::kMaxCpus; ++i)
+        if (current_task[i] && current_task[i]->background) ++n;
+    return n;
+}
+
+void Scheduler::SetBackgroundQuota(uint32_t permille, uint32_t lease_ticks) {
+    if (permille < quota::kMin) permille = quota::kMin;      // the bounds hold here too
+    if (permille > quota::kMax) permille = quota::kMax;
+    uint32_t f = Lock();
+    bg_budget.Set(permille, current_tick, lease_ticks);
+    Unlock(f);
+}
+
+void Scheduler::GetBackgroundQuota(uint32_t& permille, uint32_t& ticks_left, uint32_t& expirations) {
+    uint32_t f = Lock();
+    // A lapsed quota is restored at the next tick; report it as restored now
+    const bool lapsed = bg_budget.Limited() && (int32_t)(current_tick - bg_budget.expires_tick) >= 0;
+    permille = lapsed ? quota::kNormal : bg_budget.quota;
+    ticks_left = bg_budget.Limited() && !lapsed ? bg_budget.expires_tick - current_tick : 0;
+    expirations = bg_budget.expirations + (lapsed ? 1 : 0);
+    Unlock(f);
 }
 
 uint32_t Scheduler::CountReadyTasks() {

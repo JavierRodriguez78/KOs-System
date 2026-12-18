@@ -1,4 +1,5 @@
 #include <process/cpu_telemetry.hpp>
+#include <process/cpu_quota_control.hpp>
 #include <process/cpu_model_check.hpp>
 #include <lib/serial.hpp>
 #include <kernel/boot_options.hpp>
@@ -396,7 +397,8 @@ void ThreadedShell::RunCommandLine() {
         
         TTY::Write("\nCPU telemetry:\n");
         TTY::Write("  cpustat [N]    - Last N one-second samples: CPU, input latency, RAM, background work\n");
-        TTY::Write("  cpuload T S    - Background load: T threads for S seconds\n");
+        TTY::Write("  cpuload T S [fg] - Load: T threads for S seconds (background unless fg)\n");
+        TTY::Write("  cpuquota [on|off|-10|-5|0|+5|+10 [S]] - Background CPU quota\n");
         TTY::Write("  cpumodel [test] - The adaptive CPU model; test: its self-check\n");
         TTY::Write("\nDemo Commands:\n");
         TTY::Write("  tasks          - Start scheduler demo tasks (threaded)\n");
@@ -494,8 +496,45 @@ void ThreadedShell::RunCommandLine() {
             kos::sys::snprintf(line, sizeof line,
                 "cpumodel: 6-8-5, %u parameters, format %u, features %u. No trained weights loaded (#81): "
                 "no change proposed. Last sample: %s\n", cm::kParams, cm::kFormatVersion, cm::kFeatureVersion,
-                st == cm::Status::Ok ? "usable" : "not usable (incomplete window, or no quota until #78)");
+                st == cm::Status::Ok ? "usable" : "not usable (incomplete window)");
         }
+        TTY::Write(line);
+        kos::lib::serial_write(line);
+        input_buffer_pos = 0;
+        return;
+    }
+
+    // Fast-path: the background CPU quota (#78). `cpuquota` shows it;
+    // `cpuquota on|off` turns the control on (off restores 100%);
+    // `cpuquota -10|-5|0|+5|+10 [SECONDS]` changes or renews it for a lease.
+    if (String::strcmp((const int8_t*)command, (const int8_t*)"cpuquota", 8) == 0 && command[8] == '\0') {
+        namespace q = kos::process::quota;
+        char line[200];
+        const char* p = args ? args : "";
+        while (*p == ' ') ++p;
+        const char* result = nullptr;
+        if (p[0] == 'o' && p[1] == 'n' && p[2] == '\0') { q::SetEnabled(true); result = "on"; }
+        else if (p[0] == 'o' && p[1] == 'f' && p[2] == 'f' && p[3] == '\0') { q::SetEnabled(false); result = "off"; }
+        else if (*p) {
+            // [+|-]digits [seconds]: anything else is passed on as invalid
+            int32_t sign = 1, delta = 0, digits = 0;
+            if (*p == '+' || *p == '-') sign = *p++ == '-' ? -1 : 1;
+            while (*p >= '0' && *p <= '9' && digits < 6) { delta = delta * 10 + (*p++ - '0'); ++digits; }
+            uint32_t lease_s = q::kDefaultLeaseMs / 1000;
+            bool ok = digits > 0 && (*p == '\0' || *p == ' ');
+            while (*p == ' ') ++p;
+            if (ok && *p) {
+                lease_s = 0;
+                for (digits = 0; *p >= '0' && *p <= '9' && digits < 6; ++digits) lease_s = lease_s * 10 + (uint32_t)(*p++ - '0');
+                ok = digits > 0 && *p == '\0';
+            }
+            result = q::ResultName(q::Request(ok ? sign * delta : 999, lease_s * 1000));
+        }
+        const q::State st = q::Get();
+        kos::sys::snprintf(line, sizeof line,
+            "cpuquota: result=%s enabled=%u quota_pct=%u.%u lease_ms=%u expired=%u accepted=%u rejected=%u\n",
+            result ? result : "status", (uint32_t)st.enabled, st.quota / 10, st.quota % 10, st.lease_ms_left,
+            st.expirations, st.accepted, st.rejected);
         TTY::Write(line);
         kos::lib::serial_write(line);
         input_buffer_pos = 0;
@@ -510,12 +549,16 @@ void ThreadedShell::RunCommandLine() {
             while (*p == ' ') ++p;
             while (*p >= '0' && *p <= '9' && v[i] < 100000) v[i] = v[i] * 10 + (uint32_t)(*p++ - '0');
         }
+        while (p && *p == ' ') ++p;
+        const bool fg = p && p[0] == 'f' && p[1] == 'g' && (p[2] == '\0' || p[2] == ' ');
         if (!v[0] || !v[1]) {
-            TTY::Write("usage: cpuload THREADS SECONDS (background work at normal priority, one CPU each in turn)\n");
+            TTY::Write("usage: cpuload THREADS SECONDS [fg] (work at normal priority, one CPU each in turn;\n"
+                       "       background unless fg: fg threads are never limited by cpuquota)\n");
         } else {
             char line[96];
-            const uint32_t started = kos::process::telemetry::StartLoad(v[0], v[1]);
-            kos::sys::snprintf(line, sizeof line, "cpuload: %u background threads for %u s\n", started, v[1]);
+            const uint32_t started = kos::process::telemetry::StartLoad(v[0], v[1], !fg);
+            kos::sys::snprintf(line, sizeof line, "cpuload: %u %s threads for %u s\n", started,
+                               fg ? "foreground" : "background", v[1]);
             TTY::Write(line);
             kos::lib::serial_write(line);
         }
