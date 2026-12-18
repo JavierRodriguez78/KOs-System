@@ -24,24 +24,37 @@ GLYPHS = [
 ]
 
 
-def glyph_text_origin(frame, content):
+def glyph_text_origin(frame, content, fg=FG):
     width, height, rgb = frame
     glyphs = [GLYPHS[ord(char) - 32] for char in content]
-    patterns = [b"".join(FG if glyph[row] & (1 << bit) else BG
-                         for glyph in glyphs for bit in range(8))
-                for row in range(8)]
-    start = max(range(8), key=lambda r: patterns[r].count(FG))
-    if FG not in patterns[start]:
-        return False
+    masks = [[bool(glyph[row] & (1 << bit))
+              for glyph in glyphs for bit in range(8)] for row in range(8)]
+    best = None
+    for row, mask in enumerate(masks):
+        run = 0
+        for col, ink in enumerate(mask + [False]):
+            if ink:
+                run += 1
+            elif run:
+                if best is None or run > best[0]:
+                    best = (run, row, col - run)
+                run = 0
+    if best is None:
+        return None
+    n, row, col = best
     stride = width * 3
-    offset = rgb.find(patterns[start])
+    key = fg * n
+    offset = rgb.find(key)
     while offset >= 0:
-        origin = offset - start * 2 * stride
-        if origin >= 0 and origin % stride + len(patterns[start]) <= stride and offset % 3 == 0:
-            if all(rgb[origin + i * 2 * stride:origin + i * 2 * stride + len(p)] == p
-                   for i, p in enumerate(patterns)):
-                return (origin % stride) // 3, origin // stride
-        offset = rgb.find(patterns[start], offset + 3)
+        origin = offset - row * 2 * stride - col * 3
+        if origin >= 0 and origin % 3 == 0 and origin % stride + len(masks[0]) * 3 <= stride:
+            x, y = (origin % stride) // 3, origin // stride
+            if y + 16 <= height and all(
+                    (rgb[origin + rr * 2 * stride + cc * 3:origin + rr * 2 * stride + cc * 3 + 3] == fg) == ink
+                    for rr, mask in enumerate(masks) for cc, ink in enumerate(mask)
+                ):
+                return x, y
+        offset = rgb.find(key, offset + 1)
     return None
 
 
@@ -49,7 +62,7 @@ def glyph_run_origin(frame, char):
     return glyph_text_origin(frame, char * 18)
 
 
-def run(iso, seed, graphical, temp, clock=False):
+def run(iso, seed, graphical, temp, clock=False, tabs=False):
     disk, serial, qmp, dump = (temp / n for n in ("scratch.img", "serial.log", "qmp.sock", "screen"))
     shutil.copyfile(seed, disk)
     output = temp / "scroll.txt"
@@ -102,7 +115,7 @@ def run(iso, seed, graphical, temp, clock=False):
 
                     def type_text(value):
                         for c in value:
-                            key({" ": "spc", ".": "dot", "/": "slash"}.get(c, c))
+                            key({" ": "spc", ".": "dot", "/": "slash", "-": "minus"}.get(c, c))
 
                     def shot():
                         q("screendump", filename=str(dump))
@@ -142,6 +155,82 @@ def run(iso, seed, graphical, temp, clock=False):
                         q("quit")
                         vm.wait(timeout=8)
                         print("Desktop Clock: PASS (installed launcher displays RTC date in protected mode)")
+                        return
+                    if tabs:
+                        accent = bytes.fromhex("5eead4")
+                        def tab_origin():
+                            w, h, rgb = shot()
+                            offset = rgb.find(accent * 115)
+                            return (offset // 3 % w, offset // 3 // w) if offset >= 0 else None
+
+                        x, y = wait(tab_origin, "first terminal tab")
+                        def click(cx, cy):
+                            w, h, _ = shot()
+                            q("input-send-event", events=[
+                                {"type": "abs", "data": {"axis": "x", "value": round(cx * 32767 / (w - 1))}},
+                                {"type": "abs", "data": {"axis": "y", "value": round(cy * 32767 / (h - 1))}}])
+                            time.sleep(0.15)
+                            for down in (True, False):
+                                q("input-send-event", events=[
+                                    {"type": "btn", "data": {"button": "left", "down": down}}])
+                                time.sleep(0.18)
+                            q("input-send-event", events=[
+                                {"type": "abs", "data": {"axis": "x", "value": 0}},
+                                {"type": "abs", "data": {"axis": "y", "value": 0}}])
+                            time.sleep(0.18)
+
+                        def command(line):
+                            type_text(line)
+                            key("ret")
+                            time.sleep(0.35)
+
+                        def text_visible(label):
+                            return glyph_text_origin(shot(), label)
+
+                        command("cd /home/examples")
+                        command("pwd")
+                        wait(lambda: text_visible("home/examples"), "first tab cwd")
+                        command("echo firstonly")
+                        wait(lambda: text_visible("firstonly"), "first tab output")
+                        command("top -n 8 -d 10")
+                        wait(lambda: text_visible("sample 1"), "first tab started top")
+                        click(x + 126, y - 10)
+                        wait(lambda: (pos := tab_origin()) and pos[0] == x + 116, "second tab selected")
+                        command("echo secondonly")
+                        wait(lambda: text_visible("secondonly"), "independent second shell runs")
+                        assert not text_visible("firstonly")
+                        command("cd /etc")
+                        command("pwd")
+                        wait(lambda: text_visible("/etc"), "second tab cwd")
+                        assert not text_visible("home/examples")
+                        click(x + 15, y - 10)
+                        wait(lambda: (pos := tab_origin()) and pos[0] == x, "first tab selected again")
+                        wait(lambda: text_visible("sample 8"), "background first tab finished top")
+                        assert not text_visible("secondonly")
+                        command("pwd")
+                        wait(lambda: text_visible("home/examples"), "first tab kept its directory")
+                        assert not text_visible("/etc")
+
+                        click(x + 219, y - 10)
+                        assert tab_origin() == (x, y)
+                        click(x + 126, y - 10)
+                        wait(lambda: (pos := tab_origin()) and pos[0] == x + 116, "closed slot can reopen")
+                        command("echo clean")
+                        wait(lambda: text_visible("clean"), "reopened shell accepts input")
+                        assert not text_visible("secondonly")
+
+                        # Sample an untouched point in the terminal margin,
+                        # then minimize the window and sample its actual underlay.
+                        xx, yy = x + 646, y + 34
+                        front = pixel(shot(), xx, yy)
+                        click(x + 604, y - 30)
+                        wait(lambda: tab_origin() is None, "minimize translucent window")
+                        under = pixel(shot(), xx, yy)
+                        expected = bytes((t * 224 + b * 31 + 127) // 255 for t, b in zip(BG, under))
+                        assert front == expected and front != under and front != BG, (front, under, expected)
+                        q("quit")
+                        vm.wait(timeout=8)
+                        print("Terminal tabs: PASS (independent cwd, output, running jobs, close/reopen and alpha blend)")
                         return
                     type_text("cat /home/examples/scroll.txt")
                     key("ret")
@@ -217,7 +306,7 @@ def run(iso, seed, graphical, temp, clock=False):
                         wait(lambda: pixel(shot(), track_x, top + 18) == dragging,
                              "drag remains captured outside the gutter")
                         press(False)
-                        wait(lambda: bar_pixel() == BG, "bar hides when dragging ends outside")
+                        wait(lambda: bar_pixel() not in (track, thumb, dragging), "bar hides when dragging ends outside")
                         move(track_x - 8, top + 90)
                         ty = wait(thumb_y, "scrollbar thumb at the top")
                         move(track_x, ty)
@@ -235,6 +324,8 @@ def run(iso, seed, graphical, temp, clock=False):
                     q("quit")
                     vm.wait(timeout=8)
         except Exception:
+            if dump.is_file() and os.environ.get("KOS_TEST_DUMP"):
+                shutil.copyfile(dump, os.environ["KOS_TEST_DUMP"])
             print(log()[-9000:], file=sys.stderr)
             raise
         finally:
@@ -245,10 +336,11 @@ def run(iso, seed, graphical, temp, clock=False):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) not in (3, 4) or (len(sys.argv) == 4 and sys.argv[3] != "--clock"):
-        raise SystemExit("usage: shell_scrollback_test.py <iso> <seed> [--clock]")
+    if len(sys.argv) not in (3, 4) or (len(sys.argv) == 4 and sys.argv[3] not in ("--clock", "--tabs")):
+        raise SystemExit("usage: shell_scrollback_test.py <iso> <seed> [--clock|--tabs]")
     iso, seed = [Path(p).resolve(strict=True) for p in sys.argv[1:3]]
-    clock = len(sys.argv) == 4
-    for graphical in ((True,) if clock else (False, True)):
-        with tempfile.TemporaryDirectory(prefix="kos-scrollback-") as work:
-            run(iso, seed, graphical, Path(work), clock=clock)
+    clock = sys.argv[3:] == ["--clock"]
+    tabs = sys.argv[3:] == ["--tabs"]
+    for graphical in ((True,) if clock or tabs else (False, True)):
+        with tempfile.TemporaryDirectory(prefix="kos-terminal-") as work:
+            run(iso, seed, graphical, Path(work), clock=clock, tabs=tabs)

@@ -114,7 +114,7 @@ namespace kos {
         // Draw one window's frame (chrome). Rendering frame + content window
         // by window, back to front, keeps lower windows from painting over
         // the frames of the windows above them.
-        bool RenderWindowFrame(uint32_t windowId);
+        bool RenderWindowFrame(uint32_t windowId, uint8_t bodyOpacity = 255);
 
         // Hit-testing: returns topmost window under (x,y). onTitleBar=true when point is on the title bar area
     bool HitTest(int x, int y, uint32_t& outWindowId, bool& onTitleBar);

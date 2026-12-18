@@ -27,6 +27,7 @@ namespace kos {
             volatile bool prompt_redraw_requested; // terminal was cleared/reopened
             int32_t terminal;                      // graphical terminal it reads from / writes to (-1: any)
             volatile bool stop_requested;          // its window was closed
+            bool finished = false;
             volatile bool running_command;         // a command line is executing
             char cwd[128];                         // this shell's working directory
             // Command lines to run as if typed (e.g. a program started by the IDE)
@@ -72,6 +73,8 @@ namespace kos {
             bool QueueIsolatedKcc(const char* line, const char* working_dir);
             // True while a command runs: keys then belong to the program
             bool IsRunningCommand() const { return running_command; }
+            void MarkFinished() { __atomic_store_n(&finished, true, __ATOMIC_RELEASE); }
+            bool IsFinished() const { return __atomic_load_n(&finished, __ATOMIC_ACQUIRE); }
             
             // Status
             void GetStatus(uint32_t* total_commands, uint32_t* active_threads) const;
@@ -95,6 +98,7 @@ namespace kos {
             ThreadedShell* ShellForWindow(uint32_t winId);
             // Stop the shell of term (its window is gone)
             void StopShellForTerminal(int32_t term);
+            void ReapClosedTerminals();
         }
 
     } // namespace console

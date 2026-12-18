@@ -303,6 +303,7 @@ On the login screen press <kbd>Tab</kbd> to move to the password field and <kbd>
 - The launcher opens an entry with a click, or with the arrows (or its first letter) and <kbd>Enter</kbd>; <kbd>Esc</kbd> or a click outside closes it. Entries come from `/usr/share/desktop/*.desktop` ([desktop apps](kernel/docs/desktop_apps.md)).
 - Right-click the empty desktop for a menu with Terminal, Files, IDE and Applications; right-click a file in the file browser to open, edit, copy, paste, rename or delete it.
 - The terminal starts minimized: click **Shell** in the taskbar.
+- In a graphical terminal, click **+** to open a tab, a tab to switch, or **x** to close it. Up to four tabs share a window but each keeps its own shell thread, directory, input, and scrollback. Only the background is translucent. The text console is unchanged.
 - Every terminal runs its own programs: start `top` in one and keep working in another. Keys go only to the program of the terminal you type in.
 - The **Process Monitor** shows every thread with its CPU, core, time, stack and disk I/O; select one to end, stop, resume it or change its priority.
 - Programs started from different terminals run on different cores: start `cube3d` in three terminals (<kbd>+</kbd>) with 4 CPUs and the Process Monitor shows them on CPUs 1, 2 and 3 while CPU 0 keeps the desktop.

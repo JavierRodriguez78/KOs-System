@@ -33,6 +33,8 @@
 #include <ui/gpu_scene.hpp>
 #include <ui/gpu_triangle.hpp>
 
+extern "C" void sys_flush_keys();
+
 using namespace kos::console;
 using namespace kos::process;
 using namespace kos::lib;
@@ -114,7 +116,7 @@ bool ThreadedShell::Initialize() {
 }
 
 void ThreadedShell::Start() {
-    if (!g_thread_manager) return;
+    if (!g_thread_manager || stop_requested) return;
     
     // Get current thread as shell thread
     if (g_scheduler) {
@@ -123,7 +125,12 @@ void ThreadedShell::Start() {
     }
 #ifndef KOS_BUILD_APPS
     // Everything this thread prints goes to its own terminal window.
-    if (terminal >= 0) kos::gfx::Terminal::BindThread(shell_thread_id, terminal);
+    if (terminal >= 0) {
+        if (!kos::gfx::Terminal::WindowOf(terminal)) return;
+        kos::gfx::Terminal::BindThread(shell_thread_id, terminal);
+        // A newly allocated tab must not inherit buffered keys from a closed one.
+        sys_flush_keys();
+    }
 #endif
 
     // Working directory starts at the filesystem root
@@ -1104,12 +1111,12 @@ namespace kos::console::ThreadedShellAPI {
     // Shells of the graphical terminals (slot 0 is g_threaded_shell's)
     static ThreadedShell* s_shells[kos::gfx::Terminal::kMaxTerminals];
     static ThreadedShell* volatile s_pending = nullptr;
+    static ThreadedShell* s_retired[kos::gfx::Terminal::kMaxTerminals];
 
     static void extra_shell_entry() {
         ThreadedShell* sh = s_pending;
         s_pending = nullptr;
-        if (sh) sh->Start();
-        // Window closed: the thread ends here (the shell object is kept for reuse).
+        if (sh) { sh->Start(); sh->MarkFinished(); }
     }
 
     bool SpawnShellForTerminal(int32_t term) {
@@ -1148,12 +1155,31 @@ namespace kos::console::ThreadedShellAPI {
         ThreadedShell* sh = s_shells[term];
         s_shells[term] = nullptr;
         if (!sh) return;
+#ifndef KOS_BUILD_APPS
+        const auto window = kos::gfx::Terminal::WindowOf(term);
+        kos::gfx::Terminal::DetachTab(term);
+        s_retired[term] = sh;
+        if (window && g_scheduler) g_scheduler->RouteUserKey(term, window, 3);
+#endif
         sh->RequestStop();
         if (g_threaded_shell == sh) {                    // promote another open shell
             g_threaded_shell = nullptr;
             for (int i = 0; i < kos::gfx::Terminal::kMaxTerminals; ++i)
                 if (s_shells[i]) { g_threaded_shell = s_shells[i]; break; }
         }
+    }
+
+    void ReapClosedTerminals() {
+#ifndef KOS_BUILD_APPS
+        for (int32_t term = 0; term < kos::gfx::Terminal::kMaxTerminals; ++term) {
+            auto* sh = s_retired[term];
+            if (sh && sh->IsFinished()) {
+                s_retired[term] = nullptr;
+                kos::gfx::Terminal::Destroy(term);
+                delete sh;
+            }
+        }
+#endif
     }
 
     void ShowShellStatus() {

@@ -978,6 +978,10 @@ add_custom_target(ring3-user-io-test
     USES_TERMINAL
     VERBATIM)
 
+add_custom_target(terminal-tabs-test
+    COMMAND python3 "${KOS_ROOT_DIR}/../tools/shell_scrollback_test.py" "${ISO_OUT}" "${KOS_SEED}" --tabs
+    DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+
 add_custom_target(shell-scrollback-test
     COMMAND python3 "${KOS_ROOT_DIR}/../tools/shell_scrollback_test.py" "${ISO_OUT}" "${KOS_SEED}"
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
