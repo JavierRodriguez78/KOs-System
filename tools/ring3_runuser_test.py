@@ -16,7 +16,7 @@ sys.dont_write_bytecode = True
 from context_menu_test import wait
 
 
-def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, fresh_home=False, mutate=False, system=False, monitor=False, memory=False, fpu=False, smpbench=False, hardware=False):
+def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, fresh_home=False, mutate=False, system=False, monitor=False, memory=False, fpu=False, smpbench=False, hardware=False, ping=False):
     with tempfile.TemporaryDirectory(prefix="kos-runuser-") as directory:
         work = Path(directory)
         disk, serial, qmp, dump = (work / name for name in ("disk.img", "serial.log", "qmp.sock", "vga.bin"))
@@ -225,6 +225,27 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
                             visible("top: stopped")
                             command("top.elf")
                             visible("Ring 0 programs are disabled")
+                        if ping:
+                            command("ping -c 1 127.0.0.1")
+                            visible("Reply from 127.0.0.1")
+                            visible("1 probes, 1 replies")
+                            command("ping -c 0 127.0.0.1")
+                            visible("Numeric IPv4 only; press q to stop.")
+                            command("ping 224.0.0.1")
+                            visible("ping: invalid unicast destination")
+                            command("ping -c 2 10.0.2.2")
+                            if adapter:
+                                visible("Reply from 10.0.2.2")
+                                visible("2 probes, 2 replies")
+                                command("ping -c 1 10.0.2.250")
+                                visible("1 probes, 0 replies")
+                                failure_text = screen().rsplit("ping -c 1 10.0.2.250", 1)[-1]
+                                assert "Destination unreachable" in failure_text or "Request timed out" in failure_text
+                            else:
+                                visible("ping: network unavailable")
+                            command("ping.elf")
+                            wait(lambda: "Ring 0 programs are disabled" in screen().rsplit("ping.elf", 1)[-1],
+                                 "protected mode refuses legacy ping ELF")
                         if hardware:
                             command("lscpu")
                             visible(f"\nCPUs online: {cpus}\n")
@@ -455,23 +476,26 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
               + (", x87 state across scheduled sleeps" if fpu else "")
               + (", private page-crossing memory checks" if memory else "")
               + (", monitor snapshots and keyboard exit" if monitor else "")
+              + (", scoped ICMP echo with " + ("e1000" if adapter else "no NIC") if ping else "")
               + (", CPU and cached PCI inventory" if hardware else "")
               + (", read-only network with " + ("e1000" if adapter else "no NIC") if net else "")
               + ")")
 
 
 if __name__ == "__main__":
-    if len(sys.argv) not in (3, 4, 5) or (len(sys.argv) == 4 and sys.argv[3] not in ("--io", "--net", "--fresh-home", "--mutate", "--system", "--monitor", "--memtest", "--fputest", "--smpbench", "--hardware")) or (
+    if len(sys.argv) not in (3, 4, 5) or (len(sys.argv) == 4 and sys.argv[3] not in ("--io", "--net", "--fresh-home", "--mutate", "--system", "--monitor", "--memtest", "--fputest", "--smpbench", "--hardware", "--ping")) or (
             len(sys.argv) == 5 and sys.argv[3] != "--policy"):
-        raise SystemExit("usage: ring3_runuser_test.py <iso> <seed> [--io|--net|--fresh-home|--mutate|--system|--monitor|--memtest|--fputest|--smpbench|--hardware|--policy <elf>]")
+        raise SystemExit("usage: ring3_runuser_test.py <iso> <seed> [--io|--net|--fresh-home|--mutate|--system|--monitor|--memtest|--fputest|--smpbench|--hardware|--ping|--policy <elf>]")
     iso, seed = [Path(p).resolve(strict=True) for p in sys.argv[1:3]]
     mode = sys.argv[3] if len(sys.argv) > 3 else ""
     elf = Path(sys.argv[4]).resolve(strict=True) if mode == "--policy" else None
     cpus = [int(os.environ["KOS_QEMU_CPUS"])] if "KOS_QEMU_CPUS" in os.environ else [1, 4]
     for cpu in cpus:
-        run(iso, seed, cpu, io=mode == "--io", net=mode == "--net", adapter=mode in ("--net", "--hardware"), isolated_elf=elf,
+        run(iso, seed, cpu, io=mode == "--io", net=mode == "--net", adapter=mode in ("--net", "--hardware", "--ping"), isolated_elf=elf,
             fresh_home=mode == "--fresh-home", mutate=mode in ("--io", "--mutate"),
             system=mode in ("--system", "--policy"), monitor=mode == "--monitor", memory=mode == "--memtest", fpu=mode == "--fputest", smpbench=mode == "--smpbench",
-            hardware=mode == "--hardware")
+            hardware=mode == "--hardware", ping=mode == "--ping")
     if mode == "--net" and 1 in cpus:
         run(iso, seed, 1, net=True, adapter=False)
+    if mode == "--ping" and 1 in cpus:
+        run(iso, seed, 1, ping=True, adapter=False)

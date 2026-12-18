@@ -69,7 +69,7 @@ namespace kos {
             struct UserCompletion {
                 uint32_t parent = 0, child = 0;
                 bool faulted = false, exited = false, cancelled = false, reaped = false, console = false;
-                uint8_t exit_code = 0, exit_cpu = 0;
+                uint8_t exit_code = 0, exit_cpu = 0, ping_started = 0;
                 uint32_t output_size = 0, exit_ticks = 0;
                 char output[kUserConsoleCapacity]{};
                 UserFaultStatus fault{};
@@ -180,6 +180,7 @@ namespace kos {
                                UserOutputSink sink = nullptr, void* sink_ctx = nullptr);
             bool GetUserBuildTarget(char (&target)[KOS_SC_CWD_CAPACITY], uint32_t& uid);
             bool GetCurrentUserProcessInfo(kos_user_process_info_t& info);
+            uint32_t ClaimUserPing(bool start);
             int32_t CancelUserWithGrant(uint32_t pid);
             uint32_t SnapshotUserProcesses(kos_proc_t* output, uint32_t capacity);
             int32_t ControlUserProcess(uint32_t tid, bool has_credential, uint32_t uid, int32_t operation);
