@@ -960,6 +960,7 @@ int32_t kos::sys::RunIsolatedCommand(int32_t argc, const int8_t* const* argv,
          is_monitor_applet(argv[0]) ||
          kos::lib::String::strcmp(argv[0], "date") == 0 ||
          kos::lib::String::strcmp(argv[0], "free") == 0 ||
+         kos::lib::String::strcmp(argv[0], "memtest") == 0 ||
          kos::lib::String::strcmp(argv[0], "pwd") == 0 ||
          kos::lib::String::strcmp(argv[0], "ifconfig") == 0 || is_file_applet(argv[0])))
         return run_isolated_program(false, true, argc, argv, out, capacity, code, true);

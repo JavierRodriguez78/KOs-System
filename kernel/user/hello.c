@@ -616,6 +616,8 @@ static int rm_command(int argc, char** argv) {
     return failed;
 }
 
+int kos_user_memtest(int argc, char** argv);
+
 int main(int argc, char** argv) {
     uint16_t cs;
     __asm__ volatile ("movw %%cs, %0" : "=r"(cs));
@@ -623,6 +625,7 @@ int main(int argc, char** argv) {
     if (argc > 0 && (eq(argv[0], "top") || eq(argv[0], "process_monitor_app")))
         return top_command(argc, argv);
     if (argc > 0 && eq(argv[0], "date")) return date_command(argc, argv);
+    if (argc > 0 && eq(argv[0], "memtest")) return kos_user_memtest(argc, argv);
     if (argc > 0 && eq(argv[0], "free")) return free_command(argc, argv);
     if (argc > 0 && eq(argv[0], "echo")) return echo(argc, argv);
     if (argc > 0 && eq(argv[0], "pwd")) return pwd(argc, argv);
