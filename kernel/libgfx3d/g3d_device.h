@@ -62,13 +62,19 @@ typedef struct g3d_device_status {
    vertex_count) or consecutive vertices (indices NULL, index_count 0). */
 typedef struct g3d_device_draw {
     const kos_g3d_mat4_t*    mvp;   /* projection * view * model */
-    uint32_t                 cull;  /* KOS_G3D_CULL_* */
+    uint32_t                 cull;  /* KOS_G3D_CULL_*, | G3D_DRAW_MODULATE */
     const kos_g3d_texture_t* texture;   /* NULL: vertex colours */
     const kos_g3d_vertex_t*  vertices;
     uint32_t                 vertex_count;
     const uint16_t*          indices;
     uint32_t                 index_count;
 } g3d_device_draw_t;
+
+/* In g3d_device_draw_t.cull: the texture is tinted by the vertex colours
+   (KOS_G3D_TEXTURE_MODULATE). Sent only to a device with
+   KOS_G3D_CAP_MODULATE; older programs never set it. */
+#define G3D_DRAW_MODULATE 0x100u
+#define G3D_DRAW_CULL     0xFFu
 
 /* A program calls these in the kernel, through the pointer. */
 typedef struct g3d_device {

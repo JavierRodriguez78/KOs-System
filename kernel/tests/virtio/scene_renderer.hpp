@@ -4,7 +4,8 @@
 //
 // It keeps objects and state per context, refuses malformed commands, and
 // draws nothing when something is missing. What a shader does is told from
-// its text: a TEX instruction, how the color is interpolated.
+// its text: a TEX instruction, a MUL after it (the texel times the color),
+// how the color is interpolated.
 
 #ifndef KOS_TESTS_SCENE_RENDERER_HPP
 #define KOS_TESTS_SCENE_RENDERER_HPP
@@ -35,6 +36,7 @@ struct SceneRenderer {
     // Faults
     bool no_depth_test = false, depth_reversed = false, no_cull = false, cull_swapped = false, affine = false;
     bool linear_filter = false, clamp = false, swap_uv = false, swap_rb = false, no_texture = false;
+    bool no_tint = false;                       // MUL ignored: textures as they are
     bool ignore_constants = false, no_clear_depth = false, shift_x = false, color_perspective = false, skip_last = false;
 
     explicit SceneRenderer(FakeGpu& g) : gpu(g) {
@@ -142,6 +144,7 @@ struct SceneRenderer {
             s.constants.size() != 16 || p[2] != 4 || p[3] || p[4] != 1 || p[1] % 3) { ++dropped; return; }
         const std::string& fs = s.objects[s.shader[1]].text;
         const bool tex = fs.find("TEX ") != std::string::npos;
+        const bool tint = tex && fs.find("MUL ") != std::string::npos && !no_tint;
         FakeGpu::Res* tx = nullptr;
         if (tex) {
             if (!s.sampler || !s.objects.count(s.view)) { ++dropped; return; }
@@ -197,11 +200,11 @@ struct SceneRenderer {
                 v.sy = v.y / v.w * s.vp[1] + s.vp[4];
                 v.sz = v.z / v.w * s.vp[2] + s.vp[5];
             }
-            for (size_t i = 1; i + 1 < poly.size(); ++i) Fill(s, *t, zb, tx, poly[0], poly[i], poly[i + 1], rs, dsa, noperspective);
+            for (size_t i = 1; i + 1 < poly.size(); ++i) Fill(s, *t, zb, tx, poly[0], poly[i], poly[i + 1], rs, dsa, noperspective, tint);
         }
     }
     void Fill(State&, FakeGpu::Res& t, FakeGpu::Res* zb, FakeGpu::Res* tx, const V& a, const V& b, const V& c,
-              uint32_t rs, uint32_t dsa, bool noperspective) {
+              uint32_t rs, uint32_t dsa, bool noperspective, bool tint) {
         const V* v[3] = { &a, &b, &c };
         const double area = (b.sx - a.sx) * (c.sy - a.sy) - (b.sy - a.sy) * (c.sx - a.sx);
         if (area == 0) return;
@@ -248,6 +251,10 @@ struct SceneRenderer {
                     const double fu = u - .5 - std::floor(u - .5), fv = vv - .5 - std::floor(vv - .5);
                     out[ch] = (1 - fv) * ((1 - fu) * texel(u - .5, vv - .5, ch) + fu * texel(u + .5, vv - .5, ch)) +
                               fv * ((1 - fu) * texel(u - .5, vv + .5, ch) + fu * texel(u + .5, vv + .5, ch));
+                }
+                if (tint) {
+                    const double* m = noperspective ? w : q;
+                    for (int ch = 0; ch < 3; ++ch) out[ch] *= m[0] * a.c[ch] + m[1] * b.c[ch] + m[2] * c.c[ch];
                 }
             } else {
                 const double* m = noperspective ? w : q;

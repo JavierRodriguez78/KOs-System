@@ -5,8 +5,9 @@
  * camera. Tilted faces are compared with a reference in doubles: the ray
  * through each pixel centre hits the triangle's plane in view space, the
  * barycentric weights of that point give (u, v), and the texel follows.
- * A pixel may differ only when the exact coordinate is within rounding of
- * a texel boundary.
+ * A pixel may differ only when the exact coordinate is within rounding, or
+ * 2^-G3D_SPAN_ERR_SHIFT of a pixel along the row (1/8: the most the
+ * rasterizer's linear stretches move the texture), of a texel boundary.
  *
  * Set G3D_TEST_PPM=dir to also write the images as .ppm files. */
 
@@ -188,10 +189,14 @@ static void compare_triangle(Scene* s, const kos_g3d_vertex_t* tri, const kos_g3
         for (uint32_t x = 0; x < W; ++x) {
             const uint32_t got = px(s, x, y);
             if (got == BG) continue;
-            double uv[2][3];                     /* u, v at the centre and one pixel right/down */
+            /* u, v at the centre, one pixel right, one down, and 1/8 of a
+               pixel left and right (how far the rasterizer's linear
+               stretches may move the texture along the row, see raster.c) */
+            const double shift = 1.0 / (1 << G3D_SPAN_ERR_SHIFT);
+            double uv[2][5];
             int ok = 1;
-            for (int k = 0; k < 3 && ok; ++k) {
-                const double fx = x + 0.5 + (k == 1), fy = y + 0.5 + (k == 2);
+            for (int k = 0; k < 5 && ok; ++k) {
+                const double fx = x + 0.5 + (k == 1) - (k == 3) * shift + (k == 4) * shift, fy = y + 0.5 + (k == 2);
                 const double dir[3] = { ((fx / W) * 2 - 1) / D(c->projection.m[0]), (1 - (fy / H) * 2) / D(c->projection.m[5]), -1 };
                 const double den = n[0] * dir[0] + n[1] * dir[1] + n[2] * dir[2];
                 if (fabs(den) < 1e-12) { ok = 0; break; }
@@ -219,8 +224,10 @@ static void compare_triangle(Scene* s, const kos_g3d_vertex_t* tri, const kos_g3
                 const double tcoord = uv[a][0] * size[a];
                 const double slope = fabs(uv[a][1] - uv[a][0]) * size[a] + fabs(uv[a][2] - uv[a][0]) * size[a];
                 const double frac = tcoord - floor(tcoord);
-                const double tol = 0.002 + slope / 64;                 /* texels */
+                const double tol = 0.002 + slope / 64;                 /* rounding, texels */
                 if (frac < tol || frac > 1 - tol) near = 1;
+                /* A texel boundary within 1/8 of a pixel along the row */
+                if (floor(uv[a][3] * size[a]) != floor(uv[a][4] * size[a])) near = 1;
                 want_t[a] = (uint32_t)((int64_t)floor(tcoord) & (int64_t)(size[a] - 1));
             }
             /* Affine mapping, for the record */
@@ -361,6 +368,124 @@ static void test_invalid_and_untextured(void) {
           kos_g3d_draw_triangles(&s.ctx, h, 3) == KOS_GFX_OK && s.ctx.stats_pixels > 0);
 }
 
+/* ------------------------------------------------------------- tinting */
+
+/* round(t * c / 255), the rule of KOS_G3D_TEXTURE_MODULATE, per channel */
+static uint32_t tint(uint32_t texel_rgb, uint32_t colour) {
+    uint32_t out = 0;
+    for (int sh = 0; sh <= 16; sh += 8) {
+        const uint32_t t = (texel_rgb >> sh) & 255u, c = (colour >> sh) & 255u;
+        out |= (uint32_t)floor(t * c / 255.0 + 0.5) << sh;
+    }
+    return out;
+}
+
+/* Draw `n` triangles into `s` (64x48, camera set by the caller) with a
+   texture or none, in a texture mode, and copy the picture to `out` */
+static void draw_into(Scene* s, const kos_g3d_vertex_t* v, int n, const kos_g3d_texture_t* tex, uint32_t mode,
+                      uint32_t* out) {
+    kos_g3d_clear(&s->ctx, KOS_G3D_CLEAR_COLOR | KOS_G3D_CLEAR_DEPTH, BG);
+    kos_g3d_set_texture(&s->ctx, tex);
+    kos_g3d_set_texture_mode(&s->ctx, mode);
+    kos_g3d_draw_triangles(&s->ctx, v, (uint32_t)n * 3u);
+    memcpy(out, s->color, sizeof(uint32_t) * s->t.width * s->t.height);
+}
+
+static void test_modulate(void) {
+    static Scene s;
+    static uint32_t plain[MAXW * MAXH], tinted[MAXW * MAXH], coloured[MAXW * MAXH];
+    kos_g3d_texture_t t8 = make_texture(8, 8);
+
+    /* One colour over the whole square: every pixel is its texel times it */
+    static const uint32_t colours[] = { 0xFFFFFF, 0x000000, 0x808080, 0x10C0F7, 0x017F80, 0xFF0000 };
+    int exact = 1, white_same = 1;
+    for (size_t c = 0; c < sizeof colours / sizeof colours[0]; ++c) {
+        kos_g3d_vertex_t q[6];
+        square(q, -2, 0, 0, 1, 1);
+        for (int i = 0; i < 6; ++i) q[i].color = colours[c];
+        scene_init(&s, 64, 64);
+        draw_into(&s, q, 2, &t8, KOS_G3D_TEXTURE_REPLACE, plain);
+        draw_into(&s, q, 2, &t8, KOS_G3D_TEXTURE_MODULATE, tinted);
+        for (uint32_t i = 0; i < 64 * 64; ++i) {
+            const uint32_t want = plain[i] == BG ? BG : tint(plain[i], colours[c]);
+            if (tinted[i] != want) {
+                if (exact) printf("     colour %06x: pixel %u = %06x, want %06x\n", colours[c], i, tinted[i], want);
+                exact = 0;
+            }
+            if (colours[c] == 0xFFFFFF && tinted[i] != plain[i]) white_same = 0;
+        }
+    }
+    CHECK("modulate, one colour: every pixel is round(texel * colour / 255), 6 colours", exact);
+    CHECK("modulate with white: the same picture as replace", white_same);
+
+    /* A white texture under colours that vary: the same pixels as the same
+       triangles without a texture, at an angle and crossing the near plane */
+    static uint32_t white[8 * 8];
+    for (int i = 0; i < 64; ++i) white[i] = 0x00FFFFFFu;
+    const kos_g3d_texture_t tw = { white, 8, 8, 32 };
+    int gouraud_same = 1, combined = 1, random_drawn = 0;
+    for (int i = 0; i < 200; ++i) {
+        scene_init(&s, 64, 48);
+        set_camera(&s, RND(-2, 2), RND(-2, 2), RND(0, 3), RND(-2, 2), RND(-2, 2), RND(-8, -4));
+        kos_g3d_vertex_t t[6];
+        for (int k = 0; k < 6; ++k) {
+            t[k] = VT(RND(-6, 6), RND(-6, 6), RND(-14, 2), RND(-4, 4), RND(-4, 4));
+            t[k].color = ((uint32_t)RND(0, 255.99) << 16) | ((uint32_t)RND(0, 255.99) << 8) | (uint32_t)RND(0, 255.99);
+        }
+        draw_into(&s, t, 2, NULL, KOS_G3D_TEXTURE_MODULATE, coloured);
+        draw_into(&s, t, 2, &tw, KOS_G3D_TEXTURE_MODULATE, tinted);
+        for (uint32_t p = 0; p < 64 * 48; ++p) {
+            if (coloured[p] != BG) ++random_drawn;
+            if (tinted[p] != coloured[p]) {
+                if (gouraud_same) printf("     white texture, triangles %d: pixel %u = %06x, untextured %06x\n", i, p,
+                                         tinted[p], coloured[p]);
+                gouraud_same = 0;
+            }
+        }
+        /* The checkerboard under the same colours: texel (replace) times
+           colour (untextured), pixel for pixel */
+        draw_into(&s, t, 2, &t8, KOS_G3D_TEXTURE_REPLACE, plain);
+        draw_into(&s, t, 2, &t8, KOS_G3D_TEXTURE_MODULATE, tinted);
+        for (uint32_t p = 0; p < 64 * 48; ++p) {
+            const uint32_t want = plain[p] == BG ? BG : tint(plain[p], coloured[p]);
+            if (tinted[p] != want) {
+                if (combined) printf("     texture, triangles %d: pixel %u = %06x, want %06x\n", i, p, tinted[p], want);
+                combined = 0;
+            }
+        }
+    }
+    CHECK("modulate, a white texture: the very pixels of untextured triangles (200 random pairs)",
+          gouraud_same && random_drawn > 20000);
+    CHECK("modulate, a texture under varying colours: texel times interpolated colour, pixel for pixel", combined);
+
+    /* The setting: kept by culling and the other way round, bad ones refused */
+    scene_init(&s, 64, 64);
+    kos_g3d_context_t blank;
+    memset(&blank, 0, sizeof blank);
+    const int api = kos_g3d_set_texture_mode(&blank, KOS_G3D_TEXTURE_MODULATE) == KOS_GFX_E_INVALID &&
+                    kos_g3d_set_texture_mode(&s.ctx, KOS_G3D_TEXTURE_MODULATE) == KOS_GFX_OK &&
+                    kos_g3d_set_texture_mode(&s.ctx, 2) == KOS_GFX_E_UNSUPPORTED &&
+                    kos_g3d_set_cull(&s.ctx, KOS_G3D_CULL_FRONT) == KOS_GFX_OK &&
+                    (s.ctx.cull & G3D_STATE_MODULATE) && (s.ctx.cull & G3D_CULL_MASK) == KOS_G3D_CULL_FRONT &&
+                    kos_g3d_set_texture_mode(&s.ctx, KOS_G3D_TEXTURE_REPLACE) == KOS_GFX_OK &&
+                    s.ctx.cull == KOS_G3D_CULL_FRONT;
+    CHECK("set_texture_mode: refused without init and for an unknown mode; culling and mode kept apart", api);
+    kos_g3d_context_t fresh;
+    memset(&fresh, 0xA5, sizeof fresh);
+    kos_g3d_init(&fresh, &s.t, s.depth, sizeof s.depth);
+    CHECK("a new context starts in KOS_G3D_TEXTURE_REPLACE, culling back faces", fresh.cull == KOS_G3D_CULL_BACK);
+
+    /* Untextured triangles are the same in both modes */
+    kos_g3d_vertex_t q[6];
+    square(q, -2, 0, 0, 1, 1);
+    q[0].color = 0xFF0000; q[1].color = 0x00FF00; q[2].color = 0x0000FF;
+    scene_init(&s, 64, 64);
+    draw_into(&s, q, 2, NULL, KOS_G3D_TEXTURE_REPLACE, plain);
+    draw_into(&s, q, 2, NULL, KOS_G3D_TEXTURE_MODULATE, tinted);
+    CHECK("untextured triangles: the same in both modes", memcmp(plain, tinted, 64 * 64 * 4) == 0);
+    save_ppm(&s, "tex_modulate");
+}
+
 static void test_golden(void) {
     static Scene s;
     /* An 8x8 checkerboard with texel (0, 0) red, to see each face's orientation */
@@ -406,6 +531,7 @@ int main(void) {
     test_exact();
     test_perspective();
     test_invalid_and_untextured();
+    test_modulate();
     test_golden();
     printf("gfx3d texture tests: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

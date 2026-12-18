@@ -14,7 +14,7 @@ static void test_scene() {
     EXPECT(SceneTest(t.g3d, g_work.data(), &r));
     std::printf("  same %u, moved %u, wrong %u, drawn %u (%s%s)\n", r.same, r.moved, r.wrong, r.drawn,
                 Gpu3dResultName(r.result), r.step ? r.step : "");
-    EXPECT(r.draws == 3 && t.r.draws == 3 && t.r.dropped == 0 && t.r.bad == 0);
+    EXPECT(r.draws == 4 && t.r.draws == 4 && t.r.dropped == 0 && t.r.bad == 0);
     EXPECT(r.same + r.moved + r.wrong == SceneCheck::kWidth * SceneCheck::kHeight);
     EXPECT(t.Clean() && t.gpu.protocol_errors == 0);
     t.mem.scattered = true;
@@ -52,6 +52,7 @@ static void test_wrong() {
         { "no texture", &SceneRenderer::no_texture }, { "no matrix", &SceneRenderer::ignore_constants },
         { "depth not cleared", &SceneRenderer::no_clear_depth }, { "a pixel to the right", &SceneRenderer::shift_x },
         { "color in perspective", &SceneRenderer::color_perspective }, { "a triangle short", &SceneRenderer::skip_last },
+        { "texture not tinted", &SceneRenderer::no_tint },
     };
     for (const Fault& f : faults) {
         SceneRig t;

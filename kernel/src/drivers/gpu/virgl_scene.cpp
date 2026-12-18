@@ -11,7 +11,7 @@ namespace {
 // Handles of the objects in the context
 enum : uint32_t {
     kBlend = 1, kDsa, kVs, kFsColor, kFsTexture, kElements, kSampler, kColorSurface, kDepthSurface,
-    kSecondSurface,
+    kSecondSurface, kFsModulate,
     kRaster,                                    // + KOS_G3D_CULL_*: three of them
     kView = kRaster + 3,                        // + texture slot
 };
@@ -48,6 +48,19 @@ const char kTextureShader[] =
     "DCL SVIEW[0], 2D, FLOAT\n"
     "  0: TEX OUT[0], IN[0], SAMP[0], 2D\n"
     "  1: END\n";
+// KOS_G3D_TEXTURE_MODULATE: the texel times the color, interpolated on the
+// screen like gfx3d's (LINEAR), channel by channel
+const char kModulateShader[] =
+    "FRAG\n"
+    "DCL IN[0], GENERIC[0], PERSPECTIVE\n"
+    "DCL IN[1], GENERIC[1], LINEAR\n"
+    "DCL OUT[0], COLOR\n"
+    "DCL SAMP[0]\n"
+    "DCL SVIEW[0], 2D, FLOAT\n"
+    "DCL TEMP[0]\n"
+    "  0: TEX TEMP[0], IN[0], SAMP[0], 2D\n"
+    "  1: MUL OUT[0], TEMP[0], IN[1]\n"
+    "  2: END\n";
 
 constexpr uint32_t kVertexBytes = 24;           // x y z, u v: floats; r g b a: bytes
 constexpr uint32_t kVertexWords = kVertexBytes / 4;
@@ -95,6 +108,7 @@ Gpu3dResult Scene3d::Open(Gpu3d& gpu, uint32_t width, uint32_t height, bool with
         s.BindShader(kVs, virgl_cmd::SHADER_VERTEX);
         s.CreateShader(kFsColor, virgl_cmd::SHADER_FRAGMENT, kColorShader);
         s.CreateShader(kFsTexture, virgl_cmd::SHADER_FRAGMENT, kTextureShader);
+        s.CreateShader(kFsModulate, virgl_cmd::SHADER_FRAGMENT, kModulateShader);
         const CommandStream::VertexElement elements[3] = {
             { 0, virgl_hw::FORMAT_R32G32B32_FLOAT },
             { 12, virgl_hw::FORMAT_R32G32_FLOAT },
@@ -268,7 +282,7 @@ Gpu3dResult Scene3d::Draw(Gpu3d& gpu, const SceneDraw& d) {
         uint32_t buf[64];
         CommandStream s(buf, 64);
         s.Bind(virgl_cmd::OBJ_RASTERIZER, kRaster + d.cull);
-        s.BindShader(d.texture ? kFsTexture : kFsColor, virgl_cmd::SHADER_FRAGMENT);
+        s.BindShader(!d.texture ? kFsColor : d.modulate ? kFsModulate : kFsTexture, virgl_cmd::SHADER_FRAGMENT);
         if (d.texture) s.SetSamplerView(kView + slot);
         s.SetConstants(virgl_cmd::SHADER_VERTEX, matrix, 16);
         s.DrawTriangles(used_, n);
@@ -329,7 +343,14 @@ const kos_g3d_vertex_t kFloor[6] = {
     { fx(-250), fx(-110), fx(-250), F0, F0, 0 }, { fx(250), fx(-110), fx(170), F1, F1, 0 },
     { fx(250), fx(-110), fx(-250), F1, F0, 0 },
 };
-constexpr uint32_t kSceneDraws = 3;
+// Behind the cube, textured and tinted (KOS_G3D_TEXTURE_MODULATE): warm at
+// the top left, cool at the top right, grey at the bottom
+constexpr kos_fx W0 = fx(-230), W1 = fx(230), WB = fx(-110), WT = fx(150), WZ = fx(-220), T2 = 2 * I;
+const kos_g3d_vertex_t kWall[6] = {
+    { W0, WT, WZ, 0, 0, 0xFFA040 }, { W0, WB, WZ, 0, T2, 0x808080 }, { W1, WB, WZ, T2, T2, 0x606060 },
+    { W0, WT, WZ, 0, 0, 0xFFA040 }, { W1, WB, WZ, T2, T2, 0x606060 }, { W1, WT, WZ, T2, 0, 0x40C0FF },
+};
+constexpr uint32_t kSceneDraws = 4;
 
 // The scene's calls for an angle, the same for both renderers
 struct Calls {
@@ -359,6 +380,7 @@ struct Calls {
         draw[0] = { &mvp[1], KOS_G3D_CULL_BACK, &g_texture, kCube, 24, indices, 36 };
         draw[1] = { &mvp[0], KOS_G3D_CULL_NONE, nullptr, kBlade, 3, nullptr, 0 };
         draw[2] = { &mvp[0], KOS_G3D_CULL_BACK, &g_texture, kFloor, 6, nullptr, 0 };
+        draw[3] = { &mvp[0], KOS_G3D_CULL_BACK, &g_texture, kWall, 6, nullptr, 0, true };
     }
 };
 
@@ -403,6 +425,7 @@ void SceneCheck::DrawCpu(int32_t angle) {
         kos_g3d_set_model(&ctx, d.mvp);
         kos_g3d_set_cull(&ctx, d.cull);
         kos_g3d_set_texture(&ctx, d.texture);
+        kos_g3d_set_texture_mode(&ctx, d.modulate ? KOS_G3D_TEXTURE_MODULATE : KOS_G3D_TEXTURE_REPLACE);
         if (d.indices) kos_g3d_draw_indexed(&ctx, d.vertices, d.vertex_count, d.indices, d.index_count);
         else kos_g3d_draw_triangles(&ctx, d.vertices, d.vertex_count);
     }

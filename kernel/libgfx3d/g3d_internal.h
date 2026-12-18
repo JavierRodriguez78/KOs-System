@@ -49,6 +49,14 @@ enum {
    pixel then divides (u * q) by q with a 64 / 32-bit division whose
    quotient fits 32 bits. */
 #define G3D_Q_BITS   24
+
+/* Textured spans: between pixels where the texel coordinates are exact, they
+   are interpolated linearly as long as that moves the texture by at most
+   2^-G3D_SPAN_ERR_SHIFT of a pixel, 1/8 (about: see raster.c). Far fewer
+   divisions per pixel, and nothing visible. */
+#ifndef G3D_SPAN_ERR_SHIFT
+#define G3D_SPAN_ERR_SHIFT 3
+#endif
 #define G3D_TEX_SPAN 16384               /* texels a triangle may span (2^14) */
 
 /* A triangle corner on screen */
@@ -69,7 +77,14 @@ typedef struct g3d_raster_target {
     uint32_t  stride;                   /* bytes */
     uint32_t* depth;                    /* width * height values, or NULL: no depth test */
     const kos_g3d_texture_t* texture;   /* NULL: vertex colours; else corners need q, tu, tv */
+    uint32_t  modulate;                 /* texels times the vertex colours (KOS_G3D_TEXTURE_MODULATE) */
 } g3d_raster_target_t;
+
+/* kos_g3d_context_t.cull holds the culling mode (KOS_G3D_CULL_*) in its low
+   byte and G3D_STATE_MODULATE: the context keeps its size, which kcc
+   programs fix. The device gets the same word in g3d_device_draw_t.cull. */
+#define G3D_CULL_MASK      0xFFu          /* G3D_DRAW_CULL in g3d_device.h */
+#define G3D_STATE_MODULATE 0x100u         /* G3D_DRAW_MODULATE */
 
 /* Fill q, tu and tv of a projected polygon's corners for `tex` */
 void g3d_prepare_texture(g3d_rvert_t* p, uint32_t n, const kos_g3d_texture_t* tex);

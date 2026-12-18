@@ -46,7 +46,7 @@ void Query(g3d_device_status_t* out) {
                        i.three_d == Virgl3d::Ready ? "virtio-gpu (virgl)" : "virtio-gpu");
     if (VirtioGpuDriver::ReadyScene()) {
         out->stage = G3D_STAGE_READY_3D;
-        out->caps = KOS_G3D_CAPS_REQUIRED | KOS_G3D_CAP_PRESENT |
+        out->caps = KOS_G3D_CAPS_REQUIRED | KOS_G3D_CAP_PRESENT | KOS_G3D_CAP_MODULATE |
                     (virtio_display::Active() ? KOS_G3D_CAP_NO_COPY : 0u);
         const uint32_t side = VirtioGpuDriver::GetVirgl().caps.max_texture_2d_size;
         out->max_size = side && side < KOS_G3D_MAX_SIZE ? side : KOS_G3D_MAX_SIZE;
@@ -119,7 +119,8 @@ int32_t Clear(uint32_t handle, uint32_t flags, uint32_t color) {
 
 int32_t Draw(uint32_t handle, const g3d_device_draw_t* d) {
     if ((d->indices ? d->index_count : d->vertex_count) == 0) return KOS_GFX_OK;
-    const SceneDraw s = { d->mvp, d->cull, d->texture, d->vertices, d->vertex_count, d->indices, d->index_count };
+    const SceneDraw s = { d->mvp, d->cull & G3D_DRAW_CULL, d->texture, d->vertices, d->vertex_count, d->indices,
+                          d->index_count, (d->cull & G3D_DRAW_MODULATE) != 0 };
     Work w = { g_table.Find(handle, Space()), 0, 0, &s };
     if (!w.context) return Failed("draw", nullptr);
     w.context->TakePixels();

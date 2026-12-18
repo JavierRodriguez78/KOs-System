@@ -92,7 +92,7 @@ It is not intended for production use. It is meant to be read, run, broken and i
 
 ### Shell and userland
 - Shell with the same prompt and commands in text and graphics mode; system commands run in their own threads. Paths with spaces and accents work in quotes (`cd "/home/mi proyecto"`).
-- Userland programs: `ls`, `cat`, `echo`, `pwd`, `cd`, `mkdir`, `mv`, `rm`, `tree`, `free`, `date`, `top` (htop-like, per-CPU), `lscpu`, `lshw`, `ifconfig`, `ping`, `traceroute`, `ss`, `smpbench`, `fputest`, `gfxdemo`, `cube3d`, `gpuinfo`, `gputri`, `gpuscene`, `playwav`, `playogg`, `player`, `audiodemo`, `reboot`, `shutdown` and more.
+- Userland programs: `ls`, `cat`, `echo`, `pwd`, `cd`, `mkdir`, `mv`, `rm`, `tree`, `free`, `date`, `top` (htop-like, per-CPU), `lscpu`, `lshw`, `ifconfig`, `ping`, `traceroute`, `ss`, `smpbench`, `fputest`, `gfxdemo`, `cube3d`, `ceniza`, `gpuinfo`, `gputri`, `gpuscene`, `playwav`, `playogg`, `player`, `audiodemo`, `reboot`, `shutdown` and more.
 - **`kcc`**, a C compiler that runs inside KOs and writes ELF programs, and **`ide`**, a text-mode editor that compiles and runs them, single files or `.kcc` projects.
 - Kernel services: user accounts and login, journal, network manager (IPv4, ARP, ICMP, UDP, DNS), init daemon with `services.cfg`.
 
@@ -202,6 +202,7 @@ This produces:
 | `text-ide-project-test` | The same for the text-mode `ide`, typing on the keyboard in QEMU. |
 | `ring3-paging-test` / `ring3-tss-test` | Check the user page directories and the per-CPU TSS with 1 and 4 CPUs (need `-DKOS_RING3_PAGING_TEST=ON` / `-DKOS_RING3_TSS_TEST=ON`, see [Ring 3](kernel/docs/ring3.md)). |
 | `gfx3d_tests` | Builds and runs the host tests of the 3D renderer (rasterizer, pipeline, depth, textures, backend choice) with ASan/UBSan, after checking that the i386 library needs no libgcc. |
+| `ceniza_tests` | Host tests of the game Ceniza with ASan/UBSan: maps, collisions, monsters and weapons, the textures, the light and shadows, whole frames drawn with libgfx3d, and the sound mixer. |
 
 ## Running in QEMU
 
@@ -295,6 +296,8 @@ Hold an arrow key to move the square of the focused window; <kbd>Esc</kbd> or th
 
 `cube3d` draws a textured cube with the [3D renderer](kernel/docs/gfx3d.md): arrows turn it, space stops it, `c` and `d` switch culling and the depth buffer, <kbd>Esc</kbd> quits; it prints which renderer draws and its frame rate (`cube3d 640 480` for a bigger window, `--software` or `--hardware` to force the renderer, `--copy` to read every frame back into memory).
 
+**Ceniza** is an original first-person shooter: a descent into a burnt-out foundry with two kinds of animated monsters built from many shapes, a pistol and a shotgun held in hand, lamps that light the rooms and cast soft shadows, a muzzle flash that lights the walls, synthesized sound effects placed in the world and generated music. Type `ceniza` or open it from **A → Ceniza**. WASD or the arrows move, Shift runs, Ctrl, Space or a left click fires, dragging with the right button looks around, <kbd>1</kbd>/<kbd>2</kbd> switch weapons, <kbd>M</kbd> mutes the music. It draws with the GPU at 640x480 when there is one, else with the CPU at 320x240 (about 25–35 fps in QEMU without KVM; the desktop shows at most 30); `ceniza -m map.txt` plays your own text map. See [Ceniza](kernel/docs/ceniza.md).
+
 **Faro de Bruma** is an original 2D platform game for the graphical desktop. From the KOs desktop terminal:
 
     cd /home/examples
@@ -325,7 +328,7 @@ root@kos:/# hdainfo                                   # controller, codecs and o
 
 `playwav` plays 16-bit PCM WAV, mono or stereo, at 44.1 or 48 kHz; Esc or `q` stops it. It reads the file in blocks, so long files take no more memory than short ones. Several programs can play at once: the service mixes them. `playogg` plays Ogg Vorbis at the same rates and channels. [`tools/make_wav.py`](tools/make_wav.py) and [`tools/make_ogg.py`](tools/make_ogg.py) make test files (tones, the startup chime, a test tune, broken files) on the host; copy them to the disk image with `mcopy`. See the [WAV player](kernel/docs/playwav.md), the [Ogg Vorbis player](kernel/docs/playogg.md) and the [audio API](kernel/docs/audio_api.md) to play sound from your own programs.
 
-Further reading: [programs and their memory](kernel/docs/processes.md), [multiprocessor support](kernel/docs/smp.md), [desktop apps](kernel/docs/desktop_apps.md), [kcc and the IDE](kernel/docs/kcc.md), [graphics API](kernel/docs/gfx_api.md), [3D renderer](kernel/docs/gfx3d.md), [virtio-gpu](kernel/docs/virtio_gpu.md), [audio API](kernel/docs/audio_api.md), [HD Audio driver](kernel/docs/audio_hda.md), [WAV player](kernel/docs/playwav.md), [Ogg Vorbis player](kernel/docs/playogg.md), [Music Player](kernel/docs/player.md), [VFAT long names](kernel/docs/vfat.md), [Ring 3 contract](kernel/docs/ring3.md), [networking](kernel/docs/networking.md), [user management](kernel/docs/user_management.md) and [boot stages](kernel/docs/boot_stages.md).
+Further reading: [programs and their memory](kernel/docs/processes.md), [multiprocessor support](kernel/docs/smp.md), [desktop apps](kernel/docs/desktop_apps.md), [kcc and the IDE](kernel/docs/kcc.md), [graphics API](kernel/docs/gfx_api.md), [3D renderer](kernel/docs/gfx3d.md), [Ceniza](kernel/docs/ceniza.md), [virtio-gpu](kernel/docs/virtio_gpu.md), [audio API](kernel/docs/audio_api.md), [HD Audio driver](kernel/docs/audio_hda.md), [WAV player](kernel/docs/playwav.md), [Ogg Vorbis player](kernel/docs/playogg.md), [Music Player](kernel/docs/player.md), [VFAT long names](kernel/docs/vfat.md), [Ring 3 contract](kernel/docs/ring3.md), [networking](kernel/docs/networking.md), [user management](kernel/docs/user_management.md) and [boot stages](kernel/docs/boot_stages.md).
 
 ## Debugging
 
@@ -401,6 +404,8 @@ KOs-System/
 - [x] virtio-gpu with VirGL: 3D drawn by the host's GPU, also in Docker, and the desktop composed by the GPU
 - [x] Right-click context menus, file actions in the file browser
 - [x] Projects in the IDE (`.kcc` manifests, project tree, New Project wizard)
+- [x] A first-person shooter (`ceniza`) on gfx3d and the audio API
+- [ ] Relative mouse (pointer capture) for programs, and distance fog in gfx3d
 - [ ] Sound on real hardware (#40); blocked until a machine is available, see [what stops it](kernel/docs/audio_hda.md#real-hardware-39-40)
 - [ ] User mode (ring 3) and memory protection between kernel and programs: contract, user page directories and per-CPU TSS done; running programs in Ring 3 next
 - [ ] Complete e1000 TX/RX and a TCP stack

@@ -234,6 +234,20 @@ add_custom_target(audio_tests
     COMMENT "Building and running the audio service host tests"
     VERBATIM)
 # The WAV parser of playwav (#37): files built in memory, truncated and damaged
+# The game ceniza (kernel/docs/ceniza.md): level, rules, renderer (drawn with
+# libgfx3d on the CPU) and mixer, on the build machine with the sanitizers
+add_custom_target(ceniza_tests
+    COMMAND cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all
+            -I${KOS_ROOT_DIR}/tests/gfx3d/host -I${KOS_INCLUDE_DIR} -I${KOS_ROOT_DIR}/libgfx3d
+            -I${KOS_ROOT_DIR}/application/ceniza
+            ${KOS_ROOT_DIR}/tests/ceniza/test_ceniza.c
+            ${KOS_ROOT_DIR}/application/ceniza/cz_level.c ${KOS_ROOT_DIR}/application/ceniza/cz_game.c
+            ${KOS_ROOT_DIR}/application/ceniza/cz_atlas.c ${KOS_ROOT_DIR}/application/ceniza/cz_light.c ${KOS_ROOT_DIR}/application/ceniza/cz_render.c
+            ${KOS_ROOT_DIR}/application/ceniza/cz_audio.c ${GFX3D_SOURCES}
+            -lm -o ${CMAKE_BINARY_DIR}/ceniza_test
+    COMMAND ${CMAKE_BINARY_DIR}/ceniza_test
+    COMMENT "Building and running the ceniza host tests"
+    VERBATIM)
 add_custom_target(wav_tests
     COMMAND cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all
             ${KOS_ROOT_DIR}/tests/wav/test_wav_parse.c -o ${CMAKE_BINARY_DIR}/wav_test_parse
@@ -340,19 +354,24 @@ add_custom_target(gfx3d_tests
 
 function(add_app NAME)
     # C apps by default. add_app(NAME GFX3D) also links libgfx3d,
-    # add_app(NAME VORBIS) the Ogg Vorbis decoder.
+    # add_app(NAME VORBIS) the Ogg Vorbis decoder, add_app(NAME O2) builds
+    # it optimized (the others are built without -O).
     set(EXTRA_OBJS "")
     set(EXTRA_TARGETS "")
     if("GFX3D" IN_LIST ARGN)
-        set(EXTRA_OBJS $<TARGET_OBJECTS:gfx3d>)
+        list(APPEND EXTRA_OBJS $<TARGET_OBJECTS:gfx3d>)
+        list(APPEND EXTRA_TARGETS gfx3d)
     endif()
     if("VORBIS" IN_LIST ARGN)
-        set(EXTRA_OBJS $<TARGET_OBJECTS:vorbis_dec>)
-        set(EXTRA_TARGETS vorbis_dec)
+        list(APPEND EXTRA_OBJS $<TARGET_OBJECTS:vorbis_dec>)
+        list(APPEND EXTRA_TARGETS vorbis_dec)
     endif()
     add_library(${NAME}_obj OBJECT ${KOS_ROOT_DIR}/application/${NAME}.c)
     target_include_directories(${NAME}_obj PRIVATE ${KOS_INCLUDE_DIR} ${KOS_ROOT_DIR}/application)
     target_compile_options(${NAME}_obj PRIVATE -m32 -march=i386 -mno-sse -mno-mmx -mno-sse2 -ffreestanding -fno-builtin -fno-stack-protector)
+    if("O2" IN_LIST ARGN)
+        target_compile_options(${NAME}_obj PRIVATE -O2 -Wall -Wextra -Werror -Wno-misleading-indentation)
+    endif()
 
     set(APP_ELF ${KOS_ROOT_DIR}/../disk/bin/${NAME}.elf)
     add_custom_command(
@@ -419,6 +438,7 @@ add_app(playogg VORBIS)
 add_app(player VORBIS)
 add_app(gfxdemo)
 add_app(cube3d GFX3D)
+add_app(ceniza GFX3D O2)
 
 # kcc, the C compiler: its runtime library (kcc_rt.c) is embedded as data and
 # compiled by kcc itself together with every program.
@@ -456,7 +476,7 @@ add_app(sshd)
 set(KOS_APPS
     hello echo ls mkdir memtest pwd cd free lshw clear init cat top ping
     mac traceroute reboot date shutdown mv tree process_monitor_app hardware_info_app lscpu kcursers_demo ifconfig ss sshd
-    smpbench rm kcc ide gfxtest gfxdemo cube3d audiodemo playwav fputest playogg player)
+    smpbench rm kcc ide gfxtest gfxdemo cube3d ceniza audiodemo playwav fputest playogg player)
 set(KOS_APP_TARGETS)
 set(KOS_APP_FILES)
 foreach(name IN LISTS KOS_APPS)
