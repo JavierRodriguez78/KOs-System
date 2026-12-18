@@ -55,12 +55,33 @@ namespace {
 #if defined(KOS_RING3_PAGING_TEST) || defined(KOS_RING3_ELF_TEST)
     int32_t s_failAfter = -1;
 #endif
+
+    // Ring 3 program pages come from anywhere in memory, mostly above the
+    // 64 MiB identity map, so the kernel reaches them through one page of
+    // its own at kScratchVa, remapped for each use. Only with the paging
+    // lock held (interrupts off): a single user at a time, and this CPU
+    // flushes the entry before touching it.
+    constexpr uint32_t kScratchVa = 0x15800000u;
+    PageTableEntry* s_scratchPte = nullptr;
+    uint8_t* scratch_map(uint32_t frame) {
+        s_scratchPte->value = (frame & 0xFFFFF000u) | 0x3u;   // Present | RW, supervisor
+        asm volatile("invlpg (%0)" : : "r"(kScratchVa) : "memory");
+        return reinterpret_cast<uint8_t*>(kScratchVa);
+    }
+
     phys_addr_t allocate_isolated(bool user_frame) {
 #if defined(KOS_RING3_PAGING_TEST) || defined(KOS_RING3_ELF_TEST)
         if (s_failAfter == 0) return 0;
         if (s_failAfter > 0) --s_failAfter;
 #endif
-        return user_frame ? PMM::AllocUserFrame() : PMM::AllocLowFrame();
+        if (!user_frame) return PMM::AllocLowFrame();   // tables: edited through the identity map
+        if (!s_scratchPte) return PMM::AllocUserFrame();
+        const phys_addr_t pa = PMM::AllocFrame();
+        if (pa) {
+            auto* p = reinterpret_cast<volatile uint32_t*>(scratch_map(pa));
+            for (uint32_t i = 0; i < PAGE_SIZE / sizeof(uint32_t); ++i) p[i] = 0;
+        }
+        return pa;
     }
     struct PagingGuard {
         uint32_t flags;
@@ -322,6 +343,10 @@ void Paging::Init(phys_addr_t kernelStart, phys_addr_t kernelEnd)
     // NOTE: Don't clear identity mappings yet - our page tables might be allocated there
     // and we need to access them. We'll handle this in the ELF loader instead.
     // UnmapRange((virt_addr_t)0x01000000, 4 * 1024 * 1024);
+
+    // The window onto Ring 3 frames; every later address space shares its table
+    if (PageTableEntry* t = ensureTable(kScratchVa, true))
+        s_scratchPte = &t[pte_index(kScratchVa)];
 }
 
 
@@ -481,7 +506,8 @@ bool AddressSpace::InitializeUserPage(uint32_t pd, virt_addr_t page, const void*
     const auto* dir = reinterpret_cast<PageDirectoryEntry*>(pd);
     if ((effective(dir, page) & (Paging::Present | Paging::User)) !=
         (Paging::Present | Paging::User)) return false;
-    auto* to = reinterpret_cast<uint8_t*>(walk_pte(dir, page) & kPageMask) + offset;
+    const uint32_t frame = walk_pte(dir, page) & kPageMask;
+    auto* to = (s_scratchPte ? scratch_map(frame) : reinterpret_cast<uint8_t*>(frame)) + offset;
     auto* from = static_cast<const uint8_t*>(src);
     for (uint32_t i = 0; i < bytes; ++i) to[i] = from[i];
     return true;
@@ -494,6 +520,16 @@ phys_addr_t AddressSpace::TestPhysicalAddress(uint32_t pd, virt_addr_t address) 
     if (!find_space(pd)) return 0;
     const uint32_t pte = walk_pte(reinterpret_cast<PageDirectoryEntry*>(pd), address);
     return pte & Paging::Present ? (pte & kPageMask) | (address & (PAGE_SIZE - 1)) : 0;
+}
+bool AddressSpace::TestReadUserPage(uint32_t pd, virt_addr_t page, void* out, uint32_t bytes) {
+    PagingGuard guard;
+    if (!find_space(pd) || bytes > PAGE_SIZE || !s_scratchPte) return false;
+    const uint32_t pte = walk_pte(reinterpret_cast<PageDirectoryEntry*>(pd), page);
+    if (!(pte & Paging::Present)) return false;
+    const auto* from = scratch_map(pte & kPageMask);
+    auto* to = static_cast<uint8_t*>(out);
+    for (uint32_t i = 0; i < bytes; ++i) to[i] = from[i];
+    return true;
 }
 #endif
 

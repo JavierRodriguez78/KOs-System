@@ -20,7 +20,7 @@ namespace kos::lib {
     // (its ELF contents are untrusted) and a kernel-owned argv snapshot.
     class UserElf {
     public:
-        static constexpr uint32_t kMaxImageBytes = 256 * 1024;
+        static constexpr uint32_t kMaxImageBytes = KOS_KCC_USER_IMAGE_MAX;
         static constexpr uint32_t kStackBytes = 64 * 1024;
         static constexpr uint32_t kMaxArgs = 16;
         static constexpr uint32_t kMaxArgBytes = 128; // includes each NUL

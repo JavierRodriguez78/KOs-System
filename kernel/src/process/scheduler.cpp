@@ -700,6 +700,7 @@ ChildWait Scheduler::WaitUser(uint32_t child, uint32_t timeout_ticks, char* outp
 bool Scheduler::RouteUserKey(int32_t terminal, uint32_t window, uint8_t key) {
     const auto flags = Lock();
     bool claimed = false;
+    int32_t wake_cpu = -1;
     for (auto& item : user_completions) {
         if (!item.child || !item.context.grant_stdin || item.exited || item.faulted ||
             item.cancelled || item.reaped || item.context.terminal != terminal ||
@@ -707,6 +708,15 @@ bool Scheduler::RouteUserKey(int32_t terminal, uint32_t window, uint8_t key) {
         // Ambiguous foreground claims never deliver input to a second child.
         auto* parent = FindTask(item.parent);
         if (!parent || parent->wait_user_child != item.child) continue;
+        if (key == 3) {                 // Ctrl+C in its terminal stops the program
+            auto* task = FindTask(item.child);
+            if (task && user_context(task) && task->state != TASK_TERMINATED) {
+                item.cancelled = true;
+                wake_cpu = RetireOtherLocked(task);
+            }
+            claimed = true;
+            break;
+        }
         if (key == '\r') key = '\n';
         if ((key == '\n' || key == '\b' || key == '\t' || (key >= 32 && key <= 126)) &&
             item.input_size < sizeof(item.input)) {
@@ -717,6 +727,7 @@ bool Scheduler::RouteUserKey(int32_t terminal, uint32_t window, uint8_t key) {
         break;
     }
     Unlock(flags);
+    if (wake_cpu >= 0) smp::SendWake(static_cast<uint32_t>(wake_cpu));
     return claimed;
 }
 

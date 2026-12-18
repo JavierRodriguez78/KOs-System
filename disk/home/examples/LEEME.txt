@@ -25,8 +25,21 @@ Faro: Intro para omitir la presentacion o elegir en el menu. Flechas para
 moverse, Espacio o Arriba para saltar, R para reiniciar, Esc para volver
 al menu. Desde el menu, Salir o Esc cierran el juego.
 
-ventana, cubo y faro abren ventanas: ejecutalos desde el escritorio (el
-terminal o el IDE), no en modo texto.
+ceniza/      shooter en primera persona, para Ring 3 (el modo normal, protegido).
+             Abre ceniza/ceniza.kcc en el IDE grafico y pulsa F9: kcc-user
+             compila el juego y el renderizador 3D (medio minuto en QEMU),
+             deja ceniza.uelf en /home/users/<UID> y lo ejecuta. Desde el
+             terminal:
+               cd /home/examples/ceniza
+               kcc-user --project -o /home/users/0/ceniza.uelf ./ceniza.c
+               run-kcc-user /home/users/0/ceniza.uelf
+             WASD o flechas para moverse, Ctrl, Espacio o clic para disparar,
+             arrastrar con el boton derecho para mirar, 1 2 cambian de arma,
+             M quita la musica, Esc vuelve al menu. Ctrl+C en el terminal lo
+             detiene. --bench mide la velocidad.
+
+ventana, cubo, faro y ceniza abren ventanas: ejecutalos desde el escritorio
+(el terminal o el IDE), no en modo texto.
 
 kcc -h muestra las opciones. Los programas no pueden ir a /bin:
 esa carpeta es para los programas del sistema.

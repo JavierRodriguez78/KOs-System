@@ -38,7 +38,7 @@ nivel, la tarea, CR3 y su pila privilegiada antes de despachar.
 | 1 | 9, FILE_WRITE | handle, origen, cantidad | Hasta 256 bytes añadidos al archivo. La primera escritura no vacía puede crearlo. |
 | 1 | 10, FILE_CLOSE | handle, 0, 0 | 0. El identificador deja de ser válido. |
 | 1 | 11, FILE_LIST | handle, destino, 776 | 1 con una entrada, 0 al final. Dos uint32_t (tamaño del archivo, flags con bit 0 directorio) y 768 bytes de nombre UTF-8 terminado en NUL. |
-| 1 | 12, BUILD_PUBLISH | dirección de lectura, tamaño, 0 | Bytes publicados (hasta 64 KiB). Solo el compilador integrado tiene la concesión sobre el destino .uelf; el usuario no pasa una ruta. |
+| 1 | 12, BUILD_PUBLISH | dirección de lectura, tamaño, 0 | Bytes publicados (hasta 2 MiB, `KOS_KCC_USER_IMAGE_MAX`). Solo el compilador integrado tiene la concesión sobre el destino .uelf; el usuario no pasa una ruta. |
 
 Errores: -1 contexto no apto, -2 ruta no encontrada, -5 fallo de E/S,
 -9 handle no concedido, inválido o de modo incorrecto, -11 reintentar
@@ -216,3 +216,13 @@ cmake --build /tmp/kos-ring3-admin --target ring3-process-test
 El diagnóstico se prueba sin NIC y con una e1000 de QEMU confinada a una
 red virtual restringida. El probe de procesos verifica la denegación
 sin permiso y la cancelación exacta autorizada con 1 y 4 vCPU.
+
+## Reloj (UPTIME)
+
+| Operación v1 | EBX, ECX, EDX | Resultado |
+| --- | --- | --- |
+| 24, UPTIME | destino o 0, 8 o 0, 0 | Milisegundos desde el arranque (31 bits). Con destino, copia además los microsegundos como uint64_t; argumentos incoherentes dan -22 y un destino no válido -14. |
+
+No requiere concesión: cualquier programa aislado puede leer el reloj.
+El runtime de kcc-user lo usa para `clock`, `time`, `sleep_ms` y
+`kos_uptime_us`.

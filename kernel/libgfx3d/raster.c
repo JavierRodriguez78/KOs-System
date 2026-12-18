@@ -16,6 +16,11 @@
    libgcc, so on i386 it is built from 32-bit divisions: with a divisor that
    fits 32 bits (nearly always) two divl give the quotient; a larger divisor
    leaves a quotient under 2^32, found bit by bit. */
+#if defined(__kcc__)
+/* kcc divides long longs with a routine of its own that takes the same two
+   divl for a 32-bit divisor, and gives 0 for a zero one */
+int64_t g3d_div64(int64_t n, int64_t d) { return d ? n / d : 0; }
+#else
 int64_t g3d_div64(int64_t n, int64_t d) {
     const int neg = (n < 0) != (d < 0);
     const uint64_t un = n < 0 ? (uint64_t)0 - (uint64_t)n : (uint64_t)n;
@@ -27,7 +32,11 @@ int64_t g3d_div64(int64_t n, int64_t d) {
         const uint32_t d32 = (uint32_t)ud, hi = (uint32_t)(un >> 32), lo = (uint32_t)un;
         uint32_t rem = hi % d32, qlo;
         /* (rem:lo) / d32 fits 32 bits because rem < d32 */
+#if defined(__kcc__)
+        qlo = __builtin_udiv64_32((uint64_t)rem << 32 | lo, d32);
+#else
         __asm__("divl %4" : "=a"(qlo), "=d"(rem) : "a"(lo), "d"(rem), "rm"(d32));
+#endif
         q = (uint64_t)(hi / d32) << 32 | qlo;
     } else {
         uint64_t r = un;
@@ -40,6 +49,7 @@ int64_t g3d_div64(int64_t n, int64_t d) {
 #endif
     return neg ? -(int64_t)q : (int64_t)q;
 }
+#endif
 
 /* orient2d(a, b, p): > 0 when p is on the inner side of edge a -> b for the
    winding the rasterizer normalises to. */

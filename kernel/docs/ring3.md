@@ -121,11 +121,15 @@ Este contrato separa el primer ELF aislado (#106) de la migración de aplicacion
   espacio provisional a través de su alias supervisor sin abrir su PTE a
   escritura. Estas APIs exigen una referencia exclusiva mientras se prepara
   el directorio, antes de entregarlo al planificador de #101.
-- Se usa el pool de RAM baja de PMM (por debajo de 16 MiB) para mantener el
-  alias de kernel estable y permitir el borrado inicial incluso si está
-  activo un espacio legado: la ventana virtual de 16–32 MiB se superpone
-  a parte del mapeo identidad. El tamaño virtual no garantiza 16 MiB de
-  memoria física disponible. No se amplía el soporte de mapas de firmware.
+- Las tablas de páginas salen del pool de RAM baja de PMM (por debajo de
+  16 MiB) y se editan por el mapeo identidad. Las páginas de un programa
+  salen de cualquier parte de la memoria, sobre todo por encima de los
+  64 MiB del mapeo identidad: el kernel las borra y las rellena a través
+  de una página propia en 0x15800000 que se remapea en cada uso, con el
+  bloqueo de paginación tomado. Así un programa puede ocupar toda su
+  ventana de 16 MiB aunque haya un espacio legado activo. El tamaño virtual
+  no garantiza esa memoria física. No se amplía el soporte de mapas de
+  firmware.
 - CR0.WP se activa después de inicializar la tabla de llamadas fija y antes
   de iniciar los AP. Se retiraron escrituras de diagnóstico del cargador que
   asumían que un segmento de solo lectura era escribible por el supervisor.
@@ -288,9 +292,10 @@ todavía al terminal, IDE o init.
 - Subconjunto: ELF32 little-endian, i386, ET_EXEC. Solo PT_LOAD, PT_NULL y
   un PT_GNU_STACK no ejecutable. Sin PIE, intérprete, segmentos dinámicos
   ni TLS. No se usan cabeceras de sección ni direcciones físicas del ELF.
-- Límites: imagen de 256 KiB, 32 cabeceras de programa y 256 páginas de
-  segmentos. Los intervalos de páginas no pueden solaparse ni invadir la
-  pila. La entrada debe estar en bytes de archivo de un segmento ejecutable.
+- Límites: imagen de 2 MiB (`KOS_KCC_USER_IMAGE_MAX`), 32 cabeceras de
+  programa y segmentos (con su BSS) en toda la ventana privada por debajo
+  de la guarda de la pila (`KOS_USER_MEMORY_MAX`). Los intervalos de
+  páginas no pueden solaparse ni invadir la pila. La entrada debe estar en bytes de archivo de un segmento ejecutable.
 - Se rechazan segmentos W+X; se aplican los permisos finales desde el
   mapeo inicial, las copias llenan solo el rango de archivo y el BSS queda
   a cero. La paginación i386 actual no tiene NX: que se rechace W+X en el
@@ -396,8 +401,10 @@ que un proceso ocupado no puede demorar la limpieza por falta de
 tiempo de idle. El recolector despierta al padre después de liberar
 la pila y el directorio del hijo. El resultado se consume una vez e informa de
 salida normal, excepción o cancelación; esperar no da acceso a hijos
-ajenos. Si se agota el plazo del piloto, se cancela. Si muere el padre,
-se descarta el resultado pendiente y se cancelan sus hijos activos.
+ajenos. Una compilación de kcc-user tiene un plazo de 300 s; un programa
+no tiene plazo y corre hasta que termina, se cierra su ventana o se pulsa
+**Ctrl+C** en su terminal, que lo cancela. Si muere el padre, se descarta
+el resultado pendiente y se cancelan sus hijos activos.
 
 El Monitor de procesos enumera los procesos aislados mediante una copia
 bajo bloqueo, no un puntero al hilo. Se puede cancelar desde un usuario
@@ -452,8 +459,12 @@ Un manifiesto con target=ring3 y una salida .uelf activa el flujo de
 consola aislado. El frontend del IDE conserva la edición y la navegación;
 tanto el compilador como el programa generado se ejecutan en Ring 3. La
 salida compilada usa segmentos RX y RW separados y una marca de formato
-que impide cargarla por el camino legado. Consulta la [guía de KCC](kcc.md)
-para un ejemplo ejecutable y los límites.
+que impide cargarla por el camino legado. Su runtime ofrece la biblioteca
+de C, `float`, `double` y `long long`, ventanas, sonido y el renderizador
+3D, que kcc-user compila desde sus fuentes junto con el programa; el juego
+de ejemplo [Ceniza](ceniza.md) se compila y se ejecuta así. Consulta la
+[guía de KCC](kcc.md#ring-3-programs-kcc-user) para un ejemplo ejecutable
+y los límites.
 
 ## Modo protegido por defecto (#113)
 

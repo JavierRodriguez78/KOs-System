@@ -1,9 +1,10 @@
 // Ceniza: small maths shared by the game modules. Plain C, no KOs calls, so
-// the modules build for KOs (x87 floats, no libm) and for the host tests.
+// the modules build with kcc for KOs (x87 floats, no libm) and with gcc for
+// the host tests (kernel/tests/ceniza).
 #ifndef CZ_COMMON_H
 #define CZ_COMMON_H
 
-#include <lib/libc/stdint.h>
+#include <stdint.h>
 
 #define CZ_PI      3.14159265f
 #define CZ_TWO_PI  6.28318531f
@@ -36,7 +37,9 @@ static inline int cz_floori(float x) {
 
 static inline float cz_sqrtf(float x) {
     if (x <= 0.0f) return 0.0f;
-#if defined(__i386__)
+#if defined(__kcc__)
+    return __builtin_sqrtf(x);
+#elif defined(__i386__)
     float r;
     __asm__("fsqrt" : "=t"(r) : "0"(x));
     return r;

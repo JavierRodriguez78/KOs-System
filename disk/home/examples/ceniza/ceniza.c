@@ -1,11 +1,16 @@
-// ceniza: a first-person shooter for the KOs desktop. An original game: a
-// descent into a burnt-out foundry, two kinds of monsters, two weapons.
+// ceniza: a first-person shooter, an example program for kcc. An original
+// game: a descent into a burnt-out foundry, two kinds of monsters, two
+// weapons. It runs isolated in Ring 3: open ceniza.kcc in the IDE and press
+// F9, or from the terminal
 //
-//   ceniza                  640x480 with a 3D device, else 320x240 (the CPU)
-//   ceniza WIDTH HEIGHT     another size, from 160x120 to 640x480
-//   --software | --hardware the CPU renderer only, or the 3D device only
+//   cd /home/examples/ceniza
+//   kcc-user --project -o /home/users/<UID>/ceniza.uelf ./ceniza.c
+//   run-kcc-user /home/users/<UID>/ceniza.uelf
+//
+//   ceniza                  320x240, the largest window of a Ring 3 program
+//   ceniza WIDTH HEIGHT     another size, from 160x120 to 320x240
 //   --nosound, --nomusic    no sound at all, or no music
-//   -m FILE                 play another map (see ceniza/cz_level.h)
+//   -m FILE                 play another map (see cz_level.h)
 //   --bench                 draw 200 frames from the start and print the times
 //
 // Keys (while the window has the focus):
@@ -16,36 +21,34 @@
 //   M                  music on / off       F            frames per second
 //   Enter              play                 Esc          menu, quit
 //
-// Everything is drawn with <kos/gfx3d.h> (kernel/docs/ceniza.md): the world
-// from one texture atlas painted at startup, monsters, items and the weapon
-// as coloured boxes, the HUD as rectangles. The sound is synthesized at
-// startup and mixed in a worker thread that feeds <kos/audio.h>; the game
-// tells it what to play through a small queue. The game logic, the renderer
-// and the mixer are plain C modules in ceniza/, tested on the build machine
-// (ceniza_tests); this file includes them so the app is one unit.
+// Everything is drawn with <kos/gfx3d.h> (kernel/docs/ceniza.md), which kcc
+// compiles into the program: the world from one texture atlas painted at
+// startup, monsters, items and the weapon as boxes, the HUD as rectangles.
+// The sound is synthesized at startup and mixed here, between frames, into
+// a <kos/audio.h> stream. The game logic, the renderer and the mixer are
+// plain C modules (cz_*.c), also tested with gcc on the build machine
+// (kernel/tests/ceniza); this file includes them so the game is one unit.
 
-#include <lib/libc/stdio.h>
-#include <lib/libc/string.h>
-#include <lib/libc/stdint.h>
-#include <lib/libc/proc.h>
-#include <lib/libc/net.h>
+#include <stdio.h>
+#include <string.h>
+#include <stdint.h>
 #include <kos/gfx.h>
 #include <kos/gfx3d.h>
 #include <kos/audio.h>
 
-#include "ceniza/cz_level.c"
-#include "ceniza/cz_game.c"
-#include "ceniza/cz_atlas.c"
-#include "ceniza/cz_light.c"
-#include "ceniza/cz_render.c"
-#include "ceniza/cz_audio.c"
-#include "ceniza/cz_maps.h"
+#include "cz_level.c"
+#include "cz_game.c"
+#include "cz_atlas.c"
+#include "cz_light.c"
+#include "cz_render.c"
+#include "cz_audio.c"
+#include "cz_maps.h"
 
-#define MAX_W 640
-#define MAX_H 480
+#define MAX_W 320
+#define MAX_H 240
 #define MAP_BYTES 8192
 #define AUDIO_BLOCK 256
-#define QUEUE 64
+#define AUDIO_QUEUE 8192            // frames queued ahead: 170 ms, for slow frames
 
 
 static uint32_t g_color[MAX_W * MAX_H];
@@ -57,53 +60,44 @@ static cz_game g_game;
 static kos_g3d_context_t g_ctx;
 
 // ---- Sound -------------------------------------------------------------------
-// The main thread puts effects in the queue; the audio thread takes them,
-// mixes and writes to the stream. One writer and one reader: each index is
-// written by one side only, and x86 keeps the order of the stores.
+// A Ring 3 program has no threads: the main loop mixes between frames and
+// keeps the stream's queue full (audio_pump), well ahead of slow frames.
 
 static int16_t g_bank[2 * 48000 * 10];
 static cz_mixer g_mixer;
 static kos_audio_stream_t g_stream;
+static int g_audio_on;
+static uint32_t g_music_on = 1;
 static int16_t g_block[2 * AUDIO_BLOCK];
-static struct { int snd; float gl, gr; } g_queue[QUEUE];
-static volatile uint32_t g_q_head, g_q_tail;
-static volatile uint32_t g_audio_quit, g_audio_failed, g_music_on = 1;
-static uint32_t g_audio_thread;
+static uint32_t g_block_at = AUDIO_BLOCK;      // frames of g_block already written
 
-static void audio_thread(void* arg) {
-    (void)arg;
-    while (!g_audio_quit) {
-        while (g_q_tail != g_q_head) {
-            const uint32_t i = g_q_tail % QUEUE;
-            cz_mix_play(&g_mixer, g_queue[i].snd, g_queue[i].gl, g_queue[i].gr);
-            __asm__ __volatile__("" ::: "memory");
-            g_q_tail = g_q_tail + 1;
+static void audio_pump(void) {
+    if (!g_audio_on) return;
+    g_mixer.music_on = (int)g_music_on;
+    for (int i = 0; i < AUDIO_QUEUE / AUDIO_BLOCK; ++i) {
+        if (g_block_at == AUDIO_BLOCK) {
+            cz_mix_render(&g_mixer, g_block, AUDIO_BLOCK);
+            g_block_at = 0;
         }
-        g_mixer.music_on = (int)g_music_on;
-        cz_mix_render(&g_mixer, g_block, AUDIO_BLOCK);
-        uint32_t done = 0;
-        while (done < AUDIO_BLOCK && !g_audio_quit) {
-            const int32_t r = kos_audio_write(g_stream, g_block + 2 * done, AUDIO_BLOCK - done, 50);
-            if (r < 0) { g_audio_failed = 1; return; }
-            done += (uint32_t)r;
+        const int32_t r = kos_audio_write(g_stream, g_block + 2 * g_block_at, AUDIO_BLOCK - g_block_at, 0);
+        if (r < 0) {
+            printf("ceniza: the sound stopped (error %d)\n", r);
+            kos_audio_close(g_stream);
+            g_audio_on = 0;
+            return;
         }
+        if (r == 0) return;                     // the queue is full
+        g_block_at += (uint32_t)r;
     }
 }
 
 static void play(int snd, float gl, float gr) {
-    if (!g_audio_thread) return;
-    const uint32_t h = g_q_head;
-    if (h - g_q_tail >= QUEUE) return;          // full: this one is not heard
-    g_queue[h % QUEUE].snd = snd;
-    g_queue[h % QUEUE].gl = gl;
-    g_queue[h % QUEUE].gr = gr;
-    __asm__ __volatile__("" ::: "memory");
-    g_q_head = h + 1;
+    if (g_audio_on) cz_mix_play(&g_mixer, snd, gl, gr);
 }
 
 static void audio_start(int music) {
     if (kos_audio_device_count() <= 0) {
-        kos_printf("ceniza: no sound card: playing in silence\n");
+        printf("ceniza: no sound card: playing in silence\n");
         return;
     }
     kos_audio_stream_desc_t d;
@@ -113,41 +107,29 @@ static void audio_start(int music) {
     d.device = KOS_AUDIO_DEFAULT_DEVICE;
     d.format.sample_format = KOS_AUDIO_FORMAT_S16LE;
     d.format.channels = 2;
-    d.buffer_frames = 2048;                     // ~43 ms at 48 kHz: short enough for a shot
-    d.start_frames = 2 * AUDIO_BLOCK;
+    d.format.rate = 48000;
+    d.buffer_frames = AUDIO_QUEUE;
+    d.start_frames = 4 * AUDIO_BLOCK;
     memcpy(d.name, "ceniza", 7);
     int32_t r = kos_audio_open(&d, &g_stream);
     if (r != KOS_AUDIO_OK) {
-        kos_printf("ceniza: cannot open the sound (error %d): playing in silence\n", r);
+        printf("ceniza: cannot open the sound (error %d): playing in silence\n", r);
         return;
     }
-    kos_audio_stream_info_t info;
-    memset(&info, 0, sizeof info);
-    info.struct_size = sizeof info;
-    kos_audio_stream_info(g_stream, &info);
-    const uint32_t rate = info.format.rate ? info.format.rate : 48000;
-    if (cz_mix_init(&g_mixer, rate, g_bank, sizeof g_bank / sizeof g_bank[0]) != 0) {
-        kos_printf("ceniza: sound rate %u not supported: playing in silence\n", rate);
+    if (cz_mix_init(&g_mixer, 48000, g_bank, sizeof g_bank / sizeof g_bank[0]) != 0) {
+        printf("ceniza: the sound could not be made: playing in silence\n");
         kos_audio_close(g_stream);
         return;
     }
     g_music_on = (uint32_t)music;
-    g_audio_thread = kos_thread_create(audio_thread, 0, KOS_CPU_ANY);
-    if (!g_audio_thread) {
-        kos_printf("ceniza: no thread for the sound: playing in silence\n");
-        kos_audio_close(g_stream);
-        return;
-    }
-    kos_printf("ceniza: sound %u Hz stereo, %u effects synthesized\n", rate, (uint32_t)CZ_SND_COUNT);
+    g_audio_on = 1;
+    printf("ceniza: sound 48000 Hz stereo, %u effects synthesized\n", (uint32_t)CZ_SND_COUNT);
 }
 
 static void audio_stop(void) {
-    if (!g_audio_thread) return;
-    g_audio_quit = 1;
-    kos_thread_join(g_audio_thread);
-    kos_audio_stop(g_stream);
+    if (!g_audio_on) return;
     kos_audio_close(g_stream);
-    g_audio_thread = 0;
+    g_audio_on = 0;
 }
 
 // What the game asked for this update, placed around the player
@@ -171,9 +153,6 @@ static uint32_t parse(const char* s) {
     return v;
 }
 
-static const char* backend_name(uint32_t b) {
-    return b == KOS_G3D_BACKEND_DEVICE ? "GPU" : b == KOS_G3D_BACKEND_CPU ? "CPU" : "none";
-}
 
 static int32_t init_renderer(uint32_t w, uint32_t h, const kos_g3d_options_t* opts, kos_g3d_backend_info_t* info) {
     kos_g3d_target_t target = { g_color, w, h, w * 4 };
@@ -190,18 +169,19 @@ static int32_t run_bench(kos_gfx_window_t win, const kos_g3d_texture_t* atlas, u
     for (uint32_t i = 0; i < frames; ++i) {
         g_game.yaw = g_level.start_yaw + (float)i * 0.01f;
         cz_view view = { w, h, CZ_SCREEN_PLAY, (float)i / 30.0f, 0, "", 0, kos_uptime_us };
+        audio_pump();
         cz_render_stats st;
         int32_t r = cz_render_frame(&g_ctx, &g_game, atlas, &view, &st);
         const uint32_t t0 = kos_uptime_us();
         if (r == KOS_GFX_OK) r = kos_g3d_present(&g_ctx, win);
         present += kos_uptime_us() - t0;
-        if (r != KOS_GFX_OK) { kos_printf("ceniza: bench: error %d\n", r); return 1; }
+        if (r != KOS_GFX_OK) { printf("ceniza: bench: error %d\n", r); return 1; }
         total += st.total_us;
         draw += st.draw_us;
         quads += st.world_quads + st.thing_quads + st.hud_quads;
     }
     const uint32_t all = kos_uptime_us() - t_start;
-    kos_printf("ceniza: bench %ux%u: %u fps; per frame %u us: render %u us (gfx3d %u, game side %u), present %u us, %u quads\n",
+    printf("ceniza: bench %ux%u: %u fps; per frame %u us: render %u us (gfx3d %u, game side %u), present %u us, %u quads\n",
                w, h, frames * 1000000u / all, all / frames, total / frames, draw / frames, (total - draw) / frames,
                present / frames, quads / frames);
     return 0;
@@ -226,68 +206,58 @@ static int key_slot(uint32_t key) {
     }
 }
 
-int main(void) {
-    uint32_t w = 0, h = 0;
+int main(int argc, char** argv) {
+    uint32_t w = MAX_W, h = MAX_H;
     int sound = 1, music = 1, bench = 0;
     const char* map_path = 0;
     const char* sizes[2];
     int nsizes = 0;
-    kos_g3d_options_t opts = { sizeof opts, KOS_G3D_MODE_AUTO, KOS_G3D_FLAG_DEVICE_PIXELS };
-    for (int i = 1; i < kos_argc(); ++i) {
-        const char* a = (const char*)kos_argv(i);
-        if (strcmp(a, "--software") == 0) opts.mode = KOS_G3D_MODE_SOFTWARE;
-        else if (strcmp(a, "--hardware") == 0) opts.mode = KOS_G3D_MODE_HARDWARE;
-        else if (strcmp(a, "--nosound") == 0) sound = 0;
+    // a Ring 3 program has no 3D device: the CPU draws (libgfx3d, compiled in)
+    kos_g3d_options_t opts = { sizeof opts, KOS_G3D_MODE_SOFTWARE, 0 };
+    for (int i = 1; i < argc; ++i) {
+        const char* a = argv[i];
+        if (strcmp(a, "--nosound") == 0) sound = 0;
         else if (strcmp(a, "--nomusic") == 0) music = 0;
         else if (strcmp(a, "--bench") == 0) { bench = 1; sound = 0; }
-        else if (strcmp(a, "-m") == 0 && i + 1 < kos_argc()) map_path = (const char*)kos_argv(++i);
+        else if (strcmp(a, "-m") == 0 && i + 1 < argc) map_path = argv[++i];
         else if (nsizes < 2 && a[0] >= '0' && a[0] <= '9') sizes[nsizes++] = a;
         else {
-            kos_printf("ceniza: usage: ceniza [WIDTH HEIGHT] [--software | --hardware] [--nosound] [--nomusic] [-m MAP]\n");
+            printf("ceniza: usage: ceniza [WIDTH HEIGHT] [--nosound] [--nomusic] [-m MAP] [--bench]\n");
             return 1;
         }
     }
-    if (nsizes == 1) { kos_printf("ceniza: give both WIDTH and HEIGHT\n"); return 1; }
+    if (nsizes == 1) { printf("ceniza: give both WIDTH and HEIGHT\n"); return 1; }
     if (nsizes == 2) {
         w = parse(sizes[0]);
         h = parse(sizes[1]);
         if (w < 160 || h < 120 || w > MAX_W || h > MAX_H) {
-            kos_printf("ceniza: size must be from 160x120 to %ux%u\n", MAX_W, MAX_H);
+            printf("ceniza: size must be from 160x120 to %ux%u\n", MAX_W, MAX_H);
             return 1;
         }
     }
 
     const char* text = cz_map_fundicion;
     if (map_path) {
-        const int32_t n = kos_readfile((const int8_t*)map_path, (uint8_t*)g_map_text, MAP_BYTES);
-        if (n <= 0) { kos_printf("ceniza: cannot read %s\n", map_path); return 1; }
+        const int32_t n = kos_readfile(map_path, g_map_text, MAP_BYTES);
+        if (n <= 0) { printf("ceniza: cannot read %s\n", map_path); return 1; }
         g_map_text[n] = 0;
         text = g_map_text;
     }
     const char* why;
     int line;
     if (cz_level_parse(&g_level, text, &why, &line) != 0) {
-        if (line) kos_printf("ceniza: %s: line %d: %s\n", map_path ? map_path : "map", line, why);
-        else kos_printf("ceniza: %s: %s\n", map_path ? map_path : "map", why);
+        if (line) printf("ceniza: %s: line %d: %s\n", map_path ? map_path : "map", line, why);
+        else printf("ceniza: %s: %s\n", map_path ? map_path : "map", why);
         return 1;
     }
 
-    // The renderer: 640x480 when a 3D device draws, 320x240 for the CPU
     kos_g3d_backend_info_t info;
-    int32_t r = init_renderer(w ? w : MAX_W, h ? h : MAX_H, &opts, &info);
-    if (r == KOS_GFX_OK && !w && info.backend != KOS_G3D_BACKEND_DEVICE) {
-        kos_g3d_destroy(&g_ctx);
-        r = init_renderer(320, 240, &opts, &info);
-        w = 320;
-        h = 240;
-    }
-    if (!w) { w = MAX_W; h = MAX_H; }
+    int32_t r = init_renderer(w, h, &opts, &info);
     if (r != KOS_GFX_OK) {
-        kos_printf("ceniza: no renderer: %s%s%s\n", kos_g3d_reason_text(info.reason),
-                   info.device_name[0] ? ", device " : "", info.device_name);
+        printf("ceniza: no renderer: %s\n", kos_g3d_reason_text(info.reason));
         return 1;
     }
-    kos_printf("ceniza: %ux%u, drawn by the %s (%s)\n", w, h, backend_name(info.backend), kos_g3d_reason_text(info.reason));
+    printf("ceniza: %ux%u, drawn by the CPU in Ring 3\n", w, h);
 
     kos_gfx_window_desc_t d;
     memset(&d, 0, sizeof d);
@@ -300,7 +270,7 @@ int main(void) {
     kos_gfx_window_t win;
     r = kos_gfx_open(&d, &win);
     if (r != KOS_GFX_OK) {
-        kos_printf(r == KOS_GFX_E_UNAVAILABLE ? "ceniza: needs the graphical desktop\n"
+        printf(r == KOS_GFX_E_UNAVAILABLE ? "ceniza: needs the graphical desktop\n"
                                               : "ceniza: cannot open a window\n");
         kos_g3d_destroy(&g_ctx);
         return 1;
@@ -310,13 +280,14 @@ int main(void) {
     // The level's light and shadows, once (cz_light.h)
     const uint32_t t_light = kos_uptime_us();
     cz_render_prepare(&g_level);
-    kos_printf("ceniza: light worked out in %u ms (%u rays)\n", (kos_uptime_us() - t_light) / 1000u,
+    printf("ceniza: light worked out in %u ms (%u rays)\n", (kos_uptime_us() - t_light) / 1000u,
                cz_render_lightmap()->rays);
     const kos_g3d_texture_t atlas = { g_atlas, CZ_ATLAS_SIZE, CZ_ATLAS_SIZE, CZ_ATLAS_SIZE * 4 };
     if (sound) audio_start(music);
-    kos_printf("ceniza: WASD/arrows move, Ctrl/Space/click fire, right drag looks, 1 2 Q weapons, M music, Esc menu\n");
+    printf("ceniza: WASD/arrows move, Ctrl/Space/click fire, right drag looks, 1 2 Q weapons, M music, Esc menu\n");
 
-    cz_game_start(&g_game, &g_level, kos_uptime_ms());
+    // The bench always plays the same game, so its frames can be compared
+    cz_game_start(&g_game, &g_level, bench ? 1u : kos_uptime_ms());
     if (bench) {
         const int32_t br = run_bench(win, &atlas, w, h);
         kos_g3d_destroy(&g_ctx);
@@ -392,7 +363,7 @@ int main(void) {
                 default: break;
             }
         }
-        if (r < 0) { kos_printf("ceniza: event error %d\n", r); break; }
+        if (r < 0) { printf("ceniza: event error %d\n", r); break; }
         if (quit) break;
 
         const uint32_t now = kos_uptime_ms();
@@ -418,19 +389,21 @@ int main(void) {
         }
 
         cz_view view = { w, h, screen, (float)(now - start) / 1000.0f, show_fps ? fps : 0,
-                         backend_name(info.backend), (int)g_music_on, 0 };
+                         "CPU", (int)g_music_on, 0 };
+        audio_pump();
         int32_t fr = cz_render_frame(&g_ctx, &g_game, &atlas, &view, 0);
+        audio_pump();
         if (fr == KOS_GFX_OK) fr = kos_g3d_present(&g_ctx, win);
         if (fr == KOS_GFX_E_DEVICE_LOST) {
             kos_g3d_backend_info(&g_ctx, &info);
             if (info.backend != KOS_G3D_BACKEND_CPU) {
-                kos_printf("ceniza: stopped: %s\n", kos_g3d_reason_text(info.reason));
+                printf("ceniza: stopped: %s\n", kos_g3d_reason_text(info.reason));
                 lost = 1;
                 break;
             }
-            kos_printf("ceniza: 3D device lost, the CPU draws from now on\n");
+            printf("ceniza: 3D device lost, the CPU draws from now on\n");
         } else if (fr != KOS_GFX_OK) {
-            kos_printf("ceniza: drawing failed (error %d)\n", fr);
+            printf("ceniza: drawing failed (error %d)\n", fr);
             lost = 1;
             break;
         }
@@ -441,19 +414,12 @@ int main(void) {
             frames = 0;
             fps_start = now;
         }
-        if (g_audio_failed && g_audio_thread) {
-            kos_printf("ceniza: the sound stopped (the card failed)\n");
-            g_audio_quit = 1;
-            kos_thread_join(g_audio_thread);
-            kos_audio_close(g_stream);
-            g_audio_thread = 0;
-        }
     }
 
     audio_stop();
     const uint32_t ms = kos_uptime_ms() - start;
     kos_g3d_destroy(&g_ctx);
     kos_gfx_close(win);
-    if (ms) kos_printf("ceniza: %u frames in %u s (%u fps)\n", all_frames, ms / 1000u, all_frames * 1000u / ms);
+    if (ms) printf("ceniza: %u frames in %u s (%u fps)\n", all_frames, ms / 1000u, all_frames * 1000u / ms);
     return lost;
 }

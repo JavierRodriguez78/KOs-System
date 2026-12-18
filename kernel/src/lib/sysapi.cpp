@@ -838,7 +838,10 @@ static int32_t run_isolated_kcc(bool build, bool direct, int32_t argc, const cha
     if (!child) return failure("Ring 3: could not start the isolated process\n");
     char captured[kos::process::kUserConsoleCapacity + 1];
     kos::process::ChildStatus done{};
-    const auto result = scheduler->WaitUser(child, 1800, captured, sizeof(captured), done);
+    // A build may take a while (a big program in QEMU); a program runs until
+    // it ends, its window closes or Ctrl+C in its terminal stops it.
+    const auto result = scheduler->WaitUser(child, build ? 100u * 300u : 0x7FFFFFFFu,
+                                            captured, sizeof(captured), done);
     if (result == kos::process::ChildWait::TimedOut) {
         scheduler->KillTask(child);
         scheduler->AbandonUserCompletion(child);
@@ -846,6 +849,8 @@ static int32_t run_isolated_kcc(bool build, bool direct, int32_t argc, const cha
     }
     if (result == kos::process::ChildWait::Faulted)
         return failure("Ring 3: isolated process faulted\n");
+    if (result == kos::process::ChildWait::Cancelled)
+        return failure("Ring 3: stopped (Ctrl+C)\n");
     if (result != kos::process::ChildWait::Exited)
         return failure("Ring 3: isolated process did not complete\n");
     if (context.terminal >= 0 &&

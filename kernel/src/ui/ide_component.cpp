@@ -1063,8 +1063,28 @@ void start_build(bool run_after) {
     if (build_state() != 0) { say("A build is already running"); return; }
     const bool project = g_project.path[0] != 0;
     if (project) {
-        const auto* error = kcc_project::PlanBuild(g_project, run_after, g_job.plan);
+        char home[kcc_project::kPathSize] = {};
+        const auto* users = kos::services::GetUserService();
+        if (const auto* actor = users ? users->CurrentUser() : nullptr)
+            kos::sys::snprintf(home, sizeof(home), "/home/users/%u", actor->uid);
+        const auto* error = kcc_project::PlanBuild(g_project, run_after, g_job.plan, home[0] ? home : nullptr);
         if (error) { say(error, kErrText); return; }
+        // an example's program goes to the user's home: make it if it is not there yet
+        if (home[0]) {
+            const uint32_t hl = slen(home);
+            bool in_home = true;
+            for (uint32_t i = 0; i < hl && in_home; ++i) in_home = g_job.plan.output[i] == home[i];
+            if (in_home && g_job.plan.output[hl] == '/' &&
+                kos::fs::WithMountedFilesystem([](kos::fs::Filesystem& disk, void* raw) -> int32_t {
+                    const auto* dir = static_cast<const char*>(raw);
+                    if (disk.DirExists(dir)) return 0;
+                    if (!disk.DirExists("/home/users") && disk.Mkdir("/home/users", 0) != 0) return -1;
+                    return disk.Mkdir(dir, 0);
+                }, home) != 0) {
+                say("Could not create your folder for the program", kErrText);
+                return;
+            }
+        }
         auto* fs = kos::fs::g_fs_ptr;
         if (run_after && (!fs || (g_job.plan.cwd[1] && !project_has_path(*fs, g_job.plan.cwd, true)))) {
             say("Project run.cwd is not a directory", kErrText);

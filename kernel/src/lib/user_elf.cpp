@@ -10,7 +10,8 @@ namespace {
     constexpr uint32_t kStackEnd = AddressSpace::kProgramEnd;
     constexpr uint32_t kStackBottom = kStackEnd - UserElf::kStackBytes;
     constexpr uint32_t kStackGuard = kStackBottom - kPageSize;
-    constexpr uint32_t kMaxLoadPages = 256;
+    // the whole window below the stack guard may be loaded
+    constexpr uint32_t kMaxLoadPages = KOS_USER_MEMORY_MAX / PAGE_SIZE;
     constexpr uint32_t kMaxHeaders = 32;
     constexpr uint32_t kHeaderSize = 52;
     constexpr uint32_t kProgramHeaderSize = 32;
