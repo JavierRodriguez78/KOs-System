@@ -30,7 +30,9 @@ Status: **#45 to #52 done.**
   on the CPU, on llvmpipe and on the host's GPU, and checks from the host
   which of them really drew.
 
-Tracking issue: #43. Next: a native driver for a physical card (#54, #55).
+Tracking issue: #43. A physical card on a native boot (#54) is studied in
+[native GPU](gpu_native.md): blocked for now, so the CPU draws there (#55
+waits on it).
 
 ## Files
 
