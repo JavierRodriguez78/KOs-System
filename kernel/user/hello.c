@@ -205,6 +205,8 @@ static int file_problem(const char* tool, const char* path, int32_t status) {
     emit(tool); emit(": ");
     emit(status == KOS_SC_E_ACCESS ? "access denied: " :
          status == KOS_SC_E_NOT_FOUND ? "not found: " :
+         status == KOS_SC_E_EXISTS ? "already exists: " :
+         status == KOS_SC_E_TOO_LONG ? "path too long: " :
          status == KOS_SC_E_ARGUMENT ? "invalid path or request: " :
          status == KOS_SC_E_UNSUPPORTED ? "filesystem unsupported: " : "I/O failed: ");
     emit(path);
@@ -287,6 +289,96 @@ static int ls(int argc, char** argv) {
     return n < 0 || closed < 0 ? file_problem("ls", path, n < 0 ? n : closed) : 0;
 }
 
+static int mkdir_command(int argc, char** argv) {
+    static const char usage[] = "Usage: mkdir [-p] [--] <directory> [directory...]\n";
+    int i = 1, failed = 0;
+    uint32_t flags = 0;
+    for (; i < argc && argv[i][0] == '-'; ++i) {
+        if (eq(argv[i], "-h") || eq(argv[i], "--help")) return emit(usage) ? 0 : 1;
+        if (eq(argv[i], "--")) { ++i; break; }
+        if (eq(argv[i], "-p")) flags = KOS_SC_MKDIR_PARENTS;
+        else { emit(usage); return 1; }
+    }
+    if (i == argc) { emit(usage); return 1; }
+    for (; i < argc; ++i) {
+        const int32_t n = call(KOS_SC_FILE_MKDIR, (uint32_t)argv[i], flags, 0);
+        if (n != KOS_SC_OK) failed |= file_problem("mkdir", argv[i], n);
+    }
+    return failed;
+}
+
+// Each recursive level uses a directory handle, so reserve at most the
+// number of slots the ABI guarantees. Also cap file-system work per command.
+enum { TREE_DEPTH_MAX = KOS_SC_HANDLE_LIMIT, TREE_ENTRIES_MAX = 512 };
+struct tree_stats {
+    uint32_t dirs, files, visited, depth_limit;
+    int all, truncated, failed;
+};
+
+static void tree_walk(const char* path, uint32_t depth, struct tree_stats* stats) {
+    const int32_t h = call(KOS_SC_FILE_OPEN, (uint32_t)path, KOS_SC_OPEN_DIRECTORY, 0);
+    if (h < 0) { stats->failed |= file_problem("tree", path, h); return; }
+    int32_t n = 0;
+    kos_user_dirent_t e;
+    if (depth == 0 && (!emit(path) || !emit("\n"))) n = KOS_SC_E_CAPACITY;
+    while (n >= 0 && stats->visited < TREE_ENTRIES_MAX &&
+           (n = call(KOS_SC_FILE_LIST, h, (uint32_t)&e, sizeof(e))) > 0) {
+        ++stats->visited;
+        if (!stats->all && ((e.flags & KOS_SC_DIRENT_HIDDEN) || e.name[0] == '.')) continue;
+        int printed = 1;
+        for (uint32_t i = 0; i < depth && printed; ++i) printed = emit("|   ");
+        const int directory = (e.flags & KOS_SC_DIRENT_DIR) != 0;
+        if (!printed || !emit("|-- ") || !emit(e.name) || !emit(directory ? "/\n" : "\n")) {
+            n = KOS_SC_E_CAPACITY; break;
+        }
+        if (!directory) { ++stats->files; continue; }
+        ++stats->dirs;
+        if (depth + 1 >= stats->depth_limit) {
+            stats->truncated = 1;
+            continue;
+        }
+        char child[KOS_SC_PATH_CAPACITY];
+        const uint32_t parent = length(path), base = length(e.name);
+        const uint32_t sep = path[parent - 1] != '/';
+        if (parent + sep + base >= sizeof(child)) {
+            stats->failed |= file_problem("tree", e.name, KOS_SC_E_TOO_LONG);
+            continue;
+        }
+        for (uint32_t k = 0; k < parent; ++k) child[k] = path[k];
+        if (sep) child[parent] = '/';
+        for (uint32_t k = 0; k <= base; ++k) child[parent + sep + k] = e.name[k];
+        tree_walk(child, depth + 1, stats);
+        if (stats->failed) break;
+    }
+    if (stats->visited >= TREE_ENTRIES_MAX) stats->truncated = 1;
+    const int32_t closed = call(KOS_SC_FILE_CLOSE, h, 0, 0);
+    if (n < 0 || closed < 0) stats->failed |= file_problem("tree", path, n < 0 ? n : closed);
+}
+
+static int tree_command(int argc, char** argv) {
+    static const char usage[] = "Usage: tree [-a] [-L depth] [--] [directory]\n";
+    struct tree_stats stats = {.depth_limit = TREE_DEPTH_MAX};
+    int i = 1;
+    for (; i < argc && argv[i][0] == '-'; ++i) {
+        if (eq(argv[i], "-h") || eq(argv[i], "--help")) return emit(usage) ? 0 : 1;
+        if (eq(argv[i], "--")) { ++i; break; }
+        if (eq(argv[i], "-a")) { stats.all = 1; continue; }
+        if ((eq(argv[i], "-L") || eq(argv[i], "-d")) && i + 1 < argc) {
+            const char* number = argv[++i];
+            if (number[0] >= '1' && number[0] <= '0' + TREE_DEPTH_MAX && !number[1]) {
+                stats.depth_limit = (uint32_t)(number[0] - '0'); continue;
+            }
+        }
+        emit(usage); return 1;
+    }
+    if (argc - i > 1 || (i < argc && !*argv[i])) { emit(usage); return 1; }
+    tree_walk(i < argc ? argv[i] : ".", 0, &stats);
+    if (stats.failed) return 1;
+    if (stats.truncated && !emit("[tree: depth or entry limit reached]\n")) return 1;
+    return emit_size(stats.dirs) && emit(" directories, ") &&
+           emit_size(stats.files) && emit(" files\n") ? 0 : 1;
+}
+
 int main(int argc, char** argv) {
     uint16_t cs;
     __asm__ volatile ("movw %%cs, %0" : "=r"(cs));
@@ -294,6 +386,8 @@ int main(int argc, char** argv) {
     if (argc > 0 && eq(argv[0], "echo")) return echo(argc, argv);
     if (argc > 0 && eq(argv[0], "pwd")) return pwd(argc, argv);
     if (argc > 0 && eq(argv[0], "cat")) return cat(argc, argv);
+    if (argc > 0 && eq(argv[0], "tree")) return tree_command(argc, argv);
+    if (argc > 0 && eq(argv[0], "mkdir")) return mkdir_command(argc, argv);
     if (argc > 0 && (eq(argv[0], "ls") || eq(argv[0], "dir"))) return ls(argc, argv);
     if (argc > 0 && eq(argv[0], "ifconfig")) {
         if (argc == 1) return ifconfig();

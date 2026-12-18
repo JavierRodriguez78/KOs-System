@@ -36,8 +36,11 @@ shell commands, desktop entries, compilation projects and file
 extensions cannot switch the boot mode. Ring 0 compatibility is **not
 an isolation boundary**; never use it for untrusted binaries.
 
-In protected mode, the bundled `echo`, `pwd` and read-only `ifconfig`
-commands run in Ring 3. Invoking their old `.elf` files is still blocked.
+In protected mode, the bundled `echo`, `pwd`, read-only `ifconfig`,
+`ls` / `dir`, `cat`, `tree` and `mkdir` commands run in Ring 3.
+They can read the examples and the signed-in user's private directory;
+`mkdir` can only create directories in that private area. Invoking their
+old `.elf` files is still blocked.
 
 See [the Ring 3 design](kernel/docs/ring3.md),
 [the syscall ABI](kernel/docs/user_syscall_abi.md) and

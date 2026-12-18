@@ -774,7 +774,9 @@ extern "C" const uint8_t kos_kcc_user_begin[], kos_kcc_user_end[];
 static bool is_file_applet(const char* name) {
     return kos::lib::String::strcmp(name, "cat") == 0 ||
            kos::lib::String::strcmp(name, "ls") == 0 ||
-           kos::lib::String::strcmp(name, "dir") == 0;
+           kos::lib::String::strcmp(name, "dir") == 0 ||
+           kos::lib::String::strcmp(name, "tree") == 0 ||
+           kos::lib::String::strcmp(name, "mkdir") == 0;
 }
 
 static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const char* const* argv,
