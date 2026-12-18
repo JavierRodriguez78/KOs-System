@@ -362,7 +362,11 @@ int32_t DispatchUserFileIo(uint32_t op, uint32_t a, uint32_t b, uint32_t c) {
         Handle candidate{};
         candidate.mode = b;
         if (!Normalize(raw, info.cwd, candidate.path)) return KOS_SC_E_ARGUMENT;
-        if (!Allowed(candidate.path, info.uid, b)) return KOS_SC_E_ACCESS;
+        if (!Allowed(candidate.path, info.uid, b)) {
+            const bool read_only = b == KOS_SC_OPEN_READ || b == KOS_SC_OPEN_DIRECTORY;
+            if (!read_only || info.uid != 0 || !scheduler.CanAdminReadFiles())
+                return KOS_SC_E_ACCESS;
+        }
         if (table) {
             bool free = false;
             for (const auto& h : table->slots) if (!h.id) free = true;

@@ -180,6 +180,7 @@ namespace kos {
                                uint32_t capacity, ChildStatus& status,
                                UserOutputSink sink = nullptr, void* sink_ctx = nullptr);
             bool GetUserBuildTarget(char (&target)[KOS_SC_CWD_CAPACITY], uint32_t& uid);
+            bool CanAdminReadFiles();
             bool GetCurrentUserProcessInfo(kos_user_process_info_t& info);
             uint32_t ClaimUserEcho(bool start, bool trace, uint32_t destination, uint8_t& ttl);
             int32_t CancelUserWithGrant(uint32_t pid);

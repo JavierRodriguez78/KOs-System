@@ -126,9 +126,14 @@ No se garantiza atomicidad ante un corte eléctrico.
 
 El kernel resuelve las rutas desde el directorio copiado al arrancar.
 Normaliza separadores y segmentos punto antes de comprobar permisos.
-Solo permite lectura/listado en /home/examples y lectura, listado y
-append en /home/users/<UID> del usuario autenticado. No puede abrir
-otras rutas, ni escribir en ejemplos o archivos FAT de solo lectura.
+La política por defecto permite lectura/listado en /home/examples y
+lectura, listado y append en /home/users/<UID> del usuario autenticado.
+Como excepción, el lanzador de kernel concede a los applets integrados
+ls, dir, tree y cat de una sesión con UID 0 lectura/listado en todo el
+volumen FAT32 montado. Los ejecutables de usuario y el piloto runuser
+no reciben la concesión aunque se ejecuten con UID 0. No amplía permisos
+de escritura, de publicación, de dispositivos ni de memoria del kernel.
+Tampoco permite escribir en ejemplos o archivos FAT de solo lectura.
 Append no trunca y está limitado a 64 KiB por archivo. El operador debe
 crear y gestionar las carpetas privadas: FAT32 no tiene ACL, el piloto
 no cambia las reglas de los programas heredados de Ring 0 ni administra
