@@ -835,6 +835,22 @@ uint32_t Scheduler::ClaimUserEcho(bool start, bool trace, uint32_t destination, 
     return owner;
 }
 
+bool Scheduler::CanAdminReadFiles() {
+    const auto flags = Lock();
+    const auto* task = GetCurrentTask();
+    bool granted = false;
+    if (task && user_context(task)) {
+        for (const auto& item : user_completions) {
+            if (item.child != task->task_id) continue;
+            granted = item.context.uid == 0 && item.context.grant_admin_file_read &&
+                      !item.cancelled && !item.faulted;
+            break;
+        }
+    }
+    Unlock(flags);
+    return granted;
+}
+
 bool Scheduler::GetCurrentUserProcessInfo(kos_user_process_info_t& info) {
     const auto flags = Lock();
     const auto* task = GetCurrentTask();

@@ -14,6 +14,7 @@ namespace kos::process {
         bool grant_stdin = false;
         bool grant_ping = false;
         bool grant_trace = false;
+        bool grant_admin_file_read = false; // Trusted root applets only; never permits writes.
         bool stream_stdout = false; // Explicitly granted by a trusted launcher.
         // Exact isolated PID authorized for cancellation by the trusted parent.
         // Never set from argv, a manifest, or an executable.

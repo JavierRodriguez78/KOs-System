@@ -34,6 +34,8 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
                          "::/home/users/21/private.txt"):
                 subprocess.run(["mcopy", "-i", str(disk), str(fixture), path], check=True)
             subprocess.run(["mattrib", "+r", "-i", str(disk), "::/home/users/0/readonly.txt"], check=True)
+            subprocess.run(["mcopy", "-o", "-i", str(disk), str(fixture),
+                            "::/etc/root-list.txt"], check=True)
             subprocess.run(["mmd", "-i", str(disk), "::/home/examples/listing"], check=True)
             fixture.write_bytes(b"direct output\r\n")
             paths = ["::/home/examples/Direct Name.txt", "::/home/examples/Hidden Leaf.txt"]
@@ -326,6 +328,23 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
                                     print(screen(), file=sys.stderr)
                                     raise
 
+                            def fresh_output(text, expected):
+                                command(text)
+                                def has_output():
+                                    reply = screen().rsplit(text, 1)
+                                    return len(reply) == 2 and expected.casefold() in reply[1].casefold()
+                                try:
+                                    wait(has_output, f"{text}: {expected}", 25)
+                                except RuntimeError:
+                                    print(screen(), file=sys.stderr)
+                                    raise
+
+                            fresh_output("ls -l", "examples/")
+                            fresh_output("ls -l /", "etc/")
+                            fresh_output("ls /etc", "root-list.txt")
+                            fresh_output("dir users/21", "private.txt")
+                            fresh_output("cat users/21/private.txt", "ring3fixture")
+
                             output_after("runuser ls examples", "Nice Name.txt", 0)
                             output_after("runuser cat 'examples/nice name.txt'", "ring3fixture", 0)
                             command("cat 'examples/direct name.txt'")
@@ -342,10 +361,6 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
                             assert "Hidden Leaf.txt" not in screen()
                             command("ls -la examples")
                             visible("file 15 Hidden Leaf.txt")
-                            command("ls /etc")
-                            visible("ls: access denied: /etc")
-                            command("cat users/21/private.txt")
-                            visible("cat: access denied: users/21/private.txt")
                             command("mkdir 'users/0/absent parent/sub'")
                             visible("mkdir: not found: users/0/absent parent/sub")
                             command("mkdir -p 'users/0/my tree/deep leaf'")
@@ -363,8 +378,7 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
                             visible("1 directories, 0 files")
                             command("tree -d 1 'users/0/my tree'")
                             visible("[tree: depth or entry limit reached]")
-                            command("tree users/21")
-                            visible("tree: access denied: users/21")
+                            fresh_output("tree users/21", "|-- private.txt")
                             command("cd users/0")
                             visible("root@kos:/home/users/0")
                             output_after("runuser append notes.txt alpha", "", 0)
@@ -467,6 +481,15 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
                         command("runuser survived")
                         visible("argv: survived")
                         visible("root@kos:")
+                        if io:
+                            fresh_output("adduser readonly labpass", "User added")
+                            fresh_output("su readonly labpass", "Login successful")
+                            visible("readonly@kos:")
+                            fresh_output("ls /etc", "ls: access denied: /etc")
+                            fresh_output("dir /home/users/0", "ls: access denied: /home/users/0")
+                            fresh_output("cat /home/users/21/private.txt",
+                                         "cat: access denied: /home/users/21/private.txt")
+                            fresh_output("ls /home/examples", "Nice Name.txt")
             finally:
                 if vm.poll() is None:
                     vm.terminate()
