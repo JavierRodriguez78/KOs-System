@@ -3,6 +3,7 @@
 #define __KOS__PROCESS__SCHEDULER_H
 
 #include <common/types.hpp>
+#include <kos/user_process_monitor.h>
 #include <memory/memory.hpp>
 #include <process/thread.h>
 #include <process/user_process.hpp>
@@ -161,6 +162,8 @@ namespace kos {
             uint32_t OnTimerTick(uint32_t esp);      // CPU 0 (PIT): advances the global tick
             uint32_t OnCpuTimerTick(uint32_t esp);   // other CPUs (local APIC timer)
             uint32_t OnYieldInterrupt(uint32_t esp);
+            uint32_t OnUserSleep(uint32_t esp, uint32_t ticks);
+            bool GetOwnedProcessSnapshot(kos_user_monitor_info_t& info);
             bool IsCurrentUserFrame(uint32_t esp) const;
             // Uses the already-captured CPL3 frame; never raises a nested
             // yield interrupt. Zero means no verified user context.

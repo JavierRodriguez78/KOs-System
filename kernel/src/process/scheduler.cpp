@@ -608,6 +608,24 @@ uint32_t Scheduler::OnUserFault(uint32_t esp, uint32_t vector, uint32_t error, u
     return OnYieldInterrupt(esp);
 }
 
+uint32_t Scheduler::OnUserSleep(uint32_t esp, uint32_t ticks) {
+    if (!ticks || ticks > KOS_USER_SLEEP_MAX || !IsCurrentUserFrame(esp)) return 0;
+    const auto cpu = smp::CurrentCpu();
+    const auto flags = Lock();
+    Thread* cur = current_task[cpu];
+    ProcessSleepingTasks();
+    Thread* next = cur ? PeekHighestPriorityTask(cur, cpu) : nullptr;
+    if (!next) { Unlock(flags); return 0; }
+    cur->state = TASK_SLEEPING;
+    cur->sleep_until = current_tick + ticks;
+    cur->next = sleeping_tasks;
+    sleeping_tasks = cur;
+    RemoveFromReadyQueues(next);
+    const auto resume = SwitchTo(next, esp, cpu);
+    Unlock(flags);
+    return resume;
+}
+
 uint32_t Scheduler::OnUserExit(uint32_t esp, uint8_t code) {
     if (!IsCurrentUserFrame(esp)) return 0;
     Lock();
@@ -796,6 +814,42 @@ bool Scheduler::GetCurrentUserProcessInfo(kos_user_process_info_t& info) {
     }
     Unlock(flags);
     return found;
+}
+
+bool Scheduler::GetOwnedProcessSnapshot(kos_user_monitor_info_t& info) {
+    const auto flags = Lock();
+    const auto* actor = GetCurrentTask();
+    const UserCompletion* owner = nullptr;
+    if (actor && user_context(actor))
+        for (const auto& item : user_completions)
+            if (item.child == actor->task_id && !item.reaped) { owner = &item; break; }
+    if (!owner || owner->context.uid == 0xFFFFFFFFu) { Unlock(flags); return false; }
+    static_assert(kMaxUserCompletions <= KOS_USER_MONITOR_ROWS);
+    info = {};
+    info.size = sizeof(info);
+    info.tick = current_tick;
+    for (const auto& item : user_completions) {
+        if (!item.child || item.reaped || item.exited || item.faulted || item.cancelled ||
+            item.context.uid != owner->context.uid) continue;
+        const auto* task = FindTask(item.child);
+        if (!task || !user_context(task) || task->state == TASK_TERMINATED) continue;
+        auto& row = info.rows[info.count++];
+        row.pid = task->task_id | kIsolatedPidBit;
+        row.runtime_ticks = task->GetTotalRuntime();
+        row.cpu = task->last_cpu;
+        switch (task->state) {
+            case TASK_RUNNING: row.state = KOS_USER_PROC_RUNNING; break;
+            case TASK_READY: row.state = KOS_USER_PROC_READY; break;
+            case TASK_SUSPENDED: row.state = KOS_USER_PROC_STOPPED; break;
+            default: row.state = KOS_USER_PROC_WAITING; break;
+        }
+        for (uint32_t i = 0; i + 1 < sizeof(row.name) && task->name[i]; ++i) {
+            const uint8_t ch = task->name[i];
+            row.name[i] = ch >= 32 && ch <= 126 ? char(ch) : '?';
+        }
+    }
+    Unlock(flags);
+    return true;
 }
 
 uint32_t Scheduler::SnapshotUserProcesses(kos_proc_t* output, uint32_t capacity) {

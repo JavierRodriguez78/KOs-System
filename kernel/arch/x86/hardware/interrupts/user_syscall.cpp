@@ -144,6 +144,27 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
                          uaccess::Result::Ok ? KOS_SC_OK : KOS_SC_E_ADDRESS;
                 break;
             }
+            case KOS_SC_PROCESS_LIST: {
+                if (frame.ecx != sizeof(kos_user_monitor_info_t) || frame.edx) {
+                    result = KOS_SC_E_ARGUMENT;
+                    break;
+                }
+                kos_user_monitor_info_t info{};
+                if (!scheduler->GetOwnedProcessSnapshot(info)) { result = KOS_SC_E_ACCESS; break; }
+                result = uaccess::CopyToUser(frame.ebx, &info, sizeof(info), sizeof(info)) ==
+                         uaccess::Result::Ok ? KOS_SC_OK : KOS_SC_E_ADDRESS;
+                break;
+            }
+            case KOS_SC_SLEEP_TICKS: {
+                if (!frame.ebx || frame.ebx > KOS_USER_SLEEP_MAX || frame.ecx || frame.edx) {
+                    result = KOS_SC_E_ARGUMENT;
+                    break;
+                }
+                frame.eax = KOS_SC_OK;
+                if (const auto next = scheduler->OnUserSleep(esp, frame.ebx)) return next;
+                result = KOS_SC_E_AGAIN;
+                break;
+            }
             case KOS_SC_PROCESS_INFO: {
                 if (frame.ecx != KOS_SC_PROCESS_INFO_SIZE || frame.edx) {
                     result = KOS_SC_E_ARGUMENT;

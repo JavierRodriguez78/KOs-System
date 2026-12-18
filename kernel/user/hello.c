@@ -1,4 +1,5 @@
 #include <kos/user_net.h>
+#include <kos/user_process_monitor.h>
 #include <kos/user_system.h>
 #include <kos/user_syscall.h>
 
@@ -383,6 +384,116 @@ static int free_command(int argc, char** argv) {
            emit(" mapped, ") && emit_size(mem.heap_used) && emit(" used\n") ? 0 : 1;
 }
 
+static const char* monitor_state(uint8_t state) {
+    switch (state) {
+        case KOS_USER_PROC_READY: return "ready";
+        case KOS_USER_PROC_RUNNING: return "running";
+        case KOS_USER_PROC_STOPPED: return "stopped";
+        default: return "waiting";
+    }
+}
+
+static uint32_t bounded_number(const char* text, uint32_t max) {
+    uint32_t value = 0;
+    for (; *text; ++text) {
+        if (*text < '0' || *text > '9') return 0;
+        value = value * 10u + (uint32_t)(*text - '0');
+        if (value > max) return 0;
+    }
+    return value;
+}
+
+static uint32_t monitor_cpu(const kos_user_monitor_info_t* old,
+                            const kos_user_monitor_info_t* next, uint32_t i) {
+    const uint32_t elapsed = next->tick - old->tick;
+    if (!elapsed) return 101; // no comparable sample
+    for (uint32_t j = 0; j < old->count; ++j) {
+        if (old->rows[j].pid != next->rows[i].pid) continue;
+        const uint32_t used = next->rows[i].runtime_ticks - old->rows[j].runtime_ticks;
+        if (used >= elapsed) return 100;
+        // The print loop requests intervals of at most a second. Avoid a
+        // 32-bit overflow even if the terminal was held up much longer.
+        if (elapsed > 0x00FFFFFFu) return used / (elapsed / 100u);
+        return (used * 100u) / elapsed;
+    }
+    return 101;
+}
+
+static int monitor_sample(uint32_t n, const kos_user_monitor_info_t* previous,
+                          const kos_user_monitor_info_t* info) {
+    uint8_t order[KOS_USER_MONITOR_ROWS];
+    uint32_t cpu[KOS_USER_MONITOR_ROWS];
+    for (uint32_t i = 0; i < info->count; ++i) {
+        cpu[i] = monitor_cpu(previous, info, i);
+        uint32_t j = i;
+        const uint32_t rank = cpu[i] <= 100 ? 1 + cpu[i] : 0;
+        for (; j > 0; --j) {
+            const uint32_t prior = cpu[order[j-1]];
+            if (rank <= (prior <= 100 ? 1 + prior : 0)) break;
+            order[j] = order[j-1];
+        }
+        order[j] = (uint8_t)i;
+    }
+    if (!emit("Own Ring 3 processes | sample ") || !emit_size(n) ||
+        !emit("\nPID          CPU%   CPU  STATE    COMMAND\n")) return 0;
+    for (uint32_t j = 0; j < info->count; ++j) {
+        const uint32_t i = order[j];
+        const kos_user_monitor_row_t* row = &info->rows[i];
+        if (!emit_size(row->pid) || !emit("   ") ||
+            !(cpu[i] == 101 ? emit("--") : emit_size(cpu[i])) ||
+            !emit("      ") || !emit_size(row->cpu) || !emit("    ") ||
+            !emit(monitor_state(row->state)) || !emit("    ") ||
+            !emit(row->name) || !emit("\n")) return 0;
+    }
+    return 1;
+}
+
+// Output stays scoped to the
+// calling terminal and its scrollback. Stop after a bounded sample count.
+static int top_command(int argc, char** argv) {
+    static const char help[] = "Usage: top [-n samples] [-d tenths]\n"
+                               "Up to 30 samples, interval 1-10 tenths; q quits.\n"
+                               "Read-only view of your Ring 3 processes.\n";
+    uint32_t repeats = 10, tenths = 10;
+    for (int i = 1; i < argc; ++i) {
+        if (eq(argv[i], "-h") || eq(argv[i], "--help")) return emit(help) ? 0 : 1;
+        if (i + 1 < argc && eq(argv[i], "-n")) {
+            repeats = bounded_number(argv[++i], 30);
+            if (repeats) continue;
+        } else if (i + 1 < argc && eq(argv[i], "-d")) {
+            tenths = bounded_number(argv[++i], 10);
+            if (tenths) continue;
+        }
+        emit(help); return 1;
+    }
+    kos_user_monitor_info_t buffers[2];
+    buffers[0].count = buffers[0].tick = 0;
+    kos_user_monitor_info_t* previous = &buffers[0];
+    kos_user_monitor_info_t* next = &buffers[1];
+    if (repeats > 1 && !emit("Read-only monitor; press q to stop.\n")) return 1;
+    for (uint32_t n = 1; n <= repeats; ++n) {
+        if (snapshot(KOS_SC_PROCESS_LIST, next, sizeof(*next)) != KOS_SC_OK ||
+            next->size != sizeof(*next) || next->count > KOS_USER_MONITOR_ROWS) {
+            emit("top: process snapshot unavailable\n"); return 1;
+        }
+        if (!monitor_sample(n, previous, next)) return 1;
+        kos_user_monitor_info_t* swap = previous; previous = next; next = swap;
+        if (n == repeats) break;
+        for (uint32_t chunk = 0; chunk < tenths; ++chunk) {
+            const int32_t key = kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, KOS_SC_CONSOLE_READ),
+                                                  KOS_SC_STDIN, 0, 0);
+            if (key == 'q' || key == 'Q') return emit("top: stopped\n") ? 0 : 1;
+            const int32_t sleep = kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, KOS_SC_SLEEP_TICKS),
+                                                    KOS_USER_MONITOR_HZ / 10u, 0, 0);
+            if (sleep != KOS_SC_OK) {
+                emit("top: monitor sleep unavailable\n");
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
 static int mkdir_command(int argc, char** argv) {
     static const char usage[] = "Usage: mkdir [-p] [--] <directory> [directory...]\n";
     int i = 1, failed = 0;
@@ -509,6 +620,8 @@ int main(int argc, char** argv) {
     uint16_t cs;
     __asm__ volatile ("movw %%cs, %0" : "=r"(cs));
     if ((cs & 3) != 3 || demo_revision != 1) return 1;
+    if (argc > 0 && (eq(argv[0], "top") || eq(argv[0], "process_monitor_app")))
+        return top_command(argc, argv);
     if (argc > 0 && eq(argv[0], "date")) return date_command(argc, argv);
     if (argc > 0 && eq(argv[0], "free")) return free_command(argc, argv);
     if (argc > 0 && eq(argv[0], "echo")) return echo(argc, argv);
@@ -531,6 +644,32 @@ int main(int argc, char** argv) {
             return 1;
         }
 #ifdef KOS_RING3_PROCESS_TEST
+        if (eq(argv[1], "probe-monitor") && argc == 4 && length(argv[2]) == 8) {
+            uint32_t target = 0;
+            for (unsigned i = 0; i < 8; ++i) {
+                const char ch = argv[2][i];
+                target = (target << 4) | (uint32_t)(ch <= '9' ? ch-'0' : ch-'a'+10);
+            }
+            kos_user_monitor_info_t info;
+            kos_user_process_info_t me;
+            if (snapshot(KOS_SC_PROCESS_INFO, &me, sizeof(me)) != KOS_SC_OK ||
+                snapshot(KOS_SC_PROCESS_LIST, &info, sizeof(info)) != KOS_SC_OK ||
+                info.count > KOS_USER_MONITOR_ROWS || info.size != sizeof(info)) return 101;
+            int self = 0, peer = 0;
+            for (uint32_t i = 0; i < info.count; ++i) {
+                if (!(info.rows[i].pid & 0x80000000u)) return 102;
+                self |= info.rows[i].pid == me.pid;
+                peer |= info.rows[i].pid == target;
+            }
+            if (!self || peer != eq(argv[3], "own")) return 103;
+            const uint32_t before = info.tick;
+            if (call(KOS_SC_SLEEP_TICKS, 0, 0, 0) != KOS_SC_E_ARGUMENT ||
+                call(KOS_SC_SLEEP_TICKS, KOS_USER_SLEEP_MAX + 1, 0, 0) != KOS_SC_E_ARGUMENT ||
+                call(KOS_SC_SLEEP_TICKS, 4, 0, 0) != KOS_SC_OK ||
+                snapshot(KOS_SC_PROCESS_LIST, &info, sizeof(info)) != KOS_SC_OK ||
+                info.tick - before < 4u) return 104;
+            return 0;
+        }
         if (eq(argv[1], "probe-cancel") && argc == 4 && length(argv[2]) == 8)
             return proc_probe(argv[2], eq(argv[3], "allow"));
         if (eq(argv[1], "probe-hold")) {

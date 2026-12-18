@@ -16,7 +16,7 @@ sys.dont_write_bytecode = True
 from context_menu_test import wait
 
 
-def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, fresh_home=False, mutate=False, system=False):
+def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, fresh_home=False, mutate=False, system=False, monitor=False):
     with tempfile.TemporaryDirectory(prefix="kos-runuser-") as directory:
         work = Path(directory)
         disk, serial, qmp, dump = (work / name for name in ("disk.img", "serial.log", "qmp.sock", "vga.bin"))
@@ -117,8 +117,8 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
 
                         def command(text):
                             for c in text:
-                                if c in "+%":
-                                    key("shift", {"+": "equal", "%": "5"}[c])
+                                if c in "+%_":
+                                    key("shift", {"+": "equal", "%": "5", "_": "minus"}[c])
                                 elif "A" <= c <= "Z":
                                     key("shift", c.lower())
                                 else:
@@ -168,6 +168,21 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
                             command("free -h")
                             visible("Usage: free")
                             command("date.elf")
+                            visible("Ring 0 programs are disabled")
+                        if monitor:
+                            command("top -n 2 -d 1")
+                            visible("Own Ring 3 processes | sample 2")
+                            wait(lambda: re.search(r"\n2\d{9} +\d+ +\d+ +running +top\n",
+                                                   screen().rsplit("sample 2", 1)[-1]),
+                                 "numeric CPU delta for the isolated process", 12)
+                            command("process_monitor_app -n 1")
+                            visible("running    process_monitor_app")
+                            command("top -n 30")
+                            wait(lambda: "sample 1" in screen().rsplit("top -n 30", 1)[-1],
+                                 "interactive monitor started")
+                            key("q")
+                            visible("top: stopped")
+                            command("top.elf")
                             visible("Ring 0 programs are disabled")
                         command("runuser 'uno dos'")
                         visible("runuser: exit 42")
@@ -370,14 +385,15 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
               + (", FAT32 I/O and terminal input" if io else "")
               + (", private rename and unlink" if mutate else "")
               + (", read-only RTC and memory" if system else "")
+              + (", monitor snapshots and keyboard exit" if monitor else "")
               + (", read-only network with " + ("e1000" if adapter else "no NIC") if net else "")
               + ")")
 
 
 if __name__ == "__main__":
-    if len(sys.argv) not in (3, 4, 5) or (len(sys.argv) == 4 and sys.argv[3] not in ("--io", "--net", "--fresh-home", "--mutate", "--system")) or (
+    if len(sys.argv) not in (3, 4, 5) or (len(sys.argv) == 4 and sys.argv[3] not in ("--io", "--net", "--fresh-home", "--mutate", "--system", "--monitor")) or (
             len(sys.argv) == 5 and sys.argv[3] != "--policy"):
-        raise SystemExit("usage: ring3_runuser_test.py <iso> <seed> [--io|--net|--fresh-home|--mutate|--system|--policy <elf>]")
+        raise SystemExit("usage: ring3_runuser_test.py <iso> <seed> [--io|--net|--fresh-home|--mutate|--system|--monitor|--policy <elf>]")
     iso, seed = [Path(p).resolve(strict=True) for p in sys.argv[1:3]]
     mode = sys.argv[3] if len(sys.argv) > 3 else ""
     elf = Path(sys.argv[4]).resolve(strict=True) if mode == "--policy" else None
@@ -385,6 +401,6 @@ if __name__ == "__main__":
     for cpu in cpus:
         run(iso, seed, cpu, io=mode == "--io", net=mode == "--net", adapter=mode == "--net", isolated_elf=elf,
             fresh_home=mode == "--fresh-home", mutate=mode in ("--io", "--mutate"),
-            system=mode in ("--system", "--policy"))
+            system=mode in ("--system", "--policy"), monitor=mode == "--monitor")
     if mode == "--net" and 1 in cpus:
         run(iso, seed, 1, net=True, adapter=False)
