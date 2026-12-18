@@ -16,7 +16,7 @@ sys.dont_write_bytecode = True
 from context_menu_test import wait
 
 
-def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, fresh_home=False, mutate=False, system=False, monitor=False, memory=False, fpu=False, smpbench=False):
+def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, fresh_home=False, mutate=False, system=False, monitor=False, memory=False, fpu=False, smpbench=False, hardware=False):
     with tempfile.TemporaryDirectory(prefix="kos-runuser-") as directory:
         work = Path(directory)
         disk, serial, qmp, dump = (work / name for name in ("disk.img", "serial.log", "qmp.sock", "vga.bin"))
@@ -225,6 +225,31 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
                             visible("top: stopped")
                             command("top.elf")
                             visible("Ring 0 programs are disabled")
+                        if hardware:
+                            command("lscpu")
+                            visible(f"\nCPUs online: {cpus}\n")
+                            visible("CPU vendor: ")
+                            visible("CPU family: ")
+                            command("lshw")
+                            visible("PCI boot inventory:")
+                            visible("8086:100e class 02/00 network")
+                            view = screen()
+                            assert "Physical memory: " in view
+                            assert re.search(r"PCI boot inventory: [1-9]\d*", view)
+                            assert all(s not in view for s in ("BAR=", "MMIO=", "IRQ="))
+                            command("hardware_info_app")
+                            wait(lambda: "8086:100e class 02/00 network" in screen().rsplit("hardware_info_app", 1)[-1],
+                                 "hardware report from the isolated applet")
+                            expected = screen().rsplit("hardware_info_app", 1)[-1]
+                            assert "Physical memory: " in expected and "PCI boot inventory:" in expected
+                            assert all(s not in expected for s in ("BAR=", "MMIO=", "IRQ="))
+                            command("hardware_info_app --help")
+                            visible("Usage: hardware_info_app")
+                            command("hardware_info_app.elf")
+                            wait(lambda: "Ring 0 programs are disabled" in screen().rsplit("hardware_info_app.elf", 1)[-1],
+                                 "protected mode refuses legacy hardware executable")
+                            command("lscpu.elf")
+                            visible("Ring 0 programs are disabled")
                         command("runuser 'uno dos'")
                         visible("runuser: exit 42")
                         for expected in ("Hello from KOs Ring 3 (CPL3)", "argv: runuser", "argv: uno dos"):
@@ -430,21 +455,23 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
               + (", x87 state across scheduled sleeps" if fpu else "")
               + (", private page-crossing memory checks" if memory else "")
               + (", monitor snapshots and keyboard exit" if monitor else "")
+              + (", CPU and cached PCI inventory" if hardware else "")
               + (", read-only network with " + ("e1000" if adapter else "no NIC") if net else "")
               + ")")
 
 
 if __name__ == "__main__":
-    if len(sys.argv) not in (3, 4, 5) or (len(sys.argv) == 4 and sys.argv[3] not in ("--io", "--net", "--fresh-home", "--mutate", "--system", "--monitor", "--memtest", "--fputest", "--smpbench")) or (
+    if len(sys.argv) not in (3, 4, 5) or (len(sys.argv) == 4 and sys.argv[3] not in ("--io", "--net", "--fresh-home", "--mutate", "--system", "--monitor", "--memtest", "--fputest", "--smpbench", "--hardware")) or (
             len(sys.argv) == 5 and sys.argv[3] != "--policy"):
-        raise SystemExit("usage: ring3_runuser_test.py <iso> <seed> [--io|--net|--fresh-home|--mutate|--system|--monitor|--memtest|--fputest|--smpbench|--policy <elf>]")
+        raise SystemExit("usage: ring3_runuser_test.py <iso> <seed> [--io|--net|--fresh-home|--mutate|--system|--monitor|--memtest|--fputest|--smpbench|--hardware|--policy <elf>]")
     iso, seed = [Path(p).resolve(strict=True) for p in sys.argv[1:3]]
     mode = sys.argv[3] if len(sys.argv) > 3 else ""
     elf = Path(sys.argv[4]).resolve(strict=True) if mode == "--policy" else None
     cpus = [int(os.environ["KOS_QEMU_CPUS"])] if "KOS_QEMU_CPUS" in os.environ else [1, 4]
     for cpu in cpus:
-        run(iso, seed, cpu, io=mode == "--io", net=mode == "--net", adapter=mode == "--net", isolated_elf=elf,
+        run(iso, seed, cpu, io=mode == "--io", net=mode == "--net", adapter=mode in ("--net", "--hardware"), isolated_elf=elf,
             fresh_home=mode == "--fresh-home", mutate=mode in ("--io", "--mutate"),
-            system=mode in ("--system", "--policy"), monitor=mode == "--monitor", memory=mode == "--memtest", fpu=mode == "--fputest", smpbench=mode == "--smpbench")
+            system=mode in ("--system", "--policy"), monitor=mode == "--monitor", memory=mode == "--memtest", fpu=mode == "--fputest", smpbench=mode == "--smpbench",
+            hardware=mode == "--hardware")
     if mode == "--net" and 1 in cpus:
         run(iso, seed, 1, net=True, adapter=False)

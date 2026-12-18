@@ -7,6 +7,7 @@
 #include <arch/x86/hardware/port/port32bit.hpp>
 #include <drivers/driver_manager.hpp>
 #include <common/types.hpp>
+#include <kos/user_system.h>
 #include <console/tty.hpp>
 #include <arch/x86/hardware/pci/peripheral_component_inter_connect_device_descriptor.hpp>
 
@@ -87,6 +88,10 @@ namespace kos
                             * @param driveManager Pointer to the DriverManager instance.
                             */
                             void SelectDrivers(DriverManager* driveManager);
+                            // Sanitized boot inventory; no configuration transactions at runtime.
+                            static uint32_t InventoryCount();
+                            static bool InventoryTruncated();
+                            static bool InventoryEntry(uint32_t index, kos_user_pci_entry_t& out);
                            
                             /*
                             * @brief Retrieves the device descriptor for a specific PCI device

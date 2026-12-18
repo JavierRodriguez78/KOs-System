@@ -1,0 +1,13 @@
+[Desktop Entry]
+Name=Hardware Report
+Comment=Read-only CPU, memory and PCI inventory
+Exec=/bin/hardware_info_app.elf
+Icon=hardware.png
+Type=Application
+Terminal=true
+Categories=System;
+
+X-KOS-Position=Center
+X-KOS-Autostart=false
+X-KOS-Category=System
+X-KOS-Priority=31

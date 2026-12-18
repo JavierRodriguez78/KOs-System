@@ -4,6 +4,7 @@
 #include <kos/user_net.h>
 #include <kos/user_system.h>
 #include <arch/x86/hardware/rtc/rtc.hpp>
+#include <arch/x86/hardware/pci/peripheral_component_intercontroller.hpp>
 #include <memory/heap.hpp>
 #include <memory/pmm.hpp>
 #include <net/netstack.hpp>
@@ -111,6 +112,29 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
             case KOS_SC_PROC_CANCEL:
                 result = frame.ecx || frame.edx ? KOS_SC_E_ARGUMENT : scheduler->CancelUserWithGrant(frame.ebx);
                 break;
+            case KOS_SC_HARDWARE_INFO: {
+                using Pci = hardware::pci::PeripheralComponentIntercontroller;
+                if (frame.ecx != sizeof(kos_user_hardware_info_t) || frame.edx) {
+                    result = KOS_SC_E_ARGUMENT;
+                    break;
+                }
+                const kos_user_hardware_info_t info{sizeof(info), smp::OnlineCount(), Pci::InventoryCount(),
+                    Pci::InventoryTruncated() ? KOS_USER_PCI_TRUNCATED : 0u};
+                result = uaccess::CopyToUser(frame.ebx, &info, sizeof(info), sizeof(info)) ==
+                         uaccess::Result::Ok ? KOS_SC_OK : KOS_SC_E_ADDRESS;
+                break;
+            }
+            case KOS_SC_PCI_ENTRY: {
+                if (frame.ecx != sizeof(kos_user_pci_entry_t)) { result = KOS_SC_E_ARGUMENT; break; }
+                kos_user_pci_entry_t info{};
+                if (!hardware::pci::PeripheralComponentIntercontroller::InventoryEntry(frame.edx, info)) {
+                    result = KOS_SC_E_NOT_FOUND;
+                    break;
+                }
+                result = uaccess::CopyToUser(frame.ebx, &info, sizeof(info), sizeof(info)) ==
+                         uaccess::Result::Ok ? KOS_SC_OK : KOS_SC_E_ADDRESS;
+                break;
+            }
             case KOS_SC_RTC_INFO: {
                 if (frame.ecx != sizeof(kos_user_rtc_info_t) || frame.edx) {
                     result = KOS_SC_E_ARGUMENT;

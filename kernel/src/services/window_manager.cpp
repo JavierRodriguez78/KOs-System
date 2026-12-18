@@ -303,6 +303,7 @@ static bool LaunchDesktopApp(const DesktopAppEntry& app) {
     const char* applet = nullptr;
     if (protected_mode) {
         if (StrEq(app.exec, "/bin/date.elf")) applet = "date";
+        if (StrEq(app.exec, "/bin/hardware_info_app.elf")) applet = "hardware_info_app";
         if (StrEq(app.exec, "/bin/top.elf")) applet = "top";
         if (StrEq(app.exec, "/bin/process_monitor_app.elf")) applet = "process_monitor_app";
     }
