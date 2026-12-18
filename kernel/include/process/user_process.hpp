@@ -23,7 +23,7 @@ namespace kos::process {
     using UserOutputSink = bool (*)(void*, const char*, uint32_t);
     enum class ChildWait { Exited, Faulted, Cancelled, TimedOut, NotChild, BufferTooSmall, InvalidContext, OutputClosed };
     struct ChildStatus {
-        uint32_t written = 0, code = 0;
+        uint32_t written = 0, code = 0, cpu = 0;
     };
     constexpr uint32_t kIsolatedPidBit = 0x80000000u;
 }
