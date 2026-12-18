@@ -4,6 +4,7 @@
 // leaks onto the wire.
 
 #include <net/netstack.hpp>
+#include <kos/user_syscall.h>
 #include <net/nic.hpp>
 #include <drivers/net/e1000/e1000_poll.h>
 #include <console/logger.hpp>
@@ -277,7 +278,8 @@ void on_icmp(const uint8_t* eth_src, const uint8_t* iph, const uint8_t* icmp, ui
 
     if (type == ICMP_ECHO_REPLY) {
         if (Probe* p = find_probe(PROTO_ICMP, rd16(icmp + 4), rd16(icmp + 6)))
-            complete_probe(p, KOS_PING_REPLY, src, iph[8], type, icmp[1], len);
+            if (src == p->dst && icmp[1] == 0)
+                complete_probe(p, KOS_PING_REPLY, src, iph[8], type, icmp[1], len);
         return;
     }
 
@@ -293,7 +295,7 @@ void on_icmp(const uint8_t* eth_src, const uint8_t* iph, const uint8_t* icmp, ui
             p = find_probe(PROTO_ICMP, rd16(orig + 4), rd16(orig + 6));
         else if (inner[9] == PROTO_UDP)
             p = find_probe(PROTO_UDP, rd16(orig), rd16(orig + 2));
-        if (!p) return;
+        if (!p || rd32(inner + 16) != p->dst || rd32(inner + 12) != g_cfg.ip) return;
         int32_t st = (type == ICMP_TIME_EXCEEDED) ? KOS_PING_TTL_EXCEEDED : KOS_PING_UNREACHABLE;
         // UDP probes arrive when the destination refuses the port (traceroute's
         // classic "port unreachable" end condition).
@@ -583,6 +585,131 @@ int32_t probe(uint8_t proto, uint32_t dst, uint16_t a, uint16_t b, uint8_t ttl,
 int32_t Ping(uint32_t dst, uint16_t ident, uint16_t seq, uint8_t ttl,
              uint16_t payload_len, uint32_t timeout_ms, kos_ping_result_t* out) {
     return probe(PROTO_ICMP, dst, ident, seq, ttl, payload_len, timeout_ms, out);
+}
+
+namespace {
+struct UserPing {
+    uint32_t owner, destination, hop;
+    uint32_t started;
+    uint64_t sent_at;
+    Probe* probe;
+    bool complete;
+    kos_ping_result_t result;
+} user_ping{};
+uint32_t last_user_ping;
+bool user_ping_cooldown;
+uint16_t echo_ident;
+
+void finish_user_ping(int32_t status) {
+    if (user_ping.probe) {
+        user_ping.probe->active = false;
+        user_ping.probe = nullptr;
+    }
+    user_ping.result.status = status;
+    user_ping.complete = true;
+}
+
+bool is_unicast(uint32_t ip) {
+    const auto first = ip >> 24;
+    if (first == 0 || first >= 224) return false;
+    const auto host = ~g_cfg.mask;
+    // A /31 point-to-point network has no directed broadcast.
+    return !(host > 1 && (ip & g_cfg.mask) == (g_cfg.ip & g_cfg.mask) && (ip & host) == host);
+}
+
+void advance_user_ping(uint32_t tick) {
+    const bool expired = tick - user_ping.started >= 100u;
+    if (user_ping.complete) return;
+    if (auto* p = user_ping.probe) {
+        if (p->done) {
+            user_ping.result = p->result;
+            const uint64_t us = p->t_recv_us > user_ping.sent_at ? p->t_recv_us - user_ping.sent_at : 1;
+            user_ping.result.rtt_us = us > 1000000u ? 1000000u : static_cast<uint32_t>(us);
+            finish_user_ping(p->result.status);
+        } else if (expired) {
+            finish_user_ping(KOS_PING_TIMEOUT);
+        }
+        return;
+    }
+    uint8_t mac[6];
+    if (!arp_lookup(user_ping.hop, mac)) {
+        if (expired) finish_user_ping(KOS_PING_UNREACHABLE);
+        return;
+    }
+    if (expired) { finish_user_ping(KOS_PING_TIMEOUT); return; }
+    Probe* p = nullptr;
+    for (auto& slot : g_probes) if (!slot.active) { p = &slot; break; }
+    if (!p) { finish_user_ping(KOS_PING_ERROR); return; }
+    // Reserve a private tuple; never accept an identifier, TTL or payload from user code.
+    uint16_t ident;
+    do { ident = ++echo_ident; } while (find_probe(PROTO_ICMP, ident, 1));
+    *p = {};
+    p->active = true;
+    p->proto = PROTO_ICMP;
+    p->ident = ident;
+    p->seq = 1;
+    p->dst = user_ping.destination;
+    user_ping.probe = p;
+
+    uint8_t frame[ETH_HDR + IP_HDR + 64]{};
+    auto* hdr = frame + ETH_HDR + IP_HDR;
+    hdr[0] = ICMP_ECHO_REQUEST;
+    wr16(hdr + 4, ident);
+    wr16(hdr + 6, 1);
+    wr16(hdr + 2, checksum(hdr, 64));
+    user_ping.sent_at = NowUs();
+    if (!ip_send(mac, p->dst, PROTO_ICMP, 64, frame, 64)) finish_user_ping(KOS_PING_ERROR);
+}
+} // namespace
+
+int32_t StartUserPing(uint32_t owner, uint32_t dst, uint32_t tick) {
+    IrqGuard guard;
+    if (!owner || !is_unicast(dst)) return KOS_SC_E_ARGUMENT;
+    if (user_ping.owner && tick - user_ping.started < 100u) return KOS_SC_E_AGAIN;
+    if (user_ping.owner) {
+        finish_user_ping(KOS_PING_TIMEOUT);
+        user_ping = {};
+    }
+    if (user_ping_cooldown && tick - last_user_ping < 25u) return KOS_SC_E_AGAIN;
+    uint8_t active_mac[6];
+    const bool configured = g_ready && g_cfg.ip && kos_nic_get_mac(active_mac);
+    const bool local = (dst >> 24) == 127 || (configured && dst == g_cfg.ip);
+    if (!local && (!configured || !next_hop(dst))) return KOS_SC_E_UNAVAILABLE;
+    user_ping_cooldown = true;
+    last_user_ping = tick;
+    user_ping.owner = owner;
+    user_ping.destination = dst;
+    user_ping.started = tick;
+    if (local) {
+        user_ping.result.from_ip = dst;
+        user_ping.result.ttl = 64;
+        user_ping.result.bytes = 64;
+        user_ping.result.rtt_us = 1;
+        finish_user_ping(KOS_PING_REPLY);
+        return KOS_SC_OK;
+    }
+    user_ping.hop = next_hop(dst);
+    uint8_t mac[6];
+    if (!arp_lookup(user_ping.hop, mac)) arp_send(1, BROADCAST, ZERO_MAC, user_ping.hop);
+    advance_user_ping(tick);
+    return KOS_SC_OK;
+}
+
+int32_t PollUserPing(uint32_t owner, uint32_t tick, kos_ping_result_t& out) {
+    IrqGuard guard;
+    if (!owner || user_ping.owner != owner) return KOS_SC_E_NOT_FOUND;
+    advance_user_ping(tick);
+    if (!user_ping.complete) return KOS_SC_E_AGAIN;
+    out = user_ping.result;
+    user_ping = {};
+    return KOS_SC_OK;
+}
+
+void CancelUserPing(uint32_t owner) {
+    IrqGuard guard; // Called by the CPU0 reaper, without the scheduler lock.
+    if (!owner || user_ping.owner != owner) return;
+    finish_user_ping(KOS_PING_TIMEOUT);
+    user_ping = {};
 }
 
 int32_t ProbeUdp(uint32_t dst, uint16_t sport, uint16_t dport, uint8_t ttl,

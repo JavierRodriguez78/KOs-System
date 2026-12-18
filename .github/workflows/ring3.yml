@@ -37,7 +37,7 @@ jobs:
         run: |
           cmake -S . -B /tmp/kos-normal
           cmake --build /tmp/kos-normal --parallel 4 \
-            --target ring3-policy-test ring3-user-io-test ring3-net-test ring3-monitor-test ring3-memtest-test ring3-fputest-test ring3-smpbench-test ring3-hardware-test
+            --target ring3-policy-test ring3-user-io-test ring3-net-test ring3-monitor-test ring3-memtest-test ring3-fputest-test ring3-smpbench-test ring3-hardware-test ring3-ping-test
           if nm /tmp/kos-normal/mykernel.bin | grep -E 'kos_media_user_begin|kos_ring3_elf_begin'; then
             echo "Test-only images must not be embedded in the normal ISO"
             exit 1

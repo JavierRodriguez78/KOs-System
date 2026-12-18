@@ -86,6 +86,28 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
             case KOS_SC_MEDIA_FEATURES:
                 result = kos::lib::DispatchUserMedia(op, frame.ebx, frame.ecx, frame.edx);
                 break;
+            case KOS_SC_PING_START:
+            case KOS_SC_PING_POLL: {
+                const bool start = op == KOS_SC_PING_START;
+                if (frame.edx || frame.ecx != (start ? 0u : KOS_USER_PING_BYTES)) {
+                    result = KOS_SC_E_ARGUMENT;
+                    break;
+                }
+                if (smp::CurrentCpu() != 0) { result = KOS_SC_E_UNSUPPORTED; break; }
+                if (!start && uaccess::CheckWritable(frame.ebx, KOS_USER_PING_BYTES) != uaccess::Result::Ok) {
+                    result = KOS_SC_E_ADDRESS;
+                    break;
+                }
+                const auto owner = scheduler->ClaimUserPing(start);
+                if (!owner) { result = KOS_SC_E_ACCESS; break; }
+                if (start) { result = kos::net::stack::StartUserPing(owner, frame.ebx, scheduler->GetCurrentTick()); break; }
+                kos_ping_result_t out{};
+                result = kos::net::stack::PollUserPing(owner, scheduler->GetCurrentTick(), out);
+                if (result == KOS_SC_OK &&
+                    uaccess::CopyToUser(frame.ebx, &out, sizeof(out), sizeof(out)) != uaccess::Result::Ok)
+                    result = KOS_SC_E_ADDRESS;
+                break;
+            }
             case KOS_SC_NET_INFO: {
                 if (frame.ecx != sizeof(kos_user_net_info_t) || frame.edx) {
                     result = KOS_SC_E_ARGUMENT;

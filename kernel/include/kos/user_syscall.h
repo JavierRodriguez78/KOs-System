@@ -64,6 +64,8 @@
 /* Per-UID process monitor and bounded sleep (29–30: hardware inventory). */
 #define KOS_SC_PROCESS_LIST     31
 #define KOS_SC_SLEEP_TICKS      32
+#define KOS_SC_PING_START       33
+#define KOS_SC_PING_POLL        34
 
 #define KOS_SC_OK                0
 #define KOS_SC_E_CONTEXT        (-1)

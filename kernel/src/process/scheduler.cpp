@@ -5,6 +5,8 @@
 #include <audio/audio_kernel.hpp>
 #include <ui/app_gfx.hpp>
 #include <memory/paging.hpp>
+#include <net/netstack.hpp>
+#include <kos/user_net.h>
 #include <process/thread.h>
 #include <process/thread_manager.hpp>
 #include <memory/heap.hpp>
@@ -797,6 +799,23 @@ bool Scheduler::GetUserBuildTarget(char (&target)[KOS_SC_CWD_CAPACITY], uint32_t
     return granted;
 }
 
+uint32_t Scheduler::ClaimUserPing(bool start) {
+    const auto flags = Lock();
+    const auto* task = GetCurrentTask();
+    uint32_t owner = 0;
+    for (auto& item : user_completions) {
+        if (!task || !user_context(task) || item.child != task->task_id || !item.context.grant_ping ||
+            item.context.uid == 0xFFFFFFFFu || !item.console || item.cancelled || item.faulted) continue;
+        if (!start || item.ping_started < KOS_USER_PING_MAX) {
+            if (start) ++item.ping_started;
+            owner = item.child;
+        }
+        break;
+    }
+    Unlock(flags);
+    return owner;
+}
+
 bool Scheduler::GetCurrentUserProcessInfo(kos_user_process_info_t& info) {
     const auto flags = Lock();
     const auto* task = GetCurrentTask();
@@ -1225,6 +1244,7 @@ void Scheduler::ReapZombies() {
         if (pd && user_context(z)) {
             kos::ui::appgfx::ProcessExit(pd);
             kos::audio::ProcessExit(pd);
+            kos::net::stack::CancelUserPing(z->task_id);
         }
         z->page_dir = 0;
         if (pd) kos::memory::AddressSpace::Release(pd);

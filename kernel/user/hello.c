@@ -741,6 +741,92 @@ static int rm_command(int argc, char** argv) {
     return failed;
 }
 
+static int parse_ipv4(const char* s, uint32_t* ip) {
+    uint32_t addr = 0;
+    for (unsigned part = 0; part < 4; ++part) {
+        uint32_t n = 0, digits = 0;
+        while (*s >= '0' && *s <= '9') {
+            n = n * 10u + (uint32_t)(*s++ - '0');
+            if (++digits > 3 || n > 255) return 0;
+        }
+        if (!digits || *s != (part == 3 ? '\0' : '.')) return 0;
+        addr = (addr << 8) | n;
+        if (part != 3) ++s;
+    }
+    *ip = addr;
+    return 1;
+}
+
+static int ping_stopped(void) {
+    for (unsigned i = 0; i < 8; ++i) {
+        const int32_t key = kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, KOS_SC_CONSOLE_READ),
+                                               KOS_SC_STDIN, 0, 0);
+        if (key < 0) break;
+        if (key == 'q' || key == 'Q' || key == 3) return 1;
+    }
+    return 0;
+}
+
+static int ping_sleep(uint32_t ticks) {
+    for (unsigned i = 0; i < 8; ++i) {
+        const int32_t status = kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, KOS_SC_SLEEP_TICKS),
+                                                 ticks, 0, 0);
+        if (status != KOS_SC_E_AGAIN) return status == KOS_SC_OK;
+        kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, KOS_SC_YIELD), 0, 0, 0);
+    }
+    return 0;
+}
+
+static int ping_command(int argc, char** argv) {
+    const char* usage = "Usage: ping [-c 1..4] IPv4\nNumeric IPv4 only; press q to stop.\n";
+    if (argc == 2 && (eq(argv[1], "-h") || eq(argv[1], "--help"))) return emit(usage) ? 0 : 1;
+    unsigned count = KOS_USER_PING_MAX;
+    uint32_t dst = 0;
+    if (argc == 4 && eq(argv[1], "-c") && argv[2][0] >= '1' &&
+        argv[2][0] <= '0' + (int)KOS_USER_PING_MAX && argv[2][1] == '\0') count = argv[2][0] - '0';
+    else if (argc != 2) { emit(usage); return 1; }
+    if (!parse_ipv4(argv[argc - 1], &dst)) { emit(usage); return 1; }
+    if (!show_ip("PING (Ring 3) ", dst)) return 1;
+
+    unsigned sent = 0, received = 0;
+    while (sent < count && !ping_stopped()) {
+        const int32_t begin = kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, KOS_SC_PING_START),
+                                               dst, 0, 0);
+        if (begin != KOS_SC_OK) {
+            if (begin == KOS_SC_E_AGAIN) emit("ping: busy; retry shortly\n");
+            else if (begin == KOS_SC_E_ARGUMENT) emit("ping: invalid unicast destination\n");
+            else if (begin == KOS_SC_E_UNAVAILABLE) emit("ping: network unavailable\n");
+            else emit("ping: echo unavailable\n");
+            return 1;
+        }
+        ++sent;
+        kos_ping_result_t result;
+        int32_t status = KOS_SC_E_AGAIN;
+        for (unsigned poll = 0; poll < 110 && status == KOS_SC_E_AGAIN; ++poll) {
+            if (ping_stopped()) goto done;
+            status = kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, KOS_SC_PING_POLL),
+                                       (uint32_t)&result, KOS_USER_PING_BYTES, 0);
+            if (status == KOS_SC_E_AGAIN && !ping_sleep(1)) break;
+        }
+        if (status != KOS_SC_OK) { emit("ping: echo unavailable\n"); return 1; }
+        if (result.status == KOS_PING_REPLY) {
+            ++received;
+            if (!show_ip("Reply from ", result.from_ip) || !emit("RTT: ") ||
+                !emit_size(result.rtt_us) || !emit(" us\n")) return 1;
+        } else if (result.status == KOS_PING_TIMEOUT) {
+            if (!emit("Request timed out\n")) return 1;
+        } else if (result.status == KOS_PING_TTL_EXCEEDED || result.status == KOS_PING_UNREACHABLE) {
+            if (!emit("Destination unreachable\n")) return 1;
+        } else { emit("ping: could not send echo\n"); return 1; }
+
+        if (sent < count && !ping_sleep(32)) return 1;
+    }
+done:
+    if (!emit_size(sent) || !emit(" probes, ") || !emit_size(received) ||
+        !emit(" replies\n")) return 1;
+    return received ? 0 : 1;
+}
+
 int kos_user_memtest(int argc, char** argv);
 int kos_user_fputest(int argc, char** argv);
 int kos_user_smpbench_worker(int argc, char** argv);
@@ -754,6 +840,7 @@ int main(int argc, char** argv) {
     if (argc > 0 && eq(argv[0], "lscpu")) return hardware_command(argc, argv, 0);
     if (argc > 0 && (eq(argv[0], "lshw") || eq(argv[0], "hardware_info_app")))
         return hardware_command(argc, argv, 1);
+    if (argc > 0 && eq(argv[0], "ping")) return ping_command(argc, argv);
     if (argc > 0 && eq(argv[0], "date")) return date_command(argc, argv);
     if (argc > 0 && eq(argv[0], "smpbench-worker")) return kos_user_smpbench_worker(argc, argv);
     if (argc > 0 && eq(argv[0], "fputest")) return kos_user_fputest(argc, argv);

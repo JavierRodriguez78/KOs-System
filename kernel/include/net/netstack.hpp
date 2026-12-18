@@ -46,6 +46,12 @@ void EnsureClock();
 int32_t Ping(uint32_t dst, uint16_t ident, uint16_t seq, uint8_t ttl,
              uint16_t payload_len, uint32_t timeout_ms, kos_ping_result_t* out);
 
+// Nonblocking Ring 3 echo transaction, CPU0 only. Owner is a kernel task ID.
+// A pending poll returns KOS_SC_E_AGAIN; a completed poll returns a snapshot.
+int32_t StartUserPing(uint32_t owner, uint32_t dst, uint32_t tick);
+int32_t PollUserPing(uint32_t owner, uint32_t tick, kos_ping_result_t& out);
+void CancelUserPing(uint32_t owner);
+
 // One UDP probe (classic traceroute). See kos_net_probe_udp in lib/libc/net.h.
 int32_t ProbeUdp(uint32_t dst, uint16_t sport, uint16_t dport, uint8_t ttl,
                  uint16_t payload_len, uint32_t timeout_ms, kos_ping_result_t* out);

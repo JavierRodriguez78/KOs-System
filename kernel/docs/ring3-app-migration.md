@@ -11,7 +11,7 @@ los ejemplos de disco. Los nombres de comandos no son rutas ni privilegios.
 | Consola básica | echo, pwd, ifconfig | Primer lote: invocación por nombre con código en CPL3; ifconfig es solo consulta. Los .elf legados permanecen bloqueados en modo protegido. |
 | Consola y archivos | hello, cat, ls/dir, tree, mkdir, mv, rm, cd, clear | cat, ls/dir, tree, mkdir, mv y rm funcionan por nombre. tree está acotado; la escritura se limita al espacio privado del usuario. mv no sobrescribe y rm no borra directorios. cd y clear son acciones de la shell, no de un hijo. No convertir la lectura de toda la máquina en el permiso por defecto. |
 | Información y rendimiento | date, free, lscpu, lshw, hardware_info_app, top, process_monitor_app, memtest, fputest, smpbench | date y free migrados con instantáneas de solo lectura; el lanzador de reloj del escritorio ejecuta date en Ring 3. top y process_monitor_app son monitores Ring 3 de solo lectura para procesos del propio UID, con muestras acotadas y salida con q. El monitor gráfico integrado conserva su política previa. memtest ejecuta la libc en Ring 3, solo sobre buffers privados. fputest verifica el estado x87 del proceso al dormir y reanudar. smpbench compara conteos en procesos Ring 3, con hasta cuatro CPU. lscpu, lshw y hardware_info_app exponen CPU, memoria e inventario PCI de arranque de solo lectura. |
-| Red | ping, traceroute, ss, sshd, mac | APIs de diagnóstico y sockets acotados. sshd requiere su propia revisión y prerrequisitos de red. Cualquier cambio de configuración, incluido mac, se autoriza en el kernel. |
+| Red | ping, traceroute, ss, sshd, mac | ping envía ICMP Echo IPv4 unicast por una concesión explícita y acotada. Pendientes: los demás diagnósticos y sockets; sshd requiere su propia revisión y prerrequisitos de red. Cualquier cambio de configuración, incluido mac, se autoriza en el kernel. |
 | Administración y arranque | init, reboot, shutdown | Conservar el init de confianza del kernel. Migrar servicios externos con permisos explícitos; validar al usuario y el permiso antes de reiniciar o apagar. |
 | Herramientas de desarrollo | kcc, ide, kcursers_demo | Ampliar el modo aislado de KCC y del IDE gráfico a los flujos que aún requieren LEGACY, incluido el IDE de texto y la terminal interactiva. |
 | Gráficos, audio y juegos | gfxtest, gfxdemo, cube3d, ceniza, audiodemo, playwav, playogg, player, Faro, ejemplos C/KCC | Adaptar a ventanas/eventos/PCM por handles, cargar recursos con permisos y respetar los límites del framebuffer del usuario. Mantener el backend GPU en el kernel; no exponer MMIO ni DMA. |
@@ -85,6 +85,14 @@ Report abre el mismo comando aislado en una terminal. Hardware Info
 sigue siendo la vista integrada del escritorio, no un ELF externo.
 El informe no hace un nuevo escaneo, ni muestra direcciones de hardware.
 El target ring3-hardware-test lo verifica con 1 y 4 CPU.
+
+## Probar ping
+
+En la terminal protegida: ping -c 2 10.0.2.2 (pasarela habitual de QEMU)
+o ping -c 1 127.0.0.1. Usa IPv4 numérica y admite 1–4 sondas; la salida
+indica respuestas, disponibilidad y tiempo de ida y vuelta en microsegundos.
+Pulsa q para parar. La versión protegida no acepta nombres DNS, TTL o
+tamaño personalizados, ni las opciones ilimitadas del ejecutable antiguo.
 
 ## Criterio por lote
 
