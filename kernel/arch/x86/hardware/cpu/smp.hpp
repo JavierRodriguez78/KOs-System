@@ -49,7 +49,8 @@ namespace smp {
         // Interrupt frame of the thread being resumed, copied by the stub onto
         // its stack once that stack is mapped (0 = none). Offset 44.
         uint32_t* volatile staged_frame;
-        uint32_t reserved[4];
+        volatile uint32_t background_ticks; // ticks spent running a background task (cpu_telemetry.hpp)
+        uint32_t reserved[3];
     };
     static_assert(__builtin_offsetof(PerCpu, pending_cr3) == 40, "interruptstubs.s reads %gs:40");
     static_assert(__builtin_offsetof(PerCpu, staged_frame) == 44, "interruptstubs.s reads %gs:44");

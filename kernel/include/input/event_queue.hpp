@@ -21,6 +21,7 @@ enum class EventType : uint8_t {
 struct InputEvent {
     EventType type;
     uint32_t timestamp_ms;
+    uint64_t timestamp_us;   // set by Enqueue: when the driver queued it (0 = clock not ready)
     uint32_t target_window;  // 0 = global focus, non-zero = specific window
     
     // Event data (union for different event types)

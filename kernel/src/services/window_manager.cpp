@@ -1,3 +1,4 @@
+#include <process/cpu_telemetry.hpp>
 #include <lib/sysapi.hpp>
 #include <lib/command_line.hpp>
 #include <arch/x86/hardware/cpu/smp.hpp>
@@ -647,6 +648,17 @@ static void DispatchQueuedInputEvents() {
 
     while (processed < kMaxPerTick && kos::input::InputEventQueue::Instance().Dequeue(ev)) {
         ++processed;
+        // Whatever path the event takes below, its latency is recorded when
+        // the desktop is done with it (CPU telemetry, #80): times only
+        struct LatencyRecord {
+            uint64_t queued;
+            ~LatencyRecord() {
+                const uint64_t now = kos::process::telemetry::NowUs();
+                if (queued && now >= queued)
+                    kos::process::telemetry::RecordInputLatency(
+                        now - queued > 0xFFFFFFFFull ? 0xFFFFFFFFu : (uint32_t)(now - queued));
+            }
+        } latency_record{ev.timestamp_us};
 
         uint32_t targetWindow = ev.target_window;
         const bool pointer = ev.type == kos::input::EventType::MouseMove ||

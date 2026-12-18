@@ -1,4 +1,5 @@
 #include <input/event_queue.hpp>
+#include <process/cpu_telemetry.hpp>
 
 namespace kos { namespace input {
 
@@ -14,6 +15,8 @@ bool InputEventQueue::Enqueue(const InputEvent& event) {
     }
     
     events_[write_idx_] = event;
+    // The desktop's input latency is measured from here (cpu_telemetry.hpp)
+    events_[write_idx_].timestamp_us = kos::process::telemetry::NowUs();
     write_idx_ = (write_idx_ + 1) % MAX_EVENTS;
     ++count_;
     
