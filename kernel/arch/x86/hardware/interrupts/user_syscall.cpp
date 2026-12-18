@@ -22,6 +22,7 @@ namespace {
         switch (scheduler.AppendUserConsole(text, count)) {
             case process::UserConsoleResult::Ok: return static_cast<int32_t>(count);
             case process::UserConsoleResult::Full: return KOS_SC_E_CAPACITY;
+            case process::UserConsoleResult::Again: return KOS_SC_E_AGAIN;
             default: return KOS_SC_E_HANDLE;
         }
     }

@@ -46,7 +46,7 @@ namespace kos {
         };
 
         constexpr uint32_t kUserConsoleCapacity = 1024;
-        enum class UserConsoleResult { Ok, NoHandle, Full };
+        enum class UserConsoleResult { Ok, NoHandle, Full, Again };
 
         class Scheduler {
         private:
@@ -173,7 +173,8 @@ namespace kos {
                               uint32_t capacity, uint32_t& written, uint8_t* cpu = nullptr,
                               uint32_t* ticks = nullptr);
             ChildWait WaitUser(uint32_t child, uint32_t timeout_ticks, char* output,
-                               uint32_t capacity, ChildStatus& status);
+                               uint32_t capacity, ChildStatus& status,
+                               UserOutputSink sink = nullptr, void* sink_ctx = nullptr);
             bool GetUserBuildTarget(char (&target)[KOS_SC_CWD_CAPACITY], uint32_t& uid);
             bool GetCurrentUserProcessInfo(kos_user_process_info_t& info);
             int32_t CancelUserWithGrant(uint32_t pid);

@@ -65,6 +65,20 @@ demás bytes se sustituyen por `?`. Si no cabe una escritura completa,
 no se añade ningún byte. EXIT cambia de hilo y no publica el resultado
 hasta que el recolector libera la pila y el espacio.
 
+Los lanzadores de confianza pueden habilitar salida incremental para el hijo.
+Se mantiene la misma cola de 1 KiB por proceso: si no cabe una escritura
+completa, devuelve -11 sin copiar parte del bloque. El hijo cede CPU y
+reintenta. Solo el padre puede vaciar la cola y la presenta fuera del
+bloqueo del planificador. Cerrar el terminal interrumpe la entrega; nunca
+se redirige el bloque a otra ventana. Los procesos sin esa concesión
+conservan la captura de salida anterior y devuelven un error de capacidad
+cuando se llena. El flujo incremental deja pasar bytes UTF-8 no ASCII
+para la salida, aunque la representación del terminal depende de su
+fuente. Los controles de terminal siguen filtrados.
+
+En FILE_LIST, el bit KOS_SC_DIRENT_HIDDEN identifica un fichero oculto
+por atributo FAT; los tamaños y formatos de la ABI no cambian.
+
 CONSOLE_READ no toma teclas de la cola global ni recibe punteros.
 El padre debe conceder entrada explícitamente y estar esperando al hijo.
 Las pulsaciones aceptadas se encolan por hijo y terminal; en el escritorio

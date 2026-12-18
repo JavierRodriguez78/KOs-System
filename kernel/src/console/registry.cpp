@@ -66,14 +66,14 @@ namespace kos{
             // Protected-mode echo, pwd and ifconfig are dispatched as Ring 3 applets.
 
             // Register embedded application commands if linked into kernel
-            if (app_ls) {
+            if (kos::kernel::LegacyExecutionEnabled() && app_ls) {
                 Register((const int8_t*)"ls", app_ls);
                 Register((const int8_t*)"dir", app_ls);
             }
             if (app_mkdir)   Register((const int8_t*)"mkdir",  app_mkdir);
             if (kos::kernel::LegacyExecutionEnabled() && app_pwd) Register((const int8_t*)"pwd",    app_pwd);
             if (app_clear)   Register((const int8_t*)"clear",  app_clear);
-            if (app_cat)     Register((const int8_t*)"cat",    app_cat);
+            if (kos::kernel::LegacyExecutionEnabled() && app_cat) Register((const int8_t*)"cat",    app_cat);
             if (app_reboot)  Register((const int8_t*)"reboot", app_reboot);
             if (kos::kernel::LegacyExecutionEnabled() && app_ifconfig) Register((const int8_t*)"ifconfig", app_ifconfig);
             if (app_tree)    Register((const int8_t*)"tree",   app_tree);

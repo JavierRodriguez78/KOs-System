@@ -649,7 +649,7 @@ bool Scheduler::TakeUserExit(uint32_t child, uint8_t& code, char* output,
 }
 
 ChildWait Scheduler::WaitUser(uint32_t child, uint32_t timeout_ticks, char* output,
-                             uint32_t capacity, ChildStatus& status) {
+                             uint32_t capacity, ChildStatus& status, UserOutputSink sink, void* sink_ctx) {
     if (!child || timeout_ticks > 0x7FFFFFFFu || !CanSwitchNow())
         return ChildWait::InvalidContext;
     const auto deadline = GetCurrentTick() + timeout_ticks;
@@ -662,6 +662,25 @@ ChildWait Scheduler::WaitUser(uint32_t child, uint32_t timeout_ticks, char* outp
         for (auto& item : user_completions)
             if (item.child == child && item.parent == parent->task_id) { found = &item; break; }
         if (!found) { Unlock(flags); return ChildWait::NotChild; }
+        if (found->context.stream_stdout != bool(sink)) {
+            Unlock(flags);
+            return ChildWait::InvalidContext;
+        }
+        if (!found->reaped && (int32_t)(current_tick - deadline) >= 0) {
+            Unlock(flags);
+            return ChildWait::TimedOut;
+        }
+        if (sink && found->output_size) {
+            // Copy at most one fixed-size batch, then let the parent render it
+            // outside the scheduler lock. The child may refill the queue.
+            char chunk[kUserConsoleCapacity];
+            const uint32_t n = found->output_size;
+            for (uint32_t i = 0; i < n; ++i) chunk[i] = found->output[i];
+            found->output_size = 0;
+            Unlock(flags);
+            if (!sink(sink_ctx, chunk, n)) return ChildWait::OutputClosed;
+            continue;
+        }
         if (found->reaped) {
             ChildStatus answer{};
             ChildWait result;
@@ -685,10 +704,11 @@ ChildWait Scheduler::WaitUser(uint32_t child, uint32_t timeout_ticks, char* outp
             Unlock(flags);
             return result;
         }
-        if ((int32_t)(current_tick - deadline) >= 0) { Unlock(flags); return ChildWait::TimedOut; }
         parent->wait_user_child = child;
         parent->state = TASK_SLEEPING;
-        parent->sleep_until = deadline;
+        // For a stream poll on the next tick to avoid scheduling or
+        // rendering work in the child syscall/interrupt path.
+        parent->sleep_until = sink ? current_tick + 1u : deadline;
         parent->next = sleeping_tasks;
         sleeping_tasks = parent;
         UnlockKeepIrqOff();
@@ -872,14 +892,14 @@ UserConsoleResult Scheduler::AppendUserConsole(const char* bytes, uint32_t count
     for (auto& item : user_completions) {
         if (!task || !user_context(task) || item.child != task->task_id || !item.console) continue;
         if (count > kUserConsoleCapacity - item.output_size) {
-            result = UserConsoleResult::Full;
+            result = item.context.stream_stdout ? UserConsoleResult::Again : UserConsoleResult::Full;
         } else {
             for (uint32_t i = 0; i < count; ++i) {
                 const auto c = static_cast<uint8_t>(bytes[i]);
                 // A captured stream cannot control the parent's terminal.
                 item.output[item.output_size++] =
                     (c == '\n' || c == '\t' || (c >= 32 && c <= 126) ||
-                     (item.context.build_target[0] && c >= 128)) ? static_cast<char>(c) : '?';
+                     ((item.context.build_target[0] || item.context.stream_stdout) && c >= 128)) ? static_cast<char>(c) : '?';
             }
             result = UserConsoleResult::Ok;
         }

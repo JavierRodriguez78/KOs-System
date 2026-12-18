@@ -9,7 +9,7 @@ los ejemplos de disco. Los nombres de comandos no son rutas ni privilegios.
 | Lote | Programas | Trabajo pendiente |
 | --- | --- | --- |
 | Consola básica | echo, pwd, ifconfig | Primer lote: invocación por nombre con código en CPL3; ifconfig es solo consulta. Los .elf legados permanecen bloqueados en modo protegido. |
-| Consola y archivos | hello, cat, ls, tree, mkdir, mv, rm, cd, clear | Salida por bloques con contrapresión para cat/tree; límites y permisos por fichero. cd y clear son acciones de la shell, no de un hijo. No convertir la lectura de toda la máquina en el permiso por defecto. |
+| Consola y archivos | hello, cat, ls/dir, tree, mkdir, mv, rm, cd, clear | cat y ls/dir ya funcionan por nombre con salida incremental. Pendientes: tree y operaciones que modifican directorios; límites y permisos por fichero. cd y clear son acciones de la shell, no de un hijo. No convertir la lectura de toda la máquina en el permiso por defecto. |
 | Información y rendimiento | date, free, lscpu, lshw, hardware_info_app, top, process_monitor_app, memtest, fputest, smpbench | Exponer instantáneas de solo lectura y operaciones específicas; memtest solo sobre páginas propias, nunca memoria física arbitraria. |
 | Red | ping, traceroute, ss, sshd, mac | APIs de diagnóstico y sockets acotados. sshd requiere su propia revisión y prerrequisitos de red. Cualquier cambio de configuración, incluido mac, se autoriza en el kernel. |
 | Administración y arranque | init, reboot, shutdown | Conservar el init de confianza del kernel. Migrar servicios externos con permisos explícitos; validar al usuario y el permiso antes de reiniciar o apagar. |
@@ -22,6 +22,16 @@ Los componentes que ya son parte del escritorio o del kernel no son ELFs
 externos; desacoplarlos es otro proyecto. Los programas migrados deben
 funcionar en los lanzadores o interfaces que les correspondan, no solo en
 una prueba directa del cargador.
+
+## Probar el lote de archivos
+
+En el arranque protegido, prueba ls -la /home/examples y
+cat "/home/examples/LEEME.txt". ls sin ruta usa el directorio actual.
+El acceso se limita a /home/examples y al directorio privado del usuario;
+cd no otorga permisos sobre la nueva ruta. Los nombres de ficheros de
+otros usuarios y de directorios del sistema no se revelan.
+La salida larga se puede recorrer con Re Pág / Av Pág tras el comando.
+No se añaden permisos de escritura al migrar estos comandos.
 
 ## Criterio por lote
 

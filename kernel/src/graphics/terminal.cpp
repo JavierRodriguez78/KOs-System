@@ -362,6 +362,16 @@ void Terminal::PutChar(int8_t ch) {
     if (t) put_char(*t, ch);
 }
 
+bool Terminal::WriteForWindow(int32_t term, uint32_t window, const char* text, uint32_t n) {
+    IrqOff g;
+    Term* t = get(term);
+    if (!t || !window || t->windowId != window || ThreadTerminal(current_tid()) != term)
+        return false;
+    ++g_version;
+    for (uint32_t i = 0; i < n; ++i) put_char(*t, text[i]);
+    return true;
+}
+
 void Terminal::Write(const int8_t* s) {
     if (!s) return;
     IrqOff g;

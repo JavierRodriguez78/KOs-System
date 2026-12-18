@@ -44,6 +44,7 @@
 #define KOS_SC_PATH_CAPACITY  512
 #define KOS_SC_DIRENT_SIZE    776
 #define KOS_SC_DIRENT_DIR       1
+#define KOS_SC_DIRENT_HIDDEN    2
 #define KOS_SC_CWD_CAPACITY   128
 #define KOS_SC_PROCESS_INFO_SIZE 148
 #define KOS_SC_STDOUT           1

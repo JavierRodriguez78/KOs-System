@@ -771,6 +771,12 @@ namespace kos { namespace sys {
 // do not consult the legacy loader even on an invalid artifact or a fault.
 extern "C" const uint8_t kos_hello_user_begin[], kos_hello_user_end[];
 extern "C" const uint8_t kos_kcc_user_begin[], kos_kcc_user_end[];
+static bool is_file_applet(const char* name) {
+    return kos::lib::String::strcmp(name, "cat") == 0 ||
+           kos::lib::String::strcmp(name, "ls") == 0 ||
+           kos::lib::String::strcmp(name, "dir") == 0;
+}
+
 static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const char* const* argv,
                                 char* out, uint32_t capacity, int32_t* code, bool bundled = false) {
     auto output = [&](const char* text, uint32_t n) {
@@ -810,6 +816,7 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     const auto window = kos::gfx::Terminal::WindowOf(term);
     if (term >= 0 && window) { context.terminal = term; context.terminal_window = window; }
 #endif
+    context.stream_stdout = bundled && is_file_applet(argv[0]);
     char path[KOS_SC_CWD_CAPACITY];
     if (!bundled && (!normalize_abs_path(argv[build ? 3 : (direct ? 0 : 1)], context.cwd, path, sizeof(path)) ||
         !kos::lib::UserBuildPathAllowed(path, context.uid)))
@@ -842,7 +849,42 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     if (!child) return failure("Ring 3: could not start the isolated process\n");
     char captured[kos::process::kUserConsoleCapacity + 1];
     kos::process::ChildStatus done{};
-    const auto result = scheduler->WaitUser(child, 1800, captured, sizeof(captured), done);
+    struct Stream {
+        const kos::process::UserProcessContext& context;
+        kos::process::Scheduler& scheduler;
+        char* dest;
+        uint32_t capacity, used;
+        bool truncated;
+    } stream{context, *scheduler, out, capacity, 0, false};
+    if (context.stream_stdout && out && capacity) out[0] = 0;
+    const auto consume = [](void* opaque, const char* text, uint32_t n) -> bool {
+        auto& dst = *static_cast<Stream*>(opaque);
+        if (dst.context.terminal >= 0 &&
+            (kos::gfx::Terminal::WindowOf(dst.context.terminal) != dst.context.terminal_window ||
+             kos::gfx::Terminal::ThreadTerminal(dst.scheduler.GetCurrentTask()->task_id) != dst.context.terminal))
+            return false;
+        if (!dst.dest || !dst.capacity) {
+            if (dst.context.terminal >= 0)
+                return kos::gfx::Terminal::WriteForWindow(dst.context.terminal,
+                    dst.context.terminal_window, text, n);
+            for (uint32_t i = 0; i < n; ++i) TTY::PutChar(text[i]);
+        } else {
+            const uint32_t left = dst.capacity - 1 - dst.used;
+            const uint32_t count = n < left ? n : left;
+            for (uint32_t i = 0; i < count; ++i) dst.dest[dst.used++] = text[i];
+            dst.dest[dst.used] = 0;
+            dst.truncated |= count != n;
+        }
+        return true;
+    };
+    const auto result = scheduler->WaitUser(child, 1800, captured, sizeof(captured), done,
+        context.stream_stdout ? +consume : nullptr, &stream);
+    if (result == kos::process::ChildWait::OutputClosed) {
+        scheduler->KillTask(child);
+        scheduler->AbandonUserCompletion(child);
+        if (code) *code = 1;
+        return -2;
+    }
     if (result == kos::process::ChildWait::TimedOut) {
         scheduler->KillTask(child);
         scheduler->AbandonUserCompletion(child);
@@ -865,7 +907,11 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
         kos::lib::serial_write(status);
     }
 #endif
-    output(captured, done.written);
+    if (!context.stream_stdout) output(captured, done.written);
+    if (stream.truncated) {
+        if (code) *code = 1;
+        return -2;
+    }
     if (code) *code = int32_t(done.code);
     else if (!build && (!bundled || done.code != 0) && !(out && capacity)) {
         char line[52];
@@ -901,7 +947,7 @@ int32_t kos::sys::RunIsolatedCommand(int32_t argc, const int8_t* const* argv,
     if (!kos::kernel::LegacyExecutionEnabled() &&
         (kos::lib::String::strcmp(argv[0], "echo") == 0 ||
          kos::lib::String::strcmp(argv[0], "pwd") == 0 ||
-         kos::lib::String::strcmp(argv[0], "ifconfig") == 0))
+         kos::lib::String::strcmp(argv[0], "ifconfig") == 0 || is_file_applet(argv[0])))
         return run_isolated_program(false, true, argc, argv, out, capacity, code, true);
     if (IsIsolatedProgramName(argv[0]))
         return run_isolated_program(false, true, argc, argv, out, capacity, code);
