@@ -107,6 +107,19 @@ geolocalización. En modo texto se conserva la misma salida de consola.
 `/bin/traceroute.elf`. QEMU verifica DNS y dos saltos en una red privada
 simulada, sin tráfico externo.
 
+## Reiniciar y apagar en modo protegido
+
+Ambas terminales admiten `reboot --confirm` y `shutdown --confirm` para root.
+Sin `--confirm` no sucede nada; `--cancel` cancela explícitamente. En el escritorio,
+el botón de energía abre un menú con Cancelar como opción inicial. No hay
+controles de energía disponibles para una sesión sin autenticar ni para un
+usuario sin privilegios.
+
+La interfaz de consola corre como applet aislado, pero solo el kernel, tras
+volver a verificar la sesión y la confirmación, puede solicitar la transición.
+No se añade una syscall de energía. `ring3-power-test` verifica el reinicio y
+apagado reales en invitados QEMU desechables; no certifica hardware físico.
+
 ## Criterio por lote
 
 - Arranque PROTECTED y pruebas QEMU con 1 y 4 CPU. Verificar resultado por

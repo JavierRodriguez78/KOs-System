@@ -1010,6 +1010,15 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     return 0;
 }
 
+#ifndef KOS_BUILD_APPS
+int32_t kos::sys::RunBundledPowerCommand(int32_t argc, const int8_t* const* argv, int32_t* code) {
+    if (argc < 1 || (kos::lib::String::strcmp(argv[0], "reboot") != 0 &&
+                     kos::lib::String::strcmp(argv[0], "shutdown") != 0))
+        return kNotIsolatedCommand;
+    return run_isolated_program(false, true, argc, argv, nullptr, 0, code, true);
+}
+#endif
+
 // Fixed-function launcher: all benchmark arithmetic lives in private Ring 3
 // children; this coordinator grants only a bounded console result.
 static int32_t run_isolated_smpbench(int32_t argc, const char* const* argv,

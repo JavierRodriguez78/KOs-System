@@ -301,7 +301,7 @@ On the login screen press <kbd>Tab</kbd> to move to the password field and <kbd>
 ### Desktop
 
 - The taskbar lists open windows; click one to focus, minimize or restore it.
-- <kbd>+</kbd> opens a new terminal, <kbd>A</kbd> opens the application launcher and <kbd>R</kbd> reboots.
+- <kbd>+</kbd> opens a new terminal, <kbd>A</kbd> opens the application launcher and <kbd>R</kbd> opens the power menu (root only, with confirmation).
 - The launcher opens an entry with a click, or with the arrows (or its first letter) and <kbd>Enter</kbd>; <kbd>Esc</kbd> or a click outside closes it. Entries come from `/usr/share/desktop/*.desktop` ([desktop apps](kernel/docs/desktop_apps.md)).
 - Right-click the empty desktop for a menu with Terminal, Files, IDE and Applications; right-click a file in the file browser to open, edit, copy, paste, rename or delete it.
 - The terminal starts minimized: click **Shell** in the taskbar.

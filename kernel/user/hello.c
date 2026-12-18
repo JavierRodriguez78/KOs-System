@@ -878,6 +878,13 @@ static int traceroute_command(int argc, char** argv) {
     return 1;
 }
 
+static int power_command(int argc, char** argv) {
+    if (argc == 2 && eq(argv[1], "--confirm")) return 0;
+    if (argc == 2 && eq(argv[1], "--cancel")) return emit("power: cancelled\n") ? 0 : 1;
+    return emit(eq(argv[0], "reboot")
+        ? "Usage: reboot --confirm\n" : "Usage: shutdown --confirm\n") ? 0 : 1;
+}
+
 static int ss_command(int argc, char** argv) {
     const char* usage = "Usage: ss [-tulnp]\n";
     for (int i = 1; i < argc; ++i) {
@@ -920,6 +927,8 @@ int main(int argc, char** argv) {
     if (argc > 0 && eq(argv[0], "ping")) return ping_command(argc, argv);
     if (argc > 0 && eq(argv[0], "traceroute")) return traceroute_command(argc, argv);
     if (argc > 0 && eq(argv[0], "ss")) return ss_command(argc, argv);
+    if (argc > 0 && (eq(argv[0], "reboot") || eq(argv[0], "shutdown")))
+        return power_command(argc, argv);
     if (argc > 0 && eq(argv[0], "date")) return date_command(argc, argv);
     if (argc > 0 && eq(argv[0], "smpbench-worker")) return kos_user_smpbench_worker(argc, argv);
     if (argc > 0 && eq(argv[0], "fputest")) return kos_user_fputest(argc, argv);
