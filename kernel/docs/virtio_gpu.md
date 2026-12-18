@@ -575,8 +575,10 @@ formats.
 
 After the boot triangle, one 200 x 150 scene is drawn by the device and by
 the CPU renderer, from the same calls: a textured cube, a triangle through
-it, and a floor tilted away with a repeating texture. The nearest is drawn
-first, so without a depth test the floor covers the rest.
+it, a floor tilted away with a repeating texture, and behind them a wall
+whose texture is tinted by its vertex colours (`KOS_G3D_TEXTURE_MODULATE`:
+a fragment shader that multiplies the texel by the colour). The nearest is
+drawn first, so without a depth test the floor and the wall cover the rest.
 
 Two renderers do not round alike. Each pixel is one of these:
 
@@ -592,6 +594,7 @@ The scene is right with at most 6 wrong and 1% (300) moved, of 30000.
 |---|---|---|
 | llvmpipe | 8 | at most 9, every frame right |
 | D3D12, GeForce GTX 1660 Ti | 8 | at most 14, every frame right |
+| D3D12, with the tinted wall and textures in stretches of up to 16 pixels ([gfx3d](gfx3d.md#textures)) | 26 | |
 
 The host tests measure the other side: each kind of mistake tried there (see
 [Tests](#tests)) is over twice a limit.

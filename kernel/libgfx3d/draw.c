@@ -209,8 +209,9 @@ static void draw_triangle(kos_g3d_context_t* ctx, const g3d_raster_target_t* rt,
     if (n < 3) return;
     const int64_t area = screen_area(poly, n);
     if (area == 0) return;
-    if (ctx->cull == KOS_G3D_CULL_BACK && area > 0) return;
-    if (ctx->cull == KOS_G3D_CULL_FRONT && area < 0) return;
+    const uint32_t cull = ctx->cull & G3D_CULL_MASK;
+    if (cull == KOS_G3D_CULL_BACK && area > 0) return;
+    if (cull == KOS_G3D_CULL_FRONT && area < 0) return;
     if (rt->texture) g3d_prepare_texture(poly, n, rt->texture);
     for (uint32_t i = 1; i + 1 < n; ++i) {
         ctx->stats_pixels += g3d_raster_triangle(rt, &poly[0], &poly[i], &poly[i + 1]);
@@ -249,6 +250,7 @@ static void raster_target(const kos_g3d_context_t* ctx, g3d_raster_target_t* rt)
     rt->stride = ctx->target.stride;
     rt->depth = ctx->depth;
     rt->texture = ctx->texture;
+    rt->modulate = (ctx->cull & G3D_STATE_MODULATE) != 0;
 }
 
 int32_t kos_g3d_draw_triangles(kos_g3d_context_t* ctx, const kos_g3d_vertex_t* v, uint32_t count) {

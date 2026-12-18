@@ -41,6 +41,7 @@ static struct {
     kos_g3d_context_t inner;
     uint32_t inner_depth[W * H];
     int      inner_open;
+    uint32_t last_cull;     /* g3d_device_draw_t.cull of the last draw */
 } sim;
 
 static void sim_query(g3d_device_status_t* out) { ++sim.queries; *out = sim.status; }
@@ -86,7 +87,9 @@ static int32_t sim_draw(uint32_t handle, const g3d_device_draw_t* d) {
     kos_g3d_set_projection(&sim.inner, d->mvp);     /* mvp as given: the others identity */
     kos_g3d_set_view(&sim.inner, &id);
     kos_g3d_set_model(&sim.inner, &id);
-    kos_g3d_set_cull(&sim.inner, d->cull);
+    sim.last_cull = d->cull;
+    kos_g3d_set_cull(&sim.inner, d->cull & G3D_DRAW_CULL);
+    kos_g3d_set_texture_mode(&sim.inner, (d->cull & G3D_DRAW_MODULATE) ? KOS_G3D_TEXTURE_MODULATE : KOS_G3D_TEXTURE_REPLACE);
     kos_g3d_set_texture(&sim.inner, d->texture);
     if (d->indices) return kos_g3d_draw_indexed(&sim.inner, d->vertices, d->vertex_count, d->indices, d->index_count);
     return kos_g3d_draw_triangles(&sim.inner, d->vertices, d->vertex_count);
@@ -312,6 +315,45 @@ static void test_ready_device(void) {
                            i.backend == KOS_G3D_BACKEND_CPU && i.reason == KOS_G3D_REASON_SOFTWARE_MODE);
     CHECK("software: frame", scene_frame(&g_s, 2500) == KOS_GFX_OK && same_picture());
     CHECK("software: device never asked", sim.queries == 0 && sim.opens == 0 && sim.draws == 0);
+    kos_g3d_destroy(&g_s.ctx);
+}
+
+/* KOS_G3D_TEXTURE_MODULATE: sent to a device that has KOS_G3D_CAP_MODULATE,
+   refused on one without it, always there on the CPU */
+static void tinted_frame(Scene* s) {
+    scene_frame(s, 2500);
+    kos_g3d_set_texture_mode(&s->ctx, KOS_G3D_TEXTURE_MODULATE);
+    kos_g3d_clear(&s->ctx, KOS_G3D_CLEAR_DEPTH, 0);            /* at the same depth they would not pass */
+    kos_g3d_draw_indexed(&s->ctx, k_cube, 8, k_faces, 12);     /* the textured faces again, tinted */
+}
+
+static void test_modulate_device(void) {
+    const g3d_device_t* keep = g3d_get_device();
+    g3d_set_device(0);
+    scene_init(&g_ref, KOS_G3D_MODE_SOFTWARE, 0);
+    tinted_frame(&g_ref);
+    kos_g3d_destroy(&g_ref.ctx);
+    g3d_set_device(keep);
+
+    sim_reset(G3D_STAGE_READY_3D, KOS_G3D_CAPS_REQUIRED | KOS_G3D_CAP_MODULATE);
+    CHECK("modulate: device with the capability", scene_init(&g_s, KOS_G3D_MODE_AUTO, 0) == KOS_GFX_OK &&
+                                                  g_s.ctx.backend == KOS_G3D_BACKEND_DEVICE);
+    tinted_frame(&g_s);
+    CHECK("modulate: the device is told (G3D_DRAW_MODULATE with the culling)",
+          sim.draws == 4 && sim.clears == 2 && sim.last_cull == (G3D_DRAW_MODULATE | KOS_G3D_CULL_BACK));
+    CHECK("modulate: the device's picture is the CPU's", same_picture());
+    kos_g3d_destroy(&g_s.ctx);
+    reference(2500);                                /* untinted */
+    CHECK("modulate: and the tint shows (it differs from the untinted frame)", !same_picture());
+
+    sim_reset(G3D_STAGE_READY_3D, KOS_G3D_CAPS_REQUIRED);
+    scene_init(&g_s, KOS_G3D_MODE_AUTO, 0);
+    CHECK("modulate: refused on a device without the capability, the mode unchanged",
+          kos_g3d_set_texture_mode(&g_s.ctx, KOS_G3D_TEXTURE_MODULATE) == KOS_GFX_E_UNSUPPORTED &&
+          kos_g3d_set_texture_mode(&g_s.ctx, KOS_G3D_TEXTURE_REPLACE) == KOS_GFX_OK &&
+          !(g_s.ctx.cull & G3D_STATE_MODULATE));
+    scene_frame(&g_s, 2500);
+    CHECK("modulate: replace still reaches that device without the bit", sim.last_cull == KOS_G3D_CULL_BACK);
     kos_g3d_destroy(&g_s.ctx);
 }
 
@@ -567,6 +609,7 @@ int main(void) {
     test_select_table();
     test_no_device();
     test_ready_device();
+    test_modulate_device();
     test_unusable_devices();
     test_loss_auto();
     test_loss_depth();

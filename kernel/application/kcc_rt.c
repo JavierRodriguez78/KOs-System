@@ -204,6 +204,9 @@ typedef struct kos_g3d_context {
 #define KOS_G3D_CAP_TEXTURES 4
 #define KOS_G3D_CAP_CULL 8
 #define KOS_G3D_CAPS_REQUIRED 15
+#define KOS_G3D_CAP_MODULATE 64
+#define KOS_G3D_TEXTURE_REPLACE 0
+#define KOS_G3D_TEXTURE_MODULATE 1
 typedef struct kos_g3d_options { uint32_t struct_size, mode, flags; } kos_g3d_options_t;
 typedef struct kos_g3d_backend_info {
     uint32_t struct_size, backend, mode, reason, device_caps;
@@ -291,6 +294,7 @@ struct __kos_sys {
     const char* (*g3d_reason_text)(uint32_t reason);
     void* __r5[5];
     int32_t (*g3d_present)(kos_g3d_context_t* ctx, kos_gfx_window_t window);
+    int32_t (*g3d_set_texture_mode)(kos_g3d_context_t* ctx, uint32_t mode);
 };
 #define __API ((struct __kos_api*)0x7F000)
 #define __SYS ((struct __kos_sys*)0x100000)
@@ -338,6 +342,7 @@ int32_t kos_g3d_init_ex(kos_g3d_context_t* c, const kos_g3d_target_t* t, uint32_
 int32_t kos_g3d_backend_info(const kos_g3d_context_t* c, kos_g3d_backend_info_t* i) { return __SYS->g3d_backend_info(c, i); }
 const char* kos_g3d_reason_text(uint32_t r) { return __SYS->g3d_reason_text(r); }
 int32_t kos_g3d_present(kos_g3d_context_t* c, kos_gfx_window_t w) { return __SYS->g3d_present(c, w); }
+int32_t kos_g3d_set_texture_mode(kos_g3d_context_t* c, uint32_t m) { return __SYS->g3d_set_texture_mode(c, m); }
 
 /* ---- strings and memory ---- */
 size_t strlen(const char* s) { const char* p = s; while (*p) ++p; return p - s; }

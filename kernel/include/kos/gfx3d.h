@@ -25,8 +25,9 @@
 extern "C" {
 #endif
 
-#define KOS_G3D_VERSION 3u     /* 2: backends and their selection (kos_g3d_init_ex)
-                                  3: frames shown by the device (kos_g3d_present) */
+#define KOS_G3D_VERSION 4u     /* 2: backends and their selection (kos_g3d_init_ex)
+                                  3: frames shown by the device (kos_g3d_present)
+                                  4: textures tinted by the vertex colours (kos_g3d_set_texture_mode) */
 
 /* ---- Fixed point -------------------------------------------------------- */
 
@@ -96,7 +97,8 @@ typedef struct kos_g3d_vertex {
     kos_fx   x, y, z;      /* position in model space */
     kos_fx   u, v;         /* texture coordinates: 0..KOS_FX_ONE spans the texture,
                               (0, 0) is the top-left corner of its first row */
-    uint32_t color;        /* 0x00RRGGBB, interpolated across untextured triangles */
+    uint32_t color;        /* 0x00RRGGBB, interpolated across untextured triangles,
+                              and across textured ones in KOS_G3D_TEXTURE_MODULATE */
 } kos_g3d_vertex_t;
 
 /* ---- Textures ----------------------------------------------------------- */
@@ -199,6 +201,8 @@ typedef struct kos_g3d_context {
 /* Not required: how the device's frames reach a window (version 3) */
 #define KOS_G3D_CAP_PRESENT    0x10u  /* it shows them itself: KOS_G3D_FLAG_DEVICE_PIXELS works */
 #define KOS_G3D_CAP_NO_COPY    0x20u  /* and without copying them to memory */
+/* Not required: textures tinted by the vertex colours (version 4) */
+#define KOS_G3D_CAP_MODULATE   0x40u  /* KOS_G3D_TEXTURE_MODULATE works */
 
 /* kos_g3d_options_t.flags (version 3).
    DEVICE_PIXELS: the program neither reads nor writes its colour buffer. It
@@ -290,6 +294,20 @@ int32_t kos_g3d_set_cull(kos_g3d_context_t* ctx, uint32_t mode);
    KOS_GFX_E_INVALID for a size that is not a power of two up to
    KOS_G3D_MAX_TEXTURE, a bad stride or null pixels. */
 int32_t kos_g3d_set_texture(kos_g3d_context_t* ctx, const kos_g3d_texture_t* tex);
+
+/* How a texture meets the vertex colours (version 4):
+   - KOS_G3D_TEXTURE_REPLACE (the default): the texel as it is; the vertex
+     colours are ignored.
+   - KOS_G3D_TEXTURE_MODULATE: each channel of the texel times the vertex
+     colour, interpolated across the triangle like an untextured one, over
+     255: white (0xFFFFFF) leaves the texel as it is, 0x808080 halves it,
+     black makes it black. For light and shade on textured surfaces.
+   Untextured triangles are drawn the same in both. KOS_GFX_E_UNSUPPORTED
+   for another mode, or on a 3D device without KOS_G3D_CAP_MODULATE (the
+   mode is then unchanged; the CPU renderer always has it). */
+#define KOS_G3D_TEXTURE_REPLACE  0u
+#define KOS_G3D_TEXTURE_MODULATE 1u
+int32_t kos_g3d_set_texture_mode(kos_g3d_context_t* ctx, uint32_t mode);
 
 /* Draw count / 3 triangles from consecutive vertices (count a multiple of 3,
    at most KOS_G3D_MAX_VERTICES). */

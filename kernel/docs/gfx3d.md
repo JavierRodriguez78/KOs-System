@@ -60,7 +60,8 @@ compiled by kcc use the copy built into the kernel image (see below).
 - **Vertices:** `kos_g3d_vertex_t` (24 bytes) — position `x, y, z` in model
   space, texture coordinates `u, v` (`KOS_FX_ONE` spans the texture once)
   and a `color` interpolated across untextured triangles. Textured triangles
-  take the texel colour and ignore `color`.
+  take the texel colour and ignore `color`, unless the texture mode is
+  `KOS_G3D_TEXTURE_MODULATE` (version 4): then the texel is multiplied by it.
 
 ## Coordinates
 
@@ -133,6 +134,7 @@ fields are private: only its size is part of the header.
 | `kos_g3d_set_model/view/projection(ctx, m)` | the transforms |
 | `kos_g3d_set_cull(ctx, mode)` | back-face culling |
 | `kos_g3d_set_texture(ctx, tex)` | texture for the next triangles, or NULL |
+| `kos_g3d_set_texture_mode(ctx, mode)` | the texel as it is, or tinted by the vertex colours (version 4) |
 | `kos_g3d_draw_triangles(ctx, v, count)` | triangles from consecutive vertices |
 | `kos_g3d_draw_indexed(ctx, v, n, idx, count)` | triangles from an index list |
 | `kos_g3d_surface(ctx, &surface)` | describe the target for `kos_gfx_present` |
@@ -297,7 +299,9 @@ implements (`g3d_device_t`). It is not public: programs only see
 - **`clear` and `draw`** receive only calls the library has already
   validated, so the device never sees an invalid one. A draw carries:
   - the combined matrix (projection × view × model);
-  - the culling mode and the texture;
+  - the culling mode and the texture, and in the same word as the culling,
+    `G3D_DRAW_MODULATE` for a tinted texture (sent only to a device with
+    `KOS_G3D_CAP_MODULATE`; programs built before version 4 never set it);
   - the vertices and, for indexed draws, the indices.
 - **Results:**
   - The colour buffer holds the result when `clear` or `draw` returns: the
@@ -366,18 +370,41 @@ device's handle, pointer and capabilities.
 `kernel/libgfx3d/raster.c` draws one triangle given in screen coordinates
 (24.8 fixed point: 8 bits of sub-pixel precision) into a colour buffer:
 
-- Edge functions in 64-bit integers, evaluated at pixel centres and stepped
-  one pixel at a time. A pixel is written when its centre is inside all
-  three edges; a centre exactly on an edge counts for top and left edges
-  only, so triangles sharing an edge cover each pixel on it exactly once.
+- Edge functions in 64-bit integers, evaluated at pixel centres. A pixel is
+  written when its centre is inside all three edges; a centre exactly on an
+  edge counts for top and left edges only, so triangles sharing an edge
+  cover each pixel on it exactly once.
+- Rows are drawn as spans: for each row, the pixels where every edge
+  function is non-negative are worked out with one division per edge that
+  crosses the row, and only those are visited. They are exactly the pixels
+  a test of each pixel would take (the image tests did not change).
 - Either winding is drawn (culling is decided before, from the projected
   triangle). A triangle with zero area writes nothing.
-- Only the triangle's bounding box clipped to the target is visited, so
+- Spans are clipped to the triangle's bounding box clipped to the target, so
   nothing is ever written outside the target or into row padding, however
   far the corners are.
 - Colours are planes over the screen: their gradients are computed once per
   triangle (one 64-bit division each, done by `g3d_div64`, as programs are
-  linked without libgcc) and added per pixel.
+  linked without libgcc) and added per pixel. A textured triangle takes its
+  colours from the texture, so it skips these planes.
+- `g3d_div64` is exact (rounded towards zero, like C). On i386, when the
+  divisor fits 32 bits (nearly always) it is two `divl` instructions; a
+  larger divisor leaves a quotient under 2^32, found in 32 rounds. Until
+  [ceniza](ceniza.md) it went bit by bit through 64 rounds: a triangle needs
+  about 14 divisions, and its setup now costs a fraction of what it did.
+  The results did not change: checked against the old version on 20
+  million pairs, and the image tests pass unchanged.
+
+What each change gave, measured with `ceniza --bench` at 320x240 on the CPU
+(QEMU TCG, 4 CPUs, about 770 quads a frame):
+
+| | gfx3d per frame | frames per second |
+|---|---|---|
+| Before (pixel tests over the bounding box, bit-by-bit division, two divisions per textured pixel) | 57 ms | 15 |
+| `divl` for `g3d_div64`, no colour planes on textured triangles | 29 ms | 30 |
+| Spans per row, perspective in stretches of up to 16 pixels | 17.5 ms | 46 |
+
+At 640x480 the same frame now takes 35 ms of gfx3d (23 frames a second).
 
 The library sources are in `kernel/libgfx3d/` (target `gfx3d`, built with
 the applications' flags). `g3d_internal.h` is the internal interface the
@@ -451,6 +478,39 @@ while a texture is set take their colour from it and ignore the vertex
 colours; `kos_g3d_set_texture(ctx, NULL)` returns to vertex colours. The
 texture is not copied and must stay valid while it is set.
 
+**Tinted textures (version 4).** `kos_g3d_set_texture_mode(ctx,
+KOS_G3D_TEXTURE_MODULATE)` multiplies each channel of the texel by the
+vertex colour, interpolated across the triangle as for an untextured one:
+`round(texel × colour / 255)`. White leaves the texel as it is, `0x808080`
+halves it, black makes it black. It is how a program lights and shades
+textured surfaces: light per vertex, fog, coloured lamps, a flash, without
+painting darker copies of its textures. `KOS_G3D_TEXTURE_REPLACE` (the
+default) is the behaviour of earlier versions. The mode does not affect
+untextured triangles.
+
+- The CPU renderer always has it. On the virtio-gpu it is a fragment shader
+  that multiplies the texel by the colour (`KOS_G3D_CAP_MODULATE`). On a
+  device without that capability the call returns `KOS_GFX_E_UNSUPPORTED`
+  and the mode stays as it was.
+- The mode is kept in the context's culling word (low byte: culling), so
+  the context keeps its size: kcc programs fix it, and the kernel's copy of
+  the library writes into theirs. kcc programs reach the function through a
+  new entry at the end of the system call table.
+- On the CPU, the colour is interpolated as in untextured triangles and the
+  product rounds exactly (`(x + (x >> 8)) >> 8` with `x = t × c + 128`, no
+  division). It costs three multiplications per pixel. Colours are linear
+  along each stretch of up to 16 pixels, so when both of its ends round to
+  0..255 the pixels in between are drawn without clamping each channel.
+  [Ceniza](ceniza.md) lights its world this way: about 3 ms a frame of its
+  22 at 320x240 under QEMU.
+
+The tests check it exactly: with one colour, every pixel is
+`round(texel × colour / 255)`; under a white texture, varying colours give
+the very pixels of the same triangles without a texture (200 random pairs);
+a checkerboard under varying colours is, pixel for pixel, the texel times
+the untextured colour. The boot check of the virtio-gpu draws a tinted wall
+behind its cube and compares it with the CPU's.
+
 **Perspective correction.** `u`, `v` are interpolated linearly in clip
 space while clipping, which is exact in 3D. On screen they are not linear,
 but `u / w`, `v / w` and `1 / w` are; per polygon:
@@ -462,10 +522,32 @@ but `u / w`, `v / w` and `1 / w` are; per polygon:
   texels; beyond that its coordinates are clamped.
 
 The rasterizer interpolates `q`, `u × q` and `v × q` as planes (64-bit,
-scaled to keep the products in range) and, for each pixel, divides: the
-quotient always fits 32 bits, so on i386 it is a single `divl` instruction
-(two per pixel), and plain C division on the build machine, which gives
+scaled to keep the products in range). Where it needs an exact coordinate
+it divides: the quotient always fits 32 bits, so on i386 it is a single
+`divl` instruction, and plain C division on the build machine, which gives
 the same result. The texel is then the integer part masked by the size.
+
+It does not divide at every pixel. Along a span, the coordinates are exact
+at the ends of stretches of at most 16 pixels and linear in between (in
+32-bit integers). A stretch is halved until the straight line moves the
+texture by less than 1/8 of a pixel (`G3D_SPAN_ERR_SHIFT`). Along a stretch
+of `n` pixels, `u = (u q) / q` is a hyperbola, and its largest distance
+from the line through its ends is at most
+`|u1 − u0| × |q1 − q0| / (4 × min(q0, q1))` texels. The texture moves
+`|u1 − u0| / n` texels per pixel, so in pixels that is
+`n × |q1 − q0| / (4 × min(q0, q1))`: the same for `u` and `v`, whatever the
+texture's size or scale, and the check is one multiplication. A wall facing
+the camera (`q` constant) takes whole 16-pixel stretches; a floor seen at a
+grazing angle, shorter ones.
+
+A bound in texels instead (tried first: 1/8 of a texel) moves the edges of
+a magnified texture by up to two pixels, where one texel covers many. The
+tests compare every pixel with an exact reference in doubles and allow a
+different texel only where a texel boundary lies within 1/8 of a pixel
+along the row (or within rounding of the centre). The golden textured cube
+is the same as with a division at every pixel; against the virtio-gpu's
+float renderer, at most 30 pixels of the boot scene land on a neighbour's
+texel (6 with exact division, 112 with the texel bound).
 
 ## Demo: `cube3d`
 
@@ -486,6 +568,7 @@ root@kos:/# cube3d --copy        # a 3D device's pixels copied back after each d
 | space | stop / start spinning on its own |
 | `z` / `x` | camera closer / farther |
 | `t` | texture or vertex colours |
+| `m` | texture tinted by the vertex colours on / off (version 4) |
 | `c` | back-face culling on / off (starts off) |
 | `d` | depth buffer on / off (starts on) |
 | Esc, close button | quit |

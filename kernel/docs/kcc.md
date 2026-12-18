@@ -27,6 +27,7 @@ ide             # a new program from a template; F2 or F9 asks for its name
 | Key | Action |
 | --- | --- |
 | F1 | help |
+| F4 | **IDE actions** menu (New project) |
 | F2, Ctrl+S | save |
 | F3, Ctrl+O | open another file |
 | F5 | compile (`kcc -o NAME.elf NAME.c`); errors show in a panel and the cursor jumps to the line and column of the first one |
@@ -43,12 +44,31 @@ ide             # a new program from a template; F2 or F9 asks for its name
 The editor colours C syntax, indents new lines automatically (one more level
 after `{`, one less when typing `}`) and turns tabs into spaces.
 
+### Projects in the text IDE
+
+`ide` also opens a project manifest (see
+[the format below](#opening-a-kcc-project-in-the-desktop-ide)):
+`ide "/home/my project/project.kcc"`, or F3 on a `.kcc` file. F5 compiles the
+project's `entry` and F9 runs its `output` in `run.cwd` with the manifest's
+`run.arg` values. The IDE goes back to the previous directory after each
+build or run.
+
+**F4** opens **IDE actions**. Choose **New project** with the arrows and
+Enter, fill in the same four fields as the desktop wizard
+([Creating a project](#creating-a-project-from-the-ide)) and confirm with
+`y`; **Esc** cancels. The result has the same format and the same safe
+creation on FAT32 as in the desktop IDE.
+
+`cmake --build build --target text-ide-project-test` boots KOs in text mode
+and types on the real keyboard in QEMU to check the wizard, the protection of
+existing folders, F9 and reopening the project.
+
 ## The desktop IDE
 
 On the desktop, **A → IDE (C)** opens the same tools in a
-window, and clicking a `.c`, `.h` or `.txt` file twice in the File Browser
-opens it there. It has a toolbar (New, Open, Save, Compile, Run, Args,
-Help), line numbers, C colours and a status bar with the line and column;
+window, and clicking a `.c`, `.h`, `.txt` or `.kcc` file twice in the File
+Browser opens it there. It has a toolbar (New, Open, Save, Compile, Run, Args,
+Help, Tree), line numbers, C colours and a status bar with the line and column;
 a click places the cursor, a click on the scrollbar moves a page.
 
 - **Compile (F5)** saves the file and runs kcc in the background, so the
@@ -60,6 +80,9 @@ a click places the cursor, a click on the scrollbar moves a page.
   terminal window, in the folder of the source (`cd /home`, then
   `/home/hola.elf`), so it can read the keyboard. The same terminal is used
   again while it is open and idle.
+- **New** opens the New Project wizard ([below](#creating-a-project-from-the-ide)).
+  For a single file, choose **New file (standalone)** in the editor's
+  right-click menu.
 - A new program has no name until it is saved: Save or Run asks for one
   (relative names go to `/home`). It cannot be saved in `/bin`.
 - The keys of the terminal `ide` work too (Ctrl+S, Ctrl+O, Ctrl+F, F7,
@@ -77,7 +100,8 @@ open **/home/examples/faro.kcc** with **Open (Ctrl+O)** in the desktop IDE.
 The IDE shows **Faro de Bruma** and loads the C file listed as the entry point
 without compiling or launching it. An invalid manifest or an unreadable entry
 leaves the previous project and document in place. To return to single-file
-mode, open a C, header or text file directly, or choose **New**.
+mode, open a C, header or text file directly, or choose **New file
+(standalone)** in the editor's right-click menu.
 
 ```ini
 format=1
@@ -140,6 +164,28 @@ asset=faro-art.bmp
   save, discard or cancel before switching files. Diagnostics outside
   the project, or pointing at a missing or unreadable file, remain in
   the output without replacing the open document.
+
+### Creating a project from the IDE
+
+**New** opens **New Project**. Give the project (and folder) name, the
+author (optional), an existing folder under `/home` and the name of the
+`.elf` executable. **Create** writes `project.kcc` and `main.c` in the new
+folder and opens `main.c` with its tree. `run.cwd=.` runs the program in the
+project folder. The disk must be FAT32 and writable.
+
+**Cancel**, **Esc** and the window's **X** create nothing. An existing folder
+is never replaced, and unsaved text gets the usual save prompt first. The IDE
+never leaves a half-made folder: it writes both files first and then
+publishes the directory with a local rename.
+
+Right-click in the **editor**: save, compile, run, find, cut line, paste, or
+open a new file without a project. Right-click in the **tree**:
+open/expand/details, copy the path, refresh, compile or run the project.
+Choose with the mouse or with the arrows and Enter; Esc closes the menu.
+
+`cmake --build build --target ide-project-wizard-test` uses QEMU and a
+throwaway copy of the disk to check cancelling, a name collision, that the
+project persists, and running it from its context menu.
 
 Run the standalone parser test from the repository root:
 
@@ -316,88 +362,50 @@ stack and keeps every table in static pools (about 12 MiB of bss).
 in `disk/home/examples` are copied to `/home/examples` when `disk.img` is
 created.
 
-### Crear un proyecto desde el IDE
+## Pilot: console projects in Ring 3
 
-**New** abre **New Project**. Indica el nombre de la carpeta/proyecto, el
-autor (opcional), una carpeta existente bajo `/home` y el nombre del
-ejecutable `.elf`. **Create** prepara `project.kcc` y `main.c` en la nueva
-carpeta y abre `main.c` con su árbol. `run.cwd=.` mantiene la ejecución
-en la carpeta del proyecto. El disco debe ser FAT32 y permitir escritura.
-
-**Cancel**, **Esc** y la **X** no crean nada. No se reemplaza una carpeta
-existente; si hay texto sin guardar, el IDE conserva su confirmación al
-crear. El IDE tampoco publica una carpeta incompleta: prepara los dos
-archivos primero y después publica el directorio con un renombrado local.
-
-Clic derecho en el **editor**: guardar, compilar, ejecutar, buscar, cortar
-línea, pegar o abrir un archivo nuevo sin proyecto. Clic derecho en el
-**árbol**: abrir/expandir/ver detalles, copiar la ruta, refrescar, compilar
-o ejecutar el proyecto. Se puede seleccionar con el ratón o con las
-flechas y Enter, y cerrar con Esc.
-
-La prueba `cmake --build build --target ide-project-wizard-test` usa QEMU
-y una copia desechable del disco para comprobar cancelación, colisión,
-persistencia del proyecto y ejecución desde su menú contextual.
-
-En el IDE de texto (`ide`), **F4** abre **IDE actions**. Elige **New project**
-con las flechas y Enter, rellena los mismos cuatro campos y confirma con
-`y`. **Esc** cancela. El resultado usa el mismo formato y la misma creación
-segura sobre FAT32 que el IDE gráfico. También puedes abrir un proyecto con
-`ide "/home/mi proyecto/project.kcc"` o con F3, y compilar/ejecutar con F5/F9.
-F9 usa `run.cwd` y los `run.arg` del manifiesto. El IDE vuelve al directorio
-anterior después de cada operación.
-
-La prueba `cmake --build build --target text-ide-project-test` arranca KOs
-en modo texto y usa el teclado real en QEMU para comprobar el asistente,
-la protección de carpetas existentes, F9 y la reapertura del proyecto.
-
-## Piloto: proyectos de consola en Ring 3
-
-Para activar el compilador aislado en cualquiera de los dos IDE, guarda
-este manifiesto bajo tu carpeta FAT32 /home/users/<UID>, por ejemplo en
-/home/users/0/demo/project.kcc si has iniciado sesión como root. La carpeta
-del UID debe existir.
+To use the isolated compiler from either IDE, save this manifest under your
+FAT32 folder /home/users/<UID>, for example /home/users/0/demo/project.kcc
+if you logged in as root. The UID folder must exist.
 
     format=1
-    name=Demo aislada
+    name=Isolated demo
     target=ring3
     entry=main.c
     output=demo.uelf
     run.cwd=.
-    run.arg=hola
+    run.arg=hello
 
-Y un archivo main.c en el mismo directorio:
+And a main.c in the same folder:
 
     #include <stdio.h>
     int main(int argc, char **argv) {
-        puts(argc > 1 ? argv[1] : "hola");
+        puts(argc > 1 ? argv[1] : "hello");
         return 37;
     }
 
-**F5** compila en un proceso Ring 3 separado; el IDE conserva el manifiesto,
-el árbol y su panel de diagnósticos. **F8** navega a los errores del proyecto,
-incluidos los que aparecen en cabeceras. **F9** vuelve a compilar, pasa los
-argumentos, ejecuta el resultado en Ring 3 y muestra su código de salida.
+**F5** compiles in a separate Ring 3 process; the IDE keeps the manifest,
+the tree and its diagnostics panel. **F8** walks the project's errors,
+including those in headers. **F9** compiles again, passes the arguments,
+runs the result in Ring 3 and shows its exit code.
 
-El compilador integrado usa las llamadas de Ring 3 para leer fuentes y
-capturar diagnósticos. Solo recibe permiso para publicar el .uelf elegido
-dentro de la carpeta de su UID. El kernel verifica la marca y la estructura
-del ELF antes de publicarlo; no sobrescribe un archivo existente que no
-esté marcado como salida de KCC. No se convierte un binario antiguo
-cambiándole la extensión. El cargador legado rechaza los ELF marcados y el
-IDE no reintenta un fallo en Ring 0.
+The built-in compiler uses the Ring 3 calls to read sources and capture
+diagnostics. It is only allowed to publish the chosen .uelf inside its UID
+folder. The kernel checks the ELF's mark and structure before publishing
+it, and does not overwrite an existing file that is not marked as KCC
+output. Renaming an old binary does not convert it. The legacy loader
+rejects marked ELFs, and the IDE does not retry a failure in Ring 0.
 
-Los manifiestos sin target siguen usando el compilador legado y .elf.
-La plantilla del asistente de proyectos sigue siendo legada; para este
-piloto configura el manifiesto como arriba. El runtime aislado de texto
-solo ofrece puts y putchar a través de stdio.h; no expone printf ni las
-APIs de gráficos, audio o la biblioteca legada. El ejecutable de salida
-tiene un límite de 64 KiB. Faro completo queda pendiente de la API
-gráfica aislada (#111).
+Manifests without a target keep using the legacy compiler and .elf. The
+project wizard's template is still the legacy one; for this pilot write the
+manifest as above. The isolated text runtime only offers puts and putchar
+through stdio.h; it exposes neither printf nor the graphics, audio or
+legacy library APIs. The output executable is limited to 64 KiB. Full Faro
+waits for the isolated graphics API (#111).
 
     cmake -S . -B /tmp/kos-kcc-user
     cmake --build /tmp/kos-kcc-user --target ring3-kcc-ide-test
     cmake -S . -B /tmp/kos-kcc-gui -DKOS_RING3_KCC_TEST=ON
     cmake --build /tmp/kos-kcc-gui --target ring3-kcc-graphics-test
 
-Ambas pruebas usan copias desechables del disco de QEMU.
+Both tests use throwaway copies of the QEMU disk.

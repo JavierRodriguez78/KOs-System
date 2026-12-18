@@ -3,6 +3,9 @@
 #include "g3d_internal.h"
 #include "g3d_device.h"
 
+_Static_assert(G3D_STATE_MODULATE == G3D_DRAW_MODULATE && G3D_CULL_MASK == G3D_DRAW_CULL,
+               "the context's cull word goes to the device as it is");
+
 static int initialised(const kos_g3d_context_t* ctx) { return ctx && ctx->magic == G3D_MAGIC; }
 
 int32_t g3d_check_target(const kos_g3d_target_t* t) {
@@ -95,7 +98,16 @@ int32_t kos_g3d_set_projection(kos_g3d_context_t* ctx, const kos_g3d_mat4_t* m) 
 int32_t kos_g3d_set_cull(kos_g3d_context_t* ctx, uint32_t mode) {
     if (!initialised(ctx)) return KOS_GFX_E_INVALID;
     if (mode > KOS_G3D_CULL_FRONT) return KOS_GFX_E_UNSUPPORTED;
-    ctx->cull = mode;
+    ctx->cull = (ctx->cull & ~G3D_CULL_MASK) | mode;
+    return KOS_GFX_OK;
+}
+
+int32_t kos_g3d_set_texture_mode(kos_g3d_context_t* ctx, uint32_t mode) {
+    if (!initialised(ctx)) return KOS_GFX_E_INVALID;
+    if (mode > KOS_G3D_TEXTURE_MODULATE) return KOS_GFX_E_UNSUPPORTED;
+    if (mode == KOS_G3D_TEXTURE_MODULATE && ctx->backend == KOS_G3D_BACKEND_DEVICE &&
+        !(ctx->device_caps & KOS_G3D_CAP_MODULATE)) return KOS_GFX_E_UNSUPPORTED;
+    ctx->cull = (ctx->cull & G3D_CULL_MASK) | (mode == KOS_G3D_TEXTURE_MODULATE ? G3D_STATE_MODULATE : 0u);
     return KOS_GFX_OK;
 }
 

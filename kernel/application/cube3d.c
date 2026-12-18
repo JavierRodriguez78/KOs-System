@@ -21,6 +21,7 @@
 //   space       stop / start spinning on its own
 //   z / x       move the camera closer / farther
 //   t           texture on / off (vertex colours)
+//   m           texture tinted by the vertex colours on / off
 //   c           back-face culling on / off
 //   d           depth buffer on / off
 //   Esc, close  quit
@@ -105,7 +106,7 @@ static int32_t frame_border(uint32_t w, uint32_t h, uint32_t c) {
 static struct {
     kos_g3d_mat4_t proj, view, model;
     kos_g3d_texture_t tex;
-    int texture_on, cull_on, focused;
+    int texture_on, cull_on, focused, tint_on;
 } g_scene;
 
 static int32_t draw_frame(uint32_t w, uint32_t h) {
@@ -116,6 +117,10 @@ static int32_t draw_frame(uint32_t w, uint32_t h) {
     kos_g3d_set_model(&g_ctx, &g_scene.model);
     kos_g3d_set_texture(&g_ctx, g_scene.texture_on ? &g_scene.tex : (const kos_g3d_texture_t*)0);
     kos_g3d_set_cull(&g_ctx, g_scene.cull_on ? KOS_G3D_CULL_BACK : KOS_G3D_CULL_NONE);
+    if (kos_g3d_set_texture_mode(&g_ctx, g_scene.tint_on ? KOS_G3D_TEXTURE_MODULATE : KOS_G3D_TEXTURE_REPLACE) != KOS_GFX_OK) {
+        kos_printf("cube3d: this 3D device cannot tint textures\n");
+        g_scene.tint_on = 0;
+    }
     r = kos_g3d_draw_indexed(&g_ctx, k_cube, 24, g_indices, 36);
     if (r != KOS_GFX_OK) return r;
     return frame_border(w, h, g_scene.focused ? KOS_GFX_RGB(32, 192, 64) : KOS_GFX_RGB(96, 96, 96));
@@ -223,7 +228,7 @@ int main(void) {
     g_scene.texture_on = g_scene.focused = 1;
     kos_g3d_mat4_perspective(&g_scene.proj, KOS_G3D_DEG(60), (kos_fx)((w << 16) / h), KOS_FX(0.1), KOS_FX_INT(100));
 
-    kos_printf("cube3d %ux%u: arrows turn, space spins, z/x zoom, t texture, c culling, d depth, Esc quits\n", w, h);
+    kos_printf("cube3d %ux%u: arrows turn, space spins, z/x zoom, t texture, m tint, c culling, d depth, Esc quits\n", w, h);
     kos_printf("cube3d: culling %s, depth %s\n", on_off(g_scene.cull_on), on_off(depth_on));
 
     int32_t yaw = KOS_G3D_DEG(30), pitch = KOS_G3D_DEG(20);
@@ -257,6 +262,10 @@ int main(void) {
                 case 't':
                     g_scene.texture_on = !g_scene.texture_on;
                     kos_printf("cube3d: texture %s\n", on_off(g_scene.texture_on));
+                    break;
+                case 'm':
+                    g_scene.tint_on = !g_scene.tint_on;
+                    kos_printf("cube3d: texture tinted by the vertex colours %s\n", on_off(g_scene.tint_on));
                     break;
                 case 'c':
                     g_scene.cull_on = !g_scene.cull_on;

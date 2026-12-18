@@ -23,6 +23,7 @@ struct SceneDraw {
     uint32_t                 vertex_count;
     const uint16_t*          indices;   // nullptr: consecutive vertices
     uint32_t                 index_count;
+    bool                     modulate = false;  // the texture times the vertex colors
 };
 
 class Scene3d {
@@ -84,8 +85,9 @@ private:
 
 // The check of all that: one scene drawn twice, by the device and by the
 // CPU renderer (libgfx3d), then compared pixel by pixel. A textured cube, a
-// triangle through it and a tilted textured floor, drawn nearest first, so
-// without a depth test the floor covers the rest.
+// triangle through it, a tilted textured floor and, behind them, a wall whose
+// texture is tinted by its vertex colours (KOS_G3D_TEXTURE_MODULATE), drawn
+// nearest first, so without a depth test the floor and wall cover the rest.
 //
 // Two renderers never round alike, so a pixel counts as
 //   same:  every channel within kTolerance of the CPU's;

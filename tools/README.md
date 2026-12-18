@@ -13,6 +13,19 @@ also uses the system's libvorbisenc, through ctypes).
 | `gen_worldmap.py` | Generates `kernel/src/ui/world_map_data.cpp` from Natural Earth data (public domain) |
 | `analyze_unused.py` | Finds C++ symbols that may be unused (below) |
 
+QEMU tests, each behind a CMake target. They boot KOs on a throwaway copy of
+the disk (never `disk.img`) and drive it through QMP:
+
+| Script | What it does |
+|---|---|
+| `disk_image.py` | Builds the FAT32 template (`build/images/kos-seed.img`) or the VFAT fixture, and creates the working `disk.img` only when it is missing (`diskimg`, `disk-local`, `diskimg-vfat-fixture`) |
+| `vfat_image_test.py` | Checks a generated template and boots the isolated fixture, leaving `disk.img` untouched (`vfat-image-test`) |
+| `vfat_read_test.sh`, `vfat_shell_test.py`, `vfat_explorer_test.py`, `vfat_kcc_test.py` | Long VFAT names read by the kernel, in both shells, in the file browser and in an IDE project (Faro), edits kept across reboots (`vfat-roundtrip-test`; the ISO needs `-DKOS_VFAT_READ_TEST=ON`) |
+| `context_menu_test.py` | Real mouse clicks on the desktop's and programs' right-click menus (`context-menu-test`) |
+| `ide_project_wizard_test.py` | The desktop IDE's New Project wizard: cancel, collision, the tree menu (`ide-project-wizard-test`) |
+| `text_ide_project_test.py` | The text-mode `ide` in VGA text mode, driven from the keyboard (`text-ide-project-test`) |
+| `ring3_paging_test.py` | The Ring 3 paging probe, and with `--tss` the per-CPU TSS probe, with 1 and 4 CPUs and no writable disk (`ring3-paging-test`, `ring3-tss-test`) |
+
 Examples:
 
 ```bash
