@@ -1,3 +1,8 @@
+#include <kernel/boot_options.hpp>
+#include <lib/sysapi.hpp>
+#include <lib/stdio.hpp>
+#include <lib/user_file_io.hpp>
+#include <services/user_service.hpp>
 #include <ui/kcc_scaffold.hpp>
 #include <ui/kcc_tree.hpp>
 #include <fs/filesystem.hpp>
@@ -12,6 +17,10 @@ namespace {
     constexpr char kMain[] =
         "#include <stdio.h>\n\nint main(void) {\n"
         "    printf(\"Hello from KOs!\\n\");\n    return 0;\n}\n";
+
+    constexpr char kRing3Main[] =
+        "#include <stdio.h>\n\nint main(void) {\n"
+        "    puts(\"Hello from KOs Ring 3!\");\n    return 0;\n}\n";
 
     uint32_t length(const char* s) {
         uint32_t n = 0;
@@ -75,6 +84,8 @@ namespace {
         const Settings& settings;
         const char* directory;
         const char* body;
+        const char* starter;
+        bool make_home;
         const char* error;
     };
 
@@ -82,6 +93,12 @@ namespace {
         auto& t = *static_cast<Transaction*>(raw);
         const char* parent = t.settings.parent;
         if (!disk.CanPublishDirectory()) { t.error = "New Project requires a writable FAT32 disk"; return -1; }
+        if (t.make_home && !disk.DirExists(parent)) {
+            if ((!disk.DirExists("/home/users") && disk.Mkdir("/home/users", 0) != 0) ||
+                disk.Mkdir(parent, 0) != 0) {
+                t.error = "Could not create your private project folder"; return -1;
+            }
+        }
         const int32_t present = exists(disk, parent, t.settings.name);
         if (present) {
             t.error = present > 0 ? "A file or folder with that name already exists" : "Cannot read the parent folder";
@@ -105,8 +122,8 @@ namespace {
         const auto* kcc = reinterpret_cast<const int8_t*>(definition);
         if (disk.Mkdir(stage, 0) != 0) { t.error = "Could not create the project folder"; return -1; }
         const bool ok =
-            disk.WriteFileMode(src, reinterpret_cast<const uint8_t*>(kMain), sizeof(kMain) - 1, false)
-                 == static_cast<int32_t>(sizeof(kMain) - 1)
+            disk.WriteFileMode(src, reinterpret_cast<const uint8_t*>(t.starter), length(t.starter), false)
+                 == static_cast<int32_t>(length(t.starter))
             && disk.WriteFileMode(kcc, reinterpret_cast<const uint8_t*>(t.body), length(t.body), false)
                  == static_cast<int32_t>(length(t.body))
             && disk.Rename(stage, reinterpret_cast<const int8_t*>(t.directory)) == 0;
@@ -125,7 +142,9 @@ namespace {
 const char* Create(const Settings& settings, char (&manifest_path)[kcc_project::kPathSize]) {
     if (!parent_ok(settings.parent)) return "Choose an existing folder under /home";
     if (!component_ok(settings.name, length(settings.name))) return "Invalid project folder name";
-    if (!component_ok(settings.output, length(settings.output))) return "Use a simple .elf output name";
+    if (!component_ok(settings.output, length(settings.output))) return "Use a simple executable name";
+    const bool ring3 = kos::sys::IsIsolatedProgramName(settings.output);
+    if (!ring3 && !kos::kernel::LegacyExecutionEnabled()) return "Protected projects need a .uelf output";
     if (!field_ok(settings.author)) return "Invalid character in author";
 
     char folder[kPath], body[384] = {};
@@ -133,6 +152,7 @@ const char* Create(const Settings& settings, char (&manifest_path)[kcc_project::
         return "Project path is too long";
     if (!append(body, sizeof(body), "format=1\nname=") || !append(body, sizeof(body), settings.name) ||
         (settings.author[0] && (!append(body, sizeof(body), "\nauthor=") || !append(body, sizeof(body), settings.author))) ||
+        (ring3 && !append(body, sizeof(body), "\ntarget=ring3")) ||
         !append(body, sizeof(body), "\nentry=main.c\noutput=") || !append(body, sizeof(body), settings.output) ||
         !append(body, sizeof(body), "\nrun.cwd=.\n")) return "Project settings are too long";
     kcc_project::Manifest parsed{};
@@ -141,7 +161,17 @@ const char* Create(const Settings& settings, char (&manifest_path)[kcc_project::
     kcc_project::BuildPlan plan;
     if (const char* error = kcc_project::PlanBuild(parsed, true, plan)) return error;
 
-    Transaction t{settings, folder, body, "No writable mounted filesystem"};
+    bool make_home = false;
+    if (ring3) {
+        const auto* users = kos::services::GetUserService();
+        const auto* actor = users ? users->CurrentUser() : nullptr;
+        if (!actor || !kos::lib::UserBuildPathAllowed(plan.output, actor->uid))
+            return "Ring 3 projects must be under your /home/users/<UID> folder";
+        char private_home[64];
+        kos::sys::snprintf(private_home, sizeof(private_home), "/home/users/%u", actor->uid);
+        make_home = kcc_tree::EqualPath(settings.parent, private_home);
+    }
+    Transaction t{settings, folder, body, ring3 ? kRing3Main : kMain, make_home, "No writable mounted filesystem"};
     return fs::WithMountedFilesystem(publish, &t) == 0 ? nullptr : t.error;
 }
 }

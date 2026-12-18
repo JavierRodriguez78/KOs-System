@@ -1,0 +1,136 @@
+#include <arch/x86/hardware/interrupts/user_syscall.hpp>
+#include <arch/x86/hardware/interrupts/interrupt_frame.hpp>
+#include <kos/user_syscall.h>
+#include <kos/user_net.h>
+#include <net/netstack.hpp>
+#include <memory/uaccess.hpp>
+#include <lib/user_file_io.hpp>
+#include <lib/user_media.hpp>
+#include <process/scheduler.hpp>
+
+namespace kos::arch::x86::hardware::interrupts {
+namespace {
+    namespace uaccess = kos::memory::uaccess;
+
+    int32_t WriteConsole(process::Scheduler& scheduler, uint32_t handle,
+                         uint32_t user_text, uint32_t count) {
+        if (handle != KOS_SC_STDOUT) return KOS_SC_E_HANDLE;
+        if (count > KOS_SC_MAX_WRITE) return KOS_SC_E_ARGUMENT;
+        char text[KOS_SC_MAX_WRITE];
+        if (uaccess::CopyFromUser(text, sizeof(text), user_text, count) != uaccess::Result::Ok)
+            return KOS_SC_E_ADDRESS;
+        switch (scheduler.AppendUserConsole(text, count)) {
+            case process::UserConsoleResult::Ok: return static_cast<int32_t>(count);
+            case process::UserConsoleResult::Full: return KOS_SC_E_CAPACITY;
+            default: return KOS_SC_E_HANDLE;
+        }
+    }
+
+    int32_t DescribeAbi(uint32_t user_buffer, uint32_t bytes, uint32_t reserved) {
+        if (bytes != KOS_SC_ABI_INFO_SIZE || reserved != 0) return KOS_SC_E_ARGUMENT;
+        const kos_user_abi_info_t info{sizeof(info), KOS_SC_ABI_VERSION, uaccess::kMaxCopy, 0};
+        const auto result = uaccess::CopyToUser(user_buffer, &info, sizeof(info), sizeof(info));
+        return result == uaccess::Result::Ok ? KOS_SC_OK : KOS_SC_E_ADDRESS;
+    }
+}
+
+uint32_t DispatchUserSyscall(uint32_t esp) {
+    auto& frame = *reinterpret_cast<InterruptFrame*>(esp);
+    auto* scheduler = process::g_scheduler;
+    if (!scheduler || !scheduler->IsCurrentUserFrame(esp)) {
+        frame.eax = KOS_SC_E_CONTEXT;
+        return esp;
+    }
+    const auto version = frame.eax >> 16;
+    const auto op = frame.eax & 0xFFFFu;
+    const bool no_args = (frame.ebx | frame.ecx | frame.edx) == 0;
+    int32_t result;
+    if (version == 0 && op == KOS_SC_DISCOVER)
+        result = no_args ? KOS_SC_ABI_VERSION : KOS_SC_E_ARGUMENT;
+    else if (version != KOS_SC_ABI_VERSION)
+        result = KOS_SC_E_VERSION;
+    else {
+        switch (op) {
+            case KOS_SC_GET_ABI_INFO:
+                result = DescribeAbi(frame.ebx, frame.ecx, frame.edx);
+                break;
+            case KOS_SC_YIELD:
+                if (!no_args) { result = KOS_SC_E_ARGUMENT; break; }
+                // Save the scalar return in the original frame before it
+                // can be staged by the scheduler. No borrow across the switch.
+                frame.eax = KOS_SC_OK;
+                return scheduler->OnYieldInterrupt(esp);
+            case KOS_SC_CONSOLE_WRITE:
+                result = WriteConsole(*scheduler, frame.ebx, frame.ecx, frame.edx);
+                break;
+            case KOS_SC_CONSOLE_READ:
+                result = frame.ebx != KOS_SC_STDIN ? KOS_SC_E_HANDLE :
+                         (frame.ecx || frame.edx ? KOS_SC_E_ARGUMENT : scheduler->ReadUserConsole());
+                break;
+            case KOS_SC_BUILD_PUBLISH:
+                result = kos::lib::PublishUserBuild(frame.ebx, frame.ecx, frame.edx);
+                break;
+            case KOS_SC_FILE_OPEN: case KOS_SC_FILE_READ: case KOS_SC_FILE_WRITE:
+            case KOS_SC_FILE_CLOSE: case KOS_SC_FILE_LIST:
+                result = kos::lib::DispatchUserFileIo(op, frame.ebx, frame.ecx, frame.edx);
+                break;
+            case KOS_SC_GFX_OPEN: case KOS_SC_GFX_PRESENT: case KOS_SC_GFX_EVENT: case KOS_SC_GFX_CLOSE:
+            case KOS_SC_AUDIO_OPEN: case KOS_SC_AUDIO_WRITE: case KOS_SC_AUDIO_STATUS: case KOS_SC_AUDIO_CLOSE:
+            case KOS_SC_MEDIA_FEATURES:
+                result = kos::lib::DispatchUserMedia(op, frame.ebx, frame.ecx, frame.edx);
+                break;
+            case KOS_SC_NET_INFO: {
+                if (frame.ecx != sizeof(kos_user_net_info_t) || frame.edx) {
+                    result = KOS_SC_E_ARGUMENT;
+                    break;
+                }
+                if (kos::arch::x86::smp::CurrentCpu() != 0) {
+                    result = KOS_SC_E_UNSUPPORTED;
+                    break;
+                }
+                const auto local = kos::net::stack::ReadLocalInfo();
+                kos_user_net_info_t info{};
+                info.size = sizeof(info);
+                info.flags = (local.adapter ? KOS_USER_NET_ADAPTER : 0u) |
+                             (local.ip ? KOS_USER_NET_IPV4 : 0u);
+                info.ip = local.ip;
+                info.mask = local.mask;
+                info.gateway = local.gateway;
+                info.dns = local.dns;
+                for (uint32_t i = 0; i < sizeof(info.mac); ++i) info.mac[i] = local.mac[i];
+                result = uaccess::CopyToUser(frame.ebx, &info, sizeof(info), sizeof(info)) ==
+                         uaccess::Result::Ok ? KOS_SC_OK : KOS_SC_E_ADDRESS;
+                break;
+            }
+            case KOS_SC_PROC_CANCEL:
+                result = frame.ecx || frame.edx ? KOS_SC_E_ARGUMENT : scheduler->CancelUserWithGrant(frame.ebx);
+                break;
+            case KOS_SC_PROCESS_INFO: {
+                if (frame.ecx != KOS_SC_PROCESS_INFO_SIZE || frame.edx) {
+                    result = KOS_SC_E_ARGUMENT;
+                    break;
+                }
+                kos_user_process_info_t info{};
+                if (!scheduler->GetCurrentUserProcessInfo(info)) { result = KOS_SC_E_CONTEXT; break; }
+                result = uaccess::CopyToUser(frame.ebx, &info, sizeof(info), sizeof(info)) ==
+                             uaccess::Result::Ok ? KOS_SC_OK : KOS_SC_E_ADDRESS;
+                break;
+            }
+            case KOS_SC_EXIT:
+                if (frame.ebx > 255 || frame.ecx || frame.edx) {
+                    result = KOS_SC_E_ARGUMENT;
+                    break;
+                }
+                if (const auto next = scheduler->OnUserExit(esp, static_cast<uint8_t>(frame.ebx)))
+                    return next;
+                result = KOS_SC_E_CONTEXT;
+                break;
+            default:
+                result = KOS_SC_E_OPERATION;
+                break;
+        }
+    }
+    frame.eax = static_cast<uint32_t>(result);
+    return esp;
+}
+}

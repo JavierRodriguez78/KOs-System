@@ -23,6 +23,9 @@
  */
 #include <lib/libc/stdio.h>
 #include <lib/libc/stdint.h>
+#ifdef KOS_KCC_USER_COMPILER
+#include "../user/kcc_io.h"
+#endif
 
 typedef unsigned int u32;
 typedef unsigned char u8;
@@ -30,10 +33,33 @@ typedef unsigned char u8;
 /* ------------------------------------------------------------------ */
 /* Limits and pools (all static: they live in the program's bss)       */
 /* ------------------------------------------------------------------ */
+#ifdef KOS_KCC_USER_COMPILER
+/* Small frontend profile for the bounded Ring 3 ELF loader. */
+#define MAX_FILES     12
+#define FILE_POOL     (64 * 1024)
+#define STR_POOL      (16 * 1024)
+#define MAX_TOKS      2800
+#define MAX_MACRO_BUFFER 512
+#define MAX_IDENTS    1024
+#define MAX_MACROS    128
+#define MAX_MTOKS     1000
+#define MAX_PB        512
+#define MAX_HS        2000
+#define MAX_TYPES     512
+#define MAX_MEMBERS   256
+#define MAX_SYMS      512
+#define MAX_SCOPE     512
+#define MAX_NODES     2000
+#define MAX_INITS     1200
+#define MAX_CODE      (32 * 1024)
+#define MAX_DATA      (16 * 1024)
+#define MAX_FIX       3000
+#else
 #define MAX_FILES     64
 #define FILE_POOL     (512 * 1024)
 #define STR_POOL      (256 * 1024)
 #define MAX_TOKS      60000
+#define MAX_MACRO_BUFFER 4096
 #define MAX_IDENTS    16384
 #define MAX_MACROS    2048
 #define MAX_MTOKS     12000
@@ -48,6 +74,8 @@ typedef unsigned char u8;
 #define MAX_CODE      (512 * 1024)
 #define MAX_DATA      (256 * 1024)
 #define MAX_FIX       60000
+
+#endif
 
 #define LOAD_BASE     0x01000000u
 #define CODE_OFF      0x80u
@@ -751,6 +779,10 @@ static void do_include(Src* S) {
     int stdh = 0;
     for (int i = 0; g_std_headers[i]; ++i) if (k_streq(name, g_std_headers[i])) stdh = 1;
     if (sys) {
+#ifdef KOS_KCC_USER_COMPILER
+        if (!k_streq(name, "stdio.h"))
+            lex_error(S, "Ring 3 pilot only supplies <stdio.h> (puts and putchar)");
+#endif
         if (!stdh) { g_errtok.file = S->file; g_errtok.line = include_line; g_errtok.pos = n0; warn_at(&g_errtok, "unknown system header ignored (the runtime provides the C library)"); }
         return;
     }
@@ -840,7 +872,7 @@ static Tok fetch_unexpanded(void) {
 }
 
 /* Function-like macro arguments, collected unexpanded. */
-static Tok g_args[4096];
+static Tok g_args[MAX_MACRO_BUFFER];
 static int g_argstart[33], g_arglen[33];
 
 static Tok stringize(const Tok* first, int n, const Tok* at) {
@@ -865,7 +897,7 @@ static Tok stringize(const Tok* first, int n, const Tok* at) {
     return r;
 }
 
-static Tok g_expbuf[4096];
+static Tok g_expbuf[MAX_MACRO_BUFFER];
 static Tok next_tok(void) {
     for (;;) {
         Tok t = fetch_unexpanded();
@@ -887,7 +919,7 @@ static Tok next_tok(void) {
                 Tok b = g_mtoks[M->body + i];
                 b.hs = nhs; b.line = t.line; b.file = (b.file < 0) ? t.file : b.file;
                 if (i == 0) { b.space = t.space; b.bol = t.bol; }
-                if (nout >= 4096) error_at(&t, "macro expansion too large");
+                if (nout >= MAX_MACRO_BUFFER) error_at(&t, "macro expansion too large");
                 g_expbuf[nout++] = b;
             }
         } else {
@@ -911,7 +943,7 @@ static Tok next_tok(void) {
                     g_argstart[nargs] = na;
                     continue;
                 }
-                if (na >= 4096) error_at(&t, "macro arguments too long");
+                if (na >= MAX_MACRO_BUFFER) error_at(&t, "macro arguments too long");
                 g_args[na++] = a;
             }
             g_arglen[nargs] = na - g_argstart[nargs];
@@ -929,7 +961,7 @@ static Tok next_tok(void) {
                     if (pi >= 0) {
                         Tok s = stringize(&g_args[g_argstart[pi]], g_arglen[pi], &t);
                         s.hs = nhs;
-                        if (nout >= 4096) error_at(&t, "macro expansion too large");
+                        if (nout >= MAX_MACRO_BUFFER) error_at(&t, "macro expansion too large");
                         g_expbuf[nout++] = s;
                         ++i;
                         continue;
@@ -941,12 +973,12 @@ static Tok next_tok(void) {
                     for (int k = 0; k < g_arglen[pi]; ++k) {
                         Tok a = g_args[g_argstart[pi] + k];
                         if (k == 0) a.space = b.space;
-                        if (nout >= 4096) error_at(&t, "macro expansion too large");
+                        if (nout >= MAX_MACRO_BUFFER) error_at(&t, "macro expansion too large");
                         g_expbuf[nout++] = a;
                     }
                 } else {
                     b.hs = nhs; b.line = t.line; b.file = (b.file < 0) ? t.file : b.file;
-                    if (nout >= 4096) error_at(&t, "macro expansion too large");
+                    if (nout >= MAX_MACRO_BUFFER) error_at(&t, "macro expansion too large");
                     g_expbuf[nout++] = b;
                 }
             }
@@ -1377,8 +1409,17 @@ static void gen_call(Node* n) {
 }
 
 static void gen_exit_stub(void) {
+#ifdef KOS_KCC_USER_COMPILER
+    e2(0x89, 0xC3);                    /* mov ebx,eax: code */
+    e2(0x81, 0xE3); e4(255);
+    e2(0x31, 0xC9); e2(0x31, 0xD2);
+    e1(0xB8); e4(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, KOS_SC_EXIT));
+    e2(0xCD, KOS_SC_VECTOR);
+    e2(0xEB, 0xFE);
+#else
     e2(0x8B, 0x25); e_abs(g_exit_sp, 0, 0);       /* mov esp, [exit_sp] */
     e1(0x5F); e1(0x5E); e1(0x5B); e1(0x5D); e1(0xC3);
+#endif
 }
 
 static void gen_expr(Node* n) {
@@ -2810,7 +2851,11 @@ static int link_program(int entry) {
         g_bsslen += s->ty->size;
     }
     g_code_off = (int)CODE_OFF;
+#ifdef KOS_KCC_USER_COMPILER
+    g_data_off = align_to(g_code_off + g_clen, 4096);
+#else
     g_data_off = align_to(g_code_off + g_clen, 16);
+#endif
     g_bss_off = align_to(g_data_off + g_dlen, 16);
     for (int i = 0; i < g_nfix; ++i) {
         Fix* f = &g_fix[i];
@@ -2835,7 +2880,7 @@ static int link_program(int entry) {
             put32(at, target - here);
         } else put32(at, get32(at) + target);
     }
-    /* ELF header and one program header */
+    /* ELF header and load segments */
     int filesz = g_data_off + g_dlen;
     int memsz = g_bss_off + g_bsslen;
     k_memset(g_out, 0, g_data_off);
@@ -2845,6 +2890,15 @@ static int link_program(int entry) {
     put32(h + 24, LOAD_BASE + (u32)g_code_off + (u32)entry);
     put32(h + 28, 52);
     h[40] = 52; h[42] = 32; h[44] = 1; h[46] = 40;
+#ifdef KOS_KCC_USER_COMPILER
+    const int has_data = memsz > g_data_off;
+    if (filesz > KOS_KCC_USER_IMAGE_MAX || memsz > 256 * 4096) {
+        ostr("kcc: Ring 3 image exceeds the pilot limit\n");
+        return -1;
+    }
+    put32(h + 36, KOS_KCC_USER_ELF_FLAGS);
+    h[44] = (u8)(has_data ? 2 : 1);
+#endif
     u8* ph = g_out + 52;
     put32(ph + 0, 1);
     put32(ph + 4, 0);
@@ -2853,6 +2907,22 @@ static int link_program(int entry) {
     put32(ph + 16, (u32)filesz);
     put32(ph + 20, (u32)memsz);
     put32(ph + 24, 7);
+#ifdef KOS_KCC_USER_COMPILER
+    put32(ph + 16, (u32)(g_code_off + g_clen));
+    put32(ph + 20, (u32)(g_code_off + g_clen));
+    put32(ph + 24, 5);
+    if (has_data) {
+        u8* rw = ph + 32;
+        put32(rw, 1);
+        put32(rw + 4, (u32)g_data_off);
+        put32(rw + 8, LOAD_BASE + (u32)g_data_off);
+        put32(rw + 12, LOAD_BASE + (u32)g_data_off);
+        put32(rw + 16, (u32)g_dlen);
+        put32(rw + 20, (u32)(memsz - g_data_off));
+        put32(rw + 24, 6);
+        put32(rw + 28, 4096);
+    }
+#endif
     put32(ph + 28, 0x1000);
     k_memcpy(g_out + g_code_off, g_code, g_clen);
     k_memcpy(g_out + g_data_off, g_data, g_dlen);
@@ -2862,8 +2932,16 @@ static int link_program(int entry) {
 /* ------------------------------------------------------------------ */
 /* Driver                                                              */
 /* ------------------------------------------------------------------ */
+#ifdef KOS_KCC_USER_COMPILER
+static const char user_prelude[] =
+    "int __kcc_console_write(const char *, unsigned);\n"
+    "int putchar(int c) { char b = c; return __kcc_console_write(&b, 1) == 1 ? c : -1; }\n"
+    "int puts(const char *s) { while (*s) { if (putchar(*s++) < 0) return -1; }"
+    " return putchar(10) < 0 ? -1 : 0; }\n";
+#else
 extern const char _binary_kcc_rt_c_start[];
 extern const char _binary_kcc_rt_c_end[];
+#endif
 
 static void init_compiler(void) {
     for (int i = 0; g_keywords[i].s; ++i) g_idents[intern_c(g_keywords[i].s)].kw = g_keywords[i].kw;
@@ -2964,8 +3042,13 @@ static int kcc_main(void) {
     /* the runtime first, then the user's files */
     SrcFile* rt = &g_files[g_nfiles++];
     k_memcpy(rt->name, "<kcc runtime>", 14);
+#ifdef KOS_KCC_USER_COMPILER
+    rt->buf = user_prelude;
+    rt->len = (int)sizeof(user_prelude) - 1;
+#else
     rt->buf = _binary_kcc_rt_c_start;
     rt->len = (int)(_binary_kcc_rt_c_end - _binary_kcc_rt_c_start);
+#endif
     tokenize_file(0);
     int prelude_end = g_ntoks;
     for (int i = 0; i < nsrc; ++i) {
@@ -2994,16 +3077,38 @@ static int kcc_main(void) {
     g_in_prelude = 0;
     top_level();
 
-    Sym* start = find_sym(intern_c("__kcc_start"));
     Sym* mainf = find_sym(intern_c("main"));
     if (!mainf || mainf->kind != S_FUNC || !mainf->defined || mainf->prelude) {
         ostr("kcc: error: no main() function\n"); oflush(); return 1;
     }
+#ifdef KOS_KCC_USER_COMPILER
+    Sym* write = find_sym(intern_c("__kcc_console_write"));
+    if (!write || write->kind != S_FUNC || write->defined) {
+        ostr("kcc: reserved runtime symbol __kcc_console_write\n"); oflush(); return 1;
+    }
+    write->defined = 1;
+    write->offset = g_clen;
+    e1(0x53);                                  /* preserve ebx */
+    e3(0x8B, 0x4C, 0x24); e1(8);               /* ecx = address */
+    e3(0x8B, 0x54, 0x24); e1(12);              /* edx = count */
+    e1(0xBB); e4(KOS_SC_STDOUT);
+    e1(0xB8); e4(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, KOS_SC_CONSOLE_WRITE));
+    e2(0xCD, KOS_SC_VECTOR); e1(0x5B); e1(0xC3);
+    const int entry = g_clen;
+    e2(0x31, 0xED);                            /* clear ebp */
+    e3(0x8B, 0x0C, 0x24);                      /* ecx = argc */
+    e3(0x8D, 0x54, 0x24); e1(4);               /* edx = argv */
+    e3(0x83, 0xE4, 0xF0); e3(0x83, 0xEC, 8);
+    e1(0x52); e1(0x51);
+    e1(0xE8); add_fix(SEC_CODE, F_REL, g_clen, mainf, 0, 0); e4(0);
+#else
+    Sym* start = find_sym(intern_c("__kcc_start"));
     /* entry: save callee-saved registers and the stack (for exit), run main */
     int entry = g_clen;
     e1(0x55); e2(0x89, 0xE5); e1(0x53); e1(0x56); e1(0x57);
     e2(0x89, 0x25); e_abs(g_exit_sp, 0, 0);       /* mov [exit_sp], esp */
     e1(0xE8); add_fix(SEC_CODE, F_REL, g_clen, start, 0, 0); e4(0);
+#endif
     gen_exit_stub();
 
     int size = link_program(entry);
@@ -3024,12 +3129,23 @@ static int kcc_main(void) {
 }
 
 /* kcc recurses deeply: run it on its own 512 KiB stack, not the shell's. */
+#ifdef KOS_KCC_USER_COMPILER
+static u8 g_stack[96 * 1024] __attribute__((aligned(16)));
+#else
 static u8 g_stack[512 * 1024] __attribute__((aligned(16)));
+#endif
 static int g_ret;
 static u32 g_saved_esp;
 static void run_on_stack(void) { g_ret = kcc_main(); }
 
+#ifdef KOS_KCC_USER_COMPILER
+int main(int argc, char** argv) {
+    kcc_argc = argc;
+    kcc_argv = argv;
+    if (kcc_call(KOS_SC_PROCESS_INFO, (uint32_t)&kcc_process, sizeof(kcc_process), 0)) return 1;
+#else
 int main(void) {
+#endif
     __asm__ volatile(
         "movl %%esp, %0\n\t"
         "movl %1, %%esp\n\t"

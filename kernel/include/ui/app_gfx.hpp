@@ -12,6 +12,10 @@
 namespace kos { namespace ui { namespace appgfx {
 
 int32_t Open(const kos_gfx_window_desc_t* desc, kos_gfx_window_t* out);
+int32_t OpenQueued(const kos_gfx_window_desc_t* desc, kos_gfx_window_t* out);
+// Nonblocking Ring 3 path; surface descriptor is kernel memory, pixels are not.
+int32_t PresentUser(kos_gfx_window_t window, const kos_gfx_surface_t* surface);
+bool Available();
 int32_t Present(kos_gfx_window_t window, const kos_gfx_surface_t* surface);
 // A frame a 3D device holds (#52): `surface` is a handle of gfx3d_device,
 // never a pointer. The window shows the device's newest frame of it until

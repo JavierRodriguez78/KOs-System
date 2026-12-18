@@ -6,6 +6,7 @@
 #include <ui/framework.hpp>
 #include <ui/app_gfx.hpp>
 #include <ui/input.hpp>
+#include <process/scheduler.hpp>
 #endif
 #include <drivers/keyboard/keyboard.hpp>
 #include <lib/stdio.hpp>
@@ -47,6 +48,8 @@ void ShellKeyboardHandler::OnKeyDown(int8_t c){
             }
             // Each terminal has its own queue: programs in other terminals
             // never see these keys.
+            if (sh && sh->IsRunningCommand() && kos::process::g_scheduler &&
+                kos::process::g_scheduler->RouteUserKey(term, focused, uint8_t(c))) return;
             if (!sh || sh->IsRunningCommand()) sys_offer_key_to_terminal(term, c);
             if (sh) sh->OnKeyPressed(c);
             return;
@@ -61,11 +64,15 @@ void ShellKeyboardHandler::OnKeyDown(int8_t c){
     }
     #endif
     // Text mode (or no terminal yet): offer the key to applications, then to the shell.
-    sys_offer_key(c);
     bool graphics = false;
     #ifndef KOS_BUILD_APPS
     graphics = kos::gfx::IsAvailable();
     #endif
+#ifndef KOS_BUILD_APPS
+    if (!graphics && kos::process::g_scheduler &&
+        kos::process::g_scheduler->RouteUserKey(-1, 0, uint8_t(c))) return;
+#endif
+    sys_offer_key(c);
     bool consumed = graphics ? false : kos::sys::TryDeliverKey(c);
     if (consumed) return;
     if (kos::console::g_threaded_shell) {

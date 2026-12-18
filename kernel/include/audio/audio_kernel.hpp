@@ -35,6 +35,8 @@ int32_t Wait(kos_audio_stream_t s, uint32_t min_free, uint32_t timeout_ms);
 int32_t Drain(kos_audio_stream_t s, uint32_t timeout_ms);
 int32_t Stop(kos_audio_stream_t s);
 int32_t Close(kos_audio_stream_t s);
+int32_t CloseDeferred(kos_audio_stream_t s);
+bool PlaybackAvailable();
 int32_t SetVolume(kos_audio_stream_t s, uint32_t volume, uint32_t muted);
 int32_t GetVolume(kos_audio_stream_t s, uint32_t* volume, uint32_t* muted);
 int32_t SetMasterVolume(uint32_t device, uint32_t volume, uint32_t muted);

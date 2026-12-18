@@ -19,6 +19,7 @@ struct Manifest {
     char dirs[kMaxDirs][kPathSize], assets[kMaxAssets][kPathSize];
     char args[kMaxArgs][kArgSize];
     uint32_t dir_count, asset_count, arg_count;
+    bool ring3;
 };
 
 struct BuildPlan {

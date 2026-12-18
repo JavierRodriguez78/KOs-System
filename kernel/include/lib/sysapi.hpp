@@ -20,7 +20,13 @@ namespace kos {
 		// given. 0 = ran (exit code in *exit_code), -1 = not found, -2 = failed.
 		// The program runs in its own memory on the calling thread; other
 		// threads run programs at the same time.
-		int32_t RunCommand(const int8_t* cmdline, int8_t* out, uint32_t out_size, int32_t* exit_code);
+		// Parsed shell/IDE route. Returns kNotIsolatedCommand only when a legacy route
+        // may be considered (and that caller must still check boot policy).
+        constexpr int32_t kNotIsolatedCommand = -4;
+        bool IsIsolatedProgramName(const int8_t* path);
+        int32_t RunIsolatedCommand(int32_t argc, const int8_t* const* argv,
+                                   int8_t* out = nullptr, uint32_t capacity = 0, int32_t* code = nullptr);
+        int32_t RunCommand(const int8_t* cmdline, int8_t* out, uint32_t out_size, int32_t* exit_code);
 		int32_t ReadProgram(const int8_t* command, uint8_t* buf, uint32_t maxLen,
 		                    int8_t* outPath, uint32_t outSize);
 	}

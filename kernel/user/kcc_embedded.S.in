@@ -1,0 +1,7 @@
+.section .rodata.kcc_user,"a",@progbits
+.balign 16
+.globl kos_kcc_user_begin, kos_kcc_user_end
+kos_kcc_user_begin:
+.incbin "@KOS_KCC_USER_ELF@"
+kos_kcc_user_end:
+.section .note.GNU-stack,"",@progbits

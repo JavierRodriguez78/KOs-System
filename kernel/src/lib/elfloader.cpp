@@ -1,4 +1,6 @@
+#include <kernel/boot_options.hpp>
 #include <lib/elfloader.hpp>
+#include <lib/user_elf.hpp>
 #include <lib/stdio.hpp>
 #include <lib/sysapi.hpp>
 #include <console/tty.hpp>
@@ -150,6 +152,12 @@ asm(".text\n"
     "    ret\n");
 
 bool ELFLoader::LoadAndExecute(const uint8_t* image, uint32_t size) {
+    // Defense in depth for every legacy caller, including boot and indirect exec.
+    if (!kos::kernel::LegacyExecutionEnabled()) return false;
+    if (UserElf::HasKccMarker(image, size)) {
+        TTY::Write("ELF: this is a Ring 3 KCC image; use the isolated launcher\n");
+        return false;
+    }
     if (!CurrentThread()) { TTY::Write((int8_t*)"ELF: programs run in a thread\n"); return false; }
     uint32_t esp;
     asm volatile("mov %%esp, %0" : "=r"(esp));

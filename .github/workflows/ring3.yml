@@ -1,0 +1,75 @@
+name: Ring 3
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ring3-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  isolation:
+    name: Ring 3 isolation (${{ matrix.cpus }} vCPU)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        cpus: [1, 4]
+    env:
+      KOS_QEMU_CPUS: "${{ matrix.cpus }}"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build and emulation tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential gcc-multilib g++-multilib cmake \
+            grub-pc-bin grub-common xorriso mtools dosfstools python3 qemu-system-x86
+
+      - name: Verify the normal ISO and launch policy
+        run: |
+          cmake -S . -B /tmp/kos-normal
+          cmake --build /tmp/kos-normal --parallel 4 \
+            --target ring3-policy-test ring3-user-io-test ring3-net-test
+          if nm /tmp/kos-normal/mykernel.bin | grep -E 'kos_media_user_begin|kos_ring3_elf_begin'; then
+            echo "Test-only images must not be embedded in the normal ISO"
+            exit 1
+          fi
+
+      - name: Verify permissions, reaping and SMP
+        env:
+          KOS_REQUIRE_SMP_PROBES: "1"
+        run: |
+          cmake -S . -B /tmp/kos-probes \
+            -DKOS_RING3_PAGING_TEST=ON -DKOS_RING3_TSS_TEST=ON \
+            -DKOS_RING3_SMP_TEST=ON -DKOS_RING3_PROCESS_TEST=ON \
+            -DKOS_RING3_KCC_TEST=ON
+          cmake --build /tmp/kos-probes --parallel 4 --target ring3-process-test
+
+      - name: Verify fault, pointer and ABI probes
+        env:
+          KOS_REQUIRE_ABI_PROBES: "1"
+        if: matrix.cpus == 1
+        run: |
+          cmake -S . -B /tmp/kos-abi \
+            -DKOS_RING3_CONTEXT_TEST=ON -DKOS_RING3_FAULT_TEST=ON \
+            -DKOS_RING3_UACCESS_TEST=ON -DKOS_RING3_SYSCALL_TEST=ON -DKOS_RING3_ELF_TEST=ON
+          cmake --build /tmp/kos-abi --parallel 4 --target ring3-syscall-test
+
+      - name: Verify graphical IDE and explicit compatibility mode
+        if: matrix.cpus == 4
+        run: |
+          cmake --build /tmp/kos-probes --parallel 4 --target ring3-kcc-graphics-test
+          cmake --build /tmp/kos-normal --parallel 4 --target context-menu-test
+
+      - name: Verify graphical and PCM isolation
+        run: |
+          cmake -S . -B /tmp/kos-media -DKOS_RING3_MEDIA_TEST=ON
+          cmake --build /tmp/kos-media --parallel 4 --target ring3-media-test

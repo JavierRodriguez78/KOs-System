@@ -13,6 +13,8 @@ namespace kos::arch::x86::tss {
     constexpr uint16_t kUserCode = (kUserCodeIndex << 3) | 3;
     constexpr uint16_t kUserData = (kUserDataIndex << 3) | 3;
     constexpr uint16_t kFirstGsIndex = 6;
+    static_assert(kKernelData == 0x18 && (kFirstGsIndex << 3) == 0x30,
+                  "interruptstubs.s uses these selectors");
 
     // Hardware layout for a 32-bit TSS. KOs uses only the ring-0 stack
     // and I/O-map offset; this is not a hardware task switch.

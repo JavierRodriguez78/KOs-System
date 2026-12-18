@@ -1,3 +1,5 @@
+#include <services/user_service.hpp>
+#include <kernel/boot_options.hpp>
 // Graphical IDE: write, compile (kcc) and run C programs from a desktop window.
 //
 // The editor keeps one document in static buffers, so closing the window does
@@ -12,7 +14,7 @@
 #include <kos/context_menu.h>
 #include <ui/kcc_diagnostic.hpp>
 #include <ui/file_browser_names.hpp>
-#ifdef KOS_VFAT_READ_TEST
+#if defined(KOS_VFAT_READ_TEST) || defined(KOS_RING3_KCC_TEST)
 #include <lib/serial.hpp>
 #endif
 #include <ui/kcc_tree.hpp>
@@ -675,6 +677,13 @@ void load_project(const char* path) {
     g_tree_top = 0;
     g_tree_open = true;
     say("Project opened (entry loaded)");
+#ifdef KOS_RING3_KCC_TEST
+    if (g_project.ring3) {
+        kos::lib::serial_write("kcc-test: opened ");
+        kos::lib::serial_write(g_project.name);
+        kos::lib::serial_write("\n");
+    }
+#endif
 }
 
 void load_path(const char* path) {
@@ -722,6 +731,13 @@ void jump_to_diag(int index) {
         if (!load_project_text(d.path)) return;
     }
     goto_line_col(d.line, d.col);
+#ifdef KOS_RING3_KCC_TEST
+    if (g_project.ring3) {
+        kos::lib::serial_write("kcc-test: diagnostic ");
+        kos::lib::serial_write(g_path);
+        kos::lib::serial_write("\n");
+    }
+#endif
     g_found_len = 0;
     g_tree_focus = false;
     say("");
@@ -768,8 +784,16 @@ void open_project_setup(bool reset) {
     if (g_setup_win) { BringToFront(g_setup_win); SetFocusedWindow(g_setup_win); return; }
     if (reset) {
         g_setup = {};
-        scopy(g_setup.parent, sizeof(g_setup.parent), "/home");
-        scopy(g_setup.output, sizeof(g_setup.output), "main.elf");
+        if (kos::kernel::LegacyExecutionEnabled()) {
+            scopy(g_setup.parent, sizeof(g_setup.parent), "/home");
+            scopy(g_setup.output, sizeof(g_setup.output), "main.elf");
+        } else {
+            const auto* users = kos::services::GetUserService();
+            const auto* actor = users ? users->CurrentUser() : nullptr;
+            if (!actor) { say("Sign in to create a protected project", kErrText); return; }
+            kos::sys::snprintf(g_setup.parent, sizeof(g_setup.parent), "/home/users/%u", actor->uid);
+            scopy(g_setup.output, sizeof(g_setup.output), "main.uelf");
+        }
         g_setup_field = 0;
         g_setup_replace = true;
         g_setup_error = nullptr;
@@ -1083,6 +1107,10 @@ void start_build(bool run_after) {
 }
 
 void launch_program(const kcc_project::BuildPlan* plan = nullptr) {
+    if (!kos::kernel::LegacyExecutionEnabled() && (!plan || !g_project.ring3)) {
+        say("Protected mode: use a project with target=ring3 and a .uelf output", kErrText);
+        return;
+    }
     char dir[kcc_project::kPathSize], run[128] = {};
     if (!plan) {
         base_dir(dir, sizeof(dir));
@@ -1109,7 +1137,9 @@ void launch_program(const kcc_project::BuildPlan* plan = nullptr) {
         sh = g_run_win ? kos::console::ThreadedShellAPI::ShellForWindow(g_run_win) : nullptr;
     }
     if (!sh) { say("Could not open a terminal to run the program", kErrText); return; }
-    const bool queued = plan ? sh->QueueProgram(plan->run, plan->cwd) : sh->QueueProgram(run, dir);
+    const bool queued = !plan ? sh->QueueProgram(run, dir)
+        : g_project.ring3 ? sh->QueueIsolatedKcc(plan->run, plan->cwd)
+                          : sh->QueueProgram(plan->run, plan->cwd);
     if (!queued) { say("Could not queue the program in the terminal", kErrText); return; }
     char m[160] = "Running ";
     sappend(m, sizeof(m), plan ? plan->output : g_elf);
@@ -1129,6 +1159,10 @@ void finish_build() {
     parse_diags(g_job.cwd, g_job.project ? g_job.cwd : nullptr);
     g_panel = true; g_panel_top = 0; g_panel_sel = -1;
     g_panel_ok = (g_job.rc == 0 && g_job.code == 0);
+#ifdef KOS_RING3_KCC_TEST
+    if (g_job.project && g_project.ring3)
+        kos::lib::serial_write(g_panel_ok ? "kcc-test: build ok\n" : "kcc-test: build failed\n");
+#endif
     if (g_panel_ok) {
         scopy(g_panel_title, sizeof(g_panel_title), "Build OK: ");
         sappend(g_panel_title, sizeof(g_panel_title), g_job.project ? g_job.plan.output : g_elf);

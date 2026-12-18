@@ -105,6 +105,8 @@ public:
     int32_t Drain(kos_audio_stream_t s, uint32_t timeout_ms);
     int32_t Stop(kos_audio_stream_t s);
     int32_t Close(kos_audio_stream_t s);
+    // Invalidate immediately; audiod (or the process reaper) does the hardware work.
+    int32_t CloseDeferred(kos_audio_stream_t s);
     int32_t SetVolume(kos_audio_stream_t s, uint32_t volume, uint32_t muted);
     int32_t GetVolume(kos_audio_stream_t s, uint32_t* volume, uint32_t* muted);
     int32_t SetMasterVolume(uint32_t device, uint32_t volume, uint32_t muted);
@@ -125,6 +127,7 @@ private:
     struct Run { uint64_t start, end; };
     struct Stream {
         bool used;
+        bool closing;
         uint32_t gen;               // in the handle: a reused slot refuses old handles
         uint32_t owner;
         uint32_t state;             // KOS_AUDIO_STATE_*
@@ -175,7 +178,7 @@ private:
     int16_t stage_[kStageFrames * 2];
     int32_t acc_[kStageFrames * 2];
 
-    int32_t Lookup(kos_audio_stream_t h, uint32_t owner) const;   // slot or -1 (lock held)
+    int32_t Lookup(kos_audio_stream_t h, uint32_t owner, bool include_closing = false) const;   // slot or -1 (lock held)
     static kos_audio_stream_t Handle(uint32_t slot, uint32_t gen) { return (gen << 8) | (slot + 1); }
     bool Device(Backend::Device* d);
     int32_t StopLocked(kos_audio_stream_t h, bool close);

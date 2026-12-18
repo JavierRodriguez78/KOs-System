@@ -1,3 +1,4 @@
+#include <kernel/boot_options.hpp>
 #include <memory/paging.hpp>
 #include <arch/x86/hardware/cpu/smp.hpp>
 #include <process/thread_manager.hpp>
@@ -439,7 +440,8 @@ static uint32_t s_next_pid = 1;
 
 uint32_t ThreadManager::SpawnProcess(const char* elf_path, const char* name, uint32_t* out_pid,
                                      uint32_t stack_size, ThreadPriority priority, uint32_t parent_id) {
-    if (!g_scheduler || !elf_path || !*elf_path) return 0;
+    if (out_pid) *out_pid = 0;
+    if (!kos::kernel::LegacyExecutionEnabled() || !g_scheduler || !elf_path || !*elf_path) return 0;
     // Prepare launch context
     ProcLaunchCtx* ctx = (ProcLaunchCtx*)Heap::Alloc(sizeof(ProcLaunchCtx));
     if (!ctx) return 0;

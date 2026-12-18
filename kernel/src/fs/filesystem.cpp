@@ -102,6 +102,16 @@ namespace kos { namespace fs {
         return s_inner_fs && work ? work(*s_inner_fs, context) : -1;
     }
 
+    bool TryWithMountedFilesystem(int32_t (*work)(Filesystem&, void*), void* context,
+                                  int32_t& result) {
+        const auto me = fs_me();
+        if (!cas(&s_fs_owner, 0u, me)) return false;
+        s_fs_depth = 1;
+        result = s_inner_fs && work ? work(*s_inner_fs, context) : -5;
+        fs_unlock();
+        return true;
+    }
+
     bool LockedFilesystem::Mount() { FsGuard g; return inner_ && inner_->Mount(); }
     void LockedFilesystem::ListRoot() { FsGuard g; if (inner_) inner_->ListRoot(); }
     void LockedFilesystem::DebugInfo() { FsGuard g; if (inner_) inner_->DebugInfo(); }

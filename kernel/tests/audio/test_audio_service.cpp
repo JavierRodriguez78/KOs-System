@@ -598,6 +598,30 @@ static void test_process_exit() {
     EXPECT(r.p.bad == 0);
 }
 
+static void test_deferred_close() {
+    Rig r;
+    const auto h = r.OpenOk();
+    EXPECT(r.Write(h, 8000, 0) == 8000);
+    r.p.Advance(20);
+    EXPECT(r.hw.open);
+    r.p.owner = 0x2000;
+    EXPECT(r.s.CloseDeferred(h) == KOS_AUDIO_E_HANDLE);
+    r.p.owner = 0x1000;
+    EXPECT(r.s.CloseDeferred(h) == KOS_AUDIO_OK);
+    EXPECT(r.s.CloseDeferred(h) == KOS_AUDIO_E_HANDLE);
+    EXPECT(r.Write(h, 1, 0) == KOS_AUDIO_E_HANDLE);
+    EXPECT(r.hw.open && r.s.OpenStreams() == 1); // no hardware work in syscall
+    r.s.Pump();
+    EXPECT(!r.hw.open && r.s.OpenStreams() == 0 && r.p.live.empty());
+
+    const auto next = r.OpenOk();
+    EXPECT(next != h && r.s.CloseDeferred(next) == KOS_AUDIO_OK);
+    r.p.owner = 0x2000;
+    EXPECT(r.s.ProcessExit(0x1000) == 1); // exit wins the race against audiod
+    r.s.Pump();
+    EXPECT(!r.hw.open && r.s.OpenStreams() == 0 && r.p.live.empty() && r.p.bad == 0);
+}
+
 static void test_device_errors() {
     {   // The hardware fails while playing
         Rig r;
@@ -1292,6 +1316,7 @@ int main() {
         {"volume and mute, heard within a period", test_volume_and_mute},
         {"master volume and mute", test_master_volume},
         {"stopping one stream, the other plays on", test_stop_one_other_plays_on},
+        {"deferred close invalidates immediately and frees once", test_deferred_close},
         {"a process exits, the other plays on", test_exit_of_one_other_plays_on},
         {"volume of one leaves the other alone", test_volume_of_one_other_untouched},
         {"one drains, the other plays on", test_drain_one_other_plays_on},

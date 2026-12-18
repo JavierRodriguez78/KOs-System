@@ -1,0 +1,95 @@
+#include <console/runuser.hpp>
+#include <console/tty.hpp>
+#include <graphics/terminal.hpp>
+#include <services/user_service.hpp>
+#include <lib/stdio.hpp>
+#include <lib/user_elf.hpp>
+#include <process/scheduler.hpp>
+
+extern "C" const uint8_t kos_hello_user_begin[], kos_hello_user_end[];
+
+namespace kos::console {
+void RunUserHello(uint32_t argc, const char* const* argv, int32_t terminal) {
+    namespace smp = kos::arch::x86::smp;
+    using namespace kos::process;
+    auto* scheduler = g_scheduler;
+    if (!scheduler || !scheduler->IsSchedulingEnabled() || !smp::g_percpu_ready) {
+        TTY::Write("runuser: scheduler is not ready\n");
+        return;
+    }
+    UserProcessContext inherited{};
+    auto* usvc = kos::services::GetUserService();
+    const auto* user = usvc ? usvc->CurrentUser() : nullptr;
+    if (!user) { TTY::Write("runuser: no signed-in user\n"); return; }
+    inherited.uid = user->uid;
+    inherited.gid = user->gid;
+    const auto* cwd = kos::sys::table()->cwd;
+    if (!cwd || !*cwd) cwd = "/";
+    uint32_t i = 0;
+    while (i < sizeof(inherited.cwd) && cwd[i]) {
+        inherited.cwd[i] = cwd[i];
+        ++i;
+    }
+    if (i == sizeof(inherited.cwd)) { TTY::Write("runuser: directory too long\n"); return; }
+    inherited.cwd[i] = 0;
+    inherited.terminal = terminal;
+    const char* mode = argc > 1 ? argv[1] : "";
+    auto is = [&](const char* name) {
+        const char* text = mode;
+        while (*text && *text == *name) { ++text; ++name; }
+        return *text == *name;
+    };
+    inherited.grant_stdin = is("read") && argc == 2;
+    const bool needs_cpu0 = is("cat") || is("ls") || is("append") || is("ifconfig");
+    if (terminal >= 0) {
+        inherited.terminal_window = kos::gfx::Terminal::WindowOf(terminal);
+        if (!inherited.terminal_window ||
+            kos::gfx::Terminal::ThreadTerminal(SchedulerAPI::GetCurrentThreadId()) != terminal)
+            return;
+    }
+    kos::lib::UserElf program;
+    const uint32_t size = (uint32_t)kos_hello_user_end - (uint32_t)kos_hello_user_begin;
+    const auto result = program.Prepare(kos_hello_user_begin, size, argc, argv);
+    if (result != kos::lib::UserElfResult::Ok) {
+        TTY::Write(result == kos::lib::UserElfResult::InvalidArguments
+                   ? "runuser: arguments exceed the pilot limits\n"
+                   : "runuser: the isolated ELF could not be prepared\n");
+        return;
+    }
+    const auto tid = program.Start("hello-user", true, needs_cpu0 ? 0u : smp::OnlineCount() - 1, &inherited);
+    if (!tid) {
+        TTY::Write("runuser: cannot start isolated task\n");
+        return;
+    }
+    if (inherited.grant_stdin) TTY::Write("runuser: type one key\n");
+    char output[kUserConsoleCapacity];
+    ChildStatus status{};
+    // Wait inside the kernel. A queued exit wakes the parent only after the
+    // child is off its CPU and has released the address space and stack.
+    const auto result_wait = scheduler->WaitUser(tid, 900, output, sizeof(output), status);
+    if (result_wait == ChildWait::TimedOut) {
+        scheduler->KillTask(tid);
+        scheduler->AbandonUserCompletion(tid);
+    }
+    // A graphical terminal index may be reused after a window closes.
+    // Never redirect this process's output to a different window.
+    if (terminal >= 0 &&
+        (kos::gfx::Terminal::WindowOf(terminal) != inherited.terminal_window ||
+         kos::gfx::Terminal::ThreadTerminal(SchedulerAPI::GetCurrentThreadId()) != terminal)) return;
+    char line[48];
+    switch (result_wait) {
+        case ChildWait::Exited:
+            for (uint32_t n = 0; n < status.written; ++n) TTY::PutChar(output[n]);
+            kos::sys::snprintf(line, sizeof(line), "runuser: exit %u\n", status.code);
+            TTY::Write(line);
+            break;
+        case ChildWait::Faulted:
+            kos::sys::snprintf(line, sizeof(line), "runuser: user exception %u\n", status.code);
+            TTY::Write(line);
+            break;
+        case ChildWait::Cancelled: TTY::Write("runuser: cancelled\n"); break;
+        case ChildWait::TimedOut:  TTY::Write("runuser: timeout; task stopped\n"); break;
+        default:                  TTY::Write("runuser: no exit status\n"); break;
+    }
+}
+}

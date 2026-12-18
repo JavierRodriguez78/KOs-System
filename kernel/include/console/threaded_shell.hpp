@@ -69,6 +69,7 @@ namespace kos {
             bool QueueCommand(const char* line);
             // Queue directory and ELF command together; a failed chdir never runs the ELF.
             bool QueueProgram(const char* line, const char* working_dir);
+            bool QueueIsolatedKcc(const char* line, const char* working_dir);
             // True while a command runs: keys then belong to the program
             bool IsRunningCommand() const { return running_command; }
             

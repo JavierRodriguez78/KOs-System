@@ -350,3 +350,54 @@ anterior después de cada operación.
 La prueba `cmake --build build --target text-ide-project-test` arranca KOs
 en modo texto y usa el teclado real en QEMU para comprobar el asistente,
 la protección de carpetas existentes, F9 y la reapertura del proyecto.
+
+## Piloto: proyectos de consola en Ring 3
+
+Para activar el compilador aislado en cualquiera de los dos IDE, guarda
+este manifiesto bajo tu carpeta FAT32 /home/users/<UID>, por ejemplo en
+/home/users/0/demo/project.kcc si has iniciado sesión como root. La carpeta
+del UID debe existir.
+
+    format=1
+    name=Demo aislada
+    target=ring3
+    entry=main.c
+    output=demo.uelf
+    run.cwd=.
+    run.arg=hola
+
+Y un archivo main.c en el mismo directorio:
+
+    #include <stdio.h>
+    int main(int argc, char **argv) {
+        puts(argc > 1 ? argv[1] : "hola");
+        return 37;
+    }
+
+**F5** compila en un proceso Ring 3 separado; el IDE conserva el manifiesto,
+el árbol y su panel de diagnósticos. **F8** navega a los errores del proyecto,
+incluidos los que aparecen en cabeceras. **F9** vuelve a compilar, pasa los
+argumentos, ejecuta el resultado en Ring 3 y muestra su código de salida.
+
+El compilador integrado usa las llamadas de Ring 3 para leer fuentes y
+capturar diagnósticos. Solo recibe permiso para publicar el .uelf elegido
+dentro de la carpeta de su UID. El kernel verifica la marca y la estructura
+del ELF antes de publicarlo; no sobrescribe un archivo existente que no
+esté marcado como salida de KCC. No se convierte un binario antiguo
+cambiándole la extensión. El cargador legado rechaza los ELF marcados y el
+IDE no reintenta un fallo en Ring 0.
+
+Los manifiestos sin target siguen usando el compilador legado y .elf.
+La plantilla del asistente de proyectos sigue siendo legada; para este
+piloto configura el manifiesto como arriba. El runtime aislado de texto
+solo ofrece puts y putchar a través de stdio.h; no expone printf ni las
+APIs de gráficos, audio o la biblioteca legada. El ejecutable de salida
+tiene un límite de 64 KiB. Faro completo queda pendiente de la API
+gráfica aislada (#111).
+
+    cmake -S . -B /tmp/kos-kcc-user
+    cmake --build /tmp/kos-kcc-user --target ring3-kcc-ide-test
+    cmake -S . -B /tmp/kos-kcc-gui -DKOS_RING3_KCC_TEST=ON
+    cmake --build /tmp/kos-kcc-gui --target ring3-kcc-graphics-test
+
+Ambas pruebas usan copias desechables del disco de QEMU.

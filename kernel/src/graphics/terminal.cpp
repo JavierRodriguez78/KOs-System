@@ -225,6 +225,21 @@ int32_t Terminal::Count() {
     return n;
 }
 
+#ifdef KOS_RING3_PROCESS_TEST
+bool Terminal::TestContains(int32_t term, const char* text) {
+    IrqOff guard;
+    const auto* t = get(term);
+    if (!t || !t->buffer || !text || !*text) return false;
+    const uint32_t count = t->cols * t->capacityRows;
+    for (uint32_t i = 0; i < count; ++i) {
+        uint32_t n = 0;
+        while (n < count - i && text[n] && text[n] == t->buffer[i + n].ch) ++n;
+        if (!text[n]) return true;
+    }
+    return false;
+}
+#endif
+
 void Terminal::BindThread(uint32_t threadId, int32_t term) {
     if (!threadId) return;
     IrqOff g;

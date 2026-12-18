@@ -339,6 +339,17 @@ uint32_t DetectedCount() { return s_detected; }
 uint32_t OnlineCount() { return s_online; }
 uint16_t GsSelector(uint32_t cpu) { return (uint16_t)(s_gs_base_selector + cpu * 8u); }
 
+// Entry assembly calls this before touching GS. Keep this helper off
+// scheduler/console/CurrentCpu paths; it may run with a user or null GS.
+extern "C" uint32_t kos_smp_entry_gs() {
+    if (!g_percpu_ready) return 0;
+    if (!s_lapic) return GsSelector(0); // no AP started on the single-CPU path
+    const auto id = lapic_read(LAPIC_ID) >> 24;
+    for (uint32_t cpu = 0; cpu < s_detected && cpu < kMaxCpus; ++cpu)
+        if (g_cpus[cpu].apic_id == id) return GsSelector(cpu);
+    return 0;
+}
+
 void SetEntryThread(const kos::process::Thread* thread) {
     if (!g_percpu_ready) return;
     // Only the local CPU writes its TSS; scheduling calls with IRQs off.

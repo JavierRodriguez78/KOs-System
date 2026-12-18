@@ -15,6 +15,10 @@ namespace kos {
             Graphics = 1
         };
 
+        // Kernel boot policy: not controlled by the app, filesystem or login.
+        bool LegacyExecutionEnabled();
+        void ApplyExecutionBootPolicy(bool allowLegacy);
+
         class BootOptions {
             public:
                 /*
@@ -48,6 +52,7 @@ namespace kos {
                 @return Display mode.
                 */
                 DisplayMode Mode() const { return mode; }
+                bool LegacyExecution() const { return legacyExecution; }
 
             private:
                 
@@ -75,6 +80,7 @@ namespace kos {
                 @brief Display mode.
                 */
                 DisplayMode mode;
+                bool legacyExecution = false;
         };
     }
 }

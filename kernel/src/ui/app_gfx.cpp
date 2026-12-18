@@ -1,3 +1,5 @@
+#include <memory/uaccess.hpp>
+#include <kos/user_media.h>
 #include <ui/input.hpp>
 // Backend of the application graphics API (see include/ui/app_gfx.hpp).
 //
@@ -80,6 +82,7 @@ struct Slot {
     uint32_t* front;
     uint32_t* back;
     uint32_t  surface_bytes;   // both buffers, counted in g_surface_bytes
+    bool      queued;
     bool      presenting;      // a Present is copying into `back`
     const uint32_t* drawing;   // buffer Render is reading, or null
     uint32_t  surface;         // shown instead of `front`: a 3D device's frame (#52), or 0
@@ -133,12 +136,12 @@ int32_t lookup(kos_gfx_window_t h, uint32_t pd) {
     if (idx == 0 || idx > kMaxSlots) return -1;
     const Slot& s = g_slots[idx - 1];
     if (s.state != State::Pending && s.state != State::Open) return -1;
-    if ((s.gen & 0xFFFFFFu) != (h >> 8) || s.owner_pd != pd) return -1;
+    if ((s.gen & 0x7FFFFFu) != (h >> 8) || s.owner_pd != pd) return -1;
     return (int32_t)(idx - 1);
 }
 
 void next_gen(Slot& s) {
-    s.gen = (s.gen + 1u) & 0xFFFFFFu;
+    s.gen = (s.gen + 1u) & 0x7FFFFFu;
     if (s.gen == 0) s.gen = 1;
 }
 
@@ -543,7 +546,7 @@ bool readable(const void* p, uint32_t len) {
 }
 
 // Checks a surface against a window of w x h. KOS_GFX_OK or an error.
-int32_t check_surface(const kos_gfx_surface_t* sf, uint32_t w, uint32_t h) {
+int32_t check_surface(const kos_gfx_surface_t* sf, uint32_t w, uint32_t h, bool user) {
     if (!sf) return KOS_GFX_E_INVALID;
     if (sf->struct_size < kSurfaceV1Size) return KOS_GFX_E_INVALID;
     if (sf->format != KOS_GFX_FORMAT_XRGB8888) return KOS_GFX_E_UNSUPPORTED;
@@ -555,7 +558,7 @@ int32_t check_surface(const kos_gfx_surface_t* sf, uint32_t w, uint32_t h) {
     const uint64_t need = (uint64_t)sf->stride * (uint64_t)(h - 1u) + row;
     if ((uint64_t)sf->length < need) return KOS_GFX_E_INVALID;
     if ((uint64_t)addr + need > 0x100000000ull) return KOS_GFX_E_INVALID;
-    if (!readable(sf->pixels, (uint32_t)need)) return KOS_GFX_E_INVALID;
+    if (!user && !readable(sf->pixels, (uint32_t)need)) return KOS_GFX_E_INVALID;
     return KOS_GFX_OK;
 }
 
@@ -590,7 +593,9 @@ uint32_t create_window(uint32_t i) {
 
 // ------------------------------------------------------------- API
 
-int32_t Open(const kos_gfx_window_desc_t* desc, kos_gfx_window_t* out) {
+bool Available() { return graphics_desktop(); }
+
+static int32_t OpenImpl(const kos_gfx_window_desc_t* desc, kos_gfx_window_t* out, bool queued) {
     if (!desc || !out) return KOS_GFX_E_INVALID;
     if (desc->struct_size < sizeof(kos_gfx_window_desc_t)) return KOS_GFX_E_INVALID;
     if (desc->abi_version == 0) return KOS_GFX_E_INVALID;
@@ -610,10 +615,10 @@ int32_t Open(const kos_gfx_window_desc_t* desc, kos_gfx_window_t* out) {
         uint32_t mine = 0;
         for (uint32_t i = 0; i < kMaxSlots; ++i) {
             const State st = g_slots[i].state;
-            if ((st == State::Pending || st == State::Open) && g_slots[i].owner_pd == pd) ++mine;
+            if (st != State::Free && g_slots[i].owner_pd == pd) ++mine;
             if (st == State::Free && idx < 0) idx = (int32_t)i;
         }
-        if (mine >= KOS_GFX_MAX_WINDOWS || idx < 0) return KOS_GFX_E_LIMIT;
+        if (mine >= (queued ? KOS_USER_GFX_WINDOWS : KOS_GFX_MAX_WINDOWS) || idx < 0) return KOS_GFX_E_LIMIT;
         const uint32_t two = desc->width * desc->height * 8u;   // <= 6 MiB
         if (g_surface_bytes + two > kSurfaceBudget) return KOS_GFX_E_NO_MEMORY;
         g_surface_bytes += two;
@@ -631,6 +636,7 @@ int32_t Open(const kos_gfx_window_desc_t* desc, kos_gfx_window_t* out) {
         }
         s.title[k] = 0;
         s.front = s.back = nullptr;
+        s.queued = queued;
         s.presenting = false;
         s.drawing = nullptr;
         s.surface = 0;
@@ -667,7 +673,7 @@ int32_t Open(const kos_gfx_window_desc_t* desc, kos_gfx_window_t* out) {
     kos::ui::RequestRedraw();
 
     // Wait for the window manager to create the window (never on its own thread).
-    if (tid != g_wm_tid) {
+    if (!queued && tid != g_wm_tid) {
         for (uint32_t waited = 0;; waited += 5) {
             State st;
             { Locked g; st = g_slots[idx].state; }
@@ -688,7 +694,14 @@ int32_t Open(const kos_gfx_window_desc_t* desc, kos_gfx_window_t* out) {
     return KOS_GFX_OK;
 }
 
-int32_t Present(kos_gfx_window_t window, const kos_gfx_surface_t* surface) {
+int32_t Open(const kos_gfx_window_desc_t* desc, kos_gfx_window_t* out) {
+    return OpenImpl(desc, out, false);
+}
+int32_t OpenQueued(const kos_gfx_window_desc_t* desc, kos_gfx_window_t* out) {
+    return OpenImpl(desc, out, true);
+}
+
+static int32_t PresentImpl(kos_gfx_window_t window, const kos_gfx_surface_t* surface, bool user) {
     if (!graphics_desktop()) return KOS_GFX_E_UNAVAILABLE;
     const uint32_t pd = current_pd();
     uint32_t w, h;
@@ -701,7 +714,7 @@ int32_t Present(kos_gfx_window_t window, const kos_gfx_surface_t* surface) {
         h = g_slots[i].height;
     }
     // Everything about the program's buffer is checked before a pixel is read.
-    const int32_t bad = check_surface(surface, w, h);
+    const int32_t bad = check_surface(surface, w, h, user);
     if (bad != KOS_GFX_OK) return bad;
     const uint8_t* src = (const uint8_t*)surface->pixels;
     const uint32_t stride = surface->stride;
@@ -714,35 +727,58 @@ int32_t Present(kos_gfx_window_t window, const kos_gfx_surface_t* surface) {
             Locked g;
             if (lookup(window, pd) != i) return KOS_GFX_E_HANDLE;   // closed meanwhile
             Slot& s = g_slots[i];
-            if (!s.presenting && s.drawing != s.back) {
+            if ((!user || s.state == State::Open) && !s.presenting && s.drawing != s.back) {
                 s.presenting = true;
                 dst = s.back;
                 break;
             }
         }
+        if (user) return KOS_SC_E_AGAIN;
         kos::process::SchedulerAPI::SleepThread(1);
     }
 
     // Copy outside the lock; the top byte is ignored (XRGB) and set opaque.
+    bool copied = true;
     for (uint32_t y = 0; y < h; ++y) {
-        const uint32_t* in = (const uint32_t*)(src + y * stride);
         uint32_t* out = dst + y * w;
-        for (uint32_t x = 0; x < w; ++x) out[x] = in[x] | 0xFF000000u;
+        if (user) {
+            namespace u = kos::memory::uaccess;
+            const uint32_t row = reinterpret_cast<uint32_t>(src) + y * stride;
+            if (u::CopyFromUser(out, w * 4u, row, w * 4u) != u::Result::Ok) {
+                copied = false;
+                break;
+            }
+            for (uint32_t x = 0; x < w; ++x) out[x] |= 0xFF000000u;
+        } else {
+            const uint32_t* in = (const uint32_t*)(src + y * stride);
+            for (uint32_t x = 0; x < w; ++x) out[x] = in[x] | 0xFF000000u;
+        }
     }
 
+    bool published = false;
     {
         Locked g;
         Slot& s = g_slots[i];
         s.presenting = false;
-        if (s.back == dst && (s.state == State::Pending || s.state == State::Open)) {
+        if (copied && s.back == dst && (s.state == State::Pending || s.state == State::Open)) {
             s.back = s.front;
             s.front = dst;
             s.surface = 0;
             ++s.frames;
+            published = true;
         }
     }
-    kos::ui::RequestRedraw();
-    return KOS_GFX_OK;
+    if (published) kos::ui::RequestRedraw();
+    if (user && !copied) return KOS_SC_E_ADDRESS;
+    return user && !published ? KOS_GFX_E_HANDLE : KOS_GFX_OK;
+}
+
+int32_t Present(kos_gfx_window_t window, const kos_gfx_surface_t* surface) {
+    return PresentImpl(window, surface, false);
+}
+
+int32_t PresentUser(kos_gfx_window_t window, const kos_gfx_surface_t* surface) {
+    return PresentImpl(window, surface, true);
 }
 
 int32_t CheckWindow(kos_gfx_window_t window, uint32_t width, uint32_t height) {
@@ -856,11 +892,13 @@ void Service(bool desktop_menu_captures_keys) {
     for (uint32_t i = 0; i < kMaxSlots; ++i) {
         State st;
         uint32_t owner_tid, win;
+        bool queued;
         {
             Locked g;
             st = g_slots[i].state;
             owner_tid = g_slots[i].owner_tid;
             win = g_slots[i].wm_window;
+            queued = g_slots[i].queued;
         }
         switch (st) {
             case State::Pending: {
@@ -898,7 +936,7 @@ void Service(bool desktop_menu_captures_keys) {
                 break;
             case State::Failed:
                 // Normally freed by the opener; not if nobody waits for it
-                if (owner_tid == g_wm_tid || (owner_tid && sch && !sch->IsAlive(owner_tid))) teardown(i);
+                if (queued || owner_tid == g_wm_tid || (owner_tid && sch && !sch->IsAlive(owner_tid))) teardown(i);
                 break;
             default:
                 break;

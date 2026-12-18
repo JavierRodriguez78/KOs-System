@@ -1,3 +1,4 @@
+#include <kernel/boot_options.hpp>
 #include <lib/command_line.hpp>
 
 #include <lib/stdio.hpp>
@@ -8,6 +9,12 @@
 #include <console/logger.hpp>
 #include <fs/filesystem.hpp>
 #include <lib/elfloader.hpp>
+#include <lib/user_elf.hpp>
+#include <lib/user_file_io.hpp>
+#include <services/user_service.hpp>
+#ifdef KOS_RING3_KCC_TEST
+#include <lib/serial.hpp>
+#endif
 #include <lib/string.hpp>
 #include <memory/pmm.hpp>
 #include <memory/heap.hpp>
@@ -420,6 +427,14 @@ extern "C" int32_t sys_readfile_at(const int8_t* path, uint32_t offset, uint8_t*
 // Execute an ELF32 by path with argv; returns 0 on success
 extern "C" int32_t sys_exec(const int8_t* path, int32_t argc, const int8_t** argv, const int8_t* cmdline) {
     if (!kos::fs::g_fs_ptr || !path) return -1;
+    if (kos::sys::IsIsolatedProgramName(path)) {
+        if (argc < 0 || argc > (int32_t)kos::lib::UserElf::kMaxArgs || (argc && !argv)) return -1;
+        const int8_t* launch[kos::lib::UserElf::kMaxArgs];
+        launch[0] = path;
+        for (int32_t i = 1; i < argc; ++i) launch[i] = argv[i];
+        return kos::sys::RunIsolatedCommand(argc ? argc : 1, launch);
+    }
+    if (!kos::kernel::LegacyExecutionEnabled()) return -2;
     // Load file
     const uint32_t kElfMax = 256 * 1024;
     uint8_t* elfBuf = (uint8_t*)kos::memory::Heap::Alloc(kElfMax, 16);
@@ -752,6 +767,136 @@ namespace kos { namespace sys {
     uint32_t CurrentListFlags() { return g_list_flags; }
 }}
 
+// IDE frontends use the same explicit commands through RunCommand. These
+// do not consult the legacy loader even on an invalid artifact or a fault.
+extern "C" const uint8_t kos_kcc_user_begin[], kos_kcc_user_end[];
+static int32_t run_isolated_kcc(bool build, bool direct, int32_t argc, const char* const* argv,
+                                char* out, uint32_t capacity, int32_t* code) {
+    auto output = [&](const char* text, uint32_t n) {
+        if (out && capacity) {
+            if (n >= capacity) n = capacity - 1;
+            for (uint32_t i = 0; i < n; ++i) out[i] = text[i];
+            out[n] = 0;
+        } else for (uint32_t i = 0; i < n; ++i) TTY::PutChar(text[i]);
+    };
+    auto failure = [&](const char* text) -> int32_t {
+        uint32_t n = 0;
+        while (text[n]) ++n;
+        output(text, n);
+        if (code) *code = 1;
+        return -2;
+    };
+    if (!kos::fs::g_fs_ptr) return failure("Ring 3: no mounted filesystem\n");
+    kos::process::Cpu0Scope cpu0;
+    const auto* user_service = kos::services::GetUserService();
+    const auto* user = user_service ? user_service->CurrentUser() : nullptr;
+    auto* scheduler = kos::process::g_scheduler;
+    if (!user || !scheduler || !scheduler->IsSchedulingEnabled())
+        return failure("Ring 3: an authenticated session and scheduler are required\n");
+    if (build ? (argc != 5 || kos::lib::String::strcmp(argv[1], "--project") ||
+                            kos::lib::String::strcmp(argv[2], "-o")) : argc < (direct ? 1 : 2))
+        return failure("Ring 3: invalid isolated project command\n");
+
+    const auto* cwd = kos::sys::table()->cwd;
+    if (!cwd || !*cwd) cwd = "/";
+    kos::process::UserProcessContext context{};
+    context.uid = user->uid;
+    context.gid = user->gid;
+    if (!normalize_abs_path(cwd, "/", context.cwd, sizeof(context.cwd)))
+        return failure("Ring 3: working directory does not fit\n");
+#ifndef KOS_BUILD_APPS
+    const auto term = kos::gfx::Terminal::ThreadTerminal(scheduler->GetCurrentTask()->task_id);
+    const auto window = kos::gfx::Terminal::WindowOf(term);
+    if (term >= 0 && window) { context.terminal = term; context.terminal_window = window; }
+#endif
+    char path[KOS_SC_CWD_CAPACITY];
+    if (!normalize_abs_path(argv[build ? 3 : (direct ? 0 : 1)], context.cwd, path, sizeof(path)) ||
+        !kos::lib::UserBuildPathAllowed(path, context.uid))
+        return failure("Ring 3: choose a .uelf output under /home/users/<UID>\n");
+
+    kos::lib::UserElf program;
+    kos::lib::UserElfResult prepared;
+    if (build) {
+        for (uint32_t i = 0; (context.build_target[i] = path[i]); ++i) {}
+        const uint32_t bytes = (uint32_t)kos_kcc_user_end - (uint32_t)kos_kcc_user_begin;
+        prepared = program.Prepare(kos_kcc_user_begin, bytes, argc, argv);
+    } else {
+        auto* raw = static_cast<uint8_t*>(kos::memory::Heap::Alloc(KOS_KCC_USER_IMAGE_MAX));
+        if (!raw) return failure("Ring 3: out of memory\n");
+        uint32_t file_size = 0;
+        const auto read = kos::fs::g_fs_ptr->ReadAt(path, 0, raw, KOS_KCC_USER_IMAGE_MAX, &file_size);
+        if (read <= 0 || uint32_t(read) != file_size || !kos::lib::UserElf::HasKccMarker(raw, file_size)) {
+            kos::memory::Heap::Free(raw);
+            return failure("Ring 3: missing or unmarked KCC build; rebuild with F5\n");
+        }
+        prepared = program.Prepare(raw, file_size, direct ? argc : argc - 1, direct ? argv : argv + 1);
+        kos::memory::Heap::Free(raw);
+    }
+    if (prepared != kos::lib::UserElfResult::Ok)
+        return failure("Ring 3: isolated ELF preparation failed\n");
+    const auto child = program.Start(build ? "kcc-user" : "kcc-program", true, 0, &context);
+    if (!child) return failure("Ring 3: could not start the isolated process\n");
+    char captured[kos::process::kUserConsoleCapacity + 1];
+    kos::process::ChildStatus done{};
+    const auto result = scheduler->WaitUser(child, 1800, captured, sizeof(captured), done);
+    if (result == kos::process::ChildWait::TimedOut) {
+        scheduler->KillTask(child);
+        scheduler->AbandonUserCompletion(child);
+        return failure("Ring 3: time limit reached; process stopped\n");
+    }
+    if (result == kos::process::ChildWait::Faulted)
+        return failure("Ring 3: isolated process faulted\n");
+    if (result != kos::process::ChildWait::Exited)
+        return failure("Ring 3: isolated process did not complete\n");
+    if (context.terminal >= 0 &&
+        (kos::gfx::Terminal::WindowOf(context.terminal) != context.terminal_window ||
+         kos::gfx::Terminal::ThreadTerminal(scheduler->GetCurrentTask()->task_id) != context.terminal))
+        return -2;
+#ifdef KOS_RING3_KCC_TEST
+    if (!build) {
+        char status[48];
+        captured[done.written] = 0;
+        kos::lib::serial_write(captured);
+        kos::sys::snprintf(status, sizeof(status), "kcc-test: run exit %u\n", done.code);
+        kos::lib::serial_write(status);
+    }
+#endif
+    output(captured, done.written);
+    if (code) *code = int32_t(done.code);
+    else if (!build && !(out && capacity)) {
+        char line[52];
+        kos::sys::snprintf(line, sizeof(line), "[Ring 3 program finished with code %u]\n", done.code);
+        TTY::Write(line);
+    }
+    return 0;
+}
+
+bool kos::sys::IsIsolatedProgramName(const int8_t* path) {
+    if (!path) return false;
+    uint32_t n = 0;
+    while (n < 176 && path[n]) ++n;
+    if (n < 5 || n == 176 || path[n - 5] != '.') return false;
+    const char* suffix = "uelf";
+    for (uint32_t i = 0; i < 4; ++i) {
+        auto c = path[n - 4 + i];
+        if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+        if (c != suffix[i]) return false;
+    }
+    return true;
+}
+
+int32_t kos::sys::RunIsolatedCommand(int32_t argc, const int8_t* const* argv,
+                                      int8_t* out, uint32_t capacity, int32_t* code) {
+    if (argc <= 0 || !argv || !argv[0] || !argv[0][0]) return kNotIsolatedCommand;
+    if (kos::lib::String::strcmp(argv[0], "kcc-user") == 0)
+        return run_isolated_kcc(true, false, argc, argv, out, capacity, code);
+    if (kos::lib::String::strcmp(argv[0], "run-kcc-user") == 0)
+        return run_isolated_kcc(false, false, argc, argv, out, capacity, code);
+    if (IsIsolatedProgramName(argv[0]))
+        return run_isolated_kcc(false, true, argc, argv, out, capacity, code);
+    return kNotIsolatedCommand;
+}
+
 // Run a command line from a program and return to it (see ApiTable::run).
 extern "C" int32_t sys_run(const int8_t* cmdline, int8_t* out, uint32_t out_size, int32_t* exit_code) {
     return kos::sys::RunCommand(cmdline, out, out_size, exit_code);
@@ -767,6 +912,17 @@ int32_t kos::sys::RunCommand(const int8_t* cmdline, int8_t* out, uint32_t out_si
     const int32_t argc = kos::lib::command_line::Parse(cmdline, words, argv, nullptr,
         kos::lib::command_line::Syntax::LegacyRun);
     if (argc <= 0 || !argv[0][0]) return -1;
+    const auto isolated = RunIsolatedCommand(argc, argv, out, out_size, exit_code);
+    if (isolated != kNotIsolatedCommand) return isolated;
+    if (!kos::kernel::LegacyExecutionEnabled()) {
+        constexpr char message[] = "Protected mode: choose an isolated .uelf; Ring 0 programs are disabled\n";
+        if (out && out_size) {
+            const uint32_t n = out_size - 1 < sizeof(message) - 1 ? out_size - 1 : sizeof(message) - 1;
+            for (uint32_t i = 0; i < n; ++i) out[i] = message[i];
+            out[n] = 0;
+        } else TTY::Write(message);
+        return -2;
+    }
 
     // The caller keeps its arguments and directory (the program starts with
     // a copy of them, then they are put back)

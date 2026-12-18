@@ -51,7 +51,7 @@ def verify_project(image):
     host("fsck.fat", "-n", image)
 
 
-def run(iso, seed, work):
+def run(iso, seed, work, cpus=1, isolated=False):
     image = work / "wizard.img"
     shutil.copyfile(seed, image)
     desktop = work / "wiz.des"
@@ -61,13 +61,19 @@ def run(iso, seed, work):
     existing = work / "original.c"
     existing.write_bytes(b"keep original\n")
     host("mcopy", "-i", image, existing, "::/home/existing/main.c")
+    if isolated:
+        from text_ide_project_test import prepare_isolated
+        prepare_isolated(image, work)
+        blocked = work / "deny.des"
+        blocked.write_text("[Desktop Entry]\nName=Legacy launcher probe\nExec=/bin/echo.elf\nX-KOS-Autostart=true\n")
+        host("mcopy", "-o", "-i", image, blocked, "::/USR/SHARE/DESKTOP/")
     qmp, ppm, serial = (work / f for f in ("qmp.sock", "screen.ppm", "serial.log"))
 
     def log():
         return serial.read_text(errors="replace") if serial.exists() else ""
 
     with subprocess.Popen([
-        "qemu-system-i386", "-accel", "tcg", "-m", "256", "-smp", "1",
+        "qemu-system-i386", "-accel", "tcg", "-m", "256", "-smp", str(cpus),
         "-boot", "d", "-cdrom", str(iso),
         "-drive", f"file={image},format=raw,if=ide,cache=writethrough",
         "-display", "none", "-nic", "none", "-monitor", "none",
@@ -101,7 +107,7 @@ def run(iso, seed, work):
 
                     def write(text):
                         for c in text:
-                            key({" ": "spc", ".": "dot"}.get(c, c))
+                            key({" ": "spc", ".": "dot", "/": "slash"}.get(c, c))
 
                     def click(x, y, button="left"):
                         q("input-send-event", events=[
@@ -114,55 +120,95 @@ def run(iso, seed, work):
                             time.sleep(0.14)
 
                     q("qmp_capabilities")
+                    if not isolated:
+                        time.sleep(2.5)
+                        for code in ("down", "down", "down", "ret"):
+                            q("send-key", keys=[{"type": "qcode", "data": code}], **{"hold-time": 40})
+                            time.sleep(0.15)
                     wait(lambda: "BOOT STAGE: Complete" in log(), "kernel boot", 45)
                     for k in ("tab", *"root", "ret"):
                         key(k)
                     w, h, _ = screen()
                     ix, iy = wait(lambda: band(screen(), BAR, 798), "IDE toolbar", 40)
 
-                    def wizard():
-                        return band(screen(), PANEL, 490, iy + 40, iy + 420)
-
-                    def open_new():
+                    if isolated:
+                        assert "Execution mode: PROTECTED" in log()
+                        wait(lambda: "[WM] protected mode: external launcher refused" in log(),
+                             "legacy .desktop autostart refused", 15)
                         click(ix + 19, iy + 13)
-                        return wait(wizard, "New Project dialog")
+                        wait(lambda: band(screen(), PANEL, 490, iy + 40, iy + 420),
+                             "protected New Project dialog", 15)
+                        write("protegido")
+                        key("ret")
+                        wait(lambda: "kcc-test: opened protegido" in log(), "protected project created", 25)
+                        key("f5")
+                        wait(lambda: "kcc-test: build ok" in log(), "protected wizard project builds", 30)
 
-                    editor_x, editor_y = ix + 145, iy + 120
-                    click(editor_x, editor_y, "right")
-                    wait(lambda: pixel(screen(), editor_x + 7, editor_y + 5) == PANEL,
-                         "editor contextual menu")
-                    key("esc")
-                    wait(lambda: pixel(screen(), editor_x + 7, editor_y + 5) != PANEL,
-                         "editor menu dismissed")
-                    dx, dy = open_new()
-                    write("cancelme")
-                    click(dx + 480, dy - 9)    # title-bar X does not create anything
-                    wait(lambda: not wizard(), "dismissed dialog")
-                    open_new()
-                    write("existing")
-                    key("ret")
-                    wait(wizard, "collision leaves setup open")
-                    key("esc")
-                    wait(lambda: not wizard(), "escaped from collision")
-                    open_new()
-                    write("mi proyecto")
-                    key("tab")
-                    write("xavi")
-                    key("tab")               # preserve /home
-                    key("tab")
-                    write("demo.elf")
-                    key("ret")
-                    wait(lambda: not wizard(), "project created")
-                    # The project tree header uses the toolbar color on its
-                    # first row. Open its menu on the root and run the project.
-                    wait(lambda: pixel(screen(), ix + 2, iy + 26) == BAR, "project tree shown")
-                    x, y = ix + 35, iy + 55
-                    click(x, y, "right")
-                    wait(lambda: pixel(screen(), x + 7, y + 5) == PANEL, "tree contextual menu")
-                    shells = log().count("Threaded shell created")
-                    click(x + 24, y + 4 * 22 + 10)
-                    wait(lambda: log().count("Threaded shell created") > shells, "Run Project launched", 45)
-                    time.sleep(1.0)
+                        def open_isolated(project):
+                            key("f3")
+                            write(f"/home/users/0/{project}/project.kcc")
+                            key("ret")
+                            wait(lambda: f"kcc-test: opened {project}" in log(), f"open {project}", 25)
+                            wait(lambda: pixel(screen(), ix + 2, iy + 26) == BAR, "project tree shown")
+
+                        open_isolated("bad")
+                        key("f5")
+                        wait(lambda: "kcc-test: build failed" in log(), "F5 bad build", 30)
+                        key("f8")
+                        wait(lambda: "kcc-test: diagnostic /home/users/0/bad/src/broken.h" in log(),
+                             "F8 jumps to included file")
+                        open_isolated("ring")
+                        builds = log().count("kcc-test: build ok")
+                        key("f5")
+                        wait(lambda: log().count("kcc-test: build ok") > builds, "F5 isolated build", 30)
+                        key("f9")
+                        wait(lambda: "kcc-test: run exit 37" in log(), "F9 isolated execution", 30)
+                        if not all(word in log() for word in ("ring3-hello", "argument ok")):
+                            raise RuntimeError("Graphical terminal did not receive expected output")
+                    else:
+                        def wizard():
+                            return band(screen(), PANEL, 490, iy + 40, iy + 420)
+
+                        def open_new():
+                            click(ix + 19, iy + 13)
+                            return wait(wizard, "New Project dialog")
+
+                        editor_x, editor_y = ix + 145, iy + 120
+                        click(editor_x, editor_y, "right")
+                        wait(lambda: pixel(screen(), editor_x + 7, editor_y + 5) == PANEL,
+                             "editor contextual menu")
+                        key("esc")
+                        wait(lambda: pixel(screen(), editor_x + 7, editor_y + 5) != PANEL,
+                             "editor menu dismissed")
+                        dx, dy = open_new()
+                        write("cancelme")
+                        click(dx + 480, dy - 9)    # title-bar X does not create anything
+                        wait(lambda: not wizard(), "dismissed dialog")
+                        open_new()
+                        write("existing")
+                        key("ret")
+                        wait(wizard, "collision leaves setup open")
+                        key("esc")
+                        wait(lambda: not wizard(), "escaped from collision")
+                        open_new()
+                        write("mi proyecto")
+                        key("tab")
+                        write("xavi")
+                        key("tab")               # preserve /home
+                        key("tab")
+                        write("demo.elf")
+                        key("ret")
+                        wait(lambda: not wizard(), "project created")
+                        # The project tree header uses the toolbar color on its
+                        # first row. Open its menu on the root and run the project.
+                        wait(lambda: pixel(screen(), ix + 2, iy + 26) == BAR, "project tree shown")
+                        x, y = ix + 35, iy + 55
+                        click(x, y, "right")
+                        wait(lambda: pixel(screen(), x + 7, y + 5) == PANEL, "tree contextual menu")
+                        shells = log().count("Threaded shell created")
+                        click(x + 24, y + 4 * 22 + 10)
+                        wait(lambda: log().count("Threaded shell created") > shells, "Run Project launched", 45)
+                        time.sleep(1.0)
                     q("quit")
                     vm.wait(timeout=8)
         except Exception:
@@ -172,7 +218,15 @@ def run(iso, seed, work):
             if vm.poll() is None:
                 vm.terminate()
                 vm.wait(timeout=8)
-    verify_project(image)
+    if isolated:
+        from text_ide_project_test import verify_isolated
+        verify_isolated(image)
+        folder = "::/home/users/0/protegido"
+        manifest = host("mtype", "-i", image, folder + "/project.kcc")
+        assert b"target=ring3" in manifest and b"output=main.uelf" in manifest
+        assert host("mtype", "-i", image, folder + "/main.uelf").startswith(b"\x7fELF")
+    else:
+        verify_project(image)
 
 
 def main():
