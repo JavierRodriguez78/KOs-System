@@ -6,6 +6,7 @@ also uses the system's libvorbisenc, through ctypes).
 
 | Script | What it does |
 |---|---|
+| `gpu_profile.py` | `cube3d` on the CPU, on VirGL over llvmpipe and on VirGL over the host's GPU, with and without copying frames back; checks from the host (QEMU's libraries and devices, `nvidia-smi`) who really drew (`gpu-profile`, [virtio_gpu.md](../kernel/docs/virtio_gpu.md#host-gpu-or-host-cpu)) |
 | `audio_test.py` | Audio checks in QEMU: `run` boots the ISO headless with Intel HDA writing to a WAV, has KOs play a tone and checks its frequency and duration (the `audio-test` CMake target). `check` checks a WAV captured before, and `tones` checks that several tones played at once (the mixer) |
 | `make_wav.py` | WAV files for `playwav`: `tone` (any rate, mono or stereo, optional frame counter), `chime` (the startup sound, `disk/usr/share/sounds/startup.wav`, written again byte for byte), `broken` (truncated, inconsistent and unsupported files) and `compare` (a 48 kHz QEMU capture against its counter file, sample by sample) |
 | `make_ogg.py` | Ogg Vorbis files for `playogg`: `song` (the test tune, `disk/usr/share/sounds/faro.ogg`, and its PCM), `encode` (any 16-bit WAV), `broken` (cut, damaged, other formats) and `compare` (the SNR of a QEMU capture against the PCM). Encodes with the host's libvorbisenc through ctypes |

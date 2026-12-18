@@ -1015,6 +1015,12 @@ if(KOS_RING3_MEDIA_TEST)
         DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 endif()
 
+# cube3d on the CPU, on llvmpipe and on the host's GPU, with a host-side
+# check of who drew (kernel/docs/virtio_gpu.md#host-gpu-or-host-cpu)
+add_custom_target(gpu-profile
+    COMMAND python3 "${KOS_ROOT_DIR}/../tools/gpu_profile.py" "${ISO_OUT}" "${KOS_SEED}"
+    DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+
 add_custom_target(text-ide-project-test
     COMMAND python3 "${KOS_ROOT_DIR}/../tools/text_ide_project_test.py" "${ISO_OUT}" "${KOS_SEED}"
     DEPENDS iso diskimg
