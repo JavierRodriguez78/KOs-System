@@ -1114,6 +1114,7 @@ int32_t kos::sys::RunIsolatedCommand(int32_t argc, const int8_t* const* argv,
          kos::lib::String::strcmp(argv[0], "pwd") == 0 ||
          kos::lib::String::strcmp(argv[0], "ping") == 0 ||
          kos::lib::String::strcmp(argv[0], "traceroute") == 0 ||
+         kos::lib::String::strcmp(argv[0], "ss") == 0 ||
          kos::lib::String::strcmp(argv[0], "ifconfig") == 0 || is_file_applet(argv[0])))
         return run_isolated_program(false, true, argc, argv, out, capacity, code, true);
     if (IsIsolatedProgramName(argv[0]))

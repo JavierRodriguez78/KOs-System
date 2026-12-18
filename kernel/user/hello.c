@@ -878,6 +878,32 @@ static int traceroute_command(int argc, char** argv) {
     return 1;
 }
 
+static int ss_command(int argc, char** argv) {
+    const char* usage = "Usage: ss [-tulnp]\n";
+    for (int i = 1; i < argc; ++i) {
+        const char* arg = argv[i];
+        if (eq(arg, "--help") || eq(arg, "-h"))
+            return print(usage) &&
+                   print("Read-only TCP/UDP diagnostics; socket listing is not available yet.\n")
+                ? 0 : 1;
+        if (arg[0] != '-' || !arg[1]) {
+            print(usage);
+            return 2;
+        }
+        for (const char* flag = arg + 1; *flag; ++flag) {
+            if (*flag != 't' && *flag != 'u' && *flag != 'l' && *flag != 'n' && *flag != 'p') {
+                print(usage);
+                return 2;
+            }
+        }
+    }
+
+    // The legacy socket registry includes simulated listeners and kernel
+    // pointers. It is not a table of Ring 3 TCP/UDP endpoints.
+    print("ss: TCP/UDP socket listing unavailable in Ring 3.\n");
+    return 1;
+}
+
 int kos_user_memtest(int argc, char** argv);
 int kos_user_fputest(int argc, char** argv);
 int kos_user_smpbench_worker(int argc, char** argv);
@@ -893,6 +919,7 @@ int main(int argc, char** argv) {
         return hardware_command(argc, argv, 1);
     if (argc > 0 && eq(argv[0], "ping")) return ping_command(argc, argv);
     if (argc > 0 && eq(argv[0], "traceroute")) return traceroute_command(argc, argv);
+    if (argc > 0 && eq(argv[0], "ss")) return ss_command(argc, argv);
     if (argc > 0 && eq(argv[0], "date")) return date_command(argc, argv);
     if (argc > 0 && eq(argv[0], "smpbench-worker")) return kos_user_smpbench_worker(argc, argv);
     if (argc > 0 && eq(argv[0], "fputest")) return kos_user_fputest(argc, argv);

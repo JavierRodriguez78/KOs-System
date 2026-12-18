@@ -11,7 +11,7 @@ los ejemplos de disco. Los nombres de comandos no son rutas ni privilegios.
 | Consola básica | echo, pwd, ifconfig | Primer lote: invocación por nombre con código en CPL3; ifconfig es solo consulta. Los .elf legados permanecen bloqueados en modo protegido. |
 | Consola y archivos | hello, cat, ls/dir, tree, mkdir, mv, rm, cd, clear | cat, ls/dir, tree, mkdir, mv y rm funcionan por nombre. tree está acotado; la escritura se limita al espacio privado del usuario. mv no sobrescribe y rm no borra directorios. cd y clear son acciones de la shell, no de un hijo. No convertir la lectura de toda la máquina en el permiso por defecto. |
 | Información y rendimiento | date, free, lscpu, lshw, hardware_info_app, top, process_monitor_app, memtest, fputest, smpbench | date y free migrados con instantáneas de solo lectura; el lanzador de reloj del escritorio ejecuta date en Ring 3. top y process_monitor_app son monitores Ring 3 de solo lectura para procesos del propio UID, con muestras acotadas y salida con q. El monitor gráfico integrado conserva su política previa. memtest ejecuta la libc en Ring 3, solo sobre buffers privados. fputest verifica el estado x87 del proceso al dormir y reanudar. smpbench compara conteos en procesos Ring 3, con hasta cuatro CPU. lscpu, lshw y hardware_info_app exponen CPU, memoria e inventario PCI de arranque de solo lectura. |
-| Red | ping, traceroute, ss, sshd, mac | ping y traceroute usan sondas ICMP IPv4 unicast con concesiones explícitas y acotadas. Pendientes: los demás diagnósticos y sockets; sshd requiere su propia revisión y prerrequisitos de red. Cualquier cambio de configuración, incluido mac, se autoriza en el kernel. |
+| Red | ping, traceroute, ss, sshd, mac | ping y traceroute usan sondas ICMP IPv4 unicast con concesiones explícitas y acotadas. ss funciona en Ring 3 como diagnóstico: indica que no hay listado TCP/UDP disponible. Pendientes: los demás diagnósticos y sockets; sshd requiere su propia revisión y prerrequisitos de red. Cualquier cambio de configuración, incluido mac, se autoriza en el kernel. |
 | Administración y arranque | init, reboot, shutdown | Conservar el init de confianza del kernel. Migrar servicios externos con permisos explícitos; validar al usuario y el permiso antes de reiniciar o apagar. |
 | Herramientas de desarrollo | kcc, ide, kcursers_demo | Ampliar el modo aislado de KCC y del IDE gráfico a los flujos que aún requieren LEGACY, incluido el IDE de texto y la terminal interactiva. |
 | Gráficos, audio y juegos | gfxtest, gfxdemo, cube3d, ceniza, audiodemo, playwav, playogg, player, Faro, ejemplos C/KCC | Adaptar a ventanas/eventos/PCM por handles, cargar recursos con permisos y respetar los límites del framebuffer del usuario. Mantener el backend GPU en el kernel; no exponer MMIO ni DMA. |
@@ -113,3 +113,13 @@ simulada con un router y un destino, sin tráfico externo.
 - Los binarios Ring 0 siguen rechazados: ninguna ruta de error invoca el
   cargador legado. Retirar LEGACY solo después de comprobar la paridad de
   los flujos que sí se quieran conservar.
+
+## Probar ss
+
+En la terminal protegida, ejecuta `ss --help` o `ss -tulnp`.
+Se admiten las opciones `-t`, `-u`, `-l`, `-n` y `-p`,
+juntas o separadas. Mientras no exista una tabla de sockets TCP/UDP de usuario,
+`ss` avisa que el listado no está disponible y devuelve 1 (2 para argumentos
+inválidos). No confunde un listado no disponible con una tabla vacía.
+No consulta la tabla experimental de Ring 0, no abre sockets ni envía tráfico.
+`ss.elf` sigue restringido al modo de compatibilidad explícito.
