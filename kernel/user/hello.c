@@ -166,10 +166,52 @@ static int file_probe(const char* token) {
 }
 #endif
 
+// Stream each argument in syscall-sized pieces without using kernel pointers.
+static int emit(const char* text) {
+    for (uint32_t left = length(text); left;) {
+        const uint32_t n = left < KOS_SC_MAX_WRITE ? left : KOS_SC_MAX_WRITE;
+        if (call(KOS_SC_CONSOLE_WRITE, KOS_SC_STDOUT, (uint32_t)text, n) != (int32_t)n)
+            return 0;
+        text += n;
+        left -= n;
+    }
+    return 1;
+}
+
+static int echo(int argc, char** argv) {
+    int i = 1, newline = 1;
+    for (; i < argc; ++i) {
+        if (eq(argv[i], "--")) { ++i; break; }
+        if (eq(argv[i], "-n")) { newline = 0; continue; }
+        if (eq(argv[i], "-h") || eq(argv[i], "--help"))
+            return emit("Usage: echo [-n] [--] [strings...]\n") ? 0 : 1;
+        break;
+    }
+    for (int first = i; i < argc; ++i)
+        if ((i != first && !emit(" ")) || !emit(argv[i])) return 1;
+    return !newline || emit("\n") ? 0 : 1;
+}
+
+static int pwd(int argc, char** argv) {
+    if (argc > 1 && (eq(argv[1], "-h") || eq(argv[1], "--help")))
+        return emit("Usage: pwd\n") ? 0 : 1;
+    kos_user_process_info_t info;
+    if (call(KOS_SC_PROCESS_INFO, (uint32_t)&info, sizeof(info), 0) != KOS_SC_OK ||
+        info.size != sizeof(info)) return 1;
+    return emit(info.cwd) && emit("\n") ? 0 : 1;
+}
+
 int main(int argc, char** argv) {
     uint16_t cs;
     __asm__ volatile ("movw %%cs, %0" : "=r"(cs));
     if ((cs & 3) != 3 || demo_revision != 1) return 1;
+    if (argc > 0 && eq(argv[0], "echo")) return echo(argc, argv);
+    if (argc > 0 && eq(argv[0], "pwd")) return pwd(argc, argv);
+    if (argc > 0 && eq(argv[0], "ifconfig")) {
+        if (argc == 1) return ifconfig();
+        emit("ifconfig: Ring 3 supports read-only diagnostics\n");
+        return 1;
+    }
     if (argc > 1) {
         if (eq(argv[1], "ifconfig")) {
             if (argc == 2) return ifconfig();

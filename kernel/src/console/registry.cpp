@@ -1,6 +1,7 @@
 #include <console/shell.hpp>
 #include <console/tty.hpp>
 #include <lib/string.hpp>
+#include <kernel/boot_options.hpp>
 #include <application/app.hpp>
 #include <lib/stdio.hpp>
 #include <net/mac_cli.h>
@@ -62,7 +63,7 @@ namespace kos{
             // Register built-in demo commands
             Register((const int8_t*)"hello", &cmd_hello);
             Register((const int8_t*)"mac", &cmd_mac);
-            // 'echo' is provided by /bin/echo.elf (real argument handling).
+            // Protected-mode echo, pwd and ifconfig are dispatched as Ring 3 applets.
 
             // Register embedded application commands if linked into kernel
             if (app_ls) {
@@ -70,11 +71,11 @@ namespace kos{
                 Register((const int8_t*)"dir", app_ls);
             }
             if (app_mkdir)   Register((const int8_t*)"mkdir",  app_mkdir);
-            if (app_pwd)     Register((const int8_t*)"pwd",    app_pwd);
+            if (kos::kernel::LegacyExecutionEnabled() && app_pwd) Register((const int8_t*)"pwd",    app_pwd);
             if (app_clear)   Register((const int8_t*)"clear",  app_clear);
             if (app_cat)     Register((const int8_t*)"cat",    app_cat);
             if (app_reboot)  Register((const int8_t*)"reboot", app_reboot);
-            if (app_ifconfig)Register((const int8_t*)"ifconfig", app_ifconfig);
+            if (kos::kernel::LegacyExecutionEnabled() && app_ifconfig) Register((const int8_t*)"ifconfig", app_ifconfig);
             if (app_tree)    Register((const int8_t*)"tree",   app_tree);
             // Add more here as they are exposed via app.hpp
         }

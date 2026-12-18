@@ -1,0 +1,35 @@
+# Migración de programas incluidos a Ring 3
+
+Objetivo: recuperar las funciones de las aplicaciones de KOs en el arranque
+protegido, no volver a habilitar sus binarios Ring 0. La base está en la
+[ABI de usuario](user_syscall_abi.md) y el [diseño de Ring 3](ring3.md).
+El conjunto de partida es KOS_APPS en CMake, los lanzadores del escritorio y
+los ejemplos de disco. Los nombres de comandos no son rutas ni privilegios.
+
+| Lote | Programas | Trabajo pendiente |
+| --- | --- | --- |
+| Consola básica | echo, pwd, ifconfig | Primer lote: invocación por nombre con código en CPL3; ifconfig es solo consulta. Los .elf legados permanecen bloqueados en modo protegido. |
+| Consola y archivos | hello, cat, ls, tree, mkdir, mv, rm, cd, clear | Salida por bloques con contrapresión para cat/tree; límites y permisos por fichero. cd y clear son acciones de la shell, no de un hijo. No convertir la lectura de toda la máquina en el permiso por defecto. |
+| Información y rendimiento | date, free, lscpu, lshw, hardware_info_app, top, process_monitor_app, memtest, fputest, smpbench | Exponer instantáneas de solo lectura y operaciones específicas; memtest solo sobre páginas propias, nunca memoria física arbitraria. |
+| Red | ping, traceroute, ss, sshd, mac | APIs de diagnóstico y sockets acotados. sshd requiere su propia revisión y prerrequisitos de red. Cualquier cambio de configuración, incluido mac, se autoriza en el kernel. |
+| Administración y arranque | init, reboot, shutdown | Conservar el init de confianza del kernel. Migrar servicios externos con permisos explícitos; validar al usuario y el permiso antes de reiniciar o apagar. |
+| Herramientas de desarrollo | kcc, ide, kcursers_demo | Ampliar el modo aislado de KCC y del IDE gráfico a los flujos que aún requieren LEGACY, incluido el IDE de texto y la terminal interactiva. |
+| Gráficos, audio y juegos | gfxtest, gfxdemo, cube3d, ceniza, audiodemo, playwav, playogg, player, Faro, ejemplos C/KCC | Adaptar a ventanas/eventos/PCM por handles, cargar recursos con permisos y respetar los límites del framebuffer del usuario. Mantener el backend GPU en el kernel; no exponer MMIO ni DMA. |
+
+Revisar los lanzadores del escritorio de cada lote: reloj, explorador,
+hardware, IDE, reproductor, monitor de procesos, terminal, top y Ceniza.
+Los componentes que ya son parte del escritorio o del kernel no son ELFs
+externos; desacoplarlos es otro proyecto. Los programas migrados deben
+funcionar en los lanzadores o interfaces que les correspondan, no solo en
+una prueba directa del cargador.
+
+## Criterio por lote
+
+- Arranque PROTECTED y pruebas QEMU con 1 y 4 CPU. Verificar resultado por
+  la interfaz habitual, preservando argumentos, rutas, salida y código de
+  retorno aplicables; los binarios externos ejecutan en CPL3.
+- Un fichero, handle o capacidad ajenos se rechazan. Fallos y cancelaciones
+  liberan recursos sin afectar al escritorio ni a otros procesos.
+- Los binarios Ring 0 siguen rechazados: ninguna ruta de error invoca el
+  cargador legado. Retirar LEGACY solo después de comprobar la paridad de
+  los flujos que sí se quieran conservar.
