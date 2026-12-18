@@ -8,6 +8,10 @@ during `cpuload` (background threads, one per CPU). Checks units, windows,
 the background counters, the input latency and the sampler's cost, and
 prints both sets side by side.
 
+During the load it also runs `cpumodel test`, the CPU model's self-check
+(#79, kernel/docs/cpu_model.md): the same reference vectors the host tests
+use, computed in KOs on the x87 FPU while the terminal thread is preempted.
+
 usage: cpu_telemetry_test.py ISO SEED [--cpus N] [--json FILE]
 """
 import argparse
@@ -136,6 +140,19 @@ def run(iso, seed, work, cpus):
             typ(f"cpuload {cpus} 25")
             wait(lambda: "cpuload: " in log(), "cpuload", 15)
             load = take(6, 9)
+            # Under load the terminal may still be drawing the last output:
+            # give it time, and type a command again if it never ran
+            def command(text, pattern):
+                for _ in range(3):
+                    time.sleep(2)
+                    typ(text)
+                    try:
+                        return wait(lambda: re.search(pattern, log()), text, 20).group(0)
+                    except RuntimeError:
+                        key("ret")
+                raise RuntimeError(f"no output from {text!r}")
+            model = command("cpumodel test", r"cpumodel: test .*")
+            status = command("cpumodel", r"cpumodel: 6-8-5.*")
             stop.set()
             t.join(timeout=5)
             q("quit")
@@ -147,10 +164,10 @@ def run(iso, seed, work, cpus):
             if vm.poll() is None:
                 vm.send_signal(signal.SIGTERM)
                 vm.wait(timeout=10)
-    return rest, load
+    return rest, load, model, status
 
 
-def check(rest, load, cpus):
+def check(rest, load, cpus, model=None, status=None):
     problems = []
 
     def expect(cond, text):
@@ -188,6 +205,15 @@ def check(rest, load, cpus):
     expect(statistics.median(s["cpu_pct"] for s in rest if s["cpu_pct"] is not None) < 60, "rest: CPU above 60%")
     expect(sum(s["input"] for s in rest) >= 3 * len(rest) and sum(s["input"] for s in load) >= 3 * len(load),
            "too few input events reached the desktop")
+    if model is not None:
+        fields = dict(kv.split("=", 1) for kv in model.split() if "=" in kv)
+        vectors = len(re.findall(r"}, [0-4] },", (Path(__file__).resolve().parent.parent /
+                                                 "kernel/include/process/cpu_model_testdata.hpp").read_text()))
+        expect(model.endswith("PASS") and fields.get("failed") == "0", f"KOs model self-check: {model}")
+        expect(int(fields.get("vectors", 0)) == vectors and fields.get("actions") == str(vectors),
+               f"KOs model vectors: {model} (reference has {vectors})")
+        expect(int(fields.get("max_err_e9", 10**9)) <= 100000, f"KOs model score error: {model}")   # 1e-4
+        expect("no change proposed" in status, f"cpumodel proposed a change without trained weights: {status}")
     return problems
 
 
@@ -216,11 +242,12 @@ def main():
     p.add_argument("--json", type=Path)
     args = p.parse_args()
     with tempfile.TemporaryDirectory(prefix="kos-telemetry-") as d:
-        rest, load = run(args.iso.resolve(), args.seed.resolve(), Path(d), args.cpus)
+        rest, load, model, status = run(args.iso.resolve(), args.seed.resolve(), Path(d), args.cpus)
     summary(rest, load)
+    print(model)
     if args.json:
         args.json.write_text(json.dumps({"rest": rest, "load": load}, indent=2))
-    problems = check(rest, load, args.cpus)
+    problems = check(rest, load, args.cpus, model, status)
     for line in problems:
         print("FAIL:", line)
     print(f"CPU telemetry: {'FAIL' if problems else 'PASS'} ({args.cpus} vCPU)")

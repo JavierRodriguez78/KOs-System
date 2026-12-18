@@ -6,7 +6,8 @@ also uses the system's libvorbisenc, through ctypes).
 
 | Script | What it does |
 |---|---|
-| `cpu_telemetry_test.py` | The CPU telemetry (`cpustat`) in QEMU: samples at rest and during `cpuload`, with mouse input the whole time; checks units, windows, background counters, input latency and the sampler's cost (`cpu-telemetry-test`, [cpu_telemetry.md](../kernel/docs/cpu_telemetry.md)) |
+| `cpu_telemetry_test.py` | The CPU telemetry (`cpustat`) in QEMU: samples at rest and during `cpuload`, with mouse input the whole time; checks units, windows, background counters, input latency and the sampler's cost, and runs `cpumodel test` under load (`cpu-telemetry-test`, [cpu_telemetry.md](../kernel/docs/cpu_telemetry.md)) |
+| `cpu_model_ref.py` | Independent Python reference of the CPU model (#79): makes its test weights and the expected scores in `cpu_model_testdata.hpp`; `--check` fails if that header is stale ([cpu_model.md](../kernel/docs/cpu_model.md)) |
 | `gpu_profile.py` | `cube3d` on the CPU, on VirGL over llvmpipe and on VirGL over the host's GPU, with and without copying frames back; checks from the host (QEMU's libraries and devices, `nvidia-smi`) who really drew (`gpu-profile`, [virtio_gpu.md](../kernel/docs/virtio_gpu.md#host-gpu-or-host-cpu)) |
 | `audio_test.py` | Audio checks in QEMU: `run` boots the ISO headless with Intel HDA writing to a WAV, has KOs play a tone and checks its frequency and duration (the `audio-test` CMake target). `check` checks a WAV captured before, and `tones` checks that several tones played at once (the mixer) |
 | `make_wav.py` | WAV files for `playwav`: `tone` (any rate, mono or stereo, optional frame counter), `chime` (the startup sound, `disk/usr/share/sounds/startup.wav`, written again byte for byte), `broken` (truncated, inconsistent and unsupported files) and `compare` (a 48 kHz QEMU capture against its counter file, sample by sample) |

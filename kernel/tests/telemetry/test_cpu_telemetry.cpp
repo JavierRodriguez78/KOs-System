@@ -1,6 +1,7 @@
 // Host tests of the CPU telemetry's sample building (#80):
 //   cmake --build <build> --target telemetry_tests
 #include <process/cpu_telemetry.hpp>
+#include <process/cpu_model_check.hpp>
 #include <cstdio>
 
 using namespace kos::process::telemetry;
@@ -81,10 +82,21 @@ static void input() {
     CHECK(s.input_events == 0 && s.input_p50_us == kNone && s.input_max_us == kNone);
 }
 
+// The CPU model (#79): the shared self-check, the one `cpumodel test` runs in KOs
+static void model() {
+    kos::process::cpumodel::CheckReport r;
+    kos::process::cpumodel::SelfCheck(r);
+    std::printf("cpu model: %u checks, %u failed (first at cpu_model_check.cpp:%u), %u/%u actions, "
+                "max score error %.3g\n", r.checks, r.failed, r.first_failed_line, r.actions_matched,
+                r.vectors, r.max_error_e9 * 1e-9);
+    CHECK(r.failed == 0 && r.vectors > 0 && r.actions_matched == r.vectors);
+}
+
 int main() {
     percentiles();
     windows();
     input();
+    model();
     std::printf("cpu telemetry: %d checks, %d failed\n", g_checks, g_failed);
     return g_failed != 0;
 }

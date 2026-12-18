@@ -3,7 +3,7 @@
 First step of the adaptive CPU work (#77): measure before acting. Once a
 second the kernel records how busy the CPUs are, how quickly the desktop
 handles input, how much memory is free and how much background work got
-done. The adaptive service (#82) will read these samples, and a background
+done. The CPU model ([cpu_model.md](cpu_model.md), #79) and the adaptive service (#82) will read these samples, and a background
 quota (#78) will act on them. Nothing here changes how the scheduler
 behaves.
 
