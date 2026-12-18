@@ -781,6 +781,11 @@ static bool is_file_applet(const char* name) {
            kos::lib::String::strcmp(name, "rm") == 0;
 }
 
+static bool is_monitor_applet(const char* name) {
+    return kos::lib::String::strcmp(name, "top") == 0 ||
+           kos::lib::String::strcmp(name, "process_monitor_app") == 0;
+}
+
 static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const char* const* argv,
                                 char* out, uint32_t capacity, int32_t* code, bool bundled = false) {
     auto output = [&](const char* text, uint32_t n) {
@@ -820,7 +825,9 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     const auto window = kos::gfx::Terminal::WindowOf(term);
     if (term >= 0 && window) { context.terminal = term; context.terminal_window = window; }
 #endif
-    context.stream_stdout = bundled && is_file_applet(argv[0]);
+    const bool monitor = bundled && is_monitor_applet(argv[0]);
+    context.stream_stdout = bundled && (is_file_applet(argv[0]) || monitor);
+    context.grant_stdin = monitor && !(out && capacity);
     char path[KOS_SC_CWD_CAPACITY];
     if (!bundled && (!normalize_abs_path(argv[build ? 3 : (direct ? 0 : 1)], context.cwd, path, sizeof(path)) ||
         !kos::lib::UserBuildPathAllowed(path, context.uid)))
@@ -881,7 +888,7 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
         }
         return true;
     };
-    const auto result = scheduler->WaitUser(child, 1800, captured, sizeof(captured), done,
+    const auto result = scheduler->WaitUser(child, monitor ? 3400 : 1800, captured, sizeof(captured), done,
         context.stream_stdout ? +consume : nullptr, &stream);
     if (result == kos::process::ChildWait::OutputClosed) {
         scheduler->KillTask(child);
@@ -950,6 +957,7 @@ int32_t kos::sys::RunIsolatedCommand(int32_t argc, const int8_t* const* argv,
     // and do not load a similarly named legacy executable on failure.
     if (!kos::kernel::LegacyExecutionEnabled() &&
         (kos::lib::String::strcmp(argv[0], "echo") == 0 ||
+         is_monitor_applet(argv[0]) ||
          kos::lib::String::strcmp(argv[0], "date") == 0 ||
          kos::lib::String::strcmp(argv[0], "free") == 0 ||
          kos::lib::String::strcmp(argv[0], "pwd") == 0 ||

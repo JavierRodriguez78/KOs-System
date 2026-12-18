@@ -44,6 +44,8 @@ nivel, la tarea, CR3 y su pila privilegiada antes de despachar.
 | 1 | 26, FILE_REMOVE | ruta UTF-8, 0, 0 | 0 al eliminar un archivo. Rechaza directorios, aunque estén vacíos, y archivos de solo lectura. |
 | 1 | 27, RTC_INFO | destino, 12, 0 | 0. Tamaño de estructura y fecha/hora del RTC en campos numéricos; no cambia el reloj. |
 | 1 | 28, MEMORY_INFO | destino, 24, 0 | 0. Tamaño de estructura, tamaño de página, páginas físicas totales/libres y bytes de heap mapeados/en uso. Sin direcciones. |
+| 1 | 31, PROCESS_LIST | destino, 1040, 0 | 0. Hasta 32 procesos Ring 3 activos del mismo UID, incluido el solicitante. Sin hilos del kernel, otros UID, rutas ni punteros. |
+| 1 | 32, SLEEP_TICKS | ticks (1–100), 0, 0 | 0 al reanudar; -11 si no puede cambiar de tarea. Cada tick del planificador equivale a 10 ms. |
 
 Errores: -1 contexto no apto, -2 ruta no encontrada, -5 fallo de E/S,
 -9 handle no concedido, inválido o de modo incorrecto, -11 reintentar
@@ -264,3 +266,19 @@ UTC ni de sincronización de red. MEMORY_INFO devuelve cantidades
 agregadas y los contadores de heap se leen juntos sin esperar su
 bloqueo; -11 indica que el bloqueo está ocupado. No se exponen punteros,
 rangos físicos, registros de E/S ni mapas de memoria.
+
+## Monitor de procesos de usuario
+
+La copia de PROCESS_LIST se captura bajo el bloqueo del planificador y se
+entrega después de soltarlo. El UID se obtiene del contexto del proceso;
+no se acepta como argumento. Cada fila contiene PID de usuario, ticks
+ejecutados, último CPU, estado y nombre acotado. Ni root obtiene filas
+de otro UID por esta llamada, ni el monitor recibe permisos para
+parar, cambiar prioridad o terminar otros procesos.
+
+SLEEP_TICKS aparta a la tarea del planificador usando el marco de
+interrupción de usuario ya guardado; no hace una espera activa ni
+genera una segunda interrupción. top usa muestras acotadas (hasta 30,
+cada 0,1–1 s) y una concesión explícita de entrada de su terminal para
+permitir salir con q. Al menos dos muestras son necesarias para estimar
+CPU a partir de diferencias de ticks.

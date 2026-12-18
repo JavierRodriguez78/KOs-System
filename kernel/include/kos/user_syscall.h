@@ -59,6 +59,10 @@
 #define KOS_SC_RTC_INFO         27
 #define KOS_SC_MEMORY_INFO      28
 
+/* Per-UID process monitor and bounded sleep (29–30: hardware inventory). */
+#define KOS_SC_PROCESS_LIST     31
+#define KOS_SC_SLEEP_TICKS      32
+
 #define KOS_SC_OK                0
 #define KOS_SC_E_CONTEXT        (-1)
 #define KOS_SC_E_HANDLE         (-9)

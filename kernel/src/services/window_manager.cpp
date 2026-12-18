@@ -297,14 +297,19 @@ static bool LaunchDesktopApp(const DesktopAppEntry& app) {
         return true;
     }
 
-    // Keep the installed Clock entry working for existing disks by mapping
-    // its exact former path to the fixed isolated applet, never its old ELF.
+    // Keep installed launchers working on existing disks by mapping their
+    // exact former paths to fixed isolated applets, never their old ELFs.
     const bool protected_mode = !kos::kernel::LegacyExecutionEnabled();
-    const bool clock_applet = protected_mode && StrEq(app.exec, "/bin/date.elf");
-    const char* launch = clock_applet ? "date" : app.exec;
+    const char* applet = nullptr;
+    if (protected_mode) {
+        if (StrEq(app.exec, "/bin/date.elf")) applet = "date";
+        if (StrEq(app.exec, "/bin/top.elf")) applet = "top";
+        if (StrEq(app.exec, "/bin/process_monitor_app.elf")) applet = "process_monitor_app";
+    }
+    const char* launch = applet ? applet : app.exec;
     // Other protected launchers need an isolated file path. Do not pass
     // arbitrary .desktop text to shell built-ins.
-    if (protected_mode && !clock_applet) {
+    if (protected_mode && !applet) {
         int8_t words[kos::lib::command_line::Capacity];
         const int8_t* argv[kos::lib::command_line::MaxArgs];
         if (kos::lib::command_line::Parse(app.exec, words, argv) <= 0 ||
