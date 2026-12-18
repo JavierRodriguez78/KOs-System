@@ -560,7 +560,13 @@ framebuffer. On the desktop, from a terminal:
 root@kos:/# cube3d               # 320x240 window
 root@kos:/# cube3d 640 480       # any size from 64x64 to 640x480
 root@kos:/# cube3d --copy        # a 3D device's pixels copied back after each draw
+root@kos:/# cube3d 640 480 --bench 20 --log /home/gpu.txt
 ```
+
+`--bench SECONDS` spins on its own and quits after 2 s of warm-up plus that
+many seconds. `--log FILE` adds one line with the renderer and the times
+per frame (frame, render, present, in microseconds). Together they are what
+[the GPU profile](virtio_gpu.md#host-gpu-or-host-cpu) runs.
 
 | Key | Action |
 |---|---|

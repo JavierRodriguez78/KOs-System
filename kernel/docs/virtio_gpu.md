@@ -26,8 +26,11 @@ Status: **#45 to #52 done.**
   without passing through memory. With another display card each frame is
   copied, and KOs says so ("diagnostic copy").
 
-Tracking issue: #43. Next: #53, a reproducible profile that tells from the
-host whether a hardware GPU did the work.
+- **#53:** [a reproducible profile](#host-gpu-or-host-cpu) measures `cube3d`
+  on the CPU, on llvmpipe and on the host's GPU, and checks from the host
+  which of them really drew.
+
+Tracking issue: #43. Next: a native driver for a physical card (#54, #55).
 
 ## Files
 
@@ -232,7 +235,76 @@ with:
 | any other name | reported by the host, not proven |
 | none (a v1 capset) | not reported |
 
-KOs never calls it a physical GPU. #53 checks that on the host side.
+KOs never calls it a physical GPU. The host can check it:
+[host GPU or host CPU](#host-gpu-or-host-cpu).
+
+## Host GPU or host CPU
+
+`tools/gpu_profile.py` (`cmake --build build --target gpu-profile`) boots
+KOs in QEMU once per profile, on a new copy of the seed disk. Each boot uses
+the LEGACY entry, because `cube3d` is a Ring 0 program. A desktop entry
+runs `cube3d 640 480 --bench 20 --log /home/gpu.txt`: the cube spins for
+2 s that are not counted (shaders, first uploads), then 20 s that are. The
+tool then reads the result line from the disk:
+
+| Profile | QEMU | Who draws |
+|---|---|---|
+| `cpu` | `-vga std` | KOs' CPU renderer |
+| `soft-copy` | `-vga std -device virtio-gpu-gl-pci`, `GALLIUM_DRIVER=llvmpipe` | VirGL on the host's CPU; frames copied back to the VGA desktop |
+| `soft-scanout` | `-vga none -device virtio-vga-gl`, llvmpipe | the same, with the desktop on the device (no copy) |
+| `gpu-copy` | as `soft-copy`, with the GPU's driver | VirGL on the host's GPU, frames copied back |
+| `gpu-scanout` | as `soft-scanout`, with the GPU's driver | VirGL on the host's GPU, no copy |
+
+On WSL the GPU's driver is Mesa's d3d12 over Windows' D3D12
+(`GALLIUM_DRIVER=d3d12`, `/usr/lib/wsl/lib`); elsewhere it is whatever Mesa
+picks for `/dev/dri`, or what `--gpu-env NAME=VALUE` asks for.
+`--profiles`, `--size`, `--seconds` and `--json FILE` choose the rest.
+
+The guest only repeats the renderer string QEMU gives it, so the host
+checks three things while each profile runs:
+
+- the libraries QEMU loaded (`/proc/PID/maps`): `libd3d12`, `libdxcore` or
+  NVIDIA's GL only load for a GPU. On Linux, Mesa's drivers are all inside
+  `libgallium`, so there the libraries cannot tell a GPU from llvmpipe;
+- the devices QEMU opened (`/dev/dxg`, `/dev/dri/renderD*`);
+- with `nvidia-smi`, the GPU's load and memory while the bench runs,
+  against a baseline taken before QEMU starts.
+
+A profile counts as drawn by a physical GPU only when the renderer is not
+software, QEMU has loaded a GPU's driver, and the GPU got busier (at least
+5 points of load or 32 MiB more memory; Windows' own desktop moves the load
+by about 3 points). Without telemetry the result is "not proven", never
+"hardware".
+
+QEMU 8.2, TCG, 2 CPUs, a 640x480 window, on an Intel Core i7-9700F with an
+NVIDIA GeForce GTX 1660 Ti (driver 610.88), WSL2:
+
+| Profile | Renderer (guest) | fps | Frame | Render | Present | Host GPU load | Verdict |
+|---|---|---|---|---|---|---|---|
+| `cpu` | KOs' CPU renderer | 61 | 16.3 ms | 13.1 ms | 3.1 ms | | CPU |
+| `soft-copy` | LLVMPIPE (LLVM 20.1.2, 256 bits) | 111 | 9.0 ms | 1.9 ms | 7.1 ms | 3% → 3% | host CPU, not hardware |
+| `soft-scanout` | LLVMPIPE (LLVM 20.1.2, 256 bits) | 507 | 2.0 ms | 1.7 ms | 0.2 ms | 4% → 4% | host CPU, not hardware |
+| `gpu-copy` | D3D12 (NVIDIA GeForce GTX 1660 Ti) | 74 | 13.5 ms | 3.2 ms | 10.2 ms | 3% → 23% | physical GPU (memory +26 MiB) |
+| `gpu-scanout` | D3D12 (NVIDIA GeForce GTX 1660 Ti) | 309 | 3.2 ms | 2.9 ms | 0.3 ms | 4% → 14% | physical GPU (memory +45 MiB) |
+
+In both GPU profiles QEMU had `libd3d12.so`, `libd3d12core.so` and
+`libdxcore.so` loaded and `/dev/dxg` open. The llvmpipe profiles had only
+`libLLVM` and `libgallium`, and the GPU's load did not move.
+
+What this shows:
+
+- **Render** is the time to send a frame (`kos_g3d_draw_*`). It is about
+  the same on llvmpipe and on the GPU (2-3 ms), and 4-7 times less than
+  the CPU renderer's 13 ms under TCG, because the drawing leaves the
+  emulated CPU.
+- **Present** decides the rest. A copy back of 640x480 costs 7 ms on
+  llvmpipe and 10 ms through D3D12, because Windows sends the pixels back
+  through WSL. Without a copy (`-vga none -device virtio-vga-gl`), present
+  costs 0.2-0.3 ms.
+- **For a cube**, llvmpipe beats the GTX 1660 Ti (507 against 309 fps). Each
+  submission through WSL's D3D12 costs more than drawing a few hundred
+  pixels on the host's CPU. The GPU only pays off in bigger scenes, where
+  the CPU would run out of cores.
 
 **Contexts for later steps.** `OpenContext(name, &id)` and `CloseContext(id)`
 hand out ids 1..32 (see [resources](#resources-transfers-and-fences)).

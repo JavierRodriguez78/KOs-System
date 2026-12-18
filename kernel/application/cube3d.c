@@ -11,6 +11,10 @@
 //   --copy                 look at every frame in memory, as a program that
 //                          uses its pixels would: the device's are copied
 //                          back after each draw (to compare)
+//   --bench SECONDS        spin for that long and quit (no keys needed); the
+//                          first 2 s (shaders, first uploads) are not counted
+//   --log FILE             add the result to FILE as one line (with --bench:
+//                          tools/gpu_profile.py reads it, kernel/docs/virtio_gpu.md)
 //
 // It prints which renderer draws and why ("CPU (auto: no 3D device)"), and
 // the window title says it too. Without an option a ready 3D device is
@@ -151,16 +155,24 @@ int main(void) {
     uint32_t w = 320, h = 240;
     kos_g3d_options_t opts = { sizeof opts, KOS_G3D_MODE_AUTO, KOS_G3D_FLAG_DEVICE_PIXELS };
     const char* size_args[2];
+    const char* log_path = 0;
+    uint32_t bench_ms = 0;
     int sizes = 0;
     for (int i = 1; i < kos_argc(); ++i) {
         const char* a = (const char*)kos_argv(i);
+        if ((strcmp(a, "--bench") == 0 || strcmp(a, "--log") == 0) && i + 1 < kos_argc()) {
+            const char* v = (const char*)kos_argv(++i);
+            if (a[2] == 'b') bench_ms = parse(v) * 1000u;
+            else log_path = v;
+            continue;
+        }
         if (strcmp(a, "--software") == 0) opts.mode = KOS_G3D_MODE_SOFTWARE;
         else if (strcmp(a, "--hardware") == 0) opts.mode = KOS_G3D_MODE_HARDWARE;
         else if (strcmp(a, "--copy") == 0) opts.flags = 0;
         else if (strcmp(a, "--auto") == 0) opts.mode = KOS_G3D_MODE_AUTO;
         else if (sizes < 2) size_args[sizes++] = a;
         else {
-            kos_printf("cube3d: usage: cube3d [WIDTH HEIGHT] [--software | --hardware] [--copy]\n");
+            kos_printf("cube3d: usage: cube3d [WIDTH HEIGHT] [--software | --hardware] [--copy] [--bench SECONDS] [--log FILE]\n");
             return 1;
         }
     }
@@ -234,8 +246,10 @@ int main(void) {
     int32_t yaw = KOS_G3D_DEG(30), pitch = KOS_G3D_DEG(20);
     kos_fx distance = KOS_FX_INT(4);
     int held_l = 0, held_r = 0, held_u = 0, held_d = 0, quit = 0, lost = 0;
-    uint32_t frames = 0, period_frames = 0, render_us = 0, period_render_us = 0;
-    const uint32_t start = kos_uptime_ms();
+    uint32_t frames = 0, period_frames = 0, render_us = 0, period_render_us = 0, present_us = 0;
+    uint32_t start = kos_uptime_ms();
+    const uint32_t bench_start = start;
+    int warm = !bench_ms;
     uint32_t last = start, period_start = start;
 
     while (!quit) {
@@ -288,6 +302,12 @@ int main(void) {
         if (quit) break;
 
         const uint32_t now = kos_uptime_ms();
+        if (!warm && now - bench_start >= 2000) {    // the bench counts from here
+            warm = 1;
+            start = period_start = now;
+            frames = period_frames = render_us = period_render_us = present_us = 0;
+        }
+        if (bench_ms && now - bench_start >= bench_ms + 2000) break;
         uint32_t dt = now - last;
         last = now;
         if (dt > 100) dt = 100;                    // after a stall, do not jump
@@ -318,6 +338,7 @@ int main(void) {
             t1 = kos_uptime_us();
             kos_g3d_present(&g_ctx, win);
         }
+        present_us += kos_uptime_us() - t1;
         render_us += t1 - t0;
         period_render_us += t1 - t0;
         ++frames;
@@ -335,12 +356,26 @@ int main(void) {
     }
 
     const uint32_t ms = kos_uptime_ms() - start;
+    kos_g3d_backend_info(&g_ctx, &info);
     kos_g3d_destroy(&g_ctx);
     kos_gfx_close(win);
     if (frames && ms) {
-        kos_printf("cube3d: %ux%u, %u frames in %u ms: %u fps, %u.%u ms per frame, render %u.%u ms\n",
+        kos_printf("cube3d: %ux%u, %u frames in %u ms: %u fps, %u.%u ms per frame, render %u.%u ms, present %u.%u ms\n",
                    w, h, frames, ms, frames * 1000 / ms, ms / frames, (ms * 10 / frames) % 10,
-                   render_us / frames / 1000, (render_us / frames / 100) % 10);
+                   render_us / frames / 1000, (render_us / frames / 100) % 10,
+                   present_us / frames / 1000, (present_us / frames / 100) % 10);
+    }
+    if (log_path) {
+        // One line: size, renderer, frames, then times in microseconds
+        char line[256];
+        const int n = snprintf(line, sizeof line,
+            "cube3d size=%ux%u backend=%s frames=%s count=%u ms=%u frame_us=%u render_us=%u present_us=%u lost=%d device=%s\n",
+            w, h, info.backend == KOS_G3D_BACKEND_DEVICE ? "device" : "cpu",
+            info.frames == KOS_G3D_FRAMES_DEVICE ? "device" : info.frames == KOS_G3D_FRAMES_COPIED ? "copied" : "memory",
+            frames, ms, frames ? ms * 1000u / frames : 0, frames ? render_us / frames : 0,
+            frames ? present_us / frames : 0, lost, info.device_name[0] ? info.device_name : "-");
+        if (n > 0 && kos_writefile((const int8_t*)log_path, (const uint8_t*)line, (uint32_t)n, 1) != n)
+            kos_printf("cube3d: cannot write %s\n", log_path);
     }
     return lost;
 }
