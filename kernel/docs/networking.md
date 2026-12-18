@@ -1,5 +1,10 @@
 # Networking in KOS
 
+> **PROTECTED mode (default):** [use the Ring 3 applets](ring3-app-migration.md#probar-traceroute).
+> The isolated traceroute accepts IPv4 or DNS A and opens an ordered hop diagram,
+> without geolocation. UDP, country mapping, and extended probe options below
+> refer to the historical executable (LEGACY).
+
 KOS has a small IPv4 stack in the kernel that reaches the Internet through the
 Intel e1000 NIC: `ping` and `traceroute` send real ICMP packets, and hostnames
 resolve through a real DNS server.

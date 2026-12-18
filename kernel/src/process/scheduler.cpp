@@ -811,7 +811,7 @@ bool Scheduler::GetUserBuildTarget(char (&target)[KOS_SC_CWD_CAPACITY], uint32_t
     return granted;
 }
 
-uint32_t Scheduler::ClaimUserEcho(bool start, bool trace, uint32_t destination, uint8_t& ttl) {
+uint32_t Scheduler::ClaimUserEcho(bool start, bool trace, uint32_t destination, uint8_t& ttl, uint32_t& map) {
     const auto flags = Lock();
     const auto* task = GetCurrentTask();
     uint32_t owner = 0;
@@ -820,6 +820,10 @@ uint32_t Scheduler::ClaimUserEcho(bool start, bool trace, uint32_t destination, 
             item.context.uid == 0xFFFFFFFFu || !item.console || item.cancelled || item.faulted) continue;
         if (!start) {
             if (item.context.grant_ping || item.context.grant_trace) owner = item.child;
+            if (item.context.grant_trace) {
+                map = item.context.trace_map;
+                ttl = item.echo_started;
+            }
         } else if (trace && item.context.grant_trace && item.echo_started < KOS_USER_TRACE_MAX &&
                    (!item.echo_started || item.trace_destination == destination)) {
             item.trace_destination = destination;

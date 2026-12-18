@@ -18,6 +18,11 @@ void AddHop(uint32_t ttl, uint32_t ip, uint32_t rtt_us, int32_t status, const ko
 // The trace is over.
 void Done(bool reached);
 
+// Protected traces use measured hops and an ordered diagram, not geolocation.
+uint32_t OpenTracked(const char* host, uint32_t dst_ip);
+void RecordTrackedHop(uint32_t token, uint8_t ttl, const kos_ping_result_t& reply);
+void FinishTracked(uint32_t token);
+
 // Window manager tick: create or raise the window when a trace starts.
 void Service();
 
