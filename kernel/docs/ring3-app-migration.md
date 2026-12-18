@@ -1,0 +1,115 @@
+# Migración de programas incluidos a Ring 3
+
+Objetivo: recuperar las funciones de las aplicaciones de KOs en el arranque
+protegido, no volver a habilitar sus binarios Ring 0. La base está en la
+[ABI de usuario](user_syscall_abi.md) y el [diseño de Ring 3](ring3.md).
+El conjunto de partida es KOS_APPS en CMake, los lanzadores del escritorio y
+los ejemplos de disco. Los nombres de comandos no son rutas ni privilegios.
+
+| Lote | Programas | Trabajo pendiente |
+| --- | --- | --- |
+| Consola básica | echo, pwd, ifconfig | Primer lote: invocación por nombre con código en CPL3; ifconfig es solo consulta. Los .elf legados permanecen bloqueados en modo protegido. |
+| Consola y archivos | hello, cat, ls/dir, tree, mkdir, mv, rm, cd, clear | cat, ls/dir, tree, mkdir, mv y rm funcionan por nombre. tree está acotado; la escritura se limita al espacio privado del usuario. mv no sobrescribe y rm no borra directorios. cd y clear son acciones de la shell, no de un hijo. No convertir la lectura de toda la máquina en el permiso por defecto. |
+| Información y rendimiento | date, free, lscpu, lshw, hardware_info_app, top, process_monitor_app, memtest, fputest, smpbench | date y free migrados con instantáneas de solo lectura; el lanzador de reloj del escritorio ejecuta date en Ring 3. top y process_monitor_app son monitores Ring 3 de solo lectura para procesos del propio UID, con muestras acotadas y salida con q. El monitor gráfico integrado conserva su política previa. memtest ejecuta la libc en Ring 3, solo sobre buffers privados. fputest verifica el estado x87 del proceso al dormir y reanudar. smpbench compara conteos en procesos Ring 3, con hasta cuatro CPU. lscpu, lshw y hardware_info_app exponen CPU, memoria e inventario PCI de arranque de solo lectura. |
+| Red | ping, traceroute, ss, sshd, mac | ping y traceroute usan sondas ICMP IPv4 unicast con concesiones explícitas y acotadas. Pendientes: los demás diagnósticos y sockets; sshd requiere su propia revisión y prerrequisitos de red. Cualquier cambio de configuración, incluido mac, se autoriza en el kernel. |
+| Administración y arranque | init, reboot, shutdown | Conservar el init de confianza del kernel. Migrar servicios externos con permisos explícitos; validar al usuario y el permiso antes de reiniciar o apagar. |
+| Herramientas de desarrollo | kcc, ide, kcursers_demo | Ampliar el modo aislado de KCC y del IDE gráfico a los flujos que aún requieren LEGACY, incluido el IDE de texto y la terminal interactiva. |
+| Gráficos, audio y juegos | gfxtest, gfxdemo, cube3d, ceniza, audiodemo, playwav, playogg, player, Faro, ejemplos C/KCC | Adaptar a ventanas/eventos/PCM por handles, cargar recursos con permisos y respetar los límites del framebuffer del usuario. Mantener el backend GPU en el kernel; no exponer MMIO ni DMA. |
+
+Revisar los lanzadores del escritorio de cada lote: reloj, explorador,
+hardware, IDE, reproductor, monitor de procesos, terminal, top y Ceniza.
+Los componentes que ya son parte del escritorio o del kernel no son ELFs
+externos; desacoplarlos es otro proyecto. Los programas migrados deben
+funcionar en los lanzadores o interfaces que les correspondan, no solo en
+una prueba directa del cargador.
+
+## Probar el lote de archivos
+
+En el arranque protegido, prueba ls -la /home/examples y
+cat "/home/examples/LEEME.txt". ls sin ruta usa el directorio actual.
+El acceso se limita a /home/examples y al directorio privado del usuario;
+cd no otorga permisos sobre la nueva ruta. Los nombres de ficheros de
+otros usuarios y de directorios del sistema no se revelan.
+La salida larga se puede recorrer con Re Pág / Av Pág tras el comando.
+cat, ls y tree solo leen. mkdir crea carpetas únicamente bajo
+/home/users/<UID>; mkdir -p puede crear los padres y, si falta, la
+carpeta privada de ese UID. tree -L 2 limita la profundidad y -a incluye
+entradas ocultas. Si tree alcanza sus límites de profundidad o número de
+entradas, lo indica. mv acepta dos rutas exactas del espacio privado:
+mueve archivos entre carpetas y permite renombrar un directorio dentro
+de su padre, sin sobrescribir. rm solo borra archivos, nunca directorios
+ni recursivamente.
+
+Para validar este lote, el target ring3-user-io-test usa discos FAT32
+desechables. El runner tools/ring3_runuser_test.py también admite
+--fresh-home para comprobar el alta del directorio privado desde una
+imagen nueva, o --mutate para probar solo mv, rm y su política de acceso.
+
+## Probar memtest
+
+Ejecuta memtest en la terminal protegida: comprueba memcpy, memset, memchr,
+memcmp y las dos direcciones de memmove con solapamiento. Las operaciones
+cruzan el límite entre dos páginas privadas del proceso. No examina la RAM
+física ni acepta rangos de direcciones. El ELF legado sigue bloqueado.
+El target ring3-memtest-test verifica el comportamiento con 1 y 4 CPU.
+
+## Probar fputest
+
+Ejecuta fputest en la terminal protegida. Verifica los ocho registros x87,
+la palabra de control y los cuatro modos de redondeo tras suspensiones
+del proceso. A diferencia del programa legado, no crea hilos ni acepta
+argumentos de duración o afinidad: es una comprobación breve, no una
+prueba de carga multinúcleo. El ELF legado sigue bloqueado.
+El target ring3-fputest-test prueba esta ruta con 1 y 4 CPU.
+
+## Probar smpbench
+
+Ejecuta smpbench 200000 o smpbench 200000 -t 2 en la terminal protegida.
+El coordinador lanza los mismos cálculos en un proceso y luego en varios
+procesos aislados con rangos disjuntos, uno por CPU. Comprueba los totales
+y que cada proceso termine en la CPU asignada. No comparte memoria
+escribible ni concede permisos del usuario a los trabajadores. La medida
+es tiempo total en ticks de 10 ms, incluido el arranque; con resultados
+por debajo de un tick no se calcula un factor de aceleración.
+
+El límite es de 1000 a 1000000 y de uno a cuatro trabajadores según las
+CPU en línea. No dispone de -s ni permite quemar CPU indefinidamente.
+Con un trabajador solo hay resultado secuencial. El ELF legado sigue
+bloqueado. El target ring3-smpbench-test comprueba ambas configuraciones.
+
+## Probar el informe de hardware
+
+En la terminal protegida, lscpu muestra CPU y hardware_info_app o lshw
+añaden memoria e inventario PCI de arranque. En el escritorio, Hardware
+Report abre el mismo comando aislado en una terminal. Hardware Info
+sigue siendo la vista integrada del escritorio, no un ELF externo.
+El informe no hace un nuevo escaneo, ni muestra direcciones de hardware.
+El target ring3-hardware-test lo verifica con 1 y 4 CPU.
+
+## Probar ping
+
+En la terminal protegida: ping -c 2 10.0.2.2 (pasarela habitual de QEMU)
+o ping -c 1 127.0.0.1. Usa IPv4 numérica y admite 1–4 sondas; la salida
+indica respuestas, disponibilidad y tiempo de ida y vuelta en microsegundos.
+Pulsa q para parar. La versión protegida no acepta nombres DNS, TTL o
+tamaño personalizados, ni las opciones ilimitadas del ejecutable antiguo.
+
+## Probar traceroute
+
+En la terminal protegida: traceroute -m 4 10.0.2.2. Usa IPv4 numérica
+y una sonda ICMP Echo por salto, con hasta ocho saltos a un único destino.
+Muestra los saltos que responden, esperas agotadas y destino alcanzado;
+q detiene el diagnóstico. No incluye UDP, DNS inversa ni mapa de ruta, y
+el ejecutable antiguo sigue bloqueado. La prueba QEMU usa una red privada
+simulada con un router y un destino, sin tráfico externo.
+
+## Criterio por lote
+
+- Arranque PROTECTED y pruebas QEMU con 1 y 4 CPU. Verificar resultado por
+  la interfaz habitual, preservando argumentos, rutas, salida y código de
+  retorno aplicables; los binarios externos ejecutan en CPL3.
+- Un fichero, handle o capacidad ajenos se rechazan. Fallos y cancelaciones
+  liberan recursos sin afectar al escritorio ni a otros procesos.
+- Los binarios Ring 0 siguen rechazados: ninguna ruta de error invoca el
+  cargador legado. Retirar LEGACY solo después de comprobar la paridad de
+  los flujos que sí se quieran conservar.

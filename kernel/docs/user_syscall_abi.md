@@ -39,11 +39,24 @@ nivel, la tarea, CR3 y su pila privilegiada antes de despachar.
 | 1 | 10, FILE_CLOSE | handle, 0, 0 | 0. El identificador deja de ser válido. |
 | 1 | 11, FILE_LIST | handle, destino, 776 | 1 con una entrada, 0 al final. Dos uint32_t (tamaño del archivo, flags con bit 0 directorio) y 768 bytes de nombre UTF-8 terminado en NUL. |
 | 1 | 12, BUILD_PUBLISH | dirección de lectura, tamaño, 0 | Bytes publicados (hasta 2 MiB, `KOS_KCC_USER_IMAGE_MAX`). Solo el compilador integrado tiene la concesión sobre el destino .uelf; el usuario no pasa una ruta. |
+| 1 | 24, FILE_MKDIR | ruta UTF-8 terminada en NUL, flags, 0 | 0 al crear el directorio. Solo en FAT32, CPU 0, bajo la raíz del UID del proceso. Flag 1: crear padres y aceptar que el destino ya sea un directorio. Sin ese flag, -17 si existe. |
+| 1 | 25, FILE_RENAME | ruta origen UTF-8, ruta destino UTF-8, 0 | 0 al renombrar o mover, sin sustituir una entrada distinta. Ambas rutas deben estar bajo la raíz del UID y no ser la raíz. |
+| 1 | 26, FILE_REMOVE | ruta UTF-8, 0, 0 | 0 al eliminar un archivo. Rechaza directorios, aunque estén vacíos, y archivos de solo lectura. |
+| 1 | 27, RTC_INFO | destino, 12, 0 | 0. Tamaño de estructura y fecha/hora del RTC en campos numéricos; no cambia el reloj. |
+| 1 | 28, MEMORY_INFO | destino, 24, 0 | 0. Tamaño de estructura, tamaño de página, páginas físicas totales/libres y bytes de heap mapeados/en uso. Sin direcciones. |
+| 1 | 29, HARDWARE_INFO | destino, 16, 0 | CPUs en línea, número de entradas PCI y bit 0 si se alcanzó el límite del inventario. |
+| 1 | 30, PCI_ENTRY | destino, 16, índice | Registro ya inventariado: bus, ranura, función, fabricante, dispositivo, clase, subclase, interfaz y revisión. -2 si el índice no existe. |
+| 1 | 31, PROCESS_LIST | destino, 1040, 0 | 0. Hasta 32 procesos Ring 3 activos del mismo UID, incluido el solicitante. Sin hilos del kernel, otros UID, rutas ni punteros. |
+| 1 | 32, SLEEP_TICKS | ticks (1–100), 0, 0 | 0 al reanudar; -11 si no puede cambiar de tarea. Cada tick del planificador equivale a 10 ms. |
+| 1 | 33, PING_START | IPv4 numérica unicast, 0, 0 | Inicia una sonda no bloqueante si el lanzador concedió diagnóstico ICMP. |
+| 1 | 34, PING_POLL | destino, 20, 0 | 0 y resultado propiedad de la tarea (ping o traceroute); -11 mientras esté pendiente. |
+| 1 | 35, TRACE_START | IPv4 numérica unicast, 0, 0 | Inicia una sonda ICMP Echo no bloqueante. Únicamente para el applet traceroute; el kernel selecciona TTL crecientes de 1 a 8 y fija el destino. |
+| 1 | 36, UPTIME | destino o 0, 8 o 0, 0 | Milisegundos desde el arranque; con destino, también los microsegundos (ver [Reloj](#reloj-uptime)). |
 
 Errores: -1 contexto no apto, -2 ruta no encontrada, -5 fallo de E/S,
 -9 handle no concedido, inválido o de modo incorrecto, -11 reintentar
 (montaje ocupado o entrada vacía), -13 acceso denegado, -14 búfer
-inaccesible, -22 argumentos inválidos, -28 límite agotado, -36 ruta
+inaccesible, -17 destino existente, -21 es un directorio, -22 argumentos inválidos, -28 límite agotado, -36 ruta
 sin NUL dentro de 512 bytes, -38 operación desconocida, -93 versión
 no soportada y -95 sistema de archivos o CPU no admitidos en el piloto.
 Las asignaciones de esta versión no se reinterpretarán.
@@ -65,6 +78,20 @@ demás bytes se sustituyen por `?`. Si no cabe una escritura completa,
 no se añade ningún byte. EXIT cambia de hilo y no publica el resultado
 hasta que el recolector libera la pila y el espacio.
 
+Los lanzadores de confianza pueden habilitar salida incremental para el hijo.
+Se mantiene la misma cola de 1 KiB por proceso: si no cabe una escritura
+completa, devuelve -11 sin copiar parte del bloque. El hijo cede CPU y
+reintenta. Solo el padre puede vaciar la cola y la presenta fuera del
+bloqueo del planificador. Cerrar el terminal interrumpe la entrega; nunca
+se redirige el bloque a otra ventana. Los procesos sin esa concesión
+conservan la captura de salida anterior y devuelven un error de capacidad
+cuando se llena. El flujo incremental deja pasar bytes UTF-8 no ASCII
+para la salida, aunque la representación del terminal depende de su
+fuente. Los controles de terminal siguen filtrados.
+
+En FILE_LIST, el bit KOS_SC_DIRENT_HIDDEN identifica un fichero oculto
+por atributo FAT; los tamaños y formatos de la ABI no cambian.
+
 CONSOLE_READ no toma teclas de la cola global ni recibe punteros.
 El padre debe conceder entrada explícitamente y estar esperando al hijo.
 Las pulsaciones aceptadas se encolan por hijo y terminal; en el escritorio
@@ -79,6 +106,23 @@ recolector libera la tabla antes de notificar salida, excepción o
 cancelación. No hay herencia implícita de handles. La lista no es una
 instantánea si otro programa modifica el directorio, y los handles de
 archivos están asociados a rutas, no a inodos estables.
+
+FILE_MKDIR valida y normaliza la ruta antes de escribir. No crea nada en
+/home/examples ni bajo otro UID. La opción de padres puede inicializar
+el directorio del propio UID, creando el contenedor fijo /home/users
+si no existe; no crea otras rutas del sistema. Se permiten como máximo
+ocho niveles dentro del directorio privado por llamada. Si FAT32 falla
+al crear padres, pueden quedar los que ya estaban creados; no se
+sobrescriben archivos.
+
+FILE_RENAME y FILE_REMOVE solo operan en FAT32 desde CPU 0. Validan los
+operandos antes de adquirir el bloqueo del montaje y rechazan la raíz
+del UID, rutas ajenas, nombres de dispositivo y destinos que terminan
+en barra o en los componentes punto y punto-punto. El bloqueo abarca
+la verificación del tipo y la mutación. No hay sobrescritura, ni borrado
+recursivo, ni traslado de directorios entre padres: FAT32 admite su
+renombrado en el mismo padre y el traslado de archivos entre carpetas.
+No se garantiza atomicidad ante un corte eléctrico.
 
 El kernel resuelve las rutas desde el directorio copiado al arrancar.
 Normaliza separadores y segmentos punto antes de comprobar permisos.
@@ -217,11 +261,64 @@ El diagnóstico se prueba sin NIC y con una e1000 de QEMU confinada a una
 red virtual restringida. El probe de procesos verifica la denegación
 sin permiso y la cancelación exacta autorizada con 1 y 4 vCPU.
 
+## Consultas de sistema de solo lectura
+
+RTC_INFO y MEMORY_INFO copian un resultado fijo completo al espacio de
+usuario; un tamaño incorrecto o un argumento reservado no nulo se
+rechazan. El RTC toma dos muestras coherentes con un número acotado de
+intentos, devuelve -11 si no puede obtenerlas y no convierte zonas
+horarias. La fecha es la del reloj local del equipo, no una prueba de
+UTC ni de sincronización de red. MEMORY_INFO devuelve cantidades
+agregadas y los contadores de heap se leen juntos sin esperar su
+bloqueo; -11 indica que el bloqueo está ocupado. No se exponen punteros,
+rangos físicos, registros de E/S ni mapas de memoria.
+
+## Inventario de hardware de usuario
+
+lscpu consulta CPUID en usuario para identificar el procesador y marca
+por separado las CPU activas según el kernel. No interpreta las
+capacidades anunciadas como extensiones habilitadas por el sistema.
+lshw y hardware_info_app usan el inventario PCI de arranque, de hasta 96 entradas, y los
+contadores de memoria. Las consultas no tienen parámetros para elegir
+un puerto o registro ni vuelven a escanear el bus; no exponen direcciones
+BAR, MMIO, imágenes de configuración ni líneas de interrupción.
+
+## Monitor de procesos de usuario
+
+La copia de PROCESS_LIST se captura bajo el bloqueo del planificador y se
+entrega después de soltarlo. El UID se obtiene del contexto del proceso;
+no se acepta como argumento. Cada fila contiene PID de usuario, ticks
+ejecutados, último CPU, estado y nombre acotado. Ni root obtiene filas
+de otro UID por esta llamada, ni el monitor recibe permisos para
+parar, cambiar prioridad o terminar otros procesos.
+
+SLEEP_TICKS aparta a la tarea del planificador usando el marco de
+interrupción de usuario ya guardado; no hace una espera activa ni
+genera una segunda interrupción. top usa muestras acotadas (hasta 30,
+cada 0,1–1 s) y una concesión explícita de entrada de su terminal para
+permitir salir con q. Al menos dos muestras son necesarias para estimar
+CPU a partir de diferencias de ticks.
+
+## Eco ICMP de usuario
+
+El lanzador concede hasta cuatro inicios al applet ping, no a los ELF
+arbitrarios. Una sola transacción global, mínimo 250 ms entre inicios,
+plazo máximo de un segundo, tamaño fijo, identificador del kernel y
+solo IPv4 unicast. El proceso recoge su propio resultado; al salir se
+libera la sonda. No hay sockets raw, puertos, ARP configurable ni espera
+activa en el manejador de syscalls. El tráfico de respuesta lo atiende
+la ruta habitual de recepción de la NIC.
+
+Traceroute usa el mismo canal de resultado, pero una concesión distinta.
+El planificador fija el primer destino y asigna un TTL de 1 a 8, sin
+aceptar TTL, puertos ni datos de paquete del usuario. El eco normal
+conserva TTL 64 y hasta cuatro intentos.
+
 ## Reloj (UPTIME)
 
 | Operación v1 | EBX, ECX, EDX | Resultado |
 | --- | --- | --- |
-| 24, UPTIME | destino o 0, 8 o 0, 0 | Milisegundos desde el arranque (31 bits). Con destino, copia además los microsegundos como uint64_t; argumentos incoherentes dan -22 y un destino no válido -14. |
+| 36, UPTIME | destino o 0, 8 o 0, 0 | Milisegundos desde el arranque (31 bits). Con destino, copia además los microsegundos como uint64_t; argumentos incoherentes dan -22 y un destino no válido -14. |
 
 No requiere concesión: cualquier programa aislado puede leer el reloj.
 El runtime de kcc-user lo usa para `clock`, `time`, `sleep_ms` y

@@ -31,7 +31,8 @@ def run(iso: Path, cpus: int, mode: str, seed=None) -> None:
                     if mode == "--proc":
                         probe = ("ring3-process: two terminals + monitor cancellation + wait PASS" in log
                                  and "ring3-io: handle ownership + reuse + cleanup + isolated input PASS" in log
-                                 and "ring3-admin: narrow grant, default deny and cancellation PASS" in log)
+                                 and "ring3-admin: narrow grant, default deny and cancellation PASS" in log
+                                 and "ring3-monitor: scoped snapshot and bounded sleep PASS" in log)
                         if os.environ.get("KOS_REQUIRE_SMP_PROBES") == "1":
                             probe = probe and all(marker in log for marker in (
                                 "ring3-paging: PASS",

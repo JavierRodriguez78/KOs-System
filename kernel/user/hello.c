@@ -1,4 +1,6 @@
 #include <kos/user_net.h>
+#include <kos/user_process_monitor.h>
+#include <kos/user_system.h>
 #include <kos/user_syscall.h>
 
 static volatile uint32_t demo_revision = 1; // keep a separate writable PT_LOAD
@@ -166,10 +168,749 @@ static int file_probe(const char* token) {
 }
 #endif
 
+// Stream each argument in syscall-sized pieces without using kernel pointers.
+static int emit(const char* text) {
+    for (uint32_t left = length(text); left;) {
+        const uint32_t n = left < KOS_SC_MAX_WRITE ? left : KOS_SC_MAX_WRITE;
+        if (call(KOS_SC_CONSOLE_WRITE, KOS_SC_STDOUT, (uint32_t)text, n) != (int32_t)n)
+            return 0;
+        text += n;
+        left -= n;
+    }
+    return 1;
+}
+
+static int echo(int argc, char** argv) {
+    int i = 1, newline = 1;
+    for (; i < argc; ++i) {
+        if (eq(argv[i], "--")) { ++i; break; }
+        if (eq(argv[i], "-n")) { newline = 0; continue; }
+        if (eq(argv[i], "-h") || eq(argv[i], "--help"))
+            return emit("Usage: echo [-n] [--] [strings...]\n") ? 0 : 1;
+        break;
+    }
+    for (int first = i; i < argc; ++i)
+        if ((i != first && !emit(" ")) || !emit(argv[i])) return 1;
+    return !newline || emit("\n") ? 0 : 1;
+}
+
+static int pwd(int argc, char** argv) {
+    if (argc > 1 && (eq(argv[1], "-h") || eq(argv[1], "--help")))
+        return emit("Usage: pwd\n") ? 0 : 1;
+    kos_user_process_info_t info;
+    if (call(KOS_SC_PROCESS_INFO, (uint32_t)&info, sizeof(info), 0) != KOS_SC_OK ||
+        info.size != sizeof(info)) return 1;
+    return emit(info.cwd) && emit("\n") ? 0 : 1;
+}
+
+static const char* file_error(int32_t status) {
+    return status == KOS_SC_E_ACCESS ? "access denied: " :
+           status == KOS_SC_E_NOT_FOUND ? "not found: " :
+           status == KOS_SC_E_EXISTS ? "already exists: " :
+           status == KOS_SC_E_IS_DIR ? "is a directory: " :
+           status == KOS_SC_E_TOO_LONG ? "path too long: " :
+           status == KOS_SC_E_ARGUMENT ? "invalid path or request: " :
+           status == KOS_SC_E_UNSUPPORTED ? "filesystem unsupported: " : "I/O failed: ";
+}
+
+static int file_problem(const char* tool, const char* path, int32_t status) {
+    emit(tool); emit(": "); emit(file_error(status)); emit(path); emit("\n");
+    return 1;
+}
+
+static int cat(int argc, char** argv) {
+    static const char usage[] = "Usage: cat [-h] [--] <file> [file...]\n";
+    int i = 1, failed = 0;
+    for (; i < argc && argv[i][0] == '-'; ++i) {
+        if (eq(argv[i], "-h") || eq(argv[i], "--help")) return emit(usage) ? 0 : 1;
+        if (eq(argv[i], "--")) { ++i; break; }
+        emit(usage); return 1;
+    }
+    if (i == argc) { emit(usage); return 1; }
+    for (; i < argc; ++i) {
+        const int32_t h = call(KOS_SC_FILE_OPEN, (uint32_t)argv[i], KOS_SC_OPEN_READ, 0);
+        if (h < 0) { failed |= file_problem("cat", argv[i], h); continue; }
+        unsigned char bytes[KOS_SC_MAX_WRITE], last = 0;
+        int32_t n;
+        while ((n = call(KOS_SC_FILE_READ, h, (uint32_t)bytes, sizeof(bytes))) > 0) {
+            uint32_t len = 0;
+            for (int32_t j = 0; j < n; ++j) {
+                if (bytes[j] != '\r') bytes[len++] = bytes[j]; // Text console: CRLF becomes LF.
+            }
+            if (!len) continue;
+            last = bytes[len - 1];
+            if (call(KOS_SC_CONSOLE_WRITE, KOS_SC_STDOUT, (uint32_t)bytes, len) != (int32_t)len) {
+                n = KOS_SC_E_CAPACITY;
+                break;
+            }
+        }
+        const int32_t closed = call(KOS_SC_FILE_CLOSE, h, 0, 0);
+        if (n < 0 || closed < 0) failed |= file_problem("cat", argv[i], n < 0 ? n : closed);
+        else if (i + 1 < argc && last != '\n' && !emit("\n")) return 1;
+    }
+    return failed;
+}
+
+static int emit_size(uint32_t size) {
+    char text[11];
+    char* pos = text + sizeof(text) - 1;
+    *pos = 0;
+    do { *--pos = '0' + size % 10u; size /= 10u; } while (size);
+    return emit(pos);
+}
+
+static int ls(int argc, char** argv) {
+    static const char usage[] = "Usage: ls [-l] [-a] [--] [directory]\n";
+    int i = 1, all = 0, detailed = 0;
+    for (; i < argc && argv[i][0] == '-'; ++i) {
+        if (eq(argv[i], "-h") || eq(argv[i], "--help")) return emit(usage) ? 0 : 1;
+        if (eq(argv[i], "--")) { ++i; break; }
+        const char* opt = argv[i] + 1;
+        if (!*opt) { emit(usage); return 1; }
+        for (; *opt; ++opt) {
+            if (*opt == 'a') all = 1;
+            else if (*opt == 'l') detailed = 1;
+            else { emit(usage); return 1; }
+        }
+    }
+    if (argc - i > 1) { emit(usage); return 1; }
+    const char* path = i < argc ? argv[i] : ".";
+    const int32_t h = call(KOS_SC_FILE_OPEN, (uint32_t)path, KOS_SC_OPEN_DIRECTORY, 0);
+    if (h < 0) return file_problem("ls", path, h);
+    kos_user_dirent_t e;
+    int32_t n;
+    while ((n = call(KOS_SC_FILE_LIST, h, (uint32_t)&e, sizeof(e))) > 0) {
+        if (!all && ((e.flags & KOS_SC_DIRENT_HIDDEN) || e.name[0] == '.')) continue;
+        const int directory = (e.flags & KOS_SC_DIRENT_DIR) != 0;
+        if ((detailed && (!emit(directory ? "dir  " : "file ") ||
+                           !emit_size(e.size) || !emit(" "))) ||
+            !emit(e.name) || !emit(directory ? "/\n" : "\n")) {
+            n = KOS_SC_E_CAPACITY;
+            break;
+        }
+    }
+    const int32_t closed = call(KOS_SC_FILE_CLOSE, h, 0, 0);
+    return n < 0 || closed < 0 ? file_problem("ls", path, n < 0 ? n : closed) : 0;
+}
+
+static int32_t snapshot(uint32_t selector, void* dst, uint32_t size) {
+    for (unsigned attempt = 0; attempt < 64; ++attempt) {
+        const int32_t status = kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, selector),
+                                                 (uint32_t)dst, size, 0);
+        if (status != KOS_SC_E_AGAIN) return status;
+        kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, KOS_SC_YIELD), 0, 0, 0);
+    }
+    return KOS_SC_E_AGAIN;
+}
+
+static int emit_padded(uint32_t value, uint32_t digits) {
+    char text[5];
+    text[digits] = 0;
+    for (uint32_t i = digits; i > 0; value /= 10u) text[--i] = '0' + value % 10u;
+    return emit(text);
+}
+
+static int date_token(char token, const kos_user_rtc_info_t* t) {
+    switch (token) {
+        case 'Y': return emit_padded(t->year, 4);
+        case 'm': return emit_padded(t->month, 2);
+        case 'd': return emit_padded(t->day, 2);
+        case 'H': return emit_padded(t->hour, 2);
+        case 'M': return emit_padded(t->minute, 2);
+        case 'S': return emit_padded(t->second, 2);
+        case 'F': return date_token('Y', t) && emit("-") && date_token('m', t) &&
+                         emit("-") && date_token('d', t);
+        case 'T': return date_token('H', t) && emit(":") && date_token('M', t) &&
+                         emit(":") && date_token('S', t);
+        case '%': return emit("%");
+        default: {
+            const char literal[] = {'%', token, 0};
+            return emit(literal);
+        }
+    }
+}
+
+static int date_command(int argc, char** argv) {
+    const char* format = "%F %T";
+    for (int i = 1; i < argc; ++i) {
+        if (eq(argv[i], "-h") || eq(argv[i], "--help"))
+            return emit("Usage: date [-u] [+FORMAT]\n"
+                        "Formats: %Y %m %d %H %M %S %F %T %%\n"
+                        "-u is accepted; KOs displays RTC time without timezone conversion.\n") ? 0 : 1;
+        if (eq(argv[i], "-u")) continue;
+        if (argv[i][0] == '+' && i + 1 == argc) { format = argv[i] + 1; break; }
+        emit("date: unsupported option; try date --help\n");
+        return 1;
+    }
+    kos_user_rtc_info_t time;
+    if (snapshot(KOS_SC_RTC_INFO, &time, sizeof(time)) != KOS_SC_OK ||
+        time.size != sizeof(time)) { emit("date: clock unavailable\n"); return 1; }
+    for (uint32_t i = 0; format[i]; ++i) {
+        if (format[i] == '%' && format[i+1]) {
+            if (!date_token(format[++i], &time)) return 1;
+        } else {
+            const char literal[] = {format[i], 0};
+            if (!emit(literal)) return 1;
+        }
+    }
+    return emit("\n") ? 0 : 1;
+}
+
+struct cpu_regs { uint32_t a, b, c, d; };
+
+static int has_cpuid(void) {
+    uint32_t saved, changed;
+    __asm__ volatile ("pushfl; popl %0; movl %0, %1; xorl $0x200000, %1;"
+                      "pushl %1; popfl; pushfl; popl %1; pushl %0; popfl"
+                      : "=&r"(saved), "=&r"(changed) :: "cc", "memory");
+    return ((saved ^ changed) & 0x200000u) != 0;
+}
+
+static struct cpu_regs cpuid(uint32_t leaf, uint32_t subleaf) {
+    struct cpu_regs r;
+    __asm__ volatile ("cpuid" : "=a"(r.a), "=b"(r.b), "=c"(r.c), "=d"(r.d)
+                      : "a"(leaf), "c"(subleaf));
+    return r;
+}
+
+static void word_text(char* dest, uint32_t word) {
+    for (unsigned i = 0; i < 4; ++i) dest[i] = (char)(word >> (8u*i));
+}
+
+static int print_cpu(const kos_user_hardware_info_t* hw) {
+    if (!emit("Execution ABI: i386\nCPUs online: ") || !emit_size(hw->online_cpus) ||
+        !emit("\n")) return 0;
+    if (!has_cpuid()) return emit("CPU identification unavailable\n");
+    const struct cpu_regs base = cpuid(0, 0);
+    char vendor[13];
+    word_text(vendor, base.b); word_text(vendor+4, base.d); word_text(vendor+8, base.c);
+    vendor[12] = 0;
+    if (!emit("CPU vendor: ") || !emit(vendor) || !emit("\n")) return 0;
+    const struct cpu_regs extended = cpuid(0x80000000u, 0);
+    if (extended.a >= 0x80000004u) {
+        char brand[49];
+        for (unsigned i = 0; i < 3; ++i) {
+            const struct cpu_regs row = cpuid(0x80000002u + i, 0);
+            char* p = brand + 16*i;
+            word_text(p, row.a); word_text(p+4, row.b);
+            word_text(p+8, row.c); word_text(p+12, row.d);
+        }
+        brand[48] = 0;
+        const char* text = brand;
+        while (*text == ' ') ++text;
+        if (*text && (!emit("CPU model name: ") || !emit(text) || !emit("\n"))) return 0;
+    }
+    if (base.a < 1u) return 1;
+    const struct cpu_regs r = cpuid(1, 0);
+    const uint32_t base_family = (r.a >> 8) & 15u;
+    const uint32_t family = base_family + (base_family == 15u ? (r.a >> 20) & 255u : 0u);
+    const uint32_t model = ((r.a >> 4) & 15u) +
+                           ((base_family == 6u || base_family == 15u) ? ((r.a >> 12) & 240u) : 0u);
+    if (!emit("CPU family: ") || !emit_size(family) || !emit(" model: ") ||
+        !emit_size(model) || !emit(" stepping: ") || !emit_size(r.a & 15u) || !emit("\n"))
+        return 0;
+    if (!emit("CPUID features:")) return 0;
+    if ((r.d & (1u << 25)) && !emit(" sse")) return 0;
+    if ((r.d & (1u << 26)) && !emit(" sse2")) return 0;
+    if ((r.c & (1u << 0)) && !emit(" sse3")) return 0;
+    if ((r.c & (1u << 9)) && !emit(" ssse3")) return 0;
+    if ((r.c & (1u << 19)) && !emit(" sse4.1")) return 0;
+    if ((r.c & (1u << 20)) && !emit(" sse4.2")) return 0;
+    return emit("\n");
+}
+
+static int out_hex(uint32_t value, uint32_t digits) {
+    const char* hex = "0123456789abcdef";
+    char text[5];
+    text[digits] = 0;
+    while (digits > 0) { text[--digits] = hex[value & 15u]; value >>= 4; }
+    return emit(text);
+}
+
+static const char* pci_category(uint8_t cls) {
+    switch (cls) {
+        case 0x01: return "storage";
+        case 0x02: return "network";
+        case 0x03: return "display";
+        case 0x04: return "multimedia";
+        case 0x06: return "bridge";
+        case 0x0C: return "serial/USB";
+        default:   return "other";
+    }
+}
+
+static int hardware_command(int argc, char** argv, int list_devices) {
+    if (argc != 1) {
+        const int help = argc == 2 && (eq(argv[1], "-h") || eq(argv[1], "--help"));
+        const char* usage = eq(argv[0], "hardware_info_app") ? "Usage: hardware_info_app [-h]\n" :
+                            list_devices ? "Usage: lshw [-h]\n" : "Usage: lscpu [-h]\n";
+        return emit(usage) && help ? 0 : 1;
+    }
+    kos_user_hardware_info_t hw;
+    if (snapshot(KOS_SC_HARDWARE_INFO, &hw, sizeof(hw)) != KOS_SC_OK ||
+        hw.size != sizeof(hw) || !hw.online_cpus || hw.pci_count > KOS_USER_PCI_LIMIT) {
+        emit("hardware information unavailable\n");
+        return 1;
+    }
+    if (!print_cpu(&hw)) return 1;
+    if (!list_devices) return 0;
+
+    kos_user_memory_info_t mem;
+    if (snapshot(KOS_SC_MEMORY_INFO, &mem, sizeof(mem)) != KOS_SC_OK ||
+        mem.size != sizeof(mem) || mem.page_bytes != 4096) {
+        if (!emit("Physical memory: unavailable\n")) return 1;
+    } else if (!emit("Physical memory: ") || !emit_size(mem.total_frames * 4u) || !emit(" KiB\n")) {
+        return 1;
+    }
+    if (!emit("PCI boot inventory: ") || !emit_size(hw.pci_count) || !emit("\n")) return 1;
+    for (uint32_t i = 0; i < hw.pci_count; ++i) {
+        kos_user_pci_entry_t e;
+        const int32_t code = kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, KOS_SC_PCI_ENTRY),
+                                              (uint32_t)&e, sizeof(e), i);
+        if (code != KOS_SC_OK || e.size != sizeof(e)) {
+            emit("PCI inventory entry unavailable\n");
+            return 1;
+        }
+        if (!out_hex(e.bus, 2) || !emit(":") || !out_hex(e.slot, 2) || !emit(".") ||
+            !out_hex(e.function, 1) || !emit(" ") || !out_hex(e.vendor, 4) || !emit(":") ||
+            !out_hex(e.device, 4) || !emit(" class ") || !out_hex(e.class_id, 2) ||
+            !emit("/") || !out_hex(e.subclass, 2) || !emit(" ") ||
+            !emit(pci_category(e.class_id)) || !emit("\n")) return 1;
+    }
+    if ((hw.flags & KOS_USER_PCI_TRUNCATED) && !emit("[PCI inventory limit reached]\n")) return 1;
+    return 0;
+}
+
+static int free_command(int argc, char** argv) {
+    if (argc != 1) {
+        if (argc == 2 && (eq(argv[1], "-h") || eq(argv[1], "--help")))
+            return emit("Usage: free\n"
+                        "Shows physical memory and kernel heap totals without addresses.\n") ? 0 : 1;
+        emit("free: unsupported option; try free --help\n");
+        return 1;
+    }
+    kos_user_memory_info_t mem;
+    if (snapshot(KOS_SC_MEMORY_INFO, &mem, sizeof(mem)) != KOS_SC_OK ||
+        mem.size != sizeof(mem) || mem.page_bytes != 4096 ||
+        mem.free_frames > mem.total_frames || mem.heap_used > mem.heap_bytes) {
+        emit("free: memory information unavailable\n");
+        return 1;
+    }
+    const uint32_t used = mem.total_frames - mem.free_frames;
+    // Convert page counts at KiB granularity (fits uint32_t on i386,
+    // including the 4 GiB limit). No 32-bit multiplication by 4096.
+    return emit("Physical memory (KiB):\nMem: ") && emit_size(mem.total_frames * 4u) &&
+           emit(" total, ") && emit_size(used * 4u) && emit(" used, ") &&
+           emit_size(mem.free_frames * 4u) && emit(" free\n") &&
+           emit("Physical frames: ") && emit_size(mem.total_frames) &&
+           emit(" total, ") && emit_size(used) && emit(" used, ") &&
+           emit_size(mem.free_frames) && emit(" free (4 KiB each)\n") &&
+           emit("Kernel heap (bytes):\nHeap: ") && emit_size(mem.heap_bytes) &&
+           emit(" mapped, ") && emit_size(mem.heap_used) && emit(" used\n") ? 0 : 1;
+}
+
+static const char* monitor_state(uint8_t state) {
+    switch (state) {
+        case KOS_USER_PROC_READY: return "ready";
+        case KOS_USER_PROC_RUNNING: return "running";
+        case KOS_USER_PROC_STOPPED: return "stopped";
+        default: return "waiting";
+    }
+}
+
+static uint32_t bounded_number(const char* text, uint32_t max) {
+    uint32_t value = 0;
+    for (; *text; ++text) {
+        if (*text < '0' || *text > '9') return 0;
+        value = value * 10u + (uint32_t)(*text - '0');
+        if (value > max) return 0;
+    }
+    return value;
+}
+
+static uint32_t monitor_cpu(const kos_user_monitor_info_t* old,
+                            const kos_user_monitor_info_t* next, uint32_t i) {
+    const uint32_t elapsed = next->tick - old->tick;
+    if (!elapsed) return 101; // no comparable sample
+    for (uint32_t j = 0; j < old->count; ++j) {
+        if (old->rows[j].pid != next->rows[i].pid) continue;
+        const uint32_t used = next->rows[i].runtime_ticks - old->rows[j].runtime_ticks;
+        if (used >= elapsed) return 100;
+        // The print loop requests intervals of at most a second. Avoid a
+        // 32-bit overflow even if the terminal was held up much longer.
+        if (elapsed > 0x00FFFFFFu) return used / (elapsed / 100u);
+        return (used * 100u) / elapsed;
+    }
+    return 101;
+}
+
+static int monitor_sample(uint32_t n, const kos_user_monitor_info_t* previous,
+                          const kos_user_monitor_info_t* info) {
+    uint8_t order[KOS_USER_MONITOR_ROWS];
+    uint32_t cpu[KOS_USER_MONITOR_ROWS];
+    for (uint32_t i = 0; i < info->count; ++i) {
+        cpu[i] = monitor_cpu(previous, info, i);
+        uint32_t j = i;
+        const uint32_t rank = cpu[i] <= 100 ? 1 + cpu[i] : 0;
+        for (; j > 0; --j) {
+            const uint32_t prior = cpu[order[j-1]];
+            if (rank <= (prior <= 100 ? 1 + prior : 0)) break;
+            order[j] = order[j-1];
+        }
+        order[j] = (uint8_t)i;
+    }
+    if (!emit("Own Ring 3 processes | sample ") || !emit_size(n) ||
+        !emit("\nPID          CPU%   CPU  STATE    COMMAND\n")) return 0;
+    for (uint32_t j = 0; j < info->count; ++j) {
+        const uint32_t i = order[j];
+        const kos_user_monitor_row_t* row = &info->rows[i];
+        if (!emit_size(row->pid) || !emit("   ") ||
+            !(cpu[i] == 101 ? emit("--") : emit_size(cpu[i])) ||
+            !emit("      ") || !emit_size(row->cpu) || !emit("    ") ||
+            !emit(monitor_state(row->state)) || !emit("    ") ||
+            !emit(row->name) || !emit("\n")) return 0;
+    }
+    return 1;
+}
+
+// Output stays scoped to the
+// calling terminal and its scrollback. Stop after a bounded sample count.
+static int top_command(int argc, char** argv) {
+    static const char help[] = "Usage: top [-n samples] [-d tenths]\n"
+                               "Up to 30 samples, interval 1-10 tenths; q quits.\n"
+                               "Read-only view of your Ring 3 processes.\n";
+    uint32_t repeats = 10, tenths = 10;
+    for (int i = 1; i < argc; ++i) {
+        if (eq(argv[i], "-h") || eq(argv[i], "--help")) return emit(help) ? 0 : 1;
+        if (i + 1 < argc && eq(argv[i], "-n")) {
+            repeats = bounded_number(argv[++i], 30);
+            if (repeats) continue;
+        } else if (i + 1 < argc && eq(argv[i], "-d")) {
+            tenths = bounded_number(argv[++i], 10);
+            if (tenths) continue;
+        }
+        emit(help); return 1;
+    }
+    kos_user_monitor_info_t buffers[2];
+    buffers[0].count = buffers[0].tick = 0;
+    kos_user_monitor_info_t* previous = &buffers[0];
+    kos_user_monitor_info_t* next = &buffers[1];
+    if (repeats > 1 && !emit("Read-only monitor; press q to stop.\n")) return 1;
+    for (uint32_t n = 1; n <= repeats; ++n) {
+        if (snapshot(KOS_SC_PROCESS_LIST, next, sizeof(*next)) != KOS_SC_OK ||
+            next->size != sizeof(*next) || next->count > KOS_USER_MONITOR_ROWS) {
+            emit("top: process snapshot unavailable\n"); return 1;
+        }
+        if (!monitor_sample(n, previous, next)) return 1;
+        kos_user_monitor_info_t* swap = previous; previous = next; next = swap;
+        if (n == repeats) break;
+        for (uint32_t chunk = 0; chunk < tenths; ++chunk) {
+            const int32_t key = kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, KOS_SC_CONSOLE_READ),
+                                                  KOS_SC_STDIN, 0, 0);
+            if (key == 'q' || key == 'Q') return emit("top: stopped\n") ? 0 : 1;
+            const int32_t sleep = kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, KOS_SC_SLEEP_TICKS),
+                                                    KOS_USER_MONITOR_HZ / 10u, 0, 0);
+            if (sleep != KOS_SC_OK) {
+                emit("top: monitor sleep unavailable\n");
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+static int mkdir_command(int argc, char** argv) {
+    static const char usage[] = "Usage: mkdir [-p] [--] <directory> [directory...]\n";
+    int i = 1, failed = 0;
+    uint32_t flags = 0;
+    for (; i < argc && argv[i][0] == '-'; ++i) {
+        if (eq(argv[i], "-h") || eq(argv[i], "--help")) return emit(usage) ? 0 : 1;
+        if (eq(argv[i], "--")) { ++i; break; }
+        if (eq(argv[i], "-p")) flags = KOS_SC_MKDIR_PARENTS;
+        else { emit(usage); return 1; }
+    }
+    if (i == argc) { emit(usage); return 1; }
+    for (; i < argc; ++i) {
+        const int32_t n = call(KOS_SC_FILE_MKDIR, (uint32_t)argv[i], flags, 0);
+        if (n != KOS_SC_OK) failed |= file_problem("mkdir", argv[i], n);
+    }
+    return failed;
+}
+
+// Each recursive level uses a directory handle, so reserve at most the
+// number of slots the ABI guarantees. Also cap file-system work per command.
+enum { TREE_DEPTH_MAX = KOS_SC_HANDLE_LIMIT, TREE_ENTRIES_MAX = 512 };
+struct tree_stats {
+    uint32_t dirs, files, visited, depth_limit;
+    int all, truncated, failed;
+};
+
+static void tree_walk(const char* path, uint32_t depth, struct tree_stats* stats) {
+    const int32_t h = call(KOS_SC_FILE_OPEN, (uint32_t)path, KOS_SC_OPEN_DIRECTORY, 0);
+    if (h < 0) { stats->failed |= file_problem("tree", path, h); return; }
+    int32_t n = 0;
+    kos_user_dirent_t e;
+    if (depth == 0 && (!emit(path) || !emit("\n"))) n = KOS_SC_E_CAPACITY;
+    while (n >= 0 && stats->visited < TREE_ENTRIES_MAX &&
+           (n = call(KOS_SC_FILE_LIST, h, (uint32_t)&e, sizeof(e))) > 0) {
+        ++stats->visited;
+        if (!stats->all && ((e.flags & KOS_SC_DIRENT_HIDDEN) || e.name[0] == '.')) continue;
+        int printed = 1;
+        for (uint32_t i = 0; i < depth && printed; ++i) printed = emit("|   ");
+        const int directory = (e.flags & KOS_SC_DIRENT_DIR) != 0;
+        if (!printed || !emit("|-- ") || !emit(e.name) || !emit(directory ? "/\n" : "\n")) {
+            n = KOS_SC_E_CAPACITY; break;
+        }
+        if (!directory) { ++stats->files; continue; }
+        ++stats->dirs;
+        if (depth + 1 >= stats->depth_limit) {
+            stats->truncated = 1;
+            continue;
+        }
+        char child[KOS_SC_PATH_CAPACITY];
+        const uint32_t parent = length(path), base = length(e.name);
+        const uint32_t sep = path[parent - 1] != '/';
+        if (parent + sep + base >= sizeof(child)) {
+            stats->failed |= file_problem("tree", e.name, KOS_SC_E_TOO_LONG);
+            continue;
+        }
+        for (uint32_t k = 0; k < parent; ++k) child[k] = path[k];
+        if (sep) child[parent] = '/';
+        for (uint32_t k = 0; k <= base; ++k) child[parent + sep + k] = e.name[k];
+        tree_walk(child, depth + 1, stats);
+        if (stats->failed) break;
+    }
+    if (stats->visited >= TREE_ENTRIES_MAX) stats->truncated = 1;
+    const int32_t closed = call(KOS_SC_FILE_CLOSE, h, 0, 0);
+    if (n < 0 || closed < 0) stats->failed |= file_problem("tree", path, n < 0 ? n : closed);
+}
+
+static int tree_command(int argc, char** argv) {
+    static const char usage[] = "Usage: tree [-a] [-L depth] [--] [directory]\n";
+    struct tree_stats stats = {.depth_limit = TREE_DEPTH_MAX};
+    int i = 1;
+    for (; i < argc && argv[i][0] == '-'; ++i) {
+        if (eq(argv[i], "-h") || eq(argv[i], "--help")) return emit(usage) ? 0 : 1;
+        if (eq(argv[i], "--")) { ++i; break; }
+        if (eq(argv[i], "-a")) { stats.all = 1; continue; }
+        if ((eq(argv[i], "-L") || eq(argv[i], "-d")) && i + 1 < argc) {
+            const char* number = argv[++i];
+            if (number[0] >= '1' && number[0] <= '0' + TREE_DEPTH_MAX && !number[1]) {
+                stats.depth_limit = (uint32_t)(number[0] - '0'); continue;
+            }
+        }
+        emit(usage); return 1;
+    }
+    if (argc - i > 1 || (i < argc && !*argv[i])) { emit(usage); return 1; }
+    tree_walk(i < argc ? argv[i] : ".", 0, &stats);
+    if (stats.failed) return 1;
+    if (stats.truncated && !emit("[tree: depth or entry limit reached]\n")) return 1;
+    return emit_size(stats.dirs) && emit(" directories, ") &&
+           emit_size(stats.files) && emit(" files\n") ? 0 : 1;
+}
+
+static int mv_command(int argc, char** argv) {
+    static const char usage[] = "Usage: mv [--] <source> <destination>\n";
+    int i = 1;
+    if (i < argc && (eq(argv[i], "-h") || eq(argv[i], "--help")))
+        return emit(usage) ? 0 : 1;
+    if (i < argc && eq(argv[i], "--")) ++i;
+    else if (i < argc && argv[i][0] == '-') { emit(usage); return 1; }
+    if (argc - i != 2) { emit(usage); return 1; }
+    const int32_t result = call(KOS_SC_FILE_RENAME, (uint32_t)argv[i], (uint32_t)argv[i+1], 0);
+    if (result != KOS_SC_OK) {
+        emit("mv: "); emit(file_error(result));
+        emit(argv[i]); emit(" -> "); emit(argv[i+1]); emit("\n");
+        return 1;
+    }
+    return 0;
+}
+
+static int rm_command(int argc, char** argv) {
+    static const char usage[] = "Usage: rm [--] <file> [file...]; no recursive deletion\n";
+    int i = 1, failed = 0;
+    if (i < argc && (eq(argv[i], "-h") || eq(argv[i], "--help")))
+        return emit(usage) ? 0 : 1;
+    if (i < argc && eq(argv[i], "--")) ++i;
+    else if (i < argc && argv[i][0] == '-') { emit(usage); return 1; }
+    if (argc == i) { emit(usage); return 1; }
+    for (; i < argc; ++i) {
+        const int32_t result = call(KOS_SC_FILE_REMOVE, (uint32_t)argv[i], 0, 0);
+        if (result != KOS_SC_OK) failed |= file_problem("rm", argv[i], result);
+    }
+    return failed;
+}
+
+static int parse_ipv4(const char* s, uint32_t* ip) {
+    uint32_t addr = 0;
+    for (unsigned part = 0; part < 4; ++part) {
+        uint32_t n = 0, digits = 0;
+        while (*s >= '0' && *s <= '9') {
+            n = n * 10u + (uint32_t)(*s++ - '0');
+            if (++digits > 3 || n > 255) return 0;
+        }
+        if (!digits || *s != (part == 3 ? '\0' : '.')) return 0;
+        addr = (addr << 8) | n;
+        if (part != 3) ++s;
+    }
+    *ip = addr;
+    return 1;
+}
+
+static int ping_stopped(void) {
+    for (unsigned i = 0; i < 8; ++i) {
+        const int32_t key = kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, KOS_SC_CONSOLE_READ),
+                                               KOS_SC_STDIN, 0, 0);
+        if (key < 0) break;
+        if (key == 'q' || key == 'Q' || key == 3) return 1;
+    }
+    return 0;
+}
+
+static int ping_sleep(uint32_t ticks) {
+    for (unsigned i = 0; i < 8; ++i) {
+        const int32_t status = kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, KOS_SC_SLEEP_TICKS),
+                                                 ticks, 0, 0);
+        if (status != KOS_SC_E_AGAIN) return status == KOS_SC_OK;
+        kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, KOS_SC_YIELD), 0, 0, 0);
+    }
+    return 0;
+}
+
+static int ping_command(int argc, char** argv) {
+    const char* usage = "Usage: ping [-c 1..4] IPv4\nNumeric IPv4 only; press q to stop.\n";
+    if (argc == 2 && (eq(argv[1], "-h") || eq(argv[1], "--help"))) return emit(usage) ? 0 : 1;
+    unsigned count = KOS_USER_PING_MAX;
+    uint32_t dst = 0;
+    if (argc == 4 && eq(argv[1], "-c") && argv[2][0] >= '1' &&
+        argv[2][0] <= '0' + (int)KOS_USER_PING_MAX && argv[2][1] == '\0') count = argv[2][0] - '0';
+    else if (argc != 2) { emit(usage); return 1; }
+    if (!parse_ipv4(argv[argc - 1], &dst)) { emit(usage); return 1; }
+    if (!show_ip("PING (Ring 3) ", dst)) return 1;
+
+    unsigned sent = 0, received = 0;
+    while (sent < count && !ping_stopped()) {
+        const int32_t begin = kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, KOS_SC_PING_START),
+                                               dst, 0, 0);
+        if (begin != KOS_SC_OK) {
+            if (begin == KOS_SC_E_AGAIN) emit("ping: busy; retry shortly\n");
+            else if (begin == KOS_SC_E_ARGUMENT) emit("ping: invalid unicast destination\n");
+            else if (begin == KOS_SC_E_UNAVAILABLE) emit("ping: network unavailable\n");
+            else emit("ping: echo unavailable\n");
+            return 1;
+        }
+        ++sent;
+        kos_ping_result_t result;
+        int32_t status = KOS_SC_E_AGAIN;
+        for (unsigned poll = 0; poll < 110 && status == KOS_SC_E_AGAIN; ++poll) {
+            if (ping_stopped()) goto done;
+            status = kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, KOS_SC_PING_POLL),
+                                       (uint32_t)&result, KOS_USER_PING_BYTES, 0);
+            if (status == KOS_SC_E_AGAIN && !ping_sleep(1)) break;
+        }
+        if (status != KOS_SC_OK) { emit("ping: echo unavailable\n"); return 1; }
+        if (result.status == KOS_PING_REPLY) {
+            ++received;
+            if (!show_ip("Reply from ", result.from_ip) || !emit("RTT: ") ||
+                !emit_size(result.rtt_us) || !emit(" us\n")) return 1;
+        } else if (result.status == KOS_PING_TIMEOUT) {
+            if (!emit("Request timed out\n")) return 1;
+        } else if (result.status == KOS_PING_TTL_EXCEEDED || result.status == KOS_PING_UNREACHABLE) {
+            if (!emit("Destination unreachable\n")) return 1;
+        } else { emit("ping: could not send echo\n"); return 1; }
+
+        if (sent < count && !ping_sleep(32)) return 1;
+    }
+done:
+    if (!emit_size(sent) || !emit(" probes, ") || !emit_size(received) ||
+        !emit(" replies\n")) return 1;
+    return received ? 0 : 1;
+}
+
+static int traceroute_command(int argc, char** argv) {
+    const char* usage = "Usage: traceroute [-m 1..8] IPv4\nNumeric IPv4; one ICMP echo per hop; q stops.\n";
+    if (argc == 2 && (eq(argv[1], "-h") || eq(argv[1], "--help"))) return emit(usage) ? 0 : 1;
+    unsigned hops = KOS_USER_TRACE_MAX;
+    uint32_t dst = 0;
+    if (argc == 4 && eq(argv[1], "-m") && argv[2][0] >= '1' &&
+        argv[2][0] <= '0' + (int)KOS_USER_TRACE_MAX && argv[2][1] == '\0') hops = argv[2][0] - '0';
+    else if (argc != 2) { emit(usage); return 1; }
+    if (!parse_ipv4(argv[argc - 1], &dst)) { emit(usage); return 1; }
+    if (!show_ip("traceroute (Ring 3) to ", dst)) return 1;
+
+    for (unsigned hop = 1; hop <= hops; ++hop) {
+        if (ping_stopped()) break;
+        const int32_t begin = kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, KOS_SC_TRACE_START),
+                                               dst, 0, 0);
+        if (begin != KOS_SC_OK) {
+            if (begin == KOS_SC_E_AGAIN) emit("traceroute: busy; retry shortly\n");
+            else if (begin == KOS_SC_E_ARGUMENT) emit("traceroute: invalid unicast destination\n");
+            else if (begin == KOS_SC_E_UNAVAILABLE) emit("traceroute: network unavailable\n");
+            else emit("traceroute: echo unavailable\n");
+            return 1;
+        }
+        kos_ping_result_t result;
+        int32_t status = KOS_SC_E_AGAIN;
+        for (unsigned poll = 0; poll < 110 && status == KOS_SC_E_AGAIN; ++poll) {
+            if (ping_stopped()) { emit("traceroute: stopped\n"); return 1; }
+            status = kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, KOS_SC_PING_POLL),
+                                       (uint32_t)&result, KOS_USER_PING_BYTES, 0);
+            if (status == KOS_SC_E_AGAIN && !ping_sleep(1)) break;
+        }
+        if (status != KOS_SC_OK || !emit_size(hop) || !emit("  ")) {
+            emit("traceroute: echo unavailable\n");
+            return 1;
+        }
+        if (result.status == KOS_PING_TIMEOUT) {
+            if (!emit("* (timeout)\n")) return 1;
+        } else if (result.status == KOS_PING_UNREACHABLE) {
+            if (result.from_ip && !show_ip("Unreachable from ", result.from_ip)) return 1;
+            emit("Destination unreachable\n");
+            return 1;
+        } else if (result.status == KOS_PING_REPLY || result.status == KOS_PING_TTL_EXCEEDED) {
+            if (!show_ip(result.status == KOS_PING_REPLY ? "Reached " : "Hop ", result.from_ip) ||
+                !emit("RTT: ") || !emit_size(result.rtt_us) || !emit(" us\n")) return 1;
+            if (result.status == KOS_PING_REPLY) return 0;
+        } else { emit("traceroute: could not send echo\n"); return 1; }
+        if (hop < hops && !ping_sleep(32)) return 1;
+    }
+    emit("traceroute: destination not reached\n");
+    return 1;
+}
+
+int kos_user_memtest(int argc, char** argv);
+int kos_user_fputest(int argc, char** argv);
+int kos_user_smpbench_worker(int argc, char** argv);
+
 int main(int argc, char** argv) {
     uint16_t cs;
     __asm__ volatile ("movw %%cs, %0" : "=r"(cs));
     if ((cs & 3) != 3 || demo_revision != 1) return 1;
+    if (argc > 0 && (eq(argv[0], "top") || eq(argv[0], "process_monitor_app")))
+        return top_command(argc, argv);
+    if (argc > 0 && eq(argv[0], "lscpu")) return hardware_command(argc, argv, 0);
+    if (argc > 0 && (eq(argv[0], "lshw") || eq(argv[0], "hardware_info_app")))
+        return hardware_command(argc, argv, 1);
+    if (argc > 0 && eq(argv[0], "ping")) return ping_command(argc, argv);
+    if (argc > 0 && eq(argv[0], "traceroute")) return traceroute_command(argc, argv);
+    if (argc > 0 && eq(argv[0], "date")) return date_command(argc, argv);
+    if (argc > 0 && eq(argv[0], "smpbench-worker")) return kos_user_smpbench_worker(argc, argv);
+    if (argc > 0 && eq(argv[0], "fputest")) return kos_user_fputest(argc, argv);
+    if (argc > 0 && eq(argv[0], "memtest")) return kos_user_memtest(argc, argv);
+    if (argc > 0 && eq(argv[0], "free")) return free_command(argc, argv);
+    if (argc > 0 && eq(argv[0], "echo")) return echo(argc, argv);
+    if (argc > 0 && eq(argv[0], "pwd")) return pwd(argc, argv);
+    if (argc > 0 && eq(argv[0], "cat")) return cat(argc, argv);
+    if (argc > 0 && eq(argv[0], "tree")) return tree_command(argc, argv);
+    if (argc > 0 && eq(argv[0], "mkdir")) return mkdir_command(argc, argv);
+    if (argc > 0 && eq(argv[0], "mv")) return mv_command(argc, argv);
+    if (argc > 0 && eq(argv[0], "rm")) return rm_command(argc, argv);
+    if (argc > 0 && (eq(argv[0], "ls") || eq(argv[0], "dir"))) return ls(argc, argv);
+    if (argc > 0 && eq(argv[0], "ifconfig")) {
+        if (argc == 1) return ifconfig();
+        emit("ifconfig: Ring 3 supports read-only diagnostics\n");
+        return 1;
+    }
     if (argc > 1) {
         if (eq(argv[1], "ifconfig")) {
             if (argc == 2) return ifconfig();
@@ -177,6 +918,32 @@ int main(int argc, char** argv) {
             return 1;
         }
 #ifdef KOS_RING3_PROCESS_TEST
+        if (eq(argv[1], "probe-monitor") && argc == 4 && length(argv[2]) == 8) {
+            uint32_t target = 0;
+            for (unsigned i = 0; i < 8; ++i) {
+                const char ch = argv[2][i];
+                target = (target << 4) | (uint32_t)(ch <= '9' ? ch-'0' : ch-'a'+10);
+            }
+            kos_user_monitor_info_t info;
+            kos_user_process_info_t me;
+            if (snapshot(KOS_SC_PROCESS_INFO, &me, sizeof(me)) != KOS_SC_OK ||
+                snapshot(KOS_SC_PROCESS_LIST, &info, sizeof(info)) != KOS_SC_OK ||
+                info.count > KOS_USER_MONITOR_ROWS || info.size != sizeof(info)) return 101;
+            int self = 0, peer = 0;
+            for (uint32_t i = 0; i < info.count; ++i) {
+                if (!(info.rows[i].pid & 0x80000000u)) return 102;
+                self |= info.rows[i].pid == me.pid;
+                peer |= info.rows[i].pid == target;
+            }
+            if (!self || peer != eq(argv[3], "own")) return 103;
+            const uint32_t before = info.tick;
+            if (call(KOS_SC_SLEEP_TICKS, 0, 0, 0) != KOS_SC_E_ARGUMENT ||
+                call(KOS_SC_SLEEP_TICKS, KOS_USER_SLEEP_MAX + 1, 0, 0) != KOS_SC_E_ARGUMENT ||
+                call(KOS_SC_SLEEP_TICKS, 4, 0, 0) != KOS_SC_OK ||
+                snapshot(KOS_SC_PROCESS_LIST, &info, sizeof(info)) != KOS_SC_OK ||
+                info.tick - before < 4u) return 104;
+            return 0;
+        }
         if (eq(argv[1], "probe-cancel") && argc == 4 && length(argv[2]) == 8)
             return proc_probe(argv[2], eq(argv[3], "allow"));
         if (eq(argv[1], "probe-hold")) {

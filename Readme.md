@@ -39,8 +39,20 @@ shell commands, desktop entries, compilation projects and file
 extensions cannot switch the boot mode. Ring 0 compatibility is **not
 an isolation boundary**; never use it for untrusted binaries.
 
-See [the Ring 3 design](kernel/docs/ring3.md) and
-[the syscall ABI](kernel/docs/user_syscall_abi.md).
+In protected mode, the bundled `echo`, `pwd`, read-only `ifconfig`,
+`ls` / `dir`, `cat`, `tree`, `mkdir`, `mv` and `rm` commands run in Ring 3.
+They can read the examples and the signed-in user's private directory;
+write operations are limited to that private area. `mv` never overwrites
+and `rm` does not delete directories. Invoking their old `.elf` files
+is still blocked.
+
+The protected shell also runs date and free in Ring 3, using read-only
+clock and memory snapshots. The desktop Clock entry uses the same date
+applet; it does not run the old ELF in protected mode.
+
+See [the Ring 3 design](kernel/docs/ring3.md),
+[the syscall ABI](kernel/docs/user_syscall_abi.md) and
+[the remaining application migrations](kernel/docs/ring3-app-migration.md).
 
 
 ## Table of contents

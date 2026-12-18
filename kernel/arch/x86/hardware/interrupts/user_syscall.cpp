@@ -2,6 +2,11 @@
 #include <arch/x86/hardware/interrupts/interrupt_frame.hpp>
 #include <kos/user_syscall.h>
 #include <kos/user_net.h>
+#include <kos/user_system.h>
+#include <arch/x86/hardware/rtc/rtc.hpp>
+#include <arch/x86/hardware/pci/peripheral_component_intercontroller.hpp>
+#include <memory/heap.hpp>
+#include <memory/pmm.hpp>
 #include <net/netstack.hpp>
 #include <memory/uaccess.hpp>
 #include <lib/user_file_io.hpp>
@@ -22,6 +27,7 @@ namespace {
         switch (scheduler.AppendUserConsole(text, count)) {
             case process::UserConsoleResult::Ok: return static_cast<int32_t>(count);
             case process::UserConsoleResult::Full: return KOS_SC_E_CAPACITY;
+            case process::UserConsoleResult::Again: return KOS_SC_E_AGAIN;
             default: return KOS_SC_E_HANDLE;
         }
     }
@@ -71,7 +77,8 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
                 result = kos::lib::PublishUserBuild(frame.ebx, frame.ecx, frame.edx);
                 break;
             case KOS_SC_FILE_OPEN: case KOS_SC_FILE_READ: case KOS_SC_FILE_WRITE:
-            case KOS_SC_FILE_CLOSE: case KOS_SC_FILE_LIST:
+            case KOS_SC_FILE_CLOSE: case KOS_SC_FILE_LIST: case KOS_SC_FILE_MKDIR:
+            case KOS_SC_FILE_RENAME: case KOS_SC_FILE_REMOVE:
                 result = kos::lib::DispatchUserFileIo(op, frame.ebx, frame.ecx, frame.edx);
                 break;
             case KOS_SC_GFX_OPEN: case KOS_SC_GFX_PRESENT: case KOS_SC_GFX_EVENT: case KOS_SC_GFX_CLOSE:
@@ -79,6 +86,31 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
             case KOS_SC_MEDIA_FEATURES:
                 result = kos::lib::DispatchUserMedia(op, frame.ebx, frame.ecx, frame.edx);
                 break;
+            case KOS_SC_PING_START:
+            case KOS_SC_TRACE_START:
+            case KOS_SC_PING_POLL: {
+                const bool start = op != KOS_SC_PING_POLL;
+                const bool trace = op == KOS_SC_TRACE_START;
+                if (frame.edx || frame.ecx != (start ? 0u : KOS_USER_PING_BYTES)) {
+                    result = KOS_SC_E_ARGUMENT;
+                    break;
+                }
+                if (smp::CurrentCpu() != 0) { result = KOS_SC_E_UNSUPPORTED; break; }
+                if (!start && uaccess::CheckWritable(frame.ebx, KOS_USER_PING_BYTES) != uaccess::Result::Ok) {
+                    result = KOS_SC_E_ADDRESS;
+                    break;
+                }
+                uint8_t ttl = 0;
+                const auto owner = scheduler->ClaimUserEcho(start, trace, frame.ebx, ttl);
+                if (!owner) { result = KOS_SC_E_ACCESS; break; }
+                if (start) { result = kos::net::stack::StartUserPing(owner, frame.ebx, ttl, scheduler->GetCurrentTick()); break; }
+                kos_ping_result_t out{};
+                result = kos::net::stack::PollUserPing(owner, scheduler->GetCurrentTick(), out);
+                if (result == KOS_SC_OK &&
+                    uaccess::CopyToUser(frame.ebx, &out, sizeof(out), sizeof(out)) != uaccess::Result::Ok)
+                    result = KOS_SC_E_ADDRESS;
+                break;
+            }
             case KOS_SC_NET_INFO: {
                 if (frame.ecx != sizeof(kos_user_net_info_t) || frame.edx) {
                     result = KOS_SC_E_ARGUMENT;
@@ -116,6 +148,83 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
                 result = static_cast<int32_t>(static_cast<uint32_t>(us / 1000u) & 0x7FFFFFFFu);
                 if (frame.ebx && uaccess::CopyToUser(frame.ebx, &us, sizeof(us), sizeof(us)) != uaccess::Result::Ok)
                     result = KOS_SC_E_ADDRESS;
+                break;
+            }
+            case KOS_SC_HARDWARE_INFO: {
+                using Pci = hardware::pci::PeripheralComponentIntercontroller;
+                if (frame.ecx != sizeof(kos_user_hardware_info_t) || frame.edx) {
+                    result = KOS_SC_E_ARGUMENT;
+                    break;
+                }
+                const kos_user_hardware_info_t info{sizeof(info), smp::OnlineCount(), Pci::InventoryCount(),
+                    Pci::InventoryTruncated() ? KOS_USER_PCI_TRUNCATED : 0u};
+                result = uaccess::CopyToUser(frame.ebx, &info, sizeof(info), sizeof(info)) ==
+                         uaccess::Result::Ok ? KOS_SC_OK : KOS_SC_E_ADDRESS;
+                break;
+            }
+            case KOS_SC_PCI_ENTRY: {
+                if (frame.ecx != sizeof(kos_user_pci_entry_t)) { result = KOS_SC_E_ARGUMENT; break; }
+                kos_user_pci_entry_t info{};
+                if (!hardware::pci::PeripheralComponentIntercontroller::InventoryEntry(frame.edx, info)) {
+                    result = KOS_SC_E_NOT_FOUND;
+                    break;
+                }
+                result = uaccess::CopyToUser(frame.ebx, &info, sizeof(info), sizeof(info)) ==
+                         uaccess::Result::Ok ? KOS_SC_OK : KOS_SC_E_ADDRESS;
+                break;
+            }
+            case KOS_SC_RTC_INFO: {
+                if (frame.ecx != sizeof(kos_user_rtc_info_t) || frame.edx) {
+                    result = KOS_SC_E_ARGUMENT;
+                    break;
+                }
+                hardware::rtc::DateTime time{};
+                if (!hardware::rtc::RTC::TryRead(time)) { result = KOS_SC_E_AGAIN; break; }
+                const kos_user_rtc_info_t info{sizeof(info), time.year, time.month, time.day,
+                                                time.hour, time.minute, time.second, 0};
+                result = uaccess::CopyToUser(frame.ebx, &info, sizeof(info), sizeof(info)) ==
+                         uaccess::Result::Ok ? KOS_SC_OK : KOS_SC_E_ADDRESS;
+                break;
+            }
+            case KOS_SC_MEMORY_INFO: {
+                if (frame.ecx != sizeof(kos_user_memory_info_t) || frame.edx) {
+                    result = KOS_SC_E_ARGUMENT;
+                    break;
+                }
+                kos_user_memory_info_t info{};
+                info.size = sizeof(info);
+                info.page_bytes = 4096;
+                info.total_frames = memory::PMM::TotalFrames();
+                info.free_frames = memory::PMM::FreeFrames();
+                if (!memory::Heap::TrySnapshot(info.heap_bytes, info.heap_used)) {
+                    result = KOS_SC_E_AGAIN;
+                    break;
+                }
+                if (!info.total_frames || info.free_frames > info.total_frames ||
+                    info.heap_used > info.heap_bytes) { result = KOS_SC_E_UNAVAILABLE; break; }
+                result = uaccess::CopyToUser(frame.ebx, &info, sizeof(info), sizeof(info)) ==
+                         uaccess::Result::Ok ? KOS_SC_OK : KOS_SC_E_ADDRESS;
+                break;
+            }
+            case KOS_SC_PROCESS_LIST: {
+                if (frame.ecx != sizeof(kos_user_monitor_info_t) || frame.edx) {
+                    result = KOS_SC_E_ARGUMENT;
+                    break;
+                }
+                kos_user_monitor_info_t info{};
+                if (!scheduler->GetOwnedProcessSnapshot(info)) { result = KOS_SC_E_ACCESS; break; }
+                result = uaccess::CopyToUser(frame.ebx, &info, sizeof(info), sizeof(info)) ==
+                         uaccess::Result::Ok ? KOS_SC_OK : KOS_SC_E_ADDRESS;
+                break;
+            }
+            case KOS_SC_SLEEP_TICKS: {
+                if (!frame.ebx || frame.ebx > KOS_USER_SLEEP_MAX || frame.ecx || frame.edx) {
+                    result = KOS_SC_E_ARGUMENT;
+                    break;
+                }
+                frame.eax = KOS_SC_OK;
+                if (const auto next = scheduler->OnUserSleep(esp, frame.ebx)) return next;
+                result = KOS_SC_E_AGAIN;
                 break;
             }
             case KOS_SC_PROCESS_INFO: {

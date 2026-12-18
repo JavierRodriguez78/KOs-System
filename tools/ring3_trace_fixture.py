@@ -1,0 +1,89 @@
+"""Isolated two-hop Ethernet fixture for the Ring 3 traceroute smoke test."""
+from contextlib import contextmanager
+import socket
+import struct
+import threading
+
+ROUTER_IP = socket.inet_aton("10.0.2.2")
+TARGET_IP = socket.inet_aton("192.0.2.9")
+ROUTER_MAC = bytes.fromhex("525400120202")
+
+
+def checksum(data):
+    data = data + bytes(len(data) & 1)
+    n = sum(int.from_bytes(data[i:i + 2], "big") for i in range(0, len(data), 2))
+    while n > 0xFFFF:
+        n = (n & 0xFFFF) + (n >> 16)
+    return ~n & 0xFFFF
+
+
+def ipv4_echo_frame(peer_mac, src, dst, payload):
+    payload = payload[:2] + struct.pack("!H", checksum(payload)) + payload[4:]
+    header = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 20 + len(payload), 1, 0, 64, 1, 0, src, dst)
+    header = header[:10] + struct.pack("!H", checksum(header)) + header[12:]
+    return peer_mac + ROUTER_MAC + b"\x08\x00" + header + payload
+
+
+def response(frame, hops):
+    if len(frame) < 14:
+        return None
+    peer_mac, ethertype = frame[6:12], frame[12:14]
+    packet = frame[14:]
+    if ethertype == b"\x08\x06" and len(packet) >= 28:
+        if packet[6:8] == b"\x00\x01" and packet[24:28] == ROUTER_IP:
+            return (peer_mac + ROUTER_MAC + ethertype + packet[:6] + b"\x00\x02" +
+                    ROUTER_MAC + ROUTER_IP + peer_mac + packet[14:18]).ljust(60, b"\x00")
+    if ethertype != b"\x08\x00" or len(packet) < 28 or packet[0] != 0x45:
+        return None
+    length = int.from_bytes(packet[2:4], "big")
+    if length < 28 or length > len(packet) or packet[9] != 1 or packet[16:20] != TARGET_IP:
+        return None
+    echo = packet[20:length]
+    if echo[:2] != b"\x08\x00":
+        return None
+    ttl = packet[8]
+    hops.append(ttl)
+    if ttl == 1:
+        return ipv4_echo_frame(peer_mac, ROUTER_IP, packet[12:16], b"\x0b" + bytes(7) + packet[:28])
+    if ttl == 2:
+        return ipv4_echo_frame(peer_mac, TARGET_IP, packet[12:16], bytes(4) + echo[4:])
+    return None
+
+
+@contextmanager
+def trace_fixture():
+    # QEMU socket netdev frames the private stream with a 32-bit network-order length.
+    host, qemu_socket = socket.socketpair()
+    with host, qemu_socket:
+        hops, errors = [], []
+
+        def exchange():
+            try:
+                with host.makefile("rb") as stream:
+                    while True:
+                        prefix = stream.read(4)
+                        if not prefix:
+                            return
+                        size, = struct.unpack("!I", prefix)
+                        if not 14 <= size <= 2048:
+                            raise ValueError(f"invalid Ethernet frame length: {size}")
+                        packet = stream.read(size)
+                        if len(packet) != size:
+                            raise ValueError("short Ethernet frame")
+                        answer = response(packet, hops)
+                        if answer:
+                            host.sendall(struct.pack("!I", len(answer)) + answer)
+            except (OSError, ValueError, struct.error) as error:
+                errors.append(error)
+
+        worker = threading.Thread(target=exchange, name="trace-ethernet", daemon=True)
+        worker.start()
+        try:
+            yield qemu_socket.fileno(), hops
+        finally:
+            host.shutdown(socket.SHUT_RDWR)
+            worker.join(timeout=3)
+            if worker.is_alive():
+                raise RuntimeError("trace fixture did not stop")
+            if errors:
+                raise RuntimeError("trace fixture failed") from errors[0]

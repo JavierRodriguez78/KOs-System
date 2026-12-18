@@ -2,6 +2,11 @@
 #define KOS_USER_NET_H
 
 #include <kos/user_syscall.h>
+#include <lib/libc/net.h>
+
+#define KOS_USER_PING_BYTES     20u
+#define KOS_USER_PING_MAX       4u
+#define KOS_USER_TRACE_MAX      8u
 
 #define KOS_USER_NET_ADAPTER 1u
 #define KOS_USER_NET_IPV4    2u
@@ -16,8 +21,10 @@ typedef struct kos_user_net_info {
 } kos_user_net_info_t;
 
 #ifdef __cplusplus
+static_assert(sizeof(kos_ping_result_t) == KOS_USER_PING_BYTES, "Ring 3 ping result layout");
 static_assert(sizeof(kos_user_net_info_t) == 32, "Ring 3 network snapshot layout");
 #else
+_Static_assert(sizeof(kos_ping_result_t) == KOS_USER_PING_BYTES, "Ring 3 ping result layout");
 _Static_assert(sizeof(kos_user_net_info_t) == 32, "Ring 3 network snapshot layout");
 #endif
 

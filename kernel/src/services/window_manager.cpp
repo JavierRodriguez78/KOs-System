@@ -297,9 +297,20 @@ static bool LaunchDesktopApp(const DesktopAppEntry& app) {
         return true;
     }
 
-    // External launchers on a protected desktop are accepted only as an
-    // isolated file path. Do not pass .desktop text to shell built-ins.
-    if (!kos::kernel::LegacyExecutionEnabled()) {
+    // Keep installed launchers working on existing disks by mapping their
+    // exact former paths to fixed isolated applets, never their old ELFs.
+    const bool protected_mode = !kos::kernel::LegacyExecutionEnabled();
+    const char* applet = nullptr;
+    if (protected_mode) {
+        if (StrEq(app.exec, "/bin/date.elf")) applet = "date";
+        if (StrEq(app.exec, "/bin/hardware_info_app.elf")) applet = "hardware_info_app";
+        if (StrEq(app.exec, "/bin/top.elf")) applet = "top";
+        if (StrEq(app.exec, "/bin/process_monitor_app.elf")) applet = "process_monitor_app";
+    }
+    const char* launch = applet ? applet : app.exec;
+    // Other protected launchers need an isolated file path. Do not pass
+    // arbitrary .desktop text to shell built-ins.
+    if (protected_mode && !applet) {
         int8_t words[kos::lib::command_line::Capacity];
         const int8_t* argv[kos::lib::command_line::MaxArgs];
         if (kos::lib::command_line::Parse(app.exec, words, argv) <= 0 ||
@@ -310,11 +321,10 @@ static bool LaunchDesktopApp(const DesktopAppEntry& app) {
     }
 
     // Isolated and console programs run in a new terminal, as if typed there.
-    if (app.terminal || !kos::kernel::LegacyExecutionEnabled() ||
-        kos::sys::IsIsolatedProgramName(app.exec)) {
+    if (app.terminal || protected_mode || kos::sys::IsIsolatedProgramName(launch)) {
         const uint32_t win = WindowManager::SpawnTerminal(false);
         kos::console::ThreadedShell* sh = win ? kos::console::ThreadedShellAPI::ShellForWindow(win) : nullptr;
-        if (!sh || !sh->QueueCommand(app.exec)) {
+        if (!sh || !sh->QueueCommand(launch)) {
             kos::lib::serial_write("[WM] app launch failed: ");
             kos::lib::serial_write(app.exec);
             kos::lib::serial_write("\n");

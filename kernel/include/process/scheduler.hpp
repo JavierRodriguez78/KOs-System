@@ -3,6 +3,7 @@
 #define __KOS__PROCESS__SCHEDULER_H
 
 #include <common/types.hpp>
+#include <kos/user_process_monitor.h>
 #include <memory/memory.hpp>
 #include <process/thread.h>
 #include <process/user_process.hpp>
@@ -46,7 +47,7 @@ namespace kos {
         };
 
         constexpr uint32_t kUserConsoleCapacity = 1024;
-        enum class UserConsoleResult { Ok, NoHandle, Full };
+        enum class UserConsoleResult { Ok, NoHandle, Full, Again };
 
         class Scheduler {
         private:
@@ -68,7 +69,8 @@ namespace kos {
             struct UserCompletion {
                 uint32_t parent = 0, child = 0;
                 bool faulted = false, exited = false, cancelled = false, reaped = false, console = false;
-                uint8_t exit_code = 0, exit_cpu = 0;
+                uint8_t exit_code = 0, exit_cpu = 0, echo_started = 0;
+                uint32_t trace_destination = 0;
                 uint32_t output_size = 0, exit_ticks = 0;
                 char output[kUserConsoleCapacity]{};
                 UserFaultStatus fault{};
@@ -161,6 +163,8 @@ namespace kos {
             uint32_t OnTimerTick(uint32_t esp);      // CPU 0 (PIT): advances the global tick
             uint32_t OnCpuTimerTick(uint32_t esp);   // other CPUs (local APIC timer)
             uint32_t OnYieldInterrupt(uint32_t esp);
+            uint32_t OnUserSleep(uint32_t esp, uint32_t ticks);
+            bool GetOwnedProcessSnapshot(kos_user_monitor_info_t& info);
             bool IsCurrentUserFrame(uint32_t esp) const;
             // Uses the already-captured CPL3 frame; never raises a nested
             // yield interrupt. Zero means no verified user context.
@@ -173,9 +177,11 @@ namespace kos {
                               uint32_t capacity, uint32_t& written, uint8_t* cpu = nullptr,
                               uint32_t* ticks = nullptr);
             ChildWait WaitUser(uint32_t child, uint32_t timeout_ticks, char* output,
-                               uint32_t capacity, ChildStatus& status);
+                               uint32_t capacity, ChildStatus& status,
+                               UserOutputSink sink = nullptr, void* sink_ctx = nullptr);
             bool GetUserBuildTarget(char (&target)[KOS_SC_CWD_CAPACITY], uint32_t& uid);
             bool GetCurrentUserProcessInfo(kos_user_process_info_t& info);
+            uint32_t ClaimUserEcho(bool start, bool trace, uint32_t destination, uint8_t& ttl);
             int32_t CancelUserWithGrant(uint32_t pid);
             uint32_t SnapshotUserProcesses(kos_proc_t* output, uint32_t capacity);
             int32_t ControlUserProcess(uint32_t tid, bool has_credential, uint32_t uid, int32_t operation);

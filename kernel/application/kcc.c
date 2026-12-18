@@ -5426,6 +5426,7 @@ static int kcc_main(void) {
     if (w != size) {
         ostr("kcc: cannot write "); ostr(out);
         if (w == -2) ostr(" (/bin holds the system's programs)");
+        else if (w < 0) { ostr(" (error "); oint(w); ochar(')'); }
         ochar('\n'); oflush(); return 1;
     }
     if (map) {

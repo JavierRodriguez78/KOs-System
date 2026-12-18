@@ -26,6 +26,7 @@
 #include <arch/x86/hardware/pci/peripheral_component_inter_constants.hpp>
 #include <arch/x86/hardware/rtc/rtc.hpp>
 #include <process/cpu0.hpp>
+#include <arch/x86/hardware/cpu/smp.hpp>
 
 using namespace kos::sys;
 using namespace kos::console;
@@ -769,9 +770,25 @@ namespace kos { namespace sys {
 
 // IDE frontends use the same explicit commands through RunCommand. These
 // do not consult the legacy loader even on an invalid artifact or a fault.
+extern "C" const uint8_t kos_hello_user_begin[], kos_hello_user_end[];
 extern "C" const uint8_t kos_kcc_user_begin[], kos_kcc_user_end[];
-static int32_t run_isolated_kcc(bool build, bool direct, int32_t argc, const char* const* argv,
-                                char* out, uint32_t capacity, int32_t* code) {
+static bool is_file_applet(const char* name) {
+    return kos::lib::String::strcmp(name, "cat") == 0 ||
+           kos::lib::String::strcmp(name, "ls") == 0 ||
+           kos::lib::String::strcmp(name, "dir") == 0 ||
+           kos::lib::String::strcmp(name, "tree") == 0 ||
+           kos::lib::String::strcmp(name, "mkdir") == 0 ||
+           kos::lib::String::strcmp(name, "mv") == 0 ||
+           kos::lib::String::strcmp(name, "rm") == 0;
+}
+
+static bool is_monitor_applet(const char* name) {
+    return kos::lib::String::strcmp(name, "top") == 0 ||
+           kos::lib::String::strcmp(name, "process_monitor_app") == 0;
+}
+
+static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const char* const* argv,
+                                char* out, uint32_t capacity, int32_t* code, bool bundled = false) {
     auto output = [&](const char* text, uint32_t n) {
         if (out && capacity) {
             if (n >= capacity) n = capacity - 1;
@@ -809,14 +826,26 @@ static int32_t run_isolated_kcc(bool build, bool direct, int32_t argc, const cha
     const auto window = kos::gfx::Terminal::WindowOf(term);
     if (term >= 0 && window) { context.terminal = term; context.terminal_window = window; }
 #endif
+    const bool monitor = bundled && is_monitor_applet(argv[0]);
+    const bool ping = bundled && kos::lib::String::strcmp(argv[0], "ping") == 0;
+    const bool trace = bundled && kos::lib::String::strcmp(argv[0], "traceroute") == 0;
+    context.grant_ping = ping;
+    context.grant_trace = trace;
+    context.stream_stdout = bundled && (is_file_applet(argv[0]) || monitor || ping || trace ||
+        kos::lib::String::strcmp(argv[0], "lshw") == 0 ||
+        kos::lib::String::strcmp(argv[0], "hardware_info_app") == 0);
+    context.grant_stdin = (monitor || ping || trace) && !(out && capacity);
     char path[KOS_SC_CWD_CAPACITY];
-    if (!normalize_abs_path(argv[build ? 3 : (direct ? 0 : 1)], context.cwd, path, sizeof(path)) ||
-        !kos::lib::UserBuildPathAllowed(path, context.uid))
+    if (!bundled && (!normalize_abs_path(argv[build ? 3 : (direct ? 0 : 1)], context.cwd, path, sizeof(path)) ||
+        !kos::lib::UserBuildPathAllowed(path, context.uid)))
         return failure("Ring 3: choose a .uelf output under /home/users/<UID>\n");
 
     kos::lib::UserElf program;
     kos::lib::UserElfResult prepared;
-    if (build) {
+    if (bundled) {
+        const uint32_t bytes = (uint32_t)kos_hello_user_end - (uint32_t)kos_hello_user_begin;
+        prepared = program.Prepare(kos_hello_user_begin, bytes, argc, argv);
+    } else if (build) {
         for (uint32_t i = 0; (context.build_target[i] = path[i]); ++i) {}
         const uint32_t bytes = (uint32_t)kos_kcc_user_end - (uint32_t)kos_kcc_user_begin;
         prepared = program.Prepare(kos_kcc_user_begin, bytes, argc, argv);
@@ -834,14 +863,50 @@ static int32_t run_isolated_kcc(bool build, bool direct, int32_t argc, const cha
     }
     if (prepared != kos::lib::UserElfResult::Ok)
         return failure("Ring 3: isolated ELF preparation failed\n");
-    const auto child = program.Start(build ? "kcc-user" : "kcc-program", true, 0, &context);
+    const auto child = program.Start(bundled ? argv[0] : (build ? "kcc-user" : "kcc-program"), true, 0, &context);
     if (!child) return failure("Ring 3: could not start the isolated process\n");
     char captured[kos::process::kUserConsoleCapacity + 1];
     kos::process::ChildStatus done{};
-    // A build may take a while (a big program in QEMU); a program runs until
-    // it ends, its window closes or Ctrl+C in its terminal stops it.
-    const auto result = scheduler->WaitUser(child, build ? 100u * 300u : 0x7FFFFFFFu,
-                                            captured, sizeof(captured), done);
+    struct Stream {
+        const kos::process::UserProcessContext& context;
+        kos::process::Scheduler& scheduler;
+        char* dest;
+        uint32_t capacity, used;
+        bool truncated;
+    } stream{context, *scheduler, out, capacity, 0, false};
+    if (context.stream_stdout && out && capacity) out[0] = 0;
+    const auto consume = [](void* opaque, const char* text, uint32_t n) -> bool {
+        auto& dst = *static_cast<Stream*>(opaque);
+        if (dst.context.terminal >= 0 &&
+            (kos::gfx::Terminal::WindowOf(dst.context.terminal) != dst.context.terminal_window ||
+             kos::gfx::Terminal::ThreadTerminal(dst.scheduler.GetCurrentTask()->task_id) != dst.context.terminal))
+            return false;
+        if (!dst.dest || !dst.capacity) {
+            if (dst.context.terminal >= 0)
+                return kos::gfx::Terminal::WriteForWindow(dst.context.terminal,
+                    dst.context.terminal_window, text, n);
+            for (uint32_t i = 0; i < n; ++i) TTY::PutChar(text[i]);
+        } else {
+            const uint32_t left = dst.capacity - 1 - dst.used;
+            const uint32_t count = n < left ? n : left;
+            for (uint32_t i = 0; i < count; ++i) dst.dest[dst.used++] = text[i];
+            dst.dest[dst.used] = 0;
+            dst.truncated |= count != n;
+        }
+        return true;
+    };
+    // A build may take a while (a big program in QEMU); a program of the
+    // user runs until it ends, its window closes or Ctrl+C in its terminal
+    // stops it. Bundled applets keep their limits.
+    const uint32_t limit = build ? 100u * 300u : !bundled ? 0x7FFFFFFFu : monitor ? 3400u : 1800u;
+    const auto result = scheduler->WaitUser(child, limit, captured, sizeof(captured), done,
+        context.stream_stdout ? +consume : nullptr, &stream);
+    if (result == kos::process::ChildWait::OutputClosed) {
+        scheduler->KillTask(child);
+        scheduler->AbandonUserCompletion(child);
+        if (code) *code = 1;
+        return -2;
+    }
     if (result == kos::process::ChildWait::TimedOut) {
         scheduler->KillTask(child);
         scheduler->AbandonUserCompletion(child);
@@ -858,7 +923,7 @@ static int32_t run_isolated_kcc(bool build, bool direct, int32_t argc, const cha
          kos::gfx::Terminal::ThreadTerminal(scheduler->GetCurrentTask()->task_id) != context.terminal))
         return -2;
 #ifdef KOS_RING3_KCC_TEST
-    if (!build) {
+    if (!build && !bundled) {
         char status[48];
         captured[done.written] = 0;
         kos::lib::serial_write(captured);
@@ -866,13 +931,154 @@ static int32_t run_isolated_kcc(bool build, bool direct, int32_t argc, const cha
         kos::lib::serial_write(status);
     }
 #endif
-    output(captured, done.written);
+    if (!context.stream_stdout) output(captured, done.written);
+    if (stream.truncated) {
+        if (code) *code = 1;
+        return -2;
+    }
     if (code) *code = int32_t(done.code);
-    else if (!build && !(out && capacity)) {
+    else if (!build && (!bundled || done.code != 0) && !(out && capacity)) {
         char line[52];
         kos::sys::snprintf(line, sizeof(line), "[Ring 3 program finished with code %u]\n", done.code);
         TTY::Write(line);
     }
+    return 0;
+}
+
+// Fixed-function launcher: all benchmark arithmetic lives in private Ring 3
+// children; this coordinator grants only a bounded console result.
+static int32_t run_isolated_smpbench(int32_t argc, const char* const* argv,
+                                    char* out, uint32_t capacity, int32_t* code) {
+    auto output = [&](const char* line) {
+        if (out && capacity) {
+            uint32_t i = 0;
+            while (i + 1 < capacity && line[i]) { out[i] = line[i]; ++i; }
+            out[i] = 0;
+        } else TTY::Write(line);
+    };
+    constexpr uint32_t max_workers = 4;
+    constexpr uint32_t max_n = 1000000;
+    constexpr uint32_t deadline_ticks = 600;
+    const char* const usage = "Usage: smpbench [N] [-t workers]\n"
+        "N: 1000..1000000; up to 4 online CPUs; no stress mode.\n";
+    auto fail = [&](const char* line) -> int32_t {
+        output(line);
+        if (code) *code = 1;
+        return -2;
+    };
+    auto same = [](const char* a, const char* b) { return !kos::lib::String::strcmp(a, b); };
+    if (argc == 2 && (same(argv[1], "--help") || same(argv[1], "-h"))) {
+        output(usage);
+        if (code) *code = 0;
+        return 0;
+    }
+    auto parse = [](const char* arg, uint32_t limit, uint32_t& result) {
+        result = 0;
+        if (!*arg) return false;
+        while (*arg) {
+            const auto digit = uint32_t(*arg++ - '0');
+            if (digit > 9 || result > (limit - digit) / 10u) return false;
+            result = result * 10u + digit;
+        }
+        return true;
+    };
+    uint32_t limit = 200000, requested = 0;
+    bool got_limit = false;
+    for (int32_t i = 1; i < argc; ++i) {
+        if (same(argv[i], "-t")) {
+            if (requested || ++i == argc || !parse(argv[i], max_n, requested) ||
+                !requested || requested > max_workers) return fail(usage);
+        } else {
+            if (got_limit || !parse(argv[i], max_n, limit) || limit < 1000) return fail(usage);
+            got_limit = true;
+        }
+    }
+    kos::process::Cpu0Scope cpu0;
+    auto* scheduler = kos::process::g_scheduler;
+    const auto* users = kos::services::GetUserService();
+    if (!scheduler || !scheduler->IsSchedulingEnabled() || !users || !users->CurrentUser())
+        return fail("smpbench: an authenticated session and scheduler are required\n");
+    const auto online = kos::arch::x86::smp::OnlineCount();
+    if (!online || requested > online) return fail("smpbench: not enough online CPUs\n");
+    const uint32_t workers = requested ? requested : (online < max_workers ? online : max_workers);
+
+    auto measure = [&](uint32_t count, uint32_t& sum, uint32_t& ticks) {
+        uint32_t children[max_workers]{};
+        auto cleanup = [&] {
+            for (auto child : children) if (child) {
+                scheduler->KillTask(child);
+                scheduler->AbandonUserCompletion(child);
+            }
+        };
+        sum = 0;
+        const auto start = scheduler->GetCurrentTick();
+        for (uint32_t i = 0; i < count; ++i) {
+            const auto first = 2 + (limit - 2) * i / count;
+            const auto end = 2 + (limit - 2) * (i + 1) / count;
+            char a[12], b[12];
+            kos::sys::snprintf(a, sizeof(a), "%u", first);
+            kos::sys::snprintf(b, sizeof(b), "%u", end);
+            const char* args[] = {"smpbench-worker", a, b};
+            kos::lib::UserElf elf;
+            const uint32_t size = (uint32_t)kos_hello_user_end - (uint32_t)kos_hello_user_begin;
+            if (elf.Prepare(kos_hello_user_begin, size, 3, args) != kos::lib::UserElfResult::Ok ||
+                !(children[i] = elf.Start("smpbench", true, i))) { cleanup(); return false; }
+        }
+        for (uint32_t i = 0; i < count; ++i) {
+            char answer[12]{};
+            kos::process::ChildStatus done{};
+            const auto elapsed = scheduler->GetCurrentTick() - start;
+            if (elapsed >= deadline_ticks) { cleanup(); return false; }
+            const auto status = scheduler->WaitUser(children[i], deadline_ticks - elapsed,
+                                                      answer, sizeof(answer) - 1, done);
+            if (status == kos::process::ChildWait::Exited ||
+                status == kos::process::ChildWait::Faulted ||
+                status == kos::process::ChildWait::Cancelled) children[i] = 0;
+            uint32_t primes = 0;
+            if (status != kos::process::ChildWait::Exited || done.code || done.cpu != i ||
+                done.written < 2 || answer[done.written - 1] != '\n') { cleanup(); return false; }
+            answer[done.written - 1] = 0;
+            if (!parse(answer, max_n, primes) ||
+                primes > (limit - 2) * (i + 1) / count - (limit - 2) * i / count) {
+                cleanup(); return false;
+            }
+            sum += primes;
+        }
+        ticks = scheduler->GetCurrentTick() - start;
+        return true;
+    };
+
+    uint32_t serial = 0, serial_ticks = 0, parallel = 0, parallel_ticks = 0;
+    if (!measure(1, serial, serial_ticks) ||
+        (workers > 1 && !measure(workers, parallel, parallel_ticks)))
+        return fail("smpbench: isolated worker failed or timed out\n");
+    if (workers > 1 && parallel != serial)
+        return fail("smpbench: isolated worker results differ\n");
+    char report[350];
+    if (workers == 1) {
+        kos::sys::snprintf(report, sizeof(report),
+            "smpbench (Ring 3): primes below %u, %u CPUs online\n"
+            "Serial: %u primes, %u tick(s)\nParallel comparison needs at least 2 workers.\n",
+            limit, online, serial, serial_ticks);
+    } else {
+        const auto ratio = parallel_ticks ? serial_ticks * 100u / parallel_ticks : 0u;
+        if (serial_ticks && parallel_ticks) {
+            kos::sys::snprintf(report, sizeof(report),
+                "smpbench (Ring 3): primes below %u, %u CPUs online\n"
+                "Serial: %u primes, %u tick(s)\nParallel: %u primes, %u worker CPUs, %u tick(s)\n"
+                "Matched; wall time incl. startup, speed-up x%u.%u%u\n",
+                limit, online, serial, serial_ticks, parallel, workers, parallel_ticks,
+                ratio / 100u, ratio / 10u % 10u, ratio % 10u);
+        } else {
+            kos::sys::snprintf(report, sizeof(report),
+                "smpbench (Ring 3): primes below %u, %u CPUs online\n"
+                "Serial: %u primes, %u tick(s)\nParallel: %u primes, %u worker CPUs, %u tick(s)\n"
+                "Matched; too short for a speed-up estimate.\n",
+                limit, online, serial, serial_ticks, parallel, workers, parallel_ticks);
+        }
+    }
+    output(report);
+    if (code) *code = 0;
     return 0;
 }
 
@@ -894,11 +1100,30 @@ int32_t kos::sys::RunIsolatedCommand(int32_t argc, const int8_t* const* argv,
                                       int8_t* out, uint32_t capacity, int32_t* code) {
     if (argc <= 0 || !argv || !argv[0] || !argv[0][0]) return kNotIsolatedCommand;
     if (kos::lib::String::strcmp(argv[0], "kcc-user") == 0)
-        return run_isolated_kcc(true, false, argc, argv, out, capacity, code);
+        return run_isolated_program(true, false, argc, argv, out, capacity, code);
     if (kos::lib::String::strcmp(argv[0], "run-kcc-user") == 0)
-        return run_isolated_kcc(false, false, argc, argv, out, capacity, code);
+        return run_isolated_program(false, false, argc, argv, out, capacity, code);
+    if (!kos::kernel::LegacyExecutionEnabled() && kos::lib::String::strcmp(argv[0], "smpbench") == 0)
+        return run_isolated_smpbench(argc, argv, out, capacity, code);
+    // Exact names of bundled applets. Do not treat arbitrary paths as applets
+    // and do not load a similarly named legacy executable on failure.
+    if (!kos::kernel::LegacyExecutionEnabled() &&
+        (kos::lib::String::strcmp(argv[0], "echo") == 0 ||
+         is_monitor_applet(argv[0]) ||
+         kos::lib::String::strcmp(argv[0], "lscpu") == 0 ||
+         kos::lib::String::strcmp(argv[0], "lshw") == 0 ||
+         kos::lib::String::strcmp(argv[0], "hardware_info_app") == 0 ||
+         kos::lib::String::strcmp(argv[0], "date") == 0 ||
+         kos::lib::String::strcmp(argv[0], "free") == 0 ||
+         kos::lib::String::strcmp(argv[0], "memtest") == 0 ||
+         kos::lib::String::strcmp(argv[0], "fputest") == 0 ||
+         kos::lib::String::strcmp(argv[0], "pwd") == 0 ||
+         kos::lib::String::strcmp(argv[0], "ping") == 0 ||
+         kos::lib::String::strcmp(argv[0], "traceroute") == 0 ||
+         kos::lib::String::strcmp(argv[0], "ifconfig") == 0 || is_file_applet(argv[0])))
+        return run_isolated_program(false, true, argc, argv, out, capacity, code, true);
     if (IsIsolatedProgramName(argv[0]))
-        return run_isolated_kcc(false, true, argc, argv, out, capacity, code);
+        return run_isolated_program(false, true, argc, argv, out, capacity, code);
     return kNotIsolatedCommand;
 }
 

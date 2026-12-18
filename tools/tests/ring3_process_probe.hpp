@@ -207,6 +207,22 @@ static void RunRing3ProcessProbe() {
         KASSERT(scheduler.WaitUser(child, 180, nullptr, 0, status) == ChildWait::Exited);
         KASSERT(status.code == 0);
     };
+    auto snapshot_for = [&](uint32_t uid, const char* expected) {
+        const char* const argv[] = {"test-child", "probe-monitor", argument, expected};
+        kos::lib::UserElf image;
+        KASSERT(image.Prepare(kos_hello_user_begin, hold_size, 4, argv) == kos::lib::UserElfResult::Ok);
+        UserProcessContext reader{};
+        reader.uid = uid;
+        const auto child = image.Start("monitor-reader", false, 0, &reader);
+        KASSERT(child);
+        ChildStatus result{};
+        KASSERT(scheduler.WaitUser(child, 180, nullptr, 0, result) == ChildWait::Exited);
+        KASSERT(result.code == 0);
+    };
+    snapshot_for(21, "own");
+    snapshot_for(22, "other");
+    snapshot_for(0, "other");
+    kos::console::Logger::Log("ring3-monitor: scoped snapshot and bounded sleep PASS");
     cancel(21, 0, "deny");
     cancel(0, 0, "deny");
     cancel(21, victim_pid, nullptr); // kernel rejects a grant assigned to a non-root identity

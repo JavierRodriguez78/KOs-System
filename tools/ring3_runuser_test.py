@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 # Exercise the actual text-shell command on disposable QEMU disks.
+from contextlib import ExitStack
 import json
 import os
+import re
 import struct
 from pathlib import Path
 import shutil
@@ -13,22 +15,53 @@ import time
 
 sys.dont_write_bytecode = True
 from context_menu_test import wait
+from ring3_trace_fixture import trace_fixture
 
 
-def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None):
-    with tempfile.TemporaryDirectory(prefix="kos-runuser-") as directory:
+def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, fresh_home=False, mutate=False, system=False, monitor=False, memory=False, fpu=False, smpbench=False, hardware=False, ping=False, trace=False):
+    with ExitStack() as cleanup:
+        directory = cleanup.enter_context(tempfile.TemporaryDirectory(prefix="kos-runuser-"))
         work = Path(directory)
         disk, serial, qmp, dump = (work / name for name in ("disk.img", "serial.log", "qmp.sock", "vga.bin"))
         shutil.copyfile(seed, disk)
-        if io:
+        if io or mutate:
             for folder in ("::/home/users", "::/home/users/0", "::/home/users/21"):
                 subprocess.run(["mmd", "-i", str(disk), folder], check=True)
+        if io:
             fixture = work / "fixture.txt"
             fixture.write_bytes(b"ring3fixture\n")
             for path in ("::/home/examples/Nice Name.txt", "::/home/users/0/readonly.txt",
                          "::/home/users/21/private.txt"):
                 subprocess.run(["mcopy", "-i", str(disk), str(fixture), path], check=True)
             subprocess.run(["mattrib", "+r", "-i", str(disk), "::/home/users/0/readonly.txt"], check=True)
+            subprocess.run(["mmd", "-i", str(disk), "::/home/examples/listing"], check=True)
+            fixture.write_bytes(b"direct output\r\n")
+            paths = ["::/home/examples/Direct Name.txt", "::/home/examples/Hidden Leaf.txt"]
+            paths += [f"::/home/examples/listing/Entry {i:02} with a long name.txt" for i in range(65)]
+            paths += ["::/home/examples/listing/Last entry checkpoint.txt"]
+            for path in paths:
+                subprocess.run(["mcopy", "-i", str(disk), str(fixture), path], check=True)
+            subprocess.run(["mattrib", "+h", "-i", str(disk), "::/home/examples/Hidden Leaf.txt"], check=True)
+        if mutate:
+            # Mutators run only on a fresh copy of the FAT32 fixture.
+            for folder in ("target", "folder before", "empty folder"):
+                subprocess.run(["mmd", "-i", str(disk), f"::/home/users/0/{folder}"], check=True)
+            payload = work / "mutation.txt"
+            fixture_files = {
+                "0/From Leaf.txt": b"move fixture\n",
+                "0/Keep Leaf.txt": b"do not replace\n",
+                "0/Drop Leaf.txt": b"delete fixture\n",
+                "0/Drop Second.txt": b"delete second fixture\n",
+                "0/Protected.txt": b"protected fixture\n",
+                "0/folder before/child.txt": b"inside the renamed directory\n",
+                "21/Other User.txt": b"other user's fixture\n",
+            }
+            for rel, contents in fixture_files.items():
+                payload.write_bytes(contents)
+                subprocess.run(["mcopy", "-i", str(disk), str(payload), f"::/home/users/{rel}"],
+                               check=True)
+            subprocess.run(["mattrib", "+r", "-i", str(disk), "::/home/users/0/Protected.txt"],
+                           check=True)
         if isolated_elf:
             for folder in ("::/home/users", "::/home/users/0"):
                 if subprocess.run(["mdir", "-i", str(disk), folder], capture_output=True).returncode:
@@ -53,12 +86,16 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None):
                 "ifname=eth0\nmode=static\nip=10.0.2.77\nmask=255.255.255.0\n"
                 "gateway=10.0.2.2\ndns=10.0.2.3\n", encoding="ascii")
             subprocess.run(["mcopy", "-o", "-i", str(disk), str(static), "::/etc/network.cfg"], check=True)
+        fd, observed_hops = cleanup.enter_context(trace_fixture()) if trace and adapter else (None, [])
+        network = (["-netdev", f"socket,id=trace,fd={fd}", "-device",
+                    "e1000,netdev=trace,mac=52:54:00:12:34:56"] if fd is not None else ["-nic", nic])
         with subprocess.Popen([
             "qemu-system-i386", "-accel", "tcg", "-m", "256", "-smp", str(cpus),
             "-boot", "d", "-cdrom", str(iso), "-drive", f"file={disk},format=raw,if=ide",
-            "-display", "none", "-nic", nic, "-monitor", "none",
+            "-display", "none", "-monitor", "none",
             "-serial", f"file:{serial}", "-qmp", f"unix:{qmp},server=on,wait=off", "-no-reboot",
-        ]) as vm:
+        ] + network + (["-rtc", "base=2024-02-29T13:14:00,clock=vm"] if system else []),
+              pass_fds=(fd,) if fd is not None else ()) as vm:
             try:
                 wait(qmp.exists, "QMP socket")
                 with socket.socket(socket.AF_UNIX) as sock:
@@ -87,13 +124,18 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None):
 
                         def command(text):
                             for c in text:
-                                key({" ": "spc", "'": "apostrophe", ".": "dot", "/": "slash"}.get(c, c))
+                                if c in "+%_":
+                                    key("shift", {"+": "equal", "%": "5", "_": "minus"}[c])
+                                elif "A" <= c <= "Z":
+                                    key("shift", c.lower())
+                                else:
+                                    key({" ": "spc", "'": "apostrophe", ".": "dot", "/": "slash", "-": "minus"}.get(c, c))
                             key("ret")
 
                         def screen():
                             q("pmemsave", val=0xB8000, size=4000, filename=str(dump))
                             raw = dump.read_bytes()[::2]
-                            return "\n".join(raw[i:i + 80].decode("ascii", "replace")
+                            return "\n".join(raw[i:i + 80].decode("ascii", "replace").rstrip(" \0")
                                              for i in range(0, len(raw), 80))
 
                         def visible(fragment):
@@ -113,6 +155,149 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None):
                         command("root")
                         command("root")
                         visible("root@kos:")
+                        if system:
+                            command("date")
+                            visible("\n2024-02-29 13:")
+                            command("date -u '+%F %% %Y'")
+                            visible("\n2024-02-29 % 2024\n")
+                            command("date --set")
+                            visible("date: unsupported option")
+                            command("free")
+                            visible("Kernel heap (bytes):")
+                            visible(" mapped, ")
+                            report = screen()
+                            total, used, idle = map(int, re.search(
+                                r"Mem: (\d+) total, (\d+) used, (\d+) free", report).groups())
+                            assert total > 0 and idle > 0 and used > 0 and total == used + idle
+                            mapped, in_use = map(int, re.search(
+                                r"Heap: (\d+) mapped, (\d+) used", report).groups())
+                            assert 0 < in_use <= mapped
+                            command("free -h")
+                            visible("Usage: free")
+                            command("date.elf")
+                            visible("Ring 0 programs are disabled")
+                        if smpbench:
+                            command("smpbench 50001")
+                            visible(f"smpbench (Ring 3): primes below 50001, {cpus} CPUs online")
+                            visible("Serial: 5133 primes,")
+                            if cpus > 1:
+                                visible(f"Parallel: 5133 primes, {min(cpus, 4)} worker CPUs,")
+                                visible("Matched;")
+                            else:
+                                visible("Parallel comparison needs at least 2 workers.")
+                            command("smpbench 1001 -t 1")
+                            visible("Serial: 168 primes,")
+                            command("smpbench -s 30")
+                            visible("up to 4 online CPUs; no stress mode.")
+                            command("smpbench 429496729600")
+                            wait(lambda: "Usage: smpbench" in screen().rsplit("smpbench 429496729600", 1)[-1],
+                                 "reject overflowing prime bound before launching workers")
+                            command("smpbench.elf")
+                            visible("Ring 0 programs are disabled")
+                        if fpu:
+                            command("fputest")
+                            visible("fputest: OK (Ring 3, 8 sleeps, 4 x87 rounding modes)")
+                            command("fputest --help")
+                            visible("no worker threads.")
+                            command("fputest 16 30")
+                            wait(lambda: "finished with code 1" in screen().rsplit("fputest 16 30", 1)[-1],
+                                 "reject legacy worker and duration arguments")
+                            command("fputest.elf")
+                            visible("Ring 0 programs are disabled")
+                        if memory:
+                            command("memtest")
+                            visible("memtest: OK (Ring 3, private page crossing)")
+                            for check in ("memset", "memcpy", "memcmp", "memchr",
+                                          "memmove backward", "memmove forward"):
+                                assert f"{check} OK" in screen(), screen()
+                            command("memtest --help")
+                            visible("Tests private buffers, not physical RAM.")
+                            command("memtest 4294967295")
+                            wait(lambda: screen().rsplit("memtest 4294967295", 1)[-1].find("Usage: memtest") >= 0,
+                                 "reject user-supplied count")
+                            command("memtest.elf")
+                            visible("Ring 0 programs are disabled")
+                        if monitor:
+                            command("top -n 2 -d 1")
+                            visible("Own Ring 3 processes | sample 2")
+                            wait(lambda: re.search(r"\n2\d{9} +\d+ +\d+ +running +top\n",
+                                                   screen().rsplit("sample 2", 1)[-1]),
+                                 "numeric CPU delta for the isolated process", 12)
+                            command("process_monitor_app -n 1")
+                            visible("running    process_monitor_app")
+                            command("top -n 30")
+                            wait(lambda: "sample 1" in screen().rsplit("top -n 30", 1)[-1],
+                                 "interactive monitor started")
+                            key("q")
+                            visible("top: stopped")
+                            command("top.elf")
+                            visible("Ring 0 programs are disabled")
+                        if trace:
+                            command("traceroute -m 1 127.0.0.1")
+                            visible("1  Reached 127.0.0.1")
+                            command("traceroute -m 9 127.0.0.1")
+                            visible("Usage: traceroute [-m 1..8] IPv4")
+                            command("traceroute 224.0.0.1")
+                            visible("traceroute: invalid unicast destination")
+                            command("traceroute -m 2 192.0.2.9")
+                            if adapter:
+                                visible("1  Hop 10.0.2.2")
+                                visible("2  Reached 192.0.2.9")
+                                assert observed_hops == [1, 2], observed_hops
+                                command("traceroute -m 1 192.0.2.9")
+                                visible("traceroute: destination not reached")
+                                assert observed_hops == [1, 2, 1], observed_hops
+                            else:
+                                visible("traceroute: network unavailable")
+                            command("traceroute.elf")
+                            wait(lambda: "Ring 0 programs are disabled" in screen().rsplit("traceroute.elf", 1)[-1],
+                                 "protected mode refuses legacy traceroute ELF")
+                        if ping:
+                            command("ping -c 1 127.0.0.1")
+                            visible("Reply from 127.0.0.1")
+                            visible("1 probes, 1 replies")
+                            command("ping -c 0 127.0.0.1")
+                            visible("Numeric IPv4 only; press q to stop.")
+                            command("ping 224.0.0.1")
+                            visible("ping: invalid unicast destination")
+                            command("ping -c 2 10.0.2.2")
+                            if adapter:
+                                visible("Reply from 10.0.2.2")
+                                visible("2 probes, 2 replies")
+                                command("ping -c 1 10.0.2.250")
+                                visible("1 probes, 0 replies")
+                                failure_text = screen().rsplit("ping -c 1 10.0.2.250", 1)[-1]
+                                assert "Destination unreachable" in failure_text or "Request timed out" in failure_text
+                            else:
+                                visible("ping: network unavailable")
+                            command("ping.elf")
+                            wait(lambda: "Ring 0 programs are disabled" in screen().rsplit("ping.elf", 1)[-1],
+                                 "protected mode refuses legacy ping ELF")
+                        if hardware:
+                            command("lscpu")
+                            visible(f"\nCPUs online: {cpus}\n")
+                            visible("CPU vendor: ")
+                            visible("CPU family: ")
+                            command("lshw")
+                            visible("PCI boot inventory:")
+                            visible("8086:100e class 02/00 network")
+                            view = screen()
+                            assert "Physical memory: " in view
+                            assert re.search(r"PCI boot inventory: [1-9]\d*", view)
+                            assert all(s not in view for s in ("BAR=", "MMIO=", "IRQ="))
+                            command("hardware_info_app")
+                            wait(lambda: "8086:100e class 02/00 network" in screen().rsplit("hardware_info_app", 1)[-1],
+                                 "hardware report from the isolated applet")
+                            expected = screen().rsplit("hardware_info_app", 1)[-1]
+                            assert "Physical memory: " in expected and "PCI boot inventory:" in expected
+                            assert all(s not in expected for s in ("BAR=", "MMIO=", "IRQ="))
+                            command("hardware_info_app --help")
+                            visible("Usage: hardware_info_app")
+                            command("hardware_info_app.elf")
+                            wait(lambda: "Ring 0 programs are disabled" in screen().rsplit("hardware_info_app.elf", 1)[-1],
+                                 "protected mode refuses legacy hardware executable")
+                            command("lscpu.elf")
+                            visible("Ring 0 programs are disabled")
                         command("runuser 'uno dos'")
                         visible("runuser: exit 42")
                         for expected in ("Hello from KOs Ring 3 (CPL3)", "argv: runuser", "argv: uno dos"):
@@ -123,6 +308,11 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None):
                         visible("argv: segundo")
                         visible("cwd: /home")
                         wait(lambda: screen().count("runuser: exit 42") >= 2, "second exit status", 25)
+                        if fresh_home:
+                            command("mkdir -p 'users/0/fresh home/child folder'")
+                            command("tree 'users/0/fresh home'")
+                            visible("|-- child folder/")
+                            visible("1 directories, 0 files")
                         if io:
                             def output_after(text, expected, status):
                                 command(text)
@@ -138,6 +328,43 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None):
 
                             output_after("runuser ls examples", "Nice Name.txt", 0)
                             output_after("runuser cat 'examples/nice name.txt'", "ring3fixture", 0)
+                            command("cat 'examples/direct name.txt'")
+                            visible("\ndirect output\n")
+                            command("ls examples/listing")
+                            visible("Last entry checkpoint.txt")
+                            for _ in range(4):
+                                if "Entry 00 with a long name.txt" in screen():
+                                    break
+                                key("pgup")
+                            visible("Entry 00 with a long name.txt")
+                            command("dir examples")
+                            visible("Direct Name.txt")
+                            assert "Hidden Leaf.txt" not in screen()
+                            command("ls -la examples")
+                            visible("file 15 Hidden Leaf.txt")
+                            command("ls /etc")
+                            visible("ls: access denied: /etc")
+                            command("cat users/21/private.txt")
+                            visible("cat: access denied: users/21/private.txt")
+                            command("mkdir 'users/0/absent parent/sub'")
+                            visible("mkdir: not found: users/0/absent parent/sub")
+                            command("mkdir -p 'users/0/my tree/deep leaf'")
+                            command("mkdir -p 'users/0/my tree/deep leaf'")
+                            command("mkdir 'users/0/my tree'")
+                            visible("mkdir: already exists: users/0/my tree")
+                            command("mkdir -p users/21/not-allowed")
+                            visible("mkdir: access denied: users/21/not-allowed")
+                            command("mkdir -p examples/not-allowed")
+                            visible("mkdir: access denied: examples/not-allowed")
+                            command("mkdir -p users/0/../21/escaped")
+                            visible("mkdir: access denied: users/0/../21/escaped")
+                            command("tree 'users/0/my tree'")
+                            visible("|-- deep leaf/")
+                            visible("1 directories, 0 files")
+                            command("tree -d 1 'users/0/my tree'")
+                            visible("[tree: depth or entry limit reached]")
+                            command("tree users/21")
+                            visible("tree: access denied: users/21")
                             command("cd users/0")
                             visible("root@kos:/home/users/0")
                             output_after("runuser append notes.txt alpha", "", 0)
@@ -150,6 +377,43 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None):
                             visible("runuser: type one key")
                             key("z")
                             visible("key: z")
+                        if mutate:
+                            if not io:
+                                command("cd users/0")
+                            visible("root@kos:/home/users/0")
+                            command("mv 'from leaf.txt' 'keep leaf.txt'")
+                            visible("mv: already exists:")
+                            command("mv 'from leaf.txt' ../21/stolen.txt")
+                            visible("mv: access denied:")
+                            command("mv '../21/other user.txt' incoming.txt")
+                            visible("mv: access denied: ../21/other user.txt")
+                            command("mv protected.txt altered.txt")
+                            visible("mv: access denied: protected.txt")
+                            command("mv 'from leaf.txt' 'target/moved leaf.txt'")
+                            command("cat 'target/moved leaf.txt'")
+                            visible("\nmove fixture\n")
+                            command("mv 'folder before' 'folder after'")
+                            command("mv 'folder after' 'target/must not move'")
+                            visible("mv: I/O failed: folder after")
+                            command("tree 'folder after'")
+                            visible("1 files")
+                            command("rm -r 'folder after'")
+                            visible("no recursive deletion")
+                            command("rm 'empty folder'")
+                            visible("rm: is a directory: empty folder")
+                            command("rm ../21/other.txt")
+                            visible("rm: access denied: ../21/other.txt")
+                            command("rm /home/examples/hola.c")
+                            visible("rm: access denied: /home/examples/hola.c")
+                            command("rm protected.txt")
+                            visible("rm: access denied: protected.txt")
+                            command("rm 'drop leaf.txt/.'")
+                            visible("rm: invalid path or request:")
+                            command("cat 'drop leaf.txt'")
+                            visible("\ndelete fixture\n")
+                            command("rm -- 'drop leaf.txt' 'drop second.txt'")
+                            command("cat 'drop leaf.txt'")
+                            visible("cat: not found: drop leaf.txt")
                         if net:
                             command("runuser ifconfig")
                             visible("runuser: exit 0")
@@ -172,7 +436,17 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None):
                             command("/home/users/0/demo.uelf direct")
                             visible("argv: direct")
                             visible("Ring 3 program finished with code 42")
-                        command("echo mustnotrun")
+                        command("echo -n -- 'isolated echo'")
+                        visible("\nisolated echoroot@kos:")
+                        command("pwd")
+                        visible("\n/home/users/0\n" if io or mutate else "\n/home\n")
+                        if isolated_elf:
+                            command("ifconfig")
+                            visible("eth0 (Ring 3)")
+                            command("ifconfig up")
+                            visible("Ring 3 supports read-only diagnostics")
+                            visible("Ring 3 program finished with code 1")
+                        command("echo.elf mustnotrun")
                         visible("Ring 0 programs are disabled")
                         command("runuser survived")
                         visible("argv: survived")
@@ -186,27 +460,72 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None):
                         vm.kill()
                         vm.wait()
 
+        if fresh_home:
+            subprocess.run(["mdir", "-i", str(disk), "::/home/users/0/fresh home/child folder/"],
+                           check=True, stdout=subprocess.DEVNULL)
+            subprocess.run(["fsck.fat", "-n", str(disk)], check=True)
         if io:
             for path, data in (("::/home/users/0/notes.txt", b"alphabeta"),
                                ("::/home/users/0/readonly.txt", b"ring3fixture\n"),
                                ("::/home/users/21/private.txt", b"ring3fixture\n")):
                 assert subprocess.check_output(["mtype", "-i", str(disk), path]) == data, path
+            assert subprocess.run(["mdir", "-i", str(disk), "::/home/users/0/my tree/deep leaf/"],
+                                  capture_output=True).returncode == 0
+            for forbidden in ("::/home/users/0/absent parent", "::/home/users/21/not-allowed",
+                              "::/home/users/21/escaped", "::/home/examples/not-allowed"):
+                assert subprocess.run(["mdir", "-i", str(disk), forbidden],
+                                      capture_output=True).returncode != 0, forbidden
             subprocess.run(["fsck.fat", "-n", str(disk)], check=True)
+        if mutate:
+            for rel, data in {
+                "0/target/moved leaf.txt": b"move fixture\n",
+                "0/Keep Leaf.txt": b"do not replace\n",
+                "0/Protected.txt": b"protected fixture\n",
+                "0/folder after/child.txt": b"inside the renamed directory\n",
+                "21/Other User.txt": b"other user's fixture\n",
+            }.items():
+                assert subprocess.check_output(["mtype", "-i", str(disk), f"::/home/users/{rel}"]) == data, rel
+            for rel in ("0/From Leaf.txt", "0/Drop Leaf.txt", "0/Drop Second.txt",
+                        "0/altered.txt", "0/incoming.txt", "0/folder before",
+                        "0/target/must not move", "21/stolen.txt"):
+                result = subprocess.run(["mdir", "-i", str(disk), f"::/home/users/{rel}"],
+                                        capture_output=True)
+                assert result.returncode != 0, rel
+            for path in ("::/home/users/0/empty folder", "::/home/examples/hola.c"):
+                subprocess.run(["mdir", "-i", str(disk), path], check=True, stdout=subprocess.DEVNULL)
+            if not io:
+                subprocess.run(["fsck.fat", "-n", str(disk)], check=True)
         print(f"runuser: PASS ({cpus} vCPU, shell, argv/exit, protected launch policy"
               + (", FAT32 I/O and terminal input" if io else "")
+              + (", private rename and unlink" if mutate else "")
+              + (", read-only RTC and memory" if system else "")
+              + (", serial/parallel isolated prime counts" if smpbench else "")
+              + (", x87 state across scheduled sleeps" if fpu else "")
+              + (", private page-crossing memory checks" if memory else "")
+              + (", monitor snapshots and keyboard exit" if monitor else "")
+              + (", scoped ICMP trace with " + ("two-hop fixture" if adapter else "no NIC") if trace else "")
+              + (", scoped ICMP echo with " + ("e1000" if adapter else "no NIC") if ping else "")
+              + (", CPU and cached PCI inventory" if hardware else "")
               + (", read-only network with " + ("e1000" if adapter else "no NIC") if net else "")
               + ")")
 
 
 if __name__ == "__main__":
-    if len(sys.argv) not in (3, 4, 5) or (len(sys.argv) == 4 and sys.argv[3] not in ("--io", "--net")) or (
+    if len(sys.argv) not in (3, 4, 5) or (len(sys.argv) == 4 and sys.argv[3] not in ("--io", "--net", "--fresh-home", "--mutate", "--system", "--monitor", "--memtest", "--fputest", "--smpbench", "--hardware", "--ping", "--traceroute")) or (
             len(sys.argv) == 5 and sys.argv[3] != "--policy"):
-        raise SystemExit("usage: ring3_runuser_test.py <iso> <seed> [--io|--net|--policy <elf>]")
+        raise SystemExit("usage: ring3_runuser_test.py <iso> <seed> [--io|--net|--fresh-home|--mutate|--system|--monitor|--memtest|--fputest|--smpbench|--hardware|--ping|--traceroute|--policy <elf>]")
     iso, seed = [Path(p).resolve(strict=True) for p in sys.argv[1:3]]
     mode = sys.argv[3] if len(sys.argv) > 3 else ""
     elf = Path(sys.argv[4]).resolve(strict=True) if mode == "--policy" else None
     cpus = [int(os.environ["KOS_QEMU_CPUS"])] if "KOS_QEMU_CPUS" in os.environ else [1, 4]
     for cpu in cpus:
-        run(iso, seed, cpu, io=mode == "--io", net=mode == "--net", adapter=mode == "--net", isolated_elf=elf)
+        run(iso, seed, cpu, io=mode == "--io", net=mode == "--net", adapter=mode in ("--net", "--hardware", "--ping", "--traceroute"), isolated_elf=elf,
+            fresh_home=mode == "--fresh-home", mutate=mode in ("--io", "--mutate"),
+            system=mode in ("--system", "--policy"), monitor=mode == "--monitor", memory=mode == "--memtest", fpu=mode == "--fputest", smpbench=mode == "--smpbench",
+            hardware=mode == "--hardware", ping=mode == "--ping", trace=mode == "--traceroute")
     if mode == "--net" and 1 in cpus:
         run(iso, seed, 1, net=True, adapter=False)
+    if mode == "--ping" and 1 in cpus:
+        run(iso, seed, 1, ping=True, adapter=False)
+    if mode == "--traceroute" and 1 in cpus:
+        run(iso, seed, 1, trace=True, adapter=False)

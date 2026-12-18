@@ -33,7 +33,10 @@
 #define KOS_SC_MEDIA_FEATURES  21
 #define KOS_SC_NET_INFO        22
 #define KOS_SC_PROC_CANCEL     23
-#define KOS_SC_UPTIME          24
+#define KOS_SC_FILE_MKDIR      24
+#define KOS_SC_FILE_RENAME     25
+#define KOS_SC_FILE_REMOVE     26
+#define KOS_SC_MKDIR_PARENTS    1
 #define KOS_KCC_USER_ELF_FLAGS 0x4B4F5301
 /* A Ring 3 program file (as kcc writes it and the kernel reads it) is at most
    KOS_KCC_USER_IMAGE_MAX bytes; loaded, with its bss, it spans at most
@@ -50,11 +53,26 @@
 #define KOS_SC_PATH_CAPACITY  512
 #define KOS_SC_DIRENT_SIZE    776
 #define KOS_SC_DIRENT_DIR       1
+#define KOS_SC_DIRENT_HIDDEN    2
 #define KOS_SC_CWD_CAPACITY   128
 #define KOS_SC_PROCESS_INFO_SIZE 148
 #define KOS_SC_STDOUT           1
 #define KOS_SC_MAX_WRITE        128
 #define KOS_SC_ABI_INFO_SIZE    16
+
+/* Read-only system snapshots. Fixed layouts in user_system.h. */
+#define KOS_SC_RTC_INFO         27
+#define KOS_SC_MEMORY_INFO      28
+#define KOS_SC_HARDWARE_INFO    29
+#define KOS_SC_PCI_ENTRY        30
+
+/* Per-UID process monitor and bounded sleep (29–30: hardware inventory). */
+#define KOS_SC_PROCESS_LIST     31
+#define KOS_SC_SLEEP_TICKS      32
+#define KOS_SC_PING_START       33
+#define KOS_SC_PING_POLL        34
+#define KOS_SC_TRACE_START      35
+#define KOS_SC_UPTIME          36
 
 #define KOS_SC_OK                0
 #define KOS_SC_E_CONTEXT        (-1)
@@ -63,6 +81,8 @@
 #define KOS_SC_E_IO             (-5)
 #define KOS_SC_E_AGAIN          (-11)
 #define KOS_SC_E_ACCESS         (-13)
+#define KOS_SC_E_EXISTS         (-17)
+#define KOS_SC_E_IS_DIR         (-21)
 #define KOS_SC_E_TOO_LONG       (-36)
 #define KOS_SC_E_UNSUPPORTED    (-95)
 #define KOS_SC_E_ADDRESS        (-14)
