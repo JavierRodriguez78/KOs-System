@@ -827,6 +827,57 @@ done:
     return received ? 0 : 1;
 }
 
+static int traceroute_command(int argc, char** argv) {
+    const char* usage = "Usage: traceroute [-m 1..8] IPv4\nNumeric IPv4; one ICMP echo per hop; q stops.\n";
+    if (argc == 2 && (eq(argv[1], "-h") || eq(argv[1], "--help"))) return emit(usage) ? 0 : 1;
+    unsigned hops = KOS_USER_TRACE_MAX;
+    uint32_t dst = 0;
+    if (argc == 4 && eq(argv[1], "-m") && argv[2][0] >= '1' &&
+        argv[2][0] <= '0' + (int)KOS_USER_TRACE_MAX && argv[2][1] == '\0') hops = argv[2][0] - '0';
+    else if (argc != 2) { emit(usage); return 1; }
+    if (!parse_ipv4(argv[argc - 1], &dst)) { emit(usage); return 1; }
+    if (!show_ip("traceroute (Ring 3) to ", dst)) return 1;
+
+    for (unsigned hop = 1; hop <= hops; ++hop) {
+        if (ping_stopped()) break;
+        const int32_t begin = kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, KOS_SC_TRACE_START),
+                                               dst, 0, 0);
+        if (begin != KOS_SC_OK) {
+            if (begin == KOS_SC_E_AGAIN) emit("traceroute: busy; retry shortly\n");
+            else if (begin == KOS_SC_E_ARGUMENT) emit("traceroute: invalid unicast destination\n");
+            else if (begin == KOS_SC_E_UNAVAILABLE) emit("traceroute: network unavailable\n");
+            else emit("traceroute: echo unavailable\n");
+            return 1;
+        }
+        kos_ping_result_t result;
+        int32_t status = KOS_SC_E_AGAIN;
+        for (unsigned poll = 0; poll < 110 && status == KOS_SC_E_AGAIN; ++poll) {
+            if (ping_stopped()) { emit("traceroute: stopped\n"); return 1; }
+            status = kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, KOS_SC_PING_POLL),
+                                       (uint32_t)&result, KOS_USER_PING_BYTES, 0);
+            if (status == KOS_SC_E_AGAIN && !ping_sleep(1)) break;
+        }
+        if (status != KOS_SC_OK || !emit_size(hop) || !emit("  ")) {
+            emit("traceroute: echo unavailable\n");
+            return 1;
+        }
+        if (result.status == KOS_PING_TIMEOUT) {
+            if (!emit("* (timeout)\n")) return 1;
+        } else if (result.status == KOS_PING_UNREACHABLE) {
+            if (result.from_ip && !show_ip("Unreachable from ", result.from_ip)) return 1;
+            emit("Destination unreachable\n");
+            return 1;
+        } else if (result.status == KOS_PING_REPLY || result.status == KOS_PING_TTL_EXCEEDED) {
+            if (!show_ip(result.status == KOS_PING_REPLY ? "Reached " : "Hop ", result.from_ip) ||
+                !emit("RTT: ") || !emit_size(result.rtt_us) || !emit(" us\n")) return 1;
+            if (result.status == KOS_PING_REPLY) return 0;
+        } else { emit("traceroute: could not send echo\n"); return 1; }
+        if (hop < hops && !ping_sleep(32)) return 1;
+    }
+    emit("traceroute: destination not reached\n");
+    return 1;
+}
+
 int kos_user_memtest(int argc, char** argv);
 int kos_user_fputest(int argc, char** argv);
 int kos_user_smpbench_worker(int argc, char** argv);
@@ -841,6 +892,7 @@ int main(int argc, char** argv) {
     if (argc > 0 && (eq(argv[0], "lshw") || eq(argv[0], "hardware_info_app")))
         return hardware_command(argc, argv, 1);
     if (argc > 0 && eq(argv[0], "ping")) return ping_command(argc, argv);
+    if (argc > 0 && eq(argv[0], "traceroute")) return traceroute_command(argc, argv);
     if (argc > 0 && eq(argv[0], "date")) return date_command(argc, argv);
     if (argc > 0 && eq(argv[0], "smpbench-worker")) return kos_user_smpbench_worker(argc, argv);
     if (argc > 0 && eq(argv[0], "fputest")) return kos_user_fputest(argc, argv);

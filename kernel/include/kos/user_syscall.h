@@ -66,6 +66,7 @@
 #define KOS_SC_SLEEP_TICKS      32
 #define KOS_SC_PING_START       33
 #define KOS_SC_PING_POLL        34
+#define KOS_SC_TRACE_START      35
 
 #define KOS_SC_OK                0
 #define KOS_SC_E_CONTEXT        (-1)

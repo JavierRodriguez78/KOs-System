@@ -799,15 +799,23 @@ bool Scheduler::GetUserBuildTarget(char (&target)[KOS_SC_CWD_CAPACITY], uint32_t
     return granted;
 }
 
-uint32_t Scheduler::ClaimUserPing(bool start) {
+uint32_t Scheduler::ClaimUserEcho(bool start, bool trace, uint32_t destination, uint8_t& ttl) {
     const auto flags = Lock();
     const auto* task = GetCurrentTask();
     uint32_t owner = 0;
     for (auto& item : user_completions) {
-        if (!task || !user_context(task) || item.child != task->task_id || !item.context.grant_ping ||
+        if (!task || !user_context(task) || item.child != task->task_id ||
             item.context.uid == 0xFFFFFFFFu || !item.console || item.cancelled || item.faulted) continue;
-        if (!start || item.ping_started < KOS_USER_PING_MAX) {
-            if (start) ++item.ping_started;
+        if (!start) {
+            if (item.context.grant_ping || item.context.grant_trace) owner = item.child;
+        } else if (trace && item.context.grant_trace && item.echo_started < KOS_USER_TRACE_MAX &&
+                   (!item.echo_started || item.trace_destination == destination)) {
+            item.trace_destination = destination;
+            ttl = ++item.echo_started;
+            owner = item.child;
+        } else if (!trace && item.context.grant_ping && item.echo_started < KOS_USER_PING_MAX) {
+            ++item.echo_started;
+            ttl = 64;
             owner = item.child;
         }
         break;

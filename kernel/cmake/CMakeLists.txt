@@ -952,6 +952,10 @@ add_custom_target(ring3-ping-test
     COMMAND python3 "${KOS_ROOT_DIR}/../tools/ring3_runuser_test.py" "${ISO_OUT}" "${KOS_SEED}" --ping
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 
+add_custom_target(ring3-traceroute-test
+    COMMAND python3 "${KOS_ROOT_DIR}/../tools/ring3_runuser_test.py" "${ISO_OUT}" "${KOS_SEED}" --traceroute
+    DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+
 add_custom_target(ring3-net-test
     COMMAND python3 "${KOS_ROOT_DIR}/../tools/ring3_runuser_test.py" "${ISO_OUT}" "${KOS_SEED}" --net
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)

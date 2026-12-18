@@ -828,11 +828,13 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
 #endif
     const bool monitor = bundled && is_monitor_applet(argv[0]);
     const bool ping = bundled && kos::lib::String::strcmp(argv[0], "ping") == 0;
+    const bool trace = bundled && kos::lib::String::strcmp(argv[0], "traceroute") == 0;
     context.grant_ping = ping;
-    context.stream_stdout = bundled && (is_file_applet(argv[0]) || monitor || ping ||
+    context.grant_trace = trace;
+    context.stream_stdout = bundled && (is_file_applet(argv[0]) || monitor || ping || trace ||
         kos::lib::String::strcmp(argv[0], "lshw") == 0 ||
         kos::lib::String::strcmp(argv[0], "hardware_info_app") == 0);
-    context.grant_stdin = (monitor || ping) && !(out && capacity);
+    context.grant_stdin = (monitor || ping || trace) && !(out && capacity);
     char path[KOS_SC_CWD_CAPACITY];
     if (!bundled && (!normalize_abs_path(argv[build ? 3 : (direct ? 0 : 1)], context.cwd, path, sizeof(path)) ||
         !kos::lib::UserBuildPathAllowed(path, context.uid)))
@@ -1111,6 +1113,7 @@ int32_t kos::sys::RunIsolatedCommand(int32_t argc, const int8_t* const* argv,
          kos::lib::String::strcmp(argv[0], "fputest") == 0 ||
          kos::lib::String::strcmp(argv[0], "pwd") == 0 ||
          kos::lib::String::strcmp(argv[0], "ping") == 0 ||
+         kos::lib::String::strcmp(argv[0], "traceroute") == 0 ||
          kos::lib::String::strcmp(argv[0], "ifconfig") == 0 || is_file_applet(argv[0])))
         return run_isolated_program(false, true, argc, argv, out, capacity, code, true);
     if (IsIsolatedProgramName(argv[0]))
