@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # Exercise the actual text-shell command on disposable QEMU disks.
+from contextlib import ExitStack
 import json
 import os
 import re
@@ -14,10 +15,12 @@ import time
 
 sys.dont_write_bytecode = True
 from context_menu_test import wait
+from ring3_trace_fixture import trace_fixture
 
 
-def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, fresh_home=False, mutate=False, system=False, monitor=False, memory=False, fpu=False, smpbench=False, hardware=False, ping=False):
-    with tempfile.TemporaryDirectory(prefix="kos-runuser-") as directory:
+def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, fresh_home=False, mutate=False, system=False, monitor=False, memory=False, fpu=False, smpbench=False, hardware=False, ping=False, trace=False):
+    with ExitStack() as cleanup:
+        directory = cleanup.enter_context(tempfile.TemporaryDirectory(prefix="kos-runuser-"))
         work = Path(directory)
         disk, serial, qmp, dump = (work / name for name in ("disk.img", "serial.log", "qmp.sock", "vga.bin"))
         shutil.copyfile(seed, disk)
@@ -83,12 +86,16 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
                 "ifname=eth0\nmode=static\nip=10.0.2.77\nmask=255.255.255.0\n"
                 "gateway=10.0.2.2\ndns=10.0.2.3\n", encoding="ascii")
             subprocess.run(["mcopy", "-o", "-i", str(disk), str(static), "::/etc/network.cfg"], check=True)
+        fd, observed_hops = cleanup.enter_context(trace_fixture()) if trace and adapter else (None, [])
+        network = (["-netdev", f"socket,id=trace,fd={fd}", "-device",
+                    "e1000,netdev=trace,mac=52:54:00:12:34:56"] if fd is not None else ["-nic", nic])
         with subprocess.Popen([
             "qemu-system-i386", "-accel", "tcg", "-m", "256", "-smp", str(cpus),
             "-boot", "d", "-cdrom", str(iso), "-drive", f"file={disk},format=raw,if=ide",
-            "-display", "none", "-nic", nic, "-monitor", "none",
+            "-display", "none", "-monitor", "none",
             "-serial", f"file:{serial}", "-qmp", f"unix:{qmp},server=on,wait=off", "-no-reboot",
-        ] + (["-rtc", "base=2024-02-29T13:14:00,clock=vm"] if system else [])) as vm:
+        ] + network + (["-rtc", "base=2024-02-29T13:14:00,clock=vm"] if system else []),
+              pass_fds=(fd,) if fd is not None else ()) as vm:
             try:
                 wait(qmp.exists, "QMP socket")
                 with socket.socket(socket.AF_UNIX) as sock:
@@ -225,6 +232,26 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
                             visible("top: stopped")
                             command("top.elf")
                             visible("Ring 0 programs are disabled")
+                        if trace:
+                            command("traceroute -m 1 127.0.0.1")
+                            visible("1  Reached 127.0.0.1")
+                            command("traceroute -m 9 127.0.0.1")
+                            visible("Usage: traceroute [-m 1..8] IPv4")
+                            command("traceroute 224.0.0.1")
+                            visible("traceroute: invalid unicast destination")
+                            command("traceroute -m 2 192.0.2.9")
+                            if adapter:
+                                visible("1  Hop 10.0.2.2")
+                                visible("2  Reached 192.0.2.9")
+                                assert observed_hops == [1, 2], observed_hops
+                                command("traceroute -m 1 192.0.2.9")
+                                visible("traceroute: destination not reached")
+                                assert observed_hops == [1, 2, 1], observed_hops
+                            else:
+                                visible("traceroute: network unavailable")
+                            command("traceroute.elf")
+                            wait(lambda: "Ring 0 programs are disabled" in screen().rsplit("traceroute.elf", 1)[-1],
+                                 "protected mode refuses legacy traceroute ELF")
                         if ping:
                             command("ping -c 1 127.0.0.1")
                             visible("Reply from 127.0.0.1")
@@ -476,6 +503,7 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
               + (", x87 state across scheduled sleeps" if fpu else "")
               + (", private page-crossing memory checks" if memory else "")
               + (", monitor snapshots and keyboard exit" if monitor else "")
+              + (", scoped ICMP trace with " + ("two-hop fixture" if adapter else "no NIC") if trace else "")
               + (", scoped ICMP echo with " + ("e1000" if adapter else "no NIC") if ping else "")
               + (", CPU and cached PCI inventory" if hardware else "")
               + (", read-only network with " + ("e1000" if adapter else "no NIC") if net else "")
@@ -483,19 +511,21 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
 
 
 if __name__ == "__main__":
-    if len(sys.argv) not in (3, 4, 5) or (len(sys.argv) == 4 and sys.argv[3] not in ("--io", "--net", "--fresh-home", "--mutate", "--system", "--monitor", "--memtest", "--fputest", "--smpbench", "--hardware", "--ping")) or (
+    if len(sys.argv) not in (3, 4, 5) or (len(sys.argv) == 4 and sys.argv[3] not in ("--io", "--net", "--fresh-home", "--mutate", "--system", "--monitor", "--memtest", "--fputest", "--smpbench", "--hardware", "--ping", "--traceroute")) or (
             len(sys.argv) == 5 and sys.argv[3] != "--policy"):
-        raise SystemExit("usage: ring3_runuser_test.py <iso> <seed> [--io|--net|--fresh-home|--mutate|--system|--monitor|--memtest|--fputest|--smpbench|--hardware|--ping|--policy <elf>]")
+        raise SystemExit("usage: ring3_runuser_test.py <iso> <seed> [--io|--net|--fresh-home|--mutate|--system|--monitor|--memtest|--fputest|--smpbench|--hardware|--ping|--traceroute|--policy <elf>]")
     iso, seed = [Path(p).resolve(strict=True) for p in sys.argv[1:3]]
     mode = sys.argv[3] if len(sys.argv) > 3 else ""
     elf = Path(sys.argv[4]).resolve(strict=True) if mode == "--policy" else None
     cpus = [int(os.environ["KOS_QEMU_CPUS"])] if "KOS_QEMU_CPUS" in os.environ else [1, 4]
     for cpu in cpus:
-        run(iso, seed, cpu, io=mode == "--io", net=mode == "--net", adapter=mode in ("--net", "--hardware", "--ping"), isolated_elf=elf,
+        run(iso, seed, cpu, io=mode == "--io", net=mode == "--net", adapter=mode in ("--net", "--hardware", "--ping", "--traceroute"), isolated_elf=elf,
             fresh_home=mode == "--fresh-home", mutate=mode in ("--io", "--mutate"),
             system=mode in ("--system", "--policy"), monitor=mode == "--monitor", memory=mode == "--memtest", fpu=mode == "--fputest", smpbench=mode == "--smpbench",
-            hardware=mode == "--hardware", ping=mode == "--ping")
+            hardware=mode == "--hardware", ping=mode == "--ping", trace=mode == "--traceroute")
     if mode == "--net" and 1 in cpus:
         run(iso, seed, 1, net=True, adapter=False)
     if mode == "--ping" and 1 in cpus:
         run(iso, seed, 1, ping=True, adapter=False)
+    if mode == "--traceroute" and 1 in cpus:
+        run(iso, seed, 1, trace=True, adapter=False)

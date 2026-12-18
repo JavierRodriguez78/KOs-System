@@ -49,7 +49,8 @@ nivel, la tarea, CR3 y su pila privilegiada antes de despachar.
 | 1 | 31, PROCESS_LIST | destino, 1040, 0 | 0. Hasta 32 procesos Ring 3 activos del mismo UID, incluido el solicitante. Sin hilos del kernel, otros UID, rutas ni punteros. |
 | 1 | 32, SLEEP_TICKS | ticks (1–100), 0, 0 | 0 al reanudar; -11 si no puede cambiar de tarea. Cada tick del planificador equivale a 10 ms. |
 | 1 | 33, PING_START | IPv4 numérica unicast, 0, 0 | Inicia una sonda no bloqueante si el lanzador concedió diagnóstico ICMP. |
-| 1 | 34, PING_POLL | destino, 20, 0 | 0 y resultado propiedad de la tarea; -11 mientras esté pendiente. |
+| 1 | 34, PING_POLL | destino, 20, 0 | 0 y resultado propiedad de la tarea (ping o traceroute); -11 mientras esté pendiente. |
+| 1 | 35, TRACE_START | IPv4 numérica unicast, 0, 0 | Inicia una sonda ICMP Echo no bloqueante. Únicamente para el applet traceroute; el kernel selecciona TTL crecientes de 1 a 8 y fija el destino. |
 
 Errores: -1 contexto no apto, -2 ruta no encontrada, -5 fallo de E/S,
 -9 handle no concedido, inválido o de modo incorrecto, -11 reintentar
@@ -306,3 +307,8 @@ solo IPv4 unicast. El proceso recoge su propio resultado; al salir se
 libera la sonda. No hay sockets raw, puertos, ARP configurable ni espera
 activa en el manejador de syscalls. El tráfico de respuesta lo atiende
 la ruta habitual de recepción de la NIC.
+
+Traceroute usa el mismo canal de resultado, pero una concesión distinta.
+El planificador fija el primer destino y asigna un TTL de 1 a 8, sin
+aceptar TTL, puertos ni datos de paquete del usuario. El eco normal
+conserva TTL 64 y hasta cuatro intentos.

@@ -591,6 +591,7 @@ namespace {
 struct UserPing {
     uint32_t owner, destination, hop;
     uint32_t started;
+    uint8_t ttl;
     uint64_t sent_at;
     Probe* probe;
     bool complete;
@@ -658,13 +659,13 @@ void advance_user_ping(uint32_t tick) {
     wr16(hdr + 6, 1);
     wr16(hdr + 2, checksum(hdr, 64));
     user_ping.sent_at = NowUs();
-    if (!ip_send(mac, p->dst, PROTO_ICMP, 64, frame, 64)) finish_user_ping(KOS_PING_ERROR);
+    if (!ip_send(mac, p->dst, PROTO_ICMP, user_ping.ttl, frame, 64)) finish_user_ping(KOS_PING_ERROR);
 }
 } // namespace
 
-int32_t StartUserPing(uint32_t owner, uint32_t dst, uint32_t tick) {
+int32_t StartUserPing(uint32_t owner, uint32_t dst, uint8_t ttl, uint32_t tick) {
     IrqGuard guard;
-    if (!owner || !is_unicast(dst)) return KOS_SC_E_ARGUMENT;
+    if (!owner || !ttl || !is_unicast(dst)) return KOS_SC_E_ARGUMENT;
     if (user_ping.owner && tick - user_ping.started < 100u) return KOS_SC_E_AGAIN;
     if (user_ping.owner) {
         finish_user_ping(KOS_PING_TIMEOUT);
@@ -679,6 +680,7 @@ int32_t StartUserPing(uint32_t owner, uint32_t dst, uint32_t tick) {
     last_user_ping = tick;
     user_ping.owner = owner;
     user_ping.destination = dst;
+    user_ping.ttl = ttl;
     user_ping.started = tick;
     if (local) {
         user_ping.result.from_ip = dst;
