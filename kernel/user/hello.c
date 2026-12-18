@@ -828,7 +828,7 @@ done:
 }
 
 static int traceroute_command(int argc, char** argv) {
-    const char* usage = "Usage: traceroute [-m 1..8] IPv4\nNumeric IPv4; one ICMP echo per hop; q stops.\n";
+    const char* usage = "Usage: traceroute [-m 1..8] HOST\nIPv4 address or DNS name; one ICMP echo per hop; q stops.\n";
     if (argc == 2 && (eq(argv[1], "-h") || eq(argv[1], "--help"))) return emit(usage) ? 0 : 1;
     unsigned hops = KOS_USER_TRACE_MAX;
     uint32_t dst = 0;
