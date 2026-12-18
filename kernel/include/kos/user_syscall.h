@@ -73,6 +73,7 @@
 #define KOS_SC_PING_POLL        34
 #define KOS_SC_TRACE_START      35
 #define KOS_SC_UPTIME          36
+#define KOS_SC_MAC_STATUS       37
 
 #define KOS_SC_OK                0
 #define KOS_SC_E_CONTEXT        (-1)

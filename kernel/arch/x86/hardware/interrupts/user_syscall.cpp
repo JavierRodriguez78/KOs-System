@@ -9,6 +9,7 @@
 #include <memory/pmm.hpp>
 #include <net/netstack.hpp>
 #include <ui/route_map.hpp>
+#include <net/nic.hpp>
 #include <memory/uaccess.hpp>
 #include <lib/user_file_io.hpp>
 #include <lib/user_media.hpp>
@@ -113,6 +114,19 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
                     if (uaccess::CopyToUser(frame.ebx, &out, sizeof(out), sizeof(out)) != uaccess::Result::Ok)
                         result = KOS_SC_E_ADDRESS;
                 }
+                break;
+            }
+            case KOS_SC_MAC_STATUS: {
+                kos_user_mac_status_t info{sizeof(info), {}, {}};
+                if (frame.ecx != sizeof(info) || frame.edx) { result = KOS_SC_E_ARGUMENT; break; }
+                if (!scheduler->CanReadUserMacStatus()) { result = KOS_SC_E_ACCESS; break; }
+                if (smp::CurrentCpu() != 0) { result = KOS_SC_E_UNSUPPORTED; break; }
+                if (!kos_nic_get_mac(info.active) || !kos_nic_get_original_mac(info.original)) {
+                    result = KOS_SC_E_UNAVAILABLE;
+                    break;
+                }
+                result = uaccess::CopyToUser(frame.ebx, &info, sizeof(info), sizeof(info)) ==
+                         uaccess::Result::Ok ? KOS_SC_OK : KOS_SC_E_ADDRESS;
                 break;
             }
             case KOS_SC_NET_INFO: {

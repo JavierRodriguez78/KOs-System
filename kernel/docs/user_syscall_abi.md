@@ -238,6 +238,12 @@ No envía paquetes para obtener esta información. La estructura de
 cuatro enteros IPv4 y seis bytes de MAC activa. En el caso sin adaptador
 los campos de red están a cero y los bytes reservados son siempre cero.
 
+**MAC_STATUS** (v1, operación 37: destino, 16, 0) devuelve el tamaño y
+dos direcciones Ethernet de seis bytes: activa y original al registrar el
+controlador. Solo CPU0 y el applet de fábrica reciben el permiso de lectura.
+Devuelve -19 sin adaptador compatible, -13 sin permiso y -14 si no puede
+escribir en el destino. No cambia configuración ni expone registros de red.
+
 El control de procesos aislados no hereda los permisos del monitor
 legado. **PROC_CANCEL** requiere una concesión explícita del kernel
 para un único PID aislado, en el contexto de una tarea con UID 0. Solo
@@ -251,7 +257,7 @@ cancelar el proceso llamante ni acceder a tareas de Ring 0 por esta ABI.
 El monitor existente conserva consulta y cancelación de procesos aislados
 según sus permisos (root o mismo UID), sin extender su control de tareas
 de kernel al modo aislado. Modificar MAC sigue siendo una operación
-del modo legado, con verificación de root también en el servicio de
+privilegiada de consola, con verificación de root también en el servicio de
 red. Reinicio, control de hilos, TCP, envío de tramas, operaciones de
 drivers y cambios de la configuración de red no se exponen aquí.
 

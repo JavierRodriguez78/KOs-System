@@ -885,6 +885,41 @@ static int power_command(int argc, char** argv) {
         ? "Usage: reboot --confirm\n" : "Usage: shutdown --confirm\n") ? 0 : 1;
 }
 
+static int show_mac(const char* label, const uint8_t mac[6]) {
+    const char* hex = "0123456789abcdef";
+    char text[19];
+    for (unsigned i = 0; i < 6; ++i) {
+        text[3*i] = hex[mac[i] >> 4];
+        text[3*i+1] = hex[mac[i] & 15u];
+        text[3*i+2] = i == 5 ? '\n' : ':';
+    }
+    text[18] = 0;
+    return print(label) && print(text);
+}
+
+static int mac_command(int argc, char** argv) {
+    if (argc == 2 && (eq(argv[1], "-h") || eq(argv[1], "--help")))
+        return print("Usage: mac [status|random|restore]\n") &&
+               print("Ring 3: status only; changes require the root console command.\n") ? 0 : 1;
+    if (argc != 1 && (argc != 2 || !eq(argv[1], "status"))) {
+        print("mac: Ring 3 supports only status; use mac --help.\n");
+        return 2;
+    }
+    kos_user_mac_status_t info;
+    const int32_t result = kos_user_mac_status(&info);
+    if (result == KOS_SC_E_UNAVAILABLE) {
+        print("mac: no supported Ethernet adapter (Ring 3).\n");
+        return 1;
+    }
+    if (result != KOS_SC_OK || info.size != sizeof(info)) {
+        print("mac: could not read MAC status (Ring 3).\n");
+        return 1;
+    }
+    return print("Ethernet MAC (Ring 3)\n") &&
+           show_mac("Active:   ", info.active) &&
+           show_mac("Original: ", info.original) ? 0 : 1;
+}
+
 static int ss_command(int argc, char** argv) {
     const char* usage = "Usage: ss [-tulnp]\n";
     for (int i = 1; i < argc; ++i) {
@@ -929,6 +964,7 @@ int main(int argc, char** argv) {
     if (argc > 0 && eq(argv[0], "ss")) return ss_command(argc, argv);
     if (argc > 0 && (eq(argv[0], "reboot") || eq(argv[0], "shutdown")))
         return power_command(argc, argv);
+    if (argc > 0 && eq(argv[0], "mac")) return mac_command(argc, argv);
     if (argc > 0 && eq(argv[0], "date")) return date_command(argc, argv);
     if (argc > 0 && eq(argv[0], "smpbench-worker")) return kos_user_smpbench_worker(argc, argv);
     if (argc > 0 && eq(argv[0], "fputest")) return kos_user_fputest(argc, argv);

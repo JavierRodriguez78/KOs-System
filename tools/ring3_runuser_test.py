@@ -449,6 +449,26 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
                             command("runuser ifconfig up")
                             visible("Ring 3 supports read-only diagnostics")
                             visible("runuser: exit 1")
+                            command("mac --help")
+                            visible("Usage: mac [status|random|restore]")
+                            command("mac")
+                            if adapter:
+                                visible("Ethernet MAC (Ring 3)")
+                                visible("Active:   52:54:00:12:34:56")
+                                visible("Original: 52:54:00:12:34:56")
+                            else:
+                                visible("mac: no supported Ethernet adapter (Ring 3).")
+                            command("mac status")
+                            wait(lambda: ("Original: 52:54:00:12:34:56" if adapter else
+                                          "mac: no supported Ethernet adapter (Ring 3).")
+                                 in screen().rsplit("mac status", 1)[-1],
+                                 "mac status before repeating any previous output")
+                            command("mac invalid")
+                            visible("mac: Ring 3 supports only status")
+                            command("mac.elf")
+                            wait(lambda: "Ring 0 programs are disabled" in
+                                 screen().rsplit("mac.elf", 1)[-1],
+                                 "protected mode refuses legacy mac ELF")
                             command("ss --help")
                             visible("Usage: ss [-tulnp]")
                             command("ss")
@@ -465,6 +485,24 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
                             wait(lambda: "Ring 0 programs are disabled" in
                                  screen().rsplit("ss.elf", 1)[-1],
                                  "protected mode refuses legacy ss ELF")
+                            if adapter:
+                                command("adduser macreader labpass")
+                                visible("User added")
+                                command("su macreader labpass")
+                                visible("macreader@kos:")
+                                command("mac status")
+                                wait(lambda: "Ethernet MAC (Ring 3)" in
+                                     screen().rsplit("mac status", 1)[-1],
+                                     "regular users can use the bundled MAC reader")
+                                for op in ("random", "restore"):
+                                    line = "mac " + op
+                                    command(line)
+                                    wait(lambda: "changing the address requires root" in
+                                         screen().rsplit(line, 1)[-1],
+                                         "MAC mutation still requires root: " + op)
+                                command("su root root")
+                                wait(lambda: "root@kos:" in screen().rsplit("su root root", 1)[-1],
+                                     "return to root for the shared smoke checks")
                         if isolated_elf:
                             boot = serial.read_text(errors="replace")
                             assert "Execution mode: PROTECTED" in boot

@@ -6,6 +6,7 @@
 #include <lib/stdio.hpp>
 #include <net/mac_cli.h>
 #include <net/mac_command.hpp>
+#include <lib/sysapi.hpp>
 
 using namespace kos::common;
 using namespace kos::console;
@@ -45,7 +46,22 @@ namespace kos{
 
         static void cmd_mac() {
             const auto* t = kos::sys::table();
-            (void)kos::net::MacCommand(mac_cli_action(t->get_argc(), t->get_arg(1)));
+            const auto argc = t->get_argc();
+            const auto* option = t->get_arg(1);
+            const auto action = mac_cli_action(argc, option);
+#ifndef KOS_BUILD_APPS
+            if (!kos::kernel::LegacyExecutionEnabled() &&
+                action != KOS_MAC_RANDOM && action != KOS_MAC_RESTORE) {
+                if (argc < 1 || argc > 2) {
+                    TTY::Write("Usage: mac [status|random|restore]\n");
+                    return;
+                }
+                const int8_t* argv[] = {reinterpret_cast<const int8_t*>("mac"), option};
+                (void)kos::sys::RunIsolatedCommand(argc, argv);
+                return;
+            }
+#endif
+            (void)kos::net::MacCommand(action);
         }
 
         // Weak declarations for optional app_* commands.

@@ -859,6 +859,7 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     const bool trace = bundled && kos::lib::String::strcmp(argv[0], "traceroute") == 0;
     context.grant_ping = ping;
     context.grant_trace = trace;
+    context.grant_mac_status = bundled && kos::lib::String::strcmp(argv[0], "mac") == 0;
     context.stream_stdout = bundled && (is_file_applet(argv[0]) || monitor || ping || trace ||
         kos::lib::String::strcmp(argv[0], "lshw") == 0 ||
         kos::lib::String::strcmp(argv[0], "hardware_info_app") == 0);
@@ -1195,6 +1196,7 @@ int32_t kos::sys::RunIsolatedCommand(int32_t argc, const int8_t* const* argv,
          kos::lib::String::strcmp(argv[0], "ping") == 0 ||
          kos::lib::String::strcmp(argv[0], "traceroute") == 0 ||
          kos::lib::String::strcmp(argv[0], "ss") == 0 ||
+         kos::lib::String::strcmp(argv[0], "mac") == 0 ||
          kos::lib::String::strcmp(argv[0], "ifconfig") == 0 || is_file_applet(argv[0])))
         return run_isolated_program(false, true, argc, argv, out, capacity, code, true);
     if (IsIsolatedProgramName(argv[0]))

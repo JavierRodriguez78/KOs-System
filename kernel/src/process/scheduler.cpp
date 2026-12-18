@@ -811,6 +811,21 @@ bool Scheduler::GetUserBuildTarget(char (&target)[KOS_SC_CWD_CAPACITY], uint32_t
     return granted;
 }
 
+bool Scheduler::CanReadUserMacStatus() {
+    const auto flags = Lock();
+    const auto* task = GetCurrentTask();
+    bool granted = false;
+    if (task && user_context(task)) {
+        for (const auto& item : user_completions) {
+            if (item.child != task->task_id) continue;
+            granted = item.context.grant_mac_status && !item.cancelled && !item.faulted;
+            break;
+        }
+    }
+    Unlock(flags);
+    return granted;
+}
+
 uint32_t Scheduler::ClaimUserEcho(bool start, bool trace, uint32_t destination, uint8_t& ttl, uint32_t& map) {
     const auto flags = Lock();
     const auto* task = GetCurrentTask();
