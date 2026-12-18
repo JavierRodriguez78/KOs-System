@@ -8,6 +8,7 @@
 #include <memory/heap.hpp>
 #include <memory/pmm.hpp>
 #include <net/netstack.hpp>
+#include <ui/route_map.hpp>
 #include <memory/uaccess.hpp>
 #include <lib/user_file_io.hpp>
 #include <lib/user_media.hpp>
@@ -101,14 +102,17 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
                     break;
                 }
                 uint8_t ttl = 0;
-                const auto owner = scheduler->ClaimUserEcho(start, trace, frame.ebx, ttl);
+                uint32_t map = 0;
+                const auto owner = scheduler->ClaimUserEcho(start, trace, frame.ebx, ttl, map);
                 if (!owner) { result = KOS_SC_E_ACCESS; break; }
                 if (start) { result = kos::net::stack::StartUserPing(owner, frame.ebx, ttl, scheduler->GetCurrentTick()); break; }
                 kos_ping_result_t out{};
                 result = kos::net::stack::PollUserPing(owner, scheduler->GetCurrentTick(), out);
-                if (result == KOS_SC_OK &&
-                    uaccess::CopyToUser(frame.ebx, &out, sizeof(out), sizeof(out)) != uaccess::Result::Ok)
-                    result = KOS_SC_E_ADDRESS;
+                if (result == KOS_SC_OK) {
+                    if (map) kos::ui::routemap::RecordTrackedHop(map, ttl, out);
+                    if (uaccess::CopyToUser(frame.ebx, &out, sizeof(out), sizeof(out)) != uaccess::Result::Ok)
+                        result = KOS_SC_E_ADDRESS;
+                }
                 break;
             }
             case KOS_SC_NET_INFO: {

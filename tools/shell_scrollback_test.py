@@ -62,7 +62,7 @@ def glyph_run_origin(frame, char):
     return glyph_text_origin(frame, char * 18)
 
 
-def run(iso, seed, graphical, temp, clock=False, tabs=False):
+def run(iso, seed, graphical, temp, clock=False, tabs=False, trace_fd=None, trace_hops=None):
     disk, serial, qmp, dump = (temp / n for n in ("scratch.img", "serial.log", "qmp.sock", "screen"))
     shutil.copyfile(seed, disk)
     output = temp / "scroll.txt"
@@ -81,15 +81,25 @@ def run(iso, seed, graphical, temp, clock=False, tabs=False):
         desktop.write_text("[Desktop Entry]\nName=Scrollback test\nExec=builtin:terminal\nX-KOS-Autostart=true\n")
         subprocess.run(["mcopy", "-i", str(disk), str(desktop), "::/USR/SHARE/DESKTOP/"], check=True)
 
+    if trace_fd is not None:
+        static = temp / "network.cfg"
+        static.write_text("ifname=eth0\nmode=static\nip=10.0.2.77\nmask=255.255.255.0\n"
+                          "gateway=10.0.2.2\ndns=10.0.2.2\n", encoding="ascii")
+        subprocess.run(["mcopy", "-o", "-i", str(disk), str(static), "::/etc/network.cfg"], check=True)
+    network = (["-nic", "none"] if trace_fd is None else
+               ["-netdev", f"socket,id=trace,fd={trace_fd}", "-device",
+                "e1000,netdev=trace,mac=52:54:00:12:34:56"])
+
     def log():
         return serial.read_text(errors="replace") if serial.exists() else ""
 
     with subprocess.Popen([
         "qemu-system-i386", "-accel", "tcg", "-m", "256", "-smp", os.environ.get("KOS_QEMU_CPUS", "2"),
         "-boot", "d", "-cdrom", str(iso), "-drive", f"file={disk},format=raw,if=ide,snapshot=on",
-        "-display", "none", "-nic", "none", "-monitor", "none",
+        "-display", "none", "-monitor", "none",
         "-serial", f"file:{serial}", "-qmp", f"unix:{qmp},server=on,wait=off",
-    ] + (["-rtc", "base=2024-02-29T13:14:00,clock=vm"] if clock else [])) as vm:
+    ] + network + (["-rtc", "base=2024-02-29T13:14:00,clock=vm"] if clock else []),
+        pass_fds=(trace_fd,) if trace_fd is not None else ()) as vm:
         try:
             wait(qmp.exists, "QMP socket")
             with socket.socket(socket.AF_UNIX) as sock:
@@ -232,6 +242,18 @@ def run(iso, seed, graphical, temp, clock=False, tabs=False):
                         vm.wait(timeout=8)
                         print("Terminal tabs: PASS (independent cwd, output, running jobs, close/reopen and alpha blend)")
                         return
+                    if trace_fd is not None:
+                        type_text("traceroute -m 2 route.test")
+                        key("ret")
+                        # The route panel draws a contiguous amber segment
+                        # only when at least two measured hops are displayed.
+                        wait(lambda: bytes.fromhex("f59e0b") * 45 in shot()[2],
+                             "route window draws a line between two measured hops", 30)
+                        assert trace_hops == [1, 2], trace_hops
+                        q("quit")
+                        vm.wait(timeout=8)
+                        print("Ring 3 route map: PASS (hostname, two measured hops and visible route)")
+                        return
                     type_text("cat /home/examples/scroll.txt")
                     key("ret")
                     wait(lambda: see("X"), "latest output visible")
@@ -336,9 +358,15 @@ def run(iso, seed, graphical, temp, clock=False, tabs=False):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) not in (3, 4) or (len(sys.argv) == 4 and sys.argv[3] not in ("--clock", "--tabs")):
-        raise SystemExit("usage: shell_scrollback_test.py <iso> <seed> [--clock|--tabs]")
+    modes = ("--clock", "--tabs", "--route-map")
+    if len(sys.argv) not in (3, 4) or (len(sys.argv) == 4 and sys.argv[3] not in modes):
+        raise SystemExit("usage: shell_scrollback_test.py <iso> <seed> [--clock|--tabs|--route-map]")
     iso, seed = [Path(p).resolve(strict=True) for p in sys.argv[1:3]]
+    if sys.argv[3:] == ["--route-map"]:
+        from ring3_trace_fixture import trace_fixture
+        with tempfile.TemporaryDirectory(prefix="kos-route-map-") as work, trace_fixture() as (fd, hops):
+            run(iso, seed, True, Path(work), trace_fd=fd, trace_hops=hops)
+        raise SystemExit(0)
     clock = sys.argv[3:] == ["--clock"]
     tabs = sys.argv[3:] == ["--tabs"]
     for graphical in ((True,) if clock or tabs else (False, True)):

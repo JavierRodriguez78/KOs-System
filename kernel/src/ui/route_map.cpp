@@ -41,7 +41,7 @@ struct State {
     char host[48];
     uint32_t dst;
     uint32_t count;
-    bool done, reached;
+    bool done, reached, ordered;
     Hop hops[kMaxHops];
 };
 
@@ -49,6 +49,7 @@ State g_state;            // written by the app thread
 State g_snap;             // copied by the render thread
 volatile bool g_open_request = false;
 uint32_t g_window = 0;
+uint32_t g_generation = 0;
 
 struct IrqGuard {
     uint32_t flags;
@@ -200,7 +201,20 @@ void RouteMapComponent::Render() {
     if (m.h > avail) { m.h = avail; m.w = m.h * worldmap::kCols / worldmap::kRows; }
     m.x = cx + (cw - m.w) / 2;
     m.y = top;
-    if (m.h >= 40) {
+    if (s.ordered && m.h >= 40) {
+        const int32_t y = m.y + m.h / 2;
+        DrawText(m.x + 8, m.y + 8, "Hop order (not geographic)", theme::kTextSecondary);
+        for (uint32_t i = 0; i < s.count; ++i) {
+            const int32_t x = m.x + (i + 1) * m.w / 9;
+            if (i) Line(m.x + i * m.w / 9, y, x, y, kRoute);
+            const auto& hop = s.hops[i];
+            const uint32_t color = hop.status == KOS_PING_REPLY ? theme::kOk :
+                                   hop.ip ? theme::kAccentHover : theme::kTextMuted;
+            Disc(x, y, 4, color);
+            Buf label; label.num(hop.ttl);
+            DrawText(x - 3, y + 9, label.s, color);
+        }
+    } else if (m.h >= 40) {
         DrawWorld(m);
 
         int32_t px[kMaxHops], py[kMaxHops], bx[kMaxHops], by[kMaxHops];
@@ -306,8 +320,9 @@ bool graphics_desktop() {
 
 } // namespace
 
-bool Open(const char* host, uint32_t dst_ip) {
-    if (!graphics_desktop()) return false;
+static uint32_t open_route(const char* host, uint32_t dst_ip, bool ordered) {
+    if (!graphics_desktop()) return 0;
+    uint32_t token;
     {
         IrqGuard g;
         uint32_t i = 0;
@@ -317,16 +332,43 @@ bool Open(const char* host, uint32_t dst_ip) {
         g_state.count = 0;
         g_state.done = false;
         g_state.reached = false;
+        g_state.ordered = ordered;
+        if (++g_generation == 0) ++g_generation;
+        token = g_generation;
         g_open_request = true;
     }
     request_redraw();
-    return true;
+    return token;
+}
+
+bool Open(const char* host, uint32_t dst_ip) { return open_route(host, dst_ip, false) != 0; }
+
+uint32_t OpenTracked(const char* host, uint32_t dst_ip) { return open_route(host, dst_ip, true); }
+
+void RecordTrackedHop(uint32_t token, uint8_t ttl, const kos_ping_result_t& reply) {
+    {
+        IrqGuard guard;
+        if (!token || token != g_generation || !g_state.ordered || g_state.done ||
+            ttl != g_state.count + 1 || g_state.count >= 8) return;
+        g_state.hops[g_state.count++] = {ttl, reply.from_ip, reply.rtt_us, reply.status, {}};
+        g_state.reached = reply.status == KOS_PING_REPLY && reply.from_ip == g_state.dst;
+    }
+    request_redraw();
+}
+
+void FinishTracked(uint32_t token) {
+    {
+        IrqGuard guard;
+        if (!token || token != g_generation || !g_state.ordered) return;
+        g_state.done = true;
+    }
+    request_redraw();
 }
 
 void AddHop(uint32_t ttl, uint32_t ip, uint32_t rtt_us, int32_t status, const kos_geo_t* geo) {
     {
         IrqGuard g;
-        if (g_state.count >= kMaxHops) return;
+        if (g_state.ordered || g_state.count >= kMaxHops) return;
         Hop& h = g_state.hops[g_state.count++];
         h.ttl = ttl; h.ip = ip; h.rtt_us = rtt_us; h.status = status;
         if (geo) h.geo = *geo;
@@ -336,7 +378,7 @@ void AddHop(uint32_t ttl, uint32_t ip, uint32_t rtt_us, int32_t status, const ko
 }
 
 void Done(bool reached) {
-    { IrqGuard g; g_state.done = true; g_state.reached = reached; }
+    { IrqGuard g; if (g_state.ordered) return; g_state.done = true; g_state.reached = reached; }
     request_redraw();
 }
 
