@@ -22,6 +22,9 @@
 #include <process/scheduler.hpp>
 #ifndef KOS_BUILD_APPS
 #include <graphics/terminal.hpp>
+#include <net/netstack.hpp>
+#include <kos/user_net.h>
+#include <ui/route_map.hpp>
 #endif
 #include <arch/x86/hardware/pci/peripheral_component_inter_constants.hpp>
 #include <arch/x86/hardware/rtc/rtc.hpp>
@@ -791,6 +794,26 @@ static bool is_monitor_applet(const char* name) {
            kos::lib::String::strcmp(name, "process_monitor_app") == 0;
 }
 
+#ifndef KOS_BUILD_APPS
+static bool trace_hostname(const char* name) {
+    unsigned length = 0, label = 0;
+    bool letter = false;
+    for (; name[length] && length < 253; ++length) {
+        const char c = name[length];
+        if (c == '.') {
+            if (!label || name[length - 1] == '-') return false;
+            label = 0;
+            continue;
+        }
+        const bool alpha = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+        if (!(alpha || (c >= '0' && c <= '9') || (c == '-' && label))) return false;
+        letter |= alpha;
+        if (++label > 63) return false;
+    }
+    return !name[length] && length && letter && name[length - 1] != '-';
+}
+#endif
+
 static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const char* const* argv,
                                 char* out, uint32_t capacity, int32_t* code, bool bundled = false) {
     auto output = [&](const char* text, uint32_t n) {
@@ -845,11 +868,41 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
         !kos::lib::UserBuildPathAllowed(path, context.uid)))
         return failure("Ring 3: choose a .uelf output under /home/users/<UID>\n");
 
+    // Resolve only the destination of the trusted applet, before entering
+    // Ring 3. No new resolver syscall, privileges, or results from the child.
+#ifndef KOS_BUILD_APPS
+    const char* trace_host = nullptr;
+    uint32_t trace_ip = 0;
+    char trace_address[16];
+    const char* trace_argv[4];
+    struct TracePresentation {
+        uint32_t token = 0;
+        ~TracePresentation() { if (token) kos::ui::routemap::FinishTracked(token); }
+    } presentation;
+    if (trace && ((argc == 2 && argv[1][0] != '-') ||
+                  (argc == 4 && kos::lib::String::strcmp(argv[1], "-m") == 0 &&
+                   argv[2][0] >= '1' && argv[2][0] <= '0' + KOS_USER_TRACE_MAX && !argv[2][1]))) {
+        trace_host = argv[argc - 1];
+        if (!kos::net::stack::ParseIp(trace_host, &trace_ip)) {
+            if (!trace_hostname(trace_host))
+                return failure("traceroute: invalid hostname or IPv4 address\n");
+            if (!kos::net::stack::Resolve(trace_host, &trace_ip, 1500))
+                return failure("traceroute: could not resolve hostname (DNS A)\n");
+        }
+        kos::net::stack::FormatIp(trace_ip, trace_address);
+        for (int32_t i = 0; i < argc; ++i) trace_argv[i] = argv[i];
+        trace_argv[argc - 1] = trace_address;
+    }
+#endif
     kos::lib::UserElf program;
     kos::lib::UserElfResult prepared;
     if (bundled) {
         const uint32_t bytes = (uint32_t)kos_hello_user_end - (uint32_t)kos_hello_user_begin;
+#ifndef KOS_BUILD_APPS
+        prepared = program.Prepare(kos_hello_user_begin, bytes, argc, trace_host ? trace_argv : argv);
+#else
         prepared = program.Prepare(kos_hello_user_begin, bytes, argc, argv);
+#endif
     } else if (build) {
         for (uint32_t i = 0; (context.build_target[i] = path[i]); ++i) {}
         const uint32_t bytes = (uint32_t)kos_kcc_user_end - (uint32_t)kos_kcc_user_begin;
@@ -868,6 +921,13 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     }
     if (prepared != kos::lib::UserElfResult::Ok)
         return failure("Ring 3: isolated ELF preparation failed\n");
+#ifndef KOS_BUILD_APPS
+    if (trace_host && context.terminal >= 0 && !(out && capacity) && (trace_ip >> 24) > 0 &&
+        (trace_ip >> 24) < 224) {
+        presentation.token = kos::ui::routemap::OpenTracked(trace_host, trace_ip);
+        context.trace_map = presentation.token;
+    }
+#endif
     const auto child = program.Start(bundled ? argv[0] : (build ? "kcc-user" : "kcc-program"), true, 0, &context);
     if (!child) return failure("Ring 3: could not start the isolated process\n");
     char captured[kos::process::kUserConsoleCapacity + 1];

@@ -86,7 +86,7 @@ See [the Ring 3 design](kernel/docs/ring3.md),
 - **One address space per program**: every program gets its own page directory, with a private 16 MiB program region and its own arguments and working directory, so programs in different terminals run at the same time.
 - **Floating point in every thread**: the scheduler saves and restores each thread's x87 FPU state, so programs and their worker threads can compute in `float`/`double` at the same time (`fputest` checks it).
 - **SMP**: all the CPUs QEMU provides (up to 16) are started through ACPI/MADT and the local APIC, and run threads. **Programs run on whichever CPU is free**, so several programs each get a core; kernel services that are only safe on one CPU (terminals, files, network) run on CPU 0 for the length of the call, and processors wake each other with an IPI ([multiprocessor support](kernel/docs/smp.md)).
-- **Groundwork for user mode (Ring 3)**: a written isolation contract, user page directories prepared in the kernel, user code/data selectors, a TSS per CPU and a guarded 16 KiB entry stack per thread. Programs still run in Ring 0 for now ([Ring 3 contract](kernel/docs/ring3.md)).
+- **User mode (Ring 3) by default**: external programs run isolated in Ring 3, each in its own address space, and talk to the kernel only through a versioned system call ABI with handles (console, files, windows, sound, network diagnostics). A program's fault ends only that program, and its pages are freed when it exits. Old Ring 0 programs need the explicit **LEGACY** boot entry ([Ring 3 design](kernel/docs/ring3.md), [system calls](kernel/docs/user_syscall_abi.md)).
 - Boot stages with timing summary, kernel panic handling and a serial console for logs.
 
 ### Processes and multitasking
@@ -237,6 +237,7 @@ This produces:
 | `text-ide-project-test` | The same for the text-mode `ide`, typing on the keyboard in QEMU. |
 | `ring3-paging-test` / `ring3-tss-test` | Check the user page directories and the per-CPU TSS with 1 and 4 CPUs (need `-DKOS_RING3_PAGING_TEST=ON` / `-DKOS_RING3_TSS_TEST=ON`, see [Ring 3](kernel/docs/ring3.md)). |
 | `telemetry_tests` / `cpu-telemetry-test` | Host tests of the CPU telemetry's samples, and the same telemetry in QEMU at rest and under a background load ([CPU telemetry](kernel/docs/cpu_telemetry.md)). |
+| `ring3-policy-test`, `ring3-process-test`, `ring3-syscall-test`, `ring3-media-test`, ... | The checks of the **Ring 3** CI workflow (`.github/workflows/ring3.yml`): the launch policy, CPL3, memory permissions, faults, reaping, the ABI, windows and sound, with 1 and 4 CPUs ([Ring 3](kernel/docs/ring3.md#comprobación)). |
 | `gfx3d_tests` | Builds and runs the host tests of the 3D renderer (rasterizer, pipeline, depth, textures, backend choice) with ASan/UBSan, after checking that the i386 library needs no libgcc. |
 | `ceniza_tests` | Host tests of the game Ceniza with ASan/UBSan: maps, collisions, monsters and weapons, the textures, the light and shadows, whole frames drawn with libgfx3d, and the sound mixer. |
 
@@ -459,7 +460,7 @@ KOs-System/
 - [x] A first-person shooter (`ceniza`) on gfx3d and the audio API, compiled by `kcc-user` and run in Ring 3
 - [ ] Relative mouse (pointer capture) for programs, and distance fog in gfx3d
 - [ ] Sound on real hardware (#40); blocked until a machine is available, see [what stops it](kernel/docs/audio_hda.md#real-hardware-39-40)
-- [ ] User mode (ring 3) and memory protection between kernel and programs: contract, user page directories and per-CPU TSS done; running programs in Ring 3 next
+- [x] User mode (Ring 3) and memory protection between kernel and programs, on by default and checked in CI with 1 and 4 CPUs; the remaining Ring 0 programs are listed in [the migration plan](kernel/docs/ring3-app-migration.md)
 - [ ] Complete e1000 TX/RX and a TCP stack
 - [ ] Full USB stack
 

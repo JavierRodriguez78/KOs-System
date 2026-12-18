@@ -24,6 +24,18 @@ def ipv4_echo_frame(peer_mac, src, dst, payload):
     return peer_mac + ROUTER_MAC + b"\x08\x00" + header + payload
 
 
+def dns_answer(query):
+    if len(query) < 17 or query[4:12] != bytes.fromhex("0001000000000000"):
+        return None
+    question = query[12:]
+    if question == b"\x05route\x04test\x00\x00\x01\x00\x01":
+        return (query[:2] + bytes.fromhex("81800001000100000000") + question +
+                bytes.fromhex("c00c000100010000003c0004") + TARGET_IP)
+    if question == b"\x07missing\x04test\x00\x00\x01\x00\x01":
+        return query[:2] + bytes.fromhex("81830001000000000000") + question
+    return None
+
+
 def response(frame, hops):
     if len(frame) < 14:
         return None
@@ -36,7 +48,21 @@ def response(frame, hops):
     if ethertype != b"\x08\x00" or len(packet) < 28 or packet[0] != 0x45:
         return None
     length = int.from_bytes(packet[2:4], "big")
-    if length < 28 or length > len(packet) or packet[9] != 1 or packet[16:20] != TARGET_IP:
+    if length < 28 or length > len(packet):
+        return None
+    if packet[9] == 17 and packet[16:20] == ROUTER_IP:
+        source, port, size, _ = struct.unpack("!HHHH", packet[20:28])
+        if port != 53 or size != length - 20:
+            return None
+        answer = dns_answer(packet[28:length])
+        if answer is None:
+            return None
+        udp = struct.pack("!HHHH", 53, source, len(answer) + 8, 0) + answer
+        header = struct.pack("!BBHHHBBH4s4s", 0x45, 0, len(udp) + 20, 1, 0, 64, 17, 0,
+                             ROUTER_IP, packet[12:16])
+        header = header[:10] + struct.pack("!H", checksum(header)) + header[12:]
+        return peer_mac + ROUTER_MAC + ethertype + header + udp
+    if packet[9] != 1 or packet[16:20] != TARGET_IP:
         return None
     echo = packet[20:length]
     if echo[:2] != b"\x08\x00":
