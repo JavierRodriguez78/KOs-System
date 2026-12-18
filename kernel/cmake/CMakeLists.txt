@@ -193,6 +193,7 @@ set(KOS_USER_CRT "${CMAKE_CURRENT_BINARY_DIR}/user-crt0.o")
 set(KOS_USER_HELLO_OBJECT "${CMAKE_CURRENT_BINARY_DIR}/hello-user.o")
 set(KOS_USER_MEMTEST_OBJECT "${CMAKE_CURRENT_BINARY_DIR}/user-memtest.o")
 set(KOS_USER_FPUTEST_OBJECT "${CMAKE_CURRENT_BINARY_DIR}/user-fputest.o")
+set(KOS_USER_SMPBENCH_OBJECT "${CMAKE_CURRENT_BINARY_DIR}/user-smpbench.o")
 set(KOS_USER_STRING_OBJECT "${CMAKE_CURRENT_BINARY_DIR}/user-string.o")
 set(KOS_USER_EMBED "${CMAKE_CURRENT_BINARY_DIR}/hello-user-embedded.S")
 add_custom_command(OUTPUT "${KOS_USER_HELLO_ELF}"
@@ -210,18 +211,23 @@ add_custom_command(OUTPUT "${KOS_USER_HELLO_ELF}"
             -fno-pie -fno-pic -fno-stack-protector -fno-asynchronous-unwind-tables
             -Wall -Wextra -Werror -I "${KOS_INCLUDE_DIR}" -c
             "${KOS_ROOT_DIR}/user/fputest.c" -o "${KOS_USER_FPUTEST_OBJECT}"
+    COMMAND "${CMAKE_C_COMPILER}" -m32 -march=i386 -std=c11 -O2 -ffreestanding
+            -fno-pie -fno-pic -fno-stack-protector -fno-asynchronous-unwind-tables
+            -Wall -Wextra -Werror -I "${KOS_INCLUDE_DIR}" -c
+            "${KOS_ROOT_DIR}/user/smpbench.c" -o "${KOS_USER_SMPBENCH_OBJECT}"
     COMMAND "${CMAKE_C_COMPILER}" -m32 -march=i386 -std=gnu11 -ffreestanding
             -fno-pie -fno-pic -fno-stack-protector -fno-asynchronous-unwind-tables
             -Wall -Wextra -Werror -I "${KOS_INCLUDE_DIR}" -c
             "${KOS_SRC_DIR}/lib/libc/string.c" -o "${KOS_USER_STRING_OBJECT}"
     COMMAND "${CMAKE_LINKER}" -m elf_i386 -z max-page-size=0x1000 --build-id=none
             -T "${KOS_ROOT_DIR}/user/user_i386.ld" -o "${KOS_USER_HELLO_ELF}"
-            "${KOS_USER_CRT}" "${KOS_USER_HELLO_OBJECT}" "${KOS_USER_MEMTEST_OBJECT}" "${KOS_USER_FPUTEST_OBJECT}" "${KOS_USER_STRING_OBJECT}"
+            "${KOS_USER_CRT}" "${KOS_USER_HELLO_OBJECT}" "${KOS_USER_MEMTEST_OBJECT}" "${KOS_USER_FPUTEST_OBJECT}"
+            "${KOS_USER_SMPBENCH_OBJECT}" "${KOS_USER_STRING_OBJECT}"
     DEPENDS "${KOS_ROOT_DIR}/user/crt0.S" "${KOS_ROOT_DIR}/user/hello.c"
             "${KOS_ROOT_DIR}/user/user_i386.ld" "${KOS_INCLUDE_DIR}/kos/user_syscall.h"
             "${KOS_INCLUDE_DIR}/kos/user_net.h" "${KOS_INCLUDE_DIR}/kos/user_system.h"
             "${KOS_INCLUDE_DIR}/kos/user_process_monitor.h"
-            "${KOS_ROOT_DIR}/user/memtest.c" "${KOS_ROOT_DIR}/user/fputest.c"
+            "${KOS_ROOT_DIR}/user/memtest.c" "${KOS_ROOT_DIR}/user/fputest.c" "${KOS_ROOT_DIR}/user/smpbench.c"
             "${KOS_SRC_DIR}/lib/libc/string.c"
             "${KOS_INCLUDE_DIR}/lib/libc/string.h" "${KOS_INCLUDE_DIR}/lib/libc/stdint.h"
     VERBATIM)
@@ -932,6 +938,10 @@ add_custom_target(ring3-memtest-test
 
 add_custom_target(ring3-fputest-test
     COMMAND python3 "${KOS_ROOT_DIR}/../tools/ring3_runuser_test.py" "${ISO_OUT}" "${KOS_SEED}" --fputest
+    DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+
+add_custom_target(ring3-smpbench-test
+    COMMAND python3 "${KOS_ROOT_DIR}/../tools/ring3_runuser_test.py" "${ISO_OUT}" "${KOS_SEED}" --smpbench
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 
 add_custom_target(ring3-net-test

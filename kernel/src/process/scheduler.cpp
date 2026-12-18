@@ -714,6 +714,7 @@ ChildWait Scheduler::WaitUser(uint32_t child, uint32_t timeout_ticks, char* outp
                 }
                 result = ChildWait::Exited;
                 answer.code = found->exit_code;
+                answer.cpu = found->exit_cpu;
                 answer.written = found->output_size;
                 for (uint32_t i = 0; i < answer.written; ++i) output[i] = found->output[i];
             }

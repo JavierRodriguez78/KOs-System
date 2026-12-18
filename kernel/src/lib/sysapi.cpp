@@ -26,6 +26,7 @@
 #include <arch/x86/hardware/pci/peripheral_component_inter_constants.hpp>
 #include <arch/x86/hardware/rtc/rtc.hpp>
 #include <process/cpu0.hpp>
+#include <arch/x86/hardware/cpu/smp.hpp>
 
 using namespace kos::sys;
 using namespace kos::console;
@@ -932,6 +933,143 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     return 0;
 }
 
+// Fixed-function launcher: all benchmark arithmetic lives in private Ring 3
+// children; this coordinator grants only a bounded console result.
+static int32_t run_isolated_smpbench(int32_t argc, const char* const* argv,
+                                    char* out, uint32_t capacity, int32_t* code) {
+    auto output = [&](const char* line) {
+        if (out && capacity) {
+            uint32_t i = 0;
+            while (i + 1 < capacity && line[i]) { out[i] = line[i]; ++i; }
+            out[i] = 0;
+        } else TTY::Write(line);
+    };
+    constexpr uint32_t max_workers = 4;
+    constexpr uint32_t max_n = 1000000;
+    constexpr uint32_t deadline_ticks = 600;
+    const char* const usage = "Usage: smpbench [N] [-t workers]\n"
+        "N: 1000..1000000; up to 4 online CPUs; no stress mode.\n";
+    auto fail = [&](const char* line) -> int32_t {
+        output(line);
+        if (code) *code = 1;
+        return -2;
+    };
+    auto same = [](const char* a, const char* b) { return !kos::lib::String::strcmp(a, b); };
+    if (argc == 2 && (same(argv[1], "--help") || same(argv[1], "-h"))) {
+        output(usage);
+        if (code) *code = 0;
+        return 0;
+    }
+    auto parse = [](const char* arg, uint32_t limit, uint32_t& result) {
+        result = 0;
+        if (!*arg) return false;
+        while (*arg) {
+            const auto digit = uint32_t(*arg++ - '0');
+            if (digit > 9 || result > (limit - digit) / 10u) return false;
+            result = result * 10u + digit;
+        }
+        return true;
+    };
+    uint32_t limit = 200000, requested = 0;
+    bool got_limit = false;
+    for (int32_t i = 1; i < argc; ++i) {
+        if (same(argv[i], "-t")) {
+            if (requested || ++i == argc || !parse(argv[i], max_n, requested) ||
+                !requested || requested > max_workers) return fail(usage);
+        } else {
+            if (got_limit || !parse(argv[i], max_n, limit) || limit < 1000) return fail(usage);
+            got_limit = true;
+        }
+    }
+    kos::process::Cpu0Scope cpu0;
+    auto* scheduler = kos::process::g_scheduler;
+    const auto* users = kos::services::GetUserService();
+    if (!scheduler || !scheduler->IsSchedulingEnabled() || !users || !users->CurrentUser())
+        return fail("smpbench: an authenticated session and scheduler are required\n");
+    const auto online = kos::arch::x86::smp::OnlineCount();
+    if (!online || requested > online) return fail("smpbench: not enough online CPUs\n");
+    const uint32_t workers = requested ? requested : (online < max_workers ? online : max_workers);
+
+    auto measure = [&](uint32_t count, uint32_t& sum, uint32_t& ticks) {
+        uint32_t children[max_workers]{};
+        auto cleanup = [&] {
+            for (auto child : children) if (child) {
+                scheduler->KillTask(child);
+                scheduler->AbandonUserCompletion(child);
+            }
+        };
+        sum = 0;
+        const auto start = scheduler->GetCurrentTick();
+        for (uint32_t i = 0; i < count; ++i) {
+            const auto first = 2 + (limit - 2) * i / count;
+            const auto end = 2 + (limit - 2) * (i + 1) / count;
+            char a[12], b[12];
+            kos::sys::snprintf(a, sizeof(a), "%u", first);
+            kos::sys::snprintf(b, sizeof(b), "%u", end);
+            const char* args[] = {"smpbench-worker", a, b};
+            kos::lib::UserElf elf;
+            const uint32_t size = (uint32_t)kos_hello_user_end - (uint32_t)kos_hello_user_begin;
+            if (elf.Prepare(kos_hello_user_begin, size, 3, args) != kos::lib::UserElfResult::Ok ||
+                !(children[i] = elf.Start("smpbench", true, i))) { cleanup(); return false; }
+        }
+        for (uint32_t i = 0; i < count; ++i) {
+            char answer[12]{};
+            kos::process::ChildStatus done{};
+            const auto elapsed = scheduler->GetCurrentTick() - start;
+            if (elapsed >= deadline_ticks) { cleanup(); return false; }
+            const auto status = scheduler->WaitUser(children[i], deadline_ticks - elapsed,
+                                                      answer, sizeof(answer) - 1, done);
+            if (status == kos::process::ChildWait::Exited ||
+                status == kos::process::ChildWait::Faulted ||
+                status == kos::process::ChildWait::Cancelled) children[i] = 0;
+            uint32_t primes = 0;
+            if (status != kos::process::ChildWait::Exited || done.code || done.cpu != i ||
+                done.written < 2 || answer[done.written - 1] != '\n') { cleanup(); return false; }
+            answer[done.written - 1] = 0;
+            if (!parse(answer, max_n, primes) ||
+                primes > (limit - 2) * (i + 1) / count - (limit - 2) * i / count) {
+                cleanup(); return false;
+            }
+            sum += primes;
+        }
+        ticks = scheduler->GetCurrentTick() - start;
+        return true;
+    };
+
+    uint32_t serial = 0, serial_ticks = 0, parallel = 0, parallel_ticks = 0;
+    if (!measure(1, serial, serial_ticks) ||
+        (workers > 1 && !measure(workers, parallel, parallel_ticks)))
+        return fail("smpbench: isolated worker failed or timed out\n");
+    if (workers > 1 && parallel != serial)
+        return fail("smpbench: isolated worker results differ\n");
+    char report[350];
+    if (workers == 1) {
+        kos::sys::snprintf(report, sizeof(report),
+            "smpbench (Ring 3): primes below %u, %u CPUs online\n"
+            "Serial: %u primes, %u tick(s)\nParallel comparison needs at least 2 workers.\n",
+            limit, online, serial, serial_ticks);
+    } else {
+        const auto ratio = parallel_ticks ? serial_ticks * 100u / parallel_ticks : 0u;
+        if (serial_ticks && parallel_ticks) {
+            kos::sys::snprintf(report, sizeof(report),
+                "smpbench (Ring 3): primes below %u, %u CPUs online\n"
+                "Serial: %u primes, %u tick(s)\nParallel: %u primes, %u worker CPUs, %u tick(s)\n"
+                "Matched; wall time incl. startup, speed-up x%u.%u%u\n",
+                limit, online, serial, serial_ticks, parallel, workers, parallel_ticks,
+                ratio / 100u, ratio / 10u % 10u, ratio % 10u);
+        } else {
+            kos::sys::snprintf(report, sizeof(report),
+                "smpbench (Ring 3): primes below %u, %u CPUs online\n"
+                "Serial: %u primes, %u tick(s)\nParallel: %u primes, %u worker CPUs, %u tick(s)\n"
+                "Matched; too short for a speed-up estimate.\n",
+                limit, online, serial, serial_ticks, parallel, workers, parallel_ticks);
+        }
+    }
+    output(report);
+    if (code) *code = 0;
+    return 0;
+}
+
 bool kos::sys::IsIsolatedProgramName(const int8_t* path) {
     if (!path) return false;
     uint32_t n = 0;
@@ -953,6 +1091,8 @@ int32_t kos::sys::RunIsolatedCommand(int32_t argc, const int8_t* const* argv,
         return run_isolated_program(true, false, argc, argv, out, capacity, code);
     if (kos::lib::String::strcmp(argv[0], "run-kcc-user") == 0)
         return run_isolated_program(false, false, argc, argv, out, capacity, code);
+    if (!kos::kernel::LegacyExecutionEnabled() && kos::lib::String::strcmp(argv[0], "smpbench") == 0)
+        return run_isolated_smpbench(argc, argv, out, capacity, code);
     // Exact names of bundled applets. Do not treat arbitrary paths as applets
     // and do not load a similarly named legacy executable on failure.
     if (!kos::kernel::LegacyExecutionEnabled() &&
