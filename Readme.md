@@ -43,6 +43,10 @@ write operations are limited to that private area. `mv` never overwrites
 and `rm` does not delete directories. Invoking their old `.elf` files
 is still blocked.
 
+The protected shell also runs date and free in Ring 3, using read-only
+clock and memory snapshots. The desktop Clock entry uses the same date
+applet; it does not run the old ELF in protected mode.
+
 See [the Ring 3 design](kernel/docs/ring3.md),
 [the syscall ABI](kernel/docs/user_syscall_abi.md) and
 [the remaining application migrations](kernel/docs/ring3-app-migration.md).

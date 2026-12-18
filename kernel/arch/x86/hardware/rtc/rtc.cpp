@@ -23,51 +23,70 @@ static inline bool rtc_is_updating() {
     return (cmosData.Read() & RTC_UPDATE_IN_PROGRESS_BIT) != 0; // Update-In-Progress bit
 }
 
-// Convert BCD to binary
-static inline uint8_t bcd_to_bin(uint8_t bcd) {
-    return (bcd & 0x0F) + ((bcd / 16) * 10);
+namespace {
+volatile uint32_t rtc_lock = 0;
+
+struct RawTime { uint8_t sec, min, hour, day, mon, yr, mode; };
+
+bool Sample(RawTime& value) {
+    if (rtc_is_updating()) return false;
+    value = {cmos_read(CMOS_REG_SECONDS), cmos_read(CMOS_REG_MINUTES),
+             cmos_read(CMOS_REG_HOURS), cmos_read(CMOS_REG_DAY),
+             cmos_read(CMOS_REG_MONTH), cmos_read(CMOS_REG_YEAR),
+             cmos_read(CMOS_REG_STATUS_B)};
+    return !rtc_is_updating();
 }
 
-// Read current date/time from CMOS RTC into out parameter
+bool Decode(RawTime v, DateTime& out) {
+    const bool is_24h = (v.mode & RTC_FORMAT_24H_BIT) != 0;
+    const bool pm = !is_24h && (v.hour & RTC_PM_BIT);
+    if (!is_24h) v.hour &= RTC_HOUR_MASK;
+    if (!(v.mode & RTC_FORMAT_BINARY_BIT)) {
+        auto bcd = [](uint8_t& field) {
+            if ((field & 15u) > 9 || (field >> 4) > 9) return false;
+            field = ((field >> 4) * 10u) + (field & 15u);
+            return true;
+        };
+        if (!bcd(v.sec) || !bcd(v.min) || !bcd(v.hour) ||
+            !bcd(v.day) || !bcd(v.mon) || !bcd(v.yr))
+            return false;
+    }
+    if (!is_24h) {
+        if (v.hour < 1 || v.hour > 12) return false;
+        v.hour = (v.hour % 12u) + (pm ? 12u : 0u);
+    }
+    if (v.yr > 99 || v.mon < 1 || v.mon > 12 || v.hour > 23 ||
+        v.day < 1 || v.min > 59 || v.sec > 59) return false;
+    const uint16_t year = RTC_BASE_CENTURY + v.yr;
+    static constexpr uint8_t month_days[] = {31,28,31,30,31,30,31,31,30,31,30,31};
+    const bool leap = year % 4u == 0 && (year % 100u != 0 || year % 400u == 0);
+    if (v.day > month_days[v.mon-1] + (v.mon == 2 && leap)) return false;
+    out = {year, v.mon, v.day, v.hour, v.min, v.sec};
+    return true;
+}
+}
+
+bool RTC::TryRead(DateTime& out) {
+    uint32_t flags;
+    asm volatile("pushfl; popl %0; cli" : "=r"(flags) :: "memory");
+    bool ok = false;
+    if (__sync_lock_test_and_set(&rtc_lock, 1u) == 0u) {
+        for (unsigned attempt = 0; attempt < 8; ++attempt) {
+            RawTime a{}, b{};
+            if (Sample(a) && Sample(b) && a.sec == b.sec && a.min == b.min &&
+                a.hour == b.hour && a.day == b.day && a.mon == b.mon &&
+                a.yr == b.yr && a.mode == b.mode) {
+                ok = Decode(b, out);
+                break;
+            }
+        }
+        __sync_lock_release(&rtc_lock);
+    }
+    if (flags & 0x200u) asm volatile("sti" ::: "memory");
+    return ok;
+}
+
 void RTC::Read(DateTime& out) {
-    // Wait until not updating to get a consistent snapshot
-    while (rtc_is_updating()) { }
-
-    uint8_t sec = cmos_read(CMOS_REG_SECONDS);
-    uint8_t min = cmos_read(CMOS_REG_MINUTES);
-    uint8_t hour = cmos_read(CMOS_REG_HOURS);
-    uint8_t day = cmos_read(CMOS_REG_DAY);
-    uint8_t mon = cmos_read(CMOS_REG_MONTH);
-    uint8_t yr  = cmos_read(CMOS_REG_YEAR);
-    uint8_t regB = cmos_read(CMOS_REG_STATUS_B);
-
-    bool isBinary = (regB & RTC_FORMAT_BINARY_BIT) != 0;
-    bool is24h    = (regB & RTC_FORMAT_24H_BIT) != 0;
-
-    if (!isBinary) {
-        sec = bcd_to_bin(sec);
-        min = bcd_to_bin(min);
-        hour = bcd_to_bin(hour);
-        day = bcd_to_bin(day);
-        mon = bcd_to_bin(mon);
-        yr = bcd_to_bin(yr);
-    }
-
-    // Convert 12-hour to 24-hour if needed
-    if (!is24h) {
-        bool pm = (hour & RTC_PM_BIT) != 0;
-        hour &= RTC_HOUR_MASK;
-        if (pm && hour < 12) hour += 12;
-        if (!pm && hour == 12) hour = 0;
-    }
-
-    // Basic century handling (assumes RTC_BASE_CENTURY..RTC_BASE_CENTURY+99)
-    uint16_t year = RTC_BASE_CENTURY + yr;
-
-    out.year = year;
-    out.month = mon;
-    out.day = day;
-    out.hour = hour;
-    out.minute = min;
-    out.second = sec;
+    out = {};
+    (void)TryRead(out);
 }

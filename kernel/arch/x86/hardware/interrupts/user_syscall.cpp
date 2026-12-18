@@ -2,6 +2,10 @@
 #include <arch/x86/hardware/interrupts/interrupt_frame.hpp>
 #include <kos/user_syscall.h>
 #include <kos/user_net.h>
+#include <kos/user_system.h>
+#include <arch/x86/hardware/rtc/rtc.hpp>
+#include <memory/heap.hpp>
+#include <memory/pmm.hpp>
 #include <net/netstack.hpp>
 #include <memory/uaccess.hpp>
 #include <lib/user_file_io.hpp>
@@ -107,6 +111,39 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
             case KOS_SC_PROC_CANCEL:
                 result = frame.ecx || frame.edx ? KOS_SC_E_ARGUMENT : scheduler->CancelUserWithGrant(frame.ebx);
                 break;
+            case KOS_SC_RTC_INFO: {
+                if (frame.ecx != sizeof(kos_user_rtc_info_t) || frame.edx) {
+                    result = KOS_SC_E_ARGUMENT;
+                    break;
+                }
+                hardware::rtc::DateTime time{};
+                if (!hardware::rtc::RTC::TryRead(time)) { result = KOS_SC_E_AGAIN; break; }
+                const kos_user_rtc_info_t info{sizeof(info), time.year, time.month, time.day,
+                                                time.hour, time.minute, time.second, 0};
+                result = uaccess::CopyToUser(frame.ebx, &info, sizeof(info), sizeof(info)) ==
+                         uaccess::Result::Ok ? KOS_SC_OK : KOS_SC_E_ADDRESS;
+                break;
+            }
+            case KOS_SC_MEMORY_INFO: {
+                if (frame.ecx != sizeof(kos_user_memory_info_t) || frame.edx) {
+                    result = KOS_SC_E_ARGUMENT;
+                    break;
+                }
+                kos_user_memory_info_t info{};
+                info.size = sizeof(info);
+                info.page_bytes = 4096;
+                info.total_frames = memory::PMM::TotalFrames();
+                info.free_frames = memory::PMM::FreeFrames();
+                if (!memory::Heap::TrySnapshot(info.heap_bytes, info.heap_used)) {
+                    result = KOS_SC_E_AGAIN;
+                    break;
+                }
+                if (!info.total_frames || info.free_frames > info.total_frames ||
+                    info.heap_used > info.heap_bytes) { result = KOS_SC_E_UNAVAILABLE; break; }
+                result = uaccess::CopyToUser(frame.ebx, &info, sizeof(info), sizeof(info)) ==
+                         uaccess::Result::Ok ? KOS_SC_OK : KOS_SC_E_ADDRESS;
+                break;
+            }
             case KOS_SC_PROCESS_INFO: {
                 if (frame.ecx != KOS_SC_PROCESS_INFO_SIZE || frame.edx) {
                     result = KOS_SC_E_ARGUMENT;

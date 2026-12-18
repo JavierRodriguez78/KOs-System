@@ -42,6 +42,8 @@ nivel, la tarea, CR3 y su pila privilegiada antes de despachar.
 | 1 | 24, FILE_MKDIR | ruta UTF-8 terminada en NUL, flags, 0 | 0 al crear el directorio. Solo en FAT32, CPU 0, bajo la raíz del UID del proceso. Flag 1: crear padres y aceptar que el destino ya sea un directorio. Sin ese flag, -17 si existe. |
 | 1 | 25, FILE_RENAME | ruta origen UTF-8, ruta destino UTF-8, 0 | 0 al renombrar o mover, sin sustituir una entrada distinta. Ambas rutas deben estar bajo la raíz del UID y no ser la raíz. |
 | 1 | 26, FILE_REMOVE | ruta UTF-8, 0, 0 | 0 al eliminar un archivo. Rechaza directorios, aunque estén vacíos, y archivos de solo lectura. |
+| 1 | 27, RTC_INFO | destino, 12, 0 | 0. Tamaño de estructura y fecha/hora del RTC en campos numéricos; no cambia el reloj. |
+| 1 | 28, MEMORY_INFO | destino, 24, 0 | 0. Tamaño de estructura, tamaño de página, páginas físicas totales/libres y bytes de heap mapeados/en uso. Sin direcciones. |
 
 Errores: -1 contexto no apto, -2 ruta no encontrada, -5 fallo de E/S,
 -9 handle no concedido, inválido o de modo incorrecto, -11 reintentar
@@ -250,3 +252,15 @@ cmake --build /tmp/kos-ring3-admin --target ring3-process-test
 El diagnóstico se prueba sin NIC y con una e1000 de QEMU confinada a una
 red virtual restringida. El probe de procesos verifica la denegación
 sin permiso y la cancelación exacta autorizada con 1 y 4 vCPU.
+
+## Consultas de sistema de solo lectura
+
+RTC_INFO y MEMORY_INFO copian un resultado fijo completo al espacio de
+usuario; un tamaño incorrecto o un argumento reservado no nulo se
+rechazan. El RTC toma dos muestras coherentes con un número acotado de
+intentos, devuelve -11 si no puede obtenerlas y no convierte zonas
+horarias. La fecha es la del reloj local del equipo, no una prueba de
+UTC ni de sincronización de red. MEMORY_INFO devuelve cantidades
+agregadas y los contadores de heap se leen juntos sin esperar su
+bloqueo; -11 indica que el bloqueo está ocupado. No se exponen punteros,
+rangos físicos, registros de E/S ni mapas de memoria.
