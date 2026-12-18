@@ -37,10 +37,11 @@ extensions cannot switch the boot mode. Ring 0 compatibility is **not
 an isolation boundary**; never use it for untrusted binaries.
 
 In protected mode, the bundled `echo`, `pwd`, read-only `ifconfig`,
-`ls` / `dir`, `cat`, `tree` and `mkdir` commands run in Ring 3.
+`ls` / `dir`, `cat`, `tree`, `mkdir`, `mv` and `rm` commands run in Ring 3.
 They can read the examples and the signed-in user's private directory;
-`mkdir` can only create directories in that private area. Invoking their
-old `.elf` files is still blocked.
+write operations are limited to that private area. `mv` never overwrites
+and `rm` does not delete directories. Invoking their old `.elf` files
+is still blocked.
 
 See [the Ring 3 design](kernel/docs/ring3.md),
 [the syscall ABI](kernel/docs/user_syscall_abi.md) and
