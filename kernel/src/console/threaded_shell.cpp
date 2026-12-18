@@ -1,4 +1,5 @@
 #include <process/cpu_telemetry.hpp>
+#include <process/cpu_model_check.hpp>
 #include <lib/serial.hpp>
 #include <kernel/boot_options.hpp>
 #include <lib/sysapi.hpp>
@@ -396,6 +397,7 @@ void ThreadedShell::RunCommandLine() {
         TTY::Write("\nCPU telemetry:\n");
         TTY::Write("  cpustat [N]    - Last N one-second samples: CPU, input latency, RAM, background work\n");
         TTY::Write("  cpuload T S    - Background load: T threads for S seconds\n");
+        TTY::Write("  cpumodel [test] - The adaptive CPU model; test: its self-check\n");
         TTY::Write("\nDemo Commands:\n");
         TTY::Write("  tasks          - Start scheduler demo tasks (threaded)\n");
         TTY::Write("  logo           - Show KOS logo (threaded)\n");
@@ -467,6 +469,35 @@ void ThreadedShell::RunCommandLine() {
             TTY::Write(line); TTY::Write("\n");
             kos::lib::serial_write("cpustat: "); kos::lib::serial_write(line); kos::lib::serial_write("\n");
         }
+        input_buffer_pos = 0;
+        return;
+    }
+
+    // Fast-path: the adaptive CPU model (#79). `cpumodel test` runs the
+    // self-check shared with the host tests (reference vectors, invalid
+    // weights, ties); `cpumodel` shows what it would get from the last
+    // sample. It only reads: it never changes the scheduler.
+    if (String::strcmp((const int8_t*)command, (const int8_t*)"cpumodel", 8) == 0 && command[8] == '\0') {
+        namespace cm = kos::process::cpumodel;
+        char line[256];
+        if (args && String::strcmp((const int8_t*)args, (const int8_t*)"test", 4) == 0 && args[4] == '\0') {
+            static cm::CheckReport r;   // in the shell thread: the FPU is saved with it
+            cm::SelfCheck(r);
+            kos::sys::snprintf(line, sizeof line,
+                "cpumodel: test checks=%u failed=%u first_line=%u vectors=%u actions=%u max_err_e9=%u %s\n",
+                r.checks, r.failed, r.first_failed_line, r.vectors, r.actions_matched, r.max_error_e9,
+                r.failed ? "FAIL" : "PASS");
+        } else {
+            kos::process::telemetry::Sample s;
+            float f[cm::kInputs];
+            const cm::Status st = kos::process::telemetry::Copy(&s, 1) ? cm::Features(s, f) : cm::Status::IncompleteInput;
+            kos::sys::snprintf(line, sizeof line,
+                "cpumodel: 6-8-5, %u parameters, format %u, features %u. No trained weights loaded (#81): "
+                "no change proposed. Last sample: %s\n", cm::kParams, cm::kFormatVersion, cm::kFeatureVersion,
+                st == cm::Status::Ok ? "usable" : "not usable (incomplete window, or no quota until #78)");
+        }
+        TTY::Write(line);
+        kos::lib::serial_write(line);
         input_buffer_pos = 0;
         return;
     }
