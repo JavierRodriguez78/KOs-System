@@ -7,7 +7,7 @@
 namespace kos { namespace gfx {
 
 // Graphical terminals that mirror TTY output: one text buffer (characters and
-// fg/bg colours, with scrollback) per terminal window. Not a full emulator.
+// fg/bg colours, with scrollback) per tab. Not a full emulator.
 //
 // Several terminals can be open at once. Output goes to the terminal of the
 // thread that writes (BindThread: a shell thread and the commands it runs),
@@ -17,6 +17,9 @@ namespace kos { namespace gfx {
 class Terminal {
 public:
     static constexpr int32_t kMaxTerminals = 8;
+    static constexpr uint32_t kTabsPerWindow = 4;
+    static constexpr uint32_t kTabBarHeight = 24;
+    static constexpr uint8_t kBodyOpacity = 224;
     static constexpr int32_t kNone = -1;
 
     // --- instances
@@ -24,6 +27,12 @@ public:
     static void Destroy(int32_t term);                 // frees it; its threads' output is dropped
     static int32_t ForWindow(uint32_t winId);          // kNone if winId is not a terminal
     static uint32_t WindowOf(int32_t term);
+    static bool SelectTab(int32_t term);
+    static bool DetachTab(int32_t term);
+    // Returns a tab index, or the special values below.
+    static int32_t TabAt(uint32_t winId, int x, int y, bool& close);
+    static constexpr int32_t kNewTab = -2;
+    static constexpr int32_t kTabStrip = -3;
     static int32_t Count();
 #ifdef KOS_RING3_PROCESS_TEST
     static bool TestContains(int32_t term, const char* text);

@@ -48,6 +48,7 @@ static_assert(terminal_buffer_layout(kMaxRowsForOneColumn + 1, 1).bytes == 0);
 
 struct Term {
     bool used;
+    bool active;
     uint32_t windowId;
     Cell* buffer;
     uint32_t cols, rows;
@@ -126,7 +127,8 @@ void put_char(Term& t, int8_t ch) {
 }
 
 uint32_t visible_rows(const Term& t, const kos::gfx::WindowDesc& desc) {
-    const uint32_t height = desc.h > 18 ? desc.h - 18 : 0;
+    constexpr uint32_t top = kos::ui::TitleBarHeight() + Terminal::kTabBarHeight;
+    const uint32_t height = desc.h > top + 1 ? desc.h - top - 1 : 0;
     const uint32_t rows = height / (g_tallFont ? 16u : 8u);
     return rows < t.rows ? rows : t.rows;
 }
@@ -187,6 +189,10 @@ int32_t Terminal::Create(uint32_t winId, uint32_t cols, uint32_t rows, bool useT
         IrqOff g;
         for (int32_t i = 0; i < kMaxTerminals; ++i) if (!g_terms[i].used) { slot = i; break; }
         if (slot == kNone) return kNone;
+        uint32_t count = 0;
+        for (const auto& sibling : g_terms) if (sibling.used && sibling.windowId == winId) ++count;
+        if (count >= kTabsPerWindow) return kNone;
+        g_terms[slot].active = count == 0;
         g_terms[slot].used = true;          // reserve
         g_terms[slot].windowId = 0;
     }
@@ -220,13 +226,77 @@ void Terminal::Destroy(int32_t term) {
 int32_t Terminal::ForWindow(uint32_t winId) {
     if (!winId) return kNone;
     for (int32_t i = 0; i < kMaxTerminals; ++i)
-        if (g_terms[i].used && g_terms[i].windowId == winId) return i;
+        if (g_terms[i].used && g_terms[i].active && g_terms[i].windowId == winId) return i;
     return kNone;
 }
 
 uint32_t Terminal::WindowOf(int32_t term) {
     Term* t = get(term);
     return t ? t->windowId : 0;
+}
+
+bool Terminal::SelectTab(int32_t term) {
+    IrqOff guard;
+    Term* selected = get(term);
+    if (!selected || !selected->windowId) return false;
+    for (auto& sibling : g_terms)
+        if (sibling.used && sibling.windowId == selected->windowId)
+            sibling.active = &sibling == selected;
+    if (g_scroll_drag == selected->windowId) g_scroll_drag = 0;
+    ++g_version;
+    return true;
+}
+
+bool Terminal::DetachTab(int32_t term) {
+    IrqOff guard;
+    Term* tab = get(term);
+    if (!tab || !tab->windowId) return false;
+    const auto window = tab->windowId;
+    tab->windowId = 0;
+    tab->active = false;
+    for (auto& binding : g_bind)
+        if (binding.tid && binding.term == term) binding.dead = true;
+    if (ForWindow(window) == kNone) {
+        for (int32_t i = 0; i < kMaxTerminals; ++i)
+            if (get(i) && g_terms[i].windowId == window) { SelectTab(i); break; }
+    }
+    ++g_version;
+    return true;
+}
+
+namespace {
+struct TabStrip {
+    int32_t tabs[Terminal::kTabsPerWindow];
+    uint32_t count = 0;
+    uint32_t width = 0;
+};
+TabStrip strip_for(uint32_t window, uint32_t width) {
+    TabStrip strip{};
+    for (int32_t i = 0; i < Terminal::kMaxTerminals && strip.count < Terminal::kTabsPerWindow; ++i)
+        if (Terminal::WindowOf(i) == window) strip.tabs[strip.count++] = i;
+    const uint32_t available = width > 28 ? width - 28 : 0;
+    strip.width = strip.count ? available / strip.count : 0;
+    if (strip.width > 116) strip.width = 116;
+    return strip;
+}
+}
+
+int32_t Terminal::TabAt(uint32_t winId, int x, int y, bool& close) {
+    close = false;
+    kos::gfx::WindowDesc d{};
+    if (x < 0 || y < 0 || ForWindow(winId) == kNone || !kos::ui::GetWindowDesc(winId, d)) return kNone;
+    const uint32_t top = d.y + kos::ui::TitleBarHeight();
+    if (uint32_t(x) <= d.x || uint32_t(x) >= d.x + d.w - 1 ||
+        uint32_t(y) < top || uint32_t(y) >= top + kTabBarHeight) return kNone;
+    const TabStrip strip = strip_for(winId, d.w);
+    const uint32_t pos = uint32_t(x) - d.x - 1;
+    const uint32_t end = strip.count * strip.width;
+    if (pos >= end)
+        return pos < end + 24 && strip.count < kTabsPerWindow && Count() < kMaxTerminals
+            ? kNewTab : kTabStrip;
+    const uint32_t index = pos / strip.width;
+    close = strip.count > 1 && strip.width >= 48 && pos % strip.width >= strip.width - 18;
+    return strip.tabs[index];
 }
 
 int32_t Terminal::Count() {
@@ -253,11 +323,12 @@ bool Terminal::TestContains(int32_t term, const char* text) {
 void Terminal::BindThread(uint32_t threadId, int32_t term) {
     if (!threadId) return;
     IrqOff g;
+    const bool dead = term != kNone && !WindowOf(term);
     for (uint32_t i = 0; i < kMaxBindings; ++i)
-        if (g_bind[i].tid == threadId) { g_bind[i].term = term; g_bind[i].dead = false; return; }
+        if (g_bind[i].tid == threadId) { g_bind[i].term = term; g_bind[i].dead = dead; return; }
     Binding& b = g_bind[g_bind_next];
     g_bind_next = (g_bind_next + 1) % kMaxBindings;
-    b.tid = threadId; b.term = term; b.dead = false;
+    b.tid = threadId; b.term = term; b.dead = dead;
 }
 
 int32_t Terminal::ThreadTerminal(uint32_t threadId) {
@@ -415,7 +486,7 @@ struct Scrollbar {
 };
 
 bool scrollbar(const Term& t, const kos::gfx::WindowDesc& desc, Scrollbar& out) {
-    constexpr uint32_t title = kos::ui::TitleBarHeight();
+    constexpr uint32_t title = kos::ui::TitleBarHeight() + Terminal::kTabBarHeight;
     const auto rows = visible_rows(t, desc);
     const auto total = t.cursorRow + 1u;
     if (!rows || total <= rows || desc.w < 36 || desc.h < title + 30) return false;
@@ -494,9 +565,32 @@ void Terminal::RenderWindow(uint32_t winId) {
     kos::gfx::WindowDesc desc; if (!kos::ui::GetWindowDesc(winId, desc)) return;
     // Client area (below the ~18 px title bar)
     uint32_t clientX = desc.x;
-    uint32_t clientY = desc.y + 18;
+    const uint32_t tabY = desc.y + kos::ui::TitleBarHeight();
+    const uint32_t clientY = tabY + kTabBarHeight;
     uint32_t clientW = desc.w;
-    uint32_t clientH = (desc.h > 18) ? (desc.h - 18) : 0;
+    const uint32_t chrome = kos::ui::TitleBarHeight() + kTabBarHeight;
+    const uint32_t clientH = desc.h > chrome ? desc.h - chrome : 0;
+    const auto strip = strip_for(winId, desc.w);
+    Compositor::FillRect(clientX + 1, tabY, clientW > 2 ? clientW - 2 : 0, kTabBarHeight, 0xFF202C3Au);
+    const auto glyph = [&](uint32_t x, char c, uint32_t color) {
+        Compositor::DrawGlyph8x8(x, tabY + 8, kFont8x8Basic[c - 32], color, 0);
+    };
+    for (uint32_t i = 0; i < strip.count && strip.width >= 16; ++i) {
+        const auto x = clientX + 1 + i * strip.width;
+        const bool active = strip.tabs[i] == ForWindow(winId);
+        const uint32_t fg = active ? 0xFFF1F5F9u : 0xFFCBD5E1u;
+        Compositor::FillRect(x, tabY + 2, strip.width - 1, kTabBarHeight - 3,
+                             active ? 0xFF34445Au : 0xFF283648u);
+        if (active) Compositor::FillRect(x, tabY + kTabBarHeight - 2, strip.width - 1, 2, 0xFF5EEAD4u);
+        if (strip.width >= 64) {
+            glyph(x + 6, 'T', fg); glyph(x + 14, 'a', fg); glyph(x + 22, 'b', fg);
+            glyph(x + 38, char('1' + i), fg);
+        } else glyph(x + 5, char('1' + i), fg);
+        if (strip.count > 1 && strip.width >= 48) glyph(x + strip.width - 14, 'x', fg);
+    }
+    if (strip.count < kTabsPerWindow && Count() < kMaxTerminals && clientW >= 28) {
+        glyph(clientX + 9 + strip.count * strip.width, '+', 0xFFF1F5F9u);
+    }
     if (clientH == 0) return;
     const uint32_t cw = 8; const uint32_t ch = g_tallFont ? 16u : 8u;
     const uint32_t visibleRows = visible_rows(t, desc);
@@ -512,7 +606,8 @@ void Terminal::RenderWindow(uint32_t winId) {
         for (uint32_t c = 0; c < cols; ++c) {
             const Cell& cell = row[c];
             uint32_t fgRGB = vgaColorToRGB(cell.fg);
-            uint32_t bgRGB = vgaColorToRGB(cell.bg);
+            // Default backgrounds let the composited window body show through.
+            uint32_t bgRGB = cell.bg == 0 ? 0 : vgaColorToRGB(cell.bg);
             char chv = cell.ch;
             if (chv < 32 || chv > 127) chv = '?';
             const uint8_t* glyph8 = kFont8x8Basic[chv - 32];

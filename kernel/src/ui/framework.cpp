@@ -383,13 +383,13 @@ static int findIndexById(uint32_t id) {
     return -1;
 }
 
-bool RenderWindowFrame(uint32_t windowId) {
+bool RenderWindowFrame(uint32_t windowId, uint8_t bodyOpacity) {
     int idx = findIndexById(windowId);
     if (idx < 0 || g_windows[idx].state == WindowState::Minimized) return false;
     if (g_windows[idx].flags & WF_Frameless) {
         RenderFramelessWindow(g_windows[idx].desc);
     } else {
-        Compositor::DrawWindow(g_windows[idx].desc, g_windows[idx].id == g_focused_window);
+        Compositor::DrawWindow(g_windows[idx].desc, g_windows[idx].id == g_focused_window, bodyOpacity);
     }
     return true;
 }

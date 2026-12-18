@@ -896,7 +896,8 @@ static void RenderWindowContentsByZOrder() {
         if (!kos::ui::GetWindowAt(i, wid, d, st, fl)) continue;
         if (st == kos::ui::WindowState::Minimized) continue;
 
-        kos::ui::RenderWindowFrame(wid);
+        const bool terminal = !s_login_active && kos::gfx::Terminal::ForWindow(wid) != kos::gfx::Terminal::kNone;
+        kos::ui::RenderWindowFrame(wid, terminal ? kos::gfx::Terminal::kBodyOpacity : 255);
 
         // Global content validator: clip all window content to its client area.
         uint32_t cx = d.x + 1;
@@ -924,7 +925,7 @@ static void RenderWindowContentsByZOrder() {
             continue;
         }
 
-        if (!s_login_active && kos::gfx::Terminal::ForWindow(wid) != kos::gfx::Terminal::kNone) {
+        if (terminal) {
             kos::gfx::Terminal::RenderWindow(wid);
             kos::gfx::Compositor::ClearClipRect();
             continue;
@@ -1128,7 +1129,7 @@ uint32_t WindowManager::SpawnTerminal(bool startMinimized) {
     if (!kos::gfx::IsAvailable()) return 0;
     // Terminal geometry: 80x25 cells of 8x16 (tall font) + chrome
     uint32_t termW = 80 * 8 + 16; // padding
-    uint32_t termH = 25 * 16 + 18 + 8; // title + padding
+    uint32_t termH = 25 * 16 + 18 + kos::gfx::Terminal::kTabBarHeight + 8; // title + tabs + padding
     char title[32];
     // First window is "Shell", subsequent are "Shell N"
     if (s_terminal_counter <= 1) {
@@ -1412,6 +1413,30 @@ void WindowManager::Tick() {
     const bool scrollbarGesture = kos::gfx::Terminal::UpdateScrollbar(
         scrollbarWindow, mx, my, left, scrollbarWindow && left && !s_prev_left);
 
+    static bool tabGesture = false;
+    if (!left) tabGesture = false;
+    if (scrollbarWindow && left && !s_prev_left && !scrollbarGesture) {
+        using Terminal = kos::gfx::Terminal;
+        bool close = false;
+        const int32_t tab = Terminal::TabAt(scrollbarWindow, mx, my, close);
+        if (tab != Terminal::kNone) {
+            tabGesture = true;
+            kos::ui::BringToFront(scrollbarWindow);
+            kos::ui::SetFocusedWindow(scrollbarWindow);
+            if (tab == Terminal::kNewTab) {
+                const auto added = Terminal::Create(scrollbarWindow, 80, 25, true);
+                if (added != Terminal::kNone) {
+                    if (kos::console::ThreadedShellAPI::SpawnShellForTerminal(added)) Terminal::SelectTab(added);
+                    else Terminal::Destroy(added);
+                }
+            } else if (tab >= 0) {
+                if (close) kos::console::ThreadedShellAPI::StopShellForTerminal(tab);
+                else Terminal::SelectTab(tab);
+            }
+            kos::ui::RequestRedraw();
+        }
+    }
+
     // Blocking login mode: no desktop interaction until auth succeeds.
     if (s_login_active) {
         // Re-assert only when needed: BringToFront marks the window dirty,
@@ -1430,7 +1455,7 @@ void WindowManager::Tick() {
         } else if (la == kos::ui::LoginAction::Shutdown) {
             TaskbarShutdownSystem();
         }
-    } else if (!s_context_mouse_tick && !scrollbarGesture) {
+    } else if (!s_context_mouse_tick && !scrollbarGesture && !tabGesture) {
         // Taskbar gets first dibs on clicks; otherwise defer to UI interactions.
         // Only react on the press edge: acting while the button is held would
         // toggle restore/minimize every frame. A press that started on the
@@ -1481,10 +1506,11 @@ void WindowManager::Tick() {
         kos::gfx::WindowDesc d;
         if (w && !kos::ui::GetWindowDesc(w, d)) {
             kos::console::ThreadedShellAPI::StopShellForTerminal(t);
-            kos::gfx::Terminal::Destroy(t);
         }
     }
     
+    kos::console::ThreadedShellAPI::ReapClosedTerminals();
+
     // App menu: an app was chosen, Esc, or a click elsewhere closes it
     if (s_app_menu_component.IsSelectionPending()) {
         s_app_menu_component.ClearSelectionPending();

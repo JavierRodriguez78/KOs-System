@@ -252,7 +252,42 @@ static void drawControlButton(uint32_t bx, uint32_t by, uint32_t btnW, uint32_t 
     }
 }
 
-void Compositor::DrawWindow(const WindowDesc& win, bool focused) {
+// Source-over tint, including transparent pixels over GPU surfaces.
+static void BlendBody(uint32_t x, uint32_t y, uint32_t w, uint32_t h,
+                      uint32_t width, uint32_t height, uint32_t color, uint8_t opacity) {
+    if (!opacity || !clipToTarget(x, y, w, h, width, height)) return;
+    auto* bb = BackbufferPixels();
+    if (!bb) return;
+    for (uint32_t row = y; row < y + h; ++row) {
+        for (uint32_t col = x; col < x + w; ++col) {
+            uint32_t& dst = bb[row * width + col];
+            const auto backgroundAlpha = dst >> 24;
+            if (backgroundAlpha == 255) {
+                uint32_t argb = 0xFF000000u;
+                for (unsigned shift = 0; shift < 24; shift += 8) {
+                    const uint32_t old = (dst >> shift) & 255u, next = (color >> shift) & 255u;
+                    argb |= ((next * opacity + old * (255u - opacity) + 127u) / 255u) << shift;
+                }
+                dst = argb;
+                continue;
+            }
+            if (!backgroundAlpha) {
+                dst = (uint32_t(opacity) << 24) | (color & 0xFFFFFFu);
+                continue;
+            }
+            const uint32_t oldWeight = (backgroundAlpha * (255u - opacity) + 127u) / 255u;
+            const uint32_t alpha = opacity + oldWeight;
+            uint32_t argb = alpha << 24;
+            for (unsigned shift = 0; shift < 24; shift += 8) {
+                const uint32_t old = (dst >> shift) & 255u, next = (color >> shift) & 255u;
+                argb |= ((next * opacity + old * oldWeight + alpha / 2) / alpha) << shift;
+            }
+            dst = argb;
+        }
+    }
+}
+
+void Compositor::DrawWindow(const WindowDesc& win, bool focused, uint8_t bodyOpacity) {
     if (!s_ready) return;
     // Clamp to screen
     uint32_t x = win.x, y = win.y, w = win.w, h = win.h;
@@ -267,7 +302,10 @@ void Compositor::DrawWindow(const WindowDesc& win, bool focused) {
     DrawDropShadow(x, y, w, h);
 
     // Client body
-    if (h > th) FillRect(x, y + th, w, h - th, win.bg);
+    if (h > th) {
+        if (bodyOpacity == 255) FillRect(x, y + th, w, h - th, win.bg);
+        else BlendBody(x, y + th, w, h - th, s_width, s_height, win.bg, bodyOpacity);
+    }
 
     // Title bar
     if (focused) {
