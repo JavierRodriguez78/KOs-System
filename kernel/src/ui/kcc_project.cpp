@@ -90,28 +90,45 @@ bool AppendCommandArg(char* dst, uint32_t capacity, const char* text) {
     return true;
 }
 
-const char* PlanBuild(const Manifest& project, bool run_after, BuildPlan& out) {
+const char* PlanBuild(const Manifest& project, bool run_after, BuildPlan& out, const char* home) {
     const auto offset = Length(project.root) + (project.root[1] ? 1u : 0u);
-    char entry[kPathSize + 2], output[kPathSize + 2];
+    char entry[kPathSize + 2], output[kPathSize + 2], target[kPathSize];
     // Compile from the project directory with bounded, relative arguments.
     // The leading "./" makes files starting with '-' ordinary operands.
     entry[0] = output[0] = '.'; entry[1] = output[1] = '/';
     if (!Copy(entry + 2, sizeof(entry) - 2, {project.entry + offset, Length(project.entry + offset)}) ||
-        !Copy(output + 2, sizeof(output) - 2, {project.output + offset, Length(project.output + offset)}))
+        !Copy(output + 2, sizeof(output) - 2, {project.output + offset, Length(project.output + offset)}) ||
+        !Copy(target, sizeof(target), {project.output, Length(project.output)}))
         return "Invalid project build paths";
+    constexpr const char* shared = "/home/examples";
+    const uint32_t shared_len = Length(shared);
+    bool in_examples = Length(project.root) >= shared_len &&
+                       (project.root[shared_len] == 0 || project.root[shared_len] == '/');
+    for (uint32_t i = 0; in_examples && i < shared_len; ++i)
+        if (Lower(project.root[i]) != shared[i]) in_examples = false;
+    if (project.ring3 && home && home[0] == '/' && in_examples) {
+        const char* name = project.output;
+        for (const char* p = project.output; *p; ++p) if (*p == '/') name = p + 1;
+        const uint32_t hl = Length(home), nl = Length(name);
+        if (hl + 1 + nl >= kPathSize) return "Output path in your home exceeds 127 bytes";
+        Copy(target, sizeof(target), {home, hl});
+        target[hl] = '/';
+        Copy(target + hl + 1, sizeof(target) - hl - 1, {name, nl});
+        Copy(output, sizeof(output), {target, Length(target)});
+    }
     const char* prefix = project.ring3 ? "kcc-user --project -o" : "/bin/kcc.elf --project -o";
     Copy(out.compile, sizeof(out.compile), {prefix, Length(prefix)});
     out.run[0] = 0;
     if (!AppendCommandArg(out.compile, sizeof(out.compile) - 1u, output) ||
         !AppendCommandArg(out.compile, sizeof(out.compile) - 1u, entry))
         return "Project compile command exceeds 254 bytes";
-    Copy(out.output, sizeof(out.output), {project.output, Length(project.output)});
+    Copy(out.output, sizeof(out.output), {target, Length(target)});
     Copy(out.cwd, sizeof(out.cwd), {project.cwd, Length(project.cwd)});
     if (!run_after) return nullptr;
 
     if (project.ring3 && !AppendCommandArg(out.run, sizeof(out.run), "run-kcc-user"))
         return "Cannot select isolated project launcher";
-    if (!AppendCommandArg(out.run, sizeof(out.run), project.output))
+    if (!AppendCommandArg(out.run, sizeof(out.run), target))
         return "Project run command exceeds 127 bytes";
     for (uint32_t i = 0; i < project.arg_count; ++i) {
         for (const char* p = project.args[i]; *p; ++p)

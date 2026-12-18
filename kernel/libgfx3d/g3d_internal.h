@@ -92,7 +92,9 @@ void g3d_prepare_texture(g3d_rvert_t* p, uint32_t n, const kos_g3d_texture_t* te
 /* n / d for d != 0 when the quotient fits 32 bits ((n >> 32) < d): the
    i386 divl instruction, or C division elsewhere (same result) */
 static inline uint32_t g3d_udiv64_32(uint64_t n, uint32_t d) {
-#if defined(__i386__)
+#if defined(__kcc__)
+    return __builtin_udiv64_32(n, d);
+#elif defined(__i386__)
     uint32_t q, r;
     __asm__("divl %4" : "=a"(q), "=d"(r) : "a"((uint32_t)n), "d"((uint32_t)(n >> 32)), "rm"(d) : "cc");
     return q;

@@ -59,13 +59,15 @@ namespace kos {
                 // Present/User/RW as effective across BOTH levels of the walk.
                 static uint32_t EffectiveFlags(uint32_t pd, virt_addr_t address);
                 // Checked, bounded initializer for a private staging space.
-                // Writes via the supervisor physical alias, not via a user VA.
+                // Writes through a supervisor window onto the frame, not via a user VA.
                 static bool InitializeUserPage(uint32_t pd, virt_addr_t page,
                                                const void* src, uint32_t bytes,
                                                uint32_t offset = 0);
 #if defined(KOS_RING3_PAGING_TEST) || defined(KOS_RING3_ELF_TEST)
                 static void TestFailAllocAfter(int32_t successful);
                 static phys_addr_t TestPhysicalAddress(uint32_t pd, virt_addr_t address);
+                // The first bytes of a mapped page, read through the kernel's window
+                static bool TestReadUserPage(uint32_t pd, virt_addr_t page, void* out, uint32_t bytes);
 #endif
                 static void Retain(uint32_t pd);
                 // Drops a reference; the last one frees the program's memory

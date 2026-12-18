@@ -240,6 +240,15 @@ set(KOS_KCC_USER_ELF "${CMAKE_CURRENT_BINARY_DIR}/kcc-user.elf")
 set(KOS_KCC_USER_OBJ "${CMAKE_CURRENT_BINARY_DIR}/kcc-user.o")
 set(KOS_KCC_USER_CRT "${CMAKE_CURRENT_BINARY_DIR}/kcc-user-crt0.o")
 set(KOS_KCC_USER_EMBED "${CMAKE_CURRENT_BINARY_DIR}/kcc-user-embedded.S")
+set(KOS_KCC_USER_FILES_OBJ "${CMAKE_CURRENT_BINARY_DIR}/kcc-user-files.o")
+# kcc-user carries its runtime (kcc_urt.c), the <kos/...> headers and the
+# libgfx3d sources (kcc_urt_files.S lists them)
+set(KOS_KCC_USER_CARRIED
+    "${KOS_ROOT_DIR}/application/kcc_urt.c" "${KOS_INCLUDE_DIR}/kos/user_syscall.h"
+    "${KOS_INCLUDE_DIR}/kos/gfx.h" "${KOS_INCLUDE_DIR}/kos/audio.h" "${KOS_INCLUDE_DIR}/kos/gfx3d.h"
+    "${KOS_ROOT_DIR}/libgfx3d/raster.c" "${KOS_ROOT_DIR}/libgfx3d/context.c" "${KOS_ROOT_DIR}/libgfx3d/math.c"
+    "${KOS_ROOT_DIR}/libgfx3d/draw.c" "${KOS_ROOT_DIR}/libgfx3d/backend.c"
+    "${KOS_ROOT_DIR}/libgfx3d/g3d_internal.h" "${KOS_ROOT_DIR}/libgfx3d/g3d_device.h")
 add_custom_command(OUTPUT "${KOS_KCC_USER_ELF}"
     COMMAND "${CMAKE_C_COMPILER}" -m32 -I "${KOS_INCLUDE_DIR}" -c
             "${KOS_ROOT_DIR}/user/crt0.S" -o "${KOS_KCC_USER_CRT}"
@@ -247,12 +256,14 @@ add_custom_command(OUTPUT "${KOS_KCC_USER_ELF}"
             -fno-pie -fno-pic -fno-stack-protector -fno-asynchronous-unwind-tables
             -DKOS_KCC_USER_COMPILER -I "${KOS_INCLUDE_DIR}" -c
             "${KOS_ROOT_DIR}/application/kcc.c" -o "${KOS_KCC_USER_OBJ}"
+    COMMAND "${CMAKE_C_COMPILER}" -m32 "-Wa,-I${KOS_ROOT_DIR}" -c
+            "${KOS_ROOT_DIR}/application/kcc_urt_files.S" -o "${KOS_KCC_USER_FILES_OBJ}"
     COMMAND "${CMAKE_LINKER}" -m elf_i386 -z max-page-size=0x1000 --build-id=none
             -T "${KOS_ROOT_DIR}/user/user_i386.ld" -o "${KOS_KCC_USER_ELF}"
-            "${KOS_KCC_USER_CRT}" "${KOS_KCC_USER_OBJ}"
+            "${KOS_KCC_USER_CRT}" "${KOS_KCC_USER_OBJ}" "${KOS_KCC_USER_FILES_OBJ}"
     DEPENDS "${KOS_ROOT_DIR}/application/kcc.c" "${KOS_ROOT_DIR}/user/kcc_io.h"
             "${KOS_ROOT_DIR}/user/crt0.S" "${KOS_ROOT_DIR}/user/user_i386.ld"
-            "${KOS_INCLUDE_DIR}/kos/user_syscall.h"
+            "${KOS_ROOT_DIR}/application/kcc_urt_files.S" ${KOS_KCC_USER_CARRIED}
     VERBATIM)
 configure_file("${KOS_ROOT_DIR}/user/kcc_embedded.S.in" "${KOS_KCC_USER_EMBED}" @ONLY)
 set_source_files_properties("${KOS_KCC_USER_EMBED}" PROPERTIES OBJECT_DEPENDS "${KOS_KCC_USER_ELF}")
@@ -399,16 +410,18 @@ add_custom_target(audio_tests
     COMMENT "Building and running the audio service host tests"
     VERBATIM)
 # The WAV parser of playwav (#37): files built in memory, truncated and damaged
-# The game ceniza (kernel/docs/ceniza.md): level, rules, renderer (drawn with
+# The game ceniza (kernel/docs/ceniza.md), an example program built with kcc
+# in KOs (disk/home/examples/ceniza): level, rules, renderer (drawn with
 # libgfx3d on the CPU) and mixer, on the build machine with the sanitizers
+set(CENIZA_DIR ${KOS_ROOT_DIR}/../disk/home/examples/ceniza)
 add_custom_target(ceniza_tests
     COMMAND cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all
             -I${KOS_ROOT_DIR}/tests/gfx3d/host -I${KOS_INCLUDE_DIR} -I${KOS_ROOT_DIR}/libgfx3d
-            -I${KOS_ROOT_DIR}/application/ceniza
+            -I${CENIZA_DIR}
             ${KOS_ROOT_DIR}/tests/ceniza/test_ceniza.c
-            ${KOS_ROOT_DIR}/application/ceniza/cz_level.c ${KOS_ROOT_DIR}/application/ceniza/cz_game.c
-            ${KOS_ROOT_DIR}/application/ceniza/cz_atlas.c ${KOS_ROOT_DIR}/application/ceniza/cz_light.c ${KOS_ROOT_DIR}/application/ceniza/cz_render.c
-            ${KOS_ROOT_DIR}/application/ceniza/cz_audio.c ${GFX3D_SOURCES}
+            ${CENIZA_DIR}/cz_level.c ${CENIZA_DIR}/cz_game.c
+            ${CENIZA_DIR}/cz_atlas.c ${CENIZA_DIR}/cz_light.c ${CENIZA_DIR}/cz_render.c
+            ${CENIZA_DIR}/cz_audio.c ${GFX3D_SOURCES}
             -lm -o ${CMAKE_BINARY_DIR}/ceniza_test
     COMMAND ${CMAKE_BINARY_DIR}/ceniza_test
     COMMENT "Building and running the ceniza host tests"
@@ -603,7 +616,6 @@ add_app(playogg VORBIS)
 add_app(player VORBIS)
 add_app(gfxdemo)
 add_app(cube3d GFX3D)
-add_app(ceniza GFX3D O2)
 
 # kcc, the C compiler: its runtime library (kcc_rt.c) is embedded as data and
 # compiled by kcc itself together with every program.
@@ -641,7 +653,7 @@ add_app(sshd)
 set(KOS_APPS
     hello echo ls mkdir memtest pwd cd free lshw clear init cat top ping
     mac traceroute reboot date shutdown mv tree process_monitor_app hardware_info_app lscpu kcursers_demo ifconfig ss sshd
-    smpbench rm kcc ide gfxtest gfxdemo cube3d ceniza audiodemo playwav fputest playogg player)
+    smpbench rm kcc ide gfxtest gfxdemo cube3d audiodemo playwav fputest playogg player)
 set(KOS_APP_TARGETS)
 set(KOS_APP_FILES)
 foreach(name IN LISTS KOS_APPS)

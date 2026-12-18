@@ -1,7 +1,16 @@
 # kcc: the C compiler of KOs
 
 `kcc` (`/bin/KCC.ELF`) compiles C programs inside KOs and writes a KOs
-executable (ELF32, i386) that the shell runs by path.
+executable (ELF32, i386) that the shell runs by path. It comes in two builds
+of the same source, `application/kcc.c`:
+
+- **`kcc`** writes `.elf` programs that run in Ring 0, from the **LEGACY**
+  boot entry. No floating point or `long long` there.
+- **`kcc-user`** runs isolated in Ring 3 and writes `.uelf` programs that run
+  isolated in Ring 3, the default (protected) mode. It has `float`, `double`
+  and `long long`, a full C runtime, windows, sound and the 3D renderer:
+  see [Ring 3 programs](#ring-3-programs-kcc-user). The game
+  [Ceniza](ceniza.md) is built with it.
 
 ```
 cd /home/examples
@@ -310,8 +319,10 @@ kcc implements most of C89 with common C99 additions:
   `__VA_ARGS__`, `#`), `#undef`, `#if/#ifdef/#ifndef/#elif/#else/#endif`,
   `defined`, `#error`, `__FILE__`, `__LINE__`, `__KOS__`.
 
-Not supported: floating point (`float`/`double`), `long long`, bit-fields,
-`##` token pasting, designated initializers (`.x = 1`), and inline assembly.
+`kcc-user` also has `float`, `double` and `long long` (64 bits, with
+`<math.h>`). Not supported: bit-fields, `##` token pasting, designated
+initializers (`.x = 1`), compound literals and inline assembly, nor (in the
+Ring 0 `kcc`) floating point and `long long`.
 Errors point at the line and column:
 
 ```
@@ -342,8 +353,11 @@ version of the same name.
 - graphics: windows with `<kos/gfx.h>` ([graphics API](gfx_api.md)) and
   the 3D renderer of `<kos/gfx3d.h>` ([3D renderer](gfx3d.md)), with the
   same names as for gcc programs. They need the desktop; see
-  `/home/examples/ventana.c` and `cubo.c`. No floating point here either:
-  write `KOS_FX_RATIO(1, 2)` for 0.5.
+  `/home/examples/ventana.c` and `cubo.c`. No floating point in the Ring 0
+  `kcc`: write `KOS_FX_RATIO(1, 2)` for 0.5.
+
+This section is the Ring 0 `kcc`'s library; Ring 3 programs have
+[their own](#what-a-ring-3-program-has).
 
 ## How it works
 
@@ -362,11 +376,11 @@ stack and keeps every table in static pools (about 12 MiB of bss).
 in `disk/home/examples` are copied to `/home/examples` when `disk.img` is
 created.
 
-## Pilot: console projects in Ring 3
+## Ring 3 programs (kcc-user)
 
-To use the isolated compiler from either IDE, save this manifest under your
-FAT32 folder /home/users/<UID>, for example /home/users/0/demo/project.kcc
-if you logged in as root. The UID folder must exist.
+A project whose manifest says `target=ring3` is built by `kcc-user` and run
+isolated in Ring 3, each program in its own address space
+([Ring 3 contract](ring3.md), [system calls](user_syscall_abi.md)):
 
     format=1
     name=Isolated demo
@@ -376,36 +390,122 @@ if you logged in as root. The UID folder must exist.
     run.cwd=.
     run.arg=hello
 
-And a main.c in the same folder:
+with, in the same folder:
 
     #include <stdio.h>
     int main(int argc, char **argv) {
-        puts(argc > 1 ? argv[1] : "hello");
+        printf("%s, %d arguments\n", argc > 1 ? argv[1] : "hello", argc - 1);
         return 37;
     }
 
+Keep it under your folder `/home/users/<UID>` (it must exist; root is UID 0).
 **F5** compiles in a separate Ring 3 process; the IDE keeps the manifest,
 the tree and its diagnostics panel. **F8** walks the project's errors,
 including those in headers. **F9** compiles again, passes the arguments,
-runs the result in Ring 3 and shows its exit code.
+runs the result in Ring 3 and shows its exit code. **Ctrl+C** in its terminal
+stops a program; it has no time limit otherwise.
 
-The built-in compiler uses the Ring 3 calls to read sources and capture
-diagnostics. It is only allowed to publish the chosen .uelf inside its UID
-folder. The kernel checks the ELF's mark and structure before publishing
-it, and does not overwrite an existing file that is not marked as KCC
-output. Renaming an old binary does not convert it. The legacy loader
-rejects marked ELFs, and the IDE does not retry a failure in Ring 0.
+`kcc-user` may only publish its `.uelf` inside the user's folder. The kernel
+checks the ELF's mark and structure before publishing it, and does not
+overwrite an existing file that is not marked as KCC output. Renaming an old
+binary does not convert it. The legacy loader rejects marked ELFs, and the IDE
+does not retry a failure in Ring 0. Projects under `/home/examples` are shared:
+their `.uelf` goes to `/home/users/<UID>/` under the output's name, and runs
+from there. From a terminal:
 
-Manifests without a target keep using the legacy compiler and .elf. The
-project wizard's template is still the legacy one; for this pilot write the
-manifest as above. The isolated text runtime only offers puts and putchar
-through stdio.h; it exposes neither printf nor the graphics, audio or
-legacy library APIs. The output executable is limited to 64 KiB. Full Faro
-waits for the isolated graphics API (#111).
+    cd /home/examples/ceniza
+    kcc-user --project -o /home/users/0/ceniza.uelf ./ceniza.c
+    run-kcc-user /home/users/0/ceniza.uelf --bench
+
+Manifests without a target keep using the Ring 0 compiler and `.elf`, from
+the LEGACY entry; in protected mode the graphical wizard writes `target=ring3`
+projects ([protected mode](ring3.md#modo-protegido-por-defecto-113)). Two QEMU
+tests use throwaway copies of the disk:
 
     cmake -S . -B /tmp/kos-kcc-user
     cmake --build /tmp/kos-kcc-user --target ring3-kcc-ide-test
     cmake -S . -B /tmp/kos-kcc-gui -DKOS_RING3_KCC_TEST=ON
     cmake --build /tmp/kos-kcc-gui --target ring3-kcc-graphics-test
 
-Both tests use throwaway copies of the QEMU disk.
+### What a Ring 3 program has
+
+The runtime (`application/kcc_urt.c`) is compiled ahead of every program and
+talks to the kernel only through the Ring 3 calls:
+
+- the usual standard headers (`stdio.h`, `stdlib.h`, `string.h`, `ctype.h`,
+  `stdint.h`, `stdbool.h`, `limits.h`, `time.h`, `assert.h`, `math.h`,
+  `float.h`, ...);
+- stdio: `printf` and family with `%f %e %g` and `%lld`, files (`fopen` to
+  read, or to add to the end: Ring 3 cannot truncate, so `"w"` appends too;
+  `fread`, `fwrite`, `fgets`, `fseek`, `ftell`), `getchar`;
+- stdlib: `malloc`, `calloc`, `realloc`, `free`, `strtol`, `strtoll`,
+  `strtod`, `atof`, `qsort`, `bsearch`, `rand`, `exit`, `atexit`;
+- math: `sqrt`, `sin`, `cos`, `tan`, `atan2`, `floor`, `ceil`, `round`,
+  `fmod`, `exp`, `log`, `pow`, and their `f` versions;
+- time: `clock`, `time`, `sleep`, `usleep`, `sleep_ms`, `kos_uptime_us`;
+- `<kos/gfx.h>`: a window of up to 320x240 with keys and mouse
+  ([graphics API](gfx_api.md));
+- `<kos/audio.h>`: an S16LE stereo 48 kHz stream ([audio API](audio_api.md));
+- `<kos/gfx3d.h>`: the [3D renderer](gfx3d.md). `kcc-user` carries the
+  sources of libgfx3d and compiles them with any program that includes it,
+  so it draws on the CPU, in the program's own memory.
+
+There are no threads. The program file can be up to 2 MiB, and with its
+variables it can use the whole private window from 0x01000000 to 0x02000000
+except the 64 KiB stack at its top.
+
+### Code generation
+
+`kcc` emits code as it parses, with no intermediate form, but a function is
+compiled twice. The first pass counts how often each local is used (weighted
+by loop depth) and where it lives; the second keeps the busiest `int` and
+pointer locals in `ebx`, `esi` and `edi`, two locals sharing a register when
+their lives do not overlap. On top of that:
+
+- operands straight from memory, constants and registers (`add eax,[x]`,
+  `cmp ebx,[n]`, `mov dword [ecx+esi*4],imm`), including array elements
+  `[base + index*scale + disp]` whose base is worked out into `ecx`;
+- conditions as jumps (`&&`, `||`, `!`, `?:` and comparisons, `long long`
+  and floating ones included), no 0/1 value in between;
+- statements whose value is not used go straight to memory (`x += y`,
+  `a[i] = 0`, `fstp` to a float);
+- a value just stored is not loaded again;
+- small functions (declarations, expressions, `if`s and one `return`, also
+  with a local `union`) are inlined; an argument that is a variable or a
+  constant, or is used once, takes the place of its parameter;
+- the x87: operands in memory, both sides of a floating operation kept on
+  its stack, `float` to `double` without a store when exact, and conversions
+  to integers with control words worked out once at start;
+- `long long`: memory and constant operands, shifts by constants, 32×32→64
+  multiplications, and one division routine for the whole program.
+
+With all of it Ceniza's bench runs about 3.5 times as fast as with the first
+code generator (65 to about 250 frames a second on the build machine; about
+10 in QEMU without KVM, where the x87 is emulated).
+
+Two options help to measure: `-M` lists the address of every function (to
+read a fault address or a profile) and `-P` counts the calls of every
+function (with `-M`, the address of each counter).
+
+### Testing kcc on the build machine
+
+`kernel/tests/kcc/` builds kcc-user for Linux (`KCC_HOST_IO`) and runs what
+it writes with `uelf_run`, a 64-bit program that jumps into the 32-bit code
+and serves `int 0x83` itself: files, the console, windows (frames saved as
+PPM with `--frames DIR`), audio (`--wav FILE`), the clock. It can also count
+the program's instructions (`--event HEX` for another hardware event),
+profile it (`--profile FILE`) and single-step it over some frames to count
+every instruction (`--trace FILE --trace-frames N`). Its options go before
+the program: `uelf_run [--root DIR] [--cwd DIR] [--frames DIR] [--wav FILE]
+[--close-after N] ... PROGRAM ARGS`.
+
+    R=kernel
+    gcc -c -Wa,-I$R $R/application/kcc_urt_files.S -o files.o
+    gcc -O1 -DKOS_KCC_USER_COMPILER -DKCC_HOST_IO='"../tests/kcc/kcc_host_io.h"' \
+        -I$R/include $R/application/kcc.c files.o -o kcc
+    gcc -O1 -I$R/include $R/tests/kcc/uelf_run.c -o uelf_run
+    ./kcc -o codegen.uelf $R/tests/kcc/cases/codegen.c && ./uelf_run codegen.uelf
+
+Each case in `cases/` prints its results, which must match the same file
+built with gcc: `floats.c`, `longs.c`, `structs.c`, `libc.c` (exit code 3)
+and `codegen.c`, the code generator's paths one by one.

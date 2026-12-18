@@ -137,6 +137,19 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
             case KOS_SC_PROC_CANCEL:
                 result = frame.ecx || frame.edx ? KOS_SC_E_ARGUMENT : scheduler->CancelUserWithGrant(frame.ebx);
                 break;
+            case KOS_SC_UPTIME: {
+                // microseconds since boot as 64 bits at ebx (ecx = 8), or
+                // just the milliseconds in eax with ebx = ecx = 0
+                if (frame.edx || (frame.ebx ? frame.ecx != sizeof(uint64_t) : frame.ecx != 0)) {
+                    result = KOS_SC_E_ARGUMENT;
+                    break;
+                }
+                const uint64_t us = kos::net::stack::NowUs();
+                result = static_cast<int32_t>(static_cast<uint32_t>(us / 1000u) & 0x7FFFFFFFu);
+                if (frame.ebx && uaccess::CopyToUser(frame.ebx, &us, sizeof(us), sizeof(us)) != uaccess::Result::Ok)
+                    result = KOS_SC_E_ADDRESS;
+                break;
+            }
             case KOS_SC_HARDWARE_INFO: {
                 using Pci = hardware::pci::PeripheralComponentIntercontroller;
                 if (frame.ecx != sizeof(kos_user_hardware_info_t) || frame.edx) {

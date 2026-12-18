@@ -1,0 +1,7 @@
+format=1
+name=Ceniza
+author=Javier Rodríguez
+entry=ceniza.c
+output=ceniza.uelf
+run.cwd=.
+target=ring3

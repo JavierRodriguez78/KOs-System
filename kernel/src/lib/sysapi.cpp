@@ -895,7 +895,11 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
         }
         return true;
     };
-    const auto result = scheduler->WaitUser(child, monitor ? 3400 : 1800, captured, sizeof(captured), done,
+    // A build may take a while (a big program in QEMU); a program of the
+    // user runs until it ends, its window closes or Ctrl+C in its terminal
+    // stops it. Bundled applets keep their limits.
+    const uint32_t limit = build ? 100u * 300u : !bundled ? 0x7FFFFFFFu : monitor ? 3400u : 1800u;
+    const auto result = scheduler->WaitUser(child, limit, captured, sizeof(captured), done,
         context.stream_stdout ? +consume : nullptr, &stream);
     if (result == kos::process::ChildWait::OutputClosed) {
         scheduler->KillTask(child);
@@ -910,6 +914,8 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     }
     if (result == kos::process::ChildWait::Faulted)
         return failure("Ring 3: isolated process faulted\n");
+    if (result == kos::process::ChildWait::Cancelled)
+        return failure("Ring 3: stopped (Ctrl+C)\n");
     if (result != kos::process::ChildWait::Exited)
         return failure("Ring 3: isolated process did not complete\n");
     if (context.terminal >= 0 &&

@@ -145,6 +145,20 @@ int main() {
     assert(!PlanBuild(project, true, plan));
     assert(std::strcmp(plan.compile, "kcc-user --project -o ./main.uelf ./main.c") == 0);
     assert(std::strcmp(plan.run, "run-kcc-user /home/users/0/demo/main.uelf \"two words\"") == 0);
+    // a home only matters for the shared examples
+    assert(!PlanBuild(project, true, plan, "/home/users/7"));
+    assert(std::strcmp(plan.output, "/home/users/0/demo/main.uelf") == 0);
+    // a Ring 3 example is built into the user's home and run from there
+    const std::string example = "format=1\nname=Ceniza\nentry=ceniza.c\noutput=bin/ceniza.uelf\n"
+                                "run.cwd=.\ntarget=ring3";
+    assert(!ParseText(example, "/home/examples/ceniza/ceniza.kcc").error && project.ring3);
+    assert(!PlanBuild(project, true, plan, "/home/users/7"));
+    assert(std::strcmp(plan.compile, "kcc-user --project -o /home/users/7/ceniza.uelf ./ceniza.c") == 0);
+    assert(std::strcmp(plan.run, "run-kcc-user /home/users/7/ceniza.uelf") == 0);
+    assert(std::strcmp(plan.output, "/home/users/7/ceniza.uelf") == 0);
+    assert(std::strcmp(plan.cwd, "/home/examples/ceniza") == 0);
+    assert(!PlanBuild(project, true, plan));            // no home: as written
+    assert(std::strcmp(plan.output, "/home/examples/ceniza/bin/ceniza.uelf") == 0);
     assert(ParseText(ring + "\ntarget=legacy", ring_path).error);
     assert(ParseText(std::string(minimal) + "\ntarget=ring3", ring_path).error);
     auto wrong_target = ring;

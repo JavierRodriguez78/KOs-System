@@ -51,15 +51,18 @@ static void RunRing3PagingTest() {
         const auto f1 = AddressSpace::TestPhysicalAddress(a, base);
         check(f1 && AddressSpace::EffectiveFlags(a, base) == (P | U), "combined read-only user flags");
         if (f1) {
-            const auto* memory = reinterpret_cast<const uint8_t*>(f1);
-            bool zero = true;
+            static uint8_t memory[PAGE_SIZE];
+            bool zero = AddressSpace::TestReadUserPage(a, base, memory, PAGE_SIZE);
             for (uint32_t i = 0; i < PAGE_SIZE; ++i) if (memory[i]) zero = false;
             check(zero, "new page is zeroed");
             const uint8_t data[] = {42, 71, 3};
             check(AddressSpace::InitializeUserPage(a, base, data, sizeof(data)) &&
+                  AddressSpace::TestReadUserPage(a, base, memory, 4) &&
                   memory[0] == 42 && memory[2] == 3 && memory[3] == 0 &&
-                  AddressSpace::EffectiveFlags(a, base) == (P | U), "load through supervisor alias");
-            check(AddressSpace::EffectiveFlags(a, f1) == (P | W), "identity alias is supervisor");
+                  AddressSpace::EffectiveFlags(a, base) == (P | U), "load through the supervisor window");
+            // a frame inside the kernel's identity map is reachable only by the kernel
+            if (f1 < 64u * 1024 * 1024 && (f1 < AddressSpace::kProgramBase || f1 >= AddressSpace::kProgramEnd))
+                check(AddressSpace::EffectiveFlags(a, f1) == (P | W), "identity alias is supervisor");
         }
         const auto before_failure = PMM::FreeFrames();
         for (int32_t budget = 0; budget < 3; ++budget) {

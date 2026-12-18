@@ -33,7 +33,11 @@ struct BuildPlan {
 // Returns an explanation if the requested command would be truncated.
 // Serialize a token for the existing double-quote-only command lexer.
 bool AppendCommandArg(char* dst, uint32_t capacity, const char* text);
-const char* PlanBuild(const Manifest& project, bool run_after, BuildPlan& out);
+// Ring 3 projects under /home/examples are shared and read-only: given
+// `home` (the user's /home/users/<UID>), their .uelf is built there, under
+// the output's file name, and run from there.
+const char* PlanBuild(const Manifest& project, bool run_after, BuildPlan& out,
+                      const char* home = nullptr);
 
 struct Result {
     const char* error;  // nullptr on success

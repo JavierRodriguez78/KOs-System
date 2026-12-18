@@ -1,6 +1,7 @@
 # Ceniza: a first-person shooter for KOs
 
-`ceniza` is an original first-person shooter for the KOs desktop: a descent
+`ceniza` is an original first-person shooter, an example program for
+[kcc](kcc.md) that runs isolated in Ring 3: a descent
 into a burnt-out foundry, with two kinds of monsters, two weapons, lamps that
 light the rooms and cast soft shadows, a muzzle flash and fireballs that light
 what is around them, sound effects and music. It is built only on the
@@ -9,24 +10,29 @@ input, [`<kos/gfx3d.h>`](gfx3d.md) for the 3D, and [`<kos/audio.h>`](audio_api.m
 for the sound. There are no image or sound files: the textures are painted and
 the sounds synthesized when it starts.
 
+Its sources and its project are in `/home/examples/ceniza`
+([`disk/home/examples/ceniza`](../../disk/home/examples/ceniza)). Open
+`ceniza.kcc` in the IDE and press **F9**: `kcc-user` compiles the game and
+the 3D renderer from source (about half a minute in QEMU), writes
+`/home/users/<UID>/ceniza.uelf` and runs it. From a terminal:
+
 ```
-ceniza                   640x480 with a 3D device, else 320x240 (the CPU)
-ceniza 400 300           another size, from 160x120 to 640x480
-ceniza --software        only the CPU renderer (--hardware: only the device)
-ceniza --nosound         no sound (--nomusic: effects without music)
-ceniza -m /home/mapa.txt another map
-ceniza --bench           draw 200 frames and print where the time goes
+cd /home/examples/ceniza
+kcc-user --project -o /home/users/0/ceniza.uelf ./ceniza.c
+run-kcc-user /home/users/0/ceniza.uelf [OPTIONS]
 ```
 
-It is also in the application menu (**A → Ceniza**), from
-`/usr/share/desktop/ceniza.desktop`.
+```
+(no options)             320x240, the largest window of a Ring 3 program
+WIDTH HEIGHT             another size, from 160x120 to 320x240
+--nosound                no sound (--nomusic: effects without music)
+-m /home/mapa.txt        another map
+--bench                  draw 200 frames and print where the time goes
+```
 
-Ceniza is an ordinary Ring 0 ELF, like Faro and the other bundled programs:
-boot the **LEGACY** GRUB entry to play it. The default, protected entry only
-runs isolated `.uelf` programs, and the Ring 3 runtime has no 3D API yet. In
-QEMU the game is silent unless the machine has a sound card: configure with
-`-DKOS_AUDIO=pa` (or `pipewire`, `alsa`, `sdl`); without one it prints
-`ceniza: no sound card: playing in silence`.
+It draws on the CPU. In QEMU the game is silent unless the machine has a
+sound card: configure with `-DKOS_AUDIO=pa` (or `pipewire`, `alsa`, `sdl`);
+without one it prints `ceniza: no sound card: playing in silence`.
 
 ## Playing
 
@@ -84,14 +90,15 @@ comment.
 
 There must be exactly one start. A bad map is refused with the line and the
 reason (`ceniza: mapa.txt: line 3: unknown character`). The built-in level
-is in [`application/ceniza/cz_maps.h`](../application/ceniza/cz_maps.h); its
+is in [`cz_maps.h`](../../disk/home/examples/ceniza/cz_maps.h); its
 tests check that every open cell can be reached from the start.
 
 ## How it is made
 
-The program is one C file, [`application/ceniza.c`](../application/ceniza.c),
-that includes the game's modules from `application/ceniza/`. The modules are
-plain C with no KOs calls, so the host tests build them as they are:
+The program is one C file, [`ceniza.c`](../../disk/home/examples/ceniza/ceniza.c),
+that includes the game's modules next to it, so kcc compiles the game as one
+unit. The modules are plain C with no KOs calls, so the host tests build them
+as they are with gcc:
 
 | File | |
 |---|---|
@@ -102,17 +109,15 @@ plain C with no KOs calls, so the host tests build them as they are:
 | `cz_light.c` | the level's light: lamps, exit lights, soft shadows of the walls, darker corners |
 | `cz_render.c` | the frame: world, things, weapon and HUD as triangles for gfx3d |
 | `cz_audio.c` | the synthesized effects, the generated music and the mixer |
-| `ceniza.c` | window, keys, mouse, the sound thread and the main loop |
+| `ceniza.c` | window, keys, mouse, feeding the sound stream and the main loop |
 
-The game logic uses `float`: KOs saves each thread's x87 state
-([processes](processes.md#floating-point)). Coordinates are converted to the
+The game logic uses `float` on the x87 (KOs saves each program's x87 state,
+[processes](processes.md#floating-point)). Coordinates are converted to the
 16.16 fixed point of gfx3d only when the vertices are made.
 
 ### The picture
 
-Every frame is four gfx3d draw calls. No pixel is written by the program, so
-with a 3D device the frame never leaves it
-(`KOS_G3D_FLAG_DEVICE_PIXELS`, see [gfx3d](gfx3d.md#frames-that-stay-in-the-device)).
+Every frame is four gfx3d draw calls; no pixel is written by the program.
 
 1. **The world.** About 190 rays from the camera through the grid mark the
    cells that can be seen (and their neighbours, so nothing pops in at the
@@ -147,8 +152,8 @@ each wall face:
   around the lamp, so shadows have soft edges;
 - darker inner corners and wall feet.
 
-That is about 78,000 line-of-sight rays for the built-in level, 275 ms in
-QEMU at start. Each frame adds the lights that move (the muzzle flash, warm
+That is about 78,000 line-of-sight rays for the built-in level, about
+0.6 s in QEMU at start. Each frame adds the lights that move (the muzzle flash, warm
 and wide, and each fireball, orange) and the fog, which fades to the fog
 colour from 3.5 to 23 cells. A quad where the light inside differs from
 what its corners give (more than 11 of 255, at a shadow's edge) is split in
@@ -197,17 +202,30 @@ chords, with a kick and a hi-hat, at 84 beats per minute, at half the rate to
 save CPU.
 
 The mixer adds up to 16 effects, each with its own left and right gain, and
-the music, through a soft saturation instead of hard clipping. It runs in a
-worker thread that writes 256-frame blocks to a 2048-frame stream (about
-43 ms). The main thread hands it the sounds through a 64-entry queue with one
-writer and one reader. A sound placed in the world is quieter with distance,
-quieter behind walls (no line of sight), and panned to its side. Without a
-sound card the game plays in silence.
+the music, through a soft saturation instead of hard clipping. A Ring 3
+program has no threads, so the main loop mixes between frames and keeps the
+stream's queue full, well ahead of slow frames. The mixer and the music work
+in integers (phases as 32-bit fractions of a turn, envelopes and gains in
+fixed point): under QEMU the x87 is emulated and in floats they took about
+3.5 million x87 operations a frame. A sound placed in the world is quieter
+with distance, quieter behind walls (no line of sight), and panned to its
+side. Without a sound card the game plays in silence.
 
 ## Speed
 
-QEMU 8.2 with TCG (no KVM), 4 CPUs, Intel Core i7-9700F under WSL2, from
-`ceniza --bench` (200 frames at the start, about 900 quads each):
+Built with kcc-user and run in Ring 3, `--bench` (200 frames at the start,
+about 900 quads each) gives about 250 frames a second on the build machine
+(an Intel Core i7-9700F, with `tests/kcc/uelf_run`) and 9 to 10 in QEMU 8.2
+with TCG (no KVM): about 70 ms a frame in gfx3d, 20 ms on the game side and
+8 ms to show it. QEMU emulates every instruction, and the x87 ones through
+software floating point, so the game side costs there about 40 times what
+it does on the CPU. How kcc got there is in
+[its code generation](kcc.md#code-generation): the first build ran at
+65 frames a second on the build machine and 4 in QEMU.
+
+Before it was an example, Ceniza was a Ring 0 program built with gcc and
+could draw with the virtio-gpu. Those measurements, in the same QEMU with
+4 CPUs:
 
 | Renderer | Window | Frames per second | gfx3d per frame | Game per frame |
 |---|---|---|---|---|
@@ -271,7 +289,14 @@ and checks (about 2200 checks):
 
 `CZ_TEST_PPM=<dir>` also writes the frames drawn, as PPM images.
 
-In QEMU it was played with `-vga std` and an Intel HDA writing to a WAV
+The kcc build runs on the build machine too, with
+[`tests/kcc/uelf_run`](kcc.md#testing-kcc-on-the-build-machine):
+`uelf_run --frames DIR ceniza.uelf --bench` saves the 200 frames of the
+bench, which a change to kcc's code generator must leave the same pixel for
+pixel. The bench always starts the same game (seed 1; play seeds it from the
+clock), so its frames do not change from run to run.
+
+As a Ring 0 program, in QEMU it was played with `-vga std` and an Intel HDA writing to a WAV
 (walking, shooting, a monster coming at the shots, the menu, quitting; music
 and shots in the capture), and with the virtio-gpu both as the display and
 next to `-vga std`.

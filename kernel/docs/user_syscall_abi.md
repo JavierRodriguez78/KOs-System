@@ -38,7 +38,7 @@ nivel, la tarea, CR3 y su pila privilegiada antes de despachar.
 | 1 | 9, FILE_WRITE | handle, origen, cantidad | Hasta 256 bytes añadidos al archivo. La primera escritura no vacía puede crearlo. |
 | 1 | 10, FILE_CLOSE | handle, 0, 0 | 0. El identificador deja de ser válido. |
 | 1 | 11, FILE_LIST | handle, destino, 776 | 1 con una entrada, 0 al final. Dos uint32_t (tamaño del archivo, flags con bit 0 directorio) y 768 bytes de nombre UTF-8 terminado en NUL. |
-| 1 | 12, BUILD_PUBLISH | dirección de lectura, tamaño, 0 | Bytes publicados (hasta 64 KiB). Solo el compilador integrado tiene la concesión sobre el destino .uelf; el usuario no pasa una ruta. |
+| 1 | 12, BUILD_PUBLISH | dirección de lectura, tamaño, 0 | Bytes publicados (hasta 2 MiB, `KOS_KCC_USER_IMAGE_MAX`). Solo el compilador integrado tiene la concesión sobre el destino .uelf; el usuario no pasa una ruta. |
 | 1 | 24, FILE_MKDIR | ruta UTF-8 terminada en NUL, flags, 0 | 0 al crear el directorio. Solo en FAT32, CPU 0, bajo la raíz del UID del proceso. Flag 1: crear padres y aceptar que el destino ya sea un directorio. Sin ese flag, -17 si existe. |
 | 1 | 25, FILE_RENAME | ruta origen UTF-8, ruta destino UTF-8, 0 | 0 al renombrar o mover, sin sustituir una entrada distinta. Ambas rutas deben estar bajo la raíz del UID y no ser la raíz. |
 | 1 | 26, FILE_REMOVE | ruta UTF-8, 0, 0 | 0 al eliminar un archivo. Rechaza directorios, aunque estén vacíos, y archivos de solo lectura. |
@@ -51,6 +51,7 @@ nivel, la tarea, CR3 y su pila privilegiada antes de despachar.
 | 1 | 33, PING_START | IPv4 numérica unicast, 0, 0 | Inicia una sonda no bloqueante si el lanzador concedió diagnóstico ICMP. |
 | 1 | 34, PING_POLL | destino, 20, 0 | 0 y resultado propiedad de la tarea (ping o traceroute); -11 mientras esté pendiente. |
 | 1 | 35, TRACE_START | IPv4 numérica unicast, 0, 0 | Inicia una sonda ICMP Echo no bloqueante. Únicamente para el applet traceroute; el kernel selecciona TTL crecientes de 1 a 8 y fija el destino. |
+| 1 | 36, UPTIME | destino o 0, 8 o 0, 0 | Milisegundos desde el arranque; con destino, también los microsegundos (ver [Reloj](#reloj-uptime)). |
 
 Errores: -1 contexto no apto, -2 ruta no encontrada, -5 fallo de E/S,
 -9 handle no concedido, inválido o de modo incorrecto, -11 reintentar
@@ -312,3 +313,13 @@ Traceroute usa el mismo canal de resultado, pero una concesión distinta.
 El planificador fija el primer destino y asigna un TTL de 1 a 8, sin
 aceptar TTL, puertos ni datos de paquete del usuario. El eco normal
 conserva TTL 64 y hasta cuatro intentos.
+
+## Reloj (UPTIME)
+
+| Operación v1 | EBX, ECX, EDX | Resultado |
+| --- | --- | --- |
+| 36, UPTIME | destino o 0, 8 o 0, 0 | Milisegundos desde el arranque (31 bits). Con destino, copia además los microsegundos como uint64_t; argumentos incoherentes dan -22 y un destino no válido -14. |
+
+No requiere concesión: cualquier programa aislado puede leer el reloj.
+El runtime de kcc-user lo usa para `clock`, `time`, `sleep_ms` y
+`kos_uptime_us`.

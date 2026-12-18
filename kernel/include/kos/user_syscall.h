@@ -38,7 +38,12 @@
 #define KOS_SC_FILE_REMOVE     26
 #define KOS_SC_MKDIR_PARENTS    1
 #define KOS_KCC_USER_ELF_FLAGS 0x4B4F5301
-#define KOS_KCC_USER_IMAGE_MAX (64 * 1024)
+/* A Ring 3 program file (as kcc writes it and the kernel reads it) is at most
+   KOS_KCC_USER_IMAGE_MAX bytes; loaded, with its bss, it spans at most
+   KOS_USER_MEMORY_MAX bytes from 0x01000000: the 16 MiB user window less the
+   64 KiB stack and the guard page below it. */
+#define KOS_KCC_USER_IMAGE_MAX (2 * 1024 * 1024)
+#define KOS_USER_MEMORY_MAX    (0x01000000 - 0x11000)
 #define KOS_SC_STDIN            2
 #define KOS_SC_OPEN_READ        0
 #define KOS_SC_OPEN_APPEND      1
@@ -67,6 +72,7 @@
 #define KOS_SC_PING_START       33
 #define KOS_SC_PING_POLL        34
 #define KOS_SC_TRACE_START      35
+#define KOS_SC_UPTIME          36
 
 #define KOS_SC_OK                0
 #define KOS_SC_E_CONTEXT        (-1)
@@ -124,7 +130,7 @@ _Static_assert(sizeof(kos_user_abi_info_t) == KOS_SC_ABI_INFO_SIZE, "Ring 3 ABI 
 _Static_assert(sizeof(kos_user_process_info_t) == KOS_SC_PROCESS_INFO_SIZE, "Ring 3 process info layout");
 #endif
 
-#if defined(__i386__)
+#if defined(__i386__) && !defined(__kcc__)
 #define KOS_SC_STRINGIFY_I(value) #value
 #define KOS_SC_STRINGIFY(value) KOS_SC_STRINGIFY_I(value)
 static inline int32_t kos_user_syscall3(uint32_t selector, uint32_t arg0,

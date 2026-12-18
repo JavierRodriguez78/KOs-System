@@ -28,8 +28,11 @@ and a **.uelf** output under **/home/users/<UID>**. The graphical IDE can
 create and run these projects; the file browser can open the resulting
 program in a terminal. The i386 pilot supports bounded console and FAT32
 I/O, 2D windows and events, PCM output, and a read-only network snapshot.
+Its compiler, `kcc-user`, has `float`, `double`, `long long`, a C runtime and
+the 3D renderer: the first-person shooter **Ceniza** is built and played this
+way, from `/home/examples/ceniza`.
 
-The bundled older ELFs (including the standalone text IDE, Faro and Ceniza),
+The bundled older ELFs (including the standalone text IDE and Faro),
 external init scripts and PID 1 are not migrated. Choose a clearly
 labelled **LEGACY** boot entry to run trusted old tools. Ordinary
 shell commands, desktop entries, compilation projects and file
@@ -124,8 +127,8 @@ See [the Ring 3 design](kernel/docs/ring3.md),
 
 ### Shell and userland
 - Shell with the same prompt and commands in text and graphics mode; system commands run in their own threads. Paths with spaces and accents work in quotes (`cd "/home/mi proyecto"`).
-- Userland programs: `ls`, `cat`, `echo`, `pwd`, `cd`, `mkdir`, `mv`, `rm`, `tree`, `free`, `date`, `top` (htop-like, per-CPU), `lscpu`, `lshw`, `ifconfig`, `ping`, `traceroute`, `ss`, `smpbench`, `fputest`, `gfxdemo`, `cube3d`, `ceniza`, `gpuinfo`, `gputri`, `gpuscene`, `playwav`, `playogg`, `player`, `audiodemo`, `reboot`, `shutdown` and more.
-- **`kcc`**, a C compiler that runs inside KOs and writes ELF programs, and **`ide`**, a text-mode editor that compiles and runs them, single files or `.kcc` projects.
+- Userland programs: `ls`, `cat`, `echo`, `pwd`, `cd`, `mkdir`, `mv`, `rm`, `tree`, `free`, `date`, `top` (htop-like, per-CPU), `lscpu`, `lshw`, `ifconfig`, `ping`, `traceroute`, `ss`, `smpbench`, `fputest`, `gfxdemo`, `cube3d`, `gpuinfo`, `gputri`, `gpuscene`, `playwav`, `playogg`, `player`, `audiodemo`, `reboot`, `shutdown` and more.
+- **`kcc`**, a C compiler that runs inside KOs and writes ELF programs (as `kcc-user`, isolated in Ring 3, with floating point, `long long` and the 3D renderer), and **`ide`**, a text-mode editor that compiles and runs them, single files or `.kcc` projects.
 - Kernel services: user accounts and login, journal, network manager (IPv4, ARP, ICMP, UDP, DNS), init daemon with `services.cfg`.
 
 ## Quick start with Docker
@@ -344,7 +347,7 @@ Hold an arrow key to move the square of the focused window; <kbd>Esc</kbd> or th
 
 `cube3d` draws a textured cube with the [3D renderer](kernel/docs/gfx3d.md): arrows turn it, space stops it, `c` and `d` switch culling and the depth buffer, <kbd>Esc</kbd> quits; it prints which renderer draws and its frame rate (`cube3d 640 480` for a bigger window, `--software` or `--hardware` to force the renderer, `--copy` to read every frame back into memory).
 
-**Ceniza** is an original first-person shooter: a descent into a burnt-out foundry with two kinds of animated monsters built from many shapes, a pistol and a shotgun held in hand, lamps that light the rooms and cast soft shadows, a muzzle flash that lights the walls, synthesized sound effects placed in the world and generated music. Type `ceniza` or open it from **A → Ceniza**. WASD or the arrows move, Shift runs, Ctrl, Space or a left click fires, dragging with the right button looks around, <kbd>1</kbd>/<kbd>2</kbd> switch weapons, <kbd>M</kbd> mutes the music. It draws with the GPU at 640x480 when there is one, else with the CPU at 320x240 (about 25–35 fps in QEMU without KVM; the desktop shows at most 30); `ceniza -m map.txt` plays your own text map. It runs from the **LEGACY** boot entry, and needs `-DKOS_AUDIO=pa` (or another backend) for sound in QEMU. See [Ceniza](kernel/docs/ceniza.md).
+**Ceniza** is an original first-person shooter and an example program for `kcc`: a descent into a burnt-out foundry with two kinds of animated monsters built from many shapes, a pistol and a shotgun held in hand, lamps that light the rooms and cast soft shadows, a muzzle flash that lights the walls, synthesized sound effects placed in the world and generated music. Open `/home/examples/ceniza/ceniza.kcc` in the IDE and press <kbd>F9</kbd>: `kcc-user` compiles it with the 3D renderer from source and runs it isolated in Ring 3, in the default (protected) mode. WASD or the arrows move, Shift runs, Ctrl, Space or a left click fires, dragging with the right button looks around, <kbd>1</kbd>/<kbd>2</kbd> switch weapons, <kbd>M</kbd> mutes the music. It draws with the CPU at 320x240 (about 10 fps in QEMU without KVM); `-m map.txt` plays your own text map. It needs `-DKOS_AUDIO=pa` (or another backend) for sound in QEMU. See [Ceniza](kernel/docs/ceniza.md).
 
 **Faro de Bruma** is an original 2D platform game for the graphical desktop. From the KOs desktop terminal:
 
@@ -452,7 +455,7 @@ KOs-System/
 - [x] virtio-gpu with VirGL: 3D drawn by the host's GPU, also in Docker, and the desktop composed by the GPU
 - [x] Right-click context menus, file actions in the file browser
 - [x] Projects in the IDE (`.kcc` manifests, project tree, New Project wizard)
-- [x] A first-person shooter (`ceniza`) on gfx3d and the audio API
+- [x] A first-person shooter (`ceniza`) on gfx3d and the audio API, compiled by `kcc-user` and run in Ring 3
 - [ ] Relative mouse (pointer capture) for programs, and distance fog in gfx3d
 - [ ] Sound on real hardware (#40); blocked until a machine is available, see [what stops it](kernel/docs/audio_hda.md#real-hardware-39-40)
 - [ ] User mode (ring 3) and memory protection between kernel and programs: contract, user page directories and per-CPU TSS done; running programs in Ring 3 next
