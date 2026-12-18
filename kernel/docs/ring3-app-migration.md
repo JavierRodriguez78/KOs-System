@@ -14,10 +14,10 @@ los ejemplos de disco. Los nombres de comandos no son rutas ni privilegios.
 | Red | ping, traceroute, ss, sshd, mac | ping y traceroute usan sondas ICMP IPv4 unicast con concesiones explícitas y acotadas. ss funciona en Ring 3 como diagnóstico: indica que no hay listado TCP/UDP disponible. Pendientes: los demás diagnósticos y sockets; sshd requiere su propia revisión y prerrequisitos de red. Cualquier cambio de configuración, incluido mac, se autoriza en el kernel. |
 | Administración y arranque | init, reboot, shutdown | Conservar el init de confianza del kernel. Migrar servicios externos con permisos explícitos; validar al usuario y el permiso antes de reiniciar o apagar. |
 | Herramientas de desarrollo | kcc, ide, kcursers_demo | Ampliar el modo aislado de KCC y del IDE gráfico a los flujos que aún requieren LEGACY, incluido el IDE de texto y la terminal interactiva. |
-| Gráficos, audio y juegos | gfxtest, gfxdemo, cube3d, ceniza, audiodemo, playwav, playogg, player, Faro, ejemplos C/KCC | Adaptar a ventanas/eventos/PCM por handles, cargar recursos con permisos y respetar los límites del framebuffer del usuario. Mantener el backend GPU en el kernel; no exponer MMIO ni DMA. |
+| Gráficos, audio y juegos | gfxtest, gfxdemo, cube3d, audiodemo, playwav, playogg, player, Faro, ejemplos C/KCC | Ceniza ya es un ejemplo de kcc-user en /home/examples/ceniza: ventana, eventos, PCM y gfx3d en CPU, todo en Ring 3 ([Ceniza](ceniza.md)). Los demás: adaptar a ventanas/eventos/PCM por handles, cargar recursos con permisos y respetar los límites del framebuffer del usuario. Mantener el backend GPU en el kernel; no exponer MMIO ni DMA. |
 
 Revisar los lanzadores del escritorio de cada lote: reloj, explorador,
-hardware, IDE, reproductor, monitor de procesos, terminal, top y Ceniza.
+hardware, IDE, reproductor, monitor de procesos, terminal y top.
 Los componentes que ya son parte del escritorio o del kernel no son ELFs
 externos; desacoplarlos es otro proyecto. Los programas migrados deben
 funcionar en los lanzadores o interfaces que les correspondan, no solo en
