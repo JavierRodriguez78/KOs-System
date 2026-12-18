@@ -65,6 +65,7 @@ list(REMOVE_ITEM KERNEL_CPP_SOURCES
 set(ARCH_X86_SOURCES
     ${KOS_ROOT_DIR}/arch/x86/hardware/interrupts/interrupt_manager.cpp
     ${KOS_ROOT_DIR}/arch/x86/hardware/interrupts/interrupt_handler.cpp
+    ${KOS_ROOT_DIR}/arch/x86/hardware/interrupts/user_syscall.cpp
     ${KOS_ROOT_DIR}/arch/x86/hardware/pci/peripheral_component_intercontroller.cpp
     ${KOS_ROOT_DIR}/arch/x86/hardware/pci/peripheral_component_inter_connect_device_descriptor.cpp
     # x86 I/O port access implementations (required by many drivers)
@@ -119,7 +120,146 @@ if(KOS_RING3_TSS_TEST)
     target_include_directories(kernel_objs PRIVATE "${KOS_ROOT_DIR}/../tools/tests")
     target_sources(kernel_objs PRIVATE "${KOS_ROOT_DIR}/../tools/tests/ring3_tss_probe.s")
 endif()
+option(KOS_RING3_CONTEXT_TEST "Enable the single-CPU Ring 3 scheduler probe" OFF)
+if(KOS_RING3_CONTEXT_TEST)
+    target_compile_definitions(kernel_objs PRIVATE KOS_RING3_CONTEXT_TEST)
+    target_include_directories(kernel_objs PRIVATE "${KOS_ROOT_DIR}/../tools/tests")
+    target_sources(kernel_objs PRIVATE "${KOS_ROOT_DIR}/../tools/tests/ring3_context_probe.s")
+endif()
+option(KOS_RING3_FAULT_TEST "Enable the single-CPU Ring 3 fault-policy probe" OFF)
+if(KOS_RING3_FAULT_TEST)
+    target_compile_definitions(kernel_objs PRIVATE KOS_RING3_FAULT_TEST)
+    target_include_directories(kernel_objs PRIVATE "${KOS_ROOT_DIR}/../tools/tests")
+    target_sources(kernel_objs PRIVATE "${KOS_ROOT_DIR}/../tools/tests/ring3_fault_probe.s")
+endif()
+option(KOS_RING3_UACCESS_TEST "Enable the single-CPU Ring 3 copy probe" OFF)
+if(KOS_RING3_UACCESS_TEST)
+    target_compile_definitions(kernel_objs PRIVATE KOS_RING3_UACCESS_TEST)
+    target_include_directories(kernel_objs PRIVATE "${KOS_ROOT_DIR}/../tools/tests")
+    target_sources(kernel_objs PRIVATE "${KOS_ROOT_DIR}/../tools/tests/ring3_uaccess_probe.s")
+endif()
+option(KOS_RING3_SYSCALL_TEST "Enable the single-CPU Ring 3 syscall probe" OFF)
+if(KOS_RING3_SYSCALL_TEST)
+    target_compile_definitions(kernel_objs PRIVATE KOS_RING3_SYSCALL_TEST)
+    target_include_directories(kernel_objs PRIVATE "${KOS_ROOT_DIR}/../tools/tests")
+    target_sources(kernel_objs PRIVATE "${KOS_ROOT_DIR}/../tools/tests/ring3_syscall_probe.S")
+endif()
+option(KOS_RING3_ELF_TEST "Enable the single-CPU Ring 3 ELF loader probe" OFF)
+if(KOS_RING3_ELF_TEST)
+    set(ELF_TEST_SRC "${KOS_ROOT_DIR}/../tools/tests")
+    set(KOS_RING3_FIXTURE "${CMAKE_CURRENT_BINARY_DIR}/ring3-elf-fixture.elf")
+    set(ELF_TEST_OBJECT "${CMAKE_CURRENT_BINARY_DIR}/ring3-elf-fixture.o")
+    set(ELF_EMBED_SOURCE "${CMAKE_CURRENT_BINARY_DIR}/ring3-elf-embedded.S")
+    add_custom_command(OUTPUT "${KOS_RING3_FIXTURE}"
+        COMMAND "${CMAKE_C_COMPILER}" -m32 -I "${KOS_INCLUDE_DIR}" -c
+                "${ELF_TEST_SRC}/ring3_elf_app.S" -o "${ELF_TEST_OBJECT}"
+        COMMAND "${CMAKE_LINKER}" -m elf_i386 -z max-page-size=0x1000 --build-id=none
+                -T "${ELF_TEST_SRC}/ring3_elf_app.ld" -o "${KOS_RING3_FIXTURE}" "${ELF_TEST_OBJECT}"
+        DEPENDS "${ELF_TEST_SRC}/ring3_elf_app.S" "${ELF_TEST_SRC}/ring3_elf_app.ld"
+                "${KOS_INCLUDE_DIR}/kos/user_syscall.h"
+        VERBATIM)
+    configure_file("${ELF_TEST_SRC}/ring3_elf_embedded.S.in" "${ELF_EMBED_SOURCE}" @ONLY)
+    set_source_files_properties("${ELF_EMBED_SOURCE}" PROPERTIES OBJECT_DEPENDS "${KOS_RING3_FIXTURE}")
+    target_compile_definitions(kernel_objs PRIVATE KOS_RING3_ELF_TEST)
+    target_include_directories(kernel_objs PRIVATE "${ELF_TEST_SRC}")
+    target_sources(kernel_objs PRIVATE "${ELF_EMBED_SOURCE}")
+endif()
+option(KOS_RING3_SMP_TEST "Enable the Ring 3 SMP scheduling probe" OFF)
+if(KOS_RING3_SMP_TEST)
+    target_compile_definitions(kernel_objs PRIVATE KOS_RING3_SMP_TEST)
+    target_include_directories(kernel_objs PRIVATE "${KOS_ROOT_DIR}/../tools/tests")
+    target_sources(kernel_objs PRIVATE "${KOS_ROOT_DIR}/../tools/tests/ring3_smp_probe.S")
+endif()
+option(KOS_RING3_KCC_TEST "Enable isolated graphical KCC test markers" OFF)
+if(KOS_RING3_KCC_TEST)
+    target_compile_definitions(kernel_objs PRIVATE KOS_RING3_KCC_TEST)
+endif()
+
+option(KOS_RING3_PROCESS_TEST "Enable the Ring 3 process/terminal probe" OFF)
+if(KOS_RING3_PROCESS_TEST)
+    target_compile_definitions(kernel_objs PRIVATE KOS_RING3_PROCESS_TEST)
+    target_include_directories(kernel_objs PRIVATE "${KOS_ROOT_DIR}/../tools/tests")
+endif()
 target_include_directories(kernel_objs PRIVATE ${KOS_INCLUDE_DIR} ${KOS_ROOT_DIR} ${KOS_ROOT_DIR}/libgfx3d)
+
+# Build the bundled Ring 3 demo as a separate freestanding ELF32. Only
+# the explicitly selected shell command starts it in an isolated space.
+set(KOS_USER_HELLO_DEFINES)
+if(KOS_RING3_PROCESS_TEST)
+    list(APPEND KOS_USER_HELLO_DEFINES -DKOS_RING3_PROCESS_TEST)
+endif()
+set(KOS_USER_HELLO_ELF "${CMAKE_CURRENT_BINARY_DIR}/hello-user.elf")
+set(KOS_USER_CRT "${CMAKE_CURRENT_BINARY_DIR}/user-crt0.o")
+set(KOS_USER_HELLO_OBJECT "${CMAKE_CURRENT_BINARY_DIR}/hello-user.o")
+set(KOS_USER_EMBED "${CMAKE_CURRENT_BINARY_DIR}/hello-user-embedded.S")
+add_custom_command(OUTPUT "${KOS_USER_HELLO_ELF}"
+    COMMAND "${CMAKE_C_COMPILER}" -m32 -I "${KOS_INCLUDE_DIR}" -c
+            "${KOS_ROOT_DIR}/user/crt0.S" -o "${KOS_USER_CRT}"
+    COMMAND "${CMAKE_C_COMPILER}" -m32 -march=i386 -std=c11 -ffreestanding
+            -fno-pie -fno-pic -fno-stack-protector -fno-asynchronous-unwind-tables
+            -Wall -Wextra -Werror -I "${KOS_INCLUDE_DIR}" ${KOS_USER_HELLO_DEFINES} -c
+            "${KOS_ROOT_DIR}/user/hello.c" -o "${KOS_USER_HELLO_OBJECT}"
+    COMMAND "${CMAKE_LINKER}" -m elf_i386 -z max-page-size=0x1000 --build-id=none
+            -T "${KOS_ROOT_DIR}/user/user_i386.ld" -o "${KOS_USER_HELLO_ELF}"
+            "${KOS_USER_CRT}" "${KOS_USER_HELLO_OBJECT}"
+    DEPENDS "${KOS_ROOT_DIR}/user/crt0.S" "${KOS_ROOT_DIR}/user/hello.c"
+            "${KOS_ROOT_DIR}/user/user_i386.ld" "${KOS_INCLUDE_DIR}/kos/user_syscall.h"
+            "${KOS_INCLUDE_DIR}/kos/user_net.h"
+    VERBATIM)
+configure_file("${KOS_ROOT_DIR}/user/hello_embedded.S.in" "${KOS_USER_EMBED}" @ONLY)
+set_source_files_properties("${KOS_USER_EMBED}" PROPERTIES OBJECT_DEPENDS "${KOS_USER_HELLO_ELF}")
+target_sources(kernel_objs PRIVATE "${KOS_USER_EMBED}")
+
+# Compile the same KCC frontend against Ring 3 stubs, never the legacy table.
+set(KOS_KCC_USER_ELF "${CMAKE_CURRENT_BINARY_DIR}/kcc-user.elf")
+set(KOS_KCC_USER_OBJ "${CMAKE_CURRENT_BINARY_DIR}/kcc-user.o")
+set(KOS_KCC_USER_CRT "${CMAKE_CURRENT_BINARY_DIR}/kcc-user-crt0.o")
+set(KOS_KCC_USER_EMBED "${CMAKE_CURRENT_BINARY_DIR}/kcc-user-embedded.S")
+add_custom_command(OUTPUT "${KOS_KCC_USER_ELF}"
+    COMMAND "${CMAKE_C_COMPILER}" -m32 -I "${KOS_INCLUDE_DIR}" -c
+            "${KOS_ROOT_DIR}/user/crt0.S" -o "${KOS_KCC_USER_CRT}"
+    COMMAND "${CMAKE_C_COMPILER}" -m32 -march=i386 -std=c11 -O1 -ffreestanding -fno-builtin
+            -fno-pie -fno-pic -fno-stack-protector -fno-asynchronous-unwind-tables
+            -DKOS_KCC_USER_COMPILER -I "${KOS_INCLUDE_DIR}" -c
+            "${KOS_ROOT_DIR}/application/kcc.c" -o "${KOS_KCC_USER_OBJ}"
+    COMMAND "${CMAKE_LINKER}" -m elf_i386 -z max-page-size=0x1000 --build-id=none
+            -T "${KOS_ROOT_DIR}/user/user_i386.ld" -o "${KOS_KCC_USER_ELF}"
+            "${KOS_KCC_USER_CRT}" "${KOS_KCC_USER_OBJ}"
+    DEPENDS "${KOS_ROOT_DIR}/application/kcc.c" "${KOS_ROOT_DIR}/user/kcc_io.h"
+            "${KOS_ROOT_DIR}/user/crt0.S" "${KOS_ROOT_DIR}/user/user_i386.ld"
+            "${KOS_INCLUDE_DIR}/kos/user_syscall.h"
+    VERBATIM)
+configure_file("${KOS_ROOT_DIR}/user/kcc_embedded.S.in" "${KOS_KCC_USER_EMBED}" @ONLY)
+set_source_files_properties("${KOS_KCC_USER_EMBED}" PROPERTIES OBJECT_DEPENDS "${KOS_KCC_USER_ELF}")
+target_sources(kernel_objs PRIVATE "${KOS_KCC_USER_EMBED}")
+
+option(KOS_RING3_MEDIA_TEST "Build the isolated graphics and PCM QEMU probe" OFF)
+if(KOS_RING3_MEDIA_TEST)
+    target_compile_definitions(kernel_objs PRIVATE KOS_RING3_MEDIA_TEST)
+    target_include_directories(kernel_objs PRIVATE "${KOS_ROOT_DIR}/../tools/tests")
+    set(KOS_USER_MEDIA_ELF "${CMAKE_CURRENT_BINARY_DIR}/media-user.elf")
+    set(KOS_USER_MEDIA_OBJ "${CMAKE_CURRENT_BINARY_DIR}/media-user.o")
+    set(KOS_USER_MEDIA_CRT "${CMAKE_CURRENT_BINARY_DIR}/media-crt0.o")
+    set(KOS_USER_MEDIA_EMBED "${CMAKE_CURRENT_BINARY_DIR}/media-user-embedded.S")
+    add_custom_command(OUTPUT "${KOS_USER_MEDIA_ELF}"
+        COMMAND "${CMAKE_C_COMPILER}" -m32 -I "${KOS_INCLUDE_DIR}" -c
+                "${KOS_ROOT_DIR}/user/crt0.S" -o "${KOS_USER_MEDIA_CRT}"
+        COMMAND "${CMAKE_C_COMPILER}" -m32 -march=i386 -std=c11 -O1 -ffreestanding
+                -fno-pie -fno-pic -fno-stack-protector -fno-asynchronous-unwind-tables
+                -Wall -Wextra -Werror -I "${KOS_INCLUDE_DIR}" -c
+                "${KOS_ROOT_DIR}/user/media_probe.c" -o "${KOS_USER_MEDIA_OBJ}"
+        COMMAND "${CMAKE_LINKER}" -m elf_i386 -z max-page-size=0x1000 --build-id=none
+                -T "${KOS_ROOT_DIR}/user/user_i386.ld" -o "${KOS_USER_MEDIA_ELF}"
+                "${KOS_USER_MEDIA_CRT}" "${KOS_USER_MEDIA_OBJ}"
+        DEPENDS "${KOS_ROOT_DIR}/user/media_probe.c" "${KOS_ROOT_DIR}/user/crt0.S"
+                "${KOS_ROOT_DIR}/user/user_i386.ld" "${KOS_INCLUDE_DIR}/kos/user_syscall.h"
+                "${KOS_INCLUDE_DIR}/kos/user_media.h" "${KOS_INCLUDE_DIR}/kos/gfx.h"
+                "${KOS_INCLUDE_DIR}/kos/audio.h"
+        VERBATIM)
+    configure_file("${KOS_ROOT_DIR}/user/media_embedded.S.in" "${KOS_USER_MEDIA_EMBED}" @ONLY)
+    set_source_files_properties("${KOS_USER_MEDIA_EMBED}" PROPERTIES OBJECT_DEPENDS "${KOS_USER_MEDIA_ELF}")
+    target_sources(kernel_objs PRIVATE "${KOS_USER_MEDIA_EMBED}")
+endif()
 
 # Link kernel using ld and the provided linker script
 set(KERNEL_BIN ${CMAKE_BINARY_DIR}/mykernel.bin)
@@ -697,6 +837,86 @@ if(KOS_RING3_TSS_TEST)
         VERBATIM)
 endif()
 
+if(KOS_RING3_CONTEXT_TEST)
+    add_custom_target(ring3-context-test
+        COMMAND python3 "${KOS_ROOT_DIR}/../tools/ring3_paging_test.py" "${ISO_OUT}" --context
+        DEPENDS iso
+        USES_TERMINAL
+        VERBATIM)
+endif()
+
+if(KOS_RING3_FAULT_TEST)
+    add_custom_target(ring3-fault-test
+        COMMAND python3 "${KOS_ROOT_DIR}/../tools/ring3_paging_test.py" "${ISO_OUT}" --fault
+        DEPENDS iso
+        USES_TERMINAL
+        VERBATIM)
+endif()
+
+if(KOS_RING3_UACCESS_TEST)
+    add_custom_target(ring3-uaccess-test
+        COMMAND python3 "${KOS_ROOT_DIR}/../tools/ring3_paging_test.py" "${ISO_OUT}" --uaccess
+        DEPENDS iso
+        USES_TERMINAL
+        VERBATIM)
+endif()
+
+if(KOS_RING3_SYSCALL_TEST)
+    add_custom_target(ring3-syscall-test
+        COMMAND python3 "${KOS_ROOT_DIR}/../tools/ring3_paging_test.py" "${ISO_OUT}" --syscall
+        DEPENDS iso
+        USES_TERMINAL
+        VERBATIM)
+endif()
+
+if(KOS_RING3_ELF_TEST)
+    add_custom_target(ring3-elf-test
+        COMMAND python3 "${KOS_ROOT_DIR}/../tools/ring3_paging_test.py" "${ISO_OUT}" --elf
+        DEPENDS iso
+        USES_TERMINAL
+        VERBATIM)
+endif()
+
+if(KOS_RING3_SMP_TEST)
+    add_custom_target(ring3-smp-test
+        COMMAND python3 "${KOS_ROOT_DIR}/../tools/ring3_paging_test.py" "${ISO_OUT}" --smp
+        DEPENDS iso
+        USES_TERMINAL
+        VERBATIM)
+endif()
+
+if(KOS_RING3_PROCESS_TEST)
+    add_custom_target(ring3-process-test
+        COMMAND python3 "${KOS_ROOT_DIR}/../tools/ring3_paging_test.py" "${ISO_OUT}" --proc "${KOS_SEED}"
+        DEPENDS iso diskimg
+        USES_TERMINAL
+        VERBATIM)
+endif()
+
+add_custom_target(ring3-runuser-test
+    COMMAND python3 "${KOS_ROOT_DIR}/../tools/ring3_runuser_test.py" "${ISO_OUT}" "${KOS_SEED}"
+    DEPENDS iso diskimg
+    USES_TERMINAL
+    VERBATIM)
+
+add_custom_target(ring3-policy-test
+    COMMAND python3 "${KOS_ROOT_DIR}/../tools/ring3_runuser_test.py" "${ISO_OUT}" "${KOS_SEED}" --policy "${KOS_USER_HELLO_ELF}"
+    DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+
+add_custom_target(ring3-net-test
+    COMMAND python3 "${KOS_ROOT_DIR}/../tools/ring3_runuser_test.py" "${ISO_OUT}" "${KOS_SEED}" --net
+    DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+
+add_custom_target(ring3-user-io-test
+    COMMAND python3 "${KOS_ROOT_DIR}/../tools/ring3_runuser_test.py" "${ISO_OUT}" "${KOS_SEED}" --io
+    DEPENDS iso diskimg
+    USES_TERMINAL
+    VERBATIM)
+
+add_custom_target(shell-scrollback-test
+    COMMAND python3 "${KOS_ROOT_DIR}/../tools/shell_scrollback_test.py" "${ISO_OUT}" "${KOS_SEED}"
+    DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+
 add_custom_target(context-menu-test
     COMMAND cc -std=c11 -Wall -Wextra -Werror -I "${KOS_INCLUDE_DIR}"
             "${KOS_ROOT_DIR}/../tools/tests/context_menu_test.c" -o "${CMAKE_BINARY_DIR}/context-menu-unit"
@@ -711,6 +931,24 @@ add_custom_target(ide-project-wizard-test
     DEPENDS iso diskimg
     USES_TERMINAL
     VERBATIM)
+
+add_custom_target(ring3-kcc-ide-test
+    COMMAND python3 "${KOS_ROOT_DIR}/../tools/ring3_kcc_ide_test.py" "${ISO_OUT}" "${KOS_SEED}"
+    DEPENDS iso diskimg
+    USES_TERMINAL
+    VERBATIM)
+
+if(KOS_RING3_KCC_TEST)
+    add_custom_target(ring3-kcc-graphics-test
+        COMMAND python3 "${KOS_ROOT_DIR}/../tools/ring3_kcc_ide_test.py" "${ISO_OUT}" "${KOS_SEED}" --graphical
+        DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+endif()
+
+if(KOS_RING3_MEDIA_TEST)
+    add_custom_target(ring3-media-test
+        COMMAND python3 "${KOS_ROOT_DIR}/../tools/ring3_media_test.py" "${ISO_OUT}" "${KOS_SEED}"
+        DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+endif()
 
 add_custom_target(text-ide-project-test
     COMMAND python3 "${KOS_ROOT_DIR}/../tools/text_ide_project_test.py" "${ISO_OUT}" "${KOS_SEED}"

@@ -1,3 +1,6 @@
+#include <console/threaded_shell.hpp>
+#include <services/window_manager.hpp>
+#include <ui/kcc_project.hpp>
 #include <arch/x86/hardware/cpu/smp.hpp>
 #include <ui/system_components.hpp>
 #include <ui/ide_component.hpp>
@@ -1445,6 +1448,15 @@ void FileBrowserComponent::OpenEntry(uint32_t index) {
     if (entry.isDir) {
         if (fs && fs->DirExists(path)) { NavigateTo(path); RefreshEntries(); }
         else { RefreshEntries(); status_ = "Folder no longer available"; }
+    } else if (kos::sys::IsIsolatedProgramName(entry.name)) {
+        char launch[255] = {};
+        if (!kos::ui::kcc_project::AppendCommandArg(launch, sizeof(launch), path)) {
+            status_ = "Program path too long"; return;
+        }
+        const auto win = kos::services::WindowManager::SpawnTerminal(false);
+        auto* shell = win ? kos::console::ThreadedShellAPI::ShellForWindow(win) : nullptr;
+        status_ = shell && shell->QueueProgram(launch, current_path_)
+            ? "Opening isolated program" : "Could not open the terminal";
     } else if (kos::ui::ide::IsEditableFile(entry.name)) {
         if (!kos::ui::ide::CanOpenPath(path)) { status_ = "Path too long for IDE"; return; }
         uint8_t byte = 0;
@@ -1613,7 +1625,7 @@ bool FileBrowserComponent::MenuEnabled(Menu action) const {
     if (action == Menu::NewFolder) return writable;
     if (!ready || !selected) return false;
     const auto& e = entries_[selected_];
-    if (action == Menu::Open) return e.isDir || kos::ui::ide::IsEditableFile(e.name);
+    if (action == Menu::Open) return e.isDir || kos::ui::ide::IsEditableFile(e.name) || kos::sys::IsIsolatedProgramName(e.name);
     if (action == Menu::Copy) return !e.isDir;
     if (!writable || (e.attr & 1u)) return false;
     char path[sizeof(current_path_)];

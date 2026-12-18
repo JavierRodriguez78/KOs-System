@@ -1,5 +1,9 @@
+#include <kernel/boot_options.hpp>
 #include <lib/sysapi.hpp>
 #include <console/threaded_shell.hpp>
+#ifndef KOS_BUILD_APPS
+#include <console/runuser.hpp>
+#endif
 #include <drivers/audio/hda/hda_driver.hpp>
 #include <drivers/gpu/virtio_gpu.hpp>
 #include <graphics/terminal.hpp>
@@ -144,7 +148,11 @@ void ThreadedShell::Start() {
 void ThreadedShell::ShowWelcome() {
     TTY::Write("\n=== KOS Threaded Shell v2.0 ===\n");
     TTY::Write("All commands execute as separate threads\n");
-    TTY::Write("Enhanced multitasking environment\n");
+#ifndef KOS_BUILD_APPS
+    TTY::Write(kos::kernel::LegacyExecutionEnabled()
+        ? "LEGACY: only run trusted software (Ring 0)\n"
+        : "PROTECTED: external programs run in Ring 3\n");
+#endif
     TTY::Write("Type 'help' for available commands\n\n");
 }
 
@@ -251,6 +259,16 @@ bool ThreadedShell::QueueProgram(const char* line, const char* working_dir) {
     return Enqueue(line, working_dir);
 }
 
+bool ThreadedShell::QueueIsolatedKcc(const char* line, const char* working_dir) {
+    constexpr char prefix[] = "run-kcc-user ";
+    if (!line || !working_dir || working_dir[0] != '/') return false;
+    for (uint32_t i = 0; i < sizeof(prefix) - 1; ++i)
+        if (line[i] != prefix[i]) return false;
+    const auto* path = line + sizeof(prefix) - 1;
+    if (path[0] != '/' && !(path[0] == '"' && path[1] == '/')) return false;
+    return Enqueue(line, working_dir);
+}
+
 bool ThreadedShell::Enqueue(const char* line, const char* working_dir) {
     if (!line) return false;
     // The window manager and IDE submit on the UI thread; the shell consumes.
@@ -313,6 +331,18 @@ void ThreadedShell::RunCommandLine() {
     if (!argc || !argv[0][0]) return;
     const char* command = argv[0];
 
+#ifndef KOS_BUILD_APPS
+    if (String::strcmp(command, "runuser", 7) == 0 && command[7] == 0) {
+        RunUserHello((uint32_t)argc, argv, terminal);
+        return;
+    }
+#endif
+    if (kos::lib::String::strcmp(command, "cd") == 0) {
+        if (argc > 2) TTY::Write("Usage: cd [directory]\n");
+        else if (kos::sys::table()->chdir(argc == 2 ? argv[1] : "/") != 0)
+            TTY::Write("cd: directory not available\n");
+        return;
+    }
     // Embedded apps and ELFs receive the same complete argv.
     if (auto* entry = kos::console::CommandRegistry::Find(argv[0])) {
         kos::sys::SetArgs(argc, argv, input_buffer);
@@ -326,6 +356,7 @@ void ThreadedShell::RunCommandLine() {
         TTY::Write("=== KOS Threaded Shell Commands ===\n");
         TTY::Write("System Commands:\n");
         TTY::Write("  help           - Show this help (threaded)\n");
+        TTY::Write("  PgUp / PgDn    - Review earlier output at the shell prompt\n");
         TTY::Write("  ps             - Show scheduler statistics (threaded)\n");
         TTY::Write("  threads        - Show all threads (threaded)\n");
         TTY::Write("  yield          - Yield CPU to other threads\n");
@@ -358,6 +389,9 @@ void ThreadedShell::RunCommandLine() {
         TTY::Write("  logo           - Show KOS logo (threaded)\n");
         TTY::Write("  logo32         - Show KOS logo on framebuffer (threaded)\n");
         TTY::Write("\nExternal Apps:\n");
+#ifndef KOS_BUILD_APPS
+        TTY::Write("  runuser [args] - Run the bundled Ring 3 demo\n");
+#endif
         TTY::Write("  <cmd> [args]   - Executes /bin/<cmd>.elf if present on disk (e.g., ls, echo)\n");
         TTY::Write("  ./prog [args]  - Executes a program by path (prog or prog.elf), e.g. one built with kcc\n\n");
         // Clear input buffer and return
@@ -760,6 +794,13 @@ void ThreadedShell::RunCommandLine() {
             SchedulerAPI::SleepThread(10);
         }
     } else {
+#ifndef KOS_BUILD_APPS
+        if (kos::sys::RunIsolatedCommand(argc, argv) != kos::sys::kNotIsolatedCommand) return;
+        if (!kos::kernel::LegacyExecutionEnabled()) {
+            TTY::Write("Protected mode: choose an isolated .uelf; Ring 0 programs are disabled\n");
+            return;
+        }
+#endif
         // Fallback: try to execute as external ELF from /bin/<cmd>.elf
         // /bin/<command>.elf, or a path such as ./hello or /home/hello.elf
         if (kos::fs::g_fs_ptr) {

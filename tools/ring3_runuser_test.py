@@ -1,0 +1,212 @@
+#!/usr/bin/env python3
+# Exercise the actual text-shell command on disposable QEMU disks.
+import json
+import os
+import struct
+from pathlib import Path
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+sys.dont_write_bytecode = True
+from context_menu_test import wait
+
+
+def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None):
+    with tempfile.TemporaryDirectory(prefix="kos-runuser-") as directory:
+        work = Path(directory)
+        disk, serial, qmp, dump = (work / name for name in ("disk.img", "serial.log", "qmp.sock", "vga.bin"))
+        shutil.copyfile(seed, disk)
+        if io:
+            for folder in ("::/home/users", "::/home/users/0", "::/home/users/21"):
+                subprocess.run(["mmd", "-i", str(disk), folder], check=True)
+            fixture = work / "fixture.txt"
+            fixture.write_bytes(b"ring3fixture\n")
+            for path in ("::/home/examples/Nice Name.txt", "::/home/users/0/readonly.txt",
+                         "::/home/users/21/private.txt"):
+                subprocess.run(["mcopy", "-i", str(disk), str(fixture), path], check=True)
+            subprocess.run(["mattrib", "+r", "-i", str(disk), "::/home/users/0/readonly.txt"], check=True)
+        if isolated_elf:
+            for folder in ("::/home/users", "::/home/users/0"):
+                if subprocess.run(["mdir", "-i", str(disk), folder], capture_output=True).returncode:
+                    subprocess.run(["mmd", "-i", str(disk), folder], check=True)
+            signed = work / "demo.uelf"
+            image = bytearray(isolated_elf.read_bytes())
+            assert image.startswith(b"\x7fELF")
+            struct.pack_into("<I", image, 36, 0x4B4F5301)
+            signed.write_bytes(image)
+            subprocess.run(["mcopy", "-i", str(disk), str(signed), "::/home/users/0/demo.uelf"], check=True)
+            # Known benign legacy command renamed to .uelf: no execution by extension.
+            legacy = work / "bad.uelf"
+            legacy.write_bytes(subprocess.check_output(["mtype", "-i", str(disk), "::/bin/echo.elf"]))
+            subprocess.run(["mcopy", "-i", str(disk), str(legacy), "::/home/users/0/bad.uelf"], check=True)
+            legacy_init = work / "init.elf"
+            legacy_init.write_bytes(legacy.read_bytes())
+            subprocess.run(["mcopy", "-o", "-i", str(disk), str(legacy_init), "::/bin/init.elf"], check=True)
+        nic = "user,model=e1000,restrict=on,mac=52:54:00:12:34:56" if adapter else "none"
+        if adapter:
+            static = work / "network.cfg"
+            static.write_text(
+                "ifname=eth0\nmode=static\nip=10.0.2.77\nmask=255.255.255.0\n"
+                "gateway=10.0.2.2\ndns=10.0.2.3\n", encoding="ascii")
+            subprocess.run(["mcopy", "-o", "-i", str(disk), str(static), "::/etc/network.cfg"], check=True)
+        with subprocess.Popen([
+            "qemu-system-i386", "-accel", "tcg", "-m", "256", "-smp", str(cpus),
+            "-boot", "d", "-cdrom", str(iso), "-drive", f"file={disk},format=raw,if=ide",
+            "-display", "none", "-nic", nic, "-monitor", "none",
+            "-serial", f"file:{serial}", "-qmp", f"unix:{qmp},server=on,wait=off", "-no-reboot",
+        ]) as vm:
+            try:
+                wait(qmp.exists, "QMP socket")
+                with socket.socket(socket.AF_UNIX) as sock:
+                    sock.settimeout(8)
+                    sock.connect(str(qmp))
+                    with sock.makefile("rwb") as stream:
+                        json.loads(stream.readline())
+
+                        def q(name, **args):
+                            stream.write(json.dumps({"execute": name, "arguments": args}).encode() + b"\n")
+                            stream.flush()
+                            while True:
+                                data = stream.readline()
+                                if not data:
+                                    raise RuntimeError("QMP disconnected")
+                                result = json.loads(data)
+                                if "error" in result:
+                                    raise RuntimeError(result["error"])
+                                if "return" in result:
+                                    return result["return"]
+
+                        def key(*names):
+                            q("send-key", keys=[{"type": "qcode", "data": k} for k in names],
+                              **{"hold-time": 45})
+                            time.sleep(0.115)
+
+                        def command(text):
+                            for c in text:
+                                key({" ": "spc", "'": "apostrophe", ".": "dot", "/": "slash"}.get(c, c))
+                            key("ret")
+
+                        def screen():
+                            q("pmemsave", val=0xB8000, size=4000, filename=str(dump))
+                            raw = dump.read_bytes()[::2]
+                            return "\n".join(raw[i:i + 80].decode("ascii", "replace")
+                                             for i in range(0, len(raw), 80))
+
+                        def visible(fragment):
+                            try:
+                                wait(lambda: fragment in screen(), fragment, 25)
+                            except RuntimeError:
+                                print(screen(), file=sys.stderr)
+                                raise
+
+                        q("qmp_capabilities")
+                        time.sleep(2.5)
+                        for k in ("down", "down", "ret"):
+                            key(k)
+                        wait(lambda: serial.exists() and "Starting text shell" in serial.read_text(errors="replace"),
+                             "text-mode boot", 45)
+                        time.sleep(0.8)
+                        command("root")
+                        command("root")
+                        visible("root@kos:")
+                        command("runuser 'uno dos'")
+                        visible("runuser: exit 42")
+                        for expected in ("Hello from KOs Ring 3 (CPL3)", "argv: runuser", "argv: uno dos"):
+                            visible(expected)
+                        command("cd home")
+                        visible("root@kos:/home")
+                        command("runuser segundo")
+                        visible("argv: segundo")
+                        visible("cwd: /home")
+                        wait(lambda: screen().count("runuser: exit 42") >= 2, "second exit status", 25)
+                        if io:
+                            def output_after(text, expected, status):
+                                command(text)
+                                def has_output():
+                                    reply = screen().rsplit(text, 1)
+                                    return (len(reply) == 2 and expected in reply[1]
+                                            and f"runuser: exit {status}" in reply[1])
+                                try:
+                                    wait(has_output, f"{text}: {expected}", 15)
+                                except RuntimeError:
+                                    print(screen(), file=sys.stderr)
+                                    raise
+
+                            output_after("runuser ls examples", "Nice Name.txt", 0)
+                            output_after("runuser cat 'examples/nice name.txt'", "ring3fixture", 0)
+                            command("cd users/0")
+                            visible("root@kos:/home/users/0")
+                            output_after("runuser append notes.txt alpha", "", 0)
+                            output_after("runuser append notes.txt beta", "", 0)
+                            output_after("runuser cat notes.txt", "alphabeta", 0)
+                            output_after("runuser append readonly.txt blocked", "access denied", 1)
+                            output_after("runuser cat ../21/private.txt", "access denied", 1)
+                            output_after("runuser ls /etc", "access denied", 1)
+                            command("runuser read")
+                            visible("runuser: type one key")
+                            key("z")
+                            visible("key: z")
+                        if net:
+                            command("runuser ifconfig")
+                            visible("runuser: exit 0")
+                            if adapter:
+                                for expected in ("MAC: 52:54:00:12:34:56", "IPv4: 10.0.2.77",
+                                                 "Mask: 255.255.255.0", "Gateway: 10.0.2.2", "DNS: 10.0.2.3"):
+                                    visible(expected)
+                            else:
+                                visible("no Ethernet adapter")
+                            command("runuser ifconfig up")
+                            visible("Ring 3 supports read-only diagnostics")
+                            visible("runuser: exit 1")
+                        if isolated_elf:
+                            boot = serial.read_text(errors="replace")
+                            assert "Execution mode: PROTECTED" in boot
+                            assert "initd: external startup scripts disabled" in boot
+                            assert "spawned init (thread)" not in boot
+                            command("/home/users/0/bad.uelf")
+                            visible("missing or unmarked KCC build")
+                            command("/home/users/0/demo.uelf direct")
+                            visible("argv: direct")
+                            visible("Ring 3 program finished with code 42")
+                        command("echo mustnotrun")
+                        visible("Ring 0 programs are disabled")
+                        command("runuser survived")
+                        visible("argv: survived")
+                        visible("root@kos:")
+            finally:
+                if vm.poll() is None:
+                    vm.terminate()
+                    try:
+                        vm.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        vm.kill()
+                        vm.wait()
+
+        if io:
+            for path, data in (("::/home/users/0/notes.txt", b"alphabeta"),
+                               ("::/home/users/0/readonly.txt", b"ring3fixture\n"),
+                               ("::/home/users/21/private.txt", b"ring3fixture\n")):
+                assert subprocess.check_output(["mtype", "-i", str(disk), path]) == data, path
+            subprocess.run(["fsck.fat", "-n", str(disk)], check=True)
+        print(f"runuser: PASS ({cpus} vCPU, shell, argv/exit, protected launch policy"
+              + (", FAT32 I/O and terminal input" if io else "")
+              + (", read-only network with " + ("e1000" if adapter else "no NIC") if net else "")
+              + ")")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) not in (3, 4, 5) or (len(sys.argv) == 4 and sys.argv[3] not in ("--io", "--net")) or (
+            len(sys.argv) == 5 and sys.argv[3] != "--policy"):
+        raise SystemExit("usage: ring3_runuser_test.py <iso> <seed> [--io|--net|--policy <elf>]")
+    iso, seed = [Path(p).resolve(strict=True) for p in sys.argv[1:3]]
+    mode = sys.argv[3] if len(sys.argv) > 3 else ""
+    elf = Path(sys.argv[4]).resolve(strict=True) if mode == "--policy" else None
+    cpus = [int(os.environ["KOS_QEMU_CPUS"])] if "KOS_QEMU_CPUS" in os.environ else [1, 4]
+    for cpu in cpus:
+        run(iso, seed, cpu, io=mode == "--io", net=mode == "--net", adapter=mode == "--net", isolated_elf=elf)
+    if mode == "--net" and 1 in cpus:
+        run(iso, seed, 1, net=True, adapter=False)

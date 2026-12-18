@@ -2,24 +2,34 @@
 
 
 .set IRQ_BASE, 0x20
+.set KERNEL_DATA, 0x18
+.set FRAME_VECTOR, 48
+.set FRAME_CS, 60
+.set KERNEL_FRAME_WORDS, 17
+.set USER_FRAME_WORDS, 19
 
 .section .text
 
 .extern kos_int_handle
 .extern kos_int_finish
+.extern kos_smp_entry_gs
 
 # Every stub pushes its vector number and joins int_bottom. The frame the C
 # handler sees (and the scheduler saves/restores) is, from low to high:
-#   [gs fs es ds][edi esi ebp esp ebx edx ecx eax][vector][eip cs eflags]
+#   [gs fs es ds][edi esi ebp esp ebx edx ecx eax][vector error][eip cs eflags]
+# A frame from CPL3 also has [user_esp user_ss].
 # The vector travels on the stack (not in a global) so that several CPUs can
 # take interrupts at the same time.
 
 
-.macro HandleException num
+.macro HandleException num, hw_error=0
 .global _ZN3kos4arch3x863hardware10interrupts16InterruptManager19HandleException\num\()Ev
 .global isr_ex_\num
 _ZN3kos4arch3x863hardware10interrupts16InterruptManager19HandleException\num\()Ev:
 isr_ex_\num:
+    .if !\hw_error
+    pushl $0
+    .endif
     pushl $\num
     jmp int_bottom
 .endm
@@ -30,6 +40,7 @@ isr_ex_\num:
 .global irq_\num
 _ZN3kos4arch3x863hardware10interrupts16InterruptManager26HandleInterruptRequest\num\()Ev:
 irq_\num:
+    pushl $0
     pushl $\num + IRQ_BASE
     jmp int_bottom
 .endm
@@ -38,6 +49,7 @@ irq_\num:
 .macro HandleVector num
 .global vec_\num
 vec_\num:
+    pushl $0
     pushl $\num
     jmp int_bottom
 .endm
@@ -51,16 +63,16 @@ HandleException 0x04
 HandleException 0x05
 HandleException 0x06
 HandleException 0x07
-HandleException 0x08
+HandleException 0x08, 1
 HandleException 0x09
-HandleException 0x0A
-HandleException 0x0B
-HandleException 0x0C
-HandleException 0x0D
-HandleException 0x0E
+HandleException 0x0A, 1
+HandleException 0x0B, 1
+HandleException 0x0C, 1
+HandleException 0x0D, 1
+HandleException 0x0E, 1
 HandleException 0x0F
 HandleException 0x10
-HandleException 0x11
+HandleException 0x11, 1
 HandleException 0x12
 HandleException 0x13
 
@@ -84,6 +96,13 @@ HandleInterruptRequest 0x31
 HandleVector 0x40
 HandleVector 0x41
 
+# No IDT entry points here unless the fault-injection probe is enabled.
+HandleVector 0x81
+HandleVector 0x82
+
+# Ring 3 syscall ABI (KOS_SC_VECTOR in <kos/user_syscall.h>).
+HandleVector 0x83
+
 int_bottom:
 
     # register sichern
@@ -93,15 +112,38 @@ int_bottom:
     pushl %fs
     pushl %gs
 
-    # ring 0 segment register laden
-    #cld
-    #mov $0x10, %eax
-    #mov %eax, %eds
-    #mov %eax, %ees
-
-    # C++ handler(vector, esp) returns the frame to resume (maybe another thread's)
+    # User code controls DF and its saved segment registers. Restore a
+    # flat kernel view before C/C++ and before accessing per-CPU state.
+    cld
+    movw $KERNEL_DATA, %ax
+    movw %ax, %ds
+    movw %ax, %es
+    movw %ax, %fs
+    testl $3, FRAME_CS(%esp)
+    jnz .Lrestore_cpu_gs
+    # An NMI in the very short segment-restore window also needs kernel GS.
+    movw %gs, %ax
+    testw $3, %ax
+    jnz .Lrestore_cpu_gs
+    testw %ax, %ax
+    jnz .Lhandle
+    cmpb $0, _ZN3kos4arch3x863smp14g_percpu_readyE
+    je .Lhandle
+.Lrestore_cpu_gs:
+    # Resolve the current processor from its LAPIC, never from user GS.
+    call kos_smp_entry_gs
+    testw %ax, %ax
+    jnz .Lload_cpu_gs
+.Lbad_cpu:
+    cli
+    hlt
+    jmp .Lbad_cpu
+.Lload_cpu_gs:
+    movw %ax, %gs
+.Lhandle:
+    # C++ handler(vector, esp) returns the frame to resume.
     pushl %esp
-    pushl 52(%esp)          # vector (after the 12 saved words and the esp just pushed)
+    pushl FRAME_VECTOR+4(%esp)
     call kos_int_handle
     add $8, %esp
     # Switching to a thread of another program: load its page directory now,
@@ -124,7 +166,11 @@ int_bottom:
     jz 2f
     movl $0, %gs:44
     movl %esp, %edi
-    movl $16, %ecx
+    movl $KERNEL_FRAME_WORDS, %ecx
+    testl $3, FRAME_CS(%esi)
+    jz .Lcopy_frame
+    movl $USER_FRAME_WORDS, %ecx
+.Lcopy_frame:
     cld
     rep movsl
 2:
@@ -136,7 +182,7 @@ int_bottom:
     pop %es
     pop %ds
     popa
-    add $4, %esp            # drop the vector
+    add $8, %esp            # drop vector and error code
 
 .global _ZN3kos4arch3x863hardware10interrupts16InterruptManager15InterruptIgnoreEv
 .global interrupt_ignore

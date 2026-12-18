@@ -21,6 +21,13 @@ ceniza --bench           draw 200 frames and print where the time goes
 It is also in the application menu (**A → Ceniza**), from
 `/usr/share/desktop/ceniza.desktop`.
 
+Ceniza is an ordinary Ring 0 ELF, like Faro and the other bundled programs:
+boot the **LEGACY** GRUB entry to play it. The default, protected entry only
+runs isolated `.uelf` programs, and the Ring 3 runtime has no 3D API yet. In
+QEMU the game is silent unless the machine has a sound card: configure with
+`-DKOS_AUDIO=pa` (or `pipewire`, `alsa`, `sdl`); without one it prints
+`ceniza: no sound card: playing in silence`.
+
 ## Playing
 
 | Keys | |

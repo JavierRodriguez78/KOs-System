@@ -15,20 +15,22 @@ from context_menu_test import wait
 from ide_project_wizard_test import host
 
 
-def run(iso, seed, work):
+def run(iso, seed, work, cpus=1, isolated=False):
     image = work / "text-ide.img"
     shutil.copyfile(seed, image)
     host("mmd", "-i", image, "::/home/existing")
     original = work / "original.c"
     original.write_bytes(b"keep original\n")
     host("mcopy", "-i", image, original, "::/home/existing/main.c")
+    if isolated:
+        prepare_isolated(image, work)
     qmp, serial, screen_file = (work / s for s in ("qmp.sock", "serial.log", "vga.bin"))
 
     def log():
         return serial.read_text(errors="replace") if serial.exists() else ""
 
     with subprocess.Popen([
-        "qemu-system-i386", "-accel", "tcg", "-m", "256", "-smp", "1",
+        "qemu-system-i386", "-accel", "tcg", "-m", "256", "-smp", str(cpus),
         "-boot", "d", "-cdrom", str(iso),
         "-drive", f"file={image},format=raw,if=ide,cache=writethrough",
         "-display", "none", "-nic", "none", "-monitor", "none",
@@ -100,7 +102,7 @@ def run(iso, seed, work):
 
                     q("qmp_capabilities")
                     time.sleep(2.5)
-                    for k in ("down", "down", "ret"):
+                    for k in ("down", "down", "down", "down", "ret"):
                         key(k)
                     wait(lambda: "Starting text shell" in log(), "text-mode boot", 45)
                     time.sleep(0.9)
@@ -110,32 +112,43 @@ def run(iso, seed, work):
                     type_text("ide")
                     key("ret")
                     visible("New program:")
-                    open_wizard()
-                    type_text("canceltext")
-                    key("esc")
-                    open_wizard()
-                    fields("existing")
-                    key("y")
-                    visible("Save the changes?")
-                    key("n")
-                    visible("already exists")
-                    open_wizard()
-                    fields("texto nuevo")
-                    key("y")
-                    visible("Save the changes?")
-                    key("n")
-                    visible("Project created")
-                    key("f9")
-                    visible("Hello from KOs!", 45)
-                    visible("program finished with code 0", 45)
-                    key("spc")
-                    key("f3")
-                    visible("Open:")
-                    type_text("/home/texto nuevo/project.kcc")
-                    key("ret")
-                    visible("Project opened")
-                    q("quit")
-                    vm.wait(timeout=8)
+                    if isolated:
+                        def open_project(path):
+                            key("f3")
+                            if "Save the changes?" in screen():
+                                key("n")
+                            visible("Open:")
+                            type_text(path)
+                            key("ret")
+                            visible("Project opened")
+
+                        open_project("/home/users/0/ring/project.kcc")
+                        key("f5")
+                        visible("Build OK:", 60)
+                        key("f9")
+                        visible("ring3-hello", 60)
+                        visible("argument ok")
+                        visible("program finished with code 37")
+                        key("spc")
+                        open_project("/home/users/0/bad/project.kcc")
+                        key("f5")
+                        visible("Build failed", 60)
+                        visible("missing_value")
+                        key("f8")
+                        visible("/home/users/0/bad/src/broken.h")
+                        visible("Ln 2/")
+                        key("f9")
+                        visible("Build failed", 60)
+                        key("f10")
+                        visible("root@kos:")
+                        type_text("/home/users/0/ring/demo.uelf")
+                        key("ret")
+                        visible("Ring 3 program finished with code 8")
+                        q("quit")
+                        vm.wait(timeout=8)
+                    else:
+                        run_wizard_regression(open_wizard, fields, type_text, key, visible, q, vm)
+
         except Exception:
             print(log()[-6500:], file=sys.stderr)
             raise
@@ -144,6 +157,9 @@ def run(iso, seed, work):
                 vm.terminate()
                 vm.wait(timeout=8)
 
+    if isolated:
+        verify_isolated(image)
+        return
     folder = "::/home/texto nuevo"
     manifest = host("mtype", "-i", image, folder + "/project.kcc").decode()
     expected = "format=1\nname=texto nuevo\nauthor=xavi\nentry=main.c\noutput=demo.elf\nrun.cwd=.\n"
@@ -159,6 +175,78 @@ def run(iso, seed, work):
     if any(text in listing for text in ("canceltext", "kcct")):
         raise RuntimeError("Cancel or collision left a directory behind")
     host("fsck.fat", "-n", image)
+
+
+def run_wizard_regression(open_wizard, fields, type_text, key, visible, q, vm):
+    open_wizard()
+    type_text("canceltext")
+
+    key("esc")
+    open_wizard()
+    fields("existing")
+    key("y")
+    visible("Save the changes?")
+    key("n")
+    visible("already exists")
+    open_wizard()
+    fields("texto nuevo")
+    key("y")
+    visible("Save the changes?")
+    key("n")
+    visible("Project created")
+    key("f9")
+    visible("Hello from KOs!", 45)
+    visible("program finished with code 0", 45)
+    key("spc")
+    key("f3")
+    visible("Open:")
+    type_text("/home/texto nuevo/project.kcc")
+    key("ret")
+    visible("Project opened")
+    q("quit")
+    vm.wait(timeout=8)
+
+def prepare_isolated(image, work):
+    for directory in ("users", "users/0", "users/0/ring", "users/0/bad", "users/0/bad/src"):
+        host("mmd", "-i", image, f"::/home/{directory}")
+    manifest = work / "project.kcc"
+    source = work / "main.c"
+    header = work / "broken.h"
+    for project, entry in (("ring", "main.c"), ("bad", "src/main.c")):
+        folder = f"::/home/users/0/{project}"
+        manifest.write_text(f"format=1\nname={project}\ntarget=ring3\nentry={entry}\n"
+                            "output=demo.uelf\nrun.cwd=.\nrun.arg=verification\n")
+        source.write_text(
+            '#include <stdio.h>\nint main(int argc, char **argv) {\n'
+            '  puts("ring3-hello");\n'
+            '  if (argc != 2 || argv[1][0] != 118) return 8;\n'
+            '  puts("argument ok"); return 37;\n}\n'
+            if project == "ring" else '#include "broken.h"\nint main(void) { return calculate(); }\n'
+        )
+        host("mcopy", "-i", image, manifest, folder + "/project.kcc")
+        host("mcopy", "-i", image, source, folder + "/" + entry)
+        if project == "bad":
+            header.write_text("int calculate(void) {\n    return missing_value;\n}\n")
+            host("mcopy", "-i", image, header, folder + "/src/broken.h")
+
+
+def verify_isolated(image):
+    import struct
+    raw = host("mtype", "-i", image, "::/home/users/0/ring/demo.uelf")
+    if raw[:4] != b"\x7fELF" or struct.unpack_from("<I", raw, 36)[0] != 0x4B4F5301:
+        raise RuntimeError("Not a marked KCC Ring 3 ELF")
+    off = struct.unpack_from("<I", raw, 28)[0]
+    count = struct.unpack_from("<H", raw, 44)[0]
+    flags = [struct.unpack_from("<I", raw, off + n * 32 + 24)[0] for n in range(count)]
+    if flags != [5, 6]:
+        raise RuntimeError(f"Expected separate RX and RW segments, got {flags}")
+    if b"demo.uelf" in host("mdir", "-i", image, "::/home/users/0/bad").lower():
+        raise RuntimeError("A failed build wrote an executable")
+    host("fsck.fat", "-n", image)
+
+
+def run_isolated(iso, seed, work, cpus):
+    run(iso, seed, work, cpus, isolated=True)
 
 
 def main():

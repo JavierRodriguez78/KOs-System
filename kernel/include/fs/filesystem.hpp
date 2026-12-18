@@ -71,6 +71,7 @@ namespace kos {
             // Rename or move a file or directory. Default: unsupported (-1).
             // Paths are absolute and normalized by caller.
             virtual int32_t Rename(const int8_t* src, const int8_t* dst) { (void)src; (void)dst; return -1; }
+            virtual bool SupportsUserFileIo() const { return false; }
             virtual bool CanPublishDirectory() const { return false; }
 
             // Delete a regular file and free its clusters. Default: unsupported (-1).
@@ -128,6 +129,11 @@ namespace kos {
         // Compound desktop operations share the mount's normal filesystem lock.
         // The callback must not hold any other filesystem lock.
         int32_t WithMountedFilesystem(int32_t (*work)(Filesystem&, void*), void* context);
+
+        // IRQ-safe acquisition for the Ring 3 synchronous surface. No nested
+        // yield or sleep; the caller can retry contention from user mode.
+        bool TryWithMountedFilesystem(int32_t (*work)(Filesystem&, void*), void* context,
+                                      int32_t& result);
 
         // ...existing code...
     }

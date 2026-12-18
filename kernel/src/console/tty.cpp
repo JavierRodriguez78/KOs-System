@@ -93,6 +93,9 @@ static void preterm_try_flush() {
         #endif
     }
 
+    void TTY::ScrollText(bool older) { vga.ScrollBack(older); }
+    void TTY::FollowTextOutput() { vga.FollowOutput(); }
+
     void TTY::PutChar(int8_t c){
         if (capturing()) { cap_put(c); return; }
         vga.PutChar(c);

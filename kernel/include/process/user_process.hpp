@@ -1,0 +1,27 @@
+#pragma once
+#include <common/types.hpp>
+#include <kos/user_syscall.h>
+
+namespace kos::process {
+    using namespace kos::common;
+
+    // Kernel inputs, copied by value; no credentials or device pointers are
+    // inherited from an ELF image. stdout is a separate explicit grant.
+    struct UserProcessContext {
+        uint32_t uid = 0xFFFFFFFFu, gid = 0xFFFFFFFFu;
+        int32_t terminal = -1;
+        uint32_t terminal_window = 0;
+        bool grant_stdin = false;
+        // Exact isolated PID authorized for cancellation by the trusted parent.
+        // Never set from argv, a manifest, or an executable.
+        uint32_t cancel_pid = 0;
+        char cwd[KOS_SC_CWD_CAPACITY] = "/";
+        char build_target[KOS_SC_CWD_CAPACITY]{}; // Explicit kernel-only publication grant
+    };
+
+    enum class ChildWait { Exited, Faulted, Cancelled, TimedOut, NotChild, BufferTooSmall, InvalidContext };
+    struct ChildStatus {
+        uint32_t written = 0, code = 0;
+    };
+    constexpr uint32_t kIsolatedPidBit = 0x80000000u;
+}

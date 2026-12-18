@@ -90,10 +90,9 @@ def run(iso, work, mode, fixture):
                                 time.sleep(0.12)
 
                         cmd("qmp_capabilities")
-                        if mode == "text":
-                            # GRUB gfxterm menu: interrupt its five-second timeout.
-                            time.sleep(2.5)
-                            keys("down", "down", "ret")
+                        # VFAT's historical shell fixture uses the legacy utilities.
+                        time.sleep(2.5)
+                        keys(*(("down",) * (4 if mode == "text" else 3)), "ret")
                         target = "Starting text shell" if mode == "text" else "Kernel: services started"
                         until(lambda: target in log(), time.monotonic() + 40, target)
                         time.sleep(0.9)

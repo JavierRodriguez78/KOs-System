@@ -23,6 +23,15 @@ void AnnounceAddress();
 // True once Init ran and a NIC can transmit.
 bool IsReady();
 
+// Read-only diagnostic snapshot. Call on CPU0, where config and NIC are owned.
+// No polling, network I/O, or driver pointers.
+struct LocalInfo {
+    uint32_t ip, mask, gateway, dns;
+    uint8_t mac[6];
+    bool adapter;
+};
+LocalInfo ReadLocalInfo();
+
 // Drain the NIC receive ring (safe from any thread).
 void Poll();
 

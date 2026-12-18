@@ -1,3 +1,7 @@
+#include <arch/x86/hardware/interrupts/user_syscall.hpp>
+#include <kos/user_syscall.h>
+#include <process/scheduler.hpp>
+#include <arch/x86/hardware/interrupts/interrupt_frame.hpp>
 
 // VER https://wiki.osdev.org/Interrupts
 #include <arch/x86/hardware/interrupts/interrupt_manager.hpp>
@@ -38,6 +42,14 @@ extern "C" {
     void irq_0x31();
     void vec_0x40();
     void vec_0x41();
+    void vec_0x83();
+#ifdef KOS_RING3_UACCESS_TEST
+    void vec_0x82();
+    void kos_ring3_uaccess_check();
+#endif
+#ifdef KOS_RING3_FAULT_TEST
+    void vec_0x81();
+#endif
 #ifdef KOS_RING3_TSS_TEST
     void kos_tss_probe_gate();
 #endif
@@ -126,6 +138,14 @@ InterruptManager::InterruptManager(uint16_t hardwareInterruptOffset, GlobalDescr
     SetInterruptDescriptorTableEntry(kos::arch::x86::smp::kLapicTimerVector, CodeSegment, &vec_0x40, 0, IDT_INTERRUPT_GATE);
     // Wake-up IPI between processors (a thread waits for the target CPU).
     SetInterruptDescriptorTableEntry(kos::arch::x86::smp::kWakeVector, CodeSegment, &vec_0x41, 0, IDT_INTERRUPT_GATE);
+    static_assert(KOS_SC_VECTOR == 0x83, "interruptstubs.s must match the syscall vector");
+    SetInterruptDescriptorTableEntry(KOS_SC_VECTOR, CodeSegment, &vec_0x83, 3, IDT_INTERRUPT_GATE);
+#ifdef KOS_RING3_UACCESS_TEST
+    SetInterruptDescriptorTableEntry(0x82, CodeSegment, &vec_0x82, 3, IDT_INTERRUPT_GATE);
+#endif
+#ifdef KOS_RING3_FAULT_TEST
+    SetInterruptDescriptorTableEntry(0x81, CodeSegment, &vec_0x81, 3, IDT_INTERRUPT_GATE);
+#endif
 #ifdef KOS_RING3_TSS_TEST
     // Dedicated fixture, not present as a DPL3 gate in normal builds.
     SetInterruptDescriptorTableEntry(0x80, CodeSegment, &kos_tss_probe_gate, 3, IDT_INTERRUPT_GATE);
@@ -246,13 +266,22 @@ uint32_t InterruptManager::HandleInterrupt(uint8_t interrupt, uint32_t esp)
     return esp;
 }
 
-static inline void print_hex32(uint32_t v) {
-    TTY::Write((int8_t*)"0x");
-    for (int i = 7; i >= 0; --i) {
-        uint8_t nyb = (v >> (i*4)) & 0xF;
-        TTY::PutChar(nyb < 10 ? ('0'+nyb) : ('A'+nyb-10));
+namespace {
+    bool IsTaskException(uint32_t vector) {
+        switch (vector) {
+            case 0: case 1: case 3: case 4: case 5: case 6: case 7:
+            case 10: case 11: case 12: case 13: case 14: case 16: case 17: case 19:
+                return true;
+            default:
+                return false; // NMI, double fault and machine check are not task faults.
+        }
     }
 }
+
+#ifdef KOS_RING3_FAULT_TEST
+// Set by the kernel probe; no exception metadata is supplied by the program.
+kos::process::UserFaultStatus kos_ring3_test_fault{};
+#endif
 
 uint32_t InterruptManager::DoHandleInterrupt(uint8_t interrupt, uint32_t esp)
 {
@@ -284,6 +313,39 @@ uint32_t InterruptManager::DoHandleInterrupt(uint8_t interrupt, uint32_t esp)
                                interrupt == kos::arch::x86::smp::kWakeVector);
     const bool isHwIrq = isLapicTimer ||
         (hardwareInterruptOffset <= interrupt && interrupt < hardwareInterruptOffset + IRQ_COUNT);
+    if (interrupt == KOS_SC_VECTOR) return DispatchUserSyscall(esp);
+    const auto& frame = *reinterpret_cast<const InterruptFrame*>(esp);
+#ifdef KOS_RING3_UACCESS_TEST
+    if (interrupt == 0x82 && frame.FromUser()) {
+        kos_ring3_uaccess_check();
+        return esp;
+    }
+#endif
+    uint32_t vector = interrupt;
+    uint32_t error = frame.error;
+    uint32_t address = 0;
+    if (interrupt == EXCEPTION_PAGE_FAULT)
+        asm volatile("mov %%cr2, %0" : "=r"(address));
+#ifdef KOS_RING3_FAULT_TEST
+    if (interrupt == 0x81 && frame.FromUser()) {
+        vector = kos_ring3_test_fault.vector;
+        error = kos_ring3_test_fault.error;
+        address = kos_ring3_test_fault.address;
+    }
+#endif
+    if (IsTaskException(vector)) {
+        auto* scheduler = kos::process::g_scheduler;
+        if (frame.FromUser() && scheduler) {
+            const uint32_t resume = scheduler->OnUserFault(esp, vector, error, address);
+            if (resume) return resume;
+        }
+        // Capture numeric metadata only. Never fetch bytes from the fault IP.
+        kos::kernel::Panic("Uncontained CPU exception: vector=%x error=%x EIP=%p CR2=%p",
+                           vector, error, (void*)frame.eip, (void*)address);
+    }
+    if (interrupt == EXCEPTION_DOUBLE_FAULT || interrupt == EXCEPTION_MACHINE_CHECK)
+        kos::kernel::Panic("Fatal CPU exception: vector=%x error=%x EIP=%p",
+                           (uint32_t)interrupt, frame.error, (void*)frame.eip);
     if(handlers[interrupt] !=0)
     {
         // Read the CPU before the handler: it may resume another thread.
@@ -294,60 +356,8 @@ uint32_t InterruptManager::DoHandleInterrupt(uint8_t interrupt, uint32_t esp)
     }
     else if(interrupt != hardwareInterruptOffset)
     {
-        // Exception handling diagnostics for #DE (0x00) and #UD (0x06)
-        if (interrupt == 0x00) {
-            // Divide-by-zero fault
-            uint32_t* s = (uint32_t*)esp;
-            const bool hasErrCode = false; // #DE has no error code
-            const uint32_t baseWords = 4 /*segs*/ + 8 /*pusha*/ + 1 /*vector*/;
-            const uint32_t errAdj = hasErrCode ? 1u : 0u;
-            uint32_t eip = s[baseWords + errAdj];
-            uint32_t cs  = s[baseWords + errAdj + 1];
-            uint32_t fl  = s[baseWords + errAdj + 2];
-
-            TTY::Write((int8_t*)"#DE Divide-by-zero at ");
-            print_hex32(eip);
-            TTY::Write((int8_t*)" CS=");
-            print_hex32(cs);
-            TTY::Write((int8_t*)" EFLAGS=");
-            print_hex32(fl);
-            TTY::PutChar('\n');
-            // Stop the system to avoid re-faulting endlessly
-            kos::kernel::Panic("Divide-by-zero at EIP=%p", (void*)eip);
-        }
-        else if (interrupt == 0x06) {
-            // Stack layout at entry of our stub (top -> bottom):
-            // [gs][fs][es][ds] (16 bytes)
-            // [edi][esi][ebp][esp_dump][ebx][edx][ecx][eax] (pusha: 32 bytes)
-            // [EIP][CS][EFLAGS] (CPU-pushed for exceptions without error code)
-            // For exceptions with error code, there's an extra [ERRCODE] before EIP.
-            // For #UD (0x06), no error code.
-            uint32_t* s = (uint32_t*)esp;
-            const bool hasErrCode = false; // for 0x06
-            const uint32_t baseWords = 4 /*segs*/ + 8 /*pusha*/ + 1 /*vector*/;
-            const uint32_t errAdj = hasErrCode ? 1u : 0u;
-            uint32_t eip = s[baseWords + errAdj];      // 16+32=48 bytes -> index 12
-            uint32_t cs  = s[baseWords + errAdj + 1];
-            uint32_t fl  = s[baseWords + errAdj + 2];
-
-            TTY::Write((int8_t*)"#UD Invalid Opcode at ");
-            print_hex32(eip);
-            TTY::Write((int8_t*)" CS=");
-            print_hex32(cs);
-            TTY::Write((int8_t*)" EFLAGS=");
-            print_hex32(fl);
-            TTY::Write((int8_t*)" bytes:");
-            uint8_t* p = (uint8_t*)eip;
-            for (int i = 0; i < 8; ++i) {
-                TTY::PutChar(' ');
-                TTY::PutChar("0123456789ABCDEF"[(p[i]>>4)&0xF]);
-                TTY::PutChar("0123456789ABCDEF"[p[i]&0xF]);
-            }
-            TTY::PutChar('\n');
-        } else {
-            tty.Write("UNHANDLER INTERRUPT 0x");
-            tty.WriteHex(interrupt);
-        }
+        tty.Write("UNHANDLED INTERRUPT 0x");
+        tty.WriteHex(interrupt);
     }
 
     if (isLapicTimer) {

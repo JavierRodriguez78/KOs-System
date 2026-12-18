@@ -5,6 +5,8 @@
 #include <common/types.hpp>
 #include <memory/memory.hpp>
 #include <process/thread.h>
+#include <process/user_process.hpp>
+#include <lib/libc/proc.h>
 #include <arch/x86/hardware/cpu/smp.hpp>
 
 using namespace kos::common;
@@ -36,6 +38,16 @@ namespace kos {
         // (taken with interrupts disabled). A thread is picked only by a CPU
         // its affinity allows, and never while `on_cpu` says it is still
         // running, or still on its stack, somewhere else.
+        struct UserFaultStatus {
+            uint32_t vector;
+            uint32_t error;
+            uint32_t instruction;
+            uint32_t address;   // CR2 for #PF only
+        };
+
+        constexpr uint32_t kUserConsoleCapacity = 1024;
+        enum class UserConsoleResult { Ok, NoHandle, Full };
+
         class Scheduler {
         private:
             Thread* current_task[kos::arch::x86::smp::kMaxCpus];  // running task per CPU
@@ -44,11 +56,28 @@ namespace kos {
             Thread* ready_queue_tails[5];     // Tail pointers for each priority queue
             Thread* sleeping_tasks;           // List of sleeping tasks
             Thread* all_tasks;                // Every live task (linked via all_next)
+            uint32_t reaper_tid = 0;
             Thread* zombie_tasks;             // Terminated tasks awaiting reaping (via next)
             uint32_t next_task_id;          // For generating unique task IDs
             volatile uint32_t current_tick; // Current timer tick count
             TimerHandler* timer_handler;    // Timer interrupt handler
             bool scheduling_enabled;        // Whether preemptive scheduling is active
+
+            // Reserved before a child runs: reporting a fault needs no
+            // allocation. Only the creating thread can collect the result.
+            struct UserCompletion {
+                uint32_t parent = 0, child = 0;
+                bool faulted = false, exited = false, cancelled = false, reaped = false, console = false;
+                uint8_t exit_code = 0, exit_cpu = 0;
+                uint32_t output_size = 0, exit_ticks = 0;
+                char output[kUserConsoleCapacity]{};
+                UserFaultStatus fault{};
+                UserProcessContext context{};
+                uint8_t input_head = 0, input_size = 0;
+                uint8_t input[32]{};
+            };
+            static constexpr uint32_t kMaxUserCompletions = 32;
+            UserCompletion user_completions[kMaxUserCompletions]{};
 
             // Internal helpers (call with interrupts disabled)
             void AddToReadyQueue(Thread* task);
@@ -69,6 +98,10 @@ namespace kos {
             bool RemoveFromReadyQueues(Thread* task);
             bool RemoveFromSleeping(Thread* task);
             void UnlinkFromAll(Thread* task);
+            bool QueueZombie(Thread* task);
+            int32_t RetireOtherLocked(Thread* task);
+            static void ReaperEntry();
+            void RunReaper();
             void ProcessSleepingTasks();
             void SetSliceFor(Thread* task);
             uint32_t SwitchTo(Thread* next, uint32_t esp, uint32_t cpu);
@@ -85,6 +118,12 @@ namespace kos {
             Thread* CreateTask(void* entry_point, uint32_t stack_size = 4096, 
                            ThreadPriority priority = PRIORITY_NORMAL, const char* name = "unnamed",
                            void* user_arg = nullptr, int32_t affinity = 0, bool start = true);
+            // Kernel-only bootstrap; pinned to a single online CPU. On
+            // success takes the caller's sole reference to an inactive
+            // isolated directory. On failure it remains caller-owned.
+            uint32_t CreateUserTask(uint32_t pd, uint32_t ip, uint32_t user_top, const char* name,
+                                     bool grant_console = false, uint32_t cpu = 0,
+                                     const UserProcessContext* context = nullptr);
             uint32_t AllocateTaskId();
             // Turn the code currently executing (the boot path of a CPU) into a schedulable task.
             void AdoptCurrentContext(Thread* boot_thread, uint32_t cpu = 0);
@@ -108,7 +147,8 @@ namespace kos {
             bool IsAlive(uint32_t task_id);   // exists and has not terminated
             // Free terminated tasks. Must run in normal thread context.
             void ReapZombies();
-            bool HasOtherReadyTask() const;
+            bool StartReaper();
+            bool HasOtherReadyTask();
             
             // Thread information
             Thread* FindTask(uint32_t task_id);
@@ -121,6 +161,28 @@ namespace kos {
             uint32_t OnTimerTick(uint32_t esp);      // CPU 0 (PIT): advances the global tick
             uint32_t OnCpuTimerTick(uint32_t esp);   // other CPUs (local APIC timer)
             uint32_t OnYieldInterrupt(uint32_t esp);
+            bool IsCurrentUserFrame(uint32_t esp) const;
+            // Uses the already-captured CPL3 frame; never raises a nested
+            // yield interrupt. Zero means no verified user context.
+            uint32_t OnUserFault(uint32_t esp, uint32_t vector, uint32_t error, uint32_t address);
+            // Nonblocking, one-shot, and only visible to the parent after
+            // reaping. General-purpose process waiting is a later API.
+            bool TakeUserFault(uint32_t child, UserFaultStatus& status);
+            uint32_t OnUserExit(uint32_t esp, uint8_t code);
+            bool TakeUserExit(uint32_t child, uint8_t& code, char* output,
+                              uint32_t capacity, uint32_t& written, uint8_t* cpu = nullptr,
+                              uint32_t* ticks = nullptr);
+            ChildWait WaitUser(uint32_t child, uint32_t timeout_ticks, char* output,
+                               uint32_t capacity, ChildStatus& status);
+            bool GetUserBuildTarget(char (&target)[KOS_SC_CWD_CAPACITY], uint32_t& uid);
+            bool GetCurrentUserProcessInfo(kos_user_process_info_t& info);
+            int32_t CancelUserWithGrant(uint32_t pid);
+            uint32_t SnapshotUserProcesses(kos_proc_t* output, uint32_t capacity);
+            int32_t ControlUserProcess(uint32_t tid, bool has_credential, uint32_t uid, int32_t operation);
+            void AbandonUserCompletion(uint32_t child);
+            bool RouteUserKey(int32_t terminal, uint32_t window, uint8_t key);
+            int32_t ReadUserConsole();
+            UserConsoleResult AppendUserConsole(const char* bytes, uint32_t count);
             uint32_t OnWakeIpi(uint32_t esp);        // smp::kWakeVector
             // After an interrupt switched stacks: the previous thread may now
             // run elsewhere (or be reaped, or stopped as requested).
@@ -129,8 +191,8 @@ namespace kos {
             void DisablePreemption();
 
             // Context switching helpers
-            void SaveContextFromInterrupt(CPUContext* context, uint32_t esp);
-            uint32_t RestoreContextToInterrupt(CPUContext* context);
+            void SaveContextFromInterrupt(Thread* task, uint32_t esp);
+            uint32_t RestoreContextToInterrupt(Thread* task);
 
             // Getters
             Thread* GetCurrentTask() const { return current_task[kos::arch::x86::smp::CurrentCpu()]; }

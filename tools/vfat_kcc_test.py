@@ -152,6 +152,11 @@ def boot(iso, image, work, pass_name, expected):
                                     return reply["return"]
 
                         cmd("qmp_capabilities")
+                        # Faro still uses the trusted legacy compiler and runtime.
+                        time.sleep(2.5)
+                        for code in ("down", "down", "down", "ret"):
+                            cmd("send-key", keys=[{"type": "qcode", "data": code}], **{"hold-time": 40})
+                            time.sleep(0.15)
                         until(lambda: "Kernel: services started" in log(), time.monotonic() + 40, "boot")
                         time.sleep(0.9)
                         for key in ("tab", *"root", "ret"):

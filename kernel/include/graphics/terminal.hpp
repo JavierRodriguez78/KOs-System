@@ -25,6 +25,9 @@ public:
     static int32_t ForWindow(uint32_t winId);          // kNone if winId is not a terminal
     static uint32_t WindowOf(int32_t term);
     static int32_t Count();
+#ifdef KOS_RING3_PROCESS_TEST
+    static bool TestContains(int32_t term, const char* text);
+#endif
 
     // --- output routing
     static void BindThread(uint32_t threadId, int32_t term);
@@ -64,6 +67,11 @@ public:
     // Scrollback of the terminal in window winId (0: the current terminal)
     static void ScrollPageUp(uint32_t winId = 0);
     static void ScrollPageDown(uint32_t winId = 0);
+    static void FollowOutput(uint32_t winId = 0);
+    // Desktop pointer integration. Hover is the topmost unobscured terminal.
+    // True while this gesture belongs to the scrollbar, including release.
+    static bool UpdateScrollbar(uint32_t hoverWindow, int x, int y, bool left, bool pressed);
+    static bool ScrollbarCaptured();
 };
 
 }} // namespace

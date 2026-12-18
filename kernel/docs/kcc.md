@@ -361,3 +361,51 @@ stack and keeps every table in static pools (about 12 MiB of bss).
 `ld -r -b binary` and linked in as `_binary_kcc_rt_c_start/_end`. The examples
 in `disk/home/examples` are copied to `/home/examples` when `disk.img` is
 created.
+
+## Pilot: console projects in Ring 3
+
+To use the isolated compiler from either IDE, save this manifest under your
+FAT32 folder /home/users/<UID>, for example /home/users/0/demo/project.kcc
+if you logged in as root. The UID folder must exist.
+
+    format=1
+    name=Isolated demo
+    target=ring3
+    entry=main.c
+    output=demo.uelf
+    run.cwd=.
+    run.arg=hello
+
+And a main.c in the same folder:
+
+    #include <stdio.h>
+    int main(int argc, char **argv) {
+        puts(argc > 1 ? argv[1] : "hello");
+        return 37;
+    }
+
+**F5** compiles in a separate Ring 3 process; the IDE keeps the manifest,
+the tree and its diagnostics panel. **F8** walks the project's errors,
+including those in headers. **F9** compiles again, passes the arguments,
+runs the result in Ring 3 and shows its exit code.
+
+The built-in compiler uses the Ring 3 calls to read sources and capture
+diagnostics. It is only allowed to publish the chosen .uelf inside its UID
+folder. The kernel checks the ELF's mark and structure before publishing
+it, and does not overwrite an existing file that is not marked as KCC
+output. Renaming an old binary does not convert it. The legacy loader
+rejects marked ELFs, and the IDE does not retry a failure in Ring 0.
+
+Manifests without a target keep using the legacy compiler and .elf. The
+project wizard's template is still the legacy one; for this pilot write the
+manifest as above. The isolated text runtime only offers puts and putchar
+through stdio.h; it exposes neither printf nor the graphics, audio or
+legacy library APIs. The output executable is limited to 64 KiB. Full Faro
+waits for the isolated graphics API (#111).
+
+    cmake -S . -B /tmp/kos-kcc-user
+    cmake --build /tmp/kos-kcc-user --target ring3-kcc-ide-test
+    cmake -S . -B /tmp/kos-kcc-gui -DKOS_RING3_KCC_TEST=ON
+    cmake --build /tmp/kos-kcc-gui --target ring3-kcc-graphics-test
+
+Both tests use throwaway copies of the QEMU disk.

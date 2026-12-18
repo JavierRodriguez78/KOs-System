@@ -75,6 +75,10 @@ void Thread::SetName(const char* new_name) {
 }
 
 void Thread::Cleanup() {
+    if (user_file_table) {
+        Heap::Free(user_file_table);
+        user_file_table = nullptr;
+    }
     FreeStack();
     kos::arch::x86::tss::FreeEntryStack(entry_stack_top_);
     entry_stack_top_ = 0;
@@ -187,7 +191,13 @@ Thread* ThreadFactory::CreateThread(uint32_t id, void* entry_point,
 }
 
 void ThreadFactory::DestroyThread(Thread* thread) {
-    if (thread) {
+    if (!thread) return;
+    if (thread->reclaim_storage) {
+        // Kernel delete is currently a no-op. User tasks opt into reclaiming
+        // their TCB once the scheduler has dropped its stack and references.
+        thread->~Thread();
+        Heap::Free(thread);
+    } else {
         thread->Cleanup();
         delete thread;
     }

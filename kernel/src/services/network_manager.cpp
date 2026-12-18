@@ -1,3 +1,4 @@
+#include <services/user_service.hpp>
 #include <services/network_manager.hpp>
 #include <console/logger.hpp>
 #include <fs/filesystem.hpp>
@@ -254,6 +255,8 @@ void NetworkManagerService::publishConfig() {
 }
 
 const char* NetworkManagerService::ChangeMac(const uint8_t mac[6]) {
+    const auto* actor = GetUserService();
+    if (!actor || !actor->IsSuperuser()) return "Changing the address requires root.";
     auto* self = s_self;
     if (!self) return "Enable the NETWORK service first.";
     static bool busy = false;

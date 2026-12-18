@@ -472,6 +472,19 @@ void AnnounceAddress() {
 
 bool IsReady() { return g_ready; }
 
+LocalInfo ReadLocalInfo() {
+    IrqGuard guard;
+    LocalInfo info{};
+    info.adapter = kos_nic_get_mac(info.mac);
+    if (info.adapter && g_ready) {
+        info.ip = g_cfg.ip;
+        info.mask = g_cfg.mask;
+        info.gateway = g_cfg.gw;
+        info.dns = g_cfg.dns;
+    }
+    return info;
+}
+
 void Poll() {
     IrqGuard g;
     e1000_rx_poll();

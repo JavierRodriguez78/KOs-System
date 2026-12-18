@@ -1,3 +1,4 @@
+#include <kernel/boot_options.hpp>
 #include <application/init/service.hpp>
 #include <console/logger.hpp>
 #include <console/tty.hpp>
@@ -355,6 +356,10 @@ static bool run_rc_local() {
 }
 
 bool InitDService::Start() {
+    if (!kos::kernel::LegacyExecutionEnabled()) {
+        Logger::Log("initd: external startup scripts disabled in protected mode");
+        return true;
+    }
     if (!kos::fs::g_fs_ptr) {
         // No filesystem: nothing to run
         Logger::Log("InitD: no filesystem; skipping rc.local");

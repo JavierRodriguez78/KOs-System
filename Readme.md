@@ -20,6 +20,26 @@ KOs-System is a learning project: a monolithic kernel that boots through GRUB, b
 
 It is not intended for production use. It is meant to be read, run, broken and improved.
 
+### Protected mode and legacy compatibility
+
+The default GRUB entries launch external programs in **Ring 3**. Start with
+**runuser**, **runuser ifconfig**, or a KCC project with **target=ring3**
+and a **.uelf** output under **/home/users/<UID>**. The graphical IDE can
+create and run these projects; the file browser can open the resulting
+program in a terminal. The i386 pilot supports bounded console and FAT32
+I/O, 2D windows and events, PCM output, and a read-only network snapshot.
+
+The bundled older ELFs (including the standalone text IDE, Faro and Ceniza),
+external init scripts and PID 1 are not migrated. Choose a clearly
+labelled **LEGACY** boot entry to run trusted old tools. Ordinary
+shell commands, desktop entries, compilation projects and file
+extensions cannot switch the boot mode. Ring 0 compatibility is **not
+an isolation boundary**; never use it for untrusted binaries.
+
+See [the Ring 3 design](kernel/docs/ring3.md) and
+[the syscall ABI](kernel/docs/user_syscall_abi.md).
+
+
 ## Table of contents
 
 - [Screenshots](#screenshots)
@@ -236,6 +256,22 @@ The GRUB menu offers three entries: **graphic mode** (default), **graphic mode (
 
 ## Using KOs
 
+### Reviewing shell output
+
+Press **Page Up** or **Page Down** at the shell prompt to move through
+earlier output. Typing again returns you to the live prompt. These keys
+review terminal output, not previous commands. A running terminal
+application still receives its own page keys. In a graphical shell,
+move the pointer near the right edge to reveal the scrollbar. Drag
+the thumb or click the track to move through history. The bar hides
+when you move away, unless you are still dragging it.
+
+The text console keeps up to 256 additional rows; graphical terminals
+keep up to seven previous screens each. Output that arrives during
+review does not jump to the prompt, although old rows are evicted as
+buffers fill. Clearing the terminal also clears its output history.
+
+
 ### Accounts
 
 | User | Password | Notes |
@@ -296,7 +332,7 @@ Hold an arrow key to move the square of the focused window; <kbd>Esc</kbd> or th
 
 `cube3d` draws a textured cube with the [3D renderer](kernel/docs/gfx3d.md): arrows turn it, space stops it, `c` and `d` switch culling and the depth buffer, <kbd>Esc</kbd> quits; it prints which renderer draws and its frame rate (`cube3d 640 480` for a bigger window, `--software` or `--hardware` to force the renderer, `--copy` to read every frame back into memory).
 
-**Ceniza** is an original first-person shooter: a descent into a burnt-out foundry with two kinds of animated monsters built from many shapes, a pistol and a shotgun held in hand, lamps that light the rooms and cast soft shadows, a muzzle flash that lights the walls, synthesized sound effects placed in the world and generated music. Type `ceniza` or open it from **A → Ceniza**. WASD or the arrows move, Shift runs, Ctrl, Space or a left click fires, dragging with the right button looks around, <kbd>1</kbd>/<kbd>2</kbd> switch weapons, <kbd>M</kbd> mutes the music. It draws with the GPU at 640x480 when there is one, else with the CPU at 320x240 (about 25–35 fps in QEMU without KVM; the desktop shows at most 30); `ceniza -m map.txt` plays your own text map. See [Ceniza](kernel/docs/ceniza.md).
+**Ceniza** is an original first-person shooter: a descent into a burnt-out foundry with two kinds of animated monsters built from many shapes, a pistol and a shotgun held in hand, lamps that light the rooms and cast soft shadows, a muzzle flash that lights the walls, synthesized sound effects placed in the world and generated music. Type `ceniza` or open it from **A → Ceniza**. WASD or the arrows move, Shift runs, Ctrl, Space or a left click fires, dragging with the right button looks around, <kbd>1</kbd>/<kbd>2</kbd> switch weapons, <kbd>M</kbd> mutes the music. It draws with the GPU at 640x480 when there is one, else with the CPU at 320x240 (about 25–35 fps in QEMU without KVM; the desktop shows at most 30); `ceniza -m map.txt` plays your own text map. It runs from the **LEGACY** boot entry, and needs `-DKOS_AUDIO=pa` (or another backend) for sound in QEMU. See [Ceniza](kernel/docs/ceniza.md).
 
 **Faro de Bruma** is an original 2D platform game for the graphical desktop. From the KOs desktop terminal:
 

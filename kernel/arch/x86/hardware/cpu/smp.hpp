@@ -60,7 +60,7 @@ namespace smp {
     // (programs are loaded at the same address with new frames each time).
     extern volatile uint32_t g_tlb_generation;
     inline void SyncTlb(PerCpu& c) {
-        const uint32_t g = g_tlb_generation;
+        const uint32_t g = __atomic_load_n(&g_tlb_generation, __ATOMIC_ACQUIRE);
         if (c.tlb_generation != g) {
             c.tlb_generation = g;
             asm volatile("mov %%cr3, %%eax; mov %%eax, %%cr3" ::: "eax", "memory");

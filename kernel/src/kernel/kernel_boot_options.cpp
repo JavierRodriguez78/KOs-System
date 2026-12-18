@@ -11,6 +11,18 @@ using namespace kos::lib;
 using namespace kos::common;
 
 namespace {
+    bool legacyExecution = false;
+    bool HasExactToken(const char* args, const char* token) {
+        auto sep = [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; };
+        while (*args) {
+            while (sep(*args)) ++args;
+            const char* value = token;
+            while (*args && !sep(*args) && *value && *args == *value) { ++args; ++value; }
+            if (!*value && (!*args || sep(*args))) return true;
+            while (*args && !sep(*args)) ++args;
+        }
+        return false;
+    }
     constexpr uint32_t MB1_MAGIC = 0x2BADB002u;
     constexpr uint32_t MB2_MAGIC = 0x36d76289u;
 
@@ -56,6 +68,9 @@ namespace {
     }
 } // anonymous
 
+bool kos::kernel::LegacyExecutionEnabled() { return legacyExecution; }
+void kos::kernel::ApplyExecutionBootPolicy(bool allowLegacy) { legacyExecution = allowLegacy; }
+
 BootOptions::BootOptions() : mousePollMode(MOUSE_POLL_ONCE), debugEnabled(false), rebootOnPanic(false) {}
 
 BootOptions BootOptions::ParseFromMultiboot(const void* mb_info, kos::common::uint32_t magic) {
@@ -76,6 +91,7 @@ BootOptions BootOptions::ParseFromMultiboot(const void* mb_info, kos::common::ui
             const char* cmd = (const char*)(uintptr_t)mbi->cmdline;
             if (cmd) {
                 opts.mousePollMode = applyCmdlineFlags(cmd, opts.mousePollMode);
+                opts.legacyExecution = HasExactToken(cmd, "exec=legacy");
                 // Parse display mode: look for "mode=text" or "mode=graphics"
                 if (String::strstr(cmd, "mode=text")) opts.mode = DisplayMode::Text;
                 else if (String::strstr(cmd, "mode=graphics")) opts.mode = DisplayMode::Graphics;
@@ -96,6 +112,7 @@ BootOptions BootOptions::ParseFromMultiboot(const void* mb_info, kos::common::ui
                 const char* cmd = (const char*)(p + sizeof(Tag));
                 if (cmd) {
                     opts.mousePollMode = applyCmdlineFlags(cmd, opts.mousePollMode);
+                    opts.legacyExecution = HasExactToken(cmd, "exec=legacy");
                     if (String::strstr(cmd, "mode=text")) opts.mode = DisplayMode::Text;
                     else if (String::strstr(cmd, "mode=graphics")) opts.mode = DisplayMode::Graphics;
                 }

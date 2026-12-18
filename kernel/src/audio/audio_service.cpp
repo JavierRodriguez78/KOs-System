@@ -54,11 +54,11 @@ bool Service::Device(Backend::Device* d) {
     return d->rate == 48000 || d->rate == 44100;
 }
 
-int32_t Service::Lookup(kos_audio_stream_t h, uint32_t owner) const {
+int32_t Service::Lookup(kos_audio_stream_t h, uint32_t owner, bool include_closing) const {
     const uint32_t slot = (h & 0xFF) - 1;
     if (h == KOS_AUDIO_NO_STREAM || slot >= kSlots) return -1;
     const Stream& s = slots_[slot];
-    if (!s.used || s.gen != (h >> 8) || s.owner != owner) return -1;
+    if (!s.used || (!include_closing && s.closing) || s.gen != (h >> 8) || s.owner != owner) return -1;
     return (int32_t)slot;
 }
 
@@ -129,7 +129,7 @@ int32_t Service::Open(const kos_audio_stream_desc_t* desc, kos_audio_stream_t* o
         }
         if (mine < KOS_AUDIO_MAX_STREAMS && total < kMaxDeviceStreams && free_slot < kSlots) {
             Stream& s = slots_[free_slot];
-            gen_ = (gen_ + 1) & 0xFFFFFFu;
+            gen_ = (gen_ + 1) & 0x7FFFFFu;
             if (gen_ == 0) gen_ = 1;
             s = Stream{};
             s.used = true;
@@ -369,6 +369,14 @@ int32_t Service::StopLocked(kos_audio_stream_t h, bool close) {
 
 int32_t Service::Stop(kos_audio_stream_t h) { return StopLocked(h, false); }
 int32_t Service::Close(kos_audio_stream_t h) { return StopLocked(h, true); }
+
+int32_t Service::CloseDeferred(kos_audio_stream_t h) {
+    Guard g(*p_);
+    const int32_t i = Lookup(h, p_->Owner());
+    if (i < 0) return KOS_AUDIO_E_HANDLE;
+    slots_[i].closing = true;
+    return KOS_AUDIO_OK;
+}
 
 int32_t Service::SetVolume(kos_audio_stream_t h, uint32_t volume, uint32_t muted) {
     if (volume > KOS_AUDIO_VOLUME_UNITY || muted > 1) return KOS_AUDIO_E_INVALID;
@@ -826,6 +834,17 @@ uint32_t Service::Step() {
 uint32_t Service::Pump() {
     if (!p_ || !b_) return 50;
     p_->LockHw();
+    for (uint32_t i = 0; i < kSlots; ++i) {
+        bool close;
+        {
+            Guard g(*p_);
+            close = slots_[i].used && slots_[i].closing;
+        }
+        if (close) {
+            void* block = StopSlot(i, true);
+            if (block) p_->Free(block);
+        }
+    }
     const uint32_t sleep = Step();
     p_->UnlockHw();
     return sleep;
@@ -847,7 +866,7 @@ uint32_t Service::ProcessExit(uint32_t owner) {
         int32_t i;
         {
             Guard g(*p_);
-            i = Lookup(mine[k], owner);
+            i = Lookup(mine[k], owner, true);
         }
         if (i < 0) { p_->UnlockHw(); continue; }
         void* block = StopSlot((uint32_t)i, true);

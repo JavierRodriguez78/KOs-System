@@ -68,7 +68,7 @@ void RegisterAndStartServices()
     // StartManagerThread() is called from kernel_main.cpp after StartMultitasking().
 
     // If present, spawn /bin/init as the first userspace process (assign PID 1)
-    if (g_fs_ptr) {
+    if (g_fs_ptr && kos::kernel::LegacyExecutionEnabled()) {
         uint32_t pid1 = 0;
         uint32_t tid = ThreadManagerAPI::SpawnProcess("/bin/init.elf", "init", &pid1, 8192, PRIORITY_NORMAL, 0);
         if (tid) {
