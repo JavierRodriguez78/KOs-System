@@ -16,7 +16,7 @@
 
 ---
 
-KOs-System is a learning project: a monolithic kernel that boots through GRUB, brings up its own memory management, interrupt handling, a preemptive multiprocessor scheduler and drivers, and ends in a small graphical desktop with a login screen, windows, a taskbar and terminals that run ELF programs from a FAT32 disk, several at the same time, each in its own memory and spread over the CPUs. Programs can open their own windows and draw 2D or 3D graphics (a CPU renderer with perspective, depth buffer and textures). It plays sound too: an Intel HD Audio driver, a mixer that several programs share, and a music player window for WAV and Ogg Vorbis. It even ships a C compiler and an IDE, so you can write, build and run programs, graphical ones included, inside KOs itself.
+KOs-System is a learning project: a monolithic kernel that boots through GRUB, brings up its own memory management, interrupt handling, a preemptive multiprocessor scheduler and drivers, and ends in a small graphical desktop with a login screen, windows, a taskbar and terminals that run ELF programs from a FAT32 disk, several at the same time, each in its own memory and spread over the CPUs. Programs can open their own windows and draw 2D or 3D graphics (a CPU renderer with perspective, depth buffer and textures). It plays sound too: an Intel HD Audio driver, a mixer that several programs share, and a music player window for WAV and Ogg Vorbis. With a VirGL virtio-gpu the host's graphics card draws 3D windows and puts the desktop together. It even ships a C compiler and an IDE with projects, so you can write, build and run programs, graphical ones included, inside KOs itself.
 
 It is not intended for production use. It is meant to be read, run, broken and improved.
 
@@ -51,6 +51,7 @@ It is not intended for production use. It is meant to be read, run, broken and i
 - **One address space per program**: every program gets its own page directory, with a private 16 MiB program region and its own arguments and working directory, so programs in different terminals run at the same time.
 - **Floating point in every thread**: the scheduler saves and restores each thread's x87 FPU state, so programs and their worker threads can compute in `float`/`double` at the same time (`fputest` checks it).
 - **SMP**: all the CPUs QEMU provides (up to 16) are started through ACPI/MADT and the local APIC, and run threads. **Programs run on whichever CPU is free**, so several programs each get a core; kernel services that are only safe on one CPU (terminals, files, network) run on CPU 0 for the length of the call, and processors wake each other with an IPI ([multiprocessor support](kernel/docs/smp.md)).
+- **Groundwork for user mode (Ring 3)**: a written isolation contract, user page directories prepared in the kernel, user code/data selectors, a TSS per CPU and a guarded 16 KiB entry stack per thread. Programs still run in Ring 0 for now ([Ring 3 contract](kernel/docs/ring3.md)).
 - Boot stages with timing summary, kernel panic handling and a serial console for logs.
 
 ### Processes and multitasking
@@ -62,21 +63,23 @@ It is not intended for production use. It is meant to be read, run, broken and i
 
 ### Drivers
 - PS/2 keyboard and mouse, including the **VMware absolute pointer** (the mouse stays in sync with the host cursor under QEMU).
-- ATA disk access with **FAT32** (and FAT16) filesystem support.
-- Framebuffer graphics through VESA/Bochs VGA and a **VMware SVGA II** backend with a hardware cursor and accelerated screen updates. With a VirGL virtio-gpu as the display, the desktop is [composed by the GPU](kernel/docs/virtio_gpu.md#the-desktop-on-the-device).
+- ATA disk access with **FAT32** (and FAT16) filesystem support, including **VFAT long file names** (spaces, accents, UTF-8) with their 8.3 aliases kept, for creating, renaming and deleting files ([VFAT](kernel/docs/vfat.md)).
+- Framebuffer graphics through VESA/Bochs VGA and a **VMware SVGA II** backend with a hardware cursor and accelerated screen updates. A **virtio-gpu with VirGL** draws 3D with the host's GPU (resources, fences, shaders, depth, culling and textures), and when it is the display the desktop is [composed by the GPU](kernel/docs/virtio_gpu.md#the-desktop-on-the-device).
 - **Intel HD Audio**: controller reset, codec discovery, an analog output route and DMA playback ([HD Audio driver](kernel/docs/audio_hda.md)).
 - PCI enumeration, RTC, network cards (Intel e1000 plus Realtek drivers in progress) and an early USB (UHCI/HID) stack.
 
 ### Desktop
 - Compositor with a 1280×800 default mode, double buffering and redraws only when something changes.
 - Login screen, movable windows, a taskbar and an application launcher fed by `.desktop` files (mouse or keyboard).
-- Built-in apps: **IDE** for C programs, **process monitor** (per-CPU meters, sortable thread list, end/stop/resume/priority), hardware dashboard (CPU, graphics, memory, storage, network, **audio**, PCI and controllers), file browser and clock.
-- Desktop widgets: CPU/memory load with history graphs, and network status (interface, link, DHCP/static, IP/prefix, gateway, MAC and DNS).
+- **Right-click context menus** on the desktop (Terminal, Files, IDE, Applications), in the file browser, in the IDE and in programs' own windows.
+- Built-in apps: **IDE** for C programs and projects, **process monitor** (per-CPU meters, sortable thread list, end/stop/resume/priority), hardware dashboard (CPU, graphics with every display adapter and the GPU's 3D state, memory, storage, network, **audio**, PCI and controllers), file browser and clock.
+- **File browser** with long names, open/edit in the IDE, copy and paste, rename, new folder and delete with a confirmation dialog ([file browser](kernel/docs/desktop_apps.md#file-browser)).
+- Desktop widgets: CPU/memory load with history graphs (plus GPU use and VRAM when there is 3D), and network status (interface, link, DHCP/static, IP/prefix, gateway, MAC and DNS).
 - Graphical terminal with scrollback (PageUp/PageDown).
 
 ### Graphics for programs
-- **2D API, `<kos/gfx.h>`** ([graphics API](kernel/docs/gfx_api.md)): ELF programs open their own windows (up to 4 each), present XRGB8888 frames and read keyboard, mouse, focus and close events. A stable C ABI: no framebuffer pointers, no compositor classes. Try `gfxdemo`.
-- **3D renderer, `<kos/gfx3d.h>`** ([3D renderer](kernel/docs/gfx3d.md)): 16.16 fixed point (no FPU), model/view/projection matrices, clipping against the view volume, back-face culling, a depth buffer and perspective-correct UV textures. It draws into the program's own buffer and shows it through the 2D API. Try `cube3d`: about 98 fps at 320x240 in QEMU with 2 CPUs. It runs on the CPU, or on the GPU when QEMU gives KOs one with VirGL ([virtio-gpu driver](kernel/docs/virtio_gpu.md)): `auto`, `software` and `hardware` modes, and the reason for the choice ([backends](kernel/docs/gfx3d.md#backends)). `gpuinfo` shows the device's state. `gputri` shows one turning in a window, and `gpuscene` a scene with depth and textures next to the CPU renderer's.
+- **2D API, `<kos/gfx.h>`** ([graphics API](kernel/docs/gfx_api.md)): ELF programs open their own windows (up to 4 each), present XRGB8888 frames and read keyboard, mouse, focus and close events. A stable C ABI: no framebuffer pointers, no compositor classes. Right-clicks reach the program, and `<kos/context_menu.h>` helps it draw its own menu. Try `gfxdemo`.
+- **3D renderer, `<kos/gfx3d.h>`** ([3D renderer](kernel/docs/gfx3d.md)): 16.16 fixed point (no FPU), model/view/projection matrices, clipping against the view volume, back-face culling, a depth buffer and perspective-correct UV textures. It draws into the program's own buffer and shows it through the 2D API. Try `cube3d`: about 98 fps at 320x240 in QEMU with 2 CPUs. It runs on the CPU, or on the GPU when QEMU gives KOs one with VirGL ([virtio-gpu driver](kernel/docs/virtio_gpu.md)): `auto`, `software` and `hardware` modes, and the reason for the choice ([backends](kernel/docs/gfx3d.md#backends)). When the virtio-gpu is also the display, a 3D frame goes to the screen without being copied back to memory. `gpuinfo` shows the device's state, and programs read it with `kos_gpu_info()` (`<kos/gpu.h>`). `gputri` shows one turning in a window, and `gpuscene` a scene with depth and textures next to the CPU renderer's.
 - Both work from programs built with gcc and from programs compiled inside KOs with `kcc`; `/home/examples` has `ventana.c` (2D) and `cubo.c` (3D) to run from the IDE.
 
 ### Sound
@@ -88,9 +91,9 @@ It is not intended for production use. It is meant to be read, run, broken and i
 - The sound card shows in the hardware dashboard and in `lshw`, and `hdainfo` dumps the controller and codecs. In Docker the sound plays through the host's PulseAudio (WSLg on Windows).
 
 ### Shell and userland
-- Shell with the same prompt and commands in text and graphics mode; system commands run in their own threads.
-- Userland programs: `ls`, `cat`, `echo`, `pwd`, `cd`, `mkdir`, `mv`, `rm`, `tree`, `free`, `date`, `top` (htop-like, per-CPU), `lscpu`, `lshw`, `ifconfig`, `ping`, `traceroute`, `ss`, `smpbench`, `fputest`, `gfxdemo`, `cube3d`, `playwav`, `playogg`, `player`, `audiodemo`, `reboot`, `shutdown` and more.
-- **`kcc`**, a C compiler that runs inside KOs and writes ELF programs, and **`ide`**, a text-mode editor that compiles and runs them.
+- Shell with the same prompt and commands in text and graphics mode; system commands run in their own threads. Paths with spaces and accents work in quotes (`cd "/home/mi proyecto"`).
+- Userland programs: `ls`, `cat`, `echo`, `pwd`, `cd`, `mkdir`, `mv`, `rm`, `tree`, `free`, `date`, `top` (htop-like, per-CPU), `lscpu`, `lshw`, `ifconfig`, `ping`, `traceroute`, `ss`, `smpbench`, `fputest`, `gfxdemo`, `cube3d`, `gpuinfo`, `gputri`, `gpuscene`, `playwav`, `playogg`, `player`, `audiodemo`, `reboot`, `shutdown` and more.
+- **`kcc`**, a C compiler that runs inside KOs and writes ELF programs, and **`ide`**, a text-mode editor that compiles and runs them, single files or `.kcc` projects.
 - Kernel services: user accounts and login, journal, network manager (IPv4, ARP, ICMP, UDP, DNS), init daemon with `services.cfg`.
 
 ## Quick start with Docker
@@ -193,6 +196,11 @@ This produces:
 | `hda_tests` | Host tests of the HD Audio driver (reset, codecs, output route, DMA stream) with ASan/UBSan. |
 | `virtio_tests` | Host tests of the virtio-gpu driver (VirtIO PCI transport and virtqueues, VirGL contexts, resources, drawing, depth and textures, gfx3d on it, and the desktop it puts together), against a simulated device, with ASan/UBSan. |
 | `audio-test` | Boots the ISO headless with Intel HDA writing to a WAV, has KOs play a 440 Hz tone and checks its frequency and duration ([`tools/audio_test.py`](tools/audio_test.py)). |
+| `vfat-roundtrip-test` | Boots KOs on VFAT test disks and checks long names in kcc, the shells, the file browser and Faro's project, edits included, across reboots (needs `-DKOS_VFAT_READ_TEST=ON`, see [VFAT](kernel/docs/vfat.md)). |
+| `context-menu-test` | Unit test of `<kos/context_menu.h>`, then right-clicks in QEMU on a throwaway disk. |
+| `ide-project-wizard-test` | Drives the desktop IDE's New Project wizard in QEMU: cancel, name collision, persistence and running from the context menu. |
+| `text-ide-project-test` | The same for the text-mode `ide`, typing on the keyboard in QEMU. |
+| `ring3-paging-test` / `ring3-tss-test` | Check the user page directories and the per-CPU TSS with 1 and 4 CPUs (need `-DKOS_RING3_PAGING_TEST=ON` / `-DKOS_RING3_TSS_TEST=ON`, see [Ring 3](kernel/docs/ring3.md)). |
 | `gfx3d_tests` | Builds and runs the host tests of the 3D renderer (rasterizer, pipeline, depth, textures, backend choice) with ASan/UBSan, after checking that the i386 library needs no libgcc. |
 
 ## Running in QEMU
@@ -209,6 +217,7 @@ cmake --build build --target qemu-gtk
 | Target | Display | Notes |
 |---|---|---|
 | `qemu-gtk` | GTK window, scalable | **Recommended.** VMware SVGA backend; serial log in `build/serial.log`. |
+| `qemu-gtk-view` | GTK window, zoom to fit | Like `qemu-gtk`, and follows the serial log in the terminal. |
 | `qemu-gtk-std` | GTK window | Plain VGA card, to compare against the GPU backend. |
 | `qemu` | GTK window | VMware SVGA with the serial console on the terminal. |
 | `qemu-usb` | GTK window | Enables USB keyboard and mouse. |
@@ -240,6 +249,7 @@ On the login screen press <kbd>Tab</kbd> to move to the password field and <kbd>
 - The taskbar lists open windows; click one to focus, minimize or restore it.
 - <kbd>+</kbd> opens a new terminal, <kbd>A</kbd> opens the application launcher and <kbd>R</kbd> reboots.
 - The launcher opens an entry with a click, or with the arrows (or its first letter) and <kbd>Enter</kbd>; <kbd>Esc</kbd> or a click outside closes it. Entries come from `/usr/share/desktop/*.desktop` ([desktop apps](kernel/docs/desktop_apps.md)).
+- Right-click the empty desktop for a menu with Terminal, Files, IDE and Applications; right-click a file in the file browser to open, edit, copy, paste, rename or delete it.
 - The terminal starts minimized: click **Shell** in the taskbar.
 - Every terminal runs its own programs: start `top` in one and keep working in another. Keys go only to the program of the terminal you type in.
 - The **Process Monitor** shows every thread with its CPU, core, time, stack and disk I/O; select one to end, stop, resume it or change its priority.
@@ -268,7 +278,9 @@ root@kos:/home# ./hola
 root@kos:/home# ide hola.c          # editor: F5 compiles, F9 runs
 ```
 
-The desktop **IDE** (launcher, or open a `.c` file from the file browser) does the same in a window: **Compile** (F5) shows the errors and jumps to the first one, **Run** (F9) runs the program in a terminal. Examples live in `/home/examples`. `/bin` is reserved for system programs. See [kcc](kernel/docs/kcc.md).
+The desktop **IDE** (launcher, or open a `.c` file from the file browser) does the same in a window: **Compile** (F5) shows the errors and jumps to the first one, **Run** (F9) runs the program in a terminal. Examples live in `/home/examples`. `/bin` is reserved for system programs.
+
+Bigger programs are **projects**: a `project.kcc` manifest names the entry file, the output, the run folder and arguments, and the source folders and assets. Open one from the file browser or with `ide project.kcc`; the desktop IDE shows its tree beside the editor, F5 builds the entry, F9 runs the result, and a click on an error opens the file it is in. **New** in the IDE (F4 in the text `ide`) starts a wizard that creates a project folder with `project.kcc` and `main.c`. See [kcc and the IDE](kernel/docs/kcc.md).
 
 ### Graphical programs
 
@@ -289,7 +301,7 @@ Hold an arrow key to move the square of the focused window; <kbd>Esc</kbd> or th
     kcc faro.c
     ./faro
 
-The source is split by responsibility inside `disk/home/examples/faro-src/`: `game/` holds the level and physics, `gfx/` the BMP loader and drawing, `ui/` the intro/menu state, and `app/` the KOs window and event loop. Keep the whole `faro-src/` folder beside `faro.c` in the guest. The latter is a small entry point that includes the modules so the single-file `kcc faro.c` command still works.
+It is also a project: open `/home/examples/faro.kcc` in the IDE to browse its sources and build it with F5. The source is split by responsibility inside `disk/home/examples/faro-src/`: `game/` holds the level and physics, `gfx/` the BMP loader and drawing, `ui/` the intro/menu state, and `app/` the KOs window and event loop. Keep the whole `faro-src/` folder beside `faro.c` in the guest. The latter is a small entry point that includes the modules so the single-file `kcc faro.c` command still works.
 
 The original pixel art lives in `/home/examples/faro-art.bmp`: a scrolling coastal backdrop, animated sprites, terrain, and a lighthouse. The game loads this atlas at startup (keep it on disk beside the source). To recreate the BMP from the repository, run `python3 tools/draw_faro_atlas.py` on the host. No image library is needed in KOs.
 
@@ -313,7 +325,7 @@ root@kos:/# hdainfo                                   # controller, codecs and o
 
 `playwav` plays 16-bit PCM WAV, mono or stereo, at 44.1 or 48 kHz; Esc or `q` stops it. It reads the file in blocks, so long files take no more memory than short ones. Several programs can play at once: the service mixes them. `playogg` plays Ogg Vorbis at the same rates and channels. [`tools/make_wav.py`](tools/make_wav.py) and [`tools/make_ogg.py`](tools/make_ogg.py) make test files (tones, the startup chime, a test tune, broken files) on the host; copy them to the disk image with `mcopy`. See the [WAV player](kernel/docs/playwav.md), the [Ogg Vorbis player](kernel/docs/playogg.md) and the [audio API](kernel/docs/audio_api.md) to play sound from your own programs.
 
-Further reading: [programs and their memory](kernel/docs/processes.md), [multiprocessor support](kernel/docs/smp.md), [desktop apps](kernel/docs/desktop_apps.md), [kcc and the IDE](kernel/docs/kcc.md), [graphics API](kernel/docs/gfx_api.md), [3D renderer](kernel/docs/gfx3d.md), [virtio-gpu](kernel/docs/virtio_gpu.md), [audio API](kernel/docs/audio_api.md), [HD Audio driver](kernel/docs/audio_hda.md), [WAV player](kernel/docs/playwav.md), [Ogg Vorbis player](kernel/docs/playogg.md), [Music Player](kernel/docs/player.md), [networking](kernel/docs/networking.md), [user management](kernel/docs/user_management.md) and [boot stages](kernel/docs/boot_stages.md).
+Further reading: [programs and their memory](kernel/docs/processes.md), [multiprocessor support](kernel/docs/smp.md), [desktop apps](kernel/docs/desktop_apps.md), [kcc and the IDE](kernel/docs/kcc.md), [graphics API](kernel/docs/gfx_api.md), [3D renderer](kernel/docs/gfx3d.md), [virtio-gpu](kernel/docs/virtio_gpu.md), [audio API](kernel/docs/audio_api.md), [HD Audio driver](kernel/docs/audio_hda.md), [WAV player](kernel/docs/playwav.md), [Ogg Vorbis player](kernel/docs/playogg.md), [Music Player](kernel/docs/player.md), [VFAT long names](kernel/docs/vfat.md), [Ring 3 contract](kernel/docs/ring3.md), [networking](kernel/docs/networking.md), [user management](kernel/docs/user_management.md) and [boot stages](kernel/docs/boot_stages.md).
 
 ## Debugging
 
@@ -340,21 +352,21 @@ KOs-System/
 ├── CMakeLists.txt           Top-level CMake entry point
 ├── docker/                  Dockerfile and QEMU entrypoint
 ├── disk/                    Sources for the FAT32 image template (/bin, /etc, /home, /usr/share)
-├── tools/                   Host scripts: audio checks in QEMU, WAV maker, Faro's art, world map (tools/README.md)
+├── tools/                   Host scripts: QEMU tests (audio, VFAT, context menus, IDE projects, Ring 3), WAV/Ogg makers, Faro's art (tools/README.md)
 ├── docs/media/              Logo and screenshots
 └── kernel/
     ├── arch/x86/            Boot files, GDT, interrupts, PIC, RTC, SMP (local APIC, AP start-up)
     ├── application/         Userland programs built as /bin/*.elf (including kcc and ide)
     ├── docs/                Design notes (processes, SMP, kcc, graphics, 3D, networking...)
     ├── cmake/               Build definition (targets, apps, ISO, QEMU)
-    ├── include/             Kernel headers (kos/gfx.h, kos/gfx3d.h and kos/audio.h: the APIs for programs)
+    ├── include/             Kernel headers (kos/gfx.h, gfx3d.h, gpu.h, audio.h, context_menu.h: the APIs for programs)
     ├── libgfx3d/            CPU 3D renderer, linked into programs (and into the kernel for kcc programs)
-    ├── tests/               Host tests: 3D renderer, audio service, HD Audio driver, WAV parser, Faro
+    ├── tests/               Host tests: 3D renderer, virtio-gpu, audio service, HD Audio driver, WAV/Ogg, kcc projects, Faro
     └── src/
         ├── audio/           Audio service: streams, mixer, volume, rate conversion
         ├── console/         TTY, logger, shells
         ├── drivers/         Keyboard, mouse, ATA, GPU, HD Audio, network, USB, VGA
-        ├── fs/              FAT16 / FAT32
+        ├── fs/              FAT16 / FAT32 with VFAT long names
         ├── graphics/        Framebuffer, compositor, terminal
         ├── memory/          PMM, paging and per-program address spaces, heap
         ├── net/             Ethernet, ARP, IPv4, ICMP, UDP, DNS
@@ -385,8 +397,12 @@ KOs-System/
 - [x] WAV playback from the disk (`playwav`), sound in Docker through the host's PulseAudio
 - [x] Ogg Vorbis playback (`playogg`)
 - [x] Music Player window, and mouse events for program windows
+- [x] VFAT long file names in the filesystem, shells, file browser and kcc
+- [x] virtio-gpu with VirGL: 3D drawn by the host's GPU, also in Docker, and the desktop composed by the GPU
+- [x] Right-click context menus, file actions in the file browser
+- [x] Projects in the IDE (`.kcc` manifests, project tree, New Project wizard)
 - [ ] Sound on real hardware (#40); blocked until a machine is available, see [what stops it](kernel/docs/audio_hda.md#real-hardware-39-40)
-- [ ] User mode (ring 3) and memory protection between kernel and programs
+- [ ] User mode (ring 3) and memory protection between kernel and programs: contract, user page directories and per-CPU TSS done; running programs in Ring 3 next
 - [ ] Complete e1000 TX/RX and a TCP stack
 - [ ] Full USB stack
 
