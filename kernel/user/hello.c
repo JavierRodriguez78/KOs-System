@@ -1,4 +1,5 @@
 #include <kos/user_net.h>
+#include <kos/user_system.h>
 #include <kos/user_syscall.h>
 
 static volatile uint32_t demo_revision = 1; // keep a separate writable PT_LOAD
@@ -291,6 +292,97 @@ static int ls(int argc, char** argv) {
     return n < 0 || closed < 0 ? file_problem("ls", path, n < 0 ? n : closed) : 0;
 }
 
+static int32_t snapshot(uint32_t selector, void* dst, uint32_t size) {
+    for (unsigned attempt = 0; attempt < 64; ++attempt) {
+        const int32_t status = kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, selector),
+                                                 (uint32_t)dst, size, 0);
+        if (status != KOS_SC_E_AGAIN) return status;
+        kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, KOS_SC_YIELD), 0, 0, 0);
+    }
+    return KOS_SC_E_AGAIN;
+}
+
+static int emit_padded(uint32_t value, uint32_t digits) {
+    char text[5];
+    text[digits] = 0;
+    for (uint32_t i = digits; i > 0; value /= 10u) text[--i] = '0' + value % 10u;
+    return emit(text);
+}
+
+static int date_token(char token, const kos_user_rtc_info_t* t) {
+    switch (token) {
+        case 'Y': return emit_padded(t->year, 4);
+        case 'm': return emit_padded(t->month, 2);
+        case 'd': return emit_padded(t->day, 2);
+        case 'H': return emit_padded(t->hour, 2);
+        case 'M': return emit_padded(t->minute, 2);
+        case 'S': return emit_padded(t->second, 2);
+        case 'F': return date_token('Y', t) && emit("-") && date_token('m', t) &&
+                         emit("-") && date_token('d', t);
+        case 'T': return date_token('H', t) && emit(":") && date_token('M', t) &&
+                         emit(":") && date_token('S', t);
+        case '%': return emit("%");
+        default: {
+            const char literal[] = {'%', token, 0};
+            return emit(literal);
+        }
+    }
+}
+
+static int date_command(int argc, char** argv) {
+    const char* format = "%F %T";
+    for (int i = 1; i < argc; ++i) {
+        if (eq(argv[i], "-h") || eq(argv[i], "--help"))
+            return emit("Usage: date [-u] [+FORMAT]\n"
+                        "Formats: %Y %m %d %H %M %S %F %T %%\n"
+                        "-u is accepted; KOs displays RTC time without timezone conversion.\n") ? 0 : 1;
+        if (eq(argv[i], "-u")) continue;
+        if (argv[i][0] == '+' && i + 1 == argc) { format = argv[i] + 1; break; }
+        emit("date: unsupported option; try date --help\n");
+        return 1;
+    }
+    kos_user_rtc_info_t time;
+    if (snapshot(KOS_SC_RTC_INFO, &time, sizeof(time)) != KOS_SC_OK ||
+        time.size != sizeof(time)) { emit("date: clock unavailable\n"); return 1; }
+    for (uint32_t i = 0; format[i]; ++i) {
+        if (format[i] == '%' && format[i+1]) {
+            if (!date_token(format[++i], &time)) return 1;
+        } else {
+            const char literal[] = {format[i], 0};
+            if (!emit(literal)) return 1;
+        }
+    }
+    return emit("\n") ? 0 : 1;
+}
+
+static int free_command(int argc, char** argv) {
+    if (argc != 1) {
+        if (argc == 2 && (eq(argv[1], "-h") || eq(argv[1], "--help")))
+            return emit("Usage: free\n"
+                        "Shows physical memory and kernel heap totals without addresses.\n") ? 0 : 1;
+        emit("free: unsupported option; try free --help\n");
+        return 1;
+    }
+    kos_user_memory_info_t mem;
+    if (snapshot(KOS_SC_MEMORY_INFO, &mem, sizeof(mem)) != KOS_SC_OK ||
+        mem.size != sizeof(mem) || mem.page_bytes != 4096 ||
+        mem.free_frames > mem.total_frames || mem.heap_used > mem.heap_bytes) {
+        emit("free: memory information unavailable\n");
+        return 1;
+    }
+    const uint32_t used = mem.total_frames - mem.free_frames;
+    // Convert page counts at KiB granularity (fits uint32_t on i386,
+    // including the 4 GiB limit). No 32-bit multiplication by 4096.
+    return emit("Physical memory (KiB):\nMem: ") && emit_size(mem.total_frames * 4u) &&
+           emit(" total, ") && emit_size(used * 4u) && emit(" used, ") &&
+           emit_size(mem.free_frames * 4u) && emit(" free\n") &&
+           emit("Physical frames: ") && emit_size(mem.total_frames) &&
+           emit(" total, ") && emit_size(used) && emit(" used, ") &&
+           emit_size(mem.free_frames) && emit(" free (4 KiB each)\n") &&
+           emit("Kernel heap (bytes):\nHeap: ") && emit_size(mem.heap_bytes) &&
+           emit(" mapped, ") && emit_size(mem.heap_used) && emit(" used\n") ? 0 : 1;
+}
+
 static int mkdir_command(int argc, char** argv) {
     static const char usage[] = "Usage: mkdir [-p] [--] <directory> [directory...]\n";
     int i = 1, failed = 0;
@@ -417,6 +509,8 @@ int main(int argc, char** argv) {
     uint16_t cs;
     __asm__ volatile ("movw %%cs, %0" : "=r"(cs));
     if ((cs & 3) != 3 || demo_revision != 1) return 1;
+    if (argc > 0 && eq(argv[0], "date")) return date_command(argc, argv);
+    if (argc > 0 && eq(argv[0], "free")) return free_command(argc, argv);
     if (argc > 0 && eq(argv[0], "echo")) return echo(argc, argv);
     if (argc > 0 && eq(argv[0], "pwd")) return pwd(argc, argv);
     if (argc > 0 && eq(argv[0], "cat")) return cat(argc, argv);

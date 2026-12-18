@@ -22,6 +22,8 @@ namespace kos {
 
                 // Currently live allocated bytes (payload only).
                 static uint32_t Used();
+                // Non-blocking, paired totals. Does not expose virtual addresses.
+                static bool TrySnapshot(uint32_t& bytes, uint32_t& used);
 
                 // Current mapped heap extent (debugging / compatibility)
                 static virt_addr_t Brk();

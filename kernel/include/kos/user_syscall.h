@@ -55,6 +55,10 @@
 #define KOS_SC_MAX_WRITE        128
 #define KOS_SC_ABI_INFO_SIZE    16
 
+/* Read-only system snapshots. Fixed layouts in user_system.h. */
+#define KOS_SC_RTC_INFO         27
+#define KOS_SC_MEMORY_INFO      28
+
 #define KOS_SC_OK                0
 #define KOS_SC_E_CONTEXT        (-1)
 #define KOS_SC_E_HANDLE         (-9)

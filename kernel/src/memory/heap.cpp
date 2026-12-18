@@ -234,5 +234,18 @@ void Heap::Free(void* ptr) {
 
 uint32_t Heap::Used() { return g_heapUsed; }
 
+bool Heap::TrySnapshot(uint32_t& bytes, uint32_t& used) {
+    uint32_t flags;
+    asm volatile("pushfl; popl %0; cli" : "=r"(flags) :: "memory");
+    const bool locked = __sync_lock_test_and_set(&g_heapLock, 1u) == 0u;
+    if (locked) {
+        bytes = g_heapEnd >= g_heapBase ? g_heapEnd - g_heapBase : 0u;
+        used = g_heapUsed;
+        __sync_lock_release(&g_heapLock);
+    }
+    if (flags & 0x200u) asm volatile("sti" ::: "memory");
+    return locked;
+}
+
 virt_addr_t Heap::Brk() { return g_heapBase + g_heapUsed; }
 virt_addr_t Heap::End() { return g_heapEnd; }

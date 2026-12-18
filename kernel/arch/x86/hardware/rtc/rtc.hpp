@@ -32,6 +32,8 @@ namespace kos {
                     public:
                         // Read current date/time from CMOS RTC into out parameter
                         static void Read(DateTime& out);
+                        // Bounded, synchronized snapshot for use in syscall context.
+                        static bool TryRead(DateTime& out);
                     };
 
                 } // namespace rtc

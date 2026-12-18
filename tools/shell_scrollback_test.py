@@ -24,13 +24,14 @@ GLYPHS = [
 ]
 
 
-def glyph_run_origin(frame, char):
+def glyph_text_origin(frame, content):
     width, height, rgb = frame
-    glyph = GLYPHS[ord(char) - 32]
-    patterns = [b"".join(FG if bits & (1 << bit) else BG for bit in range(8)) * 18
-                for bits in glyph]
-    start = max(range(8), key=lambda r: len(set(patterns[r])) if glyph[r] else -1)
-    if not glyph[start]:
+    glyphs = [GLYPHS[ord(char) - 32] for char in content]
+    patterns = [b"".join(FG if glyph[row] & (1 << bit) else BG
+                         for glyph in glyphs for bit in range(8))
+                for row in range(8)]
+    start = max(range(8), key=lambda r: patterns[r].count(FG))
+    if FG not in patterns[start]:
         return False
     stride = width * 3
     offset = rgb.find(patterns[start])
@@ -44,14 +45,25 @@ def glyph_run_origin(frame, char):
     return None
 
 
-def run(iso, seed, graphical, temp):
+def glyph_run_origin(frame, char):
+    return glyph_text_origin(frame, char * 18)
+
+
+def run(iso, seed, graphical, temp, clock=False):
     disk, serial, qmp, dump = (temp / n for n in ("scratch.img", "serial.log", "qmp.sock", "screen"))
     shutil.copyfile(seed, disk)
     output = temp / "scroll.txt"
     output.write_text(("A" * 36 + "\n") * 45 + ("Q" * 36 + "\n") * 240
                       + ("Y" * 36 + "\n") * 22 + ("Z" * 36 + "\n") * 22 + "X" * 36 + "\n")
     subprocess.run(["mcopy", "-i", str(disk), str(output), "::/home/examples/scroll.txt"], check=True)
-    if graphical:
+    if clock:
+        path = "::/usr/share/desktop/CLOCK.DES"
+        installed = subprocess.check_output(["mtype", "-i", str(disk), path])
+        assert b"Exec=/bin/date.elf" in installed and b"X-KOS-Autostart=false" in installed
+        desktop = temp / "clock.desktop"
+        desktop.write_bytes(installed.replace(b"X-KOS-Autostart=false", b"X-KOS-Autostart=true"))
+        subprocess.run(["mcopy", "-o", "-i", str(disk), str(desktop), path], check=True)
+    elif graphical:
         desktop = temp / "scroll.des"
         desktop.write_text("[Desktop Entry]\nName=Scrollback test\nExec=builtin:terminal\nX-KOS-Autostart=true\n")
         subprocess.run(["mcopy", "-i", str(disk), str(desktop), "::/USR/SHARE/DESKTOP/"], check=True)
@@ -64,7 +76,7 @@ def run(iso, seed, graphical, temp):
         "-boot", "d", "-cdrom", str(iso), "-drive", f"file={disk},format=raw,if=ide,snapshot=on",
         "-display", "none", "-nic", "none", "-monitor", "none",
         "-serial", f"file:{serial}", "-qmp", f"unix:{qmp},server=on,wait=off",
-    ]) as vm:
+    ] + (["-rtc", "base=2024-02-29T13:14:00,clock=vm"] if clock else [])) as vm:
         try:
             wait(qmp.exists, "QMP socket")
             with socket.socket(socket.AF_UNIX) as sock:
@@ -123,6 +135,14 @@ def run(iso, seed, graphical, temp):
                         key("ret")
                         time.sleep(0.35)
                     wait(lambda: "Execution mode: PROTECTED" in log(), "protected boot")
+                    if clock:
+                        # The window's left border clips the first pixel column.
+                        wait(lambda: glyph_text_origin(shot(), "024-02-29 13:"), "protected Clock menu output", 18)
+                        assert "protected mode: external launcher refused" not in log()
+                        q("quit")
+                        vm.wait(timeout=8)
+                        print("Desktop Clock: PASS (installed launcher displays RTC date in protected mode)")
+                        return
                     type_text("cat /home/examples/scroll.txt")
                     key("ret")
                     wait(lambda: see("X"), "latest output visible")
@@ -225,9 +245,10 @@ def run(iso, seed, graphical, temp):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
-        raise SystemExit("usage: shell_scrollback_test.py <iso> <seed>")
-    iso, seed = [Path(p).resolve(strict=True) for p in sys.argv[1:]]
-    for graphical in (False, True):
+    if len(sys.argv) not in (3, 4) or (len(sys.argv) == 4 and sys.argv[3] != "--clock"):
+        raise SystemExit("usage: shell_scrollback_test.py <iso> <seed> [--clock]")
+    iso, seed = [Path(p).resolve(strict=True) for p in sys.argv[1:3]]
+    clock = len(sys.argv) == 4
+    for graphical in ((True,) if clock else (False, True)):
         with tempfile.TemporaryDirectory(prefix="kos-scrollback-") as work:
-            run(iso, seed, graphical, Path(work))
+            run(iso, seed, graphical, Path(work), clock=clock)
