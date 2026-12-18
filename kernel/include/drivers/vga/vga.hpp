@@ -45,6 +45,8 @@ namespace kos{
                      * @details Fills the framebuffer with spaces and the current colour.
                      */
                     void Clear();
+                    void ScrollBack(bool older);
+                    void FollowOutput();
 
                     /**
                     * @brief Writes a character at the current position.

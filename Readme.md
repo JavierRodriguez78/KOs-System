@@ -246,6 +246,22 @@ The GRUB menu offers three entries: **graphic mode** (default), **graphic mode (
 
 ## Using KOs
 
+### Reviewing shell output
+
+Press **Page Up** or **Page Down** at the shell prompt to move through
+earlier output. Typing again returns you to the live prompt. These keys
+review terminal output, not previous commands. A running terminal
+application still receives its own page keys. In a graphical shell,
+move the pointer near the right edge to reveal the scrollbar. Drag
+the thumb or click the track to move through history. The bar hides
+when you move away, unless you are still dragging it.
+
+The text console keeps up to 256 additional rows; graphical terminals
+keep up to seven previous screens each. Output that arrives during
+review does not jump to the prompt, although old rows are evicted as
+buffers fill. Clearing the terminal also clears its output history.
+
+
 ### Accounts
 
 | User | Password | Notes |

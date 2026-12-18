@@ -52,6 +52,7 @@ struct Term {
     Cell* buffer;
     uint32_t cols, rows;
     uint32_t capacityRows;   // stored rows (scrollback)
+    uint32_t firstRow;       // oldest physical row in the ring
     uint32_t cursorCol, cursorRow;
     uint8_t fg, bg;
     uint32_t scrollOffset;   // rows scrolled back from the cursor-following view
@@ -61,6 +62,12 @@ Term g_terms[Terminal::kMaxTerminals];
 volatile uint32_t g_version = 0;
 bool g_tallFont = true;
 int32_t g_override = Terminal::kNone;   // Target scope
+
+constexpr uint32_t kScrollbarTrack = 0xFF1F2A38u;
+constexpr uint32_t kScrollbarThumb = 0xFF9BAFC7u;
+constexpr uint32_t kScrollbarDragging = 0xFFCBDEEFu;
+uint32_t g_scroll_hover = 0, g_scroll_drag = 0;
+int g_scroll_grip = 0;
 
 // Output owner of each thread (a shell and the commands it starts).
 struct Binding { uint32_t tid; int32_t term; bool dead; };
@@ -86,39 +93,42 @@ uint32_t current_tid() {
     return cur ? cur->task_id : 0;
 }
 
+Cell* row_at(const Term& t, uint32_t logical) {
+    return &t.buffer[((t.firstRow + logical) % t.capacityRows) * t.cols];
+}
+
 void clear_term(Term& t) {
     const uint32_t count = t.cols * t.capacityRows;
     for (uint32_t i = 0; i < count; ++i) { t.buffer[i].ch = ' '; t.buffer[i].fg = t.fg; t.buffer[i].bg = t.bg; }
-    t.cursorCol = 0; t.cursorRow = 0; t.scrollOffset = 0;
+    t.firstRow = t.cursorCol = t.cursorRow = t.scrollOffset = 0;
 }
 
-void scroll_if_needed(Term& t) {
-    if (t.cursorRow < t.capacityRows) return;
-    // Keep appending on the last row: shift everything up one row.
-    t.cursorRow = t.capacityRows - 1;
-    for (uint32_t r = 1; r < t.capacityRows; ++r) {
-        Cell* dst = &t.buffer[(r - 1) * t.cols];
-        Cell* src = &t.buffer[r * t.cols];
-        for (uint32_t c = 0; c < t.cols; ++c) dst[c] = src[c];
+void advance_row(Term& t) {
+    if (++t.cursorRow >= t.capacityRows) {
+        t.cursorRow = t.capacityRows - 1;
+        t.firstRow = (t.firstRow + 1) % t.capacityRows;
+        Cell* last = row_at(t, t.cursorRow);
+        for (uint32_t c = 0; c < t.cols; ++c) last[c] = {' ', t.fg, t.bg};
     }
-    Cell* last = &t.buffer[(t.capacityRows - 1) * t.cols];
-    for (uint32_t c = 0; c < t.cols; ++c) { last[c].ch = ' '; last[c].fg = t.fg; last[c].bg = t.bg; }
+    // While browsing, keep the visible rows anchored until newer output
+    // actually evicts them. A zero offset tracks the live cursor.
+    if (t.scrollOffset && t.scrollOffset < t.capacityRows) ++t.scrollOffset;
 }
 
 void put_char(Term& t, int8_t ch) {
-    t.scrollOffset = 0; // new output snaps the view back to the cursor
-    if (ch == '\n') { t.cursorCol = 0; ++t.cursorRow; scroll_if_needed(t); return; }
+    if (ch == '\n') { t.cursorCol = 0; advance_row(t); return; }
     if (ch == '\r') { t.cursorCol = 0; return; }
     if (ch == '\t') { for (int i = 0; i < 4; ++i) put_char(t, ' '); return; }
     if (ch == '\b') { if (t.cursorCol > 0) --t.cursorCol; return; }
-    if (t.cursorRow >= t.capacityRows) scroll_if_needed(t);
-    const uint32_t idx = t.cursorRow * t.cols + t.cursorCol;
-    if (idx < t.cols * t.capacityRows) {
-        t.buffer[idx].ch = (char)ch; t.buffer[idx].fg = t.fg; t.buffer[idx].bg = t.bg;
-    }
-    ++t.cursorCol;
-    if (t.cursorCol >= t.cols) { t.cursorCol = 0; ++t.cursorRow; }
-    scroll_if_needed(t);
+    if (t.cursorCol >= t.cols) { t.cursorCol = 0; advance_row(t); }
+    row_at(t, t.cursorRow)[t.cursorCol++] = {(char)ch, t.fg, t.bg};
+    if (t.cursorCol >= t.cols) { t.cursorCol = 0; advance_row(t); }
+}
+
+uint32_t visible_rows(const Term& t, const kos::gfx::WindowDesc& desc) {
+    const uint32_t height = desc.h > 18 ? desc.h - 18 : 0;
+    const uint32_t rows = height / (g_tallFont ? 16u : 8u);
+    return rows < t.rows ? rows : t.rows;
 }
 
 } // namespace
@@ -379,9 +389,90 @@ void Terminal::Screen(const uint16_t* cells, uint32_t cols, uint32_t rows) {
             d.fg = (uint8_t)((v >> 8) & 0x0F);
             d.bg = (uint8_t)((v >> 12) & 0x0F);
         }
-    t->scrollOffset = 0;
+    t->firstRow = t->scrollOffset = 0;
     t->cursorRow = 0;
     t->cursorCol = t->cols;      // off screen: no cursor block
+}
+
+namespace {
+struct Scrollbar {
+    int x, y, height, thumb, offset;
+    uint32_t history;
+    static constexpr int width = 6;
+    bool Near(int mx, int my) const {
+        return mx >= x - 10 && mx < x + width + 5 && my >= y && my < y + height;
+    }
+};
+
+bool scrollbar(const Term& t, const kos::gfx::WindowDesc& desc, Scrollbar& out) {
+    constexpr uint32_t title = kos::ui::TitleBarHeight();
+    const auto rows = visible_rows(t, desc);
+    const auto total = t.cursorRow + 1u;
+    if (!rows || total <= rows || desc.w < 36 || desc.h < title + 30) return false;
+    const int height = static_cast<int>(desc.h - title - 12);
+    int thumb = static_cast<int>(static_cast<uint64_t>(height) * rows / total);
+    if (thumb < 18) thumb = 18;
+    if (thumb >= height) thumb = height - 1;
+    const auto history = total - rows;
+    const auto back = t.scrollOffset < history ? t.scrollOffset : history;
+    const int offset = static_cast<int>(static_cast<uint64_t>(height - thumb) * (history - back) / history);
+    // Keep the track just inside the window's resize gutter.
+    out = {static_cast<int>(desc.x + desc.w) - 16, static_cast<int>(desc.y + title) + 6,
+           height, thumb, offset, history};
+    return true;
+}
+
+void paint_scrollbar(const Term& t, const kos::gfx::WindowDesc& desc) {
+    if (g_scroll_hover != t.windowId && g_scroll_drag != t.windowId) return;
+    Scrollbar s{};
+    if (!scrollbar(t, desc, s)) return;
+    Compositor::FillRect(s.x, s.y, Scrollbar::width, s.height, kScrollbarTrack);
+    Compositor::FillRect(s.x, s.y + s.offset, Scrollbar::width, s.thumb,
+                         g_scroll_drag == t.windowId ? kScrollbarDragging : kScrollbarThumb);
+}
+
+void drag_scrollbar(Term& t, const Scrollbar& s, int y) {
+    const int travel = s.height - s.thumb;
+    int pos = y - s.y - g_scroll_grip;
+    if (pos < 0) pos = 0;
+    if (pos > travel) pos = travel;
+    const uint32_t top = static_cast<uint32_t>(
+        (static_cast<uint64_t>(pos) * s.history + travel / 2) / travel);
+    const uint32_t back = s.history - top;
+    if (t.scrollOffset != back) {
+        t.scrollOffset = back;
+        ++g_version;
+    }
+}
+} // namespace
+
+bool Terminal::ScrollbarCaptured() { return g_scroll_drag != 0; }
+
+bool Terminal::UpdateScrollbar(uint32_t hoverWindow, int x, int y, bool left, bool pressed) {
+    IrqOff guard;
+    const uint32_t old_hover = g_scroll_hover, old_drag = g_scroll_drag;
+    Scrollbar s{};
+    kos::gfx::WindowDesc d{};
+    Term* hover = get(ForWindow(hoverWindow));
+    const bool near = hover && kos::ui::GetWindowDesc(hoverWindow, d) && scrollbar(*hover, d, s) && s.Near(x, y);
+    g_scroll_hover = near ? hoverWindow : 0;
+    if (old_drag) {
+        auto* drag = get(ForWindow(old_drag));
+        if (drag && kos::ui::GetWindowState(old_drag) != kos::ui::WindowState::Minimized &&
+            kos::ui::GetWindowDesc(old_drag, d) && scrollbar(*drag, d, s)) {
+            drag_scrollbar(*drag, s, y);
+        }
+        if (!left) g_scroll_drag = 0;
+    } else if (near && pressed) {
+        g_scroll_drag = hoverWindow;
+        const int grip = y - s.y - s.offset;
+        g_scroll_grip = grip >= 0 && grip < s.thumb ? grip : s.thumb / 2;
+        kos::ui::BringToFront(hoverWindow);
+        kos::ui::SetFocusedWindow(hoverWindow);
+        if (grip < 0 || grip >= s.thumb) drag_scrollbar(*hover, s, y);
+    }
+    if (old_hover != g_scroll_hover || old_drag != g_scroll_drag) ++g_version;
+    return old_drag || g_scroll_drag;
 }
 
 void Terminal::Render() { RenderWindow(GetWindowId()); }
@@ -398,20 +489,18 @@ void Terminal::RenderWindow(uint32_t winId) {
     uint32_t clientH = (desc.h > 18) ? (desc.h - 18) : 0;
     if (clientH == 0) return;
     const uint32_t cw = 8; const uint32_t ch = g_tallFont ? 16u : 8u;
-    uint32_t maxRows = clientH / ch;
-    uint32_t maxCols = clientW / cw;
-    if (maxRows == 0 || maxCols == 0) return;
-    uint32_t visibleRows = (t.rows < maxRows ? t.rows : maxRows);
-    if (visibleRows > t.capacityRows) visibleRows = t.capacityRows;
+    const uint32_t visibleRows = visible_rows(t, desc);
+    const uint32_t maxCols = clientW / cw;
+    if (!visibleRows || !maxCols) return;
     // Follow the cursor; scrollOffset is how many rows the user scrolled back.
     uint32_t followStart = (t.cursorRow + 1 > visibleRows) ? (t.cursorRow + 1 - visibleRows) : 0;
     uint32_t back = (t.scrollOffset < followStart) ? t.scrollOffset : followStart;
     uint32_t startRow = followStart - back;
     uint32_t cols = (t.cols < maxCols ? t.cols : maxCols);
     for (uint32_t r = 0; r < visibleRows; ++r) {
-        uint32_t bufferRow = startRow + r;
+        const auto* row = row_at(t, startRow + r);
         for (uint32_t c = 0; c < cols; ++c) {
-            const Cell& cell = t.buffer[bufferRow * t.cols + c];
+            const Cell& cell = row[c];
             uint32_t fgRGB = vgaColorToRGB(cell.fg);
             uint32_t bgRGB = vgaColorToRGB(cell.bg);
             char chv = cell.ch;
@@ -433,9 +522,9 @@ void Terminal::RenderWindow(uint32_t winId) {
             }
         }
     }
-    // Cursor: inverse block, only in the focused terminal
-    if (kos::ui::GetFocusedWindow() != winId) return;
-    if (t.cursorRow >= startRow && t.cursorRow < startRow + visibleRows && t.cursorCol < cols) {
+    // Cursor: inverse block, only at the live prompt in the focused terminal.
+    if (!back && t.cursorCol < t.cols && kos::ui::GetFocusedWindow() == winId &&
+        t.cursorRow >= startRow && t.cursorRow < startRow + visibleRows && t.cursorCol < cols) {
         uint32_t gx = clientX + t.cursorCol * cw;
         uint32_t gy = clientY + (t.cursorRow - startRow) * ch;
         uint32_t fg = vgaColorToRGB(t.bg);
@@ -448,24 +537,43 @@ void Terminal::RenderWindow(uint32_t winId) {
             kos::gfx::Compositor::DrawGlyph8x8(gx, gy, space, fg, bg);
         }
     }
+    paint_scrollbar(t, desc);
+}
+
+namespace {
+void scroll_page(Term& t, bool older) {
+    kos::gfx::WindowDesc desc{};
+    if (!kos::ui::GetWindowDesc(t.windowId, desc)) return;
+    const auto rows = visible_rows(t, desc);
+    if (!rows) return;
+    const auto page = rows > 1 ? rows - 1 : 1;
+    const auto maxBack = t.cursorRow + 1 > rows ? t.cursorRow + 1 - rows : 0;
+    const auto back = t.scrollOffset < maxBack ? t.scrollOffset : maxBack;
+    const auto top = back + page < maxBack ? back + page : maxBack;
+    const auto next = older ? top : (back > page ? back - page : 0);
+    if (t.scrollOffset != next) {
+        t.scrollOffset = next;
+        ++g_version;
+    }
+}
 }
 
 void Terminal::ScrollPageUp(uint32_t winId) {
     IrqOff g;
-    ++g_version;
-    Term* t = get(winId ? ForWindow(winId) : Current());
-    if (!t) return;
-    uint32_t maxBack = (t->cursorRow + 1 > t->rows) ? (t->cursorRow + 1 - t->rows) : 0;
-    t->scrollOffset += t->rows;
-    if (t->scrollOffset > maxBack) t->scrollOffset = maxBack;
+    if (auto* t = get(winId ? ForWindow(winId) : Current())) scroll_page(*t, true);
 }
 
 void Terminal::ScrollPageDown(uint32_t winId) {
     IrqOff g;
-    ++g_version;
-    Term* t = get(winId ? ForWindow(winId) : Current());
-    if (!t) return;
-    t->scrollOffset = (t->scrollOffset > t->rows) ? (t->scrollOffset - t->rows) : 0;
+    if (auto* t = get(winId ? ForWindow(winId) : Current())) scroll_page(*t, false);
+}
+
+void Terminal::FollowOutput(uint32_t winId) {
+    IrqOff g;
+    if (auto* t = get(winId ? ForWindow(winId) : Current()); t && t->scrollOffset) {
+        t->scrollOffset = 0;
+        ++g_version;
+    }
 }
 
 }} // namespace

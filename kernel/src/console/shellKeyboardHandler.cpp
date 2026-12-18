@@ -45,6 +45,7 @@ void ShellKeyboardHandler::OnKeyDown(int8_t c){
             if (!sh || !sh->IsRunningCommand()) {
                 if (c == (int8_t)0xF1) { kos::gfx::Terminal::ScrollPageUp(focused); return; }   // PageUp
                 if (c == (int8_t)0xF2) { kos::gfx::Terminal::ScrollPageDown(focused); return; } // PageDown
+                kos::gfx::Terminal::FollowOutput(focused);
             }
             // Each terminal has its own queue: programs in other terminals
             // never see these keys.
@@ -72,6 +73,14 @@ void ShellKeyboardHandler::OnKeyDown(int8_t c){
     if (!graphics && kos::process::g_scheduler &&
         kos::process::g_scheduler->RouteUserKey(-1, 0, uint8_t(c))) return;
 #endif
+    if (!graphics && kos::g_shell && kos::g_shell->CanScrollOutput()) {
+        if (c == (int8_t)0xF1 || c == (int8_t)0xF2) {
+            TTY::ScrollText(c == (int8_t)0xF1);
+            return;
+        }
+        // Editing resumes at the live prompt; the history being read is not edited.
+        TTY::FollowTextOutput();
+    }
     sys_offer_key(c);
     bool consumed = graphics ? false : kos::sys::TryDeliverKey(c);
     if (consumed) return;

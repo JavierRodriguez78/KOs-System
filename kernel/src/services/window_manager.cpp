@@ -642,6 +642,7 @@ static void DispatchQueuedInputEvents() {
         const bool pointer = ev.type == kos::input::EventType::MouseMove ||
             ev.type == kos::input::EventType::MousePress || ev.type == kos::input::EventType::MouseRelease;
         if (pointer) {
+            if (kos::gfx::Terminal::ScrollbarCaptured()) continue;
             bool onTitle = false;
             uint32_t hitWindow = 0;
             const auto bar_y = (int)kos::gfx::GetInfo().height - (int)kTaskbarHeight;
@@ -1376,6 +1377,19 @@ void WindowManager::Tick() {
     // clicks so a consumed click cannot also activate something underneath.
     DispatchQueuedInputEvents();
     if (!left) s_context_left = false;
+    uint32_t scrollbarWindow = 0;
+    const bool terminalPointer = !s_login_active && !s_context_mouse_tick &&
+        !kos::ui::appgfx::MouseCapture() &&
+        (!s_taskbar_enabled || my < static_cast<int>(kos::gfx::GetInfo().height) - static_cast<int>(kTaskbarHeight));
+    if (terminalPointer) {
+        kos::ui::HitRegion region{};
+        uint32_t hit = 0;
+        if (kos::ui::HitTestDetailed(mx, my, hit, region) && region == kos::ui::HitRegion::Client)
+            scrollbarWindow = hit;
+    }
+    const bool scrollbarGesture = kos::gfx::Terminal::UpdateScrollbar(
+        scrollbarWindow, mx, my, left, scrollbarWindow && left && !s_prev_left);
+
     // Blocking login mode: no desktop interaction until auth succeeds.
     if (s_login_active) {
         // Re-assert only when needed: BringToFront marks the window dirty,
@@ -1394,7 +1408,7 @@ void WindowManager::Tick() {
         } else if (la == kos::ui::LoginAction::Shutdown) {
             TaskbarShutdownSystem();
         }
-    } else if (!s_context_mouse_tick) {
+    } else if (!s_context_mouse_tick && !scrollbarGesture) {
         // Taskbar gets first dibs on clicks; otherwise defer to UI interactions.
         // Only react on the press edge: acting while the button is held would
         // toggle restore/minimize every frame. A press that started on the

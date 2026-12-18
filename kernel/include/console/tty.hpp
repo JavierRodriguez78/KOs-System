@@ -15,6 +15,8 @@ namespace kos {
                 TTY() = default;
                 ~TTY() = default;
                 static void Clear();
+                static void ScrollText(bool older);
+                static void FollowTextOutput();
                 static void Write(const int8_t* s);
                 // Send all output into buf instead of the screen until EndCapture,
                 // which returns the captured length (buf is kept NUL-terminated).
