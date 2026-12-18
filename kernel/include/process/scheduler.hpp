@@ -207,6 +207,9 @@ namespace kos {
             bool IsSchedulingEnabled() const { return scheduling_enabled; }
             uint32_t GetCurrentTick() const { return current_tick; }
 
+            // Tasks waiting in the ready queues, the CPUs' idle threads not
+            // counted (CPU telemetry)
+            uint32_t CountReadyTasks();
             // Public accessor for ready queues
             Thread* GetReadyQueue(int prio) const { return ready_queues[prio]; }
             Thread* GetReadyQueueTail(int prio) const { return ready_queue_tails[prio]; }    

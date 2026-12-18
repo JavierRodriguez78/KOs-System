@@ -81,6 +81,9 @@ namespace kos {
             bool reclaim_storage = false;  // owned user TCB, not legacy delete
             void* user_file_table = nullptr; // Ring 3 only, reclaimed off-stack
             uint32_t wait_user_child = 0;    // parent sleeping for this child
+            // Background work: what a background CPU quota may limit (#77).
+            // Set only by the kernel before the task first runs (cpuload).
+            bool background = false;
             
             // Constructors
             Thread();

@@ -1,3 +1,4 @@
+#include <process/cpu_telemetry.hpp>
 #ifdef KOS_RING3_MEDIA_TEST
 #include "ring3_media_probe.hpp"
 #endif
@@ -279,6 +280,8 @@ extern "C" void kernelMain(const void* multiboot_structure, uint32_t multiboot_m
     kos::services::NetworkManagerService::StartWorker();
     // The audio service for programs (<kos/audio.h>)
     kos::audio::StartService();
+    // CPU and desktop telemetry, one sample a second (#80, cpustat)
+    kos::process::telemetry::Start();
 #ifdef KOS_RING3_MEDIA_TEST
     StartRing3MediaProbe();
 #endif

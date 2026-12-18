@@ -403,6 +403,14 @@ set(HDA_TEST_FLAGS -std=c++17 -O1 -g -Wall -Wextra -Werror
 set(AUDIO_TEST_FLAGS -std=c++17 -O1 -g -Wall -Wextra -Werror
     -fsanitize=address,undefined -fno-sanitize-recover=all
     -DLIBC__STDINT_H -include stdint.h -I${KOS_INCLUDE_DIR})
+# Host tests of the CPU telemetry's samples (#80): windows, percentiles, wrap
+add_custom_target(telemetry_tests
+    COMMAND c++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all
+            -DKOS_TELEMETRY_HOST -I${KOS_INCLUDE_DIR} ${KOS_ROOT_DIR}/tests/telemetry/test_cpu_telemetry.cpp
+            ${KOS_SRC_DIR}/process/cpu_telemetry_stats.cpp -o ${CMAKE_BINARY_DIR}/telemetry_test
+    COMMAND ${CMAKE_BINARY_DIR}/telemetry_test
+    COMMENT "Building and running the CPU telemetry host tests"
+    VERBATIM)
 add_custom_target(audio_tests
     COMMAND c++ ${AUDIO_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/audio/test_audio_service.cpp
             ${KOS_ROOT_DIR}/src/audio/audio_service.cpp -o ${CMAKE_BINARY_DIR}/audio_test_service
@@ -1020,6 +1028,11 @@ endif()
 # check of who drew (kernel/docs/virtio_gpu.md#host-gpu-or-host-cpu)
 add_custom_target(gpu-profile
     COMMAND python3 "${KOS_ROOT_DIR}/../tools/gpu_profile.py" "${ISO_OUT}" "${KOS_SEED}"
+    DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+
+# CPU telemetry in QEMU: rest against a background load (kernel/docs/cpu_telemetry.md)
+add_custom_target(cpu-telemetry-test
+    COMMAND python3 "${KOS_ROOT_DIR}/../tools/cpu_telemetry_test.py" "${ISO_OUT}" "${KOS_SEED}"
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 
 add_custom_target(text-ide-project-test

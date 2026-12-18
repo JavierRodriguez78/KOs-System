@@ -1,3 +1,5 @@
+#include <process/cpu_telemetry.hpp>
+#include <lib/serial.hpp>
 #include <kernel/boot_options.hpp>
 #include <lib/sysapi.hpp>
 #include <console/threaded_shell.hpp>
@@ -384,6 +386,9 @@ void ThreadedShell::RunCommandLine() {
         TTY::Write("  mqsend <q> <r> <msg> - Send IPC message\n");
         TTY::Write("  mqrecv <q> [n] - Receive IPC message\n");
         
+        TTY::Write("\nCPU telemetry:\n");
+        TTY::Write("  cpustat [N]    - Last N one-second samples: CPU, input latency, RAM, background work\n");
+        TTY::Write("  cpuload T S    - Background load: T threads for S seconds\n");
         TTY::Write("\nDemo Commands:\n");
         TTY::Write("  tasks          - Start scheduler demo tasks (threaded)\n");
         TTY::Write("  logo           - Show KOS logo (threaded)\n");
@@ -431,6 +436,51 @@ void ThreadedShell::RunCommandLine() {
     if (String::strcmp((const int8_t*)command, (const int8_t*)"hdainfo", 7) == 0 && command[7] == '\0') {
         kos::drivers::audio::hda::HdaDriver::Describe(
             [](void*, const char* line) { TTY::Write(line); TTY::Write("\n"); }, nullptr);
+        input_buffer_pos = 0;
+        return;
+    }
+
+    // Fast-path: CPU and desktop telemetry (#80). `cpustat [N]` prints the
+    // last N samples (5 by default, at most 64); the lines also go to the
+    // serial log, prefixed `cpustat:`, for tools/cpu_telemetry_test.py.
+    if (String::strcmp((const int8_t*)command, (const int8_t*)"cpustat", 7) == 0 && command[7] == '\0') {
+        uint32_t n = 5;
+        if (args && *args >= '0' && *args <= '9') {
+            n = 0;
+            for (const char* p = args; *p >= '0' && *p <= '9' && n < 1000; ++p) n = n * 10 + (uint32_t)(*p - '0');
+        }
+        if (n == 0) n = 1;
+        if (n > kos::process::telemetry::kHistory) n = kos::process::telemetry::kHistory;
+        static kos::process::telemetry::Sample samples[kos::process::telemetry::kHistory];
+        const uint32_t got = kos::process::telemetry::Copy(samples, n);
+        if (!got) TTY::Write("cpustat: no samples yet (one a second after boot)\n");
+        for (uint32_t i = 0; i < got; ++i) {
+            char line[384];
+            kos::process::telemetry::Format(samples[i], line, sizeof line);
+            TTY::Write(line); TTY::Write("\n");
+            kos::lib::serial_write("cpustat: "); kos::lib::serial_write(line); kos::lib::serial_write("\n");
+        }
+        input_buffer_pos = 0;
+        return;
+    }
+
+    // Fast-path: `cpuload THREADS SECONDS`, a controlled background load (#80)
+    if (String::strcmp((const int8_t*)command, (const int8_t*)"cpuload", 7) == 0 && command[7] == '\0') {
+        uint32_t v[2] = {0, 0};
+        const char* p = args;
+        for (int i = 0; i < 2 && p && *p; ++i) {
+            while (*p == ' ') ++p;
+            while (*p >= '0' && *p <= '9' && v[i] < 100000) v[i] = v[i] * 10 + (uint32_t)(*p++ - '0');
+        }
+        if (!v[0] || !v[1]) {
+            TTY::Write("usage: cpuload THREADS SECONDS (background work at normal priority, one CPU each in turn)\n");
+        } else {
+            char line[96];
+            const uint32_t started = kos::process::telemetry::StartLoad(v[0], v[1]);
+            kos::sys::snprintf(line, sizeof line, "cpuload: %u background threads for %u s\n", started, v[1]);
+            TTY::Write(line);
+            kos::lib::serial_write(line);
+        }
         input_buffer_pos = 0;
         return;
     }

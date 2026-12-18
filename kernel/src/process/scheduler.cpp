@@ -459,6 +459,7 @@ uint32_t Scheduler::Preempt(uint32_t cpu, uint32_t esp) {
     cur->total_runtime++;
     if (cur->time_slice > 0) cur->time_slice--;
     if (cur == c.idle) c.idle_ticks++; else c.busy_ticks++;
+    if (cur->background) c.background_ticks++;
     smp::SyncTlb(c);
 
     // Only switch when the timer is the sole interrupt in progress; a nested
@@ -1144,6 +1145,19 @@ bool Scheduler::SuspendTask(uint32_t task_id) {
     }
     Unlock(f);
     return true;
+}
+
+uint32_t Scheduler::CountReadyTasks() {
+    uint32_t f = Lock();
+    uint32_t n = 0;
+    for (int p = 0; p < 5; ++p)
+        for (Thread* t = ready_queues[p]; t; t = t->next) {
+            bool idle = false;
+            for (uint32_t c = 0; c < smp::kMaxCpus && !idle; ++c) idle = smp::g_cpus[c].idle == t;
+            if (!idle) ++n;
+        }
+    Unlock(f);
+    return n;
 }
 
 bool Scheduler::ResumeTask(uint32_t task_id) {

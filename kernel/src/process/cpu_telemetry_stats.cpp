@@ -1,0 +1,58 @@
+// CPU telemetry (#80): turning counter readings into a sample. No kernel
+// calls, so kernel/tests/telemetry builds this file on the host as it is.
+#include <process/cpu_telemetry.hpp>
+
+namespace kos { namespace process { namespace telemetry {
+
+uint32_t Percentile(uint32_t* v, uint32_t n, uint32_t pct) {
+    if (n == 0) return kNone;
+    for (uint32_t i = 1; i < n; ++i) {           // at most kMaxLatencies values
+        const uint32_t x = v[i];
+        uint32_t j = i;
+        for (; j > 0 && v[j - 1] > x; --j) v[j] = v[j - 1];
+        v[j] = x;
+    }
+    if (pct > 100) pct = 100;
+    // nearest rank: the smallest value with at least pct% of them at or below it
+    uint32_t rank = (pct * n + 99) / 100;
+    if (rank == 0) rank = 1;
+    return v[rank - 1];
+}
+
+static uint32_t permille(uint32_t part, uint32_t whole) {
+    return whole ? (uint32_t)(((uint64_t)part * 1000u + whole / 2) / whole) : kNone;
+}
+
+void Build(const Counters& prev, const Counters& now, uint32_t* latencies, uint32_t kept,
+           uint32_t events, uint32_t max_us, Sample& out) {
+    out.end_us = now.now_us;
+    out.cpus = now.cpus;
+    const bool first = prev.now_us == 0;
+    out.window_us = first || now.now_us < prev.now_us ? 0
+                  : (uint32_t)(now.now_us - prev.now_us > 0xFFFFFFFFull ? 0xFFFFFFFFull : now.now_us - prev.now_us);
+
+    // Counters are cumulative and wrap: their differences are right modulo 2^32
+    const uint32_t busy = now.busy_ticks - prev.busy_ticks;
+    const uint32_t idle = now.idle_ticks - prev.idle_ticks;
+    out.ticks = first ? 0 : busy + idle;
+    out.cpu_permille = first ? kNone : permille(busy, busy + idle);
+    out.background_ticks = first ? 0 : now.background_ticks - prev.background_ticks;
+    out.background_permille = first ? kNone : permille(out.background_ticks, busy + idle);
+    out.background_units = first ? 0 : now.background_units - prev.background_units;
+
+    // What the window's length should have given, on every CPU, at 100 Hz
+    const uint64_t expected = (uint64_t)out.window_us * kTickHz * now.cpus / 1000000u;
+    out.complete = !first && now.cpus == prev.cpus && now.cpus > 0 &&
+                   out.window_us >= kWindowUs / 10 * 9 && out.window_us <= kWindowUs / 10 * 11 &&
+                   (uint64_t)out.ticks * 10 >= expected * 8;
+
+    if (kept > kMaxLatencies) kept = kMaxLatencies;
+    out.input_events = events;
+    out.input_dropped = events > kept ? events - kept : 0;
+    out.input_p50_us = Percentile(latencies, kept, 50);
+    out.input_p95_us = Percentile(latencies, kept, 95);
+    out.input_max_us = events ? max_us : kNone;
+    out.quota_permille = -1;
+}
+
+}}}  // namespace kos::process::telemetry
