@@ -16,7 +16,7 @@ sys.dont_write_bytecode = True
 from context_menu_test import wait
 
 
-def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, fresh_home=False, mutate=False, system=False, monitor=False, memory=False):
+def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, fresh_home=False, mutate=False, system=False, monitor=False, memory=False, fpu=False):
     with tempfile.TemporaryDirectory(prefix="kos-runuser-") as directory:
         work = Path(directory)
         disk, serial, qmp, dump = (work / name for name in ("disk.img", "serial.log", "qmp.sock", "vga.bin"))
@@ -168,6 +168,16 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
                             command("free -h")
                             visible("Usage: free")
                             command("date.elf")
+                            visible("Ring 0 programs are disabled")
+                        if fpu:
+                            command("fputest")
+                            visible("fputest: OK (Ring 3, 8 sleeps, 4 x87 rounding modes)")
+                            command("fputest --help")
+                            visible("no worker threads.")
+                            command("fputest 16 30")
+                            wait(lambda: "finished with code 1" in screen().rsplit("fputest 16 30", 1)[-1],
+                                 "reject legacy worker and duration arguments")
+                            command("fputest.elf")
                             visible("Ring 0 programs are disabled")
                         if memory:
                             command("memtest")
@@ -398,6 +408,7 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
               + (", FAT32 I/O and terminal input" if io else "")
               + (", private rename and unlink" if mutate else "")
               + (", read-only RTC and memory" if system else "")
+              + (", x87 state across scheduled sleeps" if fpu else "")
               + (", private page-crossing memory checks" if memory else "")
               + (", monitor snapshots and keyboard exit" if monitor else "")
               + (", read-only network with " + ("e1000" if adapter else "no NIC") if net else "")
@@ -405,9 +416,9 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
 
 
 if __name__ == "__main__":
-    if len(sys.argv) not in (3, 4, 5) or (len(sys.argv) == 4 and sys.argv[3] not in ("--io", "--net", "--fresh-home", "--mutate", "--system", "--monitor", "--memtest")) or (
+    if len(sys.argv) not in (3, 4, 5) or (len(sys.argv) == 4 and sys.argv[3] not in ("--io", "--net", "--fresh-home", "--mutate", "--system", "--monitor", "--memtest", "--fputest")) or (
             len(sys.argv) == 5 and sys.argv[3] != "--policy"):
-        raise SystemExit("usage: ring3_runuser_test.py <iso> <seed> [--io|--net|--fresh-home|--mutate|--system|--monitor|--memtest|--policy <elf>]")
+        raise SystemExit("usage: ring3_runuser_test.py <iso> <seed> [--io|--net|--fresh-home|--mutate|--system|--monitor|--memtest|--fputest|--policy <elf>]")
     iso, seed = [Path(p).resolve(strict=True) for p in sys.argv[1:3]]
     mode = sys.argv[3] if len(sys.argv) > 3 else ""
     elf = Path(sys.argv[4]).resolve(strict=True) if mode == "--policy" else None
@@ -415,6 +426,6 @@ if __name__ == "__main__":
     for cpu in cpus:
         run(iso, seed, cpu, io=mode == "--io", net=mode == "--net", adapter=mode == "--net", isolated_elf=elf,
             fresh_home=mode == "--fresh-home", mutate=mode in ("--io", "--mutate"),
-            system=mode in ("--system", "--policy"), monitor=mode == "--monitor", memory=mode == "--memtest")
+            system=mode in ("--system", "--policy"), monitor=mode == "--monitor", memory=mode == "--memtest", fpu=mode == "--fputest")
     if mode == "--net" and 1 in cpus:
         run(iso, seed, 1, net=True, adapter=False)
