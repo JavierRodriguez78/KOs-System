@@ -86,7 +86,7 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
             static = work / "network.cfg"
             static.write_text(
                 "ifname=eth0\nmode=static\nip=10.0.2.77\nmask=255.255.255.0\n"
-                "gateway=10.0.2.2\ndns=10.0.2.3\n", encoding="ascii")
+                "gateway=10.0.2.2\ndns=" + ("10.0.2.2" if trace else "10.0.2.3") + "\n", encoding="ascii")
             subprocess.run(["mcopy", "-o", "-i", str(disk), str(static), "::/etc/network.cfg"], check=True)
         fd, observed_hops = cleanup.enter_context(trace_fixture()) if trace and adapter else (None, [])
         network = (["-netdev", f"socket,id=trace,fd={fd}", "-device",
@@ -238,7 +238,7 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
                             command("traceroute -m 1 127.0.0.1")
                             visible("1  Reached 127.0.0.1")
                             command("traceroute -m 9 127.0.0.1")
-                            visible("Usage: traceroute [-m 1..8] IPv4")
+                            visible("Usage: traceroute [-m 1..8] HOST")
                             command("traceroute 224.0.0.1")
                             visible("traceroute: invalid unicast destination")
                             command("traceroute -m 2 192.0.2.9")
@@ -249,6 +249,15 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
                                 command("traceroute -m 1 192.0.2.9")
                                 visible("traceroute: destination not reached")
                                 assert observed_hops == [1, 2, 1], observed_hops
+                                command("traceroute -m 2 route.test")
+                                wait(lambda: "2  Reached 192.0.2.9" in screen().rsplit("route.test", 1)[-1],
+                                     "DNS A answers are traced")
+                                assert observed_hops == [1, 2, 1, 1, 2], observed_hops
+                                command("traceroute missing.test")
+                                visible("traceroute: could not resolve hostname (DNS A)")
+                                assert observed_hops == [1, 2, 1, 1, 2], observed_hops
+                                command("traceroute a..test")
+                                visible("traceroute: invalid hostname or IPv4 address")
                             else:
                                 visible("traceroute: network unavailable")
                             command("traceroute.elf")

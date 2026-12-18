@@ -318,6 +318,11 @@ Traceroute usa el mismo canal de resultado, pero una concesión distinta.
 El planificador fija el primer destino y asigna un TTL de 1 a 8, sin
 aceptar TTL, puertos ni datos de paquete del usuario. El eco normal
 conserva TTL 64 y hasta cuatro intentos.
+El lanzador de confianza resuelve, si hace falta, un nombre DNS A antes
+de crear el hijo y le pasa la IPv4 numérica; no se añade una llamada DNS
+a la ABI. La ventana se alimenta de las respuestas del broker, no de
+datos gráficos o geográficos suministrados por el proceso.
+
 
 ## Reloj (UPTIME)
 

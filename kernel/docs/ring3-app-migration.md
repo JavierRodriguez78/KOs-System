@@ -96,12 +96,16 @@ tamaño personalizados, ni las opciones ilimitadas del ejecutable antiguo.
 
 ## Probar traceroute
 
-En la terminal protegida: traceroute -m 4 10.0.2.2. Usa IPv4 numérica
-y una sonda ICMP Echo por salto, con hasta ocho saltos a un único destino.
-Muestra los saltos que responden, esperas agotadas y destino alcanzado;
-q detiene el diagnóstico. No incluye UDP, DNS inversa ni mapa de ruta, y
-el ejecutable antiguo sigue bloqueado. La prueba QEMU usa una red privada
-simulada con un router y un destino, sin tráfico externo.
+En la terminal protegida, ejecuta `traceroute -m 4 10.0.2.2` o
+`traceroute www.google.es`. El lanzador resuelve una dirección IPv4 mediante
+el DNS configurado (registro A). El applet aislado usa una sonda ICMP Echo
+por salto, hasta ocho saltos. En el escritorio se abre **Route map** con los
+saltos observados, las esperas agotadas y el RTT. El dibujo representa el
+orden de los saltos, no ubicaciones geográficas; no consulta servicios de
+geolocalización. En modo texto se conserva la misma salida de consola.
+`q` detiene la traza. No hay UDP, DNS inversa ni ejecución del antiguo
+`/bin/traceroute.elf`. QEMU verifica DNS y dos saltos en una red privada
+simulada, sin tráfico externo.
 
 ## Criterio por lote
 
