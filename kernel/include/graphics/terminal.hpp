@@ -47,6 +47,7 @@ public:
     static bool Initialize(uint32_t winId, uint32_t cols = 80, uint32_t rows = 25, bool useTallFont = true);
     static void Shutdown();
     static void PutChar(int8_t c);
+    static bool WriteForWindow(int32_t term, uint32_t window, const char* text, uint32_t n);
     static void Write(const int8_t* s);
     static void Clear();
     static void SetColor(uint8_t fg, uint8_t bg);

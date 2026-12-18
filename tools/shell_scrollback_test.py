@@ -2,6 +2,7 @@
 """Real keyboard/framebuffer checks for scrollback in both KOs shell frontends."""
 from pathlib import Path
 import json
+import os
 import re
 import shutil
 import socket
@@ -49,7 +50,7 @@ def run(iso, seed, graphical, temp):
     output = temp / "scroll.txt"
     output.write_text(("A" * 36 + "\n") * 45 + ("Q" * 36 + "\n") * 240
                       + ("Y" * 36 + "\n") * 22 + ("Z" * 36 + "\n") * 22 + "X" * 36 + "\n")
-    subprocess.run(["mcopy", "-i", str(disk), str(output), "::/home/scroll.txt"], check=True)
+    subprocess.run(["mcopy", "-i", str(disk), str(output), "::/home/examples/scroll.txt"], check=True)
     if graphical:
         desktop = temp / "scroll.des"
         desktop.write_text("[Desktop Entry]\nName=Scrollback test\nExec=builtin:terminal\nX-KOS-Autostart=true\n")
@@ -59,7 +60,7 @@ def run(iso, seed, graphical, temp):
         return serial.read_text(errors="replace") if serial.exists() else ""
 
     with subprocess.Popen([
-        "qemu-system-i386", "-accel", "tcg", "-m", "256", "-smp", "2",
+        "qemu-system-i386", "-accel", "tcg", "-m", "256", "-smp", os.environ.get("KOS_QEMU_CPUS", "2"),
         "-boot", "d", "-cdrom", str(iso), "-drive", f"file={disk},format=raw,if=ide,snapshot=on",
         "-display", "none", "-nic", "none", "-monitor", "none",
         "-serial", f"file:{serial}", "-qmp", f"unix:{qmp},server=on,wait=off",
@@ -102,12 +103,10 @@ def run(iso, seed, graphical, temp):
                         return (letter.encode() * 18) in dump.read_bytes()[::2]
 
                     q("qmp_capabilities")
-                    # The stock cat.elf used for the long output fixture is
-                    # a legacy program. Never rely on a Ring 0 fallback.
-                    time.sleep(2.5)
-                    for k in ("down",) * (3 if graphical else 4) + ("ret",):
-                        key(k)
                     if not graphical:
+                        time.sleep(2.5)
+                        for k in ("down", "down", "ret"):
+                            key(k)
                         wait(lambda: "Starting text shell" in log(), "text shell")
                         time.sleep(0.7)
                         for part in ("root", "root"):
@@ -123,7 +122,8 @@ def run(iso, seed, graphical, temp):
                         time.sleep(1.1)
                         key("ret")
                         time.sleep(0.35)
-                    type_text("cat /home/scroll.txt")
+                    wait(lambda: "Execution mode: PROTECTED" in log(), "protected boot")
+                    type_text("cat /home/examples/scroll.txt")
                     key("ret")
                     wait(lambda: see("X"), "latest output visible")
                     if see("Q"):

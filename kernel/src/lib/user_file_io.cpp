@@ -128,7 +128,8 @@ int32_t Operate(fs::Filesystem& disk, void* opaque) {
             if (c.index) { --c.index; return true; }
             static_assert(sizeof(c.out->name) >= sizeof(e->name));
             c.out->size = e->size;
-            c.out->flags = e->isDir ? KOS_SC_DIRENT_DIR : 0;
+            c.out->flags = (e->isDir ? KOS_SC_DIRENT_DIR : 0) |
+                           ((e->attr & 0x02u) ? KOS_SC_DIRENT_HIDDEN : 0);
             for (uint32_t i = 0; i < sizeof(e->name) && e->name[i]; ++i) c.out->name[i] = e->name[i];
             c.found = true;
             return false;

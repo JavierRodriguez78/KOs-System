@@ -201,12 +201,100 @@ static int pwd(int argc, char** argv) {
     return emit(info.cwd) && emit("\n") ? 0 : 1;
 }
 
+static int file_problem(const char* tool, const char* path, int32_t status) {
+    emit(tool); emit(": ");
+    emit(status == KOS_SC_E_ACCESS ? "access denied: " :
+         status == KOS_SC_E_NOT_FOUND ? "not found: " :
+         status == KOS_SC_E_ARGUMENT ? "invalid path or request: " :
+         status == KOS_SC_E_UNSUPPORTED ? "filesystem unsupported: " : "I/O failed: ");
+    emit(path);
+    emit("\n");
+    return 1;
+}
+
+static int cat(int argc, char** argv) {
+    static const char usage[] = "Usage: cat [-h] [--] <file> [file...]\n";
+    int i = 1, failed = 0;
+    for (; i < argc && argv[i][0] == '-'; ++i) {
+        if (eq(argv[i], "-h") || eq(argv[i], "--help")) return emit(usage) ? 0 : 1;
+        if (eq(argv[i], "--")) { ++i; break; }
+        emit(usage); return 1;
+    }
+    if (i == argc) { emit(usage); return 1; }
+    for (; i < argc; ++i) {
+        const int32_t h = call(KOS_SC_FILE_OPEN, (uint32_t)argv[i], KOS_SC_OPEN_READ, 0);
+        if (h < 0) { failed |= file_problem("cat", argv[i], h); continue; }
+        unsigned char bytes[KOS_SC_MAX_WRITE], last = 0;
+        int32_t n;
+        while ((n = call(KOS_SC_FILE_READ, h, (uint32_t)bytes, sizeof(bytes))) > 0) {
+            uint32_t len = 0;
+            for (int32_t j = 0; j < n; ++j) {
+                if (bytes[j] != '\r') bytes[len++] = bytes[j]; // Text console: CRLF becomes LF.
+            }
+            if (!len) continue;
+            last = bytes[len - 1];
+            if (call(KOS_SC_CONSOLE_WRITE, KOS_SC_STDOUT, (uint32_t)bytes, len) != (int32_t)len) {
+                n = KOS_SC_E_CAPACITY;
+                break;
+            }
+        }
+        const int32_t closed = call(KOS_SC_FILE_CLOSE, h, 0, 0);
+        if (n < 0 || closed < 0) failed |= file_problem("cat", argv[i], n < 0 ? n : closed);
+        else if (i + 1 < argc && last != '\n' && !emit("\n")) return 1;
+    }
+    return failed;
+}
+
+static int emit_size(uint32_t size) {
+    char text[11];
+    char* pos = text + sizeof(text) - 1;
+    *pos = 0;
+    do { *--pos = '0' + size % 10u; size /= 10u; } while (size);
+    return emit(pos);
+}
+
+static int ls(int argc, char** argv) {
+    static const char usage[] = "Usage: ls [-l] [-a] [--] [directory]\n";
+    int i = 1, all = 0, detailed = 0;
+    for (; i < argc && argv[i][0] == '-'; ++i) {
+        if (eq(argv[i], "-h") || eq(argv[i], "--help")) return emit(usage) ? 0 : 1;
+        if (eq(argv[i], "--")) { ++i; break; }
+        const char* opt = argv[i] + 1;
+        if (!*opt) { emit(usage); return 1; }
+        for (; *opt; ++opt) {
+            if (*opt == 'a') all = 1;
+            else if (*opt == 'l') detailed = 1;
+            else { emit(usage); return 1; }
+        }
+    }
+    if (argc - i > 1) { emit(usage); return 1; }
+    const char* path = i < argc ? argv[i] : ".";
+    const int32_t h = call(KOS_SC_FILE_OPEN, (uint32_t)path, KOS_SC_OPEN_DIRECTORY, 0);
+    if (h < 0) return file_problem("ls", path, h);
+    kos_user_dirent_t e;
+    int32_t n;
+    while ((n = call(KOS_SC_FILE_LIST, h, (uint32_t)&e, sizeof(e))) > 0) {
+        if (!all && ((e.flags & KOS_SC_DIRENT_HIDDEN) || e.name[0] == '.')) continue;
+        const int directory = (e.flags & KOS_SC_DIRENT_DIR) != 0;
+        if ((detailed && (!emit(directory ? "dir  " : "file ") ||
+                           !emit_size(e.size) || !emit(" "))) ||
+            !emit(e.name) || !emit(directory ? "/\n" : "\n")) {
+            n = KOS_SC_E_CAPACITY;
+            break;
+        }
+    }
+    const int32_t closed = call(KOS_SC_FILE_CLOSE, h, 0, 0);
+    return n < 0 || closed < 0 ? file_problem("ls", path, n < 0 ? n : closed) : 0;
+}
+
 int main(int argc, char** argv) {
     uint16_t cs;
     __asm__ volatile ("movw %%cs, %0" : "=r"(cs));
     if ((cs & 3) != 3 || demo_revision != 1) return 1;
     if (argc > 0 && eq(argv[0], "echo")) return echo(argc, argv);
     if (argc > 0 && eq(argv[0], "pwd")) return pwd(argc, argv);
+    if (argc > 0 && eq(argv[0], "cat")) return cat(argc, argv);
+    if (argc > 0 && (eq(argv[0], "ls") || eq(argv[0], "dir"))) return ls(argc, argv);
     if (argc > 0 && eq(argv[0], "ifconfig")) {
         if (argc == 1) return ifconfig();
         emit("ifconfig: Ring 3 supports read-only diagnostics\n");

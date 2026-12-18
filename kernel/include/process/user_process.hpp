@@ -12,6 +12,7 @@ namespace kos::process {
         int32_t terminal = -1;
         uint32_t terminal_window = 0;
         bool grant_stdin = false;
+        bool stream_stdout = false; // Explicitly granted by a trusted launcher.
         // Exact isolated PID authorized for cancellation by the trusted parent.
         // Never set from argv, a manifest, or an executable.
         uint32_t cancel_pid = 0;
@@ -19,7 +20,8 @@ namespace kos::process {
         char build_target[KOS_SC_CWD_CAPACITY]{}; // Explicit kernel-only publication grant
     };
 
-    enum class ChildWait { Exited, Faulted, Cancelled, TimedOut, NotChild, BufferTooSmall, InvalidContext };
+    using UserOutputSink = bool (*)(void*, const char*, uint32_t);
+    enum class ChildWait { Exited, Faulted, Cancelled, TimedOut, NotChild, BufferTooSmall, InvalidContext, OutputClosed };
     struct ChildStatus {
         uint32_t written = 0, code = 0;
     };

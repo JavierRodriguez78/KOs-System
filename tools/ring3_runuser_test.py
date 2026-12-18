@@ -29,6 +29,14 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None):
                          "::/home/users/21/private.txt"):
                 subprocess.run(["mcopy", "-i", str(disk), str(fixture), path], check=True)
             subprocess.run(["mattrib", "+r", "-i", str(disk), "::/home/users/0/readonly.txt"], check=True)
+            subprocess.run(["mmd", "-i", str(disk), "::/home/examples/listing"], check=True)
+            fixture.write_bytes(b"direct output\r\n")
+            paths = ["::/home/examples/Direct Name.txt", "::/home/examples/Hidden Leaf.txt"]
+            paths += [f"::/home/examples/listing/Entry {i:02} with a long name.txt" for i in range(65)]
+            paths += ["::/home/examples/listing/Last entry checkpoint.txt"]
+            for path in paths:
+                subprocess.run(["mcopy", "-i", str(disk), str(fixture), path], check=True)
+            subprocess.run(["mattrib", "+h", "-i", str(disk), "::/home/examples/Hidden Leaf.txt"], check=True)
         if isolated_elf:
             for folder in ("::/home/users", "::/home/users/0"):
                 if subprocess.run(["mdir", "-i", str(disk), folder], capture_output=True).returncode:
@@ -138,6 +146,24 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None):
 
                             output_after("runuser ls examples", "Nice Name.txt", 0)
                             output_after("runuser cat 'examples/nice name.txt'", "ring3fixture", 0)
+                            command("cat 'examples/direct name.txt'")
+                            visible("\ndirect output\n")
+                            command("ls examples/listing")
+                            visible("Last entry checkpoint.txt")
+                            for _ in range(4):
+                                if "Entry 00 with a long name.txt" in screen():
+                                    break
+                                key("pgup")
+                            visible("Entry 00 with a long name.txt")
+                            command("dir examples")
+                            visible("Direct Name.txt")
+                            assert "Hidden Leaf.txt" not in screen()
+                            command("ls -la examples")
+                            visible("file 15 Hidden Leaf.txt")
+                            command("ls /etc")
+                            visible("ls: access denied: /etc")
+                            command("cat users/21/private.txt")
+                            visible("cat: access denied: users/21/private.txt")
                             command("cd users/0")
                             visible("root@kos:/home/users/0")
                             output_after("runuser append notes.txt alpha", "", 0)
@@ -175,7 +201,7 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None):
                         command("echo -n -- 'isolated echo'")
                         visible("\nisolated echoroot@kos:")
                         command("pwd")
-                        visible("\n/home\n")
+                        visible("\n/home/users/0\n" if io else "\n/home\n")
                         if isolated_elf:
                             command("ifconfig")
                             visible("eth0 (Ring 3)")
