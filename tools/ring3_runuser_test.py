@@ -175,7 +175,7 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None):
                         command("echo -n -- 'isolated echo'")
                         visible("\nisolated echoroot@kos:")
                         command("pwd")
-                        visible("\n/home\n")
+                        visible("\n/home/users/0\n" if io else "\n/home\n")
                         if isolated_elf:
                             command("ifconfig")
                             visible("eth0 (Ring 3)")
