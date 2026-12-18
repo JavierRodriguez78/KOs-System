@@ -140,6 +140,8 @@ int32_t Wait(kos_audio_stream_t s, uint32_t min_free, uint32_t timeout_ms) { Rea
 int32_t Drain(kos_audio_stream_t s, uint32_t timeout_ms) { Ready(); return g_service.Drain(s, timeout_ms); }
 int32_t Stop(kos_audio_stream_t s) { Ready(); return g_service.Stop(s); }
 int32_t Close(kos_audio_stream_t s) { Ready(); return g_service.Close(s); }
+int32_t CloseDeferred(kos_audio_stream_t s) { Ready(); return g_service.CloseDeferred(s); }
+bool PlaybackAvailable() { return g_running && DeviceCount() > 0; }
 int32_t SetVolume(kos_audio_stream_t s, uint32_t v, uint32_t m) { Ready(); return g_service.SetVolume(s, v, m); }
 int32_t GetVolume(kos_audio_stream_t s, uint32_t* v, uint32_t* m) { Ready(); return g_service.GetVolume(s, v, m); }
 int32_t SetMasterVolume(uint32_t d, uint32_t v, uint32_t m) { Ready(); return g_service.SetMasterVolume(d, v, m); }

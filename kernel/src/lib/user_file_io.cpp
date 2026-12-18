@@ -1,0 +1,300 @@
+#include <lib/user_file_io.hpp>
+#include <lib/user_elf.hpp>
+#include <arch/x86/hardware/cpu/smp.hpp>
+#include <kos/user_syscall.h>
+#include <fs/filesystem.hpp>
+#include <memory/heap.hpp>
+#include <memory/uaccess.hpp>
+#include <process/scheduler.hpp>
+
+namespace kos::lib {
+namespace {
+using namespace kos::common;
+namespace uaccess = kos::memory::uaccess;
+namespace vfat = kos::fs::vfat;
+
+constexpr uint32_t kMaxAppendFile = 64 * 1024;
+struct Handle {
+    uint32_t id, mode, position;
+    char path[KOS_SC_PATH_CAPACITY];
+};
+struct Table { Handle slots[KOS_SC_HANDLE_LIMIT]; };
+
+// Never reuse identifiers even across tasks. Possessing another task's ID
+// does not grant access: lookup is only in the current task's own table.
+uint32_t last_id = KOS_SC_STDIN;
+uint32_t AllocateId() {
+    auto old = __atomic_load_n(&last_id, __ATOMIC_RELAXED);
+    while (old < 0x7fffffffu) {
+        const auto next = old + 1;
+        uint32_t previous;
+        asm volatile("lock cmpxchgl %2, %1"
+                     : "=a"(previous), "+m"(last_id) : "r"(next), "0"(old) : "cc", "memory");
+        if (previous == old) return next;
+        old = previous;
+    }
+    return 0;
+}
+
+bool Normalize(const char* raw, const char* cwd, char (&out)[KOS_SC_PATH_CAPACITY]) {
+    uint32_t n = 1;
+    out[0] = '/';
+    auto consume = [&](const char* path) {
+        while (*path) {
+            if (*path == '/') { ++path; continue; }
+            const auto* part = path;
+            while (*path && *path != '/') ++path;
+            const auto len = uint32_t(path - part);
+            if (len == 1 && part[0] == '.') continue;
+            if (len == 2 && part[0] == '.' && part[1] == '.') {
+                while (n > 1 && out[n-1] != '/') --n;
+                if (n > 1) --n;
+                continue;
+            }
+            if (!vfat::ValidateComponent(part, len) || n + (n > 1) + len >= sizeof(out)) return false;
+            if (n > 1) out[n++] = '/';
+            for (uint32_t i = 0; i < len; ++i) out[n++] = part[i];
+        }
+        return true;
+    };
+    if ((raw[0] != '/' && !consume(cwd)) || !consume(raw)) return false;
+    out[n] = 0;
+    return true;
+}
+
+bool Within(const char* path, const char* root) {
+    for (; *root; ++root, ++path) {
+        if (!*path || vfat::Fold(uint8_t(*path)) != vfat::Fold(uint8_t(*root))) return false;
+    }
+    return *path == 0 || *path == '/';
+}
+bool Allowed(const char* path, uint32_t uid, uint32_t mode) {
+    if (uid == 0xFFFFFFFFu) return false;
+    if (mode != KOS_SC_OPEN_APPEND && Within(path, "/home/examples")) return true;
+    char own[12 + 10 + 1] = "/home/users/";
+    char reverse[10];
+    uint32_t digits = 0;
+    do { reverse[digits++] = char('0' + uid % 10); uid /= 10; } while (uid);
+    for (uint32_t i = 0; i < digits; ++i) own[12+i] = reverse[digits-1-i];
+    return Within(path, own);
+}
+
+struct Io {
+    uint32_t op;
+    Handle& handle;
+    uint8_t* bytes = nullptr;
+    uint32_t count = 0;
+    kos_user_dirent_t* entry = nullptr;
+};
+struct Search {
+    const char* name;
+    uint32_t length;
+    bool found;
+    uint8_t attr;
+    uint32_t size;
+};
+
+int32_t StatLeaf(fs::Filesystem& disk, const char* path, Search& found) {
+    uint32_t slash = 0, end = 0;
+    for (; path[end]; ++end) if (path[end] == '/') slash = end;
+    if (end == slash + 1) return KOS_SC_E_ARGUMENT;
+    char parent[KOS_SC_PATH_CAPACITY];
+    for (uint32_t i = 0; i <= slash; ++i) parent[i] = path[i];
+    parent[slash ? slash : 1] = 0;
+    found = {path + slash + 1, end - slash - 1, false, 0, 0};
+    const auto status = disk.EnumDirV2(parent, [](const fs::DirEntryV2* e, void* raw) {
+        auto& m = *static_cast<Search*>(raw);
+        if (!vfat::Equal(e->name, m.name, m.length) &&
+            !vfat::Equal(e->shortName, m.name, m.length)) return true;
+        m.found = true;
+        m.attr = e->attr;
+        m.size = e->size;
+        return false;
+    }, &found);
+    return status < 0 ? KOS_SC_E_NOT_FOUND : KOS_SC_OK;
+}
+
+int32_t Operate(fs::Filesystem& disk, void* opaque) {
+    if (!disk.SupportsUserFileIo()) return KOS_SC_E_UNSUPPORTED;
+    auto& io = *static_cast<Io*>(opaque);
+    const auto& h = io.handle;
+    if (h.mode == KOS_SC_OPEN_DIRECTORY) {
+        if (io.op == KOS_SC_FILE_OPEN)
+            return disk.DirExists(h.path) ? KOS_SC_OK : KOS_SC_E_NOT_FOUND;
+        struct Cursor { uint32_t index; kos_user_dirent_t* out; bool found; } cur{h.position, io.entry, false};
+        const auto result = disk.EnumDirV2(h.path, [](const fs::DirEntryV2* e, void* raw) {
+            if (e->name[0] == '.' && (!e->name[1] || (e->name[1] == '.' && !e->name[2]))) return true;
+            auto& c = *static_cast<Cursor*>(raw);
+            if (c.index) { --c.index; return true; }
+            static_assert(sizeof(c.out->name) >= sizeof(e->name));
+            c.out->size = e->size;
+            c.out->flags = e->isDir ? KOS_SC_DIRENT_DIR : 0;
+            for (uint32_t i = 0; i < sizeof(e->name) && e->name[i]; ++i) c.out->name[i] = e->name[i];
+            c.found = true;
+            return false;
+        }, &cur);
+        return result < 0 ? KOS_SC_E_IO : (cur.found ? 1 : 0);
+    }
+    if (io.op == KOS_SC_FILE_READ) {
+        const auto r = disk.ReadAt(h.path, h.position, io.bytes, io.count, nullptr);
+        return r < 0 || uint32_t(r) > io.count ? KOS_SC_E_IO : r;
+    }
+    Search stat{};
+    const auto status = StatLeaf(disk, h.path, stat);
+    if (status < 0) return status;
+    if (stat.found && (stat.attr & 0x10u)) return KOS_SC_E_ACCESS;
+    if (h.mode == KOS_SC_OPEN_READ) return stat.found ? KOS_SC_OK : KOS_SC_E_NOT_FOUND;
+    if (stat.found && (stat.attr & 1u)) return KOS_SC_E_ACCESS;
+    if (stat.size > kMaxAppendFile || io.count > kMaxAppendFile - stat.size) return KOS_SC_E_CAPACITY;
+    if (io.op == KOS_SC_FILE_OPEN || !io.count) return KOS_SC_OK;
+    const auto r = disk.WriteFileMode(h.path, io.bytes, io.count, true);
+    return r == int32_t(io.count) ? r : KOS_SC_E_IO;
+}
+int32_t Run(Io& io) {
+    int32_t result;
+    return fs::TryWithMountedFilesystem(Operate, &io, result) ? result : KOS_SC_E_AGAIN;
+}
+}
+
+bool UserBuildPathAllowed(const char* path, uint32_t uid) {
+    char canonical[KOS_SC_PATH_CAPACITY];
+    if (!path || path[0] != '/' || !Normalize(path, "/", canonical) ||
+        !Allowed(canonical, uid, KOS_SC_OPEN_APPEND)) return false;
+    uint32_t n = 0;
+    for (; path[n] && path[n] == canonical[n]; ++n) {}
+    if (path[n] != canonical[n] || n < 6) return false;
+    const auto* suffix = path + n - 5;
+    return suffix[0] == '.' && vfat::Fold(suffix[1]) == 'U' && vfat::Fold(suffix[2]) == 'E' &&
+           vfat::Fold(suffix[3]) == 'L' && vfat::Fold(suffix[4]) == 'F';
+}
+
+int32_t PublishUserBuild(uint32_t ptr, uint32_t size, uint32_t reserved) {
+    if (reserved || !size || size > KOS_KCC_USER_IMAGE_MAX || ptr + size < ptr)
+        return KOS_SC_E_ARGUMENT;
+    if (kos::arch::x86::smp::CurrentCpu() != 0) return KOS_SC_E_UNSUPPORTED;
+    struct Build { char target[KOS_SC_CWD_CAPACITY]; uint8_t* bytes; uint32_t size; } build{{}, nullptr, size};
+    uint32_t uid;
+    if (!process::g_scheduler->GetUserBuildTarget(build.target, uid) ||
+        !UserBuildPathAllowed(build.target, uid)) return KOS_SC_E_ACCESS;
+    build.bytes = static_cast<uint8_t*>(memory::Heap::Alloc(size));
+    if (!build.bytes) return KOS_SC_E_CAPACITY;
+    int32_t result = KOS_SC_OK;
+    for (uint32_t off = 0; off < size;) {
+        const auto n = size - off > uaccess::kMaxCopy ? uaccess::kMaxCopy : size - off;
+        if (uaccess::CopyFromUser(build.bytes + off, size - off, ptr + off, n) != uaccess::Result::Ok) {
+            result = KOS_SC_E_ADDRESS;
+            break;
+        }
+        off += n;
+    }
+    if (result == KOS_SC_OK &&
+        (!UserElf::HasKccMarker(build.bytes, size) ||
+         UserElf::Validate(build.bytes, size) != UserElfResult::Ok)) result = KOS_SC_E_ARGUMENT;
+    if (result == KOS_SC_OK && !fs::TryWithMountedFilesystem([](fs::Filesystem& disk, void* raw) -> int32_t {
+            auto& b = *static_cast<Build*>(raw);
+            if (!disk.SupportsUserFileIo()) return KOS_SC_E_UNSUPPORTED;
+            Search stat{};
+            const auto checked = StatLeaf(disk, b.target, stat);
+            if (checked < 0) return checked;
+            if (stat.found && (stat.attr & 0x11u)) return KOS_SC_E_ACCESS;
+            // Do not overwrite an arbitrary existing artifact even when the
+            // requested path ends in .uelf; only replace a prior KCC image.
+            if (stat.found) {
+                uint8_t header[52];
+                if (disk.ReadAt(b.target, 0, header, sizeof(header), nullptr) != sizeof(header) ||
+                    !UserElf::HasKccMarker(header, sizeof(header))) return KOS_SC_E_ACCESS;
+            }
+            return disk.WriteFileMode(b.target, b.bytes, b.size, false) == int32_t(b.size)
+                 ? int32_t(b.size) : KOS_SC_E_IO;
+        }, &build, result)) result = KOS_SC_E_AGAIN;
+    memory::Heap::Free(build.bytes);
+    return result;
+}
+
+int32_t DispatchUserFileIo(uint32_t op, uint32_t a, uint32_t b, uint32_t c) {
+    // Current ATA/FAT services are CPU0-only. Do not migrate a CPL3 frame
+    // mid-syscall; the launcher pins the file-enabled pilot to CPU0.
+    if (kos::arch::x86::smp::CurrentCpu() != 0) return KOS_SC_E_UNSUPPORTED;
+    auto& scheduler = *process::g_scheduler;
+    auto* task = scheduler.GetCurrentTask();
+    if (!task || !task->reclaim_storage) return KOS_SC_E_CONTEXT;
+    auto* table = static_cast<Table*>(task->user_file_table);
+    if (op == KOS_SC_FILE_OPEN) {
+        if (b > KOS_SC_OPEN_DIRECTORY || c) return KOS_SC_E_ARGUMENT;
+        char raw[KOS_SC_PATH_CAPACITY];
+        uint32_t len = 0;
+        const auto copied = uaccess::CopyStringFromUser(raw, sizeof(raw), a, len);
+        if (copied == uaccess::Result::Unterminated) return KOS_SC_E_TOO_LONG;
+        if (copied != uaccess::Result::Ok) return KOS_SC_E_ADDRESS;
+        if (!len || (b == KOS_SC_OPEN_APPEND && raw[len-1] == '/')) return KOS_SC_E_ARGUMENT;
+        kos_user_process_info_t info{};
+        if (!scheduler.GetCurrentUserProcessInfo(info)) return KOS_SC_E_CONTEXT;
+        Handle candidate{};
+        candidate.mode = b;
+        if (!Normalize(raw, info.cwd, candidate.path)) return KOS_SC_E_ARGUMENT;
+        if (!Allowed(candidate.path, info.uid, b)) return KOS_SC_E_ACCESS;
+        if (table) {
+            bool free = false;
+            for (const auto& h : table->slots) if (!h.id) free = true;
+            if (!free) return KOS_SC_E_CAPACITY;
+        }
+        Io open{op, candidate};
+        const auto status = Run(open);
+        if (status < 0) return status;
+        if (!table) {
+            table = static_cast<Table*>(memory::Heap::Alloc(sizeof(Table)));
+            if (!table) return KOS_SC_E_CAPACITY;
+            for (auto& h : table->slots) h = {};
+            task->user_file_table = table;
+        }
+        for (auto& slot : table->slots) if (!slot.id) {
+            candidate.id = AllocateId();
+            if (!candidate.id) return KOS_SC_E_CAPACITY;
+            slot = candidate;
+            return int32_t(slot.id);
+        }
+        return KOS_SC_E_CAPACITY;
+    }
+    Handle* h = nullptr;
+    if (a > KOS_SC_STDIN && table)
+        for (auto& slot : table->slots) if (slot.id == a) { h = &slot; break; }
+    if (!h) return KOS_SC_E_HANDLE;
+    if (op == KOS_SC_FILE_CLOSE) {
+        if (b || c) return KOS_SC_E_ARGUMENT;
+        *h = {};
+        bool any = false;
+        for (const auto& slot : table->slots) any |= slot.id != 0;
+        if (!any) {
+            task->user_file_table = nullptr;
+            memory::Heap::Free(table);
+        }
+        return KOS_SC_OK;
+    }
+    if (op == KOS_SC_FILE_LIST) {
+        if (h->mode != KOS_SC_OPEN_DIRECTORY) return KOS_SC_E_HANDLE;
+        if (c != KOS_SC_DIRENT_SIZE) return KOS_SC_E_ARGUMENT;
+        kos_user_dirent_t entry{};
+        Io io{op, *h, nullptr, 0, &entry};
+        const auto r = Run(io);
+        if (r <= 0) return r;
+        if (uaccess::CopyToUser(b, &entry, sizeof(entry), sizeof(entry)) != uaccess::Result::Ok)
+            return KOS_SC_E_ADDRESS;
+        ++h->position;
+        return r;
+    }
+    const bool write = op == KOS_SC_FILE_WRITE;
+    if (h->mode != (write ? KOS_SC_OPEN_APPEND : KOS_SC_OPEN_READ)) return KOS_SC_E_HANDLE;
+    if (c > KOS_SC_IO_BYTES) return KOS_SC_E_ARGUMENT;
+    if (!c) return 0;
+    uint8_t bytes[KOS_SC_IO_BYTES];
+    if (write && uaccess::CopyFromUser(bytes, sizeof(bytes), b, c) != uaccess::Result::Ok)
+        return KOS_SC_E_ADDRESS;
+    Io io{op, *h, bytes, c};
+    const auto r = Run(io);
+    if (r <= 0 || write) return r;
+    if (uaccess::CopyToUser(b, bytes, sizeof(bytes), uint32_t(r)) != uaccess::Result::Ok)
+        return KOS_SC_E_ADDRESS;
+    h->position += uint32_t(r);
+    return r;
+}
+}

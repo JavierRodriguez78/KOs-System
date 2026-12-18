@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Run the paging probe in a dedicated BIOS VM with no writable disks."""
+"""Run Ring 3 probes in a dedicated BIOS VM; optional disk uses a temporary overlay."""
+import os
 import subprocess
 import sys
 import tempfile
@@ -7,7 +8,7 @@ import time
 from pathlib import Path
 
 
-def run(iso: Path, cpus: int, tss: bool) -> None:
+def run(iso: Path, cpus: int, mode: str, seed=None) -> None:
     with tempfile.TemporaryDirectory(prefix="kos-ring3-") as directory:
         serial = Path(directory) / "serial.log"
         cmd = [
@@ -15,6 +16,8 @@ def run(iso: Path, cpus: int, tss: bool) -> None:
             "-boot", "d", "-cdrom", str(iso), "-display", "none", "-monitor", "none",
             "-serial", f"file:{serial}", "-nic", "none", "-no-reboot",
         ]
+        if seed:
+            cmd += ["-drive", f"file={seed},format=raw,if=ide,snapshot=on"]
         with subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) as vm:
             try:
                 deadline = time.monotonic() + 85
@@ -22,13 +25,43 @@ def run(iso: Path, cpus: int, tss: bool) -> None:
                 while time.monotonic() < deadline:
                     if serial.exists():
                         log = serial.read_text(errors="replace")
-                    if "ring3-paging: FAIL" in log or vm.poll() is not None:
+                    if "ring3-paging: FAIL" in log or "[panic]" in log or vm.poll() is not None:
                         break
                     smp_online = cpus == 1 or f"SMP: {cpus} of {cpus} CPUs online" in log
-                    probe = (all(f"ring3-tss: CPU {i:02} PASS" in log for i in range(cpus))
-                             if tss else "ring3-paging: PASS" in log)
+                    if mode == "--proc":
+                        probe = ("ring3-process: two terminals + monitor cancellation + wait PASS" in log
+                                 and "ring3-io: handle ownership + reuse + cleanup + isolated input PASS" in log
+                                 and "ring3-admin: narrow grant, default deny and cancellation PASS" in log)
+                        if os.environ.get("KOS_REQUIRE_SMP_PROBES") == "1":
+                            probe = probe and all(marker in log for marker in (
+                                "ring3-paging: PASS",
+                                "ring3-smp: pinned tasks + LAPIC/x87 + reuse + exits PASS",
+                            )) and all(f"ring3-tss: CPU {i:02} PASS" in log for i in range(cpus))
+                    elif mode == "--smp":
+                        probe = "ring3-smp: pinned tasks + LAPIC/x87 + reuse + exits PASS" in log
+                    elif mode == "--elf":
+                        probe = "ring3-elf: linked ELF32 + argv + BSS + guard + rollback PASS" in log
+                    elif mode == "--syscall":
+                        probe = "ring3-syscall: version + errors + copy + yield PASS" in log
+                        if os.environ.get("KOS_REQUIRE_ABI_PROBES") == "1":
+                            probe = probe and all(marker in log for marker in (
+                                "ring3-context: CPL3 + PIT + context + x87 PASS",
+                                "ring3-fault: 3 synthetic faults + peer + cleanup PASS",
+                                "ring3-uaccess: bounds + pages + ownership + strings PASS",
+                                "ring3-elf: linked ELF32 + argv + BSS + guard + rollback PASS",
+                            ))
+                    elif mode == "--uaccess":
+                        probe = "ring3-uaccess: bounds + pages + ownership + strings PASS" in log
+                    elif mode == "--fault":
+                        probe = "ring3-fault: 3 synthetic faults + peer + cleanup PASS" in log
+                    elif mode == "--context":
+                        probe = "ring3-context: CPL3 + PIT + context + x87 PASS" in log
+                    elif mode == "--tss":
+                        probe = all(f"ring3-tss: CPU {i:02} PASS" in log for i in range(cpus))
+                    else:
+                        probe = "ring3-paging: PASS" in log
                     if smp_online and probe and "BOOT STAGE: Complete" in log:
-                        kind = "ring3-tss" if tss else "ring3-paging"
+                        kind = f"ring3-{mode[2:]}" if mode else "ring3-paging"
                         print(f"{kind}: PASS ({cpus} vCPU, completed boot)")
                         return
                     time.sleep(0.25)
@@ -47,8 +80,13 @@ def run(iso: Path, cpus: int, tss: bool) -> None:
 
 
 if __name__ == "__main__":
-    if (len(sys.argv) not in (2, 3) or sys.argv[2:] not in ([], ["--tss"])
+    modes = ("", "--tss", "--context", "--fault", "--uaccess", "--syscall", "--elf", "--smp", "--proc")
+    mode = sys.argv[2] if len(sys.argv) >= 3 else ""
+    if (mode not in modes or len(sys.argv) not in ((4,) if mode == "--proc" else (2, 3))
             or not (iso := Path(sys.argv[1]).resolve()).is_file()):
-        raise SystemExit("usage: ring3_paging_test.py <test.iso> [--tss]")
-    for cpus in (1, 4):
-        run(iso, cpus, len(sys.argv) == 3)
+        raise SystemExit("usage: ring3_paging_test.py <test.iso> [--tss|--context|--fault|--uaccess|--syscall|--elf|--smp|--proc <seed.img>]")
+    seed = Path(sys.argv[3]).resolve(strict=True) if mode == "--proc" else None
+    single = mode in ("--context", "--fault", "--uaccess", "--syscall", "--elf")
+    matrix = (int(os.environ["KOS_QEMU_CPUS"]),) if "KOS_QEMU_CPUS" in os.environ else (1, 4)
+    for cpus in ((1,) if single else matrix):
+        run(iso, cpus, mode, seed)

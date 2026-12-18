@@ -1,4 +1,9 @@
+#include <arch/x86/hardware/interrupts/interrupt_frame.hpp>
+#include <arch/x86/memory/tss.hpp>
+#include <common/panic.hpp>
 #include <process/scheduler.hpp>
+#include <audio/audio_kernel.hpp>
+#include <ui/app_gfx.hpp>
 #include <memory/paging.hpp>
 #include <process/thread.h>
 #include <process/thread_manager.hpp>
@@ -11,6 +16,8 @@ using namespace kos::process;
 using namespace kos::memory;
 using namespace kos::console;
 namespace smp = kos::arch::x86::smp;
+namespace tss = kos::arch::x86::tss;
+namespace intr = kos::arch::x86::hardware::interrupts;
 
 namespace {
     // Save EFLAGS and disable interrupts; restore with irq_restore().
@@ -26,9 +33,9 @@ namespace {
     // Smallest stack we hand out: kernel commands and ELF apps run on it.
     constexpr uint32_t kMinStackSize = 16 * 1024;
 
-    // Words of the interrupt frame built by interruptstubs.s:
-    // [gs fs es ds][edi esi ebp esp ebx edx ecx eax][vector][eip cs eflags]
-    constexpr uint32_t kFrameWords = 16;
+    constexpr uint32_t kInitialUserFlags = 0x202u; // IF and reserved bit 1
+    constexpr uint32_t kUserStatusFlags = 0xCD5u;  // OF, DF, SF, ZF, AF, PF, CF
+    bool user_context(const Thread* t) { return (t->context.cs & 3u) == 3u; }
 }
 
 // Global scheduler instance
@@ -103,6 +110,85 @@ Thread* Scheduler::CreateTask(void* entry_point, uint32_t stack_size, ThreadPrio
     return new_task;
 }
 
+uint32_t Scheduler::CreateUserTask(uint32_t pd, uint32_t ip, uint32_t user_top,
+                                  const char* name, bool grant_console, uint32_t cpu,
+                                  const UserProcessContext* context) {
+    if (!smp::g_percpu_ready || cpu >= smp::OnlineCount() || !smp::g_cpus[cpu].online ||
+        !Paging::WriteProtectionEnabled())
+        return 0;
+    UserProcessContext inherited{};
+    if (context) {
+        uint32_t length = 0;
+        while (length < sizeof(context->cwd) && context->cwd[length]) ++length;
+        if (!length || length == sizeof(context->cwd) || context->cwd[0] != '/' ||
+            context->terminal < -1 || (context->terminal < 0 && context->terminal_window) ||
+            (context->terminal >= 0 && !context->terminal_window)) return 0;
+        uint32_t target_length = 0;
+        while (target_length < sizeof(context->build_target) && context->build_target[target_length])
+            ++target_length;
+        if (target_length == sizeof(context->build_target) ||
+            (target_length && (context->build_target[0] != '/' || context->uid == 0xFFFFFFFFu))) return 0;
+        inherited = *context;
+        // Never expose unused bytes of the caller's context storage.
+        for (uint32_t i = length; i < sizeof(inherited.cwd); ++i) inherited.cwd[i] = 0;
+    }
+    auto* task = new Thread();
+    if (!task) return 0;
+    task->reclaim_storage = true;
+    if (!task->PrepareEntryStack()) {
+        ThreadFactory::DestroyThread(task);
+        return 0;
+    }
+    task->task_id = AllocateTaskId();
+    if (!task->task_id || (task->task_id & kIsolatedPidBit)) {
+        ThreadFactory::DestroyThread(task);
+        return 0;
+    }
+    task->SetName(name);
+    task->cpu_affinity = static_cast<int8_t>(cpu);
+    auto& c = task->context;
+    c.eip = ip;
+    c.esp = user_top;
+    c.cs = tss::kUserCode;
+    c.ss = c.ds = c.es = c.fs = c.gs = tss::kUserData;
+    c.eflags = kInitialUserFlags;
+    // Publish only after selectors, address space and privileged stack exist.
+    const auto flags = Lock();
+    Thread* parent = GetCurrentTask();
+    UserCompletion* slot = nullptr;
+    for (auto& item : user_completions) if (!item.child) { slot = &item; break; }
+    bool valid_cancel = !inherited.cancel_pid;
+    if (inherited.uid == 0 && parent && !user_context(parent) &&
+        (inherited.cancel_pid & kIsolatedPidBit)) {
+        const auto target = inherited.cancel_pid & ~kIsolatedPidBit;
+        for (const auto& item : user_completions)
+            if (item.child == target && target && item.parent == parent->task_id &&
+                !item.reaped && FindTask(target)) {
+                valid_cancel = true;
+                break;
+            }
+    }
+    if (!parent || !slot || !valid_cancel || !AddressSpace::ClaimUserStart(pd, ip, user_top)) {
+        Unlock(flags);
+        ThreadFactory::DestroyThread(task);
+        return 0;
+    }
+    task->page_dir = pd;
+    slot->parent = parent->task_id;
+    slot->child = task->task_id;
+    slot->console = grant_console;
+    inherited.grant_stdin = inherited.grant_stdin && grant_console && inherited.uid != 0xFFFFFFFFu;
+    slot->context = inherited;
+    task->all_next = all_tasks;
+    all_tasks = task;
+    const auto id = task->task_id;
+    AddToReadyQueue(task);
+    Unlock(flags);
+    // A remote CPU can already retire the child. Never return a raw TCB.
+    smp::SendWake(cpu);
+    return id;
+}
+
 void Scheduler::AdoptCurrentContext(Thread* boot_thread, uint32_t cpu) {
     if (!boot_thread || cpu >= smp::kMaxCpus) return;
     uint32_t f = Lock();
@@ -154,9 +240,12 @@ int32_t Scheduler::IdleOtherCpu(uint32_t cpu) const {
     return -1;
 }
 
-bool Scheduler::HasOtherReadyTask() const {
+bool Scheduler::HasOtherReadyTask() {
+    const auto flags = Lock();
     const uint32_t cpu = smp::CurrentCpu();
-    return PeekHighestPriorityTask(current_task[cpu], cpu) != nullptr;
+    const bool ready = PeekHighestPriorityTask(current_task[cpu], cpu) != nullptr;
+    Unlock(flags);
+    return ready;
 }
 
 bool Scheduler::RemoveFromReadyQueues(Thread* task) {
@@ -253,8 +342,10 @@ uint32_t Scheduler::SwitchTo(Thread* next, uint32_t esp, uint32_t cpu) {
         return esp;
     }
     if (prev) {
-        SaveContextFromInterrupt(&prev->context, esp);
-        SaveFpu(prev);
+        if (prev->state != TASK_TERMINATED) {
+            SaveContextFromInterrupt(prev, esp);
+            SaveFpu(prev);
+        }
         // Still on prev's stack until the stub switches: FinishSwitch() lets
         // other CPUs have it (and reaps or stops it) once we are off it.
         if (prev->state == TASK_RUNNING && !prev->kill_pending && !prev->suspend_pending)
@@ -270,7 +361,48 @@ uint32_t Scheduler::SwitchTo(Thread* next, uint32_t esp, uint32_t cpu) {
     smp::SyncTlb(smp::g_cpus[cpu]);
     PrepareSpace(cpu, next);
     LoadFpu(next);
-    return RestoreContextToInterrupt(&next->context);
+    return RestoreContextToInterrupt(next);
+}
+
+bool Scheduler::StartReaper() {
+    // Bootstrap before exposing any user task to the shell.
+    if (reaper_tid) return true;
+    auto* task = CreateTask((void*)&Scheduler::ReaperEntry, 16384, PRIORITY_HIGH,
+                            "process-reaper", nullptr, 0, false);
+    if (!task) return false;
+    bool wake = false;
+    const auto flags = Lock();
+    reaper_tid = task->task_id;
+    AddToReadyQueue(task);
+    wake = smp::CurrentCpu() != 0;
+    Unlock(flags);
+    if (wake) smp::SendWake(0);
+    return true;
+}
+
+void Scheduler::ReaperEntry() { g_scheduler->RunReaper(); }
+
+void Scheduler::RunReaper() {
+    for (;;) {
+        ReapZombies();
+        const auto flags = Lock();
+        if (zombie_tasks) { Unlock(flags); continue; }
+        // Checking the queue and arming sleep are one locked operation.
+        GetCurrentTask()->state = TASK_BLOCKED;
+        UnlockKeepIrqOff();
+        RaiseSwitch();
+        irq_restore(flags);
+    }
+}
+
+bool Scheduler::QueueZombie(Thread* task) {
+    // Scheduler lock is held, and the task is no longer on its own stack.
+    task->next = zombie_tasks;
+    zombie_tasks = task;
+    auto* reaper = reaper_tid ? FindTask(reaper_tid) : nullptr;
+    if (!reaper || reaper->state != TASK_BLOCKED) return false;
+    AddToReadyQueue(reaper);
+    return true;
 }
 
 void Scheduler::FinishSwitch() {
@@ -291,10 +423,7 @@ void Scheduler::FinishSwitch() {
             t->state = TASK_SUSPENDED;
         }
     }
-    if (t->state == TASK_TERMINATED) {
-        t->next = zombie_tasks;
-        zombie_tasks = t;
-    }
+    const bool wake_reaper = t->state == TASK_TERMINATED && QueueZombie(t);
     t->on_cpu = 0;
     // Now that others may take it: tell the CPU that should, so it does not
     // wait for its next tick (a thread moving to CPU 0 for a kernel service,
@@ -307,6 +436,7 @@ void Scheduler::FinishSwitch() {
     }
     Unlock(f);
     if (wake >= 0) smp::SendWake((uint32_t)wake);
+    if (wake_reaper && wake != 0) smp::SendWake(0);
 }
 
 bool Scheduler::CanSwitchNow() const {
@@ -376,7 +506,7 @@ uint32_t Scheduler::OnWakeIpi(uint32_t esp) {
     smp::PerCpu& c = smp::g_cpus[cpu];
     if (cur && c.irq_depth <= 1) {
         Thread* next = PeekHighestPriorityTask(cur, cpu);
-        if (next && (cur == c.idle || (int)next->priority < (int)cur->priority ||
+        if (next && (cur == c.idle || cur->kill_pending || (int)next->priority < (int)cur->priority ||
                      !CanRunOn(cur, cpu) || LeaveForOtherCpu(cur, cpu))) {
             RemoveFromReadyQueues(next);
             esp = SwitchTo(next, esp, cpu);
@@ -431,7 +561,7 @@ uint32_t Scheduler::OnYieldInterrupt(uint32_t esp) {
                     PrepareSpace(cpu, n);
                     LoadFpu(n);
                     smp::g_cpus[cpu].release = cur;    // reaped once off its stack
-                    esp = RestoreContextToInterrupt(&n->context);
+                    esp = RestoreContextToInterrupt(n);
                     Unlock(f);
                     return esp;
                 }
@@ -442,6 +572,339 @@ uint32_t Scheduler::OnYieldInterrupt(uint32_t esp) {
     cur->state = TASK_RUNNING;
     Unlock(f);
     return esp;
+}
+
+bool Scheduler::IsCurrentUserFrame(uint32_t esp) const {
+    // Both entry paths use interrupt gates and must still have IRQs off.
+    uint32_t flags, cr3;
+    asm volatile("pushfl; popl %0; mov %%cr3, %1" : "=r"(flags), "=r"(cr3) :: "memory");
+    if ((flags & 0x200u) || !smp::g_percpu_ready ||
+        !scheduling_enabled || smp::This().irq_depth != 0) return false;
+    const auto cpu = smp::CurrentCpu();
+    const auto* task = current_task[cpu];
+    if (!task || task->cpu_affinity != (int32_t)cpu || task->state != TASK_RUNNING || !task->page_dir ||
+        task->page_dir != (cr3 & 0xFFFFF000u) || !user_context(task) ||
+        !task->EntryStackTop() || esp != task->EntryStackTop() - sizeof(intr::UserInterruptFrame))
+        return false;
+    const auto& frame = *reinterpret_cast<const intr::UserInterruptFrame*>(esp);
+    return (frame.base.cs & 0xFFFFu) == tss::kUserCode && (frame.ss & 0xFFFFu) == tss::kUserData;
+}
+
+uint32_t Scheduler::OnUserFault(uint32_t esp, uint32_t vector, uint32_t error, uint32_t address) {
+    if (!IsCurrentUserFrame(esp)) return 0;
+    const auto& frame = *reinterpret_cast<const intr::InterruptFrame*>(esp);
+    Lock();
+    Thread* task = GetCurrentTask();
+    for (auto& item : user_completions) {
+        if (item.child != task->task_id) continue;
+        item.fault = {vector, error, frame.eip, address};
+        item.faulted = true;
+        break;
+    }
+    task->state = TASK_TERMINATED;
+    // Keep IRQs masked until the current frame has been replaced. The
+    // normal switch defers retirement until execution is on the new stack.
+    UnlockKeepIrqOff();
+    return OnYieldInterrupt(esp);
+}
+
+uint32_t Scheduler::OnUserExit(uint32_t esp, uint8_t code) {
+    if (!IsCurrentUserFrame(esp)) return 0;
+    Lock();
+    Thread* task = GetCurrentTask();
+    for (auto& item : user_completions) {
+        if (item.child != task->task_id) continue;
+        item.exit_code = code;
+        item.exit_cpu = static_cast<uint8_t>(smp::CurrentCpu());
+        item.exit_ticks = task->GetTotalRuntime();
+        item.exited = true;
+        break;
+    }
+    task->state = TASK_TERMINATED;
+    UnlockKeepIrqOff();
+    return OnYieldInterrupt(esp);
+}
+
+bool Scheduler::TakeUserExit(uint32_t child, uint8_t& code, char* output,
+                            uint32_t capacity, uint32_t& written, uint8_t* cpu, uint32_t* ticks) {
+    if (!child) return false;
+    const auto flags = Lock();
+    const auto* parent = GetCurrentTask();
+    bool found = false;
+    for (auto& item : user_completions) {
+        if (!parent || item.child != child || item.parent != parent->task_id ||
+            !item.exited || !item.reaped || item.cancelled) continue;
+        if (item.output_size > capacity || (item.output_size && !output)) break;
+        code = item.exit_code;
+        if (cpu) *cpu = item.exit_cpu;
+        if (ticks) *ticks = item.exit_ticks;
+        written = item.output_size;
+        for (uint32_t i = 0; i < written; ++i) output[i] = item.output[i];
+        item = {};
+        found = true;
+        break;
+    }
+    Unlock(flags);
+    return found;
+}
+
+ChildWait Scheduler::WaitUser(uint32_t child, uint32_t timeout_ticks, char* output,
+                             uint32_t capacity, ChildStatus& status) {
+    if (!child || timeout_ticks > 0x7FFFFFFFu || !CanSwitchNow())
+        return ChildWait::InvalidContext;
+    const auto deadline = GetCurrentTick() + timeout_ticks;
+    for (;;) {
+        const auto flags = Lock();
+        auto* parent = GetCurrentTask();
+        if (!parent || user_context(parent)) { Unlock(flags); return ChildWait::InvalidContext; }
+        parent->wait_user_child = 0;
+        UserCompletion* found = nullptr;
+        for (auto& item : user_completions)
+            if (item.child == child && item.parent == parent->task_id) { found = &item; break; }
+        if (!found) { Unlock(flags); return ChildWait::NotChild; }
+        if (found->reaped) {
+            ChildStatus answer{};
+            ChildWait result;
+            if (found->cancelled) {
+                result = ChildWait::Cancelled;
+            } else if (found->faulted) {
+                result = ChildWait::Faulted;
+                answer.code = found->fault.vector;
+            } else {
+                if (found->output_size > capacity || (found->output_size && !output)) {
+                    Unlock(flags);
+                    return ChildWait::BufferTooSmall;
+                }
+                result = ChildWait::Exited;
+                answer.code = found->exit_code;
+                answer.written = found->output_size;
+                for (uint32_t i = 0; i < answer.written; ++i) output[i] = found->output[i];
+            }
+            *found = {};
+            status = answer;
+            Unlock(flags);
+            return result;
+        }
+        if ((int32_t)(current_tick - deadline) >= 0) { Unlock(flags); return ChildWait::TimedOut; }
+        parent->wait_user_child = child;
+        parent->state = TASK_SLEEPING;
+        parent->sleep_until = deadline;
+        parent->next = sleeping_tasks;
+        sleeping_tasks = parent;
+        UnlockKeepIrqOff();
+        RaiseSwitch();
+        irq_restore(flags);
+    }
+}
+
+bool Scheduler::RouteUserKey(int32_t terminal, uint32_t window, uint8_t key) {
+    const auto flags = Lock();
+    bool claimed = false;
+    for (auto& item : user_completions) {
+        if (!item.child || !item.context.grant_stdin || item.exited || item.faulted ||
+            item.cancelled || item.reaped || item.context.terminal != terminal ||
+            item.context.terminal_window != window) continue;
+        // Ambiguous foreground claims never deliver input to a second child.
+        auto* parent = FindTask(item.parent);
+        if (!parent || parent->wait_user_child != item.child) continue;
+        if (key == '\r') key = '\n';
+        if ((key == '\n' || key == '\b' || key == '\t' || (key >= 32 && key <= 126)) &&
+            item.input_size < sizeof(item.input)) {
+            item.input[(item.input_head + item.input_size) % sizeof(item.input)] = key;
+            ++item.input_size;
+        }
+        claimed = true;
+        break;
+    }
+    Unlock(flags);
+    return claimed;
+}
+
+int32_t Scheduler::ReadUserConsole() {
+    const auto flags = Lock();
+    const auto* task = GetCurrentTask();
+    int32_t result = KOS_SC_E_HANDLE;
+    for (auto& item : user_completions) {
+        if (!task || !user_context(task) || item.child != task->task_id || !item.context.grant_stdin)
+            continue;
+        result = KOS_SC_E_AGAIN;
+        if (item.input_size) {
+            result = item.input[item.input_head];
+            item.input_head = (item.input_head + 1u) % sizeof(item.input);
+            --item.input_size;
+        }
+        break;
+    }
+    Unlock(flags);
+    return result;
+}
+
+bool Scheduler::GetUserBuildTarget(char (&target)[KOS_SC_CWD_CAPACITY], uint32_t& uid) {
+    const auto flags = Lock();
+    const auto* task = GetCurrentTask();
+    bool granted = false;
+    for (const auto& item : user_completions) {
+        if (!task || !user_context(task) || item.child != task->task_id || !item.context.build_target[0])
+            continue;
+        uid = item.context.uid;
+        for (uint32_t i = 0; i < sizeof(target); ++i) {
+            target[i] = item.context.build_target[i];
+            if (!target[i]) break;
+        }
+        granted = true;
+        break;
+    }
+    Unlock(flags);
+    return granted;
+}
+
+bool Scheduler::GetCurrentUserProcessInfo(kos_user_process_info_t& info) {
+    const auto flags = Lock();
+    const auto* task = GetCurrentTask();
+    bool found = false;
+    for (const auto& item : user_completions) {
+        if (!task || !user_context(task) || item.child != task->task_id) continue;
+        info = {};
+        info.size = sizeof(info);
+        info.pid = task->task_id | kIsolatedPidBit;
+        info.parent_thread = item.parent;
+        info.uid = item.context.uid;
+        info.gid = item.context.gid;
+        for (uint32_t i = 0; i < sizeof(info.cwd); ++i) info.cwd[i] = item.context.cwd[i];
+        found = true;
+        break;
+    }
+    Unlock(flags);
+    return found;
+}
+
+uint32_t Scheduler::SnapshotUserProcesses(kos_proc_t* output, uint32_t capacity) {
+    if (!output) return 0;
+    const auto flags = Lock();
+    uint32_t count = 0;
+    for (const auto& item : user_completions) {
+        if (count == capacity) break;
+        if (!item.child || item.reaped) continue;
+        const auto* task = FindTask(item.child);
+        if (!task) continue;
+        auto& row = output[count++];
+        row = {};
+        row.tid = task->task_id;
+        row.pid = task->task_id | kIsolatedPidBit;
+        row.parent = item.parent;
+        row.runtime = task->GetTotalRuntime();
+        row.stack_size = 64 * 1024; // isolated loader contractual stack
+        row.state = static_cast<uint8_t>(task->state);
+        row.priority = static_cast<uint8_t>(task->priority);
+        row.type = THREAD_USER_PROCESS;
+        row.cpu = task->last_cpu;
+        row.affinity = task->cpu_affinity;
+        for (uint32_t i = 0; i + 1 < sizeof(row.name) && task->name[i]; ++i)
+            row.name[i] = task->name[i];
+    }
+    Unlock(flags);
+    return count;
+}
+
+int32_t Scheduler::ControlUserProcess(uint32_t tid, bool has_credential, uint32_t uid, int32_t operation) {
+    if (!tid) return -2;
+    const auto flags = Lock();
+    bool allowed = false, found = false;
+    for (const auto& item : user_completions) {
+        if (item.child != tid || item.reaped || !FindTask(tid)) continue;
+        found = true;
+        allowed = has_credential && (uid == 0 || (uid != 0xFFFFFFFFu && uid == item.context.uid));
+        break;
+    }
+    Unlock(flags);
+    if (!found) return -2;
+    if (!allowed || operation != KOS_PROC_OP_KILL) return -1;
+    return KillTask(tid) ? 0 : -2;
+}
+
+int32_t Scheduler::CancelUserWithGrant(uint32_t pid) {
+    if (!(pid & kIsolatedPidBit)) return KOS_SC_E_ACCESS;
+    const auto target = pid & ~kIsolatedPidBit;
+    const auto flags = Lock();
+    const auto* actor = GetCurrentTask();
+    bool allowed = false;
+    int32_t wake_cpu = -1;
+    int32_t result = KOS_SC_E_ACCESS;
+    if (actor && user_context(actor) && actor->task_id != target && target)
+        for (const auto& item : user_completions)
+            if (item.child == actor->task_id && !item.reaped && item.context.uid == 0 &&
+                item.context.cancel_pid == pid) { allowed = true; break; }
+    if (allowed) {
+        result = KOS_SC_E_NOT_FOUND;
+        for (auto& item : user_completions) {
+            if (item.child != target || item.reaped || item.exited || item.faulted || item.cancelled)
+                continue;
+            auto* task = FindTask(target);
+            if (!task || !user_context(task) || task->state == TASK_TERMINATED) break;
+            item.cancelled = true;
+            wake_cpu = RetireOtherLocked(task);
+            result = KOS_SC_OK;
+            break;
+        }
+    }
+    Unlock(flags);
+    if (wake_cpu >= 0) smp::SendWake(static_cast<uint32_t>(wake_cpu));
+    return result;
+}
+
+void Scheduler::AbandonUserCompletion(uint32_t child) {
+    if (!child) return;
+    const auto flags = Lock();
+    const auto* parent = GetCurrentTask();
+    for (auto& item : user_completions) {
+        if (parent && item.child == child && item.parent == parent->task_id) {
+            item = {};
+            break;
+        }
+    }
+    Unlock(flags);
+}
+
+UserConsoleResult Scheduler::AppendUserConsole(const char* bytes, uint32_t count) {
+    const auto flags = Lock();
+    const auto* task = GetCurrentTask();
+    auto result = UserConsoleResult::NoHandle;
+    for (auto& item : user_completions) {
+        if (!task || !user_context(task) || item.child != task->task_id || !item.console) continue;
+        if (count > kUserConsoleCapacity - item.output_size) {
+            result = UserConsoleResult::Full;
+        } else {
+            for (uint32_t i = 0; i < count; ++i) {
+                const auto c = static_cast<uint8_t>(bytes[i]);
+                // A captured stream cannot control the parent's terminal.
+                item.output[item.output_size++] =
+                    (c == '\n' || c == '\t' || (c >= 32 && c <= 126) ||
+                     (item.context.build_target[0] && c >= 128)) ? static_cast<char>(c) : '?';
+            }
+            result = UserConsoleResult::Ok;
+        }
+        break;
+    }
+    Unlock(flags);
+    return result;
+}
+
+bool Scheduler::TakeUserFault(uint32_t child, UserFaultStatus& status) {
+    if (!child) return false;
+    const auto flags = Lock();
+    const auto* parent = GetCurrentTask();
+    bool found = false;
+    for (auto& item : user_completions) {
+        if (parent && item.child == child && item.parent == parent->task_id &&
+            item.faulted && item.reaped && !item.cancelled) {
+            status = item.fault;
+            item = {};
+            found = true;
+            break;
+        }
+    }
+    Unlock(flags);
+    return found;
 }
 
 void Scheduler::Schedule() {
@@ -529,7 +992,7 @@ bool Scheduler::SuspendTask(uint32_t task_id) {
     const uint32_t cpu = smp::CurrentCpu();
     uint32_t f = Lock();
     Thread* task = FindTask(task_id);
-    if (!task) { Unlock(f); return false; }
+    if (!task || task_id == reaper_tid) { Unlock(f); return false; }
     if (task == current_task[cpu]) {
         if (!CanSwitchNow()) { Unlock(f); return false; }
         task->state = TASK_SUSPENDED;
@@ -569,25 +1032,30 @@ bool Scheduler::KillTask(uint32_t task_id) {
     const uint32_t cpu = smp::CurrentCpu();
     uint32_t f = Lock();
     Thread* task = FindTask(task_id);
-    if (!task) { Unlock(f); return false; }
+    if (!task || task_id == reaper_tid) { Unlock(f); return false; }
     if (task == current_task[cpu]) {
         Unlock(f);
         TerminateCurrentTask();
         return true;
     }
+    if (user_context(task))
+        for (auto& item : user_completions) if (item.child == task_id) { item.cancelled = true; break; }
+    const auto wake_cpu = RetireOtherLocked(task);
+    Unlock(f);
+    if (wake_cpu >= 0) smp::SendWake(static_cast<uint32_t>(wake_cpu));
+    return true;
+}
+
+int32_t Scheduler::RetireOtherLocked(Thread* task) {
     if (task->on_cpu) {
-        // Running on another CPU: it is retired when it leaves that CPU.
+        // Running elsewhere: retire after that CPU switches off the task.
         task->kill_pending = 1;
-        Unlock(f);
-        return true;
+        return task->last_cpu;
     }
     RemoveFromReadyQueues(task);
     RemoveFromSleeping(task);
     task->state = TASK_TERMINATED;
-    task->next = zombie_tasks;
-    zombie_tasks = task;
-    Unlock(f);
-    return true;
+    return QueueZombie(task) ? 0 : -1;
 }
 
 bool Scheduler::SleepTask(uint32_t task_id, uint32_t milliseconds) {
@@ -643,6 +1111,7 @@ int32_t Scheduler::SetCurrentAffinity(int32_t cpu) {
     Thread* self = current_task[smp::CurrentCpu()];
     if (!self) { Unlock(f); return cpu; }
     const int32_t prev = self->cpu_affinity;
+    if (user_context(self)) { Unlock(f); return prev; }
     self->cpu_affinity = (int8_t)cpu;
     Unlock(f);
     // Off a CPU it may not use: yield until another CPU takes it (the switch
@@ -655,6 +1124,8 @@ bool Scheduler::SetTaskAffinity(uint32_t task_id, int32_t cpu) {
     if (cpu >= (int32_t)smp::OnlineCount()) return false;
     uint32_t f = Lock();
     Thread* task = FindTask(task_id);
+    if (task && task_id == reaper_tid) task = nullptr;
+    if (task && user_context(task) && cpu != task->cpu_affinity) task = nullptr;
     if (task) task->cpu_affinity = (int8_t)(cpu < 0 ? -1 : cpu);
     Unlock(f);
     return task != nullptr;
@@ -676,10 +1147,42 @@ void Scheduler::ReapZombies() {
         if (g_thread_manager) g_thread_manager->OnThreadTerminated(z->task_id);
         // Its program's memory goes when no thread is left in it
         const uint32_t pd = z->page_dir;
+        if (pd && user_context(z)) {
+            kos::ui::appgfx::ProcessExit(pd);
+            kos::audio::ProcessExit(pd);
+        }
         z->page_dir = 0;
         if (pd) kos::memory::AddressSpace::Release(pd);
         kos::memory::AddressSpace::ReleaseOwnedBy(z->task_id);
+        const uint32_t tid = z->task_id;
         ThreadFactory::DestroyThread(z);
+        // No result can be collected while the dead task still owns its
+        // directory or privileged stack. Discard notifications to dead parents.
+        uint32_t orphan[kMaxUserCompletions], orphans = 0;
+        int32_t wake = -1;
+        const auto flags = Lock();
+        for (auto& item : user_completions) {
+            if (item.parent == tid) {
+                if (!item.reaped && FindTask(item.child)) orphan[orphans++] = item.child;
+                item = {};
+            } else if (item.child == tid) {
+                auto* parent = FindTask(item.parent);
+                if (parent && (item.faulted || item.exited || item.cancelled)) {
+                    item.context.grant_stdin = false;
+                    item.input_head = item.input_size = 0;
+                    for (auto& key : item.input) key = 0;
+                    item.reaped = true;
+                    if (parent->wait_user_child == tid && parent->state == TASK_SLEEPING) {
+                        RemoveFromSleeping(parent);
+                        AddToReadyQueue(parent);
+                        wake = parent->cpu_affinity;
+                    }
+                } else item = {};
+            }
+        }
+        Unlock(flags);
+        if (wake >= 0) smp::SendWake((uint32_t)wake);
+        for (uint32_t i = 0; i < orphans; ++i) KillTask(orphan[i]);
     }
 }
 
@@ -723,83 +1226,52 @@ void Scheduler::PrintTaskList() const {
     }
 }
 
-// Helper functions for interrupt-based context switching
-void Scheduler::SaveContextFromInterrupt(CPUContext* context, uint32_t esp) {
-    // The interrupt stack frame looks like this (from top to bottom):
-    // [gs][fs][es][ds] (pushed by our interrupt stub)
-    // [edi][esi][ebp][esp_orig][ebx][edx][ecx][eax] (pusha)
-    // [eip][cs][eflags] (pushed by CPU during interrupt)
-    // OR [eip][cs][eflags][esp][ss] (if privilege level change)
-    
-    uint32_t* stack = (uint32_t*)esp;
-    
-    // Restore segment registers (top of our stack frame)
-    context->gs = stack[0];
-    context->fs = stack[1]; 
-    context->es = stack[2];
-    context->ds = stack[3];
-    
-    // Restore general purpose registers (pusha order)
-    context->edi = stack[4];
-    context->esi = stack[5];
-    context->ebp = stack[6];
-    context->esp_dump = stack[7]; // Original ESP
-    context->ebx = stack[8];
-    context->edx = stack[9];
-    context->ecx = stack[10];
-    context->eax = stack[11];
-    
-    // stack[12] is the vector number pushed by the stub.
-    // Restore CPU-saved registers
-    context->eip = stack[13];
-    context->cs = stack[14];
-    context->eflags = stack[15];
-    
-    // For kernel tasks, we don't have ESP/SS on stack
-    // Set them to current kernel values
-    context->esp = esp + kFrameWords * sizeof(uint32_t); // Point after interrupt frame
-    context->ss = context->ds; // Kernel data segment
+// Capture only the base frame for an interrupt already in the kernel.
+void Scheduler::SaveContextFromInterrupt(Thread* task, uint32_t esp) {
+    auto* c = &task->context;
+    const auto& f = *reinterpret_cast<const intr::InterruptFrame*>(esp);
+    c->gs = f.gs & 0xFFFFu; c->fs = f.fs & 0xFFFFu;
+    c->es = f.es & 0xFFFFu; c->ds = f.ds & 0xFFFFu;
+    c->edi = f.edi; c->esi = f.esi; c->ebp = f.ebp; c->esp_dump = f.esp_dump;
+    c->ebx = f.ebx; c->edx = f.edx; c->ecx = f.ecx; c->eax = f.eax;
+    c->eip = f.eip; c->cs = f.cs & 0xFFFFu; c->eflags = f.eflags;
+    if (f.FromUser()) {
+        KASSERT(task->EntryStackTop() &&
+                esp == task->EntryStackTop() - sizeof(intr::UserInterruptFrame));
+        const auto& user = *reinterpret_cast<const intr::UserInterruptFrame*>(esp);
+        c->esp = user.esp;
+        c->ss = user.ss & 0xFFFFu;
+    } else {
+        c->esp = esp + sizeof(f);
+        c->ss = c->ds;
+    }
 }
 
-// Frames of threads about to resume, one per CPU (see PerCpu::staged_frame)
-static uint32_t s_frame_stage[smp::kMaxCpus][kFrameWords];
+static intr::UserInterruptFrame s_frame_stage[smp::kMaxCpus];
 
-uint32_t Scheduler::RestoreContextToInterrupt(CPUContext* context) {
-    // Allocate space for interrupt stack frame
-    uint32_t new_esp = context->esp - kFrameWords * sizeof(uint32_t);
-    uint32_t* stack = (uint32_t*)new_esp;
-    // The thread's stack may be private memory of its program, mapped only
-    // once its page directory is loaded: the frame is built here and the
-    // interrupt stub copies it onto the stack after the switch.
-    if (smp::g_percpu_ready) {
-        const uint32_t cpu = smp::CurrentCpu();
-        stack = s_frame_stage[cpu];
-        smp::g_cpus[cpu].staged_frame = stack;
+uint32_t Scheduler::RestoreContextToInterrupt(Thread* task) {
+    const auto& c = task->context;
+    const bool user = user_context(task);
+    if (user) {
+        KASSERT(smp::g_percpu_ready && task->cpu_affinity == (int32_t)smp::CurrentCpu() &&
+                task->page_dir && task->EntryStackTop() &&
+                c.cs == tss::kUserCode && c.ss == tss::kUserData);
     }
-    
-    // Set up segment registers (will be popped by interrupt return stub).
-    // %gs selects the per-CPU data of the CPU the thread resumes on.
-    stack[0] = smp::g_percpu_ready ? smp::GsSelector(smp::CurrentCpu()) : context->gs;
-    stack[1] = context->fs;
-    stack[2] = context->es;
-    stack[3] = context->ds;
-    
-    // Set up general purpose registers (will be popped by popa)
-    stack[4] = context->edi;
-    stack[5] = context->esi;
-    stack[6] = context->ebp;
-    stack[7] = context->esp_dump;
-    stack[8] = context->ebx;
-    stack[9] = context->edx;
-    stack[10] = context->ecx;
-    stack[11] = context->eax;
-    
-    // Vector slot (dropped by the stub), then CPU registers (popped by iret)
-    stack[12] = 0;
-    stack[13] = context->eip;
-    stack[14] = context->cs;
-    stack[15] = context->eflags;
-    
+    const uint32_t new_esp = user ? task->EntryStackTop() - sizeof(intr::UserInterruptFrame)
+                                  : c.esp - sizeof(intr::InterruptFrame);
+    auto* frame = reinterpret_cast<intr::InterruptFrame*>(new_esp);
+    // Build on shared kernel memory until the next CR3 makes the stack valid.
+    const uint32_t cpu = smp::CurrentCpu();
+    if (smp::g_percpu_ready) {
+        auto& staged = s_frame_stage[cpu];
+        frame = &staged.base;
+        if (user) { staged.esp = c.esp; staged.ss = c.ss; }
+        smp::g_cpus[cpu].staged_frame = reinterpret_cast<uint32_t*>(frame);
+    }
+    const uint32_t gs = !user && smp::g_percpu_ready ? smp::GsSelector(cpu) : c.gs;
+    const uint32_t flags = user ? (c.eflags & kUserStatusFlags) | kInitialUserFlags : c.eflags;
+    *frame = {gs, c.fs, c.es, c.ds, c.edi, c.esi, c.ebp, c.esp_dump,
+              c.ebx, c.edx, c.ecx, c.eax, 0, 0, c.eip, c.cs, flags};
     return new_esp;
 }
 

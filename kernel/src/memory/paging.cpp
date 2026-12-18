@@ -1,4 +1,6 @@
 #include <memory/paging.hpp>
+#include <memory/uaccess.hpp>
+#include <process/scheduler.hpp>
 #include <memory/pmm.hpp>
 #include <console/logger.hpp>
 #include <common/panic.hpp>
@@ -43,17 +45,18 @@ namespace {
         uint32_t owner;       // thread running its program (0 = none)
         uint32_t parent;      // the owner's reference to the space it came from
         bool isolated;       // no legacy API; shared kernel PDEs are supervisor
+        bool scheduled;      // an isolated space already handed to a thread
     };
     Space s_spaces[kMaxSpaces];
     volatile uint32_t s_spaceCount = 0;
     bool s_paging_on = false;
 
     volatile uint32_t g_pagingLock = 0;
-#ifdef KOS_RING3_PAGING_TEST
+#if defined(KOS_RING3_PAGING_TEST) || defined(KOS_RING3_ELF_TEST)
     int32_t s_failAfter = -1;
 #endif
     phys_addr_t allocate_isolated(bool user_frame) {
-#ifdef KOS_RING3_PAGING_TEST
+#if defined(KOS_RING3_PAGING_TEST) || defined(KOS_RING3_ELF_TEST)
         if (s_failAfter == 0) return 0;
         if (s_failAfter > 0) --s_failAfter;
 #endif
@@ -83,7 +86,7 @@ namespace {
 // Flush this CPU's entry; other CPUs see the new generation and reload CR3.
 static inline void invlpg(void* m) {
     asm volatile("invlpg (%0)" : : "r"(m) : "memory");
-    kos::arch::x86::smp::g_tlb_generation = kos::arch::x86::smp::g_tlb_generation + 1;
+    asm volatile("lock incl %0" : "+m"(kos::arch::x86::smp::g_tlb_generation) :: "memory", "cc");
 }
 
 static inline void load_cr3(uint32_t phys) { asm volatile("mov %0, %%cr3" : : "r"(phys) : "memory"); }
@@ -364,7 +367,7 @@ uint32_t AddressSpace::Create() {
     const uint8_t* from = (const uint8_t*)(kApiPte << 12);
     uint8_t* to = (uint8_t*)api;
     for (uint32_t i = 0; i < PAGE_SIZE; ++i) to[i] = from[i];
-    slot->pd = pd; slot->pt0 = pt0; slot->api = api; slot->refs = 1; slot->owner = 0; slot->parent = 0; slot->isolated = false;
+    slot->pd = pd; slot->pt0 = pt0; slot->api = api; slot->refs = 1; slot->owner = 0; slot->parent = 0; slot->isolated = false; slot->scheduled = false;
     s_spaceCount = s_spaceCount + 1;
     return pd;
 }
@@ -388,7 +391,7 @@ uint32_t AddressSpace::CreateUser() {
         low[i].value = (i == 0 || i == kApiPte) ? 0 : source[i].value & ~Paging::User;
     }
     directory[0].value = pt0 | (g_pageDirectory[0].value & 0xFFFu & ~Paging::User);
-    *slot = {pd, pt0, 0, 1, 0, 0, true};
+    *slot = {pd, pt0, 0, 1, 0, 0, true, false};
     s_spaceCount = s_spaceCount + 1;
     return pd;
 }
@@ -399,7 +402,7 @@ bool AddressSpace::MapUserPages(uint32_t pd, virt_addr_t first, uint32_t count, 
 
     PagingGuard guard;
     const auto* space = find_space(pd);
-    if (!space || !space->isolated || space->refs != 1 || space->owner || read_cr3() == pd) return false;
+    if (!space || !space->isolated || space->scheduled || space->refs != 1 || space->owner || read_cr3() == pd) return false;
     auto* dir = reinterpret_cast<PageDirectoryEntry*>(pd);
     for (uint32_t i = 0; i < count; ++i)
         if (walk_pte(dir, first + i * PAGE_SIZE) & Paging::Present) return false;
@@ -442,6 +445,22 @@ bool AddressSpace::MapUserPages(uint32_t pd, virt_addr_t first, uint32_t count, 
     return false;
 }
 
+bool AddressSpace::ClaimUserStart(uint32_t pd, virt_addr_t ip, virt_addr_t top) {
+    // At least one aligned stack word, within the private program region.
+    if (ip < kProgramBase || ip >= kProgramEnd || top <= kProgramBase ||
+        top > kProgramEnd || (top & 15u)) return false;
+    PagingGuard guard;
+    auto* s = find_space(pd);
+    if (!s || !s->isolated || s->scheduled || s->refs != 1 || s->owner || read_cr3() == pd) return false;
+    const auto* dir = reinterpret_cast<const PageDirectoryEntry*>(pd);
+    constexpr uint32_t mapped = Paging::Present | Paging::User;
+    constexpr uint32_t writable = mapped | Paging::RW;
+    if ((effective(dir, ip) & writable) != mapped ||
+        (effective(dir, top - sizeof(uint32_t)) & writable) != writable) return false;
+    s->scheduled = true;
+    return true;
+}
+
 uint32_t AddressSpace::EffectiveFlags(uint32_t pd, virt_addr_t address) {
     PagingGuard guard;
     const auto* s = find_space(pd);
@@ -452,22 +471,23 @@ uint32_t AddressSpace::EffectiveFlags(uint32_t pd, virt_addr_t address) {
     return flags & Paging::Present ? flags : 0;
 }
 
-bool AddressSpace::InitializeUserPage(uint32_t pd, virt_addr_t page, const void* src, uint32_t bytes) {
-    if (!src || bytes > PAGE_SIZE || page < kProgramBase ||
+bool AddressSpace::InitializeUserPage(uint32_t pd, virt_addr_t page, const void* src,
+                                     uint32_t bytes, uint32_t offset) {
+    if (!src || offset >= PAGE_SIZE || bytes > PAGE_SIZE - offset || page < kProgramBase ||
         page >= kProgramEnd || (page & (PAGE_SIZE - 1))) return false;
     PagingGuard guard;
     const auto* s = find_space(pd);
-    if (!s || !s->isolated || s->refs != 1 || s->owner || read_cr3() == pd) return false;
+    if (!s || !s->isolated || s->scheduled || s->refs != 1 || s->owner || read_cr3() == pd) return false;
     const auto* dir = reinterpret_cast<PageDirectoryEntry*>(pd);
     if ((effective(dir, page) & (Paging::Present | Paging::User)) !=
         (Paging::Present | Paging::User)) return false;
-    auto* to = reinterpret_cast<uint8_t*>(walk_pte(dir, page) & kPageMask);
+    auto* to = reinterpret_cast<uint8_t*>(walk_pte(dir, page) & kPageMask) + offset;
     auto* from = static_cast<const uint8_t*>(src);
     for (uint32_t i = 0; i < bytes; ++i) to[i] = from[i];
     return true;
 }
 
-#ifdef KOS_RING3_PAGING_TEST
+#if defined(KOS_RING3_PAGING_TEST) || defined(KOS_RING3_ELF_TEST)
 void AddressSpace::TestFailAllocAfter(int32_t successful) { s_failAfter = successful; }
 phys_addr_t AddressSpace::TestPhysicalAddress(uint32_t pd, virt_addr_t address) {
     PagingGuard guard;
@@ -476,6 +496,116 @@ phys_addr_t AddressSpace::TestPhysicalAddress(uint32_t pd, virt_addr_t address) 
     return pte & Paging::Present ? (pte & kPageMask) | (address & (PAGE_SIZE - 1)) : 0;
 }
 #endif
+
+namespace kos::memory::uaccess {
+namespace {
+    // All callers hold PagingGuard. Do not select or activate a directory
+    // from a user-supplied argument. IRQ masking and exclusive CPU pinning
+    // prevent migration/scheduling; the guard excludes mapping edits.
+    const PageDirectoryEntry* CurrentUserDirectory() {
+        const auto* scheduler = process::g_scheduler;
+        if (!scheduler) return nullptr;
+        const auto* task = scheduler->GetCurrentTask();
+        if (!task || task->cpu_affinity != (int32_t)kos::arch::x86::smp::CurrentCpu() ||
+            task->state != process::TASK_RUNNING ||
+            (task->context.cs & 3u) != 3u || !task->EntryStackTop() ||
+            task->page_dir != read_cr3()) return nullptr;
+        const auto* space = find_space(task->page_dir);
+        return space && space->isolated && space->scheduled
+            ? reinterpret_cast<const PageDirectoryEntry*>(space->pd) : nullptr;
+    }
+
+    Result CheckPage(const PageDirectoryEntry* dir, virt_addr_t va, bool write) {
+        const auto permissions = effective(dir, va);
+        if (!(permissions & Paging::Present)) return Result::Unmapped;
+        if (!(permissions & Paging::User) || (write && !(permissions & Paging::RW)))
+            return Result::PermissionDenied;
+        return Result::Ok;
+    }
+
+    Result CheckRange(const PageDirectoryEntry* dir, virt_addr_t first, uint32_t bytes, bool write) {
+        if (!bytes) return Result::Ok;
+        // Subtract only after validating first; no unchecked end computation.
+        if (first < AddressSpace::kProgramBase || first >= AddressSpace::kProgramEnd ||
+            bytes > AddressSpace::kProgramEnd - first) return Result::InvalidRange;
+        const auto last_page = (first + bytes - 1) & kPageMask;
+        for (auto page = first & kPageMask; ; page += PAGE_SIZE) {
+            const auto checked = CheckPage(dir, page, write);
+            if (checked != Result::Ok) return checked;
+            if (page == last_page) return Result::Ok;
+        }
+    }
+
+    Result CheckBuffer(const void* ptr, uint32_t capacity, uint32_t bytes) {
+        if (bytes > kMaxCopy) return Result::TooLarge;
+        if (bytes > capacity || (bytes && !ptr)) return Result::InvalidArgument;
+        return Result::Ok;
+    }
+}
+
+Result CopyFromUser(void* kernel_dst, uint32_t capacity, virt_addr_t user_src, uint32_t bytes) {
+    const auto buffer = CheckBuffer(kernel_dst, capacity, bytes);
+    if (buffer != Result::Ok) return buffer;
+    PagingGuard guard;
+    const auto* dir = CurrentUserDirectory();
+    if (!dir) return Result::NoUserContext;
+    const auto checked = CheckRange(dir, user_src, bytes, false);
+    if (checked != Result::Ok) return checked;
+    const auto* src = reinterpret_cast<const volatile uint8_t*>(user_src);
+    auto* dst = static_cast<uint8_t*>(kernel_dst);
+    for (uint32_t i = 0; i < bytes; ++i) dst[i] = src[i];
+    return Result::Ok;
+}
+
+Result CheckWritable(virt_addr_t user_dst, uint32_t bytes) {
+    if (bytes > kMaxCopy) return Result::TooLarge;
+    PagingGuard guard;
+    const auto* dir = CurrentUserDirectory();
+    return dir ? CheckRange(dir, user_dst, bytes, true) : Result::NoUserContext;
+}
+
+Result CopyToUser(virt_addr_t user_dst, const void* kernel_src, uint32_t capacity, uint32_t bytes) {
+    const auto buffer = CheckBuffer(kernel_src, capacity, bytes);
+    if (buffer != Result::Ok) return buffer;
+    PagingGuard guard;
+    const auto* dir = CurrentUserDirectory();
+    if (!dir) return Result::NoUserContext;
+    const auto checked = CheckRange(dir, user_dst, bytes, true);
+    if (checked != Result::Ok) return checked;
+    const auto* src = static_cast<const uint8_t*>(kernel_src);
+    auto* dst = reinterpret_cast<volatile uint8_t*>(user_dst);
+    for (uint32_t i = 0; i < bytes; ++i) dst[i] = src[i];
+    return Result::Ok;
+}
+
+Result CopyStringFromUser(char* kernel_dst, uint32_t capacity, virt_addr_t user_src, uint32_t& len) {
+    const auto buffer = CheckBuffer(kernel_dst, capacity, capacity);
+    if (buffer != Result::Ok) return buffer;
+    if (!capacity) return Result::InvalidArgument;
+    PagingGuard guard;
+    const auto* dir = CurrentUserDirectory();
+    if (!dir) return Result::NoUserContext;
+    if (user_src < AddressSpace::kProgramBase || user_src >= AddressSpace::kProgramEnd)
+        return Result::InvalidRange;
+    const auto available = AddressSpace::kProgramEnd - user_src;
+    const auto* src = reinterpret_cast<const volatile char*>(user_src);
+    // Find a NUL under the same guard before touching the destination.
+    // Validation stops at that NUL, not at the caller's full capacity.
+    for (uint32_t i = 0; i < capacity; ++i) {
+        if (i >= available) return Result::InvalidRange;
+        if (!i || !((user_src + i) & (PAGE_SIZE - 1))) {
+            const auto checked = CheckPage(dir, user_src + i, false);
+            if (checked != Result::Ok) return checked;
+        }
+        if (src[i] != '\0') continue;
+        for (uint32_t j = 0; j < i; ++j) kernel_dst[j] = src[j];
+        kernel_dst[i] = '\0';
+        len = i;
+        return Result::Ok;
+    }
+    return Result::Unterminated;
+}
+} // namespace kos::memory::uaccess
 
 void AddressSpace::Retain(uint32_t pd) {
     PagingGuard g;

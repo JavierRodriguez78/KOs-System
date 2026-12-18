@@ -120,7 +120,7 @@ Este contrato separa el primer ELF aislado (#106) de la migración de aplicacion
   descritos arriba. InitializeUserPage permite rellenar una página de un
   espacio provisional a través de su alias supervisor sin abrir su PTE a
   escritura. Estas APIs exigen una referencia exclusiva mientras se prepara
-  el directorio, que aún no se puede poner en ejecución.
+  el directorio, antes de entregarlo al planificador de #101.
 - Se usa el pool de RAM baja de PMM (por debajo de 16 MiB) para mantener el
   alias de kernel estable y permitir el borrado inicial incluso si está
   activo un espacio legado: la ventana virtual de 16–32 MiB se superpone
@@ -164,3 +164,347 @@ dada por ESP0, con CS/SS de usuario e IOPL 0. Se comprueban las guardas y el
 arranque completo con 1 y 4 vCPU. La puerta de prueba no se compila en una
 ISO normal. El soporte de imágenes ELF y el retorno general del planificador
 siguen reservados a las entregas posteriores.
+
+
+## Estado de #101: primer cambio de contexto de usuario
+
+El marco i386 siempre tiene vector y código de error (cero sintético cuando
+la CPU no lo aporta). Solo los marcos procedentes de CPL 3 tienen ESP y SS de
+usuario. El stub conserva los segmentos y registros originales, restablece
+los segmentos planos del kernel y su GS por CPU, y limpia DF antes del
+código C/C++. El planificador guarda ESP/SS solo cuando los empujó la CPU y
+reconstruye el marco de retorno en la pila privilegiada de ese hilo,
+nunca en su pila de usuario. Para Ring 0 conserva el retorno corto. El
+cambio de CR3 sigue haciéndose inmediatamente antes de usar la pila destino.
+
+CreateUserTask es una entrada interna, no una API de aplicaciones. Solo
+aceptaba una CPU en el primer corte; sigue exigiendo un directorio aislado,
+inactivo y de referencia exclusiva (véase #107 para SMP).
+Comprueba entrada de solo lectura y pila alineada y escribible. Si tiene
+éxito, adquiere la referencia del directorio y cierra su edición provisional.
+El contexto inicial usa CS/SS de usuario e IF activo, sin IOPL ni permisos
+de E/S. En i386 sin NX, la comprobación de entrada de solo lectura no
+equivale a protección de ejecución de páginas.
+
+Prueba reproducible, con imagen y VM desechables:
+
+```sh
+cmake -S . -B /tmp/kos-ring3-context -DKOS_RING3_CONTEXT_TEST=ON
+cmake --build /tmp/kos-ring3-context --target ring3-context-test
+```
+
+La imagen inserta una tarea de prueba embebida. Se comprueba que un IRQ
+del temporizador la desaloja y que se reanuda con CPL, pila, registros,
+segmentos, DF y x87 intactos mientras alterna con un hilo de Ring 0; también
+se comprueban los rechazos iniciales y la liberación del espacio. El
+cargador ELF, las syscalls y la planificación de usuario en SMP no están
+habilitados aquí. Los fallos de tarea se tratan en #102.
+
+
+## Estado de #102: contención y recogida de fallos
+
+Una excepción síncrona de una tarea CPL 3, confirmada por su marco de
+hardware y su pila de entrada termina solo ese hilo. El planificador
+consume el marco ya capturado, no lanza un segundo IRQ ni vuelve a usuario.
+Los fallos de CPL 0 y los fallos de CPU no atribuibles a una tarea, como
+doble fallo o machine check, conservan la ruta fatal. El diagnóstico no
+lee bytes de las instrucciones; el resultado solo contiene vector, código,
+EIP y CR2 para fallo de página.
+
+La tarea muerta no queda disponible para el recolector hasta que perdió la
+CPU y se cambió de pila. El recolector retira las referencias existentes,
+libera el directorio y las pilas y solo entonces publica el resultado.
+El padre puede consumirlo una vez por ID vía TakeUserFault (API interna de
+consulta, no syscall); se descarta al desaparecer el padre. Las entradas
+están acotadas y reservadas al crear el hijo; si no hay espacio, no se
+inicia. Aún no se conceden handles a tareas CPL 3: su cierre por proceso se
+integrará con los servicios de #109 y #111 cuando se expongan.
+
+```sh
+cmake -S . -B /tmp/kos-ring3-fault -DKOS_RING3_FAULT_TEST=ON
+cmake --build /tmp/kos-ring3-fault --target ring3-fault-test
+```
+
+QEMU prueba la política con una puerta presente solo en la imagen de
+prueba. La entrada es una interrupción de usuario real; los metadatos de
+protección general, fallo de página e instrucción no válida los inyecta el
+kernel de prueba. Se comprueba que la otra tarea sigue recibiendo CPU y no
+hay fugas de espacios, frames o pila; no se ejecutan cargas externas ni se
+provocan fallos de hardware para esta regresión.
+
+## Estado de #103: copias de usuario acotadas
+
+`<memory/uaccess.hpp>` ofrece `CopyFromUser`, `CopyToUser` y
+`CopyStringFromUser` para el kernel. No reciben un identificador de espacio
+externo: usan el directorio aislado de la tarea de usuario actual y
+comprueban que coincide con CR3. Un buffer vacío de copia no toca punteros
+ni páginas, pero exige un contexto de usuario válido. Los límites de la
+ventana privada se verifican antes de sumar y se comprueba Present/User a
+ambos niveles; la escritura requiere también RW.
+
+El límite por llamada es 4096 bytes, incluido el NUL para cadenas. En
+copias de tamaño fijo se valida todo el intervalo antes de escribir.
+Las cadenas solo validan páginas hasta hallar el terminador; un límite
+sin NUL, una página ausente o de solo lectura para escritura y otros
+rechazos se devuelven sin modificar el destino. La capacidad del búfer
+de kernel la declara su llamante, que debe suministrar memoria kernel
+válida. No se debe mapear ni interpretar el búfer como un puntero remoto.
+
+La copia es síncrona y no bloquea: el bloqueo de paginación y la máscara
+local de IRQ mantienen estable el mapeo durante la comprobación y copia.
+El primer corte exigía una sola CPU; #107 lo extiende a tareas fijadas a una CPU. No se devuelven
+punteros de usuario; las futuras syscalls deben copiar a búferes del
+kernel antes de dormir o encolar trabajo y copiar los resultados solo
+cuando vuelvan a un contexto de usuario válido. No añade una syscall.
+
+```sh
+cmake -S . -B /tmp/kos-ring3-uaccess -DKOS_RING3_UACCESS_TEST=ON
+cmake --build /tmp/kos-ring3-uaccess --target ring3-uaccess-test
+```
+
+La imagen de QEMU llama a los helpers desde una puerta de prueba y usa
+direcciones sintéticas asignadas por el kernel de prueba. Verifica una
+copia válida entre páginas, el rechazo sin escritura parcial, límites de
+longitud, un espacio ajeno, y cadenas tanto con como sin terminador. La
+puerta no está habilitada en la imagen normal.
+
+## Estado de #104: llamadas al sistema versionadas
+
+La [ABI i386 de Ring 3](user_syscall_abi.md) dispone de una puerta
+dedicada y separada de la tabla heredada. Su primera versión permite
+descubrir la versión, consultar los límites con una copia validada y
+ceder el turno. La ejecución de ELF externos y las llamadas de consola
+y salida del programa se abordan más adelante.
+
+## Estado de #105: ELF32 estático y pila de arranque
+
+`UserElf` es un cargador de kernel separado de `ELFLoader::LoadAndExecute`.
+Valida la imagen entera antes de reservar páginas. El llamante suministra
+un búfer ELF estable en memoria kernel y argumentos ya copiados a memoria
+kernel. `Prepare` conserva la propiedad del directorio inactivo; `Start`
+lo entrega al planificador de Ring 3, sin fallback a Ring 0. No se conecta
+todavía al terminal, IDE o init.
+
+- Subconjunto: ELF32 little-endian, i386, ET_EXEC. Solo PT_LOAD, PT_NULL y
+  un PT_GNU_STACK no ejecutable. Sin PIE, intérprete, segmentos dinámicos
+  ni TLS. No se usan cabeceras de sección ni direcciones físicas del ELF.
+- Límites: imagen de 256 KiB, 32 cabeceras de programa y 256 páginas de
+  segmentos. Los intervalos de páginas no pueden solaparse ni invadir la
+  pila. La entrada debe estar en bytes de archivo de un segmento ejecutable.
+- Se rechazan segmentos W+X; se aplican los permisos finales desde el
+  mapeo inicial, las copias llenan solo el rango de archivo y el BSS queda
+  a cero. La paginación i386 actual no tiene NX: que se rechace W+X en el
+  ELF no impide que el procesador ejecute una página de datos.
+- Pila de 64 KiB al final de la ventana privada y una guarda no presente
+  debajo. ESP inicial alineado a 16 bytes, seguido de argc, argv[], NULL,
+  envp vacío y AT_NULL. Hasta 16 argumentos de 128 bytes cada uno incluido
+  el terminador; todas las direcciones que recibe el programa son propias.
+- Un fallo de reserva devuelve error y libera las tablas y páginas de
+  esa preparación. No se publica ninguna tarea antes de validar entrada,
+  pila y directorio.
+
+```sh
+cmake -S . -B /tmp/kos-ring3-elf -DKOS_RING3_ELF_TEST=ON
+cmake --build /tmp/kos-ring3-elf --target ring3-elf-test
+```
+
+QEMU arranca un ELF32 construido por el enlazador y comprueba argc/argv,
+datos inicializados, BSS a cero, permisos, guarda y recogida de la tarea.
+También verifica entradas inválidas y simula fallos de asignación durante
+la construcción del espacio aislado. La prueba no cambia el lanzador
+legado ni incluye el ELF de prueba en una imagen normal.
+
+
+
+## Estado de #106: primer programa aislado desde la consola
+
+Arranca KOs, inicia sesión y escribe:
+
+```text
+runuser "uno dos" tres
+```
+
+El comando construye la pila con los argumentos y solo ejecuta el
+`hello-user.elf` incluido en el kernel. No acepta una ruta a otro ELF,
+no se ejecuta al arrancar y no hace fallback al cargador Ring 0. En
+el primer corte se limitaba a una CPU; #107 permite arrancarlo en una CPU
+en línea de un sistema SMP. El CRT i386
+lee argc y argv de la pila, llama a main y usa EXIT con el código que
+retorna. El ejemplo verifica CPL 3, imprime los argumentos y sale con 42.
+
+El padre concede al piloto únicamente salida de consola y consume el
+resultado tras la limpieza. No se heredan archivos, red, gráficos ni
+punteros del kernel. Tampoco se cambia el arranque o ejecución de
+aplicaciones existentes. El padre limita la espera del piloto a unos
+tres segundos de tiempo de kernel.
+
+```sh
+cmake -S . -B /tmp/kos-ring3-pilot
+cmake --build /tmp/kos-ring3-pilot --target ring3-runuser-test
+```
+
+La prueba usa el teclado de QEMU y la consola de texto real, y verifica
+argumentos, salida, estado, retorno al prompt y coexistencia con echo
+legado. Tras #107, el comando también ejecuta el piloto en una máquina de
+4 CPU, sin fallback a Ring 0.
+
+
+## Estado de #107: Ring 3 en varias CPU
+
+Cada tarea aislada se fija al crearla a una CPU en línea, incluido un
+procesador secundario. No puede migrar ni compartir su directorio con
+otro hilo todavía. El stub identifica la CPU por el ID de su LAPIC al
+entrar desde usuario, sin usar el GS guardado del programa. Cada CPU
+restaura su GS de kernel y selecciona su propio TSS y pila privilegiada.
+
+El cambio de CR3 recarga las traducciones privadas antes de volver a
+usuario. Las modificaciones de tablas compartidas avanzan una
+generación atómica; el planificador sincroniza el TLB antes de
+reanudar un contexto. La cola lista, las bajas y el cambio de pila
+se coordinan con el bloqueo del planificador: solo se permite recoger
+una tarea después de abandonar su pila y su directorio. La creación
+publica un ID, no un puntero a un hilo que ya pueda terminar en otro
+núcleo. Los bloques de control de hilos de usuario se devuelven al heap
+al recogerlos, sin cambiar el comportamiento de delete en la ruta
+legada. No se habilita migración ni mapeo dinámico compartido.
+
+```sh
+cmake -S . -B /tmp/kos-ring3-smp -DKOS_RING3_SMP_TEST=ON
+cmake --build /tmp/kos-ring3-smp --target ring3-smp-test ring3-runuser-test
+```
+
+QEMU comprueba 1 y 4 vCPU, varias tareas por núcleo y rondas que reutilizan
+direcciones virtuales privadas. Verifica ticks, registros y x87, estado de
+salida desde la CPU esperada y recuperación de páginas. El recuento tiene
+en cuenta las páginas que conserva el heap y exige que sus bytes
+activos vuelvan a la línea base.
+
+## Estado de #108: procesos, espera y contexto
+
+El proceso aislado posee un espacio privado y un hilo, con un PID en un
+rango separado de los procesos legados y un ID del hilo padre. El lanzador
+copia UID, GID, directorio y, si corresponde, el terminal y su ventana.
+No se heredan contraseñas, tablas de punteros ni descriptores de archivos.
+La salida se concede aparte; no cambia de ventana si se cierra el
+terminal de origen. PROCESS_INFO expone al hijo sus datos escalares y
+una copia de su CWD. Todavía no ofrece operaciones de archivo ni un
+cambio de CWD en el hijo (#109).
+
+El padre espera un hijo concreto en el kernel y duerme bajo el
+planificador. La cola de bajas despierta un recolector de kernel, así
+que un proceso ocupado no puede demorar la limpieza por falta de
+tiempo de idle. El recolector despierta al padre después de liberar
+la pila y el directorio del hijo. El resultado se consume una vez e informa de
+salida normal, excepción o cancelación; esperar no da acceso a hijos
+ajenos. Si se agota el plazo del piloto, se cancela. Si muere el padre,
+se descarta el resultado pendiente y se cancelan sus hijos activos.
+
+El Monitor de procesos enumera los procesos aislados mediante una copia
+bajo bloqueo, no un puntero al hilo. Se puede cancelar desde un usuario
+autenticado que sea propietario o root; el resultado llega al padre.
+El control de prioridad, suspensión, migración y creación de hilos en
+procesos aislados no se abre desde esta entrega.
+
+```sh
+cmake -S . -B /tmp/kos-ring3-proc -DKOS_RING3_PROCESS_TEST=ON
+cmake --build /tmp/kos-ring3-proc --target ring3-process-test ring3-runuser-test
+```
+
+La primera prueba usa dos padres concurrentes con terminales
+independientes, comprueba los hijos huérfanos y llama al mismo despachador
+que el Monitor. La segunda
+recorre la consola de texto de QEMU, cambia de directorio y valida
+la salida, los argumentos y el código de retorno.
+
+
+## Consola y archivos propios del proceso (#109)
+
+Programas de texto del piloto, siempre en Ring 3, desde cualquiera de
+los dos terminales:
+
+    runuser ls /home/examples
+    runuser cat /home/examples/faro.c
+    runuser read
+
+El último comando solicita una tecla al terminal que lo lanzó. Una
+sesión autenticada también puede usar la carpeta /home/users/<UID>
+si el operador ya la ha creado. Por ejemplo, con UID 0:
+
+    runuser append /home/users/0/notas.txt 'texto de prueba'
+    runuser cat /home/users/0/notas.txt
+
+La escritura solo añade datos al final. Los comandos de muestra acotan
+la salida capturada; no sustituyen todavía a los ejecutables heredados.
+La política, los límites y la compatibilidad con FAT32 se detallan
+en [la ABI de usuario](user_syscall_abi.md).
+
+    cmake -S . -B /tmp/kos-ring3-io
+    cmake --build /tmp/kos-ring3-io --target ring3-user-io-test
+
+La prueba de consola usa imágenes desechables. El objetivo
+ring3-process-test comprueba también que un handle de otro proceso
+no funciona, que cerrar y reabrir no resucita un handle anterior,
+que el recolector libera recursos y que dos terminales no mezclan teclas.
+
+## Compilador y editores KCC (#110)
+
+Un manifiesto con target=ring3 y una salida .uelf activa el flujo de
+consola aislado. El frontend del IDE conserva la edición y la navegación;
+tanto el compilador como el programa generado se ejecutan en Ring 3. La
+salida compilada usa segmentos RX y RW separados y una marca de formato
+que impide cargarla por el camino legado. Consulta la [guía de KCC](kcc.md)
+para un ejemplo ejecutable y los límites.
+
+## Modo protegido por defecto (#113)
+
+Las entradas normales de GRUB arrancan en modo protegido. El kernel
+solo permite el cargador legado cuando el administrador arranca con el
+token exacto **exec=legacy**, incluido en las dos entradas **LEGACY**.
+Una sesión con UID 0 no activa ese modo. El cargador verifica esta
+política incluso si se llega desde una llamada indirecta.
+
+- **Shell gráfico y de texto:** las rutas .uelf y las órdenes explícitas
+  kcc-user y run-kcc-user usan el cargador aislado. Un fallo de lectura,
+  de validación o de ejecución nunca vuelve a probar en Ring 0. En
+  protegido no se ejecuta /bin/*.elf. Se conservan las órdenes integradas
+  del kernel, cd y los diagnósticos de runuser.
+- **IDE:** el asistente gráfico crea proyectos target=ring3 con salidas
+  .uelf en la carpeta privada del usuario. F5 y F9 usan el compilador
+  aislado y su lanzador. Los proyectos legados se pueden abrir para
+  editar, pero no compilar/ejecutar como Ring 0 en modo protegido. El
+  IDE de texto sigue siendo un binario legado; para el flujo protegido
+  usa el IDE gráfico o los comandos kcc-user y run-kcc-user.
+- **Explorador y lanzadores de escritorio:** .uelf abre un terminal que
+  valida la imagen (el sufijo por sí solo no da permiso). El explorador
+  no ejecuta .elf. En modo protegido, los lanzadores de aplicaciones
+  externas requieren una ruta absoluta .uelf. Los componentes
+  incorporados al kernel no se cargan desde disco como ELF.
+- **Init:** las tareas internas de arranque siguen funcionando. Se omiten
+  /bin/init.elf y los programas externos de rc.local y services.cfg
+  mientras no tengan un lanzador aislado con un contrato propio.
+- **Ejecución indirecta:** las rutas .uelf de RunCommand y exec pasan
+  al mismo cargador; las demás se rechazan antes del cargador legado
+  en modo protegido.
+
+Sigue siendo un piloto i386. Los binarios legados, incluyendo Faro y
+el IDE de texto, requieren el arranque explícito de confianza. Esto no
+migra módulos, drivers ni aplicaciones legadas a Ring 3. El modo legado
+no aísla los binarios y la configuración de GRUB queda bajo control
+del operador.
+
+### Comprobación
+
+El workflow **Ring 3** ejecuta QEMU con 1 y 4 CPU sobre copias de FAT32.
+Comprueba el arranque normal, el rechazo de ejecutables legados y de
+imágenes .uelf no válidas, la ejecución real en CPL3, los permisos de
+memoria, la vida de las tareas y el comportamiento tras salidas y
+excepciones. El probe de contexto/ABI que requiere un solo CPU tiene su
+propia ejecución. Para exigirlo antes de fusionar, configura como
+obligatorios los dos checks **Ring 3 isolation (1 vCPU)** y
+**Ring 3 isolation (4 vCPU)** en la protección de la rama principal;
+el YAML no puede imponer por sí solo esta regla de GitHub.
+
+~~~sh
+cmake -S . -B /tmp/kos-protected
+cmake --build /tmp/kos-protected --target ring3-policy-test ring3-user-io-test
+~~~

@@ -1,0 +1,7 @@
+# The test command always runs this shipped ELF, never a path from argv.
+.section .rodata
+.global kos_hello_user_begin, kos_hello_user_end
+kos_hello_user_begin:
+    .incbin "@KOS_USER_HELLO_ELF@"
+kos_hello_user_end:
+.section .note.GNU-stack,"",@progbits

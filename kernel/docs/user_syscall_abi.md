@@ -1,0 +1,218 @@
+# ABI de llamadas al sistema de KOs (i386 / Ring 3)
+
+Esta es la ABI para aplicaciones aisladas. No incluye `ApiTable`, las
+tablas de punteros heredadas, funciones de drivers ni servicios que
+acepten punteros a funciones. El cargador de ELF en Ring 3 se entrega
+por separado (#105 y #106).
+
+## Convención de llamada
+
+La puerta `int 0x83` está disponible para CPL 3; las de IRQ, IPI y
+planificación interna conservan DPL 0. La entrada vuelve a validar el
+nivel, la tarea, CR3 y su pila privilegiada antes de despachar.
+
+- **EAX:** versión en los 16 bits altos, operación en los bajos.
+- **EBX, ECX, EDX:** argumentos 0, 1 y 2, respectivamente. Pasar cero
+  en los no utilizados. Los argumentos de dirección son virtuales y
+  pertenecen a la tarea que llama.
+- **EAX al volver:** entero de 32 bits con signo (resultado no negativo
+  o error negativo). No se devuelven direcciones del kernel. Se
+  conservan EBX, ECX, EDX, EDI, ESI, EBP, la pila y los segmentos de usuario.
+- La puerta de interrupción mantiene las IRQ locales enmascaradas en el
+  tramo inicial. El dispatcher no expone tablas ni objetos de kernel y
+  no utiliza argumentos de usuario como direcciones de ejecución.
+
+## Operaciones
+
+| Versión | Operación | Argumentos | Resultado |
+| --- | --- | --- | --- |
+| 0 | 0, DISCOVER | 0, 0, 0 | Versión más alta (actualmente 1). Este selector permanece fijo. |
+| 1 | 1, GET_ABI_INFO | dirección de escritura, 16, 0 | 0. Copia cuatro `uint32_t` en orden nativo i386: tamaño, versión, límite de copia en bytes y un reservado (cero). |
+| 1 | 2, YIELD | 0, 0, 0 | 0. Cede el turno si hay otra tarea lista; vuelve al mismo contexto cuando se reanuda. |
+| 1 | 3, CONSOLE_WRITE | handle, dirección de lectura, cantidad | Bytes escritos. Handle 1 si el padre lo concedió, hasta 128 bytes por llamada. |
+| 1 | 4, EXIT | código 0–255, 0, 0 | No vuelve a usuario. El padre recoge el código después de liberar los recursos. |
+| 1 | 5, PROCESS_INFO | dirección de escritura, 148, 0 | 0. Copia tamaño, PID, ID del hilo padre, UID, GID y CWD (128 bytes, con NUL y resto a cero). |
+| 1 | 6, CONSOLE_READ | handle 2, 0, 0 | Un byte de entrada del terminal concedido; -11 si aún no hay datos. |
+| 1 | 7, FILE_OPEN | ruta UTF-8 terminada en NUL, modo, 0 | Handle (>2); modos 0 lectura, 1 añadir al final, 2 directorio. |
+| 1 | 8, FILE_READ | handle, destino, cantidad | Hasta 256 bytes; 0 al final. El cursor avanza solo tras copiar. |
+| 1 | 9, FILE_WRITE | handle, origen, cantidad | Hasta 256 bytes añadidos al archivo. La primera escritura no vacía puede crearlo. |
+| 1 | 10, FILE_CLOSE | handle, 0, 0 | 0. El identificador deja de ser válido. |
+| 1 | 11, FILE_LIST | handle, destino, 776 | 1 con una entrada, 0 al final. Dos uint32_t (tamaño del archivo, flags con bit 0 directorio) y 768 bytes de nombre UTF-8 terminado en NUL. |
+| 1 | 12, BUILD_PUBLISH | dirección de lectura, tamaño, 0 | Bytes publicados (hasta 64 KiB). Solo el compilador integrado tiene la concesión sobre el destino .uelf; el usuario no pasa una ruta. |
+
+Errores: -1 contexto no apto, -2 ruta no encontrada, -5 fallo de E/S,
+-9 handle no concedido, inválido o de modo incorrecto, -11 reintentar
+(montaje ocupado o entrada vacía), -13 acceso denegado, -14 búfer
+inaccesible, -22 argumentos inválidos, -28 límite agotado, -36 ruta
+sin NUL dentro de 512 bytes, -38 operación desconocida, -93 versión
+no soportada y -95 sistema de archivos o CPU no admitidos en el piloto.
+Las asignaciones de esta versión no se reinterpretarán.
+El contrato se comparte mediante <kos/user_syscall.h>.
+
+## Copias y bloqueo
+
+DISCOVER, GET_ABI_INFO y PROCESS_INFO son síncronas y no bloquean. Las dos consultas copian
+con uaccess (#103): la estructura se escribe entera o no se modifica
+el destino. YIELD no recibe direcciones ni espera un evento; cualquier
+cambio de hilo parte del marco de la llamada, no de una segunda
+interrupción.
+
+CONSOLE_WRITE copia primero a un búfer kernel acotado y lo añade a una
+captura propia del hijo, de 1024 bytes. No retiene direcciones de usuario
+ni llama al terminal desde la interrupción; el padre imprime al recoger
+EXIT. Se conservan ASCII imprimible, salto de línea y tabulador; los
+demás bytes se sustituyen por `?`. Si no cabe una escritura completa,
+no se añade ningún byte. EXIT cambia de hilo y no publica el resultado
+hasta que el recolector libera la pila y el espacio.
+
+CONSOLE_READ no toma teclas de la cola global ni recibe punteros.
+El padre debe conceder entrada explícitamente y estar esperando al hijo.
+Las pulsaciones aceptadas se encolan por hijo y terminal; en el escritorio
+también debe coincidir el identificador de la ventana enfocada. La cola
+tiene 32 bytes; al llenarse se descartan nuevas pulsaciones. Las teclas
+pendientes se descartan al terminar o cancelar el hijo.
+
+Los archivos usan hasta ocho handles por proceso. Los identificadores
+son opacos y no se reutilizan en el mismo arranque. Los búferes y las
+rutas se copian al kernel; no se conservan direcciones de usuario. El
+recolector libera la tabla antes de notificar salida, excepción o
+cancelación. No hay herencia implícita de handles. La lista no es una
+instantánea si otro programa modifica el directorio, y los handles de
+archivos están asociados a rutas, no a inodos estables.
+
+El kernel resuelve las rutas desde el directorio copiado al arrancar.
+Normaliza separadores y segmentos punto antes de comprobar permisos.
+Solo permite lectura/listado en /home/examples y lectura, listado y
+append en /home/users/<UID> del usuario autenticado. No puede abrir
+otras rutas, ni escribir en ejemplos o archivos FAT de solo lectura.
+Append no trunca y está limitado a 64 KiB por archivo. El operador debe
+crear y gestionar las carpetas privadas: FAT32 no tiene ACL, el piloto
+no cambia las reglas de los programas heredados de Ring 0 ni administra
+la reasignación de UID. No se debe conceder una carpeta de un UID
+reciclado sin retirar antes sus datos.
+
+BUILD_PUBLISH valida el ELF32 marcado, copia por bloques antes de escribir
+y solo modifica la ruta que el kernel concedió al lanzar el compilador.
+Si existe un archivo que no lleva la marca de KCC, la publicación se
+deniega. La captura de diagnósticos del compilador conserva los bytes
+UTF-8 de las rutas, pero sigue filtrando los controles ASCII.
+
+El backend inicial es FAT32/VFAT en CPU0, como los servicios heredados.
+El montaje se adquiere sin dormir; la E/S de disco es síncrona y el
+driver ATA puede esperar al dispositivo. FAT16 y la E/S asíncrona
+quedan fuera de esta entrega.
+
+## Regresión
+
+```sh
+cmake -S . -B /tmp/kos-ring3-syscall -DKOS_RING3_SYSCALL_TEST=ON
+cmake --build /tmp/kos-ring3-syscall --target ring3-syscall-test
+```
+
+QEMU prueba la puerta real con una tarea CPL 3 y comprueba la consulta
+de versión, escritura controlada, errores, preservación de registros y
+cesión de turno. También comprueba la denegación desde CPL 0 y los DPL
+de las IRQ. El programa de la prueba no se incluye en la imagen normal.
+
+## Gráficos, eventos y audio (#111)
+
+API C para el SDK i386: **<kos/user_media.h>**. Conserva los formatos y
+estructuras de <kos/gfx.h> y <kos/audio.h>, pero usa exclusivamente
+la puerta de Ring 3, no las funciones de la tabla de Ring 0. No hay
+exposición directa del framebuffer, MMIO, buffers DMA ni controles del
+mezclador global. La implementación actual de 2D usa superficies copiadas
+por el kernel; no ofrece aceleración 3D a los procesos aislados.
+
+| Operación v1 | EBX, ECX, EDX | Resultado |
+| --- | --- | --- |
+| 13, GFX_OPEN | descriptor, 72, 0 | Handle positivo; creación encolada en el escritorio. |
+| 14, GFX_PRESENT | handle, descriptor de superficie, 28 | 0 al publicar un fotograma completo; -11 mientras se abre la ventana o el búfer esté ocupado. |
+| 15, GFX_EVENT | handle, destino, 32 | 1 si copió un evento, 0 si no hay. No consume el evento con un destino inválido. |
+| 16, GFX_CLOSE | handle, 0, 0 | 0; invalida el handle y el escritorio quita la ventana. |
+| 17, AUDIO_OPEN | descriptor, 84, 0 | Handle positivo de reproducción. |
+| 18, AUDIO_WRITE | handle, origen PCM, fotogramas | Número de fotogramas aceptados, incluidos 0 si no caben. |
+| 19, AUDIO_STATUS | handle, destino, 48 | 0; copia el estado y contadores del flujo. |
+| 20, AUDIO_CLOSE | handle, 0, 0 | 0; invalida el handle; el servicio libera el flujo, sin drenar el resto. |
+| 21, MEDIA_FEATURES | 0, 0, 0 | Bits: 1 escritorio gráfico, 2 salida PCM disponible. En kernels anteriores devuelve -38. |
+
+- Ventanas XRGB8888 de hasta 320 × 240, máximo dos por proceso. Las
+  filas están empaquetadas, stride = width × 4, y la longitud debe ser
+  stride × height. Se copia cada fila a la superficie trasera; si una
+  copia falla, se conserva íntegra la última imagen publicada. Los
+  eventos de teclado, ratón, foco y cierre se leen de la cola de la
+  ventana propia, no de la entrada global. Si falla la creación asíncrona
+  de la ventana, el handle deja de ser válido.
+- PCM S16LE estéreo a 48 kHz en la salida predeterminada. Se permiten
+  hasta cuatro flujos por proceso y ocho globales; cada cola tiene hasta
+  8192 fotogramas y cada escritura acepta hasta 1024. Devuelve copia
+  parcial si no hay espacio; conserva y reenvía los fotogramas restantes.
+  El flujo empieza al alcanzar su umbral. Para dejar acabar el audio,
+  consulta el contador reproducido con AUDIO_STATUS antes de cerrar.
+- Los handles de ventana y audio se interpretan dentro de su familia y
+  se verifican contra el espacio de direcciones que los abrió. No
+  se heredan. El recolector invalida los recursos al terminar,
+  fallar o cancelar la tarea, antes de reutilizar su espacio. El
+  escritorio libera las ventanas en sus siguientes ciclos.
+- No se espera por el escritorio ni por el hardware desde estas syscalls.
+  Usa YIELD y reintenta cuando proceda. Errores adicionales: -12 sin
+  memoria, -19 sin escritorio/dispositivo. -9 indica handle inválido,
+  ajeno o cerrado; -14 indica una dirección de usuario inaccesible.
+- El piloto se compila con el SDK cruzado i386. Los proyectos KCC
+  existentes no cambian: no se añade aún este encabezado ni el runtime
+  multimedia de Faro al compilador integrado.
+
+Prueba reproducible con 1 y 4 vCPU, disco desechable y audio grabado
+en un WAV por QEMU:
+
+~~~sh
+cmake -S . -B /tmp/kos-ring3-media -DKOS_RING3_MEDIA_TEST=ON
+cmake --build /tmp/kos-ring3-media --target ring3-media-test
+~~~
+
+El fixture compila como ELF32 aislado. QMP verifica el fotograma y
+envía una tecla real; la prueba confirma el tono grabado, cuotas,
+denegación de handles entre dos procesos y cierre tras salida y excepción.
+
+## Diagnóstico de red y operaciones administrativas (#112)
+
+| Operación v1 | EBX, ECX, EDX | Resultado |
+| --- | --- | --- |
+| 22, NET_INFO | destino, 32, 0 | 0 con una instantánea Ethernet/IPv4 local. -95 desde una CPU distinta de CPU0. |
+| 23, PROC_CANCEL | PID aislado, 0, 0 | 0 si se solicitó la cancelación, -13 sin concesión, -2 si el objetivo concedido ya no está activo. |
+
+En la consola, **runuser ifconfig** ejecuta el diagnóstico real en Ring 3
+y en CPU0, en lugar de cargar el ifconfig heredado. Muestra MAC activa,
+IPv4, máscara, puerta de enlace y DNS. Si no hay adaptador, indica su
+ausencia; si lo hay pero no tiene IPv4 configurada, lo indica por separado.
+No envía paquetes para obtener esta información. La estructura de
+<kos/user_net.h> usa flags (bit 0: adaptador, bit 1: IPv4 con dirección),
+cuatro enteros IPv4 y seis bytes de MAC activa. En el caso sin adaptador
+los campos de red están a cero y los bytes reservados son siempre cero.
+
+El control de procesos aislados no hereda los permisos del monitor
+legado. **PROC_CANCEL** requiere una concesión explícita del kernel
+para un único PID aislado, en el contexto de una tarea con UID 0. Solo
+un lanzador de kernel puede concederla y solo para otro hijo aislado
+creado por ese mismo lanzador. No se expresa con argumentos, ficheros ni
+manifiestos. El modo normal no concede cancelación, ni siquiera al lanzar
+como root. Se comprueba el permiso antes de consultar el objetivo y se
+encola la cancelación bajo el bloqueo del planificador; no se puede
+cancelar el proceso llamante ni acceder a tareas de Ring 0 por esta ABI.
+
+El monitor existente conserva consulta y cancelación de procesos aislados
+según sus permisos (root o mismo UID), sin extender su control de tareas
+de kernel al modo aislado. Modificar MAC sigue siendo una operación
+del modo legado, con verificación de root también en el servicio de
+red. Reinicio, control de hilos, TCP, envío de tramas, operaciones de
+drivers y cambios de la configuración de red no se exponen aquí.
+
+~~~sh
+cmake -S . -B /tmp/kos-ring3-net
+cmake --build /tmp/kos-ring3-net --target ring3-net-test
+cmake -S . -B /tmp/kos-ring3-admin -DKOS_RING3_PROCESS_TEST=ON
+cmake --build /tmp/kos-ring3-admin --target ring3-process-test
+~~~
+
+El diagnóstico se prueba sin NIC y con una e1000 de QEMU confinada a una
+red virtual restringida. El probe de procesos verifica la denegación
+sin permiso y la cancelación exacta autorizada con 1 y 4 vCPU.

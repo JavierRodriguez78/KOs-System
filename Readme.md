@@ -20,6 +20,26 @@ KOs-System is a learning project: a monolithic kernel that boots through GRUB, b
 
 It is not intended for production use. It is meant to be read, run, broken and improved.
 
+### Protected mode and legacy compatibility
+
+The default GRUB entries launch external programs in **Ring 3**. Start with
+**runuser**, **runuser ifconfig**, or a KCC project with **target=ring3**
+and a **.uelf** output under **/home/users/<UID>**. The graphical IDE can
+create and run these projects; the file browser can open the resulting
+program in a terminal. The i386 pilot supports bounded console and FAT32
+I/O, 2D windows and events, PCM output, and a read-only network snapshot.
+
+The bundled older ELFs (including the standalone text IDE and Faro),
+external init scripts and PID 1 are not migrated. Choose a clearly
+labelled **LEGACY** boot entry to run trusted old tools. Ordinary
+shell commands, desktop entries, compilation projects and file
+extensions cannot switch the boot mode. Ring 0 compatibility is **not
+an isolation boundary**; never use it for untrusted binaries.
+
+See [the Ring 3 design](kernel/docs/ring3.md) and
+[the syscall ABI](kernel/docs/user_syscall_abi.md).
+
+
 ## Table of contents
 
 - [Screenshots](#screenshots)

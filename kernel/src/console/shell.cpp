@@ -1,5 +1,7 @@
+#include <kernel/boot_options.hpp>
 
 #include <console/shell.hpp>
+#include <console/runuser.hpp>
 #include <console/tty.hpp>
 #include <lib/string.hpp>
 #include <lib/command_line.hpp>
@@ -11,6 +13,7 @@
 #include <lib/elfloader.hpp>
 // sys API utilities are declared in stdio.hpp
 #include <lib/stdio.hpp>
+#include <lib/sysapi.hpp>
 // Logo printer
 #include <console/logo.hpp>
 #include <graphics/framebuffer.hpp>
@@ -188,6 +191,9 @@ void Shell::InputChar(int8_t c) {
                 tty.Write("\n");
                 if (ok) {
                     tty.Write("Welcome to KOS Shell\n");
+                    tty.Write(kos::kernel::LegacyExecutionEnabled()
+                        ? "LEGACY: only run trusted software (Ring 0)\n"
+                        : "PROTECTED: external programs run in Ring 3\n");
                     mode = Mode::Normal;
                     PrintPrompt();
                 } else {
@@ -287,6 +293,16 @@ void Shell::ExecuteCommand(const int8_t* command) {
     if (argc < 0) { tty.Write(command_line::Message(argc)); return; }
     if (!argc || !argv[0][0]) return;
     const int8_t* prog = argv[0];
+    if (String::strcmp(prog, "runuser", 7) == 0 && prog[7] == 0) {
+        RunUserHello((uint32_t)argc, argv);
+        return;
+    }
+    if (kos::lib::String::strcmp(prog, "cd") == 0) {
+        if (argc > 2) tty.Write("Usage: cd [directory]\n");
+        else if (kos::sys::table()->chdir(argc == 2 ? argv[1] : "/") != 0)
+            tty.Write("cd: directory not available\n");
+        return;
+    }
     // Try built-in registry commands first
     if (auto* entry = kos::console::CommandRegistry::Find(prog)) {
         kos::sys::SetArgs(argc, argv, command);
@@ -1019,8 +1035,9 @@ void Shell::ExecuteCommand(const int8_t* command) {
         tty.Write("  rmmq <name>    - Remove message queue\n");
         tty.Write("  mqsend <q> <r> <msg> - Send IPC message\n");
         tty.Write("  mqrecv <q> [n] - Receive IPC message\n");
-        tty.Write("  <cmd>          - Execute /bin/<cmd>.elf from filesystem\n");
-        tty.Write("  ./prog         - Execute a program by path (prog or prog.elf)\n");
+        tty.Write("  runuser [args] - Run the bundled Ring 3 demo\n");
+        tty.Write("  ./prog.uelf    - Execute an isolated ELF from your private folder\n");
+        if (kos::kernel::LegacyExecutionEnabled()) tty.Write("  <cmd>          - Execute a trusted legacy ELF (Ring 0)\n");
         tty.Write("  whoami         - Print current user\n");
         tty.Write("  su <u> <p>     - Switch user (login)\n");
         tty.Write("  adduser <u> <p>- Add user (root)\n");
@@ -1028,6 +1045,11 @@ void Shell::ExecuteCommand(const int8_t* command) {
         return;
     }
 
+    if (kos::sys::RunIsolatedCommand(argc, argv) != kos::sys::kNotIsolatedCommand) return;
+    if (!kos::kernel::LegacyExecutionEnabled()) {
+        tty.Write("Protected mode: choose an isolated .uelf; Ring 0 programs are disabled\n");
+        return;
+    }
     // /bin/<prog>.elf, or a path such as ./hello or /home/hello.elf
     if (kos::fs::g_fs_ptr) {
         static uint8_t elfBuf[256*1024]; // 256 KB buffer for apps

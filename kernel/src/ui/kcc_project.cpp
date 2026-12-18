@@ -57,10 +57,10 @@ bool Resolve(char* out, const char* root, Span relative, bool allow_root = false
     if (join) out[base] = '/';
     return Copy(out + base + join, kPathSize - base - join, relative);
 }
-enum Field { Format, Name, Author, Entry, Output, Cwd, Dir, Asset, Arg, Unknown };
+enum Field { Format, Name, Author, Entry, Output, Cwd, Dir, Asset, Arg, Target, Unknown };
 Field FieldFor(Span s) {
     constexpr const char* keys[] = {"format", "name", "author", "entry", "output", "run.cwd",
-                                    "tree.dir", "asset", "run.arg"};
+                                    "tree.dir", "asset", "run.arg", "target"};
     for (uint32_t i = 0; i < sizeof(keys) / sizeof(*keys); ++i)
         if (Equals(s, keys[i])) return static_cast<Field>(i);
     return Unknown;
@@ -99,8 +99,8 @@ const char* PlanBuild(const Manifest& project, bool run_after, BuildPlan& out) {
     if (!Copy(entry + 2, sizeof(entry) - 2, {project.entry + offset, Length(project.entry + offset)}) ||
         !Copy(output + 2, sizeof(output) - 2, {project.output + offset, Length(project.output + offset)}))
         return "Invalid project build paths";
-    constexpr char prefix[] = "/bin/kcc.elf --project -o";
-    Copy(out.compile, sizeof(out.compile), {prefix, sizeof(prefix) - 1});
+    const char* prefix = project.ring3 ? "kcc-user --project -o" : "/bin/kcc.elf --project -o";
+    Copy(out.compile, sizeof(out.compile), {prefix, Length(prefix)});
     out.run[0] = 0;
     if (!AppendCommandArg(out.compile, sizeof(out.compile) - 1u, output) ||
         !AppendCommandArg(out.compile, sizeof(out.compile) - 1u, entry))
@@ -109,6 +109,8 @@ const char* PlanBuild(const Manifest& project, bool run_after, BuildPlan& out) {
     Copy(out.cwd, sizeof(out.cwd), {project.cwd, Length(project.cwd)});
     if (!run_after) return nullptr;
 
+    if (project.ring3 && !AppendCommandArg(out.run, sizeof(out.run), "run-kcc-user"))
+        return "Cannot select isolated project launcher";
     if (!AppendCommandArg(out.run, sizeof(out.run), project.output))
         return "Project run command exceeds 127 bytes";
     for (uint32_t i = 0; i < project.arg_count; ++i) {
@@ -132,6 +134,7 @@ Result Parse(const char* path, const char* data, uint32_t size, Manifest& out) {
     Copy(out.path, sizeof(out.path), {path, length});
     Copy(out.root, sizeof(out.root), {path, split ? split : 1u});
     out.author[0] = 0;
+    out.ring3 = false;
     out.dir_count = out.asset_count = out.arg_count = 0;
     uint32_t seen = 0, line = 0;
     for (uint32_t pos = 0; pos < size;) {
@@ -154,7 +157,7 @@ Result Parse(const char* path, const char* data, uint32_t size, Manifest& out) {
         const Span val = Trim({row.data + eq + 1, row.size - eq - 1});
         if (field == Unknown) return {"Unknown .kcc field", line};
         if (!val.size) return {"Empty .kcc field", line};
-        if (field <= Cwd) {
+        if (field <= Cwd || field == Target) {
             const uint32_t bit = 1u << field;
             if (seen & bit) return {"Duplicate .kcc field", line};
             seen |= bit;
@@ -168,8 +171,13 @@ Result Parse(const char* path, const char* data, uint32_t size, Manifest& out) {
                     return {"Entry: relative .c path required (max 127 bytes resolved)", line};
                 break;
             case Output:
-                if (!Extension(val, "elf") || !Resolve(out.output, out.root, val))
-                    return {"Output: relative .elf path required (max 127 bytes resolved)", line};
+                if ((!Extension(val, "elf") && !Extension(val, "uelf")) ||
+                    !Resolve(out.output, out.root, val))
+                    return {"Output: relative .elf or .uelf path required (max 127 bytes resolved)", line};
+                break;
+            case Target:
+                if (Equals(val, "ring3")) out.ring3 = true;
+                else if (!Equals(val, "legacy")) return {"Expected target=legacy or target=ring3", line};
                 break;
             case Cwd:
                 if (!Resolve(out.cwd, out.root, val, true)) return {"Invalid run.cwd (relative path; max 127 bytes resolved)", line};
@@ -192,6 +200,8 @@ Result Parse(const char* path, const char* data, uint32_t size, Manifest& out) {
     constexpr uint32_t required = (1u << Format) | (1u << Name) | (1u << Entry) |
                                   (1u << Output) | (1u << Cwd);
     if ((seen & required) != required) return {"Required: format, name, entry, output, run.cwd", 0};
+    if (!Extension({out.output, Length(out.output)}, out.ring3 ? "uelf" : "elf"))
+        return {out.ring3 ? "Ring 3 requires a .uelf output" : ".uelf requires target=ring3", 0};
     return {nullptr, 0};
 }
 

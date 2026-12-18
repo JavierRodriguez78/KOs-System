@@ -1,0 +1,209 @@
+#include <kos/user_net.h>
+#include <kos/user_syscall.h>
+
+static volatile uint32_t demo_revision = 1; // keep a separate writable PT_LOAD
+
+static int print(const char* line) {
+    uint32_t len = 0;
+    while (line[len]) ++len;
+    return kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, KOS_SC_CONSOLE_WRITE),
+                            KOS_SC_STDOUT, (uint32_t)line, len) == (int32_t)len;
+}
+
+static int32_t call(uint32_t op, uint32_t a, uint32_t b, uint32_t c) {
+    for (uint32_t attempt = 0; attempt < 120000; ++attempt) {
+        const int32_t status = kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, op), a, b, c);
+        if (status != KOS_SC_E_AGAIN) return status;
+        kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, KOS_SC_YIELD), 0, 0, 0);
+    }
+    return KOS_SC_E_AGAIN;
+}
+
+static int eq(const char* a, const char* b) {
+    while (*a && *a == *b) { ++a; ++b; }
+    return *a == *b;
+}
+static uint32_t length(const char* text) {
+    uint32_t count = 0;
+    while (text[count]) ++count;
+    return count;
+}
+static int show_ip(const char* label, uint32_t address) {
+    char text[17]; uint32_t n = 0;
+    for (int shift = 24; shift >= 0; shift -= 8) {
+        const uint32_t v = (address >> shift) & 255u;
+        if (v >= 100) text[n++] = (char)('0' + v / 100u);
+        if (v >= 10) text[n++] = (char)('0' + (v / 10u) % 10u);
+        text[n++] = (char)('0' + v % 10u);
+        text[n++] = shift ? '.' : '\n';
+    }
+    text[n] = 0;
+    return print(label) && print(text);
+}
+static int ifconfig(void) {
+    kos_user_net_info_t info;
+    if (kos_user_net_info(&info) != 0 || info.size != sizeof(info)) {
+        print("ifconfig: network information unavailable\n");
+        return 1;
+    }
+    if (!(info.flags & KOS_USER_NET_ADAPTER))
+        return print("eth0 (Ring 3): no Ethernet adapter\n") ? 0 : 1;
+    const char* hex = "0123456789abcdef";
+    char mac[19]; uint32_t n = 0;
+    for (uint32_t i = 0; i < 6; ++i) {
+        mac[n++] = hex[info.mac[i] >> 4];
+        mac[n++] = hex[info.mac[i] & 15u];
+        mac[n++] = i == 5 ? '\n' : ':';
+    }
+    mac[n] = 0;
+    if (!print("eth0 (Ring 3) MAC: ") || !print(mac)) return 1;
+    if (!(info.flags & KOS_USER_NET_IPV4)) return print("IPv4: not configured\n") ? 0 : 1;
+    return show_ip("IPv4: ", info.ip) && show_ip("Mask: ", info.mask) &&
+           show_ip("Gateway: ", info.gateway) && show_ip("DNS: ", info.dns) ? 0 : 1;
+}
+
+static int failure(int32_t status) {
+    if (status == KOS_SC_E_ACCESS) print("runuser: access denied\n");
+    else if (status == KOS_SC_E_NOT_FOUND) print("runuser: not found\n");
+    else if (status == KOS_SC_E_CAPACITY) print("runuser: limit reached\n");
+    else if (status == KOS_SC_E_UNSUPPORTED) print("runuser: filesystem unsupported\n");
+    else print("runuser: I/O failed\n");
+    return 1;
+}
+static int files(const char* path, uint32_t mode, const char* payload) {
+    const int32_t handle = call(KOS_SC_FILE_OPEN, (uint32_t)path, mode, 0);
+    if (handle < 0) return failure(handle);
+    int32_t r = 0;
+    if (mode == KOS_SC_OPEN_READ) {
+        char bytes[KOS_SC_MAX_WRITE];
+        for (uint32_t remaining = 880; remaining; remaining -= (uint32_t)r) {
+            uint32_t count = remaining < sizeof(bytes) ? remaining : sizeof(bytes);
+            r = call(KOS_SC_FILE_READ, handle, (uint32_t)bytes, count);
+            if (r <= 0) break;
+            if (call(KOS_SC_CONSOLE_WRITE, KOS_SC_STDOUT, (uint32_t)bytes, (uint32_t)r) != r) {
+                r = KOS_SC_E_CAPACITY;
+                break;
+            }
+        }
+        if (r > 0) {
+            r = call(KOS_SC_FILE_READ, handle, (uint32_t)bytes, 1);
+            if (r > 0) print("\n[output limited]\n");
+        }
+    } else if (mode == KOS_SC_OPEN_DIRECTORY) {
+        uint32_t remaining = 880;
+        kos_user_dirent_t e;
+        while ((r = call(KOS_SC_FILE_LIST, handle, (uint32_t)&e, sizeof(e))) > 0) {
+            uint32_t n = length(e.name);
+            if (n + 2 > remaining) { print("[output limited]\n"); break; }
+            for (uint32_t i = 0; i < n;) {
+                uint32_t count = n - i > KOS_SC_MAX_WRITE ? KOS_SC_MAX_WRITE : n - i;
+                if (call(KOS_SC_CONSOLE_WRITE, KOS_SC_STDOUT, (uint32_t)(e.name+i), count) != (int32_t)count)
+                    return failure(KOS_SC_E_CAPACITY);
+                i += count;
+            }
+            print(e.flags & KOS_SC_DIRENT_DIR ? "/\n" : "\n");
+            remaining -= n + 2;
+        }
+    } else {
+        r = call(KOS_SC_FILE_WRITE, handle, (uint32_t)payload, length(payload));
+    }
+    call(KOS_SC_FILE_CLOSE, handle, 0, 0);
+    return r < 0 ? failure(r) : 0;
+}
+
+#ifdef KOS_RING3_PROCESS_TEST
+static int proc_probe(const char* hex, int allowed) {
+    uint32_t pid = 0;
+    for (uint32_t i = 0; i < 8; ++i) {
+        const char c = hex[i];
+        if (c >= '0' && c <= '9') pid = (pid << 4) | (uint32_t)(c - '0');
+        else if (c >= 'a' && c <= 'f') pid = (pid << 4) | (uint32_t)(c - 'a' + 10);
+        else return 70;
+    }
+    kos_user_process_info_t me;
+    if (call(KOS_SC_PROCESS_INFO, (uint32_t)&me, sizeof(me), 0) != KOS_SC_OK ||
+        kos_user_proc_cancel(me.pid) != KOS_SC_E_ACCESS ||
+        kos_user_proc_cancel(1) != KOS_SC_E_ACCESS ||
+        kos_user_proc_cancel(pid ^ 0x10000u) != KOS_SC_E_ACCESS)
+        return 71;
+    int32_t result = kos_user_proc_cancel(pid);
+    if (!allowed) return result == KOS_SC_E_ACCESS ? 0 : 72;
+    if (result != KOS_SC_OK) return 73;
+    return kos_user_proc_cancel(pid) == KOS_SC_E_NOT_FOUND ? 0 : 74;
+}
+
+static int file_probe(const char* token) {
+    const char* path = "faro.c";
+    if (!token) {
+        const int32_t h = call(KOS_SC_FILE_OPEN, (uint32_t)path, KOS_SC_OPEN_READ, 0);
+        return (h > KOS_SC_STDIN && h < 64) ? h : 90;  // leave open on normal exit
+    }
+    uint32_t previous = 0;
+    for (; *token; ++token) previous = previous * 10u + (uint32_t)(*token - '0');
+    uint32_t handles[KOS_SC_HANDLE_LIMIT];
+    char c, expected;
+    for (uint32_t i = 0; i < KOS_SC_HANDLE_LIMIT; ++i) {
+        const int32_t h = call(KOS_SC_FILE_OPEN, (uint32_t)path, KOS_SC_OPEN_READ, 0);
+        if (h <= KOS_SC_STDIN) return 91;
+        handles[i] = (uint32_t)h;
+    }
+    if (call(KOS_SC_FILE_READ, previous, (uint32_t)&c, 1) != KOS_SC_E_HANDLE ||
+        call(KOS_SC_FILE_CLOSE, previous, 0, 0) != KOS_SC_E_HANDLE) return 92;
+    if (call(KOS_SC_FILE_OPEN, (uint32_t)path, KOS_SC_OPEN_READ, 0) != KOS_SC_E_CAPACITY) return 93;
+    if (call(KOS_SC_FILE_READ, handles[0], (uint32_t)&c, KOS_SC_IO_BYTES + 1) != KOS_SC_E_ARGUMENT ||
+        call(KOS_SC_FILE_READ, handles[0], (uint32_t)&c, 1) != 1) return 94;
+    expected = c;
+    if (call(KOS_SC_FILE_READ, handles[1], (uint32_t)&c, 1) != 1 || c != expected) return 95;
+    if (call(KOS_SC_FILE_CLOSE, handles[0], 0, 0) != 0 ||
+        call(KOS_SC_FILE_READ, handles[0], (uint32_t)&c, 1) != KOS_SC_E_HANDLE) return 96;
+    const int32_t replacement = call(KOS_SC_FILE_OPEN, (uint32_t)path, KOS_SC_OPEN_READ, 0);
+    if (replacement <= KOS_SC_STDIN || (uint32_t)replacement == handles[0] ||
+        call(KOS_SC_FILE_READ, handles[0], (uint32_t)&c, 1) != KOS_SC_E_HANDLE) return 97;
+    if (call(KOS_SC_FILE_OPEN, (uint32_t)"../../eTc", KOS_SC_OPEN_DIRECTORY, 0) != KOS_SC_E_ACCESS ||
+        call(KOS_SC_FILE_OPEN, (uint32_t)path, KOS_SC_OPEN_APPEND, 0) != KOS_SC_E_ACCESS ||
+        call(KOS_SC_CONSOLE_READ, KOS_SC_STDIN, 0, 0) != KOS_SC_E_HANDLE) return 98;
+    return 0;  // Reaper must release all remaining slots.
+}
+#endif
+
+int main(int argc, char** argv) {
+    uint16_t cs;
+    __asm__ volatile ("movw %%cs, %0" : "=r"(cs));
+    if ((cs & 3) != 3 || demo_revision != 1) return 1;
+    if (argc > 1) {
+        if (eq(argv[1], "ifconfig")) {
+            if (argc == 2) return ifconfig();
+            print("ifconfig: Ring 3 supports read-only diagnostics\n");
+            return 1;
+        }
+#ifdef KOS_RING3_PROCESS_TEST
+        if (eq(argv[1], "probe-cancel") && argc == 4 && length(argv[2]) == 8)
+            return proc_probe(argv[2], eq(argv[3], "allow"));
+        if (eq(argv[1], "probe-hold")) {
+            if (file_probe(0) >= 64) return 89;
+            for (;;) call(KOS_SC_YIELD, 0, 0, 0);
+        }
+        if (eq(argv[1], "probe-file") && (argc == 2 || argc == 3))
+            return file_probe(argc == 3 ? argv[2] : 0);
+#endif
+        if (eq(argv[1], "cat") && argc == 3) return files(argv[2], KOS_SC_OPEN_READ, 0);
+        if (eq(argv[1], "ls") && (argc == 2 || argc == 3))
+            return files(argc == 3 ? argv[2] : ".", KOS_SC_OPEN_DIRECTORY, 0);
+        if (eq(argv[1], "append") && argc == 4) return files(argv[2], KOS_SC_OPEN_APPEND, argv[3]);
+        if (eq(argv[1], "read") && argc == 2) {
+            const int32_t c = call(KOS_SC_CONSOLE_READ, KOS_SC_STDIN, 0, 0);
+            if (c < 0) return failure(c);
+            const char line[] = {'k', 'e', 'y', ':', ' ', c >= 32 ? (char)c : '?', '\n', 0};
+            return print(line) ? 0 : 1;
+        }
+    }
+    if (!print("Hello from KOs Ring 3 (CPL3)\n")) return 2;
+    kos_user_process_info_t info;
+    if (kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, KOS_SC_PROCESS_INFO),
+                          (uint32_t)&info, sizeof(info), 0) != KOS_SC_OK) return 3;
+    if (info.size != sizeof(info) || !print("cwd: ") || !print(info.cwd) || !print("\n")) return 3;
+    for (int i = 0; i < argc; ++i) {
+        if (!print("argv: ") || !print(argv[i]) || !print("\n")) return 2;
+    }
+    return 42;
+}

@@ -47,8 +47,11 @@ namespace kos {
                 static uint32_t Create();
                 // Build an inactive user directory with no legacy API page.
                 // Its first reference belongs to the kernel caller. Do not
-                // assign it to schedulable threads until the Ring 3 switch exists.
+                // assign it to a thread before its initial context is validated.
                 static uint32_t CreateUser();
+                // Lock in an initial user context: the space can no longer
+                // be edited by staging APIs or attached to a second task.
+                static bool ClaimUserStart(uint32_t pd, virt_addr_t ip, virt_addr_t top);
                 // Allocate zeroed, owned pages, or leave the space unchanged.
                 // The caller must exclusively own an inactive staging space.
                 static bool MapUserPages(uint32_t pd, virt_addr_t first,
@@ -58,8 +61,9 @@ namespace kos {
                 // Checked, bounded initializer for a private staging space.
                 // Writes via the supervisor physical alias, not via a user VA.
                 static bool InitializeUserPage(uint32_t pd, virt_addr_t page,
-                                               const void* src, uint32_t bytes);
-#ifdef KOS_RING3_PAGING_TEST
+                                               const void* src, uint32_t bytes,
+                                               uint32_t offset = 0);
+#if defined(KOS_RING3_PAGING_TEST) || defined(KOS_RING3_ELF_TEST)
                 static void TestFailAllocAfter(int32_t successful);
                 static phys_addr_t TestPhysicalAddress(uint32_t pd, virt_addr_t address);
 #endif

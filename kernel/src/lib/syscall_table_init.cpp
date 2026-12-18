@@ -19,6 +19,7 @@
 #include <console/logger.hpp>
 #include <drivers/net/e1000/e1000_poll.h>
 #include <process/scheduler.hpp>
+#include <services/user_service.hpp>
 #include <process/thread_manager.hpp>
 #include <graphics/terminal.hpp>
 #include <graphics/framebuffer.hpp>
@@ -177,7 +178,7 @@ int32_t kernel_proc_list(kos_proc_t* out, int32_t max) {
     using namespace kos::process;
     if (!out || max <= 0 || !g_thread_manager) return 0;
     const uint32_t self = g_scheduler && g_scheduler->GetCurrentTask() ? g_scheduler->GetCurrentTask()->task_id : 0;
-    int32_t n = 0;
+    int32_t n = g_scheduler ? (int32_t)g_scheduler->SnapshotUserProcesses(out, max) : 0;
     IrqOff g;   // the registry and the threads must not change while copied
     for (ThreadEntry* e = g_thread_manager->GetThreadRegistryHead(); e && n < max; e = e->next) {
         Thread* t = e->thread;
@@ -208,6 +209,12 @@ int32_t kernel_proc_list(kos_proc_t* out, int32_t max) {
 int32_t kernel_proc_control(uint32_t tid, int32_t op, int32_t arg) {
     using namespace kos::process;
     if (!g_thread_manager || !tid) return -2;
+    if (g_scheduler) {
+        const auto* users = kos::services::GetUserService();
+        const auto* actor = users ? users->CurrentUser() : nullptr;
+        const auto result = g_scheduler->ControlUserProcess(tid, actor != nullptr, actor ? actor->uid : 0, op);
+        if (result != -2) return result;
+    }
     ThreadEntry* e = g_thread_manager->GetThreadEntry(tid);
     if (!e || !e->thread) return -2;
     // Threads the system cannot live without, and the caller itself.

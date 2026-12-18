@@ -1,0 +1,120 @@
+#ifndef KOS_USER_SYSCALL_H
+#define KOS_USER_SYSCALL_H
+
+/* KOs i386 Ring 3 syscall ABI. Kept separate from the legacy ApiTable. */
+#define KOS_SC_VECTOR           0x83
+#define KOS_SC_ABI_VERSION      1
+#ifdef __ASSEMBLER__
+#define KOS_SC_ENCODE(v, op)    (((v) << 16) | (op))
+#endif
+
+/* DISCOVER is version 0 forever. Other operations use ABI version 1. */
+#define KOS_SC_DISCOVER         0
+#define KOS_SC_GET_ABI_INFO     1
+#define KOS_SC_YIELD            2
+#define KOS_SC_CONSOLE_WRITE    3
+#define KOS_SC_EXIT             4
+#define KOS_SC_PROCESS_INFO     5
+#define KOS_SC_CONSOLE_READ     6
+#define KOS_SC_FILE_OPEN        7
+#define KOS_SC_FILE_READ        8
+#define KOS_SC_FILE_WRITE       9
+#define KOS_SC_FILE_CLOSE      10
+#define KOS_SC_FILE_LIST       11
+#define KOS_SC_BUILD_PUBLISH   12
+#define KOS_SC_GFX_OPEN        13
+#define KOS_SC_GFX_PRESENT     14
+#define KOS_SC_GFX_EVENT       15
+#define KOS_SC_GFX_CLOSE       16
+#define KOS_SC_AUDIO_OPEN      17
+#define KOS_SC_AUDIO_WRITE     18
+#define KOS_SC_AUDIO_STATUS    19
+#define KOS_SC_AUDIO_CLOSE     20
+#define KOS_SC_MEDIA_FEATURES  21
+#define KOS_SC_NET_INFO        22
+#define KOS_SC_PROC_CANCEL     23
+#define KOS_KCC_USER_ELF_FLAGS 0x4B4F5301
+#define KOS_KCC_USER_IMAGE_MAX (64 * 1024)
+#define KOS_SC_STDIN            2
+#define KOS_SC_OPEN_READ        0
+#define KOS_SC_OPEN_APPEND      1
+#define KOS_SC_OPEN_DIRECTORY   2
+#define KOS_SC_IO_BYTES       256
+#define KOS_SC_HANDLE_LIMIT     8
+#define KOS_SC_PATH_CAPACITY  512
+#define KOS_SC_DIRENT_SIZE    776
+#define KOS_SC_DIRENT_DIR       1
+#define KOS_SC_CWD_CAPACITY   128
+#define KOS_SC_PROCESS_INFO_SIZE 148
+#define KOS_SC_STDOUT           1
+#define KOS_SC_MAX_WRITE        128
+#define KOS_SC_ABI_INFO_SIZE    16
+
+#define KOS_SC_OK                0
+#define KOS_SC_E_CONTEXT        (-1)
+#define KOS_SC_E_HANDLE         (-9)
+#define KOS_SC_E_NOT_FOUND      (-2)
+#define KOS_SC_E_IO             (-5)
+#define KOS_SC_E_AGAIN          (-11)
+#define KOS_SC_E_ACCESS         (-13)
+#define KOS_SC_E_TOO_LONG       (-36)
+#define KOS_SC_E_UNSUPPORTED    (-95)
+#define KOS_SC_E_ADDRESS        (-14)
+#define KOS_SC_E_ARGUMENT       (-22)
+#define KOS_SC_E_MEMORY         (-12)
+#define KOS_SC_E_UNAVAILABLE    (-19)
+#define KOS_SC_E_CAPACITY       (-28)
+#define KOS_SC_E_OPERATION      (-38)
+#define KOS_SC_E_VERSION        (-93)
+
+#ifndef __ASSEMBLER__
+#include <lib/libc/stdint.h>
+
+#define KOS_SC_ENCODE(v, op)    ((((uint32_t)(v) & 0xFFFFu) << 16) | ((uint32_t)(op) & 0xFFFFu))
+
+typedef struct kos_user_abi_info {
+    uint32_t size;
+    uint32_t version;
+    uint32_t max_copy;
+    uint32_t reserved;
+} kos_user_abi_info_t;
+
+typedef struct kos_user_process_info {
+    uint32_t size;
+    uint32_t pid;
+    uint32_t parent_thread;
+    uint32_t uid;
+    uint32_t gid;
+    char cwd[KOS_SC_CWD_CAPACITY];
+} kos_user_process_info_t;
+
+typedef struct kos_user_dirent {
+    uint32_t size;
+    uint32_t flags;
+    char name[768];
+} kos_user_dirent_t;
+
+#ifdef __cplusplus
+static_assert(sizeof(kos_user_dirent_t) == KOS_SC_DIRENT_SIZE, "Ring 3 dirent layout");
+static_assert(sizeof(kos_user_abi_info_t) == KOS_SC_ABI_INFO_SIZE, "Ring 3 ABI info layout");
+static_assert(sizeof(kos_user_process_info_t) == KOS_SC_PROCESS_INFO_SIZE, "Ring 3 process info layout");
+#else
+_Static_assert(sizeof(kos_user_dirent_t) == KOS_SC_DIRENT_SIZE, "Ring 3 dirent layout");
+_Static_assert(sizeof(kos_user_abi_info_t) == KOS_SC_ABI_INFO_SIZE, "Ring 3 ABI info layout");
+_Static_assert(sizeof(kos_user_process_info_t) == KOS_SC_PROCESS_INFO_SIZE, "Ring 3 process info layout");
+#endif
+
+#if defined(__i386__)
+#define KOS_SC_STRINGIFY_I(value) #value
+#define KOS_SC_STRINGIFY(value) KOS_SC_STRINGIFY_I(value)
+static inline int32_t kos_user_syscall3(uint32_t selector, uint32_t arg0,
+                                       uint32_t arg1, uint32_t arg2) {
+    __asm__ volatile ("int $" KOS_SC_STRINGIFY(KOS_SC_VECTOR)
+                      : "+a"(selector) : "b"(arg0), "c"(arg1), "d"(arg2) : "memory", "cc");
+    return (int32_t)selector;
+}
+#undef KOS_SC_STRINGIFY
+#undef KOS_SC_STRINGIFY_I
+#endif
+#endif
+#endif

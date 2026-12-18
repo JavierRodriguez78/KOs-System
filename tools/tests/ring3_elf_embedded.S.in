@@ -1,0 +1,7 @@
+# Generated out of tree. The fixture exists only in the probe build.
+.section .rodata
+.global kos_ring3_elf_begin, kos_ring3_elf_end
+kos_ring3_elf_begin:
+    .incbin "@KOS_RING3_FIXTURE@"
+kos_ring3_elf_end:
+.section .note.GNU-stack,"",@progbits

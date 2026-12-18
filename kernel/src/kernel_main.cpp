@@ -1,3 +1,27 @@
+#ifdef KOS_RING3_MEDIA_TEST
+#include "ring3_media_probe.hpp"
+#endif
+#ifdef KOS_RING3_PROCESS_TEST
+#include "ring3_process_probe.hpp"
+#endif
+#ifdef KOS_RING3_SMP_TEST
+#include "ring3_smp_probe.hpp"
+#endif
+#ifdef KOS_RING3_ELF_TEST
+#include "ring3_elf_probe.hpp"
+#endif
+#ifdef KOS_RING3_SYSCALL_TEST
+#include "ring3_syscall_probe.hpp"
+#endif
+#ifdef KOS_RING3_UACCESS_TEST
+#include "ring3_uaccess_probe.hpp"
+#endif
+#ifdef KOS_RING3_CONTEXT_TEST
+#include "ring3_context_probe.hpp"
+#endif
+#ifdef KOS_RING3_FAULT_TEST
+#include "ring3_fault_probe.hpp"
+#endif
 // Moved from kernel.cpp: main kernel entry and initialization flow
 #include <common/types.hpp>
 #include <arch/x86/hardware/interrupts/interrupt_manager.hpp>
@@ -154,6 +178,9 @@ extern "C" void kernelMain(const void* multiboot_structure, uint32_t multiboot_m
         kos::kernel::BootOptions opts = kos::kernel::BootOptions::ParseFromMultiboot(multiboot_structure, multiboot_magic);
         kos::g_mouse_poll_mode = opts.MousePollMode();
         kos::g_display_mode = opts.Mode();
+        kos::kernel::ApplyExecutionBootPolicy(opts.LegacyExecution());
+        Logger::Log(opts.LegacyExecution() ? "Execution mode: LEGACY (trusted Ring 0 software only)"
+                                           : "Execution mode: PROTECTED (Ring 3 external programs)");
     }
 
     // Initialize multiboot parsing and framebuffer info
@@ -225,10 +252,36 @@ extern "C" void kernelMain(const void* multiboot_structure, uint32_t multiboot_m
 
     // Wake the other processors (they run threads whose affinity allows it).
     kos::arch::x86::smp::StartAps();
+    if (g_scheduler && !g_scheduler->StartReaper())
+        Logger::Log("Process reaper: fallback to idle");
+#ifdef KOS_RING3_CONTEXT_TEST
+    RunRing3ContextProbe();
+#endif
+#ifdef KOS_RING3_FAULT_TEST
+    RunRing3FaultProbe();
+#endif
+#ifdef KOS_RING3_UACCESS_TEST
+    RunRing3UaccessProbe();
+#endif
+#ifdef KOS_RING3_SYSCALL_TEST
+    RunRing3SyscallProbe();
+#endif
+#ifdef KOS_RING3_ELF_TEST
+    RunRing3ElfProbe();
+#endif
+#ifdef KOS_RING3_SMP_TEST
+    RunRing3SmpProbe();
+#endif
+#ifdef KOS_RING3_PROCESS_TEST
+    RunRing3ProcessProbe();
+#endif
     // Services start before the thread manager: give networkd its thread now.
     kos::services::NetworkManagerService::StartWorker();
     // The audio service for programs (<kos/audio.h>)
     kos::audio::StartService();
+#ifdef KOS_RING3_MEDIA_TEST
+    StartRing3MediaProbe();
+#endif
     // Opt-in audio self-test (QEMU fw_cfg opt/kos/audiotest); no-op otherwise
     kos::drivers::audio::hda::HdaDriver::StartSelfTest();
     // Now that multitasking is active, use a single ServiceManager tick driver per mode:

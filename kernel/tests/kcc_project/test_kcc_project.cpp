@@ -137,5 +137,18 @@ int main() {
     assert(path_limit.error && path_limit.line == 0);
     assert(ParseText(minimal, "/not/a/../x.kcc").error);
     assert(ParseText(minimal, "relative.kcc").error);
+
+    const std::string ring = "format=1\nname=Ring\nentry=main.c\noutput=main.uelf\n"
+                             "run.cwd=.\ntarget=ring3\nrun.arg=two words";
+    const char* ring_path = "/home/users/0/demo/project.kcc";
+    assert(!ParseText(ring, ring_path).error && project.ring3);
+    assert(!PlanBuild(project, true, plan));
+    assert(std::strcmp(plan.compile, "kcc-user --project -o ./main.uelf ./main.c") == 0);
+    assert(std::strcmp(plan.run, "run-kcc-user /home/users/0/demo/main.uelf \"two words\"") == 0);
+    assert(ParseText(ring + "\ntarget=legacy", ring_path).error);
+    assert(ParseText(std::string(minimal) + "\ntarget=ring3", ring_path).error);
+    auto wrong_target = ring;
+    wrong_target.replace(wrong_target.find("target=ring3"), 12, "target=legacy");
+    assert(ParseText(wrong_target, ring_path).error);
     std::puts("KCC manifest tests passed");
 }

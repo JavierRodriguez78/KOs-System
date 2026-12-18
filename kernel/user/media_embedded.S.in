@@ -1,0 +1,6 @@
+.section .rodata
+.global kos_media_user_begin, kos_media_user_end
+kos_media_user_begin:
+    .incbin "@KOS_USER_MEDIA_ELF@"
+kos_media_user_end:
+.section .note.GNU-stack,"",@progbits

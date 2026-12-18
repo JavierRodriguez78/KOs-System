@@ -224,6 +224,32 @@ static int is_project(const char* name) {
            (name[n - 1] == 'c' || name[n - 1] == 'C');
 }
 
+static int read_project_source(const char* path) {
+    uint32_t size = 0;
+    const int32_t n = kos_readfile_at((const int8_t*)path, 0, iobuf, sizeof(iobuf), &size);
+    if (n < 0 || (uint32_t)n != size || size >= sizeof(iobuf) - 4) {
+        say("Cannot open the source or it is too large", AT_FAIL); return 0;
+    }
+    // A project entry is text. Reject it before changing the current document.
+    uint32_t expanded = 0, col = 0, lines = 1;
+    for (uint32_t i = 0; i < size; ++i) {
+        const uint8_t c = iobuf[i];
+        if (c == '\r') continue;
+        if (c == '\n') { ++expanded; ++lines; col = 0; }
+        else if (c == '\t') { const uint32_t k = 4 - (col & 3); expanded += k; col += k; }
+        else {
+            if (c < 32 || c == 127) { say("Source file is not text", AT_FAIL); return 0; }
+            ++expanded; ++col;
+        }
+        if (expanded >= sizeof(txt) - 4 || lines > MAXLINES) {
+            say("Source file exceeds editor limits", AT_FAIL); return 0;
+        }
+    }
+    scopy(fname, sizeof(fname), path);
+    set_text((const char*)iobuf, n);
+    return 1;
+}
+
 static int open_project(const char* name) {
     char absolute[128] = "", error[128] = "";
     if (!name[0]) return 0;
@@ -246,30 +272,9 @@ static int open_project(const char* name) {
         say(error[0] ? error : "Project support needs a newer KOs kernel", AT_FAIL);
         return 0;
     }
-    uint32_t size = 0;
-    const int32_t n = kos_readfile_at((const int8_t*)plan.entry, 0, iobuf, sizeof(iobuf), &size);
-    if (n < 0 || (uint32_t)n != size || size >= sizeof(iobuf) - 4) {
-        say("Cannot open the project entry or it is too large", AT_FAIL); return 0;
-    }
-    // A project entry is text. Reject it before changing the current document.
-    uint32_t expanded = 0, col = 0, lines = 1;
-    for (uint32_t i = 0; i < size; ++i) {
-        const uint8_t c = iobuf[i];
-        if (c == '\r') continue;
-        if (c == '\n') { ++expanded; ++lines; col = 0; }
-        else if (c == '\t') { const uint32_t k = 4 - (col & 3); expanded += k; col += k; }
-        else {
-            if (c < 32 || c == 127) { say("Project entry is not text", AT_FAIL); return 0; }
-            ++expanded; ++col;
-        }
-        if (expanded >= sizeof(txt) - 4 || lines > MAXLINES) {
-            say("Project entry exceeds editor limits", AT_FAIL); return 0;
-        }
-    }
+    if (!read_project_source(plan.entry)) return 0;
     scopy(project_manifest, sizeof(project_manifest), absolute);
-    scopy(fname, sizeof(fname), plan.entry);
     active_project = plan;
-    set_text((const char*)iobuf, n);
     built_gen = 0xFFFFFFFFu;
     say("Project opened (entry loaded)", AT_MSG);
     return 1;
@@ -315,7 +320,7 @@ static int panel_top = 0;
 static int panel_sel = -1;        // output line of the selected diagnostic
 static char panel_title[96];
 
-typedef struct { int line, col, out_line; } Diag;
+typedef struct { int line, col, out_line; char path[128]; } Diag;
 static Diag diags[64];
 static int ndiags = 0, diag_cur = -1;
 static int err_line = -1;         // source line with an error (red gutter)
@@ -334,16 +339,51 @@ static int out_line_len(int l) {
 }
 
 // "FILE:LINE: error: ..." followed by the source line and a "^" line
+static int may_discard(void);
+
+static int diag_path_allowed(const char* path) {
+    if (!strcmp(path, fname)) return 1;
+    if (!project_manifest[0] || path[0] != '/') return 0;
+    const char* root = active_project.build_cwd;
+    const size_t n = strlen(root);
+    if (!n || strncmp(path, root, n)) return 0;
+    if (n != 1 && path[n] != '/') return 0;
+    const char* p = path + n + (n != 1);
+    while (*p) {
+        const char* part = p;
+        while (*p && *p != '/') {
+            if ((unsigned char)*p < 32 || *p == 127 || *p == '\\') return 0;
+            ++p;
+        }
+        const int len = p - part;
+        if (!len || (len == 1 && part[0] == '.') ||
+            (len == 2 && part[0] == '.' && part[1] == '.')) return 0;
+        if (*p) ++p;
+    }
+    const size_t length = strlen(path);
+    if (length < 3 || path[length - 2] != '.') return 0;
+    const char ext = path[length - 1];
+    return ext == 'c' || ext == 'C' || ext == 'h' || ext == 'H';
+}
+
 static void parse_diags(void) {
     ndiags = 0; diag_cur = -1; err_line = -1;
-    uint32_t flen = (uint32_t)strlen(fname);
     for (int l = 0; l < out_nl && ndiags < 64; ++l) {
         const char* s = out + out_ls[l];
         int n = out_line_len(l);
-        if (n <= (int)flen + 2 || strncmp(s, fname, flen) != 0 || s[flen] != ':') continue;
-        int i = (int)flen + 1, line = 0;
+        int flen = 0;
+        while (flen < n && s[flen] != ':') ++flen;
+        if (!flen || flen >= (int)sizeof(diags[ndiags].path) || n <= flen + 2) continue;
+        char path[128];
+        for (int j = 0; j < flen; ++j) path[j] = s[j];
+        path[flen] = 0;
+        if (!diag_path_allowed(path)) continue;
+        int i = flen + 1, line = 0;
         if (s[i] < '0' || s[i] > '9') continue;
-        while (i < n && s[i] >= '0' && s[i] <= '9') line = line * 10 + (s[i++] - '0');
+        while (i < n && s[i] >= '0' && s[i] <= '9') {
+            if (line < 100000) line = line * 10 + (s[i] - '0');
+            ++i;
+        }
         if (i >= n || s[i] != ':') continue;
         int col = 0;
         if (l + 2 < out_nl) {          // the caret line, after the source line
@@ -355,11 +395,13 @@ static void parse_diags(void) {
         diags[ndiags].line = line > 0 ? line - 1 : 0;
         diags[ndiags].col = col;
         diags[ndiags].out_line = l;
+        scopy(diags[ndiags].path, sizeof(diags[ndiags].path), path);
         ++ndiags;
     }
     for (int d = 0; d < ndiags; ++d) {
         const char* s = out + out_ls[diags[d].out_line];
-        if (strstr(s, ": error:") && strstr(s, ": error:") < s + out_line_len(diags[d].out_line)) {
+        if (!strcmp(diags[d].path, fname) && strstr(s, ": error:") &&
+            strstr(s, ": error:") < s + out_line_len(diags[d].out_line)) {
             err_line = diags[d].line; break;
         }
     }
@@ -373,9 +415,14 @@ static void goto_line_col(int line, int col) {
     want_col = -1;
 }
 
-static void next_diag(void) {
+static void next_diag(int allow_open) {
     if (!ndiags) { say("No errors", AT_MSG); return; }
     diag_cur = (diag_cur + 1) % ndiags;
+    if (strcmp(diags[diag_cur].path, fname)) {
+        if (!allow_open) { diag_cur = -1; return; }
+        if (!may_discard() || !read_project_source(diags[diag_cur].path)) return;
+    }
+    err_line = diags[diag_cur].line;
     goto_line_col(diags[diag_cur].line, diags[diag_cur].col);
     panel_open = 1;
     panel_sel = diags[diag_cur].out_line;
@@ -704,7 +751,7 @@ static int compile(void) {
         if (kos_kcc_project_plan(project_manifest, &refreshed, error) != 0) {
             say(error[0] ? error : "Cannot read project settings", AT_FAIL); return 0;
         }
-        if (strcmp(refreshed.entry, fname) != 0) {
+        if (strcmp(refreshed.entry, active_project.entry) != 0) {
             say("Project entry changed; reopen the .kcc file", AT_FAIL); return 0;
         }
         active_project = refreshed;
@@ -742,7 +789,7 @@ static int compile(void) {
     } else {
         scopy(panel_title, sizeof(panel_title), "Build failed");
         built_gen = 0xFFFFFFFFu;
-        if (ndiags) next_diag();
+        if (ndiags) next_diag(0);
     }
     return panel_ok;
 }
@@ -969,7 +1016,7 @@ static int handle_key(int8_t c) {
         if (project_manifest[0]) say("Project arguments come from run.arg in the .kcc file", AT_MSG);
         else prompt("Arguments for F9: ", run_args, sizeof(run_args));
         break;
-    case KOS_KEY_F8: next_diag(); break;
+    case KOS_KEY_F8: next_diag(1); break;
     case KOS_KEY_F9: run_program(); break;
     case 6 /* Ctrl+F */:
         if (prompt("Find: ", find_text, sizeof(find_text))) find_next(cur);

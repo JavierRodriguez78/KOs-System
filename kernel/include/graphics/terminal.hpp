@@ -25,6 +25,9 @@ public:
     static int32_t ForWindow(uint32_t winId);          // kNone if winId is not a terminal
     static uint32_t WindowOf(int32_t term);
     static int32_t Count();
+#ifdef KOS_RING3_PROCESS_TEST
+    static bool TestContains(int32_t term, const char* text);
+#endif
 
     // --- output routing
     static void BindThread(uint32_t threadId, int32_t term);

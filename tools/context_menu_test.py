@@ -111,6 +111,10 @@ def run(iso, seed, work):
                         time.sleep(0.16)
 
                     q("qmp_capabilities")
+                    time.sleep(2.5)
+                    for code in ("down", "down", "down", "ret"):
+                        q("send-key", keys=[{"type": "qcode", "data": code}], **{"hold-time": 40})
+                        time.sleep(0.15)
                     wait(lambda: serial.exists() and "BOOT STAGE: Complete" in serial.read_text(errors="replace"),
                          "kernel startup", 45)
                     for k in ("tab", *"root", "ret"):

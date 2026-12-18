@@ -78,6 +78,9 @@ namespace kos {
             // initialised FPU (see Scheduler::SwitchTo).
             uint8_t fpu_state[108];
             uint8_t fpu_saved;
+            bool reclaim_storage = false;  // owned user TCB, not legacy delete
+            void* user_file_table = nullptr; // Ring 3 only, reclaimed off-stack
+            uint32_t wait_user_child = 0;    // parent sleeping for this child
             
             // Constructors
             Thread();

@@ -1,3 +1,5 @@
+#include <lib/sysapi.hpp>
+#include <lib/command_line.hpp>
 #include <arch/x86/hardware/cpu/smp.hpp>
 #include <services/window_manager.hpp>
 #include <graphics/compositor.hpp>
@@ -295,8 +297,21 @@ static bool LaunchDesktopApp(const DesktopAppEntry& app) {
         return true;
     }
 
-    // Console programs run in a new terminal, as if typed there
-    if (app.terminal) {
+    // External launchers on a protected desktop are accepted only as an
+    // isolated file path. Do not pass .desktop text to shell built-ins.
+    if (!kos::kernel::LegacyExecutionEnabled()) {
+        int8_t words[kos::lib::command_line::Capacity];
+        const int8_t* argv[kos::lib::command_line::MaxArgs];
+        if (kos::lib::command_line::Parse(app.exec, words, argv) <= 0 ||
+            argv[0][0] != '/' || !kos::sys::IsIsolatedProgramName(argv[0])) {
+            kos::lib::serial_write("[WM] protected mode: external launcher refused\n");
+            return false;
+        }
+    }
+
+    // Isolated and console programs run in a new terminal, as if typed there.
+    if (app.terminal || !kos::kernel::LegacyExecutionEnabled() ||
+        kos::sys::IsIsolatedProgramName(app.exec)) {
         const uint32_t win = WindowManager::SpawnTerminal(false);
         kos::console::ThreadedShell* sh = win ? kos::console::ThreadedShellAPI::ShellForWindow(win) : nullptr;
         if (!sh || !sh->QueueCommand(app.exec)) {
