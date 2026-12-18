@@ -22,56 +22,92 @@ void VGA::Init(){
     Clear();
 }
 
-void VGA::Clear(){
-    uint16_t blank = ((uint16_t)attr << 8) | VGA_BLANK_CHAR;
-    // Fill entire screen with blank characters
-    for(uint32_t i=0; i<VGA_WIDTH*VGA_HEIGHT; i++){
-        VideoMemory[i] = blank;
+namespace {
+constexpr uint32_t kHistoryRows = 256;
+constexpr uint32_t kScreenCells = VGA_WIDTH * VGA_HEIGHT;
+uint16_t history[kHistoryRows][VGA_WIDTH];
+uint16_t live[kScreenCells];  // Snapshot of the live screen while looking back.
+uint32_t oldest = 0, retained = 0, back = 0;
+
+struct IrqGuard {
+    uint32_t flags;
+    IrqGuard() { asm volatile("pushfl; popl %0; cli" : "=r"(flags) :: "memory"); }
+    ~IrqGuard() { if (flags & 0x200u) asm volatile("sti" ::: "memory"); }
+};
+
+void RenderView(volatile uint16_t* video) {
+    for (uint32_t row = 0; row < VGA_HEIGHT; ++row) {
+        const auto logical = retained - back + row;
+        const auto* src = logical < retained
+            ? history[(oldest + logical) % kHistoryRows]
+            : &live[(logical - retained) * VGA_WIDTH];
+        for (uint32_t col = 0; col < VGA_WIDTH; ++col)
+            video[row * VGA_WIDTH + col] = src[col];
     }
-    x=0;
-    y=0;
+}
 }
 
-void VGA::PutChar(int8_t c){
+void VGA::Clear() {
+    IrqGuard guard;
+    oldest = retained = back = 0;
+    const uint16_t blank = ((uint16_t)attr << 8) | VGA_BLANK_CHAR;
+    volatile uint16_t* video = VideoMemory;
+    for (uint32_t i = 0; i < kScreenCells; ++i) video[i] = blank;
+    x = y = 0;
+}
+
+void VGA::ScrollBack(bool older) {
+    IrqGuard guard;
+    constexpr uint32_t page = VGA_HEIGHT - 1;
+    const uint32_t next = older ? (back + page < retained ? back + page : retained)
+                                : (back > page ? back - page : 0);
+    if (next == back) return;
+    volatile uint16_t* video = VideoMemory;
+    if (!back) for (uint32_t i = 0; i < kScreenCells; ++i) live[i] = video[i];
+    back = next;
+    RenderView(video);
+}
+
+void VGA::FollowOutput() {
+    IrqGuard guard;
+    if (!back) return;
+    back = 0;
+    RenderView(VideoMemory);
+}
+
+void VGA::PutChar(int8_t c) {
+    IrqGuard guard;
+    volatile uint16_t* cells = back ? live : VideoMemory;
     if (c == '\n') {
         x = 0;
-        y++;
+        ++y;
     } else if (c == '\b') {
-        // Handle backspace: move cursor back, overwrite with space, move back again
-        if (x > 0) {
-            x--;
-        } else if (y > 0) {
-            y--;
-            x = VGA_WIDTH - 1;
-        }
-        VideoMemory[y * VGA_WIDTH + x] = ((uint16_t)attr << 8) | ' ';
+        if (x > 0) --x;
+        else if (y > 0) { --y; x = VGA_WIDTH - 1; }
+        cells[y * VGA_WIDTH + x] = ((uint16_t)attr << 8) | ' ';
     } else {
-        VideoMemory[y * VGA_WIDTH + x] = ((uint16_t)attr << 8) | (uint8_t)c;
-        x++;
-        if (x >= VGA_WIDTH) {
-            x = 0;
-            y++;
-        }
+        cells[y * VGA_WIDTH + x] = ((uint16_t)attr << 8) | (uint8_t)c;
+        if (++x >= VGA_WIDTH) { x = 0; ++y; }
     }
-    if (y >= VGA_HEIGHT) {
-        // Scroll up by one line: move rows 1..24 to rows 0..23
-        for (uint32_t row = 1; row < VGA_HEIGHT; ++row) {
-            for (uint32_t col = 0; col < VGA_WIDTH; ++col) {
-                VideoMemory[(row-1)*VGA_WIDTH + col] = VideoMemory[row*VGA_WIDTH + col];
-            }
-        }
-        // Clear last line
-        uint16_t blank = ((uint16_t)attr << 8) | ' ';
-        for (uint32_t col = 0; col < VGA_WIDTH; ++col) {
-            VideoMemory[(VGA_HEIGHT-1)*VGA_WIDTH + col] = blank;
-        }
-        y = VGA_HEIGHT-1;
+    if (y < VGA_HEIGHT) return;
+
+    const uint32_t slot = (oldest + retained) % kHistoryRows;
+    for (uint32_t col = 0; col < VGA_WIDTH; ++col) history[slot][col] = cells[col];
+    if (retained < kHistoryRows) ++retained;
+    else oldest = (oldest + 1) % kHistoryRows;
+
+    for (uint32_t i = 0; i < kScreenCells - VGA_WIDTH; ++i) cells[i] = cells[i + VGA_WIDTH];
+    const uint16_t blank = ((uint16_t)attr << 8) | ' ';
+    for (uint32_t i = kScreenCells - VGA_WIDTH; i < kScreenCells; ++i) cells[i] = blank;
+    y = VGA_HEIGHT - 1;
+    if (back) {
+        if (back < retained) ++back;
+        RenderView(VideoMemory);
     }
 }
 
-void VGA::Write(const int8_t* str){
-    for (uint32_t i = 0; str[i] !=0; i++)
-        PutChar(str[i]);
+void VGA::Write(const int8_t* str) {
+    if (str) while (*str) PutChar(*str++);
 }
 
 void VGA::WriteHex(uint8_t key){

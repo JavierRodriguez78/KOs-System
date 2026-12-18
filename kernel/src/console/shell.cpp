@@ -1003,6 +1003,7 @@ void Shell::ExecuteCommand(const int8_t* command) {
         (prog[4] == 0)) {
         tty.Write("KOS Shell Commands:\n");
         tty.Write("  help           - Show this help message\n");
+        tty.Write("  PgUp / PgDn    - Review earlier output at the shell prompt\n");
     tty.Write("  clear          - Clear the text screen\n");
     tty.Write("  cls            - Alias for clear\n");
         tty.Write("  logo           - Show KOS logo in text mode\n");

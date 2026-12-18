@@ -17,6 +17,8 @@ namespace kos{
     namespace console{
         class Shell {
         public:
+            bool CanScrollOutput() const { return mode == Mode::Normal && !pending && !running; }
+
             Shell();
             void Run(); // Main shell loop
             void InputChar(int8_t c); // Handle input from keyboard
