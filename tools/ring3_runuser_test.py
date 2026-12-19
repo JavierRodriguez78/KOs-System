@@ -104,14 +104,25 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
                 "ifname=eth0\nmode=static\nip=10.0.2.77\nmask=255.255.255.0\n"
                 "gateway=10.0.2.2\ndns=" + ("10.0.2.2" if trace or ping else "10.0.2.3") + "\n", encoding="ascii")
             subprocess.run(["mcopy", "-o", "-i", str(disk), str(static), "::/etc/network.cfg"], check=True)
+            installed = subprocess.check_output(["mtype", "-i", str(disk), "::/etc/network.cfg"])
+            if installed != static.read_bytes():
+                raise RuntimeError("The QEMU disk does not contain the expected static network fixture")
         dns_queries = []
         fd, observed_hops = (cleanup.enter_context(trace_fixture(ping=ping, dns_queries=dns_queries if ping else None))
                              if (trace or ping) and adapter else (None, []))
         network = (["-netdev", f"socket,id=trace,fd={fd}", "-device",
                     "e1000,netdev=trace,mac=52:54:00:12:34:56"] if fd is not None else ["-nic", nic])
+        drive = f"file={disk},format=raw,if=ide"
+        # Opt-in way to reproduce slow PIO reads in the network case on a
+        # disposable disk. Keep the same static address and assertions.
+        slow_disk = int(os.environ.get("KOS_TEST_ATA_READ_IOPS", "0")) if net and adapter else 0
+        if slow_disk < 0:
+            raise ValueError("KOS_TEST_ATA_READ_IOPS must be non-negative")
+        if slow_disk:
+            drive += f",cache=writethrough,iops_rd={slow_disk}"
         with subprocess.Popen([
             "qemu-system-i386", "-accel", "tcg", "-m", "256", "-smp", str(cpus),
-            "-boot", "d", "-cdrom", str(iso), "-drive", f"file={disk},format=raw,if=ide",
+            "-boot", "d", "-cdrom", str(iso), "-drive", drive,
             "-display", "none", "-monitor", "none",
             "-serial", f"file:{serial}", "-qmp", f"unix:{qmp},server=on,wait=off", "-no-reboot",
         ] + network + (["-rtc", "base=2024-02-29T13:14:00,clock=vm"] if system else []),
@@ -708,6 +719,11 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
                             fresh_output("cat /home/users/21/private.txt",
                                          "cat: access denied: /home/users/21/private.txt")
                             fresh_output("ls /home/examples", "Nice Name.txt")
+            except Exception:
+                if adapter and serial.exists():
+                    print("--- QEMU network test: serial boot log ---", file=sys.stderr)
+                    print(serial.read_text(errors="replace")[-24000:], file=sys.stderr)
+                raise
             finally:
                 if vm.poll() is None:
                     vm.terminate()

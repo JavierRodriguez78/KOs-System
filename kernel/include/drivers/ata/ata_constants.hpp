@@ -77,7 +77,9 @@ namespace kos{
         // Timeouts and safety limits
         // -----------------------------
         constexpr int32_t ATA_IDENTIFY_TIMEOUT = 10000; // Iterations for IDENTIFY timeout
-        constexpr int32_t ATA_READY_TIMEOUT = 100000; // Limit for waiting device ready
+        // An I/O count alone can expire before a slow host delivers a sector.
+        constexpr uint32_t ATA_TRANSFER_TIMEOUT_MS = 500;
+        constexpr uint32_t ATA_TRANSFER_MAX_POLLS = 10000000;
         constexpr int32_t ATA_NO_DEVICE_FF_STREAK_LIMIT = 1000; // Number Read FF Streak Limit
         constexpr int32_t ATA_NO_DEVICE_CHECK_LIMIT = 1000; // Iterations for presence check
         constexpr int32_t ATA_NO_DEVICE_THRESHOLD = 900; // Dispositive Device Threshold

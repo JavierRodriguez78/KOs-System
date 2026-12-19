@@ -30,9 +30,14 @@ namespace kos {
             
             // Get current frequency
             static uint32_t GetFrequency() { return current_frequency; }
+
+            // IRQ0 ticks. Unsigned subtraction supports wrap-around.
+            static uint32_t TickCount() { return __atomic_load_n(&ticks, __ATOMIC_RELAXED); }
             
         private:
+            friend class SchedulerTimerHandler;
             static uint32_t current_frequency;
+            static uint32_t ticks;
         };
 
         // Software interrupt used by Yield/Sleep/Block/Exit to switch threads.
@@ -67,14 +72,13 @@ namespace kos {
         class SchedulerTimerHandler : public InterruptHandler {
         private:
             Scheduler* scheduler;
-            uint32_t tick_count;
             uint32_t frequency;
             
         public:
             SchedulerTimerHandler(InterruptManager* interrupt_manager, Scheduler* sched);
             virtual uint32_t HandleInterrupt(uint32_t esp) override;
             
-            uint32_t GetTickCount() const { return tick_count; }
+            uint32_t GetTickCount() const { return PIT::TickCount(); }
             uint32_t GetFrequency() const { return frequency; }
             void SetScheduler(Scheduler* sched) { scheduler = sched; }
         };

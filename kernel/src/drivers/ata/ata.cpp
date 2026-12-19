@@ -1,8 +1,24 @@
 #include <drivers/ata/ata.hpp>
 #include <drivers/ata/ata_constants.hpp>
+#include <process/timer.hpp>
+#include <console/logger.hpp>
 
 using namespace kos::drivers::ata;
 using namespace kos::common;
+
+namespace {
+class TransferDeadline {
+    uint32_t start = kos::process::PIT::TickCount();
+    uint32_t ticks = (kos::process::PIT::GetFrequency() * ATA_TRANSFER_TIMEOUT_MS + 999u) / 1000u;
+
+public:
+    bool Expired(uint32_t polls) const {
+        // The polling ceiling also covers early boot or a stalled/masked IRQ0.
+        return polls >= ATA_TRANSFER_MAX_POLLS ||
+            ((polls & 255u) == 0 && kos::process::PIT::TickCount() - start > ticks);
+    }
+};
+}
 
 ATADriver::ATADriver(ATADriver::Bus bus, ATADriver::Drive drive)
     : dataPort((uint16_t)bus),
@@ -66,9 +82,9 @@ bool ATADriver::Identify() {
 bool ATADriver::WaitForReady() {
     // Poll status with timeout: Bit7=BSY, Bit3=DRQ, Bit0=ERR, Bit5=DF
     uint8_t status;
-    int32_t timeout = ATA_READY_TIMEOUT; // simple spin timeout
+    const TransferDeadline deadline;
     int32_t ffStreak = 0;
-    while (timeout-- > 0) {
+    for (uint32_t polls = 0; !deadline.Expired(polls); ++polls) {
         status = commandPort.Read();
         if (status == 0xFF) { // floating bus => no device
             if (++ffStreak > ATA_NO_DEVICE_FF_STREAK_LIMIT) return false;
@@ -80,20 +96,23 @@ bool ATADriver::WaitForReady() {
         if (status & (ATA_STATUS_ERR | ATA_STATUS_DF)) return false;
         if (status & ATA_STATUS_DRQ) return true;
     }
-    return false; // timed out
+    kos::console::Logger::Log("ATA: timed out waiting for data (DRQ)");
+    return false;
 }
 
 bool ATADriver::WaitForCompletion() {
     // Let the device update status before polling it after a PIO block or
     // a non-data command. Do not send the next command with BSY or DRQ set.
     for (int32_t i = 0; i < ATA_DELAY_400NS_READS; ++i) (void)controlPort.Read();
-    for (int32_t i = 0; i < ATA_READY_TIMEOUT; ++i) {
+    const TransferDeadline deadline;
+    for (uint32_t polls = 0; !deadline.Expired(polls); ++polls) {
         const uint8_t status = commandPort.Read();
         if (status == 0xFF || status == 0) return false;
         if (status & ATA_STATUS_BSY) continue;
         if (status & (ATA_STATUS_ERR | ATA_STATUS_DF)) return false;
         if (!(status & ATA_STATUS_DRQ)) return true;
     }
+    kos::console::Logger::Log("ATA: timed out waiting for command completion");
     return false;
 }
 
