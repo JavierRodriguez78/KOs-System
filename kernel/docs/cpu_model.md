@@ -4,7 +4,7 @@ The second piece of the adaptive CPU work (#77). Given one telemetry
 sample ([CPU telemetry](cpu_telemetry.md), #80), a small perceptron scores
 five changes to the background CPU quota: −10, −5, 0, +5 or +10 percentage
 points from the quota in force. It only proposes. Applying a change is the
-job of the adaptive service (#82), through the quota's control
+job of the adaptive service ([cpu_adaptive.md](cpu_adaptive.md), #82), through the quota's control
 ([cpu_quota.md](cpu_quota.md), #78). Nothing here touches the scheduler.
 
 The code is in [`cpu_model.hpp`](../include/process/cpu_model.hpp) and

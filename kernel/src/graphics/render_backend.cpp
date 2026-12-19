@@ -1,4 +1,5 @@
 #include <graphics/render_backend.hpp>
+#include <common/hot.hpp>
 
 #include <graphics/gpu_accel.hpp>
 #include <drivers/gpu/vmsvga.hpp>
@@ -85,6 +86,7 @@ SurfaceView GetBackbuffer() {
     return view;
 }
 
+KOS_IN_ONE_PAGE(512)
 void Fill(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t color) {
     if (!g_state.ready || !g_state.backbuffer) return;
     if (x >= g_state.width || y >= g_state.height) return;
@@ -152,6 +154,7 @@ void Upload(const uint32_t* src,
 // differ from what is already in VRAM are copied, and each run of changed
 // rows is reported with one UPDATE rectangle. A static screen costs no VRAM
 // writes and no host refresh at all.
+KOS_IN_ONE_PAGE(1024)
 static void PresentDirtyToDevice() {
     constexpr uint32_t kMaxUpdatesPerFrame = 24;
     const uint32_t width = g_state.width;
@@ -218,6 +221,7 @@ bool Refresh() {
     return !g_state.ready || display::Refresh(g_surfaces, g_surface_count);
 }
 
+KOS_IN_ONE_PAGE(512)
 void Present() {
     if (!g_state.ready || !g_state.framebuffer_base || !g_state.backbuffer) return;
 

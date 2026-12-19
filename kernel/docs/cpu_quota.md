@@ -2,7 +2,7 @@
 
 The third piece of the adaptive CPU work (#77). The quota caps how much CPU
 background tasks may use together, in a way that is bounded and always
-reverts. Once the pilot is validated (#83), the adaptive service (#82) will
+reverts. Once the pilot is validated (#83), the adaptive service ([cpu_adaptive.md](cpu_adaptive.md), #82) will
 move it with the model's proposals ([cpu_model.md](cpu_model.md), #79). Until
 then the control is **off**: nothing changes the quota unless someone turns
 it on with `cpuquota on`.

@@ -1,5 +1,6 @@
 // C++ LibC class implementation and C ABI wrappers
 #include <lib/string.hpp>
+#include <common/hot.hpp>
 #include <lib/libc/string.h>
 
 
@@ -301,6 +302,7 @@ uint32_t String::strlen(const int8_t* s){
     return len;
 }
 
+KOS_IN_ONE_PAGE(1024)
 void* String::memmove(void* dest, const void* src, uint32_t n) {
     uint8_t* d = (uint8_t*)dest;
     const uint8_t* s = (const uint8_t*)src;
@@ -384,6 +386,7 @@ int32_t String::memcmp(const void* a, const void* b, uint32_t n) {
     return 0;
 }
 
+KOS_IN_ONE_PAGE(256)
 void* String::memset(void* s, int c, uint32_t n) {
     uint8_t* p = (uint8_t*)s;
     uint8_t v = (uint8_t)(c & 0xFF);

@@ -2,6 +2,7 @@
 // record and the controlled background load (`cpuload`).
 // kernel/docs/cpu_telemetry.md describes the samples.
 #include <process/cpu_telemetry.hpp>
+#include <common/hot.hpp>
 #include <process/scheduler.hpp>
 #include <arch/x86/hardware/cpu/smp.hpp>
 #include <memory/pmm.hpp>
@@ -94,6 +95,7 @@ void sampler_entry() {
 
 // One worker of `cpuload`: fixed chunks of integer work until the load's
 // end. A background worker reports each chunk as one unit.
+KOS_IN_ONE_PAGE(256)
 void load_entry() {
     const bool background = g_scheduler->GetCurrentTask()->background;
     uint32_t x = 0x9E3779B9u ^ (uint32_t)NowUs();

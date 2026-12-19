@@ -1,0 +1,205 @@
+// The adaptive CPU service's thread (#82). kernel/docs/cpu_adaptive.md.
+//
+// It must never include cpu_quota_control.hpp while it only observes: that
+// header is the one way to change the quota.
+#include <process/cpu_adaptive_service.hpp>
+#include <process/cpu_model_testdata.hpp>
+#include <process/scheduler.hpp>
+#include <arch/x86/hardware/cpu/smp.hpp>
+#include <console/logger.hpp>
+#include <lib/stdio.hpp>
+
+namespace smp = kos::arch::x86::smp;
+using kos::console::Logger;
+
+namespace kos { namespace process { namespace adaptive {
+
+namespace {
+
+constexpr uint32_t kStackBytes = 8192;
+constexpr uint32_t kPollMs = 250;            // how soon it sees a new sample, or a stop
+constexpr uint32_t kSilenceUs = 2000000;     // no new sample for this long: a stale step
+
+smp::SpinLock g_lock;                        // everything below but g_engine
+bool g_configured = false;
+bool g_wanted = false, g_alive = false, g_over_budget = false;
+bool g_restart = false;
+bool g_model_pending = false;
+ModelSource g_model = ModelSource::None;
+cpumodel::Status g_model_status = cpumodel::Status::NoModel;
+Totals g_totals;
+Trace g_trace;
+
+Engine g_engine;                             // only the thread touches it
+
+// All the memory the service can use
+static_assert(sizeof(Engine) + sizeof(Trace) + kStackBytes <= 16384, "the adaptive service's memory budget");
+
+void load_model(ModelSource m) {
+    namespace td = cpumodel::testdata;
+    if (m == ModelSource::None) { g_engine.ClearModel(); return; }
+    if (m == ModelSource::Test) { g_engine.LoadModel(td::kWeights, sizeof td::kWeights, td::kInfo); return; }
+    uint8_t bad[cpumodel::kWeightBytes];
+    for (uint32_t i = 0; i < sizeof bad; ++i) bad[i] = td::kWeights[i];
+    bad[2] = 0xC0; bad[3] = 0x7F;                       // the first weight is a NaN
+    g_engine.LoadModel(bad, sizeof bad, td::kInfo);
+}
+
+void service_entry() {
+    uint32_t last_seq = 0;
+    uint64_t last_step = telemetry::NowUs();
+    for (;;) {
+        bool load = false, restart = false;
+        ModelSource source = ModelSource::None;
+        {
+            const uint32_t f = smp::SpinLockIrqSave(g_lock);
+            const bool stop = !g_wanted;
+            if (stop) g_alive = false;       // from here Start() makes a new thread
+            restart = g_restart;
+            g_restart = false;
+            if (!stop && g_model_pending) { load = true; source = g_model; g_model_pending = false; }
+            smp::SpinUnlockIrqRestore(g_lock, f);
+            if (stop) return;
+        }
+        if (restart) g_engine.Restart();
+        if (load) {
+            load_model(source);
+            const uint32_t f = smp::SpinLockIrqSave(g_lock);
+            g_model_status = g_engine.ModelStatus();
+            smp::SpinUnlockIrqRestore(g_lock, f);
+        }
+
+        telemetry::Sample s;
+        const bool have = telemetry::Copy(&s, 1) != 0;
+        const uint64_t t0 = telemetry::NowUs();
+        if ((have && s.seq != last_seq) || t0 - last_step >= kSilenceUs) {
+            Record r;
+            g_engine.Step(have ? &s : nullptr, t0, r);
+            const bool go_on = g_engine.Charge(r, (uint32_t)(telemetry::NowUs() - t0));
+            if (have) last_seq = s.seq;
+            last_step = t0;
+            const uint32_t f = smp::SpinLockIrqSave(g_lock);
+            g_trace.Push(r);
+            g_totals = g_engine.Sum();
+            if (!go_on) { g_wanted = false; g_over_budget = true; }
+            smp::SpinUnlockIrqRestore(g_lock, f);
+            if (!go_on) Logger::Log("CPU adaptive service: over its time budget, stopped");
+        }
+        SchedulerAPI::SleepThread(kPollMs);
+    }
+}
+
+AdaptiveService g_service;
+
+void fmt_permille(char* out, uint32_t size, uint32_t v) {
+    if (v == telemetry::kNone) kos::sys::snprintf(out, size, "-");
+    else kos::sys::snprintf(out, size, "%u.%u", v / 10, v % 10);
+}
+
+void fmt_delta(char* out, uint32_t size, const Proposal& p) {
+    if (!p.proposed) kos::sys::snprintf(out, size, "-");
+    else kos::sys::snprintf(out, size, "%s%d", p.delta_pp > 0 ? "+" : "", p.delta_pp);
+}
+
+}  // namespace
+
+bool AdaptiveService::Start() {
+    g_configured = true;
+    return true;
+}
+
+void AdaptiveService::Stop() { adaptive::Stop(); }
+
+void StartConfigured() {
+    if (g_configured) adaptive::Start();
+}
+
+bool Start() {
+    if (!g_scheduler) return false;
+    uint32_t f = smp::SpinLockIrqSave(g_lock);
+    if (!g_wanted) g_restart = true;
+    g_wanted = true;
+    g_over_budget = false;
+    const bool create = !g_alive;            // else a thread about to end goes on
+    g_alive = true;
+    smp::SpinUnlockIrqRestore(g_lock, f);
+    if (!create) return true;
+    // Normal priority on any CPU: a full background load delays it a little,
+    // and it never takes the CPU from the desktop's input or the sampler
+    if (g_scheduler->CreateTask((void*)&service_entry, kStackBytes, PRIORITY_NORMAL, "cpu-adaptive", nullptr, -1)) {
+        Logger::Log("CPU adaptive service: observing (cpuadapt)");
+        return true;
+    }
+    f = smp::SpinLockIrqSave(g_lock);
+    g_wanted = g_alive = false;
+    smp::SpinUnlockIrqRestore(g_lock, f);
+    Logger::Log("CPU adaptive service: no thread");
+    return false;
+}
+
+void Stop() {
+    const uint32_t f = smp::SpinLockIrqSave(g_lock);
+    g_wanted = false;
+    smp::SpinUnlockIrqRestore(g_lock, f);
+}
+
+void UseModel(ModelSource m) {
+    const uint32_t f = smp::SpinLockIrqSave(g_lock);
+    g_model = m;
+    g_model_pending = true;
+    smp::SpinUnlockIrqRestore(g_lock, f);
+}
+
+State Get() {
+    State s;
+    const uint32_t f = smp::SpinLockIrqSave(g_lock);
+    s.wanted = g_wanted;
+    s.alive = g_alive;
+    s.over_budget = g_over_budget;
+    s.model = g_model_status;
+    s.totals = g_totals;
+    smp::SpinUnlockIrqRestore(g_lock, f);
+    return s;
+}
+
+uint32_t Copy(Record* out, uint32_t max) {
+    const uint32_t f = smp::SpinLockIrqSave(g_lock);
+    const uint32_t n = g_trace.Copy(out, max);
+    smp::SpinUnlockIrqRestore(g_lock, f);
+    return n;
+}
+
+void Format(const Record& r, char* out, uint32_t size) {
+    char cpu[12], bg[12], quota[12], p95[12], rule[8], model[8];
+    fmt_permille(cpu, sizeof cpu, r.cpu_permille);
+    fmt_permille(bg, sizeof bg, r.background_permille);
+    fmt_permille(quota, sizeof quota, r.quota_permille < 0 ? telemetry::kNone : (uint32_t)r.quota_permille);
+    if (r.input_p95_us == telemetry::kNone) kos::sys::snprintf(p95, sizeof p95, "-");
+    else kos::sys::snprintf(p95, sizeof p95, "%u", r.input_p95_us);
+    fmt_delta(rule, sizeof rule, r.rule);
+    fmt_delta(model, sizeof model, r.model);
+    kos::sys::snprintf(out, size,
+        "seq=%u sample=%s age_ms=%u cpus=%u cpu_pct=%s ready=%u input=%u p95_us=%s ram_free_kib=%u ram_total_kib=%u "
+        "bg_pct=%s bg_units=%u quota=%s rule=%s why=%s rule_outcome=%s model=%s model_status=%s model_version=%u "
+        "trained=%u model_outcome=%s cost_us=%u",
+        r.seq, Name(r.input), r.age_ms, (uint32_t)r.cpus, cpu, r.ready_tasks, r.input_events, p95, r.ram_free_kib,
+        r.ram_total_kib, bg, r.background_units, quota, rule, Name(r.why), Name(r.rule.outcome), model,
+        Name(r.model_status), r.model_version, (uint32_t)r.model_trained, Name(r.model.outcome), r.cost_us);
+}
+
+void Format(const State& s, char* out, uint32_t size) {
+    const Totals& t = s.totals;
+    const uint32_t steps = t.steps ? t.steps : 1;
+    kos::sys::snprintf(out, size,
+        "mode=observe on=%u running=%u over_budget_stop=%u model=%s steps=%u stale=%u incomplete=%u "
+        "rule_lower=%u rule_raise=%u rule_keep=%u rule_rejected=%u model_lower=%u model_raise=%u model_keep=%u "
+        "model_rejected=%u both=%u agree=%u over_budget=%u mean_cost_us=%u max_cost_us=%u",
+        (uint32_t)s.wanted, (uint32_t)s.alive, (uint32_t)s.over_budget, Name(s.model), t.steps, t.stale, t.incomplete,
+        t.rule.lower, t.rule.raise, t.rule.keep, t.rule.rejected, t.model.lower, t.model.raise, t.model.keep,
+        t.model.rejected, t.both, t.agree, t.over_budget, (uint32_t)t.cost_us / steps, t.max_cost_us);
+}
+
+}}}  // namespace kos::process::adaptive
+
+// For the Service Manager's list of built-in services
+kos::services::IService* GetCpuAdaptiveService() { return &kos::process::adaptive::g_service; }

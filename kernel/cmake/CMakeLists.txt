@@ -483,15 +483,20 @@ set(AUDIO_TEST_FLAGS -std=c++17 -O1 -g -Wall -Wextra -Werror
     -DLIBC__STDINT_H -include stdint.h -I${KOS_INCLUDE_DIR})
 # Host tests of the CPU telemetry's samples (#80: windows, percentiles, wrap)
 # of the CPU model against the Python reference (#79), and of the background
-# quota's rules and budget (#78)
+# quota's rules and budget (#78), and of the adaptive service's decisions (#82)
 add_custom_target(telemetry_tests
     COMMAND c++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all
             -DKOS_TELEMETRY_HOST -I${KOS_INCLUDE_DIR} ${KOS_ROOT_DIR}/tests/telemetry/test_cpu_telemetry.cpp
             ${KOS_SRC_DIR}/process/cpu_telemetry_stats.cpp ${KOS_SRC_DIR}/process/cpu_model.cpp
             ${KOS_SRC_DIR}/process/cpu_model_check.cpp ${KOS_SRC_DIR}/process/cpu_quota_policy.cpp
             -o ${CMAKE_BINARY_DIR}/telemetry_test
-    COMMAND python3 ${KOS_ROOT_DIR}/../tools/cpu_model_ref.py --check
+    COMMAND c++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all
+            -DKOS_TELEMETRY_HOST -I${KOS_INCLUDE_DIR} ${KOS_ROOT_DIR}/tests/telemetry/test_cpu_adaptive.cpp
+            ${KOS_SRC_DIR}/process/cpu_adaptive.cpp ${KOS_SRC_DIR}/process/cpu_model.cpp
+            -o ${CMAKE_BINARY_DIR}/adaptive_test
+    COMMAND python3 -B ${KOS_ROOT_DIR}/../tools/cpu_model_ref.py --check
     COMMAND ${CMAKE_BINARY_DIR}/telemetry_test
+    COMMAND ${CMAKE_BINARY_DIR}/adaptive_test
     COMMENT "Building and running the CPU telemetry host tests"
     VERBATIM)
 add_custom_target(audio_tests
@@ -1142,6 +1147,11 @@ add_custom_target(gpu-profile
 # The background CPU quota in QEMU: rules, limit, lapse (kernel/docs/cpu_quota.md)
 add_custom_target(cpu-quota-test
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/cpu_quota_test.py" "${ISO_OUT}" "${KOS_SEED}"
+    DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+
+# The adaptive CPU service in QEMU: observing changes nothing (kernel/docs/cpu_adaptive.md)
+add_custom_target(cpu-adaptive-test
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/cpu_adaptive_test.py" "${ISO_OUT}" "${KOS_SEED}"
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 
 # CPU telemetry in QEMU: rest against a background load (kernel/docs/cpu_telemetry.md)

@@ -1,6 +1,7 @@
 #include <kernel/power.hpp>
 #include <process/cpu_telemetry.hpp>
 #include <process/cpu_quota_control.hpp>
+#include <process/cpu_adaptive_service.hpp>
 #include <process/cpu_model_check.hpp>
 #include <lib/serial.hpp>
 #include <kernel/boot_options.hpp>
@@ -406,6 +407,7 @@ void ThreadedShell::RunCommandLine() {
         TTY::Write("  cpuload T S [fg] - Load: T threads for S seconds (background unless fg)\n");
         TTY::Write("  cpuquota [on|off|-10|-5|0|+5|+10 [S]] - Background CPU quota\n");
         TTY::Write("  cpumodel [test] - The adaptive CPU model; test: its self-check\n");
+        TTY::Write("  cpuadapt [on|off|log [N]|model none|test|bad] - The adaptive CPU service (only observes)\n");
         TTY::Write("\nDemo Commands:\n");
         TTY::Write("  tasks          - Start scheduler demo tasks (threaded)\n");
         TTY::Write("  logo           - Show KOS logo (threaded)\n");
@@ -543,6 +545,56 @@ void ThreadedShell::RunCommandLine() {
             st.expirations, st.accepted, st.rejected);
         TTY::Write(line);
         kos::lib::serial_write(line);
+        input_buffer_pos = 0;
+        return;
+    }
+
+    // Fast-path: the adaptive CPU service (#82). `cpuadapt` shows it;
+    // `on|off` starts and stops it; `log [N]` prints its last N records (8
+    // by default, at most 64); `model none|test|bad` is for testing it. The
+    // lines also go to the serial log, for tools/cpu_adaptive_test.py.
+    if (String::strcmp((const int8_t*)command, (const int8_t*)"cpuadapt", 8) == 0 && command[8] == '\0') {
+        namespace ad = kos::process::adaptive;
+        static char line[512];
+        const auto is = [](const char* a, const char* b) {
+            while (*a && *a == *b) { ++a; ++b; }
+            return !*a && !*b;
+        };
+        const auto print = [](const char* text) {
+            TTY::Write(text); TTY::Write("\n");
+            kos::lib::serial_write(text); kos::lib::serial_write("\n");
+        };
+        const char* p = args ? args : "";
+        while (*p == ' ') ++p;
+        const bool log = p[0] == 'l' && p[1] == 'o' && p[2] == 'g' && (p[3] == '\0' || p[3] == ' ');
+        if (log) {
+            uint32_t n = 0;
+            for (p += 3; *p == ' '; ++p) {}
+            for (; *p >= '0' && *p <= '9' && n < 1000; ++p) n = n * 10 + (uint32_t)(*p - '0');
+            if (n == 0) n = 8;
+            if (n > ad::kTraceSize) n = ad::kTraceSize;
+            static ad::Record records[ad::kTraceSize];
+            const uint32_t got = ad::Copy(records, n);
+            if (!got) TTY::Write("cpuadapt: nothing recorded (cpuadapt on)\n");
+            for (uint32_t i = 0; i < got; ++i) {
+                int k = 0;
+                for (const char* t = "cpuadapt-log: "; *t; ++t) line[k++] = *t;
+                ad::Format(records[i], line + k, sizeof line - (uint32_t)k);
+                print(line);
+            }
+        } else {
+            const char* result = "status";
+            if (is(p, "on")) result = ad::Start() ? "on" : "failed";
+            else if (is(p, "off")) { ad::Stop(); result = "off"; }
+            else if (is(p, "model none")) { ad::UseModel(ad::ModelSource::None); result = "model"; }
+            else if (is(p, "model test")) { ad::UseModel(ad::ModelSource::Test); result = "model"; }
+            else if (is(p, "model bad")) { ad::UseModel(ad::ModelSource::Bad); result = "model"; }
+            else if (*p) result = "invalid";
+            kos::sys::snprintf(line, sizeof line, "cpuadapt: result=%s ", result);
+            const uint32_t k = (uint32_t)String::strlen((const int8_t*)line);
+            ad::Format(ad::Get(), line + k, sizeof line - k);
+            print(line);
+        }
         input_buffer_pos = 0;
         return;
     }

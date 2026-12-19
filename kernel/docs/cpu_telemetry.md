@@ -79,6 +79,20 @@ time.
   per chunk, until the time is up. Run again, it moves the end of the load
   that is already running.
 
+## Comparing two builds of KOs
+
+QEMU without KVM runs a tight loop several times slower when it lies across
+two 4 KiB pages, and where a loop lands depends on everything linked before
+it. An unrelated change once put the desktop's rectangle fill across a page:
+input p95 with 2 vCPU went from 57 to 236 ms under load. `cpuload`'s own loop
+has also moved, which divided its work units by four.
+
+The few loops that run once per pixel or per byte, and `cpuload`'s, are
+therefore marked `KOS_IN_ONE_PAGE`
+([`common/hot.hpp`](../include/common/hot.hpp)), which keeps each function in
+one page. If a new build is suddenly slower, look there first: the function
+must still fit in the size it is aligned to (`nm -S`).
+
 ## Testing it in QEMU
 
 ```sh
