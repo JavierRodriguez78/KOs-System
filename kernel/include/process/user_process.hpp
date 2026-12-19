@@ -12,6 +12,7 @@ namespace kos::process {
         int32_t terminal = -1;
         uint32_t terminal_window = 0;
         bool grant_stdin = false;
+        bool grant_top_panel = false;  // Trusted foreground monitor only.
         bool grant_ping = false;
         bool grant_trace = false;
         uint32_t trace_ip = 0;     // Bound to the address resolved by the launcher.

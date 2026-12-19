@@ -22,6 +22,7 @@
 #include <process/scheduler.hpp>
 #ifndef KOS_BUILD_APPS
 #include <graphics/terminal.hpp>
+#include <drivers/vga/vga.hpp>
 #include <net/netstack.hpp>
 #include <kos/user_net.h>
 #include <ui/route_map.hpp>
@@ -896,6 +897,12 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
         kos::lib::String::strcmp(argv[0], "lshw") == 0 ||
         kos::lib::String::strcmp(argv[0], "hardware_info_app") == 0));
     context.grant_stdin = interactive || ((monitor || ping || trace) && !(out && capacity));
+#ifndef KOS_BUILD_APPS
+    // Desktop launchers queue the installed applet into a dedicated shell.
+    // Captured output and unattached GUI contexts cannot draw a panel.
+    context.grant_top_panel = monitor && context.grant_stdin &&
+        (context.terminal >= 0 || (foreground && !kos::gfx::IsAvailable()));
+#endif
     char path[KOS_SC_CWD_CAPACITY];
     if (!bundled && (!normalize_abs_path(argv[build ? 3 : (direct ? 0 : 1)], context.cwd, path, sizeof(path)) ||
         !kos::lib::UserBuildPathAllowed(path, context.uid)))
@@ -1002,9 +1009,17 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     // A build may take a while (a big program in QEMU); a program of the
     // user runs until it ends, its window closes or Ctrl+C in its terminal
     // stops it. Bundled applets keep their limits.
-    const uint32_t limit = build ? 100u * 300u : (!bundled || interactive || media_app) ? 0x7FFFFFFFu : monitor ? 3400u : trace ? 4600u : 1800u;
+    const uint32_t limit = build ? 100u * 300u : (!bundled || interactive || media_app || context.grant_top_panel) ? 0x7FFFFFFFu : monitor ? 3400u : trace ? 4600u : 1800u;
     const auto result = scheduler->WaitUser(child, limit, captured, sizeof(captured), done,
         context.stream_stdout ? +consume : nullptr, &stream);
+#ifndef KOS_BUILD_APPS
+    if (context.grant_top_panel) {
+        const auto owner = scheduler->GetCurrentTask()->task_id;
+        if (context.terminal >= 0)
+            kos::gfx::Terminal::HideTopPanel(context.terminal, context.terminal_window, owner);
+        else kos::drivers::vga::VGA::HideTopPanel(owner);
+    }
+#endif
     if (result == kos::process::ChildWait::OutputClosed) {
         scheduler->KillTask(child);
         scheduler->AbandonUserCompletion(child);

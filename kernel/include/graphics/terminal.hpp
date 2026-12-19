@@ -74,6 +74,10 @@ public:
     // Full-screen programs: replace the current terminal's screen with cells
     // ((attr << 8) | ch), clear the rest and hide the cursor.
     static void Screen(const uint16_t* cells, uint32_t cols, uint32_t rows);
+    // Viewport overlay used by the trusted foreground monitor; does not replace scrollback.
+    static bool TopPanelSize(int32_t term, uint32_t window, uint32_t& cols, uint32_t& rows);
+    static bool ShowTopPanel(int32_t term, uint32_t window, uint32_t owner, const uint16_t* cells);
+    static void HideTopPanel(int32_t term, uint32_t window, uint32_t owner);
     // Scrollback of the terminal in window winId (0: the current terminal)
     static void ScrollPageUp(uint32_t winId = 0);
     static void ScrollPageDown(uint32_t winId = 0);
