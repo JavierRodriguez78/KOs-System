@@ -110,6 +110,27 @@ if(KOS_E1000_RECOVERY_TEST)
     target_compile_definitions(kernel_objs PRIVATE KOS_E1000_RECOVERY_TEST)
 endif()
 
+option(KOS_TCP_LWIP "Build the experimental lwIP IPv4/TCP port" OFF)
+option(KOS_TCP_LWIP_TEST "Enable the private QEMU TCP smoke fixture" OFF)
+if(KOS_TCP_LWIP_TEST AND NOT KOS_TCP_LWIP)
+    message(FATAL_ERROR "KOS_TCP_LWIP_TEST requires KOS_TCP_LWIP")
+endif()
+if(KOS_TCP_LWIP)
+    set(LWIP_ROOT "${KOS_ROOT_DIR}/vendor/lwip")
+    set(LWIP_C "${LWIP_ROOT}/src/core")
+    target_sources(kernel_objs PRIVATE
+        "${LWIP_C}/def.c" "${LWIP_C}/inet_chksum.c" "${LWIP_C}/init.c"
+        "${LWIP_C}/ip.c" "${LWIP_C}/mem.c" "${LWIP_C}/memp.c"
+        "${LWIP_C}/netif.c" "${LWIP_C}/pbuf.c" "${LWIP_C}/stats.c"
+        "${LWIP_C}/tcp.c" "${LWIP_C}/tcp_in.c" "${LWIP_C}/tcp_out.c"
+        "${LWIP_C}/timeouts.c" "${LWIP_C}/ipv4/ip4.c" "${LWIP_C}/ipv4/ip4_addr.c")
+    target_include_directories(kernel_objs PRIVATE "${KOS_ROOT_DIR}/ports/lwip" "${LWIP_ROOT}/src/include")
+    target_compile_definitions(kernel_objs PRIVATE KOS_TCP_LWIP)
+    if(KOS_TCP_LWIP_TEST)
+        target_compile_definitions(kernel_objs PRIVATE KOS_TCP_LWIP_TEST)
+    endif()
+endif()
+
 option(KOS_E1000_TX_TEST "Enable the isolated e1000 TX DMA probe" OFF)
 if(KOS_E1000_TX_TEST)
     target_compile_definitions(kernel_objs PRIVATE KOS_E1000_TX_TEST)
@@ -801,8 +822,9 @@ add_custom_command(
     COMMAND ${CMAKE_COMMAND} -E make_directory ${ISO_GRUB_DIR}
     COMMAND ${CMAKE_COMMAND} -E copy ${KERNEL_BIN} ${ISO_BOOT_DIR}/mykernel.bin
     COMMAND ${CMAKE_COMMAND} -E copy ${KOS_ROOT_DIR}/arch/x86/boot/grub-cmake.cfg ${ISO_GRUB_DIR}/grub.cfg
+    COMMAND ${CMAKE_COMMAND} -E copy "${KOS_ROOT_DIR}/vendor/lwip/COPYING" "${ISO_DIR}/LICENSE-lwIP.txt"
     COMMAND grub-mkrescue --output=${ISO_OUT} ${ISO_DIR}
-    DEPENDS kernel_bin ${KERNEL_BIN} ${KOS_ROOT_DIR}/arch/x86/boot/grub-cmake.cfg
+    DEPENDS kernel_bin ${KERNEL_BIN} ${KOS_ROOT_DIR}/arch/x86/boot/grub-cmake.cfg "${KOS_ROOT_DIR}/vendor/lwip/COPYING"
     VERBATIM
 )
 
@@ -1148,6 +1170,12 @@ if(KOS_E1000_RECOVERY_TEST)
         DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 endif()
 
+if(KOS_TCP_LWIP_TEST)
+    add_custom_target(tcp-lwip-test
+        COMMAND python3 "${KOS_ROOT_DIR}/../tools/tcp_lwip_test.py" "${ISO_OUT}" "${KOS_SEED}"
+        DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+endif()
+
 add_custom_target(ring3-net-test
     COMMAND python3 "${KOS_ROOT_DIR}/../tools/ring3_runuser_test.py" "${ISO_OUT}" "${KOS_SEED}" --net
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
@@ -1217,6 +1245,11 @@ add_custom_target(cpu-quota-test
 # The adaptive CPU service in QEMU: observing changes nothing (kernel/docs/cpu_adaptive.md)
 add_custom_target(cpu-adaptive-test
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/cpu_adaptive_test.py" "${ISO_OUT}" "${KOS_SEED}"
+    DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+
+# Its active mode: the rule in charge of the quota
+add_custom_target(cpu-adaptive-active-test
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/cpu_adaptive_active_test.py" "${ISO_OUT}" "${KOS_SEED}"
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 
 # CPU telemetry in QEMU: rest against a background load (kernel/docs/cpu_telemetry.md)

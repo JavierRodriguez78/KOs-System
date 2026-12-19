@@ -6,6 +6,7 @@
 #include <net/netstack.hpp>
 #include <kos/user_syscall.h>
 #include <net/nic.hpp>
+#include <net/tcp_ipv4.hpp>
 #include <arch/x86/hardware/cpu/smp.hpp>
 #include <drivers/net/e1000/e1000_poll.h>
 #include <console/logger.hpp>
@@ -78,6 +79,17 @@ struct Config {
     uint8_t mac[6];
 } g_cfg;
 bool g_ready = false;
+#ifdef KOS_TCP_LWIP
+// Lock order: IPv4 config -> ARP for table access, or TX for sends.
+// ARP table access releases its lock before sending. TCP input takes the queue lock
+// after releasing this lock; the TCP thread never holds the queue during lwIP.
+kos::arch::x86::smp::SpinLock tcp_link_lock{};
+struct TcpLinkGuard {
+    uint32_t flags = kos::arch::x86::smp::SpinLockIrqSave(tcp_link_lock);
+    ~TcpLinkGuard() { kos::arch::x86::smp::SpinUnlockIrqRestore(tcp_link_lock, flags); }
+};
+uint32_t tcp_generation = 0;
+#endif
 
 struct ArpEntry { uint32_t ip; uint8_t mac[6]; bool used; };
 ArpEntry g_arp[ARP_CACHE_SIZE];
@@ -335,6 +347,9 @@ void on_udp(const uint8_t* iph, const uint8_t* udp, uint32_t len) {
 void on_arp(const uint8_t* eth, const uint8_t* a, uint32_t len) {
     (void)eth;
     if (len < 28 || rd16(a) != 1 || rd16(a + 2) != ETH_TYPE_IPV4 || a[4] != 6 || a[5] != 4) return;
+#ifdef KOS_TCP_LWIP
+    TcpLinkGuard guard;
+#endif
     const uint16_t op = rd16(a + 6);
     const uint32_t sip = rd32(a + 14), tip = rd32(a + 24);
     if (sip != 0 && (sip & g_cfg.mask) == (g_cfg.ip & g_cfg.mask)) arp_store(sip, a + 8);
@@ -357,8 +372,16 @@ void on_frame(const uint8_t* frame, uint32_t len) {
     if (checksum(p, ihl) != 0) return;
     if ((rd16(p + 6) & 0x3FFF) != 0) return;            // fragments: not supported
     const uint32_t dst = rd32(p + 16);
-    if (dst != g_cfg.ip && dst != 0xFFFFFFFFu && g_cfg.ip != 0) return;
 
+#ifdef KOS_TCP_LWIP
+    if (p[9] == 6) {
+        const auto link = tcp_ipv4::ReadLink();
+        if (link.ip && dst == link.ip && ihl == IP_HDR && total >= IP_HDR + 20 && total <= ETH_MTU)
+            tcp_ipv4::Enqueue(link.generation, p, static_cast<uint16_t>(total));
+        return;
+    }
+#endif
+    if (dst != g_cfg.ip && dst != 0xFFFFFFFFu && g_cfg.ip != 0) return;
     if (p[9] == PROTO_ICMP) on_icmp(frame + 6, p, p + ihl, total - ihl);
     else if (p[9] == PROTO_UDP) on_udp(p, p + ihl, total - ihl);
 }
@@ -440,12 +463,54 @@ bool str_ieq(const char* a, const char* b) {
 
 } // namespace
 
+#ifdef KOS_TCP_LWIP
+static tcp_ipv4::Link tcp_read_link() {
+    TcpLinkGuard guard;
+    tcp_ipv4::Link link{g_cfg.ip, g_cfg.mask, g_cfg.gw, tcp_generation, {}};
+    copy(link.mac, g_cfg.mac, 6);
+    return link;
+}
+
+static tcp_ipv4::SendResult tcp_transmit(const tcp_ipv4::Link& link, uint32_t destination,
+                                         const uint8_t* ip, uint16_t len, bool request_arp) {
+    using R = tcp_ipv4::SendResult;
+    TcpLinkGuard guard;
+    if (link.generation != tcp_generation || !g_cfg.ip || (destination >> 24) == 127 ||
+        !destination || destination == 0xFFFFFFFFu || (destination >> 28) >= 14 ||
+        len < IP_HDR + 20 || len > ETH_MTU || ip[0] != 0x45 || ip[9] != 6 ||
+        rd16(ip + 2) != len || rd32(ip + 12) != g_cfg.ip || rd32(ip + 16) != destination)
+        return R::NoRoute;
+    const auto host = ~g_cfg.mask;
+    if (host > 1 && (destination & g_cfg.mask) == (g_cfg.ip & g_cfg.mask) &&
+        (destination & host) == host) return R::NoRoute;
+    const auto hop = next_hop(destination);
+    if (!hop) return R::NoRoute;
+    uint8_t mac[6];
+    if (!arp_lookup(hop, mac)) {
+        if (request_arp) arp_send(1, BROADCAST, ZERO_MAC, hop);
+        return R::Retry; // lwIP owns the pending segment and its retry timer
+    }
+    uint8_t frame[ETH_HDR + ETH_MTU];
+    auto* out = frame + ETH_HDR;
+    copy(out, ip, len);
+    wr16(out + 10, 0);
+    wr16(out + 10, checksum(out, IP_HDR));
+    return send_frame(mac, ETH_TYPE_IPV4, frame, len) ? R::Sent : R::Retry;
+}
+#endif
+
 // ---------------------------------------------------------------- public API
 
 void Init(uint32_t ip, uint32_t mask, uint32_t gateway, uint32_t dns) {
     if (g_tsc_per_us == 0) calibrate_clock();
     {
+#ifdef KOS_TCP_LWIP
+        TcpLinkGuard g;
+        ++tcp_generation;
+        InvalidateNeighbors();
+#else
         IrqGuard g;
+#endif
         g_cfg.ip = ip; g_cfg.mask = mask; g_cfg.gw = gateway; g_cfg.dns = dns;
         if (!kos_nic_get_mac(g_cfg.mac)) copy(g_cfg.mac, ZERO_MAC, 6);
         g_ip_id = (uint16_t)(rdtsc() & 0xFFFF);
@@ -465,8 +530,15 @@ void Init(uint32_t ip, uint32_t mask, uint32_t gateway, uint32_t dns) {
 }
 
 bool ChangeLinkMac(const uint8_t mac[6], bool unconfigure_ip) {
+#ifdef KOS_TCP_LWIP
+    TcpLinkGuard g;
+#else
     IrqGuard g;
+#endif
     if (g_dhcp.active || !kos_nic_apply_mac(mac)) return false;
+#ifdef KOS_TCP_LWIP
+    ++tcp_generation;
+#endif
     copy(g_cfg.mac, mac, 6);
     InvalidateNeighbors();
     if (unconfigure_ip) g_cfg.ip = g_cfg.mask = g_cfg.gw = g_cfg.dns = 0;
@@ -1004,3 +1076,14 @@ bool Dhcp(DhcpLease* out, uint32_t timeout_ms) {
 } // namespace stack
 } // namespace net
 } // namespace kos
+
+
+#ifdef KOS_TCP_LWIP
+namespace kos::net::tcp_ipv4 {
+Link ReadLink() { return stack::tcp_read_link(); }
+SendResult Transmit(const Link& link, uint32_t destination, const uint8_t* ip,
+                    uint16_t len, bool request_arp) {
+    return stack::tcp_transmit(link, destination, ip, len, request_arp);
+}
+}
+#endif
