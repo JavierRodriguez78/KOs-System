@@ -47,7 +47,8 @@ namespace kos {
             Normal = 0,
             Dialog,
             Utility,
-            Dock
+            Dock,
+            Desktop     // part of the desktop (clock, meters): always behind the windows
         };
 
         // UI event system for interaction notifications
@@ -96,6 +97,9 @@ namespace kos {
         void ResetWorkArea();
         // Query current work area.
         bool GetWorkArea(kos::gfx::Rect& outArea);
+        // Where a new window of this height goes: the work area below the
+        // desktop widgets, or all of it when the window does not fit there.
+        kos::gfx::Rect GetPlacementArea(uint32_t height);
         // Create a window and return its id
     // x/y can be kAutoCoord to let the framework choose placement.
     uint32_t CreateWindow(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t bg, const char* title,
@@ -121,8 +125,10 @@ namespace kos {
     // Detailed hit test reporting region (client, title, buttons, resize edges)
     bool HitTestDetailed(int x, int y, uint32_t& outWindowId, HitRegion& region);
 
-        // Bring a window to front (top of z-order)
+        // Bring a window, and then its dialogs, in front of the others
         bool BringToFront(uint32_t windowId);
+        // True when no other window, except its own dialogs, is in front of it
+        bool IsFrontWindow(uint32_t windowId);
 
         // Set window position
         bool SetWindowPos(uint32_t windowId, uint32_t nx, uint32_t ny);

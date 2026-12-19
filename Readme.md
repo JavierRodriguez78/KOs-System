@@ -105,11 +105,11 @@ See [the Ring 3 design](kernel/docs/ring3.md),
 
 ### Desktop
 - Compositor with a 1280×800 default mode, double buffering and redraws only when something changes.
-- Login screen, movable windows, a taskbar and an application launcher fed by `.desktop` files (mouse or keyboard).
+- Login screen, movable windows, a taskbar (a click brings the window to the front, a second one minimizes it) and an application launcher fed by `.desktop` files (mouse or keyboard).
 - **Right-click context menus** on the desktop (Terminal, Files, IDE, Applications), in the file browser, in the IDE and in programs' own windows.
 - Built-in apps: **IDE** for C programs and projects, **process monitor** (per-CPU meters, sortable thread list, end/stop/resume/priority), hardware dashboard (CPU, graphics with every display adapter and the GPU's 3D state, memory, storage, network, **audio**, PCI and controllers), file browser and clock.
 - **File browser** with long names, open/edit in the IDE, copy and paste, rename, new folder and delete with a confirmation dialog ([file browser](kernel/docs/desktop_apps.md#file-browser)).
-- Desktop widgets: CPU/memory load with history graphs (plus GPU use and VRAM when there is 3D), and network status (interface, link, DHCP/static, IP/prefix, gateway, MAC and DNS).
+- Desktop widgets, a row of equal tiles along the top that always stays behind the windows: network status (interface, link, DHCP/static, IP/prefix, gateway, MAC and DNS), CPU/memory load with history graphs (plus GPU use and VRAM when there is 3D), and the clock.
 - Graphical terminal with scrollback (PageUp/PageDown).
 
 ### Graphics for programs
