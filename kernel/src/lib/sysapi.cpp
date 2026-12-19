@@ -1240,6 +1240,19 @@ int32_t kos::sys::RunIsolatedCommand(int32_t argc, const int8_t* const* argv,
         return run_isolated_program(true, false, argc, argv, out, capacity, code);
     if (kos::lib::String::strcmp(argv[0], "run-kcc-user") == 0)
         return run_isolated_program(false, false, argc, argv, out, capacity, code, false, foreground);
+    if (!kos::kernel::LegacyExecutionEnabled() && kos::lib::String::strcmp(argv[0], "sshd") == 0) {
+        // Compatibility diagnostic, not an applet: no process or socket.
+        constexpr char message[] = "sshd: SSH server not implemented in KOs; no port opened.\n";
+        if (code) *code = 1;
+        if (out && capacity) {
+            uint32_t i = 0;
+            while (i + 1 < capacity && message[i]) { out[i] = message[i]; ++i; }
+            out[i] = 0;
+        } else {
+            for (const char* p = message; *p; ++p) TTY::PutChar(*p);
+        }
+        return 0;
+    }
     if (!kos::kernel::LegacyExecutionEnabled() && kos::lib::String::strcmp(argv[0], "smpbench") == 0)
         return run_isolated_smpbench(argc, argv, out, capacity, code);
     if (!kos::kernel::LegacyExecutionEnabled())
