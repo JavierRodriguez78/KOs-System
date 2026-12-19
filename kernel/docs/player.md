@@ -5,11 +5,15 @@ files with the mouse or the keyboard. Open it from the application menu
 (**A** → **Music Player**), or from a terminal:
 
 ```
-player              list the sounds in /usr/share/sounds, /home/music and /home
+player              list WAV/Ogg files in authorized folders
 player FILE...      list these files first and play the first one
 ```
 
-It lists every `.wav` and `.ogg` file in those folders, with its size.
+In protected mode the menu uses the bundled Ring 3 player, without opening
+a terminal or running `/bin/player.elf`. It lists up to 64 tracks in
+`/usr/share/sounds`, `/home/examples`, your private home and its
+`music` subdirectory. File arguments use the same permission checks;
+disallowed paths report an error rather than falling back to legacy code.
 
 | Part | What it does |
 |---|---|
@@ -60,11 +64,10 @@ It has one thread and one loop:
 1. **Events:** it takes the window's events. While playing it does not wait
    for them; when idle it waits up to 100 ms.
 2. **Sound:** it decodes and writes to the audio stream what fits without
-   waiting (`kos_audio_write` with timeout 0). The stream holds 250 ms.
+   waiting (`kos_audio_write` with timeout 0). The protected stream holds at most 8,192 frames.
 3. **Screen:** it redraws when something changed, and four times a second
    while playing, for the progress bar.
-4. **Wait:** it waits up to 20 ms for room in the stream
-   (`kos_audio_wait`).
+4. **Wait:** the protected loop yields between writes so it can process window events.
 
 At the end of a file it drains the stream (`kos_audio_drain` with timeout
 0, called again each loop) and starts the next song once the drain is done.
@@ -79,9 +82,12 @@ ring (1 s). On pause:
 - the player reads how many frames are written but not heard yet
   (`delay_frames`: the queue and what the service already gave the
   hardware);
-- it stops the stream with `kos_audio_stop`, which is silent at once.
+- in Ring 3 it closes the stream, discarding pending audio; the legacy
+  player uses its original stop operation.
 
-On resume it writes those frames again from the history, then goes on.
+On resume it reopens the stream and feeds those frames back from the
+history before continuing. Volume and mute in Ring 3 affect only samples
+queued by this player; they do not change the device mixer.
 The position shown is always the frames written minus that delay.
 
 **Volume** is the stream's (`kos_audio_set_volume`). 100% is unity gain, so

@@ -396,8 +396,10 @@ from your private home, `/home/examples` or the read-only
 `playwav -i` and `playogg -i/-t` also work without a sound card; the
 protected Ogg test reports elapsed time, not process CPU time.
 `audiodemo` plays a default tone (or `audiodemo play HZ MS`). Its old
-hardware and mixer diagnostics remain legacy-only, as do `hdatone`,
-`hdainfo` and the Music Player launcher.
+hardware and mixer diagnostics remain legacy-only, as do `hdatone` and
+`hdainfo`. The Music Player opens from **A → Music Player** in protected
+mode, or with `player [FILE...]` in a graphical terminal. It uses isolated
+windows and audio streams and lists only authorized media directories.
 
 Further reading: [programs and their memory](kernel/docs/processes.md), [multiprocessor support](kernel/docs/smp.md), [desktop apps](kernel/docs/desktop_apps.md), [kcc and the IDE](kernel/docs/kcc.md), [graphics API](kernel/docs/gfx_api.md), [3D renderer](kernel/docs/gfx3d.md), [Ceniza](kernel/docs/ceniza.md), [virtio-gpu](kernel/docs/virtio_gpu.md), [audio API](kernel/docs/audio_api.md), [HD Audio driver](kernel/docs/audio_hda.md), [WAV player](kernel/docs/playwav.md), [Ogg Vorbis player](kernel/docs/playogg.md), [Music Player](kernel/docs/player.md), [VFAT long names](kernel/docs/vfat.md), [Ring 3 contract](kernel/docs/ring3.md), [networking](kernel/docs/networking.md), [user management](kernel/docs/user_management.md), [boot stages](kernel/docs/boot_stages.md), [CPU telemetry](kernel/docs/cpu_telemetry.md), [the CPU model](kernel/docs/cpu_model.md) and [the background CPU quota](kernel/docs/cpu_quota.md).
 

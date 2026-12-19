@@ -44,9 +44,11 @@ Music Player (`player.desktop`) uses `Terminal=false`.
 | `builtin:ide` | the IDE (see kcc.md) |
 | `builtin:processes` | System Process Monitor |
 | `builtin:hardware` | System Hardware Info |
+| `builtin:player` | Launch Music Player as an isolated app, without a new terminal |
 
-A window that is already open is brought to the front; one that was closed
-is opened again.
+Existing protected installations with `Exec=/bin/player.elf` are mapped
+by exact name to the isolated player. They do not execute the old binary.
+The explicit legacy boot option still supports the old player.
 
 ## System Process Monitor
 

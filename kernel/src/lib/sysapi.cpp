@@ -783,6 +783,7 @@ extern "C" const uint8_t kos_cube3d_user_begin[], kos_cube3d_user_end[];
 extern "C" const uint8_t kos_audiodemo_user_begin[], kos_audiodemo_user_end[];
 extern "C" const uint8_t kos_playwav_user_begin[], kos_playwav_user_end[];
 extern "C" const uint8_t kos_playogg_user_begin[], kos_playogg_user_end[];
+extern "C" const uint8_t kos_player_user_begin[], kos_player_user_end[];
 
 struct BundledMediaApp { const char* name; const uint8_t* begin; const uint8_t* end; bool keyboard; };
 static const BundledMediaApp* bundled_media_app(const char* command) {
@@ -793,6 +794,7 @@ static const BundledMediaApp* bundled_media_app(const char* command) {
         {"audiodemo", kos_audiodemo_user_begin, kos_audiodemo_user_end, true},
         {"playwav", kos_playwav_user_begin, kos_playwav_user_end, true},
         {"playogg", kos_playogg_user_begin, kos_playogg_user_end, true},
+        {"player", kos_player_user_begin, kos_player_user_end, false},
     };
     for (const auto& demo : demos)
         if (!kos::lib::String::strcmp(command, demo.name)) return &demo;

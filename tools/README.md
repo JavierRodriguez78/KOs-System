@@ -16,6 +16,7 @@ also uses the system's libvorbisenc, through ctypes).
 | `draw_faro_atlas.py` | Paints the original BMP atlas of the Faro de Bruma game (`disk/home/examples/faro-art.bmp`) |
 | `ring3_faro_test.py` | Protected IDE F5/F9, project-specific atlas, menus, keyboard, reset and exit in QEMU (`ring3-faro-test`; configure with `-DKOS_RING3_KCC_TEST=ON`) |
 | `ring3_audio_apps_test.py` | Protected audio commands, captured HDA tone/WAV/Ogg, cancellation and no-device failures (`ring3-audio-apps-test`; needs QEMU, mtools and libvorbisenc) |
+| `ring3_player_test.py` | Launch Music Player from the Applications menu in QEMU; verify WAV/Ogg capture, stop/close, denied paths and no HDA (`ring3-player-test`) |
 | `gen_worldmap.py` | Generates `kernel/src/ui/world_map_data.cpp` from Natural Earth data (public domain) |
 | `analyze_unused.py` | Finds C++ symbols that may be unused (below) |
 

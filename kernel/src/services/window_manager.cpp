@@ -14,6 +14,7 @@
 #include <graphics/terminal.hpp>
 #include <graphics/font8x8_basic.hpp>
 #include <services/service_manager.hpp>
+#include <services/user_service.hpp>
 #include <console/tty.hpp>
 #include <drivers/mouse/mouse_stats.hpp>
 #include <drivers/mouse/mouse_driver.hpp>
@@ -278,10 +279,39 @@ static bool StartsWith(const char* s, const char* prefix) {
     return true;
 }
 
+static bool s_player_running;
+static uint32_t s_player_uid;
+static void LaunchProtectedPlayer() {
+    const auto* users = kos::services::GetUserService();
+    const auto* user = users ? users->CurrentUser() : nullptr;
+    if (user && user->uid == __atomic_load_n(&s_player_uid, __ATOMIC_ACQUIRE)) {
+        const int8_t* const argv[] = {"player"};
+        int8_t out[128] = {};
+        kos::sys::RunIsolatedCommand(1, argv, out, sizeof(out), nullptr);
+    }
+    __atomic_store_n(&s_player_running, false, __ATOMIC_RELEASE);
+}
+
 static bool LaunchDesktopApp(const DesktopAppEntry& app) {
+    // Exact trusted launcher aliases only. Old FAT32 disks need not replace
+    // their desktop entry, and the protected desktop never loads its ELF.
+    const bool player = StrEq(app.exec, "builtin:player") || StrEq(app.exec, "/bin/player.elf");
+    if (player && !kos::kernel::LegacyExecutionEnabled()) {
+        const auto* users = kos::services::GetUserService();
+        const auto* user = users ? users->CurrentUser() : nullptr;
+        if (!user) return false;
+        if (__atomic_exchange_n(&s_player_running, true, __ATOMIC_ACQ_REL)) return true;
+        __atomic_store_n(&s_player_uid, user->uid, __ATOMIC_RELEASE);
+        if (kos::process::ThreadManagerAPI::CreateSystemThread(
+                reinterpret_cast<void*>(LaunchProtectedPlayer), kos::process::THREAD_SYSTEM_SERVICE,
+                32 * 1024, kos::process::PRIORITY_NORMAL, "desktop-player")) return true;
+        __atomic_store_n(&s_player_running, false, __ATOMIC_RELEASE);
+        return false;
+    }
+    const char* exec = player ? "/bin/player.elf" : app.exec;
     // Desktop tools built into the kernel ("builtin:NAME")
-    if (StartsWith(app.exec, "builtin:")) {
-        const char* name = app.exec + 8;
+    if (StartsWith(exec, "builtin:")) {
+        const char* name = exec + 8;
         if (StrEq(name, "ide")) {
             kos::ui::ide::Open();
         } else if (StrEq(name, "terminal")) {
@@ -296,7 +326,7 @@ static bool LaunchDesktopApp(const DesktopAppEntry& app) {
                               RegisterHardwareInfoComponent);
         } else {
             kos::lib::serial_write("[WM] unknown builtin app: ");
-            kos::lib::serial_write(app.exec);
+            kos::lib::serial_write(exec);
             kos::lib::serial_write("\n");
             return false;
         }
@@ -308,18 +338,18 @@ static bool LaunchDesktopApp(const DesktopAppEntry& app) {
     const bool protected_mode = !kos::kernel::LegacyExecutionEnabled();
     const char* applet = nullptr;
     if (protected_mode) {
-        if (StrEq(app.exec, "/bin/date.elf")) applet = "date";
-        if (StrEq(app.exec, "/bin/hardware_info_app.elf")) applet = "hardware_info_app";
-        if (StrEq(app.exec, "/bin/top.elf")) applet = "top";
-        if (StrEq(app.exec, "/bin/process_monitor_app.elf")) applet = "process_monitor_app";
+        if (StrEq(exec, "/bin/date.elf")) applet = "date";
+        if (StrEq(exec, "/bin/hardware_info_app.elf")) applet = "hardware_info_app";
+        if (StrEq(exec, "/bin/top.elf")) applet = "top";
+        if (StrEq(exec, "/bin/process_monitor_app.elf")) applet = "process_monitor_app";
     }
-    const char* launch = applet ? applet : app.exec;
+    const char* launch = applet ? applet : exec;
     // Other protected launchers need an isolated file path. Do not pass
     // arbitrary .desktop text to shell built-ins.
     if (protected_mode && !applet) {
         int8_t words[kos::lib::command_line::Capacity];
         const int8_t* argv[kos::lib::command_line::MaxArgs];
-        if (kos::lib::command_line::Parse(app.exec, words, argv) <= 0 ||
+        if (kos::lib::command_line::Parse(exec, words, argv) <= 0 ||
             argv[0][0] != '/' || !kos::sys::IsIsolatedProgramName(argv[0])) {
             kos::lib::serial_write("[WM] protected mode: external launcher refused\n");
             return false;
@@ -332,7 +362,7 @@ static bool LaunchDesktopApp(const DesktopAppEntry& app) {
         kos::console::ThreadedShell* sh = win ? kos::console::ThreadedShellAPI::ShellForWindow(win) : nullptr;
         if (!sh || !sh->QueueCommand(launch)) {
             kos::lib::serial_write("[WM] app launch failed: ");
-            kos::lib::serial_write(app.exec);
+            kos::lib::serial_write(exec);
             kos::lib::serial_write("\n");
             return false;
         }
@@ -341,7 +371,7 @@ static bool LaunchDesktopApp(const DesktopAppEntry& app) {
 
     uint32_t pid = 0;
     uint32_t tid = kos::process::ThreadManagerAPI::SpawnProcess(
-        app.exec,
+        exec,
         app.name,
         &pid,
         8192,
@@ -350,7 +380,7 @@ static bool LaunchDesktopApp(const DesktopAppEntry& app) {
 
     if (!tid) {
         kos::lib::serial_write("[WM] app launch failed: ");
-        kos::lib::serial_write(app.exec);
+        kos::lib::serial_write(exec);
         kos::lib::serial_write("\n");
         return false;
     }
@@ -358,7 +388,7 @@ static bool LaunchDesktopApp(const DesktopAppEntry& app) {
     kos::lib::serial_write("[WM] app launched: ");
     kos::lib::serial_write(app.name);
     kos::lib::serial_write(" -> ");
-    kos::lib::serial_write(app.exec);
+    kos::lib::serial_write(exec);
     kos::lib::serial_write("\n");
     return true;
 }
