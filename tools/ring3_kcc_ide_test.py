@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Verify the text and optional graphical IDE with a disposable disk."""
+import os
 import pathlib
 import tempfile
 import sys
@@ -17,7 +18,7 @@ if __name__ == "__main__":
             run(iso, seed, pathlib.Path(directory), 4, isolated=True)
         print("Ring 3 graphical KCC IDE: PASS (project tree, F5, F8, F9 and exit code)")
         raise SystemExit(0)
-    for cpus in (1, 4):
+    for cpus in ([int(os.environ["KOS_QEMU_CPUS"])] if "KOS_QEMU_CPUS" in os.environ else (1, 4)):
         with tempfile.TemporaryDirectory(prefix="kos-kcc-ide-") as directory:
             run_isolated(iso, seed, pathlib.Path(directory), cpus)
     print("Ring 3 KCC IDE: PASS (F5, F9, argv, exit code, diagnostics and artifact type)")

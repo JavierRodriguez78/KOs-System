@@ -170,6 +170,18 @@ int32_t Run(Io& io) {
 }
 }
 
+bool ResolveUserFilePath(const char* raw, const char* cwd, uint32_t uid,
+                         bool write, char* out, uint32_t outSize) {
+    char canonical[KOS_SC_PATH_CAPACITY];
+    if (!raw || !*raw || !cwd || !out || !outSize || !Normalize(raw, cwd, canonical) ||
+        !Allowed(canonical, uid, write ? KOS_SC_OPEN_APPEND : KOS_SC_OPEN_READ)) return false;
+    uint32_t n = 0;
+    while (canonical[n]) ++n;
+    if (n >= outSize) return false;
+    for (uint32_t i = 0; i <= n; ++i) out[i] = canonical[i];
+    return true;
+}
+
 bool UserBuildPathAllowed(const char* path, uint32_t uid) {
     char canonical[KOS_SC_PATH_CAPACITY];
     if (!path || path[0] != '/' || !Normalize(path, "/", canonical) ||

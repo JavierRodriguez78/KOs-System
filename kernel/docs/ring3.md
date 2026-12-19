@@ -484,8 +484,8 @@ política incluso si se llega desde una llamada indirecta.
   .uelf en la carpeta privada del usuario. F5 y F9 usan el compilador
   aislado y su lanzador. Los proyectos legados se pueden abrir para
   editar, pero no compilar/ejecutar como Ring 0 en modo protegido. El
-  IDE de texto sigue siendo un binario legado; para el flujo protegido
-  usa el IDE gráfico o los comandos kcc-user y run-kcc-user.
+  IDE de texto se abre con `ide` desde la consola VGA protegida; también
+  usa `kcc-user` y conserva la restricción de guardar en el espacio privado.
 - **Explorador y lanzadores de escritorio:** .uelf abre un terminal que
   valida la imagen (el sufijo por sí solo no da permiso). El explorador
   no ejecuta .elf. En modo protegido, los lanzadores de aplicaciones
@@ -501,7 +501,7 @@ política incluso si se llega desde una llamada indirecta.
 Sigue siendo un piloto i386. Faro de Bruma ya usa el proyecto
 `/home/examples/faro.kcc` con salida `faro.uelf`. Desde el IDE
 gráfico protegido, F5 construye el juego y F9 lo ejecuta con el atlas de
-su proyecto. Cualquier copia antigua `faro.elf`, el IDE de texto y los
+su proyecto. Cualquier copia antigua `faro.elf` o `ide.elf` y los
 demás binarios no migrados requieren arranque legado explícito. Ese modo
 no aísla los binarios y la configuración de GRUB queda bajo control
 del operador.

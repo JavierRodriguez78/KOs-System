@@ -326,6 +326,10 @@ Any command that is not built in runs `/bin/<command>.elf` from the data disk. T
 
 ### Writing C programs inside KOs
 
+In the protected text console, open `ide` and use **F4** to create a project
+inside your own home, **F5** to build it and **F9** to run its `.uelf`.
+The examples below using plain `kcc` and `.elf` apply to LEGACY mode.
+
 ```text
 root@kos:/# cd home
 root@kos:/home# kcc hola.c          # writes hola.elf next to the source

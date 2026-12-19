@@ -55,6 +55,16 @@ after `{`, one less when typing `}`) and turns tabs into spaces.
 
 ### Projects in the text IDE
 
+In the protected VGA console, use `ide` or `ide path/to/project.kcc` (quote
+paths that contain spaces). The editor is a trusted built-in frontend, like
+the graphical editor: it never loads `/bin/ide.elf` in protected mode.
+F4 creates a `target=ring3` project under your private home; F5 and F9 launch
+`kcc-user` and the resulting `.uelf` as separate Ring 3 processes. F8 opens
+the source location of the diagnostic. The editor can read files in your
+own folder and `/home/examples`, but can only write in your private
+folder, even as root. The legacy editor is still available in LEGACY mode.
+
+
 `ide` also opens a project manifest (see
 [the format below](#opening-a-kcc-project-in-the-desktop-ide)):
 `ide "/home/my project/project.kcc"`, or F3 on a `.kcc` file. F5 compiles the
