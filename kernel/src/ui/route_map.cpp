@@ -394,12 +394,10 @@ void Service() {
         const auto& fb = kos::gfx::GetInfo();
         uint32_t w = 740, h = 520;
         if (w > fb.width - 16) w = fb.width - 16;
-        kos::gfx::Rect area;
-        uint32_t ax = 0, ay = 0, aw = fb.width, ah = fb.height;
-        if (kos::ui::GetWorkArea(area)) { ax = area.x; ay = area.y; aw = area.w; ah = area.h; }
-        if (h > ah) h = ah;
-        const uint32_t x = ax + (aw > w + 8 ? aw - w - 8 : 0);
-        const uint32_t y = ay + (ah > h + 4 ? ah - h - 4 : 0);
+        const kos::gfx::Rect area = kos::ui::GetPlacementArea(h);
+        if (h > area.h) h = area.h;
+        const uint32_t x = area.x + (area.w > w + 8 ? area.w - w - 8 : 0);
+        const uint32_t y = area.y + (area.h > h + 4 ? area.h - h - 4 : 0);
         g_window = kos::ui::CreateWindowEx(x, y, w, h, theme::kSurface, "Route map",
                                            WindowRole::Normal,
                                            WF_Resizable | WF_Minimizable | WF_Maximizable | WF_Closable);

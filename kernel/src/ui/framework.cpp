@@ -75,38 +75,42 @@ static void releaseTitle(uint32_t windowId) {
 }
 
 static uint8_t zRoleRank(WindowRole role) {
-    // Higher rank = more on-top preference.
+    // Higher rank = more on-top preference. Windows of every kind share one
+    // layer, so the one the user picks is really in front.
     switch (role) {
-        case WindowRole::Dock: return 3;
-        case WindowRole::Dialog: return 2;
-        case WindowRole::Utility: return 1;
-        case WindowRole::Normal:
-        default: return 0;
+        case WindowRole::Dock: return 2;
+        case WindowRole::Desktop: return 0;
+        default: return 1;
     }
 }
 
-static void moveWindowToLayerTop(uint32_t idx) {
-    int cur = -1;
+static int zPositionOf(uint32_t idx) {
     for (uint32_t i = 0; i < g_count; ++i) {
-        if (g_zorder[i] == idx) { cur = (int)i; break; }
+        if (g_zorder[i] == idx) return (int)i;
     }
+    return -1;
+}
+
+// Above every window of its rank or a lower one, below the higher ranks.
+static void moveWindowToLayerTop(uint32_t idx) {
+    const int cur = zPositionOf(idx);
     if (cur < 0) return;
+    const uint8_t rank = zRoleRank(g_windows[idx].role);
+    for (uint32_t i = (uint32_t)cur; i + 1 < g_count; ++i) g_zorder[i] = g_zorder[i + 1];
+    uint32_t target = g_count - 1;
+    while (target > 0 && zRoleRank(g_windows[g_zorder[target - 1]].role) > rank) --target;
+    for (uint32_t i = g_count - 1; i > target; --i) g_zorder[i] = g_zorder[i - 1];
+    g_zorder[target] = idx;
+}
 
-    uint8_t rank = zRoleRank(g_windows[idx].role);
-    int target = cur;
-    // Move forward while next window has rank <= this rank.
-    // This keeps higher-ranked windows always above lower-ranked ones.
-    while ((uint32_t)(target + 1) < g_count) {
-        uint32_t nextIdx = g_zorder[target + 1];
-        uint8_t nextRank = zRoleRank(g_windows[nextIdx].role);
-        if (nextRank > rank) break;
-        ++target;
+static bool isDescendantOf(const UIWindow& w, uint32_t ancestorId) {
+    uint32_t parent = w.parentId;
+    for (uint32_t depth = 0; parent != 0 && depth < 16; ++depth) {
+        if (parent == ancestorId) return true;
+        const int idx = findIndexById(parent);
+        parent = idx < 0 ? 0 : g_windows[idx].parentId;
     }
-
-    if (target == cur) return;
-    uint32_t v = g_zorder[cur];
-    for (int i = cur; i < target; ++i) g_zorder[i] = g_zorder[i + 1];
-    g_zorder[target] = v;
+    return false;
 }
 
 static Rect effectiveWorkArea() {
@@ -115,6 +119,21 @@ static Rect effectiveWorkArea() {
     Rect r;
     r.x = 0; r.y = 0; r.w = fb.width; r.h = fb.height;
     return r;
+}
+
+Rect GetPlacementArea(uint32_t height) {
+    Rect a = effectiveWorkArea();
+    uint32_t top = a.y;
+    for (uint32_t i = 0; i < g_count; ++i) {
+        if (g_windows[i].role != WindowRole::Desktop) continue;
+        const uint32_t bottom = g_windows[i].desc.y + g_windows[i].desc.h + 8u;
+        if (bottom > top) top = bottom;
+    }
+    if (top + height <= a.y + a.h) {
+        a.h -= top - a.y;
+        a.y = top;
+    }
+    return a;
 }
 
 static void clampWindowToArea(WindowDesc& d, uint32_t flags = 0) {
@@ -165,7 +184,7 @@ static uint64_t totalOverlapAreaForCandidate(const WindowDesc& cand) {
 static uint32_t absDiffU32(uint32_t a, uint32_t b) { return (a > b) ? (a - b) : (b - a); }
 
 static void placeWindowMinOverlap(WindowDesc& d, uint32_t prefX, uint32_t prefY) {
-    Rect a = effectiveWorkArea();
+    Rect a = GetPlacementArea(d.h);
     if (a.w == 0 || a.h == 0) return;
     if (d.w > a.w || d.h > a.h) return;
 
@@ -224,7 +243,7 @@ static void placeWindowMinOverlap(WindowDesc& d, uint32_t prefX, uint32_t prefY)
 }
 
 static void autoPlaceWindow(WindowDesc& d, WindowRole role, uint32_t parentId) {
-    Rect a = effectiveWorkArea();
+    Rect a = GetPlacementArea(d.h);
     if (a.w == 0 || a.h == 0) return;
 
     if (role == WindowRole::Dialog) {
@@ -350,7 +369,7 @@ uint32_t CreateWindowEx(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t
     win.component = nullptr;
     // Put at top of z-order
     g_zorder[g_count - 1] = (g_count - 1);
-    // Respect role-based layering (dock/dialog/utility above normal windows).
+    // Respect role-based layering (desktop widgets behind, docks in front).
     moveWindowToLayerTop((uint32_t)(g_count - 1));
     return win.id;
 }
@@ -502,7 +521,7 @@ bool HitTestDetailed(int x, int y, uint32_t& outWindowId, HitRegion& region) {
 
 // The focused window went away (closed or minimized): the keyboard goes to
 // the topmost window still on screen that takes it, as on other desktops,
-// instead of to no window. Desktop widgets (Utility, Dock) never take it.
+// instead of to no window. Utility, Dock and Desktop windows never take it.
 static void focusTopmostAfterLoss() {
     g_focused_window = 0;
     for (uint32_t k = g_count; k-- > 0;) {
@@ -519,8 +538,15 @@ static void focusTopmostAfterLoss() {
 
 bool BringToFront(uint32_t windowId) {
     int idx = findIndexById(windowId); if (idx < 0) return false;
-    // Move to top but constrained by role layer policy.
+    // Move to top but constrained by role layer policy; its dialogs follow
+    // in their current order, so they stay in front of it.
     moveWindowToLayerTop((uint32_t)idx);
+    uint32_t order[16];
+    const uint32_t count = g_count;
+    for (uint32_t k = 0; k < count; ++k) order[k] = g_zorder[k];
+    for (uint32_t k = 0; k < count; ++k) {
+        if (isDescendantOf(g_windows[order[k]], windowId)) moveWindowToLayerTop(order[k]);
+    }
     // Focus stealing prevention: programmatic raises do not steal focus unless
     // this raise comes from direct user interaction.
     if (g_user_focus_interaction || g_focused_window == 0 || g_focused_window == windowId) {
@@ -528,6 +554,17 @@ bool BringToFront(uint32_t windowId) {
         g_windows[idx].needs_redraw = true;
         if (g_windows[idx].component) g_windows[idx].component->OnFocusChanged(true);
         pushEvent(UIEventType::WindowFocused, windowId);
+    }
+    return true;
+}
+
+bool IsFrontWindow(uint32_t windowId) {
+    const int idx = findIndexById(windowId); if (idx < 0) return false;
+    const uint8_t rank = zRoleRank(g_windows[idx].role);
+    for (uint32_t k = (uint32_t)zPositionOf((uint32_t)idx) + 1; k < g_count; ++k) {
+        const UIWindow& w = g_windows[g_zorder[k]];
+        if (w.state == WindowState::Minimized || zRoleRank(w.role) > rank) continue;
+        if (!isDescendantOf(w, windowId)) return false;
     }
     return true;
 }
@@ -898,6 +935,8 @@ static bool TryBeginInteraction(int mx, int my) {
     uint32_t wid;
     HitRegion hr;
     if (!HitTestDetailed(mx, my, wid, hr)) return false;
+    // Part of the desktop: a click there leaves the active window alone.
+    if (GetWindowRole(wid) == WindowRole::Desktop) return false;
 
     g_user_focus_interaction = true;
     BringToFront(wid);
