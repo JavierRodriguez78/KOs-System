@@ -38,8 +38,9 @@ static inline int kos_trace_parse(int argc, const char* const* argv, kos_trace_o
     out->host = 0;
     out->hops = KOS_USER_TRACE_MAX;
     out->transport = 0;
-    out->geo = 0;
+    out->geo = 1;
     uint8_t hop_option = 0;
+    uint8_t geo_option = 0;
     for (int i = 1; i < argc; ++i) {
         const char* arg = argv[i];
         if (kos_trace_option_is(arg, "-m")) {
@@ -56,9 +57,10 @@ static inline int kos_trace_parse(int argc, const char* const* argv, kos_trace_o
         } else if (kos_trace_option_is(arg, "-I") || kos_trace_option_is(arg, "-U")) {
             if (out->transport) return 0;
             out->transport = arg[1] == 'I' ? 1 : 2;
-        } else if (kos_trace_option_is(arg, "--geo")) {
-            if (out->geo) return 0;
-            out->geo = 1;
+        } else if (kos_trace_option_is(arg, "--geo") || kos_trace_option_is(arg, "--no-geo")) {
+            if (geo_option) return 0;
+            geo_option = 1;
+            out->geo = kos_trace_option_is(arg, "--geo");
         } else {
             if (!*arg || *arg == '-' || i != argc - 1) return 0;
             out->host = arg;

@@ -569,6 +569,16 @@ bool IsFrontWindow(uint32_t windowId) {
     return true;
 }
 
+bool IsWindowOverlapped(uint32_t windowId) {
+    const int idx = findIndexById(windowId); if (idx < 0) return false;
+    const WindowDesc& d = g_windows[idx].desc;
+    for (uint32_t k = (uint32_t)zPositionOf((uint32_t)idx) + 1; k < g_count; ++k) {
+        const UIWindow& w = g_windows[g_zorder[k]];
+        if (w.state != WindowState::Minimized && rectOverlapArea(w.desc, d) != 0) return true;
+    }
+    return false;
+}
+
 bool SetWindowPos(uint32_t windowId, uint32_t nx, uint32_t ny) {
     int idx = findIndexById(windowId); if (idx < 0) return false;
     g_windows[idx].desc.x = nx;

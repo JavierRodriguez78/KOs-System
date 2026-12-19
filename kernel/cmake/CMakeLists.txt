@@ -754,12 +754,11 @@ add_app_cpp(ifconfig)
 
 # Convenience aggregate
 add_app(ss)
-add_app(sshd)
 
 # Convenience aggregate
 set(KOS_APPS
     hello echo ls mkdir memtest pwd cd free lshw clear init cat top ping
-    mac reboot date shutdown mv tree process_monitor_app hardware_info_app lscpu kcursers_demo ifconfig ss sshd
+    mac reboot date shutdown mv tree process_monitor_app hardware_info_app lscpu kcursers_demo ifconfig ss
     smpbench rm kcc ide gfxtest gfxdemo cube3d audiodemo playwav fputest playogg player)
 set(KOS_APP_TARGETS)
 set(KOS_APP_FILES)
@@ -933,7 +932,7 @@ add_custom_command(
     OUTPUT "${KOS_SEED}"
     COMMAND python3 "${KOS_DISK_TOOL}" build --outdir "${KOS_ARTIFACT_DIR}"
             --source "${KOS_DISK_SOURCE}" --apps ${KOS_APPS}
-    DEPENDS apps ${KOS_APP_FILES} ${KOS_DISK_CONTENT} "${KOS_DISK_TOOL}"
+    DEPENDS apps ${KOS_APP_FILES} ${KOS_DISK_CONTENT} "${KOS_DISK_TOOL}" "${CMAKE_CURRENT_LIST_FILE}"
     COMMENT "Building a new FAT32 template (no changes to disk.img)"
     VERBATIM)
 add_custom_target(diskimg DEPENDS "${KOS_SEED}")
@@ -942,7 +941,7 @@ add_custom_command(
     OUTPUT "${KOS_VFAT_FIXTURE}"
     COMMAND python3 "${KOS_DISK_TOOL}" build --outdir "${KOS_ARTIFACT_DIR}"
             --source "${KOS_DISK_SOURCE}" --fixture --apps ${KOS_APPS}
-    DEPENDS apps ${KOS_APP_FILES} ${KOS_DISK_CONTENT} ${KOS_FIXTURE_CONTENT} "${KOS_DISK_TOOL}"
+    DEPENDS apps ${KOS_APP_FILES} ${KOS_DISK_CONTENT} ${KOS_FIXTURE_CONTENT} "${KOS_DISK_TOOL}" "${CMAKE_CURRENT_LIST_FILE}"
     COMMENT "Building an isolated VFAT test disk"
     VERBATIM)
 add_custom_target(diskimg-vfat-fixture DEPENDS "${KOS_VFAT_FIXTURE}")
@@ -1099,6 +1098,11 @@ add_custom_target(ring3-graphics-demos-test
 
 add_custom_target(ring3-top-panel-test
     COMMAND python3 "${KOS_ROOT_DIR}/../tools/shell_scrollback_test.py" "${ISO_OUT}" "${KOS_SEED}" --top-panel
+    DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+
+add_custom_target(ring3-sshd-catalog-test
+    COMMAND python3 "${KOS_ROOT_DIR}/../tools/ring3_runuser_test.py" "${ISO_OUT}" "${KOS_SEED}"
+            --sshd-catalog "${CMAKE_BINARY_DIR}/mykernel.bin"
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 
 add_custom_target(ring3-net-test

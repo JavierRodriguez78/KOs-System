@@ -869,9 +869,9 @@ static int trace_error(int32_t error) {
 }
 
 static int traceroute_command(int argc, char** argv) {
-    const char* usage = "Usage: traceroute [-I|-U] [-m 1..30] [--geo] HOST\n"
+    const char* usage = "Usage: traceroute [-I|-U] [-m 1..30] [--geo|--no-geo] HOST\n"
                         "ICMP by default; retry with UDP if the destination replies at hop 1.\n"
-                        "--geo: locate public hops via DNS in the graphical map. q stops.\n";
+                        "Graphical map: public hop countries via Team Cymru DNS by default; --no-geo disables it. q stops.\n";
     if (argc == 2 && (eq(argv[1], "-h") || eq(argv[1], "--help"))) return emit(usage) ? 0 : 1;
     kos_trace_options_t options;
     uint32_t dst = 0;

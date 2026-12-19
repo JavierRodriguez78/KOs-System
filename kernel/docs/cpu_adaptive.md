@@ -110,6 +110,34 @@ see the same desktop every time, and go on proposing to lower it for as long
 as it is slow. What would happen after a change is not in these records:
 that is measured in #81 and #83.
 
+## On the desktop
+
+The *NEURAL NET* tile shows the model's 6-8-5 network with the values of its
+last real inference (`cpumodel::Explain`):
+
+- **Neurons**: brighter the larger their value, within their own layer. The
+  output in green is the change the model proposes.
+- **Connections**: blue adds to the next neuron, orange subtracts; the
+  stronger, the more visible.
+- **Pulses** run once per inference along the connections that count. An
+  inference takes microseconds: its trip is slowed down to 0.8 s.
+
+| State | Meaning |
+|---|---|
+| `WORKING` | an inference in the last 2.5 s |
+| `WAITING` | on and with a model, but without a usable sample |
+| `NO MODEL` | the service is on and only the rule proposes |
+| `STOPPED` | the service is off (the default) |
+
+`TEST` says the weights are not trained. To see it work: `cpuadapt on` and
+then `cpuadapt model test`.
+
+Each step draws only the tile, at most ten times a second, and none while a
+window covers any part of it; it is then up to date once a second. In QEMU
+(TCG, 2 vCPU, desktop at rest, one run) the CPUs were 13% busy with the pulses
+and 5% with the service on and no model. Screens narrower than 1064 pixels do
+not have the tile.
+
 ## Tests
 
 - **Host** (`telemetry_tests`): unusable samples of every kind, the rule's

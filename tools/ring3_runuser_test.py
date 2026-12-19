@@ -18,7 +18,7 @@ from context_menu_test import wait
 from ring3_trace_fixture import trace_fixture
 
 
-def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, fresh_home=False, mutate=False, system=False, monitor=False, memory=False, fpu=False, smpbench=False, hardware=False, ping=False, trace=False, examples=False, legacy_trace=False):
+def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, fresh_home=False, mutate=False, system=False, monitor=False, memory=False, fpu=False, smpbench=False, hardware=False, ping=False, trace=False, examples=False, legacy_trace=False, sshd_catalog=None):
     with ExitStack() as cleanup:
         directory = cleanup.enter_context(tempfile.TemporaryDirectory(prefix="kos-runuser-"))
         work = Path(directory)
@@ -72,6 +72,14 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
                                check=True)
             subprocess.run(["mattrib", "+r", "-i", str(disk), "::/home/users/0/Protected.txt"],
                            check=True)
+        if sshd_catalog:
+            # Packaging must omit the former entry. A benign legacy ELF at
+            # that old path simulates an upgraded disk without running it.
+            check = subprocess.run(["mdir", "-i", str(disk), "::/bin/sshd.elf"], capture_output=True)
+            assert check.returncode != 0 and b"not found" in check.stderr.lower(), check
+            old = work / "sshd.elf"
+            old.write_bytes(subprocess.check_output(["mtype", "-i", str(disk), "::/bin/echo.elf"]))
+            subprocess.run(["mcopy", "-i", str(disk), str(old), "::/bin/sshd.elf"], check=True)
         if isolated_elf:
             for folder in ("::/home/users", "::/home/users/0"):
                 if subprocess.run(["mdir", "-i", str(disk), folder], capture_output=True).returncode:
@@ -549,6 +557,36 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
                             command("rm -- 'drop leaf.txt' 'drop second.txt'")
                             command("cat 'drop leaf.txt'")
                             visible("cat: not found: drop leaf.txt")
+                        if sshd_catalog:
+                            snapshots = []
+                            states = work / "sockets.bin"
+                            for name, addr, length in sshd_catalog:
+                                q("pmemsave", val=addr, size=length, filename=str(states))
+                                data = states.read_bytes()
+                                assert len(data) == length
+                                snapshots.append(data)
+                            for line, expected in (
+                                ("ss", "ss: TCP/UDP socket listing unavailable in Ring 3."),
+                                ("sshd", "sshd: SSH server not implemented in KOs; no port opened."),
+                                ("sshd 2222", "sshd: SSH server not implemented in KOs; no port opened."),
+                                ("/bin/sshd.elf", "Ring 0 programs are disabled"),
+                                ("ss", "ss: TCP/UDP socket listing unavailable in Ring 3."),
+                            ):
+                                time.sleep(0.35)
+                                command(line)
+                                def has_output():
+                                    rows = screen().splitlines()
+                                    echoes = [i for i, row in enumerate(rows) if row.endswith(" " + line)]
+                                    return bool(echoes) and any(expected in row for row in rows[echoes[-1]+1:])
+                                wait(has_output, f"{line}: {expected}")
+                            assert "listening on tcp" not in screen()
+                            for (name, addr, length), baseline in zip(sshd_catalog, snapshots):
+                                q("pmemsave", val=addr, size=length, filename=str(states))
+                                assert states.read_bytes() == baseline, f"{name} changed after sshd"
+                            print(f"Protected sshd catalog ({cpus} vCPU): PASS (no ELF, diagnostic and unchanged socket table)")
+                            q("quit")
+                            vm.wait(timeout=8)
+                            return
                         if net:
                             command("runuser ifconfig")
                             visible("runuser: exit 0")
@@ -721,17 +759,25 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
 
 if __name__ == "__main__":
     if len(sys.argv) not in (3, 4, 5) or (len(sys.argv) == 4 and sys.argv[3] not in ("--io", "--net", "--fresh-home", "--mutate", "--system", "--monitor", "--memtest", "--fputest", "--smpbench", "--hardware", "--ping", "--traceroute", "--examples")) or (
-            len(sys.argv) == 5 and sys.argv[3] != "--policy"):
-        raise SystemExit("usage: ring3_runuser_test.py <iso> <seed> [--io|--net|--fresh-home|--mutate|--system|--monitor|--memtest|--fputest|--smpbench|--hardware|--ping|--traceroute|--examples|--policy <elf>]")
+            len(sys.argv) == 5 and sys.argv[3] not in ("--policy", "--sshd-catalog")):
+        raise SystemExit("usage: ring3_runuser_test.py <iso> <seed> [--io|--net|--fresh-home|--mutate|--system|--monitor|--memtest|--fputest|--smpbench|--hardware|--ping|--traceroute|--examples|--policy <elf>|--sshd-catalog <kernel-elf>]")
     iso, seed = [Path(p).resolve(strict=True) for p in sys.argv[1:3]]
     mode = sys.argv[3] if len(sys.argv) > 3 else ""
     elf = Path(sys.argv[4]).resolve(strict=True) if mode == "--policy" else None
+    sshd_catalog = None
+    if mode == "--sshd-catalog":
+        symbols = subprocess.check_output(["nm", "-S", str(Path(sys.argv[4]).resolve(strict=True))], text=True)
+        allowed = {"_ZL12socket_table", "_ZL12socket_count"}
+        sshd_catalog = [(name, int(addr, 16), int(size, 16))
+                        for addr, size, _, name in (line.split() for line in symbols.splitlines() if len(line.split()) == 4)
+                        if name in allowed]
+        assert {name for name, _, _ in sshd_catalog} == allowed, "kernel socket symbols missing"
     cpus = [int(os.environ["KOS_QEMU_CPUS"])] if "KOS_QEMU_CPUS" in os.environ else [1, 4]
     for cpu in cpus:
-        run(iso, seed, cpu, io=mode == "--io", net=mode == "--net", adapter=mode in ("--net", "--hardware", "--ping", "--traceroute"), isolated_elf=elf,
+        run(iso, seed, cpu, io=mode == "--io", net=mode == "--net", adapter=mode in ("--net", "--hardware", "--ping", "--traceroute", "--sshd-catalog"), isolated_elf=elf,
             fresh_home=mode == "--fresh-home", mutate=mode in ("--io", "--mutate"),
             system=mode in ("--system", "--policy"), monitor=mode == "--monitor", memory=mode == "--memtest", fpu=mode == "--fputest", smpbench=mode == "--smpbench",
-            hardware=mode == "--hardware", ping=mode == "--ping", trace=mode == "--traceroute", examples=mode == "--examples")
+            hardware=mode == "--hardware", ping=mode == "--ping", trace=mode == "--traceroute", examples=mode == "--examples", sshd_catalog=sshd_catalog)
     if mode == "--net" and 1 in cpus:
         run(iso, seed, 1, net=True, adapter=False)
     if mode == "--ping" and 1 in cpus:

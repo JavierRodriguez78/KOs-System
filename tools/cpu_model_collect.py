@@ -98,8 +98,15 @@ def wait_until_quiet():
 
 class Desktop(T.Desktop):
     def stats(self, start=0):
-        # the last line may still be half written
-        return [s for s in T.parse(self.stat_lines()[start:]) if "cost_us" in s]
+        # The last line may still be half written, and a kernel message can
+        # land in the middle of any other: those samples are left out
+        out = []
+        for line in self.stat_lines()[start:]:
+            try:
+                out += [s for s in T.parse([line]) if "cost_us" in s]
+            except ValueError:
+                pass
+        return out
 
     def typ(self, text):
         names = {" ": "spc", "-": "minus", "/": "slash", ".": "dot"}
@@ -150,8 +157,14 @@ def collect(iso, seed, name, game=None, dwell=DWELL_S):
                 d.command(f"cpuload {background} {seconds + 120}", r"cpuload: \d+ background .*")
             d.command(f"cpuquota sweep {dwell}", r"cpuquota: result=sweep .*")
             if program:
-                d.click(*PROGRAM_BUTTON)
-                T.wait(drawing, "the program in front again", 15)
+                for left in (2, 1, 0):       # under load a click may be lost
+                    d.click(*PROGRAM_BUTTON)
+                    try:
+                        T.wait(drawing, "the program in front again", 10)
+                        break
+                    except RuntimeError:
+                        if not left:
+                            raise
             start = len(d.stat_lines())
             host, others = HostLoad(d.vm.pid), []
             deadline = time.monotonic() + seconds + 90
@@ -198,6 +211,7 @@ def main():
             if path.exists():            # an interrupted collection goes on where it was
                 continue
             began = time.monotonic()
+            failures = 0
             while True:
                 wait_until_quiet()
                 try:
@@ -205,6 +219,11 @@ def main():
                     break
                 except Busy:
                     print(f"{name}: other work used the computer, again", flush=True)
+                except RuntimeError as e:
+                    failures += 1
+                    if failures == 3:
+                        raise
+                    print(f"{name}: {e}, again", flush=True)
             path.write_text(json.dumps(data))
             print(f"{name} run {run}: {len(data['samples'])} samples in {time.monotonic() - began:.0f} s", flush=True)
             show(data)

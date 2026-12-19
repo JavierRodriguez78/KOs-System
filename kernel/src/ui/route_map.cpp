@@ -207,8 +207,8 @@ void RouteMapComponent::Render() {
     if (m.h >= 40) {
         DrawWorld(m);
         if (s.tracked)
-            DrawText(m.x + 6, m.y + 6, s.locate ? "Registered countries (approx.)"
-                                              : "Use --geo to place public hops", theme::kTextSecondary);
+            DrawText(m.x + 6, m.y + 6, s.locate ? "Public hop countries via Team Cymru DNS (approx.)"
+                                              : "Geolocation off (--no-geo)", theme::kTextSecondary);
 
         int32_t px[kMaxHops], py[kMaxHops], bx[kMaxHops], by[kMaxHops];
         int32_t lxo[kMaxHops], lyo[kMaxHops];   // label offset from the marker

@@ -15,6 +15,7 @@
 namespace kos { namespace process { namespace cpumodel {
 
 using kos::common::uint8_t;
+using kos::common::int8_t;
 using kos::common::uint32_t;
 using kos::common::int32_t;
 
@@ -97,6 +98,19 @@ Status Features(const telemetry::Sample& s, float out[kInputs]);
 // Scores the five actions and picks one (ties: kTieOrder). Without a valid
 // model or with non-finite inputs or outputs, nothing is proposed.
 Decision Infer(const Model& m, const float features[kInputs]);
+
+// One inference in small integers, to show it. Only relative sizes: each
+// layer's nodes and connections are scaled to its own largest.
+struct Activity {
+    uint8_t input[kInputs] = {};          // size of the normalised input, 0-255
+    uint8_t hidden[kHidden] = {};         // 0: the ReLU let nothing through
+    uint8_t output[kOutputs] = {};        // from the lowest score to the highest
+    int8_t in_hidden[kHidden][kInputs] = {};    // what each connection added: weight x value,
+    int8_t hidden_out[kOutputs][kHidden] = {};  // -127 to 127
+    uint8_t action = 0;                   // the output chosen
+};
+// False, and `out` empty, when Infer proposes nothing for these inputs
+bool Explain(const Model& m, const float features[kInputs], Activity& out);
 
 bool Finite(float v);
 
