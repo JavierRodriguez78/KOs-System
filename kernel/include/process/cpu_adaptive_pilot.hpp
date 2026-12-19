@@ -18,7 +18,10 @@ constexpr uint32_t kTrialMeasures = 3;       // and measurements without another
 constexpr uint32_t kMinGainPercent = 10;     // frame time gained, to keep a lower quota
 constexpr uint32_t kMinProgressPercent = 25; // of the background work done at 100%
 constexpr uint32_t kLostWindows = 3;         // without a proposal: back to normal
-constexpr uint32_t kReadyChange = 2;         // ready tasks, on average: the load is another one
+constexpr uint32_t kPartialWindows = 7;      // the same for windows of uneven length, which still arrive:
+                                             // less than the 10 s lease, not renewed meanwhile
+constexpr uint32_t kReadyChange = 2;         // ready tasks, on average: the load is another one. One more
+                                             // per CPU under a reduced quota, see SameLoad()
 constexpr uint32_t kWishWindows = 6;         // how long a proposal is remembered
 constexpr uint32_t kHoldWindows = 30;        // no lowering after taking a change back...
 constexpr uint32_t kMaxHoldWindows = 480;    // ...doubled each time, up to this
@@ -69,7 +72,7 @@ private:
     PilotAction TakeBack();
     PilotAction Keep() const;
     void Hold();
-    bool SameLoad(const Measure& m) const;
+    bool SameLoad(const Measure& m, uint32_t cpus) const;
 
     PilotWhy why_ = PilotWhy::Off;
     uint32_t expected_ = quota::kNormal;     // the quota it believes is in force

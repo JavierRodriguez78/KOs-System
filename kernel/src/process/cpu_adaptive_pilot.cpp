@@ -47,9 +47,13 @@ PilotAction Pilot::Keep() const {
     return a;
 }
 
-bool Pilot::SameLoad(const Measure& m) const {
+// A reduced quota turns background tasks that were running into ready ones, up
+// to one per CPU, and a sample may or may not catch them: that is the pilot's
+// own effect, not another load.
+bool Pilot::SameLoad(const Measure& m, uint32_t cpus) const {
+    const uint32_t margin = kReadyChange + (expected_ < quota::kNormal ? cpus : 0);
     const uint32_t a = anchor_.ready, b = m.ready;      // both over kMeasureWindows
-    return (a > b ? a - b : b - a) < kReadyChange * kMeasureWindows;
+    return (a > b ? a - b : b - a) < margin * kMeasureWindows;
 }
 
 PilotAction Pilot::Step(const Record& r, const Proposal& p) {
@@ -57,10 +61,12 @@ PilotAction Pilot::Step(const Record& r, const Proposal& p) {
     if (hold_) --hold_;
 
     if (r.input != Input::Ok || !p.proposed || p.outcome == Outcome::Dropped) {
-        now_ = Measure{};                    // a measurement has no gaps
         why_ = PilotWhy::NoSignal;
+        // A window cut short or long by a busy computer: left out, no more
+        const bool partial = r.input == Input::Incomplete;
+        if (!partial) now_ = Measure{};
         // Not renewed meanwhile: the lease is the second safety net
-        if (reduced && ++lost_ >= kLostWindows) return ToNormal(PilotWhy::NoSignal);
+        if (reduced && ++lost_ >= (partial ? kPartialWindows : kLostWindows)) return ToNormal(PilotWhy::NoSignal);
         return PilotAction{};
     }
     lost_ = 0;
@@ -112,7 +118,7 @@ PilotAction Pilot::Step(const Record& r, const Proposal& p) {
     const Measure m = now_;
     now_ = Measure{};
     why_ = PilotWhy::Holding;
-    if (!reanchor_ && !SameLoad(m)) {
+    if (!reanchor_ && !SameLoad(m, r.cpus)) {
         if (reduced) return ToNormal(PilotWhy::LoadChanged);
         reanchor_ = true;
     }
