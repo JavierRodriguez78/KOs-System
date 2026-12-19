@@ -18,10 +18,11 @@ void AddHop(uint32_t ttl, uint32_t ip, uint32_t rtt_us, int32_t status, const ko
 // The trace is over.
 void Done(bool reached);
 
-// Protected traces use measured hops and an ordered diagram, not geolocation.
-uint32_t OpenTracked(const char* host, uint32_t dst_ip);
+// Token-scoped trace, with optional country/ASN lookups on the network worker.
+uint32_t OpenTracked(const char* host, uint32_t dst_ip, bool locate);
 void RecordTrackedHop(uint32_t token, uint8_t ttl, const kos_ping_result_t& reply);
 void FinishTracked(uint32_t token);
+void ServiceGeo(); // CPU 0 network worker only; never runs from a syscall/paint.
 
 // Window manager tick: create or raise the window when a trace starts.
 void Service();

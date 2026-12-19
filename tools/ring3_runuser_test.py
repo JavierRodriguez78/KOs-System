@@ -18,12 +18,20 @@ from context_menu_test import wait
 from ring3_trace_fixture import trace_fixture
 
 
-def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, fresh_home=False, mutate=False, system=False, monitor=False, memory=False, fpu=False, smpbench=False, hardware=False, ping=False, trace=False, examples=False):
+def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, fresh_home=False, mutate=False, system=False, monitor=False, memory=False, fpu=False, smpbench=False, hardware=False, ping=False, trace=False, examples=False, legacy_trace=False):
     with ExitStack() as cleanup:
         directory = cleanup.enter_context(tempfile.TemporaryDirectory(prefix="kos-runuser-"))
         work = Path(directory)
         disk, serial, qmp, dump = (work / name for name in ("disk.img", "serial.log", "qmp.sock", "vga.bin"))
         shutil.copyfile(seed, disk)
+        if trace:
+            catalog = subprocess.check_output(["mdir", "-i", str(disk), "::/bin"]).lower()
+            assert b"tracerou" not in catalog, "duplicate traceroute in the new seed"
+        if legacy_trace:
+            # Even with a historical disk, the old executable must not run.
+            legacy = work / "traceroute.elf"
+            legacy.write_bytes(subprocess.check_output(["mtype", "-i", str(disk), "::/bin/echo.elf"]))
+            subprocess.run(["mcopy", "-i", str(disk), str(legacy), "::/bin/"], check=True)
         if io or mutate:
             for folder in ("::/home/users", "::/home/users/0", "::/home/users/21"):
                 subprocess.run(["mmd", "-i", str(disk), folder], check=True)
@@ -149,7 +157,7 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
 
                         q("qmp_capabilities")
                         time.sleep(2.5)
-                        for k in ("down", "down", "ret"):
+                        for k in (("down",) * (4 if legacy_trace else 2) + ("ret",)):
                             key(k)
                         wait(lambda: serial.exists() and "Starting text shell" in serial.read_text(errors="replace"),
                              "text-mode boot", 45)
@@ -280,11 +288,22 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
                             visible("top: stopped")
                             command("top.elf")
                             visible("Ring 0 programs are disabled")
-                        if trace:
+                        if legacy_trace:
+                            assert "Execution mode: LEGACY" in serial.read_text(errors="replace")
+                            command("traceroute -m 1 127.0.0.1")
+                            visible("traceroute (Ring 3) to 127.0.0.1")
+                            visible("1  Reached 127.0.0.1")
+                            command("/bin/traceroute.elf")
+                            visible("Legacy traceroute retired")
+                            vm.terminate()
+                            vm.wait(timeout=5)
+                            print("LEGACY text: PASS (one Ring 3 traceroute, old ELF not executed)")
+                            return
+                        elif trace:
                             command("traceroute -m 1 127.0.0.1")
                             visible("1  Reached 127.0.0.1")
-                            command("traceroute -m 9 127.0.0.1")
-                            visible("Usage: traceroute [-m 1..8] HOST")
+                            command("traceroute -m 31 127.0.0.1")
+                            visible("Usage: traceroute")
                             command("traceroute 224.0.0.1")
                             visible("traceroute: invalid unicast destination")
                             command("traceroute -m 2 192.0.2.9")
@@ -307,8 +326,10 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
                             else:
                                 visible("traceroute: network unavailable")
                             command("traceroute.elf")
-                            wait(lambda: "Ring 0 programs are disabled" in screen().rsplit("traceroute.elf", 1)[-1],
-                                 "protected mode refuses legacy traceroute ELF")
+                            visible("Legacy traceroute retired")
+                            command("tracerouter")
+                            wait(lambda: "Ring 0 programs are disabled" in screen().rsplit("tracerouter", 1)[-1],
+                                 "tracerouter is not an alias")
                         if ping:
                             command("ping -c 1 127.0.0.1")
                             visible("Reply from 127.0.0.1")
@@ -672,3 +693,4 @@ if __name__ == "__main__":
         run(iso, seed, 1, ping=True, adapter=False)
     if mode == "--traceroute" and 1 in cpus:
         run(iso, seed, 1, trace=True, adapter=False)
+        run(iso, seed, 1, trace=True, legacy_trace=True)

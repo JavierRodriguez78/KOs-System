@@ -6,7 +6,56 @@
 
 #define KOS_USER_PING_BYTES     20u
 #define KOS_USER_PING_MAX       4u
-#define KOS_USER_TRACE_MAX      8u
+#define KOS_USER_TRACE_MAX      30u
+#define KOS_USER_TRACE_ICMP     0u
+#define KOS_USER_TRACE_UDP      1u
+#define KOS_USER_TRACE_RETRY    2u
+
+typedef struct kos_trace_options {
+    const char* host;
+    uint8_t hops;
+    uint8_t transport;  /* 0 = automatic, 1 = ICMP only, 2 = UDP only */
+    uint8_t geo;
+} kos_trace_options_t;
+
+static inline int kos_trace_option_is(const char* a, const char* b) {
+    while (*a && *a == *b) { ++a; ++b; }
+    return *a == *b;
+}
+
+/* The trusted launcher and Ring 3 applet accept the same syntax. */
+static inline int kos_trace_parse(int argc, const char* const* argv, kos_trace_options_t* out) {
+    out->host = 0;
+    out->hops = KOS_USER_TRACE_MAX;
+    out->transport = 0;
+    out->geo = 0;
+    uint8_t hop_option = 0;
+    for (int i = 1; i < argc; ++i) {
+        const char* arg = argv[i];
+        if (kos_trace_option_is(arg, "-m")) {
+            if (hop_option || ++i >= argc) return 0;
+            const char* val = argv[i];
+            unsigned hops = 0;
+            while (*val >= '0' && *val <= '9') {
+                hops = 10u * hops + (unsigned)(*val++ - '0');
+                if (hops > KOS_USER_TRACE_MAX) return 0;
+            }
+            if (*val || !hops) return 0;
+            out->hops = (uint8_t)hops;
+            hop_option = 1;
+        } else if (kos_trace_option_is(arg, "-I") || kos_trace_option_is(arg, "-U")) {
+            if (out->transport) return 0;
+            out->transport = arg[1] == 'I' ? 1 : 2;
+        } else if (kos_trace_option_is(arg, "--geo")) {
+            if (out->geo) return 0;
+            out->geo = 1;
+        } else {
+            if (!*arg || *arg == '-' || i != argc - 1) return 0;
+            out->host = arg;
+        }
+    }
+    return out->host != 0;
+}
 
 #define KOS_USER_NET_ADAPTER 1u
 #define KOS_USER_NET_IPV4    2u

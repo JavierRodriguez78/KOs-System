@@ -74,7 +74,7 @@ void clear(kos_geo_t* g) {
 }
 
 // Country of a public address (cached).
-kos_geo_t lookup_public(uint32_t ip) {
+kos_geo_t lookup_public(uint32_t ip, uint32_t timeout_ms = 2000) {
     for (uint32_t i = 0; i < 32; ++i)
         if (g_cache[i].used && g_cache[i].ip == ip) return g_cache[i].geo;
     kos_geo_t g;
@@ -86,7 +86,7 @@ kos_geo_t lookup_public(uint32_t ip) {
     while (*suffix) *p++ = *suffix++;
     *p = 0;
     char txt[160];
-    if (ResolveTxt(name, txt, sizeof(txt), 2000)) parse_cymru(txt, &g);
+    if (ResolveTxt(name, txt, sizeof(txt), timeout_ms)) parse_cymru(txt, &g);
     if (g.kind != KOS_GEO_UNKNOWN || g.asn) {              // cache answers, not failures
         CacheEntry& e = g_cache[g_cache_next];
         g_cache_next = (g_cache_next + 1) % 32;
@@ -185,6 +185,13 @@ bool AsName(uint32_t asn, char* out, uint32_t out_size) {
     while (k && out[k - 1] == ' ') --k;
     out[k] = 0;
     return k > 0;
+}
+
+void GeoLookupHop(uint32_t ip, kos_geo_t& out) {
+    clear(&out);
+    if (!ip) return;
+    if (is_private(ip)) { out.kind = KOS_GEO_PRIVATE; return; }
+    out = lookup_public(ip, 600);
 }
 
 int32_t GeoLookup(uint32_t ip, kos_geo_t* out) {

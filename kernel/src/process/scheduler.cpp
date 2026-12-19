@@ -836,7 +836,7 @@ bool Scheduler::CanReadUserMacStatus() {
     return granted;
 }
 
-uint32_t Scheduler::ClaimUserEcho(bool start, bool trace, uint32_t destination, uint8_t& ttl, uint32_t& map) {
+uint32_t Scheduler::ClaimUserEcho(bool start, bool trace, uint32_t destination, uint32_t method, uint8_t& ttl, uint32_t& map) {
     const auto flags = Lock();
     const auto* task = GetCurrentTask();
     uint32_t owner = 0;
@@ -849,11 +849,17 @@ uint32_t Scheduler::ClaimUserEcho(bool start, bool trace, uint32_t destination, 
                 map = item.context.trace_map;
                 ttl = item.echo_started;
             }
-        } else if (trace && item.context.grant_trace && item.echo_started < KOS_USER_TRACE_MAX &&
-                   (!item.echo_started || item.trace_destination == destination)) {
-            item.trace_destination = destination;
-            ttl = ++item.echo_started;
-            owner = item.child;
+        } else if (trace && item.context.grant_trace && item.context.trace_ip == destination) {
+            if (method == KOS_USER_TRACE_RETRY) {
+                if (item.echo_started == 1 && !item.trace_retried) {
+                    item.trace_retried = true;
+                    ttl = 1;
+                    owner = item.child;
+                }
+            } else if (item.echo_started < KOS_USER_TRACE_MAX) {
+                ttl = ++item.echo_started;
+                owner = item.child;
+            }
         } else if (!trace && item.context.grant_ping && item.echo_started < KOS_USER_PING_MAX) {
             ++item.echo_started;
             ttl = 64;

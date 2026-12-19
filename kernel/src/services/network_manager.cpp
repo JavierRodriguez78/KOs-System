@@ -1,3 +1,4 @@
+#include <ui/route_map.hpp>
 #include <services/user_service.hpp>
 #include <services/network_manager.hpp>
 #include <console/logger.hpp>
@@ -358,6 +359,7 @@ void NetworkManagerService::worker_trampoline() {
             // Every 10 minutes once known; retry after 30 s while it fails.
             next_lookup = kos::net::stack::NowUs() + (ok ? 600ull : 30ull) * 1000000ull;
         }
+        kos::ui::routemap::ServiceGeo();
         SchedulerAPI::SleepThread(10); // Poll every 10ms
     }
 }

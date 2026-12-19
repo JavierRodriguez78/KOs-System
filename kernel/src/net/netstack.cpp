@@ -594,7 +594,7 @@ struct UserPing {
     uint8_t ttl;
     uint64_t sent_at;
     Probe* probe;
-    bool complete;
+    bool complete, udp;
     kos_ping_result_t result;
 } user_ping{};
 uint32_t last_user_ping;
@@ -641,29 +641,40 @@ void advance_user_ping(uint32_t tick) {
     Probe* p = nullptr;
     for (auto& slot : g_probes) if (!slot.active) { p = &slot; break; }
     if (!p) { finish_user_ping(KOS_PING_ERROR); return; }
-    // Reserve a private tuple; never accept an identifier, TTL or payload from user code.
+    // Reserve a private tuple. The user supplies neither ports nor data.
+    const uint8_t proto = user_ping.udp ? PROTO_UDP : PROTO_ICMP;
+    const uint16_t seq = user_ping.udp ? uint16_t(33433u + user_ping.ttl) : 1;
     uint16_t ident;
-    do { ident = ++echo_ident; } while (find_probe(PROTO_ICMP, ident, 1));
+    do {
+        ident = ++echo_ident;
+        if (user_ping.udp) ident = uint16_t(49152u | (ident & 0x3FFFu));
+    } while (find_probe(proto, ident, seq));
     *p = {};
     p->active = true;
-    p->proto = PROTO_ICMP;
+    p->proto = proto;
     p->ident = ident;
-    p->seq = 1;
+    p->seq = seq;
     p->dst = user_ping.destination;
     user_ping.probe = p;
 
     uint8_t frame[ETH_HDR + IP_HDR + 64]{};
     auto* hdr = frame + ETH_HDR + IP_HDR;
-    hdr[0] = ICMP_ECHO_REQUEST;
-    wr16(hdr + 4, ident);
-    wr16(hdr + 6, 1);
-    wr16(hdr + 2, checksum(hdr, 64));
+    if (user_ping.udp) {
+        wr16(hdr, ident);
+        wr16(hdr + 2, seq);
+        wr16(hdr + 4, 64);
+    } else {
+        hdr[0] = ICMP_ECHO_REQUEST;
+        wr16(hdr + 4, ident);
+        wr16(hdr + 6, seq);
+        wr16(hdr + 2, checksum(hdr, 64));
+    }
     user_ping.sent_at = NowUs();
-    if (!ip_send(mac, p->dst, PROTO_ICMP, user_ping.ttl, frame, 64)) finish_user_ping(KOS_PING_ERROR);
+    if (!ip_send(mac, p->dst, proto, user_ping.ttl, frame, 64)) finish_user_ping(KOS_PING_ERROR);
 }
 } // namespace
 
-int32_t StartUserPing(uint32_t owner, uint32_t dst, uint8_t ttl, uint32_t tick) {
+int32_t StartUserPing(uint32_t owner, uint32_t dst, uint8_t ttl, uint32_t tick, bool udp) {
     IrqGuard guard;
     if (!owner || !ttl || !is_unicast(dst)) return KOS_SC_E_ARGUMENT;
     if (user_ping.owner && tick - user_ping.started < 100u) return KOS_SC_E_AGAIN;
@@ -681,6 +692,7 @@ int32_t StartUserPing(uint32_t owner, uint32_t dst, uint8_t ttl, uint32_t tick) 
     user_ping.owner = owner;
     user_ping.destination = dst;
     user_ping.ttl = ttl;
+    user_ping.udp = udp;
     user_ping.started = tick;
     if (local) {
         user_ping.result.from_ip = dst;

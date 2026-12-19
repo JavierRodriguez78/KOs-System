@@ -14,6 +14,7 @@ namespace kos::process {
         bool grant_stdin = false;
         bool grant_ping = false;
         bool grant_trace = false;
+        uint32_t trace_ip = 0;     // Bound to the address resolved by the launcher.
         uint32_t trace_map = 0; // Kernel-owned presentation token; never supplied by Ring 3.
         bool grant_admin_file_read = false; // Trusted root applets only; never permits writes.
         bool grant_mac_status = false;

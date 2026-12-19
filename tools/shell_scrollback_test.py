@@ -62,7 +62,7 @@ def glyph_run_origin(frame, char):
     return glyph_text_origin(frame, char * 18)
 
 
-def run(iso, seed, graphical, temp, clock=False, tabs=False, trace_fd=None, trace_hops=None, demo=False, graphics_demos=False, scenario=None):
+def run(iso, seed, graphical, temp, clock=False, tabs=False, trace_fd=None, trace_hops=None, trace_geo=None, demo=False, graphics_demos=False, scenario=None):
     disk, serial, qmp, dump = (temp / n for n in ("scratch.img", "serial.log", "qmp.sock", "screen"))
     shutil.copyfile(seed, disk)
     output = temp / "scroll.txt"
@@ -284,16 +284,26 @@ def run(iso, seed, graphical, temp, clock=False, tabs=False, trace_fd=None, trac
                         print("Terminal tabs: PASS (independent cwd, output, running jobs, close/reopen and alpha blend)")
                         return
                     if trace_fd is not None:
+                        route = [(1, 1), (17, 1), (17, 2)]
+                        # Disable external DNS lookups by default, even with
+                        # the map open. First show the NAT retry in that mode.
                         type_text("traceroute -m 2 route.test")
                         key("ret")
-                        # The route panel draws a contiguous amber segment
-                        # only when at least two measured hops are displayed.
-                        wait(lambda: bytes.fromhex("f59e0b") * 45 in shot()[2],
-                             "route window draws a line between two measured hops", 30)
-                        assert trace_hops == [1, 2], trace_hops
+                        wait(lambda: trace_hops == route, "automatic UDP retry and two TTLs", 35)
+                        wait(lambda: bytes.fromhex("2b3a50") * 100 in shot()[2], "world map land mask")
+                        wait(lambda: glyph_text_origin(shot(), "reached in 2 hops", bytes.fromhex("4ade80"), 1),
+                             "UDP port unreachable at destination marks success", 20)
+                        assert trace_geo == [], trace_geo
+                        type_text("traceroute --geo -m 2 route.test")
+                        key("ret")
+                        wait(lambda: trace_hops == route + route, "second trace", 35)
+                        wait(lambda: trace_geo == ["ES", "US"], "geo DNS for measured public hops", 22)
+                        wait(lambda: bytes.fromhex("f59e0b") in shot()[2] and
+                             glyph_text_origin(shot(), "AS64500", bytes.fromhex("e2e8f0"), 1),
+                             "geographic route and ASN visible", 20)
                         q("quit")
                         vm.wait(timeout=8)
-                        print("Ring 3 route map: PASS (hostname, two measured hops and visible route)")
+                        print("Ring 3 route map: PASS (DNS, UDP fallback, geography only after opt-in)")
                         return
                     type_text("cat /home/examples/scroll.txt")
                     key("ret")
@@ -405,8 +415,9 @@ if __name__ == "__main__":
     iso, seed = [Path(p).resolve(strict=True) for p in sys.argv[1:3]]
     if sys.argv[3:] == ["--route-map"]:
         from ring3_trace_fixture import trace_fixture
-        with tempfile.TemporaryDirectory(prefix="kos-route-map-") as work, trace_fixture() as (fd, hops):
-            run(iso, seed, True, Path(work), trace_fd=fd, trace_hops=hops)
+        geo = []
+        with tempfile.TemporaryDirectory(prefix="kos-route-map-") as work, trace_fixture(nat=True, geo_queries=geo) as (fd, hops):
+            run(iso, seed, True, Path(work), trace_fd=fd, trace_hops=hops, trace_geo=geo)
         raise SystemExit(0)
     clock = sys.argv[3:] == ["--clock"]
     tabs = sys.argv[3:] == ["--tabs"]

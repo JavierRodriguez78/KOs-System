@@ -705,7 +705,6 @@ add_app(cat)
 add_app(top)
 add_app(ping)
 add_app(mac)
-add_app(traceroute)
 add_app(reboot)
 add_app(date)
 add_app(shutdown)
@@ -759,7 +758,7 @@ add_app(sshd)
 # Convenience aggregate
 set(KOS_APPS
     hello echo ls mkdir memtest pwd cd free lshw clear init cat top ping
-    mac traceroute reboot date shutdown mv tree process_monitor_app hardware_info_app lscpu kcursers_demo ifconfig ss sshd
+    mac reboot date shutdown mv tree process_monitor_app hardware_info_app lscpu kcursers_demo ifconfig ss sshd
     smpbench rm kcc ide gfxtest gfxdemo cube3d audiodemo playwav fputest playogg player)
 set(KOS_APP_TARGETS)
 set(KOS_APP_FILES)
