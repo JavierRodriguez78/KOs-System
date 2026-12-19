@@ -285,16 +285,16 @@ def run(iso, seed, graphical, temp, clock=False, tabs=False, trace_fd=None, trac
                         return
                     if trace_fd is not None:
                         route = [(1, 1), (17, 1), (17, 2)]
-                        # Disable external DNS lookups by default, even with
-                        # the map open. First show the NAT retry in that mode.
-                        type_text("traceroute -m 2 route.test")
+                        # The privacy override keeps the map and UDP fallback,
+                        # but must not send any geolocation queries.
+                        type_text("traceroute --no-geo -m 2 route.test")
                         key("ret")
                         wait(lambda: trace_hops == route, "automatic UDP retry and two TTLs", 35)
                         wait(lambda: bytes.fromhex("2b3a50") * 100 in shot()[2], "world map land mask")
                         wait(lambda: glyph_text_origin(shot(), "reached in 2 hops", bytes.fromhex("4ade80"), 1),
                              "UDP port unreachable at destination marks success", 20)
                         assert trace_geo == [], trace_geo
-                        type_text("traceroute --geo -m 2 route.test")
+                        type_text("traceroute -m 2 route.test")
                         key("ret")
                         wait(lambda: trace_hops == route + route, "second trace", 35)
                         wait(lambda: trace_geo == ["ES", "US"], "geo DNS for measured public hops", 22)
@@ -303,7 +303,7 @@ def run(iso, seed, graphical, temp, clock=False, tabs=False, trace_fd=None, trac
                              "geographic route and ASN visible", 20)
                         q("quit")
                         vm.wait(timeout=8)
-                        print("Ring 3 route map: PASS (DNS, UDP fallback, geography only after opt-in)")
+                        print("Ring 3 route map: PASS (DNS, UDP fallback, default geography and opt-out)")
                         return
                     type_text("cat /home/examples/scroll.txt")
                     key("ret")

@@ -103,10 +103,11 @@ mide hasta 30 saltos; usa ICMP y reintenta desde TTL 1 con UDP cuando
 el destino remoto responde en el primer salto. `-I` y `-U` fuerzan un
 método. Si la red oculta saltos, se muestran como tiempos agotados.
 
-El escritorio abre un mapamundi con la tabla de saltos. Con `--geo`,
-las IP públicas medidas se consultan por DNS para situarlas por país de
-registro y mostrar su ASN. Los saltos sin ubicación no se inventan.
-En modo texto no se abre la ventana. `q` detiene la traza.
+El escritorio abre un mapamundi con la tabla de saltos. Por defecto
+consulta las IP públicas medidas vía DNS a Team Cymru para mostrar su
+país de registro y ASN. `--no-geo` mantiene el mapa sin esas consultas.
+En modo texto no se abre la ventana ni se consultan ubicaciones.
+Los saltos sin ubicación no se inventan. `q` detiene la traza.
 No se empaqueta ni se necesita el antiguo `traceroute.elf`.
 La prueba QEMU usa una red privada simulada, sin tráfico externo.
 
