@@ -99,4 +99,54 @@ Decision Infer(const Model& m, const float features[kInputs]) {
     return d;
 }
 
+static float size_of(float v) { return v < 0.0f ? -v : v; }
+
+static int32_t scaled(float v, float most, float full) {
+    return most > 0.0f ? (int32_t)(v / most * full) : 0;
+}
+
+bool Explain(const Model& m, const float features[kInputs], Activity& out) {
+    out = Activity{};
+    const Decision d = Infer(m, features);
+    if (!d.proposed) return false;
+    float x[kInputs], h[kHidden], first[kHidden][kInputs], second[kOutputs][kHidden];
+    float most_x = 0.0f, most_h = 0.0f, most_first = 0.0f, most_second = 0.0f;
+    for (uint32_t i = 0; i < kInputs; ++i) {
+        x[i] = (features[i] - m.info.norm.mean[i]) / m.info.norm.scale[i];
+        if (size_of(x[i]) > most_x) most_x = size_of(x[i]);
+    }
+    for (uint32_t j = 0; j < kHidden; ++j) {
+        float acc = m.b1[j];
+        for (uint32_t i = 0; i < kInputs; ++i) {
+            first[j][i] = m.w1[j][i] * x[i];
+            acc += first[j][i];
+            if (size_of(first[j][i]) > most_first) most_first = size_of(first[j][i]);
+        }
+        h[j] = acc > 0.0f ? acc : 0.0f;
+        if (h[j] > most_h) most_h = h[j];
+    }
+    float low = d.scores[0], high = d.scores[0];
+    for (uint32_t o = 0; o < kOutputs; ++o) {
+        if (d.scores[o] < low) low = d.scores[o];
+        if (d.scores[o] > high) high = d.scores[o];
+        for (uint32_t j = 0; j < kHidden; ++j) {
+            second[o][j] = m.w2[o][j] * h[j];
+            if (size_of(second[o][j]) > most_second) most_second = size_of(second[o][j]);
+        }
+    }
+    // A difference of finite scores can still overflow
+    if (!Finite(high - low) || !Finite(most_first) || !Finite(most_second)) return false;
+    for (uint32_t i = 0; i < kInputs; ++i) out.input[i] = (uint8_t)scaled(size_of(x[i]), most_x, 255.0f);
+    for (uint32_t j = 0; j < kHidden; ++j) {
+        out.hidden[j] = (uint8_t)scaled(h[j], most_h, 255.0f);
+        for (uint32_t i = 0; i < kInputs; ++i) out.in_hidden[j][i] = (int8_t)scaled(first[j][i], most_first, 127.0f);
+    }
+    for (uint32_t o = 0; o < kOutputs; ++o) {
+        out.output[o] = (uint8_t)scaled(d.scores[o] - low, high - low, 255.0f);
+        for (uint32_t j = 0; j < kHidden; ++j) out.hidden_out[o][j] = (int8_t)scaled(second[o][j], most_second, 127.0f);
+    }
+    out.action = (uint8_t)d.action;
+    return true;
+}
+
 }}}  // namespace kos::process::cpumodel

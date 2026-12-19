@@ -43,6 +43,7 @@
 #include <ui/component.hpp>
 #include <drivers/gpu/virtio_gpu.hpp>
 #include <ui/system_components.hpp>
+#include <ui/neural_dock.hpp>
 #include <ui/ide_component.hpp>
 #include <ui/app_gfx.hpp>
 #include <drivers/gpu/gfx3d_device.hpp>
@@ -66,6 +67,7 @@ static int s_kbd_evt_flash = 0;         // frames to flash indicator when keys a
 static uint32_t s_clock_win_id = 0; // desktop clock/date widget
 static uint32_t s_system_hud_win_id = 0; // desktop CPU/MEM/GPU/BAT widget
 static uint32_t s_network_hud_win_id = 0; // desktop network (IP/MAC) widget
+static uint32_t s_neural_win_id = 0; // desktop neural network widget
 static uint32_t s_hardware_info_win_id = 0; // desktop hardware information window
 
 // ========== File Browser window state ==========
@@ -74,6 +76,7 @@ static kos::ui::ProcessMonitorComponent s_process_monitor_component;
 static kos::ui::ClockComponent s_clock_component;
 static kos::ui::SystemHudComponent s_system_hud_component;
 static kos::ui::NetworkHudComponent s_network_hud_component;
+static kos::ui::NeuralDockComponent s_neural_dock_component;
 static kos::ui::MouseDiagnosticComponent s_mouse_component;
 static kos::ui::HardwareInfoComponent s_hardware_info_component;
 static kos::ui::FileBrowserComponent s_file_browser_component;
@@ -533,6 +536,15 @@ static void RegisterSystemHudComponent(uint32_t windowId) {
     (void)kos::ui::SetWindowComponent(windowId, &s_system_hud_component);
 }
 
+static void RegisterNeuralDockComponent(uint32_t windowId) {
+    if (windowId == 0) return;
+    kos::ui::WindowRegistry& reg = kos::ui::WindowRegistry::Instance();
+    if (reg.GetComponent(windowId) != nullptr) return;
+    s_neural_dock_component.BindWindow(windowId);
+    (void)reg.RegisterComponent(&s_neural_dock_component, windowId);
+    (void)kos::ui::SetWindowComponent(windowId, &s_neural_dock_component);
+}
+
 static void RegisterNetworkHudComponent(uint32_t windowId) {
     if (windowId == 0) return;
     kos::ui::WindowRegistry& reg = kos::ui::WindowRegistry::Instance();
@@ -843,7 +855,7 @@ static void BuildTaskbarButtons() {
         uint32_t wid; kos::gfx::WindowDesc d; kos::ui::WindowState st; uint32_t fl;
         if (!kos::ui::GetWindowAt(i, wid, d, st, fl)) continue;
         if (wid == s_mouse_win_id || wid == s_clock_win_id || wid == s_system_hud_win_id ||
-            wid == s_network_hud_win_id) continue;
+            wid == s_network_hud_win_id || wid == s_neural_win_id) continue;
         TaskbarButtonGeom& b = s_taskButtons[s_taskButtonCount++];
         b.w = kTaskButtonW;
         b.h = kTaskButtonH;
@@ -960,11 +972,12 @@ static void UpdateWorkArea() {
 }
 
 // Desktop widgets: one row of equal tiles along the top, from the left:
-// network, CPU/memory, clock. Screens too narrow for three have no network tile.
+// network, CPU/memory, neural network, clock. Screens too narrow for four
+// have no neural network tile, and those too narrow for three no network tile.
 static void CreateDesktopWidgets() {
     static constexpr uint32_t kGap = 8u, kMinW = 256u, kMaxW = 416u, kMinH = 112u;
     const uint32_t width = kos::gfx::GetInfo().width;
-    const uint32_t tiles = width >= 3u * kMinW + 4u * kGap ? 3u : 2u;
+    const uint32_t tiles = width >= 4u * kMinW + 5u * kGap ? 4u : width >= 3u * kMinW + 4u * kGap ? 3u : 2u;
     uint32_t w = (width - (tiles + 1u) * kGap) / tiles;
     if (w > kMaxW) w = kMaxW;
     // Several cores (one meter each) and a 3D device need more height.
@@ -979,8 +992,9 @@ static void CreateDesktopWidgets() {
                                          kos::ui::WindowRole::Desktop, kos::ui::WF_Frameless);
     };
     tile(s_clock_win_id, 0u, "Clock");
-    tile(s_system_hud_win_id, 1u, "SystemHUD");
-    if (tiles == 3u) tile(s_network_hud_win_id, 2u, "NetworkHUD");
+    if (tiles == 4u) tile(s_neural_win_id, 1u, "NeuralNet");
+    tile(s_system_hud_win_id, tiles == 4u ? 2u : 1u, "SystemHUD");
+    if (tiles >= 3u) tile(s_network_hud_win_id, tiles - 1u, "NetworkHUD");
 }
 
 static void CreatePostLoginWindows() {
@@ -1119,6 +1133,7 @@ static void CreatePostLoginWindows() {
     RegisterClockComponent(s_clock_win_id);
     RegisterSystemHudComponent(s_system_hud_win_id);
     RegisterNetworkHudComponent(s_network_hud_win_id);
+    RegisterNeuralDockComponent(s_neural_win_id);
     RegisterHardwareInfoComponent(s_hardware_info_win_id);
     RegisterFileBrowserComponent(s_file_browser_win_id);
 
@@ -1243,6 +1258,7 @@ bool WindowManager::Start() {
     s_clock_win_id = 0;
     s_system_hud_win_id = 0;
     s_network_hud_win_id = 0;
+    s_neural_win_id = 0;
     s_hardware_info_win_id = 0;
     s_file_browser_win_id = 0;
 
@@ -1364,6 +1380,23 @@ static bool NeedsRedraw(int mx, int my, uint8_t mb) {
     if (second != s_second) { s_second = second; redraw = true; }
 
     return redraw;
+}
+
+// One step of the neural network's pulses: only its tile is drawn again, over
+// the last frame. A whole desktop frame ten times a second would take the CPU
+// the network is there to save. Not while anything is over the tile: it is
+// then up to date at the next whole frame, once a second.
+static void StepNeuralDock(int mx, int my) {
+    kos::gfx::WindowDesc d;
+    if (s_login_active || !s_neural_win_id || !kos::ui::GetWindowDesc(s_neural_win_id, d)) return;
+    if (!s_neural_dock_component.WantsFrame(kos::process::telemetry::NowUs())) return;
+    if (s_context_menu.open || kos::ui::IsWindowOverlapped(s_neural_win_id)) return;
+    constexpr int kCursor = 32;             // larger than any software cursor
+    if (!kos::gfx::gpu::HardwareCursorActive() &&
+        mx + kCursor > (int)d.x && mx - kCursor < (int)(d.x + d.w) &&
+        my + kCursor > (int)d.y && my - kCursor < (int)(d.y + d.h)) return;
+    s_neural_dock_component.Render();
+    kos::gfx::Compositor::EndFrame();
 }
 
 void WindowManager::Tick() {
@@ -1717,6 +1750,7 @@ void WindowManager::Tick() {
     if (s_taskbar_enabled && !s_login_active) BuildTaskbarButtons();
 
     if (!NeedsRedraw(mx, my, mb)) {
+        StepNeuralDock(mx, my);
         kos::gfx::Compositor::RefreshSurfaces();
         return;
     }

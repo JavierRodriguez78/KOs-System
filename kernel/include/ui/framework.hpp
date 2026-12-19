@@ -129,6 +129,8 @@ namespace kos {
         bool BringToFront(uint32_t windowId);
         // True when no other window, except its own dialogs, is in front of it
         bool IsFrontWindow(uint32_t windowId);
+        // True when a window in front of it hides any part of it
+        bool IsWindowOverlapped(uint32_t windowId);
 
         // Set window position
         bool SetWindowPos(uint32_t windowId, uint32_t nx, uint32_t ny);
