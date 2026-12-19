@@ -351,8 +351,23 @@ a dedicated kernel worker without a POSIX socket/thread compatibility layer.
     cmake -S . -B /tmp/kos-tcp-test -DKOS_TCP_LWIP=ON -DKOS_TCP_LWIP_TEST=ON
     cmake --build /tmp/kos-tcp-test --target tcp-lwip-test
 
-The fixture uses a restricted QEMU network with one TCP forward to an
-ephemeral listener on host loopback. It sends a request and checks the
-response byte for byte, and drops the first SYN to verify timer-driven retry.
-The 1-vCPU case uses a static address and the 4-vCPU case checks a DHCP lease.
-The fixture is not suitable for installation on real hardware.
+### Worker-owned TCP client (experimental)
+
+The TCP worker owns the client state and all lwIP control blocks. The client
+has one 4096-byte receive buffer, queues at most one MSS per write call and
+reports partial progress. The receive window advances only when the consumer
+reads bytes. A pending connect has a bounded timeout; cancel abandons the
+owned PCB and drops buffered data. Graceful close hands the FIN lifecycle to
+lwIP. Reconfiguration invalidates the old connection generation.
+
+The fixture uses restricted QEMU networking and two ephemeral listeners
+bound to host loopback. It verifies two sequential 8192-byte exchanges in
+each direction, byte for byte, and observes an outgoing FIN for each flow.
+It discards the first SYN, reverses the order of the first two incoming data
+segments, then verifies timeout and explicit cancellation of two pending
+connections before bringing up the
+two real streams. The 1-vCPU case uses a static address and the 4-vCPU case
+checks a DHCP lease. This validates client-side recovery and close, not
+TCP half-close propagation through QEMU's character backends. Production
+egress, entropy policy (#153), per-process socket handles (#164), and
+listeners (#234) are not enabled by this fixture.

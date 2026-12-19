@@ -8,10 +8,30 @@ import sys
 import tempfile
 import time
 
-REQUEST = b"KOs TCP request"
-REPLY = b"TCP fixture reply"
-PASS = "NET232 TCP PROBE PASS (data, SYN retransmission)"
-FAIL = "NET232 TCP PROBE FAIL"
+SIZE = 8192
+PASS = "NET158 TCP CLIENT PASS (stream, reorder, FIN, timeout, cancel, reconnect)"
+FAIL = "NET158 TCP CLIENT FAIL"
+
+
+def payload(salt, round_no):
+    return bytes((i * 31 + (i >> 8) + salt + round_no) & 255 for i in range(SIZE))
+
+
+def exchange(listener, round_no):
+    with listener.accept()[0] as peer:
+        peer.settimeout(35)
+        request = bytearray()
+        while len(request) < SIZE:
+            chunk = peer.recv(min(607, SIZE - len(request)))
+            if not chunk:
+                raise RuntimeError("TCP request closed early")
+            request.extend(chunk)
+        if request != payload(19, round_no):
+            raise RuntimeError(f"TCP request bytes do not match in round {round_no}")
+        reply = payload(83, round_no)
+        peer.sendall(reply)
+        # guestfwd uses a host character backend, not an end-to-end TCP
+        # socket. The guest verifies its FIN in the IPv4 transmit callback.
 
 
 def run(iso, seed, cpus, dhcp=False):
@@ -26,17 +46,23 @@ def run(iso, seed, cpus, dhcp=False):
         config.write_text("ifname=eth0\n" + profile, encoding="ascii")
         subprocess.run(["mcopy", "-o", "-i", str(disk), str(config), "::/etc/network.cfg"],
                        check=True)
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
-            listener.bind(("127.0.0.1", 0))
-            listener.listen(1)
-            listener.settimeout(45)
-            port = listener.getsockname()[1]
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as first, \
+             socket.socket(socket.AF_INET, socket.SOCK_STREAM) as second:
+            listeners = (first, second)
+            for listener in listeners:
+                listener.bind(("127.0.0.1", 0))
+                listener.listen(1)
+                listener.settimeout(45)
+            forwards = ",".join(
+                f"guestfwd=tcp:10.0.2.100:{19000 + i}-tcp:127.0.0.1:{sock.getsockname()[1]}"
+                for i, sock in enumerate(listeners)
+            )
             args = [
                 "qemu-system-i386", "-accel", "tcg", "-m", "256", "-smp", str(cpus),
                 "-boot", "d", "-cdrom", str(iso), "-drive",
                 f"file={disk},format=raw,if=ide,snapshot=on",
                 "-display", "none", "-monitor", "none", "-serial", f"file:{serial}",
-                "-netdev", f"user,id=inet,restrict=on,guestfwd=tcp:10.0.2.100:19000-tcp:127.0.0.1:{port}",
+                "-netdev", f"user,id=inet,restrict=on,{forwards}",
                 "-device", "e1000,netdev=inet,mac=52:54:00:12:34:56", "-no-reboot",
             ]
             with subprocess.Popen(args) as vm:
@@ -44,33 +70,21 @@ def run(iso, seed, cpus, dhcp=False):
                     return serial.read_text(errors="replace") if serial.exists() else ""
 
                 try:
-                    with listener.accept()[0] as peer:
-                        peer.settimeout(45)
-                        data = bytearray()
-                        while len(data) < len(REQUEST):
-                            chunk = peer.recv(len(REQUEST) - len(data))
-                            if not chunk:
-                                break
-                            data.extend(chunk)
-                        if data != REQUEST:
-                            raise RuntimeError(f"unexpected TCP request: {bytes(data)!r}")
-                        # Explicit small writes exercise stream semantics.
-                        peer.sendall(REPLY[:4])
-                        time.sleep(0.10)
-                        peer.sendall(REPLY[4:])
-                        limit = time.monotonic() + 10
-                        while time.monotonic() < limit and vm.poll() is None:
-                            log = read_log()
-                            if FAIL in log:
-                                break
-                            if PASS in log:
-                                if dhcp and "NetworkManager: DHCP lease from" not in log:
-                                    raise RuntimeError("DHCP did not issue a lease")
-                                mode = "DHCP" if dhcp else "static"
-                                print(f"lwIP TCP/IPv4: PASS ({cpus} vCPU, {mode}, data, lost SYN retried)")
-                                return
-                            time.sleep(0.1)
-                        raise RuntimeError("guest did not confirm the response and retry")
+                    for round_no, listener in enumerate(listeners):
+                        exchange(listener, round_no)
+                    limit = time.monotonic() + 10
+                    while time.monotonic() < limit and vm.poll() is None:
+                        log = read_log()
+                        if FAIL in log:
+                            break
+                        if PASS in log:
+                            if dhcp and "NetworkManager: DHCP lease from" not in log:
+                                raise RuntimeError("DHCP did not issue a lease")
+                            mode = "DHCP" if dhcp else "static"
+                            print(f"lwIP TCP/IPv4: PASS ({cpus} vCPU, {mode}, 2 verified streams, reorder, FIN, timeout, cancel, reconnect, lost SYN retried)")
+                            return
+                        time.sleep(0.1)
+                    raise RuntimeError("guest did not confirm both connections")
                 except Exception:
                     print(read_log()[-8500:], file=sys.stderr)
                     raise
