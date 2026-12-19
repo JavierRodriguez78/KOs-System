@@ -40,6 +40,18 @@ struct State {
     Totals totals;
 };
 State Get();
+
+// The model's last inference, for the desktop's widget
+struct View {
+    bool running = false;          // the service is on
+    bool trained = false;
+    cpumodel::Status model = cpumodel::Status::NoModel;
+    uint32_t serial = 0;           // one more per inference; 0: none yet
+    uint64_t at_us = 0;            // when (telemetry::NowUs)
+    cpumodel::Activity activity;
+};
+void GetView(View& out);
+
 uint32_t Copy(Record* out, uint32_t max);             // oldest first
 void Format(const Record& r, char* out, uint32_t size);
 void Format(const State& s, char* out, uint32_t size);

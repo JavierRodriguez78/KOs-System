@@ -113,7 +113,7 @@ Also see the [login](docs/media/screenshot-login.png),
 - **Right-click context menus** on the desktop (Terminal, Files, IDE, Applications), in the file browser, in the IDE and in programs' own windows.
 - Built-in apps: **IDE** for C programs and projects, **process monitor** (per-CPU meters, sortable thread list, end/stop/resume/priority), hardware dashboard (CPU, graphics with every display adapter and the GPU's 3D state, memory, storage, network, **audio**, PCI and controllers), file browser and clock.
 - **File browser** with long names, open/edit in the IDE, copy and paste, rename, new folder and delete with a confirmation dialog ([file browser](kernel/docs/desktop_apps.md#file-browser)).
-- Desktop widgets, a row of equal tiles along the top that always stays behind the windows: network status (interface, link, DHCP/static, IP/prefix, gateway, MAC and DNS), CPU/memory load with history graphs (plus GPU use and VRAM when there is 3D), and the clock.
+- Desktop widgets, a row of equal tiles along the top that always stays behind the windows: network status (interface, link, DHCP/static, IP/prefix, gateway, MAC and DNS), CPU/memory load with history graphs (plus GPU use and VRAM when there is 3D), the [adaptive CPU model's neural network](kernel/docs/cpu_adaptive.md#on-the-desktop) at work, and the clock.
 - Graphical terminal with independent tabs, a translucent background, and a scrollbar that appears when the pointer approaches the right edge. Both shells have output scrollback (PageUp/PageDown).
 
 ### Graphics for programs

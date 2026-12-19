@@ -198,6 +198,34 @@ static void models() {
     }
 }
 
+static void activity() {
+    cpumodel::Model m;
+    cpumodel::Activity a;
+    const float* x = td::kVectors[0].features;
+    CHECK(!cpumodel::Explain(m, x, a) && a.action == 0 && a.output[0] == 0);     // no model: nothing to show
+    CHECK(cpumodel::Load(td::kWeights, sizeof td::kWeights, td::kInfo, m) == cpumodel::Status::Ok);
+    for (uint32_t v = 0; v < td::kVectorCount; ++v) {
+        CHECK(cpumodel::Explain(m, td::kVectors[v].features, a) && a.action == td::kVectors[v].action);
+        CHECK(a.output[a.action] == 255);                                    // the winner is the brightest
+        int most = 0;
+        for (uint32_t j = 0; j < cpumodel::kHidden; ++j) {
+            for (uint32_t i = 0; i < cpumodel::kInputs; ++i) {
+                const int c = a.in_hidden[j][i] < 0 ? -a.in_hidden[j][i] : a.in_hidden[j][i];
+                if (c > most) most = c;
+            }
+            if (a.hidden[j] == 0)                                            // a silent neuron sends nothing
+                for (uint32_t o = 0; o < cpumodel::kOutputs; ++o) CHECK(a.hidden_out[o][j] == 0);
+        }
+        CHECK(most == 127);
+    }
+    // The normalisation's centre: every input is 0 and adds nothing
+    CHECK(cpumodel::Explain(m, td::kInfo.norm.mean, a));
+    for (uint32_t i = 0; i < cpumodel::kInputs; ++i) CHECK(a.input[i] == 0 && a.in_hidden[0][i] == 0);
+    float bad[cpumodel::kInputs] = {};
+    bad[2] = __builtin_nanf("");
+    CHECK(!cpumodel::Explain(m, bad, a) && a.input[0] == 0);
+}
+
 static void budget_and_trace() {
     Run t;
     t.e.LoadModel(td::kWeights, sizeof td::kWeights, td::kInfo);
@@ -231,6 +259,7 @@ int main() {
     rule_raises();
     rule_settles();
     models();
+    activity();
     budget_and_trace();
     std::printf("cpu adaptive: %d checks, %d failed\n", g_checks, g_failed);
     return g_failed != 0;

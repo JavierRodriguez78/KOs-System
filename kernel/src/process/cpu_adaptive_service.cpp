@@ -29,6 +29,7 @@ ModelSource g_model = ModelSource::None;
 cpumodel::Status g_model_status = cpumodel::Status::NoModel;
 Totals g_totals;
 Trace g_trace;
+View g_view;                                 // running and model: filled in by GetView
 
 Engine g_engine;                             // only the thread touches it
 
@@ -78,9 +79,20 @@ void service_entry() {
             const bool go_on = g_engine.Charge(r, (uint32_t)(telemetry::NowUs() - t0));
             if (have) last_seq = s.seq;
             last_step = t0;
+            // What the model did, for the desktop: a copy apart from the decision
+            View shown;
+            float inputs[cpumodel::kInputs];
+            const bool inferred = r.model.proposed && cpumodel::Features(s, inputs) == cpumodel::Status::Ok &&
+                                  cpumodel::Explain(g_engine.GetModel(), inputs, shown.activity);
             const uint32_t f = smp::SpinLockIrqSave(g_lock);
             g_trace.Push(r);
             g_totals = g_engine.Sum();
+            if (inferred) {
+                g_view.activity = shown.activity;
+                g_view.trained = r.model_trained != 0;
+                g_view.at_us = telemetry::NowUs();
+                ++g_view.serial;
+            }
             if (!go_on) { g_wanted = false; g_over_budget = true; }
             smp::SpinUnlockIrqRestore(g_lock, f);
             if (!go_on) Logger::Log("CPU adaptive service: over its time budget, stopped");
@@ -160,6 +172,14 @@ State Get() {
     s.totals = g_totals;
     smp::SpinUnlockIrqRestore(g_lock, f);
     return s;
+}
+
+void GetView(View& out) {
+    const uint32_t f = smp::SpinLockIrqSave(g_lock);
+    out = g_view;
+    out.running = g_wanted;
+    out.model = g_model_status;
+    smp::SpinUnlockIrqRestore(g_lock, f);
 }
 
 uint32_t Copy(Record* out, uint32_t max) {
