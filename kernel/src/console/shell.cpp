@@ -1,4 +1,5 @@
 #include <kernel/power.hpp>
+#include <console/protected_text_ide.hpp>
 #include <kernel/boot_options.hpp>
 
 #include <console/shell.hpp>
@@ -287,6 +288,7 @@ void Shell::ExecuteCommand(const int8_t* command) {
         return;
     }
     if (kos::kernel::power::HandleConsole(argc, argv)) return;
+    if (kos::console::RunProtectedTextIde(argc, argv)) return;
 
     // Try built-in registry commands first
     if (auto* entry = kos::console::CommandRegistry::Find(prog)) {

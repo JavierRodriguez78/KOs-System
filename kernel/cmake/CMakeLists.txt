@@ -96,6 +96,7 @@ list(REMOVE_ITEM KERNEL_CPP_SOURCES
 
 # Build kernel objects into an OBJECT library
 add_library(kernel_objs OBJECT
+    ${KOS_SRC_DIR}/console/text_ide_frontend.c
     ${KERNEL_CPP_SOURCES}
     ${KERNEL_ASM_SOURCES}
     ${ARCH_X86_SOURCES}

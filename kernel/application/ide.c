@@ -22,6 +22,27 @@
 #include <lib/libc/net.h>
 #include <kos/kcc_project.h>
 
+#ifdef KOS_PROTECTED_TEXT_IDE
+extern const char* text_ide_home(void);
+extern int32_t text_ide_resolve(const char*, int32_t, char*);
+extern int32_t text_ide_read_at(const int8_t*, uint32_t, uint8_t*, uint32_t, uint32_t*);
+extern int32_t text_ide_write(const int8_t*, const uint8_t*, uint32_t, int32_t);
+extern int32_t text_ide_create(const kos_kcc_project_settings_t*, char*, char*);
+extern int32_t text_ide_plan(const char*, kos_kcc_project_plan_t*, char*);
+extern int32_t text_ide_run(const int8_t*, int8_t*, uint32_t, int32_t*);
+extern void text_ide_sleep(uint32_t);
+extern void text_ide_screen(const uint16_t*, uint32_t, uint32_t);
+static void text_ide_size(uint32_t* cols, uint32_t* rows) { *cols = 80; *rows = 25; }
+#define kos_readfile_at text_ide_read_at
+#define kos_writefile text_ide_write
+#define kos_kcc_project_create text_ide_create
+#define kos_kcc_project_plan text_ide_plan
+#define kos_run text_ide_run
+#define kos_sleep_ms text_ide_sleep
+#define kos_term_screen text_ide_screen
+#define kos_term_size text_ide_size
+#endif
+
 // ---------------------------------------------------------------- colours
 
 enum {
@@ -204,7 +225,17 @@ static void set_text(const char* s, int n) {
 
 static uint8_t iobuf[TEXT_MAX];
 
+#ifdef KOS_PROTECTED_TEXT_IDE
+static int read_project_source(const char* path);
+#endif
 static void load(const char* name) {
+#ifdef KOS_PROTECTED_TEXT_IDE
+    char path[128];
+    if (text_ide_resolve(name, 0, path) != 0) { say("Source access denied", AT_FAIL); return; }
+    if (!read_project_source(path)) return;
+    project_manifest[0] = 0;
+    say("", AT_MSG);
+#else
     project_manifest[0] = 0;
     scopy(fname, sizeof(fname), name);
     int32_t n = kos_readfile((const int8_t*)fname, iobuf, sizeof(iobuf));
@@ -212,6 +243,7 @@ static void load(const char* name) {
     set_text((const char*)iobuf, n);
     if (n >= (int32_t)sizeof(iobuf)) say("The file was cut: it is too big for the editor", AT_FAIL);
     else say("", AT_MSG);
+#endif
 }
 
 static int prompt(const char* label, char* buf, uint32_t size);
@@ -287,7 +319,11 @@ static int save(void) {
         scopy(fname, sizeof(fname), name);
     }
     int32_t r = kos_writefile((const int8_t*)fname, (const uint8_t*)txt, (uint32_t)tlen, 0);
+#ifdef KOS_PROTECTED_TEXT_IDE
+    if (r < 0) { say("Cannot save outside your own directory or to a read-only file", AT_FAIL); return 0; }
+#else
     if (r == -2) { say("Cannot save in /bin: it holds the system's programs", AT_FAIL); return 0; }
+#endif
     if (r < 0 || (tlen && r != tlen)) { say("Could not save the file", AT_FAIL); return 0; }
     modified = 0;
     char m[160] = "Saved "; sappend(m, sizeof(m), fname);
@@ -295,6 +331,7 @@ static int save(void) {
     return 1;
 }
 
+#ifndef KOS_PROTECTED_TEXT_IDE
 // hola.c -> hola.elf (base name cut to 8 characters, as FAT names are 8.3)
 static void make_out_name(void) {
     const char* base = fname;
@@ -306,6 +343,8 @@ static void make_out_name(void) {
     out_name[o] = 0;
     sappend(out_name, sizeof(out_name), ".elf");
 }
+
+#endif
 
 // ---------------------------------------------------------------- output panel
 
@@ -745,6 +784,7 @@ static int compile(void) {
     char cmd[320] = "kcc -o ";
     const int project = project_manifest[0] != 0;
     char previous_cwd[128];
+    int changed_cwd = 0;
     if (project) {
         char error[128] = "";
         kos_kcc_project_plan_t refreshed;
@@ -758,18 +798,44 @@ static int compile(void) {
         scopy(cmd, sizeof(cmd), active_project.compile);
         scopy(out_name, sizeof(out_name), active_project.output);
         if (!begin_project_command(active_project.build_cwd, previous_cwd)) return 0;
+        changed_cwd = 1;
     } else {
+#ifdef KOS_PROTECTED_TEXT_IDE
+        char source[128], raw_output[128];
+        if (text_ide_resolve(fname, 0, source) != 0) { say("Source access denied", AT_FAIL); return 0; }
+        uint32_t n = (uint32_t)strlen(source), base = n;
+        while (base && source[base - 1] != '/') --base;
+        while (n > base && source[n - 1] != '.') --n;
+        n = n > base ? n - 1 : (uint32_t)strlen(source);
+        if (n + sizeof(".uelf") > sizeof(raw_output)) { say("Output path too long", AT_FAIL); return 0; }
+        memcpy(raw_output, source, n);
+        raw_output[n] = 0;
+        sappend(raw_output, sizeof(raw_output), ".uelf");
+        if (text_ide_resolve(raw_output, 1, out_name) != 0) {
+            say("Copy the source to your own directory before building", AT_FAIL); return 0;
+        }
+        scopy(cmd, sizeof(cmd), "kcc-user --project -o \"");
+        sappend(cmd, sizeof(cmd), out_name);
+        sappend(cmd, sizeof(cmd), "\" \"./");
+        sappend(cmd, sizeof(cmd), source + base);
+        sappend(cmd, sizeof(cmd), "\"");
+        // kcc-user requires relative source arguments inside the working directory.
+        source[base > 1 ? base - 1 : 1] = 0;
+        if (!begin_project_command(source, previous_cwd)) return 0;
+        changed_cwd = 1;
+#else
         make_out_name();
         sappend(cmd, sizeof(cmd), out_name);
         sappend(cmd, sizeof(cmd), " ");
         sappend(cmd, sizeof(cmd), fname);
+#endif
     }
     say("Compiling...", AT_MSG);
     render();
     int32_t code = -1;
     out[0] = 0;
     int32_t r = kos_run((const int8_t*)cmd, (int8_t*)out, sizeof(out), &code);
-    if (project && kos_chdir((const int8_t*)previous_cwd) != 0) {
+    if (changed_cwd && kos_chdir((const int8_t*)previous_cwd) != 0) {
         say("Build returned but the previous folder no longer exists", AT_FAIL); return 0;
     }
     out_len = (int)strlen(out);
@@ -800,21 +866,36 @@ static void run_program(void) {
         if (!compile()) return;
     }
     char cmd[320] = "", previous_cwd[128];
+    int changed_cwd = 0;
     if (project) {
         scopy(cmd, sizeof(cmd), active_project.run);
         if (!begin_project_command(active_project.run_cwd, previous_cwd)) return;
+        changed_cwd = 1;
     } else {
+#ifdef KOS_PROTECTED_TEXT_IDE
+        scopy(cmd, sizeof(cmd), "run-kcc-user \"");
+        sappend(cmd, sizeof(cmd), out_name);
+        sappend(cmd, sizeof(cmd), "\"");
+        char folder[128];
+        scopy(folder, sizeof(folder), out_name);
+        uint32_t base = (uint32_t)strlen(folder);
+        while (base && folder[base - 1] != '/') --base;
+        folder[base > 1 ? base - 1 : 1] = 0;
+        if (!begin_project_command(folder, previous_cwd)) return;
+        changed_cwd = 1;
+#else
         int has_slash = 0;
         for (const char* p = out_name; *p; ++p) if (*p == '/') has_slash = 1;
         if (!has_slash) scopy(cmd, sizeof(cmd), "./");
         sappend(cmd, sizeof(cmd), out_name);
+#endif
         if (run_args[0]) { sappend(cmd, sizeof(cmd), " "); sappend(cmd, sizeof(cmd), run_args); }
     }
 
     kos_clear();
     int32_t code = -1;
     int32_t r = kos_run((const int8_t*)cmd, 0, 0, &code);
-    if (project && kos_chdir((const int8_t*)previous_cwd) != 0)
+    if (changed_cwd && kos_chdir((const int8_t*)previous_cwd) != 0)
         say("The previous working folder no longer exists", AT_FAIL);
     char m[96];
     if (r < 0) scopy(m, sizeof(m), "\n[could not start the program]");
@@ -897,8 +978,13 @@ static int handle_key(int8_t c);
 
 static void new_project(void) {
     kos_kcc_project_settings_t fields = {0};
+#ifdef KOS_PROTECTED_TEXT_IDE
+    scopy(fields.parent, sizeof(fields.parent), text_ide_home());
+    scopy(fields.output, sizeof(fields.output), "main.uelf");
+#else
     scopy(fields.parent, sizeof(fields.parent), "/home");
     scopy(fields.output, sizeof(fields.output), "main.elf");
+#endif
     if (!prompt("Project name/folder: ", fields.name, sizeof(fields.name)) || !fields.name[0] ||
         !prompt("Author (optional): ", fields.author, sizeof(fields.author)) ||
         !prompt("Parent (existing under /home): ", fields.parent, sizeof(fields.parent)) ||
@@ -1054,10 +1140,20 @@ static int handle_key(int8_t c) {
     return 1;
 }
 
+#ifdef KOS_PROTECTED_TEXT_IDE
+int kos_protected_ide_main(int32_t argc, const int8_t* const* argv) {
+    fname[0] = out_name[0] = run_args[0] = project_manifest[0] = find_text[0] = message[0] = 0;
+    built_gen = 0xFFFFFFFFu;
+    panel_open = show_help = find_len_hl = clip_len = last_was_cut = out_nl = ndiags = 0;
+    err_line = panel_sel = -1;
+    set_text("", 0);
+    const int8_t* arg = argc > 1 ? argv[1] : 0;
+#else
 int main(void) {
     reindex();
     int32_t argc = kos_sys_table()->get_argc ? kos_sys_table()->get_argc() : 0;
     const int8_t* arg = (argc > 1 && kos_sys_table()->get_arg) ? kos_sys_table()->get_arg(1) : 0;
+#endif
     if (arg && (arg[0] == '-' && (arg[1] == 'h' || arg[1] == '-'))) {
         kos_puts((const int8_t*)"Usage: ide [FILE.c | PROJECT.kcc]\n  Edit, compile (F5) and run (F9) C programs. F1 inside shows the keys.\n");
         return 0;
