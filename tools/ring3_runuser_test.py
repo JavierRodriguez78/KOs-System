@@ -18,7 +18,7 @@ from context_menu_test import wait
 from ring3_trace_fixture import trace_fixture
 
 
-def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, fresh_home=False, mutate=False, system=False, monitor=False, memory=False, fpu=False, smpbench=False, hardware=False, ping=False, trace=False):
+def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, fresh_home=False, mutate=False, system=False, monitor=False, memory=False, fpu=False, smpbench=False, hardware=False, ping=False, trace=False, examples=False):
     with ExitStack() as cleanup:
         directory = cleanup.enter_context(tempfile.TemporaryDirectory(prefix="kos-runuser-"))
         work = Path(directory)
@@ -122,7 +122,7 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
                         def key(*names):
                             q("send-key", keys=[{"type": "qcode", "data": k} for k in names],
                               **{"hold-time": 45})
-                            time.sleep(0.115)
+                            time.sleep(0.17 if examples else 0.115)
 
                         def command(text):
                             for c in text:
@@ -140,9 +140,9 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
                             return "\n".join(raw[i:i + 80].decode("ascii", "replace").rstrip(" \0")
                                              for i in range(0, len(raw), 80))
 
-                        def visible(fragment):
+                        def visible(fragment, seconds=25):
                             try:
-                                wait(lambda: fragment in screen(), fragment, 25)
+                                wait(lambda: fragment in screen(), fragment, seconds)
                             except RuntimeError:
                                 print(screen(), file=sys.stderr)
                                 raise
@@ -157,6 +157,52 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
                         command("root")
                         command("root")
                         visible("root@kos:")
+                        if examples:
+                            command("kcursers_demo")
+                            visible("Pulsa Q o Intro.")
+                            key("q")
+                            visible("kcursers: fin")
+                            command("kcursers_demo.elf")
+                            visible("Ring 0 programs are disabled")
+                            command("mkdir -p /home/users/0/console")
+                            visible("root@kos:/#")
+                            command("cd /home/examples")
+                            for name in ("hola", "primos", "adivina", "agenda", "kcursers_demo"):
+                                command(f"kcc-user --project -o /home/users/0/console/{name}.uelf ./{name}.c")
+                                visible(f"kcc: /home/users/0/console/{name}.uelf (", 60)
+                                wait(lambda: screen().rstrip().splitlines()[-1] == "root@kos:/home/examples#",
+                                     f"kcc-user returns to prompt for {name}")
+                                time.sleep(0.35)
+                            command("run-kcc-user /home/users/0/console/agenda.uelf")
+                            visible("ejecuta desde tu carpeta privada")
+                            command("cd /home/users/0/console")
+                            command("./hola.uelf uno dos")
+                            visible("argumento 2: dos")
+                            command("./primos.uelf 100")
+                            visible("25 primos hasta 100")
+                            command("./primos.uelf 9999999999")
+                            visible("Uso: primos.uelf")
+                            command("./agenda.uelf")
+                            visible("Contactos anadidos a agenda.txt")
+                            command("cat agenda.txt")
+                            wait(lambda: "Ana 611222333\nLuis 622333444\nMarta 600111222" in
+                                 screen().rsplit("cat agenda.txt", 1)[-1],
+                                 "sorted private agenda on disk")
+                            command("./adivina.uelf")
+                            visible("Tu intento:")
+                            command("101")
+                            visible("Escribe un numero del 1 al 100.")
+                            command("0")
+                            command("q")
+                            visible("Hasta luego.")
+                            command("./kcursers_demo.uelf")
+                            visible("Pulsa Q o Intro.")
+                            key("ret")
+                            visible("kcursers: fin")
+                            command("echo shell-ready")
+                            visible("\nshell-ready\n")
+                            command("cd /")
+                            visible("\nroot@kos:/#")
                         if system:
                             command("date")
                             visible("\n2024-02-29 13:")
@@ -546,6 +592,16 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
                         vm.kill()
                         vm.wait()
 
+        if examples:
+            for name in ("hola", "primos", "adivina", "agenda", "kcursers_demo"):
+                elf = subprocess.check_output(["mtype", "-i", str(disk),
+                                               f"::/home/users/0/console/{name}.uelf"])
+                assert elf[:4] == b"\x7fELF" and struct.unpack_from("<I", elf, 36)[0] == 0x4B4F5301, name
+            assert subprocess.check_output(["mtype", "-i", str(disk),
+                                            "::/home/users/0/console/agenda.txt"]) == (
+                b"Ana 611222333\nLuis 622333444\nMarta 600111222\n")
+            assert subprocess.run(["mdir", "-i", str(disk), "::/home/examples/agenda.txt"],
+                                  capture_output=True).returncode != 0
         if fresh_home:
             subprocess.run(["mdir", "-i", str(disk), "::/home/users/0/fresh home/child folder/"],
                            check=True, stdout=subprocess.DEVNULL)
@@ -588,6 +644,7 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
               + (", serial/parallel isolated prime counts" if smpbench else "")
               + (", x87 state across scheduled sleeps" if fpu else "")
               + (", private page-crossing memory checks" if memory else "")
+              + (", five console examples in Ring 3" if examples else "")
               + (", monitor snapshots and keyboard exit" if monitor else "")
               + (", scoped ICMP trace with " + ("two-hop fixture" if adapter else "no NIC") if trace else "")
               + (", scoped ICMP echo with " + ("e1000" if adapter else "no NIC") if ping else "")
@@ -597,9 +654,9 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
 
 
 if __name__ == "__main__":
-    if len(sys.argv) not in (3, 4, 5) or (len(sys.argv) == 4 and sys.argv[3] not in ("--io", "--net", "--fresh-home", "--mutate", "--system", "--monitor", "--memtest", "--fputest", "--smpbench", "--hardware", "--ping", "--traceroute")) or (
+    if len(sys.argv) not in (3, 4, 5) or (len(sys.argv) == 4 and sys.argv[3] not in ("--io", "--net", "--fresh-home", "--mutate", "--system", "--monitor", "--memtest", "--fputest", "--smpbench", "--hardware", "--ping", "--traceroute", "--examples")) or (
             len(sys.argv) == 5 and sys.argv[3] != "--policy"):
-        raise SystemExit("usage: ring3_runuser_test.py <iso> <seed> [--io|--net|--fresh-home|--mutate|--system|--monitor|--memtest|--fputest|--smpbench|--hardware|--ping|--traceroute|--policy <elf>]")
+        raise SystemExit("usage: ring3_runuser_test.py <iso> <seed> [--io|--net|--fresh-home|--mutate|--system|--monitor|--memtest|--fputest|--smpbench|--hardware|--ping|--traceroute|--examples|--policy <elf>]")
     iso, seed = [Path(p).resolve(strict=True) for p in sys.argv[1:3]]
     mode = sys.argv[3] if len(sys.argv) > 3 else ""
     elf = Path(sys.argv[4]).resolve(strict=True) if mode == "--policy" else None
@@ -608,7 +665,7 @@ if __name__ == "__main__":
         run(iso, seed, cpu, io=mode == "--io", net=mode == "--net", adapter=mode in ("--net", "--hardware", "--ping", "--traceroute"), isolated_elf=elf,
             fresh_home=mode == "--fresh-home", mutate=mode in ("--io", "--mutate"),
             system=mode in ("--system", "--policy"), monitor=mode == "--monitor", memory=mode == "--memtest", fpu=mode == "--fputest", smpbench=mode == "--smpbench",
-            hardware=mode == "--hardware", ping=mode == "--ping", trace=mode == "--traceroute")
+            hardware=mode == "--hardware", ping=mode == "--ping", trace=mode == "--traceroute", examples=mode == "--examples")
     if mode == "--net" and 1 in cpus:
         run(iso, seed, 1, net=True, adapter=False)
     if mode == "--ping" and 1 in cpus:

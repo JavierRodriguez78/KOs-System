@@ -3,7 +3,16 @@
 #include <stdlib.h>
 
 int main(int argc, char** argv) {
-    int n = argc > 1 ? atoi(argv[1]) : 100000;
+    int n = 100000;
+    if (argc > 1) {
+        const char* p = argv[1];
+        n = 0;
+        while (*p >= '0' && *p <= '9' && n <= 500000) n = n * 10 + *p++ - '0';
+        if (*p || n < 2 || n > 500000 || argc != 2) {
+            puts("Uso: primos.uelf [2..500000]");
+            return 2;
+        }
+    }
     char* compuesto = calloc(n + 1, 1);
     unsigned t0 = clock();
     int total = 0;

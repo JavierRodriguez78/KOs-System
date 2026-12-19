@@ -21,6 +21,19 @@ static int32_t call(uint32_t op, uint32_t a, uint32_t b, uint32_t c) {
     return KOS_SC_E_AGAIN;
 }
 
+/* Share the session-local demo with the source compiled by kcc-user. */
+#define KOS_BUNDLED_CONSOLE_DEMO
+static int demo_read_key(void) {
+    for (;;) {
+        int32_t key = kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, KOS_SC_CONSOLE_READ),
+                                        KOS_SC_STDIN, 0, 0);
+        if (key != KOS_SC_E_AGAIN) return key;
+        (void)kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, KOS_SC_YIELD), 0, 0, 0);
+    }
+}
+#include "../../disk/home/examples/kcursers_demo.c"
+#undef KOS_BUNDLED_CONSOLE_DEMO
+
 static int eq(const char* a, const char* b) {
     while (*a && *a == *b) { ++a; ++b; }
     return *a == *b;
@@ -964,6 +977,7 @@ int main(int argc, char** argv) {
     if (argc > 0 && eq(argv[0], "ss")) return ss_command(argc, argv);
     if (argc > 0 && (eq(argv[0], "reboot") || eq(argv[0], "shutdown")))
         return power_command(argc, argv);
+    if (argc > 0 && eq(argv[0], "kcursers_demo")) return kcursers_demo();
     if (argc > 0 && eq(argv[0], "mac")) return mac_command(argc, argv);
     if (argc > 0 && eq(argv[0], "date")) return date_command(argc, argv);
     if (argc > 0 && eq(argv[0], "smpbench-worker")) return kos_user_smpbench_worker(argc, argv);

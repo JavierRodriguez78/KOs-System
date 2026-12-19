@@ -430,7 +430,15 @@ tests use throwaway copies of the disk:
 ### What a Ring 3 program has
 
 The runtime (`application/kcc_urt.c`) is compiled ahead of every program and
-talks to the kernel only through the Ring 3 calls:
+talks to the kernel only through the Ring 3 calls.
+
+A program started from the foreground of either shell (e.g. `./adivina.uelf`)
+receives printable keys and Ctrl+C from that session only, and writes to that
+same session as it runs. The compiler, captured output and IDE/queued launches
+do not borrow interactive keyboard input. Compile the console examples in
+`/home/examples` and run them from your own folder; see `LEEME.txt`.
+
+The runtime provides:
 
 - the usual standard headers (`stdio.h`, `stdlib.h`, `string.h`, `ctype.h`,
   `stdint.h`, `stdbool.h`, `limits.h`, `time.h`, `assert.h`, `math.h`,

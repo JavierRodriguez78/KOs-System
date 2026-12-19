@@ -815,7 +815,8 @@ static bool trace_hostname(const char* name) {
 #endif
 
 static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const char* const* argv,
-                                char* out, uint32_t capacity, int32_t* code, bool bundled = false) {
+                                char* out, uint32_t capacity, int32_t* code, bool bundled = false,
+                                bool foreground = false) {
     auto output = [&](const char* text, uint32_t n) {
         if (out && capacity) {
             if (n >= capacity) n = capacity - 1;
@@ -860,10 +861,14 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     context.grant_ping = ping;
     context.grant_trace = trace;
     context.grant_mac_status = bundled && kos::lib::String::strcmp(argv[0], "mac") == 0;
-    context.stream_stdout = bundled && (is_file_applet(argv[0]) || monitor || ping || trace ||
+    const bool curses = bundled && kos::lib::String::strcmp(argv[0], "kcursers_demo") == 0;
+    // Only the foreground shell lends its terminal to a user program.
+    // IDE builds and callers capturing output retain their non-interactive ABI.
+    const bool interactive = foreground && !build && (!bundled || curses) && !(out && capacity);
+    context.stream_stdout = interactive || (bundled && (is_file_applet(argv[0]) || monitor || ping || trace ||
         kos::lib::String::strcmp(argv[0], "lshw") == 0 ||
-        kos::lib::String::strcmp(argv[0], "hardware_info_app") == 0);
-    context.grant_stdin = (monitor || ping || trace) && !(out && capacity);
+        kos::lib::String::strcmp(argv[0], "hardware_info_app") == 0));
+    context.grant_stdin = interactive || ((monitor || ping || trace) && !(out && capacity));
     char path[KOS_SC_CWD_CAPACITY];
     if (!bundled && (!normalize_abs_path(argv[build ? 3 : (direct ? 0 : 1)], context.cwd, path, sizeof(path)) ||
         !kos::lib::UserBuildPathAllowed(path, context.uid)))
@@ -964,7 +969,7 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     // A build may take a while (a big program in QEMU); a program of the
     // user runs until it ends, its window closes or Ctrl+C in its terminal
     // stops it. Bundled applets keep their limits.
-    const uint32_t limit = build ? 100u * 300u : !bundled ? 0x7FFFFFFFu : monitor ? 3400u : 1800u;
+    const uint32_t limit = build ? 100u * 300u : (!bundled || interactive) ? 0x7FFFFFFFu : monitor ? 3400u : 1800u;
     const auto result = scheduler->WaitUser(child, limit, captured, sizeof(captured), done,
         context.stream_stdout ? +consume : nullptr, &stream);
     if (result == kos::process::ChildWait::OutputClosed) {
@@ -1172,12 +1177,12 @@ bool kos::sys::IsIsolatedProgramName(const int8_t* path) {
 }
 
 int32_t kos::sys::RunIsolatedCommand(int32_t argc, const int8_t* const* argv,
-                                      int8_t* out, uint32_t capacity, int32_t* code) {
+                                      int8_t* out, uint32_t capacity, int32_t* code, bool foreground) {
     if (argc <= 0 || !argv || !argv[0] || !argv[0][0]) return kNotIsolatedCommand;
     if (kos::lib::String::strcmp(argv[0], "kcc-user") == 0)
         return run_isolated_program(true, false, argc, argv, out, capacity, code);
     if (kos::lib::String::strcmp(argv[0], "run-kcc-user") == 0)
-        return run_isolated_program(false, false, argc, argv, out, capacity, code);
+        return run_isolated_program(false, false, argc, argv, out, capacity, code, false, foreground);
     if (!kos::kernel::LegacyExecutionEnabled() && kos::lib::String::strcmp(argv[0], "smpbench") == 0)
         return run_isolated_smpbench(argc, argv, out, capacity, code);
     // Exact names of bundled applets. Do not treat arbitrary paths as applets
@@ -1196,11 +1201,12 @@ int32_t kos::sys::RunIsolatedCommand(int32_t argc, const int8_t* const* argv,
          kos::lib::String::strcmp(argv[0], "ping") == 0 ||
          kos::lib::String::strcmp(argv[0], "traceroute") == 0 ||
          kos::lib::String::strcmp(argv[0], "ss") == 0 ||
+         kos::lib::String::strcmp(argv[0], "kcursers_demo") == 0 ||
          kos::lib::String::strcmp(argv[0], "mac") == 0 ||
          kos::lib::String::strcmp(argv[0], "ifconfig") == 0 || is_file_applet(argv[0])))
-        return run_isolated_program(false, true, argc, argv, out, capacity, code, true);
+        return run_isolated_program(false, true, argc, argv, out, capacity, code, true, foreground);
     if (IsIsolatedProgramName(argv[0]))
-        return run_isolated_program(false, true, argc, argv, out, capacity, code);
+        return run_isolated_program(false, true, argc, argv, out, capacity, code, false, foreground);
     return kNotIsolatedCommand;
 }
 
