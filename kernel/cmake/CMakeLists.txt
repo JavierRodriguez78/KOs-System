@@ -1225,6 +1225,11 @@ add_custom_target(cpu-adaptive-test
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/cpu_adaptive_test.py" "${ISO_OUT}" "${KOS_SEED}"
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 
+# Its active mode: the rule in charge of the quota
+add_custom_target(cpu-adaptive-active-test
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/cpu_adaptive_active_test.py" "${ISO_OUT}" "${KOS_SEED}"
+    DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+
 # CPU telemetry in QEMU: rest against a background load (kernel/docs/cpu_telemetry.md)
 add_custom_target(cpu-telemetry-test
     COMMAND python3 "${KOS_ROOT_DIR}/../tools/cpu_telemetry_test.py" "${ISO_OUT}" "${KOS_SEED}"
