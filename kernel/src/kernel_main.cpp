@@ -283,7 +283,7 @@ extern "C" void kernelMain(const void* multiboot_structure, uint32_t multiboot_m
     kos::audio::StartService();
     // CPU and desktop telemetry, one sample a second (#80, cpustat)
     kos::process::telemetry::Start();
-    // The adaptive CPU service, only observing (#82), if services.cfg enables it
+    // The adaptive CPU service, only observing (#82), unless services.cfg disables it
     kos::process::adaptive::StartConfigured();
 #ifdef KOS_RING3_MEDIA_TEST
     StartRing3MediaProbe();

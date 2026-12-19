@@ -123,7 +123,9 @@ bool AdaptiveService::Start() {
 void AdaptiveService::Stop() { adaptive::Stop(); }
 
 void StartConfigured() {
-    if (g_configured) adaptive::Start();
+    if (!g_configured) return;
+    UseModel(ModelSource::Test);             // they only show the network at work: it observes
+    adaptive::Start();
 }
 
 bool Start() {
