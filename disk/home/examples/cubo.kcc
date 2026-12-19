@@ -1,0 +1,6 @@
+format=1
+name=Cubo 3D CPU
+entry=cubo.c
+output=cubo.uelf
+run.cwd=.
+target=ring3

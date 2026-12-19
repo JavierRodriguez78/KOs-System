@@ -62,7 +62,7 @@ def glyph_run_origin(frame, char):
     return glyph_text_origin(frame, char * 18)
 
 
-def run(iso, seed, graphical, temp, clock=False, tabs=False, trace_fd=None, trace_hops=None, demo=False):
+def run(iso, seed, graphical, temp, clock=False, tabs=False, trace_fd=None, trace_hops=None, demo=False, graphics_demos=False):
     disk, serial, qmp, dump = (temp / n for n in ("scratch.img", "serial.log", "qmp.sock", "screen"))
     shutil.copyfile(seed, disk)
     output = temp / "scroll.txt"
@@ -169,6 +169,12 @@ def run(iso, seed, graphical, temp, clock=False, tabs=False, trace_fd=None, trac
                         q("quit")
                         vm.wait(timeout=8)
                         print("Desktop Clock: PASS (installed launcher displays RTC date in protected mode)")
+                        return
+                    if graphics_demos:
+                        from ring3_graphics_demos_test import exercise
+                        exercise(shot, q, type_text, key)
+                        q("quit")
+                        vm.wait(timeout=8)
                         return
                     if tabs or demo:
                         accent = bytes.fromhex("5eead4")

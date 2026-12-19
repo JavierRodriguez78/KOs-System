@@ -22,11 +22,15 @@
 // Prints one PASS/FAIL line per check and a summary. In text mode the only
 // check is that opening a window returns KOS_GFX_E_UNAVAILABLE.
 
+#ifdef KOS_RING3_GRAPHICS_DEMO
+#include "../user/gfx_demo_runtime.h"
+#else
 #include <lib/libc/stdio.h>
 #include <lib/libc/string.h>
 #include <lib/libc/stdint.h>
 #include <lib/libc/proc.h>
 #include <lib/libc/net.h>
+#endif
 #include <kos/gfx.h>
 
 static int g_fail = 0, g_pass = 0;
@@ -49,6 +53,7 @@ static kos_gfx_window_desc_t desc(uint32_t w, uint32_t h, const char* title) {
     return d;
 }
 
+#ifndef KOS_RING3_GRAPHICS_DEMO
 static uint32_t parse_hex(const char* s) {
     uint32_t v = 0;
     for (; s && *s; ++s) {
@@ -60,6 +65,8 @@ static uint32_t parse_hex(const char* s) {
     }
     return v;
 }
+
+#endif
 
 #define PW 320
 #define PH 200
@@ -97,9 +104,14 @@ static int pattern(void) {
     kos_gfx_window_t w = 0;
     check("open pattern window", kos_gfx_open(&d, &w), KOS_GFX_OK);
     if (!w) return 1;
+#ifdef KOS_RING3_GRAPHICS_DEMO
+    draw_pattern(PW);
+    kos_gfx_surface_t sf = surface(PW);
+#else
     draw_pattern(PW + PAD);
     kos_gfx_surface_t sf = surface(PW + PAD);
-    check("present padded pattern", kos_gfx_present(w, &sf), KOS_GFX_OK);
+#endif
+    check("present test pattern", kos_gfx_present(w, &sf), KOS_GFX_OK);
     // Changing the buffer after present must not touch the delivered frame
     for (uint32_t i = 0; i < sizeof g_buf / 4; ++i) g_buf[i] = 0x00FF00;
     kos_sleep_ms(6000);
@@ -112,18 +124,24 @@ static void present_checks(kos_gfx_window_t w) {
     draw_pattern(PW);
     sf = surface(PW);
     check("present 320x200, packed rows", kos_gfx_present(w, &sf), KOS_GFX_OK);
+#ifdef KOS_RING3_GRAPHICS_DEMO
+    sf = surface(PW + PAD);
+    check("padded rows refused in Ring 3", kos_gfx_present(w, &sf), KOS_GFX_E_INVALID);
+#else
     draw_pattern(PW + PAD);
     sf = surface(PW + PAD);
     check("present 320x200, padded rows", kos_gfx_present(w, &sf), KOS_GFX_OK);
     sf.length = sf.stride * (PH - 1) + PW * 4;
     check("length = exact minimum (last row unpadded)", kos_gfx_present(w, &sf), KOS_GFX_OK);
-    sf.length -= 1;
+#endif
+    sf = surface(PW); sf.length -= 1;
     check("length one byte short refused", kos_gfx_present(w, &sf), KOS_GFX_E_INVALID);
 
     sf = surface(PW); sf.stride = PW * 4 - 4;
     check("stride below width*4 refused", kos_gfx_present(w, &sf), KOS_GFX_E_INVALID);
     sf = surface(PW); sf.stride = PW * 4 + 2;
     check("stride not a multiple of 4 refused", kos_gfx_present(w, &sf), KOS_GFX_E_INVALID);
+#ifndef KOS_RING3_GRAPHICS_DEMO
     sf = surface(PW); sf.stride = 0x40000000u; sf.length = 0xFFFFFFFFu;
     check("stride*height overflowing 32 bits refused", kos_gfx_present(w, &sf), KOS_GFX_E_INVALID);
     sf = surface(PW); sf.pixels = (const void*)0xFFFFF000u; sf.length = 0xFFFFFFFFu;
@@ -132,6 +150,7 @@ static void present_checks(kos_gfx_window_t w) {
     check("unmapped buffer refused", kos_gfx_present(w, &sf), KOS_GFX_E_INVALID);
     sf = surface(PW); sf.pixels = (const uint8_t*)g_buf + 2;
     check("misaligned buffer refused", kos_gfx_present(w, &sf), KOS_GFX_E_INVALID);
+#endif
     sf = surface(PW); sf.pixels = 0;
     check("null pixels refused", kos_gfx_present(w, &sf), KOS_GFX_E_INVALID);
     sf = surface(PW); sf.width = PW - 1;
@@ -169,7 +188,9 @@ static int keys(void) {
         if (kos_gfx_open(&d, &win[k]) != KOS_GFX_OK) { kos_printf("open failed\n"); return 1; }
         fill(win[k], 0x404040);
     }
+#ifndef KOS_RING3_GRAPHICS_DEMO
     kos_writefile((const int8_t*)"/home/gfxkeys.log", (const uint8_t*)"", 0, 0);
+#endif
     uint32_t n = 0;
     while (win[0] || win[1]) {
         kos_gfx_event_t ev;
@@ -182,7 +203,9 @@ static int keys(void) {
                  k == 0 ? 'A' : (k == 1 ? 'B' : '?'), ev_name(ev.type), ev.key, ev.text, ev.modifiers,
                  (ev.flags & KOS_GFX_EVF_REPEAT) ? " REPEAT" : "", "", ev.count);
         kos_puts((const int8_t*)line);
+#ifndef KOS_RING3_GRAPHICS_DEMO
         kos_writefile((const int8_t*)"/home/gfxkeys.log", (const uint8_t*)line, strlen(line), 1);
+#endif
         if (k < 0) continue;
         if (ev.type == KOS_GFX_EVENT_FOCUS_IN) fill(win[k], 0x00A000);
         if (ev.type == KOS_GFX_EVENT_FOCUS_OUT) fill(win[k], 0x404040);
@@ -198,6 +221,20 @@ static int keys(void) {
 
 static void event_checks(kos_gfx_window_t w) {
     kos_gfx_event_t ev;
+#ifdef KOS_RING3_GRAPHICS_DEMO
+    // Open is queued: the compositor may still deliver focus events after
+    // the initial drain. Wait for one quiet interval, not a particular order.
+    int32_t r = 1;
+    uint32_t dt = 0;
+    for (unsigned i = 0; i < 8 && r > 0; ++i) {
+        const uint32_t t0 = kos_uptime_ms();
+        r = kos_gfx_next_event(w, &ev, 200);
+        dt = kos_uptime_ms() - t0;
+    }
+    check("idle wait returns 0", r, 0);
+    check("idle wait did not return early", dt >= 200, 1);
+    check("nonblocking poll is empty", kos_gfx_next_event(w, &ev, 0), 0);
+#else
     // Drain what is queued (FOCUS_IN and FOCUS_OUT from opening the windows)
     while (kos_gfx_next_event(w, &ev, 0) > 0) { }
     uint32_t t0 = kos_uptime_ms();
@@ -211,11 +248,13 @@ static void event_checks(kos_gfx_window_t w) {
     check("timeout 200 ms returns 0 with no event", r, 0);
     check("timeout 200 ms waited 200..400 ms", dt >= 200 && dt < 400, 1);
     if (!(dt >= 200 && dt < 400)) kos_printf("     waited %u ms\n", dt);
+#endif
     check("null event pointer refused", kos_gfx_next_event(w, 0, 0), KOS_GFX_E_INVALID);
     while (kos_gfx_next_event(KOS_GFX_NO_WINDOW, &ev, 0) > 0) { }   // the other window's focus events
     check("any-window wait returns 0 with no event", kos_gfx_next_event(KOS_GFX_NO_WINDOW, &ev, 0), 0);
 }
 
+#ifndef KOS_RING3_GRAPHICS_DEMO
 static int child(const char* hex) {
     kos_gfx_window_t h = parse_hex(hex);
     kos_gfx_event_t ev;
@@ -227,10 +266,14 @@ static int child(const char* hex) {
     return g_fail ? 1 : 0;
 }
 
+#endif
+
 int main(void) {
     const int32_t argc = kos_argc();
     const char* a1 = argc > 1 ? (const char*)kos_argv(1) : "";
+#ifndef KOS_RING3_GRAPHICS_DEMO
     if (strcmp(a1, "child") == 0) return child(argc > 2 ? (const char*)kos_argv(2) : "0");
+#endif
     if (strcmp(a1, "pattern") == 0) return pattern();
     if (strcmp(a1, "keys") == 0) return keys();
 
@@ -264,6 +307,8 @@ int main(void) {
     check("short struct_size refused", kos_gfx_open(&d, &x), KOS_GFX_E_INVALID);
     check("null desc refused", kos_gfx_open(0, &x), KOS_GFX_E_INVALID);
 
+    // Cross-process ownership on the isolated ABI is covered by ring3-media-test.
+#ifndef KOS_RING3_GRAPHICS_DEMO
     // Another process may not use our handles
     {
         char cmd[48];
@@ -273,6 +318,8 @@ int main(void) {
         check("child process ran", rr, 0);
         check("child process saw its access refused", code, 0);
     }
+
+#endif
 
     // Close A: the handle dies, even for this process
     check("close A", kos_gfx_close(a), KOS_GFX_OK);
@@ -288,7 +335,7 @@ int main(void) {
     while (kos_gfx_next_event(b, &ev, 0) > 0) { }      // its focus events
     check("B still valid", kos_gfx_next_event(b, &ev, 0), 0);
 
-    // Per-process limit: B plus three more, then refused
+    // Keep B open; attempts beyond the per-process limit must be refused.
     kos_gfx_window_t more[KOS_GFX_MAX_WINDOWS];
     uint32_t opened = 0;
     int32_t last = KOS_GFX_OK;

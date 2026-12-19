@@ -9,8 +9,8 @@
  * Flechas izquierda/derecha: girar. Arriba/abajo: acercar y alejar.
  * Espacio: textura o colores. Esc o la X: salir.
  *
- * Compilalo con  kcc cubo.c  y ejecutalo con  ./cubo  desde el terminal
- * del escritorio, o abrelo con  ide cubo.c  y pulsa F9. */
+ * Abre cubo.kcc en el IDE grafico y pulsa F9 para compilar y ejecutar
+ * en Ring 3, o usa kcc-user desde el terminal (ver LEEME.txt). */
 #include <stdio.h>
 #include <string.h>
 #include <time.h>

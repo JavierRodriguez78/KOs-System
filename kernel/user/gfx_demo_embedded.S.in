@@ -1,0 +1,7 @@
+.section .rodata.kos_demo_@demo@,"a",@progbits
+.balign 16
+.globl kos_@demo@_user_begin, kos_@demo@_user_end
+kos_@demo@_user_begin:
+.incbin "@KOS_DEMO_ELF@"
+kos_@demo@_user_end:
+.section .note.GNU-stack,"",@progbits

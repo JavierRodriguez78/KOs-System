@@ -1,0 +1,6 @@
+format=1
+name=Ventana 2D
+entry=ventana.c
+output=ventana.uelf
+run.cwd=.
+target=ring3

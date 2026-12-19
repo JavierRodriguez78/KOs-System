@@ -38,16 +38,26 @@
 // does not. Every 5 seconds, and on exit, the program prints its frame
 // rate and how long rendering takes. Needs the graphical desktop.
 
+#ifdef KOS_RING3_GRAPHICS_DEMO
+#include "../user/gfx_demo_runtime.h"
+#else
 #include <lib/libc/stdio.h>
 #include <lib/libc/string.h>
 #include <lib/libc/stdint.h>
 #include <lib/libc/proc.h>
 #include <lib/libc/net.h>
+#endif
 #include <kos/gfx.h>
 #include <kos/gfx3d.h>
 
+#ifdef KOS_RING3_GRAPHICS_DEMO
+#include <kos/user_media.h>
+#define MAX_W KOS_USER_GFX_WIDTH
+#define MAX_H KOS_USER_GFX_HEIGHT
+#else
 #define MAX_W 640
 #define MAX_H 480
+#endif
 #define TEX 64
 #define BORDER 2
 #define TURN_PER_S KOS_G3D_DEG(90)
@@ -374,7 +384,7 @@ int main(void) {
             info.frames == KOS_G3D_FRAMES_DEVICE ? "device" : info.frames == KOS_G3D_FRAMES_COPIED ? "copied" : "memory",
             frames, ms, frames ? ms * 1000u / frames : 0, frames ? render_us / frames : 0,
             frames ? present_us / frames : 0, lost, info.device_name[0] ? info.device_name : "-");
-        if (n > 0 && kos_writefile((const int8_t*)log_path, (const uint8_t*)line, (uint32_t)n, 1) != n)
+        if (n > 0 && (unsigned)n < sizeof line && kos_writefile((const int8_t*)log_path, (const uint8_t*)line, (uint32_t)n, 1) != n)
             kos_printf("cube3d: cannot write %s\n", log_path);
     }
     return lost;
