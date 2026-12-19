@@ -109,12 +109,12 @@ Also see the [login](docs/media/screenshot-login.png),
 
 ### Desktop
 - Compositor with a 1280×800 default mode, double buffering and redraws only when something changes.
-- Login screen, movable windows, a taskbar and an application launcher fed by `.desktop` files (mouse or keyboard).
+- Login screen, movable windows, a taskbar (a click brings the window to the front, a second one minimizes it) and an application launcher fed by `.desktop` files (mouse or keyboard).
 - **Right-click context menus** on the desktop (Terminal, Files, IDE, Applications), in the file browser, in the IDE and in programs' own windows.
 - Built-in apps: **IDE** for C programs and projects, **process monitor** (per-CPU meters, sortable thread list, end/stop/resume/priority), hardware dashboard (CPU, graphics with every display adapter and the GPU's 3D state, memory, storage, network, **audio**, PCI and controllers), file browser and clock.
 - **File browser** with long names, open/edit in the IDE, copy and paste, rename, new folder and delete with a confirmation dialog ([file browser](kernel/docs/desktop_apps.md#file-browser)).
-- Desktop widgets: CPU/memory load with history graphs (plus GPU use and VRAM when there is 3D), and network status (interface, link, DHCP/static, IP/prefix, gateway, MAC and DNS).
-- Graphical terminal with independent tabs, a translucent background, and a scrollbar that appears when the pointer approaches the right edge. Both shells have output scrollback.
+- Desktop widgets, a row of equal tiles along the top that always stays behind the windows: network status (interface, link, DHCP/static, IP/prefix, gateway, MAC and DNS), CPU/memory load with history graphs (plus GPU use and VRAM when there is 3D), and the clock.
+- Graphical terminal with independent tabs, a translucent background, and a scrollbar that appears when the pointer approaches the right edge. Both shells have output scrollback (PageUp/PageDown).
 
 ### Graphics for programs
 - **2D API, `<kos/gfx.h>`** ([graphics API](kernel/docs/gfx_api.md)): ELF programs open their own windows (up to 4 each), present XRGB8888 frames and read keyboard, mouse, focus and close events. A stable C ABI: no framebuffer pointers, no compositor classes. Right-clicks reach the program, and `<kos/context_menu.h>` helps it draw its own menu. Try `gfxdemo`.

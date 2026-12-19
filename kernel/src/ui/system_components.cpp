@@ -160,8 +160,6 @@ void ClockComponent::Render() {
     constexpr uint32_t kBgA = theme::kSurface;
     constexpr uint32_t kBorderTop = theme::kBorderStrong;
     constexpr uint32_t kBorderBot = theme::kBorder;
-    constexpr uint32_t kScale = 2u;
-    constexpr uint32_t kGlyphW2 = 8u * kScale;
 
     uint32_t cx = d.x + 1, cy = d.y + 1;
     uint32_t cw = d.w > 2 ? d.w - 2 : d.w;
@@ -170,7 +168,12 @@ void ClockComponent::Render() {
     kos::gfx::Compositor::FillRect(cx, cy, cw, ch, kBgA);
     DrawFrameRect(cx, cy, cw, ch, kBorderTop, kBorderBot);
 
-    const uint32_t padY = 4u;
+    // Time and date centered in the tile, as large as it allows
+    const uint32_t dateScale = cw >= 176u ? 2u : 1u;
+    const uint32_t timeScale = cw >= 272u ? 4u : cw >= 208u ? 3u : 2u;
+    const uint32_t kGlyphW2 = 8u * timeScale;
+    const uint32_t textH = 8u * (timeScale + dateScale) + 12u;
+    const uint32_t padY = ch > textH ? (ch - textH) / 2u : 0u;
     uint32_t timeLen = static_cast<uint32_t>(tp);
     uint32_t timeRowW = timeLen * kGlyphW2;
     uint32_t timeX = (cw > timeRowW) ? cx + (cw - timeRowW) / 2u : cx + 4u;
@@ -179,14 +182,17 @@ void ClockComponent::Render() {
         char c = timeBuf[i];
         if (c < 32 || c > 127) c = '?';
         const uint8_t* glyph = kos::gfx::kFont8x8Basic[c - 32];
-        DrawGlyphScaled(timeX + i * kGlyphW2, timeY, glyph, kPhosphor, kPhosphorShadow, kScale);
+        DrawGlyphScaled(timeX + i * kGlyphW2, timeY, glyph, kPhosphor, kPhosphorShadow, timeScale);
     }
 
     uint32_t dateLen = static_cast<uint32_t>(dp);
-    uint32_t dateRowW = dateLen * 8u;
+    uint32_t dateRowW = dateLen * 8u * dateScale;
     uint32_t dateX = (cw > dateRowW) ? cx + (cw - dateRowW) / 2u : cx + 4u;
-    uint32_t dateY = timeY + kScale * 8u + 4u;
-    DrawText8x8Shadowed(dateX, dateY, dateBuf, kPhosphorDim, kPhosphorShadow);
+    uint32_t dateY = timeY + timeScale * 8u + 12u;
+    for (uint32_t i = 0; i < dateLen; ++i) {
+        DrawGlyphScaled(dateX + i * 8u * dateScale, dateY, kos::gfx::kFont8x8Basic[SanitizeGlyphChar(dateBuf[i]) - 32],
+                        kPhosphorDim, kPhosphorShadow, dateScale);
+    }
 }
 
 bool ClockComponent::OnInputEvent(const input::InputEvent& event) {
@@ -391,22 +397,35 @@ void SystemHudComponent::Render() {
     }
     BufTerminate(line3, sizeof(line3), p3);
 
+    // The rows share the height the core meters leave; 12 pixels each at least.
+    namespace smp = kos::arch::x86::smp;
+    uint32_t cores = smp::OnlineCount();
+    if (cores > SystemHudComponent::kMaxCores) cores = SystemHudComponent::kMaxCores;
+    const uint32_t cols = (cores <= 8u) ? 2u : 4u;
+    const uint32_t coresH = cores > 1u ? 8u + ((cores + cols - 1u) / cols) * 10u : 6u;
+    const uint32_t rows = gpu ? 5u : 3u;
+    uint32_t pitch = ch > coresH ? (ch - coresH) / rows : 12u;
+    if (pitch < 12u) pitch = 12u;
+    const uint32_t textDy = (pitch - 12u) / 2u;
+    const uint32_t meterH = pitch - 6u;
+    const uint32_t meterW = cw > 96u ? cw - 82u : 14u;
+
     uint32_t tx = cx + 4u;
     uint32_t cpuColor = colorByLoad(last_cpu_pct_);
     uint32_t memColor = colorByLoad(last_mem_pct_);
     uint32_t batColor = hasBattery ? colorByLoad(batPct) : kFgDim;
 
-    DrawText8x8Shadowed(tx, cy + 2u, line1, cpuColor, kShadow);
-    drawHistoryBar(tx + 72u, cy + 3u, 96u, 6u,
+    DrawText8x8Shadowed(tx, cy + 2u + textDy, line1, cpuColor, kShadow);
+    drawHistoryBar(tx + 72u, cy + 3u, meterW, meterH,
                    cpu_history_, SystemHudComponent::kHistoryLen,
                    history_head_, cpuColor, true);
 
-    DrawText8x8Shadowed(tx, cy + 14u, line2, memColor, kShadow);
-    drawHistoryBar(tx + 72u, cy + 15u, 96u, 6u,
+    DrawText8x8Shadowed(tx, cy + 2u + pitch + textDy, line2, memColor, kShadow);
+    drawHistoryBar(tx + 72u, cy + 3u + pitch, meterW, meterH,
                    mem_history_, SystemHudComponent::kHistoryLen,
                    history_head_, memColor, true);
 
-    uint32_t batY = cy + 26u;
+    uint32_t batY = cy + 2u + 2u * pitch;
     if (gpu) {
         char line[24]; uint32_t p = 0;
         BufPutStr(line, sizeof(line), p, "GPU: ");
@@ -414,11 +433,11 @@ void SystemHudComponent::Render() {
         BufPutChar(line, sizeof(line), p, '%');
         BufTerminate(line, sizeof(line), p);
         const uint32_t gpuColor = colorByLoad(last_gpu_pct_);
-        DrawText8x8Shadowed(tx, batY, line, gpuColor, kShadow);
-        drawHistoryBar(tx + 72u, batY + 1u, 96u, 6u,
+        DrawText8x8Shadowed(tx, batY + textDy, line, gpuColor, kShadow);
+        drawHistoryBar(tx + 72u, batY + 1u, meterW, meterH,
                        gpu_history_, SystemHudComponent::kHistoryLen,
                        history_head_, gpuColor, true);
-        batY += 12u;
+        batY += pitch;
 
         const bool known = last_vram_pct_ >= 0;
         const uint32_t vram = known ? static_cast<uint32_t>(last_vram_pct_) : 0u;
@@ -432,27 +451,23 @@ void SystemHudComponent::Render() {
         }
         BufTerminate(line, sizeof(line), p);
         const uint32_t vramColor = known ? colorByLoad(vram) : kFgDim;
-        DrawText8x8Shadowed(tx, batY, line, vramColor, kShadow);
-        drawHistoryBar(tx + 72u, batY + 1u, 96u, 6u,
+        DrawText8x8Shadowed(tx, batY + textDy, line, vramColor, kShadow);
+        drawHistoryBar(tx + 72u, batY + 1u, meterW, meterH,
                        vram_history_, SystemHudComponent::kHistoryLen,
                        history_head_, vramColor, known);
-        batY += 12u;
+        batY += pitch;
     }
 
-    DrawText8x8Shadowed(tx, batY, line3, batColor, kShadow);
-    drawHistoryBar(tx + 72u, batY + 1u, 96u, 6u,
+    DrawText8x8Shadowed(tx, batY + textDy, line3, batColor, kShadow);
+    drawHistoryBar(tx + 72u, batY + 1u, meterW, meterH,
                    bat_history_, SystemHudComponent::kHistoryLen,
                    history_head_, batColor, hasBattery);
 
     // One meter per core: "N pct% [history]", 2 per row (4 per row past 8
     // cores, without the percentage).
-    namespace smp = kos::arch::x86::smp;
-    uint32_t cores = smp::OnlineCount();
-    if (cores > SystemHudComponent::kMaxCores) cores = SystemHudComponent::kMaxCores;
     if (cores > 1u) {
-        const uint32_t sepY = batY + 11u;
+        const uint32_t sepY = batY + pitch - 1u;
         kos::gfx::Compositor::FillRect(tx, sepY, (cw > 8u ? cw - 8u : cw), 1u, kBorderLo);
-        const uint32_t cols = (cores <= 8u) ? 2u : 4u;
         const uint32_t colW = (cw - 8u) / cols;
         for (uint32_t i = 0; i < cores; ++i) {
             const uint32_t x = tx + (i % cols) * colW;
@@ -594,14 +609,18 @@ void NetworkHudComponent::Render() {
     const char* gw  = (configured && cfg->gw[0])  ? cfg->gw  : "-";
     const char* dns = (configured && cfg->dns[0]) ? cfg->dns : "-";
 
-    // Layout: two label/value columns, 3 rows matching the CPU/MEM widget.
+    // Layout: one label/value column, 8 rows spread over the tile's height.
     const uint32_t label = theme::kTextMuted;
     const uint32_t value = theme::kTextPrimary;
     const uint32_t x0 = cx + 6u;
     const uint32_t x0v = x0 + 4u * 8u;
-    const uint32_t x1 = x0 + 24u * 8u;
-    const uint32_t x1v = x1 + 4u * 8u;
-    const uint32_t y0 = cy + 2u, y1 = cy + 14u, y2 = cy + 26u;
+    uint32_t pitch = ch > 4u ? (ch - 4u) / 8u : 12u;
+    if (pitch < 10u) pitch = 10u;
+    const uint32_t y0 = cy + 2u + (pitch - 8u) / 2u;
+    auto row = [&](uint32_t n, const char* name_, const char* text, uint32_t color) {
+        DrawText8x8Shadowed(x0, y0 + n * pitch, name_, label, 0);
+        DrawText8x8Shadowed(x0v, y0 + n * pitch, text, color, 0);
+    };
 
     uint32_t nameLen = 0; while (name[nameLen]) ++nameLen;
     DrawText8x8Shadowed(x0, y0, name, theme::kAccentHover, 0);
@@ -609,24 +628,18 @@ void NetworkHudComponent::Render() {
     // Status dot + text
     kos::gfx::Compositor::FillRect(sx, y0 + 1u, 6u, 6u, statusColor);
     DrawText8x8Shadowed(sx + 10u, y0, status, statusColor, 0);
-    if (mode[0]) DrawText8x8Shadowed(x1, y0, mode, label, 0);
+    if (mode[0]) {
+        uint32_t statusLen = 0; while (status[statusLen]) ++statusLen;
+        DrawText8x8Shadowed(sx + 10u + (statusLen + 2u) * 8u, y0, mode, label, 0);
+    }
 
-    DrawText8x8Shadowed(x0, y1, "IP", label, 0);
-    DrawText8x8Shadowed(x0v, y1, ip, configured ? value : label, 0);
-    DrawText8x8Shadowed(x1, y1, "GW", label, 0);
-    DrawText8x8Shadowed(x1v, y1, gw, value, 0);
+    row(1u, "IP", ip, configured ? value : label);
+    row(2u, "GW", gw, value);
+    row(3u, "DNS", dns, value);
+    row(4u, "ACT", macs, hasNic ? theme::kAccentHover : label);
+    row(5u, "ORG", original_text, hasNic ? 0xFFF9C76Bu : label);
 
-    DrawText8x8Shadowed(x0, y2, "ACT", label, 0);
-    DrawText8x8Shadowed(x0v, y2, macs, hasNic ? theme::kAccentHover : label, 0);
-    DrawText8x8Shadowed(x1, y2, "DNS", label, 0);
-    DrawText8x8Shadowed(x1v, y2, dns, value, 0);
-
-    DrawText8x8Shadowed(x0, cy + 38u, "ORG", label, 0);
-    DrawText8x8Shadowed(x0v, cy + 38u, original_text, hasNic ? 0xFFF9C76Bu : label, 0);
-
-    // Lines 5/6: what the Internet sees (public address, provider).
-    const uint32_t y3 = cy + 50u, y4 = cy + 62u;
-    if (cy + ch < y4 + 8u) return;            // widget too short for them
+    // Last two rows: what the Internet sees (public address, provider).
     kos::services::PublicNetInfo pub;
     const bool havePub = up && kos::services::NetworkManagerService::PublicInfo(pub);
     char pubs[24]; uint32_t pp = 0;
@@ -655,14 +668,9 @@ void NetworkHudComponent::Render() {
     BufTerminate(isp, sizeof(isp), ps);
 
     const bool known = havePub && pub.state == 1;
-    DrawText8x8Shadowed(x0, y3, "PUB", label, 0);
-    DrawText8x8Shadowed(x0v, y3, pubs, known ? value : label, 0);
-    if (asn[0]) {
-        DrawText8x8Shadowed(x1, y3, "AS", label, 0);
-        DrawText8x8Shadowed(x1v, y3, asn, value, 0);
-    }
-    DrawText8x8Shadowed(x0, y4, "ISP", label, 0);
-    DrawText8x8Shadowed(x0v, y4, isp, known ? theme::kAccentHover : label, 0);
+    row(6u, "PUB", pubs, known ? value : label);
+    if (asn[0]) DrawText8x8Shadowed(x0v + (pp + 1u) * 8u, y0 + 6u * pitch, asn, label, 0);
+    row(7u, "ISP", isp, known ? theme::kAccentHover : label);
 }
 
 bool NetworkHudComponent::OnInputEvent(const input::InputEvent& event) {

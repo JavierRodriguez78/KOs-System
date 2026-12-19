@@ -67,7 +67,6 @@ static uint32_t s_clock_win_id = 0; // desktop clock/date widget
 static uint32_t s_system_hud_win_id = 0; // desktop CPU/MEM/GPU/BAT widget
 static uint32_t s_network_hud_win_id = 0; // desktop network (IP/MAC) widget
 static uint32_t s_hardware_info_win_id = 0; // desktop hardware information window
-static uint32_t kDesktopClockTopInset = 80u; // reserved top strip to avoid overlap with top widgets (grows with the CPU widget)
 
 // ========== File Browser window state ==========
 static uint32_t s_file_browser_win_id = 0;
@@ -951,58 +950,42 @@ static void RenderWindowContentsByZOrder() {
     }
 }
 
+// Windows may use the whole screen except the taskbar; the desktop widgets
+// stay behind them (WindowRole::Desktop).
+static void UpdateWorkArea() {
+    const auto& fb = kos::gfx::GetInfo();
+    uint32_t h = fb.height;
+    if (s_taskbar_enabled && h > kTaskbarHeight) h -= kTaskbarHeight;
+    kos::ui::SetWorkArea(0, 0, fb.width, h);
+}
+
+// Desktop widgets: one row of equal tiles along the top, from the left:
+// network, CPU/memory, clock. Screens too narrow for three have no network tile.
+static void CreateDesktopWidgets() {
+    static constexpr uint32_t kGap = 8u, kMinW = 256u, kMaxW = 416u, kMinH = 112u;
+    const uint32_t width = kos::gfx::GetInfo().width;
+    const uint32_t tiles = width >= 3u * kMinW + 4u * kGap ? 3u : 2u;
+    uint32_t w = (width - (tiles + 1u) * kGap) / tiles;
+    if (w > kMaxW) w = kMaxW;
+    // Several cores (one meter each) and a 3D device need more height.
+    uint32_t h = kos::ui::SystemHudComponent::HeightFor(kos::arch::x86::smp::DetectedCount(),
+        kos::drivers::gpu::virtio_gpu::VirtioGpuDriver::Passed3d());
+    if (h < kMinH) h = kMinH;
+
+    auto tile = [&](uint32_t& window, uint32_t fromRight, const char* title) {
+        if (window != 0) return;
+        window = kos::ui::CreateWindowEx(width - (fromRight + 1u) * (w + kGap), kGap, w, h,
+                                         kos::ui::theme::kSurface, title,
+                                         kos::ui::WindowRole::Desktop, kos::ui::WF_Frameless);
+    };
+    tile(s_clock_win_id, 0u, "Clock");
+    tile(s_system_hud_win_id, 1u, "SystemHUD");
+    if (tiles == 3u) tile(s_network_hud_win_id, 2u, "NetworkHUD");
+}
+
 static void CreatePostLoginWindows() {
-    if (s_clock_win_id == 0) {
-        const auto& fb = kos::gfx::GetInfo();
-        // "HH:MM:SS" = 8 chars * 16px (2x) = 128px + 14px padding
-        // height: 4 + 16 + 4 + 8 + 4 = 36px
-        uint32_t cw = 142, ch = 36;
-        uint32_t cx = (fb.width > cw + 8u) ? fb.width - cw - 8u : 0u;
-        uint32_t cy = 8u;
-        s_clock_win_id = kos::ui::CreateWindowEx(cx, cy, cw, ch, kos::ui::theme::kSurface, "Clock",
-                             kos::ui::WindowRole::Utility,
-                             kos::ui::WF_Frameless);
-    }
-
-    if (s_system_hud_win_id == 0) {
-        const auto& fb = kos::gfx::GetInfo();
-        // Taller with several cores (one meter each) and with a 3D device.
-        const uint32_t hudW = 176u;
-        const uint32_t hudH = kos::ui::SystemHudComponent::HeightFor(kos::arch::x86::smp::DetectedCount(),
-            kos::drivers::gpu::virtio_gpu::VirtioGpuDriver::Passed3d());
-        if (8u + hudH + 8u > kDesktopClockTopInset) kDesktopClockTopInset = 8u + hudH + 8u;
-        const uint32_t clockW = 142u;
-        uint32_t hx = 8u;
-        if (fb.width > (clockW + hudW + 24u)) {
-            hx = fb.width - clockW - hudW - 16u;
-        }
-        s_system_hud_win_id = kos::ui::CreateWindowEx(hx, 8u, hudW, hudH, kos::ui::theme::kSurface, "SystemHUD",
-                                  kos::ui::WindowRole::Utility,
-                                  kos::ui::WF_Frameless);
-    }
-
-    // Network widget, left of the CPU/MEM widget (skipped if the screen is too narrow).
-    if (s_network_hud_win_id == 0) {
-        const auto& fb = kos::gfx::GetInfo();
-        const uint32_t netW = 360u, netH = 78u;   // 6 rows, including active and original MAC
-        const uint32_t used = 142u + 176u + 24u; // clock + HUD + gaps
-        if (fb.width > used + netW + 8u) {
-            uint32_t nx = fb.width - used - netW;
-            if (8u + netH + 8u > kDesktopClockTopInset) kDesktopClockTopInset = 8u + netH + 8u;
-            s_network_hud_win_id = kos::ui::CreateWindowEx(nx, 8u, netW, netH, kos::ui::theme::kSurface, "NetworkHUD",
-                                       kos::ui::WindowRole::Utility,
-                                       kos::ui::WF_Frameless);
-        }
-    }
-
-    // Reserve a top strip so auto-positioned windows won't overlap the clock widget.
-    {
-        const auto& fb = kos::gfx::GetInfo();
-        uint32_t workY = kDesktopClockTopInset;
-        uint32_t workH = (fb.height > workY ? fb.height - workY : 0u);
-        if (s_taskbar_enabled && workH > kTaskbarHeight) workH -= kTaskbarHeight;
-        kos::ui::SetWorkArea(0, workY, fb.width, workH);
-    }
+    UpdateWorkArea();
+    CreateDesktopWidgets();
 
     if (s_mouse_win_id == 0) {
         uint32_t w = 280, h = 56;
@@ -1016,14 +999,13 @@ static void CreatePostLoginWindows() {
 
     // Desktop tile layout: Process Monitor on top, Hardware Info on bottom.
     // This avoids default overlap and keeps both panes visible at startup.
-    kos::gfx::Rect area;
-    kos::ui::GetWorkArea(area);
+    const kos::gfx::Rect area = kos::ui::GetPlacementArea(0u);   // below the widgets
     const uint32_t pad = 8u;
     const uint32_t gap = 8u;
     uint32_t contentX = area.x + pad;
-    uint32_t contentY = area.y + pad;
+    uint32_t contentY = area.y;
     uint32_t contentW = (area.w > pad * 2u) ? (area.w - pad * 2u) : area.w;
-    uint32_t contentH = (area.h > pad * 2u) ? (area.h - pad * 2u) : area.h;
+    uint32_t contentH = (area.h > pad) ? (area.h - pad) : area.h;
 
     // Reserve a right column for File Browser on medium/large desktops to avoid overlap.
     uint32_t rightColW = 0u;
@@ -1101,17 +1083,20 @@ static void CreatePostLoginWindows() {
         kos::ui::SetWindowSize(s_file_browser_win_id, fbW, fbH);
     }
 
-    // Startup policy: process monitor is the main window (maximized),
-    // the rest of desktop panes start minimized.
+    // Startup policy: process monitor is the main window and fills the space
+    // below the widgets (maximized it would hide them), the rest of desktop
+    // panes start minimized.
     if (s_process_monitor_win_id) {
         kos::ui::WindowState st = kos::ui::GetWindowState(s_process_monitor_win_id);
         if (st == kos::ui::WindowState::Minimized) {
             kos::ui::RestoreWindow(s_process_monitor_win_id);
             st = kos::ui::GetWindowState(s_process_monitor_win_id);
         }
-        if (st != kos::ui::WindowState::Maximized) {
+        if (st == kos::ui::WindowState::Maximized) {
             kos::ui::ToggleMaximize(s_process_monitor_win_id);
         }
+        kos::ui::SetWindowPos(s_process_monitor_win_id, contentX, contentY);
+        kos::ui::SetWindowSize(s_process_monitor_win_id, contentW, contentH);
         kos::ui::BringToFront(s_process_monitor_win_id);
         kos::ui::SetFocusedWindow(s_process_monitor_win_id);
     }
@@ -1232,13 +1217,7 @@ bool WindowManager::Start() {
     // Input subsystem was initialized earlier at BootStage::InputInit
     kos::ui::Init();
     // Define desktop work area (reserve bottom strip for taskbar/panel).
-    {
-        const auto& fb = kos::gfx::GetInfo();
-        uint32_t workY = s_login_active ? 0u : kDesktopClockTopInset;
-        uint32_t workH = (fb.height > workY ? fb.height - workY : 0u);
-        if (s_taskbar_enabled && workH > kTaskbarHeight) workH -= kTaskbarHeight;
-        kos::ui::SetWorkArea(0, workY, fb.width, workH);
-    }
+    UpdateWorkArea();
     // Create a login window first, before any terminal. This is blocking.
     {
         uint32_t w = 320, h = 380;
@@ -1393,13 +1372,7 @@ void WindowManager::Tick() {
     
     if (!kos::gfx::IsAvailable()) return;
     // Keep work area in sync with current resolution/panel reservation.
-    {
-        const auto& fb = kos::gfx::GetInfo();
-        uint32_t workY = s_login_active ? 0u : kDesktopClockTopInset;
-        uint32_t workH = (fb.height > workY ? fb.height - workY : 0u);
-        if (s_taskbar_enabled && workH > kTaskbarHeight) workH -= kTaskbarHeight;
-        kos::ui::SetWorkArea(0, workY, fb.width, workH);
-    }
+    UpdateWorkArea();
     // Kernel log lines stay out of the GUI terminal (it belongs to the shell);
     // they still reach the serial port and the journal.
     int mx, my; uint8_t mb; kos::ui::GetMouseState(mx, my, mb);
@@ -1498,7 +1471,9 @@ void WindowManager::Tick() {
                     kos::ui::BringToFront(tbWin);
                     kos::ui::SetFocusedWindow(tbWin);
                 } else {
-                    if (kos::ui::GetFocusedWindow() == tbWin) {
+                    // Only the window in front is minimized; one that has the
+                    // keyboard but is behind another comes to the front.
+                    if (kos::ui::GetFocusedWindow() == tbWin && kos::ui::IsFrontWindow(tbWin)) {
                         kos::ui::MinimizeWindow(tbWin);
                     } else {
                         kos::ui::BringToFront(tbWin);
