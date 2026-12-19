@@ -24,6 +24,16 @@ static inline int kos_trace_option_is(const char* a, const char* b) {
 }
 
 /* The trusted launcher and Ring 3 applet accept the same syntax. */
+static inline const char* kos_ping_target(int argc, const char* const* argv, unsigned* count) {
+    *count = KOS_USER_PING_MAX;
+    if (argc == 2 && argv[1][0] && argv[1][0] != '-') return argv[1];
+    if (argc != 4 || !kos_trace_option_is(argv[1], "-c")) return 0;
+    const char* value = argv[2];
+    if (value[0] < '1' || value[0] > '0' + (int)KOS_USER_PING_MAX || value[1] ||
+        !argv[3][0] || argv[3][0] == '-') return 0;
+    *count = (unsigned)(value[0] - '0');
+    return argv[3];
+}
 static inline int kos_trace_parse(int argc, const char* const* argv, kos_trace_options_t* out) {
     out->host = 0;
     out->hops = KOS_USER_TRACE_MAX;
