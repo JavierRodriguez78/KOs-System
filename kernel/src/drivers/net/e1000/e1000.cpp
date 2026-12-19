@@ -18,9 +18,6 @@ using namespace kos::lib;
 // Forward declaration of the driver instance (set during Activate)
 static E1000Driver* g_e1000_instance = nullptr;
 
-// Forward declare RX submission function
-extern "C" void e1000_submit_rx_frame(const kos::common::uint8_t* frame, kos::common::uint32_t len);
-
 E1000Driver::E1000Driver() {}
 
 bool E1000Driver::enable_pci_bus_mastering() {
@@ -181,67 +178,52 @@ bool E1000Driver::init_tx_ring() {
     return true;
 }
 
+void E1000Driver::free_unstarted_rx_ring() {
+    for (auto& buffer : rx_buffers_) {
+        if (buffer) Heap::Free(buffer);
+        buffer = nullptr;
+    }
+    if (rx_descs_) Heap::Free(rx_descs_);
+    rx_descs_ = nullptr;
+}
+
 bool E1000Driver::init_rx_ring() {
-    // Allocate RX descriptors (must be 16-byte aligned)
-    rx_descs_ = (RxDesc*)Heap::Alloc(sizeof(RxDesc) * RX_DESC_COUNT, 16);
+    constexpr uint32_t page_size = 4096;
+    constexpr uint32_t bytes = sizeof(RxDesc) * RX_DESC_COUNT;
+    static_assert(sizeof(RxDesc) == 16 && bytes % 128 == 0 && bytes <= page_size);
+    static_assert(RX_DESC_COUNT >= 2 && RX_BUFFER_SIZE == 2048);
+    rx_descs_ = static_cast<RxDesc*>(Heap::Alloc(bytes, page_size));
     if (!rx_descs_) return false;
-    
-    // Allocate RX buffers
-    rx_buffers_ = (uint8_t**)Heap::Alloc(sizeof(uint8_t*) * RX_DESC_COUNT);
-    if (!rx_buffers_) {
-        Heap::Free(rx_descs_);
+    const auto ring_phys = Paging::GetPhys((virt_addr_t)(uintptr_t)rx_descs_);
+    if (!ring_phys) {
+        free_unstarted_rx_ring();
         return false;
     }
-    
-    // Initialize RX descriptors
     for (uint32_t i = 0; i < RX_DESC_COUNT; ++i) {
-        rx_buffers_[i] = (uint8_t*)Heap::Alloc(RX_BUFFER_SIZE, 16);
-        if (!rx_buffers_[i]) {
-            // Cleanup on failure
-            for (uint32_t j = 0; j < i; ++j) {
-                Heap::Free(rx_buffers_[j]);
-            }
-            Heap::Free(rx_buffers_);
-            Heap::Free(rx_descs_);
+        // Each buffer fits within its own physical page.
+        rx_buffers_[i] = static_cast<uint8_t*>(Heap::Alloc(RX_BUFFER_SIZE, page_size));
+        const auto phys = rx_buffers_[i] ? Paging::GetPhys((virt_addr_t)(uintptr_t)rx_buffers_[i]) : 0;
+        if (!phys) {
+            free_unstarted_rx_ring();
             return false;
         }
-        
-        const phys_addr_t rx_buf_phys = Paging::GetPhys((virt_addr_t)(uintptr_t)rx_buffers_[i]);
-        if (!rx_buf_phys) {
-            for (uint32_t j = 0; j <= i; ++j) {
-                if (rx_buffers_[j]) Heap::Free(rx_buffers_[j]);
-            }
-            Heap::Free(rx_buffers_);
-            Heap::Free(rx_descs_);
-            return false;
-        }
-
-        rx_descs_[i].addr = (uint64_t)(uint32_t)rx_buf_phys;
-        rx_descs_[i].length = 0;
-        rx_descs_[i].checksum = 0;
-        rx_descs_[i].status = 0;
-        rx_descs_[i].errors = 0;
-        rx_descs_[i].special = 0;
+        rx_descs_[i] = RxDesc{};
+        rx_descs_[i].addr = static_cast<uint64_t>(phys);
     }
-    
+
     rx_head_ = 0;
-    rx_tail_ = RX_DESC_COUNT - 1;
-
-    const phys_addr_t rx_desc_phys = Paging::GetPhys((virt_addr_t)(uintptr_t)rx_descs_);
-    if (!rx_desc_phys) {
-        return false;
-    }
-    
-    // Configure RX registers
-    mmio_write32(REG_RDBAL, (uint32_t)rx_desc_phys);
+    rx_polling_ = rx_discard_chain_ = false;
+    rx_stats_ = RxStats{};
+    (void)mmio_read32(REG_MPC);
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    mmio_write32(REG_RDBAL, static_cast<uint32_t>(ring_phys));
     mmio_write32(REG_RDBAH, 0);
-    mmio_write32(REG_RDLEN, RX_DESC_COUNT * sizeof(RxDesc));
+    mmio_write32(REG_RDLEN, bytes);
     mmio_write32(REG_RDH, 0);
     mmio_write32(REG_RDT, RX_DESC_COUNT - 1);
-    
-    // Enable RX
-    mmio_write32(REG_RCTL, RCTL_EN | RCTL_BAM | (1u << 26));  // Enable RX, broadcast accept, strip CRC
-    
+
+    // Standard Ethernet, 2048-byte DMA buffers, no jumbo frames.
+    mmio_write32(REG_RCTL, RCTL_EN | RCTL_BAM | RCTL_SECRC);
     Logger::Log("e1000: RX ring initialized");
     return true;
 }
@@ -372,40 +354,151 @@ bool E1000Driver::probe_tx_ring(const uint8_t mac[6]) {
 }
 #endif
 
-void E1000Driver::rx_poll() {
-    if (!rx_descs_ || !rx_buffers_) return;
-    
-    // Check each descriptor from current position
-    uint32_t head = rx_head_;
-    
-    while (true) {
-        RxDesc* desc = &rx_descs_[head];
-        
-        // Check if descriptor has data (DD bit)
-        if (!(desc->status & 1)) {
-            break;
-        }
-        
-        // Process only complete, error-free packets
-        const bool complete = (desc->status & (1u << 1)) != 0; // EOP
-        if (complete && desc->length > 0 && desc->errors == 0) {
-            e1000_submit_rx_frame(rx_buffers_[head], desc->length);
-        }
-        
-        // Reset descriptor for reuse
-        desc->status = 0;
-        desc->errors = 0;
-        desc->length = 0;
-        
-        // Move to next descriptor
-        head = (head + 1) % RX_DESC_COUNT;
-        
-        // Update tail to tell hardware this descriptor is available
-        rx_tail_ = (head == 0) ? (RX_DESC_COUNT - 1) : (head - 1);
-        mmio_write32(REG_RDT, rx_tail_);
+namespace {
+constexpr uint8_t rx_done = 1u << 0;
+constexpr uint8_t rx_end = 1u << 1;
+constexpr uint16_t rx_min_frame = 60; // Ethernet minimum without FCS
+constexpr uint16_t rx_max_frame = 1518; // MTU 1500 plus Ethernet header and one VLAN tag
+constexpr uint32_t rx_budget = 4;
+static_assert(rx_budget < RX_DESC_COUNT - 1);
+
+enum class RxAction { Deliver, BadLength, DescriptorError, StartDiscard, ContinueDiscard };
+
+constexpr RxAction classify_rx(bool discarding, bool end, uint16_t len, uint8_t errors) {
+    if (discarding) return RxAction::ContinueDiscard;
+    if (!end) return RxAction::StartDiscard;
+    if (errors) return RxAction::DescriptorError;
+    if (len < rx_min_frame || len > rx_max_frame) return RxAction::BadLength;
+    return RxAction::Deliver;
+}
+static_assert(rx_max_frame <= RX_BUFFER_SIZE);
+static_assert(classify_rx(false, true, 60, 0) == RxAction::Deliver);
+static_assert(classify_rx(false, true, 1514, 0) == RxAction::Deliver);
+static_assert(classify_rx(false, true, 59, 0) == RxAction::BadLength);
+static_assert(classify_rx(false, true, 1519, 0) == RxAction::BadLength);
+static_assert(classify_rx(false, true, 60, 1) == RxAction::DescriptorError);
+static_assert(classify_rx(false, false, 60, 0) == RxAction::StartDiscard);
+static_assert(classify_rx(true, true, 60, 0) == RxAction::ContinueDiscard);
+
+// Only the RX poll owner writes. Readers never modify these counters.
+void rx_count(uint32_t& counter, uint32_t n = 1) {
+    __atomic_store_n(&counter, __atomic_load_n(&counter, __ATOMIC_RELAXED) + n, __ATOMIC_RELAXED);
+}
+
+struct RxPollGuard {
+    bool& busy;
+    uint32_t flags;
+    bool owns;
+    explicit RxPollGuard(bool& b) : busy(b) {
+        asm volatile("pushf; pop %0; cli" : "=r"(flags) :: "memory");
+        owns = !__atomic_test_and_set(&busy, __ATOMIC_ACQUIRE);
     }
-    
-    rx_head_ = head;
+    ~RxPollGuard() {
+        if (owns) __atomic_clear(&busy, __ATOMIC_RELEASE);
+        if (flags & 0x200) asm volatile("sti" ::: "memory");
+    }
+};
+}
+
+E1000Driver::RxStats E1000Driver::rx_stats() const {
+    return {
+        __atomic_load_n(&rx_stats_.delivered, __ATOMIC_RELAXED),
+        __atomic_load_n(&rx_stats_.bad_length, __ATOMIC_RELAXED),
+        __atomic_load_n(&rx_stats_.descriptor_error, __ATOMIC_RELAXED),
+        __atomic_load_n(&rx_stats_.fragmented, __ATOMIC_RELAXED),
+        __atomic_load_n(&rx_stats_.processed, __ATOMIC_RELAXED),
+        __atomic_load_n(&rx_stats_.ring_pressure, __ATOMIC_RELAXED),
+        __atomic_load_n(&rx_stats_.missed, __ATOMIC_RELAXED)
+    };
+}
+
+#ifdef KOS_E1000_RX_TEST
+bool E1000Driver::probe_rx_frame(const uint8_t* frame, uint16_t len) {
+    if (frame[12] != 0x88 || frame[13] != 0xB6) return false;
+    constexpr uint32_t count = 103;
+    const uint32_t seq = (uint32_t(frame[14]) << 8) | frame[15];
+    bool exact = seq == rx_probe_frames_ && seq < count &&
+                 len == (seq % 2 ? 1514 : 60);
+    for (uint32_t i = 16; exact && i < len; ++i)
+        exact = frame[i] == static_cast<uint8_t>(seq + 31 * i);
+    uint8_t reply[1514];
+    if (exact) {
+        String::memmove(reply, frame + 6, 6);
+        String::memmove(reply + 6, frame, 6);
+        String::memmove(reply + 12, frame + 12, len - 12);
+        exact = tx_send(reply, len);
+    }
+    if (!exact) {
+        Logger::Log("NET231 RX PROBE FAIL");
+    } else if (++rx_probe_frames_ == count) {
+        const auto stats = rx_stats();
+        Logger::Log(stats.ring_pressure && !stats.bad_length && !stats.descriptor_error &&
+                    !stats.fragmented && !stats.missed ? "NET231 RX PROBE PASS" : "NET231 RX PROBE FAIL");
+    }
+    return true;
+}
+#endif
+
+void E1000Driver::rx_poll() {
+    // The timer/network path and the desktop may poll on different CPUs.
+    // Elect a single non-blocking owner, including during synchronous RX upcalls.
+    // Preserve the network stack's local-IRQ convention. TX takes its own lock
+    // and never acquires the RX token, so replying from RX cannot invert locks.
+    RxPollGuard guard(rx_polling_);
+    if (!guard.owns || !rx_descs_) return;
+
+    const bool ready = __atomic_load_n(&rx_descs_[rx_head_].status, __ATOMIC_ACQUIRE) & rx_done;
+    const bool pressure = ready && mmio_read32(REG_RDH) == mmio_read32(REG_RDT);
+#ifdef KOS_E1000_RX_TEST
+    // On the private QEMU link only, wait for the first burst to occupy all
+    // usable slots, without blocking the GUI or spinning in the poll path.
+    if (!rx_probe_pressure_) {
+        if (!pressure) return;
+        rx_probe_pressure_ = true;
+    }
+#endif
+    if (pressure) rx_count(rx_stats_.ring_pressure);
+    if (!ready) return;
+    rx_count(rx_stats_.missed, mmio_read32(REG_MPC));
+
+    uint32_t refilled = 0, tail = 0;
+    for (; refilled < rx_budget; ++refilled) {
+        auto& desc = rx_descs_[rx_head_];
+        const uint8_t status = __atomic_load_n(&desc.status, __ATOMIC_ACQUIRE);
+        if (!(status & rx_done)) break;
+        // DD is device write-back. The synchronous callback borrows the
+        // buffer only until it returns, before we transfer ownership via RDT.
+        const bool end = (status & rx_end) != 0;
+        const uint16_t len = desc.length;
+        rx_count(rx_stats_.processed);
+        switch (classify_rx(rx_discard_chain_, end, len, desc.errors)) {
+        case RxAction::Deliver:
+            rx_count(rx_stats_.delivered);
+#ifdef KOS_E1000_RX_TEST
+            if (probe_rx_frame(rx_buffers_[rx_head_], len)) break;
+#endif
+            kos_nic_driver_rx(rx_buffers_[rx_head_], len);
+            break;
+        case RxAction::BadLength: rx_count(rx_stats_.bad_length); break;
+        case RxAction::DescriptorError: rx_count(rx_stats_.descriptor_error); break;
+        case RxAction::StartDiscard: rx_count(rx_stats_.fragmented); break;
+        case RxAction::ContinueDiscard: break;
+        }
+        // Never deliver the final fragment in isolation, even across a wrap
+        // or a subsequent poll. Rearm every consumed descriptor on all paths.
+        rx_discard_chain_ = !end;
+        desc.length = 0;
+        desc.checksum = 0;
+        desc.errors = 0;
+        desc.special = 0;
+        desc.status = 0;
+        tail = rx_head_;
+        rx_head_ = (rx_head_ + 1) % RX_DESC_COUNT;
+    }
+    if (refilled) {
+        __atomic_thread_fence(__ATOMIC_RELEASE);
+        mmio_write32(REG_RDT, tail);
+    }
 }
 
 void E1000Driver::snapshot_rx_registers() {
@@ -429,31 +522,15 @@ void E1000Driver::snapshot_rx_registers() {
     Logger::LogKV("e1000.rx.rdt", buf);
 }
 
-// Preserve RX polling behavior for now. TX uses its separate SMP/IRQ lock.
-namespace {
-struct RingGuard {
-    uint32_t flags;
-    RingGuard() { asm volatile("pushf; pop %0; cli" : "=r"(flags) :: "memory"); }
-    ~RingGuard() { if (flags & 0x200) asm volatile("sti" ::: "memory"); }
-};
-}
-
 static bool e1000_tx_impl(const kos::common::uint8_t* frame, kos::common::uint32_t len) {
     if (!g_e1000_instance) return false;
     return g_e1000_instance->tx_send(frame, len);
-}
-
-// Provide a simple RX submission hook the low-level ISR/poll can call
-extern "C" void e1000_submit_rx_frame(const kos::common::uint8_t* frame, kos::common::uint32_t len) {
-    // Forward to NIC-neutral RX path
-    kos_nic_driver_rx(frame, len);
 }
 
 // Global function to poll RX from external callers (e.g., timer or main loop)
 extern "C" void e1000_rx_poll() {
     if (g_e1000_instance) {
         g_e1000_instance->tx_poll();
-        RingGuard g;
         g_e1000_instance->rx_poll();
     }
 }
