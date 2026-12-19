@@ -62,7 +62,7 @@ def glyph_run_origin(frame, char):
     return glyph_text_origin(frame, char * 18)
 
 
-def run(iso, seed, graphical, temp, clock=False, tabs=False, trace_fd=None, trace_hops=None, trace_geo=None, demo=False, graphics_demos=False, scenario=None, top_panel=False, legacy=False):
+def run(iso, seed, graphical, temp, clock=False, tabs=False, trace_fd=None, trace_hops=None, trace_geo=None, demo=False, graphics_demos=False, scenario=None, top_panel=False, clear_shell=False, legacy=False):
     disk, serial, qmp, dump = (temp / n for n in ("scratch.img", "serial.log", "qmp.sock", "screen"))
     shutil.copyfile(seed, disk)
     output = temp / "scroll.txt"
@@ -214,7 +214,7 @@ def run(iso, seed, graphical, temp, clock=False, tabs=False, trace_fd=None, trac
                         q("quit")
                         vm.wait(timeout=8)
                         return
-                    if tabs or demo:
+                    if tabs or demo or clear_shell:
                         accent = bytes.fromhex("5eead4")
                         def tab_origin():
                             w, h, rgb = shot()
@@ -244,6 +244,29 @@ def run(iso, seed, graphical, temp, clock=False, tabs=False, trace_fd=None, trac
 
                         def text_visible(label):
                             return glyph_text_origin(shot(), label)
+
+                        if clear_shell:
+                            command("echo keepfirst")
+                            wait(lambda: text_visible("keepfirst"), "first tab has previous output")
+                            click(x + 126, y - 10)
+                            wait(lambda: (pos := tab_origin()) and pos[0] == x + 116, "second tab selected")
+                            for alias in ("clear", "cls"):
+                                command("echo onlysecond")
+                                wait(lambda: text_visible("onlysecond"), "second tab has previous output")
+                                time.sleep(0.35)
+                                command(alias)
+                                wait(lambda: not text_visible("onlysecond"), f"{alias} clears this tab")
+                                key("pgup")
+                                assert not text_visible("onlysecond")
+                            click(x + 15, y - 10)
+                            wait(lambda: (pos := tab_origin()) and pos[0] == x, "first tab still accessible")
+                            wait(lambda: text_visible("keepfirst"), "first tab output was not cleared")
+                            command("echo stillready")
+                            wait(lambda: text_visible("stillready"), "first tab stays usable")
+                            q("quit")
+                            vm.wait(timeout=8)
+                            print("Protected graphical clear: PASS (clear/cls affect only the current tab)")
+                            return
 
                         if demo:
                             command("kcursers_demo")
@@ -439,9 +462,9 @@ def run(iso, seed, graphical, temp, clock=False, tabs=False, trace_fd=None, trac
 
 
 if __name__ == "__main__":
-    modes = ("--clock", "--tabs", "--route-map", "--console-demo", "--top-panel")
+    modes = ("--clock", "--tabs", "--route-map", "--console-demo", "--top-panel", "--clear-shell")
     if len(sys.argv) not in (3, 4) or (len(sys.argv) == 4 and sys.argv[3] not in modes):
-        raise SystemExit("usage: shell_scrollback_test.py <iso> <seed> [--clock|--tabs|--route-map|--console-demo|--top-panel]")
+        raise SystemExit("usage: shell_scrollback_test.py <iso> <seed> [--clock|--tabs|--route-map|--console-demo|--top-panel|--clear-shell]")
     iso, seed = [Path(p).resolve(strict=True) for p in sys.argv[1:3]]
     if sys.argv[3:] == ["--route-map"]:
         from ring3_trace_fixture import trace_fixture
@@ -452,7 +475,8 @@ if __name__ == "__main__":
     clock = sys.argv[3:] == ["--clock"]
     tabs = sys.argv[3:] == ["--tabs"]
     demo = sys.argv[3:] == ["--console-demo"]
+    clear_shell = sys.argv[3:] == ["--clear-shell"]
     top_panel = sys.argv[3:] == ["--top-panel"]
-    for graphical in ((True,) if clock or tabs or demo or top_panel else (False, True)):
+    for graphical in ((True,) if clock or tabs or demo or top_panel or clear_shell else (False, True)):
         with tempfile.TemporaryDirectory(prefix="kos-terminal-") as work:
-            run(iso, seed, graphical, Path(work), clock=clock, tabs=tabs, demo=demo, top_panel=top_panel)
+            run(iso, seed, graphical, Path(work), clock=clock, tabs=tabs, demo=demo, top_panel=top_panel, clear_shell=clear_shell)

@@ -18,7 +18,7 @@ from context_menu_test import wait
 from ring3_trace_fixture import trace_fixture
 
 
-def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, fresh_home=False, mutate=False, system=False, monitor=False, memory=False, fpu=False, smpbench=False, hardware=False, ping=False, trace=False, examples=False, legacy_trace=False, sshd_catalog=None):
+def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, fresh_home=False, mutate=False, system=False, monitor=False, memory=False, fpu=False, smpbench=False, hardware=False, ping=False, trace=False, examples=False, legacy_trace=False, sshd_catalog=None, clear_shell=False):
     with ExitStack() as cleanup:
         directory = cleanup.enter_context(tempfile.TemporaryDirectory(prefix="kos-runuser-"))
         work = Path(directory)
@@ -104,14 +104,25 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
                 "ifname=eth0\nmode=static\nip=10.0.2.77\nmask=255.255.255.0\n"
                 "gateway=10.0.2.2\ndns=" + ("10.0.2.2" if trace or ping else "10.0.2.3") + "\n", encoding="ascii")
             subprocess.run(["mcopy", "-o", "-i", str(disk), str(static), "::/etc/network.cfg"], check=True)
+            installed = subprocess.check_output(["mtype", "-i", str(disk), "::/etc/network.cfg"])
+            if installed != static.read_bytes():
+                raise RuntimeError("The QEMU disk does not contain the expected static network fixture")
         dns_queries = []
         fd, observed_hops = (cleanup.enter_context(trace_fixture(ping=ping, dns_queries=dns_queries if ping else None))
                              if (trace or ping) and adapter else (None, []))
         network = (["-netdev", f"socket,id=trace,fd={fd}", "-device",
                     "e1000,netdev=trace,mac=52:54:00:12:34:56"] if fd is not None else ["-nic", nic])
+        drive = f"file={disk},format=raw,if=ide"
+        # Opt-in way to reproduce slow PIO reads in the network case on a
+        # disposable disk. Keep the same static address and assertions.
+        slow_disk = int(os.environ.get("KOS_TEST_ATA_READ_IOPS", "0")) if net and adapter else 0
+        if slow_disk < 0:
+            raise ValueError("KOS_TEST_ATA_READ_IOPS must be non-negative")
+        if slow_disk:
+            drive += f",cache=writethrough,iops_rd={slow_disk}"
         with subprocess.Popen([
             "qemu-system-i386", "-accel", "tcg", "-m", "256", "-smp", str(cpus),
-            "-boot", "d", "-cdrom", str(iso), "-drive", f"file={disk},format=raw,if=ide",
+            "-boot", "d", "-cdrom", str(iso), "-drive", drive,
             "-display", "none", "-monitor", "none",
             "-serial", f"file:{serial}", "-qmp", f"unix:{qmp},server=on,wait=off", "-no-reboot",
         ] + network + (["-rtc", "base=2024-02-29T13:14:00,clock=vm"] if system else []),
@@ -326,6 +337,27 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
                             visible("top: stopped")
                             command("top.elf")
                             visible("Ring 0 programs are disabled")
+                        if clear_shell:
+                            command("echo beforeclear")
+                            visible("beforeclear")
+                            command("clear unexpected")
+                            visible("Usage: clear")
+                            assert "beforeclear" in screen()
+                            for alias in ("clear", "cls"):
+                                command(alias)
+                                wait(lambda: screen().startswith("root@kos:") and
+                                     "beforeclear" not in screen() and "Usage: clear" not in screen(),
+                                     f"{alias} clears the screen and redraws the prompt at the top")
+                                key("pgup")
+                                assert "beforeclear" not in screen(), "old scrollback remains after clearing"
+                                command("echo beforeclear")
+                                visible("beforeclear")
+                            command("clear.elf")
+                            visible("Ring 0 programs are disabled")
+                            q("quit")
+                            vm.wait(timeout=8)
+                            print(f"Protected clear ({cpus} vCPU): PASS (clear/cls built-ins; legacy ELF still blocked)")
+                            return
                         if legacy_trace:
                             assert "Execution mode: LEGACY" in serial.read_text(errors="replace")
                             command("traceroute -m 1 127.0.0.1")
@@ -687,6 +719,11 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
                             fresh_output("cat /home/users/21/private.txt",
                                          "cat: access denied: /home/users/21/private.txt")
                             fresh_output("ls /home/examples", "Nice Name.txt")
+            except Exception:
+                if adapter and serial.exists():
+                    print("--- QEMU network test: serial boot log ---", file=sys.stderr)
+                    print(serial.read_text(errors="replace")[-24000:], file=sys.stderr)
+                raise
             finally:
                 if vm.poll() is None:
                     vm.terminate()
@@ -758,9 +795,9 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
 
 
 if __name__ == "__main__":
-    if len(sys.argv) not in (3, 4, 5) or (len(sys.argv) == 4 and sys.argv[3] not in ("--io", "--net", "--fresh-home", "--mutate", "--system", "--monitor", "--memtest", "--fputest", "--smpbench", "--hardware", "--ping", "--traceroute", "--examples")) or (
+    if len(sys.argv) not in (3, 4, 5) or (len(sys.argv) == 4 and sys.argv[3] not in ("--io", "--net", "--fresh-home", "--mutate", "--system", "--monitor", "--memtest", "--fputest", "--smpbench", "--hardware", "--ping", "--traceroute", "--examples", "--clear-shell")) or (
             len(sys.argv) == 5 and sys.argv[3] not in ("--policy", "--sshd-catalog")):
-        raise SystemExit("usage: ring3_runuser_test.py <iso> <seed> [--io|--net|--fresh-home|--mutate|--system|--monitor|--memtest|--fputest|--smpbench|--hardware|--ping|--traceroute|--examples|--policy <elf>|--sshd-catalog <kernel-elf>]")
+        raise SystemExit("usage: ring3_runuser_test.py <iso> <seed> [--io|--net|--fresh-home|--mutate|--system|--monitor|--memtest|--fputest|--smpbench|--hardware|--ping|--traceroute|--examples|--clear-shell|--policy <elf>|--sshd-catalog <kernel-elf>]")
     iso, seed = [Path(p).resolve(strict=True) for p in sys.argv[1:3]]
     mode = sys.argv[3] if len(sys.argv) > 3 else ""
     elf = Path(sys.argv[4]).resolve(strict=True) if mode == "--policy" else None
@@ -777,7 +814,7 @@ if __name__ == "__main__":
         run(iso, seed, cpu, io=mode == "--io", net=mode == "--net", adapter=mode in ("--net", "--hardware", "--ping", "--traceroute", "--sshd-catalog"), isolated_elf=elf,
             fresh_home=mode == "--fresh-home", mutate=mode in ("--io", "--mutate"),
             system=mode in ("--system", "--policy"), monitor=mode == "--monitor", memory=mode == "--memtest", fpu=mode == "--fputest", smpbench=mode == "--smpbench",
-            hardware=mode == "--hardware", ping=mode == "--ping", trace=mode == "--traceroute", examples=mode == "--examples", sshd_catalog=sshd_catalog)
+            hardware=mode == "--hardware", ping=mode == "--ping", trace=mode == "--traceroute", examples=mode == "--examples", sshd_catalog=sshd_catalog, clear_shell=mode == "--clear-shell")
     if mode == "--net" and 1 in cpus:
         run(iso, seed, 1, net=True, adapter=False)
     if mode == "--ping" and 1 in cpus:

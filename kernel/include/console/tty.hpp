@@ -15,6 +15,7 @@ namespace kos {
                 TTY() = default;
                 ~TTY() = default;
                 static void Clear();
+                static void ClearShell();
                 static void ScrollText(bool older);
                 static void FollowTextOutput();
                 static void Write(const int8_t* s);
