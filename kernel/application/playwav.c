@@ -12,11 +12,20 @@
 //
 // Exit code: 0 played (or checked) to the end, 1 error, 2 stopped by the user.
 
+#ifdef KOS_RING3_AUDIO_APP
+#include "../user/audio_app_runtime.h"
+#define kos_readfile_at audio_app_read_at
+#else
 #include <lib/libc/stdio.h>
 #include <lib/libc/string.h>
 #include <lib/libc/stdint.h>
 #include <lib/libc/keys.h>
 #include <kos/audio.h>
+static void audio_app_abort(kos_audio_stream_t s) {
+    kos_audio_stop(s);
+    kos_audio_close(s);
+}
+#endif
 #include "wav_parse.h"
 
 #define BLOCK_BYTES 16384u
@@ -37,10 +46,14 @@ static void print_time(uint32_t frames, uint32_t rate) {
 
 // Esc or q pressed since the last look
 static int stop_asked(void) {
+#ifdef KOS_RING3_AUDIO_APP
+    return audio_app_stop_asked();
+#else
     int8_t c;
     while (kos_key_poll(&c))
         if (c == KOS_KEY_ESC || c == 'q' || c == 'Q') return 1;
     return 0;
+#endif
 }
 
 static int fail(const char* what, const char* why) {
@@ -94,8 +107,7 @@ static int play(const wav_info_t* w, int quiet) {
         if (want > BLOCK_BYTES) want = BLOCK_BYTES;
         got = kos_readfile_at((const int8_t*)g_path, w->data_offset + off, (uint8_t*)g_block, want, 0);
         if (got != (int32_t)want) {
-            kos_audio_stop(s);
-            kos_audio_close(s);
+            audio_app_abort(s);
             return fail(g_path, got < 0 ? "read error" : "the file got shorter while playing");
         }
         off += want;
@@ -141,8 +153,7 @@ static int play(const wav_info_t* w, int quiet) {
 stopped:
     // Stop silences it at once; close gives the output back
     played = played_frames(s, 0);
-    kos_audio_stop(s);
-    kos_audio_close(s);
+    audio_app_abort(s);
     kos_printf("playwav: stopped at ");
     print_time(played, w->rate);
     kos_printf("\n");
