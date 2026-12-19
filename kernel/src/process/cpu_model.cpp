@@ -55,8 +55,8 @@ Status Features(const telemetry::Sample& s, float out[kInputs]) {
         return Status::IncompleteInput;
     out[0] = (float)s.cpu_permille / 10.0f;
     out[1] = (float)s.ready_tasks / (float)s.cpus;
-    if (s.input_events == 0 || s.input_p95_us == kNone) out[2] = 0.0f;
-    else out[2] = s.input_p95_us >= 1000000u ? 1000.0f : (float)s.input_p95_us / 1000.0f;
+    if (s.frame_us == kNone) out[2] = 0.0f;
+    else out[2] = s.frame_us >= 1000000u ? 1000.0f : (float)s.frame_us / 1000.0f;
     out[3] = (float)s.ram_free_kib * 100.0f / (float)s.ram_total_kib;
     out[4] = (float)s.background_permille / 10.0f;
     out[5] = (float)s.quota_permille / 10.0f;

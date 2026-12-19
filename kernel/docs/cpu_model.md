@@ -18,16 +18,20 @@ same files.
 6 inputs ──(normalise)── 8 hidden, ReLU ── 5 scores ── decision
 ```
 
-- **Inputs** (feature version 1), from a complete telemetry window:
+- **Inputs** (feature version 2), from a complete telemetry window:
 
   | # | Input | Unit | From the sample |
   |---|---|---|---|
   | 0 | CPU use | % | `cpu_permille / 10` |
   | 1 | ready tasks per CPU | tasks | `ready_tasks / cpus` |
-  | 2 | input latency p95 | ms | `input_p95_us / 1000`; 0 without input; at most 1000 |
+  | 2 | frame time of the program in use | ms | `frame_us / 1000`; 0 when none draws; at most 1000 |
   | 3 | free RAM | % of the total | `ram_free_kib / ram_total_kib` |
   | 4 | background CPU | % of all ticks | `background_permille / 10` |
   | 5 | background quota in force | % | `quota_permille / 10` |
+
+  Version 1 had the input latency p95 as input 2. The desktop runs at
+  critical priority, so the background quota barely changes that latency;
+  it does change how fast a normal program draws (#81).
 
   Each input is normalised as `(x − mean) / scale` before the first layer.
   The 6 means and 6 scales travel with the weights.

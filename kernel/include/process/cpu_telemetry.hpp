@@ -20,6 +20,7 @@ constexpr uint32_t kWindowUs = 1000000;      // one sample a second
 constexpr uint32_t kMaxLatencies = 256;      // input latencies kept per window
 constexpr uint32_t kHistory = 64;            // samples kept
 constexpr uint32_t kTickHz = 100;            // scheduler ticks a second, per CPU
+constexpr uint32_t kFramePauseUs = 3000000;  // longer without a frame: the program is not drawing
 constexpr uint32_t kNone = 0xFFFFFFFFu;      // "no value" (no events, no ticks)
 
 // Cumulative counters read at one instant. They wrap; a sample uses the
@@ -31,6 +32,9 @@ struct Counters {
     uint32_t idle_ticks = 0;
     uint32_t background_ticks = 0;   // ticks run by background tasks
     uint32_t background_units = 0;   // work units background tasks reported
+    uint32_t frames = 0;             // frames the program in the active window showed
+    uint32_t frame_time_us = 0;      // and the sum of the times between them
+    uint64_t last_frame_us = 0;      // when the last one was; 0: none yet
 };
 
 struct Sample {
@@ -47,6 +51,9 @@ struct Sample {
     uint32_t input_p50_us = kNone;   // from the interrupt to the end of the desktop's handling
     uint32_t input_p95_us = kNone;
     uint32_t input_max_us = kNone;
+    uint32_t frames = 0;             // frames the program in the active window showed (#81)
+    uint32_t frame_us = kNone;       // mean time between them. Without any: how long the next one
+                                     // is taking, or none past kFramePauseUs (nothing is drawing)
     uint32_t ram_free_kib = 0;       // read only: a signal, nothing manages it
     uint32_t ram_total_kib = 0;
     uint32_t background_ticks = 0;
@@ -78,6 +85,8 @@ void Start();                          // the sampler thread; once
 uint64_t NowUs();                      // the clock the samples use
 void RecordInputLatency(uint32_t us);  // the desktop, after handling an event
 void AddBackgroundWork(uint32_t units);
+// The active window's program showed a frame, `us` after its previous one
+void RecordFrame(uint32_t us);
 // The newest samples, oldest first; returns how many were copied
 uint32_t Copy(Sample* out, uint32_t max);
 // Writes each new sample to the serial log for `seconds` (0 stops): a data

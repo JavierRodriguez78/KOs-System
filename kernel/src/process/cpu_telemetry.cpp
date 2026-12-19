@@ -24,6 +24,11 @@ smp::SpinLock g_input_lock;
 uint32_t g_latency[kMaxLatencies];
 uint32_t g_kept = 0, g_events = 0, g_max = 0;
 
+// Frames of the active window, cumulative: written by programs on any CPU
+smp::SpinLock g_frame_lock;
+uint32_t g_frames = 0, g_frame_time_us = 0;
+uint64_t g_last_frame_us = 0;
+
 // Samples kept, newest at g_history[(g_next - 1) % kHistory]
 smp::SpinLock g_history_lock;
 Sample g_history[kHistory];
@@ -46,6 +51,11 @@ Counters read_counters() {
         c.background_ticks += p.background_ticks;
     }
     c.background_units = __atomic_load_n(&g_background_units, __ATOMIC_RELAXED);
+    const uint32_t f = smp::SpinLockIrqSave(g_frame_lock);
+    c.frames = g_frames;
+    c.frame_time_us = g_frame_time_us;
+    c.last_frame_us = g_last_frame_us;
+    smp::SpinUnlockIrqRestore(g_frame_lock, f);
     return c;
 }
 
@@ -140,6 +150,14 @@ void AddBackgroundWork(uint32_t units) {
     __atomic_fetch_add(&g_background_units, units, __ATOMIC_RELAXED);
 }
 
+void RecordFrame(uint32_t us) {
+    const uint32_t f = smp::SpinLockIrqSave(g_frame_lock);
+    ++g_frames;
+    g_frame_time_us += us;
+    g_last_frame_us = NowUs();
+    smp::SpinUnlockIrqRestore(g_frame_lock, f);
+}
+
 void Stream(uint32_t seconds) {
     g_stream_end_us = seconds ? NowUs() + (uint64_t)seconds * 1000000u : 0;
 }
@@ -164,19 +182,20 @@ static void fmt_permille(char* out, uint32_t size, uint32_t v) {
 }
 
 void Format(const Sample& s, char* out, uint32_t size) {
-    char cpu[12], bg[12], p50[12], p95[12], mx[12], quota[12];
+    char cpu[12], bg[12], p50[12], p95[12], mx[12], quota[12], frame[12];
     fmt_permille(cpu, sizeof cpu, s.cpu_permille);
     fmt_permille(bg, sizeof bg, s.background_permille);
     fmt_value(p50, sizeof p50, s.input_p50_us);
     fmt_value(p95, sizeof p95, s.input_p95_us);
     fmt_value(mx, sizeof mx, s.input_max_us);
+    fmt_value(frame, sizeof frame, s.frame_us);
     if (s.quota_permille < 0) kos::sys::snprintf(quota, sizeof quota, "none");
     else fmt_permille(quota, sizeof quota, (uint32_t)s.quota_permille);
     kos::sys::snprintf(out, size,
         "seq=%u window_us=%u complete=%u cpus=%u ticks=%u cpu_pct=%s ready=%u input=%u p50_us=%s p95_us=%s "
-        "max_us=%s dropped=%u ram_free_kib=%u ram_total_kib=%u bg_ticks=%u bg_pct=%s bg_units=%u quota=%s cost_us=%u",
+        "max_us=%s dropped=%u frames=%u frame_us=%s ram_free_kib=%u ram_total_kib=%u bg_ticks=%u bg_pct=%s bg_units=%u quota=%s cost_us=%u",
         s.seq, s.window_us, (uint32_t)s.complete, s.cpus, s.ticks, cpu, s.ready_tasks, s.input_events, p50, p95,
-        mx, s.input_dropped, s.ram_free_kib, s.ram_total_kib, s.background_ticks, bg, s.background_units, quota,
+        mx, s.input_dropped, s.frames, frame, s.ram_free_kib, s.ram_total_kib, s.background_ticks, bg, s.background_units, quota,
         s.cost_us);
 }
 

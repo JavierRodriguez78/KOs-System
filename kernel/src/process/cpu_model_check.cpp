@@ -154,16 +154,16 @@ void SelfCheck(CheckReport& report) {
     {
         telemetry::Sample s;
         s.complete = true; s.cpus = 2; s.cpu_permille = 1000; s.ready_tasks = 4;
-        s.input_events = 5; s.input_p95_us = 47900; s.ram_free_kib = 65536; s.ram_total_kib = 131072;
+        s.frames = 5; s.frame_us = 47900; s.ram_free_kib = 65536; s.ram_total_kib = 131072;
         s.background_permille = 710; s.quota_permille = 600;
         float f[kInputs];
         EXPECT(Features(s, f) == Status::Ok);
         EXPECT(f[0] == 100.0f && f[1] == 2.0f && absf(f[2] - 47.9f) < 1e-4f && f[3] == 50.0f &&
                absf(f[4] - 71.0f) < 1e-4f && f[5] == 60.0f);
         telemetry::Sample t = s;
-        t.input_events = 0; t.input_p95_us = telemetry::kNone;
-        EXPECT(Features(t, f) == Status::Ok && f[2] == 0.0f);          // no input: no latency
-        t = s; t.input_p95_us = 5000000;
+        t.frames = 0; t.frame_us = telemetry::kNone;
+        EXPECT(Features(t, f) == Status::Ok && f[2] == 0.0f);          // nothing draws
+        t = s; t.frame_us = 2500000;
         EXPECT(Features(t, f) == Status::Ok && f[2] == 1000.0f);       // capped at 1 s
         t = s; t.complete = false;
         EXPECT(Features(t, f) == Status::IncompleteInput);

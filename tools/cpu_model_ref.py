@@ -19,8 +19,8 @@ DELTAS = (-10, -5, 0, 5, 10)
 TIE_ORDER = (2, 1, 3, 0, 4)          # keep, -5, +5, -10, +10
 TIE_EPSILON = 1e-5
 TOLERANCE = 1e-4                     # absolute, on the scores
-MEAN = (50.0, 1.0, 40.0, 50.0, 30.0, 50.0)
-SCALE = (30.0, 1.5, 40.0, 30.0, 30.0, 30.0)
+MEAN = (50.0, 1.0, 100.0, 50.0, 30.0, 50.0)
+SCALE = (30.0, 1.5, 100.0, 30.0, 30.0, 30.0)
 OUT = Path(__file__).resolve().parent.parent / "kernel/include/process/cpu_model_testdata.hpp"
 
 
