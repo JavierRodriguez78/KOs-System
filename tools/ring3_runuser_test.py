@@ -94,9 +94,11 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
             static = work / "network.cfg"
             static.write_text(
                 "ifname=eth0\nmode=static\nip=10.0.2.77\nmask=255.255.255.0\n"
-                "gateway=10.0.2.2\ndns=" + ("10.0.2.2" if trace else "10.0.2.3") + "\n", encoding="ascii")
+                "gateway=10.0.2.2\ndns=" + ("10.0.2.2" if trace or ping else "10.0.2.3") + "\n", encoding="ascii")
             subprocess.run(["mcopy", "-o", "-i", str(disk), str(static), "::/etc/network.cfg"], check=True)
-        fd, observed_hops = cleanup.enter_context(trace_fixture()) if trace and adapter else (None, [])
+        dns_queries = []
+        fd, observed_hops = (cleanup.enter_context(trace_fixture(ping=ping, dns_queries=dns_queries if ping else None))
+                             if (trace or ping) and adapter else (None, []))
         network = (["-netdev", f"socket,id=trace,fd={fd}", "-device",
                     "e1000,netdev=trace,mac=52:54:00:12:34:56"] if fd is not None else ["-nic", nic])
         with subprocess.Popen([
@@ -335,7 +337,7 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
                             visible("Reply from 127.0.0.1")
                             visible("1 probes, 1 replies")
                             command("ping -c 0 127.0.0.1")
-                            visible("Numeric IPv4 only; press q to stop.")
+                            visible("Usage: ping [-c 1..4] HOST")
                             command("ping 224.0.0.1")
                             visible("ping: invalid unicast destination")
                             command("ping -c 2 10.0.2.2")
@@ -346,8 +348,23 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
                                 visible("1 probes, 0 replies")
                                 failure_text = screen().rsplit("ping -c 1 10.0.2.250", 1)[-1]
                                 assert "Destination unreachable" in failure_text or "Request timed out" in failure_text
+                                assert not dns_queries, "literal IPv4 and bad counts must not query DNS"
+                                command("ping -c 1 route.test")
+                                visible("Reply from 192.0.2.9")
+                                visible("1 probes, 1 replies")
+                                assert observed_hops[-1] == socket.inet_aton("192.0.2.9")
+                                assert len(dns_queries) == 1 and dns_queries[0].startswith(b"\x05route\x04test\x00")
+                                sent = len(observed_hops)
+                                command("ping missing.test")
+                                visible("ping: could not resolve hostname (DNS A)")
+                                assert len(dns_queries) >= 2 and dns_queries[-1].startswith(b"\x07missing\x04test\x00")
+                                command("ping a..test")
+                                visible("ping: invalid hostname or IPv4 address")
+                                assert len(observed_hops) == sent, "failed DNS must not send ICMP"
                             else:
                                 visible("ping: network unavailable")
+                                command("ping route.test")
+                                visible("ping: could not resolve hostname (DNS A)")
                             command("ping.elf")
                             wait(lambda: "Ring 0 programs are disabled" in screen().rsplit("ping.elf", 1)[-1],
                                  "protected mode refuses legacy ping ELF")

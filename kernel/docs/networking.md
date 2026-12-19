@@ -10,14 +10,14 @@ resolve through a real DNS server.
 
 ```
 root@kos:/# ping -c 3 www.google.es
-PING www.google.es (216.58.204.163) 56(84) bytes of data.
-64 bytes from 216.58.204.163: icmp_seq=1 ttl=62 time=16.135 ms
-64 bytes from 216.58.204.163: icmp_seq=2 ttl=62 time=16.651 ms
-64 bytes from 216.58.204.163: icmp_seq=3 ttl=62 time=14.937 ms
-
---- www.google.es ping statistics ---
-3 packets transmitted, 3 received, 0% packet loss, time 2015ms
-rtt min/avg/max/mdev = 14.937/15.907/16.651/0.732 ms
+PING (Ring 3) 216.58.204.163
+Reply from 216.58.204.163
+RTT: 16135 us
+Reply from 216.58.204.163
+RTT: 16651 us
+Reply from 216.58.204.163
+RTT: 14937 us
+3 probes, 3 replies
 
 root@kos:/# traceroute -m 8 www.google.es
 traceroute (Ring 3) to 216.58.205.67
@@ -31,7 +31,7 @@ RTT: 21760 us
 
 | Command | Options | Notes |
 |---------|---------|-------|
-| `ping HOST` | `-c count` (default 4, `0` = until Ctrl+C), `-i interval` (s), `-s size` (bytes, max 1472), `-t ttl`, `-W timeout` (s) | iputils-style output and statistics. Ctrl+C or `q` stops it. |
+| `ping HOST` (protected mode) | `-c 1..4` (default 4) | Resolves DNS A before starting the Ring 3 applet; literal IPv4 skips DNS. `q` stops the probes. |
 | `traceroute HOST` | `-I` ICMP only, `-U` UDP only, `-m 1..30`, `--geo` / `--no-geo` | One probe per TTL; automatic UDP retry when off-link ICMP already reports the destination at TTL 1. `q` stops. |
 | `ifconfig` | | Interface, addresses and MAC. |
 

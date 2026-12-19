@@ -820,7 +820,7 @@ static bool is_monitor_applet(const char* name) {
 }
 
 #ifndef KOS_BUILD_APPS
-static bool trace_hostname(const char* name) {
+static bool diagnostic_hostname(const char* name) {
     unsigned length = 0, label = 0;
     bool letter = false;
     for (; name[length] && length < 253; ++length) {
@@ -905,26 +905,30 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     // Ring 3. No new resolver syscall, privileges, or results from the child.
 #ifndef KOS_BUILD_APPS
     const char* trace_host = nullptr;
-    uint32_t trace_ip = 0;
-    char trace_address[16];
-    const char* trace_argv[kos::lib::command_line::MaxArgs];
+    uint32_t destination_ip = 0;
+    char resolved_address[16];
+    const char* resolved_argv[kos::lib::command_line::MaxArgs];
     kos_trace_options_t trace_options{};
     struct TracePresentation {
         uint32_t token = 0;
         ~TracePresentation() { if (token) kos::ui::routemap::FinishTracked(token); }
     } presentation;
-    if (trace && kos_trace_parse(argc, argv, &trace_options)) {
-        trace_host = trace_options.host;
-        if (!kos::net::stack::ParseIp(trace_host, &trace_ip)) {
-            if (!trace_hostname(trace_host))
-                return failure("traceroute: invalid hostname or IPv4 address\n");
-            if (!kos::net::stack::Resolve(trace_host, &trace_ip, 1500))
-                return failure("traceroute: could not resolve hostname (DNS A)\n");
+    if (trace && kos_trace_parse(argc, argv, &trace_options)) trace_host = trace_options.host;
+    unsigned ping_count = 0;
+    const char* host = ping ? kos_ping_target(argc, argv, &ping_count) : trace_host;
+    if (host) {
+        if (!kos::net::stack::ParseIp(host, &destination_ip)) {
+            if (!diagnostic_hostname(host))
+                return failure(ping ? "ping: invalid hostname or IPv4 address\n"
+                                    : "traceroute: invalid hostname or IPv4 address\n");
+            if (!kos::net::stack::Resolve(host, &destination_ip, 1500))
+                return failure(ping ? "ping: could not resolve hostname (DNS A)\n"
+                                    : "traceroute: could not resolve hostname (DNS A)\n");
         }
-        context.trace_ip = trace_ip;
-        kos::net::stack::FormatIp(trace_ip, trace_address);
-        for (int32_t i = 0; i < argc; ++i) trace_argv[i] = argv[i];
-        trace_argv[argc - 1] = trace_address;
+        if (trace_host) context.trace_ip = destination_ip;
+        kos::net::stack::FormatIp(destination_ip, resolved_address);
+        for (int32_t i = 0; i < argc; ++i) resolved_argv[i] = argv[i];
+        resolved_argv[argc - 1] = resolved_address;
     }
 #endif
     kos::lib::UserElf program;
@@ -934,7 +938,7 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     } else if (bundled) {
         const uint32_t bytes = (uint32_t)kos_hello_user_end - (uint32_t)kos_hello_user_begin;
 #ifndef KOS_BUILD_APPS
-        prepared = program.Prepare(kos_hello_user_begin, bytes, argc, trace_host ? trace_argv : argv);
+        prepared = program.Prepare(kos_hello_user_begin, bytes, argc, host ? resolved_argv : argv);
 #else
         prepared = program.Prepare(kos_hello_user_begin, bytes, argc, argv);
 #endif
@@ -957,9 +961,9 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     if (prepared != kos::lib::UserElfResult::Ok)
         return failure("Ring 3: isolated ELF preparation failed\n");
 #ifndef KOS_BUILD_APPS
-    if (trace_host && context.terminal >= 0 && !(out && capacity) && (trace_ip >> 24) > 0 &&
-        (trace_ip >> 24) < 224) {
-        presentation.token = kos::ui::routemap::OpenTracked(trace_host, trace_ip, trace_options.geo);
+    if (trace_host && context.terminal >= 0 && !(out && capacity) && (destination_ip >> 24) > 0 &&
+        (destination_ip >> 24) < 224) {
+        presentation.token = kos::ui::routemap::OpenTracked(trace_host, destination_ip, trace_options.geo);
         context.trace_map = presentation.token;
     }
 #endif

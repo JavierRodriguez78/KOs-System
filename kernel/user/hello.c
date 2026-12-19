@@ -791,14 +791,12 @@ static int ping_sleep(uint32_t ticks) {
 }
 
 static int ping_command(int argc, char** argv) {
-    const char* usage = "Usage: ping [-c 1..4] IPv4\nNumeric IPv4 only; press q to stop.\n";
+    const char* usage = "Usage: ping [-c 1..4] HOST\nIPv4 address or DNS hostname; q stops.\n";
     if (argc == 2 && (eq(argv[1], "-h") || eq(argv[1], "--help"))) return emit(usage) ? 0 : 1;
-    unsigned count = KOS_USER_PING_MAX;
+    unsigned count;
+    const char* host = kos_ping_target(argc, (const char* const*)argv, &count);
     uint32_t dst = 0;
-    if (argc == 4 && eq(argv[1], "-c") && argv[2][0] >= '1' &&
-        argv[2][0] <= '0' + (int)KOS_USER_PING_MAX && argv[2][1] == '\0') count = argv[2][0] - '0';
-    else if (argc != 2) { emit(usage); return 1; }
-    if (!parse_ipv4(argv[argc - 1], &dst)) { emit(usage); return 1; }
+    if (!host || !parse_ipv4(host, &dst)) { emit(usage); return 1; }
     if (!show_ip("PING (Ring 3) ", dst)) return 1;
 
     unsigned sent = 0, received = 0;
