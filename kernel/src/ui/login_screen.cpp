@@ -24,7 +24,6 @@ int      LoginScreen::s_pass_len = 0;
 bool     LoginScreen::s_focus_user = true;
 uint8_t  LoginScreen::s_session_idx = 0;
 char     LoginScreen::s_message[96] = {0};
-LoginAction LoginScreen::s_pending_action = LoginAction::None;
 bool     LoginScreen::s_user_menu_open = false;
 
 void LoginScreen::Initialize(uint32_t windowId) {
@@ -34,7 +33,6 @@ void LoginScreen::Initialize(uint32_t windowId) {
     s_user_len = 0; s_pass_len = 0; s_focus_user = true;
     s_session_idx = 0;
     s_message[0] = 0;
-    s_pending_action = LoginAction::None;
     s_user_menu_open = false;
     loadUsersFromService();
 }
@@ -139,11 +137,6 @@ bool LoginScreen::tryAuthenticate() {
 
 bool LoginScreen::Authenticated() { return s_authenticated; }
 const char* LoginScreen::Username() { return s_user; }
-LoginAction LoginScreen::ConsumePendingAction() {
-    LoginAction a = s_pending_action;
-    s_pending_action = LoginAction::None;
-    return a;
-}
 
 static uint32_t textWidth(const char* text) {
     uint32_t width = 0;
@@ -215,8 +208,12 @@ void LoginScreen::OnPointerDown(int x, int y) {
     // Power buttons
     uint32_t rbX = centerX - 24u; uint32_t rbY = selectedUser ? (y0 + 266) : (y0 + 306); uint32_t rbW = 18; uint32_t rbH = 14;
     uint32_t sbX = centerX + 6u; uint32_t sbY = selectedUser ? (y0 + 266) : (y0 + 306); uint32_t sbW = 18; uint32_t sbH = 14;
-    if (inRect(rbX, rbY, rbW, rbH)) { s_pending_action = LoginAction::Reboot; return; }
-    if (inRect(sbX, sbY, sbW, sbH)) { s_pending_action = LoginAction::Shutdown; return; }
+    if (inRect(rbX, rbY, rbW, rbH) || inRect(sbX, sbY, sbW, sbH)) {
+        const char msg[] = "Sign in as root to use power controls.";
+        for (unsigned i = 0; i < sizeof(msg); ++i) s_message[i] = msg[i];
+        kos::ui::RequestRedraw();
+        return;
+    }
 }
 
 void LoginScreen::drawText(uint32_t x, uint32_t y, const char* text, uint32_t fg, uint32_t bg) {

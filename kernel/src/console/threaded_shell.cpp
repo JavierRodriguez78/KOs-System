@@ -1,3 +1,4 @@
+#include <kernel/power.hpp>
 #include <process/cpu_telemetry.hpp>
 #include <process/cpu_quota_control.hpp>
 #include <process/cpu_model_check.hpp>
@@ -225,6 +226,7 @@ void ThreadedShell::WaitForInput() {
     input_ready = false;
     lineOverflow = false;
     launch_cwd[0] = 0;
+    queued_command = false;
     
     // Clear input buffer
     for (int i = 0; i < SHELL_BUFFER_SIZE; i++) {
@@ -236,6 +238,7 @@ void ThreadedShell::WaitForInput() {
         const uint32_t head = __atomic_load_n(&queued_head, __ATOMIC_RELAXED);
         if (head != __atomic_load_n(&queued_tail, __ATOMIC_ACQUIRE)) {
             const auto& job = queued[head % kQueueLines];
+            queued_command = true;
             const char* q = job.text;
             for (uint32_t i = 0; i < sizeof(launch_cwd); ++i) {
                 launch_cwd[i] = job.cwd[i];
@@ -354,6 +357,9 @@ void ThreadedShell::RunCommandLine() {
             TTY::Write("cd: directory not available\n");
         return;
     }
+#ifndef KOS_BUILD_APPS
+    if (kos::kernel::power::HandleConsole(argc, argv, !queued_command)) return;
+#endif
     // Embedded apps and ELFs receive the same complete argv.
     if (auto* entry = kos::console::CommandRegistry::Find(argv[0])) {
         kos::sys::SetArgs(argc, argv, input_buffer);

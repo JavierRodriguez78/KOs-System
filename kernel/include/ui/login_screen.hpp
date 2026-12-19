@@ -7,12 +7,6 @@
 
 namespace kos { namespace ui {
 
-enum class LoginAction : uint8_t {
-    None = 0,
-    Reboot,
-    Shutdown
-};
-
 class LoginScreen {
 public:
     // Initialize with a window id to render into
@@ -27,8 +21,6 @@ public:
     static bool Authenticated();
     // Get entered username (for post-login greeting)
     static const char* Username();
-    // Consume one pending action requested by login UI.
-    static LoginAction ConsumePendingAction();
 private:
     static uint32_t s_win_id;
     static bool s_ready;
@@ -44,7 +36,6 @@ private:
     static bool s_focus_user; // true=user field, false=pass field
     static uint8_t s_session_idx; // selected desktop session
     static char s_message[96]; // status / error text
-    static LoginAction s_pending_action;
     static bool s_user_menu_open;
     static void drawText(uint32_t x, uint32_t y, const char* text, uint32_t fg, uint32_t bg);
     static void loadUsersFromService();

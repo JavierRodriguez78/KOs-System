@@ -1,3 +1,4 @@
+#include <kernel/power.hpp>
 #include <kernel/boot_options.hpp>
 
 #include <console/shell.hpp>
@@ -37,24 +38,6 @@ using namespace kos::process;
 
 // File-local TTY instance for output
 static TTY tty;
-
-// Local reboot helper (avoids kernel link on app_reboot)
-static inline void io_outb(uint16_t port, uint8_t val) {
-    __asm__ __volatile__("outb %0, %1" : : "a"(val), "Nd"(port));
-}
-static inline uint8_t io_inb(uint16_t port) {
-    uint8_t ret; __asm__ __volatile__("inb %1, %0" : "=a"(ret) : "Nd"(port)); return ret;
-}
-static void shell_reboot_hw() {
-    // Wait until KBC input buffer empty
-    while (io_inb(0x64) & 0x02) { }
-    io_outb(0x64, 0xFE);
-    // Fallback: try triple-fault by loading null IDT
-    struct { uint16_t limit; uint32_t base; } __attribute__((packed)) null_idt = {0, 0};
-    __asm__ __volatile__("lidt %0\n\tint $0x03" : : "m"(null_idt));
-    // Halt if still running
-    for(;;) { __asm__ __volatile__("hlt"); }
-}
 
 // Optional filesystem access from shell
 namespace kos { 
@@ -303,6 +286,8 @@ void Shell::ExecuteCommand(const int8_t* command) {
             tty.Write("cd: directory not available\n");
         return;
     }
+    if (kos::kernel::power::HandleConsole(argc, argv)) return;
+
     // Try built-in registry commands first
     if (auto* entry = kos::console::CommandRegistry::Find(prog)) {
         kos::sys::SetArgs(argc, argv, command);
@@ -601,17 +586,6 @@ void Shell::ExecuteCommand(const int8_t* command) {
         tty.Write("Logged out.\n");
         tty.Write("KOS login: ");
         return;
-    }
-
-    // Privilege guard: reboot/shutdown require root
-    if ((String::strcmp(prog, (const int8_t*)"reboot", 6) == 0 && (prog[6] == 0)) ||
-        (String::strcmp(prog, (const int8_t*)"shutdown", 8) == 0 && (prog[8] == 0))) {
-        const auto* usvc = kos::services::GetUserService();
-        if (!usvc || !usvc->IsSuperuser()) {
-            tty.Write("permission denied (root required)\n");
-            return;
-        }
-        // fallthrough: allow execution as external app
     }
 
     // Built-in: detailed thread list
@@ -1017,8 +991,8 @@ void Shell::ExecuteCommand(const int8_t* command) {
     tty.Write("  mousedbg on/off- Dump raw mouse bytes (IRQ/POLL)\n");
     tty.Write("  cursor [style] - Show or set cursor style (crosshair|triangle)\n");
         tty.Write("  lshw           - Hardware info: CPU, memory, display, network, audio, PCI\n");
-    tty.Write("  reboot         - Reboot (root only)\n");
-    tty.Write("  shutdown       - Power off (root only)\n");
+    tty.Write("  reboot --confirm   - Reboot (root only)\n");
+    tty.Write("  shutdown --confirm - Power off (root only)\n");
         
         
         tty.Write("  ps             - Show scheduler statistics\n");

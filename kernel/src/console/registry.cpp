@@ -70,7 +70,6 @@ namespace kos{
         extern "C" void app_pwd() __attribute__((weak));
         extern "C" void app_clear() __attribute__((weak));
         extern "C" void app_cat() __attribute__((weak));
-        extern "C" void app_reboot() __attribute__((weak));
         extern "C" void app_ifconfig() __attribute__((weak));
         extern "C" void app_tree() __attribute__((weak));
 
@@ -90,7 +89,6 @@ namespace kos{
             if (kos::kernel::LegacyExecutionEnabled() && app_pwd) Register((const int8_t*)"pwd",    app_pwd);
             if (app_clear)   Register((const int8_t*)"clear",  app_clear);
             if (kos::kernel::LegacyExecutionEnabled() && app_cat) Register((const int8_t*)"cat",    app_cat);
-            if (app_reboot)  Register((const int8_t*)"reboot", app_reboot);
             if (kos::kernel::LegacyExecutionEnabled() && app_ifconfig) Register((const int8_t*)"ifconfig", app_ifconfig);
             if (kos::kernel::LegacyExecutionEnabled() && app_tree) Register((const int8_t*)"tree",   app_tree);
             // Add more here as they are exposed via app.hpp

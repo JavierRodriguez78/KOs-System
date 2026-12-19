@@ -1,3 +1,4 @@
+#include <kernel/power.hpp>
 #include <process/cpu_telemetry.hpp>
 #include <lib/sysapi.hpp>
 #include <lib/command_line.hpp>
@@ -93,6 +94,10 @@ static uint32_t s_app_menu_win_id = 0;
 static constexpr uint32_t kTaskbarHeight = 22;
 
 static kos_context_menu_t s_context_menu{};
+enum class ContextKind { Desktop, Power, PowerDenied };
+static ContextKind s_context_kind = ContextKind::Desktop;
+static constexpr const char* kPowerLabels[] = {"Cancel", "Confirm restart", "Confirm shutdown"};
+static constexpr const char* kPowerDeniedLabels[] = {"Root sign-in required", "Close"};
 static bool s_context_left = false;    // swallow the release of a menu click
 static bool s_context_mouse_tick = false;
 static bool s_context_keyboard_tick = false;
@@ -537,11 +542,21 @@ static void RegisterFileBrowserComponent(uint32_t windowId) {
 
 static void CloseDesktopContextMenu() {
     kos_menu_close(&s_context_menu);
+    s_context_kind = ContextKind::Desktop;
     kos::ui::SetDesktopMenuActive(false);
     kos::ui::RequestRedraw();
 }
 
-static void DesktopContextAction(int row) {
+static void DesktopContextAction(int row, ContextKind kind) {
+    if (kind == ContextKind::Power) {
+        using namespace kos::kernel::power;
+        if (row == 1 || row == 2) {
+            if (!Confirmed(row == 1 ? Action::Restart : Action::PowerOff))
+                kos::ui::RequestRedraw();
+        }
+        return;
+    }
+    if (kind != ContextKind::Desktop) return;
     switch (row) {
         case 0: WindowManager::SpawnTerminal(false); break;
         case 1:
@@ -564,7 +579,8 @@ static void DrawDesktopContextMenu() {
         const int y = m.y + i * m.row_height;
         if (m.hover == i)
             Compositor::FillRect(m.x + 2, y + 2, m.width - 4, m.row_height - 4, theme::kTaskBtnFocused);
-        const char* label = kContextLabels[i];
+        const char* label = s_context_kind == ContextKind::Power ? kPowerLabels[i] :
+            s_context_kind == ContextKind::PowerDenied ? kPowerDeniedLabels[i] : kContextLabels[i];
         for (int j = 0; label[j]; ++j)
             Compositor::DrawGlyph8x8(m.x + 10 + j * 8, y + (m.row_height - 8) / 2,
                 kos::gfx::kFont8x8Basic[label[j] - 32], theme::kTextPrimary, 0);
@@ -583,8 +599,9 @@ static bool DesktopContextInput(const kos::input::InputEvent& ev, bool bare_desk
             if (key == 27) CloseDesktopContextMenu();
             else if (key == '\n' || key == '\r') {
                 const int item = m.hover;
+                const auto kind = s_context_kind;
                 CloseDesktopContextMenu();
-                DesktopContextAction(item);
+                DesktopContextAction(item, kind);
             } else if (key == 0xF3 || key == 0xF4) {
                 if (m.hover < 0) m.hover = key == 0xF3 ? m.rows - 1 : 0;
                 else m.hover = (m.hover + m.rows + (key == 0xF3 ? -1 : 1)) % m.rows;
@@ -623,8 +640,9 @@ static bool DesktopContextInput(const kos::input::InputEvent& ev, bool bare_desk
             } else if (release && button == 1u && s_context_left) {
                 s_context_left = false;
                 const int item = kos_menu_release(&m, x, y);
+                const auto kind = s_context_kind;
                 CloseDesktopContextMenu();
-                DesktopContextAction(item);
+                DesktopContextAction(item, kind);
             }
             return true;
         }
@@ -745,8 +763,6 @@ static constexpr uint32_t kTaskbarSpawnBtnId = 0xFFFFFFFFu;
 static constexpr uint32_t kTaskbarAppBtnId = 0xFFFFFFFDu;
 static constexpr uint32_t kTaskbarRebootBtnId = 0xFFFFFFFEu;
 
-extern "C" void app_reboot() __attribute__((weak));
-extern "C" void app_shutdown() __attribute__((weak));
 
 static constexpr uint32_t kTaskbarPad = 4;
 static constexpr uint32_t kTaskButtonW = 120;
@@ -779,36 +795,6 @@ static void DrawTaskbarButton(uint32_t x, uint32_t y, uint32_t w, uint32_t h,
         char ch = label[i]; if (ch < 32 || ch > 127) ch = '?';
         kos::gfx::Compositor::DrawGlyph8x8(tx + i * 8, ty, kos::gfx::kFont8x8Basic[ch - 32], fg, 0);
     }
-}
-
-static void TaskbarRebootSystem() {
-    if (app_reboot) {
-        app_reboot();
-        return;
-    }
-
-    auto io_outb = [](uint16_t port, uint8_t val) {
-        __asm__ __volatile__("outb %0, %1" : : "a"(val), "Nd"(port));
-    };
-    auto io_inb = [](uint16_t port) -> uint8_t {
-        uint8_t ret;
-        __asm__ __volatile__("inb %1, %0" : "=a"(ret) : "Nd"(port));
-        return ret;
-    };
-
-    while (io_inb(0x64) & 0x02u) { }
-    io_outb(0x64, 0xFE);
-    struct { uint16_t limit; uint32_t base; } __attribute__((packed)) null_idt = {0, 0};
-    __asm__ __volatile__("lidt %0\n\tint $0x03" : : "m"(null_idt));
-    for (;;) { __asm__ __volatile__("hlt"); }
-}
-
-static void TaskbarShutdownSystem() {
-    if (app_shutdown) {
-        app_shutdown();
-        return;
-    }
-    for (;;) { __asm__ __volatile__("cli; hlt"); }
 }
 
 struct TaskbarButtonGeom { uint32_t x,y,w,h; uint32_t winId; bool minimized; bool focused; };
@@ -1448,13 +1434,6 @@ void WindowManager::Tick() {
         if (left && !s_prev_left) {
             kos::ui::LoginScreen::OnPointerDown(mx, my);
         }
-        // Let login issue power actions
-        kos::ui::LoginAction la = kos::ui::LoginScreen::ConsumePendingAction();
-        if (la == kos::ui::LoginAction::Reboot) {
-            TaskbarRebootSystem();
-        } else if (la == kos::ui::LoginAction::Shutdown) {
-            TaskbarShutdownSystem();
-        }
     } else if (!s_context_mouse_tick && !scrollbarGesture && !tabGesture) {
         // Taskbar gets first dibs on clicks; otherwise defer to UI interactions.
         // Only react on the press edge: acting while the button is held would
@@ -1472,7 +1451,17 @@ void WindowManager::Tick() {
             } else if (tbWin == kTaskbarAppBtnId) {
                 ShowAppMenuWindow();
             } else if (tbWin == kTaskbarRebootBtnId) {
-                TaskbarRebootSystem();
+                const auto& fb = kos::gfx::GetInfo();
+                const bool authorized = kos::kernel::power::IsAuthorized();
+                if (kos_menu_open(&s_context_menu, mx, my, 200, 22, authorized ? 3 : 2,
+                                  fb.width, fb.height - kTaskbarHeight)) {
+                    s_context_kind = authorized ? ContextKind::Power : ContextKind::PowerDenied;
+                    s_context_menu.hover = authorized ? 0 : 1;
+                    CloseAppMenuWindow();
+                    kos::ui::SetDesktopMenuActive(true);
+                    s_context_mouse_tick = s_context_keyboard_tick = true;
+                    kos::ui::RequestRedraw();
+                }
             } else {
                 if (kos::ui::GetWindowState(tbWin) == kos::ui::WindowState::Minimized) {
                     kos::ui::RestoreWindow(tbWin);

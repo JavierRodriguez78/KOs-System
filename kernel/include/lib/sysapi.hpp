@@ -15,6 +15,8 @@ namespace kos {
 		void SetArgs(int argc, const int8_t** argv, const int8_t* cmdline);
 		// Set current working directory path exposed to apps and used by syscalls for relative paths
 		void SetCwd(const int8_t* path);
+        // Trusted interactive power frontend; this only runs the isolated prompt.
+        int32_t RunBundledPowerCommand(int32_t argc, const int8_t* const* argv, int32_t* code);
 		// Run a command line like the shell (program found as the shell does,
 		// relative to the API cwd) and wait for it. Output goes to out when
 		// given. 0 = ran (exit code in *exit_code), -1 = not found, -2 = failed.
