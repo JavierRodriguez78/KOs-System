@@ -407,7 +407,7 @@ void ThreadedShell::RunCommandLine() {
         TTY::Write("  cpuload T S [fg] - Load: T threads for S seconds (background unless fg)\n");
         TTY::Write("  cpuquota [on|off|-10|-5|0|+5|+10 [S]|sweep S] - Background CPU quota\n");
         TTY::Write("  cpumodel [test] - The adaptive CPU model; test: its self-check\n");
-        TTY::Write("  cpuadapt [on|off|log [N]|model none|test|bad] - The adaptive CPU service (only observes)\n");
+        TTY::Write("  cpuadapt [on|off|observe|active rule|active model|log [N]|model none|test|bad] - The adaptive CPU service\n");
         TTY::Write("\nDemo Commands:\n");
         TTY::Write("  tasks          - Start scheduler demo tasks (threaded)\n");
         TTY::Write("  logo           - Show KOS logo (threaded)\n");
@@ -574,7 +574,7 @@ void ThreadedShell::RunCommandLine() {
     // lines also go to the serial log, for tools/cpu_adaptive_test.py.
     if (String::strcmp((const int8_t*)command, (const int8_t*)"cpuadapt", 8) == 0 && command[8] == '\0') {
         namespace ad = kos::process::adaptive;
-        static char line[512];
+        static char line[768];
         const auto is = [](const char* a, const char* b) {
             while (*a && *a == *b) { ++a; ++b; }
             return !*a && !*b;
@@ -605,6 +605,9 @@ void ThreadedShell::RunCommandLine() {
             const char* result = "status";
             if (is(p, "on")) result = ad::Start() ? "on" : "failed";
             else if (is(p, "off")) { ad::Stop(); result = "off"; }
+            else if (is(p, "observe")) { ad::SetCharge(ad::Charge::Nobody); result = "observe"; }
+            else if (is(p, "active rule")) result = ad::SetCharge(ad::Charge::Rule) ? "active" : "refused";
+            else if (is(p, "active model")) result = ad::SetCharge(ad::Charge::Model) ? "active" : "refused";
             else if (is(p, "model none")) { ad::UseModel(ad::ModelSource::None); result = "model"; }
             else if (is(p, "model test")) { ad::UseModel(ad::ModelSource::Test); result = "model"; }
             else if (is(p, "model bad")) { ad::UseModel(ad::ModelSource::Bad); result = "model"; }
