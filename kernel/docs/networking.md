@@ -236,3 +236,34 @@ probe; normal Ring 3 networking exercises the runtime path.
     cmake --build /tmp/kos-tx-test --target e1000-tx-test
 
 Reference: [Intel 8254x developer's manual, sections 3.3.3 and 3.4](https://www.intel.com/content/dam/doc/manual/pci-pci-x-family-gbe-controllers-software-dev-manual.pdf#page=50).
+
+### e1000 receive queue
+
+The legacy RX ring uses eight 16-byte descriptors and 2048-byte buffers,
+each contained in a single DMA page. With CRC stripping enabled, it accepts
+a complete Ethernet frame of 60–1518 bytes (MTU 1500, including room for
+one VLAN tag; no jumbo frames). It does not reassemble multi-descriptor
+frames: it drops the whole chain through EOP, even across ring wraps.
+
+The device owns a buffer until DD is observed with acquire ordering. One
+CPU at a time polls, up to four descriptors per call, without waiting if
+another CPU is already polling. The network callback borrows the buffer
+synchronously before it is returned to the device. RX can submit a TX reply;
+TX never takes the RX token. Every consumed slot is rearmed, including
+drops. A release fence precedes the single tail update for the batch.
+
+Kernel-only statistics distinguish processed descriptors, delivered frames,
+length and descriptor errors, dropped fragment chains, pressure observations,
+and hardware missed packets (MPC where reported by the NIC). A full ring
+observation is not itself a packet loss. These counters do not report
+drops in the peer or other layers, and snapshots sample fields independently.
+
+Use the opt-in RX test with a private QEMU Ethernet socket. It temporarily
+fills the ring, then checks continued bidirectional traffic with 60- and
+1514-byte frames, exact payloads and ordering over multiple wraps at 1 and
+4 vCPU. It does not validate physical adapters or link-reset recovery.
+
+    cmake -S . -B /tmp/kos-rx-test -DKOS_E1000_RX_TEST=ON
+    cmake --build /tmp/kos-rx-test --target e1000-rx-test
+
+Reference: Intel 8254x developer's manual, sections 3.2 and 3.2.3.

@@ -61,6 +61,12 @@ namespace kos {
                         * @brief Poll for received packets
                         */
                         void rx_poll();
+                        struct RxStats {
+                            uint32_t delivered, bad_length, descriptor_error, fragmented;
+                            uint32_t processed, ring_pressure, missed;
+                        };
+                        // Kernel-only, monotonic modulo 32 bits; fields are sampled independently.
+                        RxStats rx_stats() const;
 
                         /*
                         * @brief Emit one-shot RX-path hardware register snapshot to logger
@@ -124,6 +130,12 @@ namespace kos {
                          * @brief Initialize RX descriptor ring
                          */
                         bool init_rx_ring();
+                        void free_unstarted_rx_ring();
+#ifdef KOS_E1000_RX_TEST
+                        bool probe_rx_frame(const uint8_t* frame, uint16_t len);
+                        uint32_t rx_probe_frames_{0};
+                        bool rx_probe_pressure_{false};
+#endif
 
                         /*
                         * @brief E1000 vendor ID.
@@ -194,9 +206,11 @@ namespace kos {
 
                         
                         RxDesc* rx_descs_{nullptr};
-                        uint8_t** rx_buffers_{nullptr};
-                        uint32_t rx_head_{0};
-                        uint32_t rx_tail_{0};
+                        uint8_t* rx_buffers_[RX_DESC_COUNT]{};
+                        uint32_t rx_head_{0}; // next descriptor to consume
+                        bool rx_polling_{false};
+                        bool rx_discard_chain_{false};
+                        RxStats rx_stats_{};
                     };
                 }
             }

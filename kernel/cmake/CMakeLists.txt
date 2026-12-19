@@ -110,6 +110,11 @@ if(KOS_E1000_TX_TEST)
     target_compile_definitions(kernel_objs PRIVATE KOS_E1000_TX_TEST)
 endif()
 
+option(KOS_E1000_RX_TEST "Enable the isolated e1000 RX/TX DMA integration test" OFF)
+if(KOS_E1000_RX_TEST)
+    target_compile_definitions(kernel_objs PRIVATE KOS_E1000_RX_TEST)
+endif()
+
 option(KOS_VFAT_READ_TEST "Enable the VFAT QEMU read-only fixture probe" OFF)
 if(KOS_VFAT_READ_TEST)
     target_compile_definitions(kernel_objs PRIVATE KOS_VFAT_READ_TEST)
@@ -1124,6 +1129,12 @@ if(KOS_E1000_TX_TEST)
     add_custom_target(e1000-tx-test
         COMMAND python3 "${KOS_ROOT_DIR}/../tools/e1000_tx_test.py" "${ISO_OUT}"
         DEPENDS iso USES_TERMINAL VERBATIM)
+endif()
+
+if(KOS_E1000_RX_TEST)
+    add_custom_target(e1000-rx-test
+        COMMAND python3 "${KOS_ROOT_DIR}/../tools/e1000_rx_test.py" "${ISO_OUT}" "${KOS_SEED}"
+        DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 endif()
 
 add_custom_target(ring3-net-test

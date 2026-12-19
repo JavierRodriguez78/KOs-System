@@ -42,6 +42,8 @@ namespace kos {
                 static constexpr uint32_t REG_IMS    = 0x00D0; // Interrupt Mask Set
                 static constexpr uint32_t REG_IMC    = 0x00D8; // Interrupt Mask Clear
 
+                static constexpr uint32_t REG_MPC   = 0x4010; // Missed Packets Count (clear on read)
+
                 // CTRL bits
                 static constexpr uint32_t CTRL_RST   = 0x04000000; // Device Reset
                 static constexpr uint32_t CTRL_SLU   = 0x00000040; // Set Link Up
@@ -51,6 +53,8 @@ namespace kos {
                 static constexpr uint32_t RCTL_UPE   = 0x00000008; // Unicast Promiscuous Enable
                 static constexpr uint32_t RCTL_MPE   = 0x00000010; // Multicast Promiscuous Enable
                 static constexpr uint32_t RCTL_BAM   = 0x00008000; // Broadcast Accept Mode
+
+                static constexpr uint32_t RCTL_SECRC = 1u << 26; // Strip Ethernet CRC
 
                 // TCTL bits (subset)
                 static constexpr uint32_t TCTL_EN    = 0x00000002; // Transmit Enable
