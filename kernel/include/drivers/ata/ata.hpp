@@ -98,6 +98,7 @@ namespace kos {
 
                     void SelectDrive();
                     bool WaitForReady();
+                    bool WaitForCompletion();
             };
         }
     }

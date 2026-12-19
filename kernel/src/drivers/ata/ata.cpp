@@ -75,11 +75,26 @@ bool ATADriver::WaitForReady() {
         } else {
             ffStreak = 0;
         }
-        if (status & ATA_STATUS_ERR) return false; // ERR
-        if (status & ATA_STATUS_DF) return false; // DF
-        if (!(status & ATA_STATUS_BSY) && (status & ATA_STATUS_DRQ)) return true; // !BSY and DRQ
+        // The other status bits are not meaningful while BSY is set.
+        if (status & ATA_STATUS_BSY) continue;
+        if (status & (ATA_STATUS_ERR | ATA_STATUS_DF)) return false;
+        if (status & ATA_STATUS_DRQ) return true;
     }
     return false; // timed out
+}
+
+bool ATADriver::WaitForCompletion() {
+    // Let the device update status before polling it after a PIO block or
+    // a non-data command. Do not send the next command with BSY or DRQ set.
+    for (int32_t i = 0; i < ATA_DELAY_400NS_READS; ++i) (void)controlPort.Read();
+    for (int32_t i = 0; i < ATA_READY_TIMEOUT; ++i) {
+        const uint8_t status = commandPort.Read();
+        if (status == 0xFF || status == 0) return false;
+        if (status & ATA_STATUS_BSY) continue;
+        if (status & (ATA_STATUS_ERR | ATA_STATUS_DF)) return false;
+        if (!(status & ATA_STATUS_DRQ)) return true;
+    }
+    return false;
 }
 
 bool ATADriver::ReadSectors(uint32_t lba, uint8_t sectorCount, uint8_t* buffer) {
@@ -169,21 +184,10 @@ bool ATADriver::WriteSectors(uint32_t lba, uint8_t sectorCount, const uint8_t* b
             dataPort.Write(word);
         }
     }
-    // After writing all sectors, wait for the device to complete the operation
-    // Some devices require a flush for data to be committed reliably
-    // Issue FLUSH CACHE (0xE7) and wait for !BSY (ignore if unsupported)
+    // The final data word is not WRITE SECTORS completion. On a
+    // write-through backend it may still be busy with the host write.
+    // Wait for that completion before issuing a separate FLUSH CACHE.
+    if (!WaitForCompletion()) return false;
     commandPort.Write(0xE7);
-    // Poll status: wait until BSY clears; error bits will cause failure
-    {
-        int32_t timeout = ATA_READY_TIMEOUT;
-        while (timeout-- > 0) {
-            uint8_t s = commandPort.Read();
-            if (!(s & ATA_STATUS_BSY)) {
-                if (s & (ATA_STATUS_ERR | ATA_STATUS_DF)) return false;
-                break;
-            }
-        }
-        if (timeout <= 0) return false;
-    }
-    return true;
+    return WaitForCompletion();
 }
