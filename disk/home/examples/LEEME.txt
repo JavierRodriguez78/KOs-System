@@ -1,19 +1,31 @@
-Ejemplos para kcc, el compilador de C de KOs.
+Ejemplos de C para KOs.
 
-Con el entorno de desarrollo (IDE):
+Consola en modo normal (PROTECTED / Ring 3), en texto o en el escritorio:
 
+  mkdir -p /home/users/0/console
   cd /home/examples
-  ide hola.c          F5 compila, F9 compila y ejecuta, F1 muestra las teclas
+  kcc-user --project -o /home/users/0/console/hola.uelf ./hola.c
+  cd /home/users/0/console
+  ./hola.uelf uno dos
 
-Desde el shell:
+0 es el UID de root; usa tu propio UID y tu carpeta privada.
+Desde /home/examples, repite el comando de compilacion cambiando 'hola'
+por cualquiera de los nombres de abajo. Luego vuelve a tu carpeta privada
+para ejecutar el .uelf. No hace falta copiar las fuentes ni arrancar LEGACY.
 
-  kcc hola.c          crea hola.elf
-  ./hola uno dos      lo ejecuta
+hola.c          primer programa y argumentos
+adivina.c       juego: numero del 1 al 100; Q e Intro para salir
+primos.c        criba con memoria dinamica (./primos.uelf 500000)
+agenda.c        ordena contactos y los anade a agenda.txt en tu carpeta
+kcursers_demo.c dibuja un recuadro ASCII y espera Q o Intro
 
-hola.c     primer programa y argumentos
-adivina.c  juego: scanf, rand y time
-primos.c   criba de Eratostenes con malloc (./primos 500000)
-agenda.c   structs, qsort y ficheros
+Tambien puedes escribir kcursers_demo directamente, sin compilar.
+Los programas interactivos se ejecutan desde el terminal. Ctrl+C los para.
+Agenda no escribe en /home/examples: ejecutala desde tu carpeta privada.
+Cada ejecucion anade tres contactos de ejemplo, no sobrescribe el fichero.
+
+Ejemplos graficos todavia legados (excepto Ceniza):
+
 ventana.c  graficos 2D: una ventana, un lienzo y las flechas (<kos/gfx.h>)
 cubo.c     graficos 3D: cubo con textura que gira (<kos/gfx3d.h>)
 
@@ -41,5 +53,6 @@ ceniza/      shooter en primera persona, para Ring 3 (el modo normal, protegido)
 ventana, cubo, faro y ceniza abren ventanas: ejecutalos desde el escritorio
 (el terminal o el IDE), no en modo texto.
 
-kcc -h muestra las opciones. Los programas no pueden ir a /bin:
+kcc -h corresponde al compilador de LEGACY. Los programas de Ring 3 se
+compilan con kcc-user y no pueden ir a /bin:
 esa carpeta es para los programas del sistema.

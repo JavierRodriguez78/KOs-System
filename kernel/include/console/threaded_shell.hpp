@@ -34,7 +34,7 @@ namespace kos {
             static constexpr int kQueueLines = 4;
             struct QueuedLine { char text[160], cwd[128]; };
             QueuedLine queued[kQueueLines];
-            bool queued_command = false;
+            bool queued_command = false; // No stdin for queued jobs.
             char launch_cwd[128]{}; // Nonempty only for an IDE project launch.
             uint32_t queued_head = 0, queued_tail = 0;
             bool Enqueue(const char* line, const char* working_dir);

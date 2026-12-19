@@ -1,4 +1,4 @@
-/* Primer programa: compilalo con  kcc hola.c  y ejecutalo con  ./hola */
+/* Primer programa: compila con kcc-user y ejecuta el .uelf desde tu carpeta */
 #include <stdio.h>
 
 int main(int argc, char** argv) {

@@ -62,7 +62,7 @@ def glyph_run_origin(frame, char):
     return glyph_text_origin(frame, char * 18)
 
 
-def run(iso, seed, graphical, temp, clock=False, tabs=False, trace_fd=None, trace_hops=None):
+def run(iso, seed, graphical, temp, clock=False, tabs=False, trace_fd=None, trace_hops=None, demo=False):
     disk, serial, qmp, dump = (temp / n for n in ("scratch.img", "serial.log", "qmp.sock", "screen"))
     shutil.copyfile(seed, disk)
     output = temp / "scroll.txt"
@@ -119,13 +119,17 @@ def run(iso, seed, graphical, temp, clock=False, tabs=False, trace_fd=None, trac
                                 return reply["return"]
                         raise RuntimeError("QMP closed")
 
-                    def key(name):
-                        q("send-key", keys=[{"type": "qcode", "data": name}], **{"hold-time": 40})
+                    def key(*names):
+                        q("send-key", keys=[{"type": "qcode", "data": name} for name in names],
+                          **{"hold-time": 40})
                         time.sleep(0.13)
 
                     def type_text(value):
                         for c in value:
-                            key({" ": "spc", ".": "dot", "/": "slash", "-": "minus"}.get(c, c))
+                            if c == "_":
+                                key("shift", "minus")
+                            else:
+                                key({" ": "spc", ".": "dot", "/": "slash", "-": "minus"}.get(c, c))
 
                     def shot():
                         q("screendump", filename=str(dump))
@@ -166,7 +170,7 @@ def run(iso, seed, graphical, temp, clock=False, tabs=False, trace_fd=None, trac
                         vm.wait(timeout=8)
                         print("Desktop Clock: PASS (installed launcher displays RTC date in protected mode)")
                         return
-                    if tabs:
+                    if tabs or demo:
                         accent = bytes.fromhex("5eead4")
                         def tab_origin():
                             w, h, rgb = shot()
@@ -196,6 +200,29 @@ def run(iso, seed, graphical, temp, clock=False, tabs=False, trace_fd=None, trac
 
                         def text_visible(label):
                             return glyph_text_origin(shot(), label)
+
+                        if demo:
+                            command("kcursers_demo")
+                            wait(lambda: text_visible("Pulsa Q o Intro."), "first tab waiting")
+                            click(x + 126, y - 10)
+                            wait(lambda: (pos := tab_origin()) and pos[0] == x + 116, "second tab selected")
+                            command("kcursers_demo")
+                            wait(lambda: text_visible("Pulsa Q o Intro."), "second tab waiting")
+                            key("q")
+                            wait(lambda: text_visible("cursers: fin"), "second tab exits")
+                            command("echo secondready")
+                            wait(lambda: text_visible("secondready"), "second tab prompt returned")
+                            click(x + 15, y - 10)
+                            wait(lambda: (pos := tab_origin()) and pos[0] == x, "first tab selected again")
+                            assert text_visible("Pulsa Q o Intro.") and not text_visible("cursers: fin")
+                            key("q")
+                            wait(lambda: text_visible("cursers: fin"), "first tab gets its own Q")
+                            command("echo firstready")
+                            wait(lambda: text_visible("firstready"), "first tab prompt returned")
+                            q("quit")
+                            vm.wait(timeout=8)
+                            print("Console demo: PASS (two terminal tabs; one Q stops only its own program)")
+                            return
 
                         command("cd /home/examples")
                         command("pwd")
@@ -358,9 +385,9 @@ def run(iso, seed, graphical, temp, clock=False, tabs=False, trace_fd=None, trac
 
 
 if __name__ == "__main__":
-    modes = ("--clock", "--tabs", "--route-map")
+    modes = ("--clock", "--tabs", "--route-map", "--console-demo")
     if len(sys.argv) not in (3, 4) or (len(sys.argv) == 4 and sys.argv[3] not in modes):
-        raise SystemExit("usage: shell_scrollback_test.py <iso> <seed> [--clock|--tabs|--route-map]")
+        raise SystemExit("usage: shell_scrollback_test.py <iso> <seed> [--clock|--tabs|--route-map|--console-demo]")
     iso, seed = [Path(p).resolve(strict=True) for p in sys.argv[1:3]]
     if sys.argv[3:] == ["--route-map"]:
         from ring3_trace_fixture import trace_fixture
@@ -369,6 +396,7 @@ if __name__ == "__main__":
         raise SystemExit(0)
     clock = sys.argv[3:] == ["--clock"]
     tabs = sys.argv[3:] == ["--tabs"]
-    for graphical in ((True,) if clock or tabs else (False, True)):
+    demo = sys.argv[3:] == ["--console-demo"]
+    for graphical in ((True,) if clock or tabs or demo else (False, True)):
         with tempfile.TemporaryDirectory(prefix="kos-terminal-") as work:
-            run(iso, seed, graphical, Path(work), clock=clock, tabs=tabs)
+            run(iso, seed, graphical, Path(work), clock=clock, tabs=tabs, demo=demo)

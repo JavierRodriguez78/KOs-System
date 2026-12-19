@@ -932,7 +932,7 @@ void ThreadedShell::RunCommandLine() {
         }
     } else {
 #ifndef KOS_BUILD_APPS
-        if (kos::sys::RunIsolatedCommand(argc, argv) != kos::sys::kNotIsolatedCommand) return;
+        if (kos::sys::RunIsolatedCommand(argc, argv, nullptr, 0, nullptr, !queued_command) != kos::sys::kNotIsolatedCommand) return;
         if (!kos::kernel::LegacyExecutionEnabled()) {
             TTY::Write("Protected mode: choose an isolated .uelf; Ring 0 programs are disabled\n");
             return;

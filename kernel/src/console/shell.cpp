@@ -1020,7 +1020,7 @@ void Shell::ExecuteCommand(const int8_t* command) {
         return;
     }
 
-    if (kos::sys::RunIsolatedCommand(argc, argv) != kos::sys::kNotIsolatedCommand) return;
+    if (kos::sys::RunIsolatedCommand(argc, argv, nullptr, 0, nullptr, true) != kos::sys::kNotIsolatedCommand) return;
     if (!kos::kernel::LegacyExecutionEnabled()) {
         tty.Write("Protected mode: choose an isolated .uelf; Ring 0 programs are disabled\n");
         return;
