@@ -22,7 +22,7 @@ constexpr uint32_t kReadyChange = 2;         // ready tasks, on average: the loa
 constexpr uint32_t kWishWindows = 6;         // how long a proposal is remembered
 constexpr uint32_t kHoldWindows = 30;        // no lowering after taking a change back...
 constexpr uint32_t kMaxHoldWindows = 480;    // ...doubled each time, up to this
-constexpr uint32_t kSteadyWindows = 60;      // confirmed this long: the hold starts again at 30
+constexpr uint32_t kSteadyWindows = 60;      // this long after a confirmed gain: the hold starts again at 30
 
 enum class PilotWhy : uint8_t {
     Off,           // only observing
@@ -75,6 +75,7 @@ private:
     uint32_t expected_ = quota::kNormal;     // the quota it believes is in force
     Measure now_, anchor_;                   // anchor_: at the last quota known to be good
     uint32_t anchor_quota_ = quota::kNormal;
+    uint32_t floor_ = quota::kMin;           // lower than this, background work got too little
     uint64_t normal_units_ = 0;              // background work at 100%, over a measurement
     uint32_t trial_ = 0, trial_measures_ = 0;
     uint32_t skip_ = 0, lost_ = 0, stalled_ = 0, flips_ = 0;
@@ -82,6 +83,7 @@ private:
     int32_t wish_ = 0;
     uint32_t wish_age_ = 0;
     bool drawing_ = false, returning_ = false, reanchor_ = true;
+    bool proven_ = false;                    // a gain confirmed since the last change taken back
     PilotTotals totals_;
 };
 

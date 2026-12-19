@@ -25,10 +25,10 @@ constexpr uint32_t kStepBudgetUs = 2000;     // the most one step may take
 constexpr uint32_t kMaxOverBudget = 5;       // consecutive steps over it: the service stops
 constexpr uint32_t kTraceSize = 64;          // records kept; the oldest are overwritten
 
-// ---- The rule's thresholds (provisional: #83 settles them before comparing) ------
-constexpr uint32_t kHighFrameUs = 60000;     // frame time at or above: too slow
-constexpr uint32_t kVeryHighFrameUs = 120000;  // at or above: the larger step
-constexpr uint32_t kLowFrameUs = 45000;      // at or below (or nothing drawing): calm. Between: hold
+// ---- The rule's thresholds, chosen from the training scenarios (#81) --------------
+constexpr uint32_t kHighFrameUs = 40000;     // frame time at or above: too slow
+constexpr uint32_t kVeryHighFrameUs = 100000;  // at or above: the larger step
+constexpr uint32_t kLowFrameUs = 20000;      // at or below (or nothing drawing): calm. Between: hold
 constexpr uint32_t kHighWindows = 2;         // consecutive windows before lowering
 constexpr uint32_t kLowWindows = 5;          // and before raising
 constexpr uint32_t kSettleWindows = 5;       // after a change: the control's 5 s cooldown

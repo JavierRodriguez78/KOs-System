@@ -6,14 +6,13 @@ what two choosers would do with the background CPU quota
 ([cpu_quota.md](cpu_quota.md), #78): a fixed rule, and the model
 ([cpu_model.md](cpu_model.md), #79).
 
-**It only observes.** It records the proposals and changes nothing: its code
-does not even include the header of the quota's control. Acting on them is
-for #83, as an opt-in, once the model has been compared with the rule.
+**By default it only observes.** It records the proposals and changes nothing.
+The [active mode](#the-active-mode) acts on them, only when asked to.
 
 ## Turning it on and off
 
 It starts with KOs, with the test weights loaded until there are trained ones
-(#81). It still only observes.
+(#81), and only observes.
 
 - Not at boot: `service.cpuadapt=off` in `/etc/services.cfg`. Started by hand
   after that, it has no model until `cpuadapt model test`.
@@ -23,6 +22,9 @@ It starts with KOs, with the test weights loaded until there are trained ones
 |---|---|
 | `cpuadapt` | its state and totals |
 | `cpuadapt on`, `cpuadapt off` | start it, stop it |
+| `cpuadapt active rule` | puts the rule in charge of the quota |
+| `cpuadapt active model` | the same for the model; refused while it has no trained weights |
+| `cpuadapt observe` | back to observing, with the quota at 100% at once |
 | `cpuadapt log [N]` | the last N records (8 by default, 64 at most) |
 | `cpuadapt model none\|test\|bad` | for testing: no model, the test weights, or invalid weights |
 
@@ -64,12 +66,12 @@ Thresholds on the frame time of the program in use (`frame_us`), with hysteresis
 
 | Situation | Proposal | `why` |
 |---|---|---|
-| 60 ms or more in 2 windows in a row | −5; −10 from 120 ms | `slow` |
+| 40 ms or more in 2 windows in a row | −5; −10 from 100 ms | `slow` |
 | the same, but background work uses under 5% of the CPU | none: it is not the cause | `not-background` |
 | the same, with the quota at its 20% floor | none | `floor` |
-| 45 ms or less, or nothing drawing, in 5 windows in a row | +5 | `calm` |
+| 20 ms or less, or nothing drawing, in 5 windows in a row | +5 | `calm` |
 | the same, at 100% | none | `normal` |
-| between 45 and 60 ms, or not for long enough | none | `hold` |
+| between 20 and 40 ms, or not for long enough | none | `hold` |
 | background work ran under a reduced quota and got nothing done | +5 | `progress` |
 | in the 5 windows after a change or a proposal | none | `settling` |
 
@@ -81,8 +83,8 @@ Thresholds on the frame time of the program in use (`frame_us`), with hysteresis
   counts as calm.
 - Until #81 the rule used the input latency p95, which the quota barely
   changes ([training](cpu_training.md)).
-- The thresholds are provisional: `tools/cpu_model_train.py` chooses them from
-  the training data.
+- `tools/cpu_model_train.py` chose the thresholds from the training scenarios
+  ([results](cpu_training.md#results)).
 
 ## A record
 
@@ -100,7 +102,8 @@ cpuadapt-log: seq=41 sample=ok age_ms=120 cpus=2 cpu_pct=100.0 ready=4 input=10 
   - `observed`: a change, only recorded;
   - `rejected`: a change with no room left (below 20% or above 100%);
   - `dropped`: the step went over its time budget;
-  - `applied`: for the active mode of #83. It never appears today.
+  - `applied`: the active mode did it.
+- `pilot`: what the active mode was doing; `off` while observing.
 
 The trace keeps the last 64 records and overwrites the oldest. Like the
 samples, it holds counts and times only: never which key was pressed or what
@@ -111,6 +114,41 @@ While observing, the quota stays at 100%. The rule and the model therefore
 see the same desktop every time, and go on proposing to lower it for as long
 as it is slow. What would happen after a change is not in these records:
 that is measured in #81 and #83.
+
+## The active mode
+
+With `cpuadapt active rule`, a pilot (`cpu_adaptive_pilot.cpp`) decides which
+proposals to act on. It lasts until `cpuadapt observe`, `cpuadapt off` or a
+reboot. Every change goes through the quota's control ([cpu_quota.md](cpu_quota.md)),
+with its bounds, cooldown and lease: if the service dies, the quota goes back
+to 100% by itself.
+
+The limits were fixed before comparing anything:
+
+| | Value |
+|---|---|
+| Between two changes | a measurement: 5 windows, without the one in which the quota changed |
+| To keep a lower quota | the frame time at least 10% below the one at the last good quota |
+| To show that gain | 6 changes down, or 3 measurements without another change |
+| Without it | back to the last good quota, and no lowering for 30 windows, doubled each time up to 480 |
+| After raising by choice | no lowering for 30 windows |
+
+The gain is checked over several changes because one alone is lost in the
+noise of the frame time.
+
+It goes back to 100% at once, and measures again from there, when:
+
+| `pilot` | Cause |
+|---|---|
+| `no-signal` | 3 windows without a usable sample or proposal |
+| `load-changed` | the program starts or stops drawing, or the ready tasks change by 2 on average |
+| `no-progress` | background work runs and does nothing in 2 windows |
+| `external` | the quota is not the one it set: it lapsed, or someone else changed it |
+| `unconfirmed` | no gain, and the last good quota was 100% |
+
+If background work does less than 25% of what it did at 100%, the pilot raises
+the quota 5 points instead, and does not go below that again until the load
+changes.
 
 ## On the desktop
 

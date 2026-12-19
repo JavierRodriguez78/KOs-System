@@ -296,23 +296,34 @@ struct Plant {
         return pilot.Why();
     }
     void run(uint32_t n, int32_t wanted) { while (n--) step(wanted); }
+    bool confirmed(uint32_t n, int32_t wanted) {   // the next change may hide the state
+        const uint32_t c = pilot.Sum().confirmed;
+        while (n--) { step(wanted); if (pilot.Sum().confirmed > c) return quota < quota::kNormal; }
+        return false;
+    }
     bool until(PilotWhy w, uint32_t n, int32_t wanted) { while (n--) if (step(wanted) == w) return true; return false; }
 };
 
 static void pilot_gains() {
     for (uint32_t noise = 0; noise <= 20; noise += 10) {
         Plant d(150000, 400000, noise);
-        d.run(400, -10);                        // always asks for less: down to the floor, and kept there
+        d.run(400, -10);                        // always asks for less. Background work is in proportion to the quota
         CHECK(d.lowest == quota::kMin && d.pilot.Sum().confirmed >= 2 && d.pilot.Sum().refused == 0);
-        if (!noise) CHECK(d.quota == quota::kMin && d.pilot.Sum().reverted == 0);
+        // At 20% it gets under a quarter of its normal, so it does not stay
+        // there, and the last steps gain under 10%: near the last good quota
+        if (!noise) CHECK(d.quota >= 250 && d.quota <= 500 && d.pilot.Sum().reverted <= 4);
         // One change at a time, with a measurement in between
         CHECK(d.changes <= 400 / (kMeasureWindows + 1));
     }
+    // The last step never gains enough: it is tried ever less often
+    Plant l(150000, 400000);
+    l.run(1800, -10);
+    CHECK(l.pilot.Sum().reverted >= 2 && l.pilot.Sum().reverted <= 7 && l.quota <= 500);
     // Asked to go back up, it does, and does not come down at once
     Plant u(150000, 400000);
     u.run(120, -10);
-    CHECK(u.quota == quota::kMin);
-    u.run(80, 10);
+    CHECK(u.quota >= 250 && u.quota <= 500);
+    for (int i = 0; i < 80 && u.quota < quota::kNormal; ++i) u.step(10);
     CHECK(u.quota == quota::kNormal);
     const uint32_t lowered = u.pilot.Sum().lowered;
     u.run(kHoldWindows / 2, -10);
@@ -338,7 +349,7 @@ static void pilot_no_gain() {
     CHECK(wait >= kHoldWindows - 1 && wait < kHoldWindows + 3 * kMeasureWindows);
     // A small gain at first, then none: back to the last good quota, not to 100%
     Plant f(150000, 400000);
-    CHECK(f.until(PilotWhy::Confirmed, 100, -10));
+    CHECK(f.confirmed(100, -10));
     f.best = f.worst = 300000;                  // flat from here on, so nothing more is gained
     f.step(0);
     CHECK(f.until(PilotWhy::Unconfirmed, 200, -10));
@@ -349,7 +360,7 @@ static void pilot_no_gain() {
 }
 
 static void pilot_safety() {
-    const auto lowered = [](Plant& d) { return d.until(PilotWhy::Confirmed, 100, -10) && d.quota < quota::kNormal; };
+    const auto lowered = [](Plant& d) { return d.confirmed(100, -10); };
     // The signal goes: normal after kLostWindows, and no renewal before that
     Plant a(150000, 400000);
     CHECK(lowered(a));
@@ -381,9 +392,10 @@ static void pilot_safety() {
     // While the signal is good, the lease never runs out
     Plant g(150000, 400000);
     CHECK(lowered(g));
-    const uint32_t kept = g.quota;
+    g.run(60, 0);                               // the last change down proves itself, or is taken back
+    const uint32_t kept = g.quota, changes = g.changes;
     g.run(200, 0);
-    CHECK(g.quota == kept && g.pilot.Sum().reverted == 0);
+    CHECK(kept < quota::kNormal && g.quota == kept && g.changes == changes);
     // A step over its time budget is no signal
     Pilot p;
     p.Start();
