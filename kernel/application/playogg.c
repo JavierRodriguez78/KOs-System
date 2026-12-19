@@ -16,12 +16,21 @@
 //
 // Exit code: 0 played (or checked) to the end, 1 error, 2 stopped by the user.
 
+#ifdef KOS_RING3_AUDIO_APP
+#include "../user/audio_app_runtime.h"
+#define kos_readfile_at audio_app_read_at
+#else
 #include <lib/libc/stdio.h>
 #include <lib/libc/string.h>
 #include <lib/libc/stdint.h>
 #include <lib/libc/keys.h>
 #include <lib/libc/proc.h>
 #include <kos/audio.h>
+static void audio_app_abort(kos_audio_stream_t s) {
+    kos_audio_stop(s);
+    kos_audio_close(s);
+}
+#endif
 #include "ogg/vorbis_dec.h"
 
 static int16_t g_pcm[VD_MAX_PACKET_FRAMES * 2];
@@ -38,20 +47,29 @@ static void print_time(uint32_t frames, uint32_t rate) {
     kos_printf("%u:%02u.%u", tenths / 600u, (tenths / 10u) % 60u, tenths % 10u);
 }
 
-// CPU time this thread has used, in timer ticks (KOS_PROC_TIMER_HZ)
-static uint32_t cpu_ticks(void) {
+// Only the legacy player has process CPU accounting. The isolated player
+// measures elapsed time instead, without a process-monitoring capability.
+static uint32_t time_ticks(void) {
+#ifdef KOS_RING3_AUDIO_APP
+    return audio_app_uptime();
+#else
     static kos_proc_t list[64];
     int32_t n = kos_proc_list(list, 64), i;
     for (i = 0; i < n; ++i)
         if (list[i].flags & KOS_PROC_F_CURRENT) return list[i].runtime;
     return 0;
+#endif
 }
 
 static int stop_asked(void) {
+#ifdef KOS_RING3_AUDIO_APP
+    return audio_app_stop_asked();
+#else
     int8_t c;
     while (kos_key_poll(&c))
         if (c == KOS_KEY_ESC || c == 'q' || c == 'Q') return 1;
     return 0;
+#endif
 }
 
 static const char* decode_error(int r) {
@@ -90,15 +108,20 @@ static uint32_t played_frames(kos_audio_stream_t s, uint32_t* underruns) {
 // CPU time against the sound's length: "1.23 s CPU for 24.0 s (5.1%)"
 static void print_cpu(uint32_t ticks, uint32_t frames, uint32_t rate) {
     uint32_t sound_cs = frames / rate * 100u + frames % rate * 100u / rate;   // hundredths
+#ifdef KOS_RING3_AUDIO_APP
+    uint32_t cpu_cs = ticks / 10u;
+    kos_printf("%u.%02u s elapsed for ", cpu_cs / 100u, cpu_cs % 100u);
+#else
     uint32_t cpu_cs = ticks * (100u / KOS_PROC_TIMER_HZ);
     kos_printf("%u.%02u s CPU for ", cpu_cs / 100u, cpu_cs % 100u);
+#endif
     print_time(frames, rate);
     if (sound_cs) kos_printf(" of sound (%u.%u%%)", cpu_cs * 100u / sound_cs, cpu_cs * 1000u / sound_cs % 10u);
 }
 
 // -t: decode everything, play nothing
 static int test_decode(const vd_info* info) {
-    uint32_t total = 0, t0 = cpu_ticks();
+    uint32_t total = 0, t0 = time_ticks();
     int frames = 0, r;
     const char* why = "";
     for (;;) {
@@ -114,7 +137,7 @@ static int test_decode(const vd_info* info) {
         return 1;
     }
     kos_printf("playogg: decoded %u frames, ", total);
-    print_cpu(cpu_ticks() - t0, total, info->rate);
+    print_cpu(time_ticks() - t0, total, info->rate);
     kos_printf("\n");
     vd_close();
     return 0;
@@ -145,7 +168,7 @@ static int play(const vd_info* info, int quiet) {
         kos_printf("playogg: %s: %s\n", g_path, audio_error(r));
         return 1;
     }
-    t0 = cpu_ticks();
+    t0 = time_ticks();
     for (;;) {
         int done = 0;
         dr = vd_decode(g_pcm, VD_MAX_PACKET_FRAMES, &frames, &why);
@@ -154,8 +177,7 @@ static int play(const vd_info* info, int quiet) {
         while (done < frames) {
             r = kos_audio_write(s, g_pcm + done * info->channels, (uint32_t)(frames - done), 50);
             if (r < 0) {
-                kos_audio_stop(s);
-                kos_audio_close(s);
+                audio_app_abort(s);
                 vd_close();
                 kos_printf("playogg: %s: %s\n", g_path, audio_error(r));
                 return 1;
@@ -176,8 +198,7 @@ static int play(const vd_info* info, int quiet) {
     if (dr != VD_END) {
         // A damaged or cut file: silence it now, give the output back
         played = played_frames(s, 0);
-        kos_audio_stop(s);
-        kos_audio_close(s);
+        audio_app_abort(s);
         kos_printf("playogg: %s: %s at byte %u: %s\n", g_path, decode_error(dr), vd_file_offset(), why);
         kos_printf("playogg: stopped at ");
         print_time(played, info->rate);
@@ -201,14 +222,13 @@ static int play(const vd_info* info, int quiet) {
     kos_printf("playogg: played ");
     print_time(played, info->rate);
     kos_printf(" (%u frames, %u underruns), ", played, underruns);
-    print_cpu(cpu_ticks() - t0, decoded, info->rate);
+    print_cpu(time_ticks() - t0, decoded, info->rate);
     kos_printf("\n");
     return 0;
 
 stopped:
     played = played_frames(s, 0);
-    kos_audio_stop(s);
-    kos_audio_close(s);
+    audio_app_abort(s);
     vd_close();
     kos_printf("playogg: stopped at ");
     print_time(played, info->rate);

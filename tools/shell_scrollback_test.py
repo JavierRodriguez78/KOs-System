@@ -62,7 +62,7 @@ def glyph_run_origin(frame, char):
     return glyph_text_origin(frame, char * 18)
 
 
-def run(iso, seed, graphical, temp, clock=False, tabs=False, trace_fd=None, trace_hops=None, demo=False, graphics_demos=False):
+def run(iso, seed, graphical, temp, clock=False, tabs=False, trace_fd=None, trace_hops=None, demo=False, graphics_demos=False, scenario=None):
     disk, serial, qmp, dump = (temp / n for n in ("scratch.img", "serial.log", "qmp.sock", "screen"))
     shutil.copyfile(seed, disk)
     output = temp / "scroll.txt"
@@ -81,6 +81,9 @@ def run(iso, seed, graphical, temp, clock=False, tabs=False, trace_fd=None, trac
         desktop.write_text("[Desktop Entry]\nName=Scrollback test\nExec=builtin:terminal\nX-KOS-Autostart=true\n")
         subprocess.run(["mcopy", "-i", str(disk), str(desktop), "::/USR/SHARE/DESKTOP/"], check=True)
 
+    if scenario:
+        scenario.prepare(disk, temp)
+
     if trace_fd is not None:
         static = temp / "network.cfg"
         static.write_text("ifname=eth0\nmode=static\nip=10.0.2.77\nmask=255.255.255.0\n"
@@ -98,7 +101,7 @@ def run(iso, seed, graphical, temp, clock=False, tabs=False, trace_fd=None, trac
         "-boot", "d", "-cdrom", str(iso), "-drive", f"file={disk},format=raw,if=ide,snapshot=on",
         "-display", "none", "-monitor", "none",
         "-serial", f"file:{serial}", "-qmp", f"unix:{qmp},server=on,wait=off",
-    ] + network + (["-rtc", "base=2024-02-29T13:14:00,clock=vm"] if clock else []),
+    ] + network + (scenario.qemu_args(temp) if scenario else []) + (["-rtc", "base=2024-02-29T13:14:00,clock=vm"] if clock else []),
         pass_fds=(trace_fd,) if trace_fd is not None else ()) as vm:
         try:
             wait(qmp.exists, "QMP socket")
@@ -169,6 +172,11 @@ def run(iso, seed, graphical, temp, clock=False, tabs=False, trace_fd=None, trac
                         q("quit")
                         vm.wait(timeout=8)
                         print("Desktop Clock: PASS (installed launcher displays RTC date in protected mode)")
+                        return
+                    if scenario:
+                        scenario.exercise(shot, q, type_text, key)
+                        q("quit")
+                        vm.wait(timeout=8)
                         return
                     if graphics_demos:
                         from ring3_graphics_demos_test import exercise

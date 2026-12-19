@@ -79,7 +79,8 @@ void PrivateRoot(uint32_t uid, char (&own)[23]) {
 }
 bool Allowed(const char* path, uint32_t uid, uint32_t mode) {
     if (uid == 0xFFFFFFFFu) return false;
-    if (mode != KOS_SC_OPEN_APPEND && Within(path, "/home/examples")) return true;
+    if (mode != KOS_SC_OPEN_APPEND &&
+        (Within(path, "/home/examples") || Within(path, "/usr/share/sounds"))) return true;
     char own[23];
     PrivateRoot(uid, own);
     return Within(path, own);
@@ -91,6 +92,7 @@ struct Io {
     uint8_t* bytes = nullptr;
     uint32_t count = 0;
     kos_user_dirent_t* entry = nullptr;
+    kos_user_read_at_t* read_at = nullptr;
 };
 struct Search {
     const char* name;
@@ -141,6 +143,11 @@ int32_t Operate(fs::Filesystem& disk, void* opaque) {
             return false;
         }, &cur);
         return result < 0 ? KOS_SC_E_IO : (cur.found ? 1 : 0);
+    }
+    if (io.read_at) {
+        auto& at = *io.read_at;
+        const auto r = disk.ReadAt(h.path, at.offset, io.bytes, at.len, &at.file_size);
+        return r < 0 || uint32_t(r) > at.len ? KOS_SC_E_IO : r;
     }
     if (io.op == KOS_SC_FILE_READ) {
         const auto r = disk.ReadAt(h.path, h.position, io.bytes, io.count, nullptr);
@@ -414,6 +421,32 @@ int32_t DispatchUserFileIo(uint32_t op, uint32_t a, uint32_t b, uint32_t c) {
         if (uaccess::CopyToUser(b, &entry, sizeof(entry), sizeof(entry)) != uaccess::Result::Ok)
             return KOS_SC_E_ADDRESS;
         ++h->position;
+        return r;
+    }
+    if (op == KOS_SC_FILE_READ_AT) {
+        static_assert(sizeof(kos_user_read_at_t) == KOS_SC_READ_AT_SIZE);
+        static_assert(KOS_SC_READ_AT_BYTES <= uaccess::kMaxCopy);
+        if (h->mode != KOS_SC_OPEN_READ) return KOS_SC_E_HANDLE;
+        kos_user_read_at_t req{};
+        if (c != sizeof(req)) return KOS_SC_E_ARGUMENT;
+        if (uaccess::CopyFromUser(&req, sizeof(req), b, sizeof(req)) != uaccess::Result::Ok ||
+            uaccess::CheckWritable(b, sizeof(req)) != uaccess::Result::Ok)
+            return KOS_SC_E_ADDRESS;
+        if (req.file_size || req.len > KOS_SC_READ_AT_BYTES || req.offset + req.len < req.offset)
+            return KOS_SC_E_ARGUMENT;
+        // The metadata and sample ranges must be disjoint.
+        if (req.len && (req.buffer + req.len < req.buffer ||
+            (req.buffer < b + sizeof(req) && b < req.buffer + req.len)))
+            return KOS_SC_E_ARGUMENT;
+        if (req.len && uaccess::CheckWritable(req.buffer, req.len) != uaccess::Result::Ok)
+            return KOS_SC_E_ADDRESS;
+        uint8_t bytes[KOS_SC_READ_AT_BYTES];
+        Io io{op, *h, bytes, req.len, nullptr, &req};
+        const auto r = Run(io);
+        if (r < 0) return r;
+        if ((r && uaccess::CopyToUser(req.buffer, bytes, sizeof(bytes), uint32_t(r)) != uaccess::Result::Ok) ||
+            uaccess::CopyToUser(b, &req, sizeof(req), sizeof(req)) != uaccess::Result::Ok)
+            return KOS_SC_E_ADDRESS;
         return r;
     }
     const bool write = op == KOS_SC_FILE_WRITE;

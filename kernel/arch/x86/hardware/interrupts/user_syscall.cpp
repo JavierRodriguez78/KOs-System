@@ -80,12 +80,14 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
                 result = kos::lib::PublishUserBuild(frame.ebx, frame.ecx, frame.edx);
                 break;
             case KOS_SC_FILE_OPEN: case KOS_SC_FILE_READ: case KOS_SC_FILE_WRITE:
+            case KOS_SC_FILE_READ_AT:
             case KOS_SC_FILE_CLOSE: case KOS_SC_FILE_LIST: case KOS_SC_FILE_MKDIR:
             case KOS_SC_FILE_RENAME: case KOS_SC_FILE_REMOVE:
                 result = kos::lib::DispatchUserFileIo(op, frame.ebx, frame.ecx, frame.edx);
                 break;
             case KOS_SC_GFX_OPEN: case KOS_SC_GFX_PRESENT: case KOS_SC_GFX_EVENT: case KOS_SC_GFX_CLOSE:
             case KOS_SC_AUDIO_OPEN: case KOS_SC_AUDIO_WRITE: case KOS_SC_AUDIO_STATUS: case KOS_SC_AUDIO_CLOSE:
+            case KOS_SC_AUDIO_DRAIN:
             case KOS_SC_MEDIA_FEATURES:
                 result = kos::lib::DispatchUserMedia(op, frame.ebx, frame.ecx, frame.edx);
                 break;

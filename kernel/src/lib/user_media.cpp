@@ -29,6 +29,8 @@ int32_t AudioResult(int32_t r) {
         case KOS_AUDIO_E_HANDLE: return KOS_SC_E_HANDLE;
         case KOS_AUDIO_E_UNSUPPORTED: return KOS_SC_E_UNSUPPORTED;
         case KOS_AUDIO_E_DEVICE: return KOS_SC_E_IO;
+        case KOS_AUDIO_E_TIMEOUT: return KOS_SC_E_TIMEOUT;
+        case KOS_AUDIO_E_STOPPED: return KOS_SC_E_CANCELLED;
         default: return r;
     }
 }
@@ -85,8 +87,8 @@ int32_t DispatchUserMedia(uint32_t op, uint32_t a, uint32_t b, uint32_t c) {
             if (!Read(desc, a)) return KOS_SC_E_ADDRESS;
             if (desc.struct_size != sizeof(desc) || desc.buffer_frames > KOS_USER_AUDIO_BUFFER ||
                 desc.start_frames > KOS_USER_AUDIO_BUFFER) return KOS_SC_E_ARGUMENT;
-            if (desc.device != KOS_AUDIO_DEFAULT_DEVICE || desc.format.channels != 2 ||
-                desc.format.rate != 48000 || desc.format.sample_format != KOS_AUDIO_FORMAT_S16LE)
+            if (desc.device != KOS_AUDIO_DEFAULT_DEVICE || (desc.format.channels != 1 && desc.format.channels != 2) ||
+                (desc.format.rate != 44100 && desc.format.rate != 48000) || desc.format.sample_format != KOS_AUDIO_FORMAT_S16LE)
                 return KOS_SC_E_UNSUPPORTED;
             if (!pcm::PlaybackAvailable()) return KOS_SC_E_UNAVAILABLE;
             kos_audio_stream_t h = 0;
@@ -96,8 +98,14 @@ int32_t DispatchUserMedia(uint32_t op, uint32_t a, uint32_t b, uint32_t c) {
         case KOS_SC_AUDIO_WRITE: {
             if (c > KOS_USER_AUDIO_WRITE || (b & 1u)) return KOS_SC_E_ARGUMENT;
             if (!c) return AudioResult(pcm::Write(a, nullptr, 0, 0));
+            kos_audio_stream_info_t info{};
+            info.struct_size = sizeof(info);
+            const auto checked = pcm::StreamInfo(a, &info);
+            if (checked < 0) return AudioResult(checked);
+            if (info.format.channels != 1 && info.format.channels != 2) return KOS_SC_E_UNSUPPORTED;
             int16_t samples[KOS_USER_AUDIO_WRITE * 2];
-            if (u::CopyFromUser(samples, sizeof(samples), b, c * 4u) != u::Result::Ok)
+            if (u::CopyFromUser(samples, sizeof(samples), b,
+                                c * info.format.channels * sizeof(int16_t)) != u::Result::Ok)
                 return KOS_SC_E_ADDRESS;
             return AudioResult(pcm::Write(a, samples, c, 0));
         }
@@ -109,6 +117,9 @@ int32_t DispatchUserMedia(uint32_t op, uint32_t a, uint32_t b, uint32_t c) {
             const auto r = pcm::Status(a, &status);
             return r < 0 ? AudioResult(r) : Write(b, status, r);
         }
+        case KOS_SC_AUDIO_DRAIN:
+            // Begin or poll a drain; never sleep inside a user syscall.
+            return b || c ? KOS_SC_E_ARGUMENT : AudioResult(pcm::Drain(a, 0));
         case KOS_SC_AUDIO_CLOSE:
             return b || c ? KOS_SC_E_ARGUMENT : AudioResult(pcm::CloseDeferred(a));
         default:

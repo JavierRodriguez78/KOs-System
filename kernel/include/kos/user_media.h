@@ -36,8 +36,9 @@ static inline int32_t kos_user_gfx_close(uint32_t h) {
 static inline int32_t kos_user_audio_open(const kos_audio_stream_desc_t* d) {
     return kos_user_media_call(KOS_SC_AUDIO_OPEN, (uint32_t)(uintptr_t)d, sizeof(*d), 0);
 }
-static inline int32_t kos_user_audio_write(uint32_t h, const int16_t* stereo, uint32_t frames) {
-    return kos_user_media_call(KOS_SC_AUDIO_WRITE, h, (uint32_t)(uintptr_t)stereo, frames);
+/* The open handle selects the mono/stereo frame layout. */
+static inline int32_t kos_user_audio_write(uint32_t h, const int16_t* pcm, uint32_t frames) {
+    return kos_user_media_call(KOS_SC_AUDIO_WRITE, h, (uint32_t)(uintptr_t)pcm, frames);
 }
 static inline int32_t kos_user_audio_status(uint32_t h, kos_audio_status_t* s) {
     return kos_user_media_call(KOS_SC_AUDIO_STATUS, h, (uint32_t)(uintptr_t)s, sizeof(*s));

@@ -428,6 +428,43 @@ target_compile_options(vorbis_dec PRIVATE -std=c11 -O2 -nostdinc
     -m32 -march=i386 -mno-sse -mno-mmx -mno-sse2 -ffreestanding -fno-builtin -fno-stack-protector
     -fno-pic -w)
 
+# Ring 3 terminal audio: decoders and the PCM writer live in separate ELF32s.
+add_library(audio_app_runtime OBJECT
+    ${KOS_ROOT_DIR}/user/crt0.S
+    ${KOS_ROOT_DIR}/user/audio_app_runtime.c
+    ${KOS_SRC_DIR}/libc/stdio.c
+    ${KOS_SRC_DIR}/lib/libc/string.c)
+target_include_directories(audio_app_runtime PRIVATE ${KOS_INCLUDE_DIR})
+target_compile_options(audio_app_runtime PRIVATE ${KOS_GFX_DEMO_CFLAGS})
+foreach(demo IN ITEMS audiodemo playwav playogg)
+    set(AUDIO_SOURCE "${KOS_ROOT_DIR}/application/${demo}.c")
+    set(AUDIO_EXTRA)
+    set(AUDIO_DEPS)
+    if(demo STREQUAL "audiodemo")
+        set(AUDIO_SOURCE "${KOS_ROOT_DIR}/user/audiodemo.c")
+    elseif(demo STREQUAL "playogg")
+        set(AUDIO_EXTRA $<TARGET_OBJECTS:vorbis_dec>)
+        set(AUDIO_DEPS vorbis_dec ${AUDIO_EXTRA})
+    endif()
+    add_library(${demo}_isolated OBJECT "${AUDIO_SOURCE}")
+    target_include_directories(${demo}_isolated PRIVATE ${KOS_INCLUDE_DIR})
+    target_compile_options(${demo}_isolated PRIVATE ${KOS_GFX_DEMO_CFLAGS})
+    target_compile_definitions(${demo}_isolated PRIVATE KOS_RING3_AUDIO_APP main=kos_audio_app_main)
+    set(KOS_DEMO_ELF "${CMAKE_CURRENT_BINARY_DIR}/${demo}-user.elf")
+    set(KOS_DEMO_EMBED "${CMAKE_CURRENT_BINARY_DIR}/${demo}-user-embedded.S")
+    add_custom_command(OUTPUT "${KOS_DEMO_ELF}"
+        COMMAND "${CMAKE_LINKER}" -m elf_i386 -z max-page-size=0x1000 --build-id=none
+                -T "${KOS_ROOT_DIR}/user/user_i386.ld" -o "${KOS_DEMO_ELF}"
+                $<TARGET_OBJECTS:${demo}_isolated> $<TARGET_OBJECTS:audio_app_runtime> ${AUDIO_EXTRA}
+        DEPENDS ${demo}_isolated audio_app_runtime ${AUDIO_DEPS}
+                $<TARGET_OBJECTS:${demo}_isolated> $<TARGET_OBJECTS:audio_app_runtime>
+                "${KOS_ROOT_DIR}/user/user_i386.ld"
+        COMMAND_EXPAND_LISTS VERBATIM)
+    configure_file("${KOS_ROOT_DIR}/user/gfx_demo_embedded.S.in" "${KOS_DEMO_EMBED}" @ONLY)
+    set_source_files_properties("${KOS_DEMO_EMBED}" PROPERTIES OBJECT_DEPENDS "${KOS_DEMO_ELF}")
+    target_sources(kernel_objs PRIVATE "${KOS_DEMO_EMBED}")
+endforeach()
+
 # Its tests run on the build machine, no QEMU, with the address and
 # undefined-behaviour sanitizers (a division by zero or an overflow fails):
 #   cmake --build <build> --target gfx3d_tests
@@ -1038,6 +1075,10 @@ add_custom_target(ring3-console-examples-test
     COMMAND python3 "${KOS_ROOT_DIR}/../tools/shell_scrollback_test.py" "${ISO_OUT}" "${KOS_SEED}" --console-demo
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 
+add_custom_target(ring3-audio-apps-test
+    COMMAND python3 "${KOS_ROOT_DIR}/../tools/ring3_audio_apps_test.py" "${ISO_OUT}" "${KOS_SEED}"
+    DEPENDS iso diskimg USES_TERMINAL
+)
 add_custom_target(ring3-graphics-demos-test
     COMMAND python3 "${KOS_ROOT_DIR}/../tools/ring3_graphics_demos_test.py" "${ISO_OUT}" "${KOS_SEED}"
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)

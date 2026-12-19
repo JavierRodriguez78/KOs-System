@@ -35,6 +35,7 @@ nivel, la tarea, CR3 y su pila privilegiada antes de despachar.
 | 1 | 6, CONSOLE_READ | handle 2, 0, 0 | Un byte de entrada del terminal concedido; -11 si aún no hay datos. |
 | 1 | 7, FILE_OPEN | ruta UTF-8 terminada en NUL, modo, 0 | Handle (>2); modos 0 lectura, 1 añadir al final, 2 directorio. |
 | 1 | 8, FILE_READ | handle, destino, cantidad | Hasta 256 bytes; 0 al final. El cursor avanza solo tras copiar. |
+| 1 | 44, FILE_READ_AT | handle de lectura, petición, 16 | Hasta 4096 bytes sin mover el cursor. Petición de cuatro uint32_t: offset, destino, longitud y tamaño de archivo (cero al entrar, actualizado al salir). Longitud 0 consulta el tamaño. |
 | 1 | 9, FILE_WRITE | handle, origen, cantidad | Hasta 256 bytes añadidos al archivo. La primera escritura no vacía puede crearlo. |
 | 1 | 10, FILE_CLOSE | handle, 0, 0 | 0. El identificador deja de ser válido. |
 | 1 | 11, FILE_LIST | handle, destino, 776 | 1 con una entrada, 0 al final. Dos uint32_t (tamaño del archivo, flags con bit 0 directorio) y 768 bytes de nombre UTF-8 terminado en NUL. |
@@ -126,7 +127,7 @@ No se garantiza atomicidad ante un corte eléctrico.
 
 El kernel resuelve las rutas desde el directorio copiado al arrancar.
 Normaliza separadores y segmentos punto antes de comprobar permisos.
-La política por defecto permite lectura/listado en /home/examples y
+La política por defecto permite lectura/listado en /home/examples, /usr/share/sounds y
 lectura, listado y append en /home/users/<UID> del usuario autenticado.
 Como excepción, el lanzador de kernel concede a los applets integrados
 ls, dir, tree y cat de una sesión con UID 0 lectura/listado en todo el
@@ -182,6 +183,7 @@ por el kernel; para 3D con la GPU, ver [Dispositivo 3D](#dispositivo-3d).
 | 18, AUDIO_WRITE | handle, origen PCM, fotogramas | Número de fotogramas aceptados, incluidos 0 si no caben. |
 | 19, AUDIO_STATUS | handle, destino, 48 | 0; copia el estado y contadores del flujo. |
 | 20, AUDIO_CLOSE | handle, 0, 0 | 0; invalida el handle; el servicio libera el flujo, sin drenar el resto. |
+| 45, AUDIO_DRAIN | handle, 0, 0 | Inicia o consulta el drenado, incluso por debajo del umbral. Devuelve 0 al terminar o -110 mientras quede audio. Nunca duerme dentro de la syscall. |
 | 21, MEDIA_FEATURES | 0, 0, 0 | Bits: 1 escritorio gráfico, 2 salida PCM disponible. En kernels anteriores devuelve -38. |
 
 - Ventanas XRGB8888 de hasta 320 × 240, máximo dos por proceso. Las
@@ -191,12 +193,12 @@ por el kernel; para 3D con la GPU, ver [Dispositivo 3D](#dispositivo-3d).
   eventos de teclado, ratón, foco y cierre se leen de la cola de la
   ventana propia, no de la entrada global. Si falla la creación asíncrona
   de la ventana, el handle deja de ser válido.
-- PCM S16LE estéreo a 48 kHz en la salida predeterminada. Se permiten
+- PCM S16LE mono o estéreo a 44,1 o 48 kHz en la salida predeterminada. Se permiten
   hasta cuatro flujos por proceso y ocho globales; cada cola tiene hasta
   8192 fotogramas y cada escritura acepta hasta 1024. Devuelve copia
   parcial si no hay espacio; conserva y reenvía los fotogramas restantes.
   El flujo empieza al alcanzar su umbral. Para dejar acabar el audio,
-  consulta el contador reproducido con AUDIO_STATUS antes de cerrar.
+  inicia y consulta AUDIO_DRAIN antes de cerrar; cede CPU entre consultas.
 - Los handles de ventana y audio se interpretan dentro de su familia y
   se verifican contra el espacio de direcciones que los abrió. No
   se heredan. El recolector invalida los recursos al terminar,
