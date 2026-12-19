@@ -1,0 +1,49 @@
+// The adaptive CPU service (#82, kernel/docs/cpu_adaptive.md): a kernel
+// thread that runs the adaptive engine once per telemetry sample. Off unless
+// /etc/services.cfg says service.cpuadapt=on, or `cpuadapt on`. It observes:
+// it has no way to change the quota.
+#ifndef KOS_PROCESS_CPU_ADAPTIVE_SERVICE_HPP
+#define KOS_PROCESS_CPU_ADAPTIVE_SERVICE_HPP
+
+#include <process/cpu_adaptive.hpp>
+#include <services/service.hpp>
+
+namespace kos { namespace process { namespace adaptive {
+
+// Its entry in the Service Manager, for the configuration. It has no Tick():
+// in graphics mode the desktop's loop drives those.
+class AdaptiveService : public kos::services::IService {
+public:
+    const char* Name() const override { return "CPUADAPT"; }
+    bool DefaultEnabled() const override { return false; }
+    uint32_t TickIntervalMs() const override { return 0; }
+    bool Start() override;                 // before multitasking: only noted
+    void Stop() override;
+};
+
+// After multitasking and telemetry start: the thread, if it was configured
+void StartConfigured();
+
+bool Start();      // true if it is running, or already was
+void Stop();       // returns at once; the thread ends at its next wake-up (250 ms)
+
+// The model the thread takes at its next wake-up. Test and Bad are for
+// checking the service; #81 will bring the trained weights.
+enum class ModelSource : uint8_t { None, Test, Bad };
+void UseModel(ModelSource m);
+
+struct State {
+    bool wanted = false;           // on
+    bool alive = false;            // its thread exists
+    bool over_budget = false;      // it stopped itself
+    cpumodel::Status model = cpumodel::Status::NoModel;
+    Totals totals;
+};
+State Get();
+uint32_t Copy(Record* out, uint32_t max);             // oldest first
+void Format(const Record& r, char* out, uint32_t size);
+void Format(const State& s, char* out, uint32_t size);
+
+}}}  // namespace kos::process::adaptive
+
+#endif

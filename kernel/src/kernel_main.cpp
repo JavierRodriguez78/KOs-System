@@ -1,4 +1,5 @@
 #include <process/cpu_telemetry.hpp>
+#include <process/cpu_adaptive_service.hpp>
 #ifdef KOS_RING3_MEDIA_TEST
 #include "ring3_media_probe.hpp"
 #endif
@@ -282,6 +283,8 @@ extern "C" void kernelMain(const void* multiboot_structure, uint32_t multiboot_m
     kos::audio::StartService();
     // CPU and desktop telemetry, one sample a second (#80, cpustat)
     kos::process::telemetry::Start();
+    // The adaptive CPU service, only observing (#82), if services.cfg enables it
+    kos::process::adaptive::StartConfigured();
 #ifdef KOS_RING3_MEDIA_TEST
     StartRing3MediaProbe();
 #endif

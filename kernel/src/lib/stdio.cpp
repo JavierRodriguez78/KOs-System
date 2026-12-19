@@ -131,10 +131,10 @@ namespace kos {
                     case 'd': case 'i': {
                         int v = va_arg(ap, int);
                         bool neg = v < 0;
-                        unsigned int uv = neg ? -v : v;
+                        unsigned int uv = neg ? 0u - (unsigned int)v : (unsigned int)v;
                         int len = 0;
-                        if (neg) buf[len++] = '-';
                         do { buf[len++] = '0' + (uv % 10); uv /= 10; } while (uv && len < 31);
+                        if (neg) buf[len++] = '-';      // written backwards: the sign goes last
                         for (int k = len - 1; k >= 0 && written + 1 < size; --k)
                             str[written++] = buf[k];
                         break;

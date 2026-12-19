@@ -20,6 +20,9 @@ using namespace kos::lib;
 using namespace kos::memory;
 using namespace kos::services;
 
+// The adaptive CPU service (process/cpu_adaptive_service.cpp)
+kos::services::IService* GetCpuAdaptiveService();
+
 // Global pointer to the registered JournalService instance
 static JournalService* g_journal_service = nullptr;
 
@@ -83,7 +86,7 @@ static void RegisterBuiltinServices() {
     // To avoid duplicate registrations with kernel.cpp, we only register
     // services that are NOT already registered by the kernel main:
     // - Kernel registers: FS, BANNER, TIME, INITD (and WindowManager)
-    // - ServiceManager registers: JOURNAL and NETWORK only
+    // - ServiceManager registers: JOURNAL, NETWORK, the users and CPUADAPT
 
     static JournalService journalService;
     g_journal_service = &journalService;
@@ -94,6 +97,8 @@ static void RegisterBuiltinServices() {
 
     static UserService userService;
     ServiceManager::Register(&userService);
+
+    ServiceManager::Register(GetCpuAdaptiveService());
 }
 
 
