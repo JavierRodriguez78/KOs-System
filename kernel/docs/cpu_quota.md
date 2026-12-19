@@ -87,6 +87,14 @@ root@kos:/# cpuquota -5
 cpuquota: result=too-soon enabled=1 quota_pct=90.0 lease_ms=58740 expired=0 accepted=1 rejected=1
 ```
 
+`cpuquota sweep S` is for taking data (#81). A thread walks the quota down to
+the 20% floor and back up to 100%, 5 points at a time, with S seconds (6 to
+30) at each level. Going both ways measures most levels twice, which shows
+whether a result only drifted with time. It asks through the same control as
+anyone else, so the rules above hold: it is refused while the control is off,
+and `cpuquota off` ends it. The serial log gets `cpuquota-sweep: done`, or
+`stopped`.
+
 `cpuquota` alone shows the state. `cpustat` reports the quota in force in
 every sample (`quota=`), with what background work actually got (`bg_pct`)
 and how far it went (`bg_units`).

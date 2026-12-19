@@ -5,6 +5,7 @@
 #include <process/cpu_telemetry.hpp>
 #include <process/scheduler.hpp>
 #include <arch/x86/hardware/cpu/smp.hpp>
+#include <lib/serial.hpp>
 
 namespace smp = kos::arch::x86::smp;
 
@@ -13,6 +14,24 @@ namespace kos { namespace process { namespace quota {
 namespace {
 smp::SpinLock g_lock;
 QuotaControl g_control;
+bool g_sweeping = false;
+uint32_t g_dwell_ms = 0;
+
+void sweep_entry() {
+    const char* end = "cpuquota-sweep: done\n";
+    for (int32_t delta = -5; delta <= 5 && end[16] == 'd'; delta += 10) {
+        for (;;) {
+            const uint32_t q = Get().quota;
+            if (delta < 0 ? q <= kMin : q >= kMax) break;
+            if (Request(delta, g_dwell_ms + 10000) != Result::Ok) { end = "cpuquota-sweep: stopped\n"; break; }
+            SchedulerAPI::SleepThread(g_dwell_ms);
+        }
+    }
+    const uint32_t f = smp::SpinLockIrqSave(g_lock);
+    g_sweeping = false;
+    smp::SpinUnlockIrqRestore(g_lock, f);
+    kos::lib::serial_write(end);
+}
 }
 
 static uint32_t ms_to_ticks(uint32_t ms) { return (ms + kTickMs - 1) / kTickMs; }
@@ -48,6 +67,20 @@ State Get() {
     if (g_scheduler) g_scheduler->GetBackgroundQuota(s.quota, left, s.expirations);
     s.lease_ms_left = left * kTickMs;
     return s;
+}
+
+bool StartSweep(uint32_t dwell_s) {
+    if (!g_scheduler || dwell_s * 1000 <= kCooldownMs || dwell_s > 30) return false;
+    uint32_t f = smp::SpinLockIrqSave(g_lock);
+    const bool start = g_control.enabled && !g_sweeping;
+    if (start) { g_sweeping = true; g_dwell_ms = dwell_s * 1000; }
+    smp::SpinUnlockIrqRestore(g_lock, f);
+    if (!start) return false;
+    if (g_scheduler->CreateTask((void*)&sweep_entry, 8192, PRIORITY_NORMAL, "cpuquota-sweep", nullptr, -1)) return true;
+    f = smp::SpinLockIrqSave(g_lock);
+    g_sweeping = false;
+    smp::SpinUnlockIrqRestore(g_lock, f);
+    return false;
 }
 
 }}}  // namespace kos::process::quota

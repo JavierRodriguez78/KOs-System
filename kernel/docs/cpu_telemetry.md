@@ -28,6 +28,10 @@ same lines also go to the serial log, prefixed `cpustat: `. In the kernel,
 `kos::process::telemetry::Copy()` returns them
 ([`cpu_telemetry.hpp`](../include/process/cpu_telemetry.hpp)).
 
+`cpustat stream S` writes each new sample to the serial log for S seconds
+(0 stops it). Typing is input, and the terminal's drawing takes CPU, so a data
+set (#81) is taken this way, with nobody typing.
+
 ## A sample
 
 | Field | Unit | What it is |
