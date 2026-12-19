@@ -127,7 +127,7 @@ Also see the [login](docs/media/screenshot-login.png),
 - **`playogg`** ([Ogg Vorbis player](kernel/docs/playogg.md)) plays compressed music: a 24 s song takes 158 KB instead of 4.5 MB. It decodes in the program (stb_vorbis), one checked Ogg page at a time, in fixed memory; a damaged or cut file stops with the reason.
 - **Music Player** ([player](kernel/docs/player.md)): a window that lists the WAV and Ogg files on the disk and plays them with the mouse or the keyboard: play/pause (resuming where it paused), stop, previous/next, a progress bar to jump in WAV files, and volume. Open it from the application menu or with `player`.
 - An original startup chime in `/usr/share/sounds/startup.wav`.
-- The sound card shows in the hardware dashboard and in `lshw`, and `hdainfo` dumps the controller and codecs. In Docker the sound plays through the host's PulseAudio (WSLg on Windows).
+- The sound card shows in the hardware dashboard and in `lshw`. In explicit **LEGACY** mode, `hdainfo` dumps the controller and codecs. In Docker the sound plays through the host's PulseAudio (WSLg on Windows).
 
 ### Shell and userland
 - Shell with the same prompt and commands in text and graphics mode; system commands run in their own threads. Paths with spaces and accents work in quotes (`cd "/home/mi proyecto"`).
@@ -407,8 +407,6 @@ root@kos:/# playwav -i song.wav                       # only check a file and sh
 root@kos:/# playogg /usr/share/sounds/faro.ogg        # an Ogg Vorbis song
 root@kos:/# player                                    # the Music Player window (also in the A menu)
 root@kos:/# audiodemo play 440 2000                   # a 440 Hz tone for 2 s
-root@kos:/# hdatone 440 2000                          # the same, straight through the driver
-root@kos:/# hdainfo                                   # controller, codecs and output route
 ```
 
 `playwav` plays 16-bit PCM WAV, mono or stereo, at 44.1 or 48 kHz; Esc or `q` stops it. It reads the file in blocks, so long files take no more memory than short ones. Several programs can play at once: the service mixes them. `playogg` plays Ogg Vorbis at the same rates and channels. [`tools/make_wav.py`](tools/make_wav.py) and [`tools/make_ogg.py`](tools/make_ogg.py) make test files (tones, the startup chime, a test tune, broken files) on the host; copy them to the disk image with `mcopy`. See the [WAV player](kernel/docs/playwav.md), the [Ogg Vorbis player](kernel/docs/playogg.md) and the [audio API](kernel/docs/audio_api.md) to play sound from your own programs.
@@ -421,8 +419,11 @@ from your private home, `/home/examples` or the read-only
 `playwav -i` and `playogg -i/-t` also work without a sound card; the
 protected Ogg test reports elapsed time, not process CPU time.
 `audiodemo` plays a default tone (or `audiodemo play HZ MS`). Its old
-hardware and mixer diagnostics remain legacy-only, as do `hdatone` and
-`hdainfo`. The Music Player opens from **A → Music Player** in protected
+hardware and mixer diagnostics remain legacy-only. In both shells,
+`hdatone`, `hdainfo` and the raw network snapshot `rxsnap` require an
+explicit **LEGACY** boot; root does not bypass this in protected mode.
+Use `audiodemo play 440 2000`, `lshw` and `ifconfig` for protected playback
+and inventory. The Music Player opens from **A → Music Player** in protected
 mode, or with `player [FILE...]` in a graphical terminal. It uses isolated
 windows and audio streams and lists only authorized media directories.
 
