@@ -19,8 +19,8 @@
 #                                  gpuinfo and gputri in the KOs shell
 #   make docker-run GPU=soft       3D drawn by the host's CPU (llvmpipe), to compare
 #   make docker-run KVM=1          Use /dev/kvm (experimental: boot hangs in e1000 today)
-#   make docker-run NET=tap        Routed NAT instead of QEMU user-mode networking, so
-#                                  traceroute shows real hops (needs NET_ADMIN + /dev/net/tun)
+#   make docker-run                TAP by default for traceroute (needs NET_ADMIN + /dev/net/tun)
+#   make docker-run NET=user       QEMU user-mode NAT if TAP is unavailable
 #   make docker-run AUDIO=pa       Intel HDA played through the host's PulseAudio
 #                                  (WSLg on Windows, PulseAudio or PipeWire on Linux).
 #                                  The default, AUDIO=auto, does this when it finds the
@@ -47,7 +47,7 @@ CPUS        ?= 4
 PERSIST     ?= 0
 KVM         ?= 0
 GPU         ?= auto
-NET         ?= user
+NET         ?= tap
 VOLUME      ?= kos-data
 AUDIO       ?= auto
 AUDIO_TEST  ?=
