@@ -150,7 +150,7 @@ int main() {
     assert(std::strcmp(plan.output, "/home/users/0/demo/main.uelf") == 0);
     // a Ring 3 example is built into the user's home and run from there
     const std::string example = "format=1\nname=Ceniza\nentry=ceniza.c\noutput=bin/ceniza.uelf\n"
-                                "run.cwd=.\ntarget=ring3";
+                                "run.cwd=.\ntree.dir=app\ntree.dir=gfx\ntarget=ring3";
     assert(!ParseText(example, "/home/examples/ceniza/ceniza.kcc").error && project.ring3);
     assert(!PlanBuild(project, true, plan, "/home/users/7"));
     assert(std::strcmp(plan.compile, "kcc-user --project -o /home/users/7/ceniza.uelf ./ceniza.c") == 0);

@@ -14,7 +14,7 @@
 #ifndef CZ_LIGHT_H
 #define CZ_LIGHT_H
 
-#include "cz_level.h"
+#include "../game/level.h"
 
 #define CZ_LSUB      2                              // samples per cell edge
 #define CZ_LGRID     (CZ_MAP_MAX * CZ_LSUB + 1)

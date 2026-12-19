@@ -600,6 +600,12 @@ Result CheckWritable(virt_addr_t user_dst, uint32_t bytes) {
     return dir ? CheckRange(dir, user_dst, bytes, true) : Result::NoUserContext;
 }
 
+Result CheckSpan(virt_addr_t user_addr, uint32_t bytes, bool write) {
+    PagingGuard guard;
+    const auto* dir = CurrentUserDirectory();
+    return dir ? CheckRange(dir, user_addr, bytes, write) : Result::NoUserContext;
+}
+
 Result CopyToUser(virt_addr_t user_dst, const void* kernel_src, uint32_t capacity, uint32_t bytes) {
     const auto buffer = CheckBuffer(kernel_src, capacity, bytes);
     if (buffer != Result::Ok) return buffer;

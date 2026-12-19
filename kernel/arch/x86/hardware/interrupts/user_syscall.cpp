@@ -13,6 +13,7 @@
 #include <memory/uaccess.hpp>
 #include <lib/user_file_io.hpp>
 #include <lib/user_media.hpp>
+#include <lib/user_gfx3d.hpp>
 #include <process/scheduler.hpp>
 
 namespace kos::arch::x86::hardware::interrupts {
@@ -87,6 +88,10 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
             case KOS_SC_AUDIO_OPEN: case KOS_SC_AUDIO_WRITE: case KOS_SC_AUDIO_STATUS: case KOS_SC_AUDIO_CLOSE:
             case KOS_SC_MEDIA_FEATURES:
                 result = kos::lib::DispatchUserMedia(op, frame.ebx, frame.ecx, frame.edx);
+                break;
+            case KOS_SC_G3D_QUERY: case KOS_SC_G3D_OPEN: case KOS_SC_G3D_CLOSE:
+            case KOS_SC_G3D_CLEAR: case KOS_SC_G3D_DRAW: case KOS_SC_G3D_PRESENT:
+                result = kos::lib::DispatchUserGfx3d(op, frame.ebx, frame.ecx, frame.edx);
                 break;
             case KOS_SC_PING_START:
             case KOS_SC_TRACE_START:

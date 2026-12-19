@@ -249,7 +249,8 @@ set(KOS_KCC_USER_CARRIED
     "${KOS_INCLUDE_DIR}/kos/gfx.h" "${KOS_INCLUDE_DIR}/kos/audio.h" "${KOS_INCLUDE_DIR}/kos/gfx3d.h"
     "${KOS_ROOT_DIR}/libgfx3d/raster.c" "${KOS_ROOT_DIR}/libgfx3d/context.c" "${KOS_ROOT_DIR}/libgfx3d/math.c"
     "${KOS_ROOT_DIR}/libgfx3d/draw.c" "${KOS_ROOT_DIR}/libgfx3d/backend.c"
-    "${KOS_ROOT_DIR}/libgfx3d/g3d_internal.h" "${KOS_ROOT_DIR}/libgfx3d/g3d_device.h")
+    "${KOS_ROOT_DIR}/libgfx3d/g3d_internal.h" "${KOS_ROOT_DIR}/libgfx3d/g3d_device.h"
+    "${KOS_ROOT_DIR}/libgfx3d/g3d_user.h" "${KOS_ROOT_DIR}/libgfx3d/user_device.c")
 add_custom_command(OUTPUT "${KOS_KCC_USER_ELF}"
     COMMAND "${CMAKE_C_COMPILER}" -m32 -I "${KOS_INCLUDE_DIR}" -c
             "${KOS_ROOT_DIR}/user/crt0.S" -o "${KOS_KCC_USER_CRT}"
@@ -467,14 +468,15 @@ add_custom_target(audio_tests
 # in KOs (disk/home/examples/ceniza): level, rules, renderer (drawn with
 # libgfx3d on the CPU) and mixer, on the build machine with the sanitizers
 set(CENIZA_DIR ${KOS_ROOT_DIR}/../disk/home/examples/ceniza)
+# Everything but app/, which needs KOs
+file(GLOB CENIZA_MODULES CONFIGURE_DEPENDS
+    ${CENIZA_DIR}/game/*.c ${CENIZA_DIR}/gfx/*.c ${CENIZA_DIR}/audio/*.c)
 add_custom_target(ceniza_tests
     COMMAND cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all
             -I${KOS_ROOT_DIR}/tests/gfx3d/host -I${KOS_INCLUDE_DIR} -I${KOS_ROOT_DIR}/libgfx3d
             -I${CENIZA_DIR}
             ${KOS_ROOT_DIR}/tests/ceniza/test_ceniza.c
-            ${CENIZA_DIR}/cz_level.c ${CENIZA_DIR}/cz_game.c
-            ${CENIZA_DIR}/cz_atlas.c ${CENIZA_DIR}/cz_light.c ${CENIZA_DIR}/cz_render.c
-            ${CENIZA_DIR}/cz_audio.c ${GFX3D_SOURCES}
+            ${CENIZA_MODULES} ${GFX3D_SOURCES}
             -lm -o ${CMAKE_BINARY_DIR}/ceniza_test
     COMMAND ${CMAKE_BINARY_DIR}/ceniza_test
     COMMENT "Building and running the ceniza host tests"

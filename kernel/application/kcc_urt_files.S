@@ -22,4 +22,6 @@ KCC_FILE(kcc_g3d_context_c, "libgfx3d/context.c")
 KCC_FILE(kcc_g3d_draw_c, "libgfx3d/draw.c")
 KCC_FILE(kcc_g3d_raster_c, "libgfx3d/raster.c")
 KCC_FILE(kcc_g3d_backend_c, "libgfx3d/backend.c")
+KCC_FILE(kcc_g3d_user_h, "libgfx3d/g3d_user.h")
+KCC_FILE(kcc_g3d_user_c, "libgfx3d/user_device.c")
     .section .note.GNU-stack,"",@progbits

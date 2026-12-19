@@ -6,12 +6,12 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "cz_level.h"
-#include "cz_game.h"
-#include "cz_atlas.h"
-#include "cz_render.h"
-#include "cz_audio.h"
-#include "cz_maps.h"
+#include "game/level.h"
+#include "game/game.h"
+#include "gfx/atlas.h"
+#include "gfx/render.h"
+#include "audio/audio.h"
+#include "game/maps.h"
 
 static int g_checks, g_failures;
 

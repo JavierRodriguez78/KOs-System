@@ -149,4 +149,10 @@ uint32_t Gfx3dTable::Count() const {
     return n;
 }
 
+uint32_t Gfx3dTable::CountSpace(uint32_t space) const {
+    uint32_t n = 0;
+    for (const Slot& s : slots_) n += s.used && s.space == space;
+    return n;
+}
+
 }}}} // namespace kos::drivers::gpu::virtio_gpu

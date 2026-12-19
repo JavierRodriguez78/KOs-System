@@ -1,4 +1,4 @@
-// Ceniza: the built-in level (the format is in cz_level.h)
+// Ceniza: the built-in level (the format is in game/level.h)
 #ifndef CZ_MAPS_H
 #define CZ_MAPS_H
 

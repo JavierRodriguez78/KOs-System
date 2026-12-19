@@ -88,6 +88,7 @@ public:
     uint32_t Thread(uint32_t i) const { return i < kMax && slots_[i].used ? slots_[i].thread : 0; }
     void CloseThread(Gpu3d& gpu, uint32_t thread);
     uint32_t Count() const;
+    uint32_t CountSpace(uint32_t space) const;          // those of one program
 
 private:
     struct Slot {

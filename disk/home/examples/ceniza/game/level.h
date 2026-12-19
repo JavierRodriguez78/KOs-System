@@ -16,7 +16,7 @@
 #ifndef CZ_LEVEL_H
 #define CZ_LEVEL_H
 
-#include "cz_common.h"
+#include "../core/common.h"
 
 #define CZ_MAP_MAX     64
 #define CZ_MAX_SPAWNS  160

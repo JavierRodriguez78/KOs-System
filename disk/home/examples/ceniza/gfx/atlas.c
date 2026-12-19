@@ -1,5 +1,5 @@
-// Ceniza: the texture atlas, painted by code (see cz_atlas.h)
-#include "cz_atlas.h"
+// Ceniza: the texture atlas, painted by code (see gfx/atlas.h)
+#include "atlas.h"
 
 static uint32_t cz_hash(uint32_t x, uint32_t y, uint32_t seed) {
     uint32_t h = x * 374761393u + y * 668265263u + seed * 2246822519u;

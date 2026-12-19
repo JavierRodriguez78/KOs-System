@@ -1,5 +1,5 @@
-// Ceniza: the game rules (see cz_game.h)
-#include "cz_game.h"
+// Ceniza: the game rules (see game/game.h)
+#include "game.h"
 
 #define CZ_RONDADOR_RADIUS  0.30f
 #define CZ_CENTINELA_RADIUS 0.34f
@@ -19,7 +19,7 @@ static void cz_event_add(cz_game* g, int snd, int spatial, float x, float z) {
     e->z = z;
 }
 
-static void cz_message(cz_game* g, const char* text) {
+void cz_message(cz_game* g, const char* text) {
     uint32_t i = 0;
     for (; text[i] && i + 1 < sizeof g->msg; ++i) g->msg[i] = text[i];
     g->msg[i] = 0;

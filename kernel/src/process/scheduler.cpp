@@ -4,6 +4,7 @@
 #include <process/scheduler.hpp>
 #include <audio/audio_kernel.hpp>
 #include <ui/app_gfx.hpp>
+#include <drivers/gpu/gfx3d_device.hpp>
 #include <memory/paging.hpp>
 #include <net/netstack.hpp>
 #include <kos/user_net.h>
@@ -1345,6 +1346,7 @@ void Scheduler::ReapZombies() {
         const uint32_t pd = z->page_dir;
         if (pd && user_context(z)) {
             kos::ui::appgfx::ProcessExit(pd);
+            kos::drivers::gpu::gfx3d_device::ProcessExit(pd);
             kos::audio::ProcessExit(pd);
             kos::net::stack::CancelUserPing(z->task_id);
         }
