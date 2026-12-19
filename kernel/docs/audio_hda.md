@@ -146,7 +146,7 @@ mapped block only if the reset succeeded.
 - **`lshw`** (terminal): an "Audio devices" section lists PCI multimedia
   devices, then the outputs programs see through `<kos/audio.h>` and their
   master volume.
-- **`hdainfo`** (terminal): the full controller, codec and route dump.
+- **`hdainfo`** (terminal, explicit LEGACY boot only): the full controller, codec and route dump.
 
 ## Codec commands (#30)
 
@@ -448,8 +448,9 @@ controller with an `hda-duplex` codec to every `qemu*` target:
 cmake -S . -B <build> -DKOS_AUDIO=pa     # then: cmake --build <build> --target qemu
 ```
 
-To listen, log in and run `hdatone 440 2000` in a terminal. On WSL use
-`pa`: WSLg provides a PulseAudio server.
+To listen in protected mode, run `audiodemo play 440 2000` in a terminal.
+Run `hdatone 440 2000` only after an explicit LEGACY boot to test the driver
+without the audio service. On WSL use `pa`: WSLg provides a PulseAudio server.
 
 **Docker.** Containers always have the Intel HDA card, so programs find a
 device. noVNC carries only the screen, so the sound reaches the host

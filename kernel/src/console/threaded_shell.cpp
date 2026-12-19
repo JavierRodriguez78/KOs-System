@@ -10,7 +10,6 @@
 #ifndef KOS_BUILD_APPS
 #include <console/runuser.hpp>
 #endif
-#include <drivers/audio/hda/hda_driver.hpp>
 #include <drivers/gpu/virtio_gpu.hpp>
 #include <graphics/terminal.hpp>
 #include <process/thread_manager.hpp>
@@ -34,7 +33,6 @@
 #include <fs/filesystem.hpp>
 #include <memory/heap.hpp>
 #include <services/user_service.hpp>
-#include <drivers/net/e1000/e1000_poll.h>
 #include <ui/input.hpp>
 #include <ui/gpu_scene.hpp>
 #include <ui/gpu_triangle.hpp>
@@ -379,12 +377,10 @@ void ThreadedShell::RunCommandLine() {
         TTY::Write("  ps             - Show scheduler statistics (threaded)\n");
         TTY::Write("  threads        - Show all threads (threaded)\n");
         TTY::Write("  yield          - Yield CPU to other threads\n");
-        TTY::Write("  rxsnap         - One-shot E1000 RX register snapshot\n");
-        TTY::Write("  hdainfo        - HD Audio controller and codec topology\n");
+        CommandRegistry::PrintHardwareDiagnosticsHelp();
         TTY::Write("  gpuinfo        - virtio-gpu device and control queue\n");
         TTY::Write("  gputri         - Window with a triangle drawn by the virtual GPU\n");
         TTY::Write("  gpuscene       - Depth and textures: virtual GPU and CPU side by side\n");
-        TTY::Write("  hdatone [hz] [ms] [stall_ms] - Play a test tone (stall: writer pause)\n");
         TTY::Write("  mousespace [w h]- Calibrate mouse to desktop resolution\n");
         TTY::Write("  mousespace auto - Auto calibrate mouse desktop space\n");
         TTY::Write("\nThread Management:\n");
@@ -408,7 +404,7 @@ void ThreadedShell::RunCommandLine() {
         TTY::Write("  cpuload T S [fg] - Load: T threads for S seconds (background unless fg)\n");
         TTY::Write("  cpuquota [on|off|-10|-5|0|+5|+10 [S]|sweep S] - Background CPU quota\n");
         TTY::Write("  cpumodel [test] - The adaptive CPU model; test: its self-check\n");
-        TTY::Write("  cpuadapt [on|off|log [N]|model none|test|bad] - The adaptive CPU service (only observes)\n");
+        TTY::Write("  cpuadapt [on|off|observe|active rule|active model|log [N]|model none|test|bad] - The adaptive CPU service\n");
         TTY::Write("\nDemo Commands:\n");
         TTY::Write("  tasks          - Start scheduler demo tasks (threaded)\n");
         TTY::Write("  logo           - Show KOS logo (threaded)\n");
@@ -448,14 +444,6 @@ void ThreadedShell::RunCommandLine() {
         } else {
             TTY::Write("Scheduler not initialized\n");
         }
-        input_buffer_pos = 0;
-        return;
-    }
-
-    // Fast-path: HD Audio topology read at boot (no hardware access)
-    if (String::strcmp((const int8_t*)command, (const int8_t*)"hdainfo", 7) == 0 && command[7] == '\0') {
-        kos::drivers::audio::hda::HdaDriver::Describe(
-            [](void*, const char* line) { TTY::Write(line); TTY::Write("\n"); }, nullptr);
         input_buffer_pos = 0;
         return;
     }
@@ -575,7 +563,7 @@ void ThreadedShell::RunCommandLine() {
     // lines also go to the serial log, for tools/cpu_adaptive_test.py.
     if (String::strcmp((const int8_t*)command, (const int8_t*)"cpuadapt", 8) == 0 && command[8] == '\0') {
         namespace ad = kos::process::adaptive;
-        static char line[512];
+        static char line[768];
         const auto is = [](const char* a, const char* b) {
             while (*a && *a == *b) { ++a; ++b; }
             return !*a && !*b;
@@ -606,6 +594,9 @@ void ThreadedShell::RunCommandLine() {
             const char* result = "status";
             if (is(p, "on")) result = ad::Start() ? "on" : "failed";
             else if (is(p, "off")) { ad::Stop(); result = "off"; }
+            else if (is(p, "observe")) { ad::SetCharge(ad::Charge::Nobody); result = "observe"; }
+            else if (is(p, "active rule")) result = ad::SetCharge(ad::Charge::Rule) ? "active" : "refused";
+            else if (is(p, "active model")) result = ad::SetCharge(ad::Charge::Model) ? "active" : "refused";
             else if (is(p, "model none")) { ad::UseModel(ad::ModelSource::None); result = "model"; }
             else if (is(p, "model test")) { ad::UseModel(ad::ModelSource::Test); result = "model"; }
             else if (is(p, "model bad")) { ad::UseModel(ad::ModelSource::Bad); result = "model"; }
@@ -664,36 +655,6 @@ void ThreadedShell::RunCommandLine() {
     if (String::strcmp((const int8_t*)command, (const int8_t*)"gpuscene", 8) == 0 && command[8] == '\0') {
         kos::ui::RunGpuScene(
             [](void*, const char* line) { TTY::Write(line); TTY::Write("\n"); }, nullptr);
-        input_buffer_pos = 0;
-        return;
-    }
-
-    // Fast-path: HD Audio test tone, played from this thread
-    if (String::strcmp((const int8_t*)command, (const int8_t*)"hdatone", 7) == 0 && command[7] == '\0') {
-        uint32_t v[3] = {440, 2000, 0};                 // Hz, ms, writer stall in ms
-        const char* p = args;
-        for (int i = 0; i < 3 && p && *p; ++i) {
-            while (*p == ' ') ++p;
-            if (*p < '0' || *p > '9') break;
-            uint32_t n = 0;
-            while (*p >= '0' && *p <= '9' && n < 100000000u) n = n * 10 + (uint32_t)(*p++ - '0');
-            v[i] = n;
-        }
-        if (v[0] < 20 || v[0] > 20000 || v[1] == 0 || v[1] > 60000 || v[2] > 10000) {
-            TTY::Write("usage: hdatone [20..20000 Hz] [1..60000 ms] [stall 0..10000 ms]\n");
-        } else {
-            kos::drivers::audio::hda::HdaDriver::PlayTone(v[0], v[1], v[2],
-                [](void*, const char* line) { TTY::Write(line); TTY::Write("\n"); }, nullptr);
-        }
-        input_buffer_pos = 0;
-        return;
-    }
-
-    // Fast-path: one-shot RX register snapshot for E1000 diagnostics
-    if (String::strcmp((const int8_t*)command, (const int8_t*)"rxsnap", 6) == 0 && command[6] == '\0') {
-        TTY::Write("Capturing E1000 RX snapshot...\n");
-        e1000_rx_snapshot();
-        TTY::Write("Snapshot logged to kernel logger\n");
         input_buffer_pos = 0;
         return;
     }

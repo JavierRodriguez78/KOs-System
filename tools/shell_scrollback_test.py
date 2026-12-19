@@ -62,7 +62,7 @@ def glyph_run_origin(frame, char):
     return glyph_text_origin(frame, char * 18)
 
 
-def run(iso, seed, graphical, temp, clock=False, tabs=False, trace_fd=None, trace_hops=None, trace_geo=None, demo=False, graphics_demos=False, scenario=None, top_panel=False, clear_shell=False):
+def run(iso, seed, graphical, temp, clock=False, tabs=False, trace_fd=None, trace_hops=None, trace_geo=None, demo=False, graphics_demos=False, scenario=None, top_panel=False, clear_shell=False, legacy=False):
     disk, serial, qmp, dump = (temp / n for n in ("scratch.img", "serial.log", "qmp.sock", "screen"))
     shutil.copyfile(seed, disk)
     output = temp / "scroll.txt"
@@ -145,10 +145,12 @@ def run(iso, seed, graphical, temp, clock=False, tabs=False, trace_fd=None, trac
                         return (letter.encode() * 18) in dump.read_bytes()[::2]
 
                     q("qmp_capabilities")
-                    if not graphical:
+                    if not graphical or legacy:
                         time.sleep(2.5)
-                        for k in ("down", "down", "ret"):
+                        entry = 3 if graphical else (4 if legacy else 2)
+                        for k in ("down",) * entry + ("ret",):
                             key(k)
+                    if not graphical:
                         wait(lambda: "Starting text shell" in log(), "text shell")
                         time.sleep(0.7)
                         for part in ("root", "root"):
@@ -164,7 +166,8 @@ def run(iso, seed, graphical, temp, clock=False, tabs=False, trace_fd=None, trac
                         time.sleep(1.1)
                         key("ret")
                         time.sleep(0.35)
-                    wait(lambda: "Execution mode: PROTECTED" in log(), "protected boot")
+                    execution_mode = "LEGACY" if legacy else "PROTECTED"
+                    wait(lambda: f"Execution mode: {execution_mode}" in log(), f"{execution_mode} boot")
                     if clock:
                         # The window's left border clips the first pixel column.
                         wait(lambda: glyph_text_origin(shot(), "024-02-29 13:"), "protected Clock menu output", 18)

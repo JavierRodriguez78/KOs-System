@@ -201,3 +201,12 @@ su comportamiento en modo explícito LEGACY.
 `ventana.kcc` y `cubo.kcc` en `/home/examples` compilan y ejecutan mediante
 F9 en el IDE gráfico protegido; también se pueden compilar con `kcc-user`
 (ver `LEEME.txt`).
+
+
+### Diagnóstico directo de hardware
+
+En ambas consolas, `rxsnap`, `hdainfo` y `hdatone` son herramientas de
+mantenimiento con arranque **LEGACY** explícito. En modo protegido se rechazan
+antes de llegar al controlador, también para root. Las alternativas para el
+uso cotidiano son `ifconfig`, `lshw` y `audiodemo play HZ MS` en Ring 3.
+No se añaden llamadas de sistema para los registros, el códec ni el DMA.

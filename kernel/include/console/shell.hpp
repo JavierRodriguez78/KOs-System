@@ -71,6 +71,7 @@ namespace kos{
                 static void (*Find(const int8_t* name))();
                 // Initialize and register built-in commands
                 static void Init();
+                static void PrintHardwareDiagnosticsHelp();
             
             private:
                 static void Register(const int8_t* name, void (*entry)());

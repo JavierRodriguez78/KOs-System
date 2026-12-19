@@ -1006,6 +1006,7 @@ void Shell::ExecuteCommand(const int8_t* command) {
         tty.Write("  mqrecv <q> [n] - Receive IPC message\n");
         tty.Write("  runuser [args] - Run the bundled Ring 3 demo\n");
         tty.Write("  ./prog.uelf    - Execute an isolated ELF from your private folder\n");
+        CommandRegistry::PrintHardwareDiagnosticsHelp();
         if (kos::kernel::LegacyExecutionEnabled()) tty.Write("  <cmd>          - Execute a trusted legacy ELF (Ring 0)\n");
         tty.Write("  whoami         - Print current user\n");
         tty.Write("  su <u> <p>     - Switch user (login)\n");

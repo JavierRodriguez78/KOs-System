@@ -1,9 +1,10 @@
 // The adaptive CPU service's thread (#82). kernel/docs/cpu_adaptive.md.
 //
-// It must never include cpu_quota_control.hpp while it only observes: that
-// header is the one way to change the quota.
+// The quota changes in two places only: act(), while the rule or the model is
+// in charge, and release(), which gives it back.
 #include <process/cpu_adaptive_service.hpp>
 #include <process/cpu_model_testdata.hpp>
+#include <process/cpu_quota_control.hpp>
 #include <process/scheduler.hpp>
 #include <arch/x86/hardware/cpu/smp.hpp>
 #include <console/logger.hpp>
@@ -29,12 +30,17 @@ ModelSource g_model = ModelSource::None;
 cpumodel::Status g_model_status = cpumodel::Status::NoModel;
 Totals g_totals;
 Trace g_trace;
+Charge g_charge = Charge::Nobody;
+bool g_pilot_restart = false;
+PilotWhy g_pilot_why = PilotWhy::Off;
+PilotTotals g_pilot_totals;
 View g_view;                                 // running and model: filled in by GetView
 
-Engine g_engine;                             // only the thread touches it
+Engine g_engine;                             // only the thread touches these two
+Pilot g_pilot;
 
 // All the memory the service can use
-static_assert(sizeof(Engine) + sizeof(Trace) + kStackBytes <= 16384, "the adaptive service's memory budget");
+static_assert(sizeof(Engine) + sizeof(Pilot) + sizeof(Trace) + kStackBytes <= 16384, "the adaptive service's memory budget");
 
 void load_model(ModelSource m) {
     namespace td = cpumodel::testdata;
@@ -46,11 +52,43 @@ void load_model(ModelSource m) {
     g_engine.LoadModel(bad, sizeof bad, td::kInfo);
 }
 
+// The normal policy at once, and the control off. g_lock held: a step that is
+// halfway finds the control off, or sees that nobody is in charge.
+void release() {
+    if (g_charge == Charge::Nobody) return;
+    g_charge = Charge::Nobody;
+    g_pilot_why = PilotWhy::Off;
+    quota::SetEnabled(false);
+}
+
+// What the pilot decided, if whoever was in charge still is
+void act(Record& r, Charge charge) {
+    Proposal& p = charge == Charge::Rule ? r.rule : r.model;
+    const PilotAction a = g_pilot.Step(r, p);
+    const uint32_t f = smp::SpinLockIrqSave(g_lock);
+    if (g_charge == charge) {
+        if (a.kind == PilotAction::Normal) {
+            quota::SetEnabled(false);            // 100% at once, with no cooldown
+            quota::SetEnabled(true);
+        } else if (a.kind != PilotAction::Nothing) {
+            const quota::Result done = quota::Request(a.delta_pp);      // 0 renews the lease
+            const bool ok = done == quota::Result::Ok || done == quota::Result::Clamped;
+            g_pilot.Done(a, ok, ok ? quota::Get().quota : 0);
+            if (ok && a.delta_pp && p.delta_pp == a.delta_pp) p.outcome = Outcome::Applied;
+        }
+        g_pilot_why = g_pilot.Why();
+        g_pilot_totals = g_pilot.Sum();
+    }
+    smp::SpinUnlockIrqRestore(g_lock, f);
+    r.pilot = (uint8_t)g_pilot.Why();
+}
+
 void service_entry() {
     uint32_t last_seq = 0;
     uint64_t last_step = telemetry::NowUs();
     for (;;) {
-        bool load = false, restart = false;
+        bool load = false, restart = false, pilot_restart = false;
+        Charge charge = Charge::Nobody;
         ModelSource source = ModelSource::None;
         {
             const uint32_t f = smp::SpinLockIrqSave(g_lock);
@@ -58,11 +96,15 @@ void service_entry() {
             if (stop) g_alive = false;       // from here Start() makes a new thread
             restart = g_restart;
             g_restart = false;
+            charge = g_charge;
+            pilot_restart = g_pilot_restart;
+            g_pilot_restart = false;
             if (!stop && g_model_pending) { load = true; source = g_model; g_model_pending = false; }
             smp::SpinUnlockIrqRestore(g_lock, f);
             if (stop) return;
         }
         if (restart) g_engine.Restart();
+        if (pilot_restart) g_pilot.Start();
         if (load) {
             load_model(source);
             const uint32_t f = smp::SpinLockIrqSave(g_lock);
@@ -77,6 +119,7 @@ void service_entry() {
             Record r;
             g_engine.Step(have ? &s : nullptr, t0, r);
             const bool go_on = g_engine.Charge(r, (uint32_t)(telemetry::NowUs() - t0));
+            if (charge != Charge::Nobody && go_on) act(r, charge);
             if (have) last_seq = s.seq;
             last_step = t0;
             // What the model did, for the desktop: a copy apart from the decision
@@ -93,7 +136,7 @@ void service_entry() {
                 g_view.at_us = telemetry::NowUs();
                 ++g_view.serial;
             }
-            if (!go_on) { g_wanted = false; g_over_budget = true; }
+            if (!go_on) { g_wanted = false; g_over_budget = true; release(); }
             smp::SpinUnlockIrqRestore(g_lock, f);
             if (!go_on) Logger::Log("CPU adaptive service: over its time budget, stopped");
         }
@@ -154,7 +197,26 @@ bool Start() {
 void Stop() {
     const uint32_t f = smp::SpinLockIrqSave(g_lock);
     g_wanted = false;
+    release();
     smp::SpinUnlockIrqRestore(g_lock, f);
+}
+
+bool SetCharge(Charge c) {
+    const uint32_t f = smp::SpinLockIrqSave(g_lock);
+    // Test weights are for checking the service, never for deciding
+    const bool ok = c == Charge::Nobody || (c == Charge::Rule && g_wanted);
+    if (ok) {
+        release();
+        if (c != Charge::Nobody) {
+            g_charge = c;
+            g_pilot_restart = true;
+            g_pilot_why = PilotWhy::Measuring;
+            g_pilot_totals = PilotTotals{};
+            quota::SetEnabled(true);
+        }
+    }
+    smp::SpinUnlockIrqRestore(g_lock, f);
+    return ok;
 }
 
 void UseModel(ModelSource m) {
@@ -171,6 +233,9 @@ State Get() {
     s.alive = g_alive;
     s.over_budget = g_over_budget;
     s.model = g_model_status;
+    s.charge = g_charge;
+    s.pilot_why = g_pilot_why;
+    s.pilot = g_pilot_totals;
     s.totals = g_totals;
     smp::SpinUnlockIrqRestore(g_lock, f);
     return s;
@@ -205,19 +270,21 @@ void Format(const Record& r, char* out, uint32_t size) {
     kos::sys::snprintf(out, size,
         "seq=%u sample=%s age_ms=%u cpus=%u cpu_pct=%s ready=%u input=%u p95_us=%s frames=%u frame_us=%s ram_free_kib=%u ram_total_kib=%u "
         "bg_pct=%s bg_units=%u quota=%s rule=%s why=%s rule_outcome=%s model=%s model_status=%s model_version=%u "
-        "trained=%u model_outcome=%s cost_us=%u",
+        "trained=%u model_outcome=%s pilot=%s cost_us=%u",
         r.seq, Name(r.input), r.age_ms, (uint32_t)r.cpus, cpu, r.ready_tasks, r.input_events, p95, r.frames, frame, r.ram_free_kib,
         r.ram_total_kib, bg, r.background_units, quota, rule, Name(r.why), Name(r.rule.outcome), model,
-        Name(r.model_status), r.model_version, (uint32_t)r.model_trained, Name(r.model.outcome), r.cost_us);
+        Name(r.model_status), r.model_version, (uint32_t)r.model_trained, Name(r.model.outcome), Name((PilotWhy)r.pilot), r.cost_us);
 }
 
 void Format(const State& s, char* out, uint32_t size) {
     const Totals& t = s.totals;
     const uint32_t steps = t.steps ? t.steps : 1;
     kos::sys::snprintf(out, size,
-        "mode=observe on=%u running=%u over_budget_stop=%u model=%s steps=%u stale=%u incomplete=%u "
+        "mode=%s pilot=%s lowered=%u raised=%u confirmed=%u reverted=%u refused=%u on=%u running=%u over_budget_stop=%u model=%s steps=%u stale=%u incomplete=%u "
         "rule_lower=%u rule_raise=%u rule_keep=%u rule_rejected=%u model_lower=%u model_raise=%u model_keep=%u "
         "model_rejected=%u both=%u agree=%u over_budget=%u mean_cost_us=%u max_cost_us=%u",
+        s.charge == Charge::Rule ? "rule" : s.charge == Charge::Model ? "model" : "observe", Name(s.pilot_why),
+        s.pilot.lowered, s.pilot.raised, s.pilot.confirmed, s.pilot.reverted, s.pilot.refused,
         (uint32_t)s.wanted, (uint32_t)s.alive, (uint32_t)s.over_budget, Name(s.model), t.steps, t.stale, t.incomplete,
         t.rule.lower, t.rule.raise, t.rule.keep, t.rule.rejected, t.model.lower, t.model.raise, t.model.keep,
         t.model.rejected, t.both, t.agree, t.over_budget, (uint32_t)t.cost_us / steps, t.max_cost_us);

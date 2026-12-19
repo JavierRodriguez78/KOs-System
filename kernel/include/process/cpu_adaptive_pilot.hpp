@@ -1,0 +1,92 @@
+// The adaptive CPU service's active mode (#83, kernel/docs/cpu_adaptive.md):
+// given what the rule or the model proposes, when to really change the
+// background quota, and when to take it back. Off unless asked for.
+//
+// Plain C++ with no kernel calls, like the engine: the host tests build it as
+// it is. It only decides; the service's thread asks the quota's control.
+#ifndef KOS_PROCESS_CPU_ADAPTIVE_PILOT_HPP
+#define KOS_PROCESS_CPU_ADAPTIVE_PILOT_HPP
+
+#include <process/cpu_adaptive.hpp>
+
+namespace kos { namespace process { namespace adaptive {
+
+// Decided before measuring (#83). A window is a telemetry sample, one second.
+constexpr uint32_t kMeasureWindows = 5;      // averaged for each measurement
+constexpr uint32_t kMaxTrial = 6;            // changes down before the gain must show
+constexpr uint32_t kTrialMeasures = 3;       // and measurements without another change
+constexpr uint32_t kMinGainPercent = 10;     // frame time gained, to keep a lower quota
+constexpr uint32_t kMinProgressPercent = 25; // of the background work done at 100%
+constexpr uint32_t kLostWindows = 3;         // without a proposal: back to normal
+constexpr uint32_t kReadyChange = 2;         // ready tasks, on average: the load is another one
+constexpr uint32_t kWishWindows = 6;         // how long a proposal is remembered
+constexpr uint32_t kHoldWindows = 30;        // no lowering after taking a change back...
+constexpr uint32_t kMaxHoldWindows = 480;    // ...doubled each time, up to this
+constexpr uint32_t kSteadyWindows = 60;      // confirmed this long: the hold starts again at 30
+
+enum class PilotWhy : uint8_t {
+    Off,           // only observing
+    Measuring,     // collecting windows at the quota in force
+    Holding,       // nothing to change
+    Lowered, Raised,
+    Confirmed,     // the lower quota made the program faster: kept
+    Waiting,       // a change was taken back: no lowering for a while
+    Returning,     // on its way back to the last confirmed quota
+    Unconfirmed,   // no gain: taken back
+    NoSignal,      // no usable sample or proposal
+    LoadChanged,   // what was measured no longer applies
+    NoProgress,    // background work was held back too much
+    External,      // the quota is not the one it set: it lapsed, or someone changed it
+    Refused,       // the quota's control said no
+};
+
+struct PilotAction {
+    enum Kind : uint8_t { Nothing, Renew, Change, Normal } kind = Nothing;
+    int32_t delta_pp = 0;          // Change
+};
+
+struct PilotTotals {
+    uint32_t lowered = 0, raised = 0, confirmed = 0, reverted = 0, refused = 0;
+};
+
+class Pilot {
+public:
+    void Start() { *this = Pilot{}; why_ = PilotWhy::Measuring; }
+    // One step of the engine, and the proposal of whoever is in charge
+    PilotAction Step(const Record& r, const Proposal& p);
+    // Whether the control did it, and the quota it left (permille)
+    void Done(const PilotAction& a, bool accepted, uint32_t quota);
+    PilotWhy Why() const { return why_; }
+    const PilotTotals& Sum() const { return totals_; }
+
+private:
+    struct Measure {
+        uint32_t n = 0;
+        uint64_t frame = 0, units = 0;        // sums over n windows
+        uint32_t ready = 0;
+    };
+    PilotAction ToNormal(PilotWhy why);
+    PilotAction TakeBack();
+    PilotAction Keep() const;
+    void Hold();
+    bool SameLoad(const Measure& m) const;
+
+    PilotWhy why_ = PilotWhy::Off;
+    uint32_t expected_ = quota::kNormal;     // the quota it believes is in force
+    Measure now_, anchor_;                   // anchor_: at the last quota known to be good
+    uint32_t anchor_quota_ = quota::kNormal;
+    uint64_t normal_units_ = 0;              // background work at 100%, over a measurement
+    uint32_t trial_ = 0, trial_measures_ = 0;
+    uint32_t skip_ = 0, lost_ = 0, stalled_ = 0, flips_ = 0;
+    uint32_t hold_ = 0, next_hold_ = kHoldWindows, steady_ = 0;
+    int32_t wish_ = 0;
+    uint32_t wish_age_ = 0;
+    bool drawing_ = false, returning_ = false, reanchor_ = true;
+    PilotTotals totals_;
+};
+
+const char* Name(PilotWhy v);
+
+}}}  // namespace kos::process::adaptive
+
+#endif

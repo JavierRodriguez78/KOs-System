@@ -3,8 +3,8 @@
 // with the background CPU quota, and a bounded trace of it.
 //
 // Plain C++ with fixed buffers and no kernel calls: the host tests build it
-// as it is. It only observes: nothing here can change the quota. The thread
-// that runs it is in cpu_adaptive_service.cpp.
+// as it is. Nothing here can change the quota: the active mode (#83) decides in
+// cpu_adaptive_pilot.cpp, and the thread is in cpu_adaptive_service.cpp.
 #ifndef KOS_PROCESS_CPU_ADAPTIVE_HPP
 #define KOS_PROCESS_CPU_ADAPTIVE_HPP
 
@@ -57,7 +57,7 @@ enum class Why : uint8_t {
 enum class Outcome : uint8_t {
     None,          // no change proposed
     Observed,      // a change proposed, and only recorded
-    Applied,       // (for the active mode, #83: never set while observing)
+    Applied,       // the active mode did it (#83); never while observing
     Rejected,      // a change with no room left: below the floor or above 100%
     Dropped,       // the step went over its time budget
 };
@@ -85,6 +85,7 @@ struct Record {
     Input input = Input::None;
     uint8_t cpus = 0;
     uint8_t model_trained = 0;
+    uint8_t pilot = 0;             // PilotWhy; 0: only observing
     cpumodel::Status model_status = cpumodel::Status::NoModel;
     Why why = Why::NoSignal;
     uint32_t model_version = 0;
