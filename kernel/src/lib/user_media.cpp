@@ -104,8 +104,10 @@ int32_t DispatchUserMedia(uint32_t op, uint32_t a, uint32_t b, uint32_t c) {
             if (checked < 0) return AudioResult(checked);
             if (info.format.channels != 1 && info.format.channels != 2) return KOS_SC_E_UNSUPPORTED;
             int16_t samples[KOS_USER_AUDIO_WRITE * 2];
-            if (u::CopyFromUser(samples, sizeof(samples), b,
-                                c * info.format.channels * sizeof(int16_t)) != u::Result::Ok)
+            const size_t copy_bytes = static_cast<size_t>(c) *
+                                      static_cast<size_t>(info.format.channels) *
+                                      sizeof(int16_t);
+            if (u::CopyFromUser(samples, sizeof(samples), b, copy_bytes) != u::Result::Ok)
                 return KOS_SC_E_ADDRESS;
             return AudioResult(pcm::Write(a, samples, c, 0));
         }
