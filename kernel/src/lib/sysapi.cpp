@@ -907,21 +907,21 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     const char* trace_host = nullptr;
     uint32_t trace_ip = 0;
     char trace_address[16];
-    const char* trace_argv[4];
+    const char* trace_argv[kos::lib::command_line::MaxArgs];
+    kos_trace_options_t trace_options{};
     struct TracePresentation {
         uint32_t token = 0;
         ~TracePresentation() { if (token) kos::ui::routemap::FinishTracked(token); }
     } presentation;
-    if (trace && ((argc == 2 && argv[1][0] != '-') ||
-                  (argc == 4 && kos::lib::String::strcmp(argv[1], "-m") == 0 &&
-                   argv[2][0] >= '1' && argv[2][0] <= '0' + KOS_USER_TRACE_MAX && !argv[2][1]))) {
-        trace_host = argv[argc - 1];
+    if (trace && kos_trace_parse(argc, argv, &trace_options)) {
+        trace_host = trace_options.host;
         if (!kos::net::stack::ParseIp(trace_host, &trace_ip)) {
             if (!trace_hostname(trace_host))
                 return failure("traceroute: invalid hostname or IPv4 address\n");
             if (!kos::net::stack::Resolve(trace_host, &trace_ip, 1500))
                 return failure("traceroute: could not resolve hostname (DNS A)\n");
         }
+        context.trace_ip = trace_ip;
         kos::net::stack::FormatIp(trace_ip, trace_address);
         for (int32_t i = 0; i < argc; ++i) trace_argv[i] = argv[i];
         trace_argv[argc - 1] = trace_address;
@@ -959,7 +959,7 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
 #ifndef KOS_BUILD_APPS
     if (trace_host && context.terminal >= 0 && !(out && capacity) && (trace_ip >> 24) > 0 &&
         (trace_ip >> 24) < 224) {
-        presentation.token = kos::ui::routemap::OpenTracked(trace_host, trace_ip);
+        presentation.token = kos::ui::routemap::OpenTracked(trace_host, trace_ip, trace_options.geo);
         context.trace_map = presentation.token;
     }
 #endif
@@ -998,7 +998,7 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     // A build may take a while (a big program in QEMU); a program of the
     // user runs until it ends, its window closes or Ctrl+C in its terminal
     // stops it. Bundled applets keep their limits.
-    const uint32_t limit = build ? 100u * 300u : (!bundled || interactive || media_app) ? 0x7FFFFFFFu : monitor ? 3400u : 1800u;
+    const uint32_t limit = build ? 100u * 300u : (!bundled || interactive || media_app) ? 0x7FFFFFFFu : monitor ? 3400u : trace ? 4600u : 1800u;
     const auto result = scheduler->WaitUser(child, limit, captured, sizeof(captured), done,
         context.stream_stdout ? +consume : nullptr, &stream);
     if (result == kos::process::ChildWait::OutputClosed) {
@@ -1208,6 +1208,30 @@ bool kos::sys::IsIsolatedProgramName(const int8_t* path) {
 int32_t kos::sys::RunIsolatedCommand(int32_t argc, const int8_t* const* argv,
                                       int8_t* out, uint32_t capacity, int32_t* code, bool foreground) {
     if (argc <= 0 || !argv || !argv[0] || !argv[0][0]) return kNotIsolatedCommand;
+    // Existing FAT disks can still have the retired executable or its
+    // short FAT alias. Refuse those names rather than loading it in LEGACY.
+    const int8_t* leaf = argv[0];
+    for (const int8_t* p = leaf; *p; ++p) if (*p == '/') leaf = p + 1;
+    auto old_trace_name = [leaf](const char* name) {
+        const auto* p = leaf;
+        while (*p && *name) {
+            const auto c = *p++;
+            if ((c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c) != *name++) return false;
+        }
+        return !*p && !*name;
+    };
+    if (old_trace_name("traceroute.elf") || old_trace_name("tracerou.elf")) {
+        constexpr char msg[] = "Legacy traceroute retired; use traceroute without .elf\n";
+        if (code) *code = 1;
+        if (out && capacity) {
+            uint32_t n = 0;
+            while (n + 1 < capacity && msg[n]) { out[n] = msg[n]; ++n; }
+            out[n] = 0;
+        } else TTY::Write(msg);
+        return -2;
+    }
+    if (kos::lib::String::strcmp(argv[0], "traceroute") == 0)
+        return run_isolated_program(false, true, argc, argv, out, capacity, code, true, foreground);
     if (kos::lib::String::strcmp(argv[0], "kcc-user") == 0)
         return run_isolated_program(true, false, argc, argv, out, capacity, code);
     if (kos::lib::String::strcmp(argv[0], "run-kcc-user") == 0)
@@ -1231,7 +1255,6 @@ int32_t kos::sys::RunIsolatedCommand(int32_t argc, const int8_t* const* argv,
          kos::lib::String::strcmp(argv[0], "fputest") == 0 ||
          kos::lib::String::strcmp(argv[0], "pwd") == 0 ||
          kos::lib::String::strcmp(argv[0], "ping") == 0 ||
-         kos::lib::String::strcmp(argv[0], "traceroute") == 0 ||
          kos::lib::String::strcmp(argv[0], "ss") == 0 ||
          kos::lib::String::strcmp(argv[0], "kcursers_demo") == 0 ||
          kos::lib::String::strcmp(argv[0], "mac") == 0 ||

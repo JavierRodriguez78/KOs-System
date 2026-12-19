@@ -51,7 +51,7 @@ nivel, la tarea, CR3 y su pila privilegiada antes de despachar.
 | 1 | 32, SLEEP_TICKS | ticks (1–100), 0, 0 | 0 al reanudar; -11 si no puede cambiar de tarea. Cada tick del planificador equivale a 10 ms. |
 | 1 | 33, PING_START | IPv4 numérica unicast, 0, 0 | Inicia una sonda no bloqueante si el lanzador concedió diagnóstico ICMP. |
 | 1 | 34, PING_POLL | destino, 20, 0 | 0 y resultado propiedad de la tarea (ping o traceroute); -11 mientras esté pendiente. |
-| 1 | 35, TRACE_START | IPv4 numérica unicast, 0, 0 | Inicia una sonda ICMP Echo no bloqueante. Únicamente para el applet traceroute; el kernel selecciona TTL crecientes de 1 a 8 y fija el destino. |
+| 1 | 35, TRACE_START | IPv4 unicast concedida, método, 0 | Solo el applet traceroute. Sonda no bloqueante: 0 ICMP, 1 UDP, 2 reintentar TTL 1 por UDP una vez. El kernel elige TTL 1–30, puertos y contenido; no concede sockets. |
 | 1 | 36, UPTIME | destino o 0, 8 o 0, 0 | Milisegundos desde el arranque; con destino, también los microsegundos (ver [Reloj](#reloj-uptime)). |
 
 Errores: -1 contexto no apto, -2 ruta no encontrada, -5 fallo de E/S,

@@ -11,7 +11,7 @@ los ejemplos de disco. Los nombres de comandos no son rutas ni privilegios.
 | Consola básica | echo, pwd, ifconfig | Primer lote: invocación por nombre con código en CPL3; ifconfig es solo consulta. Los .elf legados permanecen bloqueados en modo protegido. |
 | Consola y archivos | hello, cat, ls/dir, tree, mkdir, mv, rm, cd, clear | cat, ls/dir, tree, mkdir, mv y rm funcionan por nombre. tree está acotado; la escritura se limita al espacio privado del usuario. mv no sobrescribe y rm no borra directorios. cd y clear son acciones de la shell, no de un hijo. Solo los lectores integrados de una sesión root pueden consultar todo el volumen FAT32; el resto conserva el aislamiento. |
 | Información y rendimiento | date, free, lscpu, lshw, hardware_info_app, top, process_monitor_app, memtest, fputest, smpbench | date y free migrados con instantáneas de solo lectura; el lanzador de reloj del escritorio ejecuta date en Ring 3. top y process_monitor_app son monitores Ring 3 de solo lectura para procesos del propio UID, con muestras acotadas y salida con q. El monitor gráfico integrado conserva su política previa. memtest ejecuta la libc en Ring 3, solo sobre buffers privados. fputest verifica el estado x87 del proceso al dormir y reanudar. smpbench compara conteos en procesos Ring 3, con hasta cuatro CPU. lscpu, lshw y hardware_info_app exponen CPU, memoria e inventario PCI de arranque de solo lectura. |
-| Red | ping, traceroute, ss, sshd, mac | ping y traceroute usan sondas ICMP IPv4 unicast con concesiones explícitas y acotadas. ss funciona en Ring 3 como diagnóstico: indica que no hay listado TCP/UDP disponible. Pendientes: los demás diagnósticos y sockets; sshd requiere su propia revisión y prerrequisitos de red. mac y mac status muestran la MAC activa y la original en Ring 3; los cambios siguen siendo comandos privilegiados de consola. |
+| Red | ping, traceroute, ss, sshd, mac | ping y traceroute usan diagnósticos IPv4 unicast acotados; traceroute admite ICMP y UDP. ss funciona en Ring 3 como diagnóstico: indica que no hay listado TCP/UDP disponible. Pendientes: los demás diagnósticos y sockets; sshd requiere su propia revisión y prerrequisitos de red. mac y mac status muestran la MAC activa y la original en Ring 3; los cambios siguen siendo comandos privilegiados de consola. |
 | Administración y arranque | init, reboot, shutdown | Conservar el init de confianza del kernel. Migrar servicios externos con permisos explícitos; validar al usuario y el permiso antes de reiniciar o apagar. |
 | Herramientas de desarrollo | kcc, ide | El IDE gráfico y el IDE de texto VGA son interfaces de confianza. En modo protegido ejecutan `kcc-user` y los programas `.uelf` en Ring 3, sin cargar el editor legado. |
 | Ejemplos de consola | kcursers_demo, hola, adivina, primos, agenda | Compilan con kcc-user. El recuadro ASCII y la entrada pertenecen al terminal activo. Agenda añade contactos únicamente en la carpeta privada. |
@@ -97,16 +97,18 @@ tamaño personalizados, ni las opciones ilimitadas del ejecutable antiguo.
 
 ## Probar traceroute
 
-En la terminal protegida, ejecuta `traceroute -m 4 10.0.2.2` o
-`traceroute www.google.es`. El lanzador resuelve una dirección IPv4 mediante
-el DNS configurado (registro A). El applet aislado usa una sonda ICMP Echo
-por salto, hasta ocho saltos. En el escritorio se abre **Route map** con los
-saltos observados, las esperas agotadas y el RTT. El dibujo representa el
-orden de los saltos, no ubicaciones geográficas; no consulta servicios de
-geolocalización. En modo texto se conserva la misma salida de consola.
-`q` detiene la traza. No hay UDP, DNS inversa ni ejecución del antiguo
-`/bin/traceroute.elf`. QEMU verifica DNS y dos saltos en una red privada
-simulada, sin tráfico externo.
+Ejecuta `traceroute -m 4 10.0.2.2` o `traceroute www.google.es`.
+El lanzador fija la IPv4 de destino (literal o DNS A). El applet aislado
+mide hasta 30 saltos; usa ICMP y reintenta desde TTL 1 con UDP cuando
+el destino remoto responde en el primer salto. `-I` y `-U` fuerzan un
+método. Si la red oculta saltos, se muestran como tiempos agotados.
+
+El escritorio abre un mapamundi con la tabla de saltos. Con `--geo`,
+las IP públicas medidas se consultan por DNS para situarlas por país de
+registro y mostrar su ASN. Los saltos sin ubicación no se inventan.
+En modo texto no se abre la ventana. `q` detiene la traza.
+No se empaqueta ni se necesita el antiguo `traceroute.elf`.
+La prueba QEMU usa una red privada simulada, sin tráfico externo.
 
 ## Reiniciar y apagar en modo protegido
 

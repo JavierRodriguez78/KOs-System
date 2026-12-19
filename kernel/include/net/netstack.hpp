@@ -48,7 +48,7 @@ int32_t Ping(uint32_t dst, uint16_t ident, uint16_t seq, uint8_t ttl,
 
 // Nonblocking Ring 3 echo transaction, CPU0 only. Owner is a kernel task ID.
 // A pending poll returns KOS_SC_E_AGAIN; a completed poll returns a snapshot.
-int32_t StartUserPing(uint32_t owner, uint32_t dst, uint8_t ttl, uint32_t tick);
+int32_t StartUserPing(uint32_t owner, uint32_t dst, uint8_t ttl, uint32_t tick, bool udp = false);
 int32_t PollUserPing(uint32_t owner, uint32_t tick, kos_ping_result_t& out);
 void CancelUserPing(uint32_t owner);
 
@@ -89,6 +89,7 @@ bool AsName(uint32_t asn, char* out, uint32_t out_size);
 // (<d.c.b.a>.origin.asn.cymru.com TXT). ip 0 = this machine; private ranges
 // are placed at this machine's location.
 // Results are cached. See kos_net_geo in lib/libc/net.h.
+void GeoLookupHop(uint32_t ip, kos_geo_t& out);
 int32_t GeoLookup(uint32_t ip, kos_geo_t* out);
 
 // Parse "a.b.c.d"; returns false if the text is not a dotted quad.

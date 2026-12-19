@@ -100,7 +100,8 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
             case KOS_SC_PING_POLL: {
                 const bool start = op != KOS_SC_PING_POLL;
                 const bool trace = op == KOS_SC_TRACE_START;
-                if (frame.edx || frame.ecx != (start ? 0u : KOS_USER_PING_BYTES)) {
+                if (frame.edx || (trace ? frame.ecx > KOS_USER_TRACE_RETRY
+                                       : frame.ecx != (start ? 0u : KOS_USER_PING_BYTES))) {
                     result = KOS_SC_E_ARGUMENT;
                     break;
                 }
@@ -111,9 +112,13 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
                 }
                 uint8_t ttl = 0;
                 uint32_t map = 0;
-                const auto owner = scheduler->ClaimUserEcho(start, trace, frame.ebx, ttl, map);
+                const auto owner = scheduler->ClaimUserEcho(start, trace, frame.ebx, frame.ecx, ttl, map);
                 if (!owner) { result = KOS_SC_E_ACCESS; break; }
-                if (start) { result = kos::net::stack::StartUserPing(owner, frame.ebx, ttl, scheduler->GetCurrentTick()); break; }
+                if (start) {
+                    result = kos::net::stack::StartUserPing(owner, frame.ebx, ttl,
+                        scheduler->GetCurrentTick(), trace && frame.ecx != KOS_USER_TRACE_ICMP);
+                    break;
+                }
                 kos_ping_result_t out{};
                 result = kos::net::stack::PollUserPing(owner, scheduler->GetCurrentTick(), out);
                 if (result == KOS_SC_OK) {

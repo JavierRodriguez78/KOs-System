@@ -6,6 +6,7 @@ import threading
 
 ROUTER_IP = socket.inet_aton("10.0.2.2")
 TARGET_IP = socket.inet_aton("192.0.2.9")
+REMOTE_HOP = socket.inet_aton("198.51.100.1")
 ROUTER_MAC = bytes.fromhex("525400120202")
 
 
@@ -24,7 +25,22 @@ def ipv4_echo_frame(peer_mac, src, dst, payload):
     return peer_mac + ROUTER_MAC + b"\x08\x00" + header + payload
 
 
-def dns_answer(query):
+def geo_answer(query, question, geo_queries):
+    # These are documentation IPs and wholly synthetic registration records.
+    for prefix, country in ((b"1.100.51.198.", b"ES"), (b"9.2.0.192.", b"US")):
+        name = b"".join(bytes([len(label)]) + label for label in
+                        (prefix + b"origin.asn.cymru.com").split(b"."))
+        if question != name + b"\0\x00\x10\x00\x01":
+            continue
+        geo_queries.append(country.decode())
+        txt = b"64500 | test | " + country + b" | test | 2026-01-01"
+        return (query[:2] + bytes.fromhex("81800001000100000000") + question +
+                bytes.fromhex("c00c001000010000003c") + struct.pack("!H", len(txt) + 1) +
+                bytes([len(txt)]) + txt)
+    return None
+
+
+def dns_answer(query, geo_queries=None):
     if len(query) < 17 or query[4:12] != bytes.fromhex("0001000000000000"):
         return None
     question = query[12:]
@@ -33,10 +49,10 @@ def dns_answer(query):
                 bytes.fromhex("c00c000100010000003c0004") + TARGET_IP)
     if question == b"\x07missing\x04test\x00\x00\x01\x00\x01":
         return query[:2] + bytes.fromhex("81830001000000000000") + question
-    return None
+    return geo_answer(query, question, geo_queries) if geo_queries is not None else None
 
 
-def response(frame, hops):
+def response(frame, hops, nat=False, geo_queries=None):
     if len(frame) < 14:
         return None
     peer_mac, ethertype = frame[6:12], frame[12:14]
@@ -54,7 +70,7 @@ def response(frame, hops):
         source, port, size, _ = struct.unpack("!HHHH", packet[20:28])
         if port != 53 or size != length - 20:
             return None
-        answer = dns_answer(packet[28:length])
+        answer = dns_answer(packet[28:length], geo_queries)
         if answer is None:
             return None
         udp = struct.pack("!HHHH", 53, source, len(answer) + 8, 0) + answer
@@ -62,13 +78,28 @@ def response(frame, hops):
                              ROUTER_IP, packet[12:16])
         header = header[:10] + struct.pack("!H", checksum(header)) + header[12:]
         return peer_mac + ROUTER_MAC + ethertype + header + udp
-    if packet[9] != 1 or packet[16:20] != TARGET_IP:
+    if packet[16:20] != TARGET_IP:
+        return None
+    if packet[9] == 17 and nat:
+        sport, port, size, _ = struct.unpack("!HHHH", packet[20:28])
+        ttl = packet[8]
+        if not (49152 <= sport <= 65535 and port == 33433 + ttl and size == length - 20):
+            raise ValueError("unexpected traceroute UDP tuple")
+        hops.append((17, ttl))
+        if ttl == 1:
+            return ipv4_echo_frame(peer_mac, REMOTE_HOP, packet[12:16], b"\x0b" + bytes(7) + packet[:28])
+        if ttl == 2:
+            return ipv4_echo_frame(peer_mac, TARGET_IP, packet[12:16], b"\x03\x03" + bytes(6) + packet[:28])
+        return None
+    if packet[9] != 1:
         return None
     echo = packet[20:length]
     if echo[:2] != b"\x08\x00":
         return None
     ttl = packet[8]
-    hops.append(ttl)
+    hops.append((1, ttl) if nat else ttl)
+    if ttl == 1 and nat:
+        return ipv4_echo_frame(peer_mac, TARGET_IP, packet[12:16], bytes(4) + echo[4:])
     if ttl == 1:
         return ipv4_echo_frame(peer_mac, ROUTER_IP, packet[12:16], b"\x0b" + bytes(7) + packet[:28])
     if ttl == 2:
@@ -77,7 +108,7 @@ def response(frame, hops):
 
 
 @contextmanager
-def trace_fixture():
+def trace_fixture(nat=False, geo_queries=None):
     # QEMU socket netdev frames the private stream with a 32-bit network-order length.
     host, qemu_socket = socket.socketpair()
     with host, qemu_socket:
@@ -96,7 +127,7 @@ def trace_fixture():
                         packet = stream.read(size)
                         if len(packet) != size:
                             raise ValueError("short Ethernet frame")
-                        answer = response(packet, hops)
+                        answer = response(packet, hops, nat, geo_queries)
                         if answer:
                             host.sendall(struct.pack("!I", len(answer)) + answer)
             except (OSError, ValueError, struct.error) as error:
