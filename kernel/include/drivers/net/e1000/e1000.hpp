@@ -1,6 +1,8 @@
 #pragma once
 
 #include <drivers/driver.hpp>
+#include <drivers/net/e1000/e1000_consts.hpp>
+#include <arch/x86/hardware/cpu/smp.hpp>
 #include <common/types.hpp>
 
 using namespace kos::common;
@@ -46,6 +48,13 @@ namespace kos {
                         * @brief Send a packet using TX ring
                         */
                         bool tx_send(const uint8_t* data, uint32_t len);
+                        struct TxStats {
+                            uint32_t queued, reclaimed, full, invalid, errors, pending;
+                        };
+                        // Kernel-only. Counters wrap naturally at 32 bits.
+                        TxStats tx_stats();
+                        void tx_poll();
+
                         bool set_mac_address(const uint8_t mac[6]);
                         
                         /*
@@ -102,6 +111,14 @@ namespace kos {
                          * @brief Initialize TX descriptor ring
                          */
                         bool init_tx_ring();
+                        void free_unstarted_tx_ring();
+                        bool tx_enqueue_locked(const uint8_t* data, uint32_t len);
+                        void tx_reclaim_locked();
+                        void tx_publish_locked();
+#ifdef KOS_E1000_TX_TEST
+                        bool probe_tx_ring(const uint8_t mac[6]);
+#endif
+
                         
                         /*
                          * @brief Initialize RX descriptor ring
@@ -169,9 +186,12 @@ namespace kos {
                         } __attribute__((packed));
                         
                         TxDesc* tx_descs_{nullptr};
-                        uint8_t** tx_buffers_{nullptr};
-                        uint32_t tx_head_{0};
-                        uint32_t tx_tail_{0};
+                        uint8_t* tx_buffers_[TX_DESC_COUNT]{};
+                        kos::arch::x86::smp::SpinLock tx_lock_{};
+                        TxStats tx_stats_{};
+                        uint32_t tx_head_{0}; // oldest descriptor not reclaimed
+                        uint32_t tx_tail_{0}; // first descriptor not queued
+
                         
                         RxDesc* rx_descs_{nullptr};
                         uint8_t** rx_buffers_{nullptr};

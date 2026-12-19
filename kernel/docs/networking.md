@@ -209,3 +209,30 @@ mcopy -o -i /path/to/persistent/disk.img disk/bin/mac.elf ::/BIN/MAC.ELF
 ```
 
 A new `mac.elf` needs the matching updated KOs kernel.
+
+### e1000 transmit queue
+
+The legacy TX ring has eight descriptors, with seven usable entries. Head
+and tail refer to the first outstanding and the first free entries in
+software. Each descriptor and each frame buffer fits within its DMA page.
+The driver fills a descriptor with report-status (RS) and publishes TDT
+after the payload and descriptor stores. It reuses the buffer only after
+the device sets descriptor-done (DD), not on an advance of TDH.
+
+TX serialization uses a lock shared across CPUs with local interrupts
+disabled while held. Queueing never waits for space: a full ring rejects
+the frame so the caller can decide when to retry. The driver reclaims a
+bounded number of descriptors both before enqueueing and when polling.
+Kernel-only counters distinguish enqueues, reclaim, hardware completion
+errors, full-ring rejections and invalid inputs. An accepted frame is not
+a delivery acknowledgement. Link/reset recovery and RX are separate work.
+
+The opt-in test fills the ring before ringing the doorbell, checks
+backpressure and recovery, then verifies each captured frame byte for byte
+over a private QEMU socket. Its 1/4 vCPU configurations exercise the boot
+probe; normal Ring 3 networking exercises the runtime path.
+
+    cmake -S . -B /tmp/kos-tx-test -DKOS_E1000_TX_TEST=ON
+    cmake --build /tmp/kos-tx-test --target e1000-tx-test
+
+Reference: [Intel 8254x developer's manual, sections 3.3.3 and 3.4](https://www.intel.com/content/dam/doc/manual/pci-pci-x-family-gbe-controllers-software-dev-manual.pdf#page=50).
