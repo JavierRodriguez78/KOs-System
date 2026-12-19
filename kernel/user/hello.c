@@ -586,16 +586,20 @@ static int monitor_sample(uint32_t n, const kos_user_monitor_info_t* previous,
     return 1;
 }
 
-// Output stays scoped to the
-// calling terminal and its scrollback. Stop after a bounded sample count.
+#include "top_panel.inc"
+
+// Captured output and explicit sample counts stay as bounded plain text.
 static int top_command(int argc, char** argv) {
     static const char help[] = "Usage: top [-n samples] [-d tenths]\n"
                                "Up to 30 samples, interval 1-10 tenths; q quits.\n"
+                               "Without -n: interactive panel in a terminal; F1 Help, F10 quit.\n"
                                "Read-only view of your Ring 3 processes.\n";
     uint32_t repeats = 10, tenths = 10;
+    int batch = 0;
     for (int i = 1; i < argc; ++i) {
         if (eq(argv[i], "-h") || eq(argv[i], "--help")) return emit(help) ? 0 : 1;
         if (i + 1 < argc && eq(argv[i], "-n")) {
+            batch = 1;
             repeats = bounded_number(argv[++i], 30);
             if (repeats) continue;
         } else if (i + 1 < argc && eq(argv[i], "-d")) {
@@ -604,6 +608,8 @@ static int top_command(int argc, char** argv) {
         }
         emit(help); return 1;
     }
+    kos_top_panel_info_t panel;
+    if (!batch && top_panel_query(&panel) == KOS_SC_OK) return top_panel_run(tenths);
     kos_user_monitor_info_t buffers[2];
     buffers[0].count = buffers[0].tick = 0;
     kos_user_monitor_info_t* previous = &buffers[0];

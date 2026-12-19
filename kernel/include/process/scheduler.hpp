@@ -169,6 +169,7 @@ namespace kos {
             uint32_t OnYieldInterrupt(uint32_t esp);
             uint32_t OnUserSleep(uint32_t esp, uint32_t ticks);
             bool GetOwnedProcessSnapshot(kos_user_monitor_info_t& info);
+            bool GetTopPanelTarget(int32_t& terminal, uint32_t& window, uint32_t& parent_id);
             bool IsCurrentUserFrame(uint32_t esp) const;
             // Uses the already-captured CPL3 frame; never raises a nested
             // yield interrupt. Zero means no verified user context.

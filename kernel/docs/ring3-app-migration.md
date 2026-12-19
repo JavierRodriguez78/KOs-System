@@ -10,7 +10,7 @@ los ejemplos de disco. Los nombres de comandos no son rutas ni privilegios.
 | --- | --- | --- |
 | Consola básica | echo, pwd, ifconfig | Primer lote: invocación por nombre con código en CPL3; ifconfig es solo consulta. Los .elf legados permanecen bloqueados en modo protegido. |
 | Consola y archivos | hello, cat, ls/dir, tree, mkdir, mv, rm, cd, clear | cat, ls/dir, tree, mkdir, mv y rm funcionan por nombre. tree está acotado; la escritura se limita al espacio privado del usuario. mv no sobrescribe y rm no borra directorios. cd, clear y su alias cls son acciones de la shell, no de un hijo. clear y cls limpian solo la pantalla y el historial de la sesión actual. Solo los lectores integrados de una sesión root pueden consultar todo el volumen FAT32; el resto conserva el aislamiento. |
-| Información y rendimiento | date, free, lscpu, lshw, hardware_info_app, top, process_monitor_app, memtest, fputest, smpbench | date y free migrados con instantáneas de solo lectura; el lanzador de reloj del escritorio ejecuta date en Ring 3. top y process_monitor_app son monitores Ring 3 de solo lectura para procesos del propio UID, con muestras acotadas y salida con q. El monitor gráfico integrado conserva su política previa. memtest ejecuta la libc en Ring 3, solo sobre buffers privados. fputest verifica el estado x87 del proceso al dormir y reanudar. smpbench compara conteos en procesos Ring 3, con hasta cuatro CPU. lscpu, lshw y hardware_info_app exponen CPU, memoria e inventario PCI de arranque de solo lectura. |
+| Información y rendimiento | date, free, lscpu, lshw, hardware_info_app, top, process_monitor_app, memtest, fputest, smpbench | date y free migrados con instantáneas de solo lectura; el lanzador de reloj del escritorio ejecuta date en Ring 3. top y process_monitor_app son monitores Ring 3 de solo lectura para procesos del propio UID, con panel interactivo y modo por lotes. El monitor gráfico integrado conserva su política previa. memtest ejecuta la libc en Ring 3, solo sobre buffers privados. fputest verifica el estado x87 del proceso al dormir y reanudar. smpbench compara conteos en procesos Ring 3, con hasta cuatro CPU. lscpu, lshw y hardware_info_app exponen CPU, memoria e inventario PCI de arranque de solo lectura. |
 | Red | ping, traceroute, ss, mac | ping y traceroute usan diagnósticos IPv4 unicast acotados; traceroute admite ICMP y UDP. ss funciona en Ring 3 como diagnóstico: indica que no hay listado TCP/UDP disponible. El simulador sshd se retiró del catálogo; no es un servidor SSH. mac y mac status muestran la MAC activa y la original en Ring 3; los cambios siguen siendo comandos privilegiados de consola. |
 | Administración y arranque | init, reboot, shutdown | Conservar el init de confianza del kernel. Migrar servicios externos con permisos explícitos; validar al usuario y el permiso antes de reiniciar o apagar. |
 | Herramientas de desarrollo | kcc, ide | El IDE gráfico y el IDE de texto VGA son interfaces de confianza. En modo protegido ejecutan `kcc-user` y los programas `.uelf` en Ring 3, sin cargar el editor legado. |
@@ -36,6 +36,22 @@ ELF en discos antiguos siguen bajo el bloqueo normal de Ring 0.
 aviso, el rechazo del ELF anterior y que el registro de sockets no cambia.
 `ss` sigue informando que no hay listado TCP/UDP disponible en modo
 protegido. Un servidor SSH real sería otro hito; #158 solo cubre TCP cliente.
+
+## Probar top
+
+Abre `top` en la consola de texto o en la terminal gráfica (también desde
+el lanzador Top del escritorio). El panel muestra uso por CPU, memoria
+física y los procesos Ring 3 de tu UID; se refresca en el mismo sitio sin
+llenar ni borrar el historial de la terminal.
+
+- Flechas, Re Pág/Av Pág e Inicio/Fin recorren la lista.
+- `F3`, `F4` o `/` filtran por nombre; `Intro` fija el filtro y `Esc` lo borra.
+- `F6` alterna CPU, PID, tiempo y nombre; `I` invierte el orden.
+- `F1` muestra la ayuda y `q`, `F10` o `Ctrl+C` devuelven el control a la terminal.
+- `top -n 2 -d 1` conserva la salida de texto por lotes.
+
+Los controles de señales o prioridades del antiguo monitor no se habilitan
+en modo protegido. El panel no enumera procesos de otros UID ni hilos del kernel.
 
 ## Probar el lote de archivos
 

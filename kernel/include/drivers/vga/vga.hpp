@@ -89,6 +89,8 @@ namespace kos{
                     * @param cy Row (0..VGA_HEIGHT-1)
                     */
                     void SetCursor(uint8_t cx, uint8_t cy);
+                    static bool ShowTopPanel(uint32_t owner, const uint16_t* cells);
+                    static void HideTopPanel(uint32_t owner);
 
                     /**
                     * @brief Gets text-mode dimensions.

@@ -28,6 +28,7 @@ constexpr uint32_t kScreenCells = VGA_WIDTH * VGA_HEIGHT;
 uint16_t history[kHistoryRows][VGA_WIDTH];
 uint16_t live[kScreenCells];  // Snapshot of the live screen while looking back.
 uint32_t oldest = 0, retained = 0, back = 0;
+uint32_t panel_owner = 0;
 
 struct IrqGuard {
     uint32_t flags;
@@ -47,17 +48,38 @@ void RenderView(volatile uint16_t* video) {
 }
 }
 
+bool VGA::ShowTopPanel(uint32_t owner, const uint16_t* cells) {
+    IrqGuard guard;
+    if (!owner || !cells || (panel_owner && panel_owner != owner)) return false;
+    volatile uint16_t* video = VideoMemory;
+    if (!panel_owner && !back)
+        for (uint32_t i = 0; i < kScreenCells; ++i) live[i] = video[i];
+    panel_owner = owner;
+    for (uint32_t i = 0; i < kScreenCells; ++i) video[i] = cells[i];
+    return true;
+}
+
+void VGA::HideTopPanel(uint32_t owner) {
+    IrqGuard guard;
+    if (!owner || panel_owner != owner) return;
+    panel_owner = 0;
+    RenderView(VideoMemory);
+}
+
 void VGA::Clear() {
     IrqGuard guard;
     oldest = retained = back = 0;
     const uint16_t blank = ((uint16_t)attr << 8) | VGA_BLANK_CHAR;
     volatile uint16_t* video = VideoMemory;
-    for (uint32_t i = 0; i < kScreenCells; ++i) video[i] = blank;
+    for (uint32_t i = 0; i < kScreenCells; ++i) {
+        if (panel_owner) live[i] = blank; else video[i] = blank;
+    }
     x = y = 0;
 }
 
 void VGA::ScrollBack(bool older) {
     IrqGuard guard;
+    if (panel_owner) return;
     constexpr uint32_t page = VGA_HEIGHT - 1;
     const uint32_t next = older ? (back + page < retained ? back + page : retained)
                                 : (back > page ? back - page : 0);
@@ -70,14 +92,14 @@ void VGA::ScrollBack(bool older) {
 
 void VGA::FollowOutput() {
     IrqGuard guard;
-    if (!back) return;
+    if (!back || panel_owner) return;
     back = 0;
     RenderView(VideoMemory);
 }
 
 void VGA::PutChar(int8_t c) {
     IrqGuard guard;
-    volatile uint16_t* cells = back ? live : VideoMemory;
+    volatile uint16_t* cells = (back || panel_owner) ? live : VideoMemory;
     if (c == '\n') {
         x = 0;
         ++y;
@@ -102,7 +124,7 @@ void VGA::PutChar(int8_t c) {
     y = VGA_HEIGHT - 1;
     if (back) {
         if (back < retained) ++back;
-        RenderView(VideoMemory);
+        if (!panel_owner) RenderView(VideoMemory);
     }
 }
 

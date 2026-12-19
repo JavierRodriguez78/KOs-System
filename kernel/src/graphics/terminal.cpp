@@ -1,4 +1,5 @@
 #include <graphics/terminal.hpp>
+#include <kos/user_process_monitor.h>
 #include <graphics/font8x8_basic.hpp>
 #include <graphics/font8x16_basic.hpp>
 #include <ui/framework.hpp>
@@ -57,6 +58,8 @@ struct Term {
     uint32_t cursorCol, cursorRow;
     uint8_t fg, bg;
     uint32_t scrollOffset;   // rows scrolled back from the cursor-following view
+    uint32_t panelOwner;
+    uint16_t panel[KOS_TOP_COLS * KOS_TOP_ROWS];
 };
 
 Term g_terms[Terminal::kMaxTerminals];
@@ -200,6 +203,7 @@ int32_t Terminal::Create(uint32_t winId, uint32_t cols, uint32_t rows, bool useT
     t.cols = cols; t.rows = rows;
     t.capacityRows = layout.capacityRows;
     t.fg = 7; t.bg = 0;
+    t.panelOwner = 0;
     t.buffer = (Cell*)Heap::Alloc(layout.bytes);
     if (!t.buffer) { IrqOff g; t.used = false; return kNone; }
     clear_term(t);
@@ -215,7 +219,7 @@ void Terminal::Destroy(int32_t term) {
         Term* t = get(term);
         if (!t) return;
         buf = t->buffer;
-        t->used = false; t->windowId = 0; t->buffer = nullptr;
+        t->used = false; t->windowId = 0; t->buffer = nullptr; t->panelOwner = 0;
         for (uint32_t i = 0; i < kMaxBindings; ++i)
             if (g_bind[i].tid && g_bind[i].term == term) g_bind[i].dead = true;
         ++g_version;
@@ -254,6 +258,7 @@ bool Terminal::DetachTab(int32_t term) {
     const auto window = tab->windowId;
     tab->windowId = 0;
     tab->active = false;
+    tab->panelOwner = 0;
     for (auto& binding : g_bind)
         if (binding.tid && binding.term == term) binding.dead = true;
     if (ForWindow(window) == kNone) {
@@ -484,6 +489,38 @@ void Terminal::Screen(const uint16_t* cells, uint32_t cols, uint32_t rows) {
     t->cursorCol = t->cols;      // off screen: no cursor block
 }
 
+bool Terminal::TopPanelSize(int32_t term, uint32_t window, uint32_t& cols, uint32_t& rows) {
+    IrqOff g;
+    const auto* t = get(term);
+    kos::gfx::WindowDesc d{};
+    if (!window || !t || t->windowId != window || !kos::ui::GetWindowDesc(window, d)) return false;
+    cols = d.w / 8;
+    if (cols > t->cols) cols = t->cols;
+    if (cols > KOS_TOP_COLS) cols = KOS_TOP_COLS;
+    rows = visible_rows(*t, d);
+    if (rows > KOS_TOP_ROWS) rows = KOS_TOP_ROWS;
+    return cols != 0 && rows != 0;
+}
+
+bool Terminal::ShowTopPanel(int32_t term, uint32_t window, uint32_t owner, const uint16_t* cells) {
+    IrqOff g;
+    auto* t = get(term);
+    if (!window || !owner || !cells || !t || t->windowId != window ||
+        ThreadTerminal(owner) != term || (t->panelOwner && t->panelOwner != owner)) return false;
+    for (uint32_t i = 0; i < KOS_TOP_COLS * KOS_TOP_ROWS; ++i) t->panel[i] = cells[i];
+    t->panelOwner = owner;
+    ++g_version;
+    return true;
+}
+
+void Terminal::HideTopPanel(int32_t term, uint32_t window, uint32_t owner) {
+    IrqOff g;
+    auto* t = get(term);
+    if (!window || !owner || !t || t->windowId != window || t->panelOwner != owner) return;
+    t->panelOwner = 0;
+    ++g_version;
+}
+
 namespace {
 struct Scrollbar {
     int x, y, height, thumb, offset;
@@ -498,7 +535,7 @@ bool scrollbar(const Term& t, const kos::gfx::WindowDesc& desc, Scrollbar& out) 
     constexpr uint32_t title = kos::ui::TitleBarHeight() + Terminal::kTabBarHeight;
     const auto rows = visible_rows(t, desc);
     const auto total = t.cursorRow + 1u;
-    if (!rows || total <= rows || desc.w < 36 || desc.h < title + 30) return false;
+    if (t.panelOwner || !rows || total <= rows || desc.w < 36 || desc.h < title + 30) return false;
     const int height = static_cast<int>(desc.h - title - 12);
     int thumb = static_cast<int>(static_cast<uint64_t>(height) * rows / total);
     if (thumb < 18) thumb = 18;
@@ -613,7 +650,11 @@ void Terminal::RenderWindow(uint32_t winId) {
     for (uint32_t r = 0; r < visibleRows; ++r) {
         const auto* row = row_at(t, startRow + r);
         for (uint32_t c = 0; c < cols; ++c) {
-            const Cell& cell = row[c];
+            const uint16_t p = t.panelOwner && r < KOS_TOP_ROWS && c < KOS_TOP_COLS
+                ? t.panel[r * KOS_TOP_COLS + c] : 0x0720;
+            const Cell cell = t.panelOwner
+                ? Cell{char(p & 255), uint8_t((p >> 8) & 15), uint8_t(p >> 12)}
+                : row[c];
             uint32_t fgRGB = vgaColorToRGB(cell.fg);
             // Default backgrounds let the composited window body show through.
             uint32_t bgRGB = cell.bg == 0 ? 0 : vgaColorToRGB(cell.bg);
@@ -637,7 +678,7 @@ void Terminal::RenderWindow(uint32_t winId) {
         }
     }
     // Cursor: inverse block, only at the live prompt in the focused terminal.
-    if (!back && t.cursorCol < t.cols && kos::ui::GetFocusedWindow() == winId &&
+    if (!t.panelOwner && !back && t.cursorCol < t.cols && kos::ui::GetFocusedWindow() == winId &&
         t.cursorRow >= startRow && t.cursorRow < startRow + visibleRows && t.cursorCol < cols) {
         uint32_t gx = clientX + t.cursorCol * cw;
         uint32_t gy = clientY + (t.cursorRow - startRow) * ch;

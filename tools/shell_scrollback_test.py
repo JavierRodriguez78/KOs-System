@@ -62,7 +62,7 @@ def glyph_run_origin(frame, char):
     return glyph_text_origin(frame, char * 18)
 
 
-def run(iso, seed, graphical, temp, clock=False, tabs=False, trace_fd=None, trace_hops=None, trace_geo=None, demo=False, graphics_demos=False, scenario=None, clear_shell=False):
+def run(iso, seed, graphical, temp, clock=False, tabs=False, trace_fd=None, trace_hops=None, trace_geo=None, demo=False, graphics_demos=False, scenario=None, top_panel=False, clear_shell=False):
     disk, serial, qmp, dump = (temp / n for n in ("scratch.img", "serial.log", "qmp.sock", "screen"))
     shutil.copyfile(seed, disk)
     output = temp / "scroll.txt"
@@ -172,6 +172,33 @@ def run(iso, seed, graphical, temp, clock=False, tabs=False, trace_fd=None, trac
                         q("quit")
                         vm.wait(timeout=8)
                         print("Desktop Clock: PASS (installed launcher displays RTC date in protected mode)")
+                        return
+                    if top_panel:
+                        def line(value):
+                            type_text(value)
+                            key("ret")
+                            # Wait for the shell to leave its command worker,
+                            # not merely for the previous output to be visible.
+                            time.sleep(0.6)
+                        def shown(value, fg=FG):
+                            return glyph_text_origin(shot(), value, fg, 2)
+                        line("echo beforetop")
+                        wait(lambda: shown("eforetop"), "graphical history before top", 20)
+                        line("top")
+                        wait(lambda: shown("KOs top | Ring 3", bytes.fromhex("ffffff")), "graphical top panel", 20)
+                        wait(lambda: shown("Sort: CPU"), "initial CPU sort", 15)
+                        key("f6")
+                        wait(lambda: shown("Sort: PID"), "graphical top keyboard remains scoped", 15)
+                        key("f1")
+                        wait(lambda: shown("Only processes owned by your UID"), "graphical monitor help", 15)
+                        key("q")
+                        wait(lambda: shown("eforetop") and not shown("KOs top | Ring 3", bytes.fromhex("ffffff")),
+                             "graphical top exit restores previous terminal", 15)
+                        line("echo aftertop")
+                        wait(lambda: shown("ftertop"), "graphical terminal accepts command after top", 15)
+                        q("quit")
+                        vm.wait(timeout=8)
+                        print("Ring 3 top panel: PASS (graphic display, sorting, help, clean return)")
                         return
                     if scenario:
                         scenario.exercise(shot, q, type_text, key)
@@ -432,9 +459,9 @@ def run(iso, seed, graphical, temp, clock=False, tabs=False, trace_fd=None, trac
 
 
 if __name__ == "__main__":
-    modes = ("--clock", "--tabs", "--route-map", "--console-demo", "--clear-shell")
+    modes = ("--clock", "--tabs", "--route-map", "--console-demo", "--top-panel", "--clear-shell")
     if len(sys.argv) not in (3, 4) or (len(sys.argv) == 4 and sys.argv[3] not in modes):
-        raise SystemExit("usage: shell_scrollback_test.py <iso> <seed> [--clock|--tabs|--route-map|--console-demo|--clear-shell]")
+        raise SystemExit("usage: shell_scrollback_test.py <iso> <seed> [--clock|--tabs|--route-map|--console-demo|--top-panel|--clear-shell]")
     iso, seed = [Path(p).resolve(strict=True) for p in sys.argv[1:3]]
     if sys.argv[3:] == ["--route-map"]:
         from ring3_trace_fixture import trace_fixture
@@ -446,6 +473,7 @@ if __name__ == "__main__":
     tabs = sys.argv[3:] == ["--tabs"]
     demo = sys.argv[3:] == ["--console-demo"]
     clear_shell = sys.argv[3:] == ["--clear-shell"]
-    for graphical in ((True,) if clock or tabs or demo or clear_shell else (False, True)):
+    top_panel = sys.argv[3:] == ["--top-panel"]
+    for graphical in ((True,) if clock or tabs or demo or top_panel or clear_shell else (False, True)):
         with tempfile.TemporaryDirectory(prefix="kos-terminal-") as work:
-            run(iso, seed, graphical, Path(work), clock=clock, tabs=tabs, demo=demo, clear_shell=clear_shell)
+            run(iso, seed, graphical, Path(work), clock=clock, tabs=tabs, demo=demo, top_panel=top_panel, clear_shell=clear_shell)

@@ -53,6 +53,7 @@ nivel, la tarea, CR3 y su pila privilegiada antes de despachar.
 | 1 | 34, PING_POLL | destino, 20, 0 | 0 y resultado propiedad de la tarea (ping o traceroute); -11 mientras esté pendiente. |
 | 1 | 35, TRACE_START | IPv4 unicast concedida, método, 0 | Solo el applet traceroute. Sonda no bloqueante: 0 ICMP, 1 UDP, 2 reintentar TTL 1 por UDP una vez. El kernel elige TTL 1–30, puertos y contenido; no concede sockets. |
 | 1 | 36, UPTIME | destino o 0, 8 o 0, 0 | Milisegundos desde el arranque; con destino, también los microsegundos (ver [Reloj](#reloj-uptime)). |
+| 1 | 46, TOP_PANEL | búfer, bytes, modo | Solo el monitor integrado con terminal concedida. Modo 0: geometría visible y contadores CPU (140 bytes); modo 1: copia de una trama de celdas (80×25, 4000 bytes). No da acceso al framebuffer ni a otras terminales. |
 
 Errores: -1 contexto no apto, -2 ruta no encontrada, -5 fallo de E/S,
 -9 handle no concedido, inválido o de modo incorrecto, -11 reintentar
@@ -333,10 +334,11 @@ parar, cambiar prioridad o terminar otros procesos.
 
 SLEEP_TICKS aparta a la tarea del planificador usando el marco de
 interrupción de usuario ya guardado; no hace una espera activa ni
-genera una segunda interrupción. top usa muestras acotadas (hasta 30,
-cada 0,1–1 s) y una concesión explícita de entrada de su terminal para
-permitir salir con q. Al menos dos muestras son necesarias para estimar
-CPU a partir de diferencias de ticks.
+genera una segunda interrupción. top muestrea cada 0,1–1 s; en modo por
+lotes se limita a 30 muestras. El modo interactivo dibuja sobre una capa
+de su propia terminal que se retira al salir, cancelar o cerrar la pestaña.
+Reutiliza la lista del UID actual y los contadores agregados; necesita
+dos muestras para estimar CPU a partir de diferencias de ticks.
 
 ## Eco ICMP de usuario
 
