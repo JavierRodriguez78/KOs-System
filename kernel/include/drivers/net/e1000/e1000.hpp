@@ -54,6 +54,13 @@ namespace kos {
                         // Kernel-only. Counters wrap naturally at 32 bits.
                         TxStats tx_stats();
                         void tx_poll();
+                        void service();
+                        struct Health {
+                            uint32_t generation, link_down, link_up, tx_unavailable;
+                            uint32_t watchdog, resets, reset_failures, tx_canceled;
+                            bool online;
+                        };
+                        Health health();
 
                         bool set_mac_address(const uint8_t mac[6]);
                         
@@ -90,7 +97,7 @@ namespace kos {
                         /*
                         * @brief Enable PCI memory and bus-mastering for DMA
                         */
-                        bool enable_pci_bus_mastering();
+                        bool enable_pci_bus_mastering(bool enable = true);
                         
                         /*
                         * @brief Read MAC address from device
@@ -130,6 +137,12 @@ namespace kos {
                          * @brief Initialize RX descriptor ring
                          */
                         bool init_rx_ring();
+                        void program_tx_ring();
+                        void program_rx_ring();
+                        void start_engines();
+                        void set_online_locked(bool online);
+                        bool recover_locked();
+                        void write_mac_locked(const uint8_t mac[6]);
                         void free_unstarted_rx_ring();
 #ifdef KOS_E1000_RX_TEST
                         bool probe_rx_frame(const uint8_t* frame, uint16_t len);
@@ -203,6 +216,16 @@ namespace kos {
                         TxStats tx_stats_{};
                         uint32_t tx_head_{0}; // oldest descriptor not reclaimed
                         uint32_t tx_tail_{0}; // first descriptor not queued
+                        uint32_t tx_dma_{0}, rx_dma_{0};
+                        uint32_t last_progress_{0}, phase_tick_{0};
+                        enum class Phase : uint8_t { Running, Quiescing, Resetting, Failed };
+                        Phase phase_{Phase::Running};
+                        Health health_{};
+                        uint8_t active_mac_[6]{};
+                        bool io_running_{false}; // release/acquire for the RX poll path
+#ifdef KOS_E1000_RECOVERY_TEST
+                        bool probe_stalled_{false};
+#endif
 
                         
                         RxDesc* rx_descs_{nullptr};

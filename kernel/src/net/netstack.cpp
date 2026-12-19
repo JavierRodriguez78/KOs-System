@@ -7,9 +7,7 @@
 #include <kos/user_syscall.h>
 #include <net/nic.hpp>
 #include <net/tcp_ipv4.hpp>
-#ifdef KOS_TCP_LWIP
 #include <arch/x86/hardware/cpu/smp.hpp>
-#endif
 #include <drivers/net/e1000/e1000_poll.h>
 #include <console/logger.hpp>
 #include <lib/stdio.hpp>
@@ -82,7 +80,8 @@ struct Config {
 } g_cfg;
 bool g_ready = false;
 #ifdef KOS_TCP_LWIP
-// Lock order: IPv4 config/ARP -> TX. TCP input only obtains the queue lock
+// Lock order: IPv4 config -> ARP for table access, or TX for sends.
+// ARP table access releases its lock before sending. TCP input takes the queue lock
 // after releasing this lock; the TCP thread never holds the queue during lwIP.
 kos::arch::x86::smp::SpinLock tcp_link_lock{};
 struct TcpLinkGuard {
@@ -95,6 +94,11 @@ uint32_t tcp_generation = 0;
 struct ArpEntry { uint32_t ip; uint8_t mac[6]; bool used; };
 ArpEntry g_arp[ARP_CACHE_SIZE];
 int g_arp_next = 0;
+kos::arch::x86::smp::SpinLock arp_lock{};
+struct ArpGuard {
+    uint32_t flags = kos::arch::x86::smp::SpinLockIrqSave(arp_lock);
+    ~ArpGuard() { kos::arch::x86::smp::SpinUnlockIrqRestore(arp_lock, flags); }
+};
 
 // An ICMP echo (a = ident, b = seq) or UDP (a = source port, b = destination
 // port) probe waiting for its answer.
@@ -172,23 +176,16 @@ bool send_frame(const uint8_t dst_mac[6], uint16_t type, uint8_t* frame, uint32_
     return kos_nic_send_frame(frame, len);
 }
 
-bool arp_lookup_unlocked(uint32_t ip, uint8_t mac_out[6]) {
+bool arp_lookup(uint32_t ip, uint8_t mac_out[6]) {
+    ArpGuard g;
     for (int i = 0; i < ARP_CACHE_SIZE; ++i) {
         if (g_arp[i].used && g_arp[i].ip == ip) { copy(mac_out, g_arp[i].mac, 6); return true; }
     }
     return false;
 }
 
-bool arp_lookup(uint32_t ip, uint8_t mac_out[6]) {
-#ifdef KOS_TCP_LWIP
-    TcpLinkGuard g;
-#else
-    IrqGuard g;
-#endif
-    return arp_lookup_unlocked(ip, mac_out);
-}
-
 void arp_store(uint32_t ip, const uint8_t mac[6]) {
+    ArpGuard g;
     for (int i = 0; i < ARP_CACHE_SIZE; ++i) {
         if (g_arp[i].used && g_arp[i].ip == ip) { copy(g_arp[i].mac, mac, 6); return; }
     }
@@ -489,7 +486,7 @@ static tcp_ipv4::SendResult tcp_transmit(const tcp_ipv4::Link& link, uint32_t de
     const auto hop = next_hop(destination);
     if (!hop) return R::NoRoute;
     uint8_t mac[6];
-    if (!arp_lookup_unlocked(hop, mac)) {
+    if (!arp_lookup(hop, mac)) {
         if (request_arp) arp_send(1, BROADCAST, ZERO_MAC, hop);
         return R::Retry; // lwIP owns the pending segment and its retry timer
     }
@@ -510,8 +507,7 @@ void Init(uint32_t ip, uint32_t mask, uint32_t gateway, uint32_t dns) {
 #ifdef KOS_TCP_LWIP
         TcpLinkGuard g;
         ++tcp_generation;
-        for (auto& entry : g_arp) entry.used = false;
-        g_arp_next = 0;
+        InvalidateNeighbors();
 #else
         IrqGuard g;
 #endif
@@ -544,10 +540,15 @@ bool ChangeLinkMac(const uint8_t mac[6], bool unconfigure_ip) {
     ++tcp_generation;
 #endif
     copy(g_cfg.mac, mac, 6);
-    for (auto& entry : g_arp) entry.used = false;
-    g_arp_next = 0;
+    InvalidateNeighbors();
     if (unconfigure_ip) g_cfg.ip = g_cfg.mask = g_cfg.gw = g_cfg.dns = 0;
     return true;
+}
+
+void InvalidateNeighbors() {
+    ArpGuard guard;
+    for (auto& entry : g_arp) entry.used = false;
+    g_arp_next = 0;
 }
 
 void AnnounceAddress() {

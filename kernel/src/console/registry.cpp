@@ -81,6 +81,38 @@ namespace kos{
             TTY::Write("\n");
         }
 
+#ifndef KOS_BUILD_APPS
+        static void cmd_netstats() {
+            if (kos::sys::table()->get_argc() != 1) {
+                TTY::Write("usage: netstats\n");
+                return;
+            }
+            using namespace kos::drivers::net::e1000;
+            E1000Driver::Health h{};
+            E1000Driver::TxStats tx{};
+            E1000Driver::RxStats rx{};
+            if (!ReadCounters(h, tx, rx)) {
+                TTY::Write("netstats: e1000 inactive\n");
+                return;
+            }
+            char line[256];
+            kos::sys::snprintf(line, sizeof(line),
+                "e1000 link %s (down=%u up=%u)\n", h.online ? "up" : "down", h.link_down, h.link_up);
+            TTY::Write(line);
+            kos::sys::snprintf(line, sizeof(line),
+                "TX queued=%u complete=%u pending=%u full=%u invalid=%u errors=%u unavailable=%u canceled=%u\n",
+                tx.queued, tx.reclaimed, tx.pending, tx.full, tx.invalid, tx.errors, h.tx_unavailable, h.tx_canceled);
+            TTY::Write(line);
+            kos::sys::snprintf(line, sizeof(line),
+                "RX delivered=%u descriptors=%u length=%u errors=%u fragments=%u pressure=%u missed=%u\n",
+                rx.delivered, rx.processed, rx.bad_length, rx.descriptor_error, rx.fragmented, rx.ring_pressure, rx.missed);
+            TTY::Write(line);
+            kos::sys::snprintf(line, sizeof(line),
+                "Recovery watchdog=%u reset=%u failed=%u\n", h.watchdog, h.resets, h.reset_failures);
+            TTY::Write(line);
+        }
+#endif
+
         static void cmd_rxsnap() {
             if (!kos::kernel::LegacyExecutionEnabled()) {
                 TTY::Write("rxsnap: LEGACY only; use ifconfig for interface status\n");
@@ -142,6 +174,9 @@ namespace kos{
 
         void CommandRegistry::PrintHardwareDiagnosticsHelp() {
             if (!kos::kernel::LegacyExecutionEnabled()) return;
+#ifndef KOS_BUILD_APPS
+            TTY::Write("  netstats       - E1000 software counters\n");
+#endif
             TTY::Write("  rxsnap         - E1000 RX register snapshot (LEGACY)\n");
             TTY::Write("  hdainfo        - HDA controller and codec topology (LEGACY)\n");
             TTY::Write("  hdatone [hz] [ms] [stall_ms] - Driver test tone (LEGACY)\n");
@@ -162,6 +197,9 @@ namespace kos{
             Register((const int8_t*)"mac", &cmd_mac);
             Register((const int8_t*)"clear", &cmd_clear);
             Register((const int8_t*)"cls", &cmd_clear);
+#ifndef KOS_BUILD_APPS
+            Register((const int8_t*)"netstats", &cmd_netstats);
+#endif
             Register((const int8_t*)"rxsnap", &cmd_rxsnap);
             Register((const int8_t*)"hdainfo", &cmd_hdainfo);
             Register((const int8_t*)"hdatone", &cmd_hdatone);

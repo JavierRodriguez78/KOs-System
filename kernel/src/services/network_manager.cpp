@@ -116,12 +116,13 @@ static void ip_to_str(uint32_t ip, char* out, uint32_t size) {
     out[size - 1] = 0;
 }
 
-bool NetworkManagerService::runDhcp() {
+bool NetworkManagerService::runDhcp(bool recovery) {
     // The stack runs unconfigured (accepting any destination) during the exchange.
     kos::net::stack::Init(0, 0, 0, 0);
     kos::net::stack::DhcpLease lease{};
     if (!kos::net::stack::Dhcp(&lease, 6000)) {
-        Logger::Log("NetworkManager: DHCP: no answer, using defaults");
+        Logger::Log(recovery ? "NetworkManager: DHCP recovery did not get a lease" :
+                               "NetworkManager: DHCP: no answer, using defaults");
         return false;
     }
     ip_to_str(lease.ip, cfg_.ip, sizeof(cfg_.ip));
@@ -190,6 +191,7 @@ void NetworkManagerService::writeStateFiles() {
 bool NetworkManagerService::Start() {
     Logger::Log("NetworkManager: starting");
     loadConfig();
+    String::strncpy((int8_t*)configured_dns_, (const int8_t*)cfg_.dns, sizeof(configured_dns_) - 1);
     // DHCP: ask the network; without an answer fall back to QEMU user-mode defaults.
     bool leased = false;
     dhcp_configured_ = cfg_.mode[0] == 0 ||
@@ -246,7 +248,8 @@ void NetworkManagerService::publishConfig() {
     kos_nic_format_mac(mac, ifc.mac);
     ifc.mtu = 1500;
     ifc.up = cfg_.ip[0] != 0;
-    ifc.running = kos_nic_get_mac(mac);
+    kos::drivers::net::e1000::E1000Driver::Health health{};
+    ifc.running = kos::drivers::net::e1000::ReadHealth(health) ? health.online : kos_nic_get_mac(mac);
     SetInterface(ifc);
 
     // Bring up the IPv4 stack (ARP/IP/ICMP/UDP/DNS) on the active NIC.
@@ -256,14 +259,24 @@ void NetworkManagerService::publishConfig() {
 
 }
 
+namespace {
+bool network_config_busy{};
+class ConfigLease {
+    bool owns_;
+public:
+    ConfigLease() : owns_(!__atomic_test_and_set(&network_config_busy, __ATOMIC_ACQUIRE)) {}
+    ~ConfigLease() { if (owns_) __atomic_clear(&network_config_busy, __ATOMIC_RELEASE); }
+    explicit operator bool() const { return owns_; }
+};
+}
+
 const char* NetworkManagerService::ChangeMac(const uint8_t mac[6]) {
     const auto* actor = GetUserService();
     if (!actor || !actor->IsSuperuser()) return "Changing the address requires root.";
     auto* self = s_self;
     if (!self) return "Enable the NETWORK service first.";
-    static bool busy = false;
-    if (__atomic_exchange_n(&busy, true, __ATOMIC_ACQUIRE)) return "A MAC change is already running.";
-    struct Release { bool& busy; ~Release() { __atomic_store_n(&busy, false, __ATOMIC_RELEASE); } } release{busy};
+    ConfigLease lease;
+    if (!lease) return "A network configuration change is already running.";
 
     uint8_t previous[6];
     if (!kos_nic_get_mac(previous)) return "No supported Ethernet adapter.";
@@ -355,10 +368,63 @@ static bool refresh_public() {
 
 void NetworkManagerService::worker_trampoline() {
     // Network service worker: drains the NIC and keeps the public address fresh.
-    uint64_t next_lookup = 0;
+    using namespace kos::drivers::net::e1000;
+    auto* self = s_self;
+    uint64_t next_lookup = 0, dhcp_retry_at = 0;
+    uint32_t link_generation = 0;
+    bool dhcp_pending = false;
     for (;;) {
+        Service();
+        E1000Driver::Health health{};
+        const bool present = ReadHealth(health);
+        if (present && health.generation != link_generation) {
+            ConfigLease lease;
+            if (lease) {
+                link_generation = health.generation;
+                const bool recovering = self->dhcp_configured_;
+                kos::net::stack::InvalidateNeighbors();
+                auto iface = GetInterface();
+                iface.running = health.online;
+                if (recovering) iface.up = false;
+                SetInterface(iface);
+                {
+                    uint32_t flags;
+                    asm volatile("pushf; pop %0; cli" : "=r"(flags) :: "memory");
+                    s_public = {};
+                    if (flags & 0x200) asm volatile("sti" ::: "memory");
+                }
+                next_lookup = 0;
+                if (recovering) {
+                    self->cfg_.ip[0] = self->cfg_.mask[0] = self->cfg_.gw[0] = 0;
+                    String::strncpy((int8_t*)self->cfg_.dns, (const int8_t*)self->configured_dns_,
+                                    sizeof(self->cfg_.dns) - 1);
+                    self->publishConfig();
+                    self->writeStateFiles();
+                    dhcp_pending = true;
+                    dhcp_retry_at = 0;
+                } else if (health.online) {
+                    kos::net::stack::AnnounceAddress();
+                }
+            }
+        }
+        if (present && health.online && dhcp_pending && kos::net::stack::NowUs() >= dhcp_retry_at) {
+            ConfigLease lease;
+            if (lease) {
+                if (self->runDhcp(true)) {
+                    String::strncpy((int8_t*)self->cfg_.mode, (const int8_t*)"dhcp",
+                                    sizeof(self->cfg_.mode)-1);
+                    self->publishConfig();
+                    self->writeStateFiles();
+                    kos::net::stack::AnnounceAddress();
+                    dhcp_pending = false;
+                } else {
+                    dhcp_retry_at = kos::net::stack::NowUs() + 5000000ull;
+                }
+            }
+        }
         kos::net::stack::Poll();
-        if (kos::net::stack::IsReady() && kos::net::stack::NowUs() >= next_lookup) {
+        if (present && health.online && health.generation == link_generation &&
+            !dhcp_pending && kos::net::stack::IsReady() && kos::net::stack::NowUs() >= next_lookup) {
             const bool ok = refresh_public();
             // Every 10 minutes once known; retry after 30 s while it fails.
             next_lookup = kos::net::stack::NowUs() + (ok ? 600ull : 30ull) * 1000000ull;
