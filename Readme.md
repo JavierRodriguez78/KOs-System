@@ -10,50 +10,46 @@
 ![Runs on](https://img.shields.io/badge/runs%20on-QEMU%20%7C%20Docker-orange)
 ![License](https://img.shields.io/badge/license-BSD--3--Clause-lightgrey)
 
-<img src="docs/media/screenshot-shell.png" alt="KOs desktop with the shell, file browser and hardware dashboard" width="860">
+<img src="docs/media/screenshot-faro.png" alt="KOs desktop with the Faro de Bruma game running beside its source code in the KCC IDE" width="860">
 
 </div>
 
 ---
 
-KOs-System is a learning project: a monolithic kernel that boots through GRUB, brings up its own memory management, interrupt handling, a preemptive multiprocessor scheduler and drivers, and ends in a small graphical desktop with a login screen, windows, a taskbar and terminals that run ELF programs from a FAT32 disk, several at the same time, each in its own memory and spread over the CPUs. Programs can open their own windows and draw 2D or 3D graphics (a CPU renderer with perspective, depth buffer and textures). It plays sound too: an Intel HD Audio driver, a mixer that several programs share, and a music player window for WAV and Ogg Vorbis. With a VirGL virtio-gpu the host's graphics card draws 3D windows and puts the desktop together. It even ships a C compiler and an IDE with projects, so you can write, build and run programs, graphical ones included, inside KOs itself.
+KOs-System is a hobby OS with its own kernel, drivers and graphical desktop.
+It boots in QEMU and lets you explore a FAT32 disk, work in independent
+terminal tabs, listen to WAV and Ogg Vorbis, and write, build and run C
+programs inside the guest. The current target is **32-bit x86**; this is a
+learning project, not a production OS.
 
-It is not intended for production use. It is meant to be read, run, broken and improved.
+[Try it with Docker](#quick-start-with-docker) ·
+[See it in action](#screenshots) ·
+[Build from source](#building-from-source)
 
 ### Protected mode and legacy compatibility
 
-The default GRUB entries launch external programs in **Ring 3**. Start with
-**runuser**, **runuser ifconfig**, or a KCC project with **target=ring3**
-and a **.uelf** output under **/home/users/<UID>**. The graphical IDE can
-create and run these projects; the file browser can open the resulting
-program in a terminal. The i386 pilot supports bounded console and FAT32
-I/O, 2D windows and events, PCM output, and a read-only network snapshot.
-Its compiler, `kcc-user`, has `float`, `double`, `long long`, a C runtime and
-the 3D renderer: the first-person shooter **Ceniza** is built and played this
-way, from `/home/examples/ceniza`.
+The default GRUB entries boot in **protected mode**. Migrated commands
+such as `ls`, `cat`, `top`, `ping` and `traceroute` run by name in
+**Ring 3**. Their programs use scoped handles rather than kernel pointers.
+Regular accounts can read shared examples and their own files, and write
+only inside their private home. The built-in root file readers can
+inspect the whole mounted FAT32 volume; that does not enable unrestricted
+writes or allow old binaries to run.
 
-The bundled older ELFs (including the standalone text IDE and Faro),
-external init scripts and PID 1 are not migrated. Choose a clearly
-labelled **LEGACY** boot entry to run trusted old tools. Ordinary
-shell commands, desktop entries, compilation projects and file
-extensions cannot switch the boot mode. Ring 0 compatibility is **not
-an isolation boundary**; never use it for untrusted binaries.
+The graphical IDE builds projects with `target=ring3` through
+`kcc-user`, producing a `.uelf` in the user's private home. Both
+**Faro de Bruma** and **Ceniza** can be compiled and played this way.
+**Music Player** also runs in Ring 3, with its own window and PCM stream.
 
-In protected mode, the bundled `echo`, `pwd`, read-only `ifconfig`,
-`ls` / `dir`, `cat`, `tree`, `mkdir`, `mv` and `rm` commands run in Ring 3.
-They can read the examples and the signed-in user's private directory;
-write operations are limited to that private area. `mv` never overwrites
-and `rm` does not delete directories. Invoking their old `.elf` files
-is still blocked.
-
-The protected shell also runs date and free in Ring 3, using read-only
-clock and memory snapshots. The desktop Clock entry uses the same date
-applet; it does not run the old ELF in protected mode.
+The text console also provides a trusted `ide` frontend that uses
+`kcc-user`. Old standalone Ring 0 binaries and legacy external init
+scripts still need an explicit **LEGACY** boot entry. Protected mode does
+not fall back to Ring 0 when a program fails. Legacy mode is only for
+trusted binaries and is not an isolation boundary.
 
 See [the Ring 3 design](kernel/docs/ring3.md),
 [the syscall ABI](kernel/docs/user_syscall_abi.md) and
-[the remaining application migrations](kernel/docs/ring3-app-migration.md).
-
+[the application migration notes](kernel/docs/ring3-app-migration.md).
 
 ## Table of contents
 
@@ -71,11 +67,19 @@ See [the Ring 3 design](kernel/docs/ring3.md),
 
 ## Screenshots
 
-| Login | Desktop and process monitor |
+Captured in QEMU with a fresh guest disk and the default protected boot.
+Click an image to open it at full size.
+
+| Terminal tabs | KCC project |
 |:---:|:---:|
-| <img src="docs/media/screenshot-login.png" width="420" alt="Login screen"> | <img src="docs/media/screenshot-desktop.png" width="420" alt="Process monitor"> |
-| **Hardware dashboard** | **File browser** |
-| <img src="docs/media/screenshot-hardware.png" width="420" alt="System hardware info"> | <img src="docs/media/screenshot-files.png" width="420" alt="File browser"> |
+| [<img src="docs/media/screenshot-terminal-tabs.png" width="420" alt="KOs desktop with two terminal tabs and a directory listing in the selected tab">](docs/media/screenshot-terminal-tabs.png) | [<img src="docs/media/screenshot-kcc-project.png" width="420" alt="Graphical KCC IDE with the Faro de Bruma project tree and C source">](docs/media/screenshot-kcc-project.png) |
+| **Music Player** | **Faro de Bruma** |
+| [<img src="docs/media/screenshot-music-player.png" width="420" alt="Music Player window playing the bundled Faro de Bruma Ogg track">](docs/media/screenshot-music-player.png) | [<img src="docs/media/screenshot-faro.png" width="420" alt="Faro de Bruma running in a KOs desktop window">](docs/media/screenshot-faro.png) |
+
+Also see the [login](docs/media/screenshot-login.png),
+[process monitor](docs/media/screenshot-desktop.png),
+[hardware dashboard](docs/media/screenshot-hardware.png) and
+[file browser](docs/media/screenshot-files.png).
 
 ## Features
 
@@ -93,7 +97,7 @@ See [the Ring 3 design](kernel/docs/ring3.md),
 - **Preemptive priority scheduler** with real context switches: the timer preempts, and `yield`, `sleep`, `block` and `exit` switch through a software interrupt.
 - Five priority levels with time slices, plus an idle thread per CPU that halts it.
 - Threads, mutexes, semaphores, condition variables, pipes and message queues.
-- ELF32 loader: programs in `/bin/*.elf` run from the shell or as spawned processes, on any CPU. Programs can start other programs (`system()`), create worker threads that also run on any CPU, and their memory is freed when they end or are ended.
+- ELF32 loaders: protected `.uelf` programs run in Ring 3 and release their resources on exit. The separate legacy loader handles trusted old `/bin/*.elf` programs.
 - Per-terminal key queues and a locked filesystem, so concurrent programs do not get in each other's way.
 
 ### Drivers
@@ -110,11 +114,11 @@ See [the Ring 3 design](kernel/docs/ring3.md),
 - Built-in apps: **IDE** for C programs and projects, **process monitor** (per-CPU meters, sortable thread list, end/stop/resume/priority), hardware dashboard (CPU, graphics with every display adapter and the GPU's 3D state, memory, storage, network, **audio**, PCI and controllers), file browser and clock.
 - **File browser** with long names, open/edit in the IDE, copy and paste, rename, new folder and delete with a confirmation dialog ([file browser](kernel/docs/desktop_apps.md#file-browser)).
 - Desktop widgets: CPU/memory load with history graphs (plus GPU use and VRAM when there is 3D), and network status (interface, link, DHCP/static, IP/prefix, gateway, MAC and DNS).
-- Graphical terminal with scrollback (PageUp/PageDown).
+- Graphical terminal with independent tabs, a translucent background, and a scrollbar that appears when the pointer approaches the right edge. Both shells have output scrollback.
 
 ### Graphics for programs
 - **2D API, `<kos/gfx.h>`** ([graphics API](kernel/docs/gfx_api.md)): ELF programs open their own windows (up to 4 each), present XRGB8888 frames and read keyboard, mouse, focus and close events. A stable C ABI: no framebuffer pointers, no compositor classes. Right-clicks reach the program, and `<kos/context_menu.h>` helps it draw its own menu. Try `gfxdemo`.
-- **3D renderer, `<kos/gfx3d.h>`** ([3D renderer](kernel/docs/gfx3d.md)): 16.16 fixed point (no FPU), model/view/projection matrices, clipping against the view volume, back-face culling, a depth buffer and perspective-correct UV textures. It draws into the program's own buffer and shows it through the 2D API. Try `cube3d`: about 98 fps at 320x240 in QEMU with 2 CPUs. It runs on the CPU, or on the GPU when QEMU gives KOs one with VirGL ([virtio-gpu driver](kernel/docs/virtio_gpu.md)): `auto`, `software` and `hardware` modes, and the reason for the choice ([backends](kernel/docs/gfx3d.md#backends)). When the virtio-gpu is also the display, a 3D frame goes to the screen without being copied back to memory. `gpuinfo` shows the device's state, and programs read it with `kos_gpu_info()` (`<kos/gpu.h>`). `gputri` shows one turning in a window, and `gpuscene` a scene with depth and textures next to the CPU renderer's. `tools/gpu_profile.py` measures `cube3d` on the CPU, on llvmpipe and on the host's GPU, and checks from the host which of them drew ([host GPU or host CPU](kernel/docs/virtio_gpu.md#host-gpu-or-host-cpu)). Booted natively, 3D stays on the CPU ([native GPU](kernel/docs/gpu_native.md)).
+- **3D renderer, `<kos/gfx3d.h>`** ([3D renderer](kernel/docs/gfx3d.md)): 16.16 fixed point (no FPU), model/view/projection matrices, clipping against the view volume, back-face culling, a depth buffer and perspective-correct UV textures. It draws into the program's own buffer and shows it through the 2D API. Try `cube3d` to see which renderer is active and measure its frame rate on your host. It runs on the CPU, or on the GPU when QEMU gives KOs one with VirGL ([virtio-gpu driver](kernel/docs/virtio_gpu.md)): `auto`, `software` and `hardware` modes, and the reason for the choice ([backends](kernel/docs/gfx3d.md#backends)). When the virtio-gpu is also the display, a 3D frame goes to the screen without being copied back to memory. `gpuinfo` shows the device's state, and programs read it with `kos_gpu_info()` (`<kos/gpu.h>`). `gputri` shows one turning in a window, and `gpuscene` a scene with depth and textures next to the CPU renderer's. `tools/gpu_profile.py` measures `cube3d` on the CPU, on llvmpipe and on the host's GPU, and checks from the host which of them drew ([host GPU or host CPU](kernel/docs/virtio_gpu.md#host-gpu-or-host-cpu)). Booted natively, 3D stays on the CPU ([native GPU](kernel/docs/gpu_native.md)).
 - Both work from programs built with gcc and from programs compiled inside KOs with `kcc`; `/home/examples` has `ventana.c` (2D) and `cubo.c` (3D) to run from the IDE.
 
 ### Sound
@@ -128,8 +132,8 @@ See [the Ring 3 design](kernel/docs/ring3.md),
 ### Shell and userland
 - Shell with the same prompt and commands in text and graphics mode; system commands run in their own threads. Paths with spaces and accents work in quotes (`cd "/home/mi proyecto"`).
 - Userland programs: `ls`, `cat`, `echo`, `pwd`, `cd`, `mkdir`, `mv`, `rm`, `tree`, `free`, `date`, `top` (htop-like, per-CPU), `lscpu`, `lshw`, `ifconfig`, `ping`, `traceroute`, `ss`, `smpbench`, `fputest`, `gfxdemo`, `cube3d`, `gpuinfo`, `gputri`, `gpuscene`, `playwav`, `playogg`, `player`, `audiodemo`, `reboot`, `shutdown` and more.
-- **`kcc`**, a C compiler that runs inside KOs and writes ELF programs (as `kcc-user`, isolated in Ring 3, with floating point, `long long` and the 3D renderer), and **`ide`**, a text-mode editor that compiles and runs them, single files or `.kcc` projects.
-- Kernel services: user accounts and login, journal, network manager (IPv4, ARP, ICMP, UDP, DNS), init daemon with `services.cfg`.
+- **`kcc-user`** is an isolated C compiler with floating point, `long long` and the bundled 3D renderer. The graphical and text IDEs support protected C projects. The original `kcc` and standalone `ide.elf` remain legacy tools.
+- Kernel services: user accounts and login, journal, network manager (IPv4, ARP, ICMP, UDP, DNS), and init daemon. The latest CPU telemetry and optional background quotas are documented in [CPU telemetry](kernel/docs/cpu_telemetry.md) and [the adaptive CPU service](kernel/docs/cpu_adaptive.md).
 
 ## Quick start with Docker
 
@@ -269,7 +273,7 @@ QEMU gets 4 CPUs by default; change it with `cmake -S . -B build -DKOS_CPUS=8` (
 
 Audio is off by default. `-DKOS_AUDIO=pa` (or `pipewire`, `alsa`, `sdl`) adds an Intel HD Audio card played through that host backend; `-DKOS_AUDIO=wav` writes its output to `build/kos-audio.wav` instead. See [Sound](#sound-1) for what to play, and [`kernel/docs/audio_hda.md`](kernel/docs/audio_hda.md).
 
-The GRUB menu offers three entries: **graphic mode** (default), **graphic mode (debug)** and **text mode**.
+The default **graphic mode**, **graphic mode (debug)** and **text mode** entries boot protected. Separate **LEGACY** entries are for trusted old programs.
 
 ## Using KOs
 
@@ -322,24 +326,40 @@ root@kos:/# ps            # scheduler view: running, ready and sleeping tasks
 root@kos:/# threads       # every thread with its state and priority
 ```
 
-Any command that is not built in runs `/bin/<command>.elf` from the data disk. To add your own program, drop a C file in `kernel/application/`, register it in `kernel/cmake/CMakeLists.txt` and rebuild the `diskimg` target. For an existing working disk, copy the new executable offline; rebuilding only updates the template.
+In protected mode, run migrated commands by name and your own isolated programs with `run-kcc-user`. An unrecognized command does not fall back to an old `/bin/*.elf`. Legacy app packaging and development are documented in the [KCC guide](kernel/docs/kcc.md).
+
+### Network diagnostics
+
+Try `ifconfig`, `mac status`, `ping -c 2 10.0.2.2`, or
+`traceroute -m 4 10.0.2.2` inside a networked QEMU guest. Traceroute
+also accepts DNS names and opens **Route map** on the graphical desktop.
+The map shows measured hops and RTT, not geographic locations. TCP/UDP
+socket enumeration is not available in the protected `ss` command.
+See [networking](kernel/docs/networking.md) for supported devices and modes.
 
 ### Writing C programs inside KOs
 
-In the protected text console, open `ide` and use **F4** to create a project
-inside your own home, **F5** to build it and **F9** to run its `.uelf`.
-The examples below using plain `kcc` and `.elf` apply to LEGACY mode.
+In protected mode, start with the bundled hello example. Here, `0` is the
+UID of the demo root account; use your own UID for the output directory.
 
 ```text
-root@kos:/# cd home
-root@kos:/home# kcc hola.c          # writes hola.elf next to the source
-root@kos:/home# ./hola
-root@kos:/home# ide hola.c          # editor: F5 compiles, F9 runs
+cd /home/examples
+kcc-user -o /home/users/0/hola.uelf ./hola.c
+run-kcc-user /home/users/0/hola.uelf
 ```
 
-The desktop **IDE** (launcher, or open a `.c` file from the file browser) does the same in a window: **Compile** (F5) shows the errors and jumps to the first one, **Run** (F9) runs the program in a terminal. Examples live in `/home/examples`. `/bin` is reserved for system programs.
+Open the graphical **IDE** from the launcher and choose **New** to create
+a project with `project.kcc` and `main.c` in your private home. Existing
+`.kcc` projects show their file tree alongside the editor.
+**F5** compiles, **F8** jumps to a diagnostic, and **F9** builds and runs
+the program. To try a complete example, open `/home/examples/faro.kcc`
+and press **F9**.
 
-Bigger programs are **projects**: a `project.kcc` manifest names the entry file, the output, the run folder and arguments, and the source folders and assets. Open one from the file browser or with `ide project.kcc`; the desktop IDE shows its tree beside the editor, F5 builds the entry, F9 runs the result, and a click on an error opens the file it is in. **New** in the IDE (F4 in the text `ide`) starts a wizard that creates a project folder with `project.kcc` and `main.c`. See [kcc and the IDE](kernel/docs/kcc.md).
+In the protected text console, open `ide` and use **F4** to create a
+project in your private home. **F5**, **F8** and **F9** perform the same
+build, diagnostic and run actions. The text frontend is a trusted part
+of KOs; the compiler and the resulting `.uelf` run in Ring 3.
+See [KCC and the IDE](kernel/docs/kcc.md).
 
 ### Graphical programs
 
