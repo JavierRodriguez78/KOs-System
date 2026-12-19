@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """The adaptive CPU service in QEMU (#82, kernel/docs/cpu_adaptive.md).
 
-First boot, with the default configuration and the mouse moving all along:
-the service is off. Under a background load it measures the input latency
+First boot, with service.cpuadapt=off in /etc/services.cfg and the mouse
+moving all along: the service is off. Under a background load it measures the input latency
 without the service, starts it, and measures again. It checks the records
 against the telemetry samples they came from, the model's proposals against
 the Python reference, a missing and an invalid model, that the trace is
 bounded, that stopping and starting work, and that the background quota
-was never touched. Second boot, with service.cpuadapt=on in
-/etc/services.cfg: the service is running before anybody logs in.
+was never touched. Second boot, with the default configuration: the service
+is running before anybody logs in, with the test model.
 
 usage: cpu_adaptive_test.py ISO SEED [--cpus N] [--json FILE]
 """
@@ -88,7 +88,7 @@ def run(iso, seed, work, cpus):
     with Desktop(iso, seed, work, cpus) as d:
         s = Session(d)
         d.start_mouse()
-        out["default"] = s.status()
+        out["disabled"] = s.status()
         d.command(f"cpuload {cpus} 400", r"cpuload: \d+ background .*")
         time.sleep(9)                    # whole windows under load, with no typing in them
         out["load_off"] = s.samples(8)
@@ -124,19 +124,25 @@ def run(iso, seed, work, cpus):
     return out
 
 
-def run_configured(iso, seed, work, cpus):
-    """A boot with the service enabled in /etc/services.cfg"""
-    disk, cfg = work / "enabled.img", work / "services.cfg"
+def disabled_seed(seed, work):
+    """A copy of the disk with the service off in /etc/services.cfg"""
+    disk, cfg = work / "disabled.img", work / "services.cfg"
     shutil.copyfile(seed, disk)
     subprocess.run(["mcopy", "-n", "-o", "-i", disk, "::/etc/SERVICES.CFG", cfg], check=True)
     text = cfg.read_text()
-    if "service.cpuadapt=off" not in text:
-        raise RuntimeError("the seed's SERVICES.CFG has no service.cpuadapt=off")
-    cfg.write_text(text.replace("service.cpuadapt=off", "service.cpuadapt=on"))
+    if "service.cpuadapt=on" not in text:
+        raise RuntimeError("the seed's SERVICES.CFG has no service.cpuadapt=on")
+    cfg.write_text(text.replace("service.cpuadapt=on", "service.cpuadapt=off"))
     subprocess.run(["mcopy", "-o", "-i", disk, cfg, "::/etc/SERVICES.CFG"], check=True)
-    with Desktop(iso, disk, work, cpus) as d:
+    return disk
+
+
+def run_default(iso, seed, work, cpus):
+    """A boot with the configuration KOs comes with"""
+    with Desktop(iso, seed, work, cpus) as d:
         s = Session(d)
         out = {"status": s.status(), "log": d.log()}
+        out["records"] = s.records(3)
         s.status("off")
         out["stopped"] = s.until(lambda f: f["running"] == "0", "stopped")
     return out
@@ -153,10 +159,10 @@ def check(r, boot, cpus):
         if not cond:
             problems.append(text)
 
-    expect(r["default"]["on"] == "0" and r["default"]["running"] == "0" and r["default"]["steps"] == "0",
-           f"not off by default: {r['default']}")
+    expect(r["disabled"]["on"] == "0" and r["disabled"]["running"] == "0" and r["disabled"]["steps"] == "0",
+           f"service.cpuadapt=off: {r['disabled']}")
     expect("CPU adaptive service: observing" not in r["boot_log"].split("BOOT STAGE: Complete")[0],
-           "started at boot without being configured")
+           "started at boot though configured off")
     expect(r["on"]["result"] == "on" and r["on"]["mode"] == "observe", f"on: {r['on']}")
 
     # Each record against the cpustat sample it was made from
@@ -215,8 +221,10 @@ def check(r, boot, cpus):
     expect(on <= off * 1.5 + 10000, f"input p95 {off} us without the service, {on} us with it")
 
     s, before_login = boot["status"], boot["log"].split("BOOT STAGE: Complete")[0]
-    expect(s["on"] == "1" and s["running"] == "1" and int(s["steps"]) >= 5, f"service.cpuadapt=on: {s}")
-    expect("CPU adaptive service: observing" in before_login, "service.cpuadapt=on: not started at boot")
+    expect(s["on"] == "1" and s["running"] == "1" and int(s["steps"]) >= 5, f"not on by default: {s}")
+    expect(s["model"] == "ok" and any(x["model"] != "-" for x in boot["records"]),
+           f"no model at boot: {s}, {boot['records']}")
+    expect("CPU adaptive service: observing" in before_login, "not started at boot by default")
 
     print(f"input p95 under load (ms): {off / 1000:.1f} without the service, {on / 1000:.1f} with it")
     print(f"cost per step (us): mean {final['mean_cost_us']}, max {final['max_cost_us']}; steps {final['steps']}, "
@@ -235,10 +243,10 @@ def main():
     args = p.parse_args()
     iso, seed = args.iso.resolve(), args.seed.resolve()
     with tempfile.TemporaryDirectory(prefix="kos-adaptive-") as a, tempfile.TemporaryDirectory(prefix="kos-adaptive-") as b:
-        r = run(iso, seed, Path(a), args.cpus)
-        boot = run_configured(iso, seed, Path(b), args.cpus)
+        r = run(iso, disabled_seed(seed, Path(a)), Path(a), args.cpus)
+        boot = run_default(iso, seed, Path(b), args.cpus)
     if args.json:
-        args.json.write_text(json.dumps({"run": r, "configured": boot}, indent=2))
+        args.json.write_text(json.dumps({"run": r, "default": boot}, indent=2))
     problems = check(r, boot, args.cpus)
     for line in problems:
         print("FAIL:", line)

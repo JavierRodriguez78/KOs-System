@@ -10,11 +10,13 @@ what two choosers would do with the background CPU quota
 does not even include the header of the quota's control. Acting on them is
 for #83, as an opt-in, once the model has been compared with the rule.
 
-## Turning it on
+## Turning it on and off
 
-It is off by default.
+It starts with KOs, with the test weights loaded until there are trained ones
+(#81). It still only observes.
 
-- At boot: `service.cpuadapt=on` in `/etc/services.cfg`.
+- Not at boot: `service.cpuadapt=off` in `/etc/services.cfg`. Started by hand
+  after that, it has no model until `cpuadapt model test`.
 - In a desktop terminal: `cpuadapt on` and `cpuadapt off`.
 
 | Command | |
@@ -127,10 +129,9 @@ last real inference (`cpumodel::Explain`):
 | `WORKING` | an inference in the last 2.5 s |
 | `WAITING` | on and with a model, but without a usable sample |
 | `NO MODEL` | the service is on and only the rule proposes |
-| `STOPPED` | the service is off (the default) |
+| `STOPPED` | the service is off |
 
-`TEST` says the weights are not trained. To see it work: `cpuadapt on` and
-then `cpuadapt model test`.
+`TEST` says the weights are not trained.
 
 Each step draws only the tile, at most ten times a second, and none while a
 window covers any part of it; it is then up to date once a second. In QEMU
@@ -147,7 +148,8 @@ not have the tile.
 - **QEMU** ([`tools/cpu_adaptive_test.py`](../../tools/cpu_adaptive_test.py),
   `cmake --build build --target cpu-adaptive-test`). It checks, under a
   background load with the mouse moving:
-  - off by default, and started at boot with `service.cpuadapt=on`;
+  - started at boot with a model by default, and off with
+    `service.cpuadapt=off`;
   - every record's signals against the `cpustat` sample it came from;
   - the test model's proposals against the Python reference;
   - no proposal from a missing or invalid model;

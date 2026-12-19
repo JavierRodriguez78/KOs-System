@@ -1,7 +1,7 @@
 // The adaptive CPU service (#82, kernel/docs/cpu_adaptive.md): a kernel
-// thread that runs the adaptive engine once per telemetry sample. Off unless
-// /etc/services.cfg says service.cpuadapt=on, or `cpuadapt on`. It observes:
-// it has no way to change the quota.
+// thread that runs the adaptive engine once per telemetry sample. It starts at
+// boot unless /etc/services.cfg says service.cpuadapt=off. It observes: it has
+// no way to change the quota.
 #ifndef KOS_PROCESS_CPU_ADAPTIVE_SERVICE_HPP
 #define KOS_PROCESS_CPU_ADAPTIVE_SERVICE_HPP
 
@@ -15,13 +15,14 @@ namespace kos { namespace process { namespace adaptive {
 class AdaptiveService : public kos::services::IService {
 public:
     const char* Name() const override { return "CPUADAPT"; }
-    bool DefaultEnabled() const override { return false; }
+    bool DefaultEnabled() const override { return true; }
     uint32_t TickIntervalMs() const override { return 0; }
     bool Start() override;                 // before multitasking: only noted
     void Stop() override;
 };
 
-// After multitasking and telemetry start: the thread, if it was configured
+// After multitasking and telemetry start: the thread, unless it is configured
+// off, with the test weights until there are trained ones (#81)
 void StartConfigured();
 
 bool Start();      // true if it is running, or already was
