@@ -402,6 +402,15 @@ void Terminal::Clear() {
     if (t) clear_term(*t);
 }
 
+bool Terminal::ClearBound() {
+    IrqOff g;
+    auto* t = get(ThreadTerminal(current_tid()));
+    if (!t || !t->windowId) return false;
+    clear_term(*t);
+    ++g_version;
+    return true;
+}
+
 void Terminal::SetColor(uint8_t fg, uint8_t bg) {
     IrqOff g;
     Term* t = get(Current());

@@ -375,6 +375,7 @@ void ThreadedShell::RunCommandLine() {
         TTY::Write("System Commands:\n");
         TTY::Write("  help           - Show this help (threaded)\n");
         TTY::Write("  PgUp / PgDn    - Review earlier output at the shell prompt\n");
+        TTY::Write("  clear / cls    - Clear this terminal and its scrollback\n");
         TTY::Write("  ps             - Show scheduler statistics (threaded)\n");
         TTY::Write("  threads        - Show all threads (threaded)\n");
         TTY::Write("  yield          - Yield CPU to other threads\n");

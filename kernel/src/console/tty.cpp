@@ -93,6 +93,17 @@ static void preterm_try_flush() {
         #endif
     }
 
+    void TTY::ClearShell() {
+        if (capturing()) return;
+#ifndef KOS_BUILD_APPS
+        if (kos::gfx::Terminal::ClearBound()) return;
+        // An unbound or closed graphical shell must not fall through to
+        // whichever window happens to have focus.
+        if (kos::gfx::IsAvailable() && kos::gfx::Terminal::IsActive()) return;
+#endif
+        vga.Clear();
+    }
+
     void TTY::ScrollText(bool older) { vga.ScrollBack(older); }
     void TTY::FollowTextOutput() { vga.FollowOutput(); }
 

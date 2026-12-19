@@ -64,11 +64,18 @@ namespace kos{
             (void)kos::net::MacCommand(action);
         }
 
+        static void cmd_clear() {
+            if (kos::sys::table()->get_argc() != 1) {
+                TTY::Write("Usage: clear\n");
+                return;
+            }
+            TTY::ClearShell();
+        }
+
         // Weak declarations for optional app_* commands.
         extern "C" void app_ls() __attribute__((weak));
         extern "C" void app_mkdir() __attribute__((weak));
         extern "C" void app_pwd() __attribute__((weak));
-        extern "C" void app_clear() __attribute__((weak));
         extern "C" void app_cat() __attribute__((weak));
         extern "C" void app_ifconfig() __attribute__((weak));
         extern "C" void app_tree() __attribute__((weak));
@@ -78,6 +85,8 @@ namespace kos{
             // Register built-in demo commands
             Register((const int8_t*)"hello", &cmd_hello);
             Register((const int8_t*)"mac", &cmd_mac);
+            Register((const int8_t*)"clear", &cmd_clear);
+            Register((const int8_t*)"cls", &cmd_clear);
             // Protected-mode echo, pwd and ifconfig are dispatched as Ring 3 applets.
 
             // Register embedded application commands if linked into kernel
@@ -87,7 +96,6 @@ namespace kos{
             }
             if (kos::kernel::LegacyExecutionEnabled() && app_mkdir) Register((const int8_t*)"mkdir",  app_mkdir);
             if (kos::kernel::LegacyExecutionEnabled() && app_pwd) Register((const int8_t*)"pwd",    app_pwd);
-            if (app_clear)   Register((const int8_t*)"clear",  app_clear);
             if (kos::kernel::LegacyExecutionEnabled() && app_cat) Register((const int8_t*)"cat",    app_cat);
             if (kos::kernel::LegacyExecutionEnabled() && app_ifconfig) Register((const int8_t*)"ifconfig", app_ifconfig);
             if (kos::kernel::LegacyExecutionEnabled() && app_tree) Register((const int8_t*)"tree",   app_tree);

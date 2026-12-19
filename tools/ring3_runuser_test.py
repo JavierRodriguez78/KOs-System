@@ -18,7 +18,7 @@ from context_menu_test import wait
 from ring3_trace_fixture import trace_fixture
 
 
-def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, fresh_home=False, mutate=False, system=False, monitor=False, memory=False, fpu=False, smpbench=False, hardware=False, ping=False, trace=False, examples=False, legacy_trace=False, sshd_catalog=None):
+def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, fresh_home=False, mutate=False, system=False, monitor=False, memory=False, fpu=False, smpbench=False, hardware=False, ping=False, trace=False, examples=False, legacy_trace=False, sshd_catalog=None, clear_shell=False):
     with ExitStack() as cleanup:
         directory = cleanup.enter_context(tempfile.TemporaryDirectory(prefix="kos-runuser-"))
         work = Path(directory)
@@ -298,6 +298,27 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
                             visible("top: stopped")
                             command("top.elf")
                             visible("Ring 0 programs are disabled")
+                        if clear_shell:
+                            command("echo beforeclear")
+                            visible("beforeclear")
+                            command("clear unexpected")
+                            visible("Usage: clear")
+                            assert "beforeclear" in screen()
+                            for alias in ("clear", "cls"):
+                                command(alias)
+                                wait(lambda: screen().startswith("root@kos:") and
+                                     "beforeclear" not in screen() and "Usage: clear" not in screen(),
+                                     f"{alias} clears the screen and redraws the prompt at the top")
+                                key("pgup")
+                                assert "beforeclear" not in screen(), "old scrollback remains after clearing"
+                                command("echo beforeclear")
+                                visible("beforeclear")
+                            command("clear.elf")
+                            visible("Ring 0 programs are disabled")
+                            q("quit")
+                            vm.wait(timeout=8)
+                            print(f"Protected clear ({cpus} vCPU): PASS (clear/cls built-ins; legacy ELF still blocked)")
+                            return
                         if legacy_trace:
                             assert "Execution mode: LEGACY" in serial.read_text(errors="replace")
                             command("traceroute -m 1 127.0.0.1")
@@ -730,9 +751,9 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
 
 
 if __name__ == "__main__":
-    if len(sys.argv) not in (3, 4, 5) or (len(sys.argv) == 4 and sys.argv[3] not in ("--io", "--net", "--fresh-home", "--mutate", "--system", "--monitor", "--memtest", "--fputest", "--smpbench", "--hardware", "--ping", "--traceroute", "--examples")) or (
+    if len(sys.argv) not in (3, 4, 5) or (len(sys.argv) == 4 and sys.argv[3] not in ("--io", "--net", "--fresh-home", "--mutate", "--system", "--monitor", "--memtest", "--fputest", "--smpbench", "--hardware", "--ping", "--traceroute", "--examples", "--clear-shell")) or (
             len(sys.argv) == 5 and sys.argv[3] not in ("--policy", "--sshd-catalog")):
-        raise SystemExit("usage: ring3_runuser_test.py <iso> <seed> [--io|--net|--fresh-home|--mutate|--system|--monitor|--memtest|--fputest|--smpbench|--hardware|--ping|--traceroute|--examples|--policy <elf>|--sshd-catalog <kernel-elf>]")
+        raise SystemExit("usage: ring3_runuser_test.py <iso> <seed> [--io|--net|--fresh-home|--mutate|--system|--monitor|--memtest|--fputest|--smpbench|--hardware|--ping|--traceroute|--examples|--clear-shell|--policy <elf>|--sshd-catalog <kernel-elf>]")
     iso, seed = [Path(p).resolve(strict=True) for p in sys.argv[1:3]]
     mode = sys.argv[3] if len(sys.argv) > 3 else ""
     elf = Path(sys.argv[4]).resolve(strict=True) if mode == "--policy" else None
@@ -749,7 +770,7 @@ if __name__ == "__main__":
         run(iso, seed, cpu, io=mode == "--io", net=mode == "--net", adapter=mode in ("--net", "--hardware", "--ping", "--traceroute", "--sshd-catalog"), isolated_elf=elf,
             fresh_home=mode == "--fresh-home", mutate=mode in ("--io", "--mutate"),
             system=mode in ("--system", "--policy"), monitor=mode == "--monitor", memory=mode == "--memtest", fpu=mode == "--fputest", smpbench=mode == "--smpbench",
-            hardware=mode == "--hardware", ping=mode == "--ping", trace=mode == "--traceroute", examples=mode == "--examples", sshd_catalog=sshd_catalog)
+            hardware=mode == "--hardware", ping=mode == "--ping", trace=mode == "--traceroute", examples=mode == "--examples", sshd_catalog=sshd_catalog, clear_shell=mode == "--clear-shell")
     if mode == "--net" and 1 in cpus:
         run(iso, seed, 1, net=True, adapter=False)
     if mode == "--ping" and 1 in cpus:
