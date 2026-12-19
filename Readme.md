@@ -132,6 +132,7 @@ Also see the [login](docs/media/screenshot-login.png),
 ### Shell and userland
 - Shell with the same prompt and commands in text and graphics mode; system commands run in their own threads. Paths with spaces and accents work in quotes (`cd "/home/mi proyecto"`).
 - Userland programs: `ls`, `cat`, `echo`, `pwd`, `cd`, `mkdir`, `mv`, `rm`, `tree`, `free`, `date`, `top` (htop-like, per-CPU), `lscpu`, `lshw`, `ifconfig`, `ping`, `traceroute`, `ss`, `smpbench`, `fputest`, `gfxdemo`, `cube3d`, `gpuinfo`, `gputri`, `gpuscene`, `playwav`, `playogg`, `player`, `audiodemo`, `reboot`, `shutdown` and more.
+- The former `sshd` simulator is not shipped with new images. In protected mode, `sshd` reports that KOs does not implement an SSH server and opens no port. An old `/bin/sshd.elf` remains blocked.
 - **`kcc-user`** is an isolated C compiler with floating point, `long long` and the bundled 3D renderer. The graphical and text IDEs support protected C projects. The original `kcc` and standalone `ide.elf` remain legacy tools.
 - Kernel services: user accounts and login, journal, network manager (IPv4, ARP, ICMP, UDP, DNS), and init daemon. The latest CPU telemetry and optional background quotas are documented in [CPU telemetry](kernel/docs/cpu_telemetry.md) and [the adaptive CPU service](kernel/docs/cpu_adaptive.md).
 
