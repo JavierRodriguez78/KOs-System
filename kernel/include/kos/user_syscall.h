@@ -84,6 +84,7 @@
 #define KOS_SC_G3D_PRESENT     43
 #define KOS_SC_FILE_READ_AT    44
 #define KOS_SC_AUDIO_DRAIN     45
+#define KOS_SC_TOP_PANEL       46
 #define KOS_SC_READ_AT_BYTES   4096
 #define KOS_SC_READ_AT_SIZE    16
 

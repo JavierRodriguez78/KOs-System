@@ -15,6 +15,8 @@
 #include <lib/user_media.hpp>
 #include <lib/user_gfx3d.hpp>
 #include <process/scheduler.hpp>
+#include <graphics/terminal.hpp>
+#include <drivers/vga/vga.hpp>
 
 namespace kos::arch::x86::hardware::interrupts {
 namespace {
@@ -33,6 +35,34 @@ namespace {
             case process::UserConsoleResult::Again: return KOS_SC_E_AGAIN;
             default: return KOS_SC_E_HANDLE;
         }
+    }
+
+    int32_t TopPanel(process::Scheduler& scheduler, uint32_t user, uint32_t bytes, uint32_t mode) {
+        int32_t terminal;
+        uint32_t window, owner;
+        if (!scheduler.GetTopPanelTarget(terminal, window, owner)) return KOS_SC_E_ACCESS;
+        if (mode == KOS_TOP_QUERY) {
+            if (bytes != sizeof(kos_top_panel_info_t)) return KOS_SC_E_ARGUMENT;
+            kos_top_panel_info_t info{};
+            info.cols = KOS_TOP_COLS;
+            info.rows = KOS_TOP_ROWS;
+            if (terminal >= 0 && !gfx::Terminal::TopPanelSize(terminal, window, info.cols, info.rows))
+                return KOS_SC_E_HANDLE;
+            info.online_cpus = smp::OnlineCount();
+            for (uint32_t i = 0; i < info.online_cpus && i < KOS_TOP_CPUS; ++i) {
+                info.cpu[i].busy = smp::g_cpus[i].busy_ticks;
+                info.cpu[i].idle = smp::g_cpus[i].idle_ticks;
+            }
+            return uaccess::CopyToUser(user, &info, sizeof(info), bytes) == uaccess::Result::Ok
+                ? KOS_SC_OK : KOS_SC_E_ADDRESS;
+        }
+        uint16_t cells[KOS_TOP_COLS * KOS_TOP_ROWS];
+        if (mode != KOS_TOP_PRESENT || bytes != sizeof(cells)) return KOS_SC_E_ARGUMENT;
+        if (uaccess::CopyFromUser(cells, sizeof(cells), user, bytes) != uaccess::Result::Ok)
+            return KOS_SC_E_ADDRESS;
+        bool shown = terminal >= 0 ? gfx::Terminal::ShowTopPanel(terminal, window, owner, cells)
+                                  : drivers::vga::VGA::ShowTopPanel(owner, cells);
+        return shown ? KOS_SC_OK : KOS_SC_E_HANDLE;
     }
 
     int32_t DescribeAbi(uint32_t user_buffer, uint32_t bytes, uint32_t reserved) {
@@ -236,6 +266,9 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
                          uaccess::Result::Ok ? KOS_SC_OK : KOS_SC_E_ADDRESS;
                 break;
             }
+            case KOS_SC_TOP_PANEL:
+                result = TopPanel(*scheduler, frame.ebx, frame.ecx, frame.edx);
+                break;
             case KOS_SC_PROCESS_LIST: {
                 if (frame.ecx != sizeof(kos_user_monitor_info_t) || frame.edx) {
                     result = KOS_SC_E_ARGUMENT;

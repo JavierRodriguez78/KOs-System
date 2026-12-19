@@ -2,6 +2,7 @@
 #include <arch/x86/memory/tss.hpp>
 #include <common/panic.hpp>
 #include <process/scheduler.hpp>
+#include <lib/libc/keys.h>
 #include <audio/audio_kernel.hpp>
 #include <ui/app_gfx.hpp>
 #include <drivers/gpu/gfx3d_device.hpp>
@@ -770,7 +771,10 @@ bool Scheduler::RouteUserKey(int32_t terminal, uint32_t window, uint8_t key) {
             break;
         }
         if (key == '\r') key = '\n';
-        if ((key == '\n' || key == '\b' || key == '\t' || (key >= 32 && key <= 126)) &&
+        const bool panel_key = item.context.grant_top_panel &&
+            (key == KOS_KEY_ESC || (key >= uint8_t(KOS_KEY_F1) && key <= uint8_t(KOS_KEY_F10)) ||
+             (key >= uint8_t(KOS_KEY_PAGEUP) && key <= uint8_t(KOS_KEY_END)));
+        if ((panel_key || key == '\n' || key == '\b' || key == '\t' || (key >= 32 && key <= 126)) &&
             item.input_size < sizeof(item.input)) {
             item.input[(item.input_head + item.input_size) % sizeof(item.input)] = key;
             ++item.input_size;
@@ -905,6 +909,27 @@ bool Scheduler::GetCurrentUserProcessInfo(kos_user_process_info_t& info) {
     }
     Unlock(flags);
     return found;
+}
+
+bool Scheduler::GetTopPanelTarget(int32_t& terminal, uint32_t& window, uint32_t& parent_id) {
+    const auto flags = Lock();
+    const auto* actor = GetCurrentTask();
+    bool allowed = false;
+    if (actor && user_context(actor)) {
+        for (const auto& item : user_completions) {
+            if (item.child != actor->task_id || !item.context.grant_top_panel ||
+                !item.context.grant_stdin || item.cancelled || item.faulted || item.reaped) continue;
+            const auto* parent = FindTask(item.parent);
+            if (!parent || parent->state == TASK_TERMINATED) break;
+            terminal = item.context.terminal;
+            window = item.context.terminal_window;
+            parent_id = item.parent;
+            allowed = true;
+            break;
+        }
+    }
+    Unlock(flags);
+    return allowed;
 }
 
 bool Scheduler::GetOwnedProcessSnapshot(kos_user_monitor_info_t& info) {
