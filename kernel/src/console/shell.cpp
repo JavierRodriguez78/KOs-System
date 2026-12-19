@@ -297,14 +297,6 @@ void Shell::ExecuteCommand(const int8_t* command) {
         return;
     }
 
-    // Built-in alias: cls -> clear application
-    if (String::strcmp(prog, (const int8_t*)"cls", 3) == 0 && (prog[3] == 0)) {
-        // Rewrite prog to "clear" and fall through to app execution
-        prog = (const int8_t*)"clear";
-    }
-
-
-
     // Built-in: show logo (text mode)
     if (String::strcmp(prog, (const int8_t*)"logo", 4) == 0 &&
         (prog[4] == 0)) {

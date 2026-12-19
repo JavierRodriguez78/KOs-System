@@ -8,6 +8,7 @@ void Pilot::Hold() {
     hold_ = next_hold_;
     next_hold_ = next_hold_ * 2 > kMaxHoldWindows ? kMaxHoldWindows : next_hold_ * 2;
     steady_ = 0;
+    proven_ = false;
 }
 
 // The normal policy at once, and everything measured forgotten
@@ -15,6 +16,7 @@ PilotAction Pilot::ToNormal(PilotWhy why) {
     why_ = why;
     if (expected_ < quota::kNormal) { ++totals_.reverted; Hold(); }
     expected_ = anchor_quota_ = quota::kNormal;
+    floor_ = quota::kMin;
     now_ = Measure{};
     trial_ = trial_measures_ = stalled_ = flips_ = lost_ = 0;
     skip_ = 1;
@@ -104,7 +106,7 @@ PilotAction Pilot::Step(const Record& r, const Proposal& p) {
     now_.frame += drawing ? r.frame_us : 0;
     now_.units += r.background_units;
     now_.ready += r.ready_tasks;
-    if (reduced && trial_ == 0 && ++steady_ >= kSteadyWindows) next_hold_ = kHoldWindows;
+    if (reduced && proven_ && trial_ == 0 && ++steady_ >= kSteadyWindows) next_hold_ = kHoldWindows;
     if (now_.n < kMeasureWindows) { why_ = PilotWhy::Measuring; return Keep(); }
 
     const Measure m = now_;
@@ -115,7 +117,15 @@ PilotAction Pilot::Step(const Record& r, const Proposal& p) {
         reanchor_ = true;
     }
     if (!reduced) normal_units_ = m.units;
-    else if (m.units * 100 < normal_units_ * kMinProgressPercent) return ToNormal(PilotWhy::NoProgress);
+    else if (m.units * 100 < normal_units_ * kMinProgressPercent) {
+        // One step back up, and not below that again with this load
+        floor_ = expected_ + 50;
+        why_ = PilotWhy::NoProgress;
+        PilotAction a;
+        a.kind = PilotAction::Change;
+        a.delta_pp = 5;
+        return a;
+    }
 
     if (reanchor_ || !reduced) {
         anchor_ = m;
@@ -125,6 +135,7 @@ PilotAction Pilot::Step(const Record& r, const Proposal& p) {
     } else if (trial_) {
         if (m.frame * 100 <= anchor_.frame * (100 - kMinGainPercent)) {
             ++totals_.confirmed;
+            proven_ = true;
             why_ = PilotWhy::Confirmed;
             anchor_ = m;
             anchor_quota_ = expected_;
@@ -135,12 +146,12 @@ PilotAction Pilot::Step(const Record& r, const Proposal& p) {
     }
 
     const int32_t delta = wish_;
-    const bool down = delta < 0 && drawing && expected_ > quota::kMin;
+    const bool down = delta < 0 && drawing && expected_ > floor_;
     if (down && hold_) { why_ = PilotWhy::Waiting; return Keep(); }
     if (!down && !(delta > 0 && reduced)) return Keep();
     PilotAction a;
     a.kind = PilotAction::Change;
-    a.delta_pp = delta;
+    a.delta_pp = down && expected_ < floor_ + 100 ? -5 : delta;
     return a;
 }
 
@@ -163,10 +174,13 @@ void Pilot::Done(const PilotAction& a, bool accepted, uint32_t quota) {
     if (returning_) return;
     // Raised by choice: what it gives up is not measured, and it does not
     // come back down at once
-    why_ = PilotWhy::Raised;
-    trial_ = trial_measures_ = steady_ = 0;
-    reanchor_ = true;
+    if (why_ != PilotWhy::NoProgress) why_ = PilotWhy::Raised;
+    steady_ = 0;
     if (hold_ < kHoldWindows) hold_ = kHoldWindows;
+    // In the middle of a trial its gain still has to show
+    if (trial_ && expected_ < anchor_quota_) return;
+    trial_ = trial_measures_ = 0;
+    reanchor_ = true;
 }
 
 const char* Name(PilotWhy v) {

@@ -12,6 +12,7 @@ using namespace kos::process;
 using namespace kos::console;
 
 // PIT implementation
+uint32_t PIT::ticks = 0;
 uint32_t PIT::current_frequency = 18; // Default PIT frequency ~18.2 Hz
 
 void PIT::SetFrequency(uint32_t frequency) {
@@ -81,7 +82,7 @@ uint32_t WakeIpiHandler::HandleInterrupt(uint32_t esp) {
 // SchedulerTimerHandler implementation
 SchedulerTimerHandler::SchedulerTimerHandler(InterruptManager* interrupt_manager, Scheduler* sched)
     : InterruptHandler(interrupt_manager, interrupt_manager->HardwareInterruptOffset() + 0), // IRQ0
-      scheduler(sched), tick_count(0), frequency(100) // Default 100 Hz for good responsiveness
+      scheduler(sched), frequency(100) // Default 100 Hz for good responsiveness
 {
     // Set PIT frequency for scheduler timing
     PIT::SetFrequency(frequency);
@@ -89,7 +90,7 @@ SchedulerTimerHandler::SchedulerTimerHandler(InterruptManager* interrupt_manager
 }
 
 uint32_t SchedulerTimerHandler::HandleInterrupt(uint32_t esp) {
-    tick_count++;
+    __atomic_add_fetch(&PIT::ticks, 1u, __ATOMIC_RELAXED);
     
     // Poll keyboard only in text mode as fallback for missing IRQ1.
     // In graphics mode, window manager owns keyboard fallback polling.

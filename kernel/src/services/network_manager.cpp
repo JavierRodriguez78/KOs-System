@@ -1,3 +1,4 @@
+#include <net/tcp_ipv4.hpp>
 #include <ui/route_map.hpp>
 #include <services/user_service.hpp>
 #include <services/network_manager.hpp>
@@ -308,6 +309,9 @@ void NetworkManagerService::StartWorker() {
     self->threadId_ = kos::process::ThreadManagerAPI::CreateSystemThread((void*)worker_trampoline,
                     kos::process::THREAD_SYSTEM_SERVICE, 8192, kos::process::PRIORITY_LOW, "networkd");
     if (self->threadId_) Logger::LogKV("NetworkManager: worker thread", "started");
+#ifdef KOS_TCP_LWIP
+    kos::net::tcp_ipv4::StartWorker();
+#endif
 }
 
 static PublicNetInfo s_public = {0, 0, 0, {0}, {0}};

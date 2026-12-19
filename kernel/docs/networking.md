@@ -267,3 +267,50 @@ fills the ring, then checks continued bidirectional traffic with 60- and
     cmake --build /tmp/kos-rx-test --target e1000-rx-test
 
 Reference: Intel 8254x developer's manual, sections 3.2 and 3.2.3.
+
+## Experimental TCP-over-IPv4 port
+
+The opt-in i386 profile ports [lwIP 2.2.1](https://github.com/lwip-tcpip/lwip/tree/77dcd25a72509eb83f72b033d219b1d40cd8eb95)
+under BSD-3-Clause; the pinned source and license live in kernel/vendor/lwip.
+The build uses local sources and freestanding shims, not host libc or a
+download step. lwIP was chosen over implementing retransmission, flow
+control and the TCP state machine in KOs from scratch. Its no-OS raw API fits
+a dedicated kernel worker without a POSIX socket/thread compatibility layer.
+
+- The existing KOs stack keeps Ethernet, ARP, IPv4 admission (destination,
+  lengths, fragment policy, checksum), next-hop resolution and existing ICMP,
+  UDP, DHCP and DNS. Only eligible, unfragmented IPv4 protocol 6 input with a
+  base IPv4 header is queued for lwIP. No second ARP table or IP routing policy.
+- lwIP parses and generates TCP, verifies/emits the TCP checksum and
+  constructs the outgoing IPv4 header. KOs enforces the active local
+  source/interface, chooses the next hop, computes the IPv4 header checksum
+  and emits the Ethernet frame. MTU 1500, MSS 1460, no IP fragmentation.
+  If ARP is cold or TX is full, the output callback returns without waiting;
+  the TCP stack owns outstanding segments. Stale interface generations are
+  rejected and old connections aborted locally on adoption of a new address.
+- Driver RX copies to an 8-slot mailbox under a short IRQ-safe lock. One
+  scheduler thread, never the driver or an interrupt, owns netif, PCBs,
+  pbufs and timers. It processes at most four RX inputs per service pass
+  and uses a wrap-safe monotonic clock derived from the scheduler PIT ticks.
+- Buffers are bounded: 24 KiB lwIP heap, eight 1536-byte receive pool buffers
+  plus metadata, eight MTU-sized mailbox slots, four active PCBs, two listen
+  PCB slots and sixteen TCP segment slots. No kernel heap allocation per
+  frame. The i386 test build added about 65 KiB of text and 50 KiB of BSS
+  compared with the same default build (GNU size), plus a 16 KiB worker
+  stack at runtime. The port enables
+  neither IPv6 nor sockets, and does not expose a production endpoint.
+- Default builds keep this disabled. The opt-in port without the fixture
+  still exposes no ingress or public API. The client API and production
+  sequence/port entropy policy are separate work (#158 / #153). The port uses
+  the existing freestanding i386 toolchain without adding userland ABI
+  dependencies to #157. Passive
+  open and Ring 3 handle policy are separate as well.
+
+    cmake -S . -B /tmp/kos-tcp-test -DKOS_TCP_LWIP=ON -DKOS_TCP_LWIP_TEST=ON
+    cmake --build /tmp/kos-tcp-test --target tcp-lwip-test
+
+The fixture uses a restricted QEMU network with one TCP forward to an
+ephemeral listener on host loopback. It sends a request and checks the
+response byte for byte, and drops the first SYN to verify timer-driven retry.
+The 1-vCPU case uses a static address and the 4-vCPU case checks a DHCP lease.
+The fixture is not suitable for installation on real hardware.

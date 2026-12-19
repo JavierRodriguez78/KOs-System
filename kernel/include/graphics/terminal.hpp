@@ -59,6 +59,7 @@ public:
     static bool WriteForWindow(int32_t term, uint32_t window, const char* text, uint32_t n);
     static void Write(const int8_t* s);
     static void Clear();
+    static bool ClearBound();  // Calling shell only; never falls back to focus.
     static void SetColor(uint8_t fg, uint8_t bg);
     static void RenderWindow(uint32_t winId);          // draw a terminal window's text (each frame)
     static void Render();                              // RenderWindow of the current terminal
