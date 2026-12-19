@@ -24,7 +24,7 @@ GLYPHS = [
 ]
 
 
-def glyph_text_origin(frame, content, fg=FG):
+def glyph_text_origin(frame, content, fg=FG, step_y=2):
     width, height, rgb = frame
     glyphs = [GLYPHS[ord(char) - 32] for char in content]
     masks = [[bool(glyph[row] & (1 << bit))
@@ -46,11 +46,11 @@ def glyph_text_origin(frame, content, fg=FG):
     key = fg * n
     offset = rgb.find(key)
     while offset >= 0:
-        origin = offset - row * 2 * stride - col * 3
+        origin = offset - row * step_y * stride - col * 3
         if origin >= 0 and origin % 3 == 0 and origin % stride + len(masks[0]) * 3 <= stride:
             x, y = (origin % stride) // 3, origin // stride
-            if y + 16 <= height and all(
-                    (rgb[origin + rr * 2 * stride + cc * 3:origin + rr * 2 * stride + cc * 3 + 3] == fg) == ink
+            if y + 8 * step_y <= height and all(
+                    (rgb[origin + rr * step_y * stride + cc * 3:origin + rr * step_y * stride + cc * 3 + 3] == fg) == ink
                     for rr, mask in enumerate(masks) for cc, ink in enumerate(mask)
                 ):
                 return x, y

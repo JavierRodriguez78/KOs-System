@@ -19,11 +19,17 @@
 // pauses (the queue and what the hardware holds) are kept in a history ring
 // and written again on resume.
 
+#ifdef KOS_RING3_AUDIO_APP
+#include "../user/audio_app_runtime.h"
+#include <kos/user_media.h>
+#define kos_readfile_at audio_app_read_at
+#else
 #include <lib/libc/stdio.h>
 #include <lib/libc/string.h>
 #include <lib/libc/stdint.h>
 #include <lib/libc/proc.h>
 #include <lib/libc/net.h>
+#endif
 #include <kos/gfx.h>
 #include <kos/audio.h>
 #include "wav_parse.h"
@@ -35,20 +41,29 @@ extern const uint8_t g_font[96][8] __asm__("_ZN3kos3gfx13kFont8x8BasicE");
 
 // ------------------------------------------------------------------ layout
 
+#ifdef KOS_RING3_AUDIO_APP
+#define W 320
+#define H 240
+#define LIST_Y 155
+#define VOL_X 82
+#define VOL_W 175
+#define VOL_Y 132
+#else
 #define W 520
 #define H 360
 #define LIST_Y 150
+#define VOL_X 340
+#define VOL_W 140
+#define VOL_Y 104
+#endif
 #define ROW_H 14
 #define LIST_ROWS ((H - LIST_Y - 24) / ROW_H)
 #define BAR_X 70
 #define BAR_W (W - 140)
 #define BAR_Y 68
 #define BAR_H 10
-#define BTN_Y 92
+#define BTN_Y 88
 #define BTN_S 36
-#define VOL_X 340
-#define VOL_W 140
-#define VOL_Y 104
 
 #define C_BG      KOS_GFX_RGB(18, 22, 32)
 #define C_PANEL   KOS_GFX_RGB(28, 34, 48)
@@ -121,8 +136,13 @@ static void fmt_time(char* out, uint32_t frames, uint32_t rate) {
 
 #define MAX_TRACKS 64
 typedef struct {
+#ifdef KOS_RING3_AUDIO_APP
+    char path[KOS_SC_PATH_CAPACITY];
+    char name[40];
+#else
     char path[64];
     char name[16];
+#endif
     uint32_t size;
 } entry_t;
 
@@ -146,9 +166,11 @@ static void add_track(const char* dir, const char* name, uint32_t size) {
     e = &g_list[g_count];
     if (dir) {
         for (; dir[i] && k < sizeof e->path - 2; ++i) e->path[k++] = dir[i];
+        if (dir[i]) return;
         if (k && e->path[k - 1] != '/') e->path[k++] = '/';
     }
     for (i = 0; name[i] && k < sizeof e->path - 1; ++i) e->path[k++] = name[i];
+    if (name[i]) return;
     e->path[k] = 0;
     // the name shown: the last part of the path, lower case
     {
@@ -167,6 +189,16 @@ static void add_track(const char* dir, const char* name, uint32_t size) {
 }
 
 static const char* g_scan_dir;
+#ifdef KOS_RING3_AUDIO_APP
+static int offer_file(const char* name, uint32_t size) {
+    if (has_ext(name)) add_track(g_scan_dir, name, size);
+    return g_count < MAX_TRACKS;
+}
+static void scan(const char* dir) {
+    g_scan_dir = dir;
+    audio_app_enum_files(dir, offer_file);
+}
+#else
 static int32_t scan_entry(const void* p, void* ud) {
     const kos_direntry_t* d = (const kos_direntry_t*)p;
     (void)ud;
@@ -178,6 +210,7 @@ static void scan(const char* dir) {
     g_scan_dir = dir;
     kos_enumdir((const int8_t*)dir, scan_entry, 0);
 }
+#endif
 
 // ------------------------------------------------------------------ sources
 
@@ -242,7 +275,15 @@ static int src_open(const char* path, const char** why) {
     vd_close();
     memset(&g_src, 0, sizeof g_src);
     g_src.path = path;
-    if (kos_readfile_at((const int8_t*)path, 0, magic, 4, &size) < 4) { *why = "cannot read the file"; return -1; }
+    const int32_t got = kos_readfile_at((const int8_t*)path, 0, magic, 4, &size);
+    if (got < 4) {
+#ifdef KOS_RING3_AUDIO_APP
+        *why = got == KOS_SC_E_ACCESS ? "Path not allowed" : "Cannot read file";
+#else
+        *why = "cannot read the file";
+#endif
+        return -1;
+    }
     if (magic[0] == 'O' && magic[1] == 'g' && magic[2] == 'g' && magic[3] == 'S') {
         vd_info info;
         int r = vd_open(ogg_read_at, 0, size, &info, why);
@@ -296,6 +337,9 @@ static int32_t src_read(int16_t* out, uint32_t max, const char** why) {
 
 static void src_close(void) {
     if (g_src.kind == SRC_OGG) vd_close();
+#ifdef KOS_RING3_AUDIO_APP
+    audio_app_close_input();
+#endif
     g_src.kind = SRC_NONE;
 }
 
@@ -306,6 +350,9 @@ enum { ST_STOPPED, ST_PLAYING, ST_PAUSED, ST_ENDING };
 #define HIST_FRAMES 48000u                 // > the stream's buffer (rate / 4)
 static int16_t g_pcm[VD_MAX_PACKET_FRAMES * 2];
 static int16_t g_hist[HIST_FRAMES * 2];
+#ifdef KOS_RING3_AUDIO_APP
+static uint32_t g_replay;                  // raw history still to queue
+#endif
 static uint32_t g_hist_w;                  // frames written to the history, ever
 
 static struct {
@@ -330,11 +377,28 @@ static void set_msg(const char* a, const char* b, uint32_t color) {
 
 static void apply_volume(void) {
     // volume% of unity, exact at 100% (unity passes the samples unchanged)
+#ifndef KOS_RING3_AUDIO_APP
     if (g.s) kos_audio_set_volume(g.s, g.volume * KOS_AUDIO_VOLUME_UNITY / 100u, (uint32_t)g.muted);
+#endif
 }
 
 // Frames written and not heard yet: the stream's queue and what the service
 // already handed to the hardware (delay_frames counts both; a stop drops both)
+static int32_t write_samples(const int16_t* src, uint32_t frames) {
+#ifdef KOS_RING3_AUDIO_APP
+    // Scale only this player's stream; retain raw samples for pause/resume.
+    int16_t pcm[512 * 2];
+    if (frames > 512) frames = 512;
+    const int32_t volume = g.muted ? 0 : (int32_t)g.volume;
+    if (volume != 100) {
+        for (uint32_t i = 0; i < frames * g_src.channels; ++i)
+            pcm[i] = (int16_t)((int32_t)src[i] * volume / 100);
+        src = pcm;
+    }
+#endif
+    return kos_audio_write(g.s, src, frames, 0);
+}
+
 static uint32_t queued(void) {
     kos_audio_status_t st;
     uint32_t q;
@@ -343,6 +407,9 @@ static uint32_t queued(void) {
     st.struct_size = sizeof st;
     if (kos_audio_status(g.s, &st) != KOS_AUDIO_OK) return 0;
     q = st.delay_frames > st.queued_frames ? st.delay_frames : st.queued_frames;
+#ifdef KOS_RING3_AUDIO_APP
+    q += g_replay;
+#endif
     return q > g.written ? g.written : q;
 }
 
@@ -355,12 +422,21 @@ static uint32_t position(void) {
     return g.written > q ? g.written - q : 0;
 }
 
-static void stop_playback(void) {
+static void close_stream(void) {
     if (g.s) {
+#ifndef KOS_RING3_AUDIO_APP
         kos_audio_stop(g.s);
+#endif
         kos_audio_close(g.s);
         g.s = 0;
     }
+}
+
+static void stop_playback(void) {
+    close_stream();
+#ifdef KOS_RING3_AUDIO_APP
+    g_replay = 0;
+#endif
     src_close();
     g.state = ST_STOPPED;
     g.pcm_len = g.pcm_pos = 0;
@@ -399,8 +475,8 @@ static void play_index(int i) {
     g_cur = i;
     g_sel = i;
     if (src_open(g_list[i].path, &why) != 0) {
-        set_msg(g_list[i].name, *why ? ": " : "", C_ERR);
-        append(g.msg, why, sizeof g.msg);
+        src_close();
+        set_msg(why, 0, C_ERR);
         g_cur = -1;
         return;
     }
@@ -434,12 +510,22 @@ static void pause_playback(void) {
     if (g.state != ST_PLAYING && g.state != ST_ENDING) return;
     g.paused_queued = queued();
     if (g.paused_queued > g_hist_w) g.paused_queued = g_hist_w;
-    kos_audio_stop(g.s);                   // silent at once; the queue is in the history
+#ifdef KOS_RING3_AUDIO_APP
+    close_stream();
+    g_replay = 0;
+#else
+    kos_audio_stop(g.s);
+#endif
     g.state = ST_PAUSED;
     g_dirty = 1;
 }
 
 static void resume_playback(void) {
+#ifdef KOS_RING3_AUDIO_APP
+    if (g.state != ST_PAUSED) return;
+    if (open_stream() != 0) { stop_playback(); return; }
+    g_replay = g.paused_queued;
+#else
     uint32_t n = g.paused_queued, from, ch = g_src.channels;
     if (g.state != ST_PAUSED) return;
     // What was queued and not heard yet, again
@@ -458,6 +544,7 @@ static void resume_playback(void) {
         from += (uint32_t)w;
         n -= (uint32_t)w;
     }
+#endif
     g.paused_queued = 0;
     g.state = g.pcm_pos >= g.pcm_len && g_src.kind == SRC_NONE ? ST_ENDING : ST_PLAYING;
     g_dirty = 1;
@@ -468,7 +555,13 @@ static void seek_to(uint32_t frame) {
     int was_paused = g.state == ST_PAUSED;
     if (g_src.kind != SRC_WAV || g.state == ST_STOPPED) return;
     if (frame >= g_src.total) frame = g_src.total ? g_src.total - 1 : 0;
+#ifdef KOS_RING3_AUDIO_APP
+    close_stream();
+    g_replay = 0;
+    if (!was_paused && open_stream() != 0) { stop_playback(); return; }
+#else
     kos_audio_stop(g.s);
+#endif
     g_src.wav_pos = frame;
     g.written = frame;
     g.pcm_len = g.pcm_pos = 0;
@@ -481,6 +574,26 @@ static void seek_to(uint32_t frame) {
 // Keeps the stream fed; returns 1 if it did something
 static int feed(void) {
     int did = 0, n_loops = 0;
+#ifdef KOS_RING3_AUDIO_APP
+    if ((g.state == ST_PLAYING || g.state == ST_ENDING) && g_replay) {
+        const uint32_t from = g_hist_w - g_replay;
+        const uint32_t count = g_replay > 512 ? 512 : g_replay;
+        int16_t raw[512 * 2];
+        for (uint32_t i = 0; i < count; ++i) {
+            uint32_t at = ((from + i) % HIST_FRAMES) * 2;
+            raw[i * g_src.channels] = g_hist[at];
+            if (g_src.channels == 2) raw[i * 2 + 1] = g_hist[at + 1];
+        }
+        const int32_t w = write_samples(raw, count);
+        if (w < 0) {
+            stop_playback();
+            set_msg("The sound card failed", 0, C_ERR);
+            return 1;
+        }
+        g_replay -= (uint32_t)w;
+        return w > 0;
+    }
+#endif
     if (g.state == ST_ENDING) {
         int32_t r = kos_audio_drain(g.s, 0);
         if (r == KOS_AUDIO_OK) {
@@ -488,6 +601,11 @@ static int feed(void) {
             stop_playback();
             if (last + 1 < g_count) play_index(last + 1);
             else { g_cur = -1; set_msg("End of the list", 0, C_DIM); }
+            return 1;
+        }
+        if (r != KOS_AUDIO_E_TIMEOUT) {
+            stop_playback();
+            set_msg("The sound card failed", 0, C_ERR);
             return 1;
         }
         return 0;
@@ -520,7 +638,7 @@ static int feed(void) {
             g.pcm_pos = 0;
         }
         avail = g.pcm_len - g.pcm_pos;
-        w = kos_audio_write(g.s, g_pcm + g.pcm_pos * g_src.channels, avail, 0);
+        w = write_samples(g_pcm + g.pcm_pos * g_src.channels, avail);
         if (w < 0) {
             stop_playback();
             set_msg("The sound card failed", 0, C_ERR);
@@ -590,11 +708,11 @@ static void draw(void) {
     fill(0, 0, W, 58, C_PANEL);
     if (g.state != ST_STOPPED) {
         const char* title = g_src.title[0] ? g_src.title : (g_cur >= 0 ? g_list[g_cur].name : "");
-        text(16, 10, title, C_TEXT, 2, 30);
+        text(16, 10, title, C_TEXT, 2, (W - 32) / 16);
         line[0] = 0;
         if (g_src.artist[0]) { append(line, g_src.artist, sizeof line); append(line, "  -  ", sizeof line); }
         append(line, g_src.format, sizeof line);
-        text(16, 36, line, C_DIM, 1, 60);
+        text(16, 36, line, C_DIM, 1, (W - 32) / 8);
     } else {
         text(16, 10, "KOs Player", C_TEXT, 2, 30);
         text(16, 36, "WAV and Ogg Vorbis", C_DIM, 1, 60);
@@ -628,14 +746,14 @@ static void draw(void) {
     text(VOL_X + VOL_W + 8, VOL_Y + 1, line, C_TEXT, 1, 5);
     // List
     fill(0, LIST_Y - 8, W, 1, C_PANEL);
-    if (!g_count) text(16, LIST_Y + 4, "No .wav or .ogg files in /usr/share/sounds, /home/music or /home", C_DIM, 1, 62);
+    if (!g_count) text(16, LIST_Y + 4, "No WAV or Ogg files found", C_DIM, 1, (W - 32) / 8);
     for (i = 0; i < LIST_ROWS && g_top + i < g_count; ++i) {
         int k = g_top + i, y = LIST_Y + i * ROW_H;
         uint32_t c = k == g_cur ? C_PLAYING : C_TEXT;
         if (k == g_sel) fill(8, y - 3, W - 16, ROW_H, C_SEL);
         else if (inside(g_mx, g_my, 8, y - 3, W - 16, ROW_H)) fill(8, y - 3, W - 16, ROW_H, C_PANEL);
         if (k == g_cur) triangle(14, y - 1, 9, 1, C_PLAYING);
-        text(28, y, g_list[k].path, c, 1, 46);
+        text(28, y, g_list[k].name, c, 1, (W - 96) / 8);
         line[0] = 0;
         append_u(line, g_list[k].size / 1024u, sizeof line);
         append(line, " KB", sizeof line);
@@ -643,8 +761,8 @@ static void draw(void) {
     }
     // Status line
     fill(0, H - 20, W, 20, C_PANEL);
-    if (g.msg[0]) text(10, H - 14, g.msg, g.msg_color, 1, 63);
-    else text(10, H - 14, "Space play/pause  N/P next/prev  +/- volume  Esc close", C_DIM, 1, 63);
+    if (g.msg[0]) text(10, H - 14, g.msg, g.msg_color, 1, (W - 20) / 8);
+    else text(10, H - 14, "Space play/pause  S stop  Esc close", C_DIM, 1, (W - 20) / 8);
     {
         kos_gfx_surface_t s;
         s.struct_size = sizeof s;
@@ -671,7 +789,8 @@ static void bar_drag(int32_t x) {
         int32_t px = x - BAR_X;
         if (px < 0) px = 0;
         if (px > BAR_W) px = BAR_W;
-        seek_to((uint32_t)((g_src.total / BAR_W) * (uint32_t)px));
+        seek_to(g_src.total / BAR_W * (uint32_t)px +
+                g_src.total % BAR_W * (uint32_t)px / BAR_W);
     } else if (g_drag == 2) {
         set_volume((int)((x - VOL_X) * 100 / (VOL_W - 1)));   // the last pixel is 100%
     }
@@ -756,20 +875,45 @@ int main(void) {
     int32_t argc = kos_argc(), i, r;
     uint32_t last_draw = 0;
     int run = 1, first_arg = -1;
+#ifdef KOS_RING3_AUDIO_APP
+    int denied = 0;
+#endif
 
     for (i = 1; i < argc; ++i) {
         const char* a = (const char*)kos_argv(i);
         uint32_t size = 0;
-        if (kos_readfile_at((const int8_t*)a, 0, (uint8_t*)g_pcm, 0, &size) < 0) {
-            kos_printf("player: %s: cannot open it\n", a);
+        const int32_t rc = kos_readfile_at((const int8_t*)a, 0, (uint8_t*)g_pcm, 0, &size);
+#ifdef KOS_RING3_AUDIO_APP
+        audio_app_close_input();
+        if (rc < 0) denied = rc;
+#endif
+        if (rc < 0) {
+            kos_printf("player: %s: %s\n", a,
+#ifdef KOS_RING3_AUDIO_APP
+                       rc == KOS_SC_E_ACCESS ? "path not allowed" :
+#endif
+                       "cannot open it");
             continue;
         }
-        if (first_arg < 0) first_arg = g_count;
+        const int idx = g_count;
         add_track(0, a, size);
+        if (first_arg < 0 && g_count > idx) first_arg = idx;
     }
     scan("/usr/share/sounds");
+#ifdef KOS_RING3_AUDIO_APP
+    scan("/home/examples");
+    const uint32_t uid = audio_app_uid();
+    if (uid != 0xffffffffu) {
+        char home[40] = "/home/users/";
+        append_u(home, uid, sizeof(home));
+        scan(home);
+        append(home, "/music", sizeof(home));
+        scan(home);
+    }
+#else
     scan("/home/music");
     scan("/home");
+#endif
 
     memset(&d, 0, sizeof d);
     d.struct_size = sizeof d;
@@ -785,6 +929,10 @@ int main(void) {
     }
     if (kos_audio_device_count() <= 0) set_msg("No sound card: nothing will be heard", 0, C_ERR);
     if (first_arg >= 0) play_index(first_arg);
+#ifdef KOS_RING3_AUDIO_APP
+    else if (denied < 0)
+        set_msg(denied == KOS_SC_E_ACCESS ? "Path not allowed" : "Cannot open file", 0, C_ERR);
+#endif
 
     while (run) {
         kos_gfx_event_t e;
@@ -796,7 +944,7 @@ int main(void) {
             if (!on_event(&e)) { run = 0; break; }
             r = kos_gfx_next_event(g_win, &e, 0);
         }
-        if (!run) break;
+        if (!run || r < 0) break;
         if (feed()) g_dirty = g_dirty || g.state != ST_PLAYING;
         now = kos_uptime_ms();
         if (active && now - last_draw >= 250) g_dirty = 1;     // the progress bar
@@ -804,10 +952,14 @@ int main(void) {
             draw();
             last_draw = now;
         }
+#ifdef KOS_RING3_AUDIO_APP
+        if (g.state == ST_PLAYING || g.state == ST_ENDING) kos_sleep_ms(10);
+#else
         if (g.state == ST_PLAYING && g.s)
-            kos_audio_wait(g.s, g_src.rate / 16, 20);          // room for ~60 ms, or check the window again
+            kos_audio_wait(g.s, g_src.rate / 16, 20);
         else if (g.state == ST_ENDING)
             kos_sleep_ms(20);
+#endif
     }
     stop_playback();
     kos_gfx_close(g_win);

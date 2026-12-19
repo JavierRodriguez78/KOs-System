@@ -22,7 +22,7 @@ int main(int argc, char** argv) {
     argc_saved = argc;
     argv_saved = argv;
     const int r = kos_audio_app_main();
-    if (file >= 0) call(KOS_SC_FILE_CLOSE, file, 0, 0);
+    audio_app_close_input();
     return r;
 }
 int32_t kos_argc(void) { return argc_saved; }
@@ -44,6 +44,29 @@ int kos_printf(const char* fmt, ...) {
         sent += r;
     }
     return len;
+}
+
+void audio_app_close_input(void) {
+    if (file >= 0) call(KOS_SC_FILE_CLOSE, file, 0, 0);
+    file = -1;
+}
+
+uint32_t audio_app_uid(void) {
+    kos_user_process_info_t info;
+    return call(KOS_SC_PROCESS_INFO, (uint32_t)(uintptr_t)&info, sizeof(info), 0) < 0
+        ? 0xffffffffu : info.uid;
+}
+
+void audio_app_enum_files(const char* directory,
+                          int (*offer)(const char* name, uint32_t size)) {
+    const int32_t dir = call(KOS_SC_FILE_OPEN, (uint32_t)(uintptr_t)directory, KOS_SC_OPEN_DIRECTORY, 0);
+    if (dir < 0) return;
+    kos_user_dirent_t e;
+    for (unsigned i = 0; i < 256; ++i) {
+        if (call(KOS_SC_FILE_LIST, dir, (uint32_t)(uintptr_t)&e, sizeof(e)) <= 0) break;
+        if (!(e.flags & (KOS_SC_DIRENT_DIR | KOS_SC_DIRENT_HIDDEN)) && !offer(e.name, e.size)) break;
+    }
+    call(KOS_SC_FILE_CLOSE, dir, 0, 0);
 }
 
 int32_t audio_app_read_at(const int8_t* path, uint32_t offset, uint8_t* bytes,
@@ -76,6 +99,11 @@ int audio_app_stop_asked(void) {
     return 0;
 }
 uint32_t audio_app_uptime(void) { return (uint32_t)call(KOS_SC_UPTIME, 0, 0, 0); }
+uint32_t kos_uptime_ms(void) { return audio_app_uptime(); }
+void kos_sleep_ms(uint32_t ms) {
+    const uint32_t start = audio_app_uptime();
+    while (audio_app_uptime() - start < ms) yield();
+}
 
 static int32_t audio_status(int32_t r) {
     switch (r) {

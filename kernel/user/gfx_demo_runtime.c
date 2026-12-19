@@ -5,10 +5,11 @@ int vsnprintf(char*, size_t, const char*, va_list);
 #include <lib/libc/string.h>
 #include <kos/user_media.h>
 
-static int arg_count;
-static char** args;
 static kos_gfx_window_t windows[KOS_USER_GFX_WINDOWS];
 static unsigned cursor;
+#ifndef KOS_GFX_ONLY
+static int arg_count;
+static char** args;
 extern int kos_demo_main(void);
 
 int main(int argc, char** argv) {
@@ -19,6 +20,8 @@ int main(int argc, char** argv) {
 int32_t kos_argc(void) { return arg_count; }
 const int8_t* kos_argv(int32_t i) { return i >= 0 && i < arg_count ? args[i] : 0; }
 
+#endif
+
 static int32_t call(uint32_t op, uint32_t a, uint32_t b, uint32_t c) {
     for (;;) {
         int32_t r = kos_user_media_call(op, a, b, c);
@@ -26,6 +29,7 @@ static int32_t call(uint32_t op, uint32_t a, uint32_t b, uint32_t c) {
         kos_user_media_call(KOS_SC_YIELD, 0, 0, 0);
     }
 }
+#ifndef KOS_GFX_ONLY
 uint32_t kos_uptime_us(void) {
     uint64_t us = 0;
     call(KOS_SC_UPTIME, (uint32_t)(uintptr_t)&us, sizeof us, 0);
@@ -67,6 +71,8 @@ int32_t kos_writefile(const int8_t* path, const uint8_t* data, uint32_t len, uin
     int32_t closed = call(KOS_SC_FILE_CLOSE, fd, 0, 0);
     return r < 0 || closed >= 0 ? r : closed;
 }
+
+#endif
 
 static int32_t gfx_status(int32_t r) {
     switch (r) {

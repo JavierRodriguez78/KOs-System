@@ -436,13 +436,17 @@ add_library(audio_app_runtime OBJECT
     ${KOS_SRC_DIR}/lib/libc/string.c)
 target_include_directories(audio_app_runtime PRIVATE ${KOS_INCLUDE_DIR})
 target_compile_options(audio_app_runtime PRIVATE ${KOS_GFX_DEMO_CFLAGS})
-foreach(demo IN ITEMS audiodemo playwav playogg)
+add_library(player_gfx_runtime OBJECT ${KOS_ROOT_DIR}/user/gfx_demo_runtime.c)
+target_include_directories(player_gfx_runtime PRIVATE ${KOS_INCLUDE_DIR})
+target_compile_options(player_gfx_runtime PRIVATE ${KOS_GFX_DEMO_CFLAGS})
+target_compile_definitions(player_gfx_runtime PRIVATE KOS_GFX_ONLY)
+foreach(demo IN ITEMS audiodemo playwav playogg player)
     set(AUDIO_SOURCE "${KOS_ROOT_DIR}/application/${demo}.c")
     set(AUDIO_EXTRA)
     set(AUDIO_DEPS)
     if(demo STREQUAL "audiodemo")
         set(AUDIO_SOURCE "${KOS_ROOT_DIR}/user/audiodemo.c")
-    elseif(demo STREQUAL "playogg")
+    elseif(demo STREQUAL "playogg" OR demo STREQUAL "player")
         set(AUDIO_EXTRA $<TARGET_OBJECTS:vorbis_dec>)
         set(AUDIO_DEPS vorbis_dec ${AUDIO_EXTRA})
     endif()
@@ -450,6 +454,11 @@ foreach(demo IN ITEMS audiodemo playwav playogg)
     target_include_directories(${demo}_isolated PRIVATE ${KOS_INCLUDE_DIR})
     target_compile_options(${demo}_isolated PRIVATE ${KOS_GFX_DEMO_CFLAGS})
     target_compile_definitions(${demo}_isolated PRIVATE KOS_RING3_AUDIO_APP main=kos_audio_app_main)
+    if(demo STREQUAL "player")
+        target_sources(${demo}_isolated PRIVATE ${KOS_SRC_DIR}/graphics/font8x8_basic.cpp)
+        list(APPEND AUDIO_EXTRA $<TARGET_OBJECTS:player_gfx_runtime>)
+        list(APPEND AUDIO_DEPS player_gfx_runtime $<TARGET_OBJECTS:player_gfx_runtime>)
+    endif()
     set(KOS_DEMO_ELF "${CMAKE_CURRENT_BINARY_DIR}/${demo}-user.elf")
     set(KOS_DEMO_EMBED "${CMAKE_CURRENT_BINARY_DIR}/${demo}-user-embedded.S")
     add_custom_command(OUTPUT "${KOS_DEMO_ELF}"
@@ -1075,6 +1084,10 @@ add_custom_target(ring3-console-examples-test
     COMMAND python3 "${KOS_ROOT_DIR}/../tools/shell_scrollback_test.py" "${ISO_OUT}" "${KOS_SEED}" --console-demo
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 
+add_custom_target(ring3-player-test
+    COMMAND python3 "${KOS_ROOT_DIR}/../tools/ring3_player_test.py" "${ISO_OUT}" "${KOS_SEED}"
+    DEPENDS iso diskimg USES_TERMINAL
+)
 add_custom_target(ring3-audio-apps-test
     COMMAND python3 "${KOS_ROOT_DIR}/../tools/ring3_audio_apps_test.py" "${ISO_OUT}" "${KOS_SEED}"
     DEPENDS iso diskimg USES_TERMINAL

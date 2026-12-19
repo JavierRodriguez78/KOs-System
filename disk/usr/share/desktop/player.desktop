@@ -1,7 +1,7 @@
 [Desktop Entry]
 Name=Music Player
 Comment=Play WAV and Ogg Vorbis files
-Exec=/bin/player.elf
+Exec=builtin:player
 Icon=player.png
 Type=Application
 Terminal=false
