@@ -498,9 +498,11 @@ política incluso si se llega desde una llamada indirecta.
   al mismo cargador; las demás se rechazan antes del cargador legado
   en modo protegido.
 
-Sigue siendo un piloto i386. Los binarios legados, incluyendo Faro y
-el IDE de texto, requieren el arranque explícito de confianza. Esto no
-migra módulos, drivers ni aplicaciones legadas a Ring 3. El modo legado
+Sigue siendo un piloto i386. Faro de Bruma ya usa el proyecto
+`/home/examples/faro.kcc` con salida `faro.uelf`. Desde el IDE
+gráfico protegido, F5 construye el juego y F9 lo ejecuta con el atlas de
+su proyecto. Cualquier copia antigua `faro.elf`, el IDE de texto y los
+demás binarios no migrados requieren arranque legado explícito. Ese modo
 no aísla los binarios y la configuración de GRUB queda bajo control
 del operador.
 

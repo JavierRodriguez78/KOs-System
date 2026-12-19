@@ -5256,6 +5256,9 @@ static void init_compiler(void) {
     ty_float = new_type(TY_FLOAT, 4, 4);
     ty_double = new_type(TY_DOUBLE, 8, 4);
     define_simple("__KOS__", "1");
+#ifdef KOS_KCC_USER_COMPILER
+    define_simple("__KOS_RING3__", "1");
+#endif
     define_simple("__kcc__", "1");
     define_simple("__i386__", "1");
     define_simple("__STDC__", "1");

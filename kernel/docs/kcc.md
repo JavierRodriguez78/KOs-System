@@ -117,13 +117,19 @@ format=1
 name=Faro de Bruma
 author=Javier Rodríguez
 entry=faro.c
-output=faro.elf
+output=faro.uelf
 run.cwd=.
+target=ring3
 tree.dir=faro-src
 asset=faro-art.bmp
 ```
 
-- Required: `format`, `name`, `entry` (.c), `output` (.elf) and `run.cwd`.
+Faro uses the protected target: F5 builds `faro.uelf` in your private
+home for this shared example; F9 runs it with `run.cwd` relative to the project,
+so the game can read its own `faro-art.bmp`.
+
+- Required: `format`, `name`, `entry` (.c), `output` (.uelf for
+  `target=ring3`, otherwise .elf) and `run.cwd`.
   Optional: `author`. Repeat `tree.dir`, `asset` and `run.arg` up to eight
   times each. Every other field must occur at most once.
 - Use LF or CRLF and one `key=value` per line. Blank lines and lines that
@@ -317,7 +323,8 @@ kcc implements most of C89 with common C99 additions:
 - variadic functions (`...`, `va_list`, `va_start`, `va_arg`, `va_end`);
 - preprocessor: `#include "file"`, `#define` (object and function-like,
   `__VA_ARGS__`, `#`), `#undef`, `#if/#ifdef/#ifndef/#elif/#else/#endif`,
-  `defined`, `#error`, `__FILE__`, `__LINE__`, `__KOS__`.
+  `defined`, `#error`, `__FILE__`, `__LINE__`, `__KOS__`. Only `kcc-user`
+  defines `__KOS_RING3__` for code that needs the protected runtime.
 
 `kcc-user` also has `float`, `double` and `long long` (64 bits, with
 `<math.h>`). Not supported: bit-fields, `##` token pasting, designated
