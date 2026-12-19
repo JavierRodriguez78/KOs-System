@@ -8,6 +8,7 @@
 #include <memory/heap.hpp>
 #include <lib/stdio.hpp>
 #include <lib/string.hpp>
+#include <process/timer.hpp>
 
 using namespace kos::console;
 using namespace kos::arch::x86::hardware::pci;
@@ -18,9 +19,36 @@ using namespace kos::lib;
 // Forward declaration of the driver instance (set during Activate)
 static E1000Driver* g_e1000_instance = nullptr;
 
+namespace {
+class TxGuard {
+    kos::arch::x86::smp::SpinLock& lock_;
+    uint32_t flags_;
+public:
+    explicit TxGuard(kos::arch::x86::smp::SpinLock& lock)
+        : lock_(lock), flags_(kos::arch::x86::smp::SpinLockIrqSave(lock)) {}
+    ~TxGuard() { kos::arch::x86::smp::SpinUnlockIrqRestore(lock_, flags_); }
+};
+
+struct RxPollGuard {
+    bool& busy;
+    uint32_t flags;
+    bool owns;
+    explicit RxPollGuard(bool& b) : busy(b) {
+        asm volatile("pushf; pop %0; cli" : "=r"(flags) :: "memory");
+        owns = !__atomic_test_and_set(&busy, __ATOMIC_ACQUIRE);
+    }
+    ~RxPollGuard() {
+        if (owns) __atomic_clear(&busy, __ATOMIC_RELEASE);
+        if (flags & 0x200) asm volatile("sti" ::: "memory");
+    }
+};
+
+uint32_t ticks() { return kos::process::PIT::TickCount(); }
+}
+
 E1000Driver::E1000Driver() {}
 
-bool E1000Driver::enable_pci_bus_mastering() {
+bool E1000Driver::enable_pci_bus_mastering(bool enable) {
     PeripheralComponentIntercontroller pci;
     const uint32_t PCI_COMMAND_OFFSET = 0x04;
     const uint32_t PCI_COMMAND_IO = 0x1;
@@ -28,11 +56,14 @@ bool E1000Driver::enable_pci_bus_mastering() {
     const uint32_t PCI_COMMAND_BUS_MASTER = 0x4;
 
     uint32_t cmd = pci.Read(bus_, dev_, fn_, PCI_COMMAND_OFFSET);
-    cmd |= (PCI_COMMAND_IO | PCI_COMMAND_MEMORY | PCI_COMMAND_BUS_MASTER);
+    cmd &= 0xffffu; // Do not write ones back to PCI Status (W1C).
+    cmd |= PCI_COMMAND_IO | PCI_COMMAND_MEMORY;
+    if (enable) cmd |= PCI_COMMAND_BUS_MASTER;
+    else cmd &= ~PCI_COMMAND_BUS_MASTER;
     pci.Write(bus_, dev_, fn_, PCI_COMMAND_OFFSET, cmd);
 
     const uint32_t verify = pci.Read(bus_, dev_, fn_, PCI_COMMAND_OFFSET);
-    return (verify & PCI_COMMAND_BUS_MASTER) != 0;
+    return ((verify & PCI_COMMAND_BUS_MASTER) != 0) == enable;
 }
 
 uint32_t E1000Driver::mmio_read32(uint32_t reg) {
@@ -72,7 +103,8 @@ void E1000Driver::read_mac_address(uint8_t mac[6]) {
 }
 
 bool E1000Driver::set_mac_address(const uint8_t mac[6]) {
-    if (!mmio_base_) return false;
+    TxGuard guard(tx_lock_);
+    if (!mmio_base_ || phase_ != Phase::Running) return false;
     constexpr uint32_t valid = 1u << 31;
     const uint32_t old_low = mmio_read32(REG_RAL0), old_high = mmio_read32(REG_RAH0);
     const uint32_t low = uint32_t(mac[0]) | (uint32_t(mac[1]) << 8) |
@@ -82,7 +114,10 @@ bool E1000Driver::set_mac_address(const uint8_t mac[6]) {
     mmio_write32(REG_RAH0, old_high & ~valid);
     mmio_write32(REG_RAL0, low);
     mmio_write32(REG_RAH0, high);
-    if (mmio_read32(REG_RAL0) == low && mmio_read32(REG_RAH0) == high) return true;
+    if (mmio_read32(REG_RAL0) == low && mmio_read32(REG_RAH0) == high) {
+        String::memmove(active_mac_, mac, 6);
+        return true;
+    }
     mmio_write32(REG_RAH0, high & ~valid);
     mmio_write32(REG_RAL0, old_low);
     mmio_write32(REG_RAH0, old_high);
@@ -122,8 +157,7 @@ bool E1000Driver::init_hardware() {
         return false;
     }
     
-    mmio_write32(REG_TIPG, 0x00702008); // copper inter-packet gap
-    mmio_write32(REG_TCTL, TCTL_EN | TCTL_PSP | (15 << TCTL_CT_SHIFT) | (64 << TCTL_COLD_SHIFT));
+    start_engines();
     Logger::Log("e1000: hardware initialization complete");
     return true;
 }
@@ -163,17 +197,8 @@ bool E1000Driver::init_tx_ring() {
         tx_descs_[i] = TxDesc{};
         tx_descs_[i].addr = static_cast<uint64_t>(phys);
     }
-    tx_head_ = tx_tail_ = 0;
-    tx_stats_ = TxStats{};
-    __atomic_thread_fence(__ATOMIC_RELEASE);
-
-    // Configure TX registers
-    mmio_write32(REG_TDBAL, (uint32_t)tx_desc_phys);
-    mmio_write32(REG_TDBAH, 0);
-    mmio_write32(REG_TDLEN, TX_DESC_COUNT * sizeof(TxDesc));
-    mmio_write32(REG_TDH, 0);
-    mmio_write32(REG_TDT, 0);
-    
+    tx_dma_ = static_cast<uint32_t>(tx_desc_phys);
+    program_tx_ring();
     Logger::Log("e1000: TX ring initialized");
     return true;
 }
@@ -211,21 +236,57 @@ bool E1000Driver::init_rx_ring() {
         rx_descs_[i].addr = static_cast<uint64_t>(phys);
     }
 
-    rx_head_ = 0;
-    rx_polling_ = rx_discard_chain_ = false;
-    rx_stats_ = RxStats{};
-    (void)mmio_read32(REG_MPC);
-    __atomic_thread_fence(__ATOMIC_RELEASE);
-    mmio_write32(REG_RDBAL, static_cast<uint32_t>(ring_phys));
-    mmio_write32(REG_RDBAH, 0);
-    mmio_write32(REG_RDLEN, bytes);
-    mmio_write32(REG_RDH, 0);
-    mmio_write32(REG_RDT, RX_DESC_COUNT - 1);
+    rx_dma_ = static_cast<uint32_t>(ring_phys);
+    program_rx_ring();
 
-    // Standard Ethernet, 2048-byte DMA buffers, no jumbo frames.
-    mmio_write32(REG_RCTL, RCTL_EN | RCTL_BAM | RCTL_SECRC);
     Logger::Log("e1000: RX ring initialized");
     return true;
+}
+
+// Program existing allocations only at first setup or after reset completed
+// with PCI bus mastering disabled. Counters survive a runtime reset.
+void E1000Driver::program_tx_ring() {
+    for (uint32_t i = 0; i < TX_DESC_COUNT; ++i) {
+        const auto address = tx_descs_[i].addr;
+        tx_descs_[i] = TxDesc{};
+        tx_descs_[i].addr = address;
+    }
+    tx_head_ = tx_tail_ = tx_stats_.pending = 0;
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    mmio_write32(REG_TDBAL, tx_dma_);
+    mmio_write32(REG_TDBAH, 0);
+    mmio_write32(REG_TDLEN, sizeof(TxDesc) * TX_DESC_COUNT);
+    mmio_write32(REG_TDH, 0);
+    mmio_write32(REG_TDT, 0);
+}
+void E1000Driver::program_rx_ring() {
+    for (uint32_t i = 0; i < RX_DESC_COUNT; ++i) {
+        const auto address = rx_descs_[i].addr;
+        rx_descs_[i] = RxDesc{};
+        rx_descs_[i].addr = address;
+    }
+    rx_head_ = 0;
+    rx_discard_chain_ = false;
+    (void)mmio_read32(REG_MPC);
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    mmio_write32(REG_RDBAL, rx_dma_);
+    mmio_write32(REG_RDBAH, 0);
+    mmio_write32(REG_RDLEN, sizeof(RxDesc) * RX_DESC_COUNT);
+    mmio_write32(REG_RDH, 0);
+    mmio_write32(REG_RDT, RX_DESC_COUNT - 1);
+}
+void E1000Driver::start_engines() {
+    mmio_write32(REG_TIPG, 0x00702008);
+    mmio_write32(REG_TCTL, TCTL_EN | TCTL_PSP | (15 << TCTL_CT_SHIFT) | (64 << TCTL_COLD_SHIFT));
+    mmio_write32(REG_RCTL, RCTL_EN | RCTL_BAM | RCTL_SECRC);
+    (void)mmio_read32(REG_STATUS);
+}
+void E1000Driver::write_mac_locked(const uint8_t mac[6]) {
+    const uint32_t low = uint32_t(mac[0]) | (uint32_t(mac[1]) << 8) |
+                         (uint32_t(mac[2]) << 16) | (uint32_t(mac[3]) << 24);
+    const uint32_t high = (1u << 31) | uint32_t(mac[4]) | (uint32_t(mac[5]) << 8);
+    mmio_write32(REG_RAL0, low);
+    mmio_write32(REG_RAH0, high);
 }
 
 namespace {
@@ -233,18 +294,11 @@ constexpr uint8_t tx_done = 1u << 0;
 constexpr uint8_t tx_errors = (1u << 1) | (1u << 2) | (1u << 3); // EC, LC and TU
 constexpr uint8_t tx_command = (1u << 0) | (1u << 1) | (1u << 3); // EOP, IFCS and RS
 
-class TxGuard {
-    kos::arch::x86::smp::SpinLock& lock_;
-    uint32_t flags_;
-public:
-    explicit TxGuard(kos::arch::x86::smp::SpinLock& lock)
-        : lock_(lock), flags_(kos::arch::x86::smp::SpinLockIrqSave(lock)) {}
-    ~TxGuard() { kos::arch::x86::smp::SpinUnlockIrqRestore(lock_, flags_); }
-};
+
 }
 
 void E1000Driver::tx_reclaim_locked() {
-    if (!tx_descs_) return;
+    if (!tx_descs_ || phase_ != Phase::Running) return;
     // The device completes in order. Never use TDH as proof of completion.
     while (tx_head_ != tx_tail_) {
         const auto status = __atomic_load_n(&tx_descs_[tx_head_].status, __ATOMIC_ACQUIRE);
@@ -254,6 +308,7 @@ void E1000Driver::tx_reclaim_locked() {
         if (status & tx_errors) ++tx_stats_.errors;
         ++tx_stats_.reclaimed;
         --tx_stats_.pending;
+        last_progress_ = ticks();
         tx_head_ = (tx_head_ + 1) % TX_DESC_COUNT;
     }
 }
@@ -278,7 +333,7 @@ bool E1000Driver::tx_enqueue_locked(const uint8_t* data, uint32_t len) {
     desc.cmd = tx_command;
     tx_tail_ = next;
     ++tx_stats_.queued;
-    ++tx_stats_.pending;
+    if (tx_stats_.pending++ == 0) last_progress_ = ticks();
     return true;
 }
 
@@ -291,7 +346,19 @@ void E1000Driver::tx_publish_locked() {
 
 bool E1000Driver::tx_send(const uint8_t* data, uint32_t len) {
     TxGuard guard(tx_lock_);
+    if (phase_ != Phase::Running || !health_.online) {
+        ++health_.tx_unavailable;
+        return false;
+    }
     if (!tx_enqueue_locked(data, len)) return false;
+#ifdef KOS_E1000_RECOVERY_TEST
+    if (len >= 16 && data[12] == 0x88 && data[13] == 0xB7 &&
+        data[14] == 0 && data[15] == 0x7f && !probe_stalled_) {
+        probe_stalled_ = true;
+        return true; // Controlled test: keep one descriptor pending without a doorbell.
+    }
+    if (probe_stalled_) return true;
+#endif
     tx_publish_locked();
     return true; // accepted by the ring, not an end-to-end acknowledgement
 }
@@ -385,19 +452,7 @@ void rx_count(uint32_t& counter, uint32_t n = 1) {
     __atomic_store_n(&counter, __atomic_load_n(&counter, __ATOMIC_RELAXED) + n, __ATOMIC_RELAXED);
 }
 
-struct RxPollGuard {
-    bool& busy;
-    uint32_t flags;
-    bool owns;
-    explicit RxPollGuard(bool& b) : busy(b) {
-        asm volatile("pushf; pop %0; cli" : "=r"(flags) :: "memory");
-        owns = !__atomic_test_and_set(&busy, __ATOMIC_ACQUIRE);
-    }
-    ~RxPollGuard() {
-        if (owns) __atomic_clear(&busy, __ATOMIC_RELEASE);
-        if (flags & 0x200) asm volatile("sti" ::: "memory");
-    }
-};
+
 }
 
 E1000Driver::RxStats E1000Driver::rx_stats() const {
@@ -445,7 +500,7 @@ void E1000Driver::rx_poll() {
     // Preserve the network stack's local-IRQ convention. TX takes its own lock
     // and never acquires the RX token, so replying from RX cannot invert locks.
     RxPollGuard guard(rx_polling_);
-    if (!guard.owns || !rx_descs_) return;
+    if (!guard.owns || !rx_descs_ || !__atomic_load_n(&io_running_, __ATOMIC_ACQUIRE)) return;
 
     const bool ready = __atomic_load_n(&rx_descs_[rx_head_].status, __ATOMIC_ACQUIRE) & rx_done;
     const bool pressure = ready && mmio_read32(REG_RDH) == mmio_read32(REG_RDT);
@@ -477,6 +532,17 @@ void E1000Driver::rx_poll() {
 #ifdef KOS_E1000_RX_TEST
             if (probe_rx_frame(rx_buffers_[rx_head_], len)) break;
 #endif
+#ifdef KOS_E1000_RECOVERY_TEST
+            if (rx_buffers_[rx_head_][12] == 0x88 && rx_buffers_[rx_head_][13] == 0xB7) {
+                uint8_t reply[1518];
+                const auto* input = rx_buffers_[rx_head_];
+                String::memmove(reply, input + 6, 6);
+                String::memmove(reply + 6, input, 6);
+                String::memmove(reply + 12, input + 12, len - 12);
+                (void)tx_send(reply, len);
+                break;
+            }
+#endif
             kos_nic_driver_rx(rx_buffers_[rx_head_], len);
             break;
         case RxAction::BadLength: rx_count(rx_stats_.bad_length); break;
@@ -499,6 +565,138 @@ void E1000Driver::rx_poll() {
         __atomic_thread_fence(__ATOMIC_RELEASE);
         mmio_write32(REG_RDT, tail);
     }
+}
+
+E1000Driver::Health E1000Driver::health() {
+    TxGuard guard(tx_lock_);
+    return health_;
+}
+
+void E1000Driver::set_online_locked(bool online) {
+    if (health_.online == online) return;
+    health_.online = online;
+    ++health_.generation;
+    if (online) ++health_.link_up; else ++health_.link_down;
+}
+
+bool E1000Driver::recover_locked() {
+    const auto ctrl = mmio_read32(REG_CTRL);
+    if (ctrl == 0xffffffffu || (ctrl & CTRL_RST) ||
+        (mmio_read32(REG_TCTL) & TCTL_EN) || (mmio_read32(REG_RCTL) & RCTL_EN) ||
+        !enable_pci_bus_mastering(false))
+        return false;
+    health_.tx_canceled += tx_stats_.pending;
+    mmio_write32(REG_IMC, 0xffffffffu);
+    mmio_write32(REG_CTRL, (ctrl | CTRL_SLU) & ~(1u << 11));
+    write_mac_locked(active_mac_);
+    program_tx_ring();
+    program_rx_ring();
+    if (!enable_pci_bus_mastering()) return false;
+    start_engines();
+    return true;
+}
+
+void E1000Driver::service() {
+    enum class Event { None, Down, Up, Stall, Reset, Failed } event = Event::None;
+    {
+        // Use the same non-waiting RX token before TX lock, just as an RX
+        // callback may take TX. Never wait for hardware while either is held.
+        RxPollGuard rx(rx_polling_);
+        if (!rx.owns) return;
+        TxGuard tx(tx_lock_);
+        const auto now = ticks();
+        const auto hz = kos::process::PIT::GetFrequency();
+        const uint32_t settle = hz / 50 + 1; // >= 20 ms between phases
+        switch (phase_) {
+        case Phase::Running: {
+            const auto status = mmio_read32(REG_STATUS);
+            const bool up = status != 0xffffffffu && (status & STATUS_LU);
+            if (up != health_.online) {
+                set_online_locked(up);
+                event = up ? Event::Up : Event::Down;
+            }
+            tx_reclaim_locked();
+            if (!tx_stats_.pending) break;
+            if (now - last_progress_ < hz / 2 + 1) break; // 500 ms without DD
+            ++health_.watchdog;
+            set_online_locked(false);
+            __atomic_store_n(&io_running_, false, __ATOMIC_RELEASE);
+            mmio_write32(REG_IMC, 0xffffffffu);
+            mmio_write32(REG_RCTL, mmio_read32(REG_RCTL) & ~RCTL_EN);
+            mmio_write32(REG_TCTL, mmio_read32(REG_TCTL) & ~TCTL_EN);
+            (void)mmio_read32(REG_STATUS); // drain posted MMIO writes
+            phase_ = Phase::Quiescing;
+            phase_tick_ = now;
+            event = Event::Stall;
+            break;
+        }
+        case Phase::Quiescing:
+            if (now - phase_tick_ < settle) break;
+            if (!enable_pci_bus_mastering(false)) {
+                phase_ = Phase::Failed;
+                ++health_.reset_failures;
+                event = Event::Failed;
+                break;
+            }
+            mmio_write32(REG_CTRL, mmio_read32(REG_CTRL) | CTRL_RST);
+            (void)mmio_read32(REG_STATUS);
+            phase_ = Phase::Resetting;
+            phase_tick_ = now;
+            break;
+        case Phase::Resetting:
+            if (now - phase_tick_ < settle) break;
+            if (mmio_read32(REG_CTRL) & CTRL_RST && now - phase_tick_ < hz / 5 + 1) break;
+            if (!recover_locked()) {
+                (void)enable_pci_bus_mastering(false);
+                phase_ = Phase::Failed; // Keep all DMA allocations pinned; never reuse on failure.
+                ++health_.reset_failures;
+                event = Event::Failed;
+                break;
+            }
+            phase_ = Phase::Running;
+#ifdef KOS_E1000_RECOVERY_TEST
+            probe_stalled_ = false;
+#endif
+            ++health_.resets;
+            ++health_.generation;
+            __atomic_store_n(&io_running_, true, __ATOMIC_RELEASE);
+            event = Event::Reset;
+            break;
+        case Phase::Failed: break;
+        }
+    }
+    switch (event) {
+    case Event::Down: Logger::Log("e1000: link down"); break;
+    case Event::Up: Logger::Log("e1000: link up"); break;
+    case Event::Stall: Logger::Log("e1000: TX watchdog quiescing DMA"); break;
+    case Event::Reset: {
+        const auto h = health();
+        char report[90];
+        kos::sys::snprintf(report, sizeof(report), "resets=%u canceled=%u",
+                           h.resets, h.tx_canceled);
+        Logger::LogKV("e1000: DMA recovery complete", report);
+        break;
+    }
+    case Event::Failed: Logger::Log("e1000: DMA recovery failed, adapter disabled"); break;
+    default: break;
+    }
+}
+
+namespace kos::drivers::net::e1000 {
+bool ReadHealth(E1000Driver::Health& out) {
+    if (!g_e1000_instance) return false;
+    out = g_e1000_instance->health();
+    return true;
+}
+bool ReadCounters(E1000Driver::Health& h, E1000Driver::TxStats& tx, E1000Driver::RxStats& rx) {
+    if (!ReadHealth(h)) return false;
+    tx = g_e1000_instance->tx_stats();
+    rx = g_e1000_instance->rx_stats();
+    return true;
+}
+void Service() {
+    if (g_e1000_instance) g_e1000_instance->service();
+}
 }
 
 void E1000Driver::snapshot_rx_registers() {
@@ -594,13 +792,14 @@ void E1000Driver::Activate() {
         
         // Initialize hardware
         if (init_hardware()) {
-            // Store instance pointer for TX callback
-            g_e1000_instance = this;
-            
-            // Register TX function
-            kos_nic_register_tx(e1000_tx_impl);
             uint8_t original[6];
             read_mac_address(original);
+            String::memmove(active_mac_, original, 6);
+            const auto initial_status = mmio_read32(REG_STATUS);
+            health_.online = initial_status != 0xffffffffu && (initial_status & STATUS_LU);
+            __atomic_store_n(&io_running_, true, __ATOMIC_RELEASE);
+            g_e1000_instance = this;
+            kos_nic_register_tx(e1000_tx_impl);
 #ifdef KOS_E1000_TX_TEST
             Logger::Log(probe_tx_ring(original) ? "NET230 TX PROBE PASS" : "NET230 TX PROBE FAIL");
 #endif

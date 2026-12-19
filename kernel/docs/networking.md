@@ -267,3 +267,45 @@ fills the ring, then checks continued bidirectional traffic with 60- and
     cmake --build /tmp/kos-rx-test --target e1000-rx-test
 
 Reference: Intel 8254x developer's manual, sections 3.2 and 3.2.3.
+
+### e1000 link changes and recovery
+
+The network worker samples link status and reports transitions. Temporary
+link loss rejects new transmits; link-up clears cached ARP neighbors and
+announces the retained static address. In DHCP mode the worker drops the
+old address and requests a fresh lease, preserving an explicit DNS
+override. If the lease fails, the interface stays unconfigured, with a
+five-second delay before another attempt. The saved network profile is
+not modified. Pending higher-layer requests still use their own timeouts.
+
+If pending TX descriptors stop reporting completion for 500 ms (PIT
+time, checked by the worker), the driver pauses TX/RX and masks device
+interrupts. It lets the engines settle, disables and verifies PCI bus
+mastering, requests global reset and waits for reset completion through
+bounded worker steps. The driver does not rewrite the rings until the
+reset is clear and both DMA engines are off. It reuses the pinned buffers,
+restores the active MAC, and programs the rings before permitting DMA
+again. No step waits for the hardware with a driver lock held. If reset
+cannot be established, the adapter stays disabled with its DMA memory
+pinned until reboot. PCI configuration transactions serialize the CF8/CFC
+access shared by the device and inventory paths.
+
+The read-only shell command netstats reports the current link, TX/RX
+software counters, watchdog attempts, successful resets, terminal reset
+failures, and descriptors canceled by recovery. A reclaimed descriptor
+does not confirm packet delivery. Counters wrap at 32 bits and samples
+of separate counters may come from slightly different instants. Link
+changes and watchdog events log once per event, not per packet.
+
+The opt-in test uses private QEMU Ethernet traffic, QMP link flaps while
+frames are in flight, and two controlled missing TX doorbells to exercise
+the watchdog at 1 and 4 vCPU. It checks post-recovery frames byte for byte,
+static IP announcements, and DHCP reacquisition on restricted user-mode
+networking. No live hardware, PCI hot removal, or suspend/resume validation
+is implied.
+
+    cmake -S . -B /tmp/kos-link-test -DKOS_E1000_RECOVERY_TEST=ON
+    cmake --build /tmp/kos-link-test --target e1000-recovery-test
+
+Reference: [Intel 8254x developer's manual](https://www.intel.com/content/dam/doc/manual/pci-pci-x-family-gbe-controllers-software-dev-manual.pdf),
+device reset, transmit/receive enable, and device status registers.

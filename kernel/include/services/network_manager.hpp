@@ -127,7 +127,7 @@ namespace kos {
             * @brief Ask a DHCP server for the address configuration
             * @return True if a lease was obtained (cfg_ is filled from it)
             */
-            bool runDhcp();
+            bool runDhcp(bool recovery = false);
             void publishConfig();
 
             /*
@@ -149,6 +149,7 @@ namespace kos {
             */
             NetConfig cfg_{};
             bool dhcp_configured_ = false;
+            char configured_dns_[16]{};
             
             // Optional worker thread so the service is visible in 'top'
             /*

@@ -105,6 +105,11 @@ add_library(kernel_objs OBJECT
 )
 target_compile_options(kernel_objs PRIVATE -m32 -march=i386 -mno-sse -mno-mmx -mno-sse2)
 target_compile_definitions(kernel_objs PRIVATE KOS_INPUT_DEBUG=$<IF:$<BOOL:${KOS_INPUT_DEBUG}>,1,0>)
+option(KOS_E1000_RECOVERY_TEST "Enable the isolated e1000 watchdog/link fixture" OFF)
+if(KOS_E1000_RECOVERY_TEST)
+    target_compile_definitions(kernel_objs PRIVATE KOS_E1000_RECOVERY_TEST)
+endif()
+
 option(KOS_E1000_TX_TEST "Enable the isolated e1000 TX DMA probe" OFF)
 if(KOS_E1000_TX_TEST)
     target_compile_definitions(kernel_objs PRIVATE KOS_E1000_TX_TEST)
@@ -1134,6 +1139,12 @@ endif()
 if(KOS_E1000_RX_TEST)
     add_custom_target(e1000-rx-test
         COMMAND python3 "${KOS_ROOT_DIR}/../tools/e1000_rx_test.py" "${ISO_OUT}" "${KOS_SEED}"
+        DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+endif()
+
+if(KOS_E1000_RECOVERY_TEST)
+    add_custom_target(e1000-recovery-test
+        COMMAND python3 "${KOS_ROOT_DIR}/../tools/e1000_recovery_test.py" "${ISO_OUT}" "${KOS_SEED}"
         DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 endif()
 

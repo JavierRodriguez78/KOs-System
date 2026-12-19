@@ -6,6 +6,7 @@
 #include <net/netstack.hpp>
 #include <kos/user_syscall.h>
 #include <net/nic.hpp>
+#include <arch/x86/hardware/cpu/smp.hpp>
 #include <drivers/net/e1000/e1000_poll.h>
 #include <console/logger.hpp>
 #include <lib/stdio.hpp>
@@ -81,6 +82,11 @@ bool g_ready = false;
 struct ArpEntry { uint32_t ip; uint8_t mac[6]; bool used; };
 ArpEntry g_arp[ARP_CACHE_SIZE];
 int g_arp_next = 0;
+kos::arch::x86::smp::SpinLock arp_lock{};
+struct ArpGuard {
+    uint32_t flags = kos::arch::x86::smp::SpinLockIrqSave(arp_lock);
+    ~ArpGuard() { kos::arch::x86::smp::SpinUnlockIrqRestore(arp_lock, flags); }
+};
 
 // An ICMP echo (a = ident, b = seq) or UDP (a = source port, b = destination
 // port) probe waiting for its answer.
@@ -159,7 +165,7 @@ bool send_frame(const uint8_t dst_mac[6], uint16_t type, uint8_t* frame, uint32_
 }
 
 bool arp_lookup(uint32_t ip, uint8_t mac_out[6]) {
-    IrqGuard g;
+    ArpGuard g;
     for (int i = 0; i < ARP_CACHE_SIZE; ++i) {
         if (g_arp[i].used && g_arp[i].ip == ip) { copy(mac_out, g_arp[i].mac, 6); return true; }
     }
@@ -167,6 +173,7 @@ bool arp_lookup(uint32_t ip, uint8_t mac_out[6]) {
 }
 
 void arp_store(uint32_t ip, const uint8_t mac[6]) {
+    ArpGuard g;
     for (int i = 0; i < ARP_CACHE_SIZE; ++i) {
         if (g_arp[i].used && g_arp[i].ip == ip) { copy(g_arp[i].mac, mac, 6); return; }
     }
@@ -461,10 +468,15 @@ bool ChangeLinkMac(const uint8_t mac[6], bool unconfigure_ip) {
     IrqGuard g;
     if (g_dhcp.active || !kos_nic_apply_mac(mac)) return false;
     copy(g_cfg.mac, mac, 6);
-    for (auto& entry : g_arp) entry.used = false;
-    g_arp_next = 0;
+    InvalidateNeighbors();
     if (unconfigure_ip) g_cfg.ip = g_cfg.mask = g_cfg.gw = g_cfg.dns = 0;
     return true;
+}
+
+void InvalidateNeighbors() {
+    ArpGuard guard;
+    for (auto& entry : g_arp) entry.used = false;
+    g_arp_next = 0;
 }
 
 void AnnounceAddress() {

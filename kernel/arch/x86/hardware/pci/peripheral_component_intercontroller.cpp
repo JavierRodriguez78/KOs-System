@@ -1,4 +1,5 @@
 #include <console/logger.hpp>
+#include <arch/x86/hardware/cpu/smp.hpp>
 #include "peripheral_component_intercontroller.hpp"
 #include <arch/x86/hardware/pci/peripheral_component_inter_constants.hpp>
 
@@ -9,6 +10,14 @@ using namespace kos::console;
 using namespace kos::arch::x86::hardware::pci;
 
 
+
+namespace {
+kos::arch::x86::smp::SpinLock pci_config_lock{};
+struct PciConfigGuard {
+    uint32_t flags = kos::arch::x86::smp::SpinLockIrqSave(pci_config_lock);
+    ~PciConfigGuard() { kos::arch::x86::smp::SpinUnlockIrqRestore(pci_config_lock, flags); }
+};
+}
 
 PeripheralComponentIntercontroller::PeripheralComponentIntercontroller()
 : dataPort(PCI_DATA_PORT),
@@ -25,6 +34,8 @@ PeripheralComponentIntercontroller::~PeripheralComponentIntercontroller()
 
 uint32_t PeripheralComponentIntercontroller::Read(uint16_t bus, uint16_t device, uint16_t function, uint32_t registeroffset)
 {
+    PciConfigGuard guard;
+
     uint32_t id=
         PCI_ENABLE_BIT
         | ((bus & PCI_BUS_MASK) << PCI_BUS_SHIFT)
@@ -40,6 +51,8 @@ uint32_t PeripheralComponentIntercontroller::Read(uint16_t bus, uint16_t device,
                 
 void PeripheralComponentIntercontroller::Write(uint16_t bus, uint16_t device, uint16_t function, uint32_t registeroffset, uint32_t value)
 {
+    PciConfigGuard guard;
+
     uint32_t id=
         PCI_ENABLE_BIT
         | ((bus & PCI_BUS_MASK) << PCI_BUS_SHIFT)

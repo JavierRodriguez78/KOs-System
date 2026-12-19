@@ -48,6 +48,8 @@ namespace kos {
                 static constexpr uint32_t CTRL_RST   = 0x04000000; // Device Reset
                 static constexpr uint32_t CTRL_SLU   = 0x00000040; // Set Link Up
                 
+                static constexpr uint32_t STATUS_LU = 1u << 1; // Link Up
+
                 // RCTL bits
                 static constexpr uint32_t RCTL_EN    = 0x00000002; // Receiver Enable
                 static constexpr uint32_t RCTL_UPE   = 0x00000008; // Unicast Promiscuous Enable
