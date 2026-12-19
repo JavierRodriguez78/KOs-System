@@ -352,15 +352,21 @@ Hold an arrow key to move the square of the focused window; <kbd>Esc</kbd> or th
 
 **Ceniza** is an original first-person shooter and an example program for `kcc`: a descent into a burnt-out foundry with two kinds of animated monsters built from many shapes, a pistol and a shotgun held in hand, lamps that light the rooms and cast soft shadows, a muzzle flash that lights the walls, synthesized sound effects placed in the world and generated music. Open `/home/examples/ceniza/ceniza.kcc` in the IDE and press <kbd>F9</kbd>: `kcc-user` compiles it with the 3D renderer from source and runs it isolated in Ring 3, in the default (protected) mode. WASD or the arrows move, Shift runs, Ctrl, Space or a left click fires, dragging with the right button looks around, <kbd>1</kbd>/<kbd>2</kbd> switch weapons, <kbd>M</kbd> mutes the music. It draws with the CPU at 320x240 (about 10 fps in QEMU without KVM); `-m map.txt` plays your own text map. It needs `-DKOS_AUDIO=pa` (or another backend) for sound in QEMU. See [Ceniza](kernel/docs/ceniza.md).
 
-**Faro de Bruma** is an original 2D platform game for the graphical desktop. From the KOs desktop terminal:
+**Faro de Bruma** is an original 2D platform game for the graphical desktop.
+Open `/home/examples/faro.kcc` in the desktop IDE in protected mode. F5 builds
+`faro.uelf` in your private home; F9 builds and runs it in Ring 3, with the
+project directory as the working directory. From a graphical terminal (example
+UID 0; replace `/home/users/0` with your own private directory):
 
     cd /home/examples
-    kcc faro.c
-    ./faro
+    kcc-user --project -o /home/users/0/faro.uelf ./faro.c
+    run-kcc-user /home/users/0/faro.uelf
 
-It is also a project: open `/home/examples/faro.kcc` in the IDE to browse its sources and build it with F5. The source is split by responsibility inside `disk/home/examples/faro-src/`: `game/` holds the level and physics, `gfx/` the BMP loader and drawing, `ui/` the intro/menu state, and `app/` the KOs window and event loop. Keep the whole `faro-src/` folder beside `faro.c` in the guest. The latter is a small entry point that includes the modules so the single-file `kcc faro.c` command still works.
-
-The original pixel art lives in `/home/examples/faro-art.bmp`: a scrolling coastal backdrop, animated sprites, terrain, and a lighthouse. The game loads this atlas at startup (keep it on disk beside the source). To recreate the BMP from the repository, run `python3 tools/draw_faro_atlas.py` on the host. No image library is needed in KOs.
+Keep `faro-src/` and `faro-art.bmp` alongside the project and run it from
+that directory. The old Ring 0 executable is not used. The game loads the atlas
+from its working directory and reports an error if it is missing or invalid;
+it does not take textures from a different project. To recreate the original
+pixel art, run `python3 tools/draw_faro_atlas.py` on the host.
 
 Press Enter to skip the opening or choose **Jugar** in the menu. Use Left/Right to move, Space or Up to jump, R to restart and Esc to return to the menu. Choose **Salir** or press Esc in the menu to close the game. Collect six optional crystals, jump on the patrols and reach the lighthouse. It uses `<kos/gfx.h>` without GPU acceleration or audio.
 

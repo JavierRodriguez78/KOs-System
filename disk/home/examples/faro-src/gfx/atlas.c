@@ -1,8 +1,8 @@
 #include "atlas.h"
 
-#if defined(__KOS__) || defined(FARO_TEST) || defined(FARO_HOST_TEST)
+#if (defined(__KOS__) && !defined(__KOS_RING3__)) || defined(FARO_TEST) || defined(FARO_HOST_TEST)
 #include <stdio.h>
-#else
+#elif !defined(__KOS__)
 #include <lib/libc/net.h>
 #endif
 
@@ -28,7 +28,7 @@ static int prepare_atlas(int size) {
     for(int i=0;i<256;++i) palette[i]=read_le(54+4*i,4)&0xffffffu;
     return 1;
 }
-#if defined(__KOS__) || defined(FARO_TEST) || defined(FARO_HOST_TEST)
+#if (defined(__KOS__) && !defined(__KOS_RING3__)) || defined(FARO_TEST) || defined(FARO_HOST_TEST)
 int faro_atlas_load(const char *path) {
     FILE *f=fopen(path,"rb");
     if(!f) return 0;
@@ -39,6 +39,8 @@ int faro_atlas_load(const char *path) {
 }
 #else
 int faro_atlas_load(const char *path) {
+    /* Read at most one byte past the valid size to detect trailing data.
+     * kcc-user uses protected file handles here without buffering the file. */
     return prepare_atlas(kos_readfile((const int8_t*)path,atlas,sizeof atlas));
 }
 #endif

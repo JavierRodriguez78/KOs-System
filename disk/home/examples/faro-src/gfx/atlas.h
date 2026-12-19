@@ -4,7 +4,6 @@
 #include "../types.h"
 
 #define FARO_ART_PATH "faro-art.bmp"
-#define FARO_ART_FALLBACK "/home/examples/faro-art.bmp"
 #define FARO_ATLAS_WIDTH 256
 #define FARO_ATLAS_HEIGHT 192
 
