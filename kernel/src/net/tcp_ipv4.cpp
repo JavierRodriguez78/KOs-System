@@ -60,12 +60,132 @@ uint32_t last_tick;
 uint32_t fraction;
 constexpr uint32_t arp_retry_ms = 250;
 
+// A client is owned exclusively by the TCP worker. No PCB or mutable
+// buffer is visible to an application; #164 will broker its own handles.
+struct Client {
+    enum class State { Idle, Connecting, Connected, Eof, Error };
+    tcp_pcb* pcb{};
+    State state{State::Idle};
+    static constexpr unsigned capacity = 4096;
+    static_assert(capacity >= TCP_WND, "one full receive window must fit");
+    uint8_t rx[capacity];
+    unsigned used{};
+    uint32_t started_ms{};
+
+    static err_t connected(void* arg, tcp_pcb*, err_t e) {
+        auto& self = *static_cast<Client*>(arg);
+        self.state = e == ERR_OK ? State::Connected : State::Error;
+        return ERR_OK;
+    }
+
+    static void error(void* arg, err_t) {
+        auto& self = *static_cast<Client*>(arg);
+        self.pcb = nullptr; // lwIP already freed it.
+        self.state = State::Error;
+    }
+
+    static err_t receive(void* arg, tcp_pcb*, pbuf* p, err_t e) {
+        auto& self = *static_cast<Client*>(arg);
+        if (!p) {
+            self.state = e == ERR_OK ? State::Eof : State::Error;
+            return ERR_OK;
+        }
+        // Refusing a pbuf leaves it with lwIP; acknowledge the bytes only
+        // after the consumer drains them, not when this callback runs.
+        if (p->tot_len > capacity - self.used) return ERR_MEM;
+        const auto n = p->tot_len;
+        if (e != ERR_OK || pbuf_copy_partial(p, self.rx + self.used, n, 0) != n) {
+            self.state = State::Error;
+            pbuf_free(p);
+            return ERR_OK;
+        }
+        self.used += n;
+        pbuf_free(p);
+        return ERR_OK;
+    }
+
+    void callbacks(bool attach) {
+        tcp_arg(pcb, attach ? this : nullptr);
+        tcp_recv(pcb, attach ? receive : nullptr);
+        tcp_err(pcb, attach ? error : nullptr);
+    }
+
+    bool connect(const ip_addr_t& peer, uint16_t port) {
+        if (pcb || !link.ip || !port) return false;
+        used = 0;
+        pcb = tcp_new_ip_type(IPADDR_TYPE_V4);
+        if (!pcb) return false;
+        callbacks(true);
+        started_ms = tcp_now_ms;
+        state = State::Connecting;
+        if (tcp_connect(pcb, &peer, port, connected) == ERR_OK) return true;
+        cancel();
+        state = State::Error;
+        return false;
+    }
+
+    unsigned write(const uint8_t* bytes, unsigned count) {
+        if (!pcb || state != State::Connected || !count) return 0;
+        unsigned n = tcp_sndbuf(pcb);
+        if (n > count) n = count;
+        if (n > TCP_MSS) n = TCP_MSS;
+        if (!n || tcp_write(pcb, bytes, n, TCP_WRITE_FLAG_COPY) != ERR_OK) return 0;
+        (void)tcp_output(pcb);
+        return n;
+    }
+
+    unsigned read(uint8_t* dst, unsigned count) {
+        const auto n = count < used ? count : used;
+        if (!n) return 0;
+        memcpy(dst, rx, n);
+        memmove(rx, rx + n, used - n);
+        used -= n;
+        if (pcb) tcp_recved(pcb, n);
+        return n;
+    }
+
+    bool close() {
+        if (!pcb || used || (state != State::Connected && state != State::Eof))
+            return false;
+        callbacks(false);
+        if (tcp_close(pcb) != ERR_OK) {
+            callbacks(true);
+            return false;
+        }
+        pcb = nullptr; // lwIP owns any remaining FIN/TIME_WAIT.
+        state = State::Idle;
+        return true;
+    }
+
+    void cancel() {
+        if (pcb) {
+            callbacks(false);
+            tcp_abort(pcb);
+            pcb = nullptr;
+        }
+        used = 0;
+        state = State::Idle;
+    }
+
+    void expire(uint32_t timeout_ms) {
+        if (state == State::Connecting && tcp_now_ms - started_ms >= timeout_ms) {
+            cancel();
+            state = State::Error;
+        }
+    }
+};
+
 #ifdef KOS_TCP_LWIP_TEST
-constexpr char tx_payload[] = "KOs TCP request";
-constexpr char rx_payload[] = "TCP fixture reply";
-tcp_pcb* probe;
-bool started, done, failed, discarded_syn, retransmitted;
-size_t received;
+constexpr unsigned payload_size = 8192;
+constexpr uint32_t fixture_ip = 0x0a000264u;
+constexpr uint16_t fixture_port = 19000, cancel_port = 19002;
+Packet delayed;
+bool held_data, reordered_data;
+uint32_t held_seq, held_since;
+bool fin[2];
+Client client;
+unsigned round, sent, received;
+bool initialized, timeout_checked, done, failed, discarded_syn, retransmitted, discarded_cancel;
 uint32_t start_ms;
 #endif
 
@@ -82,7 +202,12 @@ err_t output(netif*, pbuf* p, const ip4_addr_t* dest) {
     if (pbuf_copy_partial(p, packet, p->tot_len, 0) != p->tot_len) return ERR_BUF;
     const auto dst = host_word(*dest);
 #ifdef KOS_TCP_LWIP_TEST
-    if (dst == 0x0a000264u && (packet[33] & 0x12u) == 0x02u) {
+    const unsigned port = (unsigned(packet[22]) << 8) | packet[23];
+    if (dst == fixture_ip && (packet[33] & 0x12u) == 0x02u) {
+        if (port == cancel_port) {
+            discarded_cancel = true;
+            return ERR_OK; // Do not put the cancellation probe on the wire.
+        }
         if (!discarded_syn) {
             discarded_syn = true;
             return ERR_OK; // Private fixture models one lost SYN on the wire.
@@ -93,7 +218,12 @@ err_t output(netif*, pbuf* p, const ip4_addr_t* dest) {
     const auto hop = (dst & link.mask) == (link.ip & link.mask) ? dst : link.gateway;
     const bool ask = !requested || last_hop != hop || tcp_now_ms - last_arp_ms >= arp_retry_ms;
     switch (Transmit(link, dst, packet, p->tot_len, ask)) {
-    case SendResult::Sent: return ERR_OK;
+    case SendResult::Sent:
+#ifdef KOS_TCP_LWIP_TEST
+        if (dst == fixture_ip && port >= fixture_port && port < fixture_port + 2 &&
+            (packet[33] & 0x01u)) fin[port - fixture_port] = true;
+#endif
+        return ERR_OK;
     case SendResult::NoRoute: return ERR_RTE;
     case SendResult::Retry:
         if (ask) { requested = true; last_hop = hop; last_arp_ms = tcp_now_ms; }
@@ -153,18 +283,62 @@ bool dequeue(Packet& packet) {
     return true;
 }
 
+void deliver(const Packet& packet) {
+    if (packet.generation != link.generation || !link.ip) return;
+    auto* p = pbuf_alloc(PBUF_RAW, packet.len, PBUF_POOL);
+    if (!p) return;
+    if (pbuf_take(p, packet.bytes, packet.len) != ERR_OK) {
+        pbuf_free(p);
+        return;
+    }
+    if (iface.input(p, &iface) != ERR_OK) pbuf_free(p);
+}
+
+#ifdef KOS_TCP_LWIP_TEST
+bool fixture_data(const Packet& p, uint32_t& seq) {
+    const auto* b = p.bytes;
+    if (p.len < 41 || b[0] != 0x45 || b[9] != 6 ||
+        b[12] != 10 || b[13] != 0 || b[14] != 2 || b[15] != 100 ||
+        ((unsigned(b[20]) << 8) | b[21]) != fixture_port ||
+        (b[32] >> 4) < 5 || 20u + unsigned(b[32] >> 4) * 4u >= p.len) return false;
+    seq = (uint32_t(b[24]) << 24) | (uint32_t(b[25]) << 16) |
+          (uint32_t(b[26]) << 8) | b[27];
+    return true;
+}
+#endif
+
 void service_input() {
     Packet packet;
     for (unsigned i = 0; i < batch && dequeue(packet); ++i) {
-        if (packet.generation != link.generation || !link.ip) continue;
-        auto* p = pbuf_alloc(PBUF_RAW, packet.len, PBUF_POOL);
-        if (!p) continue; // TCP peers retransmit; pools are deliberately bounded.
-        if (pbuf_take(p, packet.bytes, packet.len) != ERR_OK) {
-            pbuf_free(p);
-            continue;
+#ifdef KOS_TCP_LWIP_TEST
+        uint32_t seq;
+        if (!reordered_data && packet.generation == link.generation && fixture_data(packet, seq)) {
+            if (!held_data) {
+                delayed = packet;
+                held_data = true;
+                held_seq = seq;
+                held_since = tcp_now_ms;
+                continue;
+            }
+            const auto delta = seq - held_seq;
+            if (!delta) continue;
+            if (delta < 0x80000000u) {
+                deliver(packet);
+                deliver(delayed);
+                held_data = false;
+                reordered_data = true;
+                continue;
+            }
         }
-        if (iface.input(p, &iface) != ERR_OK) pbuf_free(p);
+#endif
+        deliver(packet);
     }
+#ifdef KOS_TCP_LWIP_TEST
+    if (held_data && tcp_now_ms - held_since >= 1000u) {
+        deliver(delayed);
+        held_data = false;
+    }
+#endif
 }
 
 void sample_clock() {
@@ -179,79 +353,80 @@ void sample_clock() {
 }
 
 #ifdef KOS_TCP_LWIP_TEST
-void fail_probe() {
-    if (!failed && !done) Logger::Log("NET232 TCP PROBE FAIL");
+void fail_probe(const char* reason) {
+    Logger::LogKV("NET158 failure", reason);
+    client.cancel();
+    if (!failed) Logger::Log("NET158 TCP CLIENT FAIL");
     failed = true;
 }
-void tcp_error(void*, err_t) {
-    probe = nullptr;
-    fail_probe();
-}
-err_t tcp_receive(void*, tcp_pcb* pcb, pbuf* p, err_t err) {
-    if (!p) {
-        if (received != sizeof(rx_payload) - 1) fail_probe();
-        return ERR_OK;
-    }
-    char bytes[sizeof(rx_payload) - 1];
-    const unsigned len = p->tot_len;
-    if (err != ERR_OK || len > sizeof(bytes) - received ||
-        pbuf_copy_partial(p, bytes, len, 0) != len ||
-        memcmp(bytes, rx_payload + received, len) != 0) {
-        pbuf_free(p);
-        fail_probe();
-        return ERR_OK;
-    }
-    received += len;
-    tcp_recved(pcb, len);
-    pbuf_free(p);
-    return ERR_OK;
-}
-err_t tcp_connected(void*, tcp_pcb* pcb, err_t err) {
-    if (err != ERR_OK || tcp_write(pcb, tx_payload, sizeof(tx_payload) - 1,
-                                    TCP_WRITE_FLAG_COPY) != ERR_OK) {
-        fail_probe();
-        return ERR_OK;
-    }
-    (void)tcp_output(pcb);
-    return ERR_OK;
+
+uint8_t pattern(unsigned offset, unsigned salt) {
+    return static_cast<uint8_t>(offset * 31 + (offset >> 8) + salt + round);
 }
 
 void service_probe() {
-    if (done || failed) return;
-    if (!started && link.ip) {
-        // Only the explicit fixture build initiates a connection. QEMU routes
-        // this fixed private guestfwd target to a loopback-only host listener.
-        started = true;
+    if (done || failed || !link.ip) return;
+    if (!initialized) {
+        initialized = true;
         start_ms = tcp_now_ms;
-        Logger::Log("NET232 TCP PROBE START");
-        probe = tcp_new_ip_type(IPADDR_TYPE_V4);
-        if (!probe) { fail_probe(); return; }
-        tcp_err(probe, tcp_error);
-        tcp_recv(probe, tcp_receive);
+        Logger::Log("NET158 TCP CLIENT START");
         ip_addr_t peer;
         IP_ADDR4(&peer, 10, 0, 2, 100);
-        if (tcp_connect(probe, &peer, 19000, tcp_connected) != ERR_OK) {
-            tcp_err(probe, nullptr);
-            tcp_abort(probe);
-            probe = nullptr;
-            fail_probe();
-        }
+        if (!client.connect(peer, cancel_port)) fail_probe("timeout connect");
+        return;
     }
-    if (probe && received == sizeof(rx_payload) - 1 && retransmitted) {
-        tcp_err(probe, nullptr);
-        if (tcp_close(probe) == ERR_OK) {
-            probe = nullptr;
-            done = true;
-            Logger::Log("NET232 TCP PROBE PASS (data, SYN retransmission)");
-        }
+    if (!timeout_checked) {
+        client.expire(250);
+        if (client.state == Client::State::Connecting) return;
+        if (client.state != Client::State::Error || client.pcb) { fail_probe("timeout cleanup"); return; }
+        timeout_checked = true;
+        ip_addr_t peer;
+        IP_ADDR4(&peer, 10, 0, 2, 100);
+        if (!client.connect(peer, cancel_port)) { fail_probe("cancel connect"); return; }
+        client.cancel();
+        if (client.pcb || client.state != Client::State::Idle) { fail_probe("cancel cleanup"); return; }
     }
-    if (started && !done && tcp_now_ms - start_ms > 30000u) {
-        if (probe) {
-            tcp_err(probe, nullptr);
-            tcp_abort(probe);
-            probe = nullptr;
+    if (tcp_now_ms - start_ms > 45000u) { fail_probe("overall timeout"); return; }
+    client.expire(20000);
+    if (client.state == Client::State::Error) { fail_probe("TCP client error or connect timeout"); return; }
+    if (client.state == Client::State::Idle) {
+        ip_addr_t peer;
+        IP_ADDR4(&peer, 10, 0, 2, 100);
+        if (!client.connect(peer, fixture_port + round)) fail_probe("fixture connect");
+        return;
+    }
+    uint8_t bytes[719];
+    if (sent < payload_size && client.state == Client::State::Connected) {
+        const auto left = payload_size - sent;
+        const auto n = left < sizeof(bytes) ? left : sizeof(bytes);
+        for (unsigned i = 0; i < n; ++i) bytes[i] = pattern(sent + i, 19);
+        sent += client.write(bytes, n);
+    }
+    // Read less than one segment at a time; the advertised window is
+    // reopened only when data is consumed.
+    const auto n = client.read(bytes, 331);
+    for (unsigned i = 0; i < n; ++i) {
+        if (received >= payload_size || bytes[i] != pattern(received, 83)) {
+            fail_probe("payload mismatch");
+            return;
         }
-        fail_probe();
+        ++received;
+    }
+    if (client.state == Client::State::Eof && !client.used && received != payload_size) {
+        fail_probe("early EOF");
+        return;
+    }
+    if (sent != payload_size || received != payload_size || client.used) return;
+    if (!client.close()) return;
+    if (!fin[round]) { fail_probe("FIN was not transmitted"); return; }
+    Logger::Log("NET158 TCP STREAM CLOSED");
+    if (++round < 2) {
+        sent = received = 0;
+    } else if (discarded_syn && retransmitted && discarded_cancel && reordered_data) {
+        done = true;
+        Logger::Log("NET158 TCP CLIENT PASS (stream, reorder, FIN, timeout, cancel, reconnect)");
+    } else {
+        fail_probe("missing cancellation, reorder or SYN marker");
     }
 }
 #endif
