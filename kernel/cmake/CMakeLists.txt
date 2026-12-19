@@ -105,6 +105,11 @@ add_library(kernel_objs OBJECT
 )
 target_compile_options(kernel_objs PRIVATE -m32 -march=i386 -mno-sse -mno-mmx -mno-sse2)
 target_compile_definitions(kernel_objs PRIVATE KOS_INPUT_DEBUG=$<IF:$<BOOL:${KOS_INPUT_DEBUG}>,1,0>)
+option(KOS_E1000_TX_TEST "Enable the isolated e1000 TX DMA probe" OFF)
+if(KOS_E1000_TX_TEST)
+    target_compile_definitions(kernel_objs PRIVATE KOS_E1000_TX_TEST)
+endif()
+
 option(KOS_VFAT_READ_TEST "Enable the VFAT QEMU read-only fixture probe" OFF)
 if(KOS_VFAT_READ_TEST)
     target_compile_definitions(kernel_objs PRIVATE KOS_VFAT_READ_TEST)
@@ -1114,6 +1119,12 @@ add_custom_target(ring3-clear-test
     COMMAND python3 "${KOS_ROOT_DIR}/../tools/ring3_runuser_test.py" "${ISO_OUT}" "${KOS_SEED}" --clear-shell
     COMMAND python3 "${KOS_ROOT_DIR}/../tools/shell_scrollback_test.py" "${ISO_OUT}" "${KOS_SEED}" --clear-shell
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+
+if(KOS_E1000_TX_TEST)
+    add_custom_target(e1000-tx-test
+        COMMAND python3 "${KOS_ROOT_DIR}/../tools/e1000_tx_test.py" "${ISO_OUT}"
+        DEPENDS iso USES_TERMINAL VERBATIM)
+endif()
 
 add_custom_target(ring3-net-test
     COMMAND python3 "${KOS_ROOT_DIR}/../tools/ring3_runuser_test.py" "${ISO_OUT}" "${KOS_SEED}" --net

@@ -119,76 +119,63 @@ bool E1000Driver::init_hardware() {
     
     // Initialize RX ring
     if (!init_rx_ring()) {
+        // TX was configured but not enabled, so the DMA pages are still ours.
+        free_unstarted_tx_ring();
         Logger::Log("e1000: RX ring initialization failed");
         return false;
     }
     
+    mmio_write32(REG_TIPG, 0x00702008); // copper inter-packet gap
+    mmio_write32(REG_TCTL, TCTL_EN | TCTL_PSP | (15 << TCTL_CT_SHIFT) | (64 << TCTL_COLD_SHIFT));
     Logger::Log("e1000: hardware initialization complete");
     return true;
 }
 
+void E1000Driver::free_unstarted_tx_ring() {
+    for (auto& buffer : tx_buffers_) {
+        if (buffer) Heap::Free(buffer);
+        buffer = nullptr;
+    }
+    if (tx_descs_) Heap::Free(tx_descs_);
+    tx_descs_ = nullptr;
+}
+
 bool E1000Driver::init_tx_ring() {
-    // Allocate TX descriptors (must be 16-byte aligned)
-    tx_descs_ = (TxDesc*)Heap::Alloc(sizeof(TxDesc) * TX_DESC_COUNT, 16);
+    // A page-aligned object that fits one page has a contiguous DMA range
+    // even when the kernel heap's neighboring pages are not contiguous.
+    constexpr uint32_t page_size = 4096;
+    constexpr uint32_t ring_bytes = sizeof(TxDesc) * TX_DESC_COUNT;
+    static_assert(sizeof(TxDesc) == 16 && ring_bytes % 128 == 0 && ring_bytes <= page_size);
+    static_assert(TX_DESC_COUNT >= 2 && TX_BUFFER_SIZE <= page_size);
+
+    tx_descs_ = static_cast<TxDesc*>(Heap::Alloc(ring_bytes, page_size));
     if (!tx_descs_) return false;
-    
-    // Allocate TX buffers
-    tx_buffers_ = (uint8_t**)Heap::Alloc(sizeof(uint8_t*) * TX_DESC_COUNT);
-    if (!tx_buffers_) {
-        Heap::Free(tx_descs_);
-        return false;
-    }
-    
-    // Initialize TX descriptors
-    for (uint32_t i = 0; i < TX_DESC_COUNT; ++i) {
-        tx_buffers_[i] = (uint8_t*)Heap::Alloc(TX_BUFFER_SIZE, 16);
-        if (!tx_buffers_[i]) {
-            // Cleanup on failure
-            for (uint32_t j = 0; j < i; ++j) {
-                Heap::Free(tx_buffers_[j]);
-            }
-            Heap::Free(tx_buffers_);
-            Heap::Free(tx_descs_);
-            return false;
-        }
-        
-        const phys_addr_t tx_buf_phys = Paging::GetPhys((virt_addr_t)(uintptr_t)tx_buffers_[i]);
-        if (!tx_buf_phys) {
-            for (uint32_t j = 0; j <= i; ++j) {
-                if (tx_buffers_[j]) Heap::Free(tx_buffers_[j]);
-            }
-            Heap::Free(tx_buffers_);
-            Heap::Free(tx_descs_);
-            return false;
-        }
-
-        tx_descs_[i].addr = (uint64_t)(uint32_t)tx_buf_phys;
-        tx_descs_[i].length = 0;
-        tx_descs_[i].cso = 0;
-        tx_descs_[i].cmd = 0;
-        tx_descs_[i].status = 1; // DD bit (descriptor done)
-        tx_descs_[i].css = 0;
-        tx_descs_[i].special = 0;
-    }
-    
-    tx_head_ = 0;
-    tx_tail_ = 0;
-
     const phys_addr_t tx_desc_phys = Paging::GetPhys((virt_addr_t)(uintptr_t)tx_descs_);
     if (!tx_desc_phys) {
+        free_unstarted_tx_ring();
         return false;
     }
-    
+
+    for (uint32_t i = 0; i < TX_DESC_COUNT; ++i) {
+        tx_buffers_[i] = static_cast<uint8_t*>(Heap::Alloc(TX_BUFFER_SIZE, page_size));
+        const auto phys = tx_buffers_[i] ? Paging::GetPhys((virt_addr_t)(uintptr_t)tx_buffers_[i]) : 0;
+        if (!phys) {
+            free_unstarted_tx_ring();
+            return false;
+        }
+        tx_descs_[i] = TxDesc{};
+        tx_descs_[i].addr = static_cast<uint64_t>(phys);
+    }
+    tx_head_ = tx_tail_ = 0;
+    tx_stats_ = TxStats{};
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+
     // Configure TX registers
     mmio_write32(REG_TDBAL, (uint32_t)tx_desc_phys);
     mmio_write32(REG_TDBAH, 0);
     mmio_write32(REG_TDLEN, TX_DESC_COUNT * sizeof(TxDesc));
     mmio_write32(REG_TDH, 0);
     mmio_write32(REG_TDT, 0);
-    
-    // Enable TX
-    mmio_write32(REG_TCTL, TCTL_EN | TCTL_PSP | (15 << TCTL_CT_SHIFT) | (64 << TCTL_COLD_SHIFT));
-    mmio_write32(REG_TIPG, 0x00702008);  // IPG values for copper
     
     Logger::Log("e1000: TX ring initialized");
     return true;
@@ -259,38 +246,131 @@ bool E1000Driver::init_rx_ring() {
     return true;
 }
 
-bool E1000Driver::tx_send(const uint8_t* data, uint32_t len) {
-    if (!tx_descs_ || !tx_buffers_ || len > TX_BUFFER_SIZE) {
+namespace {
+constexpr uint8_t tx_done = 1u << 0;
+constexpr uint8_t tx_errors = (1u << 1) | (1u << 2) | (1u << 3); // EC, LC and TU
+constexpr uint8_t tx_command = (1u << 0) | (1u << 1) | (1u << 3); // EOP, IFCS and RS
+
+class TxGuard {
+    kos::arch::x86::smp::SpinLock& lock_;
+    uint32_t flags_;
+public:
+    explicit TxGuard(kos::arch::x86::smp::SpinLock& lock)
+        : lock_(lock), flags_(kos::arch::x86::smp::SpinLockIrqSave(lock)) {}
+    ~TxGuard() { kos::arch::x86::smp::SpinUnlockIrqRestore(lock_, flags_); }
+};
+}
+
+void E1000Driver::tx_reclaim_locked() {
+    if (!tx_descs_) return;
+    // The device completes in order. Never use TDH as proof of completion.
+    while (tx_head_ != tx_tail_) {
+        const auto status = __atomic_load_n(&tx_descs_[tx_head_].status, __ATOMIC_ACQUIRE);
+        if (!(status & tx_done)) break;
+        // On coherent x86, acquire pairs the observed device write-back
+        // with subsequent CPU reuse of this descriptor and its buffer.
+        if (status & tx_errors) ++tx_stats_.errors;
+        ++tx_stats_.reclaimed;
+        --tx_stats_.pending;
+        tx_head_ = (tx_head_ + 1) % TX_DESC_COUNT;
+    }
+}
+
+bool E1000Driver::tx_enqueue_locked(const uint8_t* data, uint32_t len) {
+    // Accept a complete L2 frame without FCS (the device pads/appends FCS).
+    if (!tx_descs_ || !data || len < 14 || len > TX_BUFFER_SIZE) {
+        ++tx_stats_.invalid;
         return false;
     }
-    
-    // Get current tail descriptor
-    uint32_t tail = tx_tail_;
-    TxDesc* desc = &tx_descs_[tail];
-    
-    // Check if descriptor is free (DD bit set)
-    if (!(desc->status & 1)) {
-        // Descriptor still in use
+    tx_reclaim_locked();
+    const uint32_t next = (tx_tail_ + 1) % TX_DESC_COUNT;
+    // Leave one descriptor unused: TDT == TDH is the hardware empty state.
+    if (next == tx_head_) {
+        ++tx_stats_.full;
         return false;
     }
-    
-    // Copy data to TX buffer
-    for (uint32_t i = 0; i < len; ++i) {
-        tx_buffers_[tail][i] = data[i];
-    }
-    
-    // Setup descriptor
-    desc->length = (uint16_t)len;
-    desc->cso = 0;
-    desc->cmd = 0x0B; // EOP | IFCS | RS
-    desc->status = 0;  // Clear DD bit
-    
-    // Update tail pointer
-    tx_tail_ = (tail + 1) % TX_DESC_COUNT;
-    mmio_write32(REG_TDT, tx_tail_);
-    
+    auto& desc = tx_descs_[tx_tail_];
+    String::memmove(tx_buffers_[tx_tail_], data, len);
+    desc.status = 0;
+    desc.length = static_cast<uint16_t>(len);
+    desc.cmd = tx_command;
+    tx_tail_ = next;
+    ++tx_stats_.queued;
+    ++tx_stats_.pending;
     return true;
 }
+
+void E1000Driver::tx_publish_locked() {
+    // Coherent write-back DMA memory on x86 is store-ordered before the
+    // uncached MMIO doorbell. The release fence keeps compiler ordering.
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    mmio_write32(REG_TDT, tx_tail_);
+}
+
+bool E1000Driver::tx_send(const uint8_t* data, uint32_t len) {
+    TxGuard guard(tx_lock_);
+    if (!tx_enqueue_locked(data, len)) return false;
+    tx_publish_locked();
+    return true; // accepted by the ring, not an end-to-end acknowledgement
+}
+
+E1000Driver::TxStats E1000Driver::tx_stats() {
+    TxGuard guard(tx_lock_);
+    tx_reclaim_locked();
+    return tx_stats_;
+}
+
+void E1000Driver::tx_poll() {
+    TxGuard guard(tx_lock_);
+    tx_reclaim_locked();
+}
+
+#ifdef KOS_E1000_TX_TEST
+bool E1000Driver::probe_tx_ring(const uint8_t mac[6]) {
+    uint8_t frame[1514];
+    auto fill = [&](uint32_t seq) {
+        const uint32_t len = seq % 2 ? sizeof(frame) : 60;
+        for (uint32_t i = 0; i < len; ++i) frame[i] = static_cast<uint8_t>(seq + 31 * i);
+        const uint8_t peer[6] = {0x02, 0x00, 0x00, 0x00, 0x00, 0x01};
+        String::memmove(frame, peer, 6);
+        String::memmove(frame + 6, mac, 6);
+        frame[12] = 0x88;
+        frame[13] = 0xB5; // IEEE local experimental EtherType, private QEMU socket
+        frame[14] = static_cast<uint8_t>(seq >> 8);
+        frame[15] = static_cast<uint8_t>(seq);
+        return len;
+    };
+    if (tx_send(nullptr, 60) || tx_send(frame, 13) || tx_send(frame, TX_BUFFER_SIZE + 1)) return false;
+    auto drain = [&]() {
+        for (uint32_t polls = 0; polls < 1000000; ++polls) {
+            if (tx_stats().pending == 0) return true;
+            asm volatile("pause");
+        }
+        return false;
+    };
+
+    constexpr uint32_t bursts = 12;
+    uint32_t seq = 0;
+    for (uint32_t batch = 0; batch < bursts; ++batch) {
+        // Withhold the doorbell to force real backpressure deterministically,
+        // then let the NIC DMA and reclaim DD before the next wrap.
+        {
+            TxGuard guard(tx_lock_);
+            for (uint32_t i = 0; i < TX_DESC_COUNT - 1; ++i) {
+                if (!tx_enqueue_locked(frame, fill(seq++))) return false;
+            }
+            if (tx_enqueue_locked(frame, fill(seq)) || tx_stats_.pending != TX_DESC_COUNT - 1)
+                return false;
+            tx_publish_locked();
+        }
+        if (!drain()) return false;
+    }
+    if (!tx_send(frame, fill(seq++)) || !drain()) return false;
+    const auto stats = tx_stats();
+    return stats.queued == seq && stats.reclaimed == seq && stats.pending == 0 &&
+           stats.full == bursts && stats.invalid == 3 && stats.errors == 0;
+}
+#endif
 
 void E1000Driver::rx_poll() {
     if (!rx_descs_ || !rx_buffers_) return;
@@ -349,8 +429,7 @@ void E1000Driver::snapshot_rx_registers() {
     Logger::LogKV("e1000.rx.rdt", buf);
 }
 
-// Interrupts off while touching a ring: the stack, the window manager tick and
-// the networkd thread all poll, and preemption must not interleave them.
+// Preserve RX polling behavior for now. TX uses its separate SMP/IRQ lock.
 namespace {
 struct RingGuard {
     uint32_t flags;
@@ -361,7 +440,6 @@ struct RingGuard {
 
 static bool e1000_tx_impl(const kos::common::uint8_t* frame, kos::common::uint32_t len) {
     if (!g_e1000_instance) return false;
-    RingGuard g;
     return g_e1000_instance->tx_send(frame, len);
 }
 
@@ -374,6 +452,7 @@ extern "C" void e1000_submit_rx_frame(const kos::common::uint8_t* frame, kos::co
 // Global function to poll RX from external callers (e.g., timer or main loop)
 extern "C" void e1000_rx_poll() {
     if (g_e1000_instance) {
+        g_e1000_instance->tx_poll();
         RingGuard g;
         g_e1000_instance->rx_poll();
     }
@@ -445,6 +524,9 @@ void E1000Driver::Activate() {
             kos_nic_register_tx(e1000_tx_impl);
             uint8_t original[6];
             read_mac_address(original);
+#ifdef KOS_E1000_TX_TEST
+            Logger::Log(probe_tx_ring(original) ? "NET230 TX PROBE PASS" : "NET230 TX PROBE FAIL");
+#endif
             kos_nic_register_mac(original, [](const uint8_t mac[6]) {
                 return g_e1000_instance && g_e1000_instance->set_mac_address(mac);
             });
