@@ -403,9 +403,9 @@ void ThreadedShell::RunCommandLine() {
         TTY::Write("  mqrecv <q> [n] - Receive IPC message\n");
         
         TTY::Write("\nCPU telemetry:\n");
-        TTY::Write("  cpustat [N]    - Last N one-second samples: CPU, input latency, RAM, background work\n");
+        TTY::Write("  cpustat [N|stream S] - Last N one-second samples: CPU, input latency, RAM, background work\n");
         TTY::Write("  cpuload T S [fg] - Load: T threads for S seconds (background unless fg)\n");
-        TTY::Write("  cpuquota [on|off|-10|-5|0|+5|+10 [S]] - Background CPU quota\n");
+        TTY::Write("  cpuquota [on|off|-10|-5|0|+5|+10 [S]|sweep S] - Background CPU quota\n");
         TTY::Write("  cpumodel [test] - The adaptive CPU model; test: its self-check\n");
         TTY::Write("  cpuadapt [on|off|log [N]|model none|test|bad] - The adaptive CPU service (only observes)\n");
         TTY::Write("\nDemo Commands:\n");
@@ -463,6 +463,20 @@ void ThreadedShell::RunCommandLine() {
     // last N samples (5 by default, at most 64); the lines also go to the
     // serial log, prefixed `cpustat:`, for tools/cpu_telemetry_test.py.
     if (String::strcmp((const int8_t*)command, (const int8_t*)"cpustat", 7) == 0 && command[7] == '\0') {
+        // `cpustat stream N`: each new sample to the serial log for N seconds
+        if (args && String::strcmp((const int8_t*)args, (const int8_t*)"stream", 6) == 0 && (args[6] == ' ' || !args[6])) {
+            uint32_t seconds = 0;
+            const char* p = args + 6;
+            while (*p == ' ') ++p;
+            for (; *p >= '0' && *p <= '9' && seconds < 100000; ++p) seconds = seconds * 10 + (uint32_t)(*p - '0');
+            kos::process::telemetry::Stream(seconds);
+            char line[64];
+            kos::sys::snprintf(line, sizeof line, "cpustat-stream: %u s\n", seconds);
+            TTY::Write(line);
+            kos::lib::serial_write(line);
+            input_buffer_pos = 0;
+            return;
+        }
         uint32_t n = 5;
         if (args && *args >= '0' && *args <= '9') {
             n = 0;
@@ -523,6 +537,11 @@ void ThreadedShell::RunCommandLine() {
         const char* result = nullptr;
         if (p[0] == 'o' && p[1] == 'n' && p[2] == '\0') { q::SetEnabled(true); result = "on"; }
         else if (p[0] == 'o' && p[1] == 'f' && p[2] == 'f' && p[3] == '\0') { q::SetEnabled(false); result = "off"; }
+        else if (String::strcmp((const int8_t*)p, (const int8_t*)"sweep ", 6) == 0) {
+            uint32_t dwell = 0;
+            for (p += 6; *p >= '0' && *p <= '9' && dwell < 1000; ++p) dwell = dwell * 10 + (uint32_t)(*p - '0');
+            result = q::StartSweep(dwell) ? "sweep" : "refused";
+        }
         else if (*p) {
             // [+|-]digits [seconds]: anything else is passed on as invalid
             int32_t sign = 1, delta = 0, digits = 0;

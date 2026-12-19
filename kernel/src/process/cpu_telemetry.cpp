@@ -8,6 +8,7 @@
 #include <memory/pmm.hpp>
 #include <net/netstack.hpp>
 #include <lib/stdio.hpp>
+#include <lib/serial.hpp>
 #include <console/logger.hpp>
 
 namespace smp = kos::arch::x86::smp;
@@ -30,6 +31,7 @@ uint32_t g_next = 0;
 
 volatile uint32_t g_background_units = 0;
 volatile uint64_t g_load_end_us = 0;
+volatile uint64_t g_stream_end_us = 0;
 bool g_started = false;
 
 Counters read_counters() {
@@ -90,6 +92,11 @@ void sampler_entry() {
         g_history[g_next % kHistory] = s;
         ++g_next;
         smp::SpinUnlockIrqRestore(g_history_lock, f);
+        if (NowUs() < g_stream_end_us) {
+            char line[384];
+            Format(s, line, sizeof line);
+            kos::lib::serial_write("cpustat: "); kos::lib::serial_write(line); kos::lib::serial_write("\n");
+        }
     }
 }
 
@@ -131,6 +138,10 @@ void RecordInputLatency(uint32_t us) {
 
 void AddBackgroundWork(uint32_t units) {
     __atomic_fetch_add(&g_background_units, units, __ATOMIC_RELAXED);
+}
+
+void Stream(uint32_t seconds) {
+    g_stream_end_us = seconds ? NowUs() + (uint64_t)seconds * 1000000u : 0;
 }
 
 uint32_t Copy(Sample* out, uint32_t max) {

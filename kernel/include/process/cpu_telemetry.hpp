@@ -80,6 +80,9 @@ void RecordInputLatency(uint32_t us);  // the desktop, after handling an event
 void AddBackgroundWork(uint32_t units);
 // The newest samples, oldest first; returns how many were copied
 uint32_t Copy(Sample* out, uint32_t max);
+// Writes each new sample to the serial log for `seconds` (0 stops): a data
+// set is taken without typing, which would itself be input (#81)
+void Stream(uint32_t seconds);
 // One line describing a sample (for the shell and the serial log)
 void Format(const Sample& s, char* out, uint32_t size);
 

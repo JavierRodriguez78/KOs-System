@@ -21,6 +21,11 @@ Result Request(int32_t delta_pp, uint32_t lease_ms = kDefaultLeaseMs);
 // Off restores the normal policy (100%) at once
 void SetEnabled(bool on);
 State Get();
+// Walks the quota from where it is to the floor and back to 100%, 5 points
+// at a time, `dwell_s` seconds (6-30) at each level, through Request() like
+// anyone else. For taking data (#81). False if the control is off or a
+// sweep is already running; `cpuquota off` ends one.
+bool StartSweep(uint32_t dwell_s);
 
 }}}  // namespace kos::process::quota
 
