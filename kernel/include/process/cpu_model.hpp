@@ -26,7 +26,7 @@ constexpr uint32_t kWeightBytes = kParams * 4;
 static_assert(kParams == 101 && kWeightBytes == 404, "the model is 101 FP32 parameters");
 
 constexpr uint32_t kFormatVersion = 1;    // the layout of the 404 bytes
-constexpr uint32_t kFeatureVersion = 1;   // which inputs, in which units and order
+constexpr uint32_t kFeatureVersion = 2;   // which inputs, in which units and order (1: input p95 as input 2)
 
 // The five outputs, in order: percentage points added to the quota in force
 enum class Action : uint8_t { Minus10 = 0, Minus5 = 1, Keep = 2, Plus5 = 3, Plus10 = 4 };
@@ -85,10 +85,10 @@ struct Decision {
 // `out` is valid only when Ok is returned.
 Status Load(const uint8_t* bytes, uint32_t size, const ModelInfo& info, Model& out);
 
-// The inputs (feature version 1) from a telemetry sample:
+// The inputs (feature version 2) from a telemetry sample:
 //   0 CPU use, %                     3 free RAM, % of the total
 //   1 ready tasks per CPU            4 background CPU, % of all ticks
-//   2 input p95, ms (0 without input, at most 1000)
+//   2 frame time of the program in use, ms (0 when none draws, at most 1000)
 //                                    5 background quota in force, %
 // IncompleteInput when the window is incomplete, a signal is missing, or
 // there is no quota yet.

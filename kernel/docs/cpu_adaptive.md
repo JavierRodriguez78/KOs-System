@@ -58,14 +58,14 @@ A missing or invalid model only silences the model: the rule goes on, and
 
 ## The rule
 
-Thresholds on the input latency p95, with hysteresis:
+Thresholds on the frame time of the program in use (`frame_us`), with hysteresis:
 
 | Situation | Proposal | `why` |
 |---|---|---|
-| 60 ms or more in 2 windows in a row | −5; −10 from 120 ms | `latency` |
+| 60 ms or more in 2 windows in a row | −5; −10 from 120 ms | `slow` |
 | the same, but background work uses under 5% of the CPU | none: it is not the cause | `not-background` |
 | the same, with the quota at its 20% floor | none | `floor` |
-| 45 ms or less, or no input, in 5 windows in a row | +5 | `calm` |
+| 45 ms or less, or nothing drawing, in 5 windows in a row | +5 | `calm` |
 | the same, at 100% | none | `normal` |
 | between 45 and 60 ms, or not for long enough | none | `hold` |
 | background work ran under a reduced quota and got nothing done | +5 | `progress` |
@@ -75,13 +75,17 @@ Thresholds on the input latency p95, with hysteresis:
   count again.
 - The 5 windows after a change are the control's 5 s cooldown, so the rule
   never asks for something it would refuse.
-- With no input nobody is waiting, so it counts as calm.
-- The thresholds are provisional: #83 settles them before comparing.
+- With no program drawing in the active window nobody is waiting, so it
+  counts as calm.
+- Until #81 the rule used the input latency p95, which the quota barely
+  changes ([training](cpu_training.md)).
+- The thresholds are provisional: `tools/cpu_model_train.py` chooses them from
+  the training data.
 
 ## A record
 
 ```text
-cpuadapt-log: seq=41 sample=ok age_ms=120 cpus=2 cpu_pct=100.0 ready=4 input=10 p95_us=72310 ... quota=100.0 rule=-5 why=latency rule_outcome=observed model=- model_status=no-model model_version=0 trained=0 model_outcome=none cost_us=14
+cpuadapt-log: seq=41 sample=ok age_ms=120 cpus=2 cpu_pct=100.0 ready=4 input=10 p95_us=32310 frames=13 frame_us=76200 ... quota=100.0 rule=-5 why=slow rule_outcome=observed model=- model_status=no-model model_version=0 trained=0 model_outcome=none cost_us=14
 ```
 
 - The signals, in the units of `cpustat`, and `age_ms`, the sample's age.

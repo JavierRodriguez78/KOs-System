@@ -33,10 +33,10 @@ int32_t Rule::Step(const telemetry::Sample& s, Why& why) {
     }
     last_quota = s.quota_permille;
 
-    // No input in the window: nobody was waiting
-    const bool waited = s.input_events != 0 && s.input_p95_us != telemetry::kNone;
-    const bool slow = waited && s.input_p95_us >= kHighP95Us;
-    const bool calm = !waited || s.input_p95_us <= kLowP95Us;
+    // No program drawing in the active window: nobody is waiting
+    const bool drawing = s.frame_us != telemetry::kNone;
+    const bool slow = drawing && s.frame_us >= kHighFrameUs;
+    const bool calm = !drawing || s.frame_us <= kLowFrameUs;
     high = slow ? high + 1 : 0;
     low = calm ? low + 1 : 0;
 
@@ -52,8 +52,8 @@ int32_t Rule::Step(const telemetry::Sample& s, Why& why) {
         if (s.background_permille < kMinBackground) why = Why::NotBackground;
         else if (quota <= floor) why = Why::Floor;
         else {
-            why = Why::Latency;
-            delta = s.input_p95_us >= kVeryHighP95Us && quota - 100 >= floor ? -10 : -5;
+            why = Why::Slow;
+            delta = s.frame_us >= kVeryHighFrameUs && quota - 100 >= floor ? -10 : -5;
         }
     } else if (low >= kLowWindows) {
         if (quota >= normal) why = Why::Normal;
@@ -95,6 +95,8 @@ void Engine::Step(const telemetry::Sample* s, uint64_t now_us, Record& out) {
         out.ready_tasks = s->ready_tasks;
         out.input_events = s->input_events;
         out.input_p95_us = s->input_p95_us;
+        out.frames = s->frames;
+        out.frame_us = s->frame_us;
         out.ram_free_kib = s->ram_free_kib;
         out.ram_total_kib = s->ram_total_kib;
         out.background_permille = s->background_permille;
@@ -172,7 +174,7 @@ const char* Name(Why v) {
         case Why::NoSignal: return "no-signal";
         case Why::Hold: return "hold";
         case Why::Settling: return "settling";
-        case Why::Latency: return "latency";
+        case Why::Slow: return "slow";
         case Why::Calm: return "calm";
         case Why::Progress: return "progress";
         case Why::Floor: return "floor";

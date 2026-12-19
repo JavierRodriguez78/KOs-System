@@ -26,9 +26,9 @@ constexpr uint32_t kMaxOverBudget = 5;       // consecutive steps over it: the s
 constexpr uint32_t kTraceSize = 64;          // records kept; the oldest are overwritten
 
 // ---- The rule's thresholds (provisional: #83 settles them before comparing) ------
-constexpr uint32_t kHighP95Us = 60000;       // input p95 at or above: too slow
-constexpr uint32_t kVeryHighP95Us = 120000;  // at or above: the larger step
-constexpr uint32_t kLowP95Us = 45000;        // at or below (or no input): calm. Between: hold
+constexpr uint32_t kHighFrameUs = 60000;     // frame time at or above: too slow
+constexpr uint32_t kVeryHighFrameUs = 120000;  // at or above: the larger step
+constexpr uint32_t kLowFrameUs = 45000;      // at or below (or nothing drawing): calm. Between: hold
 constexpr uint32_t kHighWindows = 2;         // consecutive windows before lowering
 constexpr uint32_t kLowWindows = 5;          // and before raising
 constexpr uint32_t kSettleWindows = 5;       // after a change: the control's 5 s cooldown
@@ -46,11 +46,11 @@ enum class Why : uint8_t {
     NoSignal,      // no usable sample: nothing proposed
     Hold,          // between thresholds, or not for long enough yet
     Settling,      // the last change is too recent
-    Latency,       // input too slow: lower
-    Calm,          // input fine: raise
+    Slow,          // the program in use draws too slowly: lower
+    Calm,          // it is fine, or nothing draws: raise
     Progress,      // background work ran and got nothing done: raise
-    Floor,         // input too slow, but the quota is at its minimum
-    NotBackground, // input too slow, but background work is not using the CPU
+    Floor,         // too slow, but the quota is at its minimum
+    NotBackground, // too slow, but background work is not using the CPU
     Normal,        // calm and already at 100%
 };
 
@@ -90,7 +90,8 @@ struct Record {
     uint32_t model_version = 0;
     // The sample's signals, in its units
     uint32_t cpu_permille = telemetry::kNone, ready_tasks = 0, input_events = 0;
-    uint32_t input_p95_us = telemetry::kNone, ram_free_kib = 0, ram_total_kib = 0;
+    uint32_t input_p95_us = telemetry::kNone, frames = 0, frame_us = telemetry::kNone;
+    uint32_t ram_free_kib = 0, ram_total_kib = 0;
     uint32_t background_permille = telemetry::kNone, background_units = 0;
     int32_t quota_permille = -1;
     Proposal rule, model;

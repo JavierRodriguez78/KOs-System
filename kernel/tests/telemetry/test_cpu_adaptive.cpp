@@ -13,11 +13,13 @@ namespace td = cpumodel::testdata;
 static int g_checks = 0, g_failed = 0;
 #define CHECK(c) do { ++g_checks; if (!(c)) { ++g_failed; std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)
 
-static Sample sample(uint32_t seq, uint32_t p95_us, int32_t quota = 1000, uint32_t bg = 700) {
+constexpr uint32_t kMiddle = (kLowFrameUs + kHighFrameUs) / 2;   // between the thresholds
+
+static Sample sample(uint32_t seq, uint32_t frame_us, int32_t quota = 1000, uint32_t bg = 700) {
     Sample s;
     s.seq = seq; s.end_us = (uint64_t)seq * 1000000u; s.window_us = 1000000; s.complete = 1;
     s.cpus = 2; s.ticks = 200; s.cpu_permille = 1000; s.ready_tasks = 4;
-    s.input_events = 10; s.input_p50_us = p95_us / 2; s.input_p95_us = p95_us; s.input_max_us = p95_us;
+    s.frames = 1; s.frame_us = frame_us;
     s.ram_free_kib = 100000; s.ram_total_kib = 131072;
     s.background_ticks = bg / 5; s.background_permille = bg; s.background_units = bg;
     s.quota_permille = quota;
@@ -28,7 +30,7 @@ struct Run {
     Engine e;
     uint32_t seq = 0;
     Record r;
-    Record& step(uint32_t p95, int32_t quota = 1000, uint32_t bg = 700) { return feed(sample(seq + 1, p95, quota, bg)); }
+    Record& step(uint32_t frame_us, int32_t quota = 1000, uint32_t bg = 700) { return feed(sample(seq + 1, frame_us, quota, bg)); }
     Record& feed(const Sample& s) {
         seq = s.seq;
         e.Step(&s, s.end_us + 100000, r);
@@ -48,21 +50,21 @@ static void unusable_samples() {
 
     t.e.LoadModel(td::kWeights, sizeof td::kWeights, td::kInfo);
     // Too old; exactly at the limit; from the future; the same one again
-    Sample s = sample(1, 200000);
+    Sample s = sample(1, kVeryHighFrameUs + 1000);
     t.e.Step(&s, s.end_us + kMaxAgeUs + 1, t.r); t.e.Charge(t.r, 1);
     CHECK(t.r.input == Input::Stale && !t.r.rule.proposed && !t.r.model.proposed);
-    s = sample(2, 200000);
+    s = sample(2, kVeryHighFrameUs + 1000);
     t.e.Step(&s, s.end_us + kMaxAgeUs, t.r); t.e.Charge(t.r, 1);
     CHECK(t.r.input == Input::Ok && t.r.rule.proposed && t.r.model.proposed && t.r.age_ms == 1500);
     t.e.Step(&s, s.end_us + 1000, t.r); t.e.Charge(t.r, 1);
     CHECK(t.r.input == Input::Stale && !t.r.rule.proposed && !t.r.model.proposed);
-    s = sample(3, 200000);
+    s = sample(3, kVeryHighFrameUs + 1000);
     t.e.Step(&s, s.end_us - 1, t.r); t.e.Charge(t.r, 1);
     CHECK(t.r.input == Input::Stale);
 
     // A partial window, and each signal missing in turn
     for (int k = 0; k < 6; ++k) {
-        s = sample(10 + (uint32_t)k, 200000);
+        s = sample(10 + (uint32_t)k, kVeryHighFrameUs + 1000);
         if (k == 0) s.complete = 0;
         if (k == 1) s.cpu_permille = telemetry::kNone;
         if (k == 2) s.background_permille = telemetry::kNone;
@@ -79,61 +81,61 @@ static void unusable_samples() {
 
 static void rule_lowers() {
     Run t;
-    CHECK(t.step(60000).rule.delta_pp == 0 && t.r.why == Why::Hold);
-    CHECK(t.step(60000).rule.delta_pp == -5 && t.r.why == Why::Latency && t.r.rule.outcome == Outcome::Observed);
-    for (uint32_t i = 0; i < kSettleWindows; ++i) CHECK(t.step(200000).rule.delta_pp == 0 && t.r.why == Why::Settling);
-    CHECK(t.step(200000).rule.delta_pp == -10);           // very slow: the larger step
+    CHECK(t.step(kHighFrameUs).rule.delta_pp == 0 && t.r.why == Why::Hold);
+    CHECK(t.step(kHighFrameUs).rule.delta_pp == -5 && t.r.why == Why::Slow && t.r.rule.outcome == Outcome::Observed);
+    for (uint32_t i = 0; i < kSettleWindows; ++i) CHECK(t.step(kVeryHighFrameUs + 1000).rule.delta_pp == 0 && t.r.why == Why::Settling);
+    CHECK(t.step(kVeryHighFrameUs + 1000).rule.delta_pp == -10);           // very slow: the larger step
     // One slow window alone is not enough, nor with a gap or a lost window between two
     Run u;
-    u.step(70000); u.step(50000);
-    CHECK(u.step(70000).rule.delta_pp == 0);
+    u.step(kHighFrameUs + 1); u.step(kMiddle);
+    CHECK(u.step(kHighFrameUs + 1).rule.delta_pp == 0);
     u.seq += 3;
-    CHECK(u.step(70000).rule.delta_pp == 0 && u.r.why == Why::Hold);
-    Sample bad = sample(u.seq + 1, 70000); bad.complete = 0; u.feed(bad);
-    CHECK(u.step(70000).rule.delta_pp == 0);
-    CHECK(u.step(70000).rule.delta_pp == -5);
+    CHECK(u.step(kHighFrameUs + 1).rule.delta_pp == 0 && u.r.why == Why::Hold);
+    Sample bad = sample(u.seq + 1, kHighFrameUs + 1); bad.complete = 0; u.feed(bad);
+    CHECK(u.step(kHighFrameUs + 1).rule.delta_pp == 0);
+    CHECK(u.step(kHighFrameUs + 1).rule.delta_pp == -5);
     // Background work is not what uses the CPU
     Run v;
-    v.step(90000, 1000, 49);
-    CHECK(v.step(90000, 1000, 49).rule.delta_pp == 0 && v.r.why == Why::NotBackground);
+    v.step(kHighFrameUs + 1, 1000, 49);
+    CHECK(v.step(kHighFrameUs + 1, 1000, 49).rule.delta_pp == 0 && v.r.why == Why::NotBackground);
     // The floor: never below 20%, and the larger step only when it fits
     Run w;
-    w.step(200000, 200);
-    CHECK(w.step(200000, 200).rule.delta_pp == 0 && w.r.why == Why::Floor && w.r.rule.outcome == Outcome::None);
+    w.step(kVeryHighFrameUs + 1000, 200);
+    CHECK(w.step(kVeryHighFrameUs + 1000, 200).rule.delta_pp == 0 && w.r.why == Why::Floor && w.r.rule.outcome == Outcome::None);
     Run x;
-    x.step(200000, 250);
-    CHECK(x.step(200000, 250).rule.delta_pp == -5);
+    x.step(kVeryHighFrameUs + 1000, 250);
+    CHECK(x.step(kVeryHighFrameUs + 1000, 250).rule.delta_pp == -5);
     Run y;
-    y.step(200000, 300);
-    CHECK(y.step(200000, 300).rule.delta_pp == -10);
+    y.step(kVeryHighFrameUs + 1000, 300);
+    CHECK(y.step(kVeryHighFrameUs + 1000, 300).rule.delta_pp == -10);
 }
 
 static void rule_raises() {
     Run t;
-    for (uint32_t i = 1; i < kLowWindows; ++i) CHECK(t.step(45000, 500).rule.delta_pp == 0);
-    CHECK(t.step(45000, 500).rule.delta_pp == 5 && t.r.why == Why::Calm);
+    for (uint32_t i = 1; i < kLowWindows; ++i) CHECK(t.step(kLowFrameUs, 500).rule.delta_pp == 0);
+    CHECK(t.step(kLowFrameUs, 500).rule.delta_pp == 5 && t.r.why == Why::Calm);
     // Between the thresholds nothing changes, however long
     Run u;
-    for (int i = 0; i < 50; ++i) CHECK(u.step(50000, 500).rule.delta_pp == 0 && u.r.why == Why::Hold);
+    for (int i = 0; i < 50; ++i) CHECK(u.step(kMiddle, 500).rule.delta_pp == 0 && u.r.why == Why::Hold);
     // At 100% there is nothing to raise
     Run v;
-    for (int i = 0; i < 20; ++i) CHECK(v.step(30000).rule.delta_pp == 0);
+    for (int i = 0; i < 20; ++i) CHECK(v.step(kLowFrameUs / 2).rule.delta_pp == 0);
     CHECK(v.r.why == Why::Normal);
-    // No input: nobody is waiting, so it counts as calm
+    // Nothing drawing: nobody is waiting, so it counts as calm
     Run w;
     for (uint32_t i = 1; i <= kLowWindows; ++i) {
-        Sample s = sample(i, 0, 500); s.input_events = 0; s.input_p95_us = telemetry::kNone;
+        Sample s = sample(i, 0, 500); s.frames = 0; s.frame_us = telemetry::kNone;
         w.feed(s);
     }
     CHECK(w.r.rule.delta_pp == 5 && w.r.why == Why::Calm);
-    // Background work that runs and gets nothing done: raise, even if input is slow
+    // Background work that runs and gets nothing done: raise, even if frames are slow
     Run x;
-    Sample s = sample(1, 200000, 300); s.background_units = 0;
+    Sample s = sample(1, kVeryHighFrameUs + 1000, 300); s.background_units = 0;
     CHECK(x.feed(s).rule.delta_pp == 5 && x.r.why == Why::Progress);
     // The quota changed under it: wait for windows measured with the new one
     Run y;
-    y.step(70000, 1000);
-    CHECK(y.step(70000, 900).rule.delta_pp == 0 && y.r.why == Why::Settling);
+    y.step(kHighFrameUs + 1, 1000);
+    CHECK(y.step(kHighFrameUs + 1, 900).rule.delta_pp == 0 && y.r.why == Why::Settling);
 }
 
 // The rule in charge of a desktop that is slow above 60% and calm at 40% or
@@ -143,8 +145,8 @@ static void rule_settles() {
     int32_t quota = 1000, lowest = 1000;
     uint32_t last_change = 0, changes_late = 0;
     for (uint32_t i = 1; i <= 600; ++i) {
-        const uint32_t p95 = quota > 600 ? 80000 : quota <= 400 ? 40000 : 50000;
-        const int32_t d = t.step(p95, quota).rule.delta_pp;
+        const uint32_t frame = quota > 600 ? kHighFrameUs + 1 : quota <= 400 ? kLowFrameUs : kMiddle;
+        const int32_t d = t.step(frame, quota).rule.delta_pp;
         if (d) {
             CHECK(last_change == 0 || i - last_change >= quota::kCooldownMs / 1000);
             last_change = i;
@@ -160,20 +162,20 @@ static void rule_settles() {
 static void models() {
     // None, and every way a load fails: the rule goes on alone
     Run t;
-    CHECK(!t.step(70000).model.proposed && t.r.model_status == cpumodel::Status::NoModel && t.r.rule.proposed);
+    CHECK(!t.step(kHighFrameUs + 1).model.proposed && t.r.model_status == cpumodel::Status::NoModel && t.r.rule.proposed);
     CHECK(t.e.LoadModel(td::kWeights, sizeof td::kWeights, td::kInfo) == cpumodel::Status::Ok);
-    CHECK(t.step(70000).model.proposed && t.r.model_trained == 0 && t.r.model_version == td::kInfo.model_version);
+    CHECK(t.step(kHighFrameUs + 1).model.proposed && t.r.model_trained == 0 && t.r.model_version == td::kInfo.model_version);
     CHECK(t.e.LoadModel(td::kWeights, 403, td::kInfo) == cpumodel::Status::BadSize);
-    CHECK(!t.step(70000).model.proposed && t.r.model_status == cpumodel::Status::BadSize && t.r.rule.proposed);
+    CHECK(!t.step(kHighFrameUs + 1).model.proposed && t.r.model_status == cpumodel::Status::BadSize && t.r.rule.proposed);
     cpumodel::ModelInfo info = td::kInfo; ++info.feature_version;
     t.e.LoadModel(td::kWeights, sizeof td::kWeights, info);
-    CHECK(!t.step(70000).model.proposed && t.r.model_status == cpumodel::Status::BadVersion);
+    CHECK(!t.step(kHighFrameUs + 1).model.proposed && t.r.model_status == cpumodel::Status::BadVersion);
     unsigned char nan[sizeof td::kWeights];
     std::memcpy(nan, td::kWeights, sizeof nan); nan[2] = 0xC0; nan[3] = 0x7F;
     t.e.LoadModel(nan, sizeof nan, td::kInfo);
-    CHECK(!t.step(70000).model.proposed && t.r.model_status == cpumodel::Status::NotFinite);
+    CHECK(!t.step(kHighFrameUs + 1).model.proposed && t.r.model_status == cpumodel::Status::NotFinite);
     t.e.ClearModel();
-    CHECK(!t.step(70000).model.proposed && t.r.model_status == cpumodel::Status::NoModel);
+    CHECK(!t.step(kHighFrameUs + 1).model.proposed && t.r.model_status == cpumodel::Status::NoModel);
 
     // Constant models: what they propose is recorded, or has no room
     unsigned char w[sizeof td::kWeights];
@@ -184,11 +186,11 @@ static void models() {
         Run u;
         CHECK(u.e.LoadModel(w, sizeof w, td::kInfo) == cpumodel::Status::Ok);
         const int32_t d = cpumodel::kDeltaPp[a];
-        CHECK(u.step(50000, 500).model.delta_pp == d);
+        CHECK(u.step(kMiddle, 500).model.delta_pp == d);
         CHECK(u.r.model.outcome == (d ? Outcome::Observed : Outcome::None));
-        u.step(50000, 1000);
+        u.step(kMiddle, 1000);
         CHECK(u.r.model.outcome == (d > 0 ? Outcome::Rejected : d ? Outcome::Observed : Outcome::None));
-        u.step(50000, 200);
+        u.step(kMiddle, 200);
         CHECK(u.r.model.outcome == (d < 0 ? Outcome::Rejected : d ? Outcome::Observed : Outcome::None));
         const Tally& m = u.e.Sum().model;
         CHECK(m.lower + m.raise + m.keep + m.rejected == 3 && m.rejected == (d ? 1u : 0u));
@@ -200,7 +202,7 @@ static void budget_and_trace() {
     Run t;
     t.e.LoadModel(td::kWeights, sizeof td::kWeights, td::kInfo);
     const auto charge = [&](uint32_t cost) {
-        const Sample s = sample(++t.seq, 50000);
+        const Sample s = sample(++t.seq, kMiddle);
         t.e.Step(&s, s.end_us, t.r);
         return t.e.Charge(t.r, cost);
     };

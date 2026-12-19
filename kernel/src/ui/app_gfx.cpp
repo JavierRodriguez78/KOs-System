@@ -18,6 +18,7 @@
 #include <graphics/framebuffer.hpp>
 #include <memory/heap.hpp>
 #include <memory/paging.hpp>
+#include <process/cpu_telemetry.hpp>
 #include <process/scheduler.hpp>
 #include <arch/x86/hardware/cpu/smp.hpp>
 #include <kernel/globals.hpp>
@@ -87,6 +88,7 @@ struct Slot {
     const uint32_t* drawing;   // buffer Render is reading, or null
     uint32_t  surface;         // shown instead of `front`: a 3D device's frame (#52), or 0
     uint32_t  frames;          // frames presented
+    uint64_t  frame_at_us;     // when the last one was, while active; 0: not active
     uint32_t wm_window;    // framework window id, 0 until created
     // Events waiting for the program: a ring of KOS_GFX_EVENT_QUEUE.
     struct Queued { kos_gfx_event_t ev; uint32_t seq; };
@@ -641,6 +643,7 @@ static int32_t OpenImpl(const kos_gfx_window_desc_t* desc, kos_gfx_window_t* out
         s.drawing = nullptr;
         s.surface = 0;
         s.frames = 0;
+        s.frame_at_us = 0;
         s.wm_window = 0;
         s.q_head = s.q_count = 0;
         s.dropped = 0;
@@ -699,6 +702,23 @@ int32_t Open(const kos_gfx_window_desc_t* desc, kos_gfx_window_t* out) {
 }
 int32_t OpenQueued(const kos_gfx_window_desc_t* desc, kos_gfx_window_t* out) {
     return OpenImpl(desc, out, true);
+}
+
+// One more frame (g_lock held). The active window's are the desktop's measure
+// of how smoothly the program in use runs (CPU telemetry, #81).
+static void count_frame(Slot& s) {
+    ++s.frames;
+    if (s.wm_window == 0 || kos::ui::GetFocusedWindow() != s.wm_window) {
+        s.frame_at_us = 0;
+        return;
+    }
+    const uint64_t now = kos::process::telemetry::NowUs();
+    if (s.frame_at_us && now > s.frame_at_us) {
+        const uint64_t us = now - s.frame_at_us;
+        // After a pause the program was idle, not slow
+        if (us < kos::process::telemetry::kFramePauseUs) kos::process::telemetry::RecordFrame((uint32_t)us);
+    }
+    s.frame_at_us = now;
 }
 
 static int32_t PresentImpl(kos_gfx_window_t window, const kos_gfx_surface_t* surface, bool user) {
@@ -764,7 +784,7 @@ static int32_t PresentImpl(kos_gfx_window_t window, const kos_gfx_surface_t* sur
             s.back = s.front;
             s.front = dst;
             s.surface = 0;
-            ++s.frames;
+            count_frame(s);
             published = true;
         }
     }
@@ -809,7 +829,7 @@ int32_t PresentSurface(kos_gfx_window_t window, uint32_t surface, uint32_t width
         Slot& s = g_slots[i];
         same = s.surface == surface;
         s.surface = surface;
-        ++s.frames;
+        count_frame(s);
     }
     // The desktop leaves a hole for it once; then only the device has work
     if (same) Compositor::SurfaceChanged();

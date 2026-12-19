@@ -165,7 +165,7 @@ def check(r, boot, cpus):
     expect(len(same) >= 3, f"only {len(same)} records to compare with cpustat")
     for x in same:
         s = by_seq[int(x["seq"])]
-        for key in ("cpus", "cpu_pct", "ready", "input", "p95_us", "ram_free_kib", "ram_total_kib", "bg_pct",
+        for key in ("cpus", "cpu_pct", "ready", "input", "p95_us", "frames", "frame_us", "ram_free_kib", "ram_total_kib", "bg_pct",
                     "bg_units", "quota"):
             expect(number(x[key]) == s[key], f"seq {x['seq']}: {key} {x[key]}, cpustat {s[key]}")
 
@@ -190,8 +190,8 @@ def check(r, boot, cpus):
     for x in r["model"]:
         if x["sample"] != "ok":
             continue
-        latency = 0.0 if x["p95_us"] == "-" or x["input"] == "0" else min(1000.0, int(x["p95_us"]) / 1000)
-        inputs = (float(x["cpu_pct"]), int(x["ready"]) / int(x["cpus"]), latency,
+        frame = 0.0 if x["frame_us"] == "-" else min(1000.0, int(x["frame_us"]) / 1000)
+        inputs = (float(x["cpu_pct"]), int(x["ready"]) / int(x["cpus"]), frame,
                   int(x["ram_free_kib"]) * 100 / int(x["ram_total_kib"]), float(x["bg_pct"]), float(x["quota"]))
         _, action, margin = ref.infer(weights, inputs)
         expect(x["trained"] == "0" and x["model_status"] == "ok", f"test model: {x}")

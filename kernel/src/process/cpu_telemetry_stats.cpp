@@ -40,6 +40,14 @@ void Build(const Counters& prev, const Counters& now, uint32_t* latencies, uint3
     out.background_permille = first ? kNone : permille(out.background_ticks, busy + idle);
     out.background_units = first ? 0 : now.background_units - prev.background_units;
 
+    // Times between frames, each counted in the window where it ended
+    out.frames = first ? 0 : now.frames - prev.frames;
+    out.frame_us = kNone;
+    if (out.frames) out.frame_us = (now.frame_time_us - prev.frame_time_us) / out.frames;
+    else if (!first && now.last_frame_us && now.now_us >= now.last_frame_us &&
+             now.now_us - now.last_frame_us < kFramePauseUs)
+        out.frame_us = (uint32_t)(now.now_us - now.last_frame_us);
+
     // What the window's length should have given, on every CPU, at 100 Hz
     const uint64_t expected = (uint64_t)out.window_us * kTickHz * now.cpus / 1000000u;
     out.complete = !first && now.cpus == prev.cpus && now.cpus > 0 &&

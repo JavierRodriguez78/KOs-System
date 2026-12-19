@@ -170,19 +170,21 @@ uint32_t Copy(Record* out, uint32_t max) {
 }
 
 void Format(const Record& r, char* out, uint32_t size) {
-    char cpu[12], bg[12], quota[12], p95[12], rule[8], model[8];
+    char cpu[12], bg[12], quota[12], p95[12], frame[12], rule[8], model[8];
     fmt_permille(cpu, sizeof cpu, r.cpu_permille);
     fmt_permille(bg, sizeof bg, r.background_permille);
     fmt_permille(quota, sizeof quota, r.quota_permille < 0 ? telemetry::kNone : (uint32_t)r.quota_permille);
     if (r.input_p95_us == telemetry::kNone) kos::sys::snprintf(p95, sizeof p95, "-");
     else kos::sys::snprintf(p95, sizeof p95, "%u", r.input_p95_us);
+    if (r.frame_us == telemetry::kNone) kos::sys::snprintf(frame, sizeof frame, "-");
+    else kos::sys::snprintf(frame, sizeof frame, "%u", r.frame_us);
     fmt_delta(rule, sizeof rule, r.rule);
     fmt_delta(model, sizeof model, r.model);
     kos::sys::snprintf(out, size,
-        "seq=%u sample=%s age_ms=%u cpus=%u cpu_pct=%s ready=%u input=%u p95_us=%s ram_free_kib=%u ram_total_kib=%u "
+        "seq=%u sample=%s age_ms=%u cpus=%u cpu_pct=%s ready=%u input=%u p95_us=%s frames=%u frame_us=%s ram_free_kib=%u ram_total_kib=%u "
         "bg_pct=%s bg_units=%u quota=%s rule=%s why=%s rule_outcome=%s model=%s model_status=%s model_version=%u "
         "trained=%u model_outcome=%s cost_us=%u",
-        r.seq, Name(r.input), r.age_ms, (uint32_t)r.cpus, cpu, r.ready_tasks, r.input_events, p95, r.ram_free_kib,
+        r.seq, Name(r.input), r.age_ms, (uint32_t)r.cpus, cpu, r.ready_tasks, r.input_events, p95, r.frames, frame, r.ram_free_kib,
         r.ram_total_kib, bg, r.background_units, quota, rule, Name(r.why), Name(r.rule.outcome), model,
         Name(r.model_status), r.model_version, (uint32_t)r.model_trained, Name(r.model.outcome), r.cost_us);
 }

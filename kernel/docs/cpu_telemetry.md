@@ -17,7 +17,7 @@ In a desktop terminal:
 
 ```text
 root@kos:/# cpustat 3
-seq=54 window_us=999540 complete=1 cpus=2 ticks=201 cpu_pct=12.4 ready=3 input=5 p50_us=12299 p95_us=33275 max_us=33275 dropped=0 ram_free_kib=116912 ram_total_kib=131072 bg_ticks=0 bg_pct=0.0 bg_units=0 quota=100.0 cost_us=22
+seq=54 window_us=999540 complete=1 cpus=2 ticks=201 cpu_pct=12.4 ready=3 input=5 p50_us=12299 p95_us=33275 max_us=33275 dropped=0 frames=0 frame_us=- ram_free_kib=116912 ram_total_kib=131072 bg_ticks=0 bg_pct=0.0 bg_units=0 quota=100.0 cost_us=22
 ...
 root@kos:/# cpuload 2 15
 cpuload: 2 background threads for 15 s
@@ -46,6 +46,7 @@ set (#81) is taken this way, with nobody typing.
 | `input` | | Keyboard and mouse events the desktop handled in the window |
 | `p50_us`, `p95_us`, `max_us` | µs | Input latency: from the moment the driver queued an event (in its interrupt) to the moment the desktop finished handling it, whatever it did with it. The percentiles are nearest-rank over up to 256 events per window; `max_us` covers all of them. `-` when there was no input |
 | `dropped` | | Events whose latency was not kept (past 256 in a window) |
+| `frames`, `frame_us` | µs | Frames the program in the active window showed, and the mean time between them (#81). With none finished in the window, `frame_us` is how long the next one is taking; `-` when nothing has drawn for 3 s. A program that draws only when something happens looks slow for up to 3 s after it stops |
 | `ram_free_kib`, `ram_total_kib` | KiB | Frames free and managed by the physical frame allocator (`PMM`). Read only: a signal, nothing manages memory from it. With QEMU's `-m 512` it manages 128 MiB |
 | `bg_ticks`, `bg_pct` | ticks, % | Ticks spent running background tasks, and their share of all ticks |
 | `bg_units` | | Work units background tasks reported: how far they got, not only how long they ran |

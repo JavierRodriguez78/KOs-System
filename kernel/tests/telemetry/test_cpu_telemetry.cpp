@@ -67,6 +67,26 @@ static void windows() {
     CHECK(s.ticks == 0x50 + 0x20 && s.background_ticks == 4 && s.background_units == 10 && s.complete);
 }
 
+static void frames() {
+    Sample s;
+    Counters a = at(1000000, 1, 0, 0), b = at(2000000, 1, 50, 50);
+    Build(a, b, nullptr, 0, 0, 0, s);
+    CHECK(s.frames == 0 && s.frame_us == kNone);                // nothing drawn: no value, not 0
+    a.frames = 10; a.frame_time_us = 0xFFFFFF00u;               // the sum wraps
+    b.frames = 14; b.frame_time_us = 400000u - 0x100u;
+    Build(a, b, nullptr, 0, 0, 0, s);
+    CHECK(s.frames == 4 && s.frame_us == 100000);
+    a = b; a.now_us = 1000000;                                  // none finished: the one in progress
+    b.last_frame_us = 300000;
+    Build(a, b, nullptr, 0, 0, 0, s);
+    CHECK(s.frames == 0 && s.frame_us == 1700000);
+    a.now_us = 3000000; b.now_us = 4000000; b.last_frame_us = 1000000;
+    Build(a, b, nullptr, 0, 0, 0, s);                           // too long: not drawing
+    CHECK(s.frames == 0 && s.frame_us == kNone);
+    Build(Counters{}, b, nullptr, 0, 0, 0, s);                  // no previous reading
+    CHECK(s.frames == 0 && s.frame_us == kNone);
+}
+
 static void input() {
     Sample s;
     uint32_t lat[] = {9000, 1000, 5000, 3000};
@@ -182,6 +202,7 @@ static void quota_budget() {
 int main() {
     percentiles();
     windows();
+    frames();
     input();
     model();
     quota_control();
