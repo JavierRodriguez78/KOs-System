@@ -7,8 +7,8 @@
  *
  * #include <stdio.h>, <stdlib.h>, <string.h>, <math.h>, ... are accepted and
  * ignored: all of this is always available. <kos/gfx.h> and <kos/audio.h>
- * are the real headers; <kos/gfx3d.h> also brings the CPU renderer
- * (libgfx3d), compiled with the program. See kernel/docs/kcc.md.
+ * are the real headers; <kos/gfx3d.h> also brings the 3D
+ * renderer (libgfx3d), compiled with the program. See kernel/docs/kcc.md.
  */
 
 typedef unsigned int size_t;

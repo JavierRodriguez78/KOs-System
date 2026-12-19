@@ -462,7 +462,8 @@ salida compilada usa segmentos RX y RW separados y una marca de formato
 que impide cargarla por el camino legado. Su runtime ofrece la biblioteca
 de C, `float`, `double` y `long long`, ventanas, sonido y el renderizador
 3D, que kcc-user compila desde sus fuentes junto con el programa; el juego
-de ejemplo [Ceniza](ceniza.md) se compila y se ejecuta así. Consulta la
+de ejemplo [Ceniza](ceniza.md) se compila y se ejecuta así, y dibuja con la
+GPU si la hay, siempre [a través del kernel](user_syscall_abi.md#dispositivo-3d). Consulta la
 [guía de KCC](kcc.md#ring-3-programs-kcc-user) para un ejemplo ejecutable
 y los límites.
 

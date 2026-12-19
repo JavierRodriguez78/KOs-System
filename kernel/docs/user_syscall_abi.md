@@ -170,7 +170,7 @@ estructuras de <kos/gfx.h> y <kos/audio.h>, pero usa exclusivamente
 la puerta de Ring 3, no las funciones de la tabla de Ring 0. No hay
 exposición directa del framebuffer, MMIO, buffers DMA ni controles del
 mezclador global. La implementación actual de 2D usa superficies copiadas
-por el kernel; no ofrece aceleración 3D a los procesos aislados.
+por el kernel; para 3D con la GPU, ver [Dispositivo 3D](#dispositivo-3d).
 
 | Operación v1 | EBX, ECX, EDX | Resultado |
 | --- | --- | --- |
@@ -221,6 +221,32 @@ cmake --build /tmp/kos-ring3-media --target ring3-media-test
 El fixture compila como ELF32 aislado. QMP verifica el fotograma y
 envía una tecla real; la prueba confirma el tono grabado, cuotas,
 denegación de handles entre dos procesos y cierre tras salida y excepción.
+
+## Dispositivo 3D
+
+El dispositivo de [`<kos/gfx3d.h>`](gfx3d.md#backends) para procesos aislados.
+Lo usa la copia de libgfx3d que kcc-user compila con el programa
+(`libgfx3d/user_device.c`); las estructuras están en `libgfx3d/g3d_user.h`.
+
+| Operación v1 | EBX, ECX, EDX | Resultado |
+| --- | --- | --- |
+| 38, G3D_QUERY | destino, 44, 0 | 0; copia etapa, capacidades, tamaño máximo y nombre del dispositivo. |
+| 39, G3D_OPEN | descriptor, 28, 0 | 0; escribe el handle en el descriptor. -19 sin dispositivo 3D listo. |
+| 40, G3D_CLOSE | handle, 0, 0 | 0. |
+| 41, G3D_CLEAR | handle, flags, color | 0. |
+| 42, G3D_DRAW | handle, descriptor, 108 | 0. Hasta 24576 esquinas de triángulo por llamada. |
+| 43, G3D_PRESENT | handle, ventana, 0 | 0 si el escritorio muestra el fotograma desde la GPU; 1 si se copió al búfer del programa, que lo presenta con GFX_PRESENT; -11 mientras se abre la ventana. |
+
+- El programa no envía órdenes de la GPU ni direcciones de dispositivo: solo
+  vértices, índices, una textura y una matriz. El kernel copia cada
+  descriptor y comprueba todos los tamaños, índices y rangos de memoria
+  antes de usarlos, aunque libgfx3d ya lo haya hecho.
+- Hasta dos contextos por proceso, de 320 × 240 como máximo, y ocho en todo
+  el sistema. Un handle ajeno, cerrado o de un dispositivo perdido da -5. El
+  recolector los libera al terminar, fallar o cancelar la tarea.
+- A diferencia de las demás, CLEAR, DRAW y PRESENT esperan a la GPU, con las
+  IRQ locales enmascaradas y los límites de tiempo del controlador.
+- En un kernel anterior devuelven -38 y libgfx3d dibuja con la CPU.
 
 ## Diagnóstico de red y operaciones administrativas (#112)
 

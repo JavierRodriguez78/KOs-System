@@ -323,6 +323,12 @@ implements (`g3d_device_t`). It is not public: programs only see
 **Where the device comes from.** The library asks `g3d_get_device()` at each
 init.
 
+- **An isolated (Ring 3) program's copy**, which kcc-user compiles, gets
+  `user_device.c`: the same contract made of the
+  [`G3D_*` system calls](user_syscall_abi.md#dispositivo-3d). It only opens
+  contexts with `KOS_G3D_FLAG_DEVICE_PIXELS`. A program without the flag
+  looks at its buffer after each draw, so the CPU draws for it
+  (`OPEN_FAILED`).
 - **The kernel's copy** (kcc programs use it) has the device set at boot.
 - **A program's own copy** gets it from the kernel: `g3d_system_device()` in
   its system call stubs reads a pointer from the call table. The library has

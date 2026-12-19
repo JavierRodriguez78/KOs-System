@@ -23,6 +23,8 @@ int32_t Present(kos_gfx_window_t window, const kos_gfx_surface_t* surface);
 int32_t PresentSurface(kos_gfx_window_t window, uint32_t surface, uint32_t width, uint32_t height);
 // Would a frame of that size be taken? KOS_GFX_OK or Present's error
 int32_t CheckWindow(kos_gfx_window_t window, uint32_t width, uint32_t height);
+// The caller's window is still waiting for the desktop to create it
+bool WindowPending(kos_gfx_window_t window);
 int32_t NextEvent(kos_gfx_window_t window, kos_gfx_event_t* out, uint32_t timeout_ms);
 int32_t Close(kos_gfx_window_t window);
 

@@ -1,5 +1,5 @@
-// Ceniza: the light of a level (see cz_light.h)
-#include "cz_light.h"
+// Ceniza: the light of a level (see gfx/light.h)
+#include "light.h"
 
 const int cz_side_dx[4] = { 1, -1, 0, 0 }, cz_side_dz[4] = { 0, 0, 1, -1 };
 

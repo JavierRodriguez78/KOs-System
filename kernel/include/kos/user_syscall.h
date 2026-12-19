@@ -75,6 +75,14 @@
 #define KOS_SC_UPTIME          36
 #define KOS_SC_MAC_STATUS       37
 
+/* The 3D device behind <kos/gfx3d.h>. Layouts in libgfx3d/g3d_user.h. */
+#define KOS_SC_G3D_QUERY       38
+#define KOS_SC_G3D_OPEN        39
+#define KOS_SC_G3D_CLOSE       40
+#define KOS_SC_G3D_CLEAR       41
+#define KOS_SC_G3D_DRAW        42
+#define KOS_SC_G3D_PRESENT     43
+
 #define KOS_SC_OK                0
 #define KOS_SC_E_CONTEXT        (-1)
 #define KOS_SC_E_HANDLE         (-9)

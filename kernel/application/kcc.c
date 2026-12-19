@@ -354,6 +354,7 @@ KCC_SYSFILE(kcc_urt_c) KCC_SYSFILE(kcc_inc_user_syscall_h) KCC_SYSFILE(kcc_inc_g
 KCC_SYSFILE(kcc_inc_audio_h) KCC_SYSFILE(kcc_inc_gfx3d_h) KCC_SYSFILE(kcc_g3d_internal_h)
 KCC_SYSFILE(kcc_g3d_device_h) KCC_SYSFILE(kcc_g3d_math_c) KCC_SYSFILE(kcc_g3d_context_c)
 KCC_SYSFILE(kcc_g3d_draw_c) KCC_SYSFILE(kcc_g3d_raster_c) KCC_SYSFILE(kcc_g3d_backend_c)
+KCC_SYSFILE(kcc_g3d_user_h) KCC_SYSFILE(kcc_g3d_user_c)
 static const struct { const char* name; const char* start; const char* end; } g_sysfiles[] = {
     {"/.kcc/runtime.c", kcc_urt_c_start, kcc_urt_c_end},
     {"/.kcc/include/kos/user_syscall.h", kcc_inc_user_syscall_h_start, kcc_inc_user_syscall_h_end},
@@ -367,6 +368,8 @@ static const struct { const char* name; const char* start; const char* end; } g_
     {"/.kcc/libgfx3d/draw.c", kcc_g3d_draw_c_start, kcc_g3d_draw_c_end},
     {"/.kcc/libgfx3d/raster.c", kcc_g3d_raster_c_start, kcc_g3d_raster_c_end},
     {"/.kcc/libgfx3d/backend.c", kcc_g3d_backend_c_start, kcc_g3d_backend_c_end},
+    {"/.kcc/libgfx3d/g3d_user.h", kcc_g3d_user_h_start, kcc_g3d_user_h_end},
+    {"/.kcc/libgfx3d/user_device.c", kcc_g3d_user_c_start, kcc_g3d_user_c_end},
     {0, 0, 0}
 };
 static int g_uses_gfx3d;                   /* <kos/gfx3d.h> seen: link libgfx3d */
@@ -374,6 +377,8 @@ static int g_uses_gfx3d;                   /* <kos/gfx3d.h> seen: link libgfx3d 
 
 static int load_file(const char* path, const Tok* where) {
     if (k_strlen(path) >= (int)sizeof(g_files[0].name)) error_at(where, "source path too long");
+    /* a header included again: the text read the first time */
+    for (int i = 0; i < g_nfiles; ++i) if (k_streq(path, g_files[i].name)) return i;
     if (g_nfiles >= MAX_FILES) error_at(where, "too many source files");
 #ifdef KOS_KCC_USER_COMPILER
     if (k_strlen(path) > 6 && k_memeq(path, "/.kcc/", 6)) {

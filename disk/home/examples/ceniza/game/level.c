@@ -1,5 +1,5 @@
-// Ceniza: the level grid (see cz_level.h)
-#include "cz_level.h"
+// Ceniza: the level grid (see game/level.h)
+#include "level.h"
 
 static void cz_zero(void* p, uint32_t n) {
     uint8_t* b = (uint8_t*)p;

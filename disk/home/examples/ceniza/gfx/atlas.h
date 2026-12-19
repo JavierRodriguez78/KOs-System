@@ -1,7 +1,7 @@
 // Ceniza: every texture of the world in one 512x512 texture (an atlas), so
 // a frame sets a single texture: the 3D device keeps only a few. Each kind of
 // surface is painted at startup (no image files) as it looks in full light;
-// the light of the level tints it (cz_light.h, KOS_G3D_TEXTURE_MODULATE).
+// the light of the level tints it (gfx/light.h, KOS_G3D_TEXTURE_MODULATE).
 //
 // The floor is painted in a block of 3 x 3 copies, its own in the middle:
 // coordinates up to a cell beyond its edges still find floor. A shadow on the
@@ -9,7 +9,7 @@
 #ifndef CZ_ATLAS_H
 #define CZ_ATLAS_H
 
-#include "cz_common.h"
+#include "../core/common.h"
 
 #define CZ_ATLAS_SIZE  512
 #define CZ_TILE        64

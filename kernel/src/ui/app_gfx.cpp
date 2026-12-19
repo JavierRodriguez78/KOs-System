@@ -790,6 +790,13 @@ int32_t CheckWindow(kos_gfx_window_t window, uint32_t width, uint32_t height) {
     return g_slots[i].width == width && g_slots[i].height == height ? KOS_GFX_OK : KOS_GFX_E_INVALID;
 }
 
+bool WindowPending(kos_gfx_window_t window) {
+    const uint32_t pd = current_pd();
+    Locked g;
+    const int32_t i = lookup(window, pd);
+    return i >= 0 && g_slots[i].state == State::Pending;
+}
+
 int32_t PresentSurface(kos_gfx_window_t window, uint32_t surface, uint32_t width, uint32_t height) {
     const int32_t bad = CheckWindow(window, width, height);
     if (bad != KOS_GFX_OK) return bad;

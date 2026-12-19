@@ -15,7 +15,7 @@ los ejemplos de disco. Los nombres de comandos no son rutas ni privilegios.
 | Administración y arranque | init, reboot, shutdown | Conservar el init de confianza del kernel. Migrar servicios externos con permisos explícitos; validar al usuario y el permiso antes de reiniciar o apagar. |
 | Herramientas de desarrollo | kcc, ide | Ampliar el modo aislado de KCC y del IDE gráfico a los flujos que aún requieren LEGACY, incluido el IDE de texto y la terminal interactiva. |
 | Ejemplos de consola | kcursers_demo, hola, adivina, primos, agenda | Compilan con kcc-user. El recuadro ASCII y la entrada pertenecen al terminal activo. Agenda añade contactos únicamente en la carpeta privada. |
-| Audio y juegos | audiodemo, playwav, playogg, player, Faro | Ceniza ya es un ejemplo de kcc-user en /home/examples/ceniza: ventana, eventos, PCM y gfx3d en CPU, todo en Ring 3 ([Ceniza](ceniza.md)). Los demás: adaptar a ventanas/eventos/PCM por handles, cargar recursos con permisos y respetar los límites del framebuffer del usuario. Mantener el backend GPU en el kernel; no exponer MMIO ni DMA. |
+| Audio y juegos | audiodemo, playwav, playogg, player, Faro | Ceniza ya es un ejemplo de kcc-user en /home/examples/ceniza: ventana, eventos, PCM y gfx3d (con la GPU si la hay), todo en Ring 3 ([Ceniza](ceniza.md)). Los demás: adaptar a ventanas/eventos/PCM por handles, cargar recursos con permisos y respetar los límites del framebuffer del usuario. Mantener el backend GPU en el kernel; no exponer MMIO ni DMA. |
 
 Revisar los lanzadores del escritorio de cada lote: reloj, explorador,
 hardware, IDE, reproductor, monitor de procesos, terminal y top.

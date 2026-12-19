@@ -8,8 +8,8 @@
 #ifndef CZ_AUDIO_H
 #define CZ_AUDIO_H
 
-#include "cz_common.h"
-#include "cz_game.h"
+#include "../core/common.h"
+#include "../game/game.h"
 
 #define CZ_MIX_VOICES 16
 

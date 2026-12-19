@@ -25,12 +25,16 @@ run-kcc-user /home/users/0/ceniza.uelf [OPTIONS]
 ```
 (no options)             320x240, the largest window of a Ring 3 program
 WIDTH HEIGHT             another size, from 160x120 to 320x240
+--software, --hardware   only the CPU draws, or only the GPU
 --nosound                no sound (--nomusic: effects without music)
 -m /home/mapa.txt        another map
 --bench                  draw 200 frames and print where the time goes
 ```
 
-It draws on the CPU. In QEMU the game is silent unless the machine has a
+It draws with the GPU when KOs has one that works (a virtio-gpu with VirGL:
+`make docker-run`, or QEMU with `-vga none -device virtio-vga-gl`), and with
+the CPU otherwise; it prints which and why when it starts, and the title
+screen shows it. See [who draws](#who-draws). In QEMU the game is silent unless the machine has a
 sound card: configure with `-DKOS_AUDIO=pa` (or `pipewire`, `alsa`, `sdl`);
 without one it prints `ceniza: no sound card: playing in silence`.
 
@@ -90,30 +94,49 @@ comment.
 
 There must be exactly one start. A bad map is refused with the line and the
 reason (`ceniza: mapa.txt: line 3: unknown character`). The built-in level
-is in [`cz_maps.h`](../../disk/home/examples/ceniza/cz_maps.h); its
+is in [`game/maps.h`](../../disk/home/examples/ceniza/game/maps.h); its
 tests check that every open cell can be reached from the start.
 
 ## How it is made
 
-The program is one C file, [`ceniza.c`](../../disk/home/examples/ceniza/ceniza.c),
-that includes the game's modules next to it, so kcc compiles the game as one
-unit. The modules are plain C with no KOs calls, so the host tests build them
-as they are with gcc:
+A project compiles one file, [`ceniza.c`](../../disk/home/examples/ceniza/ceniza.c),
+so it includes the game's modules, which are in folders. Each module includes
+the headers it needs and also compiles on its own. Only `app/` calls KOs: the
+host tests build the rest as it is with gcc.
 
 | File | |
 |---|---|
-| `cz_common.h` | `float` maths without libm (square root with `fsqrt`, sine, atan2) and a random generator |
-| `cz_level.c` | map parsing, collisions that slide along walls, rays through the grid (DDA), line of sight, the cells the camera can see |
-| `cz_game.c` | the rules: the player, weapons (hitscan), monsters' AI, fireballs, items, particles; it lists the sounds to play |
-| `cz_atlas.c` | the textures, painted by code |
-| `cz_light.c` | the level's light: lamps, exit lights, soft shadows of the walls, darker corners |
-| `cz_render.c` | the frame: world, things, weapon and HUD as triangles for gfx3d |
-| `cz_audio.c` | the synthesized effects, the generated music and the mixer |
-| `ceniza.c` | window, keys, mouse, feeding the sound stream and the main loop |
+| `core/common.h` | `float` maths without libm (square root with `fsqrt`, sine, atan2) and a random generator |
+| `game/level.c` | map parsing, collisions that slide along walls, rays through the grid (DDA), line of sight, the cells the camera can see |
+| `game/game.c` | the rules: the player, weapons (hitscan), monsters' AI, fireballs, items, particles; it lists the sounds to play |
+| `game/maps.h` | the built-in level |
+| `gfx/render.c` | the frame: puts the parts below together and draws them with gfx3d |
+| `gfx/atlas.c` | the textures, painted by code |
+| `gfx/light.c` | the level's light: lamps, exit lights, soft shadows of the walls, darker corners |
+| `gfx/lighting.c` | the light of a frame: that one, the lights that move and the fog |
+| `gfx/camera.c`, `gfx/world.c` | where the frame is seen from; walls, floors, ceilings and shadows under things |
+| `gfx/mesh.c`, `gfx/shapes.c` | quads and boxes; the solid shapes of the models |
+| `gfx/things.c`, `gfx/weapon.c`, `gfx/hud.c` | monsters and items; the weapon in the hand; text and the HUD |
+| `audio/synth.c`, `audio/music.c`, `audio/mixer.c` | the synthesized effects, the generated music, the mixer |
+| `app/run.c` | loads the level, the main loop |
+| `app/screen.c` | the window and who draws in it |
+| `app/input.c`, `app/sound.c` | keys and mouse; feeding the sound stream |
+| `app/options.c`, `app/bench.c` | the command line; `--bench` |
 
 The game logic uses `float` on the x87 (KOs saves each program's x87 state,
 [processes](processes.md#floating-point)). Coordinates are converted to the
 16.16 fixed point of gfx3d only when the vertices are made.
+
+### Who draws
+
+`app/screen.c` asks gfx3d for `KOS_G3D_MODE_AUTO` with
+`KOS_G3D_FLAG_DEVICE_PIXELS`: the game never writes a pixel by hand and clears
+every frame, so its frames can stay in the GPU. The game runs in Ring 3 and
+does not touch the GPU: its copy of libgfx3d makes the
+[`G3D_*` system calls](user_syscall_abi.md#dispositivo-3d), and the kernel
+checks them and draws. When the virtio-gpu is also the display, the desktop
+shows each frame without copying it to memory. If the GPU is lost while
+playing, the CPU goes on from the next frame.
 
 ### The picture
 
@@ -139,7 +162,7 @@ Every frame is four gfx3d draw calls; no pixel is written by the program.
    rectangles in screen coordinates. The text comes from a 5×7 font, each
    glyph turned once into a few rectangles (rows merged sideways and down).
 
-**Light and shadows.** When a level is loaded, `cz_light.c` works out its
+**Light and shadows.** When a level is loaded, `gfx/light.c` works out its
 light at every half cell of the floor and the ceiling and at 3×3 points of
 each wall face:
 
@@ -223,8 +246,23 @@ it does on the CPU. How kcc got there is in
 [its code generation](kcc.md#code-generation): the first build ran at
 65 frames a second on the build machine and 4 in QEMU.
 
-Before it was an example, Ceniza was a Ring 0 program built with gcc and
-could draw with the virtio-gpu. Those measurements, in the same QEMU with
+With the GPU, in Ring 3 (`--bench`, 320x240, QEMU 8.2 with TCG and 4 CPUs, all
+measured one after another on 2026-12-19, host GTX 1660 Ti):
+
+| Renderer | Frames per second | gfx3d per frame | Game per frame | Show it |
+|---|---|---|---|---|
+| CPU (`-vga std`) | 7 | 95 ms | 26 ms | 12 ms |
+| virtio-gpu, shown without a copy, host GPU through D3D12 | 17 | 42 ms | 15 ms | 0.5 ms |
+| virtio-gpu, shown without a copy, llvmpipe on the host | 27 | 25 ms | 11 ms | 0.3 ms |
+| virtio-gpu next to `-vga std`, each frame copied back, host GPU | 7 | 73 ms | 33 ms | 24 ms |
+
+So the GPU doubles the frame rate only when it is also the display: copying
+each frame back takes what it saves. The frames are so small that llvmpipe
+is faster than the real GPU, whose commands cross from WSL to Windows. The
+game's own part, building the triangles, stays on the CPU.
+
+Before it was an example, Ceniza was a Ring 0 program built with gcc.
+Those measurements, in the same QEMU with
 4 CPUs:
 
 | Renderer | Window | Frames per second | gfx3d per frame | Game per frame |

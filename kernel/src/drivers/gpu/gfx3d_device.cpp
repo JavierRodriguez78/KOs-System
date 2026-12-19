@@ -13,6 +13,8 @@
 #include <process/scheduler.hpp>
 #include <console/logger.hpp>
 #include <lib/stdio.hpp>
+#include <memory/uaccess.hpp>
+#include <kos/user_syscall.h>
 #include <g3d_device.h>
 
 // For the kernel's copy of libgfx3d (kcc programs): its own is weak
@@ -164,6 +166,37 @@ const g3d_device_t g_device = { G3D_DEVICE_INTERFACE, Query, Open, Close, Clear,
 } // namespace
 
 const g3d_device* Get() { return &g_device; }
+
+uint32_t OwnCount() { return g_table.CountSpace(Space()); }
+Own OwnState(uint32_t handle) {
+    const Gfx3dContext* c = g_table.Find(handle, Space());
+    return !c ? Own::None : c->Failure() == Gpu3dResult::Ok ? Own::Ok : Own::Lost;
+}
+
+int32_t PresentUser(uint32_t handle, uint32_t window) {
+    namespace u = kos::memory::uaccess;
+    Work w = { g_table.Find(handle, Space()), 0, 0, nullptr };
+    if (!w.context) return KOS_GFX_E_DEVICE_LOST;
+    const kos_g3d_target_t& t = w.context->Target();
+    // Everything that can be refused comes before the frame is given up, so
+    // a program told to try again presents the same one
+    const int32_t bad = kos::ui::appgfx::CheckWindow(window, t.width, t.height);
+    if (bad != KOS_GFX_OK) return bad;
+    if (kos::ui::appgfx::WindowPending(window)) return KOS_SC_E_AGAIN;
+    if (w.context->Where() == Route::OnDevice) {
+        if (VirtioGpuDriver::With3d([](Gpu3d& g, void* a) { return ((Work*)a)->context->Swap(g); }, &w) != Gpu3dResult::Ok)
+            return Failed("present", w.context);
+        ++g_frames.on_device;
+        return kos::ui::appgfx::PresentSurface(window, handle, t.width, t.height);
+    }
+    if (u::CheckSpan((uint32_t)t.pixels, t.stride * (t.height - 1u) + t.width * 4u, true) != u::Result::Ok)
+        return KOS_GFX_E_INVALID;
+    if (VirtioGpuDriver::With3d([](Gpu3d& g, void* a) { return ((Work*)a)->context->ReadBack(g); }, &w) != Gpu3dResult::Ok)
+        return Failed("present", w.context);
+    w.context->GivePixels();
+    ++g_frames.copied;
+    return 1;
+}
 
 uint32_t FrontLocked(uint32_t handle) { return g_table.Front(handle); }
 

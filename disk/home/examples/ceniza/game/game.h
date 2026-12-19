@@ -4,8 +4,8 @@
 #ifndef CZ_GAME_H
 #define CZ_GAME_H
 
-#include "cz_common.h"
-#include "cz_level.h"
+#include "../core/common.h"
+#include "level.h"
 
 #define CZ_MAX_ENEMIES   64
 #define CZ_MAX_ITEMS     96
@@ -139,5 +139,8 @@ void cz_game_update(cz_game* g, const cz_input* in, float dt);
 // Only the things that move by themselves (items turning, particles,
 // monsters' idle animation): for the title screen behind the menu
 void cz_game_idle(cz_game* g, float dt);
+
+// Shows a short text in the HUD for a moment
+void cz_message(cz_game* g, const char* text);
 
 #endif

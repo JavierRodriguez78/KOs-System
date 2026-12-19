@@ -456,7 +456,9 @@ The runtime provides:
 - `<kos/audio.h>`: an S16LE stereo 48 kHz stream ([audio API](audio_api.md));
 - `<kos/gfx3d.h>`: the [3D renderer](gfx3d.md). `kcc-user` carries the
   sources of libgfx3d and compiles them with any program that includes it,
-  so it draws on the CPU, in the program's own memory.
+  so it draws on the CPU, in the program's own memory. With
+  `KOS_G3D_FLAG_DEVICE_PIXELS` the GPU draws instead when there is one
+  ([frames that stay in the device](gfx3d.md#frames-that-stay-in-the-device)).
 
 There are no threads. The program file can be up to 2 MiB, and with its
 variables it can use the whole private window from 0x01000000 to 0x02000000
@@ -509,7 +511,7 @@ the program: `uelf_run [--root DIR] [--cwd DIR] [--frames DIR] [--wav FILE]
 
     R=kernel
     gcc -c -Wa,-I$R $R/application/kcc_urt_files.S -o files.o
-    gcc -O1 -DKOS_KCC_USER_COMPILER -DKCC_HOST_IO='"../tests/kcc/kcc_host_io.h"' \
+    gcc -O1 -no-pie -fno-pie -DKOS_KCC_USER_COMPILER -DKCC_HOST_IO='"../tests/kcc/kcc_host_io.h"' \
         -I$R/include $R/application/kcc.c files.o -o kcc
     gcc -O1 -I$R/include $R/tests/kcc/uelf_run.c -o uelf_run
     ./kcc -o codegen.uelf $R/tests/kcc/cases/codegen.c && ./uelf_run codegen.uelf

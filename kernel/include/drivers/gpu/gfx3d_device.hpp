@@ -15,6 +15,17 @@ const g3d_device* Get();
 // Offers it to the kernel's copy of libgfx3d and logs what programs will
 // use. Once, after the virtio-gpu driver started (or did not)
 void Install();
+// For isolated programs (lib/user_gfx3d.cpp): the contexts the calling
+// program has open, and whether a handle is one of them and still works
+enum class Own { None, Lost, Ok };
+kos::common::uint32_t OwnCount();
+Own OwnState(kos::common::uint32_t handle);
+// Shows the frame in a window of the caller without waiting. 0: shown from
+// the device. 1: no desktop to share, so it was copied to the context's
+// target, for the program to present. KOS_SC_E_AGAIN: the window is not
+// ready. Otherwise KOS_GFX_E_*. The target is checked before it is written
+kos::common::int32_t PresentUser(kos::common::uint32_t handle, kos::common::uint32_t window);
+
 // A program ended: frees the 3D contexts it left open
 void ProcessExit(kos::common::uint32_t space);
 // Frees the contexts of threads that were killed. From the window manager
