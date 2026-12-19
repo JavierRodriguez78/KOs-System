@@ -140,8 +140,8 @@ It goes back to 100% at once, and measures again from there, when:
 
 | `pilot` | Cause |
 |---|---|
-| `no-signal` | 3 windows without a usable sample or proposal |
-| `load-changed` | the program starts or stops drawing, or the ready tasks change by 2 on average |
+| `no-signal` | 3 windows without a sample or proposal, or 7 incomplete ones in a row; a few incomplete ones are only left out |
+| `load-changed` | the program starts or stops drawing, or the ready tasks change by 2 on average, plus one per CPU under a reduced quota: background tasks held back by it count as ready |
 | `no-progress` | background work runs and does nothing in 2 windows |
 | `external` | the quota is not the one it set: it lapsed, or someone else changed it |
 | `unconfirmed` | no gain, and the last good quota was 100% |

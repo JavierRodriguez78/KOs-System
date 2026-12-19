@@ -261,7 +261,9 @@ struct Plant {
     uint32_t best = 0, worst = 0;              // frame time at the floor and at 100%, us; 0: not drawing
     uint32_t noise = 0;                        // percent, up and down
     uint32_t rng = 1;
-    bool signal = true, progress = true;
+    uint32_t cpus = 2;
+    bool signal = true, progress = true, partial = false;
+    bool throttled_show = false;               // held-back tasks counted as ready, some of the time
     PilotAction last;
 
     Plant(uint32_t b, uint32_t w, uint32_t n = 0) : best(b), worst(w), noise(n) { pilot.Start(); control.enabled = true; }
@@ -269,9 +271,10 @@ struct Plant {
         ++t;
         if (quota < quota::kNormal && t >= lease_end) quota = quota::kNormal;
         Record r;
-        r.input = signal ? Input::Ok : Input::Stale;
+        r.input = !signal ? Input::Stale : partial ? Input::Incomplete : Input::Ok;
         r.quota_permille = (int32_t)quota;
-        r.ready_tasks = ready;
+        r.cpus = (uint8_t)cpus;
+        r.ready_tasks = ready + (throttled_show && quota < quota::kNormal && t / 7 % 2 ? cpus : 0);
         r.background_permille = quota * 7 / 10;
         r.background_units = progress ? quota : 0;
         if (worst) {
@@ -281,7 +284,7 @@ struct Plant {
             r.frame_us = f;
         }
         Proposal p;
-        p.proposed = signal;
+        p.proposed = signal && !partial;
         p.delta_pp = wanted;
         last = pilot.Step(r, p);
         if (last.kind == PilotAction::Normal) quota = quota::kNormal;
@@ -367,6 +370,16 @@ static void pilot_safety() {
     a.signal = false;
     for (uint32_t i = 1; i < kLostWindows; ++i) CHECK(a.step(-10) == PilotWhy::NoSignal && a.last.kind == PilotAction::Nothing);
     CHECK(a.step(-10) == PilotWhy::NoSignal && a.last.kind == PilotAction::Normal && a.quota == quota::kNormal);
+    // Windows of uneven length, up to five in a row (seen in QEMU): left out
+    Plant h(150000, 400000);
+    for (uint32_t i = 0; i < 400; ++i) { h.partial = i % 11 < 5; h.step(-10); CHECK(h.lease_end == 0 || h.quota == quota::kNormal || h.t < h.lease_end); }
+    CHECK(h.quota <= 500 && h.pilot.Sum().confirmed >= 2);
+    // With nothing else for long, back to normal before the lease runs out
+    Plant j(150000, 400000);
+    CHECK(lowered(j));
+    j.partial = true;
+    for (uint32_t i = 1; i < kPartialWindows; ++i) CHECK(j.step(-10) == PilotWhy::NoSignal && j.last.kind == PilotAction::Nothing && j.quota < quota::kNormal);
+    CHECK(j.step(-10) == PilotWhy::NoSignal && j.last.kind == PilotAction::Normal && j.quota == quota::kNormal);
     // The load changes, or the program stops drawing: what was measured is no use
     Plant b(150000, 400000);
     CHECK(lowered(b));
@@ -405,6 +418,19 @@ static void pilot_safety() {
     CHECK(p.Step(r, late).kind == PilotAction::Nothing && p.Why() == PilotWhy::NoSignal);
 }
 
+// Background tasks held back by the quota show up as ready ones (measured with
+// 4 vCPU: 10 at 100%, up to 14 below). It is not another load.
+static void pilot_own_effect() {
+    for (uint32_t cpus = 1; cpus <= 8; ++cpus) {
+        Plant d(150000, 400000);
+        d.cpus = cpus; d.ready = 10; d.throttled_show = true;
+        for (uint32_t i = 0; i < 400; ++i) CHECK(d.step(-10) != PilotWhy::LoadChanged);
+        CHECK(d.quota <= 500);
+        d.ready += 2 * cpus + kReadyChange;     // and a real one is still seen
+        CHECK(d.until(PilotWhy::LoadChanged, 12, 0) && d.quota == quota::kNormal);
+    }
+}
+
 // Bursts of background load: no endless up and down
 static void pilot_bursts() {
     Plant d(150000, 400000);
@@ -416,6 +442,7 @@ int main() {
     pilot_gains();
     pilot_no_gain();
     pilot_safety();
+    pilot_own_effect();
     pilot_bursts();
     unusable_samples();
     rule_lowers();
