@@ -69,6 +69,10 @@ jobs:
           cmake --build /tmp/kos-probes --parallel 4 --target ring3-kcc-graphics-test
           cmake --build /tmp/kos-normal --parallel 4 --target context-menu-test
 
+      - name: Verify protected and legacy hardware commands in both shells
+        if: matrix.cpus == 4
+        run: cmake --build /tmp/kos-normal --parallel 4 --target ring3-hardware-diagnostics-test
+
       - name: Verify graphical and PCM isolation
         run: |
           cmake -S . -B /tmp/kos-media -DKOS_RING3_MEDIA_TEST=ON
