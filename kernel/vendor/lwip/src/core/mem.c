@@ -357,6 +357,10 @@ struct mem {
 #define SIZEOF_STRUCT_MEM    LWIP_MEM_ALIGN_SIZE(sizeof(struct mem))
 #define MEM_SIZE_ALIGNED     LWIP_MEM_ALIGN_SIZE(MEM_SIZE)
 
+/* KOs: the aligned heap end must fit the allocator's on-heap offsets. */
+_Static_assert(MEM_SIZE_ALIGNED <= (mem_size_t)~(mem_size_t)0,
+               "lwIP heap exceeds mem_size_t");
+
 /** If you want to relocate the heap to external memory, simply define
  * LWIP_RAM_HEAP_POINTER as a void-pointer to that location.
  * If so, make sure the memory at that location is big enough (see below on
@@ -842,6 +846,10 @@ mem_malloc(mem_size_t size_in)
     return NULL;
   }
 
+  /* size is bounded above and the heap fits in mem_size_t. Store the
+     search limit in the same type as the descriptor chain's offsets. */
+  const mem_size_t scan_limit = (mem_size_t)(MEM_SIZE_ALIGNED - size);
+
   /* protect the heap from concurrent access */
   sys_mutex_lock(&mem_mutex);
   LWIP_MEM_ALLOC_PROTECT();
@@ -854,7 +862,7 @@ mem_malloc(mem_size_t size_in)
     /* Scan through the heap searching for a free block that is big enough,
      * beginning with the lowest free block.
      */
-    for (ptr = mem_to_ptr(lfree); ptr < MEM_SIZE_ALIGNED - size;
+    for (ptr = mem_to_ptr(lfree); ptr < scan_limit;
          ptr = ptr_to_mem(ptr)->next) {
       mem = ptr_to_mem(ptr);
 #if LWIP_ALLOW_MEM_FREE_FROM_OTHER_CONTEXT
