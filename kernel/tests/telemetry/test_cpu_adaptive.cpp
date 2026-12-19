@@ -1,6 +1,6 @@
 // Host tests of the adaptive CPU service's decisions (#82):
 //   cmake --build <build> --target telemetry_tests
-#include <process/cpu_adaptive.hpp>
+#include <process/cpu_adaptive_pilot.hpp>
 #include <process/cpu_model_testdata.hpp>
 #include <cstdio>
 #include <cstring>
@@ -253,7 +253,158 @@ static void budget_and_trace() {
     CHECK(tr.Copy(out, 3) == 3 && out[0].seq == 998 && out[2].seq == 1000);
 }
 
+// The pilot in charge of a simulated desktop, through the real control's rules
+struct Plant {
+    Pilot pilot;
+    quota::QuotaControl control;
+    uint32_t quota = quota::kNormal, lease_end = 0, t = 0, ready = 6, lowest = quota::kNormal, changes = 0;
+    uint32_t best = 0, worst = 0;              // frame time at the floor and at 100%, us; 0: not drawing
+    uint32_t noise = 0;                        // percent, up and down
+    uint32_t rng = 1;
+    bool signal = true, progress = true;
+    PilotAction last;
+
+    Plant(uint32_t b, uint32_t w, uint32_t n = 0) : best(b), worst(w), noise(n) { pilot.Start(); control.enabled = true; }
+    PilotWhy step(int32_t wanted) {
+        ++t;
+        if (quota < quota::kNormal && t >= lease_end) quota = quota::kNormal;
+        Record r;
+        r.input = signal ? Input::Ok : Input::Stale;
+        r.quota_permille = (int32_t)quota;
+        r.ready_tasks = ready;
+        r.background_permille = quota * 7 / 10;
+        r.background_units = progress ? quota : 0;
+        if (worst) {
+            uint32_t f = best + (worst - best) * (quota - quota::kMin) / (quota::kNormal - quota::kMin);
+            rng = rng * 1103515245u + 12345u;
+            if (noise) f = f * (100 - noise + (rng >> 16) % (2 * noise + 1)) / 100;
+            r.frame_us = f;
+        }
+        Proposal p;
+        p.proposed = signal;
+        p.delta_pp = wanted;
+        last = pilot.Step(r, p);
+        if (last.kind == PilotAction::Normal) quota = quota::kNormal;
+        else if (last.kind != PilotAction::Nothing) {
+            uint32_t q, lease;
+            const quota::Result res = control.Apply(quota, last.delta_pp, quota::kDefaultLeaseMs, t * 1000u, q, lease);
+            const bool ok = res == quota::Result::Ok || res == quota::Result::Clamped;
+            if (ok) { if (q != quota) ++changes; quota = q; lease_end = t + lease / 1000; }
+            pilot.Done(last, ok, q);
+        }
+        if (quota < lowest) lowest = quota;
+        return pilot.Why();
+    }
+    void run(uint32_t n, int32_t wanted) { while (n--) step(wanted); }
+    bool until(PilotWhy w, uint32_t n, int32_t wanted) { while (n--) if (step(wanted) == w) return true; return false; }
+};
+
+static void pilot_gains() {
+    for (uint32_t noise = 0; noise <= 20; noise += 10) {
+        Plant d(150000, 400000, noise);
+        d.run(400, -10);                        // always asks for less: down to the floor, and kept there
+        CHECK(d.lowest == quota::kMin && d.pilot.Sum().confirmed >= 2 && d.pilot.Sum().refused == 0);
+        if (!noise) CHECK(d.quota == quota::kMin && d.pilot.Sum().reverted == 0);
+        // One change at a time, with a measurement in between
+        CHECK(d.changes <= 400 / (kMeasureWindows + 1));
+    }
+    // Asked to go back up, it does, and does not come down at once
+    Plant u(150000, 400000);
+    u.run(120, -10);
+    CHECK(u.quota == quota::kMin);
+    u.run(80, 10);
+    CHECK(u.quota == quota::kNormal);
+    const uint32_t lowered = u.pilot.Sum().lowered;
+    u.run(kHoldWindows / 2, -10);
+    CHECK(u.pilot.Sum().lowered == lowered);
+    // Nobody asks: nothing happens
+    Plant n(150000, 400000, 20);
+    n.run(300, 0);
+    CHECK(n.changes == 0 && n.quota == quota::kNormal);
+}
+
+static void pilot_no_gain() {
+    // The quota does nothing for this program: every trial is taken back, and
+    // they come ever further apart
+    Plant d(200000, 200000);
+    d.run(1800, -10);
+    const PilotTotals& s = d.pilot.Sum();
+    CHECK(s.confirmed == 0 && s.reverted >= 3 && s.reverted <= 7);
+    Plant e(200000, 200000);
+    CHECK(e.until(PilotWhy::Unconfirmed, 100, -10));
+    CHECK(e.quota == quota::kNormal && e.last.kind == PilotAction::Normal);
+    uint32_t wait = 0;
+    while (e.step(-10) != PilotWhy::Lowered && wait < 1000) ++wait;
+    CHECK(wait >= kHoldWindows - 1 && wait < kHoldWindows + 3 * kMeasureWindows);
+    // A small gain at first, then none: back to the last good quota, not to 100%
+    Plant f(150000, 400000);
+    CHECK(f.until(PilotWhy::Confirmed, 100, -10));
+    f.best = f.worst = 300000;                  // flat from here on, so nothing more is gained
+    f.step(0);
+    CHECK(f.until(PilotWhy::Unconfirmed, 200, -10));
+    const uint32_t reverted_at = f.quota;
+    CHECK(reverted_at < quota::kNormal);
+    f.run(60, 0);
+    CHECK(f.quota > reverted_at && f.quota < quota::kNormal);
+}
+
+static void pilot_safety() {
+    const auto lowered = [](Plant& d) { return d.until(PilotWhy::Confirmed, 100, -10) && d.quota < quota::kNormal; };
+    // The signal goes: normal after kLostWindows, and no renewal before that
+    Plant a(150000, 400000);
+    CHECK(lowered(a));
+    a.signal = false;
+    for (uint32_t i = 1; i < kLostWindows; ++i) CHECK(a.step(-10) == PilotWhy::NoSignal && a.last.kind == PilotAction::Nothing);
+    CHECK(a.step(-10) == PilotWhy::NoSignal && a.last.kind == PilotAction::Normal && a.quota == quota::kNormal);
+    // The load changes, or the program stops drawing: what was measured is no use
+    Plant b(150000, 400000);
+    CHECK(lowered(b));
+    b.ready += 4;
+    CHECK(b.until(PilotWhy::LoadChanged, 12, 0) && b.quota == quota::kNormal);
+    Plant c(150000, 400000);
+    CHECK(lowered(c));
+    c.worst = 0;
+    c.step(0);
+    CHECK(c.quota < quota::kNormal);            // one window without frames is not enough
+    c.step(0);
+    CHECK(c.quota == quota::kNormal && c.pilot.Why() == PilotWhy::LoadChanged);
+    // Background work gets nothing done
+    Plant e(150000, 400000);
+    CHECK(lowered(e));
+    e.progress = false;
+    CHECK(e.until(PilotWhy::NoProgress, 2, 0) && e.quota == quota::kNormal);
+    // Someone else changes the quota, or it lapses
+    Plant f(150000, 400000);
+    CHECK(lowered(f));
+    f.quota = quota::kNormal;
+    CHECK(f.step(-10) == PilotWhy::External && f.quota == quota::kNormal);
+    // While the signal is good, the lease never runs out
+    Plant g(150000, 400000);
+    CHECK(lowered(g));
+    const uint32_t kept = g.quota;
+    g.run(200, 0);
+    CHECK(g.quota == kept && g.pilot.Sum().reverted == 0);
+    // A step over its time budget is no signal
+    Pilot p;
+    p.Start();
+    Record r;
+    r.input = Input::Ok; r.quota_permille = 1000; r.frame_us = 100000;
+    Proposal late; late.proposed = true; late.delta_pp = -10; late.outcome = Outcome::Dropped;
+    CHECK(p.Step(r, late).kind == PilotAction::Nothing && p.Why() == PilotWhy::NoSignal);
+}
+
+// Bursts of background load: no endless up and down
+static void pilot_bursts() {
+    Plant d(150000, 400000);
+    for (uint32_t i = 0; i < 60; ++i) { d.ready = i % 2 ? 6 : 12; d.run(30, -10); }
+    CHECK(d.pilot.Sum().reverted >= 1 && d.pilot.Sum().reverted <= 10);
+}
+
 int main() {
+    pilot_gains();
+    pilot_no_gain();
+    pilot_safety();
+    pilot_bursts();
     unusable_samples();
     rule_lowers();
     rule_raises();

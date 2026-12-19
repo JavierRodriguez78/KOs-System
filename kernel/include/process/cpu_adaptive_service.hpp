@@ -1,11 +1,12 @@
 // The adaptive CPU service (#82, kernel/docs/cpu_adaptive.md): a kernel
 // thread that runs the adaptive engine once per telemetry sample. It starts at
-// boot unless /etc/services.cfg says service.cpuadapt=off. It observes: it has
-// no way to change the quota.
+// boot unless /etc/services.cfg says service.cpuadapt=off. It only observes,
+// unless `cpuadapt active rule|model` puts the rule or the model in charge of
+// the background quota (#83), until `cpuadapt observe` or a reboot.
 #ifndef KOS_PROCESS_CPU_ADAPTIVE_SERVICE_HPP
 #define KOS_PROCESS_CPU_ADAPTIVE_SERVICE_HPP
 
-#include <process/cpu_adaptive.hpp>
+#include <process/cpu_adaptive_pilot.hpp>
 #include <services/service.hpp>
 
 namespace kos { namespace process { namespace adaptive {
@@ -33,7 +34,15 @@ void Stop();       // returns at once; the thread ends at its next wake-up (250 
 enum class ModelSource : uint8_t { None, Test, Bad };
 void UseModel(ModelSource m);
 
+// Who is in charge of the background quota. Leaving Rule or Model, or stopping
+// the service, restores 100% at once.
+enum class Charge : uint8_t { Nobody, Rule, Model };
+bool SetCharge(Charge c);      // false: the service is off, or the model is not trained
+
 struct State {
+    Charge charge = Charge::Nobody;
+    PilotWhy pilot_why = PilotWhy::Off;
+    PilotTotals pilot;
     bool wanted = false;           // on
     bool alive = false;            // its thread exists
     bool over_budget = false;      // it stopped itself
