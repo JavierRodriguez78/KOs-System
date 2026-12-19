@@ -1075,6 +1075,10 @@ add_custom_target(ring3-kcc-ide-test
     VERBATIM)
 
 if(KOS_RING3_KCC_TEST)
+    add_custom_target(ring3-faro-test
+        COMMAND python3 "${KOS_ROOT_DIR}/../tools/ring3_faro_test.py" "${ISO_OUT}" "${KOS_SEED}"
+        DEPENDS iso diskimg USES_TERMINAL
+    )
     add_custom_target(ring3-kcc-graphics-test
         COMMAND python3 "${KOS_ROOT_DIR}/../tools/ring3_kcc_ide_test.py" "${ISO_OUT}" "${KOS_SEED}" --graphical
         DEPENDS iso diskimg USES_TERMINAL VERBATIM)

@@ -1,4 +1,4 @@
-/* Faro de Bruma. KOs: cd /home/examples; kcc faro.c; ./faro.
+/* Faro de Bruma. Open /home/examples/faro.kcc in the protected IDE.
  * kcc builds one translation unit, so this entry point bundles the modules.
  * A compiler with a linker can define FARO_SPLIT_BUILD and compile them separately.
  */

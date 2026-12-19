@@ -14,6 +14,7 @@ also uses the system's libvorbisenc, through ctypes).
 | `make_wav.py` | WAV files for `playwav`: `tone` (any rate, mono or stereo, optional frame counter), `chime` (the startup sound, `disk/usr/share/sounds/startup.wav`, written again byte for byte), `broken` (truncated, inconsistent and unsupported files) and `compare` (a 48 kHz QEMU capture against its counter file, sample by sample) |
 | `make_ogg.py` | Ogg Vorbis files for `playogg`: `song` (the test tune, `disk/usr/share/sounds/faro.ogg`, and its PCM), `encode` (any 16-bit WAV), `broken` (cut, damaged, other formats) and `compare` (the SNR of a QEMU capture against the PCM). Encodes with the host's libvorbisenc through ctypes |
 | `draw_faro_atlas.py` | Paints the original BMP atlas of the Faro de Bruma game (`disk/home/examples/faro-art.bmp`) |
+| `ring3_faro_test.py` | Protected IDE F5/F9, project-specific atlas, menus, keyboard, reset and exit in QEMU (`ring3-faro-test`; configure with `-DKOS_RING3_KCC_TEST=ON`) |
 | `gen_worldmap.py` | Generates `kernel/src/ui/world_map_data.cpp` from Natural Earth data (public domain) |
 | `analyze_unused.py` | Finds C++ symbols that may be unused (below) |
 

@@ -51,7 +51,7 @@ def verify_project(image):
     host("fsck.fat", "-n", image)
 
 
-def run(iso, seed, work, cpus=1, isolated=False):
+def run(iso, seed, work, cpus=1, isolated=False, project_check=None, disk_cache="writethrough"):
     image = work / "wizard.img"
     shutil.copyfile(seed, image)
     desktop = work / "wiz.des"
@@ -61,7 +61,9 @@ def run(iso, seed, work, cpus=1, isolated=False):
     existing = work / "original.c"
     existing.write_bytes(b"keep original\n")
     host("mcopy", "-i", image, existing, "::/home/existing/main.c")
-    if isolated:
+    if project_check:
+        project_check.prepare(image, work)
+    if isolated and not project_check:
         from text_ide_project_test import prepare_isolated
         prepare_isolated(image, work)
         blocked = work / "deny.des"
@@ -75,7 +77,7 @@ def run(iso, seed, work, cpus=1, isolated=False):
     with subprocess.Popen([
         "qemu-system-i386", "-accel", "tcg", "-m", "256", "-smp", str(cpus),
         "-boot", "d", "-cdrom", str(iso),
-        "-drive", f"file={image},format=raw,if=ide,cache=writethrough",
+        "-drive", f"file={image},format=raw,if=ide,cache={disk_cache}",
         "-display", "none", "-nic", "none", "-monitor", "none",
         "-serial", f"file:{serial}", "-qmp", f"unix:{qmp},server=on,wait=off",
     ]) as vm:
@@ -131,7 +133,10 @@ def run(iso, seed, work, cpus=1, isolated=False):
                     w, h, _ = screen()
                     ix, iy = wait(lambda: band(screen(), BAR, 798), "IDE toolbar", 40)
 
-                    if isolated:
+                    if project_check:
+                        assert "Execution mode: PROTECTED" in log()
+                        project_check.exercise(log, screen, q, key, write, click)
+                    elif isolated:
                         assert "Execution mode: PROTECTED" in log()
                         wait(lambda: "[WM] protected mode: external launcher refused" in log(),
                              "legacy .desktop autostart refused", 15)
@@ -218,7 +223,9 @@ def run(iso, seed, work, cpus=1, isolated=False):
             if vm.poll() is None:
                 vm.terminate()
                 vm.wait(timeout=8)
-    if isolated:
+    if project_check:
+        project_check.verify(image)
+    elif isolated:
         from text_ide_project_test import verify_isolated
         verify_isolated(image)
         folder = "::/home/users/0/protegido"

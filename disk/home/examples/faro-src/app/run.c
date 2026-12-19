@@ -17,8 +17,8 @@
 #endif
 
 int faro_run(void) {
-    if(!faro_atlas_load(FARO_ART_PATH) && !faro_atlas_load(FARO_ART_FALLBACK)) {
-        printf("faro: missing or invalid texture atlas: %s\n",FARO_ART_PATH);
+    if(!faro_atlas_load(FARO_ART_PATH)) {
+        printf("faro: missing or invalid texture atlas in project directory: %s\n",FARO_ART_PATH);
         return 1;
     }
     kos_gfx_window_desc_t desc;
