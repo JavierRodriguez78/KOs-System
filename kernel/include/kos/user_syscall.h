@@ -82,6 +82,10 @@
 #define KOS_SC_G3D_CLEAR       41
 #define KOS_SC_G3D_DRAW        42
 #define KOS_SC_G3D_PRESENT     43
+#define KOS_SC_FILE_READ_AT    44
+#define KOS_SC_AUDIO_DRAIN     45
+#define KOS_SC_READ_AT_BYTES   4096
+#define KOS_SC_READ_AT_SIZE    16
 
 #define KOS_SC_OK                0
 #define KOS_SC_E_CONTEXT        (-1)
@@ -101,11 +105,22 @@
 #define KOS_SC_E_CAPACITY       (-28)
 #define KOS_SC_E_OPERATION      (-38)
 #define KOS_SC_E_VERSION        (-93)
+#define KOS_SC_E_TIMEOUT       (-110)
+#define KOS_SC_E_CANCELLED     (-125)
 
 #ifndef __ASSEMBLER__
 #include <lib/libc/stdint.h>
 
 #define KOS_SC_ENCODE(v, op)    ((((uint32_t)(v) & 0xFFFFu) << 16) | ((uint32_t)(op) & 0xFFFFu))
+
+/* Positioned read on an owned read handle. len=0 queries size only.
+   Does not change the sequential position. */
+typedef struct kos_user_read_at {
+    uint32_t offset;
+    uint32_t buffer;
+    uint32_t len;
+    uint32_t file_size;
+} kos_user_read_at_t;
 
 typedef struct kos_user_abi_info {
     uint32_t size;

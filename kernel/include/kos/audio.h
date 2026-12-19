@@ -23,8 +23,8 @@
  *   - No 64-bit integer types: counters that need more than 32 bits are split
  *     into _lo/_hi halves, so compilers without long long (kcc) can use it.
  *
- * Programs still run in ring 0: this API organises access to the sound
- * hardware, it does not isolate programs from one another. */
+ * Legacy programs link the full API. Isolated programs use the supported
+ * subset through <kos/user_media.h> instead of the legacy API table. */
 
 #include <lib/libc/stdint.h>
 

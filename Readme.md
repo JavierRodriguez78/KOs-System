@@ -388,6 +388,17 @@ root@kos:/# hdainfo                                   # controller, codecs and o
 
 `playwav` plays 16-bit PCM WAV, mono or stereo, at 44.1 or 48 kHz; Esc or `q` stops it. It reads the file in blocks, so long files take no more memory than short ones. Several programs can play at once: the service mixes them. `playogg` plays Ogg Vorbis at the same rates and channels. [`tools/make_wav.py`](tools/make_wav.py) and [`tools/make_ogg.py`](tools/make_ogg.py) make test files (tones, the startup chime, a test tune, broken files) on the host; copy them to the disk image with `mcopy`. See the [WAV player](kernel/docs/playwav.md), the [Ogg Vorbis player](kernel/docs/playogg.md) and the [audio API](kernel/docs/audio_api.md) to play sound from your own programs.
 
+In protected mode, run `audiodemo`, `playwav` and `playogg` by command
+name, not as old `/bin/*.elf` files. They run in Ring 3, using owned PCM
+streams; the WAV and Ogg decoders run in the player, not the kernel. Read files
+from your private home, `/home/examples` or the read-only
+`/usr/share/sounds` directory. Esc or Q cancels foreground playback.
+`playwav -i` and `playogg -i/-t` also work without a sound card; the
+protected Ogg test reports elapsed time, not process CPU time.
+`audiodemo` plays a default tone (or `audiodemo play HZ MS`). Its old
+hardware and mixer diagnostics remain legacy-only, as do `hdatone`,
+`hdainfo` and the Music Player launcher.
+
 Further reading: [programs and their memory](kernel/docs/processes.md), [multiprocessor support](kernel/docs/smp.md), [desktop apps](kernel/docs/desktop_apps.md), [kcc and the IDE](kernel/docs/kcc.md), [graphics API](kernel/docs/gfx_api.md), [3D renderer](kernel/docs/gfx3d.md), [Ceniza](kernel/docs/ceniza.md), [virtio-gpu](kernel/docs/virtio_gpu.md), [audio API](kernel/docs/audio_api.md), [HD Audio driver](kernel/docs/audio_hda.md), [WAV player](kernel/docs/playwav.md), [Ogg Vorbis player](kernel/docs/playogg.md), [Music Player](kernel/docs/player.md), [VFAT long names](kernel/docs/vfat.md), [Ring 3 contract](kernel/docs/ring3.md), [networking](kernel/docs/networking.md), [user management](kernel/docs/user_management.md), [boot stages](kernel/docs/boot_stages.md), [CPU telemetry](kernel/docs/cpu_telemetry.md), [the CPU model](kernel/docs/cpu_model.md) and [the background CPU quota](kernel/docs/cpu_quota.md).
 
 ## Debugging
