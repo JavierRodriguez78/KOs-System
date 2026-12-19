@@ -52,7 +52,7 @@ def dns_answer(query, geo_queries=None):
     return geo_answer(query, question, geo_queries) if geo_queries is not None else None
 
 
-def response(frame, hops, nat=False, geo_queries=None):
+def response(frame, hops, nat=False, geo_queries=None, ping=False, dns_queries=None):
     if len(frame) < 14:
         return None
     peer_mac, ethertype = frame[6:12], frame[12:14]
@@ -70,6 +70,8 @@ def response(frame, hops, nat=False, geo_queries=None):
         source, port, size, _ = struct.unpack("!HHHH", packet[20:28])
         if port != 53 or size != length - 20:
             return None
+        if dns_queries is not None:
+            dns_queries.append(packet[40:length])
         answer = dns_answer(packet[28:length], geo_queries)
         if answer is None:
             return None
@@ -78,6 +80,11 @@ def response(frame, hops, nat=False, geo_queries=None):
                              ROUTER_IP, packet[12:16])
         header = header[:10] + struct.pack("!H", checksum(header)) + header[12:]
         return peer_mac + ROUTER_MAC + ethertype + header + udp
+    if ping and packet[9] == 1 and packet[16:20] in (ROUTER_IP, TARGET_IP):
+        echo = packet[20:length]
+        if echo[:2] == b"\x08\x00":
+            hops.append(packet[16:20])
+            return ipv4_echo_frame(peer_mac, packet[16:20], packet[12:16], bytes(4) + echo[4:])
     if packet[16:20] != TARGET_IP:
         return None
     if packet[9] == 17 and nat:
@@ -108,7 +115,7 @@ def response(frame, hops, nat=False, geo_queries=None):
 
 
 @contextmanager
-def trace_fixture(nat=False, geo_queries=None):
+def trace_fixture(nat=False, geo_queries=None, ping=False, dns_queries=None):
     # QEMU socket netdev frames the private stream with a 32-bit network-order length.
     host, qemu_socket = socket.socketpair()
     with host, qemu_socket:
@@ -127,7 +134,7 @@ def trace_fixture(nat=False, geo_queries=None):
                         packet = stream.read(size)
                         if len(packet) != size:
                             raise ValueError("short Ethernet frame")
-                        answer = response(packet, hops, nat, geo_queries)
+                        answer = response(packet, hops, nat, geo_queries, ping, dns_queries)
                         if answer:
                             host.sendall(struct.pack("!I", len(answer)) + answer)
             except (OSError, ValueError, struct.error) as error:

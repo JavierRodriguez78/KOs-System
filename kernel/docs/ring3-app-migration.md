@@ -89,11 +89,12 @@ El target ring3-hardware-test lo verifica con 1 y 4 CPU.
 
 ## Probar ping
 
-En la terminal protegida: ping -c 2 10.0.2.2 (pasarela habitual de QEMU)
-o ping -c 1 127.0.0.1. Usa IPv4 numérica y admite 1–4 sondas; la salida
-indica respuestas, disponibilidad y tiempo de ida y vuelta en microsegundos.
-Pulsa q para parar. La versión protegida no acepta nombres DNS, TTL o
-tamaño personalizados, ni las opciones ilimitadas del ejecutable antiguo.
+En la terminal protegida: `ping -c 2 10.0.2.2` (pasarela habitual de QEMU),
+`ping -c 1 127.0.0.1` o `ping www.google.es`. El lanzador resuelve el
+registro DNS A antes de iniciar el applet; una IPv4 literal evita DNS.
+Admite 1–4 sondas y muestra el tiempo de ida y vuelta en microsegundos.
+Pulsa `q` para detener las sondas. No admite TTL o tamaños personalizados,
+ni las opciones ilimitadas del ejecutable antiguo.
 
 ## Probar traceroute
 
