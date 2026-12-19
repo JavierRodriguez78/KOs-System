@@ -1,4 +1,5 @@
 #include <graphics/compositor.hpp>
+#include <common/hot.hpp>
 #include <graphics/framebuffer.hpp>
 #include <console/logger.hpp>
 #include <lib/string.hpp>
@@ -201,6 +202,7 @@ void Compositor::FillGradientV(uint32_t x, uint32_t y, uint32_t w, uint32_t h, u
     }
 }
 
+KOS_IN_ONE_PAGE(512)
 void Compositor::DarkenRect(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t amount) {
     if (!s_ready || amount == 0) return;
     if (!clipToTarget(x, y, w, h, s_width, s_height)) return;
@@ -253,6 +255,7 @@ static void drawControlButton(uint32_t bx, uint32_t by, uint32_t btnW, uint32_t 
 }
 
 // Source-over tint, including transparent pixels over GPU surfaces.
+KOS_IN_ONE_PAGE(1024)
 static void BlendBody(uint32_t x, uint32_t y, uint32_t w, uint32_t h,
                       uint32_t width, uint32_t height, uint32_t color, uint8_t opacity) {
     if (!opacity || !clipToTarget(x, y, w, h, width, height)) return;
@@ -350,6 +353,7 @@ void Compositor::EndFrame() {
     kos::gfx::render::Present();
 }
 
+KOS_IN_ONE_PAGE(512)
 void Compositor::DrawGlyph8x8(uint32_t x, uint32_t y, const uint8_t glyph[8], uint32_t fgARGB, uint32_t bgARGB) {
     if (!s_ready || !glyph) return;
     uint32_t cx = x, cy = y, cw = 8, ch = 8;
