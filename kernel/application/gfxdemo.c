@@ -12,11 +12,15 @@
 //
 // Needs the graphical desktop; in text mode it says so and exits with 1.
 
+#ifdef KOS_RING3_GRAPHICS_DEMO
+#include "../user/gfx_demo_runtime.h"
+#else
 #include <lib/libc/stdio.h>
 #include <lib/libc/string.h>
 #include <lib/libc/stdint.h>
 #include <lib/libc/proc.h>
 #include <lib/libc/net.h>
+#endif
 #include <kos/gfx.h>
 #include <kos/context_menu.h>
 

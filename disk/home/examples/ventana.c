@@ -4,8 +4,8 @@
  * (un pixel = 0x00RRGGBB) y lo muestra con kos_gfx_present. Las flechas
  * mueven el cuadrado; Esc o la X de la ventana terminan.
  *
- * Compilalo con  kcc ventana.c  y ejecutalo con  ./ventana  desde el
- * terminal del escritorio, o abrelo con  ide ventana.c  y pulsa F9. */
+ * Abre ventana.kcc en el IDE grafico y pulsa F9 para compilar y ejecutar
+ * en Ring 3, o usa kcc-user desde el terminal (ver LEEME.txt). */
 #include <stdio.h>
 #include <string.h>
 #include <kos/gfx.h>

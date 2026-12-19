@@ -15,7 +15,7 @@ los ejemplos de disco. Los nombres de comandos no son rutas ni privilegios.
 | Administración y arranque | init, reboot, shutdown | Conservar el init de confianza del kernel. Migrar servicios externos con permisos explícitos; validar al usuario y el permiso antes de reiniciar o apagar. |
 | Herramientas de desarrollo | kcc, ide | Ampliar el modo aislado de KCC y del IDE gráfico a los flujos que aún requieren LEGACY, incluido el IDE de texto y la terminal interactiva. |
 | Ejemplos de consola | kcursers_demo, hola, adivina, primos, agenda | Compilan con kcc-user. El recuadro ASCII y la entrada pertenecen al terminal activo. Agenda añade contactos únicamente en la carpeta privada. |
-| Gráficos, audio y juegos | gfxtest, gfxdemo, cube3d, audiodemo, playwav, playogg, player, Faro, ejemplos C/KCC | Ceniza ya es un ejemplo de kcc-user en /home/examples/ceniza: ventana, eventos, PCM y gfx3d en CPU, todo en Ring 3 ([Ceniza](ceniza.md)). Los demás: adaptar a ventanas/eventos/PCM por handles, cargar recursos con permisos y respetar los límites del framebuffer del usuario. Mantener el backend GPU en el kernel; no exponer MMIO ni DMA. |
+| Audio y juegos | audiodemo, playwav, playogg, player, Faro | Ceniza ya es un ejemplo de kcc-user en /home/examples/ceniza: ventana, eventos, PCM y gfx3d en CPU, todo en Ring 3 ([Ceniza](ceniza.md)). Los demás: adaptar a ventanas/eventos/PCM por handles, cargar recursos con permisos y respetar los límites del framebuffer del usuario. Mantener el backend GPU en el kernel; no exponer MMIO ni DMA. |
 
 Revisar los lanzadores del escritorio de cada lote: reloj, explorador,
 hardware, IDE, reproductor, monitor de procesos, terminal y top.
@@ -149,3 +149,22 @@ registró el controlador al arrancar. Si no hay un adaptador compatible,
 el comando lo indica. `mac random` y `mac restore` conservan su ruta
 de consola con verificación de root en el kernel; no son operaciones Ring 3.
 `mac.elf` sigue restringido al modo de compatibilidad explícito.
+
+### Demos gráficas
+
+`gfxtest`, `gfxdemo` (o `gfxdemo 2`) y `cube3d` arrancan ELF32 separados
+en modo protegido. `gfxtest pattern` presenta un patrón de prueba;
+`gfxtest keys` muestra eventos en el terminal sin escribir en `/home`.
+Las demos usan solo el ABI de ventanas por handle: XRGB8888 en filas
+compactas, máximos de 320×240 y dos ventanas por proceso. El compositor
+se encarga del foco y de liberar ventanas al terminar su propietario.
+
+`cube3d` conserva las opciones y controles habituales dentro de estos
+límites. Renderiza en buffers privados con `libgfx3d` por CPU; pedir
+`--hardware` falla sin cambiar de backend. No se asigna al proceso acceso
+al framebuffer global, MMIO o DMA. Los binarios `.elf` clásicos conservan
+su comportamiento en modo explícito LEGACY.
+
+`ventana.kcc` y `cubo.kcc` en `/home/examples` compilan y ejecutan mediante
+F9 en el IDE gráfico protegido; también se pueden compilar con `kcc-user`
+(ver `LEEME.txt`).

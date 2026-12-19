@@ -377,6 +377,45 @@ target_include_directories(gfx3d PRIVATE ${KOS_INCLUDE_DIR} ${KOS_ROOT_DIR}/libg
 target_compile_options(gfx3d PRIVATE -std=c11 -O2 -Wall -Wextra -Werror
     -m32 -march=i386 -mno-sse -mno-mmx -mno-sse2 -ffreestanding -fno-builtin -fno-stack-protector)
 
+# Bundle separate freestanding ELF32 demos. They share source with the
+# explicit legacy builds, but never link the legacy API table stubs.
+set(KOS_GFX_DEMO_CFLAGS -m32 -march=i386 -O2 -ffreestanding -fno-builtin
+    -fno-pie -fno-pic -fno-stack-protector -fno-asynchronous-unwind-tables)
+add_library(gfx_demo_runtime OBJECT
+    ${KOS_ROOT_DIR}/user/crt0.S
+    ${KOS_ROOT_DIR}/user/gfx_demo_runtime.c
+    ${KOS_SRC_DIR}/libc/stdio.c
+    ${KOS_SRC_DIR}/lib/libc/string.c)
+target_include_directories(gfx_demo_runtime PRIVATE ${KOS_INCLUDE_DIR})
+target_compile_options(gfx_demo_runtime PRIVATE ${KOS_GFX_DEMO_CFLAGS})
+foreach(demo IN ITEMS gfxtest gfxdemo cube3d)
+    add_library(${demo}_isolated OBJECT ${KOS_ROOT_DIR}/application/${demo}.c)
+    target_include_directories(${demo}_isolated PRIVATE ${KOS_INCLUDE_DIR})
+    target_compile_options(${demo}_isolated PRIVATE ${KOS_GFX_DEMO_CFLAGS})
+    target_compile_definitions(${demo}_isolated PRIVATE KOS_RING3_GRAPHICS_DEMO main=kos_demo_main)
+    set(DEMO_EXTRA)
+    set(DEMO_DEPS)
+    if(demo STREQUAL "cube3d")
+        set(DEMO_EXTRA $<TARGET_OBJECTS:gfx3d>)
+        set(DEMO_DEPS gfx3d ${DEMO_EXTRA})
+    elseif(demo STREQUAL "gfxdemo")
+        target_sources(gfxdemo_isolated PRIVATE ${KOS_SRC_DIR}/graphics/font8x8_basic.cpp)
+    endif()
+    set(KOS_DEMO_ELF "${CMAKE_CURRENT_BINARY_DIR}/${demo}-user.elf")
+    set(KOS_DEMO_EMBED "${CMAKE_CURRENT_BINARY_DIR}/${demo}-user-embedded.S")
+    add_custom_command(OUTPUT "${KOS_DEMO_ELF}"
+        COMMAND "${CMAKE_LINKER}" -m elf_i386 -z max-page-size=0x1000 --build-id=none
+                -T "${KOS_ROOT_DIR}/user/user_i386.ld" -o "${KOS_DEMO_ELF}"
+                $<TARGET_OBJECTS:${demo}_isolated> $<TARGET_OBJECTS:gfx_demo_runtime> ${DEMO_EXTRA}
+        DEPENDS ${demo}_isolated gfx_demo_runtime ${DEMO_DEPS}
+                $<TARGET_OBJECTS:${demo}_isolated> $<TARGET_OBJECTS:gfx_demo_runtime>
+                "${KOS_ROOT_DIR}/user/user_i386.ld"
+        COMMAND_EXPAND_LISTS VERBATIM)
+    configure_file("${KOS_ROOT_DIR}/user/gfx_demo_embedded.S.in" "${KOS_DEMO_EMBED}" @ONLY)
+    set_source_files_properties("${KOS_DEMO_EMBED}" PROPERTIES OBJECT_DEPENDS "${KOS_DEMO_ELF}")
+    target_sources(kernel_objs PRIVATE "${KOS_DEMO_EMBED}")
+endforeach()
+
 # Ogg Vorbis decoder of playogg (#38): stb_vorbis (public domain, unmodified)
 # behind application/ogg/vorbis_dec.c. Built without the host's libc: the
 # shim headers give it memcpy & co. (KOs's libc), x87 math and a heapsort.
@@ -990,6 +1029,10 @@ add_custom_target(ring3-power-test
 add_custom_target(ring3-console-examples-test
     COMMAND python3 "${KOS_ROOT_DIR}/../tools/ring3_runuser_test.py" "${ISO_OUT}" "${KOS_SEED}" --examples
     COMMAND python3 "${KOS_ROOT_DIR}/../tools/shell_scrollback_test.py" "${ISO_OUT}" "${KOS_SEED}" --console-demo
+    DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+
+add_custom_target(ring3-graphics-demos-test
+    COMMAND python3 "${KOS_ROOT_DIR}/../tools/ring3_graphics_demos_test.py" "${ISO_OUT}" "${KOS_SEED}"
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 
 add_custom_target(ring3-net-test

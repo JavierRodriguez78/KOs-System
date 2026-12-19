@@ -24,12 +24,26 @@ Los programas interactivos se ejecutan desde el terminal. Ctrl+C los para.
 Agenda no escribe en /home/examples: ejecutala desde tu carpeta privada.
 Cada ejecucion anade tres contactos de ejemplo, no sobrescribe el fichero.
 
-Ejemplos graficos todavia legados (excepto Ceniza):
+Ejemplos graficos en modo protegido:
 
 ventana.c  graficos 2D: una ventana, un lienzo y las flechas (<kos/gfx.h>)
 cubo.c     graficos 3D: cubo con textura que gira (<kos/gfx3d.h>)
 
-faro.c       plataformas 2D: kcc faro.c y ./faro
+ventana.kcc y cubo.kcc: abre el proyecto en el IDE grafico y pulsa F9
+para compilar y ejecutar en Ring 3, sin activar el modo LEGACY.
+En el terminal grafico, como root (sustituye 0 por tu UID si procede):
+  mkdir -p /home/users/0
+  cd /home/examples
+  kcc-user --project -o /home/users/0/ventana.uelf ./ventana.c
+  run-kcc-user /home/users/0/ventana.uelf
+Para cubo usa ./cubo.c y /home/users/0/cubo.uelf. El cubo renderiza por CPU.
+
+Demos incluidas en el sistema protegido: gfxtest, gfxdemo [2], cube3d.
+Usa Escape o la X para cerrar las ventanas interactivas. cube3d usa CPU
+en Ring 3, hasta 320x240; --hardware devuelve que no hay backend aislado.
+Los .elf originales siguen reservados para el modo LEGACY.
+
+faro.c       plataformas 2D (LEGACY): kcc faro.c y ./faro
 faro-src/        modulos C del juego: nivel, fisica, graficos, menu y ventana.
 faro-art.bmp atlas de texturas. Dejalo junto a faro.c y la carpeta faro-src/.
 

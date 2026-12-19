@@ -775,6 +775,22 @@ namespace kos { namespace sys {
 // do not consult the legacy loader even on an invalid artifact or a fault.
 extern "C" const uint8_t kos_hello_user_begin[], kos_hello_user_end[];
 extern "C" const uint8_t kos_kcc_user_begin[], kos_kcc_user_end[];
+
+extern "C" const uint8_t kos_gfxtest_user_begin[], kos_gfxtest_user_end[];
+extern "C" const uint8_t kos_gfxdemo_user_begin[], kos_gfxdemo_user_end[];
+extern "C" const uint8_t kos_cube3d_user_begin[], kos_cube3d_user_end[];
+
+struct BundledGfxDemo { const char* name; const uint8_t* begin; const uint8_t* end; };
+static const BundledGfxDemo* bundled_gfx_demo(const char* command) {
+    static const BundledGfxDemo demos[] = {
+        {"gfxtest", kos_gfxtest_user_begin, kos_gfxtest_user_end},
+        {"gfxdemo", kos_gfxdemo_user_begin, kos_gfxdemo_user_end},
+        {"cube3d", kos_cube3d_user_begin, kos_cube3d_user_end},
+    };
+    for (const auto& demo : demos)
+        if (!kos::lib::String::strcmp(command, demo.name)) return &demo;
+    return nullptr;
+}
 static bool is_read_applet(const char* name) {
     return kos::lib::String::strcmp(name, "cat") == 0 ||
            kos::lib::String::strcmp(name, "ls") == 0 ||
@@ -816,7 +832,9 @@ static bool trace_hostname(const char* name) {
 
 static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const char* const* argv,
                                 char* out, uint32_t capacity, int32_t* code, bool bundled = false,
-                                bool foreground = false) {
+                                bool foreground = false,
+
+                                const BundledGfxDemo* gfx_demo = nullptr) {
     auto output = [&](const char* text, uint32_t n) {
         if (out && capacity) {
             if (n >= capacity) n = capacity - 1;
@@ -865,7 +883,7 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     // Only the foreground shell lends its terminal to a user program.
     // IDE builds and callers capturing output retain their non-interactive ABI.
     const bool interactive = foreground && !build && (!bundled || curses) && !(out && capacity);
-    context.stream_stdout = interactive || (bundled && (is_file_applet(argv[0]) || monitor || ping || trace ||
+    context.stream_stdout = interactive || (bundled && (gfx_demo || is_file_applet(argv[0]) || monitor || ping || trace ||
         kos::lib::String::strcmp(argv[0], "lshw") == 0 ||
         kos::lib::String::strcmp(argv[0], "hardware_info_app") == 0));
     context.grant_stdin = interactive || ((monitor || ping || trace) && !(out && capacity));
@@ -902,7 +920,9 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
 #endif
     kos::lib::UserElf program;
     kos::lib::UserElfResult prepared;
-    if (bundled) {
+    if (gfx_demo) {
+        prepared = program.Prepare(gfx_demo->begin, (uint32_t)((uintptr_t)gfx_demo->end - (uintptr_t)gfx_demo->begin), argc, argv);
+    } else if (bundled) {
         const uint32_t bytes = (uint32_t)kos_hello_user_end - (uint32_t)kos_hello_user_begin;
 #ifndef KOS_BUILD_APPS
         prepared = program.Prepare(kos_hello_user_begin, bytes, argc, trace_host ? trace_argv : argv);
@@ -969,7 +989,7 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     // A build may take a while (a big program in QEMU); a program of the
     // user runs until it ends, its window closes or Ctrl+C in its terminal
     // stops it. Bundled applets keep their limits.
-    const uint32_t limit = build ? 100u * 300u : (!bundled || interactive) ? 0x7FFFFFFFu : monitor ? 3400u : 1800u;
+    const uint32_t limit = build ? 100u * 300u : (!bundled || interactive || gfx_demo) ? 0x7FFFFFFFu : monitor ? 3400u : 1800u;
     const auto result = scheduler->WaitUser(child, limit, captured, sizeof(captured), done,
         context.stream_stdout ? +consume : nullptr, &stream);
     if (result == kos::process::ChildWait::OutputClosed) {
@@ -1185,6 +1205,9 @@ int32_t kos::sys::RunIsolatedCommand(int32_t argc, const int8_t* const* argv,
         return run_isolated_program(false, false, argc, argv, out, capacity, code, false, foreground);
     if (!kos::kernel::LegacyExecutionEnabled() && kos::lib::String::strcmp(argv[0], "smpbench") == 0)
         return run_isolated_smpbench(argc, argv, out, capacity, code);
+    if (!kos::kernel::LegacyExecutionEnabled())
+        if (const auto* demo = bundled_gfx_demo(argv[0]))
+            return run_isolated_program(false, true, argc, argv, out, capacity, code, true, false, demo);
     // Exact names of bundled applets. Do not treat arbitrary paths as applets
     // and do not load a similarly named legacy executable on failure.
     if (!kos::kernel::LegacyExecutionEnabled() &&
