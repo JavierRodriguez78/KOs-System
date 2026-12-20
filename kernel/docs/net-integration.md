@@ -4,7 +4,7 @@ Run `make net-integration-test` on Linux with the normal CMake kernel build
 dependencies, Python 3, QEMU, iproute2 and util-linux. The default runs all
 groups; for example, `NET_GROUP=transport JOBS=4 make net-integration-test`
 runs the TCP endpoints, allocator checks and socket inventory. `NET_GROUP=passive`
-runs the kernel backlog and Ring 3 accept probes in separate images. The same groups run
+runs the kernel backlog, Ring 3 accept and incoming `ss` probes in separate images. The same groups run
 as separate jobs in GitHub Actions on PRs and main. Configure and test logs
 are kept in the temporary directory printed by Make and uploaded by CI.
 Use separate checkouts for simultaneous groups because CMake also writes
@@ -14,8 +14,8 @@ generated app binaries under the checkout's `disk/bin`.
 | --- | --- |
 | driver | Exact e1000 TX/RX frames, full rings, link loss under load, watchdog recovery; DHCP recovery at 4 vCPU |
 | transport | KOs client against a controlled peer: exact 64 KiB each way per stream, lost SYN, reordering, one duplicate segment, zero window, timeout/cancel and reconnect. KOs listener: bind/rebind, two live sessions, exact 64 KiB each way per peer, graceful FIN, idle timeout and reuse. Read-only fixture inventory with privileged/unprivileged checks. A separate [lwIP memory profile](tcp-ipv4-client-memory.md) verifies that peak counts stay within their configured limits and live counts return to baseline. |
-| ring3 | Two independent owned TCP streams, rejection of foreign handles, exit/cancel cleanup and timeouts. The live-exit probe verifies six successive owner exits for the same peer, resource reuse and resets observed on the isolated NIC. A second graphical terminal remains responsive while the first waits for a deliberately delayed TCP reply. Separately, asynchronous DNS and slot cleanup against a controlled resolver. |
-| passive | Bounded backlog and early data with the synthetic owner; in a separate image, two real Ring 3 owners accept from the isolated host, retry a failed result copy, exchange data and free the port after exit. |
+| ring3 | Two independent owned TCP streams, rejection of foreign handles, exit/cancel cleanup and timeouts. The live-exit probe verifies six successive owner exits for the same peer, resource reuse and resets observed on the isolated NIC. A second graphical terminal remains responsive while the first waits for a deliberately delayed TCP reply. Separately, asynchronous DNS and slot cleanup against a controlled resolver, plus a second graphical terminal that stays responsive while a DNS reply is withheld. |
+| passive | Bounded backlog and early data with the synthetic owner; in a separate image, two real Ring 3 owners accept from the isolated host, retry a failed result copy, exchange data and free the port after exit. An additional image verifies that `ss` hides unaccepted connections and drops the accepted row after owner exit. |
 | ipv4 | Normal image with and without e1000, ICMP and DNS ping, UDP traceroute fallback and graphical route map using local fixtures. |
 
 The tests use disposable images and separate fixture builds. They run in a
