@@ -3,6 +3,7 @@
 #include <kos/user_syscall.h>
 #include <kos/user_net.h>
 #include <kos/user_system.h>
+#include <kernel/trusted_utc.hpp>
 #include <arch/x86/hardware/rtc/rtc.hpp>
 #include <arch/x86/hardware/pci/peripheral_component_intercontroller.hpp>
 #include <memory/heap.hpp>
@@ -274,6 +275,16 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
                 const kos_user_rtc_info_t info{sizeof(info), time.year, time.month, time.day,
                                                 time.hour, time.minute, time.second, 0};
                 result = uaccess::CopyToUser(frame.ebx, &info, sizeof(info), sizeof(info)) ==
+                         uaccess::Result::Ok ? KOS_SC_OK : KOS_SC_E_ADDRESS;
+                break;
+            }
+            case KOS_SC_TRUSTED_UTC: {
+                if (frame.ecx != sizeof(kos_user_utc_info_t) || frame.edx) {
+                    result = KOS_SC_E_ARGUMENT;
+                    break;
+                }
+                const auto utc = kos::kernel::utc::Snapshot();
+                result = uaccess::CopyToUser(frame.ebx, &utc, sizeof(utc), sizeof(utc)) ==
                          uaccess::Result::Ok ? KOS_SC_OK : KOS_SC_E_ADDRESS;
                 break;
             }

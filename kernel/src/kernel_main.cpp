@@ -1,3 +1,4 @@
+#include <kernel/trusted_utc.hpp>
 #include <process/cpu_telemetry.hpp>
 #include <process/cpu_adaptive_service.hpp>
 #ifdef KOS_RING3_MEDIA_TEST
@@ -175,12 +176,14 @@ extern "C" void kernelMain(const void* multiboot_structure, uint32_t multiboot_m
     // uptime may simply return 0.
     BootProgressor boot(&kos::services::ServiceManager::UptimeMs);
     boot.Advance(BootStage::EarlyInit);
+    uint64_t utcReference = 0;
     // Parse boot options early to set global selections (mouse poll, display mode)
     {
         kos::kernel::BootOptions opts = kos::kernel::BootOptions::ParseFromMultiboot(multiboot_structure, multiboot_magic);
         kos::g_mouse_poll_mode = opts.MousePollMode();
         kos::g_display_mode = opts.Mode();
         kos::kernel::ApplyExecutionBootPolicy(opts.LegacyExecution());
+        utcReference = opts.UtcReference();
         Logger::Log(opts.LegacyExecution() ? "Execution mode: LEGACY (trusted Ring 0 software only)"
                                            : "Execution mode: PROTECTED (Ring 3 external programs)");
     }
@@ -222,6 +225,7 @@ extern "C" void kernelMain(const void* multiboot_structure, uint32_t multiboot_m
     // Initialize hardware drivers and enable IRQs
     kos::kernel::InitDrivers(&interrupts);
     boot.Advance(BootStage::DriverInit);
+    kos::kernel::utc::Initialize(utcReference);
 
     // Scan and mount filesystems (ATA -> FAT32/FAT16)
     kos::kernel::ScanAndMountFilesystems();

@@ -461,10 +461,15 @@ foreach(demo IN ITEMS gfxtest gfxdemo cube3d)
 endforeach()
 
 # Protected offline browser; reuse the graphical syscall runtime, never the legacy table.
+add_library(browser_image_decoder OBJECT ${KOS_ROOT_DIR}/user/web_image.c)
+target_include_directories(browser_image_decoder PRIVATE
+    ${KOS_INCLUDE_DIR} ${KOS_ROOT_DIR}/application/ogg/shim)
+target_compile_options(browser_image_decoder PRIVATE ${KOS_GFX_DEMO_CFLAGS} -Wall -Wextra -Werror)
 add_library(browser_isolated OBJECT
     ${KOS_ROOT_DIR}/user/browser_offline.c ${KOS_ROOT_DIR}/user/web_url.c
     ${KOS_ROOT_DIR}/user/web_dom.c ${KOS_ROOT_DIR}/user/web_utf8.c
     ${KOS_ROOT_DIR}/user/web_css.c ${KOS_ROOT_DIR}/user/web_layout.c
+    ${KOS_ROOT_DIR}/user/web_font.c ${KOS_ROOT_DIR}/user/web_assets.c
     ${KOS_SRC_DIR}/graphics/font8x8_basic.cpp)
 target_include_directories(browser_isolated PRIVATE ${KOS_INCLUDE_DIR})
 target_compile_options(browser_isolated PRIVATE ${KOS_GFX_DEMO_CFLAGS} -Wall -Wextra -Werror)
@@ -474,8 +479,9 @@ set(KOS_DEMO_EMBED "${CMAKE_CURRENT_BINARY_DIR}/browser-user-embedded.S")
 add_custom_command(OUTPUT "${KOS_DEMO_ELF}"
     COMMAND "${CMAKE_LINKER}" -m elf_i386 -z max-page-size=0x1000 --build-id=none
             -T "${KOS_ROOT_DIR}/user/user_i386.ld" -o "${KOS_DEMO_ELF}"
-            $<TARGET_OBJECTS:browser_isolated> $<TARGET_OBJECTS:gfx_demo_runtime>
-    DEPENDS browser_isolated gfx_demo_runtime $<TARGET_OBJECTS:browser_isolated>
+            $<TARGET_OBJECTS:browser_isolated> $<TARGET_OBJECTS:gfx_demo_runtime> $<TARGET_OBJECTS:browser_image_decoder>
+    DEPENDS browser_isolated gfx_demo_runtime browser_image_decoder
+            $<TARGET_OBJECTS:browser_image_decoder> $<TARGET_OBJECTS:browser_isolated>
             $<TARGET_OBJECTS:gfx_demo_runtime> "${KOS_ROOT_DIR}/user/user_i386.ld"
     COMMAND_EXPAND_LISTS VERBATIM)
 configure_file("${KOS_ROOT_DIR}/user/gfx_demo_embedded.S.in" "${KOS_DEMO_EMBED}" @ONLY)
@@ -1342,3 +1348,6 @@ if (DOXYGEN_FOUND)
 else()
     message(STATUS "Doxygen not found. 'docs' target will be unavailable.")
 endif()
+add_custom_target(ring3-browser-utc-test
+    COMMAND python3 "${KOS_ROOT_DIR}/../tools/browser_utc_test.py" "${ISO_OUT}" "${KOS_SEED}"
+    DEPENDS iso diskimg USES_TERMINAL VERBATIM)

@@ -4,8 +4,9 @@ In the protected graphical desktop open **A → KOs Browser**, or type
 **browser** in a graphical terminal. Both launch the same embedded Ring 3
 ELF32 program. There is no legacy executable or network connection.
 
-The address bar accepts three bundled pages: **kos:/home**, **kos:/guide**
-and **kos:/about**. The app resolves relative links using the
+The address bar accepts four bundled pages: **kos:/home**, **kos:/guide**,
+**kos:/about** and **kos:/media**. The media page contains [Spanish text
+and synthetic PNG/JPEG assets](browser-media.md). The app resolves relative links using the
 [URL policy](browser-url-policy.md) but resolves pages from its own fixed
 table, not by opening files. Its built-in HTML and CSS are drawn by the
 [2D fixture layout](browser-layout.md). HTTP(S) addresses show an offline

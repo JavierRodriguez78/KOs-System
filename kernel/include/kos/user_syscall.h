@@ -85,6 +85,7 @@
 #define KOS_SC_FILE_READ_AT    44
 #define KOS_SC_AUDIO_DRAIN     45
 #define KOS_SC_TOP_PANEL       46
+#define KOS_SC_TRUSTED_UTC     47
 /* Experimental fixture only; normal images return E_OPERATION. */
 #define KOS_SC_DNS_START       50
 #define KOS_SC_DNS_POLL        51
