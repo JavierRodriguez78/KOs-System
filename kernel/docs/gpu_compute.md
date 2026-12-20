@@ -154,7 +154,26 @@ interrupts off. `GPU` in the widget does not count posted work.
 
 `gpucompute posted` checks results, deadlines and cancellations.
 [`tools/gpu_async_latency.py`](../../tools/gpu_async_latency.py) compares the
-input latency and `cube3d`'s frame time with and without inferences.
+input latency and `cube3d`'s frame time with and without inferences, four a
+second of the 96 MiB model.
+
+Medians of 8 blocks each way in two boots, on 2026-12-20, TCG with 2 vCPU. The
+limits, set before measuring, were 5 ms more for the input and 25% more for
+the frame; all four pass:
+
+| Profile | Input p95, ms: without | with | Frame, ms: without | with | Change |
+|---|---|---|---|---|---|
+| llvmpipe, desktop on the device | 80.7 | 85.0 | 2.20 | 2.51 | +14% |
+| llvmpipe, frames copied back | 86.2 | 87.7 | 4.13 | 4.51 | +9% |
+| GTX 1660 Ti, desktop on the device | 85.2 | 75.9 | 3.97 | 3.91 | -1% |
+| GTX 1660 Ti, frames copied back | 84.1 | 84.6 | 8.22 | 8.85 | +8% |
+
+- All 1263 inferences were right, in 70 to 88 ms each (medians of the blocks).
+- **The input's figure is coarse.** Blocks of the same kind go from 40 to
+  130 ms: a change of a few milliseconds cannot be told from noise.
+- **Interrupts off**: the longest call of an inference took 26 ms, and most
+  blocks stayed under 10. It sends commands and does not wait for the GPU, but
+  QEMU may be busy when KOs tells it that there is work.
 
 ## What the next steps must solve
 
