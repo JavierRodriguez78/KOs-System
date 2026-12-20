@@ -184,9 +184,13 @@ bool held_data, reordered_data;
 uint32_t held_seq, held_since;
 bool fin[2];
 Client client;
-unsigned round, sent, received;
-bool initialized, timeout_checked, done, failed, discarded_syn, retransmitted, discarded_cancel;
-uint32_t start_ms;
+unsigned round, sent, received, cleanup_round;
+constexpr unsigned cleanup_rounds = MEMP_NUM_TCP_PCB + 2;
+constexpr uint32_t window_hold_ms = 250;
+bool initialized, done, failed, discarded_syn, retransmitted, discarded_cancel;
+bool window_full, window_released;
+bool advertised_zero[2];
+uint32_t start_ms, window_full_since;
 #endif
 
 uint32_t host_word(const ip4_addr_t& ip) { return lwip_ntohl(ip4_addr_get_u32(&ip)); }
@@ -220,8 +224,12 @@ err_t output(netif*, pbuf* p, const ip4_addr_t* dest) {
     switch (Transmit(link, dst, packet, p->tot_len, ask)) {
     case SendResult::Sent:
 #ifdef KOS_TCP_LWIP_TEST
-        if (dst == fixture_ip && port >= fixture_port && port < fixture_port + 2 &&
-            (packet[33] & 0x01u)) fin[port - fixture_port] = true;
+        if (dst == fixture_ip && port >= fixture_port && port < fixture_port + 2) {
+            const unsigned i = port - fixture_port;
+            if (packet[33] & 0x01u) fin[i] = true;
+            if ((packet[33] & 0x12u) == 0x10u && packet[34] == 0 && packet[35] == 0)
+                advertised_zero[i] = true;
+        }
 #endif
         return ERR_OK;
     case SendResult::NoRoute: return ERR_RTE;
@@ -375,18 +383,26 @@ void service_probe() {
         if (!client.connect(peer, cancel_port)) fail_probe("timeout connect");
         return;
     }
-    if (!timeout_checked) {
+    if (tcp_now_ms - start_ms > 45000u) { fail_probe("overall timeout"); return; }
+    if (cleanup_round < cleanup_rounds) {
         client.expire(250);
         if (client.state == Client::State::Connecting) return;
-        if (client.state != Client::State::Error || client.pcb) { fail_probe("timeout cleanup"); return; }
-        timeout_checked = true;
+        if (client.state != Client::State::Error || client.pcb || client.used) {
+            fail_probe("timeout cleanup"); return;
+        }
         ip_addr_t peer;
         IP_ADDR4(&peer, 10, 0, 2, 100);
         if (!client.connect(peer, cancel_port)) { fail_probe("cancel connect"); return; }
         client.cancel();
-        if (client.pcb || client.state != Client::State::Idle) { fail_probe("cancel cleanup"); return; }
+        if (client.pcb || client.state != Client::State::Idle || client.used) {
+            fail_probe("cancel cleanup"); return;
+        }
+        if (++cleanup_round < cleanup_rounds) {
+            if (!client.connect(peer, cancel_port)) fail_probe("repeat timeout connect");
+            return;
+        }
+        Logger::Log("NET158 TCP CLEANUP REUSED");
     }
-    if (tcp_now_ms - start_ms > 45000u) { fail_probe("overall timeout"); return; }
     client.expire(20000);
     if (client.state == Client::State::Error) { fail_probe("TCP client error or connect timeout"); return; }
     if (client.state == Client::State::Idle) {
@@ -402,8 +418,24 @@ void service_probe() {
         for (unsigned i = 0; i < n; ++i) bytes[i] = pattern(sent + i, 19);
         sent += client.write(bytes, n);
     }
-    // Read less than one segment at a time; the advertised window is
-    // reopened only when data is consumed.
+    // Block the consumer until a zero window is actually sent, then keep
+    // it stalled briefly. No receive credits may be returned before read.
+    if (!window_released) {
+        if (client.state != Client::State::Connected) return;
+        if (!window_full) {
+            if (!advertised_zero[round]) return;
+            window_full = true;
+            window_full_since = tcp_now_ms;
+        }
+        if (client.used != TCP_WND || client.pcb->rcv_wnd != 0) {
+            fail_probe("closed receive window changed without a read"); return;
+        }
+        if (tcp_now_ms - window_full_since < window_hold_ms) return;
+        window_released = true;
+        Logger::Log("NET158 TCP ZERO WINDOW OBSERVED");
+    }
+    // Read less than one segment at a time so reopening also exercises
+    // partial reads and window updates.
     const auto n = client.read(bytes, 331);
     for (unsigned i = 0; i < n; ++i) {
         if (received >= payload_size || bytes[i] != pattern(received, 83)) {
@@ -422,6 +454,7 @@ void service_probe() {
     Logger::Log("NET158 TCP STREAM CLOSED");
     if (++round < 2) {
         sent = received = 0;
+        window_full = window_released = false;
     } else if (discarded_syn && retransmitted && discarded_cancel && reordered_data) {
         done = true;
         Logger::Log("NET158 TCP CLIENT PASS (stream, reorder, FIN, timeout, cancel, reconnect)");
