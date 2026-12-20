@@ -4,6 +4,10 @@
 #include <kos/user_net.h>
 #include <kos/user_system.h>
 #include <kernel/trusted_utc.hpp>
+#include <kernel/seed_entropy.hpp>
+#ifdef KOS_ENTROPY_TEST
+#include <kos/user_entropy_test.h>
+#endif
 #include <arch/x86/hardware/rtc/rtc.hpp>
 #include <arch/x86/hardware/pci/peripheral_component_intercontroller.hpp>
 #include <memory/heap.hpp>
@@ -232,6 +236,25 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
                 }
                 result = uaccess::CopyToUser(frame.ebx, &info, sizeof(info), sizeof(info)) ==
                          uaccess::Result::Ok ? KOS_SC_OK : KOS_SC_E_ADDRESS;
+                break;
+            }
+            case KOS_SC_ENTROPY:
+#ifdef KOS_ENTROPY_TEST
+            case KOS_SC_TEST_ENTROPY:
+#endif
+            {
+                if (!frame.ecx || frame.ecx > KOS_SC_ENTROPY_MAX ||
+                    (op == KOS_SC_ENTROPY && frame.edx)) { result = KOS_SC_E_ARGUMENT; break; }
+                uint8_t seed[KOS_SC_ENTROPY_MAX]{};
+#ifdef KOS_ENTROPY_TEST
+                if (op == KOS_SC_TEST_ENTROPY)
+                    result = kernel::entropy::ReadTestFixture(seed, frame.ecx, frame.edx);
+                else
+#endif
+                    result = kernel::entropy::ReadSeed(seed, frame.ecx);
+                if (result == KOS_SC_OK && uaccess::CopyToUser(frame.ebx, seed, sizeof(seed), frame.ecx) !=
+                    uaccess::Result::Ok) result = KOS_SC_E_ADDRESS;
+                kernel::entropy::Wipe(seed, sizeof(seed));
                 break;
             }
             case KOS_SC_RTC_INFO: {

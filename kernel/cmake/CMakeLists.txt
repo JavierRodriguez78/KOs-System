@@ -105,6 +105,14 @@ add_library(kernel_objs OBJECT
 )
 target_compile_options(kernel_objs PRIVATE -m32 -march=i386 -mno-sse -mno-mmx -mno-sse2)
 target_compile_definitions(kernel_objs PRIVATE KOS_INPUT_DEBUG=$<IF:$<BOOL:${KOS_INPUT_DEBUG}>,1,0>)
+option(KOS_ENTROPY_TEST "Build a separate, deterministic QEMU-only entropy syscall" OFF)
+if(KOS_ENTROPY_TEST)
+    set_source_files_properties(
+        "${KOS_SRC_DIR}/kernel/seed_entropy.cpp"
+        "${KOS_ROOT_DIR}/arch/x86/hardware/interrupts/user_syscall.cpp"
+        PROPERTIES COMPILE_DEFINITIONS KOS_ENTROPY_TEST)
+endif()
+
 option(KOS_E1000_RECOVERY_TEST "Enable the isolated e1000 watchdog/link fixture" OFF)
 if(KOS_E1000_RECOVERY_TEST)
     target_compile_definitions(kernel_objs PRIVATE KOS_E1000_RECOVERY_TEST)
@@ -1339,4 +1347,13 @@ else()
 endif()
 add_custom_target(ring3-browser-utc-test
     COMMAND python3 "${KOS_ROOT_DIR}/../tools/browser_utc_test.py" "${ISO_OUT}" "${KOS_SEED}"
+    DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+
+if(KOS_ENTROPY_TEST)
+    set(KOS_ENTROPY_PROBE_MODE fixture)
+else()
+    set(KOS_ENTROPY_PROBE_MODE production)
+endif()
+add_custom_target(ring3-browser-entropy-test
+    COMMAND python3 "${KOS_ROOT_DIR}/../tools/browser_entropy_test.py" "${ISO_OUT}" "${KOS_SEED}" "${KOS_ENTROPY_PROBE_MODE}"
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
