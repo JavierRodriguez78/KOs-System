@@ -37,6 +37,9 @@
 #define PBUF_POOL_BUFSIZE 1536
 #define TCP_MSS 1460
 #define TCP_WND (2 * TCP_MSS)
+#ifdef KOS_TCP_SERVER_TEST
+#define TCP_LISTEN_BACKLOG 1
+#endif
 #define TCP_SND_BUF (2 * TCP_MSS)
 #define TCP_QUEUE_OOSEQ 0
 

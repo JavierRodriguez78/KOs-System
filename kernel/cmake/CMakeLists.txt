@@ -121,6 +121,13 @@ endif()
 option(KOS_TCP_LWIP "Build the experimental lwIP IPv4/TCP port" OFF)
 option(KOS_TCP_LWIP_TEST "Enable the private QEMU TCP smoke fixture" OFF)
 option(KOS_TCP_MAILBOX_TEST "Test the TCP worker mailbox with private QEMU peers" OFF)
+option(KOS_TCP_SERVER_TEST "Enable only the private QEMU IPv4 echo listener" OFF)
+if(KOS_TCP_SERVER_TEST)
+    if(NOT KOS_TCP_LWIP OR KOS_TCP_LWIP_TEST OR KOS_TCP_MAILBOX_TEST)
+        message(FATAL_ERROR "KOS_TCP_SERVER_TEST requires lwIP and a separate fixture image")
+    endif()
+    target_compile_definitions(kernel_objs PRIVATE KOS_TCP_SERVER_TEST)
+endif()
 if(KOS_TCP_MAILBOX_TEST AND (NOT KOS_TCP_LWIP OR KOS_TCP_LWIP_TEST))
     message(FATAL_ERROR "KOS_TCP_MAILBOX_TEST requires lwIP and a separate fixture image")
 endif()
@@ -1241,6 +1248,12 @@ endif()
 if(KOS_RING3_DNS_TEST)
     add_custom_target(ring3-browser-dns-test
         COMMAND python3 "${KOS_ROOT_DIR}/../tools/ring3_runuser_test.py" "${ISO_OUT}" "${KOS_SEED}" --user-dns
+        DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+endif()
+
+if(KOS_TCP_SERVER_TEST)
+    add_custom_target(tcp-server-ipv4-test
+        COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/tcp_server_ipv4_test.py" "${ISO_OUT}" "${KOS_SEED}"
         DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 endif()
 

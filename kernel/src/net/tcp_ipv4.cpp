@@ -127,8 +127,9 @@ struct Client {
         return false;
     }
 
-    unsigned write(const uint8_t* bytes, unsigned count) {
-        if (!pcb || state != State::Connected || !count) return 0;
+    unsigned write(const uint8_t* bytes, unsigned count, bool after_peer_fin = false) {
+        if (!pcb || (state != State::Connected && !(after_peer_fin && state == State::Eof)) || !count)
+            return 0;
         unsigned n = tcp_sndbuf(pcb);
         if (n > count) n = count;
         if (n > TCP_MSS) n = TCP_MSS;
@@ -398,11 +399,148 @@ ip4_addr_t net_word(uint32_t ip) {
     return address;
 }
 
+#ifdef KOS_TCP_SERVER_TEST
+constexpr uint16_t server_port = 19010;
+constexpr uint32_t server_peer = 0x0a000202u; // QEMU SLIRP local gateway only.
+constexpr unsigned server_max_sessions = 2;
+constexpr uint32_t server_idle_ms = 10000;
+constexpr uint32_t server_payload_cap = 8192;
+struct EchoSession {
+    Client connection{};
+    uint8_t pending[256]{};
+    unsigned offset{}, size{}, accepted_bytes{};
+    uint32_t progress{};
+    bool occupied{};
+};
+EchoSession echoes[server_max_sessions];
+tcp_pcb* listener{};
+bool server_attempted{};
+
+void release_echo(EchoSession& s, bool abort) {
+    if (abort && s.connection.pcb) {
+        // With a revoked interface do not send a RST from a reassigned IP.
+        s.connection.callbacks(false);
+        tcp_abandon(s.connection.pcb, 0);
+        s.connection.pcb = nullptr;
+    }
+    s.connection.used = 0;
+    s.connection.state = Client::State::Idle;
+    s.offset = s.size = s.accepted_bytes = 0;
+    s.occupied = false;
+}
+
+void stop_server() {
+    if (listener) {
+        (void)tcp_close(listener); // LISTEN holds no unacknowledged data.
+        listener = nullptr;
+    }
+    for (auto& s : echoes) release_echo(s, true);
+    server_attempted = false;
+}
+
+err_t accept_echo(void*, tcp_pcb* pcb, err_t err) {
+    if (!pcb) return ERR_VAL;
+    if (err == ERR_OK && IP_IS_V4(&pcb->remote_ip) &&
+        host_word(*ip_2_ip4(&pcb->remote_ip)) == server_peer) {
+        for (auto& s : echoes) {
+            if (s.occupied) continue;
+            s.connection.pcb = pcb;
+            s.connection.state = Client::State::Connected;
+            s.connection.callbacks(true);
+            s.occupied = true;
+            s.progress = tcp_now_ms;
+            Logger::Log("NET234 TCP ACCEPT");
+            return ERR_OK;
+        }
+    }
+    // Returning ERR_ABRT is required after freeing a PCB in this callback.
+    tcp_abort(pcb);
+    Logger::Log("NET234 TCP REJECTED");
+    return ERR_ABRT;
+}
+
+tcp_pcb* listen_echo(const ip_addr_t& bind_ip) {
+    auto* pcb = tcp_new_ip_type(IPADDR_TYPE_V4);
+    if (!pcb) return nullptr;
+    if (tcp_bind(pcb, &bind_ip, server_port) != ERR_OK) {
+        tcp_abort(pcb);
+        return nullptr;
+    }
+    err_t error;
+    auto* listening = tcp_listen_with_backlog_and_err(pcb, server_max_sessions, &error);
+    if (!listening) {
+        tcp_abort(pcb);
+        return nullptr;
+    }
+    tcp_accept(listening, accept_echo);
+    return listening;
+}
+
+void service_server() {
+    if (!link.ip) return;
+    if (!server_attempted) {
+        server_attempted = true;
+        ip_addr_t bind_ip;
+        IP_ADDR4(&bind_ip, link.ip >> 24, (link.ip >> 16) & 255,
+                 (link.ip >> 8) & 255, link.ip & 255);
+        listener = listen_echo(bind_ip);
+        if (!listener) { Logger::Log("NET234 TCP SERVER FAIL"); return; }
+        auto* duplicate = tcp_new_ip_type(IPADDR_TYPE_V4);
+        const auto duplicate_status = duplicate ? tcp_bind(duplicate, &bind_ip, server_port) : ERR_MEM;
+        if (duplicate) tcp_abort(duplicate);
+        if (duplicate_status != ERR_USE) {
+            stop_server();
+            server_attempted = true;
+            Logger::Log("NET234 TCP SERVER FAIL");
+            return;
+        }
+        Logger::Log("NET234 TCP BIND IN USE");
+        // Verify that closing the passive endpoint frees the exact bind.
+        (void)tcp_close(listener);
+        listener = listen_echo(bind_ip);
+        if (!listener) { Logger::Log("NET234 TCP SERVER FAIL"); return; }
+        Logger::Log("NET234 TCP SERVER READY");
+    }
+    for (auto& s : echoes) {
+        if (!s.occupied) continue;
+        auto& connection = s.connection;
+        if (connection.state == Client::State::Error ||
+            tcp_now_ms - s.progress >= server_idle_ms ||
+            connection.used > server_payload_cap - s.accepted_bytes) {
+            connection.cancel();
+            release_echo(s, false);
+            Logger::Log("NET234 TCP ABORTED");
+            continue;
+        }
+        if (!s.size && connection.used) {
+            s.offset = 0;
+            s.size = connection.read(s.pending, sizeof(s.pending));
+            s.accepted_bytes += s.size;
+            s.progress = tcp_now_ms;
+        }
+        if (s.size) {
+            const auto sent = connection.write(s.pending + s.offset, s.size - s.offset, true);
+            s.offset += sent;
+            if (sent) s.progress = tcp_now_ms;
+            if (s.offset == s.size) s.offset = s.size = 0;
+        }
+        if (!s.size && connection.state == Client::State::Eof && connection.close()) {
+            release_echo(s, false);
+            Logger::Log("NET234 TCP CLOSED");
+        }
+    }
+}
+#endif
+
 err_t output(netif*, pbuf* p, const ip4_addr_t* dest) {
     if (!p || !dest || p->tot_len > mtu || p->tot_len < 40) return ERR_VAL;
     uint8_t packet[mtu];
     if (pbuf_copy_partial(p, packet, p->tot_len, 0) != p->tot_len) return ERR_BUF;
     const auto dst = host_word(*dest);
+#ifdef KOS_TCP_SERVER_TEST
+    if (dst != server_peer || packet[0] != 0x45 ||
+        ((unsigned(packet[20]) << 8) | packet[21]) != server_port) return ERR_RTE;
+#endif
 #ifdef KOS_TCP_MAILBOX_TEST
     if (dst != mailbox_ip || packet[0] != 0x45) return ERR_RTE;
     const unsigned mailbox_dest_port = (unsigned(packet[22]) << 8) | packet[23];
@@ -463,6 +601,9 @@ void update_link() {
         head = tail = queued = 0;
         owner_generation = current.generation;
     }
+#ifdef KOS_TCP_SERVER_TEST
+    stop_server();
+#endif
     while (tcp_active_pcbs) tcp_abandon(tcp_active_pcbs, 0);
     while (tcp_tw_pcbs) tcp_abandon(tcp_tw_pcbs, 0);
     while (tcp_bound_pcbs) tcp_abandon(tcp_bound_pcbs, 0);
@@ -474,7 +615,7 @@ void update_link() {
     netif_set_link_up(&iface);
     if (link.ip) netif_set_up(&iface);
     QueueGuard guard;
-#if defined(KOS_TCP_LWIP_TEST) || defined(KOS_TCP_MAILBOX_TEST)
+#if defined(KOS_TCP_LWIP_TEST) || defined(KOS_TCP_MAILBOX_TEST) || defined(KOS_TCP_SERVER_TEST)
     ingress = link.ip != 0;
 #else
     // No endpoint is enabled in #232. #158 will enable input while a
@@ -497,6 +638,13 @@ bool dequeue(Packet& packet) {
 
 void deliver(const Packet& packet) {
     if (packet.generation != link.generation || !link.ip) return;
+#ifdef KOS_TCP_SERVER_TEST
+    const auto* b = packet.bytes;
+    if (b[0] != 0x45 || b[9] != 6 ||
+        ((uint32_t(b[12]) << 24) | (uint32_t(b[13]) << 16) |
+         (uint32_t(b[14]) << 8) | b[15]) != server_peer ||
+        ((unsigned(b[22]) << 8) | b[23]) != server_port) return;
+#endif
     auto* p = pbuf_alloc(PBUF_RAW, packet.len, PBUF_POOL);
     if (!p) return;
     if (pbuf_take(p, packet.bytes, packet.len) != ERR_OK) {
@@ -681,6 +829,9 @@ void worker() {
         update_link();
         service_input();
         sys_check_timeouts();
+#ifdef KOS_TCP_SERVER_TEST
+        service_server();
+#endif
 #ifdef KOS_TCP_MAILBOX_TEST
         service_mailboxes();
 #ifndef KOS_RING3_TCP_TEST
