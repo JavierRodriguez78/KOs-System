@@ -13,6 +13,9 @@
 #include <memory/heap.hpp>
 #include <memory/pmm.hpp>
 #include <net/netstack.hpp>
+#ifdef KOS_TCP_SS_TEST
+#include <net/tcp_ipv4.hpp>
+#endif
 #include <ui/route_map.hpp>
 #include <net/nic.hpp>
 #include <memory/uaccess.hpp>
@@ -163,6 +166,21 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
                 }
                 break;
             }
+#ifdef KOS_TCP_SS_TEST
+            case KOS_SC_TEST_TCP_INVENTORY: {
+                if (frame.ecx != sizeof(kos_user_tcp_inventory_t) || frame.edx) {
+                    result = KOS_SC_E_ARGUMENT; break;
+                }
+                kos_user_process_info_t caller{};
+                if (!scheduler->GetCurrentUserProcessInfo(caller) || caller.uid == 0xffffffffu) {
+                    result = KOS_SC_E_ACCESS; break;
+                }
+                const auto out = kos::net::tcp_ipv4::ReadInventory(caller.uid);
+                result = uaccess::CopyToUser(frame.ebx, &out, sizeof(out), sizeof(out)) ==
+                         uaccess::Result::Ok ? KOS_SC_OK : KOS_SC_E_ADDRESS;
+                break;
+            }
+#endif
             case KOS_SC_MAC_STATUS: {
                 kos_user_mac_status_t info{sizeof(info), {}, {}};
                 if (frame.ecx != sizeof(info) || frame.edx) { result = KOS_SC_E_ARGUMENT; break; }

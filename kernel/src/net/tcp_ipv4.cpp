@@ -4,6 +4,9 @@
 #include <arch/x86/hardware/cpu/smp.hpp>
 #include <console/logger.hpp>
 #include <lib/libc/string.h>
+#ifdef KOS_TCP_SS_TEST
+#include <net/tcp_inventory.hpp>
+#endif
 #ifdef KOS_TCP_MAILBOX_TEST
 #include <kos/user_syscall.h>
 #endif
@@ -413,6 +416,35 @@ struct EchoSession {
 EchoSession echoes[server_max_sessions];
 tcp_pcb* listener{};
 bool server_attempted{};
+#ifdef KOS_TCP_SS_TEST
+TcpInventory inventory;
+smp::SpinLock inventory_lock;
+struct InventoryGuard {
+    uint32_t flags = smp::SpinLockIrqSave(inventory_lock);
+    ~InventoryGuard() { smp::SpinUnlockIrqRestore(inventory_lock, flags); }
+};
+
+void publish_server_inventory() {
+    TcpInventory next;
+    if (listener) {
+        const auto* passive = reinterpret_cast<const tcp_pcb_listen*>(listener);
+        (void)next.add(TcpInventory::Kernel, {KOS_TCP_LISTENING,
+            host_word(*ip_2_ip4(&passive->local_ip)), 0, passive->local_port, 0, 0, 0});
+    }
+    for (const auto& echo : echoes) {
+        const auto* pcb = echo.connection.pcb;
+        if (!echo.occupied || !pcb || (pcb->state != ESTABLISHED && pcb->state != CLOSE_WAIT)) continue;
+        const auto send_room = uint32_t(tcp_sndbuf(pcb));
+        (void)next.add(TcpInventory::Kernel, {
+            pcb->state == ESTABLISHED ? KOS_TCP_ESTABLISHED : KOS_TCP_CLOSE_WAIT,
+            host_word(*ip_2_ip4(&pcb->local_ip)), host_word(*ip_2_ip4(&pcb->remote_ip)),
+            pcb->local_port, pcb->remote_port, echo.connection.used + (echo.size - echo.offset),
+            send_room <= TCP_SND_BUF ? uint32_t(TCP_SND_BUF) - send_room : 0u});
+    }
+    InventoryGuard guard;
+    inventory = next;
+}
+#endif
 
 void release_echo(EchoSession& s, bool abort) {
     if (abort && s.connection.pcb) {
@@ -433,6 +465,12 @@ void stop_server() {
         listener = nullptr;
     }
     for (auto& s : echoes) release_echo(s, true);
+#ifdef KOS_TCP_SS_TEST
+    {
+        InventoryGuard guard;
+        inventory.clear();
+    }
+#endif
     server_attempted = false;
 }
 
@@ -829,6 +867,9 @@ void worker() {
         sys_check_timeouts();
 #ifdef KOS_TCP_SERVER_TEST
         service_server();
+#ifdef KOS_TCP_SS_TEST
+        publish_server_inventory();
+#endif
 #endif
 #ifdef KOS_TCP_MAILBOX_TEST
         service_mailboxes();
@@ -872,6 +913,13 @@ bool CancelMailbox(uint32_t owner, uint32_t handle) {
 void ReleaseMailboxOwner(uint32_t owner) {
     MailboxGuard guard;
     mailbox.owner_exited(owner);
+}
+#endif
+
+#ifdef KOS_TCP_SS_TEST
+kos_user_tcp_inventory_t ReadInventory(uint32_t uid) {
+    InventoryGuard guard;
+    return inventory.visible(uid);
 }
 #endif
 

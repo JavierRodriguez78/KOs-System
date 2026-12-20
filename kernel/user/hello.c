@@ -962,13 +962,67 @@ static int mac_command(int argc, char** argv) {
            show_mac("Original: ", info.original) ? 0 : 1;
 }
 
+#ifdef KOS_TCP_SS_TEST
+#include <kos/user_tcp_inventory.h>
+
+static int ss_decimal(uint32_t value) {
+    char text[11];
+    unsigned cursor = sizeof(text) - 1;
+    text[cursor] = 0;
+    do {
+        text[--cursor] = (char)('0' + value % 10u);
+        value /= 10u;
+    } while (value);
+    return emit(text + cursor);
+}
+
+static int ss_address(uint32_t ip, uint16_t port) {
+    if (!ip) return emit("*:*");
+    for (unsigned shift = 24;; shift -= 8) {
+        if (!ss_decimal((ip >> shift) & 255u)) return 0;
+        if (!shift) break;
+        if (!emit(".")) return 0;
+    }
+    return emit(":") && ss_decimal(port);
+}
+
+static int ss_tcp_list(int listeners_only) {
+    kos_user_tcp_inventory_t view;
+    if (snapshot(KOS_SC_TEST_TCP_INVENTORY, &view, sizeof(view)) != KOS_SC_OK ||
+        view.size != sizeof(view) || view.count > KOS_TCP_INVENTORY_CAPACITY)
+        return emit("ss: TCP snapshot unavailable.\n") ? 1 : 2;
+    if (!emit("State       Local                 Peer                  RxQ TxQ\n")) return 1;
+    unsigned shown = 0;
+    for (unsigned i = 0; i < view.count; ++i) {
+        const kos_user_tcp_row_t* row = &view.rows[i];
+        if (listeners_only && row->state != KOS_TCP_LISTENING) continue;
+        const char* state = row->state == KOS_TCP_LISTENING ? "LISTEN " :
+            row->state == KOS_TCP_ESTABLISHED ? "ESTAB " :
+            row->state == KOS_TCP_CLOSE_WAIT ? "CLOSE-WAIT " : 0;
+        if (!state || !emit(state) || !ss_address(row->local_ipv4, row->local_port) || !emit(" ") ||
+            !ss_address(row->remote_ipv4, row->remote_port) || !emit(" ") ||
+            !ss_decimal(row->receive_bytes) || !emit(" ") || !ss_decimal(row->send_bytes) ||
+            !emit("\n")) return 1;
+        ++shown;
+    }
+    return shown || emit("ss: no visible TCP sockets.\n") ? 0 : 1;
+}
+#endif
+
 static int ss_command(int argc, char** argv) {
     const char* usage = "Usage: ss [-tulnp]\n";
+#ifdef KOS_TCP_SS_TEST
+    int tcp = 0, udp = 0, listeners = 0;
+#endif
     for (int i = 1; i < argc; ++i) {
         const char* arg = argv[i];
         if (eq(arg, "--help") || eq(arg, "-h"))
             return print(usage) &&
+#ifdef KOS_TCP_SS_TEST
+                   print("Read-only TCP snapshot; UDP and process names are unavailable.\n")
+#else
                    print("Read-only TCP/UDP diagnostics; socket listing is not available yet.\n")
+#endif
                 ? 0 : 1;
         if (arg[0] != '-' || !arg[1]) {
             print(usage);
@@ -979,13 +1033,24 @@ static int ss_command(int argc, char** argv) {
                 print(usage);
                 return 2;
             }
+#ifdef KOS_TCP_SS_TEST
+            tcp |= *flag == 't';
+            udp |= *flag == 'u';
+            listeners |= *flag == 'l';
+#endif
         }
     }
 
+#ifdef KOS_TCP_SS_TEST
+    if (udp && !emit("ss: UDP inventory unavailable.\n")) return 1;
+    if (!tcp && udp) return 1;
+    return ss_tcp_list(listeners);
+#else
     // The legacy socket registry includes simulated listeners and kernel
     // pointers. It is not a table of Ring 3 TCP/UDP endpoints.
     print("ss: TCP/UDP socket listing unavailable in Ring 3.\n");
     return 1;
+#endif
 }
 
 int kos_user_memtest(int argc, char** argv);
