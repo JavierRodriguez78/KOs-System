@@ -118,7 +118,7 @@ void RunUserHello(uint32_t argc, const char* const* argv, int32_t terminal) {
     }
     if (argc == 2 && (is("probe-tcp-timeout") || is("probe-tcp-abandon") || is("probe-tcp-cancel")))
         inherited.tcp_fixture_peer = 2;
-    if (argc == 2 && is("probe-tcp-live-exit"))
+    if (argc == 2 && (is("probe-tcp-live-exit") || is("probe-tcp-gui")))
         inherited.tcp_fixture_peer = 0;
 #ifdef KOS_RING3_PASSIVE_TEST
     if (argc == 2 && is("probe-tcp-passive"))
