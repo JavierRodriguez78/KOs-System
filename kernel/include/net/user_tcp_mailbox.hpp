@@ -30,17 +30,17 @@ public:
     // Owner is a nonzero process-instance ID from the kernel. Outgoing
     // connect remains one per owner; accepted streams share the same two
     // physical stream slots. The listener has a separate, single slot.
-    uint32_t open(uint32_t owner, const Command& command) {
+    uint32_t open(uint32_t owner, const Command& command, uint32_t uid = 0xffffffffu) {
         if (!owner || (command.op != Op::Connect && command.op != Op::Listen) ||
             !valid(command) || !can_issue()) return 0;
         if (command.op == Op::Listen) {
             auto& e = entries_[StreamSlots];
-            return e.state == State::Free ? start(e, owner, command) : 0;
+            return e.state == State::Free ? start(e, owner, command, uid) : 0;
         }
         for (unsigned i = 0; i < StreamSlots; ++i)
             if (entries_[i].owner == owner) return 0;
         for (unsigned i = 0; i < StreamSlots; ++i)
-            if (entries_[i].state == State::Free) return start(entries_[i], owner, command);
+            if (entries_[i].state == State::Free) return start(entries_[i], owner, command, uid);
         return 0;
     }
 
@@ -69,6 +69,7 @@ public:
             auto& child = entries_[i];
             if (child.state != State::Free) continue;
             child.owner = listener.owner;
+            child.uid = listener.uid;
             child.handle = ++sequence_;
             child.ticket = child.handle;
             child.state = State::Reserved;
@@ -146,6 +147,19 @@ public:
 
     bool owns(uint32_t owner, uint32_t handle) { return find(owner, handle) != nullptr; }
 
+    // Diagnostics are keyed to the exact live handle, not to a reusable slot.
+    // Called with the mailbox lock; the UID comes from the kernel at open.
+    bool diagnostic_owner(unsigned slot, uint32_t handle, uint32_t& uid) const {
+        if (slot >= StreamSlots || !handle) return false;
+        const auto& e = entries_[slot];
+        if (e.handle != handle || e.uid == 0xffffffffu || e.state == State::Free ||
+            e.state == State::Reserved || e.state == State::AbortPending || e.state == State::Aborting ||
+            (e.state == State::Ready && e.command.op == Op::Close && e.reply.result == 0))
+            return false;
+        uid = e.uid;
+        return true;
+    }
+
     bool cancel(uint32_t owner, uint32_t handle) {
         auto* e = find(owner, handle);
         if (!e) return false;
@@ -164,7 +178,7 @@ private:
     enum class State : uint8_t { Free, Pending, Running, Ready, Idle, Reserved, AbortPending, Aborting };
     struct Entry {
         State state{};
-        uint32_t owner{}, handle{}, ticket{};
+        uint32_t owner{}, handle{}, ticket{}, uid{0xffffffffu};
         Command command{};
         Reply reply{};
     };
@@ -189,8 +203,9 @@ private:
         e.command = c;
         e.state = State::Pending;
     }
-    uint32_t start(Entry& e, uint32_t owner, const Command& c) {
+    uint32_t start(Entry& e, uint32_t owner, const Command& c, uint32_t uid) {
         e.owner = owner;
+        e.uid = uid;
         e.handle = ++sequence_;
         queue(e, c, e.handle);
         return e.handle;

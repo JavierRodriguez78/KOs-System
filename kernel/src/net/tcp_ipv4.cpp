@@ -216,8 +216,15 @@ struct MailSocket {
     Client client{};
     Mailbox::Job pending_connect{};
     bool connecting{};
+#if defined(KOS_TCP_SS_TEST) && defined(KOS_RING3_TCP_TEST)
+    uint32_t diagnostic_handle{};
+#endif
 };
 MailSocket sockets[Mailbox::StreamSlots];
+#if defined(KOS_TCP_SS_TEST) && defined(KOS_RING3_TCP_TEST)
+struct MailDiagnostic { uint32_t handle; kos_user_tcp_row_t row; };
+MailDiagnostic mailbox_snapshot[Mailbox::StreamSlots]{};
+#endif
 
 void finish_mail(const Mailbox::Job& job, const Mailbox::Reply& reply) {
     MailboxGuard guard;
@@ -491,11 +498,17 @@ void service_mailboxes() {
             const auto& c = job.command;
             switch (c.op) {
             case MailOp::Abort:
+#if defined(KOS_TCP_SS_TEST) && defined(KOS_RING3_TCP_TEST)
+                socket.diagnostic_handle = 0;
+#endif
                 client.cancel();
                 socket.connecting = false;
                 socket.pending_connect = {};
                 break;
             case MailOp::Connect: {
+#if defined(KOS_TCP_SS_TEST) && defined(KOS_RING3_TCP_TEST)
+                socket.diagnostic_handle = job.handle;
+#endif
                 ip_addr_t peer;
                 IP_ADDR4(&peer, 10, 0, 2, 100);
                 if (c.ipv4 == mailbox_ip && c.port >= mailbox_port &&
@@ -655,6 +668,30 @@ ip4_addr_t net_word(uint32_t ip) {
     ip4_addr_set_u32(&address, lwip_htonl(ip));
     return address;
 }
+
+#if defined(KOS_TCP_SS_TEST) && defined(KOS_RING3_TCP_TEST)
+void publish_mailbox_inventory() {
+    MailDiagnostic next[Mailbox::StreamSlots]{};
+    for (unsigned i = 0; i < Mailbox::StreamSlots; ++i) {
+        const auto& socket = sockets[i];
+        const auto* pcb = socket.client.pcb;
+        if (!pcb || !socket.diagnostic_handle ||
+            (pcb->state != ESTABLISHED && pcb->state != CLOSE_WAIT)) continue;
+        const auto send_room = uint32_t(tcp_sndbuf(pcb));
+        next[i] = {socket.diagnostic_handle, {
+            pcb->state == ESTABLISHED ? KOS_TCP_ESTABLISHED : KOS_TCP_CLOSE_WAIT,
+            host_word(*ip_2_ip4(&pcb->local_ip)), host_word(*ip_2_ip4(&pcb->remote_ip)),
+            pcb->local_port, pcb->remote_port, socket.client.used,
+            send_room <= TCP_SND_BUF ? uint32_t(TCP_SND_BUF) - send_room : 0u}};
+    }
+    MailboxGuard guard;
+    for (unsigned i = 0; i < Mailbox::StreamSlots; ++i) mailbox_snapshot[i] = next[i];
+}
+void clear_mailbox_inventory() {
+    MailboxGuard guard;
+    for (auto& row : mailbox_snapshot) row = {};
+}
+#endif
 
 #ifdef KOS_TCP_SERVER_TEST
 constexpr uint16_t server_port = 19010;
@@ -900,6 +937,9 @@ void update_link() {
     }
 #ifdef KOS_TCP_SERVER_TEST
     stop_server();
+#endif
+#if defined(KOS_TCP_SS_TEST) && defined(KOS_RING3_TCP_TEST)
+    clear_mailbox_inventory();
 #endif
 #ifdef KOS_TCP_PASSIVE_TEST
     stop_passive(KOS_SC_E_IO);
@@ -1147,12 +1187,13 @@ void worker() {
 #endif
 #ifdef KOS_TCP_MAILBOX_TEST
         service_mailboxes();
+#if defined(KOS_TCP_SS_TEST) && defined(KOS_RING3_TCP_TEST)
+        publish_mailbox_inventory();
+#endif
 #ifdef KOS_TCP_PASSIVE_TEST
         service_passive_fixture();
-#else
-#ifndef KOS_RING3_TCP_TEST
+#elif !defined(KOS_RING3_TCP_TEST)
         service_mailbox_fixture();
-#endif
 #endif
 #endif
 #ifdef KOS_TCP_LWIP_TEST
@@ -1164,7 +1205,7 @@ void worker() {
 }
 
 #ifdef KOS_TCP_MAILBOX_TEST
-uint32_t OpenMailboxPeer(uint32_t owner, unsigned peer, uint16_t timeout_ms) {
+uint32_t OpenMailboxPeer(uint32_t owner, unsigned peer, uint16_t timeout_ms, uint32_t uid) {
     if (peer > 2) return 0;
     Mailbox::Command cmd{};
     cmd.op = MailOp::Connect;
@@ -1172,7 +1213,7 @@ uint32_t OpenMailboxPeer(uint32_t owner, unsigned peer, uint16_t timeout_ms) {
     cmd.port = mailbox_port + peer;
     cmd.timeout_ms = timeout_ms;
     MailboxGuard guard;
-    return mailbox.open(owner, cmd);
+    return mailbox.open(owner, cmd, uid);
 }
 bool SubmitMailbox(uint32_t owner, uint32_t handle, const Mailbox::Command& cmd) {
     MailboxGuard guard;
@@ -1205,8 +1246,20 @@ void ReleaseMailboxOwner(uint32_t owner) {
 
 #ifdef KOS_TCP_SS_TEST
 kos_user_tcp_inventory_t ReadInventory(uint32_t uid) {
+#ifdef KOS_TCP_SERVER_TEST
     InventoryGuard guard;
     return inventory.visible(uid);
+#else
+    TcpInventory view;
+    MailboxGuard guard;
+    for (unsigned i = 0; i < Mailbox::StreamSlots; ++i) {
+        uint32_t owner_uid{};
+        const auto& row = mailbox_snapshot[i];
+        if (mailbox.diagnostic_owner(i, row.handle, owner_uid))
+            (void)view.add(owner_uid, row.row);
+    }
+    return view.visible(uid);
+#endif
 }
 #endif
 
