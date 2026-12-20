@@ -122,6 +122,13 @@ option(KOS_TCP_LWIP "Build the experimental lwIP IPv4/TCP port" OFF)
 option(KOS_TCP_LWIP_TEST "Enable the private QEMU TCP smoke fixture" OFF)
 option(KOS_TCP_MAILBOX_TEST "Test the TCP worker mailbox with private QEMU peers" OFF)
 option(KOS_TCP_SERVER_TEST "Enable only the private QEMU IPv4 echo listener" OFF)
+option(KOS_TCP_SS_TEST "Expose a read-only TCP snapshot for the private listener fixture" OFF)
+if(KOS_TCP_SS_TEST)
+    if(NOT KOS_TCP_SERVER_TEST)
+        message(FATAL_ERROR "KOS_TCP_SS_TEST requires the private TCP server test image")
+    endif()
+    target_compile_definitions(kernel_objs PRIVATE KOS_TCP_SS_TEST)
+endif()
 if(KOS_TCP_SERVER_TEST)
     if(NOT KOS_TCP_LWIP OR KOS_TCP_LWIP_TEST OR KOS_TCP_MAILBOX_TEST)
         message(FATAL_ERROR "KOS_TCP_SERVER_TEST requires lwIP and a separate fixture image")
@@ -251,6 +258,9 @@ target_include_directories(kernel_objs PRIVATE ${KOS_INCLUDE_DIR} ${KOS_ROOT_DIR
 # Build the bundled Ring 3 demo as a separate freestanding ELF32. Only
 # the explicitly selected shell command starts it in an isolated space.
 set(KOS_USER_HELLO_DEFINES)
+if(KOS_TCP_SS_TEST)
+    list(APPEND KOS_USER_HELLO_DEFINES -DKOS_TCP_SS_TEST)
+endif()
 if(KOS_RING3_TCP_TEST)
     list(APPEND KOS_USER_HELLO_DEFINES -DKOS_RING3_TCP_TEST)
 endif()
@@ -303,6 +313,7 @@ add_custom_command(OUTPUT "${KOS_USER_HELLO_ELF}"
             "${KOS_ROOT_DIR}/user/user_i386.ld" "${KOS_INCLUDE_DIR}/kos/user_syscall.h"
             "${KOS_INCLUDE_DIR}/kos/user_net.h" "${KOS_INCLUDE_DIR}/kos/user_system.h"
             "${KOS_INCLUDE_DIR}/kos/user_process_monitor.h"
+            "${KOS_INCLUDE_DIR}/kos/user_tcp_inventory.h"
             "${KOS_ROOT_DIR}/user/memtest.c" "${KOS_ROOT_DIR}/user/fputest.c" "${KOS_ROOT_DIR}/user/smpbench.c"
             "${KOS_SRC_DIR}/lib/libc/string.c"
             "${KOS_INCLUDE_DIR}/lib/libc/string.h" "${KOS_INCLUDE_DIR}/lib/libc/stdint.h"
@@ -1248,6 +1259,12 @@ endif()
 if(KOS_RING3_DNS_TEST)
     add_custom_target(ring3-browser-dns-test
         COMMAND python3 "${KOS_ROOT_DIR}/../tools/ring3_runuser_test.py" "${ISO_OUT}" "${KOS_SEED}" --user-dns
+        DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+endif()
+
+if(KOS_TCP_SS_TEST)
+    add_custom_target(tcp-ss-inventory-test
+        COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/tcp_ss_test.py" "${ISO_OUT}" "${KOS_SEED}"
         DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 endif()
 
