@@ -39,8 +39,8 @@ Son **objetivos a validar**, no prestaciones medidas de un navegador que aún no
 
 | Métrica | Presupuesto propuesto en QEMU 256 MiB |
 | --- | --- |
-| Tamaño ELF32 estático | Cada ejecutable ≤256 KiB en el cargador actual. Si un porte no cabe, review del cargador (#105) con tamaños y memoria medidos; no subir el límite en esta ADR. |
-| Memoria incremental con una pestaña | ≤32 MiB sumando los procesos, sus colas y copias de fotograma; 16 MiB de heap JS como máximo dentro de ese total. |
+| Tamaño ELF32 estático | Objetivo inicial ≤256 KiB por ejecutable, no un límite del cargador protegido: la ruta actual de archivos .uelf admite hasta 2 MiB. Si un porte excede el presupuesto, revisar tamaños y memoria con #105/#157 antes de ampliarlo. |
+| Memoria incremental con una pestaña | ≤32 MiB sumando los procesos, sus colas y copias de fotograma; heap JS inicialmente ≤8 MiB, dentro de ese total y de la ventana privada de 16 MiB del renderizador, descontando código, pila y buffers. |
 | Entrada y presentación | HTML ≤1 MiB, CSS acumulado ≤256 KiB, 10 000 nodos por documento; superficie hasta 1024×768 XRGB8888 (3 MiB por búfer). |
 | CPU y capacidad de respuesta | Renderizado por CPU; al HTML estático pintarse, media ≤5 % de una vCPU durante 5 s; latencia p95 ≤100 ms para cancelar o cerrar, incluso con una carga en curso. |
 | Primera pintura | p95 ≤2 s en 1 vCPU desde la orden de abrir un fixture UTF-8 de 64 KiB, con escritorio ya listo; no incluye arranque de la VM o transferencia de Internet. |
