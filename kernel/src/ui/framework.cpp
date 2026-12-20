@@ -121,6 +121,9 @@ static Rect effectiveWorkArea() {
     return r;
 }
 
+static uint32_t g_placement_inset = 0;
+void SetPlacementInset(uint32_t left) { g_placement_inset = left; }
+
 Rect GetPlacementArea(uint32_t height) {
     Rect a = effectiveWorkArea();
     uint32_t top = a.y;
@@ -132,6 +135,10 @@ Rect GetPlacementArea(uint32_t height) {
     if (top + height <= a.y + a.h) {
         a.h -= top - a.y;
         a.y = top;
+    }
+    if (g_placement_inset < a.w / 2u) {
+        a.x += g_placement_inset;
+        a.w -= g_placement_inset;
     }
     return a;
 }

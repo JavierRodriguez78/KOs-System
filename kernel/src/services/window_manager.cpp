@@ -45,6 +45,7 @@
 #include <ui/system_components.hpp>
 #include <ui/neural_dock.hpp>
 #include <ui/ide_component.hpp>
+#include <ui/desktop_icons.hpp>
 #include <ui/app_gfx.hpp>
 #include <drivers/gpu/gfx3d_device.hpp>
 #include <ui/theme.hpp>
@@ -86,6 +87,7 @@ struct DesktopAppEntry {
     char name[48];
     char exec[96];
     char comment[64];
+    char icon[32];
     bool autostart;
     bool terminal;        // console program: runs in a new terminal window
     uint32_t priority;
@@ -93,6 +95,7 @@ struct DesktopAppEntry {
 
 static DesktopAppEntry s_desktop_apps[16];
 static uint32_t s_desktop_app_count = 0;
+static int32_t s_icon_launch = -1;     // double-clicked icon, until the button is up
 static uint32_t s_app_menu_win_id = 0;
 static constexpr uint32_t kTaskbarHeight = 22;
 
@@ -168,6 +171,7 @@ static bool ParseDesktopEntryBuffer(const char* text, uint32_t len, DesktopAppEn
     out.name[0] = 0;
     out.exec[0] = 0;
     out.comment[0] = 0;
+    out.icon[0] = 0;
     out.autostart = false;
     out.terminal = true;  // KOs programs are console programs
     out.priority = 100u;
@@ -213,6 +217,8 @@ static bool ParseDesktopEntryBuffer(const char* text, uint32_t len, DesktopAppEn
             StrCopy(out.exec, sizeof(out.exec), value);
         } else if (StrEq(key, "Comment")) {
             StrCopy(out.comment, sizeof(out.comment), value);
+        } else if (StrEq(key, "Icon")) {
+            StrCopy(out.icon, sizeof(out.icon), value);
         } else if (StrEq(key, "Terminal")) {
             out.terminal = !(StrEq(value, "false") || StrEq(value, "0") || StrEq(value, "no"));
         } else if (StrEq(key, "X-KOS-Autostart")) {
@@ -403,33 +409,44 @@ static bool LaunchDesktopApp(const DesktopAppEntry& app) {
     return true;
 }
 
+// Order of the menu, the desktop icons and autostart: priority, then name.
+static bool AppBefore(const DesktopAppEntry& a, const DesktopAppEntry& b) {
+    if (a.priority != b.priority) return a.priority < b.priority;
+    for (uint32_t i = 0;; ++i) {
+        char x = a.name[i], y = b.name[i];
+        if (x >= 'A' && x <= 'Z') x = (char)(x - 'A' + 'a');
+        if (y >= 'A' && y <= 'Z') y = (char)(y - 'A' + 'a');
+        if (x != y || !x) return x < y;
+    }
+}
+
+// Reads the .desktop files and makes the desktop icons again: icon N is
+// s_desktop_apps[N].
 static void DiscoverDesktopApplications() {
     s_desktop_app_count = 0;
+    s_icon_launch = -1;
+    kos::ui::desktop_icons::Clear();
+    kos::ui::SetPlacementInset(0);
     if (!kos::fs::g_fs_ptr) return;
     (void)kos::fs::g_fs_ptr->EnumDir(reinterpret_cast<const int8_t*>("/USR/SHARE/DESKTOP"), DiscoverDesktopEntryCallback, nullptr);
+
+    for (uint32_t i = 1; i < s_desktop_app_count; ++i) {
+        const DesktopAppEntry key = s_desktop_apps[i];
+        uint32_t j = i;
+        for (; j > 0 && AppBefore(key, s_desktop_apps[j - 1]); --j) s_desktop_apps[j] = s_desktop_apps[j - 1];
+        s_desktop_apps[j] = key;
+    }
+
+    for (uint32_t i = 0; i < s_desktop_app_count; ++i)
+        kos::ui::desktop_icons::Add(s_desktop_apps[i].name, s_desktop_apps[i].icon);
+    kos::ui::desktop_icons::Layout(kos::ui::GetPlacementArea(0u));   // below the widgets
+    kos::ui::SetPlacementInset(kos::ui::desktop_icons::Width());
+    kos::ui::RequestRedraw();
 }
 
 static void LaunchAutostartDesktopApplications() {
-    if (s_desktop_app_count == 0u) return;
-
-    // Stable insertion sort by priority (lower number starts first).
-    DesktopAppEntry ordered[16];
-    uint32_t count = s_desktop_app_count;
-    for (uint32_t i = 0; i < count; ++i) ordered[i] = s_desktop_apps[i];
-    for (uint32_t i = 1; i < count; ++i) {
-        DesktopAppEntry key = ordered[i];
-        int32_t j = static_cast<int32_t>(i) - 1;
-        while (j >= 0 && ordered[j].priority > key.priority) {
-            ordered[j + 1] = ordered[j];
-            --j;
-        }
-        ordered[j + 1] = key;
-    }
-
-    for (uint32_t i = 0; i < count; ++i) {
-        if (ordered[i].autostart) {
-            (void)LaunchDesktopApp(ordered[i]);
-        }
+    for (uint32_t i = 0; i < s_desktop_app_count; ++i) {
+        if (s_desktop_apps[i].autostart) (void)LaunchDesktopApp(s_desktop_apps[i]);
     }
 }
 
@@ -455,7 +472,6 @@ static void ShowAppMenuWindow() {
     // Read the entries again: .desktop files may have changed
     DiscoverDesktopApplications();
 
-    // Ordered by priority, then name
     kos::ui::AppMenuComponent::DesktopAppEntry apps[16];
     const uint32_t count = s_desktop_app_count;
     for (uint32_t i = 0; i < count; ++i) {
@@ -464,22 +480,6 @@ static void ShowAppMenuWindow() {
         StrCopy(apps[i].name, sizeof(apps[i].name), s_desktop_apps[i].name);
         StrCopy(apps[i].exec, sizeof(apps[i].exec), s_desktop_apps[i].exec);
         StrCopy(apps[i].comment, sizeof(apps[i].comment), s_desktop_apps[i].comment);
-    }
-    auto before = [](const kos::ui::AppMenuComponent::DesktopAppEntry& a,
-                     const kos::ui::AppMenuComponent::DesktopAppEntry& b) {
-        if (a.priority != b.priority) return a.priority < b.priority;
-        for (uint32_t i = 0;; ++i) {
-            char x = a.name[i], y = b.name[i];
-            if (x >= 'A' && x <= 'Z') x = (char)(x - 'A' + 'a');
-            if (y >= 'A' && y <= 'Z') y = (char)(y - 'A' + 'a');
-            if (x != y || !x) return x < y;
-        }
-    };
-    for (uint32_t i = 1; i < count; ++i) {
-        kos::ui::AppMenuComponent::DesktopAppEntry key = apps[i];
-        int32_t j = static_cast<int32_t>(i) - 1;
-        while (j >= 0 && before(key, apps[j])) { apps[j + 1] = apps[j]; --j; }
-        apps[j + 1] = key;
     }
 
     // Above the taskbar, next to the "A" button
@@ -748,6 +748,16 @@ static void DispatchQueuedInputEvents() {
             if (!targetWindow) targetWindow = kos::ui::GetFocusedWindow();
         }
 
+        if (pointer && !s_login_active) {
+            namespace icons = kos::ui::desktop_icons;
+            const bool bare = !targetWindow &&
+                ev.mouse_data.y < (int)kos::gfx::GetInfo().height - (int)kTaskbarHeight;
+            const int32_t icon = bare ? icons::HitTest(ev.mouse_data.x, ev.mouse_data.y) : -1;
+            icons::Hover(icon);
+            if (ev.type == kos::input::EventType::MousePress && ev.mouse_data.changed_button == 1u &&
+                icons::Press(icon, ServiceManager::UptimeMs())) s_icon_launch = icon;
+        }
+
         if (targetWindow == 0) {
             continue;
         }
@@ -1008,6 +1018,7 @@ static void CreateDesktopWidgets() {
 static void CreatePostLoginWindows() {
     UpdateWorkArea();
     CreateDesktopWidgets();
+    DiscoverDesktopApplications();   // the icons, which the windows leave free
 
     if (s_mouse_win_id == 0) {
         uint32_t w = 280, h = 56;
@@ -1021,7 +1032,7 @@ static void CreatePostLoginWindows() {
 
     // Desktop tile layout: Process Monitor on top, Hardware Info on bottom.
     // This avoids default overlap and keeps both panes visible at startup.
-    const kos::gfx::Rect area = kos::ui::GetPlacementArea(0u);   // below the widgets
+    const kos::gfx::Rect area = kos::ui::GetPlacementArea(0u);   // below the widgets, right of the icons
     const uint32_t pad = 8u;
     const uint32_t gap = 8u;
     uint32_t contentX = area.x + pad;
@@ -1145,7 +1156,6 @@ static void CreatePostLoginWindows() {
     RegisterHardwareInfoComponent(s_hardware_info_win_id);
     RegisterFileBrowserComponent(s_file_browser_win_id);
 
-    DiscoverDesktopApplications();
     LaunchAutostartDesktopApplications();
 }
 
@@ -1565,6 +1575,14 @@ void WindowManager::Tick() {
         }
     }
 
+    // A double-clicked icon starts its program once the button is up: before,
+    // the same press would also act on the new window.
+    if (s_icon_launch >= 0 && !left) {
+        const DesktopAppEntry app = s_desktop_apps[s_icon_launch];
+        s_icon_launch = -1;
+        (void)LaunchDesktopApp(app);
+    }
+
     s_prev_left = left;
     // Ensure login keyboard handler stays active while login is shown
     // Set handler EVERY tick to ensure it stays correct even if something else changes it
@@ -1765,7 +1783,12 @@ void WindowManager::Tick() {
 
     const uint32_t wallpaper = kos::ui::theme::kDesktopBottom;
     kos::gfx::Compositor::BeginFrame(wallpaper);
-    if (s_login_active) RenderLoginBackdrop(); else RenderDesktopBackdrop();
+    if (s_login_active) {
+        RenderLoginBackdrop();
+    } else {
+        RenderDesktopBackdrop();
+        kos::ui::desktop_icons::Render();
+    }
     // Render frame and contents per window, back to front
     RenderWindowContentsByZOrder();
 
