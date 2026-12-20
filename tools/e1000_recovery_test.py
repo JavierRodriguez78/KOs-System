@@ -11,6 +11,9 @@ import sys
 import tempfile
 import time
 
+sys.dont_write_bytecode = True
+from qemu_accel import selected as selected_accel
+
 MAC = bytes.fromhex("525400123456")
 PEER = bytes.fromhex("020000000001")
 TYPE = bytes.fromhex("88b7")  # local experimental EtherType, test build only
@@ -113,7 +116,7 @@ def run(iso, seed, cpus, dhcp=False):
         left, right = socket.socketpair()
         netdev = "user,id=net,restrict=on" if dhcp else f"socket,id=net,fd={right.fileno()}"
         with left, right, subprocess.Popen([
-            "qemu-system-i386", "-accel", "tcg", "-m", "256", "-smp", str(cpus),
+            "qemu-system-i386", "-accel", selected_accel(), "-m", "256", "-smp", str(cpus),
             "-boot", "d", "-cdrom", str(iso), "-drive",
             f"file={disk},format=raw,if=ide,snapshot=on", "-display", "none",
             "-monitor", "none", "-serial", f"file:{serial}",

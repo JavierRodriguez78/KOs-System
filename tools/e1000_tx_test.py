@@ -8,6 +8,9 @@ import sys
 import tempfile
 import time
 
+sys.dont_write_bytecode = True
+from qemu_accel import selected as selected_accel
+
 MAC = bytes.fromhex("525400123456")
 PEER = bytes.fromhex("020000000001")
 COUNT = 12 * 7 + 1
@@ -24,7 +27,7 @@ def run(iso, cpus):
         serial = Path(work) / "serial.log"
         left, right = socket.socketpair()
         with left, right, subprocess.Popen([
-            "qemu-system-i386", "-accel", "tcg", "-m", "256", "-smp", str(cpus),
+            "qemu-system-i386", "-accel", selected_accel(), "-m", "256", "-smp", str(cpus),
             "-boot", "d", "-cdrom", str(iso), "-display", "none", "-monitor", "none",
             "-serial", f"file:{serial}", "-netdev", f"socket,id=tx,fd={right.fileno()}",
             "-device", "e1000,netdev=tx,mac=52:54:00:12:34:56", "-no-reboot",

@@ -10,6 +10,7 @@ import tempfile
 import time
 
 sys.dont_write_bytecode = True
+from qemu_accel import selected as selected_accel
 from context_menu_test import wait
 
 
@@ -43,7 +44,7 @@ def run(iso, seed, cpus):
             reservation.bind(("127.0.0.1", 0))
             port = reservation.getsockname()[1]
         args = [
-            "qemu-system-i386", "-accel", "tcg", "-m", "256", "-smp", str(cpus),
+            "qemu-system-i386", "-accel", selected_accel(), "-m", "256", "-smp", str(cpus),
             "-boot", "d", "-cdrom", str(iso), "-drive",
             f"file={disk},format=raw,if=ide,snapshot=on",
             "-display", "none", "-monitor", "none", "-serial", f"file:{serial}",

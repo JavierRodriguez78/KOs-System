@@ -9,6 +9,9 @@ import sys
 import tempfile
 import time
 
+sys.dont_write_bytecode = True
+from qemu_accel import selected as selected_accel
+
 SIZE = 64 * 1024
 PASS = "NET158 TCP CLIENT PASS (stream, reorder, FIN, timeout, cancel, reconnect)"
 FAIL = "NET158 TCP CLIENT FAIL"
@@ -78,7 +81,7 @@ def run(iso, seed, cpus, dhcp=False, mailbox=False):
                 for i, sock in enumerate(listeners)
             )
             args = [
-                "qemu-system-i386", "-accel", "tcg", "-m", "256", "-smp", str(cpus),
+                "qemu-system-i386", "-accel", selected_accel(), "-m", "256", "-smp", str(cpus),
                 "-boot", "d", "-cdrom", str(iso), "-drive",
                 f"file={disk},format=raw,if=ide,snapshot=on",
                 "-display", "none", "-monitor", "none", "-serial", f"file:{serial}",
