@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Drive the packaged Ring 3 browser through the desktop and QMP."""
 import os
+import re
 from pathlib import Path
 import sys
 import tempfile
@@ -8,6 +9,7 @@ import time
 
 sys.dont_write_bytecode = True
 from context_menu_test import pixel, wait
+import shell_scrollback_test as screen_helpers
 from shell_scrollback_test import glyph_text_origin, run
 
 ACCENT = bytes.fromhex("7cead9")
@@ -101,6 +103,32 @@ class Browser:
         shown("Invalid or unsupported address", ERROR)
         address("kos:/missing")
         shown("Page not available", ERROR)
+        address("kos:/media")
+        shown("Local media", ACCENT)
+        def two_images():
+            w, h, rgb = shot()
+            png = rgb.find(bytes((42,166,112))*20)
+            if png < 0 or png % 3:
+                return False
+            y = png // (w*3)
+            return any(all(abs(a-b) <= 8 for a,b in zip(pixel((w,h,rgb), x, y), (245,183,64)))
+                       for x in range(png//3 % w + 65, min(w, png//3 % w + 160)))
+        wait(two_images, "PNG and JPEG on the same scanline")
+        latin_source = (Path(__file__).resolve().parents[1] / "kernel/user/web_font.c").read_text()
+        latin_row = next(line for line in latin_source.splitlines() if "// U+00F3 " in line)
+        replacement = tuple(int(b,16) for b in re.findall(r"0x[0-9A-Fa-f]{2}", latin_row))
+        assert len(replacement) == 8
+        index = ord("?")-32
+        original = screen_helpers.GLYPHS[index]
+        try:
+            screen_helpers.GLYPHS[index] = replacement
+            shown("Canci?n", bytes.fromhex("e9f0fd"), scale=2)
+        finally:
+            screen_helpers.GLYPHS[index] = original
+        key("end")
+        shown("Imagen invalida", bytes.fromhex("e9f0fd"), scale=2)
+        shown("Imagen demasiado grande", bytes.fromhex("e9f0fd"), scale=2)
+        shown("Imagen ausente", bytes.fromhex("e9f0fd"), scale=2)
         address("kos:/home")
         x, y = shown("Start page", ACCENT)
         click(x - 12 + 320 - 11, y - 68 - 11)

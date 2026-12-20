@@ -2,6 +2,7 @@
 #include "gfx_demo_runtime.h"
 #include "web_url.h"
 #include "web_layout.h"
+#include "web_assets.h"
 #include <kos/user_media.h>
 
 extern const uint8_t font[96][8] __asm__("_ZN3kos3gfx13kFont8x8BasicE");
@@ -19,7 +20,7 @@ static const struct Page pages[] = {
         "<section class=card><h1>Welcome to KOs</h1><p>A native browser in Ring 3.</p>"
         "<p><a href=guide>Open the offline guide</a></p>"
         "<p><a href=about>About KOs Browser</a></p>"
-        "<p>Use a bundled kos:/ page.</p></section>"),
+        "<p><a href=media>Texto e imagenes</a></p></section>"),
     PAGE("guide", "Offline guide",
         "<section class=card><h1>Offline guide</h1><p><a href=home>Start page</a></p>"
         "<p>Use Tab to select a link. Enter opens it.</p><p>Click links to navigate with the mouse.</p>"
@@ -32,7 +33,15 @@ static const struct Page pages[] = {
     PAGE("about", "About KOs Browser",
         "<section class=card><h1>About this browser</h1><p><strong>HTML and CSS</strong> are local.</p>"
         "<p>No JavaScript and no Internet access.</p><p><a href=guide>Return to the guide</a></p>"
-        "<p><a href=home>Return to the start page</a></p></section>")
+        "<p><a href=home>Return to the start page</a></p></section>"),
+    PAGE("media", "Local media",
+        "<section class=card><h1>Espa&#241;a</h1><p>Canci&#243;n, cig&#252;e&#241;a y caf&#233;.</p>"
+        "<p><img src=assets/band.png alt='PNG no disponible'> "
+        "<img src=assets/band.jpg alt='JPEG no disponible'></p>"
+        "<p><img src=assets/invalid.png alt='Imagen invalida'></p>"
+        "<p><img src=assets/huge.png alt='Imagen demasiado grande'></p>"
+        "<p><img src=assets/missing.png alt='Imagen ausente'></p>"
+        "<p><a href=home>Volver a inicio</a></p></section>")
 };
 #undef PAGE
 
@@ -80,7 +89,7 @@ static int displayed_link(int f) {
            web_layout_anchor_y(&layout, (uint16_t)node) >= 0;
 }
 static void reflow(void) {
-    if (web_layout_build(&dom, &css, viewport().w, &layout) != WEB_LAYOUT_OK) {
+    if (web_layout_build_media(&dom, &css, viewport().w, &layout, web_asset_local, (void *)current()->url) != WEB_LAYOUT_OK) {
         ui.status = "Page exceeds layout budget"; ui.error = 1;
     }
     scroll_to(ui.scroll);
