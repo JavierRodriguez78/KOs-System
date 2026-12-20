@@ -817,6 +817,12 @@ static bool is_file_applet(const char* name) {
            kos::lib::String::strcmp(name, "rm") == 0;
 }
 
+static bool is_curses_applet(const char* name) {
+    return kos::lib::String::strcmp(name, "kcurses") == 0 ||
+           kos::lib::String::strcmp(name, "kcurses_demo") == 0 ||
+           kos::lib::String::strcmp(name, "kcursers_demo") == 0;
+}
+
 static bool is_monitor_applet(const char* name) {
     return kos::lib::String::strcmp(name, "top") == 0 ||
            kos::lib::String::strcmp(name, "process_monitor_app") == 0;
@@ -891,7 +897,7 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     context.grant_ping = ping;
     context.grant_trace = trace;
     context.grant_mac_status = bundled && kos::lib::String::strcmp(argv[0], "mac") == 0;
-    const bool curses = bundled && kos::lib::String::strcmp(argv[0], "kcursers_demo") == 0;
+    const bool curses = bundled && is_curses_applet(argv[0]);
     // Only the foreground shell lends its terminal to a user program.
     // IDE builds and callers capturing output retain their non-interactive ABI.
     const bool interactive = foreground && !build && (!bundled || curses || (media_app && media_app->keyboard)) && !(out && capacity);
@@ -902,7 +908,7 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
 #ifndef KOS_BUILD_APPS
     // Desktop launchers queue the installed applet into a dedicated shell.
     // Captured output and unattached GUI contexts cannot draw a panel.
-    context.grant_top_panel = monitor && context.grant_stdin &&
+    context.grant_top_panel = (monitor || curses) && context.grant_stdin &&
         (context.terminal >= 0 || (foreground && !kos::gfx::IsAvailable()));
 #endif
     char path[KOS_SC_CWD_CAPACITY];
@@ -1290,7 +1296,7 @@ int32_t kos::sys::RunIsolatedCommand(int32_t argc, const int8_t* const* argv,
          kos::lib::String::strcmp(argv[0], "pwd") == 0 ||
          kos::lib::String::strcmp(argv[0], "ping") == 0 ||
          kos::lib::String::strcmp(argv[0], "ss") == 0 ||
-         kos::lib::String::strcmp(argv[0], "kcursers_demo") == 0 ||
+         is_curses_applet(argv[0]) ||
          kos::lib::String::strcmp(argv[0], "mac") == 0 ||
          kos::lib::String::strcmp(argv[0], "ifconfig") == 0 || is_file_applet(argv[0])))
         return run_isolated_program(false, true, argc, argv, out, capacity, code, true, foreground);

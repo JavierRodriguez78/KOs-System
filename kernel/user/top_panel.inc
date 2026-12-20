@@ -1,31 +1,22 @@
 /* Included by hello.c, sharing its bounded process monitor helpers. */
 #include <lib/libc/keys.h>
 
-static uint16_t top_cells[KOS_TOP_ROWS * KOS_TOP_COLS];
-static unsigned top_width, top_height;
-enum { TOP_BODY = 0x07, TOP_TITLE = 0x2F, TOP_HILITE = 0x3F, TOP_GOOD = 0x0A, TOP_DIM = 0x08 };
+enum { TOP_BODY = 0x07, TOP_TITLE = 0x2F, TOP_HILITE = 0x3F,
+       TOP_GOOD = 0x0A, TOP_DIM = 0x08, TOP_MEMORY = 0x0B, TOP_KEY = 0x70 };
 
-static unsigned top_text(unsigned x, unsigned y, const char* s, unsigned attr) {
-    if (y >= top_height) return x;
-    while (*s && x < top_width) {
-        const unsigned c = (uint8_t)*s++;
-        top_cells[y * KOS_TOP_COLS + x++] = (uint16_t)((attr << 8) | (c >= 32 && c <= 126 ? c : '?'));
-    }
-    return x;
+static unsigned top_text(unsigned x, unsigned y, const char* s, uint8_t attr) {
+    return kcurses_text(&console_surface, x, y, s, attr);
 }
 
-static unsigned top_number(unsigned x, unsigned y, uint32_t n, unsigned attr) {
-    char v[11]; unsigned i = sizeof(v) - 1;
-    v[i] = 0;
-    do { v[--i] = (char)('0' + n % 10u); n /= 10u; } while (n);
-    return top_text(x, y, v + i, attr);
+static unsigned top_number(unsigned x, unsigned y, uint32_t n, uint8_t attr) {
+    return kcurses_number(&console_surface, x, y, n, attr);
 }
 
-static unsigned top_meter(unsigned x, unsigned y, unsigned percent, unsigned width) {
+static unsigned top_meter(unsigned x, unsigned y, unsigned percent, unsigned width, uint8_t color) {
     x = top_text(x, y, "[", TOP_BODY);
     const unsigned filled = percent <= 100 ? percent * width / 100u : 0;
-    for (unsigned i = 0; i < width && x < top_width; ++i)
-        x = top_text(x, y, i < filled ? "#" : "-", i < filled ? TOP_GOOD : TOP_DIM);
+    for (unsigned i = 0; i < width && x < console_surface.width; ++i)
+        x = top_text(x, y, i < filled ? "#" : "-", i < filled ? color : TOP_DIM);
     x = top_text(x, y, "] ", TOP_BODY);
     if (percent > 100) return top_text(x, y, "--%", TOP_BODY);
     return top_text(top_number(x, y, percent, TOP_BODY), y, "%", TOP_BODY);
@@ -67,11 +58,6 @@ static int top_before(const kos_user_monitor_info_t* sample, const unsigned* cpu
     return x->pid < y->pid;
 }
 
-static int top_panel_query(kos_top_panel_info_t* v) {
-    return kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, KOS_SC_TOP_PANEL),
-                             (uint32_t)v, sizeof(*v), KOS_TOP_QUERY);
-}
-
 static int top_panel_run(unsigned tenths) {
     kos_user_monitor_info_t samples[2];
     kos_top_panel_info_t cores[2];
@@ -87,14 +73,14 @@ static int top_panel_run(unsigned tenths) {
     int memory_ok = 0;
     for (;;) {
         if (!remaining) {
-            if (top_panel_query(panel) != KOS_SC_OK ||
+            if (kcurses_query(panel) != KOS_SC_OK ||
                 snapshot(KOS_SC_PROCESS_LIST, now, sizeof(*now)) != KOS_SC_OK ||
                 now->size != sizeof(*now) || now->count > KOS_USER_MONITOR_ROWS) return 1;
             memory_ok = snapshot(KOS_SC_MEMORY_INFO, &mem, sizeof(mem)) == KOS_SC_OK &&
                         mem.total_frames && mem.free_frames <= mem.total_frames && mem.page_bytes == 4096;
         }
-        top_width = panel->cols < KOS_TOP_COLS ? panel->cols : KOS_TOP_COLS;
-        top_height = panel->rows < KOS_TOP_ROWS ? panel->rows : KOS_TOP_ROWS;
+        kcurses_begin(&console_surface, panel->cols, panel->rows, TOP_BODY);
+        const unsigned top_width = console_surface.width, top_height = console_surface.height;
         if (!top_width || !top_height) return 1;
         const int narrow = top_width < 46 || top_height < 9;
         const unsigned per_row = top_width >= 72 ? 4u : top_width >= 54 ? 3u : 2u;
@@ -121,8 +107,7 @@ static int top_panel_run(unsigned tenths) {
         if (selected >= first + page) first = selected - page + 1;
         if (count < page || first > count - page) first = count < page ? 0 : count - page;
 
-        for (unsigned i = 0; i < KOS_TOP_COLS * KOS_TOP_ROWS; ++i) top_cells[i] = (TOP_BODY << 8) | ' ';
-        for (unsigned i = 0; i < top_width; ++i) top_cells[i] = (TOP_TITLE << 8) | ' ';
+        kcurses_fill(&console_surface, 0, TOP_TITLE);
         top_text(1, 0, "KOs top | Ring 3 | read-only", TOP_TITLE);
         if (narrow) {
             top_text(0, 2, "Enlarge terminal; q to quit", TOP_BODY);
@@ -144,12 +129,12 @@ static int top_panel_run(unsigned tenths) {
                 const unsigned y = 1 + i / per_row;
                 unsigned x = top_text(i % per_row * (top_width / per_row), y, "CPU", TOP_BODY);
                 x = top_number(x, y, i, TOP_BODY);
-                top_meter(x + 1, y, pct, 6);
+                top_meter(x + 1, y, pct, 6, TOP_GOOD);
             }
             unsigned x = top_text(0, 1 + cpu_rows, "Mem ", TOP_BODY);
             if (memory_ok) {
                 const uint32_t used = mem.total_frames - mem.free_frames;
-                x = top_meter(x, 1 + cpu_rows, top_percent(used, mem.total_frames), 10);
+                x = top_meter(x, 1 + cpu_rows, top_percent(used, mem.total_frames), 10, TOP_MEMORY);
                 x = top_number(x + 1, 1 + cpu_rows, used / 256, TOP_BODY);
                 x = top_text(x, 1 + cpu_rows, "/", TOP_BODY);
                 x = top_number(x, 1 + cpu_rows, mem.total_frames / 256, TOP_BODY);
@@ -162,14 +147,14 @@ static int top_panel_run(unsigned tenths) {
             x = top_text(x, 2 + cpu_rows, sorts[sort], TOP_BODY);
             x = top_text(x, 2 + cpu_rows, invert ? " ^" : " v", TOP_BODY);
             if (filter_size && !editing) top_text(top_text(x, 2 + cpu_rows, " | ", TOP_BODY), 2 + cpu_rows, filter, TOP_BODY);
-            for (x = 0; x < top_width; ++x) top_cells[header * KOS_TOP_COLS + x] = (TOP_TITLE << 8) | ' ';
+            kcurses_fill(&console_surface, header, TOP_TITLE);
             top_text(1, header, "PID          CPU% CORE STATE   TIME(s) COMMAND", TOP_TITLE);
             for (unsigned j = first; j < count && j - first < page; ++j) {
                 const unsigned i = order[j], y = header + 1 + j - first;
                 const kos_user_monitor_row_t* p = &now->rows[i];
                 const unsigned attr = j == selected ? TOP_HILITE : TOP_BODY;
                 if (j == selected)
-                    for (x = 0; x < top_width; ++x) top_cells[y * KOS_TOP_COLS + x] = (attr << 8) | ' ';
+                    kcurses_fill(&console_surface, y, attr);
                 top_number(1, y, p->pid, attr);
                 if (cpu[i] == 101) top_text(14, y, "--", attr); else top_number(14, y, cpu[i], attr);
                 top_number(19, y, p->cpu, attr);
@@ -179,21 +164,29 @@ static int top_panel_run(unsigned tenths) {
             }
             if (!count) top_text(1, header + 1, "No matching processes", TOP_BODY);
         }
+        kcurses_fill(&console_surface, top_height - 1, TOP_HILITE);
         if (editing) {
             top_text(top_text(0, top_height - 1, "Filter: ", TOP_HILITE), top_height - 1, filter, TOP_HILITE);
         } else if (readonly_notice) {
             top_text(0, top_height - 1, "Read-only: process controls are unavailable", TOP_HILITE);
         } else {
-            top_text(0, top_height - 1, "F1 Help  F4 Filter  F6 Sort  F10 Quit", TOP_HILITE);
+            const unsigned y = top_height - 1;
+            unsigned x = top_text(0, y, "F1", TOP_KEY);
+            x = top_text(x, y, " Help  ", TOP_HILITE);
+            x = top_text(x, y, "F4", TOP_KEY);
+            x = top_text(x, y, " Filter  ", TOP_HILITE);
+            x = top_text(x, y, "F6", TOP_KEY);
+            x = top_text(x, y, " Sort  ", TOP_HILITE);
+            x = top_text(x, y, "F10", TOP_KEY);
+            top_text(x, y, " Quit", TOP_HILITE);
         }
-        if (kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, KOS_SC_TOP_PANEL),
-                              (uint32_t)top_cells, sizeof(top_cells), KOS_TOP_PRESENT) != KOS_SC_OK) return 1;
+        if (kcurses_present(&console_surface) != KOS_SC_OK) return 1;
 
         int32_t key;
         if (!remaining) remaining = tenths;
         for (;;) {
             if (call(KOS_SC_SLEEP_TICKS, KOS_USER_MONITOR_HZ / 10u, 0, 0) != KOS_SC_OK) return 1;
-            key = kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, KOS_SC_CONSOLE_READ), KOS_SC_STDIN, 0, 0);
+            key = kcurses_key();
             --remaining;
             if (key >= 0 || !remaining) break;
             if (key != KOS_SC_E_AGAIN) return 1;

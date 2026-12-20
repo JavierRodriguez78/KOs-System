@@ -291,7 +291,7 @@ add_custom_command(OUTPUT "${KOS_USER_HELLO_ELF}"
             "${KOS_USER_CRT}" "${KOS_USER_HELLO_OBJECT}" "${KOS_USER_MEMTEST_OBJECT}" "${KOS_USER_FPUTEST_OBJECT}"
             "${KOS_USER_SMPBENCH_OBJECT}" "${KOS_USER_STRING_OBJECT}"
     DEPENDS "${KOS_ROOT_DIR}/user/crt0.S" "${KOS_ROOT_DIR}/user/hello.c"
-            "${KOS_ROOT_DIR}/../disk/home/examples/kcursers_demo.c"
+            "${KOS_INCLUDE_DIR}/kos/kcurses.h"
             "${KOS_ROOT_DIR}/user/top_panel.inc" "${KOS_INCLUDE_DIR}/lib/libc/keys.h"
             "${KOS_ROOT_DIR}/user/user_i386.ld" "${KOS_INCLUDE_DIR}/kos/user_syscall.h"
             "${KOS_INCLUDE_DIR}/kos/user_net.h" "${KOS_INCLUDE_DIR}/kos/user_system.h"
@@ -853,7 +853,7 @@ add_app(ss)
 # Convenience aggregate
 set(KOS_APPS
     hello echo ls mkdir memtest pwd cd free lshw clear init cat top ping
-    mac reboot date shutdown mv tree process_monitor_app hardware_info_app lscpu kcursers_demo ifconfig ss
+    mac reboot date shutdown mv tree process_monitor_app hardware_info_app lscpu ifconfig ss
     smpbench rm kcc ide gfxtest gfxdemo cube3d audiodemo playwav fputest playogg player)
 set(KOS_APP_TARGETS)
 set(KOS_APP_FILES)
@@ -1194,6 +1194,10 @@ add_custom_target(ring3-graphics-demos-test
 
 add_custom_target(ring3-browser-offline-test
     COMMAND python3 "${KOS_ROOT_DIR}/../tools/browser_offline_test.py" "${ISO_OUT}" "${KOS_SEED}"
+    DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+
+add_custom_target(ring3-kcurses-top-test
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_kcurses_top_test.py" "${ISO_OUT}" "${KOS_SEED}"
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 
 add_custom_target(ring3-top-panel-test

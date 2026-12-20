@@ -269,19 +269,22 @@ def run(iso, seed, graphical, temp, clock=False, tabs=False, trace_fd=None, trac
                             return
 
                         if demo:
-                            command("kcursers_demo")
-                            wait(lambda: text_visible("Pulsa Q o Intro."), "first tab waiting")
+                            def panel_visible(label):
+                                return glyph_text_origin(shot(), label, FG, 2)
+
+                            command("kcurses")
+                            wait(lambda: panel_visible("Pulsa Q o Intro."), "first tab waiting")
                             click(x + 126, y - 10)
                             wait(lambda: (pos := tab_origin()) and pos[0] == x + 116, "second tab selected")
                             command("kcursers_demo")
-                            wait(lambda: text_visible("Pulsa Q o Intro."), "second tab waiting")
+                            wait(lambda: panel_visible("Pulsa Q o Intro."), "second tab waiting")
                             key("q")
                             wait(lambda: text_visible("cursers: fin"), "second tab exits")
                             command("echo secondready")
                             wait(lambda: text_visible("secondready"), "second tab prompt returned")
                             click(x + 15, y - 10)
                             wait(lambda: (pos := tab_origin()) and pos[0] == x, "first tab selected again")
-                            assert text_visible("Pulsa Q o Intro.") and not text_visible("cursers: fin")
+                            assert panel_visible("Pulsa Q o Intro.") and not text_visible("cursers: fin")
                             key("q")
                             wait(lambda: text_visible("cursers: fin"), "first tab gets its own Q")
                             command("echo firstready")

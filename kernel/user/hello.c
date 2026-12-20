@@ -21,18 +21,30 @@ static int32_t call(uint32_t op, uint32_t a, uint32_t b, uint32_t c) {
     return KOS_SC_E_AGAIN;
 }
 
-/* Share the session-local demo with the source compiled by kcc-user. */
-#define KOS_BUNDLED_CONSOLE_DEMO
-static int demo_read_key(void) {
+/* Each Ring 3 process has its own surface. The trusted foreground shell
+   restores the previous terminal when the process exits or is cancelled. */
+#include <kos/kcurses.h>
+#include <lib/libc/keys.h>
+static kos_kcurses_t console_surface;
+
+static int kcurses_demo(void) {
+    kos_top_panel_info_t panel;
+    if (kcurses_query(&panel) != KOS_SC_OK)
+        return print("kcurses: requires a foreground Ring 3 terminal.\n") ? 1 : 2;
+    kcurses_begin(&console_surface, panel.cols, panel.rows, 0x07);
+    kcurses_fill(&console_surface, 0, 0x2f);
+    kcurses_text(&console_surface, 1, 0, "KOs kcurses | Ring 3", 0x2f);
+    kcurses_text(&console_surface, 1, 2, "Pulsa Q o Intro.", 0x07);
+    kcurses_text(&console_surface, 1, 3, "Solo controla esta consola.", 0x07);
+    if (kcurses_present(&console_surface) != KOS_SC_OK) return 1;
     for (;;) {
-        int32_t key = kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, KOS_SC_CONSOLE_READ),
-                                        KOS_SC_STDIN, 0, 0);
-        if (key != KOS_SC_E_AGAIN) return key;
-        (void)kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, KOS_SC_YIELD), 0, 0, 0);
+        const int32_t k = kcurses_key();
+        if (k == 'q' || k == 'Q' || k == '\n' || k == (uint8_t)KOS_KEY_F10)
+            return print("kcursers: fin\n") ? 0 : 1;
+        if (k < 0 && k != KOS_SC_E_AGAIN) return 1;
+        if (call(KOS_SC_SLEEP_TICKS, 1, 0, 0) != KOS_SC_OK) return 1;
     }
 }
-#include "../../disk/home/examples/kcursers_demo.c"
-#undef KOS_BUNDLED_CONSOLE_DEMO
 
 static int eq(const char* a, const char* b) {
     while (*a && *a == *b) { ++a; ++b; }
@@ -609,7 +621,7 @@ static int top_command(int argc, char** argv) {
         emit(help); return 1;
     }
     kos_top_panel_info_t panel;
-    if (!batch && top_panel_query(&panel) == KOS_SC_OK) return top_panel_run(tenths);
+    if (!batch && kcurses_query(&panel) == KOS_SC_OK) return top_panel_run(tenths);
     kos_user_monitor_info_t buffers[2];
     buffers[0].count = buffers[0].tick = 0;
     kos_user_monitor_info_t* previous = &buffers[0];
@@ -1159,7 +1171,12 @@ int main(int argc, char** argv) {
     if (argc > 0 && eq(argv[0], "ss")) return ss_command(argc, argv);
     if (argc > 0 && (eq(argv[0], "reboot") || eq(argv[0], "shutdown")))
         return power_command(argc, argv);
-    if (argc > 0 && eq(argv[0], "kcursers_demo")) return kcursers_demo();
+    if (argc > 0 && (eq(argv[0], "kcurses") || eq(argv[0], "kcurses_demo") ||
+                     eq(argv[0], "kcursers_demo"))) {
+        if (argc == 2 && (eq(argv[1], "-h") || eq(argv[1], "--help")))
+            return print("Usage: kcurses (Ring 3 console demo)\n") ? 0 : 1;
+        return argc == 1 ? kcurses_demo() : 1;
+    }
     if (argc > 0 && eq(argv[0], "mac")) return mac_command(argc, argv);
     if (argc > 0 && eq(argv[0], "date")) return date_command(argc, argv);
     if (argc > 0 && eq(argv[0], "smpbench-worker")) return kos_user_smpbench_worker(argc, argv);
