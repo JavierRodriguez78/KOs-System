@@ -13,8 +13,11 @@ from tcp_server_ipv4_test import read_exact
 
 
 class Probe:
-    def __init__(self, cpus, ss):
+    def __init__(self, cpus, ss, loopback):
         self.ss = ss
+        self.loopback = loopback
+        if loopback:
+            return
         self.address = "10.0.2.77" if cpus == 1 else "10.0.2.15"
         self.static = cpus == 1
         with socket.socket() as reservation:
@@ -23,6 +26,8 @@ class Probe:
 
     def prepare(self, disk, temp):
         self.temp = temp
+        if self.loopback:
+            return
         config = temp / "network.cfg"
         mode = (f"mode=static\nip={self.address}\nmask=255.255.255.0\n"
                 "gateway=10.0.2.2\ndns=10.0.2.2\n") if self.static else "mode=dhcp\n"
@@ -31,6 +36,8 @@ class Probe:
                         "::/etc/network.cfg"], check=True)
 
     def qemu_args(self, _temp):
+        if self.loopback:
+            return []  # The shared runner supplies -nic none.
         forward = f"hostfwd=tcp:127.0.0.1:{self.port}-{self.address}:19010"
         return ["-netdev", f"user,id=passive,restrict=on,{forward}",
                 "-device", "e1000,netdev=passive,mac=52:54:00:12:34:56"]
@@ -70,6 +77,16 @@ class Probe:
                     raise RuntimeError(visible)
                 return serial.read_text(errors="replace").count("NET234 RING3 ACCEPT READY") == attempt
 
+            if self.loopback:
+                def loopback_done():
+                    output = serial.read_text(errors="replace")
+                    if "NET234 LOOPBACK FAIL" in output:
+                        raise RuntimeError(output[-4000:])
+                    user_done = completed("TCP Ring 3 passive PASS")
+                    return (output.count("NET234 LOOPBACK EXCHANGE AND RELEASE PASS") == attempt
+                            and user_done)
+                wait(loopback_done, f"guest-only echo and release {attempt}", 12)
+                continue
             wait(ready, f"Ring 3 accept {attempt}", 10)
             with socket.create_connection(("127.0.0.1", self.port), timeout=5) as peer:
                 peer.sendall(b"Q")
@@ -94,14 +111,19 @@ class Probe:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) not in (3, 4) or (len(sys.argv) == 4 and sys.argv[3] != "--ss"):
-        raise SystemExit("usage: ring3_tcp_passive_test.py <iso> <seed> [--ss]")
+    if len(sys.argv) not in (3, 4) or (len(sys.argv) == 4 and sys.argv[3] not in ("--ss", "--loopback")):
+        raise SystemExit("usage: ring3_tcp_passive_test.py <iso> <seed> [--ss | --loopback]")
     iso, seed = [Path(p).resolve(strict=True) for p in sys.argv[1:3]]
-    ss = len(sys.argv) == 4
+    mode = sys.argv[3] if len(sys.argv) == 4 else ""
+    ss = mode == "--ss"
+    loopback = mode == "--loopback"
     for cpus in (1, 4):
         os.environ["KOS_QEMU_CPUS"] = str(cpus)
         with tempfile.TemporaryDirectory(prefix="kos-ring3-passive-") as work:
-            run(iso, seed, False, Path(work), scenario=Probe(cpus, ss))
+            run(iso, seed, False, Path(work), scenario=Probe(cpus, ss, loopback))
+        if loopback:
+            print(f"TCP Ring 3 guest-only loopback: PASS ({cpus} vCPU, no NIC, two echoes and rebind)", flush=True)
+            continue
         print(f"TCP Ring 3 passive: PASS ({cpus} vCPU, capability denial, two owners, "
               "accept copyout retry, data, exit and rebind)", flush=True)
         if ss:

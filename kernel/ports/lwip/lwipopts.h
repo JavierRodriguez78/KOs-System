@@ -18,9 +18,16 @@
 #define LWIP_IGMP 0
 #define LWIP_ARP 0
 #define LWIP_ETHERNET 0
+#ifdef KOS_RING3_LOOPBACK_TEST
+#define LWIP_NETIF_LOOPBACK 1
+#define LWIP_HAVE_LOOPIF 1
+#define LWIP_SINGLE_NETIF 0
+#define LWIP_LOOPBACK_MAX_PBUFS 8
+#else
 #define LWIP_NETIF_LOOPBACK 0
 #define LWIP_HAVE_LOOPIF 0
 #define LWIP_SINGLE_NETIF 1
+#endif
 // Opt-in measurement only: leave allocation sizes and TCP timers unchanged.
 #ifdef KOS_TCP_MEMORY_TEST
 #define LWIP_STATS 1

@@ -123,7 +123,12 @@ struct Client {
     }
 
     bool connect(const ip_addr_t& peer, uint16_t port) {
-        if (pcb || !link.ip || !port) return false;
+#ifdef KOS_RING3_LOOPBACK_TEST
+        const bool local = ip4_addr_isloopback(ip_2_ip4(&peer));
+#else
+        constexpr bool local = false;
+#endif
+        if (pcb || (!link.ip && !local) || !port) return false;
         used = 0;
         pcb = tcp_new_ip_type(IPADDR_TYPE_V4);
         if (!pcb) return false;
@@ -238,7 +243,15 @@ void finish_mail(const Mailbox::Job& job, const Mailbox::Reply& reply) {
 }
 
 #ifdef KOS_TCP_PASSIVE_TEST
+#ifdef KOS_RING3_LOOPBACK_TEST
+constexpr uint32_t passive_peer = 0x7f000001u;
+uint32_t passive_bind_ip() { return passive_peer; }
+#else
 constexpr uint32_t passive_peer = 0x0a000202u; // QEMU SLIRP local gateway only.
+#ifdef KOS_RING3_PASSIVE_TEST
+uint32_t passive_bind_ip() { return ReadLink().ip; }
+#endif
+#endif
 constexpr uint16_t passive_port = 19010;
 tcp_pcb* passive_listener{};
 Mailbox::Job passive_accept{};
@@ -344,7 +357,12 @@ err_t accept_passive(void*, tcp_pcb* pcb, err_t err) {
 }
 
 int32_t open_passive(const Mailbox::Command& c) {
-    if (!link.ip || c.ipv4 != link.ip || c.port != passive_port) return KOS_SC_E_ACCESS;
+#ifdef KOS_RING3_LOOPBACK_TEST
+    const auto bind_ip = passive_peer;
+#else
+    const auto bind_ip = link.ip;
+#endif
+    if (!bind_ip || c.ipv4 != bind_ip || c.port != passive_port) return KOS_SC_E_ACCESS;
     if (passive_listener) return KOS_SC_E_EXISTS;
     auto* pcb = tcp_new_ip_type(IPADDR_TYPE_V4);
     if (!pcb) return KOS_SC_E_MEMORY;
@@ -521,6 +539,64 @@ void service_passive_fixture() {
     }
 }
 #endif
+#endif
+
+#ifdef KOS_RING3_LOOPBACK_TEST
+// Reference peer uses the same worker but no mailbox handles. It begins
+// only after the actual Ring 3 server submits accept; no NIC is involved.
+void service_loopback_peer() {
+    enum class Phase { Idle, Connecting, Reading, Sending, WaitClose, Failed };
+    static Client peer;
+    static Phase phase = Phase::Idle;
+    static uint32_t started;
+    const auto fail = [&]() {
+        peer.cancel();
+        phase = Phase::Failed;
+        Logger::Log("NET234 LOOPBACK FAIL");
+    };
+    if (phase == Phase::Failed) return;
+    if (phase != Phase::Idle && tcp_now_ms - started >= 8000) {
+        fail();
+        return;
+    }
+    const uint8_t question = 'Q', finish = 'S';
+    uint8_t answer{};
+    switch (phase) {
+    case Phase::Idle: {
+        if (!passive_accept.handle || !passive_listener) return;
+        ip_addr_t address;
+        IP_ADDR4(&address, 127, 0, 0, 1);
+        if (!peer.connect(address, passive_port)) { fail(); return; }
+        started = tcp_now_ms;
+        phase = Phase::Connecting;
+        break;
+    }
+    case Phase::Connecting:
+        if (peer.state == Client::State::Connecting) return;
+        if (peer.state != Client::State::Connected) { fail(); return; }
+        if (peer.write(&question, 1)) phase = Phase::Reading;
+        break;
+    case Phase::Reading:
+        if (peer.state != Client::State::Connected) { fail(); return; }
+        if (!peer.read(&answer, 1)) return;
+        if (answer != 'R' || peer.used) { fail(); return; }
+        phase = Phase::Sending;
+        break;
+    case Phase::Sending:
+        if (peer.state != Client::State::Connected) { fail(); return; }
+        if (peer.write(&finish, 1)) phase = Phase::WaitClose;
+        break;
+    case Phase::WaitClose:
+        if (peer.used) { fail(); return; }
+        if (peer.state == Client::State::Error && !passive_listener) {
+            peer.cancel();
+            phase = Phase::Idle;
+            Logger::Log("NET234 LOOPBACK EXCHANGE AND RELEASE PASS");
+        }
+        break;
+    case Phase::Failed: break;
+    }
+}
 #endif
 
 void service_mailboxes() {
@@ -1344,6 +1420,9 @@ void worker() {
         sample_clock();
         update_link();
         service_input();
+#ifdef KOS_RING3_LOOPBACK_TEST
+        netif_poll_all();
+#endif
         sys_check_timeouts();
 #ifdef KOS_TCP_SERVER_TEST
         service_server();
@@ -1353,6 +1432,9 @@ void worker() {
 #endif
 #ifdef KOS_TCP_MAILBOX_TEST
         service_mailboxes();
+#ifdef KOS_RING3_LOOPBACK_TEST
+        service_loopback_peer();
+#endif
 #if defined(KOS_TCP_SS_TEST) && defined(KOS_RING3_TCP_TEST)
         publish_mailbox_inventory();
 #endif
@@ -1388,7 +1470,7 @@ uint32_t OpenMailboxPeer(uint32_t owner, unsigned peer, uint16_t timeout_ms, uin
 uint32_t OpenMailboxListener(uint32_t owner, uint32_t uid) {
     Mailbox::Command cmd{};
     cmd.op = MailOp::Listen;
-    cmd.ipv4 = ReadLink().ip;
+    cmd.ipv4 = passive_bind_ip();
     cmd.port = passive_port;
     MailboxGuard guard;
     return mailbox.open(owner, cmd, uid);
