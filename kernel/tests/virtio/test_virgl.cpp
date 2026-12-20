@@ -46,6 +46,7 @@ static Capset virgl(uint32_t id, const char* renderer = nullptr) {
     if (id == capset::VIRGL2) {
         put32(c.data, kVirglCapsV2Texture2d, 16384);
         put32(c.data, kVirglCapsV2Bits2, CAP_V2_MEMINFO);
+        put32(c.data, kVirglCapsV2Bits, CAP_COMPUTE_SHADER);
         if (renderer) std::memcpy(&c.data[kVirglCapsV2Renderer], renderer, std::strlen(renderer));
     }
     return c;
@@ -162,7 +163,7 @@ static void test_ready() {
         EXPECT(r.caps.capset_id == capset::VIRGL2 && r.caps.capset_version == 2 && r.caps.size == 1384);
         EXPECT(r.caps.max_version == 2 && r.caps.glsl_level == 450 && r.caps.max_render_targets == 8);
         EXPECT(r.caps.max_samples == 4 && r.caps.max_texture_2d_size == 16384);
-        EXPECT(r.caps.bits_v2 == CAP_V2_MEMINFO);
+        EXPECT(r.caps.bits_v2 == CAP_V2_MEMINFO && r.caps.bits == CAP_COMPUTE_SHADER && !r.caps.float_textures);
         EXPECT(std::strcmp(r.caps.renderer, "LLVMPIPE (LLVM 20.1.2, 256 bits)") == 0);
         EXPECT(r.host == HostRenderer::Software);
         // The sequence, the context id it was given, and nothing left behind
@@ -198,6 +199,15 @@ static void test_ready() {
     {
         // A renderer string with no NUL and control bytes: cut to 63, made printable
         FakeGpu g;
+        // Float textures (RGBA32F is format 31) need both bits
+        for (uint32_t have = 0; have < 4; ++have) {
+            Capset f = virgl(capset::VIRGL2);
+            if (have & 1) put32(f.data, kVirglCapsSampler, 1u << 31);
+            if (have & 2) put32(f.data, kVirglCapsRender, 1u << 31);
+            FakeGpu fg;
+            fg.capsets = { f };
+            EXPECT(probe(fg).caps.float_textures == (have == 3));
+        }
         Capset c = virgl(capset::VIRGL2);
         for (uint32_t i = 0; i < 64; ++i) c.data[kVirglCapsV2Renderer + i] = (uint8_t)(i == 3 ? 0x07 : 'A' + i % 26);
         g.capsets = { c };

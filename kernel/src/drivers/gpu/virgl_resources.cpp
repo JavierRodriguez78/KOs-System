@@ -33,6 +33,7 @@ const char* ResourceKindName(ResourceKind k) {
         case ResourceKind::Color: return "color";
         case ResourceKind::Depth: return "depth";
         case ResourceKind::Scanout: return "scanout";
+        case ResourceKind::Float: return "float";
     }
     return "?";
 }
@@ -219,6 +220,10 @@ Gpu3dResult Gpu3d::CreateResource(uint32_t ctx, ResourceKind kind, uint32_t widt
             bind = virgl_hw::BIND_RENDER_TARGET;
             flags = virgl_hw::RESOURCE_Y_0_TOP;
             break;
+        case ResourceKind::Float:
+            format = virgl_hw::FORMAT_R32G32B32A32_FLOAT;
+            bind = virgl_hw::BIND_RENDER_TARGET | virgl_hw::BIND_SAMPLER_VIEW;
+            break;
         default: return Gpu3dResult::BadArgs;
     }
     const bool backed = kind != ResourceKind::Scanout;
@@ -230,7 +235,7 @@ Gpu3dResult Gpu3d::CreateResource(uint32_t ctx, ResourceKind kind, uint32_t widt
         size = width;
     } else {
         if (width > max_texture_ || height > max_texture_) return Gpu3dResult::BadArgs;
-        stride = width * 4;
+        stride = width * (kind == ResourceKind::Float ? 16 : 4);
         size = (uint64_t)stride * height;
     }
     if (size > kMaxResourceBytes) return Gpu3dResult::BadArgs;
@@ -457,7 +462,7 @@ Gpu3dResult Gpu3d::Transfer(uint32_t ctx, uint32_t res, const Region* region, bo
     t.box.w = g.w;
     t.box.h = g.h;
     t.box.d = 1;
-    t.offset = buffer ? g.x : (uint64_t)g.y * rs->stride + (uint64_t)g.x * 4;
+    t.offset = buffer ? g.x : (uint64_t)g.y * rs->stride + (uint64_t)g.x * (rs->stride / rs->width);
     t.resource_id = res;
     t.stride = rs->stride;
     uint32_t answer;

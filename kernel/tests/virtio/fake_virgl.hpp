@@ -137,7 +137,7 @@ struct FakeGpu final : CommandPort {
     // The renderer: what a SUBMIT_3D with commands does (none: nothing)
     std::function<void(uint32_t ctx, const uint32_t* dwords, uint32_t count)> on_submit;
 
-    static uint32_t Bpp(const Res& r) { return r.target == virgl_hw::TARGET_BUFFER ? 1 : 4; }
+    static uint32_t Bpp(const Res& r) { return r.target == virgl_hw::TARGET_BUFFER ? 1 : r.format == virgl_hw::FORMAT_R32G32B32A32_FLOAT ? 16 : 4; }
 
     // Walk the backing: call f(host pointer, resource offset of that byte run)
     bool Copy(Res& r, u64 offset, uint8_t* host, uint32_t len, bool to_host) {
@@ -214,6 +214,7 @@ struct FakeGpu final : CommandPort {
                 if (buffer ? (c->format != virgl_hw::FORMAT_R8_UNORM || c->height != 1)
                            : (c->target != virgl_hw::TARGET_TEXTURE_2D ||
                               (c->format != virgl_hw::FORMAT_B8G8R8A8_UNORM &&
+                               c->format != virgl_hw::FORMAT_R32G32B32A32_FLOAT &&
                                c->format != virgl_hw::FORMAT_S8_UINT_Z24_UNORM))) break;
                 if (c->depth != 1 || c->array_size != 1 || c->last_level || c->nr_samples || !c->bind) break;
                 Res n;
@@ -305,7 +306,7 @@ struct FakeGpu final : CommandPort {
                 }
                 const uint32_t bpp = Bpp(rs);
                 const bool buffer = rs.target == virgl_hw::TARGET_BUFFER;
-                if (buffer ? (t->stride != 0 || t->offset != b.x) : (t->stride != rs.width * 4)) {
+                if (buffer ? (t->stride != 0 || t->offset != b.x) : (t->stride != rs.width * bpp)) {
                     ++protocol_errors;
                     break;
                 }

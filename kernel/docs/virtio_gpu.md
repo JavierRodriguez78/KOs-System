@@ -365,7 +365,7 @@ holds one instance and serialises every call with a spinlock. Its
 `OpenContext`, `CloseContext`, `CreateResource`, `DestroyResource`,
 `ResourceData`, `Upload`, `Download` and `Fence` forward to it.
 
-**Resources.** Four kinds:
+**Resources.** Five kinds, and a [scanout](#the-desktop-on-the-device):
 
 | Kind | Target | Format | Bind |
 |---|---|---|---|
@@ -373,6 +373,7 @@ holds one instance and serialises every call with a spinlock. Its
 | index | buffer, `width` bytes, height 1 | `R8_UNORM` (64) | `INDEX_BUFFER` |
 | color | 2D texture | `B8G8R8A8_UNORM` (1) | `RENDER_TARGET \| SAMPLER_VIEW` |
 | depth | 2D texture | `S8_UINT_Z24_UNORM` (20) | `DEPTH_STENCIL` |
+| float | 2D texture, 16 bytes a pixel | `R32G32B32A32_FLOAT` (31) | `RENDER_TARGET \| SAMPLER_VIEW`, for [computing](gpu_compute.md) |
 
 Creating one takes three commands; a refusal undoes what came before it:
 
@@ -399,8 +400,8 @@ first, then sends `CTX_DESTROY`.
 | a texture side | the caps' `max_texture_2d_size` (16384 in QEMU 8.2), else 2048 |
 | backing ranges | 254: one `ATTACH_BACKING` must fit the 4 KiB command page. A heap so fragmented that a resource needs more gets `Fragmented` |
 
-**Transfers.** `Data()` is the guest copy: 4 bytes a pixel for textures,
-rows `width × 4` bytes apart. A `Region` selects part of it: bytes
+**Transfers.** `Data()` is the guest copy: 4 bytes a pixel for textures
+(16 for float ones), rows `width` pixels apart. A `Region` selects part of it: bytes
 `x..x+w` for buffers, a rectangle for textures. With none, the whole
 resource. Regions are checked without overflow.
 
@@ -421,8 +422,8 @@ resource. Regions are checked without overflow.
   resource later draws nothing.
 
 The box gives `x, y, w, h` (`z` 0, `d` 1). `offset` is where the box
-starts in the guest copy: `x` for buffers, `y × stride + x × 4` for
-textures. The stride is 0 for buffers.
+starts in the guest copy: `x` for buffers, `y × stride + x ×` the
+bytes of a pixel for textures. The stride is 0 for buffers.
 
 **Fences.** `Fence(ctx)` sends an empty `SUBMIT_3D` with `FLAG_FENCE`.
 QEMU holds the answer until virglrenderer has finished all the work before

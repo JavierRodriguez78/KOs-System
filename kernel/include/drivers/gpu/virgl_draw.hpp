@@ -42,12 +42,15 @@ public:
     // store the new depth; else no depth test
     void CreateDsa(uint32_t handle, bool depth = false);
     // TGSI text. stage: virgl_cmd::SHADER_*
-    void CreateShader(uint32_t handle, uint32_t stage, const char* tgsi);
+    // tokens: room for the parsed shader, more for a long one
+    void CreateShader(uint32_t handle, uint32_t stage, const char* tgsi, uint32_t tokens = 0);
     // Attributes in vertex buffer 0; offsets in bytes
     struct VertexElement { uint32_t offset, format; };
     void CreateVertexElements(uint32_t handle, const VertexElement* e, uint32_t count);
     // A BGRA8 texture a shader reads: its color, and its alpha or 1
     void CreateSamplerView(uint32_t handle, uint32_t resource, bool alpha = false);
+    // The same for a ResourceKind::Float, all four channels
+    void CreateFloatView(uint32_t handle, uint32_t resource);
     // Nearest texel, repeating, no mipmaps
     void CreateSampler(uint32_t handle);
     // A texture seen as a render target or depth buffer (level 0)
@@ -57,8 +60,11 @@ public:
 
     void Bind(uint32_t object_type, uint32_t handle);
     // The fragment shader's texture and sampler 0
-    void SetSamplerView(uint32_t handle);
-    void BindSampler(uint32_t handle);
+    void SetSamplerView(uint32_t handle) { SetSamplerViews(&handle, 1); }
+    void BindSampler(uint32_t handle) { BindSamplers(handle, 1); }
+    // Textures 0 on, and one sampler for the first `count`
+    void SetSamplerViews(const uint32_t* handles, uint32_t count);
+    void BindSamplers(uint32_t handle, uint32_t count);
     // The stage's CONST[0] on: dwords of F32 bits, 4 per constant
     void SetConstants(uint32_t stage, const uint32_t* dwords, uint32_t count);
     void BindShader(uint32_t handle, uint32_t stage);
@@ -77,6 +83,7 @@ public:
     void DrawTriangles(uint32_t first_vertex, uint32_t vertex_count);
 
 private:
+    void SamplerView(uint32_t handle, uint32_t resource, uint32_t format, uint32_t swizzle);
     bool Begin(uint32_t command, uint32_t object, uint32_t dwords);
     void Dw(uint32_t v) { buf_[n_++] = v; }
 

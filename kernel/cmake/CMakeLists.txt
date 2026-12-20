@@ -679,6 +679,10 @@ add_custom_target(virtio_tests
             ${KOS_ROOT_DIR}/src/drivers/gpu/virgl_resources.cpp ${KOS_ROOT_DIR}/src/drivers/gpu/virgl_draw.cpp
             -o ${CMAKE_BINARY_DIR}/virtio_test_virgl_draw
     COMMAND ${CMAKE_BINARY_DIR}/virtio_test_virgl_draw
+    COMMAND c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/virtio/test_virgl_compute.cpp
+            ${KOS_ROOT_DIR}/src/drivers/gpu/virgl_resources.cpp ${KOS_ROOT_DIR}/src/drivers/gpu/virgl_draw.cpp
+            ${KOS_ROOT_DIR}/src/drivers/gpu/virgl_compute.cpp -o ${CMAKE_BINARY_DIR}/virtio_test_virgl_compute
+    COMMAND ${CMAKE_BINARY_DIR}/virtio_test_virgl_compute
     COMMAND c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/virtio/test_virgl_memory.cpp
             ${KOS_ROOT_DIR}/src/drivers/gpu/virgl_resources.cpp ${KOS_ROOT_DIR}/src/drivers/gpu/virgl_memory.cpp
             -o ${CMAKE_BINARY_DIR}/virtio_test_virgl_memory
@@ -1343,6 +1347,11 @@ endif()
 # check of who drew (kernel/docs/virtio_gpu.md#host-gpu-or-host-cpu)
 add_custom_target(gpu-profile
     COMMAND python3 "${KOS_ROOT_DIR}/../tools/gpu_profile.py" "${ISO_OUT}" "${KOS_SEED}"
+    DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+
+# Matrix products on the virtual GPU and the CPU (kernel/docs/gpu_compute.md)
+add_custom_target(gpu-compute-profile
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/gpu_compute_profile.py" "${ISO_OUT}" "${KOS_SEED}"
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 
 # The background CPU quota in QEMU: rules, limit, lapse (kernel/docs/cpu_quota.md)
