@@ -285,17 +285,37 @@ constexpr uint32_t kLimitUs = 2000000;      // an inference's deadline
 
 // Interrupts are off in these two: the longest they took
 uint32_t g_step_us = 0;
+constexpr uint32_t kLockUs = 5000;          // it waits this long for the 3D lock, then rests
+// All the time an inference was not looked at (asleep, and then waiting for a
+// CPU), and all it waited for the 3D lock
+uint32_t g_away_us = 0, g_lock_us = 0, g_in_us = 0, g_rests = 0, g_rest_max_us = 0;
 struct Clock { uint32_t limit; };
 template <class F> Gpu3dResult Timed(const F& f) {
     const uint32_t at = NowUs();
     const Gpu3dResult r = f(at);
     const uint32_t us = NowUs() - at;
     if (us > g_step_us) g_step_us = us;
+    g_in_us = us;
     return r;
 }
 Gpu3dResult BeginStep(Gpu3d& g, void* a) { return Timed([&](uint32_t now) { return g_product.Begin(g, now, ((Clock*)a)->limit); }); }
 Gpu3dResult NextStep(Gpu3d& g, void*) { return Timed([&](uint32_t now) { return g_product.Step(g, now); }); }
-void Rest() { kos::process::SchedulerAPI::SleepThread(1); }
+void Rest() {
+    const uint32_t at = NowUs();
+    kos::process::SchedulerAPI::SleepThread(1);
+    const uint32_t us = NowUs() - at;
+    g_away_us += us;
+    ++g_rests;
+    if (us > g_rest_max_us) g_rest_max_us = us;
+}
+Gpu3dResult DoTimed(Gpu3dResult (*fn)(Gpu3d&, void*), void* arg = nullptr) {
+    const uint32_t at = NowUs();
+    Gpu3dResult r = Gpu3dResult::Busy;
+    g_in_us = 0;
+    VirtioGpuDriver::TryWith3d(fn, arg, kLockUs, &r);
+    g_lock_us += NowUs() - at - g_in_us;
+    return r;
+}
 
 // Sends one when the device has returned what it had, and lets others run
 // until it ends
@@ -303,9 +323,13 @@ Gpu3dResult Inference(uint32_t limit) {
     Clock c = { limit };
     Gpu3dResult r;
     const uint32_t at = NowUs();
-    while ((r = Do(BeginStep, &c)) == Gpu3dResult::Busy && NowUs() - at < kLimitUs) Rest();
+    while ((r = DoTimed(BeginStep, &c)) == Gpu3dResult::Busy && NowUs() - at < kLimitUs) Rest();
     if (r != Gpu3dResult::Ok) return r;
-    while ((r = Do(NextStep)) == Gpu3dResult::Pending) Rest();
+    // Busy: the lock was not free. Then nobody looked at the deadline
+    while ((r = DoTimed(NextStep)) == Gpu3dResult::Pending || r == Gpu3dResult::Busy) {
+        if (r == Gpu3dResult::Busy && NowUs() - at > 2 * kLimitUs) { g_product.Cancel(); return Gpu3dResult::Late; }
+        Rest();
+    }
     return r;
 }
 
@@ -408,7 +432,8 @@ void LatencyThread() {
     if (r == Gpu3dResult::Ok && drawing < 3) r = Gpu3dResult::Late;
     for (uint32_t b = 0; b < kBlocks && r == Gpu3dResult::Ok; ++b) {
         const bool on = kOrders[g_order][b] == '1';
-        uint32_t times[64], done = 0, wrong = 0;
+        uint32_t times[64], done = 0, wrong = 0, away = 0, locked = 0, rests = 0;
+        g_rest_max_us = 0;
         g_step_us = 0;
         VirtioGpuDriver::LongestLockUs(true);
         kos::sys::snprintf(line, sizeof line, "gpucompute: block=%u on=%u begins", b, (uint32_t)on);
@@ -418,13 +443,18 @@ void LatencyThread() {
             if (!on) { kos::process::SchedulerAPI::SleepThread(50); continue; }
             const uint32_t at = NowUs();
             MakeInput(z.side, 0, g_product.Input());
+            g_away_us = g_lock_us = g_rests = 0;
             r = Inference(kLimitUs);
+            away += g_away_us;
+            locked += g_lock_us;
+            rests += g_rests;
             wrong += r != Gpu3dResult::Ok || ErrorE9(g_product.Output(), want, z.side) > kToleranceE9;
             if (done < 64) times[done++] = NowUs() - at;
             while (NowUs() - at < kEveryUs) Rest();
         }
-        kos::sys::snprintf(line, sizeof line, "gpucompute: block=%u on=%u ends inferences=%u wrong=%u median_us=%u step_max_us=%u lock_max_us=%u",
-                           b, (uint32_t)on, done, wrong, done ? Median(times, done) : 0, g_step_us, VirtioGpuDriver::LongestLockUs(false));
+        kos::sys::snprintf(line, sizeof line, "gpucompute: block=%u on=%u ends inferences=%u wrong=%u median_us=%u away_us=%u rests=%u rest_max_us=%u lock_wait_us=%u step_max_us=%u lock_max_us=%u",
+                           b, (uint32_t)on, done, wrong, done ? Median(times, done) : 0, done ? away / done : 0, done ? rests / done : 0, g_rest_max_us, done ? locked / done : 0,
+                           g_step_us, VirtioGpuDriver::LongestLockUs(false));
         say();
     }
     Do(CloseStep);
@@ -464,7 +494,10 @@ bool RunGpuCompute(const char* mode, void (*sink)(void* ctx, const char* line), 
     if (work && latency) {
         kos::memory::Heap::Free(work);
         g_order = second;
-        auto* t = kos::process::g_scheduler->CreateTask((void*)&LatencyThread, 16384, kos::process::PRIORITY_NORMAL, "gpucompute");
+        // It hardly runs, but must run soon after it wakes: CPU 0 is the
+        // desktop's, and a program that draws can keep the other for 100 ms
+        auto* t = kos::process::g_scheduler->CreateTask((void*)&LatencyThread, 16384, kos::process::PRIORITY_HIGH, "gpucompute",
+                                                        nullptr, -1);
         if (t) { sink(ctx, "gpucompute: latency: start a program that draws"); return true; }
         work = nullptr;
         kos::sys::snprintf(line, sizeof line, "gpucompute: no thread");

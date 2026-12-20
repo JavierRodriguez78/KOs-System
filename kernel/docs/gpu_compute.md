@@ -143,6 +143,12 @@ calls the thread sleeps and the 3D lock is free.
 - **Lost device**: a posted command not answered in 5 seconds means the
   device is lost. It is reset, as after any command without an answer.
 
+The thread that calls `Step` must run soon after it wakes, seven or so times
+for each inference. Give it high priority and any CPU (it hardly runs), and
+`TryWith3d`, which waits for the 3D lock with interrupts on. A normal thread on
+CPU 0 took over a second for each inference while `cube3d`'s frames were
+copied back, against 0.12 s: the desktop was redrawing there all the time.
+
 Other 3D calls, such as the desktop's, still wait for their own commands with
 interrupts off. `GPU` in the widget does not count posted work.
 

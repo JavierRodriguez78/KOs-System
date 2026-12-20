@@ -108,6 +108,16 @@ namespace smp {
         }
         return flags;
     }
+    // One try. False: it is taken, and interrupts are as they were
+    inline bool TrySpinLockIrqSave(SpinLock& l, uint32_t& flags) {
+        if (l.value) return false;
+        asm volatile("pushfl; popl %0; cli" : "=r"(flags) :: "memory");
+        uint32_t old = 1;
+        asm volatile("xchgl %0, %1" : "+r"(old), "+m"(l.value) :: "memory");
+        if (old == 0) return true;
+        asm volatile("pushl %0; popfl" :: "r"(flags) : "memory", "cc");
+        return false;
+    }
     inline void SpinUnlockIrqRestore(SpinLock& l, uint32_t flags) {
         asm volatile("" ::: "memory");
         l.value = 0;

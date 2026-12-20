@@ -135,6 +135,9 @@ public:
     // meanwhile: a step or two at a time, never a whole frame. fn must not
     // call this class.
     static Gpu3dResult With3d(Gpu3dResult (*fn)(Gpu3d& gpu, void* arg), void* arg);
+    // The same for who is in no hurry: waits for the lock with interrupts on,
+    // at most wait_us. False: it was never free, and fn did not run
+    static bool TryWith3d(Gpu3dResult (*fn)(Gpu3d& gpu, void* arg), void* arg, uint32_t wait_us, Gpu3dResult* out);
 
     // Is the framebuffer at this physical address the device's own (a
     // virtio-vga)? Then what its scanout shows is what the user sees

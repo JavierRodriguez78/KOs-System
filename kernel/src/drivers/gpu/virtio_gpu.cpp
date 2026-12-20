@@ -62,6 +62,7 @@ uint32_t g_longest_us = 0;      // that it was held
 class Lock3d {
 public:
     Lock3d() : flags_(kos::arch::x86::smp::SpinLockIrqSave(g_3d_lock)), since_((uint32_t)kos::net::stack::NowUs()) {}
+    explicit Lock3d(uint32_t flags) : flags_(flags), since_((uint32_t)kos::net::stack::NowUs()) {}      // already taken
     ~Lock3d() {
         const uint32_t us = (uint32_t)kos::net::stack::NowUs() - since_;
         if (us > g_longest_us) g_longest_us = us;
@@ -408,6 +409,21 @@ Gpu3dResult VirtioGpuDriver::With3d(Gpu3dResult (*fn)(Gpu3d& gpu, void* arg), vo
     const Gpu3dResult r = fn(g_gpu3d, arg);
     g_info.contexts_open = OwnStats().contexts;
     return r;
+}
+
+bool VirtioGpuDriver::TryWith3d(Gpu3dResult (*fn)(Gpu3d& gpu, void* arg), void* arg, uint32_t wait_us, Gpu3dResult* out) {
+    const uint32_t t0 = (uint32_t)kos::net::stack::NowUs();
+    for (;;) {
+        uint32_t flags;
+        if (kos::arch::x86::smp::TrySpinLockIrqSave(g_3d_lock, flags)) {
+            Lock3d l(flags);
+            *out = fn(g_gpu3d, arg);
+            g_info.contexts_open = OwnStats().contexts;
+            return true;
+        }
+        if ((uint32_t)kos::net::stack::NowUs() - t0 >= wait_us) return false;
+        __asm__ __volatile__("pause" ::: "memory");
+    }
 }
 
 Gpu3d::Stats VirtioGpuDriver::ResourceStats() {
