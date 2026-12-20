@@ -1,0 +1,35 @@
+# Offline e1000 / IPv4 / TCP integration (#237)
+
+Run `make net-integration-test` on Linux with the normal CMake kernel build
+dependencies, Python 3, QEMU, iproute2 and util-linux. The default runs all
+groups; for example, `NET_GROUP=transport JOBS=4 make net-integration-test`
+runs only the two TCP endpoints and socket inventory. The same groups run
+as separate jobs in GitHub Actions on PRs and main. Configure and test logs
+are kept in the temporary directory printed by Make and uploaded by CI.
+Use separate checkouts for simultaneous groups because CMake also writes
+generated app binaries under the checkout's `disk/bin`.
+
+| Group | Coverage (QEMU TCG, 1 and 4 vCPU) |
+| --- | --- |
+| driver | Exact e1000 TX/RX frames, full rings, link loss under load, watchdog recovery; DHCP recovery at 4 vCPU |
+| transport | KOs client against a controlled peer: exact 64 KiB each way per stream, lost SYN, reordering, one duplicate segment, zero window, timeout/cancel and reconnect. KOs listener: bind/rebind, two live sessions, exact 64 KiB each way per peer, graceful FIN, idle timeout and reuse. Read-only fixture inventory with privileged/unprivileged checks. |
+| ring3 | Two independent owned TCP streams, rejection of foreign handles, exit/cancel cleanup and timeouts. Separately, asynchronous DNS and slot cleanup against a controlled resolver. |
+| ipv4 | Normal image with and without e1000, ICMP and DNS ping, UDP traceroute fallback and graphical route map using local fixtures. |
+
+The tests use disposable images and separate fixture builds. They run in a
+Linux network namespace with only loopback active, never on a physical NIC.
+Package installation in CI happens before that boundary. In CI only
+namespace creation uses elevated privileges; the build and QEMU run as
+the regular runner user. A local host that blocks user namespaces fails
+rather than running the suite on its normal network.
+
+Each configure is capped at two minutes and each profile's build and tests
+at eight. The sustained echo gates its loop at 60 seconds, with a bounded
+socket wait and 1 KiB host requests; it reports elapsed time. The echo fixture
+caps each session at 72 KiB without enlarging its fixed buffers. These limits
+are regression guards, not throughput or peak-memory claims.
+
+This is not the final roadmap acceptance: peak memory measurements and bounds, production Ring 3 socket/accept and
+in-guest loopback coverage,
+and physical/KVM validation remain separate. No experimental fixtures are
+enabled in the normal image and the README roadmap checkbox stays open.

@@ -42,6 +42,7 @@ constexpr uint32_t RESOURCE_UNREF   = 0x0102;
 constexpr uint32_t SET_SCANOUT      = 0x0103;
 constexpr uint32_t RESOURCE_FLUSH   = 0x0104;
 constexpr uint32_t RESOURCE_ATTACH_BACKING = 0x0106;
+constexpr uint32_t RESOURCE_DETACH_BACKING = 0x0107;
 constexpr uint32_t GET_CAPSET_INFO  = 0x0108;
 constexpr uint32_t GET_CAPSET       = 0x0109;
 // 3D (VIRGL feature)

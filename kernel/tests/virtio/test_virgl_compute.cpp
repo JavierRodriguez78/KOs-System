@@ -1,10 +1,12 @@
-// Host tests of matrix products with VirGL (#273), against a simulated
+// Host tests of matrix products with VirGL (#273) and of weights kept
+// only on the device (#275), against a simulated
 // virtio-gpu whose "shader" is the product itself, fed only by what the
 // command stream bound. The real shader only runs in QEMU (gpucompute).
 //   cmake --build <build> --target virtio_tests
 
 #include "fake_virgl.hpp"
 #include <drivers/gpu/virgl_compute.hpp>
+#include <drivers/gpu/virgl_memory.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -59,11 +61,28 @@ struct Shader {
     }
 };
 
-static void Fill(LayerProduct& p, uint32_t side, uint32_t layers, const float** w, uint32_t salt) {
+// VirtioGpuDriver::With3d
+static Gpu3d* g_with = nullptr;
+static int g_steps = 0;
+static Gpu3dResult With(Gpu3dResult (*step)(Gpu3d&, void*), void* arg) { ++g_steps; return step(*g_with, arg); }
+
+struct Model {
+    uint32_t side;
+    std::vector<std::vector<float>> w;
+    static void Rows(void* ctx, uint32_t layer, uint32_t row, uint32_t rows, float* out) {
+        const Model& m = *(const Model*)ctx;
+        std::memcpy(out, &m.w[layer][(size_t)row * m.side], (size_t)rows * m.side * 4);
+    }
+};
+constexpr uint32_t kRoom = Gpu3d::kMaxDeviceBytes;
+
+static void Fill(LayerProduct& p, uint32_t side, uint32_t layers, Model& m, const float** w, uint32_t salt) {
+    m.side = side;
+    m.w.assign(layers, std::vector<float>((size_t)side * side));
     uint32_t seed = side + layers + salt * 1000;
     auto next = [&] { seed = seed * 1664525u + 1013904223u; return (float)(seed >> 8) / 8388608.0f - 1.0f; };
     for (uint32_t k = 0; k < layers; ++k) {
-        float* d = p.Weights(k);
+        float* d = m.w[k].data();
         for (uint32_t i = 0; i < side * side; ++i) d[i] = next() * std::sqrt(6.0f / (float)side);
         w[k] = d;
     }
@@ -77,15 +96,27 @@ static void Products() {
             Shader sh(rig.gpu);
             LayerProduct p;
             EXPECT(p.Open(rig.g3d, side, layers) == Gpu3dResult::Ok);
+            g_with = &rig.g3d;
+            Model m;
             const float* w[6] = {};
             // With few rows all of them may be cut to 0, which would prove nothing
             std::vector<float> work(2 * side);
             for (uint32_t salt = 0;; ++salt) {
-                Fill(p, side, layers, w, salt);
+                Fill(p, side, layers, m, w, salt);
                 const float* y = LayerProductCpu(w, side, layers, p.Input(), work.data());
                 if (*std::max_element(y, y + side) > 0) break;
             }
-            for (uint32_t k = 0; k < layers; ++k) EXPECT(p.UploadWeights(rig.g3d, k) == Gpu3dResult::Ok);
+            for (uint32_t k = 0; k < layers; ++k) {
+                EXPECT(p.Start(rig.g3d) == Gpu3dResult::BadArgs);       // not all loaded yet
+                EXPECT(p.LoadWeights(With, k, Model::Rows, &m, kRoom) == Gpu3dResult::Ok);
+            }
+            EXPECT(p.LoadWeights(With, 0, Model::Rows, &m, kRoom) == Gpu3dResult::BadArgs);     // twice
+            for (const auto& r : rig.gpu.res)                           // no guest memory behind them
+                EXPECT(r.second.backing.empty() == (r.second.target == virgl_hw::TARGET_TEXTURE_2D && r.second.height == side));
+            std::vector<float> work3(3 * side);
+            const float* made = LayerProductCpu(Model::Rows, &m, side, layers, p.Input(), work3.data());
+            const float* kept = LayerProductCpu(w, side, layers, p.Input(), work.data());
+            EXPECT(std::equal(made, made + side, kept));
             for (int again = 0; again < 2; ++again) {           // another input, the same weights
                 EXPECT(p.Start(rig.g3d) == Gpu3dResult::Ok && p.Wait(rig.g3d) == Gpu3dResult::Ok && p.Read(rig.g3d) == Gpu3dResult::Ok);
                 const float* want = LayerProductCpu(w, side, layers, p.Input(), work.data());
@@ -94,6 +125,7 @@ static void Products() {
                 EXPECT(most > 0 && off <= most * 1e-4f);
                 p.Input()[0] *= 1.0009765625f;
             }
+            for (uint32_t k = 0; k < layers; ++k) EXPECT(p.CheckWeights(With, k) == Gpu3dResult::Ok);
             EXPECT(sh.bad == 0 && sh.draws == (int)layers * 2);
             p.Close(rig.g3d);
             EXPECT(rig.Clean() && rig.gpu.protocol_errors == 0);
@@ -110,10 +142,11 @@ static void Products() {
 static void Faults() {
     Rig rig;
     LayerProduct p;
-    for (auto a : { std::pair<uint32_t, uint32_t>{ 0, 1 }, { 6, 1 }, { 1028, 1 }, { 8, 0 }, { 8, 7 } })
+    for (auto a : { std::pair<uint32_t, uint32_t>{ 0, 1 }, { 6, 1 }, { 2052, 1 }, { 8, 0 }, { 8, 7 } })
         EXPECT(p.Open(rig.g3d, a.first, a.second) == Gpu3dResult::BadArgs);
     EXPECT(rig.gpu.log.empty());
-    EXPECT(p.Start(rig.g3d) == Gpu3dResult::BadContext && p.UploadWeights(rig.g3d, 0) == Gpu3dResult::BadArgs);
+    EXPECT(p.Start(rig.g3d) == Gpu3dResult::BadContext && p.LoadWeights(With, 0, Model::Rows, nullptr, kRoom) == Gpu3dResult::BadContext &&
+           p.CheckWeights(With, 0) == Gpu3dResult::BadContext);
     // Refused at each step: nothing is left behind
     for (uint32_t c : { cmd::CTX_CREATE, cmd::RESOURCE_CREATE_3D, cmd::RESOURCE_ATTACH_BACKING, cmd::CTX_ATTACH_RESOURCE,
                         cmd::TRANSFER_TO_HOST_3D, cmd::SUBMIT_3D }) {
@@ -124,7 +157,7 @@ static void Faults() {
             LayerProduct q;
             const Gpu3dResult r = q.Open(f.g3d, 16, 2);
             if (r == Gpu3dResult::Ok) { EXPECT(skip == 3); q.Close(f.g3d); }
-            else EXPECT(r == Gpu3dResult::Refused && !q.Weights(0) && !q.Input() && !q.Output());
+            else EXPECT(r == Gpu3dResult::Refused && !q.Input() && !q.Output());
             EXPECT(f.Clean());
         }
     }
@@ -133,11 +166,16 @@ static void Faults() {
     Shader sh(l.gpu);
     LayerProduct q;
     EXPECT(q.Open(l.g3d, 16, 2) == Gpu3dResult::Ok);
+    Model m2;
+    const float* w2[6];
+    Fill(q, 16, 2, m2, w2, 0);
+    g_with = &l.g3d;
+    for (uint32_t k = 0; k < 2; ++k) EXPECT(q.LoadWeights(With, k, Model::Rows, &m2, kRoom) == Gpu3dResult::Ok);
     l.gpu.hang = cmd::TRANSFER_FROM_HOST_3D;
     EXPECT(q.Start(l.g3d) == Gpu3dResult::Ok && q.Read(l.g3d) == Gpu3dResult::Lost && l.g3d.Lost());
     EXPECT(q.Start(l.g3d) == Gpu3dResult::Lost);
     q.Close(l.g3d);
-    EXPECT(!q.Weights(0) && q.Open(l.g3d, 16, 2) == Gpu3dResult::Lost);
+    EXPECT(!q.Input() && q.Open(l.g3d, 16, 2) == Gpu3dResult::Lost);
     // No memory for the weights
     Rig m;
     m.mem.fail_alloc = true;
@@ -158,8 +196,166 @@ static void Regions() {
     EXPECT(rig.Clean() && rig.gpu.protocol_errors == 0);
 }
 
+// Weights: no guest memory of their own, only what another lends them
+static void Loans() {
+    for (bool scattered : { false, true }) {
+        Rig rig;
+        rig.mem.scattered = scattered;
+        const uint32_t c = rig.Open(), other = rig.Open();
+        uint32_t w = 0, stage = 0, small = 0, away = 0;
+        EXPECT(rig.g3d.CreateResource(c, ResourceKind::Vertex, 8192, 1, &stage) == Gpu3dResult::Ok);
+        const uint32_t ram = rig.g3d.GetStats().bytes;
+        EXPECT(rig.g3d.CreateResource(c, ResourceKind::Weights, 64, 64, &w) == Gpu3dResult::Ok);      // 64 KiB, 1 KiB a row
+        EXPECT(rig.g3d.GetStats().bytes == ram && rig.mem.LiveBytes() == ram && rig.g3d.GetStats().device_bytes == 8192 + 65536);
+        EXPECT(!rig.g3d.Data(c, w) && rig.gpu.res[w].backing.empty());
+        EXPECT(rig.g3d.CreateResource(c, ResourceKind::Vertex, 1000, 1, &small) == Gpu3dResult::Ok);
+        EXPECT(rig.g3d.CreateResource(other, ResourceKind::Vertex, 8192, 1, &away) == Gpu3dResult::Ok);
+
+        const Region top = { 0, 0, 64, 8 }, next = { 0, 8, 64, 8 };
+        const size_t sent = rig.gpu.log.size();
+        EXPECT(rig.g3d.Upload(c, w, &top) == Gpu3dResult::BadArgs && rig.g3d.Download(c, w, &top) == Gpu3dResult::BadArgs);
+        EXPECT(rig.g3d.Stage(c, stage, w) == Gpu3dResult::BadResource && rig.g3d.Stage(c, w, w) == Gpu3dResult::BadResource);
+        EXPECT(rig.g3d.Stage(c, w, away) == Gpu3dResult::BadResource && rig.g3d.Stage(other, w, away) == Gpu3dResult::BadResource);
+        EXPECT(rig.g3d.Stage(c, w, small) == Gpu3dResult::BadArgs);     // not even a row
+        EXPECT(rig.g3d.Stage(99, w, stage) == Gpu3dResult::BadContext && rig.g3d.Unstage(c, w) == Gpu3dResult::BadResource);
+        EXPECT(rig.gpu.log.size() == sent);
+
+        EXPECT(rig.g3d.Stage(c, w, stage) == Gpu3dResult::Ok && rig.g3d.Stage(c, w, stage) == Gpu3dResult::BadArgs);
+        const Region over = { 0, 0, 64, 9 }, part = { 1, 0, 63, 1 }, out = { 0, 60, 64, 8 };
+        for (const Region* g : { &over, &part, &out, (const Region*)nullptr }) EXPECT(rig.g3d.Upload(c, w, g) == Gpu3dResult::BadArgs);
+        uint8_t* d = rig.g3d.Data(c, stage);
+        std::memset(d, 1, 8192);
+        EXPECT(rig.g3d.Upload(c, w, &top) == Gpu3dResult::Ok);
+        std::memset(d, 2, 8192);
+        EXPECT(rig.g3d.Upload(c, w, &next) == Gpu3dResult::Ok);
+        EXPECT(rig.g3d.Unstage(c, w) == Gpu3dResult::Ok && rig.g3d.Upload(c, w, &top) == Gpu3dResult::BadArgs);
+        std::memset(d, 3, 8192);                                        // no longer the device's business
+        EXPECT(rig.g3d.Stage(c, w, stage) == Gpu3dResult::Ok);
+        EXPECT(rig.g3d.Download(c, w, &top) == Gpu3dResult::Ok && d[0] == 1 && d[8191] == 1);
+        EXPECT(rig.g3d.Download(c, w, &next) == Gpu3dResult::Ok && d[0] == 2 && d[8191] == 2);
+
+        // The lender goes first: the loan ends before its memory is freed
+        EXPECT(rig.g3d.DestroyResource(c, stage) == Gpu3dResult::Ok && rig.gpu.res[w].backing.empty());
+        EXPECT(rig.g3d.Unstage(c, w) == Gpu3dResult::BadResource);
+        rig.g3d.CloseContext(c);
+        rig.g3d.CloseContext(other);
+        EXPECT(rig.Clean() && rig.gpu.protocol_errors == 0 && rig.mem.bad_frees == 0);
+    }
+    {   // A loan refused leaves none
+        Rig rig;
+        const uint32_t c = rig.Open();
+        uint32_t w = 0, stage = 0;
+        rig.g3d.CreateResource(c, ResourceKind::Vertex, 4096, 1, &stage);
+        rig.g3d.CreateResource(c, ResourceKind::Weights, 16, 16, &w);
+        rig.gpu.refuse = cmd::RESOURCE_ATTACH_BACKING;
+        EXPECT(rig.g3d.Stage(c, w, stage) == Gpu3dResult::Refused && rig.g3d.Unstage(c, w) == Gpu3dResult::BadResource);
+        EXPECT(rig.g3d.Stage(c, w, stage) == Gpu3dResult::Ok);
+        // Its end refused: still lent, so the lender's memory is never freed
+        rig.gpu.refuse = cmd::RESOURCE_DETACH_BACKING;
+        rig.gpu.refuse_skip = 0;
+        EXPECT(rig.g3d.DestroyResource(c, stage) == Gpu3dResult::Refused);
+        EXPECT(rig.mem.live.size() == 1 && rig.g3d.GetStats().abandoned_bytes == 4096 && rig.g3d.GetStats().bytes == 0);
+        rig.g3d.CloseContext(c);
+        EXPECT(rig.gpu.res.empty() && rig.mem.bad_frees == 0);
+    }
+    {   // The borrower cannot be destroyed: the same
+        Rig rig;
+        const uint32_t c = rig.Open();
+        uint32_t w = 0, stage = 0;
+        rig.g3d.CreateResource(c, ResourceKind::Vertex, 4096, 1, &stage);
+        rig.g3d.CreateResource(c, ResourceKind::Weights, 16, 16, &w);
+        EXPECT(rig.g3d.Stage(c, w, stage) == Gpu3dResult::Ok);
+        rig.gpu.refuse = cmd::RESOURCE_UNREF;
+        EXPECT(rig.g3d.DestroyResource(c, w) == Gpu3dResult::Refused && rig.g3d.GetStats().stuck == 1);
+        EXPECT(rig.g3d.DestroyResource(c, stage) == Gpu3dResult::Ok);
+        EXPECT(rig.mem.live.size() == 1 && rig.g3d.GetStats().abandoned_bytes == 4096);
+    }
+}
+
+// Their limits, apart from those of the guest's memory
+static void Limits() {
+    Rig rig;
+    const uint32_t c = rig.Open();
+    uint32_t id = 0, n = 0;
+    EXPECT(rig.g3d.CreateResource(c, ResourceKind::Weights, 2048, 2049, &id) == Gpu3dResult::BadArgs);     // over 64 MiB
+    for (; n < 8 && rig.g3d.CreateResource(c, ResourceKind::Weights, 2048, 2048, &id) == Gpu3dResult::Ok; ++n) {}
+    EXPECT(n == 4 && rig.g3d.GetStats().device_bytes == Gpu3d::kMaxDeviceBytes && rig.g3d.GetStats().bytes == 0);
+    EXPECT(rig.g3d.CreateResource(c, ResourceKind::Weights, 1, 1, &id) == Gpu3dResult::NoMemory);
+    // The desktop is not refused for what models take
+    EXPECT(rig.g3d.CreateResource(c, ResourceKind::Color, 1920, 1080, &id) == Gpu3dResult::Ok);
+    EXPECT(rig.g3d.CreateResource(c, ResourceKind::Weights, 1, 1, &id) == Gpu3dResult::NoMemory);
+    rig.g3d.CloseContext(c);
+    EXPECT(rig.Clean() && rig.gpu.protocol_errors == 0);
+
+    const auto room = [](uint32_t free_kib) { return WeightsAllowance(HostMemory{ 6u << 20, free_kib }); };
+    EXPECT(room(kMemoryUnknown) == Gpu3d::kMaxDeviceBytes && room(5u << 20) == Gpu3d::kMaxDeviceBytes);
+    EXPECT(room(0) == 0 && room(kMemoryReserveKib) == 0 && room(kMemoryReserveKib + 1) == 1024);
+    EXPECT(room(kMemoryReserveKib + (16u << 10)) == 16u << 20);
+}
+
+// 256 x 256 x 4 bytes: 256 KiB a layer, 1024 x 1024: 4 MiB in 16 pieces
+static void Loading() {
+    Rig rig;
+    g_with = &rig.g3d;
+    LayerProduct p;
+    Model m;
+    const float* w[6];
+    const uint32_t side = 1024, layer = side * side * 4;
+    for (int again = 0; again < 3; ++again) {
+        EXPECT(p.Open(rig.g3d, side, 2) == Gpu3dResult::Ok);
+        Fill(p, side, 2, m, w, 0);
+        const uint32_t ram = rig.mem.LiveBytes(), held = rig.g3d.GetStats().device_bytes;
+        EXPECT(ram < LayerProduct::kStageBytes + 64 * 1024);
+        g_steps = 0;
+        EXPECT(p.LoadWeights(With, 0, Model::Rows, &m, layer) == Gpu3dResult::Ok);
+        EXPECT(g_steps == 4 + 2 * 16);              // the desktop gets its turn between pieces
+        EXPECT(rig.mem.LiveBytes() == ram && rig.g3d.GetStats().device_bytes == held + layer);
+        // No room for the next: nothing is sent, the first stays
+        const size_t sent = rig.gpu.log.size();
+        EXPECT(p.LoadWeights(With, 1, Model::Rows, &m, layer - 1) == Gpu3dResult::NoMemory && rig.gpu.log.size() == sent);
+        EXPECT(p.CheckWeights(With, 1) == Gpu3dResult::BadArgs && p.CheckWeights(With, 0) == Gpu3dResult::Ok);
+        // The device has none, and does not say so
+        rig.gpu.capacity = held + layer + layer / 2;
+        EXPECT(p.LoadWeights(With, 1, Model::Rows, &m, kRoom) == Gpu3dResult::Mismatch);
+        EXPECT(rig.g3d.GetStats().device_bytes == held + layer && rig.mem.LiveBytes() == ram);
+        EXPECT(p.Start(rig.g3d) == Gpu3dResult::BadArgs);
+        // With room again it loads; then one bit changes on the device
+        rig.gpu.capacity = ~0ull;
+        EXPECT(p.LoadWeights(With, 1, Model::Rows, &m, kRoom) == Gpu3dResult::Ok);
+        for (auto& r : rig.gpu.res) if (r.second.height == side) { r.second.host[layer - 1] ^= 1; break; }
+        EXPECT((p.CheckWeights(With, 0) == Gpu3dResult::Mismatch) != (p.CheckWeights(With, 1) == Gpu3dResult::Mismatch));
+        p.Close(rig.g3d);
+        EXPECT(rig.Clean() && rig.gpu.protocol_errors == 0);
+    }
+    // Refused or unanswered at each step of a load: only that layer is gone
+    for (uint32_t c : { cmd::RESOURCE_CREATE_3D, cmd::CTX_ATTACH_RESOURCE, cmd::RESOURCE_ATTACH_BACKING, cmd::TRANSFER_TO_HOST_3D,
+                        cmd::TRANSFER_FROM_HOST_3D, cmd::RESOURCE_DETACH_BACKING, cmd::SUBMIT_3D }) {
+        for (bool hang : { false, true }) {
+            Rig f;
+            g_with = &f.g3d;
+            LayerProduct q;
+            EXPECT(q.Open(f.g3d, 16, 2) == Gpu3dResult::Ok);
+            Fill(q, 16, 2, m, w, 0);
+            EXPECT(q.LoadWeights(With, 0, Model::Rows, &m, kRoom) == Gpu3dResult::Ok);
+            const uint32_t held = f.g3d.GetStats().device_bytes;
+            (hang ? f.gpu.hang : f.gpu.refuse) = c;
+            EXPECT(q.LoadWeights(With, 1, Model::Rows, &m, kRoom) == (hang ? Gpu3dResult::Lost : Gpu3dResult::Refused));
+            if (!hang) {
+                EXPECT(f.g3d.GetStats().device_bytes == held && q.CheckWeights(With, 0) == Gpu3dResult::Ok);
+                EXPECT(q.LoadWeights(With, 1, Model::Rows, &m, kRoom) == Gpu3dResult::Ok);
+            }
+            q.Close(f.g3d);
+            EXPECT(hang ? f.g3d.GetStats().device_bytes == 0 && f.g3d.GetStats().contexts == 0 : f.Clean());
+            EXPECT(f.mem.bad_frees == 0);
+        }
+    }
+}
+
 int main() {
     Products();
+    Loans();
+    Limits();
+    Loading();
     Faults();
     Regions();
     std::printf("virgl compute: %d checks, %d failed\n", g_checks, g_failed);

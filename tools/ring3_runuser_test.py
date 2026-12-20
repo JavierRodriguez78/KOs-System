@@ -14,6 +14,7 @@ import tempfile
 import time
 
 sys.dont_write_bytecode = True
+from qemu_accel import selected as selected_accel
 from context_menu_test import wait
 from ring3_trace_fixture import trace_fixture
 
@@ -121,7 +122,7 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
         if slow_disk:
             drive += f",cache=writethrough,iops_rd={slow_disk}"
         with subprocess.Popen([
-            "qemu-system-i386", "-accel", "tcg", "-m", "256", "-smp", str(cpus),
+            "qemu-system-i386", "-accel", selected_accel(), "-m", "256", "-smp", str(cpus),
             "-boot", "d", "-cdrom", str(iso), "-drive", drive,
             "-display", "none", "-monitor", "none",
             "-serial", f"file:{serial}", "-qmp", f"unix:{qmp},server=on,wait=off", "-no-reboot",

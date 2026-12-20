@@ -16,20 +16,33 @@ namespace kos { namespace drivers { namespace gpu { namespace virtio_gpu {
 class LayerProduct {
 public:
     // Square layers of `side` inputs and outputs, a multiple of 4
-    static constexpr uint32_t kMaxSide = 1024, kMaxLayers = 6;
+    static constexpr uint32_t kMaxSide = 2048, kMaxLayers = 6;
+    static constexpr uint32_t kStageBytes = 256u << 10;
+
+    // Runs one step with the device: VirtioGpuDriver::With3d
+    using Run = Gpu3dResult (*)(Gpu3dResult (*step)(Gpu3d& gpu, void* arg), void* arg);
+    // Writes `rows` rows of weights, side floats each
+    using Source = void (*)(void* ctx, uint32_t layer, uint32_t row, uint32_t rows, float* out);
 
     // A context with its textures, shaders and state. Closes on failure
     Gpu3dResult Open(Gpu3d& gpu, uint32_t side, uint32_t layers);
     void Close(Gpu3d& gpu);
 
-    // Guest copies. Weights: side x side, one row for each output. They
-    // are valid until Close or until the device is lost
-    float* Weights(uint32_t layer) const { return layer < layers_ ? w_data_[layer] : nullptr; }
+    // Puts a layer's weights (side x side, a row for each output) on the
+    // device, kStageBytes at a time and a step for each, and reads them back
+    // to compare: a host short of memory does not report it. They keep no
+    // copy in guest memory. NoMemory when the layer needs more than
+    // `allowance` bytes. On failure nothing of the layer is left
+    Gpu3dResult LoadWeights(Run run, uint32_t layer, Source source, void* ctx, uint32_t allowance);
+    // Reads a loaded layer back: Mismatch if it is not what was loaded
+    Gpu3dResult CheckWeights(Run run, uint32_t layer);
+
+    // Guest copies, valid until Close or until the device is lost
     float* Input() const { return in_; }
     const float* Output() const { return out_; }
 
-    Gpu3dResult UploadWeights(Gpu3d& gpu, uint32_t layer);
-    // Uploads the input and sends the work, without waiting for it
+    // Uploads the input and sends the work, without waiting for it. BadArgs
+    // until every layer is loaded
     Gpu3dResult Start(Gpu3d& gpu);
     // Waits for the work sent, and no more
     Gpu3dResult Wait(Gpu3d& gpu) { return gpu.Fence(ctx_); }
@@ -37,9 +50,21 @@ public:
     Gpu3dResult Read(Gpu3d& gpu) { return gpu.Download(ctx_, v_[layers_]); }
 
 private:
-    uint32_t ctx_ = 0, side_ = 0, layers_ = 0, corners_ = 0;
+    struct Piece { LayerProduct* self; uint32_t layer, row, rows; };
+    static Gpu3dResult CreateStep(Gpu3d& gpu, void* piece);
+    static Gpu3dResult StageStep(Gpu3d& gpu, void* piece);
+    static Gpu3dResult SendStep(Gpu3d& gpu, void* piece);
+    static Gpu3dResult FetchStep(Gpu3d& gpu, void* piece);
+    static Gpu3dResult UnstageStep(Gpu3d& gpu, void* piece);
+    static Gpu3dResult ViewStep(Gpu3d& gpu, void* piece);
+    static Gpu3dResult DropStep(Gpu3d& gpu, void* piece);
+    Gpu3dResult Compare(Run run, Piece& p);
+    uint32_t PieceRows() const { const uint32_t n = kStageBytes / (side_ * 4); return n < side_ ? n : side_; }
+
+    uint32_t ctx_ = 0, side_ = 0, layers_ = 0, corners_ = 0, stage_ = 0, loaded_ = 0;
     uint32_t w_[kMaxLayers] = {}, v_[kMaxLayers + 1] = {};      // v_[k]: the input of layer k
-    float* w_data_[kMaxLayers] = {};
+    uint32_t sum_[kMaxLayers] = {};         // of the weights sent
+    float* stage_data_ = nullptr;
     float* in_ = nullptr;
     const float* out_ = nullptr;
     uint32_t buf_[Gpu3d::kMaxSubmitDwords] = {};
@@ -48,6 +73,8 @@ private:
 // The same on the CPU, to compare: `work` holds 2 * side floats, and the
 // result is returned in one half of it
 const float* LayerProductCpu(const float* const* weights, uint32_t side, uint32_t layers, const float* in, float* work);
+// With the weights from a source, a row at a time: `work` holds 3 * side
+const float* LayerProductCpu(LayerProduct::Source source, void* ctx, uint32_t side, uint32_t layers, const float* in, float* work);
 
 }}}} // namespace kos::drivers::gpu::virtio_gpu
 

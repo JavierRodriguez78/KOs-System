@@ -387,6 +387,7 @@ void ThreadedShell::RunCommandLine() {
         TTY::Write("  gputri         - Window with a triangle drawn by the virtual GPU\n");
         TTY::Write("  gpuscene       - Depth and textures: virtual GPU and CPU side by side\n");
         TTY::Write("  gpucompute     - Matrix products: virtual GPU against CPU, timed\n");
+        TTY::Write("  gpucompute memory - Models kept in the GPU's memory only, checked\n");
         TTY::Write("  mousespace [w h]- Calibrate mouse to desktop resolution\n");
         TTY::Write("  mousespace auto - Auto calibrate mouse desktop space\n");
         TTY::Write("\nThread Management:\n");
@@ -670,7 +671,9 @@ void ThreadedShell::RunCommandLine() {
 
     // Fast-path: matrix products, the device against the CPU (#273)
     if (String::strcmp((const int8_t*)command, (const int8_t*)"gpucompute", 10) == 0 && command[10] == '\0') {
-        kos::ui::RunGpuCompute(
+        const bool memory = args && String::strcmp((const int8_t*)args, (const int8_t*)"memory", 7) == 0;
+        if (args && *args && !memory) TTY::Write("usage: gpucompute [memory]\n");
+        else kos::ui::RunGpuCompute(memory,
             [](void*, const char* line) { TTY::Write(line); TTY::Write("\n"); }, nullptr);
         input_buffer_pos = 0;
         return;
