@@ -78,7 +78,11 @@ class Probe:
                 peer.sendall(b"S")
                 wait(lambda: completed("TCP Ring 3 passive PASS"), "owner exit", 10)
                 if self.ss:
-                    rows = [line for line in screen().splitlines() if line.startswith("ESTAB ")]
+                    output = screen().splitlines()
+                    listeners = [line for line in output if line.startswith("LISTEN ")]
+                    if listeners != [f"LISTEN {self.address}:19010 *:* 0 0"]:
+                        raise RuntimeError(f"Wrong ss listener: {listeners!r}")
+                    rows = [line for line in output if line.startswith("ESTAB ")]
                     if (len(rows) != 1 or f"{self.address}:19010 " not in rows[0] or
                             "10.0.2.2:" not in rows[0]):
                         raise RuntimeError(f"Wrong incoming ss rows: {rows!r}")
@@ -106,4 +110,4 @@ if __name__ == "__main__":
               "accept copyout retry, data, exit and rebind)", flush=True)
         if ss:
             print(f"TCP incoming ss: PASS ({cpus} vCPU, reserved child hidden, "
-                  "correct endpoints for the unprivileged owner, no stale rows)", flush=True)
+                  "correct listener and stream for the unprivileged owner, no stale rows)", flush=True)
