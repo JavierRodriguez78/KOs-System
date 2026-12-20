@@ -599,6 +599,7 @@ static int monitor_sample(uint32_t n, const kos_user_monitor_info_t* previous,
 }
 
 #include "top_panel.inc"
+#include "help_browser.inc"
 
 // Captured output and explicit sample counts stay as bounded plain text.
 static int top_command(int argc, char** argv) {
@@ -1151,6 +1152,7 @@ int main(int argc, char** argv) {
     uint16_t cs;
     __asm__ volatile ("movw %%cs, %0" : "=r"(cs));
     if ((cs & 3) != 3 || demo_revision != 1) return 1;
+    if (argc > 0 && eq(argv[0], "help")) return help_command(argc, argv);
 #ifdef KOS_RING3_TCP_TEST
     if (argc == 3 && eq(argv[1], "tcp-stream") &&
         (eq(argv[2], "0") || eq(argv[2], "1")))

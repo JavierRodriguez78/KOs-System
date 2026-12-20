@@ -969,6 +969,8 @@ void Shell::ExecuteCommand(const int8_t* command) {
     // Built-in: help command
     if (String::strcmp(prog, (const int8_t*)"help", 4) == 0 &&
         (prog[4] == 0)) {
+        if (kos::sys::RunIsolatedCommand(argc, argv, nullptr, 0, nullptr, true) !=
+            kos::sys::kNotIsolatedCommand) return;
         tty.Write("KOS Shell Commands:\n");
         tty.Write("  help           - Show this help message\n");
         tty.Write("  PgUp / PgDn    - Review earlier output at the shell prompt\n");
