@@ -1075,6 +1075,29 @@ int kos_user_smpbench_worker(int argc, char** argv);
 static int32_t dns_call(uint32_t op, uint32_t a, uint32_t b, uint32_t c) {
     return kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, op), a, b, c);
 }
+static int dns_gui_probe(void) {
+    static const char route[] = "route.test", slow[] = "slow.test";
+    const int32_t h = dns_call(KOS_SC_DNS_START, (uint32_t)route, sizeof(route) - 1, 5000);
+    uint32_t answer = 0;
+    if (h <= 0 ||
+        dns_call(KOS_SC_DNS_POLL, h, (uint32_t)&answer, 0) != KOS_SC_E_AGAIN)
+        return 151;
+    int32_t status = KOS_SC_E_AGAIN;
+    for (unsigned n = 0; n < 650 && status == KOS_SC_E_AGAIN; ++n) {
+        call(KOS_SC_SLEEP_TICKS, 1, 0, 0);
+        status = dns_call(KOS_SC_DNS_POLL, h, (uint32_t)&answer, 0);
+    }
+    if (status != KOS_SC_OK || answer != 0xc0000209u ||
+        dns_call(KOS_SC_DNS_CLOSE, h, 0, 0) != KOS_SC_OK)
+        return 152;
+    const int32_t pending = dns_call(KOS_SC_DNS_START, (uint32_t)slow, sizeof(slow) - 1, 5000);
+    if (pending <= 0 || pending == h ||
+        dns_call(KOS_SC_DNS_POLL, pending, (uint32_t)&answer, 0) != KOS_SC_E_AGAIN ||
+        dns_call(KOS_SC_DNS_CLOSE, pending, 0, 0) != KOS_SC_OK ||
+        dns_call(KOS_SC_DNS_POLL, pending, (uint32_t)&answer, 0) != KOS_SC_E_HANDLE)
+        return 153;
+    return emit("DNS GUI wait PASS\n") ? 0 : 154;
+}
 static int dns_standalone_probe(int cleanup_only) {
     static const char slow[] = "slow.test", alias[] = "ALIAS.Test.", missing[] = "missing.test";
     static const char truncated[] = "truncated.test", disallowed[] = "outside.invalid";
@@ -1332,6 +1355,7 @@ int main(int argc, char** argv) {
 #ifdef KOS_RING3_DNS_TEST
         if (eq(argv[1], "probe-dns")) return dns_standalone_probe(0);
         if (eq(argv[1], "probe-dns-cleanup")) return dns_standalone_probe(1);
+        if (eq(argv[1], "probe-dns-gui")) return dns_gui_probe();
 #endif
         if (eq(argv[1], "ifconfig")) {
             if (argc == 2) return ifconfig();

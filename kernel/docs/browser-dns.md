@@ -40,3 +40,14 @@ QEMU (1 and 4 vCPU, no external traffic):
 
     cmake -S . -B /tmp/kos-dns-fixture -DKOS_RING3_DNS_TEST=ON
     cmake --build /tmp/kos-dns-fixture --target ring3-browser-dns-test
+
+## Graphical progress under a delayed DNS answer
+
+In the same isolated DNS-fixture build, run
+`cmake --build <build-dir> --target ring3-dns-gui-progress-test`.
+A private Ethernet peer receives a `route.test` A query but withholds the
+answer until a second visible terminal tab handles input and draws fresh
+`free` output. The first tab then verifies the synthetic address, cancels
+another pending query and rejects its retired handle. Run without external
+network access; the fixture uses a private socketpair, not a host resolver.
+QEMU covers 1 and 4 vCPU with a static guest address in both cases.
