@@ -77,12 +77,14 @@ time.
   can take. The record is a short critical section with interrupts off,
   which the sampler empties once a second. Neither side waits for the
   other.
-- **`cpuload THREADS SECONDS`** starts that many kernel threads at normal
+- **`cpuload THREADS SECONDS [BURST] [fg]`** starts that many kernel threads at normal
   priority, each pinned to a CPU in turn (thread *i* on CPU *i* mod *N*). They
-  are marked as background tasks. Each repeats a fixed chunk of integer work
-  (20,000 steps of a linear congruential generator) and reports one unit
-  per chunk, until the time is up. Run again, it moves the end of the load
-  that is already running.
+  are marked as background tasks, unless `fg` is given. Each repeats a fixed
+  chunk of integer work (20,000 steps of a linear congruential generator) and
+  a background one reports one unit per chunk, until the time is up. With
+  `BURST`, all of them work for that many seconds and then rest for as many,
+  over and over. Run again, it moves the end of the load that is already
+  running, and its bursts are the new ones.
 
 ## Comparing two builds of KOs
 

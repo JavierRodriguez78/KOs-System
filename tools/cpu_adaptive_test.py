@@ -2,8 +2,9 @@
 """The adaptive CPU service in QEMU (#82, kernel/docs/cpu_adaptive.md).
 
 First boot, with service.cpuadapt=off in /etc/services.cfg and the mouse
-moving all along: the service is off. Under a background load it measures the input latency
-without the service, starts it, and measures again. It checks the records
+moving all along: the service is off. Under a background load it measures the
+input latency without the service, twice with it, and without it again, so that
+neither is always measured later. It checks the records
 against the telemetry samples they came from, the model's proposals against
 the Python reference, a missing and an invalid model, that the trace is
 bounded, that stopping and starting work, and that the background quota
@@ -89,7 +90,7 @@ def run(iso, seed, work, cpus):
         s = Session(d)
         d.start_mouse()
         out["disabled"] = s.status()
-        d.command(f"cpuload {cpus} 400", r"cpuload: \d+ background .*")
+        d.command(f"cpuload {cpus} 500", r"cpuload: \d+ background .*")
         time.sleep(9)                    # whole windows under load, with no typing in them
         out["load_off"] = s.samples(8)
 
@@ -99,6 +100,14 @@ def run(iso, seed, work, cpus):
         time.sleep(9)
         out["load_on"] = s.samples(8)
         out["rule_only"] = s.records(24)    # enough to reach back to those samples
+        time.sleep(9)
+        out["load_on_2"] = s.samples(8)
+        s.status("off")
+        s.until(lambda f: f["running"] == "0", "stopped")
+        time.sleep(9)
+        out["load_off_2"] = s.samples(8)
+        s.status("on")
+        s.until(lambda f: f["running"] == "1", "running again")
 
         steps = int(s.status("model test")["steps"])
         out["with_model"] = s.until(lambda f: f["model"] == "ok" and int(f["steps"]) >= steps + 9, "nine steps with a model")
@@ -217,7 +226,7 @@ def check(r, boot, cpus):
     q = r["quota"]
     expect((q["enabled"], q["quota_pct"], q["accepted"], q["rejected"], q["expired"]) == ("0", "100.0", "0", "0", "0"),
            f"the quota was touched: {q}")
-    off, on = p95(r["load_off"]), p95(r["load_on"])
+    off, on = p95(r["load_off"] + r["load_off_2"]), p95(r["load_on"] + r["load_on_2"])
     expect(on <= off * 1.5 + 10000, f"input p95 {off} us without the service, {on} us with it")
 
     s, before_login = boot["status"], boot["log"].split("BOOT STAGE: Complete")[0]

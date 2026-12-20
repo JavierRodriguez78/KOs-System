@@ -6,7 +6,7 @@ Each run boots KOs, starts a program that draws and a fixed load, and takes
 SECONDS of telemetry. The same scenarios run with the quota at 100% and with
 `cpuadapt active rule`. One at a time: nothing else should use the computer.
 
-usage: cpu_adaptive_compare.py ISO SEED OUT_DIR --game FILE [--only NAME ...] [--runs N] [--seconds N]
+usage: cpu_adaptive_compare.py ISO SEED OUT_DIR --game FILE [--only NAME ...] [--policy NAME] [--runs N] [--seconds N]
 """
 import argparse
 import json
@@ -23,6 +23,9 @@ from cpu_adaptive_test import Session  # noqa: E402
 # The evaluation's scenarios that draw, and the desktop without a load
 SCENARIOS = {n: v[1:] for n, v in C.SCENARIOS.items() if v[0] == "eval" and v[4]}
 SCENARIOS["game-2-0"] = (2, 0, 0, C.GAME)
+# The same load as game-2-6, this many seconds on and as many off
+BURSTS = {"game-2-6-burst30": 30}
+SCENARIOS["game-2-6-burst30"] = SCENARIOS["game-2-6"]
 POLICIES = ("normal", "rule")
 wait = C.T.wait
 
@@ -46,7 +49,8 @@ def measure(iso, seed, name, policy, seconds):
         if foreground:
             d.command(f"cpuload {foreground} {seconds + 200} fg", r"cpuload: \d+ foreground .*")
         if background:
-            d.command(f"cpuload {background} {seconds + 200}", r"cpuload: \d+ background .*")
+            burst = f" {BURSTS[name]}" if name in BURSTS else ""
+            d.command(f"cpuload {background} {seconds + 200}{burst}", r"cpuload: \d+ background .*")
         for left in (2, 1, 0):               # under load a click may be lost
             d.click(*C.PROGRAM_BUTTON)
             try:
@@ -93,6 +97,7 @@ def main():
     p.add_argument("out", type=Path)
     p.add_argument("--game", type=Path, required=True)
     p.add_argument("--only", nargs="+", choices=sorted(SCENARIOS))
+    p.add_argument("--policy", choices=POLICIES, help="only this one")
     p.add_argument("--runs", type=int, default=1)
     p.add_argument("--seconds", type=int, default=240)
     args = p.parse_args()
@@ -101,7 +106,7 @@ def main():
         seed = C.with_game(args.seed, args.game, disk)
         for n in range(args.runs):
             for name in args.only or SCENARIOS:
-                for policy in POLICIES if n % 2 == 0 else POLICIES[::-1]:
+                for policy in [args.policy] if args.policy else POLICIES if n % 2 == 0 else POLICIES[::-1]:
                     path, failures = args.out / f"{name}.{policy}.{n}.json", 0
                     while not path.exists():
                         C.wait_until_quiet()
