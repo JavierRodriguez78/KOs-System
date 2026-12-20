@@ -4,6 +4,9 @@
 #include <arch/x86/hardware/cpu/smp.hpp>
 #include <console/logger.hpp>
 #include <lib/libc/string.h>
+#ifdef KOS_TCP_MEMORY_TEST
+#include <lib/stdio.hpp>
+#endif
 #ifdef KOS_TCP_SS_TEST
 #include <net/tcp_inventory.hpp>
 #endif
@@ -18,6 +21,9 @@ extern "C" {
 #include <lwip/ip4.h>
 #include <lwip/netif.h>
 #include <lwip/pbuf.h>
+#ifdef KOS_TCP_MEMORY_TEST
+#include <lwip/stats.h>
+#endif
 #include <lwip/priv/tcp_priv.h>
 #include <lwip/tcp.h>
 #include <lwip/timeouts.h>
@@ -1062,6 +1068,75 @@ void sample_clock() {
     fraction = static_cast<uint32_t>(units % hz);
 }
 
+#ifdef KOS_TCP_MEMORY_TEST
+// Sample on the only lwIP worker. The counters record allocator high-water
+// marks even between checkpoints; the normal image exposes no stats API.
+struct MemoryMetric {
+    const char* name;
+    const stats_mem* stats;
+    uint32_t capacity;
+    uint32_t baseline;
+};
+MemoryMetric metrics[5]{};
+uint32_t memory_final_since;
+bool memory_pending, memory_done;
+
+void init_memory_probe() {
+    metrics[0] = {"heap-bytes", &lwip_stats.mem, MEM_SIZE, lwip_stats.mem.used};
+    auto pool = [](const char* name, unsigned type, uint32_t capacity) {
+        const auto* stats = lwip_stats.memp[type];
+        return MemoryMetric{name, stats, capacity, stats->used};
+    };
+    metrics[1] = pool("tcp-pcb", MEMP_TCP_PCB, MEMP_NUM_TCP_PCB);
+    metrics[2] = pool("tcp-seg", MEMP_TCP_SEG, MEMP_NUM_TCP_SEG);
+    metrics[3] = pool("pbuf-pool", MEMP_PBUF_POOL, PBUF_POOL_SIZE);
+    metrics[4] = pool("pbuf-header", MEMP_PBUF, MEMP_NUM_PBUF);
+}
+
+bool memory_balanced() {
+    for (const auto& metric : metrics)
+        if (metric.stats->used != metric.baseline) return false;
+    return true;
+}
+
+void report_memory_probe() {
+    for (const auto& metric : metrics) {
+        char line[115]{};
+        kos::sys::snprintf(line, sizeof(line),
+            "NET158 TCP MEMORY %s baseline=%u used=%u peak=%u cap=%u",
+            metric.name, metric.baseline, uint32_t(metric.stats->used),
+            uint32_t(metric.stats->max), metric.capacity);
+        Logger::Log(line);
+    }
+    char line[100]{};
+    kos::sys::snprintf(line, sizeof(line),
+        "NET158 TCP MEMORY fixed client=%u queue=%u",
+        unsigned(sizeof(client)), unsigned(sizeof(queue)));
+    Logger::Log(line);
+}
+
+void service_memory_probe() {
+    if (!done || memory_done) return;
+    if (!memory_pending) {
+        memory_pending = true;
+        memory_final_since = tcp_now_ms;
+    }
+    // A real FIN may leave a PCB in FIN_WAIT/TIME_WAIT. Poll its actual
+    // release, without a forced abort or shortening lwIP's timers.
+    const bool settled = memory_balanced();
+    if (!settled && tcp_now_ms - memory_final_since < 140000u) return;
+    report_memory_probe();
+    bool within_limits = settled;
+    for (const auto& metric : metrics)
+        within_limits &= metric.stats->max <= metric.capacity;
+    // The test must have measured live resources, not just an idle stack.
+    for (unsigned i = 0; i < 4; ++i)
+        within_limits &= metrics[i].stats->max > metrics[i].baseline;
+    Logger::Log(within_limits ? "NET158 TCP MEMORY PASS" : "NET158 TCP MEMORY FAIL");
+    memory_done = true;
+}
+#endif
+
 #ifdef KOS_TCP_LWIP_TEST
 void fail_probe(const char* reason) {
     Logger::LogKV("NET158 failure", reason);
@@ -1099,6 +1174,12 @@ void service_probe() {
         if (client.pcb || client.state != Client::State::Idle || client.used) {
             fail_probe("cancel cleanup"); return;
         }
+#ifdef KOS_TCP_MEMORY_TEST
+        if (!memory_balanced()) {
+            report_memory_probe();
+            fail_probe("resource baseline after timeout/cancel"); return;
+        }
+#endif
         if (++cleanup_round < cleanup_rounds) {
             if (!client.connect(peer, cancel_port)) fail_probe("repeat timeout connect");
             return;
@@ -1174,6 +1255,9 @@ void worker() {
         return;
     }
     netif_set_default(&iface);
+#ifdef KOS_TCP_MEMORY_TEST
+    init_memory_probe();
+#endif
     for (;;) {
         sample_clock();
         update_link();
@@ -1198,6 +1282,9 @@ void worker() {
 #endif
 #ifdef KOS_TCP_LWIP_TEST
         service_probe();
+#ifdef KOS_TCP_MEMORY_TEST
+        service_memory_probe();
+#endif
 #endif
         kos::process::SchedulerAPI::SleepThread(worker_ms);
     }

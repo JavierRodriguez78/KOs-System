@@ -21,7 +21,14 @@
 #define LWIP_NETIF_LOOPBACK 0
 #define LWIP_HAVE_LOOPIF 0
 #define LWIP_SINGLE_NETIF 1
+// Opt-in measurement only: leave allocation sizes and TCP timers unchanged.
+#ifdef KOS_TCP_MEMORY_TEST
+#define LWIP_STATS 1
+#define MEM_STATS 1
+#define MEMP_STATS 1
+#else
 #define LWIP_STATS 0
+#endif
 #define LWIP_NOASSERT_ON_ERROR 1
 #define IP_FORWARD 0
 #define IP_REASSEMBLY 0
