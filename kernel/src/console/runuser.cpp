@@ -120,6 +120,10 @@ void RunUserHello(uint32_t argc, const char* const* argv, int32_t terminal) {
         inherited.tcp_fixture_peer = 2;
     if (argc == 2 && is("probe-tcp-live-exit"))
         inherited.tcp_fixture_peer = 0;
+#ifdef KOS_RING3_PASSIVE_TEST
+    if (argc == 2 && is("probe-tcp-passive"))
+        inherited.tcp_fixture_peer = 3;
+#endif
 #endif
     kos::lib::UserElf program;
     const uint32_t size = (uint32_t)kos_hello_user_end - (uint32_t)kos_hello_user_begin;

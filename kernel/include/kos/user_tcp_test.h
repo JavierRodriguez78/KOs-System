@@ -8,6 +8,8 @@
 #define KOS_SC_TEST_TCP_POLL    56
 #define KOS_SC_TEST_TCP_CLOSE   57
 #define KOS_SC_TEST_TCP_CANCEL  58
+#define KOS_SC_TEST_TCP_LISTEN  80
+#define KOS_SC_TEST_TCP_ACCEPT  81
 #define KOS_TEST_TCP_MAX_BYTES 512u
 typedef struct kos_test_tcp_result {
     int32_t result;
