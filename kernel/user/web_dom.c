@@ -3,7 +3,7 @@
 
 struct Span { const uint8_t *p; uint32_t n; };
 struct Tag {
-    struct Span name, vals[4];
+    struct Span name, vals[7];
     unsigned closing, seen;
 };
 struct Parser {
@@ -20,7 +20,7 @@ static const char *const names[] = {
     [DOM_A] = "a", [DOM_IMG] = "img", [DOM_BR] = "br", [DOM_EM] = "em",
     [DOM_STRONG] = "strong", [DOM_SPAN] = "span", [DOM_PRE] = "pre", [DOM_CODE] = "code"
 };
-static const char *const attributes[] = {"href", "src", "alt", "title"};
+static const char *const attributes[] = {"href", "src", "alt", "title", "id", "class", "style"};
 static const char *const opaque[] = {
     "script", "style", "iframe", "template", "textarea", "xmp", "noscript", "svg", "math"
 };
@@ -34,6 +34,10 @@ static int match(struct Span s, const char *name, int fold) {
     for (uint32_t i = 0; i < s.n; ++i)
         if (!name[i] || (fold ? lower(s.p[i]) : s.p[i]) != (unsigned char)name[i]) return 0;
     return !name[s.n];
+}
+
+const char *web_dom_tag_name(unsigned kind) {
+    return kind < sizeof(names) / sizeof(*names) ? names[kind] : 0;
 }
 
 static unsigned classify(struct Span name) {
@@ -203,8 +207,9 @@ static int open_node(struct Parser *p, unsigned k, const struct Tag *t) {
     if (push && p->top == WEB_DOM_DEPTH_MAX) return 0;
     struct web_dom_node *node = add(p, k);
     if (!node) return 0;
-    uint16_t *fields[] = {&node->href, &node->src, &node->alt, &node->title};
-    const unsigned eligible = k == DOM_A ? 9u : k == DOM_IMG ? 14u : 8u;
+    uint16_t *fields[] = {&node->href, &node->src, &node->alt, &node->title,
+                          &node->id, &node->classes, &node->style};
+    const unsigned eligible = (k == DOM_A ? 9u : k == DOM_IMG ? 14u : 8u) | 112u;
     for (unsigned i = 0; i < sizeof(fields) / sizeof(*fields); ++i)
         if ((t->seen & eligible & (1u << i)) && !(*fields[i] = store(p->dom, t->vals[i])))
             return 0;

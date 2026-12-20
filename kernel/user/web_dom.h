@@ -20,7 +20,7 @@ enum web_dom_result { WEB_DOM_OK, WEB_DOM_INVALID_UTF8, WEB_DOM_LIMIT, WEB_DOM_A
 struct web_dom_node {
     /* Index 0 and string offset 0 mean absent. The document root is node 1. */
     uint16_t kind, parent, first_child, last_child, next;
-    uint16_t text, href, src, alt, title;
+    uint16_t text, href, src, alt, title, id, classes, style;
 };
 
 struct web_dom {
@@ -32,6 +32,7 @@ struct web_dom {
 /* Counted UTF-8 input must not overlap out. No filesystem/network callbacks.
  * A failed parse sets count and used to zero; do not consume partial nodes.
  * Contents and attribute values are inert data, not a sanitizer's result. */
+const char *web_dom_tag_name(unsigned kind);
 enum web_dom_result web_dom_parse(const void *input, uint32_t length, struct web_dom *out);
 
 #endif
