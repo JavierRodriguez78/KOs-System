@@ -183,7 +183,7 @@ struct Client {
 };
 
 #ifdef KOS_TCP_LWIP_TEST
-constexpr unsigned payload_size = 8192;
+constexpr unsigned payload_size = 64 * 1024;
 constexpr uint32_t fixture_ip = 0x0a000264u;
 constexpr uint16_t fixture_port = 19000, cancel_port = 19002;
 Packet delayed;
@@ -407,7 +407,9 @@ constexpr uint16_t server_port = 19010;
 constexpr uint32_t server_peer = 0x0a000202u; // QEMU SLIRP local gateway only.
 constexpr unsigned server_max_sessions = 2;
 constexpr uint32_t server_idle_ms = 10000;
-constexpr uint32_t server_payload_cap = 8192;
+// Allow the bounded 64 KiB integration transfer plus the FIN probe.
+// This is a byte counter, not a buffer size; storage remains fixed.
+constexpr uint32_t server_payload_cap = 72 * 1024;
 struct EchoSession {
     Client connection{};
     uint8_t pending[256]{};
@@ -723,6 +725,10 @@ void service_input() {
             if (delta < 0x80000000u) {
                 deliver(packet);
                 deliver(delayed);
+                // Inject one repeat of the same valid segment. The exact
+                // byte stream must still reach the application only once.
+                deliver(delayed);
+                Logger::Log("NET158 TCP DUPLICATE DELIVERED");
                 held_data = false;
                 reordered_data = true;
                 continue;
