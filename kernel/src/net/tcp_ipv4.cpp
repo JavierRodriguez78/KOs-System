@@ -4,6 +4,9 @@
 #include <arch/x86/hardware/cpu/smp.hpp>
 #include <console/logger.hpp>
 #include <lib/libc/string.h>
+#ifdef KOS_TCP_MAILBOX_TEST
+#include <kos/user_syscall.h>
+#endif
 #include <process/thread_manager.hpp>
 #include <process/scheduler.hpp>
 #include <process/timer.hpp>
@@ -193,6 +196,199 @@ bool advertised_zero[2];
 uint32_t start_ms, window_full_since;
 #endif
 
+#ifdef KOS_TCP_MAILBOX_TEST
+using Mailbox = UserTcpMailbox;
+using MailOp = Mailbox::Op;
+constexpr uint32_t mailbox_ip = 0x0a000264u;
+constexpr uint16_t mailbox_port = 19000;
+constexpr uint16_t mailbox_timeout_port = 19002;
+Mailbox mailbox;
+smp::SpinLock mailbox_lock;
+struct MailboxGuard {
+    uint32_t flags = smp::SpinLockIrqSave(mailbox_lock);
+    ~MailboxGuard() { smp::SpinUnlockIrqRestore(mailbox_lock, flags); }
+};
+struct MailSocket {
+    Client client{};
+    Mailbox::Job pending_connect{};
+    bool connecting{};
+};
+MailSocket sockets[Mailbox::Slots];
+
+void finish_mail(const Mailbox::Job& job, const Mailbox::Reply& reply) {
+    MailboxGuard guard;
+    (void)mailbox.finish(job, reply); // cancellation may invalidate a completion
+}
+
+void service_mailboxes() {
+    for (unsigned i = 0; i < Mailbox::Slots; ++i) {
+        auto& socket = sockets[i];
+        auto& client = socket.client;
+        Mailbox::Job job{};
+        bool have_job;
+        {
+            MailboxGuard guard;
+            have_job = mailbox.take(i, job);
+        }
+        // Every lwIP call below runs only in the worker and without mailbox_lock.
+        if (have_job) {
+            Mailbox::Reply reply{};
+            const auto& c = job.command;
+            switch (c.op) {
+            case MailOp::Abort:
+                client.cancel();
+                socket.connecting = false;
+                socket.pending_connect = {};
+                break;
+            case MailOp::Connect: {
+                ip_addr_t peer;
+                IP_ADDR4(&peer, 10, 0, 2, 100);
+                if (c.ipv4 == mailbox_ip && c.port >= mailbox_port &&
+                    c.port <= mailbox_timeout_port && client.connect(peer, c.port)) {
+                    socket.pending_connect = job;
+                    socket.connecting = true;
+                    continue;
+                }
+                reply.result = KOS_SC_E_UNAVAILABLE;
+                break;
+            }
+            case MailOp::Read:
+                if (client.state == Client::State::Error) {
+                    reply.result = KOS_SC_E_IO;
+                } else {
+                    reply.count = client.read(reply.bytes, c.count);
+                    reply.result = reply.count || client.state == Client::State::Eof
+                        ? int32_t(reply.count) : KOS_SC_E_AGAIN;
+                }
+                break;
+            case MailOp::Write:
+                reply.result = client.write(c.bytes, c.count);
+                if (!reply.result)
+                    reply.result = client.state == Client::State::Connected
+                        ? KOS_SC_E_AGAIN : KOS_SC_E_IO;
+                break;
+            case MailOp::Close:
+                reply.result = client.close() ? KOS_SC_OK :
+                    client.state == Client::State::Error ? KOS_SC_E_IO : KOS_SC_E_AGAIN;
+                break;
+            }
+            finish_mail(job, reply);
+        }
+        if (!socket.connecting) continue;
+        const auto& connect = socket.pending_connect;
+        Mailbox::Reply reply{};
+        if (client.state == Client::State::Connecting) {
+            if (tcp_now_ms - client.started_ms < connect.command.timeout_ms) continue;
+            client.cancel();
+            reply.result = KOS_SC_E_TIMEOUT;
+        } else if (client.state != Client::State::Connected) {
+            client.cancel();
+            reply.result = KOS_SC_E_IO;
+        }
+        finish_mail(connect, reply);
+        socket.pending_connect = {};
+        socket.connecting = false;
+    }
+}
+
+// These owners belong to the in-kernel fixture only. It exercises the real
+// transport without granting any process access or exposing syscalls.
+void service_mailbox_fixture() {
+    enum class Phase : uint8_t { Connect, Write, Read, Close, Done };
+    struct Flow { uint32_t handle; Phase phase; unsigned offset; bool submitted; };
+    static Flow flows[2]{};
+    static uint32_t started, timeout_handle, abandoned;
+    static bool initialized, done, failed, timed_out;
+    if (done || failed || !link.ip) return;
+    if (!initialized) { initialized = true; started = tcp_now_ms; }
+    auto fail = [&]() {
+        ReleaseMailboxOwner(101);
+        ReleaseMailboxOwner(102);
+        Logger::Log("TCP MAILBOX WORKER FAIL");
+        failed = true;
+    };
+    if (tcp_now_ms - started > 20000u) { fail(); return; }
+    if (!flows[0].handle && !flows[1].handle) {
+        flows[0].handle = OpenMailboxPeer(101, 0, 5000);
+        flows[1].handle = OpenMailboxPeer(102, 1, 5000);
+        if (!flows[0].handle || !flows[1].handle ||
+            flows[0].handle == flows[1].handle ||
+            CancelMailbox(102, flows[0].handle) || OpenMailboxPeer(103, 0, 5000))
+            fail();
+        return;
+    }
+    for (unsigned i = 0; i < 2; ++i) {
+        auto& f = flows[i];
+        const uint32_t owner = 101 + i;
+        if (f.phase == Phase::Done) continue;
+        if (f.phase != Phase::Connect && !f.submitted) {
+            Mailbox::Command cmd{};
+            cmd.op = f.phase == Phase::Write ? MailOp::Write :
+                f.phase == Phase::Read ? MailOp::Read : MailOp::Close;
+            if (f.phase != Phase::Close) cmd.count = uint16_t(4u - f.offset);
+            if (f.phase == Phase::Write)
+                for (unsigned j = 0; j < cmd.count; ++j)
+                    cmd.bytes[j] = uint8_t(16u*i + f.offset + j + 1u);
+            if (!SubmitMailbox(owner, f.handle, cmd)) { fail(); return; }
+            f.submitted = true;
+            continue;
+        }
+        Mailbox::Reply reply{};
+        uint32_t ticket{};
+        if (!PeekMailbox(owner, f.handle, reply, ticket)) continue;
+        if (PeekMailbox(103, f.handle, reply, ticket) ||
+            !AcknowledgeMailbox(owner, f.handle, ticket)) { fail(); return; }
+        f.submitted = false;
+        if (f.phase == Phase::Connect && reply.result == KOS_SC_OK) {
+            f.phase = Phase::Write;
+        } else if (reply.result == KOS_SC_E_AGAIN && f.phase != Phase::Connect) {
+            continue;
+        } else if ((f.phase == Phase::Write || f.phase == Phase::Read) &&
+                   reply.result > 0 && unsigned(reply.result) <= 4u - f.offset) {
+            if (f.phase == Phase::Read) {
+                if (reply.count != reply.result) { fail(); return; }
+                for (unsigned j = 0; j < reply.count; ++j)
+                    if (reply.bytes[j] != uint8_t(121u + 16u*i + f.offset + j)) {
+                        fail(); return;
+                    }
+            }
+            f.offset += unsigned(reply.result);
+            if (f.offset == 4) {
+                f.phase = f.phase == Phase::Write ? Phase::Read : Phase::Close;
+                f.offset = 0;
+            }
+        } else if (f.phase == Phase::Close && reply.result == KOS_SC_OK) {
+            f.phase = Phase::Done;
+        } else { fail(); return; }
+    }
+    if (flows[0].phase != Phase::Done || flows[1].phase != Phase::Done) return;
+    if (!abandoned) {
+        abandoned = OpenMailboxPeer(101, 2, 5000);
+        return;
+    }
+    if (!timeout_handle) {
+        ReleaseMailboxOwner(101);
+        timeout_handle = OpenMailboxPeer(102, 2, 300);
+        if (!timeout_handle || timeout_handle == abandoned) fail();
+        return;
+    }
+    if (!timed_out) {
+        Mailbox::Reply reply{};
+        uint32_t ticket{};
+        if (!PeekMailbox(102, timeout_handle, reply, ticket)) return;
+        if (reply.result != KOS_SC_E_TIMEOUT ||
+            !AcknowledgeMailbox(102, timeout_handle, ticket)) { fail(); return; }
+        timed_out = true;
+        return;
+    }
+    const auto fresh = OpenMailboxPeer(101, 2, 5000);
+    if (!fresh || fresh == abandoned || CancelMailbox(101, abandoned) ||
+        !CancelMailbox(101, fresh)) { fail(); return; }
+    Logger::Log("TCP MAILBOX WORKER PASS");
+    done = true;
+}
+#endif
+
 uint32_t host_word(const ip4_addr_t& ip) { return lwip_ntohl(ip4_addr_get_u32(&ip)); }
 ip4_addr_t net_word(uint32_t ip) {
     ip4_addr_t address;
@@ -205,6 +401,12 @@ err_t output(netif*, pbuf* p, const ip4_addr_t* dest) {
     uint8_t packet[mtu];
     if (pbuf_copy_partial(p, packet, p->tot_len, 0) != p->tot_len) return ERR_BUF;
     const auto dst = host_word(*dest);
+#ifdef KOS_TCP_MAILBOX_TEST
+    if (dst != mailbox_ip || packet[0] != 0x45) return ERR_RTE;
+    const unsigned mailbox_dest_port = (unsigned(packet[22]) << 8) | packet[23];
+    if (mailbox_dest_port == mailbox_timeout_port) return ERR_OK; // synthetic timeout, no frame
+    if (mailbox_dest_port != mailbox_port && mailbox_dest_port != mailbox_port + 1) return ERR_RTE;
+#endif
 #ifdef KOS_TCP_LWIP_TEST
     const unsigned port = (unsigned(packet[22]) << 8) | packet[23];
     if (dst == fixture_ip && (packet[33] & 0x12u) == 0x02u) {
@@ -270,7 +472,7 @@ void update_link() {
     netif_set_link_up(&iface);
     if (link.ip) netif_set_up(&iface);
     QueueGuard guard;
-#ifdef KOS_TCP_LWIP_TEST
+#if defined(KOS_TCP_LWIP_TEST) || defined(KOS_TCP_MAILBOX_TEST)
     ingress = link.ip != 0;
 #else
     // No endpoint is enabled in #232. #158 will enable input while a
@@ -477,6 +679,10 @@ void worker() {
         update_link();
         service_input();
         sys_check_timeouts();
+#ifdef KOS_TCP_MAILBOX_TEST
+        service_mailboxes();
+        service_mailbox_fixture();
+#endif
 #ifdef KOS_TCP_LWIP_TEST
         service_probe();
 #endif
@@ -484,6 +690,39 @@ void worker() {
     }
 }
 }
+
+#ifdef KOS_TCP_MAILBOX_TEST
+uint32_t OpenMailboxPeer(uint32_t owner, unsigned peer, uint16_t timeout_ms) {
+    if (peer > 2) return 0;
+    Mailbox::Command cmd{};
+    cmd.op = MailOp::Connect;
+    cmd.ipv4 = mailbox_ip;
+    cmd.port = mailbox_port + peer;
+    cmd.timeout_ms = timeout_ms;
+    MailboxGuard guard;
+    return mailbox.open(owner, cmd);
+}
+bool SubmitMailbox(uint32_t owner, uint32_t handle, const Mailbox::Command& cmd) {
+    MailboxGuard guard;
+    return mailbox.submit(owner, handle, cmd);
+}
+bool PeekMailbox(uint32_t owner, uint32_t handle, Mailbox::Reply& reply, uint32_t& ticket) {
+    MailboxGuard guard;
+    return mailbox.peek(owner, handle, reply, ticket);
+}
+bool AcknowledgeMailbox(uint32_t owner, uint32_t handle, uint32_t ticket) {
+    MailboxGuard guard;
+    return mailbox.acknowledge(owner, handle, ticket);
+}
+bool CancelMailbox(uint32_t owner, uint32_t handle) {
+    MailboxGuard guard;
+    return mailbox.cancel(owner, handle);
+}
+void ReleaseMailboxOwner(uint32_t owner) {
+    MailboxGuard guard;
+    mailbox.owner_exited(owner);
+}
+#endif
 
 void Enqueue(uint32_t generation, const uint8_t* ip, uint16_t len) {
     if (!ip || len < 40 || len > mtu) return;

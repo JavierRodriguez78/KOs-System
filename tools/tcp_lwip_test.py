@@ -2,6 +2,7 @@
 """Exercise the raw TCP/IPv4 bridge to loopback-only host peers."""
 from pathlib import Path
 import shutil
+from contextlib import ExitStack
 import socket
 import subprocess
 import sys
@@ -34,7 +35,26 @@ def exchange(listener, round_no):
         # socket. The guest verifies its FIN in the IPv4 transmit callback.
 
 
-def run(iso, seed, cpus, dhcp=False):
+def exchange_mailboxes(listeners):
+    # Withhold both replies until BOTH peers have sent data: a sequential
+    # guest controller cannot satisfy this barrier.
+    with ExitStack() as cleanup:
+        peers = [cleanup.enter_context(listener.accept()[0]) for listener in listeners]
+        for i, peer in enumerate(peers):
+            peer.settimeout(15)
+            request = bytearray()
+            while len(request) < 4:
+                chunk = peer.recv(4 - len(request))
+                if not chunk:
+                    raise RuntimeError("Mailbox request closed early")
+                request.extend(chunk)
+            if request != bytes(range(1 + i * 16, 5 + i * 16)):
+                raise RuntimeError("Mailbox request differs from its assigned peer")
+        for i, peer in enumerate(peers):
+            peer.sendall(bytes(range(121 + i * 16, 125 + i * 16)))
+
+
+def run(iso, seed, cpus, dhcp=False, mailbox=False):
     with tempfile.TemporaryDirectory(prefix="kos-lwip-tcp-") as directory:
         root = Path(directory)
         serial, disk = root / "serial.log", root / "disk.img"
@@ -70,12 +90,18 @@ def run(iso, seed, cpus, dhcp=False):
                     return serial.read_text(errors="replace") if serial.exists() else ""
 
                 try:
-                    for round_no, listener in enumerate(listeners):
-                        exchange(listener, round_no)
+                    if mailbox:
+                        exchange_mailboxes(listeners)
+                    else:
+                        for round_no, listener in enumerate(listeners):
+                            exchange(listener, round_no)
                     limit = time.monotonic() + 10
                     while time.monotonic() < limit and vm.poll() is None:
                         log = read_log()
-                        if FAIL in log:
+                        if mailbox and "TCP MAILBOX WORKER PASS" in log:
+                            print(f"TCP mailbox worker: PASS ({cpus} vCPU, concurrent private sessions, cancellation and timeout)")
+                            return
+                        if FAIL in log or "TCP MAILBOX WORKER FAIL" in log:
                             break
                         if PASS in log:
                             if log.count("NET158 TCP ZERO WINDOW OBSERVED") != len(listeners):
@@ -100,4 +126,4 @@ def run(iso, seed, cpus, dhcp=False):
 
 if __name__ == "__main__":
     for cpus in (1, 4):
-        run(Path(sys.argv[1]).resolve(strict=True), Path(sys.argv[2]).resolve(strict=True), cpus, dhcp=cpus == 4)
+        run(Path(sys.argv[1]).resolve(strict=True), Path(sys.argv[2]).resolve(strict=True), cpus, dhcp=cpus == 4, mailbox="--mailbox" in sys.argv[3:])
