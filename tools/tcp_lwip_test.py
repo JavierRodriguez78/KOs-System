@@ -3,6 +3,7 @@
 from pathlib import Path
 import shutil
 from contextlib import ExitStack
+import re
 import socket
 import subprocess
 import sys
@@ -57,7 +58,26 @@ def exchange_mailboxes(listeners):
             peer.sendall(bytes(range(121 + i * 16, 125 + i * 16)))
 
 
-def run(iso, seed, cpus, dhcp=False, mailbox=False):
+def memory_result(log):
+    expected = {"heap-bytes", "tcp-pcb", "tcp-seg", "pbuf-pool", "pbuf-header"}
+    rows = re.findall(r"^NET158 TCP MEMORY ([a-z-]+) baseline=(\d+) used=(\d+) peak=(\d+) cap=(\d+)$",
+                      log, re.MULTILINE)
+    if len(rows) != len(expected) or {row[0] for row in rows} != expected:
+        raise RuntimeError("Missing or repeated TCP memory counters")
+    for name, baseline, used, peak, cap in rows:
+        base, current, high, capacity = map(int, (baseline, used, peak, cap))
+        if current != base or not 0 <= base <= high <= capacity:
+            raise RuntimeError(f"TCP {name} did not return to baseline or exceeded capacity")
+        if name != "pbuf-header" and high == base:
+            raise RuntimeError(f"TCP {name} was not exercised")
+        print(f"TCP memory {name}: baseline={base} used={current} peak={high} cap={capacity}")
+    fixed = re.findall(r"^NET158 TCP MEMORY fixed client=(\d+) queue=(\d+)$", log, re.MULTILINE)
+    if len(fixed) != 1 or not all(int(n) > 0 for n in fixed[0]):
+        raise RuntimeError("Missing fixed TCP storage measurement")
+    print(f"TCP fixed storage: client={fixed[0][0]} B queue={fixed[0][1]} B")
+
+
+def run(iso, seed, cpus, dhcp=False, mailbox=False, memory=False):
     with tempfile.TemporaryDirectory(prefix="kos-lwip-tcp-") as directory:
         root = Path(directory)
         serial, disk = root / "serial.log", root / "disk.img"
@@ -98,13 +118,13 @@ def run(iso, seed, cpus, dhcp=False, mailbox=False):
                     else:
                         for round_no, listener in enumerate(listeners):
                             exchange(listener, round_no)
-                    limit = time.monotonic() + 10
+                    limit = time.monotonic() + (155 if memory else 10)
                     while time.monotonic() < limit and vm.poll() is None:
                         log = read_log()
                         if mailbox and "TCP MAILBOX WORKER PASS" in log:
                             print(f"TCP mailbox worker: PASS ({cpus} vCPU, concurrent private sessions, cancellation and timeout)")
                             return
-                        if FAIL in log or "TCP MAILBOX WORKER FAIL" in log:
+                        if FAIL in log or "TCP MAILBOX WORKER FAIL" in log or "NET158 TCP MEMORY FAIL" in log:
                             break
                         if PASS in log:
                             if log.count("NET158 TCP ZERO WINDOW OBSERVED") != len(listeners):
@@ -113,6 +133,11 @@ def run(iso, seed, cpus, dhcp=False, mailbox=False):
                                 raise RuntimeError("guest did not demonstrate repeated timeout/cancel reuse")
                             if dhcp and "NetworkManager: DHCP lease from" not in log:
                                 raise RuntimeError("DHCP did not issue a lease")
+                            if memory:
+                                if "NET158 TCP MEMORY PASS" not in log:
+                                    time.sleep(0.1)
+                                    continue
+                                memory_result(log)
                             mode = "DHCP" if dhcp else "static"
                             print(f"lwIP TCP/IPv4: PASS ({cpus} vCPU, {mode}, 2 verified streams, zero-window recovery, repeated timeout/cancel, reorder, FIN, reconnect, lost SYN retried)")
                             return
@@ -129,4 +154,5 @@ def run(iso, seed, cpus, dhcp=False, mailbox=False):
 
 if __name__ == "__main__":
     for cpus in (1, 4):
-        run(Path(sys.argv[1]).resolve(strict=True), Path(sys.argv[2]).resolve(strict=True), cpus, dhcp=cpus == 4, mailbox="--mailbox" in sys.argv[3:])
+        run(Path(sys.argv[1]).resolve(strict=True), Path(sys.argv[2]).resolve(strict=True), cpus, dhcp=cpus == 4, mailbox="--mailbox" in sys.argv[3:],
+            memory="--memory" in sys.argv[3:])
