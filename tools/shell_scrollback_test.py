@@ -12,6 +12,7 @@ import tempfile
 import time
 
 sys.dont_write_bytecode = True
+from qemu_accel import selected as selected_accel
 from context_menu_test import picture, pixel, wait
 
 BG = bytes.fromhex("0e131b")
@@ -97,7 +98,7 @@ def run(iso, seed, graphical, temp, clock=False, tabs=False, trace_fd=None, trac
         return serial.read_text(errors="replace") if serial.exists() else ""
 
     with subprocess.Popen([
-        "qemu-system-i386", "-accel", "tcg", "-m", "256", "-smp", os.environ.get("KOS_QEMU_CPUS", "2"),
+        "qemu-system-i386", "-accel", selected_accel(), "-m", "256", "-smp", os.environ.get("KOS_QEMU_CPUS", "2"),
         "-boot", "d", "-cdrom", str(iso), "-drive", f"file={disk},format=raw,if=ide,snapshot=on",
         "-display", "none", "-monitor", "none",
         "-serial", f"file:{serial}", "-qmp", f"unix:{qmp},server=on,wait=off",
