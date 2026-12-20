@@ -35,6 +35,7 @@
 #include <services/user_service.hpp>
 #include <ui/input.hpp>
 #include <ui/gpu_scene.hpp>
+#include <ui/gpu_compute.hpp>
 #include <ui/gpu_triangle.hpp>
 
 extern "C" void sys_flush_keys();
@@ -381,6 +382,7 @@ void ThreadedShell::RunCommandLine() {
         TTY::Write("  gpuinfo        - virtio-gpu device and control queue\n");
         TTY::Write("  gputri         - Window with a triangle drawn by the virtual GPU\n");
         TTY::Write("  gpuscene       - Depth and textures: virtual GPU and CPU side by side\n");
+        TTY::Write("  gpucompute     - Matrix products: virtual GPU against CPU, timed\n");
         TTY::Write("  mousespace [w h]- Calibrate mouse to desktop resolution\n");
         TTY::Write("  mousespace auto - Auto calibrate mouse desktop space\n");
         TTY::Write("\nThread Management:\n");
@@ -657,6 +659,14 @@ void ThreadedShell::RunCommandLine() {
     // Fast-path: depth and textures, the device against the CPU (#50)
     if (String::strcmp((const int8_t*)command, (const int8_t*)"gpuscene", 8) == 0 && command[8] == '\0') {
         kos::ui::RunGpuScene(
+            [](void*, const char* line) { TTY::Write(line); TTY::Write("\n"); }, nullptr);
+        input_buffer_pos = 0;
+        return;
+    }
+
+    // Fast-path: matrix products, the device against the CPU (#273)
+    if (String::strcmp((const int8_t*)command, (const int8_t*)"gpucompute", 10) == 0 && command[10] == '\0') {
+        kos::ui::RunGpuCompute(
             [](void*, const char* line) { TTY::Write(line); TTY::Write("\n"); }, nullptr);
         input_buffer_pos = 0;
         return;

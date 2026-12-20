@@ -59,7 +59,7 @@ void CommandStream::CreateDsa(uint32_t handle, bool depth) {
     for (uint32_t i = 0; i < 3; ++i) Dw(0);
 }
 
-void CommandStream::CreateShader(uint32_t handle, uint32_t stage, const char* tgsi) {
+void CommandStream::CreateShader(uint32_t handle, uint32_t stage, const char* tgsi, uint32_t tokens) {
     uint32_t bytes = 0;
     while (tgsi[bytes]) ++bytes;
     ++bytes;                                        // its NUL travels too
@@ -68,7 +68,7 @@ void CommandStream::CreateShader(uint32_t handle, uint32_t stage, const char* tg
     Dw(handle);
     Dw(stage);
     Dw(bytes);                                      // whole: no continuation
-    Dw(virgl_cmd::kShaderTokens);
+    Dw(tokens ? tokens : virgl_cmd::kShaderTokens);
     Dw(0);                                          // no stream output
     for (uint32_t w = 0; w < words; ++w) {
         uint32_t v = 0;
@@ -101,13 +101,21 @@ void CommandStream::CreateSurface(uint32_t handle, uint32_t resource, uint32_t f
 }
 
 void CommandStream::CreateSamplerView(uint32_t handle, uint32_t resource, bool alpha) {
+    SamplerView(handle, resource, virgl_hw::FORMAT_B8G8R8A8_UNORM, alpha ? virgl_cmd::SWIZZLE_RGBA : virgl_cmd::SWIZZLE_RGB1);
+}
+
+void CommandStream::CreateFloatView(uint32_t handle, uint32_t resource) {
+    SamplerView(handle, resource, virgl_hw::FORMAT_R32G32B32A32_FLOAT, virgl_cmd::SWIZZLE_RGBA);
+}
+
+void CommandStream::SamplerView(uint32_t handle, uint32_t resource, uint32_t format, uint32_t swizzle) {
     if (!Begin(virgl_cmd::CREATE_OBJECT, virgl_cmd::OBJ_SAMPLER_VIEW, 6)) return;
     Dw(handle);
     Dw(resource);
-    Dw(virgl_hw::FORMAT_B8G8R8A8_UNORM | virgl_hw::TARGET_TEXTURE_2D << 24);
+    Dw(format | virgl_hw::TARGET_TEXTURE_2D << 24);
     Dw(0);                                          // layers
     Dw(0);                                          // levels
-    Dw(alpha ? virgl_cmd::SWIZZLE_RGBA : virgl_cmd::SWIZZLE_RGB1);
+    Dw(swizzle);
 }
 
 void CommandStream::CreateSampler(uint32_t handle) {
@@ -122,18 +130,18 @@ void CommandStream::DestroyObject(uint32_t object_type, uint32_t handle) {
     Dw(handle);
 }
 
-void CommandStream::SetSamplerView(uint32_t handle) {
-    if (!Begin(virgl_cmd::SET_SAMPLER_VIEWS, 0, 3)) return;
+void CommandStream::SetSamplerViews(const uint32_t* handles, uint32_t count) {
+    if (!Begin(virgl_cmd::SET_SAMPLER_VIEWS, 0, 2 + count)) return;
     Dw(virgl_cmd::SHADER_FRAGMENT);
     Dw(0);                                          // first slot
-    Dw(handle);
+    for (uint32_t i = 0; i < count; ++i) Dw(handles[i]);
 }
 
-void CommandStream::BindSampler(uint32_t handle) {
-    if (!Begin(virgl_cmd::BIND_SAMPLER_STATES, 0, 3)) return;
+void CommandStream::BindSamplers(uint32_t handle, uint32_t count) {
+    if (!Begin(virgl_cmd::BIND_SAMPLER_STATES, 0, 2 + count)) return;
     Dw(virgl_cmd::SHADER_FRAGMENT);
     Dw(0);                                          // first slot
-    Dw(handle);
+    for (uint32_t i = 0; i < count; ++i) Dw(handle);
 }
 
 void CommandStream::SetConstants(uint32_t stage, const uint32_t* dwords, uint32_t count) {

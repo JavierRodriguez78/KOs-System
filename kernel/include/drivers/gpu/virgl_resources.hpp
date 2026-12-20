@@ -41,6 +41,7 @@ enum class ResourceKind : uint8_t {
     Color,      // 2D BGRA8 render target and texture, 4 bytes a pixel
     Depth,      // 2D depth 24 + stencil 8, 4 bytes a pixel
     Scanout,    // 2D BGRA8 render target a display shows; no guest memory: never transferred
+    Float,          // RGBA, 32-bit floats: drawn into and read by shaders (#273)
 };
 
 const char* ResourceKindName(ResourceKind k);

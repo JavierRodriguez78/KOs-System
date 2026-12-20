@@ -1,0 +1,164 @@
+// Matrix products with VirGL (#273). See include/drivers/gpu/virgl_compute.hpp
+// and kernel/docs/gpu_compute.md.
+
+#include <drivers/gpu/virgl_compute.hpp>
+#include <drivers/gpu/virtio_gpu_proto.hpp>
+
+namespace kos { namespace drivers { namespace gpu { namespace virtio_gpu {
+
+namespace {
+
+enum : uint32_t { kBlend = 1, kRaster, kDsa, kVs, kFs, kElements, kSampler, kViewW = 16, kViewV = 32, kSurface = 48 };
+constexpr uint32_t kTokens = 600;
+
+const char kVertexShader[] =
+    "VERT\n"
+    "DCL IN[0]\n"
+    "DCL OUT[0], POSITION\n"
+    "  0: MOV OUT[0], IN[0]\n"
+    "  1: END\n";
+
+// Pixel x holds rows 4x to 4x+3. Texture 0: the weights, four columns of a
+// row in each texel. Texture 1: the input, four values in each texel.
+// CONST[0].x: texels in a row
+#define KOS_ROW(N, A, B, C, D, ROW, OUT) \
+    "  " #A ": UADD TEMP[3].y, TEMP[1].xxxx, IMM[0]." ROW "\n" \
+    "  " #B ": TXF TEMP[5], TEMP[3], SAMP[0], 2D\n" \
+    "  " #C ": DP4 TEMP[5].x, TEMP[5], TEMP[4]\n" \
+    "  " #D ": ADD TEMP[0]." OUT ", TEMP[0], TEMP[5].xxxx\n"
+const char kFragmentShader[] =
+    "FRAG\n"
+    "DCL IN[0], POSITION, LINEAR\n"
+    "DCL OUT[0], COLOR\n"
+    "DCL SAMP[0]\n"
+    "DCL SAMP[1]\n"
+    "DCL SVIEW[0], 2D, FLOAT\n"
+    "DCL SVIEW[1], 2D, FLOAT\n"
+    "DCL CONST[0]\n"
+    "DCL TEMP[0..5]\n"
+    "IMM[0] UINT32 {0, 1, 2, 3}\n"
+    "IMM[1] FLT32 {0.0, 0.0, 0.0, 0.0}\n"
+    "  0: MOV TEMP[0], IMM[1]\n"
+    "  1: F2I TEMP[1].x, IN[0].xxxx\n"
+    "  2: SHL TEMP[1].x, TEMP[1].xxxx, IMM[0].zzzz\n"
+    "  3: MOV TEMP[2], IMM[0].xxxx\n"
+    "  4: BGNLOOP\n"
+    "  5: USGE TEMP[3].x, TEMP[2].xxxx, CONST[0].xxxx\n"
+    "  6: UIF TEMP[3].xxxx\n"
+    "  7: BRK\n"
+    "  8: ENDIF\n"
+    "  9: TXF TEMP[4], TEMP[2], SAMP[1], 2D\n"
+    "  10: MOV TEMP[3], TEMP[2]\n"
+    KOS_ROW(0, 11, 12, 13, 14, "xxxx", "x")
+    KOS_ROW(1, 15, 16, 17, 18, "yyyy", "y")
+    KOS_ROW(2, 19, 20, 21, 22, "zzzz", "z")
+    KOS_ROW(3, 23, 24, 25, 26, "wwww", "w")
+    "  27: UADD TEMP[2].x, TEMP[2].xxxx, IMM[0].yyyy\n"
+    "  28: ENDLOOP\n"
+    "  29: MAX OUT[0], TEMP[0], IMM[1]\n"
+    "  30: END\n";
+#undef KOS_ROW
+
+} // namespace
+
+Gpu3dResult LayerProduct::Open(Gpu3d& gpu, uint32_t side, uint32_t layers) {
+    if (ctx_ || side < 4 || side % 4 || side > kMaxSide || layers == 0 || layers > kMaxLayers) return Gpu3dResult::BadArgs;
+    Gpu3dResult r = gpu.OpenContext("kos-compute", &ctx_);
+    if (r != Gpu3dResult::Ok) { ctx_ = 0; return r; }
+    side_ = side;
+    layers_ = layers;
+    for (uint32_t k = 0; k < layers && r == Gpu3dResult::Ok; ++k) {
+        r = gpu.CreateResource(ctx_, ResourceKind::Float, side / 4, side, &w_[k]);
+        w_data_[k] = (float*)gpu.Data(ctx_, w_[k]);
+    }
+    for (uint32_t k = 0; k <= layers && r == Gpu3dResult::Ok; ++k)
+        r = gpu.CreateResource(ctx_, ResourceKind::Float, side / 4, 1, &v_[k]);
+    if (r == Gpu3dResult::Ok) r = gpu.CreateResource(ctx_, ResourceKind::Vertex, 48, 1, &corners_);
+    if (r == Gpu3dResult::Ok) {
+        in_ = (float*)gpu.Data(ctx_, v_[0]);
+        out_ = (const float*)gpu.Data(ctx_, v_[layers]);
+        // A triangle that covers the whole target
+        const int32_t xy[6] = { -1, -1, 3, -1, -1, 3 };
+        uint32_t* c = (uint32_t*)gpu.Data(ctx_, corners_);
+        for (uint32_t i = 0; i < 3; ++i) {
+            *c++ = F32(xy[i * 2]);
+            *c++ = F32(xy[i * 2 + 1]);
+            *c++ = 0;
+            *c++ = F32(1);
+        }
+        r = gpu.Upload(ctx_, corners_);
+    }
+    if (r == Gpu3dResult::Ok) {
+        CommandStream s(buf_, Gpu3d::kMaxSubmitDwords);
+        s.CreateBlend(kBlend);
+        s.Bind(virgl_cmd::OBJ_BLEND, kBlend);
+        s.CreateRasterizer(kRaster);
+        s.Bind(virgl_cmd::OBJ_RASTERIZER, kRaster);
+        s.CreateDsa(kDsa);
+        s.Bind(virgl_cmd::OBJ_DSA, kDsa);
+        s.CreateShader(kVs, virgl_cmd::SHADER_VERTEX, kVertexShader);
+        s.BindShader(kVs, virgl_cmd::SHADER_VERTEX);
+        s.CreateShader(kFs, virgl_cmd::SHADER_FRAGMENT, kFragmentShader, kTokens);
+        s.BindShader(kFs, virgl_cmd::SHADER_FRAGMENT);
+        const CommandStream::VertexElement position = { 0, virgl_hw::FORMAT_R32G32B32A32_FLOAT };
+        s.CreateVertexElements(kElements, &position, 1);
+        s.Bind(virgl_cmd::OBJ_VERTEX_ELEMENTS, kElements);
+        s.SetVertexBuffer(corners_, 16, 0);
+        s.SetViewport(side / 4, 1);
+        s.CreateSampler(kSampler);
+        s.BindSamplers(kSampler, 2);
+        const uint32_t texels[4] = { side / 4, 0, 0, 0 };
+        s.SetConstants(virgl_cmd::SHADER_FRAGMENT, texels, 4);
+        for (uint32_t k = 0; k < layers; ++k) {
+            s.CreateFloatView(kViewW + k, w_[k]);
+            s.CreateFloatView(kViewV + k, v_[k]);
+            s.CreateSurface(kSurface + k, v_[k + 1], virgl_hw::FORMAT_R32G32B32A32_FLOAT);
+        }
+        r = s.Overflowed() ? Gpu3dResult::BadArgs : gpu.Submit(ctx_, s.Data(), s.Count());
+    }
+    if (r != Gpu3dResult::Ok) Close(gpu);
+    return r;
+}
+
+void LayerProduct::Close(Gpu3d& gpu) {
+    if (ctx_) gpu.CloseContext(ctx_);
+    ctx_ = side_ = layers_ = corners_ = 0;
+    for (float*& p : w_data_) p = nullptr;
+    in_ = nullptr;
+    out_ = nullptr;
+}
+
+Gpu3dResult LayerProduct::UploadWeights(Gpu3d& gpu, uint32_t layer) {
+    return layer < layers_ ? gpu.Upload(ctx_, w_[layer]) : Gpu3dResult::BadArgs;
+}
+
+Gpu3dResult LayerProduct::Start(Gpu3d& gpu) {
+    if (!ctx_) return Gpu3dResult::BadContext;
+    const Gpu3dResult r = gpu.Upload(ctx_, v_[0]);
+    if (r != Gpu3dResult::Ok) return r;
+    CommandStream s(buf_, Gpu3d::kMaxSubmitDwords);
+    for (uint32_t k = 0; k < layers_; ++k) {
+        const uint32_t views[2] = { kViewW + k, kViewV + k };
+        s.SetFramebuffer(kSurface + k, 0);
+        s.SetSamplerViews(views, 2);
+        s.DrawTriangles(0, 3);
+    }
+    return s.Overflowed() ? Gpu3dResult::BadArgs : gpu.Submit(ctx_, s.Data(), s.Count());
+}
+
+const float* LayerProductCpu(const float* const* weights, uint32_t side, uint32_t layers, const float* in, float* work) {
+    const float* x = in;
+    for (uint32_t k = 0; k < layers; ++k) {
+        float* y = work + (k % 2) * side;
+        const float* w = weights[k];
+        for (uint32_t row = 0; row < side; ++row, w += side) {
+            float sum = 0;
+            for (uint32_t i = 0; i < side; ++i) sum += w[i] * x[i];
+            y[row] = sum > 0 ? sum : 0;
+        }
+        x = y;
+    }
+    return x;
+}
+
+}}}} // namespace kos::drivers::gpu::virtio_gpu
