@@ -30,6 +30,25 @@ The host mailbox tests cover two accepted handles, capacity, foreign-owner
 denial, delayed publication and cancellation. The QEMU worker test covers a
 real listen/accept/transfer, an accept timeout, queue expiry/overflow,
 delivery of data sent before accept, cleanup of an active stream and a queued
-connection on owner exit, rebinding and cancellation. Still pending: process
-capabilities and Ring 3 bind/listen/accept wrappers, end-to-end testing with
-actual processes and guest loopback.
+connection on owner exit, rebinding and cancellation. This kernel-only
+profile is separate from the Ring 3 process probe below.
+
+## Private Ring 3 process probe
+
+A separate fixture grants only the built-in passive probe access to listen
+on the existing private guest endpoint. It never takes a caller-selected
+address or port and does not start the synthetic kernel listener. Outgoing
+connect remains denied in this build. A failed accept result copy to userspace
+leaves the child reserved for a retry; process exit reclaims both handles.
+
+Run in a Linux network namespace with only loopback active:
+
+    cmake -S . -B /tmp/kos-ring3-passive -DKOS_TCP_LWIP=ON \
+      -DKOS_TCP_MAILBOX_TEST=ON -DKOS_TCP_PASSIVE_TEST=ON \
+      -DKOS_RING3_TCP_TEST=ON -DKOS_RING3_PASSIVE_TEST=ON
+    cmake --build /tmp/kos-ring3-passive --target ring3-tcp-passive-test
+
+The test starts two real Ring 3 owners in succession, checks denial without
+a capability, accepts from a loopback-only host forward through e1000,
+exchanges bytes and rebinds after exit. Guest-local loopback and a production
+listener API remain out of scope.

@@ -854,7 +854,12 @@ uint32_t Scheduler::UserTcpFixtureOwner(uint8_t& peer) {
     if (task && user_context(task)) {
         for (const auto& item : user_completions) {
             if (item.child != task->task_id) continue;
-            if (item.context.tcp_fixture_peer <= 2 && !item.cancelled && !item.faulted) {
+#ifdef KOS_RING3_PASSIVE_TEST
+            const bool granted = item.context.tcp_fixture_peer == 3;
+#else
+            const bool granted = item.context.tcp_fixture_peer <= 2;
+#endif
+            if (granted && !item.cancelled && !item.faulted) {
                 owner = task->task_id | kIsolatedPidBit;
                 peer = item.context.tcp_fixture_peer;
             }

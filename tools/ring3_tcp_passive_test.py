@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+"""Verify a real Ring 3 owner listening on the private QEMU link."""
+import os
+from pathlib import Path
+import socket
+import subprocess
+import sys
+import tempfile
+
+from context_menu_test import wait
+from shell_scrollback_test import run
+from tcp_server_ipv4_test import read_exact
+
+
+class Probe:
+    def __init__(self, cpus):
+        self.address = "10.0.2.77" if cpus == 1 else "10.0.2.15"
+        self.static = cpus == 1
+        with socket.socket() as reservation:
+            reservation.bind(("127.0.0.1", 0))
+            self.port = reservation.getsockname()[1]
+
+    def prepare(self, disk, temp):
+        self.temp = temp
+        config = temp / "network.cfg"
+        mode = (f"mode=static\nip={self.address}\nmask=255.255.255.0\n"
+                "gateway=10.0.2.2\ndns=10.0.2.2\n") if self.static else "mode=dhcp\n"
+        config.write_text("ifname=eth0\n" + mode, encoding="ascii")
+        subprocess.run(["mcopy", "-o", "-i", str(disk), str(config),
+                        "::/etc/network.cfg"], check=True)
+
+    def qemu_args(self, _temp):
+        forward = f"hostfwd=tcp:127.0.0.1:{self.port}-{self.address}:19010"
+        return ["-netdev", f"user,id=passive,restrict=on,{forward}",
+                "-device", "e1000,netdev=passive,mac=52:54:00:12:34:56"]
+
+    def exercise(self, _shot, qmp, type_text, key):
+        vga = self.temp / "passive.bin"
+
+        def screen():
+            qmp("pmemsave", val=0xB8000, size=4000, filename=str(vga))
+            data = vga.read_bytes()[::2]
+            return "\n".join(data[i:i+80].decode("ascii", "replace").rstrip()
+                             for i in range(0, len(data), 80))
+
+        def command(line):
+            type_text(line)
+            key("ret")
+
+        def completed(marker):
+            visible = screen()
+            if "runuser: exit " in visible and "runuser: exit 0" not in visible:
+                raise RuntimeError(visible)
+            return marker in visible and "runuser: exit 0" in visible
+
+        command("runuser probe-tcp-passive-denied")
+        wait(lambda: completed("TCP passive capability denial PASS"), "capability denial", 10)
+        serial = self.temp / "serial.log"
+        for attempt in (1, 2):
+            command("clear")
+            wait(lambda: "runuser: exit " not in screen(), "clear last result", 5)
+            command("runuser probe-tcp-passive")
+            def ready():
+                visible = screen()
+                if "runuser: exit " in visible or "runuser: timeout" in visible:
+                    raise RuntimeError(visible)
+                return serial.read_text(errors="replace").count("NET234 RING3 ACCEPT READY") == attempt
+
+            wait(ready, f"Ring 3 accept {attempt}", 10)
+            with socket.create_connection(("127.0.0.1", self.port), timeout=5) as peer:
+                peer.sendall(b"Q")
+                if read_exact(peer, 1) != b"R":
+                    raise RuntimeError("Incorrect reply on accepted Ring 3 socket")
+                peer.sendall(b"S")
+                wait(lambda: completed("TCP Ring 3 passive PASS"), "owner exit", 10)
+                try:
+                    if peer.recv(1):
+                        raise RuntimeError("Accepted stream survived owner exit")
+                except ConnectionResetError:
+                    pass
+
+
+if __name__ == "__main__":
+    iso, seed = [Path(p).resolve(strict=True) for p in sys.argv[1:]]
+    for cpus in (1, 4):
+        os.environ["KOS_QEMU_CPUS"] = str(cpus)
+        with tempfile.TemporaryDirectory(prefix="kos-ring3-passive-") as work:
+            run(iso, seed, False, Path(work), scenario=Probe(cpus))
+        print(f"TCP Ring 3 passive: PASS ({cpus} vCPU, capability denial, two owners, "
+              "accept copyout retry, data, exit and rebind)", flush=True)

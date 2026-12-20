@@ -362,6 +362,7 @@ int32_t open_passive(const Mailbox::Command& c) {
 #ifdef KOS_TCP_PASSIVE_TEST
 // Synthetic process-instance owners for the worker test only. Ring 3
 // must use the scheduler's real owner and a separate capability gate.
+#ifndef KOS_RING3_PASSIVE_TEST
 void service_passive_fixture() {
     enum class Phase { Open, Listen, Timeout, Expire, Overflow, Accept, Read, Write, Confirm, Rebind, Cancel, Drained, Done };
     static Phase phase = Phase::Open;
@@ -513,6 +514,7 @@ void service_passive_fixture() {
     }
 }
 #endif
+#endif
 
 void service_mailboxes() {
 #ifdef KOS_TCP_PASSIVE_TEST
@@ -543,6 +545,9 @@ void service_mailboxes() {
             if (passive_listener) {
                 passive_accept = passive_job;
                 passive_since = tcp_now_ms;
+#ifdef KOS_RING3_PASSIVE_TEST
+                Logger::Log("NET234 RING3 ACCEPT READY");
+#endif
                 break;
             }
             reply.result = KOS_SC_E_UNAVAILABLE;
@@ -1344,7 +1349,7 @@ void worker() {
 #if defined(KOS_TCP_SS_TEST) && defined(KOS_RING3_TCP_TEST)
         publish_mailbox_inventory();
 #endif
-#ifdef KOS_TCP_PASSIVE_TEST
+#if defined(KOS_TCP_PASSIVE_TEST) && !defined(KOS_RING3_PASSIVE_TEST)
         service_passive_fixture();
 #elif !defined(KOS_RING3_TCP_TEST)
         service_mailbox_fixture();
@@ -1372,6 +1377,16 @@ uint32_t OpenMailboxPeer(uint32_t owner, unsigned peer, uint16_t timeout_ms, uin
     MailboxGuard guard;
     return mailbox.open(owner, cmd, uid);
 }
+#ifdef KOS_RING3_PASSIVE_TEST
+uint32_t OpenMailboxListener(uint32_t owner, uint32_t uid) {
+    Mailbox::Command cmd{};
+    cmd.op = MailOp::Listen;
+    cmd.ipv4 = ReadLink().ip;
+    cmd.port = passive_port;
+    MailboxGuard guard;
+    return mailbox.open(owner, cmd, uid);
+}
+#endif
 bool SubmitMailbox(uint32_t owner, uint32_t handle, const Mailbox::Command& cmd) {
     MailboxGuard guard;
     return mailbox.submit(owner, handle, cmd);
