@@ -1,0 +1,289 @@
+/* Ring 3 browser chrome and a fixed registry. No filesystem or network I/O. */
+#include "gfx_demo_runtime.h"
+#include "web_url.h"
+#include <kos/user_media.h>
+
+extern const uint8_t font[96][8] __asm__("_ZN3kos3gfx13kFont8x8BasicE");
+
+enum { W = KOS_USER_GFX_WIDTH, H = KOS_USER_GFX_HEIGHT,
+       ROW = 19, VIEW_Y = 79, ROWS = 7, HISTORY = 16,
+       ADDRESS = 0, BACK, FORWARD, RELOAD, STOP, GO, FIRST_LINK };
+enum { INK = 0xe9f0fd, ACCENT = 0x7cead9, LINK = 0xa2c8ff,
+       MUTED = 0x96a8c0, ERROR = 0xffae9f };
+enum Load { IDLE, NEW, REFRESH };
+
+struct Row { const char *text, *href; };
+struct Page { const char *url, *title; const struct Row *rows; int count; };
+static const struct Row home[] = {
+    {"A native browser in Ring 3.", 0},
+    {"Open the offline guide", "guide"},
+    {"About KOs Browser", "about"},
+    {"Try typing kos:/guide.", 0},
+    {"No Internet or file URLs.", 0},
+};
+static const struct Row guide[] = {
+    {"Start page", "home"},
+    {"Tab / Shift+Tab to select.", 0},
+    {"Enter opens a link.", 0},
+    {"You can also click links.", 0},
+    {"Alt+arrows for back and forward.", 0},
+    {"Ctrl+L clears the address bar.", 0},
+    {"F5 reloads; Esc stops.", 0},
+    {"Page Up / Page Down scroll.", 0},
+    {"Side arrows scroll one row.", 0},
+    {"Only bundled pages can open.", 0},
+    {"No history is saved to disk.", 0},
+    {"Read about the browser", "about"},
+};
+static const struct Row about[] = {
+    {"Local pages are built in.", 0},
+    {"No HTML, JavaScript or Internet.", 0},
+    {"Return to the guide", "guide"},
+    {"Return to the start page", "home"},
+};
+#define PAGE(path, title, rows) {"kos:/" path, title, rows, sizeof(rows) / sizeof((rows)[0])}
+static const struct Page pages[] = {
+    PAGE("home", "Start page", home), PAGE("guide", "Offline guide", guide),
+    PAGE("about", "About KOs Browser", about)
+};
+#undef PAGE
+
+static uint32_t frame[W * H];
+static struct {
+    char address[WEB_URL_INPUT_MAX + 1], request[WEB_URL_INPUT_MAX + 1];
+    size_t cursor, offset;
+    int timeline[HISTORY], index, count, scroll, focus, active;
+    enum Load load;
+    uint32_t started;
+    const char *status;
+    int error;
+} ui;
+
+static void rect(int x, int y, int w, int h, uint32_t color) {
+    for (int j = y; j < y + h && j < H; ++j)
+        for (int i = x; i < x + w && i < W; ++i)
+            frame[j * W + i] = color;
+}
+static void text(int x, int y, const char *s, int max, uint32_t color) {
+    for (int i = 0; i < max && s[i]; ++i) {
+        const unsigned c = (unsigned char)s[i];
+        const uint8_t *g = font[c >= 32 && c < 128 ? c - 32 : '?' - 32];
+        for (int r = 0; r < 8; ++r)
+            for (int b = 0; b < 8; ++b)
+                if (g[r] & (1u << b)) rect(x + i * 8 + b, y + r, 1, 1, color);
+    }
+}
+static const struct Page *current(void) { return &pages[ui.timeline[ui.index]]; }
+static int max_scroll(void) { return current()->count > ROWS ? current()->count - ROWS : 0; }
+static void scroll_to(int n) { ui.scroll = n < 0 ? 0 : (n > max_scroll() ? max_scroll() : n); }
+static void set_addr(const char *s) {
+    size_t n = strlen(s);
+    memcpy(ui.address, s, n + 1);
+    ui.cursor = n; ui.offset = 0;
+}
+static void show_page(void) {
+    set_addr(current()->url);
+    ui.scroll = 0;
+    ui.focus = GO;
+    ui.status = "Ready | Offline: kos:/ only";
+    ui.error = 0;
+}
+static void cancel(void) {
+    if (ui.load == IDLE) return;
+    ui.load = IDLE;
+    set_addr(current()->url);
+    ui.status = "Stopped | Offline";
+    ui.error = 0;
+}
+static void seek(int step) {
+    if (ui.load != IDLE) cancel();
+    int next = ui.index + step;
+    if (next >= 0 && next < ui.count) { ui.index = next; show_page(); }
+}
+static void begin(const char *s, enum Load kind) {
+    memcpy(ui.request, s, strlen(s) + 1);
+    ui.load = kind;
+    ui.started = kos_uptime_ms();
+    ui.status = "Loading local page...";
+    ui.error = 0;
+}
+static void finish(void) {
+    struct web_url from, to;
+    const char *active = current()->url;
+    const enum Load load = ui.load;
+    ui.load = IDLE;
+    enum web_url_result result = web_url_parse(active, strlen(active), 0, &from);
+    if (result == WEB_URL_OK)
+        result = web_url_parse(ui.request, strlen(ui.request), &from, &to);
+    if (result == WEB_URL_OK && to.scheme == WEB_URL_KOS && !to.has_fragment &&
+        web_url_check(WEB_URL_LINK, &from, 0, &to, 0) == WEB_URL_OK) {
+        for (unsigned i = 0; i < sizeof(pages) / sizeof(*pages); ++i) {
+            if (strcmp(to.path, pages[i].url + 4)) continue;
+            if (load == NEW && (int)i != ui.timeline[ui.index]) {
+                if (ui.index == HISTORY - 1) {
+                    for (int j = 1; j < HISTORY; ++j) ui.timeline[j - 1] = ui.timeline[j];
+                    --ui.index;
+                }
+                ui.timeline[++ui.index] = (int)i;
+                ui.count = ui.index + 1;
+            }
+            show_page();
+            if (load == REFRESH) ui.status = "Reloaded | Offline";
+            return;
+        }
+    }
+    ui.error = 1;
+    ui.status = result == WEB_URL_OK
+        ? (to.scheme == WEB_URL_KOS ? "Page not available | Try kos:/home"
+                                    : "Internet disabled | Only kos:/ pages")
+        : "Invalid or unsupported address";
+}
+
+static const char *const labels[] = {"Back", "Next", "Reload", "Stop", "Go"};
+static void paint(void) {
+    rect(0, 0, W, H, 0x121c2c);
+    rect(0, 0, W, 2, ui.active ? 0x37bfae : 0x435169);
+    rect(10, 9, W - 20, 24, ui.focus == ADDRESS && ui.active ? 0x315070 : 0x243650);
+    if (ui.cursor < ui.offset) ui.offset = ui.cursor;
+    if (ui.cursor - ui.offset >= 35) ui.offset = ui.cursor - 34;
+    text(18, 17, ui.address + ui.offset, 35, INK);
+    if (ui.focus == ADDRESS && ui.active)
+        rect(18 + (int)(ui.cursor - ui.offset) * 8, 26, 7, 1, ACCENT);
+    for (int i = BACK; i <= GO; ++i) {
+        int x = 10 + (i - BACK) * 60;
+        const int disabled = (i == BACK && ui.index == 0) ||
+            (i == FORWARD && ui.index + 1 == ui.count) || (i == STOP && ui.load == IDLE);
+        rect(x, 38, 56, 21, i == ui.focus && ui.active ? 0x375979 : 0x23364f);
+        text(x + 6, 45, labels[i - BACK], 7, disabled ? MUTED : INK);
+    }
+
+    rect(0, 64, W, 153, 0x192740);
+    text(12, 68, current()->title, 36, ACCENT);
+    for (int i = 0; i < ROWS && ui.scroll + i < current()->count; ++i) {
+        int row = ui.scroll + i, y = VIEW_Y + i * ROW;
+        const struct Row *r = &current()->rows[row];
+        if (r->href) rect(11, y + 1, W - 46, ROW - 2,
+                         ui.focus == FIRST_LINK + row && ui.active ? 0x375979 : 0x263954);
+        text(17, y + 6, r->text, 33, r->href ? LINK : INK);
+    }
+    if (max_scroll()) {
+        rect(W - 30, VIEW_Y, 22, 23, 0x375979);
+        rect(W - 30, VIEW_Y + ROWS * ROW - 23, 22, 23, 0x375979);
+        text(W - 23, VIEW_Y + 7, "^", 1, INK);
+        text(W - 23, VIEW_Y + ROWS * ROW - 15, "v", 1, INK);
+        rect(W - 21, VIEW_Y + 29 + ui.scroll * 30 / max_scroll(), 4, 33, ACCENT);
+    }
+    text(12, H - 15, ui.status, 37, ui.error ? ERROR : MUTED);
+}
+static void activate(int f) {
+    if (f == ADDRESS || f == GO) begin(ui.address, NEW);
+    else if (f == BACK) seek(-1);
+    else if (f == FORWARD) seek(1);
+    else if (f == RELOAD) begin(current()->url, REFRESH);
+    else if (f == STOP) cancel();
+    else if (f - FIRST_LINK < current()->count && current()->rows[f - FIRST_LINK].href)
+        begin(current()->rows[f - FIRST_LINK].href, NEW);
+}
+static void tab(int back) {
+    const int limit = FIRST_LINK + current()->count;
+    do {
+        ui.focus = (ui.focus + (back ? limit - 1 : 1)) % limit;
+    } while (ui.focus >= FIRST_LINK && !current()->rows[ui.focus - FIRST_LINK].href);
+    if (ui.focus >= FIRST_LINK) {
+        int row = ui.focus - FIRST_LINK;
+        if (row < ui.scroll) scroll_to(row);
+        if (row >= ui.scroll + ROWS) scroll_to(row - ROWS + 1);
+    }
+}
+static void mouse(int x, int y) {
+    if (x >= 10 && x < W - 8 && y >= 9 && y < 33) {
+        ui.focus = ADDRESS;
+        const size_t n = strlen(ui.address);
+        const size_t at = ui.offset + (x > 18 ? (size_t)(x - 18) / 8 : 0);
+        ui.cursor = at < n ? at : n;
+    } else if (x >= 10 && x < 310 && (x - 10) % 60 < 56 && y >= 38 && y < 59) {
+        ui.focus = BACK + (x - 10) / 60;
+        activate(ui.focus);
+    } else if (y >= VIEW_Y && y < VIEW_Y + ROWS * ROW) {
+        if (x >= W - 30 && x < W - 8 && max_scroll()) {
+            if (y < VIEW_Y + 23) scroll_to(ui.scroll - 1);
+            if (y >= VIEW_Y + ROWS * ROW - 23) scroll_to(ui.scroll + 1);
+        } else if (x >= 11 && x < W - 35) {
+            const int r = ui.scroll + (y - VIEW_Y) / ROW;
+            if (r < current()->count && current()->rows[r].href) {
+                ui.focus = FIRST_LINK + r;
+                activate(ui.focus);
+            }
+        }
+    }
+}
+static void key(const kos_gfx_event_t *e) {
+    const unsigned k = e->key, mods = e->modifiers;
+    if ((mods & KOS_GFX_MOD_CTRL) && k == 'l') { set_addr(""); ui.focus = ADDRESS; }
+    else if ((mods & KOS_GFX_MOD_ALT) && k == KOS_GFX_KEY_LEFT) seek(-1);
+    else if ((mods & KOS_GFX_MOD_ALT) && k == KOS_GFX_KEY_RIGHT) seek(1);
+    else if (k == KOS_GFX_KEY_ESCAPE) {
+        if (ui.load != IDLE) cancel();
+        else { set_addr(current()->url); ui.focus = GO; }
+    }
+    else if (k == KOS_GFX_KEY_F1 + 4) activate(RELOAD);
+    else if (k == KOS_GFX_KEY_TAB) tab((mods & KOS_GFX_MOD_SHIFT) != 0);
+    else if (k == KOS_GFX_KEY_ENTER || (k == KOS_GFX_KEY_SPACE && ui.focus != ADDRESS))
+        activate(ui.focus);
+    else if (k == KOS_GFX_KEY_PAGEUP) scroll_to(ui.scroll - ROWS);
+    else if (k == KOS_GFX_KEY_PAGEDOWN) scroll_to(ui.scroll + ROWS);
+    else if (ui.focus == ADDRESS && !(mods & (KOS_GFX_MOD_CTRL | KOS_GFX_MOD_ALT))) {
+        size_t n = strlen(ui.address), c = ui.cursor;
+        if (k == KOS_GFX_KEY_LEFT && c) --ui.cursor;
+        else if (k == KOS_GFX_KEY_RIGHT && c < n) ++ui.cursor;
+        else if (k == KOS_GFX_KEY_HOME) ui.cursor = 0;
+        else if (k == KOS_GFX_KEY_END) ui.cursor = n;
+        else if ((k == KOS_GFX_KEY_BACKSPACE && c) || (k == KOS_GFX_KEY_DELETE && c < n)) {
+            if (k == KOS_GFX_KEY_BACKSPACE) c = --ui.cursor;
+            for (size_t i = c; i < n; ++i) ui.address[i] = ui.address[i + 1];
+        } else if (e->text >= 33 && e->text < 127 && n < WEB_URL_INPUT_MAX) {
+            for (size_t i = n + 1; i > c; --i) ui.address[i] = ui.address[i - 1];
+            ui.address[ui.cursor++] = (char)e->text;
+        }
+    } else if (k == KOS_GFX_KEY_UP) scroll_to(ui.scroll - 1);
+    else if (k == KOS_GFX_KEY_DOWN) scroll_to(ui.scroll + 1);
+}
+
+int kos_demo_main(void) {
+    kos_gfx_window_desc_t desc = {sizeof(desc), KOS_GFX_ABI_VERSION, W, H,
+                                    KOS_GFX_FORMAT_XRGB8888, 0, "KOs Browser"};
+    kos_gfx_surface_t surface = {sizeof(surface), KOS_GFX_FORMAT_XRGB8888, W, H,
+                                 W * 4, sizeof(frame), frame};
+    kos_gfx_window_t window;
+    if (kos_gfx_open(&desc, &window) != KOS_GFX_OK) {
+        kos_printf("browser: graphical desktop required\n");
+        return 1;
+    }
+    ui.count = 1;
+    show_page();
+    int dirty = 1, failure = 0;
+    for (;;) {
+        if (dirty) {
+            paint();
+            if (kos_gfx_present(window, &surface) < 0) { failure = 1; break; }
+            dirty = 0;
+        }
+        kos_gfx_event_t e;
+        const int r = kos_gfx_next_event(window, &e, ui.load == IDLE ? 200 : 20);
+        if (r < 0) { failure = 1; break; }
+        if (r > 0) {
+            if (e.type == KOS_GFX_EVENT_CLOSE) break;
+            if (e.type == KOS_GFX_EVENT_KEY_DOWN) { key(&e); dirty = 1; }
+            if (e.type == KOS_GFX_EVENT_FOCUS_IN || e.type == KOS_GFX_EVENT_FOCUS_OUT) {
+                ui.active = e.type == KOS_GFX_EVENT_FOCUS_IN; dirty = 1;
+            }
+            if (e.type == KOS_GFX_EVENT_MOUSE_DOWN && KOS_GFX_MOUSE_BUTTON(e) == KOS_GFX_BUTTON_LEFT) {
+                mouse(KOS_GFX_MOUSE_X(e), KOS_GFX_MOUSE_Y(e)); dirty = 1;
+            }
+        }
+        /* Yield to the event loop between submission and local lookup. */
+        if (ui.load != IDLE && kos_uptime_ms() - ui.started >= 180) { finish(); dirty = 1; }
+    }
+    kos_gfx_close(window);
+    return failure;
+}

@@ -125,6 +125,7 @@ Also see the [login](docs/media/screenshot-login.png),
 - **Audio API, `<kos/audio.h>`** ([audio API](kernel/docs/audio_api.md)): programs open playback streams and write PCM frames. Up to eight streams play at once and are **mixed**, each with its own volume and mute, under a master volume. Mono is widened to stereo, and **44.1 kHz is converted** to the card's 48 kHz (and back), with exact duration and pitch.
 - **`playwav`** ([WAV player](kernel/docs/playwav.md)) plays WAV files from the disk in blocks, so a file of several minutes uses as little memory as a short one. It refuses truncated or inconsistent files with the reason, and Esc stops it.
 - **`playogg`** ([Ogg Vorbis player](kernel/docs/playogg.md)) plays compressed music: a 24 s song takes 158 KB instead of 4.5 MB. It decodes in the program (stb_vorbis), one checked Ogg page at a time, in fixed memory; a damaged or cut file stops with the reason.
+- **KOs Browser** ([offline prototype](kernel/docs/browser-offline.md)): open bundled pages in a protected window with the address bar, links and session history. Open it from the application menu or with **browser**. Internet access is not available yet.
 - **Music Player** ([player](kernel/docs/player.md)): a window that lists the WAV and Ogg files on the disk and plays them with the mouse or the keyboard: play/pause (resuming where it paused), stop, previous/next, a progress bar to jump in WAV files, and volume. Open it from the application menu or with `player`.
 - An original startup chime in `/usr/share/sounds/startup.wav`.
 - The sound card shows in the hardware dashboard and in `lshw`. In explicit **LEGACY** mode, `hdainfo` dumps the controller and codecs. In Docker the sound plays through the host's PulseAudio (WSLg on Windows).
@@ -508,6 +509,7 @@ KOs-System/
 - [ ] Sound on real hardware (#40); blocked until a machine is available, see [what stops it](kernel/docs/audio_hda.md#real-hardware-39-40)
 - [x] User mode (Ring 3) and memory protection between kernel and programs, on by default and checked in CI with 1 and 4 CPUs; the remaining Ring 0 programs are listed in [the migration plan](kernel/docs/ring3-app-migration.md)
 - [ ] Complete e1000 TX/RX and a TCP stack
+- [ ] Native i386 browser ([proposed architecture and budgets](kernel/docs/browser-architecture.md))
 - [ ] Full USB stack
 
 ## Contributing

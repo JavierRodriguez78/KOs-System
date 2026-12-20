@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the raw TCP/IPv4 bridge to one loopback-only host peer."""
+"""Exercise the raw TCP/IPv4 bridge to loopback-only host peers."""
 from pathlib import Path
 import shutil
 import socket
@@ -78,10 +78,14 @@ def run(iso, seed, cpus, dhcp=False):
                         if FAIL in log:
                             break
                         if PASS in log:
+                            if log.count("NET158 TCP ZERO WINDOW OBSERVED") != len(listeners):
+                                raise RuntimeError("guest did not demonstrate both closed receive windows")
+                            if log.count("NET158 TCP CLEANUP REUSED") != 1:
+                                raise RuntimeError("guest did not demonstrate repeated timeout/cancel reuse")
                             if dhcp and "NetworkManager: DHCP lease from" not in log:
                                 raise RuntimeError("DHCP did not issue a lease")
                             mode = "DHCP" if dhcp else "static"
-                            print(f"lwIP TCP/IPv4: PASS ({cpus} vCPU, {mode}, 2 verified streams, reorder, FIN, timeout, cancel, reconnect, lost SYN retried)")
+                            print(f"lwIP TCP/IPv4: PASS ({cpus} vCPU, {mode}, 2 verified streams, zero-window recovery, repeated timeout/cancel, reorder, FIN, reconnect, lost SYN retried)")
                             return
                         time.sleep(0.1)
                     raise RuntimeError("guest did not confirm both connections")

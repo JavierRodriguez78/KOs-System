@@ -402,9 +402,11 @@ The fixture uses restricted QEMU networking and two ephemeral listeners
 bound to host loopback. It verifies two sequential 8192-byte exchanges in
 each direction, byte for byte, and observes an outgoing FIN for each flow.
 It discards the first SYN, reverses the order of the first two incoming data
-segments, then verifies timeout and explicit cancellation of two pending
-connections before bringing up the
-two real streams. The 1-vCPU case uses a static address and the 4-vCPU case
+segments, then verifies repeated timeout and explicit cancellation before bringing up
+the two real streams. It performs more timeout/cancel cycles than there
+are active PCB slots. In each real stream the guest pauses reads until an
+advertised zero window is sent, verifies that no credits reappear for
+250 ms, then drains the data in partial reads and checks every byte. The 1-vCPU case uses a static address and the 4-vCPU case
 checks a DHCP lease. This validates client-side recovery and close, not
 TCP half-close propagation through QEMU's character backends. Production
 egress, entropy policy (#153), per-process socket handles (#164), and

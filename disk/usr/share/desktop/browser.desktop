@@ -1,0 +1,12 @@
+[Desktop Entry]
+Name=KOs Browser
+Comment=Explore bundled offline pages
+Exec=builtin:browser
+Type=Application
+Terminal=false
+Categories=Network;
+
+X-KOS-Position=Center
+X-KOS-Autostart=false
+X-KOS-Category=Internet
+X-KOS-Priority=35
