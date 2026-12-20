@@ -19,6 +19,9 @@ namespace kos::process {
         uint32_t trace_map = 0; // Kernel-owned presentation token; never supplied by Ring 3.
         bool grant_admin_file_read = false; // Trusted root applets only; never permits writes.
         bool grant_mac_status = false;
+#ifdef KOS_RING3_DNS_TEST
+        bool grant_dns_fixture = false;  // Bundled runuser pilot only.
+#endif
         bool stream_stdout = false; // Explicitly granted by a trusted launcher.
         // Exact isolated PID authorized for cancellation by the trusted parent.
         // Never set from argv, a manifest, or an executable.

@@ -825,6 +825,24 @@ bool Scheduler::GetUserBuildTarget(char (&target)[KOS_SC_CWD_CAPACITY], uint32_t
     return granted;
 }
 
+#ifdef KOS_RING3_DNS_TEST
+uint32_t Scheduler::UserDnsFixtureOwner() {
+    const auto flags = Lock();
+    const auto* task = GetCurrentTask();
+    uint32_t owner = 0;
+    if (task && user_context(task)) {
+        for (const auto& item : user_completions) {
+            if (item.child != task->task_id) continue;
+            if (item.context.grant_dns_fixture && !item.cancelled && !item.faulted)
+                owner = task->task_id | kIsolatedPidBit;
+            break;
+        }
+    }
+    Unlock(flags);
+    return owner;
+}
+#endif
+
 bool Scheduler::CanReadUserMacStatus() {
     const auto flags = Lock();
     const auto* task = GetCurrentTask();
@@ -1380,6 +1398,9 @@ void Scheduler::ReapZombies() {
             kos::drivers::gpu::gfx3d_device::ProcessExit(pd);
             kos::audio::ProcessExit(pd);
             kos::net::stack::CancelUserPing(z->task_id);
+#ifdef KOS_RING3_DNS_TEST
+            kos::net::stack::CancelUserDns(z->task_id | kIsolatedPidBit);
+#endif
         }
         z->page_dir = 0;
         if (pd) kos::memory::AddressSpace::Release(pd);

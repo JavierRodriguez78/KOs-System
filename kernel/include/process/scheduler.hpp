@@ -188,6 +188,9 @@ namespace kos {
             bool CanAdminReadFiles();
             bool GetCurrentUserProcessInfo(kos_user_process_info_t& info);
             bool CanReadUserMacStatus();
+#ifdef KOS_RING3_DNS_TEST
+            uint32_t UserDnsFixtureOwner();
+#endif
             uint32_t ClaimUserEcho(bool start, bool trace, uint32_t destination, uint32_t method, uint8_t& ttl, uint32_t& map);
             int32_t CancelUserWithGrant(uint32_t pid);
             uint32_t SnapshotUserProcesses(kos_proc_t* output, uint32_t capacity);

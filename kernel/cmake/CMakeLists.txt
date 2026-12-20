@@ -222,6 +222,11 @@ target_include_directories(kernel_objs PRIVATE ${KOS_INCLUDE_DIR} ${KOS_ROOT_DIR
 # Build the bundled Ring 3 demo as a separate freestanding ELF32. Only
 # the explicitly selected shell command starts it in an isolated space.
 set(KOS_USER_HELLO_DEFINES)
+option(KOS_RING3_DNS_TEST "Enable the isolated Ring 3 DNS fixture" OFF)
+if(KOS_RING3_DNS_TEST)
+    target_compile_definitions(kernel_objs PRIVATE KOS_RING3_DNS_TEST)
+    list(APPEND KOS_USER_HELLO_DEFINES -DKOS_RING3_DNS_TEST)
+endif()
 if(KOS_RING3_PROCESS_TEST)
     list(APPEND KOS_USER_HELLO_DEFINES -DKOS_RING3_PROCESS_TEST)
 endif()
@@ -1199,6 +1204,12 @@ endif()
 if(KOS_TCP_LWIP_TEST)
     add_custom_target(tcp-lwip-test
         COMMAND python3 "${KOS_ROOT_DIR}/../tools/tcp_lwip_test.py" "${ISO_OUT}" "${KOS_SEED}"
+        DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+endif()
+
+if(KOS_RING3_DNS_TEST)
+    add_custom_target(ring3-browser-dns-test
+        COMMAND python3 "${KOS_ROOT_DIR}/../tools/ring3_runuser_test.py" "${ISO_OUT}" "${KOS_SEED}" --user-dns
         DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 endif()
 

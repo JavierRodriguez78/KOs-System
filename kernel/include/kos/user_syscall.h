@@ -85,6 +85,11 @@
 #define KOS_SC_FILE_READ_AT    44
 #define KOS_SC_AUDIO_DRAIN     45
 #define KOS_SC_TOP_PANEL       46
+/* Experimental fixture only; normal images return E_OPERATION. */
+#define KOS_SC_DNS_START       50
+#define KOS_SC_DNS_POLL        51
+#define KOS_SC_DNS_CLOSE       52
+#define KOS_SC_DNS_MAX_NAME   254
 #define KOS_SC_READ_AT_BYTES   4096
 #define KOS_SC_READ_AT_SIZE    16
 

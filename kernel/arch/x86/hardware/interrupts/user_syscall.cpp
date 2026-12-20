@@ -171,6 +171,37 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
                          uaccess::Result::Ok ? KOS_SC_OK : KOS_SC_E_ADDRESS;
                 break;
             }
+#ifdef KOS_RING3_DNS_TEST
+            case KOS_SC_DNS_START: case KOS_SC_DNS_POLL: case KOS_SC_DNS_CLOSE: {
+                if (smp::CurrentCpu() != 0) { result = KOS_SC_E_UNSUPPORTED; break; }
+                const auto owner = scheduler->UserDnsFixtureOwner();
+                if (!owner) { result = KOS_SC_E_ACCESS; break; }
+                if (op == KOS_SC_DNS_START) {
+                    char name[KOS_SC_DNS_MAX_NAME];
+                    if (!frame.ecx || frame.ecx > sizeof(name)) { result = KOS_SC_E_ARGUMENT; break; }
+                    if (uaccess::CopyFromUser(name, sizeof(name), frame.ebx, frame.ecx) != uaccess::Result::Ok) {
+                        result = KOS_SC_E_ADDRESS;
+                        break;
+                    }
+                    result = kos::net::stack::StartUserDns(owner, name, frame.ecx, frame.edx);
+                } else if (op == KOS_SC_DNS_CLOSE) {
+                    result = (frame.ecx || frame.edx) ? KOS_SC_E_ARGUMENT
+                        : kos::net::stack::CloseUserDns(owner, frame.ebx);
+                } else {
+                    if (frame.edx || frame.ecx == 0) { result = KOS_SC_E_ARGUMENT; break; }
+                    uint32_t address;
+                    if (uaccess::CheckWritable(frame.ecx, sizeof(address)) != uaccess::Result::Ok) {
+                        result = KOS_SC_E_ADDRESS;
+                        break;
+                    }
+                    result = kos::net::stack::PollUserDns(owner, frame.ebx, address);
+                    if (result == KOS_SC_OK &&
+                        uaccess::CopyToUser(frame.ecx, &address, sizeof(address), sizeof(address)) != uaccess::Result::Ok)
+                        result = KOS_SC_E_ADDRESS;
+                }
+                break;
+            }
+#endif
             case KOS_SC_NET_INFO: {
                 if (frame.ecx != sizeof(kos_user_net_info_t) || frame.edx) {
                     result = KOS_SC_E_ARGUMENT;
