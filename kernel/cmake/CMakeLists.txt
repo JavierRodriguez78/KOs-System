@@ -1328,6 +1328,12 @@ elseif(KOS_TCP_MAILBOX_TEST)
         DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 endif()
 
+if(KOS_RING3_TCP_TEST AND NOT KOS_TCP_PASSIVE_TEST)
+    add_custom_target(ring3-tcp-gui-progress-test
+        COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_tcp_gui_progress_test.py" "${ISO_OUT}" "${KOS_SEED}"
+        DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+endif()
+
 add_custom_target(ring3-net-test
     COMMAND python3 "${KOS_ROOT_DIR}/../tools/ring3_runuser_test.py" "${ISO_OUT}" "${KOS_SEED}" --net
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)

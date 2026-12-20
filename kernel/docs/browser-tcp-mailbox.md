@@ -110,3 +110,15 @@ unshare --user --map-root-user --net bash -ec '
 The test uses 1 and 4 vCPU under QEMU TCG, with static configuration and DHCP
 respectively. It does not expose a production API, enable general TCP
 egress, or exercise GUI responsiveness.
+
+## Graphical responsiveness with a delayed TCP reply (#164)
+
+In the same isolated Ring 3 fixture build, run
+`cmake --build /tmp/kos-tcp-exit --target ring3-tcp-gui-progress-test`
+inside a network namespace with only loopback active. The first terminal tab
+starts a real Ring 3 TCP probe and confirms a live socket has no bytes ready.
+The host withholds its reply until a second tab accepts keyboard input and
+renders the fresh output of `free` in the framebuffer. Then the first tab
+receives the reply, cancels the socket, rejects the stale handle, and exits.
+The test logs response time as an observation, not a production latency claim.
+It covers delayed TCP data, not a slow DNS reply or production browser UI.

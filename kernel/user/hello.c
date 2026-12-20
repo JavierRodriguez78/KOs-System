@@ -1252,6 +1252,36 @@ static int tcp_live_exit_probe(void) {
     return emit("TCP live owner exit PASS\n") ? 0 : 142;
 }
 
+static int tcp_gui_probe(void) {
+    const int32_t h = tcp_test_call(KOS_SC_TEST_TCP_OPEN, 5000, 0, 0);
+    kos_test_tcp_result_t reply;
+    if (h <= 0 || tcp_test_poll(h, &reply) || reply.result || reply.count)
+        return 143;
+    // Confirm an empty nonblocking read before notifying the host oracle.
+    if (tcp_test_call(KOS_SC_TEST_TCP_READ, h, 0, 1) != KOS_SC_OK ||
+        tcp_test_poll(h, &reply) || reply.result != KOS_SC_E_AGAIN || reply.count)
+        return 144;
+    const uint8_t ready = 'W';
+    if (tcp_test_call(KOS_SC_TEST_TCP_WRITE, h, (uint32_t)&ready, 1) != KOS_SC_OK ||
+        tcp_test_poll(h, &reply) || reply.result != 1 || reply.count)
+        return 145;
+    for (unsigned i = 0; i < 600; ++i) {
+        if (tcp_test_call(KOS_SC_TEST_TCP_READ, h, 0, 1) != KOS_SC_OK ||
+            tcp_test_poll(h, &reply))
+            return 146;
+        if (reply.result == KOS_SC_E_AGAIN) {
+            (void)tcp_test_call(KOS_SC_SLEEP_TICKS, 1, 0, 0);
+            continue;
+        }
+        if (reply.result != 1 || reply.count != 1 || reply.bytes[0] != 'R' ||
+            tcp_test_call(KOS_SC_TEST_TCP_CANCEL, h, 0, 0) != KOS_SC_OK ||
+            tcp_test_call(KOS_SC_TEST_TCP_POLL, h, (uint32_t)&reply, sizeof(reply)) != KOS_SC_E_HANDLE)
+            return 147;
+        return emit("TCP GUI wait PASS\n") ? 0 : 148;
+    }
+    return 149;
+}
+
 static int tcp_cleanup_probe(const char* mode) {
     const int32_t h = tcp_test_call(KOS_SC_TEST_TCP_OPEN, 300, 0, 0);
     if (h <= 0) return 123;
@@ -1288,6 +1318,7 @@ int main(int argc, char** argv) {
     }
     if (argc == 2 && (eq(argv[1], "probe-tcp-abandon") || eq(argv[1], "probe-tcp-cancel") ||
                       eq(argv[1], "probe-tcp-timeout"))) return tcp_cleanup_probe(argv[1]);
+    if (argc == 2 && eq(argv[1], "probe-tcp-gui")) return tcp_gui_probe();
     if (argc == 2 && eq(argv[1], "probe-tcp-live-exit")) return tcp_live_exit_probe();
     if (argc == 2 && eq(argv[1], "tcp-ungranted"))
         return tcp_test_call(KOS_SC_TEST_TCP_OPEN, 300, 0, 0) == KOS_SC_E_ACCESS &&
