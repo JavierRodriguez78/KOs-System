@@ -49,6 +49,14 @@ def dns_answer(query, geo_queries=None):
                 bytes.fromhex("c00c000100010000003c0004") + TARGET_IP)
     if question == b"\x07missing\x04test\x00\x00\x01\x00\x01":
         return query[:2] + bytes.fromhex("81830001000000000000") + question
+    if question == b"\x05alias\x04test\x00\x00\x01\x00\x01":
+        target = b"\x05route\x04test\x00"
+        record_a = target + bytes.fromhex("000100010000003c0004") + TARGET_IP
+        record_alias = (bytes.fromhex("c00c000500010000003c0002") +
+                        struct.pack("!H", 0xC000 | (12 + len(question))))
+        return query[:2] + bytes.fromhex("81800001000200000000") + question + record_a + record_alias
+    if question == b"\x09truncated\x04test\x00\x00\x01\x00\x01":
+        return query[:2] + bytes.fromhex("83800001000000000000") + question
     return geo_answer(query, question, geo_queries) if geo_queries is not None else None
 
 

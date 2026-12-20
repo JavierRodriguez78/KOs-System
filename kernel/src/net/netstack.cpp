@@ -4,6 +4,9 @@
 // leaks onto the wire.
 
 #include <net/netstack.hpp>
+#ifdef KOS_RING3_DNS_TEST
+#include <net/dns_a.hpp>
+#endif
 #include <kos/user_syscall.h>
 #include <net/nic.hpp>
 #include <net/tcp_ipv4.hpp>
@@ -122,6 +125,45 @@ struct DnsWait {
     uint8_t buf[512];
     uint32_t len;
 } g_dns;
+
+#ifdef KOS_RING3_DNS_TEST
+constexpr uint32_t user_dns_server = 0x0A000202u; // QEMU socket fixture only.
+struct UserDns {
+    uint32_t owner, handle, local;
+    uint16_t port, id;
+    dns_a::Name name;
+    uint64_t deadline, next_send;
+    int32_t result;
+    uint32_t address;
+    bool sent;
+    uint8_t attempts;
+};
+UserDns user_dns[4];
+uint32_t user_dns_serial;
+kos::arch::x86::smp::SpinLock user_dns_lock{};
+struct UserDnsGuard {
+    uint32_t flags = kos::arch::x86::smp::SpinLockIrqSave(user_dns_lock);
+    ~UserDnsGuard() { kos::arch::x86::smp::SpinUnlockIrqRestore(user_dns_lock, flags); }
+};
+
+void on_user_dns(const uint8_t* ip, uint16_t sport, uint16_t dport,
+                 const uint8_t* payload, uint32_t len) {
+    if (sport != 53 || dport < 40000 || dport >= 48000 || rd32(ip + 12) != user_dns_server) return;
+    UserDnsGuard guard;
+    for (auto& s : user_dns) {
+        if (!s.owner || !s.sent || s.port != dport || s.result != KOS_SC_E_AGAIN ||
+            s.local != rd32(ip + 16) || NowUs() >= s.deadline) continue;
+        switch (dns_a::Parse(payload, len, s.id, s.name, s.address)) {
+            case dns_a::Result::Ignore: break;
+            case dns_a::Result::Address: s.result = KOS_SC_OK; break;
+            case dns_a::Result::NxDomain:
+            case dns_a::Result::NoAddress: s.result = KOS_SC_E_NOT_FOUND; break;
+            case dns_a::Result::Truncated: s.result = KOS_SC_E_TOO_LONG; break;
+            default: s.result = KOS_SC_E_IO; break;
+        }
+    }
+}
+#endif
 
 // DHCP exchange in progress (one at a time, from Dhcp()).
 struct DhcpWait {
@@ -330,6 +372,9 @@ void on_udp(const uint8_t* iph, const uint8_t* udp, uint32_t len) {
     uint32_t ulen = rd16(udp + 4);
     if (ulen < UDP_HDR || ulen > len) return;
     ulen -= UDP_HDR;
+#ifdef KOS_RING3_DNS_TEST
+    on_user_dns(iph, sport, dport, udp + UDP_HDR, ulen);
+#endif
     if (g_dns.active && !g_dns.done && sport == 53 && dport == g_dns.port &&
         rd32(iph + 12) == g_dns.server && ulen <= sizeof(g_dns.buf)) {
         copy(g_dns.buf, udp + UDP_HDR, ulen);
@@ -866,6 +911,84 @@ struct DnsLock {
 };
 
 } // namespace
+
+#ifdef KOS_RING3_DNS_TEST
+int32_t StartUserDns(uint32_t owner, const char* name, uint32_t bytes, uint32_t timeout_ms) {
+    dns_a::Name q{};
+    if (!owner || timeout_ms < 100 || timeout_ms > 5000 || !dns_a::Normalize(name, bytes, q))
+        return KOS_SC_E_ARGUMENT;
+    // Do not turn the fixture into an arbitrary DNS egress capability.
+    constexpr dns_a::Name local_names[]{{"route.test"}, {"missing.test"}, {"slow.test"},
+                                        {"alias.test"}, {"truncated.test"}};
+    bool allowed = false;
+    for (const auto& fixture_name : local_names) allowed |= dns_a::Same(q, fixture_name);
+    if (!allowed) return KOS_SC_E_ACCESS;
+    if (!g_ready || !g_cfg.ip || g_cfg.dns != user_dns_server || !g_tsc_per_us)
+        return KOS_SC_E_UNAVAILABLE;
+    UserDnsGuard guard;
+    UserDns* slot = nullptr;
+    unsigned owned = 0;
+    for (auto& s : user_dns) {
+        if (s.owner == owner) ++owned;
+        if (!s.owner && !slot) slot = &s;
+    }
+    // Never reuse a handle or wire tuple during this fixture boot.
+    if (!slot || owned >= 2 || user_dns_serial >= 8000u) return KOS_SC_E_CAPACITY;
+    const auto now = NowUs();
+    const auto handle = ++user_dns_serial;
+    const auto port = static_cast<uint16_t>(39999u + handle);
+    *slot = {owner, handle, g_cfg.ip, port, static_cast<uint16_t>(handle), q,
+             now + uint64_t(timeout_ms) * 1000u, now, KOS_SC_E_AGAIN, 0, false, 0};
+    return static_cast<int32_t>(handle);
+}
+
+int32_t PollUserDns(uint32_t owner, uint32_t handle, uint32_t& address) {
+    UserDnsGuard guard;
+    for (auto& s : user_dns) {
+        if (!s.owner || s.owner != owner || s.handle != handle) continue;
+        if (s.local != g_cfg.ip || g_cfg.dns != user_dns_server) s.result = KOS_SC_E_IO;
+        if (s.result == KOS_SC_OK) address = s.address;
+        if (s.result != KOS_SC_E_AGAIN) return s.result;
+        const auto now = NowUs();
+        if (now >= s.deadline) return s.result = KOS_SC_E_TIMEOUT;
+        if (now < s.next_send || s.attempts >= 3) return KOS_SC_E_AGAIN;
+        s.next_send = now + 250000u;
+        uint8_t mac[6];
+        const auto hop = next_hop(user_dns_server);
+        if (!hop) return s.result = KOS_SC_E_UNAVAILABLE;
+        if (!arp_lookup(hop, mac)) {
+            arp_send(1, BROADCAST, ZERO_MAC, hop);
+            return KOS_SC_E_AGAIN;
+        }
+        uint8_t frame[ETH_HDR + IP_HDR + UDP_HDR + 272];
+        auto* udp = frame + ETH_HDR + IP_HDR;
+        const auto n = dns_build_query(s.name.text, s.id, DNS_TYPE_A, udp + UDP_HDR, 272);
+        if (!n) return s.result = KOS_SC_E_ARGUMENT;
+        wr16(udp, s.port); wr16(udp + 2, 53);
+        wr16(udp + 4, static_cast<uint16_t>(UDP_HDR + n)); wr16(udp + 6, 0);
+        ++s.attempts;
+        if (ip_send(mac, user_dns_server, PROTO_UDP, 64, frame, UDP_HDR + n)) s.sent = true;
+        return KOS_SC_E_AGAIN;
+    }
+    return KOS_SC_E_HANDLE;
+}
+
+int32_t CloseUserDns(uint32_t owner, uint32_t handle) {
+    UserDnsGuard guard;
+    for (auto& s : user_dns) {
+        if (s.owner && s.owner == owner && s.handle == handle) {
+            s = {};
+            return KOS_SC_OK;
+        }
+    }
+    return KOS_SC_E_HANDLE;
+}
+
+void CancelUserDns(uint32_t owner) {
+    UserDnsGuard guard;
+    for (auto& s : user_dns) if (s.owner == owner) s = {};
+}
+#endif
 
 bool Resolve(const char* name, uint32_t* ip_out, uint32_t timeout_ms) {
     if (!name || !ip_out || !*name) return false;
