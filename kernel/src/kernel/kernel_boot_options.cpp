@@ -1,4 +1,5 @@
 #include <kernel/boot_options.hpp>
+#include <kernel/seed_entropy.hpp>
 #include <console/logger.hpp>
 #include <lib/string.hpp>
 #include <common/panic.hpp>
@@ -43,6 +44,7 @@ namespace {
 
     static uint8_t applyCmdlineFlags(const char* cmd, uint8_t currentMouseMode) {
         if (!cmd) return currentMouseMode;
+        entropy::Initialize(entropy::ParsePolicy(cmd));
         if (String::strstr(cmd, "debug") || String::strstr(cmd, "log=debug")) {
             Logger::SetDebugEnabled(true);
             Logger::Log("Debug mode enabled via boot param");

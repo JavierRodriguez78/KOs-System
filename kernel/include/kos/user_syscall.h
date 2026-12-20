@@ -88,6 +88,10 @@
 #define KOS_SC_READ_AT_BYTES   4096
 #define KOS_SC_READ_AT_SIZE    16
 
+/* Opcode 47 is reserved for TRUSTED_UTC. */
+#define KOS_SC_ENTROPY         48
+#define KOS_SC_ENTROPY_MAX     64u
+
 #define KOS_SC_OK                0
 #define KOS_SC_E_CONTEXT        (-1)
 #define KOS_SC_E_HANDLE         (-9)
