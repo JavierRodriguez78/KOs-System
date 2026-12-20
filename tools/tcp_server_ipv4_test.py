@@ -85,6 +85,21 @@ def run(iso, seed, cpus):
                         if answer:
                             raise RuntimeError("An over-capacity connection was served")
                     marker("NET234 TCP REJECTED")
+                    # Each request waits for its echo before the next round.
+                    # 64 distinct payloads per peer exercise many wraps of the
+                    # 8-descriptor RX/TX rings, without assuming TCP packet boundaries.
+                    start = time.monotonic()
+                    for turn in range(64):
+                        for i, peer in enumerate(peers):
+                            if time.monotonic() - start > 60:
+                                raise RuntimeError("Sustained TCP echo exceeded 60 seconds")
+                            data = payload(turn * 3 + i * 113, 1024)
+                            peer.sendall(data)
+                            if read_exact(peer, len(data)) != data:
+                                raise RuntimeError(f"TCP echo mismatch on peer {i}, round {turn}")
+                    elapsed = time.monotonic() - start
+                    print(f"TCP server sustained echo: {cpus} vCPU, "
+                          f"64 KiB each way per peer, {elapsed:.2f} s", flush=True)
                     for i, peer in enumerate(peers):
                         last = payload(i + 27, 2048)
                         peer.sendall(last)
