@@ -52,12 +52,34 @@ void RunUserHello(uint32_t argc, const char* const* argv, int32_t terminal) {
             return;
     }
 #ifdef KOS_RING3_TCP_TEST
-    if (is("probe-tcp-pair") && argc == 2) {
+#ifdef KOS_TCP_SS_TEST
+    const bool ss_probe = is("probe-tcp-ss-pair");
+    const kos::services::User* accounts[2]{};
+    if (ss_probe) {
+        if (argc != 2 || user->uid != 0) { TTY::Write("TCP ss probe: root required\n"); return; }
+        accounts[0] = usvc->Find(reinterpret_cast<const int8_t*>("netalpha"));
+        accounts[1] = usvc->Find(reinterpret_cast<const int8_t*>("netbeta"));
+        if (!accounts[0] || !accounts[1] || accounts[0]->locked || accounts[1]->locked ||
+            !accounts[0]->uid || !accounts[1]->uid || accounts[0]->uid == accounts[1]->uid) {
+            TTY::Write("TCP ss probe: two fixture accounts required\n");
+            return;
+        }
+    }
+#else
+    constexpr bool ss_probe = false;
+#endif
+    if ((is("probe-tcp-pair") || ss_probe) && argc == 2) {
         uint32_t children[2]{};
         const uint32_t len = (uint32_t)kos_hello_user_end - (uint32_t)kos_hello_user_begin;
         for (unsigned i = 0; i < 2; ++i) {
             kos::lib::UserElf child;
-            const char* args[] = {"runuser", "tcp-stream", i ? "1" : "0"};
+            const char* args[] = {"runuser", ss_probe ? "tcp-ss-stream" : "tcp-stream", i ? "1" : "0"};
+#ifdef KOS_TCP_SS_TEST
+            if (ss_probe) {
+                inherited.uid = accounts[i]->uid;
+                inherited.gid = accounts[i]->gid;
+            }
+#endif
             inherited.tcp_fixture_peer = uint8_t(i);
             if (child.Prepare(kos_hello_user_begin, len, 3, args) != kos::lib::UserElfResult::Ok)
                 break;
@@ -65,16 +87,17 @@ void RunUserHello(uint32_t argc, const char* const* argv, int32_t terminal) {
                                       &inherited);
             if (!children[i]) break;
         }
-        bool success = children[0] && children[1] && children[0] != children[1];
+        const bool launched_pair = children[0] && children[1] && children[0] != children[1];
+        bool success = launched_pair;
         for (auto tid : children) {
             if (!tid) continue;
-            if (!success) {
+            if (!launched_pair || (!success && !ss_probe)) {
                 scheduler->KillTask(tid);
                 scheduler->AbandonUserCompletion(tid);
                 continue;
             }
             ChildStatus status{};
-            char output[128];
+            char output[192];
             auto result = scheduler->WaitUser(tid, 900, output, sizeof(output), status);
             if (result != ChildWait::Exited) {
                 scheduler->KillTask(tid);
@@ -95,6 +118,8 @@ void RunUserHello(uint32_t argc, const char* const* argv, int32_t terminal) {
     }
     if (argc == 2 && (is("probe-tcp-timeout") || is("probe-tcp-abandon") || is("probe-tcp-cancel")))
         inherited.tcp_fixture_peer = 2;
+    if (argc == 2 && is("probe-tcp-live-exit"))
+        inherited.tcp_fixture_peer = 0;
 #endif
     kos::lib::UserElf program;
     const uint32_t size = (uint32_t)kos_hello_user_end - (uint32_t)kos_hello_user_begin;

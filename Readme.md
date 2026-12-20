@@ -174,7 +174,7 @@ Pass them on the command line, for example `make docker-run VGA=std MEM=1024`.
 | `CPUS` | `4` | Processors for the guest (1 to 16). |
 | `NET` | `user` | `tap` uses a routed NAT instead of QEMU user-mode networking, so `traceroute` shows real hops (needs `NET_ADMIN` and `/dev/net/tun`). |
 | `PERSIST` | `0` | `1` keeps the data disk in the Docker volume `kos-data`, so files survive restarts. With `0` every run starts from a clean disk. |
-| `KVM` | `0` | `1` passes `/dev/kvm` to QEMU. Experimental: boot currently hangs in the e1000 driver under KVM, so TCG is the default. |
+| `KVM` | `0` | `1` passes `/dev/kvm` to QEMU. Experimental. An e1000 boot hang was reported under KVM; TCG is the default. See the [validation matrix](kernel/docs/e1000-platform-validation.md). |
 | `AUDIO` | `auto` | The guest has an Intel HD Audio card, so programs such as `audiodemo` find a device. `pa` plays its sound through the host's PulseAudio: WSLg on Windows (`/mnt/wslg/PulseServer`), or PulseAudio/PipeWire on Linux (`$XDG_RUNTIME_DIR/pulse/native`). The socket is mounted in the container, since noVNC carries no sound. `auto` picks `pa` when one of those sockets exists, else `none`, which discards the sound. `wav` writes it to `output/kos-audio.wav` (complete after `make docker-stop`); `off` removes the card. Set `PULSE_SOCKET=/path` for another socket. |
 | `AUDIO_TEST` | (empty) | `<hz>:<ms>`, for example `440:1000`: KOs plays that tone once at boot (for checking the WAV). |
 | `NOVNC_PORT` | `6080` | Host port for the browser client. |
@@ -508,7 +508,7 @@ KOs-System/
 - [ ] Relative mouse (pointer capture) for programs, and distance fog in gfx3d
 - [ ] Sound on real hardware (#40); blocked until a machine is available, see [what stops it](kernel/docs/audio_hda.md#real-hardware-39-40)
 - [x] User mode (Ring 3) and memory protection between kernel and programs, on by default and checked in CI with 1 and 4 CPUs; the remaining Ring 0 programs are listed in [the migration plan](kernel/docs/ring3-app-migration.md)
-- [ ] Complete e1000 TX/RX and a TCP stack
+- [ ] Complete e1000 TX/RX and a TCP stack ([offline integration tests](kernel/docs/net-integration.md))
 - [ ] Native i386 browser ([proposed architecture and budgets](kernel/docs/browser-architecture.md))
 - [ ] Full USB stack
 

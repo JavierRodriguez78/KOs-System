@@ -120,15 +120,16 @@ endif()
 
 option(KOS_TCP_LWIP "Build the experimental lwIP IPv4/TCP port" OFF)
 option(KOS_TCP_LWIP_TEST "Enable the private QEMU TCP smoke fixture" OFF)
+option(KOS_TCP_MEMORY_TEST "Measure memory use of the private TCP client fixture" OFF)
+if(KOS_TCP_MEMORY_TEST)
+    if(NOT KOS_TCP_LWIP_TEST)
+        message(FATAL_ERROR "KOS_TCP_MEMORY_TEST requires KOS_TCP_LWIP_TEST")
+    endif()
+    target_compile_definitions(kernel_objs PRIVATE KOS_TCP_MEMORY_TEST)
+endif()
 option(KOS_TCP_MAILBOX_TEST "Test the TCP worker mailbox with private QEMU peers" OFF)
 option(KOS_TCP_SERVER_TEST "Enable only the private QEMU IPv4 echo listener" OFF)
-option(KOS_TCP_SS_TEST "Expose a read-only TCP snapshot for the private listener fixture" OFF)
-if(KOS_TCP_SS_TEST)
-    if(NOT KOS_TCP_SERVER_TEST)
-        message(FATAL_ERROR "KOS_TCP_SS_TEST requires the private TCP server test image")
-    endif()
-    target_compile_definitions(kernel_objs PRIVATE KOS_TCP_SS_TEST)
-endif()
+option(KOS_TCP_SS_TEST "Expose a read-only TCP snapshot for private fixtures" OFF)
 if(KOS_TCP_SERVER_TEST)
     if(NOT KOS_TCP_LWIP OR KOS_TCP_LWIP_TEST OR KOS_TCP_MAILBOX_TEST)
         message(FATAL_ERROR "KOS_TCP_SERVER_TEST requires lwIP and a separate fixture image")
@@ -142,11 +143,24 @@ if(KOS_TCP_MAILBOX_TEST)
     target_compile_definitions(kernel_objs PRIVATE KOS_TCP_MAILBOX_TEST)
 endif()
 option(KOS_RING3_TCP_TEST "Expose isolated TCP only to the private Ring 3 test probes" OFF)
+option(KOS_TCP_PASSIVE_TEST "Enable only the private TCP passive mailbox fixture" OFF)
+if(KOS_TCP_PASSIVE_TEST)
+    if(NOT KOS_TCP_MAILBOX_TEST OR KOS_RING3_TCP_TEST)
+        message(FATAL_ERROR "KOS_TCP_PASSIVE_TEST needs the mailbox worker and a separate fixture image")
+    endif()
+    target_compile_definitions(kernel_objs PRIVATE KOS_TCP_PASSIVE_TEST)
+endif()
 if(KOS_RING3_TCP_TEST)
     if(NOT KOS_TCP_MAILBOX_TEST)
         message(FATAL_ERROR "KOS_RING3_TCP_TEST requires KOS_TCP_MAILBOX_TEST")
     endif()
     target_compile_definitions(kernel_objs PRIVATE KOS_RING3_TCP_TEST)
+endif()
+if(KOS_TCP_SS_TEST)
+    if(NOT KOS_TCP_SERVER_TEST AND NOT KOS_RING3_TCP_TEST)
+        message(FATAL_ERROR "KOS_TCP_SS_TEST requires the private TCP server or Ring 3 client fixture")
+    endif()
+    target_compile_definitions(kernel_objs PRIVATE KOS_TCP_SS_TEST)
 endif()
 if(KOS_TCP_LWIP_TEST AND NOT KOS_TCP_LWIP)
     message(FATAL_ERROR "KOS_TCP_LWIP_TEST requires KOS_TCP_LWIP")
@@ -1263,6 +1277,12 @@ if(KOS_E1000_RECOVERY_TEST)
         DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 endif()
 
+if(KOS_TCP_MEMORY_TEST)
+    add_custom_target(tcp-lwip-memory-test
+        COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/tcp_lwip_test.py" "${ISO_OUT}" "${KOS_SEED}" --memory
+        DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+endif()
+
 if(KOS_TCP_LWIP_TEST)
     add_custom_target(tcp-lwip-test
         COMMAND python3 "${KOS_ROOT_DIR}/../tools/tcp_lwip_test.py" "${ISO_OUT}" "${KOS_SEED}"
@@ -1275,9 +1295,13 @@ if(KOS_RING3_DNS_TEST)
         DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 endif()
 
-if(KOS_TCP_SS_TEST)
+if(KOS_TCP_SS_TEST AND KOS_TCP_SERVER_TEST)
     add_custom_target(tcp-ss-inventory-test
         COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/tcp_ss_test.py" "${ISO_OUT}" "${KOS_SEED}"
+        DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+elseif(KOS_TCP_SS_TEST AND KOS_RING3_TCP_TEST)
+    add_custom_target(tcp-user-ss-inventory-test
+        COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_tcp_test.py" "${ISO_OUT}" "${KOS_SEED}" --ss
         DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 endif()
 
@@ -1287,7 +1311,14 @@ if(KOS_TCP_SERVER_TEST)
         DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 endif()
 
-if(KOS_RING3_TCP_TEST)
+if(KOS_TCP_PASSIVE_TEST)
+    add_custom_target(tcp-passive-mailbox-test
+        COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/tcp_passive_mailbox_test.py" "${ISO_OUT}" "${KOS_SEED}"
+        DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+elseif(KOS_RING3_TCP_TEST)
+    add_custom_target(ring3-tcp-live-exit-test
+        COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_tcp_live_exit_test.py" "${ISO_OUT}" "${KOS_SEED}"
+        DEPENDS iso diskimg USES_TERMINAL VERBATIM)
     add_custom_target(ring3-browser-tcp-test
         COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_tcp_test.py" "${ISO_OUT}" "${KOS_SEED}"
         DEPENDS iso diskimg USES_TERMINAL VERBATIM)

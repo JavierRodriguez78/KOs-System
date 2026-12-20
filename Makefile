@@ -159,3 +159,7 @@ docker-logs:
 
 docker-reset:
 	-$(DOCKER) volume rm $(VOLUME)
+
+.PHONY: net-integration-test
+net-integration-test:
+	bash tools/net_integration_matrix.sh

@@ -4,6 +4,9 @@
 #include <arch/x86/hardware/cpu/smp.hpp>
 #include <console/logger.hpp>
 #include <lib/libc/string.h>
+#ifdef KOS_TCP_MEMORY_TEST
+#include <lib/stdio.hpp>
+#endif
 #ifdef KOS_TCP_SS_TEST
 #include <net/tcp_inventory.hpp>
 #endif
@@ -18,6 +21,9 @@ extern "C" {
 #include <lwip/ip4.h>
 #include <lwip/netif.h>
 #include <lwip/pbuf.h>
+#ifdef KOS_TCP_MEMORY_TEST
+#include <lwip/stats.h>
+#endif
 #include <lwip/priv/tcp_priv.h>
 #include <lwip/tcp.h>
 #include <lwip/timeouts.h>
@@ -183,7 +189,7 @@ struct Client {
 };
 
 #ifdef KOS_TCP_LWIP_TEST
-constexpr unsigned payload_size = 8192;
+constexpr unsigned payload_size = 64 * 1024;
 constexpr uint32_t fixture_ip = 0x0a000264u;
 constexpr uint16_t fixture_port = 19000, cancel_port = 19002;
 Packet delayed;
@@ -216,16 +222,344 @@ struct MailSocket {
     Client client{};
     Mailbox::Job pending_connect{};
     bool connecting{};
+#if defined(KOS_TCP_SS_TEST) && defined(KOS_RING3_TCP_TEST)
+    uint32_t diagnostic_handle{};
+#endif
 };
-MailSocket sockets[Mailbox::Slots];
+MailSocket sockets[Mailbox::StreamSlots];
+#if defined(KOS_TCP_SS_TEST) && defined(KOS_RING3_TCP_TEST)
+struct MailDiagnostic { uint32_t handle; kos_user_tcp_row_t row; };
+MailDiagnostic mailbox_snapshot[Mailbox::StreamSlots]{};
+#endif
 
 void finish_mail(const Mailbox::Job& job, const Mailbox::Reply& reply) {
     MailboxGuard guard;
     (void)mailbox.finish(job, reply); // cancellation may invalidate a completion
 }
 
+#ifdef KOS_TCP_PASSIVE_TEST
+constexpr uint32_t passive_peer = 0x0a000202u; // QEMU SLIRP local gateway only.
+constexpr uint16_t passive_port = 19010;
+tcp_pcb* passive_listener{};
+Mailbox::Job passive_accept{};
+uint32_t passive_since{};
+
+// Keep at most one established PCB waiting for accept. The PCB's own
+// receive window bounds early data, so waiting needs no stream buffer
+// and consumes no mailbox handle or slot.
+constexpr uint32_t passive_backlog_timeout_ms = 3000;
+struct PassiveWaiting {
+    tcp_pcb* pcb{};
+    uint32_t since{};
+    bool eof{}, saw_data{};
+};
+PassiveWaiting passive_waiting;
+unsigned passive_expired{}, passive_overflow{};
+
+void drop_passive_waiting(bool reset) {
+    auto* pcb = passive_waiting.pcb;
+    passive_waiting = {};
+    if (!pcb) return;
+    tcp_arg(pcb, nullptr);
+    tcp_recv(pcb, nullptr);
+    tcp_err(pcb, nullptr);
+    if (reset) tcp_abort(pcb);
+    else tcp_abandon(pcb, 0);
+}
+
+void stop_passive(int32_t reason) {
+    if (passive_listener) {
+        (void)tcp_close(passive_listener); // LISTEN has no queued sends.
+        passive_listener = nullptr;
+    }
+    // A withdrawn interface must not send RST from a reassigned address.
+    drop_passive_waiting(reason != KOS_SC_E_IO);
+    if (passive_accept.handle) finish_mail(passive_accept, {reason});
+    passive_accept = {};
+}
+
+void waiting_error(void*, err_t) {
+    passive_waiting = {}; // lwIP owns the freed PCB and its pending receive data.
+}
+
+err_t waiting_receive(void*, tcp_pcb*, pbuf* data, err_t) {
+    // An ERR_MEM result lets lwIP retain the pbuf and apply backpressure;
+    // it will retry with the final callback once the worker adopts it.
+    if (data) {
+        if (!passive_waiting.saw_data) {
+            passive_waiting.saw_data = true;
+            Logger::Log("NET234 PASSIVE EARLY DATA");
+        }
+        return ERR_MEM;
+    }
+    passive_waiting.eof = true;
+    return ERR_OK;
+}
+
+void adopt_passive_waiting() {
+    if (!passive_waiting.pcb || !passive_accept.handle) return;
+    unsigned slot = 0;
+    bool accepted;
+    {
+        MailboxGuard guard;
+        accepted = mailbox.finish_accept(passive_accept, slot);
+    }
+    if (!accepted) return;
+    // The PCB never leaves the worker. Even immediate owner exit is
+    // serviced after this attachment.
+    auto& stream = sockets[slot].client;
+    stream.pcb = passive_waiting.pcb;
+    stream.used = 0;
+    stream.state = passive_waiting.eof ? Client::State::Eof : Client::State::Connected;
+    passive_waiting = {};
+    passive_accept = {};
+    stream.callbacks(true);
+    if (stream.pcb->refused_data) (void)tcp_process_refused_data(stream.pcb);
+}
+
+err_t accept_passive(void*, tcp_pcb* pcb, err_t err) {
+    if (!pcb) return ERR_VAL;
+    if (err == ERR_OK && IP_IS_V4(&pcb->remote_ip) &&
+        lwip_ntohl(ip4_addr_get_u32(ip_2_ip4(&pcb->remote_ip))) == passive_peer) {
+        if (!passive_waiting.pcb) {
+            passive_waiting = {pcb, tcp_now_ms, false, false};
+            tcp_arg(pcb, nullptr);
+            tcp_recv(pcb, waiting_receive);
+            tcp_err(pcb, waiting_error);
+            Logger::Log("NET234 PASSIVE QUEUED");
+            return ERR_OK;
+        }
+        ++passive_overflow;
+        Logger::Log("NET234 PASSIVE BACKLOG FULL");
+    }
+    tcp_abort(pcb);
+    return ERR_ABRT;
+}
+
+int32_t open_passive(const Mailbox::Command& c) {
+    if (!link.ip || c.ipv4 != link.ip || c.port != passive_port) return KOS_SC_E_ACCESS;
+    if (passive_listener) return KOS_SC_E_EXISTS;
+    auto* pcb = tcp_new_ip_type(IPADDR_TYPE_V4);
+    if (!pcb) return KOS_SC_E_MEMORY;
+    ip_addr_t address;
+    IP_ADDR4(&address, c.ipv4 >> 24, (c.ipv4 >> 16) & 255, (c.ipv4 >> 8) & 255, c.ipv4 & 255);
+    const auto bound = tcp_bind(pcb, &address, c.port);
+    if (bound != ERR_OK) {
+        tcp_abort(pcb);
+        return bound == ERR_USE ? KOS_SC_E_EXISTS : KOS_SC_E_IO;
+    }
+    err_t error;
+    passive_listener = tcp_listen_with_backlog_and_err(pcb, 1, &error);
+    if (!passive_listener) {
+        tcp_abort(pcb);
+        return error == ERR_MEM ? KOS_SC_E_MEMORY : KOS_SC_E_IO;
+    }
+    tcp_accept(passive_listener, accept_passive);
+    return KOS_SC_OK;
+}
+#endif
+
+#ifdef KOS_TCP_PASSIVE_TEST
+// Synthetic process-instance owners for the worker test only. Ring 3
+// must use the scheduler's real owner and a separate capability gate.
+void service_passive_fixture() {
+    enum class Phase { Open, Listen, Timeout, Expire, Overflow, Accept, Read, Write, Confirm, Rebind, Cancel, Drained, Done };
+    static Phase phase = Phase::Open;
+    static uint32_t listener, stream, start;
+    static unsigned offset;
+    constexpr uint32_t owner = 101, next_owner = 102;
+    const auto fail = [&]() {
+        ReleaseMailboxOwner(owner);
+        ReleaseMailboxOwner(next_owner);
+        Logger::Log("NET234 PASSIVE FAIL");
+        phase = Phase::Done;
+    };
+    if (phase == Phase::Done || !link.ip) return;
+    if (phase == Phase::Open) start = tcp_now_ms;
+    if (tcp_now_ms - start > 24000u) { fail(); return; }
+
+    Mailbox::Command cmd{};
+    Mailbox::Reply reply{};
+    uint32_t ticket{};
+    auto open = [&](uint32_t who) {
+        MailboxGuard guard;
+        Mailbox::Command listen{};
+        listen.op = MailOp::Listen;
+        listen.ipv4 = link.ip;
+        listen.port = passive_port;
+        return mailbox.open(who, listen);
+    };
+    auto poll = [&](uint32_t who, uint32_t handle) {
+        if (!PeekMailbox(who, handle, reply, ticket)) return false;
+        if (!AcknowledgeMailbox(who, handle, ticket)) fail();
+        return phase != Phase::Done;
+    };
+    auto accept = [&](uint32_t who, uint16_t ms) {
+        cmd.op = MailOp::Accept;
+        cmd.timeout_ms = ms;
+        return SubmitMailbox(who, listener, cmd);
+    };
+    switch (phase) {
+    case Phase::Open:
+        listener = open(owner);
+        if (!listener || open(next_owner) || CancelMailbox(next_owner, listener)) { fail(); return; }
+        phase = Phase::Listen;
+        break;
+    case Phase::Listen:
+        if (!poll(owner, listener)) return;
+        if (reply.result || !accept(owner, 200)) { fail(); return; }
+        phase = Phase::Timeout;
+        break;
+    case Phase::Timeout:
+        if (!poll(owner, listener)) return;
+        if (reply.result != KOS_SC_E_TIMEOUT) { fail(); return; }
+        Logger::Log("NET234 PASSIVE READY");
+        phase = Phase::Expire;
+        break;
+    case Phase::Expire:
+        if (!passive_expired) return;
+        phase = Phase::Overflow;
+        break;
+    case Phase::Overflow:
+        if (!passive_overflow) return;
+        if (!passive_waiting.pcb || !passive_waiting.saw_data || !accept(owner, 5000)) { fail(); return; }
+        phase = Phase::Accept;
+        break;
+    case Phase::Accept:
+        if (!poll(owner, listener)) return;
+        if (reply.result <= 0) { fail(); return; }
+        stream = uint32_t(reply.result);
+        cmd.op = MailOp::Read;
+        cmd.count = 4;
+        if (SubmitMailbox(next_owner, stream, cmd) || CancelMailbox(next_owner, stream) ||
+            !SubmitMailbox(owner, stream, cmd)) { fail(); return; }
+        phase = Phase::Read;
+        break;
+    case Phase::Read:
+        if (!poll(owner, stream)) return;
+        if (reply.result != KOS_SC_E_AGAIN) {
+            if (reply.result <= 0 || reply.count > 4u - offset) { fail(); return; }
+            for (unsigned j = 0; j < reply.count; ++j)
+                if (reply.bytes[j] != 40u + offset + j) { fail(); return; }
+            offset += reply.count;
+        }
+        if (offset == 4) {
+            offset = 0;
+            phase = Phase::Write;
+            cmd.op = MailOp::Write;
+            cmd.count = 4;
+            for (unsigned j = 0; j < cmd.count; ++j) cmd.bytes[j] = uint8_t(90u + j);
+        } else {
+            cmd.op = MailOp::Read;
+            cmd.count = uint16_t(4u - offset);
+        }
+        if (!SubmitMailbox(owner, stream, cmd)) fail();
+        break;
+    case Phase::Write:
+        if (!poll(owner, stream)) return;
+        if (reply.result != KOS_SC_E_AGAIN) {
+            if (reply.result <= 0 || unsigned(reply.result) > 4u - offset) { fail(); return; }
+            offset += unsigned(reply.result);
+        }
+        if (offset == 4) {
+            phase = Phase::Confirm;
+            cmd.op = MailOp::Read;
+            cmd.count = 1;
+        } else {
+            cmd.op = MailOp::Write;
+            cmd.count = uint16_t(4u - offset);
+            for (unsigned j = 0; j < cmd.count; ++j) cmd.bytes[j] = uint8_t(90u + offset + j);
+        }
+        if (!SubmitMailbox(owner, stream, cmd)) fail();
+        break;
+    case Phase::Confirm:
+        if (!poll(owner, stream)) return;
+        if (reply.result == KOS_SC_E_AGAIN) {
+            cmd.op = MailOp::Read;
+            cmd.count = 1;
+            if (!SubmitMailbox(owner, stream, cmd)) fail();
+            return;
+        }
+        if (reply.result != 1 || reply.count != 1 || reply.bytes[0] != 88 || !passive_waiting.pcb) {
+            fail(); return;
+        }
+        ReleaseMailboxOwner(owner);
+        if (CancelMailbox(owner, stream) || open(next_owner)) { fail(); return; }
+        phase = Phase::Rebind;
+        break;
+    case Phase::Rebind:
+        if (passive_listener || passive_waiting.pcb) return;
+        listener = open(next_owner);
+        if (!listener) { fail(); return; }
+        phase = Phase::Cancel;
+        break;
+    case Phase::Cancel:
+        if (!passive_accept.handle) {
+            if (!poll(next_owner, listener)) return;
+            if (reply.result || !accept(next_owner, 5000)) fail();
+            return;
+        }
+        if (!CancelMailbox(next_owner, listener) || CancelMailbox(next_owner, listener)) {
+            fail(); return;
+        }
+        phase = Phase::Drained;
+        break;
+    case Phase::Drained:
+        if (passive_listener || passive_accept.handle || passive_waiting.pcb) return;
+        Logger::Log("NET234 PASSIVE PASS");
+        phase = Phase::Done;
+        break;
+    case Phase::Done: break;
+    }
+}
+#endif
+
 void service_mailboxes() {
-    for (unsigned i = 0; i < Mailbox::Slots; ++i) {
+#ifdef KOS_TCP_PASSIVE_TEST
+    if (passive_waiting.pcb && tcp_now_ms - passive_waiting.since >= passive_backlog_timeout_ms) {
+        drop_passive_waiting(true);
+        ++passive_expired;
+        Logger::Log("NET234 PASSIVE BACKLOG EXPIRED");
+    }
+    if (passive_accept.handle &&
+        tcp_now_ms - passive_since >= passive_accept.command.timeout_ms) {
+        finish_mail(passive_accept, {KOS_SC_E_TIMEOUT});
+        passive_accept = {};
+    }
+    Mailbox::Job passive_job{};
+    bool have_passive_job;
+    {
+        MailboxGuard guard;
+        have_passive_job = mailbox.take(Mailbox::StreamSlots, passive_job);
+    }
+    if (have_passive_job) {
+        Mailbox::Reply reply{};
+        const auto& c = passive_job.command;
+        switch (c.op) {
+        case MailOp::Listen:
+            reply.result = open_passive(c);
+            break;
+        case MailOp::Accept:
+            if (passive_listener) {
+                passive_accept = passive_job;
+                passive_since = tcp_now_ms;
+                break;
+            }
+            reply.result = KOS_SC_E_UNAVAILABLE;
+            break;
+        case MailOp::Close: case MailOp::Abort:
+            stop_passive(KOS_SC_E_CANCELLED);
+            break;
+        default:
+            reply.result = KOS_SC_E_OPERATION;
+            break;
+        }
+        if (c.op != MailOp::Accept || reply.result)
+            finish_mail(passive_job, reply);
+    }
+    adopt_passive_waiting();
+#endif
+    for (unsigned i = 0; i < Mailbox::StreamSlots; ++i) {
         auto& socket = sockets[i];
         auto& client = socket.client;
         Mailbox::Job job{};
@@ -240,11 +574,17 @@ void service_mailboxes() {
             const auto& c = job.command;
             switch (c.op) {
             case MailOp::Abort:
+#if defined(KOS_TCP_SS_TEST) && defined(KOS_RING3_TCP_TEST)
+                socket.diagnostic_handle = 0;
+#endif
                 client.cancel();
                 socket.connecting = false;
                 socket.pending_connect = {};
                 break;
             case MailOp::Connect: {
+#if defined(KOS_TCP_SS_TEST) && defined(KOS_RING3_TCP_TEST)
+                socket.diagnostic_handle = job.handle;
+#endif
                 ip_addr_t peer;
                 IP_ADDR4(&peer, 10, 0, 2, 100);
                 if (c.ipv4 == mailbox_ip && c.port >= mailbox_port &&
@@ -271,6 +611,9 @@ void service_mailboxes() {
                     reply.result = client.state == Client::State::Connected
                         ? KOS_SC_E_AGAIN : KOS_SC_E_IO;
                 break;
+            case MailOp::Listen: case MailOp::Accept:
+                reply.result = KOS_SC_E_OPERATION;
+                break;
             case MailOp::Close:
                 reply.result = client.close() ? KOS_SC_OK :
                     client.state == Client::State::Error ? KOS_SC_E_IO : KOS_SC_E_AGAIN;
@@ -295,7 +638,7 @@ void service_mailboxes() {
     }
 }
 
-#ifndef KOS_RING3_TCP_TEST
+#if !defined(KOS_RING3_TCP_TEST) && !defined(KOS_TCP_PASSIVE_TEST)
 // These owners belong to the in-kernel fixture only. It exercises the real
 // transport without granting any process access or exposing syscalls.
 void service_mailbox_fixture() {
@@ -402,12 +745,38 @@ ip4_addr_t net_word(uint32_t ip) {
     return address;
 }
 
+#if defined(KOS_TCP_SS_TEST) && defined(KOS_RING3_TCP_TEST)
+void publish_mailbox_inventory() {
+    MailDiagnostic next[Mailbox::StreamSlots]{};
+    for (unsigned i = 0; i < Mailbox::StreamSlots; ++i) {
+        const auto& socket = sockets[i];
+        const auto* pcb = socket.client.pcb;
+        if (!pcb || !socket.diagnostic_handle ||
+            (pcb->state != ESTABLISHED && pcb->state != CLOSE_WAIT)) continue;
+        const auto send_room = uint32_t(tcp_sndbuf(pcb));
+        next[i] = {socket.diagnostic_handle, {
+            pcb->state == ESTABLISHED ? KOS_TCP_ESTABLISHED : KOS_TCP_CLOSE_WAIT,
+            host_word(*ip_2_ip4(&pcb->local_ip)), host_word(*ip_2_ip4(&pcb->remote_ip)),
+            pcb->local_port, pcb->remote_port, socket.client.used,
+            send_room <= TCP_SND_BUF ? uint32_t(TCP_SND_BUF) - send_room : 0u}};
+    }
+    MailboxGuard guard;
+    for (unsigned i = 0; i < Mailbox::StreamSlots; ++i) mailbox_snapshot[i] = next[i];
+}
+void clear_mailbox_inventory() {
+    MailboxGuard guard;
+    for (auto& row : mailbox_snapshot) row = {};
+}
+#endif
+
 #ifdef KOS_TCP_SERVER_TEST
 constexpr uint16_t server_port = 19010;
 constexpr uint32_t server_peer = 0x0a000202u; // QEMU SLIRP local gateway only.
 constexpr unsigned server_max_sessions = 2;
 constexpr uint32_t server_idle_ms = 10000;
-constexpr uint32_t server_payload_cap = 8192;
+// Allow the bounded 64 KiB integration transfer plus the FIN probe.
+// This is a byte counter, not a buffer size; storage remains fixed.
+constexpr uint32_t server_payload_cap = 72 * 1024;
 struct EchoSession {
     Client connection{};
     uint8_t pending[256]{};
@@ -579,7 +948,10 @@ err_t output(netif*, pbuf* p, const ip4_addr_t* dest) {
     if (dst != server_peer || packet[0] != 0x45 ||
         ((unsigned(packet[20]) << 8) | packet[21]) != server_port) return ERR_RTE;
 #endif
-#ifdef KOS_TCP_MAILBOX_TEST
+#ifdef KOS_TCP_PASSIVE_TEST
+    if (dst != passive_peer || packet[0] != 0x45 || packet[9] != 6 ||
+        ((unsigned(packet[20]) << 8) | packet[21]) != passive_port) return ERR_RTE;
+#elif defined(KOS_TCP_MAILBOX_TEST)
     if (dst != mailbox_ip || packet[0] != 0x45) return ERR_RTE;
     const unsigned mailbox_dest_port = (unsigned(packet[22]) << 8) | packet[23];
     if (mailbox_dest_port == mailbox_timeout_port) return ERR_OK; // synthetic timeout, no frame
@@ -642,6 +1014,12 @@ void update_link() {
 #ifdef KOS_TCP_SERVER_TEST
     stop_server();
 #endif
+#if defined(KOS_TCP_SS_TEST) && defined(KOS_RING3_TCP_TEST)
+    clear_mailbox_inventory();
+#endif
+#ifdef KOS_TCP_PASSIVE_TEST
+    stop_passive(KOS_SC_E_IO);
+#endif
     while (tcp_active_pcbs) tcp_abandon(tcp_active_pcbs, 0);
     while (tcp_tw_pcbs) tcp_abandon(tcp_tw_pcbs, 0);
     while (tcp_bound_pcbs) tcp_abandon(tcp_bound_pcbs, 0);
@@ -676,7 +1054,13 @@ bool dequeue(Packet& packet) {
 
 void deliver(const Packet& packet) {
     if (packet.generation != link.generation || !link.ip) return;
-#ifdef KOS_TCP_SERVER_TEST
+#ifdef KOS_TCP_PASSIVE_TEST
+    const auto* b = packet.bytes;
+    if (b[0] != 0x45 || b[9] != 6 ||
+        ((uint32_t(b[12]) << 24) | (uint32_t(b[13]) << 16) |
+         (uint32_t(b[14]) << 8) | b[15]) != passive_peer ||
+        ((unsigned(b[22]) << 8) | b[23]) != passive_port) return;
+#elif defined(KOS_TCP_SERVER_TEST)
     const auto* b = packet.bytes;
     if (b[0] != 0x45 || b[9] != 6 ||
         ((uint32_t(b[12]) << 24) | (uint32_t(b[13]) << 16) |
@@ -723,6 +1107,10 @@ void service_input() {
             if (delta < 0x80000000u) {
                 deliver(packet);
                 deliver(delayed);
+                // Inject one repeat of the same valid segment. The exact
+                // byte stream must still reach the application only once.
+                deliver(delayed);
+                Logger::Log("NET158 TCP DUPLICATE DELIVERED");
                 held_data = false;
                 reordered_data = true;
                 continue;
@@ -749,6 +1137,75 @@ void sample_clock() {
     tcp_now_ms += static_cast<uint32_t>(units / hz);
     fraction = static_cast<uint32_t>(units % hz);
 }
+
+#ifdef KOS_TCP_MEMORY_TEST
+// Sample on the only lwIP worker. The counters record allocator high-water
+// marks even between checkpoints; the normal image exposes no stats API.
+struct MemoryMetric {
+    const char* name;
+    const stats_mem* stats;
+    uint32_t capacity;
+    uint32_t baseline;
+};
+MemoryMetric metrics[5]{};
+uint32_t memory_final_since;
+bool memory_pending, memory_done;
+
+void init_memory_probe() {
+    metrics[0] = {"heap-bytes", &lwip_stats.mem, MEM_SIZE, lwip_stats.mem.used};
+    auto pool = [](const char* name, unsigned type, uint32_t capacity) {
+        const auto* stats = lwip_stats.memp[type];
+        return MemoryMetric{name, stats, capacity, stats->used};
+    };
+    metrics[1] = pool("tcp-pcb", MEMP_TCP_PCB, MEMP_NUM_TCP_PCB);
+    metrics[2] = pool("tcp-seg", MEMP_TCP_SEG, MEMP_NUM_TCP_SEG);
+    metrics[3] = pool("pbuf-pool", MEMP_PBUF_POOL, PBUF_POOL_SIZE);
+    metrics[4] = pool("pbuf-header", MEMP_PBUF, MEMP_NUM_PBUF);
+}
+
+bool memory_balanced() {
+    for (const auto& metric : metrics)
+        if (metric.stats->used != metric.baseline) return false;
+    return true;
+}
+
+void report_memory_probe() {
+    for (const auto& metric : metrics) {
+        char line[115]{};
+        kos::sys::snprintf(line, sizeof(line),
+            "NET158 TCP MEMORY %s baseline=%u used=%u peak=%u cap=%u",
+            metric.name, metric.baseline, uint32_t(metric.stats->used),
+            uint32_t(metric.stats->max), metric.capacity);
+        Logger::Log(line);
+    }
+    char line[100]{};
+    kos::sys::snprintf(line, sizeof(line),
+        "NET158 TCP MEMORY fixed client=%u queue=%u",
+        unsigned(sizeof(client)), unsigned(sizeof(queue)));
+    Logger::Log(line);
+}
+
+void service_memory_probe() {
+    if (!done || memory_done) return;
+    if (!memory_pending) {
+        memory_pending = true;
+        memory_final_since = tcp_now_ms;
+    }
+    // A real FIN may leave a PCB in FIN_WAIT/TIME_WAIT. Poll its actual
+    // release, without a forced abort or shortening lwIP's timers.
+    const bool settled = memory_balanced();
+    if (!settled && tcp_now_ms - memory_final_since < 140000u) return;
+    report_memory_probe();
+    bool within_limits = settled;
+    for (const auto& metric : metrics)
+        within_limits &= metric.stats->max <= metric.capacity;
+    // The test must have measured live resources, not just an idle stack.
+    for (unsigned i = 0; i < 4; ++i)
+        within_limits &= metrics[i].stats->max > metrics[i].baseline;
+    Logger::Log(within_limits ? "NET158 TCP MEMORY PASS" : "NET158 TCP MEMORY FAIL");
+    memory_done = true;
+}
+#endif
 
 #ifdef KOS_TCP_LWIP_TEST
 void fail_probe(const char* reason) {
@@ -787,6 +1244,12 @@ void service_probe() {
         if (client.pcb || client.state != Client::State::Idle || client.used) {
             fail_probe("cancel cleanup"); return;
         }
+#ifdef KOS_TCP_MEMORY_TEST
+        if (!memory_balanced()) {
+            report_memory_probe();
+            fail_probe("resource baseline after timeout/cancel"); return;
+        }
+#endif
         if (++cleanup_round < cleanup_rounds) {
             if (!client.connect(peer, cancel_port)) fail_probe("repeat timeout connect");
             return;
@@ -862,6 +1325,9 @@ void worker() {
         return;
     }
     netif_set_default(&iface);
+#ifdef KOS_TCP_MEMORY_TEST
+    init_memory_probe();
+#endif
     for (;;) {
         sample_clock();
         update_link();
@@ -875,12 +1341,20 @@ void worker() {
 #endif
 #ifdef KOS_TCP_MAILBOX_TEST
         service_mailboxes();
-#ifndef KOS_RING3_TCP_TEST
+#if defined(KOS_TCP_SS_TEST) && defined(KOS_RING3_TCP_TEST)
+        publish_mailbox_inventory();
+#endif
+#ifdef KOS_TCP_PASSIVE_TEST
+        service_passive_fixture();
+#elif !defined(KOS_RING3_TCP_TEST)
         service_mailbox_fixture();
 #endif
 #endif
 #ifdef KOS_TCP_LWIP_TEST
         service_probe();
+#ifdef KOS_TCP_MEMORY_TEST
+        service_memory_probe();
+#endif
 #endif
         kos::process::SchedulerAPI::SleepThread(worker_ms);
     }
@@ -888,7 +1362,7 @@ void worker() {
 }
 
 #ifdef KOS_TCP_MAILBOX_TEST
-uint32_t OpenMailboxPeer(uint32_t owner, unsigned peer, uint16_t timeout_ms) {
+uint32_t OpenMailboxPeer(uint32_t owner, unsigned peer, uint16_t timeout_ms, uint32_t uid) {
     if (peer > 2) return 0;
     Mailbox::Command cmd{};
     cmd.op = MailOp::Connect;
@@ -896,7 +1370,7 @@ uint32_t OpenMailboxPeer(uint32_t owner, unsigned peer, uint16_t timeout_ms) {
     cmd.port = mailbox_port + peer;
     cmd.timeout_ms = timeout_ms;
     MailboxGuard guard;
-    return mailbox.open(owner, cmd);
+    return mailbox.open(owner, cmd, uid);
 }
 bool SubmitMailbox(uint32_t owner, uint32_t handle, const Mailbox::Command& cmd) {
     MailboxGuard guard;
@@ -929,8 +1403,20 @@ void ReleaseMailboxOwner(uint32_t owner) {
 
 #ifdef KOS_TCP_SS_TEST
 kos_user_tcp_inventory_t ReadInventory(uint32_t uid) {
+#ifdef KOS_TCP_SERVER_TEST
     InventoryGuard guard;
     return inventory.visible(uid);
+#else
+    TcpInventory view;
+    MailboxGuard guard;
+    for (unsigned i = 0; i < Mailbox::StreamSlots; ++i) {
+        uint32_t owner_uid{};
+        const auto& row = mailbox_snapshot[i];
+        if (mailbox.diagnostic_owner(i, row.handle, owner_uid))
+            (void)view.add(owner_uid, row.row);
+    }
+    return view.visible(uid);
+#endif
 }
 #endif
 

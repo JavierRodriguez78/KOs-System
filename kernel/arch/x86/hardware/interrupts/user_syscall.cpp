@@ -198,7 +198,11 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
                     if (frame.ebx < 100 || frame.ebx > 5000 || frame.ecx || frame.edx) {
                         result = KOS_SC_E_ARGUMENT; break;
                     }
-                    const auto h = tcp::OpenMailboxPeer(owner, peer, uint16_t(frame.ebx));
+                    kos_user_process_info_t caller{};
+                    if (!scheduler->GetCurrentUserProcessInfo(caller) || caller.uid == 0xffffffffu) {
+                        result = KOS_SC_E_ACCESS; break;
+                    }
+                    const auto h = tcp::OpenMailboxPeer(owner, peer, uint16_t(frame.ebx), caller.uid);
                     result = h ? int32_t(h) : KOS_SC_E_CAPACITY;
                 } else if (op == KOS_SC_TEST_TCP_POLL) {
                     if (frame.edx != sizeof(kos_test_tcp_result_t)) {

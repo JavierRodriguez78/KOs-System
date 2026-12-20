@@ -8,6 +8,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+from threading import Event
 
 sys.dont_write_bytecode = True
 from context_menu_test import wait
@@ -24,7 +25,11 @@ def recv_exact(sock, count):
     return bytes(data)
 
 
-def exchange(listeners):
+def exchange(listeners, start):
+    # QEMU opens the host chardev socket at boot, before the guest TCP
+    # flow. Start data deadlines only when the shell is ready to launch.
+    if not start.wait(90):
+        raise RuntimeError("The guest shell did not schedule the TCP probe")
     with ExitStack() as stack:
         peers = [stack.enter_context(x.accept()[0]) for x in listeners]
         handles = []
@@ -49,10 +54,12 @@ def exchange(listeners):
 
 
 class Probe:
-    def __init__(self, listeners, exchange_result, cpus):
+    def __init__(self, listeners, exchange_result, start, cpus, ss=False):
         self.listeners = listeners
         self.exchange_result = exchange_result
+        self.start = start
         self.cpus = cpus
+        self.ss = ss
 
     def prepare(self, disk, temp):
         self.vga = temp / "tcp.bin"
@@ -92,12 +99,30 @@ class Probe:
             try:
                 return wait(settled, marker, 28)
             except RuntimeError as err:
+                if self.exchange_result.done():
+                    self.exchange_result.result()
                 raise RuntimeError(screen()) from err
 
-        display = expect("runuser probe-tcp-pair", "Ring 3 TCP pair PASS")
+        if self.ss:
+            for name in ("netalpha", "netbeta"):
+                expect(f"adduser {name} labpass", "User added")
+        mode = "probe-tcp-ss-pair" if self.ss else "probe-tcp-pair"
+        self.start.set()
+        display = expect(f"runuser {mode}", "Ring 3 TCP pair PASS")
+        if self.ss:
+            first = display.find("TCP stream 0 PASS")
+            second = display.find("TCP stream 1 PASS")
+            sections = (display[:first], display[first:second])
+            for i, section in enumerate(sections):
+                if section.count("ESTAB ") != 1 or f"10.0.2.100:{19000 + i} " not in section:
+                    raise RuntimeError(f"Wrong ss output for fixture UID {i}: {display}")
         if "TCP stream 0 PASS" not in display or "TCP stream 1 PASS" not in display:
             raise RuntimeError(display)
         self.exchange_result.result(timeout=3)
+        if self.ss:
+            # The root view is now empty: closing either child must not
+            # leave behind an entry tagged with a recycled slot or old UID.
+            expect("ss -t", "ss: no visible TCP sockets.")
         expect("runuser tcp-ungranted", "TCP capability denial PASS")
         for _ in range(3):
             expect("runuser probe-tcp-abandon", "TCP exit cleanup queued")
@@ -106,7 +131,10 @@ class Probe:
 
 
 if __name__ == "__main__":
-    iso, seed = [Path(p).resolve(strict=True) for p in sys.argv[1:]]
+    if len(sys.argv) not in (3, 4) or (len(sys.argv) == 4 and sys.argv[3] != "--ss"):
+        raise SystemExit("usage: ring3_tcp_test.py <iso> <seed> [--ss]")
+    iso, seed = [Path(p).resolve(strict=True) for p in sys.argv[1:3]]
+    ss = len(sys.argv) == 4
     for cpus in (1, 4):
         os.environ["KOS_QEMU_CPUS"] = str(cpus)
         with ExitStack() as cleanup:
@@ -117,7 +145,11 @@ if __name__ == "__main__":
                 listener.listen(1)
                 listener.settimeout(50)
             pool = cleanup.enter_context(ThreadPoolExecutor(max_workers=1))
-            result = pool.submit(exchange, listeners)
-            run(iso, seed, False, temp, scenario=Probe(listeners, result, cpus))
+            start = Event()
+            cleanup.callback(start.set)
+            result = pool.submit(exchange, listeners, start)
+            run(iso, seed, False, temp, scenario=Probe(listeners, result, start, cpus, ss))
             result.result(timeout=3)
+        if ss:
+            print(f"TCP user ss: PASS ({cpus} vCPU, two live isolated UIDs and no stale rows)", flush=True)
         print(f"Ring 3 TCP: PASS ({cpus} vCPU, two processes, isolation, exit cleanup, cancel, timeout)", flush=True)
