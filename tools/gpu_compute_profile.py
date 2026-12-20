@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Matrix products on the virtual GPU and on the CPU, in KOs under QEMU
-(#273, kernel/docs/gpu_compute.md).
+(#273, #275, kernel/docs/gpu_compute.md).
 
-Each profile boots KOs, runs `gpucompute` in a terminal and reads its lines
-from the serial log. The host side checks separately who computed, as
+Each profile boots KOs, runs `gpucompute` and `gpucompute memory` in a
+terminal and reads their lines from the serial log. The host side checks separately who computed, as
 gpu_profile.py does: the GL driver QEMU loaded and the card's load. Profiles
 run one at a time: nothing else should use the computer.
 
@@ -31,6 +31,11 @@ from cpu_telemetry_test import Desktop, wait  # noqa: E402
 PROFILES = {"soft": ("tcg", "llvmpipe"), "gpu": ("tcg", "gpu"), "soft-kvm": ("kvm", "llvmpipe"),
             "gpu-kvm": ("kvm", "gpu"), "none": ("tcg", None)}
 SIZES = 7
+# Set before measuring, in KiB. RAM a loaded model may take: the 256 KiB stage
+# and control data, with room for what the desktop allocates meanwhile
+RAM_LOADED, RAM_LEFT = 1024, 256
+CARD_PART = 0.8             # of the model: what the card must lose on loading, and get back
+MEMORY_LINES = 4            # 24 MiB, its refusal and reloads, 96 MiB
 
 
 class Guest(Desktop):
@@ -58,6 +63,9 @@ def run(name, iso, seed, cpus, gpu_env):
             d.typ("gpucompute")
             wait(lambda: "gpucompute: done " in d.log(), "gpucompute", 300)
             ended = time.monotonic()
+            if gl:
+                d.typ("gpucompute memory")
+                wait(lambda: "gpucompute: memory done " in d.log(), "gpucompute memory", 900)
             libs, _ = P.host_view(d.vm.pid)
             log = d.log()
     finally:
@@ -68,11 +76,15 @@ def run(name, iso, seed, cpus, gpu_env):
             for line in log.splitlines() if line.startswith("gpucompute: side=")]
     host = re.search(r'gpucompute: host="([^"]*)" float_textures=(\d) compute_shaders=(\d)', log)
     done = re.search(r"gpucompute: done right=(\d+) of=(\d+) resources_left=(\d+)", log)
+    memory = [{k: int(v) for k, v in re.findall(r"(\w+)=(-?\d+)\b", line)} |
+              {"kind": line.split()[1], "result": re.search(r'result="([^"]*)"', line)[1], "ok": line.rstrip().endswith(" ok")}
+              for line in log.splitlines() if re.match(r"gpucompute: (memory side|refusal|reload) ?", line)]
     load = [s[1] for s in card.window(began, ended)]
     return {"profile": name, "accel": accel, "renderer": host[1], "float_textures": host[2] == "1",
             "compute_shaders": host[3] == "1", "rows": rows, "right": int(done[1]), "of": int(done[2]),
             "resources_left": int(done[3]), "said_no": "the CPU computes" in log,
-            "gpu_driver_loaded": sorted(l for l in libs if P.GPU_LIBS.search(l)), "gpu_load_max": max(load, default=None)}
+            "gpu_driver_loaded": sorted(l for l in libs if P.GPU_LIBS.search(l)), "gpu_load_max": max(load, default=None),
+            "memory": memory, "card_mib": [(round(s[0] - ended, 1), s[2]) for s in card.samples if s[0] >= ended]}
 
 
 def check(r):
@@ -87,6 +99,19 @@ def check(r):
     software = any(s in r["renderer"].lower() for s in P.SOFTWARE)
     if software != (gl == "llvmpipe") or bool(r["gpu_driver_loaded"]) != (gl == "gpu"):
         problems.append(f"not computed where asked: {r['renderer']}, {r['gpu_driver_loaded']}")
+    if len(r["memory"]) != MEMORY_LINES:
+        problems.append(f"{len(r['memory'])} memory lines of {MEMORY_LINES}")
+    for m in r["memory"]:
+        if not m["ok"]:
+            problems.append(f"wrong: {m}")
+        if m["kind"] == "memory":
+            model = m["model_kib"]
+            if max(m["ram_loaded_kib"], m["ram_peak_kib"]) > RAM_LOADED or abs(m["ram_after_kib"]) > RAM_LEFT:
+                problems.append(f"RAM taken by a model of {model} KiB: {m}")
+            if gl == "gpu" and (m["card_loaded_kib"] < CARD_PART * model or m["card_after_kib"] > (1 - CARD_PART) * model):
+                problems.append(f"the card's memory does not follow the model: {m}")
+        if m["kind"] == "reload" and (abs(m["ram_kib"]) > RAM_LEFT or (gl == "gpu" and m["card_kib"] > (1 - CARD_PART) * 24576)):
+            problems.append(f"memory lost by loading again: {m}")
     return problems
 
 
@@ -114,6 +139,11 @@ def main():
                 continue
             ms = [f"{x[k] / 1000:.2f}" for k in ("upload_us", "first_us", "gpu_us", "send_us", "wait_us", "read_us", "cpu_us")]
             print(f"| {x['params']:,} | " + " | ".join(ms) + f" | {x['error_e9'] / 1e9:.1e} |")
+        for m in r["memory"]:
+            print("  " + " ".join(f"{k}={v}" for k, v in m.items()))
+        if r["memory"] and r["card_mib"]:
+            used = [v for _, v in r["card_mib"]]
+            print(f"  nvidia-smi, the whole card: {used[0]:.0f} MiB at the start, {min(used):.0f} to {max(used):.0f}, {used[-1]:.0f} at the end")
         for line in problems:
             print("FAIL:", line)
         print(f"{name}: {'FAIL' if problems else 'PASS'}", flush=True)

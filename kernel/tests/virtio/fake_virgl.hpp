@@ -107,6 +107,7 @@ struct FakeGpu final : CommandPort {
         std::vector<MemEntry> backing;
         std::vector<uint8_t> host;     // the device's own copy
         std::set<uint32_t> in;         // contexts it is attached to
+        bool hollow = false;           // created without memory: holds nothing
     };
     FakeMemory* mem = nullptr;
     std::set<uint32_t> contexts;
@@ -120,6 +121,9 @@ struct FakeGpu final : CommandPort {
     bool no_fence_echo = false;
     bool corrupt_download = false;
     u64 last_fence = 0;
+    // The device's memory for textures. Over it a creation is still answered
+    // OK, as QEMU does: transfers then move nothing
+    u64 capacity = ~0ull;
     int protocol_errors = 0;
     uint32_t max_entries = 0;               // the largest ATTACH_BACKING seen
     uint32_t last_entries = 0;
@@ -220,6 +224,9 @@ struct FakeGpu final : CommandPort {
                 Res n;
                 n.target = c->target; n.format = c->format; n.bind = c->bind;
                 n.width = c->width; n.height = c->height; n.flags = c->flags;
+                u64 held = 0;
+                for (const auto& kv : res) held += kv.second.hollow ? 0 : kv.second.host.size();
+                n.hollow = !buffer && held + (u64)c->width * c->height * Bpp(n) > capacity;
                 n.host.assign((size_t)c->width * c->height * Bpp(n), 0);
                 res[c->resource_id] = n;
                 for (Busy& b : busy) if (b.res == c->resource_id) b.to = b.from;    // another's, freed
@@ -240,10 +247,19 @@ struct FakeGpu final : CommandPort {
                     }
                     total += e[i].length;
                 }
-                if (total < it->second.host.size()) break;
+                // Less than the whole: only a loan (Gpu3d::Stage), to a texture already in use
+                if (total < it->second.host.size() && it->second.in.empty()) break;
                 it->second.backing.assign(e, e + a->nr_entries);
                 last_entries = a->nr_entries;
                 if (a->nr_entries > max_entries) max_entries = a->nr_entries;
+                return answer(resp::OK_NODATA);
+            }
+            case cmd::RESOURCE_DETACH_BACKING: {
+                const ResourceUnref* u = (const ResourceUnref*)cmd;
+                auto it = res.find(u->resource_id);
+                if (cmd_len != sizeof *u || it == res.end()) return answer(resp::ERR_INVALID_RESOURCE_ID);
+                if (it->second.backing.empty()) break;
+                it->second.backing.clear();
                 return answer(resp::OK_NODATA);
             }
             case cmd::CTX_ATTACH_RESOURCE:
@@ -311,6 +327,7 @@ struct FakeGpu final : CommandPort {
                     break;
                 }
                 const bool up = h->type == cmd::TRANSFER_TO_HOST_3D;
+                if (rs.hollow) return answer(resp::OK_NODATA);
                 if (up && buffer)
                     for (const Busy& u : busy) overwritten += u.res == t->resource_id && b.x < u.to && u.from < b.x + b.w;
                 for (uint32_t y = 0; y < b.h; ++y) {
@@ -362,7 +379,7 @@ struct Rig {
     // Nothing alive anywhere
     bool Clean() const {
         return gpu.res.empty() && gpu.contexts.empty() && mem.live.empty() &&
-               g3d.GetStats().resources == 0 && g3d.GetStats().bytes == 0 && g3d.GetStats().contexts == 0;
+               g3d.GetStats().resources == 0 && g3d.GetStats().bytes == 0 && g3d.GetStats().device_bytes == 0 && g3d.GetStats().contexts == 0;
     }
 };
 

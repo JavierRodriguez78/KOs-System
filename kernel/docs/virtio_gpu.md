@@ -365,7 +365,7 @@ holds one instance and serialises every call with a spinlock. Its
 `OpenContext`, `CloseContext`, `CreateResource`, `DestroyResource`,
 `ResourceData`, `Upload`, `Download` and `Fence` forward to it.
 
-**Resources.** Five kinds, and a [scanout](#the-desktop-on-the-device):
+**Resources.** Six kinds, and a [scanout](#the-desktop-on-the-device):
 
 | Kind | Target | Format | Bind |
 |---|---|---|---|
@@ -374,6 +374,7 @@ holds one instance and serialises every call with a spinlock. Its
 | color | 2D texture | `B8G8R8A8_UNORM` (1) | `RENDER_TARGET \| SAMPLER_VIEW` |
 | depth | 2D texture | `S8_UINT_Z24_UNORM` (20) | `DEPTH_STENCIL` |
 | float | 2D texture, 16 bytes a pixel | `R32G32B32A32_FLOAT` (31) | `RENDER_TARGET \| SAMPLER_VIEW`, for [computing](gpu_compute.md) |
+| weights | as float | the same | the same; no guest memory of its own (#275) |
 
 Creating one takes three commands; a refusal undoes what came before it:
 
@@ -389,6 +390,13 @@ takes the backing back on `RESOURCE_UNREF`, so the memory is freed only
 once that is answered. `CloseContext` destroys the context's resources
 first, then sends `CTX_DESTROY`.
 
+**Weights** live on the device only. To fill or read one, `Stage` lends it the
+guest memory of another resource of the context (`RESOURCE_ATTACH_BACKING`)
+and `Unstage` takes it back (`RESOURCE_DETACH_BACKING`). Meanwhile `Upload`
+and `Download` move whole rows through the start of that memory, as many as
+fit. Destroying the lender ends the loan first; if the device refuses, that
+memory is never freed.
+
 **Limits.** Each is checked before anything is sent:
 
 | What | Limit |
@@ -397,6 +405,8 @@ first, then sends `CTX_DESTROY`.
 | resources | 128 on the device, 32 per context |
 | one resource | 8 MiB (a 1920×1080 color buffer fits) |
 | all backing together | 32 MiB |
+| one weights texture | 64 MiB, on the device |
+| everything on the device | 256 MiB; only weights are refused for it, never the desktop |
 | a texture side | the caps' `max_texture_2d_size` (16384 in QEMU 8.2), else 2048 |
 | backing ranges | 254: one `ATTACH_BACKING` must fit the 4 KiB command page. A heap so fragmented that a resource needs more gets `Fragmented` |
 
@@ -1005,6 +1015,7 @@ What is checked:
   - destroy with the detach or the unref refused;
   - `CTX_DESTROY`, transfers and fences refused;
   - a fence answered without its id.
+- **Weights:** loans, their errors and refusals, limits: `test_virgl_compute.cpp`.
 - **Lost device:** silence at the first and at the second of each of the
   ten commands during a self-test.
   - The result is `Lost`, naming the command, and nothing is sent after.

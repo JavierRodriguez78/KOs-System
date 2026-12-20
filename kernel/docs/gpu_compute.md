@@ -1,4 +1,4 @@
-# Computing on the virtual GPU (#273)
+# Computing on the virtual GPU (#273, #275)
 
 First step of running models on the GPU (#272): can KOs multiply matrices with
 [virtio-gpu and VirGL](virtio_gpu.md), and from which size is it worth it?
@@ -73,15 +73,55 @@ Milliseconds for one inference, medians of 9 (GPU) or 3 (CPU), in two passes:
 - **A fixed cost of 1 to 4 ms** for each inference dominates below a million
   parameters.
 - **The first inference** takes 7 to 120 ms, with the shaders' compilation.
-  Uploading 24 MiB of weights took 5 to 7 ms on llvmpipe and 41 to 113 ms on
+  Uploading 24 MiB of weights, then without reading them back (#275), took 5
+  to 7 ms on llvmpipe and 41 to 113 ms on
   the GPU.
 - The computer had other work around the runs; the tool waits for it to stop
   before each one.
 
+## Weights only in the GPU's memory
+
+A model's weights take no RAM in KOs once loaded (#275). `LoadWeights` asks a
+source for 256 KiB of rows at a time and sends them through one buffer, which
+every layer uses again. The texture has no guest memory of its own: see
+[`Stage`](virtio_gpu.md#resources-transfers-and-fences). The device keeps the
+contents after the loan, on llvmpipe and on the GTX 1660 Ti.
+
+- **Each piece is a step of its own** with the device, so that the desktop
+  can draw between them.
+- **Every layer is read back** and its checksum compared. QEMU answers OK
+  even if the host had no memory for the texture, so nothing else would tell.
+- **Room**: a model may take what the host's card has available minus
+  256 MiB, and at most 256 MiB in all. Without that figure (llvmpipe), only the
+  second applies.
+- **On failure** the layer is freed. The caller closes the product, which
+  frees the other layers, and uses the CPU.
+
+`gpucompute memory` in a terminal checks it, with weights made as they are
+asked for. One run on 2026-12-20, on the computer described above:
+
+| | 24 MiB model | 96 MiB model |
+|---|---|---|
+| KOs's RAM, loaded (also the most during the load) | 321 KiB | 349 KiB |
+| KOs's RAM, after unloading | 0 | 0 |
+| Available memory the GTX 1660 Ti lost, loaded | 26.5 MiB | 98.5 MiB |
+| the same, after unloading | 0 | 0 |
+| 300 inferences with two inputs, largest error | 1.5e-6 | 1.8e-6 |
+| Weights read back after them | intact | intact |
+| Load, llvmpipe and GTX 1660 Ti | 2.8 s, 2.9 s | 9.7 s, 10.0 s |
+
+- The card's figures are what VirGL reports to KOs. With llvmpipe the
+  device's memory is the host's RAM, so that run says nothing about it.
+- **No room**: with a limit of 16 MiB the 24 MiB model was refused at its fifth
+  layer, everything was freed and the CPU computed the result.
+- **Twenty loads in a row** lost no memory on either side.
+- **Loading is slower than before**: 0.9 to 1.3 s for 24 MiB already in RAM,
+  against 5 to 113 ms. The emulated CPU copies the weights and computes two
+  checksums. Most of the 2.8 s above goes into making the weights. Other
+  virtual machines were running during the GTX 1660 Ti's run.
+
 ## What the next steps must solve
 
-- **Memory** (#275): each texture keeps its copy in KOs's RAM, at most 8 MiB
-  for each and 32 MiB in all. The largest size here took 24 MiB of RAM.
 - **Waiting** (#276): the calls hold the 3D lock with interrupts off, so the
   whole inference, and each layer's upload, stops that CPU. A fence of its own
   costs up to 10 ms, QEMU's polling, against 0.2 to 2.6 ms for reading the
@@ -94,7 +134,8 @@ Milliseconds for one inference, medians of 9 (GPU) or 3 (CPU), in two passes:
 
 - **Host** (`virtio_tests`): the command stream and the textures against a
   simulated device that computes only from what was bound; sizes, refusals at
-  each step, a lost device, no memory, and nothing left behind. The shader
+  each step, a lost device, no memory, and nothing left behind; weights
+  loaded by pieces, and a device that runs out of memory without saying so. The shader
   itself only runs in QEMU.
 - **QEMU** (`cmake --build build --target gpu-compute-profile`): without a 3D
   device, on llvmpipe and on the host's GPU.
