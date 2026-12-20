@@ -98,7 +98,8 @@ void Format(const Sample& s, char* out, uint32_t size);
 // `cpuload THREADS SECONDS`: a controlled background load. Each thread is a
 // background task pinned to a CPU in turn, at normal priority, counting work
 // units. Returns the threads started.
-uint32_t StartLoad(uint32_t threads, uint32_t seconds, bool background = true);
+// With burst_s, it works that many seconds and rests as many, over and over.
+uint32_t StartLoad(uint32_t threads, uint32_t seconds, bool background = true, uint32_t burst_s = 0);
 #endif
 
 }}}  // namespace kos::process::telemetry

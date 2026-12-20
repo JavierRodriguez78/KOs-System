@@ -54,6 +54,8 @@ def run(iso, seed, work, cpus):
         d.click(*C.NEW_TERMINAL)             # another window in front: nothing draws there
         wait(lambda: any(x["quota"] == 100 for x in d.stats(behind)), "the quota back at 100%", 40)
         out["after"] = s.status()
+        # It shares the serial port with the records, and could split one
+        d.command("cpustat stream 0", r"cpustat-stream: 0 s")
         out["records"] = s.records(64, 64)
         out["off"] = s.status("off")
         out["quota"] = fields(d.command("cpuquota", QUOTA))
