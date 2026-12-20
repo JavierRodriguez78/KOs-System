@@ -15,13 +15,17 @@ int main() {
     auto bad = connect;
     bad.timeout_ms = 5001;
     CHECK(!box.open(11, bad));
-    const auto a = box.open(11, connect);
+    const auto a = box.open(11, connect, 21);
     CHECK(a && !box.open(11, connect));
-    const auto b = box.open(22, connect);
+    const auto b = box.open(22, connect, 22);
     CHECK(b && b != a && !box.open(33, connect));
     Mailbox::Job x{}, y{};
     CHECK(box.take(0, x) && box.take(1, y) && !box.take(1, y));
     CHECK(x.handle == a && y.handle == b);
+    uint32_t uid{};
+    CHECK(box.diagnostic_owner(0, a, uid) && uid == 21);
+    CHECK(box.diagnostic_owner(1, b, uid) && uid == 22);
+    CHECK(!box.diagnostic_owner(0, b, uid) && !box.diagnostic_owner(2, a, uid));
     CHECK(box.finish(y, {}) && box.finish(x, {}));
     CHECK(!box.finish(x, {}));
     Mailbox::Reply reply{};
@@ -55,18 +59,21 @@ int main() {
 
     CHECK(box.submit(11, a, read) && box.take(0, x));
     box.owner_exited(11);
+    CHECK(!box.diagnostic_owner(0, a, uid));
     CHECK(!box.finish(x, reply) && !box.peek(11, a, reply, ticket));
     CHECK(!box.open(33, connect)); // no reuse before worker cleanup
     CHECK(box.take(0, y) && y.command.op == Op::Abort);
     CHECK(!box.finish(x, reply) && box.finish(y, {}));
     const auto c = box.open(33, connect);
     CHECK(c && c != a && c != b);
+    CHECK(!box.diagnostic_owner(0, a, uid) && !box.diagnostic_owner(0, c, uid));
     CHECK(!box.finish(y, {}) && !box.cancel(33, a));
     CHECK(box.cancel(33, c) && box.take(0, x) && x.command.op == Op::Abort && box.finish(x, {}));
 
     Mailbox::Command close{};
     close.op = Op::Close;
     CHECK(box.submit(22, b, close) && box.take(1, y) && box.finish(y, {}));
+    CHECK(!box.diagnostic_owner(1, b, uid));
     CHECK(box.peek(22, b, reply, ticket) && box.acknowledge(22, b, ticket));
     CHECK(!box.submit(22, b, read));
     CHECK(box.take(1, y) && y.command.op == Op::Abort && box.finish(y, {}));

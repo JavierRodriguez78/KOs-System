@@ -1133,7 +1133,7 @@ static int32_t tcp_test_poll(uint32_t handle, kos_test_tcp_result_t* reply) {
     return KOS_SC_E_TIMEOUT;
 }
 
-static int tcp_stream_probe(unsigned peer) {
+static int tcp_stream_probe(unsigned peer, int ss_probe) {
     const int32_t h = tcp_test_call(KOS_SC_TEST_TCP_OPEN, 5000, 0, 0);
     if (h <= 0) return 111;
     kos_test_tcp_result_t reply;
@@ -1155,7 +1155,8 @@ static int tcp_stream_probe(unsigned peer) {
         sent += (uint32_t)reply.result;
     }
     for (unsigned round = 0, received = 0; received < sizeof(data); ++round) {
-        if (round == 300 || tcp_test_call(KOS_SC_TEST_TCP_READ, h, 0, sizeof(data) - received))
+        if (round == 300) return ss_probe ? 134 : 117;
+        if (tcp_test_call(KOS_SC_TEST_TCP_READ, h, 0, sizeof(data) - received))
             return 117;
         // A bad destination must not consume the ready result.
         int32_t bad = KOS_SC_E_AGAIN;
@@ -1164,7 +1165,12 @@ static int tcp_stream_probe(unsigned peer) {
             if (bad == KOS_SC_E_AGAIN) (void)tcp_test_call(KOS_SC_SLEEP_TICKS, 1, 0, 0);
         }
         if (bad != KOS_SC_E_ADDRESS || tcp_test_poll(h, &reply)) return 118;
-        if (reply.result == KOS_SC_E_AGAIN) continue;
+        if (reply.result == KOS_SC_E_AGAIN) {
+            // The worker completed an empty read, not a blocking wait.
+            // Pace resubmission while the reference peer is still sending.
+            (void)tcp_test_call(KOS_SC_SLEEP_TICKS, 1, 0, 0);
+            continue;
+        }
         if (reply.result <= 0 || reply.count != (uint32_t)reply.result ||
             reply.count > sizeof(data) - received) return 119;
         for (unsigned i = 0; i < reply.count; ++i) response[received + i] = reply.bytes[i];
@@ -1178,6 +1184,19 @@ static int tcp_stream_probe(unsigned peer) {
     if (!other || other == (uint32_t)h ||
         tcp_test_call(KOS_SC_TEST_TCP_POLL, other, (uint32_t)&reply, sizeof(reply)) != KOS_SC_E_HANDLE ||
         tcp_test_call(KOS_SC_TEST_TCP_CANCEL, other, 0, 0) != KOS_SC_E_HANDLE) return 113;
+#ifdef KOS_TCP_SS_TEST
+    if (ss_probe) {
+        kos_user_tcp_inventory_t view;
+        if (snapshot(KOS_SC_TEST_TCP_INVENTORY, &view, sizeof(view)) != KOS_SC_OK ||
+            view.size != sizeof(view) || view.count != 1 ||
+            view.rows[0].state != KOS_TCP_ESTABLISHED ||
+            view.rows[0].remote_ipv4 != 0x0a000264u ||
+            view.rows[0].remote_port != 19000u + peer ||
+            ss_tcp_list(0) != 0) return 133;
+    }
+#else
+    (void)ss_probe;
+#endif
     // Keep both handles live until both owners complete the negative checks.
     uint8_t ack = 42;
     if (tcp_test_call(KOS_SC_TEST_TCP_WRITE, h, (uint32_t)&ack, 1) ||
@@ -1186,6 +1205,7 @@ static int tcp_stream_probe(unsigned peer) {
         if (i == 300 || tcp_test_call(KOS_SC_TEST_TCP_READ, h, 0, 1) ||
             tcp_test_poll(h, &reply)) return 131;
         if (reply.result != KOS_SC_E_AGAIN) break;
+        (void)tcp_test_call(KOS_SC_SLEEP_TICKS, 1, 0, 0);
     }
     if (reply.result != 1 || reply.count != 1 || reply.bytes[0] != 43) return 132;
     if (tcp_test_call(KOS_SC_TEST_TCP_CLOSE, h, 0, 0) || tcp_test_poll(h, &reply) || reply.result ||
@@ -1219,9 +1239,14 @@ int main(int argc, char** argv) {
     if ((cs & 3) != 3 || demo_revision != 1) return 1;
     if (argc > 0 && eq(argv[0], "help")) return help_command(argc, argv);
 #ifdef KOS_RING3_TCP_TEST
-    if (argc == 3 && eq(argv[1], "tcp-stream") &&
-        (eq(argv[2], "0") || eq(argv[2], "1")))
-        return tcp_stream_probe((unsigned)(argv[2][0] - '0'));
+    if (argc == 3 && (eq(argv[2], "0") || eq(argv[2], "1"))) {
+        if (eq(argv[1], "tcp-stream"))
+            return tcp_stream_probe((unsigned)(argv[2][0] - '0'), 0);
+#ifdef KOS_TCP_SS_TEST
+        if (eq(argv[1], "tcp-ss-stream"))
+            return tcp_stream_probe((unsigned)(argv[2][0] - '0'), 1);
+#endif
+    }
     if (argc == 2 && (eq(argv[1], "probe-tcp-abandon") || eq(argv[1], "probe-tcp-cancel") ||
                       eq(argv[1], "probe-tcp-timeout"))) return tcp_cleanup_probe(argv[1]);
     if (argc == 2 && eq(argv[1], "tcp-ungranted"))

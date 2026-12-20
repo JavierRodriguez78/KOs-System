@@ -29,12 +29,13 @@ public:
 
     // The owner is a nonzero process-instance ID from the kernel, not a UID
     // or a value supplied by the caller. One socket per owner in this pilot.
-    uint32_t open(uint32_t owner, const Command& command) {
+    uint32_t open(uint32_t owner, const Command& command, uint32_t uid = 0xffffffffu) {
         if (!owner || command.op != Op::Connect || !valid(command) || !can_issue()) return 0;
         for (const auto& entry : entries_) if (entry.owner == owner) return 0;
         for (auto& entry : entries_) {
             if (entry.state != State::Free) continue;
             entry.owner = owner;
+            entry.uid = uid;
             entry.handle = ++sequence_;
             queue(entry, command, entry.handle);
             return entry.handle;
@@ -110,6 +111,19 @@ public:
 
     bool owns(uint32_t owner, uint32_t handle) { return find(owner, handle) != nullptr; }
 
+    // Diagnostics are keyed to the exact live handle, not to a reusable slot.
+    // Called with the mailbox lock; the UID comes from the kernel at open.
+    bool diagnostic_owner(unsigned slot, uint32_t handle, uint32_t& uid) const {
+        if (slot >= Slots || !handle) return false;
+        const auto& e = entries_[slot];
+        if (e.handle != handle || e.uid == 0xffffffffu || e.state == State::Free ||
+            e.state == State::AbortPending || e.state == State::Aborting ||
+            (e.state == State::Ready && e.command.op == Op::Close && e.reply.result == 0))
+            return false;
+        uid = e.uid;
+        return true;
+    }
+
     bool cancel(uint32_t owner, uint32_t handle) {
         auto* e = find(owner, handle);
         if (!e) return false;
@@ -127,7 +141,7 @@ private:
     enum class State : uint8_t { Free, Pending, Running, Ready, Idle, AbortPending, Aborting };
     struct Entry {
         State state{};
-        uint32_t owner{}, handle{}, ticket{};
+        uint32_t owner{}, handle{}, ticket{}, uid{0xffffffffu};
         Command command{};
         Reply reply{};
     };
