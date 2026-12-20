@@ -2,6 +2,9 @@
 #include <common/types.hpp>
 
 #ifdef KOS_TCP_LWIP
+#ifdef KOS_TCP_MAILBOX_TEST
+#include <net/user_tcp_mailbox.hpp>
+#endif
 namespace kos::net::tcp_ipv4 {
 using namespace kos::common;
 
@@ -19,5 +22,14 @@ SendResult Transmit(const Link& link, uint32_t destination, const uint8_t* ip,
 // Called with a borrowed packet from IPv4 RX; copies only, never runs lwIP.
 void Enqueue(uint32_t generation, const uint8_t* ip, uint16_t len);
 void StartWorker();
+#ifdef KOS_TCP_MAILBOX_TEST
+// Kernel-only bridge for the private QEMU fixture. No user ABI yet.
+uint32_t OpenMailboxPeer(uint32_t owner, unsigned peer, uint16_t timeout_ms);
+bool SubmitMailbox(uint32_t owner, uint32_t handle, const UserTcpMailbox::Command& command);
+bool PeekMailbox(uint32_t owner, uint32_t handle, UserTcpMailbox::Reply& reply, uint32_t& ticket);
+bool AcknowledgeMailbox(uint32_t owner, uint32_t handle, uint32_t ticket);
+bool CancelMailbox(uint32_t owner, uint32_t handle);
+void ReleaseMailboxOwner(uint32_t owner);
+#endif
 }
 #endif

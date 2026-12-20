@@ -112,6 +112,13 @@ endif()
 
 option(KOS_TCP_LWIP "Build the experimental lwIP IPv4/TCP port" OFF)
 option(KOS_TCP_LWIP_TEST "Enable the private QEMU TCP smoke fixture" OFF)
+option(KOS_TCP_MAILBOX_TEST "Test the TCP worker mailbox with private QEMU peers" OFF)
+if(KOS_TCP_MAILBOX_TEST AND (NOT KOS_TCP_LWIP OR KOS_TCP_LWIP_TEST))
+    message(FATAL_ERROR "KOS_TCP_MAILBOX_TEST requires lwIP and a separate fixture image")
+endif()
+if(KOS_TCP_MAILBOX_TEST)
+    target_compile_definitions(kernel_objs PRIVATE KOS_TCP_MAILBOX_TEST)
+endif()
 if(KOS_TCP_LWIP_TEST AND NOT KOS_TCP_LWIP)
     message(FATAL_ERROR "KOS_TCP_LWIP_TEST requires KOS_TCP_LWIP")
 endif()
@@ -1205,6 +1212,12 @@ endif()
 if(KOS_TCP_LWIP_TEST)
     add_custom_target(tcp-lwip-test
         COMMAND python3 "${KOS_ROOT_DIR}/../tools/tcp_lwip_test.py" "${ISO_OUT}" "${KOS_SEED}"
+        DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+endif()
+
+if(KOS_TCP_MAILBOX_TEST)
+    add_custom_target(tcp-mailbox-worker-test
+        COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/tcp_lwip_test.py" "${ISO_OUT}" "${KOS_SEED}" --mailbox
         DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 endif()
 
