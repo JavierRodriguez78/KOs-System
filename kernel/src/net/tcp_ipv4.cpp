@@ -229,7 +229,7 @@ struct MailSocket {
 MailSocket sockets[Mailbox::StreamSlots];
 #if defined(KOS_TCP_SS_TEST) && defined(KOS_RING3_TCP_TEST)
 struct MailDiagnostic { uint32_t handle; kos_user_tcp_row_t row; };
-MailDiagnostic mailbox_snapshot[Mailbox::StreamSlots]{};
+MailDiagnostic mailbox_snapshot[Mailbox::Slots]{};
 #endif
 
 void finish_mail(const Mailbox::Job& job, const Mailbox::Reply& reply) {
@@ -241,6 +241,9 @@ void finish_mail(const Mailbox::Job& job, const Mailbox::Reply& reply) {
 constexpr uint32_t passive_peer = 0x0a000202u; // QEMU SLIRP local gateway only.
 constexpr uint16_t passive_port = 19010;
 tcp_pcb* passive_listener{};
+#if defined(KOS_TCP_SS_TEST) && defined(KOS_RING3_TCP_TEST)
+uint32_t passive_diagnostic_handle{};
+#endif
 Mailbox::Job passive_accept{};
 uint32_t passive_since{};
 
@@ -268,6 +271,9 @@ void drop_passive_waiting(bool reset) {
 }
 
 void stop_passive(int32_t reason) {
+#if defined(KOS_TCP_SS_TEST) && defined(KOS_RING3_TCP_TEST)
+    passive_diagnostic_handle = 0;
+#endif
     if (passive_listener) {
         (void)tcp_close(passive_listener); // LISTEN has no queued sends.
         passive_listener = nullptr;
@@ -547,6 +553,9 @@ void service_mailboxes() {
         switch (c.op) {
         case MailOp::Listen:
             reply.result = open_passive(c);
+#if defined(KOS_TCP_SS_TEST) && defined(KOS_RING3_TCP_TEST)
+            if (reply.result == KOS_SC_OK) passive_diagnostic_handle = passive_job.handle;
+#endif
             break;
         case MailOp::Accept:
             if (passive_listener) {
@@ -759,7 +768,7 @@ ip4_addr_t net_word(uint32_t ip) {
 
 #if defined(KOS_TCP_SS_TEST) && defined(KOS_RING3_TCP_TEST)
 void publish_mailbox_inventory() {
-    MailDiagnostic next[Mailbox::StreamSlots]{};
+    MailDiagnostic next[Mailbox::Slots]{};
     for (unsigned i = 0; i < Mailbox::StreamSlots; ++i) {
         const auto& socket = sockets[i];
         const auto* pcb = socket.client.pcb;
@@ -772,8 +781,15 @@ void publish_mailbox_inventory() {
             pcb->local_port, pcb->remote_port, socket.client.used,
             send_room <= TCP_SND_BUF ? uint32_t(TCP_SND_BUF) - send_room : 0u}};
     }
+#ifdef KOS_TCP_PASSIVE_TEST
+    if (passive_listener && passive_diagnostic_handle) {
+        const auto* pcb = reinterpret_cast<const tcp_pcb_listen*>(passive_listener);
+        next[Mailbox::StreamSlots] = {passive_diagnostic_handle, {KOS_TCP_LISTENING,
+            host_word(*ip_2_ip4(&pcb->local_ip)), 0, pcb->local_port, 0, 0, 0}};
+    }
+#endif
     MailboxGuard guard;
-    for (unsigned i = 0; i < Mailbox::StreamSlots; ++i) mailbox_snapshot[i] = next[i];
+    for (unsigned i = 0; i < Mailbox::Slots; ++i) mailbox_snapshot[i] = next[i];
 }
 void clear_mailbox_inventory() {
     MailboxGuard guard;
@@ -1431,7 +1447,7 @@ kos_user_tcp_inventory_t ReadInventory(uint32_t uid) {
 #else
     TcpInventory view;
     MailboxGuard guard;
-    for (unsigned i = 0; i < Mailbox::StreamSlots; ++i) {
+    for (unsigned i = 0; i < Mailbox::Slots; ++i) {
         uint32_t owner_uid{};
         const auto& row = mailbox_snapshot[i];
         if (mailbox.diagnostic_owner(i, row.handle, owner_uid))

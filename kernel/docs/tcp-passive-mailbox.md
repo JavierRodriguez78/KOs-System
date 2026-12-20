@@ -61,5 +61,8 @@ close-wait streams after the owning process has acknowledged the accept
 result. Queued and reserved connections do not appear, nor do retired
 handles or reused slots with a stale snapshot. As with the outgoing fixture,
 ordinary users see only their own rows and root can see all live rows.
-This profile does not publish an additional listener row or enable a
-production socket API.
+The same view displays the actual Ring 3 listen PCB as a `LISTEN` row once
+the successful listen result has been acknowledged. The row has a local
+endpoint only and disappears on cancellation, owner exit or interface
+change; `ss -tl` selects listeners. This does not enable a production socket
+API.

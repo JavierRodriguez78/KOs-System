@@ -1170,6 +1170,14 @@ static int tcp_passive_read_byte(uint32_t socket, uint8_t expected) {
     return 0;
 }
 
+#ifdef KOS_TCP_SS_TEST
+static int tcp_passive_listener_row(const kos_user_tcp_row_t* row) {
+    return row->state == KOS_TCP_LISTENING && row->local_ipv4 &&
+        row->local_port == 19010 && !row->remote_ipv4 && !row->remote_port &&
+        !row->receive_bytes && !row->send_bytes;
+}
+#endif
+
 static int tcp_passive_probe(void) {
     if (tcp_test_call(KOS_SC_TEST_TCP_OPEN, 5000, 0, 0) != KOS_SC_E_ACCESS)
         return 160;
@@ -1181,6 +1189,17 @@ static int tcp_passive_probe(void) {
     kos_test_tcp_result_t reply;
     if (listener <= 0 || tcp_test_poll(listener, &reply) || reply.result || reply.count)
         return 161;
+#ifdef KOS_TCP_SS_TEST
+    kos_user_tcp_inventory_t view;
+    for (unsigned n = 0; n < 100; ++n) {
+        if (snapshot(KOS_SC_TEST_TCP_INVENTORY, &view, sizeof(view)) != KOS_SC_OK ||
+            view.size != sizeof(view) || view.count > 1)
+            return 172;
+        if (view.count) break;
+        call(KOS_SC_SLEEP_TICKS, 1, 0, 0);
+    }
+    if (!view.count || !tcp_passive_listener_row(&view.rows[0])) return 173;
+#endif
     if (tcp_test_call(KOS_SC_TEST_TCP_LISTEN, 0, 0, 0) != KOS_SC_E_CAPACITY ||
         tcp_test_call(KOS_SC_TEST_TCP_ACCEPT, listener, 5001, 0) != KOS_SC_E_ARGUMENT ||
         tcp_test_call(KOS_SC_TEST_TCP_ACCEPT, listener, 5000, 0) != KOS_SC_OK)
@@ -1193,9 +1212,8 @@ static int tcp_passive_probe(void) {
     // A failed copyout must not consume the accept result.
     if (status != KOS_SC_E_ADDRESS) return 163;
 #ifdef KOS_TCP_SS_TEST
-    kos_user_tcp_inventory_t view;
     if (snapshot(KOS_SC_TEST_TCP_INVENTORY, &view, sizeof(view)) != KOS_SC_OK ||
-        view.size != sizeof(view) || view.count)
+        view.size != sizeof(view) || view.count != 1 || !tcp_passive_listener_row(&view.rows[0]))
         return 169;
 #endif
     if (tcp_test_poll(listener, &reply) || reply.result <= 0 ||
@@ -1205,12 +1223,14 @@ static int tcp_passive_probe(void) {
 #ifdef KOS_TCP_SS_TEST
     for (unsigned n = 0; n < 100; ++n) {
         if (snapshot(KOS_SC_TEST_TCP_INVENTORY, &view, sizeof(view)) != KOS_SC_OK ||
-            view.size != sizeof(view) || view.count > 1)
+            view.size != sizeof(view) || view.count > 2)
             return 170;
-        if (view.count) break;
+        if (view.count == 2) break;
         call(KOS_SC_SLEEP_TICKS, 1, 0, 0);
     }
-    if (!view.count || view.rows[0].state != KOS_TCP_ESTABLISHED ||
+    if (view.count != 2 || !tcp_passive_listener_row(&view.rows[1]) ||
+        view.rows[0].local_ipv4 != view.rows[1].local_ipv4 ||
+        view.rows[0].state != KOS_TCP_ESTABLISHED ||
         view.rows[0].local_port != 19010 || view.rows[0].remote_ipv4 != 0x0a000202u ||
         !view.rows[0].local_ipv4 || !view.rows[0].remote_port || ss_tcp_list(0))
         return 171;

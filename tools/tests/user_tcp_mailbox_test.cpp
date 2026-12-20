@@ -83,14 +83,18 @@ int main() {
     listen.port = 19010;
     auto server = box.open(44, listen, 24);
     CHECK(server && !box.open(55, listen));
+    CHECK(!box.diagnostic_owner(Mailbox::StreamSlots, server, uid));
     CHECK(box.take(Mailbox::StreamSlots, x) && box.finish(x, {}));
+    CHECK(!box.diagnostic_owner(Mailbox::StreamSlots, server, uid));
     CHECK(box.peek(44, server, reply, ticket) && box.acknowledge(44, server, ticket));
+    CHECK(box.diagnostic_owner(Mailbox::StreamSlots, server, uid) && uid == 24);
     CHECK(!box.submit(44, server, read));
     Mailbox::Command accept{};
     accept.op = Op::Accept;
     accept.timeout_ms = 5000;
     CHECK(!box.submit(55, server, accept) && box.submit(44, server, accept));
     CHECK(box.take(Mailbox::StreamSlots, x));
+    CHECK(box.diagnostic_owner(Mailbox::StreamSlots, server, uid) && uid == 24);
     CHECK(!box.finish(x, {})); // only the worker's allocation path may publish a child
     unsigned slot{};
     uint32_t accepted_handle = 0;
@@ -123,15 +127,22 @@ int main() {
     CHECK(accepted_handle == hidden);
     CHECK(!box.diagnostic_owner(1, hidden, uid));
     CHECK(box.cancel(44, server) && !box.acknowledge(44, server, ticket));
+    CHECK(!box.diagnostic_owner(Mailbox::StreamSlots, server, uid));
     CHECK(box.owns(44, first)); // closing a listener preserves published streams
     CHECK(box.diagnostic_owner(0, first, uid) && uid == 24);
     CHECK(!box.open(55, listen) && box.take(1, x) && x.command.op == Op::Abort);
     CHECK(box.finish(x, {}) && box.take(Mailbox::StreamSlots, x) && box.finish(x, {}));
-    const auto rebound = box.open(55, listen);
+    const auto rebound = box.open(55, listen, 25);
     CHECK(rebound && rebound != server && !box.finish_accept(y, slot, accepted_handle));
+    CHECK(box.take(Mailbox::StreamSlots, x) && box.finish(x, {}));
+    CHECK(box.peek(55, rebound, reply, ticket) && box.acknowledge(55, rebound, ticket));
+    CHECK(!box.diagnostic_owner(Mailbox::StreamSlots, server, uid));
+    CHECK(box.diagnostic_owner(Mailbox::StreamSlots, rebound, uid) && uid == 25);
     box.owner_exited(44);
     CHECK(!box.owns(44, first) && box.take(0, x) && box.finish(x, {}));
     CHECK(box.owns(55, rebound));
+    box.owner_exited(55);
+    CHECK(!box.diagnostic_owner(Mailbox::StreamSlots, rebound, uid));
 
     return 0;
 }

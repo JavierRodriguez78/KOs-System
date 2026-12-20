@@ -151,10 +151,11 @@ public:
     // Diagnostics are keyed to the exact live handle, not to a reusable slot.
     // Called with the mailbox lock; the UID comes from the kernel at open.
     bool diagnostic_owner(unsigned slot, uint32_t handle, uint32_t& uid) const {
-        if (slot >= StreamSlots || !handle) return false;
+        if (slot >= Slots || !handle) return false;
         const auto& e = entries_[slot];
         if (e.handle != handle || e.uid == 0xffffffffu || e.state == State::Free ||
             e.state == State::Reserved || e.state == State::AbortPending || e.state == State::Aborting ||
+            (slot == StreamSlots && e.command.op == Op::Listen) ||
             (e.state == State::Ready && e.command.op == Op::Close && e.reply.result == 0))
             return false;
         uid = e.uid;
