@@ -5,7 +5,7 @@ set -euo pipefail
 src=$(cd -- "$(dirname -- "$0")/.." && pwd)
 group=${NET_GROUP:-all}
 case "$group" in
-    all|driver|transport|ring3|ipv4) ;;
+    all|driver|transport|ring3|passive|ipv4) ;;
     *) printf 'Invalid NET_GROUP: %s\n' "$group" >&2; exit 2 ;;
 esac
 export KOS_QEMU_ACCEL=tcg PYTHONDONTWRITEBYTECODE=1
@@ -58,9 +58,17 @@ if [[ $group == all || $group == transport ]]; then
         -DKOS_TCP_LWIP=ON -DKOS_TCP_SERVER_TEST=ON -DKOS_TCP_SS_TEST=ON
 fi
 if [[ $group == all || $group == ring3 ]]; then
-    run user-tcp ring3-browser-tcp-test ring3-tcp-live-exit-test -DKOS_TCP_LWIP=ON \
-        -DKOS_TCP_MAILBOX_TEST=ON -DKOS_RING3_TCP_TEST=ON
+    run user-tcp ring3-browser-tcp-test ring3-tcp-live-exit-test ring3-tcp-gui-progress-test \
+        -DKOS_TCP_LWIP=ON -DKOS_TCP_MAILBOX_TEST=ON -DKOS_RING3_TCP_TEST=ON
     run user-dns ring3-browser-dns-test -DKOS_RING3_DNS_TEST=ON
+fi
+# The synthetic kernel owner and the actual Ring 3 owner require separate images.
+if [[ $group == all || $group == passive ]]; then
+    run passive-mailbox tcp-passive-mailbox-test -DKOS_TCP_LWIP=ON \
+        -DKOS_TCP_MAILBOX_TEST=ON -DKOS_TCP_PASSIVE_TEST=ON
+    run passive-ring3 ring3-tcp-passive-test -DKOS_TCP_LWIP=ON \
+        -DKOS_TCP_MAILBOX_TEST=ON -DKOS_TCP_PASSIVE_TEST=ON \
+        -DKOS_RING3_TCP_TEST=ON -DKOS_RING3_PASSIVE_TEST=ON
 fi
 if [[ $group == all || $group == ipv4 ]]; then
     for cpus in 1 4; do

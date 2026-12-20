@@ -21,7 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [driver, transport, ring3, ipv4]
+        suite: [driver, transport, ring3, passive, ipv4]
     env:
       NET_GROUP: ${{ matrix.suite }}
       JOBS: "4"
