@@ -22,6 +22,9 @@ namespace kos::process {
 #ifdef KOS_RING3_DNS_TEST
         bool grant_dns_fixture = false;  // Bundled runuser pilot only.
 #endif
+#ifdef KOS_RING3_TCP_TEST
+        uint8_t tcp_fixture_peer = 0xff; // Trusted launcher selects one private fixture peer.
+#endif
         bool stream_stdout = false; // Explicitly granted by a trusted launcher.
         // Exact isolated PID authorized for cancellation by the trusted parent.
         // Never set from argv, a manifest, or an executable.

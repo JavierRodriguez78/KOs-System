@@ -8,6 +8,9 @@
 #include <drivers/gpu/gfx3d_device.hpp>
 #include <memory/paging.hpp>
 #include <net/netstack.hpp>
+#ifdef KOS_RING3_TCP_TEST
+#include <net/tcp_ipv4.hpp>
+#endif
 #include <kos/user_net.h>
 #include <process/thread.h>
 #include <process/thread_manager.hpp>
@@ -843,6 +846,26 @@ uint32_t Scheduler::UserDnsFixtureOwner() {
 }
 #endif
 
+#ifdef KOS_RING3_TCP_TEST
+uint32_t Scheduler::UserTcpFixtureOwner(uint8_t& peer) {
+    const auto flags = Lock();
+    const auto* task = GetCurrentTask();
+    uint32_t owner = 0;
+    if (task && user_context(task)) {
+        for (const auto& item : user_completions) {
+            if (item.child != task->task_id) continue;
+            if (item.context.tcp_fixture_peer <= 2 && !item.cancelled && !item.faulted) {
+                owner = task->task_id | kIsolatedPidBit;
+                peer = item.context.tcp_fixture_peer;
+            }
+            break;
+        }
+    }
+    Unlock(flags);
+    return owner;
+}
+#endif
+
 bool Scheduler::CanReadUserMacStatus() {
     const auto flags = Lock();
     const auto* task = GetCurrentTask();
@@ -1398,6 +1421,9 @@ void Scheduler::ReapZombies() {
             kos::drivers::gpu::gfx3d_device::ProcessExit(pd);
             kos::audio::ProcessExit(pd);
             kos::net::stack::CancelUserPing(z->task_id);
+#ifdef KOS_RING3_TCP_TEST
+            kos::net::tcp_ipv4::ReleaseMailboxOwner(z->task_id | kIsolatedPidBit);
+#endif
 #ifdef KOS_RING3_DNS_TEST
             kos::net::stack::CancelUserDns(z->task_id | kIsolatedPidBit);
 #endif

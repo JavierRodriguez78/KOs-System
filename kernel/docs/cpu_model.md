@@ -87,7 +87,9 @@ keeps both CPUs at 100%, so that thread is preempted throughout.
 
 ## Test weights and the reference
 
-There are no trained weights yet; #81 will train them. Until then:
+The weights trained in #81 did not beat the rule
+([results](cpu_training.md#results)), so KOs does not load them. What it has
+are test weights, to check the inference:
 
 - [`tools/cpu_model_ref.py`](../../tools/cpu_model_ref.py) is an independent
   implementation in plain Python, in double precision. It makes

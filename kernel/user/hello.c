@@ -1106,10 +1106,114 @@ static int dns_standalone_probe(int cleanup_only) {
 }
 #endif
 
+#ifdef KOS_RING3_TCP_TEST
+#include <kos/user_tcp_test.h>
+static int32_t tcp_test_call(uint32_t op, uint32_t a, uint32_t b, uint32_t c) {
+    return kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, op), a, b, c);
+}
+static int32_t tcp_test_poll(uint32_t handle, kos_test_tcp_result_t* reply) {
+    for (unsigned i = 0; i < 600; ++i) {
+        int32_t status = tcp_test_call(KOS_SC_TEST_TCP_POLL, handle, (uint32_t)reply, sizeof(*reply));
+        if (status != KOS_SC_E_AGAIN) return status;
+        (void)tcp_test_call(KOS_SC_SLEEP_TICKS, 1, 0, 0);
+    }
+    return KOS_SC_E_TIMEOUT;
+}
+
+static int tcp_stream_probe(unsigned peer) {
+    const int32_t h = tcp_test_call(KOS_SC_TEST_TCP_OPEN, 5000, 0, 0);
+    if (h <= 0) return 111;
+    kos_test_tcp_result_t reply;
+    if (tcp_test_poll(h, &reply) || reply.result || reply.count) return 112;
+    uint8_t data[8], response[8];
+    for (unsigned i = 0; i < 4; ++i) {
+        data[i] = (uint8_t)((uint32_t)h >> (i * 8));
+        data[4 + i] = (uint8_t)(1u + 16u*peer + i);
+    }
+    if (tcp_test_call(KOS_SC_TEST_TCP_WRITE, h, 0, sizeof(data)) != KOS_SC_E_ADDRESS ||
+        tcp_test_call(KOS_SC_TEST_TCP_READ, h, 0, KOS_TEST_TCP_MAX_BYTES + 1u) != KOS_SC_E_ARGUMENT)
+        return 114;
+    for (unsigned round = 0, sent = 0; sent < sizeof(data); ++round) {
+        if (round == 300 || tcp_test_call(KOS_SC_TEST_TCP_WRITE, h, (uint32_t)(data + sent),
+                                         sizeof(data) - sent) ||
+            tcp_test_poll(h, &reply)) return 115;
+        if (reply.result == KOS_SC_E_AGAIN) continue;
+        if (reply.result <= 0 || (uint32_t)reply.result > sizeof(data) - sent) return 116;
+        sent += (uint32_t)reply.result;
+    }
+    for (unsigned round = 0, received = 0; received < sizeof(data); ++round) {
+        if (round == 300 || tcp_test_call(KOS_SC_TEST_TCP_READ, h, 0, sizeof(data) - received))
+            return 117;
+        // A bad destination must not consume the ready result.
+        int32_t bad = KOS_SC_E_AGAIN;
+        for (unsigned attempt = 0; attempt < 300 && bad == KOS_SC_E_AGAIN; ++attempt) {
+            bad = tcp_test_call(KOS_SC_TEST_TCP_POLL, h, 0, sizeof(reply));
+            if (bad == KOS_SC_E_AGAIN) (void)tcp_test_call(KOS_SC_SLEEP_TICKS, 1, 0, 0);
+        }
+        if (bad != KOS_SC_E_ADDRESS || tcp_test_poll(h, &reply)) return 118;
+        if (reply.result == KOS_SC_E_AGAIN) continue;
+        if (reply.result <= 0 || reply.count != (uint32_t)reply.result ||
+            reply.count > sizeof(data) - received) return 119;
+        for (unsigned i = 0; i < reply.count; ++i) response[received + i] = reply.bytes[i];
+        received += reply.count;
+    }
+    uint32_t other = 0;
+    for (unsigned i = 0; i < 4; ++i) {
+        other |= (uint32_t)response[i] << (i * 8);
+        if (response[4 + i] != (uint8_t)(121u + 16u*peer + i)) return 120;
+    }
+    if (!other || other == (uint32_t)h ||
+        tcp_test_call(KOS_SC_TEST_TCP_POLL, other, (uint32_t)&reply, sizeof(reply)) != KOS_SC_E_HANDLE ||
+        tcp_test_call(KOS_SC_TEST_TCP_CANCEL, other, 0, 0) != KOS_SC_E_HANDLE) return 113;
+    // Keep both handles live until both owners complete the negative checks.
+    uint8_t ack = 42;
+    if (tcp_test_call(KOS_SC_TEST_TCP_WRITE, h, (uint32_t)&ack, 1) ||
+        tcp_test_poll(h, &reply) || reply.result != 1) return 130;
+    for (unsigned i = 0;; ++i) {
+        if (i == 300 || tcp_test_call(KOS_SC_TEST_TCP_READ, h, 0, 1) ||
+            tcp_test_poll(h, &reply)) return 131;
+        if (reply.result != KOS_SC_E_AGAIN) break;
+    }
+    if (reply.result != 1 || reply.count != 1 || reply.bytes[0] != 43) return 132;
+    if (tcp_test_call(KOS_SC_TEST_TCP_CLOSE, h, 0, 0) || tcp_test_poll(h, &reply) || reply.result ||
+        tcp_test_call(KOS_SC_TEST_TCP_CANCEL, h, 0, 0) != KOS_SC_E_HANDLE) return 121;
+    return emit(peer ? "TCP stream 1 PASS\n" : "TCP stream 0 PASS\n") ? 0 : 122;
+}
+
+static int tcp_cleanup_probe(const char* mode) {
+    const int32_t h = tcp_test_call(KOS_SC_TEST_TCP_OPEN, 300, 0, 0);
+    if (h <= 0) return 123;
+    if (eq(mode, "probe-tcp-abandon")) {
+        (void)tcp_test_call(KOS_SC_SLEEP_TICKS, 10, 0, 0);
+        return emit("TCP exit cleanup queued\n") ? 0 : 124;
+    }
+    if (eq(mode, "probe-tcp-cancel")) {
+        kos_test_tcp_result_t reply;
+        if (tcp_test_call(KOS_SC_TEST_TCP_CANCEL, h, 0, 0) ||
+            tcp_test_call(KOS_SC_TEST_TCP_POLL, h, (uint32_t)&reply, sizeof(reply)) != KOS_SC_E_HANDLE)
+            return 125;
+        return emit("TCP cancel PASS\n") ? 0 : 126;
+    }
+    kos_test_tcp_result_t reply;
+    if (tcp_test_poll(h, &reply) || reply.result != KOS_SC_E_TIMEOUT || reply.count) return 127;
+    return emit("TCP timeout PASS\n") ? 0 : 128;
+}
+#endif
+
 int main(int argc, char** argv) {
     uint16_t cs;
     __asm__ volatile ("movw %%cs, %0" : "=r"(cs));
     if ((cs & 3) != 3 || demo_revision != 1) return 1;
+#ifdef KOS_RING3_TCP_TEST
+    if (argc == 3 && eq(argv[1], "tcp-stream") &&
+        (eq(argv[2], "0") || eq(argv[2], "1")))
+        return tcp_stream_probe((unsigned)(argv[2][0] - '0'));
+    if (argc == 2 && (eq(argv[1], "probe-tcp-abandon") || eq(argv[1], "probe-tcp-cancel") ||
+                      eq(argv[1], "probe-tcp-timeout"))) return tcp_cleanup_probe(argv[1]);
+    if (argc == 2 && eq(argv[1], "tcp-ungranted"))
+        return tcp_test_call(KOS_SC_TEST_TCP_OPEN, 300, 0, 0) == KOS_SC_E_ACCESS &&
+            emit("TCP capability denial PASS\n") ? 0 : 129;
+#endif
     if (argc > 0 && (eq(argv[0], "top") || eq(argv[0], "process_monitor_app")))
         return top_command(argc, argv);
     if (argc > 0 && eq(argv[0], "lscpu")) return hardware_command(argc, argv, 0);

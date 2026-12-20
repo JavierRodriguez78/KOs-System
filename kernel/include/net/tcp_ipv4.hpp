@@ -33,6 +33,9 @@ kos_user_tcp_inventory_t ReadInventory(uint32_t uid);
 uint32_t OpenMailboxPeer(uint32_t owner, unsigned peer, uint16_t timeout_ms);
 bool SubmitMailbox(uint32_t owner, uint32_t handle, const UserTcpMailbox::Command& command);
 bool PeekMailbox(uint32_t owner, uint32_t handle, UserTcpMailbox::Reply& reply, uint32_t& ticket);
+#ifdef KOS_RING3_TCP_TEST
+int32_t PollUserMailbox(uint32_t owner, uint32_t handle, UserTcpMailbox::Reply& reply, uint32_t& ticket);
+#endif
 bool AcknowledgeMailbox(uint32_t owner, uint32_t handle, uint32_t ticket);
 bool CancelMailbox(uint32_t owner, uint32_t handle);
 void ReleaseMailboxOwner(uint32_t owner);

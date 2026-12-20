@@ -51,6 +51,51 @@ void RunUserHello(uint32_t argc, const char* const* argv, int32_t terminal) {
             kos::gfx::Terminal::ThreadTerminal(SchedulerAPI::GetCurrentThreadId()) != terminal)
             return;
     }
+#ifdef KOS_RING3_TCP_TEST
+    if (is("probe-tcp-pair") && argc == 2) {
+        uint32_t children[2]{};
+        const uint32_t len = (uint32_t)kos_hello_user_end - (uint32_t)kos_hello_user_begin;
+        for (unsigned i = 0; i < 2; ++i) {
+            kos::lib::UserElf child;
+            const char* args[] = {"runuser", "tcp-stream", i ? "1" : "0"};
+            inherited.tcp_fixture_peer = uint8_t(i);
+            if (child.Prepare(kos_hello_user_begin, len, 3, args) != kos::lib::UserElfResult::Ok)
+                break;
+            children[i] = child.Start("tcp-ring3-probe", true, i ? smp::OnlineCount() - 1 : 0,
+                                      &inherited);
+            if (!children[i]) break;
+        }
+        bool success = children[0] && children[1] && children[0] != children[1];
+        for (auto tid : children) {
+            if (!tid) continue;
+            if (!success) {
+                scheduler->KillTask(tid);
+                scheduler->AbandonUserCompletion(tid);
+                continue;
+            }
+            ChildStatus status{};
+            char output[128];
+            auto result = scheduler->WaitUser(tid, 900, output, sizeof(output), status);
+            if (result != ChildWait::Exited) {
+                scheduler->KillTask(tid);
+                scheduler->AbandonUserCompletion(tid);
+            }
+            for (uint32_t n = 0; result == ChildWait::Exited && n < status.written; ++n)
+                TTY::PutChar(output[n]);
+            if (result != ChildWait::Exited || status.code != 0) {
+                char diagnostic[80];
+                kos::sys::snprintf(diagnostic, sizeof(diagnostic), "TCP probe %u: wait %u exit %u\n",
+                                   tid, (unsigned)result, status.code);
+                TTY::Write(diagnostic);
+                success = false;
+            }
+        }
+        TTY::Write(success ? "Ring 3 TCP pair PASS\n" : "Ring 3 TCP pair FAIL\n");
+        return;
+    }
+    if (argc == 2 && (is("probe-tcp-timeout") || is("probe-tcp-abandon") || is("probe-tcp-cancel")))
+        inherited.tcp_fixture_peer = 2;
+#endif
     kos::lib::UserElf program;
     const uint32_t size = (uint32_t)kos_hello_user_end - (uint32_t)kos_hello_user_begin;
     const auto result = program.Prepare(kos_hello_user_begin, size, argc, argv);

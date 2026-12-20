@@ -187,6 +187,9 @@ namespace kos {
             bool GetUserBuildTarget(char (&target)[KOS_SC_CWD_CAPACITY], uint32_t& uid);
             bool CanAdminReadFiles();
             bool GetCurrentUserProcessInfo(kos_user_process_info_t& info);
+#ifdef KOS_RING3_TCP_TEST
+            uint32_t UserTcpFixtureOwner(uint8_t& peer);
+#endif
             bool CanReadUserMacStatus();
 #ifdef KOS_RING3_DNS_TEST
             uint32_t UserDnsFixtureOwner();

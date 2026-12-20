@@ -35,7 +35,8 @@ Sample g_history[kHistory];
 uint32_t g_next = 0;
 
 volatile uint32_t g_background_units = 0;
-volatile uint64_t g_load_end_us = 0;
+volatile uint64_t g_load_start_us = 0, g_load_end_us = 0;
+volatile uint32_t g_load_burst_us = 0;               // 0: without rests
 volatile uint64_t g_stream_end_us = 0;
 bool g_started = false;
 
@@ -110,6 +111,17 @@ void sampler_entry() {
     }
 }
 
+// A load in bursts works for this long and then rests for as long. All its
+// workers count from the load's start, so they rest together.
+__attribute__((noinline)) void rest_between_bursts(uint32_t burst_us) {
+    const uint64_t now = NowUs(), end = g_load_end_us;
+    const uint32_t phase = (uint32_t)((now - g_load_start_us) % (2ull * burst_us));
+    if (phase < burst_us || now >= end) return;
+    uint64_t left = 2ull * burst_us - phase;
+    if (left > end - now) left = end - now;
+    SchedulerAPI::SleepThread((uint32_t)((left + 999) / 1000));
+}
+
 // One worker of `cpuload`: fixed chunks of integer work until the load's
 // end. A background worker reports each chunk as one unit.
 KOS_IN_ONE_PAGE(256)
@@ -117,6 +129,7 @@ void load_entry() {
     const bool background = g_scheduler->GetCurrentTask()->background;
     uint32_t x = 0x9E3779B9u ^ (uint32_t)NowUs();
     while (NowUs() < g_load_end_us) {
+        if (g_load_burst_us) rest_between_bursts(g_load_burst_us);
         for (uint32_t i = 0; i < 20000; ++i) x = x * 1664525u + 1013904223u;
         asm volatile("" :: "r"(x));                     // keep the work
         if (background) AddBackgroundWork(1);
@@ -199,12 +212,14 @@ void Format(const Sample& s, char* out, uint32_t size) {
         s.cost_us);
 }
 
-uint32_t StartLoad(uint32_t threads, uint32_t seconds, bool background) {
+uint32_t StartLoad(uint32_t threads, uint32_t seconds, bool background, uint32_t burst_s) {
     if (!g_scheduler || threads == 0 || seconds == 0) return 0;
     if (threads > 16) threads = 16;
-    if (seconds > 600) seconds = 600;
+    if (seconds > 3600) seconds = 3600;
     kos::net::stack::EnsureClock();
-    g_load_end_us = NowUs() + (uint64_t)seconds * 1000000u;
+    g_load_burst_us = (burst_s > 600 ? 600 : burst_s) * 1000000u;
+    g_load_start_us = NowUs();
+    g_load_end_us = g_load_start_us + (uint64_t)seconds * 1000000u;
     const uint32_t cpus = smp::OnlineCount();
     uint32_t started = 0;
     for (uint32_t i = 0; i < threads; ++i) {
