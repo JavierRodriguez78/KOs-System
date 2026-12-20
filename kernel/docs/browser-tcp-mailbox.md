@@ -55,3 +55,30 @@ The two local peers withhold replies until both requests arrive, so a
 sequential implementation cannot pass. The test checks the distinct
 payloads, cross-owner denial, close, abandonment, timeout and slot
 reuse at 1 and 4 vCPU. Normal builds keep the bridge disabled.
+
+## Two actual Ring 3 processes
+
+For the isolated syscall and process-lifecycle test, build a **separate**
+image with all three options enabled:
+```sh
+cmake -S . -B /tmp/kos-ring3-tcp -DKOS_TCP_LWIP=ON \
+  -DKOS_TCP_MAILBOX_TEST=ON -DKOS_RING3_TCP_TEST=ON
+cmake --build /tmp/kos-ring3-tcp --target ring3-browser-tcp-test
+```
+
+The authenticated fixture launcher starts two independently isolated bundled
+ELF32 processes before waiting for either. The kernel grants each precisely
+one of two private peers; the test process cannot choose an address or port.
+The two loopback listeners wait for both requests before replying. They
+exchange the actual handles and wait for confirmation of both ownership
+checks before letting either process close. No raw frames, general socket
+API, browser egress, or public network access is enabled.
+
+The private selectors provide bounded connect, read, write, poll, close and
+cancel. Poll distinguishes a pending request from an operation's result. It
+copies a fixed-size record to checked user memory before acknowledging; a
+bad destination leaves the reply available. The process reaper hands abandoned
+requests back to the worker before a slot can be reused. The test checks a
+missing capability, invalid buffer and size, cross-owner poll and cancellation,
+repeated process exit, explicit cancel, timeout, and distinct payloads at 1
+and 4 vCPU. Normal images expose none of these selectors.

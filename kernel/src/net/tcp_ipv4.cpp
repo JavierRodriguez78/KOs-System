@@ -291,6 +291,7 @@ void service_mailboxes() {
     }
 }
 
+#ifndef KOS_RING3_TCP_TEST
 // These owners belong to the in-kernel fixture only. It exercises the real
 // transport without granting any process access or exposing syscalls.
 void service_mailbox_fixture() {
@@ -387,6 +388,7 @@ void service_mailbox_fixture() {
     Logger::Log("TCP MAILBOX WORKER PASS");
     done = true;
 }
+#endif
 #endif
 
 uint32_t host_word(const ip4_addr_t& ip) { return lwip_ntohl(ip4_addr_get_u32(&ip)); }
@@ -681,7 +683,9 @@ void worker() {
         sys_check_timeouts();
 #ifdef KOS_TCP_MAILBOX_TEST
         service_mailboxes();
+#ifndef KOS_RING3_TCP_TEST
         service_mailbox_fixture();
+#endif
 #endif
 #ifdef KOS_TCP_LWIP_TEST
         service_probe();
@@ -710,6 +714,13 @@ bool PeekMailbox(uint32_t owner, uint32_t handle, Mailbox::Reply& reply, uint32_
     MailboxGuard guard;
     return mailbox.peek(owner, handle, reply, ticket);
 }
+#ifdef KOS_RING3_TCP_TEST
+int32_t PollUserMailbox(uint32_t owner, uint32_t handle, Mailbox::Reply& reply, uint32_t& ticket) {
+    MailboxGuard guard;
+    if (!mailbox.owns(owner, handle)) return KOS_SC_E_HANDLE;
+    return mailbox.peek(owner, handle, reply, ticket) ? KOS_SC_OK : KOS_SC_E_AGAIN;
+}
+#endif
 bool AcknowledgeMailbox(uint32_t owner, uint32_t handle, uint32_t ticket) {
     MailboxGuard guard;
     return mailbox.acknowledge(owner, handle, ticket);

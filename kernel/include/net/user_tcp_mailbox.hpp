@@ -108,6 +108,8 @@ public:
         return true;
     }
 
+    bool owns(uint32_t owner, uint32_t handle) { return find(owner, handle) != nullptr; }
+
     bool cancel(uint32_t owner, uint32_t handle) {
         auto* e = find(owner, handle);
         if (!e) return false;
