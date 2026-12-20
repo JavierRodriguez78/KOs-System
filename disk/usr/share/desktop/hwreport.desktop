@@ -2,7 +2,7 @@
 Name=Hardware Report
 Comment=Read-only CPU, memory and PCI inventory
 Exec=/bin/hardware_info_app.elf
-Icon=hardware.png
+Icon=report.png
 Type=Application
 Terminal=true
 Categories=System;

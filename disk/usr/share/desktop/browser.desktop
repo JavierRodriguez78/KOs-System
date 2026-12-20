@@ -2,6 +2,7 @@
 Name=KOs Browser
 Comment=Explore bundled offline pages
 Exec=builtin:browser
+Icon=browser.png
 Type=Application
 Terminal=false
 Categories=Network;

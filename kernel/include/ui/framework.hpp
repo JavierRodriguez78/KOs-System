@@ -100,6 +100,9 @@ namespace kos {
         // Where a new window of this height goes: the work area below the
         // desktop widgets, or all of it when the window does not fit there.
         kos::gfx::Rect GetPlacementArea(uint32_t height);
+        // Columns at the left that new windows leave free (the desktop icons).
+        // They can still be moved or maximized over them.
+        void SetPlacementInset(uint32_t left);
         // Create a window and return its id
     // x/y can be kAutoCoord to let the framework choose placement.
     uint32_t CreateWindow(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t bg, const char* title,

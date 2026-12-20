@@ -5,11 +5,17 @@ button. One click (or the arrows and Enter) opens an entry; a letter jumps
 to the next entry that starts with it. Esc, a click outside the menu or
 **A** again closes it.
 
+The same programs are on the desktop background as **icons**, in columns at
+the left below the widgets. Click one to select it, double-click it to open
+it. Windows open to the right of the icons, but can be moved or maximized
+over them.
+
 ## Entries
 
 Each file in `/usr/share/desktop` is one entry (`disk/usr/share/desktop` in
 the repository). The menu reads them each time it opens, so a new file shows
-up without rebooting.
+up without rebooting; the desktop icons are read at login and again when the
+menu opens. Up to 16 entries are shown.
 
 ```
 [Desktop Entry]
@@ -26,8 +32,9 @@ X-KOS-Autostart=false
 | `Name` | text of the entry |
 | `Comment` | second line, under the name |
 | `Exec` | a program with its arguments, or `builtin:NAME` |
+| `Icon` | picture on the desktop, drawn by the kernel (`ui/desktop_icons.cpp`), not a file: `terminal`, `files`, `ide`, `process`, `top`, `hardware`, `report`, `player`, `browser` or `clock`, with or without an extension. Any other value, or none, shows the first letter of the name |
 | `Terminal` | `true` (default): run the program in a new terminal window, as if typed there. `false`: start it in the background without a terminal |
-| `X-KOS-Priority` | order in the menu (lower first, then by name) |
+| `X-KOS-Priority` | order in the menu and on the desktop (lower first, then by name) |
 | `X-KOS-Autostart` | `true`: start it after login |
 
 KOs programs print to a terminal and read its keys, so they need
