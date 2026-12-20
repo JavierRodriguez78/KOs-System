@@ -1,7 +1,15 @@
 #include "web_layout.h"
 #include "web_runtime.h"
+#include "web_font.h"
 
-struct LayoutContext { const struct web_dom *dom; const struct web_css *css; struct web_layout *out; int bad; };
+struct LayoutContext {
+    const struct web_dom *dom;
+    const struct web_css *css;
+    struct web_layout *out;
+    web_layout_image_fn image;
+    void *image_ctx;
+    int bad;
+};
 struct Flow { int left, right, x, y, line, gap; uint16_t link; uint32_t background; };
 
 static int min(int a, int b) { return a < b ? a : b; }
@@ -41,7 +49,7 @@ static void glyph(struct LayoutContext *c, struct Flow *f, uint32_t ch, const ui
     if (!o) return;
     o->x = (int16_t)f->x; o->y = (int16_t)f->y;
     o->w = (int16_t)w; o->h = (int16_t)h; o->link = f->link;
-    o->character = ch >= 32 && ch < 127 ? (uint8_t)ch : '?';
+    o->character = ch;
     o->bold = v[CSS_FONT_WEIGHT] >= 600;
     o->color = v[CSS_COLOR];
     o->background = f->background;
@@ -72,19 +80,42 @@ static void words(struct LayoutContext *c, struct Flow *f, const char *s, const 
     }
 }
 
+static void image(struct LayoutContext *c, struct Flow *f, const struct web_image *img,
+                  const uint32_t *v) {
+    const int w = min((int)img->width, f->right - f->left);
+    const int h = max(1, (int)img->height * w / img->width);
+    const int gap = f->gap ? font_size(v) / 2 : 0;
+    if (f->x != f->left && f->x + w + gap > f->right) newline(c, f, 0);
+    if (f->gap && f->x != f->left) glyph(c, f, ' ', v);
+    f->gap = 0;
+    if (f->y + h >= WEB_LAYOUT_MAX_HEIGHT) { c->bad = 1; return; }
+    struct web_paint *o = append(c, f, WEB_PAINT_IMAGE);
+    if (!o) return;
+    o->x = (int16_t)f->x; o->y = (int16_t)f->y;
+    o->w = (int16_t)w; o->h = (int16_t)h; o->link = f->link;
+    o->image = img;
+    f->x += w;
+    f->line = max(f->line, h + 4);
+}
+
 static void walk(struct LayoutContext *c, struct Flow *f, uint16_t node, unsigned depth) {
     if (depth > WEB_DOM_DEPTH_MAX + 1u) { c->bad = 1; return; }
     for (; node && !c->bad;) {
         if (node > c->dom->count) { c->bad = 1; break; }
         const struct web_dom_node *n = &c->dom->nodes[node];
         if ((n->next && n->next <= node) || (n->first_child && n->first_child <= node) ||
-            n->text >= c->dom->used || n->alt >= c->dom->used) { c->bad = 1; break; }
+            n->text >= c->dom->used || n->alt >= c->dom->used || n->src >= c->dom->used) { c->bad = 1; break; }
         const uint32_t *v = c->css->nodes[node].value;
         const unsigned k = n->kind;
         if (k == DOM_TEXT) words(c, f, c->dom->strings + n->text, v);
         else if (k == DOM_BR) newline(c, f, font_size(v) + 4);
         else if (k == DOM_IMG) {
-            words(c, f, n->alt ? c->dom->strings + n->alt : "[image]", v);
+            const struct web_image *img = c->image && n->src ?
+                c->image(c->image_ctx, c->dom->strings + n->src) : 0;
+            if (img && img->width && img->height &&
+                img->width <= WEB_IMAGE_MAX_WIDTH && img->height <= WEB_IMAGE_MAX_HEIGHT)
+                image(c, f, img, v);
+            else words(c, f, n->alt ? c->dom->strings + n->alt : "[image]", v);
         } else if (block(k)) {
             newline(c, f, 0);
             const int wide = f->right - f->left;
@@ -124,13 +155,17 @@ static void walk(struct LayoutContext *c, struct Flow *f, uint16_t node, unsigne
 }
 enum web_layout_result web_layout_build(const struct web_dom *dom, const struct web_css *css,
                                          int width, struct web_layout *out) {
+    return web_layout_build_media(dom, css, width, out, 0, 0);
+}
+enum web_layout_result web_layout_build_media(const struct web_dom *dom, const struct web_css *css,
+    int width, struct web_layout *out, web_layout_image_fn resolve, void *ctx_image) {
     if (!out) return WEB_LAYOUT_ARGUMENT;
     out->count = out->height = out->width = 0;
     if (!dom || !css || !dom->count || dom->count > WEB_DOM_NODE_MAX ||
         css->count != dom->count || !dom->used || dom->used > WEB_DOM_TEXT_MAX ||
         dom->strings[dom->used - 1] != 0 || width < 32 || width > WEB_LAYOUT_MAX_WIDTH)
         return WEB_LAYOUT_ARGUMENT;
-    struct LayoutContext ctx = {dom, css, out, 0};
+    struct LayoutContext ctx = {dom, css, out, resolve, ctx_image, 0};
     struct Flow f = {0, width, 0, 0, 0, 0, 0, WEB_CSS_TRANSPARENT};
     walk(&ctx, &f, dom->nodes[1].first_child, 1);
     newline(&ctx, &f, 0);
@@ -174,6 +209,18 @@ static void fill(struct web_surface s, int l, int t, int r, int b, uint32_t colo
     for (int y = t; y < b; ++y)
         for (int x = l; x < r; ++x) s.pixels[y * s.w + x] = color;
 }
+static uint32_t blend(uint32_t source, uint32_t base) {
+    const uint32_t a = source >> 24;
+    if (a == 255) return source & 0x00ffffffu;
+    if (a == 0) return base;
+    uint32_t out = 0;
+    for (unsigned shift = 0; shift < 24; shift += 8) {
+        const uint32_t fg = (source >> shift) & 255u, bg = (base >> shift) & 255u;
+        out |= ((fg * a + bg * (255u - a) + 127u) / 255u) << shift;
+    }
+    return out;
+}
+
 int web_layout_paint(const struct web_layout *layout, struct web_viewport port,
                      int scroll, uint16_t focused, struct web_surface s, const uint8_t font[96][8]) {
     if (!layout || !font || !s.pixels || !valid_port(port) || layout->count > WEB_PAINT_LIMIT ||
@@ -196,10 +243,20 @@ int web_layout_paint(const struct web_layout *layout, struct web_viewport port,
                 fill(s, l, t, min(r, ox + o->border), b, o->color);
                 fill(s, max(l, ox + o->w - o->border), t, r, b, o->color);
             }
-        } else if (o->kind == WEB_PAINT_GLYPH && o->character >= 32 && o->character < 128) {
+        } else if (o->kind == WEB_PAINT_IMAGE && o->image) {
+            const struct web_image *img = o->image;
+            for (int y = t; y < b; ++y)
+                for (int x = l; x < r; ++x) {
+                    const unsigned px = (unsigned)(x - ox) * img->width / (unsigned)o->w;
+                    const unsigned py = (unsigned)(y - oy) * img->height / (unsigned)o->h;
+                    uint32_t *to = &s.pixels[y * s.w + x];
+                    *to = blend(img->pixels[py * img->width + px], *to);
+                }
+            if (focused && o->link == focused) fill(s, l, max(t, b - 2), r, b, 0x375979);
+        } else if (o->kind == WEB_PAINT_GLYPH) {
             const int focus = focused && o->link == focused;
             fill(s, l, t, r, b, focus ? 0x375979u : o->background);
-            const uint8_t *g = font[o->character - 32u];
+            const uint8_t *g = web_font_glyph(o->character, font);
             for (int y = t; y < b; ++y)
                 for (int x = l; x < r; ++x) {
                     const unsigned bit = (unsigned)((x - ox) * 8 / o->w);
