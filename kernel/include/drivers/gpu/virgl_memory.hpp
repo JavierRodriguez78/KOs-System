@@ -18,6 +18,16 @@ struct HostMemory {
     uint32_t free_kib;          // available to KOs now, as the host's GL driver counts it; the same
 };
 
+// How much more a model may take of the device now: what the host has free
+// beyond kMemoryReserveKib, which is left to the desktop and to other programs.
+// All of Gpu3d's own limit when the host does not say
+constexpr uint32_t kMemoryReserveKib = 256u << 10;
+inline uint32_t WeightsAllowance(const HostMemory& m) {
+    if (m.free_kib == kMemoryUnknown) return Gpu3d::kMaxDeviceBytes;
+    const uint32_t kib = m.free_kib > kMemoryReserveKib ? m.free_kib - kMemoryReserveKib : 0;
+    return kib < Gpu3d::kMaxDeviceBytes / 1024 ? kib * 1024 : Gpu3d::kMaxDeviceBytes;
+}
+
 // Keeps one context and one 4 KiB buffer, which the host writes the answer to
 class MemoryMonitor {
 public:

@@ -41,7 +41,8 @@ enum class ResourceKind : uint8_t {
     Color,      // 2D BGRA8 render target and texture, 4 bytes a pixel
     Depth,      // 2D depth 24 + stencil 8, 4 bytes a pixel
     Scanout,    // 2D BGRA8 render target a display shows; no guest memory: never transferred
-    Float,          // RGBA, 32-bit floats: drawn into and read by shaders (#273)
+    Float,      // RGBA, 32-bit floats: drawn into and read by shaders (#273)
+    Weights,    // as Float, but only on the device: transfers need a Stage (#275)
 };
 
 const char* ResourceKindName(ResourceKind k);
@@ -74,6 +75,10 @@ public:
     static constexpr uint32_t kMaxResourcesPerContext = 32;
     static constexpr uint32_t kMaxResourceBytes = 8u << 20;  // 1920x1080 BGRA fits
     static constexpr uint32_t kMaxTotalBytes = 32u << 20;   // all backing together
+    // Weights take no guest memory: they have limits of their own. The second
+    // counts everything on the device, but only Weights are refused for it
+    static constexpr uint32_t kMaxWeightsBytes = 64u << 20;
+    static constexpr uint32_t kMaxDeviceBytes = 256u << 20;
     // ATTACH_BACKING must fit one 4 KiB command: 32 bytes + 16 per range
     static constexpr uint32_t kMaxBackingRanges = (4096 - 32) / 16;
     static constexpr uint32_t kDefaultMaxTexture = 2048;     // when the caps do not say (v1)
@@ -84,7 +89,8 @@ public:
     struct Stats {
         uint32_t contexts;          // open
         uint32_t resources;         // alive on the device
-        uint32_t bytes;             // their backing
+        uint32_t bytes;             // their backing, in guest memory
+        uint32_t device_bytes;      // their contents, in the device's
         uint32_t created, destroyed, transfers, fences;
         uint32_t submits, draws;    // command buffers taken, and the DRAW_VBO commands in them
         uint64_t last_fence;        // the last fence the device signalled
@@ -115,6 +121,14 @@ public:
     // Detached from the context, then RESOURCE_UNREF; its backing is freed
     // once the device has let it go.
     Gpu3dResult DestroyResource(uint32_t ctx, uint32_t res);
+
+    // Lends the guest memory of `from`, another resource of the context, to a
+    // Weights one: Upload and Download then move whole rows (a Region of the
+    // full width) between its first row and the start of that memory, as many
+    // as fit. One loan at a time for each Weights; Unstage, or destroying
+    // either of them, ends it. The device keeps the contents.
+    Gpu3dResult Stage(uint32_t ctx, uint32_t res, uint32_t from);
+    Gpu3dResult Unstage(uint32_t ctx, uint32_t res);
 
     // Lets another open context use a resource of ctx: draw with it, not
     // transfer or destroy it. Ends with the resource or that context.
@@ -162,6 +176,9 @@ private:
         uint32_t size;              // bytes used
         uint32_t alloc;             // bytes allocated (whole pages)
         uint8_t* mem;
+        uint32_t device;            // bytes on the device
+        uint32_t stage;             // Weights: the resource that lends its memory, 0 for none
+        bool     keep;              // the device may still hold mem after a refusal: never free it
     };
 
     Context* Ctx(uint32_t id);
@@ -172,6 +189,8 @@ private:
     Gpu3dResult Refused(uint32_t command, uint32_t response);
     void LoseAll();
     void Release(Resource& r, bool free_memory);
+    // ATTACH_BACKING in cmd_ for `size` bytes at mem; its length in *len
+    Gpu3dResult BuildBacking(uint32_t ctx, uint32_t id, uint8_t* mem, uint32_t size, uint32_t* len);
     Gpu3dResult Transfer(uint32_t ctx, uint32_t res, const Region* region, bool to_host);
 
     CommandPort* port_ = nullptr;
