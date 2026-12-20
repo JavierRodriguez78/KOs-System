@@ -299,15 +299,22 @@ err_t waiting_receive(void*, tcp_pcb*, pbuf* data, err_t) {
 void adopt_passive_waiting() {
     if (!passive_waiting.pcb || !passive_accept.handle) return;
     unsigned slot = 0;
+    uint32_t handle = 0;
     bool accepted;
     {
         MailboxGuard guard;
-        accepted = mailbox.finish_accept(passive_accept, slot);
+        accepted = mailbox.finish_accept(passive_accept, slot, handle);
     }
     if (!accepted) return;
     // The PCB never leaves the worker. Even immediate owner exit is
     // serviced after this attachment.
-    auto& stream = sockets[slot].client;
+    auto& socket = sockets[slot];
+#if defined(KOS_TCP_SS_TEST) && defined(KOS_RING3_TCP_TEST)
+    // The snapshot may carry this handle early, but the mailbox hides the
+    // reserved child until its owner acknowledges the copied accept result.
+    socket.diagnostic_handle = handle;
+#endif
+    auto& stream = socket.client;
     stream.pcb = passive_waiting.pcb;
     stream.used = 0;
     stream.state = passive_waiting.eof ? Client::State::Eof : Client::State::Connected;

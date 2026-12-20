@@ -146,7 +146,7 @@ option(KOS_RING3_TCP_TEST "Expose isolated TCP only to the private Ring 3 test p
 option(KOS_TCP_PASSIVE_TEST "Enable only the private TCP passive mailbox fixture" OFF)
 option(KOS_RING3_PASSIVE_TEST "Opt in to the private Ring 3 passive TCP probe" OFF)
 if(KOS_RING3_PASSIVE_TEST)
-    if(NOT KOS_TCP_PASSIVE_TEST OR NOT KOS_RING3_TCP_TEST OR KOS_TCP_SS_TEST)
+    if(NOT KOS_TCP_PASSIVE_TEST OR NOT KOS_RING3_TCP_TEST)
         message(FATAL_ERROR "KOS_RING3_PASSIVE_TEST requires a separate passive Ring 3 fixture")
     endif()
     target_compile_definitions(kernel_objs PRIVATE KOS_RING3_PASSIVE_TEST)
@@ -1309,7 +1309,7 @@ if(KOS_TCP_SS_TEST AND KOS_TCP_SERVER_TEST)
     add_custom_target(tcp-ss-inventory-test
         COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/tcp_ss_test.py" "${ISO_OUT}" "${KOS_SEED}"
         DEPENDS iso diskimg USES_TERMINAL VERBATIM)
-elseif(KOS_TCP_SS_TEST AND KOS_RING3_TCP_TEST)
+elseif(KOS_TCP_SS_TEST AND KOS_RING3_TCP_TEST AND NOT KOS_RING3_PASSIVE_TEST)
     add_custom_target(tcp-user-ss-inventory-test
         COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_tcp_test.py" "${ISO_OUT}" "${KOS_SEED}" --ss
         DEPENDS iso diskimg USES_TERMINAL VERBATIM)
@@ -1322,9 +1322,15 @@ if(KOS_TCP_SERVER_TEST)
 endif()
 
 if(KOS_RING3_PASSIVE_TEST)
-    add_custom_target(ring3-tcp-passive-test
-        COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_tcp_passive_test.py" "${ISO_OUT}" "${KOS_SEED}"
-        DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+    if(KOS_TCP_SS_TEST)
+        add_custom_target(tcp-incoming-ss-test
+            COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_tcp_passive_test.py" "${ISO_OUT}" "${KOS_SEED}" --ss
+            DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+    else()
+        add_custom_target(ring3-tcp-passive-test
+            COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_tcp_passive_test.py" "${ISO_OUT}" "${KOS_SEED}"
+            DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+    endif()
 elseif(KOS_TCP_PASSIVE_TEST)
     add_custom_target(tcp-passive-mailbox-test
         COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/tcp_passive_mailbox_test.py" "${ISO_OUT}" "${KOS_SEED}"

@@ -1191,10 +1191,30 @@ static int tcp_passive_probe(void) {
         if (status == KOS_SC_E_AGAIN) call(KOS_SC_SLEEP_TICKS, 1, 0, 0);
     }
     // A failed copyout must not consume the accept result.
-    if (status != KOS_SC_E_ADDRESS || tcp_test_poll(listener, &reply) ||
-        reply.result <= 0 || reply.result == listener || reply.count)
+    if (status != KOS_SC_E_ADDRESS) return 163;
+#ifdef KOS_TCP_SS_TEST
+    kos_user_tcp_inventory_t view;
+    if (snapshot(KOS_SC_TEST_TCP_INVENTORY, &view, sizeof(view)) != KOS_SC_OK ||
+        view.size != sizeof(view) || view.count)
+        return 169;
+#endif
+    if (tcp_test_poll(listener, &reply) || reply.result <= 0 ||
+        reply.result == listener || reply.count)
         return 163;
     const uint32_t socket = (uint32_t)reply.result;
+#ifdef KOS_TCP_SS_TEST
+    for (unsigned n = 0; n < 100; ++n) {
+        if (snapshot(KOS_SC_TEST_TCP_INVENTORY, &view, sizeof(view)) != KOS_SC_OK ||
+            view.size != sizeof(view) || view.count > 1)
+            return 170;
+        if (view.count) break;
+        call(KOS_SC_SLEEP_TICKS, 1, 0, 0);
+    }
+    if (!view.count || view.rows[0].state != KOS_TCP_ESTABLISHED ||
+        view.rows[0].local_port != 19010 || view.rows[0].remote_ipv4 != 0x0a000202u ||
+        !view.rows[0].local_ipv4 || !view.rows[0].remote_port || ss_tcp_list(0))
+        return 171;
+#endif
     if (!tcp_passive_read_byte(socket, 81)) return 164;
     const uint8_t bytes[1] = {82};
     if (tcp_test_call(KOS_SC_TEST_TCP_WRITE, socket, (uint32_t)bytes, sizeof(bytes)) != KOS_SC_OK ||
