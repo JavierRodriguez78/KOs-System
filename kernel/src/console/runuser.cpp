@@ -121,8 +121,18 @@ void RunUserHello(uint32_t argc, const char* const* argv, int32_t terminal) {
     if (argc == 2 && is("probe-tcp-live-exit"))
         inherited.tcp_fixture_peer = 0;
 #ifdef KOS_RING3_PASSIVE_TEST
-    if (argc == 2 && is("probe-tcp-passive"))
+    if (argc == 2 && is("probe-tcp-passive")) {
+#ifdef KOS_TCP_SS_TEST
+        const auto* account = usvc->Find(reinterpret_cast<const int8_t*>("netalpha"));
+        if (user->uid != 0 || !account || account->locked || !account->uid) {
+            TTY::Write("TCP incoming ss probe: unprivileged fixture account required\n");
+            return;
+        }
+        inherited.uid = account->uid;
+        inherited.gid = account->gid;
+#endif
         inherited.tcp_fixture_peer = 3;
+    }
 #endif
 #endif
     kos::lib::UserElf program;

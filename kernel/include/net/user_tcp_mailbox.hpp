@@ -60,7 +60,7 @@ public:
     // It may attach that PCB to stream_slot before servicing another job.
     // No owner can use the child until the listener's result is copied
     // successfully and acknowledged. With no room, leave the job running.
-    bool finish_accept(const Job& job, unsigned& stream_slot) {
+    bool finish_accept(const Job& job, unsigned& stream_slot, uint32_t& stream_handle) {
         if (job.slot != StreamSlots || job.command.op != Op::Accept || !can_issue()) return false;
         auto& listener = entries_[StreamSlots];
         if (listener.state != State::Running || listener.command.op != Op::Accept ||
@@ -77,6 +77,7 @@ public:
             listener.reply.result = int32_t(child.handle);
             listener.state = State::Ready;
             stream_slot = i;
+            stream_handle = child.handle;
             return true;
         }
         return false;

@@ -52,3 +52,14 @@ The test starts two real Ring 3 owners in succession, checks denial without
 a capability, accepts from a loopback-only host forward through e1000,
 exchanges bytes and rebinds after exit. Guest-local loopback and a production
 listener API remain out of scope.
+
+### Incoming connections in ss (#235)
+
+Add `-DKOS_TCP_SS_TEST=ON` to the Ring 3 probe configuration and run the
+`tcp-incoming-ss-test` target. This read-only view publishes established or
+close-wait streams after the owning process has acknowledged the accept
+result. Queued and reserved connections do not appear, nor do retired
+handles or reused slots with a stale snapshot. As with the outgoing fixture,
+ordinary users see only their own rows and root can see all live rows.
+This profile does not publish an additional listener row or enable a
+production socket API.

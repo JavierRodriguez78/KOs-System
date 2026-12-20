@@ -13,7 +13,8 @@ from tcp_server_ipv4_test import read_exact
 
 
 class Probe:
-    def __init__(self, cpus):
+    def __init__(self, cpus, ss):
+        self.ss = ss
         self.address = "10.0.2.77" if cpus == 1 else "10.0.2.15"
         self.static = cpus == 1
         with socket.socket() as reservation:
@@ -53,6 +54,9 @@ class Probe:
                 raise RuntimeError(visible)
             return marker in visible and "runuser: exit 0" in visible
 
+        if self.ss:
+            command("adduser netalpha labpass")
+            wait(lambda: "User added" in screen(), "unprivileged fixture owner", 10)
         command("runuser probe-tcp-passive-denied")
         wait(lambda: completed("TCP passive capability denial PASS"), "capability denial", 10)
         serial = self.temp / "serial.log"
@@ -73,18 +77,33 @@ class Probe:
                     raise RuntimeError("Incorrect reply on accepted Ring 3 socket")
                 peer.sendall(b"S")
                 wait(lambda: completed("TCP Ring 3 passive PASS"), "owner exit", 10)
+                if self.ss:
+                    rows = [line for line in screen().splitlines() if line.startswith("ESTAB ")]
+                    if (len(rows) != 1 or f"{self.address}:19010 " not in rows[0] or
+                            "10.0.2.2:" not in rows[0]):
+                        raise RuntimeError(f"Wrong incoming ss rows: {rows!r}")
                 try:
                     if peer.recv(1):
                         raise RuntimeError("Accepted stream survived owner exit")
                 except ConnectionResetError:
                     pass
+            if self.ss:
+                command("ss -t")
+                wait(lambda: "ss: no visible TCP sockets." in screen(),
+                     "reaped socket no longer visible to root", 10)
 
 
 if __name__ == "__main__":
-    iso, seed = [Path(p).resolve(strict=True) for p in sys.argv[1:]]
+    if len(sys.argv) not in (3, 4) or (len(sys.argv) == 4 and sys.argv[3] != "--ss"):
+        raise SystemExit("usage: ring3_tcp_passive_test.py <iso> <seed> [--ss]")
+    iso, seed = [Path(p).resolve(strict=True) for p in sys.argv[1:3]]
+    ss = len(sys.argv) == 4
     for cpus in (1, 4):
         os.environ["KOS_QEMU_CPUS"] = str(cpus)
         with tempfile.TemporaryDirectory(prefix="kos-ring3-passive-") as work:
-            run(iso, seed, False, Path(work), scenario=Probe(cpus))
+            run(iso, seed, False, Path(work), scenario=Probe(cpus, ss))
         print(f"TCP Ring 3 passive: PASS ({cpus} vCPU, capability denial, two owners, "
               "accept copyout retry, data, exit and rebind)", flush=True)
+        if ss:
+            print(f"TCP incoming ss: PASS ({cpus} vCPU, reserved child hidden, "
+                  "correct endpoints for the unprivileged owner, no stale rows)", flush=True)
