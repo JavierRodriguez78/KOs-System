@@ -17,7 +17,7 @@ KERNEL = ROOT / "kernel"
 KCC_FLAGS = 0x4B4F5301
 
 
-def build(output):
+def build(output, probe="web_runtime_probe.c", extra=()):
     cc = os.environ.get("CC", "gcc")
     ld = os.environ.get("LD", "ld")
     flags = ["-m32", "-march=i386", "-Os", "-std=gnu11", "-ffreestanding",
@@ -25,7 +25,7 @@ def build(output):
              "-fno-asynchronous-unwind-tables", "-Wall", "-Wextra", "-Werror",
              "-I", str(KERNEL / "include")]
     sources = [KERNEL / "user" / name
-               for name in ("crt0.S", "web_runtime.c", "web_runtime_probe.c")]
+               for name in ("crt0.S", "web_runtime.c", "web_utf8.c", probe, *extra)]
     sources.append(KERNEL / "src/lib/libc/string.c")
     objects = []
     for source in sources:
