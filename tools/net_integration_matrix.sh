@@ -52,11 +52,13 @@ if [[ $group == all || $group == driver ]]; then
 fi
 if [[ $group == all || $group == transport ]]; then
     run client tcp-lwip-test -DKOS_TCP_LWIP=ON -DKOS_TCP_LWIP_TEST=ON
+    run client-memory tcp-lwip-memory-test -DKOS_TCP_LWIP=ON \
+        -DKOS_TCP_LWIP_TEST=ON -DKOS_TCP_MEMORY_TEST=ON
     run server tcp-server-ipv4-test tcp-ss-inventory-test \
         -DKOS_TCP_LWIP=ON -DKOS_TCP_SERVER_TEST=ON -DKOS_TCP_SS_TEST=ON
 fi
 if [[ $group == all || $group == ring3 ]]; then
-    run user-tcp ring3-browser-tcp-test -DKOS_TCP_LWIP=ON \
+    run user-tcp ring3-browser-tcp-test ring3-tcp-live-exit-test -DKOS_TCP_LWIP=ON \
         -DKOS_TCP_MAILBOX_TEST=ON -DKOS_RING3_TCP_TEST=ON
     run user-dns ring3-browser-dns-test -DKOS_RING3_DNS_TEST=ON
 fi
