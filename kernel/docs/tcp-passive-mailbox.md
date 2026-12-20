@@ -11,9 +11,14 @@ worker performs PCB cleanup before reusing a slot.
 The pilot is off by default. It introduces no new syscalls and uses synthetic
 process-instance owners. The only reachable peer in the pilot is the local
 QEMU gateway, on guest TCP port 19010. The reference client binds only to
-host loopback. A guest without a pending accept rejects incoming sessions;
-there is no queue of pre-accepted sockets in this slice. No service is
-started in the normal image.
+host loopback. At most one established connection may wait for accept.
+A full queue rejects the new connection; a queued connection expires after
+three seconds or is discarded on listener close, owner exit or link change.
+Queued data remains bounded by the existing lwIP receive window, without an
+extra application receive buffer or a published user handle. On accept,
+the worker transfers that connection to one of the two stream slots and
+lwIP retries delivery of the retained bytes. No service is started in the
+normal image.
 
 ```sh
 cmake -S . -B /tmp/kos-passive -DKOS_TCP_LWIP=ON \
@@ -23,7 +28,8 @@ cmake --build /tmp/kos-passive --target tcp-passive-mailbox-test
 
 The host mailbox tests cover two accepted handles, capacity, foreign-owner
 denial, delayed publication and cancellation. The QEMU worker test covers a
-real listen/accept/transfer, an accept timeout, owner teardown, rebinding and
-cancellation. Still pending: a bounded backlog that can wait for an accept,
-process capabilities and Ring 3 bind/listen/accept wrappers, end-to-end testing
-with actual processes and guest loopback.
+real listen/accept/transfer, an accept timeout, queue expiry/overflow,
+delivery of data sent before accept, cleanup of an active stream and a queued
+connection on owner exit, rebinding and cancellation. Still pending: process
+capabilities and Ring 3 bind/listen/accept wrappers, end-to-end testing with
+actual processes and guest loopback.
