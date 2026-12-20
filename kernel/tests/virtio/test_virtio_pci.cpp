@@ -462,14 +462,16 @@ static void test_calls() {
             EXPECT(r.q.Submit(s, 2, &heads[k]) == QueueResult::Ok);
         }
         EXPECT(r.q.FreeDescriptors() == 64 - 6);
+        uint32_t w = 0;
+        EXPECT(r.q.Poll(heads[1], &w) == QueueResult::Pending && r.q.FreeDescriptors() == 64 - 6);
         r.f.Serve();
         r.f.pending_since = 0;
-        uint32_t w = 0;
         EXPECT(r.q.Wait(heads[1], 1000, &w) == QueueResult::Ok && w == sizeof(gpu::RespDisplayInfo));
         EXPECT(r.q.Wait(heads[0], 1000, &w) == QueueResult::Ok);
-        EXPECT(r.q.Wait(heads[2], 1000, &w) == QueueResult::Ok);
+        EXPECT(r.q.Poll(heads[2], &w) == QueueResult::Ok && w == sizeof(gpu::RespDisplayInfo));
         EXPECT(r.q.FreeDescriptors() == 64);
         EXPECT(r.q.Wait(heads[2], 1000, &w) == QueueResult::BadChain);      // already collected
+        EXPECT(r.q.Poll(heads[2], &w) == QueueResult::BadChain && r.q.Poll(64, &w) == QueueResult::BadChain);
     }
     {
         // An unknown command gets an error response, not a queue failure
@@ -524,6 +526,10 @@ static void test_errors() {
         uint32_t w = 0;
         const uint32_t t0 = r.f.clock;
         EXPECT(display_info(r, &w) == QueueResult::DeviceFailed);
+        uint16_t h = 0;
+        const Segment one[1] = { { 0x10000, 24, false } };
+        EXPECT(r.q.Submit(one, 1, &h) == QueueResult::Ok);
+        EXPECT(r.q.Poll(h, &w, false) == QueueResult::Pending && r.q.Poll(h, &w) == QueueResult::DeviceFailed);
         EXPECT(r.f.clock - t0 < 1000);           // noticed at once, not after the timeout
     }
     {

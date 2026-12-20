@@ -1426,6 +1426,11 @@ add_custom_target(gpu-compute-profile
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/gpu_compute_profile.py" "${ISO_OUT}" "${KOS_SEED}"
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 
+# The desktop and cube3d while the virtual GPU computes (kernel/docs/gpu_compute.md)
+add_custom_target(gpu-async-latency
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/gpu_async_latency.py" "${ISO_OUT}" "${KOS_SEED}"
+    DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+
 # The background CPU quota in QEMU: rules, limit, lapse (kernel/docs/cpu_quota.md)
 add_custom_target(cpu-quota-test
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/cpu_quota_test.py" "${ISO_OUT}" "${KOS_SEED}"

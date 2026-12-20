@@ -60,6 +60,9 @@ enum class Gpu3dResult : uint8_t {
     Refused,        // the device answered with an error: see Stats::last_response
     BadFence,       // a fenced command answered without its fence
     Mismatch,       // SelfTest: the data read back differs from the data sent
+    Pending,        // posted work that is not finished yet
+    Busy,           // earlier posted work is still with the device
+    Late,           // its deadline passed: the result is discarded
 };
 
 const char* Gpu3dResultName(Gpu3dResult r);
@@ -162,6 +165,18 @@ public:
     // not report a command its renderer rejects, only its effect is missing.
     Gpu3dResult Submit(uint32_t ctx, const uint32_t* dwords, uint32_t count);
 
+    // The same without waiting (#276): they send the command and return. Ask
+    // with Check until it is not Pending, once more than that is BadArgs; or
+    // Forget it. Until then the guest copy is the device's. TooMany: no room,
+    // try later. Posted work runs in order, with everything else sent.
+    struct Ticket { uint32_t id, type; uint64_t fence; };
+    Gpu3dResult PostUpload(uint32_t ctx, uint32_t res, Ticket* t) { return Transfer(ctx, res, nullptr, true, t); }
+    Gpu3dResult PostDownload(uint32_t ctx, uint32_t res, Ticket* t) { return Transfer(ctx, res, nullptr, false, t); }
+    // Finished when the device has drawn it, not only taken it
+    Gpu3dResult PostSubmit(uint32_t ctx, const uint32_t* dwords, uint32_t count, Ticket* t) { return SubmitWork(ctx, dwords, count, t); }
+    Gpu3dResult Check(Ticket* t);
+    void Forget(Ticket* t);
+
 private:
     struct Context {
         bool     open;
@@ -191,7 +206,9 @@ private:
     void Release(Resource& r, bool free_memory);
     // ATTACH_BACKING in cmd_ for `size` bytes at mem; its length in *len
     Gpu3dResult BuildBacking(uint32_t ctx, uint32_t id, uint8_t* mem, uint32_t size, uint32_t* len);
-    Gpu3dResult Transfer(uint32_t ctx, uint32_t res, const Region* region, bool to_host);
+    Gpu3dResult Transfer(uint32_t ctx, uint32_t res, const Region* region, bool to_host, Ticket* ticket = nullptr);
+    Gpu3dResult SubmitWork(uint32_t ctx, const uint32_t* dwords, uint32_t count, Ticket* ticket);
+    Gpu3dResult Post(void* cmd, uint32_t len, bool fenced, Ticket* ticket);
 
     CommandPort* port_ = nullptr;
     DmaMemory* mem_ = nullptr;

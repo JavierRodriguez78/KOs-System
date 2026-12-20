@@ -135,6 +135,9 @@ public:
     // meanwhile: a step or two at a time, never a whole frame. fn must not
     // call this class.
     static Gpu3dResult With3d(Gpu3dResult (*fn)(Gpu3d& gpu, void* arg), void* arg);
+    // The same for who is in no hurry: waits for the lock with interrupts on,
+    // at most wait_us. False: it was never free, and fn did not run
+    static bool TryWith3d(Gpu3dResult (*fn)(Gpu3d& gpu, void* arg), void* arg, uint32_t wait_us, Gpu3dResult* out);
 
     // Is the framebuffer at this physical address the device's own (a
     // virtio-vga)? Then what its scanout shows is what the user sees
@@ -152,6 +155,19 @@ public:
     static constexpr uint32_t kMaxResponse = 4096;
     static uint32_t Command(const void* cmd, uint32_t cmd_len, void* resp, uint32_t resp_len,
                             uint32_t* written = nullptr);
+
+    // The same without waiting (#276): see CommandPort. Each posted command
+    // has a page of its own, so Command can be used meanwhile. One that the
+    // device keeps for kPostedLostUs means the device is lost.
+    static constexpr uint32_t kPosted = 4;
+    static constexpr uint32_t kPostedLostUs = 5000000;
+    static uint32_t Post(const void* cmd, uint32_t cmd_len);
+    static uint32_t Poll(uint32_t ticket, void* resp, uint32_t resp_len);
+    static void Forget(uint32_t ticket);
+
+    // The longest the 3D lock was held, with interrupts off, since the last
+    // call that cleared it
+    static uint32_t LongestLockUs(bool clear);
 
     // For hardware listings: <kos/gpu.h> and System Hardware
     static int32_t Query(kos_gpu_info_t* out);

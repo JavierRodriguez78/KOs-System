@@ -6,10 +6,14 @@ namespace kos { namespace ui {
 // The "gpucompute" shell command (#273): matrix products on the virtual GPU
 // and on the CPU, checked against each other and timed, from 128 parameters
 // to 6 million. One line for each size, also to the serial log.
-// `memory` ("gpucompute memory", #275): instead, models of 24 and 96 MiB whose
+// Modes, its argument: "memory" (#275): instead, models of 24 and 96 MiB whose
 // weights are only on the device: the memory they take on each side, hundreds
 // of inferences, a refusal for lack of room, and many loads.
-void RunGpuCompute(bool memory, void (*sink)(void* ctx, const char* line), void* ctx);
+// "posted" (#276): inferences sent without waiting, given up and cancelled.
+// "latency 0" or "1": a thread that computes in alternate blocks, in one
+// order or the other, for tools/gpu_async_latency.py.
+// False for another mode.
+bool RunGpuCompute(const char* mode, void (*sink)(void* ctx, const char* line), void* ctx);
 
 }} // namespace kos::ui
 

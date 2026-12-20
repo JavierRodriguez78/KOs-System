@@ -49,17 +49,27 @@ VirglReport g_virgl = {};
 uint8_t g_capset[VirtioGpuDriver::kMaxResponse];   // the capset answer, read once at boot
 constexpr uint32_t kSelfTestCycles = 3;
 
+vio::DmaBuffer g_posted_cmd[VirtioGpuDriver::kPosted], g_posted_resp;   // posted commands, and their answers
+static_assert(VirtioGpuDriver::kPosted == 4, "Start allocates their pages");
+
 // Contexts and resources (#47): one Gpu3d, every call under g_3d_lock. Its
 // commands take g_lock inside, one at a time.
 Gpu3d g_gpu3d;
 kos::arch::x86::smp::SpinLock g_3d_lock;
 
+uint32_t g_longest_us = 0;      // that it was held
+
 class Lock3d {
 public:
-    Lock3d() : flags_(kos::arch::x86::smp::SpinLockIrqSave(g_3d_lock)) {}
-    ~Lock3d() { kos::arch::x86::smp::SpinUnlockIrqRestore(g_3d_lock, flags_); }
+    Lock3d() : flags_(kos::arch::x86::smp::SpinLockIrqSave(g_3d_lock)), since_((uint32_t)kos::net::stack::NowUs()) {}
+    explicit Lock3d(uint32_t flags) : flags_(flags), since_((uint32_t)kos::net::stack::NowUs()) {}      // already taken
+    ~Lock3d() {
+        const uint32_t us = (uint32_t)kos::net::stack::NowUs() - since_;
+        if (us > g_longest_us) g_longest_us = us;
+        kos::arch::x86::smp::SpinUnlockIrqRestore(g_3d_lock, flags_);
+    }
 private:
-    uint32_t flags_;
+    uint32_t flags_, since_;
 };
 
 // Resource backing from the kernel heap, page by page (not necessarily
@@ -85,6 +95,9 @@ public:
         if (count_busy && type >= cmd::CTX_CREATE) busy_us += (uint32_t)kos::net::stack::NowUs() - t0;
         return r;
     }
+    uint32_t Post(const void* cmd, uint32_t len) override { return VirtioGpuDriver::Post(cmd, len); }
+    uint32_t Poll(uint32_t t, void* resp, uint32_t len) override { return VirtioGpuDriver::Poll(t, resp, len); }
+    void Forget(uint32_t t) override { VirtioGpuDriver::Forget(t); }
     uint32_t busy_us = 0;       // in 3D commands (under g_3d_lock)
     bool count_busy = true;     // off for the memory monitor
 };
@@ -398,6 +411,21 @@ Gpu3dResult VirtioGpuDriver::With3d(Gpu3dResult (*fn)(Gpu3d& gpu, void* arg), vo
     return r;
 }
 
+bool VirtioGpuDriver::TryWith3d(Gpu3dResult (*fn)(Gpu3d& gpu, void* arg), void* arg, uint32_t wait_us, Gpu3dResult* out) {
+    const uint32_t t0 = (uint32_t)kos::net::stack::NowUs();
+    for (;;) {
+        uint32_t flags;
+        if (kos::arch::x86::smp::TrySpinLockIrqSave(g_3d_lock, flags)) {
+            Lock3d l(flags);
+            *out = fn(g_gpu3d, arg);
+            g_info.contexts_open = OwnStats().contexts;
+            return true;
+        }
+        if ((uint32_t)kos::net::stack::NowUs() - t0 >= wait_us) return false;
+        __asm__ __volatile__("pause" ::: "memory");
+    }
+}
+
 Gpu3d::Stats VirtioGpuDriver::ResourceStats() {
     Lock3d l;
     return OwnStats();
@@ -450,6 +478,112 @@ uint32_t VirtioGpuDriver::Command(const void* cmd, uint32_t cmd_len, void* resp,
     }
     kos::arch::x86::smp::SpinUnlockIrqRestore(g_lock, flags);
     return type;
+}
+
+namespace {
+
+// Posted commands (#276), under g_lock. A ticket is the slot's number and how
+// many times it was used, so that an old one finds nothing
+struct Posted { uint8_t state; uint16_t head; uint32_t uses, since; };
+constexpr uint32_t kPostedSlowUs = 500000;       // then it is asked whether it needs a reset
+enum : uint8_t { kSlotFree = 0, kSlotSent, kSlotForgotten };
+Posted g_posted[VirtioGpuDriver::kPosted];
+
+volatile uint8_t* PostedAnswer(uint32_t i) { return (uint8_t*)g_posted_resp.virt + 64 * i; }
+
+// Asks the queue for one. Pending, or: free again, with *type its answer, 0
+// when the device is lost
+bool PostedDone(uint32_t i, uint32_t* type) {
+    Posted& p = g_posted[i];
+    *type = 0;
+    if (g_info.stage != Stage::Ready) { p.state = kSlotFree; return true; }
+    uint32_t got = 0;
+    const uint32_t age = (uint32_t)kos::net::stack::NowUs() - p.since;
+    vio::QueueResult r = g_ctrl.Poll(p.head, &got, age > kPostedSlowUs);
+    if (r == vio::QueueResult::Pending) {
+        if (age < VirtioGpuDriver::kPostedLostUs) return false;
+        r = vio::QueueResult::Timeout;
+    }
+    p.state = kSlotFree;
+    if (r == vio::QueueResult::Ok && got >= sizeof(CtrlHeader)) {
+        *type = ((volatile CtrlHeader*)PostedAnswer(i))->type;
+        if (*type >= resp::ERR_UNSPEC) ++g_info.errors; else ++g_info.ok;
+        return true;
+    }
+    if (r == vio::QueueResult::Timeout) ++g_info.timeouts; else ++g_info.errors;
+    GiveUp(nullptr, r == vio::QueueResult::Ok ? "response shorter than its header" : vio::QueueResultName(r));
+    return true;
+}
+
+// The slot of a ticket still in use, or kPosted
+uint32_t PostedSlot(uint32_t ticket) {
+    const uint32_t i = ticket % 16 - 1;
+    return i < VirtioGpuDriver::kPosted && g_posted[i].state == kSlotSent && g_posted[i].uses == ticket / 16 ? i : VirtioGpuDriver::kPosted;
+}
+
+} // namespace
+
+uint32_t VirtioGpuDriver::Post(const void* cmd, uint32_t cmd_len) {
+    if (!cmd || cmd_len < sizeof(CtrlHeader) || cmd_len > kMaxCommand) return CommandPort::kNoDevice;
+    const uint32_t flags = kos::arch::x86::smp::SpinLockIrqSave(g_lock);
+    uint32_t slot = kPosted, type;
+    for (uint32_t i = 0; i < kPosted; ++i) {
+        if (g_posted[i].state == kSlotForgotten) PostedDone(i, &type);
+        if (g_posted[i].state == kSlotFree && slot == kPosted) slot = i;
+    }
+    uint32_t ticket = CommandPort::kNoRoom;
+    if (g_info.stage != Stage::Ready) ticket = CommandPort::kNoDevice;
+    else if (slot < kPosted) {
+        Posted& p = g_posted[slot];
+        CopyBytes(g_posted_cmd[slot].virt, cmd, cmd_len);
+        for (uint32_t i = 0; i < sizeof(CtrlHeader); ++i) PostedAnswer(slot)[i] = 0;
+        const vio::Segment segs[2] = {
+            { g_posted_cmd[slot].phys, cmd_len, false },
+            { g_posted_resp.phys + 64 * slot, sizeof(CtrlHeader), true },
+        };
+        if (g_ctrl.Submit(segs, 2, &p.head) == vio::QueueResult::Ok) {
+            ++g_info.commands;
+            p.state = kSlotSent;
+            p.uses = (p.uses + 1) & 0x0FFFFFFu;
+            p.since = (uint32_t)kos::net::stack::NowUs();
+            ticket = p.uses * 16 + slot + 1;
+        }
+    }
+    kos::arch::x86::smp::SpinUnlockIrqRestore(g_lock, flags);
+    return ticket;
+}
+
+uint32_t VirtioGpuDriver::Poll(uint32_t ticket, void* resp, uint32_t resp_len) {
+    const uint32_t flags = kos::arch::x86::smp::SpinLockIrqSave(g_lock);
+    uint32_t type = 0;
+    const uint32_t i = PostedSlot(ticket);
+    if (i < kPosted) {
+        if (!PostedDone(i, &type)) type = CommandPort::kPending;
+        else if (type) CopyBytes(resp, (const void*)PostedAnswer(i), resp_len < sizeof(CtrlHeader) ? resp_len : sizeof(CtrlHeader));
+    }
+    kos::arch::x86::smp::SpinUnlockIrqRestore(g_lock, flags);
+    return type;
+}
+
+void VirtioGpuDriver::Forget(uint32_t ticket) {
+    const uint32_t flags = kos::arch::x86::smp::SpinLockIrqSave(g_lock);
+    const uint32_t i = PostedSlot(ticket);
+    if (i < kPosted) g_posted[i].state = kSlotForgotten;
+    kos::arch::x86::smp::SpinUnlockIrqRestore(g_lock, flags);
+}
+
+uint32_t VirtioGpuDriver::LongestLockUs(bool clear) {
+    uint32_t us;
+    {
+        Lock3d l;
+        us = g_longest_us;
+    }
+    if (clear) {
+        const uint32_t flags = kos::arch::x86::smp::SpinLockIrqSave(g_3d_lock);
+        g_longest_us = 0;
+        kos::arch::x86::smp::SpinUnlockIrqRestore(g_3d_lock, flags);
+    }
+    return us;
 }
 
 namespace {
@@ -581,7 +715,8 @@ void Start() {
     }
 
     vio::DmaBuffer qmem;
-    if (!AllocPage(&qmem) || !AllocPage(&g_cmd_page) || !AllocPage(&g_resp_page)) { GiveUp(&pci, "no memory for the queue"); return; }
+    if (!AllocPage(&qmem) || !AllocPage(&g_cmd_page) || !AllocPage(&g_resp_page) || !AllocPage(&g_posted_resp) ||
+        !AllocPage(&g_posted_cmd[0]) || !AllocPage(&g_posted_cmd[1]) || !AllocPage(&g_posted_cmd[2]) || !AllocPage(&g_posted_cmd[3])) { GiveUp(&pci, "no memory for the queue"); return; }
     SetCommand(pci, true);
     const vio::QueueResult qr = g_dev.SetupQueue(kControlQueue, qmem, kQueueEntries, &g_ctrl);
     if (qr != vio::QueueResult::Ok) { GiveUp(&pci, vio::QueueResultName(qr)); return; }

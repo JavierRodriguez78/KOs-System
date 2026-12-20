@@ -170,14 +170,14 @@ void CommandStream::SetFramebuffer(uint32_t color_surface, uint32_t depth_surfac
     Dw(color_surface);
 }
 
-void CommandStream::SetViewport(uint32_t width, uint32_t height, uint32_t far_gap, bool scanout) {
+void CommandStream::SetViewport(uint32_t width, uint32_t height, uint32_t far_gap, bool scanout, uint32_t x) {
     const uint32_t half_depth = far_gap ? F32((1 << far_gap) - 1, far_gap + 1) : F32(1, 1);
     if (!Begin(virgl_cmd::SET_VIEWPORT_STATE, 0, 7)) return;
     Dw(0);                                          // first viewport
     Dw(F32((int32_t)width, 1));                     // scale
     Dw(F32(scanout ? (int32_t)height : -(int32_t)height, 1));
     Dw(half_depth);
-    Dw(F32((int32_t)width, 1));                     // translate
+    Dw(F32((int32_t)(width + 2 * x), 1));           // translate
     Dw(F32((int32_t)height, 1));
     Dw(half_depth);
 }
