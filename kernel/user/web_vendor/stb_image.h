@@ -3420,7 +3420,9 @@ static int stbi__process_frame_header(stbi__jpeg *z, int scan)
             return stbi__free_jpeg_components(z, i+1, stbi__err("outofmem", "Out of memory"));
          z->img_comp[i].coeff = (short*) (((size_t) z->img_comp[i].raw_coeff + 15) & ~15);
          // 0 all the coeffs now so they're guaranteed to be initialized
-         memset(z->img_comp[i].coeff,0,z->img_comp[i].w2 * z->img_comp[i].h2 * sizeof(short));
+         // The successful checked allocation above bounds this byte count.
+         memset(z->img_comp[i].coeff, 0,
+                (size_t) z->img_comp[i].w2 * z->img_comp[i].h2 * sizeof(short));
       }
    }
 

@@ -6,6 +6,7 @@
 #include "web_font.h"
 #include "web_layout.h"
 #include "web_media_fixtures.h"
+#include "web_progressive_jpeg_fixture.h"
 
 static struct web_image img;
 static struct web_dom dom;
@@ -32,6 +33,11 @@ int main(void) {
     assert(img.width == 64 && img.height == 32);
     assert(near(img.pixels[0], 20, 66, 136) && near(img.pixels[63], 245, 183, 64));
     assert(!web_image_decode(web_fixture_jpeg, sizeof(web_fixture_jpeg)-2, &img) && !img.width);
+    /* Odd dimensions force padded MCU rows in the progressive decoder. */
+    assert(web_image_decode(web_fixture_progressive_jpeg, sizeof(web_fixture_progressive_jpeg), &img));
+    assert(img.width == 17 && img.height == 9);
+    for (unsigned i = 0; i < 17u * 9u; ++i)
+        assert(img.pixels[i] == 0xff808080u);
     assert(!web_image_decode(web_fixture_huge, sizeof(web_fixture_huge), &img) && !img.height);
     assert(!web_image_decode(web_fixture_invalid, sizeof(web_fixture_invalid), &img));
     memcpy(damaged, web_fixture_png, sizeof(damaged)); damaged[45] ^= 0x40;
