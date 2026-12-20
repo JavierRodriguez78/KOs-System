@@ -1,10 +1,12 @@
-// "gpucompute" (#273): see include/ui/gpu_compute.hpp and kernel/docs/gpu_compute.md.
+// "gpucompute" (#273, #275): see include/ui/gpu_compute.hpp and kernel/docs/gpu_compute.md.
 
 #include <ui/gpu_compute.hpp>
 #include <drivers/gpu/virgl_compute.hpp>
 #include <drivers/gpu/virtio_gpu.hpp>
 #include <arch/x86/hardware/cpu/smp.hpp>
 #include <memory/heap.hpp>
+#include <memory/pmm.hpp>
+#include <process/scheduler.hpp>
 #include <net/netstack.hpp>
 #include <lib/serial.hpp>
 #include <lib/stdio.hpp>
@@ -30,7 +32,6 @@ LayerProduct g_product;                     // too large for a thread's stack
 
 struct Step { uint32_t side, layers; };
 Gpu3dResult OpenStep(Gpu3d& g, void* a) { return g_product.Open(g, ((Step*)a)->side, ((Step*)a)->layers); }
-Gpu3dResult WeightsStep(Gpu3d& g, void* a) { return g_product.UploadWeights(g, *(uint32_t*)a); }
 Gpu3dResult StartStep(Gpu3d& g, void*) { return g_product.Start(g); }
 Gpu3dResult WaitStep(Gpu3d& g, void*) { return g_product.Wait(g); }
 Gpu3dResult ReadStep(Gpu3d& g, void*) { return g_product.Read(g); }
@@ -50,22 +51,58 @@ float Random(uint32_t& seed) {              // -1 to 1
     return (float)(int32_t)(seed >> 8) * (1.0f / 8388608.0f) - 1.0f;
 }
 
+// Rows of weights held in memory, for LoadWeights
+struct Held { const float* layer[LayerProduct::kMaxLayers]; uint32_t side; };
+void FromMemory(void* ctx, uint32_t layer, uint32_t row, uint32_t rows, float* out) {
+    const Held& h = *(const Held*)ctx;
+    const float* w = h.layer[layer] + row * h.side;
+    for (uint32_t i = 0; i < rows * h.side; ++i) out[i] = w[i];
+}
+
+// What the device may take now for a model, as the host counts it
+uint32_t Allowance() { return WeightsAllowance(VirtioGpuDriver::Memory()); }
+
+// Loads every layer of the open product, within `allowance` bytes in all
+Gpu3dResult Load(const Size& z, LayerProduct::Source source, void* ctx, uint32_t allowance) {
+    Gpu3dResult r = Gpu3dResult::Ok;
+    for (uint32_t k = 0; k < z.layers && r == Gpu3dResult::Ok; ++k) {
+        r = g_product.LoadWeights(VirtioGpuDriver::With3d, k, source, ctx, allowance);
+        allowance -= r == Gpu3dResult::Ok ? z.side * z.side * 4 : 0;
+    }
+    return r;
+}
+
+// The largest difference, in 1e-9 of the largest result; kAllWrong when there
+// is nothing to compare
+constexpr uint32_t kAllWrong = 1000000000;
+uint32_t ErrorE9(const float* got, const float* want, uint32_t n) {
+    float most = 0, off = 0;
+    for (uint32_t i = 0; i < n; ++i) {
+        const float d = got[i] > want[i] ? got[i] - want[i] : want[i] - got[i];
+        if (!(got[i] - got[i] == 0)) return kAllWrong;      // NaN or infinite
+        if (want[i] > most) most = want[i];
+        if (d > off) off = d;
+    }
+    return !(most > 0) || off > most ? kAllWrong : (uint32_t)(off / most * 1e9f);
+}
+constexpr uint32_t kToleranceE9 = (uint32_t)(kTolerance * 1e9f);
+
 struct Times { uint32_t upload, first, send, wait, read, total, cpu, error_e9; bool right; };
 
-Gpu3dResult Measure(const Size& z, float* work, Times* t) {
+Gpu3dResult Measure(const Size& z, float* const* weights, float* work, Times* t) {
     uint32_t seed = z.side * 31 + z.layers;
-    const float* weights[LayerProduct::kMaxLayers] = {};
+    Held held = {};
+    held.side = z.side;
     for (uint32_t k = 0; k < z.layers; ++k) {
-        float* w = g_product.Weights(k);
+        float* w = weights[k];
         for (uint32_t i = 0; i < z.side * z.side; ++i) w[i] = Random(seed) * z.scale;
-        weights[k] = w;
+        held.layer[k] = w;
     }
     for (uint32_t i = 0; i < z.side; ++i) g_product.Input()[i] = (Random(seed) + 1) * 0.5f;
 
+    const uint32_t allowance = Allowance();
     uint32_t at = NowUs();
-    Gpu3dResult r = Gpu3dResult::Ok;
-    for (uint32_t k = 0; k < z.layers && r == Gpu3dResult::Ok; ++k) r = Do(WeightsStep, &k);
-    if (r == Gpu3dResult::Ok) r = Do(WaitStep);
+    Gpu3dResult r = Load(z, FromMemory, &held, allowance);
     if (r != Gpu3dResult::Ok) return r;
     t->upload = NowUs() - at;
 
@@ -100,28 +137,149 @@ Gpu3dResult Measure(const Size& z, float* work, Times* t) {
     const float* want = nullptr;
     for (uint32_t i = 0; i < kCpuRuns; ++i) {
         at = NowUs();
-        want = LayerProductCpu(weights, z.side, z.layers, g_product.Input(), work);
+        want = LayerProductCpu(held.layer, z.side, z.layers, g_product.Input(), work);
         v[0][i] = NowUs() - at;
     }
     t->cpu = Median(v[0], kCpuRuns);
 
-    float most = 0, off = 0;
-    bool numbers = true;
-    for (uint32_t i = 0; i < z.side; ++i) {
-        const float got = g_product.Output()[i], d = got > want[i] ? got - want[i] : want[i] - got;
-        if (!(got - got == 0)) numbers = false;     // NaN or infinite
-        if (want[i] > most) most = want[i];
-        if (d > off) off = d;
-    }
-    t->right = numbers && most > 0 && off <= most * kTolerance;
-    t->error_e9 = !numbers || !(most > 0) || off > most ? 1000000000u : (uint32_t)(off / most * 1e9f);
+    t->error_e9 = ErrorE9(g_product.Output(), want, z.side);
+    t->right = t->error_e9 <= kToleranceE9;
     return Gpu3dResult::Ok;
+}
+
+// ---- "gpucompute memory" (#275): the weights are on the device only
+
+constexpr Size kBig[] = { { 1024, 6, 0.0765466f }, { 2048, 6, 0.0541266f } };     // 24 and 96 MiB
+constexpr uint32_t kInferences = 300;       // with two inputs in turns
+constexpr uint32_t kReloads = 20;
+constexpr uint32_t kSmallCard = 16u << 20;  // a card with less room than the model
+
+// Weights made as they are asked for: nobody holds the model in RAM
+struct Made { uint32_t side; float scale; uint32_t peak; };
+void FromSeed(void* ctx, uint32_t layer, uint32_t row, uint32_t rows, float* out) {
+    Made& m = *(Made*)ctx;
+    const uint32_t used = kos::memory::Heap::Used();
+    if (used > m.peak) m.peak = used;
+    for (uint32_t y = row; y < row + rows; ++y) {
+        uint32_t seed = (layer * m.side + y + 1) * 2654435761u;
+        for (uint32_t i = 0; i < m.side; ++i) *out++ = Random(seed) * m.scale;
+    }
+}
+
+void MakeInput(uint32_t side, uint32_t which, float* in) {
+    uint32_t seed = side * 31 + which * 977;
+    for (uint32_t i = 0; i < side; ++i) in[i] = (Random(seed) + 1) * 0.5f;
+}
+
+// The card's free KiB now: older answers are kept for a while, and the host
+// may take a moment to give memory back
+uint32_t CardFreeKib() {
+    kos::process::SchedulerAPI::SleepThread(VirtioGpuDriver::kMemoryMaxAgeUs / 1000 + 500);
+    return VirtioGpuDriver::Memory().free_kib;
+}
+
+struct Usage { uint32_t heap, frames, card; Gpu3d::Stats gpu; };
+Usage Now() {
+    Usage u;
+    u.card = CardFreeKib();
+    u.heap = kos::memory::Heap::Used();
+    u.frames = kos::memory::PMM::FreeFrames();
+    u.gpu = VirtioGpuDriver::ResourceStats();
+    return u;
+}
+bool SameDevice(const Usage& a, const Usage& b) {
+    return a.gpu.resources == b.gpu.resources && a.gpu.bytes == b.gpu.bytes && a.gpu.device_bytes == b.gpu.device_bytes;
+}
+// Signed, for %d
+int32_t Kib(uint32_t to, uint32_t from) { return (int32_t)(to - from) / 1024; }
+
+// `work`: 3 sides for LayerProductCpu, 2 for what the CPU says of each
+// input, and 1 for an input
+template <class Say> void MemoryRun(char* line, uint32_t size, const Say& say, float* work) {
+    uint32_t right = 0, tried = 0;
+    const auto verdict = [&](bool ok) { ++tried; right += ok; return ok ? "ok" : "WRONG"; };
+    for (const Size& z : kBig) {
+        Made made = { z.side, z.scale, 0 };
+        float* want[2] = { work + 3 * z.side, work + 4 * z.side };
+        float* in = work + 5 * z.side;
+        for (uint32_t i = 0; i < 2; ++i) {
+            MakeInput(z.side, i, in);
+            const float* y = LayerProductCpu(FromSeed, &made, z.side, z.layers, in, work);
+            for (uint32_t k = 0; k < z.side; ++k) want[i][k] = y[k];
+        }
+        const uint32_t model = z.side * z.side * 4 * z.layers;
+        Step s = { z.side, z.layers };
+
+        // Loaded, used many times, read back
+        const Usage before = Now();
+        made.peak = 0;
+        uint32_t at = NowUs(), worst = 0, done = 0;
+        Gpu3dResult r = Do(OpenStep, &s);
+        if (r == Gpu3dResult::Ok) r = Load(z, FromSeed, &made, Allowance());
+        const uint32_t load_us = NowUs() - at;
+        const Usage loaded = Now();
+        for (; done < kInferences && r == Gpu3dResult::Ok; ++done) {
+            MakeInput(z.side, done % 2, g_product.Input());
+            r = Do(StartStep);
+            if (r == Gpu3dResult::Ok) r = Do(ReadStep);
+            const uint32_t e = r == Gpu3dResult::Ok ? ErrorE9(g_product.Output(), want[done % 2], z.side) : kAllWrong;
+            if (e > worst) worst = e;
+        }
+        uint32_t intact = 0;
+        for (uint32_t k = 0; k < z.layers && r == Gpu3dResult::Ok; ++k) {
+            r = g_product.CheckWeights(VirtioGpuDriver::With3d, k);
+            intact += r == Gpu3dResult::Ok;
+        }
+        Do(CloseStep);
+        const Usage after = Now();
+        kos::sys::snprintf(line, size,
+            "gpucompute: memory side=%u model_kib=%u load_us=%u ram_loaded_kib=%d ram_peak_kib=%d ram_after_kib=%d "
+            "ram_frames_kib=%d device_kib=%d card_loaded_kib=%d card_after_kib=%d inferences=%u error_e9=%u layers_intact=%u result=\"%s\" %s",
+            z.side, model / 1024, load_us, Kib(loaded.heap, before.heap), Kib(made.peak, before.heap), Kib(after.heap, before.heap),
+            (int32_t)(before.frames - after.frames) * 4, Kib(loaded.gpu.device_bytes, before.gpu.device_bytes),
+            before.card == kMemoryUnknown ? 0 : (int32_t)(before.card - loaded.card),
+            before.card == kMemoryUnknown ? 0 : (int32_t)(before.card - after.card), done, worst, intact, Gpu3dResultName(r),
+            verdict(r == Gpu3dResult::Ok && done == kInferences && worst <= kToleranceE9 && intact == z.layers && SameDevice(before, after)));
+        say();
+        if (model != kBig[0].side * kBig[0].side * 4 * kBig[0].layers) continue;
+
+        // Not enough room: refused midway, all of it freed, and the CPU answers
+        r = Do(OpenStep, &s);
+        if (r == Gpu3dResult::Ok) r = Load(z, FromSeed, &made, kSmallCard);
+        const uint32_t had = VirtioGpuDriver::ResourceStats().device_bytes;
+        Do(CloseStep);
+        const Usage refused = Now();
+        MakeInput(z.side, 0, in);
+        const uint32_t cpu = r == Gpu3dResult::Ok ? kAllWrong
+            : ErrorE9(LayerProductCpu(FromSeed, &made, z.side, z.layers, in, work), want[0], z.side);
+        kos::sys::snprintf(line, size, "gpucompute: refusal room_kib=%u taken_kib=%d left_kib=%d result=\"%s\" cpu_error_e9=%u %s",
+            kSmallCard / 1024, Kib(had, before.gpu.device_bytes), Kib(refused.gpu.device_bytes, before.gpu.device_bytes),
+            Gpu3dResultName(r), cpu, verdict(r == Gpu3dResult::NoMemory && SameDevice(before, refused) && cpu == 0));
+        say();
+
+        // Again and again: nothing is lost on either side
+        const Usage start = Now();
+        uint32_t times = 0;
+        for (r = Gpu3dResult::Ok; times < kReloads && r == Gpu3dResult::Ok; times += r == Gpu3dResult::Ok) {
+            r = Do(OpenStep, &s);
+            if (r == Gpu3dResult::Ok) r = Load(z, FromSeed, &made, Allowance());
+            Do(CloseStep);
+        }
+        const Usage end = Now();
+        kos::sys::snprintf(line, size, "gpucompute: reload times=%u ram_kib=%d ram_frames_kib=%d card_kib=%d result=\"%s\" %s",
+            times, Kib(end.heap, start.heap), (int32_t)(start.frames - end.frames) * 4,
+            start.card == kMemoryUnknown ? 0 : (int32_t)(start.card - end.card), Gpu3dResultName(r),
+            verdict(times == kReloads && SameDevice(start, end)));
+        say();
+    }
+    kos::sys::snprintf(line, size, "gpucompute: memory done right=%u of=%u", right, tried);
+    say();
 }
 
 } // namespace
 
-void RunGpuCompute(void (*sink)(void* ctx, const char* line), void* ctx) {
-    char line[256];
+void RunGpuCompute(bool memory, void (*sink)(void* ctx, const char* line), void* ctx) {
+    char line[512];
     const auto say = [&] {
         sink(ctx, line);
         kos::lib::serial_write(line);
@@ -138,20 +296,26 @@ void RunGpuCompute(void (*sink)(void* ctx, const char* line), void* ctx) {
     float* work = nullptr;
     if (!ready) kos::sys::snprintf(line, sizeof line, "gpucompute: no 3D device: the CPU computes");
     else if (!caps.float_textures) kos::sys::snprintf(line, sizeof line, "gpucompute: no float textures on this host: the CPU computes");
-    else if (!(work = (float*)kos::memory::Heap::Alloc(2 * LayerProduct::kMaxSide * sizeof(float), 16)))
+    else if (!(work = (float*)kos::memory::Heap::Alloc(6 * LayerProduct::kMaxSide * sizeof(float), 16)))
         kos::sys::snprintf(line, sizeof line, "gpucompute: no memory");
     if (!work) {
         say();
     } else {
-        for (const Size& z : kSizes) {
+        if (memory) MemoryRun(line, sizeof line, say, work);
+        else for (const Size& z : kSizes) {
             ++tried;
             Times t = {};
             Step s = { z.side, z.layers };
-            Gpu3dResult r = Do(OpenStep, &s);
+            float* weights[LayerProduct::kMaxLayers] = {};      // for the CPU's turn
+            bool held = true;
+            for (uint32_t k = 0; k < z.layers && held; ++k)
+                held = (weights[k] = (float*)kos::memory::Heap::Alloc(z.side * z.side * (uint32_t)sizeof(float), 16)) != nullptr;
+            Gpu3dResult r = held ? Do(OpenStep, &s) : Gpu3dResult::NoMemory;
             if (r == Gpu3dResult::Ok) {
-                r = Measure(z, work, &t);
+                r = Measure(z, weights, work, &t);
                 Do(CloseStep);
             }
+            for (float* w : weights) kos::memory::Heap::Free(w);
             if (r != Gpu3dResult::Ok) {
                 kos::sys::snprintf(line, sizeof line, "gpucompute: side=%u layers=%u failed: %s", z.side, z.layers, Gpu3dResultName(r));
             } else {

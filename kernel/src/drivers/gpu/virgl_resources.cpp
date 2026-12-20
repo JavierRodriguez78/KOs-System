@@ -34,6 +34,7 @@ const char* ResourceKindName(ResourceKind k) {
         case ResourceKind::Depth: return "depth";
         case ResourceKind::Scanout: return "scanout";
         case ResourceKind::Float: return "float";
+        case ResourceKind::Weights: return "weights";
     }
     return "?";
 }
@@ -127,17 +128,19 @@ void Gpu3d::LoseAll() {
     for (Context& c : ctx_) c.resources = 0;
     stats_.resources = 0;
     stats_.bytes = 0;
+    stats_.device_bytes = 0;
 }
 
 void Gpu3d::Release(Resource& r, bool free_memory) {
     if (r.mem) {
-        if (free_memory) mem_->Free(r.mem, r.alloc);
+        if (free_memory && !r.keep) mem_->Free(r.mem, r.alloc);
         else stats_.abandoned_bytes += r.alloc;
     }
     if (r.state == kAlive) {
         if (r.ctx && r.ctx <= kMaxContexts && ctx_[r.ctx - 1].resources) --ctx_[r.ctx - 1].resources;
         --stats_.resources;
         stats_.bytes -= r.alloc;
+        stats_.device_bytes -= r.device;
     }
     r = Resource{};
 }
@@ -192,6 +195,65 @@ Gpu3dResult Gpu3d::CloseContext(uint32_t ctx) {
     return result;
 }
 
+Gpu3dResult Gpu3d::BuildBacking(uint32_t ctx, uint32_t id, uint8_t* mem, uint32_t size, uint32_t* len) {
+    ResourceAttachBacking* ab = (ResourceAttachBacking*)cmd_;
+    MemEntry* e = (MemEntry*)(cmd_ + sizeof *ab);
+    Zero(cmd_, sizeof cmd_);
+    uint32_t n = 0;
+    for (uint32_t off = 0; off < size; off += kPage) {
+        const uint64_t phys = mem_->PagePhys(mem + off);
+        if (!phys) return Gpu3dResult::NoMemory;
+        // The device sees the bytes in use only, not the last page's rest
+        const uint32_t part = size - off < kPage ? size - off : kPage;
+        if (n && e[n - 1].addr + e[n - 1].length == phys) { e[n - 1].length += part; continue; }
+        if (n == kMaxBackingRanges) return Gpu3dResult::Fragmented;
+        e[n].addr = phys;
+        e[n].length = part;
+        ++n;
+    }
+    Header(&ab->hdr, cmd::RESOURCE_ATTACH_BACKING, ctx);
+    ab->resource_id = id;
+    ab->nr_entries = n;
+    *len = (uint32_t)(sizeof *ab + n * sizeof(MemEntry));
+    return Gpu3dResult::Ok;
+}
+
+Gpu3dResult Gpu3d::Stage(uint32_t ctx, uint32_t res, uint32_t from) {
+    if (!port_) return Gpu3dResult::NotReady;
+    if (lost_) return Gpu3dResult::Lost;
+    if (!Ctx(ctx)) return Gpu3dResult::BadContext;
+    Resource* rs = Res(ctx, res);
+    const Resource* lender = Res(ctx, from);
+    if (!rs || rs->kind != ResourceKind::Weights || !lender || !lender->mem) return Gpu3dResult::BadResource;
+    if (rs->stage || lender->size < rs->stride) return Gpu3dResult::BadArgs;
+    uint32_t len = 0;
+    const Gpu3dResult b = BuildBacking(ctx, res, lender->mem, lender->size, &len);
+    if (b != Gpu3dResult::Ok) return b;
+    CtrlHeader r;
+    Zero(&r, sizeof r);
+    const uint32_t t = Send(cmd_, len, &r, sizeof r);
+    if (t != resp::OK_NODATA) return Refused(cmd::RESOURCE_ATTACH_BACKING, t);
+    rs->stage = from;
+    return Gpu3dResult::Ok;
+}
+
+Gpu3dResult Gpu3d::Unstage(uint32_t ctx, uint32_t res) {
+    if (!port_) return Gpu3dResult::NotReady;
+    if (lost_) return Gpu3dResult::Lost;
+    if (!Ctx(ctx)) return Gpu3dResult::BadContext;
+    Resource* rs = Res(ctx, res);
+    if (!rs || !rs->stage) return Gpu3dResult::BadResource;
+    ResourceUnref u;            // DETACH_BACKING has the same layout
+    Zero(&u, sizeof u);
+    Header(&u.hdr, cmd::RESOURCE_DETACH_BACKING, ctx);
+    u.resource_id = res;
+    CtrlHeader r;
+    Zero(&r, sizeof r);
+    const uint32_t t = Send(&u, sizeof u, &r, sizeof r);
+    if (t == resp::OK_NODATA) { rs->stage = 0; return Gpu3dResult::Ok; }
+    return Refused(cmd::RESOURCE_DETACH_BACKING, t);        // still lent
+}
+
 Gpu3dResult Gpu3d::CreateResource(uint32_t ctx, ResourceKind kind, uint32_t width, uint32_t height,
                                   uint32_t* res) {
     if (!res) return Gpu3dResult::BadArgs;
@@ -221,12 +283,14 @@ Gpu3dResult Gpu3d::CreateResource(uint32_t ctx, ResourceKind kind, uint32_t widt
             flags = virgl_hw::RESOURCE_Y_0_TOP;
             break;
         case ResourceKind::Float:
+        case ResourceKind::Weights:
             format = virgl_hw::FORMAT_R32G32B32A32_FLOAT;
             bind = virgl_hw::BIND_RENDER_TARGET | virgl_hw::BIND_SAMPLER_VIEW;
             break;
         default: return Gpu3dResult::BadArgs;
     }
-    const bool backed = kind != ResourceKind::Scanout;
+    const bool weights = kind == ResourceKind::Weights;
+    const bool backed = kind != ResourceKind::Scanout && !weights;
     if (width == 0 || height == 0) return Gpu3dResult::BadArgs;
     if (IsBuffer(kind)) {
         if (height != 1) return Gpu3dResult::BadArgs;
@@ -235,11 +299,15 @@ Gpu3dResult Gpu3d::CreateResource(uint32_t ctx, ResourceKind kind, uint32_t widt
         size = width;
     } else {
         if (width > max_texture_ || height > max_texture_) return Gpu3dResult::BadArgs;
-        stride = width * (kind == ResourceKind::Float ? 16 : 4);
+        stride = width * (kind == ResourceKind::Float || weights ? 16 : 4);
         size = (uint64_t)stride * height;
     }
-    if (size > kMaxResourceBytes) return Gpu3dResult::BadArgs;
-    if (!backed) size = stride = 0;
+    if (size > (weights ? kMaxWeightsBytes : kMaxResourceBytes)) return Gpu3dResult::BadArgs;
+    const uint32_t device = (uint32_t)size;
+    if (weights && (stats_.device_bytes > kMaxDeviceBytes || device > kMaxDeviceBytes - stats_.device_bytes))
+        return Gpu3dResult::NoMemory;
+    if (!backed) size = 0;
+    if (kind == ResourceKind::Scanout) stride = 0;
     if (c->resources >= kMaxResourcesPerContext) return Gpu3dResult::TooMany;
     const uint32_t alloc = ((uint32_t)size + kPage - 1) & ~(kPage - 1);
     if (stats_.bytes + alloc > kMaxTotalBytes) return Gpu3dResult::NoMemory;
@@ -251,21 +319,11 @@ Gpu3dResult Gpu3d::CreateResource(uint32_t ctx, ResourceKind kind, uint32_t widt
     uint8_t* mem = backed ? (uint8_t*)mem_->Alloc(alloc) : nullptr;
     if (backed && !mem) return Gpu3dResult::NoMemory;
     Zero(mem, alloc);
-    ResourceAttachBacking* ab = (ResourceAttachBacking*)cmd_;
-    MemEntry* e = (MemEntry*)(cmd_ + sizeof *ab);
-    Zero(cmd_, sizeof cmd_);
-    uint32_t n = 0;
-    for (uint32_t off = 0; off < alloc; off += kPage) {
-        const uint64_t phys = mem_->PagePhys(mem + off);
-        if (!phys) { mem_->Free(mem, alloc); return Gpu3dResult::NoMemory; }
-        if (n && e[n - 1].addr + e[n - 1].length == phys) { e[n - 1].length += kPage; continue; }
-        if (n == kMaxBackingRanges) { mem_->Free(mem, alloc); return Gpu3dResult::Fragmented; }
-        e[n].addr = phys;
-        e[n].length = kPage;
-        ++n;
+    uint32_t len = 0;
+    if (backed) {
+        const Gpu3dResult b = BuildBacking(ctx, id, mem, (uint32_t)size, &len);
+        if (b != Gpu3dResult::Ok) { mem_->Free(mem, alloc); return b; }
     }
-    // The device sees the bytes in use only, not the rounding (less than a page)
-    if (backed) e[n - 1].length -= alloc - (uint32_t)size;
 
     // 1. The resource
     ResourceCreate3d cr;
@@ -297,17 +355,14 @@ Gpu3dResult Gpu3d::CreateResource(uint32_t ctx, ResourceKind kind, uint32_t widt
     rs.size = (uint32_t)size;
     rs.alloc = alloc;
     rs.mem = mem;
+    rs.device = device;
     ++c->resources;
     ++stats_.resources;
     stats_.bytes += alloc;
+    stats_.device_bytes += device;
 
     // 2. Its backing, 3. in the context. A refusal undoes the resource
-    if (backed) {
-        Header(&ab->hdr, cmd::RESOURCE_ATTACH_BACKING, ctx);
-        ab->resource_id = id;
-        ab->nr_entries = n;
-        t = Send(cmd_, (uint32_t)(sizeof *ab + n * sizeof(MemEntry)), &r, sizeof r);
-    }
+    if (backed) t = Send(cmd_, len, &r, sizeof r);
     uint32_t failed = cmd::RESOURCE_ATTACH_BACKING;
     if (t == resp::OK_NODATA) {
         CtxResource a;
@@ -346,6 +401,14 @@ Gpu3dResult Gpu3d::DestroyResource(uint32_t ctx, uint32_t res) {
     Resource* rs = Res(ctx, res);
     if (!rs) return Gpu3dResult::BadResource;
     Gpu3dResult result = Gpu3dResult::Ok;
+    // Memory it lends comes back first. If the device refuses, it stays lent
+    // and is not freed
+    for (uint32_t i = 0; i < kMaxResources; ++i) {
+        if (res_[i].state != kAlive || res_[i].stage != res) continue;
+        result = Unstage(ctx, i + 1);
+        if (result == Gpu3dResult::Lost) return result;
+        if (result != Gpu3dResult::Ok) { rs->keep = true; res_[i].stage = 0; }
+    }
     CtxResource d;
     Zero(&d, sizeof d);
     Header(&d.hdr, cmd::CTX_DETACH_RESOURCE, ctx);
@@ -367,6 +430,7 @@ Gpu3dResult Gpu3d::DestroyResource(uint32_t ctx, uint32_t res) {
         ++stats_.destroyed;
         return result;
     }
+    if (rs->stage) res_[rs->stage - 1].keep = true;
     Release(*rs, false);                // the device may still hold the backing
     rs->state = kStuck;
     ++stats_.stuck;
@@ -447,12 +511,14 @@ Gpu3dResult Gpu3d::Transfer(uint32_t ctx, uint32_t res, const Region* region, bo
     if (!rs) return Gpu3dResult::BadResource;
     // virglrenderer answers a depth read-back but returns zeros: refuse it
     if (!to_host && rs->kind == ResourceKind::Depth) return Gpu3dResult::BadArgs;
-    if (!rs->mem) return Gpu3dResult::BadArgs;          // a Scanout
+    const bool staged = rs->stage != 0;
+    if (!rs->mem && !staged) return Gpu3dResult::BadArgs;       // a Scanout, or Weights without a Stage
     const bool buffer = IsBuffer(rs->kind);
     Region g = { 0, 0, rs->width, rs->height };
     if (region) g = *region;
     if (g.w == 0 || g.h == 0 || g.x > rs->width || g.w > rs->width - g.x ||
         g.y > rs->height || g.h > rs->height - g.y) return Gpu3dResult::BadArgs;
+    if (staged && (g.w != rs->width || (uint64_t)g.h * rs->stride > res_[rs->stage - 1].size)) return Gpu3dResult::BadArgs;
     TransferHost3d t;
     Zero(&t, sizeof t);
     const uint32_t type = to_host ? cmd::TRANSFER_TO_HOST_3D : cmd::TRANSFER_FROM_HOST_3D;
@@ -462,7 +528,7 @@ Gpu3dResult Gpu3d::Transfer(uint32_t ctx, uint32_t res, const Region* region, bo
     t.box.w = g.w;
     t.box.h = g.h;
     t.box.d = 1;
-    t.offset = buffer ? g.x : (uint64_t)g.y * rs->stride + (uint64_t)g.x * (rs->stride / rs->width);
+    t.offset = staged ? 0 : buffer ? g.x : (uint64_t)g.y * rs->stride + (uint64_t)g.x * (rs->stride / rs->width);
     t.resource_id = res;
     t.stride = rs->stride;
     uint32_t answer;
@@ -610,7 +676,7 @@ bool SelfTest(Gpu3d& gpu, uint32_t cycles, SelfTestReport* out) {
     out->transfers = after.transfers - before.transfers;
     out->fences = after.fences - before.fences;
     // Nothing may be left behind
-    if (after.resources != before.resources || after.bytes != before.bytes ||
+    if (after.resources != before.resources || after.bytes != before.bytes || after.device_bytes != before.device_bytes ||
         after.contexts != before.contexts) {
         return Stop(out, Gpu3dResult::Mismatch, "leak", ResourceKind::Vertex);
     }
