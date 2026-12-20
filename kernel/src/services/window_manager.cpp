@@ -281,33 +281,41 @@ static bool StartsWith(const char* s, const char* prefix) {
     return true;
 }
 
-static bool s_player_running;
-static uint32_t s_player_uid;
-static void LaunchProtectedPlayer() {
+struct ProtectedDesktopApp { const int8_t* name; bool running; uint32_t uid; };
+static ProtectedDesktopApp s_player{"player", false, 0};
+static ProtectedDesktopApp s_browser{"browser", false, 0};
+
+static void RunProtectedDesktopApp(ProtectedDesktopApp& app) {
     const auto* users = kos::services::GetUserService();
     const auto* user = users ? users->CurrentUser() : nullptr;
-    if (user && user->uid == __atomic_load_n(&s_player_uid, __ATOMIC_ACQUIRE)) {
-        const int8_t* const argv[] = {"player"};
+    if (user && user->uid == __atomic_load_n(&app.uid, __ATOMIC_ACQUIRE)) {
+        const int8_t* const argv[] = {app.name};
         int8_t out[128] = {};
         kos::sys::RunIsolatedCommand(1, argv, out, sizeof(out), nullptr);
     }
-    __atomic_store_n(&s_player_running, false, __ATOMIC_RELEASE);
+    __atomic_store_n(&app.running, false, __ATOMIC_RELEASE);
 }
 
+static void LaunchProtectedPlayer() { RunProtectedDesktopApp(s_player); }
+static void LaunchProtectedBrowser() { RunProtectedDesktopApp(s_browser); }
+
 static bool LaunchDesktopApp(const DesktopAppEntry& app) {
-    // Exact trusted launcher aliases only. Old FAT32 disks need not replace
-    // their desktop entry, and the protected desktop never loads its ELF.
+    // Match exact trusted aliases; do not execute arbitrary desktop entry text.
     const bool player = StrEq(app.exec, "builtin:player") || StrEq(app.exec, "/bin/player.elf");
-    if (player && !kos::kernel::LegacyExecutionEnabled()) {
+    const bool browser = StrEq(app.exec, "builtin:browser");
+    if (browser && kos::kernel::LegacyExecutionEnabled()) return false;
+    if ((player || browser) && !kos::kernel::LegacyExecutionEnabled()) {
+        ProtectedDesktopApp& target = browser ? s_browser : s_player;
         const auto* users = kos::services::GetUserService();
         const auto* user = users ? users->CurrentUser() : nullptr;
         if (!user) return false;
-        if (__atomic_exchange_n(&s_player_running, true, __ATOMIC_ACQ_REL)) return true;
-        __atomic_store_n(&s_player_uid, user->uid, __ATOMIC_RELEASE);
+        if (__atomic_exchange_n(&target.running, true, __ATOMIC_ACQ_REL)) return true;
+        __atomic_store_n(&target.uid, user->uid, __ATOMIC_RELEASE);
         if (kos::process::ThreadManagerAPI::CreateSystemThread(
-                reinterpret_cast<void*>(LaunchProtectedPlayer), kos::process::THREAD_SYSTEM_SERVICE,
-                32 * 1024, kos::process::PRIORITY_NORMAL, "desktop-player")) return true;
-        __atomic_store_n(&s_player_running, false, __ATOMIC_RELEASE);
+                reinterpret_cast<void*>(browser ? LaunchProtectedBrowser : LaunchProtectedPlayer),
+                kos::process::THREAD_SYSTEM_SERVICE, 32 * 1024, kos::process::PRIORITY_NORMAL,
+                browser ? "desktop-browser" : "desktop-player")) return true;
+        __atomic_store_n(&target.running, false, __ATOMIC_RELEASE);
         return false;
     }
     const char* exec = player ? "/bin/player.elf" : app.exec;

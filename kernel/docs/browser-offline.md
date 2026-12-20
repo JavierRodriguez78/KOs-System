@@ -1,0 +1,29 @@
+# KOs Browser: offline prototype
+
+In the protected graphical desktop open **A → KOs Browser**, or type
+**browser** in a graphical terminal. Both launch the same embedded Ring 3
+ELF32 program. There is no legacy executable or network connection.
+
+The address bar accepts three bundled pages: **kos:/home**, **kos:/guide**
+and **kos:/about**. The app resolves relative links using the
+[URL policy](browser-url-policy.md) but resolves pages from its own fixed
+table, not by opening files. HTTP(S) addresses show an offline error;
+filesystem URLs and unknown pages are rejected. There is no HTML, CSS
+or JavaScript engine in this prototype.
+
+Click links and toolbar buttons or use **Tab / Shift+Tab** and **Enter**.
+**Ctrl+L** clears and focuses the address; **Alt+Left / Alt+Right** walks
+the existing history. **F5** reloads and **Esc** stops pending navigation.
+Scroll with **Page Up / Page Down**, the arrow keys outside the address bar,
+or the side arrows. The graphics ABI does not expose a mouse wheel.
+The title-bar close button releases the window, and a new process starts
+at the home page. History holds at most 16 pages in memory and is never
+stored to disk.
+
+From a host with QEMU and mtools installed:
+
+    cmake -S . -B /tmp/kos-browser
+    cmake --build /tmp/kos-browser --target ring3-browser-offline-test
+
+The test starts a disposable protected VM with the network card disabled,
+at one and four vCPUs. It uses real input and the resulting framebuffer.

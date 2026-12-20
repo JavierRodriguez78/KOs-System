@@ -780,6 +780,7 @@ extern "C" const uint8_t kos_kcc_user_begin[], kos_kcc_user_end[];
 extern "C" const uint8_t kos_gfxtest_user_begin[], kos_gfxtest_user_end[];
 extern "C" const uint8_t kos_gfxdemo_user_begin[], kos_gfxdemo_user_end[];
 extern "C" const uint8_t kos_cube3d_user_begin[], kos_cube3d_user_end[];
+extern "C" const uint8_t kos_browser_user_begin[], kos_browser_user_end[];
 
 extern "C" const uint8_t kos_audiodemo_user_begin[], kos_audiodemo_user_end[];
 extern "C" const uint8_t kos_playwav_user_begin[], kos_playwav_user_end[];
@@ -792,6 +793,7 @@ static const BundledMediaApp* bundled_media_app(const char* command) {
         {"gfxtest", kos_gfxtest_user_begin, kos_gfxtest_user_end, false},
         {"gfxdemo", kos_gfxdemo_user_begin, kos_gfxdemo_user_end, false},
         {"cube3d", kos_cube3d_user_begin, kos_cube3d_user_end, false},
+        {"browser", kos_browser_user_begin, kos_browser_user_end, false},
         {"audiodemo", kos_audiodemo_user_begin, kos_audiodemo_user_end, true},
         {"playwav", kos_playwav_user_begin, kos_playwav_user_end, true},
         {"playogg", kos_playogg_user_begin, kos_playogg_user_end, true},
