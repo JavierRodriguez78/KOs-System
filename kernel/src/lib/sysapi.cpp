@@ -898,17 +898,18 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     context.grant_trace = trace;
     context.grant_mac_status = bundled && kos::lib::String::strcmp(argv[0], "mac") == 0;
     const bool curses = bundled && is_curses_applet(argv[0]);
+    const bool help = bundled && kos::lib::String::strcmp(argv[0], "help") == 0;
     // Only the foreground shell lends its terminal to a user program.
     // IDE builds and callers capturing output retain their non-interactive ABI.
-    const bool interactive = foreground && !build && (!bundled || curses || (media_app && media_app->keyboard)) && !(out && capacity);
-    context.stream_stdout = interactive || (bundled && (media_app || is_file_applet(argv[0]) || monitor || ping || trace ||
+    const bool interactive = foreground && !build && (!bundled || curses || (help && argc == 1) || (media_app && media_app->keyboard)) && !(out && capacity);
+    context.stream_stdout = interactive || (bundled && (media_app || help || is_file_applet(argv[0]) || monitor || ping || trace ||
         kos::lib::String::strcmp(argv[0], "lshw") == 0 ||
         kos::lib::String::strcmp(argv[0], "hardware_info_app") == 0));
     context.grant_stdin = interactive || ((monitor || ping || trace) && !(out && capacity));
 #ifndef KOS_BUILD_APPS
     // Desktop launchers queue the installed applet into a dedicated shell.
     // Captured output and unattached GUI contexts cannot draw a panel.
-    context.grant_top_panel = (monitor || curses) && context.grant_stdin &&
+    context.grant_top_panel = (monitor || curses || help) && context.grant_stdin &&
         (context.terminal >= 0 || (foreground && !kos::gfx::IsAvailable()));
 #endif
     char path[KOS_SC_CWD_CAPACITY];
@@ -1284,7 +1285,8 @@ int32_t kos::sys::RunIsolatedCommand(int32_t argc, const int8_t* const* argv,
     // Exact names of bundled applets. Do not treat arbitrary paths as applets
     // and do not load a similarly named legacy executable on failure.
     if (!kos::kernel::LegacyExecutionEnabled() &&
-        (kos::lib::String::strcmp(argv[0], "echo") == 0 ||
+        (kos::lib::String::strcmp(argv[0], "help") == 0 ||
+         kos::lib::String::strcmp(argv[0], "echo") == 0 ||
          is_monitor_applet(argv[0]) ||
          kos::lib::String::strcmp(argv[0], "lscpu") == 0 ||
          kos::lib::String::strcmp(argv[0], "lshw") == 0 ||

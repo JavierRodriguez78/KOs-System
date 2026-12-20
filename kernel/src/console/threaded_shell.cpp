@@ -368,8 +368,12 @@ void ThreadedShell::RunCommandLine() {
         return;
     }
     
-    // Fast-path: built-in 'help' prints immediately (no separate thread needed)
+    // Protected help uses the same isolated applet as the text shell.
     if (String::strcmp((const int8_t*)command, (const int8_t*)"help", 4) == 0 && command[4] == '\0') {
+#ifndef KOS_BUILD_APPS
+        if (kos::sys::RunIsolatedCommand(argc, argv, nullptr, 0, nullptr, !queued_command) !=
+            kos::sys::kNotIsolatedCommand) return;
+#endif
         TTY::Write("=== KOS Threaded Shell Commands ===\n");
         TTY::Write("System Commands:\n");
         TTY::Write("  help           - Show this help (threaded)\n");

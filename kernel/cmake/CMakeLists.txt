@@ -309,7 +309,8 @@ add_custom_command(OUTPUT "${KOS_USER_HELLO_ELF}"
             "${KOS_USER_SMPBENCH_OBJECT}" "${KOS_USER_STRING_OBJECT}"
     DEPENDS "${KOS_ROOT_DIR}/user/crt0.S" "${KOS_ROOT_DIR}/user/hello.c"
             "${KOS_INCLUDE_DIR}/kos/kcurses.h"
-            "${KOS_ROOT_DIR}/user/top_panel.inc" "${KOS_INCLUDE_DIR}/lib/libc/keys.h"
+            "${KOS_ROOT_DIR}/user/top_panel.inc" "${KOS_ROOT_DIR}/user/help_browser.inc"
+            "${KOS_ROOT_DIR}/user/help_catalog.inc" "${KOS_INCLUDE_DIR}/lib/libc/keys.h"
             "${KOS_ROOT_DIR}/user/user_i386.ld" "${KOS_INCLUDE_DIR}/kos/user_syscall.h"
             "${KOS_INCLUDE_DIR}/kos/user_net.h" "${KOS_INCLUDE_DIR}/kos/user_system.h"
             "${KOS_INCLUDE_DIR}/kos/user_process_monitor.h"
@@ -1216,6 +1217,10 @@ add_custom_target(ring3-graphics-demos-test
 
 add_custom_target(ring3-browser-offline-test
     COMMAND python3 "${KOS_ROOT_DIR}/../tools/browser_offline_test.py" "${ISO_OUT}" "${KOS_SEED}"
+    DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+
+add_custom_target(ring3-help-test
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_help_test.py" "${ISO_OUT}" "${KOS_SEED}"
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 
 add_custom_target(ring3-kcurses-top-test
