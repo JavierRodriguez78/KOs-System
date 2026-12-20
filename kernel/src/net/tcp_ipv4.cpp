@@ -231,36 +231,93 @@ tcp_pcb* passive_listener{};
 Mailbox::Job passive_accept{};
 uint32_t passive_since{};
 
+// Keep at most one established PCB waiting for accept. The PCB's own
+// receive window bounds early data, so waiting needs no stream buffer
+// and consumes no mailbox handle or slot.
+constexpr uint32_t passive_backlog_timeout_ms = 3000;
+struct PassiveWaiting {
+    tcp_pcb* pcb{};
+    uint32_t since{};
+    bool eof{}, saw_data{};
+};
+PassiveWaiting passive_waiting;
+unsigned passive_expired{}, passive_overflow{};
+
+void drop_passive_waiting(bool reset) {
+    auto* pcb = passive_waiting.pcb;
+    passive_waiting = {};
+    if (!pcb) return;
+    tcp_arg(pcb, nullptr);
+    tcp_recv(pcb, nullptr);
+    tcp_err(pcb, nullptr);
+    if (reset) tcp_abort(pcb);
+    else tcp_abandon(pcb, 0);
+}
+
 void stop_passive(int32_t reason) {
     if (passive_listener) {
         (void)tcp_close(passive_listener); // LISTEN has no queued sends.
         passive_listener = nullptr;
     }
+    // A withdrawn interface must not send RST from a reassigned address.
+    drop_passive_waiting(reason != KOS_SC_E_IO);
     if (passive_accept.handle) finish_mail(passive_accept, {reason});
     passive_accept = {};
 }
 
+void waiting_error(void*, err_t) {
+    passive_waiting = {}; // lwIP owns the freed PCB and its pending receive data.
+}
+
+err_t waiting_receive(void*, tcp_pcb*, pbuf* data, err_t) {
+    // An ERR_MEM result lets lwIP retain the pbuf and apply backpressure;
+    // it will retry with the final callback once the worker adopts it.
+    if (data) {
+        if (!passive_waiting.saw_data) {
+            passive_waiting.saw_data = true;
+            Logger::Log("NET234 PASSIVE EARLY DATA");
+        }
+        return ERR_MEM;
+    }
+    passive_waiting.eof = true;
+    return ERR_OK;
+}
+
+void adopt_passive_waiting() {
+    if (!passive_waiting.pcb || !passive_accept.handle) return;
+    unsigned slot = 0;
+    bool accepted;
+    {
+        MailboxGuard guard;
+        accepted = mailbox.finish_accept(passive_accept, slot);
+    }
+    if (!accepted) return;
+    // The PCB never leaves the worker. Even immediate owner exit is
+    // serviced after this attachment.
+    auto& stream = sockets[slot].client;
+    stream.pcb = passive_waiting.pcb;
+    stream.used = 0;
+    stream.state = passive_waiting.eof ? Client::State::Eof : Client::State::Connected;
+    passive_waiting = {};
+    passive_accept = {};
+    stream.callbacks(true);
+    if (stream.pcb->refused_data) (void)tcp_process_refused_data(stream.pcb);
+}
+
 err_t accept_passive(void*, tcp_pcb* pcb, err_t err) {
     if (!pcb) return ERR_VAL;
-    if (err == ERR_OK && passive_accept.handle && IP_IS_V4(&pcb->remote_ip) &&
+    if (err == ERR_OK && IP_IS_V4(&pcb->remote_ip) &&
         lwip_ntohl(ip4_addr_get_u32(ip_2_ip4(&pcb->remote_ip))) == passive_peer) {
-        unsigned slot = 0;
-        bool accepted;
-        {
-            MailboxGuard guard;
-            accepted = mailbox.finish_accept(passive_accept, slot);
-        }
-        if (accepted) {
-            // Syscalls never touch sockets[]; only this worker executes jobs.
-            // Even immediate owner exit is serviced after this attachment.
-            auto& stream = sockets[slot].client;
-            stream.pcb = pcb;
-            stream.used = 0;
-            stream.state = Client::State::Connected;
-            stream.callbacks(true);
-            passive_accept = {};
+        if (!passive_waiting.pcb) {
+            passive_waiting = {pcb, tcp_now_ms, false, false};
+            tcp_arg(pcb, nullptr);
+            tcp_recv(pcb, waiting_receive);
+            tcp_err(pcb, waiting_error);
+            Logger::Log("NET234 PASSIVE QUEUED");
             return ERR_OK;
         }
+        ++passive_overflow;
+        Logger::Log("NET234 PASSIVE BACKLOG FULL");
     }
     tcp_abort(pcb);
     return ERR_ABRT;
@@ -293,7 +350,7 @@ int32_t open_passive(const Mailbox::Command& c) {
 // Synthetic process-instance owners for the worker test only. Ring 3
 // must use the scheduler's real owner and a separate capability gate.
 void service_passive_fixture() {
-    enum class Phase { Open, Listen, Timeout, Accept, Read, Write, Confirm, Rebind, Cancel, Drained, Done };
+    enum class Phase { Open, Listen, Timeout, Expire, Overflow, Accept, Read, Write, Confirm, Rebind, Cancel, Drained, Done };
     static Phase phase = Phase::Open;
     static uint32_t listener, stream, start;
     static unsigned offset;
@@ -342,15 +399,20 @@ void service_passive_fixture() {
         break;
     case Phase::Timeout:
         if (!poll(owner, listener)) return;
-        if (reply.result != KOS_SC_E_TIMEOUT || !accept(owner, 5000)) { fail(); return; }
+        if (reply.result != KOS_SC_E_TIMEOUT) { fail(); return; }
+        Logger::Log("NET234 PASSIVE READY");
+        phase = Phase::Expire;
+        break;
+    case Phase::Expire:
+        if (!passive_expired) return;
+        phase = Phase::Overflow;
+        break;
+    case Phase::Overflow:
+        if (!passive_overflow) return;
+        if (!passive_waiting.pcb || !passive_waiting.saw_data || !accept(owner, 5000)) { fail(); return; }
         phase = Phase::Accept;
         break;
     case Phase::Accept:
-        // Report readiness only after the worker has installed the accept.
-        if (passive_accept.handle && !stream) {
-            static bool announced;
-            if (!announced) { Logger::Log("NET234 PASSIVE READY"); announced = true; }
-        }
         if (!poll(owner, listener)) return;
         if (reply.result <= 0) { fail(); return; }
         stream = uint32_t(reply.result);
@@ -405,13 +467,15 @@ void service_passive_fixture() {
             if (!SubmitMailbox(owner, stream, cmd)) fail();
             return;
         }
-        if (reply.result != 1 || reply.count != 1 || reply.bytes[0] != 88) { fail(); return; }
+        if (reply.result != 1 || reply.count != 1 || reply.bytes[0] != 88 || !passive_waiting.pcb) {
+            fail(); return;
+        }
         ReleaseMailboxOwner(owner);
         if (CancelMailbox(owner, stream) || open(next_owner)) { fail(); return; }
         phase = Phase::Rebind;
         break;
     case Phase::Rebind:
-        if (passive_listener) return;
+        if (passive_listener || passive_waiting.pcb) return;
         listener = open(next_owner);
         if (!listener) { fail(); return; }
         phase = Phase::Cancel;
@@ -428,7 +492,7 @@ void service_passive_fixture() {
         phase = Phase::Drained;
         break;
     case Phase::Drained:
-        if (passive_listener || passive_accept.handle) return;
+        if (passive_listener || passive_accept.handle || passive_waiting.pcb) return;
         Logger::Log("NET234 PASSIVE PASS");
         phase = Phase::Done;
         break;
@@ -439,6 +503,11 @@ void service_passive_fixture() {
 
 void service_mailboxes() {
 #ifdef KOS_TCP_PASSIVE_TEST
+    if (passive_waiting.pcb && tcp_now_ms - passive_waiting.since >= passive_backlog_timeout_ms) {
+        drop_passive_waiting(true);
+        ++passive_expired;
+        Logger::Log("NET234 PASSIVE BACKLOG EXPIRED");
+    }
     if (passive_accept.handle &&
         tcp_now_ms - passive_since >= passive_accept.command.timeout_ms) {
         finish_mail(passive_accept, {KOS_SC_E_TIMEOUT});
@@ -475,6 +544,7 @@ void service_mailboxes() {
         if (c.op != MailOp::Accept || reply.result)
             finish_mail(passive_job, reply);
     }
+    adopt_passive_waiting();
 #endif
     for (unsigned i = 0; i < Mailbox::StreamSlots; ++i) {
         auto& socket = sockets[i];
