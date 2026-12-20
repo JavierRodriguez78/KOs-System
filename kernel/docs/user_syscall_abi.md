@@ -54,6 +54,7 @@ nivel, la tarea, CR3 y su pila privilegiada antes de despachar.
 | 1 | 35, TRACE_START | IPv4 unicast concedida, método, 0 | Solo el applet traceroute. Sonda no bloqueante: 0 ICMP, 1 UDP, 2 reintentar TTL 1 por UDP una vez. El kernel elige TTL 1–30, puertos y contenido; no concede sockets. |
 | 1 | 36, UPTIME | destino o 0, 8 o 0, 0 | Milisegundos desde el arranque; con destino, también los microsegundos (ver [Reloj](#reloj-uptime)). |
 | 1 | 46, TOP_PANEL | búfer, bytes, modo | Solo el monitor integrado con terminal concedida. Modo 0: geometría visible y contadores CPU (140 bytes); modo 1: copia de una trama de celdas (80×25, 4000 bytes). No da acceso al framebuffer ni a otras terminales. |
+| 1 | 47, TRUSTED_UTC | destino, 24, 0 | 0. UTC y margen solo si la referencia de arranque es fiable; si no, estado específico con hora y margen a cero. [Política UTC](browser-utc.md). |
 
 Errores: -1 contexto no apto, -2 ruta no encontrada, -5 fallo de E/S,
 -9 handle no concedido, inválido o de modo incorrecto, -11 reintentar

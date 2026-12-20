@@ -53,6 +53,7 @@ namespace kos {
                 */
                 DisplayMode Mode() const { return mode; }
                 bool LegacyExecution() const { return legacyExecution; }
+                uint64_t UtcReference() const { return utcReference; }
 
             private:
                 
@@ -81,6 +82,7 @@ namespace kos {
                 */
                 DisplayMode mode;
                 bool legacyExecution = false;
+                uint64_t utcReference = 0;
         };
     }
 }

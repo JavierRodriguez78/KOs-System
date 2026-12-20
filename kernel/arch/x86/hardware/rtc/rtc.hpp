@@ -34,6 +34,8 @@ namespace kos {
                         static void Read(DateTime& out);
                         // Bounded, synchronized snapshot for use in syscall context.
                         static bool TryRead(DateTime& out);
+                        // Also require a valid battery state and no RTC update freeze.
+                        static bool TryReadTrusted(DateTime& out);
                     };
 
                 } // namespace rtc
