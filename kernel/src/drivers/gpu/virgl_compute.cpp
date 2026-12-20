@@ -125,6 +125,10 @@ Gpu3dResult LayerProduct::Open(Gpu3d& gpu, uint32_t side, uint32_t layers) {
 }
 
 void LayerProduct::Close(Gpu3d& gpu) {
+    // What is with the device runs before the context goes, in order
+    for (uint32_t i = 0; i < flying_; ++i) gpu.Forget(&flight_[i]);
+    flying_ = 0;
+    running_ = false;
     if (ctx_) gpu.CloseContext(ctx_);
     ctx_ = side_ = layers_ = corners_ = stage_ = loaded_ = 0;
     for (uint32_t& w : w_) w = 0;
@@ -221,9 +225,11 @@ Gpu3dResult LayerProduct::CheckWeights(Run run, uint32_t layer) {
 Gpu3dResult LayerProduct::Start(Gpu3d& gpu) {
     if (!ctx_) return Gpu3dResult::BadContext;
     if (loaded_ != (1u << layers_) - 1) return Gpu3dResult::BadArgs;
+    if (running_ || Collect(gpu) == Gpu3dResult::Pending) return Gpu3dResult::Busy;
     const Gpu3dResult r = gpu.Upload(ctx_, v_[0]);
     if (r != Gpu3dResult::Ok) return r;
     CommandStream s(buf_, Gpu3d::kMaxSubmitDwords);
+    s.SetViewport(side_ / 4, 1);
     for (uint32_t k = 0; k < layers_; ++k) {
         const uint32_t views[2] = { kViewW + k, kViewV + k };
         s.SetFramebuffer(kSurface + k, 0);
@@ -231,6 +237,92 @@ Gpu3dResult LayerProduct::Start(Gpu3d& gpu) {
         s.DrawTriangles(0, 3);
     }
     return s.Overflowed() ? Gpu3dResult::BadArgs : gpu.Submit(ctx_, s.Data(), s.Count());
+}
+
+// Takes what the device has finished. Ok: it has nothing left
+Gpu3dResult LayerProduct::Collect(Gpu3d& gpu) {
+    Gpu3dResult worst = Gpu3dResult::Ok;
+    while (flying_) {
+        const Gpu3dResult r = gpu.Check(&flight_[0]);
+        if (r == Gpu3dResult::Pending) return worst == Gpu3dResult::Ok ? r : worst;
+        --flying_;
+        for (uint32_t i = 0; i < flying_; ++i) flight_[i] = flight_[i + 1];
+        if (r != Gpu3dResult::Ok && worst == Gpu3dResult::Ok) worst = r;
+    }
+    return worst;
+}
+
+// The input, then parts of the layers, then the read
+Gpu3dResult LayerProduct::PostNext(Gpu3d& gpu, Gpu3d::Ticket* t) {
+    if (!sent_input_) {
+        const Gpu3dResult r = gpu.PostUpload(ctx_, v_[0], t);
+        if (r == Gpu3dResult::Ok) sent_input_ = true;
+        return r;
+    }
+    if (next_layer_ == layers_) {
+        const Gpu3dResult r = gpu.PostDownload(ctx_, v_[layers_], t);
+        if (r == Gpu3dResult::Ok) ++next_layer_;
+        return r;
+    }
+    // As much as fits in a part: several small layers, or a piece of one
+    CommandStream s(buf_, Gpu3d::kMaxSubmitDwords);
+    const uint32_t width = side_ / 4;
+    uint32_t layer = next_layer_, x = next_x_, room = kPartWeights / (side_ * 4);      // in pixels
+    while (layer < layers_ && room) {
+        const uint32_t n = width - x < room ? width - x : room;
+        const uint32_t views[2] = { kViewW + layer, kViewV + layer };
+        s.SetViewport(n, 1, 0, false, x);
+        s.SetFramebuffer(kSurface + layer, 0);
+        s.SetSamplerViews(views, 2);
+        s.DrawTriangles(0, 3);
+        room -= n;
+        x += n;
+        if (x == width) { x = 0; ++layer; }
+    }
+    if (s.Overflowed()) return Gpu3dResult::BadArgs;
+    const Gpu3dResult r = gpu.PostSubmit(ctx_, s.Data(), s.Count(), t);
+    if (r == Gpu3dResult::Ok) { next_layer_ = layer; next_x_ = x; }
+    return r;
+}
+
+Gpu3dResult LayerProduct::Begin(Gpu3d& gpu, uint32_t now_us, uint32_t limit_us) {
+    if (!ctx_) return Gpu3dResult::BadContext;
+    if (loaded_ != (1u << layers_) - 1) return Gpu3dResult::BadArgs;
+    if (running_) return Gpu3dResult::Busy;
+    // Failures of work given up before are nobody's, but for a lost device
+    const Gpu3dResult left = Collect(gpu);
+    if (left == Gpu3dResult::Lost) return left;
+    if (flying_) return Gpu3dResult::Busy;
+    running_ = true;
+    sent_input_ = false;
+    next_layer_ = next_x_ = 0;
+    began_us_ = now_us;
+    limit_us_ = limit_us;
+    const Gpu3dResult r = Step(gpu, now_us);
+    return r == Gpu3dResult::Pending ? Gpu3dResult::Ok : r;
+}
+
+Gpu3dResult LayerProduct::Step(Gpu3d& gpu, uint32_t now_us) {
+    if (!running_) return Gpu3dResult::BadArgs;
+    Gpu3dResult r = Collect(gpu);
+    if (r == Gpu3dResult::Ok || r == Gpu3dResult::Pending) {
+        if (now_us - began_us_ >= limit_us_) r = Gpu3dResult::Late;
+        else if (!flying_ && next_layer_ > layers_) r = Gpu3dResult::Ok;
+        else {
+            r = Gpu3dResult::Pending;
+            while (flying_ < kInFlight && next_layer_ <= layers_ && r == Gpu3dResult::Pending) {
+                // QEMU stops for a read until the GPU has the data, and KOs
+                // with it at the next register it touches: not before then
+                if (next_layer_ == layers_ && flying_) break;
+                const Gpu3dResult p = PostNext(gpu, &flight_[flying_]);
+                if (p == Gpu3dResult::Ok) ++flying_;
+                else if (p == Gpu3dResult::TooMany) break;          // later
+                else r = p;
+            }
+        }
+    }
+    if (r != Gpu3dResult::Pending) running_ = false;
+    return r;
 }
 
 const float* LayerProductCpu(const float* const* weights, uint32_t side, uint32_t layers, const float* in, float* work) {

@@ -155,6 +155,7 @@ enum class QueueResult {
     Timeout,            // the device did not return the chain in time
     BadUsed,            // the device returned an id it was not given, or len too large
     DeviceFailed,       // the device asked for a reset
+    Pending,            // Poll: not returned yet
 };
 const char* QueueResultName(QueueResult r);
 
@@ -182,6 +183,10 @@ public:
     // Wait until the device returns chain `head`; *written = bytes it wrote.
     // Chains returned meanwhile for other heads are kept for their own Wait.
     QueueResult Wait(uint16_t head, uint32_t timeout_us, uint32_t* written);
+    // As Wait, without waiting: Pending if the chain is still with the device.
+    // ask_status: look also whether it needs a reset. That reads a register,
+    // and QEMU answers only when it is not busy; the rings are just memory
+    QueueResult Poll(uint16_t head, uint32_t* written, bool ask_status = true);
     // Submit and Wait
     QueueResult Call(const Segment* segs, uint32_t count, uint32_t timeout_us, uint32_t* written);
 

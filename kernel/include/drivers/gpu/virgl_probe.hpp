@@ -29,6 +29,15 @@ class CommandPort {
 public:
     virtual uint32_t Command(const void* cmd, uint32_t cmd_len, void* resp, uint32_t resp_len,
                              uint32_t* written) = 0;
+
+    // Without waiting (#276). Post copies the command and sends it: a ticket,
+    // kNoRoom when too many are with the device, or kNoDevice. Poll gives the
+    // answer's type and header once, 0 if the device was lost, or kPending.
+    // Forget: nobody will ask; its place is free when the device answers.
+    static constexpr uint32_t kNoRoom = 0, kNoDevice = 0xFFFFFFFFu, kPending = 0xFFFFFFFFu;
+    virtual uint32_t Post(const void*, uint32_t) { return kNoDevice; }
+    virtual uint32_t Poll(uint32_t, void*, uint32_t) { return 0; }
+    virtual void Forget(uint32_t) {}
 protected:
     ~CommandPort() = default;
 };

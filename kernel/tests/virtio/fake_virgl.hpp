@@ -25,6 +25,7 @@
 #include <functional>
 #include <map>
 #include <set>
+#include <deque>
 #include <vector>
 #include <cstdint>
 
@@ -170,8 +171,60 @@ struct FakeGpu final : CommandPort {
         return len == 0;
     }
 
+    // Posted commands run in order: when one is polled, or before a command
+    // that waits. `hold`: their answers do not come back, and they only run
+    // before one that waits, as behind a busy GPU
+    struct Posted { uint32_t ticket; std::vector<uint8_t> cmd; bool ran, forgotten; uint32_t type; CtrlHeader answer; };
+    std::deque<Posted> posted;
+    uint32_t next_ticket = 1, max_posted = 0, places = 4;
+    int early_reads = 0;                // posted behind work that is not finished
+    bool hold = false;
+    void RunPosted(size_t n) {
+        for (size_t i = 0; i < n && i < posted.size(); ++i) {
+            Posted& p = posted[i];
+            if (p.ran) continue;
+            p.ran = true;
+            p.type = Run(p.cmd.data(), (uint32_t)p.cmd.size(), &p.answer, sizeof p.answer, nullptr);
+        }
+    }
+    uint32_t Post(const void* cmd, uint32_t len) override {
+        if (dead) return kNoDevice;
+        for (size_t i = 0; i < posted.size() && !hold;) {
+            if (!posted[i].forgotten) { ++i; continue; }
+            RunPosted(i + 1);
+            posted.erase(posted.begin() + (long)i);
+        }
+        if (posted.size() >= places) return kNoRoom;
+        early_reads += ((const CtrlHeader*)cmd)->type == kos::drivers::gpu::virtio_gpu::cmd::TRANSFER_FROM_HOST_3D && !posted.empty();
+        const uint8_t* b = (const uint8_t*)cmd;
+        posted.push_back({ next_ticket++, std::vector<uint8_t>(b, b + len), false, false, 0, {} });
+        if (posted.size() > max_posted) max_posted = (uint32_t)posted.size();
+        return posted.back().ticket;
+    }
+    uint32_t Poll(uint32_t ticket, void* resp, uint32_t len) override {
+        if (dead) return 0;
+        for (size_t i = 0; i < posted.size(); ++i) {
+            if (posted[i].ticket != ticket || posted[i].forgotten) continue;
+            if (hold) return kPending;
+            RunPosted(i + 1);
+            const Posted p = posted[i];
+            posted.erase(posted.begin() + (long)i);
+            std::memcpy(resp, &p.answer, len);
+            return p.type;
+        }
+        ++protocol_errors;                  // asked twice, or never posted
+        return 0;
+    }
+    void Forget(uint32_t ticket) override {
+        for (Posted& p : posted) if (p.ticket == ticket) p.forgotten = true;
+    }
     uint32_t Command(const void* cmd, uint32_t cmd_len, void* resp, uint32_t resp_len,
                      uint32_t* written) override {
+        RunPosted(posted.size());
+        return Run(cmd, cmd_len, resp, resp_len, written);
+    }
+
+    uint32_t Run(const void* cmd, uint32_t cmd_len, void* resp, uint32_t resp_len, uint32_t* written) {
         if (written) *written = 0;
         if (dead) return 0;
         const CtrlHeader* h = (const CtrlHeader*)cmd;

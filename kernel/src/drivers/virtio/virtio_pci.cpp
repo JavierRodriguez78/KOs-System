@@ -251,6 +251,7 @@ const char* QueueResultName(QueueResult r) {
         case QueueResult::Timeout: return "the device did not answer in time";
         case QueueResult::BadUsed: return "the device returned a buffer it was not given";
         case QueueResult::DeviceFailed: return "the device needs a reset";
+        case QueueResult::Pending: return "not returned yet";
     }
     return "?";
 }
@@ -309,31 +310,37 @@ QueueResult Virtqueue::Submit(const Segment* segs, uint32_t count, uint16_t* hea
     return QueueResult::Ok;
 }
 
-QueueResult Virtqueue::Wait(uint16_t head, uint32_t timeout_us, uint32_t* written) {
+QueueResult Virtqueue::Poll(uint16_t head, uint32_t* written, bool ask_status) {
     if (!size_) return QueueResult::NoSuchQueue;
     if (head >= size_ || !pending_[head]) return QueueResult::BadChain;
+    // Collect what the device has returned so far
+    for (;;) {
+        const uint16_t used_idx = Get16(used_ + 2);
+        if (used_idx == last_used_) break;
+        CompilerBarrier();                   // read the element after the index
+        const volatile uint8_t* e = used_ + 4u + 8u * (last_used_ % size_);
+        const uint32_t id = Get32(e), len = Get32(e + 4);
+        if (id >= size_ || pending_[id] != 1 || len > done_len_[id]) return QueueResult::BadUsed;
+        pending_[id] = 2;
+        done_len_[id] = len;
+        last_used_ = (uint16_t)(last_used_ + 1u);
+    }
+    if (pending_[head] == 2) {
+        if (written) *written = done_len_[head];
+        pending_[head] = 0;
+        FreeChain(head);
+        return QueueResult::Ok;
+    }
+    return ask_status && (dev_->Status() & status::DEVICE_NEEDS_RESET) ? QueueResult::DeviceFailed : QueueResult::Pending;
+}
+
+QueueResult Virtqueue::Wait(uint16_t head, uint32_t timeout_us, uint32_t* written) {
+    if (!size_) return QueueResult::NoSuchQueue;
     RegisterIo* io = dev_->io_;
     const uint32_t t0 = io->NowUs();
     for (;;) {
-        // Collect what the device has returned so far
-        for (;;) {
-            const uint16_t used_idx = Get16(used_ + 2);
-            if (used_idx == last_used_) break;
-            CompilerBarrier();                   // read the element after the index
-            const volatile uint8_t* e = used_ + 4u + 8u * (last_used_ % size_);
-            const uint32_t id = Get32(e), len = Get32(e + 4);
-            if (id >= size_ || pending_[id] != 1 || len > done_len_[id]) return QueueResult::BadUsed;
-            pending_[id] = 2;
-            done_len_[id] = len;
-            last_used_ = (uint16_t)(last_used_ + 1u);
-        }
-        if (pending_[head] == 2) {
-            if (written) *written = done_len_[head];
-            pending_[head] = 0;
-            FreeChain(head);
-            return QueueResult::Ok;
-        }
-        if (dev_->Status() & status::DEVICE_NEEDS_RESET) return QueueResult::DeviceFailed;
+        const QueueResult r = Poll(head, written);
+        if (r != QueueResult::Pending) return r;
         if (io->NowUs() - t0 >= timeout_us) return QueueResult::Timeout;
         io->Relax();
     }

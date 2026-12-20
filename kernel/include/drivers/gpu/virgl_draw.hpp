@@ -74,7 +74,7 @@ public:
     // given: then the far plane itself is nearer than a cleared buffer.
     // scanout: for a ResourceKind::Scanout, whose rows the host keeps
     // bottom up; it turns transfers over for such a target, but not drawing
-    void SetViewport(uint32_t width, uint32_t height, uint32_t far_gap = 0, bool scanout = false);
+    void SetViewport(uint32_t width, uint32_t height, uint32_t far_gap = 0, bool scanout = false, uint32_t x = 0);
     void SetVertexBuffer(uint32_t resource, uint32_t stride, uint32_t offset);
     // r, g, b, a: F32 bits
     void ClearColor(const uint32_t rgba[4]) { Clear(1u << 2, rgba); }

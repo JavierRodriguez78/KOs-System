@@ -53,6 +53,9 @@ const char* Gpu3dResultName(Gpu3dResult r) {
         case Gpu3dResult::Refused: return "the device refused a command";
         case Gpu3dResult::BadFence: return "a fence was not signalled";
         case Gpu3dResult::Mismatch: return "the data read back differs";
+        case Gpu3dResult::Pending: return "not finished yet";
+        case Gpu3dResult::Busy: return "earlier work is not finished";
+        case Gpu3dResult::Late: return "past its deadline";
     }
     return "?";
 }
@@ -109,6 +112,54 @@ uint32_t Gpu3d::SendFenced(void* cmd, uint32_t len, Gpu3dResult* bad) {
         }
     }
     return t;
+}
+
+Gpu3dResult Gpu3d::Post(void* cmd, uint32_t len, bool fenced, Ticket* ticket) {
+    CtrlHeader* h = (CtrlHeader*)cmd;
+    if (fenced) {
+        if (next_fence_ >= kLastFenceId) return Gpu3dResult::TooMany;
+        h->flags |= FLAG_FENCE;
+        h->fence_id = next_fence_ + 1;
+    }
+    const uint32_t id = port_->Post(cmd, len);
+    if (id == CommandPort::kNoRoom) return Gpu3dResult::TooMany;
+    if (id == CommandPort::kNoDevice) {
+        LoseAll();
+        return Refused(h->type, 0);
+    }
+    if (fenced) ++next_fence_;
+    *ticket = { id, h->type, fenced ? h->fence_id : 0 };
+    return Gpu3dResult::Ok;
+}
+
+Gpu3dResult Gpu3d::Check(Ticket* t) {
+    if (!port_) return Gpu3dResult::NotReady;
+    if (lost_) return Gpu3dResult::Lost;
+    if (!t->id) return Gpu3dResult::BadArgs;
+    CtrlHeader r;
+    Zero(&r, sizeof r);
+    const uint32_t answer = port_->Poll(t->id, &r, sizeof r);
+    if (answer == CommandPort::kPending) return Gpu3dResult::Pending;
+    const Ticket was = *t;
+    *t = Ticket{};
+    if (answer == 0) LoseAll();
+    if (answer != resp::OK_NODATA) return Refused(was.type, answer);
+    if (was.fence) {
+        if (!(r.flags & FLAG_FENCE) || r.fence_id != was.fence) {
+            stats_.last_command = was.type;
+            stats_.last_response = answer;
+            return Gpu3dResult::BadFence;
+        }
+        if (was.fence > stats_.last_fence) stats_.last_fence = was.fence;
+        ++stats_.fences;
+    }
+    if (was.type != cmd::SUBMIT_3D) ++stats_.transfers;
+    return Gpu3dResult::Ok;
+}
+
+void Gpu3d::Forget(Ticket* t) {
+    if (port_ && t->id) port_->Forget(t->id);
+    *t = Ticket{};
 }
 
 Gpu3dResult Gpu3d::Refused(uint32_t command, uint32_t response) {
@@ -503,7 +554,7 @@ uint8_t* Gpu3d::Data(uint32_t ctx, uint32_t res, uint32_t* bytes, uint32_t* stri
     return rs ? rs->mem : nullptr;
 }
 
-Gpu3dResult Gpu3d::Transfer(uint32_t ctx, uint32_t res, const Region* region, bool to_host) {
+Gpu3dResult Gpu3d::Transfer(uint32_t ctx, uint32_t res, const Region* region, bool to_host, Ticket* ticket) {
     if (!port_) return Gpu3dResult::NotReady;
     if (lost_) return Gpu3dResult::Lost;
     if (!Ctx(ctx)) return Gpu3dResult::BadContext;
@@ -531,6 +582,7 @@ Gpu3dResult Gpu3d::Transfer(uint32_t ctx, uint32_t res, const Region* region, bo
     t.offset = staged ? 0 : buffer ? g.x : (uint64_t)g.y * rs->stride + (uint64_t)g.x * (rs->stride / rs->width);
     t.resource_id = res;
     t.stride = rs->stride;
+    if (ticket) return Post(&t, sizeof t, !to_host, ticket);
     uint32_t answer;
     if (to_host) {
         CtrlHeader r;
@@ -569,6 +621,10 @@ Gpu3dResult Gpu3d::Fence(uint32_t ctx) {
 }
 
 Gpu3dResult Gpu3d::Submit(uint32_t ctx, const uint32_t* dwords, uint32_t count) {
+    return SubmitWork(ctx, dwords, count, nullptr);
+}
+
+Gpu3dResult Gpu3d::SubmitWork(uint32_t ctx, const uint32_t* dwords, uint32_t count, Ticket* ticket) {
     if (!port_) return Gpu3dResult::NotReady;
     if (lost_) return Gpu3dResult::Lost;
     if (!Ctx(ctx)) return Gpu3dResult::BadContext;
@@ -587,10 +643,15 @@ Gpu3dResult Gpu3d::Submit(uint32_t ctx, const uint32_t* dwords, uint32_t count) 
     s->size = count * 4;
     uint32_t* body = (uint32_t*)(cmd_ + sizeof *s);
     for (uint32_t i = 0; i < count; ++i) body[i] = dwords[i];
-    CtrlHeader r;
-    Zero(&r, sizeof r);
-    const uint32_t t = Send(cmd_, (uint32_t)sizeof *s + count * 4, &r, sizeof r);
-    if (t != resp::OK_NODATA) return Refused(cmd::SUBMIT_3D, t);
+    if (ticket) {
+        const Gpu3dResult p = Post(cmd_, (uint32_t)sizeof *s + count * 4, true, ticket);
+        if (p != Gpu3dResult::Ok) return p;
+    } else {
+        CtrlHeader r;
+        Zero(&r, sizeof r);
+        const uint32_t t = Send(cmd_, (uint32_t)sizeof *s + count * 4, &r, sizeof r);
+        if (t != resp::OK_NODATA) return Refused(cmd::SUBMIT_3D, t);
+    }
     ++stats_.submits;
     stats_.draws += draws;
     return Gpu3dResult::Ok;

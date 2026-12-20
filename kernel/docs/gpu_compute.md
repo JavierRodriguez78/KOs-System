@@ -1,4 +1,4 @@
-# Computing on the virtual GPU (#273, #275)
+# Computing on the virtual GPU (#273, #275, #276)
 
 First step of running models on the GPU (#272): can KOs multiply matrices with
 [virtio-gpu and VirGL](virtio_gpu.md), and from which size is it worth it?
@@ -120,12 +120,38 @@ asked for. One run on 2026-12-20, on the computer described above:
   checksums. Most of the 2.8 s above goes into making the weights. Other
   virtual machines were running during the GTX 1660 Ti's run.
 
+## Without waiting for the GPU
+
+`LayerProduct::Begin` sends an inference and returns; `Step`, called now and
+then, sends the next parts and says when the result is there (#276). Between
+calls the thread sleeps and the 3D lock is free.
+
+- **Posted commands** (`Gpu3d::PostUpload`, `PostSubmit`, `PostDownload`,
+  `Check`): each has a page of its own in the control queue, four at most. The
+  device may answer them after others sent later.
+- **Parts**: at most 2 million weights each, two with the device at once. The
+  desktop and 3D programs send their work in between, and wait for no more
+  than those.
+- **The read goes alone**, when the GPU has finished. QEMU stops while it
+  reads, and KOs with it at the next device register it touches. Checking for
+  an answer reads only memory for the same reason.
+- **Deadline**: `Step` returns `Late` once the time given to `Begin` has
+  passed, even if the device finished. `Cancel` gives up at once.
+- **Late results are discarded.** What was sent cannot be taken back, so
+  `Begin` says `Busy` until the device has returned it. Until then the input
+  and output memory is the device's.
+- **Lost device**: a posted command not answered in 5 seconds means the
+  device is lost. It is reset, as after any command without an answer.
+
+Other 3D calls, such as the desktop's, still wait for their own commands with
+interrupts off. `GPU` in the widget does not count posted work.
+
+`gpucompute posted` checks results, deadlines and cancellations.
+[`tools/gpu_async_latency.py`](../../tools/gpu_async_latency.py) compares the
+input latency and `cube3d`'s frame time with and without inferences.
+
 ## What the next steps must solve
 
-- **Waiting** (#276): the calls hold the 3D lock with interrupts off, so the
-  whole inference, and each layer's upload, stops that CPU. A fence of its own
-  costs up to 10 ms, QEMU's polling, against 0.2 to 2.6 ms for reading the
-  result, which already waits for the work.
 - **A use** (#279): a service that decides once a second can afford the CPU
   for models of millions of parameters at full speed (22 ms a second, 2% of a
   CPU). The GPU pays off for larger models or more frequent inferences.
@@ -135,7 +161,9 @@ asked for. One run on 2026-12-20, on the computer described above:
 - **Host** (`virtio_tests`): the command stream and the textures against a
   simulated device that computes only from what was bound; sizes, refusals at
   each step, a lost device, no memory, and nothing left behind; weights
-  loaded by pieces, and a device that runs out of memory without saying so. The shader
+  loaded by pieces, and a device that runs out of memory without saying so;
+  posted work by parts, late, cancelled, refused, lost, without room, or
+  closed while the device has it. The shader
   itself only runs in QEMU.
 - **QEMU** (`cmake --build build --target gpu-compute-profile`): without a 3D
   device, on llvmpipe and on the host's GPU.

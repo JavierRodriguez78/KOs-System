@@ -15,10 +15,12 @@ struct Shader {
     FakeGpu& gpu;
     std::map<uint32_t, std::vector<uint32_t>> obj;
     uint32_t views[2] = {}, samplers = 0, surface = 0, texels = 0, shaders = 0;
-    float vp[2] = {};
+    float vp[2] = {}, vx = 0;
     int draws = 0, bad = 0;
+    u64 weights = 0, most = 0;              // used by this submit, and the most by any
     explicit Shader(FakeGpu& g) : gpu(g) {
         gpu.on_submit = [this](uint32_t ctx, const uint32_t* d, uint32_t n) {
+            weights = 0;
             for (uint32_t i = 0; i < n; i += (d[i] >> 16) + 1) One(ctx, d[i] & 0xFF, d[i] >> 8 & 0xFF, d + i + 1, d[i] >> 16);
         };
     }
@@ -37,7 +39,7 @@ struct Shader {
                 if (p[1] == virgl_cmd::SHADER_FRAGMENT && (p[3] < 600 || !std::strstr(t, "TXF") || !std::strstr(t, "30: END"))) ++bad;
             }
         } else if (cmd == virgl_cmd::BIND_SHADER) shaders |= 1u << p[1];
-        else if (cmd == virgl_cmd::SET_VIEWPORT_STATE) { std::memcpy(vp, p + 1, 4); std::memcpy(vp + 1, p + 5, 4); }
+        else if (cmd == virgl_cmd::SET_VIEWPORT_STATE) { std::memcpy(vp, p + 1, 4); std::memcpy(vp + 1, p + 5, 4); std::memcpy(&vx, p + 4, 4); }
         else if (cmd == virgl_cmd::SET_CONSTANT_BUFFER) texels = p[2];
         else if (cmd == virgl_cmd::BIND_SAMPLER_STATES) samplers = len - 2;
         else if (cmd == virgl_cmd::SET_FRAMEBUFFER_STATE) surface = p[2];
@@ -49,11 +51,14 @@ struct Shader {
         FakeGpu::Res* w = Of(ctx, views[0], virgl_hw::BIND_SAMPLER_VIEW);
         FakeGpu::Res* x = Of(ctx, views[1], virgl_hw::BIND_SAMPLER_VIEW);
         FakeGpu::Res* y = Of(ctx, surface, virgl_hw::BIND_RENDER_TARGET);
-        if (!w || !x || !y || x == y || samplers != 2 || shaders != 3 || vp[0] * 2 != (float)y->width || vp[1] != 0.5f ||
+        if (!w || !x || !y || x == y || samplers != 2 || shaders != 3 || vx - vp[0] < 0 || vx + vp[0] > (float)y->width || vp[1] != 0.5f ||
             w->width != texels || x->width != texels || w->height != y->width * 4) { ++bad; return; }
         const float *wf = (const float*)w->host.data(), *xf = (const float*)x->host.data();
         float* yf = (float*)y->host.data();
-        for (uint32_t r = 0; r < w->height; ++r) {
+        const uint32_t from = (uint32_t)(vx - vp[0]) * 4, to = (uint32_t)(vx + vp[0]) * 4;
+        weights += (u64)(to - from) * texels * 4;
+        most = std::max(most, weights);
+        for (uint32_t r = from; r < to; ++r) {
             float s = 0;
             for (uint32_t i = 0; i < texels * 4; ++i) s += wf[r * texels * 4 + i] * xf[i];
             yf[r] = std::fmax(s, 0.0f);
@@ -351,7 +356,157 @@ static void Loading() {
     }
 }
 
+static void Want(Model& m, uint32_t layers, LayerProduct& p, std::vector<float>& out) {
+    std::vector<float> work(3 * m.side);
+    const float* y = LayerProductCpu(Model::Rows, &m, m.side, layers, p.Input(), work.data());
+    out.assign(y, y + m.side);
+}
+static bool Same(const LayerProduct& p, const std::vector<float>& want) {
+    float most = 0, off = 0;
+    for (size_t i = 0; i < want.size(); ++i) { most = std::fmax(most, want[i]); off = std::fmax(off, std::fabs(p.Output()[i] - want[i])); }
+    return off <= most * 1e-4f;
+}
+
+// Posted work (#276): the product by parts, with nobody waiting
+static void Posted() {
+    for (auto z : { std::pair<uint32_t, uint32_t>{ 16, 1 }, { 64, 6 }, { 1024, 3 }, { 2048, 2 } }) {
+        const uint32_t side = z.first, layers = z.second;
+        Rig rig;
+        Shader sh(rig.gpu);
+        g_with = &rig.g3d;
+        LayerProduct p;
+        Model m;
+        const float* w[6];
+        std::vector<float> want;
+        EXPECT(p.Begin(rig.g3d, 0, 1000) == Gpu3dResult::BadContext && p.Step(rig.g3d, 0) == Gpu3dResult::BadArgs);
+        EXPECT(p.Open(rig.g3d, side, layers) == Gpu3dResult::Ok);
+        EXPECT(p.Begin(rig.g3d, 0, 1000) == Gpu3dResult::BadArgs);      // not loaded
+        Fill(p, side, layers, m, w, 1);
+        for (uint32_t k = 0; k < layers; ++k) EXPECT(p.LoadWeights(With, k, Model::Rows, &m, kRoom) == Gpu3dResult::Ok);
+        for (int again = 0; again < 2; ++again) {
+            Want(m, layers, p, want);
+            sh.most = 0;
+            const size_t sent = rig.gpu.log.size();
+            uint32_t now = 0xFFFFFFF0u;                                 // the clock wraps
+            EXPECT(p.Begin(rig.g3d, now, 100000) == Gpu3dResult::Ok && p.Running());
+            EXPECT(rig.gpu.log.size() == sent);                         // it waited for nothing
+            EXPECT(p.Begin(rig.g3d, now, 100000) == Gpu3dResult::Busy && p.Start(rig.g3d) == Gpu3dResult::Busy);
+            rig.gpu.hold = true;                                        // still computing
+            for (int i = 0; i < 50; ++i) EXPECT(p.Step(rig.g3d, ++now) == Gpu3dResult::Pending);
+            rig.gpu.hold = false;
+            Gpu3dResult r = Gpu3dResult::Pending;
+            for (int i = 0; i < 100 && r == Gpu3dResult::Pending; ++i) r = p.Step(rig.g3d, ++now);
+            EXPECT(r == Gpu3dResult::Ok && !p.Running() && Same(p, want));
+            EXPECT(rig.gpu.max_posted == LayerProduct::kInFlight && sh.most <= LayerProduct::kPartWeights && rig.gpu.posted.empty() && !rig.gpu.early_reads);
+            p.Input()[0] += 0.5f;
+        }
+        // Waiting still works after it, with the whole viewport again
+        Want(m, layers, p, want);
+        EXPECT(p.Start(rig.g3d) == Gpu3dResult::Ok && p.Read(rig.g3d) == Gpu3dResult::Ok && Same(p, want) && sh.bad == 0);
+        p.Close(rig.g3d);
+        EXPECT(rig.Clean() && rig.gpu.protocol_errors == 0);
+    }
+
+    Model m;
+    const float* w[6];
+    struct Loaded : Rig {
+        Shader sh;
+        LayerProduct p;
+        std::vector<float> first, second;
+        Loaded(Model& model, const float** weights) : sh(gpu) {
+            g_with = &g3d;
+            EXPECT(p.Open(g3d, 64, 2) == Gpu3dResult::Ok);
+            Fill(p, 64, 2, model, weights, 1);
+            for (uint32_t k = 0; k < 2; ++k) EXPECT(p.LoadWeights(With, k, Model::Rows, &model, kRoom) == Gpu3dResult::Ok);
+            Want(model, 2, p, first);
+        }
+        Gpu3dResult Finish(uint32_t now) {
+            Gpu3dResult r = Gpu3dResult::Pending;
+            for (int i = 0; i < 100 && r == Gpu3dResult::Pending; ++i) r = p.Step(g3d, now);
+            return r;
+        }
+    };
+    for (bool cancel : { false, true }) {
+        // Given up, by its deadline or by its owner: what the device does
+        // later is discarded, and the next one waits for it
+        Loaded t(m, w);
+        EXPECT(t.p.Begin(t.g3d, 100, 50) == Gpu3dResult::Ok);
+        t.gpu.hold = true;
+        EXPECT(t.p.Step(t.g3d, 149) == Gpu3dResult::Pending);
+        if (cancel) t.p.Cancel();
+        else EXPECT(t.p.Step(t.g3d, 150) == Gpu3dResult::Late);
+        EXPECT(!t.p.Running() && t.p.Step(t.g3d, 151) == Gpu3dResult::BadArgs);
+        for (int i = 0; i < 5; ++i) EXPECT(t.p.Begin(t.g3d, 200, 50) == Gpu3dResult::Busy && t.p.Start(t.g3d) == Gpu3dResult::Busy);
+        // Others work meanwhile
+        uint32_t c = 0;
+        EXPECT(t.g3d.OpenContext("other", &c) == Gpu3dResult::Ok && t.g3d.Fence(c) == Gpu3dResult::Ok && t.g3d.CloseContext(c) == Gpu3dResult::Ok);
+        t.gpu.hold = false;
+        t.p.Input()[0] += 0.5f;
+        Want(m, 2, t.p, t.second);
+        EXPECT(t.p.Begin(t.g3d, 300, 50) == Gpu3dResult::Ok && t.Finish(301) == Gpu3dResult::Ok);
+        EXPECT(Same(t.p, t.second) && !Same(t.p, t.first));
+        t.p.Close(t.g3d);
+        EXPECT(t.Clean() && t.gpu.protocol_errors == 0);
+    }
+    {   // Finished on the device, but asked for too late
+        Loaded t(m, w);
+        EXPECT(t.p.Begin(t.g3d, 0, 50) == Gpu3dResult::Ok);
+        for (int i = 0; i < 3; ++i) t.p.Step(t.g3d, 1);
+        EXPECT(!t.p.Running() || t.p.Step(t.g3d, 60) == Gpu3dResult::Late);
+        t.p.Close(t.g3d);
+    }
+    {   // Closed with work on the device
+        Loaded t(m, w);
+        EXPECT(t.p.Begin(t.g3d, 0, 50) == Gpu3dResult::Ok);
+        t.gpu.hold = true;
+        t.p.Close(t.g3d);
+        EXPECT(t.Clean() && t.gpu.protocol_errors == 0 && !t.p.Running() && t.mem.bad_frees == 0);
+        t.gpu.hold = false;
+        EXPECT(t.p.Open(t.g3d, 64, 1) == Gpu3dResult::Ok && t.p.LoadWeights(With, 0, Model::Rows, &m, kRoom) == Gpu3dResult::Ok);
+        EXPECT(t.p.Begin(t.g3d, 0, 50) == Gpu3dResult::Ok && t.Finish(1) == Gpu3dResult::Ok && t.gpu.posted.empty());
+        t.p.Close(t.g3d);
+        EXPECT(t.Clean());
+    }
+    {   // No place for it: later, or past its deadline
+        Loaded t(m, w);
+        t.gpu.places = 0;
+        EXPECT(t.p.Begin(t.g3d, 0, 50) == Gpu3dResult::Ok && t.p.Step(t.g3d, 1) == Gpu3dResult::Pending);
+        t.gpu.places = 1;
+        EXPECT(t.Finish(2) == Gpu3dResult::Ok && Same(t.p, t.first));
+        t.gpu.places = 0;
+        EXPECT(t.p.Begin(t.g3d, 0, 50) == Gpu3dResult::Ok && t.p.Step(t.g3d, 50) == Gpu3dResult::Late);
+        t.gpu.places = 4;
+        EXPECT(t.p.Begin(t.g3d, 0, 50) == Gpu3dResult::Ok && t.Finish(2) == Gpu3dResult::Ok);
+        t.p.Close(t.g3d);
+    }
+    for (uint32_t c : { cmd::TRANSFER_TO_HOST_3D, cmd::SUBMIT_3D, cmd::TRANSFER_FROM_HOST_3D }) {
+        {   // Refused: it fails, and the next one is right
+            Loaded t(m, w);
+            t.gpu.refuse = c;
+            EXPECT(t.p.Begin(t.g3d, 0, 50) == Gpu3dResult::Ok && t.Finish(1) == Gpu3dResult::Refused && !t.p.Running());
+            EXPECT(t.g3d.GetStats().last_command == c);
+            EXPECT(t.p.Begin(t.g3d, 0, 50) == Gpu3dResult::Ok && t.Finish(1) == Gpu3dResult::Ok && Same(t.p, t.first));
+            t.p.Close(t.g3d);
+            EXPECT(t.Clean());
+        }
+        {   // Lost
+            Loaded t(m, w);
+            t.gpu.hang = c;
+            EXPECT(t.p.Begin(t.g3d, 0, 50) == Gpu3dResult::Ok && t.Finish(1) == Gpu3dResult::Lost && !t.p.Running() && t.g3d.Lost());
+            EXPECT(t.p.Begin(t.g3d, 0, 50) == Gpu3dResult::Lost);
+            t.p.Close(t.g3d);
+            EXPECT(t.g3d.GetStats().contexts == 0 && t.mem.bad_frees == 0);
+        }
+    }
+    {   // A fence that does not come back with its answer
+        Loaded t(m, w);
+        t.gpu.no_fence_echo = true;
+        EXPECT(t.p.Begin(t.g3d, 0, 50) == Gpu3dResult::Ok && t.Finish(1) == Gpu3dResult::BadFence);
+    }
+}
+
 int main() {
+    Posted();
     Products();
     Loans();
     Limits();

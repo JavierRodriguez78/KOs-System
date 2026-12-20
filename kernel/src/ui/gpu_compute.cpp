@@ -1,4 +1,4 @@
-// "gpucompute" (#273, #275): see include/ui/gpu_compute.hpp and kernel/docs/gpu_compute.md.
+// "gpucompute" (#273, #275, #276): see include/ui/gpu_compute.hpp and kernel/docs/gpu_compute.md.
 
 #include <ui/gpu_compute.hpp>
 #include <drivers/gpu/virgl_compute.hpp>
@@ -10,6 +10,8 @@
 #include <net/netstack.hpp>
 #include <lib/serial.hpp>
 #include <lib/stdio.hpp>
+#include <lib/string.hpp>
+#include <process/cpu_telemetry.hpp>
 
 namespace kos { namespace ui {
 
@@ -276,16 +278,177 @@ template <class Say> void MemoryRun(char* line, uint32_t size, const Say& say, f
     say();
 }
 
+// ---- "gpucompute posted" (#276): the work is sent, and nobody waits for it
+
+constexpr uint32_t kPosted = 50, kGivenUp = 10;
+constexpr uint32_t kLimitUs = 2000000;      // an inference's deadline
+
+// Interrupts are off in these two: the longest they took
+uint32_t g_step_us = 0;
+struct Clock { uint32_t limit; };
+template <class F> Gpu3dResult Timed(const F& f) {
+    const uint32_t at = NowUs();
+    const Gpu3dResult r = f(at);
+    const uint32_t us = NowUs() - at;
+    if (us > g_step_us) g_step_us = us;
+    return r;
+}
+Gpu3dResult BeginStep(Gpu3d& g, void* a) { return Timed([&](uint32_t now) { return g_product.Begin(g, now, ((Clock*)a)->limit); }); }
+Gpu3dResult NextStep(Gpu3d& g, void*) { return Timed([&](uint32_t now) { return g_product.Step(g, now); }); }
+void Rest() { kos::process::SchedulerAPI::SleepThread(1); }
+
+// Sends one when the device has returned what it had, and lets others run
+// until it ends
+Gpu3dResult Inference(uint32_t limit) {
+    Clock c = { limit };
+    Gpu3dResult r;
+    const uint32_t at = NowUs();
+    while ((r = Do(BeginStep, &c)) == Gpu3dResult::Busy && NowUs() - at < kLimitUs) Rest();
+    if (r != Gpu3dResult::Ok) return r;
+    while ((r = Do(NextStep)) == Gpu3dResult::Pending) Rest();
+    return r;
+}
+
+// What the device says when it is waited for (right: see "gpucompute memory")
+Gpu3dResult Waited(uint32_t side, uint32_t which, float* out) {
+    MakeInput(side, which, g_product.Input());
+    Gpu3dResult r = Do(StartStep);
+    if (r == Gpu3dResult::Ok) r = Do(ReadStep);
+    for (uint32_t i = 0; i < side; ++i) out[i] = g_product.Output()[i];
+    return r;
+}
+
+template <class Say> void PostedRun(char* line, uint32_t size, const Say& say, float* work) {
+    uint32_t right = 0;
+    for (const Size& z : kBig) {
+        Made made = { z.side, z.scale, 0 };
+        Step s = { z.side, z.layers };
+        float* want[2] = { work, work + z.side };
+        Gpu3dResult r = Do(OpenStep, &s);
+        if (r == Gpu3dResult::Ok) r = Load(z, FromSeed, &made, Allowance());
+        for (uint32_t i = 0; i < 2 && r == Gpu3dResult::Ok; ++i) r = Waited(z.side, i, want[i]);
+        VirtioGpuDriver::LongestLockUs(true);
+        uint32_t times[kPosted], done = 0, worst = 0, late = 0, cancelled = 0;
+        g_step_us = 0;
+        const auto check = [&](uint32_t which) {
+            const uint32_t e = r == Gpu3dResult::Ok ? ErrorE9(g_product.Output(), want[which], z.side) : kAllWrong;
+            if (e > worst) worst = e;
+        };
+        for (; done < kPosted && r == Gpu3dResult::Ok; ++done) {
+            MakeInput(z.side, done % 2, g_product.Input());
+            const uint32_t at = NowUs();
+            r = Inference(kLimitUs);
+            times[done] = NowUs() - at;
+            check(done % 2);
+        }
+        // Given up, then another input: the old result must not appear
+        for (uint32_t i = 0; i < kGivenUp && r == Gpu3dResult::Ok; ++i) {
+            MakeInput(z.side, 0, g_product.Input());
+            late += Inference(1) == Gpu3dResult::Late;
+            Clock c = { kLimitUs };
+            while ((r = Do(BeginStep, &c)) == Gpu3dResult::Busy) Rest();
+            Do([](Gpu3d&, void*) { g_product.Cancel(); return Gpu3dResult::Ok; });
+            cancelled += Do(NextStep) == Gpu3dResult::BadArgs;
+            while ((r = Do(BeginStep, &c)) == Gpu3dResult::Busy) Rest();
+            Do([](Gpu3d&, void*) { g_product.Cancel(); return Gpu3dResult::Ok; });
+            // Its input is the device's until it returns it
+            while (Do([](Gpu3d& g, void*) { return g_product.Settled(g); }) == Gpu3dResult::Pending) Rest();
+            MakeInput(z.side, 1, g_product.Input());
+            r = Inference(kLimitUs);
+            check(1);
+        }
+        const uint32_t step = g_step_us;
+        // To compare: the same, waiting with the lock
+        VirtioGpuDriver::LongestLockUs(true);
+        uint32_t whole = 0;
+        for (uint32_t i = 0; i < 10 && r == Gpu3dResult::Ok; ++i) {
+            r = Waited(z.side, 0, work + 2 * z.side);
+            const uint32_t us = VirtioGpuDriver::LongestLockUs(false);
+            if (us > whole) whole = us;
+        }
+        Do(CloseStep);
+        const bool ok = r == Gpu3dResult::Ok && done == kPosted && worst <= kToleranceE9 && late == kGivenUp && cancelled == kGivenUp;
+        right += ok;
+        kos::sys::snprintf(line, size, "gpucompute: posted side=%u model_kib=%u inferences=%u median_us=%u step_max_us=%u waiting_max_us=%u "
+                           "late=%u cancelled=%u error_e9=%u result=\"%s\" %s", z.side, z.side * z.side * 4 * z.layers / 1024, done,
+                           done ? Median(times, done) : 0, step, whole, late, cancelled, worst, Gpu3dResultName(r), ok ? "ok" : "WRONG");
+        say();
+    }
+    kos::sys::snprintf(line, size, "gpucompute: posted done right=%u of=2", right);
+    say();
+}
+
+// ---- "gpucompute latency 0|1": inferences in alternate blocks, for
+// tools/gpu_async_latency.py, which reads what the desktop and the program in
+// front do meanwhile. They start when that program draws
+
+constexpr uint32_t kBlocks = 8, kBlockUs = 10000000, kEveryUs = 250000;
+const char* const kOrders[2] = { "01101001", "10010110" };      // 1: with inferences
+uint32_t g_order = 0;
+
+void LatencyThread() {
+    char line[256];
+    const auto say = [&] { kos::lib::serial_write(line); kos::lib::serial_write("\n"); };
+    const Size& z = kBig[1];
+    Made made = { z.side, z.scale, 0 };
+    Step s = { z.side, z.layers };
+    float* want = (float*)kos::memory::Heap::Alloc(z.side * 4, 16);
+    Gpu3dResult r = want ? Do(OpenStep, &s) : Gpu3dResult::NoMemory;
+    if (r == Gpu3dResult::Ok) r = Load(z, FromSeed, &made, Allowance());
+    if (r == Gpu3dResult::Ok) r = Waited(z.side, 0, want);
+    kos::sys::snprintf(line, sizeof line, "gpucompute: latency loaded result=\"%s\"", Gpu3dResultName(r));
+    say();
+    namespace tm = kos::process::telemetry;
+    uint32_t drawing = 0;
+    for (uint32_t i = 0; i < 120 && drawing < 3 && r == Gpu3dResult::Ok; ++i) {
+        kos::process::SchedulerAPI::SleepThread(1000);
+        tm::Sample sample;
+        drawing = tm::Copy(&sample, 1) && sample.frames ? drawing + 1 : 0;
+    }
+    if (r == Gpu3dResult::Ok && drawing < 3) r = Gpu3dResult::Late;
+    for (uint32_t b = 0; b < kBlocks && r == Gpu3dResult::Ok; ++b) {
+        const bool on = kOrders[g_order][b] == '1';
+        uint32_t times[64], done = 0, wrong = 0;
+        g_step_us = 0;
+        VirtioGpuDriver::LongestLockUs(true);
+        kos::sys::snprintf(line, sizeof line, "gpucompute: block=%u on=%u begins", b, (uint32_t)on);
+        say();
+        const uint32_t began = NowUs();
+        while (NowUs() - began < kBlockUs && r == Gpu3dResult::Ok) {
+            if (!on) { kos::process::SchedulerAPI::SleepThread(50); continue; }
+            const uint32_t at = NowUs();
+            MakeInput(z.side, 0, g_product.Input());
+            r = Inference(kLimitUs);
+            wrong += r != Gpu3dResult::Ok || ErrorE9(g_product.Output(), want, z.side) > kToleranceE9;
+            if (done < 64) times[done++] = NowUs() - at;
+            while (NowUs() - at < kEveryUs) Rest();
+        }
+        kos::sys::snprintf(line, sizeof line, "gpucompute: block=%u on=%u ends inferences=%u wrong=%u median_us=%u step_max_us=%u lock_max_us=%u",
+                           b, (uint32_t)on, done, wrong, done ? Median(times, done) : 0, g_step_us, VirtioGpuDriver::LongestLockUs(false));
+        say();
+    }
+    Do(CloseStep);
+    kos::memory::Heap::Free(want);
+    kos::sys::snprintf(line, sizeof line, "gpucompute: latency done result=\"%s\"", Gpu3dResultName(r));
+    say();
+    __atomic_store_n(&g_taken, 0u, __ATOMIC_RELEASE);
+}
+
+bool Is(const char* a, const char* b) { return kos::lib::String::strcmp((const int8_t*)a, (const int8_t*)b) == 0; }
+
 } // namespace
 
-void RunGpuCompute(bool memory, void (*sink)(void* ctx, const char* line), void* ctx) {
+bool RunGpuCompute(const char* mode, void (*sink)(void* ctx, const char* line), void* ctx) {
+    const bool memory = Is(mode, "memory"), posted = Is(mode, "posted"), second = Is(mode, "latency 1");
+    const bool latency = second || Is(mode, "latency 0");
+    if (*mode && !memory && !posted && !latency) return false;
     char line[512];
     const auto say = [&] {
         sink(ctx, line);
         kos::lib::serial_write(line);
         kos::lib::serial_write("\n");
     };
-    if (__atomic_exchange_n(&g_taken, 1u, __ATOMIC_ACQUIRE)) { sink(ctx, "gpucompute: already running"); return; }
+    if (__atomic_exchange_n(&g_taken, 1u, __ATOMIC_ACQUIRE)) { sink(ctx, "gpucompute: already running"); return true; }
     const VirglCaps& caps = VirtioGpuDriver::GetVirgl().caps;
     const bool ready = VirtioGpuDriver::Ready3d();
     kos::sys::snprintf(line, sizeof line, "gpucompute: host=\"%s\" float_textures=%u compute_shaders=%u",
@@ -298,10 +461,19 @@ void RunGpuCompute(bool memory, void (*sink)(void* ctx, const char* line), void*
     else if (!caps.float_textures) kos::sys::snprintf(line, sizeof line, "gpucompute: no float textures on this host: the CPU computes");
     else if (!(work = (float*)kos::memory::Heap::Alloc(6 * LayerProduct::kMaxSide * sizeof(float), 16)))
         kos::sys::snprintf(line, sizeof line, "gpucompute: no memory");
+    if (work && latency) {
+        kos::memory::Heap::Free(work);
+        g_order = second;
+        auto* t = kos::process::g_scheduler->CreateTask((void*)&LatencyThread, 16384, kos::process::PRIORITY_NORMAL, "gpucompute");
+        if (t) { sink(ctx, "gpucompute: latency: start a program that draws"); return true; }
+        work = nullptr;
+        kos::sys::snprintf(line, sizeof line, "gpucompute: no thread");
+    }
     if (!work) {
         say();
     } else {
         if (memory) MemoryRun(line, sizeof line, say, work);
+        else if (posted) PostedRun(line, sizeof line, say, work);
         else for (const Size& z : kSizes) {
             ++tried;
             Times t = {};
@@ -334,6 +506,7 @@ void RunGpuCompute(bool memory, void (*sink)(void* ctx, const char* line), void*
     kos::sys::snprintf(line, sizeof line, "gpucompute: done right=%u of=%u resources_left=%u", right, tried, g.resources);
     say();
     __atomic_store_n(&g_taken, 0u, __ATOMIC_RELEASE);
+    return true;
 }
 
 }} // namespace kos::ui

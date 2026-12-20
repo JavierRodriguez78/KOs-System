@@ -49,6 +49,24 @@ public:
     // Waits for it and reads Output()
     Gpu3dResult Read(Gpu3d& gpu) { return gpu.Download(ctx_, v_[layers_]); }
 
+    // The same without waiting (#276). Begin sends the first parts; call Step
+    // now and then until it is not Pending. Ok: Output() holds the result,
+    // until the next Begin. Late: `limit_us` passed since Begin, whatever the
+    // device does later. After Late, Cancel or a failure, Begin says Busy
+    // until the device has returned what it had. Between Begin and the end,
+    // and while Busy, Input() and Output() belong to the device.
+    //
+    // At most kInFlight parts of kPartWeights are with the device: other
+    // programs' work waits for no more than those.
+    static constexpr uint32_t kPartWeights = 2u << 20, kInFlight = 2;
+    Gpu3dResult Begin(Gpu3d& gpu, uint32_t now_us, uint32_t limit_us);
+    Gpu3dResult Step(Gpu3d& gpu, uint32_t now_us);
+    void Cancel() { running_ = false; }
+    // Not running: Pending while the device still has some of it. Then
+    // Input() can be written again
+    Gpu3dResult Settled(Gpu3d& gpu) { return running_ ? Gpu3dResult::Busy : Collect(gpu); }
+    bool Running() const { return running_; }
+
 private:
     struct Piece { LayerProduct* self; uint32_t layer, row, rows; };
     static Gpu3dResult CreateStep(Gpu3d& gpu, void* piece);
@@ -59,11 +77,18 @@ private:
     static Gpu3dResult ViewStep(Gpu3d& gpu, void* piece);
     static Gpu3dResult DropStep(Gpu3d& gpu, void* piece);
     Gpu3dResult Compare(Run run, Piece& p);
+    Gpu3dResult Collect(Gpu3d& gpu);
+    Gpu3dResult PostNext(Gpu3d& gpu, Gpu3d::Ticket* t);
     uint32_t PieceRows() const { const uint32_t n = kStageBytes / (side_ * 4); return n < side_ ? n : side_; }
 
     uint32_t ctx_ = 0, side_ = 0, layers_ = 0, corners_ = 0, stage_ = 0, loaded_ = 0;
     uint32_t w_[kMaxLayers] = {}, v_[kMaxLayers + 1] = {};      // v_[k]: the input of layer k
     uint32_t sum_[kMaxLayers] = {};         // of the weights sent
+    // Posted work: the oldest ticket first, and what to send next: layer and
+    // pixel of its output; layer layers_ is the read, past it nothing
+    Gpu3d::Ticket flight_[kInFlight] = {};
+    uint32_t flying_ = 0, next_layer_ = 0, next_x_ = 0, began_us_ = 0, limit_us_ = 0;
+    bool running_ = false, sent_input_ = false;
     float* stage_data_ = nullptr;
     float* in_ = nullptr;
     const float* out_ = nullptr;
