@@ -7,7 +7,7 @@ import tempfile
 import time
 
 sys.dont_write_bytecode = True
-from context_menu_test import wait
+from context_menu_test import pixel, wait
 from shell_scrollback_test import glyph_text_origin, run
 
 ACCENT = bytes.fromhex("7cead9")
@@ -15,6 +15,8 @@ LINK = bytes.fromhex("a2c8ff")
 MUTED = bytes.fromhex("96a8c0")
 MENU = bytes.fromhex("e2e8f0")
 ERROR = bytes.fromhex("ffae9f")
+BORDER = bytes.fromhex("587ea1")
+BACKGROUND = bytes.fromhex("22344d")
 
 
 class Browser:
@@ -25,8 +27,8 @@ class Browser:
         return []
 
     def exercise(self, shot, q, type_text, key):
-        def shown(value, fg, seconds=20):
-            return wait(lambda: glyph_text_origin(shot(), value, fg, 1), value, seconds)
+        def shown(value, fg, seconds=20, scale=1):
+            return wait(lambda: glyph_text_origin(shot(), value, fg, scale), value, seconds)
 
         def click(x, y):
             w, h, _ = shot()
@@ -58,10 +60,26 @@ class Browser:
         shown("Start page", ACCENT)
         key("tab")
         key("ret")
-        shown("Offline guide", ACCENT)
-        assert not glyph_text_origin(shot(), "Read about the browser", LINK, 1)
+        gx, gy = shown("Offline guide", ACCENT)
+        def band_width():
+            frame = shot()
+            left, y = gx - 12 + 10, gy + 15
+            run = 0
+            while run <= 274 and pixel(frame, left + run, y) == BORDER:
+                run += 1
+            if run and pixel(frame, left + 3, y + 3) == BACKGROUND:
+                return run
+            return 0
+        wait(lambda: band_width() == 274, "wide viewport reference (border + background)")
+        key("f6")
+        wait(lambda: band_width() == 184, "narrow viewport reference (border + background)")
+        key("f6")
+        wait(lambda: band_width() == 274, "restored wide layout")
+        assert not glyph_text_origin(shot(), "Read about the browser", LINK, 2)
         key("pgdn")
-        x, y = shown("Read about the browser", LINK)
+        wait(lambda: band_width() < 10, "page down scrolls the top of the card away")
+        key("end")
+        x, y = shown("Read about the browser", LINK, scale=2)
         click(x + 14, y + 3)
         shown("About KOs Browser", ACCENT)
         key("alt", "left")

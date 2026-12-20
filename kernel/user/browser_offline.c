@@ -1,58 +1,53 @@
 /* Ring 3 browser chrome and a fixed registry. No filesystem or network I/O. */
 #include "gfx_demo_runtime.h"
 #include "web_url.h"
+#include "web_layout.h"
 #include <kos/user_media.h>
 
 extern const uint8_t font[96][8] __asm__("_ZN3kos3gfx13kFont8x8BasicE");
 
 enum { W = KOS_USER_GFX_WIDTH, H = KOS_USER_GFX_HEIGHT,
-       ROW = 19, VIEW_Y = 79, ROWS = 7, HISTORY = 16,
+       VIEW_Y = 83, VIEW_H = 134, HISTORY = 16,
        ADDRESS = 0, BACK, FORWARD, RELOAD, STOP, GO, FIRST_LINK };
-enum { INK = 0xe9f0fd, ACCENT = 0x7cead9, LINK = 0xa2c8ff,
-       MUTED = 0x96a8c0, ERROR = 0xffae9f };
+enum { INK = 0xe9f0fd, ACCENT = 0x7cead9, MUTED = 0x96a8c0, ERROR = 0xffae9f };
 enum Load { IDLE, NEW, REFRESH };
 
-struct Row { const char *text, *href; };
-struct Page { const char *url, *title; const struct Row *rows; int count; };
-static const struct Row home[] = {
-    {"A native browser in Ring 3.", 0},
-    {"Open the offline guide", "guide"},
-    {"About KOs Browser", "about"},
-    {"Try typing kos:/guide.", 0},
-    {"No Internet or file URLs.", 0},
-};
-static const struct Row guide[] = {
-    {"Start page", "home"},
-    {"Tab / Shift+Tab to select.", 0},
-    {"Enter opens a link.", 0},
-    {"You can also click links.", 0},
-    {"Alt+arrows for back and forward.", 0},
-    {"Ctrl+L clears the address bar.", 0},
-    {"F5 reloads; Esc stops.", 0},
-    {"Page Up / Page Down scroll.", 0},
-    {"Side arrows scroll one row.", 0},
-    {"Only bundled pages can open.", 0},
-    {"No history is saved to disk.", 0},
-    {"Read about the browser", "about"},
-};
-static const struct Row about[] = {
-    {"Local pages are built in.", 0},
-    {"No HTML, JavaScript or Internet.", 0},
-    {"Return to the guide", "guide"},
-    {"Return to the start page", "home"},
-};
-#define PAGE(path, title, rows) {"kos:/" path, title, rows, sizeof(rows) / sizeof((rows)[0])}
+struct Page { const char *url, *title, *html; size_t length; };
+#define PAGE(path, title, source) {"kos:/" path, title, source, sizeof(source) - 1u}
 static const struct Page pages[] = {
-    PAGE("home", "Start page", home), PAGE("guide", "Offline guide", guide),
-    PAGE("about", "About KOs Browser", about)
+    PAGE("home", "Start page",
+        "<section class=card><h1>Welcome to KOs</h1><p>A native browser in Ring 3.</p>"
+        "<p><a href=guide>Open the offline guide</a></p>"
+        "<p><a href=about>About KOs Browser</a></p>"
+        "<p>Use a bundled kos:/ page.</p></section>"),
+    PAGE("guide", "Offline guide",
+        "<section class=card><h1>Offline guide</h1><p><a href=home>Start page</a></p>"
+        "<p>Use Tab to select a link. Enter opens it.</p><p>Click links to navigate with the mouse.</p>"
+        "<p>Alt+Left and Alt+Right move through session history.</p>"
+        "<p>Ctrl+L clears the address. Esc stops loading.</p>"
+        "<p>F5 reloads the document. F6 toggles viewport width.</p>"
+        "<p>Page Up and Page Down scroll. End jumps to the final link.</p>"
+        "<p>Only built-in pages can open. History stays in memory.</p>"
+        "<p><a href=about>Read about the browser</a></p></section>"),
+    PAGE("about", "About KOs Browser",
+        "<section class=card><h1>About this browser</h1><p><strong>HTML and CSS</strong> are local.</p>"
+        "<p>No JavaScript and no Internet access.</p><p><a href=guide>Return to the guide</a></p>"
+        "<p><a href=home>Return to the start page</a></p></section>")
 };
 #undef PAGE
 
+static const char author[] =
+    ".card{color:#e9f0fd;background-color:#22344d;border-width:2px;border-color:#587ea1;padding:5px}"
+    "h1{color:#7cead9;font-size:20px;margin:2px}p{margin:2px}"
+    "a{color:#a2c8ff;font-size:16px}";
 static uint32_t frame[W * H];
+static struct web_dom dom;
+static struct web_css css;
+static struct web_layout layout;
 static struct {
     char address[WEB_URL_INPUT_MAX + 1], request[WEB_URL_INPUT_MAX + 1];
     size_t cursor, offset;
-    int timeline[HISTORY], index, count, scroll, focus, active;
+    int timeline[HISTORY], index, count, scroll, focus, active, narrow;
     enum Load load;
     uint32_t started;
     const char *status;
@@ -74,8 +69,22 @@ static void text(int x, int y, const char *s, int max, uint32_t color) {
     }
 }
 static const struct Page *current(void) { return &pages[ui.timeline[ui.index]]; }
-static int max_scroll(void) { return current()->count > ROWS ? current()->count - ROWS : 0; }
-static void scroll_to(int n) { ui.scroll = n < 0 ? 0 : (n > max_scroll() ? max_scroll() : n); }
+static struct web_viewport viewport(void) {
+    return (struct web_viewport){10, VIEW_Y, ui.narrow ? 184 : 274, VIEW_H};
+}
+static int max_scroll(void) { return web_layout_scroll(&layout, VIEW_H, WEB_LAYOUT_MAX_HEIGHT); }
+static void scroll_to(int n) { ui.scroll = web_layout_scroll(&layout, VIEW_H, n); }
+static int displayed_link(int f) {
+    int node = f - FIRST_LINK;
+    return node > 1 && node <= dom.count && dom.nodes[node].kind == DOM_A && dom.nodes[node].href &&
+           web_layout_anchor_y(&layout, (uint16_t)node) >= 0;
+}
+static void reflow(void) {
+    if (web_layout_build(&dom, &css, viewport().w, &layout) != WEB_LAYOUT_OK) {
+        ui.status = "Page exceeds layout budget"; ui.error = 1;
+    }
+    scroll_to(ui.scroll);
+}
 static void set_addr(const char *s) {
     size_t n = strlen(s);
     memcpy(ui.address, s, n + 1);
@@ -87,6 +96,14 @@ static void show_page(void) {
     ui.focus = GO;
     ui.status = "Ready | Offline: kos:/ only";
     ui.error = 0;
+    const struct Page *p = current();
+    if (web_dom_parse(p->html, (uint32_t)p->length, &dom) != WEB_DOM_OK ||
+        web_css_compute(&dom,
+            (struct web_css_input){web_css_browser_defaults, web_css_browser_defaults_length},
+            (struct web_css_input){author, sizeof(author) - 1u}, &css) != WEB_CSS_OK) {
+        layout.count = layout.height = 0;
+        ui.status = "Page exceeds document budget"; ui.error = 1;
+    } else reflow();
 }
 static void cancel(void) {
     if (ui.load == IDLE) return;
@@ -101,7 +118,11 @@ static void seek(int step) {
     if (next >= 0 && next < ui.count) { ui.index = next; show_page(); }
 }
 static void begin(const char *s, enum Load kind) {
-    memcpy(ui.request, s, strlen(s) + 1);
+    const size_t n = strlen(s);
+    if (n > WEB_URL_INPUT_MAX) {
+        ui.load = IDLE; ui.status = "Address exceeds URL budget"; ui.error = 1; return;
+    }
+    memcpy(ui.request, s, n + 1);
     ui.load = kind;
     ui.started = kos_uptime_ms();
     ui.status = "Loading local page...";
@@ -128,7 +149,7 @@ static void finish(void) {
                 ui.count = ui.index + 1;
             }
             show_page();
-            if (load == REFRESH) ui.status = "Reloaded | Offline";
+            if (load == REFRESH && !ui.error) ui.status = "Reloaded | Offline";
             return;
         }
     }
@@ -159,19 +180,16 @@ static void paint(void) {
 
     rect(0, 64, W, 153, 0x192740);
     text(12, 68, current()->title, 36, ACCENT);
-    for (int i = 0; i < ROWS && ui.scroll + i < current()->count; ++i) {
-        int row = ui.scroll + i, y = VIEW_Y + i * ROW;
-        const struct Row *r = &current()->rows[row];
-        if (r->href) rect(11, y + 1, W - 46, ROW - 2,
-                         ui.focus == FIRST_LINK + row && ui.active ? 0x375979 : 0x263954);
-        text(17, y + 6, r->text, 33, r->href ? LINK : INK);
-    }
+    const struct web_viewport port = viewport();
+    (void)web_layout_paint(&layout, port, ui.scroll,
+        ui.active && displayed_link(ui.focus) ? (uint16_t)(ui.focus - FIRST_LINK) : 0,
+        (struct web_surface){frame, W, H}, font);
     if (max_scroll()) {
         rect(W - 30, VIEW_Y, 22, 23, 0x375979);
-        rect(W - 30, VIEW_Y + ROWS * ROW - 23, 22, 23, 0x375979);
+        rect(W - 30, VIEW_Y + VIEW_H - 23, 22, 23, 0x375979);
         text(W - 23, VIEW_Y + 7, "^", 1, INK);
-        text(W - 23, VIEW_Y + ROWS * ROW - 15, "v", 1, INK);
-        rect(W - 21, VIEW_Y + 29 + ui.scroll * 30 / max_scroll(), 4, 33, ACCENT);
+        text(W - 23, VIEW_Y + VIEW_H - 15, "v", 1, INK);
+        rect(W - 21, VIEW_Y + 29 + ui.scroll * 52 / max_scroll(), 4, 24, ACCENT);
     }
     text(12, H - 15, ui.status, 37, ui.error ? ERROR : MUTED);
 }
@@ -181,20 +199,20 @@ static void activate(int f) {
     else if (f == FORWARD) seek(1);
     else if (f == RELOAD) begin(current()->url, REFRESH);
     else if (f == STOP) cancel();
-    else if (f - FIRST_LINK < current()->count && current()->rows[f - FIRST_LINK].href)
-        begin(current()->rows[f - FIRST_LINK].href, NEW);
+    else if (displayed_link(f))
+        begin(dom.strings + dom.nodes[f - FIRST_LINK].href, NEW);
 }
 static void tab(int back) {
-    const int limit = FIRST_LINK + current()->count;
+    const int limit = FIRST_LINK + dom.count + 1;
     do {
         ui.focus = (ui.focus + (back ? limit - 1 : 1)) % limit;
-    } while (ui.focus >= FIRST_LINK && !current()->rows[ui.focus - FIRST_LINK].href);
-    if (ui.focus >= FIRST_LINK) {
-        int row = ui.focus - FIRST_LINK;
-        if (row < ui.scroll) scroll_to(row);
-        if (row >= ui.scroll + ROWS) scroll_to(row - ROWS + 1);
+    } while (ui.focus >= FIRST_LINK && !displayed_link(ui.focus));
+    if (displayed_link(ui.focus)) {
+        const int y = web_layout_anchor_y(&layout, (uint16_t)(ui.focus - FIRST_LINK));
+        if (y < ui.scroll || y + 20 > ui.scroll + VIEW_H) scroll_to(y);
     }
 }
+
 static void mouse(int x, int y) {
     if (x >= 10 && x < W - 8 && y >= 9 && y < 33) {
         ui.focus = ADDRESS;
@@ -204,19 +222,20 @@ static void mouse(int x, int y) {
     } else if (x >= 10 && x < 310 && (x - 10) % 60 < 56 && y >= 38 && y < 59) {
         ui.focus = BACK + (x - 10) / 60;
         activate(ui.focus);
-    } else if (y >= VIEW_Y && y < VIEW_Y + ROWS * ROW) {
+    } else if (y >= VIEW_Y && y < VIEW_Y + VIEW_H) {
         if (x >= W - 30 && x < W - 8 && max_scroll()) {
-            if (y < VIEW_Y + 23) scroll_to(ui.scroll - 1);
-            if (y >= VIEW_Y + ROWS * ROW - 23) scroll_to(ui.scroll + 1);
-        } else if (x >= 11 && x < W - 35) {
-            const int r = ui.scroll + (y - VIEW_Y) / ROW;
-            if (r < current()->count && current()->rows[r].href) {
-                ui.focus = FIRST_LINK + r;
+            if (y < VIEW_Y + 23) scroll_to(ui.scroll - 22);
+            if (y >= VIEW_Y + VIEW_H - 23) scroll_to(ui.scroll + 22);
+        } else {
+            const uint16_t link = web_layout_hit(&layout, viewport(), ui.scroll, x, y);
+            if (link) {
+                ui.focus = FIRST_LINK + link;
                 activate(ui.focus);
             }
         }
     }
 }
+
 static void key(const kos_gfx_event_t *e) {
     const unsigned k = e->key, mods = e->modifiers;
     if ((mods & KOS_GFX_MOD_CTRL) && k == 'l') { set_addr(""); ui.focus = ADDRESS; }
@@ -227,11 +246,12 @@ static void key(const kos_gfx_event_t *e) {
         else { set_addr(current()->url); ui.focus = GO; }
     }
     else if (k == KOS_GFX_KEY_F1 + 4) activate(RELOAD);
+    else if (k == KOS_GFX_KEY_F1 + 5) { ui.narrow = !ui.narrow; reflow(); }
     else if (k == KOS_GFX_KEY_TAB) tab((mods & KOS_GFX_MOD_SHIFT) != 0);
     else if (k == KOS_GFX_KEY_ENTER || (k == KOS_GFX_KEY_SPACE && ui.focus != ADDRESS))
         activate(ui.focus);
-    else if (k == KOS_GFX_KEY_PAGEUP) scroll_to(ui.scroll - ROWS);
-    else if (k == KOS_GFX_KEY_PAGEDOWN) scroll_to(ui.scroll + ROWS);
+    else if (k == KOS_GFX_KEY_PAGEUP) scroll_to(ui.scroll - VIEW_H + 20);
+    else if (k == KOS_GFX_KEY_PAGEDOWN) scroll_to(ui.scroll + VIEW_H - 20);
     else if (ui.focus == ADDRESS && !(mods & (KOS_GFX_MOD_CTRL | KOS_GFX_MOD_ALT))) {
         size_t n = strlen(ui.address), c = ui.cursor;
         if (k == KOS_GFX_KEY_LEFT && c) --ui.cursor;
@@ -245,8 +265,10 @@ static void key(const kos_gfx_event_t *e) {
             for (size_t i = n + 1; i > c; --i) ui.address[i] = ui.address[i - 1];
             ui.address[ui.cursor++] = (char)e->text;
         }
-    } else if (k == KOS_GFX_KEY_UP) scroll_to(ui.scroll - 1);
-    else if (k == KOS_GFX_KEY_DOWN) scroll_to(ui.scroll + 1);
+    } else if (k == KOS_GFX_KEY_UP) scroll_to(ui.scroll - 20);
+    else if (k == KOS_GFX_KEY_DOWN) scroll_to(ui.scroll + 20);
+    else if (k == KOS_GFX_KEY_HOME) scroll_to(0);
+    else if (k == KOS_GFX_KEY_END) scroll_to(max_scroll());
 }
 
 int kos_demo_main(void) {

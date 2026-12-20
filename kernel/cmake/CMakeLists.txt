@@ -458,6 +458,8 @@ endforeach()
 # Protected offline browser; reuse the graphical syscall runtime, never the legacy table.
 add_library(browser_isolated OBJECT
     ${KOS_ROOT_DIR}/user/browser_offline.c ${KOS_ROOT_DIR}/user/web_url.c
+    ${KOS_ROOT_DIR}/user/web_dom.c ${KOS_ROOT_DIR}/user/web_utf8.c
+    ${KOS_ROOT_DIR}/user/web_css.c ${KOS_ROOT_DIR}/user/web_layout.c
     ${KOS_SRC_DIR}/graphics/font8x8_basic.cpp)
 target_include_directories(browser_isolated PRIVATE ${KOS_INCLUDE_DIR})
 target_compile_options(browser_isolated PRIVATE ${KOS_GFX_DEMO_CFLAGS} -Wall -Wextra -Werror)
