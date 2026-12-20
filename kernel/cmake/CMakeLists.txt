@@ -145,6 +145,13 @@ endif()
 option(KOS_RING3_TCP_TEST "Expose isolated TCP only to the private Ring 3 test probes" OFF)
 option(KOS_TCP_PASSIVE_TEST "Enable only the private TCP passive mailbox fixture" OFF)
 option(KOS_RING3_PASSIVE_TEST "Opt in to the private Ring 3 passive TCP probe" OFF)
+option(KOS_RING3_LOOPBACK_TEST "Test Ring 3 accept through guest-only TCP loopback" OFF)
+if(KOS_RING3_LOOPBACK_TEST)
+    if(NOT KOS_RING3_PASSIVE_TEST OR KOS_TCP_SS_TEST)
+        message(FATAL_ERROR "KOS_RING3_LOOPBACK_TEST requires a separate passive Ring 3 image")
+    endif()
+    target_compile_definitions(kernel_objs PRIVATE KOS_RING3_LOOPBACK_TEST)
+endif()
 if(KOS_RING3_PASSIVE_TEST)
     if(NOT KOS_TCP_PASSIVE_TEST OR NOT KOS_RING3_TCP_TEST)
         message(FATAL_ERROR "KOS_RING3_PASSIVE_TEST requires a separate passive Ring 3 fixture")
@@ -1322,7 +1329,11 @@ if(KOS_TCP_SERVER_TEST)
 endif()
 
 if(KOS_RING3_PASSIVE_TEST)
-    if(KOS_TCP_SS_TEST)
+    if(KOS_RING3_LOOPBACK_TEST)
+        add_custom_target(ring3-tcp-loopback-test
+            COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_tcp_passive_test.py" "${ISO_OUT}" "${KOS_SEED}" --loopback
+            DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+    elseif(KOS_TCP_SS_TEST)
         add_custom_target(tcp-incoming-ss-test
             COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_tcp_passive_test.py" "${ISO_OUT}" "${KOS_SEED}" --ss
             DEPENDS iso diskimg USES_TERMINAL VERBATIM)

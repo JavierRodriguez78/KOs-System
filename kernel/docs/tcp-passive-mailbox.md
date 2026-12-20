@@ -50,8 +50,18 @@ Run in a Linux network namespace with only loopback active:
 
 The test starts two real Ring 3 owners in succession, checks denial without
 a capability, accepts from a loopback-only host forward through e1000,
-exchanges bytes and rebinds after exit. Guest-local loopback and a production
-listener API remain out of scope.
+exchanges bytes and rebinds after exit. A production listener API remains out
+of scope.
+
+### Guest-local loopback (#234)
+
+Configure the same Ring 3 probe in a separate build with
+`-DKOS_RING3_LOOPBACK_TEST=ON`, then build `ring3-tcp-loopback-test`.
+QEMU starts with no NIC. lwIP supplies a bounded IPv4 loopback interface and
+the real Ring 3 app binds to `127.0.0.1:19010`. An in-kernel reference client
+exchanges bytes and observes the connection reset after exit; another
+Ring 3 process then rebinds and repeats the exchange. This profile starts no
+listener by default and does not permit outbound Ring 3 TCP.
 
 ### Incoming connections in ss (#235)
 
