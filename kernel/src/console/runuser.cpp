@@ -42,7 +42,8 @@ void RunUserHello(uint32_t argc, const char* const* argv, int32_t terminal) {
     inherited.grant_stdin = is("read") && argc == 2;
     bool needs_cpu0 = is("cat") || is("ls") || is("append") || is("ifconfig");
 #ifdef KOS_RING3_DNS_TEST
-    inherited.grant_dns_fixture = is("probe-dns") || is("probe-dns-cleanup");
+    inherited.grant_dns_fixture = is("probe-dns") || is("probe-dns-cleanup") ||
+        (argc == 2 && is("probe-dns-gui"));
     needs_cpu0 |= inherited.grant_dns_fixture;
 #endif
     if (terminal >= 0) {

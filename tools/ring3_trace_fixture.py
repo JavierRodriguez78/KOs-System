@@ -60,7 +60,8 @@ def dns_answer(query, geo_queries=None):
     return geo_answer(query, question, geo_queries) if geo_queries is not None else None
 
 
-def response(frame, hops, nat=False, geo_queries=None, ping=False, dns_queries=None):
+def response(frame, hops, nat=False, geo_queries=None, ping=False, dns_queries=None,
+             dns_reply_gate=None):
     if len(frame) < 14:
         return None
     peer_mac, ethertype = frame[6:12], frame[12:14]
@@ -82,6 +83,8 @@ def response(frame, hops, nat=False, geo_queries=None, ping=False, dns_queries=N
             dns_queries.append(packet[40:length])
         answer = dns_answer(packet[28:length], geo_queries)
         if answer is None:
+            return None
+        if dns_reply_gate is not None and not dns_reply_gate(packet[40:length]):
             return None
         udp = struct.pack("!HHHH", 53, source, len(answer) + 8, 0) + answer
         header = struct.pack("!BBHHHBBH4s4s", 0x45, 0, len(udp) + 20, 1, 0, 64, 17, 0,
@@ -123,7 +126,7 @@ def response(frame, hops, nat=False, geo_queries=None, ping=False, dns_queries=N
 
 
 @contextmanager
-def trace_fixture(nat=False, geo_queries=None, ping=False, dns_queries=None):
+def trace_fixture(nat=False, geo_queries=None, ping=False, dns_queries=None, dns_reply_gate=None):
     # QEMU socket netdev frames the private stream with a 32-bit network-order length.
     host, qemu_socket = socket.socketpair()
     with host, qemu_socket:
@@ -142,7 +145,8 @@ def trace_fixture(nat=False, geo_queries=None, ping=False, dns_queries=None):
                         packet = stream.read(size)
                         if len(packet) != size:
                             raise ValueError("short Ethernet frame")
-                        answer = response(packet, hops, nat, geo_queries, ping, dns_queries)
+                        answer = response(packet, hops, nat, geo_queries, ping, dns_queries,
+                                          dns_reply_gate)
                         if answer:
                             host.sendall(struct.pack("!I", len(answer)) + answer)
             except (OSError, ValueError, struct.error) as error:
