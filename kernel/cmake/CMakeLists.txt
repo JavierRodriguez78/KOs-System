@@ -1305,3 +1305,6 @@ if (DOXYGEN_FOUND)
 else()
     message(STATUS "Doxygen not found. 'docs' target will be unavailable.")
 endif()
+add_custom_target(ring3-browser-utc-test
+    COMMAND python3 "${KOS_ROOT_DIR}/../tools/browser_utc_test.py" "${ISO_OUT}" "${KOS_SEED}"
+    DEPENDS iso diskimg USES_TERMINAL VERBATIM)
