@@ -310,6 +310,44 @@ is implied.
 Reference: [Intel 8254x developer's manual](https://www.intel.com/content/dam/doc/manual/pci-pci-x-family-gbe-controllers-software-dev-manual.pdf),
 device reset, transmit/receive enable, and device status registers.
 
+## e1000/IPv4 acceptance matrix (#156)
+
+From a Linux host or WSL with the regular build tools, Python 3, QEMU x86,
+mtools and dosfstools installed, run:
+
+    bash tools/e1000_ipv4_matrix.sh
+
+The runner uses fresh build directories and separate images so test switches
+cannot leak into another profile. It prints the temporary output directory,
+keeps the logs there and exits nonzero on the first failure. Set
+`JOBS=2` to reduce build parallelism. The guests use local test peers and
+throwaway disks. No Internet connection inside the guest is needed.
+
+| Profile (QEMU TCG) | vCPU | Coverage |
+| --- | --- | --- |
+| e1000 TX | 1, 4 | 85 byte-exact frames and 12 forced full-ring recoveries |
+| e1000 RX/TX | 1, 4 | 103 byte-exact frame pairs, full-ring recovery and resumed reception |
+| e1000 recovery | 1, 4 | Link flap under traffic, static IPv4 preserved, and two watchdog resets; DHCP reacquisition on 4 vCPU |
+| Experimental TCP client | 1, 4 | Two 8 KiB transfers each way against local peers, first SYN loss, receive reordering, FIN, timeout and reconnection; static on 1 vCPU and DHCP on 4 |
+| Normal Ring 3 image | 1, 4 | Network configuration with e1000; no-NIC baseline on 1 vCPU |
+
+For the DNS and route regressions on the same normal ISO, use the directory
+printed by the runner (replace `BUILD_ROOT` with that path):
+
+    cmake --build BUILD_ROOT/normal --target ring3-ping-test ring3-traceroute-test
+
+The DNS test acquires a result from a controlled peer, not public DNS. The
+TCP fixture uses numeric addresses; the two checks do not imply a
+public DNS-to-TCP path or a userspace socket API. The ring tests exercise
+bounded queues under pressure; they are not a physical NIC throughput
+benchmark. KVM and real hardware remain separate (#236), and full
+client/server integration remains #237.
+
+Local validation on 2026-12-20 (QEMU 8.2.2 TCG, WSL, base `9bd827e`):
+all matrix profiles and both normal-image regression targets passed.
+The traceroute regression also covered the graphical route map with the
+controlled DNS peer, UDP fallback, and geolocation on/off.
+
 ## Experimental TCP-over-IPv4 port
 
 The opt-in i386 profile ports [lwIP 2.2.1](https://github.com/lwip-tcpip/lwip/tree/77dcd25a72509eb83f72b033d219b1d40cd8eb95)
