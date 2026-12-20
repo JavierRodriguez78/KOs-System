@@ -142,6 +142,13 @@ if(KOS_TCP_MAILBOX_TEST)
     target_compile_definitions(kernel_objs PRIVATE KOS_TCP_MAILBOX_TEST)
 endif()
 option(KOS_RING3_TCP_TEST "Expose isolated TCP only to the private Ring 3 test probes" OFF)
+option(KOS_TCP_PASSIVE_TEST "Enable only the private TCP passive mailbox fixture" OFF)
+if(KOS_TCP_PASSIVE_TEST)
+    if(NOT KOS_TCP_MAILBOX_TEST OR KOS_RING3_TCP_TEST)
+        message(FATAL_ERROR "KOS_TCP_PASSIVE_TEST needs the mailbox worker and a separate fixture image")
+    endif()
+    target_compile_definitions(kernel_objs PRIVATE KOS_TCP_PASSIVE_TEST)
+endif()
 if(KOS_RING3_TCP_TEST)
     if(NOT KOS_TCP_MAILBOX_TEST)
         message(FATAL_ERROR "KOS_RING3_TCP_TEST requires KOS_TCP_MAILBOX_TEST")
@@ -1287,7 +1294,11 @@ if(KOS_TCP_SERVER_TEST)
         DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 endif()
 
-if(KOS_RING3_TCP_TEST)
+if(KOS_TCP_PASSIVE_TEST)
+    add_custom_target(tcp-passive-mailbox-test
+        COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/tcp_passive_mailbox_test.py" "${ISO_OUT}" "${KOS_SEED}"
+        DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+elseif(KOS_RING3_TCP_TEST)
     add_custom_target(ring3-browser-tcp-test
         COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_tcp_test.py" "${ISO_OUT}" "${KOS_SEED}"
         DEPENDS iso diskimg USES_TERMINAL VERBATIM)
