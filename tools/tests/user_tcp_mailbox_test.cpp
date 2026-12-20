@@ -70,5 +70,54 @@ int main() {
     CHECK(box.peek(22, b, reply, ticket) && box.acknowledge(22, b, ticket));
     CHECK(!box.submit(22, b, read));
     CHECK(box.take(1, y) && y.command.op == Op::Abort && box.finish(y, {}));
+    Mailbox::Command listen{};
+    listen.op = Op::Listen;
+    listen.ipv4 = 0x0a00024du;
+    listen.port = 19010;
+    auto server = box.open(44, listen);
+    CHECK(server && !box.open(55, listen));
+    CHECK(box.take(Mailbox::StreamSlots, x) && box.finish(x, {}));
+    CHECK(box.peek(44, server, reply, ticket) && box.acknowledge(44, server, ticket));
+    CHECK(!box.submit(44, server, read));
+    Mailbox::Command accept{};
+    accept.op = Op::Accept;
+    accept.timeout_ms = 5000;
+    CHECK(!box.submit(55, server, accept) && box.submit(44, server, accept));
+    CHECK(box.take(Mailbox::StreamSlots, x));
+    CHECK(!box.finish(x, {})); // only the worker's allocation path may publish a child
+    unsigned slot{};
+    CHECK(box.finish_accept(x, slot) && slot == 0 && !box.finish_accept(x, slot));
+    CHECK(box.peek(44, server, reply, ticket) && reply.result > 0);
+    const auto first = uint32_t(reply.result);
+    CHECK(!box.owns(44, first) && !box.submit(44, first, read));
+    CHECK(!box.acknowledge(44, server, ticket + 1));
+    CHECK(box.acknowledge(44, server, ticket));
+    CHECK(box.owns(44, first) && !box.owns(55, first) && !box.submit(44, first, accept));
+    CHECK(box.submit(44, server, accept) && box.take(Mailbox::StreamSlots, y));
+    CHECK(box.finish_accept(y, slot) && slot == 1);
+    CHECK(box.peek(44, server, reply, ticket) && reply.result > 0);
+    const auto second = uint32_t(reply.result);
+    CHECK(first != second && box.acknowledge(44, server, ticket));
+    CHECK(box.submit(44, server, accept) && box.take(Mailbox::StreamSlots, y));
+    CHECK(!box.finish_accept(y, slot));
+    Mailbox::Reply timeout{};
+    timeout.result = -110;
+    CHECK(box.finish(y, timeout) && box.peek(44, server, reply, ticket));
+    CHECK(reply.result == timeout.result && box.acknowledge(44, server, ticket));
+    CHECK(box.cancel(44, second) && box.take(1, x) && box.finish(x, {}));
+    CHECK(box.submit(44, server, accept) && box.take(Mailbox::StreamSlots, y));
+    CHECK(box.finish_accept(y, slot) && slot == 1 && box.peek(44, server, reply, ticket));
+    const auto hidden = uint32_t(reply.result);
+    CHECK(hidden != second && !box.owns(44, hidden));
+    CHECK(box.cancel(44, server) && !box.acknowledge(44, server, ticket));
+    CHECK(box.owns(44, first)); // closing a listener preserves published streams
+    CHECK(!box.open(55, listen) && box.take(1, x) && x.command.op == Op::Abort);
+    CHECK(box.finish(x, {}) && box.take(Mailbox::StreamSlots, x) && box.finish(x, {}));
+    const auto rebound = box.open(55, listen);
+    CHECK(rebound && rebound != server && !box.finish_accept(y, slot));
+    box.owner_exited(44);
+    CHECK(!box.owns(44, first) && box.take(0, x) && box.finish(x, {}));
+    CHECK(box.owns(55, rebound));
+
     return 0;
 }

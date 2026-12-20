@@ -1164,7 +1164,12 @@ static int tcp_stream_probe(unsigned peer) {
             if (bad == KOS_SC_E_AGAIN) (void)tcp_test_call(KOS_SC_SLEEP_TICKS, 1, 0, 0);
         }
         if (bad != KOS_SC_E_ADDRESS || tcp_test_poll(h, &reply)) return 118;
-        if (reply.result == KOS_SC_E_AGAIN) continue;
+        if (reply.result == KOS_SC_E_AGAIN) {
+            // The worker completed an empty read, not a blocking wait.
+            // Pace resubmission while the reference peer is still sending.
+            (void)tcp_test_call(KOS_SC_SLEEP_TICKS, 1, 0, 0);
+            continue;
+        }
         if (reply.result <= 0 || reply.count != (uint32_t)reply.result ||
             reply.count > sizeof(data) - received) return 119;
         for (unsigned i = 0; i < reply.count; ++i) response[received + i] = reply.bytes[i];
@@ -1186,6 +1191,7 @@ static int tcp_stream_probe(unsigned peer) {
         if (i == 300 || tcp_test_call(KOS_SC_TEST_TCP_READ, h, 0, 1) ||
             tcp_test_poll(h, &reply)) return 131;
         if (reply.result != KOS_SC_E_AGAIN) break;
+        (void)tcp_test_call(KOS_SC_SLEEP_TICKS, 1, 0, 0);
     }
     if (reply.result != 1 || reply.count != 1 || reply.bytes[0] != 43) return 132;
     if (tcp_test_call(KOS_SC_TEST_TCP_CLOSE, h, 0, 0) || tcp_test_poll(h, &reply) || reply.result ||

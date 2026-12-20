@@ -112,7 +112,7 @@ Gpu3d::Stats OwnStats() {
     Gpu3d::Stats s = g_gpu3d.GetStats();
     if (g_monitor.Open()) {
         if (s.contexts) --s.contexts;
-        if (s.resources) { --s.resources; s.bytes -= MemoryMonitor::kBytes; }
+        if (s.resources) { --s.resources; s.bytes -= MemoryMonitor::kBytes; s.device_bytes -= MemoryMonitor::kBytes; }
     }
     return s;
 }
@@ -791,8 +791,8 @@ void VirtioGpuDriver::Describe(LineSink sink, void* ctx) {
         kos::sys::snprintf(line, sizeof line, "  3D: VirGL ready (virtual GPU in QEMU), probe %u us, %u context(s) open",
                            i.three_d_us, gs.contexts);
         sink(ctx, line);
-        kos::sys::snprintf(line, sizeof line, "  resources: self-test %u us; %u alive (%u KiB), %u created, %u destroyed",
-                           i.resources_us, gs.resources, gs.bytes / 1024, gs.created, gs.destroyed);
+        kos::sys::snprintf(line, sizeof line, "  resources: self-test %u us; %u alive (%u KiB of RAM, %u KiB on the device), %u created, %u destroyed",
+                           i.resources_us, gs.resources, gs.bytes / 1024, gs.device_bytes / 1024, gs.created, gs.destroyed);
         sink(ctx, line);
         kos::sys::snprintf(line, sizeof line, "  transfers %u, fences %u (last %u)%s",
                            gs.transfers, gs.fences, (uint32_t)gs.last_fence,

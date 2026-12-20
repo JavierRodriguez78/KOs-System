@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# Integration gate for #237: only disposable guests and local reference peers.
+set -euo pipefail
+
+src=$(cd -- "$(dirname -- "$0")/.." && pwd)
+group=${NET_GROUP:-all}
+case "$group" in
+    all|driver|transport|ring3|ipv4) ;;
+    *) printf 'Invalid NET_GROUP: %s\n' "$group" >&2; exit 2 ;;
+esac
+export KOS_QEMU_ACCEL=tcg PYTHONDONTWRITEBYTECODE=1
+
+# Outside an isolated namespace, enter one or fail closed. CI opens its
+# namespace before dropping privileges, so it can also run on hosts that
+# restrict unprivileged user namespaces.
+if [[ $(ip -o link show | wc -l) != 1 ]] || ! ip link show dev lo >/dev/null 2>&1; then
+    exec unshare --user --map-root-user --net bash -c '
+        set -e
+        ip link set dev lo up
+        exec bash "$1"
+    ' _ "$src/tools/net_integration_matrix.sh"
+fi
+if ! ip -o link show up dev lo | grep -q .; then
+    echo 'The offline network namespace needs an active loopback interface.' >&2
+    exit 2
+fi
+
+logs=$(mktemp -d "${TMPDIR:-/tmp}/kos-net-integration.XXXXXX")
+printf 'Builds and logs: %s\n' "$logs"
+trap 'printf "Network integration failed; see %s\n" "$logs" >&2' ERR
+
+run() {
+    local profile=$1
+    shift
+    local -a targets=()
+    while [[ $# -gt 0 && $1 != -* ]]; do targets+=("$1"); shift; done
+    printf '\n== %s ==\n' "$profile"
+    timeout --kill-after=20s 2m cmake -S "$src" -B "$logs/$profile" "$@" 2>&1 |
+        tee "$logs/$profile-configure.log"
+    timeout --kill-after=20s 8m cmake --build "$logs/$profile" \
+        --parallel "${JOBS:-4}" --target "${targets[@]}" 2>&1 |
+        tee "$logs/$profile-test.log"
+}
+
+# Some fixtures choose their own 1/4-vCPU runs. The shared Ring 3 harness
+# defaults to both when no override is set; normal tests below set it explicitly.
+unset KOS_QEMU_CPUS
+if [[ $group == all || $group == driver ]]; then
+    run tx e1000-tx-test -DKOS_E1000_TX_TEST=ON
+    run rx e1000-rx-test -DKOS_E1000_RX_TEST=ON
+    run recovery e1000-recovery-test -DKOS_E1000_RECOVERY_TEST=ON
+fi
+if [[ $group == all || $group == transport ]]; then
+    run client tcp-lwip-test -DKOS_TCP_LWIP=ON -DKOS_TCP_LWIP_TEST=ON
+    run server tcp-server-ipv4-test tcp-ss-inventory-test \
+        -DKOS_TCP_LWIP=ON -DKOS_TCP_SERVER_TEST=ON -DKOS_TCP_SS_TEST=ON
+fi
+if [[ $group == all || $group == ring3 ]]; then
+    run user-tcp ring3-browser-tcp-test -DKOS_TCP_LWIP=ON \
+        -DKOS_TCP_MAILBOX_TEST=ON -DKOS_RING3_TCP_TEST=ON
+    run user-dns ring3-browser-dns-test -DKOS_RING3_DNS_TEST=ON
+fi
+if [[ $group == all || $group == ipv4 ]]; then
+    for cpus in 1 4; do
+        KOS_QEMU_CPUS=$cpus run "ipv4-${cpus}vcpu" \
+            ring3-net-test ring3-ping-test ring3-traceroute-test
+    done
+fi
+printf '\nOffline network integration passed (%s, QEMU TCG). Logs: %s\n' "$group" "$logs"

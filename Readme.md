@@ -508,7 +508,7 @@ KOs-System/
 - [ ] Relative mouse (pointer capture) for programs, and distance fog in gfx3d
 - [ ] Sound on real hardware (#40); blocked until a machine is available, see [what stops it](kernel/docs/audio_hda.md#real-hardware-39-40)
 - [x] User mode (Ring 3) and memory protection between kernel and programs, on by default and checked in CI with 1 and 4 CPUs; the remaining Ring 0 programs are listed in [the migration plan](kernel/docs/ring3-app-migration.md)
-- [ ] Complete e1000 TX/RX and a TCP stack
+- [ ] Complete e1000 TX/RX and a TCP stack ([offline integration tests](kernel/docs/net-integration.md))
 - [ ] Native i386 browser ([proposed architecture and budgets](kernel/docs/browser-architecture.md))
 - [ ] Full USB stack
 

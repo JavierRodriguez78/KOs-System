@@ -12,7 +12,7 @@ import time
 sys.dont_write_bytecode = True
 from qemu_accel import selected as selected_accel
 
-SIZE = 8192
+SIZE = 64 * 1024
 PASS = "NET158 TCP CLIENT PASS (stream, reorder, FIN, timeout, cancel, reconnect)"
 FAIL = "NET158 TCP CLIENT FAIL"
 
@@ -107,6 +107,8 @@ def run(iso, seed, cpus, dhcp=False, mailbox=False):
                         if FAIL in log or "TCP MAILBOX WORKER FAIL" in log:
                             break
                         if PASS in log:
+                            if log.count("NET158 TCP DUPLICATE DELIVERED") != 1:
+                                raise RuntimeError("guest did not demonstrate deterministic segment duplication")
                             if log.count("NET158 TCP ZERO WINDOW OBSERVED") != len(listeners):
                                 raise RuntimeError("guest did not demonstrate both closed receive windows")
                             if log.count("NET158 TCP CLEANUP REUSED") != 1:
@@ -114,7 +116,7 @@ def run(iso, seed, cpus, dhcp=False, mailbox=False):
                             if dhcp and "NetworkManager: DHCP lease from" not in log:
                                 raise RuntimeError("DHCP did not issue a lease")
                             mode = "DHCP" if dhcp else "static"
-                            print(f"lwIP TCP/IPv4: PASS ({cpus} vCPU, {mode}, 2 verified streams, zero-window recovery, repeated timeout/cancel, reorder, FIN, reconnect, lost SYN retried)")
+                            print(f"lwIP TCP/IPv4: PASS ({cpus} vCPU, {mode}, 64 KiB each way per stream, zero-window recovery, repeated timeout/cancel, reorder, duplicate, FIN, reconnect, lost SYN retried)")
                             return
                         time.sleep(0.1)
                     raise RuntimeError("guest did not confirm both connections")
