@@ -992,6 +992,55 @@ int kos_user_memtest(int argc, char** argv);
 int kos_user_fputest(int argc, char** argv);
 int kos_user_smpbench_worker(int argc, char** argv);
 
+#ifdef KOS_RING3_DNS_TEST
+/* The shared call() retries E_AGAIN; the asynchronous probe must observe it. */
+static int32_t dns_call(uint32_t op, uint32_t a, uint32_t b, uint32_t c) {
+    return kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, op), a, b, c);
+}
+static int dns_standalone_probe(int cleanup_only) {
+    static const char slow[] = "slow.test", alias[] = "ALIAS.Test.", missing[] = "missing.test";
+    static const char truncated[] = "truncated.test", disallowed[] = "outside.invalid";
+    uint32_t first = 0, second = 0;
+    int32_t h1 = dns_call(KOS_SC_DNS_START, (uint32_t)slow, sizeof(slow)-1, 1500);
+    if (h1 < 1) return 101;
+    if (cleanup_only) {
+        if (h1 < 5 || dns_call(KOS_SC_DNS_CLOSE, h1 - 1, 0, 0) != KOS_SC_E_HANDLE) return 102;
+        if (dns_call(KOS_SC_DNS_POLL, h1, (uint32_t)&first, 0) != KOS_SC_E_AGAIN ||
+            call(KOS_SC_SLEEP_TICKS, 1, 0, 0) != KOS_SC_OK) return 103;
+        return emit("dns cleanup PASS\n") ? 0 : 104; // reaper closes the unfinished handle.
+    }
+    const int32_t h2 = dns_call(KOS_SC_DNS_START, (uint32_t)alias, sizeof(alias)-1, 1500);
+    if (h2 < 1 || h1 == h2 ||
+        dns_call(KOS_SC_DNS_START, (uint32_t)missing, sizeof(missing)-1, 1500) != KOS_SC_E_CAPACITY ||
+        dns_call(KOS_SC_DNS_POLL, h2, 1, 0) != KOS_SC_E_ADDRESS ||
+        dns_call(KOS_SC_DNS_START, (uint32_t)disallowed, sizeof(disallowed)-1, 1500) != KOS_SC_E_ACCESS)
+        return 105;
+    int32_t status = KOS_SC_E_AGAIN;
+    for (unsigned i = 0; i < 250 && status == KOS_SC_E_AGAIN; ++i) {
+        if (dns_call(KOS_SC_DNS_POLL, h1, (uint32_t)&first, 0) != KOS_SC_E_AGAIN) return 106;
+        status = dns_call(KOS_SC_DNS_POLL, h2, (uint32_t)&second, 0);
+        if (status == KOS_SC_E_AGAIN) call(KOS_SC_SLEEP_TICKS, 1, 0, 0);
+    }
+    if (status != KOS_SC_OK || second != 0xc0000209u ||
+        dns_call(KOS_SC_DNS_CLOSE, h1, 0, 0) != KOS_SC_OK ||
+        dns_call(KOS_SC_DNS_POLL, h1, (uint32_t)&first, 0) != KOS_SC_E_HANDLE ||
+        dns_call(KOS_SC_DNS_CLOSE, h2, 0, 0) != KOS_SC_OK) return 107;
+    const int32_t h3 = dns_call(KOS_SC_DNS_START, (uint32_t)missing, sizeof(missing)-1, 1500);
+    const int32_t h4 = dns_call(KOS_SC_DNS_START, (uint32_t)truncated, sizeof(truncated)-1, 1500);
+    if (h3 < 1 || h4 < 1 || h3 == h1 || h4 == h2) return 108;
+    int32_t a = KOS_SC_E_AGAIN, b = KOS_SC_E_AGAIN;
+    for (unsigned i = 0; i < 250 && (a == KOS_SC_E_AGAIN || b == KOS_SC_E_AGAIN); ++i) {
+        a = dns_call(KOS_SC_DNS_POLL, h3, (uint32_t)&first, 0);
+        b = dns_call(KOS_SC_DNS_POLL, h4, (uint32_t)&second, 0);
+        if (a == KOS_SC_E_AGAIN || b == KOS_SC_E_AGAIN) call(KOS_SC_SLEEP_TICKS, 1, 0, 0);
+    }
+    if (a != KOS_SC_E_NOT_FOUND || b != KOS_SC_E_TOO_LONG ||
+        dns_call(KOS_SC_DNS_CLOSE, h3, 0, 0) != KOS_SC_OK) return 109;
+    // Leave h4 owned: a new process must not see the old handle.
+    return emit("dns nonblocking PASS\n") ? 0 : 110;
+}
+#endif
+
 int main(int argc, char** argv) {
     uint16_t cs;
     __asm__ volatile ("movw %%cs, %0" : "=r"(cs));
@@ -1027,6 +1076,10 @@ int main(int argc, char** argv) {
         return 1;
     }
     if (argc > 1) {
+#ifdef KOS_RING3_DNS_TEST
+        if (eq(argv[1], "probe-dns")) return dns_standalone_probe(0);
+        if (eq(argv[1], "probe-dns-cleanup")) return dns_standalone_probe(1);
+#endif
         if (eq(argv[1], "ifconfig")) {
             if (argc == 2) return ifconfig();
             print("ifconfig: Ring 3 supports read-only diagnostics\n");

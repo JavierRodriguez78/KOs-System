@@ -86,8 +86,17 @@
 #define KOS_SC_AUDIO_DRAIN     45
 #define KOS_SC_TOP_PANEL       46
 #define KOS_SC_TRUSTED_UTC     47
+/* Experimental fixture only; normal images return E_OPERATION. */
+#define KOS_SC_DNS_START       50
+#define KOS_SC_DNS_POLL        51
+#define KOS_SC_DNS_CLOSE       52
+#define KOS_SC_DNS_MAX_NAME   254
 #define KOS_SC_READ_AT_BYTES   4096
 #define KOS_SC_READ_AT_SIZE    16
+
+/* Opcode 47 is reserved for TRUSTED_UTC. */
+#define KOS_SC_ENTROPY         48
+#define KOS_SC_ENTROPY_MAX     64u
 
 #define KOS_SC_OK                0
 #define KOS_SC_E_CONTEXT        (-1)

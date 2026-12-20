@@ -1,0 +1,42 @@
+# Cancellable DNS A in protected mode (issue #164, fixture)
+
+This first slice is opt-in with `KOS_RING3_DNS_TEST=ON`. It talks only
+to the existing synthetic QEMU responder at 10.0.2.2, when configured
+as the guest resolver, grants access only to the bundled runuser probe
+pinned to CPU0, and permits only the fixture names under
+`.test`. Normal kernels do not dispatch the experimental opcodes, and
+the browser continues to use only offline content. Ping and traceroute
+keep their existing resolver.
+
+| Operation | Registers EBX / ECX / EDX | Result |
+| --- | --- | --- |
+| DNS_START (50) | name pointer / byte length (no NUL) / timeout in ms | Positive owned handle |
+| DNS_POLL (51) | handle / IPv4 pointer / zero | Pending, explicit error, or IPv4 word on success |
+| DNS_CLOSE (52) | handle / zero / zero | Cancels and invalidates the handle |
+
+At most four requests system-wide and two per process. Polling attempts
+at most one send (ARP or UDP) and never waits on the interface. Poll
+again after yielding or sleeping. A completed result stays available
+until close. Process reaping clears abandoned requests; late packets
+cannot populate a released slot. A response must match the configured
+resolver, destination address and port, DNS transaction ID, and original
+question. The bounded decoder accepts a CNAME chain and matching A data
+in the answer section, never unrelated A records. It rejects invalid
+compression and reports TC explicitly (`E_TOO_LONG`); there is no TCP
+fallback yet. NXDOMAIN and no matching A return `E_NOT_FOUND`.
+
+This is not a production resolver or an Internet security claim: the
+fixture has deterministic transaction IDs, no DNSSEC or cache, and no
+support for following a CNAME not resolved in the same response. The
+existing TCP worker does not yet expose Ring 3 sockets; a production
+transport, authorization and DNS ID/port entropy are follow-up work.
+
+Host:
+
+    c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -no-pie -I kernel/include tools/tests/dns_a_test.cpp -o /tmp/kos-dns-a
+    /tmp/kos-dns-a
+
+QEMU (1 and 4 vCPU, no external traffic):
+
+    cmake -S . -B /tmp/kos-dns-fixture -DKOS_RING3_DNS_TEST=ON
+    cmake --build /tmp/kos-dns-fixture --target ring3-browser-dns-test

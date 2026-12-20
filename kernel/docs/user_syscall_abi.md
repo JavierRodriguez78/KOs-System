@@ -55,6 +55,7 @@ nivel, la tarea, CR3 y su pila privilegiada antes de despachar.
 | 1 | 36, UPTIME | destino o 0, 8 o 0, 0 | Milisegundos desde el arranque; con destino, también los microsegundos (ver [Reloj](#reloj-uptime)). |
 | 1 | 46, TOP_PANEL | búfer, bytes, modo | Solo el monitor integrado con terminal concedida. Modo 0: geometría visible y contadores CPU (140 bytes); modo 1: copia de una trama de celdas (80×25, 4000 bytes). No da acceso al framebuffer ni a otras terminales. |
 | 1 | 47, TRUSTED_UTC | destino, 24, 0 | 0. UTC y margen solo si la referencia de arranque es fiable; si no, estado específico con hora y margen a cero. [Política UTC](browser-utc.md). |
+| 1 | 48, ENTROPY | destino, 1–64, 0 | 0 al copiar todos los bytes de semilla de hardware; error sin copiar si no hay fuente o se agotan los intentos. [Política de entropía](browser-entropy.md). |
 
 Errores: -1 contexto no apto, -2 ruta no encontrada, -5 fallo de E/S,
 -9 handle no concedido, inválido o de modo incorrecto, -11 reintentar

@@ -40,7 +40,11 @@ void RunUserHello(uint32_t argc, const char* const* argv, int32_t terminal) {
         return *text == *name;
     };
     inherited.grant_stdin = is("read") && argc == 2;
-    const bool needs_cpu0 = is("cat") || is("ls") || is("append") || is("ifconfig");
+    bool needs_cpu0 = is("cat") || is("ls") || is("append") || is("ifconfig");
+#ifdef KOS_RING3_DNS_TEST
+    inherited.grant_dns_fixture = is("probe-dns") || is("probe-dns-cleanup");
+    needs_cpu0 |= inherited.grant_dns_fixture;
+#endif
     if (terminal >= 0) {
         inherited.terminal_window = kos::gfx::Terminal::WindowOf(terminal);
         if (!inherited.terminal_window ||

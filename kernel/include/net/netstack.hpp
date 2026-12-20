@@ -60,6 +60,13 @@ int32_t ProbeUdp(uint32_t dst, uint16_t sport, uint16_t dport, uint8_t ttl,
 // DNS A lookup through the configured server (dotted quads parse directly).
 bool Resolve(const char* name, uint32_t* ip_out, uint32_t timeout_ms);
 
+#ifdef KOS_RING3_DNS_TEST
+int32_t StartUserDns(uint32_t owner, const char* name, uint32_t bytes, uint32_t timeout_ms);
+int32_t PollUserDns(uint32_t owner, uint32_t handle, uint32_t& address);
+int32_t CloseUserDns(uint32_t owner, uint32_t handle);
+void CancelUserDns(uint32_t owner);
+#endif
+
 // TXT records of name, one per line (out is NUL-terminated).
 bool ResolveTxt(const char* name, char* out, uint32_t out_size, uint32_t timeout_ms);
 
