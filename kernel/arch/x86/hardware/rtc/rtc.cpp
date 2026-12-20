@@ -26,14 +26,14 @@ static inline bool rtc_is_updating() {
 namespace {
 volatile uint32_t rtc_lock = 0;
 
-struct RawTime { uint8_t sec, min, hour, day, mon, yr, mode; };
+struct RawTime { uint8_t sec, min, hour, day, mon, yr, mode, validity; };
 
 bool Sample(RawTime& value) {
     if (rtc_is_updating()) return false;
     value = {cmos_read(CMOS_REG_SECONDS), cmos_read(CMOS_REG_MINUTES),
              cmos_read(CMOS_REG_HOURS), cmos_read(CMOS_REG_DAY),
              cmos_read(CMOS_REG_MONTH), cmos_read(CMOS_REG_YEAR),
-             cmos_read(CMOS_REG_STATUS_B)};
+             cmos_read(CMOS_REG_STATUS_B), cmos_read(0x0d)};
     return !rtc_is_updating();
 }
 
@@ -64,9 +64,8 @@ bool Decode(RawTime v, DateTime& out) {
     out = {year, v.mon, v.day, v.hour, v.min, v.sec};
     return true;
 }
-}
 
-bool RTC::TryRead(DateTime& out) {
+bool TryReadImpl(DateTime& out, bool requireValid) {
     uint32_t flags;
     asm volatile("pushfl; popl %0; cli" : "=r"(flags) :: "memory");
     bool ok = false;
@@ -75,8 +74,10 @@ bool RTC::TryRead(DateTime& out) {
             RawTime a{}, b{};
             if (Sample(a) && Sample(b) && a.sec == b.sec && a.min == b.min &&
                 a.hour == b.hour && a.day == b.day && a.mon == b.mon &&
-                a.yr == b.yr && a.mode == b.mode) {
-                ok = Decode(b, out);
+                a.yr == b.yr && a.mode == b.mode && a.validity == b.validity) {
+                // Register D VRT indicates valid RAM/time; register B SET freezes updates.
+                ok = (!requireValid || ((b.validity & 0x80u) && !(b.mode & 0x80u))) &&
+                     Decode(b, out);
                 break;
             }
         }
@@ -85,6 +86,11 @@ bool RTC::TryRead(DateTime& out) {
     if (flags & 0x200u) asm volatile("sti" ::: "memory");
     return ok;
 }
+
+}
+
+bool RTC::TryRead(DateTime& out) { return TryReadImpl(out, false); }
+bool RTC::TryReadTrusted(DateTime& out) { return TryReadImpl(out, true); }
 
 void RTC::Read(DateTime& out) {
     out = {};

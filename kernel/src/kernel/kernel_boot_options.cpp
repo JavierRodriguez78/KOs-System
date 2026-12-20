@@ -1,4 +1,5 @@
 #include <kernel/boot_options.hpp>
+#include <kernel/trusted_utc.hpp>
 #include <kernel/seed_entropy.hpp>
 #include <console/logger.hpp>
 #include <lib/string.hpp>
@@ -94,6 +95,7 @@ BootOptions BootOptions::ParseFromMultiboot(const void* mb_info, kos::common::ui
             if (cmd) {
                 opts.mousePollMode = applyCmdlineFlags(cmd, opts.mousePollMode);
                 opts.legacyExecution = HasExactToken(cmd, "exec=legacy");
+                opts.utcReference = utc::ParseBootReference(cmd);
                 // Parse display mode: look for "mode=text" or "mode=graphics"
                 if (String::strstr(cmd, "mode=text")) opts.mode = DisplayMode::Text;
                 else if (String::strstr(cmd, "mode=graphics")) opts.mode = DisplayMode::Graphics;
@@ -115,6 +117,7 @@ BootOptions BootOptions::ParseFromMultiboot(const void* mb_info, kos::common::ui
                 if (cmd) {
                     opts.mousePollMode = applyCmdlineFlags(cmd, opts.mousePollMode);
                     opts.legacyExecution = HasExactToken(cmd, "exec=legacy");
+                    opts.utcReference = utc::ParseBootReference(cmd);
                     if (String::strstr(cmd, "mode=text")) opts.mode = DisplayMode::Text;
                     else if (String::strstr(cmd, "mode=graphics")) opts.mode = DisplayMode::Graphics;
                 }
