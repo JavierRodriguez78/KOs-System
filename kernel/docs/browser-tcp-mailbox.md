@@ -82,3 +82,31 @@ requests back to the worker before a slot can be reused. The test checks a
 missing capability, invalid buffer and size, cross-owner poll and cancellation,
 repeated process exit, explicit cancel, timeout, and distinct payloads at 1
 and 4 vCPU. Normal images expose none of these selectors.
+
+## Exit with an established socket (#164)
+
+A second opt-in QEMU test complements the existing simultaneous-stream and
+timeout probes. Six different Ring 3 processes connect to the private
+reference peer, exchange bytes in both directions and then return without
+calling TCP CLOSE or CANCEL. The reference sends the prior process's handle
+value back to the next process; POLL and CANCEL must both reject that stale
+handle. Six consecutive exits exceed the number of available mailbox slots.
+
+The harness additionally checks the isolated NIC capture: each new local
+TCP connection sends a reset when its owner leaves. This proves worker
+cleanup on the wire instead of relying exclusively on a printed exit
+status. The capture contains only disposable fixture traffic and does not
+need an Internet connection.
+
+```sh
+unshare --user --map-root-user --net bash -ec '
+  ip link set dev lo up
+  cmake -S . -B /tmp/kos-tcp-exit -DKOS_TCP_LWIP=ON \
+    -DKOS_TCP_MAILBOX_TEST=ON -DKOS_RING3_TCP_TEST=ON
+  cmake --build /tmp/kos-tcp-exit --target ring3-tcp-live-exit-test
+'
+```
+
+The test uses 1 and 4 vCPU under QEMU TCG, with static configuration and DHCP
+respectively. It does not expose a production API, enable general TCP
+egress, or exercise GUI responsiveness.

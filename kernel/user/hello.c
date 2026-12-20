@@ -1213,6 +1213,45 @@ static int tcp_stream_probe(unsigned peer, int ss_probe) {
     return emit(peer ? "TCP stream 1 PASS\n" : "TCP stream 0 PASS\n") ? 0 : 122;
 }
 
+// Exit with an established socket, deliberately without CLOSE or CANCEL.
+static int tcp_live_exit_probe(void) {
+    const int32_t h = tcp_test_call(KOS_SC_TEST_TCP_OPEN, 5000, 0, 0);
+    if (h <= 0) return 135;
+    kos_test_tcp_result_t reply;
+    if (tcp_test_poll(h, &reply) || reply.result || reply.count) return 136;
+    uint8_t message[4], previous[4];
+    for (unsigned i = 0; i < sizeof(message); ++i)
+        message[i] = (uint8_t)((uint32_t)h >> (i * 8));
+    for (unsigned sent = 0, tries = 0; sent < sizeof(message); ++tries) {
+        if (tries == 300 || tcp_test_call(KOS_SC_TEST_TCP_WRITE, h, (uint32_t)(message + sent),
+                                         sizeof(message) - sent) ||
+            tcp_test_poll(h, &reply)) return 137;
+        if (reply.result == KOS_SC_E_AGAIN) {
+            (void)tcp_test_call(KOS_SC_SLEEP_TICKS, 1, 0, 0);
+            continue;
+        }
+        if (reply.result <= 0 || (uint32_t)reply.result > sizeof(message) - sent) return 138;
+        sent += (uint32_t)reply.result;
+    }
+    for (unsigned got = 0, tries = 0; got < sizeof(previous); ++tries) {
+        if (tries == 300 || tcp_test_call(KOS_SC_TEST_TCP_READ, h, 0, sizeof(previous) - got) ||
+            tcp_test_poll(h, &reply)) return 139;
+        if (reply.result == KOS_SC_E_AGAIN) {
+            (void)tcp_test_call(KOS_SC_SLEEP_TICKS, 1, 0, 0);
+            continue;
+        }
+        if (reply.result <= 0 || reply.count != (uint32_t)reply.result ||
+            reply.count > sizeof(previous) - got) return 140;
+        for (unsigned i = 0; i < reply.count; ++i) previous[got++] = reply.bytes[i];
+    }
+    uint32_t stale = 0;
+    for (unsigned i = 0; i < sizeof(previous); ++i) stale |= (uint32_t)previous[i] << (8 * i);
+    if (stale && (stale == (uint32_t)h ||
+        tcp_test_call(KOS_SC_TEST_TCP_POLL, stale, (uint32_t)&reply, sizeof(reply)) != KOS_SC_E_HANDLE ||
+        tcp_test_call(KOS_SC_TEST_TCP_CANCEL, stale, 0, 0) != KOS_SC_E_HANDLE)) return 141;
+    return emit("TCP live owner exit PASS\n") ? 0 : 142;
+}
+
 static int tcp_cleanup_probe(const char* mode) {
     const int32_t h = tcp_test_call(KOS_SC_TEST_TCP_OPEN, 300, 0, 0);
     if (h <= 0) return 123;
@@ -1249,6 +1288,7 @@ int main(int argc, char** argv) {
     }
     if (argc == 2 && (eq(argv[1], "probe-tcp-abandon") || eq(argv[1], "probe-tcp-cancel") ||
                       eq(argv[1], "probe-tcp-timeout"))) return tcp_cleanup_probe(argv[1]);
+    if (argc == 2 && eq(argv[1], "probe-tcp-live-exit")) return tcp_live_exit_probe();
     if (argc == 2 && eq(argv[1], "tcp-ungranted"))
         return tcp_test_call(KOS_SC_TEST_TCP_OPEN, 300, 0, 0) == KOS_SC_E_ACCESS &&
             emit("TCP capability denial PASS\n") ? 0 : 129;
