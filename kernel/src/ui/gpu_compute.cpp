@@ -309,7 +309,7 @@ void RunGpuCompute(bool memory, void (*sink)(void* ctx, const char* line), void*
             float* weights[LayerProduct::kMaxLayers] = {};      // for the CPU's turn
             bool held = true;
             for (uint32_t k = 0; k < z.layers && held; ++k)
-                held = (weights[k] = (float*)kos::memory::Heap::Alloc(z.side * z.side * sizeof(float), 16)) != nullptr;
+                held = (weights[k] = (float*)kos::memory::Heap::Alloc(z.side * z.side * (uint32_t)sizeof(float), 16)) != nullptr;
             Gpu3dResult r = held ? Do(OpenStep, &s) : Gpu3dResult::NoMemory;
             if (r == Gpu3dResult::Ok) {
                 r = Measure(z, weights, work, &t);
