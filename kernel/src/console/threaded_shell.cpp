@@ -401,7 +401,7 @@ void ThreadedShell::RunCommandLine() {
         
         TTY::Write("\nCPU telemetry:\n");
         TTY::Write("  cpustat [N|stream S] - Last N one-second samples: CPU, input latency, RAM, background work\n");
-        TTY::Write("  cpuload T S [fg] - Load: T threads for S seconds (background unless fg)\n");
+        TTY::Write("  cpuload T S [B] [fg] - Load: T threads for S seconds, in bursts of B (background unless fg)\n");
         TTY::Write("  cpuquota [on|off|-10|-5|0|+5|+10 [S]|sweep S] - Background CPU quota\n");
         TTY::Write("  cpumodel [test] - The adaptive CPU model; test: its self-check\n");
         TTY::Write("  cpuadapt [on|off|observe|active rule|active model|log [N]|model none|test|bad] - The adaptive CPU service\n");
@@ -612,22 +612,25 @@ void ThreadedShell::RunCommandLine() {
 
     // Fast-path: `cpuload THREADS SECONDS`, a controlled background load (#80)
     if (String::strcmp((const int8_t*)command, (const int8_t*)"cpuload", 7) == 0 && command[7] == '\0') {
-        uint32_t v[2] = {0, 0};
+        uint32_t v[3] = {0, 0, 0};
         const char* p = args;
-        for (int i = 0; i < 2 && p && *p; ++i) {
+        for (int i = 0; i < 3 && p && *p; ++i) {
             while (*p == ' ') ++p;
             while (*p >= '0' && *p <= '9' && v[i] < 100000) v[i] = v[i] * 10 + (uint32_t)(*p++ - '0');
         }
         while (p && *p == ' ') ++p;
         const bool fg = p && p[0] == 'f' && p[1] == 'g' && (p[2] == '\0' || p[2] == ' ');
         if (!v[0] || !v[1]) {
-            TTY::Write("usage: cpuload THREADS SECONDS [fg] (work at normal priority, one CPU each in turn;\n"
+            TTY::Write("usage: cpuload THREADS SECONDS [BURST] [fg] (work at normal priority, one CPU each in turn;\n"
+                       "       BURST: that many seconds of work, then as many of rest;\n"
                        "       background unless fg: fg threads are never limited by cpuquota)\n");
         } else {
             char line[96];
-            const uint32_t started = kos::process::telemetry::StartLoad(v[0], v[1], !fg);
-            kos::sys::snprintf(line, sizeof line, "cpuload: %u %s threads for %u s\n", started,
-                               fg ? "foreground" : "background", v[1]);
+            const uint32_t started = kos::process::telemetry::StartLoad(v[0], v[1], !fg, v[2]);
+            char bursts[32] = "";
+            if (v[2]) kos::sys::snprintf(bursts, sizeof bursts, ", in bursts of %u s", v[2]);
+            kos::sys::snprintf(line, sizeof line, "cpuload: %u %s threads for %u s%s\n", started,
+                               fg ? "foreground" : "background", v[1], bursts);
             TTY::Write(line);
             kos::lib::serial_write(line);
         }

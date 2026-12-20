@@ -134,6 +134,13 @@ endif()
 if(KOS_TCP_MAILBOX_TEST)
     target_compile_definitions(kernel_objs PRIVATE KOS_TCP_MAILBOX_TEST)
 endif()
+option(KOS_RING3_TCP_TEST "Expose isolated TCP only to the private Ring 3 test probes" OFF)
+if(KOS_RING3_TCP_TEST)
+    if(NOT KOS_TCP_MAILBOX_TEST)
+        message(FATAL_ERROR "KOS_RING3_TCP_TEST requires KOS_TCP_MAILBOX_TEST")
+    endif()
+    target_compile_definitions(kernel_objs PRIVATE KOS_RING3_TCP_TEST)
+endif()
 if(KOS_TCP_LWIP_TEST AND NOT KOS_TCP_LWIP)
     message(FATAL_ERROR "KOS_TCP_LWIP_TEST requires KOS_TCP_LWIP")
 endif()
@@ -244,6 +251,9 @@ target_include_directories(kernel_objs PRIVATE ${KOS_INCLUDE_DIR} ${KOS_ROOT_DIR
 # Build the bundled Ring 3 demo as a separate freestanding ELF32. Only
 # the explicitly selected shell command starts it in an isolated space.
 set(KOS_USER_HELLO_DEFINES)
+if(KOS_RING3_TCP_TEST)
+    list(APPEND KOS_USER_HELLO_DEFINES -DKOS_RING3_TCP_TEST)
+endif()
 option(KOS_RING3_DNS_TEST "Enable the isolated Ring 3 DNS fixture" OFF)
 if(KOS_RING3_DNS_TEST)
     target_compile_definitions(kernel_objs PRIVATE KOS_RING3_DNS_TEST)
@@ -1247,7 +1257,11 @@ if(KOS_TCP_SERVER_TEST)
         DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 endif()
 
-if(KOS_TCP_MAILBOX_TEST)
+if(KOS_RING3_TCP_TEST)
+    add_custom_target(ring3-browser-tcp-test
+        COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_tcp_test.py" "${ISO_OUT}" "${KOS_SEED}"
+        DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+elseif(KOS_TCP_MAILBOX_TEST)
     add_custom_target(tcp-mailbox-worker-test
         COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/tcp_lwip_test.py" "${ISO_OUT}" "${KOS_SEED}" --mailbox
         DEPENDS iso diskimg USES_TERMINAL VERBATIM)

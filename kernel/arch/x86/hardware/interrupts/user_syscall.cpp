@@ -13,6 +13,10 @@
 #include <memory/heap.hpp>
 #include <memory/pmm.hpp>
 #include <net/netstack.hpp>
+#ifdef KOS_RING3_TCP_TEST
+#include <net/tcp_ipv4.hpp>
+#include <kos/user_tcp_test.h>
+#endif
 #include <ui/route_map.hpp>
 #include <net/nic.hpp>
 #include <memory/uaccess.hpp>
@@ -163,6 +167,63 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
                 }
                 break;
             }
+#ifdef KOS_RING3_TCP_TEST
+            case KOS_SC_TEST_TCP_OPEN: case KOS_SC_TEST_TCP_READ:
+            case KOS_SC_TEST_TCP_WRITE: case KOS_SC_TEST_TCP_POLL:
+            case KOS_SC_TEST_TCP_CLOSE: case KOS_SC_TEST_TCP_CANCEL: {
+                namespace tcp = kos::net::tcp_ipv4;
+                using Mailbox = kos::net::UserTcpMailbox;
+                static_assert(Mailbox::MaxBytes == KOS_TEST_TCP_MAX_BYTES, "mailbox cap");
+                uint8_t peer = 0xff;
+                const auto owner = scheduler->UserTcpFixtureOwner(peer);
+                if (!owner) { result = KOS_SC_E_ACCESS; break; }
+                if (op == KOS_SC_TEST_TCP_OPEN) {
+                    if (frame.ebx < 100 || frame.ebx > 5000 || frame.ecx || frame.edx) {
+                        result = KOS_SC_E_ARGUMENT; break;
+                    }
+                    const auto h = tcp::OpenMailboxPeer(owner, peer, uint16_t(frame.ebx));
+                    result = h ? int32_t(h) : KOS_SC_E_CAPACITY;
+                } else if (op == KOS_SC_TEST_TCP_POLL) {
+                    if (frame.edx != sizeof(kos_test_tcp_result_t)) {
+                        result = KOS_SC_E_ARGUMENT; break;
+                    }
+                    Mailbox::Reply reply{};
+                    uint32_t ticket{};
+                    result = tcp::PollUserMailbox(owner, frame.ebx, reply, ticket);
+                    if (result != KOS_SC_OK) break;
+                    kos_test_tcp_result_t out{};
+                    out.result = reply.result;
+                    out.count = reply.count;
+                    for (uint32_t i = 0; i < out.count; ++i) out.bytes[i] = reply.bytes[i];
+                    if (uaccess::CopyToUser(frame.ecx, &out, sizeof(out), sizeof(out)) != uaccess::Result::Ok) {
+                        result = KOS_SC_E_ADDRESS; break;
+                    }
+                    if (!tcp::AcknowledgeMailbox(owner, frame.ebx, ticket)) result = KOS_SC_E_CANCELLED;
+                } else if (op == KOS_SC_TEST_TCP_CANCEL) {
+                    result = frame.ecx || frame.edx ? KOS_SC_E_ARGUMENT :
+                        tcp::CancelMailbox(owner, frame.ebx) ? KOS_SC_OK : KOS_SC_E_HANDLE;
+                } else {
+                    Mailbox::Command cmd{};
+                    if (op == KOS_SC_TEST_TCP_CLOSE) {
+                        if (frame.ecx || frame.edx) { result = KOS_SC_E_ARGUMENT; break; }
+                        cmd.op = Mailbox::Op::Close;
+                    } else {
+                        if (!frame.edx || frame.edx > KOS_TEST_TCP_MAX_BYTES ||
+                            (op == KOS_SC_TEST_TCP_READ && frame.ecx)) {
+                            result = KOS_SC_E_ARGUMENT; break;
+                        }
+                        cmd.count = uint16_t(frame.edx);
+                        cmd.op = op == KOS_SC_TEST_TCP_READ ? Mailbox::Op::Read : Mailbox::Op::Write;
+                        if (cmd.op == Mailbox::Op::Write &&
+                            uaccess::CopyFromUser(cmd.bytes, sizeof(cmd.bytes), frame.ecx, cmd.count) != uaccess::Result::Ok) {
+                            result = KOS_SC_E_ADDRESS; break;
+                        }
+                    }
+                    result = tcp::SubmitMailbox(owner, frame.ebx, cmd) ? KOS_SC_OK : KOS_SC_E_HANDLE;
+                }
+                break;
+            }
+#endif
             case KOS_SC_MAC_STATUS: {
                 kos_user_mac_status_t info{sizeof(info), {}, {}};
                 if (frame.ecx != sizeof(info) || frame.edx) { result = KOS_SC_E_ARGUMENT; break; }

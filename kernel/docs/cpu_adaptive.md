@@ -150,6 +150,50 @@ If background work does less than 25% of what it did at 100%, the pilot raises
 the quota 5 points instead, and does not go below that again until the load
 changes.
 
+## The rule against the normal policy
+
+Measured in KOs on 2026-12-20 (#83): QEMU 8.2, TCG, on an Intel Core
+i7-9700F, with a program drawing in front of a fixed load.
+
+```sh
+python3 tools/cpu_adaptive_compare.py ISO SEED OUT_DIR --game ceniza.uelf --runs 2
+```
+
+Each run lasts 4 minutes and the figures are means over its second half; the
+first is the way down. The second pass takes the policies in the opposite
+order. The tool repeats a run when other work used the computer.
+
+| Scenario | Frame time (ms), normal → rule: pass 1 | pass 2 | Background work kept |
+|---|---|---|---|
+| ceniza, 1 vCPU, 2 threads | 329 → 264 (−20%) | 343 → 214 (−38%) | 39%, 31% |
+| ceniza, 2 vCPU, 2 threads | 273 → 228 (−17%) | 332 → 220 (−34%) | 35%, 35% |
+| ceniza, 2 vCPU, 6 threads | 452 → 247 (−45%) | 543 → 255 (−53%) | 43%, 36% |
+| ceniza, 4 vCPU, 8 threads | 493 → 242 (−51%) | 449 → 248 (−45%) | 42%, 33% |
+| cube3d, 2 vCPU, 3 threads and 1 in the foreground | 175 → 103 (−42%) | 148 → 104 (−30%) | 39%, 36% |
+| cube3d, 3 vCPU, 6 threads | 145 → 75 (−49%) | 148 → 69 (−53%) | 34%, 29% |
+| ceniza, 2 vCPU, 6 threads, 30 s on and 30 s off | 312 → 311 | 321 → 307 (−5%) | 103%, 93% |
+| ceniza, 2 vCPU, no load | 203 → 190 (−6%) | 192 → 194 (+2%) | - |
+
+- Under a steady load the rule wins all 12 comparisons and leaves background
+  work over the 25% agreed beforehand. How much it wins varies a lot between
+  passes.
+- Without a load it never touched the quota, so the last row is what the
+  noise alone does.
+- With bursts it neither helps nor harms: getting down to a useful quota takes
+  longer than a burst lasts.
+- It settles. In 4 minutes the quota of the 6-thread scenario still moved
+  between 20% and 40%, so it was measured once more for 20 minutes: 8 changes
+  down in the first one, then a single one, from 20% to 25%, in the other 19
+  (`--only game-2-6 --policy rule --seconds 1200`).
+- A step cost 45 to 62 µs on average, once a second, except in one run with
+  193 µs: there one step took 41 ms, most likely with another thread on the
+  CPU meanwhile, and was dropped for being over its budget. The service's
+  memory is under 16 KiB.
+
+The model is not in this comparison. It did not beat the rule on the recorded
+samples ([training](cpu_training.md#results)), so KOs refuses to put it in
+charge. The rule stays opt-in, and by default the service only observes.
+
 ## On the desktop
 
 The *NEURAL NET* tile shows the model's 6-8-5 network with the values of its
@@ -209,7 +253,13 @@ CPU (latencies: medians of complete windows, one run each):
 
 - The p95 of a few windows moves this much from run to run, in both
   directions: these figures do not show that the service costs latency, nor
-  rule out a small cost with 1 vCPU. #83 must repeat the runs.
+  rule out a small cost with 1 vCPU.
+- They always had the service second. Measured in alternating order on
+  2026-12-20 with 2 vCPU ([`tools/cpu_adaptive_latency.py`](../../tools/cpu_adaptive_latency.py),
+  two boots, 8 blocks of 8 windows for each state), the mean p95 was 54.7 ms
+  without the service (37.5 to 71.4) and 47.2 ms with it (38.8 to 63.1). The
+  difference is within the noise (p = 0.14 in a permutation test): no cost
+  shows. `cpu-adaptive-test` now measures without, with, with and without.
 - A step is timed with the clock, so it includes any time in which another
   thread took the CPU. That is the likely cause of the one long step with
   1 vCPU. Its proposals were dropped, as designed.
