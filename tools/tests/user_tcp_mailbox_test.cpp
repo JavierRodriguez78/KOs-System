@@ -93,8 +93,13 @@ int main() {
     listen.op = Op::Listen;
     listen.ipv4 = 0x0a00024du;
     listen.port = 19010;
-    auto server = box.open(44, listen, 24);
-    CHECK(server && !box.open(55, listen));
+    using ListenerOpen = Mailbox::ListenerOpen;
+    CHECK(box.open_listener(0, listen, 0).status == ListenerOpen::Invalid);
+    auto opened = box.open_listener(44, listen, 24);
+    const auto server = opened.handle;
+    CHECK(opened.status == ListenerOpen::Open && server && !box.open(55, listen));
+    const auto busy = box.open_listener(55, listen, 25);
+    CHECK(busy.status == ListenerOpen::Busy && !busy.handle);
     CHECK(!box.diagnostic_owner(Mailbox::StreamSlots, server, uid));
     CHECK(box.take(Mailbox::StreamSlots, x) && box.finish(x, {}));
     CHECK(!box.diagnostic_owner(Mailbox::StreamSlots, server, uid));
@@ -142,9 +147,14 @@ int main() {
     CHECK(!box.diagnostic_owner(Mailbox::StreamSlots, server, uid));
     CHECK(box.owns(44, first)); // closing a listener preserves published streams
     CHECK(box.diagnostic_owner(0, first, uid) && uid == 24);
-    CHECK(!box.open(55, listen) && box.take(1, x) && x.command.op == Op::Abort);
-    CHECK(box.finish(x, {}) && box.take(Mailbox::StreamSlots, x) && box.finish(x, {}));
-    const auto rebound = box.open(55, listen, 25);
+    CHECK(box.open_listener(55, listen, 25).status == ListenerOpen::Draining);
+    CHECK(box.take(1, x) && x.command.op == Op::Abort);
+    CHECK(box.finish(x, {}) && box.take(Mailbox::StreamSlots, x));
+    CHECK(box.open_listener(55, listen, 25).status == ListenerOpen::Draining);
+    CHECK(box.finish(x, {}));
+    const auto recover = box.open_listener(55, listen, 25);
+    CHECK(recover.status == ListenerOpen::Open);
+    const auto rebound = recover.handle;
     CHECK(rebound && rebound != server && !box.finish_accept(y, slot, accepted_handle));
     CHECK(box.take(Mailbox::StreamSlots, x) && box.finish(x, {}));
     CHECK(box.peek(55, rebound, reply, ticket) && box.acknowledge(55, rebound, ticket));

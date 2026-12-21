@@ -204,8 +204,7 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
                     if (!scheduler->GetCurrentUserProcessInfo(caller) || caller.uid == 0xffffffffu) {
                         result = KOS_SC_E_ACCESS; break;
                     }
-                    const auto h = tcp::OpenMailboxListener(owner, caller.uid);
-                    result = h ? int32_t(h) : KOS_SC_E_CAPACITY;
+                    result = tcp::OpenMailboxListener(owner, caller.uid);
                 } else if (op == KOS_SC_TEST_TCP_ACCEPT) {
                     if (frame.ecx < 100 || frame.ecx > 5000 || frame.edx) {
                         result = KOS_SC_E_ARGUMENT; break;

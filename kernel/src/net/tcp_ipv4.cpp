@@ -1534,13 +1534,22 @@ uint32_t OpenMailboxPeer(uint32_t owner, unsigned peer, uint16_t timeout_ms, uin
     return mailbox.open(owner, cmd, uid);
 }
 #ifdef KOS_RING3_PASSIVE_TEST
-uint32_t OpenMailboxListener(uint32_t owner, uint32_t uid) {
+int32_t OpenMailboxListener(uint32_t owner, uint32_t uid) {
     Mailbox::Command cmd{};
     cmd.op = MailOp::Listen;
     cmd.ipv4 = passive_bind_ip();
+    if (!cmd.ipv4) return KOS_SC_E_UNAVAILABLE;
     cmd.port = passive_port;
     MailboxGuard guard;
-    return mailbox.open(owner, cmd, uid);
+    const auto request = mailbox.open_listener(owner, cmd, uid);
+    switch (request.status) {
+    case Mailbox::ListenerOpen::Open: return int32_t(request.handle);
+    case Mailbox::ListenerOpen::Busy: return KOS_SC_E_EXISTS;
+    case Mailbox::ListenerOpen::Draining: return KOS_SC_E_AGAIN;
+    case Mailbox::ListenerOpen::Capacity: return KOS_SC_E_CAPACITY;
+    case Mailbox::ListenerOpen::Invalid: return KOS_SC_E_ARGUMENT;
+    }
+    return KOS_SC_E_OPERATION;
 }
 #endif
 bool SubmitMailbox(uint32_t owner, uint32_t handle, const Mailbox::Command& cmd) {

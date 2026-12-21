@@ -32,7 +32,8 @@ kos_user_tcp_inventory_t ReadInventory(uint32_t uid);
 // Kernel-only bridge for the private QEMU fixture. No user ABI yet.
 uint32_t OpenMailboxPeer(uint32_t owner, unsigned peer, uint16_t timeout_ms, uint32_t uid = 0xffffffffu);
 #ifdef KOS_RING3_PASSIVE_TEST
-uint32_t OpenMailboxListener(uint32_t owner, uint32_t uid);
+// Positive pending handle, or a signed KOS_SC_E_* result.
+int32_t OpenMailboxListener(uint32_t owner, uint32_t uid);
 #endif
 bool SubmitMailbox(uint32_t owner, uint32_t handle, const UserTcpMailbox::Command& command);
 bool PeekMailbox(uint32_t owner, uint32_t handle, UserTcpMailbox::Reply& reply, uint32_t& ticket);

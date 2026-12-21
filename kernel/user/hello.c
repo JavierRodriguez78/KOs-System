@@ -1233,10 +1233,10 @@ static int tcp_passive_listener_row(const kos_user_tcp_row_t* row) {
 static int32_t tcp_passive_open(void) {
     for (unsigned n = 0; n < 100; ++n) {
         const int32_t listener = tcp_test_call(KOS_SC_TEST_TCP_LISTEN, 0, 0, 0);
-        if (listener != KOS_SC_E_CAPACITY) return listener;
+        if (listener != KOS_SC_E_AGAIN) return listener;
         (void)call(KOS_SC_SLEEP_TICKS, 1, 0, 0);
     }
-    return KOS_SC_E_CAPACITY;
+    return KOS_SC_E_TIMEOUT;
 }
 
 static int tcp_passive_cancel_probe(void) {
@@ -1282,7 +1282,7 @@ static int tcp_passive_probe(int orderly_close) {
     }
     if (!view.count || !tcp_passive_listener_row(&view.rows[0])) return 173;
 #endif
-    if (tcp_test_call(KOS_SC_TEST_TCP_LISTEN, 0, 0, 0) != KOS_SC_E_CAPACITY ||
+    if (tcp_test_call(KOS_SC_TEST_TCP_LISTEN, 0, 0, 0) != KOS_SC_E_EXISTS ||
         tcp_test_call(KOS_SC_TEST_TCP_ACCEPT, listener, 5001, 0) != KOS_SC_E_ARGUMENT ||
         tcp_test_call(KOS_SC_TEST_TCP_ACCEPT, listener, 5000, 0) != KOS_SC_OK)
         return 162;

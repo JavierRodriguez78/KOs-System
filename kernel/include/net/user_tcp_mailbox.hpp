@@ -28,16 +28,28 @@ public:
         uint8_t bytes[MaxBytes]{};
     };
 
+    enum class ListenerOpen { Open, Busy, Draining, Capacity, Invalid };
+    struct ListenerResult {
+        ListenerOpen status;
+        uint32_t handle{};
+    };
+
+    ListenerResult open_listener(uint32_t owner, const Command& command, uint32_t uid) {
+        if (!owner || command.op != Op::Listen || !valid(command)) return {ListenerOpen::Invalid};
+        auto& e = entries_[StreamSlots];
+        if (e.state == State::AbortPending || e.state == State::Aborting)
+            return {ListenerOpen::Draining};
+        if (e.state != State::Free) return {ListenerOpen::Busy};
+        if (!can_issue()) return {ListenerOpen::Capacity};
+        return {ListenerOpen::Open, start(e, owner, command, uid)};
+    }
+
     // Owner is a nonzero process-instance ID from the kernel. Outgoing
     // connect remains one per owner; accepted streams share the same two
     // physical stream slots. The listener has a separate, single slot.
     uint32_t open(uint32_t owner, const Command& command, uint32_t uid = 0xffffffffu) {
-        if (!owner || (command.op != Op::Connect && command.op != Op::Listen) ||
-            !valid(command) || !can_issue()) return 0;
-        if (command.op == Op::Listen) {
-            auto& e = entries_[StreamSlots];
-            return e.state == State::Free ? start(e, owner, command, uid) : 0;
-        }
+        if (command.op == Op::Listen) return open_listener(owner, command, uid).handle;
+        if (!owner || command.op != Op::Connect || !valid(command) || !can_issue()) return 0;
         for (unsigned i = 0; i < StreamSlots; ++i)
             if (entries_[i].owner == owner) return 0;
         for (unsigned i = 0; i < StreamSlots; ++i)

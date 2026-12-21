@@ -41,6 +41,12 @@ address or port and does not start the synthetic kernel listener. Outgoing
 connect remains denied in this build. A failed accept result copy to userspace
 leaves the child reserved for a retry; process exit reclaims both handles.
 
+A second LISTEN returns E_EXISTS while that endpoint is reserved or listening.
+E_AGAIN means the worker is still tearing down the cancelled listener; callers
+may wait and retry instead of treating it as a new bind. E_UNAVAILABLE indicates
+that the interface has no IPv4 address. A positive handle only queues the
+request: poll it for the worker's actual bind/listen result.
+
 Run in a Linux network namespace with only loopback active:
 
     cmake -S . -B /tmp/kos-ring3-passive -DKOS_TCP_LWIP=ON \
