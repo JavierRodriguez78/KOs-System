@@ -35,7 +35,14 @@ def preflight(mode):
         print(f"QEMU {mode.upper()} preflight failed before guest execution: "
               f"{proc.stderr.strip() or proc.returncode}", file=sys.stderr)
         return 1
-    replies = [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
+    try:
+        replies = [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
+    except json.JSONDecodeError:
+        print(f"QMP returned malformed data; {mode.upper()} was not verified", file=sys.stderr)
+        return 1
+    if not all(isinstance(reply, dict) for reply in replies):
+        print(f"QMP returned an invalid object; {mode.upper()} was not verified", file=sys.stderr)
+        return 1
     result = next((r.get("return") for r in replies if r.get("id") == "query-kvm"), None)
     if not isinstance(result, dict) or result.get("enabled") is not (mode == "kvm"):
         print(f"QMP did not confirm the requested accelerator: {mode}", file=sys.stderr)
