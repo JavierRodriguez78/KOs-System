@@ -37,3 +37,13 @@ lwIP client fixture, not production or per-process allocations. Production
 Ring 3 sockets (including accept and loopback) and physical/KVM validation
 remain outside this fixture matrix. No experimental fixtures are enabled in
 the normal image and the README roadmap checkbox stays open.
+
+
+## CI dependencies
+
+The Ubuntu 24.04 jobs for Network integration and Ring 3 share
+the same package setup. It uses the runner's signed Ubuntu sources
+for both index refresh and installation, without editing the runner's
+APT configuration. Third-party sources preinstalled on the runner are
+not needed by these jobs. A failure from the Ubuntu sources still
+fails the dependency step before the offline tests run.

@@ -29,11 +29,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install build and emulation tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential gcc-multilib g++-multilib cmake iproute2 util-linux \
-            grub-pc-bin grub-common xorriso mtools dosfstools python3 qemu-system-x86
+        run: bash tools/ci_install_qemu_deps.sh
       - name: Run without external network access
         run: |
           sudo unshare --net bash -ec '
