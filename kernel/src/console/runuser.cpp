@@ -3,6 +3,7 @@
 #include <graphics/terminal.hpp>
 #include <services/user_service.hpp>
 #include <lib/stdio.hpp>
+#include <lib/string.hpp>
 #include <lib/user_elf.hpp>
 #include <process/scheduler.hpp>
 
@@ -71,9 +72,10 @@ void RunUserHello(uint32_t argc, const char* const* argv, int32_t terminal) {
 #endif
 #ifdef KOS_RING3_LOOPBACK_PAIR_TEST
     const bool loop_pair = is("probe-tcp-local-pair");
-    if (loop_pair && argc == 2) {
+    const bool cancel_pair = loop_pair && argc == 3 && kos::lib::String::strcmp(argv[2], "cancel") == 0;
+    if (loop_pair && (argc == 2 || cancel_pair)) {
 #else
-    constexpr bool loop_pair = false;
+    constexpr bool loop_pair = false, cancel_pair = false;
     if ((is("probe-tcp-pair") || ss_probe) && argc == 2) {
 #endif
         uint32_t children[2]{};
@@ -81,7 +83,7 @@ void RunUserHello(uint32_t argc, const char* const* argv, int32_t terminal) {
         for (unsigned i = 0; i < 2; ++i) {
             kos::lib::UserElf child;
             const char* args[] = {"runuser", loop_pair ? "tcp-local-role" :
-                ss_probe ? "tcp-ss-stream" : "tcp-stream", i ? "1" : "0"};
+                ss_probe ? "tcp-ss-stream" : "tcp-stream", i ? "1" : "0", "cancel"};
 #ifdef KOS_TCP_SS_TEST
             if (ss_probe) {
                 inherited.uid = accounts[i]->uid;
@@ -91,7 +93,7 @@ void RunUserHello(uint32_t argc, const char* const* argv, int32_t terminal) {
             inherited.tcp_fixture_peer = loop_pair ?
                 (i ? UserProcessContext::TcpFixtureLocalClient : UserProcessContext::TcpFixtureListener)
                 : uint8_t(i);
-            if (child.Prepare(kos_hello_user_begin, len, 3, args) != kos::lib::UserElfResult::Ok)
+            if (child.Prepare(kos_hello_user_begin, len, cancel_pair ? 4u : 3u, args) != kos::lib::UserElfResult::Ok)
                 break;
             children[i] = child.Start("tcp-ring3-probe", true, i ? smp::OnlineCount() - 1 : 0,
                                       &inherited);

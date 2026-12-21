@@ -203,6 +203,10 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
 #ifdef KOS_RING3_PASSIVE_TEST
             case KOS_SC_TEST_TCP_LISTEN: case KOS_SC_TEST_TCP_ACCEPT:
 #endif
+#ifdef KOS_RING3_LOOPBACK_PAIR_TEST
+            case KOS_SC_TCP_WRITE: case KOS_SC_TCP_READ: case KOS_SC_TCP_POLL:
+            case KOS_SC_TCP_CLOSE: case KOS_SC_TCP_CANCEL:
+#endif
             case KOS_SC_TEST_TCP_OPEN: case KOS_SC_TEST_TCP_READ:
             case KOS_SC_TEST_TCP_WRITE: case KOS_SC_TEST_TCP_POLL:
             case KOS_SC_TEST_TCP_CLOSE: case KOS_SC_TEST_TCP_CANCEL: {
@@ -212,20 +216,35 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
                 uint8_t peer = 0xff;
                 const auto owner = scheduler->UserTcpFixtureOwner(peer);
                 if (!owner) { result = KOS_SC_E_ACCESS; break; }
+                auto operation = op;
+#ifdef KOS_RING3_LOOPBACK_PAIR_TEST
+                const bool client = peer == process::UserProcessContext::TcpFixtureLocalClient;
+                const bool client_io = op >= KOS_SC_TCP_WRITE && op <= KOS_SC_TCP_CANCEL;
+                // The client uses its own ABI. The listener remains a separate fixture.
+                if (client != client_io) { result = KOS_SC_E_ACCESS; break; }
+                switch (op) {
+                    case KOS_SC_TCP_WRITE:  operation = KOS_SC_TEST_TCP_WRITE; break;
+                    case KOS_SC_TCP_READ:   operation = KOS_SC_TEST_TCP_READ; break;
+                    case KOS_SC_TCP_POLL:   operation = KOS_SC_TEST_TCP_POLL; break;
+                    case KOS_SC_TCP_CLOSE:  operation = KOS_SC_TEST_TCP_CLOSE; break;
+                    case KOS_SC_TCP_CANCEL: operation = KOS_SC_TEST_TCP_CANCEL; break;
+                    default: break;
+                }
+#endif
 #ifdef KOS_RING3_PASSIVE_TEST
-                if (op == KOS_SC_TEST_TCP_LISTEN || op == KOS_SC_TEST_TCP_ACCEPT) {
+                if (operation == KOS_SC_TEST_TCP_LISTEN || operation == KOS_SC_TEST_TCP_ACCEPT) {
                     if (peer != kos::process::UserProcessContext::TcpFixtureListener) {
                         result = KOS_SC_E_ACCESS; break;
                     }
                 }
-                if (op == KOS_SC_TEST_TCP_LISTEN) {
+                if (operation == KOS_SC_TEST_TCP_LISTEN) {
                     if (frame.ebx || frame.ecx || frame.edx) { result = KOS_SC_E_ARGUMENT; break; }
                     kos_user_process_info_t caller{};
                     if (!scheduler->GetCurrentUserProcessInfo(caller) || caller.uid == 0xffffffffu) {
                         result = KOS_SC_E_ACCESS; break;
                     }
                     result = tcp::OpenMailboxListener(owner, caller.uid);
-                } else if (op == KOS_SC_TEST_TCP_ACCEPT) {
+                } else if (operation == KOS_SC_TEST_TCP_ACCEPT) {
                     if (frame.ecx < 100 || frame.ecx > 5000 || frame.edx) {
                         result = KOS_SC_E_ARGUMENT; break;
                     }
@@ -233,10 +252,10 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
                     cmd.op = Mailbox::Op::Accept;
                     cmd.timeout_ms = uint16_t(frame.ecx);
                     result = tcp::SubmitMailbox(owner, frame.ebx, cmd) ? KOS_SC_OK : KOS_SC_E_HANDLE;
-                } else if (op == KOS_SC_TEST_TCP_OPEN) {
+                } else if (operation == KOS_SC_TEST_TCP_OPEN) {
                     result = KOS_SC_E_ACCESS; break;
 #else
-                if (op == KOS_SC_TEST_TCP_OPEN) {
+                if (operation == KOS_SC_TEST_TCP_OPEN) {
 #endif
 #ifndef KOS_RING3_PASSIVE_TEST
                     if (frame.ebx < 100 || frame.ebx > 5000 || frame.ecx || frame.edx) {
@@ -249,15 +268,15 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
                     const auto h = tcp::OpenMailboxPeer(owner, peer, uint16_t(frame.ebx), caller.uid);
                     result = h ? int32_t(h) : KOS_SC_E_CAPACITY;
 #endif
-                } else if (op == KOS_SC_TEST_TCP_POLL) {
-                    if (frame.edx != sizeof(kos_test_tcp_result_t)) {
+                } else if (operation == KOS_SC_TEST_TCP_POLL) {
+                    if (frame.edx != sizeof(kos_user_tcp_result_t)) {
                         result = KOS_SC_E_ARGUMENT; break;
                     }
                     Mailbox::Reply reply{};
                     uint32_t ticket{};
                     result = tcp::PollUserMailbox(owner, frame.ebx, reply, ticket);
                     if (result != KOS_SC_OK) break;
-                    kos_test_tcp_result_t out{};
+                    kos_user_tcp_result_t out{};
                     out.result = reply.result;
                     out.count = reply.count;
                     for (uint32_t i = 0; i < out.count; ++i) out.bytes[i] = reply.bytes[i];
@@ -265,22 +284,22 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
                         result = KOS_SC_E_ADDRESS; break;
                     }
                     if (!tcp::AcknowledgeMailbox(owner, frame.ebx, ticket)) result = KOS_SC_E_CANCELLED;
-                } else if (op == KOS_SC_TEST_TCP_CANCEL) {
+                } else if (operation == KOS_SC_TEST_TCP_CANCEL) {
                     result = frame.ecx || frame.edx ? KOS_SC_E_ARGUMENT :
                         tcp::CancelMailbox(owner, frame.ebx) ? KOS_SC_OK : KOS_SC_E_HANDLE;
                 } else {
                     Mailbox::Command cmd{};
-                    if (op == KOS_SC_TEST_TCP_CLOSE) {
+                    if (operation == KOS_SC_TEST_TCP_CLOSE) {
                         if (frame.ecx || frame.edx) { result = KOS_SC_E_ARGUMENT; break; }
                         cmd.op = Mailbox::Op::Close;
                     } else {
-                        if (!frame.edx || frame.edx > KOS_TEST_TCP_MAX_BYTES ||
-                            (op == KOS_SC_TEST_TCP_READ && frame.ecx &&
+                        if (!frame.edx || frame.edx > KOS_USER_TCP_MAX_BYTES ||
+                            (operation == KOS_SC_TEST_TCP_READ && frame.ecx &&
                              (frame.ecx < Mailbox::MinReadTimeoutMs || frame.ecx > Mailbox::MaxReadTimeoutMs))) {
                             result = KOS_SC_E_ARGUMENT; break;
                         }
                         cmd.count = uint16_t(frame.edx);
-                        cmd.op = op == KOS_SC_TEST_TCP_READ ? Mailbox::Op::Read : Mailbox::Op::Write;
+                        cmd.op = operation == KOS_SC_TEST_TCP_READ ? Mailbox::Op::Read : Mailbox::Op::Write;
                         if (cmd.op == Mailbox::Op::Read) cmd.timeout_ms = uint16_t(frame.ecx);
                         if (cmd.op == Mailbox::Op::Write &&
                             uaccess::CopyFromUser(cmd.bytes, sizeof(cmd.bytes), frame.ecx, cmd.count) != uaccess::Result::Ok) {

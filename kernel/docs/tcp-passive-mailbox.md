@@ -110,11 +110,21 @@ In the two-process image, the client uses provisional syscall
 `KOS_SC_TCP_CONNECT_IPV4` (82) with the Ring 3 ABI version. The three
 arguments are IPv4 in dotted-octet order (EBX), port (ECX, 1–65535),
 and deadline in milliseconds (EDX, 100–5000). A positive return is
-a pending handle; poll for completion using the existing pilot call.
+a pending handle; poll for completion using KOS_SC_TCP_POLL.
 The trusted launcher must grant the client role. Neither the listener
 nor an ungranted process (even one with the same UID) may connect.
 Only `127.0.0.1:19010` is authorized; the worker independently checks
 the destination. Malformed bounds return `E_ARGUMENT`, a forbidden
 endpoint or role returns `E_ACCESS`, and the default image returns
 `E_OPERATION`. No DNS, remote destination or listen policy is exposed
-by this request. The remaining operations still use private selectors.
+by this request.
+The same loopback client now uses the provisional READ, WRITE, POLL, CLOSE
+and CANCEL selectors (83–87, see <kos/user_tcp.h>). The stream handle is
+private to its owning process, including when both peers share a UID.
+Read deadlines leave the connection open. POLL does not block; a valid
+copy consumes one reply, and partial writes can be retried. CLOSE sends
+an orderly FIN; CANCEL revokes the handle and stops the connection.
+The client cannot use the old private selectors. The fixture server
+continues using those selectors for listen/accept and its stream.
+The normal image still returns E_OPERATION, and no DNS or external
+traffic is enabled by these calls.

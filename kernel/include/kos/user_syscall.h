@@ -102,6 +102,11 @@
    is 0x7f000001), ECX destination port, EDX timeout in ms. A positive handle
    means queued, not connected. Only the opted-in loopback pilot implements it. */
 #define KOS_SC_TCP_CONNECT_IPV4 82
+#define KOS_SC_TCP_WRITE        83
+#define KOS_SC_TCP_READ         84
+#define KOS_SC_TCP_POLL         85
+#define KOS_SC_TCP_CLOSE        86
+#define KOS_SC_TCP_CANCEL       87
 
 #define KOS_SC_OK                0
 #define KOS_SC_E_CONTEXT        (-1)
