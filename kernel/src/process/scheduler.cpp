@@ -828,50 +828,41 @@ bool Scheduler::GetUserBuildTarget(char (&target)[KOS_SC_CWD_CAPACITY], uint32_t
     return granted;
 }
 
-#ifdef KOS_RING3_DNS_TEST
-uint32_t Scheduler::UserDnsFixtureOwner() {
-    const auto flags = Lock();
-    const auto* task = GetCurrentTask();
-    uint32_t owner = 0;
-    if (task && user_context(task)) {
-        for (const auto& item : user_completions) {
-            if (item.child != task->task_id) continue;
-            if (item.context.grant_dns_fixture && !item.cancelled && !item.faulted)
-                owner = task->task_id | kIsolatedPidBit;
-            break;
-        }
-    }
-    Unlock(flags);
-    return owner;
-}
-#endif
-
-#ifdef KOS_RING3_TCP_TEST
-uint32_t Scheduler::UserTcpFixtureOwner(uint8_t& peer) {
-    const auto flags = Lock();
-    const auto* task = GetCurrentTask();
-    uint32_t owner = 0;
-    if (task && user_context(task)) {
-        for (const auto& item : user_completions) {
-            if (item.child != task->task_id) continue;
-#ifdef KOS_RING3_PASSIVE_TEST
-            const bool granted = item.context.tcp_fixture_peer == UserProcessContext::TcpFixtureListener
+#if defined(KOS_RING3_TCP_TEST) || defined(KOS_RING3_DNS_TEST)
+UserNetworkGrant Scheduler::GetUserNetworkGrant(uint32_t operation) {
 #ifdef KOS_RING3_LOOPBACK_PAIR_TEST
-                || item.context.tcp_fixture_peer == UserProcessContext::TcpFixtureLocalClient
-#endif
-                ;
+    constexpr auto profile = UserTcpProfile::LocalPair;
+#elif defined(KOS_RING3_PASSIVE_TEST)
+    constexpr auto profile = UserTcpProfile::PassiveFixture;
+#elif defined(KOS_RING3_TCP_TEST)
+    constexpr auto profile = UserTcpProfile::OutgoingFixture;
 #else
-            const bool granted = item.context.tcp_fixture_peer <= 2;
+    constexpr auto profile = UserTcpProfile::Disabled;
 #endif
-            if (granted && !item.cancelled && !item.faulted) {
-                owner = task->task_id | kIsolatedPidBit;
-                peer = item.context.tcp_fixture_peer;
-            }
+    const auto flags = Lock();
+    const auto* task = GetCurrentTask();
+    UserNetworkGrant grant{};
+    if (task && user_context(task)) {
+        for (const auto& item : user_completions) {
+            if (item.child != task->task_id) continue;
+#ifdef KOS_RING3_TCP_TEST
+            const auto peer = item.context.tcp_fixture_peer;
+#else
+            constexpr uint8_t peer = 0xff;
+#endif
+#ifdef KOS_RING3_DNS_TEST
+            const bool dns = item.context.grant_dns_fixture;
+#else
+            constexpr bool dns = false;
+#endif
+            const bool live = !item.cancelled && !item.faulted && !item.exited && !item.reaped;
+            grant = AuthorizeUserNetworkOp(operation, task->task_id, item.context.uid,
+                                          live, dns, profile, peer);
             break;
         }
     }
     Unlock(flags);
-    return owner;
+    return grant;
 }
 #endif
 

@@ -1,0 +1,28 @@
+#include <process/user_network_grant.hpp>
+using namespace kos::process;
+using P = UserTcpProfile;
+constexpr auto listener = UserProcessContext::TcpFixtureListener;
+constexpr auto client = UserProcessContext::TcpFixtureLocalClient;
+static_assert(AllowsUserNetworkOp(KOS_SC_DNS_TAKE, true, P::Disabled, 0xff));
+static_assert(!AllowsUserNetworkOp(KOS_SC_DNS_START, false, P::LocalPair, client));
+static_assert(!AllowsUserNetworkOp(KOS_SC_TCP_READ, true, P::Disabled, 0xff));
+static_assert(!AllowsUserNetworkOp(KOS_SC_TCP_CONNECT_IPV4, false, P::LocalPair, listener));
+static_assert(AllowsUserNetworkOp(KOS_SC_TCP_CONNECT_IPV4, false, P::LocalPair, client));
+static_assert(AllowsUserNetworkOp(KOS_SC_TCP_POLL, false, P::LocalPair, client));
+static_assert(!AllowsUserNetworkOp(KOS_SC_TEST_TCP_POLL, false, P::LocalPair, client));
+static_assert(!AllowsUserNetworkOp(KOS_SC_TCP_POLL, false, P::LocalPair, listener));
+static_assert(AllowsUserNetworkOp(KOS_SC_TEST_TCP_POLL, false, P::PassiveFixture, listener));
+static_assert(AllowsUserNetworkOp(KOS_SC_TCP_ACCEPT, false, P::PassiveFixture, listener));
+static_assert(!AllowsUserNetworkOp(KOS_SC_TEST_TCP_OPEN, false, P::PassiveFixture, listener));
+static_assert(!AllowsUserNetworkOp(KOS_SC_TCP_LISTEN_IPV4, false, P::LocalPair, client));
+static_assert(!AllowsUserNetworkOp(KOS_SC_TCP_LISTEN_IPV4, false, P::PassiveFixture, 2));
+static_assert(AllowsUserNetworkOp(KOS_SC_TEST_TCP_OPEN, false, P::OutgoingFixture, 2));
+static_assert(!AllowsUserNetworkOp(KOS_SC_TEST_TCP_OPEN, false, P::OutgoingFixture, 3));
+static_assert(!AllowsUserNetworkOp(KOS_SC_TCP_CONNECT_IPV4, false, P::OutgoingFixture, 0));
+static_assert(!AllowsUserNetworkOp(0xffff, true, P::LocalPair, client));
+constexpr auto root_client = AuthorizeUserNetworkOp(KOS_SC_TCP_CONNECT_IPV4, 17, 0, true, false, P::LocalPair, client);
+static_assert(root_client.owner == (17u | kIsolatedPidBit) && root_client.uid == 0 && root_client.peer == client);
+static_assert(!AuthorizeUserNetworkOp(KOS_SC_TCP_CONNECT_IPV4, 17, 0xffffffffu, true, false, P::LocalPair, client).owner);
+static_assert(!AuthorizeUserNetworkOp(KOS_SC_TCP_CONNECT_IPV4, 17, 0, false, false, P::LocalPair, client).owner);
+static_assert(!AuthorizeUserNetworkOp(KOS_SC_TCP_CONNECT_IPV4, 0, 0, true, false, P::LocalPair, client).owner);
+static_assert(!AuthorizeUserNetworkOp(KOS_SC_TCP_CONNECT_IPV4, kIsolatedPidBit | 17u, 0, true, false, P::LocalPair, client).owner);
