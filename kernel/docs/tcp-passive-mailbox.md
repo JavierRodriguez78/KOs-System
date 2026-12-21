@@ -41,6 +41,12 @@ address or port and does not start the synthetic kernel listener. Outgoing
 connect remains denied in this build. A failed accept result copy to userspace
 leaves the child reserved for a retry; process exit reclaims both handles.
 
+A second LISTEN returns E_EXISTS while that endpoint is reserved or listening.
+E_AGAIN means the worker is still tearing down the cancelled listener; callers
+may wait and retry instead of treating it as a new bind. E_UNAVAILABLE indicates
+that the interface has no IPv4 address. A positive handle only queues the
+request: poll it for the worker's actual bind/listen result.
+
 Run in a Linux network namespace with only loopback active:
 
     cmake -S . -B /tmp/kos-ring3-passive -DKOS_TCP_LWIP=ON \
@@ -48,10 +54,16 @@ Run in a Linux network namespace with only loopback active:
       -DKOS_RING3_TCP_TEST=ON -DKOS_RING3_PASSIVE_TEST=ON
     cmake --build /tmp/kos-ring3-passive --target ring3-tcp-passive-test
 
-The test starts two real Ring 3 owners in succession, checks denial without
-a capability, accepts from a loopback-only host forward through e1000,
-exchanges bytes and rebinds after exit. A separate probe runs without a host
-connection: it checks accept timeout, cancels a second pending accept,
+The test starts three real Ring 3 owners in succession, checks denial without
+a capability, and exchanges bytes through a loopback-only e1000 host forward.
+The first two owners exit with open handles and the next owner rebinds. The
+third explicitly closes the listener before carrying on with the exchange
+on its accepted stream. The closed listener handle is invalid; when
+`ss` inventory is enabled, the accepted connection remains visible with
+the same endpoints and the listener disappears. Explicitly closing the
+accepted stream then invalidates its handle and delivers EOF, not a reset.
+Before the orderly-close case, a separate probe reuses that port without a
+host connection: it checks accept timeout, cancels a second pending accept,
 checks that the cancelled handle is invalid, then rebinds and closes before
 the process exits. The QEMU harness confirms both unpaired accepts reached
 the worker. A production listener API remains out of scope.
@@ -79,3 +91,15 @@ the successful listen result has been acknowledged. The row has a local
 endpoint only and disappears on cancellation, owner exit or interface
 change; `ss -tl` selects listeners. This does not enable a production socket
 API.
+
+### End-to-end Ring 3 loopback
+
+Add both KOS_RING3_LOOPBACK_TEST=ON and KOS_RING3_LOOPBACK_PAIR_TEST=ON
+to the private Ring 3 build above and run ring3-tcp-loopback-pair-test.
+There is no NIC and no synthetic kernel peer in this profile. One protected
+process listens on 127.0.0.1:19010; another connects to that exact endpoint
+after receiving its separate, explicit grant. Both own distinct handles,
+exchange bytes, and reject each other's read, poll and cancel operations.
+The harness checks denial for ungranted processes and runs two successive
+pairs to verify that exit releases the port. No service is started by
+default and no production or external network access is enabled.

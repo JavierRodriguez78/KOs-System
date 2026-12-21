@@ -122,3 +122,17 @@ renders the fresh output of `free` in the framebuffer. Then the first tab
 receives the reply, cancels the socket, rejects the stale handle, and exits.
 The test logs response time as an observation, not a production latency claim.
 It covers delayed TCP data, not a slow DNS reply or production browser UI.
+
+## Bounded TCP reads
+
+The private READ selector accepts a timeout in ECX: zero keeps the
+single-attempt behavior, or 100–5000 ms waits asynchronously from the
+worker's first attempt. Submit once, then poll for bytes, EOF, or
+E_TIMEOUT. Expiry returns no bytes and preserves the socket; an explicit
+cancel still invalidates the handle and releases its stream. A read
+completes with available bytes even if fewer than requested. The console
+fixture checks expiry followed by a successful read on each of two
+independently owned streams. The GUI
+fixture checks a silent peer timeout followed by a partial read on the
+same connection, and verifies that the other tab can draw output while
+the read is pending. No new access is granted in normal builds.

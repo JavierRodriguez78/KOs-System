@@ -136,7 +136,7 @@ struct UserDns {
     int32_t result;
     uint32_t address;
     bool sent;
-    uint8_t attempts;
+    uint8_t attempts, alias_hops;
 };
 UserDns user_dns[4];
 uint32_t user_dns_serial;
@@ -146,6 +146,27 @@ struct UserDnsGuard {
     ~UserDnsGuard() { kos::arch::x86::smp::SpinUnlockIrqRestore(user_dns_lock, flags); }
 };
 
+bool user_dns_allowed(const dns_a::Name& name) {
+    constexpr dns_a::Name local_names[]{{"route.test"}, {"missing.test"}, {"slow.test"},
+                                        {"alias.test"}, {"target.test"}, {"blocked.test"},
+                                        {"truncated.test"}};
+    for (const auto& fixture_name : local_names)
+        if (dns_a::Same(name, fixture_name)) return true;
+    return false;
+}
+
+// Use a fresh wire tuple for each new question, without changing its user handle.
+bool user_dns_new_question(UserDns& s, const dns_a::Name& name) {
+    if (user_dns_serial >= 8000u) return false;
+    s.id = static_cast<uint16_t>(++user_dns_serial);
+    s.port = static_cast<uint16_t>(39999u + s.id);
+    s.name = name;
+    s.attempts = 0;
+    s.sent = false;
+    s.next_send = 0;
+    return true;
+}
+
 void on_user_dns(const uint8_t* ip, uint16_t sport, uint16_t dport,
                  const uint8_t* payload, uint32_t len) {
     if (sport != 53 || dport < 40000 || dport >= 48000 || rd32(ip + 12) != user_dns_server) return;
@@ -153,9 +174,17 @@ void on_user_dns(const uint8_t* ip, uint16_t sport, uint16_t dport,
     for (auto& s : user_dns) {
         if (!s.owner || !s.sent || s.port != dport || s.result != KOS_SC_E_AGAIN ||
             s.local != rd32(ip + 16) || NowUs() >= s.deadline) continue;
-        switch (dns_a::Parse(payload, len, s.id, s.name, s.address)) {
+        dns_a::Alias follow{};
+        switch (dns_a::Parse(payload, len, s.id, s.name, s.address, follow,
+                             dns_a::MaxAliasHops - s.alias_hops)) {
             case dns_a::Result::Ignore: break;
             case dns_a::Result::Address: s.result = KOS_SC_OK; break;
+            case dns_a::Result::FollowAlias:
+                // Changing the destination name must not expand the fixture's DNS authority.
+                if (!user_dns_allowed(follow.name)) s.result = KOS_SC_E_ACCESS;
+                else if (!user_dns_new_question(s, follow.name)) s.result = KOS_SC_E_CAPACITY;
+                else s.alias_hops += follow.hops;
+                break;
             case dns_a::Result::NxDomain:
             case dns_a::Result::NoAddress: s.result = KOS_SC_E_NOT_FOUND; break;
             case dns_a::Result::Truncated: s.result = KOS_SC_E_TOO_LONG; break;
@@ -918,11 +947,7 @@ int32_t StartUserDns(uint32_t owner, const char* name, uint32_t bytes, uint32_t 
     if (!owner || timeout_ms < 100 || timeout_ms > 5000 || !dns_a::Normalize(name, bytes, q))
         return KOS_SC_E_ARGUMENT;
     // Do not turn the fixture into an arbitrary DNS egress capability.
-    constexpr dns_a::Name local_names[]{{"route.test"}, {"missing.test"}, {"slow.test"},
-                                        {"alias.test"}, {"truncated.test"}};
-    bool allowed = false;
-    for (const auto& fixture_name : local_names) allowed |= dns_a::Same(q, fixture_name);
-    if (!allowed) return KOS_SC_E_ACCESS;
+    if (!user_dns_allowed(q)) return KOS_SC_E_ACCESS;
     if (!g_ready || !g_cfg.ip || g_cfg.dns != user_dns_server || !g_tsc_per_us)
         return KOS_SC_E_UNAVAILABLE;
     UserDnsGuard guard;
@@ -933,13 +958,15 @@ int32_t StartUserDns(uint32_t owner, const char* name, uint32_t bytes, uint32_t 
         if (!s.owner && !slot) slot = &s;
     }
     // Never reuse a handle or wire tuple during this fixture boot.
-    if (!slot || owned >= 2 || user_dns_serial >= 8000u) return KOS_SC_E_CAPACITY;
-    const auto now = NowUs();
-    const auto handle = ++user_dns_serial;
-    const auto port = static_cast<uint16_t>(39999u + handle);
-    *slot = {owner, handle, g_cfg.ip, port, static_cast<uint16_t>(handle), q,
-             now + uint64_t(timeout_ms) * 1000u, now, KOS_SC_E_AGAIN, 0, false, 0};
-    return static_cast<int32_t>(handle);
+    if (!slot || owned >= 2 || !user_dns_new_question(*slot, q)) return KOS_SC_E_CAPACITY;
+    slot->owner = owner;
+    slot->handle = slot->id;
+    slot->local = g_cfg.ip;
+    slot->deadline = NowUs() + uint64_t(timeout_ms) * 1000u;
+    slot->result = KOS_SC_E_AGAIN;
+    slot->alias_hops = 0;
+    slot->address = 0;
+    return static_cast<int32_t>(slot->handle);
 }
 
 int32_t PollUserDns(uint32_t owner, uint32_t handle, uint32_t& address) {

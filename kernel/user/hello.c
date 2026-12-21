@@ -1167,6 +1167,17 @@ static int dns_standalone_probe(int cleanup_only) {
         dns_call(KOS_SC_DNS_CLOSE, h1, 0, 0) != KOS_SC_OK ||
         dns_call(KOS_SC_DNS_POLL, h1, (uint32_t)&first, 0) != KOS_SC_E_HANDLE ||
         dns_call(KOS_SC_DNS_CLOSE, h2, 0, 0) != KOS_SC_OK) return 107;
+    static const char blocked[] = "blocked.test";
+    const int32_t denied = dns_call(KOS_SC_DNS_START, (uint32_t)blocked, sizeof(blocked)-1, 1500);
+    uint32_t untouched = 0x12345678u;
+    if (denied <= 0) return 186;
+    status = KOS_SC_E_AGAIN;
+    for (unsigned i = 0; i < 250 && status == KOS_SC_E_AGAIN; ++i) {
+        status = dns_call(KOS_SC_DNS_POLL, denied, (uint32_t)&untouched, 0);
+        if (status == KOS_SC_E_AGAIN) call(KOS_SC_SLEEP_TICKS, 1, 0, 0);
+    }
+    if (status != KOS_SC_E_ACCESS || untouched != 0x12345678u ||
+        dns_call(KOS_SC_DNS_CLOSE, denied, 0, 0) != KOS_SC_OK) return 187;
     const int32_t h3 = dns_call(KOS_SC_DNS_START, (uint32_t)missing, sizeof(missing)-1, 1500);
     const int32_t h4 = dns_call(KOS_SC_DNS_START, (uint32_t)truncated, sizeof(truncated)-1, 1500);
     if (h3 < 1 || h4 < 1 || h3 == h1 || h4 == h2) return 108;
@@ -1222,10 +1233,10 @@ static int tcp_passive_listener_row(const kos_user_tcp_row_t* row) {
 static int32_t tcp_passive_open(void) {
     for (unsigned n = 0; n < 100; ++n) {
         const int32_t listener = tcp_test_call(KOS_SC_TEST_TCP_LISTEN, 0, 0, 0);
-        if (listener != KOS_SC_E_CAPACITY) return listener;
+        if (listener != KOS_SC_E_AGAIN) return listener;
         (void)call(KOS_SC_SLEEP_TICKS, 1, 0, 0);
     }
-    return KOS_SC_E_CAPACITY;
+    return KOS_SC_E_TIMEOUT;
 }
 
 static int tcp_passive_cancel_probe(void) {
@@ -1253,7 +1264,7 @@ static int tcp_passive_cancel_probe(void) {
     return emit("TCP passive cancel and rebind PASS\n") ? 0 : 178;
 }
 
-static int tcp_passive_probe(void) {
+static int tcp_passive_probe(int orderly_close) {
     if (tcp_test_call(KOS_SC_TEST_TCP_OPEN, 5000, 0, 0) != KOS_SC_E_ACCESS)
         return 160;
     const int32_t listener = tcp_passive_open();
@@ -1271,7 +1282,7 @@ static int tcp_passive_probe(void) {
     }
     if (!view.count || !tcp_passive_listener_row(&view.rows[0])) return 173;
 #endif
-    if (tcp_test_call(KOS_SC_TEST_TCP_LISTEN, 0, 0, 0) != KOS_SC_E_CAPACITY ||
+    if (tcp_test_call(KOS_SC_TEST_TCP_LISTEN, 0, 0, 0) != KOS_SC_E_EXISTS ||
         tcp_test_call(KOS_SC_TEST_TCP_ACCEPT, listener, 5001, 0) != KOS_SC_E_ARGUMENT ||
         tcp_test_call(KOS_SC_TEST_TCP_ACCEPT, listener, 5000, 0) != KOS_SC_OK)
         return 162;
@@ -1306,6 +1317,24 @@ static int tcp_passive_probe(void) {
         !view.rows[0].local_ipv4 || !view.rows[0].remote_port || ss_tcp_list(0))
         return 171;
 #endif
+    if (orderly_close) {
+        // The accepted stream must outlive the socket that was listening.
+        if (tcp_test_call(KOS_SC_TEST_TCP_CLOSE, listener, 0, 0) != KOS_SC_OK ||
+            tcp_test_poll(listener, &reply) || reply.result || reply.count ||
+            tcp_test_call(KOS_SC_TEST_TCP_CANCEL, listener, 0, 0) != KOS_SC_E_HANDLE)
+            return 180;
+#ifdef KOS_TCP_SS_TEST
+        const kos_user_tcp_row_t accepted = view.rows[0];
+        if (snapshot(KOS_SC_TEST_TCP_INVENTORY, &view, sizeof(view)) != KOS_SC_OK ||
+            view.size != sizeof(view) || view.count != 1 ||
+            view.rows[0].state != KOS_TCP_ESTABLISHED ||
+            view.rows[0].local_ipv4 != accepted.local_ipv4 ||
+            view.rows[0].local_port != accepted.local_port ||
+            view.rows[0].remote_ipv4 != accepted.remote_ipv4 ||
+            view.rows[0].remote_port != accepted.remote_port)
+            return 188;
+#endif
+    }
     if (!tcp_passive_read_byte(socket, 81)) return 164;
     const uint8_t bytes[1] = {82};
     if (tcp_test_call(KOS_SC_TEST_TCP_WRITE, socket, (uint32_t)bytes, sizeof(bytes)) != KOS_SC_OK ||
@@ -1313,6 +1342,13 @@ static int tcp_passive_probe(void) {
         return 165;
     // Wait for the peer to receive the reply before exiting with live handles.
     if (!tcp_passive_read_byte(socket, 83)) return 168;
+    if (orderly_close) {
+        if (tcp_test_call(KOS_SC_TEST_TCP_CLOSE, socket, 0, 0) != KOS_SC_OK ||
+            tcp_test_poll(socket, &reply) || reply.result || reply.count ||
+            tcp_test_call(KOS_SC_TEST_TCP_CANCEL, socket, 0, 0) != KOS_SC_E_HANDLE)
+            return 179;
+        return emit("TCP passive listener independence PASS\n") ? 0 : 181;
+    }
     // Keep both handles live: the host confirms closure and starts a second owner.
     return emit("TCP Ring 3 passive PASS\n") ? 0 : 166;
 }
@@ -1331,6 +1367,11 @@ static int tcp_stream_probe(unsigned peer, int ss_probe) {
     if (tcp_test_call(KOS_SC_TEST_TCP_WRITE, h, 0, sizeof(data)) != KOS_SC_E_ADDRESS ||
         tcp_test_call(KOS_SC_TEST_TCP_READ, h, 0, KOS_TEST_TCP_MAX_BYTES + 1u) != KOS_SC_E_ARGUMENT)
         return 114;
+    // The local peer cannot send anything before receiving both requests.
+    // Prove expiry with no bytes and then exercise both handles normally.
+    if (tcp_test_call(KOS_SC_TEST_TCP_READ, h, 125, 1) != KOS_SC_OK ||
+        tcp_test_poll(h, &reply) || reply.result != KOS_SC_E_TIMEOUT || reply.count)
+        return 157;
     for (unsigned round = 0, sent = 0; sent < sizeof(data); ++round) {
         if (round == 300 || tcp_test_call(KOS_SC_TEST_TCP_WRITE, h, (uint32_t)(data + sent),
                                          sizeof(data) - sent) ||
@@ -1341,7 +1382,7 @@ static int tcp_stream_probe(unsigned peer, int ss_probe) {
     }
     for (unsigned round = 0, received = 0; received < sizeof(data); ++round) {
         if (round == 300) return ss_probe ? 134 : 117;
-        if (tcp_test_call(KOS_SC_TEST_TCP_READ, h, 0, sizeof(data) - received))
+        if (tcp_test_call(KOS_SC_TEST_TCP_READ, h, 5000, sizeof(data) - received))
             return 117;
         // A bad destination must not consume the ready result.
         int32_t bad = KOS_SC_E_AGAIN;
@@ -1350,12 +1391,6 @@ static int tcp_stream_probe(unsigned peer, int ss_probe) {
             if (bad == KOS_SC_E_AGAIN) (void)tcp_test_call(KOS_SC_SLEEP_TICKS, 1, 0, 0);
         }
         if (bad != KOS_SC_E_ADDRESS || tcp_test_poll(h, &reply)) return 118;
-        if (reply.result == KOS_SC_E_AGAIN) {
-            // The worker completed an empty read, not a blocking wait.
-            // Pace resubmission while the reference peer is still sending.
-            (void)tcp_test_call(KOS_SC_SLEEP_TICKS, 1, 0, 0);
-            continue;
-        }
         if (reply.result <= 0 || reply.count != (uint32_t)reply.result ||
             reply.count > sizeof(data) - received) return 119;
         for (unsigned i = 0; i < reply.count; ++i) response[received + i] = reply.bytes[i];
@@ -1442,30 +1477,107 @@ static int tcp_gui_probe(void) {
     kos_test_tcp_result_t reply;
     if (h <= 0 || tcp_test_poll(h, &reply) || reply.result || reply.count)
         return 143;
-    // Confirm an empty nonblocking read before notifying the host oracle.
     if (tcp_test_call(KOS_SC_TEST_TCP_READ, h, 0, 1) != KOS_SC_OK ||
         tcp_test_poll(h, &reply) || reply.result != KOS_SC_E_AGAIN || reply.count)
         return 144;
+    if (tcp_test_call(KOS_SC_TEST_TCP_READ, h, 99, 1) != KOS_SC_E_ARGUMENT ||
+        tcp_test_call(KOS_SC_TEST_TCP_READ, h, 65536, 1) != KOS_SC_E_ARGUMENT ||
+        tcp_test_call(KOS_SC_TEST_TCP_READ, h, 200, 1) != KOS_SC_OK ||
+        tcp_test_poll(h, &reply) || reply.result != KOS_SC_E_TIMEOUT || reply.count)
+        return 145;
+    // The host sends nothing until it sees W; the same stream must survive
+    // expiry and deliver a partial read when the peer sends a single byte.
     const uint8_t ready = 'W';
     if (tcp_test_call(KOS_SC_TEST_TCP_WRITE, h, (uint32_t)&ready, 1) != KOS_SC_OK ||
-        tcp_test_poll(h, &reply) || reply.result != 1 || reply.count)
-        return 145;
-    for (unsigned i = 0; i < 600; ++i) {
-        if (tcp_test_call(KOS_SC_TEST_TCP_READ, h, 0, 1) != KOS_SC_OK ||
-            tcp_test_poll(h, &reply))
-            return 146;
+        tcp_test_poll(h, &reply) || reply.result != 1 || reply.count ||
+        tcp_test_call(KOS_SC_TEST_TCP_READ, h, 5000, 2) != KOS_SC_OK ||
+        tcp_test_poll(h, &reply))
+        return 146;
+    if (reply.result != 1 || reply.count != 1 || reply.bytes[0] != 'R' ||
+        tcp_test_call(KOS_SC_TEST_TCP_READ, h, 5000, 1) != KOS_SC_OK ||
+        tcp_test_call(KOS_SC_TEST_TCP_CANCEL, h, 0, 0) != KOS_SC_OK ||
+        tcp_test_call(KOS_SC_TEST_TCP_POLL, h, (uint32_t)&reply, sizeof(reply)) != KOS_SC_E_HANDLE)
+        return 147;
+    return emit("TCP GUI wait PASS\n") ? 0 : 148;
+}
+
+#ifdef KOS_RING3_LOOPBACK_PAIR_TEST
+static int tcp_local_write(uint32_t h, const uint8_t* bytes, unsigned count) {
+    kos_test_tcp_result_t reply;
+    for (unsigned sent = 0, attempt = 0; sent < count && attempt < 100; ++attempt) {
+        if (tcp_test_call(KOS_SC_TEST_TCP_WRITE, h, (uint32_t)(bytes + sent), count - sent) ||
+            tcp_test_poll(h, &reply)) return 0;
         if (reply.result == KOS_SC_E_AGAIN) {
             (void)tcp_test_call(KOS_SC_SLEEP_TICKS, 1, 0, 0);
             continue;
         }
-        if (reply.result != 1 || reply.count != 1 || reply.bytes[0] != 'R' ||
-            tcp_test_call(KOS_SC_TEST_TCP_CANCEL, h, 0, 0) != KOS_SC_OK ||
-            tcp_test_call(KOS_SC_TEST_TCP_POLL, h, (uint32_t)&reply, sizeof(reply)) != KOS_SC_E_HANDLE)
-            return 147;
-        return emit("TCP GUI wait PASS\n") ? 0 : 148;
+        if (reply.result <= 0 || (uint32_t)reply.result > count - sent) return 0;
+        sent += (unsigned)reply.result;
+        if (sent == count) return 1;
     }
-    return 149;
+    return 0;
 }
+
+static int tcp_local_read(uint32_t h, uint8_t* bytes, unsigned count) {
+    kos_test_tcp_result_t reply;
+    for (unsigned got = 0; got < count;) {
+        if (tcp_test_call(KOS_SC_TEST_TCP_READ, h, 1800, count - got) ||
+            tcp_test_poll(h, &reply) || reply.result <= 0 ||
+            reply.count != (uint32_t)reply.result || reply.count > count - got) return 0;
+        for (unsigned i = 0; i < reply.count; ++i) bytes[got++] = reply.bytes[i];
+    }
+    return 1;
+}
+
+static int tcp_local_foreign_denied(uint32_t own, uint32_t other) {
+    kos_test_tcp_result_t reply;
+    return other && own != other &&
+        tcp_test_call(KOS_SC_TEST_TCP_READ, other, 0, 1) == KOS_SC_E_HANDLE &&
+        tcp_test_call(KOS_SC_TEST_TCP_POLL, other, (uint32_t)&reply, sizeof(reply)) == KOS_SC_E_HANDLE &&
+        tcp_test_call(KOS_SC_TEST_TCP_CANCEL, other, 0, 0) == KOS_SC_E_HANDLE;
+}
+
+static int tcp_local_role(int server) {
+    kos_test_tcp_result_t reply;
+    uint32_t h = 0, other = 0;
+    uint8_t done = 'S';
+    if (server) {
+        if (tcp_test_call(KOS_SC_TEST_TCP_OPEN, 300, 0, 0) != KOS_SC_E_ACCESS) return 190;
+        const int32_t listener = tcp_passive_open();
+        if (listener <= 0 || tcp_test_poll(listener, &reply) || reply.result ||
+            tcp_test_call(KOS_SC_TEST_TCP_ACCEPT, listener, 5000, 0) ||
+            tcp_test_poll(listener, &reply) || reply.result <= 0) return 191;
+        h = (uint32_t)reply.result;
+        if (!tcp_local_read(h, (uint8_t*)&other, sizeof(other)) ||
+            !tcp_local_foreign_denied(h, other) ||
+            !tcp_local_write(h, (const uint8_t*)&h, sizeof(h)) ||
+            !tcp_local_read(h, &done, 1) || done != 'S') return 192;
+        // Leave the owned connection and listener to the Ring 3 reaper.
+        return emit("TCP local server PASS\n") ? 0 : 193;
+    }
+    if (tcp_test_call(KOS_SC_TEST_TCP_LISTEN, 0, 0, 0) != KOS_SC_E_ACCESS ||
+        tcp_test_call(KOS_SC_TEST_TCP_ACCEPT, 1, 300, 0) != KOS_SC_E_ACCESS) return 194;
+    // The pair is started together on independently scheduled CPUs. A
+    // refused connection is retried while the local listener starts.
+    for (unsigned attempt = 0; attempt < 50 && !h; ++attempt) {
+        const int32_t next = tcp_test_call(KOS_SC_TEST_TCP_OPEN, 100, 0, 0);
+        if (next > 0) {
+            if (tcp_test_poll(next, &reply)) return 195;
+            if (!reply.result) h = (uint32_t)next;
+            else if (reply.result != KOS_SC_E_IO && reply.result != KOS_SC_E_TIMEOUT) return 195;
+        } else if (next != KOS_SC_E_CAPACITY) return 195;
+        if (!h) (void)tcp_test_call(KOS_SC_SLEEP_TICKS, 2, 0, 0);
+    }
+    if (!h || !tcp_local_write(h, (const uint8_t*)&h, sizeof(h)) ||
+        !tcp_local_read(h, (uint8_t*)&other, sizeof(other)) ||
+        !tcp_local_foreign_denied(h, other) || !tcp_local_write(h, &done, 1)) return 196;
+    // Wait for the server to consume S and for its reaper to reset the
+    // accepted stream; this prevents the client's exit racing the delivery.
+    if (tcp_test_call(KOS_SC_TEST_TCP_READ, h, 1800, 1) || tcp_test_poll(h, &reply) ||
+        reply.result != KOS_SC_E_IO || reply.count) return 197;
+    return emit("TCP local client PASS\n") ? 0 : 198;
+}
+#endif
 
 static int tcp_cleanup_probe(const char* mode) {
     const int32_t h = tcp_test_call(KOS_SC_TEST_TCP_OPEN, 300, 0, 0);
@@ -1494,6 +1606,9 @@ int main(int argc, char** argv) {
     if (argc > 0 && eq(argv[0], "help")) return help_command(argc, argv);
 #ifdef KOS_RING3_TCP_TEST
     if (argc == 3 && (eq(argv[2], "0") || eq(argv[2], "1"))) {
+#ifdef KOS_RING3_LOOPBACK_PAIR_TEST
+        if (eq(argv[1], "tcp-local-role")) return tcp_local_role(eq(argv[2], "0"));
+#endif
         if (eq(argv[1], "tcp-stream"))
             return tcp_stream_probe((unsigned)(argv[2][0] - '0'), 0);
 #ifdef KOS_TCP_SS_TEST
@@ -1506,7 +1621,10 @@ int main(int argc, char** argv) {
     if (argc == 2 && eq(argv[1], "probe-tcp-gui")) return tcp_gui_probe();
     if (argc == 2 && eq(argv[1], "probe-tcp-live-exit")) return tcp_live_exit_probe();
 #ifdef KOS_RING3_PASSIVE_TEST
-    if (argc == 2 && eq(argv[1], "probe-tcp-passive")) return tcp_passive_probe();
+    if (argc == 2 && eq(argv[1], "probe-tcp-passive")) return tcp_passive_probe(0);
+#ifndef KOS_RING3_LOOPBACK_TEST
+    if (argc == 2 && eq(argv[1], "probe-tcp-passive-close")) return tcp_passive_probe(1);
+#endif
     if (argc == 2 && eq(argv[1], "probe-tcp-passive-cancel")) return tcp_passive_cancel_probe();
     if (argc == 2 && eq(argv[1], "probe-tcp-passive-denied"))
         return tcp_test_call(KOS_SC_TEST_TCP_LISTEN, 0, 0, 0) == KOS_SC_E_ACCESS &&

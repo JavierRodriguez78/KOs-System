@@ -11,6 +11,7 @@
 #define KOS_SC_TEST_TCP_LISTEN  80
 #define KOS_SC_TEST_TCP_ACCEPT  81
 #define KOS_TEST_TCP_MAX_BYTES 512u
+/* READ: EBX handle, ECX timeout in ms (0 for a single attempt), EDX count. */
 typedef struct kos_test_tcp_result {
     int32_t result;
     uint32_t count;

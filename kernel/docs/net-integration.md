@@ -7,7 +7,11 @@ runs the TCP endpoints, allocator checks and socket inventory. `NET_GROUP=passiv
 runs the kernel backlog, Ring 3 accept over e1000 and guest loopback, and
 incoming `ss` in separate images. The same groups run as separate jobs in
 GitHub Actions on PRs and main. Configure and test logs are kept in the
-temporary directory printed by Make and uploaded by CI.
+temporary directory printed by Make and uploaded by CI, together with a
+`results.tsv` table of profile, stage, outcome, exit code and elapsed
+seconds. If configuration fails, that profile has no test row. Other
+profiles still run under their existing deadlines; any failed profile
+fails the group.
 Use separate checkouts for simultaneous groups because CMake also writes
 generated app binaries under the checkout's `disk/bin`.
 
@@ -37,3 +41,13 @@ lwIP client fixture, not production or per-process allocations. Production
 Ring 3 sockets (including accept and loopback) and physical/KVM validation
 remain outside this fixture matrix. No experimental fixtures are enabled in
 the normal image and the README roadmap checkbox stays open.
+
+
+## CI dependencies
+
+The Ubuntu 24.04 jobs for Network integration and Ring 3 share
+the same package setup. It uses the runner's signed Ubuntu sources
+for both index refresh and installation, without editing the runner's
+APT configuration. Third-party sources preinstalled on the runner are
+not needed by these jobs. A failure from the Ubuntu sources still
+fails the dependency step before the offline tests run.

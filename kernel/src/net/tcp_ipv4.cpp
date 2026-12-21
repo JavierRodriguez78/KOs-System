@@ -1,3 +1,6 @@
+#ifdef KOS_RING3_LOOPBACK_PAIR_TEST
+#include <process/user_process.hpp>
+#endif
 #include <net/tcp_ipv4.hpp>
 
 #ifdef KOS_TCP_LWIP
@@ -228,6 +231,8 @@ struct MailboxGuard {
 struct MailSocket {
     Client client{};
     Mailbox::Job pending_connect{};
+    Mailbox::Job pending_read{};
+    uint32_t read_started_ms{};
     bool connecting{};
 #if defined(KOS_TCP_SS_TEST) && defined(KOS_RING3_TCP_TEST)
     uint32_t diagnostic_handle{};
@@ -549,7 +554,7 @@ void service_passive_fixture() {
 #endif
 #endif
 
-#ifdef KOS_RING3_LOOPBACK_TEST
+#if defined(KOS_RING3_LOOPBACK_TEST) && !defined(KOS_RING3_LOOPBACK_PAIR_TEST)
 // Reference peer uses the same worker but no mailbox handles. It begins
 // only after the actual Ring 3 server submits accept; no NIC is involved.
 void service_loopback_peer() {
@@ -606,6 +611,18 @@ void service_loopback_peer() {
     }
 }
 #endif
+
+Mailbox::Reply read_mail_stream(Client& client, uint16_t count) {
+    Mailbox::Reply reply{};
+    if (client.state == Client::State::Error) {
+        reply.result = KOS_SC_E_IO;
+    } else {
+        reply.count = client.read(reply.bytes, count);
+        reply.result = reply.count || client.state == Client::State::Eof
+            ? int32_t(reply.count) : KOS_SC_E_AGAIN;
+    }
+    return reply;
+}
 
 void service_mailboxes() {
 #ifdef KOS_TCP_PASSIVE_TEST
@@ -679,15 +696,22 @@ void service_mailboxes() {
                 client.cancel();
                 socket.connecting = false;
                 socket.pending_connect = {};
+                socket.pending_read = {};
                 break;
             case MailOp::Connect: {
 #if defined(KOS_TCP_SS_TEST) && defined(KOS_RING3_TCP_TEST)
                 socket.diagnostic_handle = job.handle;
 #endif
                 ip_addr_t peer;
+#ifdef KOS_RING3_LOOPBACK_PAIR_TEST
+                IP_ADDR4(&peer, 127, 0, 0, 1);
+                const bool allowed = c.ipv4 == passive_peer && c.port == passive_port;
+#else
                 IP_ADDR4(&peer, 10, 0, 2, 100);
-                if (c.ipv4 == mailbox_ip && c.port >= mailbox_port &&
-                    c.port <= mailbox_timeout_port && client.connect(peer, c.port)) {
+                const bool allowed = c.ipv4 == mailbox_ip && c.port >= mailbox_port &&
+                    c.port <= mailbox_timeout_port;
+#endif
+                if (allowed && client.connect(peer, c.port)) {
                     socket.pending_connect = job;
                     socket.connecting = true;
                     continue;
@@ -696,12 +720,11 @@ void service_mailboxes() {
                 break;
             }
             case MailOp::Read:
-                if (client.state == Client::State::Error) {
-                    reply.result = KOS_SC_E_IO;
-                } else {
-                    reply.count = client.read(reply.bytes, c.count);
-                    reply.result = reply.count || client.state == Client::State::Eof
-                        ? int32_t(reply.count) : KOS_SC_E_AGAIN;
+                reply = read_mail_stream(client, c.count);
+                if (reply.result == KOS_SC_E_AGAIN && c.timeout_ms) {
+                    socket.pending_read = job;
+                    socket.read_started_ms = tcp_now_ms;
+                    continue;
                 }
                 break;
             case MailOp::Write:
@@ -719,6 +742,20 @@ void service_mailboxes() {
                 break;
             }
             finish_mail(job, reply);
+        }
+        if (socket.pending_read.handle) {
+            const auto& read = socket.pending_read;
+            Mailbox::Reply reply{};
+            // Check expiry before consuming later data; a timeout leaves the
+            // stream open and those bytes available to the next read.
+            if (tcp_now_ms - socket.read_started_ms >= read.command.timeout_ms)
+                reply.result = KOS_SC_E_TIMEOUT;
+            else
+                reply = read_mail_stream(client, read.command.count);
+            if (reply.result != KOS_SC_E_AGAIN) {
+                finish_mail(read, reply);
+                socket.pending_read = {};
+            }
         }
         if (!socket.connecting) continue;
         const auto& connect = socket.pending_connect;
@@ -1471,7 +1508,7 @@ void worker() {
 #endif
 #ifdef KOS_TCP_MAILBOX_TEST
         service_mailboxes();
-#ifdef KOS_RING3_LOOPBACK_TEST
+#if defined(KOS_RING3_LOOPBACK_TEST) && !defined(KOS_RING3_LOOPBACK_PAIR_TEST)
         service_loopback_peer();
 #endif
 #if defined(KOS_TCP_SS_TEST) && defined(KOS_RING3_TCP_TEST)
@@ -1496,23 +1533,38 @@ void worker() {
 
 #ifdef KOS_TCP_MAILBOX_TEST
 uint32_t OpenMailboxPeer(uint32_t owner, unsigned peer, uint16_t timeout_ms, uint32_t uid) {
-    if (peer > 2) return 0;
     Mailbox::Command cmd{};
     cmd.op = MailOp::Connect;
+#ifdef KOS_RING3_LOOPBACK_PAIR_TEST
+    if (peer != kos::process::UserProcessContext::TcpFixtureLocalClient) return 0;
+    cmd.ipv4 = passive_peer;
+    cmd.port = passive_port;
+#else
+    if (peer > 2) return 0;
     cmd.ipv4 = mailbox_ip;
     cmd.port = mailbox_port + peer;
+#endif
     cmd.timeout_ms = timeout_ms;
     MailboxGuard guard;
     return mailbox.open(owner, cmd, uid);
 }
 #ifdef KOS_RING3_PASSIVE_TEST
-uint32_t OpenMailboxListener(uint32_t owner, uint32_t uid) {
+int32_t OpenMailboxListener(uint32_t owner, uint32_t uid) {
     Mailbox::Command cmd{};
     cmd.op = MailOp::Listen;
     cmd.ipv4 = passive_bind_ip();
+    if (!cmd.ipv4) return KOS_SC_E_UNAVAILABLE;
     cmd.port = passive_port;
     MailboxGuard guard;
-    return mailbox.open(owner, cmd, uid);
+    const auto request = mailbox.open_listener(owner, cmd, uid);
+    switch (request.status) {
+    case Mailbox::ListenerOpen::Open: return int32_t(request.handle);
+    case Mailbox::ListenerOpen::Busy: return KOS_SC_E_EXISTS;
+    case Mailbox::ListenerOpen::Draining: return KOS_SC_E_AGAIN;
+    case Mailbox::ListenerOpen::Capacity: return KOS_SC_E_CAPACITY;
+    case Mailbox::ListenerOpen::Invalid: return KOS_SC_E_ARGUMENT;
+    }
+    return KOS_SC_E_OPERATION;
 }
 #endif
 bool SubmitMailbox(uint32_t owner, uint32_t handle, const Mailbox::Command& cmd) {

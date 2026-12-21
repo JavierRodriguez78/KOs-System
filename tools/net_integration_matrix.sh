@@ -29,17 +29,38 @@ logs=$(mktemp -d "${TMPDIR:-/tmp}/kos-net-integration.XXXXXX")
 printf 'Builds and logs: %s\n' "$logs"
 trap 'printf "Network integration failed; see %s\n" "$logs" >&2' ERR
 
+results="$logs/results.tsv"
+printf 'profile\tstage\tstatus\texit_code\telapsed_seconds\n' >"$results"
+failures=0
+
+stage() {
+    local profile=$1 name=$2 limit=$3 started=$SECONDS rc status=pass
+    shift 3
+    if timeout --kill-after=20s "$limit" "$@" 2>&1 | tee "$logs/$profile-$name.log"; then
+        rc=0
+    else
+        rc=$?
+        status=fail
+    fi
+    printf '%s\t%s\t%s\t%s\t%s\n' "$profile" "$name" "$status" "$rc" \
+        "$((SECONDS-started))" >>"$results" || exit 1
+    return "$rc"
+}
+
 run() {
     local profile=$1
     shift
     local -a targets=()
     while [[ $# -gt 0 && $1 != -* ]]; do targets+=("$1"); shift; done
     printf '\n== %s ==\n' "$profile"
-    timeout --kill-after=20s 2m cmake -S "$src" -B "$logs/$profile" "$@" 2>&1 |
-        tee "$logs/$profile-configure.log"
-    timeout --kill-after=20s 8m cmake --build "$logs/$profile" \
-        --parallel "${JOBS:-4}" --target "${targets[@]}" 2>&1 |
-        tee "$logs/$profile-test.log"
+    if ! stage "$profile" configure 2m cmake -S "$src" -B "$logs/$profile" "$@"; then
+        failures=$((failures+1))
+        return 0
+    fi
+    if ! stage "$profile" test 8m cmake --build "$logs/$profile" \
+        --parallel "${JOBS:-4}" --target "${targets[@]}"; then
+        failures=$((failures+1))
+    fi
 }
 
 # Some fixtures choose their own 1/4-vCPU runs. The shared Ring 3 harness
@@ -76,6 +97,11 @@ if [[ $group == all || $group == passive ]]; then
     run passive-loopback ring3-tcp-loopback-test -DKOS_TCP_LWIP=ON \
         -DKOS_TCP_MAILBOX_TEST=ON -DKOS_TCP_PASSIVE_TEST=ON \
         -DKOS_RING3_TCP_TEST=ON -DKOS_RING3_PASSIVE_TEST=ON -DKOS_RING3_LOOPBACK_TEST=ON
+    # The full local pair replaces the in-kernel reference client.
+    run passive-local-pair ring3-tcp-loopback-pair-test -DKOS_TCP_LWIP=ON \
+        -DKOS_TCP_MAILBOX_TEST=ON -DKOS_TCP_PASSIVE_TEST=ON \
+        -DKOS_RING3_TCP_TEST=ON -DKOS_RING3_PASSIVE_TEST=ON \
+        -DKOS_RING3_LOOPBACK_TEST=ON -DKOS_RING3_LOOPBACK_PAIR_TEST=ON
     # Enabling ss changes the image and replaces the passive test target.
     run passive-incoming-ss tcp-incoming-ss-test -DKOS_TCP_LWIP=ON \
         -DKOS_TCP_MAILBOX_TEST=ON -DKOS_TCP_PASSIVE_TEST=ON \
@@ -86,5 +112,10 @@ if [[ $group == all || $group == ipv4 ]]; then
         KOS_QEMU_CPUS=$cpus run "ipv4-${cpus}vcpu" \
             ring3-net-test ring3-ping-test ring3-traceroute-test
     done
+fi
+if (( failures )); then
+    printf '\nNetwork integration failed (%s): %s profile(s). Results: %s\n' \
+        "$group" "$failures" "$results" >&2
+    exit 1
 fi
 printf '\nOffline network integration passed (%s, QEMU TCG). Logs: %s\n' "$group" "$logs"

@@ -9,6 +9,7 @@ namespace kos::net {
 class UserTcpMailbox {
 public:
     static constexpr unsigned StreamSlots = 2, Slots = StreamSlots + 1, MaxBytes = 512;
+    static constexpr uint16_t MinReadTimeoutMs = 100, MaxReadTimeoutMs = 5000;
     enum class Op : uint8_t { Connect, Read, Write, Close, Abort, Listen, Accept };
     struct Command {
         Op op{};
@@ -27,16 +28,28 @@ public:
         uint8_t bytes[MaxBytes]{};
     };
 
+    enum class ListenerOpen { Open, Busy, Draining, Capacity, Invalid };
+    struct ListenerResult {
+        ListenerOpen status;
+        uint32_t handle{};
+    };
+
+    ListenerResult open_listener(uint32_t owner, const Command& command, uint32_t uid) {
+        if (!owner || command.op != Op::Listen || !valid(command)) return {ListenerOpen::Invalid};
+        auto& e = entries_[StreamSlots];
+        if (e.state == State::AbortPending || e.state == State::Aborting)
+            return {ListenerOpen::Draining};
+        if (e.state != State::Free) return {ListenerOpen::Busy};
+        if (!can_issue()) return {ListenerOpen::Capacity};
+        return {ListenerOpen::Open, start(e, owner, command, uid)};
+    }
+
     // Owner is a nonzero process-instance ID from the kernel. Outgoing
     // connect remains one per owner; accepted streams share the same two
     // physical stream slots. The listener has a separate, single slot.
     uint32_t open(uint32_t owner, const Command& command, uint32_t uid = 0xffffffffu) {
-        if (!owner || (command.op != Op::Connect && command.op != Op::Listen) ||
-            !valid(command) || !can_issue()) return 0;
-        if (command.op == Op::Listen) {
-            auto& e = entries_[StreamSlots];
-            return e.state == State::Free ? start(e, owner, command, uid) : 0;
-        }
+        if (command.op == Op::Listen) return open_listener(owner, command, uid).handle;
+        if (!owner || command.op != Op::Connect || !valid(command) || !can_issue()) return 0;
         for (unsigned i = 0; i < StreamSlots; ++i)
             if (entries_[i].owner == owner) return 0;
         for (unsigned i = 0; i < StreamSlots; ++i)
@@ -191,7 +204,11 @@ private:
         switch (c.op) {
         case Op::Connect: return c.ipv4 && c.port && !c.count &&
                                  c.timeout_ms >= 100 && c.timeout_ms <= 5000;
-        case Op::Read: case Op::Write:
+        case Op::Read:
+            return !c.ipv4 && !c.port && c.count && c.count <= MaxBytes &&
+                   (!c.timeout_ms || (c.timeout_ms >= MinReadTimeoutMs &&
+                                      c.timeout_ms <= MaxReadTimeoutMs));
+        case Op::Write:
             return !c.ipv4 && !c.port && !c.timeout_ms && c.count && c.count <= MaxBytes;
         case Op::Listen: return c.ipv4 && c.port && !c.count && !c.timeout_ms;
         case Op::Accept: return !c.ipv4 && !c.port && !c.count &&

@@ -13,9 +13,10 @@ from tcp_server_ipv4_test import read_exact
 
 
 class Probe:
-    def __init__(self, cpus, ss, loopback):
+    def __init__(self, cpus, ss, loopback, pair=False):
         self.ss = ss
         self.loopback = loopback
+        self.pair = pair
         if loopback:
             return
         self.address = "10.0.2.77" if cpus == 1 else "10.0.2.15"
@@ -61,21 +62,65 @@ class Probe:
                 raise RuntimeError(visible)
             return marker in visible and "runuser: exit 0" in visible
 
+        if self.pair:
+            command("runuser tcp-ungranted")
+            wait(lambda: completed("TCP capability denial PASS"), "client capability denial", 10)
+            command("clear")
+            wait(lambda: "runuser: exit " not in screen(), "clear last result", 5)
+            command("runuser probe-tcp-passive-denied")
+            wait(lambda: completed("TCP passive capability denial PASS"), "listener capability denial", 10)
+            for _ in range(2):
+                command("clear")
+                wait(lambda: "capability denial" not in screen() and "TCP pair PASS" not in screen(),
+                     "clear prior checkpoint", 5)
+                command("runuser probe-tcp-local-pair")
+
+                def pair_complete():
+                    visible = screen()
+                    if "TCP pair FAIL" in visible:
+                        raise RuntimeError(visible)
+                    return all(x in visible for x in ("TCP local server PASS",
+                               "TCP local client PASS", "Ring 3 TCP pair PASS"))
+
+                wait(pair_complete, "both protected processes and their cleanup", 20)
+            return
+
         if self.ss:
             command("adduser netalpha labpass")
             wait(lambda: "User added" in screen(), "unprivileged fixture owner", 10)
         command("runuser probe-tcp-passive-denied")
         wait(lambda: completed("TCP passive capability denial PASS"), "capability denial", 10)
         serial = self.temp / "serial.log"
-        for attempt in (1, 2):
+        def cancel_and_rebind():
             command("clear")
             wait(lambda: "runuser: exit " not in screen(), "clear last result", 5)
-            command("runuser probe-tcp-passive")
+            command("runuser probe-tcp-passive-cancel")
+            wait(lambda: completed("TCP passive cancel and rebind PASS"),
+                 "accept deadline, cancellation and rebind", 12)
+            events = serial.read_text(errors="replace").count("NET234 RING3 ACCEPT READY")
+            if events != 4:
+                raise RuntimeError(f"Expected two paired and two unpaired accepts, got {events} total")
+            if self.ss:
+                command("ss -t")
+                wait(lambda: "ss: no visible TCP sockets." in screen(),
+                     "cancelled and closed listeners no longer visible", 10)
+
+        for attempt in range(1, 3 if self.loopback else 4):
+            orderly_close = attempt == 3
+            if orderly_close:
+                # A normally closed TCP connection may keep the port in TIME_WAIT.
+                # Exercise immediate rebind after cancellation, not after a FIN.
+                cancel_and_rebind()
+            command("clear")
+            wait(lambda: "runuser: exit " not in screen(), "clear last result", 5)
+            probe = "probe-tcp-passive-close" if orderly_close else "probe-tcp-passive"
+            command(f"runuser {probe}")
             def ready():
                 visible = screen()
                 if "runuser: exit " in visible or "runuser: timeout" in visible:
                     raise RuntimeError(visible)
-                return serial.read_text(errors="replace").count("NET234 RING3 ACCEPT READY") == attempt
+                expected = attempt + (2 if orderly_close else 0)
+                return serial.read_text(errors="replace").count("NET234 RING3 ACCEPT READY") == expected
 
             if self.loopback:
                 def loopback_done():
@@ -93,7 +138,8 @@ class Probe:
                 if read_exact(peer, 1) != b"R":
                     raise RuntimeError("Incorrect reply on accepted Ring 3 socket")
                 peer.sendall(b"S")
-                wait(lambda: completed("TCP Ring 3 passive PASS"), "owner exit", 10)
+                marker = "TCP passive listener independence PASS" if orderly_close else "TCP Ring 3 passive PASS"
+                wait(lambda: completed(marker), "owner exit", 10)
                 if self.ss:
                     output = screen().splitlines()
                     listeners = [line for line in output if line.startswith("LISTEN ")]
@@ -107,43 +153,36 @@ class Probe:
                     if peer.recv(1):
                         raise RuntimeError("Accepted stream survived owner exit")
                 except ConnectionResetError:
-                    pass
+                    if orderly_close:
+                        raise RuntimeError("Explicit close reset the peer instead of delivering TCP EOF")
             if self.ss:
                 command("ss -t")
                 wait(lambda: "ss: no visible TCP sockets." in screen(),
                      "reaped socket no longer visible to root", 10)
 
-        if not self.loopback:
-            command("clear")
-            wait(lambda: "runuser: exit " not in screen(), "clear last result", 5)
-            command("runuser probe-tcp-passive-cancel")
-            wait(lambda: completed("TCP passive cancel and rebind PASS"),
-                 "accept deadline, cancellation and rebind", 12)
-            events = serial.read_text(errors="replace").count("NET234 RING3 ACCEPT READY")
-            if events != 4:
-                raise RuntimeError(f"Expected both unpaired accepts to reach the worker, got {events} total")
-            if self.ss:
-                command("ss -t")
-                wait(lambda: "ss: no visible TCP sockets." in screen(),
-                     "cancelled and closed listeners no longer visible", 10)
 
 
 if __name__ == "__main__":
-    if len(sys.argv) not in (3, 4) or (len(sys.argv) == 4 and sys.argv[3] not in ("--ss", "--loopback")):
-        raise SystemExit("usage: ring3_tcp_passive_test.py <iso> <seed> [--ss | --loopback]")
+    if len(sys.argv) not in (3, 4) or (len(sys.argv) == 4 and sys.argv[3] not in ("--ss", "--loopback", "--pair")):
+        raise SystemExit("usage: ring3_tcp_passive_test.py <iso> <seed> [--ss | --loopback | --pair]")
     iso, seed = [Path(p).resolve(strict=True) for p in sys.argv[1:3]]
     mode = sys.argv[3] if len(sys.argv) == 4 else ""
     ss = mode == "--ss"
-    loopback = mode == "--loopback"
+    pair = mode == "--pair"
+    loopback = pair or mode == "--loopback"
     for cpus in (1, 4):
         os.environ["KOS_QEMU_CPUS"] = str(cpus)
         with tempfile.TemporaryDirectory(prefix="kos-ring3-passive-") as work:
-            run(iso, seed, False, Path(work), scenario=Probe(cpus, ss, loopback))
+            run(iso, seed, False, Path(work), scenario=Probe(cpus, ss, loopback, pair))
+        if pair:
+            print(f"TCP Ring 3 local pair: PASS ({cpus} vCPU, no NIC, both owners isolated, port reused)",
+                  flush=True)
+            continue
         if loopback:
             print(f"TCP Ring 3 guest-only loopback: PASS ({cpus} vCPU, no NIC, two echoes and rebind)", flush=True)
             continue
-        print(f"TCP Ring 3 passive: PASS ({cpus} vCPU, capability denial, two owners, "
-              "accept copyout retry, data, exit, timeout, cancellation and rebind)", flush=True)
+        print(f"TCP Ring 3 passive: PASS ({cpus} vCPU, capability denial, three owners, "
+              "accept copyout retry, data, exit, listener independence, orderly EOF, timeout, cancellation and rebind)", flush=True)
         if ss:
             print(f"TCP incoming ss: PASS ({cpus} vCPU, reserved child hidden, "
                   "correct listener and stream for the unprivileged owner, no stale rows)", flush=True)
