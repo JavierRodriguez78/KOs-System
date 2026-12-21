@@ -1391,6 +1391,7 @@ endif()
 
 if(KOS_RING3_DNS_TEST)
     add_custom_target(ring3-dns-gui-progress-test
+        COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/tests/ring3_trace_fixture_cleanup_test.py"
         COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_dns_gui_progress_test.py" "${ISO_OUT}" "${KOS_SEED}"
         DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 endif()

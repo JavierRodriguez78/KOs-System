@@ -8,11 +8,10 @@ import sys
 import tempfile
 import time
 
-from context_menu_test import wait
 from ring3_tcp_test import recv_exact
-from shell_scrollback_test import glyph_text_origin, run
+from ring3_net_gui_tabs import ProgressTabs
+from shell_scrollback_test import run
 
-ACCENT = bytes.fromhex("5eead4")
 
 
 class Scenario:
@@ -35,53 +34,19 @@ class Scenario:
                 "-device", "e1000,netdev=tcp,mac=52:54:00:12:34:56"]
 
     def exercise(self, shot, qmp, type_text, key):
-        def tab_origin():
-            w, _, rgb = shot()
-            offset = rgb.find(ACCENT * 115)
-            return (offset // 3 % w, offset // 3 // w) if offset >= 0 else None
-
-        def click(x, y):
-            w, h, _ = shot()
-            qmp("input-send-event", events=[
-                {"type": "abs", "data": {"axis": "x", "value": round(x * 32767 / (w - 1))}},
-                {"type": "abs", "data": {"axis": "y", "value": round(y * 32767 / (h - 1))}}])
-            time.sleep(0.15)
-            for down in (True, False):
-                qmp("input-send-event", events=[
-                    {"type": "btn", "data": {"button": "left", "down": down}}])
-                time.sleep(0.18)
-            qmp("input-send-event", events=[
-                {"type": "abs", "data": {"axis": "x", "value": 0}},
-                {"type": "abs", "data": {"axis": "y", "value": 0}}])
-
-        def command(text):
-            type_text(text)
-            key("ret")
-
-        def shown(text):
-            return glyph_text_origin(shot(), text)
-
-        x, y = wait(tab_origin, "first terminal tab")
+        tabs = ProgressTabs(shot, qmp, type_text, key)
+        tabs.prepare_second()
         with self.listener.accept()[0] as peer:
             peer.settimeout(8)
-            command("runuser probe-tcp-gui")
+            tabs.command("runuser probe-tcp-gui")
             if recv_exact(peer, 1) != b"W":
                 raise RuntimeError("The first tab did not reach a live empty TCP read")
             start = time.monotonic()
-            click(x + 126, y - 10)
-            wait(lambda: tab_origin() == (x + 116, y), "second tab selected", 3)
-            if shown("memory (KiB):"):
-                raise RuntimeError("Unexpected output before issuing the second-tab command")
-            command("free")
-            wait(lambda: shown("memory (KiB):"), "new Ring 3 output drawn in second tab", 4)
-            # The host has sent no reply yet: the visible result must precede
-            # any opportunity for the first process to conclude successfully.
+            tabs.fresh_second_result()
+            # Release the pending read only after the second tab draws its result.
             peer.sendall(b"R")
             elapsed_ms = round((time.monotonic() - start) * 1000)
-            click(x + 15, y - 10)
-            wait(lambda: tab_origin() == (x, y), "first tab selected again", 3)
-            wait(lambda: shown("GUI wait PASS") and shown("exit 0"),
-                 "first tab resumed, cancelled the socket and exited", 8)
+            tabs.wait_first_result("first tab resumed, cancelled the socket and exited")
             print(f"TCP GUI progress: PASS ({self.cpus} vCPU, "
                   f"second-tab output visible before response in {elapsed_ms} ms)", flush=True)
 

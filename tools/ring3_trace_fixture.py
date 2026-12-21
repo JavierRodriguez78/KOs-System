@@ -1,5 +1,6 @@
 """Isolated two-hop Ethernet fixture for the Ring 3 traceroute smoke test."""
 from contextlib import contextmanager
+import errno
 import socket
 import struct
 import threading
@@ -129,11 +130,13 @@ def response(frame, hops, nat=False, geo_queries=None, ping=False, dns_queries=N
 
 
 @contextmanager
-def trace_fixture(nat=False, geo_queries=None, ping=False, dns_queries=None, dns_reply_gate=None):
+def trace_fixture(nat=False, geo_queries=None, ping=False, dns_queries=None, dns_reply_gate=None,
+                  guest_completed=None):
     # QEMU socket netdev frames the private stream with a 32-bit network-order length.
     host, qemu_socket = socket.socketpair()
     with host, qemu_socket:
         hops, errors = [], []
+        closing = threading.Event()
 
         def exchange():
             try:
@@ -150,19 +153,39 @@ def trace_fixture(nat=False, geo_queries=None, ping=False, dns_queries=None, dns
                             raise ValueError("short Ethernet frame")
                         answer = response(packet, hops, nat, geo_queries, ping, dns_queries,
                                           dns_reply_gate)
-                        if answer:
-                            host.sendall(struct.pack("!I", len(answer)) + answer)
+                        if answer and not closing.is_set():
+                            try:
+                                host.sendall(struct.pack("!I", len(answer)) + answer)
+                            except OSError as error:
+                                # A delayed reply may race an intentional VM shutdown.
+                                finished = guest_completed is not None and guest_completed.is_set()
+                                if error.errno in (errno.EPIPE, errno.ECONNRESET) and (closing.is_set() or finished):
+                                    return
+                                raise
             except (OSError, ValueError, struct.error) as error:
                 errors.append(error)
 
         worker = threading.Thread(target=exchange, name="trace-ethernet", daemon=True)
         worker.start()
+        primary = None
         try:
             yield qemu_socket.fileno(), hops
+        except BaseException as error:
+            primary = error
+            raise
         finally:
-            host.shutdown(socket.SHUT_RDWR)
+            closing.set()
+            try:
+                host.shutdown(socket.SHUT_RDWR)
+            except OSError as error:
+                if error.errno != errno.ENOTCONN:
+                    errors.append(error)
             worker.join(timeout=3)
             if worker.is_alive():
-                raise RuntimeError("trace fixture did not stop")
+                errors.append(RuntimeError("trace fixture did not stop"))
             if errors:
-                raise RuntimeError("trace fixture failed") from errors[0]
+                if primary is not None:
+                    primary.add_note("Additional Ethernet fixture error during cleanup: "
+                                     + "; ".join(repr(error) for error in errors))
+                else:
+                    raise RuntimeError("trace fixture failed") from errors[0]
