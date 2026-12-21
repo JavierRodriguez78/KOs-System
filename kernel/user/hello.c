@@ -1199,14 +1199,18 @@ static int dns_standalone_probe(int cleanup_only) {
 static int32_t tcp_test_call(uint32_t op, uint32_t a, uint32_t b, uint32_t c) {
     return kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, op), a, b, c);
 }
-static int32_t tcp_test_poll(uint32_t handle, kos_test_tcp_result_t* reply) {
+static int32_t tcp_poll_with(uint32_t op, uint32_t handle, kos_user_tcp_result_t* reply) {
     for (unsigned i = 0; i < 600; ++i) {
-        int32_t status = tcp_test_call(KOS_SC_TEST_TCP_POLL, handle, (uint32_t)reply, sizeof(*reply));
+        int32_t status = tcp_test_call(op, handle, (uint32_t)reply, sizeof(*reply));
         if (status != KOS_SC_E_AGAIN) return status;
         (void)tcp_test_call(KOS_SC_SLEEP_TICKS, 1, 0, 0);
     }
     return KOS_SC_E_TIMEOUT;
 }
+static int32_t tcp_test_poll(uint32_t handle, kos_test_tcp_result_t* reply) {
+    return tcp_poll_with(KOS_SC_TEST_TCP_POLL, handle, reply);
+}
+
 
 #ifdef KOS_RING3_PASSIVE_TEST
 static int tcp_passive_read_byte(uint32_t socket, uint8_t expected) {
@@ -1502,11 +1506,11 @@ static int tcp_gui_probe(void) {
 }
 
 #ifdef KOS_RING3_LOOPBACK_PAIR_TEST
-static int tcp_local_write(uint32_t h, const uint8_t* bytes, unsigned count) {
+static int tcp_local_write(int server, uint32_t h, const uint8_t* bytes, unsigned count) {
     kos_test_tcp_result_t reply;
     for (unsigned sent = 0, attempt = 0; sent < count && attempt < 100; ++attempt) {
-        if (tcp_test_call(KOS_SC_TEST_TCP_WRITE, h, (uint32_t)(bytes + sent), count - sent) ||
-            tcp_test_poll(h, &reply)) return 0;
+        if (tcp_test_call(server ? KOS_SC_TEST_TCP_WRITE : KOS_SC_TCP_WRITE, h, (uint32_t)(bytes + sent), count - sent) ||
+            tcp_poll_with(server ? KOS_SC_TEST_TCP_POLL : KOS_SC_TCP_POLL, h, &reply)) return 0;
         if (reply.result == KOS_SC_E_AGAIN) {
             (void)tcp_test_call(KOS_SC_SLEEP_TICKS, 1, 0, 0);
             continue;
@@ -1518,42 +1522,43 @@ static int tcp_local_write(uint32_t h, const uint8_t* bytes, unsigned count) {
     return 0;
 }
 
-static int tcp_local_read(uint32_t h, uint8_t* bytes, unsigned count) {
+static int tcp_local_read(int server, uint32_t h, uint8_t* bytes, unsigned count) {
     kos_test_tcp_result_t reply;
     for (unsigned got = 0; got < count;) {
-        if (tcp_test_call(KOS_SC_TEST_TCP_READ, h, 1800, count - got) ||
-            tcp_test_poll(h, &reply) || reply.result <= 0 ||
+        if (tcp_test_call(server ? KOS_SC_TEST_TCP_READ : KOS_SC_TCP_READ, h, 1800, count - got) ||
+            tcp_poll_with(server ? KOS_SC_TEST_TCP_POLL : KOS_SC_TCP_POLL, h, &reply) || reply.result <= 0 ||
             reply.count != (uint32_t)reply.result || reply.count > count - got) return 0;
         for (unsigned i = 0; i < reply.count; ++i) bytes[got++] = reply.bytes[i];
     }
     return 1;
 }
 
-static int tcp_local_foreign_denied(uint32_t own, uint32_t other) {
+static int tcp_local_foreign_denied(int server, uint32_t own, uint32_t other) {
     kos_test_tcp_result_t reply;
     return other && own != other &&
-        tcp_test_call(KOS_SC_TEST_TCP_READ, other, 0, 1) == KOS_SC_E_HANDLE &&
-        tcp_test_call(KOS_SC_TEST_TCP_POLL, other, (uint32_t)&reply, sizeof(reply)) == KOS_SC_E_HANDLE &&
-        tcp_test_call(KOS_SC_TEST_TCP_CANCEL, other, 0, 0) == KOS_SC_E_HANDLE;
+        tcp_test_call(server ? KOS_SC_TEST_TCP_READ : KOS_SC_TCP_READ, other, 0, 1) == KOS_SC_E_HANDLE &&
+        tcp_test_call(server ? KOS_SC_TEST_TCP_POLL : KOS_SC_TCP_POLL, other, (uint32_t)&reply, sizeof(reply)) == KOS_SC_E_HANDLE &&
+        tcp_test_call(server ? KOS_SC_TEST_TCP_CANCEL : KOS_SC_TCP_CANCEL, other, 0, 0) == KOS_SC_E_HANDLE;
 }
 
-static int tcp_local_role(int server) {
+static int tcp_local_role(int server, int cancel) {
     kos_test_tcp_result_t reply;
     uint32_t h = 0, other = 0;
-    uint8_t done = 'S';
     if (server) {
-        if (tcp_test_call(KOS_SC_TCP_CONNECT_IPV4, 0x7f000001u, 19010, 300) != KOS_SC_E_ACCESS)
+        if (tcp_test_call(KOS_SC_TCP_CONNECT_IPV4, 0x7f000001u, 19010, 300) != KOS_SC_E_ACCESS ||
+            tcp_test_call(KOS_SC_TCP_POLL, 1, (uint32_t)&reply, sizeof(reply)) != KOS_SC_E_ACCESS)
             return 190;
         const int32_t listener = tcp_passive_open();
         if (listener <= 0 || tcp_test_poll(listener, &reply) || reply.result ||
             tcp_test_call(KOS_SC_TEST_TCP_ACCEPT, listener, 5000, 0) ||
             tcp_test_poll(listener, &reply) || reply.result <= 0) return 191;
         h = (uint32_t)reply.result;
-        if (!tcp_local_read(h, (uint8_t*)&other, sizeof(other)) ||
-            !tcp_local_foreign_denied(h, other) ||
-            !tcp_local_write(h, (const uint8_t*)&h, sizeof(h)) ||
-            !tcp_local_read(h, &done, 1) || done != 'S') return 192;
-        // Leave the owned connection and listener to the Ring 3 reaper.
+        if (!tcp_local_read(server, h, (uint8_t*)&other, sizeof(other)) ||
+            !tcp_local_foreign_denied(server, h, other) ||
+            !tcp_local_write(server, h, (const uint8_t*)&h, sizeof(h)) ||
+            tcp_test_call(KOS_SC_TEST_TCP_READ, h, 1800, 1) || tcp_test_poll(h, &reply) ||
+            reply.result != (cancel ? KOS_SC_E_IO : 0) || reply.count) return 192;
+        // The listener and accepted handle are reclaimed on process exit.
         return emit("TCP local server PASS\n") ? 0 : 193;
     }
     if (tcp_test_call(KOS_SC_TEST_TCP_LISTEN, 0, 0, 0) != KOS_SC_E_ACCESS ||
@@ -1570,19 +1575,32 @@ static int tcp_local_role(int server) {
     for (unsigned attempt = 0; attempt < 50 && !h; ++attempt) {
         const int32_t next = tcp_test_call(KOS_SC_TCP_CONNECT_IPV4, 0x7f000001u, 19010, 100);
         if (next > 0) {
-            if (tcp_test_poll(next, &reply)) return 195;
+            if (tcp_poll_with(KOS_SC_TCP_POLL, next, &reply)) return 195;
             if (!reply.result) h = (uint32_t)next;
             else if (reply.result != KOS_SC_E_IO && reply.result != KOS_SC_E_TIMEOUT) return 195;
         } else if (next != KOS_SC_E_CAPACITY) return 195;
         if (!h) (void)tcp_test_call(KOS_SC_SLEEP_TICKS, 2, 0, 0);
     }
-    if (!h || !tcp_local_write(h, (const uint8_t*)&h, sizeof(h)) ||
-        !tcp_local_read(h, (uint8_t*)&other, sizeof(other)) ||
-        !tcp_local_foreign_denied(h, other) || !tcp_local_write(h, &done, 1)) return 196;
-    // Wait for the server to consume S and for its reaper to reset the
-    // accepted stream; this prevents the client's exit racing the delivery.
-    if (tcp_test_call(KOS_SC_TEST_TCP_READ, h, 1800, 1) || tcp_test_poll(h, &reply) ||
-        reply.result != KOS_SC_E_IO || reply.count) return 197;
+    if (!h ||
+        tcp_test_call(KOS_SC_TEST_TCP_READ, h, 0, 1) != KOS_SC_E_ACCESS ||
+        tcp_test_call(KOS_SC_TCP_READ, h, 0, KOS_USER_TCP_MAX_BYTES + 1u) != KOS_SC_E_ARGUMENT ||
+        tcp_test_call(KOS_SC_TCP_WRITE, h, 0, 1) != KOS_SC_E_ADDRESS ||
+        tcp_test_call(KOS_SC_TCP_POLL, h, (uint32_t)&reply, sizeof(reply) - 1) != KOS_SC_E_ARGUMENT ||
+        tcp_test_call(KOS_SC_TCP_READ, h, 125, 1) ||
+        tcp_poll_with(KOS_SC_TCP_POLL, h, &reply) ||
+        reply.result != KOS_SC_E_TIMEOUT || reply.count ||
+        !tcp_local_write(server, h, (const uint8_t*)&h, sizeof(h)) ||
+        !tcp_local_read(server, h, (uint8_t*)&other, sizeof(other)) ||
+        !tcp_local_foreign_denied(server, h, other)) return 196;
+    if (cancel) {
+        if (tcp_test_call(KOS_SC_TCP_READ, h, 1800, 1) ||
+            tcp_test_call(KOS_SC_TCP_CANCEL, h, 0, 0)) return 197;
+    } else if (tcp_test_call(KOS_SC_TCP_CLOSE, h, 0, 0) ||
+               tcp_poll_with(KOS_SC_TCP_POLL, h, &reply) || reply.result || reply.count) {
+        return 197;
+    }
+    if (tcp_test_call(KOS_SC_TCP_POLL, h, (uint32_t)&reply, sizeof(reply)) != KOS_SC_E_HANDLE ||
+        tcp_test_call(KOS_SC_TCP_CANCEL, h, 0, 0) != KOS_SC_E_HANDLE) return 199;
     return emit("TCP local client PASS\n") ? 0 : 198;
 }
 #endif
@@ -1615,7 +1633,7 @@ int main(int argc, char** argv) {
 #ifdef KOS_RING3_TCP_TEST
     if (argc == 3 && (eq(argv[2], "0") || eq(argv[2], "1"))) {
 #ifdef KOS_RING3_LOOPBACK_PAIR_TEST
-        if (eq(argv[1], "tcp-local-role")) return tcp_local_role(eq(argv[2], "0"));
+        if (eq(argv[1], "tcp-local-role")) return tcp_local_role(eq(argv[2], "0"), 0);
 #endif
         if (eq(argv[1], "tcp-stream"))
             return tcp_stream_probe((unsigned)(argv[2][0] - '0'), 0);
@@ -1638,10 +1656,15 @@ int main(int argc, char** argv) {
         return tcp_test_call(KOS_SC_TEST_TCP_LISTEN, 0, 0, 0) == KOS_SC_E_ACCESS &&
             emit("TCP passive capability denial PASS\n") ? 0 : 167;
 #endif
+#ifdef KOS_RING3_LOOPBACK_PAIR_TEST
+    if (argc == 4 && eq(argv[1], "tcp-local-role") && eq(argv[3], "cancel"))
+        return tcp_local_role(eq(argv[2], "0"), 1);
+#endif
     if (argc == 2 && eq(argv[1], "tcp-ungranted"))
         return tcp_test_call(KOS_SC_TEST_TCP_OPEN, 300, 0, 0) == KOS_SC_E_ACCESS &&
 #ifdef KOS_RING3_LOOPBACK_PAIR_TEST
             tcp_test_call(KOS_SC_TCP_CONNECT_IPV4, 0x7f000001u, 19010, 300) == KOS_SC_E_ACCESS &&
+            tcp_test_call(KOS_SC_TCP_CANCEL, 1, 0, 0) == KOS_SC_E_ACCESS &&
 #endif
             emit("TCP capability denial PASS\n") ? 0 : 129;
 #endif
@@ -1649,6 +1672,8 @@ int main(int argc, char** argv) {
     if (argc == 2 && eq(argv[1], "tcp-abi-disabled"))
         return kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, KOS_SC_TCP_CONNECT_IPV4),
                                  0x7f000001u, 19010, 300) == KOS_SC_E_OPERATION &&
+            kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, KOS_SC_TCP_CANCEL),
+                              1, 0, 0) == KOS_SC_E_OPERATION &&
             emit("TCP connect disabled PASS\n") ? 0 : 199;
 #endif
     if (argc > 0 && (eq(argv[0], "top") || eq(argv[0], "process_monitor_app")))

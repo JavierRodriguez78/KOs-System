@@ -69,11 +69,11 @@ class Probe:
             wait(lambda: "runuser: exit " not in screen(), "clear last result", 5)
             command("runuser probe-tcp-passive-denied")
             wait(lambda: completed("TCP passive capability denial PASS"), "listener capability denial", 10)
-            for _ in range(2):
+            for suffix in ("", " cancel", ""):
                 command("clear")
                 wait(lambda: "capability denial" not in screen() and "TCP pair PASS" not in screen(),
                      "clear prior checkpoint", 5)
-                command("runuser probe-tcp-local-pair")
+                command("runuser probe-tcp-local-pair" + suffix)
 
                 def pair_complete():
                     visible = screen()
