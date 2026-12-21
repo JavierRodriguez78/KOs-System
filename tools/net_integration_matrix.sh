@@ -69,6 +69,10 @@ if [[ $group == all || $group == passive ]]; then
     run passive-ring3 ring3-tcp-passive-test -DKOS_TCP_LWIP=ON \
         -DKOS_TCP_MAILBOX_TEST=ON -DKOS_TCP_PASSIVE_TEST=ON \
         -DKOS_RING3_TCP_TEST=ON -DKOS_RING3_PASSIVE_TEST=ON
+    # Guest-only loopback uses its own image and boots without an emulated NIC.
+    run passive-loopback ring3-tcp-loopback-test -DKOS_TCP_LWIP=ON \
+        -DKOS_TCP_MAILBOX_TEST=ON -DKOS_TCP_PASSIVE_TEST=ON \
+        -DKOS_RING3_TCP_TEST=ON -DKOS_RING3_PASSIVE_TEST=ON -DKOS_RING3_LOOPBACK_TEST=ON
     # Enabling ss changes the image and replaces the passive test target.
     run passive-incoming-ss tcp-incoming-ss-test -DKOS_TCP_LWIP=ON \
         -DKOS_TCP_MAILBOX_TEST=ON -DKOS_TCP_PASSIVE_TEST=ON \
