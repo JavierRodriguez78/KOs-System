@@ -18,6 +18,20 @@ record() {
 }
 trap 'printf "Matrix failed; see logs in %s\n" "$build_root" >&2' ERR
 
+# Preserve the host and revision even when the preflight cannot start QEMU.
+{
+    printf 'requested_accelerator=%s\n' "$KOS_QEMU_ACCEL"
+    printf 'commit='; git -C "$src" rev-parse HEAD 2>/dev/null || printf 'unknown\n'
+    if dirty=$(git -C "$src" status --porcelain --untracked-files=no 2>/dev/null); then
+        if [[ -n $dirty ]]; then printf 'tracked_worktree=modified\n'
+        else printf 'tracked_worktree=clean\n'; fi
+    else
+        printf 'tracked_worktree=unknown\n'
+    fi
+    qemu-system-i386 --version || printf 'qemu_version=unavailable\n'
+    uname -smr
+} >"$build_root/environment.log" 2>&1
+
 started=$SECONDS
 if python3 -B "$src/tools/qemu_accel.py" --preflight 2>&1 | tee "$build_root/preflight.log"; then
     record accelerator preflight pass 0 "$((SECONDS-started))"
@@ -30,16 +44,6 @@ else
 fi
 if [[ $# -eq 1 ]]; then exit 0; fi
 
-{
-    printf 'commit='; git -C "$src" rev-parse HEAD
-    if [[ -n $(git -C "$src" status --porcelain --untracked-files=no) ]]; then
-        printf 'tracked_worktree=modified\n'
-    else
-        printf 'tracked_worktree=clean\n'
-    fi
-    qemu-system-i386 --version
-    uname -smr
-} >"$build_root/environment.log"
 
 run() {
     local profile=$1 target=$2 started=$SECONDS rc

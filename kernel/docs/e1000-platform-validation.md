@@ -22,9 +22,18 @@ device. An initialization error is reported before running the guest,
 and there is no fallback to TCG. The printed output directory contains
 `preflight.log` and `results.tsv`, with status, exit code and elapsed seconds
 for each attempted stage (`pass`, `fail`, or `not_run` for preflight exit 77).
-A missing profile was never started. A full run also saves the commit,
-whether tracked files were modified, the QEMU version, host kernel and
-separate configure/test logs for each profile, including normal 1 and 4 vCPU.
+A missing profile was never started. Even with `--preflight` or exit 77,
+`environment.log` records the requested accelerator, commit, tracked
+worktree status, host kernel and QEMU version when available. A full run
+adds the configure/test logs for each profile, including normal 1 and 4 vCPU.
+An invalid QMP response fails preflight rather than being treated as
+successful acceleration or as a driver result.
+
+Run the host-only preflight regression tests with:
+
+```sh
+python3 -B tools/tests/qemu_accel_preflight_test.py
+```
 No hardware result is inferred from this report.
 
 | Target | Expected evidence |
