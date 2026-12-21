@@ -1306,6 +1306,24 @@ static int tcp_passive_probe(int orderly_close) {
         !view.rows[0].local_ipv4 || !view.rows[0].remote_port || ss_tcp_list(0))
         return 171;
 #endif
+    if (orderly_close) {
+        // The accepted stream must outlive the socket that was listening.
+        if (tcp_test_call(KOS_SC_TEST_TCP_CLOSE, listener, 0, 0) != KOS_SC_OK ||
+            tcp_test_poll(listener, &reply) || reply.result || reply.count ||
+            tcp_test_call(KOS_SC_TEST_TCP_CANCEL, listener, 0, 0) != KOS_SC_E_HANDLE)
+            return 180;
+#ifdef KOS_TCP_SS_TEST
+        const kos_user_tcp_row_t accepted = view.rows[0];
+        if (snapshot(KOS_SC_TEST_TCP_INVENTORY, &view, sizeof(view)) != KOS_SC_OK ||
+            view.size != sizeof(view) || view.count != 1 ||
+            view.rows[0].state != KOS_TCP_ESTABLISHED ||
+            view.rows[0].local_ipv4 != accepted.local_ipv4 ||
+            view.rows[0].local_port != accepted.local_port ||
+            view.rows[0].remote_ipv4 != accepted.remote_ipv4 ||
+            view.rows[0].remote_port != accepted.remote_port)
+            return 188;
+#endif
+    }
     if (!tcp_passive_read_byte(socket, 81)) return 164;
     const uint8_t bytes[1] = {82};
     if (tcp_test_call(KOS_SC_TEST_TCP_WRITE, socket, (uint32_t)bytes, sizeof(bytes)) != KOS_SC_OK ||
@@ -1318,11 +1336,7 @@ static int tcp_passive_probe(int orderly_close) {
             tcp_test_poll(socket, &reply) || reply.result || reply.count ||
             tcp_test_call(KOS_SC_TEST_TCP_CANCEL, socket, 0, 0) != KOS_SC_E_HANDLE)
             return 179;
-        if (tcp_test_call(KOS_SC_TEST_TCP_CLOSE, listener, 0, 0) != KOS_SC_OK ||
-            tcp_test_poll(listener, &reply) || reply.result || reply.count ||
-            tcp_test_call(KOS_SC_TEST_TCP_CANCEL, listener, 0, 0) != KOS_SC_E_HANDLE)
-            return 180;
-        return emit("TCP passive orderly close PASS\n") ? 0 : 181;
+        return emit("TCP passive listener independence PASS\n") ? 0 : 181;
     }
     // Keep both handles live: the host confirms closure and starts a second owner.
     return emit("TCP Ring 3 passive PASS\n") ? 0 : 166;

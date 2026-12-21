@@ -51,8 +51,11 @@ Run in a Linux network namespace with only loopback active:
 The test starts three real Ring 3 owners in succession, checks denial without
 a capability, and exchanges bytes through a loopback-only e1000 host forward.
 The first two owners exit with open handles and the next owner rebinds. The
-third explicitly closes the accepted stream and listener; both handles
-become invalid and the reference peer must see EOF, not a TCP reset.
+third explicitly closes the listener before carrying on with the exchange
+on its accepted stream. The closed listener handle is invalid; when
+`ss` inventory is enabled, the accepted connection remains visible with
+the same endpoints and the listener disappears. Explicitly closing the
+accepted stream then invalidates its handle and delivers EOF, not a reset.
 Before the orderly-close case, a separate probe reuses that port without a
 host connection: it checks accept timeout, cancels a second pending accept,
 checks that the cancelled handle is invalid, then rebinds and closes before

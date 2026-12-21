@@ -114,7 +114,7 @@ class Probe:
                 if read_exact(peer, 1) != b"R":
                     raise RuntimeError("Incorrect reply on accepted Ring 3 socket")
                 peer.sendall(b"S")
-                marker = "TCP passive orderly close PASS" if orderly_close else "TCP Ring 3 passive PASS"
+                marker = "TCP passive listener independence PASS" if orderly_close else "TCP Ring 3 passive PASS"
                 wait(lambda: completed(marker), "owner exit", 10)
                 if self.ss:
                     output = screen().splitlines()
@@ -153,7 +153,7 @@ if __name__ == "__main__":
             print(f"TCP Ring 3 guest-only loopback: PASS ({cpus} vCPU, no NIC, two echoes and rebind)", flush=True)
             continue
         print(f"TCP Ring 3 passive: PASS ({cpus} vCPU, capability denial, three owners, "
-              "accept copyout retry, data, exit, orderly EOF, timeout, cancellation and rebind)", flush=True)
+              "accept copyout retry, data, exit, listener independence, orderly EOF, timeout, cancellation and rebind)", flush=True)
         if ss:
             print(f"TCP incoming ss: PASS ({cpus} vCPU, reserved child hidden, "
                   "correct listener and stream for the unprivileged owner, no stale rows)", flush=True)
