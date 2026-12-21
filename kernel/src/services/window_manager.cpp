@@ -28,6 +28,7 @@
 #include <lib/stdio.hpp>
 #include <drivers/net/e1000/e1000_poll.h>
 #include <ui/route_map.hpp>
+#include <ui/logo_window.hpp>
 #include <drivers/gpu/vmsvga.hpp>
 #include <graphics/gpu_accel.hpp>
 #include <process/thread_manager.hpp>
@@ -1587,6 +1588,8 @@ void WindowManager::Tick() {
 
     // A traceroute asked for its map window.
     if (!s_login_active) kos::ui::routemap::Service();
+    // `logo32` asked for the logo window
+    if (!s_login_active) kos::ui::logowin::Service();
     // The IDE: finished builds, programs to start, its window closed
     if (!s_login_active) kos::ui::ide::Service();
     // Windows opened by programs through <kos/gfx.h>

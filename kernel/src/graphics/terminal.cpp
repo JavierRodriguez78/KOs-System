@@ -399,6 +399,22 @@ extern "C" void Terminal_SetTallFont(int enable) {
 }
 
 void Terminal::SetTallFont(bool enable) { g_tallFont = enable; ++g_version; }
+bool Terminal::TallFont() { return g_tallFont; }
+
+namespace {
+// Quarter masks of the block characters, by byte (0: not a block)
+constexpr uint8_t kQuarterBytes[16] = {
+    ' ', 0xF5, 0xF6, 0xDF, 0xF7, 0xDD, 0xF8, 0xF9, 0xFA, 0xFB, 0xDE, 0xFC, 0xDC, 0xFD, 0xFE, 0xDB,
+};
+uint8_t quarters_of(uint8_t code) {
+    if (code < 0x80) return 0;
+    for (uint8_t m = 1; m < 16; ++m)
+        if (kQuarterBytes[m] == code) return m;
+    return 0;
+}
+}  // namespace
+
+uint8_t Terminal::QuarterChar(uint8_t mask) { return kQuarterBytes[mask & 15]; }
 
 void Terminal::Clear() {
     IrqOff g;
@@ -659,10 +675,24 @@ void Terminal::RenderWindow(uint32_t winId) {
             // Default backgrounds let the composited window body show through.
             uint32_t bgRGB = cell.bg == 0 ? 0 : vgaColorToRGB(cell.bg);
             char chv = cell.ch;
-            if (chv < 32 || chv > 127) chv = '?';
-            const uint8_t* glyph8 = kFont8x8Basic[chv - 32];
             uint32_t gx = clientX + c * cw;
             uint32_t gy = clientY + r * ch;
+            if (const uint8_t q = quarters_of((uint8_t)cell.ch)) {
+                // A block: each half of the cell's height shows two quarters
+                // (LSB is the leftmost pixel)
+                const uint8_t upper = (uint8_t)((q & 1 ? 0x0F : 0) | (q & 2 ? 0xF0 : 0));
+                const uint8_t lower = (uint8_t)((q & 4 ? 0x0F : 0) | (q & 8 ? 0xF0 : 0));
+                uint8_t top[8], bottom[8];
+                for (int i = 0; i < 8; ++i) {
+                    top[i] = g_tallFont ? upper : (i < 4 ? upper : lower);
+                    bottom[i] = lower;
+                }
+                kos::gfx::Compositor::DrawGlyph8x8(gx, gy, top, fgRGB, bgRGB);
+                if (g_tallFont) kos::gfx::Compositor::DrawGlyph8x8(gx, gy + 8, bottom, fgRGB, bgRGB);
+                continue;
+            }
+            if (chv < 32 || chv > 127) chv = '?';
+            const uint8_t* glyph8 = kFont8x8Basic[chv - 32];
             if (g_tallFont) {
                 // Scale the 8x8 glyph 2x vertically: each source row twice.
                 uint8_t top[8], bottom[8];

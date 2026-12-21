@@ -23,6 +23,7 @@
 #include <console/logger.hpp>
 #include <console/tty.hpp>
 #include <console/logo.hpp>
+#include <ui/logo_window.hpp>
 #include <graphics/framebuffer.hpp>
 #include <lib/string.hpp>
 #include <lib/command_line.hpp>
@@ -241,6 +242,8 @@ void ThreadedShell::Start() {
 }
 
 void ThreadedShell::ShowWelcome() {
+    TTY::Write("\n");
+    kos::console::PrintLogoCompact();
     TTY::Write("\n=== KOS Threaded Shell v2.0 ===\n");
     TTY::Write("All commands execute as separate threads\n");
 #ifndef KOS_BUILD_APPS
@@ -498,8 +501,8 @@ void ThreadedShell::RunCommandLine() {
         TTY::Write("  cpuadapt [on|off|observe|active rule|active model|log [N]|model none|test|bad] - The adaptive CPU service\n");
         TTY::Write("\nDemo Commands:\n");
         TTY::Write("  tasks          - Start scheduler demo tasks (threaded)\n");
-        TTY::Write("  logo           - Show KOS logo (threaded)\n");
-        TTY::Write("  logo32         - Show KOS logo on framebuffer (threaded)\n");
+        TTY::Write("  logo           - Show the KOs logo in the terminal\n");
+        TTY::Write("  logo32         - Show the KOs logo in a window\n");
         TTY::Write("\nExternal Apps:\n");
 #ifndef KOS_BUILD_APPS
         TTY::Write("  runuser [args] - Run the bundled Ring 3 demo\n");
@@ -513,17 +516,17 @@ void ThreadedShell::RunCommandLine() {
 
     // Fast-path: logo commands execute immediately (direct execution without threading)
     if (String::strcmp((const int8_t*)command, (const int8_t*)"logo", 4) == 0 && command[4] == '\0') {
-        TTY::Write("Direct execution: logo command...\n");
+        TTY::Write("\n");
         kos::console::PrintLogoBlockArt();
-        TTY::Write("Direct execution: logo command completed.\n");
+        TTY::Write("\n");
         input_buffer_pos = 0;
         return;
     }
 
     if (String::strcmp((const int8_t*)command, (const int8_t*)"logo32", 6) == 0 && command[6] == '\0') {
-        TTY::Write("Direct execution: logo32 command...\n");
-        kos::console::PrintLogoFramebuffer32();
-        TTY::Write("Direct execution: logo32 command completed.\n");
+        // On the desktop, a window: the compositor would paint over pixels
+        // put straight on the framebuffer
+        if (!kos::ui::logowin::Open()) kos::console::PrintLogoFramebuffer32();
         input_buffer_pos = 0;
         return;
     }
@@ -1256,8 +1259,8 @@ extern "C" void cmd_help_thread() {
     TTY::Write("  mqsend <q> <r> <msg> - Send IPC message\n");
     TTY::Write("  mqrecv <q> [n] - Receive IPC message\n");
     TTY::Write("\nDemo Commands:\n");
-    TTY::Write("  logo           - Show KOS logo (threaded)\n");
-    TTY::Write("  logo32         - Show KOS logo on framebuffer (threaded)\n");
+    TTY::Write("  logo           - Show the KOs logo in the terminal\n");
+    TTY::Write("  logo32         - Show the KOs logo in a window\n");
     TTY::Write("\nAll commands now execute as independent threads!\n");
     
     SchedulerAPI::ExitThread();
@@ -1345,10 +1348,9 @@ extern "C" void cmd_sleep_thread() {
 }
 
 extern "C" void cmd_logo_thread() {
-    TTY::Write("Threaded shell: executing logo command...\n");
-    // Show text logo
+    TTY::Write("\n");
     kos::console::PrintLogoBlockArt();
-    TTY::Write("Threaded shell: logo command completed.\n");
+    TTY::Write("\n");
     
     // Give some time for output to be processed before thread exits
     SchedulerAPI::SleepThread(100);
@@ -1356,10 +1358,7 @@ extern "C" void cmd_logo_thread() {
 }
 
 extern "C" void cmd_logo32_thread() {
-    TTY::Write("Threaded shell: executing logo32 command...\n");
-    // Show framebuffer logo
-    kos::console::PrintLogoFramebuffer32();
-    TTY::Write("Threaded shell: logo32 command completed.\n");
+    if (!kos::ui::logowin::Open()) kos::console::PrintLogoFramebuffer32();
     
     // Give some time for output to be processed before thread exits
     SchedulerAPI::SleepThread(100);

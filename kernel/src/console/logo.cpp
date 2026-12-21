@@ -4,6 +4,9 @@
 #include <graphics/framebuffer.hpp>
 #include <process/scheduler.hpp>
 #include <drivers/vga/vga.hpp>
+#ifndef KOS_BUILD_APPS
+#include <graphics/terminal.hpp>
+#endif
 
 using namespace kos::console;
 using namespace kos::process;
@@ -26,162 +29,237 @@ namespace kos {
             out[2] = (uint8_t)(((((c) & 0x3) << 6) | (d & 0x3F)) & 0xFF);
         }
 
-        // Internal helper to render a downsampled color block logo in VGA text mode
-        static void PrintLogoBlockArtImpl(uint32_t xStep, uint32_t yStep) {
-            // Defensive: if logo has no data, skip
-            if (!KOS_LOGO_DATA || KOS_LOGO_WIDTH == 0 || KOS_LOGO_HEIGHT == 0) {
-                TTY::Write("Error: Logo data not available or invalid dimensions\n");
-                return;
+        // The logo as text cells. Each cell holds 2 x 2 sub-pixels in a
+        // graphical terminal (its block characters, Terminal::QuarterChar),
+        // or 1 x 2 in VGA text mode (CP437 half blocks). A sub-pixel is the
+        // average of its part of the picture, then the nearest of the logo's
+        // three colours: background, cyan (KO) or white (SYSTEM). So the
+        // edges stay sharp, with no grey in between.
+        namespace {
+
+        enum Ink : uint8_t { kBack = 0, kCyan = 1, kWhite = 2 };
+        constexpr uint8_t kInkColor[3] = { 0, 11, 15 };   // VGA: background, light cyan, white
+
+        struct Box { uint32_t x0, y0, x1, y1; };
+
+        // Where the letters are: the picture's own margins are left out
+        Box Content() {
+            static Box box{0, 0, 0, 0};
+            if (box.x1) return box;
+            uint8_t bg[3], p[3];
+            DecodePixelAt(0, 0, bg);
+            // Found in a local first: two shells may ask at once
+            Box found{KOS_LOGO_WIDTH, KOS_LOGO_HEIGHT, 0, 0};
+            for (uint32_t y = 0; y < KOS_LOGO_HEIGHT; y += 4)
+                for (uint32_t x = 0; x < KOS_LOGO_WIDTH; x += 4) {
+                    DecodePixelAt(x, y, p);
+                    const int32_t d = (int32_t)p[0] - bg[0] + (int32_t)p[1] - bg[1] + (int32_t)p[2] - bg[2];
+                    if (d < 96) continue;
+                    if (x < found.x0) found.x0 = x;
+                    if (y < found.y0) found.y0 = y;
+                    if (x + 4 > found.x1) found.x1 = x + 4;
+                    if (y + 4 > found.y1) found.y1 = y + 4;
+                }
+            if (!found.x1) found = Box{0, 0, KOS_LOGO_WIDTH, KOS_LOGO_HEIGHT};
+            box = found;
+            return found;
+        }
+
+        // The ink of the picture's region [x0, x1) x [y0, y1), in 1/16
+        // pixels. `percent`: how far from the background to full brightness
+        // the region must be to count as ink.
+        Ink Sample(int32_t x0, int32_t y0, int32_t x1, int32_t y1, int32_t percent) {
+            uint32_t sum[3] = {0, 0, 0};
+            uint8_t p[3];
+            for (int32_t j = 0; j < 4; ++j)
+                for (int32_t i = 0; i < 4; ++i) {
+                    const int32_t x = (x0 + (x1 - x0) * (2 * i + 1) / 8) / 16;
+                    const int32_t y = (y0 + (y1 - y0) * (2 * j + 1) / 8) / 16;
+                    if (x < 0 || y < 0 || x >= (int32_t)KOS_LOGO_WIDTH || y >= (int32_t)KOS_LOGO_HEIGHT)
+                        DecodePixelAt(0, 0, p);
+                    else
+                        DecodePixelAt((uint32_t)x, (uint32_t)y, p);
+                    for (int k = 0; k < 3; ++k) sum[k] += p[k];
+                }
+            const int32_t r = (int32_t)sum[0] / 16, g = (int32_t)sum[1] / 16, b = (int32_t)sum[2] / 16;
+            // Ink where the brightest channel is `percent` of the way from the
+            // background to full; cyan where blue clearly beats red. A
+            // distance to the three colours would make the grey edges of the
+            // white letters cyan.
+            uint8_t bg[3];
+            DecodePixelAt(0, 0, bg);
+            int32_t most = r > g ? r : g;
+            if (b > most) most = b;
+            int32_t back = bg[0] > bg[1] ? bg[0] : bg[1];
+            if (bg[2] > back) back = bg[2];
+            if (100 * (most - back) < percent * (255 - back)) return kBack;
+            return b - r > 96 ? kCyan : kWhite;
+        }
+
+        // Small sizes count thinner strokes as ink: otherwise a bar thinner
+        // than a sub-pixel (the E's arms) can vanish
+        void PrintLogoCells(uint32_t cols, int32_t percent) {
+            if (!KOS_LOGO_DATA || KOS_LOGO_WIDTH == 0 || KOS_LOGO_HEIGHT == 0) return;
+            bool quarters = false, tall = true;
+            uint32_t width = 80;
+#ifndef KOS_BUILD_APPS
+            if (kos::gfx::Terminal::Current() != kos::gfx::Terminal::kNone) {
+                quarters = true;
+                tall = kos::gfx::Terminal::TallFont();
+                uint32_t rows = 0;
+                kos::gfx::Terminal::GetSize(width, rows);
             }
+#endif
+            if (cols + 2 > width) cols = width > 18 ? width - 2 : 16;
+            if (cols > 96) cols = 96;
+            // Sub-pixels across, and their size in the picture (1/16 pixels).
+            // On the screen a quarter is 4 x 8 pixels (4 x 4 with the 8x8
+            // font) and a VGA half block about 8 x 8: keep the proportions.
+            const Box box = Content();
+            const uint32_t across = quarters ? 2 * cols : cols;
+            const int32_t step_x = (int32_t)((box.x1 - box.x0) * 16 / across);
+            const int32_t step_y = quarters && tall ? 2 * step_x : step_x;
+            if (step_x <= 0) return;
+            uint32_t down = ((box.y1 - box.y0) * 16 + (uint32_t)step_y - 1) / (uint32_t)step_y;
+            down += down & 1;                                  // two per cell
+            if (down > 64) down = 64;
+            const int32_t left = (int32_t)box.x0 * 16;
+            const int32_t top = (int32_t)box.y0 * 16 - ((int32_t)down * step_y - (int32_t)(box.y1 - box.y0) * 16) / 2;
+            const uint32_t pad = (width - cols) / 2;
 
-            TTY::Write("Starting logo rendering...\n");
-
-            // VGA 16-color palette approximation (RGB 0..255)
-            struct RGB { uint8_t r,g,b; };
-            static const RGB vga16[16] = {
-                {0,0,0},        // 0 Black
-                {0,0,170},      // 1 Blue
-                {0,170,0},      // 2 Green
-                {0,170,170},    // 3 Cyan
-                {170,0,0},      // 4 Red
-                {170,0,170},    // 5 Magenta
-                {170,85,0},     // 6 Brown
-                {170,170,170},  // 7 Light gray
-                {85,85,85},     // 8 Dark gray
-                {85,85,255},    // 9 Light blue (approx)
-                {85,255,85},    // 10 Light green (approx)
-                {85,255,255},   // 11 Light cyan (approx)
-                {255,85,85},    // 12 Light red (approx)
-                {255,85,255},   // 13 Light magenta (approx)
-                {255,255,85},   // 14 Yellow (light brown)
-                {255,255,255}   // 15 White
-            };
-
-            auto nearestVGAColor = [&](uint8_t r, uint8_t g, uint8_t b) -> uint8_t {
-                uint32_t best = 0xFFFFFFFFu;
-                uint8_t bestIdx = 7; // default light gray
-                for (uint8_t i = 0; i < 16; ++i) {
-                    int16_t dr = (int16_t)r - (int16_t)vga16[i].r;
-                    int16_t dg = (int16_t)g - (int16_t)vga16[i].g;
-                    int16_t db = (int16_t)b - (int16_t)vga16[i].b;
-                    uint32_t d = (uint32_t)(dr*dr) + (uint32_t)(dg*dg) + (uint32_t)(db*db);
-                    if (d < best) { best = d; bestIdx = i; }
-                }
-                return bestIdx;
-            };
-
-            const uint8_t defaultAttr = 0x07; // light gray on black
-
-            // We'll decode sequentially using HEADER_PIXEL which advances a data pointer
-            const char* data = KOS_LOGO_DATA;
-            uint8_t pix[3];
-
-            // Iterate image rows
-            for (uint32_t y = 0; y < KOS_LOGO_HEIGHT; ++y) {
-                bool printRow = (y % yStep) == 0;
-                uint32_t xInRow = 0;
-                if (printRow) {
-                    // Optionally center: compute columns for this row
-                    uint32_t cols = (KOS_LOGO_WIDTH + xStep - 1) / xStep;
-                    if (cols < 80) {
-                        uint32_t pad = (80 - cols) / 2;
-                        // Left padding spaces
-                        TTY::SetAttr(defaultAttr);
-                        for (uint32_t s = 0; s < pad; ++s) TTY::PutChar(' ');
+            const uint8_t plain = 0x07;
+            for (uint32_t row = 0; row < down / 2; ++row) {
+                // This row's two lines of sub-pixels (on the stack: two
+                // shells may open at once)
+                Ink ink[2][192];
+                for (uint32_t v = 0; v < 2; ++v)
+                    for (uint32_t u = 0; u < across; ++u) {
+                        const int32_t x0 = left + (int32_t)u * step_x, y0 = top + (int32_t)(2 * row + v) * step_y;
+                        ink[v][u] = Sample(x0, y0, x0 + step_x, y0 + step_y, percent);
                     }
-                }
-                // Walk pixels in this row, decoding sequentially
-                for (uint32_t x = 0; x < KOS_LOGO_WIDTH; ++x) {
-                    KOS_LOGO_HEADER_PIXEL(data, pix); // fills pix[0..2] and advances data
-                    if (printRow) {
-                        if ((x % xStep) == 0) {
-                            uint8_t fg = nearestVGAColor(pix[0], pix[1], pix[2]);
-                            // Set foreground color; background black
-                            TTY::SetAttr(VGA::MakeAttr(fg, 0));
-                            TTY::PutChar((int8_t)0xDB); // full block (CP437 219)
-                            ++xInRow;
-                        }
+                // The last cell with something in it: no trailing spaces
+                uint32_t end = 0;
+                for (uint32_t c = 0; c < cols; ++c)
+                    for (uint32_t k = 0; k < (quarters ? 2u : 1u); ++k) {
+                        const uint32_t u = quarters ? 2 * c + k : c;
+                        if (ink[0][u] != kBack || ink[1][u] != kBack) end = c + 1;
                     }
-                }
-                if (printRow) { 
-                    TTY::PutChar('\n'); 
-                    // Yield CPU every few rows to allow other threads to run
-                    if ((y % (yStep * 5)) == 0) {
-                        // Safe to call unconditionally; API checks scheduler presence
-                        kos::process::SchedulerAPI::SleepThread(1);
+                TTY::SetAttr(plain);
+                for (uint32_t s = 0; s < pad && end; ++s) TTY::PutChar(' ');
+                for (uint32_t c = 0; c < end; ++c) {
+                    Ink cell[4];
+                    if (quarters) {
+                        cell[0] = ink[0][2 * c];     cell[1] = ink[0][2 * c + 1];
+                        cell[2] = ink[1][2 * c]; cell[3] = ink[1][2 * c + 1];
+                    } else {
+                        cell[0] = cell[1] = ink[0][c];
+                        cell[2] = cell[3] = ink[1][c];
                     }
+                    // One colour per cell: the one most of its inked parts have
+                    uint32_t cyan = 0, white = 0;
+                    for (Ink i : cell) { cyan += i == kCyan; white += i == kWhite; }
+                    if (!cyan && !white) { TTY::SetAttr(plain); TTY::PutChar(' '); continue; }
+                    const Ink colour = cyan >= white ? kCyan : kWhite;
+                    uint8_t mask = 0;
+                    for (uint32_t k = 0; k < 4; ++k)
+                        if (cell[k] != kBack) mask |= (uint8_t)(1u << k);
+                    uint8_t ch = 0xDB;
+#ifndef KOS_BUILD_APPS
+                    if (quarters) ch = kos::gfx::Terminal::QuarterChar(mask);
+                    else
+#endif
+                    ch = mask == 3 ? 0xDF : mask == 12 ? 0xDC : 0xDB;
+                    TTY::SetAttr(kInkColor[colour]);
+                    TTY::PutChar((int8_t)ch);
                 }
+                TTY::SetAttr(plain);
+                TTY::PutChar('\n');
             }
-
-            // Restore default attribute
-            TTY::SetAttr(defaultAttr);
-            TTY::Write("Logo rendering completed.\n");
+            TTY::SetAttr(plain);
         }
 
-        void PrintLogoBlockArt() {
-            // Auto-fit to ~70 columns and ~20 rows
-            uint32_t targetCols = 70, targetRows = 20;
-            uint32_t xStep = (KOS_LOGO_WIDTH + targetCols - 1) / targetCols; if (xStep == 0) xStep = 1;
-            uint32_t yStep = (KOS_LOGO_HEIGHT + targetRows - 1) / targetRows; if (yStep == 0) yStep = 1;
-            PrintLogoBlockArtImpl(xStep, yStep);
+        }  // namespace
+
+        void PrintLogoBlockArt() { PrintLogoCells(48, 50); }
+
+        void PrintLogoCompact() { PrintLogoCells(30, 30); }
+
+        // The logo as 32-bit pixels for the screen: the letters and a margin
+        // of a tenth around them, scaled down so that each pixel is the
+        // average of 4 x 4 points of its part of the picture (smooth edges,
+        // no steps). Built once, by the first thread that asks; the others
+        // wait for it.
+        const uint32_t* LogoImage(uint32_t& width, uint32_t& height) {
+            static uint32_t pixels[kLogoImageW * kLogoImageH];
+            static uint32_t h = 0;
+            static volatile uint32_t claimed = 0, ready = 0;
+            width = kLogoImageW;
+            // The first to swap `claimed` to 1 builds it (xchg: the kernel's
+            // i386 target has no compare-and-swap helper)
+            uint32_t was = 1;
+            if (!ready) __asm__ __volatile__("xchgl %0, %1" : "+r"(was), "+m"(claimed) :: "memory");
+            else was = 1;
+            if (!ready && was == 0) {
+                const Box box = Content();
+                const uint32_t bw = box.x1 - box.x0, bh = box.y1 - box.y0;
+                // The region shown, in the picture: the letters and the margin
+                const int32_t mx = (int32_t)(bw / 10), my = (int32_t)(bh / 10);
+                const int32_t rx = (int32_t)box.x0 - mx, ry = (int32_t)box.y0 - my;
+                const int32_t rw = (int32_t)bw + 2 * mx, rh = (int32_t)bh + 2 * my;
+                uint32_t rows = kLogoImageW * (uint32_t)rh / (uint32_t)rw;   // 32-bit: no libgcc division
+                if (rows > kLogoImageH) rows = kLogoImageH;
+                uint8_t bg[3], p[3];
+                DecodePixelAt(0, 0, bg);
+                for (uint32_t y = 0; y < rows; ++y) {
+                    for (uint32_t x = 0; x < kLogoImageW; ++x) {
+                        uint32_t sum[3] = {0, 0, 0};
+                        for (uint32_t j = 0; j < 4; ++j)
+                            for (uint32_t i = 0; i < 4; ++i) {
+                                // Points at 1/8, 3/8, 5/8 and 7/8 of the pixel
+                                const int32_t sx = rx + (int32_t)(((8 * x + 2 * i + 1) * (uint32_t)rw) / (8 * kLogoImageW));
+                                const int32_t sy = ry + (int32_t)(((8 * y + 2 * j + 1) * (uint32_t)rh) / (8 * rows));
+                                if (sx < 0 || sy < 0 || sx >= (int32_t)KOS_LOGO_WIDTH || sy >= (int32_t)KOS_LOGO_HEIGHT) {
+                                    for (int k = 0; k < 3; ++k) sum[k] += bg[k];
+                                } else {
+                                    DecodePixelAt((uint32_t)sx, (uint32_t)sy, p);
+                                    for (int k = 0; k < 3; ++k) sum[k] += p[k];
+                                }
+                            }
+                        pixels[y * kLogoImageW + x] = 0xFF000000u | (sum[0] / 16) << 16 | (sum[1] / 16) << 8 | (sum[2] / 16);
+                    }
+                    if ((y & 31) == 31) kos::process::SchedulerAPI::SleepThread(1);   // let others run
+                }
+                h = rows;
+                __asm__ __volatile__("" ::: "memory");
+                ready = 1;
+            } else {
+                while (!ready) kos::process::SchedulerAPI::SleepThread(1);
+            }
+            height = h;
+            return pixels;
         }
 
-        void PrintLogoBlockArtScaled(uint32_t xStep, uint32_t yStep) {
-            if (xStep == 0) xStep = 1;
-            if (yStep == 0) yStep = 1;
-            PrintLogoBlockArtImpl(xStep, yStep);
+        uint32_t LogoBackground() {
+            uint8_t bg[3];
+            DecodePixelAt(0, 0, bg);
+            return 0xFF000000u | (uint32_t)bg[0] << 16 | (uint32_t)bg[1] << 8 | bg[2];
         }
 
-        // Render the KOS logo to framebuffer in 32-bpp RGB, scaled to 335x212 if available
+        // Straight to the framebuffer, centred: only where nothing else draws
+        // over it (no desktop). On the desktop `logo32` opens a window instead.
         void PrintLogoFramebuffer32() {
-            PrintLogoFramebuffer32Scaled(335, 212);
-        }
-
-        void PrintLogoFramebuffer32Scaled(uint32_t targetW, uint32_t targetH) {
-            if (!KOS_LOGO_DATA || KOS_LOGO_WIDTH == 0 || KOS_LOGO_HEIGHT == 0) {
-                TTY::Write("Error: Logo data not available for framebuffer\n");
-                return;
-            }
             if (!kos::gfx::IsAvailable()) {
-                TTY::Write("Error: Framebuffer not available\n");
+                PrintLogoBlockArt();
                 return;
             }
-            
-            TTY::Write("Starting framebuffer logo rendering...\n");
-            const uint32_t srcW = KOS_LOGO_WIDTH;
-            const uint32_t srcH = KOS_LOGO_HEIGHT;
-
-            // Compute scale using nearest-neighbor to fixed size 335x212
-            // Center the image on screen if larger framebuffer
+            uint32_t w = 0, h = 0;
+            const uint32_t* px = LogoImage(w, h);
             const auto& fb = kos::gfx::GetInfo();
-            uint32_t startX = 0, startY = 0;
-            if (fb.width > targetW) startX = (fb.width - targetW) / 2;
-            if (fb.height > targetH) startY = (fb.height - targetH) / 2;
-
-            for (uint32_t y = 0; y < targetH; ++y) {
-                // Map to source y (use 32-bit math to avoid libgcc 64-bit div)
-                uint32_t sy = (y * srcH) / targetH;
-                for (uint32_t x = 0; x < targetW; ++x) {
-                    uint32_t sx = (x * srcW) / targetW;
-                    uint8_t pix[3];
-                    DecodePixelAt(sx, sy, pix);
-                    uint8_t r = pix[0];
-                    uint8_t g = pix[1];
-                    uint8_t b = pix[2];
-                    // Pack into 0xAARRGGBB
-                    uint32_t rgba = (0xFFu << 24) | (uint32_t(r) << 16) | (uint32_t(g) << 8) | (uint32_t(b));
-                    kos::gfx::PutPixel32(startX + x, startY + y, rgba);
-                }
-                
-                // Yield CPU every few rows to allow other threads to run
-                if ((y % 20) == 0) {
-                    // Safe to call unconditionally; API checks scheduler presence
-                    kos::process::SchedulerAPI::SleepThread(1);
-                }
-            }
-            
-            TTY::Write("Framebuffer logo rendering completed.\n");
-
-        } 
+            const uint32_t x0 = fb.width > w ? (fb.width - w) / 2 : 0;
+            const uint32_t y0 = fb.height > h ? (fb.height - h) / 2 : 0;
+            for (uint32_t y = 0; y < h && y0 + y < fb.height; ++y)
+                for (uint32_t x = 0; x < w && x0 + x < fb.width; ++x)
+                    kos::gfx::PutPixel32(x0 + x, y0 + y, px[y * w + x]);
+        }
     }
 }

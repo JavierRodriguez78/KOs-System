@@ -8,14 +8,22 @@ using namespace kos::common;
 namespace kos { 
     namespace console {
 
-        // Render the KOS logo in VGA text mode using colored block art
+        // The KOs logo as coloured blocks in the terminal (`logo`): 48 columns
+        // wide, quarter blocks in a graphical terminal, half blocks in VGA text
         void PrintLogoBlockArt();
-        // Variant that lets you control sampling steps (bigger steps => smaller logo)
-        void PrintLogoBlockArtScaled(uint32_t xStep, uint32_t yStep);
-        // Render the KOS logo to framebuffer in 32-bpp RGB, scaled to 335x212 if available
+        // A smaller one, 30 columns wide, shown when a shell opens
+        void PrintLogoCompact();
+        // The logo as 0xAARRGGBB pixels, kLogoImageW wide (height in `height`):
+        // the letters with a margin, each pixel the average of its part of the
+        // picture. Built on the first call (a few tenths of a second under
+        // QEMU), from a thread; later calls return the same pixels.
+        constexpr uint32_t kLogoImageW = 384, kLogoImageH = 320;
+        const uint32_t* LogoImage(uint32_t& width, uint32_t& height);
+        // The colour around the letters
+        uint32_t LogoBackground();
+        // LogoImage straight to the framebuffer, centred: for when there is
+        // no desktop to draw over it (on the desktop see ui/logo_window.hpp)
         void PrintLogoFramebuffer32();
-        // Variant that renders to framebuffer at a requested width/height (nearest neighbor)
-        void PrintLogoFramebuffer32Scaled(uint32_t targetW, uint32_t targetH);
 
     }
 }
