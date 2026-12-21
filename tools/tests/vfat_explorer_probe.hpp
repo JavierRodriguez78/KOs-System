@@ -59,17 +59,19 @@ inline void RunVfatExplorerProbe(FileBrowserComponent& b) {
     };
     auto type = [&](const char* chars) { while (*chars) key(static_cast<uint8_t>(*chars++)); };
     auto row = [&](const char* name) {
-        const unsigned start = b.page_ * b.rows_per_page_;
-        for (unsigned i = 0; i < b.visible_count_; ++i)
-            if (names::Equal(b.entries_[start+i].name, name)) return b.item_rects_[i];
+        for (unsigned i = 0; i < b.visible_count_; ++i) {
+            const int32_t e = b.RowEntry(b.top_ + i);
+            if (e >= 0 && names::Equal(b.entries_[e].name, name)) return b.item_rects_[i];
+        }
         return kos::gfx::Rect{};
     };
     b.NavigateTo("/home/users");
     b.Render();
-    const auto first_user_row = b.page_ * b.rows_per_page_;
     bool named = false, unknown = false;
     for (unsigned i = 0; i < b.visible_count_; ++i) {
-        const auto& entry = b.entries_[first_user_row + i];
+        const int32_t e = b.RowEntry(b.top_ + i);
+        if (e < 0) continue;
+        const auto& entry = b.entries_[e];
         if (names::Equal(entry.name, "0")) named = names::Equal(b.EntryLabel(entry), "root");
         if (names::Equal(entry.name, "4242")) unknown = names::Equal(b.EntryLabel(entry), "4242");
     }

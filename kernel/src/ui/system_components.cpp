@@ -1451,24 +1451,115 @@ bool FileBrowserComponent::EnumDirCallback(const kos::fs::DirEntryV2* entry, voi
     return true;
 }
 
+static void BrowserCopyPath(char* out, const char* in, unsigned cap) {
+    unsigned i = 0;
+    for (; in[i] && i + 1 < cap; ++i) out[i] = in[i];
+    out[i] = 0;
+}
+
 void FileBrowserComponent::GoUp() {
     unsigned len = fbname::Length(current_path_);
     if (len <= 1u) return;
-    while (len > 1u && current_path_[len - 1] != '/') --len;
-    current_path_[len > 1u ? len - 1u : 1u] = 0;
-    NavigateTo(current_path_);
+    char parent[sizeof(current_path_)];
+    BrowserCopyPath(parent, current_path_, sizeof(parent));
+    while (len > 1u && parent[len - 1] != '/') --len;
+    // The folder we leave is selected in its parent
+    BrowserCopyPath(reveal_, parent + len, sizeof(reveal_));
+    parent[len > 1u ? len - 1u : 1u] = 0;
+    NavigateTo(parent);
+    RefreshEntries();
 }
 
-void FileBrowserComponent::NavigateTo(const char* path) {
+void FileBrowserComponent::GoBack(bool forward) {
+    auto& from = forward ? forward_ : back_;
+    auto& from_count = forward ? forward_count_ : back_count_;
+    auto& to = forward ? back_ : forward_;
+    auto& to_count = forward ? back_count_ : forward_count_;
+    if (!from_count) return;
+    char path[sizeof(current_path_)];
+    BrowserCopyPath(path, from[--from_count], sizeof(path));
+    if (to_count == kHistory) {                    // forget the oldest
+        for (uint32_t i = 1; i < kHistory; ++i) BrowserCopyPath(to[i - 1], to[i], sizeof(to[i]));
+        --to_count;
+    }
+    BrowserCopyPath(to[to_count++], current_path_, sizeof(to[0]));
+    NavigateTo(path, false);
+    RefreshEntries();
+    if (list_error_) status_ = "Folder no longer available";
+}
+
+void FileBrowserComponent::GoHome() {
+    char home[homes::PathCapacity];
+    const auto* users = kos::services::GetUserService();
+    const auto* user = users ? users->CurrentUser() : nullptr;
+    auto* fs = kos::fs::g_fs_ptr;
+    if (!user || !homes::ExpandShortcut("~", user->uid, home, sizeof(home)) || !fs || !fs->DirExists(home))
+        BrowserCopyPath(home, "/home", sizeof(home));
+    NavigateTo(home);
+    RefreshEntries();
+}
+
+bool FileBrowserComponent::NavEnabled(Nav nav) const {
+    switch (nav) {
+        case NavBack: return back_count_ != 0;
+        case NavForward: return forward_count_ != 0;
+        case NavUp: return HasParent();
+        default: return true;
+    }
+}
+
+void FileBrowserComponent::NavigateTo(const char* path, bool remember) {
     const auto len = fbname::Length(path);
     if (len >= sizeof(current_path_)) { status_ = "Path too long"; return; }
+    if (remember && !fbname::Equal(path, current_path_)) {
+        if (back_count_ == kHistory) {
+            for (uint32_t i = 1; i < kHistory; ++i) BrowserCopyPath(back_[i - 1], back_[i], sizeof(back_[i]));
+            --back_count_;
+        }
+        BrowserCopyPath(back_[back_count_++], current_path_, sizeof(back_[0]));
+        forward_count_ = 0;
+    }
     for (unsigned i = 0; i <= len; ++i) current_path_[i] = path[i];
     needs_refresh_ = true;
-    page_ = 0;
+    top_ = 0;
     selected_ = -1;
     status_ = nullptr;
     action_ = Action::None;
     kos_menu_close(&menu_);
+}
+
+int32_t FileBrowserComponent::RowEntry(uint32_t row) const {
+    if (HasParent()) {
+        if (row == 0u) return kParentRow;
+        --row;
+    }
+    return row < entry_count_ ? static_cast<int32_t>(row) : -1;
+}
+
+uint32_t FileBrowserComponent::EntryRow(int32_t entry) const {
+    if (entry == kParentRow) return 0u;
+    return static_cast<uint32_t>(entry) + (HasParent() ? 1u : 0u);
+}
+
+void FileBrowserComponent::ScrollBy(int32_t rows) {
+    const uint32_t count = RowCount();
+    const uint32_t max = count > rows_shown_ ? count - rows_shown_ : 0u;
+    int32_t top = static_cast<int32_t>(top_) + rows;
+    if (top < 0) top = 0;
+    top_ = static_cast<uint32_t>(top) > max ? max : static_cast<uint32_t>(top);
+}
+
+void FileBrowserComponent::KeepVisible(int32_t entry) {
+    if (entry == -1) return;
+    const uint32_t row = EntryRow(entry);
+    if (row < top_) top_ = row;
+    else if (row >= top_ + rows_shown_) top_ = row - rows_shown_ + 1u;
+}
+
+void FileBrowserComponent::Select(int32_t entry) {
+    selected_ = entry;
+    last_clicked_ = -1;
+    KeepVisible(entry);
 }
 
 void FileBrowserComponent::OpenEntry(uint32_t index) {
@@ -1505,7 +1596,7 @@ void FileBrowserComponent::RefreshEntries() {
     entry_count_ = 0;
     selected_ = -1;
     visible_count_ = 0;
-    pager_visible_ = false;
+    top_ = 0;
     has_more_ = false;
     auto* fs = kos::fs::g_fs_ptr;
     // Allocate the directory cache only when the Explorer is opened.
@@ -1515,6 +1606,11 @@ void FileBrowserComponent::RefreshEntries() {
     list_error_ = fs && (!entries_ || fs->EnumDirV2(current_path_, EnumDirCallback, this) < 0);
     if (list_error_) entry_count_ = 0;
     needs_refresh_ = false;
+    if (reveal_[0]) {
+        for (uint32_t i = 0; i < entry_count_; ++i)
+            if (fbname::Equal(entries_[i].name, reveal_)) { selected_ = static_cast<int32_t>(i); break; }
+        reveal_[0] = 0;
+    }
 }
 
 void FileBrowserComponent::StartAction(Action action) {
@@ -1683,7 +1779,7 @@ void FileBrowserComponent::ChooseMenu(int row) {
 
 int32_t FileBrowserComponent::RowAt(int mx, int my) const {
     for (unsigned i = 0; i < visible_count_; ++i)
-        if (BrowserContains(item_rects_[i], mx, my)) return static_cast<int32_t>(page_ * rows_per_page_ + i);
+        if (BrowserContains(item_rects_[i], mx, my)) return RowEntry(top_ + i);
     return -1;
 }
 
@@ -1715,6 +1811,7 @@ bool FileBrowserComponent::HandleOverlay(const input::InputEvent& event) {
     if (press && right && action_ == Action::None && BrowserContains(list_area_, mx, my)) {
         last_clicked_ = -1;
         selected_ = RowAt(mx, my);
+        if (selected_ == kParentRow) selected_ = -1;
         status_ = nullptr;
         const int row_h = client_.h >= kMenuCount * 18u ? 18 : 11;
         kos_menu_open(&menu_, mx - static_cast<int>(client_.x), my - static_cast<int>(client_.y),
@@ -1768,10 +1865,31 @@ bool FileBrowserComponent::HandleKey(uint8_t key) {
         }
         return true;
     }
+    if ((key == '\r' || key == '\n') && selected_ == kParentRow) { GoUp(); return true; }
     if ((key == '\r' || key == '\n') && selected_ >= 0) {
         const auto selected = selected_;
         selected_ = -1;
         OpenEntry(selected);
+        return true;
+    }
+    if (key == 8u) { GoUp(); return true; }                          // Backspace
+    if (key == 0xe5) { RefreshEntries(); return true; }              // F5
+    if (key == 0xf3u || key == 0xf4u || key == 0xf1u || key == 0xf2u || key == 0xf7u || key == 0xf8u) {
+        // Up, Down, Page Up, Page Down, Home, End move the selection
+        const uint32_t count = RowCount();
+        if (!count) return true;
+        int32_t row = selected_ == -1 ? -1 : static_cast<int32_t>(EntryRow(selected_));
+        const int32_t page = rows_shown_ > 1u ? static_cast<int32_t>(rows_shown_) - 1 : 1;
+        if (key == 0xf3u) row = row < 0 ? 0 : row - 1;
+        else if (key == 0xf4u) row = row + 1;
+        else if (key == 0xf1u) row = row < 0 ? 0 : row - page;
+        else if (key == 0xf2u) row = row < 0 ? page : row + page;
+        else if (key == 0xf7u) row = 0;
+        else row = static_cast<int32_t>(count) - 1;
+        if (row < 0) row = 0;
+        if (row >= static_cast<int32_t>(count)) row = static_cast<int32_t>(count) - 1;
+        Select(RowEntry(static_cast<uint32_t>(row)));
+        status_ = nullptr;
         return true;
     }
     if (key == 0xe2) { StartAction(Action::Rename); return true; } // F2
@@ -1798,9 +1916,16 @@ bool FileBrowserComponent::HandleMouseClick(int mx, int my) {
         return true;
     }
     status_ = nullptr;
-    if (inRect(mx, my, up_btn_)) {
-        GoUp();
-        RefreshEntries();
+    for (unsigned n = 0; n < NavCount; ++n) {
+        if (!inRect(mx, my, nav_btns_[n])) continue;
+        if (!NavEnabled(static_cast<Nav>(n))) return true;
+        switch (static_cast<Nav>(n)) {
+            case NavBack: GoBack(false); break;
+            case NavForward: GoBack(true); break;
+            case NavUp: GoUp(); break;
+            case NavRefresh: RefreshEntries(); status_ = "Refreshed"; break;
+            default: GoHome(); break;
+        }
         return true;
     }
 
@@ -1812,33 +1937,24 @@ bool FileBrowserComponent::HandleMouseClick(int mx, int my) {
         }
     }
 
-    if (pager_visible_) {
-        uint32_t pc = (entry_count_ + rows_per_page_ - 1u) / rows_per_page_;
-        if (pc == 0u) pc = 1u;
-        if (inRect(mx, my, prev_btn_) && page_ > 0u) {
-            --page_;
-            visible_count_ = 0;
-            pager_visible_ = false;
-            selected_ = last_clicked_ = -1;
-            return true;
-        }
-        if (inRect(mx, my, next_btn_) && page_ + 1u < pc) {
-            ++page_;
-            visible_count_ = 0;
-            pager_visible_ = false;
-            selected_ = last_clicked_ = -1;
-            return true;
-        }
+    // The scrollbar: a page up or down
+    if (inRect(mx, my, scroll_track_)) {
+        const int32_t page = rows_shown_ > 1u ? static_cast<int32_t>(rows_shown_) - 1 : 1;
+        ScrollBy(my < static_cast<int>(scroll_track_.y + scroll_track_.h / 2u) ? -page : page);
+        return true;
     }
 
     const int32_t row = RowAt(mx, my);
-    if (row >= 0) {
+    if (row >= 0 || row == kParentRow) {
         const uint32_t now = kos::services::ServiceManager::UptimeMs();
         const bool doubled = row == last_clicked_ && now - last_click_ms_ <= 450u;
         selected_ = row;
         last_clicked_ = doubled ? -1 : row;
         last_click_ms_ = now;
-        if (doubled) OpenEntry(row);
+        if (doubled) {
+            if (row == kParentRow) GoUp();
+            else OpenEntry(row);
+        }
         return true;
     }
     last_clicked_ = -1;
@@ -1892,6 +2008,29 @@ void FileBrowserComponent::RenderOverlay() {
     }
 }
 
+// Toolbar icons, 12x12: '#' is ink. Up is Back transposed, Forward mirrored.
+static const char* const kNavBackIcon[12] = {
+    "............", ".....#......", "....##......", "...###......",
+    "..##########", ".###########", ".###########", "..##########",
+    "...###......", "....##......", ".....#......", "............"};
+static const char* const kNavRefreshIcon[12] = {
+    "....####..#.", "..##....###.", ".#.......##.", ".#......###.",
+    "#...........", "#...........", "#..........#", "#..........#",
+    ".#........#.", ".#........#.", "..##....##..", "....####...."};
+static const char* const kNavHomeIcon[12] = {
+    ".....##.....", "....####....", "...##..##...", "..##....##..",
+    ".##......##.", "############", ".#........#.", ".#........#.",
+    ".#..###...#.", ".#..#.#...#.", ".#..#.#...#.", ".####.#####."};
+
+// mode 0: as drawn, 1: mirrored, 2: transposed
+static void DrawBrowserIcon(uint32_t x, uint32_t y, const char* const* rows, int mode, uint32_t ink) {
+    for (uint32_t r = 0; r < 12u; ++r)
+        for (uint32_t c = 0; c < 12u; ++c) {
+            const char px = mode == 2 ? rows[c][r] : rows[r][mode == 1 ? 11u - c : c];
+            if (px == '#') kos::gfx::Compositor::FillRect(x + c, y + r, 1u, 1u, ink);
+        }
+}
+
 void FileBrowserComponent::Render() {
     const uint32_t wid = GetWindowId();
     if (!wid) return;
@@ -1925,49 +2064,74 @@ void FileBrowserComponent::Render() {
         ? ((d.h > 2u) ? d.h - 2u : d.h)
         : ((d.h > kos::ui::TitleBarHeight() + 2u) ? (d.h - kos::ui::TitleBarHeight() - 2u) : 0u);
     visible_count_ = 0;
-    pager_visible_ = false;
-    up_btn_ = {};
+    for (auto& r : nav_btns_) r = {};
     for (auto& r : sidebar_btns_) r = {};
     for (auto& r : action_btns_) r = {};
-    client_ = {}; list_area_ = {}; cancel_btn_ = {}; delete_btn_ = {};
+    client_ = {}; list_area_ = {}; cancel_btn_ = {}; delete_btn_ = {}; scroll_track_ = {};
     if (cw < 120u || ch < 80u) return;
     client_ = {cx, cy, cw, ch};
 
     kos::gfx::Compositor::FillRect(cx, cy, cw, ch, kBgA);
     DrawFrameRect(cx, cy, cw, ch, kBorderHi, kBorderLo);
 
+    // Navigation bar: Back, Forward, Up, Refresh, Home and the path
     const uint32_t hdrX = cx + 1u;
-    const uint32_t hdrY = cy + 2u;
+    const uint32_t hdrY = cy + 1u;
     const uint32_t hdrW = (cw > 2u) ? cw - 2u : cw;
-    kos::gfx::Compositor::FillRect(hdrX, hdrY, hdrW, kHeaderHeight, kHdrBg);
-    kos::gfx::Compositor::FillRect(hdrX, hdrY + kHeaderHeight, hdrW, 1, kBorderLo);
-
-    const uint32_t upBtnW = 38u, upBtnH = kHeaderHeight - 2u;
-    const uint32_t upBtnX = hdrX + 2u, upBtnY = hdrY + 1u;
-    up_btn_ = {upBtnX, upBtnY, upBtnW, upBtnH};
-    kos::gfx::Compositor::FillRect(upBtnX, upBtnY, upBtnW, upBtnH, kBtn);
-    kos::gfx::Compositor::FillRect(upBtnX, upBtnY, upBtnW, 1u, kBorderHi);
-    kos::gfx::Compositor::FillRect(upBtnX, upBtnY + upBtnH - 1u, upBtnW, 1u, kBorderLo);
-    DrawText8x8Shadowed(upBtnX + 2u, upBtnY + 1u, "^ Up", kFgText, 0);
-
-    const uint32_t pathX = upBtnX + upBtnW + 4u;
-    const uint32_t pathY = hdrY + 4u;
-    const uint32_t pathMaxChars = (hdrX + hdrW > pathX + 8u) ? ((hdrX + hdrW - pathX) / 8u) : 0u;
-    // The address bar keeps the canonical path; rows use account labels.
-    DrawFileLabel(pathX, pathY, current_path_, pathMaxChars, kFgPath, kShadow);
-
-    const uint32_t toolbarY = hdrY + kHeaderHeight + 1u;
-    const uint32_t toolbarH = hdrW >= 226u ? 15u : 0u;
-    if (toolbarH) {
-        const char* labels[] = {"New folder", "Rename", "Delete"};
-        const uint32_t widths[] = {88, 64, 64};
-        uint32_t x = hdrX + 2u;
-        for (unsigned i = 0; i < 3; ++i) {
-            action_btns_[i] = {x, toolbarY, widths[i], toolbarH - 1u};
-            kos::gfx::Compositor::FillRect(x, toolbarY, widths[i], toolbarH - 1u, kBtn);
-            DrawText8x8Shadowed(x + 4u, toolbarY + 3u, labels[i], kFgText, kShadow);
-            x += widths[i] + 2u;
+    kos::gfx::Compositor::FillRect(hdrX, hdrY, hdrW, kNavHeight, kHdrBg);
+    kos::gfx::Compositor::FillRect(hdrX, hdrY + kNavHeight, hdrW, 1, kBorderLo);
+    constexpr uint32_t navW = 24u, navH = 20u;
+    uint32_t nx = hdrX + 3u;
+    for (unsigned n = 0; n < NavCount; ++n) {
+        if (n == NavRefresh) nx += 4u;                       // Refresh and Home apart
+        const bool on = NavEnabled(static_cast<Nav>(n));
+        nav_btns_[n] = {nx, hdrY + 2u, navW, navH};
+        kos::gfx::Compositor::FillRect(nx, hdrY + 2u, navW, navH, on ? kBtn : kHdrBg);
+        if (on) {
+            kos::gfx::Compositor::FillRect(nx, hdrY + 2u, navW, 1u, kBorderHi);
+            kos::gfx::Compositor::FillRect(nx, hdrY + 2u + navH - 1u, navW, 1u, kBorderLo);
         }
+        const uint32_t ink = on ? (n == NavHome ? kFgDir : kFgText) : 0xFF4A5568u;
+        const uint32_t ix = nx + (navW - 12u) / 2u, iy = hdrY + 2u + (navH - 12u) / 2u;
+        if (n == NavBack) DrawBrowserIcon(ix, iy, kNavBackIcon, 0, ink);
+        else if (n == NavForward) DrawBrowserIcon(ix, iy, kNavBackIcon, 1, ink);
+        else if (n == NavUp) DrawBrowserIcon(ix, iy, kNavBackIcon, 2, ink);
+        else if (n == NavRefresh) DrawBrowserIcon(ix, iy, kNavRefreshIcon, 0, ink);
+        else DrawBrowserIcon(ix, iy, kNavHomeIcon, 0, ink);
+        nx += navW + 2u;
+    }
+    // The path, in a field filling the rest of the bar
+    const uint32_t pathBoxX = nx + 4u;
+    if (hdrX + hdrW > pathBoxX + 24u) {
+        const uint32_t pathBoxW = hdrX + hdrW - pathBoxX - 4u;
+        kos::gfx::Compositor::FillRect(pathBoxX, hdrY + 3u, pathBoxW, navH - 2u, kPanel);
+        DrawFrameRect(pathBoxX, hdrY + 3u, pathBoxW, navH - 2u, kBorderLo, kBorderHi);
+        // The address bar keeps the canonical path; rows use account labels.
+        const uint32_t cols = (pathBoxW - 12u) / 8u;
+        const uint32_t len = fbname::Length(current_path_);
+        // A long path shows its end, where the current folder is
+        const char* shown = current_path_;
+        if (len > cols && cols > 3u) {
+            shown = current_path_ + (len - cols + 3u);
+            while ((static_cast<uint8_t>(*shown) & 0xC0u) == 0x80u) ++shown;   // whole characters
+            DrawText8x8Shadowed(pathBoxX + 6u, hdrY + 8u, "...", kFgPath, 0);
+            DrawFileLabel(pathBoxX + 30u, hdrY + 8u, shown, cols - 3u, kFgText, kShadow);
+        } else DrawFileLabel(pathBoxX + 6u, hdrY + 8u, shown, cols, kFgText, kShadow);
+    }
+
+    const uint32_t toolbarY = hdrY + kNavHeight + 1u;
+    const uint32_t toolbarH = hdrW >= 226u ? 18u : 0u;
+    if (toolbarH) {
+        const char* labels[] = {"+ New folder", "Rename", "Delete"};
+        const uint32_t widths[] = {104, 64, 64};
+        uint32_t x = hdrX + 3u;
+        for (unsigned i = 0; i < 3; ++i) {
+            action_btns_[i] = {x, toolbarY + 1u, widths[i], toolbarH - 3u};
+            kos::gfx::Compositor::FillRect(x, toolbarY + 1u, widths[i], toolbarH - 3u, kBtn);
+            DrawText8x8Shadowed(x + 6u, toolbarY + 5u, labels[i], i == 2 ? 0xFFFFB8A7u : kFgText, kShadow);
+            x += widths[i] + 3u;
+        }
+        kos::gfx::Compositor::FillRect(hdrX, toolbarY + toolbarH - 1u, hdrW, 1, kBorderLo);
     }
     const uint32_t bodyY = toolbarY + toolbarH;
     const uint32_t bodyH = (cy + ch > bodyY + 2u) ? (cy + ch - bodyY - 2u) : 0u;
@@ -2007,89 +2171,57 @@ void FileBrowserComponent::Render() {
 
     const uint32_t mainX = sideX + sideW + 1u;
     const uint32_t mainW = (cx + cw > mainX + 4u) ? (cx + cw - mainX - 2u) : 0u;
-    if (mainW < 20u) return;
+    if (mainW < 40u) return;
     kos::gfx::Compositor::FillRect(mainX, bodyY, mainW, bodyH, kPanel);
     kos::gfx::Compositor::FillRect(mainX, bodyY, mainW, 1, kBorderHi);
 
-    pager_visible_ = false;
-    prev_btn_ = {0, 0, 0, 0};
-    next_btn_ = {0, 0, 0, 0};
+    // The list fills the panel; a scrollbar appears when it does not fit
     constexpr uint32_t statusH = 23u;
     constexpr uint32_t listHeadH = 15u;
-    const uint32_t rowsWithoutPager = bodyH > statusH + listHeadH ? (bodyH - statusH - listHeadH) / kRowHeight : 0u;
-    const bool needsPager = entry_count_ > (rowsWithoutPager < kPageSize ? rowsWithoutPager : kPageSize);
-    const uint32_t footerH = statusH + (needsPager ? 14u : 0u);
-    const uint32_t listH = bodyH > footerH + listHeadH ? bodyH - footerH - listHeadH : 0u;
-    const uint32_t maxVisRows = listH / kRowHeight < kPageSize ? listH / kRowHeight : kPageSize;
-    rows_per_page_ = maxVisRows ? maxVisRows : 1u;
-    uint32_t pageCount = (entry_count_ + rows_per_page_ - 1u) / rows_per_page_;
-    if (pageCount == 0u) pageCount = 1u;
-    if (page_ >= pageCount) page_ = pageCount - 1u;
-    if (needsPager && maxVisRows && mainW >= 116u) {
-        constexpr uint32_t btnW = 50u, btnH = 12u;
-        const uint32_t by = bodyY + bodyH - statusH - btnH - 2u;
-        const uint32_t nextX = (mainX + mainW > btnW + 6u) ? (mainX + mainW - btnW - 4u) : mainX;
-        const uint32_t prevX = (nextX > btnW + 6u) ? (nextX - btnW - 4u) : mainX;
-        prev_btn_ = {prevX, by, btnW, btnH};
-        next_btn_ = {nextX, by, btnW, btnH};
-        pager_visible_ = true;
-        kos::gfx::Compositor::FillRect(prevX, by, btnW, btnH, kBtn);
-        kos::gfx::Compositor::FillRect(nextX, by, btnW, btnH, kBtn);
-        kos::gfx::Compositor::FillRect(prevX, by, btnW, 1, kBorderHi);
-        kos::gfx::Compositor::FillRect(nextX, by, btnW, 1, kBorderHi);
-        const char* pl = "< Prev";
-        const char* nl = "Next >";
-        for (uint32_t i = 0; pl[i]; ++i)
-            kos::gfx::Compositor::DrawGlyph8x8(prevX + 3u + i * 8u, by + 2u,
-                kos::gfx::kFont8x8Basic[pl[i] - 32], kFgText, 0);
-        for (uint32_t i = 0; nl[i]; ++i)
-            kos::gfx::Compositor::DrawGlyph8x8(nextX + 3u + i * 8u, by + 2u,
-                kos::gfx::kFont8x8Basic[nl[i] - 32], kFgText, 0);
-
-        char pgBuf[16]; uint32_t pp = 0;
-        BufPutDec(pgBuf, sizeof(pgBuf), pp, page_ + 1u);
-        BufPutChar(pgBuf, sizeof(pgBuf), pp, '/');
-        BufPutDec(pgBuf, sizeof(pgBuf), pp, pageCount);
-        pgBuf[pp] = 0;
-        uint32_t pgIndX = (prevX > pp * 8u + 8u) ? (prevX - pp * 8u - 8u) : mainX;
-        for (uint32_t i = 0; pgBuf[i]; ++i)
-            kos::gfx::Compositor::DrawGlyph8x8(pgIndX + i * 8u, by + 2u,
-                kos::gfx::kFont8x8Basic[pgBuf[i] - 32], kFgPath, 0);
-    }
+    const uint32_t listH = bodyH > statusH + listHeadH ? bodyH - statusH - listHeadH : 0u;
+    uint32_t fit = listH / kRowHeight;
+    if (fit > kMaxVisibleRows) fit = kMaxVisibleRows;
+    rows_shown_ = fit ? fit : 1u;
+    const uint32_t rowCount = RowCount();
+    const bool scrolls = rowCount > fit && fit;
+    constexpr uint32_t scrollW = 10u;
+    const uint32_t rowsW = scrolls ? mainW - scrollW : mainW;
+    ScrollBy(0);                                     // keep top_ in range after a resize
 
     const uint32_t listY = bodyY + listHeadH;
-    list_area_ = {mainX, listY, mainW, listH};
+    list_area_ = {mainX, listY, rowsW, listH};
     kos::gfx::Compositor::FillRect(mainX, bodyY + 1u, mainW, listHeadH - 1u, kHdrBg);
-    DrawFileLabel(mainX + 6u, bodyY + 4u, "Name", (mainW - 8u) / 8u, kFgPath);
-    if (mainW >= 146u) DrawFileLabel(mainX + mainW - 40u, bodyY + 4u, "Size", 4, kFgPath);
-    const uint32_t eStart = page_ * rows_per_page_;
-    const uint32_t eEnd = (eStart + maxVisRows < entry_count_) ? eStart + maxVisRows : entry_count_;
-    visible_count_ = eEnd - eStart;
+    DrawFileLabel(mainX + 28u, bodyY + 4u, "Name", (mainW - 30u) / 8u, kFgPath);
+    const bool showSize = rowsW >= 146u;
+    if (showSize) DrawFileLabel(mainX + rowsW - 40u, bodyY + 4u, "Size", 4, kFgPath);
 
-    const bool showSize = mainW >= 146u;
     const uint32_t nameReserve = showSize ? 86u : 32u;
-    const uint32_t maxNameCh = mainW > nameReserve ? (mainW - nameReserve) / 8u : 0u;
+    const uint32_t maxNameCh = rowsW > nameReserve ? (rowsW - nameReserve) / 8u : 0u;
 
-    for (uint32_t ri = 0; ri < maxVisRows; ++ri) {
-        const uint32_t ei = eStart + ri;
+    for (uint32_t ri = 0; ri < fit; ++ri) {
+        const int32_t ei = RowEntry(top_ + ri);
         const uint32_t ry = listY + ri * kRowHeight;
-        if (ei >= entry_count_) {
-            item_rects_[ri] = {0, 0, 0, 0};
-            continue;
-        }
-        const bool isSelected = (selected_ == static_cast<int32_t>(ei));
-        const bool isDir = entries_[ei].isDir;
-        const uint32_t rowBg = isSelected ? kSelBg : (ri & 1u ? 0xFF192338u : 0xFF111C2Cu);
-        kos::gfx::Compositor::FillRect(mainX, ry, mainW, kRowHeight, rowBg);
-        kos::gfx::Compositor::FillRect(mainX, ry + kRowHeight - 1, mainW, 1, 0xFF1A2640u);
+        item_rects_[ri] = {0, 0, 0, 0};
+        if (ei == -1) continue;
+        visible_count_ = ri + 1u;
+        const bool isSelected = selected_ == ei;
+        const bool parent = ei == kParentRow;
+        const bool isDir = parent || entries_[ei].isDir;
+        const uint32_t rowBg = isSelected ? kSelBg : ((top_ + ri) & 1u ? 0xFF192338u : 0xFF111C2Cu);
+        kos::gfx::Compositor::FillRect(mainX, ry, rowsW, kRowHeight, rowBg);
+        kos::gfx::Compositor::FillRect(mainX, ry + kRowHeight - 1, rowsW, 1, 0xFF1A2640u);
         if (isSelected) kos::gfx::Compositor::FillRect(mainX, ry, 2u, kRowHeight - 1u, 0xFF81C9FFu);
-        item_rects_[ri] = {mainX, ry, mainW, kRowHeight};
+        item_rects_[ri] = {mainX, ry, rowsW, kRowHeight};
 
         const bool editable = !isDir && kos::ui::ide::IsEditableFile(entries_[ei].name);
         const uint32_t ix = mainX + 6u, iy = ry + 2u;
         if (isDir) {
             kos::gfx::Compositor::FillRect(ix, iy, 5u, 2u, 0xFFFFD071u);
             kos::gfx::Compositor::FillRect(ix, iy + 2u, 12u, 6u, kFgDir);
+            if (parent) {                              // an arrow up on the folder
+                kos::gfx::Compositor::FillRect(ix + 5u, iy + 3u, 2u, 5u, rowBg);
+                kos::gfx::Compositor::FillRect(ix + 4u, iy + 4u, 4u, 1u, rowBg);
+            }
         } else {
             const uint32_t ink = editable ? 0xFF7ACBD7u : 0xFF8DA0BBu;
             kos::gfx::Compositor::FillRect(ix + 2u, iy, 6u, 8u, ink);
@@ -2098,6 +2230,11 @@ void FileBrowserComponent::Render() {
             if (editable) kos::gfx::Compositor::FillRect(ix + 4u, iy + 6u, 4u, 1u, rowBg);
         }
 
+        if (parent) {
+            DrawFileLabel(mainX + 28u, ry + 2u, "..", maxNameCh, kFgDir, kShadow);
+            if (showSize) DrawFileLabel(mainX + rowsW - 8u * 6u - 4u, ry + 2u, "parent", 6, 0xFF6A8AA8u);
+            continue;
+        }
         const uint32_t fgCol = isDir ? kFgDir : editable ? 0xFFA6E4EDu : kFgFile;
         DrawFileLabel(mainX + 28u, ry + 2u, EntryLabel(entries_[ei]),
                       maxNameCh, fgCol, kShadow);
@@ -2117,7 +2254,7 @@ void FileBrowserComponent::Render() {
             }
             szBuf[sp] = 0;
             const uint32_t szTW = sp * 8u;
-            const uint32_t szX = (mainX + mainW > szTW + 4u) ? (mainX + mainW - szTW - 4u) : (mainX + mainW);
+            const uint32_t szX = (mainX + rowsW > szTW + 4u) ? (mainX + rowsW - szTW - 4u) : (mainX + rowsW);
             for (uint32_t i = 0; szBuf[i]; ++i) {
                 kos::gfx::Compositor::DrawGlyph8x8(szX + i * 8u, ry + 2u,
                     kos::gfx::kFont8x8Basic[szBuf[i] - 32], 0xFF6A8AA8u, 0);
@@ -2125,11 +2262,24 @@ void FileBrowserComponent::Render() {
         }
     }
 
+    if (scrolls) {
+        const uint32_t sx = mainX + rowsW;
+        const uint32_t trackH = fit * kRowHeight;
+        scroll_track_ = {sx, listY, scrollW, trackH};
+        kos::gfx::Compositor::FillRect(sx, listY, scrollW, trackH, 0xFF10151Du);
+        uint32_t thumbH = trackH * fit / rowCount;
+        if (thumbH < 12u) thumbH = 12u;
+        const uint32_t room = trackH > thumbH ? trackH - thumbH : 0u;
+        const uint32_t maxTop = rowCount - fit;
+        const uint32_t thumbY = listY + (maxTop ? room * top_ / maxTop : 0u);
+        kos::gfx::Compositor::FillRect(sx + 2u, thumbY, scrollW - 4u, thumbH, 0xFF9BAFC7u);
+    }
+
     const uint32_t statusCols = (mainW - 8u) / 8u;
     if ((!kos::fs::g_fs_ptr || list_error_ || entry_count_ == 0) && bodyH >= statusH + 15u) {
         const char* msg = !kos::fs::g_fs_ptr ? "No disk" :
                           list_error_ ? "Cannot list folder" : "Empty directory";
-        DrawFileLabel(mainX + 4u, listY + 2u, msg, statusCols, kFgPath);
+        DrawFileLabel(mainX + 28u, listY + 2u + (HasParent() ? kRowHeight : 0u), msg, statusCols, kFgPath);
     }
     if (bodyH >= statusH) {
         const uint32_t infoY = bodyY + bodyH - statusH;
@@ -2153,7 +2303,7 @@ void FileBrowserComponent::Render() {
         } else {
             char info[32]; uint32_t n = 0;
             BufPutDec(info, sizeof(info), n, entry_count_);
-            BufPutStr(info, sizeof(info), n, has_more_ ? "+ items (limit 64)" : " item(s)");
+            BufPutStr(info, sizeof(info), n, has_more_ ? "+ items (limit 128)" : " item(s)");
             info[n] = 0;
             DrawFileLabel(textX, infoY + 2u, info, statusCols, kFgPath);
             DrawFileLabel(textX, infoY + 12u, has_copy_ ? "Right click to paste" : "Right click for actions",
@@ -2173,19 +2323,11 @@ bool FileBrowserComponent::OnInputEvent(const input::InputEvent& event) {
         handled = HandleMouseClick(event.mouse_data.x, event.mouse_data.y);
     else if (event.type == input::EventType::KeyPress)
         handled = HandleKey(static_cast<uint8_t>(event.key_data.key_code));
-    else if (!handled && event.type == input::EventType::MouseScroll && pager_visible_ &&
-             action_ == Action::None && !menu_.open && event.scroll_data.dy) {
-        // The wheel turns the list's pages
-        uint32_t pc = (entry_count_ + rows_per_page_ - 1u) / rows_per_page_;
-        if (pc == 0u) pc = 1u;
-        const bool back = event.scroll_data.dy > 0;
-        if (back ? page_ > 0u : page_ + 1u < pc) {
-            page_ = back ? page_ - 1u : page_ + 1u;
-            visible_count_ = 0;
-            pager_visible_ = false;
-            selected_ = last_clicked_ = -1;
-            handled = true;
-        }
+    else if (!handled && event.type == input::EventType::MouseScroll && action_ == Action::None &&
+             !menu_.open && event.scroll_data.dy) {
+        const uint32_t before = top_;
+        ScrollBy(-3 * event.scroll_data.dy);        // three rows a notch
+        handled = top_ != before;
     }
     if (handled) { InvalidateContent(); kos::ui::InvalidateWindow(GetWindowId()); }
     return handled;
@@ -2206,7 +2348,6 @@ bool FileBrowserComponent::OnCloseRequested() {
     entry_count_ = visible_count_ = 0;
     selected_ = -1;
     needs_refresh_ = true;
-    pager_visible_ = false;
     action_ = Action::None;
     kos_menu_close(&menu_);
     has_copy_ = confirm_left_ = menu_left_ = false;

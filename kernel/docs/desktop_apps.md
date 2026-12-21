@@ -102,6 +102,26 @@ disk I/O. It is refreshed every second.
 
 ## File Browser
 
+The navigation bar at the top has, from left to right:
+
+| Button | Does |
+|---|---|
+| Back, Forward | the folders visited before and after this one (the last 8 each) |
+| Up | the parent folder, with the folder you left selected |
+| Refresh | reads the folder again |
+| Home | your home folder (`/home/users/UID`), or `/home` if you have none |
+
+Next to them is the path of the current folder; a long path shows its end.
+Buttons that do not apply (Back with no history, Up at `/`) are dimmed.
+
+The list fills the window at any size, maximised too, with a scrollbar when it
+does not fit: the mouse wheel moves it 3 rows a notch, and a click on the
+scrollbar a page. A folder shows up to 128 items. Every folder but `/` starts
+with a `..` row: double-click it, or select it and press `Enter`, to go up.
+
+Keys: `Up`/`Down`, `Page Up`/`Page Down`, `Home`/`End` move the selection,
+`Enter` opens it, `Backspace` goes up and `F5` refreshes.
+
 A single click selects an item; double-click a folder to enter it. Double-click
 a `.c`, `.h`, `.txt` or `.kcc` file (case-insensitive) to open it in the IDE.
 For a project manifest, the IDE opens the project rather than treating it as
