@@ -1,0 +1,48 @@
+#pragma once
+#include <process/user_process.hpp>
+#include <kos/user_tcp_test.h>
+
+namespace kos::process {
+
+    enum class UserTcpProfile : uint8_t { Disabled, OutgoingFixture, PassiveFixture, LocalPair };
+
+    struct UserNetworkGrant {
+        uint32_t owner = 0;
+        uint32_t uid = 0xffffffffu;
+        uint8_t peer = 0xff;
+    };
+
+    // The syscall table chooses which operations exist in the image. This
+    // policy separately authorizes a live process, never an address or port.
+    constexpr bool AllowsUserNetworkOp(uint32_t op, bool dns, UserTcpProfile profile, uint8_t peer) {
+        switch (op) {
+        case KOS_SC_DNS_START: case KOS_SC_DNS_POLL: case KOS_SC_DNS_CLOSE: case KOS_SC_DNS_TAKE:
+            return dns;
+        case KOS_SC_TCP_CONNECT_IPV4:
+        case KOS_SC_TCP_READ: case KOS_SC_TCP_WRITE: case KOS_SC_TCP_POLL:
+        case KOS_SC_TCP_CLOSE: case KOS_SC_TCP_CANCEL:
+            return profile == UserTcpProfile::LocalPair && peer == UserProcessContext::TcpFixtureLocalClient;
+        case KOS_SC_TCP_LISTEN_IPV4: case KOS_SC_TCP_ACCEPT:
+        case KOS_SC_TEST_TCP_LISTEN: case KOS_SC_TEST_TCP_ACCEPT:
+            return (profile == UserTcpProfile::PassiveFixture || profile == UserTcpProfile::LocalPair) &&
+                peer == UserProcessContext::TcpFixtureListener;
+        case KOS_SC_TEST_TCP_OPEN:
+            return profile == UserTcpProfile::OutgoingFixture && peer <= 2;
+        case KOS_SC_TEST_TCP_READ: case KOS_SC_TEST_TCP_WRITE: case KOS_SC_TEST_TCP_POLL:
+        case KOS_SC_TEST_TCP_CLOSE: case KOS_SC_TEST_TCP_CANCEL:
+            return (profile == UserTcpProfile::OutgoingFixture && peer <= 2) ||
+                ((profile == UserTcpProfile::PassiveFixture || profile == UserTcpProfile::LocalPair) &&
+                    peer == UserProcessContext::TcpFixtureListener);
+        default:
+            return false;
+        }
+    }
+
+    constexpr UserNetworkGrant AuthorizeUserNetworkOp(uint32_t op, uint32_t task_id, uint32_t uid,
+                                                      bool live, bool dns, UserTcpProfile profile,
+                                                      uint8_t peer) {
+        if (!live || !task_id || (task_id & kIsolatedPidBit) || uid == 0xffffffffu ||
+            !AllowsUserNetworkOp(op, dns, profile, peer)) return {};
+        return {task_id | kIsolatedPidBit, uid, peer};
+    }
+}

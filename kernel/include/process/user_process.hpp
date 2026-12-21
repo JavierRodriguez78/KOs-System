@@ -24,8 +24,8 @@ namespace kos::process {
 #endif
 #ifdef KOS_RING3_TCP_TEST
         uint8_t tcp_fixture_peer = 0xff; // Trusted launcher selects one private fixture peer.
-        static constexpr uint8_t TcpFixtureListener = 3, TcpFixtureLocalClient = 4;
 #endif
+        static constexpr uint8_t TcpFixtureListener = 3, TcpFixtureLocalClient = 4;
         bool stream_stdout = false; // Explicitly granted by a trusted launcher.
         // Exact isolated PID authorized for cancellation by the trusted parent.
         // Never set from argv, a manifest, or an executable.

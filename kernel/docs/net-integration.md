@@ -41,6 +41,17 @@ It logs the duration for every stream and fails if the exchange takes
 more than 10 seconds. The Ring 3 transfer keeps a single 512-byte buffer
 in the application; it does not measure total per-process memory.
 
+## Pilot per-process authorization (#164)
+
+The network syscall dispatcher uses a single scheduler grant snapshot for
+DNS and TCP. It checks the current live user task and its operation-specific
+role; credential and network owner come from the same process record.
+An invalid UID, cancelled, faulted, exited or reaped task cannot receive a
+grant. A DNS grant cannot confer socket access, and a loopback client grant
+cannot listen or fall back to private test selectors. The lower layers
+still validate endpoint scope and handle ownership. The normal image
+does not enable these syscall selectors.
+
 This is not the final roadmap acceptance. Memory bounds cover the isolated
 lwIP client fixture, not production or per-process allocations. Production
 Ring 3 sockets (including accept and loopback) and physical/KVM validation

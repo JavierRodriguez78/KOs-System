@@ -79,6 +79,10 @@ if [[ $group == all || $group == transport ]]; then
         -DKOS_TCP_LWIP=ON -DKOS_TCP_SERVER_TEST=ON -DKOS_TCP_SS_TEST=ON
 fi
 if [[ $group == all || $group == ring3 ]]; then
+    if ! stage user-grants test 1m c++ -std=c++17 -Wall -Wextra -Werror -fsyntax-only \
+        -I "$src/kernel/include" "$src/tools/tests/user_network_grant_test.cpp"; then
+        failures=$((failures+1))
+    fi
     run user-tcp ring3-browser-tcp-test ring3-tcp-live-exit-test ring3-tcp-gui-progress-test \
         -DKOS_TCP_LWIP=ON -DKOS_TCP_MAILBOX_TEST=ON -DKOS_RING3_TCP_TEST=ON
     # Keep the read-only ss selector out of the regular TCP probe image.
