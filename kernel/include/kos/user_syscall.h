@@ -98,6 +98,11 @@
 #define KOS_SC_ENTROPY         48
 #define KOS_SC_ENTROPY_MAX     64u
 
+/* Provisional IPv4 TCP connect. EBX IPv4 in dotted-octet order (127.0.0.1
+   is 0x7f000001), ECX destination port, EDX timeout in ms. A positive handle
+   means queued, not connected. Only the opted-in loopback pilot implements it. */
+#define KOS_SC_TCP_CONNECT_IPV4 82
+
 #define KOS_SC_OK                0
 #define KOS_SC_E_CONTEXT        (-1)
 #define KOS_SC_E_HANDLE         (-9)

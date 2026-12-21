@@ -1542,7 +1542,8 @@ static int tcp_local_role(int server) {
     uint32_t h = 0, other = 0;
     uint8_t done = 'S';
     if (server) {
-        if (tcp_test_call(KOS_SC_TEST_TCP_OPEN, 300, 0, 0) != KOS_SC_E_ACCESS) return 190;
+        if (tcp_test_call(KOS_SC_TCP_CONNECT_IPV4, 0x7f000001u, 19010, 300) != KOS_SC_E_ACCESS)
+            return 190;
         const int32_t listener = tcp_passive_open();
         if (listener <= 0 || tcp_test_poll(listener, &reply) || reply.result ||
             tcp_test_call(KOS_SC_TEST_TCP_ACCEPT, listener, 5000, 0) ||
@@ -1556,11 +1557,18 @@ static int tcp_local_role(int server) {
         return emit("TCP local server PASS\n") ? 0 : 193;
     }
     if (tcp_test_call(KOS_SC_TEST_TCP_LISTEN, 0, 0, 0) != KOS_SC_E_ACCESS ||
-        tcp_test_call(KOS_SC_TEST_TCP_ACCEPT, 1, 300, 0) != KOS_SC_E_ACCESS) return 194;
+        tcp_test_call(KOS_SC_TEST_TCP_ACCEPT, 1, 300, 0) != KOS_SC_E_ACCESS ||
+        tcp_test_call(KOS_SC_TEST_TCP_OPEN, 300, 0, 0) != KOS_SC_E_ACCESS ||
+        tcp_test_call(KOS_SC_TCP_CONNECT_IPV4, 0xc0000201u, 19010, 300) != KOS_SC_E_ACCESS ||
+        tcp_test_call(KOS_SC_TCP_CONNECT_IPV4, 0x7f000001u, 19011, 300) != KOS_SC_E_ACCESS ||
+        tcp_test_call(KOS_SC_TCP_CONNECT_IPV4, 0x7f000001u, 65536u + 19010u, 300) != KOS_SC_E_ARGUMENT ||
+        tcp_test_call(KOS_SC_TCP_CONNECT_IPV4, 0x7f000001u, 19010, 99) != KOS_SC_E_ARGUMENT ||
+        tcp_test_call(KOS_SC_TCP_CONNECT_IPV4, 0x7f000001u, 19010, 65536u + 300) != KOS_SC_E_ARGUMENT)
+        return 194;
     // The pair is started together on independently scheduled CPUs. A
     // refused connection is retried while the local listener starts.
     for (unsigned attempt = 0; attempt < 50 && !h; ++attempt) {
-        const int32_t next = tcp_test_call(KOS_SC_TEST_TCP_OPEN, 100, 0, 0);
+        const int32_t next = tcp_test_call(KOS_SC_TCP_CONNECT_IPV4, 0x7f000001u, 19010, 100);
         if (next > 0) {
             if (tcp_test_poll(next, &reply)) return 195;
             if (!reply.result) h = (uint32_t)next;
@@ -1632,7 +1640,16 @@ int main(int argc, char** argv) {
 #endif
     if (argc == 2 && eq(argv[1], "tcp-ungranted"))
         return tcp_test_call(KOS_SC_TEST_TCP_OPEN, 300, 0, 0) == KOS_SC_E_ACCESS &&
+#ifdef KOS_RING3_LOOPBACK_PAIR_TEST
+            tcp_test_call(KOS_SC_TCP_CONNECT_IPV4, 0x7f000001u, 19010, 300) == KOS_SC_E_ACCESS &&
+#endif
             emit("TCP capability denial PASS\n") ? 0 : 129;
+#endif
+#ifndef KOS_RING3_LOOPBACK_PAIR_TEST
+    if (argc == 2 && eq(argv[1], "tcp-abi-disabled"))
+        return kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, KOS_SC_TCP_CONNECT_IPV4),
+                                 0x7f000001u, 19010, 300) == KOS_SC_E_OPERATION &&
+            emit("TCP connect disabled PASS\n") ? 0 : 199;
 #endif
     if (argc > 0 && (eq(argv[0], "top") || eq(argv[0], "process_monitor_app")))
         return top_command(argc, argv);

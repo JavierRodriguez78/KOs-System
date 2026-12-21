@@ -103,3 +103,18 @@ exchange bytes, and reject each other's read, poll and cancel operations.
 The harness checks denial for ungranted processes and runs two successive
 pairs to verify that exit releases the port. No service is started by
 default and no production or external network access is enabled.
+
+### Explicit connect request (#164)
+
+In the two-process image, the client uses provisional syscall
+`KOS_SC_TCP_CONNECT_IPV4` (82) with the Ring 3 ABI version. The three
+arguments are IPv4 in dotted-octet order (EBX), port (ECX, 1–65535),
+and deadline in milliseconds (EDX, 100–5000). A positive return is
+a pending handle; poll for completion using the existing pilot call.
+The trusted launcher must grant the client role. Neither the listener
+nor an ungranted process (even one with the same UID) may connect.
+Only `127.0.0.1:19010` is authorized; the worker independently checks
+the destination. Malformed bounds return `E_ARGUMENT`, a forbidden
+endpoint or role returns `E_ACCESS`, and the default image returns
+`E_OPERATION`. No DNS, remote destination or listen policy is exposed
+by this request. The remaining operations still use private selectors.

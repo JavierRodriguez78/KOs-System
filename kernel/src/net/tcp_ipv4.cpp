@@ -1,6 +1,3 @@
-#ifdef KOS_RING3_LOOPBACK_PAIR_TEST
-#include <process/user_process.hpp>
-#endif
 #include <net/tcp_ipv4.hpp>
 
 #ifdef KOS_TCP_LWIP
@@ -1532,22 +1529,34 @@ void worker() {
 }
 
 #ifdef KOS_TCP_MAILBOX_TEST
-uint32_t OpenMailboxPeer(uint32_t owner, unsigned peer, uint16_t timeout_ms, uint32_t uid) {
+#ifdef KOS_RING3_LOOPBACK_PAIR_TEST
+int32_t OpenMailboxLoopback(uint32_t owner, uint32_t address, uint32_t port,
+                            uint32_t timeout_ms, uint32_t uid) {
+    if (!port || port > 65535u || timeout_ms < 100u || timeout_ms > 5000u)
+        return KOS_SC_E_ARGUMENT;
+    // The address and port are inputs, not authority to change the peer.
+    if (address != passive_peer || port != passive_port) return KOS_SC_E_ACCESS;
     Mailbox::Command cmd{};
     cmd.op = MailOp::Connect;
-#ifdef KOS_RING3_LOOPBACK_PAIR_TEST
-    if (peer != kos::process::UserProcessContext::TcpFixtureLocalClient) return 0;
-    cmd.ipv4 = passive_peer;
-    cmd.port = passive_port;
+    cmd.ipv4 = address;
+    cmd.port = uint16_t(port);
+    cmd.timeout_ms = uint16_t(timeout_ms);
+    MailboxGuard guard;
+    const auto handle = mailbox.open(owner, cmd, uid);
+    return handle ? int32_t(handle) : KOS_SC_E_CAPACITY;
+}
 #else
+uint32_t OpenMailboxPeer(uint32_t owner, unsigned peer, uint16_t timeout_ms, uint32_t uid) {
     if (peer > 2) return 0;
+    Mailbox::Command cmd{};
+    cmd.op = MailOp::Connect;
     cmd.ipv4 = mailbox_ip;
     cmd.port = mailbox_port + peer;
-#endif
     cmd.timeout_ms = timeout_ms;
     MailboxGuard guard;
     return mailbox.open(owner, cmd, uid);
 }
+#endif
 #ifdef KOS_RING3_PASSIVE_TEST
 int32_t OpenMailboxListener(uint32_t owner, uint32_t uid) {
     Mailbox::Command cmd{};
