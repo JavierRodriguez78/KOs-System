@@ -44,6 +44,7 @@
 #include <ui/component.hpp>
 #include <drivers/gpu/virtio_gpu.hpp>
 #include <ui/system_components.hpp>
+#include <ui/datetime_window.hpp>
 #include <ui/neural_dock.hpp>
 #include <ui/ide_component.hpp>
 #include <ui/desktop_icons.hpp>
@@ -71,6 +72,7 @@ static uint32_t s_system_hud_win_id = 0; // desktop CPU/MEM/GPU/BAT widget
 static uint32_t s_network_hud_win_id = 0; // desktop network (IP/MAC) widget
 static uint32_t s_neural_win_id = 0; // desktop neural network widget
 static uint32_t s_hardware_info_win_id = 0; // desktop hardware information window
+static uint32_t s_datetime_win_id = 0;      // "Date and Time": clock, calendar and time zone
 
 // ========== File Browser window state ==========
 static uint32_t s_file_browser_win_id = 0;
@@ -81,6 +83,7 @@ static kos::ui::NetworkHudComponent s_network_hud_component;
 static kos::ui::NeuralDockComponent s_neural_dock_component;
 static kos::ui::MouseDiagnosticComponent s_mouse_component;
 static kos::ui::HardwareInfoComponent s_hardware_info_component;
+static kos::ui::DateTimeComponent s_datetime_component;
 static kos::ui::FileBrowserComponent s_file_browser_component;
 static kos::ui::AppMenuComponent s_app_menu_component;
 
@@ -270,6 +273,7 @@ static bool DiscoverDesktopEntryCallback(const kos::fs::DirEntry* entry, void* u
 
 static void RegisterProcessMonitorComponent(uint32_t windowId);
 static void RegisterHardwareInfoComponent(uint32_t windowId);
+static void RegisterDateTimeComponent(uint32_t windowId);
 static void RegisterFileBrowserComponent(uint32_t windowId);
 
 // Show one of the desktop's own windows; it is made again if it was closed.
@@ -335,6 +339,9 @@ static bool LaunchDesktopApp(const DesktopAppEntry& app) {
         return false;
     }
     const char* exec = player ? "/bin/player.elf" : app.exec;
+    // Disks made before the Date and Time window still launch `date` in a
+    // terminal: open the window instead (the command stays in the shell)
+    if (StrEq(exec, "/bin/date.elf")) exec = "builtin:clock";
     // Desktop tools built into the kernel ("builtin:NAME")
     if (StartsWith(exec, "builtin:")) {
         const char* name = exec + 8;
@@ -347,6 +354,9 @@ static bool LaunchDesktopApp(const DesktopAppEntry& app) {
         } else if (StrEq(name, "processes")) {
             ShowDesktopWindow(s_process_monitor_win_id, 720, 420, kos::ui::theme::kSurface, "System Process Monitor",
                               RegisterProcessMonitorComponent);
+        } else if (StrEq(name, "clock")) {
+            ShowDesktopWindow(s_datetime_win_id, 620, 380, kos::ui::theme::kSurface, "Date and Time",
+                              RegisterDateTimeComponent);
         } else if (StrEq(name, "hardware")) {
             ShowDesktopWindow(s_hardware_info_win_id, 640, 260, 0xFF0F1420u, "System Hardware Info",
                               RegisterHardwareInfoComponent);
@@ -603,6 +613,15 @@ static void RegisterHardwareInfoComponent(uint32_t windowId) {
     s_hardware_info_component.BindWindow(windowId);
     (void)reg.RegisterComponent(&s_hardware_info_component, windowId);
     (void)kos::ui::SetWindowComponent(windowId, &s_hardware_info_component);
+}
+
+static void RegisterDateTimeComponent(uint32_t windowId) {
+    if (windowId == 0) return;
+    kos::ui::WindowRegistry& reg = kos::ui::WindowRegistry::Instance();
+    if (reg.GetComponent(windowId) != nullptr) return;
+    s_datetime_component.BindWindow(windowId);
+    (void)reg.RegisterComponent(&s_datetime_component, windowId);
+    (void)kos::ui::SetWindowComponent(windowId, &s_datetime_component);
 }
 
 static void RegisterFileBrowserComponent(uint32_t windowId) {
@@ -1327,6 +1346,7 @@ bool WindowManager::Start() {
     s_network_hud_win_id = 0;
     s_neural_win_id = 0;
     s_hardware_info_win_id = 0;
+    s_datetime_win_id = 0;
     s_file_browser_win_id = 0;
 
     // Draw an initial frame immediately so the window is visible even before the service ticker runs
