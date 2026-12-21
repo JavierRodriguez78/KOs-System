@@ -55,6 +55,20 @@ boot and data setup, not an installed system. The driver recognizes the
 Intel vendor ID `8086` and the configured IDs `100e` (82540EM), `100f`
 (82545EM) and `1004` (82543GC); recognition is not a support claim.
 
+Before booting KOs, run this from Linux (prefer a native boot for physical
+inventory):
+
+```sh
+python3 -B tools/e1000_hardware_preflight.py
+```
+
+This read-only check lists matching PCI IDs and, where Linux has bound an
+interface, the Linux link and MTU. It sends no traffic, needs no privileges,
+and emits neither MAC nor IP addresses. Exit 77 means the PCI inventory is
+unavailable or has no matching device. A matching ID is only a candidate:
+VMs may emulate it, WSL may not expose the host NIC, and the Linux link
+does not establish that KOs can use it.
+
 Record the commit, boot mode, PCI ID/revision, negotiated link and MTU,
 then compare local traffic and link recovery with a known peer. Preserve
 serial logs and relevant `netstats` counters, without recording public IPs,
