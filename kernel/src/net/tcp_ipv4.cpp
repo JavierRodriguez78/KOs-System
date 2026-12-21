@@ -256,7 +256,7 @@ constexpr uint32_t passive_peer = 0x0a000202u; // QEMU SLIRP local gateway only.
 uint32_t passive_bind_ip() { return ReadLink().ip; }
 #endif
 #endif
-constexpr uint16_t passive_port = 19010;
+constexpr uint16_t passive_port = FixturePassivePort;
 tcp_pcb* passive_listener{};
 #if defined(KOS_TCP_SS_TEST) && defined(KOS_RING3_TCP_TEST)
 uint32_t passive_diagnostic_handle{};
@@ -1558,12 +1558,14 @@ uint32_t OpenMailboxPeer(uint32_t owner, unsigned peer, uint16_t timeout_ms, uin
 }
 #endif
 #ifdef KOS_RING3_PASSIVE_TEST
-int32_t OpenMailboxListener(uint32_t owner, uint32_t uid) {
+int32_t OpenMailboxListener(uint32_t owner, uint32_t uid, uint32_t port) {
+    if (!port || port > 65535u) return KOS_SC_E_ARGUMENT;
+    if (port != passive_port) return KOS_SC_E_ACCESS;
     Mailbox::Command cmd{};
     cmd.op = MailOp::Listen;
     cmd.ipv4 = passive_bind_ip();
     if (!cmd.ipv4) return KOS_SC_E_UNAVAILABLE;
-    cmd.port = passive_port;
+    cmd.port = uint16_t(port);
     MailboxGuard guard;
     const auto request = mailbox.open_listener(owner, cmd, uid);
     switch (request.status) {

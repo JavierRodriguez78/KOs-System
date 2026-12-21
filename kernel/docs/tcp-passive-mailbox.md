@@ -36,11 +36,15 @@ profile is separate from the Ring 3 process probe below.
 ## Private Ring 3 process probe
 
 A separate fixture grants only the built-in passive probe access to listen
-on the existing private guest endpoint. It never takes a caller-selected
-address or port and does not start the synthetic kernel listener. Outgoing
+on the existing private guest endpoint. The caller must specify port 19010;
+the kernel selects the fixture address and does not start the synthetic listener. Outgoing
 connect remains denied in this build. A failed accept result copy to userspace
 leaves the child reserved for a retry; process exit reclaims both handles.
 
+The provisional Ring 3 ABI uses LISTEN_IPV4 (89: port/0/0) and ACCEPT
+(90: listener/timeout in ms/0). The worker rejects other ports and only a
+process with the existing listener grant may call either operation.
+The normal image returns E_OPERATION without creating a socket.
 A second LISTEN returns E_EXISTS while that endpoint is reserved or listening.
 E_AGAIN means the worker is still tearing down the cancelled listener; callers
 may wait and retry instead of treating it as a new bind. E_UNAVAILABLE indicates
@@ -125,6 +129,6 @@ Read deadlines leave the connection open. POLL does not block; a valid
 copy consumes one reply, and partial writes can be retried. CLOSE sends
 an orderly FIN; CANCEL revokes the handle and stops the connection.
 The client cannot use the old private selectors. The fixture server
-continues using those selectors for listen/accept and its stream.
+uses LISTEN_IPV4 and ACCEPT, and still uses private fixture selectors for its stream.
 The normal image still returns E_OPERATION, and no DNS or external
 traffic is enabled by these calls.

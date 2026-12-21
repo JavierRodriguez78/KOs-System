@@ -1236,7 +1236,7 @@ static int tcp_passive_listener_row(const kos_user_tcp_row_t* row) {
 
 static int32_t tcp_passive_open(void) {
     for (unsigned n = 0; n < 100; ++n) {
-        const int32_t listener = tcp_test_call(KOS_SC_TEST_TCP_LISTEN, 0, 0, 0);
+        const int32_t listener = tcp_test_call(KOS_SC_TCP_LISTEN_IPV4, 19010, 0, 0);
         if (listener != KOS_SC_E_AGAIN) return listener;
         (void)call(KOS_SC_SLEEP_TICKS, 1, 0, 0);
     }
@@ -1249,10 +1249,10 @@ static int tcp_passive_cancel_probe(void) {
     if (listener <= 0 || tcp_test_poll(listener, &reply) || reply.result || reply.count)
         return 174;
     // The host connects no peer during this probe. A timeout must leave the listener usable.
-    if (tcp_test_call(KOS_SC_TEST_TCP_ACCEPT, listener, 200, 0) != KOS_SC_OK ||
+    if (tcp_test_call(KOS_SC_TCP_ACCEPT, listener, 200, 0) != KOS_SC_OK ||
         tcp_test_poll(listener, &reply) || reply.result != KOS_SC_E_TIMEOUT || reply.count)
         return 175;
-    if (tcp_test_call(KOS_SC_TEST_TCP_ACCEPT, listener, 5000, 0) != KOS_SC_OK ||
+    if (tcp_test_call(KOS_SC_TCP_ACCEPT, listener, 5000, 0) != KOS_SC_OK ||
         call(KOS_SC_SLEEP_TICKS, 20, 0, 0) != KOS_SC_OK ||
         tcp_test_call(KOS_SC_TEST_TCP_POLL, listener, (uint32_t)&reply, sizeof(reply)) != KOS_SC_E_AGAIN ||
         tcp_test_call(KOS_SC_TEST_TCP_CANCEL, listener, 0, 0) != KOS_SC_OK ||
@@ -1269,6 +1269,11 @@ static int tcp_passive_cancel_probe(void) {
 }
 
 static int tcp_passive_probe(int orderly_close) {
+    if (tcp_test_call(KOS_SC_TCP_LISTEN_IPV4, 0, 0, 0) != KOS_SC_E_ARGUMENT ||
+        tcp_test_call(KOS_SC_TCP_LISTEN_IPV4, 65536u + 19010u, 0, 0) != KOS_SC_E_ARGUMENT ||
+        tcp_test_call(KOS_SC_TCP_LISTEN_IPV4, 19010, 1, 0) != KOS_SC_E_ARGUMENT ||
+        tcp_test_call(KOS_SC_TCP_LISTEN_IPV4, 19011, 0, 0) != KOS_SC_E_ACCESS)
+        return 201;
     if (tcp_test_call(KOS_SC_TEST_TCP_OPEN, 5000, 0, 0) != KOS_SC_E_ACCESS)
         return 160;
     const int32_t listener = tcp_passive_open();
@@ -1286,9 +1291,10 @@ static int tcp_passive_probe(int orderly_close) {
     }
     if (!view.count || !tcp_passive_listener_row(&view.rows[0])) return 173;
 #endif
-    if (tcp_test_call(KOS_SC_TEST_TCP_LISTEN, 0, 0, 0) != KOS_SC_E_EXISTS ||
-        tcp_test_call(KOS_SC_TEST_TCP_ACCEPT, listener, 5001, 0) != KOS_SC_E_ARGUMENT ||
-        tcp_test_call(KOS_SC_TEST_TCP_ACCEPT, listener, 5000, 0) != KOS_SC_OK)
+    if (tcp_test_call(KOS_SC_TCP_LISTEN_IPV4, 19010, 0, 0) != KOS_SC_E_EXISTS ||
+        tcp_test_call(KOS_SC_TEST_TCP_LISTEN, 0, 0, 0) != KOS_SC_E_EXISTS ||
+        tcp_test_call(KOS_SC_TCP_ACCEPT, listener, 5001, 0) != KOS_SC_E_ARGUMENT ||
+        tcp_test_call(KOS_SC_TCP_ACCEPT, listener, 5000, 0) != KOS_SC_OK)
         return 162;
     int32_t status = KOS_SC_E_AGAIN;
     for (unsigned i = 0; i < 600 && status == KOS_SC_E_AGAIN; ++i) {
@@ -1550,7 +1556,7 @@ static int tcp_local_role(int server, int cancel) {
             return 190;
         const int32_t listener = tcp_passive_open();
         if (listener <= 0 || tcp_test_poll(listener, &reply) || reply.result ||
-            tcp_test_call(KOS_SC_TEST_TCP_ACCEPT, listener, 5000, 0) ||
+            tcp_test_call(KOS_SC_TCP_ACCEPT, listener, 5000, 0) ||
             tcp_test_poll(listener, &reply) || reply.result <= 0) return 191;
         h = (uint32_t)reply.result;
         if (!tcp_local_read(server, h, (uint8_t*)&other, sizeof(other)) ||
@@ -1561,8 +1567,8 @@ static int tcp_local_role(int server, int cancel) {
         // The listener and accepted handle are reclaimed on process exit.
         return emit("TCP local server PASS\n") ? 0 : 193;
     }
-    if (tcp_test_call(KOS_SC_TEST_TCP_LISTEN, 0, 0, 0) != KOS_SC_E_ACCESS ||
-        tcp_test_call(KOS_SC_TEST_TCP_ACCEPT, 1, 300, 0) != KOS_SC_E_ACCESS ||
+    if (tcp_test_call(KOS_SC_TCP_LISTEN_IPV4, 19010, 0, 0) != KOS_SC_E_ACCESS ||
+        tcp_test_call(KOS_SC_TCP_ACCEPT, 1, 300, 0) != KOS_SC_E_ACCESS ||
         tcp_test_call(KOS_SC_TEST_TCP_OPEN, 300, 0, 0) != KOS_SC_E_ACCESS ||
         tcp_test_call(KOS_SC_TCP_CONNECT_IPV4, 0xc0000201u, 19010, 300) != KOS_SC_E_ACCESS ||
         tcp_test_call(KOS_SC_TCP_CONNECT_IPV4, 0x7f000001u, 19011, 300) != KOS_SC_E_ACCESS ||
@@ -1653,7 +1659,7 @@ int main(int argc, char** argv) {
 #endif
     if (argc == 2 && eq(argv[1], "probe-tcp-passive-cancel")) return tcp_passive_cancel_probe();
     if (argc == 2 && eq(argv[1], "probe-tcp-passive-denied"))
-        return tcp_test_call(KOS_SC_TEST_TCP_LISTEN, 0, 0, 0) == KOS_SC_E_ACCESS &&
+        return tcp_test_call(KOS_SC_TCP_LISTEN_IPV4, 19010, 0, 0) == KOS_SC_E_ACCESS &&
             emit("TCP passive capability denial PASS\n") ? 0 : 167;
 #endif
 #ifdef KOS_RING3_LOOPBACK_PAIR_TEST
@@ -1674,6 +1680,12 @@ int main(int argc, char** argv) {
                                  0x7f000001u, 19010, 300) == KOS_SC_E_OPERATION &&
             kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, KOS_SC_TCP_CANCEL),
                               1, 0, 0) == KOS_SC_E_OPERATION &&
+#ifndef KOS_RING3_PASSIVE_TEST
+            kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, KOS_SC_TCP_LISTEN_IPV4),
+                              19010, 0, 0) == KOS_SC_E_OPERATION &&
+            kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, KOS_SC_TCP_ACCEPT),
+                              1, 300, 0) == KOS_SC_E_OPERATION &&
+#endif
             emit("TCP connect disabled PASS\n") ? 0 : 199;
 #endif
     if (argc > 0 && (eq(argv[0], "top") || eq(argv[0], "process_monitor_app")))

@@ -13,6 +13,11 @@
    POLL returns E_AGAIN until ready. On OK the reply is consumed. For READ,
    result/count are bytes copied (zero for EOF); for WRITE, result is accepted
    byte count (possibly partial), with count zero. Negative result is an error. */
+/* Pilot listener: LISTEN_IPV4 takes EBX=port (only 19010), ECX=EDX=0.
+   The kernel selects the fixture IPv4 address. A positive handle queues
+   listen; poll for bind completion. ACCEPT uses EBX=listener, ECX=deadline
+   (100-5000 ms), EDX=0; a successful poll returns the new stream handle.
+   Both operations require the listener grant and are off in normal builds. */
 typedef struct kos_user_tcp_result {
     int32_t result;
     uint32_t count;
