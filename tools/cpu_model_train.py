@@ -23,6 +23,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import cpu_model_file as model_file
 import cpu_model_ref as ref
 
 FRAME_SLACK = 1.10                       # decided before taking the data
@@ -306,6 +307,9 @@ def main():
             "frame_slack": FRAME_SLACK, "min_progress": MIN_PROGRESS,
             "scenarios": {s.name: {"set": s.kind, "target": s.target} for s in scenarios},
             "weights": struct.unpack("<101f", raw)}, indent=1) + "\n")
+        w1, b1, w2, b2 = weights      # the same weights as a model file of format 2 (#274)
+        (args.out / "cpu_model.mdl").write_bytes(
+            model_file.pack([(w1, b1), (w2, b2)], ref.MEAN, ref.SCALE, model_version=1, trained=True))
 
 
 if __name__ == "__main__":

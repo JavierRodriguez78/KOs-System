@@ -77,14 +77,20 @@ Decision Infer(const Model& m, const float features[kInputs]) {
         for (uint32_t i = 0; i < kInputs; ++i) acc += m.w1[j][i] * x[i];
         h[j] = acc > 0.0f ? acc : 0.0f;                      // ReLU
     }
-    float best = 0.0f;
     for (uint32_t o = 0; o < kOutputs; ++o) {
         float acc = m.b2[o];
         for (uint32_t j = 0; j < kHidden; ++j) acc += m.w2[o][j] * h[j];
         if (!Finite(acc)) { d.status = Status::NotFiniteOutput; return d; }
         d.scores[o] = acc;
-        if (o == 0 || acc > best) best = acc;
     }
+    Choose(d);
+    return d;
+}
+
+void Choose(Decision& d) {
+    float best = d.scores[0];
+    for (uint32_t o = 1; o < kOutputs; ++o)
+        if (d.scores[o] > best) best = d.scores[o];
     // The first action in kTieOrder whose score is within kTieEpsilon of the best
     for (uint32_t k = 0; k < kOutputs; ++k) {
         const uint32_t o = (uint32_t)kTieOrder[k];
@@ -96,7 +102,6 @@ Decision Infer(const Model& m, const float features[kInputs]) {
     }
     d.status = Status::Ok;
     d.proposed = true;
-    return d;
 }
 
 static float size_of(float v) { return v < 0.0f ? -v : v; }
