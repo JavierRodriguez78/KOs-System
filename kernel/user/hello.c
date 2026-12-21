@@ -1178,14 +1178,44 @@ static int tcp_passive_listener_row(const kos_user_tcp_row_t* row) {
 }
 #endif
 
+static int32_t tcp_passive_open(void) {
+    for (unsigned n = 0; n < 100; ++n) {
+        const int32_t listener = tcp_test_call(KOS_SC_TEST_TCP_LISTEN, 0, 0, 0);
+        if (listener != KOS_SC_E_CAPACITY) return listener;
+        (void)call(KOS_SC_SLEEP_TICKS, 1, 0, 0);
+    }
+    return KOS_SC_E_CAPACITY;
+}
+
+static int tcp_passive_cancel_probe(void) {
+    kos_test_tcp_result_t reply;
+    const int32_t listener = tcp_passive_open();
+    if (listener <= 0 || tcp_test_poll(listener, &reply) || reply.result || reply.count)
+        return 174;
+    // The host connects no peer during this probe. A timeout must leave the listener usable.
+    if (tcp_test_call(KOS_SC_TEST_TCP_ACCEPT, listener, 200, 0) != KOS_SC_OK ||
+        tcp_test_poll(listener, &reply) || reply.result != KOS_SC_E_TIMEOUT || reply.count)
+        return 175;
+    if (tcp_test_call(KOS_SC_TEST_TCP_ACCEPT, listener, 5000, 0) != KOS_SC_OK ||
+        call(KOS_SC_SLEEP_TICKS, 20, 0, 0) != KOS_SC_OK ||
+        tcp_test_call(KOS_SC_TEST_TCP_POLL, listener, (uint32_t)&reply, sizeof(reply)) != KOS_SC_E_AGAIN ||
+        tcp_test_call(KOS_SC_TEST_TCP_CANCEL, listener, 0, 0) != KOS_SC_OK ||
+        tcp_test_call(KOS_SC_TEST_TCP_POLL, listener, (uint32_t)&reply, sizeof(reply)) != KOS_SC_E_HANDLE ||
+        tcp_test_call(KOS_SC_TEST_TCP_CANCEL, listener, 0, 0) != KOS_SC_E_HANDLE)
+        return 176;
+    // Rebind before this process exits, to verify release by cancel rather than by the reaper.
+    const int32_t rebound = tcp_passive_open();
+    if (rebound <= 0 || rebound == listener || tcp_test_poll(rebound, &reply) || reply.result || reply.count ||
+        tcp_test_call(KOS_SC_TEST_TCP_CLOSE, rebound, 0, 0) != KOS_SC_OK ||
+        tcp_test_poll(rebound, &reply) || reply.result || reply.count)
+        return 177;
+    return emit("TCP passive cancel and rebind PASS\n") ? 0 : 178;
+}
+
 static int tcp_passive_probe(void) {
     if (tcp_test_call(KOS_SC_TEST_TCP_OPEN, 5000, 0, 0) != KOS_SC_E_ACCESS)
         return 160;
-    int32_t listener = KOS_SC_E_CAPACITY;
-    for (unsigned n = 0; n < 100 && listener == KOS_SC_E_CAPACITY; ++n) {
-        listener = tcp_test_call(KOS_SC_TEST_TCP_LISTEN, 0, 0, 0);
-        if (listener == KOS_SC_E_CAPACITY) call(KOS_SC_SLEEP_TICKS, 1, 0, 0);
-    }
+    const int32_t listener = tcp_passive_open();
     kos_test_tcp_result_t reply;
     if (listener <= 0 || tcp_test_poll(listener, &reply) || reply.result || reply.count)
         return 161;
@@ -1436,6 +1466,7 @@ int main(int argc, char** argv) {
     if (argc == 2 && eq(argv[1], "probe-tcp-live-exit")) return tcp_live_exit_probe();
 #ifdef KOS_RING3_PASSIVE_TEST
     if (argc == 2 && eq(argv[1], "probe-tcp-passive")) return tcp_passive_probe();
+    if (argc == 2 && eq(argv[1], "probe-tcp-passive-cancel")) return tcp_passive_cancel_probe();
     if (argc == 2 && eq(argv[1], "probe-tcp-passive-denied"))
         return tcp_test_call(KOS_SC_TEST_TCP_LISTEN, 0, 0, 0) == KOS_SC_E_ACCESS &&
             emit("TCP passive capability denial PASS\n") ? 0 : 167;

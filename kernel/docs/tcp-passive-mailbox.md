@@ -50,8 +50,11 @@ Run in a Linux network namespace with only loopback active:
 
 The test starts two real Ring 3 owners in succession, checks denial without
 a capability, accepts from a loopback-only host forward through e1000,
-exchanges bytes and rebinds after exit. A production listener API remains out
-of scope.
+exchanges bytes and rebinds after exit. A separate probe runs without a host
+connection: it checks accept timeout, cancels a second pending accept,
+checks that the cancelled handle is invalid, then rebinds and closes before
+the process exits. The QEMU harness confirms both unpaired accepts reached
+the worker. A production listener API remains out of scope.
 
 ### Guest-local loopback (#234)
 

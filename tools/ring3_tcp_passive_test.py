@@ -113,6 +113,20 @@ class Probe:
                 wait(lambda: "ss: no visible TCP sockets." in screen(),
                      "reaped socket no longer visible to root", 10)
 
+        if not self.loopback:
+            command("clear")
+            wait(lambda: "runuser: exit " not in screen(), "clear last result", 5)
+            command("runuser probe-tcp-passive-cancel")
+            wait(lambda: completed("TCP passive cancel and rebind PASS"),
+                 "accept deadline, cancellation and rebind", 12)
+            events = serial.read_text(errors="replace").count("NET234 RING3 ACCEPT READY")
+            if events != 4:
+                raise RuntimeError(f"Expected both unpaired accepts to reach the worker, got {events} total")
+            if self.ss:
+                command("ss -t")
+                wait(lambda: "ss: no visible TCP sockets." in screen(),
+                     "cancelled and closed listeners no longer visible", 10)
+
 
 if __name__ == "__main__":
     if len(sys.argv) not in (3, 4) or (len(sys.argv) == 4 and sys.argv[3] not in ("--ss", "--loopback")):
@@ -129,7 +143,7 @@ if __name__ == "__main__":
             print(f"TCP Ring 3 guest-only loopback: PASS ({cpus} vCPU, no NIC, two echoes and rebind)", flush=True)
             continue
         print(f"TCP Ring 3 passive: PASS ({cpus} vCPU, capability denial, two owners, "
-              "accept copyout retry, data, exit and rebind)", flush=True)
+              "accept copyout retry, data, exit, timeout, cancellation and rebind)", flush=True)
         if ss:
             print(f"TCP incoming ss: PASS ({cpus} vCPU, reserved child hidden, "
                   "correct listener and stream for the unprivileged owner, no stale rows)", flush=True)
