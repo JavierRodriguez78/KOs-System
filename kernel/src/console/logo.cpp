@@ -98,7 +98,11 @@ namespace kos {
 
         // Small sizes count thinner strokes as ink: otherwise a bar thinner
         // than a sub-pixel (the E's arms) can vanish
-        void PrintLogoCells(uint32_t cols, int32_t percent) {
+        // With `beside`, the logo starts at the left edge and each of its
+        // rows is padded to `cols` and followed by beside(row), then the
+        // lines the logo has no row for (neofetch's layout)
+        void PrintLogoCells(uint32_t cols, int32_t percent, LogoSideLine beside = nullptr,
+                            uint32_t beside_lines = 0, void* ctx = nullptr) {
             if (!KOS_LOGO_DATA || KOS_LOGO_WIDTH == 0 || KOS_LOGO_HEIGHT == 0) return;
             bool quarters = false, tall = true;
             uint32_t width = 80;
@@ -125,7 +129,7 @@ namespace kos {
             if (down > 64) down = 64;
             const int32_t left = (int32_t)box.x0 * 16;
             const int32_t top = (int32_t)box.y0 * 16 - ((int32_t)down * step_y - (int32_t)(box.y1 - box.y0) * 16) / 2;
-            const uint32_t pad = (width - cols) / 2;
+            const uint32_t pad = beside ? 1 : (width - cols) / 2;
 
             const uint8_t plain = 0x07;
             for (uint32_t row = 0; row < down / 2; ++row) {
@@ -144,6 +148,7 @@ namespace kos {
                         const uint32_t u = quarters ? 2 * c + k : c;
                         if (ink[0][u] != kBack || ink[1][u] != kBack) end = c + 1;
                     }
+                if (beside) end = cols;                        // the text lines up
                 TTY::SetAttr(plain);
                 for (uint32_t s = 0; s < pad && end; ++s) TTY::PutChar(' ');
                 for (uint32_t c = 0; c < end; ++c) {
@@ -173,6 +178,15 @@ namespace kos {
                     TTY::PutChar((int8_t)ch);
                 }
                 TTY::SetAttr(plain);
+                if (beside && row < beside_lines) beside(row, ctx);
+                TTY::SetAttr(plain);
+                TTY::PutChar('\n');
+            }
+            for (uint32_t row = down / 2; beside && row < beside_lines; ++row) {
+                TTY::SetAttr(plain);
+                for (uint32_t s = 0; s < pad + cols; ++s) TTY::PutChar(' ');
+                beside(row, ctx);
+                TTY::SetAttr(plain);
                 TTY::PutChar('\n');
             }
             TTY::SetAttr(plain);
@@ -183,6 +197,10 @@ namespace kos {
         void PrintLogoBlockArt() { PrintLogoCells(48, 50); }
 
         void PrintLogoCompact() { PrintLogoCells(30, 30); }
+
+        void PrintLogoBeside(uint32_t cols, LogoSideLine line, uint32_t lines, void* ctx) {
+            PrintLogoCells(cols, 30, line, lines, ctx);
+        }
 
         // The logo as 32-bit pixels for the screen: the letters and a margin
         // of a tenth around them, scaled down so that each pixel is the
