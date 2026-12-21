@@ -19,8 +19,13 @@ KOS_QEMU_ACCEL=kvm bash tools/e1000_ipv4_matrix.sh
 The preflight starts QEMU paused, without a guest or NIC, and asks QMP
 whether KVM is enabled. It exits 77 if the caller cannot open the KVM
 device. An initialization error is reported before running the guest,
-and there is no fallback to TCG. The matrix prints the completed profiles
-and saves the commit, QEMU version, host kernel and per-profile logs.
+and there is no fallback to TCG. The printed output directory contains
+`preflight.log` and `results.tsv`, with status, exit code and elapsed seconds
+for each attempted stage (`pass`, `fail`, or `not_run` for preflight exit 77).
+A missing profile was never started. A full run also saves the commit,
+whether tracked files were modified, the QEMU version, host kernel and
+separate configure/test logs for each profile, including normal 1 and 4 vCPU.
+No hardware result is inferred from this report.
 
 | Target | Expected evidence |
 | --- | --- |
