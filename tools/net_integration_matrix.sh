@@ -60,6 +60,9 @@ fi
 if [[ $group == all || $group == ring3 ]]; then
     run user-tcp ring3-browser-tcp-test ring3-tcp-live-exit-test ring3-tcp-gui-progress-test \
         -DKOS_TCP_LWIP=ON -DKOS_TCP_MAILBOX_TEST=ON -DKOS_RING3_TCP_TEST=ON
+    # Keep the read-only ss selector out of the regular TCP probe image.
+    run user-outgoing-ss tcp-user-ss-inventory-test -DKOS_TCP_LWIP=ON \
+        -DKOS_TCP_MAILBOX_TEST=ON -DKOS_RING3_TCP_TEST=ON -DKOS_TCP_SS_TEST=ON
     run user-dns ring3-browser-dns-test ring3-dns-gui-progress-test -DKOS_RING3_DNS_TEST=ON
 fi
 # The synthetic kernel owner and the actual Ring 3 owner require separate images.
