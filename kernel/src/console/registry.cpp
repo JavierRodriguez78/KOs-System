@@ -1,5 +1,6 @@
 #include <console/shell.hpp>
 #include <console/tty.hpp>
+#include <console/neofetch.hpp>
 #include <lib/string.hpp>
 #include <kernel/boot_options.hpp>
 #include <application/app.hpp>
@@ -41,9 +42,9 @@ namespace kos{
         }
 
         // --- Built-in commands for testing ---
+        // neofetch-style: the logo and the system's details
         static void cmd_hello() {
-            TTY tty;
-            tty.Write("Hello from /Bin/hello!\n");
+            kos::console::PrintNeofetch();
         }
 
         static void cmd_mac() {
@@ -194,6 +195,7 @@ namespace kos{
         void CommandRegistry::Init() {
             // Register built-in demo commands
             Register((const int8_t*)"hello", &cmd_hello);
+            Register((const int8_t*)"neofetch", &cmd_hello);
             Register((const int8_t*)"mac", &cmd_mac);
             Register((const int8_t*)"clear", &cmd_clear);
             Register((const int8_t*)"cls", &cmd_clear);

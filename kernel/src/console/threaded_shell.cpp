@@ -501,6 +501,7 @@ void ThreadedShell::RunCommandLine() {
         TTY::Write("  cpuadapt [on|off|observe|active rule|active model|log [N]|model none|test|bad] - The adaptive CPU service\n");
         TTY::Write("\nDemo Commands:\n");
         TTY::Write("  tasks          - Start scheduler demo tasks (threaded)\n");
+        TTY::Write("  hello / neofetch - The KOs logo and the system details\n");
         TTY::Write("  logo           - Show the KOs logo in the terminal\n");
         TTY::Write("  logo32         - Show the KOs logo in a window\n");
         TTY::Write("\nExternal Apps:\n");
@@ -1259,6 +1260,7 @@ extern "C" void cmd_help_thread() {
     TTY::Write("  mqsend <q> <r> <msg> - Send IPC message\n");
     TTY::Write("  mqrecv <q> [n] - Receive IPC message\n");
     TTY::Write("\nDemo Commands:\n");
+    TTY::Write("  hello / neofetch - The KOs logo and the system details\n");
     TTY::Write("  logo           - Show the KOs logo in the terminal\n");
     TTY::Write("  logo32         - Show the KOs logo in a window\n");
     TTY::Write("\nAll commands now execute as independent threads!\n");

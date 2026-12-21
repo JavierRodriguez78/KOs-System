@@ -13,6 +13,11 @@ namespace kos {
         void PrintLogoBlockArt();
         // A smaller one, 30 columns wide, shown when a shell opens
         void PrintLogoCompact();
+        // The logo at the left edge, `cols` wide, with text to its right:
+        // line(i, ctx) writes the i-th of `lines` lines (no newline). The
+        // first lines go beside the logo's rows, the rest below them.
+        typedef void (*LogoSideLine)(uint32_t line, void* ctx);
+        void PrintLogoBeside(uint32_t cols, LogoSideLine line, uint32_t lines, void* ctx);
         // The logo as 0xAARRGGBB pixels, kLogoImageW wide (height in `height`):
         // the letters with a margin, each pixel the average of its part of the
         // picture. Built on the first call (a few tenths of a second under
