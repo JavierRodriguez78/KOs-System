@@ -7,11 +7,10 @@ import tempfile
 from threading import Event
 import time
 
-from context_menu_test import wait
 from ring3_trace_fixture import trace_fixture
-from shell_scrollback_test import glyph_text_origin, run
+from ring3_net_gui_tabs import ProgressTabs
+from shell_scrollback_test import run
 
-ACCENT = bytes.fromhex("5eead4")
 ROUTE_A = b"\x05route\x04test\x00\x00\x01\x00\x01"
 SLOW_A = b"\x04slow\x04test\x00\x00\x01\x00\x01"
 
@@ -21,6 +20,7 @@ class Scenario:
         self.cpus = cpus
         self.request = Event()
         self.release = Event()
+        self.completed = Event()
 
     def gate(self, question):
         if question != ROUTE_A:
@@ -35,49 +35,17 @@ class Scenario:
         return []
 
     def exercise(self, shot, qmp, type_text, key):
-        def tab_origin():
-            w, _, rgb = shot()
-            offset = rgb.find(ACCENT * 115)
-            return (offset // 3 % w, offset // 3 // w) if offset >= 0 else None
-
-        def click(x, y):
-            w, h, _ = shot()
-            qmp("input-send-event", events=[
-                {"type": "abs", "data": {"axis": "x", "value": round(x * 32767 / (w - 1))}},
-                {"type": "abs", "data": {"axis": "y", "value": round(y * 32767 / (h - 1))}}])
-            time.sleep(0.15)
-            for down in (True, False):
-                qmp("input-send-event", events=[
-                    {"type": "btn", "data": {"button": "left", "down": down}}])
-                time.sleep(0.18)
-            qmp("input-send-event", events=[
-                {"type": "abs", "data": {"axis": "x", "value": 0}},
-                {"type": "abs", "data": {"axis": "y", "value": 0}}])
-
-        def command(text):
-            type_text(text)
-            key("ret")
-
-        def shown(text):
-            return glyph_text_origin(shot(), text)
-
-        x, y = wait(tab_origin, "first terminal tab")
-        command("runuser probe-dns-gui")
+        tabs = ProgressTabs(shot, qmp, type_text, key)
+        tabs.prepare_second()
+        tabs.command("runuser probe-dns-gui")
         if not self.request.wait(5):
             raise RuntimeError("The first tab did not send its DNS A query")
         start = time.monotonic()
-        click(x + 126, y - 10)
-        wait(lambda: tab_origin() == (x + 116, y), "second tab selected", 3)
-        if shown("memory (KiB):"):
-            raise RuntimeError("Unexpected output before issuing the second-tab command")
-        command("free")
-        wait(lambda: shown("memory (KiB):"), "new Ring 3 output drawn in second tab", 4)
+        tabs.fresh_second_result()
         self.release.set()
         elapsed_ms = round((time.monotonic() - start) * 1000)
-        click(x + 15, y - 10)
-        wait(lambda: tab_origin() == (x, y), "first tab selected again", 3)
-        wait(lambda: shown("GUI wait PASS") and shown("exit 0"),
-             "first tab resolved the delayed query, cancelled the next query and exited", 8)
+        tabs.wait_first_result("first tab resolved the delayed query, cancelled the next query and exited")
+        self.completed.set()
         print(f"DNS GUI progress: PASS ({self.cpus} vCPU, "
               f"second-tab output visible before response in {elapsed_ms} ms)", flush=True)
 
@@ -89,7 +57,8 @@ if __name__ == "__main__":
         scenario = Scenario(cpus)
         queries = []
         with tempfile.TemporaryDirectory(prefix="kos-dns-gui-") as directory, \
-                trace_fixture(dns_queries=queries, dns_reply_gate=scenario.gate) as (fd, _):
+                trace_fixture(dns_queries=queries, dns_reply_gate=scenario.gate,
+                              guest_completed=scenario.completed) as (fd, _):
             try:
                 run(iso, seed, True, Path(directory), trace_fd=fd, scenario=scenario)
             finally:

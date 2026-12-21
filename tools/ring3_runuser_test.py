@@ -471,12 +471,17 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
                                 print("DNS writes:", [q.hex() for q in dns_queries], file=sys.stderr)
                                 raise
                             visible("runuser: exit 0")
-                            for _ in range(6):
-                                before = screen().count("dns cleanup PASS")
+                            for attempt in range(6):
+                                command("clear")
+                                wait(lambda: "runuser: exit " not in screen() and "root@kos:" in screen(),
+                                     "clear completed DNS probe")
                                 command("runuser probe-dns-cleanup")
-                                wait(lambda: screen().count("dns cleanup PASS") > before or
-                                     "dns cleanup PASS" in screen().rsplit("runuser probe-dns-cleanup", 1)[-1],
-                                     "DNS process exit releases unfinished handles", 15)
+                                try:
+                                    visible("dns cleanup PASS", 15)
+                                    visible("runuser: exit 0")
+                                except RuntimeError:
+                                    print(f"DNS cleanup attempt {attempt + 1}:\n{screen()}", file=sys.stderr)
+                                    raise
                             for name in (b"slow", b"route", b"alias", b"target", b"blocked",
                                          b"missing", b"truncated"):
                                 assert any(q.startswith(bytes([len(name)]) + name + b"\x04test\x00")
