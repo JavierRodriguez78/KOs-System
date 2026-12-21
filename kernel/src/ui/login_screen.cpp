@@ -6,6 +6,7 @@
 #include <lib/string.hpp>
 #include <console/tty.hpp>
 #include <ui/theme.hpp>
+#include <kernel/time_zone_config.hpp>
 
 using namespace kos::ui;
 using namespace kos::gfx;
@@ -251,8 +252,9 @@ void LoginScreen::Render() {
 
     // Header date/time from RTC
     {
-        uint16_t year = 0; uint8_t month = 0, day = 0, hour = 0, minute = 0, second = 0;
-        kos::sys::get_datetime(&year, &month, &day, &hour, &minute, &second);
+        const kos::kernel::tz::Local now = kos::kernel::tz::Now();      // in the chosen zone
+        const uint16_t year = now.time.year;
+        const uint8_t month = now.time.month, day = now.time.day, hour = now.time.hour, minute = now.time.minute, second = now.time.second;
         char dt[32]; int p = 0;
         if (year != 0) {
             appendDec4(dt, p, (int)year); dt[p++] = '-';

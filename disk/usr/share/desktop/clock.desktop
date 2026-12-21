@@ -1,10 +1,10 @@
 [Desktop Entry]
 Name=Date and Time
-Comment=Print the date and time
-Exec=/bin/date.elf
+Comment=A clock with hands, the calendar and the time zone
+Exec=builtin:clock
 Icon=clock.png
 Type=Application
-Terminal=true
+Terminal=false
 Categories=System;
 
 X-KOS-Position=Center

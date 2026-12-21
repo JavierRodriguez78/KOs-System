@@ -694,6 +694,14 @@ add_custom_target(ceniza_tests
     COMMAND ${CMAKE_BINARY_DIR}/ceniza_test
     COMMENT "Building and running the ceniza host tests"
     VERBATIM)
+# Time zones of the desktop's clocks (kernel/docs/date_time.md)
+add_custom_target(time_tests
+    COMMAND c++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all
+            -I${KOS_INCLUDE_DIR} ${KOS_ROOT_DIR}/tests/time/test_time_zone.cpp ${KOS_SRC_DIR}/kernel/time_zone.cpp
+            -o ${CMAKE_BINARY_DIR}/time_zone_test
+    COMMAND ${CMAKE_BINARY_DIR}/time_zone_test
+    COMMENT "Building and running the time zone host tests"
+    VERBATIM)
 add_custom_target(wav_tests
     COMMAND cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all
             ${KOS_ROOT_DIR}/tests/wav/test_wav_parse.c -o ${CMAKE_BINARY_DIR}/wav_test_parse

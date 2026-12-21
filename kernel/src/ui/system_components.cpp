@@ -30,6 +30,7 @@
 #include <kernel/globals.hpp>
 #include <services/service_manager.hpp>
 #include <ui/theme.hpp>
+#include <kernel/time_zone_config.hpp>
 #include <services/network_manager.hpp>
 #include <net/netstack.hpp>
 #include <net/interface.hpp>
@@ -142,8 +143,10 @@ void ClockComponent::Render() {
     kos::gfx::WindowDesc d;
     if (!kos::ui::GetWindowDesc(wid, d)) return;
 
-    uint16_t year = 0; uint8_t month = 0, day = 0, hour = 0, minute = 0, second = 0;
-    kos::sys::get_datetime(&year, &month, &day, &hour, &minute, &second);
+    // Local time in the chosen zone (Date and Time; UTC by default)
+    const kos::kernel::tz::Local now = kos::kernel::tz::Now();
+    const uint16_t year = now.time.year;
+    const uint8_t month = now.time.month, day = now.time.day, hour = now.time.hour, minute = now.time.minute, second = now.time.second;
 
     const char sep = ((second & 1u) == 0u) ? ':' : ' ';
     char timeBuf[12]; uint32_t tp = 0;
