@@ -1099,6 +1099,28 @@ static int dns_gui_probe(void) {
         return 153;
     return emit("DNS GUI wait PASS\n") ? 0 : 154;
 }
+static int dns_pair_child(int cancel) {
+    static const char slow[] = "slow.test", route[] = "route.test", missing[] = "missing.test";
+    const int32_t pending = cancel ? kos_user_dns_start(slow, sizeof(slow) - 1, 5000) : 0;
+    const int32_t handle = cancel ? kos_user_dns_start(missing, sizeof(missing) - 1, 5000) :
+                                   kos_user_dns_start(route, sizeof(route) - 1, 5000);
+    if (handle <= 0 || (cancel && (pending <= 0 || pending == handle))) return 205;
+    kos_user_dns_result_t response = {77, 0x12345678u};
+    int32_t status = KOS_SC_E_AGAIN;
+    for (unsigned tick = 0; tick < 500 && status == KOS_SC_E_AGAIN; ++tick) {
+        if (cancel && kos_user_dns_take(pending, &response) != KOS_SC_E_AGAIN) return 206;
+        status = kos_user_dns_take(handle, &response);
+        if (status == KOS_SC_E_AGAIN) (void)call(KOS_SC_SLEEP_TICKS, 1, 0, 0);
+    }
+    if (status != KOS_SC_OK ||
+        response.status != (cancel ? KOS_SC_E_NOT_FOUND : KOS_SC_OK) ||
+        response.ipv4 != (cancel ? 0u : 0xc0000209u) ||
+        kos_user_dns_take(handle, &response) != KOS_SC_E_HANDLE) return 207;
+    if (cancel && (kos_user_dns_cancel(pending) != KOS_SC_OK ||
+                   kos_user_dns_take(pending, &response) != KOS_SC_E_HANDLE)) return 208;
+    return emit(cancel ? "DNS pair cancellation PASS\n" : "DNS pair resolution PASS\n") ? 0 : 209;
+}
+
 static int dns_deadline_probe(void) {
     static const char slow[] = "slow.test", route[] = "route.test";
     int32_t retired[2] = {};
@@ -1747,6 +1769,10 @@ int main(int argc, char** argv) {
         if (eq(argv[1], "probe-dns")) return dns_standalone_probe(0);
         if (eq(argv[1], "probe-dns-cleanup")) return dns_standalone_probe(1);
         if (eq(argv[1], "probe-dns-gui")) return dns_gui_probe();
+        if (argc == 3 && eq(argv[1], "dns-pair-child")) {
+            if (eq(argv[2], "cancel")) return dns_pair_child(1);
+            if (eq(argv[2], "resolve")) return dns_pair_child(0);
+        }
 #endif
         if (eq(argv[1], "ifconfig")) {
             if (argc == 2) return ifconfig();

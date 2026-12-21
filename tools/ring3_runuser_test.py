@@ -109,7 +109,17 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
             if installed != static.read_bytes():
                 raise RuntimeError("The QEMU disk does not contain the expected static network fixture")
         dns_queries = []
-        fd, observed_hops = (cleanup.enter_context(trace_fixture(ping=ping, dns_queries=dns_queries if ping or user_dns else None))
+        pair_begin = None
+        pair_names = {b"\x05route\x04test", b"\x07missing\x04test", b"\x04slow\x04test"}
+
+        def dns_pair_gate(_question):
+            if pair_begin is None:
+                return True
+            return pair_names <= {q.split(b"\0", 1)[0] for q in dns_queries[pair_begin:]}
+
+        fd, observed_hops = (cleanup.enter_context(trace_fixture(
+            ping=ping, dns_queries=dns_queries if ping or user_dns else None,
+            dns_reply_gate=dns_pair_gate if user_dns else None))
                              if (trace or ping or user_dns) and adapter else (None, []))
         network = (["-netdev", f"socket,id=trace,fd={fd}", "-device",
                     "e1000,netdev=trace,mac=52:54:00:12:34:56"] if fd is not None else ["-nic", nic])
@@ -490,6 +500,30 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
                             assert names.index(b"\x05alias\x04test") < names.index(b"\x06target\x04test"), names
                             assert b"\x07outside\x07invalid" not in names, names
                             print(f"Ring 3 DNS fixture PASS ({cpus} vCPU, alias follow-up and scope denial)",
+                                  flush=True)
+                            command("clear")
+                            wait(lambda: "runuser: exit " not in screen() and "root@kos:" in screen(),
+                                 "clear before DNS pair")
+                            pair_begin = len(dns_queries)
+                            command("runuser probe-dns-pair")
+
+                            def pair_done():
+                                visible_text = screen()
+                                if "Ring 3 DNS pair FAIL" in visible_text:
+                                    raise RuntimeError(visible_text)
+                                return all(marker in visible_text for marker in (
+                                    "DNS pair cancellation PASS", "DNS pair resolution PASS", "Ring 3 DNS pair PASS"))
+
+                            try:
+                                wait(pair_done, "independent DNS resolution and cancellation", 12)
+                                if not dns_pair_gate(None):
+                                    raise RuntimeError("DNS pair succeeded without concurrent resolver requests")
+                            except RuntimeError:
+                                print("DNS pair queries:", [q.hex() for q in dns_queries[pair_begin:]], file=sys.stderr)
+                                raise
+                            finally:
+                                pair_begin = None
+                            print(f"DNS process pair: PASS ({cpus} vCPU, independent results and cancellation)",
                                   flush=True)
                         command("runuser tcp-abi-disabled")
                         visible("TCP connect disabled PASS")
