@@ -108,6 +108,8 @@
 #define KOS_SC_TCP_POLL         85
 #define KOS_SC_TCP_CLOSE        86
 #define KOS_SC_TCP_CANCEL       87
+#define KOS_SC_TCP_LISTEN_IPV4  89
+#define KOS_SC_TCP_ACCEPT       90
 
 #define KOS_SC_OK                0
 #define KOS_SC_E_CONTEXT        (-1)

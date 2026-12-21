@@ -202,6 +202,7 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
 #endif
 #ifdef KOS_RING3_TCP_TEST
 #ifdef KOS_RING3_PASSIVE_TEST
+            case KOS_SC_TCP_LISTEN_IPV4: case KOS_SC_TCP_ACCEPT:
             case KOS_SC_TEST_TCP_LISTEN: case KOS_SC_TEST_TCP_ACCEPT:
 #endif
 #ifdef KOS_RING3_LOOPBACK_PAIR_TEST
@@ -233,19 +234,24 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
                 }
 #endif
 #ifdef KOS_RING3_PASSIVE_TEST
-                if (operation == KOS_SC_TEST_TCP_LISTEN || operation == KOS_SC_TEST_TCP_ACCEPT) {
+                const bool listen = operation == KOS_SC_TCP_LISTEN_IPV4 || operation == KOS_SC_TEST_TCP_LISTEN;
+                const bool accept = operation == KOS_SC_TCP_ACCEPT || operation == KOS_SC_TEST_TCP_ACCEPT;
+                if (listen || accept) {
                     if (peer != kos::process::UserProcessContext::TcpFixtureListener) {
                         result = KOS_SC_E_ACCESS; break;
                     }
                 }
-                if (operation == KOS_SC_TEST_TCP_LISTEN) {
-                    if (frame.ebx || frame.ecx || frame.edx) { result = KOS_SC_E_ARGUMENT; break; }
+                if (listen) {
+                    const bool legacy_listen = operation == KOS_SC_TEST_TCP_LISTEN;
+                    if ((legacy_listen && frame.ebx) || frame.ecx || frame.edx) {
+                        result = KOS_SC_E_ARGUMENT; break;
+                    }
                     kos_user_process_info_t caller{};
                     if (!scheduler->GetCurrentUserProcessInfo(caller) || caller.uid == 0xffffffffu) {
                         result = KOS_SC_E_ACCESS; break;
                     }
-                    result = tcp::OpenMailboxListener(owner, caller.uid);
-                } else if (operation == KOS_SC_TEST_TCP_ACCEPT) {
+                    result = tcp::OpenMailboxListener(owner, caller.uid, legacy_listen ? tcp::FixturePassivePort : frame.ebx);
+                } else if (accept) {
                     if (frame.ecx < 100 || frame.ecx > 5000 || frame.edx) {
                         result = KOS_SC_E_ARGUMENT; break;
                     }

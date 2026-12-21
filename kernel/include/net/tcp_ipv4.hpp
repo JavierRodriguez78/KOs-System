@@ -36,9 +36,10 @@ int32_t OpenMailboxLoopback(uint32_t owner, uint32_t address, uint32_t port,
 #else
 uint32_t OpenMailboxPeer(uint32_t owner, unsigned peer, uint16_t timeout_ms, uint32_t uid = 0xffffffffu);
 #endif
+inline constexpr uint16_t FixturePassivePort = 19010;
 #ifdef KOS_RING3_PASSIVE_TEST
 // Positive pending handle, or a signed KOS_SC_E_* result.
-int32_t OpenMailboxListener(uint32_t owner, uint32_t uid);
+int32_t OpenMailboxListener(uint32_t owner, uint32_t uid, uint32_t port);
 #endif
 bool SubmitMailbox(uint32_t owner, uint32_t handle, const UserTcpMailbox::Command& command);
 bool PeekMailbox(uint32_t owner, uint32_t handle, UserTcpMailbox::Reply& reply, uint32_t& ticket);
