@@ -67,15 +67,36 @@ class Probe:
         command("runuser probe-tcp-passive-denied")
         wait(lambda: completed("TCP passive capability denial PASS"), "capability denial", 10)
         serial = self.temp / "serial.log"
-        for attempt in (1, 2):
+        def cancel_and_rebind():
             command("clear")
             wait(lambda: "runuser: exit " not in screen(), "clear last result", 5)
-            command("runuser probe-tcp-passive")
+            command("runuser probe-tcp-passive-cancel")
+            wait(lambda: completed("TCP passive cancel and rebind PASS"),
+                 "accept deadline, cancellation and rebind", 12)
+            events = serial.read_text(errors="replace").count("NET234 RING3 ACCEPT READY")
+            if events != 4:
+                raise RuntimeError(f"Expected two paired and two unpaired accepts, got {events} total")
+            if self.ss:
+                command("ss -t")
+                wait(lambda: "ss: no visible TCP sockets." in screen(),
+                     "cancelled and closed listeners no longer visible", 10)
+
+        for attempt in range(1, 3 if self.loopback else 4):
+            orderly_close = attempt == 3
+            if orderly_close:
+                # A normally closed TCP connection may keep the port in TIME_WAIT.
+                # Exercise immediate rebind after cancellation, not after a FIN.
+                cancel_and_rebind()
+            command("clear")
+            wait(lambda: "runuser: exit " not in screen(), "clear last result", 5)
+            probe = "probe-tcp-passive-close" if orderly_close else "probe-tcp-passive"
+            command(f"runuser {probe}")
             def ready():
                 visible = screen()
                 if "runuser: exit " in visible or "runuser: timeout" in visible:
                     raise RuntimeError(visible)
-                return serial.read_text(errors="replace").count("NET234 RING3 ACCEPT READY") == attempt
+                expected = attempt + (2 if orderly_close else 0)
+                return serial.read_text(errors="replace").count("NET234 RING3 ACCEPT READY") == expected
 
             if self.loopback:
                 def loopback_done():
@@ -93,7 +114,8 @@ class Probe:
                 if read_exact(peer, 1) != b"R":
                     raise RuntimeError("Incorrect reply on accepted Ring 3 socket")
                 peer.sendall(b"S")
-                wait(lambda: completed("TCP Ring 3 passive PASS"), "owner exit", 10)
+                marker = "TCP passive orderly close PASS" if orderly_close else "TCP Ring 3 passive PASS"
+                wait(lambda: completed(marker), "owner exit", 10)
                 if self.ss:
                     output = screen().splitlines()
                     listeners = [line for line in output if line.startswith("LISTEN ")]
@@ -107,25 +129,13 @@ class Probe:
                     if peer.recv(1):
                         raise RuntimeError("Accepted stream survived owner exit")
                 except ConnectionResetError:
-                    pass
+                    if orderly_close:
+                        raise RuntimeError("Explicit close reset the peer instead of delivering TCP EOF")
             if self.ss:
                 command("ss -t")
                 wait(lambda: "ss: no visible TCP sockets." in screen(),
                      "reaped socket no longer visible to root", 10)
 
-        if not self.loopback:
-            command("clear")
-            wait(lambda: "runuser: exit " not in screen(), "clear last result", 5)
-            command("runuser probe-tcp-passive-cancel")
-            wait(lambda: completed("TCP passive cancel and rebind PASS"),
-                 "accept deadline, cancellation and rebind", 12)
-            events = serial.read_text(errors="replace").count("NET234 RING3 ACCEPT READY")
-            if events != 4:
-                raise RuntimeError(f"Expected both unpaired accepts to reach the worker, got {events} total")
-            if self.ss:
-                command("ss -t")
-                wait(lambda: "ss: no visible TCP sockets." in screen(),
-                     "cancelled and closed listeners no longer visible", 10)
 
 
 if __name__ == "__main__":
@@ -142,8 +152,8 @@ if __name__ == "__main__":
         if loopback:
             print(f"TCP Ring 3 guest-only loopback: PASS ({cpus} vCPU, no NIC, two echoes and rebind)", flush=True)
             continue
-        print(f"TCP Ring 3 passive: PASS ({cpus} vCPU, capability denial, two owners, "
-              "accept copyout retry, data, exit, timeout, cancellation and rebind)", flush=True)
+        print(f"TCP Ring 3 passive: PASS ({cpus} vCPU, capability denial, three owners, "
+              "accept copyout retry, data, exit, orderly EOF, timeout, cancellation and rebind)", flush=True)
         if ss:
             print(f"TCP incoming ss: PASS ({cpus} vCPU, reserved child hidden, "
                   "correct listener and stream for the unprivileged owner, no stale rows)", flush=True)

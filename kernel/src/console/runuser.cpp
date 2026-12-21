@@ -122,7 +122,11 @@ void RunUserHello(uint32_t argc, const char* const* argv, int32_t terminal) {
     if (argc == 2 && (is("probe-tcp-live-exit") || is("probe-tcp-gui")))
         inherited.tcp_fixture_peer = 0;
 #ifdef KOS_RING3_PASSIVE_TEST
-    if (argc == 2 && (is("probe-tcp-passive") || is("probe-tcp-passive-cancel"))) {
+    if (argc == 2 && (is("probe-tcp-passive") || is("probe-tcp-passive-cancel")
+#ifndef KOS_RING3_LOOPBACK_TEST
+                      || is("probe-tcp-passive-close")
+#endif
+                      )) {
 #ifdef KOS_TCP_SS_TEST
         const auto* account = usvc->Find(reinterpret_cast<const int8_t*>("netalpha"));
         if (user->uid != 0 || !account || account->locked || !account->uid) {

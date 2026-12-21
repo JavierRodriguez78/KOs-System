@@ -48,10 +48,13 @@ Run in a Linux network namespace with only loopback active:
       -DKOS_RING3_TCP_TEST=ON -DKOS_RING3_PASSIVE_TEST=ON
     cmake --build /tmp/kos-ring3-passive --target ring3-tcp-passive-test
 
-The test starts two real Ring 3 owners in succession, checks denial without
-a capability, accepts from a loopback-only host forward through e1000,
-exchanges bytes and rebinds after exit. A separate probe runs without a host
-connection: it checks accept timeout, cancels a second pending accept,
+The test starts three real Ring 3 owners in succession, checks denial without
+a capability, and exchanges bytes through a loopback-only e1000 host forward.
+The first two owners exit with open handles and the next owner rebinds. The
+third explicitly closes the accepted stream and listener; both handles
+become invalid and the reference peer must see EOF, not a TCP reset.
+Before the orderly-close case, a separate probe reuses that port without a
+host connection: it checks accept timeout, cancels a second pending accept,
 checks that the cancelled handle is invalid, then rebinds and closes before
 the process exits. The QEMU harness confirms both unpaired accepts reached
 the worker. A production listener API remains out of scope.

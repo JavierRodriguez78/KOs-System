@@ -1253,7 +1253,7 @@ static int tcp_passive_cancel_probe(void) {
     return emit("TCP passive cancel and rebind PASS\n") ? 0 : 178;
 }
 
-static int tcp_passive_probe(void) {
+static int tcp_passive_probe(int orderly_close) {
     if (tcp_test_call(KOS_SC_TEST_TCP_OPEN, 5000, 0, 0) != KOS_SC_E_ACCESS)
         return 160;
     const int32_t listener = tcp_passive_open();
@@ -1313,6 +1313,17 @@ static int tcp_passive_probe(void) {
         return 165;
     // Wait for the peer to receive the reply before exiting with live handles.
     if (!tcp_passive_read_byte(socket, 83)) return 168;
+    if (orderly_close) {
+        if (tcp_test_call(KOS_SC_TEST_TCP_CLOSE, socket, 0, 0) != KOS_SC_OK ||
+            tcp_test_poll(socket, &reply) || reply.result || reply.count ||
+            tcp_test_call(KOS_SC_TEST_TCP_CANCEL, socket, 0, 0) != KOS_SC_E_HANDLE)
+            return 179;
+        if (tcp_test_call(KOS_SC_TEST_TCP_CLOSE, listener, 0, 0) != KOS_SC_OK ||
+            tcp_test_poll(listener, &reply) || reply.result || reply.count ||
+            tcp_test_call(KOS_SC_TEST_TCP_CANCEL, listener, 0, 0) != KOS_SC_E_HANDLE)
+            return 180;
+        return emit("TCP passive orderly close PASS\n") ? 0 : 181;
+    }
     // Keep both handles live: the host confirms closure and starts a second owner.
     return emit("TCP Ring 3 passive PASS\n") ? 0 : 166;
 }
@@ -1506,7 +1517,10 @@ int main(int argc, char** argv) {
     if (argc == 2 && eq(argv[1], "probe-tcp-gui")) return tcp_gui_probe();
     if (argc == 2 && eq(argv[1], "probe-tcp-live-exit")) return tcp_live_exit_probe();
 #ifdef KOS_RING3_PASSIVE_TEST
-    if (argc == 2 && eq(argv[1], "probe-tcp-passive")) return tcp_passive_probe();
+    if (argc == 2 && eq(argv[1], "probe-tcp-passive")) return tcp_passive_probe(0);
+#ifndef KOS_RING3_LOOPBACK_TEST
+    if (argc == 2 && eq(argv[1], "probe-tcp-passive-close")) return tcp_passive_probe(1);
+#endif
     if (argc == 2 && eq(argv[1], "probe-tcp-passive-cancel")) return tcp_passive_cancel_probe();
     if (argc == 2 && eq(argv[1], "probe-tcp-passive-denied"))
         return tcp_test_call(KOS_SC_TEST_TCP_LISTEN, 0, 0, 0) == KOS_SC_E_ACCESS &&
