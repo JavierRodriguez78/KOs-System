@@ -21,15 +21,19 @@ until close. Process reaping clears abandoned requests; late packets
 cannot populate a released slot. A response must match the configured
 resolver, destination address and port, DNS transaction ID, and original
 question. The bounded decoder accepts a CNAME chain and matching A data
-in the answer section, never unrelated A records. It rejects invalid
+in the answer section, never unrelated A records. If an answer includes
+only a CNAME, polling can query its final target when that name is also on
+the fixture allowlist. The request keeps the same handle and original
+deadline; each new question uses a fresh DNS ID and UDP source port. A
+shared budget of four alias edges bounds chains across replies. It rejects invalid
 compression and reports TC explicitly (`E_TOO_LONG`); there is no TCP
 fallback yet. NXDOMAIN and no matching A return `E_NOT_FOUND`.
 
 This is not a production resolver or an Internet security claim: the
-fixture has deterministic transaction IDs, no DNSSEC or cache, and no
-support for following a CNAME not resolved in the same response. The
-existing TCP worker does not yet expose Ring 3 sockets; a production
-transport, authorization and DNS ID/port entropy are follow-up work.
+fixture has deterministic transaction IDs, no DNSSEC or cache, and
+does not send queries for arbitrary names. The TCP worker also has a
+fixture-only Ring 3 API; a production transport, authorization and
+DNS ID/port entropy are follow-up work.
 
 Host:
 
@@ -46,7 +50,9 @@ fixture name. Both must return `E_TIMEOUT` without writing an address. After
 explicit close, polling the old handles must return `E_HANDLE`; the same
 process then reuses both slots and resolves two requests successfully with
 fresh handles. The harness verifies that both fixture names went over the
-private link.
+private link. It also checks a two-response CNAME lookup and verifies
+that an alias outside the allowlist returns an explicit error without
+sending a follow-up query.
 
 ## Graphical progress under a delayed DNS answer
 

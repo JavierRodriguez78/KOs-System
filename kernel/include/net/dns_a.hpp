@@ -4,7 +4,9 @@ namespace kos::net::dns_a {
 using namespace kos::common;
 
 struct Name { char text[254]; };
-enum class Result { Ignore, Address, NxDomain, Truncated, NoAddress, Invalid };
+enum class Result { Ignore, Address, NxDomain, Truncated, NoAddress, FollowAlias, Invalid };
+constexpr unsigned MaxAliasHops = 4;
+struct Alias { Name name; unsigned hops; };
 
 // ASCII host labels only, canonicalized without the optional final dot.
 inline bool Normalize(const char* input, uint32_t len, Name& out) {
@@ -69,7 +71,8 @@ inline bool Decode(const uint8_t* m, uint32_t n, uint32_t& next, Name& out) {
 }
 
 inline Result Parse(const uint8_t* m, uint32_t n, uint16_t id,
-                    const Name& query, uint32_t& address) {
+                    const Name& query, uint32_t& address, Alias& follow,
+                    unsigned hop_budget = MaxAliasHops) {
     if (n < 12 || n > 512 || Read16(m) != id || Read16(m + 4) != 1) return Result::Ignore;
     const auto flags = Read16(m + 2);
     if ((flags & 0xf800u) != 0x8000u) return Result::Ignore;
@@ -84,7 +87,8 @@ inline Result Parse(const uint8_t* m, uint32_t n, uint16_t id,
     const auto answers = Read16(m + 6);
     if (answers > 24) return Result::Invalid;
     Name target = query;
-    for (unsigned depth = 0; depth <= 4; ++depth) {
+    if (hop_budget > MaxAliasHops) hop_budget = MaxAliasHops;
+    for (unsigned depth = 0; depth <= hop_budget; ++depth) {
         uint32_t pos = first, candidate = 0;
         bool has_a = false, alias = false;
         Name next{};
@@ -114,8 +118,12 @@ inline Result Parse(const uint8_t* m, uint32_t n, uint16_t id,
         }
         if (has_a && alias) return Result::Invalid;
         if (has_a) { address = candidate; return Result::Address; }
-        if (!alias) return Result::NoAddress;
-        if (Same(target, next)) return Result::Invalid;
+        if (!alias) {
+            if (!depth) return Result::NoAddress;
+            follow = {target, depth};
+            return Result::FollowAlias;
+        }
+        if (depth == hop_budget || Same(target, next)) return Result::Invalid;
         target = next;
     }
     return Result::Invalid;

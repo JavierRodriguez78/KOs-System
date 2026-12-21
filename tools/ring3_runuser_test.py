@@ -477,10 +477,15 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
                                 wait(lambda: screen().count("dns cleanup PASS") > before or
                                      "dns cleanup PASS" in screen().rsplit("runuser probe-dns-cleanup", 1)[-1],
                                      "DNS process exit releases unfinished handles", 15)
-                            for name in (b"slow", b"route", b"alias", b"missing", b"truncated"):
+                            for name in (b"slow", b"route", b"alias", b"target", b"blocked",
+                                         b"missing", b"truncated"):
                                 assert any(q.startswith(bytes([len(name)]) + name + b"\x04test\x00")
                                            for q in dns_queries), dns_queries
-                            print(f"Ring 3 DNS fixture PASS ({cpus} vCPU)", flush=True)
+                            names = [q.split(b"\0", 1)[0] for q in dns_queries]
+                            assert names.index(b"\x05alias\x04test") < names.index(b"\x06target\x04test"), names
+                            assert b"\x07outside\x07invalid" not in names, names
+                            print(f"Ring 3 DNS fixture PASS ({cpus} vCPU, alias follow-up and scope denial)",
+                                  flush=True)
                         command("runuser 'uno dos'")
                         visible("runuser: exit 42")
                         for expected in ("Hello from KOs Ring 3 (CPL3)", "argv: runuser", "argv: uno dos"):

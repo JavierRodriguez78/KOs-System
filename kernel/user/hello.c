@@ -1167,6 +1167,17 @@ static int dns_standalone_probe(int cleanup_only) {
         dns_call(KOS_SC_DNS_CLOSE, h1, 0, 0) != KOS_SC_OK ||
         dns_call(KOS_SC_DNS_POLL, h1, (uint32_t)&first, 0) != KOS_SC_E_HANDLE ||
         dns_call(KOS_SC_DNS_CLOSE, h2, 0, 0) != KOS_SC_OK) return 107;
+    static const char blocked[] = "blocked.test";
+    const int32_t denied = dns_call(KOS_SC_DNS_START, (uint32_t)blocked, sizeof(blocked)-1, 1500);
+    uint32_t untouched = 0x12345678u;
+    if (denied <= 0) return 186;
+    status = KOS_SC_E_AGAIN;
+    for (unsigned i = 0; i < 250 && status == KOS_SC_E_AGAIN; ++i) {
+        status = dns_call(KOS_SC_DNS_POLL, denied, (uint32_t)&untouched, 0);
+        if (status == KOS_SC_E_AGAIN) call(KOS_SC_SLEEP_TICKS, 1, 0, 0);
+    }
+    if (status != KOS_SC_E_ACCESS || untouched != 0x12345678u ||
+        dns_call(KOS_SC_DNS_CLOSE, denied, 0, 0) != KOS_SC_OK) return 187;
     const int32_t h3 = dns_call(KOS_SC_DNS_START, (uint32_t)missing, sizeof(missing)-1, 1500);
     const int32_t h4 = dns_call(KOS_SC_DNS_START, (uint32_t)truncated, sizeof(truncated)-1, 1500);
     if (h3 < 1 || h4 < 1 || h3 == h1 || h4 == h2) return 108;
