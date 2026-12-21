@@ -3,6 +3,7 @@
 #include <process/cpu_quota_control.hpp>
 #include <process/cpu_adaptive_service.hpp>
 #include <process/cpu_model_check.hpp>
+#include <process/cpu_model_file_check.hpp>
 #include <lib/serial.hpp>
 #include <kernel/boot_options.hpp>
 #include <lib/sysapi.hpp>
@@ -74,6 +75,88 @@ extern "C" void cmd_sleep_thread();
 extern "C" void cmd_yield_thread();
 extern "C" void cmd_logo_thread();
 extern "C" void cmd_logo32_thread();
+
+// `cpumodel file PATH` (#274): loads a model file of format 2 from the disk
+// in parts, into memory taken for it and given back after, and scores the
+// last telemetry sample with it. Only shows: the adaptive service keeps its
+// built-in 6-8-5 model.
+namespace {
+
+struct DiskModel {
+    const int8_t* path;
+    bool failed;
+};
+
+int32_t read_disk_model(void* ctx, uint32_t offset, uint8_t* out, uint32_t len) {
+    DiskModel* d = static_cast<DiskModel*>(ctx);
+    uint32_t size = 0;
+    const int32_t n = kos::fs::g_fs_ptr ? kos::fs::g_fs_ptr->ReadAt(d->path, offset, out, len, &size) : -1;
+    if (n < 0) d->failed = true;
+    return n;
+}
+
+void ModelFileCommand(const char* arg) {
+    namespace cm = kos::process::cpumodel;
+    char line[300];
+    char path[128];
+    uint32_t n = 0;
+    while (*arg == ' ') ++arg;
+    while (arg[n] && arg[n] != ' ' && n + 1 < sizeof path) { path[n] = arg[n]; ++n; }
+    path[n] = 0;
+    auto say = [&]() { TTY::Write(line); kos::lib::serial_write(line); };
+    if (path[0] != '/') {
+        kos::sys::snprintf(line, sizeof line, "cpumodel: file needs an absolute path, as /models/net.mdl\n");
+        say();
+        return;
+    }
+    DiskModel disk{ (const int8_t*)path, false };
+    cm::Source src;
+    src.ctx = &disk;
+    src.read = read_disk_model;
+    uint32_t size = 0;
+    uint8_t probe;
+    if (!kos::fs::g_fs_ptr || kos::fs::g_fs_ptr->ReadAt(disk.path, 0, &probe, 1, &size) < 0) {
+        kos::sys::snprintf(line, sizeof line, "cpumodel: file %s status=read-error\n", path);
+        say();
+        return;
+    }
+    src.size = size;
+    cm::FileHeader h;
+    cm::Status st = cm::ReadHeader(src, h);
+    float* storage = nullptr;
+    uint32_t floats = 0;
+    static cm::Net net;
+    if (st == cm::Status::Ok) {
+        floats = h.StorageFloats() + h.ScratchFloats();
+        storage = (float*)kos::memory::Heap::Alloc(floats * 4, 16);
+        st = storage ? cm::LoadNet(src, storage, h.StorageFloats(), net) : cm::Status::NoMemory;
+    }
+    if (st != cm::Status::Ok) {
+        kos::sys::snprintf(line, sizeof line, "cpumodel: file %s status=%s bytes=%u\n", path,
+                           kos::process::adaptive::Name(st), size);
+    } else {
+        char shape[64];
+        uint32_t at = 0;
+        for (uint32_t l = 0; l <= h.layers && at + 8 < sizeof shape; ++l)
+            at += (uint32_t)kos::sys::snprintf(shape + at, sizeof shape - at, l ? "-%u" : "%u", h.widths[l]);
+        // The last sample when usable, else the normalization's centre
+        kos::process::telemetry::Sample s;
+        float f[cm::kInputs];
+        const bool sampled = kos::process::telemetry::Copy(&s, 1) && cm::Features(s, f) == cm::Status::Ok;
+        if (!sampled)
+            for (uint32_t i = 0; i < cm::kInputs; ++i) f[i] = net.Mean()[i];
+        const cm::Decision d = cm::InferNet(net, f, storage + h.StorageFloats(), h.ScratchFloats());
+        kos::sys::snprintf(line, sizeof line,
+            "cpumodel: file %s status=ok shape=%s params=%u bytes=%u model=%u trained=%u input=%s "
+            "result=%s change_pp=%d\n", path, shape, h.params, size, h.model_version, (uint32_t)h.trained,
+            sampled ? "sample" : "mean", kos::process::adaptive::Name(d.status), (int)d.delta_pp);
+    }
+    if (storage) kos::memory::Heap::Free(storage);
+    net = cm::Net{};
+    say();
+}
+
+}  // namespace
 
 ThreadedShell::ThreadedShell() 
     : input_buffer_pos(0), shell_thread_id(0), command_count(0),
@@ -495,13 +578,35 @@ void ThreadedShell::RunCommandLine() {
     }
 
     // Fast-path: the adaptive CPU model (#79). `cpumodel test` runs the
-    // self-check shared with the host tests (reference vectors, invalid
-    // weights, ties); `cpumodel` shows what it would get from the last
-    // sample. It only reads: it never changes the scheduler.
+    // self-checks shared with the host tests (reference vectors, invalid
+    // weights, ties, and model files of variable size, #274); `cpumodel`
+    // shows what it would get from the last sample; `cpumodel file PATH`
+    // loads a model file from disk in parts and scores the last sample with
+    // it. It only reads: it never changes the scheduler.
     if (String::strcmp((const int8_t*)command, (const int8_t*)"cpumodel", 8) == 0 && command[8] == '\0') {
         namespace cm = kos::process::cpumodel;
         char line[256];
+        if (args && String::strcmp((const int8_t*)args, (const int8_t*)"file ", 5) == 0) {
+            ModelFileCommand((const char*)args + 5);
+            input_buffer_pos = 0;
+            return;
+        }
         if (args && String::strcmp((const int8_t*)args, (const int8_t*)"test", 4) == 0 && args[4] == '\0') {
+            // The model files first: the line the QEMU test waits for comes last
+            static cm::FileCheckReport fr;
+            float* storage = (float*)kos::memory::Heap::Alloc(cm::kFileCheckFloats * 4, 16);
+            if (storage) {
+                cm::FileSelfCheck(fr, storage, cm::kFileCheckFloats);
+                kos::memory::Heap::Free(storage);
+                kos::sys::snprintf(line, sizeof line,
+                    "cpumodel: files checks=%u failed=%u first_line=%u vectors=%u actions=%u max_err_e9=%u "
+                    "large_params=%u reads=%u %s\n", fr.checks, fr.failed, fr.first_failed_line, fr.vectors,
+                    fr.actions_matched, fr.max_error_e9, fr.large_params, fr.large_reads, fr.failed ? "FAIL" : "PASS");
+            } else {
+                kos::sys::snprintf(line, sizeof line, "cpumodel: files no memory for the check FAIL\n");
+            }
+            TTY::Write(line);
+            kos::lib::serial_write(line);
             static cm::CheckReport r;   // in the shell thread: the FPU is saved with it
             cm::SelfCheck(r);
             kos::sys::snprintf(line, sizeof line,

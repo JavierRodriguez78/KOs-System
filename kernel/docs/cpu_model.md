@@ -41,6 +41,9 @@ same files.
 - **Weight file**: the 404 bytes are little-endian FP32 with no header, in
   the order `w1` (row by hidden unit: `w1[h][i]`), `b1`, `w2` (row by
   output: `w2[o][h]`), `b2`.
+- **Model files**: larger models, and this one with a header, use the
+  files of format 2 ([cpu_model_file.md](cpu_model_file.md), #274). They
+  carry the shape, the versions, the normalization and a checksum.
 - **Versions**: they travel outside the 404 bytes, in `ModelInfo`.
   - `format_version` is the byte layout.
   - `feature_version` is which inputs, in which units and order.
@@ -108,6 +111,7 @@ code runs in both places:
 
 - **On the host**: `cmake --build build --target telemetry_tests`.
 - **In KOs**: `cpumodel test` in a terminal, and `cpu-telemetry-test` in QEMU.
+  Since #274, `cpumodel test` also runs the model files' self-check.
 
 Beyond the vectors, it checks:
 

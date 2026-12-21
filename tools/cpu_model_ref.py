@@ -14,6 +14,8 @@ import struct
 import sys
 from pathlib import Path
 
+import cpu_model_file as mf
+
 INPUTS, HIDDEN, OUTPUTS = 6, 8, 5
 DELTAS = (-10, -5, 0, 5, 10)
 TIE_ORDER = (2, 1, 3, 0, 4)          # keep, -5, +5, -10, +10
@@ -89,6 +91,40 @@ def vectors(model):
     return out
 
 
+DEEP = (6, 16, 12, 5)
+
+
+def converted(model):
+    """The 6-8-5 test weights as a format 2 file"""
+    w1, b1, w2, b2 = model
+    return mf.pack([(w1, b1), (w2, b2)], [f32(v) for v in MEAN], [f32(v) for v in SCALE])
+
+
+def deep_vectors(net):
+    r = Lcg(274)
+    out = []
+    while len(out) < 16:
+        x = (r.uniform(0, 100), r.uniform(0, 4), r.uniform(0, 250), r.uniform(0, 100),
+             r.uniform(0, 100), r.uniform(0, 100))
+        x = tuple(round(v, 3) for v in x)
+        s = sorted(mf.infer(net, x))
+        if s[-1] - s[-2] > 1e-3:
+            out.append(x)
+    return out
+
+
+def choose(scores):
+    best = max(scores)
+    return next(o for o in TIE_ORDER if best - scores[o] <= TIE_EPSILON)
+
+
+def byte_lines(data, name):
+    lines = [f"constexpr uint8_t {name}[{len(data)}] = {{"]
+    for i in range(0, len(data), 12):
+        lines.append("    " + ", ".join(f"0x{b:02X}" for b in data[i:i + 12]) + ",")
+    return lines + ["};"]
+
+
 def fmt(v):
     s = repr(float(f32(v)))
     return s + "f"
@@ -104,7 +140,7 @@ def header():
         "#ifndef KOS_PROCESS_CPU_MODEL_TESTDATA_HPP",
         "#define KOS_PROCESS_CPU_MODEL_TESTDATA_HPP",
         "",
-        "#include <process/cpu_model.hpp>",
+        "#include <process/cpu_model_file.hpp>",
         "",
         "namespace kos { namespace process { namespace cpumodel { namespace testdata {",
         "",
@@ -135,6 +171,27 @@ def header():
     lines += [
         "};",
         "constexpr uint32_t kVectorCount = sizeof(kVectors) / sizeof(kVectors[0]);",
+        "",
+    ]
+    # Format 2 (#274): the same weights, which must give the same scores
+    file685 = converted(model)
+    net = mf.parse(file685)
+    for x in vectors(model):
+        assert mf.infer(net, x) == infer(model, x)[0]
+    lines += ["// Format 2 (#274): the test weights above as a model file, 6-8-5"]
+    lines += byte_lines(file685, "kFile685")
+    deep = mf.pack(mf.random_layers(DEEP, 274), [f32(v) for v in MEAN], [f32(v) for v in SCALE])
+    net = mf.parse(deep)
+    lines += ["", f"// A deeper test net, {'-'.join(map(str, DEEP))}: {net['params']} parameters"]
+    lines += byte_lines(deep, "kFileDeep")
+    lines += ["", "constexpr Vector kDeepVectors[] = {"]
+    for x in deep_vectors(net):
+        scores = mf.infer(net, x)
+        lines.append("    { { " + ", ".join(fmt(v) for v in x) + " },")
+        lines.append("      { " + ", ".join(fmt(v) for v in scores) + " }, " + str(choose(scores)) + " },")
+    lines += [
+        "};",
+        "constexpr uint32_t kDeepVectorCount = sizeof(kDeepVectors) / sizeof(kDeepVectors[0]);",
         "",
         "}}}}  // namespace kos::process::cpumodel::testdata",
         "",

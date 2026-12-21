@@ -2,6 +2,7 @@
 //   cmake --build <build> --target telemetry_tests
 #include <process/cpu_telemetry.hpp>
 #include <process/cpu_model_check.hpp>
+#include <process/cpu_model_file_check.hpp>
 #include <process/cpu_quota.hpp>
 #include <cstdio>
 #include <cstring>
@@ -114,6 +115,19 @@ static void model() {
     CHECK(r.failed == 0 && r.vectors > 0 && r.actions_matched == r.vectors);
 }
 
+// The model files of variable size (#274): the self-check `cpumodel test` also runs
+static void model_files() {
+    using namespace kos::process::cpumodel;
+    static float storage[kFileCheckFloats];
+    FileCheckReport r;
+    FileSelfCheck(r, storage, kFileCheckFloats);
+    std::printf("model files: %u checks, %u failed (first at cpu_model_file_check.cpp:%u), %u/%u actions, "
+                "max score error %.3g, largest %u parameters in %u reads\n", r.checks, r.failed,
+                r.first_failed_line, r.actions_matched, r.vectors, r.max_error_e9 * 1e-9, r.large_params,
+                r.large_reads);
+    CHECK(r.failed == 0 && r.vectors > 0 && r.actions_matched == r.vectors);
+}
+
 // The background quota (#78): the control's rules and the per-tick budget
 static void quota_control() {
     using namespace kos::process::quota;
@@ -205,6 +219,7 @@ int main() {
     frames();
     input();
     model();
+    model_files();
     quota_control();
     quota_budget();
     std::printf("cpu telemetry: %d checks, %d failed\n", g_checks, g_failed);

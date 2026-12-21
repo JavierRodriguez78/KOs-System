@@ -207,6 +207,14 @@ const char* Name(cpumodel::Status v) {
         case S::IncompleteInput: return "incomplete-input";
         case S::NotFiniteInput: return "not-finite-input";
         case S::NotFiniteOutput: return "not-finite-output";
+        case S::Truncated: return "truncated";
+        case S::ReadError: return "read-error";
+        case S::BadMagic: return "bad-magic";
+        case S::BadType: return "bad-type";
+        case S::BadShape: return "bad-shape";
+        case S::TooLarge: return "too-large";
+        case S::BadChecksum: return "bad-checksum";
+        case S::NoMemory: return "no-memory";
     }
     return "?";
 }

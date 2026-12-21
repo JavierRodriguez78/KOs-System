@@ -48,6 +48,15 @@ enum class Status : uint8_t {
     IncompleteInput,   // the sample's window is incomplete or a signal is missing
     NotFiniteInput,
     NotFiniteOutput,
+    // Model files (format 2, cpu_model_file.hpp, #274)
+    Truncated,         // the file ends before its header or its weights do
+    ReadError,         // the disk could not be read
+    BadMagic,          // not a KOs model file
+    BadType,           // unknown data type, activation or normalization
+    BadShape,          // layer count, a width, or the inputs or outputs not the built-in ones
+    TooLarge,          // more parameters than kMaxParams
+    BadChecksum,       // the CRC-32 does not match
+    NoMemory,          // the storage given is too small for the model
 };
 
 // Inputs are normalised as (x - mean) / scale before the first layer
@@ -98,6 +107,10 @@ Status Features(const telemetry::Sample& s, float out[kInputs]);
 // Scores the five actions and picks one (ties: kTieOrder). Without a valid
 // model or with non-finite inputs or outputs, nothing is proposed.
 Decision Infer(const Model& m, const float features[kInputs]);
+
+// Picks the action from d.scores (all finite) by kTieOrder and marks the
+// decision proposed. Shared by Infer and the model files' InferNet.
+void Choose(Decision& d);
 
 // One inference in small integers, to show it. Only relative sizes: each
 // layer's nodes and connections are scaled to its own largest.
