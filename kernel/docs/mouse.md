@@ -30,7 +30,7 @@ window behind the taskbar or the title bar:
 | Terminal | 3 lines of the scrollback; new output does not move the view until you are back at the bottom |
 | IDE | 3 lines of the part under the pointer: the editor, the project tree or the build output. The cursor stays where it is; a key or a click brings it back into view |
 | Process Monitor | 3 rows of the process list |
-| File Browser | a page of the list |
+| File Browser | 3 rows of the list |
 | Programs of the graphics API | a `MOUSE_WHEEL` event, for windows opened with ABI 3 or later ([gfx_api.md](gfx_api.md)). KOs Browser scrolls 3 lines |
 
 Horizontal wheels (`dx`) are not read.

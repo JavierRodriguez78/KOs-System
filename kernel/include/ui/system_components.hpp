@@ -244,27 +244,30 @@ public:
     bool OnCloseRequested() override;
     
 private:
-    static constexpr uint32_t kPageSize = 16u;
+    static constexpr uint32_t kMaxVisibleRows = 128u;   // rows on screen at most
     static constexpr uint32_t kSidebarWidth = 80u;
-    static constexpr uint32_t kHeaderHeight = 16u;
+    static constexpr uint32_t kNavHeight = 24u;          // Back, Forward, Up, Refresh, Home, path
     static constexpr uint32_t kRowHeight = 12u;
     static constexpr uint32_t kBookmarkCount = 6u;
+    static constexpr uint32_t kHistory = 8u;            // folders Back and Forward remember
+    static constexpr int32_t kParentRow = -2;           // the ".." row (selected_, RowAt)
 
     struct Bookmark {
         const char* label;
         const char* path;
     };
 
-    static constexpr uint32_t kMaxEntries = 64u;
+    static constexpr uint32_t kMaxEntries = 128u;
     enum class Action : uint8_t { None, NewFolder, Rename, Delete };
     enum class Menu : uint8_t { Open, Copy, Paste, Rename, Delete, NewFolder, Refresh };
+    enum Nav : uint8_t { NavBack, NavForward, NavUp, NavRefresh, NavHome, NavCount };
     static constexpr unsigned kMenuCount = 7;
     static constexpr uint32_t kCopyLimit = 1024u * 1024u;
     char current_path_[kos::fs::vfat::MaxPathBytes + 1] = {'/', '\0'};
     kos::fs::DirEntryV2* entries_ = nullptr;
     uint32_t entry_count_ = 0;
-    uint32_t page_ = 0;
-    uint32_t rows_per_page_ = kPageSize;
+    uint32_t top_ = 0;                // first row shown (the ".." row counts)
+    uint32_t rows_shown_ = 1;         // rows that fit in the list
     int32_t selected_ = -1;
     bool needs_refresh_ = true;
     bool has_more_ = false;
@@ -275,6 +278,13 @@ private:
     char input_[8u * kos::fs::vfat::MaxUnits + 1]{};
     uint32_t input_size_ = 0;
 
+    // Back and Forward: the folders left, newest last
+    char back_[kHistory][sizeof(current_path_)]{};
+    char forward_[kHistory][sizeof(current_path_)]{};
+    uint32_t back_count_ = 0, forward_count_ = 0;
+    // After Up, the folder we came from is selected
+    char reveal_[kos::fs::vfat::MaxNameBytes + 1]{};
+
     char copy_dir_[sizeof(current_path_)]{};
     kos::fs::DirEntryV2 copy_entry_{};
     bool has_copy_ = false;
@@ -284,19 +294,29 @@ private:
     kos::gfx::Rect client_{}, list_area_{}, cancel_btn_{}, delete_btn_{};
     bool menu_left_ = false, confirm_left_ = false;
 
-    kos::gfx::Rect up_btn_ = {};
+    kos::gfx::Rect nav_btns_[NavCount]{};
+    kos::gfx::Rect& up_btn_ = nav_btns_[NavUp];
     kos::gfx::Rect sidebar_btns_[kBookmarkCount]{};
     kos::gfx::Rect action_btns_[3]{};
-    kos::gfx::Rect item_rects_[kPageSize]{};
-    kos::gfx::Rect prev_btn_ = {};
-    kos::gfx::Rect next_btn_ = {};
+    kos::gfx::Rect item_rects_[kMaxVisibleRows]{};
+    kos::gfx::Rect scroll_track_{};
     uint32_t visible_count_ = 0;
-    bool pager_visible_ = false;
 
     static const Bookmark kBookmarks[kBookmarkCount];
     static bool EnumDirCallback(const kos::fs::DirEntryV2* entry, void* userdata);
+    bool HasParent() const { return current_path_[0] && current_path_[1]; }
+    uint32_t RowCount() const { return entry_count_ + (HasParent() ? 1u : 0u); }
+    // The entry shown in row `row`: kParentRow for "..", -1 past the end
+    int32_t RowEntry(uint32_t row) const;
+    uint32_t EntryRow(int32_t entry) const;
+    void ScrollBy(int32_t rows);
+    void KeepVisible(int32_t entry);
+    void Select(int32_t entry);
     void GoUp();
-    void NavigateTo(const char* path);
+    void GoBack(bool forward);
+    void GoHome();
+    bool NavEnabled(Nav nav) const;
+    void NavigateTo(const char* path, bool remember = true);
     void OpenEntry(uint32_t index);
     const char* EntryLabel(const kos::fs::DirEntryV2& entry) const;
     void RefreshEntries();
