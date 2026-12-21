@@ -8,7 +8,7 @@ namespace kos { namespace drivers { namespace gpu { namespace virtio_gpu {
 
 namespace {
 
-enum : uint32_t { kBlend = 1, kRaster, kDsa, kVs, kFs, kElements, kSampler, kViewW = 16, kViewV = 32, kSurface = 48 };
+enum : uint32_t { kBlend = 1, kRaster, kDsa, kVs, kFs, kFsLinear, kElements, kSampler, kViewW = 16, kViewV = 32, kSurface = 48 };
 constexpr uint32_t kTokens = 600;
 
 const char kVertexShader[] =
@@ -26,37 +26,43 @@ const char kVertexShader[] =
     "  " #B ": TXF TEMP[5], TEMP[3], SAMP[0], 2D\n" \
     "  " #C ": DP4 TEMP[5].x, TEMP[5], TEMP[4]\n" \
     "  " #D ": ADD TEMP[0]." OUT ", TEMP[0], TEMP[5].xxxx\n"
-const char kFragmentShader[] =
-    "FRAG\n"
-    "DCL IN[0], POSITION, LINEAR\n"
-    "DCL OUT[0], COLOR\n"
-    "DCL SAMP[0]\n"
-    "DCL SAMP[1]\n"
-    "DCL SVIEW[0], 2D, FLOAT\n"
-    "DCL SVIEW[1], 2D, FLOAT\n"
-    "DCL CONST[0]\n"
-    "DCL TEMP[0..5]\n"
-    "IMM[0] UINT32 {0, 1, 2, 3}\n"
-    "IMM[1] FLT32 {0.0, 0.0, 0.0, 0.0}\n"
-    "  0: MOV TEMP[0], IMM[1]\n"
-    "  1: F2I TEMP[1].x, IN[0].xxxx\n"
-    "  2: SHL TEMP[1].x, TEMP[1].xxxx, IMM[0].zzzz\n"
-    "  3: MOV TEMP[2], IMM[0].xxxx\n"
-    "  4: BGNLOOP\n"
-    "  5: USGE TEMP[3].x, TEMP[2].xxxx, CONST[0].xxxx\n"
-    "  6: UIF TEMP[3].xxxx\n"
-    "  7: BRK\n"
-    "  8: ENDIF\n"
-    "  9: TXF TEMP[4], TEMP[2], SAMP[1], 2D\n"
-    "  10: MOV TEMP[3], TEMP[2]\n"
-    KOS_ROW(0, 11, 12, 13, 14, "xxxx", "x")
-    KOS_ROW(1, 15, 16, 17, 18, "yyyy", "y")
-    KOS_ROW(2, 19, 20, 21, 22, "zzzz", "z")
-    KOS_ROW(3, 23, 24, 25, 26, "wwww", "w")
-    "  27: UADD TEMP[2].x, TEMP[2].xxxx, IMM[0].yyyy\n"
+#define KOS_PRODUCT \
+    "FRAG\n" \
+    "DCL IN[0], POSITION, LINEAR\n" \
+    "DCL OUT[0], COLOR\n" \
+    "DCL SAMP[0]\n" \
+    "DCL SAMP[1]\n" \
+    "DCL SVIEW[0], 2D, FLOAT\n" \
+    "DCL SVIEW[1], 2D, FLOAT\n" \
+    "DCL CONST[0]\n" \
+    "DCL TEMP[0..5]\n" \
+    "IMM[0] UINT32 {0, 1, 2, 3}\n" \
+    "IMM[1] FLT32 {0.0, 0.0, 0.0, 0.0}\n" \
+    "  0: MOV TEMP[0], IMM[1]\n" \
+    "  1: F2I TEMP[1].x, IN[0].xxxx\n" \
+    "  2: SHL TEMP[1].x, TEMP[1].xxxx, IMM[0].zzzz\n" \
+    "  3: MOV TEMP[2], IMM[0].xxxx\n" \
+    "  4: BGNLOOP\n" \
+    "  5: USGE TEMP[3].x, TEMP[2].xxxx, CONST[0].xxxx\n" \
+    "  6: UIF TEMP[3].xxxx\n" \
+    "  7: BRK\n" \
+    "  8: ENDIF\n" \
+    "  9: TXF TEMP[4], TEMP[2], SAMP[1], 2D\n" \
+    "  10: MOV TEMP[3], TEMP[2]\n" \
+    KOS_ROW(0, 11, 12, 13, 14, "xxxx", "x") \
+    KOS_ROW(1, 15, 16, 17, 18, "yyyy", "y") \
+    KOS_ROW(2, 19, 20, 21, 22, "zzzz", "z") \
+    KOS_ROW(3, 23, 24, 25, 26, "wwww", "w") \
+    "  27: UADD TEMP[2].x, TEMP[2].xxxx, IMM[0].yyyy\n" \
     "  28: ENDLOOP\n"
+// With the max (hidden layers), or without (#277: the scores, the normalization)
+const char kFragmentShader[] = KOS_PRODUCT
     "  29: MAX OUT[0], TEMP[0], IMM[1]\n"
     "  30: END\n";
+const char kLinearShader[] = KOS_PRODUCT
+    "  29: MOV OUT[0], TEMP[0]\n"
+    "  30: END\n";
+#undef KOS_PRODUCT
 #undef KOS_ROW
 
 uint32_t Sum(uint32_t h, const float* v, uint32_t count) {
@@ -69,14 +75,29 @@ constexpr uint32_t kSumStart = 2166136261u;
 } // namespace
 
 Gpu3dResult LayerProduct::Open(Gpu3d& gpu, uint32_t side, uint32_t layers) {
-    if (ctx_ || side < 4 || side % 4 || side > kMaxSide || layers == 0 || layers > kMaxLayers) return Gpu3dResult::BadArgs;
+    if (layers == 0 || layers > kMaxLayers) return Gpu3dResult::BadArgs;
+    uint32_t widths[kMaxLayers + 1];
+    for (uint32_t k = 0; k <= layers; ++k) widths[k] = side;
+    return Open(gpu, widths, layers, 0);
+}
+
+Gpu3dResult LayerProduct::Open(Gpu3d& gpu, const uint32_t* widths, uint32_t layers, uint32_t linear) {
+    if (ctx_ || !widths || layers == 0 || layers > kMaxLayers || (linear >> layers) != 0) return Gpu3dResult::BadArgs;
+    for (uint32_t k = 0; k <= layers; ++k)
+        if (widths[k] < 4 || widths[k] % 4 || widths[k] > kMaxSide) return Gpu3dResult::BadArgs;
     Gpu3dResult r = gpu.OpenContext("kos-compute", &ctx_);
     if (r != Gpu3dResult::Ok) { ctx_ = 0; return r; }
-    side_ = side;
     layers_ = layers;
-    r = gpu.CreateResource(ctx_, ResourceKind::Vertex, PieceRows() * side * 4, 1, &stage_);
+    linear_ = linear;
+    traffic_ = Traffic{};
+    for (uint32_t k = 0; k <= layers; ++k) width_[k] = widths[k];
+    // One stage for every layer: as large as the largest piece
+    uint32_t stage_bytes = 0;
+    for (uint32_t k = 0; k < layers; ++k)
+        if (PieceRows(k) * width_[k] * 4 > stage_bytes) stage_bytes = PieceRows(k) * width_[k] * 4;
+    r = gpu.CreateResource(ctx_, ResourceKind::Vertex, stage_bytes, 1, &stage_);
     for (uint32_t k = 0; k <= layers && r == Gpu3dResult::Ok; ++k)
-        r = gpu.CreateResource(ctx_, ResourceKind::Float, side / 4, 1, &v_[k]);
+        r = gpu.CreateResource(ctx_, ResourceKind::Float, width_[k] / 4, 1, &v_[k]);
     if (r == Gpu3dResult::Ok) r = gpu.CreateResource(ctx_, ResourceKind::Vertex, 48, 1, &corners_);
     if (r == Gpu3dResult::Ok) {
         stage_data_ = (float*)gpu.Data(ctx_, stage_);
@@ -109,15 +130,18 @@ Gpu3dResult LayerProduct::Open(Gpu3d& gpu, uint32_t side, uint32_t layers) {
         s.CreateVertexElements(kElements, &position, 1);
         s.Bind(virgl_cmd::OBJ_VERTEX_ELEMENTS, kElements);
         s.SetVertexBuffer(corners_, 16, 0);
-        s.SetViewport(side / 4, 1);
         s.CreateSampler(kSampler);
         s.BindSamplers(kSampler, 2);
-        const uint32_t texels[4] = { side / 4, 0, 0, 0 };
-        s.SetConstants(virgl_cmd::SHADER_FRAGMENT, texels, 4);
         for (uint32_t k = 0; k < layers; ++k) {
             s.CreateFloatView(kViewV + k, v_[k]);
             s.CreateSurface(kSurface + k, v_[k + 1], virgl_hw::FORMAT_R32G32B32A32_FLOAT);
         }
+        r = s.Overflowed() ? Gpu3dResult::BadArgs : gpu.Submit(ctx_, s.Data(), s.Count());
+    }
+    if (r == Gpu3dResult::Ok && linear_) {
+        // A command buffer of its own: two shaders do not fit in one with the rest
+        CommandStream s(buf_, Gpu3d::kMaxSubmitDwords);
+        s.CreateShader(kFsLinear, virgl_cmd::SHADER_FRAGMENT, kLinearShader, kTokens);
         r = s.Overflowed() ? Gpu3dResult::BadArgs : gpu.Submit(ctx_, s.Data(), s.Count());
     }
     if (r != Gpu3dResult::Ok) Close(gpu);
@@ -130,8 +154,9 @@ void LayerProduct::Close(Gpu3d& gpu) {
     flying_ = 0;
     running_ = false;
     if (ctx_) gpu.CloseContext(ctx_);
-    ctx_ = side_ = layers_ = corners_ = stage_ = loaded_ = 0;
+    ctx_ = layers_ = linear_ = corners_ = stage_ = loaded_ = 0;
     for (uint32_t& w : w_) w = 0;
+    for (uint32_t& w : width_) w = 0;
     stage_data_ = nullptr;
     in_ = nullptr;
     out_ = nullptr;
@@ -139,7 +164,8 @@ void LayerProduct::Close(Gpu3d& gpu) {
 
 Gpu3dResult LayerProduct::CreateStep(Gpu3d& gpu, void* a) {
     const Piece& p = *(const Piece*)a;
-    return gpu.CreateResource(p.self->ctx_, ResourceKind::Weights, p.self->side_ / 4, p.self->side_, &p.self->w_[p.layer]);
+    LayerProduct& m = *p.self;
+    return gpu.CreateResource(m.ctx_, ResourceKind::Weights, m.width_[p.layer] / 4, m.width_[p.layer + 1], &m.w_[p.layer]);
 }
 Gpu3dResult LayerProduct::StageStep(Gpu3d& gpu, void* a) {
     const Piece& p = *(const Piece*)a;
@@ -147,12 +173,12 @@ Gpu3dResult LayerProduct::StageStep(Gpu3d& gpu, void* a) {
 }
 Gpu3dResult LayerProduct::SendStep(Gpu3d& gpu, void* a) {
     const Piece& p = *(const Piece*)a;
-    const Region g = { 0, p.row, p.self->side_ / 4, p.rows };
+    const Region g = { 0, p.row, p.self->width_[p.layer] / 4, p.rows };
     return gpu.Upload(p.self->ctx_, p.self->w_[p.layer], &g);
 }
 Gpu3dResult LayerProduct::FetchStep(Gpu3d& gpu, void* a) {
     const Piece& p = *(const Piece*)a;
-    const Region g = { 0, p.row, p.self->side_ / 4, p.rows };
+    const Region g = { 0, p.row, p.self->width_[p.layer] / 4, p.rows };
     return gpu.Download(p.self->ctx_, p.self->w_[p.layer], &g);
 }
 Gpu3dResult LayerProduct::UnstageStep(Gpu3d& gpu, void* a) {
@@ -176,13 +202,14 @@ Gpu3dResult LayerProduct::DropStep(Gpu3d& gpu, void* a) {
 // The stage is lent: reads the layer back and compares its sum
 Gpu3dResult LayerProduct::Compare(Run run, Piece& p) {
     uint32_t sum = kSumStart;
-    for (p.row = 0; p.row < side_; p.row += p.rows) {
-        p.rows = side_ - p.row < PieceRows() ? side_ - p.row : PieceRows();
+    const uint32_t rows = width_[p.layer + 1], cols = width_[p.layer], piece = PieceRows(p.layer);
+    for (p.row = 0; p.row < rows; p.row += p.rows) {
+        p.rows = rows - p.row < piece ? rows - p.row : piece;
         // Not what was sent last, in case the device writes nothing
-        for (uint32_t i = 0; i < p.rows * side_; ++i) ((uint32_t*)stage_data_)[i] = 0xFFFFFFFFu;
+        for (uint32_t i = 0; i < p.rows * cols; ++i) ((uint32_t*)stage_data_)[i] = 0xFFFFFFFFu;
         const Gpu3dResult r = run(FetchStep, &p);
         if (r != Gpu3dResult::Ok) return r;
-        sum = Sum(sum, stage_data_, p.rows * side_);
+        sum = Sum(sum, stage_data_, p.rows * cols);
     }
     return sum == sum_[p.layer] ? Gpu3dResult::Ok : Gpu3dResult::Mismatch;
 }
@@ -190,16 +217,17 @@ Gpu3dResult LayerProduct::Compare(Run run, Piece& p) {
 Gpu3dResult LayerProduct::LoadWeights(Run run, uint32_t layer, Source source, void* ctx, uint32_t allowance) {
     if (!ctx_) return Gpu3dResult::BadContext;
     if (layer >= layers_ || (loaded_ >> layer & 1)) return Gpu3dResult::BadArgs;
-    if (side_ * side_ * 4 > allowance) return Gpu3dResult::NoMemory;
+    if (LayerBytes(layer) > allowance) return Gpu3dResult::NoMemory;
     Piece p = { this, layer, 0, 0 };
     Gpu3dResult r = run(CreateStep, &p);
     if (r != Gpu3dResult::Ok) return r;
     r = run(StageStep, &p);
     uint32_t sum = kSumStart;
-    for (p.row = 0; p.row < side_ && r == Gpu3dResult::Ok; p.row += p.rows) {
-        p.rows = side_ - p.row < PieceRows() ? side_ - p.row : PieceRows();
+    const uint32_t rows = width_[layer + 1], cols = width_[layer], piece = PieceRows(layer);
+    for (p.row = 0; p.row < rows && r == Gpu3dResult::Ok; p.row += p.rows) {
+        p.rows = rows - p.row < piece ? rows - p.row : piece;
         source(ctx, layer, p.row, p.rows, stage_data_);
-        sum = Sum(sum, stage_data_, p.rows * side_);
+        sum = Sum(sum, stage_data_, p.rows * cols);
         r = run(SendStep, &p);
     }
     sum_[layer] = sum;
@@ -222,21 +250,37 @@ Gpu3dResult LayerProduct::CheckWeights(Run run, uint32_t layer) {
     return r != Gpu3dResult::Ok ? r : back;
 }
 
+void LayerProduct::Draw(CommandStream& s, uint32_t k, uint32_t x, uint32_t n) const {
+    const uint32_t views[2] = { kViewW + k, kViewV + k };
+    const uint32_t texels[4] = { width_[k] / 4, 0, 0, 0 };
+    s.BindShader((linear_ >> k & 1) ? kFsLinear : kFs, virgl_cmd::SHADER_FRAGMENT);
+    s.SetConstants(virgl_cmd::SHADER_FRAGMENT, texels, 4);
+    s.SetViewport(n, 1, 0, false, x);
+    s.SetFramebuffer(kSurface + k, 0);
+    s.SetSamplerViews(views, 2);
+    s.DrawTriangles(0, 3);
+}
+
 Gpu3dResult LayerProduct::Start(Gpu3d& gpu) {
     if (!ctx_) return Gpu3dResult::BadContext;
     if (loaded_ != (1u << layers_) - 1) return Gpu3dResult::BadArgs;
     if (running_ || Collect(gpu) == Gpu3dResult::Pending) return Gpu3dResult::Busy;
     const Gpu3dResult r = gpu.Upload(ctx_, v_[0]);
     if (r != Gpu3dResult::Ok) return r;
+    ++traffic_.uploads;
+    ++traffic_.inferences;
     CommandStream s(buf_, Gpu3d::kMaxSubmitDwords);
-    s.SetViewport(side_ / 4, 1);
-    for (uint32_t k = 0; k < layers_; ++k) {
-        const uint32_t views[2] = { kViewW + k, kViewV + k };
-        s.SetFramebuffer(kSurface + k, 0);
-        s.SetSamplerViews(views, 2);
-        s.DrawTriangles(0, 3);
-    }
+    for (uint32_t k = 0; k < layers_; ++k) Draw(s, k, 0, width_[k + 1] / 4);
     return s.Overflowed() ? Gpu3dResult::BadArgs : gpu.Submit(ctx_, s.Data(), s.Count());
+}
+
+Gpu3dResult LayerProduct::Read(Gpu3d& gpu) {
+    const Gpu3dResult r = gpu.Download(ctx_, v_[layers_]);
+    if (r == Gpu3dResult::Ok) {
+        ++traffic_.downloads;
+        traffic_.download_bytes += width_[layers_] * 4;
+    }
+    return r;
 }
 
 // Takes what the device has finished. Ok: it has nothing left
@@ -256,26 +300,34 @@ Gpu3dResult LayerProduct::Collect(Gpu3d& gpu) {
 Gpu3dResult LayerProduct::PostNext(Gpu3d& gpu, Gpu3d::Ticket* t) {
     if (!sent_input_) {
         const Gpu3dResult r = gpu.PostUpload(ctx_, v_[0], t);
-        if (r == Gpu3dResult::Ok) sent_input_ = true;
+        if (r == Gpu3dResult::Ok) { sent_input_ = true; ++traffic_.uploads; }
         return r;
     }
     if (next_layer_ == layers_) {
         const Gpu3dResult r = gpu.PostDownload(ctx_, v_[layers_], t);
-        if (r == Gpu3dResult::Ok) ++next_layer_;
+        if (r == Gpu3dResult::Ok) {
+            ++next_layer_;
+            ++traffic_.downloads;
+            traffic_.download_bytes += width_[layers_] * 4;
+        }
         return r;
     }
-    // As much as fits in a part: several small layers, or a piece of one
+    // As much as fits in a part: several small layers, or a piece of one,
+    // and at least a pixel
     CommandStream s(buf_, Gpu3d::kMaxSubmitDwords);
-    const uint32_t width = side_ / 4;
-    uint32_t layer = next_layer_, x = next_x_, room = kPartWeights / (side_ * 4);      // in pixels
-    while (layer < layers_ && room) {
-        const uint32_t n = width - x < room ? width - x : room;
-        const uint32_t views[2] = { kViewW + layer, kViewV + layer };
-        s.SetViewport(n, 1, 0, false, x);
-        s.SetFramebuffer(kSurface + layer, 0);
-        s.SetSamplerViews(views, 2);
-        s.DrawTriangles(0, 3);
-        room -= n;
+    uint32_t layer = next_layer_, x = next_x_, room = kPartWeights;     // in weights
+    bool drew = false;
+    while (layer < layers_) {
+        const uint32_t width = width_[layer + 1] / 4, cost = 4 * width_[layer];     // a pixel's weights
+        uint32_t n = room / cost;
+        if (n > width - x) n = width - x;
+        if (!n) {
+            if (drew) break;
+            n = 1;
+        }
+        Draw(s, layer, x, n);
+        drew = true;
+        room = n * cost < room ? room - n * cost : 0;
         x += n;
         if (x == width) { x = 0; ++layer; }
     }
@@ -294,6 +346,7 @@ Gpu3dResult LayerProduct::Begin(Gpu3d& gpu, uint32_t now_us, uint32_t limit_us) 
     if (left == Gpu3dResult::Lost) return left;
     if (flying_) return Gpu3dResult::Busy;
     running_ = true;
+    ++traffic_.inferences;
     sent_input_ = false;
     next_layer_ = next_x_ = 0;
     began_us_ = now_us;

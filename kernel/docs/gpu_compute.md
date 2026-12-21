@@ -1,4 +1,4 @@
-# Computing on the virtual GPU (#273, #275, #276)
+# Computing on the virtual GPU (#273, #275, #276, #277)
 
 First step of running models on the GPU (#272): can KOs multiply matrices with
 [virtio-gpu and VirGL](virtio_gpu.md), and from which size is it worth it?
@@ -9,7 +9,9 @@ or more. The GPU wins from some thousands of parameters under QEMU's
 emulation, but only from about one or two million against a CPU at full
 speed.
 
-This is a measurement, not a feature: nothing in KOs computes on the GPU yet.
+[Model files](cpu_model_file.md) now run on the GPU with the CPU's results
+([below](#models-on-the-gpu), #277). The adaptive service still computes on
+the CPU: choosing between the two is #278.
 
 ## How it works
 
@@ -175,6 +177,102 @@ the frame; all four pass:
   blocks stayed under 10. It sends commands and does not wait for the GPU, but
   QEMU may be busy when KOs tells it that there is work.
 
+## Models on the GPU
+
+A model file of format 2 ([`cpu_model_file.md`](cpu_model_file.md)) runs on
+the GPU as on the CPU (#277, `ModelProduct`,
+[`virgl_model.hpp`](../include/drivers/gpu/virgl_model.hpp)). The GPU does
+everything up to the five scores: the normalization, each layer's product,
+its biases and its activation. The CPU sends the six inputs, reads the scores
+and chooses the action with the same rules as `InferNet` (`Choose`).
+
+### How
+
+`LayerProduct` now takes layers of different sizes, and layers without the
+max (a second fragment shader, identical but for its last instruction). The
+rest comes from how the model is laid out:
+
+- **A constant 1** follows the values of every vector. A layer's biases are
+  one more column of weights, multiplied by that 1. One more row keeps the 1
+  for the next layer; the max leaves it alone.
+- **Widths** are the layer's units plus the 1, rounded up to four: 6 → 8,
+  8 → 12, 1000 → 1004.
+- **The normalization** is two layers without the max: first `x - mean`
+  (weights 1 and `-mean`), then `x / scale` (a diagonal of `1 / scale`). The
+  subtraction is then rounded once, as on the CPU.
+- **The scores** layer has no max either. Hidden layers do.
+
+So a model of L layers is L + 2 products, at most 10. Up to 2 million weights
+go to the device at a time, as with the other products. Values between
+layers stay in the GPU's memory.
+
+### Checks
+
+- **Scores**: they must agree with the CPU's within 1e-4 of the largest score
+  (or of 1e-3, if all are smaller). Where the CPU's best leads the next by
+  more than twice that, the action must be the same. Both limits were set
+  before measuring.
+- **Traffic**: per inference, one upload (the inputs) and one download (two
+  texels: the five scores, the 1 and padding). `LayerProduct::GetTraffic`
+  counts what the inferences asked of the device; the host tests also count,
+  on the simulated device, which resources were read.
+- **Not finite**: an input that is not finite is refused before anything is
+  sent, and nothing is proposed (`NotFiniteInput`). Scores that are not
+  finite propose nothing (`NotFiniteOutput`). The same as on the CPU.
+
+### The boot check
+
+After boot, a thread (`gpu-model-check`, high priority, any CPU) runs two
+made-up models on the GPU and on the CPU: today's shape (6-8-5) and
+6-48-48-48-5, four inferences each. It takes about 0.2 to 0.3 s in QEMU.
+Models may run on the GPU only if it passes (`modelgpu::Ready()`,
+[`model_gpu.hpp`](../include/drivers/gpu/model_gpu.hpp)). If it fails, or
+there is no 3D device, models run on the CPU. The serial log says which
+(`virtio-gpu.models`), and so does `gpuinfo`.
+
+### Results
+
+`gpucompute model` runs five shapes, from today's to about a million
+parameters. Each gets 20 inferences waiting for the GPU and 5 without, all
+compared with `InferNet`. It also checks the non-finite cases.
+[`tools/gpu_model_test.py`](../../tools/gpu_model_test.py) runs it in QEMU and
+checks on the host who computed.
+
+One run on 2026-12-21: QEMU 8.2 (TCG, 2 vCPU), an Intel Core i7-9700F and a
+GTX 1660 Ti through WSL's D3D12. Other virtual machines and containers were
+running (`--busy`), so the times are rough. Milliseconds: load, first
+inference, then medians.
+
+| Shape | Parameters | On the GPU | llvmpipe: load, first, inference | GTX 1660 Ti: load, first, inference | KOs's CPU, emulated | Largest error, either |
+|---|---|---|---|---|---|---|
+| 6-8-5 | 101 | 1 KiB | 18, 74, 2.3 | 119, 36, 4.1 | 0.03 | 4.9e-7 |
+| 6-64-64-5 | 4,933 | 22 KiB | 92, 9.7, 2.3 | 119, 30, 2.3 | 0.6 | 4.8e-7 |
+| 6-256-256-5 | 68,869 | 280 KiB | 25, 8.4, 3.0 | 65, 29, 3.8 | 9 | 1.5e-6 |
+| 6-512-512-512-5 | 531,461 | 2,112 KiB | 92, 9.9, 3.6 | 226, 32, 5.3 | 73 | 8.3e-7 |
+| 6-1000-1000-5 | 1,013,005 | 4,000 KiB | 148, 8.3, 3.5 | 313, 36, 5.4 | 136 to 146 | 1.4e-6 |
+
+- **All 100 inferences of each run agreed** with the CPU and chose the same
+  action. The non-finite cases proposed nothing on either side, and no
+  resource was left on the device.
+- **The largest error** was 1.5e-6 of the largest score, against the limit of
+  1e-4.
+- **Only the inputs and the scores moved** in every inference.
+- **Not computed on the GPU**: without a virtio-gpu, the boot check and
+  `gpucompute` say so and the CPU computes.
+- **2 to 5 ms an inference**, of the same order as the square products
+  above: the extra layers and the biases cost little.
+- **The GPU is faster from somewhere between 5,000 and 70,000 parameters**,
+  against KOs's emulated CPU. As above, a CPU at full speed is 40 to 60
+  times faster than the emulated one.
+
+### Limits
+
+- **The weights come from RAM.** `ModelProduct` loads them from a `Net`, which
+  `LoadNet` filled. The `Net` may be freed afterwards, but a model the CPU may
+  have to compute instead (#278) keeps its copy.
+- **Ties**: within the tolerance the GPU may choose another action than the
+  CPU, as when two scores are almost equal. The comparison allows it.
+
 ## What the next steps must solve
 
 - **A use** (#279): a service that decides once a second can afford the CPU
@@ -188,7 +286,10 @@ the frame; all four pass:
   each step, a lost device, no memory, and nothing left behind; weights
   loaded by pieces, and a device that runs out of memory without saying so;
   posted work by parts, late, cancelled, refused, lost, without room, or
-  closed while the device has it. The shader
-  itself only runs in QEMU.
+  closed while the device has it. Models (#277): eight shapes against
+  `InferNet`, waiting and posted; what was read from the device; non-finite
+  inputs and scores; no room; the boot check, and a device that gets the
+  linear shader wrong. The shaders themselves only run in QEMU.
 - **QEMU** (`cmake --build build --target gpu-compute-profile`): without a 3D
-  device, on llvmpipe and on the host's GPU.
+  device, on llvmpipe and on the host's GPU. Models: `--target gpu-model-test`,
+  the same three profiles.

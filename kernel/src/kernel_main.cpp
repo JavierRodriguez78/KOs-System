@@ -1,6 +1,7 @@
 #include <kernel/trusted_utc.hpp>
 #include <process/cpu_telemetry.hpp>
 #include <process/cpu_adaptive_service.hpp>
+#include <drivers/gpu/model_gpu.hpp>
 #ifdef KOS_RING3_MEDIA_TEST
 #include "ring3_media_probe.hpp"
 #endif
@@ -289,6 +290,8 @@ extern "C" void kernelMain(const void* multiboot_structure, uint32_t multiboot_m
     kos::process::telemetry::Start();
     // The adaptive CPU service, only observing (#82), unless services.cfg disables it
     kos::process::adaptive::StartConfigured();
+    // Whether the GPU computes models as the CPU does (#277): until then, the CPU
+    kos::drivers::gpu::modelgpu::StartCheck();
 #ifdef KOS_RING3_MEDIA_TEST
     StartRing3MediaProbe();
 #endif

@@ -12,6 +12,8 @@ namespace kos { namespace ui {
 // "posted" (#276): inferences sent without waiting, given up and cancelled.
 // "latency 0" or "1": a thread that computes in alternate blocks, in one
 // order or the other, for tools/gpu_async_latency.py.
+// "model" (#277): model files' shapes from today's 101 parameters to a
+// million, on the device and on the CPU: scores, decisions, what moved, times.
 // False for another mode.
 bool RunGpuCompute(const char* mode, void (*sink)(void* ctx, const char* line), void* ctx);
 

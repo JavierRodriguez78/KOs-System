@@ -2,6 +2,8 @@
 
 #include <ui/gpu_compute.hpp>
 #include <drivers/gpu/virgl_compute.hpp>
+#include <drivers/gpu/virgl_model.hpp>
+#include <drivers/gpu/model_gpu.hpp>
 #include <drivers/gpu/virtio_gpu.hpp>
 #include <arch/x86/hardware/cpu/smp.hpp>
 #include <memory/heap.hpp>
@@ -464,14 +466,178 @@ void LatencyThread() {
     __atomic_store_n(&g_taken, 0u, __ATOMIC_RELEASE);
 }
 
+
+// --- Model files on the device (#277) ---
+
+namespace cm = kos::process::cpumodel;
+struct ModelSize { uint32_t widths[6]; uint32_t count; };
+constexpr ModelSize kModels[] = {
+    { { 6, 8, 5 }, 3 },                         // today's shape: 101 parameters
+    { { 6, 64, 64, 5 }, 4 },
+    { { 6, 256, 256, 5 }, 4 },
+    { { 6, 512, 512, 512, 5 }, 5 },
+    { { 6, 1000, 1000, 5 }, 4 },                // about a million, the format's most
+};
+constexpr uint32_t kModelInferences = 20, kModelPosted = 5;
+ModelProduct g_model;
+
+struct ModelStep { const cm::Net* net; uint32_t limit; };
+Gpu3dResult ModelOpenStep(Gpu3d& g, void* a) { return g_model.Open(g, *((ModelStep*)a)->net); }
+Gpu3dResult ModelStartStep(Gpu3d& g, void*) { return g_model.Start(g); }
+Gpu3dResult ModelReadStep(Gpu3d& g, void*) { return g_model.Read(g); }
+Gpu3dResult ModelBeginStep(Gpu3d& g, void* a) { return g_model.Begin(g, NowUs(), ((ModelStep*)a)->limit); }
+Gpu3dResult ModelNextStep(Gpu3d& g, void*) { return g_model.Step(g, NowUs()); }
+Gpu3dResult ModelCloseStep(Gpu3d& g, void*) { g_model.Close(g); return Gpu3dResult::Ok; }
+
+// One inference without waiting, as a service would: TryWith3d and rests
+Gpu3dResult ModelPosted(ModelStep* s) {
+    Gpu3dResult r;
+    const uint32_t at = NowUs();
+    while ((r = DoTimed(ModelBeginStep, s)) == Gpu3dResult::Busy && NowUs() - at < kLimitUs) Rest();
+    if (r != Gpu3dResult::Ok) return r;
+    while ((r = DoTimed(ModelNextStep)) == Gpu3dResult::Pending || r == Gpu3dResult::Busy) {
+        if (r == Gpu3dResult::Busy && NowUs() - at > 2 * kLimitUs) { g_model.Product().Cancel(); return Gpu3dResult::Late; }
+        Rest();
+    }
+    return r;
+}
+
+void Widths(const ModelSize& z, char* out, uint32_t size) {
+    out[0] = 0;
+    for (uint32_t i = 0, n = 0; i < z.count && n + 6 < size; ++i)
+        n += (uint32_t)kos::sys::snprintf(out + n, size - n, i ? "-%u" : "%u", z.widths[i]);
+}
+
+template <class Say> void ModelRun(char* line, uint32_t size, const Say& say) {
+    const kos::drivers::gpu::modelgpu::State st = kos::drivers::gpu::modelgpu::GetState();
+    kos::sys::snprintf(line, size, "gpucompute: model boot_check=\"%s\"", kos::drivers::gpu::modelgpu::StateName(st));
+    say();
+    uint32_t right = 0, tried = 0;
+    for (const ModelSize& z : kModels) {
+        ++tried;
+        char shape[48];
+        Widths(z, shape, sizeof shape);
+        cm::Net net;
+        uint32_t params = 0;
+        for (uint32_t l = 1; l < z.count; ++l) params += z.widths[l - 1] * z.widths[l] + z.widths[l];
+        const uint32_t floats = 2 * cm::kInputs + params;
+        float* storage = (float*)kos::memory::Heap::Alloc(floats * 4, 16);
+        float* scratch = (float*)kos::memory::Heap::Alloc(2 * 1024 * 4, 16);
+        Gpu3dResult r = storage && scratch && MakeTestNet(z.widths, z.count, tried, storage, floats, net) ? Gpu3dResult::Ok : Gpu3dResult::NoMemory;
+        ModelStep s = { &net, kLimitUs };
+        uint32_t load_us = 0, gpu[kModelInferences], cpu[kModelInferences], done = 0, agree = 0, same = 0, proposed = 0;
+        uint32_t worst = 0, traffic_wrong = 0, posted = 0, first_us = 0;
+        if (r == Gpu3dResult::Ok) {
+            const uint32_t at = NowUs();
+            r = Do(ModelOpenStep, &s);
+            if (r == Gpu3dResult::Ok) r = g_model.Load(VirtioGpuDriver::With3d, Allowance());
+            load_us = NowUs() - at;
+        }
+        const uint32_t device_kib = g_model.DeviceBytes() / 1024;
+        for (uint32_t i = 0; i <= kModelInferences && r == Gpu3dResult::Ok; ++i) {
+            float f[cm::kInputs];
+            MakeTestFeatures(tried * 1000 + i, f);
+            const LayerProduct::Traffic before = g_model.Product().GetTraffic();
+            uint32_t at = NowUs();
+            if (!g_model.SetInput(f)) { r = Gpu3dResult::BadArgs; break; }
+            r = Do(ModelStartStep);
+            if (r == Gpu3dResult::Ok) r = Do(ModelReadStep);
+            const cm::Decision dg = g_model.Decide();
+            const uint32_t gpu_us = NowUs() - at;
+            if (r != Gpu3dResult::Ok) break;
+            const LayerProduct::Traffic& after = g_model.Product().GetTraffic();
+            traffic_wrong += after.uploads - before.uploads != 1 || after.downloads - before.downloads != 1 ||
+                             after.download_bytes - before.download_bytes != ModelWidth(cm::kOutputs) * 4;
+            at = NowUs();
+            const cm::Decision dc = cm::InferNet(net, f, scratch, 2 * 1024);
+            const uint32_t cpu_us = NowUs() - at;
+            if (i == 0) { first_us = gpu_us; continue; }      // with the shaders' compilation
+            const ScoreCompare c = CompareScores(dg, dc);
+            if (c.error_e9 > worst) worst = c.error_e9;
+            agree += c.agree;
+            same += dg.proposed && dc.proposed && dg.action == dc.action;
+            proposed += dc.proposed;
+            gpu[done] = gpu_us;
+            cpu[done++] = cpu_us;
+        }
+        for (uint32_t i = 0; i < kModelPosted && r == Gpu3dResult::Ok; ++i) {
+            float f[cm::kInputs];
+            MakeTestFeatures(tried * 2000 + i, f);
+            if (!g_model.SetInput(f)) { r = Gpu3dResult::BadArgs; break; }
+            r = ModelPosted(&s);
+            if (r == Gpu3dResult::Ok) posted += CompareScores(g_model.Decide(), cm::InferNet(net, f, scratch, 2 * 1024)).agree;
+        }
+        Do(ModelCloseStep);
+        kos::memory::Heap::Free(storage);
+        kos::memory::Heap::Free(scratch);
+        const bool ok = r == Gpu3dResult::Ok && done == kModelInferences && agree == done && proposed == done &&
+                        traffic_wrong == 0 && posted == kModelPosted;
+        right += ok;
+        kos::sys::snprintf(line, size,
+            "gpucompute: model widths=%s params=%u device_kib=%u load_us=%u first_us=%u gpu_us=%u cpu_us=%u "
+            "inferences=%u agree=%u same_action=%u error_e9=%u traffic_wrong=%u posted=%u result=\"%s\" %s",
+            shape, params, device_kib, load_us, first_us, done ? Median(gpu, done) : 0, done ? Median(cpu, done) : 0,
+            done, agree, same, worst, traffic_wrong, posted, Gpu3dResultName(r), ok ? "ok" : "WRONG");
+        say();
+    }
+    // Not finite: the inputs are refused before anything is sent, the
+    // scores give no proposal; the same on the CPU
+    {
+        ++tried;
+        const ModelSize& z = kModels[1];
+        uint32_t params = 0;
+        for (uint32_t l = 1; l < z.count; ++l) params += z.widths[l - 1] * z.widths[l] + z.widths[l];
+        const uint32_t floats = 2 * cm::kInputs + params;
+        float* storage = (float*)kos::memory::Heap::Alloc(floats * 4, 16);
+        float* scratch = (float*)kos::memory::Heap::Alloc(2 * 1024 * 4, 16);
+        cm::Net net;
+        Gpu3dResult r = storage && scratch && MakeTestNet(z.widths, z.count, 9, storage, floats, net) ? Gpu3dResult::Ok : Gpu3dResult::NoMemory;
+        ModelStep s = { &net, kLimitUs };
+        float f[cm::kInputs];
+        MakeTestFeatures(5, f);
+        f[1] = __builtin_nanf("");
+        bool input_ok = false, output_ok = false;
+        if (r == Gpu3dResult::Ok) {
+            r = Do(ModelOpenStep, &s);
+            if (r == Gpu3dResult::Ok) r = g_model.Load(VirtioGpuDriver::With3d, Allowance());
+            const uint32_t sent = g_model.Product().GetTraffic().uploads;
+            input_ok = r == Gpu3dResult::Ok && !g_model.SetInput(f) && Do(ModelStartStep) == Gpu3dResult::BadArgs &&
+                       g_model.Product().GetTraffic().uploads == sent && g_model.Decide().status == cm::Status::NotFiniteInput &&
+                       cm::InferNet(net, f, scratch, 2 * 1024).status == cm::Status::NotFiniteInput;
+            Do(ModelCloseStep);
+        }
+        if (r == Gpu3dResult::Ok) {
+            for (uint32_t i = 2 * cm::kInputs; i < floats; ++i) storage[i] = 3e30f;
+            MakeTestFeatures(5, f);
+            r = Do(ModelOpenStep, &s);
+            if (r == Gpu3dResult::Ok) r = g_model.Load(VirtioGpuDriver::With3d, Allowance());
+            if (r == Gpu3dResult::Ok && g_model.SetInput(f)) r = Do(ModelStartStep);
+            if (r == Gpu3dResult::Ok) r = Do(ModelReadStep);
+            const cm::Decision dg = g_model.Decide();
+            output_ok = r == Gpu3dResult::Ok && !dg.proposed && dg.status == cm::Status::NotFiniteOutput &&
+                        cm::InferNet(net, f, scratch, 2 * 1024).status == cm::Status::NotFiniteOutput;
+            Do(ModelCloseStep);
+        }
+        kos::memory::Heap::Free(storage);
+        kos::memory::Heap::Free(scratch);
+        right += input_ok && output_ok;
+        kos::sys::snprintf(line, size, "gpucompute: model not_finite input=%s scores=%s result=\"%s\" %s",
+                           input_ok ? "refused" : "WRONG", output_ok ? "no-proposal" : "WRONG", Gpu3dResultName(r),
+                           input_ok && output_ok ? "ok" : "WRONG");
+        say();
+    }
+    kos::sys::snprintf(line, size, "gpucompute: model done right=%u of=%u", right, tried);
+    say();
+}
+
 bool Is(const char* a, const char* b) { return kos::lib::String::strcmp((const int8_t*)a, (const int8_t*)b) == 0; }
 
 } // namespace
 
 bool RunGpuCompute(const char* mode, void (*sink)(void* ctx, const char* line), void* ctx) {
     const bool memory = Is(mode, "memory"), posted = Is(mode, "posted"), second = Is(mode, "latency 1");
-    const bool latency = second || Is(mode, "latency 0");
-    if (*mode && !memory && !posted && !latency) return false;
+    const bool latency = second || Is(mode, "latency 0"), model = Is(mode, "model");
+    if (*mode && !memory && !posted && !latency && !model) return false;
     char line[512];
     const auto say = [&] {
         sink(ctx, line);
@@ -506,6 +672,7 @@ bool RunGpuCompute(const char* mode, void (*sink)(void* ctx, const char* line), 
         say();
     } else {
         if (memory) MemoryRun(line, sizeof line, say, work);
+        else if (model) ModelRun(line, sizeof line, say);
         else if (posted) PostedRun(line, sizeof line, say, work);
         else for (const Size& z : kSizes) {
             ++tried;
