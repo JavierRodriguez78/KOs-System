@@ -13,11 +13,22 @@ keep their existing resolver.
 | DNS_START (50) | name pointer / byte length (no NUL) / timeout in ms | Positive owned handle |
 | DNS_POLL (51) | handle / IPv4 pointer / zero | Pending, explicit error, or IPv4 word on success |
 | DNS_CLOSE (52) | handle / zero / zero | Cancels and invalidates the handle |
+| DNS_TAKE (88) | handle / result pointer / result size (8) | Copies a completed result and retires the handle |
+
+For i386 clients, `<kos/user_dns.h>` provides the nonblocking
+`kos_user_dns_start`, `kos_user_dns_take`, and `kos_user_dns_cancel`
+wrappers. The application can yield between `E_AGAIN` results and need
+not close a handle after a successful take, even if the lookup failed.
+Keep cancellation explicit while the handle remains pending.
 
 At most four requests system-wide and two per process. Polling attempts
 at most one send (ARP or UDP) and never waits on the interface. Poll
-again after yielding or sleeping. A completed result stays available
-until close. Process reaping clears abandoned requests; late packets
+again after yielding or sleeping. A result read with DNS_POLL remains
+available until close or take. DNS_TAKE delivers the query status and an
+IPv4 word (zero on failure) as a fixed-size record. It returns E_AGAIN
+without touching the output while pending, and E_HANDLE for stale handles.
+A wrong output size or invalid address does not consume the result; a
+successful copy frees the slot for the next query, even on timeout. Process reaping clears abandoned requests; late packets
 cannot populate a released slot. A response must match the configured
 resolver, destination address and port, DNS transaction ID, and original
 question. The bounded decoder accepts a CNAME chain and matching A data
@@ -46,10 +57,9 @@ QEMU (1 and 4 vCPU, no external traffic):
     cmake --build /tmp/kos-dns-fixture --target ring3-browser-dns-test
 
 The Ring 3 probe checks two overlapping requests to the deliberately silent
-fixture name. Both must return `E_TIMEOUT` without writing an address. After
-explicit close, polling the old handles must return `E_HANDLE`; the same
-process then reuses both slots and resolves two requests successfully with
-fresh handles. The harness verifies that both fixture names went over the
+fixture name. Taking either completed result reports a timeout with no
+address, releases the slot, and makes the old handle invalid. The same
+process reuses both slots and resolves two requests with fresh handles. The harness verifies that both fixture names went over the
 private link. It also checks a two-response CNAME lookup and verifies
 that an alias outside the allowlist returns an explicit error without
 sending a follow-up query.

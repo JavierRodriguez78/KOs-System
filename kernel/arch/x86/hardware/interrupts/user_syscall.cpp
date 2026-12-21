@@ -2,6 +2,7 @@
 #include <arch/x86/hardware/interrupts/interrupt_frame.hpp>
 #include <kos/user_syscall.h>
 #include <kos/user_net.h>
+#include <kos/user_dns.h>
 #include <kos/user_system.h>
 #include <kernel/trusted_utc.hpp>
 #include <kernel/seed_entropy.hpp>
@@ -325,7 +326,8 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
                 break;
             }
 #ifdef KOS_RING3_DNS_TEST
-            case KOS_SC_DNS_START: case KOS_SC_DNS_POLL: case KOS_SC_DNS_CLOSE: {
+            case KOS_SC_DNS_START: case KOS_SC_DNS_POLL: case KOS_SC_DNS_CLOSE:
+            case KOS_SC_DNS_TAKE: {
                 if (smp::CurrentCpu() != 0) { result = KOS_SC_E_UNSUPPORTED; break; }
                 const auto owner = scheduler->UserDnsFixtureOwner();
                 if (!owner) { result = KOS_SC_E_ACCESS; break; }
@@ -340,6 +342,25 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
                 } else if (op == KOS_SC_DNS_CLOSE) {
                     result = (frame.ecx || frame.edx) ? KOS_SC_E_ARGUMENT
                         : kos::net::stack::CloseUserDns(owner, frame.ebx);
+                } else if (op == KOS_SC_DNS_TAKE) {
+                    kos_user_dns_result_t out{};
+                    if (frame.edx != sizeof(out)) { result = KOS_SC_E_ARGUMENT; break; }
+                    if (uaccess::CheckWritable(frame.ecx, sizeof(out)) != uaccess::Result::Ok) {
+                        result = KOS_SC_E_ADDRESS;
+                        break;
+                    }
+                    out.status = kos::net::stack::PollUserDns(owner, frame.ebx, out.ipv4);
+                    if (out.status == KOS_SC_E_AGAIN || out.status == KOS_SC_E_HANDLE) {
+                        result = out.status;
+                        break;
+                    }
+                    if (uaccess::CopyToUser(frame.ecx, &out, sizeof(out), sizeof(out)) != uaccess::Result::Ok) {
+                        result = KOS_SC_E_ADDRESS;
+                        break;
+                    }
+                    // DNS user syscalls run on CPU0 and the owner is the
+                    // current task. Retire only after copying the result.
+                    result = kos::net::stack::CloseUserDns(owner, frame.ebx);
                 } else {
                     if (frame.edx || frame.ecx == 0) { result = KOS_SC_E_ARGUMENT; break; }
                     uint32_t address;

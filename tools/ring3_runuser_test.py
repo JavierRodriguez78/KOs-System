@@ -494,6 +494,9 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
                         command("runuser tcp-abi-disabled")
                         visible("TCP connect disabled PASS")
                         visible("runuser: exit 0")
+                        if not user_dns:
+                            command("runuser dns-abi-disabled")
+                            visible("DNS take disabled PASS")
                         command("runuser 'uno dos'")
                         visible("runuser: exit 42")
                         for expected in ("Hello from KOs Ring 3 (CPL3)", "argv: runuser", "argv: uno dos"):
