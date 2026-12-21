@@ -53,6 +53,48 @@ void RunUserHello(uint32_t argc, const char* const* argv, int32_t terminal) {
             kos::gfx::Terminal::ThreadTerminal(SchedulerAPI::GetCurrentThreadId()) != terminal)
             return;
     }
+#ifdef KOS_RING3_DNS_TEST
+    if (argc == 2 && is("probe-dns-pair")) {
+        uint32_t children[2]{};
+        const uint32_t len = (uint32_t)kos_hello_user_end - (uint32_t)kos_hello_user_begin;
+        inherited.grant_dns_fixture = true;
+        for (unsigned n = 0; n < 2; ++n) {
+            kos::lib::UserElf child;
+            const char* args[] = {"runuser", "dns-pair-child", n ? "resolve" : "cancel"};
+            if (child.Prepare(kos_hello_user_begin, len, 3, args) != kos::lib::UserElfResult::Ok)
+                break;
+            children[n] = child.Start("dns-ring3-probe", true, 0, &inherited);
+            if (!children[n]) break;
+        }
+        bool success = children[0] && children[1] && children[0] != children[1];
+        for (auto tid : children) {
+            if (!tid) continue;
+            if (!success) {
+                scheduler->KillTask(tid);
+                scheduler->AbandonUserCompletion(tid);
+                continue;
+            }
+            ChildStatus status{};
+            char output[128];
+            const auto outcome = scheduler->WaitUser(tid, 700, output, sizeof(output), status);
+            if (outcome != ChildWait::Exited) {
+                scheduler->KillTask(tid);
+                scheduler->AbandonUserCompletion(tid);
+            } else {
+                for (uint32_t pos = 0; pos < status.written; ++pos) TTY::PutChar(output[pos]);
+            }
+            success = outcome == ChildWait::Exited && status.code == 0;
+            if (!success) {
+                char diagnostic[80];
+                kos::sys::snprintf(diagnostic, sizeof(diagnostic), "DNS probe %u: wait %u exit %u\n",
+                                   tid, (unsigned)outcome, status.code);
+                TTY::Write(diagnostic);
+            }
+        }
+        TTY::Write(success ? "Ring 3 DNS pair PASS\n" : "Ring 3 DNS pair FAIL\n");
+        return;
+    }
+#endif
 #ifdef KOS_RING3_TCP_TEST
 #ifdef KOS_TCP_SS_TEST
     const bool ss_probe = is("probe-tcp-ss-pair");

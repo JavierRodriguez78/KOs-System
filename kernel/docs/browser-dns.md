@@ -74,3 +74,13 @@ answer until a second visible terminal tab handles input and draws fresh
 another pending query and rejects its retired handle. Run without external
 network access; the fixture uses a private socketpair, not a host resolver.
 QEMU covers 1 and 4 vCPU with a static guest address in both cases.
+
+## Two protected DNS processes (#164)
+
+The text-mode fixture also starts two Ring 3 processes under the same UID.
+One issues a silent request and an NXDOMAIN query; the other expects a
+successful A result. The host withholds answers until it sees all three
+questions in this case. Each owner consumes its own result, the first
+cancels its outstanding request, and the harness requires two successful
+exits. This tests concurrent queries using the private resolver; it does
+not enable DNS in normal images.
