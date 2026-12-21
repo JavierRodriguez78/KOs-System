@@ -486,6 +486,9 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
                             assert b"\x07outside\x07invalid" not in names, names
                             print(f"Ring 3 DNS fixture PASS ({cpus} vCPU, alias follow-up and scope denial)",
                                   flush=True)
+                        command("runuser tcp-abi-disabled")
+                        visible("TCP connect disabled PASS")
+                        visible("runuser: exit 0")
                         command("runuser 'uno dos'")
                         visible("runuser: exit 42")
                         for expected in ("Hello from KOs Ring 3 (CPL3)", "argv: runuser", "argv: uno dos"):
