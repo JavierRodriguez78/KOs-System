@@ -18,7 +18,9 @@ The worker records the live baseline after initializing lwIP. It checks that
 repeated connect timeouts and explicit cancellations return to that baseline
 before starting the next attempt. After the reference exchanges and normal
 FIN, it waits for lwIP to reclaim sockets naturally: FIN_WAIT or TIME_WAIT can
-temporarily own resources. The guest has a bounded wait; the test does not
+temporarily own resources. The workload also drops one outbound data segment
+in the second established stream and requires a retransmission at the same
+sequence number and exact byte delivery at the host. The guest has a bounded wait; the test does not
 abort healthy connections or shorten protocol timers to obtain a pass.
 
 The serial output lists the baseline, final use, peak and configured capacity
@@ -34,9 +36,9 @@ DNS remain separate.
 
 ## Reference result
 
-Both TCG profiles measured the same peaks: 3,080 of 24,576 bytes of lwIP heap,
-2 of 4 TCP PCBs, 2 of 16 TCP segments, 1 of 8 packet buffers, and 0 of 16
-standalone PBUF headers. All measured live counts were zero after cleanup.
+With established-stream loss enabled, both TCG profiles measured the same
+peaks: 3,880 of 24,576 bytes of lwIP heap, 2 of 4 TCP PCBs, 3 of 16 TCP
+segments, 1 of 8 packet buffers, and 0 of 16 standalone PBUF headers. All measured live counts were zero after cleanup.
 The fixed client and ingress queue occupied 4,112 and 12,064 bytes respectively
 in the i386 fixture. The uninstrumented TCP regression also passed on both
 profiles.
