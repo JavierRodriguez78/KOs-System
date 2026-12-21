@@ -65,6 +65,13 @@ public:
     static void Render();                              // RenderWindow of the current terminal
     static void SetWindow(uint32_t wid);               // rebind the current terminal's window
     static void SetTallFont(bool enable);              // runtime toggle (8x16 vs 8x8), all terminals
+    static bool TallFont();                            // cells are 8x16 (else 8x8)
+    // Block characters are drawn as filled quarters of the cell. CP437's
+    // full, half blocks (0xDB, 0xDC lower, 0xDF upper, 0xDD left, 0xDE right)
+    // and, for the other quarter combinations, bytes that valid UTF-8 never
+    // uses (0xF5-0xFE). Quarter bits: 1 top left, 2 top right, 4 bottom left,
+    // 8 bottom right. QuarterChar gives the byte of a mask (0: a space).
+    static uint8_t QuarterChar(uint8_t mask);
     static bool IsActive();                            // any terminal open
     static uint32_t GetWindowId();                     // window of the current terminal
     static void MoveCursor(uint32_t col, uint32_t row);

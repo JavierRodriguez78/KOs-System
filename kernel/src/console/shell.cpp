@@ -21,6 +21,7 @@
 #include <graphics/framebuffer.hpp>
 #include <ui/cursor.hpp>
 #include <ui/input.hpp>
+#include <ui/logo_window.hpp>
 #include <kernel/globals.hpp>
 #include <drivers/mouse/mouse_driver.hpp>
 // Scheduler / threads
@@ -300,24 +301,18 @@ void Shell::ExecuteCommand(const int8_t* command) {
     // Built-in: show logo (text mode)
     if (String::strcmp(prog, (const int8_t*)"logo", 4) == 0 &&
         (prog[4] == 0)) {
-        tty.Write("Executing logo command...\n");
+        tty.Write("\n");
         PrintLogoBlockArt();
-        tty.Write("Logo command completed.\n");
+        tty.Write("\n");
         return;
     }
 
     // Built-in: show logo on framebuffer (32bpp)
     if (String::strcmp(prog, (const int8_t*)"logo32", 6) == 0 &&
         (prog[6] == 0)) {
-        tty.Write("Executing logo32 command...\n");
-        if (gfx::IsAvailable()) {
-            tty.Write("Framebuffer available, showing 32bpp logo.\n");
-            PrintLogoFramebuffer32();
-        } else {
-            tty.Write("Framebuffer 32bpp not available, falling back to text logo\n");
-            PrintLogoBlockArt();
-        }
-        tty.Write("Logo32 command completed.\n");
+        // A window on the desktop; else straight to the framebuffer, or
+        // blocks in text mode (PrintLogoFramebuffer32 decides)
+        if (!kos::ui::logowin::Open()) PrintLogoFramebuffer32();
         return;
     }
 
