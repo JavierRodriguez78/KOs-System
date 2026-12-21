@@ -435,7 +435,11 @@ los dos terminales:
 
 El último comando solicita una tecla al terminal que lo lanzó. Una
 sesión autenticada también puede usar la carpeta /home/users/<UID>
-si el operador ya la ha creado. Por ejemplo, con UID 0:
+si el operador ya la ha creado. El explorador muestra el nombre de la
+cuenta en lugar del UID en la lista de /home/users, pero no cambia el
+nombre en disco. La consola muestra ~ para el directorio de la cuenta
+activa; cd ~ y cd ~/subcarpeta lo resuelven al UID de esa cuenta, y pwd
+conserva la ruta real. Por ejemplo, con UID 0:
 
     runuser append /home/users/0/notas.txt 'texto de prueba'
     runuser cat /home/users/0/notas.txt

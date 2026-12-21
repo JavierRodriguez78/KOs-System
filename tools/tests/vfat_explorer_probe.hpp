@@ -64,6 +64,21 @@ inline void RunVfatExplorerProbe(FileBrowserComponent& b) {
             if (names::Equal(b.entries_[start+i].name, name)) return b.item_rects_[i];
         return kos::gfx::Rect{};
     };
+    b.NavigateTo("/home/users");
+    b.Render();
+    const auto first_user_row = b.page_ * b.rows_per_page_;
+    bool named = false, unknown = false;
+    for (unsigned i = 0; i < b.visible_count_; ++i) {
+        const auto& entry = b.entries_[first_user_row + i];
+        if (names::Equal(entry.name, "0")) named = names::Equal(b.EntryLabel(entry), "root");
+        if (names::Equal(entry.name, "4242")) unknown = names::Equal(b.EntryLabel(entry), "4242");
+    }
+    if (!check(named && unknown, "account labels keep unknown UIDs numeric") ||
+        !check(click(row("0")) && click(row("0")), "open root home row") ||
+        !check(names::Equal(b.current_path_, "/home/users/0") &&
+               !fs->DirExists("/home/users/root"), "display label does not affect the disk")) return;
+    b.NavigateTo("/");
+    b.Render();
     if (!check(click(row(folder)), "select accented directory") ||
         !check(click(row(folder)), "open accented directory")) return;
     b.Render();

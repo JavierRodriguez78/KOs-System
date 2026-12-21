@@ -5,6 +5,8 @@
 #include <ui/system_components.hpp>
 #include <ui/ide_component.hpp>
 #include <ui/file_browser_names.hpp>
+#include <services/user_home_path.hpp>
+#include <services/user_service.hpp>
 #include <lib/sysapi.hpp>
 #include <memory/heap.hpp>
 #ifdef KOS_VFAT_READ_TEST
@@ -1378,6 +1380,27 @@ const FileBrowserComponent::Bookmark FileBrowserComponent::kBookmarks[kBookmarkC
 
 namespace fbname = file_browser_names;
 namespace vfat = kos::fs::vfat;
+namespace homes = kos::services::user_home;
+
+static const char* FileBrowserHomeOwner(uint32_t uid) {
+    const auto* users = kos::services::GetUserService();
+    for (int32_t i = 0; users && i < users->UserCount(); ++i) {
+        const auto* user = users->UserAt(i);
+        if (user && user->uid == uid && user->name[0]) return user->name;
+    }
+    return nullptr;
+}
+
+const char* FileBrowserComponent::EntryLabel(const kos::fs::DirEntryV2& entry) const {
+    uint32_t uid = 0;
+    if (entry.isDir && homes::IsDirectory(current_path_)) {
+        const char* tail = homes::UidTail(entry.name, uid);
+        if (tail && !*tail)
+            if (const char* name = FileBrowserHomeOwner(uid)) return name;
+    }
+    return entry.name;
+}
+
 
 static void DrawFileLabel(uint32_t x, uint32_t y, const char* text, uint32_t cols,
                           uint32_t fg, uint32_t shadow = 0) {
@@ -1927,6 +1950,7 @@ void FileBrowserComponent::Render() {
     const uint32_t pathX = upBtnX + upBtnW + 4u;
     const uint32_t pathY = hdrY + 4u;
     const uint32_t pathMaxChars = (hdrX + hdrW > pathX + 8u) ? ((hdrX + hdrW - pathX) / 8u) : 0u;
+    // The address bar keeps the canonical path; rows use account labels.
     DrawFileLabel(pathX, pathY, current_path_, pathMaxChars, kFgPath, kShadow);
 
     const uint32_t toolbarY = hdrY + kHeaderHeight + 1u;
@@ -2072,7 +2096,8 @@ void FileBrowserComponent::Render() {
         }
 
         const uint32_t fgCol = isDir ? kFgDir : editable ? 0xFFA6E4EDu : kFgFile;
-        DrawFileLabel(mainX + 28u, ry + 2u, entries_[ei].name, maxNameCh, fgCol, kShadow);
+        DrawFileLabel(mainX + 28u, ry + 2u, EntryLabel(entries_[ei]),
+                      maxNameCh, fgCol, kShadow);
 
         if (showSize && !isDir) {
             char szBuf[12]; uint32_t sp = 0;
@@ -2114,10 +2139,12 @@ void FileBrowserComponent::Render() {
             DrawText8x8ShadowedN(textX, infoY + 12u, input_ + offset, statusCols, kFgText, 0);
         } else if (status_) DrawFileLabel(textX, infoY + 2u, status_, statusCols, kFgDir);
         else if (selected_ >= 0 && static_cast<unsigned>(selected_) < entry_count_) {
-            DrawFileLabel(textX, infoY + 2u, entries_[selected_].name, statusCols, kFgText);
+            const auto& entry = entries_[selected_];
+            const char* label = EntryLabel(entry);
+            DrawFileLabel(textX, infoY + 2u, label, statusCols, kFgText);
             char alias[24]; uint32_t n = 0;
-            BufPutStr(alias, sizeof(alias), n, "8.3: ");
-            BufPutStr(alias, sizeof(alias), n, entries_[selected_].shortName);
+            BufPutStr(alias, sizeof(alias), n, label != entry.name ? "UID: " : "8.3: ");
+            BufPutStr(alias, sizeof(alias), n, label != entry.name ? entry.name : entry.shortName);
             alias[n] = 0;
             DrawFileLabel(textX, infoY + 12u, alias, statusCols, kFgPath);
         } else {

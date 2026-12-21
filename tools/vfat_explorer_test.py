@@ -24,6 +24,7 @@ def prepare(work, image):
     host("mkfs.fat", "-F", "32", "-s", "1", image)
     host("mmd", "-i", image, "::/BIN", "::/USR", "::/USR/SHARE", "::/USR/SHARE/DESKTOP", FOLDER)
     host("mmd", "-i", image, FOLDER + "/" + DEEP)
+    host("mmd", "-i", image, "::/home", "::/home/users", "::/home/users/0", "::/home/users/4242")
     marker = work / "EXPLTEST.FLG"
     marker.write_bytes(b"E")
     host("mcopy", "-i", image, marker, "::/")

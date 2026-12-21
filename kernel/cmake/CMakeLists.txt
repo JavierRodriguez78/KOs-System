@@ -1406,6 +1406,13 @@ add_custom_target(ring3-user-io-test
     USES_TERMINAL
     VERBATIM)
 
+add_custom_target(user-home-terminal-test
+    COMMAND c++ -std=c++17 -Wall -Wextra -Werror -I "${KOS_INCLUDE_DIR}"
+            "${KOS_ROOT_DIR}/../tools/tests/user_home_path_test.cpp" -o "${CMAKE_BINARY_DIR}/user-home-path-unit"
+    COMMAND "${CMAKE_BINARY_DIR}/user-home-path-unit"
+    COMMAND python3 "${KOS_ROOT_DIR}/../tools/user_home_terminal_test.py" "${ISO_OUT}" "${KOS_SEED}"
+    DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+
 add_custom_target(terminal-tabs-test
     COMMAND python3 "${KOS_ROOT_DIR}/../tools/shell_scrollback_test.py" "${ISO_OUT}" "${KOS_SEED}" --tabs
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)

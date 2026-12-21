@@ -298,6 +298,7 @@ private:
     void GoUp();
     void NavigateTo(const char* path);
     void OpenEntry(uint32_t index);
+    const char* EntryLabel(const kos::fs::DirEntryV2& entry) const;
     void RefreshEntries();
     void StartAction(Action action);
     void ApplyAction();
