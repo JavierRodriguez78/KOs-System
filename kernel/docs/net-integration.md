@@ -40,6 +40,12 @@ verifies the guest's transformed response exactly before the next round.
 It logs the duration for every stream and fails if the exchange takes
 more than 10 seconds. The Ring 3 transfer keeps a single 512-byte buffer
 in the application; it does not measure total per-process memory.
+The same e1000 profiles sample `netstats` before and after the three
+connections. They require at least twice the configured descriptor count
+in both TX reclamation and RX processing, with no reset between samples.
+These are whole-profile deltas, including connection setup, ACKs and
+cleanup. They prove reuse of the rings during the isolated profile, not
+a count of payload-only packets or a physical NIC test.
 
 ## Pilot per-process authorization (#164)
 
