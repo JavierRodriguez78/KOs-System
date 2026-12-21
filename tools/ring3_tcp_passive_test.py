@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Verify a real Ring 3 owner listening on the private QEMU link."""
 import os
+import re
 from pathlib import Path
 import socket
 import subprocess
@@ -50,6 +51,33 @@ def sustained_echo(peer):
     if elapsed > TRANSFER_BUDGET_S:
         raise TimeoutError(f"Ring 3 e1000 sustained transfer took {elapsed:.2f} seconds")
     return elapsed
+
+
+def read_ring_counters(visible):
+    tx = re.search(r"^TX queued=\d+ complete=(\d+)", visible, re.M)
+    rx = re.search(r"^RX delivered=\d+ descriptors=(\d+)", visible, re.M)
+    reset = re.search(r"^Recovery watchdog=\d+ reset=(\d+) failed=\d+$", visible, re.M)
+    if not (tx and rx and reset):
+        return None
+    return tuple(int(match[1]) for match in (tx, rx, reset))
+
+
+def ring_usage(before, after, capacities):
+    tx, rx = (after[i] - before[i] for i in range(2))
+    if after[2] != before[2]:
+        raise RuntimeError(f"e1000 reset during Ring 3 matrix: before={before} after={after}")
+    if tx < 2 * capacities[0] or rx < 2 * capacities[1]:
+        raise RuntimeError(f"Expected two e1000 ring turns per direction, got TX={tx}, RX={rx}; "
+                           f"ring capacities={capacities}")
+    return tx, rx
+
+
+def ring_capacities():
+    header = (Path(__file__).resolve().parents[1] /
+              "kernel/include/drivers/net/e1000/e1000_consts.hpp")
+    constants = header.read_text(encoding="utf-8")
+    return tuple(int(re.search(rf"\b{direction}_DESC_COUNT\s*=\s*(\d+)\s*;", constants)[1])
+                 for direction in ("TX", "RX"))
 
 
 class Probe:
@@ -131,6 +159,24 @@ class Probe:
         command("runuser probe-tcp-passive-denied")
         wait(lambda: completed("TCP passive capability denial PASS"), "capability denial", 10)
         serial = self.temp / "serial.log"
+
+        def netstats():
+            command("clear")
+            wait(lambda: "Recovery watchdog=" not in screen() and "root@kos:" in screen(),
+                 "clear before reading driver counters", 5)
+            command("netstats")
+
+            def finished():
+                visible = screen()
+                if "netstats: e1000 inactive" in visible:
+                    raise RuntimeError(visible)
+                rows = visible.rstrip().splitlines()
+                return read_ring_counters(visible) if rows and rows[-1].endswith("#") else None
+
+            return wait(finished, "fresh e1000 counters", 6)
+
+        before = netstats() if not self.loopback else None
+
         def cancel_and_rebind():
             command("clear")
             wait(lambda: "runuser: exit " not in screen(), "clear last result", 5)
@@ -203,6 +249,13 @@ class Probe:
                 command("ss -t")
                 wait(lambda: "ss: no visible TCP sockets." in screen(),
                      "reaped socket no longer visible to root", 10)
+
+        if before is not None:
+            after = netstats()
+            capacities = ring_capacities()
+            tx, rx = ring_usage(before, after, capacities)
+            print(f"Ring 3 e1000 descriptors: TX reclaimed +{tx} (ring {capacities[0]}), "
+                  f"RX processed +{rx} (ring {capacities[1]}), no resets", flush=True)
 
 
 
