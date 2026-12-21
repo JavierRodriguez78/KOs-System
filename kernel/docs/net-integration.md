@@ -20,7 +20,7 @@ generated app binaries under the checkout's `disk/bin`.
 | driver | Exact e1000 TX/RX frames, full rings, link loss under load, watchdog recovery; DHCP recovery at 4 vCPU |
 | transport | KOs client against a controlled peer: exact 64 KiB each way per stream, lost SYN and retransmission of one dropped outbound data segment, reordering, one duplicate segment, zero window, timeout/cancel and reconnect. KOs listener: bind/rebind, two live sessions, exact 64 KiB each way per peer, graceful FIN, idle timeout and reuse. Read-only fixture inventory with privileged/unprivileged checks. A separate [lwIP memory profile](tcp-ipv4-client-memory.md) verifies that peak counts stay within their configured limits and live counts return to baseline. |
 | ring3 | Two independent owned TCP streams, rejection of foreign handles, exit/cancel cleanup and timeouts. The live-exit probe verifies six successive owner exits for the same peer, resource reuse and resets observed on the isolated NIC. The outgoing `ss` probe holds two real connections under different UIDs, checks each sees only its own row, and checks root sees no stale rows after exit. A second graphical terminal remains responsive while the first waits for a deliberately delayed TCP reply. Separately, asynchronous DNS and slot cleanup against a controlled resolver, plus a second graphical terminal that stays responsive while a DNS reply is withheld. |
-| passive | Bounded backlog and early data with the synthetic owner; in a separate image, two real Ring 3 owners accept from the isolated host, retry a failed result copy, exchange data and free the port after exit. A guest-only loopback image boots without an emulated NIC and verifies two successive byte exchanges, reset after owner exit and rebind. An additional image verifies that `ss` hides unaccepted connections and drops the accepted row after owner exit. |
+| passive | Bounded backlog and early data with the synthetic owner; in a separate image, two real Ring 3 owners accept from the isolated host, retry a failed result copy, verify 8 KiB per direction per accepted stream, and free the port after exit. A third stream repeats the transfer after closing its listener. A guest-only loopback image boots without an emulated NIC and verifies two successive byte exchanges, reset after owner exit and rebind. An additional image verifies that `ss` hides unaccepted connections and drops the accepted row after owner exit. |
 | ipv4 | Normal image with and without e1000, ICMP and DNS ping, UDP traceroute fallback and graphical route map using local fixtures. |
 
 The tests use disposable images and separate fixture builds. They run in a
@@ -35,6 +35,11 @@ at eight. The sustained echo gates its loop at 60 seconds, with a bounded
 socket wait and 1 KiB host requests; it reports elapsed time. The echo fixture
 caps each session at 72 KiB without enlarging its fixed buffers. These limits
 are regression guards, not throughput or peak-memory claims.
+The Ring 3 e1000 profile separately sends 16 patterned 512-byte rounds and
+verifies the guest's transformed response exactly before the next round.
+It logs the duration for every stream and fails if the exchange takes
+more than 10 seconds. The Ring 3 transfer keeps a single 512-byte buffer
+in the application; it does not measure total per-process memory.
 
 This is not the final roadmap acceptance. Memory bounds cover the isolated
 lwIP client fixture, not production or per-process allocations. Production

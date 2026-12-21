@@ -293,6 +293,11 @@ target_include_directories(kernel_objs PRIVATE ${KOS_INCLUDE_DIR} ${KOS_ROOT_DIR
 # Build the bundled Ring 3 demo as a separate freestanding ELF32. Only
 # the explicitly selected shell command starts it in an isolated space.
 set(KOS_USER_HELLO_DEFINES)
+# The standalone Ring 3 ELF uses the same wire format as the NIC-less
+# kernel fixture; do not enable the e1000 sustained transfer in that ELF.
+if(KOS_RING3_LOOPBACK_TEST)
+    list(APPEND KOS_USER_HELLO_DEFINES -DKOS_RING3_LOOPBACK_TEST)
+endif()
 if(KOS_RING3_LOOPBACK_PAIR_TEST)
     list(APPEND KOS_USER_HELLO_DEFINES -DKOS_RING3_LOOPBACK_PAIR_TEST)
 endif()

@@ -6,10 +6,50 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 
 from context_menu_test import wait
 from shell_scrollback_test import run
 from tcp_server_ipv4_test import read_exact
+
+
+TRANSFER_BLOCK_BYTES = 512
+TRANSFER_ROUNDS = 16
+TRANSFER_BUDGET_S = 10
+
+
+def sustained_echo(peer):
+    start = time.monotonic()
+    stop = start + TRANSFER_BUDGET_S
+
+    def limit():
+        remaining = stop - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("Ring 3 e1000 sustained transfer exceeded 10 seconds")
+        peer.settimeout(remaining)
+
+    def recv_block(expected_length):
+        data = bytearray()
+        while len(data) < expected_length:
+            limit()
+            part = peer.recv(expected_length - len(data))
+            if not part:
+                raise RuntimeError("Ring 3 accepted socket closed during sustained transfer")
+            data.extend(part)
+        return data
+
+    for round_index in range(TRANSFER_ROUNDS):
+        data = bytes((round_index * 19 + pos * 13 + (pos >> 8)) & 255
+                     for pos in range(TRANSFER_BLOCK_BYTES))
+        limit()
+        peer.sendall(data)
+        expected = bytes(value ^ 0xA5 for value in data)
+        if recv_block(len(expected)) != expected:
+            raise RuntimeError(f"Incorrect Ring 3 e1000 payload at round {round_index}")
+    elapsed = time.monotonic() - start
+    if elapsed > TRANSFER_BUDGET_S:
+        raise TimeoutError(f"Ring 3 e1000 sustained transfer took {elapsed:.2f} seconds")
+    return elapsed
 
 
 class Probe:
@@ -137,6 +177,10 @@ class Probe:
                 peer.sendall(b"Q")
                 if read_exact(peer, 1) != b"R":
                     raise RuntimeError("Incorrect reply on accepted Ring 3 socket")
+                elapsed = sustained_echo(peer)
+                print(f"Ring 3 e1000 sustained: {TRANSFER_BLOCK_BYTES * TRANSFER_ROUNDS} bytes each way, "
+                      f"owner {attempt}, {elapsed:.3f}s (limit {TRANSFER_BUDGET_S}s)", flush=True)
+                peer.settimeout(5)
                 peer.sendall(b"S")
                 marker = "TCP passive listener independence PASS" if orderly_close else "TCP Ring 3 passive PASS"
                 wait(lambda: completed(marker), "owner exit", 10)
