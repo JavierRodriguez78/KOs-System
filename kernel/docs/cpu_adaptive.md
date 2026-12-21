@@ -27,6 +27,9 @@ It starts with KOs, with the test weights loaded until there are trained ones
 | `cpuadapt observe` | back to observing, with the quota at 100% at once |
 | `cpuadapt log [N]` | the last N records (8 by default, 64 at most) |
 | `cpuadapt model none\|test\|bad` | for testing: no model, the test weights, or invalid weights |
+| `cpuadapt model file PATH` | a [model file](cpu_model_file.md), run on the [GPU or the CPU](#gpu-or-cpu) |
+| `cpuadapt run auto\|cpu\|gpu` | where a model file runs: chosen, or forced for diagnosis |
+| `cpuadapt fault gpu` | for testing: the next inference on the GPU loses the device midway |
 
 The same lines go to the serial log, where the records start with
 `cpuadapt-log: `.
@@ -104,6 +107,10 @@ cpuadapt-log: seq=41 sample=ok age_ms=120 cpus=2 cpu_pct=100.0 ready=4 input=10 
   - `dropped`: the step went over its time budget;
   - `applied`: the active mode did it.
 - `pilot`: what the active mode was doing; `off` while observing.
+- `run`, `place`, `gpu_wait_us` and `gpu_busy_pct`: where a model file ran
+  and why, how long its scores took on the GPU, and how busy KOs kept the
+  GPU in the window before ([GPU or CPU](#gpu-or-cpu)). `run=none` and
+  `place=-` with the built-in model.
 
 The trace keeps the last 64 records and overwrites the oldest. Like the
 samples, it holds counts and times only: never which key was pressed or what
@@ -194,6 +201,127 @@ The model is not in this comparison. It did not beat the rule on the recorded
 samples ([training](cpu_training.md#results)), so KOs refuses to put it in
 charge. The rule stays opt-in, and by default the service only observes.
 
+## GPU or CPU
+
+With `cpuadapt model file PATH` the service runs a [model file](cpu_model_file.md)
+of any size in place of its built-in 6-8-5 model (#278). It chooses for each
+inference whether the [virtual GPU](gpu_compute.md#models-on-the-gpu) or the
+CPU computes it. Nothing else changes: the service still only observes, and
+a model file never takes charge of the quota (`cpuadapt active model` is
+refused while no model beats the rule).
+
+### Loading
+
+A thread of its own, `cpu-model-load`, does the slow part, so that no step
+waits for it:
+
+1. It reads the file in parts and checks it, as `cpumodel file` does.
+2. It times five inferences on the CPU and keeps the fastest.
+3. If the [GPU's boot check](gpu_compute.md#the-boot-check) passed, it loads
+   the weights there, compares the GPU's scores with the CPU's on three
+   inputs, and times what an inference on the GPU costs the CPU.
+4. A model too slow for the CPU then keeps no copy in RAM. A reload reads the
+   file again.
+
+Until then the model is `loading`, and the rule alone proposes.
+
+### The choice
+
+| | Value |
+|---|---|
+| Too slow for the CPU | one inference over 1 ms, half the step's budget: it never runs there |
+| The GPU is worth it | it costs the CPU at least 2 times less than computing on the CPU |
+| Busy | KOs spent 25% or more of the last window waiting for its other 3D commands |
+| To the GPU | 5 free windows in a row |
+| Off the GPU | 2 busy windows in a row |
+| After a failure | the GPU is tried again after 30 windows, then 60, up to 480 |
+
+All were set before measuring.
+
+- **Auto** (the default): the GPU when it is ready, holds the model, gave the
+  CPU's scores, is free and is worth it. Otherwise the CPU, if the model fits
+  its budget. Otherwise nothing runs, and the rule decides.
+- **Forced** (`cpuadapt run cpu|gpu`), for diagnosis: always that side. If it
+  cannot run the model, nothing runs and `place` says why. It never switches
+  silently to the other one.
+- **On the GPU** an inference is sent without waiting (`TryWith3d`, 1 ms
+  sleeps), with a deadline of 300 ms. The time spent waiting is not charged
+  to the step's budget; the time in the calls is.
+- **If the GPU gives no scores**, the CPU computes that same inference when it
+  may. A late result, or the 3D lock not free, counts as busy. Any other
+  failure is retried later. A lost device is never used again.
+
+**"Free" means not used by KOs.** VirGL does not tell its guests how busy the
+host's card is. KOs only knows how long it waited for its own 3D commands:
+the desktop's and the programs' (`VirtioGpuDriver::BusyUs`). Another program
+on the host, or another virtual machine, may be using the card, and that is
+not seen. The model's own inferences are posted, and do not count.
+
+`cpuadapt` shows where it runs and why, the memory used on each side and the
+changes:
+
+```text
+... model_file=/big.mdl file_status=ok run=auto where=gpu place=gpu-free gpu=ready cpu_ok=0 worth=1 params=68869
+model_ram_kib=0 model_gpu_kib=281 cpu_infer_us=8757 gpu_cpu_us=332 gpu_wait_us=29691 gpu_busy_pct=0.5
+on_cpu=0 on_gpu=12 not_run=5 changes=1 to_gpu=1 busy_windows=0 gpu_failures=0 gpu_retries=0
+```
+
+| `place` | Meaning |
+|---|---|
+| `gpu-free` | on the GPU |
+| `small` | on the CPU: the GPU would cost it more than computing |
+| `waiting` | the GPU is free, but not for 5 windows yet |
+| `gpu-busy` | KOs keeps the GPU busy, or it was late |
+| `gpu-no-device`, `gpu-no-room`, `gpu-wrong` | no 3D device or boot check; the weights do not fit; its scores were not the CPU's |
+| `gpu-loading`, `gpu-failed`, `gpu-lost` | being loaded; failed, tried again later; the device stopped answering |
+| `forced`, `cpu-too-slow` | `cpuadapt run cpu\|gpu`; forced to a CPU that would go over its budget |
+
+The serial log has a line for each change, and for each inference the GPU
+did not finish.
+
+### Results
+
+[`tools/gpu_cpu_choice_test.py`](../../tools/gpu_cpu_choice_test.py)
+(`cmake --build build --target gpu-cpu-choice-test`) runs the scenarios in
+QEMU with two files of random weights: 6-24-5 (293 parameters) and
+6-256-256-5 (68,869). One run on 2026-12-21: QEMU 8.2, TCG with 2 vCPU, an
+Intel Core i7-9700F and a GTX 1660 Ti through WSL's D3D12. Other virtual
+machines and containers were running (`--busy`), so the times are rough.
+
+| | No 3D device | llvmpipe | GTX 1660 Ti |
+|---|---|---|---|
+| 6-24-5: CPU, CPU cost on the GPU (µs) | 42, - | 38, 455 | 39, 1,180 |
+| 6-24-5 runs | on the CPU (`gpu-no-device`) | on the CPU (`small`) | on the CPU (`small`) |
+| 6-256-256-5 on the CPU (µs) | 8,751: too slow | 8,757: too slow | 8,350: too slow |
+| 6-256-256-5 runs | not at all: the rule decides | on the GPU, 281 KiB there, none in RAM | the same |
+| Its inference on the GPU: CPU, waiting (µs) | - | 332, 29,700 | 282, 29,700 |
+| `run cpu`, `run gpu` | not run, not run | not run (`cpu-too-slow`), GPU | the same |
+| cube3d drawing, 33 windows | - | KOs's 3D work 43% (median): off the GPU after 2 windows, back 4 after the end | 72%: off after 1, back 4 after |
+| Device lost midway | - | no scores; not run, and never on the GPU again | the same |
+| The 6-24-5 again after it | - | on the CPU (`gpu-lost`) | the same |
+
+- **KOs boots and works the same without a GPU**: the service observes and
+  the files run on the CPU when they fit.
+- **No switching to and fro**: with cube3d, two changes (off the GPU and
+  back). After the loss KOs went on, and a model file loaded again. (With the
+  desktop on the device, `virtio-vga`, the desktop is then given back to the
+  CPU, as after any loss.)
+- In QEMU, the CPU emulated, an inference on the GPU costs the CPU 0.3 to
+  1.2 ms in calls. A model is therefore only worth the GPU from about
+  5,000 parameters (0.7 ms on the CPU), and from about 7,000 it is already
+  too slow for the CPU. Between the two, the GPU is chosen only when the
+  measurements at load say so: a 6-64-64-5 went to the GPU in one boot and
+  stayed on the CPU in another.
+
+### Limits
+
+- **Only KOs's own GPU work is seen**, as above.
+- **Random weights**: no trained model file exists yet (#279). These only
+  show where the work runs.
+- The desktop's *NEURAL NET* tile shows the built-in 6-8-5 model only.
+- A model loaded while the GPU's boot check is still running waits up to
+  10 s for it.
+
 ## On the desktop
 
 The *NEURAL NET* tile shows the model's 6-8-5 network with the values of its
@@ -227,6 +355,9 @@ not have the tile.
   thresholds, hysteresis, floor and progress, a simulated desktop on which
   the rule settles without swinging, a missing model and invalid ones, models
   with no room for their change, the time budget, and the bounded trace.
+- **Host** (`telemetry_tests`, #278): where a model file runs in each case,
+  the hysteresis, the forced modes, failures, retries and a lost device, and
+  the engine with a model run outside it.
 - **QEMU** ([`tools/cpu_adaptive_test.py`](../../tools/cpu_adaptive_test.py),
   `cmake --build build --target cpu-adaptive-test`). It checks, under a
   background load with the mouse moving:

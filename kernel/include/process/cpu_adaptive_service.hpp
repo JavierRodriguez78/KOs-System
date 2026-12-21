@@ -31,8 +31,11 @@ void Stop();       // returns at once; the thread ends at its next wake-up (250 
 
 // The model the thread takes at its next wake-up. Test and Bad are for
 // checking the service; #81 will bring the trained weights.
-enum class ModelSource : uint8_t { None, Test, Bad };
+enum class ModelSource : uint8_t { None, Test, Bad, File };
 void UseModel(ModelSource m);
+// A model file of format 2 (#274), run on the GPU or the CPU (#278,
+// cpu_model_runner.hpp); its absolute path
+void UseModelFile(const char* path);
 
 // Who is in charge of the background quota. Leaving Rule or Model, or stopping
 // the service, restores 100% at once.

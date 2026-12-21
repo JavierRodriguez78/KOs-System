@@ -2,6 +2,7 @@
 #include <process/cpu_telemetry.hpp>
 #include <process/cpu_quota_control.hpp>
 #include <process/cpu_adaptive_service.hpp>
+#include <process/cpu_model_runner.hpp>
 #include <process/cpu_model_check.hpp>
 #include <process/cpu_model_file_check.hpp>
 #include <lib/serial.hpp>
@@ -499,7 +500,7 @@ void ThreadedShell::RunCommandLine() {
         TTY::Write("  cpuload T S [B] [fg] - Load: T threads for S seconds, in bursts of B (background unless fg)\n");
         TTY::Write("  cpuquota [on|off|-10|-5|0|+5|+10 [S]|sweep S] - Background CPU quota\n");
         TTY::Write("  cpumodel [test] - The adaptive CPU model; test: its self-check\n");
-        TTY::Write("  cpuadapt [on|off|observe|active rule|active model|log [N]|model none|test|bad] - The adaptive CPU service\n");
+        TTY::Write("  cpuadapt [on|off|observe|active rule|active model|log [N]|model none|test|bad|file PATH|run auto|cpu|gpu|fault gpu] - The adaptive CPU service\n");
         TTY::Write("\nDemo Commands:\n");
         TTY::Write("  tasks          - Start scheduler demo tasks (threaded)\n");
         TTY::Write("  hello / neofetch - The KOs logo and the system details\n");
@@ -681,7 +682,8 @@ void ThreadedShell::RunCommandLine() {
     // lines also go to the serial log, for tools/cpu_adaptive_test.py.
     if (String::strcmp((const int8_t*)command, (const int8_t*)"cpuadapt", 8) == 0 && command[8] == '\0') {
         namespace ad = kos::process::adaptive;
-        static char line[768];
+        namespace fm = kos::process::adaptive::filemodel;
+        static char line[1400];
         const auto is = [](const char* a, const char* b) {
             while (*a && *a == *b) { ++a; ++b; }
             return !*a && !*b;
@@ -718,10 +720,28 @@ void ThreadedShell::RunCommandLine() {
             else if (is(p, "model none")) { ad::UseModel(ad::ModelSource::None); result = "model"; }
             else if (is(p, "model test")) { ad::UseModel(ad::ModelSource::Test); result = "model"; }
             else if (is(p, "model bad")) { ad::UseModel(ad::ModelSource::Bad); result = "model"; }
+            // A model file on the GPU or the CPU (#278)
+            else if (p[0] == 'm' && !String::strcmp((const int8_t*)p, (const int8_t*)"model file ", 11)) {
+                const char* path = p + 11;
+                while (*path == ' ') ++path;
+                if (*path == '/') { ad::UseModelFile(path); result = "model"; }
+                else result = "invalid";
+            }
+            else if (is(p, "run auto")) { fm::SetMode(ad::RunMode::Auto); result = "run"; }
+            else if (is(p, "run cpu")) { fm::SetMode(ad::RunMode::Cpu); result = "run"; }
+            else if (is(p, "run gpu")) { fm::SetMode(ad::RunMode::Gpu); result = "run"; }
+            else if (is(p, "fault gpu")) { fm::InjectFault(); result = "fault"; }
             else if (*p) result = "invalid";
             kos::sys::snprintf(line, sizeof line, "cpuadapt: result=%s ", result);
-            const uint32_t k = (uint32_t)String::strlen((const int8_t*)line);
+            uint32_t k = (uint32_t)String::strlen((const int8_t*)line);
             ad::Format(ad::Get(), line + k, sizeof line - k);
+            k = (uint32_t)String::strlen((const int8_t*)line);
+            if (k + 2 < sizeof line) {
+                line[k++] = ' ';
+                fm::Info info;
+                fm::Get(info);
+                fm::Format(info, line + k, sizeof line - k);
+            }
             print(line);
         }
         input_buffer_pos = 0;

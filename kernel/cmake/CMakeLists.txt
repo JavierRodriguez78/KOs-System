@@ -661,6 +661,7 @@ add_custom_target(telemetry_tests
             -DKOS_TELEMETRY_HOST -I${KOS_INCLUDE_DIR} ${KOS_ROOT_DIR}/tests/telemetry/test_cpu_adaptive.cpp
             ${KOS_SRC_DIR}/process/cpu_adaptive.cpp ${KOS_SRC_DIR}/process/cpu_adaptive_pilot.cpp
             ${KOS_SRC_DIR}/process/cpu_model.cpp ${KOS_SRC_DIR}/process/cpu_quota_policy.cpp
+            ${KOS_SRC_DIR}/process/cpu_model_place.cpp
             -o ${CMAKE_BINARY_DIR}/adaptive_test
     COMMAND python3 -B ${KOS_ROOT_DIR}/../tools/cpu_model_ref.py --check
     COMMAND python3 -B ${KOS_ROOT_DIR}/../tools/cpu_model_file.py selftest
@@ -1463,6 +1464,11 @@ add_custom_target(gpu-compute-profile
 # Model files on the virtual GPU against the CPU, and the boot check (#277, kernel/docs/gpu_compute.md)
 add_custom_target(gpu-model-test
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/gpu_model_test.py" "${ISO_OUT}" "${KOS_SEED}"
+    DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+
+# GPU or CPU for the adaptive service's model file (#278, kernel/docs/cpu_adaptive.md#gpu-or-cpu)
+add_custom_target(gpu-cpu-choice-test
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/gpu_cpu_choice_test.py" "${ISO_OUT}" "${KOS_SEED}"
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 
 # The desktop and cube3d while the virtual GPU computes (kernel/docs/gpu_compute.md)

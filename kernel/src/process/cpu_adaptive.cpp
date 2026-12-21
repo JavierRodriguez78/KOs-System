@@ -78,8 +78,11 @@ void Engine::ClearModel() {
 void Engine::Step(const telemetry::Sample* s, uint64_t now_us, Record& out) {
     out = Record{};
     ++totals_.steps;
-    out.model_status = model_status_;
-    if (model_.valid) {
+    out.model_status = ModelStatus();
+    if (external_) {
+        out.model_version = external_->Version();
+        out.model_trained = external_->Trained();
+    } else if (model_.valid) {
         out.model_version = model_.info.model_version;
         out.model_trained = model_.info.trained;
     }
@@ -121,8 +124,9 @@ void Engine::Step(const telemetry::Sample* s, uint64_t now_us, Record& out) {
     out.rule.delta_pp = rule_.Step(*s, out.why);
     settle_outcome(out.rule, s->quota_permille);
 
-    if (model_.valid) {
-        const cpumodel::Decision d = cpumodel::Infer(model_, features);
+    const bool external = external_ && external_->Status() == cpumodel::Status::Ok;
+    if (external || (!external_ && model_.valid)) {
+        const cpumodel::Decision d = external ? external_->Infer(features, out) : cpumodel::Infer(model_, features);
         out.model_status = d.status;
         out.model.proposed = d.proposed;
         out.model.delta_pp = d.delta_pp;
@@ -215,6 +219,8 @@ const char* Name(cpumodel::Status v) {
         case S::TooLarge: return "too-large";
         case S::BadChecksum: return "bad-checksum";
         case S::NoMemory: return "no-memory";
+        case S::Loading: return "loading";
+        case S::NotRun: return "not-run";
     }
     return "?";
 }

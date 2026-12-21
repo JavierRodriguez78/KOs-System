@@ -10,8 +10,8 @@ emulation, but only from about one or two million against a CPU at full
 speed.
 
 [Model files](cpu_model_file.md) now run on the GPU with the CPU's results
-([below](#models-on-the-gpu), #277). The adaptive service still computes on
-the CPU: choosing between the two is #278.
+([below](#models-on-the-gpu), #277). The adaptive service chooses between the
+GPU and the CPU for them ([cpu_adaptive.md](cpu_adaptive.md#gpu-or-cpu), #278).
 
 ## How it works
 
@@ -269,7 +269,7 @@ inference, then medians.
 
 - **The weights come from RAM.** `ModelProduct` loads them from a `Net`, which
   `LoadNet` filled. The `Net` may be freed afterwards, but a model the CPU may
-  have to compute instead (#278) keeps its copy.
+  have to compute instead keeps its copy ([#278](cpu_adaptive.md#gpu-or-cpu)).
 - **Ties**: within the tolerance the GPU may choose another action than the
   CPU, as when two scores are almost equal. The comparison allows it.
 
