@@ -32,9 +32,15 @@ constexpr PictureName kPictures[] = {
     {"clock", Picture::Clock},
 };
 
+constexpr int32_t kDragStart = 4;        // pixels the pointer moves before an icon follows it
+constexpr uint32_t kNameMax = 48, kCategoryMax = 24;
+
 struct Icon {
+    char name[kNameMax];
+    char category[kCategoryMax];
     char lines[2][kLabelChars + 1];
-    uint32_t x, y;                       // of the cell
+    int32_t col, row;                    // its cell; -1 until Layout gives it one
+    uint32_t x, y;                       // of the cell, on the screen
     uint32_t pixels[kTile * kTile];
 };
 
@@ -43,6 +49,12 @@ uint32_t g_count = 0;
 uint32_t g_width = 0;
 int32_t g_hover = -1, g_selected = -1, g_last_click = -1;
 uint32_t g_last_click_ms = 0;
+kos::gfx::Rect g_area{0, 0, 0, 0};
+int32_t g_cols = 1, g_rows = 1;
+// A press on an icon, and where the pointer is while it moves
+int32_t g_drag = -1;
+bool g_dragging = false;
+int32_t g_press_x = 0, g_press_y = 0, g_drag_x = 0, g_drag_y = 0;
 
 // Shapes are given in pixels of the tile and tested at 4x4 points per pixel,
 // in eighths of a pixel, so that their edges come out smooth.
@@ -249,44 +261,196 @@ void DrawLabel(uint32_t cell_x, uint32_t y, const char* text) {
     }
 }
 
+// Case-insensitive order of two names
+bool Before(const char* a, const char* b) {
+    for (uint32_t i = 0;; ++i) {
+        const char x = Lower(a[i]), y = Lower(b[i]);
+        if (x != y || !x) return x < y;
+    }
+}
+
+bool SameText(const char* a, const char* b) {
+    uint32_t i = 0;
+    for (; a[i] && a[i] == b[i]; ++i) {}
+    return a[i] == b[i];
+}
+
+void Copy(char* dst, uint32_t size, const char* src) {
+    uint32_t i = 0;
+    for (; src && src[i] && i + 1 < size; ++i) dst[i] = src[i];
+    dst[i] = 0;
+}
+
+int32_t At(int32_t col, int32_t row, int32_t except) {
+    for (uint32_t i = 0; i < g_count; ++i)
+        if ((int32_t)i != except && g_icons[i].col == col && g_icons[i].row == row) return (int32_t)i;
+    return -1;
+}
+
+void Place(Icon& icon) {
+    icon.x = g_area.x + kMargin + (uint32_t)icon.col * kCellW;
+    icon.y = g_area.y + (uint32_t)icon.row * kCellH;
+}
+
+// The cell nearest to a cell-sized box whose corner is at (x, y)
+void Nearest(int32_t x, int32_t y, int32_t& col, int32_t& row) {
+    col = (x - (int32_t)g_area.x - (int32_t)kMargin + (int32_t)kCellW / 2) / (int32_t)kCellW;
+    row = (y - (int32_t)g_area.y + (int32_t)kCellH / 2) / (int32_t)kCellH;
+    if (x - (int32_t)g_area.x - (int32_t)kMargin + (int32_t)kCellW / 2 < 0) col = 0;
+    if (y - (int32_t)g_area.y + (int32_t)kCellH / 2 < 0) row = 0;
+    if (col >= g_cols) col = g_cols - 1;
+    if (row >= g_rows) row = g_rows - 1;
+}
+
+void UpdateWidth() {
+    int32_t cols = 0;
+    for (; cols < g_cols; ++cols) {
+        bool used = false;
+        for (uint32_t i = 0; i < g_count && !used; ++i) used = g_icons[i].col == cols;
+        if (!used) break;
+    }
+    g_width = cols ? kMargin + (uint32_t)cols * kCellW : 0u;
+}
+
 }  // namespace
 
 void Clear() {
     g_count = g_width = 0;
-    g_hover = g_selected = g_last_click = -1;
+    g_hover = g_selected = g_last_click = g_drag = -1;
+    g_dragging = false;
 }
 
-void Add(const char* name, const char* icon) {
+void Add(const char* name, const char* icon, const char* category) {
     if (!name || g_count >= kMaxIcons) return;
     Icon& item = g_icons[g_count++];
     item.x = item.y = 0;
+    item.col = item.row = -1;
+    Copy(item.name, sizeof item.name, name);
+    Copy(item.category, sizeof item.category, category);
     SetLabel(item, name);
     Draw(FindPicture(icon), name[0], item.pixels);
 }
 
+void PlaceAt(uint32_t index, int32_t col, int32_t row) {
+    if (index >= g_count) return;
+    g_icons[index].col = col;
+    g_icons[index].row = row;
+}
+
 void Layout(const kos::gfx::Rect& area) {
-    uint32_t rows = area.h > kMargin ? (area.h - kMargin) / kCellH : 0u;
-    if (!rows) rows = 1;
+    g_area = area;
+    g_rows = area.h > kMargin ? (int32_t)((area.h - kMargin) / kCellH) : 0;
+    g_cols = area.w > kMargin ? (int32_t)((area.w - kMargin) / kCellW) : 0;
+    if (g_rows < 1) g_rows = 1;
+    if (g_cols < 1) g_cols = 1;
+    // Cells outside the area, or taken by an earlier icon, are given up
     for (uint32_t i = 0; i < g_count; ++i) {
-        g_icons[i].x = area.x + kMargin + (i / rows) * kCellW;
-        g_icons[i].y = area.y + (i % rows) * kCellH;
+        Icon& icon = g_icons[i];
+        if (icon.col < 0 || icon.row < 0 || icon.col >= g_cols || icon.row >= g_rows) icon.col = icon.row = -1;
+        else {
+            const int32_t other = At(icon.col, icon.row, (int32_t)i);
+            if (other >= 0 && other < (int32_t)i) icon.col = icon.row = -1;
+        }
     }
-    g_width = g_count ? kMargin + ((g_count + rows - 1u) / rows) * kCellW : 0u;
+    // The rest take the free cells, column by column. More icons than cells
+    // share the last one.
+    int32_t next = 0;
+    for (uint32_t i = 0; i < g_count; ++i) {
+        Icon& icon = g_icons[i];
+        if (icon.col < 0) {
+            while (next < g_cols * g_rows && At(next / g_rows, next % g_rows, (int32_t)i) >= 0) ++next;
+            const int32_t cell = next < g_cols * g_rows ? next : g_cols * g_rows - 1;
+            icon.col = cell / g_rows;
+            icon.row = cell % g_rows;
+        }
+        Place(icon);
+    }
+    UpdateWidth();
+    RequestRedraw();
 }
 
 uint32_t Width() { return g_width; }
 
-void Render() {
+void Sort(SortKey key) {
+    uint32_t order[kMaxIcons];
+    for (uint32_t i = 0; i < g_count; ++i) order[i] = i;
+    for (uint32_t i = 1; i < g_count; ++i) {
+        const uint32_t k = order[i];
+        uint32_t j = i;
+        for (; j > 0; --j) {
+            const Icon& a = g_icons[k];
+            const Icon& b = g_icons[order[j - 1]];
+            bool before = Before(a.name, b.name);
+            if (key == SortKey::Type && !SameText(a.category, b.category)) {
+                // Icons without a category go last
+                before = a.category[0] && (!b.category[0] || Before(a.category, b.category));
+            }
+            if (!before) break;
+            order[j] = order[j - 1];
+        }
+        order[j] = k;
+    }
     for (uint32_t i = 0; i < g_count; ++i) {
-        const Icon& icon = g_icons[i];
-        const bool selected = (int32_t)i == g_selected;
-        if (selected || (int32_t)i == g_hover) {
-            Compositor::FillRect(icon.x, icon.y, kCellW - 2u, kCellH - 2u,
+        g_icons[order[i]].col = (int32_t)i / g_rows;
+        g_icons[order[i]].row = (int32_t)i % g_rows;
+    }
+    Layout(g_area);
+}
+
+uint32_t Format(char* out, uint32_t size) {
+    uint32_t n = 0;
+    auto put = [&](char c) { if (n + 1 < size) out[n++] = c; };
+    auto num = [&](uint32_t v) {
+        char digits[10];
+        uint32_t k = 0;
+        do { digits[k++] = (char)('0' + v % 10); v /= 10; } while (v);
+        while (k) put(digits[--k]);
+    };
+    for (uint32_t i = 0; i < g_count; ++i) {
+        num((uint32_t)g_icons[i].col); put(' ');
+        num((uint32_t)g_icons[i].row); put(' ');
+        for (const char* c = g_icons[i].name; *c; ++c) put(*c);
+        put('\n');
+    }
+    if (size) out[n] = 0;
+    return n;
+}
+
+void Apply(const char* text, uint32_t len) {
+    uint32_t at = 0;
+    while (at < len) {
+        uint32_t end = at;
+        while (end < len && text[end] != '\n' && text[end] != '\r') ++end;
+        int32_t v[2] = {-1, -1};
+        uint32_t p = at;
+        for (int32_t k = 0; k < 2; ++k) {
+            if (p >= end || text[p] < '0' || text[p] > '9') break;
+            v[k] = 0;
+            while (p < end && text[p] >= '0' && text[p] <= '9' && v[k] < 1000) v[k] = v[k] * 10 + (text[p++] - '0');
+            if (p < end && text[p] == ' ') ++p;
+        }
+        char name[kNameMax];
+        uint32_t k = 0;
+        while (p < end && k + 1 < sizeof name) name[k++] = text[p++];
+        name[k] = 0;
+        if (v[1] >= 0)
+            for (uint32_t i = 0; i < g_count; ++i)
+                if (SameText(g_icons[i].name, name)) PlaceAt(i, v[0], v[1]);
+        at = end + 1;
+    }
+}
+
+namespace {
+
+// An icon whose cell has its top left corner at (cx, cy)
+void DrawIcon(const Icon& icon, uint32_t cx, uint32_t cy, bool selected, bool hover) {
+        if (selected || hover) {
+            Compositor::FillRect(cx, cy, kCellW - 2u, kCellH - 2u,
                                  selected ? theme::kAccent : theme::kBorderStrong);
-            Compositor::FillRect(icon.x + 1u, icon.y + 1u, kCellW - 4u, kCellH - 4u,
+            Compositor::FillRect(cx + 1u, cy + 1u, kCellW - 4u, kCellH - 4u,
                                  selected ? theme::kTaskBtnFocused : theme::kSurfaceHover);
         }
-        const uint32_t x = icon.x + (kCellW - kTile) / 2u, y = icon.y + 3u;
+        const uint32_t x = cx + (kCellW - kTile) / 2u, y = cy + 3u;
         for (int32_t row = 0; row < kCornerRows; ++row) {
             const uint32_t cut = kCorner[row], bottom = kTile - 1 - row;
             Compositor::DrawImage(x + cut, y + row, kTile - 2u * cut, 1,
@@ -296,8 +460,34 @@ void Render() {
         }
         Compositor::DrawImage(x, y + kCornerRows, kTile, kTile - 2 * kCornerRows,
                               icon.pixels + kCornerRows * kTile, kTile);
-        DrawLabel(icon.x, icon.y + 41u, icon.lines[0]);
-        DrawLabel(icon.x, icon.y + 50u, icon.lines[1]);
+        DrawLabel(cx, cy + 41u, icon.lines[0]);
+        DrawLabel(cx, cy + 50u, icon.lines[1]);
+}
+
+void Outline(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t color) {
+    Compositor::FillRect(x, y, w, 1, color);
+    Compositor::FillRect(x, y + h - 1u, w, 1, color);
+    Compositor::FillRect(x, y, 1, h, color);
+    Compositor::FillRect(x + w - 1u, y, 1, h, color);
+}
+
+}  // namespace
+
+void Render() {
+    for (uint32_t i = 0; i < g_count; ++i) {
+        if (g_dragging && (int32_t)i == g_drag) continue;
+        const Icon& icon = g_icons[i];
+        DrawIcon(icon, icon.x, icon.y, (int32_t)i == g_selected, (int32_t)i == g_hover);
+    }
+    if (g_dragging && g_drag >= 0) {
+        // Where it will land, then the icon under the pointer
+        int32_t col, row;
+        const int32_t x = (int32_t)g_icons[g_drag].x + g_drag_x - g_press_x;
+        const int32_t y = (int32_t)g_icons[g_drag].y + g_drag_y - g_press_y;
+        Nearest(x, y, col, row);
+        Outline(g_area.x + kMargin + (uint32_t)col * kCellW, g_area.y + (uint32_t)row * kCellH,
+                kCellW - 2u, kCellH - 2u, theme::kAccent);
+        DrawIcon(g_icons[g_drag], (uint32_t)(x < 0 ? 0 : x), (uint32_t)(y < 0 ? 0 : y), true, false);
     }
 }
 
@@ -325,5 +515,56 @@ bool Press(int32_t index, uint32_t now_ms) {
     }
     return doubled;
 }
+
+void BeginDrag(int32_t index, int32_t x, int32_t y) {
+    g_drag = index;
+    g_dragging = false;
+    g_press_x = g_drag_x = x;
+    g_press_y = g_drag_y = y;
+}
+
+bool DragMove(int32_t x, int32_t y) {
+    if (g_drag < 0) return false;
+    if (!g_dragging) {
+        const int32_t dx = x - g_press_x, dy = y - g_press_y;
+        if (dx * dx + dy * dy < kDragStart * kDragStart) return false;
+        g_dragging = true;
+        g_hover = -1;
+        g_last_click = -1;              // a drag is never the first half of a double click
+    }
+    if (x != g_drag_x || y != g_drag_y) {
+        g_drag_x = x;
+        g_drag_y = y;
+        RequestRedraw();
+    }
+    return true;
+}
+
+bool EndDrag(int32_t x, int32_t y) {
+    const int32_t index = g_drag;
+    const bool dragging = g_dragging;
+    g_drag = -1;
+    g_dragging = false;
+    if (index < 0 || !dragging) return false;
+    Icon& icon = g_icons[index];
+    int32_t col, row;
+    Nearest((int32_t)icon.x + x - g_press_x, (int32_t)icon.y + y - g_press_y, col, row);
+    RequestRedraw();
+    if (col == icon.col && row == icon.row) return false;
+    const int32_t other = At(col, row, index);
+    if (other >= 0) {                     // they trade places
+        g_icons[other].col = icon.col;
+        g_icons[other].row = icon.row;
+        Place(g_icons[other]);
+    }
+    icon.col = col;
+    icon.row = row;
+    Place(icon);
+    UpdateWidth();
+    return true;
+}
+
+bool DragPending() { return g_drag >= 0; }
+bool Dragging() { return g_dragging; }
 
 }}}

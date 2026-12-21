@@ -10,6 +10,29 @@ the left below the widgets. Click one to select it, double-click it to open
 it. Windows open to the right of the icons, but can be moved or maximized
 over them.
 
+### Moving and sorting the icons
+
+- **Drag** an icon to move it. It follows the pointer once the pointer has
+  moved 4 pixels; anything less is still a click. While you drag, an
+  outline shows where it will land.
+- **Drop it**: the icon lands in the nearest cell of a grid that covers
+  the desktop below the widgets. A cell is 88 × 62 pixels. If another
+  icon is already in that cell, the two icons trade places.
+- **Sort**: a right click on the bare desktop opens a menu with two more
+  entries. **Sort icons by name** arranges every icon again in columns, in
+  alphabetical order, ignoring case. **Sort icons by type** groups them by
+  category (`X-KOS-Category`, else the first of `Categories`), then by
+  name. Icons without a category go last.
+- **Saving**: each move or sort writes the positions to `/ETC/ICONS.CFG`,
+  one `col row name` line per icon, and the next login reads them back.
+- **Placement**: an icon keeps its cell while the cell is on the screen and
+  free. A new application, or an icon whose cell is gone (for example
+  after a smaller screen mode), takes the first free cell, column by
+  column. Delete the file to go back to the default order.
+- **New windows**: they leave free the columns at the left that hold
+  icons, up to the first empty column. An icon dragged to the middle of
+  the desktop does not push them aside.
+
 ## Entries
 
 Each file in `/usr/share/desktop` is one entry (`disk/usr/share/desktop` in
@@ -35,6 +58,7 @@ X-KOS-Autostart=false
 | `Icon` | picture on the desktop, drawn by the kernel (`ui/desktop_icons.cpp`), not a file: `terminal`, `files`, `ide`, `process`, `top`, `hardware`, `report`, `player`, `browser` or `clock`, with or without an extension. Any other value, or none, shows the first letter of the name |
 | `Terminal` | `true` (default): run the program in a new terminal window, as if typed there. `false`: start it in the background without a terminal |
 | `X-KOS-Priority` | order in the menu and on the desktop (lower first, then by name) |
+| `X-KOS-Category` | the type that **Sort icons by type** groups by: `System`, `Development`, `Internet`, `Multimedia`… |
 | `X-KOS-Autostart` | `true`: start it after login |
 
 KOs programs print to a terminal and read its keys, so they need

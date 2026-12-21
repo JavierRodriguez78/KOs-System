@@ -88,6 +88,7 @@ struct DesktopAppEntry {
     char exec[96];
     char comment[64];
     char icon[32];
+    char category[24];    // X-KOS-Category, else the first of Categories: the icons' type
     bool autostart;
     bool terminal;        // console program: runs in a new terminal window
     uint32_t priority;
@@ -108,8 +109,10 @@ static bool s_context_left = false;    // swallow the release of a menu click
 static bool s_context_mouse_tick = false;
 static bool s_context_keyboard_tick = false;
 static constexpr const char* kContextLabels[] = {
-    "Open Terminal", "Open Files", "Open IDE", "Applications"
+    "Open Terminal", "Open Files", "Open IDE", "Applications", "Sort icons by name", "Sort icons by type"
 };
+// Where the desktop icons were left (desktop_icons::Format): "col row name" lines
+static const int8_t* const kIconPositionsPath = reinterpret_cast<const int8_t*>("/ETC/ICONS.CFG");
 
 static uint32_t StrLen(const char* s) {
     if (!s) return 0;
@@ -223,6 +226,12 @@ static bool ParseDesktopEntryBuffer(const char* text, uint32_t len, DesktopAppEn
             out.terminal = !(StrEq(value, "false") || StrEq(value, "0") || StrEq(value, "no"));
         } else if (StrEq(key, "X-KOS-Autostart")) {
             out.autostart = StrEq(value, "true") || StrEq(value, "1") || StrEq(value, "yes");
+        } else if (StrEq(key, "X-KOS-Category")) {
+            StrCopy(out.category, sizeof(out.category), value);
+        } else if (StrEq(key, "Categories") && !out.category[0]) {
+            uint32_t n = 0;
+            while (value[n] && value[n] != ';' && n + 1u < sizeof(out.category)) { out.category[n] = value[n]; ++n; }
+            out.category[n] = 0;
         } else if (StrEq(key, "X-KOS-Priority")) {
             out.priority = ParseU32(value, 100u);
         }
@@ -438,10 +447,25 @@ static void DiscoverDesktopApplications() {
     }
 
     for (uint32_t i = 0; i < s_desktop_app_count; ++i)
-        kos::ui::desktop_icons::Add(s_desktop_apps[i].name, s_desktop_apps[i].icon);
+        kos::ui::desktop_icons::Add(s_desktop_apps[i].name, s_desktop_apps[i].icon, s_desktop_apps[i].category);
+    // Where the user left them, if they moved or sorted them
+    static char saved[kos::ui::desktop_icons::kMaxIcons * 64];
+    const int32_t n = kos::fs::g_fs_ptr->ReadFile(kIconPositionsPath, reinterpret_cast<uint8_t*>(saved), sizeof(saved));
+    if (n > 0) kos::ui::desktop_icons::Apply(saved, (uint32_t)n);
     kos::ui::desktop_icons::Layout(kos::ui::GetPlacementArea(0u));   // below the widgets
     kos::ui::SetPlacementInset(kos::ui::desktop_icons::Width());
     kos::ui::RequestRedraw();
+}
+
+// After an icon was moved or the icons sorted: keep the positions on the
+// disk, replacing the file, and let new windows leave the icons' columns free.
+static void SaveDesktopIconPositions() {
+    kos::ui::SetPlacementInset(kos::ui::desktop_icons::Width());
+    if (!kos::fs::g_fs_ptr) return;
+    static char text[kos::ui::desktop_icons::kMaxIcons * 64];
+    const uint32_t n = kos::ui::desktop_icons::Format(text, sizeof(text));
+    const int32_t written = kos::fs::g_fs_ptr->WriteFileMode(kIconPositionsPath, reinterpret_cast<const uint8_t*>(text), n, false);
+    kos::lib::serial_write(written == (int32_t)n ? "[WM] desktop icons saved\n" : "[WM] desktop icons: not saved\n");
 }
 
 static void LaunchAutostartDesktopApplications() {
@@ -614,6 +638,12 @@ static void DesktopContextAction(int row, ContextKind kind) {
             break;
         case 2: kos::ui::ide::Open(); break;
         case 3: ShowAppMenuWindow(); break;
+        case 4:
+        case 5:
+            kos::ui::desktop_icons::Sort(row == 4 ? kos::ui::desktop_icons::SortKey::Name
+                                                  : kos::ui::desktop_icons::SortKey::Type);
+            SaveDesktopIconPositions();
+            break;
     }
 }
 
@@ -699,7 +729,7 @@ static bool DesktopContextInput(const kos::input::InputEvent& ev, bool bare_desk
     if (!bare_desktop || !press || button != 2u || (ev.mouse_data.buttons & 1u)) return false;
     const auto& fb = kos::gfx::GetInfo();
     const int max_y = (int)fb.height - (s_taskbar_enabled ? (int)kTaskbarHeight : 0);
-    if (!kos_menu_open(&m, x, y, 168, 22, sizeof(kContextLabels) / sizeof(*kContextLabels),
+    if (!kos_menu_open(&m, x, y, 176, 22, sizeof(kContextLabels) / sizeof(*kContextLabels),
                        (int)fb.width, max_y)) return false;
     CloseAppMenuWindow();
     kos::ui::SetDesktopMenuActive(true);
@@ -750,12 +780,30 @@ static void DispatchQueuedInputEvents() {
 
         if (pointer && !s_login_active) {
             namespace icons = kos::ui::desktop_icons;
+            using kos::input::EventType;
+            // An icon pressed and not yet released: motion moves it, wherever
+            // the pointer is, and the release drops it in the nearest cell
+            if (icons::DragPending()) {
+                const int32_t px = ev.mouse_data.x, py = ev.mouse_data.y;
+                const bool up = (ev.type == EventType::MouseRelease && ev.mouse_data.changed_button == 1u) ||
+                                (ev.type == EventType::MouseMove && !(ev.mouse_data.buttons & 1u));
+                if (up) {
+                    const bool was_dragging = icons::Dragging();
+                    if (icons::EndDrag(px, py)) SaveDesktopIconPositions();
+                    if (was_dragging) continue;
+                } else if (ev.type == EventType::MouseMove && icons::DragMove(px, py)) {
+                    s_icon_launch = -1;
+                    continue;
+                }
+            }
             const bool bare = !targetWindow &&
                 ev.mouse_data.y < (int)kos::gfx::GetInfo().height - (int)kTaskbarHeight;
             const int32_t icon = bare ? icons::HitTest(ev.mouse_data.x, ev.mouse_data.y) : -1;
             icons::Hover(icon);
-            if (ev.type == kos::input::EventType::MousePress && ev.mouse_data.changed_button == 1u &&
-                icons::Press(icon, ServiceManager::UptimeMs())) s_icon_launch = icon;
+            if (ev.type == EventType::MousePress && ev.mouse_data.changed_button == 1u) {
+                if (icons::Press(icon, ServiceManager::UptimeMs())) s_icon_launch = icon;
+                if (icon >= 0) icons::BeginDrag(icon, ev.mouse_data.x, ev.mouse_data.y);
+            }
         }
 
         if (targetWindow == 0) {
