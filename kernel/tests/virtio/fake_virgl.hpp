@@ -115,6 +115,7 @@ struct FakeGpu final : CommandPort {
     std::map<uint32_t, size_t> born;        // when each was created: ids are used again
     std::map<uint32_t, Res> res;
     std::vector<uint32_t> log;
+    std::map<uint32_t, int> reads, writes;  // transfers from and to the device, by resource (#277)
     uint32_t refuse = 0, refuse_skip = 0;   // refuse `refuse` after letting refuse_skip of them through
     uint32_t refuse_with = resp::ERR_UNSPEC;
     uint32_t hang = 0, hang_skip = 0;       // the same, for silence
@@ -380,6 +381,7 @@ struct FakeGpu final : CommandPort {
                     break;
                 }
                 const bool up = h->type == cmd::TRANSFER_TO_HOST_3D;
+                ++(up ? writes : reads)[t->resource_id];
                 if (rs.hollow) return answer(resp::OK_NODATA);
                 if (up && buffer)
                     for (const Busy& u : busy) overwritten += u.res == t->resource_id && b.x < u.to && u.from < b.x + b.w;

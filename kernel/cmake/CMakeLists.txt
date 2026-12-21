@@ -718,6 +718,12 @@ add_custom_target(virtio_tests
             ${KOS_ROOT_DIR}/src/drivers/gpu/virgl_resources.cpp ${KOS_ROOT_DIR}/src/drivers/gpu/virgl_draw.cpp
             ${KOS_ROOT_DIR}/src/drivers/gpu/virgl_compute.cpp -o ${CMAKE_BINARY_DIR}/virtio_test_virgl_compute
     COMMAND ${CMAKE_BINARY_DIR}/virtio_test_virgl_compute
+    COMMAND c++ ${HDA_TEST_FLAGS} -DKOS_TELEMETRY_HOST ${KOS_ROOT_DIR}/tests/virtio/test_virgl_model.cpp
+            ${KOS_ROOT_DIR}/src/drivers/gpu/virgl_resources.cpp ${KOS_ROOT_DIR}/src/drivers/gpu/virgl_draw.cpp
+            ${KOS_ROOT_DIR}/src/drivers/gpu/virgl_compute.cpp ${KOS_ROOT_DIR}/src/drivers/gpu/virgl_model.cpp
+            ${KOS_SRC_DIR}/process/cpu_model.cpp ${KOS_SRC_DIR}/process/cpu_model_file.cpp
+            -o ${CMAKE_BINARY_DIR}/virtio_test_virgl_model
+    COMMAND ${CMAKE_BINARY_DIR}/virtio_test_virgl_model
     COMMAND c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/virtio/test_virgl_memory.cpp
             ${KOS_ROOT_DIR}/src/drivers/gpu/virgl_resources.cpp ${KOS_ROOT_DIR}/src/drivers/gpu/virgl_memory.cpp
             -o ${CMAKE_BINARY_DIR}/virtio_test_virgl_memory
@@ -1438,6 +1444,11 @@ add_custom_target(gpu-profile
 # Matrix products on the virtual GPU and the CPU (kernel/docs/gpu_compute.md)
 add_custom_target(gpu-compute-profile
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/gpu_compute_profile.py" "${ISO_OUT}" "${KOS_SEED}"
+    DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+
+# Model files on the virtual GPU against the CPU, and the boot check (#277, kernel/docs/gpu_compute.md)
+add_custom_target(gpu-model-test
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/gpu_model_test.py" "${ISO_OUT}" "${KOS_SEED}"
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 
 # The desktop and cube3d while the virtual GPU computes (kernel/docs/gpu_compute.md)

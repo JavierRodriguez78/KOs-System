@@ -133,9 +133,10 @@ order settles ties. With too little scratch, it returns `NoMemory` and no
 proposal.
 
 The adaptive service still uses the built-in 6 → 8 → 5 model, and nothing
-here changes that. The GPU inference (#277) and the choice between GPU and
-CPU (#278) will build on these files. Larger models will be trained in
-#279.
+here changes that. These files also run on the virtual GPU, with the same
+results ([models on the GPU](gpu_compute.md#models-on-the-gpu), #277). The
+choice between GPU and CPU (#278) will build on that. Larger models will be
+trained in #279.
 
 ## Tools
 

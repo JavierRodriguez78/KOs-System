@@ -3,6 +3,7 @@
 // include/drivers/gpu/virtio_gpu.hpp and kernel/docs/virtio_gpu.md.
 
 #include <drivers/gpu/virtio_gpu.hpp>
+#include <drivers/gpu/model_gpu.hpp>
 #include <drivers/gpu/gfx3d_device.hpp>
 #include <drivers/gpu/virtio_display.hpp>
 #include <arch/x86/hardware/pci/peripheral_component_intercontroller.hpp>
@@ -944,6 +945,8 @@ void VirtioGpuDriver::Describe(LineSink sink, void* ctx) {
                                i.scene_tried ? Gpu3dResultName(i.scene.result) : "not checked",
                                i.scene.step ? i.scene.step : "boot");
         }
+        sink(ctx, line);
+        modelgpu::Describe(line, sizeof line);
         sink(ctx, line);
         if (gs.stuck || gs.abandoned_bytes) {
             kos::sys::snprintf(line, sizeof line, "  %u resource(s) the device kept, %u KiB abandoned",
