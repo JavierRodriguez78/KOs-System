@@ -1098,7 +1098,48 @@ static int dns_gui_probe(void) {
         return 153;
     return emit("DNS GUI wait PASS\n") ? 0 : 154;
 }
+static int dns_deadline_probe(void) {
+    static const char slow[] = "slow.test", route[] = "route.test";
+    uint32_t addresses[2] = {};
+    int32_t retired[2] = {};
+    for (unsigned phase = 0; phase < 2; ++phase) {
+        const char* name = phase ? route : slow;
+        const unsigned length = phase ? sizeof(route) - 1 : sizeof(slow) - 1;
+        int32_t handles[2], status[2] = {KOS_SC_E_AGAIN, KOS_SC_E_AGAIN};
+        for (unsigned i = 0; i < 2; ++i) {
+            handles[i] = dns_call(KOS_SC_DNS_START, (uint32_t)name, length, phase ? 1500 : 900);
+            if (handles[i] <= 0 || handles[i] == retired[0] || handles[i] == retired[1]) return 180;
+        }
+        if (handles[0] == handles[1]) return 181;
+        for (unsigned n = 0; n < 250; ++n) {
+            unsigned pending = 0;
+            for (unsigned i = 0; i < 2; ++i) {
+                if (status[i] == KOS_SC_E_AGAIN)
+                    status[i] = dns_call(KOS_SC_DNS_POLL, handles[i], (uint32_t)&addresses[i], 0);
+                if (status[i] == KOS_SC_E_AGAIN) ++pending;
+            }
+            if (!pending) break;
+            (void)call(KOS_SC_SLEEP_TICKS, 1, 0, 0);
+        }
+        const int32_t expected = phase ? KOS_SC_OK : KOS_SC_E_TIMEOUT;
+        if (status[0] != expected || status[1] != expected) return 182;
+        if (phase ? (addresses[0] != 0xc0000209u || addresses[1] != 0xc0000209u) :
+                    (addresses[0] || addresses[1])) return 183;
+        for (unsigned i = 0; i < 2; ++i) {
+            if (dns_call(KOS_SC_DNS_CLOSE, handles[i], 0, 0) != KOS_SC_OK ||
+                dns_call(KOS_SC_DNS_POLL, handles[i], (uint32_t)&addresses[i], 0) != KOS_SC_E_HANDLE)
+                return 184;
+            if (!phase) retired[i] = handles[i];
+        }
+    }
+    return emit("dns deadline and reuse PASS\n") ? 0 : 185;
+}
+
 static int dns_standalone_probe(int cleanup_only) {
+    if (!cleanup_only) {
+        const int deadline = dns_deadline_probe();
+        if (deadline) return deadline;
+    }
     static const char slow[] = "slow.test", alias[] = "ALIAS.Test.", missing[] = "missing.test";
     static const char truncated[] = "truncated.test", disallowed[] = "outside.invalid";
     uint32_t first = 0, second = 0;

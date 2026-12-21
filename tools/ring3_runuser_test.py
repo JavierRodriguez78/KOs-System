@@ -465,6 +465,7 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
                         if user_dns:
                             command("runuser probe-dns")
                             try:
+                                visible("dns deadline and reuse PASS", 15)
                                 visible("dns nonblocking PASS", 10)
                             except RuntimeError:
                                 print("DNS writes:", [q.hex() for q in dns_queries], file=sys.stderr)
@@ -476,7 +477,7 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
                                 wait(lambda: screen().count("dns cleanup PASS") > before or
                                      "dns cleanup PASS" in screen().rsplit("runuser probe-dns-cleanup", 1)[-1],
                                      "DNS process exit releases unfinished handles", 15)
-                            for name in (b"slow", b"alias", b"missing", b"truncated"):
+                            for name in (b"slow", b"route", b"alias", b"missing", b"truncated"):
                                 assert any(q.startswith(bytes([len(name)]) + name + b"\x04test\x00")
                                            for q in dns_queries), dns_queries
                             print(f"Ring 3 DNS fixture PASS ({cpus} vCPU)", flush=True)
