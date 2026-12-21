@@ -156,8 +156,8 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
 
                         def command(text):
                             for c in text:
-                                if c in "+%_":
-                                    key("shift", {"+": "equal", "%": "5", "_": "minus"}[c])
+                                if c in "+%_~":
+                                    key("shift", {"+": "equal", "%": "5", "_": "minus", "~": "grave_accent"}[c])
                                 elif "A" <= c <= "Z":
                                     key("shift", c.lower())
                                 else:
@@ -565,8 +565,12 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
                             command("tree -d 1 'users/0/my tree'")
                             visible("[tree: depth or entry limit reached]")
                             fresh_output("tree users/21", "|-- private.txt")
-                            command("cd users/0")
-                            visible("root@kos:/home/users/0")
+                            command("cd '~/my tree'")
+                            visible("root@kos:~/my tree#")
+                            command("pwd")
+                            visible("\n/home/users/0/my tree\n")
+                            command("cd ~")
+                            visible("root@kos:~#")
                             output_after("runuser append notes.txt alpha", "", 0)
                             output_after("runuser append notes.txt beta", "", 0)
                             output_after("runuser cat notes.txt", "alphabeta", 0)
@@ -580,7 +584,7 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
                         if mutate:
                             if not io:
                                 command("cd users/0")
-                            visible("root@kos:/home/users/0")
+                            visible("root@kos:~#")
                             command("mv 'from leaf.txt' 'keep leaf.txt'")
                             visible("mv: already exists:")
                             command("mv 'from leaf.txt' ../21/stolen.txt")

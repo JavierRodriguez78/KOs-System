@@ -1,3 +1,4 @@
+#include <console/user_home.hpp>
 #include <kernel/power.hpp>
 #include <console/protected_text_ide.hpp>
 #include <kernel/boot_options.hpp>
@@ -59,9 +60,11 @@ Shell::Shell() : bufferIndex(0) {
 }
 
 void Shell::PrintPrompt() {
-    const int8_t* cwd = kos::sys::table()->cwd ? kos::sys::table()->cwd : (const int8_t*)"/";
-    // Prompt prefix: user@kos:
     const auto* usvc = kos::services::GetUserService();
+    char display[kos::services::user_home::PathCapacity];
+    const int8_t* real = kos::sys::table()->cwd ? kos::sys::table()->cwd : "/";
+    const int8_t* cwd = kos::console::user_home::PromptPath(real, usvc, display);
+    // Prompt prefix: user@kos:
     const int8_t* uname = usvc ? usvc->CurrentUserName() : (const int8_t*)"user";
     bool isRoot = usvc ? usvc->IsSuperuser() : false;
     tty.Write(uname);
@@ -284,7 +287,7 @@ void Shell::ExecuteCommand(const int8_t* command) {
     }
     if (kos::lib::String::strcmp(prog, "cd") == 0) {
         if (argc > 2) tty.Write("Usage: cd [directory]\n");
-        else if (kos::sys::table()->chdir(argc == 2 ? argv[1] : "/") != 0)
+        else if (kos::console::user_home::ChangeDirectory(argc == 2 ? argv[1] : "/") != 0)
             tty.Write("cd: directory not available\n");
         return;
     }

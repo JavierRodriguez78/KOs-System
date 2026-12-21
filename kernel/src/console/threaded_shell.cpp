@@ -1,3 +1,4 @@
+#include <console/user_home.hpp>
 #include <kernel/power.hpp>
 #include <process/cpu_telemetry.hpp>
 #include <process/cpu_quota_control.hpp>
@@ -283,7 +284,8 @@ void ThreadedShell::ShowPrompt() {
     TTY::Write("@kos:");
 
     // Current directory with basename colorized (closest VGA color to #27F5E7 = light cyan 11)
-    const int8_t* cwd = (const int8_t*)this->cwd;
+    char display[kos::services::user_home::PathCapacity];
+    const int8_t* cwd = kos::console::user_home::PromptPath(this->cwd, usvc, display);
     const int8_t* last_slash = nullptr;
     for (const int8_t* p = cwd; *p; ++p) if (*p == '/') last_slash = p;
     if (!last_slash) {
@@ -439,7 +441,7 @@ void ThreadedShell::RunCommandLine() {
 #endif
     if (kos::lib::String::strcmp(command, "cd") == 0) {
         if (argc > 2) TTY::Write("Usage: cd [directory]\n");
-        else if (kos::sys::table()->chdir(argc == 2 ? argv[1] : "/") != 0)
+        else if (kos::console::user_home::ChangeDirectory(argc == 2 ? argv[1] : "/") != 0)
             TTY::Write("cd: directory not available\n");
         return;
     }
