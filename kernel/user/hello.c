@@ -1226,6 +1226,41 @@ static int tcp_passive_read_byte(uint32_t socket, uint8_t expected) {
     return 0;
 }
 
+#ifndef KOS_RING3_LOOPBACK_TEST
+// Host-forwarded e1000 only: the NIC-less fixtures retain their byte protocol.
+// Each round completes before the next, so traffic spans multiple ring wraps.
+static int tcp_passive_sustained(uint32_t socket) {
+    uint8_t bytes[KOS_TEST_TCP_MAX_BYTES];
+    kos_test_tcp_result_t reply;
+    for (unsigned round = 0; round < 16; ++round) {
+        for (unsigned got = 0; got < sizeof(bytes);) {
+            if (tcp_test_call(KOS_SC_TEST_TCP_READ, socket, 1500, sizeof(bytes) - got) ||
+                tcp_test_poll(socket, &reply) || reply.result <= 0 ||
+                reply.count != (uint32_t)reply.result || reply.count > sizeof(bytes) - got) return 0;
+            for (unsigned i = 0; i < reply.count; ++i) {
+                unsigned pos = got + i;
+                uint8_t expected = (uint8_t)(round * 19u + pos * 13u + (pos >> 8));
+                if (reply.bytes[i] != expected) return 0;
+                bytes[pos] = expected ^ 0xa5u;
+            }
+            got += reply.count;
+        }
+        for (unsigned attempt = 0, sent = 0; sent < sizeof(bytes); ++attempt) {
+            if (attempt == 32 ||
+                tcp_test_call(KOS_SC_TEST_TCP_WRITE, socket, (uint32_t)(bytes + sent), sizeof(bytes) - sent) ||
+                tcp_test_poll(socket, &reply) || reply.count) return 0;
+            if (reply.result == KOS_SC_E_AGAIN) {
+                (void)call(KOS_SC_SLEEP_TICKS, 1, 0, 0);
+                continue;
+            }
+            if (reply.result <= 0 || (uint32_t)reply.result > sizeof(bytes) - sent) return 0;
+            sent += (uint32_t)reply.result;
+        }
+    }
+    return 1;
+}
+#endif
+
 #ifdef KOS_TCP_SS_TEST
 static int tcp_passive_listener_row(const kos_user_tcp_row_t* row) {
     return row->state == KOS_TCP_LISTENING && row->local_ipv4 &&
@@ -1344,6 +1379,9 @@ static int tcp_passive_probe(int orderly_close) {
     if (tcp_test_call(KOS_SC_TEST_TCP_WRITE, socket, (uint32_t)bytes, sizeof(bytes)) != KOS_SC_OK ||
         tcp_test_poll(socket, &reply) || reply.result != 1 || reply.count)
         return 165;
+#ifndef KOS_RING3_LOOPBACK_TEST
+    if (!tcp_passive_sustained(socket)) return 203;
+#endif
     // Wait for the peer to receive the reply before exiting with live handles.
     if (!tcp_passive_read_byte(socket, 83)) return 168;
     if (orderly_close) {
