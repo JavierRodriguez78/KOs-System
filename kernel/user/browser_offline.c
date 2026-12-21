@@ -27,7 +27,7 @@ static const struct Page pages[] = {
         "<p>Alt+Left and Alt+Right move through session history.</p>"
         "<p>Ctrl+L clears the address. Esc stops loading.</p>"
         "<p>F5 reloads the document. F6 toggles viewport width.</p>"
-        "<p>Page Up and Page Down scroll. End jumps to the final link.</p>"
+        "<p>The mouse wheel, Page Up and Page Down scroll. End jumps to the final link.</p>"
         "<p>Only built-in pages can open. History stays in memory.</p>"
         "<p><a href=about>Read about the browser</a></p></section>"),
     PAGE("about", "About KOs Browser",
@@ -307,6 +307,11 @@ int kos_demo_main(void) {
             if (e.type == KOS_GFX_EVENT_KEY_DOWN) { key(&e); dirty = 1; }
             if (e.type == KOS_GFX_EVENT_FOCUS_IN || e.type == KOS_GFX_EVENT_FOCUS_OUT) {
                 ui.active = e.type == KOS_GFX_EVENT_FOCUS_IN; dirty = 1;
+            }
+            if (e.type == KOS_GFX_EVENT_MOUSE_WHEEL) {      /* three lines a notch */
+                const int before = ui.scroll;
+                scroll_to(ui.scroll - KOS_GFX_WHEEL(e) * 3 * 22);
+                dirty |= ui.scroll != before;
             }
             if (e.type == KOS_GFX_EVENT_MOUSE_DOWN && KOS_GFX_MOUSE_BUTTON(e) == KOS_GFX_BUTTON_LEFT) {
                 mouse(KOS_GFX_MOUSE_X(e), KOS_GFX_MOUSE_Y(e)); dirty = 1;

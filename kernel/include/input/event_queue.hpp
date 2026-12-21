@@ -38,7 +38,11 @@ struct InputEvent {
             uint8_t changed_button;  // one bit on a button edge, 0 on motion
         } mouse_data;
         
+        // MouseScroll: the pointer (as in mouse_data) and the wheel's notches,
+        // dy > 0 when it turns away from the user (scroll up), dx > 0 right
         struct {
+            int32_t x;
+            int32_t y;
             int32_t dx;
             int32_t dy;
         } scroll_data;

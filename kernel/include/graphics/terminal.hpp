@@ -89,6 +89,8 @@ public:
     // Scrollback of the terminal in window winId (0: the current terminal)
     static void ScrollPageUp(uint32_t winId = 0);
     static void ScrollPageDown(uint32_t winId = 0);
+    // Mouse wheel: `lines` > 0 shows older output, < 0 newer
+    static void ScrollLines(uint32_t winId, int32_t lines);
     static void FollowOutput(uint32_t winId = 0);
     // Desktop pointer integration. Hover is the topmost unobscured terminal.
     // True while this gesture belongs to the scrollbar, including release.

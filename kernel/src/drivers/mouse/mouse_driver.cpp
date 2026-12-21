@@ -36,6 +36,30 @@ static inline void enqueue_mouse_event(kos::input::EventType type, uint8_t chang
     (void)kos::input::InputEventQueue::Instance().Enqueue(ev);
 }
 
+// The wheel turned `notches` (> 0: away from the user, scroll up)
+static inline void enqueue_scroll(int32_t notches) {
+    if (!notches) return;
+    int mx = 0, my = 0;
+    uint8_t buttons = 0;
+    kos::ui::GetMouseState(mx, my, buttons);
+    kos::input::InputEvent ev{};
+    ev.type = kos::input::EventType::MouseScroll;
+    ev.timestamp_ms = kos::services::ServiceManager::UptimeMs();
+    ev.scroll_data.x = mx;
+    ev.scroll_data.y = my;
+    ev.scroll_data.dy = notches;
+    (void)kos::input::InputEventQueue::Instance().Enqueue(ev);
+}
+
+// One command byte to the mouse; true if it answered ACK
+static bool mouse_command(uint8_t b) {
+    auto& ps2 = kos::drivers::ps2::PS2Controller::Instance();
+    ps2.WriteToMouse(b);
+    for (volatile int i = 0; i < 10000; ++i) {}
+    ps2.WaitRead();
+    return ps2.ReadData() == 0xFA;
+}
+
 // ---------------------------------------------------------------------------
 // VMware backdoor / vmmouse protocol (implemented by QEMU's vmport + vmmouse,
 // enabled by default on the i440fx "pc" machine, and by VMware/VirtualBox).
@@ -104,6 +128,7 @@ void MouseDriver::Activate()
     offset = 0;
     poff = 0;
     buttons = 0;
+    packetSize = MOUSE_PACKET_SIZE;
     vmAbsolute = false;
     vmButtons = 0;
     auto& ps2 = kos::drivers::ps2::PS2Controller::Instance();
@@ -161,6 +186,9 @@ void MouseDriver::Activate()
     kos::lib::serial_write("\n");
 #endif
 
+    // A wheel, if the mouse has one: 4-byte packets from now on
+    const bool wheel = EnableWheel();
+
     // Enable Data Reporting (0xF4)
     ps2.WriteToMouse(MOUSE_CMD_ENABLE_DATA_REPORTING);
     for (volatile int i = 0; i < 10000; ++i) {}
@@ -188,9 +216,30 @@ void MouseDriver::Activate()
     } else {
         Logger::LogKV("MOUSE", "ps2 relative");
     }
+    Logger::LogKV("MOUSE wheel", wheel ? "yes" : "no");
 
     // Notify higher-level handler
     if (handler) handler->OnActivate();
+}
+
+bool MouseDriver::EnableWheel()
+{
+    // The IntelliMouse knock: sample rates 200, 100, 80, then the ID is 3
+    // (https://wiki.osdev.org/PS/2_Mouse). Other mice keep ID 0.
+    static const uint8_t kKnock[3] = {200, 100, 80};
+    for (uint8_t rate : kKnock) {
+        if (!mouse_command(MOUSE_CMD_SET_SAMPLE_RATE) || !mouse_command(rate)) return false;
+    }
+    if (!mouse_command(MOUSE_CMD_GET_ID)) return false;
+    auto& ps2 = kos::drivers::ps2::PS2Controller::Instance();
+    ps2.WaitRead();
+    const uint8_t id = ps2.ReadData();
+    // Back to the default rate (100 samples a second)
+    (void)mouse_command(MOUSE_CMD_SET_SAMPLE_RATE);
+    (void)mouse_command(100);
+    if (id != MOUSE_ID_WHEEL) return false;
+    packetSize = MOUSE_WHEEL_PACKET_SIZE;
+    return true;
 }
 
 bool MouseDriver::EnableVmMouse()
@@ -256,6 +305,8 @@ void MouseDriver::DrainVmMouse()
                     enqueue_mouse_event(kos::input::EventType::MouseMove);
                 }
             }
+            // The wheel, in EDX: negative when it turns away from the user
+            enqueue_scroll(-(int32_t)(int8_t)(pkt.edx & 0xFFu));
             uint8_t mask = 0;
             if (status & kVmLeftButton)   mask |= 0x01;
             if (status & kVmRightButton)  mask |= 0x02;
@@ -296,6 +347,8 @@ void MouseDriver::DispatchPacket(const uint8_t* pkt)
         enqueue_mouse_event(kos::input::EventType::MouseMove);
     }
     DispatchButtons(pkt[0] & 0x07);
+    // IntelliMouse: the 4th byte is the wheel, negative away from the user
+    if (packetSize == MOUSE_WHEEL_PACKET_SIZE) enqueue_scroll(-(int32_t)(int8_t)pkt[3]);
     ::kos::drivers::mouse::g_mouse_packets++;
 }
 
@@ -335,7 +388,7 @@ void MouseDriver::ProcessByte(uint8_t b, uint8_t* buf, uint8_t& off, uint8_t sou
     }
 
     buf[off++] = b;
-    if (off < MOUSE_PACKET_SIZE) return;
+    if (off < packetSize) return;
     off = 0;
 
     if (handler == 0) return;

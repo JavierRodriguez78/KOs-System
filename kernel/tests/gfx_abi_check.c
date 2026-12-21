@@ -15,9 +15,10 @@
 #define OFF(t, f) __builtin_offsetof(t, f)
 
 CHECK(sizeof(void*) == 4);
-CHECK(KOS_GFX_ABI_VERSION == 2u);
+CHECK(KOS_GFX_ABI_VERSION == 3u);
 /* ABI 2: mouse events, carried in the existing event fields */
 CHECK(KOS_GFX_EVENT_MOUSE_DOWN == 7u && KOS_GFX_EVENT_MOUSE_UP == 8u && KOS_GFX_EVENT_MOUSE_MOVE == 9u);
+CHECK(KOS_GFX_EVENT_MOUSE_WHEEL == 10u);
 CHECK(KOS_GFX_BUTTON_LEFT == 1u && KOS_GFX_BUTTON_RIGHT == 2u && KOS_GFX_BUTTON_MIDDLE == 4u);
 
 CHECK(sizeof(kos_gfx_window_t) == 4);

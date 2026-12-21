@@ -2170,6 +2170,20 @@ bool FileBrowserComponent::OnInputEvent(const input::InputEvent& event) {
         handled = HandleMouseClick(event.mouse_data.x, event.mouse_data.y);
     else if (event.type == input::EventType::KeyPress)
         handled = HandleKey(static_cast<uint8_t>(event.key_data.key_code));
+    else if (!handled && event.type == input::EventType::MouseScroll && pager_visible_ &&
+             action_ == Action::None && !menu_.open && event.scroll_data.dy) {
+        // The wheel turns the list's pages
+        uint32_t pc = (entry_count_ + rows_per_page_ - 1u) / rows_per_page_;
+        if (pc == 0u) pc = 1u;
+        const bool back = event.scroll_data.dy > 0;
+        if (back ? page_ > 0u : page_ + 1u < pc) {
+            page_ = back ? page_ - 1u : page_ + 1u;
+            visible_count_ = 0;
+            pager_visible_ = false;
+            selected_ = last_clicked_ = -1;
+            handled = true;
+        }
+    }
     if (handled) { InvalidateContent(); kos::ui::InvalidateWindow(GetWindowId()); }
     return handled;
 }
@@ -2239,6 +2253,8 @@ bool ProcessMonitorComponent::OnInputEvent(const input::InputEvent& event) {
         used = kos::ui::ProcessViewer::OnKeyDown(static_cast<int8_t>(event.key_data.key_code & 0xFFu));
     } else if (event.type == input::EventType::MousePress && (event.mouse_data.changed_button == 1u)) {
         used = kos::ui::ProcessViewer::OnMouseDown(event.mouse_data.x, event.mouse_data.y);
+    } else if (event.type == input::EventType::MouseScroll) {
+        used = kos::ui::ProcessViewer::OnWheel(-3 * event.scroll_data.dy);
     }
     if (used) {
         InvalidateContent();
