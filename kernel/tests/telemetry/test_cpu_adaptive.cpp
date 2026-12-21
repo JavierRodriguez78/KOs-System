@@ -438,6 +438,210 @@ static void pilot_bursts() {
     CHECK(d.pilot.Sum().reverted >= 1 && d.pilot.Sum().reverted <= 10);
 }
 
+// ---- GPU or CPU for a model file (#278) -------------------------------------
+
+struct Placed {
+    Placement p;
+    PlaceInput in;
+    PlaceWhy why = PlaceWhy::NoModel;
+    bool retry = false;
+    Where step() { return p.Choose(in, why, retry); }
+};
+
+static PlaceInput place_input(GpuSide gpu, bool cpu_ok, bool worth, bool busy) {
+    PlaceInput in;
+    in.gpu = gpu; in.cpu_ok = cpu_ok; in.worth = worth; in.busy = busy;
+    return in;
+}
+
+static void place_auto() {
+    // Small: the CPU, however free the GPU
+    {
+        Placed t;
+        t.in = place_input(GpuSide::Ready, true, false, false);
+        for (int i = 0; i < 50; ++i) CHECK(t.step() == Where::Cpu && t.why == PlaceWhy::Small);
+        CHECK(t.p.Sum().changes == 0 && t.p.Sum().cpu == 50);
+    }
+    // Worth it and free: the CPU until kToGpuWindows in a row
+    {
+        Placed t;
+        t.in = place_input(GpuSide::Ready, true, true, false);
+        for (uint32_t i = 1; i < kToGpuWindows; ++i) CHECK(t.step() == Where::Cpu && t.why == PlaceWhy::Waiting);
+        CHECK(t.step() == Where::Gpu && t.why == PlaceWhy::Free);
+        CHECK(t.p.Sum().changes == 1 && t.p.Sum().to_gpu == 1);
+        // One busy window is not enough to leave; kToCpuWindows are
+        t.in.busy = true;
+        for (uint32_t i = 1; i < kToCpuWindows; ++i) CHECK(t.step() == Where::Gpu && t.why == PlaceWhy::Free);
+        CHECK(t.step() == Where::Cpu && t.why == PlaceWhy::Busy);
+        CHECK(t.step() == Where::Cpu && t.why == PlaceWhy::Busy);
+        // Back only after kToGpuWindows free ones
+        t.in.busy = false;
+        for (uint32_t i = 1; i < kToGpuWindows; ++i) CHECK(t.step() == Where::Cpu && t.why == PlaceWhy::Waiting);
+        CHECK(t.step() == Where::Gpu);
+        CHECK(t.p.Sum().changes == 3 && t.p.Sum().to_gpu == 2 && t.p.Sum().busy == kToCpuWindows + 1);
+    }
+    // Hysteresis: a GPU busy every other window never makes it switch
+    for (int start = 0; start < 2; ++start) {
+        Placed t;
+        t.in = place_input(GpuSide::Ready, true, true, false);
+        for (uint32_t i = 0; i < (start ? kToGpuWindows : 1u); ++i) t.step();
+        const Where at = t.p.Current();
+        const uint32_t changes = t.p.Sum().changes;
+        for (int i = 0; i < 200; ++i) {
+            t.in.busy = i % 2 == 0;
+            CHECK(t.step() == at);
+        }
+        CHECK(t.p.Sum().changes == changes);
+    }
+    // No usable GPU: the CPU, with the GPU's reason
+    const GpuSide sides[] = { GpuSide::NoDevice, GpuSide::Loading, GpuSide::NoRoom, GpuSide::Wrong, GpuSide::Failed, GpuSide::Lost };
+    const PlaceWhy whys[] = { PlaceWhy::NoDevice, PlaceWhy::Loading, PlaceWhy::NoRoom, PlaceWhy::Wrong, PlaceWhy::Failed, PlaceWhy::Lost };
+    for (int k = 0; k < 6; ++k) {
+        Placed t;
+        t.in = place_input(sides[k], true, true, false);
+        for (int i = 0; i < 10; ++i) CHECK(t.step() == Where::Cpu && t.why == whys[k]);
+        t.in.cpu_ok = false;            // and too slow for the CPU: not run
+        CHECK(t.step() == Where::None && t.why == whys[k]);
+    }
+    // Too slow for the CPU: nothing until the GPU has been free long enough
+    {
+        Placed t;
+        t.in = place_input(GpuSide::Ready, false, true, false);
+        for (uint32_t i = 1; i < kToGpuWindows; ++i) CHECK(t.step() == Where::None && t.why == PlaceWhy::Waiting);
+        CHECK(t.step() == Where::Gpu);
+        t.in.busy = true;
+        t.step();
+        CHECK(t.step() == Where::None && t.why == PlaceWhy::Busy);
+        CHECK(t.p.Sum().none == kToGpuWindows);
+    }
+}
+
+static void place_forced() {
+    // cpu: even with the GPU free and worth it
+    Placed t;
+    t.p.SetMode(RunMode::Cpu);
+    t.in = place_input(GpuSide::Ready, true, true, false);
+    for (int i = 0; i < 20; ++i) CHECK(t.step() == Where::Cpu && t.why == PlaceWhy::Forced);
+    t.in.cpu_ok = false;                // too slow: not run, and not moved to the GPU
+    CHECK(t.step() == Where::None && t.why == PlaceWhy::CpuTooSlow);
+    // gpu: at once, busy or not
+    Placed g;
+    g.p.SetMode(RunMode::Gpu);
+    g.in = place_input(GpuSide::Ready, true, false, true);
+    for (int i = 0; i < 20; ++i) CHECK(g.step() == Where::Gpu && g.why == PlaceWhy::Forced);
+    // Without a GPU nothing runs: no silent change to the CPU
+    g.in.gpu = GpuSide::NoDevice;
+    CHECK(g.step() == Where::None && g.why == PlaceWhy::NoDevice);
+    g.in.gpu = GpuSide::Ready;
+    CHECK(g.step() == Where::Gpu);
+    PlaceWhy why;
+    CHECK(g.p.Fallback(GpuFail::Error, true, why) == Where::None && why == PlaceWhy::Failed);
+    CHECK(g.p.Fallback(GpuFail::Busy, true, why) == Where::None && why == PlaceWhy::Busy);
+    // Back to auto: the hysteresis from the start
+    g.p.SetMode(RunMode::Auto);
+    g.in = place_input(GpuSide::Ready, true, true, false);
+    CHECK(g.step() == Where::Cpu && g.why == PlaceWhy::Waiting);
+}
+
+static void place_failures() {
+    Placed t;
+    t.in = place_input(GpuSide::Ready, true, true, false);
+    for (uint32_t i = 0; i < kToGpuWindows; ++i) t.step();
+    CHECK(t.p.Current() == Where::Gpu);
+    // Mid-inference: computed on the CPU at once
+    PlaceWhy why;
+    CHECK(t.p.Fallback(GpuFail::Error, true, why) == Where::Cpu && why == PlaceWhy::Failed);
+    CHECK(t.p.Sum().failures == 1 && t.p.Sum().gpu == 0 && t.p.Sum().cpu == kToGpuWindows);
+    // Tried again after kRetryWindows, then twice as long, up to the most
+    uint32_t wait = kRetryWindows;
+    for (int round = 0; round < 7; ++round) {
+        t.in.gpu = GpuSide::Failed;
+        uint32_t windows = 0;
+        do {
+            CHECK(t.step() == Where::Cpu && t.why == PlaceWhy::Failed);
+            ++windows;
+        } while (!t.retry && windows < 1000);
+        CHECK(windows == wait);
+        t.in.gpu = GpuSide::Ready;
+        for (uint32_t i = 0; i < kToGpuWindows; ++i) t.step();
+        CHECK(t.p.Current() == Where::Gpu);
+        t.p.Fallback(GpuFail::Error, true, why);
+        wait = wait * 2 > kMaxRetryWindows ? kMaxRetryWindows : wait * 2;
+    }
+    CHECK(t.p.Sum().retries == 7 && t.p.Sum().failures == 8);
+    // A reload that fails waits longer again
+    t.p.LoadFailed();
+    t.in.gpu = GpuSide::Failed;
+    uint32_t windows = 0;
+    do { t.step(); ++windows; } while (!t.retry && windows < 1000);
+    CHECK(windows == kMaxRetryWindows && t.p.Sum().failures == 9);
+    // Lost: never again
+    Placed l;
+    l.in = place_input(GpuSide::Ready, true, true, false);
+    for (uint32_t i = 0; i < kToGpuWindows; ++i) l.step();
+    CHECK(l.p.Fallback(GpuFail::Lost, true, why) == Where::Cpu && why == PlaceWhy::Lost);
+    l.in.gpu = GpuSide::Lost;
+    for (int i = 0; i < 2000; ++i) { CHECK(l.step() == Where::Cpu && l.why == PlaceWhy::Lost); CHECK(!l.retry); }
+    // Too slow for the CPU and failed: the rule decides
+    Placed s;
+    s.in = place_input(GpuSide::Ready, false, true, false);
+    for (uint32_t i = 0; i < kToGpuWindows; ++i) s.step();
+    CHECK(s.p.Fallback(GpuFail::Error, false, why) == Where::None);
+    // Late or no lock: busy, and the free windows count again
+    Placed b;
+    b.in = place_input(GpuSide::Ready, true, true, false);
+    for (uint32_t i = 0; i < kToGpuWindows; ++i) b.step();
+    CHECK(b.p.Fallback(GpuFail::Busy, true, why) == Where::Cpu && why == PlaceWhy::Busy);
+    CHECK(b.p.Sum().failures == 0 && b.p.Sum().busy == 1);
+    for (uint32_t i = 1; i < kToGpuWindows; ++i) CHECK(b.step() == Where::Cpu);
+    CHECK(b.step() == Where::Gpu);
+}
+
+// The engine with a model file run outside it
+struct FakeExternal final : ExternalModel {
+    cpumodel::Status status = cpumodel::Status::Loading;
+    uint32_t calls = 0;
+    cpumodel::Status Status() const override { return status; }
+    uint32_t Version() const override { return 7; }
+    uint8_t Trained() const override { return 0; }
+    cpumodel::Decision Infer(const float f[cpumodel::kInputs], Record& out) override {
+        ++calls;
+        cpumodel::Decision d;
+        d.status = cpumodel::Status::Ok;
+        d.proposed = true;
+        d.delta_pp = f[0] > 50.0f ? -5 : 5;
+        out.run = Where::Gpu;
+        out.place = PlaceWhy::Free;
+        out.wait_us = 1234;
+        return d;
+    }
+};
+
+static void external_model() {
+    Run t;
+    t.e.LoadModel(td::kWeights, sizeof td::kWeights, td::kInfo);
+    FakeExternal x;
+    t.e.SetExternal(&x);
+    // Loading: neither it nor the built-in model proposes
+    Record& r = t.step(kVeryHighFrameUs + 1000);
+    CHECK(r.rule.proposed && !r.model.proposed && x.calls == 0);
+    CHECK(r.model_status == cpumodel::Status::Loading && r.model_version == 7 && r.run == Where::None);
+    CHECK(t.e.ModelStatus() == cpumodel::Status::Loading);
+    x.status = cpumodel::Status::Ok;
+    t.step(kVeryHighFrameUs + 1000);
+    CHECK(x.calls == 1 && t.r.model.proposed && t.r.model.delta_pp == -5 && t.r.run == Where::Gpu &&
+          t.r.place == PlaceWhy::Free && t.r.wait_us == 1234 && t.r.model_status == cpumodel::Status::Ok);
+    // Not without a usable sample
+    Sample old = sample(t.seq + 1, kMiddle);
+    t.e.Step(&old, old.end_us + kMaxAgeUs + 1, t.r);
+    CHECK(x.calls == 1 && t.r.input == Input::Stale);
+    t.seq = old.seq;
+    // Back to the built-in model
+    t.e.SetExternal(nullptr);
+    t.step(kVeryHighFrameUs + 1000);
+    CHECK(x.calls == 1 && t.r.model.proposed && t.r.model_status == cpumodel::Status::Ok && t.r.run == Where::None);
+}
+
 int main() {
     pilot_gains();
     pilot_no_gain();
@@ -451,6 +655,10 @@ int main() {
     models();
     activity();
     budget_and_trace();
+    place_auto();
+    place_forced();
+    place_failures();
+    external_model();
     std::printf("cpu adaptive: %d checks, %d failed\n", g_checks, g_failed);
     return g_failed != 0;
 }

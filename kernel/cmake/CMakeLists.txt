@@ -661,6 +661,7 @@ add_custom_target(telemetry_tests
             -DKOS_TELEMETRY_HOST -I${KOS_INCLUDE_DIR} ${KOS_ROOT_DIR}/tests/telemetry/test_cpu_adaptive.cpp
             ${KOS_SRC_DIR}/process/cpu_adaptive.cpp ${KOS_SRC_DIR}/process/cpu_adaptive_pilot.cpp
             ${KOS_SRC_DIR}/process/cpu_model.cpp ${KOS_SRC_DIR}/process/cpu_quota_policy.cpp
+            ${KOS_SRC_DIR}/process/cpu_model_place.cpp
             -o ${CMAKE_BINARY_DIR}/adaptive_test
     COMMAND python3 -B ${KOS_ROOT_DIR}/../tools/cpu_model_ref.py --check
     COMMAND python3 -B ${KOS_ROOT_DIR}/../tools/cpu_model_file.py selftest

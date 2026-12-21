@@ -57,6 +57,9 @@ enum class Status : uint8_t {
     TooLarge,          // more parameters than kMaxParams
     BadChecksum,       // the CRC-32 does not match
     NoMemory,          // the storage given is too small for the model
+    // Model files in the adaptive service (#278)
+    Loading,           // being read, or checked on the GPU
+    NotRun,            // neither the CPU nor the GPU may run it now: see the record's place
 };
 
 // Inputs are normalised as (x - mean) / scale before the first layer

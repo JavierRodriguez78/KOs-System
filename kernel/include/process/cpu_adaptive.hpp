@@ -9,6 +9,7 @@
 #define KOS_PROCESS_CPU_ADAPTIVE_HPP
 
 #include <process/cpu_model.hpp>
+#include <process/cpu_model_place.hpp>
 #include <process/cpu_quota.hpp>
 #include <process/cpu_telemetry.hpp>
 
@@ -97,6 +98,23 @@ struct Record {
     int32_t quota_permille = -1;
     Proposal rule, model;
     uint32_t cost_us = 0;
+    // A model file (#278): where it ran and why; Where::None with the built-in model
+    Where run = Where::None;
+    PlaceWhy place = PlaceWhy::NoModel;
+    uint32_t wait_us = 0;          // spent waiting for the GPU: not the CPU's cost
+};
+
+// A model file run outside the engine, on the CPU or the GPU (#278,
+// cpu_model_runner.hpp). While one is set the built-in model is not used.
+class ExternalModel {
+public:
+    virtual cpumodel::Status Status() const = 0;  // Ok once loaded
+    virtual uint32_t Version() const = 0;
+    virtual uint8_t Trained() const = 0;
+    // One inference; fills in the record's run, place and wait_us
+    virtual cpumodel::Decision Infer(const float features[cpumodel::kInputs], Record& out) = 0;
+protected:
+    ~ExternalModel() = default;
 };
 
 struct Tally { uint32_t lower = 0, raise = 0, keep = 0, rejected = 0, dropped = 0; };
@@ -115,6 +133,8 @@ public:
     // Loads a model; a failed load leaves none, and its reason in the records
     cpumodel::Status LoadModel(const uint8_t* bytes, uint32_t size, const cpumodel::ModelInfo& info);
     void ClearModel();
+    // A model file in place of the built-in model; null: back to it
+    void SetExternal(ExternalModel* m) { external_ = m; }
     // Forgets the rule's history (the service was stopped); keeps the totals
     void Restart() { rule_.Reset(); over_run_ = 0; }
 
@@ -125,12 +145,13 @@ public:
     bool Charge(Record& r, uint32_t cost_us);
 
     const Totals& Sum() const { return totals_; }
-    cpumodel::Status ModelStatus() const { return model_status_; }
+    cpumodel::Status ModelStatus() const { return external_ ? external_->Status() : model_status_; }
     const cpumodel::Model& GetModel() const { return model_; }
 
 private:
     Rule rule_;
     cpumodel::Model model_;
+    ExternalModel* external_ = nullptr;
     cpumodel::Status model_status_ = cpumodel::Status::NoModel;
     uint32_t last_seq_ = 0;
     uint32_t over_run_ = 0;
