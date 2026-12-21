@@ -228,6 +228,8 @@ struct MailboxGuard {
 struct MailSocket {
     Client client{};
     Mailbox::Job pending_connect{};
+    Mailbox::Job pending_read{};
+    uint32_t read_started_ms{};
     bool connecting{};
 #if defined(KOS_TCP_SS_TEST) && defined(KOS_RING3_TCP_TEST)
     uint32_t diagnostic_handle{};
@@ -607,6 +609,18 @@ void service_loopback_peer() {
 }
 #endif
 
+Mailbox::Reply read_mail_stream(Client& client, uint16_t count) {
+    Mailbox::Reply reply{};
+    if (client.state == Client::State::Error) {
+        reply.result = KOS_SC_E_IO;
+    } else {
+        reply.count = client.read(reply.bytes, count);
+        reply.result = reply.count || client.state == Client::State::Eof
+            ? int32_t(reply.count) : KOS_SC_E_AGAIN;
+    }
+    return reply;
+}
+
 void service_mailboxes() {
 #ifdef KOS_TCP_PASSIVE_TEST
     if (passive_waiting.pcb && tcp_now_ms - passive_waiting.since >= passive_backlog_timeout_ms) {
@@ -679,6 +693,7 @@ void service_mailboxes() {
                 client.cancel();
                 socket.connecting = false;
                 socket.pending_connect = {};
+                socket.pending_read = {};
                 break;
             case MailOp::Connect: {
 #if defined(KOS_TCP_SS_TEST) && defined(KOS_RING3_TCP_TEST)
@@ -696,12 +711,11 @@ void service_mailboxes() {
                 break;
             }
             case MailOp::Read:
-                if (client.state == Client::State::Error) {
-                    reply.result = KOS_SC_E_IO;
-                } else {
-                    reply.count = client.read(reply.bytes, c.count);
-                    reply.result = reply.count || client.state == Client::State::Eof
-                        ? int32_t(reply.count) : KOS_SC_E_AGAIN;
+                reply = read_mail_stream(client, c.count);
+                if (reply.result == KOS_SC_E_AGAIN && c.timeout_ms) {
+                    socket.pending_read = job;
+                    socket.read_started_ms = tcp_now_ms;
+                    continue;
                 }
                 break;
             case MailOp::Write:
@@ -719,6 +733,20 @@ void service_mailboxes() {
                 break;
             }
             finish_mail(job, reply);
+        }
+        if (socket.pending_read.handle) {
+            const auto& read = socket.pending_read;
+            Mailbox::Reply reply{};
+            // Check expiry before consuming later data; a timeout leaves the
+            // stream open and those bytes available to the next read.
+            if (tcp_now_ms - socket.read_started_ms >= read.command.timeout_ms)
+                reply.result = KOS_SC_E_TIMEOUT;
+            else
+                reply = read_mail_stream(client, read.command.count);
+            if (reply.result != KOS_SC_E_AGAIN) {
+                finish_mail(read, reply);
+                socket.pending_read = {};
+            }
         }
         if (!socket.connecting) continue;
         const auto& connect = socket.pending_connect;

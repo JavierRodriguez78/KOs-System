@@ -57,6 +57,18 @@ int main() {
     CHECK(box.peek(11, a, reply, ticket));
     CHECK(box.acknowledge(11, a, ticket));
 
+    read.timeout_ms = Mailbox::MinReadTimeoutMs - 1;
+    CHECK(!box.submit(11, a, read));
+    read.timeout_ms = Mailbox::MaxReadTimeoutMs + 1;
+    CHECK(!box.submit(11, a, read));
+    read.timeout_ms = Mailbox::MinReadTimeoutMs;
+    CHECK(box.submit(11, a, read) && box.take(0, x));
+    CHECK(x.command.timeout_ms == read.timeout_ms && !box.submit(11, a, read));
+    Mailbox::Reply read_timeout{};
+    read_timeout.result = -110;
+    CHECK(box.finish(x, read_timeout) && box.peek(11, a, reply, ticket));
+    CHECK(reply.result == -110 && !reply.count && box.acknowledge(11, a, ticket));
+    read.timeout_ms = Mailbox::MaxReadTimeoutMs;
     CHECK(box.submit(11, a, read) && box.take(0, x));
     box.owner_exited(11);
     CHECK(!box.diagnostic_owner(0, a, uid));

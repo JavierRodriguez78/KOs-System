@@ -1367,6 +1367,11 @@ static int tcp_stream_probe(unsigned peer, int ss_probe) {
     if (tcp_test_call(KOS_SC_TEST_TCP_WRITE, h, 0, sizeof(data)) != KOS_SC_E_ADDRESS ||
         tcp_test_call(KOS_SC_TEST_TCP_READ, h, 0, KOS_TEST_TCP_MAX_BYTES + 1u) != KOS_SC_E_ARGUMENT)
         return 114;
+    // The local peer cannot send anything before receiving both requests.
+    // Prove expiry with no bytes and then exercise both handles normally.
+    if (tcp_test_call(KOS_SC_TEST_TCP_READ, h, 125, 1) != KOS_SC_OK ||
+        tcp_test_poll(h, &reply) || reply.result != KOS_SC_E_TIMEOUT || reply.count)
+        return 157;
     for (unsigned round = 0, sent = 0; sent < sizeof(data); ++round) {
         if (round == 300 || tcp_test_call(KOS_SC_TEST_TCP_WRITE, h, (uint32_t)(data + sent),
                                          sizeof(data) - sent) ||
@@ -1377,7 +1382,7 @@ static int tcp_stream_probe(unsigned peer, int ss_probe) {
     }
     for (unsigned round = 0, received = 0; received < sizeof(data); ++round) {
         if (round == 300) return ss_probe ? 134 : 117;
-        if (tcp_test_call(KOS_SC_TEST_TCP_READ, h, 0, sizeof(data) - received))
+        if (tcp_test_call(KOS_SC_TEST_TCP_READ, h, 5000, sizeof(data) - received))
             return 117;
         // A bad destination must not consume the ready result.
         int32_t bad = KOS_SC_E_AGAIN;
@@ -1386,12 +1391,6 @@ static int tcp_stream_probe(unsigned peer, int ss_probe) {
             if (bad == KOS_SC_E_AGAIN) (void)tcp_test_call(KOS_SC_SLEEP_TICKS, 1, 0, 0);
         }
         if (bad != KOS_SC_E_ADDRESS || tcp_test_poll(h, &reply)) return 118;
-        if (reply.result == KOS_SC_E_AGAIN) {
-            // The worker completed an empty read, not a blocking wait.
-            // Pace resubmission while the reference peer is still sending.
-            (void)tcp_test_call(KOS_SC_SLEEP_TICKS, 1, 0, 0);
-            continue;
-        }
         if (reply.result <= 0 || reply.count != (uint32_t)reply.result ||
             reply.count > sizeof(data) - received) return 119;
         for (unsigned i = 0; i < reply.count; ++i) response[received + i] = reply.bytes[i];
@@ -1478,29 +1477,28 @@ static int tcp_gui_probe(void) {
     kos_test_tcp_result_t reply;
     if (h <= 0 || tcp_test_poll(h, &reply) || reply.result || reply.count)
         return 143;
-    // Confirm an empty nonblocking read before notifying the host oracle.
     if (tcp_test_call(KOS_SC_TEST_TCP_READ, h, 0, 1) != KOS_SC_OK ||
         tcp_test_poll(h, &reply) || reply.result != KOS_SC_E_AGAIN || reply.count)
         return 144;
+    if (tcp_test_call(KOS_SC_TEST_TCP_READ, h, 99, 1) != KOS_SC_E_ARGUMENT ||
+        tcp_test_call(KOS_SC_TEST_TCP_READ, h, 65536, 1) != KOS_SC_E_ARGUMENT ||
+        tcp_test_call(KOS_SC_TEST_TCP_READ, h, 200, 1) != KOS_SC_OK ||
+        tcp_test_poll(h, &reply) || reply.result != KOS_SC_E_TIMEOUT || reply.count)
+        return 145;
+    // The host sends nothing until it sees W; the same stream must survive
+    // expiry and deliver a partial read when the peer sends a single byte.
     const uint8_t ready = 'W';
     if (tcp_test_call(KOS_SC_TEST_TCP_WRITE, h, (uint32_t)&ready, 1) != KOS_SC_OK ||
-        tcp_test_poll(h, &reply) || reply.result != 1 || reply.count)
-        return 145;
-    for (unsigned i = 0; i < 600; ++i) {
-        if (tcp_test_call(KOS_SC_TEST_TCP_READ, h, 0, 1) != KOS_SC_OK ||
-            tcp_test_poll(h, &reply))
-            return 146;
-        if (reply.result == KOS_SC_E_AGAIN) {
-            (void)tcp_test_call(KOS_SC_SLEEP_TICKS, 1, 0, 0);
-            continue;
-        }
-        if (reply.result != 1 || reply.count != 1 || reply.bytes[0] != 'R' ||
-            tcp_test_call(KOS_SC_TEST_TCP_CANCEL, h, 0, 0) != KOS_SC_OK ||
-            tcp_test_call(KOS_SC_TEST_TCP_POLL, h, (uint32_t)&reply, sizeof(reply)) != KOS_SC_E_HANDLE)
-            return 147;
-        return emit("TCP GUI wait PASS\n") ? 0 : 148;
-    }
-    return 149;
+        tcp_test_poll(h, &reply) || reply.result != 1 || reply.count ||
+        tcp_test_call(KOS_SC_TEST_TCP_READ, h, 5000, 2) != KOS_SC_OK ||
+        tcp_test_poll(h, &reply))
+        return 146;
+    if (reply.result != 1 || reply.count != 1 || reply.bytes[0] != 'R' ||
+        tcp_test_call(KOS_SC_TEST_TCP_READ, h, 5000, 1) != KOS_SC_OK ||
+        tcp_test_call(KOS_SC_TEST_TCP_CANCEL, h, 0, 0) != KOS_SC_OK ||
+        tcp_test_call(KOS_SC_TEST_TCP_POLL, h, (uint32_t)&reply, sizeof(reply)) != KOS_SC_E_HANDLE)
+        return 147;
+    return emit("TCP GUI wait PASS\n") ? 0 : 148;
 }
 
 static int tcp_cleanup_probe(const char* mode) {

@@ -254,11 +254,13 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
                         cmd.op = Mailbox::Op::Close;
                     } else {
                         if (!frame.edx || frame.edx > KOS_TEST_TCP_MAX_BYTES ||
-                            (op == KOS_SC_TEST_TCP_READ && frame.ecx)) {
+                            (op == KOS_SC_TEST_TCP_READ && frame.ecx &&
+                             (frame.ecx < Mailbox::MinReadTimeoutMs || frame.ecx > Mailbox::MaxReadTimeoutMs))) {
                             result = KOS_SC_E_ARGUMENT; break;
                         }
                         cmd.count = uint16_t(frame.edx);
                         cmd.op = op == KOS_SC_TEST_TCP_READ ? Mailbox::Op::Read : Mailbox::Op::Write;
+                        if (cmd.op == Mailbox::Op::Read) cmd.timeout_ms = uint16_t(frame.ecx);
                         if (cmd.op == Mailbox::Op::Write &&
                             uaccess::CopyFromUser(cmd.bytes, sizeof(cmd.bytes), frame.ecx, cmd.count) != uaccess::Result::Ok) {
                             result = KOS_SC_E_ADDRESS; break;

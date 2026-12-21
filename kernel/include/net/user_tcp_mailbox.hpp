@@ -9,6 +9,7 @@ namespace kos::net {
 class UserTcpMailbox {
 public:
     static constexpr unsigned StreamSlots = 2, Slots = StreamSlots + 1, MaxBytes = 512;
+    static constexpr uint16_t MinReadTimeoutMs = 100, MaxReadTimeoutMs = 5000;
     enum class Op : uint8_t { Connect, Read, Write, Close, Abort, Listen, Accept };
     struct Command {
         Op op{};
@@ -191,7 +192,11 @@ private:
         switch (c.op) {
         case Op::Connect: return c.ipv4 && c.port && !c.count &&
                                  c.timeout_ms >= 100 && c.timeout_ms <= 5000;
-        case Op::Read: case Op::Write:
+        case Op::Read:
+            return !c.ipv4 && !c.port && c.count && c.count <= MaxBytes &&
+                   (!c.timeout_ms || (c.timeout_ms >= MinReadTimeoutMs &&
+                                      c.timeout_ms <= MaxReadTimeoutMs));
+        case Op::Write:
             return !c.ipv4 && !c.port && !c.timeout_ms && c.count && c.count <= MaxBytes;
         case Op::Listen: return c.ipv4 && c.port && !c.count && !c.timeout_ms;
         case Op::Accept: return !c.ipv4 && !c.port && !c.count &&
