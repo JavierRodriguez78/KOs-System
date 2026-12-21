@@ -4,7 +4,8 @@
 
 #define KOS_USER_TCP_MAX_BYTES 512u
 
-/* Provisional loopback-only client ABI, using the normal Ring 3 version word.
+/* Provisional client and listener stream ABI, using the normal Ring 3
+   version word. Requires the existing test-image grants.
    READ:   EBX handle, ECX timeout (0 or 100-5000 ms), EDX count (1-512).
    WRITE:  EBX handle, ECX source pointer, EDX count (1-512).
    POLL:   EBX handle, ECX result pointer, EDX sizeof(kos_user_tcp_result_t).

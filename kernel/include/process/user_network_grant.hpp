@@ -19,9 +19,12 @@ namespace kos::process {
         case KOS_SC_DNS_START: case KOS_SC_DNS_POLL: case KOS_SC_DNS_CLOSE: case KOS_SC_DNS_TAKE:
             return dns;
         case KOS_SC_TCP_CONNECT_IPV4:
+            return profile == UserTcpProfile::LocalPair && peer == UserProcessContext::TcpFixtureLocalClient;
         case KOS_SC_TCP_READ: case KOS_SC_TCP_WRITE: case KOS_SC_TCP_POLL:
         case KOS_SC_TCP_CLOSE: case KOS_SC_TCP_CANCEL:
-            return profile == UserTcpProfile::LocalPair && peer == UserProcessContext::TcpFixtureLocalClient;
+            return (profile == UserTcpProfile::LocalPair && peer == UserProcessContext::TcpFixtureLocalClient) ||
+                ((profile == UserTcpProfile::PassiveFixture || profile == UserTcpProfile::LocalPair) &&
+                    peer == UserProcessContext::TcpFixtureListener);
         case KOS_SC_TCP_LISTEN_IPV4: case KOS_SC_TCP_ACCEPT:
         case KOS_SC_TEST_TCP_LISTEN: case KOS_SC_TEST_TCP_ACCEPT:
             return (profile == UserTcpProfile::PassiveFixture || profile == UserTcpProfile::LocalPair) &&

@@ -199,7 +199,7 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
             case KOS_SC_TCP_LISTEN_IPV4: case KOS_SC_TCP_ACCEPT:
             case KOS_SC_TEST_TCP_LISTEN: case KOS_SC_TEST_TCP_ACCEPT:
 #endif
-#ifdef KOS_RING3_LOOPBACK_PAIR_TEST
+#ifdef KOS_RING3_PASSIVE_TEST
             case KOS_SC_TCP_WRITE: case KOS_SC_TCP_READ: case KOS_SC_TCP_POLL:
             case KOS_SC_TCP_CLOSE: case KOS_SC_TCP_CANCEL:
 #endif
@@ -213,7 +213,7 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
                 const auto owner = grant.owner;
                 if (!owner) { result = KOS_SC_E_ACCESS; break; }
                 auto operation = op;
-#ifdef KOS_RING3_LOOPBACK_PAIR_TEST
+#ifdef KOS_RING3_PASSIVE_TEST
                 switch (op) {
                     case KOS_SC_TCP_WRITE:  operation = KOS_SC_TEST_TCP_WRITE; break;
                     case KOS_SC_TCP_READ:   operation = KOS_SC_TEST_TCP_READ; break;
