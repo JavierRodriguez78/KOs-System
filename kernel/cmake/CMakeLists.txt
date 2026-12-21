@@ -146,6 +146,13 @@ option(KOS_RING3_TCP_TEST "Expose isolated TCP only to the private Ring 3 test p
 option(KOS_TCP_PASSIVE_TEST "Enable only the private TCP passive mailbox fixture" OFF)
 option(KOS_RING3_PASSIVE_TEST "Opt in to the private Ring 3 passive TCP probe" OFF)
 option(KOS_RING3_LOOPBACK_TEST "Test Ring 3 accept through guest-only TCP loopback" OFF)
+option(KOS_RING3_LOOPBACK_PAIR_TEST "Test TCP between two guest-local Ring 3 processes" OFF)
+if(KOS_RING3_LOOPBACK_PAIR_TEST)
+    if(NOT KOS_RING3_LOOPBACK_TEST)
+        message(FATAL_ERROR "KOS_RING3_LOOPBACK_PAIR_TEST requires guest-only loopback")
+    endif()
+    target_compile_definitions(kernel_objs PRIVATE KOS_RING3_LOOPBACK_PAIR_TEST)
+endif()
 if(KOS_RING3_LOOPBACK_TEST)
     if(NOT KOS_RING3_PASSIVE_TEST OR KOS_TCP_SS_TEST)
         message(FATAL_ERROR "KOS_RING3_LOOPBACK_TEST requires a separate passive Ring 3 image")
@@ -286,6 +293,9 @@ target_include_directories(kernel_objs PRIVATE ${KOS_INCLUDE_DIR} ${KOS_ROOT_DIR
 # Build the bundled Ring 3 demo as a separate freestanding ELF32. Only
 # the explicitly selected shell command starts it in an isolated space.
 set(KOS_USER_HELLO_DEFINES)
+if(KOS_RING3_LOOPBACK_PAIR_TEST)
+    list(APPEND KOS_USER_HELLO_DEFINES -DKOS_RING3_LOOPBACK_PAIR_TEST)
+endif()
 if(KOS_TCP_SS_TEST)
     list(APPEND KOS_USER_HELLO_DEFINES -DKOS_TCP_SS_TEST)
 endif()
@@ -1332,7 +1342,11 @@ if(KOS_TCP_SERVER_TEST)
 endif()
 
 if(KOS_RING3_PASSIVE_TEST)
-    if(KOS_RING3_LOOPBACK_TEST)
+    if(KOS_RING3_LOOPBACK_PAIR_TEST)
+        add_custom_target(ring3-tcp-loopback-pair-test
+            COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_tcp_passive_test.py" "${ISO_OUT}" "${KOS_SEED}" --pair
+            DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+    elseif(KOS_RING3_LOOPBACK_TEST)
         add_custom_target(ring3-tcp-loopback-test
             COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_tcp_passive_test.py" "${ISO_OUT}" "${KOS_SEED}" --loopback
             DEPENDS iso diskimg USES_TERMINAL VERBATIM)

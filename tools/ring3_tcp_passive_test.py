@@ -13,9 +13,10 @@ from tcp_server_ipv4_test import read_exact
 
 
 class Probe:
-    def __init__(self, cpus, ss, loopback):
+    def __init__(self, cpus, ss, loopback, pair=False):
         self.ss = ss
         self.loopback = loopback
+        self.pair = pair
         if loopback:
             return
         self.address = "10.0.2.77" if cpus == 1 else "10.0.2.15"
@@ -60,6 +61,29 @@ class Probe:
             if "runuser: exit " in visible and "runuser: exit 0" not in visible:
                 raise RuntimeError(visible)
             return marker in visible and "runuser: exit 0" in visible
+
+        if self.pair:
+            command("runuser tcp-ungranted")
+            wait(lambda: completed("TCP capability denial PASS"), "client capability denial", 10)
+            command("clear")
+            wait(lambda: "runuser: exit " not in screen(), "clear last result", 5)
+            command("runuser probe-tcp-passive-denied")
+            wait(lambda: completed("TCP passive capability denial PASS"), "listener capability denial", 10)
+            for _ in range(2):
+                command("clear")
+                wait(lambda: "capability denial" not in screen() and "TCP pair PASS" not in screen(),
+                     "clear prior checkpoint", 5)
+                command("runuser probe-tcp-local-pair")
+
+                def pair_complete():
+                    visible = screen()
+                    if "TCP pair FAIL" in visible:
+                        raise RuntimeError(visible)
+                    return all(x in visible for x in ("TCP local server PASS",
+                               "TCP local client PASS", "Ring 3 TCP pair PASS"))
+
+                wait(pair_complete, "both protected processes and their cleanup", 20)
+            return
 
         if self.ss:
             command("adduser netalpha labpass")
@@ -139,16 +163,21 @@ class Probe:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) not in (3, 4) or (len(sys.argv) == 4 and sys.argv[3] not in ("--ss", "--loopback")):
-        raise SystemExit("usage: ring3_tcp_passive_test.py <iso> <seed> [--ss | --loopback]")
+    if len(sys.argv) not in (3, 4) or (len(sys.argv) == 4 and sys.argv[3] not in ("--ss", "--loopback", "--pair")):
+        raise SystemExit("usage: ring3_tcp_passive_test.py <iso> <seed> [--ss | --loopback | --pair]")
     iso, seed = [Path(p).resolve(strict=True) for p in sys.argv[1:3]]
     mode = sys.argv[3] if len(sys.argv) == 4 else ""
     ss = mode == "--ss"
-    loopback = mode == "--loopback"
+    pair = mode == "--pair"
+    loopback = pair or mode == "--loopback"
     for cpus in (1, 4):
         os.environ["KOS_QEMU_CPUS"] = str(cpus)
         with tempfile.TemporaryDirectory(prefix="kos-ring3-passive-") as work:
-            run(iso, seed, False, Path(work), scenario=Probe(cpus, ss, loopback))
+            run(iso, seed, False, Path(work), scenario=Probe(cpus, ss, loopback, pair))
+        if pair:
+            print(f"TCP Ring 3 local pair: PASS ({cpus} vCPU, no NIC, both owners isolated, port reused)",
+                  flush=True)
+            continue
         if loopback:
             print(f"TCP Ring 3 guest-only loopback: PASS ({cpus} vCPU, no NIC, two echoes and rebind)", flush=True)
             continue

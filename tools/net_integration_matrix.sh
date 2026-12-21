@@ -97,6 +97,11 @@ if [[ $group == all || $group == passive ]]; then
     run passive-loopback ring3-tcp-loopback-test -DKOS_TCP_LWIP=ON \
         -DKOS_TCP_MAILBOX_TEST=ON -DKOS_TCP_PASSIVE_TEST=ON \
         -DKOS_RING3_TCP_TEST=ON -DKOS_RING3_PASSIVE_TEST=ON -DKOS_RING3_LOOPBACK_TEST=ON
+    # The full local pair replaces the in-kernel reference client.
+    run passive-local-pair ring3-tcp-loopback-pair-test -DKOS_TCP_LWIP=ON \
+        -DKOS_TCP_MAILBOX_TEST=ON -DKOS_TCP_PASSIVE_TEST=ON \
+        -DKOS_RING3_TCP_TEST=ON -DKOS_RING3_PASSIVE_TEST=ON \
+        -DKOS_RING3_LOOPBACK_TEST=ON -DKOS_RING3_LOOPBACK_PAIR_TEST=ON
     # Enabling ss changes the image and replaces the passive test target.
     run passive-incoming-ss tcp-incoming-ss-test -DKOS_TCP_LWIP=ON \
         -DKOS_TCP_MAILBOX_TEST=ON -DKOS_TCP_PASSIVE_TEST=ON \

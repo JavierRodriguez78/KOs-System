@@ -198,6 +198,11 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
                 const auto owner = scheduler->UserTcpFixtureOwner(peer);
                 if (!owner) { result = KOS_SC_E_ACCESS; break; }
 #ifdef KOS_RING3_PASSIVE_TEST
+                if (op == KOS_SC_TEST_TCP_LISTEN || op == KOS_SC_TEST_TCP_ACCEPT) {
+                    if (peer != kos::process::UserProcessContext::TcpFixtureListener) {
+                        result = KOS_SC_E_ACCESS; break;
+                    }
+                }
                 if (op == KOS_SC_TEST_TCP_LISTEN) {
                     if (frame.ebx || frame.ecx || frame.edx) { result = KOS_SC_E_ARGUMENT; break; }
                     kos_user_process_info_t caller{};
@@ -214,9 +219,16 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
                     cmd.timeout_ms = uint16_t(frame.ecx);
                     result = tcp::SubmitMailbox(owner, frame.ebx, cmd) ? KOS_SC_OK : KOS_SC_E_HANDLE;
                 } else if (op == KOS_SC_TEST_TCP_OPEN) {
-                    result = KOS_SC_E_ACCESS;
+#ifdef KOS_RING3_LOOPBACK_PAIR_TEST
+                    if (peer != kos::process::UserProcessContext::TcpFixtureLocalClient) {
+                        result = KOS_SC_E_ACCESS; break;
+                    }
+#else
+                    result = KOS_SC_E_ACCESS; break;
+#endif
 #else
                 if (op == KOS_SC_TEST_TCP_OPEN) {
+#endif
                     if (frame.ebx < 100 || frame.ebx > 5000 || frame.ecx || frame.edx) {
                         result = KOS_SC_E_ARGUMENT; break;
                     }
@@ -226,7 +238,6 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
                     }
                     const auto h = tcp::OpenMailboxPeer(owner, peer, uint16_t(frame.ebx), caller.uid);
                     result = h ? int32_t(h) : KOS_SC_E_CAPACITY;
-#endif
                 } else if (op == KOS_SC_TEST_TCP_POLL) {
                     if (frame.edx != sizeof(kos_test_tcp_result_t)) {
                         result = KOS_SC_E_ARGUMENT; break;

@@ -1,3 +1,6 @@
+#ifdef KOS_RING3_LOOPBACK_PAIR_TEST
+#include <process/user_process.hpp>
+#endif
 #include <net/tcp_ipv4.hpp>
 
 #ifdef KOS_TCP_LWIP
@@ -551,7 +554,7 @@ void service_passive_fixture() {
 #endif
 #endif
 
-#ifdef KOS_RING3_LOOPBACK_TEST
+#if defined(KOS_RING3_LOOPBACK_TEST) && !defined(KOS_RING3_LOOPBACK_PAIR_TEST)
 // Reference peer uses the same worker but no mailbox handles. It begins
 // only after the actual Ring 3 server submits accept; no NIC is involved.
 void service_loopback_peer() {
@@ -700,9 +703,15 @@ void service_mailboxes() {
                 socket.diagnostic_handle = job.handle;
 #endif
                 ip_addr_t peer;
+#ifdef KOS_RING3_LOOPBACK_PAIR_TEST
+                IP_ADDR4(&peer, 127, 0, 0, 1);
+                const bool allowed = c.ipv4 == passive_peer && c.port == passive_port;
+#else
                 IP_ADDR4(&peer, 10, 0, 2, 100);
-                if (c.ipv4 == mailbox_ip && c.port >= mailbox_port &&
-                    c.port <= mailbox_timeout_port && client.connect(peer, c.port)) {
+                const bool allowed = c.ipv4 == mailbox_ip && c.port >= mailbox_port &&
+                    c.port <= mailbox_timeout_port;
+#endif
+                if (allowed && client.connect(peer, c.port)) {
                     socket.pending_connect = job;
                     socket.connecting = true;
                     continue;
@@ -1499,7 +1508,7 @@ void worker() {
 #endif
 #ifdef KOS_TCP_MAILBOX_TEST
         service_mailboxes();
-#ifdef KOS_RING3_LOOPBACK_TEST
+#if defined(KOS_RING3_LOOPBACK_TEST) && !defined(KOS_RING3_LOOPBACK_PAIR_TEST)
         service_loopback_peer();
 #endif
 #if defined(KOS_TCP_SS_TEST) && defined(KOS_RING3_TCP_TEST)
@@ -1524,11 +1533,17 @@ void worker() {
 
 #ifdef KOS_TCP_MAILBOX_TEST
 uint32_t OpenMailboxPeer(uint32_t owner, unsigned peer, uint16_t timeout_ms, uint32_t uid) {
-    if (peer > 2) return 0;
     Mailbox::Command cmd{};
     cmd.op = MailOp::Connect;
+#ifdef KOS_RING3_LOOPBACK_PAIR_TEST
+    if (peer != kos::process::UserProcessContext::TcpFixtureLocalClient) return 0;
+    cmd.ipv4 = passive_peer;
+    cmd.port = passive_port;
+#else
+    if (peer > 2) return 0;
     cmd.ipv4 = mailbox_ip;
     cmd.port = mailbox_port + peer;
+#endif
     cmd.timeout_ms = timeout_ms;
     MailboxGuard guard;
     return mailbox.open(owner, cmd, uid);

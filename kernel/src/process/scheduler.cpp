@@ -855,7 +855,11 @@ uint32_t Scheduler::UserTcpFixtureOwner(uint8_t& peer) {
         for (const auto& item : user_completions) {
             if (item.child != task->task_id) continue;
 #ifdef KOS_RING3_PASSIVE_TEST
-            const bool granted = item.context.tcp_fixture_peer == 3;
+            const bool granted = item.context.tcp_fixture_peer == UserProcessContext::TcpFixtureListener
+#ifdef KOS_RING3_LOOPBACK_PAIR_TEST
+                || item.context.tcp_fixture_peer == UserProcessContext::TcpFixtureLocalClient
+#endif
+                ;
 #else
             const bool granted = item.context.tcp_fixture_peer <= 2;
 #endif

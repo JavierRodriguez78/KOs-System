@@ -69,19 +69,28 @@ void RunUserHello(uint32_t argc, const char* const* argv, int32_t terminal) {
 #else
     constexpr bool ss_probe = false;
 #endif
+#ifdef KOS_RING3_LOOPBACK_PAIR_TEST
+    const bool loop_pair = is("probe-tcp-local-pair");
+    if (loop_pair && argc == 2) {
+#else
+    constexpr bool loop_pair = false;
     if ((is("probe-tcp-pair") || ss_probe) && argc == 2) {
+#endif
         uint32_t children[2]{};
         const uint32_t len = (uint32_t)kos_hello_user_end - (uint32_t)kos_hello_user_begin;
         for (unsigned i = 0; i < 2; ++i) {
             kos::lib::UserElf child;
-            const char* args[] = {"runuser", ss_probe ? "tcp-ss-stream" : "tcp-stream", i ? "1" : "0"};
+            const char* args[] = {"runuser", loop_pair ? "tcp-local-role" :
+                ss_probe ? "tcp-ss-stream" : "tcp-stream", i ? "1" : "0"};
 #ifdef KOS_TCP_SS_TEST
             if (ss_probe) {
                 inherited.uid = accounts[i]->uid;
                 inherited.gid = accounts[i]->gid;
             }
 #endif
-            inherited.tcp_fixture_peer = uint8_t(i);
+            inherited.tcp_fixture_peer = loop_pair ?
+                (i ? UserProcessContext::TcpFixtureLocalClient : UserProcessContext::TcpFixtureListener)
+                : uint8_t(i);
             if (child.Prepare(kos_hello_user_begin, len, 3, args) != kos::lib::UserElfResult::Ok)
                 break;
             children[i] = child.Start("tcp-ring3-probe", true, i ? smp::OnlineCount() - 1 : 0,
@@ -117,6 +126,7 @@ void RunUserHello(uint32_t argc, const char* const* argv, int32_t terminal) {
         TTY::Write(success ? "Ring 3 TCP pair PASS\n" : "Ring 3 TCP pair FAIL\n");
         return;
     }
+#ifndef KOS_RING3_LOOPBACK_PAIR_TEST
     if (argc == 2 && (is("probe-tcp-timeout") || is("probe-tcp-abandon") || is("probe-tcp-cancel")))
         inherited.tcp_fixture_peer = 2;
     if (argc == 2 && (is("probe-tcp-live-exit") || is("probe-tcp-gui")))
@@ -136,8 +146,9 @@ void RunUserHello(uint32_t argc, const char* const* argv, int32_t terminal) {
         inherited.uid = account->uid;
         inherited.gid = account->gid;
 #endif
-        inherited.tcp_fixture_peer = 3;
+        inherited.tcp_fixture_peer = UserProcessContext::TcpFixtureListener;
     }
+#endif
 #endif
 #endif
     kos::lib::UserElf program;

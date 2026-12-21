@@ -91,3 +91,15 @@ the successful listen result has been acknowledged. The row has a local
 endpoint only and disappears on cancellation, owner exit or interface
 change; `ss -tl` selects listeners. This does not enable a production socket
 API.
+
+### End-to-end Ring 3 loopback
+
+Add both KOS_RING3_LOOPBACK_TEST=ON and KOS_RING3_LOOPBACK_PAIR_TEST=ON
+to the private Ring 3 build above and run ring3-tcp-loopback-pair-test.
+There is no NIC and no synthetic kernel peer in this profile. One protected
+process listens on 127.0.0.1:19010; another connects to that exact endpoint
+after receiving its separate, explicit grant. Both own distinct handles,
+exchange bytes, and reject each other's read, poll and cancel operations.
+The harness checks denial for ungranted processes and runs two successive
+pairs to verify that exit releases the port. No service is started by
+default and no production or external network access is enabled.
