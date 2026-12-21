@@ -196,7 +196,7 @@ void push_event(uint32_t i, uint32_t type, uint32_t key, uint32_t text, uint32_t
         return;
     }
     if (s.q_count < N) { q_append(s, ev); return; }
-    if (type == KOS_GFX_EVENT_MOUSE_MOVE) return;            // dropped, not counted
+    if (type == KOS_GFX_EVENT_MOUSE_MOVE || type == KOS_GFX_EVENT_MOUSE_WHEEL) return;  // dropped, not counted
     if (type == KOS_GFX_EVENT_KEY_DOWN) { ++s.dropped; return; }
     uint32_t k = 0;
     while (k < s.q_count && s.q[(s.q_head + k) % N].ev.type != KOS_GFX_EVENT_KEY_DOWN &&
@@ -431,6 +431,19 @@ void AppWindowComponent::Render() {
 // manager asks MouseCapture() before its own hit test.
 bool AppWindowComponent::OnInputEvent(const kos::input::InputEvent& ev) {
     using kos::input::EventType;
+    if (ev.type == EventType::MouseScroll) {
+        kos::gfx::WindowDesc d;
+        if (!window || !ev.scroll_data.dy || !kos::ui::GetWindowDesc(window, d)) return false;
+        const int32_t x = ev.scroll_data.x - (int32_t)(d.x + 1);
+        const int32_t y = ev.scroll_data.y - (int32_t)(d.y + TitleBarHeight() + 1);
+        Locked g;
+        Slot& s = g_slots[slot];
+        if (s.state != State::Open || s.abi < 3) return false;
+        if (x < 0 || y < 0 || (uint32_t)x >= s.width || (uint32_t)y >= s.height) return false;
+        push_event(slot, KOS_GFX_EVENT_MOUSE_WHEEL, (uint32_t)x, (uint32_t)y, g_mods, (uint32_t)ev.scroll_data.dy,
+                   ev.timestamp_ms ? ev.timestamp_ms : now_ms(), s.mbuttons);
+        return false;           // nothing of the desktop's own to redraw
+    }
     if (ev.type != EventType::MousePress && ev.type != EventType::MouseRelease &&
         ev.type != EventType::MouseMove) return false;
     kos::gfx::WindowDesc d;

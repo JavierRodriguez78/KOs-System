@@ -28,6 +28,8 @@ public:
     static bool OnKeyDown(int8_t c);
     // A left-button press at screen coordinates; true if used
     static bool OnMouseDown(int32_t x, int32_t y);
+    // Mouse wheel: `rows` > 0 scrolls the list down, < 0 up
+    static bool OnWheel(int32_t rows);
 };
 
 }}

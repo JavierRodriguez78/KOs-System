@@ -239,6 +239,9 @@ int g_out_ls[256];
 int g_out_nl = 0;
 bool g_panel = false, g_panel_ok = false;
 int g_panel_top = 0, g_panel_sel = -1;
+// The mouse wheel moves the view away from the cursor (or the build output's
+// selection); a key or a click brings them back into view
+bool g_follow_cursor = true, g_follow_panel = true;
 char g_panel_title[160];
 kcc_diagnostic::Diagnostic g_diags[64];
 int g_ndiags = 0, g_diag_cur = -1, g_err_line = -1;
@@ -1698,7 +1701,9 @@ void IdeComponent::Render() {
     Layout L = layout();
     if (!L.ok) return;
     using kos::gfx::Compositor;
-    keep_cursor_visible(L);
+    if (g_follow_cursor) keep_cursor_visible(L);
+    if (g_top > g_nl - (int)L.rows) g_top = g_nl - (int)L.rows;
+    if (g_top < 0) g_top = 0;
 
     // Toolbar
     Compositor::FillRect(L.cx, L.cy, L.cw, kToolbarH, kBarBg);
@@ -1775,7 +1780,7 @@ void IdeComponent::Render() {
         draw_text(L.cx + 6, L.panelY + 1, g_panel_title, 0xFFFFFFFFu, (L.cw - 200) / kCharW);
         const char* hint = g_ndiags ? "F8 next   Esc close" : "Esc close";
         draw_text(L.cx + L.cw - (slen(hint) + 1) * kCharW, L.panelY + 1, hint, 0xFFE5E7EBu);
-        if (g_panel_sel >= 0) {
+        if (g_panel_sel >= 0 && g_follow_panel) {
             if (g_panel_sel < g_panel_top) g_panel_top = g_panel_sel;
             if (g_panel_sel >= g_panel_top + (int)L.panelLines) g_panel_top = g_panel_sel - (int)L.panelLines + 1;
         }
@@ -1835,6 +1840,8 @@ bool IdeComponent::OnInputEvent(const input::InputEvent& ev) {
     }
     Layout L = layout();
     if (!L.ok) return false;
+    if (ev.type == input::EventType::KeyPress || ev.type == input::EventType::MousePress)
+        g_follow_cursor = g_follow_panel = true;
     if (context_input(ev, L)) { InvalidateContent(); return true; }
     if (ev.type == input::EventType::KeyPress) {
         const uint8_t c = (uint8_t)(ev.key_data.key_code & 0xFFu);
@@ -1848,14 +1855,26 @@ bool IdeComponent::OnInputEvent(const input::InputEvent& ev) {
         if (handled) InvalidateContent();
         return handled;
     }
-    if (ev.type == input::EventType::MouseScroll && L.treeW && g_tree_focus &&
-        g_prompt == Prompt::None && !g_help) {
-        int rows[kcc_tree::kMaxNodes];
-        const int delta = ev.scroll_data.dy > 0 ? -3 : ev.scroll_data.dy < 0 ? 3 : 0;
-        tree_scroll(delta, static_cast<int>(L.treeRows), g_tree.Visible(rows));
+    if (ev.type == input::EventType::MouseScroll) {
+        // Three lines a notch, in the part under the pointer
+        if (g_prompt != Prompt::None || g_help || g_context.open || !ev.scroll_data.dy) return false;
+        const int mx = ev.scroll_data.x, my = ev.scroll_data.y;
+        const int delta = -3 * ev.scroll_data.dy;
+        if (my < (int)L.edY || my >= (int)L.statusY) return false;
+        if (L.panelH && my >= (int)L.panelY) {
+            g_follow_panel = false;
+            g_panel_top += delta;      // Render keeps it in range
+        } else if (L.treeW && mx < (int)L.editX) {
+            int rows[kcc_tree::kMaxNodes];
+            tree_scroll(delta, static_cast<int>(L.treeRows), g_tree.Visible(rows));
+        } else {
+            g_follow_cursor = false;
+            g_top += delta;            // Render keeps it in range
+        }
         InvalidateContent();
         return true;
     }
+
     if (ev.type != input::EventType::MousePress || ev.mouse_data.changed_button != 1u) return false;
     const int mx = ev.mouse_data.x, my = ev.mouse_data.y;
     if (g_help) { g_help = false; InvalidateContent(); return true; }

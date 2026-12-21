@@ -758,6 +758,9 @@ static bool DesktopContextInput(const kos::input::InputEvent& ev, bool bare_desk
     return true;
 }
 
+// Lines a terminal scrolls for each notch of the mouse wheel
+static constexpr int32_t kWheelLines = 3;
+
 static void DispatchQueuedInputEvents() {
     kos::input::InputEvent ev{};
     uint32_t processed = 0;
@@ -778,6 +781,24 @@ static void DispatchQueuedInputEvents() {
         } latency_record{ev.timestamp_us};
 
         uint32_t targetWindow = ev.target_window;
+        // The wheel scrolls the window under the pointer, focused or not:
+        // a terminal's scrollback here, anything else in its component
+        if (ev.type == kos::input::EventType::MouseScroll) {
+            if (s_login_active || kos::gfx::Terminal::ScrollbarCaptured()) continue;
+            if (s_context_menu.open) continue;
+            const auto bar_y = (int)kos::gfx::GetInfo().height - (int)kTaskbarHeight;
+            if (s_taskbar_enabled && ev.scroll_data.y >= bar_y) continue;
+            bool onTitle = false;
+            uint32_t hit = 0;
+            if (!kos::ui::HitTest(ev.scroll_data.x, ev.scroll_data.y, hit, onTitle) || !hit || onTitle) continue;
+            if (kos::gfx::Terminal::ForWindow(hit) != kos::gfx::Terminal::kNone) {
+                kos::gfx::Terminal::ScrollLines(hit, ev.scroll_data.dy * kWheelLines);
+                continue;
+            }
+            kos::ui::IUIComponent* c = kos::ui::WindowRegistry::Instance().GetComponent(hit);
+            if (c && c->OnInputEvent(ev)) (void)kos::ui::InvalidateWindow(hit);
+            continue;
+        }
         const bool pointer = ev.type == kos::input::EventType::MouseMove ||
             ev.type == kos::input::EventType::MousePress || ev.type == kos::input::EventType::MouseRelease;
         if (pointer) {

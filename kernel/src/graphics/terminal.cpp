@@ -726,12 +726,13 @@ void Terminal::RenderWindow(uint32_t winId) {
 }
 
 namespace {
-void scroll_page(Term& t, bool older) {
+// Move the view `step` rows (0: a page) towards older or newer output
+void scroll_by(Term& t, bool older, uint32_t step) {
     kos::gfx::WindowDesc desc{};
     if (!kos::ui::GetWindowDesc(t.windowId, desc)) return;
     const auto rows = visible_rows(t, desc);
     if (!rows) return;
-    const auto page = rows > 1 ? rows - 1 : 1;
+    const auto page = step ? step : (rows > 1 ? rows - 1 : 1);
     const auto maxBack = t.cursorRow + 1 > rows ? t.cursorRow + 1 - rows : 0;
     const auto back = t.scrollOffset < maxBack ? t.scrollOffset : maxBack;
     const auto top = back + page < maxBack ? back + page : maxBack;
@@ -741,6 +742,7 @@ void scroll_page(Term& t, bool older) {
         ++g_version;
     }
 }
+void scroll_page(Term& t, bool older) { scroll_by(t, older, 0); }
 }
 
 void Terminal::ScrollPageUp(uint32_t winId) {
@@ -751,6 +753,13 @@ void Terminal::ScrollPageUp(uint32_t winId) {
 void Terminal::ScrollPageDown(uint32_t winId) {
     IrqOff g;
     if (auto* t = get(winId ? ForWindow(winId) : Current())) scroll_page(*t, false);
+}
+
+void Terminal::ScrollLines(uint32_t winId, int32_t lines) {
+    if (!lines || !winId) return;
+    IrqOff g;
+    if (auto* t = get(ForWindow(winId)))
+        scroll_by(*t, lines > 0, (uint32_t)(lines > 0 ? lines : -lines));
 }
 
 void Terminal::FollowOutput(uint32_t winId) {

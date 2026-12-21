@@ -25,7 +25,7 @@ namespace kos{
                 // Command port to send commands to the mouse
                 Port8Bit commandport;
                 // Buffer to store incoming mouse data
-                uint8_t buffer[3];
+                uint8_t buffer[4];
                 // Current offset in the buffer
                 uint8_t offset;
                 // Buttons currently pressed
@@ -33,7 +33,9 @@ namespace kos{
                 // Mouse event handler
                 MouseEventHandler* handler;
                 // Polling buffer for fallback mode
-                uint8_t pbuf[3];
+                uint8_t pbuf[4];
+                // 3, or 4 when the mouse has a wheel (IntelliMouse)
+                uint8_t packetSize = 3;
                 uint8_t poff = 0;
                 // Debug: dump raw bytes for a short duration
                 bool dumpEnabled = false;
@@ -48,6 +50,8 @@ namespace kos{
                 void DispatchPacket(const uint8_t* pkt);
                 // Emit button down/up events for changes against `buttons`.
                 void DispatchButtons(uint8_t newMask);
+                // Switch a PS/2 mouse to the IntelliMouse protocol (a wheel). True if it has one.
+                bool EnableWheel();
                 // Probe and enable the vmmouse absolute protocol. Returns true on success.
                 bool EnableVmMouse();
                 // Drain queued vmmouse packets and dispatch absolute positions.
@@ -87,6 +91,9 @@ namespace kos{
                     // True when the pointer is driven by the absolute vmmouse protocol
                     // (host and guest cursor stay in sync under QEMU/VMware).
                     bool IsAbsolute() const { return vmAbsolute; }
+
+                    // True when the PS/2 mouse reports a wheel
+                    bool HasWheel() const { return packetSize == 4; }
             };
         }
     }

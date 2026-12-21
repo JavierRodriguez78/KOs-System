@@ -538,6 +538,17 @@ bool ProcessViewer::OnKeyDown(int8_t ch) {
     return true;
 }
 
+bool ProcessViewer::OnWheel(int32_t rows) {
+    if (!rows || g_nprocs <= g_visible_rows) return false;
+    const uint32_t max = g_nprocs - g_visible_rows;
+    uint32_t top = g_top_row;
+    if (rows < 0) top = top > (uint32_t)-rows ? top - (uint32_t)-rows : 0;
+    else top = top + (uint32_t)rows < max ? top + (uint32_t)rows : max;
+    if (top == g_top_row) return false;
+    g_top_row = top;
+    return true;
+}
+
 bool ProcessViewer::OnMouseDown(int32_t x, int32_t y) {
     for (uint32_t b = 0; b < B_COUNT; ++b) {
         if (inside(x, y, g_btn[b])) {

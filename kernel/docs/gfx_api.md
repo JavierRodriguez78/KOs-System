@@ -2,7 +2,8 @@
 
 Status: **the 2D API is complete (#5–#9)**: windows open and close,
 frames are presented, and keyboard, focus and close events are delivered.
-Since ABI 2 windows can also get mouse events (see "Mouse").
+Since ABI 2 windows can also get mouse events (see "Mouse"), and since ABI 3
+the mouse wheel.
 `gfxdemo` shows it working, and `player` uses the mouse. The CPU 3D renderer built on top of it is
 described in [gfx3d.md](gfx3d.md) (#10–#15).
 Tracking issue: #4.
@@ -222,6 +223,7 @@ programs together (two frames per window; a full 1024×768 window takes
 | `MOUSE_DOWN` | a mouse button pressed over the client area (ABI 2) |
 | `MOUSE_UP` | that button released, wherever the pointer is (ABI 2) |
 | `MOUSE_MOVE` | the pointer moved (ABI 2) |
+| `MOUSE_WHEEL` | the wheel turned over the client area (ABI 3) |
 
 Key events go only to the focused window, and keys typed in a program's
 window are not offered to other programs or to the shell. `key` is a `KOS_GFX_KEY_*` code for
@@ -257,6 +259,12 @@ programs built before ABI 2 never see an event type they do not know.
   | `KOS_GFX_MOUSE_X(ev)`, `KOS_GFX_MOUSE_Y(ev)` | `key`, `text` | position from the client area's top-left pixel, signed; may be outside the area while a button is held |
   | `KOS_GFX_MOUSE_BUTTON(ev)` | `flags` | `DOWN`/`UP`: the button that changed (`KOS_GFX_BUTTON_LEFT`, `RIGHT`, `MIDDLE`) |
   | `KOS_GFX_MOUSE_BUTTONS(ev)` | `count` | the buttons held after the event |
+  | `KOS_GFX_WHEEL(ev)` | `flags` | `MOUSE_WHEEL`: notches, signed; > 0 when the wheel turned away from the user (scroll up), < 0 towards the user (scroll down) |
+
+- **Wheel (ABI 3):** windows opened with `abi_version` 3 or later get
+  `MOUSE_WHEEL` while the pointer is over their client area, focused or
+  not. The desktop's own windows scroll with it too (see
+  [mouse.md](mouse.md)).
 
 - **Moves are merged:** a `MOUSE_MOVE` replaces one still waiting at the
   end of the queue. When the queue is full, moves are dropped without
@@ -271,7 +279,7 @@ hit test.
 
 Each window has a bounded queue of `KOS_GFX_EVENT_QUEUE` (64) events. When it
 is full, only `KEY_DOWN` events are dropped (and counted), and `MOUSE_MOVE`
-(not counted). `KEY_UP`, `MOUSE_DOWN/UP`, `FOCUS_*` and `CLOSE` are never
+and `MOUSE_WHEEL` (not counted). `KEY_UP`, `MOUSE_DOWN/UP`, `FOCUS_*` and `CLOSE` are never
 lost: each takes the place of the oldest queued `KEY_DOWN` or `MOUSE_MOVE`, so a program always learns that a key was released, that
 it lost focus or that it should close. The count of dropped events comes as
 an `OVERFLOW` event: queued in order before the next event once there is

@@ -24,6 +24,9 @@ namespace kos::drivers::mouse {
     // Mouse device commands
     constexpr uint8_t MOUSE_CMD_SET_DEFAULTS         = 0xF6;
     constexpr uint8_t MOUSE_CMD_ENABLE_DATA_REPORTING= 0xF4;
+    constexpr uint8_t MOUSE_CMD_SET_SAMPLE_RATE      = 0xF3;
+    constexpr uint8_t MOUSE_CMD_GET_ID               = 0xF2;
+    constexpr uint8_t MOUSE_ID_WHEEL                 = 0x03; // IntelliMouse: 4-byte packets
 
     // Command byte flags
     constexpr uint8_t MOUSE_ENABLE_IRQ12_BIT         = 0x02;
@@ -31,6 +34,7 @@ namespace kos::drivers::mouse {
 
     // Packet and data
     constexpr uint8_t MOUSE_PACKET_SIZE              = 3;
+    constexpr uint8_t MOUSE_WHEEL_PACKET_SIZE        = 4;
     constexpr uint8_t MOUSE_SYNC_BIT                 = 0x08;
 
     // Timing and diagnostics
