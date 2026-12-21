@@ -1466,6 +1466,11 @@ add_custom_target(gpu-model-test
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/gpu_model_test.py" "${ISO_OUT}" "${KOS_SEED}"
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 
+# GPU or CPU for the adaptive service's model file (#278, kernel/docs/cpu_adaptive.md#gpu-or-cpu)
+add_custom_target(gpu-cpu-choice-test
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/gpu_cpu_choice_test.py" "${ISO_OUT}" "${KOS_SEED}"
+    DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+
 # The desktop and cube3d while the virtual GPU computes (kernel/docs/gpu_compute.md)
 add_custom_target(gpu-async-latency
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/gpu_async_latency.py" "${ISO_OUT}" "${KOS_SEED}"

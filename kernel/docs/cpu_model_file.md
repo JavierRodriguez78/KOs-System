@@ -132,11 +132,12 @@ no proposal for non-finite inputs or overflowing scores, and the same
 order settles ties. With too little scratch, it returns `NoMemory` and no
 proposal.
 
-The adaptive service still uses the built-in 6 → 8 → 5 model, and nothing
-here changes that. These files also run on the virtual GPU, with the same
-results ([models on the GPU](gpu_compute.md#models-on-the-gpu), #277). The
-choice between GPU and CPU (#278) will build on that. Larger models will be
-trained in #279.
+The adaptive service uses the built-in 6 → 8 → 5 model unless it is given a
+file with `cpuadapt model file PATH`: then it runs the file on the GPU or the
+CPU, as it chooses ([GPU or CPU](cpu_adaptive.md#gpu-or-cpu), #278). These
+files run on the virtual GPU with the same results
+([models on the GPU](gpu_compute.md#models-on-the-gpu), #277). Larger models
+will be trained in #279.
 
 ## Tools
 

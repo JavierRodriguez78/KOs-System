@@ -102,6 +102,7 @@ struct Record {
     Where run = Where::None;
     PlaceWhy place = PlaceWhy::NoModel;
     uint32_t wait_us = 0;          // spent waiting for the GPU: not the CPU's cost
+    uint32_t gpu_busy_permille = 0;   // KOs's other 3D work in the window before
 };
 
 // A model file run outside the engine, on the CPU or the GPU (#278,

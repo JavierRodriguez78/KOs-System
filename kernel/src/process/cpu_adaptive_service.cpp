@@ -4,6 +4,7 @@
 // in charge, and release(), which gives it back.
 #include <process/cpu_adaptive_service.hpp>
 #include <process/cpu_model_testdata.hpp>
+#include <process/cpu_model_runner.hpp>
 #include <process/cpu_quota_control.hpp>
 #include <process/scheduler.hpp>
 #include <arch/x86/hardware/cpu/smp.hpp>
@@ -27,6 +28,7 @@ bool g_wanted = false, g_alive = false, g_over_budget = false;
 bool g_restart = false;
 bool g_model_pending = false;
 ModelSource g_model = ModelSource::None;
+char g_model_path[filemodel::kPathMax];
 cpumodel::Status g_model_status = cpumodel::Status::NoModel;
 Totals g_totals;
 Trace g_trace;
@@ -42,14 +44,24 @@ Pilot g_pilot;
 // All the memory the service can use
 static_assert(sizeof(Engine) + sizeof(Pilot) + sizeof(Trace) + kStackBytes <= 16384, "the adaptive service's memory budget");
 
-void load_model(ModelSource m) {
+// False: a model file's last load has not ended yet; try again later
+bool load_model(ModelSource m, const char* path) {
     namespace td = cpumodel::testdata;
-    if (m == ModelSource::None) { g_engine.ClearModel(); return; }
-    if (m == ModelSource::Test) { g_engine.LoadModel(td::kWeights, sizeof td::kWeights, td::kInfo); return; }
+    if (m == ModelSource::File) {
+        g_engine.ClearModel();
+        if (!filemodel::Load(path)) return false;
+        g_engine.SetExternal(&filemodel::Model());
+        return true;
+    }
+    g_engine.SetExternal(nullptr);
+    filemodel::Clear();
+    if (m == ModelSource::None) { g_engine.ClearModel(); return true; }
+    if (m == ModelSource::Test) { g_engine.LoadModel(td::kWeights, sizeof td::kWeights, td::kInfo); return true; }
     uint8_t bad[cpumodel::kWeightBytes];
     for (uint32_t i = 0; i < sizeof bad; ++i) bad[i] = td::kWeights[i];
     bad[2] = 0xC0; bad[3] = 0x7F;                       // the first weight is a NaN
     g_engine.LoadModel(bad, sizeof bad, td::kInfo);
+    return true;
 }
 
 // The normal policy at once, and the control off. g_lock held: a step that is
@@ -90,6 +102,7 @@ void service_entry() {
         bool load = false, restart = false, pilot_restart = false;
         Charge charge = Charge::Nobody;
         ModelSource source = ModelSource::None;
+        char path[filemodel::kPathMax];
         {
             const uint32_t f = smp::SpinLockIrqSave(g_lock);
             const bool stop = !g_wanted;
@@ -99,15 +112,21 @@ void service_entry() {
             charge = g_charge;
             pilot_restart = g_pilot_restart;
             g_pilot_restart = false;
-            if (!stop && g_model_pending) { load = true; source = g_model; g_model_pending = false; }
+            if (!stop && g_model_pending) {
+                load = true;
+                source = g_model;
+                for (uint32_t i = 0; i < filemodel::kPathMax; ++i) path[i] = g_model_path[i];
+                g_model_pending = false;
+            }
             smp::SpinUnlockIrqRestore(g_lock, f);
             if (stop) return;
         }
         if (restart) g_engine.Restart();
         if (pilot_restart) g_pilot.Start();
         if (load) {
-            load_model(source);
+            const bool done = load_model(source, path);
             const uint32_t f = smp::SpinLockIrqSave(g_lock);
+            if (!done && !g_model_pending) g_model_pending = true;      // unless another came meanwhile
             g_model_status = g_engine.ModelStatus();
             smp::SpinUnlockIrqRestore(g_lock, f);
         }
@@ -118,7 +137,9 @@ void service_entry() {
         if ((have && s.seq != last_seq) || t0 - last_step >= kSilenceUs) {
             Record r;
             g_engine.Step(have ? &s : nullptr, t0, r);
-            const bool go_on = g_engine.Charge(r, (uint32_t)(telemetry::NowUs() - t0));
+            // Waiting for the GPU is not the CPU's cost
+            const uint32_t wall = (uint32_t)(telemetry::NowUs() - t0);
+            const bool go_on = g_engine.Charge(r, wall > r.wait_us ? wall - r.wait_us : 0);
             if (charge != Charge::Nobody && go_on) act(r, charge);
             if (have) last_seq = s.seq;
             last_step = t0;
@@ -130,6 +151,7 @@ void service_entry() {
             const uint32_t f = smp::SpinLockIrqSave(g_lock);
             g_trace.Push(r);
             g_totals = g_engine.Sum();
+            g_model_status = g_engine.ModelStatus();
             if (inferred) {
                 g_view.activity = shown.activity;
                 g_view.trained = r.model_trained != 0;
@@ -219,6 +241,16 @@ bool SetCharge(Charge c) {
     return ok;
 }
 
+void UseModelFile(const char* path) {
+    const uint32_t f = smp::SpinLockIrqSave(g_lock);
+    uint32_t n = 0;
+    for (; path[n] && n + 1 < filemodel::kPathMax; ++n) g_model_path[n] = path[n];
+    g_model_path[n] = 0;
+    g_model = ModelSource::File;
+    g_model_pending = true;
+    smp::SpinUnlockIrqRestore(g_lock, f);
+}
+
 void UseModel(ModelSource m) {
     const uint32_t f = smp::SpinLockIrqSave(g_lock);
     g_model = m;
@@ -270,10 +302,12 @@ void Format(const Record& r, char* out, uint32_t size) {
     kos::sys::snprintf(out, size,
         "seq=%u sample=%s age_ms=%u cpus=%u cpu_pct=%s ready=%u input=%u p95_us=%s frames=%u frame_us=%s ram_free_kib=%u ram_total_kib=%u "
         "bg_pct=%s bg_units=%u quota=%s rule=%s why=%s rule_outcome=%s model=%s model_status=%s model_version=%u "
-        "trained=%u model_outcome=%s pilot=%s cost_us=%u",
+        "trained=%u model_outcome=%s pilot=%s cost_us=%u run=%s place=%s gpu_wait_us=%u gpu_busy_pct=%u.%u",
         r.seq, Name(r.input), r.age_ms, (uint32_t)r.cpus, cpu, r.ready_tasks, r.input_events, p95, r.frames, frame, r.ram_free_kib,
         r.ram_total_kib, bg, r.background_units, quota, rule, Name(r.why), Name(r.rule.outcome), model,
-        Name(r.model_status), r.model_version, (uint32_t)r.model_trained, Name(r.model.outcome), Name((PilotWhy)r.pilot), r.cost_us);
+        Name(r.model_status), r.model_version, (uint32_t)r.model_trained, Name(r.model.outcome), Name((PilotWhy)r.pilot), r.cost_us,
+        Name(r.run), r.place == PlaceWhy::NoModel ? "-" : Name(r.place), r.wait_us,
+        r.gpu_busy_permille / 10, r.gpu_busy_permille % 10);
 }
 
 void Format(const State& s, char* out, uint32_t size) {
