@@ -1071,43 +1071,44 @@ int kos_user_fputest(int argc, char** argv);
 int kos_user_smpbench_worker(int argc, char** argv);
 
 #ifdef KOS_RING3_DNS_TEST
+#include <kos/user_dns.h>
 /* The shared call() retries E_AGAIN; the asynchronous probe must observe it. */
 static int32_t dns_call(uint32_t op, uint32_t a, uint32_t b, uint32_t c) {
     return kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, op), a, b, c);
 }
 static int dns_gui_probe(void) {
     static const char route[] = "route.test", slow[] = "slow.test";
-    const int32_t h = dns_call(KOS_SC_DNS_START, (uint32_t)route, sizeof(route) - 1, 5000);
-    uint32_t answer = 0;
-    if (h <= 0 ||
-        dns_call(KOS_SC_DNS_POLL, h, (uint32_t)&answer, 0) != KOS_SC_E_AGAIN)
+    const int32_t h = kos_user_dns_start(route, sizeof(route) - 1, 5000);
+    kos_user_dns_result_t answer = {77, 0x12345678u};
+    if (h <= 0 || kos_user_dns_take(h, &answer) != KOS_SC_E_AGAIN ||
+        answer.status != 77 || answer.ipv4 != 0x12345678u)
         return 151;
     int32_t status = KOS_SC_E_AGAIN;
     for (unsigned n = 0; n < 650 && status == KOS_SC_E_AGAIN; ++n) {
         call(KOS_SC_SLEEP_TICKS, 1, 0, 0);
-        status = dns_call(KOS_SC_DNS_POLL, h, (uint32_t)&answer, 0);
+        status = kos_user_dns_take(h, &answer);
     }
-    if (status != KOS_SC_OK || answer != 0xc0000209u ||
-        dns_call(KOS_SC_DNS_CLOSE, h, 0, 0) != KOS_SC_OK)
+    if (status != KOS_SC_OK || answer.status != KOS_SC_OK || answer.ipv4 != 0xc0000209u ||
+        kos_user_dns_take(h, &answer) != KOS_SC_E_HANDLE ||
+        kos_user_dns_cancel(h) != KOS_SC_E_HANDLE)
         return 152;
-    const int32_t pending = dns_call(KOS_SC_DNS_START, (uint32_t)slow, sizeof(slow) - 1, 5000);
-    if (pending <= 0 || pending == h ||
-        dns_call(KOS_SC_DNS_POLL, pending, (uint32_t)&answer, 0) != KOS_SC_E_AGAIN ||
-        dns_call(KOS_SC_DNS_CLOSE, pending, 0, 0) != KOS_SC_OK ||
-        dns_call(KOS_SC_DNS_POLL, pending, (uint32_t)&answer, 0) != KOS_SC_E_HANDLE)
+    const int32_t pending = kos_user_dns_start(slow, sizeof(slow) - 1, 5000);
+    if (pending <= 0 || pending == h || kos_user_dns_take(pending, &answer) != KOS_SC_E_AGAIN ||
+        kos_user_dns_cancel(pending) != KOS_SC_OK ||
+        kos_user_dns_take(pending, &answer) != KOS_SC_E_HANDLE)
         return 153;
     return emit("DNS GUI wait PASS\n") ? 0 : 154;
 }
 static int dns_deadline_probe(void) {
     static const char slow[] = "slow.test", route[] = "route.test";
-    uint32_t addresses[2] = {};
     int32_t retired[2] = {};
     for (unsigned phase = 0; phase < 2; ++phase) {
         const char* name = phase ? route : slow;
         const unsigned length = phase ? sizeof(route) - 1 : sizeof(slow) - 1;
+        kos_user_dns_result_t answers[2] = {{77, 0x12345678u}, {77, 0x12345678u}};
         int32_t handles[2], status[2] = {KOS_SC_E_AGAIN, KOS_SC_E_AGAIN};
         for (unsigned i = 0; i < 2; ++i) {
-            handles[i] = dns_call(KOS_SC_DNS_START, (uint32_t)name, length, phase ? 1500 : 900);
+            handles[i] = kos_user_dns_start(name, length, phase ? 1500 : 900);
             if (handles[i] <= 0 || handles[i] == retired[0] || handles[i] == retired[1]) return 180;
         }
         if (handles[0] == handles[1]) return 181;
@@ -1115,19 +1116,21 @@ static int dns_deadline_probe(void) {
             unsigned pending = 0;
             for (unsigned i = 0; i < 2; ++i) {
                 if (status[i] == KOS_SC_E_AGAIN)
-                    status[i] = dns_call(KOS_SC_DNS_POLL, handles[i], (uint32_t)&addresses[i], 0);
-                if (status[i] == KOS_SC_E_AGAIN) ++pending;
+                    status[i] = kos_user_dns_take(handles[i], &answers[i]);
+                if (status[i] == KOS_SC_E_AGAIN) {
+                    if (answers[i].status != 77 || answers[i].ipv4 != 0x12345678u) return 182;
+                    ++pending;
+                }
             }
             if (!pending) break;
             (void)call(KOS_SC_SLEEP_TICKS, 1, 0, 0);
         }
         const int32_t expected = phase ? KOS_SC_OK : KOS_SC_E_TIMEOUT;
-        if (status[0] != expected || status[1] != expected) return 182;
-        if (phase ? (addresses[0] != 0xc0000209u || addresses[1] != 0xc0000209u) :
-                    (addresses[0] || addresses[1])) return 183;
         for (unsigned i = 0; i < 2; ++i) {
-            if (dns_call(KOS_SC_DNS_CLOSE, handles[i], 0, 0) != KOS_SC_OK ||
-                dns_call(KOS_SC_DNS_POLL, handles[i], (uint32_t)&addresses[i], 0) != KOS_SC_E_HANDLE)
+            if (status[i] != KOS_SC_OK || answers[i].status != expected ||
+                answers[i].ipv4 != (phase ? 0xc0000209u : 0)) return 183;
+            if (kos_user_dns_cancel(handles[i]) != KOS_SC_E_HANDLE ||
+                kos_user_dns_take(handles[i], &answers[i]) != KOS_SC_E_HANDLE)
                 return 184;
             if (!phase) retired[i] = handles[i];
         }
@@ -1163,10 +1166,14 @@ static int dns_standalone_probe(int cleanup_only) {
         status = dns_call(KOS_SC_DNS_POLL, h2, (uint32_t)&second, 0);
         if (status == KOS_SC_E_AGAIN) call(KOS_SC_SLEEP_TICKS, 1, 0, 0);
     }
+    kos_user_dns_result_t alias_answer = {};
     if (status != KOS_SC_OK || second != 0xc0000209u ||
         dns_call(KOS_SC_DNS_CLOSE, h1, 0, 0) != KOS_SC_OK ||
         dns_call(KOS_SC_DNS_POLL, h1, (uint32_t)&first, 0) != KOS_SC_E_HANDLE ||
-        dns_call(KOS_SC_DNS_CLOSE, h2, 0, 0) != KOS_SC_OK) return 107;
+        dns_call(KOS_SC_DNS_TAKE, h2, (uint32_t)&alias_answer, sizeof(alias_answer) - 1) != KOS_SC_E_ARGUMENT ||
+        kos_user_dns_take(h2, (kos_user_dns_result_t*)1) != KOS_SC_E_ADDRESS ||
+        kos_user_dns_take(h2, &alias_answer) != KOS_SC_OK || alias_answer.status != KOS_SC_OK ||
+        alias_answer.ipv4 != second || kos_user_dns_take(h2, &alias_answer) != KOS_SC_E_HANDLE) return 107;
     static const char blocked[] = "blocked.test";
     const int32_t denied = dns_call(KOS_SC_DNS_START, (uint32_t)blocked, sizeof(blocked)-1, 1500);
     uint32_t untouched = 0x12345678u;
@@ -1182,14 +1189,18 @@ static int dns_standalone_probe(int cleanup_only) {
     const int32_t h4 = dns_call(KOS_SC_DNS_START, (uint32_t)truncated, sizeof(truncated)-1, 1500);
     if (h3 < 1 || h4 < 1 || h3 == h1 || h4 == h2) return 108;
     int32_t a = KOS_SC_E_AGAIN, b = KOS_SC_E_AGAIN;
+    kos_user_dns_result_t missing_answer = {77, 0x12345678u};
     for (unsigned i = 0; i < 250 && (a == KOS_SC_E_AGAIN || b == KOS_SC_E_AGAIN); ++i) {
-        a = dns_call(KOS_SC_DNS_POLL, h3, (uint32_t)&first, 0);
-        b = dns_call(KOS_SC_DNS_POLL, h4, (uint32_t)&second, 0);
+        if (a == KOS_SC_E_AGAIN) a = kos_user_dns_take(h3, &missing_answer);
+        if (b == KOS_SC_E_AGAIN) b = dns_call(KOS_SC_DNS_POLL, h4, (uint32_t)&second, 0);
         if (a == KOS_SC_E_AGAIN || b == KOS_SC_E_AGAIN) call(KOS_SC_SLEEP_TICKS, 1, 0, 0);
     }
-    if (a != KOS_SC_E_NOT_FOUND || b != KOS_SC_E_TOO_LONG ||
-        dns_call(KOS_SC_DNS_CLOSE, h3, 0, 0) != KOS_SC_OK) return 109;
-    // Leave h4 owned: a new process must not see the old handle.
+    kos_user_dns_result_t truncated_answer = {77, 0x12345678u};
+    if (a != KOS_SC_OK || missing_answer.status != KOS_SC_E_NOT_FOUND || missing_answer.ipv4 != 0 ||
+        kos_user_dns_take(h3, &missing_answer) != KOS_SC_E_HANDLE ||
+        b != KOS_SC_E_TOO_LONG || kos_user_dns_take(h4, &truncated_answer) != KOS_SC_OK ||
+        truncated_answer.status != KOS_SC_E_TOO_LONG || truncated_answer.ipv4 != 0 ||
+        kos_user_dns_cancel(h4) != KOS_SC_E_HANDLE) return 109;
     return emit("dns nonblocking PASS\n") ? 0 : 110;
 }
 #endif
@@ -1675,6 +1686,14 @@ int main(int argc, char** argv) {
             kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, KOS_SC_TCP_CANCEL),
                               1, 0, 0) == KOS_SC_E_OPERATION &&
             emit("TCP connect disabled PASS\n") ? 0 : 199;
+#endif
+#ifndef KOS_RING3_DNS_TEST
+    if (argc == 2 && eq(argv[1], "dns-abi-disabled")) {
+        uint32_t answer[2];
+        return kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, KOS_SC_DNS_TAKE),
+                                 1, (uint32_t)answer, sizeof(answer)) == KOS_SC_E_OPERATION &&
+            emit("DNS take disabled PASS\n") ? 0 : 200;
+    }
 #endif
     if (argc > 0 && (eq(argv[0], "top") || eq(argv[0], "process_monitor_app")))
         return top_command(argc, argv);

@@ -90,6 +90,7 @@
 #define KOS_SC_DNS_START       50
 #define KOS_SC_DNS_POLL        51
 #define KOS_SC_DNS_CLOSE       52
+#define KOS_SC_DNS_TAKE        88
 #define KOS_SC_DNS_MAX_NAME   254
 #define KOS_SC_READ_AT_BYTES   4096
 #define KOS_SC_READ_AT_SIZE    16
