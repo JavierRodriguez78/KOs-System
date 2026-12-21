@@ -25,12 +25,13 @@ jobs:
     env:
       NET_GROUP: ${{ matrix.suite }}
       JOBS: "4"
-      TMPDIR: ${{ runner.temp }}
     steps:
       - uses: actions/checkout@v4
       - name: Install build and emulation tools
         run: bash tools/ci_install_qemu_deps.sh
       - name: Run without external network access
+        env:
+          TMPDIR: ${{ runner.temp }}
         run: |
           sudo unshare --net bash -ec '
             ip link set dev lo up
