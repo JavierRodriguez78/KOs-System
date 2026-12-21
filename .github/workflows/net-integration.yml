@@ -43,5 +43,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: network-${{ matrix.suite }}
-          path: ${{ runner.temp }}/kos-net-integration.*/*.log
+          path: |
+            ${{ runner.temp }}/kos-net-integration.*/*.log
+            ${{ runner.temp }}/kos-net-integration.*/results.tsv
           if-no-files-found: warn

@@ -7,7 +7,11 @@ runs the TCP endpoints, allocator checks and socket inventory. `NET_GROUP=passiv
 runs the kernel backlog, Ring 3 accept over e1000 and guest loopback, and
 incoming `ss` in separate images. The same groups run as separate jobs in
 GitHub Actions on PRs and main. Configure and test logs are kept in the
-temporary directory printed by Make and uploaded by CI.
+temporary directory printed by Make and uploaded by CI, together with a
+`results.tsv` table of profile, stage, outcome, exit code and elapsed
+seconds. If configuration fails, that profile has no test row. Other
+profiles still run under their existing deadlines; any failed profile
+fails the group.
 Use separate checkouts for simultaneous groups because CMake also writes
 generated app binaries under the checkout's `disk/bin`.
 
