@@ -206,6 +206,8 @@ unsigned round, sent, received, cleanup_round;
 constexpr unsigned cleanup_rounds = MEMP_NUM_TCP_PCB + 2;
 constexpr uint32_t window_hold_ms = 250;
 bool initialized, done, failed, discarded_syn, retransmitted, discarded_cancel;
+bool discarded_payload, retransmitted_payload;
+uint32_t discarded_payload_seq;
 bool window_full, window_released;
 bool advertised_zero[2];
 uint32_t start_ms, window_full_since;
@@ -1074,12 +1076,32 @@ err_t output(netif*, pbuf* p, const ip4_addr_t* dest) {
         }
         retransmitted = true;
     }
+    // Leave the first stream's incoming reorder/duplicate case independent.
+    // On the second stream, drop one actual outbound data segment below lwIP.
+    const bool fixture_payload = dst == fixture_ip && port == fixture_port + 1 &&
+        packet[0] == 0x45 && packet[9] == 6 && (packet[32] >> 4) >= 5 &&
+        p->tot_len > 20u + unsigned(packet[32] >> 4) * 4u;
+    uint32_t payload_seq = 0;
+    if (fixture_payload) {
+        payload_seq = (uint32_t(packet[24]) << 24) | (uint32_t(packet[25]) << 16) |
+                      (uint32_t(packet[26]) << 8) | packet[27];
+        if (!discarded_payload) {
+            discarded_payload = true;
+            discarded_payload_seq = payload_seq;
+            Logger::Log("NET158 TCP PAYLOAD DROPPED");
+            return ERR_OK;
+        }
+    }
 #endif
     const auto hop = (dst & link.mask) == (link.ip & link.mask) ? dst : link.gateway;
     const bool ask = !requested || last_hop != hop || tcp_now_ms - last_arp_ms >= arp_retry_ms;
     switch (Transmit(link, dst, packet, p->tot_len, ask)) {
     case SendResult::Sent:
 #ifdef KOS_TCP_LWIP_TEST
+        if (fixture_payload && !retransmitted_payload && payload_seq == discarded_payload_seq) {
+            retransmitted_payload = true;
+            Logger::Log("NET158 TCP PAYLOAD RETRANSMITTED");
+        }
         if (dst == fixture_ip && port >= fixture_port && port < fixture_port + 2) {
             const unsigned i = port - fixture_port;
             if (packet[33] & 0x01u) fin[i] = true;
@@ -1412,11 +1434,12 @@ void service_probe() {
     if (++round < 2) {
         sent = received = 0;
         window_full = window_released = false;
-    } else if (discarded_syn && retransmitted && discarded_cancel && reordered_data) {
+    } else if (discarded_syn && retransmitted && discarded_cancel && reordered_data &&
+               discarded_payload && retransmitted_payload) {
         done = true;
         Logger::Log("NET158 TCP CLIENT PASS (stream, reorder, FIN, timeout, cancel, reconnect)");
     } else {
-        fail_probe("missing cancellation, reorder or SYN marker");
+        fail_probe("missing cancellation, reorder or loss recovery marker");
     }
 }
 #endif

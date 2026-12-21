@@ -59,5 +59,7 @@ As in the listener image, this is a fixture, not a production socket service.
 The QEMU test starts both probes under separate unprivileged accounts.
 A host-side barrier keeps both connections alive while each child renders
 `ss` and verifies it sees exactly its own endpoint. After exit, the root
-`ss` view must be empty. User-owned listeners and accepted sockets are not
-yet covered here.
+`ss` view must be empty. The outgoing test runs in the offline matrix's
+`ring3` group. A separate [incoming Ring 3 profile](tcp-passive-mailbox.md#incoming-connections-in-ss-235)
+in the `passive` group covers user-owned listeners and accepted sockets.
+These checks do not expose TCP diagnostics in the normal image.

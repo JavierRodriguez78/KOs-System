@@ -9,22 +9,60 @@ if [[ $# -gt 1 || ( $# -eq 1 && $1 != --preflight ) ]]; then
     printf 'Usage: KOS_QEMU_ACCEL=tcg|kvm %s [--preflight]\n' "$0" >&2
     exit 2
 fi
-python3 -B "$src/tools/qemu_accel.py" --preflight
-if [[ $# -eq 1 ]]; then exit 0; fi
-
 build_root=$(mktemp -d)
 printf 'Accelerator: %s. Builds and logs: %s\n' "$KOS_QEMU_ACCEL" "$build_root"
-{ git -C "$src" rev-parse HEAD; qemu-system-i386 --version; uname -smr; } > "$build_root/environment.log"
+results="$build_root/results.tsv"
+printf 'profile\tstage\tstatus\texit_code\telapsed_seconds\n' >"$results"
+record() {
+    printf '%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" "$5" >>"$results"
+}
 trap 'printf "Matrix failed; see logs in %s\n" "$build_root" >&2' ERR
 
+started=$SECONDS
+if python3 -B "$src/tools/qemu_accel.py" --preflight 2>&1 | tee "$build_root/preflight.log"; then
+    record accelerator preflight pass 0 "$((SECONDS-started))"
+else
+    rc=$?
+    status=fail
+    if [[ $rc == 77 ]]; then status=not_run; fi
+    record accelerator preflight "$status" "$rc" "$((SECONDS-started))"
+    exit "$rc"
+fi
+if [[ $# -eq 1 ]]; then exit 0; fi
+
+{
+    printf 'commit='; git -C "$src" rev-parse HEAD
+    if [[ -n $(git -C "$src" status --porcelain --untracked-files=no) ]]; then
+        printf 'tracked_worktree=modified\n'
+    else
+        printf 'tracked_worktree=clean\n'
+    fi
+    qemu-system-i386 --version
+    uname -smr
+} >"$build_root/environment.log"
+
 run() {
-    local profile=$1 target=$2
+    local profile=$1 target=$2 started=$SECONDS rc
+    local build_dir="$build_root/${MATRIX_BUILD_PROFILE:-$profile}"
     shift 2
     printf '\n== %s: %s ==\n' "$profile" "$target"
-    cmake -S "$src" -B "$build_root/$profile" "$@" 2>&1 |
-        tee "$build_root/$profile-configure.log"
-    cmake --build "$build_root/$profile" --parallel "${JOBS:-4}" --target "$target" 2>&1 |
-        tee "$build_root/$profile-test.log"
+    if cmake -S "$src" -B "$build_dir" "$@" 2>&1 |
+        tee "$build_root/$profile-configure.log"; then
+        record "$profile" configure pass 0 "$((SECONDS-started))"
+    else
+        rc=$?
+        record "$profile" configure fail "$rc" "$((SECONDS-started))"
+        return "$rc"
+    fi
+    started=$SECONDS
+    if cmake --build "$build_dir" --parallel "${JOBS:-4}" --target "$target" 2>&1 |
+        tee "$build_root/$profile-test.log"; then
+        record "$profile" test pass 0 "$((SECONDS-started))"
+    else
+        rc=$?
+        record "$profile" test fail "$rc" "$((SECONDS-started))"
+        return "$rc"
+    fi
 }
 
 # Instrumentation in one fixture can change another profile's traffic.
@@ -36,8 +74,7 @@ run tcp tcp-lwip-test -DKOS_TCP_LWIP=ON -DKOS_TCP_LWIP_TEST=ON
 run tcp-server tcp-server-ipv4-test -DKOS_TCP_LWIP=ON -DKOS_TCP_SERVER_TEST=ON
 run tcp-ring3 ring3-browser-tcp-test -DKOS_TCP_LWIP=ON -DKOS_TCP_MAILBOX_TEST=ON -DKOS_RING3_TCP_TEST=ON
 for cpus in 1 4; do
-    KOS_QEMU_CPUS=$cpus run normal ring3-net-test
-    mv -- "$build_root/normal-test.log" "$build_root/normal-${cpus}vcpu-test.log"
+    KOS_QEMU_CPUS=$cpus MATRIX_BUILD_PROFILE=normal run "normal-${cpus}vcpu" ring3-net-test
 done
 
 printf '\nAll e1000/IPv4 profiles passed with %s. Logs: %s\n' "$KOS_QEMU_ACCEL" "$build_root"

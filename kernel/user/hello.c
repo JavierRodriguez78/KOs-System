@@ -1098,7 +1098,48 @@ static int dns_gui_probe(void) {
         return 153;
     return emit("DNS GUI wait PASS\n") ? 0 : 154;
 }
+static int dns_deadline_probe(void) {
+    static const char slow[] = "slow.test", route[] = "route.test";
+    uint32_t addresses[2] = {};
+    int32_t retired[2] = {};
+    for (unsigned phase = 0; phase < 2; ++phase) {
+        const char* name = phase ? route : slow;
+        const unsigned length = phase ? sizeof(route) - 1 : sizeof(slow) - 1;
+        int32_t handles[2], status[2] = {KOS_SC_E_AGAIN, KOS_SC_E_AGAIN};
+        for (unsigned i = 0; i < 2; ++i) {
+            handles[i] = dns_call(KOS_SC_DNS_START, (uint32_t)name, length, phase ? 1500 : 900);
+            if (handles[i] <= 0 || handles[i] == retired[0] || handles[i] == retired[1]) return 180;
+        }
+        if (handles[0] == handles[1]) return 181;
+        for (unsigned n = 0; n < 250; ++n) {
+            unsigned pending = 0;
+            for (unsigned i = 0; i < 2; ++i) {
+                if (status[i] == KOS_SC_E_AGAIN)
+                    status[i] = dns_call(KOS_SC_DNS_POLL, handles[i], (uint32_t)&addresses[i], 0);
+                if (status[i] == KOS_SC_E_AGAIN) ++pending;
+            }
+            if (!pending) break;
+            (void)call(KOS_SC_SLEEP_TICKS, 1, 0, 0);
+        }
+        const int32_t expected = phase ? KOS_SC_OK : KOS_SC_E_TIMEOUT;
+        if (status[0] != expected || status[1] != expected) return 182;
+        if (phase ? (addresses[0] != 0xc0000209u || addresses[1] != 0xc0000209u) :
+                    (addresses[0] || addresses[1])) return 183;
+        for (unsigned i = 0; i < 2; ++i) {
+            if (dns_call(KOS_SC_DNS_CLOSE, handles[i], 0, 0) != KOS_SC_OK ||
+                dns_call(KOS_SC_DNS_POLL, handles[i], (uint32_t)&addresses[i], 0) != KOS_SC_E_HANDLE)
+                return 184;
+            if (!phase) retired[i] = handles[i];
+        }
+    }
+    return emit("dns deadline and reuse PASS\n") ? 0 : 185;
+}
+
 static int dns_standalone_probe(int cleanup_only) {
+    if (!cleanup_only) {
+        const int deadline = dns_deadline_probe();
+        if (deadline) return deadline;
+    }
     static const char slow[] = "slow.test", alias[] = "ALIAS.Test.", missing[] = "missing.test";
     static const char truncated[] = "truncated.test", disallowed[] = "outside.invalid";
     uint32_t first = 0, second = 0;
@@ -1178,14 +1219,44 @@ static int tcp_passive_listener_row(const kos_user_tcp_row_t* row) {
 }
 #endif
 
+static int32_t tcp_passive_open(void) {
+    for (unsigned n = 0; n < 100; ++n) {
+        const int32_t listener = tcp_test_call(KOS_SC_TEST_TCP_LISTEN, 0, 0, 0);
+        if (listener != KOS_SC_E_CAPACITY) return listener;
+        (void)call(KOS_SC_SLEEP_TICKS, 1, 0, 0);
+    }
+    return KOS_SC_E_CAPACITY;
+}
+
+static int tcp_passive_cancel_probe(void) {
+    kos_test_tcp_result_t reply;
+    const int32_t listener = tcp_passive_open();
+    if (listener <= 0 || tcp_test_poll(listener, &reply) || reply.result || reply.count)
+        return 174;
+    // The host connects no peer during this probe. A timeout must leave the listener usable.
+    if (tcp_test_call(KOS_SC_TEST_TCP_ACCEPT, listener, 200, 0) != KOS_SC_OK ||
+        tcp_test_poll(listener, &reply) || reply.result != KOS_SC_E_TIMEOUT || reply.count)
+        return 175;
+    if (tcp_test_call(KOS_SC_TEST_TCP_ACCEPT, listener, 5000, 0) != KOS_SC_OK ||
+        call(KOS_SC_SLEEP_TICKS, 20, 0, 0) != KOS_SC_OK ||
+        tcp_test_call(KOS_SC_TEST_TCP_POLL, listener, (uint32_t)&reply, sizeof(reply)) != KOS_SC_E_AGAIN ||
+        tcp_test_call(KOS_SC_TEST_TCP_CANCEL, listener, 0, 0) != KOS_SC_OK ||
+        tcp_test_call(KOS_SC_TEST_TCP_POLL, listener, (uint32_t)&reply, sizeof(reply)) != KOS_SC_E_HANDLE ||
+        tcp_test_call(KOS_SC_TEST_TCP_CANCEL, listener, 0, 0) != KOS_SC_E_HANDLE)
+        return 176;
+    // Rebind before this process exits, to verify release by cancel rather than by the reaper.
+    const int32_t rebound = tcp_passive_open();
+    if (rebound <= 0 || rebound == listener || tcp_test_poll(rebound, &reply) || reply.result || reply.count ||
+        tcp_test_call(KOS_SC_TEST_TCP_CLOSE, rebound, 0, 0) != KOS_SC_OK ||
+        tcp_test_poll(rebound, &reply) || reply.result || reply.count)
+        return 177;
+    return emit("TCP passive cancel and rebind PASS\n") ? 0 : 178;
+}
+
 static int tcp_passive_probe(void) {
     if (tcp_test_call(KOS_SC_TEST_TCP_OPEN, 5000, 0, 0) != KOS_SC_E_ACCESS)
         return 160;
-    int32_t listener = KOS_SC_E_CAPACITY;
-    for (unsigned n = 0; n < 100 && listener == KOS_SC_E_CAPACITY; ++n) {
-        listener = tcp_test_call(KOS_SC_TEST_TCP_LISTEN, 0, 0, 0);
-        if (listener == KOS_SC_E_CAPACITY) call(KOS_SC_SLEEP_TICKS, 1, 0, 0);
-    }
+    const int32_t listener = tcp_passive_open();
     kos_test_tcp_result_t reply;
     if (listener <= 0 || tcp_test_poll(listener, &reply) || reply.result || reply.count)
         return 161;
@@ -1436,6 +1507,7 @@ int main(int argc, char** argv) {
     if (argc == 2 && eq(argv[1], "probe-tcp-live-exit")) return tcp_live_exit_probe();
 #ifdef KOS_RING3_PASSIVE_TEST
     if (argc == 2 && eq(argv[1], "probe-tcp-passive")) return tcp_passive_probe();
+    if (argc == 2 && eq(argv[1], "probe-tcp-passive-cancel")) return tcp_passive_cancel_probe();
     if (argc == 2 && eq(argv[1], "probe-tcp-passive-denied"))
         return tcp_test_call(KOS_SC_TEST_TCP_LISTEN, 0, 0, 0) == KOS_SC_E_ACCESS &&
             emit("TCP passive capability denial PASS\n") ? 0 : 167;

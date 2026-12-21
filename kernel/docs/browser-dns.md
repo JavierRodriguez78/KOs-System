@@ -41,6 +41,13 @@ QEMU (1 and 4 vCPU, no external traffic):
     cmake -S . -B /tmp/kos-dns-fixture -DKOS_RING3_DNS_TEST=ON
     cmake --build /tmp/kos-dns-fixture --target ring3-browser-dns-test
 
+The Ring 3 probe checks two overlapping requests to the deliberately silent
+fixture name. Both must return `E_TIMEOUT` without writing an address. After
+explicit close, polling the old handles must return `E_HANDLE`; the same
+process then reuses both slots and resolves two requests successfully with
+fresh handles. The harness verifies that both fixture names went over the
+private link.
+
 ## Graphical progress under a delayed DNS answer
 
 In the same isolated DNS-fixture build, run

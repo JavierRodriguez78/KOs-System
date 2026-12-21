@@ -127,6 +127,11 @@ def run(iso, seed, cpus, dhcp=False, mailbox=False, memory=False):
                         if FAIL in log or "TCP MAILBOX WORKER FAIL" in log or "NET158 TCP MEMORY FAIL" in log:
                             break
                         if PASS in log:
+                            dropped = "NET158 TCP PAYLOAD DROPPED"
+                            retried = "NET158 TCP PAYLOAD RETRANSMITTED"
+                            if (log.count(dropped) != 1 or log.count(retried) != 1
+                                    or log.index(dropped) >= log.index(retried)):
+                                raise RuntimeError("guest did not retransmit the dropped data segment")
                             if log.count("NET158 TCP DUPLICATE DELIVERED") != 1:
                                 raise RuntimeError("guest did not demonstrate deterministic segment duplication")
                             if log.count("NET158 TCP ZERO WINDOW OBSERVED") != len(listeners):
@@ -141,7 +146,7 @@ def run(iso, seed, cpus, dhcp=False, mailbox=False, memory=False):
                                     continue
                                 memory_result(log)
                             mode = "DHCP" if dhcp else "static"
-                            print(f"lwIP TCP/IPv4: PASS ({cpus} vCPU, {mode}, 64 KiB each way per stream, zero-window recovery, repeated timeout/cancel, reorder, duplicate, FIN, reconnect, lost SYN retried)")
+                            print(f"lwIP TCP/IPv4: PASS ({cpus} vCPU, {mode}, 64 KiB each way per stream, zero-window recovery, repeated timeout/cancel, reorder, duplicate, FIN, reconnect, lost SYN and data segment retransmitted)")
                             return
                         time.sleep(0.1)
                     raise RuntimeError("guest did not confirm both connections")
