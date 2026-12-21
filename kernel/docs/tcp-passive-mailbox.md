@@ -128,7 +128,10 @@ private to its owning process, including when both peers share a UID.
 Read deadlines leave the connection open. POLL does not block; a valid
 copy consumes one reply, and partial writes can be retried. CLOSE sends
 an orderly FIN; CANCEL revokes the handle and stops the connection.
-The client cannot use the old private selectors. The fixture server
-uses LISTEN_IPV4 and ACCEPT, and still uses private fixture selectors for its stream.
+The client cannot use the old private selectors. The fixture server also
+uses READ, WRITE, POLL, CLOSE and CANCEL for owned streams and uses POLL to
+collect listener results after LISTEN_IPV4 and ACCEPT. Both peers reject
+foreign handles through the same ABI. A listener still cannot connect, a
+client cannot listen, and an ungranted process cannot use either role.
 The normal image still returns E_OPERATION, and no DNS or external
 traffic is enabled by these calls.

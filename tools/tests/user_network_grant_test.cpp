@@ -10,7 +10,12 @@ static_assert(!AllowsUserNetworkOp(KOS_SC_TCP_CONNECT_IPV4, false, P::LocalPair,
 static_assert(AllowsUserNetworkOp(KOS_SC_TCP_CONNECT_IPV4, false, P::LocalPair, client));
 static_assert(AllowsUserNetworkOp(KOS_SC_TCP_POLL, false, P::LocalPair, client));
 static_assert(!AllowsUserNetworkOp(KOS_SC_TEST_TCP_POLL, false, P::LocalPair, client));
-static_assert(!AllowsUserNetworkOp(KOS_SC_TCP_POLL, false, P::LocalPair, listener));
+static_assert(AllowsUserNetworkOp(KOS_SC_TCP_POLL, false, P::LocalPair, listener));
+static_assert(AllowsUserNetworkOp(KOS_SC_TCP_WRITE, false, P::PassiveFixture, listener));
+static_assert(!AllowsUserNetworkOp(KOS_SC_TCP_CONNECT_IPV4, false, P::PassiveFixture, listener));
+static_assert(!AllowsUserNetworkOp(KOS_SC_TCP_CANCEL, false, P::PassiveFixture, 0xff));
+static_assert(!AllowsUserNetworkOp(KOS_SC_TCP_POLL, false, P::OutgoingFixture, 0));
+static_assert(!AllowsUserNetworkOp(KOS_SC_TCP_CLOSE, true, P::Disabled, listener));
 static_assert(AllowsUserNetworkOp(KOS_SC_TEST_TCP_POLL, false, P::PassiveFixture, listener));
 static_assert(AllowsUserNetworkOp(KOS_SC_TCP_ACCEPT, false, P::PassiveFixture, listener));
 static_assert(!AllowsUserNetworkOp(KOS_SC_TEST_TCP_OPEN, false, P::PassiveFixture, listener));
