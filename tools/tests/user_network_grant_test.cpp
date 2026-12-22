@@ -74,3 +74,20 @@ static_assert(!AllowsUserNetworkOp(KOS_SC_TCP_CONNECT_IPV4, false, P::PrivateCli
 static_assert(!AuthorizeUserNetworkOp(KOS_SC_TCP_CONNECT_IPV4, 17, 1000, true, false, P::PrivateClientApplication, private_client).owner);
 static_assert(!AuthorizeUserNetworkOp(KOS_SC_TCP_CONNECT_IPV4, 17, 0, false, false, P::PrivateClientApplication, private_client).owner);
 static_assert(AuthorizeUserNetworkOp(KOS_SC_TCP_CONNECT_IPV4, 17, 0, true, false, P::PrivateClientApplication, private_client).owner);
+
+constexpr auto combined = P::PrivateCombinedApplication;
+static_assert(AllowsUserNetworkOp(KOS_SC_DNS_START, true, combined, 0xff));
+static_assert(AllowsUserNetworkOp(KOS_SC_DNS_TAKE, true, combined, private_client));
+static_assert(AllowsUserNetworkOp(KOS_SC_DNS_CLOSE, true, combined, private_client));
+static_assert(!AllowsUserNetworkOp(KOS_SC_DNS_POLL, true, combined, private_client));
+static_assert(!AllowsUserNetworkOp(KOS_SC_DNS_START, false, combined, private_client));
+static_assert(!AllowsUserNetworkOp(KOS_SC_TCP_CONNECT_IPV4, true, combined, 0xff));
+static_assert(AllowsUserNetworkOp(KOS_SC_TCP_CONNECT_IPV4, false, combined, private_client));
+static_assert(AllowsUserNetworkOp(KOS_SC_TCP_READ, true, combined, private_client));
+static_assert(!AllowsUserNetworkOp(KOS_SC_TCP_ACCEPT, true, combined, private_client));
+static_assert(!AllowsUserNetworkOp(KOS_SC_TEST_TCP_OPEN, true, combined, private_client));
+static_assert(!AuthorizeUserNetworkOp(KOS_SC_DNS_START, 17, 1000, true, true, combined, private_client).owner);
+static_assert(!AuthorizeUserNetworkOp(KOS_SC_TCP_CONNECT_IPV4, 17, 1000, true, true, combined, private_client).owner);
+static_assert(!AuthorizeUserNetworkOp(KOS_SC_DNS_START, 17, 0, false, true, combined, private_client).owner);
+static_assert(AuthorizeUserNetworkOp(KOS_SC_DNS_START, 17, 0, true, true, combined, 0xff).owner);
+static_assert(AuthorizeUserNetworkOp(KOS_SC_TCP_CONNECT_IPV4, 17, 0, true, true, combined, private_client).owner);

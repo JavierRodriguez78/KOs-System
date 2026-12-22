@@ -5,7 +5,7 @@ set -euo pipefail
 src=$(cd -- "$(dirname -- "$0")/.." && pwd)
 group=${NET_GROUP:-all}
 case "$group" in
-    all|driver|transport|ring3|ring3-memory|dns-seeded|dns-app|local-app|e1000-app|client-app|passive|ipv4) ;;
+    all|driver|transport|ring3|ring3-memory|dns-seeded|dns-app|local-app|e1000-app|client-app|net-app|passive|ipv4) ;;
     *) printf 'Invalid NET_GROUP: %s\n' "$group" >&2; exit 2 ;;
 esac
 export KOS_QEMU_ACCEL=tcg PYTHONDONTWRITEBYTECODE=1
@@ -109,6 +109,13 @@ if [[ $group == all || $group == local-app ]]; then
         failures=$((failures+1))
     fi
     run tcp-local-app ring3-tcp-local-app-test -DKOS_TCP_LWIP=ON -DKOS_USER_TCP_LOCAL=ON
+fi
+if [[ $group == all || $group == net-app ]]; then
+    if ! stage combined-grants test 1m c++ -std=c++17 -Wall -Wextra -Werror -fsyntax-only \
+        -I "$src/kernel/include" "$src/tools/tests/user_network_grant_test.cpp"; then
+        failures=$((failures+1))
+    fi
+    run combined-net-app ring3-net-app-test -DKOS_TCP_LWIP=ON -DKOS_USER_NET_PRIVATE=ON
 fi
 if [[ $group == all || $group == client-app ]]; then
     if ! stage client-policy configure 1m c++ -std=c++17 -Wall -Wextra -Werror -I "$src/kernel/include" "$src/tools/tests/private_tcp_client_test.cpp" -o "$logs/client-policy"; then

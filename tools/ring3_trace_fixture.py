@@ -131,7 +131,7 @@ def response(frame, hops, nat=False, geo_queries=None, ping=False, dns_queries=N
 
 @contextmanager
 def trace_fixture(nat=False, geo_queries=None, ping=False, dns_queries=None, dns_reply_gate=None,
-                  guest_completed=None):
+                  guest_completed=None, frame_override=None):
     # QEMU socket netdev frames the private stream with a 32-bit network-order length.
     host, qemu_socket = socket.socketpair()
     with host, qemu_socket:
@@ -151,8 +151,10 @@ def trace_fixture(nat=False, geo_queries=None, ping=False, dns_queries=None, dns
                         packet = stream.read(size)
                         if len(packet) != size:
                             raise ValueError("short Ethernet frame")
-                        answer = response(packet, hops, nat, geo_queries, ping, dns_queries,
-                                          dns_reply_gate)
+                        answer = frame_override(packet) if frame_override is not None else None
+                        if answer is None:
+                            answer = response(packet, hops, nat, geo_queries, ping, dns_queries,
+                                              dns_reply_gate)
                         if answer and not closing.is_set():
                             try:
                                 host.sendall(struct.pack("!I", len(answer)) + answer)

@@ -158,7 +158,11 @@ struct UserDnsGuard {
 bool user_dns_allowed(const dns_a::Name& name) {
     constexpr dns_a::Name local_names[]{{"route.test"}, {"missing.test"}, {"slow.test"},
                                         {"alias.test"}, {"target.test"}, {"blocked.test"},
-                                        {"truncated.test"}};
+                                        {"truncated.test"}
+#ifdef KOS_USER_NET_PRIVATE
+                                        , {"tcp.test"}
+#endif
+                                        };
     for (const auto& fixture_name : local_names)
         if (dns_a::Same(name, fixture_name)) return true;
     return false;
