@@ -1,0 +1,74 @@
+name: Web HTTP lab
+on:
+  pull_request:
+    paths:
+      - 'kernel/user/web_http*'
+      - 'kernel/user/web_url*'
+      - 'kernel/user/web_runtime*'
+      - 'kernel/include/kos/user_tcp.h'
+      - 'kernel/src/net/**'
+      - 'kernel/include/net/**'
+      - 'kernel/cmake/**'
+      - 'tools/web_http*'
+      - 'tools/tests/web_http_test.c'
+      - 'tools/ring3_net_gui_tabs.py'
+      - 'tools/shell_scrollback_test.py'
+      - 'tools/ci_install_qemu_deps.sh'
+      - '.github/workflows/web-http.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'kernel/user/web_http*'
+      - 'kernel/user/web_url*'
+      - 'kernel/user/web_runtime*'
+      - 'kernel/include/kos/user_tcp.h'
+      - 'kernel/src/net/**'
+      - 'kernel/include/net/**'
+      - 'kernel/cmake/**'
+      - 'tools/web_http*'
+      - 'tools/tests/web_http_test.c'
+      - 'tools/ring3_net_gui_tabs.py'
+      - 'tools/shell_scrollback_test.py'
+      - 'tools/ci_install_qemu_deps.sh'
+      - '.github/workflows/web-http.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: web-http-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  laboratory:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash tools/ci_install_qemu_deps.sh
+      - name: Framing, bounds and policy tests
+        run: |
+          set -o pipefail
+          gcc -std=c99 -O1 -g -Wall -Wextra -Werror -pedantic \
+            -fsanitize=address,undefined -fno-pie -no-pie -I kernel/user \
+            kernel/user/web_http.c kernel/user/web_url.c tools/tests/web_http_test.c \
+            -o "$RUNNER_TEMP/web-http-test"
+          "$RUNNER_TEMP/web-http-test" | tee "$RUNNER_TEMP/http-unit.log"
+      - name: Build and verify with no external network
+        run: |
+          sudo unshare --net bash -ec '
+            ip link set dev lo up
+            exec setpriv --reuid "$1" --regid "$2" --init-groups env TMPDIR="$3" KOS_QEMU_ACCEL=tcg bash -ec "
+              set -o pipefail
+              python3 -B tools/web_http_build.py \"\$TMPDIR/http.uelf\"
+              cmake -S . -B \"\$TMPDIR/kos-http\" -DKOS_TCP_LWIP=ON -DKOS_USER_NET_WEB=ON
+              cmake --build \"\$TMPDIR/kos-http\" --parallel 4 --target iso diskimg
+              python3 -B tools/web_http_qemu_test.py \"\$TMPDIR/kos-http/mykernel.iso\" \"\$TMPDIR/kos-http/images/kos-seed.img\" \"\$TMPDIR/http.uelf\" 2>&1 | tee \"\$TMPDIR/http-qemu.log\"
+            "
+          ' _ "$(id -u)" "$(id -g)" "$RUNNER_TEMP"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: http-lab
+          path: |
+            ${{ runner.temp }}/http-unit.log
+            ${{ runner.temp }}/http-qemu.log
+          if-no-files-found: warn
