@@ -38,6 +38,7 @@ def boot_iso(iso,root,seed,clock,reference):
             if clock:lines[i]+=f" utc_reference={reference}"
             count+=1
     assert count>0
+    cfg.chmod(cfg.stat().st_mode | 0o200)
     cfg.write_text("\n".join(lines)+"\n")
     output=root/"tls.iso"
     subprocess.run(["grub-mkrescue","-d","/usr/lib/grub/i386-pc","--output",output,tree],
