@@ -47,6 +47,15 @@ These are whole-profile deltas, including connection setup, ACKs and
 cleanup. They prove reuse of the rings during the isolated profile, not
 a count of payload-only packets or a physical NIC test.
 
+The NIC-less two-process Ring 3 profile uses the shared stream ABI. Each
+pair exchanges 16 patterned 512-byte rounds (8 KiB per direction),
+validates the bytes at both endpoints, and verifies foreign read/write,
+poll, close and cancel denial. The harness requires three successive
+sessions (FIN, cancel with pending read, FIN), both endpoints' payload
+markers and successful child cleanup; it reports elapsed time per pair
+with the existing 20-second wait bound. No kernel synthetic peer or
+physical network is used.
+
 ## Pilot per-process authorization (#164)
 
 The network syscall dispatcher uses a single scheduler grant snapshot for

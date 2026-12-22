@@ -1596,7 +1596,7 @@ static int tcp_local_write(uint32_t h, const uint8_t* bytes, unsigned count) {
             (void)tcp_test_call(KOS_SC_SLEEP_TICKS, 1, 0, 0);
             continue;
         }
-        if (reply.result <= 0 || (uint32_t)reply.result > count - sent) return 0;
+        if (reply.result <= 0 || reply.count || (uint32_t)reply.result > count - sent) return 0;
         sent += (unsigned)reply.result;
         if (sent == count) return 1;
     }
@@ -1619,7 +1619,37 @@ static int tcp_local_foreign_denied(uint32_t own, uint32_t other) {
     return other && own != other &&
         tcp_test_call(KOS_SC_TCP_READ, other, 0, 1) == KOS_SC_E_HANDLE &&
         tcp_test_call(KOS_SC_TCP_POLL, other, (uint32_t)&reply, sizeof(reply)) == KOS_SC_E_HANDLE &&
+        tcp_test_call(KOS_SC_TCP_WRITE, other, (uint32_t)&own, 1) == KOS_SC_E_HANDLE &&
+        tcp_test_call(KOS_SC_TCP_CLOSE, other, 0, 0) == KOS_SC_E_HANDLE &&
         tcp_test_call(KOS_SC_TCP_CANCEL, other, 0, 0) == KOS_SC_E_HANDLE;
+}
+
+// Exercise the shared ABI with exact byte patterns, not just the handle handshake.
+#define TCP_LOCAL_ROUNDS 16u
+#define TCP_LOCAL_BLOCK_BYTES 512u
+_Static_assert(TCP_LOCAL_BLOCK_BYTES <= KOS_USER_TCP_MAX_BYTES, "local stream block");
+
+static uint8_t tcp_local_pattern(unsigned round, unsigned pos) {
+    return (uint8_t)(round * 19u + pos * 13u + (pos >> 8));
+}
+
+static int tcp_local_sustained(uint32_t h, int server) {
+    uint8_t bytes[TCP_LOCAL_BLOCK_BYTES];
+    for (unsigned round = 0; round < TCP_LOCAL_ROUNDS; ++round) {
+        if (!server) {
+            for (unsigned pos = 0; pos < sizeof(bytes); ++pos)
+                bytes[pos] = tcp_local_pattern(round, pos);
+            if (!tcp_local_write(h, bytes, sizeof(bytes))) return 0;
+        }
+        if (!tcp_local_read(h, bytes, sizeof(bytes))) return 0;
+        for (unsigned pos = 0; pos < sizeof(bytes); ++pos) {
+            const uint8_t expected = tcp_local_pattern(round, pos);
+            if (bytes[pos] != (uint8_t)(expected ^ (server ? 0u : 0xa5u))) return 0;
+            if (server) bytes[pos] ^= 0xa5u;
+        }
+        if (server && !tcp_local_write(h, bytes, sizeof(bytes))) return 0;
+    }
+    return 1;
 }
 
 static int tcp_local_role(int server, int cancel) {
@@ -1636,8 +1666,10 @@ static int tcp_local_role(int server, int cancel) {
         h = (uint32_t)reply.result;
         if (!tcp_local_read(h, (uint8_t*)&other, sizeof(other)) ||
             !tcp_local_foreign_denied(h, other) ||
-            !tcp_local_write(h, (const uint8_t*)&h, sizeof(h)) ||
-            tcp_test_call(KOS_SC_TCP_READ, h, 1800, 1) || tcp_passive_poll(h, &reply) ||
+            !tcp_local_write(h, (const uint8_t*)&h, sizeof(h))) return 192;
+        if (!tcp_local_sustained(h, 1)) return 200;
+        if (!emit("TCP local server 8192 each way PASS\n")) return 200;
+        if (tcp_test_call(KOS_SC_TCP_READ, h, 1800, 1) || tcp_passive_poll(h, &reply) ||
             reply.result != (cancel ? KOS_SC_E_IO : 0) || reply.count) return 192;
         // The listener and accepted handle are reclaimed on process exit.
         return emit("TCP local server PASS\n") ? 0 : 193;
@@ -1673,6 +1705,8 @@ static int tcp_local_role(int server, int cancel) {
         !tcp_local_write(h, (const uint8_t*)&h, sizeof(h)) ||
         !tcp_local_read(h, (uint8_t*)&other, sizeof(other)) ||
         !tcp_local_foreign_denied(h, other)) return 196;
+    if (!tcp_local_sustained(h, 0)) return 201;
+    if (!emit("TCP local client 8192 each way PASS\n")) return 201;
     if (cancel) {
         if (tcp_test_call(KOS_SC_TCP_READ, h, 1800, 1) ||
             tcp_test_call(KOS_SC_TCP_CANCEL, h, 0, 0)) return 197;

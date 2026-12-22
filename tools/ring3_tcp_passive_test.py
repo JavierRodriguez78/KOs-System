@@ -141,16 +141,21 @@ class Probe:
                 command("clear")
                 wait(lambda: "capability denial" not in screen() and "TCP pair PASS" not in screen(),
                      "clear prior checkpoint", 5)
+                start = time.monotonic()
                 command("runuser probe-tcp-local-pair" + suffix)
 
                 def pair_complete():
                     visible = screen()
                     if "TCP pair FAIL" in visible:
                         raise RuntimeError(visible)
-                    return all(x in visible for x in ("TCP local server PASS",
+                    return all(x in visible for x in ("TCP local server 8192 each way PASS",
+                               "TCP local client 8192 each way PASS", "TCP local server PASS",
                                "TCP local client PASS", "Ring 3 TCP pair PASS"))
 
-                wait(pair_complete, "both protected processes and their cleanup", 20)
+                wait(pair_complete, "both protected processes, exact payload and cleanup", 20)
+                print(f"Ring 3 local pair: 8192 bytes each way, "
+                      f"{'cancel' if suffix else 'FIN'}, {time.monotonic() - start:.3f}s",
+                      flush=True)
             return
 
         if self.ss:
