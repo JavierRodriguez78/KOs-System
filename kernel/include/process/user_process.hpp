@@ -20,7 +20,7 @@ namespace kos::process {
         bool grant_admin_file_read = false; // Trusted root applets only; never permits writes.
         bool grant_mac_status = false;
 #ifdef KOS_RING3_DNS_TEST
-        bool grant_dns_fixture = false;  // Bundled runuser pilot only.
+        bool grant_dns_fixture = false;  // Trusted private DNS launcher only.
 #endif
 #ifdef KOS_RING3_TCP_TEST
         uint8_t tcp_fixture_peer = 0xff; // Trusted launcher selects one private fixture peer.

@@ -102,3 +102,19 @@ for both index refresh and installation, without editing the runner's
 APT configuration. Third-party sources preinstalled on the runner are
 not needed by these jobs. A failure from the Ubuntu sources still
 fails the dependency step before the offline tests run.
+
+### Explicit private DNS for disk-loaded applications (#164)
+
+Build with `-DKOS_USER_DNS_PRIVATE=ON` (off by default; separate from
+the bundled network fixture images). Root can run an ELF32 protected
+application from its own home with `run-dns-user /home/users/0/app.uelf`.
+Normal execution, standard users, captured/background launch and legacy mode
+do not grant DNS. The i386 SDK `<kos/user_dns.h>` exposes START, TAKE and
+CLOSE; the old POLL selector is disabled in this profile. Handles are
+per-process, limited to two per owner and four total, and retired on exit.
+No other network capability is inherited. CPU0 remains necessary for DNS.
+Only the private 10.0.2.2 resolver and the existing test-name allowlist are
+accepted; hardware seed authorization is mandatory, without fallback.
+This is not general Internet DNS, nor enabled by default.
+Run `NET_GROUP=dns-app make net-integration-test` to validate actual
+disk-loaded applications in the offline QEMU matrix.

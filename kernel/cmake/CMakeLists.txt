@@ -319,6 +319,15 @@ if(KOS_RING3_PASSIVE_TEST)
 endif()
 option(KOS_RING3_DNS_TEST "Enable the isolated Ring 3 DNS fixture" OFF)
 option(KOS_RING3_DNS_SEEDED_TEST "Require authorized hardware seed for private DNS" OFF)
+option(KOS_USER_DNS_PRIVATE "Allow explicitly granted Ring 3 apps to query the seeded private resolver" OFF)
+if(KOS_USER_DNS_PRIVATE)
+    if(KOS_RING3_DNS_TEST OR KOS_RING3_DNS_SEEDED_TEST OR KOS_RING3_TCP_TEST OR KOS_TCP_LWIP_TEST OR KOS_TCP_SERVER_TEST OR KOS_TCP_MAILBOX_TEST)
+        message(FATAL_ERROR "KOS_USER_DNS_PRIVATE must not mix with network fixtures")
+    endif()
+    # Internal implementation only; do not compile bundled DNS probe commands.
+    target_compile_definitions(kernel_objs PRIVATE KOS_USER_DNS_PRIVATE
+        KOS_RING3_DNS_TEST KOS_RING3_DNS_SEEDED_TEST)
+endif()
 if(KOS_RING3_DNS_SEEDED_TEST AND NOT KOS_RING3_DNS_TEST)
     message(FATAL_ERROR "KOS_RING3_DNS_SEEDED_TEST requires the isolated DNS fixture")
 endif()
@@ -1352,6 +1361,12 @@ endif()
 if(KOS_TCP_LWIP_TEST)
     add_custom_target(tcp-lwip-test
         COMMAND python3 "${KOS_ROOT_DIR}/../tools/tcp_lwip_test.py" "${ISO_OUT}" "${KOS_SEED}"
+        DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+endif()
+
+if(KOS_USER_DNS_PRIVATE)
+    add_custom_target(ring3-dns-app-test
+        COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_dns_app_test.py" "${ISO_OUT}" "${KOS_SEED}"
         DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 endif()
 

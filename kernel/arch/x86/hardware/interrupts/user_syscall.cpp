@@ -311,6 +311,9 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
 #ifdef KOS_RING3_DNS_TEST
             case KOS_SC_DNS_START: case KOS_SC_DNS_POLL: case KOS_SC_DNS_CLOSE:
             case KOS_SC_DNS_TAKE: {
+#ifdef KOS_USER_DNS_PRIVATE
+                if (op == KOS_SC_DNS_POLL) { result = KOS_SC_E_OPERATION; break; }
+#endif
                 if (smp::CurrentCpu() != 0) { result = KOS_SC_E_UNSUPPORTED; break; }
                 const auto owner = scheduler->GetUserNetworkGrant(op).owner;
                 if (!owner) { result = KOS_SC_E_ACCESS; break; }

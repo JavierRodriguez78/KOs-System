@@ -883,6 +883,14 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     kos::process::UserProcessContext context{};
     context.uid = user->uid;
     context.gid = user->gid;
+#ifdef KOS_USER_DNS_PRIVATE
+    if (kos::lib::String::strcmp(argv[0], "run-dns-user") == 0) {
+        if (!foreground || out || capacity || build || direct || bundled || user->uid != 0 ||
+            kos::kernel::LegacyExecutionEnabled())
+            return failure("DNS private: root foreground protected shell required\n");
+        context.grant_dns_fixture = true; // kernel-only grant; never inferred from ELF or arguments
+    }
+#endif
     context.grant_admin_file_read = bundled && user->uid == 0 && is_read_applet(argv[0]);
     if (!normalize_abs_path(cwd, "/", context.cwd, sizeof(context.cwd)))
         return failure("Ring 3: working directory does not fit\n");
@@ -1264,6 +1272,10 @@ int32_t kos::sys::RunIsolatedCommand(int32_t argc, const int8_t* const* argv,
         return run_isolated_program(true, false, argc, argv, out, capacity, code);
     if (kos::lib::String::strcmp(argv[0], "run-kcc-user") == 0)
         return run_isolated_program(false, false, argc, argv, out, capacity, code, false, foreground);
+#ifdef KOS_USER_DNS_PRIVATE
+    if (kos::lib::String::strcmp(argv[0], "run-dns-user") == 0)
+        return run_isolated_program(false, false, argc, argv, out, capacity, code, false, foreground);
+#endif
     if (!kos::kernel::LegacyExecutionEnabled() && kos::lib::String::strcmp(argv[0], "sshd") == 0) {
         // Compatibility diagnostic, not an applet: no process or socket.
         constexpr char message[] = "sshd: SSH server not implemented in KOs; no port opened.\n";

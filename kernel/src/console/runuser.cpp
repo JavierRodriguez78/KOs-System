@@ -45,7 +45,7 @@ void RunUserHello(uint32_t argc, const char* const* argv, int32_t terminal) {
     };
     inherited.grant_stdin = is("read") && argc == 2;
     bool needs_cpu0 = is("cat") || is("ls") || is("append") || is("ifconfig");
-#ifdef KOS_RING3_DNS_TEST
+#if defined(KOS_RING3_DNS_TEST) && !defined(KOS_USER_DNS_PRIVATE)
     inherited.grant_dns_fixture = is("probe-dns") || is("probe-dns-cleanup") ||
 #ifdef KOS_RING3_DNS_SEEDED_TEST
         (argc == 2 && is("probe-dns-no-seed")) ||
@@ -59,7 +59,7 @@ void RunUserHello(uint32_t argc, const char* const* argv, int32_t terminal) {
             kos::gfx::Terminal::ThreadTerminal(SchedulerAPI::GetCurrentThreadId()) != terminal)
             return;
     }
-#ifdef KOS_RING3_DNS_TEST
+#if defined(KOS_RING3_DNS_TEST) && !defined(KOS_USER_DNS_PRIVATE)
     if (argc == 2 && is("probe-dns-pair")) {
         uint32_t children[2]{};
         const uint32_t len = (uint32_t)kos_hello_user_end - (uint32_t)kos_hello_user_begin;
