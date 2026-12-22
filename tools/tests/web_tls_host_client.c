@@ -51,24 +51,39 @@ static int waiting(int e) {
 }
 static void pause_short(void) { struct timespec t={0,1000000}; nanosleep(&t,NULL); }
 int main(int argc,char **argv) {
-    if(argc!=5)return 2;
+    if(argc!=5&&argc!=6)return 2;
     struct peer p={-1,argv[4]};
-    unsigned char ca[16384], reply[4];
+    static unsigned char ca[256*1024+1];
+    unsigned char reply[4], approved[32];
     FILE *f=fopen(argv[1],"rb");
     if(!f)return 2;
     size_t len=fread(ca,1,sizeof(ca),f);
     if(ferror(f)||!feof(f)){fclose(f);return 2;} fclose(f);
     if(psa_crypto_init()!=PSA_SUCCESS)return 2;
-    p.fd=socket(AF_INET,SOCK_STREAM,0);
-    struct sockaddr_in addr={0};
-    addr.sin_family=AF_INET; addr.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
-    addr.sin_port=htons((unsigned short)atoi(argv[2]));
-    if(p.fd<0||connect(p.fd,(struct sockaddr*)&addr,sizeof(addr))||
-       fcntl(p.fd,F_SETFL,O_NONBLOCK)<0)return 2;
     kos_tls_io io={&p,send_cb,recv_cb,mono,utc,cancelled};
     kos_tls_client c;
-    int e=kos_tls_begin(&c,&io,argv[3],ca,len,
-                         !strcmp(p.mode,"timeout") ? 400000 : 5000000);
+    if(strcmp(p.mode,"bundle-only")) {
+        p.fd=socket(AF_INET,SOCK_STREAM,0);
+        struct sockaddr_in addr={0};
+        addr.sin_family=AF_INET; addr.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+        addr.sin_port=htons((unsigned short)atoi(argv[2]));
+        if(p.fd<0||connect(p.fd,(struct sockaddr*)&addr,sizeof(addr))||
+           fcntl(p.fd,F_SETFL,O_NONBLOCK)<0)return 2;
+    }
+    uint64_t timeout=!strcmp(p.mode,"timeout") ? 400000 : 5000000;
+    int e;
+    if(argc==6) {
+        if(strlen(argv[5])!=64)return 2;
+        for(unsigned n=0;n<32;n++) {
+            unsigned byte=0;
+            if(sscanf(argv[5]+2*n,"%2x",&byte)!=1)return 2;
+            approved[n]=(unsigned char)byte;
+        }
+        e=kos_tls_begin_bundle(&c,&io,argv[3],ca,len,approved,timeout);
+    } else e=kos_tls_begin(&c,&io,argv[3],ca,len,timeout);
+    if(!strcmp(p.mode,"bundle-only")) {
+        printf("BUNDLE LOAD RESULT %d\n",e);kos_tls_free(&c);return e?1:0;
+    }
     if(!e) { do {e=kos_tls_step(&c); if(waiting(e))pause_short();}while(waiting(e)); }
     if(!e) {
         size_t used=0;

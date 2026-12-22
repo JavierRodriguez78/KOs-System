@@ -55,7 +55,7 @@ def make_server(out,key,ca):
         stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     return sk,crt
 
-def scenario(exe, ca, key, crt, name, mode, success, version=ssl.TLSVersion.TLSv1_3):
+def scenario(exe, ca, key, crt, name, mode, success, version=ssl.TLSVersion.TLSv1_3, digest=None):
     errors=[]
     with socket.socket() as listener:
         listener.bind(("127.0.0.1",0));listener.listen(1);listener.settimeout(8)
@@ -70,7 +70,7 @@ def scenario(exe, ca, key, crt, name, mode, success, version=ssl.TLSVersion.TLSv
                     ctx.minimum_version=ctx.maximum_version=version
                     ctx.load_cert_chain(crt,key)
                     def sni(_sock, value, _ctx):
-                        if success and value != "tls.test":
+                        if success and value != (None if name.replace(".","").isdigit() else name):
                             raise ValueError("SNI missing")
                     ctx.set_servername_callback(sni)
                     with ctx.wrap_socket(raw,server_side=True) as conn:
@@ -91,7 +91,8 @@ def scenario(exe, ca, key, crt, name, mode, success, version=ssl.TLSVersion.TLSv
                 if success:errors.append(str(err))
         t=threading.Thread(target=server)
         t.start()
-        p=subprocess.run([exe,ca,str(port),name,mode],capture_output=True,text=True,timeout=10)
+        args=[exe,ca,str(port),name,mode]+([digest] if digest is not None else [])
+        p=subprocess.run(args,capture_output=True,text=True,timeout=10)
         t.join(9)
         assert not t.is_alive(),mode
         assert not errors,(errors,p.stdout,p.stderr)
@@ -99,7 +100,8 @@ def scenario(exe, ca, key, crt, name, mode, success, version=ssl.TLSVersion.TLSv
         assert ("TLS13 VERIFIED ECHO PASS" in p.stdout)==success,(mode,p.stdout)
         expected={"wrong-ca":{-0x2700},"wrong-name":{-0x2700},"no-clock":{-0x2700},
                   "overlap":{-0x2700},"timeout":{-0x6800},"cancel":{-0x6c00},
-                  "tls12":{-0x7780,-0x6e80},"truncated":{-0x7280,-0x6c00}}
+                  "wrong-eku":{-0x2700,-0x7a00},"tls12":{-0x7780,-0x6e80},"truncated":{-0x7280,-0x6c00},
+                  **{n:{-0x2700} for n in ("cn-only","bad-ip","dns-as-ip","expired","future","incomplete","bad-digest","wildcard-deep")}}
         if mode in expected:
             code=int(p.stdout.strip().split("TLS RESULT ")[-1])
             assert code in expected[mode],(mode,code,p.stdout,p.stderr)

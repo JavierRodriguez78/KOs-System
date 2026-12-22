@@ -14,10 +14,16 @@
 #include "web_utc.h"
 
 #define PEER 0x0a000264u
-#define CAP 16384u
+#define CAP (256u * 1024u)
 static unsigned char heap[512*1024] __attribute__((aligned(16)));
 static unsigned char ca[CAP];
 static kos_tls_client client;
+/* Approved public candidate snapshot; only for the parse-and-refuse lab.
+ * This remains deliberately disconnected from browser trust decisions. */
+static const unsigned char public_digest[32] = {
+    0x70,0xb8,0xcb,0x7a,0x8e,0x4e,0x6d,0x8f,0x6f,0x5b,0xb9,0xf2,0xc0,0x68,0x1a,0xad,
+    0x15,0x80,0xe3,0x3d,0xc2,0xf5,0xef,0x0b,0xdf,0xda,0x53,0x4c,0x07,0x6a,0xd1,0x9c
+};
 typedef struct { uint32_t handle; unsigned pending, requested, cancel; } peer;
 
 static int32_t call(uint32_t op,uint32_t a,uint32_t b,uint32_t c) {
@@ -132,27 +138,37 @@ int main(int argc,char **argv) {
     if(ca_len<0)return 6;
     uint64_t lo,hi;
     if(utc(NULL,&lo,&hi)){say("TLS CLOCK FAILURE\n");return 7;}
+    if(!strcmp(mode,"bundle")||!strcmp(mode,"bundle-bad")) {
+        peer p={0,0,0,0}; kos_tls_io io={&p,tx,rx,mono,utc,cancelled};
+        int e=kos_tls_begin_bundle(&client,&io,"tls.test",ca,(size_t)ca_len,public_digest,25000000);
+        kos_tls_free(&client);mbedtls_psa_crypto_free();mbedtls_memory_buffer_alloc_free();
+        if((!strcmp(mode,"bundle") && !e)||(!strcmp(mode,"bundle-bad") && e==MBEDTLS_ERR_X509_CERT_VERIFY_FAILED)) {
+            say("TLS BUNDLE PASS\n");return 0;
+        }
+        errcode(e);return 15;
+    }
     int32_t h=kos_tcp_connect_ipv4(PEER,443,5000);
     if(h<=0){say("TLS CONNECT FAILURE\n");return 8;}
     kos_user_tcp_result_t r;
     if(poll((uint32_t)h,&r)||r.result||r.count){kos_tcp_cancel(h);return 9;}
     peer p={(uint32_t)h,0,0,0};
     kos_tls_io io={&p,tx,rx,mono,utc,cancelled};
-    int e=kos_tls_begin(&client,&io,!strcmp(mode,"wrong-name")?"wrong.test":"tls.test",
+    const char *name=!strcmp(mode,"wrong-name")?"wrong.test":!strcmp(mode,"ip")?"10.0.2.100":!strcmp(mode,"bad-ip")?"10.0.2.101":"tls.test";
+    int e=kos_tls_begin(&client,&io,name,
                          ca,(size_t)ca_len,!strcmp(mode,"timeout")?2000000:25000000);
     if(!strcmp(mode,"cancel"))p.cancel=1;
     if(!e){ do{e=kos_tls_step(&client);if(waiting(e))pause_one();}while(waiting(e)); }
     if(e) {
         errcode(e);kos_tls_free(&client);kos_tcp_cancel(h);
         mbedtls_psa_crypto_free();mbedtls_memory_buffer_alloc_free();
-        if(((!strcmp(mode,"wrong-name")||!strcmp(mode,"wrong-ca")) && e==MBEDTLS_ERR_X509_CERT_VERIFY_FAILED) ||
+        if(((!strcmp(mode,"wrong-name")||!strcmp(mode,"wrong-ca")||!strcmp(mode,"cn-only")||!strcmp(mode,"bad-ip")||!strcmp(mode,"incomplete")) && e==MBEDTLS_ERR_X509_CERT_VERIFY_FAILED) ||
            (!strcmp(mode,"cancel") && e==MBEDTLS_ERR_SSL_INTERNAL_ERROR) ||
            (!strcmp(mode,"timeout") && e==MBEDTLS_ERR_SSL_TIMEOUT)) {
             say("TLS DENIED PASS\n");return 0;
         }
         return 10;
     }
-    if(strcmp(mode,"good")){kos_tls_free(&client);kos_tcp_cancel(h);return 11;}
+    if(strcmp(mode,"good")&&strcmp(mode,"ip")&&strcmp(mode,"chain")){kos_tls_free(&client);kos_tcp_cancel(h);return 11;}
     unsigned sent=0,got=0; unsigned char reply[4];
     while(sent<4){
         e=kos_tls_write(&client,(const unsigned char*)"ping"+sent,4-sent);

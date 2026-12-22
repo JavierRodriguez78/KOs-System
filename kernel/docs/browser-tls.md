@@ -26,7 +26,7 @@ for this BSD project; no proprietary license or GPL redistribution is introduced
 ## Architecture and limits
 
 - Client, TCP, TLS 1.3 ephemeral key exchange, certificate verification
-  required, explicit DNS hostname/SNI and no automatic fallback to TLS 1.2
+  required, explicit DNS hostname/SNI (or IPv4 SAN with no SNI) and no automatic fallback to TLS 1.2
   or plaintext. No tickets retained, early data, PSK or public services.
 - Separate library configuration disables server, DTLS, host networking,
   file-based crypto storage and host entropy. The platform entropy driver
@@ -39,8 +39,7 @@ for this BSD project; no proprietary license or GPL redistribution is introduced
   never cleared. Monotonic uptime supplies the bounded per-probe lifetime and rejects rollback. The guest profile
   omits library host-time checks; the callback is mandatory.
 - The lab CA is passed explicitly in DER form. The probe reads a bounded
-  file in the user's home. Production roots, strict general SAN/IP policy,
-  revocation and trust updates remain #168. No test CA/key is shipped.
+  file in the user's home. Strict SAN/IP verification and a versioned candidate CA bundle are described in [#168](browser-trust.md). Public trust and updates remain disabled. No test CA/key is shipped.
 - The i386 probe allocates a fixed 512 KiB arena for library allocations,
   uses only protected sockets under the explicit `run-tcp-web-user` grant,
   and is not included in normal disk images. Port 443 is used with a local
