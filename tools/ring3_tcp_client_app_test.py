@@ -77,8 +77,13 @@ class Scenario(Probe):
             def command(line, marker):
                 type_text(line)
                 key("ret")
-                wait(lambda: marker in screen(), marker, 15)
+                try:
+                    wait(lambda: marker in screen(), marker, 15)
+                except RuntimeError as err:
+                    raise RuntimeError(screen()) from err
             command("run-kcc-user "+path+" deny", "TCP NO GRANT PASS")
+            wait(lambda: "finished with code 0" in screen(), "ungranted root exits cleanly", 15)
+            print("Private TCP client denial: PASS (ungranted root)", flush=True)
             command("adduser netguest labpass", "User added")
             command("su netguest labpass", "netguest@kos:")
             command("run-tcp-private-client "+path+" a", "root foreground protected shell required")
@@ -86,27 +91,67 @@ class Scenario(Probe):
         tabs = ProgressTabs(shot,qmp,type_text,key)
         tabs.prepare_second()
         def visible(marker, timeout=30):
-            return wait(lambda: glyph_text_origin(shot(),marker) is not None, marker, timeout)
-        tabs.select(0,prompt=True)
-        tabs.command("ping -c 1 10.0.2.2")
-        visible("probes, 1 replies",20)
-        time.sleep(0.5)
-        tabs.command("run-kcc-user "+path+" deny")
-        visible("TCP NO GRANT PASS")
+            try:
+                return wait(lambda: glyph_text_origin(shot(), marker) is not None, marker, timeout)
+            except RuntimeError:
+                debug = os.environ.get("KOS_PRIVATE_CLIENT_TEST_SCREEN")
+                if debug:
+                    qmp("screendump", filename=debug)
+                if self.exchange_result.done():
+                    self.exchange_result.result()
+                raise
+
+        def prompt_after(marker):
+            # After a foreground command, require a prompt below its result;
+            # the previous prompt can remain visible while the app is running.
+            def ready():
+                frame = shot()
+                pos = glyph_text_origin(frame, marker)
+                if pos is None:
+                    return False
+                width, height, rgb = frame
+                cropped_y = pos[1] + 16
+                if cropped_y >= height:
+                    return False
+                return glyph_text_origin((width, height - cropped_y, rgb[cropped_y * width * 3:]), "@kos:") is not None
+            wait(ready, "new prompt after " + marker, 10)
+            time.sleep(0.3)
+
+        def clear_wait(marker):
+            tabs.command("clear")
+            time.sleep(0.5)
+            def ready():
+                frame = shot()
+                prompt = glyph_text_origin(frame, "@kos:")
+                return (prompt is not None and prompt[1] <= tabs.y + 20
+                        and not glyph_text_origin(frame, marker)
+                        and not glyph_text_origin(frame, "finished with code"))
+            wait(ready, "fresh terminal prompt after clear", 10)
+            time.sleep(0.3)
+
+        tabs.select(0, prompt=True)
+        # Match the suffix as the graphical terminal can clip the first
+        # pixel column of text (the text-mode denial above checks the full line).
+        clear_wait("NO GRANT PASS")
+        tabs.command("run-kcc-user " + path + " deny")
+        visible("NO GRANT PASS")
         visible("finished with code 0")
-        time.sleep(0.5)
-        tabs.command("clear")
-        wait(lambda: glyph_text_origin(shot(), "TCP NO GRANT PASS") is None, "cleared denial markers", 8)
-        tabs.wait_active(0,prompt=True)
+        prompt_after("finished with code 0")
+        clear_wait("NO GRANT PASS")
+        tabs.command("ping -c 1 10.0.2.2")
+        visible("probes, 1 replies", 20)
+        prompt_after("probes, 1 replies")
+        clear_wait("probes, 1 replies")
         self.start.set()
-        tabs.command("run-tcp-private-client "+path+" a")
-        visible("TCP CLIENT READY")
-        tabs.select(1,prompt=True)
-        tabs.command("run-tcp-private-client "+path+" b")
-        visible("TCP CLIENT PASS",40)
+        tabs.command("run-tcp-private-client " + path + " a")
+        visible("CLIENT READY")
+        tabs.select(1, prompt=True)
+        clear_wait("CLIENT PASS")
+        tabs.command("run-tcp-private-client " + path + " b")
+        visible("CLIENT PASS", 40)
         visible("finished with code 0")
         tabs.select(0)
-        visible("TCP CLIENT PASS",40)
+        visible("CLIENT PASS", 40)
         visible("finished with code 0")
         self.done.set()
         self.exchange_result.result(timeout=3)
