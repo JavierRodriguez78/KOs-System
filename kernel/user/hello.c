@@ -809,6 +809,8 @@ static int ping_sleep(uint32_t ticks) {
     return 0;
 }
 
+#include "portcheck.inc"
+
 static int ping_command(int argc, char** argv) {
     const char* usage = "Usage: ping [-c 1..4] HOST\nIPv4 address or DNS hostname; q stops.\n";
     if (argc == 2 && (eq(argv[1], "-h") || eq(argv[1], "--help"))) return emit(usage) ? 0 : 1;
@@ -1813,6 +1815,7 @@ int main(int argc, char** argv) {
         return hardware_command(argc, argv, 1);
     if (argc > 0 && eq(argv[0], "ping")) return ping_command(argc, argv);
     if (argc > 0 && eq(argv[0], "traceroute")) return traceroute_command(argc, argv);
+    if (argc > 0 && eq(argv[0], "portcheck")) return portcheck_command(argc, argv);
     if (argc > 0 && eq(argv[0], "ss")) return ss_command(argc, argv);
     if (argc > 0 && (eq(argv[0], "reboot") || eq(argv[0], "shutdown")))
         return power_command(argc, argv);
