@@ -1,3 +1,4 @@
+#include <kos/user_ipinfo.h>
 #include <arch/x86/hardware/interrupts/interrupt_frame.hpp>
 #include <arch/x86/memory/tss.hpp>
 #include <common/panic.hpp>
@@ -882,6 +883,26 @@ bool Scheduler::CanReadUserMacStatus() {
         for (const auto& item : user_completions) {
             if (item.child != task->task_id) continue;
             granted = item.context.grant_mac_status && !item.cancelled && !item.faulted;
+            break;
+        }
+    }
+    Unlock(flags);
+    return granted;
+}
+
+bool Scheduler::ReadUserIpinfo(kos_ipinfo_t* out) {
+    const auto flags = Lock();
+    const auto* task = GetCurrentTask();
+    bool granted = false;
+    if (out && task && user_context(task)) {
+        for (const auto& item : user_completions) {
+            if (item.child != task->task_id) continue;
+            granted = item.context.ipinfo && !item.cancelled && !item.faulted;
+            if (granted) {
+                const auto* from = reinterpret_cast<const uint8_t*>(item.context.ipinfo);
+                auto* to = reinterpret_cast<uint8_t*>(out);
+                for (uint32_t i = 0; i < sizeof(kos_ipinfo_t); ++i) to[i] = from[i];
+            }
             break;
         }
     }

@@ -34,6 +34,7 @@
     {"help", "Consola", "Ambas consolas", "Abre este catalogo. Con un nombre muestra la ficha en texto.", "help [comando|--list|--help]", "help top"},
     {"ide", "Desarrollo", "Consola de texto; modo protegido", "Abre el IDE de texto para un archivo o proyecto KCC aislado.", "ide [archivo.c|proyecto.kcc]", "ide /home/examples/hola.c"},
     {"ifconfig", "Red", "Ring 3; lectura", "Muestra la interfaz Ethernet, direccion IPv4, mascara, puerta de enlace y DNS.", "ifconfig", "ifconfig"},
+    {"ipinfo", "Red", "Ring 3; requiere red y DNS", "Donde esta alojado un nombre o una IP y quien lo tiene: direcciones, DNS inverso, AS, prefijo, pais y registro (Team Cymru), zona SOA, NS, MX, TXT y CAA. Solo DNS: sin WHOIS ni certificado TLS.", "ipinfo HOST|IPv4", "ipinfo www.example.com"},
     {"kcc", "Desarrollo", "Solo LEGACY", "Compilador original de C. Usa kcc-user para proyectos en modo protegido.", "kcc archivo.c", "kcc hola.c"},
     {"kcc-user", "Desarrollo", "Ring 3; carpeta privada", "Compila un proyecto C y escribe un ejecutable aislado bajo tu carpeta.", "kcc-user --project -o <archivo.uelf> <fuente>", "kcc-user --project -o /home/users/0/hola.uelf /home/examples/hola.c"},
     {"kcursers_demo", "Consola", "Alias protegido", "Nombre historico de la demo protegida. No ejecuta el ELF antiguo.", "kcursers_demo", "kcursers_demo"},

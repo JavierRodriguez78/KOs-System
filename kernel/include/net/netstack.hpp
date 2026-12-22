@@ -67,6 +67,11 @@ int32_t CloseUserDns(uint32_t owner, uint32_t handle);
 void CancelUserDns(uint32_t owner);
 #endif
 
+// Any question to the configured server: the whole response (whatever its
+// rcode) is copied to out. Returns its length, 0 when nothing answered; *id
+// is the question's id. Responses over 512 bytes are not taken (no EDNS).
+uint32_t QueryDns(const char* name, uint16_t qtype, uint16_t* id, uint8_t* out, uint32_t cap, uint32_t timeout_ms);
+
 // TXT records of name, one per line (out is NUL-terminated).
 bool ResolveTxt(const char* name, char* out, uint32_t out_size, uint32_t timeout_ms);
 

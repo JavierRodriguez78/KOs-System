@@ -26,6 +26,8 @@
 #include <net/netstack.hpp>
 #include <kos/user_net.h>
 #include <ui/route_map.hpp>
+#include <ui/world_map_data.hpp>
+#include <net/ipinfo.hpp>
 #endif
 #include <arch/x86/hardware/pci/peripheral_component_inter_constants.hpp>
 #include <arch/x86/hardware/rtc/rtc.hpp>
@@ -831,7 +833,7 @@ static bool is_monitor_applet(const char* name) {
 // Exact names of the applets RunIsolatedCommand starts in protected mode
 static const char* const kBundledApplets[] = {
     "help", "echo", "lscpu", "lshw", "hardware_info_app", "date", "free", "memtest",
-    "fputest", "pwd", "ping", "ss", "mac", "ifconfig",
+    "fputest", "pwd", "ping", "ss", "mac", "ifconfig", "ipinfo",
     "top", "process_monitor_app",                       // is_monitor_applet
     "kcurses", "kcurses_demo", "kcursers_demo",          // is_curses_applet
     "cat", "ls", "dir", "tree", "mkdir", "mv", "rm",     // is_file_applet
@@ -944,6 +946,7 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     const bool monitor = bundled && is_monitor_applet(argv[0]);
     const bool ping = bundled && kos::lib::String::strcmp(argv[0], "ping") == 0;
     const bool trace = bundled && kos::lib::String::strcmp(argv[0], "traceroute") == 0;
+    const bool ipinfo = bundled && kos::lib::String::strcmp(argv[0], "ipinfo") == 0;
     context.grant_ping = ping;
     context.grant_trace = trace;
     context.grant_mac_status = bundled && kos::lib::String::strcmp(argv[0], "mac") == 0;
@@ -952,7 +955,7 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     // Only the foreground shell lends its terminal to a user program.
     // IDE builds and callers capturing output retain their non-interactive ABI.
     const bool interactive = foreground && !build && (!bundled || curses || (help && argc == 1) || (media_app && media_app->keyboard)) && !(out && capacity);
-    context.stream_stdout = interactive || (bundled && (media_app || help || is_file_applet(argv[0]) || monitor || ping || trace ||
+    context.stream_stdout = interactive || (bundled && (media_app || help || is_file_applet(argv[0]) || monitor || ping || trace || ipinfo ||
         kos::lib::String::strcmp(argv[0], "lshw") == 0 ||
         kos::lib::String::strcmp(argv[0], "hardware_info_app") == 0));
     context.grant_stdin = interactive || ((monitor || ping || trace) && !(out && capacity));
@@ -995,6 +998,38 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
         kos::net::stack::FormatIp(destination_ip, resolved_address);
         for (int32_t i = 0; i < argc; ++i) resolved_argv[i] = argv[i];
         resolved_argv[argc - 1] = resolved_address;
+    }
+    // ipinfo: the launcher asks every question about the target itself; the
+    // applet only reads the report of this launch (KOS_SC_IPINFO_REPORT)
+    struct IpinfoReport {
+        kos_ipinfo_t* report = nullptr;
+        ~IpinfoReport() { if (report) kos::memory::Heap::Free(report); }
+    } ipinfo_report;
+    if (ipinfo && argc == 2 && kos::net::ipinfo::Valid(argv[1])) {
+        ipinfo_report.report = static_cast<kos_ipinfo_t*>(kos::memory::Heap::Alloc(sizeof(kos_ipinfo_t)));
+        if (!ipinfo_report.report) return failure("ipinfo: out of memory\n");
+        if (!(out && capacity)) {
+            constexpr char asking[] = "ipinfo: asking DNS...\n";
+            output(asking, sizeof(asking) - 1);
+        }
+        const kos::net::ipinfo::Asker asker{
+            [](void*, const char* name, uint16_t qtype, uint16_t* id, uint8_t* answer, uint32_t cap) {
+                return kos::net::stack::QueryDns(name, qtype, id, answer, cap, 1500);
+            },
+            nullptr,
+            [] { return (uint32_t)(kos::net::stack::NowUs() / 1000u); },
+            [](const char* cc) -> const char* {
+                for (uint32_t i = 0; i < kos::ui::worldmap::kCountryCount; ++i)
+                    if (kos::ui::worldmap::kCountries[i].code[0] == cc[0] && kos::ui::worldmap::kCountries[i].code[1] == cc[1])
+                        return kos::ui::worldmap::kCountries[i].name;
+                return nullptr;
+            },
+            12000,
+        };
+        const bool network = kos::net::stack::IsReady();
+        kos::net::ipinfo::Collect(argv[1], asker, *ipinfo_report.report);     // without a network nothing answers
+        if (!network) ipinfo_report.report->have |= KOS_IPINFO_NO_NETWORK;
+        context.ipinfo = ipinfo_report.report;
     }
 #endif
     kos::lib::UserElf program;
