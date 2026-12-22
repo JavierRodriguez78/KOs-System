@@ -125,9 +125,22 @@ Keys: `Up`/`Down`, `Page Up`/`Page Down`, `Home`/`End` move the selection,
 A single click selects an item; double-click a folder to enter it. Double-click
 a `.c`, `.h`, `.txt` or `.kcc` file (case-insensitive) to open it in the IDE.
 For a project manifest, the IDE opens the project rather than treating it as
-ordinary text. The File Browser does not run other file types on double-click.
+ordinary text.
 
-Right-click a row or empty space in the list for Open / Edit in IDE, Copy file,
+Double-click a program to run it in a new terminal:
+
+- a `.uelf` built with kcc runs isolated, as with `run-kcc-user`;
+- a program of `/bin` runs as if its name were typed: `GFXDEMO.ELF` runs
+  `gfxdemo`. The disk keeps `/bin` in 8.3 names, so a name cut to 8 characters
+  is matched with the program it starts (`HARDWARE.ELF` runs
+  `hardware_info_app`, `PROCESS_.ELF` `process_monitor_app`). `IDE.ELF` opens
+  the IDE. The ELF file itself is never loaded: only programs bundled with KOs
+  run, in Ring 3. The others (`SHUTDOWN.ELF`, `CD.ELF`, `INIT.ELF`...) show
+  *Not a program KOs can run*.
+
+The File Browser does not run other file types on double-click.
+
+Right-click a row or empty space in the list for Open / Run / Edit in IDE, Copy file,
 Paste, Rename, Delete, New folder and Refresh. Actions that do not apply are
 dimmed. Copy/Paste (`Ctrl+C` / `Ctrl+V`) handles one regular file of up to 1 MiB
 on FAT32, including empty files and long names. Paste into another folder; it

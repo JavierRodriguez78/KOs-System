@@ -325,6 +325,7 @@ private:
     void CopySelection();
     void Paste();
     bool MenuEnabled(Menu action) const;
+    bool IsProgram(const kos::fs::DirEntryV2& entry) const;   // .uelf, or a bundled program of /bin
     void ChooseMenu(int row);
     bool HandleOverlay(const input::InputEvent& event);
     bool HandleMouseClick(int mx, int my);

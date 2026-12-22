@@ -76,7 +76,7 @@ Este contrato separa el primer ELF aislado (#106) de la migración de aplicacion
 | Consola directa | [shell.cpp](../src/console/shell.cpp) resuelve ELF y llama al cargador Ring 0. Los internos son otra ruta. | #106 permite invocar el piloto; #113 aplica la política por defecto. Los internos siguen siendo de kernel y no ejecutan ELF implícitamente. |
 | Terminal gráfico | [threaded_shell.cpp](../src/console/threaded_shell.cpp) ejecuta ELF en el hilo del terminal. | #108/#109: proceso hijo y handles de consola propios; preservar argumentos y comportamiento del terminal, sin heredar punteros. #113: verificar el mismo criterio de modo que en texto. |
 | IDE gráfico y variante ELF | [ide_component.cpp](../src/ui/ide_component.cpp) usa RunCommand para compilar; F9 compila cuando hace falta y encola el binario en ThreadedShell mediante QueueProgram, con el CWD del proyecto. El [IDE ELF](../application/ide.c) usa kos_run. | #110: distinguir el modo del compilador del modo del binario generado. Conservar F5/F9, CWD, recuperación de errores y rutas VFAT; denegar un ELF incompatible sin fallback. |
-| Explorador | [OpenEntry](../src/ui/system_components.cpp) navega, abre archivos editables/proyectos en IDE o indica que no hay visor; no ejecuta ELF directamente. | #110/#113: abrir un proyecto no habilita ejecución privilegiada. Si se añade apertura directa de ELF, debe pasar por la política común. |
+| Explorador | [OpenEntry](../src/ui/system_components.cpp) navega, abre archivos editables/proyectos en IDE, ejecuta .uelf y los programas incluidos de /bin por su nombre de comando, o indica que no hay visor; no carga ELF directamente. | #110/#113: abrir un proyecto no habilita ejecución privilegiada. Si se añade apertura directa de ELF, debe pasar por la política común. |
 | Arranque / init | [service.cpp](../src/application/init/service.cpp) puede lanzar un ELF de servicio por el cargador. | #108/#113: modo explícito de cada servicio. Un fallo de validación no reinicia el servicio con más privilegios. |
 | API heredada y procesos | [sys_exec, RunCommand y ApiTable](../src/lib/sysapi.cpp), y [SpawnProcess](../src/process/thread_manager.cpp), llegan a LoadAndExecute. | #104/#108: una entrada mediada con identidad, modo y permisos decididos en kernel. Las llamadas anidadas no heredan ni ganan privilegios Ring 0. |
 | Lanzadores de escritorio | [Entradas .desktop](desktop_apps.md) y ejecutables asociados son selección de lanzamiento, no credenciales. | #113: un icono o extensión no decide el modo ni concede permisos extra. |
@@ -492,7 +492,8 @@ política incluso si se llega desde una llamada indirecta.
   usa `kcc-user` y conserva la restricción de guardar en el espacio privado.
 - **Explorador y lanzadores de escritorio:** .uelf abre un terminal que
   valida la imagen (el sufijo por sí solo no da permiso). El explorador
-  no ejecuta .elf. En modo protegido, los lanzadores de aplicaciones
+  no carga .elf: un programa de /bin abre un terminal con su nombre de
+  comando solo si es uno de los incluidos en Ring 3 (`BundledCommand`). En modo protegido, los lanzadores de aplicaciones
   externas requieren una ruta absoluta .uelf. Los componentes
   incorporados al kernel no se cargan desde disco como ELF.
 - **Init:** las tareas internas de arranque siguen funcionando. Se omiten
