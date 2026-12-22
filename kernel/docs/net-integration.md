@@ -286,6 +286,15 @@ tracked independently in #236.
   The ring3-memory and ipv4 jobs were cancelled at the 35-minute job
   limit while downloading Ubuntu packages, before their tests started.
   The evidence report correctly rejected the two missing artifacts.
-  A retry was requested; the original main run does not establish a
-  fully green matrix. Keep the README milestone open until the complete
-  post-merge evidence is published.
+  The original attempt does not establish a fully green matrix.
+  **Attempt 2** of the same main run passed all 13 suites and 59/59
+  required stages, confirmed by its successful
+  [NET matrix evidence job](https://github.com/JavierRodriguez78/KOs-System/actions/runs/51136574746/job/157961642629)
+  on the exact main revision above.
+- Documentation PR #398 on merge ref
+  `18a23c34e7754ead047523acee5d8bc0d80aa6ce` also passed
+  [59/59 required stages](https://github.com/JavierRodriguez78/KOs-System/actions/runs/51146580326/job/157962490971)
+  and its independent [Ring 3 checks](https://github.com/JavierRodriguez78/KOs-System/actions/runs/51146580269).
+  Thus the offline TCG milestone is validated. The hardware rows of
+  #236 remain unverified and the epic #229 stays open until those rows
+  are resolved; no default/public networking or TLS claims follow.

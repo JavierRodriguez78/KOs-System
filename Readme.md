@@ -22,6 +22,15 @@ terminal tabs, listen to WAV and Ogg Vorbis, and write, build and run C
 programs inside the guest. The current target is **32-bit x86**; this is a
 learning project, not a production OS.
 
+**Current status (22 December 2026):** protected Ring 3 is the default.
+The Intel e1000/IPv4/TCP offline integration matrix has passed all 13
+groups (59/59 required stages) in QEMU TCG with 1 and 4 vCPU. The desktop
+now has movable icons, wheel scrolling, a Date and Time window and a
+file browser that launches isolated programs. The native adaptive CPU
+service can evaluate model files on the CPU or through VirGL. The browser
+renders local HTML/CSS and images; HTTP(S), native GPU drivers and
+physical/KVM network validation are still work in progress.
+
 [Try it with Docker](#quick-start-with-docker) ·
 [See it in action](#screenshots) ·
 [Build from source](#building-from-source)
@@ -50,6 +59,9 @@ trusted binaries and is not an isolation boundary.
 See [the Ring 3 design](kernel/docs/ring3.md),
 [the syscall ABI](kernel/docs/user_syscall_abi.md) and
 [the application migration notes](kernel/docs/ring3-app-migration.md).
+Protected mode retains the actual private path `/home/users/UID`. The
+shell displays it as `~` and the file browser displays the account name
+(e.g. `root` for UID 0); this does not rename folders or change permissions.
 
 ## Table of contents
 
@@ -67,8 +79,8 @@ See [the Ring 3 design](kernel/docs/ring3.md),
 
 ## Screenshots
 
-Captured in QEMU with a fresh guest disk and the default protected boot.
-Click an image to open it at full size.
+Representative captures from QEMU with a fresh guest disk and the default protected boot.
+The latest desktop changes are described below; the captures may show an earlier layout. Click an image to open it at full size.
 
 | Terminal tabs | KCC project |
 |:---:|:---:|
@@ -89,7 +101,7 @@ Also see the [login](docs/media/screenshot-login.png),
 - Physical memory manager (bitmap), paging and a kernel heap.
 - **One address space per program**: every program gets its own page directory, with a private 16 MiB program region and its own arguments and working directory, so programs in different terminals run at the same time.
 - **Floating point in every thread**: the scheduler saves and restores each thread's x87 FPU state, so programs and their worker threads can compute in `float`/`double` at the same time (`fputest` checks it).
-- **SMP**: all the CPUs QEMU provides (up to 16) are started through ACPI/MADT and the local APIC, and run threads. **Programs run on whichever CPU is free**, so several programs each get a core; kernel services that are only safe on one CPU (terminals, files, network) run on CPU 0 for the length of the call, and processors wake each other with an IPI ([multiprocessor support](kernel/docs/smp.md)).
+- **SMP**: all the CPUs QEMU provides (up to 16) are started through ACPI/MADT and the local APIC, and run threads. Threads eligible for scheduling on multiple CPUs can execute concurrently; CPU-specific services and affinity restrictions still apply. Kernel services that are only safe on one CPU (terminals, files, network) run on CPU 0 for the length of the call, and processors wake each other with an IPI. Further balancing is tracked in #319 ([multiprocessor support](kernel/docs/smp.md)).
 - **User mode (Ring 3) by default**: external programs run isolated in Ring 3, each in its own address space, and talk to the kernel only through a versioned system call ABI with handles (console, files, windows, sound, network diagnostics). A program's fault ends only that program, and its pages are freed when it exits. Old Ring 0 programs need the explicit **LEGACY** boot entry ([Ring 3 design](kernel/docs/ring3.md), [system calls](kernel/docs/user_syscall_abi.md)).
 - Boot stages with timing summary, kernel panic handling and a serial console for logs.
 
@@ -105,16 +117,17 @@ Also see the [login](docs/media/screenshot-login.png),
 - ATA disk access with **FAT32** (and FAT16) filesystem support, including **VFAT long file names** (spaces, accents, UTF-8) with their 8.3 aliases kept, for creating, renaming and deleting files ([VFAT](kernel/docs/vfat.md)).
 - Framebuffer graphics through VESA/Bochs VGA and a **VMware SVGA II** backend with a hardware cursor and accelerated screen updates. A **virtio-gpu with VirGL** draws 3D with the host's GPU (resources, fences, shaders, depth, culling and textures), and when it is the display the desktop is [composed by the GPU](kernel/docs/virtio_gpu.md#the-desktop-on-the-device).
 - **Intel HD Audio**: controller reset, codec discovery, an analog output route and DMA playback ([HD Audio driver](kernel/docs/audio_hda.md)).
-- PCI enumeration, RTC, network cards (Intel e1000 plus Realtek drivers in progress) and an early USB (UHCI/HID) stack.
+- PCI enumeration, RTC, Intel e1000 with bounded TX/RX rings and link recovery, Realtek network drivers in progress, and an early USB (UHCI/HID) stack. See the [network validation matrix](kernel/docs/e1000-platform-validation.md) for the distinction between QEMU TCG, KVM and physical cards.
 
 ### Desktop
 - Compositor with a 1280×800 default mode, double buffering and redraws only when something changes.
-- Login screen, movable windows, a taskbar (a click brings the window to the front, a second one minimizes it) and an application launcher fed by `.desktop` files (mouse or keyboard).
+- Login screen, movable windows, a taskbar (a click brings the window to the front, a second one minimizes it) and an application launcher fed by `.desktop` files (mouse or keyboard). Desktop icons can be dragged, swapped or sorted by name/category; their layout is saved to `/etc/ICONS.CFG` when writable.
 - **Right-click context menus** on the desktop (Terminal, Files, IDE, Applications), in the file browser, in the IDE and in programs' own windows.
 - Built-in apps: **IDE** for C programs and projects, **process monitor** (per-CPU meters, sortable thread list, end/stop/resume/priority), hardware dashboard (CPU, graphics with every display adapter and the GPU's 3D state, memory, storage, network, **audio**, PCI and controllers), file browser and clock.
-- **File browser** with long names, open/edit in the IDE, copy and paste, rename, new folder and delete with a confirmation dialog ([file browser](kernel/docs/desktop_apps.md#file-browser)).
+- **File browser** with long names, a full-height scrollable list, Back/Forward/Up/Home/Refresh navigation and a parent folder row. Double-click `.c`, `.h`, `.txt` or `.kcc` to open the IDE; double-click an authorized `.uelf` or a recognized bundled program to launch it in a new terminal. It never loads an old Ring 0 ELF in protected mode. Context actions include copy/paste (single file, up to 1 MiB, no overwrite), rename, new folder and confirmed deletion ([file browser](kernel/docs/desktop_apps.md#file-browser)).
+- **Date and Time** window with analog/digital clock, a monthly calendar and selectable time zones with daylight-saving rules. The desktop and login screen display local time; the RTC remains UTC. The zone can be stored in `/etc/TIME.CFG` ([date and time](kernel/docs/date_time.md)).
 - Desktop widgets, a row of equal tiles along the top that always stays behind the windows: network status (interface, link, DHCP/static, IP/prefix, gateway, MAC and DNS), CPU/memory load with history graphs (plus GPU use and VRAM when there is 3D), the [adaptive CPU model's neural network](kernel/docs/cpu_adaptive.md#on-the-desktop) at work, and the clock.
-- Graphical terminal with independent tabs, a translucent background, and a scrollbar that appears when the pointer approaches the right edge. Both shells have output scrollback (PageUp/PageDown).
+- Graphical terminal with independent tabs, a translucent background, and a scrollbar that appears when the pointer approaches the right edge. Both shells have output scrollback (PageUp/PageDown). The mouse wheel scrolls the terminal, IDE editor/tree/build output, file browser and process monitor; ABI 3 graphical applications receive vertical wheel events ([mouse input](kernel/docs/mouse.md)).
 
 ### Graphics for programs
 - **2D API, `<kos/gfx.h>`** ([graphics API](kernel/docs/gfx_api.md)): ELF programs open their own windows (up to 4 each), present XRGB8888 frames and read keyboard, mouse, focus and close events. A stable C ABI: no framebuffer pointers, no compositor classes. Right-clicks reach the program, and `<kos/context_menu.h>` helps it draw its own menu. Try `gfxdemo`.
@@ -125,7 +138,6 @@ Also see the [login](docs/media/screenshot-login.png),
 - **Audio API, `<kos/audio.h>`** ([audio API](kernel/docs/audio_api.md)): programs open playback streams and write PCM frames. Up to eight streams play at once and are **mixed**, each with its own volume and mute, under a master volume. Mono is widened to stereo, and **44.1 kHz is converted** to the card's 48 kHz (and back), with exact duration and pitch.
 - **`playwav`** ([WAV player](kernel/docs/playwav.md)) plays WAV files from the disk in blocks, so a file of several minutes uses as little memory as a short one. It refuses truncated or inconsistent files with the reason, and Esc stops it.
 - **`playogg`** ([Ogg Vorbis player](kernel/docs/playogg.md)) plays compressed music: a 24 s song takes 158 KB instead of 4.5 MB. It decodes in the program (stb_vorbis), one checked Ogg page at a time, in fixed memory; a damaged or cut file stops with the reason.
-- **KOs Browser** ([offline prototype](kernel/docs/browser-offline.md)): open bundled pages in a protected window with the address bar, links and session history. Open it from the application menu or with **browser**. Internet access is not available yet.
 - **Music Player** ([player](kernel/docs/player.md)): a window that lists the WAV and Ogg files on the disk and plays them with the mouse or the keyboard: play/pause (resuming where it paused), stop, previous/next, a progress bar to jump in WAV files, and volume. Open it from the application menu or with `player`.
 - An original startup chime in `/usr/share/sounds/startup.wav`.
 - The sound card shows in the hardware dashboard and in `lshw`. In explicit **LEGACY** mode, `hdainfo` dumps the controller and codecs. In Docker the sound plays through the host's PulseAudio (WSLg on Windows).
@@ -135,7 +147,28 @@ Also see the [login](docs/media/screenshot-login.png),
 - Userland programs: `ls`, `cat`, `echo`, `pwd`, `cd`, `mkdir`, `mv`, `rm`, `tree`, `free`, `date`, `top` (htop-like, per-CPU), `lscpu`, `lshw`, `ifconfig`, `ping`, `traceroute`, `ss`, `smpbench`, `fputest`, `gfxdemo`, `cube3d`, `gpuinfo`, `gputri`, `gpuscene`, `gpucompute`, `playwav`, `playogg`, `player`, `audiodemo`, `reboot`, `shutdown` and more.
 - The former `sshd` simulator is not shipped with new images. In protected mode, `sshd` reports that KOs does not implement an SSH server and opens no port. An old `/bin/sshd.elf` remains blocked.
 - **`kcc-user`** is an isolated C compiler with floating point, `long long` and the bundled 3D renderer. The graphical and text IDEs support protected C projects. The original `kcc` and standalone `ide.elf` remain legacy tools.
-- Kernel services: user accounts and login, journal, network manager (IPv4, ARP, ICMP, UDP, DNS), and init daemon. The latest CPU telemetry and optional background quotas are documented in [CPU telemetry](kernel/docs/cpu_telemetry.md) and [the adaptive CPU service](kernel/docs/cpu_adaptive.md).
+- **Interactive `top` and `help`** use the protected [kcurses panel ABI](kernel/docs/kcurses-ring3.md). `top` is read-only and shows the current UID's processes; `help` provides searchable command sheets with syntax, examples and availability, without executing the examples.
+- `hello` / `neofetch` displays the KOs logo and system information; `logo32` opens the logo in a graphical window.
+- Kernel services: user accounts and login, journal, network manager (IPv4, ARP, ICMP, UDP, DNS), optional bounded TCP profiles, and init daemon. Demo accounts use development-only authentication, not production credentials.
+
+### Networking
+
+- **Intel e1000 and IPv4:** ARP, DHCP/static configuration, ICMP, UDP and DNS; descriptor reuse, recovery, bounded traffic and local fixtures are covered by the [integration tests](kernel/docs/net-integration.md).
+- **Real TCP over IPv4 (opt-in lwIP):** client and server, send/receive, retransmission, window handling, FIN/cancellation, reconnect, bounded backlog and memory. Dedicated builds exercise local and e1000 connections from isolated Ring 3 apps, typed asynchronous DNS, owned handles, per-process capabilities and cleanup on exit. Normal images do not expose unrestricted sockets.
+- **Web transport:** a separate opt-in build (`KOS_TCP_LWIP=ON`, `KOS_USER_NET_WEB=ON`) permits explicit root-authorized DNS and outbound routed IPv4 TCP to ports 80/443 with trusted RDSEED. DNS and TCP grants remain independent; ordinary launches are denied. This is transport, not HTTP, TLS, DNSSEC, a public TCP service or an Internet-ready browser. See [the web egress profile](kernel/docs/net-integration.md#opt-in-web-egress-profile-164).
+- **Diagnostics:** `ping` accepts hostnames or IPv4, `traceroute` uses ICMP/UDP and a graphical route map with approximate country/ASN markers, `mac status` shows session and original MAC. Real `ss` inventory is read-only in dedicated test images (root sees all live rows, other UIDs their own); normal images still report it unavailable.
+
+### Native browser (offline prototype)
+
+- The protected graphical **KOs Browser** opens four bundled pages from its address bar: `kos:/home`, `kos:/guide`, `kos:/about` and `kos:/media`. It has relative URL handling, bounded HTML/DOM parsing, CSS cascade and layout, reflow, scrolling (including the wheel), in-memory history and synthetic PNG/JPEG assets.
+- No live Internet pages, JavaScript execution, arbitrary local-file URLs or production certificate trust yet. The [browser roadmap](kernel/docs/browser-architecture.md) covers the remaining runtime, TLS/certificates, HTTP and scripting work. See the [offline browser guide](kernel/docs/browser-offline.md) for controls and testing.
+
+### Native adaptive CPU service
+
+- The kernel samples CPU load, ready tasks, frame time, available RAM, background work and quota. A classical rule and a small 6–8–5 neural model (101 parameters) propose background CPU quota changes; the default is **observe only**. The optional active rule validates improvement and restores the quota if the benefit is not sustained. The neural model is not authorized to control the quota.
+- Validated FP32 [model files](kernel/docs/cpu_model_file.md) support variable shapes (up to 8 weight layers and 1,048,576 parameters). Models can be trained on the host and inspected in KOs; the OS does not train itself online. [Ten model sizes](kernel/docs/cpu_training.md#larger-models) were compared with separate train/validation/evaluation sets; the selected 101-parameter model did not demonstrate a statistically reliable advantage over the rule.
+- The [GPU/CPU inference selector](kernel/docs/cpu_adaptive.md#gpu-or-cpu) can run compatible model files through virtual VirtIO-GPU/VirGL or on the CPU, checking scores against the CPU and respecting time budgets, contention and device failure. In automatic mode it falls back to CPU when appropriate, or skips inference if neither backend fits its budget. This is not a native NVIDIA/AMD driver or an LLM.
+- Inspect `cpuadapt`, `cpumodel test` and `gpucompute`. See [CPU telemetry](kernel/docs/cpu_telemetry.md), [training](kernel/docs/cpu_training.md), [GPU compute](kernel/docs/gpu_compute.md) and [adaptive service](kernel/docs/cpu_adaptive.md).
 
 ## Quick start with Docker
 
@@ -172,7 +205,7 @@ Pass them on the command line, for example `make docker-run VGA=std MEM=1024`.
 | `GPU` | `auto` | 3D: a virtio-gpu with VirGL, drawn by the host's GPU. `d3d12` uses the Windows GPU from WSL (`/dev/dxg`), `dri` a Linux GPU with a Mesa driver (`/dev/dri`), `soft` the host's CPU (to compare), `off` none. `auto` takes `d3d12` or `dri` if the host has it, else `off`, and boots without 3D if it does not work. Type `gpuinfo` (it names the renderer), `gputri`, `gpuscene` or `cube3d` in the KOs shell. |
 | `MEM` | `512` | Guest RAM in MB. |
 | `CPUS` | `4` | Processors for the guest (1 to 16). |
-| `NET` | `user` | `tap` uses a routed NAT instead of QEMU user-mode networking, so `traceroute` shows real hops (needs `NET_ADMIN` and `/dev/net/tun`). |
+| `NET` | `tap` | Routed NAT with `NET_ADMIN` and `/dev/net/tun` for traceroute hop visibility. Use `NET=user` for QEMU user-mode NAT. Docker Desktop may hide hops beyond its VM; missing replies remain timeouts. |
 | `PERSIST` | `0` | `1` keeps the data disk in the Docker volume `kos-data`, so files survive restarts. With `0` every run starts from a clean disk. |
 | `KVM` | `0` | `1` passes `/dev/kvm` to QEMU. Experimental. An e1000 boot hang was reported under KVM; TCG is the default. See the [validation matrix](kernel/docs/e1000-platform-validation.md). |
 | `AUDIO` | `auto` | The guest has an Intel HD Audio card, so programs such as `audiodemo` find a device. `pa` plays its sound through the host's PulseAudio: WSLg on Windows (`/mnt/wslg/PulseServer`), or PulseAudio/PipeWire on Linux (`$XDG_RUNTIME_DIR/pulse/native`). The socket is mounted in the container, since noVNC carries no sound. `auto` picks `pa` when one of those sockets exists, else `none`, which discards the sound. `wav` writes it to `output/kos-audio.wav` (complete after `make docker-stop`); `off` removes the card. Set `PULSE_SOCKET=/path` for another socket. |
@@ -215,7 +248,7 @@ This produces:
 |---|---|
 | Kernel binary | `build/mykernel.bin` |
 | Bootable ISO | `build/mykernel.iso` (also copied to `output/`) |
-| Userland programs | `disk/bin/*.elf` |
+| Userland programs | `disk/bin/*.elf` (bundled command packaging and legacy files; protected dispatch does not load arbitrary Ring 0 ELFs) |
 | FAT32 template with apps, startup configuration and examples | `build/images/kos-seed.img` |
 
 ### Build targets
@@ -244,8 +277,29 @@ This produces:
 | `ring3-paging-test` / `ring3-tss-test` | Check the user page directories and the per-CPU TSS with 1 and 4 CPUs (need `-DKOS_RING3_PAGING_TEST=ON` / `-DKOS_RING3_TSS_TEST=ON`, see [Ring 3](kernel/docs/ring3.md)). |
 | `telemetry_tests` / `cpu-telemetry-test` | Host tests of the CPU telemetry's samples and of the CPU model against its Python reference; in QEMU, the telemetry at rest and under a background load, and the model's self-check ([CPU telemetry](kernel/docs/cpu_telemetry.md), [CPU model](kernel/docs/cpu_model.md)). `cpu-model-file-test` loads model files of several sizes, and damaged ones, from the disk in QEMU ([model files](kernel/docs/cpu_model_file.md)). `cpu-quota-test` checks the background CPU quota's rules, limit and lapse in QEMU ([CPU quota](kernel/docs/cpu_quota.md)), and `cpu-adaptive-test` that the adaptive service only observes ([adaptive service](kernel/docs/cpu_adaptive.md)). |
 | `ring3-policy-test`, `ring3-process-test`, `ring3-syscall-test`, `ring3-media-test`, ... | The checks of the **Ring 3** CI workflow (`.github/workflows/ring3.yml`): the launch policy, CPL3, memory permissions, faults, reaping, the ABI, windows and sound, with 1 and 4 CPUs ([Ring 3](kernel/docs/ring3.md#comprobación)). |
+| `ring3-help-test`, `ring3-kcurses-top-test` | Protected interactive help, kcurses and top, including text and graphical consoles. |
+| `ring3-browser-offline-test` | Offline browser UI on disposable protected VMs (no NIC, 1/4 vCPU). |
+| `time_tests` | Calendar and time-zone/DST boundary tests. |
+| `gpu-cpu-choice-test` | Adaptive model CPU/GPU selection; GPU results depend on the host backend. |
 | `gfx3d_tests` | Builds and runs the host tests of the 3D renderer (rasterizer, pipeline, depth, textures, backend choice) with ASan/UBSan, after checking that the i386 library needs no libgcc. |
 | `ceniza_tests` | Host tests of the game Ceniza with ASan/UBSan: maps, collisions, monsters and weapons, the textures, the light and shadows, whole frames drawn with libgfx3d, and the sound mixer. |
+
+### Network integration checks
+
+The offline suite is also a Make target:
+
+```bash
+make net-integration-test
+NET_GROUP=web-app JOBS=4 make net-integration-test
+```
+
+It needs a Linux host with Python 3, QEMU, iproute2 and util-linux, and
+isolates reference peers in a network namespace with only loopback active.
+The [13-group matrix](kernel/docs/net-integration.md#recorded-evidence-2026-12-22)
+passed 59/59 required stages on main at `47f9693` and the PR #398 merge ref; the original incomplete
+CI run and the successful retry are recorded. KVM and physical e1000
+results are tracked separately in [#236](https://github.com/JavierRodriguez78/KOs-System/issues/236).
+The normal Docker/QEMU image does not enable these opt-in network fixtures.
 
 ## Running in QEMU
 
@@ -309,16 +363,22 @@ On the login screen press <kbd>Tab</kbd> to move to the password field and <kbd>
 - The taskbar lists open windows; click one to focus, minimize or restore it.
 - <kbd>+</kbd> opens a new terminal, <kbd>A</kbd> opens the application launcher and <kbd>R</kbd> opens the power menu (root only, with confirmation).
 - The launcher opens an entry with a click, or with the arrows (or its first letter) and <kbd>Enter</kbd>; <kbd>Esc</kbd> or a click outside closes it. Entries come from `/usr/share/desktop/*.desktop` ([desktop apps](kernel/docs/desktop_apps.md)).
-- Right-click the empty desktop for a menu with Terminal, Files, IDE and Applications; right-click a file in the file browser to open, edit, copy, paste, rename or delete it.
+- Drag desktop icons to arrange them; right-click the empty desktop to sort by name or type, or open Terminal, Files, IDE and Applications.
+- In the file browser, double-click folders (including `..`), source files/projects or recognized isolated programs; right-click for the context menu. Use Back/Forward/Up/Home/Refresh or the wheel to navigate. Deletion asks for explicit confirmation.
+- Open **Date and Time** for the calendar, clock and time-zone selection.
 - The terminal starts minimized: click **Shell** in the taskbar.
 - In a graphical terminal, click **+** to open a tab, a tab to switch, or **x** to close it. Up to four tabs share a window but each keeps its own shell thread, directory, input, and scrollback. Only the background is translucent. The text console is unchanged.
 - Every terminal runs its own programs: start `top` in one and keep working in another. Keys go only to the program of the terminal you type in.
 - The **Process Monitor** shows every thread with its CPU, core, time, stack and disk I/O; select one to end, stop, resume it or change its priority.
-- Programs started from different terminals run on different cores: start `cube3d` in three terminals (<kbd>+</kbd>) with 4 CPUs and the Process Monitor shows them on CPUs 1, 2 and 3 while CPU 0 keeps the desktop.
+- To observe scheduling, start `cube3d` in several terminals with 4 vCPU and inspect the per-core activity and thread placement in Process Monitor. Placement depends on eligibility, affinity and load; it is not guaranteed that each shell receives a different core.
 
 ### Shell
 
-Type `help` for the full list. A few examples:
+Type `help` for the interactive catalog. Use arrows to select a command,
+Enter for its details, `/` to filter, and Q/F10 to leave. Use `help top`
+for a text sheet or `help --list` for the plain list. For process
+monitoring, `top` opens the htop-style panel; `top -n 2` prints in batch mode.
+`hello` shows the system overview. A few examples:
 
 ```text
 root@kos:/# ls bin
@@ -332,17 +392,45 @@ In protected mode, run migrated commands by name and your own isolated programs 
 
 ### Network diagnostics
 
-Try `ifconfig`, `mac status`, `ping -c 2 10.0.2.2`, or
-`traceroute -m 4 10.0.2.2` inside a networked QEMU guest. Traceroute
-also accepts DNS names and opens **Route map** on the graphical desktop.
-The map shows measured hops and RTT, not geographic locations. TCP/UDP
-socket enumeration is not available in the protected `ss` command.
-See [networking](kernel/docs/networking.md) for supported devices and modes.
+Try `ifconfig`, `mac status`, `ping -c 2 www.google.es` or
+`traceroute -m 8 www.google.es` inside a networked QEMU guest. Both network
+commands also accept a literal IPv4 address. The graphical **Route map**
+shows measured hops and RTT; public hop lookups use country/ASN registration
+via DNS, so markers are approximate country points, not router locations.
+Private hops and timeouts remain in the table. Use `--no-geo` to disable
+those extra queries, or `-U` for UDP probes. Docker's default TAP forwarding
+can expose actual hops on Linux; Docker Desktop NAT may hide them.
+`mac random` and `mac restore` are root-only session changes, not changes
+to the physical host's adapter or public IP. The widget shows active
+and original addresses separately.
+
+Protected `ss` has real TCP inventory in dedicated opt-in test profiles,
+not in the normal image. See [networking](kernel/docs/networking.md),
+[ss inventory](kernel/docs/tcp-ss-inventory.md) and the [offline matrix](kernel/docs/net-integration.md).
+
+### Browser and adaptive service
+
+Open **KOs Browser** from the launcher or run `browser` in a graphical
+terminal. Try `kos:/media`, Ctrl+L for the address, Alt+Left/Right for
+history, F5 to reload and F6 to change the internal viewport width.
+The prototype cannot open HTTP(S) pages.
+
+The adaptive service starts in observation mode. Use `cpuadapt` for
+telemetry and `cpuadapt log` for its recent decisions. `cpumodel test`
+checks reference vectors, and `cpumodel file /PATH` inspects a model
+file. `cpuadapt model file /PATH` loads a model for observation;
+`cpuadapt run auto`, `cpuadapt run cpu` or `cpuadapt run gpu` select
+the placement policy. Forced diagnostic placement does not silently
+switch devices. `cpuadapt observe` resets the quota to 100%. See the
+[adaptive service guide](kernel/docs/cpu_adaptive.md).
 
 ### Writing C programs inside KOs
 
 In protected mode, start with the bundled hello example. Here, `0` is the
 UID of the demo root account; use your own UID for the output directory.
+The shell shows your private home as `~` (`cd ~` returns there); the
+file browser displays the name of the account instead of the numeric UID.
+The real on-disk path remains `/home/users/UID`.
 
 ```text
 cd /home/examples
@@ -472,7 +560,7 @@ KOs-System/
         ├── fs/              FAT16 / FAT32 with VFAT long names
         ├── graphics/        Framebuffer, compositor, terminal
         ├── memory/          PMM, paging and per-program address spaces, heap
-        ├── net/             Ethernet, ARP, IPv4, ICMP, UDP, DNS
+        ├── net/             Ethernet, ARP, IPv4, ICMP, UDP, DNS, bounded opt-in TCP
         ├── process/         Multi-CPU scheduler, threads, sync, pipes, message queues
         ├── services/        Service manager, window manager, users, network
         └── ui/              Widgets, login screen, launcher, IDE, process monitor, program windows
@@ -492,7 +580,7 @@ KOs-System/
 - [x] SMP support
 - [x] Per-program address spaces and programs running side by side
 - [x] Per-thread x87 FPU state
-- [x] Programs spread over the CPUs
+- [x] Concurrent execution across CPUs (subject to affinity and scheduling policy)
 - [x] C compiler (kcc) and IDE inside KOs
 - [x] Graphics API for programs: windows, frames and events
 - [x] CPU 3D renderer with depth buffer and textures
@@ -508,8 +596,17 @@ KOs-System/
 - [ ] Relative mouse (pointer capture) for programs, and distance fog in gfx3d
 - [ ] Sound on real hardware (#40); blocked until a machine is available, see [what stops it](kernel/docs/audio_hda.md#real-hardware-39-40)
 - [x] User mode (Ring 3) and memory protection between kernel and programs, on by default and checked in CI with 1 and 4 CPUs; the remaining Ring 0 programs are listed in [the migration plan](kernel/docs/ring3-app-migration.md)
-- [ ] Complete e1000 TX/RX and a TCP stack for IPv4 (QEMU TCG, 1/4 vCPU; [offline integration and evidence](kernel/docs/net-integration.md#recorded-evidence-2026-12-22); full green main matrix pending). Ring 3 web transport is opt-in; [KVM and physical e1000 validation](kernel/docs/e1000-platform-validation.md) remain pending (#236).
-- [ ] Native i386 browser ([proposed architecture and budgets](kernel/docs/browser-architecture.md))
+- [x] Complete e1000 TX/RX and a TCP stack for IPv4 (offline QEMU TCG, 1/4 vCPU; [integration matrix and evidence](kernel/docs/net-integration.md#recorded-evidence-2026-12-22)). Ring 3 web transport is opt-in, not unrestricted Internet access. [KVM and physical e1000 validation](kernel/docs/e1000-platform-validation.md) remain pending (#236).
+- [x] Desktop navigation, double-click isolated app launch, wheel input, movable icons and Date and Time
+- [x] Ring 3 kcurses, htop-style top and interactive command help
+- [x] Native CPU model observation, variable model files, host training experiments and virtual GPU/CPU inference selection
+- [ ] KVM and physical e1000 validation ([#236](https://github.com/JavierRodriguez78/KOs-System/issues/236)); the NET tracker [#229](https://github.com/JavierRodriguez78/KOs-System/issues/229) stays open for this work
+- [ ] Native i386 browser: offline HTML/CSS/media prototype available; public HTTPS/TLS, certificates and JavaScript pending ([architecture](kernel/docs/browser-architecture.md), [#151](https://github.com/JavierRodriguez78/KOs-System/issues/151))
+- [ ] Native x86-64 kernel and UEFI boot (separate from the current i386 build; [#378](https://github.com/JavierRodriguez78/KOs-System/issues/378))
+- [ ] Native AMD/NVIDIA GPU drivers ([#299](https://github.com/JavierRodriguez78/KOs-System/issues/299)); current GPU acceleration uses virtual VirtIO-GPU/VirGL
+- [ ] Further SMP scheduling and load balancing ([#319](https://github.com/JavierRodriguez78/KOs-System/issues/319))
+- [ ] Extended hardware identification ([#327](https://github.com/JavierRodriguez78/KOs-System/issues/327))
+- [ ] Multi-account mail client and notifications ([#361](https://github.com/JavierRodriguez78/KOs-System/issues/361))
 - [ ] Full USB stack
 
 ## Contributing
