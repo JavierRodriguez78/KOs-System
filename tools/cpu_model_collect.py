@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
-"""Data for the adaptive CPU model (#81, kernel/docs/cpu_training.md).
+"""Data for the adaptive CPU model (#81, #279, kernel/docs/cpu_training.md).
 
 Each scenario boots KOs in QEMU, starts a program that draws as fast as it
 can and a fixed load, and sweeps the background quota from 100% to 20% and
 back (`cpuquota sweep`). Every telemetry sample goes to one JSON file per
 run. Scenarios run one at a time: nothing else should use the computer.
 
-usage: cpu_model_collect.py ISO SEED OUT_DIR [--game FILE] [--only NAME ...] [--runs N]
+usage: cpu_model_collect.py ISO SEED OUT_DIR [--game FILE] [--uelf NAME=FILE ...]
+                            [--only NAME ...] [--runs N] [--first-run N]
 
 FILE is the game ceniza compiled with kcc (kernel/docs/ceniza.md); the
-evaluation scenarios need it. The disk image is copied, never changed.
+evaluation scenarios need it. --uelf adds the other programs compiled with
+kcc: cubo (validation) and ventana (evaluation), from /home/examples. The
+disk image is copied, never changed.
 """
 import argparse
 import json
@@ -28,28 +31,42 @@ import cpu_telemetry_test as T
 DWELL_S = 6                              # per quota level; the control needs over 5 s
 LEVELS = 33                              # 100% to 20% and back, in steps of 5
 # name: (set, CPUs, background threads, foreground threads, program). Whole
-# scenarios are for training or for evaluation, never both. The evaluation
-# has the game ceniza, which no training scenario uses, and mixes of CPUs
-# and loads that the training does not have.
-CUBE, SMALL, GAME = "cube3d 320 240 --software", "cube3d 128 96 --software", "run-kcc-user /home/users/0/c.uelf"
+# scenarios are for one set only. Training chooses the weights, validation
+# chooses among sizes and seeds (#279), and evaluation is only reported. The
+# evaluation has two programs that no other set uses, the game ceniza and the
+# light ventana, which waits 16 ms between frames, and mixes of CPUs and loads
+# that the training does not have; validation has the kcc cube cubo, which the
+# training does not use either.
+CUBE, SMALL = "cube3d 320 240 --software", "cube3d 128 96 --software"
+GAME, LIGHT, CUBO = ("run-kcc-user /home/users/0/" + n + ".uelf" for n in ("c", "ventana", "cubo"))
 SCENARIOS = {
     "cube-1-1": ("train", 1, 1, 0, CUBE),
     "cube-1-4": ("train", 1, 4, 0, CUBE),
     "cube-2-0": ("train", 2, 0, 0, CUBE),
     "cube-2-1": ("train", 2, 1, 0, CUBE),
     "cube-2-2": ("train", 2, 2, 0, CUBE),
+    "cube-2-6": ("train", 2, 6, 0, CUBE),
     "cube-2-8": ("train", 2, 8, 0, CUBE),
     "cube-2-4-fg2": ("train", 2, 4, 2, CUBE),
     "cube-4-4": ("train", 4, 4, 0, CUBE),
     "cube-4-12": ("train", 4, 12, 0, CUBE),
     "small-1-2": ("train", 1, 2, 0, SMALL),
     "small-2-4": ("train", 2, 4, 0, SMALL),
+    "small-2-8": ("train", 2, 8, 0, SMALL),
     "small-4-2": ("train", 4, 2, 0, SMALL),
     "none-2-2": ("train", 2, 2, 0, None),
+    "cubo-1-2": ("val", 1, 2, 0, CUBO),
+    "cubo-2-4": ("val", 2, 4, 0, CUBO),
+    "cubo-4-6": ("val", 4, 6, 0, CUBO),
+    "cube-3-3": ("val", 3, 3, 0, CUBE),
+    "none-1-2": ("val", 1, 2, 0, None),
     "game-1-2": ("eval", 1, 2, 0, GAME),
     "game-2-2": ("eval", 2, 2, 0, GAME),
     "game-2-6": ("eval", 2, 6, 0, GAME),
     "game-4-8": ("eval", 4, 8, 0, GAME),
+    "light-1-2": ("eval", 1, 2, 0, LIGHT),
+    "light-2-6": ("eval", 2, 6, 0, LIGHT),
+    "light-4-8": ("eval", 4, 8, 0, LIGHT),
     "cube-2-3-fg1": ("eval", 2, 3, 1, CUBE),
     "cube-3-6": ("eval", 3, 6, 0, CUBE),
     "none-4-4": ("eval", 4, 4, 0, None),
@@ -115,25 +132,27 @@ class Desktop(T.Desktop):
         self.key("ret")
 
 
-def with_game(seed, game, work):
-    """A copy of the disk image with the compiled game in it."""
+def with_program(seed, name, program, work):
+    """A copy of the disk image with a program compiled with kcc in it."""
     image = Path(work) / "seed.img"
     shutil.copyfile(seed, image)
     for folder in ("::/home/users", "::/home/users/0"):
         subprocess.run(["mmd", "-D", "s", "-i", str(image), folder], capture_output=True)
-    subprocess.run(["mcopy", "-o", "-i", str(image), str(game), "::/home/users/0/c.uelf"], check=True)
+    subprocess.run(["mcopy", "-o", "-i", str(image), str(program), f"::/home/users/0/{name}.uelf"], check=True)
     return image
 
 
-def collect(iso, seed, name, game=None, dwell=DWELL_S):
+def collect(iso, seed, name, uelf=None, dwell=DWELL_S):
+    """`uelf`: the programs compiled with kcc, by the name they run as."""
     kind, cpus, background, foreground, program = SCENARIOS[name]
     seconds = LEVELS * dwell
     with tempfile.TemporaryDirectory(prefix="kos-cpu-model-") as work, \
             tempfile.TemporaryDirectory(prefix="kos-cpu-model-") as disk:
-        if program == GAME:
-            if not game:
-                raise RuntimeError(f"{name} needs --game")
-            seed = with_game(seed, game, disk)
+        if program and program.startswith("run-kcc-user"):
+            needed = program.rsplit("/", 1)[1][:-len(".uelf")]
+            if needed not in (uelf or {}):
+                raise RuntimeError(f"{name} needs " + ("--game" if needed == "c" else f"--uelf {needed}=FILE"))
+            seed = with_program(seed, needed, uelf[needed], disk)
         with Desktop(iso, seed, Path(work), cpus) as d:
             def drawing():
                 return any(s["frames"] for s in d.stats()[-2:])
@@ -199,13 +218,18 @@ def main():
     p.add_argument("seed", type=Path)
     p.add_argument("out", type=Path)
     p.add_argument("--game", type=Path)
+    p.add_argument("--uelf", nargs="+", default=[], metavar="NAME=FILE")
     p.add_argument("--dwell", type=int, default=DWELL_S, help="seconds per quota level")
     p.add_argument("--only", nargs="+", choices=sorted(SCENARIOS))
     p.add_argument("--runs", type=int, default=1)
+    p.add_argument("--first-run", type=int, default=0, help="number of the first run, to add runs to a collection")
     args = p.parse_args()
+    uelf = {n: Path(f).resolve(strict=True) for n, f in (u.split("=", 1) for u in args.uelf)}
+    if args.game:
+        uelf["c"] = args.game.resolve(strict=True)
     iso, seed = args.iso.resolve(strict=True), args.seed.resolve(strict=True)
     args.out.mkdir(parents=True, exist_ok=True)
-    for run in range(args.runs):
+    for run in range(args.first_run, args.first_run + args.runs):
         for name in args.only or SCENARIOS:
             path = args.out / f"{name}.{run}.json"
             if path.exists():            # an interrupted collection goes on where it was
@@ -215,7 +239,7 @@ def main():
             while True:
                 wait_until_quiet()
                 try:
-                    data = collect(iso, seed, name, args.game, args.dwell)
+                    data = collect(iso, seed, name, uelf, args.dwell)
                     break
                 except Busy:
                     print(f"{name}: other work used the computer, again", flush=True)
