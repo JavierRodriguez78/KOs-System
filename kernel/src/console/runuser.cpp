@@ -6,6 +6,9 @@
 #include <lib/string.hpp>
 #include <lib/user_elf.hpp>
 #include <process/scheduler.hpp>
+#ifdef KOS_RING3_TCP_MEMORY_TEST
+#include <net/tcp_ipv4.hpp>
+#endif
 
 extern "C" const uint8_t kos_hello_user_begin[], kos_hello_user_end[];
 
@@ -111,6 +114,13 @@ void RunUserHello(uint32_t argc, const char* const* argv, int32_t terminal) {
     }
 #else
     constexpr bool ss_probe = false;
+#endif
+#ifdef KOS_RING3_TCP_MEMORY_TEST
+    if (argc == 2 && is("probe-tcp-memory-report")) {
+        kos::net::tcp_ipv4::RequestRing3MemoryReport();
+        TTY::Write("TCP memory report queued\n");
+        return;
+    }
 #endif
 #ifdef KOS_RING3_LOOPBACK_PAIR_TEST
     const bool loop_pair = is("probe-tcp-local-pair");

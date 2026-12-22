@@ -20,6 +20,7 @@ generated app binaries under the checkout's `disk/bin`.
 | driver | Exact e1000 TX/RX frames, full rings, link loss under load, watchdog recovery; DHCP recovery at 4 vCPU |
 | transport | KOs client against a controlled peer: exact 64 KiB each way per stream, lost SYN and retransmission of one dropped outbound data segment, reordering, one duplicate segment, zero window, timeout/cancel and reconnect. KOs listener: bind/rebind, two live sessions, exact 64 KiB each way per peer, graceful FIN, idle timeout and reuse. Read-only fixture inventory with privileged/unprivileged checks. A separate [lwIP memory profile](tcp-ipv4-client-memory.md) verifies that peak counts stay within their configured limits and live counts return to baseline. |
 | ring3 | Two independent owned TCP streams, rejection of foreign handles, exit/cancel cleanup and timeouts. The live-exit probe verifies six successive owner exits for the same peer, resource reuse and resets observed on the isolated NIC. The outgoing `ss` probe holds two real connections under different UIDs, checks each sees only its own row, and checks root sees no stale rows after exit. A second graphical terminal remains responsive while the first waits for a deliberately delayed TCP reply. Separately, asynchronous DNS and slot cleanup against a controlled resolver, plus a second graphical terminal that stays responsive while a DNS reply is withheld. |
+| ring3-memory | Three real Ring 3 loopback exchanges (8 KiB per direction), including FIN/cancel/rebind; peak heap and pool counts, zero live mailbox slots and natural return to baseline. |
 | passive | Bounded backlog and early data with the synthetic owner; in a separate image, two real Ring 3 owners accept from the isolated host, retry a failed result copy, verify 8 KiB per direction per accepted stream, and free the port after exit. A third stream repeats the transfer after closing its listener. A guest-only loopback image boots without an emulated NIC and verifies two successive byte exchanges, reset after owner exit and rebind. An additional image verifies that `ss` hides unaccepted connections and drops the accepted row after owner exit. |
 | ipv4 | Normal image with and without e1000, ICMP and DNS ping, UDP traceroute fallback and graphical route map using local fixtures. |
 
@@ -67,8 +68,26 @@ cannot listen or fall back to private test selectors. The lower layers
 still validate endpoint scope and handle ownership. The normal image
 does not enable these syscall selectors.
 
-This is not the final roadmap acceptance. Memory bounds cover the isolated
-lwIP client fixture, not production or per-process allocations. Production
+The separate `NET_GROUP=ring3-memory` profile measures the sustained local
+pair with lwIP statistics turned on. Six counters cover heap bytes and
+TCP connected/listening PCB, segment, PBUF and packet-buffer pools.
+After both processes exit and the port is reused, the worker reports its
+live counts, peaks and capacities and the fixed mailbox, stream and
+ingress storage sizes. It requires zero occupied slots, no pending worker
+socket state, return to the initial counts and real allocation peaks.
+It waits at most 140 seconds of guest time for normal FIN/TIME_WAIT
+cleanup and never alters timers or forces an abort to pass.
+
+Reference result at 1 and 4 vCPU (TCG loopback): peak lwIP heap 1,864 of
+24,576 bytes; connected PCBs 2/4, segments 2/16, listening PCBs 1/2,
+PBUF pool and headers 0/8 and 0/16. All six live counts returned to
+zero. Fixed storage: mailbox 3,208 bytes, two streams 10,400 bytes
+and ingress queue 12,064 bytes. Pool objects and bytes are different
+units; these figures are not total application memory.
+
+This is not the final roadmap acceptance. Memory bounds cover isolated
+lwIP client and protected loopback fixtures, not production or total
+per-process allocations. Production
 Ring 3 sockets (including accept and loopback) and physical/KVM validation
 remain outside this fixture matrix. No experimental fixtures are enabled in
 the normal image and the README roadmap checkbox stays open.

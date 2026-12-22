@@ -161,6 +161,13 @@ public:
 
     bool owns(uint32_t owner, uint32_t handle) { return find(owner, handle) != nullptr; }
 
+    // Includes invalidated handles until the worker has disposed of their state.
+    unsigned occupied_slots() const {
+        unsigned count = 0;
+        for (const auto& entry : entries_) if (entry.state != State::Free) ++count;
+        return count;
+    }
+
     // Diagnostics are keyed to the exact live handle, not to a reusable slot.
     // Called with the mailbox lock; the UID comes from the kernel at open.
     bool diagnostic_owner(unsigned slot, uint32_t handle, uint32_t& uid) const {

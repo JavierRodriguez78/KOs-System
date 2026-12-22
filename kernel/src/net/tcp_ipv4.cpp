@@ -4,7 +4,7 @@
 #include <arch/x86/hardware/cpu/smp.hpp>
 #include <console/logger.hpp>
 #include <lib/libc/string.h>
-#ifdef KOS_TCP_MEMORY_TEST
+#if defined(KOS_TCP_MEMORY_TEST) || defined(KOS_RING3_TCP_MEMORY_TEST)
 #include <lib/stdio.hpp>
 #endif
 #ifdef KOS_TCP_SS_TEST
@@ -21,7 +21,7 @@ extern "C" {
 #include <lwip/ip4.h>
 #include <lwip/netif.h>
 #include <lwip/pbuf.h>
-#ifdef KOS_TCP_MEMORY_TEST
+#if defined(KOS_TCP_MEMORY_TEST) || defined(KOS_RING3_TCP_MEMORY_TEST)
 #include <lwip/stats.h>
 #endif
 #include <lwip/priv/tcp_priv.h>
@@ -1298,7 +1298,7 @@ void sample_clock() {
     fraction = static_cast<uint32_t>(units % hz);
 }
 
-#ifdef KOS_TCP_MEMORY_TEST
+#if defined(KOS_TCP_MEMORY_TEST) || defined(KOS_RING3_TCP_MEMORY_TEST)
 // Sample on the only lwIP worker. The counters record allocator high-water
 // marks even between checkpoints; the normal image exposes no stats API.
 struct MemoryMetric {
@@ -1307,7 +1307,14 @@ struct MemoryMetric {
     uint32_t capacity;
     uint32_t baseline;
 };
+#ifdef KOS_RING3_TCP_MEMORY_TEST
+MemoryMetric metrics[6]{};
+constexpr char memory_prefix[] = "NET237 RING3";
+uint32_t ring3_memory_request;
+#else
 MemoryMetric metrics[5]{};
+constexpr char memory_prefix[] = "NET158 TCP";
+#endif
 uint32_t memory_final_since;
 bool memory_pending, memory_done;
 
@@ -1321,6 +1328,9 @@ void init_memory_probe() {
     metrics[2] = pool("tcp-seg", MEMP_TCP_SEG, MEMP_NUM_TCP_SEG);
     metrics[3] = pool("pbuf-pool", MEMP_PBUF_POOL, PBUF_POOL_SIZE);
     metrics[4] = pool("pbuf-header", MEMP_PBUF, MEMP_NUM_PBUF);
+#ifdef KOS_RING3_TCP_MEMORY_TEST
+    metrics[5] = pool("tcp-listen", MEMP_TCP_PCB_LISTEN, MEMP_NUM_TCP_PCB_LISTEN);
+#endif
 }
 
 bool memory_balanced() {
@@ -1333,18 +1343,25 @@ void report_memory_probe() {
     for (const auto& metric : metrics) {
         char line[115]{};
         kos::sys::snprintf(line, sizeof(line),
-            "NET158 TCP MEMORY %s baseline=%u used=%u peak=%u cap=%u",
-            metric.name, metric.baseline, uint32_t(metric.stats->used),
+            "%s MEMORY %s baseline=%u used=%u peak=%u cap=%u",
+            memory_prefix, metric.name, metric.baseline, uint32_t(metric.stats->used),
             uint32_t(metric.stats->max), metric.capacity);
         Logger::Log(line);
     }
-    char line[100]{};
+    char line[115]{};
+#ifdef KOS_RING3_TCP_MEMORY_TEST
+    kos::sys::snprintf(line, sizeof(line),
+        "NET237 RING3 MEMORY fixed mailbox=%u streams=%u queue=%u",
+        unsigned(sizeof(mailbox)), unsigned(sizeof(sockets)), unsigned(sizeof(queue)));
+#else
     kos::sys::snprintf(line, sizeof(line),
         "NET158 TCP MEMORY fixed client=%u queue=%u",
         unsigned(sizeof(client)), unsigned(sizeof(queue)));
+#endif
     Logger::Log(line);
 }
 
+#ifdef KOS_TCP_MEMORY_TEST
 void service_memory_probe() {
     if (!done || memory_done) return;
     if (!memory_pending) {
@@ -1365,6 +1382,41 @@ void service_memory_probe() {
     Logger::Log(within_limits ? "NET158 TCP MEMORY PASS" : "NET158 TCP MEMORY FAIL");
     memory_done = true;
 }
+#else
+void service_ring3_memory_probe() {
+    if (!__atomic_load_n(&ring3_memory_request, __ATOMIC_ACQUIRE) || memory_done) return;
+    if (!memory_pending) {
+        memory_pending = true;
+        memory_final_since = tcp_now_ms;
+    }
+    unsigned occupied;
+    {
+        MailboxGuard guard;
+        occupied = mailbox.occupied_slots();
+    }
+    bool worker_clear = !passive_listener && !passive_waiting.pcb && !passive_accept.handle;
+    for (const auto& socket : sockets)
+        worker_clear &= !socket.client.pcb && !socket.client.used && !socket.connecting &&
+                        !socket.pending_read.handle && !socket.pending_connect.handle;
+    const bool settled = memory_balanced() && !occupied && worker_clear;
+    // Do not alter TCP timers to obtain a pass; FIN may leave a real TIME_WAIT PCB.
+    if (!settled && tcp_now_ms - memory_final_since < 140000u) return;
+    report_memory_probe();
+    char line[100]{};
+    kos::sys::snprintf(line, sizeof(line),
+        "NET237 RING3 MEMORY cleanup slots=%u worker_clear=%u",
+        occupied, unsigned(worker_clear));
+    Logger::Log(line);
+    bool within = settled;
+    for (const auto& metric : metrics) within &= metric.stats->max <= metric.capacity;
+    // Must have measured heap, connected PCB, segment and listening PCB use.
+    constexpr unsigned required[] = {0u, 1u, 2u, 5u};
+    for (const unsigned i : required)
+        within &= metrics[i].stats->max > metrics[i].baseline;
+    Logger::Log(within ? "NET237 RING3 MEMORY PASS" : "NET237 RING3 MEMORY FAIL");
+    memory_done = true;
+}
+#endif
 #endif
 
 #ifdef KOS_TCP_LWIP_TEST
@@ -1486,7 +1538,7 @@ void worker() {
         return;
     }
     netif_set_default(&iface);
-#ifdef KOS_TCP_MEMORY_TEST
+#if defined(KOS_TCP_MEMORY_TEST) || defined(KOS_RING3_TCP_MEMORY_TEST)
     init_memory_probe();
 #endif
     for (;;) {
@@ -1523,10 +1575,19 @@ void worker() {
         service_memory_probe();
 #endif
 #endif
+#ifdef KOS_RING3_TCP_MEMORY_TEST
+        service_ring3_memory_probe();
+#endif
         kos::process::SchedulerAPI::SleepThread(worker_ms);
     }
 }
 }
+
+#ifdef KOS_RING3_TCP_MEMORY_TEST
+void RequestRing3MemoryReport() {
+    __atomic_store_n(&ring3_memory_request, 1u, __ATOMIC_RELEASE);
+}
+#endif
 
 #ifdef KOS_TCP_MAILBOX_TEST
 #ifdef KOS_RING3_LOOPBACK_PAIR_TEST

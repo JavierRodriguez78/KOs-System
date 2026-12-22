@@ -147,6 +147,13 @@ option(KOS_TCP_PASSIVE_TEST "Enable only the private TCP passive mailbox fixture
 option(KOS_RING3_PASSIVE_TEST "Opt in to the private Ring 3 passive TCP probe" OFF)
 option(KOS_RING3_LOOPBACK_TEST "Test Ring 3 accept through guest-only TCP loopback" OFF)
 option(KOS_RING3_LOOPBACK_PAIR_TEST "Test TCP between two guest-local Ring 3 processes" OFF)
+option(KOS_RING3_TCP_MEMORY_TEST "Measure isolated Ring 3 TCP memory" OFF)
+if(KOS_RING3_TCP_MEMORY_TEST)
+    if(NOT KOS_RING3_LOOPBACK_PAIR_TEST)
+        message(FATAL_ERROR "KOS_RING3_TCP_MEMORY_TEST requires the guest-only Ring 3 pair fixture")
+    endif()
+    target_compile_definitions(kernel_objs PRIVATE KOS_RING3_TCP_MEMORY_TEST)
+endif()
 if(KOS_RING3_LOOPBACK_PAIR_TEST)
     if(NOT KOS_RING3_LOOPBACK_TEST)
         message(FATAL_ERROR "KOS_RING3_LOOPBACK_PAIR_TEST requires guest-only loopback")
@@ -1365,9 +1372,15 @@ endif()
 
 if(KOS_RING3_PASSIVE_TEST)
     if(KOS_RING3_LOOPBACK_PAIR_TEST)
-        add_custom_target(ring3-tcp-loopback-pair-test
-            COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_tcp_passive_test.py" "${ISO_OUT}" "${KOS_SEED}" --pair
-            DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+        if(KOS_RING3_TCP_MEMORY_TEST)
+            add_custom_target(ring3-tcp-loopback-pair-memory-test
+                COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_tcp_passive_test.py" "${ISO_OUT}" "${KOS_SEED}" --pair-memory
+                DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+        else()
+            add_custom_target(ring3-tcp-loopback-pair-test
+                COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_tcp_passive_test.py" "${ISO_OUT}" "${KOS_SEED}" --pair
+                DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+        endif()
     elseif(KOS_RING3_LOOPBACK_TEST)
         add_custom_target(ring3-tcp-loopback-test
             COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_tcp_passive_test.py" "${ISO_OUT}" "${KOS_SEED}" --loopback

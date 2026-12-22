@@ -5,7 +5,7 @@ set -euo pipefail
 src=$(cd -- "$(dirname -- "$0")/.." && pwd)
 group=${NET_GROUP:-all}
 case "$group" in
-    all|driver|transport|ring3|passive|ipv4) ;;
+    all|driver|transport|ring3|ring3-memory|passive|ipv4) ;;
     *) printf 'Invalid NET_GROUP: %s\n' "$group" >&2; exit 2 ;;
 esac
 export KOS_QEMU_ACCEL=tcg PYTHONDONTWRITEBYTECODE=1
@@ -110,6 +110,19 @@ if [[ $group == all || $group == passive ]]; then
     run passive-incoming-ss tcp-incoming-ss-test -DKOS_TCP_LWIP=ON \
         -DKOS_TCP_MAILBOX_TEST=ON -DKOS_TCP_PASSIVE_TEST=ON \
         -DKOS_RING3_TCP_TEST=ON -DKOS_RING3_PASSIVE_TEST=ON -DKOS_TCP_SS_TEST=ON
+fi
+if [[ $group == all || $group == ring3-memory ]]; then
+    if ! stage mailbox-memory configure 1m c++ -std=c++17 -Wall -Wextra -Werror \
+        -fsanitize=address,undefined -no-pie -I "$src/kernel/include" \
+        "$src/tools/tests/user_tcp_mailbox_test.cpp" -o "$logs/mailbox-memory"; then
+        failures=$((failures+1))
+    elif ! stage mailbox-memory test 1m "$logs/mailbox-memory"; then
+        failures=$((failures+1))
+    fi
+    run passive-local-memory ring3-tcp-loopback-pair-memory-test -DKOS_TCP_LWIP=ON \
+        -DKOS_TCP_MAILBOX_TEST=ON -DKOS_TCP_PASSIVE_TEST=ON \
+        -DKOS_RING3_TCP_TEST=ON -DKOS_RING3_PASSIVE_TEST=ON \
+        -DKOS_RING3_LOOPBACK_TEST=ON -DKOS_RING3_LOOPBACK_PAIR_TEST=ON -DKOS_RING3_TCP_MEMORY_TEST=ON
 fi
 if [[ $group == all || $group == ipv4 ]]; then
     for cpus in 1 4; do

@@ -80,11 +80,31 @@ def ring_capacities():
                  for direction in ("TX", "RX"))
 
 
+def check_ring3_memory(output):
+    rows = re.findall(r"NET237 RING3 MEMORY ([a-z-]+) baseline=(\d+) used=(\d+) peak=(\d+) cap=(\d+)", output)
+    names = {"heap-bytes", "tcp-pcb", "tcp-seg", "pbuf-pool", "pbuf-header", "tcp-listen"}
+    if len(rows) != len(names) or {row[0] for row in rows} != names:
+        raise RuntimeError(f"Incomplete Ring 3 memory metrics: {rows}")
+    active = {"heap-bytes", "tcp-pcb", "tcp-seg", "tcp-listen"}
+    for name, baseline, used, peak, cap in rows:
+        baseline, used, peak, cap = map(int, (baseline, used, peak, cap))
+        if not (baseline == used <= peak <= cap) or (name in active and peak == baseline):
+            raise RuntimeError(f"Ring 3 memory out of bounds: {name} {baseline}/{used}/{peak}/{cap}")
+        print(f"Ring 3 memory {name}: baseline {baseline}, final {used}, peak {peak}/{cap}", flush=True)
+    fixed = re.search(r"NET237 RING3 MEMORY fixed mailbox=(\d+) streams=(\d+) queue=(\d+)", output)
+    if not fixed or not all(int(n) > 0 for n in fixed.groups()):
+        raise RuntimeError("Missing fixed TCP storage sizes")
+    if "NET237 RING3 MEMORY cleanup slots=0 worker_clear=1" not in output:
+        raise RuntimeError("Ring 3 TCP worker or mailbox slots remain live")
+    print(f"Ring 3 fixed TCP storage: mailbox {fixed[1]}, streams {fixed[2]}, queue {fixed[3]} bytes", flush=True)
+
+
 class Probe:
-    def __init__(self, cpus, ss, loopback, pair=False):
+    def __init__(self, cpus, ss, loopback, pair=False, memory=False):
         self.ss = ss
         self.loopback = loopback
         self.pair = pair
+        self.memory = memory
         if loopback:
             return
         self.address = "10.0.2.77" if cpus == 1 else "10.0.2.15"
@@ -156,6 +176,15 @@ class Probe:
                 print(f"Ring 3 local pair: 8192 bytes each way, "
                       f"{'cancel' if suffix else 'FIN'}, {time.monotonic() - start:.3f}s",
                       flush=True)
+            if self.memory:
+                command("runuser probe-tcp-memory-report")
+                serial = self.temp / "serial.log"
+                def memory_complete():
+                    output = serial.read_text(errors="replace")
+                    if "NET237 RING3 MEMORY FAIL" in output:
+                        raise RuntimeError(output[-4000:])
+                    return output if "NET237 RING3 MEMORY PASS" in output else None
+                check_ring3_memory(wait(memory_complete, "natural TCP resource release", 155))
             return
 
         if self.ss:
@@ -265,17 +294,18 @@ class Probe:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) not in (3, 4) or (len(sys.argv) == 4 and sys.argv[3] not in ("--ss", "--loopback", "--pair")):
-        raise SystemExit("usage: ring3_tcp_passive_test.py <iso> <seed> [--ss | --loopback | --pair]")
+    if len(sys.argv) not in (3, 4) or (len(sys.argv) == 4 and sys.argv[3] not in ("--ss", "--loopback", "--pair", "--pair-memory")):
+        raise SystemExit("usage: ring3_tcp_passive_test.py <iso> <seed> [--ss | --loopback | --pair | --pair-memory]")
     iso, seed = [Path(p).resolve(strict=True) for p in sys.argv[1:3]]
     mode = sys.argv[3] if len(sys.argv) == 4 else ""
     ss = mode == "--ss"
-    pair = mode == "--pair"
+    memory = mode == "--pair-memory"
+    pair = memory or mode == "--pair"
     loopback = pair or mode == "--loopback"
     for cpus in (1, 4):
         os.environ["KOS_QEMU_CPUS"] = str(cpus)
         with tempfile.TemporaryDirectory(prefix="kos-ring3-passive-") as work:
-            run(iso, seed, False, Path(work), scenario=Probe(cpus, ss, loopback, pair))
+            run(iso, seed, False, Path(work), scenario=Probe(cpus, ss, loopback, pair, memory))
         if pair:
             print(f"TCP Ring 3 local pair: PASS ({cpus} vCPU, no NIC, both owners isolated, port reused)",
                   flush=True)
