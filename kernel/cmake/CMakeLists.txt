@@ -318,6 +318,13 @@ if(KOS_RING3_PASSIVE_TEST)
     list(APPEND KOS_USER_HELLO_DEFINES -DKOS_RING3_PASSIVE_TEST)
 endif()
 option(KOS_RING3_DNS_TEST "Enable the isolated Ring 3 DNS fixture" OFF)
+option(KOS_RING3_DNS_SEEDED_TEST "Require authorized hardware seed for private DNS" OFF)
+if(KOS_RING3_DNS_SEEDED_TEST AND NOT KOS_RING3_DNS_TEST)
+    message(FATAL_ERROR "KOS_RING3_DNS_SEEDED_TEST requires the isolated DNS fixture")
+endif()
+if(KOS_RING3_DNS_SEEDED_TEST)
+    target_compile_definitions(kernel_objs PRIVATE KOS_RING3_DNS_SEEDED_TEST)
+endif()
 if(KOS_RING3_DNS_TEST)
     target_compile_definitions(kernel_objs PRIVATE KOS_RING3_DNS_TEST)
     list(APPEND KOS_USER_HELLO_DEFINES -DKOS_RING3_DNS_TEST)
@@ -1349,9 +1356,15 @@ if(KOS_TCP_LWIP_TEST)
 endif()
 
 if(KOS_RING3_DNS_TEST)
-    add_custom_target(ring3-browser-dns-test
-        COMMAND python3 "${KOS_ROOT_DIR}/../tools/ring3_runuser_test.py" "${ISO_OUT}" "${KOS_SEED}" --user-dns
-        DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+    if(KOS_RING3_DNS_SEEDED_TEST)
+        add_custom_target(ring3-browser-dns-test
+            COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_dns_seed_test.py" "${ISO_OUT}" "${KOS_SEED}"
+            DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+    else()
+        add_custom_target(ring3-browser-dns-test
+            COMMAND python3 "${KOS_ROOT_DIR}/../tools/ring3_runuser_test.py" "${ISO_OUT}" "${KOS_SEED}" --user-dns
+            DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+    endif()
 endif()
 
 if(KOS_TCP_SS_TEST AND KOS_TCP_SERVER_TEST)

@@ -1843,6 +1843,13 @@ int main(int argc, char** argv) {
     }
     if (argc > 1) {
 #ifdef KOS_RING3_DNS_TEST
+        if (eq(argv[1], "probe-dns-no-seed")) {
+            static const char name[] = "route.test";
+            for (unsigned n = 0; n < 6; ++n)
+                if (dns_call(KOS_SC_DNS_START, (uint32_t)name, sizeof(name)-1, 1500)
+                    != KOS_SC_E_UNAVAILABLE) return 202;
+            return emit("DNS no seed denied PASS\n") ? 0 : 202;
+        }
         if (eq(argv[1], "probe-dns")) return dns_standalone_probe(0);
         if (eq(argv[1], "probe-dns-cleanup")) return dns_standalone_probe(1);
         if (eq(argv[1], "probe-dns-gui")) return dns_gui_probe();

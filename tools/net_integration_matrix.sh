@@ -5,7 +5,7 @@ set -euo pipefail
 src=$(cd -- "$(dirname -- "$0")/.." && pwd)
 group=${NET_GROUP:-all}
 case "$group" in
-    all|driver|transport|ring3|ring3-memory|passive|ipv4) ;;
+    all|driver|transport|ring3|ring3-memory|dns-seeded|passive|ipv4) ;;
     *) printf 'Invalid NET_GROUP: %s\n' "$group" >&2; exit 2 ;;
 esac
 export KOS_QEMU_ACCEL=tcg PYTHONDONTWRITEBYTECODE=1
@@ -89,6 +89,16 @@ if [[ $group == all || $group == ring3 ]]; then
     run user-outgoing-ss tcp-user-ss-inventory-test -DKOS_TCP_LWIP=ON \
         -DKOS_TCP_MAILBOX_TEST=ON -DKOS_RING3_TCP_TEST=ON -DKOS_TCP_SS_TEST=ON
     run user-dns ring3-browser-dns-test ring3-dns-gui-progress-test -DKOS_RING3_DNS_TEST=ON
+fi
+if [[ $group == all || $group == dns-seeded ]]; then
+    if ! stage dns-wire configure 1m c++ -std=c++17 -Wall -Wextra -Werror \
+        -fsanitize=address,undefined -no-pie -I "$src/kernel/include" \
+        "$src/tools/tests/dns_wire_identity_test.cpp" -o "$logs/dns-wire"; then
+        failures=$((failures+1))
+    elif ! stage dns-wire test 1m "$logs/dns-wire"; then
+        failures=$((failures+1))
+    fi
+    run user-dns-seeded ring3-browser-dns-test -DKOS_RING3_DNS_TEST=ON -DKOS_RING3_DNS_SEEDED_TEST=ON
 fi
 # The synthetic kernel owner and the actual Ring 3 owner require separate images.
 if [[ $group == all || $group == passive ]]; then

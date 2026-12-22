@@ -6,6 +6,10 @@
 #include <net/netstack.hpp>
 #ifdef KOS_RING3_DNS_TEST
 #include <net/dns_a.hpp>
+#include <net/dns_wire_identity.hpp>
+#ifdef KOS_RING3_DNS_SEEDED_TEST
+#include <kernel/seed_entropy.hpp>
+#endif
 #endif
 #include <kos/user_syscall.h>
 #include <net/nic.hpp>
@@ -139,7 +143,12 @@ struct UserDns {
     uint8_t attempts, alias_hops;
 };
 UserDns user_dns[4];
+uint32_t user_dns_handle_serial;
+#ifdef KOS_RING3_DNS_SEEDED_TEST
+dns_wire::Pool user_dns_wire;
+#else
 uint32_t user_dns_serial;
+#endif
 kos::arch::x86::smp::SpinLock user_dns_lock{};
 struct UserDnsGuard {
     uint32_t flags = kos::arch::x86::smp::SpinLockIrqSave(user_dns_lock);
@@ -156,20 +165,28 @@ bool user_dns_allowed(const dns_a::Name& name) {
 }
 
 // Use a fresh wire tuple for each new question, without changing its user handle.
-bool user_dns_new_question(UserDns& s, const dns_a::Name& name) {
-    if (user_dns_serial >= 8000u) return false;
+int32_t user_dns_new_question(UserDns& s, const dns_a::Name& name) {
+#ifdef KOS_RING3_DNS_SEEDED_TEST
+    dns_wire::Identity wire{};
+    const auto result = user_dns_wire.Allocate(kos::kernel::entropy::ReadSeed, wire);
+    if (result != KOS_SC_OK) return result;
+    s.id = wire.id;
+    s.port = wire.port;
+#else
+    if (user_dns_serial >= dns_wire::PortCount) return KOS_SC_E_CAPACITY;
     s.id = static_cast<uint16_t>(++user_dns_serial);
-    s.port = static_cast<uint16_t>(39999u + s.id);
+    s.port = static_cast<uint16_t>(dns_wire::FirstPort - 1u + s.id);
+#endif
     s.name = name;
     s.attempts = 0;
     s.sent = false;
     s.next_send = 0;
-    return true;
+    return KOS_SC_OK;
 }
 
 void on_user_dns(const uint8_t* ip, uint16_t sport, uint16_t dport,
                  const uint8_t* payload, uint32_t len) {
-    if (sport != 53 || dport < 40000 || dport >= 48000 || rd32(ip + 12) != user_dns_server) return;
+    if (sport != 53 || dport < dns_wire::FirstPort || dport >= dns_wire::FirstPort + dns_wire::PortCount || rd32(ip + 12) != user_dns_server) return;
     UserDnsGuard guard;
     for (auto& s : user_dns) {
         if (!s.owner || !s.sent || s.port != dport || s.result != KOS_SC_E_AGAIN ||
@@ -179,12 +196,16 @@ void on_user_dns(const uint8_t* ip, uint16_t sport, uint16_t dport,
                              dns_a::MaxAliasHops - s.alias_hops)) {
             case dns_a::Result::Ignore: break;
             case dns_a::Result::Address: s.result = KOS_SC_OK; break;
-            case dns_a::Result::FollowAlias:
+            case dns_a::Result::FollowAlias: {
                 // Changing the destination name must not expand the fixture's DNS authority.
                 if (!user_dns_allowed(follow.name)) s.result = KOS_SC_E_ACCESS;
-                else if (!user_dns_new_question(s, follow.name)) s.result = KOS_SC_E_CAPACITY;
-                else s.alias_hops += follow.hops;
+                else {
+                    const auto next = user_dns_new_question(s, follow.name);
+                    if (next != KOS_SC_OK) s.result = next;
+                    else s.alias_hops += follow.hops;
+                }
                 break;
+            }
             case dns_a::Result::NxDomain:
             case dns_a::Result::NoAddress: s.result = KOS_SC_E_NOT_FOUND; break;
             case dns_a::Result::Truncated: s.result = KOS_SC_E_TOO_LONG; break;
@@ -958,9 +979,12 @@ int32_t StartUserDns(uint32_t owner, const char* name, uint32_t bytes, uint32_t 
         if (!s.owner && !slot) slot = &s;
     }
     // Never reuse a handle or wire tuple during this fixture boot.
-    if (!slot || owned >= 2 || !user_dns_new_question(*slot, q)) return KOS_SC_E_CAPACITY;
+    if (!slot || owned >= 2 || user_dns_handle_serial == 0x7fffffffu)
+        return KOS_SC_E_CAPACITY;
+    const auto result = user_dns_new_question(*slot, q);
+    if (result != KOS_SC_OK) return result;
     slot->owner = owner;
-    slot->handle = slot->id;
+    slot->handle = ++user_dns_handle_serial;
     slot->local = g_cfg.ip;
     slot->deadline = NowUs() + uint64_t(timeout_ms) * 1000u;
     slot->result = KOS_SC_E_AGAIN;
