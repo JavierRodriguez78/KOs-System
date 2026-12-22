@@ -15,6 +15,9 @@
 #endif
 #ifdef KOS_USER_TCP_CLIENT
 #include <net/private_tcp_client.hpp>
+#ifdef KOS_USER_NET_PRIVATE
+#include <kernel/seed_entropy.hpp>
+#endif
 #endif
 #include <process/thread_manager.hpp>
 #include <process/scheduler.hpp>
@@ -38,7 +41,26 @@ extern kos::process::SchedulerTimerHandler* g_timer_handler_for_services;
 
 namespace {
 uint32_t tcp_now_ms;
+#ifdef KOS_USER_NET_PRIVATE
+// Only the single TCP worker can prepare or consume this one-shot word.
+uint32_t private_isn{};
+bool private_isn_ready{};
+void clear_private_isn() {
+    kos::kernel::entropy::Wipe(&private_isn, sizeof(private_isn));
+    private_isn_ready = false;
 }
+#endif
+}
+#ifdef KOS_USER_NET_PRIVATE
+extern "C" unsigned int kos_lwip_private_isn() {
+    // Unexpected call means a broken single-worker/client-only invariant.
+    // Do not return a predictable sequence number.
+    if (!private_isn_ready) __builtin_trap();
+    const uint32_t value = private_isn;
+    clear_private_isn();
+    return value;
+}
+#endif
 extern "C" uint32_t sys_now() { return tcp_now_ms; }
 extern "C" void kos_lwip_assert(const char* message) {
     kos::console::Logger::LogKV("lwIP internal invariant", message);
@@ -135,10 +157,45 @@ struct Client {
         used = 0;
         pcb = tcp_new_ip_type(IPADDR_TYPE_V4);
         if (!pcb) return false;
+#ifdef KOS_USER_NET_PRIVATE
+        // Explicitly bind a fresh random ephemeral port. The 16384-port
+        // power-of-two range permits a uniform mask; lwIP rejects collisions.
+        // Collect the two independent words before emitting any TCP packet.
+        bool bound = false;
+        for (unsigned attempt = 0; attempt < 8; ++attempt) {
+            uint32_t words[2]{};
+            const auto seeded = kos::kernel::entropy::ReadSeed(
+                reinterpret_cast<uint8_t*>(words), sizeof(words));
+            if (seeded != KOS_SC_OK) {
+                kos::kernel::entropy::Wipe(words, sizeof(words));
+                break;
+            }
+            const auto result = tcp_bind(pcb, IP_ADDR_ANY,
+                uint16_t(0xc000u | (words[0] & 0x3fffu)));
+            if (result == ERR_OK) {
+                private_isn = words[1];
+                private_isn_ready = true;
+                bound = true;
+            }
+            kos::kernel::entropy::Wipe(words, sizeof(words));
+            if (bound || result != ERR_USE) break;
+        }
+        if (!bound) {
+            // CLOSED PCB has not sent anything. No fallback to lwIP defaults.
+            (void)tcp_close(pcb);
+            pcb = nullptr;
+            state = State::Error;
+            return false;
+        }
+#endif
         callbacks(true);
         started_ms = tcp_now_ms;
         state = State::Connecting;
-        if (tcp_connect(pcb, &peer, port, connected) == ERR_OK) return true;
+        const auto result = tcp_connect(pcb, &peer, port, connected);
+#ifdef KOS_USER_NET_PRIVATE
+        clear_private_isn(); // Also when tcp_connect failed before the hook.
+#endif
+        if (result == ERR_OK) return true;
         cancel();
         state = State::Error;
         return false;

@@ -89,8 +89,8 @@ class Peer:
         self.tcp_frames.append((port,flags,len(data)))
         flow=self.flows.get(port)
         if flags&2:
-            if flags&16 or data:
-                raise ValueError("unexpected SYN flags or payload")
+            if flags&16 or data or not 49152<=source<=65535:
+                raise ValueError("unexpected SYN flags, payload or source port")
             if flow is None:
                 isn=0x45670000+port
                 flow={"client":source,"recv":(seq+1)&MASK,"isn":isn,
@@ -231,6 +231,6 @@ if __name__=="__main__":
                     peer.check()
                     if len(peer.queries)<2 or set(fallback)!={ROUTE,MISSING}:
                         raise RuntimeError("unexpected private DNS wire evidence")
-                elif peer.queries or fallback or peer.flows:
+                elif peer.queries or fallback or peer.tcp_frames or peer.arp:
                     raise RuntimeError("network traffic without grant/seed")
                 print(f"Combined private DNS/TCP: PASS ({cpu} vCPU, {'separate grants, DNS to TCP, FIN/cancel' if trusted else 'denials, no DNS/TCP frames'})",flush=True)

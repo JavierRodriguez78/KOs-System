@@ -100,6 +100,15 @@ int main(int argc,char** argv) {
     }
     if(!strcmp(argv[1],"noseed")) {
         if(dns_start("tcp.test")!=KOS_SC_E_UNAVAILABLE) return 4;
+        // Repeat beyond mailbox capacity to prove failed connects release slots.
+        for(unsigned n=0;n<6;++n) {
+            int32_t h=kos_tcp_connect_ipv4(PEER,PORT,1000);
+            kos_user_tcp_result_t reply;
+            if(h<=0 || !poll(h,&reply) ||
+               reply.result!=KOS_SC_E_UNAVAILABLE || reply.count ||
+               kos_tcp_cancel(h)!=KOS_SC_E_HANDLE) return 12;
+            for(unsigned tick=0;tick<10;++tick) pause();
+        }
         say("NET NO SEED PASS\n");
         return 0;
     }

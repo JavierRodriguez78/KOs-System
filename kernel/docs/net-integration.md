@@ -148,3 +148,16 @@ peer. The peer validates a normal FIN and cancellation RST. This is a static
 private reference test (no general Internet DNS, production TLS or physical
 NIC claim). The workflow matrix/report can add this group together once the
 dependent integration branches are merged.
+
+### Entropy for the combined private application profile
+
+In `KOS_USER_NET_PRIVATE`, the single TCP worker obtains independent RDSEED
+words under the same explicit boot policy as private DNS. Each new outgoing
+connection binds a random ephemeral port in 49152–65535 (up to eight
+collision retries) and supplies a fresh, one-shot initial sequence number
+through lwIP's ISN hook. Missing or unavailable entropy fails the connect
+with an explicit unavailable result and no TCP frame, with no clock or
+sequential fallback. This remains a private fixture-only client, not a
+production Internet socket policy; legacy fixture configurations are unchanged.
+The no-policy test repeats failed connections beyond mailbox capacity and
+checks that the peer sees no ARP to the TCP destination or DNS/TCP traffic.
