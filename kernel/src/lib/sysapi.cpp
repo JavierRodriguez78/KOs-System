@@ -892,7 +892,7 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
         context.grant_dns_fixture = true; // kernel-only grant; never inferred from ELF or arguments
     }
 #endif
-#if defined(KOS_USER_TCP_LOCAL) || defined(KOS_USER_TCP_E1000)
+#if defined(KOS_USER_TCP_LOCAL) || defined(KOS_USER_TCP_E1000) || defined(KOS_USER_TCP_CLIENT)
     if (tcp_local_role != 0xff) {
         if (!foreground || out || capacity || build || direct || bundled || user->uid != 0 ||
             kos::kernel::LegacyExecutionEnabled())
@@ -1284,6 +1284,11 @@ int32_t kos::sys::RunIsolatedCommand(int32_t argc, const int8_t* const* argv,
 #ifdef KOS_USER_DNS_PRIVATE
     if (kos::lib::String::strcmp(argv[0], "run-dns-user") == 0)
         return run_isolated_program(false, false, argc, argv, out, capacity, code, false, foreground);
+#endif
+#ifdef KOS_USER_TCP_CLIENT
+    if (kos::lib::String::strcmp(argv[0], "run-tcp-private-client") == 0)
+        return run_isolated_program(false, false, argc, argv, out, capacity, code, false, foreground,
+                                    nullptr, kos::process::UserProcessContext::TcpPrivateClient);
 #endif
 #ifdef KOS_USER_TCP_E1000
     if (kos::lib::String::strcmp(argv[0], "run-tcp-private-server") == 0)

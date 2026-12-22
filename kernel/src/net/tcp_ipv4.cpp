@@ -13,6 +13,9 @@
 #ifdef KOS_TCP_MAILBOX_TEST
 #include <kos/user_syscall.h>
 #endif
+#ifdef KOS_USER_TCP_CLIENT
+#include <net/private_tcp_client.hpp>
+#endif
 #include <process/thread_manager.hpp>
 #include <process/scheduler.hpp>
 #include <process/timer.hpp>
@@ -721,8 +724,13 @@ void service_mailboxes() {
                 const bool allowed = c.ipv4 == passive_peer && c.port == passive_port;
 #else
                 IP_ADDR4(&peer, 10, 0, 2, 100);
+#ifdef KOS_USER_TCP_CLIENT
+                const bool allowed = PrivateClientEndpoint(c.ipv4, c.port) &&
+                    PrivateClientLink(link.ip, link.mask, link.gateway);
+#else
                 const bool allowed = c.ipv4 == mailbox_ip && c.port >= mailbox_port &&
                     c.port <= mailbox_timeout_port;
+#endif
 #endif
                 if (allowed && client.connect(peer, c.port)) {
                     socket.pending_connect = job;
@@ -1117,6 +1125,9 @@ err_t output(netif*, pbuf* p, const ip4_addr_t* dest) {
 #endif
     if (dst != passive_peer || packet[0] != 0x45 || packet[9] != 6 ||
         ((unsigned(packet[20]) << 8) | packet[21]) != passive_port) return ERR_RTE;
+#elif defined(KOS_USER_TCP_CLIENT)
+    if (dst != mailbox_ip || !PrivateClientLink(link.ip, link.mask, link.gateway) ||
+        !PrivateClientPacket(packet, p->tot_len, link.ip, true)) return ERR_RTE;
 #elif defined(KOS_TCP_MAILBOX_TEST)
     if (dst != mailbox_ip || packet[0] != 0x45) return ERR_RTE;
     const unsigned mailbox_dest_port = (unsigned(packet[22]) << 8) | packet[23];
@@ -1225,6 +1236,8 @@ void update_link() {
 #if defined(KOS_TCP_LWIP_TEST) || defined(KOS_TCP_MAILBOX_TEST) || defined(KOS_TCP_SERVER_TEST)
 #ifdef KOS_USER_TCP_E1000
     ingress = private_server_link(link);
+#elif defined(KOS_USER_TCP_CLIENT)
+    ingress = PrivateClientLink(link.ip, link.mask, link.gateway);
 #else
     ingress = link.ip != 0;
 #endif
@@ -1249,6 +1262,11 @@ bool dequeue(Packet& packet) {
 
 void deliver(const Packet& packet) {
     if (packet.generation != link.generation || !link.ip) return;
+#ifdef KOS_USER_TCP_CLIENT
+    if (!PrivateClientLink(link.ip, link.mask, link.gateway) ||
+        (!tcp_active_pcbs && !tcp_tw_pcbs) ||
+        !PrivateClientPacket(packet.bytes, packet.len, link.ip, false)) return;
+#endif
 #ifdef KOS_TCP_PASSIVE_TEST
     const auto* b = packet.bytes;
 #ifdef KOS_USER_TCP_E1000
@@ -1639,6 +1657,24 @@ int32_t OpenMailboxLoopback(uint32_t owner, uint32_t address, uint32_t port,
         return KOS_SC_E_ARGUMENT;
     // The address and port are inputs, not authority to change the peer.
     if (address != passive_peer || port != passive_port) return KOS_SC_E_ACCESS;
+    Mailbox::Command cmd{};
+    cmd.op = MailOp::Connect;
+    cmd.ipv4 = address;
+    cmd.port = uint16_t(port);
+    cmd.timeout_ms = uint16_t(timeout_ms);
+    MailboxGuard guard;
+    const auto handle = mailbox.open(owner, cmd, uid);
+    return handle ? int32_t(handle) : KOS_SC_E_CAPACITY;
+}
+#elif defined(KOS_USER_TCP_CLIENT)
+int32_t OpenMailboxPrivateClient(uint32_t owner, uint32_t address, uint32_t port,
+                                uint32_t timeout_ms, uint32_t uid) {
+    if (!port || port > 65535u || timeout_ms < 100u || timeout_ms > 5000u)
+        return KOS_SC_E_ARGUMENT;
+    if (!PrivateClientEndpoint(address, port)) return KOS_SC_E_ACCESS;
+    const auto candidate = ReadLink();
+    if (!PrivateClientLink(candidate.ip, candidate.mask, candidate.gateway))
+        return KOS_SC_E_UNAVAILABLE;
     Mailbox::Command cmd{};
     cmd.op = MailOp::Connect;
     cmd.ipv4 = address;

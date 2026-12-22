@@ -4,7 +4,7 @@
 
 namespace kos::process {
 
-    enum class UserTcpProfile : uint8_t { Disabled, OutgoingFixture, PassiveFixture, LocalPair, LocalApplication, PrivateServerApplication };
+    enum class UserTcpProfile : uint8_t { Disabled, OutgoingFixture, PassiveFixture, LocalPair, LocalApplication, PrivateServerApplication, PrivateClientApplication };
 
     struct UserNetworkGrant {
         uint32_t owner = 0;
@@ -15,10 +15,13 @@ namespace kos::process {
     // The syscall table chooses which operations exist in the image. This
     // policy separately authorizes a live process, never an address or port.
     constexpr bool AllowsUserNetworkOp(uint32_t op, bool dns, UserTcpProfile profile, uint8_t peer) {
-        if (profile == UserTcpProfile::LocalApplication || profile == UserTcpProfile::PrivateServerApplication) {
+        if (profile == UserTcpProfile::LocalApplication || profile == UserTcpProfile::PrivateServerApplication ||
+            profile == UserTcpProfile::PrivateClientApplication) {
             const bool server = profile == UserTcpProfile::LocalApplication
-                ? peer == UserProcessContext::TcpLocalServer : peer == UserProcessContext::TcpPrivateServer;
-            const bool client = profile == UserTcpProfile::LocalApplication && peer == UserProcessContext::TcpLocalClient;
+                ? peer == UserProcessContext::TcpLocalServer :
+                profile == UserTcpProfile::PrivateServerApplication && peer == UserProcessContext::TcpPrivateServer;
+            const bool client = (profile == UserTcpProfile::LocalApplication && peer == UserProcessContext::TcpLocalClient) ||
+                (profile == UserTcpProfile::PrivateClientApplication && peer == UserProcessContext::TcpPrivateClient);
             switch (op) {
             case KOS_SC_TCP_CONNECT_IPV4: return client;
             case KOS_SC_TCP_LISTEN_IPV4: case KOS_SC_TCP_ACCEPT: return server;
@@ -57,7 +60,8 @@ namespace kos::process {
                                                       bool live, bool dns, UserTcpProfile profile,
                                                       uint8_t peer) {
         if (!live || !task_id || (task_id & kIsolatedPidBit) || uid == 0xffffffffu ||
-            ((profile == UserTcpProfile::LocalApplication || profile == UserTcpProfile::PrivateServerApplication) && uid != 0) ||
+            ((profile == UserTcpProfile::LocalApplication || profile == UserTcpProfile::PrivateServerApplication ||
+            profile == UserTcpProfile::PrivateClientApplication) && uid != 0) ||
             !AllowsUserNetworkOp(op, dns, profile, peer)) return {};
         return {task_id | kIsolatedPidBit, uid, peer};
     }

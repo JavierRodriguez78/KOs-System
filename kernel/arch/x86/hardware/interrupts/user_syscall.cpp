@@ -185,27 +185,32 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
                 break;
             }
 #endif
-#ifdef KOS_RING3_LOOPBACK_PAIR_TEST
+#if defined(KOS_RING3_LOOPBACK_PAIR_TEST) || defined(KOS_USER_TCP_CLIENT)
             case KOS_SC_TCP_CONNECT_IPV4: {
                 const auto grant = scheduler->GetUserNetworkGrant(op);
                 if (!grant.owner) { result = KOS_SC_E_ACCESS; break; }
+#ifdef KOS_USER_TCP_CLIENT
+                result = kos::net::tcp_ipv4::OpenMailboxPrivateClient(grant.owner, frame.ebx, frame.ecx,
+                                                                    frame.edx, grant.uid);
+#else
                 result = kos::net::tcp_ipv4::OpenMailboxLoopback(grant.owner, frame.ebx, frame.ecx,
                                                                frame.edx, grant.uid);
+#endif
                 break;
             }
 #endif
 #ifdef KOS_RING3_TCP_TEST
 #ifdef KOS_RING3_PASSIVE_TEST
             case KOS_SC_TCP_LISTEN_IPV4: case KOS_SC_TCP_ACCEPT:
-#if !defined(KOS_USER_TCP_LOCAL) && !defined(KOS_USER_TCP_E1000)
+#if !defined(KOS_USER_TCP_LOCAL) && !defined(KOS_USER_TCP_E1000) && !defined(KOS_USER_TCP_CLIENT)
             case KOS_SC_TEST_TCP_LISTEN: case KOS_SC_TEST_TCP_ACCEPT:
 #endif
 #endif
-#ifdef KOS_RING3_PASSIVE_TEST
+#if defined(KOS_RING3_PASSIVE_TEST) || defined(KOS_USER_TCP_CLIENT)
             case KOS_SC_TCP_WRITE: case KOS_SC_TCP_READ: case KOS_SC_TCP_POLL:
             case KOS_SC_TCP_CLOSE: case KOS_SC_TCP_CANCEL:
 #endif
-#if !defined(KOS_USER_TCP_LOCAL) && !defined(KOS_USER_TCP_E1000)
+#if !defined(KOS_USER_TCP_LOCAL) && !defined(KOS_USER_TCP_E1000) && !defined(KOS_USER_TCP_CLIENT)
             case KOS_SC_TEST_TCP_OPEN: case KOS_SC_TEST_TCP_READ:
             case KOS_SC_TEST_TCP_WRITE: case KOS_SC_TEST_TCP_POLL:
             case KOS_SC_TEST_TCP_CLOSE: case KOS_SC_TEST_TCP_CANCEL:
@@ -218,7 +223,7 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
                 const auto owner = grant.owner;
                 if (!owner) { result = KOS_SC_E_ACCESS; break; }
                 auto operation = op;
-#ifdef KOS_RING3_PASSIVE_TEST
+#if defined(KOS_RING3_PASSIVE_TEST) || defined(KOS_USER_TCP_CLIENT)
                 switch (op) {
                     case KOS_SC_TCP_WRITE:  operation = KOS_SC_TEST_TCP_WRITE; break;
                     case KOS_SC_TCP_READ:   operation = KOS_SC_TEST_TCP_READ; break;
@@ -250,7 +255,9 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
 #else
                 if (operation == KOS_SC_TEST_TCP_OPEN) {
 #endif
-#ifndef KOS_RING3_PASSIVE_TEST
+#if defined(KOS_USER_TCP_CLIENT)
+                    result = KOS_SC_E_ACCESS; break;
+#elif !defined(KOS_RING3_PASSIVE_TEST)
                     if (frame.ebx < 100 || frame.ebx > 5000 || frame.ecx || frame.edx) {
                         result = KOS_SC_E_ARGUMENT; break;
                     }

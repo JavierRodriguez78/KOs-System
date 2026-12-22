@@ -101,7 +101,7 @@ void RunUserHello(uint32_t argc, const char* const* argv, int32_t terminal) {
         return;
     }
 #endif
-#if defined(KOS_RING3_TCP_TEST) && !defined(KOS_USER_TCP_LOCAL) && !defined(KOS_USER_TCP_E1000)
+#if defined(KOS_RING3_TCP_TEST) && !defined(KOS_USER_TCP_LOCAL) && !defined(KOS_USER_TCP_E1000) && !defined(KOS_USER_TCP_CLIENT)
 #ifdef KOS_TCP_SS_TEST
     const bool ss_probe = is("probe-tcp-ss-pair");
     const kos::services::User* accounts[2]{};

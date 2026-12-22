@@ -29,8 +29,12 @@ typedef struct kos_user_tcp_result {
 
 #if defined(__i386__) && !defined(__kcc__)
 // Public typed wrappers. Positive opens are pending; poll for their result.
-static inline int32_t kos_tcp_local_connect(uint32_t ipv4, uint32_t port, uint32_t ms) {
+/* Connect is an explicit IPv4 endpoint, subject to the kernel profile. */
+static inline int32_t kos_tcp_connect_ipv4(uint32_t ipv4, uint32_t port, uint32_t ms) {
     return kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, KOS_SC_TCP_CONNECT_IPV4), ipv4, port, ms);
+}
+static inline int32_t kos_tcp_local_connect(uint32_t ipv4, uint32_t port, uint32_t ms) {
+    return kos_tcp_connect_ipv4(ipv4, port, ms);
 }
 static inline int32_t kos_tcp_local_listen(uint32_t port) {
     return kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, KOS_SC_TCP_LISTEN_IPV4), port, 0, 0);
