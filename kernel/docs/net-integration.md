@@ -121,3 +121,39 @@ accepted; hardware seed authorization is mandatory, without fallback.
 This is not general Internet DNS, nor enabled by default.
 Run `NET_GROUP=dns-app make net-integration-test` to validate actual
 disk-loaded applications in the offline QEMU matrix.
+
+
+## Consolidated CI evidence (#237)
+
+The Network integration workflow publishes a separate **NET matrix evidence**
+job summary and the `net-matrix-report` Markdown artifact. It reads exactly one
+`results.tsv` from each suite artifact, checks the required profile/stage pairs,
+and combines their results with the overall matrix job conclusion. Missing,
+duplicate, unexpected, malformed or failed stages make the evidence job fail.
+The report records the full tested checkout SHA (including a PR merge ref),
+run ID and attempt. Runner elapsed time is not guest latency or a CPU-specific
+test count. Re-running a job replaces that suite's artifact for the same
+workflow run; a new commit has a new run.
+
+The reader uses the inline workflow suite list and refuses a changed or unknown
+schema instead of silently omitting profiles. Add a corresponding profile/stage
+mapping in `tools/net_matrix_report.py` when adding a suite. Test it with
+`python3 tools/tests/net_matrix_report_test.py`.
+
+To reproduce a report from artifacts downloaded from one workflow run:
+
+```bash
+python3 tools/net_matrix_report.py \
+  --artifact-root network-results \
+  --output net-matrix-report.md \
+  --workflow .github/workflows/net-integration.yml \
+  --revision "$TESTED_CHECKOUT_SHA" --run-id "$RUN_ID" \
+  --attempt "$RUN_ATTEMPT" --job-result "$MATRIX_RESULT"
+```
+
+The `network-results` directory must hold the `network-<suite>` artifact
+directories for the tested revision. Use the actual matrix job conclusion,
+not an inferred success. A green report only establishes the offline automated
+matrix, not hardware or production networking. The #229 roadmap remains open
+until the outstanding issue acceptance and physical/KVM limitations have been
+reviewed.
