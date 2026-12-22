@@ -26,6 +26,11 @@ namespace kos {
         // may be considered (and that caller must still check boot policy).
         constexpr int32_t kNotIsolatedCommand = -4;
         bool IsIsolatedProgramName(const int8_t* path);
+        // The name of a program bundled with KOs that RunIsolatedCommand
+        // starts in Ring 3 (gfxdemo, top, ...), never a shell built-in: NAME
+        // itself, or the one an 8.3 name of 8 characters cuts (hardware_info_app
+        // for "hardware"). nullptr if none.
+        const char* BundledCommand(const int8_t* name);
         int32_t RunIsolatedCommand(int32_t argc, const int8_t* const* argv,
                                    int8_t* out = nullptr, uint32_t capacity = 0, int32_t* code = nullptr,
                                    bool foreground = false);

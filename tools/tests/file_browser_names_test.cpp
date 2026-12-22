@@ -42,4 +42,17 @@ int main() {
     assert(names::DecodeName(full.c_str(),leaf));
     full += 'A';
     assert(!names::DecodeName(full.c_str(),leaf));
+    // /bin programs run by command name, never by their ELF (any case)
+    char command[32] = "unchanged";
+    assert(names::BinCommand("/bin","gfxdemo.elf",command,sizeof(command)) && names::Equal(command,"gfxdemo"));
+    assert(names::BinCommand("/BIN/","PROCESS_.ELF",command,sizeof(command)) && names::Equal(command,"process_"));
+    assert(names::BinCommand("/bin","hardware_info_app.elf",command,sizeof(command)));
+    assert(!names::BinCommand("/home","gfxdemo.elf",command,sizeof(command)));
+    assert(!names::BinCommand("/bin/x","gfxdemo.elf",command,sizeof(command)));
+    assert(!names::BinCommand("/binary","gfxdemo.elf",command,sizeof(command)));
+    assert(!names::BinCommand("/bin","gfxdemo.uelf",command,sizeof(command)));
+    assert(!names::BinCommand("/bin",".elf",command,sizeof(command)));
+    assert(!names::BinCommand("/bin","a b.elf",command,sizeof(command)));
+    assert(!names::BinCommand("/bin","x;rm.elf",command,sizeof(command)));
+    assert(!names::BinCommand("/bin","gfxdemo.elf",command,7));
 }

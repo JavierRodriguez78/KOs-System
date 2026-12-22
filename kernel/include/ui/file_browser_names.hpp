@@ -29,6 +29,28 @@ inline bool Join(const char* dir, const char* leaf, char* out, unsigned capacity
     return true;
 }
 
+// "/bin/NAME.elf" (any case) to the command NAME in lower case: what to
+// type in a terminal to run it. Ring 0 ELFs are never loaded from the File
+// Browser; the caller still checks that NAME is a program KOs bundles.
+inline bool BinCommand(const char* dir, const char* leaf, char* out, unsigned capacity) {
+    auto lower = [](char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c + ('a' - 'A')) : c; };
+    const char bin[] = "/bin";
+    unsigned d = 0;
+    for (; bin[d]; ++d) if (lower(dir[d]) != bin[d]) return false;
+    if (dir[d] && !(dir[d] == '/' && !dir[d + 1])) return false;
+    const unsigned n = Length(leaf);
+    if (n < 5 || n - 4 >= capacity) return false;
+    const char ext[] = ".elf";
+    for (unsigned i = 0; i < 4; ++i) if (lower(leaf[n - 4 + i]) != ext[i]) return false;
+    for (unsigned i = 0; i < n - 4; ++i) {
+        const char c = lower(leaf[i]);
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_')) return false;
+        out[i] = c;
+    }
+    out[n - 4] = 0;
+    return true;
+}
+
 inline unsigned Escape(uint32_t cp, char* out) {
     const char hex[] = "0123456789ABCDEF";
     char reverse[6];

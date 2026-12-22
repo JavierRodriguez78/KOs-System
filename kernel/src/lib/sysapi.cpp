@@ -788,18 +788,18 @@ extern "C" const uint8_t kos_playogg_user_begin[], kos_playogg_user_end[];
 extern "C" const uint8_t kos_player_user_begin[], kos_player_user_end[];
 
 struct BundledMediaApp { const char* name; const uint8_t* begin; const uint8_t* end; bool keyboard; };
+static const BundledMediaApp kBundledMediaApps[] = {
+    {"gfxtest", kos_gfxtest_user_begin, kos_gfxtest_user_end, false},
+    {"gfxdemo", kos_gfxdemo_user_begin, kos_gfxdemo_user_end, false},
+    {"cube3d", kos_cube3d_user_begin, kos_cube3d_user_end, false},
+    {"browser", kos_browser_user_begin, kos_browser_user_end, false},
+    {"audiodemo", kos_audiodemo_user_begin, kos_audiodemo_user_end, true},
+    {"playwav", kos_playwav_user_begin, kos_playwav_user_end, true},
+    {"playogg", kos_playogg_user_begin, kos_playogg_user_end, true},
+    {"player", kos_player_user_begin, kos_player_user_end, false},
+};
 static const BundledMediaApp* bundled_media_app(const char* command) {
-    static const BundledMediaApp demos[] = {
-        {"gfxtest", kos_gfxtest_user_begin, kos_gfxtest_user_end, false},
-        {"gfxdemo", kos_gfxdemo_user_begin, kos_gfxdemo_user_end, false},
-        {"cube3d", kos_cube3d_user_begin, kos_cube3d_user_end, false},
-        {"browser", kos_browser_user_begin, kos_browser_user_end, false},
-        {"audiodemo", kos_audiodemo_user_begin, kos_audiodemo_user_end, true},
-        {"playwav", kos_playwav_user_begin, kos_playwav_user_end, true},
-        {"playogg", kos_playogg_user_begin, kos_playogg_user_end, true},
-        {"player", kos_player_user_begin, kos_player_user_end, false},
-    };
-    for (const auto& demo : demos)
+    for (const auto& demo : kBundledMediaApps)
         if (!kos::lib::String::strcmp(command, demo.name)) return &demo;
     return nullptr;
 }
@@ -826,6 +826,20 @@ static bool is_curses_applet(const char* name) {
 static bool is_monitor_applet(const char* name) {
     return kos::lib::String::strcmp(name, "top") == 0 ||
            kos::lib::String::strcmp(name, "process_monitor_app") == 0;
+}
+
+// Exact names of the applets RunIsolatedCommand starts in protected mode
+static const char* const kBundledApplets[] = {
+    "help", "echo", "lscpu", "lshw", "hardware_info_app", "date", "free", "memtest",
+    "fputest", "pwd", "ping", "ss", "mac", "ifconfig",
+    "top", "process_monitor_app",                       // is_monitor_applet
+    "kcurses", "kcurses_demo", "kcursers_demo",          // is_curses_applet
+    "cat", "ls", "dir", "tree", "mkdir", "mv", "rm",     // is_file_applet
+};
+static bool is_bundled_applet(const char* name) {
+    for (const char* applet : kBundledApplets)
+        if (kos::lib::String::strcmp(name, applet) == 0) return true;
+    return false;
 }
 
 #ifndef KOS_BUILD_APPS
@@ -1240,6 +1254,29 @@ static int32_t run_isolated_smpbench(int32_t argc, const char* const* argv,
     return 0;
 }
 
+const char* kos::sys::BundledCommand(const int8_t* name) {
+    if (!name || !name[0]) return nullptr;
+    const char* n = reinterpret_cast<const char*>(name);
+    static const char* const others[] = {"traceroute", "smpbench"};
+    uint32_t length = 0;
+    while (n[length]) ++length;
+    // Disk images keep /bin in 8.3: HARDWARE.ELF is hardware_info_app
+    const char* truncated = nullptr;
+    auto check = [&](const char* command) {
+        if (kos::lib::String::strcmp(n, command) == 0) return true;
+        if (length == 8 && !truncated) {
+            uint32_t i = 0;
+            while (i < 8 && command[i] == n[i]) ++i;
+            if (i == 8 && command[8]) truncated = command;
+        }
+        return false;
+    };
+    for (const char* command : kBundledApplets) if (check(command)) return command;
+    for (const auto& app : kBundledMediaApps) if (check(app.name)) return app.name;
+    for (const char* command : others) if (check(command)) return command;
+    return truncated;
+}
+
 bool kos::sys::IsIsolatedProgramName(const int8_t* path) {
     if (!path) return false;
     uint32_t n = 0;
@@ -1333,23 +1370,7 @@ int32_t kos::sys::RunIsolatedCommand(int32_t argc, const int8_t* const* argv,
             return run_isolated_program(false, true, argc, argv, out, capacity, code, true, foreground, demo);
     // Exact names of bundled applets. Do not treat arbitrary paths as applets
     // and do not load a similarly named legacy executable on failure.
-    if (!kos::kernel::LegacyExecutionEnabled() &&
-        (kos::lib::String::strcmp(argv[0], "help") == 0 ||
-         kos::lib::String::strcmp(argv[0], "echo") == 0 ||
-         is_monitor_applet(argv[0]) ||
-         kos::lib::String::strcmp(argv[0], "lscpu") == 0 ||
-         kos::lib::String::strcmp(argv[0], "lshw") == 0 ||
-         kos::lib::String::strcmp(argv[0], "hardware_info_app") == 0 ||
-         kos::lib::String::strcmp(argv[0], "date") == 0 ||
-         kos::lib::String::strcmp(argv[0], "free") == 0 ||
-         kos::lib::String::strcmp(argv[0], "memtest") == 0 ||
-         kos::lib::String::strcmp(argv[0], "fputest") == 0 ||
-         kos::lib::String::strcmp(argv[0], "pwd") == 0 ||
-         kos::lib::String::strcmp(argv[0], "ping") == 0 ||
-         kos::lib::String::strcmp(argv[0], "ss") == 0 ||
-         is_curses_applet(argv[0]) ||
-         kos::lib::String::strcmp(argv[0], "mac") == 0 ||
-         kos::lib::String::strcmp(argv[0], "ifconfig") == 0 || is_file_applet(argv[0])))
+    if (!kos::kernel::LegacyExecutionEnabled() && is_bundled_applet(argv[0]))
         return run_isolated_program(false, true, argc, argv, out, capacity, code, true, foreground);
     if (IsIsolatedProgramName(argv[0]))
         return run_isolated_program(false, true, argc, argv, out, capacity, code, false, foreground);

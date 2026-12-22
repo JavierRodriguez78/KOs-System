@@ -1582,6 +1582,15 @@ void FileBrowserComponent::OpenEntry(uint32_t index) {
         auto* shell = win ? kos::console::ThreadedShellAPI::ShellForWindow(win) : nullptr;
         status_ = shell && shell->QueueProgram(launch, current_path_)
             ? "Opening isolated program" : "Could not open the terminal";
+    } else if (char command[32]; fbname::BinCommand(current_path_, entry.name, command, sizeof(command))) {
+        // A program of /bin runs as if its name were typed in a terminal:
+        // the bundled Ring 3 program, never the ELF file itself
+        if (fbname::Equal(command, "ide")) { kos::ui::ide::Open(); return; }
+        const char* bundled = kos::sys::BundledCommand(command);
+        if (!bundled) { status_ = "Not a program KOs can run"; return; }
+        const auto win = kos::services::WindowManager::SpawnTerminal(false);
+        auto* shell = win ? kos::console::ThreadedShellAPI::ShellForWindow(win) : nullptr;
+        status_ = shell && shell->QueueCommand(bundled) ? "Opening program" : "Could not open the terminal";
     } else if (kos::ui::ide::IsEditableFile(entry.name)) {
         if (!kos::ui::ide::CanOpenPath(path)) { status_ = "Path too long for IDE"; return; }
         uint8_t byte = 0;
@@ -1746,6 +1755,14 @@ void FileBrowserComponent::Paste() {
               result == -4 ? "Not enough memory to copy" : result == -5 ? "Paste requires FAT32" : "Could not paste file";
 }
 
+bool FileBrowserComponent::IsProgram(const kos::fs::DirEntryV2& entry) const {
+    if (entry.isDir) return false;
+    if (kos::sys::IsIsolatedProgramName(entry.name)) return true;
+    char command[32];
+    return fbname::BinCommand(current_path_, entry.name, command, sizeof(command)) &&
+           (fbname::Equal(command, "ide") || kos::sys::BundledCommand(command));
+}
+
 bool FileBrowserComponent::MenuEnabled(Menu action) const {
     const bool ready = kos::fs::g_fs_ptr && !list_error_;
     const bool writable = ready && !kos::sys::IsProtectedPath(current_path_);
@@ -1755,7 +1772,7 @@ bool FileBrowserComponent::MenuEnabled(Menu action) const {
     if (action == Menu::NewFolder) return writable;
     if (!ready || !selected) return false;
     const auto& e = entries_[selected_];
-    if (action == Menu::Open) return e.isDir || kos::ui::ide::IsEditableFile(e.name) || kos::sys::IsIsolatedProgramName(e.name);
+    if (action == Menu::Open) return e.isDir || kos::ui::ide::IsEditableFile(e.name) || IsProgram(e);
     if (action == Menu::Copy) return !e.isDir;
     if (!writable || (e.attr & 1u)) return false;
     char path[sizeof(current_path_)];
@@ -1995,7 +2012,7 @@ void FileBrowserComponent::RenderOverlay() {
     kos::gfx::Compositor::FillRect(x, y, w, h, theme::kSurfaceRaised);
     DrawFrameRect(x, y, w, h, theme::kBorderStrong, theme::kBorder);
     const char* labels[kMenuCount] = {
-        selected_ >= 0 && !entries_[selected_].isDir ? "Edit in IDE" : "Open",
+        selected_ >= 0 && !entries_[selected_].isDir ? (IsProgram(entries_[selected_]) ? "Run" : "Edit in IDE") : "Open",
         "Copy file", "Paste", "Rename", "Delete...", "New folder", "Refresh"
     };
     for (unsigned i = 0; i < kMenuCount; ++i) {
