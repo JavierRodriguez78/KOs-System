@@ -49,8 +49,13 @@ looks up the observed public hop IPs via the configured resolver using
 Team Cymru's IP-to-ASN DNS TXT service. Use `traceroute --no-geo HOST`
 to keep the map and hop table without sending those queries.
 A marker is the registered country's label point, not the physical
-location of the router. Hops without a location stay in the table;
-private hops are labeled LAN and are not looked up. A gap does not
+location of the router. The route starts at a green square labelled
+`KOs` and the country: the origin, located from this network's public
+address, which the network worker already keeps for the desktop's NET
+tile. Private hops (the LAN and the provider's private network in front
+of the public Internet) are labeled LAN, are not looked up, and are drawn
+in a ring around the origin. Without a known origin they stay in the table
+only. Hops without a location stay in the table. A gap does not
 become an invented hop or map position. Text-only traces do not make
 these location queries. `--geo` remains accepted to enable the default explicitly.
 
