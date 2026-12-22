@@ -135,3 +135,36 @@ foreign handles through the same ABI. A listener still cannot connect, a
 client cannot listen, and an ungranted process cannot use either role.
 The normal image still returns E_OPERATION, and no DNS or external
 traffic is enabled by these calls.
+
+## Localhost applications (opt-in)
+
+Build `-DKOS_TCP_LWIP=ON -DKOS_USER_TCP_LOCAL=ON` without any DNS/TCP
+fixture options. The normal image still exposes no TCP user selectors.
+This profile uses the real mailbox/lwIP worker and public
+`<kos/user_tcp.h>` wrappers with separately authorized server and client
+roles. It binds only 127.0.0.1:19010 (one listener and two bounded
+streams), and denies TCP input/output on the physical interface regardless
+of link configuration. Other protocols are not disabled. No listener or
+client starts automatically.
+
+Place an isolated ELF32 in the KCC `.uelf` format under the invoking user's home.
+The typed wrappers are for the host i386 GCC/Clang SDK; the on-device
+KCC compiler integration is not assumed.
+From a root foreground protected shell, explicitly grant one role:
+```
+run-tcp-local-server /home/users/0/server.uelf
+run-tcp-local-client /home/users/0/client.uelf
+```
+An ordinary `run-kcc-user` invocation receives no TCP grant; non-root,
+queued/captured and legacy launches cannot grant roles. The application
+cannot select a different endpoint, inherit a grant from its argv, or
+use the private test selectors. Scope is per process and is revoked on
+exit. TLS, general network endpoints, arbitrary ports, and production
+listener exposure remain separate work.
+
+Run `ring3-tcp-local-app-test` in an offline namespace. It compiles an
+independent ELF and loads it from the guest filesystem, runs ungranted
+and non-root denial checks, and executes a real client/server pair in
+separate terminals with two successive exchanges and handle isolation.
+The four-vCPU test attaches a restricted e1000 and checks its capture
+for unexpected TCP frames.

@@ -23,9 +23,10 @@ namespace kos::process {
         bool grant_dns_fixture = false;  // Trusted private DNS launcher only.
 #endif
 #ifdef KOS_RING3_TCP_TEST
-        uint8_t tcp_fixture_peer = 0xff; // Trusted launcher selects one private fixture peer.
+        uint8_t tcp_fixture_peer = 0xff; // Kernel launcher assigns a distinct fixture or application role.
 #endif
         static constexpr uint8_t TcpFixtureListener = 3, TcpFixtureLocalClient = 4;
+        static constexpr uint8_t TcpLocalServer = 5, TcpLocalClient = 6;
         bool stream_stdout = false; // Explicitly granted by a trusted launcher.
         // Exact isolated PID authorized for cancellation by the trusted parent.
         // Never set from argv, a manifest, or an executable.

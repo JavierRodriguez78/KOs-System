@@ -1080,6 +1080,13 @@ void service_server() {
 #endif
 
 err_t output(netif*, pbuf* p, const ip4_addr_t* dest) {
+#ifdef KOS_USER_TCP_LOCAL
+    // lwIP's internal loopif carries localhost traffic. This is the physical
+    // interface output, so nothing in the application profile may use it.
+    (void)p;
+    (void)dest;
+    return ERR_RTE;
+#else
     if (!p || !dest || p->tot_len > mtu || p->tot_len < 40) return ERR_VAL;
     uint8_t packet[mtu];
     if (pbuf_copy_partial(p, packet, p->tot_len, 0) != p->tot_len) return ERR_BUF;
@@ -1150,6 +1157,7 @@ err_t output(netif*, pbuf* p, const ip4_addr_t* dest) {
         return ERR_MEM;
     }
     return ERR_IF;
+#endif
 }
 
 err_t netif_init_port(netif* n) {
@@ -1161,6 +1169,10 @@ err_t netif_init_port(netif* n) {
 }
 
 void update_link() {
+#ifdef KOS_USER_TCP_LOCAL
+    // Localhost must not be reset or enabled by a physical link/address change.
+    return;
+#endif
     const auto current = ReadLink();
     if (current.generation == link.generation) return;
     // Invalidate queued input from the old interface generation and discard
@@ -1688,6 +1700,10 @@ kos_user_tcp_inventory_t ReadInventory(uint32_t uid) {
 #endif
 
 void Enqueue(uint32_t generation, const uint8_t* ip, uint16_t len) {
+#ifdef KOS_USER_TCP_LOCAL
+    (void)generation; (void)ip; (void)len;
+    return; // independent of whatever arrives at the physical NIC
+#endif
     if (!ip || len < 40 || len > mtu) return;
     QueueGuard guard;
     if (!ingress || generation != owner_generation) return;
