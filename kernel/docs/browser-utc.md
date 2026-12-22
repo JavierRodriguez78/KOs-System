@@ -42,7 +42,7 @@ not select a convenient time inside it, and treat failure as terminal
 for the request. No HTTP downgrade is allowed. The
 [RFC 5280 certificate validity](https://www.rfc-editor.org/rfc/rfc5280#section-4.1.2.5)
 check still belongs to the TLS/X.509 implementation; this issue adds
-no TLS client or trust store.
+no TLS client or trust store. The later [TLS laboratory port](browser-tls.md) applies the whole-interval policy; production trust remains separate.
 
 ## Verify
 

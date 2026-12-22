@@ -1,0 +1,45 @@
+#ifndef KOS_WEB_TLS_H
+#define KOS_WEB_TLS_H
+
+#include <stdint.h>
+#include <stddef.h>
+#include <mbedtls/ssl.h>
+#include <mbedtls/x509_crt.h>
+
+/* One session, one owner, one PSA lifetime. Call free on every path.
+ * IO functions use Mbed TLS's nonblocking BIO return convention. The
+ * caller owns the transport and must close/cancel it after failure/free.
+ * All clocks are supplied by the platform; no fallback to wall time. */
+typedef struct {
+    void *context;
+    int (*send)(void *, const unsigned char *, size_t);
+    int (*recv)(void *, unsigned char *, size_t);
+    int (*now_us)(void *, uint64_t *);
+    int (*utc)(void *, uint64_t *, uint64_t *);
+    int (*cancelled)(void *);
+} kos_tls_io;
+
+typedef struct {
+    mbedtls_ssl_context ssl;
+    mbedtls_ssl_config config;
+    mbedtls_x509_crt trust;
+    kos_tls_io io;
+    uint64_t deadline, last_now;
+    mbedtls_x509_time valid_from_max, valid_to_min;
+    unsigned seen_certificates;
+    int error;
+    unsigned initialized, connected, failed, closing;
+} kos_tls_client;
+
+/* A caller supplies one DER laboratory CA; production trust store is #168.
+ * The caller must initialize PSA securely before begin. Returns zero on setup,
+ * a negative error otherwise. step returns zero for verified handshake,
+ * WANT_READ/WANT_WRITE while waiting, or a terminal negative error. */
+int kos_tls_begin(kos_tls_client *, const kos_tls_io *, const char *hostname,
+                  const unsigned char *ca, size_t ca_len, uint64_t timeout_us);
+int kos_tls_step(kos_tls_client *);
+int kos_tls_read(kos_tls_client *, unsigned char *, size_t);
+int kos_tls_write(kos_tls_client *, const unsigned char *, size_t);
+int kos_tls_notify_close(kos_tls_client *);
+void kos_tls_free(kos_tls_client *);
+#endif
