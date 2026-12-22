@@ -16,7 +16,7 @@
    byte count (possibly partial), with count zero. Negative result is an error. */
 /* Pilot listener: LISTEN_IPV4 takes EBX=port (only 19010), ECX=EDX=0.
    The kernel selects the authorized address (127.0.0.1 in the local
-   application profile). A positive handle queues
+   application profile, or the preconfigured private e1000 test address). A positive handle queues
    listen; poll for bind completion. ACCEPT uses EBX=listener, ECX=deadline
    (100-5000 ms), EDX=0; a successful poll returns the new stream handle.
    Both operations require the listener grant and are off unless explicitly

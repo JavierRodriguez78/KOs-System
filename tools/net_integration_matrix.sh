@@ -5,7 +5,7 @@ set -euo pipefail
 src=$(cd -- "$(dirname -- "$0")/.." && pwd)
 group=${NET_GROUP:-all}
 case "$group" in
-    all|driver|transport|ring3|ring3-memory|dns-seeded|dns-app|local-app|passive|ipv4) ;;
+    all|driver|transport|ring3|ring3-memory|dns-seeded|dns-app|local-app|e1000-app|passive|ipv4) ;;
     *) printf 'Invalid NET_GROUP: %s\n' "$group" >&2; exit 2 ;;
 esac
 export KOS_QEMU_ACCEL=tcg PYTHONDONTWRITEBYTECODE=1
@@ -109,6 +109,9 @@ if [[ $group == all || $group == local-app ]]; then
         failures=$((failures+1))
     fi
     run tcp-local-app ring3-tcp-local-app-test -DKOS_TCP_LWIP=ON -DKOS_USER_TCP_LOCAL=ON
+fi
+if [[ $group == all || $group == e1000-app ]]; then
+    run tcp-e1000-app ring3-tcp-e1000-app-test -DKOS_TCP_LWIP=ON -DKOS_USER_TCP_E1000=ON
 fi
 # The synthetic kernel owner and the actual Ring 3 owner require separate images.
 if [[ $group == all || $group == passive ]]; then

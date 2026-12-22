@@ -253,7 +253,20 @@ uint32_t passive_bind_ip() { return passive_peer; }
 #else
 constexpr uint32_t passive_peer = 0x0a000202u; // QEMU SLIRP local gateway only.
 #ifdef KOS_RING3_PASSIVE_TEST
+#ifdef KOS_USER_TCP_E1000
+// An opt-in application image, not a general NIC listener. Only the
+// existing isolated QEMU network configurations are eligible.
+bool private_server_link(const Link& candidate) {
+    return (candidate.ip == 0x0a00024du || candidate.ip == 0x0a00020fu) &&
+        candidate.mask == 0xffffff00u && candidate.gateway == passive_peer;
+}
+uint32_t passive_bind_ip() {
+    const auto candidate = ReadLink();
+    return private_server_link(candidate) ? candidate.ip : 0;
+}
+#else
 uint32_t passive_bind_ip() { return ReadLink().ip; }
+#endif
 #endif
 #endif
 constexpr uint16_t passive_port = FixturePassivePort;
@@ -371,6 +384,9 @@ int32_t open_passive(const Mailbox::Command& c) {
     const auto bind_ip = passive_peer;
 #else
     const auto bind_ip = link.ip;
+#ifdef KOS_USER_TCP_E1000
+    if (!private_server_link(link)) return KOS_SC_E_UNAVAILABLE;
+#endif
 #endif
     if (!bind_ip || c.ipv4 != bind_ip || c.port != passive_port) return KOS_SC_E_ACCESS;
     if (passive_listener) return KOS_SC_E_EXISTS;
@@ -1096,6 +1112,9 @@ err_t output(netif*, pbuf* p, const ip4_addr_t* dest) {
         ((unsigned(packet[20]) << 8) | packet[21]) != server_port) return ERR_RTE;
 #endif
 #ifdef KOS_TCP_PASSIVE_TEST
+#ifdef KOS_USER_TCP_E1000
+    if (!private_server_link(link)) return ERR_RTE;
+#endif
     if (dst != passive_peer || packet[0] != 0x45 || packet[9] != 6 ||
         ((unsigned(packet[20]) << 8) | packet[21]) != passive_port) return ERR_RTE;
 #elif defined(KOS_TCP_MAILBOX_TEST)
@@ -1204,7 +1223,11 @@ void update_link() {
     if (link.ip) netif_set_up(&iface);
     QueueGuard guard;
 #if defined(KOS_TCP_LWIP_TEST) || defined(KOS_TCP_MAILBOX_TEST) || defined(KOS_TCP_SERVER_TEST)
+#ifdef KOS_USER_TCP_E1000
+    ingress = private_server_link(link);
+#else
     ingress = link.ip != 0;
+#endif
 #else
     // No endpoint is enabled in #232. #158 will enable input while a
     // registered client endpoint exists, once production entropy is ready.
@@ -1228,6 +1251,13 @@ void deliver(const Packet& packet) {
     if (packet.generation != link.generation || !link.ip) return;
 #ifdef KOS_TCP_PASSIVE_TEST
     const auto* b = packet.bytes;
+#ifdef KOS_USER_TCP_E1000
+    // No SYN is delivered without an authorized live listener. Existing
+    // accepted streams and TIME_WAIT may finish after the listener closes.
+    if (!private_server_link(link) ||
+        (!passive_listener && (!tcp_active_pcbs && !tcp_tw_pcbs)) ||
+        (!passive_listener && (b[33] & 0x12u) == 0x02u)) return;
+#endif
     if (b[0] != 0x45 || b[9] != 6 ||
         ((uint32_t(b[12]) << 24) | (uint32_t(b[13]) << 16) |
          (uint32_t(b[14]) << 8) | b[15]) != passive_peer ||

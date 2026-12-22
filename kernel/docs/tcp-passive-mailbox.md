@@ -168,3 +168,21 @@ and non-root denial checks, and executes a real client/server pair in
 separate terminals with two successive exchanges and handle isolation.
 The four-vCPU test attaches a restricted e1000 and checks its capture
 for unexpected TCP frames.
+
+### Private e1000 application server (#234)
+
+Build with `-DKOS_TCP_LWIP=ON -DKOS_USER_TCP_E1000=ON`, mutually exclusive
+with the localhost and bundled TCP/DNS fixture images; default OFF. Root may
+launch its own protected-home ELF32 with
+`run-tcp-private-server /home/users/0/server.uelf`. No listener opens at boot.
+Only the server operations are granted (no outbound connect, legacy test
+selectors, or arbitrary port). The kernel chooses port 19010 on
+10.0.2.77/24 (static) or 10.0.2.15/24 (DHCP), gateway/peer 10.0.2.2;
+any other link configuration is rejected. Incoming and outgoing packets retain
+the fixed-peer/port filters; this configuration is a lab restriction, not
+cryptographic peer authentication. No production or untrusted-network claim.
+The same typed stream API in `kos/user_tcp.h` handles listen, accept, read,
+write, poll, close and cancellation. The existing bounded worker owns PCBs.
+Run `NET_GROUP=e1000-app make net-integration-test` in the offline matrix to
+exercise two accepted connections, 8 KiB each way per connection, cancellation,
+orderly FIN, abrupt process exit and port reuse with real executables on a disposable disk.
