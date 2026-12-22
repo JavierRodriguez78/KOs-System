@@ -222,6 +222,9 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
                 const auto grant = scheduler->GetUserNetworkGrant(op);
                 const auto owner = grant.owner;
                 if (!owner) { result = KOS_SC_E_ACCESS; break; }
+#ifdef KOS_USER_PORTCHECK
+                if (op == KOS_SC_TCP_READ && frame.edx > 96u) { result = KOS_SC_E_ARGUMENT; break; }
+#endif
                 auto operation = op;
 #if defined(KOS_RING3_PASSIVE_TEST) || defined(KOS_USER_TCP_CLIENT)
                 switch (op) {

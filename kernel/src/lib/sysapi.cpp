@@ -831,7 +831,7 @@ static bool is_monitor_applet(const char* name) {
 // Exact names of the applets RunIsolatedCommand starts in protected mode
 static const char* const kBundledApplets[] = {
     "help", "echo", "lscpu", "lshw", "hardware_info_app", "date", "free", "memtest",
-    "fputest", "pwd", "ping", "ss", "mac", "ifconfig",
+    "fputest", "pwd", "ping", "ss", "mac", "ifconfig", "portcheck",
     "top", "process_monitor_app",                       // is_monitor_applet
     "kcurses", "kcurses_demo", "kcursers_demo",          // is_curses_applet
     "cat", "ls", "dir", "tree", "mkdir", "mv", "rm",     // is_file_applet
@@ -927,6 +927,9 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
 #endif
 #if defined(KOS_USER_TCP_LOCAL) || defined(KOS_USER_TCP_E1000) || defined(KOS_USER_TCP_CLIENT)
     if (tcp_local_role != 0xff) {
+#ifdef KOS_USER_PORTCHECK
+        return failure("TCP application: portcheck-only diagnostic image\n");
+#endif
         if (!foreground || out || capacity || build || direct || bundled || user->uid != 0 ||
             kos::kernel::LegacyExecutionEnabled())
             return failure("TCP application: root foreground protected shell required\n");
@@ -944,6 +947,11 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     const bool monitor = bundled && is_monitor_applet(argv[0]);
     const bool ping = bundled && kos::lib::String::strcmp(argv[0], "ping") == 0;
     const bool trace = bundled && kos::lib::String::strcmp(argv[0], "traceroute") == 0;
+    const bool portcheck = bundled && kos::lib::String::strcmp(argv[0], "portcheck") == 0;
+#ifdef KOS_USER_PORTCHECK
+    if (portcheck && foreground && !out && !capacity && user->uid == 0 && !kos::kernel::LegacyExecutionEnabled())
+        context.tcp_fixture_peer = kos::process::UserProcessContext::TcpPortcheck;
+#endif
     context.grant_ping = ping;
     context.grant_trace = trace;
     context.grant_mac_status = bundled && kos::lib::String::strcmp(argv[0], "mac") == 0;
@@ -952,14 +960,14 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     // Only the foreground shell lends its terminal to a user program.
     // IDE builds and callers capturing output retain their non-interactive ABI.
     const bool interactive = foreground && !build && (!bundled || curses || (help && argc == 1) || (media_app && media_app->keyboard)) && !(out && capacity);
-    context.stream_stdout = interactive || (bundled && (media_app || help || is_file_applet(argv[0]) || monitor || ping || trace ||
+    context.stream_stdout = interactive || (bundled && (media_app || help || is_file_applet(argv[0]) || monitor || ping || trace || portcheck ||
         kos::lib::String::strcmp(argv[0], "lshw") == 0 ||
         kos::lib::String::strcmp(argv[0], "hardware_info_app") == 0));
-    context.grant_stdin = interactive || ((monitor || ping || trace) && !(out && capacity));
+    context.grant_stdin = interactive || ((monitor || ping || trace || portcheck) && !(out && capacity));
 #ifndef KOS_BUILD_APPS
     // Desktop launchers queue the installed applet into a dedicated shell.
     // Captured output and unattached GUI contexts cannot draw a panel.
-    context.grant_top_panel = (monitor || curses || help) && context.grant_stdin &&
+    context.grant_top_panel = (monitor || curses || help || portcheck) && context.grant_stdin &&
         (context.terminal >= 0 || (foreground && !kos::gfx::IsAvailable()));
 #endif
     char path[KOS_SC_CWD_CAPACITY];
