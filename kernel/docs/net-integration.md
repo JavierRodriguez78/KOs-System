@@ -25,6 +25,9 @@ generated app binaries under the checkout's `disk/bin`.
 | dns-app | Actual disk-loaded ELF32 apps, explicit private resolver grant, concurrent request isolation, A/NXDOMAIN, cancellation and no DNS packets without authorized seed. |
 | local-app | Disk-loaded ELF32 server/client on explicitly granted localhost; default-deny and non-root rejection, foreign-handle isolation, close/rebind, no TCP output on private e1000. |
 | e1000-app | Explicit private server on static/DHCP e1000: two exact 8 KiB exchanges, close/cancel, owner exit and rebind, denial outside the private link. |
+| client-app | Disk-loaded protected TCP client, explicit per-process grant, two concurrent GUI sessions with independent handles, timeout/cancel and exact data transfer. |
+| net-app | Combined private DNS and TCP, separate grants, seeded DNS/ISN/port policy, resolved endpoint rejection, exact transfer with FIN or cancel/reset. |
+| web-app | Root-authorized opt-in routed IPv4 DNS and TCP to ports 80/443 with controlled peers, DNS errors/cancellation, ingress and egress policy, static/DHCP and concurrent GUI clients. |
 | passive | Bounded backlog and early data with the synthetic owner; in a separate image, two real Ring 3 owners accept from the isolated host, retry a failed result copy, verify 8 KiB per direction per accepted stream, and free the port after exit. A third stream repeats the transfer after closing its listener. A guest-only loopback image boots without an emulated NIC and verifies two successive byte exchanges, reset after owner exit and rebind. An additional image verifies that `ss` hides unaccepted connections and drops the accepted row after owner exit. |
 | ipv4 | Normal image with and without e1000, ICMP and DNS ping, UDP traceroute fallback and graphical route map using local fixtures. |
 
@@ -89,12 +92,12 @@ zero. Fixed storage: mailbox 3,208 bytes, two streams 10,400 bytes
 and ingress queue 12,064 bytes. Pool objects and bytes are different
 units; these figures are not total application memory.
 
-This is not the final roadmap acceptance. Memory bounds cover isolated
-lwIP client and protected loopback fixtures, not production or total
-per-process allocations. Production
-Ring 3 sockets (including accept and loopback) and physical/KVM validation
-remain outside this fixture matrix. No experimental fixtures are enabled in
-the normal image and the README roadmap checkbox stays open.
+These memory bounds cover isolated lwIP client and protected loopback
+fixtures, not production or total per-process allocations. Protected
+applications now exercise real TCP accept and loopback and opt-in outbound
+web transport in their dedicated profiles, not an unrestricted socket API.
+No experimental fixtures are enabled in the normal image. Physical/KVM
+validation remains separate (see [#236](e1000-platform-validation.md)).
 
 
 ## CI dependencies
@@ -157,8 +160,9 @@ connection binds a random ephemeral port in 49152–65535 (up to eight
 collision retries) and supplies a fresh, one-shot initial sequence number
 through lwIP's ISN hook. Missing or unavailable entropy fails the connect
 with an explicit unavailable result and no TCP frame, with no clock or
-sequential fallback. This remains a private fixture-only client, not a
-production Internet socket policy; legacy fixture configurations are unchanged.
+sequential fallback. The combined private profile remains fixture-only.
+The opt-in routed web profile described below reuses the entropy policy; legacy fixture
+configurations are unchanged.
 The no-policy test repeats failed connections beyond mailbox capacity and
 checks that the peer sees no ARP to the TCP destination or DNS/TCP traffic.
 
@@ -237,3 +241,51 @@ not an inferred success. A green report only establishes the offline automated
 matrix, not hardware or production networking. The #229 roadmap remains open
 until the outstanding issue acceptance and physical/KVM limitations have been
 reviewed.
+
+
+## Roadmap acceptance and support boundaries
+
+The automated acceptance target is **i386, IPv4 and emulated Intel e1000
+under QEMU TCG**, with 1 and 4 vCPU. It covers both real TCP directions
+against controlled peers, descriptor turnover, loss/reorder/duplicate and
+zero-window behavior, owner isolation, exact sustained payload and cleanup.
+The incoming and outgoing `ss` probes (#235) independently verify real
+socket inventory, owner/root visibility and disappearance of closed or
+exited rows; no general-purpose service is listening by default.
+Ring 3 DNS and client socket grants (#164) are explicit and opt-in.
+
+| Environment | Scope |
+| --- | --- |
+| QEMU TCG, 1 and 4 vCPU | Reproducible offline integration reference; see exact CI revision and mandatory evidence job above. |
+| Restricted QEMU SLIRP | Host/guest transport for controlled fixtures; not validation of Docker NAT or arbitrary public routes. |
+| QEMU KVM | Not run on the Windows/WSL test host: permission denied opening `/dev/kvm` before guest boot. Historical hang remains unverified. |
+| Physical Intel e1000 | Not run: no compatible NIC was available. See [platform matrix and follow-up](e1000-platform-validation.md) (#236). |
+
+The roadmap milestone must not be interpreted as default public Internet
+access or production-grade networking. The normal image does not grant
+general sockets to applications. The web profile requires root authorization
+and trusted entropy, and only allows routed outbound IPv4 TCP to 80/443;
+private listeners are bounded and explicitly enabled in their own reference
+profiles. IPv6, UDP sockets for general applications, arbitrary TCP ports,
+TLS/HTTPS, HTTP, SSH, full POSIX socket compatibility, KVM and physical
+NIC support are outside the verified scope. Hardware validation remains
+tracked independently in #236.
+
+
+### Recorded evidence (2026-12-22)
+
+- PR #397: [Network integration run 51118945532](https://github.com/JavierRodriguez78/KOs-System/actions/runs/51118945532)
+  passed all 13 suites and 59/59 required stages; the independent
+  [Ring 3 run 51118945518](https://github.com/JavierRodriguez78/KOs-System/actions/runs/51118945518)
+  passed. The tested PR merge ref was `c4b99a08b5165d56a21d2ee3cb0ef9f1dfb65de0`.
+- After PR #397 merged, main revision
+  `47f9693403e167740a06a32682b6f8f48314fa77` passed the independent
+  [Ring 3 run 51136574865](https://github.com/JavierRodriguez78/KOs-System/actions/runs/51136574865).
+  [Network integration run 51136574746](https://github.com/JavierRodriguez78/KOs-System/actions/runs/51136574746),
+  attempt 1, passed 11 of 13 suites (51/59 required stages recorded).
+  The ring3-memory and ipv4 jobs were cancelled at the 35-minute job
+  limit while downloading Ubuntu packages, before their tests started.
+  The evidence report correctly rejected the two missing artifacts.
+  A retry was requested; the original main run does not establish a
+  fully green matrix. Keep the README milestone open until the complete
+  post-merge evidence is published.
