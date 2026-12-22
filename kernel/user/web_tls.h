@@ -26,17 +26,24 @@ typedef struct {
     kos_tls_io io;
     uint64_t deadline, last_now;
     mbedtls_x509_time valid_from_max, valid_to_min;
-    unsigned seen_certificates;
+    unsigned seen_certificates, seen_leaf;
+    unsigned ip_identity;
+    unsigned char ipv4[4];
     int error;
     unsigned initialized, connected, failed, closing;
 } kos_tls_client;
 
-/* A caller supplies one DER laboratory CA; production trust store is #168.
+/* A caller supplies one DER laboratory CA, explicitly trusted by its caller.
  * The caller must initialize PSA securely before begin. Returns zero on setup,
  * a negative error otherwise. step returns zero for verified handshake,
  * WANT_READ/WANT_WRITE while waiting, or a terminal negative error. */
 int kos_tls_begin(kos_tls_client *, const kos_tls_io *, const char *hostname,
                   const unsigned char *ca, size_t ca_len, uint64_t timeout_us);
+/* The approved SHA-256 must come from the trusted release, not from the
+ * downloaded bundle or the remote peer. A KCA1 bundle is all-or-nothing. */
+int kos_tls_begin_bundle(kos_tls_client *, const kos_tls_io *, const char *identity,
+                         const unsigned char *bundle, size_t bundle_len,
+                         const unsigned char approved_sha256[32], uint64_t timeout_us);
 int kos_tls_step(kos_tls_client *);
 int kos_tls_read(kos_tls_client *, unsigned char *, size_t);
 int kos_tls_write(kos_tls_client *, const unsigned char *, size_t);

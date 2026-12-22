@@ -17,6 +17,8 @@ from context_menu_test import wait
 from ring3_tcp_test import Probe,recv_exact
 from shell_scrollback_test import run
 from web_tls_host_test import make_ca,make_server
+from web_ca_test import leaf,intermediate
+from web_ca_bundle import convert
 
 def boot_iso(iso,root,seed,clock,reference):
     loc="/boot/grub/grub.cfg"
@@ -81,7 +83,8 @@ class Scenario(Probe):
         launcher="run-tcp-web-user" if self.listener else "run-kcc-user"
         type_text(f"{launcher} {path} {self.mode}");key("ret")
         marker={"good":"TLS13 VERIFIED ECHO PASS","no-clock":"TLS NO CLOCK PASS",
-                "no-seed":"TLS NO SEED PASS"}.get(self.mode,"TLS DENIED PASS")
+                "ip":"TLS13 VERIFIED ECHO PASS","chain":"TLS13 VERIFIED ECHO PASS",
+                "bundle":"TLS BUNDLE PASS","bundle-bad":"TLS BUNDLE PASS","no-seed":"TLS NO SEED PASS"}.get(self.mode,"TLS DENIED PASS")
         try:
             wait(lambda:marker in screen(),marker,45)
             wait(lambda:"finished with code 0" in screen(),"clean probe exit",15)
@@ -101,24 +104,38 @@ def exchange(listener,started,finished,mode,key,crt):
         ctx.minimum_version=ctx.maximum_version=ssl.TLSVersion.TLSv1_3
         ctx.load_cert_chain(crt,key)
         def sni(_sock,name,_ctx):
-            if mode=="good" and name!="tls.test":raise ValueError("unexpected SNI")
+            if mode in ("good","chain","ip") and name!=(None if mode=="ip" else "tls.test"):raise ValueError("unexpected SNI")
         ctx.set_servername_callback(sni)
         try:
             with ctx.wrap_socket(raw,server_side=True) as conn:
-                if mode!="good":raise RuntimeError("unexpected verified handshake")
+                if mode not in ("good","chain","ip"):raise RuntimeError("unexpected verified handshake")
                 assert recv_exact(conn,4)==b"ping"
                 conn.sendall(b"pong")
                 conn.unwrap().close()
         except (ssl.SSLError,ConnectionError,TimeoutError):
-            if mode=="good":raise
+            if mode in ("good","chain","ip"):raise
 
 def main():
     if len(sys.argv)<4:raise SystemExit("usage: web_tls_qemu_test.py <iso> <disk-seed> <uelf> [mode]")
     iso,disk,binary=[Path(x).resolve(strict=True) for x in sys.argv[1:4]]
-    modes=[sys.argv[4]] if len(sys.argv)==5 else ["no-seed","no-clock","good","wrong-ca","wrong-name","timeout","cancel"]
+    modes=[sys.argv[4]] if len(sys.argv)>=5 else ["no-seed","no-clock","good","wrong-ca","wrong-name","timeout","cancel"]
+    if modes==["trust"]: modes=["chain","cn-only","ip","bad-ip","incomplete","bundle","bundle-bad"]
     with tempfile.TemporaryDirectory(prefix="kos-tls-qemu-") as d:
         root=Path(d);key,cert,ca=make_ca(root,"lab-ca");_,_,wrong=make_ca(root,"wrong-ca")
         sk,crt=make_server(root,key,cert)
+        keys={}
+        if any(m in modes for m in ("chain","cn-only","ip","bad-ip","incomplete")):
+            keys["cn-only"]=leaf(root/"cn",key,cert,"tls.test",None)
+            keys["ip"]=keys["bad-ip"]=leaf(root/"ip",key,cert,"ignored.test","IP:10.0.2.100")
+            ik,ic=intermediate(root,key,cert)
+            ck,cc=leaf(root/"chain",ik,ic,"tls.test","DNS:tls.test")
+            full=root/"full.pem";full.write_bytes(cc.read_bytes()+ic.read_bytes())
+            keys["chain"]=(ck,full);keys["incomplete"]=(ck,cc)
+        candidate=root/"candidate.kca";damaged=root/"damaged.kca"
+        if any(m.startswith("bundle") for m in modes):
+            pem=Path(sys.argv[5]).resolve(strict=True)
+            data=convert(pem.read_bytes())
+            candidate.write_bytes(data);damaged.write_bytes(data+b"x")
         # The trusted guest UTC includes provisioning and RTC uncertainty.
         time.sleep(25)
         for cpu in (1,4):
@@ -130,10 +147,10 @@ def main():
                     trusted=boot_iso(iso,temp,mode!="no-seed",mode!="no-clock",ref)
                     listener=None;result=None
                     try:
-                        if mode not in ("no-seed","no-clock"):
+                        if mode not in ("no-seed","no-clock","bundle","bundle-bad"):
                             listener=socket.socket();listener.bind(("127.0.0.1",0));listener.listen(1);listener.settimeout(45)
-                            result=pool.submit(exchange,listener,started,finished,mode,sk,crt)
-                        run(trusted,disk,False,temp,scenario=Scenario(binary,wrong if mode=="wrong-ca" else ca,
+                            result=pool.submit(exchange,listener,started,finished,mode,*keys.get(mode,(sk,crt)))
+                        run(trusted,disk,False,temp,scenario=Scenario(binary,{"wrong-ca":wrong,"bundle":candidate,"bundle-bad":damaged}.get(mode,ca),
                             listener,started,finished,result,cpu,mode,ref))
                         # QEMU guestfwd is a chardev; a cancelled guest stream
                         # may keep its host socket open until VM shutdown.
