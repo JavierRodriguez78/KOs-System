@@ -2,7 +2,15 @@
 #include <kos/user_tcp_test.h>
 #include <lib/libc/string.h>
 
+#ifdef NET_WEB_PROBE
+#define PORT 80u
+#define PORT2 443u
+#define DENIED_IP 0x7f000001u
+#else
 #define PORT 19000u
+#define PORT2 19001u
+#define DENIED_IP 0xc0000201u
+#endif
 #define PEER 0x0a000264u
 static int32_t call(uint32_t op, uint32_t a, uint32_t b, uint32_t c) {
     return kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, op), a, b, c);
@@ -57,10 +65,10 @@ static int finish(uint32_t h) {
 }
 static int client(unsigned id) {
     if (kos_tcp_local_listen(PORT) != KOS_SC_E_OPERATION ||
-        kos_tcp_connect_ipv4(0xc0000201u, PORT, 1000) != KOS_SC_E_ACCESS ||
+        kos_tcp_connect_ipv4(DENIED_IP, PORT, 1000) != KOS_SC_E_ACCESS ||
         kos_tcp_connect_ipv4(PEER, PORT+2, 1000) != KOS_SC_E_ACCESS ||
         kos_tcp_connect_ipv4(PEER, PORT, 99) != KOS_SC_E_ARGUMENT) return 31;
-    const int32_t h = kos_tcp_connect_ipv4(PEER, PORT+id, 5000);
+    const int32_t h = kos_tcp_connect_ipv4(PEER, id ? PORT2 : PORT, 5000);
     kos_user_tcp_result_t r;
     if (h <= 0 || !poll(h, &r) || r.result || r.count) return 32;
     const uint32_t stream = (uint32_t)h;

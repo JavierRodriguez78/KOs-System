@@ -88,7 +88,8 @@ def run(iso, seed, graphical, temp, clock=False, tabs=False, trace_fd=None, trac
     if trace_fd is not None:
         static = temp / "network.cfg"
         static.write_text("ifname=eth0\nmode=static\nip=10.0.2.77\nmask=255.255.255.0\n"
-                          "gateway=10.0.2.2\ndns=10.0.2.2\n", encoding="ascii")
+                          "gateway=10.0.2.2\ndns=" +
+                          getattr(scenario, "network_dns", "10.0.2.2") + "\n", encoding="ascii")
         subprocess.run(["mcopy", "-o", "-i", str(disk), str(static), "::/etc/network.cfg"], check=True)
     network = (["-nic", "none"] if trace_fd is None else
                ["-netdev", f"socket,id=trace,fd={trace_fd}", "-device",

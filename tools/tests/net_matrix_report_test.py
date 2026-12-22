@@ -55,6 +55,13 @@ class MatrixReportTests(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("missing stage combined-net-app/test", output)
 
+    def test_missing_web_app_test(self):
+        self.populate()
+        self.write("web-app", lambda r: r[:-1])
+        output, ok = self.render()
+        self.assertFalse(ok)
+        self.assertIn("missing stage web-net-app/gui", output)
+
     def test_actual_workflow_matches_report(self):
         workflow = Path(__file__).resolve().parents[2] / ".github/workflows/net-integration.yml"
         self.assertEqual(set(report.workflow_groups(workflow)), set(report.GROUPS))
@@ -140,9 +147,9 @@ class MatrixReportTests(unittest.TestCase):
 
     def test_historical_group_subset(self):
         for group in self.groups:
-            if group not in ("client-app", "net-app"):
+            if group not in ("client-app", "net-app", "web-app"):
                 self.write(group)
-        _, ok = self.render(groups=[x for x in self.groups if x not in ("client-app", "net-app")])
+        _, ok = self.render(groups=[x for x in self.groups if x not in ("client-app", "net-app", "web-app")])
         self.assertTrue(ok)
 
     def test_workflow_matrix(self):

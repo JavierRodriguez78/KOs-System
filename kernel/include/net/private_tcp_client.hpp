@@ -19,11 +19,15 @@ constexpr uint32_t ClientWord(const uint8_t* b) {
 constexpr uint16_t ClientPort(const uint8_t* b) {
     return uint16_t((unsigned(b[0]) << 8) | b[1]);
 }
-constexpr bool PrivateClientPacket(const uint8_t* b, unsigned len, uint32_t local, bool outgoing) {
+constexpr bool ClientPacketShape(const uint8_t* b, unsigned len) {
     // No IPv4 options or fragments, malformed IP length or undersized TCP header.
     if (!b || len < 40 || b[0] != 0x45 || b[9] != 6 ||
         ClientPort(b + 2) != len || (ClientPort(b + 6) & 0xbfffu) ||
         (b[32] >> 4) < 5 || 20u + unsigned(b[32] >> 4) * 4u > len) return false;
+    return true;
+}
+constexpr bool PrivateClientPacket(const uint8_t* b, unsigned len, uint32_t local, bool outgoing) {
+    if (!ClientPacketShape(b, len)) return false;
     return outgoing
         ? ClientWord(b + 12) == local && PrivateClientEndpoint(ClientWord(b + 16), ClientPort(b + 22))
         : ClientWord(b + 16) == local && PrivateClientEndpoint(ClientWord(b + 12), ClientPort(b + 20));

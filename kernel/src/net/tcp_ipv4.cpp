@@ -15,6 +15,9 @@
 #endif
 #ifdef KOS_USER_TCP_CLIENT
 #include <net/private_tcp_client.hpp>
+#ifdef KOS_USER_NET_WEB
+#include <net/web_egress.hpp>
+#endif
 #ifdef KOS_USER_NET_PRIVATE
 #include <kernel/seed_entropy.hpp>
 #endif
@@ -779,6 +782,10 @@ void service_mailboxes() {
 #ifdef KOS_RING3_LOOPBACK_PAIR_TEST
                 IP_ADDR4(&peer, 127, 0, 0, 1);
                 const bool allowed = c.ipv4 == passive_peer && c.port == passive_port;
+#elif defined(KOS_USER_NET_WEB)
+                IP_ADDR4(&peer, c.ipv4 >> 24, (c.ipv4 >> 16) & 255,
+                         (c.ipv4 >> 8) & 255, c.ipv4 & 255);
+                const bool allowed = WebEndpoint(c.ipv4, c.port, link.ip, link.mask, link.gateway);
 #else
                 IP_ADDR4(&peer, 10, 0, 2, 100);
 #ifdef KOS_USER_TCP_CLIENT
@@ -1182,6 +1189,9 @@ err_t output(netif*, pbuf* p, const ip4_addr_t* dest) {
 #endif
     if (dst != passive_peer || packet[0] != 0x45 || packet[9] != 6 ||
         ((unsigned(packet[20]) << 8) | packet[21]) != passive_port) return ERR_RTE;
+#elif defined(KOS_USER_NET_WEB)
+    if (dst != ClientWord(packet + 16) ||
+        !WebPacket(packet, p->tot_len, link.ip, link.mask, link.gateway, true)) return ERR_RTE;
 #elif defined(KOS_USER_TCP_CLIENT)
     if (dst != mailbox_ip || !PrivateClientLink(link.ip, link.mask, link.gateway) ||
         !PrivateClientPacket(packet, p->tot_len, link.ip, true)) return ERR_RTE;
@@ -1293,6 +1303,8 @@ void update_link() {
 #if defined(KOS_TCP_LWIP_TEST) || defined(KOS_TCP_MAILBOX_TEST) || defined(KOS_TCP_SERVER_TEST)
 #ifdef KOS_USER_TCP_E1000
     ingress = private_server_link(link);
+#elif defined(KOS_USER_NET_WEB)
+    ingress = WebLink(link.ip, link.mask, link.gateway);
 #elif defined(KOS_USER_TCP_CLIENT)
     ingress = PrivateClientLink(link.ip, link.mask, link.gateway);
 #else
@@ -1319,7 +1331,22 @@ bool dequeue(Packet& packet) {
 
 void deliver(const Packet& packet) {
     if (packet.generation != link.generation || !link.ip) return;
-#ifdef KOS_USER_TCP_CLIENT
+#ifdef KOS_USER_NET_WEB
+    if (!WebPacket(packet.bytes, packet.len, link.ip, link.mask, link.gateway, false)) return;
+    // Do not feed unsolicited packets to lwIP (which would emit a reset).
+    // Only the worker owns these lists; TIME_WAIT still needs to finish.
+    const auto* b = packet.bytes;
+    auto matches = [b](const tcp_pcb* pcb) {
+        for (; pcb; pcb = pcb->next) {
+            if (host_word(*ip_2_ip4(&pcb->local_ip)) == ClientWord(b + 16) &&
+                host_word(*ip_2_ip4(&pcb->remote_ip)) == ClientWord(b + 12) &&
+                pcb->local_port == ClientPort(b + 22) &&
+                pcb->remote_port == ClientPort(b + 20)) return true;
+        }
+        return false;
+    };
+    if (!matches(tcp_active_pcbs) && !matches(tcp_tw_pcbs)) return;
+#elif defined(KOS_USER_TCP_CLIENT)
     if (!PrivateClientLink(link.ip, link.mask, link.gateway) ||
         (!tcp_active_pcbs && !tcp_tw_pcbs) ||
         !PrivateClientPacket(packet.bytes, packet.len, link.ip, false)) return;
@@ -1728,10 +1755,18 @@ int32_t OpenMailboxPrivateClient(uint32_t owner, uint32_t address, uint32_t port
                                 uint32_t timeout_ms, uint32_t uid) {
     if (!port || port > 65535u || timeout_ms < 100u || timeout_ms > 5000u)
         return KOS_SC_E_ARGUMENT;
+#ifdef KOS_USER_NET_WEB
+    const auto candidate = ReadLink();
+    if (!WebLink(candidate.ip, candidate.mask, candidate.gateway))
+        return KOS_SC_E_UNAVAILABLE;
+    if (!WebEndpoint(address, port, candidate.ip, candidate.mask, candidate.gateway))
+        return KOS_SC_E_ACCESS;
+#else
     if (!PrivateClientEndpoint(address, port)) return KOS_SC_E_ACCESS;
     const auto candidate = ReadLink();
     if (!PrivateClientLink(candidate.ip, candidate.mask, candidate.gateway))
         return KOS_SC_E_UNAVAILABLE;
+#endif
     Mailbox::Command cmd{};
     cmd.op = MailOp::Connect;
     cmd.ipv4 = address;

@@ -4,6 +4,9 @@
 // leaks onto the wire.
 
 #include <net/netstack.hpp>
+#ifdef KOS_USER_NET_WEB
+#include <net/web_egress.hpp>
+#endif
 #ifdef KOS_RING3_DNS_TEST
 #include <net/dns_a.hpp>
 #include <net/dns_wire_identity.hpp>
@@ -131,9 +134,14 @@ struct DnsWait {
 } g_dns;
 
 #ifdef KOS_RING3_DNS_TEST
+#ifndef KOS_USER_NET_WEB
 constexpr uint32_t user_dns_server = 0x0A000202u; // QEMU socket fixture only.
+#endif
 struct UserDns {
-    uint32_t owner, handle, local;
+    uint32_t owner, handle, local, server;
+#ifdef KOS_USER_NET_WEB
+    uint32_t generation;
+#endif
     uint16_t port, id;
     dns_a::Name name;
     uint64_t deadline, next_send;
@@ -144,7 +152,9 @@ struct UserDns {
 };
 UserDns user_dns[4];
 uint32_t user_dns_handle_serial;
-#ifdef KOS_RING3_DNS_SEEDED_TEST
+#ifdef KOS_USER_NET_WEB
+dns_wire::TimedPool user_dns_wire;
+#elif defined(KOS_RING3_DNS_SEEDED_TEST)
 dns_wire::Pool user_dns_wire;
 #else
 uint32_t user_dns_serial;
@@ -156,6 +166,10 @@ struct UserDnsGuard {
 };
 
 bool user_dns_allowed(const dns_a::Name& name) {
+#ifdef KOS_USER_NET_WEB
+    // Normalize/Parse already validate every label and bounded name.
+    return name.text[0] != 0;
+#else
     constexpr dns_a::Name local_names[]{{"route.test"}, {"missing.test"}, {"slow.test"},
                                         {"alias.test"}, {"target.test"}, {"blocked.test"},
                                         {"truncated.test"}
@@ -166,14 +180,24 @@ bool user_dns_allowed(const dns_a::Name& name) {
     for (const auto& fixture_name : local_names)
         if (dns_a::Same(name, fixture_name)) return true;
     return false;
+#endif
 }
 
 // Use a fresh wire tuple for each new question, without changing its user handle.
 int32_t user_dns_new_question(UserDns& s, const dns_a::Name& name) {
 #ifdef KOS_RING3_DNS_SEEDED_TEST
     dns_wire::Identity wire{};
+#ifdef KOS_USER_NET_WEB
+    const auto now = NowUs();
+    const auto result = user_dns_wire.Allocate(kos::kernel::entropy::ReadSeed, now, wire);
+#else
     const auto result = user_dns_wire.Allocate(kos::kernel::entropy::ReadSeed, wire);
+#endif
     if (result != KOS_SC_OK) return result;
+#ifdef KOS_USER_NET_WEB
+    // A successful CNAME follow-up retires its previous wire identity.
+    if (s.port) user_dns_wire.Retire(s.port, now);
+#endif
     s.id = wire.id;
     s.port = wire.port;
 #else
@@ -190,18 +214,26 @@ int32_t user_dns_new_question(UserDns& s, const dns_a::Name& name) {
 
 void on_user_dns(const uint8_t* ip, uint16_t sport, uint16_t dport,
                  const uint8_t* payload, uint32_t len) {
-    if (sport != 53 || dport < dns_wire::FirstPort || dport >= dns_wire::FirstPort + dns_wire::PortCount || rd32(ip + 12) != user_dns_server) return;
+    if (sport != 53 || dport < dns_wire::FirstPort || dport >= dns_wire::FirstPort + dns_wire::PortCount) return;
+#ifdef KOS_USER_NET_WEB
+    // Lock order: current IPv4 config, then DNS slot; never reversed.
+    TcpLinkGuard link_guard;
+#endif
     UserDnsGuard guard;
     for (auto& s : user_dns) {
         if (!s.owner || !s.sent || s.port != dport || s.result != KOS_SC_E_AGAIN ||
-            s.local != rd32(ip + 16) || NowUs() >= s.deadline) continue;
+            s.local != rd32(ip + 16) || s.server != rd32(ip + 12) ||
+            NowUs() >= s.deadline) continue;
+#ifdef KOS_USER_NET_WEB
+        if (s.generation != tcp_generation) continue;
+#endif
         dns_a::Alias follow{};
         switch (dns_a::Parse(payload, len, s.id, s.name, s.address, follow,
                              dns_a::MaxAliasHops - s.alias_hops)) {
             case dns_a::Result::Ignore: break;
             case dns_a::Result::Address: s.result = KOS_SC_OK; break;
             case dns_a::Result::FollowAlias: {
-                // Changing the destination name must not expand the fixture's DNS authority.
+                // Re-check the active profile before following an alias.
                 if (!user_dns_allowed(follow.name)) s.result = KOS_SC_E_ACCESS;
                 else {
                     const auto next = user_dns_new_question(s, follow.name);
@@ -973,8 +1005,14 @@ int32_t StartUserDns(uint32_t owner, const char* name, uint32_t bytes, uint32_t 
         return KOS_SC_E_ARGUMENT;
     // Do not turn the fixture into an arbitrary DNS egress capability.
     if (!user_dns_allowed(q)) return KOS_SC_E_ACCESS;
+#ifdef KOS_USER_NET_WEB
+    TcpLinkGuard link_guard;
+    if (!g_ready || !g_tsc_per_us || !WebRoute(g_cfg.dns, g_cfg.ip, g_cfg.mask, g_cfg.gw))
+        return KOS_SC_E_UNAVAILABLE;
+#else
     if (!g_ready || !g_cfg.ip || g_cfg.dns != user_dns_server || !g_tsc_per_us)
         return KOS_SC_E_UNAVAILABLE;
+#endif
     UserDnsGuard guard;
     UserDns* slot = nullptr;
     unsigned owned = 0;
@@ -990,6 +1028,10 @@ int32_t StartUserDns(uint32_t owner, const char* name, uint32_t bytes, uint32_t 
     slot->owner = owner;
     slot->handle = ++user_dns_handle_serial;
     slot->local = g_cfg.ip;
+    slot->server = g_cfg.dns;
+#ifdef KOS_USER_NET_WEB
+    slot->generation = tcp_generation;
+#endif
     slot->deadline = NowUs() + uint64_t(timeout_ms) * 1000u;
     slot->result = KOS_SC_E_AGAIN;
     slot->alias_hops = 0;
@@ -998,10 +1040,17 @@ int32_t StartUserDns(uint32_t owner, const char* name, uint32_t bytes, uint32_t 
 }
 
 int32_t PollUserDns(uint32_t owner, uint32_t handle, uint32_t& address) {
+#ifdef KOS_USER_NET_WEB
+    TcpLinkGuard link_guard;
+#endif
     UserDnsGuard guard;
     for (auto& s : user_dns) {
         if (!s.owner || s.owner != owner || s.handle != handle) continue;
-        if (s.local != g_cfg.ip || g_cfg.dns != user_dns_server) s.result = KOS_SC_E_IO;
+        if (s.local != g_cfg.ip || s.server != g_cfg.dns
+#ifdef KOS_USER_NET_WEB
+            || s.generation != tcp_generation
+#endif
+        ) s.result = KOS_SC_E_IO;
         if (s.result == KOS_SC_OK) address = s.address;
         if (s.result != KOS_SC_E_AGAIN) return s.result;
         const auto now = NowUs();
@@ -1009,7 +1058,7 @@ int32_t PollUserDns(uint32_t owner, uint32_t handle, uint32_t& address) {
         if (now < s.next_send || s.attempts >= 3) return KOS_SC_E_AGAIN;
         s.next_send = now + 250000u;
         uint8_t mac[6];
-        const auto hop = next_hop(user_dns_server);
+        const auto hop = next_hop(s.server);
         if (!hop) return s.result = KOS_SC_E_UNAVAILABLE;
         if (!arp_lookup(hop, mac)) {
             arp_send(1, BROADCAST, ZERO_MAC, hop);
@@ -1022,17 +1071,24 @@ int32_t PollUserDns(uint32_t owner, uint32_t handle, uint32_t& address) {
         wr16(udp, s.port); wr16(udp + 2, 53);
         wr16(udp + 4, static_cast<uint16_t>(UDP_HDR + n)); wr16(udp + 6, 0);
         ++s.attempts;
-        if (ip_send(mac, user_dns_server, PROTO_UDP, 64, frame, UDP_HDR + n)) s.sent = true;
+        if (ip_send(mac, s.server, PROTO_UDP, 64, frame, UDP_HDR + n)) s.sent = true;
         return KOS_SC_E_AGAIN;
     }
     return KOS_SC_E_HANDLE;
+}
+
+void release_user_dns(UserDns& s) {
+#ifdef KOS_USER_NET_WEB
+    if (s.port) user_dns_wire.Retire(s.port, NowUs());
+#endif
+    s = {};
 }
 
 int32_t CloseUserDns(uint32_t owner, uint32_t handle) {
     UserDnsGuard guard;
     for (auto& s : user_dns) {
         if (s.owner && s.owner == owner && s.handle == handle) {
-            s = {};
+            release_user_dns(s);
             return KOS_SC_OK;
         }
     }
@@ -1041,7 +1097,7 @@ int32_t CloseUserDns(uint32_t owner, uint32_t handle) {
 
 void CancelUserDns(uint32_t owner) {
     UserDnsGuard guard;
-    for (auto& s : user_dns) if (s.owner == owner) s = {};
+    for (auto& s : user_dns) if (s.owner == owner) release_user_dns(s);
 }
 #endif
 

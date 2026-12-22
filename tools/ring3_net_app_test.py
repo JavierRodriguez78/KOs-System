@@ -25,6 +25,10 @@ MISSING = b"\x07missing\x04test\x00\x00\x01\x00\x01"
 MASK = 0xffffffff
 
 
+def wire_question(name):
+    return b"".join(bytes([len(label)])+label.encode("ascii") for label in name.split("."))+b"\0\0\1\0\1"
+
+
 def ipv4(mac, src, dst, proto, payload):
     h = struct.pack("!BBHHHBBH4s4s", 0x45, 0, len(payload)+20, 1, 0, 64, proto, 0, src, dst)
     h = h[:10]+struct.pack("!H",checksum(h))+h[12:]
@@ -33,57 +37,83 @@ def ipv4(mac, src, dst, proto, payload):
 
 class Peer:
     """A bounded deterministic two-flow reference, not a general TCP server."""
-    def __init__(self):
+    def __init__(self, web=False):
+        self.web = web
+        self.ip = socket.inet_aton("198.51.100.42") if web else TCP_IP
+        self.dns = socket.inet_aton("192.0.2.53") if web else ROUTER_IP
+        self.ports = (80,443) if web else (19000,19001)
+        self.question = wire_question("web.example.net") if web else QUESTION
         self.queries = []
         self.flows = {}
         self.arp = 0
         self.tcp_frames = []
+        self.unsolicited = False
 
     def tcp_reply(self, mac, port, client_port, seq, ack, flags, payload=b""):
         segment=struct.pack("!HHIIBBHHH",port,client_port,seq&MASK,ack&MASK,
                             0x50,flags,4096,0,0)+payload
-        pseudo=TCP_IP+LOCAL+struct.pack("!BBH",0,6,len(segment))
+        pseudo=self.ip+LOCAL+struct.pack("!BBH",0,6,len(segment))
         segment=segment[:16]+struct.pack("!H",checksum(pseudo+segment))+segment[18:]
-        return ipv4(mac,TCP_IP,LOCAL,6,segment)
+        return ipv4(mac,self.ip,LOCAL,6,segment)
 
     def override(self, frame):
         if len(frame)<14:
             return None
         mac, ethertype=frame[6:12],frame[12:14]
         p=frame[14:]
-        if ethertype==b"\x08\x06" and len(p)>=28 and p[6:8]==b"\0\1" and p[24:28]==TCP_IP:
+        if ethertype==b"\x08\x06" and len(p)>=28 and p[6:8]==b"\0\1" and p[24:28]==self.ip:
             self.arp += 1
+            if self.web:
+                raise ValueError("routed destination must use gateway, not direct ARP")
             return (mac+ROUTER_MAC+ethertype+p[:6]+b"\0\2"+
-                    ROUTER_MAC+TCP_IP+mac+p[14:18]).ljust(60,b"\0")
+                    ROUTER_MAC+self.ip+mac+p[14:18]).ljust(60,b"\0")
         if ethertype!=b"\x08\x00" or len(p)<28 or p[0]!=0x45:
             return None
         length=int.from_bytes(p[2:4],"big")
         if length>len(p) or length<28:
             return None
-        if p[9]==17 and p[16:20]==ROUTER_IP:
+        if p[9]==17 and p[16:20]==self.dns:
             source,port,size,_=struct.unpack("!HHHH",p[20:28])
             if port!=53 or size!=length-20:
                 return None
             query=p[28:length]
-            if query[12:]!=QUESTION:
+            question=query[12:]
+            if not self.web and question!=self.question:
                 return None
+            if self.web and question not in {self.question, wire_question("blocked.example.net"),
+                    wire_question("missing.example.net"), wire_question("truncated.example.net"),
+                    wire_question("slow.example.net"),wire_question("alias.example.net")}:
+                raise ValueError("unexpected web DNS question")
             if len(query)<17 or query[4:12]!=bytes.fromhex("0001000000000000"):
                 raise ValueError("invalid private DNS question")
-            self.queries.append(QUESTION)
-            answer=(query[:2]+bytes.fromhex("81800001000100000000")+QUESTION+
-                    bytes.fromhex("c00c000100010000003c0004")+TCP_IP)
+            self.queries.append(question)
+            if self.web and question==wire_question("slow.example.net"):
+                return b""
+            if self.web and question==wire_question("missing.example.net"):
+                answer=query[:2]+bytes.fromhex("81830001000000000000")+question
+            elif self.web and question==wire_question("truncated.example.net"):
+                answer=query[:2]+bytes.fromhex("83800001000000000000")+question
+            elif self.web and question==wire_question("alias.example.net"):
+                target=self.question[:-4]
+                answer=(query[:2]+bytes.fromhex("81800001000100000000")+question+
+                        bytes.fromhex("c00c000500010000003c")+struct.pack("!H",len(target))+target)
+            else:
+                address=(socket.inet_aton("127.0.0.1") if self.web and
+                         question==wire_question("blocked.example.net") else self.ip)
+                answer=(query[:2]+bytes.fromhex("81800001000100000000")+question+
+                        bytes.fromhex("c00c000100010000003c0004")+address)
             udp=struct.pack("!HHHH",53,source,len(answer)+8,0)+answer
-            return ipv4(mac,ROUTER_IP,p[12:16],17,udp)
+            return ipv4(mac,self.dns,p[12:16],17,udp)
         if p[9]!=6:
             return None
-        if p[12:16]!=LOCAL or p[16:20]!=TCP_IP or length<40:
+        if p[12:16]!=LOCAL or p[16:20]!=self.ip or length<40:
             raise ValueError("TCP escaped private endpoint")
         seg=p[20:length]
         source,port,seq,ack,offset,flags,window,csum,urgent=struct.unpack("!HHIIBBHHH",seg[:20])
         head=(offset>>4)*4
-        if port not in (19000,19001) or head<20 or head>len(seg):
+        if port not in self.ports or head<20 or head>len(seg):
             raise ValueError("invalid TCP peer tuple or header")
-        if checksum(LOCAL+TCP_IP+struct.pack("!BBH",0,6,len(seg))+seg):
+        if checksum(LOCAL+self.ip+struct.pack("!BBH",0,6,len(seg))+seg):
             raise ValueError("TCP checksum mismatch")
         data=seg[head:]
         self.tcp_frames.append((port,flags,len(data)))
@@ -102,6 +132,12 @@ class Peer:
             return self.tcp_reply(mac,port,source,flow["isn"],flow["recv"],0x12)
         if flow is None or source!=flow["client"]:
             raise ValueError("TCP before SYN")
+        if self.web and not self.unsolicited and flags==0x10 and not data:
+            # Valid source IP and allowed remote port but no matching local
+            # tuple. Never let unsolicited input cause a reset or new flow.
+            self.unsolicited=True
+            wrong_port=49152+((source-49152+1)%16384)
+            return self.tcp_reply(mac,port,wrong_port,0x76543210,0,0x02)
         if flags&4:
             flow["reset"]=True
             return b""
@@ -129,12 +165,14 @@ class Peer:
         return b""
 
     def complete(self):
-        return (set(self.flows)=={19000,19001} and
-                self.flows[19000]["fin"] and self.flows[19001]["reset"])
+        return (set(self.flows)==set(self.ports) and
+                self.flows[self.ports[0]]["fin"] and self.flows[self.ports[1]]["reset"])
 
     def check(self):
         assert self.complete(), "missing normal FIN or cancelled RST"
-        for i,port in enumerate((19000,19001)):
+        if self.web and not self.unsolicited:
+            raise RuntimeError("unsolicited TCP tuple was not exercised")
+        for i,port in enumerate(self.ports):
             if self.flows[port]["data"]!=bytes((13*n+i)&255 for n in range(64)):
                 raise RuntimeError("incorrect private TCP application payload")
 
@@ -144,6 +182,9 @@ class Scenario:
         self.binary=binary
         self.trusted=trusted
         self.peer=peer
+        self.network_dns=socket.inet_ntoa(peer.dns)
+        self.net_command="run-net-user" if peer.web else "run-net-private-user"
+        self.tcp_command="run-tcp-web-user" if peer.web else "run-tcp-private-client"
         self.completed=Event()
 
     def prepare(self,disk,temp):
@@ -183,16 +224,16 @@ class Scenario:
         completed("NET NO GRANT PASS")
         clear()
         if not self.trusted:
-            command("run-net-private-user "+APP+" noseed")
+            command(self.net_command+" "+APP+" noseed")
             completed("NET NO SEED PASS")
         else:
             command("run-dns-user "+APP+" dns-only")
             completed("NET DNS ONLY PASS")
             clear()
-            command("run-tcp-private-client "+APP+" tcp-only")
+            command(self.tcp_command+" "+APP+" tcp-only")
             completed("NET TCP ONLY PASS")
             clear()
-            command("run-net-private-user "+APP+" both")
+            command(self.net_command+" "+APP+" both")
             completed("NET DNS TCP PASS")
             wait(self.peer.complete,"host observed FIN and cancelled RST",10)
         clear()
@@ -200,23 +241,24 @@ class Scenario:
         visible("User added")
         command("su netguest labpass")
         visible("netguest@kos:")
-        command("run-net-private-user "+APP+" both")
+        command(self.net_command+" "+APP+" both")
         visible("root foreground protected shell required")
         self.completed.set()
 
 
 if __name__=="__main__":
-    if len(sys.argv)!=3:
-        raise SystemExit("usage: ring3_net_app_test.py <iso> <seed>")
-    iso,seed=[Path(p).resolve(strict=True) for p in sys.argv[1:]]
+    web = len(sys.argv)==4 and sys.argv[3]=="--web"
+    if len(sys.argv)!=3 and not web:
+        raise SystemExit("usage: ring3_net_app_test.py <iso> <seed> [--web]")
+    iso,seed=[Path(p).resolve(strict=True) for p in sys.argv[1:3]]
     with tempfile.TemporaryDirectory(prefix="kos-net-app-build-") as work:
         binary=Path(work)/"n.uelf"
-        build(binary,"net_app_probe.c")
+        build(binary,"net_web_probe.c" if web else "net_app_probe.c")
         trusted_iso=authorized_iso(iso,Path(work))
         for cpu in (1,4):
             os.environ["KOS_QEMU_CPUS"]=str(cpu)
             for trusted in (False,True):
-                peer=Peer()
+                peer=Peer(web)
                 scenario=Scenario(binary,trusted,peer)
                 fallback=[]
                 with tempfile.TemporaryDirectory(prefix="kos-net-app-vm-") as vm, \
@@ -229,8 +271,14 @@ if __name__=="__main__":
                         raise
                 if trusted:
                     peer.check()
-                    if len(peer.queries)<2 or set(fallback)!={ROUTE,MISSING}:
+                    if web:
+                        expected={peer.question,wire_question("blocked.example.net"),
+                                  wire_question("missing.example.net"),wire_question("truncated.example.net"),
+                                  wire_question("alias.example.net"),wire_question("slow.example.net")}
+                        if not expected.issubset(peer.queries) or fallback:
+                            raise RuntimeError("unexpected web DNS wire evidence")
+                    elif len(peer.queries)<2 or set(fallback)!={ROUTE,MISSING}:
                         raise RuntimeError("unexpected private DNS wire evidence")
                 elif peer.queries or fallback or peer.tcp_frames or peer.arp:
                     raise RuntimeError("network traffic without grant/seed")
-                print(f"Combined private DNS/TCP: PASS ({cpu} vCPU, {'separate grants, DNS to TCP, FIN/cancel' if trusted else 'denials, no DNS/TCP frames'})",flush=True)
+                print(f"{'Web' if web else 'Combined private'} DNS/TCP: PASS ({cpu} vCPU, {'separate grants, DNS to TCP, FIN/cancel' if trusted else 'denials, no DNS/TCP frames'})",flush=True)

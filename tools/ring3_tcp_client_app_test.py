@@ -12,6 +12,7 @@ import time
 from threading import Event
 
 from browser_runtime_test import build
+from browser_entropy_test import authorized_iso
 from context_menu_test import wait
 from ring3_net_gui_tabs import ProgressTabs
 from ring3_tcp_test import Probe, recv_exact
@@ -52,11 +53,24 @@ def exchange(listeners, start, done):
 
 
 class Scenario(Probe):
-    def __init__(self, binary, listeners, result, start, cpus, denial=False, done=None):
+    def __init__(self, binary, listeners, result, start, cpus, denial=False, done=None, web=False):
         super().__init__(listeners, result, start, cpus)
         self.binary = binary
         self.denial = denial
         self.done = done
+        self.web = web
+        self.launcher = "run-tcp-web-user" if web else "run-tcp-private-client"
+
+    def qemu_args(self, temp):
+        if not self.web:
+            return super().qemu_args(temp)
+        forwards = ",".join(
+            f"guestfwd=tcp:10.0.2.100:{port}-tcp:127.0.0.1:{sock.getsockname()[1]}"
+            for port, sock in zip((80,443), self.listeners)
+        )
+        return ["-cpu","max,rdseed=on,hypervisor=on",
+                "-netdev",f"user,id=tcp,restrict=on,{forwards}",
+                "-device","e1000,netdev=tcp,mac=52:54:00:12:34:56"]
 
     def prepare(self, disk, temp):
         super().prepare(disk, temp)
@@ -86,7 +100,7 @@ class Scenario(Probe):
             print("Private TCP client denial: PASS (ungranted root)", flush=True)
             command("adduser netguest labpass", "User added")
             command("su netguest labpass", "netguest@kos:")
-            command("run-tcp-private-client "+path+" a", "root foreground protected shell required")
+            command(self.launcher+" "+path+" a", "root foreground protected shell required")
             return
         tabs = ProgressTabs(shot,qmp,type_text,key)
         tabs.prepare_second()
@@ -143,11 +157,11 @@ class Scenario(Probe):
         prompt_after("probes, 1 replies")
         clear_wait("probes, 1 replies")
         self.start.set()
-        tabs.command("run-tcp-private-client " + path + " a")
+        tabs.command(self.launcher+" " + path + " a")
         visible("CLIENT READY")
         tabs.select(1, prompt=True)
         clear_wait("CLIENT PASS")
-        tabs.command("run-tcp-private-client " + path + " b")
+        tabs.command(self.launcher+" " + path + " b")
         visible("CLIENT PASS", 40)
         visible("finished with code 0")
         tabs.select(0)
@@ -158,18 +172,20 @@ class Scenario(Probe):
 
 
 if __name__ == "__main__":
-    if len(sys.argv)!=3:
-        raise SystemExit("usage: ring3_tcp_client_app_test.py <iso> <seed>")
-    iso, seed = [Path(p).resolve(strict=True) for p in sys.argv[1:]]
+    web = len(sys.argv)==4 and sys.argv[3]=="--web"
+    if len(sys.argv)!=3 and not web:
+        raise SystemExit("usage: ring3_tcp_client_app_test.py <iso> <seed> [--web]")
+    iso, seed = [Path(p).resolve(strict=True) for p in sys.argv[1:3]]
     with tempfile.TemporaryDirectory(prefix="kos-client-build-") as builddir:
         binary = Path(builddir)/"cli.uelf"
-        build(binary,"tcp_private_client_probe.c")
+        build(binary,"tcp_web_client_probe.c" if web else "tcp_private_client_probe.c")
+        test_iso=authorized_iso(iso,Path(builddir)) if web else iso
         os.environ["KOS_QEMU_CPUS"]="1"
         with tempfile.TemporaryDirectory(prefix="kos-client-denial-") as directory:
             # No forwarded host port is needed to prove missing grants.
             with socket.socket() as listener:
                 listener.bind(("127.0.0.1",0)); listener.listen(1)
-                run(iso,seed,False,Path(directory),scenario=Scenario(binary,[listener],None,None,1,True))
+                run(iso,seed,False,Path(directory),scenario=Scenario(binary,[listener],None,None,1,True,web=web))
         for cpu in (1,4):
             os.environ["KOS_QEMU_CPUS"]=str(cpu)
             with ExitStack() as stack:
@@ -181,6 +197,6 @@ if __name__ == "__main__":
                 start=Event(); done=Event()
                 stack.callback(start.set); stack.callback(done.set)
                 result=pool.submit(exchange,listeners,start,done)
-                run(iso,seed,True,temp,scenario=Scenario(binary,listeners,result,start,cpu,done=done))
+                run(test_iso,seed,True,temp,scenario=Scenario(binary,listeners,result,start,cpu,done=done,web=web))
                 result.result(timeout=2)
-            print(f"Private TCP application clients: PASS ({cpu} vCPU, two processes, timeout, isolation, close/cancel)",flush=True)
+            print(f"{'Web' if web else 'Private'} TCP application clients: PASS ({cpu} vCPU, two processes, timeout, isolation, close/cancel)",flush=True)
