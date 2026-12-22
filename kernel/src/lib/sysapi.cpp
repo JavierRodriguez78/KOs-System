@@ -862,6 +862,21 @@ static bool diagnostic_hostname(const char* name) {
 }
 #endif
 
+#ifdef KOS_USER_NET_PRIVATE
+#ifdef KOS_USER_NET_WEB
+static constexpr char kRunCombinedNet[] = "run-net-user";
+#else
+static constexpr char kRunCombinedNet[] = "run-net-private-user";
+#endif
+#endif
+#ifdef KOS_USER_TCP_CLIENT
+#ifdef KOS_USER_NET_WEB
+static constexpr char kRunTcpClient[] = "run-tcp-web-user";
+#else
+static constexpr char kRunTcpClient[] = "run-tcp-private-client";
+#endif
+#endif
+
 static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const char* const* argv,
                                 char* out, uint32_t capacity, int32_t* code, bool bundled = false,
                                 bool foreground = false,
@@ -901,7 +916,7 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
 #ifdef KOS_USER_DNS_PRIVATE
     if (kos::lib::String::strcmp(argv[0], "run-dns-user") == 0
 #ifdef KOS_USER_NET_PRIVATE
-        || kos::lib::String::strcmp(argv[0], "run-net-private-user") == 0
+        || kos::lib::String::strcmp(argv[0], kRunCombinedNet) == 0
 #endif
     ) {
         if (!foreground || out || capacity || build || direct || bundled || user->uid != 0 ||
@@ -1327,12 +1342,12 @@ int32_t kos::sys::RunIsolatedCommand(int32_t argc, const int8_t* const* argv,
         return run_isolated_program(false, false, argc, argv, out, capacity, code, false, foreground);
 #endif
 #ifdef KOS_USER_NET_PRIVATE
-    if (kos::lib::String::strcmp(argv[0], "run-net-private-user") == 0)
+    if (kos::lib::String::strcmp(argv[0], kRunCombinedNet) == 0)
         return run_isolated_program(false, false, argc, argv, out, capacity, code, false, foreground,
                                     nullptr, kos::process::UserProcessContext::TcpPrivateClient);
 #endif
 #ifdef KOS_USER_TCP_CLIENT
-    if (kos::lib::String::strcmp(argv[0], "run-tcp-private-client") == 0)
+    if (kos::lib::String::strcmp(argv[0], kRunTcpClient) == 0)
         return run_isolated_program(false, false, argc, argv, out, capacity, code, false, foreground,
                                     nullptr, kos::process::UserProcessContext::TcpPrivateClient);
 #endif

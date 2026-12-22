@@ -197,6 +197,15 @@ option(KOS_USER_TCP_LOCAL "Enable explicitly authorized application TCP on local
 option(KOS_USER_TCP_E1000 "Allow an explicitly authorized server on the private e1000 test link" OFF)
 option(KOS_USER_TCP_CLIENT "Allow explicitly authorized TCP clients on the private e1000 test link" OFF)
 option(KOS_USER_NET_PRIVATE "Allow separate DNS and TCP grants in one private application image" OFF)
+option(KOS_USER_NET_WEB "Enable explicitly granted Ring 3 DNS and outbound web TCP" OFF)
+if(KOS_USER_NET_WEB)
+    if(KOS_USER_NET_PRIVATE)
+        message(FATAL_ERROR "Choose either web egress or the private reference profile")
+    endif()
+    # Same bounded per-process brokers and entropy implementation.
+    set(KOS_USER_NET_PRIVATE ON)
+    target_compile_definitions(kernel_objs PRIVATE KOS_USER_NET_WEB)
+endif()
 if(KOS_USER_TCP_LOCAL OR KOS_USER_TCP_E1000 OR KOS_USER_TCP_CLIENT OR KOS_USER_NET_PRIVATE)
     if((KOS_USER_TCP_LOCAL AND KOS_USER_TCP_E1000) OR (KOS_USER_TCP_CLIENT AND (KOS_USER_TCP_LOCAL OR KOS_USER_TCP_E1000)) OR (KOS_USER_NET_PRIVATE AND (KOS_USER_TCP_LOCAL OR KOS_USER_TCP_E1000 OR KOS_USER_TCP_CLIENT)))
         message(FATAL_ERROR "TCP application profiles are mutually exclusive")
@@ -1400,7 +1409,14 @@ if(KOS_TCP_LWIP_TEST)
         DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 endif()
 
-if(KOS_USER_NET_PRIVATE)
+if(KOS_USER_NET_WEB)
+    add_custom_target(ring3-net-web-test
+        COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_net_app_test.py" "${ISO_OUT}" "${KOS_SEED}" --web
+        DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+    add_custom_target(ring3-tcp-web-gui-test
+        COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_tcp_client_app_test.py" "${ISO_OUT}" "${KOS_SEED}" --web
+        DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+elseif(KOS_USER_NET_PRIVATE)
     add_custom_target(ring3-net-app-test
         COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_net_app_test.py" "${ISO_OUT}" "${KOS_SEED}"
         DEPENDS iso diskimg USES_TERMINAL VERBATIM)

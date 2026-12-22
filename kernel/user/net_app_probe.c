@@ -3,8 +3,23 @@
 #include <kos/user_tcp_test.h>
 #include <lib/libc/string.h>
 
+#ifdef NET_WEB_PROBE
+#define PORT 80u
+#define PORT2 443u
+#define PEER 0xc633642au
+#define NAME "web.example.net"
+#define ROUTE_NAME "blocked.example.net"
+#define MISSING_NAME "missing.example.net"
+#define BLOCKED_IP 0x7f000001u
+#else
 #define PORT 19000u
+#define PORT2 19001u
 #define PEER 0x0a000264u
+#define NAME "tcp.test"
+#define ROUTE_NAME "route.test"
+#define MISSING_NAME "missing.test"
+#define BLOCKED_IP 0xc0000209u
+#endif
 static int32_t call(uint32_t op, uint32_t a, uint32_t b, uint32_t c) {
     return kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, op), a, b, c);
 }
@@ -69,7 +84,7 @@ static int resolve(const char* name, int32_t expected, uint32_t* address) {
     return 0;
 }
 static int transfer(uint32_t address,unsigned id) {
-    int32_t h=kos_tcp_connect_ipv4(address,PORT+id,5000);
+    int32_t h=kos_tcp_connect_ipv4(address,id ? PORT2 : PORT,5000);
     kos_user_tcp_result_t r;
     if(h<=0) { say("NET CONNECT REJECTED\n"); return 0; }
     if(!poll(h,&r)) { say("NET CONNECT POLL FAILED\n"); return 0; }
@@ -93,13 +108,13 @@ int main(int argc,char** argv) {
     if(call(KOS_SC_TEST_TCP_OPEN,100,0,0)!=KOS_SC_E_OPERATION ||
        call(KOS_SC_DNS_POLL,1,(uint32_t)(uintptr_t)&r,0)!=KOS_SC_E_OPERATION) return 2;
     if(!strcmp(argv[1],"deny")) {
-        if(dns_start("tcp.test")!=KOS_SC_E_ACCESS ||
+        if(dns_start(NAME)!=KOS_SC_E_ACCESS ||
            kos_tcp_connect_ipv4(PEER,PORT,1000)!=KOS_SC_E_ACCESS) return 3;
         say("NET NO GRANT PASS\n");
         return 0;
     }
     if(!strcmp(argv[1],"noseed")) {
-        if(dns_start("tcp.test")!=KOS_SC_E_UNAVAILABLE) return 4;
+        if(dns_start(NAME)!=KOS_SC_E_UNAVAILABLE) return 4;
         // Repeat beyond mailbox capacity to prove failed connects release slots.
         for(unsigned n=0;n<6;++n) {
             int32_t h=kos_tcp_connect_ipv4(PEER,PORT,1000);
@@ -115,23 +130,38 @@ int main(int argc,char** argv) {
     uint32_t ip=0;
     if(!strcmp(argv[1],"dns-only")) {
         if(kos_tcp_connect_ipv4(PEER,PORT,1000)!=KOS_SC_E_ACCESS ||
-           !resolve("tcp.test",KOS_SC_OK,&ip) || ip!=PEER) return 5;
+           !resolve(NAME,KOS_SC_OK,&ip) || ip!=PEER) return 5;
         say("NET DNS ONLY PASS\n");
         return 0;
     }
     if(!strcmp(argv[1],"tcp-only")) {
-        if(dns_start("tcp.test")!=KOS_SC_E_ACCESS) { say("NET TCP ONLY DNS DENIAL FAILED\n"); return 6; }
+        if(dns_start(NAME)!=KOS_SC_E_ACCESS) { say("NET TCP ONLY DNS DENIAL FAILED\n"); return 6; }
         if(!transfer(PEER,0)) return 6;
         say("NET TCP ONLY PASS\n");
         return 0;
     }
     if(!strcmp(argv[1],"both")) {
+#ifdef NET_WEB_PROBE
+        if(kos_tcp_connect_ipv4(PEER,22,1000)!=KOS_SC_E_ACCESS ||
+           kos_tcp_connect_ipv4(0xe0000001u,PORT,1000)!=KOS_SC_E_ACCESS ||
+           kos_tcp_connect_ipv4(0x0a0002ffu,PORT,1000)!=KOS_SC_E_ACCESS ||
+           kos_tcp_connect_ipv4(0x0a00024du,PORT,1000)!=KOS_SC_E_ACCESS ||
+           dns_start("bad..example.net")!=KOS_SC_E_ARGUMENT ||
+           kos_tcp_local_listen(PORT)!=KOS_SC_E_OPERATION) return 7;
+        if(!resolve("truncated.example.net",KOS_SC_E_TOO_LONG,&ip) || ip) return 13;
+        if(!resolve("alias.example.net",KOS_SC_OK,&ip) || ip!=PEER) return 15;
+        int32_t slow=dns_start("slow.example.net");
+        if(slow<=0 || kos_user_dns_take(slow,&r)!=KOS_SC_E_AGAIN ||
+           kos_user_dns_cancel(slow)!=KOS_SC_OK ||
+           kos_user_dns_take(slow,&r)!=KOS_SC_E_HANDLE) return 14;
+#else
         if(dns_start("example.invalid")!=KOS_SC_E_ACCESS ||
            kos_tcp_local_listen(PORT)!=KOS_SC_E_OPERATION) return 7;
-        if(!resolve("route.test",KOS_SC_OK,&ip) || ip!=0xc0000209 ||
+#endif
+        if(!resolve(ROUTE_NAME,KOS_SC_OK,&ip) || ip!=BLOCKED_IP ||
            kos_tcp_connect_ipv4(ip,PORT,1000)!=KOS_SC_E_ACCESS) return 8;
-        if(!resolve("missing.test",KOS_SC_E_NOT_FOUND,&ip) || ip) return 9;
-        if(!resolve("tcp.test",KOS_SC_OK,&ip) || ip!=PEER || !transfer(ip,1)) return 10;
+        if(!resolve(MISSING_NAME,KOS_SC_E_NOT_FOUND,&ip) || ip) return 9;
+        if(!resolve(NAME,KOS_SC_OK,&ip) || ip!=PEER || !transfer(ip,1)) return 10;
         say("NET DNS TCP PASS\n");
         return 0;
     }

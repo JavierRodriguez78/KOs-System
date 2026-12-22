@@ -162,6 +162,47 @@ production Internet socket policy; legacy fixture configurations are unchanged.
 The no-policy test repeats failed connections beyond mailbox capacity and
 checks that the peer sees no ARP to the TCP destination or DNS/TCP traffic.
 
+### Opt-in web egress profile (#164)
+
+Build with `KOS_TCP_LWIP=ON` and `KOS_USER_NET_WEB=ON` in a separate build
+directory. This profile is deliberately **off by default** and incompatible
+with the private fixture profiles. It uses the same protected, bounded
+per-process DNS/TCP brokers and explicit authorized
+[RDSEED policy](browser-entropy.md). No seed is trusted by default. Root may
+launch a protected executable under its own home from a foreground shell:
+
+- `run-net-user /home/users/0/program.uelf`: DNS and outbound TCP.
+- `run-dns-user /home/users/0/program.uelf`: DNS only.
+- `run-tcp-web-user /home/users/0/program.uelf`: TCP only.
+
+Ordinary launches and non-root users receive no grant. No listen, raw
+packets, legacy test selectors or automatic network permission for a
+downloaded executable. DNS accepts bounded valid host names, including
+CNAME follow-ups, using the configured IPv4 resolver rather than a fixed
+fixture name or address. It retains the seeded broker's four live slots
+(two per process). Unlike the boot-limited reference pool, the web profile
+reuses ports only after 30 seconds in quarantine, with a freshly seeded
+random ID and port selection. Its 128 active/quarantine entries are bounded;
+a busy pool or failed entropy returns an explicit error. A changed interface generation invalidates pending
+DNS results. Truncated DNS is an explicit error; no implicit TCP fallback.
+TCP connects to routable IPv4 unicast destinations on ports 80 or 443,
+excluding the local address, loopback, link-local, broadcast/multicast,
+invalid subnet or missing route. The worker checks the endpoint again and
+filters ingress by existing active or TIME_WAIT tuple. DNS results alone
+do not grant TCP authority. This is a root-authorized web transport, not
+TLS, HTTP, DNSSEC, public services, arbitrary TCP ports or browser origin
+isolation. LAN destinations within that grant are not authenticated.
+
+Run `NET_GROUP=web-app JOBS=4 make net-integration-test`. The offline
+reference uses a different configured DNS server and a routed documentation
+IPv4 address, not the public Internet. The QEMU 1/4 vCPU scenarios cover
+no grant/seed, separate grants, non-fixture names, CNAME, NXDOMAIN/truncated
+DNS, cancellation of an outstanding query, forbidden addresses/ports and
+unsolicited TCP tuples, normal transfer and FIN/cancel, plus two concurrent
+clients in GUI tabs, foreign-handle denial, partial reads/writes and a
+read timeout, with static IPv4 and DHCP. The private
+fixture tests remain independent.
+
 ## Consolidated CI evidence (#237)
 
 The Network integration workflow publishes a separate **NET matrix evidence**
