@@ -27,6 +27,8 @@ namespace kos::process {
 #endif
         static constexpr uint8_t TcpFixtureListener = 3, TcpFixtureLocalClient = 4;
         static constexpr uint8_t TcpLocalServer = 5, TcpLocalClient = 6, TcpPrivateServer = 7, TcpPrivateClient = 8;
+        // Nonzero, kernel-assigned pair for one isolated web document.
+        uint32_t web_document = 0, web_origin = 0;
         bool stream_stdout = false; // Explicitly granted by a trusted launcher.
         // Exact isolated PID authorized for cancellation by the trusted parent.
         // Never set from argv, a manifest, or an executable.

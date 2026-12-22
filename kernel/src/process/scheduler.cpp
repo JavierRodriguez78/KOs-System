@@ -2,6 +2,7 @@
 #include <arch/x86/memory/tss.hpp>
 #include <common/panic.hpp>
 #include <process/scheduler.hpp>
+#include <kos/web_renderer.h>
 #include <lib/libc/keys.h>
 #include <audio/audio_kernel.hpp>
 #include <ui/app_gfx.hpp>
@@ -139,6 +140,8 @@ uint32_t Scheduler::CreateUserTask(uint32_t pd, uint32_t ip, uint32_t user_top,
         // Never expose unused bytes of the caller's context storage.
         for (uint32_t i = length; i < sizeof(inherited.cwd); ++i) inherited.cwd[i] = 0;
     }
+    if ((!inherited.web_document != !inherited.web_origin) ||
+        (inherited.web_document && (grant_console || inherited.stream_stdout || inherited.terminal >= 0))) return 0;
     auto* task = new Thread();
     if (!task) return 0;
     task->reclaim_storage = true;
@@ -938,6 +941,44 @@ bool Scheduler::CanAdminReadFiles() {
     }
     Unlock(flags);
     return granted;
+}
+
+bool Scheduler::IsCurrentWebRenderer() {
+    const auto flags = Lock();
+    const auto* task = GetCurrentTask();
+    bool result = false;
+    for (const auto& item : user_completions)
+        if (task && user_context(task) && item.child == task->task_id) {
+            result = item.context.web_document != 0;
+            break;
+        }
+    Unlock(flags);
+    return result;
+}
+
+int32_t Scheduler::SubmitWebRendererReply(const char* bytes, uint32_t count) {
+    if (!bytes || count != KOS_WEB_RENDER_REPLY_BYTES) return KOS_SC_E_ARGUMENT;
+    kos_web_render_reply_t reply{};
+    auto* dst = reinterpret_cast<char*>(&reply);
+    for (uint32_t i = 0; i < count; ++i) dst[i] = bytes[i];
+    const auto flags = Lock();
+    const auto* task = GetCurrentTask();
+    int32_t result = KOS_SC_E_ACCESS;
+    for (auto& item : user_completions) {
+        if (!task || !user_context(task) || item.child != task->task_id ||
+            !item.context.web_document || item.cancelled || item.faulted || item.reaped) continue;
+        if (item.output_size) result = KOS_SC_E_EXISTS;
+        else if (!kos_web_render_reply_valid(&reply, item.context.web_document, item.context.web_origin))
+            result = KOS_SC_E_ARGUMENT;
+        else {
+            for (uint32_t i = 0; i < count; ++i) item.output[i] = bytes[i];
+            item.output_size = count;
+            result = KOS_SC_OK;
+        }
+        break;
+    }
+    Unlock(flags);
+    return result;
 }
 
 bool Scheduler::GetCurrentUserProcessInfo(kos_user_process_info_t& info) {

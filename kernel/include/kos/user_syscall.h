@@ -110,6 +110,8 @@
 #define KOS_SC_TCP_CANCEL       87
 #define KOS_SC_TCP_LISTEN_IPV4  89
 #define KOS_SC_TCP_ACCEPT       90
+/* Typed copy-only reply; restricted renderer role only. */
+#define KOS_SC_WEB_RENDER_REPLY 91
 
 #define KOS_SC_OK                0
 #define KOS_SC_E_CONTEXT        (-1)
