@@ -21,7 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [driver, transport, ring3, ring3-memory, dns-seeded, dns-app, local-app, e1000-app, client-app, passive, ipv4]
+        suite: [driver, transport, ring3, ring3-memory, dns-seeded, dns-app, local-app, e1000-app, client-app, net-app, passive, ipv4]
     env:
       NET_GROUP: ${{ matrix.suite }}
       JOBS: "4"
@@ -46,4 +46,46 @@ jobs:
           path: |
             ${{ runner.temp }}/kos-net-integration.*/*.log
             ${{ runner.temp }}/kos-net-integration.*/results.tsv
+          if-no-files-found: warn
+          overwrite: true
+
+  report:
+    name: NET matrix evidence
+    runs-on: ubuntu-24.04
+    needs: integration
+    if: ${{ always() }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test matrix evidence reader
+        run: python3 tools/tests/net_matrix_report_test.py
+      - name: Download matrix results
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: network-*
+          path: network-results
+      - name: Publish consolidated evidence
+        env:
+          MATRIX_RESULT: ${{ needs.integration.result }}
+        run: |
+          set +e
+          python3 tools/net_matrix_report.py \
+            --artifact-root network-results \
+            --output net-matrix-report.md \
+            --workflow .github/workflows/net-integration.yml \
+            --revision "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" \
+            --attempt "$GITHUB_RUN_ATTEMPT" --job-result "$MATRIX_RESULT"
+          rc=$?
+          if [[ -f net-matrix-report.md ]]; then
+            cat net-matrix-report.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$rc"
+      - name: Upload matrix evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: net-matrix-report
+          path: net-matrix-report.md
+          overwrite: true
           if-no-files-found: warn
