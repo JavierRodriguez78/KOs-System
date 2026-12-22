@@ -30,7 +30,7 @@ by **mbedtls_ctr_drbg_seed**. The future TLS port must use a maintained
 DRBG, call it with this explicit seed callback, and require successful
 initialization and reseeding before use. A failed seed or reseed must
 abort the connection and discard that DRBG instance; never retry the TLS
-handshake with weaker randomness. KOs currently enables no TLS client.
+handshake with weaker randomness. The isolated [TLS 1.3 laboratory port](browser-tls.md) uses the TF-PSA-Crypto driver callback instead of a host RNG. No TLS client is enabled in the normal image.
 
 ## Verify
 

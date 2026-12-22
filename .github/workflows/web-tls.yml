@@ -1,0 +1,84 @@
+name: Web TLS lab
+
+on:
+  pull_request:
+    paths:
+      - 'kernel/user/web_tls*'
+      - 'kernel/user/web_entropy*'
+      - 'kernel/user/web_utc*'
+      - 'kernel/user/web_runtime*'
+      - 'kernel/include/kos/user_tcp.h'
+      - 'kernel/include/kos/user_syscall.h'
+      - 'kernel/src/net/**'
+      - 'kernel/include/net/**'
+      - 'kernel/src/kernel/seed_entropy_policy.cpp'
+      - 'kernel/src/kernel/utc_policy.cpp'
+      - 'kernel/cmake/**'
+      - 'tools/ci_install_qemu_deps.sh'
+      - 'kernel/arch/x86/hardware/interrupts/user_syscall.cpp'
+      - 'tools/web_tls*'
+      - 'tools/tests/web_tls_host_client.c'
+      - '.github/workflows/web-tls.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'kernel/user/web_tls*'
+      - 'kernel/user/web_entropy*'
+      - 'kernel/user/web_utc*'
+      - 'kernel/user/web_runtime*'
+      - 'kernel/include/kos/user_tcp.h'
+      - 'kernel/include/kos/user_syscall.h'
+      - 'kernel/src/net/**'
+      - 'kernel/include/net/**'
+      - 'kernel/src/kernel/seed_entropy_policy.cpp'
+      - 'kernel/src/kernel/utc_policy.cpp'
+      - 'kernel/cmake/**'
+      - 'tools/ci_install_qemu_deps.sh'
+      - 'kernel/arch/x86/hardware/interrupts/user_syscall.cpp'
+      - 'tools/web_tls*'
+      - 'tools/tests/web_tls_host_client.c'
+      - '.github/workflows/web-tls.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: web-tls-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  laboratory:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build and emulation tools
+        run: bash tools/ci_install_qemu_deps.sh
+      - name: Fetch pinned upstream archive
+        run: |
+          curl -fL --retry 2 -o "$RUNNER_TEMP/mbedtls-4.1.2.tar.bz2" https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-4.1.2/mbedtls-4.1.2.tar.bz2
+          printf '%s  %s\n' 392215e5e4846df04e2f4c4516079303bd73edde837d8f3e68fb4d4d7ddf0126 "$RUNNER_TEMP/mbedtls-4.1.2.tar.bz2" | sha256sum -c
+      - name: Build and verify with no external network
+        run: |
+          sudo unshare --net bash -ec '
+            ip link set dev lo up
+            exec setpriv --reuid "$1" --regid "$2" --init-groups env TMPDIR="$3" KOS_QEMU_ACCEL=tcg bash -ec "
+              set -o pipefail
+              python3 -B tools/web_tls_host_test.py \"\$TMPDIR/mbedtls-4.1.2.tar.bz2\" 2>&1 | tee \"\$TMPDIR/tls-host.log\"
+              python3 -B tools/web_tls_build.py \"\$TMPDIR/mbedtls-4.1.2.tar.bz2\" \"\$TMPDIR/tls.uelf\" 2>&1 | tee \"\$TMPDIR/tls-build.log\"
+              cmake -S . -B \"\$TMPDIR/kos-tls\" -DKOS_TCP_LWIP=ON -DKOS_USER_NET_WEB=ON
+              cmake --build \"\$TMPDIR/kos-tls\" --parallel 4 --target iso diskimg
+              python3 -B tools/web_tls_qemu_test.py \"\$TMPDIR/kos-tls/mykernel.iso\" \"\$TMPDIR/kos-tls/images/kos-seed.img\" \"\$TMPDIR/tls.uelf\" 2>&1 | tee \"\$TMPDIR/tls-qemu.log\"
+            "
+          ' _ "$(id -u)" "$(id -g)" "$RUNNER_TEMP"
+      - name: Upload TLS laboratory logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tls-lab-results
+          path: |
+            ${{ runner.temp }}/tls-host.log
+            ${{ runner.temp }}/tls-build.log
+            ${{ runner.temp }}/tls-qemu.log
+          if-no-files-found: warn
