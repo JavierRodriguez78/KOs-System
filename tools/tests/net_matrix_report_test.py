@@ -46,6 +46,21 @@ class MatrixReportTests(unittest.TestCase):
         self.assertIn(f"{count}/{count}", output)
         self.assertIn("physical NIC, KVM", output)
         self.assertIn("## client-app", output)
+        self.assertIn("## net-app", output)
+
+    def test_missing_combined_app_test(self):
+        self.populate()
+        self.write("net-app", lambda r: r[:-1])
+        output, ok = self.render()
+        self.assertFalse(ok)
+        self.assertIn("missing stage combined-net-app/test", output)
+
+    def test_actual_workflow_matches_report(self):
+        workflow = Path(__file__).resolve().parents[2] / ".github/workflows/net-integration.yml"
+        self.assertEqual(set(report.workflow_groups(workflow)), set(report.GROUPS))
+        self.assertEqual(report.GROUPS["net-app"],
+                         (("combined-grants", "test"), ("combined-net-app", "configure"),
+                          ("combined-net-app", "test")))
 
     def test_missing_group(self):
         self.populate(exclude="ipv4")
@@ -124,8 +139,10 @@ class MatrixReportTests(unittest.TestCase):
             self.assertIn(f"conclusion: `{result}`", output)
 
     def test_historical_group_subset(self):
-        self.populate(exclude="client-app")
-        _, ok = self.render(groups=[x for x in self.groups if x != "client-app"])
+        for group in self.groups:
+            if group not in ("client-app", "net-app"):
+                self.write(group)
+        _, ok = self.render(groups=[x for x in self.groups if x not in ("client-app", "net-app")])
         self.assertTrue(ok)
 
     def test_workflow_matrix(self):

@@ -22,6 +22,7 @@ GROUPS = {
     "local-app": (("local-grants", "test"),) + pair("tcp-local-app"),
     "e1000-app": pair("tcp-e1000-app"),
     "client-app": pair("client-policy", "tcp-client-app"),
+    "net-app": (("combined-grants", "test"),) + pair("combined-net-app"),
     "passive": pair("passive-mailbox", "passive-ring3", "passive-loopback",
                     "passive-local-pair", "passive-incoming-ss"),
     "ipv4": pair("ipv4-1vcpu", "ipv4-4vcpu"),

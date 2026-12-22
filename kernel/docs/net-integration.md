@@ -122,6 +122,45 @@ This is not general Internet DNS, nor enabled by default.
 Run `NET_GROUP=dns-app make net-integration-test` to validate actual
 disk-loaded applications in the offline QEMU matrix.
 
+### Combined private DNS and TCP application profile (#164)
+
+Build with `KOS_TCP_LWIP=ON` and `KOS_USER_NET_PRIVATE=ON`. This image is
+opt-in, mutually exclusive with the separate TCP/DNS application and test
+profiles, and has no listener. It reuses the bounded seeded DNS and TCP
+client worker without enabling legacy selectors or raw frames.
+
+A root foreground protected shell can explicitly launch
+`run-net-private-user /home/users/0/program.uelf` to assign both capabilities
+to the new process. The DNS-only and TCP-only launchers remain available in
+this image; possession of one grant never implies the other. The ordinary
+program launcher and standard users receive no grant. DNS still requires
+authorized hardware entropy and the private resolver at 10.0.2.2. Only
+this combined image adds the test name `tcp.test`. A returned IPv4 address
+does not authorize a connection: TCP still checks the private reference
+link, address 10.0.2.100 and ports 19000/19001 independently.
+
+`NET_GROUP=net-app JOBS=4 make net-integration-test` boots separate trusted
+and untrusted images in an offline QEMU socket network, at 1 and 4 vCPU.
+It checks root/nonroot and seed denial, DNS-only versus TCP-only grants,
+NXDOMAIN, rejection of a resolved out-of-scope address, and an actual
+DNS-to-TCP application exchanging exact bytes with the bounded reference
+peer. The peer validates a normal FIN and cancellation RST. This is a static
+private reference test (no general Internet DNS, production TLS or physical
+NIC claim). The workflow matrix includes this group and the consolidated evidence
+report requires its grant, configure and test results.
+
+### Entropy for the combined private application profile
+
+In `KOS_USER_NET_PRIVATE`, the single TCP worker obtains independent RDSEED
+words under the same explicit boot policy as private DNS. Each new outgoing
+connection binds a random ephemeral port in 49152–65535 (up to eight
+collision retries) and supplies a fresh, one-shot initial sequence number
+through lwIP's ISN hook. Missing or unavailable entropy fails the connect
+with an explicit unavailable result and no TCP frame, with no clock or
+sequential fallback. This remains a private fixture-only client, not a
+production Internet socket policy; legacy fixture configurations are unchanged.
+The no-policy test repeats failed connections beyond mailbox capacity and
+checks that the peer sees no ARP to the TCP destination or DNS/TCP traffic.
 
 ## Consolidated CI evidence (#237)
 

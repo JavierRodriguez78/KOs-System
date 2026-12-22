@@ -60,3 +60,16 @@
 // KOs verifies and emits the IPv4 header checksum; lwIP handles TCP checksums.
 #define CHECKSUM_CHECK_IP 0
 #define CHECKSUM_GEN_IP 0
+
+#ifdef KOS_USER_NET_PRIVATE
+// The client worker reserves random material before tcp_connect. There is
+// no passive endpoint in this profile and no deterministic ISN fallback.
+#ifdef __cplusplus
+extern "C" {
+#endif
+unsigned int kos_lwip_private_isn(void);
+#ifdef __cplusplus
+}
+#endif
+#define LWIP_HOOK_TCP_ISN(local_ip, local_port, remote_ip, remote_port) kos_lwip_private_isn()
+#endif

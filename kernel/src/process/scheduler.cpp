@@ -834,6 +834,10 @@ UserNetworkGrant Scheduler::GetUserNetworkGrant(uint32_t operation) {
     constexpr auto profile = UserTcpProfile::LocalApplication;
 #elif defined(KOS_USER_TCP_E1000)
     constexpr auto profile = UserTcpProfile::PrivateServerApplication;
+#elif defined(KOS_USER_NET_PRIVATE)
+    constexpr auto profile = UserTcpProfile::PrivateCombinedApplication;
+#elif defined(KOS_USER_TCP_CLIENT)
+    constexpr auto profile = UserTcpProfile::PrivateClientApplication;
 #elif defined(KOS_RING3_LOOPBACK_PAIR_TEST)
     constexpr auto profile = UserTcpProfile::LocalPair;
 #elif defined(KOS_RING3_PASSIVE_TEST)
