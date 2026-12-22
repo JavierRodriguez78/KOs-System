@@ -6,6 +6,9 @@
 #include <lib/string.hpp>
 #include <lib/user_elf.hpp>
 #include <process/scheduler.hpp>
+#ifdef KOS_RING3_TCP_MEMORY_TEST
+#include <net/tcp_ipv4.hpp>
+#endif
 
 extern "C" const uint8_t kos_hello_user_begin[], kos_hello_user_end[];
 
@@ -42,8 +45,11 @@ void RunUserHello(uint32_t argc, const char* const* argv, int32_t terminal) {
     };
     inherited.grant_stdin = is("read") && argc == 2;
     bool needs_cpu0 = is("cat") || is("ls") || is("append") || is("ifconfig");
-#ifdef KOS_RING3_DNS_TEST
+#if defined(KOS_RING3_DNS_TEST) && !defined(KOS_USER_DNS_PRIVATE)
     inherited.grant_dns_fixture = is("probe-dns") || is("probe-dns-cleanup") ||
+#ifdef KOS_RING3_DNS_SEEDED_TEST
+        (argc == 2 && is("probe-dns-no-seed")) ||
+#endif
         (argc == 2 && is("probe-dns-gui"));
     needs_cpu0 |= inherited.grant_dns_fixture;
 #endif
@@ -53,7 +59,7 @@ void RunUserHello(uint32_t argc, const char* const* argv, int32_t terminal) {
             kos::gfx::Terminal::ThreadTerminal(SchedulerAPI::GetCurrentThreadId()) != terminal)
             return;
     }
-#ifdef KOS_RING3_DNS_TEST
+#if defined(KOS_RING3_DNS_TEST) && !defined(KOS_USER_DNS_PRIVATE)
     if (argc == 2 && is("probe-dns-pair")) {
         uint32_t children[2]{};
         const uint32_t len = (uint32_t)kos_hello_user_end - (uint32_t)kos_hello_user_begin;
@@ -95,7 +101,7 @@ void RunUserHello(uint32_t argc, const char* const* argv, int32_t terminal) {
         return;
     }
 #endif
-#ifdef KOS_RING3_TCP_TEST
+#if defined(KOS_RING3_TCP_TEST) && !defined(KOS_USER_TCP_LOCAL) && !defined(KOS_USER_TCP_E1000)
 #ifdef KOS_TCP_SS_TEST
     const bool ss_probe = is("probe-tcp-ss-pair");
     const kos::services::User* accounts[2]{};
@@ -111,6 +117,13 @@ void RunUserHello(uint32_t argc, const char* const* argv, int32_t terminal) {
     }
 #else
     constexpr bool ss_probe = false;
+#endif
+#ifdef KOS_RING3_TCP_MEMORY_TEST
+    if (argc == 2 && is("probe-tcp-memory-report")) {
+        kos::net::tcp_ipv4::RequestRing3MemoryReport();
+        TTY::Write("TCP memory report queued\n");
+        return;
+    }
 #endif
 #ifdef KOS_RING3_LOOPBACK_PAIR_TEST
     const bool loop_pair = is("probe-tcp-local-pair");

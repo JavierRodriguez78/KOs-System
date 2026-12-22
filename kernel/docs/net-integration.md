@@ -20,6 +20,11 @@ generated app binaries under the checkout's `disk/bin`.
 | driver | Exact e1000 TX/RX frames, full rings, link loss under load, watchdog recovery; DHCP recovery at 4 vCPU |
 | transport | KOs client against a controlled peer: exact 64 KiB each way per stream, lost SYN and retransmission of one dropped outbound data segment, reordering, one duplicate segment, zero window, timeout/cancel and reconnect. KOs listener: bind/rebind, two live sessions, exact 64 KiB each way per peer, graceful FIN, idle timeout and reuse. Read-only fixture inventory with privileged/unprivileged checks. A separate [lwIP memory profile](tcp-ipv4-client-memory.md) verifies that peak counts stay within their configured limits and live counts return to baseline. |
 | ring3 | Two independent owned TCP streams, rejection of foreign handles, exit/cancel cleanup and timeouts. The live-exit probe verifies six successive owner exits for the same peer, resource reuse and resets observed on the isolated NIC. The outgoing `ss` probe holds two real connections under different UIDs, checks each sees only its own row, and checks root sees no stale rows after exit. A second graphical terminal remains responsive while the first waits for a deliberately delayed TCP reply. Separately, asynchronous DNS and slot cleanup against a controlled resolver, plus a second graphical terminal that stays responsive while a DNS reply is withheld. |
+| ring3-memory | Three real Ring 3 loopback exchanges (8 KiB per direction), including FIN/cancel/rebind; peak heap and pool counts, zero live mailbox slots and natural return to baseline. |
+| dns-seeded | Host-checked bounded DNS ID/port allocation; private DNS with authorized RDSEED, and no query without authorized seed. |
+| dns-app | Actual disk-loaded ELF32 apps, explicit private resolver grant, concurrent request isolation, A/NXDOMAIN, cancellation and no DNS packets without authorized seed. |
+| local-app | Disk-loaded ELF32 server/client on explicitly granted localhost; default-deny and non-root rejection, foreign-handle isolation, close/rebind, no TCP output on private e1000. |
+| e1000-app | Explicit private server on static/DHCP e1000: two exact 8 KiB exchanges, close/cancel, owner exit and rebind, denial outside the private link. |
 | passive | Bounded backlog and early data with the synthetic owner; in a separate image, two real Ring 3 owners accept from the isolated host, retry a failed result copy, verify 8 KiB per direction per accepted stream, and free the port after exit. A third stream repeats the transfer after closing its listener. A guest-only loopback image boots without an emulated NIC and verifies two successive byte exchanges, reset after owner exit and rebind. An additional image verifies that `ss` hides unaccepted connections and drops the accepted row after owner exit. |
 | ipv4 | Normal image with and without e1000, ICMP and DNS ping, UDP traceroute fallback and graphical route map using local fixtures. |
 
@@ -40,6 +45,21 @@ verifies the guest's transformed response exactly before the next round.
 It logs the duration for every stream and fails if the exchange takes
 more than 10 seconds. The Ring 3 transfer keeps a single 512-byte buffer
 in the application; it does not measure total per-process memory.
+The same e1000 profiles sample `netstats` before and after the three
+connections. They require at least twice the configured descriptor count
+in both TX reclamation and RX processing, with no reset between samples.
+These are whole-profile deltas, including connection setup, ACKs and
+cleanup. They prove reuse of the rings during the isolated profile, not
+a count of payload-only packets or a physical NIC test.
+
+The NIC-less two-process Ring 3 profile uses the shared stream ABI. Each
+pair exchanges 16 patterned 512-byte rounds (8 KiB per direction),
+validates the bytes at both endpoints, and verifies foreign read/write,
+poll, close and cancel denial. The harness requires three successive
+sessions (FIN, cancel with pending read, FIN), both endpoints' payload
+markers and successful child cleanup; it reports elapsed time per pair
+with the existing 20-second wait bound. No kernel synthetic peer or
+physical network is used.
 
 ## Pilot per-process authorization (#164)
 
@@ -52,8 +72,26 @@ cannot listen or fall back to private test selectors. The lower layers
 still validate endpoint scope and handle ownership. The normal image
 does not enable these syscall selectors.
 
-This is not the final roadmap acceptance. Memory bounds cover the isolated
-lwIP client fixture, not production or per-process allocations. Production
+The separate `NET_GROUP=ring3-memory` profile measures the sustained local
+pair with lwIP statistics turned on. Six counters cover heap bytes and
+TCP connected/listening PCB, segment, PBUF and packet-buffer pools.
+After both processes exit and the port is reused, the worker reports its
+live counts, peaks and capacities and the fixed mailbox, stream and
+ingress storage sizes. It requires zero occupied slots, no pending worker
+socket state, return to the initial counts and real allocation peaks.
+It waits at most 140 seconds of guest time for normal FIN/TIME_WAIT
+cleanup and never alters timers or forces an abort to pass.
+
+Reference result at 1 and 4 vCPU (TCG loopback): peak lwIP heap 1,864 of
+24,576 bytes; connected PCBs 2/4, segments 2/16, listening PCBs 1/2,
+PBUF pool and headers 0/8 and 0/16. All six live counts returned to
+zero. Fixed storage: mailbox 3,208 bytes, two streams 10,400 bytes
+and ingress queue 12,064 bytes. Pool objects and bytes are different
+units; these figures are not total application memory.
+
+This is not the final roadmap acceptance. Memory bounds cover isolated
+lwIP client and protected loopback fixtures, not production or total
+per-process allocations. Production
 Ring 3 sockets (including accept and loopback) and physical/KVM validation
 remain outside this fixture matrix. No experimental fixtures are enabled in
 the normal image and the README roadmap checkbox stays open.
@@ -67,3 +105,19 @@ for both index refresh and installation, without editing the runner's
 APT configuration. Third-party sources preinstalled on the runner are
 not needed by these jobs. A failure from the Ubuntu sources still
 fails the dependency step before the offline tests run.
+
+### Explicit private DNS for disk-loaded applications (#164)
+
+Build with `-DKOS_USER_DNS_PRIVATE=ON` (off by default; separate from
+the bundled network fixture images). Root can run an ELF32 protected
+application from its own home with `run-dns-user /home/users/0/app.uelf`.
+Normal execution, standard users, captured/background launch and legacy mode
+do not grant DNS. The i386 SDK `<kos/user_dns.h>` exposes START, TAKE and
+CLOSE; the old POLL selector is disabled in this profile. Handles are
+per-process, limited to two per owner and four total, and retired on exit.
+No other network capability is inherited. CPU0 remains necessary for DNS.
+Only the private 10.0.2.2 resolver and the existing test-name allowlist are
+accepted; hardware seed authorization is mandatory, without fallback.
+This is not general Internet DNS, nor enabled by default.
+Run `NET_GROUP=dns-app make net-integration-test` to validate actual
+disk-loaded applications in the offline QEMU matrix.

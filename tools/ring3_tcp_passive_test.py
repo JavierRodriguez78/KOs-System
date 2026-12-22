@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Verify a real Ring 3 owner listening on the private QEMU link."""
 import os
+import re
 from pathlib import Path
 import socket
 import subprocess
@@ -52,11 +53,58 @@ def sustained_echo(peer):
     return elapsed
 
 
+def read_ring_counters(visible):
+    tx = re.search(r"^TX queued=\d+ complete=(\d+)", visible, re.M)
+    rx = re.search(r"^RX delivered=\d+ descriptors=(\d+)", visible, re.M)
+    reset = re.search(r"^Recovery watchdog=\d+ reset=(\d+) failed=\d+$", visible, re.M)
+    if not (tx and rx and reset):
+        return None
+    return tuple(int(match[1]) for match in (tx, rx, reset))
+
+
+def ring_usage(before, after, capacities):
+    tx, rx = (after[i] - before[i] for i in range(2))
+    if after[2] != before[2]:
+        raise RuntimeError(f"e1000 reset during Ring 3 matrix: before={before} after={after}")
+    if tx < 2 * capacities[0] or rx < 2 * capacities[1]:
+        raise RuntimeError(f"Expected two e1000 ring turns per direction, got TX={tx}, RX={rx}; "
+                           f"ring capacities={capacities}")
+    return tx, rx
+
+
+def ring_capacities():
+    header = (Path(__file__).resolve().parents[1] /
+              "kernel/include/drivers/net/e1000/e1000_consts.hpp")
+    constants = header.read_text(encoding="utf-8")
+    return tuple(int(re.search(rf"\b{direction}_DESC_COUNT\s*=\s*(\d+)\s*;", constants)[1])
+                 for direction in ("TX", "RX"))
+
+
+def check_ring3_memory(output):
+    rows = re.findall(r"NET237 RING3 MEMORY ([a-z-]+) baseline=(\d+) used=(\d+) peak=(\d+) cap=(\d+)", output)
+    names = {"heap-bytes", "tcp-pcb", "tcp-seg", "pbuf-pool", "pbuf-header", "tcp-listen"}
+    if len(rows) != len(names) or {row[0] for row in rows} != names:
+        raise RuntimeError(f"Incomplete Ring 3 memory metrics: {rows}")
+    active = {"heap-bytes", "tcp-pcb", "tcp-seg", "tcp-listen"}
+    for name, baseline, used, peak, cap in rows:
+        baseline, used, peak, cap = map(int, (baseline, used, peak, cap))
+        if not (baseline == used <= peak <= cap) or (name in active and peak == baseline):
+            raise RuntimeError(f"Ring 3 memory out of bounds: {name} {baseline}/{used}/{peak}/{cap}")
+        print(f"Ring 3 memory {name}: baseline {baseline}, final {used}, peak {peak}/{cap}", flush=True)
+    fixed = re.search(r"NET237 RING3 MEMORY fixed mailbox=(\d+) streams=(\d+) queue=(\d+)", output)
+    if not fixed or not all(int(n) > 0 for n in fixed.groups()):
+        raise RuntimeError("Missing fixed TCP storage sizes")
+    if "NET237 RING3 MEMORY cleanup slots=0 worker_clear=1" not in output:
+        raise RuntimeError("Ring 3 TCP worker or mailbox slots remain live")
+    print(f"Ring 3 fixed TCP storage: mailbox {fixed[1]}, streams {fixed[2]}, queue {fixed[3]} bytes", flush=True)
+
+
 class Probe:
-    def __init__(self, cpus, ss, loopback, pair=False):
+    def __init__(self, cpus, ss, loopback, pair=False, memory=False):
         self.ss = ss
         self.loopback = loopback
         self.pair = pair
+        self.memory = memory
         if loopback:
             return
         self.address = "10.0.2.77" if cpus == 1 else "10.0.2.15"
@@ -113,16 +161,30 @@ class Probe:
                 command("clear")
                 wait(lambda: "capability denial" not in screen() and "TCP pair PASS" not in screen(),
                      "clear prior checkpoint", 5)
+                start = time.monotonic()
                 command("runuser probe-tcp-local-pair" + suffix)
 
                 def pair_complete():
                     visible = screen()
                     if "TCP pair FAIL" in visible:
                         raise RuntimeError(visible)
-                    return all(x in visible for x in ("TCP local server PASS",
+                    return all(x in visible for x in ("TCP local server 8192 each way PASS",
+                               "TCP local client 8192 each way PASS", "TCP local server PASS",
                                "TCP local client PASS", "Ring 3 TCP pair PASS"))
 
-                wait(pair_complete, "both protected processes and their cleanup", 20)
+                wait(pair_complete, "both protected processes, exact payload and cleanup", 20)
+                print(f"Ring 3 local pair: 8192 bytes each way, "
+                      f"{'cancel' if suffix else 'FIN'}, {time.monotonic() - start:.3f}s",
+                      flush=True)
+            if self.memory:
+                command("runuser probe-tcp-memory-report")
+                serial = self.temp / "serial.log"
+                def memory_complete():
+                    output = serial.read_text(errors="replace")
+                    if "NET237 RING3 MEMORY FAIL" in output:
+                        raise RuntimeError(output[-4000:])
+                    return output if "NET237 RING3 MEMORY PASS" in output else None
+                check_ring3_memory(wait(memory_complete, "natural TCP resource release", 155))
             return
 
         if self.ss:
@@ -131,6 +193,24 @@ class Probe:
         command("runuser probe-tcp-passive-denied")
         wait(lambda: completed("TCP passive capability denial PASS"), "capability denial", 10)
         serial = self.temp / "serial.log"
+
+        def netstats():
+            command("clear")
+            wait(lambda: "Recovery watchdog=" not in screen() and "root@kos:" in screen(),
+                 "clear before reading driver counters", 5)
+            command("netstats")
+
+            def finished():
+                visible = screen()
+                if "netstats: e1000 inactive" in visible:
+                    raise RuntimeError(visible)
+                rows = visible.rstrip().splitlines()
+                return read_ring_counters(visible) if rows and rows[-1].endswith("#") else None
+
+            return wait(finished, "fresh e1000 counters", 6)
+
+        before = netstats() if not self.loopback else None
+
         def cancel_and_rebind():
             command("clear")
             wait(lambda: "runuser: exit " not in screen(), "clear last result", 5)
@@ -204,20 +284,28 @@ class Probe:
                 wait(lambda: "ss: no visible TCP sockets." in screen(),
                      "reaped socket no longer visible to root", 10)
 
+        if before is not None:
+            after = netstats()
+            capacities = ring_capacities()
+            tx, rx = ring_usage(before, after, capacities)
+            print(f"Ring 3 e1000 descriptors: TX reclaimed +{tx} (ring {capacities[0]}), "
+                  f"RX processed +{rx} (ring {capacities[1]}), no resets", flush=True)
+
 
 
 if __name__ == "__main__":
-    if len(sys.argv) not in (3, 4) or (len(sys.argv) == 4 and sys.argv[3] not in ("--ss", "--loopback", "--pair")):
-        raise SystemExit("usage: ring3_tcp_passive_test.py <iso> <seed> [--ss | --loopback | --pair]")
+    if len(sys.argv) not in (3, 4) or (len(sys.argv) == 4 and sys.argv[3] not in ("--ss", "--loopback", "--pair", "--pair-memory")):
+        raise SystemExit("usage: ring3_tcp_passive_test.py <iso> <seed> [--ss | --loopback | --pair | --pair-memory]")
     iso, seed = [Path(p).resolve(strict=True) for p in sys.argv[1:3]]
     mode = sys.argv[3] if len(sys.argv) == 4 else ""
     ss = mode == "--ss"
-    pair = mode == "--pair"
+    memory = mode == "--pair-memory"
+    pair = memory or mode == "--pair"
     loopback = pair or mode == "--loopback"
     for cpus in (1, 4):
         os.environ["KOS_QEMU_CPUS"] = str(cpus)
         with tempfile.TemporaryDirectory(prefix="kos-ring3-passive-") as work:
-            run(iso, seed, False, Path(work), scenario=Probe(cpus, ss, loopback, pair))
+            run(iso, seed, False, Path(work), scenario=Probe(cpus, ss, loopback, pair, memory))
         if pair:
             print(f"TCP Ring 3 local pair: PASS ({cpus} vCPU, no NIC, both owners isolated, port reused)",
                   flush=True)

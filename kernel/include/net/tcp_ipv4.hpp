@@ -25,6 +25,10 @@ SendResult Transmit(const Link& link, uint32_t destination, const uint8_t* ip,
 // Called with a borrowed packet from IPv4 RX; copies only, never runs lwIP.
 void Enqueue(uint32_t generation, const uint8_t* ip, uint16_t len);
 void StartWorker();
+#ifdef KOS_RING3_TCP_MEMORY_TEST
+// Kernel-only diagnostic for the isolated guest pair.
+void RequestRing3MemoryReport();
+#endif
 #ifdef KOS_TCP_SS_TEST
 kos_user_tcp_inventory_t ReadInventory(uint32_t uid);
 #endif

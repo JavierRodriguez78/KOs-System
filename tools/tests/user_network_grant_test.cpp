@@ -31,3 +31,28 @@ static_assert(!AuthorizeUserNetworkOp(KOS_SC_TCP_CONNECT_IPV4, 17, 0xffffffffu, 
 static_assert(!AuthorizeUserNetworkOp(KOS_SC_TCP_CONNECT_IPV4, 17, 0, false, false, P::LocalPair, client).owner);
 static_assert(!AuthorizeUserNetworkOp(KOS_SC_TCP_CONNECT_IPV4, 0, 0, true, false, P::LocalPair, client).owner);
 static_assert(!AuthorizeUserNetworkOp(KOS_SC_TCP_CONNECT_IPV4, kIsolatedPidBit | 17u, 0, true, false, P::LocalPair, client).owner);
+
+constexpr auto app_server = UserProcessContext::TcpLocalServer;
+constexpr auto app_client = UserProcessContext::TcpLocalClient;
+static_assert(AllowsUserNetworkOp(KOS_SC_TCP_LISTEN_IPV4, false, P::LocalApplication, app_server));
+static_assert(AllowsUserNetworkOp(KOS_SC_TCP_ACCEPT, false, P::LocalApplication, app_server));
+static_assert(AllowsUserNetworkOp(KOS_SC_TCP_CONNECT_IPV4, false, P::LocalApplication, app_client));
+static_assert(!AllowsUserNetworkOp(KOS_SC_TCP_CONNECT_IPV4, false, P::LocalApplication, app_server));
+static_assert(!AllowsUserNetworkOp(KOS_SC_TCP_LISTEN_IPV4, false, P::LocalApplication, app_client));
+static_assert(!AllowsUserNetworkOp(KOS_SC_TEST_TCP_POLL, false, P::LocalApplication, app_server));
+static_assert(!AllowsUserNetworkOp(KOS_SC_DNS_START, true, P::LocalApplication, app_client));
+static_assert(!AllowsUserNetworkOp(KOS_SC_TCP_LISTEN_IPV4, false, P::LocalApplication, listener));
+static_assert(!AllowsUserNetworkOp(KOS_SC_TCP_LISTEN_IPV4, false, P::LocalApplication, 0xff));
+static_assert(!AllowsUserNetworkOp(KOS_SC_TCP_LISTEN_IPV4, false, P::LocalPair, app_server));
+static_assert(AuthorizeUserNetworkOp(KOS_SC_TCP_LISTEN_IPV4, 17, 0, true, false, P::LocalApplication, app_server).owner);
+static_assert(!AuthorizeUserNetworkOp(KOS_SC_TCP_LISTEN_IPV4, 17, 21, true, false, P::LocalApplication, app_server).owner);
+static_assert(!AuthorizeUserNetworkOp(KOS_SC_TCP_LISTEN_IPV4, 17, 0, false, false, P::LocalApplication, app_server).owner);
+constexpr auto private_server = UserProcessContext::TcpPrivateServer;
+static_assert(AllowsUserNetworkOp(KOS_SC_TCP_LISTEN_IPV4, false, P::PrivateServerApplication, private_server));
+static_assert(AllowsUserNetworkOp(KOS_SC_TCP_ACCEPT, false, P::PrivateServerApplication, private_server));
+static_assert(!AllowsUserNetworkOp(KOS_SC_TCP_CONNECT_IPV4, false, P::PrivateServerApplication, private_server));
+static_assert(!AllowsUserNetworkOp(KOS_SC_TEST_TCP_LISTEN, false, P::PrivateServerApplication, private_server));
+static_assert(!AllowsUserNetworkOp(KOS_SC_TCP_READ, false, P::PrivateServerApplication, UserProcessContext::TcpLocalClient));
+static_assert(!AllowsUserNetworkOp(KOS_SC_DNS_START, true, P::PrivateServerApplication, private_server));
+static_assert(!AuthorizeUserNetworkOp(KOS_SC_TCP_LISTEN_IPV4, 17, 1000, true, false, P::PrivateServerApplication, private_server).owner);
+static_assert(AuthorizeUserNetworkOp(KOS_SC_TCP_LISTEN_IPV4, 17, 0, true, false, P::PrivateServerApplication, private_server).owner);

@@ -830,7 +830,11 @@ bool Scheduler::GetUserBuildTarget(char (&target)[KOS_SC_CWD_CAPACITY], uint32_t
 
 #if defined(KOS_RING3_TCP_TEST) || defined(KOS_RING3_DNS_TEST)
 UserNetworkGrant Scheduler::GetUserNetworkGrant(uint32_t operation) {
-#ifdef KOS_RING3_LOOPBACK_PAIR_TEST
+#ifdef KOS_USER_TCP_LOCAL
+    constexpr auto profile = UserTcpProfile::LocalApplication;
+#elif defined(KOS_USER_TCP_E1000)
+    constexpr auto profile = UserTcpProfile::PrivateServerApplication;
+#elif defined(KOS_RING3_LOOPBACK_PAIR_TEST)
     constexpr auto profile = UserTcpProfile::LocalPair;
 #elif defined(KOS_RING3_PASSIVE_TEST)
     constexpr auto profile = UserTcpProfile::PassiveFixture;

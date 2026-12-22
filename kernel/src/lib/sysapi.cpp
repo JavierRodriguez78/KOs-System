@@ -852,7 +852,8 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
                                 char* out, uint32_t capacity, int32_t* code, bool bundled = false,
                                 bool foreground = false,
 
-                                const BundledMediaApp* media_app = nullptr) {
+                                const BundledMediaApp* media_app = nullptr,
+                                [[maybe_unused]] uint8_t tcp_local_role = 0xff) {
     auto output = [&](const char* text, uint32_t n) {
         if (out && capacity) {
             if (n >= capacity) n = capacity - 1;
@@ -883,6 +884,22 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     kos::process::UserProcessContext context{};
     context.uid = user->uid;
     context.gid = user->gid;
+#ifdef KOS_USER_DNS_PRIVATE
+    if (kos::lib::String::strcmp(argv[0], "run-dns-user") == 0) {
+        if (!foreground || out || capacity || build || direct || bundled || user->uid != 0 ||
+            kos::kernel::LegacyExecutionEnabled())
+            return failure("DNS private: root foreground protected shell required\n");
+        context.grant_dns_fixture = true; // kernel-only grant; never inferred from ELF or arguments
+    }
+#endif
+#if defined(KOS_USER_TCP_LOCAL) || defined(KOS_USER_TCP_E1000)
+    if (tcp_local_role != 0xff) {
+        if (!foreground || out || capacity || build || direct || bundled || user->uid != 0 ||
+            kos::kernel::LegacyExecutionEnabled())
+            return failure("TCP application: root foreground protected shell required\n");
+        context.tcp_fixture_peer = tcp_local_role;
+    }
+#endif
     context.grant_admin_file_read = bundled && user->uid == 0 && is_read_applet(argv[0]);
     if (!normalize_abs_path(cwd, "/", context.cwd, sizeof(context.cwd)))
         return failure("Ring 3: working directory does not fit\n");
@@ -1264,6 +1281,24 @@ int32_t kos::sys::RunIsolatedCommand(int32_t argc, const int8_t* const* argv,
         return run_isolated_program(true, false, argc, argv, out, capacity, code);
     if (kos::lib::String::strcmp(argv[0], "run-kcc-user") == 0)
         return run_isolated_program(false, false, argc, argv, out, capacity, code, false, foreground);
+#ifdef KOS_USER_DNS_PRIVATE
+    if (kos::lib::String::strcmp(argv[0], "run-dns-user") == 0)
+        return run_isolated_program(false, false, argc, argv, out, capacity, code, false, foreground);
+#endif
+#ifdef KOS_USER_TCP_E1000
+    if (kos::lib::String::strcmp(argv[0], "run-tcp-private-server") == 0)
+        return run_isolated_program(false, false, argc, argv, out, capacity, code, false, foreground,
+                                    nullptr, kos::process::UserProcessContext::TcpPrivateServer);
+#endif
+#ifdef KOS_USER_TCP_LOCAL
+    if (kos::lib::String::strcmp(argv[0], "run-tcp-local-server") == 0 ||
+        kos::lib::String::strcmp(argv[0], "run-tcp-local-client") == 0) {
+        const auto role = kos::lib::String::strcmp(argv[0], "run-tcp-local-server") == 0 ?
+            kos::process::UserProcessContext::TcpLocalServer : kos::process::UserProcessContext::TcpLocalClient;
+        return run_isolated_program(false, false, argc, argv, out, capacity, code,
+                                    false, foreground, nullptr, role);
+    }
+#endif
     if (!kos::kernel::LegacyExecutionEnabled() && kos::lib::String::strcmp(argv[0], "sshd") == 0) {
         // Compatibility diagnostic, not an applet: no process or socket.
         constexpr char message[] = "sshd: SSH server not implemented in KOs; no port opened.\n";

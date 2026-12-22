@@ -197,15 +197,20 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
 #ifdef KOS_RING3_TCP_TEST
 #ifdef KOS_RING3_PASSIVE_TEST
             case KOS_SC_TCP_LISTEN_IPV4: case KOS_SC_TCP_ACCEPT:
+#if !defined(KOS_USER_TCP_LOCAL) && !defined(KOS_USER_TCP_E1000)
             case KOS_SC_TEST_TCP_LISTEN: case KOS_SC_TEST_TCP_ACCEPT:
+#endif
 #endif
 #ifdef KOS_RING3_PASSIVE_TEST
             case KOS_SC_TCP_WRITE: case KOS_SC_TCP_READ: case KOS_SC_TCP_POLL:
             case KOS_SC_TCP_CLOSE: case KOS_SC_TCP_CANCEL:
 #endif
+#if !defined(KOS_USER_TCP_LOCAL) && !defined(KOS_USER_TCP_E1000)
             case KOS_SC_TEST_TCP_OPEN: case KOS_SC_TEST_TCP_READ:
             case KOS_SC_TEST_TCP_WRITE: case KOS_SC_TEST_TCP_POLL:
-            case KOS_SC_TEST_TCP_CLOSE: case KOS_SC_TEST_TCP_CANCEL: {
+            case KOS_SC_TEST_TCP_CLOSE: case KOS_SC_TEST_TCP_CANCEL:
+#endif
+            {
                 namespace tcp = kos::net::tcp_ipv4;
                 using Mailbox = kos::net::UserTcpMailbox;
                 static_assert(Mailbox::MaxBytes == KOS_TEST_TCP_MAX_BYTES, "mailbox cap");
@@ -311,6 +316,9 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
 #ifdef KOS_RING3_DNS_TEST
             case KOS_SC_DNS_START: case KOS_SC_DNS_POLL: case KOS_SC_DNS_CLOSE:
             case KOS_SC_DNS_TAKE: {
+#ifdef KOS_USER_DNS_PRIVATE
+                if (op == KOS_SC_DNS_POLL) { result = KOS_SC_E_OPERATION; break; }
+#endif
                 if (smp::CurrentCpu() != 0) { result = KOS_SC_E_UNSUPPORTED; break; }
                 const auto owner = scheduler->GetUserNetworkGrant(op).owner;
                 if (!owner) { result = KOS_SC_E_ACCESS; break; }

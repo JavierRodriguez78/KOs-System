@@ -29,7 +29,7 @@
 #define LWIP_SINGLE_NETIF 1
 #endif
 // Opt-in measurement only: leave allocation sizes and TCP timers unchanged.
-#ifdef KOS_TCP_MEMORY_TEST
+#if defined(KOS_TCP_MEMORY_TEST) || defined(KOS_RING3_TCP_MEMORY_TEST)
 #define LWIP_STATS 1
 #define MEM_STATS 1
 #define MEMP_STATS 1

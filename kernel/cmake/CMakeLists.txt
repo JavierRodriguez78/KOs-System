@@ -147,6 +147,13 @@ option(KOS_TCP_PASSIVE_TEST "Enable only the private TCP passive mailbox fixture
 option(KOS_RING3_PASSIVE_TEST "Opt in to the private Ring 3 passive TCP probe" OFF)
 option(KOS_RING3_LOOPBACK_TEST "Test Ring 3 accept through guest-only TCP loopback" OFF)
 option(KOS_RING3_LOOPBACK_PAIR_TEST "Test TCP between two guest-local Ring 3 processes" OFF)
+option(KOS_RING3_TCP_MEMORY_TEST "Measure isolated Ring 3 TCP memory" OFF)
+if(KOS_RING3_TCP_MEMORY_TEST)
+    if(NOT KOS_RING3_LOOPBACK_PAIR_TEST)
+        message(FATAL_ERROR "KOS_RING3_TCP_MEMORY_TEST requires the guest-only Ring 3 pair fixture")
+    endif()
+    target_compile_definitions(kernel_objs PRIVATE KOS_RING3_TCP_MEMORY_TEST)
+endif()
 if(KOS_RING3_LOOPBACK_PAIR_TEST)
     if(NOT KOS_RING3_LOOPBACK_TEST)
         message(FATAL_ERROR "KOS_RING3_LOOPBACK_PAIR_TEST requires guest-only loopback")
@@ -185,6 +192,26 @@ if(KOS_TCP_SS_TEST)
 endif()
 if(KOS_TCP_LWIP_TEST AND NOT KOS_TCP_LWIP)
     message(FATAL_ERROR "KOS_TCP_LWIP_TEST requires KOS_TCP_LWIP")
+endif()
+option(KOS_USER_TCP_LOCAL "Enable explicitly authorized application TCP on localhost only" OFF)
+option(KOS_USER_TCP_E1000 "Allow an explicitly authorized server on the private e1000 test link" OFF)
+if(KOS_USER_TCP_LOCAL OR KOS_USER_TCP_E1000)
+    if(KOS_USER_TCP_LOCAL AND KOS_USER_TCP_E1000)
+        message(FATAL_ERROR "TCP application profiles are mutually exclusive")
+    endif()
+    if(NOT KOS_TCP_LWIP OR KOS_TCP_LWIP_TEST OR KOS_TCP_MAILBOX_TEST OR KOS_TCP_SERVER_TEST OR KOS_TCP_SS_TEST OR KOS_RING3_TCP_TEST OR KOS_TCP_PASSIVE_TEST OR KOS_RING3_PASSIVE_TEST OR KOS_RING3_LOOPBACK_TEST OR KOS_RING3_LOOPBACK_PAIR_TEST)
+        message(FATAL_ERROR "TCP application profiles require lwIP and must not mix with TCP fixtures")
+    endif()
+    # Reuse the internal mailbox/loopback implementation without building
+    # fixture user executables or dispatching private test opcodes.
+    target_compile_definitions(kernel_objs PRIVATE KOS_TCP_MAILBOX_TEST
+        KOS_TCP_PASSIVE_TEST KOS_RING3_TCP_TEST KOS_RING3_PASSIVE_TEST)
+    if(KOS_USER_TCP_LOCAL)
+        target_compile_definitions(kernel_objs PRIVATE KOS_USER_TCP_LOCAL
+            KOS_RING3_LOOPBACK_TEST KOS_RING3_LOOPBACK_PAIR_TEST)
+    else()
+        target_compile_definitions(kernel_objs PRIVATE KOS_USER_TCP_E1000)
+    endif()
 endif()
 if(KOS_TCP_LWIP)
     set(LWIP_ROOT "${KOS_ROOT_DIR}/vendor/lwip")
@@ -311,6 +338,25 @@ if(KOS_RING3_PASSIVE_TEST)
     list(APPEND KOS_USER_HELLO_DEFINES -DKOS_RING3_PASSIVE_TEST)
 endif()
 option(KOS_RING3_DNS_TEST "Enable the isolated Ring 3 DNS fixture" OFF)
+option(KOS_RING3_DNS_SEEDED_TEST "Require authorized hardware seed for private DNS" OFF)
+option(KOS_USER_DNS_PRIVATE "Allow explicitly granted Ring 3 apps to query the seeded private resolver" OFF)
+if(KOS_USER_DNS_PRIVATE)
+    if(KOS_USER_TCP_LOCAL OR KOS_USER_TCP_E1000 OR KOS_RING3_DNS_TEST OR KOS_RING3_DNS_SEEDED_TEST OR KOS_RING3_TCP_TEST OR KOS_TCP_LWIP_TEST OR KOS_TCP_SERVER_TEST OR KOS_TCP_MAILBOX_TEST)
+        message(FATAL_ERROR "KOS_USER_DNS_PRIVATE must not mix with network fixtures")
+    endif()
+    # Internal implementation only; do not compile bundled DNS probe commands.
+    target_compile_definitions(kernel_objs PRIVATE KOS_USER_DNS_PRIVATE
+        KOS_RING3_DNS_TEST KOS_RING3_DNS_SEEDED_TEST)
+endif()
+if(KOS_RING3_DNS_SEEDED_TEST AND NOT KOS_RING3_DNS_TEST)
+    message(FATAL_ERROR "KOS_RING3_DNS_SEEDED_TEST requires the isolated DNS fixture")
+endif()
+if(KOS_RING3_DNS_SEEDED_TEST)
+    target_compile_definitions(kernel_objs PRIVATE KOS_RING3_DNS_SEEDED_TEST)
+endif()
+if((KOS_USER_TCP_LOCAL OR KOS_USER_TCP_E1000) AND KOS_RING3_DNS_TEST)
+    message(FATAL_ERROR "TCP application profiles must not mix with the DNS fixture")
+endif()
 if(KOS_RING3_DNS_TEST)
     target_compile_definitions(kernel_objs PRIVATE KOS_RING3_DNS_TEST)
     list(APPEND KOS_USER_HELLO_DEFINES -DKOS_RING3_DNS_TEST)
@@ -1341,10 +1387,22 @@ if(KOS_TCP_LWIP_TEST)
         DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 endif()
 
-if(KOS_RING3_DNS_TEST)
-    add_custom_target(ring3-browser-dns-test
-        COMMAND python3 "${KOS_ROOT_DIR}/../tools/ring3_runuser_test.py" "${ISO_OUT}" "${KOS_SEED}" --user-dns
+if(KOS_USER_DNS_PRIVATE)
+    add_custom_target(ring3-dns-app-test
+        COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_dns_app_test.py" "${ISO_OUT}" "${KOS_SEED}"
         DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+endif()
+
+if(KOS_RING3_DNS_TEST)
+    if(KOS_RING3_DNS_SEEDED_TEST)
+        add_custom_target(ring3-browser-dns-test
+            COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_dns_seed_test.py" "${ISO_OUT}" "${KOS_SEED}"
+            DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+    else()
+        add_custom_target(ring3-browser-dns-test
+            COMMAND python3 "${KOS_ROOT_DIR}/../tools/ring3_runuser_test.py" "${ISO_OUT}" "${KOS_SEED}" --user-dns
+            DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+    endif()
 endif()
 
 if(KOS_TCP_SS_TEST AND KOS_TCP_SERVER_TEST)
@@ -1363,11 +1421,27 @@ if(KOS_TCP_SERVER_TEST)
         DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 endif()
 
+if(KOS_USER_TCP_E1000)
+    add_custom_target(ring3-tcp-e1000-app-test
+        COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_tcp_e1000_app_test.py" "${ISO_OUT}" "${KOS_SEED}"
+        DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+endif()
+if(KOS_USER_TCP_LOCAL)
+    add_custom_target(ring3-tcp-local-app-test
+        COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_tcp_local_app_test.py" "${ISO_OUT}" "${KOS_SEED}"
+        DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+endif()
 if(KOS_RING3_PASSIVE_TEST)
     if(KOS_RING3_LOOPBACK_PAIR_TEST)
-        add_custom_target(ring3-tcp-loopback-pair-test
-            COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_tcp_passive_test.py" "${ISO_OUT}" "${KOS_SEED}" --pair
-            DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+        if(KOS_RING3_TCP_MEMORY_TEST)
+            add_custom_target(ring3-tcp-loopback-pair-memory-test
+                COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_tcp_passive_test.py" "${ISO_OUT}" "${KOS_SEED}" --pair-memory
+                DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+        else()
+            add_custom_target(ring3-tcp-loopback-pair-test
+                COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_tcp_passive_test.py" "${ISO_OUT}" "${KOS_SEED}" --pair
+                DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+        endif()
     elseif(KOS_RING3_LOOPBACK_TEST)
         add_custom_target(ring3-tcp-loopback-test
             COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_tcp_passive_test.py" "${ISO_OUT}" "${KOS_SEED}" --loopback

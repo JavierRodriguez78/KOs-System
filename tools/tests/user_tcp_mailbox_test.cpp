@@ -6,6 +6,7 @@ using Op = Mailbox::Op;
 
 int main() {
     Mailbox box;
+    CHECK(box.occupied_slots() == 0);
     Mailbox::Command connect{};
     connect.op = Op::Connect;
     connect.ipv4 = 0x0a000264u;
@@ -19,6 +20,7 @@ int main() {
     CHECK(a && !box.open(11, connect));
     const auto b = box.open(22, connect, 22);
     CHECK(b && b != a && !box.open(33, connect));
+    CHECK(box.occupied_slots() == 2);
     Mailbox::Job x{}, y{};
     CHECK(box.take(0, x) && box.take(1, y) && !box.take(1, y));
     CHECK(x.handle == a && y.handle == b);
@@ -71,11 +73,13 @@ int main() {
     read.timeout_ms = Mailbox::MaxReadTimeoutMs;
     CHECK(box.submit(11, a, read) && box.take(0, x));
     box.owner_exited(11);
+    CHECK(box.occupied_slots() == 2); // draining still occupies storage
     CHECK(!box.diagnostic_owner(0, a, uid));
     CHECK(!box.finish(x, reply) && !box.peek(11, a, reply, ticket));
     CHECK(!box.open(33, connect)); // no reuse before worker cleanup
     CHECK(box.take(0, y) && y.command.op == Op::Abort);
     CHECK(!box.finish(x, reply) && box.finish(y, {}));
+    CHECK(box.occupied_slots() == 1);
     const auto c = box.open(33, connect);
     CHECK(c && c != a && c != b);
     CHECK(!box.diagnostic_owner(0, a, uid) && !box.diagnostic_owner(0, c, uid));
@@ -118,6 +122,7 @@ int main() {
     CHECK(box.finish_accept(x, slot, accepted_handle) && slot == 0 && !box.finish_accept(x, slot, accepted_handle));
     CHECK(box.peek(44, server, reply, ticket) && reply.result > 0);
     const auto first = uint32_t(reply.result);
+    CHECK(box.occupied_slots() == 2); // reserved child is counted
     CHECK(!box.owns(44, first) && !box.submit(44, first, read));
     CHECK(accepted_handle == first);
     CHECK(!box.diagnostic_owner(0, first, uid));
@@ -165,6 +170,9 @@ int main() {
     CHECK(box.owns(55, rebound));
     box.owner_exited(55);
     CHECK(!box.diagnostic_owner(Mailbox::StreamSlots, rebound, uid));
+    CHECK(box.occupied_slots() == 1);
+    CHECK(box.take(Mailbox::StreamSlots, x) && x.command.op == Op::Abort && box.finish(x, {}));
+    CHECK(box.occupied_slots() == 0);
 
     return 0;
 }

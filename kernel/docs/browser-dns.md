@@ -40,11 +40,27 @@ shared budget of four alias edges bounds chains across replies. It rejects inval
 compression and reports TC explicitly (`E_TOO_LONG`); there is no TCP
 fallback yet. NXDOMAIN and no matching A return `E_NOT_FOUND`.
 
-This is not a production resolver or an Internet security claim: the
-fixture has deterministic transaction IDs, no DNSSEC or cache, and
-does not send queries for arbitrary names. The TCP worker also has a
-fixture-only Ring 3 API; a production transport, authorization and
-DNS ID/port entropy are follow-up work.
+This is not a production resolver or an Internet security claim: there
+is no DNSSEC or cache and arbitrary names remain forbidden.
+The default private fixture is deterministic for regression tests.
+A second build, `-DKOS_RING3_DNS_TEST=ON -DKOS_RING3_DNS_SEEDED_TEST=ON`,
+requires the existing authorized RDSEED source for every new question,
+including CNAME follow-up. The opaque handle is independent of the wire
+ID and port. It chooses an unbiased port within 40000–47999 and an
+independent 16-bit ID; a bounded bitmap prevents port reuse during the
+boot. No seed returns E_UNAVAILABLE; exhausted or repeatedly colliding
+port draws return E_CAPACITY. Neither failure sends a query or consumes
+a new user handle. Retransmissions use the current tuple; there is no
+weaker fallback. This finite allocation is for the pilot, not a general
+long-lived resolver. The TCP worker remains fixture-only and normal
+images expose neither API.
+
+The same ring3-browser-dns-test target runs the seeded variant with an
+untrusted and explicitly authorized RDSEED VM at 1 and 4 vCPU, using
+the private Ethernet fixture. No authorized seed must produce zero DNS
+packets. The trusted variant covers alias, timeout, reuse, cancellation
+and two processes. Host allocator tests exercise rejected draws, seed
+failure, collisions and complete exhaustion; they never log seed bytes.
 
 Host:
 

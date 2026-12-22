@@ -56,9 +56,21 @@ def authorized_iso(iso, root):
         lines[i] += " entropy=rdseed-vm"
     config = root / "trusted-grub.cfg"
     config.write_text("\n".join(lines) + "\n")
+    # These probes boot in BIOS QEMU. Replaying a hybrid rescue ISO can
+    # produce overlapping GPT entries with xorriso 1.5.6. Build a fresh
+    # BIOS image from the same kernel and explicitly authorized menu.
+    tree = root / "trusted-tree"
+    boot = tree / "boot"
+    grub = boot / "grub"
+    grub.mkdir(parents=True)
+    (grub / "grub.cfg").write_bytes(config.read_bytes())
+    subprocess.run(["xorriso", "-osirrox", "on", "-indev", iso,
+                    "-extract", "/boot/mykernel.bin", boot / "mykernel.bin",
+                    "-extract", "/LICENSE-lwIP.txt", tree / "LICENSE-lwIP.txt"],
+                   check=True, stdout=subprocess.DEVNULL)
     output = root / "trusted.iso"
-    subprocess.run(["xorriso", "-indev", iso, "-outdev", output, "-map", config,
-                    location, "-boot_image", "any", "replay"], check=True, stdout=subprocess.DEVNULL)
+    subprocess.run(["grub-mkrescue", "-d", "/usr/lib/grub/i386-pc",
+                    "--output", output, tree], check=True, stdout=subprocess.DEVNULL)
     return output
 
 

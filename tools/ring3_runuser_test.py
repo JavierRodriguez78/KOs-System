@@ -19,7 +19,7 @@ from context_menu_test import wait
 from ring3_trace_fixture import trace_fixture
 
 
-def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, fresh_home=False, mutate=False, system=False, monitor=False, memory=False, fpu=False, smpbench=False, hardware=False, ping=False, trace=False, examples=False, legacy_trace=False, sshd_catalog=None, clear_shell=False, user_dns=False):
+def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, fresh_home=False, mutate=False, system=False, monitor=False, memory=False, fpu=False, smpbench=False, hardware=False, ping=False, trace=False, examples=False, legacy_trace=False, sshd_catalog=None, clear_shell=False, user_dns=False, dns_seed_mode=None):
     with ExitStack() as cleanup:
         directory = cleanup.enter_context(tempfile.TemporaryDirectory(prefix="kos-runuser-"))
         work = Path(directory)
@@ -136,7 +136,8 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
             "-boot", "d", "-cdrom", str(iso), "-drive", drive,
             "-display", "none", "-monitor", "none",
             "-serial", f"file:{serial}", "-qmp", f"unix:{qmp},server=on,wait=off", "-no-reboot",
-        ] + network + (["-rtc", "base=2024-02-29T13:14:00,clock=vm"] if system else []),
+        ] + network + (["-cpu", "max,rdseed=on,hypervisor=on"] if dns_seed_mode else [])
+          + (["-rtc", "base=2024-02-29T13:14:00,clock=vm"] if system else []),
               pass_fds=(fd,) if fd is not None else ()) as vm:
             try:
                 wait(qmp.exists, "QMP socket")
@@ -472,7 +473,13 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
                                  "protected mode refuses legacy hardware executable")
                             command("lscpu.elf")
                             visible("Ring 0 programs are disabled")
-                        if user_dns:
+                        if user_dns and dns_seed_mode == "denied":
+                            command("runuser probe-dns-no-seed")
+                            visible("DNS no seed denied PASS", 10)
+                            visible("runuser: exit 0")
+                            assert not dns_queries, "DNS packet emitted without authorized seed"
+                            print(f"DNS seed required: PASS ({cpus} vCPU, zero DNS packets)", flush=True)
+                        elif user_dns:
                             command("runuser probe-dns")
                             try:
                                 visible("dns deadline and reuse PASS", 15)

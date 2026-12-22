@@ -5,7 +5,7 @@ set -euo pipefail
 src=$(cd -- "$(dirname -- "$0")/.." && pwd)
 group=${NET_GROUP:-all}
 case "$group" in
-    all|driver|transport|ring3|passive|ipv4) ;;
+    all|driver|transport|ring3|ring3-memory|dns-seeded|dns-app|local-app|e1000-app|passive|ipv4) ;;
     *) printf 'Invalid NET_GROUP: %s\n' "$group" >&2; exit 2 ;;
 esac
 export KOS_QEMU_ACCEL=tcg PYTHONDONTWRITEBYTECODE=1
@@ -90,6 +90,29 @@ if [[ $group == all || $group == ring3 ]]; then
         -DKOS_TCP_MAILBOX_TEST=ON -DKOS_RING3_TCP_TEST=ON -DKOS_TCP_SS_TEST=ON
     run user-dns ring3-browser-dns-test ring3-dns-gui-progress-test -DKOS_RING3_DNS_TEST=ON
 fi
+if [[ $group == all || $group == dns-seeded ]]; then
+    if ! stage dns-wire configure 1m c++ -std=c++17 -Wall -Wextra -Werror \
+        -fsanitize=address,undefined -no-pie -I "$src/kernel/include" \
+        "$src/tools/tests/dns_wire_identity_test.cpp" -o "$logs/dns-wire"; then
+        failures=$((failures+1))
+    elif ! stage dns-wire test 1m "$logs/dns-wire"; then
+        failures=$((failures+1))
+    fi
+    run user-dns-seeded ring3-browser-dns-test -DKOS_RING3_DNS_TEST=ON -DKOS_RING3_DNS_SEEDED_TEST=ON
+fi
+if [[ $group == all || $group == dns-app ]]; then
+    run user-dns-app ring3-dns-app-test -DKOS_USER_DNS_PRIVATE=ON
+fi
+if [[ $group == all || $group == local-app ]]; then
+    if ! stage local-grants test 1m c++ -std=c++17 -Wall -Wextra -Werror -fsyntax-only \
+        -I "$src/kernel/include" "$src/tools/tests/user_network_grant_test.cpp"; then
+        failures=$((failures+1))
+    fi
+    run tcp-local-app ring3-tcp-local-app-test -DKOS_TCP_LWIP=ON -DKOS_USER_TCP_LOCAL=ON
+fi
+if [[ $group == all || $group == e1000-app ]]; then
+    run tcp-e1000-app ring3-tcp-e1000-app-test -DKOS_TCP_LWIP=ON -DKOS_USER_TCP_E1000=ON
+fi
 # The synthetic kernel owner and the actual Ring 3 owner require separate images.
 if [[ $group == all || $group == passive ]]; then
     run passive-mailbox tcp-passive-mailbox-test -DKOS_TCP_LWIP=ON \
@@ -110,6 +133,19 @@ if [[ $group == all || $group == passive ]]; then
     run passive-incoming-ss tcp-incoming-ss-test -DKOS_TCP_LWIP=ON \
         -DKOS_TCP_MAILBOX_TEST=ON -DKOS_TCP_PASSIVE_TEST=ON \
         -DKOS_RING3_TCP_TEST=ON -DKOS_RING3_PASSIVE_TEST=ON -DKOS_TCP_SS_TEST=ON
+fi
+if [[ $group == all || $group == ring3-memory ]]; then
+    if ! stage mailbox-memory configure 1m c++ -std=c++17 -Wall -Wextra -Werror \
+        -fsanitize=address,undefined -no-pie -I "$src/kernel/include" \
+        "$src/tools/tests/user_tcp_mailbox_test.cpp" -o "$logs/mailbox-memory"; then
+        failures=$((failures+1))
+    elif ! stage mailbox-memory test 1m "$logs/mailbox-memory"; then
+        failures=$((failures+1))
+    fi
+    run passive-local-memory ring3-tcp-loopback-pair-memory-test -DKOS_TCP_LWIP=ON \
+        -DKOS_TCP_MAILBOX_TEST=ON -DKOS_TCP_PASSIVE_TEST=ON \
+        -DKOS_RING3_TCP_TEST=ON -DKOS_RING3_PASSIVE_TEST=ON \
+        -DKOS_RING3_LOOPBACK_TEST=ON -DKOS_RING3_LOOPBACK_PAIR_TEST=ON -DKOS_RING3_TCP_MEMORY_TEST=ON
 fi
 if [[ $group == all || $group == ipv4 ]]; then
     for cpus in 1 4; do

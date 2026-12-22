@@ -18,7 +18,7 @@ _Static_assert(sizeof(kos_user_dns_result_t) == 8, "DNS result ABI");
 #endif
 
 #if defined(__i386__) && !defined(__kcc__)
-/* Provisional fixture API: these calls never wait for the network.
+/* Private resolver API (explicit application grant): calls never wait for the network.
    start takes a byte length without the terminating NUL. */
 static inline int32_t kos_user_dns_start(const char* name, uint32_t length, uint32_t timeout_ms) {
     return kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, KOS_SC_DNS_START),

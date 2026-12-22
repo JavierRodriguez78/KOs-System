@@ -4,7 +4,7 @@
 
 namespace kos::process {
 
-    enum class UserTcpProfile : uint8_t { Disabled, OutgoingFixture, PassiveFixture, LocalPair };
+    enum class UserTcpProfile : uint8_t { Disabled, OutgoingFixture, PassiveFixture, LocalPair, LocalApplication, PrivateServerApplication };
 
     struct UserNetworkGrant {
         uint32_t owner = 0;
@@ -15,6 +15,18 @@ namespace kos::process {
     // The syscall table chooses which operations exist in the image. This
     // policy separately authorizes a live process, never an address or port.
     constexpr bool AllowsUserNetworkOp(uint32_t op, bool dns, UserTcpProfile profile, uint8_t peer) {
+        if (profile == UserTcpProfile::LocalApplication || profile == UserTcpProfile::PrivateServerApplication) {
+            const bool server = profile == UserTcpProfile::LocalApplication
+                ? peer == UserProcessContext::TcpLocalServer : peer == UserProcessContext::TcpPrivateServer;
+            const bool client = profile == UserTcpProfile::LocalApplication && peer == UserProcessContext::TcpLocalClient;
+            switch (op) {
+            case KOS_SC_TCP_CONNECT_IPV4: return client;
+            case KOS_SC_TCP_LISTEN_IPV4: case KOS_SC_TCP_ACCEPT: return server;
+            case KOS_SC_TCP_READ: case KOS_SC_TCP_WRITE: case KOS_SC_TCP_POLL:
+            case KOS_SC_TCP_CLOSE: case KOS_SC_TCP_CANCEL: return server || client;
+            default: return false; // no legacy test selectors or DNS in this build
+            }
+        }
         switch (op) {
         case KOS_SC_DNS_START: case KOS_SC_DNS_POLL: case KOS_SC_DNS_CLOSE: case KOS_SC_DNS_TAKE:
             return dns;
@@ -45,6 +57,7 @@ namespace kos::process {
                                                       bool live, bool dns, UserTcpProfile profile,
                                                       uint8_t peer) {
         if (!live || !task_id || (task_id & kIsolatedPidBit) || uid == 0xffffffffu ||
+            ((profile == UserTcpProfile::LocalApplication || profile == UserTcpProfile::PrivateServerApplication) && uid != 0) ||
             !AllowsUserNetworkOp(op, dns, profile, peer)) return {};
         return {task_id | kIsolatedPidBit, uid, peer};
     }

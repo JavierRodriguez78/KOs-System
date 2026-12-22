@@ -4,7 +4,7 @@
 #include <arch/x86/hardware/cpu/smp.hpp>
 #include <console/logger.hpp>
 #include <lib/libc/string.h>
-#ifdef KOS_TCP_MEMORY_TEST
+#if defined(KOS_TCP_MEMORY_TEST) || defined(KOS_RING3_TCP_MEMORY_TEST)
 #include <lib/stdio.hpp>
 #endif
 #ifdef KOS_TCP_SS_TEST
@@ -21,7 +21,7 @@ extern "C" {
 #include <lwip/ip4.h>
 #include <lwip/netif.h>
 #include <lwip/pbuf.h>
-#ifdef KOS_TCP_MEMORY_TEST
+#if defined(KOS_TCP_MEMORY_TEST) || defined(KOS_RING3_TCP_MEMORY_TEST)
 #include <lwip/stats.h>
 #endif
 #include <lwip/priv/tcp_priv.h>
@@ -253,7 +253,20 @@ uint32_t passive_bind_ip() { return passive_peer; }
 #else
 constexpr uint32_t passive_peer = 0x0a000202u; // QEMU SLIRP local gateway only.
 #ifdef KOS_RING3_PASSIVE_TEST
+#ifdef KOS_USER_TCP_E1000
+// An opt-in application image, not a general NIC listener. Only the
+// existing isolated QEMU network configurations are eligible.
+bool private_server_link(const Link& candidate) {
+    return (candidate.ip == 0x0a00024du || candidate.ip == 0x0a00020fu) &&
+        candidate.mask == 0xffffff00u && candidate.gateway == passive_peer;
+}
+uint32_t passive_bind_ip() {
+    const auto candidate = ReadLink();
+    return private_server_link(candidate) ? candidate.ip : 0;
+}
+#else
 uint32_t passive_bind_ip() { return ReadLink().ip; }
+#endif
 #endif
 #endif
 constexpr uint16_t passive_port = FixturePassivePort;
@@ -371,6 +384,9 @@ int32_t open_passive(const Mailbox::Command& c) {
     const auto bind_ip = passive_peer;
 #else
     const auto bind_ip = link.ip;
+#ifdef KOS_USER_TCP_E1000
+    if (!private_server_link(link)) return KOS_SC_E_UNAVAILABLE;
+#endif
 #endif
     if (!bind_ip || c.ipv4 != bind_ip || c.port != passive_port) return KOS_SC_E_ACCESS;
     if (passive_listener) return KOS_SC_E_EXISTS;
@@ -1080,6 +1096,13 @@ void service_server() {
 #endif
 
 err_t output(netif*, pbuf* p, const ip4_addr_t* dest) {
+#ifdef KOS_USER_TCP_LOCAL
+    // lwIP's internal loopif carries localhost traffic. This is the physical
+    // interface output, so nothing in the application profile may use it.
+    (void)p;
+    (void)dest;
+    return ERR_RTE;
+#else
     if (!p || !dest || p->tot_len > mtu || p->tot_len < 40) return ERR_VAL;
     uint8_t packet[mtu];
     if (pbuf_copy_partial(p, packet, p->tot_len, 0) != p->tot_len) return ERR_BUF;
@@ -1089,6 +1112,9 @@ err_t output(netif*, pbuf* p, const ip4_addr_t* dest) {
         ((unsigned(packet[20]) << 8) | packet[21]) != server_port) return ERR_RTE;
 #endif
 #ifdef KOS_TCP_PASSIVE_TEST
+#ifdef KOS_USER_TCP_E1000
+    if (!private_server_link(link)) return ERR_RTE;
+#endif
     if (dst != passive_peer || packet[0] != 0x45 || packet[9] != 6 ||
         ((unsigned(packet[20]) << 8) | packet[21]) != passive_port) return ERR_RTE;
 #elif defined(KOS_TCP_MAILBOX_TEST)
@@ -1150,6 +1176,7 @@ err_t output(netif*, pbuf* p, const ip4_addr_t* dest) {
         return ERR_MEM;
     }
     return ERR_IF;
+#endif
 }
 
 err_t netif_init_port(netif* n) {
@@ -1161,6 +1188,10 @@ err_t netif_init_port(netif* n) {
 }
 
 void update_link() {
+#ifdef KOS_USER_TCP_LOCAL
+    // Localhost must not be reset or enabled by a physical link/address change.
+    return;
+#endif
     const auto current = ReadLink();
     if (current.generation == link.generation) return;
     // Invalidate queued input from the old interface generation and discard
@@ -1192,7 +1223,11 @@ void update_link() {
     if (link.ip) netif_set_up(&iface);
     QueueGuard guard;
 #if defined(KOS_TCP_LWIP_TEST) || defined(KOS_TCP_MAILBOX_TEST) || defined(KOS_TCP_SERVER_TEST)
+#ifdef KOS_USER_TCP_E1000
+    ingress = private_server_link(link);
+#else
     ingress = link.ip != 0;
+#endif
 #else
     // No endpoint is enabled in #232. #158 will enable input while a
     // registered client endpoint exists, once production entropy is ready.
@@ -1216,6 +1251,13 @@ void deliver(const Packet& packet) {
     if (packet.generation != link.generation || !link.ip) return;
 #ifdef KOS_TCP_PASSIVE_TEST
     const auto* b = packet.bytes;
+#ifdef KOS_USER_TCP_E1000
+    // No SYN is delivered without an authorized live listener. Existing
+    // accepted streams and TIME_WAIT may finish after the listener closes.
+    if (!private_server_link(link) ||
+        (!passive_listener && (!tcp_active_pcbs && !tcp_tw_pcbs)) ||
+        (!passive_listener && (b[33] & 0x12u) == 0x02u)) return;
+#endif
     if (b[0] != 0x45 || b[9] != 6 ||
         ((uint32_t(b[12]) << 24) | (uint32_t(b[13]) << 16) |
          (uint32_t(b[14]) << 8) | b[15]) != passive_peer ||
@@ -1298,7 +1340,7 @@ void sample_clock() {
     fraction = static_cast<uint32_t>(units % hz);
 }
 
-#ifdef KOS_TCP_MEMORY_TEST
+#if defined(KOS_TCP_MEMORY_TEST) || defined(KOS_RING3_TCP_MEMORY_TEST)
 // Sample on the only lwIP worker. The counters record allocator high-water
 // marks even between checkpoints; the normal image exposes no stats API.
 struct MemoryMetric {
@@ -1307,7 +1349,14 @@ struct MemoryMetric {
     uint32_t capacity;
     uint32_t baseline;
 };
+#ifdef KOS_RING3_TCP_MEMORY_TEST
+MemoryMetric metrics[6]{};
+constexpr char memory_prefix[] = "NET237 RING3";
+uint32_t ring3_memory_request;
+#else
 MemoryMetric metrics[5]{};
+constexpr char memory_prefix[] = "NET158 TCP";
+#endif
 uint32_t memory_final_since;
 bool memory_pending, memory_done;
 
@@ -1321,6 +1370,9 @@ void init_memory_probe() {
     metrics[2] = pool("tcp-seg", MEMP_TCP_SEG, MEMP_NUM_TCP_SEG);
     metrics[3] = pool("pbuf-pool", MEMP_PBUF_POOL, PBUF_POOL_SIZE);
     metrics[4] = pool("pbuf-header", MEMP_PBUF, MEMP_NUM_PBUF);
+#ifdef KOS_RING3_TCP_MEMORY_TEST
+    metrics[5] = pool("tcp-listen", MEMP_TCP_PCB_LISTEN, MEMP_NUM_TCP_PCB_LISTEN);
+#endif
 }
 
 bool memory_balanced() {
@@ -1333,18 +1385,25 @@ void report_memory_probe() {
     for (const auto& metric : metrics) {
         char line[115]{};
         kos::sys::snprintf(line, sizeof(line),
-            "NET158 TCP MEMORY %s baseline=%u used=%u peak=%u cap=%u",
-            metric.name, metric.baseline, uint32_t(metric.stats->used),
+            "%s MEMORY %s baseline=%u used=%u peak=%u cap=%u",
+            memory_prefix, metric.name, metric.baseline, uint32_t(metric.stats->used),
             uint32_t(metric.stats->max), metric.capacity);
         Logger::Log(line);
     }
-    char line[100]{};
+    char line[115]{};
+#ifdef KOS_RING3_TCP_MEMORY_TEST
+    kos::sys::snprintf(line, sizeof(line),
+        "NET237 RING3 MEMORY fixed mailbox=%u streams=%u queue=%u",
+        unsigned(sizeof(mailbox)), unsigned(sizeof(sockets)), unsigned(sizeof(queue)));
+#else
     kos::sys::snprintf(line, sizeof(line),
         "NET158 TCP MEMORY fixed client=%u queue=%u",
         unsigned(sizeof(client)), unsigned(sizeof(queue)));
+#endif
     Logger::Log(line);
 }
 
+#ifdef KOS_TCP_MEMORY_TEST
 void service_memory_probe() {
     if (!done || memory_done) return;
     if (!memory_pending) {
@@ -1365,6 +1424,41 @@ void service_memory_probe() {
     Logger::Log(within_limits ? "NET158 TCP MEMORY PASS" : "NET158 TCP MEMORY FAIL");
     memory_done = true;
 }
+#else
+void service_ring3_memory_probe() {
+    if (!__atomic_load_n(&ring3_memory_request, __ATOMIC_ACQUIRE) || memory_done) return;
+    if (!memory_pending) {
+        memory_pending = true;
+        memory_final_since = tcp_now_ms;
+    }
+    unsigned occupied;
+    {
+        MailboxGuard guard;
+        occupied = mailbox.occupied_slots();
+    }
+    bool worker_clear = !passive_listener && !passive_waiting.pcb && !passive_accept.handle;
+    for (const auto& socket : sockets)
+        worker_clear &= !socket.client.pcb && !socket.client.used && !socket.connecting &&
+                        !socket.pending_read.handle && !socket.pending_connect.handle;
+    const bool settled = memory_balanced() && !occupied && worker_clear;
+    // Do not alter TCP timers to obtain a pass; FIN may leave a real TIME_WAIT PCB.
+    if (!settled && tcp_now_ms - memory_final_since < 140000u) return;
+    report_memory_probe();
+    char line[100]{};
+    kos::sys::snprintf(line, sizeof(line),
+        "NET237 RING3 MEMORY cleanup slots=%u worker_clear=%u",
+        occupied, unsigned(worker_clear));
+    Logger::Log(line);
+    bool within = settled;
+    for (const auto& metric : metrics) within &= metric.stats->max <= metric.capacity;
+    // Must have measured heap, connected PCB, segment and listening PCB use.
+    constexpr unsigned required[] = {0u, 1u, 2u, 5u};
+    for (const unsigned i : required)
+        within &= metrics[i].stats->max > metrics[i].baseline;
+    Logger::Log(within ? "NET237 RING3 MEMORY PASS" : "NET237 RING3 MEMORY FAIL");
+    memory_done = true;
+}
+#endif
 #endif
 
 #ifdef KOS_TCP_LWIP_TEST
@@ -1486,7 +1580,7 @@ void worker() {
         return;
     }
     netif_set_default(&iface);
-#ifdef KOS_TCP_MEMORY_TEST
+#if defined(KOS_TCP_MEMORY_TEST) || defined(KOS_RING3_TCP_MEMORY_TEST)
     init_memory_probe();
 #endif
     for (;;) {
@@ -1523,10 +1617,19 @@ void worker() {
         service_memory_probe();
 #endif
 #endif
+#ifdef KOS_RING3_TCP_MEMORY_TEST
+        service_ring3_memory_probe();
+#endif
         kos::process::SchedulerAPI::SleepThread(worker_ms);
     }
 }
 }
+
+#ifdef KOS_RING3_TCP_MEMORY_TEST
+void RequestRing3MemoryReport() {
+    __atomic_store_n(&ring3_memory_request, 1u, __ATOMIC_RELEASE);
+}
+#endif
 
 #ifdef KOS_TCP_MAILBOX_TEST
 #ifdef KOS_RING3_LOOPBACK_PAIR_TEST
@@ -1627,6 +1730,10 @@ kos_user_tcp_inventory_t ReadInventory(uint32_t uid) {
 #endif
 
 void Enqueue(uint32_t generation, const uint8_t* ip, uint16_t len) {
+#ifdef KOS_USER_TCP_LOCAL
+    (void)generation; (void)ip; (void)len;
+    return; // independent of whatever arrives at the physical NIC
+#endif
     if (!ip || len < 40 || len > mtu) return;
     QueueGuard guard;
     if (!ingress || generation != owner_generation) return;
