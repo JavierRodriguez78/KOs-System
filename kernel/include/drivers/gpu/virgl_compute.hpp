@@ -55,6 +55,10 @@ public:
     Gpu3dResult LoadWeights(Run run, uint32_t layer, Source source, void* ctx, uint32_t allowance);
     // Reads a loaded layer back: Mismatch if it is not what was loaded
     Gpu3dResult CheckWeights(Run run, uint32_t layer);
+    // The stage both use (up to kStageBytes of guest memory) is made when
+    // they need it. Free it once the weights are loaded (#280): otherwise it
+    // stays until Close. CheckWeights then makes it again, and frees it after
+    void FreeStage(Run run);
 
     // Guest copies, valid until Close or until the device is lost
     float* Input() const { return in_; }
@@ -95,6 +99,9 @@ private:
     static Gpu3dResult UnstageStep(Gpu3d& gpu, void* piece);
     static Gpu3dResult ViewStep(Gpu3d& gpu, void* piece);
     static Gpu3dResult DropStep(Gpu3d& gpu, void* piece);
+    static Gpu3dResult MakeStageStep(Gpu3d& gpu, void* self);
+    static Gpu3dResult FreeStageStep(Gpu3d& gpu, void* self);
+    Gpu3dResult HoldStage(Run run);
     Gpu3dResult Compare(Run run, Piece& p);
     Gpu3dResult Collect(Gpu3d& gpu);
     Gpu3dResult PostNext(Gpu3d& gpu, Gpu3d::Ticket* t);
@@ -103,7 +110,7 @@ private:
     // Sets layer k's shader and state, and draws pixels [x, x + n) of its output
     void Draw(CommandStream& s, uint32_t k, uint32_t x, uint32_t n) const;
 
-    uint32_t ctx_ = 0, layers_ = 0, linear_ = 0, corners_ = 0, stage_ = 0, loaded_ = 0;
+    uint32_t ctx_ = 0, layers_ = 0, linear_ = 0, corners_ = 0, stage_ = 0, stage_bytes_ = 0, loaded_ = 0;
     uint32_t width_[kMaxLayers + 1] = {};
     Traffic traffic_ = {};
     uint32_t w_[kMaxLayers] = {}, v_[kMaxLayers + 1] = {};      // v_[k]: the input of layer k

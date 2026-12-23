@@ -690,6 +690,16 @@ void ThreadedShell::RunCommandLine() {
                 fm::Get(info);
                 fm::Format(info, line + k, sizeof line - k);
             }
+            // What KOs holds while it runs (#280): the kernel heap, and the
+            // resources alive on the virtual GPU with their copies in RAM
+            k = (uint32_t)String::strlen((const int8_t*)line);
+            if (k + 100 < sizeof line) {
+                namespace vgd = kos::drivers::gpu::virtio_gpu;
+                const auto res = vgd::VirtioGpuDriver::ResourceStats();
+                kos::sys::snprintf(line + k, sizeof line - k, " heap_kib=%u gpu_resources=%u gpu_resource_kib=%u gpu_device_kib=%u",
+                                   kos::memory::Heap::Used() / 1024, res.resources, res.bytes / 1024,
+                                   res.device_bytes / 1024);
+            }
             print(line);
         }
         input_buffer_pos = 0;

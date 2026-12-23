@@ -91,16 +91,15 @@ Gpu3dResult LayerProduct::Open(Gpu3d& gpu, const uint32_t* widths, uint32_t laye
     linear_ = linear;
     traffic_ = Traffic{};
     for (uint32_t k = 0; k <= layers; ++k) width_[k] = widths[k];
-    // One stage for every layer: as large as the largest piece
-    uint32_t stage_bytes = 0;
+    // One stage for every layer, as large as the largest piece: made when
+    // weights are loaded or checked (HoldStage)
+    stage_bytes_ = 0;
     for (uint32_t k = 0; k < layers; ++k)
-        if (PieceRows(k) * width_[k] * 4 > stage_bytes) stage_bytes = PieceRows(k) * width_[k] * 4;
-    r = gpu.CreateResource(ctx_, ResourceKind::Vertex, stage_bytes, 1, &stage_);
+        if (PieceRows(k) * width_[k] * 4 > stage_bytes_) stage_bytes_ = PieceRows(k) * width_[k] * 4;
     for (uint32_t k = 0; k <= layers && r == Gpu3dResult::Ok; ++k)
         r = gpu.CreateResource(ctx_, ResourceKind::Float, width_[k] / 4, 1, &v_[k]);
     if (r == Gpu3dResult::Ok) r = gpu.CreateResource(ctx_, ResourceKind::Vertex, 48, 1, &corners_);
     if (r == Gpu3dResult::Ok) {
-        stage_data_ = (float*)gpu.Data(ctx_, stage_);
         in_ = (float*)gpu.Data(ctx_, v_[0]);
         out_ = (const float*)gpu.Data(ctx_, v_[layers]);
         // A triangle that covers the whole target
@@ -154,7 +153,7 @@ void LayerProduct::Close(Gpu3d& gpu) {
     flying_ = 0;
     running_ = false;
     if (ctx_) gpu.CloseContext(ctx_);
-    ctx_ = layers_ = linear_ = corners_ = stage_ = loaded_ = 0;
+    ctx_ = layers_ = linear_ = corners_ = stage_ = stage_bytes_ = loaded_ = 0;
     for (uint32_t& w : w_) w = 0;
     for (uint32_t& w : width_) w = 0;
     stage_data_ = nullptr;
@@ -199,6 +198,27 @@ Gpu3dResult LayerProduct::DropStep(Gpu3d& gpu, void* a) {
     return r;
 }
 
+Gpu3dResult LayerProduct::MakeStageStep(Gpu3d& gpu, void* a) {
+    LayerProduct& m = *(LayerProduct*)a;
+    const Gpu3dResult r = gpu.CreateResource(m.ctx_, ResourceKind::Vertex, m.stage_bytes_, 1, &m.stage_);
+    if (r == Gpu3dResult::Ok) m.stage_data_ = (float*)gpu.Data(m.ctx_, m.stage_);
+    else m.stage_ = 0;
+    return r;
+}
+Gpu3dResult LayerProduct::FreeStageStep(Gpu3d& gpu, void* a) {
+    LayerProduct& m = *(LayerProduct*)a;
+    const Gpu3dResult r = m.stage_ ? gpu.DestroyResource(m.ctx_, m.stage_) : Gpu3dResult::Ok;
+    m.stage_ = 0;
+    m.stage_data_ = nullptr;
+    return r;
+}
+Gpu3dResult LayerProduct::HoldStage(Run run) {
+    return stage_ ? Gpu3dResult::Ok : run(MakeStageStep, this);
+}
+void LayerProduct::FreeStage(Run run) {
+    if (ctx_ && stage_) run(FreeStageStep, this);
+}
+
 // The stage is lent: reads the layer back and compares its sum
 Gpu3dResult LayerProduct::Compare(Run run, Piece& p) {
     uint32_t sum = kSumStart;
@@ -219,7 +239,9 @@ Gpu3dResult LayerProduct::LoadWeights(Run run, uint32_t layer, Source source, vo
     if (layer >= layers_ || (loaded_ >> layer & 1)) return Gpu3dResult::BadArgs;
     if (LayerBytes(layer) > allowance) return Gpu3dResult::NoMemory;
     Piece p = { this, layer, 0, 0 };
-    Gpu3dResult r = run(CreateStep, &p);
+    Gpu3dResult r = HoldStage(run);
+    if (r != Gpu3dResult::Ok) return r;
+    r = run(CreateStep, &p);
     if (r != Gpu3dResult::Ok) return r;
     r = run(StageStep, &p);
     uint32_t sum = kSumStart;
@@ -243,11 +265,17 @@ Gpu3dResult LayerProduct::CheckWeights(Run run, uint32_t layer) {
     if (!ctx_) return Gpu3dResult::BadContext;
     if (layer >= layers_ || !(loaded_ >> layer & 1)) return Gpu3dResult::BadArgs;
     Piece p = { this, layer, 0, 0 };
-    Gpu3dResult r = run(StageStep, &p);
+    const bool had = stage_ != 0;
+    Gpu3dResult r = HoldStage(run);
     if (r != Gpu3dResult::Ok) return r;
-    r = Compare(run, p);
-    const Gpu3dResult back = run(UnstageStep, &p);
-    return r != Gpu3dResult::Ok ? r : back;
+    r = run(StageStep, &p);
+    if (r == Gpu3dResult::Ok) {
+        r = Compare(run, p);
+        const Gpu3dResult back = run(UnstageStep, &p);
+        if (r == Gpu3dResult::Ok) r = back;
+    }
+    if (!had) FreeStage(run);
+    return r;
 }
 
 void LayerProduct::Draw(CommandStream& s, uint32_t k, uint32_t x, uint32_t n) const {
