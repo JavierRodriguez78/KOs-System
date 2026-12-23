@@ -1614,11 +1614,19 @@ file(GLOB_RECURSE KOS_DISK_CONTENT CONFIGURE_DEPENDS
 file(GLOB_RECURSE KOS_FIXTURE_CONTENT CONFIGURE_DEPENDS
     "${KOS_ROOT_DIR}/../tools/fixtures/vfat/*")
 
+# The kernel embeds immutable copies of the same protected ELF files that
+# seed generation installs. Make must not run their custom commands concurrently
+# from kernel_objs and diskimg (or the VFAT fixture). A shared target completes
+# them once; file dependencies below keep incremental rebuilds correct.
+list(REMOVE_DUPLICATES KOS_DISK_SYSTEM_BIN_DEPS)
+add_custom_target(system_bin_images DEPENDS ${KOS_DISK_SYSTEM_BIN_DEPS})
+add_dependencies(kernel_objs system_bin_images)
+
 add_custom_command(
     OUTPUT "${KOS_SEED}"
     COMMAND python3 "${KOS_DISK_TOOL}" build --outdir "${KOS_ARTIFACT_DIR}"
             --source "${KOS_DISK_SOURCE}" ${KOS_DISK_SYSTEM_BIN_ARGS} --apps ${KOS_APPS}
-    DEPENDS apps ${KOS_APP_FILES} ${KOS_DISK_SYSTEM_BIN_DEPS} ${KOS_DISK_CONTENT} "${KOS_DISK_TOOL}" "${KOS_ROOT_DIR}/../tools/system_bin.py" "${KOS_INCLUDE_DIR}/lib/system_bin_manifest.inc" "${CMAKE_CURRENT_LIST_FILE}"
+    DEPENDS apps system_bin_images ${KOS_APP_FILES} ${KOS_DISK_SYSTEM_BIN_DEPS} ${KOS_DISK_CONTENT} "${KOS_DISK_TOOL}" "${KOS_ROOT_DIR}/../tools/system_bin.py" "${KOS_INCLUDE_DIR}/lib/system_bin_manifest.inc" "${CMAKE_CURRENT_LIST_FILE}"
     COMMENT "Building a new FAT32 template (no changes to disk.img)"
     VERBATIM)
 add_custom_target(diskimg DEPENDS "${KOS_SEED}")
@@ -1627,7 +1635,7 @@ add_custom_command(
     OUTPUT "${KOS_VFAT_FIXTURE}"
     COMMAND python3 "${KOS_DISK_TOOL}" build --outdir "${KOS_ARTIFACT_DIR}"
             --source "${KOS_DISK_SOURCE}" --fixture ${KOS_DISK_SYSTEM_BIN_ARGS} --apps ${KOS_APPS}
-    DEPENDS apps ${KOS_APP_FILES} ${KOS_DISK_SYSTEM_BIN_DEPS} ${KOS_DISK_CONTENT} ${KOS_FIXTURE_CONTENT} "${KOS_DISK_TOOL}" "${KOS_ROOT_DIR}/../tools/system_bin.py" "${KOS_INCLUDE_DIR}/lib/system_bin_manifest.inc" "${CMAKE_CURRENT_LIST_FILE}"
+    DEPENDS apps system_bin_images ${KOS_APP_FILES} ${KOS_DISK_SYSTEM_BIN_DEPS} ${KOS_DISK_CONTENT} ${KOS_FIXTURE_CONTENT} "${KOS_DISK_TOOL}" "${KOS_ROOT_DIR}/../tools/system_bin.py" "${KOS_INCLUDE_DIR}/lib/system_bin_manifest.inc" "${CMAKE_CURRENT_LIST_FILE}"
     COMMENT "Building an isolated VFAT test disk"
     VERBATIM)
 add_custom_target(diskimg-vfat-fixture DEPENDS "${KOS_VFAT_FIXTURE}")
