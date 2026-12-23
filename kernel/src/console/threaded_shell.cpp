@@ -1230,10 +1230,19 @@ void ThreadedShell::OnKeyPressed(char key) {
 #endif
     
     if (key == '\n' || key == '\r') {
+        input_buffer[input_buffer_pos] = '\0';
+        History().Add(input_buffer);
         input_ready = true;
         TTY::Write("\n");
+    } else if ((uint8_t)key == 0xF3 || (uint8_t)key == 0xF4) {
+        // Up, Down: the lines run before in this terminal
+        input_buffer[input_buffer_pos] = '\0';
+        LineHistory& h = History();
+        const char* line = (uint8_t)key == 0xF3 ? h.Older(input_buffer) : h.Newer();
+        if (line) ReplaceLine(line);
     } else if (key == '\b' || key == 127) {
         // Backspace
+        History().StopBrowsing();
         if (input_buffer_pos > 0) {
             input_buffer_pos--;
             input_buffer[input_buffer_pos] = '\0';
@@ -1241,11 +1250,35 @@ void ThreadedShell::OnKeyPressed(char key) {
         }
     } else if (!lineOverflow && key >= 32 && key <= 126) {
         if (input_buffer_pos == SHELL_BUFFER_SIZE - 1) { lineOverflow = true; return; }
+        History().StopBrowsing();
         // Printable character
         input_buffer[input_buffer_pos++] = key;
         char str[2] = {key, '\0'};
         TTY::Write(str); // Write single character as string
     }
+}
+
+namespace {
+// One history per graphical terminal, and one for a shell without one. In
+// static memory: the kernel's delete does not free, and a terminal's shell
+// is made again with every new terminal.
+LineHistory s_histories[kos::gfx::Terminal::kMaxTerminals + 1];
+}
+
+LineHistory& ThreadedShell::History() {
+    const int32_t t = terminal;
+    return s_histories[t >= 0 && t < kos::gfx::Terminal::kMaxTerminals ? t : kos::gfx::Terminal::kMaxTerminals];
+}
+
+void ThreadedShell::ReplaceLine(const char* line) {
+    while (input_buffer_pos > 0) { --input_buffer_pos; TTY::Write("\b \b"); }
+    lineOverflow = false;
+    while (line[input_buffer_pos] && input_buffer_pos + 1 < SHELL_BUFFER_SIZE) {
+        input_buffer[input_buffer_pos] = line[input_buffer_pos];
+        ++input_buffer_pos;
+    }
+    input_buffer[input_buffer_pos] = '\0';
+    TTY::Write(input_buffer);
 }
 
 void ThreadedShell::GetStatus(uint32_t* total_commands, uint32_t* active_threads) const {
@@ -1436,6 +1469,7 @@ namespace kos::console::ThreadedShellAPI {
         if (!sh) return false;
         if (!sh->Initialize()) { delete sh; return false; }
         sh->SetTerminal(term);
+        sh->History().Clear();          // a new terminal starts with no lines
         // Hand the shell to its thread (one spawn at a time).
         for (int i = 0; i < 100 && s_pending; ++i) SchedulerAPI::SleepThread(5);
         if (s_pending) { delete sh; return false; }

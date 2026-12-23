@@ -1560,6 +1560,11 @@ add_custom_target(shell-scrollback-test
     COMMAND python3 "${KOS_ROOT_DIR}/../tools/shell_scrollback_test.py" "${ISO_OUT}" "${KOS_SEED}"
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 
+# Up and Down at the shells' prompts (kernel/docs/shell_history.md)
+add_custom_target(shell-history-test
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/shell_history_test.py" "${ISO_OUT}" "${KOS_SEED}"
+    DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+
 # The keyboard's layout: ES by default, the taskbar's button, saved on the
 # disk (kernel/docs/keyboard.md)
 add_custom_target(keyboard-layout-test

@@ -114,6 +114,7 @@ Also see the [login](docs/media/screenshot-login.png),
 
 ### Drivers
 - PS/2 keyboard and mouse, including the **VMware absolute pointer** (the mouse stays in sync with the host cursor under QEMU). Spanish (default) or US [keyboard layout](kernel/docs/keyboard.md), chosen from the taskbar and saved on the disk.
+- Shells keep the last 50 command lines of each terminal: <kbd>Up</kbd> and <kbd>Down</kbd> at the prompt walk them ([shell history](kernel/docs/shell_history.md)).
 - ATA disk access with **FAT32** (and FAT16) filesystem support, including **VFAT long file names** (spaces, accents, UTF-8) with their 8.3 aliases kept, for creating, renaming and deleting files ([VFAT](kernel/docs/vfat.md)).
 - Framebuffer graphics through VESA/Bochs VGA and a **VMware SVGA II** backend with a hardware cursor and accelerated screen updates. A **virtio-gpu with VirGL** draws 3D with the host's GPU (resources, fences, shaders, depth, culling and textures), and when it is the display the desktop is [composed by the GPU](kernel/docs/virtio_gpu.md#the-desktop-on-the-device).
 - **Intel HD Audio**: controller reset, codec discovery, an analog output route and DMA playback ([HD Audio driver](kernel/docs/audio_hda.md)).
