@@ -2,7 +2,7 @@
 
 namespace kos::lib::system_bin {
     enum class Capability { None, RootLanDiagnostic, TraceDiagnostic, ForegroundConsole };
-    enum class Image { HelloUser, Traceroute, Browser, KCurses };
+    enum class Image { HelloUser, Traceroute, Browser, KCurses, Help };
     enum class Format { Elf32I386 };
 
     struct Entry {

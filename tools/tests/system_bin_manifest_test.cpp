@@ -47,6 +47,11 @@ static_assert(Resolve(BothAliases, 2, "alias", false).match == Match::Ambiguous)
 constexpr Entry DuplicateAlias{"two", "/bin/two.uelf", "alias", "alias", 1, Capability::None, Image::HelloUser, Format::Elf32I386, true};
 static_assert(!ValidManifest(&DuplicateAlias, 1));
 
+static_assert(Resolve("help", false).entry->image == Image::Help);
+static_assert(Resolve("/bin/help.uelf", true).entry == Resolve("help", false).entry);
+static_assert(Resolve("help", false).entry->capability == Capability::ForegroundConsole);
+static_assert(Resolve("/home/users/0/help.uelf", true).match == Match::Missing);
+
 int main() {
     unsigned char trusted[64] = {0x7f, 'E', 'L', 'F', 1, 1, 1};
     trusted[16] = 2; trusted[18] = 3;

@@ -5,3 +5,4 @@ KOS_SYSTEM_BIN("portcheck", "/bin/portcheck.uelf", "", "", 1, RootLanDiagnostic,
 KOS_SYSTEM_BIN("traceroute", "/bin/traceroute.uelf", "", "", 1, TraceDiagnostic, Traceroute, AlwaysEnabled)
 KOS_SYSTEM_BIN("browser", "/bin/browser.uelf", "", "", 1, None, Browser, AlwaysEnabled)
 KOS_SYSTEM_BIN("kcurses", "/bin/kcurses.uelf", "kcurses_demo", "kcursers_demo", 1, ForegroundConsole, KCurses, AlwaysEnabled)
+KOS_SYSTEM_BIN("help", "/bin/help.uelf", "", "", 1, ForegroundConsole, Help, AlwaysEnabled)

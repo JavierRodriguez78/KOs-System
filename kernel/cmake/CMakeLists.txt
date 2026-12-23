@@ -454,8 +454,7 @@ add_custom_command(OUTPUT "${KOS_USER_HELLO_ELF}"
     DEPENDS "${KOS_ROOT_DIR}/user/crt0.S" "${KOS_ROOT_DIR}/user/hello.c"
                 "${KOS_ROOT_DIR}/user/portcheck.inc" "${KOS_ROOT_DIR}/user/diagnostic_io.h" "${KOS_INCLUDE_DIR}/kos/portcheck_service.h"
             "${KOS_INCLUDE_DIR}/kos/kcurses.h"
-            "${KOS_ROOT_DIR}/user/top_panel.inc" "${KOS_ROOT_DIR}/user/help_browser.inc"
-            "${KOS_ROOT_DIR}/user/help_catalog.inc" "${KOS_INCLUDE_DIR}/lib/libc/keys.h"
+            "${KOS_ROOT_DIR}/user/top_panel.inc" "${KOS_INCLUDE_DIR}/lib/libc/keys.h"
             "${KOS_ROOT_DIR}/user/user_i386.ld" "${KOS_INCLUDE_DIR}/kos/user_syscall.h"
             "${KOS_INCLUDE_DIR}/kos/user_tcp.h" "${KOS_INCLUDE_DIR}/kos/user_tcp_test.h"
             "${KOS_INCLUDE_DIR}/kos/user_net.h" "${KOS_INCLUDE_DIR}/kos/user_system.h"
@@ -523,6 +522,31 @@ set_source_files_properties("${KOS_USER_KCURSES_EMBED}" PROPERTIES OBJECT_DEPEND
 target_sources(kernel_objs PRIVATE "${KOS_USER_KCURSES_EMBED}")
 list(APPEND KOS_DISK_SYSTEM_BIN_ARGS --system-bin kcurses "${KOS_USER_KCURSES_ELF}")
 list(APPEND KOS_DISK_SYSTEM_BIN_DEPS "${KOS_USER_KCURSES_ELF}")
+
+# Dedicated protected help ELF; the embedded copy is an integrity reference.
+set(KOS_USER_HELP_ELF "${CMAKE_CURRENT_BINARY_DIR}/help.uelf")
+set(KOS_USER_HELP_OBJ "${CMAKE_CURRENT_BINARY_DIR}/help-user.o")
+set(KOS_USER_HELP_CRT "${CMAKE_CURRENT_BINARY_DIR}/help-crt0.o")
+set(KOS_USER_HELP_EMBED "${CMAKE_CURRENT_BINARY_DIR}/help-embedded.S")
+add_custom_command(OUTPUT "${KOS_USER_HELP_ELF}"
+    COMMAND "${CMAKE_C_COMPILER}" -m32 -I "${KOS_INCLUDE_DIR}" -c
+            "${KOS_ROOT_DIR}/user/crt0.S" -o "${KOS_USER_HELP_CRT}"
+    COMMAND "${CMAKE_C_COMPILER}" -m32 -march=i386 -std=c11 -O2 -ffreestanding
+            -fno-pie -fno-pic -fno-stack-protector -fno-asynchronous-unwind-tables
+            -Wall -Wextra -Werror -I "${KOS_INCLUDE_DIR}" -c
+            "${KOS_ROOT_DIR}/user/help.c" -o "${KOS_USER_HELP_OBJ}"
+    COMMAND "${CMAKE_LINKER}" -m elf_i386 -z max-page-size=0x1000 --build-id=none
+            -T "${KOS_ROOT_DIR}/user/user_i386.ld" -o "${KOS_USER_HELP_ELF}"
+            "${KOS_USER_HELP_CRT}" "${KOS_USER_HELP_OBJ}"
+    DEPENDS "${KOS_ROOT_DIR}/user/help.c" "${KOS_ROOT_DIR}/user/help_browser.inc" "${KOS_ROOT_DIR}/user/help_catalog.inc" "${KOS_INCLUDE_DIR}/kos/help_status.h" "${KOS_INCLUDE_DIR}/kos/kcurses.h" "${KOS_INCLUDE_DIR}/lib/libc/keys.h"
+            "${KOS_ROOT_DIR}/user/crt0.S" "${KOS_ROOT_DIR}/user/user_i386.ld"
+            "${KOS_INCLUDE_DIR}/kos/user_process_monitor.h" "${KOS_INCLUDE_DIR}/kos/user_syscall.h"
+    VERBATIM)
+configure_file("${KOS_ROOT_DIR}/user/help_embedded.S.in" "${KOS_USER_HELP_EMBED}" @ONLY)
+set_source_files_properties("${KOS_USER_HELP_EMBED}" PROPERTIES OBJECT_DEPENDS "${KOS_USER_HELP_ELF}")
+target_sources(kernel_objs PRIVATE "${KOS_USER_HELP_EMBED}")
+list(APPEND KOS_DISK_SYSTEM_BIN_ARGS --system-bin help "${KOS_USER_HELP_ELF}")
+list(APPEND KOS_DISK_SYSTEM_BIN_DEPS "${KOS_USER_HELP_ELF}")
 
 # Compile the same KCC frontend against Ring 3 stubs, never the legacy table.
 set(KOS_KCC_USER_ELF "${CMAKE_CURRENT_BINARY_DIR}/kcc-user.elf")

@@ -89,3 +89,14 @@ after verification and ELF preparation, to the currently attached terminal;
 captured or background output gets no console surface. The SDK remains
 shared with top, help and portcheck. The KCC educational example remains
 independent and does not receive the system panel privilege.
+
+## Dynamic help catalog (#413)
+
+The protected /bin/help.uelf uses the verified foreground console role only
+for interactive launches. Name, exact path and list/detail output use a
+single executable, no embedded fallback. Its launch-time catalog snapshot
+uses the same immutable manifest and image-verification function as the
+launcher, and uses the actual bundled routes plus per-sheet shell metadata.
+An alias inherits its canonical file's availability. The status of a stub,
+missing/foreign binary or disabled profile is not reported as installed.
+Requirements remain separate from the route state; no examples are run.

@@ -15,6 +15,7 @@ on:
       - 'tools/system_bin.py'
       - 'tools/tests/system_bin_*'
       - 'kernel/include/lib/system_bin*'
+      - 'kernel/include/kos/help_status.h'
       - 'tools/portcheck_qemu_test.py'
       - 'tools/browser_offline_test.py'
       - 'tools/shell_scrollback_test.py'
@@ -32,6 +33,7 @@ on:
       - 'tools/system_bin.py'
       - 'tools/tests/system_bin_*'
       - 'kernel/include/lib/system_bin*'
+      - 'kernel/include/kos/help_status.h'
       - 'tools/portcheck_qemu_test.py'
       - 'tools/browser_offline_test.py'
       - 'tools/shell_scrollback_test.py'
@@ -66,5 +68,23 @@ jobs:
               export KOS_QEMU_ACCEL=tcg
               cmake -S . -B \"\$1/kos-portcheck\"
               cmake --build \"\$1/kos-portcheck\" --parallel 4 --target portcheck-test ring3-browser-offline-test ring3-kcurses-top-test ring3-help-test
+            " _ "$3"
+          ' _ "$(id -u)" "$(id -g)" "$RUNNER_TEMP"
+
+  help-without-portcheck:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash tools/ci_install_qemu_deps.sh
+      - name: Catalog reflects disabled manifest entries
+        run: |
+          sudo unshare --net bash -ec '
+            ip link set dev lo up
+            exec setpriv --reuid "$1" --regid "$2" --init-groups bash -ec "
+              export KOS_QEMU_ACCEL=tcg
+              cmake -S . -B \"\$1/kos-help-disabled\" -DKOS_NORMAL_PORTCHECK=OFF -DKOS_USER_PORTCHECK=OFF
+              cmake --build \"\$1/kos-help-disabled\" --parallel 4 --target iso diskimg
+              python3 -B tools/ring3_help_test.py \"\$1/kos-help-disabled/mykernel.iso\" \"\$1/kos-help-disabled/images/kos-seed.img\" --disabled-profile
             " _ "$3"
           ' _ "$(id -u)" "$(id -g)" "$RUNNER_TEMP"

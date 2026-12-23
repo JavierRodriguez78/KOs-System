@@ -523,7 +523,6 @@ static int monitor_sample(uint32_t n, const kos_user_monitor_info_t* previous,
 }
 
 #include "top_panel.inc"
-#include "help_browser.inc"
 
 // Captured output and explicit sample counts stay as bounded plain text.
 static int top_command(int argc, char** argv) {
@@ -1558,7 +1557,6 @@ int main(int argc, char** argv) {
     uint16_t cs;
     __asm__ volatile ("movw %%cs, %0" : "=r"(cs));
     if ((cs & 3) != 3 || demo_revision != 1) return 1;
-    if (argc > 0 && eq(argv[0], "help")) return help_command(argc, argv);
     if (argc == 2 && eq(argv[1], "trace-ungranted")) {
         const int32_t denied = kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, KOS_SC_TRACE_START),
                                                0x7f000001u, KOS_USER_TRACE_ICMP, 0);
