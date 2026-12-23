@@ -18,3 +18,4 @@ KOS_SYSTEM_BIN("sleep", "/bin/sleep.uelf", "", "", 1, None, Sleep, AlwaysEnabled
 KOS_SYSTEM_BIN("yield", "/bin/yield.uelf", "", "", 1, None, Yield, AlwaysEnabled)
 KOS_SYSTEM_BIN("netstats", "/bin/netstats.uelf", "", "", 1, None, Netstats, AlwaysEnabled)
 KOS_SYSTEM_BIN("rxsnap", "/bin/rxsnap.uelf", "", "", 1, None, Rxsnap, AlwaysEnabled)
+KOS_SYSTEM_BIN("cpustat", "/bin/cpustat.uelf", "", "", 1, CpuTelemetry, Cpustat, AlwaysEnabled)

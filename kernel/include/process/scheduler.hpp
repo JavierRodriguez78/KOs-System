@@ -15,6 +15,7 @@
 #include <arch/x86/hardware/cpu/smp.hpp>
 
 using namespace kos::common;
+namespace kos::process::telemetry { struct Counters; }
 
 namespace kos {
     namespace process {
@@ -194,6 +195,7 @@ namespace kos {
                                UserOutputSink sink = nullptr, void* sink_ctx = nullptr,
                                kos_user_exec_request_t* exec_request = nullptr);
             bool CanRequestUserExec();
+            bool ConsumeCpuRecordGrant(uint32_t seconds);
             int32_t SubmitUserExec(const kos_user_exec_request_t& request);
             bool GetUserBuildTarget(char (&target)[KOS_SC_CWD_CAPACITY], uint32_t& uid);
             bool CanAdminReadFiles();
@@ -231,6 +233,7 @@ namespace kos {
             // Tasks waiting in the ready queues, the CPUs' idle threads not
             // counted (CPU telemetry)
             uint32_t CountReadyTasks();
+            void ReadCpuTelemetryCounters(telemetry::Counters& out);
             // The background CPU quota (#78): set it (permille, held for
             // `lease_ticks`; kNormal = no limit), and read it back. Only
             // quota::QuotaControl (cpu_quota.cpp) should set it.

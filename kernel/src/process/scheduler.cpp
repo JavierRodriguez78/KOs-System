@@ -3,6 +3,8 @@
 #include <common/panic.hpp>
 #include <process/scheduler.hpp>
 #include <process/task_id.hpp>
+#include <process/cpu_telemetry.hpp>
+#include <kos/cpu_sample.h>
 #include <lib/user_exec_request.hpp>
 #include <lib/libc/keys.h>
 #include <audio/audio_kernel.hpp>
@@ -141,6 +143,7 @@ uint32_t Scheduler::CreateUserTask(uint32_t pd, uint32_t ip, uint32_t user_top,
             (context->control_pid && (!(context->control_pid & kIsolatedPidBit) ||
              context->control_pid == kIsolatedPidBit || context->uid == 0xffffffffu ||
              context->control_operation > KOS_SC_CONTROL_RESUME))) return 0;
+        if (context->grant_cpu_record && (context->uid != 0 || context->cpu_record_seconds > KOS_CPU_RECORD_MAX_S)) return 0;
         inherited = *context;
         // Never expose unused bytes of the caller's context storage.
         for (uint32_t i = length; i < sizeof(inherited.cwd); ++i) inherited.cwd[i] = 0;
@@ -770,6 +773,24 @@ ChildWait Scheduler::WaitUser(uint32_t child, uint32_t timeout_ticks, char* outp
         RaiseSwitch();
         irq_restore(flags);
     }
+}
+
+bool Scheduler::ConsumeCpuRecordGrant(uint32_t seconds) {
+    const auto flags = Lock();
+    const auto* actor = GetCurrentTask();
+    bool allowed = false;
+    if (actor && user_context(actor)) {
+        for (auto& item : user_completions) {
+            if (item.child != actor->task_id || item.reaped || item.exited || item.faulted || item.cancelled) continue;
+            if (item.context.uid == 0 && item.context.grant_cpu_record && item.context.cpu_record_seconds == seconds) {
+                allowed = true;
+                item.context.grant_cpu_record = false;
+            }
+            break;
+        }
+    }
+    Unlock(flags);
+    return allowed;
 }
 
 bool Scheduler::CanRequestUserExec() {
@@ -1412,6 +1433,23 @@ void Scheduler::GetBackgroundQuota(uint32_t& permille, uint32_t& ticks_left, uin
     ticks_left = bg_budget.Limited() && !lapsed ? bg_budget.expires_tick - current_tick : 0;
     expirations = bg_budget.expirations + (lapsed ? 1 : 0);
     Unlock(f);
+}
+
+void Scheduler::ReadCpuTelemetryCounters(telemetry::Counters& out) {
+    const auto flags = Lock();
+    out.detected = smp::DetectedCount();
+    out.cpus = out.online_mask = out.busy_ticks = out.idle_ticks = out.background_ticks = 0;
+    static_assert(smp::kMaxCpus == telemetry::kCpuSlots);
+    for (uint32_t i=0; i<smp::kMaxCpus; ++i) {
+        const auto& p = smp::g_cpus[i];
+        if (!p.online) continue;
+        ++out.cpus;
+        out.online_mask |= 1u<<i;
+        auto& c = out.core[i];
+        c.busy=p.busy_ticks; c.idle=p.idle_ticks; c.background=p.background_ticks;
+        out.busy_ticks+=c.busy; out.idle_ticks+=c.idle; out.background_ticks+=c.background;
+    }
+    Unlock(flags);
 }
 
 uint32_t Scheduler::CountReadyTasks() {

@@ -351,7 +351,7 @@ static int resolve_path(const char* base, const char* input, char out[KCC_PATH])
    directory /.kcc: system headers are /.kcc/include/<name>. */
 #define KCC_SYSFILE(sym) extern const char sym##_start[], sym##_end[];
 KCC_SYSFILE(kcc_urt_c) KCC_SYSFILE(kcc_inc_user_syscall_h) KCC_SYSFILE(kcc_inc_gfx_h)
-KCC_SYSFILE(kcc_inc_e1000_stats_h)
+KCC_SYSFILE(kcc_inc_e1000_stats_h) KCC_SYSFILE(kcc_inc_cpu_sample_h)
 KCC_SYSFILE(kcc_inc_audio_h) KCC_SYSFILE(kcc_inc_gfx3d_h) KCC_SYSFILE(kcc_g3d_internal_h)
 KCC_SYSFILE(kcc_g3d_device_h) KCC_SYSFILE(kcc_g3d_math_c) KCC_SYSFILE(kcc_g3d_context_c)
 KCC_SYSFILE(kcc_g3d_draw_c) KCC_SYSFILE(kcc_g3d_raster_c) KCC_SYSFILE(kcc_g3d_backend_c)
@@ -360,6 +360,7 @@ static const struct { const char* name; const char* start; const char* end; } g_
     {"/.kcc/runtime.c", kcc_urt_c_start, kcc_urt_c_end},
     {"/.kcc/include/kos/user_syscall.h", kcc_inc_user_syscall_h_start, kcc_inc_user_syscall_h_end},
     {"/.kcc/include/kos/e1000_stats.h", kcc_inc_e1000_stats_h_start, kcc_inc_e1000_stats_h_end},
+    {"/.kcc/include/kos/cpu_sample.h", kcc_inc_cpu_sample_h_start, kcc_inc_cpu_sample_h_end},
     {"/.kcc/include/kos/gfx.h", kcc_inc_gfx_h_start, kcc_inc_gfx_h_end},
     {"/.kcc/include/kos/audio.h", kcc_inc_audio_h_start, kcc_inc_audio_h_end},
     {"/.kcc/include/kos/gfx3d.h", kcc_inc_gfx3d_h_start, kcc_inc_gfx3d_h_end},

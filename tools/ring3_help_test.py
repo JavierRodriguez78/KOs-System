@@ -151,7 +151,7 @@ class Probe:
         detail("help sshd", "No implementado (aviso)")
         detail("help kcursers_demo", "Alias /bin (Ring 3)")
         detail("help cd", "Interno de consola")
-        detail("help cpustat", "Interno de consola" if self.graphical else "Solo otra consola")
+        detail("help cpustat", "Instalado /bin (Ring 3)")
         detail("/bin/help.uelf --list", "ield - Interno de consola")
         command("help nonexistent")
         wait(lambda: regular("comando no incluido"), "unknown command error")

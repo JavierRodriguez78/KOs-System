@@ -493,7 +493,7 @@ void ThreadedShell::RunCommandLine() {
         TTY::Write("  mqrecv <q> [n] - Receive IPC message\n");
         
         TTY::Write("\nCPU telemetry:\n");
-        TTY::Write("  cpustat [N|stream S] - Last N one-second samples: CPU, input latency, RAM, background work\n");
+        TTY::Write("  cpustat [N|stream S|record S] - Ring 3 CPU telemetry\n");
         TTY::Write("  cpuload T S [B] [fg] - Load: T threads for S seconds, in bursts of B (background unless fg)\n");
         TTY::Write("  cpuquota [on|off|-10|-5|0|+5|+10 [S]|sweep S] - Background CPU quota\n");
         TTY::Write("  cpumodel [test] - The adaptive CPU model; test: its self-check\n");
@@ -527,44 +527,6 @@ void ThreadedShell::RunCommandLine() {
         // On the desktop, a window: the compositor would paint over pixels
         // put straight on the framebuffer
         if (!kos::ui::logowin::Open()) kos::console::PrintLogoFramebuffer32();
-        input_buffer_pos = 0;
-        return;
-    }
-
-    // Fast-path: CPU and desktop telemetry (#80). `cpustat [N]` prints the
-    // last N samples (5 by default, at most 64); the lines also go to the
-    // serial log, prefixed `cpustat:`, for tools/cpu_telemetry_test.py.
-    if (String::strcmp((const int8_t*)command, (const int8_t*)"cpustat", 7) == 0 && command[7] == '\0') {
-        // `cpustat stream N`: each new sample to the serial log for N seconds
-        if (args && String::strcmp((const int8_t*)args, (const int8_t*)"stream", 6) == 0 && (args[6] == ' ' || !args[6])) {
-            uint32_t seconds = 0;
-            const char* p = args + 6;
-            while (*p == ' ') ++p;
-            for (; *p >= '0' && *p <= '9' && seconds < 100000; ++p) seconds = seconds * 10 + (uint32_t)(*p - '0');
-            kos::process::telemetry::Stream(seconds);
-            char line[64];
-            kos::sys::snprintf(line, sizeof line, "cpustat-stream: %u s\n", seconds);
-            TTY::Write(line);
-            kos::lib::serial_write(line);
-            input_buffer_pos = 0;
-            return;
-        }
-        uint32_t n = 5;
-        if (args && *args >= '0' && *args <= '9') {
-            n = 0;
-            for (const char* p = args; *p >= '0' && *p <= '9' && n < 1000; ++p) n = n * 10 + (uint32_t)(*p - '0');
-        }
-        if (n == 0) n = 1;
-        if (n > kos::process::telemetry::kHistory) n = kos::process::telemetry::kHistory;
-        static kos::process::telemetry::Sample samples[kos::process::telemetry::kHistory];
-        const uint32_t got = kos::process::telemetry::Copy(samples, n);
-        if (!got) TTY::Write("cpustat: no samples yet (one a second after boot)\n");
-        for (uint32_t i = 0; i < got; ++i) {
-            char line[384];
-            kos::process::telemetry::Format(samples[i], line, sizeof line);
-            TTY::Write(line); TTY::Write("\n");
-            kos::lib::serial_write("cpustat: "); kos::lib::serial_write(line); kos::lib::serial_write("\n");
-        }
         input_buffer_pos = 0;
         return;
     }

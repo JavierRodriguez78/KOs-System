@@ -38,7 +38,7 @@ def measure(iso, seed, name, policy, seconds):
         def drawing():
             return any(x["frames"] for x in d.stats()[-2:])
 
-        d.command(f"cpustat stream {seconds + 240}", r"cpustat-stream: .*")
+        d.command(f"cpustat record {seconds + 240}", r"cpustat-stream: .*")
         d.typ(program)
         wait(drawing, "the program's frames", 40)
         shells = d.log().count("Threaded shell created")

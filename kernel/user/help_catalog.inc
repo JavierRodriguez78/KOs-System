@@ -11,7 +11,7 @@ KOS_HELP_ENTRY("cpuadapt", "CPU", "Terminal grafico", "Consulta las decisiones d
 KOS_HELP_ENTRY("cpuload", "CPU", "Terminal grafico", "Genera una carga acotada para comparar el rendimiento del sistema.", "cpuload <hilos> <segundos> [rafaga] [fg]", "cpuload 1 2", SHELL_GUI)
 KOS_HELP_ENTRY("cpumodel", "CPU", "Terminal grafico", "Muestra el modelo de CPU o ejecuta su autocomprobacion.", "cpumodel [test]", "cpumodel test", SHELL_GUI)
 KOS_HELP_ENTRY("cpuquota", "CPU", "Terminal grafico", "Consulta o ajusta la cuota de tareas de fondo. Sin argumentos solo informa.", "cpuquota [on|off|ajuste [segundos]|sweep segundos]", "cpuquota", SHELL_GUI)
-KOS_HELP_ENTRY("cpustat", "CPU", "Terminal grafico", "Muestra muestras de CPU, latencia, memoria y trabajo de fondo.", "cpustat [N|stream segundos]", "cpustat 5", SHELL_GUI)
+KOS_HELP_ENTRY("cpustat", "CPU", "Ring 3; solo lectura", "Muestra telemetria global y por CPU. Stream se cancela con Ctrl+C. Record es captura serial pasiva solo para root.", "cpustat [N|stream S|record S]", "cpustat 5", AUTO)
 KOS_HELP_ENTRY("cube3d", "Multimedia", "Escritorio grafico", "Abre la demostracion de un cubo 3D en una ventana.", "cube3d", "cube3d", AUTO)
 KOS_HELP_ENTRY("cursor", "Consola", "Consola de texto; requiere graficos", "Consulta o cambia el estilo del puntero del raton.", "cursor [crosshair|triangle]", "cursor triangle", SHELL_TEXT)
 KOS_HELP_ENTRY("date", "Sistema", "Ring 3; lectura", "Muestra la fecha y hora del reloj. -u usa el modo UTC del comando.", "date [-u] [+FORMATO]", "date -u +%Y-%m-%d", AUTO)

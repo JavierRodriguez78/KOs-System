@@ -29,7 +29,7 @@ def run(iso, seed, work, cpus):
         def drawing():
             return any(x["frames"] for x in d.stats()[-2:])
 
-        d.command("cpustat stream 600", r"cpustat-stream: .*")
+        d.command("cpustat record 600", r"cpustat-stream: .*")
         d.typ(C.CUBE)
         wait(drawing, "the program's frames", 40)
         shells = d.log().count("Threaded shell created")
@@ -55,7 +55,7 @@ def run(iso, seed, work, cpus):
         wait(lambda: any(x["quota"] == 100 for x in d.stats(behind)), "the quota back at 100%", 40)
         out["after"] = s.status()
         # It shares the serial port with the records, and could split one
-        d.command("cpustat stream 0", r"cpustat-stream: 0 s")
+        d.command("cpustat record 0", r"cpustat-stream: 0 s")
         out["records"] = s.records(64, 64)
         out["off"] = s.status("off")
         out["quota"] = fields(d.command("cpuquota", QUOTA))

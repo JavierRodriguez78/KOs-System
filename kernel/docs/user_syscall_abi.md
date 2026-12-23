@@ -432,3 +432,18 @@ Contadores de 32 bits módulo 2^32, salud/TX bajo bloqueo y RX muestreado
 independientemente. No accede a registros MMIO, no reclama descriptores
 ni envía tráfico. No contiene punteros, DMA, índices de ring, MAC, IP ni
 datos de paquetes. Disponible en cualquier contexto Ring 3 válido.
+
+### Telemetría CPU (#420)
+
+CPU_SAMPLE (94): EBX destino escribible, ECX 440, EDX secuencia (0 =
+la más reciente). Copia completa de kos_cpu_sample_t, esquema 1,
+con tamaño, versión, secuencia, número de muestras retenidas, ventana,
+máscaras de CPUs detectadas/en línea/válidas, datos agregados y deltas
+por CPU. No hay punteros, identificadores de tareas, APIC IDs ni contenido
+de eventos de entrada. E_AGAIN si no hay muestras, E_NOT_FOUND para una
+secuencia fuera del historial, E_ARGUMENT para tamaño incorrecto,
+E_ADDRESS para destino no permitido. No altera el planificador.
+CPU_RECORD (95): EBX segundos 0..3600, ECX=EDX=0. Solo una petición exacta
+del frontend cpustat verificado e iniciado por root en primer plano.
+Configura únicamente el plazo de captura serial pasiva (0 detiene);
+no cambia prioridad, cuotas ni afinidad. Otros contextos reciben E_ACCESS.

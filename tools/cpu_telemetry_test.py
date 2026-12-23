@@ -235,8 +235,12 @@ def check(rest, load, cpus, model=None, status=None):
            "too few input events reached the desktop")
     if model is not None:
         fields = dict(kv.split("=", 1) for kv in model.split() if "=" in kv)
-        vectors = len(re.findall(r"}, [0-4] },", (Path(__file__).resolve().parent.parent /
-                                                 "kernel/include/process/cpu_model_testdata.hpp").read_text()))
+        reference = (Path(__file__).resolve().parent.parent /
+                     "kernel/include/process/cpu_model_testdata.hpp").read_text()
+        # The CLI self-check reports the default model only. The same file
+        # also contains the separate deep-model vectors (not part of this count).
+        default_vectors = reference.split("constexpr Vector kVectors[] = {", 1)[1].split("};", 1)[0]
+        vectors = len(re.findall(r"}, [0-4] },", default_vectors))
         expect(model.endswith("PASS") and fields.get("failed") == "0", f"KOs model self-check: {model}")
         expect(int(fields.get("vectors", 0)) == vectors and fields.get("actions") == str(vectors),
                f"KOs model vectors: {model} (reference has {vectors})")

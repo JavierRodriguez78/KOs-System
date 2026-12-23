@@ -21,6 +21,7 @@ constexpr uint32_t kMaxLatencies = 256;      // input latencies kept per window
 constexpr uint32_t kHistory = 64;            // samples kept
 constexpr uint32_t kTickHz = 100;            // scheduler ticks a second, per CPU
 constexpr uint32_t kFramePauseUs = 3000000;  // longer without a frame: the program is not drawing
+constexpr uint32_t kCpuSlots = 16;
 constexpr uint32_t kNone = 0xFFFFFFFFu;      // "no value" (no events, no ticks)
 
 // Cumulative counters read at one instant. They wrap; a sample uses the
@@ -35,6 +36,8 @@ struct Counters {
     uint32_t frames = 0;             // frames the program in the active window showed
     uint32_t frame_time_us = 0;      // and the sum of the times between them
     uint64_t last_frame_us = 0;      // when the last one was; 0: none yet
+    uint32_t detected = 0, online_mask = 0;
+    struct Core { uint32_t busy=0, idle=0, background=0; } core[kCpuSlots];
 };
 
 struct Sample {
@@ -61,6 +64,11 @@ struct Sample {
     uint32_t background_units = 0;
     int32_t quota_permille = -1;     // background CPU quota in force (#78; 1000 = no limit); -1 unknown
     uint32_t cost_us = 0;            // the sampler's own time for this sample
+    uint32_t detected = 0, online_mask = 0, valid_mask = 0;
+    struct Core {
+        uint32_t busy_ticks=0, idle_ticks=0, background_ticks=0;
+        uint32_t cpu_permille=kNone, background_permille=kNone;
+    } core[kCpuSlots];
 };
 
 // ---- Pure functions (built on the host too: kernel/tests/telemetry) --------
@@ -92,8 +100,9 @@ uint32_t Copy(Sample* out, uint32_t max);
 // Writes each new sample to the serial log for `seconds` (0 stops): a data
 // set is taken without typing, which would itself be input (#81)
 void Stream(uint32_t seconds);
-// One line describing a sample (for the shell and the serial log)
-void Format(const Sample& s, char* out, uint32_t size);
+// Read an exact sequence (0 = newest), without moving or draining history.
+// Count is the retained history length from the same locked snapshot.
+bool Read(uint32_t seq, Sample& out, uint32_t& count);
 
 // `cpuload THREADS SECONDS`: a controlled background load. Each thread is a
 // background task pinned to a CPU in turn, at normal priority, counting work

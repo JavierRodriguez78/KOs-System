@@ -1,0 +1,7 @@
+# Immutable integrity reference for the installed executable.
+.section .rodata
+.global kos_cpustat_user_begin, kos_cpustat_user_end
+kos_cpustat_user_begin:
+    .incbin "@KOS_USER_CPUSTAT_ELF@"
+kos_cpustat_user_end:
+.section .note.GNU-stack,"",@progbits

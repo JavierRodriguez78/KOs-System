@@ -198,3 +198,20 @@ identifiers or register values. Counter snapshots are valid for normal
 users and root alike. The bare rxsnap command explicitly in LEGACY mode
 retains its old kernel-only maintenance route; /bin/rxsnap.uelf always
 selects the safe executable.
+
+## CPU telemetry (#420)
+
+cpustat.uelf is installed in both seeds. CPU_SAMPLE (94, ABI 1, 440-byte
+schema 1) returns a single coherent copied sample: size, version, history
+count, sequence, aggregate metrics, detected/online/valid masks and up to
+16 per-core busy, idle and background tick deltas and percentages. No task
+identities, pointers, APIC IDs, private input contents or quota mutation.
+The online core counters are read together under the scheduler lock;
+offline or unmeasurable windows are marked, never fabricated. A requested
+sequence that has expired returns E_NOT_FOUND. Empty initial history
+returns E_AGAIN. cpustat N reads history; cpustat stream S uses bounded
+sleep syscalls and is cancelable with Ctrl+C in its own foreground
+terminal. The historical passive serial recorder is separately requested
+as cpustat record S (0 stops, maximum 3600); its one-shot exact grant is
+root-only and derived from the verified image, not its name. It changes
+only a serial logging deadline, never the scheduler or background quota.

@@ -3,6 +3,8 @@
 #include <kos/user_syscall.h>
 #include <kos/user_net.h>
 #include <kos/e1000_stats.h>
+#include <kos/cpu_sample.h>
+#include <lib/cpu_sample_snapshot.hpp>
 #include <lib/e1000_stats_snapshot.hpp>
 #include <drivers/net/e1000/e1000_poll.h>
 #include <kos/user_dns.h>
@@ -416,6 +418,32 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
                          uaccess::Result::Ok ? KOS_SC_OK : KOS_SC_E_ADDRESS;
                 break;
             }
+            case KOS_SC_CPU_SAMPLE: {
+                if (frame.ecx != sizeof(kos_cpu_sample_t)) { result = KOS_SC_E_ARGUMENT; break; }
+                if (uaccess::CheckWritable(frame.ebx, sizeof(kos_cpu_sample_t)) != uaccess::Result::Ok) {
+                    result = KOS_SC_E_ADDRESS; break;
+                }
+                process::telemetry::Sample sample{};
+                uint32_t have = 0;
+                if (!process::telemetry::Read(frame.edx, sample, have)) {
+                    result = have ? KOS_SC_E_NOT_FOUND : KOS_SC_E_AGAIN;
+                    break;
+                }
+                const auto public_sample = kos::lib::MakeCpuSample(sample, have);
+                result = uaccess::CopyToUser(frame.ebx, &public_sample, sizeof(public_sample), sizeof(public_sample)) ==
+                         uaccess::Result::Ok ? KOS_SC_OK : KOS_SC_E_ADDRESS;
+                break;
+            }
+            case KOS_SC_CPU_RECORD:
+                if (frame.ebx > KOS_CPU_RECORD_MAX_S || frame.ecx || frame.edx)
+                    result = KOS_SC_E_ARGUMENT;
+                else if (kos::arch::x86::smp::CurrentCpu() != 0 ||
+                         !scheduler->ConsumeCpuRecordGrant(frame.ebx)) result = KOS_SC_E_ACCESS;
+                else {
+                    process::telemetry::Stream(frame.ebx);
+                    result = KOS_SC_OK;
+                }
+                break;
             case KOS_SC_E1000_STATS: {
                 if (frame.ecx != sizeof(kos_e1000_stats_t)) {
                     result = KOS_SC_E_ARGUMENT; break;

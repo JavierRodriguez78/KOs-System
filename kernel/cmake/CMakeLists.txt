@@ -776,6 +776,31 @@ target_sources(kernel_objs PRIVATE "${KOS_USER_RXSNAP_EMBED}")
 list(APPEND KOS_DISK_SYSTEM_BIN_ARGS --system-bin rxsnap "${KOS_USER_RXSNAP_ELF}")
 list(APPEND KOS_DISK_SYSTEM_BIN_DEPS "${KOS_USER_RXSNAP_ELF}")
 
+# Dedicated protected cpustat ELF; the embedded copy is an integrity reference.
+set(KOS_USER_CPUSTAT_ELF "${CMAKE_CURRENT_BINARY_DIR}/cpustat.uelf")
+set(KOS_USER_CPUSTAT_OBJ "${CMAKE_CURRENT_BINARY_DIR}/cpustat-user.o")
+set(KOS_USER_CPUSTAT_CRT "${CMAKE_CURRENT_BINARY_DIR}/cpustat-crt0.o")
+set(KOS_USER_CPUSTAT_EMBED "${CMAKE_CURRENT_BINARY_DIR}/cpustat-embedded.S")
+add_custom_command(OUTPUT "${KOS_USER_CPUSTAT_ELF}"
+    COMMAND "${CMAKE_C_COMPILER}" -m32 -I "${KOS_INCLUDE_DIR}" -c
+            "${KOS_ROOT_DIR}/user/crt0.S" -o "${KOS_USER_CPUSTAT_CRT}"
+    COMMAND "${CMAKE_C_COMPILER}" -m32 -march=i386 -std=c11 -O2 -ffreestanding
+            -fno-pie -fno-pic -fno-stack-protector -fno-asynchronous-unwind-tables
+            -Wall -Wextra -Werror -I "${KOS_INCLUDE_DIR}" -c
+            "${KOS_ROOT_DIR}/user/cpustat.c" -o "${KOS_USER_CPUSTAT_OBJ}"
+    COMMAND "${CMAKE_LINKER}" -m elf_i386 -z max-page-size=0x1000 --build-id=none
+            -T "${KOS_ROOT_DIR}/user/user_i386.ld" -o "${KOS_USER_CPUSTAT_ELF}"
+            "${KOS_USER_CPUSTAT_CRT}" "${KOS_USER_CPUSTAT_OBJ}"
+    DEPENDS "${KOS_ROOT_DIR}/user/cpustat.c" "${KOS_INCLUDE_DIR}/kos/cpustat_format.h" "${KOS_INCLUDE_DIR}/kos/cpustat_command.h" "${KOS_INCLUDE_DIR}/kos/user_syscall.h" "${KOS_INCLUDE_DIR}/kos/cpu_sample.h"
+            "${KOS_ROOT_DIR}/user/crt0.S" "${KOS_ROOT_DIR}/user/user_i386.ld"
+            "${KOS_INCLUDE_DIR}/kos/user_process_monitor.h" "${KOS_INCLUDE_DIR}/kos/user_syscall.h"
+    VERBATIM)
+configure_file("${KOS_ROOT_DIR}/user/cpustat_embedded.S.in" "${KOS_USER_CPUSTAT_EMBED}" @ONLY)
+set_source_files_properties("${KOS_USER_CPUSTAT_EMBED}" PROPERTIES OBJECT_DEPENDS "${KOS_USER_CPUSTAT_ELF}")
+target_sources(kernel_objs PRIVATE "${KOS_USER_CPUSTAT_EMBED}")
+list(APPEND KOS_DISK_SYSTEM_BIN_ARGS --system-bin cpustat "${KOS_USER_CPUSTAT_ELF}")
+list(APPEND KOS_DISK_SYSTEM_BIN_DEPS "${KOS_USER_CPUSTAT_ELF}")
+
 # Dedicated protected help ELF; the embedded copy is an integrity reference.
 set(KOS_USER_HELP_ELF "${CMAKE_CURRENT_BINARY_DIR}/help.uelf")
 set(KOS_USER_HELP_OBJ "${CMAKE_CURRENT_BINARY_DIR}/help-user.o")
@@ -810,7 +835,7 @@ set(KOS_KCC_USER_FILES_OBJ "${CMAKE_CURRENT_BINARY_DIR}/kcc-user-files.o")
 # kcc-user carries its runtime (kcc_urt.c), the <kos/...> headers and the
 # libgfx3d sources (kcc_urt_files.S lists them)
 set(KOS_KCC_USER_CARRIED
-    "${KOS_ROOT_DIR}/application/kcc_urt.c" "${KOS_INCLUDE_DIR}/kos/user_syscall.h" "${KOS_INCLUDE_DIR}/kos/e1000_stats.h"
+    "${KOS_ROOT_DIR}/application/kcc_urt.c" "${KOS_INCLUDE_DIR}/kos/user_syscall.h" "${KOS_INCLUDE_DIR}/kos/e1000_stats.h" "${KOS_INCLUDE_DIR}/kos/cpu_sample.h"
     "${KOS_INCLUDE_DIR}/kos/gfx.h" "${KOS_INCLUDE_DIR}/kos/audio.h" "${KOS_INCLUDE_DIR}/kos/gfx3d.h"
     "${KOS_ROOT_DIR}/libgfx3d/raster.c" "${KOS_ROOT_DIR}/libgfx3d/context.c" "${KOS_ROOT_DIR}/libgfx3d/math.c"
     "${KOS_ROOT_DIR}/libgfx3d/draw.c" "${KOS_ROOT_DIR}/libgfx3d/backend.c"
@@ -1977,6 +2002,10 @@ add_custom_target(ring3-sleep-yield-test
 
 add_custom_target(ring3-net-diag-bin-test
     COMMAND python3 "${KOS_ROOT_DIR}/../tools/ring3_net_diag_bin_test.py" "${ISO_OUT}" "${KOS_SEED}"
+    DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+
+add_custom_target(ring3-cpustat-bin-test
+    COMMAND python3 "${KOS_ROOT_DIR}/../tools/ring3_cpustat_bin_test.py" "${ISO_OUT}" "${KOS_SEED}"
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 
 if(KOS_RING3_KCC_TEST)

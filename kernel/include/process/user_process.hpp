@@ -12,6 +12,8 @@ namespace kos::process {
         int32_t terminal = -1;
         uint32_t terminal_window = 0;
         bool grant_stdin = false;
+        uint32_t cpu_record_seconds = 0; // verified foreground root passive recorder only
+        bool grant_cpu_record = false;
         bool grant_cancel = false; // Foreground sleep only: Ctrl+C, not input.
         bool grant_top_panel = false;  // Trusted foreground monitor only.
         bool grant_ping = false;
