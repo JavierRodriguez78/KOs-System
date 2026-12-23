@@ -142,7 +142,8 @@ if __name__=="__main__":
                     run(trusted,seed,graphical,Path(vm),trace_fd=fd,scenario=scenario)
                 assert fixture.sent and fixture.closed and fixture.silent
                 print(f"Portcheck kcurses: PASS ({cpu} vCPU, {'graphical' if graphical else 'text'}, open/closed/no reply, passive SSH)",flush=True)
-    os.environ["KOS_QEMU_CPUS"]="1"
-    with tempfile.TemporaryDirectory(prefix="portcheck-integrity-") as vm:
-        run(iso,seed,False,Path(vm),scenario=IntegrityScenario())
-    print("Default portcheck integrity and ungranted TCP/DNS: PASS",flush=True)
+    for cpu in (1, 4):
+        os.environ["KOS_QEMU_CPUS"] = str(cpu)
+        with tempfile.TemporaryDirectory(prefix="portcheck-integrity-") as vm:
+            run(iso,seed,False,Path(vm),scenario=IntegrityScenario())
+        print(f"Default portcheck integrity and ungranted TCP/DNS: PASS ({cpu} vCPU)",flush=True)

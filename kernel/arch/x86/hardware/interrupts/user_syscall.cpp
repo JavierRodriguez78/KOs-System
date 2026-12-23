@@ -329,9 +329,11 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
 #ifdef KOS_USER_DNS_PRIVATE
                 if (op == KOS_SC_DNS_POLL) { result = KOS_SC_E_OPERATION; break; }
 #endif
-                if (smp::CurrentCpu() != 0) { result = KOS_SC_E_UNSUPPORTED; break; }
+                // Deny ungranted DNS consistently on every CPU. Only an authorized
+                // request may reach the CPU0-only resolver and its arguments.
                 const auto owner = scheduler->GetUserNetworkGrant(op).owner;
                 if (!owner) { result = KOS_SC_E_ACCESS; break; }
+                if (smp::CurrentCpu() != 0) { result = KOS_SC_E_UNSUPPORTED; break; }
                 if (op == KOS_SC_DNS_START) {
                     char name[KOS_SC_DNS_MAX_NAME];
                     if (!frame.ecx || frame.ecx > sizeof(name)) { result = KOS_SC_E_ARGUMENT; break; }
