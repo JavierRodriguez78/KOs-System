@@ -102,6 +102,15 @@ constexpr uint32_t arp_retry_ms = 250;
 
 // A client is owned exclusively by the TCP worker. No PCB or mutable
 // buffer is visible to an application; #164 will broker its own handles.
+#ifdef KOS_USER_NET_WEB
+#ifdef KOS_USER_PORTCHECK
+constexpr auto ProfileEndpoint = PortcheckEndpoint;
+constexpr auto ProfilePacket = PortcheckPacket;
+#else
+constexpr auto ProfileEndpoint = WebEndpoint;
+constexpr auto ProfilePacket = WebPacket;
+#endif
+#endif
 struct Client {
     enum class State { Idle, Connecting, Connected, Eof, Error };
     tcp_pcb* pcb{};
@@ -111,6 +120,9 @@ struct Client {
     uint8_t rx[capacity];
     unsigned used{};
     uint32_t started_ms{};
+#ifdef KOS_USER_PORTCHECK
+    bool refused{};
+#endif
 
     static err_t connected(void* arg, tcp_pcb*, err_t e) {
         auto& self = *static_cast<Client*>(arg);
@@ -118,8 +130,11 @@ struct Client {
         return ERR_OK;
     }
 
-    static void error(void* arg, err_t) {
+    static void error(void* arg, [[maybe_unused]] err_t error_code) {
         auto& self = *static_cast<Client*>(arg);
+#ifdef KOS_USER_PORTCHECK
+        self.refused = self.state == State::Connecting && error_code == ERR_RST;
+#endif
         self.pcb = nullptr; // lwIP already freed it.
         self.state = State::Error;
     }
@@ -157,6 +172,9 @@ struct Client {
         constexpr bool local = false;
 #endif
         if (pcb || (!link.ip && !local) || !port) return false;
+#ifdef KOS_USER_PORTCHECK
+        refused = false;
+#endif
         used = 0;
         pcb = tcp_new_ip_type(IPADDR_TYPE_V4);
         if (!pcb) return false;
@@ -785,7 +803,7 @@ void service_mailboxes() {
 #elif defined(KOS_USER_NET_WEB)
                 IP_ADDR4(&peer, c.ipv4 >> 24, (c.ipv4 >> 16) & 255,
                          (c.ipv4 >> 8) & 255, c.ipv4 & 255);
-                const bool allowed = WebEndpoint(c.ipv4, c.port, link.ip, link.mask, link.gateway);
+                const bool allowed = ProfileEndpoint(c.ipv4, c.port, link.ip, link.mask, link.gateway);
 #else
                 IP_ADDR4(&peer, 10, 0, 2, 100);
 #ifdef KOS_USER_TCP_CLIENT
@@ -850,8 +868,13 @@ void service_mailboxes() {
             client.cancel();
             reply.result = KOS_SC_E_TIMEOUT;
         } else if (client.state != Client::State::Connected) {
+#ifdef KOS_USER_PORTCHECK
+            reply.result = client.refused ? KOS_SC_E_CONNREFUSED : KOS_SC_E_IO;
+            client.cancel();
+#else
             client.cancel();
             reply.result = KOS_SC_E_IO;
+#endif
         }
         finish_mail(connect, reply);
         socket.pending_connect = {};
@@ -1191,7 +1214,7 @@ err_t output(netif*, pbuf* p, const ip4_addr_t* dest) {
         ((unsigned(packet[20]) << 8) | packet[21]) != passive_port) return ERR_RTE;
 #elif defined(KOS_USER_NET_WEB)
     if (dst != ClientWord(packet + 16) ||
-        !WebPacket(packet, p->tot_len, link.ip, link.mask, link.gateway, true)) return ERR_RTE;
+        !ProfilePacket(packet, p->tot_len, link.ip, link.mask, link.gateway, true)) return ERR_RTE;
 #elif defined(KOS_USER_TCP_CLIENT)
     if (dst != mailbox_ip || !PrivateClientLink(link.ip, link.mask, link.gateway) ||
         !PrivateClientPacket(packet, p->tot_len, link.ip, true)) return ERR_RTE;
@@ -1332,7 +1355,7 @@ bool dequeue(Packet& packet) {
 void deliver(const Packet& packet) {
     if (packet.generation != link.generation || !link.ip) return;
 #ifdef KOS_USER_NET_WEB
-    if (!WebPacket(packet.bytes, packet.len, link.ip, link.mask, link.gateway, false)) return;
+    if (!ProfilePacket(packet.bytes, packet.len, link.ip, link.mask, link.gateway, false)) return;
     // Do not feed unsolicited packets to lwIP (which would emit a reset).
     // Only the worker owns these lists; TIME_WAIT still needs to finish.
     const auto* b = packet.bytes;
@@ -1759,7 +1782,7 @@ int32_t OpenMailboxPrivateClient(uint32_t owner, uint32_t address, uint32_t port
     const auto candidate = ReadLink();
     if (!WebLink(candidate.ip, candidate.mask, candidate.gateway))
         return KOS_SC_E_UNAVAILABLE;
-    if (!WebEndpoint(address, port, candidate.ip, candidate.mask, candidate.gateway))
+    if (!ProfileEndpoint(address, port, candidate.ip, candidate.mask, candidate.gateway))
         return KOS_SC_E_ACCESS;
 #else
     if (!PrivateClientEndpoint(address, port)) return KOS_SC_E_ACCESS;

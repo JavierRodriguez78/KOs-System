@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""Portcheck on a private, simulated Ethernet segment; no external traffic."""
+from pathlib import Path
+import os
+import struct
+import sys
+import tempfile
+from threading import Event
+sys.dont_write_bytecode = True
+from ring3_net_app_test import Peer, LOCAL, MASK, checksum, trace_fixture
+from browser_entropy_test import authorized_iso
+from shell_scrollback_test import run, glyph_text_origin
+from context_menu_test import wait
+
+class Fixture(Peer):
+    def __init__(self):
+        super().__init__()
+        self.ports = (22, 23, 443)
+        self.sent = False
+        self.closed = False
+        self.silent = False
+
+    def override(self, frame):
+        p = frame[14:]
+        if frame[12:14] != b"\x08\x00" or len(p) < 40 or p[9] != 6:
+            return super().override(frame)
+        mac = frame[6:12]
+        seg = p[20:int.from_bytes(p[2:4], "big")]
+        source, port, seq, ack, offset, flags, *_ = struct.unpack("!HHIIBBHHH", seg[:20])
+        assert p[12:16] == LOCAL and p[16:20] == self.ip and port in self.ports
+        assert checksum(LOCAL+self.ip+struct.pack("!BBH",0,6,len(seg))+seg)==0
+        assert len(seg)==(offset>>4)*4, "unexpected application payload"
+        if port == 23:
+            if flags & 2:
+                self.closed = True
+                return self.tcp_reply(mac, port, source, 0, seq+1, 0x14)
+            return b""
+        if port == 443:
+            if flags & 2:
+                self.silent = True
+            return b""
+        result = super().override(frame)
+        if flags == 0x10 and not self.sent:
+            flow = self.flows[port]
+            banner = b"SSH-2.0-KOsFixture\r\n"
+            self.sent = True
+            result = self.tcp_reply(mac, port, source, flow["send"], flow["recv"], 0x18, banner)
+            flow["send"] = (flow["send"]+len(banner)) & MASK
+        return result
+
+class Scenario:
+    def __init__(self):
+        self.completed = Event()
+
+    def prepare(self, _disk, temp):
+        self.vga = temp/"portcheck-vga.bin"
+
+    def qemu_args(self, _temp):
+        return ["-cpu","max,rdseed=on,hypervisor=on"]
+
+    def exercise(self, _shot, qmp, type_text, key):
+        def screen():
+            qmp("pmemsave",val=0xb8000,size=4000,filename=str(self.vga))
+            data = self.vga.read_bytes()[::2]
+            return "\n".join(data[i:i+80].decode("ascii","replace") for i in range(0,len(data),80))
+        def visible(text,timeout=25):
+            try:
+                wait(lambda: text in screen(),text,timeout)
+            except RuntimeError as err:
+                raise RuntimeError(screen()) from err
+        def command(line):
+            type_text(line)
+            key("ret")
+        command("portcheck 10.0.2.100 22 23 443")
+        visible("Complete - Up/Down, Q exits")
+        s=screen()
+        for port,state,expected,observed in ((22,"OPEN","SSH/SFTP","SSH"),(23,"CLOSED","Telnet","-"),(443,"NO REPLY","HTTPS","-")):
+            assert any(line.split()==[str(port),*state.split(),expected,observed] for line in s.splitlines()),s
+        raw=self.vga.read_bytes()
+        for word,color in (("OPEN",10),("CLOSED",12),("NO REPLY",14)):
+            pos=raw[::2].find(word.encode())
+            assert pos>=0 and raw[pos*2+1]&15==color, (word,color)
+        key("q")
+        visible("Expected service is conventional")
+        command("portcheck --text 8.8.8.8 80")
+        visible("80 DENIED")
+        self.completed.set()
+
+class GraphicalScenario(Scenario):
+    def exercise(self, shot, _qmp, type_text, key):
+        def shown(word, colour):
+            return glyph_text_origin(shot(), word, bytes.fromhex(colour))
+        type_text("portcheck 10.0.2.100 22 23 443")
+        key("ret")
+        wait(lambda: shown("Complete - Up/Down, Q exits", "55ffff"), "graphical completion", 30)
+        for word, colour in (("OPEN","55ff55"),("CLOSED","ff5555"),("NO REPLY","ffff55"),("SSH/SFTP","cbd5e1")):
+            wait(lambda: shown(word,colour),word,10)
+        key("q")
+        wait(lambda: not shown("Complete - Up/Down, Q exits", "55ffff"),"restored terminal",15)
+        self.completed.set()
+
+if __name__=="__main__":
+    iso,seed=[Path(p).resolve(strict=True) for p in sys.argv[1:]]
+    with tempfile.TemporaryDirectory(prefix="portcheck-test-") as root:
+        trusted=authorized_iso(iso,Path(root))
+        for cpu in (1,4):
+            os.environ["KOS_QEMU_CPUS"]=str(cpu)
+            for graphical in (False, True):
+                if os.environ.get("PORTCHECK_GUI_ONLY") and not graphical:
+                    continue
+                fixture=Fixture()
+                scenario=GraphicalScenario() if graphical else Scenario()
+                with tempfile.TemporaryDirectory(prefix="portcheck-vm-") as vm, trace_fixture(dns_queries=[],guest_completed=scenario.completed,frame_override=fixture.override) as (fd,_):
+                    run(trusted,seed,graphical,Path(vm),trace_fd=fd,scenario=scenario)
+                assert fixture.sent and fixture.closed and fixture.silent
+                print(f"Portcheck kcurses: PASS ({cpu} vCPU, {'graphical' if graphical else 'text'}, open/closed/no reply, passive SSH)",flush=True)

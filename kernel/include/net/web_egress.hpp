@@ -37,4 +37,23 @@ constexpr bool WebPacket(const uint8_t* b, unsigned len, uint32_t local, uint32_
         WebEndpoint(ClientWord(b + (outgoing ? 16 : 12)),
                     ClientPort(b + (outgoing ? 22 : 20)), local, mask, gateway);
 }
+// The diagnostic profile is intentionally restricted to a directly attached
+// RFC1918 subnet. It does not widen the separate web transport policy.
+constexpr bool PortcheckPrivate(uint32_t ip) {
+    return (ip & 0xff000000u) == 0x0a000000u ||
+           (ip & 0xfff00000u) == 0xac100000u ||
+           (ip & 0xffff0000u) == 0xc0a80000u;
+}
+constexpr bool PortcheckEndpoint(uint32_t ip, uint32_t port, uint32_t local, uint32_t mask, uint32_t gateway) {
+    return port > 0 && port <= 65535 && PortcheckPrivate(ip) && PortcheckPrivate(local) &&
+        WebRoute(ip, local, mask, gateway) && WebLocalHost(ip, local, mask);
+}
+constexpr bool PortcheckPacket(const uint8_t* b, unsigned len, uint32_t local, uint32_t mask,
+                              uint32_t gateway, bool outgoing) {
+    if (!ClientPacketShape(b, len)) return false;
+    return ClientPort(b + (outgoing ? 20 : 22)) >= 49152 &&
+        ClientWord(b + (outgoing ? 12 : 16)) == local &&
+        PortcheckEndpoint(ClientWord(b + (outgoing ? 16 : 12)),
+            ClientPort(b + (outgoing ? 22 : 20)), local, mask, gateway);
+}
 }

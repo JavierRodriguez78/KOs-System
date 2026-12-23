@@ -26,7 +26,7 @@ namespace kos::process {
         uint8_t tcp_fixture_peer = 0xff; // Kernel launcher assigns a distinct fixture or application role.
 #endif
         static constexpr uint8_t TcpFixtureListener = 3, TcpFixtureLocalClient = 4;
-        static constexpr uint8_t TcpLocalServer = 5, TcpLocalClient = 6, TcpPrivateServer = 7, TcpPrivateClient = 8;
+        static constexpr uint8_t TcpLocalServer = 5, TcpLocalClient = 6, TcpPrivateServer = 7, TcpPrivateClient = 8, TcpPortcheck = 9;
         // Nonzero, kernel-assigned pair for one isolated web document.
         uint32_t web_document = 0, web_origin = 0;
         bool stream_stdout = false; // Explicitly granted by a trusted launcher.
