@@ -1560,6 +1560,12 @@ add_custom_target(shell-scrollback-test
     COMMAND python3 "${KOS_ROOT_DIR}/../tools/shell_scrollback_test.py" "${ISO_OUT}" "${KOS_SEED}"
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 
+# The applications menu: search, log out with a program open, restart
+# (kernel/docs/desktop_apps.md)
+add_custom_target(start-menu-test
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/start_menu_test.py" "${ISO_OUT}" "${KOS_SEED}"
+    DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+
 add_custom_target(context-menu-test
     COMMAND cc -std=c11 -Wall -Wextra -Werror -I "${KOS_INCLUDE_DIR}"
             "${KOS_ROOT_DIR}/../tools/tests/context_menu_test.c" -o "${CMAKE_BINARY_DIR}/context-menu-unit"

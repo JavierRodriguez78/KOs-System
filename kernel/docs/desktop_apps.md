@@ -1,9 +1,37 @@
 # Desktop applications
 
 The **A** button of the taskbar opens the application menu, above the
-button. One click (or the arrows and Enter) opens an entry; a letter jumps
-to the next entry that starts with it. Esc, a click outside the menu or
-**A** again closes it.
+button. Each entry shows the application's picture, the same as its desktop
+icon (shrunk to 24 × 24), its name and its `Comment`. One click (or the
+arrows and Enter) opens an entry. Esc, a click outside the menu or **A**
+again closes it.
+
+### Searching
+
+The field at the top of the menu takes what you type: the list keeps only
+the applications whose name or description contains it, ignoring case
+(`pla` leaves *Music Player*). The first one left is selected, so Enter
+opens it. Backspace deletes a letter. Esc first clears the search, and a
+second Esc closes the menu.
+
+### Log out, restart and shut down
+
+Three buttons at the bottom of the menu. Each asks first, in a small menu
+above it:
+
+- **Log out** (*Confirm log out*): every window closes. Terminals stop
+  their shells; programs with a window of their own get a close request
+  and 5 seconds to quit. Then the login window comes back, and signing in
+  again opens a new desktop. If a program keeps its window past those
+  5 seconds, KOs stays logged in and says *A program did not close*.
+  Programs without a window keep running.
+- **Restart** and **Shut down**: the same confirmation as the taskbar's
+  **R** button (*Confirm restart*, *Confirm shutdown*). Only root may do
+  it; anyone else sees *Root sign-in required*.
+
+[`tools/start_menu_test.py`](../../tools/start_menu_test.py)
+(`cmake --build build --target start-menu-test`) checks all of it in QEMU
+with the real mouse and keyboard.
 
 The same programs are on the desktop background as **icons**, in columns at
 the left below the widgets. Click one to select it, double-click it to open

@@ -105,10 +105,17 @@ static uint32_t s_app_menu_win_id = 0;
 static constexpr uint32_t kTaskbarHeight = 22;
 
 static kos_context_menu_t s_context_menu{};
-enum class ContextKind { Desktop, Power, PowerDenied };
+enum class ContextKind { Desktop, Power, PowerDenied, LogOut, LogOutFailed };
 static ContextKind s_context_kind = ContextKind::Desktop;
 static constexpr const char* kPowerLabels[] = {"Cancel", "Confirm restart", "Confirm shutdown"};
 static constexpr const char* kPowerDeniedLabels[] = {"Root sign-in required", "Close"};
+static constexpr const char* kLogOutLabels[] = {"Cancel", "Confirm log out"};
+static constexpr const char* kLogOutFailedLabels[] = {"A program did not close", "Close"};
+// Log out: every window is asked to close; programs get this long to do it
+static bool s_logout_pending = false;
+static uint32_t s_logout_deadline_ms = 0;
+static constexpr uint32_t kLogOutWaitMs = 5000;
+static void BeginLogOut();
 static bool s_context_left = false;    // swallow the release of a menu click
 static bool s_context_mouse_tick = false;
 static bool s_context_keyboard_tick = false;
@@ -649,6 +656,10 @@ static void DesktopContextAction(int row, ContextKind kind) {
         }
         return;
     }
+    if (kind == ContextKind::LogOut) {
+        if (row == 1) BeginLogOut();
+        return;
+    }
     if (kind != ContextKind::Desktop) return;
     switch (row) {
         case 0: WindowManager::SpawnTerminal(false); break;
@@ -679,11 +690,37 @@ static void DrawDesktopContextMenu() {
         if (m.hover == i)
             Compositor::FillRect(m.x + 2, y + 2, m.width - 4, m.row_height - 4, theme::kTaskBtnFocused);
         const char* label = s_context_kind == ContextKind::Power ? kPowerLabels[i] :
-            s_context_kind == ContextKind::PowerDenied ? kPowerDeniedLabels[i] : kContextLabels[i];
+            s_context_kind == ContextKind::PowerDenied ? kPowerDeniedLabels[i] :
+            s_context_kind == ContextKind::LogOut ? kLogOutLabels[i] :
+            s_context_kind == ContextKind::LogOutFailed ? kLogOutFailedLabels[i] : kContextLabels[i];
         for (int j = 0; label[j]; ++j)
             Compositor::DrawGlyph8x8(m.x + 10 + j * 8, y + (m.row_height - 8) / 2,
                 kos::gfx::kFont8x8Basic[label[j] - 32], theme::kTextPrimary, 0);
     }
+}
+
+// A confirmation for a session action, its top left corner near (x, y):
+// restart and shut down (root only, as the taskbar's button) or log out.
+static void OpenSessionMenu(kos::ui::AppMenuComponent::SessionAction action, int x, int y) {
+    using Action = kos::ui::AppMenuComponent::SessionAction;
+    const auto& fb = kos::gfx::GetInfo();
+    const int bottom = (int)fb.height - (s_taskbar_enabled ? (int)kTaskbarHeight : 0);
+    ContextKind kind = ContextKind::LogOut;
+    int rows = 2, hover = 1;
+    if (action == Action::Restart || action == Action::PowerOff) {
+        const bool authorized = kos::kernel::power::IsAuthorized();
+        kind = authorized ? ContextKind::Power : ContextKind::PowerDenied;
+        rows = authorized ? 3 : 2;
+        hover = authorized ? (action == Action::Restart ? 1 : 2) : 1;
+    } else if (action != Action::LogOut) {
+        return;
+    }
+    if (!kos_menu_open(&s_context_menu, x, y, 200, 22, rows, (int)fb.width, bottom)) return;
+    s_context_kind = kind;
+    s_context_menu.hover = hover;
+    kos::ui::SetDesktopMenuActive(true);
+    s_context_mouse_tick = s_context_keyboard_tick = true;
+    kos::ui::RequestRedraw();
 }
 
 static bool DesktopContextInput(const kos::input::InputEvent& ev, bool bare_desktop) {
@@ -1081,6 +1118,108 @@ static void UpdateWorkArea() {
 // Desktop widgets: one row of equal tiles along the top, from the left:
 // network, CPU/memory, neural network, clock. Screens too narrow for four
 // have no neural network tile, and those too narrow for three no network tile.
+// The login window, over an empty desktop: at boot and after logging out.
+static void OpenLoginWindow() {
+    uint32_t w = 320, h = 380;
+    s_login_win_id = kos::ui::CreateWindowEx(kos::ui::kAutoCoord, kos::ui::kAutoCoord, w, h, kos::ui::theme::kSurface, "Login",
+                 kos::ui::WindowRole::Dialog, kos::ui::WF_Frameless, 0);
+    if (!s_login_win_id) return;
+    s_login_active = true;
+    kos::ui::BringToFront(s_login_win_id);
+    kos::ui::SetFocusedWindow(s_login_win_id);
+    kos::ui::LoginScreen::Initialize(s_login_win_id);
+    // Swap keyboard handler to capture login input - use global override for reliability
+    ::kos::g_keyboard_handler_override = &s_login_handler;
+    // Also try to set via driver if available
+    if (::kos::g_keyboard_driver_ptr) {
+        ::kos::g_keyboard_driver_ptr->SetHandler(&s_login_handler);
+    }
+}
+
+// Removes a window and its component (no owner is asked)
+static void ForgetWindow(uint32_t id) {
+    kos::ui::WindowRegistry::Instance().UnregisterComponent(id);
+    kos::ui::CloseWindow(id);
+}
+
+// Log out, step 1: every window is closed. Program windows and windows
+// whose owner closes them are asked to, and get kLogOutWaitMs; the desktop
+// widgets stay until the end. Terminals closed here stop their shells.
+static void BeginLogOut() {
+    if (s_login_active || s_logout_pending) return;
+    CloseAppMenuWindow();
+    uint32_t ids[64];
+    uint32_t n = 0;
+    const uint32_t count = kos::ui::GetWindowCount();
+    for (uint32_t i = 0; i < count && n < sizeof(ids) / sizeof(*ids); ++i) {
+        uint32_t id = 0, flags = 0;
+        kos::gfx::WindowDesc d;
+        kos::ui::WindowState state;
+        if (kos::ui::GetWindowAt(i, id, d, state, flags) && id) ids[n++] = id;
+    }
+    for (uint32_t i = 0; i < n; ++i) {
+        kos::gfx::WindowDesc d;
+        if (!kos::ui::GetWindowDesc(ids[i], d)) continue;              // gone with its parent
+        if (kos::ui::GetWindowRole(ids[i]) == kos::ui::WindowRole::Desktop) continue;
+        kos::ui::IUIComponent* c = kos::ui::GetWindowComponent(ids[i]);
+        if (kos::ui::appgfx::IsAppWindow(ids[i])) {
+            if (c) (void)c->OnCloseRequested();                       // the program closes it
+            continue;
+        }
+        if (c && c->OnCloseRequested() && kos::ui::GetWindowDesc(ids[i], d)) continue;
+        ForgetWindow(ids[i]);
+    }
+    s_logout_pending = true;
+    s_logout_deadline_ms = (uint32_t)ServiceManager::UptimeMs() + kLogOutWaitMs;
+    kos::lib::serial_write("[WM] log out: windows closing\n");
+    kos::ui::RequestRedraw();
+}
+
+// Log out, step 2, every tick: once only the widgets are left, back to the
+// login window. A program that keeps its window past the wait cancels it.
+static void ServiceLogOut() {
+    if (!s_logout_pending) return;
+    uint32_t left = 0;
+    const uint32_t count = kos::ui::GetWindowCount();
+    uint32_t ids[64];
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        uint32_t id = 0, flags = 0;
+        kos::gfx::WindowDesc d;
+        kos::ui::WindowState state;
+        if (!kos::ui::GetWindowAt(i, id, d, state, flags) || !id) continue;
+        if (kos::ui::GetWindowRole(id) != kos::ui::WindowRole::Desktop) ++left;
+        else if (n < sizeof(ids) / sizeof(*ids)) ids[n++] = id;
+    }
+    if (left) {
+        if ((int32_t)((uint32_t)ServiceManager::UptimeMs() - s_logout_deadline_ms) < 0) return;
+        s_logout_pending = false;
+        kos::lib::serial_write("[WM] log out cancelled: a program did not close\n");
+        const auto& fb = kos::gfx::GetInfo();
+        if (kos_menu_open(&s_context_menu, ((int)fb.width - 200) / 2, ((int)fb.height - 44) / 2, 200, 22, 2,
+                          (int)fb.width, (int)fb.height)) {
+            s_context_kind = ContextKind::LogOutFailed;
+            s_context_menu.hover = 1;
+            kos::ui::SetDesktopMenuActive(true);
+            s_context_mouse_tick = s_context_keyboard_tick = true;
+        }
+        kos::ui::RequestRedraw();
+        return;
+    }
+    s_logout_pending = false;
+    for (uint32_t i = 0; i < n; ++i) ForgetWindow(ids[i]);
+    s_mouse_win_id = s_process_monitor_win_id = 0;
+    s_clock_win_id = s_system_hud_win_id = s_network_hud_win_id = s_neural_win_id = 0;
+    s_hardware_info_win_id = s_datetime_win_id = s_file_browser_win_id = 0;
+    s_app_menu_win_id = 0;
+    kos::ui::desktop_icons::Clear();
+    s_desktop_app_count = 0;
+    if (auto* users = GetUserService()) users->Logout();
+    kos::lib::serial_write("[WM] logged out\n");
+    OpenLoginWindow();
+    kos::ui::RequestRedraw();
+}
+
 static void CreateDesktopWidgets() {
     static constexpr uint32_t kGap = 8u, kMinW = 256u, kMaxW = 416u, kMinH = 112u;
     const uint32_t width = kos::gfx::GetInfo().width;
@@ -1341,24 +1480,7 @@ bool WindowManager::Start() {
     // Define desktop work area (reserve bottom strip for taskbar/panel).
     UpdateWorkArea();
     // Create a login window first, before any terminal. This is blocking.
-    {
-        uint32_t w = 320, h = 380;
-        s_login_win_id = kos::ui::CreateWindowEx(kos::ui::kAutoCoord, kos::ui::kAutoCoord, w, h, kos::ui::theme::kSurface, "Login",
-                     kos::ui::WindowRole::Dialog, kos::ui::WF_Frameless, 0);
-        if (s_login_win_id) {
-            s_login_active = true;
-            kos::ui::BringToFront(s_login_win_id);
-            kos::ui::SetFocusedWindow(s_login_win_id);
-            kos::ui::LoginScreen::Initialize(s_login_win_id);
-            // Swap keyboard handler to capture login input - use global override for reliability
-            ::kos::g_keyboard_handler_override = &s_login_handler;
-            
-            // Also try to set via driver if available
-            if (::kos::g_keyboard_driver_ptr) {
-                ::kos::g_keyboard_driver_ptr->SetHandler(&s_login_handler);
-            }
-        }
-    }
+    OpenLoginWindow();
     // Desktop windows are created only after successful login.
     s_mouse_win_id = 0;
     s_process_monitor_win_id = 0;
@@ -1653,6 +1775,19 @@ void WindowManager::Tick() {
         s_app_menu_component.ClearSelectionPending();
         ProcessAppMenuSelection();
     }
+    {
+        const auto action = s_app_menu_component.TakeSessionAction();
+        if (action != kos::ui::AppMenuComponent::SessionAction::None && s_app_menu_win_id) {
+            int32_t bx = 4, by = 0;
+            uint32_t bw = 0, bh = 0;
+            (void)s_app_menu_component.SessionButtonRect(action, bx, by, bw, bh);
+            CloseAppMenuWindow();
+            // Above the button (the menu clamps it to the screen)
+            const int rows = action == kos::ui::AppMenuComponent::SessionAction::LogOut ? 2 : 3;
+            OpenSessionMenu(action, bx, by - rows * 22 - 2);
+        }
+    }
+    ServiceLogOut();
     if (s_app_menu_component.IsClosePending()) {
         s_app_menu_component.ClearClosePending();
         CloseAppMenuWindow();
