@@ -17,6 +17,20 @@ static_assert(!PortcheckEndpoint(peer,0,local,mask,gateway));
 static_assert(!PortcheckEndpoint(peer,65536,local,mask,gateway));
 static_assert(!WebEndpoint(peer,22,local,mask,gateway));
 static_assert(WebEndpoint(peer,443,local,mask,gateway));
+// ipinfo's WHOIS (#444): port 43 of a public address, through the gateway only
+static_assert(WhoisEndpoint(0xc000201eu,43,local,mask,gateway));            // whois.iana.org
+static_assert(!WhoisEndpoint(0xc000201eu,44,local,mask,gateway));
+static_assert(!WhoisEndpoint(0xc000201eu,443,local,mask,gateway));
+static_assert(!WhoisEndpoint(peer,43,local,mask,gateway));                  // the LAN
+static_assert(!WhoisEndpoint(0xc0a80101u,43,local,mask,gateway));          // RFC 1918
+static_assert(!WhoisEndpoint(0xac100001u,43,local,mask,gateway));
+static_assert(!WhoisEndpoint(0x64400001u,43,local,mask,gateway));          // carrier-grade NAT
+static_assert(!WhoisEndpoint(0x7f000001u,43,local,mask,gateway));          // loopback
+static_assert(!WhoisEndpoint(0xa9fe0001u,43,local,mask,gateway));          // link-local
+static_assert(!WhoisEndpoint(0xe0000001u,43,local,mask,gateway));          // multicast
+static_assert(!WhoisEndpoint(0xc000201eu,43,local,mask,0));                // no gateway
+// The portcheck role reaches neither public hosts nor WHOIS
+static_assert(!PortcheckEndpoint(0xc000201eu,43,local,mask,gateway));
 constexpr auto p=UserTcpProfile::PortcheckApplication;
 constexpr auto role=UserProcessContext::TcpPortcheck;
 static_assert(AuthorizeUserNetworkOp(KOS_SC_TCP_CONNECT_IPV4,1,0,true,false,p,role).owner);

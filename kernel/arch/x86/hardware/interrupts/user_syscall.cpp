@@ -357,9 +357,20 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
                 if (frame.ecx != sizeof(kos_ipinfo_t) || frame.edx) { result = KOS_SC_E_ARGUMENT; break; }
                 auto* report = static_cast<kos_ipinfo_t*>(kos::memory::Heap::Alloc(sizeof(kos_ipinfo_t)));
                 if (!report) { result = KOS_SC_E_MEMORY; break; }
-                if (!scheduler->ReadUserIpinfo(report)) result = KOS_SC_E_ACCESS;
-                else result = uaccess::CopyToUser(frame.ebx, report, sizeof(*report), sizeof(*report)) ==
-                              uaccess::Result::Ok ? KOS_SC_OK : KOS_SC_E_ADDRESS;
+                if (!scheduler->ReadUserIpinfo(report)) {
+                    result = KOS_SC_E_ACCESS;
+                } else {
+                    // Larger than one copy (uaccess::kMaxCopy): in parts
+                    const auto* bytes = reinterpret_cast<const uint8_t*>(report);
+                    result = KOS_SC_OK;
+                    for (uint32_t done = 0; done < sizeof(*report) && result == KOS_SC_OK;) {
+                        const uint32_t part = sizeof(*report) - done < uaccess::kMaxCopy
+                            ? sizeof(*report) - done : uaccess::kMaxCopy;
+                        if (uaccess::CopyToUser(frame.ebx + done, bytes + done, part, part) != uaccess::Result::Ok)
+                            result = KOS_SC_E_ADDRESS;
+                        done += part;
+                    }
+                }
                 kos::memory::Heap::Free(report);
                 break;
             }
