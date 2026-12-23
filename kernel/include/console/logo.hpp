@@ -26,6 +26,11 @@ namespace kos {
         const uint32_t* LogoImage(uint32_t& width, uint32_t& height);
         // The colour around the letters
         uint32_t LogoBackground();
+        // The letters alone, `width` pixels wide, over `backdrop` (0xFFRRGGBB)
+        // in place of the picture's own background: written to `out`
+        // (width x height, at most `max_height` rows). Returns the height.
+        // About width x height x 16 decodes: keep it small, and call it once.
+        uint32_t LogoOver(uint32_t* out, uint32_t width, uint32_t max_height, uint32_t backdrop);
         // LogoImage straight to the framebuffer, centred: for when there is
         // no desktop to draw over it (on the desktop see ui/logo_window.hpp)
         void PrintLogoFramebuffer32();

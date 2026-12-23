@@ -44,6 +44,8 @@ namespace kos{
             // Shows `line` at the prompt in place of what was typed
             void ReplaceLine(const char* line);
             void PrintPrompt();
+            // Clears the screen and shows the logo and the login prompt
+            void ShowLoginScreen(const char* notice = nullptr);
             void ExecuteCommand();
             void ExecuteCommand(const int8_t* command); // New overload to execute given command
         };
