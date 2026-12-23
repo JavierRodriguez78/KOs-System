@@ -28,6 +28,7 @@ import sys
 import tempfile
 import threading
 import time
+import kos_keys
 
 W, H = 1280, 800
 MOVES_PER_S = 10
@@ -136,10 +137,14 @@ class Desktop:
             self.q("input-send-event", events=[{"type": "btn", "data": {"down": down, "button": "left"}}])
             time.sleep(0.15)
 
+    def char(self, ch):
+        """Types one character on KOs's keyboard layout (tools/kos_keys.py)"""
+        self.q("send-key", keys=kos_keys.events(ch), **{"hold-time": 45})
+        time.sleep(0.16)
+
     def typ(self, text):
-        names = {" ": "spc", "-": "minus"}
         for ch in text:
-            self.key(names.get(ch, ch))
+            self.char(ch)
         self.key("ret")
 
     def start_mouse(self):

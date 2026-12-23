@@ -110,10 +110,12 @@
 #define KOS_SC_TCP_CANCEL       87
 #define KOS_SC_TCP_LISTEN_IPV4  89
 #define KOS_SC_TCP_ACCEPT       90
+/* Typed copy-only reply; restricted renderer role only. */
+#define KOS_SC_WEB_RENDER_REPLY 91
 
 /* One-shot exec request of the verified run-kcc-user frontend (#415).
    No UID, grants, arbitrary file handles or kernel pointers in the request. */
-#define KOS_SC_EXEC_REQUEST     91
+#define KOS_SC_EXEC_REQUEST     96
 /* Exact target and operation bound by the verified /bin launcher. */
 #define KOS_SC_PROCESS_CONTROL  92
 #define KOS_SC_E1000_STATS      93

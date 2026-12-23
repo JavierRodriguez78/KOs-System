@@ -17,6 +17,7 @@ sys.dont_write_bytecode = True
 from qemu_accel import selected as selected_accel
 from context_menu_test import wait
 from ring3_trace_fixture import trace_fixture
+import kos_keys
 
 
 def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, fresh_home=False, mutate=False, system=False, monitor=False, memory=False, fpu=False, smpbench=False, hardware=False, ping=False, trace=False, examples=False, legacy_trace=False, sshd_catalog=None, clear_shell=False, user_dns=False, dns_seed_mode=None, trace_invalid=None):
@@ -184,12 +185,7 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
 
                         def command(text):
                             for c in text:
-                                if c in "+%_~":
-                                    key("shift", {"+": "equal", "%": "5", "_": "minus", "~": "grave_accent"}[c])
-                                elif "A" <= c <= "Z":
-                                    key("shift", c.lower())
-                                else:
-                                    key({" ": "spc", "'": "apostrophe", ".": "dot", "/": "slash", "-": "minus"}.get(c, c))
+                                key(*kos_keys.keys(c))
                             key("ret")
 
                         def screen():
@@ -683,39 +679,64 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
                         if mutate:
                             if not io:
                                 command("cd users/0")
-                            visible("root@kos:~#")
-                            command("mv 'from leaf.txt' 'keep leaf.txt'")
+                            prompt = "root@kos:~#"
+
+                            def at_prompt():
+                                rows = screen().rstrip().splitlines()
+                                return bool(rows) and rows[-1] == prompt
+
+                            # Successful file applets (mv/rm) are deliberately
+                            # silent. Their next prompt is the completion
+                            # boundary, not the delay after sending Enter.
+                            # The previous prompt is also visible in history;
+                            # require the current final row and the exact echo.
+                            wait(at_prompt, "private shell ready for mutations", 25)
+
+                            def mutation_command(text):
+                                command(text)
+                                def returned():
+                                    rows = screen().rstrip().splitlines()
+                                    return (bool(rows) and rows[-1] == prompt and
+                                            any(row.startswith(prompt) and
+                                                row.endswith(text) for row in rows[:-1]))
+                                try:
+                                    wait(returned, f"fresh prompt after {text}", 25)
+                                except RuntimeError:
+                                    print(screen(), file=sys.stderr)
+                                    raise
+
+                            mutation_command("mv 'from leaf.txt' 'keep leaf.txt'")
                             visible("mv: already exists:")
-                            command("mv 'from leaf.txt' ../21/stolen.txt")
+                            mutation_command("mv 'from leaf.txt' ../21/stolen.txt")
                             visible("mv: access denied:")
-                            command("mv '../21/other user.txt' incoming.txt")
+                            mutation_command("mv '../21/other user.txt' incoming.txt")
                             visible("mv: access denied: ../21/other user.txt")
-                            command("mv protected.txt altered.txt")
+                            mutation_command("mv protected.txt altered.txt")
                             visible("mv: access denied: protected.txt")
-                            command("mv 'from leaf.txt' 'target/moved leaf.txt'")
-                            command("cat 'target/moved leaf.txt'")
+                            mutation_command("mv 'from leaf.txt' 'target/moved leaf.txt'")
+                            mutation_command("cat 'target/moved leaf.txt'")
                             visible("\nmove fixture\n")
-                            command("mv 'folder before' 'folder after'")
-                            command("mv 'folder after' 'target/must not move'")
+                            mutation_command("mv 'folder before' 'folder after'")
+                            mutation_command("mv 'folder after' 'target/must not move'")
                             visible("mv: I/O failed: folder after")
-                            command("tree 'folder after'")
+                            mutation_command("tree 'folder after'")
                             visible("1 files")
-                            command("rm -r 'folder after'")
+                            mutation_command("rm -r 'folder after'")
                             visible("no recursive deletion")
-                            command("rm 'empty folder'")
+                            mutation_command("rm 'empty folder'")
                             visible("rm: is a directory: empty folder")
-                            command("rm ../21/other.txt")
+                            mutation_command("rm ../21/other.txt")
                             visible("rm: access denied: ../21/other.txt")
-                            command("rm /home/examples/hola.c")
+                            mutation_command("rm /home/examples/hola.c")
                             visible("rm: access denied: /home/examples/hola.c")
-                            command("rm protected.txt")
+                            mutation_command("rm protected.txt")
                             visible("rm: access denied: protected.txt")
-                            command("rm 'drop leaf.txt/.'")
+                            mutation_command("rm 'drop leaf.txt/.'")
                             visible("rm: invalid path or request:")
-                            command("cat 'drop leaf.txt'")
+                            mutation_command("cat 'drop leaf.txt'")
                             visible("\ndelete fixture\n")
-                            command("rm -- 'drop leaf.txt' 'drop second.txt'")
-                            command("cat 'drop leaf.txt'")
+                            mutation_command("rm -- 'drop leaf.txt' 'drop second.txt'")
+                            mutation_command("cat 'drop leaf.txt'")
                             visible("cat: not found: drop leaf.txt")
                         if sshd_catalog:
                             snapshots = []

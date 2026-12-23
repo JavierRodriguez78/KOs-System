@@ -64,9 +64,8 @@ def files():
 
 class Terminal(Desktop):
     def typ(self, text):
-        names = {" ": "spc", "-": "minus", "/": "kp_divide", ".": "dot"}   # Spanish layout: `slash` is '-'
         for ch in text:
-            self.key(names.get(ch, ch))
+            self.char(ch)
         self.key("ret")
 
 

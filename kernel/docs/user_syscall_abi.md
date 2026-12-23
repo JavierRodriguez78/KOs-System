@@ -277,6 +277,15 @@ controlador. Solo CPU0 y el applet de fábrica reciben el permiso de lectura.
 Devuelve -19 sin adaptador compatible, -13 sin permiso y -14 si no puede
 escribir en el destino. No cambia configuración ni expone registros de red.
 
+**IPINFO_REPORT** (v1, operación 49: destino, sizeof(kos_ipinfo_t), 0)
+copia el informe que el lanzador de confianza preparó para `ipinfo HOST|IP`
+antes de arrancar el applet ([kos/user_ipinfo.h](../include/kos/user_ipinfo.h)).
+El lanzador valida el destino y hace él mismo todas las preguntas DNS; el
+proceso no elige ningún nombre ni obtiene un resolvedor. Solo el applet
+`ipinfo` de fábrica, lanzado con un destino válido, recibe el permiso.
+Devuelve -22 con otro tamaño, -13 sin informe y -14 si no puede escribir
+en el destino.
+
 El control de procesos aislados no hereda los permisos del monitor
 legado. **PROC_CANCEL** requiere una concesión explícita del kernel
 para un único PID aislado, en el contexto de una tarea con UID 0. Solo
@@ -384,7 +393,7 @@ No requiere concesión: cualquier programa aislado puede leer el reloj.
 El runtime de kcc-user lo usa para `clock`, `time`, `sleep_ms` y
 `kos_uptime_us`.
 
-## Solicitud de ejecución privada (opcode 91, #415)
+## Solicitud de ejecución privada (opcode 96, #415)
 
 KOS_SC_EXEC_REQUEST, selector ABI 1, acepta EBX = puntero a
 kos_user_exec_request_t, ECX = sizeof(kos_user_exec_request_t), EDX = 0.

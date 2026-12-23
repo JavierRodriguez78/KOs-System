@@ -14,6 +14,7 @@ import time
 sys.dont_write_bytecode = True
 from qemu_accel import selected as selected_accel
 from context_menu_test import picture, pixel, wait
+import kos_keys
 
 BG = bytes.fromhex("0e131b")
 FG = bytes.fromhex("cbd5e1")
@@ -131,10 +132,7 @@ def run(iso, seed, graphical, temp, clock=False, tabs=False, trace_fd=None, trac
 
                     def type_text(value):
                         for c in value:
-                            if c == "_":
-                                key("shift", "minus")
-                            else:
-                                key({" ": "spc", ".": "dot", "/": "slash", "-": "minus"}.get(c, c))
+                            key(*kos_keys.keys(c))
 
                     def shot():
                         q("screendump", filename=str(dump))

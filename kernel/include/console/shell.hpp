@@ -6,6 +6,7 @@
 #include <console/tty.hpp>
 #include <drivers/keyboard/keyboard.hpp>
 #include <drivers/keyboard/keyboard_handler.hpp>
+#include <console/line_history.hpp>
 
 using namespace kos::common;
 using namespace kos::console;
@@ -39,6 +40,9 @@ namespace kos{
             int8_t pendingLine[BUFFER_SIZE];
             volatile bool pending = false;
             volatile bool running = false;
+            LineHistory history;          // Up and Down at the prompt
+            // Shows `line` at the prompt in place of what was typed
+            void ReplaceLine(const char* line);
             void PrintPrompt();
             void ExecuteCommand();
             void ExecuteCommand(const int8_t* command); // New overload to execute given command

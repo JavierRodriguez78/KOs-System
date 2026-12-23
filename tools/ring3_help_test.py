@@ -112,7 +112,7 @@ class Probe:
             raise RuntimeError(screen()) from err
         key("pgdn")
         key("home")
-        key("slash")
+        type_text("/")
         type_text("traceroute")
         key("ret")
         wait(lambda: panel("Comandos: 1"), "filter selects traceroute")
@@ -121,7 +121,7 @@ class Probe:
         key("esc")
         wait(lambda: panel("Comandos: 1"), "escape returns to filtered catalog")
         key("esc")
-        key("slash")
+        type_text("/")
         type_text("nonexistent")
         key("ret")
         wait(lambda: panel("No hay coincidencias.", bytes.fromhex("55ffff")) if self.graphical
@@ -152,7 +152,9 @@ class Probe:
         detail("help kcursers_demo", "Alias /bin (Ring 3)")
         detail("help cd", "Interno de consola")
         detail("help cpustat", "Instalado /bin (Ring 3)")
-        detail("/bin/help.uelf --list", "ield - Interno de consola")
+        detail("help yield", "Instalado /bin (Ring 3)")
+        wait(lambda: regular("yield | /bin/yield.uelf"), "both yield entry points documented")
+        detail("/bin/help.uelf --list", "ield - Instalado /bin (Ring 3)")
         command("help nonexistent")
         wait(lambda: regular("comando no incluido"), "unknown command error")
         command("echo afterhelp")

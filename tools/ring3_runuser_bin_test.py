@@ -79,9 +79,7 @@ int main(void) {
                 len(text) > 5 and glyph_text_origin(frame, text[1:], FG))
 
         def enter(line):
-            for i, part in enumerate(line.split('"')):
-                if i: key("shift", "apostrophe")
-                type_text(part)
+            type_text(line)
             key("ret")
 
         account = "root"

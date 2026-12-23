@@ -1,6 +1,7 @@
 #pragma once
 #include <common/types.hpp>
 #include <kos/user_syscall.h>
+#include <kos/user_ipinfo.h>
 
 namespace kos::process {
     using namespace kos::common;
@@ -22,6 +23,9 @@ namespace kos::process {
         uint32_t trace_map = 0; // Kernel-owned presentation token; never supplied by Ring 3.
         bool grant_admin_file_read = false; // Trusted root applets only; never permits writes.
         bool grant_mac_status = false;
+        // ipinfo: the report its launcher made (kos/user_ipinfo.h); it lives
+        // until the launcher has waited for the child. Never from Ring 3.
+        const kos_ipinfo_t* ipinfo = nullptr;
 #ifdef KOS_RING3_DNS_TEST
         bool grant_dns_fixture = false;  // Trusted private DNS launcher only.
 #endif
@@ -33,6 +37,8 @@ namespace kos::process {
         uint32_t control_pid = 0; // Exact verified /bin control target; never inherited.
         uint8_t control_operation = 0;
         bool grant_exec_request = false; // Verified launcher only: one deferred private exec.
+        // Nonzero, kernel-assigned pair for one isolated web document.
+        uint32_t web_document = 0, web_origin = 0;
         bool stream_stdout = false; // Explicitly granted by a trusted launcher.
         // Exact isolated PID authorized for cancellation by the trusted parent.
         // Never set from argv, a manifest, or an executable.

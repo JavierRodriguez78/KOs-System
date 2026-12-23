@@ -1135,6 +1135,17 @@ bool Resolve(const char* name, uint32_t* ip_out, uint32_t timeout_ms) {
     return true;
 }
 
+uint32_t QueryDns(const char* name, uint16_t qtype, uint16_t* id, uint8_t* out, uint32_t cap, uint32_t timeout_ms) {
+    if (!name || !*name || !id || !out || !cap) return 0;
+    if (!g_ready || g_cfg.dns == 0 || g_cfg.ip == 0) return 0;
+    DnsLock lock;
+    if (!dns_exchange(g_cfg.dns, name, qtype, timeout_ms, id)) return 0;
+    IrqGuard g;
+    if (g_dns.len > cap) return 0;
+    copy(out, g_dns.buf, g_dns.len);
+    return g_dns.len;
+}
+
 bool ResolveTxt(const char* name, char* out, uint32_t out_size, uint32_t timeout_ms) {
     return ResolveTxtVia(g_cfg.dns, name, out, out_size, timeout_ms);
 }

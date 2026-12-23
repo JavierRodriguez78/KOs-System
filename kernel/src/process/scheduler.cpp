@@ -1,3 +1,4 @@
+#include <kos/user_ipinfo.h>
 #include <arch/x86/hardware/interrupts/interrupt_frame.hpp>
 #include <arch/x86/memory/tss.hpp>
 #include <common/panic.hpp>
@@ -6,6 +7,7 @@
 #include <process/cpu_telemetry.hpp>
 #include <kos/cpu_sample.h>
 #include <lib/user_exec_request.hpp>
+#include <kos/web_renderer.h>
 #include <lib/libc/keys.h>
 #include <audio/audio_kernel.hpp>
 #include <ui/app_gfx.hpp>
@@ -148,6 +150,8 @@ uint32_t Scheduler::CreateUserTask(uint32_t pd, uint32_t ip, uint32_t user_top,
         // Never expose unused bytes of the caller's context storage.
         for (uint32_t i = length; i < sizeof(inherited.cwd); ++i) inherited.cwd[i] = 0;
     }
+    if ((!inherited.web_document != !inherited.web_origin) ||
+        (inherited.web_document && (grant_console || inherited.stream_stdout || inherited.terminal >= 0))) return 0;
     auto* task = new Thread();
     if (!task) return 0;
     task->reclaim_storage = true;
@@ -965,6 +969,26 @@ bool Scheduler::CanReadUserMacStatus() {
     return granted;
 }
 
+bool Scheduler::ReadUserIpinfo(kos_ipinfo_t* out) {
+    const auto flags = Lock();
+    const auto* task = GetCurrentTask();
+    bool granted = false;
+    if (out && task && user_context(task)) {
+        for (const auto& item : user_completions) {
+            if (item.child != task->task_id) continue;
+            granted = item.context.ipinfo && !item.cancelled && !item.faulted;
+            if (granted) {
+                const auto* from = reinterpret_cast<const uint8_t*>(item.context.ipinfo);
+                auto* to = reinterpret_cast<uint8_t*>(out);
+                for (uint32_t i = 0; i < sizeof(kos_ipinfo_t); ++i) to[i] = from[i];
+            }
+            break;
+        }
+    }
+    Unlock(flags);
+    return granted;
+}
+
 uint32_t Scheduler::ClaimUserEcho(bool start, bool trace, uint32_t destination, uint32_t method, uint8_t& ttl, uint32_t& map) {
     const auto flags = Lock();
     const auto* task = GetCurrentTask();
@@ -1014,6 +1038,44 @@ bool Scheduler::CanAdminReadFiles() {
     }
     Unlock(flags);
     return granted;
+}
+
+bool Scheduler::IsCurrentWebRenderer() {
+    const auto flags = Lock();
+    const auto* task = GetCurrentTask();
+    bool result = false;
+    for (const auto& item : user_completions)
+        if (task && user_context(task) && item.child == task->task_id) {
+            result = item.context.web_document != 0;
+            break;
+        }
+    Unlock(flags);
+    return result;
+}
+
+int32_t Scheduler::SubmitWebRendererReply(const char* bytes, uint32_t count) {
+    if (!bytes || count != KOS_WEB_RENDER_REPLY_BYTES) return KOS_SC_E_ARGUMENT;
+    kos_web_render_reply_t reply{};
+    auto* dst = reinterpret_cast<char*>(&reply);
+    for (uint32_t i = 0; i < count; ++i) dst[i] = bytes[i];
+    const auto flags = Lock();
+    const auto* task = GetCurrentTask();
+    int32_t result = KOS_SC_E_ACCESS;
+    for (auto& item : user_completions) {
+        if (!task || !user_context(task) || item.child != task->task_id ||
+            !item.context.web_document || item.cancelled || item.faulted || item.reaped) continue;
+        if (item.output_size) result = KOS_SC_E_EXISTS;
+        else if (!kos_web_render_reply_valid(&reply, item.context.web_document, item.context.web_origin))
+            result = KOS_SC_E_ARGUMENT;
+        else {
+            for (uint32_t i = 0; i < count; ++i) item.output[i] = bytes[i];
+            item.output_size = count;
+            result = KOS_SC_OK;
+        }
+        break;
+    }
+    Unlock(flags);
+    return result;
 }
 
 bool Scheduler::GetCurrentUserProcessInfo(kos_user_process_info_t& info) {

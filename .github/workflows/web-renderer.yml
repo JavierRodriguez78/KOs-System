@@ -1,0 +1,55 @@
+name: Web renderer isolation
+on:
+  pull_request:
+    paths:
+      - 'kernel/user/web_*'
+      - 'kernel/include/kos/web_renderer.h'
+      - 'kernel/include/kos/user_syscall.h'
+      - 'kernel/include/process/**'
+      - 'kernel/src/process/**'
+      - 'kernel/src/lib/sysapi.cpp'
+      - 'kernel/arch/x86/hardware/interrupts/user_syscall.cpp'
+      - 'kernel/cmake/**'
+      - 'tools/browser_renderer_test.py'
+      - 'tools/tests/web_renderer_policy_test.c'
+      - '.github/workflows/web-renderer.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'kernel/user/web_*'
+      - 'kernel/include/kos/web_renderer.h'
+      - 'kernel/include/kos/user_syscall.h'
+      - 'kernel/include/process/**'
+      - 'kernel/src/process/**'
+      - 'kernel/src/lib/sysapi.cpp'
+      - 'kernel/arch/x86/hardware/interrupts/user_syscall.cpp'
+      - 'kernel/cmake/**'
+      - 'tools/browser_renderer_test.py'
+      - 'tools/tests/web_renderer_policy_test.c'
+      - '.github/workflows/web-renderer.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  isolated-renderer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash tools/ci_install_qemu_deps.sh
+      - name: Validate policy and real protected QEMU worker
+        env:
+          KOS_QEMU_ACCEL: tcg
+        run: |
+          set -o pipefail
+          gcc -std=c11 -Wall -Wextra -Werror -I kernel/include tools/tests/web_renderer_policy_test.c -o "$RUNNER_TEMP/renderer-policy"
+          "$RUNNER_TEMP/renderer-policy"
+          cmake -S . -B "$RUNNER_TEMP/kos-renderer" -DKOS_TCP_LWIP=ON -DKOS_USER_NET_WEB=ON -DKOS_WEB_RENDERER_LAB=ON
+          cmake --build "$RUNNER_TEMP/kos-renderer" --parallel 4 --target iso diskimg
+          python3 -B tools/browser_renderer_test.py "$RUNNER_TEMP/kos-renderer/mykernel.iso" "$RUNNER_TEMP/kos-renderer/images/kos-seed.img" | tee "$RUNNER_TEMP/renderer-qemu.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: renderer-qemu
+          path: ${{ runner.temp }}/renderer-qemu.log
+          if-no-files-found: warn

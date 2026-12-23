@@ -34,6 +34,8 @@
 #include <net/netstack.hpp>
 #include <kos/user_net.h>
 #include <ui/route_map.hpp>
+#include <ui/world_map_data.hpp>
+#include <net/ipinfo.hpp>
 #endif
 #include <arch/x86/hardware/pci/peripheral_component_inter_constants.hpp>
 #include <arch/x86/hardware/rtc/rtc.hpp>
@@ -846,7 +848,7 @@ static bool is_monitor_applet(const char* name) {
 // Exact names of the applets RunIsolatedCommand starts in protected mode
 static const char* const kBundledApplets[] = {
     "echo", "lscpu", "lshw", "hardware_info_app", "date", "free", "memtest",
-    "fputest", "pwd", "ping", "ss", "mac", "ifconfig",
+    "fputest", "pwd", "ping", "ss", "mac", "ifconfig", "ipinfo",
     "top", "process_monitor_app",                       // is_monitor_applet
     "cat", "ls", "dir", "tree", "mkdir", "mv", "rm",     // is_file_applet
 };
@@ -1111,6 +1113,7 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
                          system_bin->capability == kos::lib::system_bin::Capability::CpuTelemetry;
     kos_cpustat_options_t cpu_options{};
     const bool cpu_options_ok = cpustat && kos_cpustat_parse(argc, argv, &cpu_options);
+    const bool ipinfo = embedded_applet && kos::lib::String::strcmp(argv[0], "ipinfo") == 0;
     context.grant_ping = ping;
     context.grant_mac_status = embedded_applet && kos::lib::String::strcmp(argv[0], "mac") == 0;
     const bool help = system_bin && system_bin->image == kos::lib::system_bin::Image::Help;
@@ -1119,7 +1122,7 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     // Only the foreground shell lends its terminal to a user program.
     // IDE builds and callers capturing output retain their non-interactive ABI.
     const bool interactive = foreground && !build && (!bundled || curses || (help && argc == 1) || (media_app && media_app->keyboard)) && !(out && capacity);
-    context.stream_stdout = interactive || (bundled && (media_app || browser || help || is_file_applet(argv[0]) || monitor || ping || trace || portcheck || cpustat ||
+    context.stream_stdout = interactive || (bundled && (media_app || browser || help || is_file_applet(argv[0]) || monitor || ping || trace || ipinfo || portcheck || cpustat ||
         kos::lib::String::strcmp(argv[0], "lshw") == 0 ||
         kos::lib::String::strcmp(argv[0], "hardware_info_app") == 0));
     context.grant_stdin = (interactive && !curses && !help) || ((monitor || ping || trace || portcheck) && !(out && capacity));
@@ -1187,6 +1190,38 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
         kos::net::stack::FormatIp(destination_ip, resolved_address);
         for (int32_t i = 0; i < argc; ++i) resolved_argv[i] = argv[i];
         resolved_argv[argc - 1] = resolved_address;
+    }
+    // ipinfo: the launcher asks every question about the target itself; the
+    // applet only reads the report of this launch (KOS_SC_IPINFO_REPORT)
+    struct IpinfoReport {
+        kos_ipinfo_t* report = nullptr;
+        ~IpinfoReport() { if (report) kos::memory::Heap::Free(report); }
+    } ipinfo_report;
+    if (ipinfo && argc == 2 && kos::net::ipinfo::Valid(argv[1])) {
+        ipinfo_report.report = static_cast<kos_ipinfo_t*>(kos::memory::Heap::Alloc(sizeof(kos_ipinfo_t)));
+        if (!ipinfo_report.report) return failure("ipinfo: out of memory\n");
+        if (!(out && capacity)) {
+            constexpr char asking[] = "ipinfo: asking DNS...\n";
+            output(asking, sizeof(asking) - 1);
+        }
+        const kos::net::ipinfo::Asker asker{
+            [](void*, const char* name, uint16_t qtype, uint16_t* id, uint8_t* answer, uint32_t cap) {
+                return kos::net::stack::QueryDns(name, qtype, id, answer, cap, 1500);
+            },
+            nullptr,
+            [] { return (uint32_t)(kos::net::stack::NowUs() / 1000u); },
+            [](const char* cc) -> const char* {
+                for (uint32_t i = 0; i < kos::ui::worldmap::kCountryCount; ++i)
+                    if (kos::ui::worldmap::kCountries[i].code[0] == cc[0] && kos::ui::worldmap::kCountries[i].code[1] == cc[1])
+                        return kos::ui::worldmap::kCountries[i].name;
+                return nullptr;
+            },
+            12000,
+        };
+        const bool network = kos::net::stack::IsReady();
+        kos::net::ipinfo::Collect(argv[1], asker, *ipinfo_report.report);     // without a network nothing answers
+        if (!network) ipinfo_report.report->have |= KOS_IPINFO_NO_NETWORK;
+        context.ipinfo = ipinfo_report.report;
     }
 #endif
     kos::lib::UserElf program;
@@ -1582,9 +1617,82 @@ bool kos::sys::IsIsolatedProgramName(const int8_t* path) {
     return true;
 }
 
+#ifdef KOS_WEB_RENDERER_LAB
+#include <kos/web_renderer.h>
+extern "C" const uint8_t kos_web_renderer_lab_user_begin[], kos_web_renderer_lab_user_end[];
+
+static bool run_web_renderer_lab() {
+    auto* scheduler = kos::process::g_scheduler;
+    if (!scheduler || !scheduler->IsSchedulingEnabled()) return false;
+    kos::process::Cpu0Scope cpu0;
+    auto start = [&](const char* mode, const char* doc, const char* origin, const char* html) {
+        kos::lib::UserElf elf;
+        const char* args[] = {"web-renderer", mode, doc, origin, html};
+        kos::process::UserProcessContext context{};
+        // No UID, terminal, file, graphics or network grants. These two IDs
+        // are assigned by this broker, not by HTML or the child executable.
+        context.web_document = doc[0] - '0';
+        context.web_origin = origin[0] - '0';
+        const auto size = (uint32_t)((uintptr_t)kos_web_renderer_lab_user_end -
+                                    (uintptr_t)kos_web_renderer_lab_user_begin);
+        if (elf.Prepare(kos_web_renderer_lab_user_begin, size, 5, args) != kos::lib::UserElfResult::Ok)
+            return uint32_t(0);
+        return elf.Start("web-renderer", false, 0, &context);
+    };
+    auto collect = [&](uint32_t child, uint32_t ticks, kos_web_render_reply_t& reply,
+                       kos::process::ChildStatus& status) {
+        return scheduler->WaitUser(child, ticks, reinterpret_cast<char*>(&reply), sizeof(reply), status);
+    };
+    auto discard = [&](uint32_t child) {
+        if (child) { scheduler->KillTask(child); scheduler->AbandonUserCompletion(child); }
+    };
+    auto normal = [&](uint32_t child, uint32_t doc, uint32_t origin, kos_web_render_reply_t& reply) {
+        kos::process::ChildStatus status{};
+        if (!child) return false;
+        const auto result = collect(child, 1500, reply, status);
+        if (result != kos::process::ChildWait::Exited) { discard(child); return false; }
+        return !status.code && status.written == sizeof(reply) &&
+            kos_web_render_reply_valid(&reply, doc, origin) && reply.status == KOS_WEB_RENDER_OK;
+    };
+    // Two live documents with separate address spaces and different origins.
+    const auto a = start("render", "1", "1", "<p>alpha</p>");
+    const auto b = start("render", "2", "2", "<h1>beta</h1><p>longer document</p>");
+    kos_web_render_reply_t ra{}, rb{};
+    const bool good_a = normal(a, 1, 1, ra), good_b = normal(b, 2, 2, rb);
+    if (!good_a || !good_b || ra.nodes == rb.nodes || ra.text_bytes == rb.text_bytes) return false;
+    // Fault and timeout must return to the owning broker without a result.
+    auto child = start("fault", "3", "1", "");
+    if (!child) return false;
+    kos::process::ChildStatus status{};
+    auto result = collect(child, 1500, ra, status);
+    if (result != kos::process::ChildWait::Faulted || status.code != 14) {
+        discard(child); return false;
+    }
+    child = start("timeout", "4", "2", "");
+    if (!child) return false;
+    result = collect(child, 50, ra, status);
+    if (result != kos::process::ChildWait::TimedOut) { discard(child); return false; }
+    discard(child);
+    // New document after fault/cancellation; neither old response nor
+    // mutable renderer globals are reused.
+    child = start("render", "5", "1", "<p>fresh</p>");
+    if (!normal(child, 5, 1, ra)) return false;
+    return true;
+}
+#endif
+
 int32_t kos::sys::RunIsolatedCommand(int32_t argc, const int8_t* const* argv,
                                       int8_t* out, uint32_t capacity, int32_t* code, bool foreground) {
     if (argc <= 0 || !argv || !argv[0] || !argv[0][0]) return kNotIsolatedCommand;
+#ifdef KOS_WEB_RENDERER_LAB
+    if (kos::lib::String::strcmp(argv[0], "web-render-lab") == 0) {
+        const bool ok = argc == 1 && foreground && !out && !capacity &&
+            !kos::kernel::LegacyExecutionEnabled() && run_web_renderer_lab();
+        if (code) *code = ok ? 0 : 1;
+        if (!out && !capacity) TTY::Write(ok ? "WEB RENDER ISOLATION PASS\n" : "WEB RENDER ISOLATION FAIL\n");
+        return ok ? 0 : -2;
+    }
+#endif
     namespace bin = kos::lib::system_bin;
     auto installed = bin::Resolve(argv[0], false);
     if (installed.match == bin::Match::Missing && IsIsolatedProgramName(argv[0])) {

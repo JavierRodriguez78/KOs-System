@@ -199,11 +199,15 @@ namespace kos {
             int32_t SubmitUserExec(const kos_user_exec_request_t& request);
             bool GetUserBuildTarget(char (&target)[KOS_SC_CWD_CAPACITY], uint32_t& uid);
             bool CanAdminReadFiles();
+            bool IsCurrentWebRenderer();
+            int32_t SubmitWebRendererReply(const char* bytes, uint32_t count);
             bool GetCurrentUserProcessInfo(kos_user_process_info_t& info);
 #if defined(KOS_RING3_TCP_TEST) || defined(KOS_RING3_DNS_TEST)
             UserNetworkGrant GetUserNetworkGrant(uint32_t operation);
 #endif
             bool CanReadUserMacStatus();
+            // ipinfo: copies the report of the caller's launch (false: no grant)
+            bool ReadUserIpinfo(kos_ipinfo_t* out);
             uint32_t ClaimUserEcho(bool start, bool trace, uint32_t destination, uint32_t method, uint8_t& ttl, uint32_t& map);
             int32_t CancelUserWithGrant(uint32_t pid);
             int32_t ControlUserWithGrant(uint32_t pid, uint32_t operation);

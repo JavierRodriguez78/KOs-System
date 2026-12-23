@@ -12,6 +12,7 @@ import time
 
 sys.dont_write_bytecode = True
 from context_menu_test import picture, pixel, wait
+import kos_keys
 
 
 def run(iso, seed, cpus, graphical, work):
@@ -55,7 +56,8 @@ def run(iso, seed, cpus, graphical, work):
 
                     def command(line):
                         for c in line:
-                            key({" ": "spc", ".": "dot", "/": "slash", "-": "minus"}.get(c, c))
+                            q("send-key", keys=kos_keys.events(c), **{"hold-time": 45})
+                            time.sleep(0.13)
                         key("ret")
 
                     def screen():
@@ -126,8 +128,21 @@ def run(iso, seed, cpus, graphical, work):
                         wait(lambda: "Threaded shell initialized" in log(), "desktop login")
                         time.sleep(0.9)
                         w, h, _ = shot()
-                        taskbar = w - 18, h - 11
-                        menu_x, menu_y = w - 200, h - 22 - 66
+                        # The applications menu ("A") and its Shut down button
+                        # (AppMenuComponent): its confirmation opens above it
+                        apps = len(subprocess.run(["mdir", "-b", "-i", str(disk), "::/USR/SHARE/DESKTOP/"],
+                                                  check=True, capture_output=True, text=True).stdout.split())
+                        menu_h = 18 + 2 + 30 + 4 + apps * 32 + 32
+                        button_top = h - 22 - 4 - menu_h + 19 + (menu_h - 20) - 32 + 5
+                        button_w = (338 - 8 - 12) // 3
+                        menu_x, menu_y = 9 + 2 * (button_w + 6), button_top - 3 * 22 - 2
+                        shut_down = menu_x + button_w // 2, button_top + 11
+
+                        def open_confirmation():
+                            click(38, h - 11, w, h)
+                            time.sleep(1.5)
+                            click(*shut_down, w, h)
+
                         border = bytes.fromhex("2c3647")
 
                         def shown():
@@ -136,12 +151,12 @@ def run(iso, seed, cpus, graphical, work):
                                        for x in (4, 56, 144, 192))
 
                         assert not shown(), "Menu border must be absent before opening"
-                        click(*taskbar, w, h)
+                        open_confirmation()
                         wait(shown, "power confirmation menu")
                         click(menu_x + 78, menu_y + 11, w, h)
                         wait(lambda: not shown(), "cancel closes menu")
                         assert "power: confirmed" not in log()
-                        click(*taskbar, w, h)
+                        open_confirmation()
                         wait(shown, "power confirmation menu reopened")
                         click(menu_x + 78, menu_y + 55, w, h)
                         wait(lambda: q("query-status")["status"] == "shutdown",

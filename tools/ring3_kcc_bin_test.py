@@ -79,9 +79,7 @@ int main(int argc, char **argv) {
                              for i in range(0, len(data), 80))
 
         def enter(line):
-            for i, part in enumerate(line.split('"')):
-                if i: key("shift", "apostrophe")
-                type_text(part)
+            type_text(line)
             key("ret")
 
         account = "root"

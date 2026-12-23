@@ -126,9 +126,8 @@ class Desktop(T.Desktop):
         return out
 
     def typ(self, text):
-        names = {" ": "spc", "-": "minus", "/": "slash", ".": "dot"}
         for ch in text:
-            self.key(names.get(ch, ch))
+            self.char(ch)
         self.key("ret")
 
 
