@@ -129,6 +129,7 @@ struct Activity {
 bool Explain(const Model& m, const float features[kInputs], Activity& out);
 
 bool Finite(float v);
+const char* StatusName(Status v);
 
 }}}  // namespace kos::process::cpumodel
 

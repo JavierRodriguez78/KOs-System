@@ -1,0 +1,7 @@
+# Immutable integrity reference for the installed executable.
+.section .rodata
+.global kos_cpumodel_user_begin, kos_cpumodel_user_end
+kos_cpumodel_user_begin:
+    .incbin "@KOS_USER_CPUMODEL_ELF@"
+kos_cpumodel_user_end:
+.section .note.GNU-stack,"",@progbits

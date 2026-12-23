@@ -805,6 +805,7 @@ extern "C" const uint8_t kos_sleep_user_begin[], kos_sleep_user_end[];
 extern "C" const uint8_t kos_yield_user_begin[], kos_yield_user_end[];
 extern "C" const uint8_t kos_netstats_user_begin[], kos_netstats_user_end[];
 extern "C" const uint8_t kos_rxsnap_user_begin[], kos_rxsnap_user_end[];
+extern "C" const uint8_t kos_cpumodel_user_begin[], kos_cpumodel_user_end[];
 extern "C" const uint8_t kos_cpustat_user_begin[], kos_cpustat_user_end[];
 extern "C" const uint8_t kos_cpuload_user_begin[], kos_cpuload_user_end[];
 
@@ -889,6 +890,7 @@ static char read_system_image(const kos::lib::system_bin::Entry& entry,
         case bin::Image::Netstats: reference = kos_netstats_user_begin; end = kos_netstats_user_end; break;
         case bin::Image::Rxsnap: reference = kos_rxsnap_user_begin; end = kos_rxsnap_user_end; break;
         case bin::Image::Cpustat: reference = kos_cpustat_user_begin; end = kos_cpustat_user_end; break;
+        case bin::Image::Cpumodel: reference = kos_cpumodel_user_begin; end = kos_cpumodel_user_end; break;
         case bin::Image::Cpuload: reference = kos_cpuload_user_begin; end = kos_cpuload_user_end; break;
     }
     const auto bytes = uint32_t((uintptr_t)end - (uintptr_t)reference);
@@ -1177,6 +1179,7 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     // Its manifest grants no file, network, terminal input or other role.
     const bool browser = system_bin && system_bin->image == kos::lib::system_bin::Image::Browser;
     const bool sleeping = system_bin && system_bin->image == kos::lib::system_bin::Image::Sleep;
+    const bool cpumodel = system_bin && system_bin->image == kos::lib::system_bin::Image::Cpumodel;
     const bool cpustat = system_bin && system_bin->image == kos::lib::system_bin::Image::Cpustat &&
                          system_bin->capability == kos::lib::system_bin::Capability::CpuTelemetry;
     kos_cpustat_options_t cpu_options{};
@@ -1190,7 +1193,7 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     // Only the foreground shell lends its terminal to a user program.
     // IDE builds and callers capturing output retain their non-interactive ABI.
     const bool interactive = foreground && !build && (!bundled || curses || (help && argc == 1) || (media_app && media_app->keyboard)) && !(out && capacity);
-    context.stream_stdout = interactive || (bundled && (media_app || browser || help || is_file_applet(argv[0]) || monitor || ping || trace || ipinfo || portcheck || cpustat ||
+    context.stream_stdout = interactive || (bundled && (media_app || browser || help || is_file_applet(argv[0]) || monitor || ping || trace || ipinfo || portcheck || cpustat || cpumodel ||
         kos::lib::String::strcmp(argv[0], "lshw") == 0 ||
         kos::lib::String::strcmp(argv[0], "hardware_info_app") == 0));
     context.grant_stdin = (interactive && !curses && !help) || ((monitor || ping || trace || portcheck) && !(out && capacity));
@@ -1215,6 +1218,10 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
             return failure(msg);
         }
     }
+
+    // Same root-only read policy as cat; the image has already been verified.
+    if (cpumodel && user->uid == 0 && argc == 3 && kos::lib::String::strcmp(argv[1], "file") == 0)
+        context.grant_admin_file_read = true;
 
     // Only the verified help ELF receives this bounded read-only launch snapshot.
     char help_snapshot[sizeof(KOS_HELP_SNAPSHOT_PREFIX) + kHelpCatalogCount];
@@ -1348,7 +1355,7 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     // A foreground sleeper borrows cancellation only, not terminal input.
     // WaitUser blocks until exit/reaping or the bounded deadline, without
     // polling screen output on every tick.
-    context.grant_cancel = (sleeping || cpustat) && foreground && !out && !capacity;
+    context.grant_cancel = (sleeping || cpustat || cpumodel) && foreground && !out && !capacity;
     if (cpu_options_ok && cpu_options.mode == KOS_CPUSTAT_RECORD && foreground && !out && !capacity &&
         user->uid == 0) {
         context.grant_cpu_record = true;
@@ -1394,7 +1401,7 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
         char serial_line[512]{};
         uint32_t serial_used = 0;
         bool serial_discard = false;
-    } stream{context, *scheduler, out, capacity, 0, false, cpustat && foreground && !out && !capacity};
+    } stream{context, *scheduler, out, capacity, 0, false, (cpustat || cpumodel) && foreground && !out && !capacity};
     if (context.stream_stdout && out && capacity) out[0] = 0;
     const auto consume = [](void* opaque, const char* text, uint32_t n) -> bool {
         auto& dst = *static_cast<Stream*>(opaque);
@@ -1426,7 +1433,9 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
                     const auto* line = dst.serial_line;
                     if (kos::lib::String::strcmp(line, "cpustat: seq=", 13)==0 ||
                         kos::lib::String::strcmp(line, "cpustat-core: seq=", 18)==0 ||
-                        kos::lib::String::strcmp(line, "cpustat-stream: ", 16)==0)
+                        kos::lib::String::strcmp(line, "cpustat-stream: ", 16)==0 ||
+                        kos::lib::String::strcmp(line, "cpumodel: ", 10)==0 ||
+                        kos::lib::String::strcmp(line, "Usage: cpumodel ", 16)==0)
                         kos::lib::serial_write(line);
                 }
                 dst.serial_used = 0;
@@ -1440,7 +1449,7 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     // A build may take a while (a big program in QEMU); a program of the
     // user runs until it ends, its window closes or Ctrl+C in its terminal
     // stops it. Bundled applets keep their limits.
-    const uint32_t limit = cpustat ? (cpu_options_ok && cpu_options.mode == KOS_CPUSTAT_STREAM ? cpu_options.value*100u+1000u : 9000u) : sleeping ? (KOS_SLEEP_MAX_MS / 10u + 500u) : build ? 100u * 300u : (!bundled || interactive || media_app || browser || context.grant_top_panel) ? 0x7FFFFFFFu : monitor ? 3400u : trace ? 4600u : 1800u;
+    const uint32_t limit = cpumodel ? 9000u : cpustat ? (cpu_options_ok && cpu_options.mode == KOS_CPUSTAT_STREAM ? cpu_options.value*100u+1000u : 9000u) : sleeping ? (KOS_SLEEP_MAX_MS / 10u + 500u) : build ? 100u * 300u : (!bundled || interactive || media_app || browser || context.grant_top_panel) ? 0x7FFFFFFFu : monitor ? 3400u : trace ? 4600u : 1800u;
     const auto result = scheduler->WaitUser(child, limit, captured, sizeof(captured), done,
         context.stream_stdout ? +consume : nullptr, &stream,
         exec_dispatch ? &exec_dispatch->request : nullptr);
@@ -1782,7 +1791,7 @@ int32_t kos::sys::RunIsolatedCommand(int32_t argc, const int8_t* const* argv,
                 installed.entry->capability != bin::Capability::ProcessControl &&
                 installed.entry->image != bin::Image::Sleep && installed.entry->image != bin::Image::Yield &&
                 installed.entry->image != bin::Image::Netstats && installed.entry->image != bin::Image::Rxsnap &&
-                installed.entry->image != bin::Image::Cpustat && installed.entry->image != bin::Image::Cpuload)) {
+                installed.entry->image != bin::Image::Cpustat && installed.entry->image != bin::Image::Cpuload && installed.entry->image != bin::Image::Cpumodel)) {
             constexpr char msg[] = "System /bin: ambiguous or unavailable protected command\n";
             if (code) *code = 1;
             if (out && capacity) {

@@ -85,8 +85,8 @@ safe in a thread:
 
 The virgl driver's kernel threads rely on the same guarantee. The model
 must therefore never run in an interrupt handler. `cpumodel test` runs it
-in the terminal's thread, and the QEMU test runs it while a background load
-keeps both CPUs at 100%, so that thread is preempted throughout.
+in its own protected user process since #422. The QEMU telemetry test runs
+it during background load, exercising per-thread FPU state.
 
 ## Test weights and the reference
 
@@ -131,5 +131,5 @@ Results: on the host, 283 checks, 32/32 actions, a largest score error of
 root@kos:/# cpumodel test
 cpumodel: test checks=283 failed=0 first_line=0 vectors=32 actions=32 max_err_e9=953 PASS
 root@kos:/# cpumodel
-cpumodel: 6-8-5, 101 parameters, format 1, features 1. No trained weights loaded (#81): no change proposed. Last sample: usable
+cpumodel: 6-8-5, 101 parameters, format 1, features 2. No trained weights loaded (#81): no change proposed. Last sample: usable
 ```

@@ -222,3 +222,7 @@ Both the command and `/bin/cpuload.uelf` resolve through the verified manifest.
 The terminal broker launches only fixed Ring 3 workers with bounded count and
 deadline; no kernel load thread or public process creation syscall is added.
 `cpuload stop` cancels only the caller's load. See [CPU telemetry](cpu_telemetry.md).
+
+### CPU model observer (#422)
+
+`cpumodel` and `/bin/cpumodel.uelf` use the same FP32 C++ reference model in a protected process. `test` runs the original fixed and variable-shape reference checks; `file ABSOLUTE_PATH` scores a validated model file without installing it. The model uses a bounded private buffer (up to 1,048,576 parameters plus normalization and scratch), a read-only owned handle and the public telemetry snapshot. Root can read files with the existing root read-only policy; other users retain their normal file scope. No model, quota or scheduler control syscall is added. Unknown or extra arguments fail.
