@@ -36,7 +36,7 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      - run: bash tools/ci_install_qemu_deps.sh
+      - uses: ./.github/actions/qemu-deps
       - name: Validate policy and real protected QEMU worker
         env:
           KOS_QEMU_ACCEL: tcg

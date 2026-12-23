@@ -15,6 +15,7 @@ on:
       - 'kernel/src/kernel/utc_policy.cpp'
       - 'kernel/cmake/**'
       - 'tools/ci_install_qemu_deps.sh'
+      - '.github/actions/qemu-deps/**'
       - 'kernel/arch/x86/hardware/interrupts/user_syscall.cpp'
       - 'tools/web_tls*'
       - 'tools/web_ca*'
@@ -35,6 +36,7 @@ on:
       - 'kernel/src/kernel/utc_policy.cpp'
       - 'kernel/cmake/**'
       - 'tools/ci_install_qemu_deps.sh'
+      - '.github/actions/qemu-deps/**'
       - 'kernel/arch/x86/hardware/interrupts/user_syscall.cpp'
       - 'tools/web_tls*'
       - 'tools/web_ca*'
@@ -56,7 +58,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install build and emulation tools
-        run: bash tools/ci_install_qemu_deps.sh
+        uses: ./.github/actions/qemu-deps
       - name: Fetch pinned upstream archive
         run: |
           curl -fL --retry 2 -o "$RUNNER_TEMP/mbedtls-4.1.2.tar.bz2" https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-4.1.2/mbedtls-4.1.2.tar.bz2

@@ -1,0 +1,33 @@
+name: QEMU build dependencies
+description: >
+  Install the packages shared by the QEMU jobs (tools/ci_install_qemu_deps.sh),
+  reusing the downloaded .deb files. The archive mirror is sometimes slow
+  enough that ~200 MB per job hits the job timeout; with the cache only the
+  first job of the week (or of a changed package list) downloads them.
+runs:
+  using: composite
+  steps:
+    - id: key
+      shell: bash
+      run: |
+        echo "dir=$RUNNER_TEMP/kos-apt-archives" >> "$GITHUB_OUTPUT"
+        echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+    - id: restore
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ steps.key.outputs.dir }}
+        key: kos-apt-${{ runner.os }}-${{ hashFiles('tools/ci_install_qemu_deps.sh') }}-${{ steps.key.outputs.week }}
+        restore-keys: |
+          kos-apt-${{ runner.os }}-${{ hashFiles('tools/ci_install_qemu_deps.sh') }}-
+    - shell: bash
+      env:
+        KOS_APT_CACHE: ${{ steps.key.outputs.dir }}
+      run: bash tools/ci_install_qemu_deps.sh
+    # Save right after installing, so a later test failure still keeps it.
+    # Parallel jobs race for the same key; losing that race is harmless.
+    - if: steps.restore.outputs.cache-hit != 'true'
+      continue-on-error: true
+      uses: actions/cache/save@v4
+      with:
+        path: ${{ steps.key.outputs.dir }}
+        key: ${{ steps.restore.outputs.cache-primary-key }}

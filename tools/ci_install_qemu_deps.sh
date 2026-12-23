@@ -15,7 +15,20 @@ apt_options=(
     -o Dir::Etc::sourceparts=-
     -o Acquire::Retries=3
 )
+# KOS_APT_CACHE (set by .github/actions/qemu-deps) keeps the downloaded
+# .deb files in a directory that actions/cache saves and restores.
+if [[ -n "${KOS_APT_CACHE:-}" ]]; then
+    mkdir -p "$KOS_APT_CACHE/partial"
+    apt_options+=(-o "Dir::Cache::archives=$KOS_APT_CACHE" -o APT::Keep-Downloaded-Packages=true)
+fi
 sudo apt-get "${apt_options[@]}" -o APT::Update::Error-Mode=any update
 sudo apt-get "${apt_options[@]}" install -y --no-install-recommends \
     build-essential gcc-multilib g++-multilib cmake iproute2 util-linux \
     grub-pc-bin grub-common xorriso mtools dosfstools python3 qemu-system-x86
+if [[ -n "${KOS_APT_CACHE:-}" ]]; then
+    # Drop packages the archive no longer offers, and hand the files back to
+    # the runner user so actions/cache can read them.
+    sudo apt-get "${apt_options[@]}" autoclean
+    sudo chown -R "$(id -u):$(id -g)" "$KOS_APT_CACHE"
+    du -sh "$KOS_APT_CACHE"
+fi

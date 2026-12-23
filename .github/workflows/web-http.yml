@@ -14,6 +14,7 @@ on:
       - 'tools/ring3_net_gui_tabs.py'
       - 'tools/shell_scrollback_test.py'
       - 'tools/ci_install_qemu_deps.sh'
+      - '.github/actions/qemu-deps/**'
       - '.github/workflows/web-http.yml'
   push:
     branches: [main]
@@ -30,6 +31,7 @@ on:
       - 'tools/ring3_net_gui_tabs.py'
       - 'tools/shell_scrollback_test.py'
       - 'tools/ci_install_qemu_deps.sh'
+      - '.github/actions/qemu-deps/**'
       - '.github/workflows/web-http.yml'
   workflow_dispatch:
 permissions:
@@ -43,7 +45,7 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      - run: bash tools/ci_install_qemu_deps.sh
+      - uses: ./.github/actions/qemu-deps
       - name: Framing, bounds and policy tests
         run: |
           set -o pipefail
