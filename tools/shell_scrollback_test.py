@@ -278,7 +278,7 @@ def run(iso, seed, graphical, temp, clock=False, tabs=False, trace_fd=None, trac
                             wait(lambda: panel_visible("Pulsa Q o Intro."), "first tab waiting")
                             click(x + 126, y - 10)
                             wait(lambda: (pos := tab_origin()) and pos[0] == x + 116, "second tab selected")
-                            command("kcursers_demo")
+                            command("/bin/kcurses.uelf")
                             wait(lambda: panel_visible("Pulsa Q o Intro."), "second tab waiting")
                             key("q")
                             wait(lambda: text_visible("cursers: fin"), "second tab exits")

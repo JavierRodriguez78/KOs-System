@@ -18,6 +18,8 @@ on:
       - 'tools/portcheck_qemu_test.py'
       - 'tools/browser_offline_test.py'
       - 'tools/shell_scrollback_test.py'
+      - 'tools/ring3_kcurses_top_test.py'
+      - 'tools/ring3_help_test.py'
       - 'disk/usr/share/desktop/browser.desktop'
       - 'tools/tests/portcheck_policy_test.cpp'
       - 'docker/**'
@@ -33,6 +35,8 @@ on:
       - 'tools/portcheck_qemu_test.py'
       - 'tools/browser_offline_test.py'
       - 'tools/shell_scrollback_test.py'
+      - 'tools/ring3_kcurses_top_test.py'
+      - 'tools/ring3_help_test.py'
       - 'disk/usr/share/desktop/browser.desktop'
       - '.github/workflows/portcheck.yml'
   workflow_dispatch:
@@ -43,7 +47,7 @@ permissions:
 jobs:
   normal-image:
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - run: bash tools/ci_install_qemu_deps.sh
@@ -54,13 +58,13 @@ jobs:
           g++ -std=c++17 -Wall -Wextra -Werror -I kernel/include tools/tests/system_bin_manifest_test.cpp -o "$RUNNER_TEMP/system-bin-manifest"
           "$RUNNER_TEMP/system-bin-manifest"
           python3 -B tools/tests/system_bin_seed_test.py
-      - name: Normal build, isolated synthetic LAN and offline browser
+      - name: Normal build, isolated LAN, offline browser and console utilities
         run: |
           sudo unshare --net bash -ec '
             ip link set dev lo up
             exec setpriv --reuid "$1" --regid "$2" --init-groups bash -ec "
               export KOS_QEMU_ACCEL=tcg
               cmake -S . -B \"\$1/kos-portcheck\"
-              cmake --build \"\$1/kos-portcheck\" --parallel 4 --target portcheck-test ring3-browser-offline-test
+              cmake --build \"\$1/kos-portcheck\" --parallel 4 --target portcheck-test ring3-browser-offline-test ring3-kcurses-top-test ring3-help-test
             " _ "$3"
           ' _ "$(id -u)" "$(id -g)" "$RUNNER_TEMP"

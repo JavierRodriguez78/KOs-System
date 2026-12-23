@@ -499,6 +499,31 @@ target_sources(kernel_objs PRIVATE "${KOS_USER_TRACE_EMBED}")
 list(APPEND KOS_DISK_SYSTEM_BIN_ARGS --system-bin traceroute "${KOS_USER_TRACE_ELF}")
 list(APPEND KOS_DISK_SYSTEM_BIN_DEPS "${KOS_USER_TRACE_ELF}")
 
+# Dedicated protected kcurses ELF; the embedded copy is an integrity reference.
+set(KOS_USER_KCURSES_ELF "${CMAKE_CURRENT_BINARY_DIR}/kcurses.uelf")
+set(KOS_USER_KCURSES_OBJ "${CMAKE_CURRENT_BINARY_DIR}/kcurses-user.o")
+set(KOS_USER_KCURSES_CRT "${CMAKE_CURRENT_BINARY_DIR}/kcurses-crt0.o")
+set(KOS_USER_KCURSES_EMBED "${CMAKE_CURRENT_BINARY_DIR}/kcurses-embedded.S")
+add_custom_command(OUTPUT "${KOS_USER_KCURSES_ELF}"
+    COMMAND "${CMAKE_C_COMPILER}" -m32 -I "${KOS_INCLUDE_DIR}" -c
+            "${KOS_ROOT_DIR}/user/crt0.S" -o "${KOS_USER_KCURSES_CRT}"
+    COMMAND "${CMAKE_C_COMPILER}" -m32 -march=i386 -std=c11 -O2 -ffreestanding
+            -fno-pie -fno-pic -fno-stack-protector -fno-asynchronous-unwind-tables
+            -Wall -Wextra -Werror -I "${KOS_INCLUDE_DIR}" -c
+            "${KOS_ROOT_DIR}/user/kcurses_demo.c" -o "${KOS_USER_KCURSES_OBJ}"
+    COMMAND "${CMAKE_LINKER}" -m elf_i386 -z max-page-size=0x1000 --build-id=none
+            -T "${KOS_ROOT_DIR}/user/user_i386.ld" -o "${KOS_USER_KCURSES_ELF}"
+            "${KOS_USER_KCURSES_CRT}" "${KOS_USER_KCURSES_OBJ}"
+    DEPENDS "${KOS_ROOT_DIR}/user/kcurses_demo.c" "${KOS_INCLUDE_DIR}/kos/kcurses.h" "${KOS_INCLUDE_DIR}/lib/libc/keys.h"
+            "${KOS_ROOT_DIR}/user/crt0.S" "${KOS_ROOT_DIR}/user/user_i386.ld"
+            "${KOS_INCLUDE_DIR}/kos/user_process_monitor.h" "${KOS_INCLUDE_DIR}/kos/user_syscall.h"
+    VERBATIM)
+configure_file("${KOS_ROOT_DIR}/user/kcurses_embedded.S.in" "${KOS_USER_KCURSES_EMBED}" @ONLY)
+set_source_files_properties("${KOS_USER_KCURSES_EMBED}" PROPERTIES OBJECT_DEPENDS "${KOS_USER_KCURSES_ELF}")
+target_sources(kernel_objs PRIVATE "${KOS_USER_KCURSES_EMBED}")
+list(APPEND KOS_DISK_SYSTEM_BIN_ARGS --system-bin kcurses "${KOS_USER_KCURSES_ELF}")
+list(APPEND KOS_DISK_SYSTEM_BIN_DEPS "${KOS_USER_KCURSES_ELF}")
+
 # Compile the same KCC frontend against Ring 3 stubs, never the legacy table.
 set(KOS_KCC_USER_ELF "${CMAKE_CURRENT_BINARY_DIR}/kcc-user.elf")
 set(KOS_KCC_USER_OBJ "${CMAKE_CURRENT_BINARY_DIR}/kcc-user.o")
@@ -1066,7 +1091,6 @@ add_custom_command(
 add_custom_target(kcc.elf ALL DEPENDS ${KCC_ELF})
 add_app(hardware_info_app)
 add_app_cpp(lscpu)
-add_app_cpp(kcursers_demo)
 add_app_cpp(ifconfig)
 
 # Convenience aggregate

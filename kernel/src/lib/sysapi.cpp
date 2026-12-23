@@ -783,6 +783,7 @@ extern "C" const uint8_t kos_gfxtest_user_begin[], kos_gfxtest_user_end[];
 extern "C" const uint8_t kos_gfxdemo_user_begin[], kos_gfxdemo_user_end[];
 extern "C" const uint8_t kos_cube3d_user_begin[], kos_cube3d_user_end[];
 extern "C" const uint8_t kos_browser_user_begin[], kos_browser_user_end[];
+extern "C" const uint8_t kos_kcurses_user_begin[], kos_kcurses_user_end[];
 
 extern "C" const uint8_t kos_audiodemo_user_begin[], kos_audiodemo_user_end[];
 extern "C" const uint8_t kos_playwav_user_begin[], kos_playwav_user_end[];
@@ -818,12 +819,6 @@ static bool is_file_applet(const char* name) {
            kos::lib::String::strcmp(name, "rm") == 0;
 }
 
-static bool is_curses_applet(const char* name) {
-    return kos::lib::String::strcmp(name, "kcurses") == 0 ||
-           kos::lib::String::strcmp(name, "kcurses_demo") == 0 ||
-           kos::lib::String::strcmp(name, "kcursers_demo") == 0;
-}
-
 static bool is_monitor_applet(const char* name) {
     return kos::lib::String::strcmp(name, "top") == 0 ||
            kos::lib::String::strcmp(name, "process_monitor_app") == 0;
@@ -834,7 +829,6 @@ static const char* const kBundledApplets[] = {
     "help", "echo", "lscpu", "lshw", "hardware_info_app", "date", "free", "memtest",
     "fputest", "pwd", "ping", "ss", "mac", "ifconfig",
     "top", "process_monitor_app",                       // is_monitor_applet
-    "kcurses", "kcurses_demo", "kcursers_demo",          // is_curses_applet
     "cat", "ls", "dir", "tree", "mkdir", "mv", "rm",     // is_file_applet
 };
 static bool is_bundled_applet(const char* name) {
@@ -961,7 +955,8 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     const bool browser = system_bin && system_bin->image == kos::lib::system_bin::Image::Browser;
     context.grant_ping = ping;
     context.grant_mac_status = embedded_applet && kos::lib::String::strcmp(argv[0], "mac") == 0;
-    const bool curses = embedded_applet && is_curses_applet(argv[0]);
+    const bool curses = system_bin &&
+        system_bin->capability == kos::lib::system_bin::Capability::ForegroundConsole;
     const bool help = embedded_applet && kos::lib::String::strcmp(argv[0], "help") == 0;
     // Only the foreground shell lends its terminal to a user program.
     // IDE builds and callers capturing output retain their non-interactive ABI.
@@ -969,11 +964,11 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     context.stream_stdout = interactive || (bundled && (media_app || browser || help || is_file_applet(argv[0]) || monitor || ping || trace || portcheck ||
         kos::lib::String::strcmp(argv[0], "lshw") == 0 ||
         kos::lib::String::strcmp(argv[0], "hardware_info_app") == 0));
-    context.grant_stdin = interactive || ((monitor || ping || trace || portcheck) && !(out && capacity));
+    context.grant_stdin = (interactive && !curses) || ((monitor || ping || trace || portcheck) && !(out && capacity));
 #ifndef KOS_BUILD_APPS
     // Desktop launchers queue the installed applet into a dedicated shell.
     // Captured output and unattached GUI contexts cannot draw a panel.
-    context.grant_top_panel = (monitor || curses || help || portcheck) && context.grant_stdin &&
+    context.grant_top_panel = (monitor || help || portcheck) && context.grant_stdin &&
         (context.terminal >= 0 || (foreground && !kos::gfx::IsAvailable()));
 #endif
     char path[KOS_SC_CWD_CAPACITY];
@@ -1003,6 +998,10 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
         case kos::lib::system_bin::Image::Browser:
             reference = kos_browser_user_begin;
             bytes = uint32_t((uintptr_t)kos_browser_user_end - (uintptr_t)kos_browser_user_begin);
+            break;
+        case kos::lib::system_bin::Image::KCurses:
+            reference = kos_kcurses_user_begin;
+            bytes = uint32_t((uintptr_t)kos_kcurses_user_end - (uintptr_t)kos_kcurses_user_begin);
             break;
         }
         if (!reference || !bytes || bytes > KOS_KCC_USER_IMAGE_MAX)
@@ -1089,6 +1088,14 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     }
     if (prepared != kos::lib::UserElfResult::Ok)
         return failure("Ring 3: isolated ELF preparation failed\n");
+    // A verified, prepared demo may borrow only its own foreground terminal.
+    // Output capture and background/programmatic launch cannot obtain a panel.
+    if (curses && interactive && !out && !capacity) {
+        context.grant_stdin = true;
+#ifndef KOS_BUILD_APPS
+        context.grant_top_panel = context.terminal >= 0 || !kos::gfx::IsAvailable();
+#endif
+    }
     context.grant_trace = trace;
 #ifdef KOS_USER_PORTCHECK
     // Only the successfully verified system image receives the role.

@@ -1,14 +1,15 @@
 #pragma once
 
 namespace kos::lib::system_bin {
-    enum class Capability { None, RootLanDiagnostic, TraceDiagnostic };
-    enum class Image { HelloUser, Traceroute, Browser };
+    enum class Capability { None, RootLanDiagnostic, TraceDiagnostic, ForegroundConsole };
+    enum class Image { HelloUser, Traceroute, Browser, KCurses };
     enum class Format { Elf32I386 };
 
     struct Entry {
         const char* name;
         const char* path;
         const char* alias;
+        const char* alias2;
         unsigned version;
         Capability capability;
         Image image;
@@ -25,8 +26,8 @@ namespace kos::lib::system_bin {
     constexpr bool AlwaysEnabled = true;
 
     constexpr Entry Manifest[] = {
-#define KOS_SYSTEM_BIN(name, path, alias, version, capability, image, enabled) \
-        {name, path, alias, version, Capability::capability, Image::image, Format::Elf32I386, enabled},
+#define KOS_SYSTEM_BIN(name, path, alias, alias2, version, capability, image, enabled) \
+        {name, path, alias, alias2, version, Capability::capability, Image::image, Format::Elf32I386, enabled},
 #include <lib/system_bin_manifest.inc>
 #undef KOS_SYSTEM_BIN
     };
@@ -55,18 +56,20 @@ namespace kos::lib::system_bin {
         return Equal(path, ".uelf");
     }
     constexpr bool MatchesName(const Entry& e, const char* name) {
-        return Equal(e.name, name) || (e.alias && *e.alias && Equal(e.alias, name));
+        return Equal(e.name, name) || (e.alias && *e.alias && Equal(e.alias, name)) ||
+            (e.alias2 && *e.alias2 && Equal(e.alias2, name));
     }
     constexpr bool ValidManifest(const Entry* entries, unsigned count) {
         for (unsigned i = 0; i < count; ++i) {
             const auto& e = entries[i];
             if (!ValidCommand(e.name) || !ValidPath(e.path, e.name) ||
                 !e.alias || (*e.alias && (!ValidCommand(e.alias) || Equal(e.name, e.alias))) ||
+                !e.alias2 || (*e.alias2 && (!ValidCommand(e.alias2) || Equal(e.name, e.alias2) || Equal(e.alias, e.alias2))) ||
                 !e.version || e.format != Format::Elf32I386) return false;
             for (unsigned j = 0; j < i; ++j) {
                 const auto& old = entries[j];
                 if (MatchesName(old, e.name) || (*e.alias && MatchesName(old, e.alias)) ||
-                    Equal(old.path, e.path)) return false;
+                    (*e.alias2 && MatchesName(old, e.alias2)) || Equal(old.path, e.path)) return false;
             }
         }
         return true;

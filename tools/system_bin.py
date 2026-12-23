@@ -9,7 +9,7 @@ import struct
 MANIFEST = Path(__file__).resolve().parents[1] / "kernel/include/lib/system_bin_manifest.inc"
 ROW = re.compile(
     r'KOS_SYSTEM_BIN\("([a-z0-9_-]{1,48})", "(/bin/[a-z0-9_-]{1,48}\.uelf)", '
-    r'"([a-z0-9_-]{0,48})", ([1-9][0-9]*), ([A-Za-z]+), ([A-Za-z]+), ([A-Za-z]+)\)'
+    r'"([a-z0-9_-]{0,48})", "([a-z0-9_-]{0,48})", ([1-9][0-9]*), ([A-Za-z]+), ([A-Za-z]+), ([A-Za-z]+)\)'
 )
 
 
@@ -18,6 +18,7 @@ class Entry:
     name: str
     path: str
     alias: str
+    alias2: str
     version: int
     capability: str
     image: str
@@ -34,20 +35,19 @@ def load_manifest(path=MANIFEST):
         row = ROW.fullmatch(line)
         if not row:
             raise ValueError(f"Invalid system /bin manifest row: {line}")
-        name, target, alias, version, capability, image, enabled = row.groups()
+        name, target, alias, alias2, version, capability, image, enabled = row.groups()
+        spellings = [value for value in (name, alias, alias2) if value]
         if (target != f"/bin/{name}.uelf" or target.casefold() in paths
-                or name in names or (alias and (alias == name or alias in names))
+                or len(set(spellings)) != len(spellings) or names.intersection(spellings)
                 or int(version) > 0xffffffff):
             raise ValueError(f"Ambiguous system /bin manifest: {name}")
         # A new capability/image must be implemented in the kernel and seed
         # validation explicitly, rather than silently accepting a new string.
-        if capability not in {"None", "RootLanDiagnostic", "TraceDiagnostic"} or image not in {"HelloUser", "Traceroute", "Browser"} \
+        if capability not in {"None", "RootLanDiagnostic", "TraceDiagnostic", "ForegroundConsole"} or image not in {"HelloUser", "Traceroute", "Browser", "KCurses"} \
                 or enabled not in {"PortcheckEnabled", "AlwaysEnabled"}:
             raise ValueError(f"Unknown system /bin policy: {name}")
-        entries[name] = Entry(name, target, alias, int(version), capability, image, enabled)
-        names.add(name)
-        if alias:
-            names.add(alias)
+        entries[name] = Entry(name, target, alias, alias2, int(version), capability, image, enabled)
+        names.update(spellings)
         paths.add(target.casefold())
     if not entries:
         raise ValueError("Empty system /bin manifest")

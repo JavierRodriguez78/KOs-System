@@ -10,7 +10,7 @@ registered system executable is unavailable or invalid.
 
 The read-only kernel table is derived from
 **kernel/include/lib/system_bin_manifest.inc**. Each row records a canonical
-command, exact full VFAT path, optional bare-command alias, positive contract
+command, exact full VFAT path, up to two optional bare-command aliases, positive contract
 version, ELF32/i386 format, capability, trusted embedded image and build
 availability. The first entry is portcheck, /bin/portcheck.uelf, no alias,
 version 1, root-only LAN diagnostics, matching embedded hello-user ELF. Traceroute (#410) has its own standalone
@@ -25,8 +25,7 @@ against an exact normalized absolute path. An arbitrary basename, FAT short
 alias, private lookalike or .elf does not identify a system utility.
 Compile-time validation rejects duplicate names, aliases and destinations.
 Future migration must remove conflicting shell/bundled command spellings
-before registering the same name. The optional alias is a shell name, not a
-second copy or a file alias.
+before registering the same name. Aliases are shell names, not extra copies or file aliases.
 
 The seed builder consumes the same rows via tools/system_bin.py, accepting
 --system-bin NAME ELF for an explicitly selected build artifact. Only known
@@ -80,3 +79,13 @@ graphics ABI is sufficient and no additional file, network, TLS or script
 privilege is assigned. Local pages, HTML/CSS, image bytes and session
 history remain in Ring 3. Upgrade existing disks offline from a matching
 trusted seed; no automatic replacement of user data.
+
+## KCurses demonstration (#412)
+
+KCurses installs a dedicated /bin/kcurses.uelf on new seeds. The historical
+kcurses_demo and kcursers_demo shell spellings resolve the same entry (no
+additional executable or legacy build). ForegroundConsole is granted only
+after verification and ELF preparation, to the currently attached terminal;
+captured or background output gets no console surface. The SDK remains
+shared with top, help and portcheck. The KCC educational example remains
+independent and does not receive the system panel privilege.

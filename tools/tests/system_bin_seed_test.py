@@ -29,9 +29,18 @@ with tempfile.TemporaryDirectory(prefix="system-bin-host-") as raw:
     assert manifest["browser"].image == "Browser"
     assert manifest["browser"].capability == "None"
     assert manifest["browser"].enabled == "AlwaysEnabled"
+    assert manifest["kcurses"].path == "/bin/kcurses.uelf"
+    assert manifest["kcurses"].image == "KCurses"
+    assert manifest["kcurses"].capability == "ForegroundConsole"
+    assert (manifest["kcurses"].alias, manifest["kcurses"].alias2) == ("kcurses_demo", "kcursers_demo")
+    assert "kcurses_demo" not in manifest and "kcursers_demo" not in manifest
     bad = temp / "manifest.inc"
-    base = 'KOS_SYSTEM_BIN("one", "/bin/one.uelf", "alias", 1, None, HelloUser, PortcheckEnabled)\n'
-    bad.write_text(base + 'KOS_SYSTEM_BIN("two", "/bin/two.uelf", "alias", 1, None, HelloUser, PortcheckEnabled)\n')
+    base = 'KOS_SYSTEM_BIN("one", "/bin/one.uelf", "alias", "", 1, None, HelloUser, PortcheckEnabled)\n'
+    bad.write_text(base + 'KOS_SYSTEM_BIN("two", "/bin/two.uelf", "alias", "", 1, None, HelloUser, PortcheckEnabled)\n')
+    reject(lambda: load_manifest(bad))
+    bad.write_text(base + 'KOS_SYSTEM_BIN("two", "/bin/two.uelf", "other", "alias", 1, None, HelloUser, AlwaysEnabled)\n')
+    reject(lambda: load_manifest(bad))
+    bad.write_text(base.replace('"alias", ""', '"alias", "alias"'))
     reject(lambda: load_manifest(bad))
     bad.write_text(base.replace("/bin/one.uelf", "/home/one.uelf"))
     reject(lambda: load_manifest(bad))

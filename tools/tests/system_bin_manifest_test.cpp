@@ -4,8 +4,8 @@
 
 using namespace kos::lib::system_bin;
 
-constexpr Entry One{"one", "/bin/one.uelf", "alias", 1, Capability::None, Image::HelloUser, Format::Elf32I386, true};
-constexpr Entry Two{"two", "/bin/two.uelf", "alias", 2, Capability::None, Image::HelloUser, Format::Elf32I386, true};
+constexpr Entry One{"one", "/bin/one.uelf", "alias", "", 1, Capability::None, Image::HelloUser, Format::Elf32I386, true};
+constexpr Entry Two{"two", "/bin/two.uelf", "alias", "", 2, Capability::None, Image::HelloUser, Format::Elf32I386, true};
 constexpr Entry Collision[]{One, Two};
 static_assert(!ValidManifest(Collision, 2));
 static_assert(Resolve(Collision, 2, "ALIAS", false).match == Match::Ambiguous);
@@ -33,6 +33,19 @@ static_assert(Resolve("/BIN/BROWSER.UELF", true).entry->image == Image::Browser)
 static_assert(Resolve("/home/users/0/browser.uelf", true).match == Match::Missing);
 static_assert(Resolve("/bin/browser.elf", true).match == Match::Missing);
 static_assert(Resolve("browser", false).entry->image != Resolve("traceroute", false).entry->image);
+
+static_assert(Resolve("kcurses", false).entry->capability == Capability::ForegroundConsole);
+static_assert(Resolve("KCurses_Demo", false).entry == Resolve("kcurses", false).entry);
+static_assert(Resolve("kcursers_demo", false).entry == Resolve("/bin/kcurses.uelf", true).entry);
+static_assert(Resolve("/bin/kcurses_demo.uelf", true).match == Match::Missing);
+static_assert(Resolve("/home/users/0/kcurses.uelf", true).match == Match::Missing);
+static_assert(Resolve("kcursers_demo.elf", false).match == Match::Missing);
+constexpr Entry AliasTwo{"two", "/bin/two.uelf", "new", "alias", 1, Capability::None, Image::HelloUser, Format::Elf32I386, true};
+constexpr Entry BothAliases[]{One, AliasTwo};
+static_assert(!ValidManifest(BothAliases, 2));
+static_assert(Resolve(BothAliases, 2, "alias", false).match == Match::Ambiguous);
+constexpr Entry DuplicateAlias{"two", "/bin/two.uelf", "alias", "alias", 1, Capability::None, Image::HelloUser, Format::Elf32I386, true};
+static_assert(!ValidManifest(&DuplicateAlias, 1));
 
 int main() {
     unsigned char trusted[64] = {0x7f, 'E', 'L', 'F', 1, 1, 1};

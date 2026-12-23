@@ -38,7 +38,7 @@
     {"kcc", "Desarrollo", "Solo LEGACY", "Compilador original de C. Usa kcc-user para proyectos en modo protegido.", "kcc archivo.c", "kcc hola.c"},
     {"kcc-user", "Desarrollo", "Ring 3; carpeta privada", "Compila un proyecto C y escribe un ejecutable aislado bajo tu carpeta.", "kcc-user --project -o <archivo.uelf> <fuente>", "kcc-user --project -o /home/users/0/hola.uelf /home/examples/hola.c"},
     {"kcursers_demo", "Consola", "Alias protegido", "Nombre historico de la demo protegida. No ejecuta el ELF antiguo.", "kcursers_demo", "kcursers_demo"},
-    {"kcurses", "Consola", "Ring 3; primer plano", "Abre la demo del panel protegido. Q o Intro devuelve el control a la consola.", "kcurses [--help]", "kcurses"},
+    {"kcurses", "Consola", "Ring 3; primer plano", "Ejecuta /bin/kcurses.uelf. Q, Intro o F10 devuelve el control a la consola.", "kcurses [--help]", "kcurses"},
     {"kcurses_demo", "Consola", "Alias protegido", "Alias de kcurses, la demo de consola aislada.", "kcurses_demo", "kcurses_demo"},
     {"kill", "Procesos", "Depende del modo y permisos", "Termina el hilo indicado. Sustituye el ID por el de un hilo de prueba.", "kill <id_hex>", "kill 2a"},
     {"logo", "Consola", "Ambas consolas", "Muestra el logotipo en arte de bloques.", "logo", "logo"},

@@ -6,30 +6,10 @@
 
 static volatile uint32_t demo_revision = 1; // keep a separate writable PT_LOAD
 
-/* Each Ring 3 process has its own surface. The trusted foreground shell
-   restores the previous terminal when the process exits or is cancelled. */
 #include <kos/kcurses.h>
 #include <lib/libc/keys.h>
+// Independent surface for the remaining embedded top/help/portcheck applets.
 static kos_kcurses_t console_surface;
-
-static int kcurses_demo(void) {
-    kos_top_panel_info_t panel;
-    if (kcurses_query(&panel) != KOS_SC_OK)
-        return print("kcurses: requires a foreground Ring 3 terminal.\n") ? 1 : 2;
-    kcurses_begin(&console_surface, panel.cols, panel.rows, 0x07);
-    kcurses_fill(&console_surface, 0, 0x2f);
-    kcurses_text(&console_surface, 1, 0, "KOs kcurses | Ring 3", 0x2f);
-    kcurses_text(&console_surface, 1, 2, "Pulsa Q o Intro.", 0x07);
-    kcurses_text(&console_surface, 1, 3, "Solo controla esta consola.", 0x07);
-    if (kcurses_present(&console_surface) != KOS_SC_OK) return 1;
-    for (;;) {
-        const int32_t k = kcurses_key();
-        if (k == 'q' || k == 'Q' || k == '\n' || k == (uint8_t)KOS_KEY_F10)
-            return print("kcursers: fin\n") ? 0 : 1;
-        if (k < 0 && k != KOS_SC_E_AGAIN) return 1;
-        if (call(KOS_SC_SLEEP_TICKS, 1, 0, 0) != KOS_SC_OK) return 1;
-    }
-}
 
 static int ifconfig(void) {
     kos_user_net_info_t info;
@@ -1671,12 +1651,6 @@ int main(int argc, char** argv) {
     if (argc > 0 && eq(argv[0], "ss")) return ss_command(argc, argv);
     if (argc > 0 && (eq(argv[0], "reboot") || eq(argv[0], "shutdown")))
         return power_command(argc, argv);
-    if (argc > 0 && (eq(argv[0], "kcurses") || eq(argv[0], "kcurses_demo") ||
-                     eq(argv[0], "kcursers_demo"))) {
-        if (argc == 2 && (eq(argv[1], "-h") || eq(argv[1], "--help")))
-            return print("Usage: kcurses (Ring 3 console demo)\n") ? 0 : 1;
-        return argc == 1 ? kcurses_demo() : 1;
-    }
     if (argc > 0 && eq(argv[0], "mac")) return mac_command(argc, argv);
     if (argc > 0 && eq(argv[0], "date")) return date_command(argc, argv);
     if (argc > 0 && eq(argv[0], "smpbench-worker")) return kos_user_smpbench_worker(argc, argv);
