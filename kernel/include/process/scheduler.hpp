@@ -189,6 +189,8 @@ namespace kos {
                                UserOutputSink sink = nullptr, void* sink_ctx = nullptr);
             bool GetUserBuildTarget(char (&target)[KOS_SC_CWD_CAPACITY], uint32_t& uid);
             bool CanAdminReadFiles();
+            bool IsCurrentWebRenderer();
+            int32_t SubmitWebRendererReply(const char* bytes, uint32_t count);
             bool GetCurrentUserProcessInfo(kos_user_process_info_t& info);
 #if defined(KOS_RING3_TCP_TEST) || defined(KOS_RING3_DNS_TEST)
             UserNetworkGrant GetUserNetworkGrant(uint32_t operation);

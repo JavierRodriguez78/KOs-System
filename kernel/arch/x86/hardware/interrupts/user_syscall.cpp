@@ -1,6 +1,7 @@
 #include <arch/x86/hardware/interrupts/user_syscall.hpp>
 #include <arch/x86/hardware/interrupts/interrupt_frame.hpp>
 #include <kos/user_syscall.h>
+#include <kos/web_renderer.h>
 #include <kos/user_net.h>
 #include <kos/user_dns.h>
 #include <kos/user_system.h>
@@ -100,8 +101,22 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
         result = no_args ? KOS_SC_ABI_VERSION : KOS_SC_E_ARGUMENT;
     else if (version != KOS_SC_ABI_VERSION)
         result = KOS_SC_E_VERSION;
+    else if (scheduler->IsCurrentWebRenderer() && !kos_web_renderer_allows(op))
+        result = KOS_SC_E_ACCESS;
     else {
         switch (op) {
+            case KOS_SC_WEB_RENDER_REPLY: {
+                if (!scheduler->IsCurrentWebRenderer()) { result = KOS_SC_E_ACCESS; break; }
+                if (frame.ecx != KOS_WEB_RENDER_REPLY_BYTES || frame.edx) {
+                    result = KOS_SC_E_ARGUMENT; break;
+                }
+                char reply[KOS_WEB_RENDER_REPLY_BYTES];
+                if (uaccess::CopyFromUser(reply, sizeof(reply), frame.ebx, frame.ecx) != uaccess::Result::Ok) {
+                    result = KOS_SC_E_ADDRESS; break;
+                }
+                result = scheduler->SubmitWebRendererReply(reply, sizeof(reply));
+                break;
+            }
             case KOS_SC_GET_ABI_INFO:
                 result = DescribeAbi(frame.ebx, frame.ecx, frame.edx);
                 break;

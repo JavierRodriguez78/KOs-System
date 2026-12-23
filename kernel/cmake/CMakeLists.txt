@@ -658,6 +658,30 @@ configure_file("${KOS_ROOT_DIR}/user/gfx_demo_embedded.S.in" "${KOS_DEMO_EMBED}"
 set_source_files_properties("${KOS_DEMO_EMBED}" PROPERTIES OBJECT_DEPENDS "${KOS_DEMO_ELF}")
 target_sources(kernel_objs PRIVATE "${KOS_DEMO_EMBED}")
 
+# Opt-in isolated document worker; the normal browser remains offline.
+option(KOS_WEB_RENDERER_LAB "Enable the isolated web renderer fixture broker" OFF)
+if(KOS_WEB_RENDERER_LAB)
+    target_compile_definitions(kernel_objs PRIVATE KOS_WEB_RENDERER_LAB)
+    add_library(web_renderer_lab OBJECT
+        ${KOS_ROOT_DIR}/user/web_renderer_lab.c ${KOS_ROOT_DIR}/user/web_dom.c
+        ${KOS_ROOT_DIR}/user/web_utf8.c ${KOS_ROOT_DIR}/user/web_css.c
+        ${KOS_ROOT_DIR}/user/crt0.S ${KOS_SRC_DIR}/lib/libc/string.c)
+    target_include_directories(web_renderer_lab PRIVATE ${KOS_INCLUDE_DIR})
+    target_compile_options(web_renderer_lab PRIVATE ${KOS_GFX_DEMO_CFLAGS} -Wall -Wextra -Werror)
+    set(demo web_renderer_lab)
+    set(KOS_DEMO_ELF "${CMAKE_CURRENT_BINARY_DIR}/web-renderer-lab-user.elf")
+    set(KOS_DEMO_EMBED "${CMAKE_CURRENT_BINARY_DIR}/web-renderer-lab-user-embedded.S")
+    add_custom_command(OUTPUT "${KOS_DEMO_ELF}"
+        COMMAND "${CMAKE_LINKER}" -m elf_i386 -z max-page-size=0x1000 --build-id=none
+                -T "${KOS_ROOT_DIR}/user/user_i386.ld" -o "${KOS_DEMO_ELF}"
+                $<TARGET_OBJECTS:web_renderer_lab>
+        DEPENDS web_renderer_lab $<TARGET_OBJECTS:web_renderer_lab> "${KOS_ROOT_DIR}/user/user_i386.ld"
+        COMMAND_EXPAND_LISTS VERBATIM)
+    configure_file("${KOS_ROOT_DIR}/user/gfx_demo_embedded.S.in" "${KOS_DEMO_EMBED}" @ONLY)
+    set_source_files_properties("${KOS_DEMO_EMBED}" PROPERTIES OBJECT_DEPENDS "${KOS_DEMO_ELF}")
+    target_sources(kernel_objs PRIVATE "${KOS_DEMO_EMBED}")
+endif()
+
 # Ogg Vorbis decoder of playogg (#38): stb_vorbis (public domain, unmodified)
 # behind application/ogg/vorbis_dec.c. Built without the host's libc: the
 # shim headers give it memcpy & co. (KOs's libc), x87 math and a heapsort.

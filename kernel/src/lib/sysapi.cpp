@@ -1314,9 +1314,82 @@ bool kos::sys::IsIsolatedProgramName(const int8_t* path) {
     return true;
 }
 
+#ifdef KOS_WEB_RENDERER_LAB
+#include <kos/web_renderer.h>
+extern "C" const uint8_t kos_web_renderer_lab_user_begin[], kos_web_renderer_lab_user_end[];
+
+static bool run_web_renderer_lab() {
+    auto* scheduler = kos::process::g_scheduler;
+    if (!scheduler || !scheduler->IsSchedulingEnabled()) return false;
+    kos::process::Cpu0Scope cpu0;
+    auto start = [&](const char* mode, const char* doc, const char* origin, const char* html) {
+        kos::lib::UserElf elf;
+        const char* args[] = {"web-renderer", mode, doc, origin, html};
+        kos::process::UserProcessContext context{};
+        // No UID, terminal, file, graphics or network grants. These two IDs
+        // are assigned by this broker, not by HTML or the child executable.
+        context.web_document = doc[0] - '0';
+        context.web_origin = origin[0] - '0';
+        const auto size = (uint32_t)((uintptr_t)kos_web_renderer_lab_user_end -
+                                    (uintptr_t)kos_web_renderer_lab_user_begin);
+        if (elf.Prepare(kos_web_renderer_lab_user_begin, size, 5, args) != kos::lib::UserElfResult::Ok)
+            return uint32_t(0);
+        return elf.Start("web-renderer", false, 0, &context);
+    };
+    auto collect = [&](uint32_t child, uint32_t ticks, kos_web_render_reply_t& reply,
+                       kos::process::ChildStatus& status) {
+        return scheduler->WaitUser(child, ticks, reinterpret_cast<char*>(&reply), sizeof(reply), status);
+    };
+    auto discard = [&](uint32_t child) {
+        if (child) { scheduler->KillTask(child); scheduler->AbandonUserCompletion(child); }
+    };
+    auto normal = [&](uint32_t child, uint32_t doc, uint32_t origin, kos_web_render_reply_t& reply) {
+        kos::process::ChildStatus status{};
+        if (!child) return false;
+        const auto result = collect(child, 1500, reply, status);
+        if (result != kos::process::ChildWait::Exited) { discard(child); return false; }
+        return !status.code && status.written == sizeof(reply) &&
+            kos_web_render_reply_valid(&reply, doc, origin) && reply.status == KOS_WEB_RENDER_OK;
+    };
+    // Two live documents with separate address spaces and different origins.
+    const auto a = start("render", "1", "1", "<p>alpha</p>");
+    const auto b = start("render", "2", "2", "<h1>beta</h1><p>longer document</p>");
+    kos_web_render_reply_t ra{}, rb{};
+    const bool good_a = normal(a, 1, 1, ra), good_b = normal(b, 2, 2, rb);
+    if (!good_a || !good_b || ra.nodes == rb.nodes || ra.text_bytes == rb.text_bytes) return false;
+    // Fault and timeout must return to the owning broker without a result.
+    auto child = start("fault", "3", "1", "");
+    if (!child) return false;
+    kos::process::ChildStatus status{};
+    auto result = collect(child, 1500, ra, status);
+    if (result != kos::process::ChildWait::Faulted || status.code != 14) {
+        discard(child); return false;
+    }
+    child = start("timeout", "4", "2", "");
+    if (!child) return false;
+    result = collect(child, 50, ra, status);
+    if (result != kos::process::ChildWait::TimedOut) { discard(child); return false; }
+    discard(child);
+    // New document after fault/cancellation; neither old response nor
+    // mutable renderer globals are reused.
+    child = start("render", "5", "1", "<p>fresh</p>");
+    if (!normal(child, 5, 1, ra)) return false;
+    return true;
+}
+#endif
+
 int32_t kos::sys::RunIsolatedCommand(int32_t argc, const int8_t* const* argv,
                                       int8_t* out, uint32_t capacity, int32_t* code, bool foreground) {
     if (argc <= 0 || !argv || !argv[0] || !argv[0][0]) return kNotIsolatedCommand;
+#ifdef KOS_WEB_RENDERER_LAB
+    if (kos::lib::String::strcmp(argv[0], "web-render-lab") == 0) {
+        const bool ok = argc == 1 && foreground && !out && !capacity &&
+            !kos::kernel::LegacyExecutionEnabled() && run_web_renderer_lab();
+        if (code) *code = ok ? 0 : 1;
+        if (!out && !capacity) TTY::Write(ok ? "WEB RENDER ISOLATION PASS\n" : "WEB RENDER ISOLATION FAIL\n");
+        return ok ? 0 : -2;
+    }
+#endif
     // Existing FAT disks can still have the retired executable or its
     // short FAT alias. Refuse those names rather than loading it in LEGACY.
     const int8_t* leaf = argv[0];
