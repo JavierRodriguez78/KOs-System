@@ -2,6 +2,7 @@
 #include <common/types.hpp>
 #include <kos/user_syscall.h>
 #include <kos/user_ipinfo.h>
+#include <kos/gpu_report.h>
 #include <kos/cpu_admin_command.h>
 
 namespace kos::process {
@@ -31,6 +32,7 @@ namespace kos::process {
         // ipinfo: the report its launcher made (kos/user_ipinfo.h); it lives
         // until the launcher has waited for the child. Never from Ring 3.
         const kos_ipinfo_t* ipinfo = nullptr;
+        const kos_gpu_report_t* gpu_report = nullptr; // verified inventory launch only
 #ifdef KOS_RING3_DNS_TEST
         bool grant_dns_fixture = false;  // Trusted private DNS launcher only.
 #endif

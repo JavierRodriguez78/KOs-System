@@ -102,7 +102,7 @@ def run(iso, seed, graphical, temp, clock=False, tabs=False, trace_fd=None, trac
     with subprocess.Popen([
         "qemu-system-i386", "-accel", selected_accel(), "-m", "256", "-smp", os.environ.get("KOS_QEMU_CPUS", "2"),
         "-boot", "d", "-cdrom", str(iso), "-drive", f"file={disk},format=raw,if=ide,snapshot=on",
-        "-display", "none", "-monitor", "none",
+        "-display", getattr(scenario, "display", "none"), "-monitor", "none",
         "-serial", f"file:{serial}", "-qmp", f"unix:{qmp},server=on,wait=off",
     ] + network + (scenario.qemu_args(temp) if scenario else []) + (["-rtc", "base=2024-02-29T13:14:00,clock=vm"] if clock else []),
         pass_fds=(trace_fd,) if trace_fd is not None else ()) as vm:

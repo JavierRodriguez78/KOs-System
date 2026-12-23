@@ -23,3 +23,5 @@ KOS_SYSTEM_BIN("cpuload", "/bin/cpuload.uelf", "", "", 1, CpuLoad, Cpuload, Alwa
 KOS_SYSTEM_BIN("cpumodel", "/bin/cpumodel.uelf", "", "", 1, None, Cpumodel, AlwaysEnabled)
 KOS_SYSTEM_BIN("cpuquota", "/bin/cpuquota.uelf", "", "", 1, CpuAdmin, Cpuquota, AlwaysEnabled)
 KOS_SYSTEM_BIN("cpuadapt", "/bin/cpuadapt.uelf", "", "", 1, CpuAdmin, Cpuadapt, AlwaysEnabled)
+KOS_SYSTEM_BIN("gpuinfo", "/bin/gpuinfo.uelf", "", "", 1, GpuInventory, Gpuinfo, AlwaysEnabled)
+KOS_SYSTEM_BIN("gputri", "/bin/gputri.uelf", "", "", 1, None, Gputri, AlwaysEnabled)

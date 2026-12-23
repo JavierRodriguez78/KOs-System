@@ -568,6 +568,23 @@ virtio-gpu: 3D not used: drawing failed: <reason> at <step>; command 0x... answe
 
 ## Showing it: `gputri`
 
+As of #424 the protected command `/bin/gputri.uelf` uses the ordinary
+Ring 3 `<kos/gfx3d.h>` API and its own 240×180 window and colour buffer.
+The rotation runs until Escape, a window close, or `--seconds N`.
+Space toggles the triangle, without closing the surface. Auto mode chooses
+the virtual 3D device when available and otherwise the CPU; `--software`
+forces the CPU and `--hardware` refuses unavailable 3D. A lost virtual
+device in auto mode causes an explicit CPU fallback. The host renderer
+reported by `gpuinfo` is not proof of physical GPU acceleration.
+Window and 3D context ownership is enforced by the existing Ring 3
+syscall layer; closing or reaping the process releases its resources.
+
+### Historical kernel diagnostic (#49)
+
+The following describes the original internal diagnostic harness, retained
+as driver/laboratory code, not the current Ring 3 command. Its raw
+`DRAW_VBO`/read-back checks are still useful for understanding the backend.
+
 Type `gputri` in a desktop shell, with QEMU started with a VirGL device
 (`-display gtk,gl=on` or `sdl,gl=on` to look at it, and `-device
 virtio-vga-gl` or `virtio-gpu-gl-pci`). A 320×240 window shows a triangle
@@ -784,7 +801,7 @@ check the pixels. QEMU itself reads the screen on the host to send it by VNC
   `VRAM`.
 - **`lshw`** and **`hardware`** (terminal): a "Display devices"
   section with the same for each adapter.
-- **`gpuinfo`** (terminal): the full report.
+- **`gpuinfo`** (terminal): the verified Ring 3 inventory in `/bin/gpuinfo.uelf`. It reads a bounded snapshot of the full driver report, including actual device state, renderer, resources and memory; no direct MMIO/queues.
 
 Without 3D they give the reason, e.g. `the device does not offer VIRGL (2D
 only)`. Programs read it with `kos_gpu_info()` from `<kos/gpu.h>`.

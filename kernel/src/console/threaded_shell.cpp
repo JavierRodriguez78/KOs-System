@@ -443,22 +443,6 @@ void ThreadedShell::RunCommandLine() {
         return;
     }
 
-    // Fast-path: virtio-gpu state read at boot (#45)
-    if (String::strcmp((const int8_t*)command, (const int8_t*)"gpuinfo", 7) == 0 && command[7] == '\0') {
-        kos::drivers::gpu::virtio_gpu::VirtioGpuDriver::Describe(
-            [](void*, const char* line) { TTY::Write(line); TTY::Write("\n"); }, nullptr);
-        input_buffer_pos = 0;
-        return;
-    }
-
-    // Fast-path: a triangle drawn by VirGL, in a window run by this thread (#49)
-    if (String::strcmp((const int8_t*)command, (const int8_t*)"gputri", 6) == 0 && command[6] == '\0') {
-        kos::ui::RunGpuTriangle(
-            [](void*, const char* line) { TTY::Write(line); TTY::Write("\n"); }, nullptr);
-        input_buffer_pos = 0;
-        return;
-    }
-
     // Fast-path: depth and textures, the device against the CPU (#50)
     if (String::strcmp((const int8_t*)command, (const int8_t*)"gpuscene", 8) == 0 && command[8] == '\0') {
         kos::ui::RunGpuScene(
