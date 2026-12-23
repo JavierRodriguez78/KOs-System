@@ -48,6 +48,25 @@ constexpr bool PortcheckEndpoint(uint32_t ip, uint32_t port, uint32_t local, uin
     return port > 0 && port <= 65535 && PortcheckPrivate(ip) && PortcheckPrivate(local) &&
         WebRoute(ip, local, mask, gateway) && WebLocalHost(ip, local, mask);
 }
+// WHOIS for ipinfo (RFC 3912, #444): port 43 of a public address, reached
+// through the gateway. Only the kernel's ipinfo launcher opens these
+// connections (tcp_ipv4::WhoisExchange): no program is granted this policy.
+constexpr bool WhoisPublic(uint32_t ip) {
+    return WebUnicast(ip) && !PortcheckPrivate(ip) &&
+           (ip & 0xffc00000u) != 0x64400000u;          // nor carrier-grade NAT
+}
+constexpr bool WhoisEndpoint(uint32_t ip, uint32_t port, uint32_t local, uint32_t mask, uint32_t gateway) {
+    return port == 43 && gateway && WhoisPublic(ip) && (ip & mask) != (local & mask) &&
+           WebRoute(ip, local, mask, gateway);
+}
+constexpr bool WhoisPacket(const uint8_t* b, unsigned len, uint32_t local, uint32_t mask,
+                           uint32_t gateway, bool outgoing) {
+    if (!ClientPacketShape(b, len)) return false;
+    return ClientPort(b + (outgoing ? 20 : 22)) >= 49152 &&
+        ClientWord(b + (outgoing ? 12 : 16)) == local &&
+        WhoisEndpoint(ClientWord(b + (outgoing ? 16 : 12)),
+            ClientPort(b + (outgoing ? 22 : 20)), local, mask, gateway);
+}
 constexpr bool PortcheckPacket(const uint8_t* b, unsigned len, uint32_t local, uint32_t mask,
                               uint32_t gateway, bool outgoing) {
     if (!ClientPacketShape(b, len)) return false;

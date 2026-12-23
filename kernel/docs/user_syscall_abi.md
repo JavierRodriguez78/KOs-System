@@ -280,8 +280,10 @@ escribir en el destino. No cambia configuración ni expone registros de red.
 **IPINFO_REPORT** (v1, operación 49: destino, sizeof(kos_ipinfo_t), 0)
 copia el informe que el lanzador de confianza preparó para `ipinfo HOST|IP`
 antes de arrancar el applet ([kos/user_ipinfo.h](../include/kos/user_ipinfo.h)).
-El lanzador valida el destino y hace él mismo todas las preguntas DNS; el
-proceso no elige ningún nombre ni obtiene un resolvedor. Solo el applet
+El lanzador valida el destino y hace él mismo todas las preguntas DNS y las
+consultas WHOIS (puerto 43); el proceso no elige ningún nombre ni obtiene un
+resolvedor ni TCP. El informe ocupa más que una copia (`uaccess::kMaxCopy`):
+el kernel lo copia por partes. Solo el applet
 `ipinfo` de fábrica, lanzado con un destino válido, recibe el permiso.
 Devuelve -22 con otro tamaño, -13 sin informe y -14 si no puede escribir
 en el destino.

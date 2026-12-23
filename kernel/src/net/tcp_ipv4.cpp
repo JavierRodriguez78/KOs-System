@@ -105,7 +105,14 @@ constexpr uint32_t arp_retry_ms = 250;
 #ifdef KOS_USER_NET_WEB
 #ifdef KOS_USER_PORTCHECK
 constexpr auto ProfileEndpoint = PortcheckEndpoint;
-constexpr auto ProfilePacket = PortcheckPacket;
+// The LAN diagnostic, and ipinfo's WHOIS (port 43 of a public address),
+// which only the kernel's own launcher can open (WhoisExchange)
+constexpr bool NormalPacket(const uint8_t* b, unsigned len, uint32_t local, uint32_t mask,
+                            uint32_t gateway, bool outgoing) {
+    return PortcheckPacket(b, len, local, mask, gateway, outgoing) ||
+           WhoisPacket(b, len, local, mask, gateway, outgoing);
+}
+constexpr auto ProfilePacket = NormalPacket;
 #else
 constexpr auto ProfileEndpoint = WebEndpoint;
 constexpr auto ProfilePacket = WebPacket;
@@ -803,7 +810,14 @@ void service_mailboxes() {
 #elif defined(KOS_USER_NET_WEB)
                 IP_ADDR4(&peer, c.ipv4 >> 24, (c.ipv4 >> 16) & 255,
                          (c.ipv4 >> 8) & 255, c.ipv4 & 255);
-                const bool allowed = ProfileEndpoint(c.ipv4, c.port, link.ip, link.mask, link.gateway);
+#ifdef KOS_USER_PORTCHECK
+                const bool allowed = c.kernel_whois
+                    ? WhoisEndpoint(c.ipv4, c.port, link.ip, link.mask, link.gateway)
+                    : ProfileEndpoint(c.ipv4, c.port, link.ip, link.mask, link.gateway);
+#else
+                const bool allowed = !c.kernel_whois &&
+                    ProfileEndpoint(c.ipv4, c.port, link.ip, link.mask, link.gateway);
+#endif
 #else
                 IP_ADDR4(&peer, 10, 0, 2, 100);
 #ifdef KOS_USER_TCP_CLIENT
@@ -1799,6 +1813,121 @@ int32_t OpenMailboxPrivateClient(uint32_t owner, uint32_t address, uint32_t port
     const auto handle = mailbox.open(owner, cmd, uid);
     return handle ? int32_t(handle) : KOS_SC_E_CAPACITY;
 }
+#ifdef KOS_USER_PORTCHECK
+namespace {
+// Kernel-owned mailbox owners: user owners carry kIsolatedPidBit instead
+constexpr uint32_t kWhoisOwnerBit = 0x40000000u;
+
+// Waits for the reply to the owner's current command and acknowledges it.
+// False when none came before `deadline` (tcp_now_ms).
+bool whois_wait(uint32_t owner, uint32_t handle, Mailbox::Reply& reply, uint32_t deadline) {
+    for (;;) {
+        uint32_t ticket = 0;
+        bool ready;
+        {
+            MailboxGuard guard;
+            ready = mailbox.peek(owner, handle, reply, ticket);
+        }
+        if (ready) {
+            MailboxGuard guard;
+            return mailbox.acknowledge(owner, handle, ticket);
+        }
+        if (int32_t(tcp_now_ms - deadline) >= 0) return false;
+        kos::process::SchedulerAPI::SleepThread(10);
+    }
+}
+
+bool whois_submit(uint32_t owner, uint32_t handle, const Mailbox::Command& command) {
+    MailboxGuard guard;
+    return mailbox.submit(owner, handle, command);
+}
+}  // namespace
+
+int32_t WhoisExchange(uint32_t caller, uint32_t server, const char* query, uint8_t* out,
+                      uint32_t cap, uint32_t timeout_ms) {
+    if (!query || !out || !cap || timeout_ms < 100u) return KOS_SC_E_ARGUMENT;
+    uint32_t length = 0;
+    while (query[length])
+        if (++length > Mailbox::MaxBytes) return KOS_SC_E_ARGUMENT;
+    if (!length) return KOS_SC_E_ARGUMENT;
+    const auto now = ReadLink();
+    if (!now.ip || !WebLink(now.ip, now.mask, now.gateway)) return KOS_SC_E_UNAVAILABLE;
+    if (!WhoisEndpoint(server, 43, now.ip, now.mask, now.gateway)) return KOS_SC_E_ACCESS;
+
+    const uint32_t owner = kWhoisOwnerBit | (caller & 0x3fffffffu) | (caller ? 0u : 1u);
+    {
+        MailboxGuard guard;
+        if (mailbox.holds(owner)) return KOS_SC_E_CAPACITY;   // an exchange is still closing
+    }
+    const uint32_t deadline = tcp_now_ms + timeout_ms;
+    Mailbox::Command cmd{};
+    cmd.op = MailOp::Connect;
+    cmd.ipv4 = server;
+    cmd.port = 43;
+    cmd.timeout_ms = uint16_t(timeout_ms < 5000u ? timeout_ms : 5000u);
+    cmd.kernel_whois = true;
+    uint32_t handle;
+    {
+        MailboxGuard guard;
+        handle = mailbox.open(owner, cmd, 0xffffffffu);   // hidden from ss: no user owns it
+    }
+    if (!handle) return KOS_SC_E_CAPACITY;
+    // The worker frees the PCB; wait for it, so that the caller's next
+    // exchange (the next server) can open its own
+    auto finish = [&](int32_t result) {
+        {
+            MailboxGuard guard;
+            mailbox.owner_exited(owner);
+        }
+        for (uint32_t waited = 0; waited < 2000; waited += 10) {
+            {
+                MailboxGuard guard;
+                if (!mailbox.holds(owner)) break;
+            }
+            kos::process::SchedulerAPI::SleepThread(10);
+        }
+        return result;
+    };
+
+    Mailbox::Reply reply{};
+    if (!whois_wait(owner, handle, reply, deadline + 500u)) return finish(KOS_SC_E_TIMEOUT);
+    if (reply.result < 0) return finish(reply.result);
+
+    // The question: the whole line, maybe in several writes
+    uint32_t sent = 0;
+    while (sent < length) {
+        Mailbox::Command write{};
+        write.op = MailOp::Write;
+        write.count = uint16_t(length - sent);
+        memcpy(write.bytes, query + sent, write.count);
+        if (!whois_submit(owner, handle, write) || !whois_wait(owner, handle, reply, deadline))
+            return finish(KOS_SC_E_TIMEOUT);
+        if (reply.result > 0) sent += uint32_t(reply.result);
+        else if (reply.result == KOS_SC_E_AGAIN) kos::process::SchedulerAPI::SleepThread(10);
+        else return finish(reply.result ? reply.result : KOS_SC_E_IO);
+    }
+
+    // The answer: until the server closes, the buffer is full or time is up
+    uint32_t got = 0;
+    int32_t failure = 0;
+    while (got < cap) {
+        const uint32_t left = deadline - tcp_now_ms;
+        if (int32_t(left) <= 100) break;
+        Mailbox::Command read{};
+        read.op = MailOp::Read;
+        read.count = uint16_t(cap - got < Mailbox::MaxBytes ? cap - got : Mailbox::MaxBytes);
+        read.timeout_ms = uint16_t(left < Mailbox::MaxReadTimeoutMs ? left : Mailbox::MaxReadTimeoutMs);
+        if (!whois_submit(owner, handle, read) || !whois_wait(owner, handle, reply, deadline + 500u)) break;
+        if (reply.result == 0) break;                       // the server closed: the whole answer
+        if (reply.result == KOS_SC_E_TIMEOUT) continue;     // nothing yet: the deadline decides
+        if (reply.result < 0) { failure = reply.result; break; }
+        memcpy(out + got, reply.bytes, reply.count);
+        got += reply.count;
+    }
+    if (!got) return finish(failure ? failure : KOS_SC_E_TIMEOUT);
+    return finish(int32_t(got));
+}
+#endif
 #else
 uint32_t OpenMailboxPeer(uint32_t owner, unsigned peer, uint16_t timeout_ms, uint32_t uid) {
     if (peer > 2) return 0;

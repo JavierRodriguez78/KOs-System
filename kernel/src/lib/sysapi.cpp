@@ -36,6 +36,10 @@
 #include <ui/route_map.hpp>
 #include <ui/world_map_data.hpp>
 #include <net/ipinfo.hpp>
+#ifdef KOS_USER_PORTCHECK
+#include <net/tcp_ipv4.hpp>
+#include <kernel/seed_entropy.hpp>
+#endif
 #endif
 #include <arch/x86/hardware/pci/peripheral_component_inter_constants.hpp>
 #include <arch/x86/hardware/rtc/rtc.hpp>
@@ -1201,10 +1205,14 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
         ipinfo_report.report = static_cast<kos_ipinfo_t*>(kos::memory::Heap::Alloc(sizeof(kos_ipinfo_t)));
         if (!ipinfo_report.report) return failure("ipinfo: out of memory\n");
         if (!(out && capacity)) {
+#ifdef KOS_USER_PORTCHECK
+            constexpr char asking[] = "ipinfo: asking DNS and WHOIS...\n";
+#else
             constexpr char asking[] = "ipinfo: asking DNS...\n";
+#endif
             output(asking, sizeof(asking) - 1);
         }
-        const kos::net::ipinfo::Asker asker{
+        kos::net::ipinfo::Asker asker{
             [](void*, const char* name, uint16_t qtype, uint16_t* id, uint8_t* answer, uint32_t cap) {
                 return kos::net::stack::QueryDns(name, qtype, id, answer, cap, 1500);
             },
@@ -1219,7 +1227,36 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
             12000,
         };
         const bool network = kos::net::stack::IsReady();
+        // WHOIS (#444): this launcher's own TCP to port 43 of public servers,
+        // never the applet's. TCP needs a trusted entropy source (random
+        // ports and sequence numbers): without one, say so instead of trying.
+        uint32_t whois_flags = KOS_IPINFO_WHOIS_OFF;
+        struct WhoisBuffer {
+            uint8_t* bytes = nullptr;
+            ~WhoisBuffer() { if (bytes) kos::memory::Heap::Free(bytes); }
+        } whois_buffer;
+#ifdef KOS_USER_PORTCHECK
+        constexpr uint32_t kWhoisCapacity = 16 * 1024;
+        uint32_t probe = 0;
+        if (kos::kernel::entropy::ReadSeed(reinterpret_cast<uint8_t*>(&probe), sizeof probe) != KOS_SC_OK) {
+            whois_flags = KOS_IPINFO_WHOIS_NO_ENTROPY;
+        } else if ((whois_buffer.bytes = static_cast<uint8_t*>(kos::memory::Heap::Alloc(kWhoisCapacity)))) {
+            whois_flags = 0;
+            asker.whois = [](void* ctx, uint32_t server, const char* query, uint8_t* answer, uint32_t cap,
+                             uint32_t timeout_ms) {
+                return kos::net::tcp_ipv4::WhoisExchange(*static_cast<uint32_t*>(ctx), server, query, answer,
+                                                         cap, timeout_ms);
+            };
+            asker.whois_buffer = whois_buffer.bytes;
+            asker.whois_capacity = kWhoisCapacity;
+            asker.whois_budget_ms = 15000;
+        }
+        kos::kernel::entropy::Wipe(&probe, sizeof probe);
+        uint32_t caller = scheduler->GetCurrentTask()->task_id;
+        asker.ctx = &caller;                   // the DNS query ignores it
+#endif
         kos::net::ipinfo::Collect(argv[1], asker, *ipinfo_report.report);     // without a network nothing answers
+        ipinfo_report.report->have |= whois_flags;
         if (!network) ipinfo_report.report->have |= KOS_IPINFO_NO_NETWORK;
         context.ipinfo = ipinfo_report.report;
     }
