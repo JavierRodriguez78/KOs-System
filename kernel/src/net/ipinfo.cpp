@@ -8,8 +8,14 @@
 //   authority section
 //   NS of the zone; MX and TXT of the name (the zone's when it has none);
 //   CAA of the name and of its parents up to the zone (RFC 8659)
+// Then WHOIS (RFC 3912), each server's name resolved with A:
+//   the domain (the zone): IANA for the TLD's server, the registry, and the
+//   registrar when the registry names one (thin registries: .com, .net)
+//   the network of the first address: the RIR Team Cymru named (or IANA),
+//   and the server it refers to (ARIN's ReferralServer)
 #include <net/ipinfo.hpp>
 #include <net/dns_message.hpp>
+#include <net/whois.hpp>
 
 namespace kos { namespace net { namespace ipinfo {
 
@@ -246,6 +252,152 @@ const char* parent(const char* name) {
     return nullptr;
 }
 
+// ------------------------------------------------------------------ WHOIS
+
+constexpr uint32_t kMaxHops = 3;
+
+struct WhoisRun {
+    Session& s;
+    uint32_t start;
+    uint32_t len = 0;        // of the answer in the buffer
+
+    const char* text() const { return (const char*)s.a.whois_buffer; }
+
+    // The first address of `host`, or 0. Not limited by the DNS budget:
+    // these names belong to the WHOIS phase.
+    uint32_t resolve(const char* host) {
+        uint16_t id = 0;
+        ++s.r.queries;
+        s.len = s.a.query(s.a.ctx, host, dns::kTypeA, &id, s.m, sizeof s.m);
+        if (!s.len || s.len > sizeof s.m || !dns::ReadHeader(s.m, s.len, id, s.h) || !s.ok()) return 0;
+        struct First { Session* s; uint32_t ip; } first{&s, 0};
+        dns::ForEach(s.m, s.len, [](const dns::Record& rec, void* ctx) {
+            First& f = *(First*)ctx;
+            if (rec.section == dns::Section::Answer && rec.type == dns::kTypeA && dns::ReadA(f.s->m, f.s->len, rec, f.ip))
+                return false;
+            return true;
+        }, &first);
+        return first.ip;
+    }
+
+    // Asks `host`; true with the answer (NUL-terminated) in the buffer
+    bool ask(const char* host, const char* query, kos_ipinfo_whois_t& w) {
+        len = 0;
+        const uint32_t spent = s.a.clock() - start;
+        if (w.hops >= kMaxHops || spent + 500 >= s.a.whois_budget_ms) {
+            if (!w.hops) w.error = KOS_SC_E_TIMEOUT;
+            return false;
+        }
+        const uint32_t ip = resolve(host);
+        if (!ip) { w.error = KOS_SC_E_NOT_FOUND; return false; }
+        ++w.hops;
+        uint32_t timeout = s.a.whois_budget_ms - spent;
+        if (timeout > 8000) timeout = 8000;
+        const int32_t n = s.a.whois(s.a.ctx, ip, query, s.a.whois_buffer, s.a.whois_capacity - 1, timeout);
+        if (n <= 0) { w.error = n ? n : KOS_SC_E_IO; return false; }
+        len = (uint32_t)n < s.a.whois_capacity ? (uint32_t)n : s.a.whois_capacity - 1;
+        s.a.whois_buffer[len] = 0;
+        w.error = 0;
+        return true;
+    }
+
+    // "whois.verisign-grs.com, whois.markmonitor.com"
+    static void note_server(kos_ipinfo_whois_t& w, const char* host) {
+        uint32_t k = length(w.server);
+        if (k && k + 3 < sizeof w.server) { w.server[k++] = ','; w.server[k++] = ' '; }
+        copy(w.server + k, sizeof w.server - k, host);
+    }
+
+    void domain(const char* name) {
+        kos_ipinfo_whois_t& w = s.r.whois_domain;
+        const char* tld = name;
+        for (const char* p = name; *p; ++p) if (*p == '.' && p[1]) tld = p + 1;
+        char query[KOS_IPINFO_NAME + 4];
+        whois::DomainQuery(tld, query, sizeof query);
+        char host[KOS_IPINFO_NAME];
+        if (!ask("whois.iana.org", query, w)) return;
+        if (!whois::Referral(text(), len, true, host, sizeof host)) {
+            copy(w.server, sizeof w.server, "whois.iana.org");
+            w.not_found = 1;                      // the TLD has no WHOIS server
+            return;
+        }
+        whois::DomainQuery(name, query, sizeof query);
+        if (!ask(host, query, w)) return;
+        note_server(w, host);
+        whois::ReadDomain(text(), len, w);
+        if (!w.registrar[0] && !w.created[0] && whois::NotFound(text(), len)) { w.not_found = 1; return; }
+        s.r.have |= KOS_IPINFO_HAVE_WHOIS_DOMAIN;
+        // A thin registry names the registrar's server, which has the registrant
+        char registrar[KOS_IPINFO_NAME];
+        if (whois::Referral(text(), len, true, registrar, sizeof registrar) && !dns::SameName(registrar, host) &&
+            !dns::SameName(registrar, "whois.iana.org") && ask(registrar, query, w)) {
+            note_server(w, registrar);
+            // The registrar's details come first: clear what the registry said
+            // about the registrant and fill again
+            w.holder[0] = 0;
+            w.country[0] = 0;
+            kos_ipinfo_whois_t mine{};
+            whois::ReadDomain(text(), len, mine);
+            if (mine.holder[0]) copy(w.holder, sizeof w.holder, mine.holder);
+            if (mine.country[0]) copy(w.country, sizeof w.country, mine.country);
+            whois::ReadDomain(text(), len, w);
+        }
+        w.error = 0;                              // the registry's answer stands
+    }
+
+    void network(uint32_t ip) {
+        kos_ipinfo_whois_t& w = s.r.whois_network;
+        const char* server = whois::RegistryServer(s.r.registry);
+        char host[KOS_IPINFO_NAME];
+        copy(host, sizeof host, server ? server : "whois.iana.org");
+        char query[48];
+        for (;;) {
+            whois::NetworkQuery(host, ip, query, sizeof query);
+            if (!ask(host, query, w)) return;
+            char next[KOS_IPINFO_NAME];
+            const bool refers = whois::Referral(text(), len, false, next, sizeof next) && !dns::SameName(next, host);
+            if (dns::SameName(host, "whois.iana.org")) {     // IANA only says which RIR
+                if (!refers) { w.not_found = 1; return; }
+                copy(host, sizeof host, next);
+                continue;
+            }
+            // A referral (ARIN for a block another RIR manages) is more precise
+            kos_ipinfo_whois_t here{};
+            // ARIN may list several networks, the widest first, each between
+            // "# start" and "# end": the last one holds the address closest
+            uint32_t from = 0;
+            for (uint32_t i = 0; i + 7 <= len; ++i)
+                if (text()[i] == '#' && text()[i + 1] == ' ' && text()[i + 2] == 's' && text()[i + 3] == 't' &&
+                    text()[i + 4] == 'a' && text()[i + 5] == 'r' && text()[i + 6] == 't') from = i;
+            whois::ReadNetwork(text() + from, len - from, here);
+            if (from && !here.abuse[0]) whois::ReadNetwork(text(), len, here);   // the abuse contact may be elsewhere
+            if (here.range[0] || here.name[0] || here.holder[0]) {
+                const kos_ipinfo_whois_t before = w;
+                w = here;
+                w.hops = before.hops;
+                copy(w.server, sizeof w.server, before.server);
+                note_server(w, host);
+                s.r.have |= KOS_IPINFO_HAVE_WHOIS_NETWORK;
+            } else if (!(s.r.have & KOS_IPINFO_HAVE_WHOIS_NETWORK) && whois::NotFound(text(), len)) {
+                w.not_found = 1;
+            }
+            if (!refers) return;
+            copy(host, sizeof host, next);
+        }
+    }
+};
+
+void collect_whois(Session& s, uint32_t ip) {
+    const Asker& a = s.a;
+    if (!a.whois || !a.whois_buffer || a.whois_capacity < 1024 || !a.whois_budget_ms) return;
+    WhoisRun run{s, a.clock()};
+    kos_ipinfo_t& r = s.r;
+    if (!r.is_address && !(r.have & KOS_IPINFO_NXDOMAIN))
+        run.domain((r.have & KOS_IPINFO_HAVE_ZONE) ? r.zone : r.target);
+    if (ip && !IsPrivate(ip)) run.network(ip);
+    r.whois_ms = a.clock() - run.start;
+}
+
 }  // namespace
 
 bool IsPrivate(uint32_t ip) {
@@ -294,7 +446,11 @@ void Collect(const char* target, const Asker& asker, kos_ipinfo_t& r) {
 
     // The zone: of the name, or of the address's reverse name
     const char* name = r.is_address ? (r.have & KOS_IPINFO_HAVE_PTR ? r.ptr : nullptr) : target;
-    if (!name) { r.elapsed_ms = asker.clock() - s.start; return; }
+    if (!name) {
+        r.elapsed_ms = asker.clock() - s.start;
+        collect_whois(s, ip);
+        return;
+    }
     SoaScan z{&s, false};
     if (s.ask(name, dns::kTypeSoa) && (s.ok() || s.h.rcode == dns::kRcodeNxDomain)) dns::ForEach(s.m, s.len, on_soa, &z);
     if (z.found) r.have |= KOS_IPINFO_HAVE_ZONE;
@@ -323,6 +479,7 @@ void Collect(const char* target, const Asker& asker, kos_ipinfo_t& r) {
         if (r.caa_count) r.have |= KOS_IPINFO_HAVE_CAA;
     }
     r.elapsed_ms = asker.clock() - s.start;
+    collect_whois(s, ip);
 }
 
 }}}

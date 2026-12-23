@@ -36,7 +36,7 @@ RTT: 21760 us
 | `ping HOST` (protected mode) | `-c 1..4` (default 4) | Resolves DNS A before starting the Ring 3 applet; literal IPv4 skips DNS. `q` stops the probes. |
 | `traceroute HOST` | `-I` ICMP only, `-U` UDP only, `-m 1..30`, `--geo` / `--no-geo` | One probe per TTL; automatic UDP retry when off-link ICMP already reports the destination at TTL 1. `q` stops. |
 | `ifconfig` | | Interface, addresses and MAC. |
-| `ipinfo HOST\|IP` | | Where a name or an address is hosted and who holds it, from DNS only: see [ipinfo](#ipinfo). |
+| `ipinfo HOST\|IP` | | Where a name or an address is hosted and who holds it, from DNS and WHOIS: see [ipinfo](#ipinfo). |
 
 `HOST` is a name (resolved by DNS) or a dotted quad.
 
@@ -68,7 +68,7 @@ The land mask and country label points come from Natural Earth
 
 ### ipinfo
 
-`ipinfo HOST|IPv4` reports, from DNS answers only:
+`ipinfo HOST|IPv4` reports, from DNS answers:
 
 | Part | Source |
 |---|---|
@@ -80,6 +80,13 @@ The land mask and country label points come from Natural Earth
 | Mail | MX of the name, or of the zone when the name has none (marked); `0 .` is a null MX: no mail |
 | Text records (SPF, verifications...) | TXT of the name, or of the zone (marked) |
 | Who may issue certificates | CAA of the name, else of its parents up to the zone (RFC 8659) |
+
+Then, from WHOIS (RFC 3912, TCP port 43, #444):
+
+| Part | Servers asked |
+|---|---|
+| The domain (the zone of a name): holder, registrar, country, created, updated, expires, status, the registrar's abuse address | IANA (`whois.iana.org`) names the TLD's registry; the registry; and the registrar's own server when the registry names one (thin registries such as `.com` and `.net`) |
+| The network of the first address: holder, name, range, country, created, updated, type, abuse address | The regional registry Team Cymru named (ARIN, RIPE NCC, APNIC, LACNIC, AFRINIC), or IANA's referral; and the server ARIN refers to for blocks another registry manages |
 
 ```
 root@kos:/# ipinfo 8.8.8.8
@@ -94,6 +101,14 @@ Network of 8.8.8.8 (Team Cymru)
   Registry:   arin, allocated 2023-12-28
 Zone dns.google (SOA)
   ...
+Network of 8.8.8.8 (WHOIS whois.arin.net)
+  Holder:     Google LLC
+  Name:       GOGL
+  Range:      8.8.8.0 - 8.8.8.255
+  Country:    US
+  Created:    2023-12-28
+  Status:     Direct Allocation
+  Abuse:      network-abuse@google.com
 ```
 
 - **Who asks.** The trusted launcher validates the target and asks every
@@ -102,6 +117,22 @@ Zone dns.google (SOA)
   reads the report of its own launch (`KOS_SC_IPINFO_REPORT`,
   [ABI](user_syscall_abi.md)); it cannot choose a name, so it gets no
   resolver.
+- **WHOIS is on by default** in the normal image. The same launcher opens
+  the connections itself, after the DNS questions: at most three servers
+  for the domain and three for the network, 15 s in all, 8 s and 16 KiB per
+  answer. Only port 43 of a public address reached through the gateway is
+  allowed (`WhoisEndpoint` in `net/web_egress.hpp`), and only for these
+  kernel-owned connections (`tcp_ipv4::WhoisExchange`): no program gets TCP
+  from it, and the LAN diagnostic (`portcheck`) keeps its own policy. The
+  server names come from IANA, the regional registries and their referrals,
+  and are resolved with the configured DNS server.
+- **TCP needs a trusted entropy source** (random ports and sequence numbers,
+  [browser-entropy.md](browser-entropy.md)): boot with `entropy=rdseed`, or
+  `entropy=rdseed-vm` in a trusted VM (the Docker image does). Without one,
+  ipinfo says so and shows the DNS part.
+- **Redacted holders.** Many registrars hide the registrant
+  ("REDACTED FOR PRIVACY"); that is shown only when no other value is.
+  Accented Latin letters are shown without their accents.
 - **Private, loopback and reserved addresses** are not on the Internet:
   nothing is asked about them.
 - **The country** is where the address block is registered, not where the
@@ -110,11 +141,9 @@ Zone dns.google (SOA)
   large TXT sets are then missing, and the report says so. Some zones answer
   a missing name with no data instead of NXDOMAIN (Cloudflare's signed
   zones): the zone is still shown.
-- **Not shown yet:** the registrant of a domain or a network (WHOIS on TCP
-  port 43, or RDAP over HTTPS) and the TLS certificate (subject, issuer,
-  validity, SANs, chain). Both need TCP to arbitrary hosts and, for the
-  certificate, TLS, which the normal image does not grant
-  ([net-integration.md](net-integration.md), [browser-tls.md](browser-tls.md)).
+- **Not shown yet:** RDAP (WHOIS's JSON successor over HTTPS) and the TLS
+  certificate (subject, issuer, validity, SANs, chain, #445). Both need TLS,
+  which the normal image does not offer yet ([browser-tls.md](browser-tls.md)).
 
 ## Architecture
 

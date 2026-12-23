@@ -2,7 +2,7 @@
 #define KOS_USER_IPINFO_H
 
 /* `ipinfo HOST|IP`: where an address or a name is hosted, and who holds it,
-   from DNS alone (kernel/docs/networking.md#ipinfo).
+   from DNS and WHOIS (kernel/docs/networking.md#ipinfo).
 
    The trusted launcher validates the target, asks every question itself and
    keeps the answers in a report. The Ring 3 applet only reads the report of
@@ -36,6 +36,32 @@
 #define KOS_IPINFO_NO_NETWORK     0x2000u   /* no configured interface or DNS server */
 #define KOS_IPINFO_PRIVATE        0x4000u   /* a private, loopback or reserved address: not on the Internet */
 #define KOS_IPINFO_TRUNCATED      0x8000u   /* an answer did not fit in 512 bytes: what came is shown */
+#define KOS_IPINFO_HAVE_WHOIS_DOMAIN  0x10000u  /* whois_domain */
+#define KOS_IPINFO_HAVE_WHOIS_NETWORK 0x20000u  /* whois_network */
+#define KOS_IPINFO_WHOIS_OFF          0x40000u  /* this kernel has no WHOIS transport */
+#define KOS_IPINFO_WHOIS_NO_ENTROPY   0x80000u  /* no trusted entropy source: TCP cannot start */
+
+#define KOS_IPINFO_FIELD       64      /* a WHOIS value, NUL included (longer ones are cut) */
+
+/* What a WHOIS server (RFC 3912, port 43) says about the name's domain or
+   about addresses[0]'s network. Empty fields were not in the answer. */
+typedef struct kos_ipinfo_whois {
+    int32_t error;                 /* 0, or the KOS_SC_E_* of the last exchange that failed */
+    uint8_t hops;                  /* servers asked (IANA, registry, registrar...) */
+    uint8_t not_found;             /* the server answered that it has no such record */
+    uint8_t pad[2];
+    char server[KOS_IPINFO_NAME];  /* the server whose answer is shown */
+    char holder[KOS_IPINFO_FIELD]; /* registrant, or the network's organisation */
+    char registrar[KOS_IPINFO_FIELD];
+    char name[KOS_IPINFO_FIELD];   /* the network's name */
+    char range[KOS_IPINFO_FIELD];  /* NetRange, inetnum or CIDR */
+    char country[KOS_IPINFO_FIELD];
+    char created[KOS_IPINFO_FIELD];
+    char updated[KOS_IPINFO_FIELD];
+    char expires[KOS_IPINFO_FIELD];
+    char status[KOS_IPINFO_FIELD];
+    char abuse[KOS_IPINFO_FIELD];  /* where to report abuse */
+} kos_ipinfo_whois_t;
 
 typedef struct kos_ipinfo_caa {
     uint8_t flags;
@@ -78,6 +104,11 @@ typedef struct kos_ipinfo {
     char mail[KOS_IPINFO_MAIL][KOS_IPINFO_NAME];            /* the name's MX, or the zone's */
     kos_ipinfo_caa_t caa[KOS_IPINFO_CAA];                   /* CAs allowed to issue certificates */
     char txt[KOS_IPINFO_TEXT];     /* the name's TXT records, one per line */
+
+    /* WHOIS: who registered the zone's domain, and addresses[0]'s network */
+    uint32_t whois_ms;             /* the WHOIS exchanges, in all */
+    kos_ipinfo_whois_t whois_domain;
+    kos_ipinfo_whois_t whois_network;
 } kos_ipinfo_t;
 
 #if defined(__i386__)

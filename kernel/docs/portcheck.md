@@ -25,6 +25,11 @@ Generic physical/VM ISOs preserve the existing explicit entropy boot policy
 (see [browser entropy](browser-entropy.md)); unsupported or unauthorized
 entropy fails closed, never falling back to predictable randomness.
 
+The same TCP transport also carries `ipinfo`'s WHOIS questions (#444):
+port 43 of public servers, opened by the kernel's ipinfo launcher itself
+under a separate policy (`WhoisEndpoint`). It grants portcheck nothing
+more, and no program any TCP ([networking.md](networking.md#ipinfo)).
+
 Targets must be a single on-link private IPv4 address on a network you are
 authorized to diagnose; the kernel rejects public and off-link addresses.
 The default list is 12 common ports; explicit lists accept up to 16 unique

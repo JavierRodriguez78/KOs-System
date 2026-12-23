@@ -790,8 +790,8 @@ static int mac_command(int argc, char** argv) {
 
 #include <kos/user_ipinfo.h>
 
-/* ipinfo HOST|IP: the report the launcher made with DNS questions only
-   (kernel/docs/networking.md#ipinfo). This process asks nothing itself. */
+/* ipinfo HOST|IP: the report the launcher made with DNS questions and
+   WHOIS (kernel/docs/networking.md#ipinfo). This process asks nothing itself. */
 static kos_ipinfo_t ipinfo_report;
 
 static int ipinfo_ip(uint32_t address) {
@@ -815,12 +815,48 @@ static int ipinfo_seconds(const char* label, uint32_t value) {
     return emit(label) && emit_size(value) && emit(" s");
 }
 
+static const char* ipinfo_whois_error(int32_t error) {
+    switch (error) {
+    case KOS_SC_E_TIMEOUT: return "no answer in time";
+    case KOS_SC_E_NOT_FOUND: return "the server's name did not resolve";
+    case KOS_SC_E_CONNREFUSED: return "connection refused";
+    case KOS_SC_E_ACCESS: return "not a public server";
+    case KOS_SC_E_CAPACITY: return "busy: another ipinfo is asking";
+    case KOS_SC_E_UNAVAILABLE: return "TCP unavailable (no route or no interface)";
+    default: return "connection failed";
+    }
+}
+
+/* One WHOIS section: what came, or why nothing did */
+static void ipinfo_whois(const char* title, const kos_ipinfo_whois_t* w, int have) {
+    emit(title);
+    if (!have) {
+        if (w->not_found) emit(": no record\n");
+        else if (w->error) { emit(": "); emit(ipinfo_whois_error(w->error)); emit("\n"); }
+        else emit(": no answer\n");
+        if (w->server[0]) ipinfo_line("Server:     ", w->server);
+        return;
+    }
+    emit(" (WHOIS "); emit(w->server); emit(")\n");
+    if (w->holder[0]) ipinfo_line("Holder:     ", w->holder);
+    if (w->name[0]) ipinfo_line("Name:       ", w->name);
+    if (w->range[0]) ipinfo_line("Range:      ", w->range);
+    if (w->registrar[0]) ipinfo_line("Registrar:  ", w->registrar);
+    if (w->country[0]) ipinfo_line("Country:    ", w->country);
+    if (w->created[0]) ipinfo_line("Created:    ", w->created);
+    if (w->updated[0]) ipinfo_line("Updated:    ", w->updated);
+    if (w->expires[0]) ipinfo_line("Expires:    ", w->expires);
+    if (w->status[0]) ipinfo_line("Status:     ", w->status);
+    if (w->abuse[0]) ipinfo_line("Abuse:      ", w->abuse);
+}
+
 static int ipinfo_command(int argc, char** argv) {
     static const char usage[] =
         "Usage: ipinfo HOST|IPv4\n"
         "Where a name or an address is hosted and who holds it, from DNS:\n"
         "addresses, reverse name, AS, prefix, country, registry, zone (SOA),\n"
-        "name servers, mail, TXT and the CAs allowed to issue certificates (CAA).\n";
+        "name servers, mail, TXT and the CAs allowed to issue certificates (CAA);\n"
+        "then from WHOIS: who registered the domain and the network.\n";
     if (argc == 2 && (eq(argv[1], "-h") || eq(argv[1], "--help"))) return emit(usage) ? 0 : 1;
     if (argc != 2) { emit(usage); return 2; }
     kos_ipinfo_t* r = &ipinfo_report;
@@ -925,9 +961,25 @@ static int ipinfo_command(int argc, char** argv) {
         emit("  Certificates (CAA): no restriction published: any CA may issue\n");
     }
     if (r->have & KOS_IPINFO_TRUNCATED) emit("  (an answer did not fit in 512 bytes: some records are missing)\n");
-    emit("Not shown: the registrant (WHOIS/RDAP) and the TLS certificate, which need\n"
-         "TCP and TLS access that KOs does not grant yet.\n");
-    emit_size(r->queries); emit(" DNS questions, "); emit_size(r->elapsed_ms); emit(" ms\n");
+
+    /* Who registered them (WHOIS, port 43) */
+    if (r->have & KOS_IPINFO_WHOIS_OFF) {
+        emit("Registration (WHOIS): not available in this build\n");
+    } else if (r->have & KOS_IPINFO_WHOIS_NO_ENTROPY) {
+        emit("Registration (WHOIS): TCP needs a trusted entropy source; boot with\n"
+             "  entropy=rdseed (or entropy=rdseed-vm in a trusted VM)\n");
+    } else if (!(r->have & KOS_IPINFO_NO_NETWORK)) {
+        if (!r->is_address)
+            ipinfo_whois("Domain", &r->whois_domain, (r->have & KOS_IPINFO_HAVE_WHOIS_DOMAIN) != 0);
+        if (r->address_count) {
+            emit("Network of "); ipinfo_ip(r->addresses[0]);
+            ipinfo_whois("", &r->whois_network, (r->have & KOS_IPINFO_HAVE_WHOIS_NETWORK) != 0);
+        }
+    }
+    emit("Not shown: the TLS certificate, which needs TLS that KOs does not offer yet.\n");
+    emit_size(r->queries); emit(" DNS questions, "); emit_size(r->elapsed_ms); emit(" ms");
+    if (r->whois_ms) { emit("; WHOIS "); emit_size(r->whois_ms); emit(" ms"); }
+    emit("\n");
     return r->address_count || (r->have & KOS_IPINFO_HAVE_ZONE) ? 0 : 1;
 }
 

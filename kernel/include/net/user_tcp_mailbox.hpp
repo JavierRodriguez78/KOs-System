@@ -15,6 +15,9 @@ public:
         Op op{};
         uint32_t ipv4{};
         uint16_t port{}, count{}, timeout_ms{};
+        // Set only by the kernel's ipinfo launcher (tcp_ipv4::WhoisExchange):
+        // a Connect checked against the WHOIS policy. Syscalls never set it.
+        bool kernel_whois{};
         uint8_t bytes[MaxBytes]{};
     };
     struct Job {
@@ -160,6 +163,13 @@ public:
     }
 
     bool owns(uint32_t owner, uint32_t handle) { return find(owner, handle) != nullptr; }
+
+    // The owner still has an entry, maybe one the worker is disposing of
+    bool holds(uint32_t owner) const {
+        for (const auto& e : entries_)
+            if (owner && e.owner == owner && e.state != State::Free) return true;
+        return false;
+    }
 
     // Includes invalidated handles until the worker has disposed of their state.
     unsigned occupied_slots() const {

@@ -1224,7 +1224,7 @@ add_custom_target(time_tests
 add_custom_target(net_tests
     COMMAND c++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all
             -I${KOS_INCLUDE_DIR} ${KOS_ROOT_DIR}/tests/net/test_dns_message.cpp ${KOS_SRC_DIR}/net/dns_message.cpp
-            ${KOS_SRC_DIR}/net/ipinfo.cpp -o ${CMAKE_BINARY_DIR}/dns_message_test
+            ${KOS_SRC_DIR}/net/ipinfo.cpp ${KOS_SRC_DIR}/net/whois.cpp -o ${CMAKE_BINARY_DIR}/dns_message_test
     COMMAND ${CMAKE_BINARY_DIR}/dns_message_test
     COMMENT "Building and running the DNS message and ipinfo host tests"
     VERBATIM)

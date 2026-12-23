@@ -40,6 +40,16 @@ int32_t OpenMailboxLoopback(uint32_t owner, uint32_t address, uint32_t port,
 #elif defined(KOS_USER_TCP_CLIENT)
 int32_t OpenMailboxPrivateClient(uint32_t owner, uint32_t address, uint32_t port,
                                 uint32_t timeout_ms, uint32_t uid);
+#ifdef KOS_USER_PORTCHECK
+// ipinfo's WHOIS (RFC 3912, #444), for the kernel's ipinfo launcher only:
+// sends `query` (with its CRLF) to port 43 of `server`, a public address
+// (WhoisEndpoint), and reads the answer into out until the server closes,
+// `cap` bytes or `timeout_ms`. Blocks the calling kernel thread; `caller`
+// is its task id (one exchange per caller at a time). Returns the bytes
+// read, or a negative KOS_SC_E_* when none came.
+int32_t WhoisExchange(uint32_t caller, uint32_t server, const char* query, uint8_t* out,
+                      uint32_t cap, uint32_t timeout_ms);
+#endif
 #else
 uint32_t OpenMailboxPeer(uint32_t owner, unsigned peer, uint16_t timeout_ms, uint32_t uid = 0xffffffffu);
 #endif
