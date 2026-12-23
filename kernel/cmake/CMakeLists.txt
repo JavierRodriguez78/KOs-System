@@ -801,6 +801,31 @@ target_sources(kernel_objs PRIVATE "${KOS_USER_CPUSTAT_EMBED}")
 list(APPEND KOS_DISK_SYSTEM_BIN_ARGS --system-bin cpustat "${KOS_USER_CPUSTAT_ELF}")
 list(APPEND KOS_DISK_SYSTEM_BIN_DEPS "${KOS_USER_CPUSTAT_ELF}")
 
+# Dedicated protected cpuload ELF; the embedded copy is an integrity reference.
+set(KOS_USER_CPULOAD_ELF "${CMAKE_CURRENT_BINARY_DIR}/cpuload.uelf")
+set(KOS_USER_CPULOAD_OBJ "${CMAKE_CURRENT_BINARY_DIR}/cpuload-user.o")
+set(KOS_USER_CPULOAD_CRT "${CMAKE_CURRENT_BINARY_DIR}/cpuload-crt0.o")
+set(KOS_USER_CPULOAD_EMBED "${CMAKE_CURRENT_BINARY_DIR}/cpuload-embedded.S")
+add_custom_command(OUTPUT "${KOS_USER_CPULOAD_ELF}"
+    COMMAND "${CMAKE_C_COMPILER}" -m32 -I "${KOS_INCLUDE_DIR}" -c
+            "${KOS_ROOT_DIR}/user/crt0.S" -o "${KOS_USER_CPULOAD_CRT}"
+    COMMAND "${CMAKE_C_COMPILER}" -m32 -march=i386 -std=c11 -O2 -ffreestanding
+            -fno-pie -fno-pic -fno-stack-protector -fno-asynchronous-unwind-tables
+            -Wall -Wextra -Werror -I "${KOS_INCLUDE_DIR}" -c
+            "${KOS_ROOT_DIR}/user/cpuload.c" -o "${KOS_USER_CPULOAD_OBJ}"
+    COMMAND "${CMAKE_LINKER}" -m elf_i386 -z max-page-size=0x1000 --build-id=none
+            -T "${KOS_ROOT_DIR}/user/user_i386.ld" -o "${KOS_USER_CPULOAD_ELF}"
+            "${KOS_USER_CPULOAD_CRT}" "${KOS_USER_CPULOAD_OBJ}"
+    DEPENDS "${KOS_ROOT_DIR}/user/cpuload.c" "${KOS_INCLUDE_DIR}/kos/cpuload_command.h" "${KOS_INCLUDE_DIR}/kos/user_syscall.h" "${KOS_INCLUDE_DIR}/kos/cpu_sample.h"
+            "${KOS_ROOT_DIR}/user/crt0.S" "${KOS_ROOT_DIR}/user/user_i386.ld"
+            "${KOS_INCLUDE_DIR}/kos/user_process_monitor.h" "${KOS_INCLUDE_DIR}/kos/user_syscall.h"
+    VERBATIM)
+configure_file("${KOS_ROOT_DIR}/user/cpuload_embedded.S.in" "${KOS_USER_CPULOAD_EMBED}" @ONLY)
+set_source_files_properties("${KOS_USER_CPULOAD_EMBED}" PROPERTIES OBJECT_DEPENDS "${KOS_USER_CPULOAD_ELF}")
+target_sources(kernel_objs PRIVATE "${KOS_USER_CPULOAD_EMBED}")
+list(APPEND KOS_DISK_SYSTEM_BIN_ARGS --system-bin cpuload "${KOS_USER_CPULOAD_ELF}")
+list(APPEND KOS_DISK_SYSTEM_BIN_DEPS "${KOS_USER_CPULOAD_ELF}")
+
 # Dedicated protected help ELF; the embedded copy is an integrity reference.
 set(KOS_USER_HELP_ELF "${CMAKE_CURRENT_BINARY_DIR}/help.uelf")
 set(KOS_USER_HELP_OBJ "${CMAKE_CURRENT_BINARY_DIR}/help-user.o")
@@ -2058,6 +2083,10 @@ add_custom_target(ring3-sleep-yield-test
 
 add_custom_target(ring3-net-diag-bin-test
     COMMAND python3 "${KOS_ROOT_DIR}/../tools/ring3_net_diag_bin_test.py" "${ISO_OUT}" "${KOS_SEED}"
+    DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+
+add_custom_target(ring3-cpuload-test
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_cpuload_test.py" "${ISO_OUT}" "${KOS_SEED}"
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 
 add_custom_target(ring3-cpustat-bin-test

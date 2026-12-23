@@ -104,11 +104,6 @@ void Stream(uint32_t seconds);
 // Count is the retained history length from the same locked snapshot.
 bool Read(uint32_t seq, Sample& out, uint32_t& count);
 
-// `cpuload THREADS SECONDS`: a controlled background load. Each thread is a
-// background task pinned to a CPU in turn, at normal priority, counting work
-// units. Returns the threads started.
-// With burst_s, it works that many seconds and rests as many, over and over.
-uint32_t StartLoad(uint32_t threads, uint32_t seconds, bool background = true, uint32_t burst_s = 0);
 #endif
 
 }}}  // namespace kos::process::telemetry

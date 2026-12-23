@@ -25,7 +25,7 @@ and changes no priority.
 
 - **Limited**: background tasks, the threads the kernel marks with
   `Thread::background` before they first run ([cpu_telemetry.md](cpu_telemetry.md)).
-  Today that means only the threads of `cpuload`. No program can mark itself.
+  Today that means only the verified Ring 3 workers of `cpuload`. No program can mark itself.
 - **Never limited**: everything else. That includes the desktop and input
   handling (the kernel's main loop), the terminal, the system services,
   critical and high-priority work, and the telemetry sampler. The quota does

@@ -456,3 +456,12 @@ CPU_RECORD (95): EBX segundos 0..3600, ECX=EDX=0. Solo una petición exacta
 del frontend cpustat verificado e iniciado por root en primer plano.
 Configura únicamente el plazo de captura serial pasiva (0 detiene);
 no cambia prioridad, cuotas ni afinidad. Otros contextos reciben E_ACCESS.
+
+## CPU load worker (opcode 97, #421)
+
+`KOS_SC_CPU_LOAD_STEP` accepts EBX=0 (no work reported) or 1 (one completed
+fixed chunk), ECX=EDX=0. Only a verified manifest worker has this kernel-assigned
+role. It returns 0 to perform a chunk, positive bounded rest ticks, `E_TIMEOUT`
+at its assigned deadline, and `E_ACCESS` to every other process. The worker
+uses the normal bounded sleep syscall during rests. It cannot change its duration,
+affinity, background mark, credentials, other processes, or CPU quota.

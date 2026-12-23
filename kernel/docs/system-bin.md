@@ -215,3 +215,10 @@ terminal. The historical passive serial recorder is separately requested
 as cpustat record S (0 stops, maximum 3600); its one-shot exact grant is
 root-only and derived from the verified image, not its name. It changes
 only a serial logging deadline, never the scheduler or background quota.
+
+### `cpuload` (#421)
+
+Both the command and `/bin/cpuload.uelf` resolve through the verified manifest.
+The terminal broker launches only fixed Ring 3 workers with bounded count and
+deadline; no kernel load thread or public process creation syscall is added.
+`cpuload stop` cancels only the caller's load. See [CPU telemetry](cpu_telemetry.md).
