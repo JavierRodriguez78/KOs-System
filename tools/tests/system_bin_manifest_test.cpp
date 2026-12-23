@@ -98,6 +98,9 @@ static_assert(Resolve("/home/users/0/cpustat.uelf", true).match == Match::Missin
 static_assert(Resolve("cpuload",false).entry->capability == Capability::CpuLoad);
 static_assert(Resolve("/bin/cpuload.uelf",true).entry->image == Image::Cpuload);
 static_assert(Resolve("/home/users/root/cpuload.uelf",true).match == Match::Missing);
+static_assert(Resolve("cpumodel",false).entry->capability == Capability::None);
+static_assert(Resolve("/bin/cpumodel.uelf",true).entry->image == Image::Cpumodel);
+static_assert(Resolve("/home/users/root/cpumodel.uelf",true).match == Match::Missing);
 constexpr Entry BadLoad{"bad", "/bin/bad.uelf", "", "", 1, Capability::CpuLoad, Image::Sleep, Format::Elf32I386, true};
 static_assert(!ValidManifest(&BadLoad,1));
 constexpr Entry BadTelemetry{"bad", "/bin/bad.uelf", "", "", 1, Capability::CpuTelemetry, Image::Sleep, Format::Elf32I386, true};

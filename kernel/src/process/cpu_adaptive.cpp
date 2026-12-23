@@ -199,30 +199,6 @@ const char* Name(Outcome v) {
     return "?";
 }
 
-const char* Name(cpumodel::Status v) {
-    using S = cpumodel::Status;
-    switch (v) {
-        case S::Ok: return "ok";
-        case S::NoModel: return "no-model";
-        case S::BadSize: return "bad-size";
-        case S::BadVersion: return "bad-version";
-        case S::NotFinite: return "not-finite";
-        case S::BadNormalization: return "bad-normalization";
-        case S::IncompleteInput: return "incomplete-input";
-        case S::NotFiniteInput: return "not-finite-input";
-        case S::NotFiniteOutput: return "not-finite-output";
-        case S::Truncated: return "truncated";
-        case S::ReadError: return "read-error";
-        case S::BadMagic: return "bad-magic";
-        case S::BadType: return "bad-type";
-        case S::BadShape: return "bad-shape";
-        case S::TooLarge: return "too-large";
-        case S::BadChecksum: return "bad-checksum";
-        case S::NoMemory: return "no-memory";
-        case S::Loading: return "loading";
-        case S::NotRun: return "not-run";
-    }
-    return "?";
-}
+const char* Name(cpumodel::Status v) { return cpumodel::StatusName(v); }
 
 }}}  // namespace kos::process::adaptive

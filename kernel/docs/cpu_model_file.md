@@ -73,9 +73,11 @@ Memory comes from the caller, never from the loader:
 - **Scratch** for an inference: `ScratchFloats()` = 2 × the widest layer.
   At most 8 KiB.
 
-In KOs, `cpumodel file` takes both from the kernel heap and gives them back
-afterwards. It loaded a file of 1,013,005 parameters (6 → 1000 → 1000 → 5,
-3.9 MiB) in QEMU with 512 MiB.
+Since #422, `cpumodel file` uses private Ring 3 memory and an owned read-only
+file handle. The memory is reclaimed when the process exits, faults or is
+cancelled. The same 1,013,005-parameter file (6 → 1000 → 1000 → 5,
+3.9 MiB) was validated in QEMU with 512 MiB and 1/4 vCPU. No active service
+weights or quota are changed.
 
 The loader cannot overflow a sum. With 1,024 units at most, one layer has
 at most 1,024 × 1,024 + 1,024 values. The running total is compared with

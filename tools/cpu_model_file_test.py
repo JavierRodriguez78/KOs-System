@@ -87,7 +87,10 @@ def main():
         subprocess.run(["mcopy", "-i", str(seed), *(str(work / n) for n in models), "::/"], check=True, env=env)
         (work / "vm").mkdir()
         with Terminal(args.iso.resolve(), seed, work / "vm", args.cpus) as t:
-            test = t.command("cpumodel test", r"cpumodel: test .*")
+            status = t.command("cpumodel", r"cpumodel: 6-8-5.*")
+            assert "no change proposed" in status
+            t.command("cpumodel test extra", r"Usage: cpumodel .*")
+            test = t.command("/bin/cpumodel.uelf test", r"cpumodel: test .*")
             files_line = re.findall(r"cpumodel: files .*", t.log())[-1]
             results = {}
             for name in models:
@@ -104,8 +107,6 @@ def main():
         line = results[name]
         print(f"{name:10} {len(data):8} bytes, reference {want:15} KOs: {line.split(' ', 3)[3]}")
         got = re.search(r"status=(\S+)", line).group(1)
-        if name == "huge.mdl" and got == "no-memory":
-            continue          # 4 MiB on a kernel heap that may not have them: refused cleanly is enough
         if got != want:
             problems.append(f"{name}: KOs says {got}, the reference {want}")
         if got == "ok" and "result=ok" not in line:
