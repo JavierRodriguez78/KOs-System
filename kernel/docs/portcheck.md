@@ -16,6 +16,7 @@ Older persistent disks are not overwritten: install the matching executable
 from the new seed (or boot a new disposable seed) after rebuilding.
 
     portcheck 192.168.1.10 22 23 80 443
+    portcheck 10.0.2.2              # inside QEMU: the host machine
     /bin/portcheck.uelf --text 192.168.1.10 22 443
     portcheck --help
 
@@ -35,6 +36,19 @@ authorized to diagnose; the kernel rejects public and off-link addresses.
 The default list is 12 common ports; explicit lists accept up to 16 unique
 TCP ports. UDP, address ranges, parallel scanning, and active protocol
 identification are outside this diagnostic profile.
+
+While it runs, the panel shows a progress bar with the port being checked,
+the elapsed time and a spinner (also on the row being probed), so a silent
+port that waits for its timeout is visibly still in progress. When it
+finishes, a summary line counts the ports and the open, closed and silent
+ones (`12 ports in 1.4 s: 2 open, 10 closed, 0 no reply`); the text output
+ends with the same line. If the kernel refuses the target, the panel says
+"Stopped" instead of "Complete", marks the remaining ports SKIPPED and
+explains why with this machine's network, for example
+`Denied: 192.168.1.10 is outside this network 10.0.2.0/24` followed by
+`Try an address on 10.0.2.0/24, e.g. the gateway 10.0.2.2`. Inside QEMU or
+the Docker image the guest's network is QEMU's 10.0.2.0/24, not the host's
+LAN, so a host LAN address is refused; 10.0.2.2 reaches the host itself.
 
 The table reports OPEN (connection succeeded), CLOSED (verified TCP
 connection refusal), NO REPLY (timeout, not a confirmed closed port),

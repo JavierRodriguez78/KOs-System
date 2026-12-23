@@ -50,6 +50,7 @@ int main(){
     banner("220 unknown greeting","220 greeting");banner("HTTP/1.1 200 OK","HTTP");banner("* OK IMAP ready","IMAP");
     banner("+OK POP3 hello","POP3");banner("","-");banner("malicious content","Unknown banner");
     unsigned char iac[]={255,251,1};assert(!std::strcmp(portcheck_observed(iac,sizeof(iac)),"Telnet IAC"));
+    banner("RFB 003.008\n","VNC");assert(!std::strcmp(portcheck_expected(5900),"VNC"));
     assert(!std::strcmp(portcheck_expected(22),"SSH/SFTP")&&!std::strcmp(portcheck_expected(443),"HTTPS"));
     std::puts("portcheck policy and passive service mapping PASS");
 }
