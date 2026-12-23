@@ -515,7 +515,7 @@ static void CloseAppMenuWindow() {
     }
 }
 
-// The "A" taskbar button: opens the menu above it, or closes it when open.
+// The "K" taskbar button: opens the menu above it, or closes it when open.
 static void ShowAppMenuWindow() {
     if (s_app_menu_win_id != 0) {
         kos::gfx::WindowDesc d;
@@ -537,7 +537,7 @@ static void ShowAppMenuWindow() {
         StrCopy(apps[i].comment, sizeof(apps[i].comment), s_desktop_apps[i].comment);
     }
 
-    // Above the taskbar, next to the "A" button
+    // Above the taskbar, next to the "K" button
     const auto& fb = kos::gfx::GetInfo();
     const uint32_t w = kos::ui::AppMenuComponent::kWidth;
     const uint32_t h = kos::ui::TitleBarHeight() + 2u + kos::ui::AppMenuComponent::ContentHeightFor(count ? count : 1u);
@@ -1031,6 +1031,42 @@ static void DrawKeyboardButton(uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
     const uint32_t ty = y + (h > 8 ? (h - 8) / 2 : 0);
     for (uint32_t i = 0; name[i] && i < 2; ++i)
         kos::gfx::Compositor::DrawGlyph8x8(kx + 21 + i * 8, ty, kos::gfx::kFont8x8Basic[name[i] - 32], ink, 0);
+}
+
+// Pixel art for the launcher buttons: one string per row, '#' = ink.
+static void DrawPixels(uint32_t x, uint32_t y, const char* const* rows, uint32_t count, uint32_t ink) {
+    for (uint32_t r = 0; r < count; ++r)
+        for (uint32_t c = 0; rows[r][c]; ++c)
+            if (rows[r][c] == '#') kos::gfx::Compositor::FillRect(x + c, y + r, 1, 1, ink);
+}
+
+// The applications (start) button: the KOs logo's cyan K on its black tile
+static void DrawStartButton(uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
+    static const char* const kK[] = {
+        "###....###", "###...###.", "###..###..", "###.###...", "######....", "#####.....",
+        "#####.....", "######....", "###.###...", "###..###..", "###...###.", "###....###",
+    };
+    constexpr uint32_t kLogoBlack = 0xFF111111u, kLogoCyan = 0xFF00C8FFu;
+    DrawTaskbarButton(x, y, w, h, nullptr, TaskBtnStyle::Launcher);
+    const uint32_t tile = h > 2 ? h - 2 : h;
+    const uint32_t tx = x + (w > tile ? (w - tile) / 2 : 0), ty = y + 1;
+    kos::gfx::Compositor::FillRect(tx, ty, tile, tile, kLogoBlack);
+    DrawPixels(tx + (tile - 10) / 2, ty + (tile - 12) / 2, kK, 12, kLogoCyan);
+}
+
+// The new-terminal button: a small terminal window with a ">_" prompt
+static void DrawShellButton(uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
+    namespace theme = kos::ui::theme;
+    static const char* const kPrompt[] = { "##...", ".##..", "..##.", ".##..", "##..." };
+    DrawTaskbarButton(x, y, w, h, nullptr, TaskBtnStyle::Launcher);
+    constexpr uint32_t iw = 14, ih = 12;
+    const uint32_t ix = x + (w - iw) / 2, iy = y + (h > ih ? (h - ih) / 2 : 0);
+    kos::gfx::Compositor::FillRect(ix, iy, iw, ih, 0xFF94A3B8u);              // frame
+    kos::gfx::Compositor::FillRect(ix + 1, iy + 3, iw - 2, ih - 4, 0xFF0B1220u); // screen
+    kos::gfx::Compositor::FillRect(ix + 1, iy + 1, 2, 1, 0xFF0B1220u);       // title-bar dots
+    kos::gfx::Compositor::FillRect(ix + 4, iy + 1, 2, 1, 0xFF0B1220u);
+    DrawPixels(ix + 2, iy + 4, kPrompt, 5, theme::kAccentHover);
+    kos::gfx::Compositor::FillRect(ix + 8, iy + 8, 4, 1, 0xFFF1F5F9u);       // cursor
 }
 
 struct TaskbarButtonGeom { uint32_t x,y,w,h; uint32_t winId; bool minimized; bool focused; };
@@ -2079,10 +2115,10 @@ void WindowManager::Tick() {
                                             theme::kTaskbarTop, theme::kTaskbarBottom);
         kos::gfx::Compositor::FillRect(0, barY, fbinfo.width, 1, theme::kTaskbarEdge);
         const uint32_t btnY = barY + (kTaskbarHeight - kTaskButtonH) / 2;
-        // Launcher buttons: '+' spawns a terminal, 'A' opens apps; at the
-        // right, the keyboard's layout
-        DrawTaskbarButton(kTaskbarPad, btnY, 20, kTaskButtonH, "+", TaskBtnStyle::Launcher);
-        DrawTaskbarButton(kTaskbarPad + 20 + 4, btnY, 20, kTaskButtonH, "A", TaskBtnStyle::Launcher);
+        // Launcher buttons: a terminal icon spawns a shell, the KOs "K"
+        // opens the applications menu; at the right, the keyboard's layout
+        DrawShellButton(kTaskbarPad, btnY, 20, kTaskButtonH);
+        DrawStartButton(kTaskbarPad + 20 + 4, btnY, 20, kTaskButtonH);
         DrawKeyboardButton(fbinfo.width - kTaskbarPad - kKeyboardBtnW, btnY, kKeyboardBtnW, kTaskButtonH);
         // Window buttons
         for (uint32_t i=0;i<s_taskButtonCount;++i) {
