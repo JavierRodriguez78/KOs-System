@@ -2,6 +2,7 @@
 // include/drivers/gpu/virgl_scene.hpp and kernel/docs/virtio_gpu.md.
 
 #include <drivers/gpu/virgl_scene.hpp>
+#include <kos/gfx_scene_reference.h>
 #include <drivers/gpu/virtio_gpu_proto.hpp>
 
 namespace kos { namespace drivers { namespace gpu { namespace virtio_gpu {
@@ -310,80 +311,7 @@ Gpu3dResult Scene3d::UploadRows(Gpu3d& gpu, uint32_t first, uint32_t count) {
 
 namespace {
 
-constexpr kos_fx fx(int32_t hundredths) { return hundredths * 65536 / 100; }
-
-constexpr uint32_t kBackground = 0x101828;
-
-// 8 x 8 texels: light and dark squares of 2, a tint per quarter, and one
-// corner of its own, so a turned, mirrored or shifted texture shows
-constexpr uint32_t kTexels = 8;
-uint32_t g_texels[kTexels * kTexels];
-const kos_g3d_texture_t g_texture = { g_texels, kTexels, kTexels, kTexels * 4 };
-
-constexpr kos_fx P = fx(80), N = -P, I = KOS_FX_ONE;
-const kos_g3d_vertex_t kCube[24] = {            // each face from its top left corner, seen from outside
-    { N, P, P, 0, 0, 0 }, { P, P, P, I, 0, 0 }, { P, N, P, I, I, 0 }, { N, N, P, 0, I, 0 },
-    { P, P, P, 0, 0, 0 }, { P, P, N, I, 0, 0 }, { P, N, N, I, I, 0 }, { P, N, P, 0, I, 0 },
-    { N, P, N, 0, 0, 0 }, { P, P, N, I, 0, 0 }, { P, P, P, I, I, 0 }, { N, P, P, 0, I, 0 },
-    { P, P, N, 0, 0, 0 }, { N, P, N, I, 0, 0 }, { N, N, N, I, I, 0 }, { P, N, N, 0, I, 0 },
-    { N, P, N, 0, 0, 0 }, { N, P, P, I, 0, 0 }, { N, N, P, I, I, 0 }, { N, N, N, 0, I, 0 },
-    { N, N, P, 0, 0, 0 }, { P, N, P, I, 0, 0 }, { P, N, N, I, I, 0 }, { N, N, N, 0, I, 0 },
-};
-// Through the cube, seen from both sides as it turns
-const kos_g3d_vertex_t kBlade[3] = {
-    { fx(-190), fx(-60), fx(30), 0, 0, 0xFF2020 },
-    { fx(190), fx(-40), fx(-30), 0, 0, 0x20FF20 },
-    { fx(10), fx(150), fx(40), 0, 0, 0x2020FF },
-};
-// Tilted away from the viewer. Its texture repeats, and starts below zero
-constexpr kos_fx F0 = fx(-50), F1 = fx(100);
-const kos_g3d_vertex_t kFloor[6] = {
-    { fx(-250), fx(-110), fx(-250), F0, F0, 0 }, { fx(-250), fx(-110), fx(170), F0, F1, 0 },
-    { fx(250), fx(-110), fx(170), F1, F1, 0 },
-    { fx(-250), fx(-110), fx(-250), F0, F0, 0 }, { fx(250), fx(-110), fx(170), F1, F1, 0 },
-    { fx(250), fx(-110), fx(-250), F1, F0, 0 },
-};
-// Behind the cube, textured and tinted (KOS_G3D_TEXTURE_MODULATE): warm at
-// the top left, cool at the top right, grey at the bottom
-constexpr kos_fx W0 = fx(-230), W1 = fx(230), WB = fx(-110), WT = fx(150), WZ = fx(-220), T2 = 2 * I;
-const kos_g3d_vertex_t kWall[6] = {
-    { W0, WT, WZ, 0, 0, 0xFFA040 }, { W0, WB, WZ, 0, T2, 0x808080 }, { W1, WB, WZ, T2, T2, 0x606060 },
-    { W0, WT, WZ, 0, 0, 0xFFA040 }, { W1, WB, WZ, T2, T2, 0x606060 }, { W1, WT, WZ, T2, 0, 0x40C0FF },
-};
-constexpr uint32_t kSceneDraws = 4;
-
-// The scene's calls for an angle, the same for both renderers
-struct Calls {
-    kos_g3d_mat4_t mvp[2];                      // still, and the cube's
-    uint16_t indices[36];
-    SceneDraw draw[kSceneDraws];
-
-    explicit Calls(int32_t angle) {
-        for (uint32_t y = 0; y < kTexels; ++y) for (uint32_t x = 0; x < kTexels; ++x) {
-            const uint32_t tint = (x < 4 ? 0x700000u : 0x006000u) | (y < 4 ? 0x000070u : 0x300030u);
-            g_texels[y * kTexels + x] = ((x / 2 + y / 2) & 1) ? 0xE8E8D8u : tint;
-        }
-        g_texels[0] = g_texels[1] = 0xF0A000u;
-        for (uint32_t f = 0; f < 6; ++f) {
-            static const uint8_t corner[6] = { 0, 3, 2, 0, 2, 1 };          // counter-clockwise
-            for (uint32_t k = 0; k < 6; ++k) indices[f * 6 + k] = (uint16_t)(f * 4 + corner[k]);
-        }
-        const kos_g3d_vec3_t eye = { 0, fx(140), fx(420) }, at = { 0, fx(-10), 0 }, up = { 0, I, 0 };
-        kos_g3d_mat4_t view, projection, turn, tilt;
-        kos_g3d_mat4_look_at(&view, &eye, &at, &up);
-        kos_g3d_mat4_perspective(&projection, KOS_G3D_DEG(50), fx(133), fx(100), fx(2000));
-        kos_g3d_mat4_mul(&mvp[0], &projection, &view);
-        kos_g3d_mat4_rotate_y(&turn, angle);
-        kos_g3d_mat4_rotate_x(&tilt, angle / 2);
-        kos_g3d_mat4_mul(&turn, &turn, &tilt);
-        kos_g3d_mat4_mul(&mvp[1], &mvp[0], &turn);
-        draw[0] = { &mvp[1], KOS_G3D_CULL_BACK, &g_texture, kCube, 24, indices, 36 };
-        draw[1] = { &mvp[0], KOS_G3D_CULL_NONE, nullptr, kBlade, 3, nullptr, 0 };
-        draw[2] = { &mvp[0], KOS_G3D_CULL_BACK, &g_texture, kFloor, 6, nullptr, 0 };
-        draw[3] = { &mvp[0], KOS_G3D_CULL_BACK, &g_texture, kWall, 6, nullptr, 0, true };
-    }
-};
-
+static_assert(SceneCheck::kBootAngle==KOS_SCENE_BOOT_ANGLE, "shared scene boot angle");
 bool Near(uint32_t a, uint32_t b) {
     for (uint32_t s = 0; s < 24; s += 8) {
         const int32_t d = (int32_t)((a >> s) & 0xFF) - (int32_t)((b >> s) & 0xFF);
@@ -405,30 +333,26 @@ void SceneCheck::Close(Gpu3d& gpu) {
 }
 
 Gpu3dResult SceneCheck::DrawDevice(Gpu3d& gpu, int32_t angle) {
-    const Calls c(angle);
-    Gpu3dResult r = scene_.Clear(gpu, KOS_G3D_CLEAR_COLOR | KOS_G3D_CLEAR_DEPTH, kBackground);
-    for (uint32_t i = 0; i < kSceneDraws && r == Gpu3dResult::Ok; ++i) r = scene_.Draw(gpu, c.draw[i]);
+    kos_scene_calls_t c;kos_scene_prepare(&c,angle);
+    Gpu3dResult r = scene_.Clear(gpu, KOS_G3D_CLEAR_COLOR | KOS_G3D_CLEAR_DEPTH, KOS_SCENE_BACKGROUND);
+    for (uint32_t i = 0; i < KOS_SCENE_DRAWS && r == Gpu3dResult::Ok; ++i) {
+        const auto& d=c.draw[i];
+        const SceneDraw draw={d.mvp,d.cull,d.texture,d.vertices,d.vertex_count,d.indices,d.index_count,d.modulate!=0};
+        r=scene_.Draw(gpu,draw);
+    }
     return r;
 }
 
 void SceneCheck::DrawCpu(int32_t angle) {
     if (!cpu_) return;
-    const Calls c(angle);
+    kos_scene_calls_t c;kos_scene_prepare(&c,angle);
     kos_g3d_context_t ctx;
     ctx.magic = 0;
     const kos_g3d_target_t target = { cpu_, kWidth, kHeight, kWidth * 4 };
     const kos_g3d_options_t software = { sizeof software, KOS_G3D_MODE_SOFTWARE, 0 };
     if (kos_g3d_init_ex(&ctx, &target, cpu_ + kWidth * kHeight, KOS_G3D_DEPTH_BYTES(kWidth, kHeight),
                         &software, nullptr) != KOS_GFX_OK) return;
-    kos_g3d_clear(&ctx, KOS_G3D_CLEAR_COLOR | KOS_G3D_CLEAR_DEPTH, kBackground);
-    for (const SceneDraw& d : c.draw) {
-        kos_g3d_set_model(&ctx, d.mvp);
-        kos_g3d_set_cull(&ctx, d.cull);
-        kos_g3d_set_texture(&ctx, d.texture);
-        kos_g3d_set_texture_mode(&ctx, d.modulate ? KOS_G3D_TEXTURE_MODULATE : KOS_G3D_TEXTURE_REPLACE);
-        if (d.indices) kos_g3d_draw_indexed(&ctx, d.vertices, d.vertex_count, d.indices, d.index_count);
-        else kos_g3d_draw_triangles(&ctx, d.vertices, d.vertex_count);
-    }
+    kos_scene_render(&ctx,&c,nullptr);
     kos_g3d_destroy(&ctx);
 }
 
@@ -442,7 +366,7 @@ void SceneCheck::Compare(SceneReport* out) const {
     for (uint32_t y = 0; y < kHeight; ++y) for (uint32_t x = 0; x < kWidth; ++x) {
         const uint32_t got = *(const uint32_t*)(device + y * stride + x * 4) & 0xFFFFFF;
         const uint32_t want = cpu_[y * kWidth + x] & 0xFFFFFF;
-        if (want != kBackground) ++out->drawn;
+        if (want != KOS_SCENE_BACKGROUND) ++out->drawn;
         if (Near(got, want)) { ++out->same; continue; }
         bool neighbour = false;
         for (uint32_t ny = y ? y - 1 : 0; ny <= y + 1 && ny < kHeight; ++ny)

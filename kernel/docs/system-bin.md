@@ -263,3 +263,19 @@ context. Auto selects the available device or CPU; `--hardware`
 refuses missing 3D and `--software` forces the CPU. Space toggles the
 triangle; Escape/close releases resources. `--seconds 1..60` is a
 bounded timed demo. Native AMD/NVIDIA drivers remain separate (#299).
+
+
+### Scene comparison (#425)
+
+`/bin/gpuscene.uelf` runs the shared boot-test geometry with texture,
+depth, culling and modulation via libgfx3d. Its 320×120 owned surface
+compares identical 160×120 scenes: selected device/CPU to the left,
+CPU reference texture to the right. Both use the same angle and scene
+description. It reports CPU reference checksum/pixel count, per-frame
+CPU and selected-backend draw, composition and presentation times.
+No GPU buffer is directly mapped or read by the program; the existing
+driver boot check compares pixels and QEMU screenshot tests verify the
+visible halves. CPU fallback additionally verifies the reference copy.
+Escape or window close cancels, Space pauses, `--seconds N` provides
+a bounded run. Explicit hardware mode requires a usable virtual device;
+native physical GPU support remains separate.

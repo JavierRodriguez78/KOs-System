@@ -1112,16 +1112,16 @@ foreach(demo IN ITEMS gfxtest gfxdemo cube3d)
 endforeach()
 
 # Dedicated protected system GPU programs; same isolated graphics runtime.
-foreach(demo IN ITEMS gpuinfo gputri)
+foreach(demo IN ITEMS gpuinfo gputri gpuscene)
     add_library(${demo}_isolated OBJECT ${KOS_ROOT_DIR}/user/${demo}.c)
     target_include_directories(${demo}_isolated PRIVATE ${KOS_INCLUDE_DIR})
     target_compile_options(${demo}_isolated PRIVATE ${KOS_GFX_DEMO_CFLAGS} -Wall -Wextra -Werror)
     target_compile_definitions(${demo}_isolated PRIVATE main=kos_demo_main)
     set(DEMO_EXTRA)
     set(DEMO_DEPS)
-    if(demo STREQUAL "gputri")
-        target_sources(gputri_isolated PRIVATE ${KOS_ROOT_DIR}/libgfx3d/user_device.c)
-        target_compile_definitions(gputri_isolated PRIVATE KOS_G3D_RING3_NATIVE)
+    if(NOT demo STREQUAL "gpuinfo")
+        target_sources(${demo}_isolated PRIVATE ${KOS_ROOT_DIR}/libgfx3d/user_device.c)
+        target_compile_definitions(${demo}_isolated PRIVATE KOS_G3D_RING3_NATIVE)
         set(DEMO_EXTRA $<TARGET_OBJECTS:gfx3d>)
         set(DEMO_DEPS gfx3d ${DEMO_EXTRA})
     endif()
@@ -2191,6 +2191,10 @@ add_custom_target(ring3-net-diag-bin-test
     COMMAND python3 "${KOS_ROOT_DIR}/../tools/ring3_net_diag_bin_test.py" "${ISO_OUT}" "${KOS_SEED}"
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 
+add_custom_target(ring3-gpu-scene-test
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_gpu_scene_test.py" "${ISO_OUT}" "${KOS_SEED}"
+    DEPENDS iso diskimg USES_TERMINAL
+    VERBATIM)
 add_custom_target(ring3-gpu-bin-test
     COMMAND "${CMAKE_C_COMPILER}" -std=c11 -Wall -Wextra -Werror -I "${KOS_INCLUDE_DIR}" "${KOS_ROOT_DIR}/../tools/tests/gpu_bin_test.c" -o "${CMAKE_CURRENT_BINARY_DIR}/gpu-bin-command-test"
     COMMAND "${CMAKE_CURRENT_BINARY_DIR}/gpu-bin-command-test"

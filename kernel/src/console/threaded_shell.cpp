@@ -443,14 +443,6 @@ void ThreadedShell::RunCommandLine() {
         return;
     }
 
-    // Fast-path: depth and textures, the device against the CPU (#50)
-    if (String::strcmp((const int8_t*)command, (const int8_t*)"gpuscene", 8) == 0 && command[8] == '\0') {
-        kos::ui::RunGpuScene(
-            [](void*, const char* line) { TTY::Write(line); TTY::Write("\n"); }, nullptr);
-        input_buffer_pos = 0;
-        return;
-    }
-
     // Fast-path: matrix products, the device against the CPU (#273)
     if (String::strcmp((const int8_t*)command, (const int8_t*)"gpucompute", 10) == 0 && command[10] == '\0') {
         if (!kos::ui::RunGpuCompute(args ? args : "", [](void*, const char* line) { TTY::Write(line); TTY::Write("\n"); }, nullptr))
