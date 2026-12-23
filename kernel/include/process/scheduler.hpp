@@ -111,6 +111,7 @@ namespace kos {
             void UnlinkFromAll(Thread* task);
             bool QueueZombie(Thread* task);
             int32_t RetireOtherLocked(Thread* task);
+            uint32_t RetireCpuLoads(bool expired_only, uint32_t uid);
             int32_t ControlUserLocked(uint32_t tid, uint32_t uid, uint32_t actor_tid,
                                       uint32_t operation, int32_t& wake_cpu);
             void StopUserLocked(Thread* task);
@@ -196,6 +197,9 @@ namespace kos {
                                kos_user_exec_request_t* exec_request = nullptr);
             bool CanRequestUserExec();
             bool ConsumeCpuRecordGrant(uint32_t seconds);
+            int32_t CpuLoadStep(uint32_t report);
+            uint32_t CancelCpuLoads(uint32_t uid);
+            void ExpireCpuLoads();
             int32_t SubmitUserExec(const kos_user_exec_request_t& request);
             bool GetUserBuildTarget(char (&target)[KOS_SC_CWD_CAPACITY], uint32_t& uid);
             bool CanAdminReadFiles();

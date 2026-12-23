@@ -460,6 +460,9 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
                          uaccess::Result::Ok ? KOS_SC_OK : KOS_SC_E_ADDRESS;
                 break;
             }
+            case KOS_SC_CPU_LOAD_STEP:
+                result = frame.ecx || frame.edx ? KOS_SC_E_ARGUMENT : scheduler->CpuLoadStep(frame.ebx);
+                break;
             case KOS_SC_CPU_RECORD:
                 if (frame.ebx > KOS_CPU_RECORD_MAX_S || frame.ecx || frame.edx)
                     result = KOS_SC_E_ARGUMENT;

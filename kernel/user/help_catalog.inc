@@ -8,7 +8,7 @@ KOS_HELP_ENTRY("cd", "Archivos", "Ambas consolas", "Cambia el directorio de trab
 KOS_HELP_ENTRY("clear", "Consola", "Ambas consolas", "Limpia la pantalla y el historial de esta consola.", "clear", "clear", SHELL_BOTH)
 KOS_HELP_ENTRY("cls", "Consola", "Ambas consolas", "Alias de clear. No afecta a las demas pestanas.", "cls", "cls", SHELL_BOTH)
 KOS_HELP_ENTRY("cpuadapt", "CPU", "Terminal grafico", "Consulta las decisiones del servicio de CPU adaptativa. Observe no aplica cambios.", "cpuadapt [observe|log N|test]", "cpuadapt log 5", SHELL_GUI)
-KOS_HELP_ENTRY("cpuload", "CPU", "Terminal grafico", "Genera una carga acotada para comparar el rendimiento del sistema.", "cpuload <hilos> <segundos> [rafaga] [fg]", "cpuload 1 2", SHELL_GUI)
+KOS_HELP_ENTRY("cpuload", "CPU", "Ring 3; carga acotada", "Ejecuta carga aislada (1..16 procesos); fg evita la cuota de fondo; stop cancela tus cargas.", "cpuload <hilos> <segundos> [rafaga] [fg] | cpuload stop", "cpuload 1 2", AUTO)
 KOS_HELP_ENTRY("cpumodel", "CPU", "Terminal grafico", "Muestra el modelo de CPU o ejecuta su autocomprobacion.", "cpumodel [test]", "cpumodel test", SHELL_GUI)
 KOS_HELP_ENTRY("cpuquota", "CPU", "Terminal grafico", "Consulta o ajusta la cuota de tareas de fondo. Sin argumentos solo informa.", "cpuquota [on|off|ajuste [segundos]|sweep segundos]", "cpuquota", SHELL_GUI)
 KOS_HELP_ENTRY("cpustat", "CPU", "Ring 3; solo lectura", "Muestra telemetria global y por CPU. Stream se cancela con Ctrl+C. Record es captura serial pasiva solo para root.", "cpustat [N|stream S|record S]", "cpustat 5", AUTO)

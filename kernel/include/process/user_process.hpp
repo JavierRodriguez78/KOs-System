@@ -15,6 +15,9 @@ namespace kos::process {
         bool grant_stdin = false;
         uint32_t cpu_record_seconds = 0; // verified foreground root passive recorder only
         bool grant_cpu_record = false;
+        // Fixed verified cpuload worker; zero duration means no role.
+        uint32_t load_start = 0, load_duration = 0, load_burst = 0;
+        bool load_background = false;
         bool grant_cancel = false; // Foreground sleep only: Ctrl+C, not input.
         bool grant_top_panel = false;  // Trusted foreground monitor only.
         bool grant_ping = false;

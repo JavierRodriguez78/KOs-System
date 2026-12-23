@@ -14,6 +14,7 @@
 #include <kos/process_control.h>
 #include <kos/sleep_command.h>
 #include <kos/cpustat_command.h>
+#include <kos/cpuload_command.h>
 #include <kos/help_status.h>
 #include <lib/user_exec_request.hpp>
 #include <console/runuser.hpp>
@@ -805,6 +806,7 @@ extern "C" const uint8_t kos_yield_user_begin[], kos_yield_user_end[];
 extern "C" const uint8_t kos_netstats_user_begin[], kos_netstats_user_end[];
 extern "C" const uint8_t kos_rxsnap_user_begin[], kos_rxsnap_user_end[];
 extern "C" const uint8_t kos_cpustat_user_begin[], kos_cpustat_user_end[];
+extern "C" const uint8_t kos_cpuload_user_begin[], kos_cpuload_user_end[];
 
 extern "C" const uint8_t kos_audiodemo_user_begin[], kos_audiodemo_user_end[];
 extern "C" const uint8_t kos_playwav_user_begin[], kos_playwav_user_end[];
@@ -887,6 +889,7 @@ static char read_system_image(const kos::lib::system_bin::Entry& entry,
         case bin::Image::Netstats: reference = kos_netstats_user_begin; end = kos_netstats_user_end; break;
         case bin::Image::Rxsnap: reference = kos_rxsnap_user_begin; end = kos_rxsnap_user_end; break;
         case bin::Image::Cpustat: reference = kos_cpustat_user_begin; end = kos_cpustat_user_end; break;
+        case bin::Image::Cpuload: reference = kos_cpuload_user_begin; end = kos_cpuload_user_end; break;
     }
     const auto bytes = uint32_t((uintptr_t)end - (uintptr_t)reference);
     if (!reference || !bytes || bytes > KOS_KCC_USER_IMAGE_MAX) return KOS_HELP_INVALID;
@@ -901,6 +904,71 @@ static char read_system_image(const kos::lib::system_bin::Entry& entry,
         !bin::TrustedBytes(verified.raw, size, reference, bytes)) return KOS_HELP_INVALID;
     return KOS_HELP_INSTALLED;
 }
+
+#ifndef KOS_BUILD_APPS
+// A fixed manifest-verified image performs all load in CPL3. The shell broker
+// snapshots credentials, bounded parameters and a common deadline. It creates
+// no kernel load thread and does not wait for the detached children.
+static int32_t run_cpu_load(const kos::lib::system_bin::Entry& entry,int32_t argc,
+                            const char* const* argv,char* out,uint32_t capacity,
+                            int32_t* code,bool foreground) {
+    auto reply=[&](const char* msg,int32_t rc) {
+        if (code) *code=rc;
+        if (out && capacity) {
+            uint32_t n=0; while(n+1<capacity && msg[n]) { out[n]=msg[n]; ++n; } out[n]=0;
+        } else TTY::Write(msg);
+        return rc ? -2 : 0;
+    };
+    if (!foreground || out || capacity) return reply("cpuload: use an authenticated terminal\n",1);
+    kos::process::Cpu0Scope cpu0;
+    auto* scheduler=kos::process::g_scheduler;
+    const auto* service=kos::services::GetUserService();
+    const auto* user=service ? service->CurrentUser() : nullptr;
+    if (!scheduler || !scheduler->IsSchedulingEnabled() || !user) return reply("cpuload: session unavailable\n",1);
+    VerifiedSystemImage image;
+    if (read_system_image(entry,image)!=KOS_HELP_INSTALLED)
+        return reply("cpuload: install matching /bin/cpuload.uelf from the new seed image\n",1);
+    constexpr char usage[]="Usage: cpuload THREADS SECONDS [BURST] [fg] | cpuload stop\n"
+        "1..16 workers total; 1..3600 seconds; burst 0..600 s. fg bypasses background quota.\n";
+    if (argc==2 && (kos_load_equal(argv[1],"--help") || kos_load_equal(argv[1],"-h"))) return reply(usage,0);
+    kos_cpuload_options_t options{};
+    if (!kos_cpuload_parse(argc,argv,&options)) return reply(usage,1);
+    char line[128];
+    if (options.stop) {
+        uint32_t stopped=scheduler->CancelCpuLoads(user->uid);
+        kos::sys::snprintf(line,sizeof(line),"cpuload: stopped %u Ring 3 workers\n",stopped);
+        return reply(line,0);
+    }
+    kos::process::UserProcessContext context{};
+    context.uid=user->uid; context.gid=user->gid;
+    context.load_duration=options.seconds*KOS_CPULOAD_HZ;
+    context.load_burst=options.burst*KOS_CPULOAD_HZ;
+    context.load_background=options.background;
+    const auto cpus=kos::arch::x86::smp::OnlineCount();
+    if (!cpus) return reply("cpuload: no online CPU\n",1);
+    kos::lib::UserElf workers[KOS_CPULOAD_MAX_WORKERS];
+    const char* worker_args[]={"cpuload"};
+    for (uint32_t i=0;i<options.workers;++i)
+        if (workers[i].Prepare(image.raw,image.bytes,1,worker_args)!=kos::lib::UserElfResult::Ok)
+            return reply("cpuload: cannot allocate workers\n",1);
+    context.load_start=scheduler->GetCurrentTick();
+    uint32_t ids[KOS_CPULOAD_MAX_WORKERS]{},started=0;
+    for (;started<options.workers;++started) {
+        ids[started]=workers[started].Start("cpuload",false,started%cpus,&context);
+        if (!ids[started]) break;
+    }
+    if (started!=options.workers) {
+        for (uint32_t i=0;i<started;++i) scheduler->KillTask(ids[i]);
+        return reply("cpuload: worker limit or resources unavailable; start rolled back\n",1);
+    }
+    char bursts[32]="";
+    if (options.burst) kos::sys::snprintf(bursts,sizeof(bursts),", in bursts of %u s",options.burst);
+    kos::sys::snprintf(line,sizeof(line),"cpuload: %u %s threads for %u s%s (Ring 3)\n",
+                        started,options.background?"background":"foreground",options.seconds,bursts);
+    kos::lib::serial_write(line);
+    return reply(line,0);
+}
+#endif
 
 // Fallback route metadata is kept beside the human-facing command sheet.
 // Manifest entries always take precedence, so migrating a utility needs no
@@ -1714,7 +1782,7 @@ int32_t kos::sys::RunIsolatedCommand(int32_t argc, const int8_t* const* argv,
                 installed.entry->capability != bin::Capability::ProcessControl &&
                 installed.entry->image != bin::Image::Sleep && installed.entry->image != bin::Image::Yield &&
                 installed.entry->image != bin::Image::Netstats && installed.entry->image != bin::Image::Rxsnap &&
-                installed.entry->image != bin::Image::Cpustat)) {
+                installed.entry->image != bin::Image::Cpustat && installed.entry->image != bin::Image::Cpuload)) {
             constexpr char msg[] = "System /bin: ambiguous or unavailable protected command\n";
             if (code) *code = 1;
             if (out && capacity) {
@@ -1728,6 +1796,8 @@ int32_t kos::sys::RunIsolatedCommand(int32_t argc, const int8_t* const* argv,
         launch[0] = installed.entry->name;
         for (int32_t i = 1; i < argc; ++i) launch[i] = argv[i];
 #ifndef KOS_BUILD_APPS
+        if (installed.entry->capability == bin::Capability::CpuLoad)
+            return run_cpu_load(*installed.entry,argc,launch,out,capacity,code,foreground);
         if (installed.entry->capability == bin::Capability::RunUserDemo) {
             kos::process::Cpu0Scope cpu0;
             VerifiedSystemImage image;

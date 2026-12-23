@@ -121,6 +121,7 @@
 #define KOS_SC_E1000_STATS      93
 #define KOS_SC_CPU_SAMPLE       94
 #define KOS_SC_CPU_RECORD       95
+#define KOS_SC_CPU_LOAD_STEP    97
 #define KOS_SC_CONTROL_KILL      1u
 #define KOS_SC_CONTROL_SUSPEND   2u
 #define KOS_SC_CONTROL_RESUME    3u

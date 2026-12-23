@@ -95,6 +95,11 @@ static_assert(Resolve("/home/users/0/rxsnap.uelf", true).match == Match::Missing
 static_assert(Resolve("cpustat", false).entry->image == Image::Cpustat);
 static_assert(Resolve("/bin/cpustat.uelf", true).entry->capability == Capability::CpuTelemetry);
 static_assert(Resolve("/home/users/0/cpustat.uelf", true).match == Match::Missing);
+static_assert(Resolve("cpuload",false).entry->capability == Capability::CpuLoad);
+static_assert(Resolve("/bin/cpuload.uelf",true).entry->image == Image::Cpuload);
+static_assert(Resolve("/home/users/root/cpuload.uelf",true).match == Match::Missing);
+constexpr Entry BadLoad{"bad", "/bin/bad.uelf", "", "", 1, Capability::CpuLoad, Image::Sleep, Format::Elf32I386, true};
+static_assert(!ValidManifest(&BadLoad,1));
 constexpr Entry BadTelemetry{"bad", "/bin/bad.uelf", "", "", 1, Capability::CpuTelemetry, Image::Sleep, Format::Elf32I386, true};
 static_assert(!ValidManifest(&BadTelemetry, 1));
 constexpr Entry BadExecRole{"bad", "/bin/bad.uelf", "", "", 1, Capability::PrivateExec, Image::HelloUser, Format::Elf32I386, true};

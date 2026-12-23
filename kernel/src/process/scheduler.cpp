@@ -6,6 +6,7 @@
 #include <process/task_id.hpp>
 #include <process/cpu_telemetry.hpp>
 #include <kos/cpu_sample.h>
+#include <kos/cpuload_command.h>
 #include <lib/user_exec_request.hpp>
 #include <kos/web_renderer.h>
 #include <lib/libc/keys.h>
@@ -150,6 +151,10 @@ uint32_t Scheduler::CreateUserTask(uint32_t pd, uint32_t ip, uint32_t user_top,
         // Never expose unused bytes of the caller's context storage.
         for (uint32_t i = length; i < sizeof(inherited.cwd); ++i) inherited.cwd[i] = 0;
     }
+    if (inherited.load_duration && (inherited.uid == 0xffffffffu || grant_console ||
+        inherited.stream_stdout || inherited.terminal >= 0 || inherited.web_document ||
+        inherited.load_duration > KOS_CPULOAD_MAX_SECONDS*KOS_CPULOAD_HZ ||
+        inherited.load_burst > KOS_CPULOAD_MAX_BURST*KOS_CPULOAD_HZ)) return 0;
     if ((!inherited.web_document != !inherited.web_origin) ||
         (inherited.web_document && (grant_console || inherited.stream_stdout || inherited.terminal >= 0))) return 0;
     auto* task = new Thread();
@@ -188,12 +193,17 @@ uint32_t Scheduler::CreateUserTask(uint32_t pd, uint32_t ip, uint32_t user_top,
                 break;
             }
     }
-    if (!parent || !slot || !valid_cancel || !AddressSpace::ClaimUserStart(pd, ip, user_top)) {
+    unsigned loads=0;
+    if (inherited.load_duration) for (const auto& item : user_completions)
+        if (item.child && item.context.load_duration) ++loads;
+    if (!parent || !slot || !valid_cancel || (inherited.load_duration &&
+        (user_context(parent) || loads>=KOS_CPULOAD_MAX_WORKERS)) || !AddressSpace::ClaimUserStart(pd, ip, user_top)) {
         Unlock(flags);
         ThreadFactory::DestroyThread(task);
         return 0;
     }
     task->page_dir = pd;
+    task->background = inherited.load_duration && inherited.load_background;
     slot->parent = parent->task_id;
     slot->child = task->task_id;
     slot->console = grant_console;
@@ -796,6 +806,43 @@ bool Scheduler::ConsumeCpuRecordGrant(uint32_t seconds) {
     Unlock(flags);
     return allowed;
 }
+
+int32_t Scheduler::CpuLoadStep(uint32_t report) {
+    if (report>1) return KOS_SC_E_ARGUMENT;
+    const auto flags=Lock();
+    const auto* actor=GetCurrentTask();
+    int32_t result=KOS_SC_E_ACCESS;
+    if (actor && user_context(actor)) for (auto& item:user_completions) {
+        if (item.child!=actor->task_id || !item.context.load_duration || item.cancelled || item.faulted || item.exited) continue;
+        const auto& c=item.context;
+        if (report && c.load_background) telemetry::AddBackgroundWork(1);
+        result=kos_cpuload_step(current_tick,c.load_start,c.load_duration,c.load_burst);
+        break;
+    }
+    Unlock(flags);
+    return result;
+}
+
+uint32_t Scheduler::RetireCpuLoads(bool expired_only,uint32_t uid) {
+    uint32_t count=0,wake_mask=0;
+    const auto flags=Lock();
+    for (auto& item:user_completions) {
+        const auto& c=item.context;
+        if (!item.child || !c.load_duration || item.reaped || item.exited || item.faulted || item.cancelled) continue;
+        if (expired_only ? (uint32_t)(current_tick-c.load_start)<c.load_duration : c.uid!=uid) continue;
+        auto* task=FindTask(item.child);
+        if (!task || !user_context(task) || task->state==TASK_TERMINATED) continue;
+        item.cancelled=true;
+        int32_t cpu=RetireOtherLocked(task);
+        if (cpu>=0 && (uint32_t)cpu<smp::kMaxCpus) wake_mask|=1u<<cpu;
+        ++count;
+    }
+    Unlock(flags);
+    for (uint32_t cpu=0;cpu<smp::kMaxCpus;++cpu) if (wake_mask&(1u<<cpu)) smp::SendWake(cpu);
+    return count;
+}
+uint32_t Scheduler::CancelCpuLoads(uint32_t uid) { return RetireCpuLoads(false,uid); }
+void Scheduler::ExpireCpuLoads() { (void)RetireCpuLoads(true,0); }
 
 bool Scheduler::CanRequestUserExec() {
     const auto flags = Lock();
@@ -1688,6 +1735,8 @@ void Scheduler::ReapZombies() {
                 if (!item.reaped && FindTask(item.child)) orphan[orphans++] = item.child;
                 item = {};
             } else if (item.child == tid) {
+                // Detached bounded load has no parent waiter; free its slot only after address-space reaping.
+                if (item.context.load_duration) { item = {}; continue; }
                 auto* parent = FindTask(item.parent);
                 if (parent && (item.faulted || item.exited || item.cancelled)) {
                     item.context.grant_stdin = false;

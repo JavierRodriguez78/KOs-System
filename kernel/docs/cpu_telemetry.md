@@ -92,14 +92,19 @@ time.
   can take. The record is a short critical section with interrupts off,
   which the sampler empties once a second. Neither side waits for the
   other.
-- **`cpuload THREADS SECONDS [BURST] [fg]`** starts that many kernel threads at normal
-  priority, each pinned to a CPU in turn (thread *i* on CPU *i* mod *N*). They
-  are marked as background tasks, unless `fg` is given. Each repeats a fixed
-  chunk of integer work (20,000 steps of a linear congruential generator) and
-  a background one reports one unit per chunk, until the time is up. With
-  `BURST`, all of them work for that many seconds and then rest for as many,
-  over and over. Run again, it moves the end of the load that is already
-  running, and its bursts are the new ones.
+- **`cpuload THREADS SECONDS [BURST] [fg]`** launches verified Ring 3 workers
+  from `/bin/cpuload.uelf`, each pinned round-robin to an online CPU at normal
+  priority, and returns to the shell. The kernel grants only the fixed workload
+  role, not the ability to create arbitrary threads. At most 16 load workers
+  globally; 1–3600 seconds, burst 0–600 seconds. Invalid arguments are rejected.
+  The default is background (subject to `cpuquota`); `fg` means quota-exempt,
+  not a blocking terminal command. Each repeats 20,000 integer steps and a
+  background worker accounts one unit per chunk through the constrained syscall.
+  BURST alternates equal work/rest periods. Each invocation has an independent
+  monotonic deadline; `cpuload stop` cancels all loads owned by the signed-in UID.
+  Process control can cancel an individual worker. Reaping frees its address
+  space, stack and completion slot; the sampler expires suspended or starved
+  workers at the next sample. A failed partial start is rolled back.
 
 ## Comparing two builds of KOs
 
@@ -109,13 +114,16 @@ it. An unrelated change once put the desktop's rectangle fill across a page:
 input p95 with 2 vCPU went from 57 to 236 ms under load. `cpuload`'s own loop
 has also moved, which divided its work units by four.
 
-The few loops that run once per pixel or per byte, and `cpuload`'s, are
+The hot kernel loops that run once per pixel or per byte are
 therefore marked `KOS_IN_ONE_PAGE`
 ([`common/hot.hpp`](../include/common/hot.hpp)), which keeps each function in
 one page. If a new build is suddenly slower, look there first: the function
 must still fit in the size it is aligned to (`nm -S`).
 
 ## Testing it in QEMU
+
+`ring3-cpuload-test` validates the installed worker, argument bounds, UID scope,
+second-tab progress, memory reclamation, cancellation and natural expiry on 1/4 vCPU.
 
 ```sh
 cmake --build build --target cpu-telemetry-test        # 2 vCPU; --cpus N for others
@@ -140,7 +148,7 @@ starts `cpuload` with one thread per CPU, and takes six more. It checks:
   control is off by default), and that
   the sampler costs less than 2 ms.
 
-QEMU 8.2, TCG, on an Intel Core i7-9700F (medians of complete windows):
+Historical baseline before #421 (kernel load workers): QEMU 8.2, TCG, on an Intel Core i7-9700F (medians of complete windows):
 
 | | 1 vCPU, rest | 1 vCPU, `cpuload 1` | 2 vCPU, rest | 2 vCPU, `cpuload 2` | 4 vCPU, rest | 4 vCPU, `cpuload 4` |
 |---|---|---|---|---|---|---|

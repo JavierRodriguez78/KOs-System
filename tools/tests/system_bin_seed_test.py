@@ -65,6 +65,9 @@ with tempfile.TemporaryDirectory(prefix="system-bin-host-") as raw:
     assert manifest["cpustat"].path == "/bin/cpustat.uelf"
     assert manifest["cpustat"].image == "Cpustat"
     assert manifest["cpustat"].capability == "CpuTelemetry"
+    assert manifest["cpuload"].path == "/bin/cpuload.uelf"
+    assert manifest["cpuload"].capability == "CpuLoad"
+    assert manifest["cpuload"].image == "Cpuload"
     bad = temp / "manifest.inc"
     base = 'KOS_SYSTEM_BIN("one", "/bin/one.uelf", "alias", "", 1, None, HelloUser, PortcheckEnabled)\n'
     bad.write_text(base + 'KOS_SYSTEM_BIN("two", "/bin/two.uelf", "alias", "", 1, None, HelloUser, PortcheckEnabled)\n')

@@ -706,34 +706,6 @@ void ThreadedShell::RunCommandLine() {
         return;
     }
 
-    // Fast-path: `cpuload THREADS SECONDS`, a controlled background load (#80)
-    if (String::strcmp((const int8_t*)command, (const int8_t*)"cpuload", 7) == 0 && command[7] == '\0') {
-        uint32_t v[3] = {0, 0, 0};
-        const char* p = args;
-        for (int i = 0; i < 3 && p && *p; ++i) {
-            while (*p == ' ') ++p;
-            while (*p >= '0' && *p <= '9' && v[i] < 100000) v[i] = v[i] * 10 + (uint32_t)(*p++ - '0');
-        }
-        while (p && *p == ' ') ++p;
-        const bool fg = p && p[0] == 'f' && p[1] == 'g' && (p[2] == '\0' || p[2] == ' ');
-        if (!v[0] || !v[1]) {
-            TTY::Write("usage: cpuload THREADS SECONDS [BURST] [fg] (work at normal priority, one CPU each in turn;\n"
-                       "       BURST: that many seconds of work, then as many of rest;\n"
-                       "       background unless fg: fg threads are never limited by cpuquota)\n");
-        } else {
-            char line[96];
-            const uint32_t started = kos::process::telemetry::StartLoad(v[0], v[1], !fg, v[2]);
-            char bursts[32] = "";
-            if (v[2]) kos::sys::snprintf(bursts, sizeof bursts, ", in bursts of %u s", v[2]);
-            kos::sys::snprintf(line, sizeof line, "cpuload: %u %s threads for %u s%s\n", started,
-                               fg ? "foreground" : "background", v[1], bursts);
-            TTY::Write(line);
-            kos::lib::serial_write(line);
-        }
-        input_buffer_pos = 0;
-        return;
-    }
-
     // Fast-path: virtio-gpu state read at boot (#45)
     if (String::strcmp((const int8_t*)command, (const int8_t*)"gpuinfo", 7) == 0 && command[7] == '\0') {
         kos::drivers::gpu::virtio_gpu::VirtioGpuDriver::Describe(
