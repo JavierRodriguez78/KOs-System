@@ -126,3 +126,6 @@ int main() {
     assert(!TrustedBytes(nullptr, 64, trusted, 64));
     std::puts("System /bin manifest, alias ambiguity and trusted bytes: PASS");
 }
+
+static_assert(Resolve("cpuquota", false).entry->capability == Capability::CpuAdmin);
+static_assert(Resolve("/bin/cpuadapt.uelf", true).entry->image == Image::Cpuadapt);

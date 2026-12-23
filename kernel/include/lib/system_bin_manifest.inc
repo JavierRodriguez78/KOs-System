@@ -21,3 +21,5 @@ KOS_SYSTEM_BIN("rxsnap", "/bin/rxsnap.uelf", "", "", 1, None, Rxsnap, AlwaysEnab
 KOS_SYSTEM_BIN("cpustat", "/bin/cpustat.uelf", "", "", 1, CpuTelemetry, Cpustat, AlwaysEnabled)
 KOS_SYSTEM_BIN("cpuload", "/bin/cpuload.uelf", "", "", 1, CpuLoad, Cpuload, AlwaysEnabled)
 KOS_SYSTEM_BIN("cpumodel", "/bin/cpumodel.uelf", "", "", 1, None, Cpumodel, AlwaysEnabled)
+KOS_SYSTEM_BIN("cpuquota", "/bin/cpuquota.uelf", "", "", 1, CpuAdmin, Cpuquota, AlwaysEnabled)
+KOS_SYSTEM_BIN("cpuadapt", "/bin/cpuadapt.uelf", "", "", 1, CpuAdmin, Cpuadapt, AlwaysEnabled)

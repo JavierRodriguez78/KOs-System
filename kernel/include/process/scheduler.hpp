@@ -79,6 +79,7 @@ namespace kos {
                 bool faulted = false, exited = false, cancelled = false, reaped = false, console = false;
                 uint8_t exit_code = 0, exit_cpu = 0, echo_started = 0;
                 bool trace_retried = false;
+                bool cpu_admin_requested = false;
                 uint32_t output_size = 0, exit_ticks = 0;
                 char output[kUserConsoleCapacity]{};
                 UserFaultStatus fault{};
@@ -197,6 +198,7 @@ namespace kos {
                                kos_user_exec_request_t* exec_request = nullptr);
             bool CanRequestUserExec();
             bool ConsumeCpuRecordGrant(uint32_t seconds);
+            bool SubmitCpuAdminGrant();
             int32_t CpuLoadStep(uint32_t report);
             uint32_t CancelCpuLoads(uint32_t uid);
             void ExpireCpuLoads();

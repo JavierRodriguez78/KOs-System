@@ -230,6 +230,9 @@ bool SetCharge(Charge c) {
     if (ok) {
         release();
         if (c != Charge::Nobody) {
+            // A pilot takes exclusive control from manual quota/sweep.
+            // Cancel any old sweep and begin at the normal quota.
+            quota::SetEnabled(false);
             g_charge = c;
             g_pilot_restart = true;
             g_pilot_why = PilotWhy::Measuring;
