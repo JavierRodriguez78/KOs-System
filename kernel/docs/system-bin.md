@@ -170,3 +170,18 @@ stopped. Resume may cancel a pending stop or restore a stopped task's original
 sleep deadline; a terminated or incompatible state is rejected. Kill uses
 the normal cancellation/reaper path. Exit codes: 0 accepted, 1 usage, 2 output
 failure, 3 incompatible state, 4 unavailable target or denied, 5 other error.
+
+## Sleep and yield (#418)
+
+Both seeds install sleep.uelf and yield.uelf. sleep takes exactly one decimal
+millisecond value between 0 and 60000 (inclusive). Zero is immediate; positive
+intervals round up to 100 Hz scheduler ticks plus one phase-margin tick.
+The child uses SLEEP_TICKS in blocking chunks of at most 100 ticks, without
+polling or spinning; its parent waits for completion (65 second deadline).
+Other terminals remain responsive. Foreground Ctrl+C cancels the sleeper
+without giving the program terminal input, and the normal reaper releases it.
+A bare yield is deliberately a shell operation: it yields the actual shell
+thread once. An explicit /bin/yield.uelf yields its own Ring 3 thread once.
+A missing yield.uelf cannot disable the bare shell operation. Both utilities
+have no privileged syscall capability, and missing or substituted binaries
+are refused by the normal manifest.

@@ -1,0 +1,7 @@
+# Immutable integrity reference for the installed executable.
+.section .rodata
+.global kos_sleep_user_begin, kos_sleep_user_end
+kos_sleep_user_begin:
+    .incbin "@KOS_USER_SLEEP_ELF@"
+kos_sleep_user_end:
+.section .note.GNU-stack,"",@progbits

@@ -810,7 +810,8 @@ bool Scheduler::RouteUserKey(int32_t terminal, uint32_t window, uint8_t key) {
     bool claimed = false;
     int32_t wake_cpu = -1;
     for (auto& item : user_completions) {
-        if (!item.child || !item.context.grant_stdin || item.exited || item.faulted ||
+        if (!item.child || (!item.context.grant_stdin && !(key == 3 && item.context.grant_cancel)) ||
+            item.exited || item.faulted ||
             item.cancelled || item.reaped || item.context.terminal != terminal ||
             item.context.terminal_window != window) continue;
         // Ambiguous foreground claims never deliver input to a second child.

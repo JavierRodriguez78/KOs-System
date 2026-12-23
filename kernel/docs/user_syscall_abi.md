@@ -343,6 +343,16 @@ de su propia terminal que se retira al salir, cancelar o cerrar la pestaña.
 Reutiliza la lista del UID actual y los contadores agregados; necesita
 dos muestras para estimar CPU a partir de diferencias de ticks.
 
+En #418, /bin/sleep.uelf reutiliza SLEEP_TICKS con tramos de hasta 100
+ticks, redondeo y margen de fase para milisegundos positivos (0–60000).
+No reintenta E_AGAIN en un bucle activo. El padre permanece bloqueado
+en WaitUser hasta la salida o el plazo; una consola en primer plano
+puede cancelar con Ctrl+C sin conceder al hijo lectura de entrada.
+El comando yield sin ruta cede el turno de la propia shell, mientras
+que /bin/yield.uelf llama a YIELD una vez en su propio contexto Ring 3.
+No se añaden syscalls ni privilegios para estas utilidades.
+
+
 ## Eco ICMP de usuario
 
 El lanzador concede hasta cuatro inicios al applet ping, no a los ELF

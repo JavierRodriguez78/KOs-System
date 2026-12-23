@@ -17,6 +17,8 @@ extern "C" const uint8_t kos_threads_user_begin[], kos_threads_user_end[];
 extern "C" const uint8_t kos_kill_user_begin[], kos_kill_user_end[];
 extern "C" const uint8_t kos_suspend_user_begin[], kos_suspend_user_end[];
 extern "C" const uint8_t kos_resume_user_begin[], kos_resume_user_end[];
+extern "C" const uint8_t kos_sleep_user_begin[], kos_sleep_user_end[];
+extern "C" const uint8_t kos_yield_user_begin[], kos_yield_user_end[];
 extern "C" int32_t kos_kernel_proc_list(kos_proc_t*, int32_t);
 extern "C" int32_t kos_kernel_proc_control(uint32_t, int32_t, int32_t);
 
@@ -417,6 +419,49 @@ static void RunRing3ProcessProbe() {
     KASSERT(scheduler.WaitUser(sleeping, 180, nullptr, 0, own_result) == ChildWait::Exited &&
             own_result.code == 42);
     kos::console::Logger::Log("ring3-process-control: owner/root, suspend/resume, stale ID and cleanup PASS");
+    // Real /bin sleep artifact: several bounded syscall sleeps, not a spin.
+    // Observe the actual sleeping scheduler state and unchanged runtime
+    // while other tasks/timers advance, then check minimum elapsed ticks.
+    {
+        const char* const argv[] = {"sleep", "1250"};
+        UserProcessContext reader{};
+        reader.uid = 21;
+        kos::lib::UserElf image;
+        KASSERT(image.Prepare(kos_sleep_user_begin, uint32_t(kos_sleep_user_end-kos_sleep_user_begin), 2, argv)
+                == kos::lib::UserElfResult::Ok);
+        const auto start = scheduler.GetCurrentTick();
+        const auto child = image.Start("sleep", true, smp::OnlineCount()-1, &reader);
+        KASSERT(child);
+        for (unsigned i = 0; i < 40 && row_for(child).state != TASK_SLEEPING; ++i)
+            SchedulerAPI::SleepThread(10);
+        auto before = row_for(child);
+        KASSERT(before.tid == child && before.state == TASK_SLEEPING);
+        SchedulerAPI::SleepThread(200);
+        const auto after = row_for(child);
+        KASSERT(after.tid == child && after.state == TASK_SLEEPING && after.runtime == before.runtime);
+        char out[64];
+        ChildStatus answer{};
+        KASSERT(scheduler.WaitUser(child, 300, out, sizeof(out), answer) == ChildWait::Exited);
+        KASSERT(answer.code == 0 && contains(out, answer.written, "sleep: completed"));
+        KASSERT(scheduler.GetCurrentTick() - start >= 126 && !scheduler.IsAlive(child));
+    }
+    {
+        const char* const argv[] = {"yield"};
+        UserProcessContext reader{};
+        reader.uid = 21;
+        kos::lib::UserElf image;
+        KASSERT(image.Prepare(kos_yield_user_begin, uint32_t(kos_yield_user_end-kos_yield_user_begin), 1, argv)
+                == kos::lib::UserElfResult::Ok);
+        const auto child = image.Start("yield", true, smp::OnlineCount()-1, &reader);
+        KASSERT(child);
+        char out[64];
+        ChildStatus answer{};
+        KASSERT(scheduler.WaitUser(child, 100, out, sizeof(out), answer) == ChildWait::Exited);
+        KASSERT(answer.code == 0 && contains(out, answer.written, "yield: child resumed"));
+        KASSERT(!scheduler.IsAlive(child));
+    }
+    kos::console::Logger::Log("ring3-sleep-yield: blocked wait, elapsed ticks, yield and reap PASS");
+
 
 
     cancel(21, 0, "deny");

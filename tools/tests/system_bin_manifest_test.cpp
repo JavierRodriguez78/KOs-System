@@ -82,6 +82,11 @@ static_assert(!ValidManifest(&BadControlRole, 1));
 constexpr Entry WrongControlName{"kill", "/bin/kill.uelf", "", "", 1, Capability::ProcessControl, Image::Suspend, Format::Elf32I386, true};
 static_assert(!ValidManifest(&WrongControlName, 1));
 
+static_assert(Resolve("sleep", false).entry->image == Image::Sleep);
+static_assert(Resolve("yield", false).entry->image == Image::Yield);
+static_assert(Resolve("/bin/sleep.uelf", true).entry->capability == Capability::None);
+static_assert(Resolve("/bin/yield.uelf", true).entry->capability == Capability::None);
+static_assert(Resolve("/home/users/0/sleep.uelf", true).match == Match::Missing);
 constexpr Entry BadExecRole{"bad", "/bin/bad.uelf", "", "", 1, Capability::PrivateExec, Image::HelloUser, Format::Elf32I386, true};
 constexpr Entry BadDemoRole{"bad", "/bin/bad.uelf", "", "", 1, Capability::RunUserDemo, Image::KccUser, Format::Elf32I386, true};
 static_assert(!ValidManifest(&BadExecRole, 1));

@@ -12,6 +12,7 @@
 #include <lib/user_elf.hpp>
 #include <lib/system_bin.hpp>
 #include <kos/process_control.h>
+#include <kos/sleep_command.h>
 #include <kos/help_status.h>
 #include <lib/user_exec_request.hpp>
 #include <console/runuser.hpp>
@@ -796,6 +797,8 @@ extern "C" const uint8_t kos_threads_user_begin[], kos_threads_user_end[];
 extern "C" const uint8_t kos_kill_user_begin[], kos_kill_user_end[];
 extern "C" const uint8_t kos_suspend_user_begin[], kos_suspend_user_end[];
 extern "C" const uint8_t kos_resume_user_begin[], kos_resume_user_end[];
+extern "C" const uint8_t kos_sleep_user_begin[], kos_sleep_user_end[];
+extern "C" const uint8_t kos_yield_user_begin[], kos_yield_user_end[];
 
 extern "C" const uint8_t kos_audiodemo_user_begin[], kos_audiodemo_user_end[];
 extern "C" const uint8_t kos_playwav_user_begin[], kos_playwav_user_end[];
@@ -873,6 +876,8 @@ static char read_system_image(const kos::lib::system_bin::Entry& entry,
         case bin::Image::Kill: reference = kos_kill_user_begin; end = kos_kill_user_end; break;
         case bin::Image::Suspend: reference = kos_suspend_user_begin; end = kos_suspend_user_end; break;
         case bin::Image::Resume: reference = kos_resume_user_begin; end = kos_resume_user_end; break;
+        case bin::Image::Sleep: reference = kos_sleep_user_begin; end = kos_sleep_user_end; break;
+        case bin::Image::Yield: reference = kos_yield_user_begin; end = kos_yield_user_end; break;
     }
     const auto bytes = uint32_t((uintptr_t)end - (uintptr_t)reference);
     if (!reference || !bytes || bytes > KOS_KCC_USER_IMAGE_MAX) return KOS_HELP_INVALID;
@@ -1094,6 +1099,7 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     // The offline browser uses the ordinary per-process graphics ABI.
     // Its manifest grants no file, network, terminal input or other role.
     const bool browser = system_bin && system_bin->image == kos::lib::system_bin::Image::Browser;
+    const bool sleeping = system_bin && system_bin->image == kos::lib::system_bin::Image::Sleep;
     context.grant_ping = ping;
     context.grant_mac_status = embedded_applet && kos::lib::String::strcmp(argv[0], "mac") == 0;
     const bool help = system_bin && system_bin->image == kos::lib::system_bin::Image::Help;
@@ -1225,6 +1231,10 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     // No interpreter/compiler/system role can be inherited by the requested
     // user program. Only the verified frontend gets a one-shot exec request.
     context.grant_exec_request = exec_frontend;
+    // A foreground sleeper borrows cancellation only, not terminal input.
+    // WaitUser blocks until exit/reaping or the bounded deadline, without
+    // polling screen output on every tick.
+    context.grant_cancel = sleeping && foreground && !out && !capacity;
     // Grant precisely the parsed target and operation, only after preparing
     // the corresponding verified installed image from the current session.
     if (system_bin && system_bin->capability == kos::lib::system_bin::Capability::ProcessControl &&
@@ -1286,7 +1296,7 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     // A build may take a while (a big program in QEMU); a program of the
     // user runs until it ends, its window closes or Ctrl+C in its terminal
     // stops it. Bundled applets keep their limits.
-    const uint32_t limit = build ? 100u * 300u : (!bundled || interactive || media_app || browser || context.grant_top_panel) ? 0x7FFFFFFFu : monitor ? 3400u : trace ? 4600u : 1800u;
+    const uint32_t limit = sleeping ? (KOS_SLEEP_MAX_MS / 10u + 500u) : build ? 100u * 300u : (!bundled || interactive || media_app || browser || context.grant_top_panel) ? 0x7FFFFFFFu : monitor ? 3400u : trace ? 4600u : 1800u;
     const auto result = scheduler->WaitUser(child, limit, captured, sizeof(captured), done,
         context.stream_stdout ? +consume : nullptr, &stream,
         exec_dispatch ? &exec_dispatch->request : nullptr);
@@ -1552,7 +1562,8 @@ int32_t kos::sys::RunIsolatedCommand(int32_t argc, const int8_t* const* argv,
                 installed.entry->capability != bin::Capability::RunUserDemo &&
                 installed.entry->capability != bin::Capability::PrivateExec &&
                 installed.entry->image != bin::Image::Ps && installed.entry->image != bin::Image::Threads &&
-                installed.entry->capability != bin::Capability::ProcessControl)) {
+                installed.entry->capability != bin::Capability::ProcessControl &&
+                installed.entry->image != bin::Image::Sleep && installed.entry->image != bin::Image::Yield)) {
             constexpr char msg[] = "System /bin: ambiguous or unavailable protected command\n";
             if (code) *code = 1;
             if (out && capacity) {

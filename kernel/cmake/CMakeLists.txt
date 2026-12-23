@@ -676,6 +676,56 @@ target_sources(kernel_objs PRIVATE "${KOS_USER_RESUME_EMBED}")
 list(APPEND KOS_DISK_SYSTEM_BIN_ARGS --system-bin resume "${KOS_USER_RESUME_ELF}")
 list(APPEND KOS_DISK_SYSTEM_BIN_DEPS "${KOS_USER_RESUME_ELF}")
 
+# Dedicated protected sleep ELF; the embedded copy is an integrity reference.
+set(KOS_USER_SLEEP_ELF "${CMAKE_CURRENT_BINARY_DIR}/sleep.uelf")
+set(KOS_USER_SLEEP_OBJ "${CMAKE_CURRENT_BINARY_DIR}/sleep-user.o")
+set(KOS_USER_SLEEP_CRT "${CMAKE_CURRENT_BINARY_DIR}/sleep-crt0.o")
+set(KOS_USER_SLEEP_EMBED "${CMAKE_CURRENT_BINARY_DIR}/sleep-embedded.S")
+add_custom_command(OUTPUT "${KOS_USER_SLEEP_ELF}"
+    COMMAND "${CMAKE_C_COMPILER}" -m32 -I "${KOS_INCLUDE_DIR}" -c
+            "${KOS_ROOT_DIR}/user/crt0.S" -o "${KOS_USER_SLEEP_CRT}"
+    COMMAND "${CMAKE_C_COMPILER}" -m32 -march=i386 -std=c11 -O2 -ffreestanding
+            -fno-pie -fno-pic -fno-stack-protector -fno-asynchronous-unwind-tables
+            -Wall -Wextra -Werror -DKOS_YIELD_COMMAND=0 -I "${KOS_INCLUDE_DIR}" -c
+            "${KOS_ROOT_DIR}/user/sleep_yield.c" -o "${KOS_USER_SLEEP_OBJ}"
+    COMMAND "${CMAKE_LINKER}" -m elf_i386 -z max-page-size=0x1000 --build-id=none
+            -T "${KOS_ROOT_DIR}/user/user_i386.ld" -o "${KOS_USER_SLEEP_ELF}"
+            "${KOS_USER_SLEEP_CRT}" "${KOS_USER_SLEEP_OBJ}"
+    DEPENDS "${KOS_ROOT_DIR}/user/sleep_yield.c" "${KOS_INCLUDE_DIR}/kos/user_syscall.h" "${KOS_INCLUDE_DIR}/kos/sleep_command.h"
+            "${KOS_ROOT_DIR}/user/crt0.S" "${KOS_ROOT_DIR}/user/user_i386.ld"
+            "${KOS_INCLUDE_DIR}/kos/user_process_monitor.h" "${KOS_INCLUDE_DIR}/kos/user_syscall.h"
+    VERBATIM)
+configure_file("${KOS_ROOT_DIR}/user/sleep_embedded.S.in" "${KOS_USER_SLEEP_EMBED}" @ONLY)
+set_source_files_properties("${KOS_USER_SLEEP_EMBED}" PROPERTIES OBJECT_DEPENDS "${KOS_USER_SLEEP_ELF}")
+target_sources(kernel_objs PRIVATE "${KOS_USER_SLEEP_EMBED}")
+list(APPEND KOS_DISK_SYSTEM_BIN_ARGS --system-bin sleep "${KOS_USER_SLEEP_ELF}")
+list(APPEND KOS_DISK_SYSTEM_BIN_DEPS "${KOS_USER_SLEEP_ELF}")
+
+# Dedicated protected yield ELF; the embedded copy is an integrity reference.
+set(KOS_USER_YIELD_ELF "${CMAKE_CURRENT_BINARY_DIR}/yield.uelf")
+set(KOS_USER_YIELD_OBJ "${CMAKE_CURRENT_BINARY_DIR}/yield-user.o")
+set(KOS_USER_YIELD_CRT "${CMAKE_CURRENT_BINARY_DIR}/yield-crt0.o")
+set(KOS_USER_YIELD_EMBED "${CMAKE_CURRENT_BINARY_DIR}/yield-embedded.S")
+add_custom_command(OUTPUT "${KOS_USER_YIELD_ELF}"
+    COMMAND "${CMAKE_C_COMPILER}" -m32 -I "${KOS_INCLUDE_DIR}" -c
+            "${KOS_ROOT_DIR}/user/crt0.S" -o "${KOS_USER_YIELD_CRT}"
+    COMMAND "${CMAKE_C_COMPILER}" -m32 -march=i386 -std=c11 -O2 -ffreestanding
+            -fno-pie -fno-pic -fno-stack-protector -fno-asynchronous-unwind-tables
+            -Wall -Wextra -Werror -DKOS_YIELD_COMMAND=1 -I "${KOS_INCLUDE_DIR}" -c
+            "${KOS_ROOT_DIR}/user/sleep_yield.c" -o "${KOS_USER_YIELD_OBJ}"
+    COMMAND "${CMAKE_LINKER}" -m elf_i386 -z max-page-size=0x1000 --build-id=none
+            -T "${KOS_ROOT_DIR}/user/user_i386.ld" -o "${KOS_USER_YIELD_ELF}"
+            "${KOS_USER_YIELD_CRT}" "${KOS_USER_YIELD_OBJ}"
+    DEPENDS "${KOS_ROOT_DIR}/user/sleep_yield.c" "${KOS_INCLUDE_DIR}/kos/user_syscall.h" "${KOS_INCLUDE_DIR}/kos/sleep_command.h"
+            "${KOS_ROOT_DIR}/user/crt0.S" "${KOS_ROOT_DIR}/user/user_i386.ld"
+            "${KOS_INCLUDE_DIR}/kos/user_process_monitor.h" "${KOS_INCLUDE_DIR}/kos/user_syscall.h"
+    VERBATIM)
+configure_file("${KOS_ROOT_DIR}/user/yield_embedded.S.in" "${KOS_USER_YIELD_EMBED}" @ONLY)
+set_source_files_properties("${KOS_USER_YIELD_EMBED}" PROPERTIES OBJECT_DEPENDS "${KOS_USER_YIELD_ELF}")
+target_sources(kernel_objs PRIVATE "${KOS_USER_YIELD_EMBED}")
+list(APPEND KOS_DISK_SYSTEM_BIN_ARGS --system-bin yield "${KOS_USER_YIELD_ELF}")
+list(APPEND KOS_DISK_SYSTEM_BIN_DEPS "${KOS_USER_YIELD_ELF}")
+
 # Dedicated protected help ELF; the embedded copy is an integrity reference.
 set(KOS_USER_HELP_ELF "${CMAKE_CURRENT_BINARY_DIR}/help.uelf")
 set(KOS_USER_HELP_OBJ "${CMAKE_CURRENT_BINARY_DIR}/help-user.o")
@@ -1869,6 +1919,10 @@ add_custom_target(ring3-process-bin-test
 
 add_custom_target(ring3-process-control-test
     COMMAND python3 "${KOS_ROOT_DIR}/../tools/ring3_process_control_test.py" "${ISO_OUT}" "${KOS_SEED}"
+    DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+
+add_custom_target(ring3-sleep-yield-test
+    COMMAND python3 "${KOS_ROOT_DIR}/../tools/ring3_sleep_yield_test.py" "${ISO_OUT}" "${KOS_SEED}"
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 
 if(KOS_RING3_KCC_TEST)

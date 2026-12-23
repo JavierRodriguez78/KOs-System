@@ -9,6 +9,7 @@
 #include <lib/serial.hpp>
 #include <kernel/boot_options.hpp>
 #include <lib/sysapi.hpp>
+#include <lib/system_bin.hpp>
 #include <console/threaded_shell.hpp>
 #ifndef KOS_BUILD_APPS
 #endif
@@ -68,8 +69,6 @@ extern "C" void cmd_pipes_thread();
 extern "C" void cmd_tasks_thread();
 extern "C" void cmd_mkpipe_thread();
 extern "C" void cmd_rmpipe_thread();
-extern "C" void cmd_sleep_thread();
-extern "C" void cmd_yield_thread();
 extern "C" void cmd_logo_thread();
 extern "C" void cmd_logo32_thread();
 
@@ -437,6 +436,14 @@ void ThreadedShell::RunCommandLine() {
 #ifndef KOS_BUILD_APPS
     if (kos::kernel::power::HandleConsole(argc, argv, !queued_command)) return;
 #endif
+    // Bare yield acts on this terminal's own shell thread. Explicit
+    // /bin/yield.uelf is a separate, unprivileged Ring 3 child.
+    if (kos::lib::system_bin::Equal(command, "yield")) {
+        if (argc != 1) { TTY::Write("Usage: yield\n"); return; }
+        SchedulerAPI::YieldThread();
+        TTY::Write("yield: shell resumed\n");
+        return;
+    }
     // Embedded apps and ELFs receive the same complete argv.
     if (auto* entry = kos::console::CommandRegistry::Find(argv[0])) {
         kos::sys::SetArgs(argc, argv, input_buffer);
@@ -458,7 +465,7 @@ void ThreadedShell::RunCommandLine() {
         TTY::Write("  clear / cls    - Clear this terminal and its scrollback\n");
         TTY::Write("  ps             - List own Ring 3 processes\n");
         TTY::Write("  threads        - List own Ring 3 threads\n");
-        TTY::Write("  yield          - Yield CPU to other threads\n");
+        TTY::Write("  yield          - Yield this shell; /bin/yield.uelf yields a child\n");
         CommandRegistry::PrintHardwareDiagnosticsHelp();
         TTY::Write("  gpuinfo        - virtio-gpu device and control queue\n");
         TTY::Write("  gputri         - Window with a triangle drawn by the virtual GPU\n");
@@ -473,7 +480,7 @@ void ThreadedShell::RunCommandLine() {
         TTY::Write("  kill <id>      - Terminate authorized Ring 3 process\n");
         TTY::Write("  suspend <id>   - Suspend authorized Ring 3 process\n");
         TTY::Write("  resume <id>    - Resume authorized Ring 3 process\n");
-        TTY::Write("  sleep <ms>     - Sleep current thread (decimal ms)\n");
+        TTY::Write("  sleep <ms>     - Wait 0..60000 ms in Ring 3\n");
         TTY::Write("\nPipe Commands:\n");
         TTY::Write("  pipes          - Show all active pipes (threaded)\n");
         TTY::Write("  mkpipe <name>  - Create a new pipe (threaded)\n");
@@ -1174,10 +1181,6 @@ void* ThreadedShell::GetCommandEntryPoint(const char* command) {
         return (void*)cmd_mkpipe_thread;
     } else if (String::strcmp((const int8_t*)command, (const int8_t*)"rmpipe", 6) == 0) {
         return (void*)cmd_rmpipe_thread;
-    } else if (String::strcmp((const int8_t*)command, (const int8_t*)"sleep", 5) == 0) {
-        return (void*)cmd_sleep_thread;
-    } else if (String::strcmp((const int8_t*)command, (const int8_t*)"yield", 5) == 0) {
-        return (void*)cmd_yield_thread;
     } else if (String::strcmp((const int8_t*)command, (const int8_t*)"logo", 4) == 0) {
         return (void*)cmd_logo_thread;
     } else if (String::strcmp((const int8_t*)command, (const int8_t*)"logo32", 6) == 0) {
@@ -1231,14 +1234,14 @@ extern "C" void cmd_help_thread() {
     TTY::Write("  help           - Show this help (threaded)\n");
     TTY::Write("  ps             - List own Ring 3 processes\n");
     TTY::Write("  threads        - List own Ring 3 threads\n");
-    TTY::Write("  yield          - Yield CPU to other threads\n");
+    TTY::Write("  yield          - Yield this shell; /bin/yield.uelf yields a child\n");
     TTY::Write("  mousespace [w h]- Calibrate mouse to desktop resolution\n");
     TTY::Write("  mousespace auto - Auto calibrate mouse desktop space\n");
     TTY::Write("\nThread Management:\n");
     TTY::Write("  kill <id>      - Terminate authorized Ring 3 process\n");
     TTY::Write("  suspend <id>   - Suspend authorized Ring 3 process\n");
     TTY::Write("  resume <id>    - Resume authorized Ring 3 process\n");
-    TTY::Write("  sleep <ms>     - Sleep current thread (decimal ms)\n");
+    TTY::Write("  sleep <ms>     - Wait 0..60000 ms in Ring 3\n");
     TTY::Write("\nPipe Commands:\n");
     TTY::Write("  pipes          - Show all active pipes (threaded)\n");
     TTY::Write("  mkpipe <name>  - Create a new pipe (threaded)\n");
@@ -1267,13 +1270,6 @@ extern "C" void cmd_pipes_thread() {
     SchedulerAPI::ExitThread();
 }
 
-extern "C" void cmd_yield_thread() {
-    TTY::Write("Yielding CPU from command thread...\n");
-    SchedulerAPI::YieldThread();
-    TTY::Write("Command thread resumed\n");
-    SchedulerAPI::ExitThread();
-}
-
 // Additional command thread implementations
 
 extern "C" void cmd_mkpipe_thread() {
@@ -1296,13 +1292,6 @@ extern "C" void cmd_rmpipe_thread() {
     } else {
         TTY::Write("Failed to remove pipe or pipe not found\n");
     }
-    SchedulerAPI::ExitThread();
-}
-
-extern "C" void cmd_sleep_thread() {
-    TTY::Write("Sleep command - sleeping for 1 second\n");
-    SchedulerAPI::SleepThread(1000);
-    TTY::Write("Sleep command finished\n");
     SchedulerAPI::ExitThread();
 }
 

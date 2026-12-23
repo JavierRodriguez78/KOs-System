@@ -16,6 +16,7 @@
 // sys API utilities are declared in stdio.hpp
 #include <lib/stdio.hpp>
 #include <lib/sysapi.hpp>
+#include <lib/system_bin.hpp>
 // Logo printer
 #include <console/logo.hpp>
 #include <graphics/framebuffer.hpp>
@@ -553,30 +554,11 @@ void Shell::ExecuteCommand(const int8_t* command) {
         return;
     }
 
-    // Built-in: sleep current thread
-    if (String::strcmp(prog, (const int8_t*)"sleep", 5) == 0 &&
-        (prog[5] == 0) && argc >= 2) {
-        uint32_t ms = 0;
-        // Simple decimal parsing for milliseconds
-        const int8_t* ms_str = argv[1];
-        for (int i = 0; ms_str[i]; i++) {
-            if (ms_str[i] >= '0' && ms_str[i] <= '9') {
-                ms = ms * 10 + (ms_str[i] - '0');
-            }
-        }
-        
-        tty.Write("Sleeping for ");
-        tty.WriteHex(ms);
-        tty.Write(" ms...\n");
-        SchedulerAPI::SleepThread(ms);
-        return;
-    }
-
-    // Built-in: yield current task (if any)
-    if (String::strcmp(prog, (const int8_t*)"yield", 5) == 0 &&
-        (prog[5] == 0)) {
-        tty.Write("Yielding CPU...\n");
+    // A bare yield must yield the shell itself, not a child process.
+    if (kos::lib::system_bin::Equal(prog, "yield")) {
+        if (argc != 1) { tty.Write("Usage: yield\n"); return; }
         SchedulerAPI::YieldThread();
+        tty.Write("yield: shell resumed\n");
         return;
     }
 
@@ -878,11 +860,11 @@ void Shell::ExecuteCommand(const int8_t* command) {
         
         tty.Write("  ps             - List own Ring 3 processes\n");
         tty.Write("  threads        - List own Ring 3 threads\n");
-        tty.Write("  yield          - Yield CPU to other tasks\n");
+        tty.Write("  yield          - Yield this shell; /bin/yield.uelf yields a child\n");
         tty.Write("  kill <id>      - Terminate authorized Ring 3 process\n");
         tty.Write("  suspend <id>   - Suspend authorized Ring 3 process\n");
         tty.Write("  resume <id>    - Resume authorized Ring 3 process\n");
-        tty.Write("  sleep <ms>     - Sleep current thread (decimal ms)\n");
+        tty.Write("  sleep <ms>     - Wait 0..60000 ms in Ring 3\n");
         tty.Write("  pipes          - Show all active pipes\n");
         tty.Write("  mkpipe <name>  - Create a new pipe\n");
         tty.Write("  rmpipe <name>  - Remove a pipe\n");

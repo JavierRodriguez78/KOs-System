@@ -14,3 +14,5 @@ KOS_SYSTEM_BIN("threads", "/bin/threads.uelf", "", "", 1, None, Threads, AlwaysE
 KOS_SYSTEM_BIN("kill", "/bin/kill.uelf", "", "", 1, ProcessControl, Kill, AlwaysEnabled)
 KOS_SYSTEM_BIN("suspend", "/bin/suspend.uelf", "", "", 1, ProcessControl, Suspend, AlwaysEnabled)
 KOS_SYSTEM_BIN("resume", "/bin/resume.uelf", "", "", 1, ProcessControl, Resume, AlwaysEnabled)
+KOS_SYSTEM_BIN("sleep", "/bin/sleep.uelf", "", "", 1, None, Sleep, AlwaysEnabled)
+KOS_SYSTEM_BIN("yield", "/bin/yield.uelf", "", "", 1, None, Yield, AlwaysEnabled)
