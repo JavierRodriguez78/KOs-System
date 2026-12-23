@@ -17,6 +17,7 @@ also uses the system's libvorbisenc, through ctypes).
 | `cpu_adaptive_compare.py` | Measures the normal policy against the rule in QEMU, with a program drawing under steady loads and bursts. About 5 minutes a run; nothing else should use the computer |
 | `cpu_adaptive_latency.py` | Measures the input latency with the service on and off, in alternating order |
 | `gpu_async_latency.py` | Input latency and `cube3d`'s frame time with and without inferences on VirGL, in alternate blocks (`gpu-async-latency`, [gpu_compute.md](../kernel/docs/gpu_compute.md)) |
+| `gpu_validation.py` | Inference on the CPU, on VirGL over llvmpipe and over the host's GPU: CPU, RAM, device memory, input latency and frame time, who computed, and a long run (`gpu-validation`, [gpu_validation.md](../kernel/docs/gpu_validation.md)) |
 | `gpu_compute_profile.py` | Matrix products on VirGL against the CPU in QEMU (`gpucompute`), checked and timed, who really computed, and the memory of models kept on the GPU only (`gpu-compute-profile`, [gpu_compute.md](../kernel/docs/gpu_compute.md)) |
 | `virgl_compute_paths.py` | Fragment against compute shaders for those products, on the host's libvirglrenderer without KOs |
 | `gpu_profile.py` | `cube3d` on the CPU, on VirGL over llvmpipe and on VirGL over the host's GPU, with and without copying frames back; checks from the host (QEMU's libraries and devices, `nvidia-smi`) who really drew (`gpu-profile`, [virtio_gpu.md](../kernel/docs/virtio_gpu.md#host-gpu-or-host-cpu)) |

@@ -1618,6 +1618,13 @@ add_custom_target(gpu-cpu-choice-test
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/gpu_cpu_choice_test.py" "${ISO_OUT}" "${KOS_SEED}"
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 
+# Inference on the virtual GPU against the CPU: CPU, RAM, device memory and the
+# desktop (#280, kernel/docs/gpu_validation.md). About an hour; the long run is
+# `tools/gpu_validation.py ISO SEED --long 30`
+add_custom_target(gpu-validation
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/gpu_validation.py" "${ISO_OUT}" "${KOS_SEED}"
+    DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+
 # The desktop and cube3d while the virtual GPU computes (kernel/docs/gpu_compute.md)
 add_custom_target(gpu-async-latency
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/gpu_async_latency.py" "${ISO_OUT}" "${KOS_SEED}"

@@ -42,6 +42,10 @@ struct Info {
     uint32_t gpu_us = 0;              // the CPU's time in one on the GPU
     uint32_t gpu_wait_us = 0;         // the last one on the GPU, from sending it to its scores
     uint32_t busy_permille = 0;       // KOs's other 3D work in the last window
+    // Who draws for the device on the host (#280): software (llvmpipe: the
+    // host's CPU), reported (a name that may be a GPU, not proven) or unknown.
+    // "On the GPU" means on the virtual device, whichever of these it is.
+    const char* host = "-";
     PlaceTotals totals;
 };
 void Get(Info& out);

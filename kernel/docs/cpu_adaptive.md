@@ -261,10 +261,22 @@ not seen. The model's own inferences are posted, and do not count.
 changes:
 
 ```text
-... model_file=/big.mdl file_status=ok run=auto where=gpu place=gpu-free gpu=ready cpu_ok=0 worth=1 params=68869
-model_ram_kib=0 model_gpu_kib=281 cpu_infer_us=8757 gpu_cpu_us=332 gpu_wait_us=29691 gpu_busy_pct=0.5
-on_cpu=0 on_gpu=12 not_run=5 changes=1 to_gpu=1 busy_windows=0 gpu_failures=0 gpu_retries=0
+... model_file=/big.mdl file_status=ok run=auto where=gpu place=gpu-free gpu=ready gpu_host=software cpu_ok=0
+worth=1 params=68869 model_ram_kib=0 model_gpu_kib=281 cpu_infer_us=8757 gpu_cpu_us=332 gpu_wait_us=29691
+gpu_busy_pct=0.5 on_cpu=0 on_gpu=12 not_run=5 changes=1 to_gpu=1 busy_windows=0 gpu_failures=0 gpu_retries=0
+heap_kib=4536 gpu_resources=12 gpu_resource_kib=28 gpu_device_kib=283
 ```
+
+- **`gpu_host`** says who draws for the device on the host: `software`
+  (llvmpipe: "the GPU" is the host's CPU), `reported` (a renderer that names
+  something else, such as a GPU: the guest cannot prove it), `unknown`, or `-`
+  without a 3D device. "On the GPU" in this page means on the virtual device,
+  whichever of these it is.
+- **At the end of the line** (#280): the kernel heap in use, and the resources
+  KOs has alive on the virtual GPU, with their copies in RAM and the memory
+  they take on the device. A model loaded on the device adds 24 to 28 KiB of
+  RAM there: its weights keep none, and the 256 KiB buffer that loads them is
+  freed once they are loaded ([validation](gpu_validation.md)).
 
 | `place` | Meaning |
 |---|---|

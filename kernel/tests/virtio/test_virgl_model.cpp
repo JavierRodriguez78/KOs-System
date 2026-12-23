@@ -82,6 +82,8 @@ static void Inferences() {
             for (const auto& r : rig.gpu.res)
                 if (r.second.target == virgl_hw::TARGET_TEXTURE_2D && r.second.height > 1) { ++weights; EXPECT(r.second.backing.empty()); }
             EXPECT(weights == p.Product().Layers() && p.DeviceBytes() > 0 && p.DeviceBytes() <= rig.g3d.GetStats().device_bytes);
+            // Nor does the stage they came through (#280): only the vectors' small buffers stay
+            EXPECT(rig.g3d.GetStats().bytes < 64 * 1024 && rig.g3d.GetStats().bytes < LayerProduct::kStageBytes / 4);
             // The model may go now
             Made copy = m;
             copy.net.data = copy.storage.data();
