@@ -731,6 +731,20 @@ namespace kos { namespace sys {
         return n;
     }
 
+    bool ProgramExists(const int8_t* command) {
+        uint8_t probe[4];
+        int8_t path[176];
+        return ReadProgram(command, probe, sizeof(probe), path, sizeof(path)) > 0;
+    }
+
+    void CommandNotFound(const int8_t* command, void (*write)(const int8_t*)) {
+        bool isPath = false;
+        for (const int8_t* c = command; c && *c; ++c) if (*c == '/') isPath = true;
+        write(command);
+        write(isPath ? (const int8_t*)": no such program\n"
+                     : (const int8_t*)": command not found. Type 'help' to list the commands.\n");
+    }
+
     // Setter utilities for the kernel/shell to populate before launching an app
     void SetArgs(int32_t argc, const int8_t** argv, const int8_t* cmdline) {
         // A thread setting arguments gets a page of its own first, so that

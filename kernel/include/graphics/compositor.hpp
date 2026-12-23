@@ -28,7 +28,9 @@ namespace kos {
             static void BeginFrame(uint32_t wallpaper);
             // Draw window chrome: drop shadow, frame, title bar and control buttons.
             // `focused` selects the active/inactive title bar style.
-            static void DrawWindow(const WindowDesc& win, bool focused = true, uint8_t bodyOpacity = 255);
+            // `titleInset` pixels are left free before the title (for its icon).
+            static void DrawWindow(const WindowDesc& win, bool focused = true, uint8_t bodyOpacity = 255,
+                                   uint32_t titleInset = 0);
             // Present backbuffer to the real framebuffer
             static void EndFrame();
 

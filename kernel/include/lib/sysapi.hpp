@@ -37,6 +37,12 @@ namespace kos {
         int32_t RunCommand(const int8_t* cmdline, int8_t* out, uint32_t out_size, int32_t* exit_code);
 		int32_t ReadProgram(const int8_t* command, uint8_t* buf, uint32_t maxLen,
 		                    int8_t* outPath, uint32_t outSize);
+		// Whether ReadProgram would find a file for this command (/bin/<cmd>.elf
+		// or a path), so a shell can say "command not found" instead of
+		// explaining why it may not run it.
+		bool ProgramExists(const int8_t* command);
+		// The shells' message for a command that is neither built in nor a program.
+		void CommandNotFound(const int8_t* command, void (*write)(const int8_t*));
 	}
 }
 

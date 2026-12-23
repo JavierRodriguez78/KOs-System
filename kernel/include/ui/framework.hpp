@@ -122,6 +122,12 @@ namespace kos {
         // by window, back to front, keeps lower windows from painting over
         // the frames of the windows above them.
         bool RenderWindowFrame(uint32_t windowId, uint8_t bodyOpacity = 255);
+        // The small icon at the left of a window's title bar. With draw=false
+        // it only says whether the window has one; with draw=true it paints it
+        // (kTitleIconSize square) at (x, y). Set by the window manager.
+        constexpr uint32_t kTitleIconSize = 14;
+        using TitleIconFn = bool (*)(uint32_t windowId, const char* title, uint32_t x, uint32_t y, bool draw);
+        void SetTitleIconProvider(TitleIconFn provider);
 
         // Hit-testing: returns topmost window under (x,y). onTitleBar=true when point is on the title bar area
     bool HitTest(int x, int y, uint32_t& outWindowId, bool& onTitleBar);

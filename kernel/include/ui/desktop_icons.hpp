@@ -43,6 +43,8 @@ void Render();
 // with its corner at (x, y): the applications menu shows it next to the
 // name. False (nothing drawn) without such an icon. `size` is 8 to 36.
 bool DrawSmall(const char* name, kos::common::uint32_t x, kos::common::uint32_t y, kos::common::uint32_t size);
+// Whether DrawSmall has an icon for `name`.
+bool Has(const char* name);
 
 // Index (in Add order) of the icon at a point, or -1.
 kos::common::int32_t HitTest(kos::common::int32_t x, kos::common::int32_t y);

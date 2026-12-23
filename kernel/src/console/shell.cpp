@@ -937,6 +937,10 @@ void Shell::ExecuteCommand(const int8_t* command) {
 
     if (kos::sys::RunIsolatedCommand(argc, argv, nullptr, 0, nullptr, true) != kos::sys::kNotIsolatedCommand) return;
     if (!kos::kernel::LegacyExecutionEnabled()) {
+        if (kos::fs::g_fs_ptr && !kos::sys::ProgramExists(prog)) {
+            kos::sys::CommandNotFound(prog, [](const int8_t* s) { TTY::Write(s); });
+            return;
+        }
         tty.Write("Protected mode: choose an isolated .uelf; Ring 0 programs are disabled\n");
         return;
     }
@@ -955,11 +959,7 @@ void Shell::ExecuteCommand(const int8_t* command) {
             return;
         }
     }
-    bool isPath = false;
-    for (const char* c = prog; *c; ++c) if (*c == '/') isPath = true;
-    tty.Write(isPath ? "No such program: " : "Command not found: ");
-    tty.Write(prog);
-    tty.PutChar('\n');
+    kos::sys::CommandNotFound(prog, [](const int8_t* s) { TTY::Write(s); });
     
        
 }

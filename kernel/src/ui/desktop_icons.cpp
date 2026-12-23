@@ -533,6 +533,12 @@ bool DrawSmall(const char* name, uint32_t x, uint32_t y, uint32_t size) {
     return true;
 }
 
+bool Has(const char* name) {
+    for (uint32_t i = 0; name && i < g_count; ++i)
+        if (SameText(g_icons[i].name, name)) return true;
+    return false;
+}
+
 int32_t HitTest(int32_t x, int32_t y) {
     for (uint32_t i = 0; i < g_count; ++i) {
         const int32_t dx = x - (int32_t)g_icons[i].x, dy = y - (int32_t)g_icons[i].y;

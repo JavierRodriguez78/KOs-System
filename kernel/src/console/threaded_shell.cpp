@@ -1046,7 +1046,12 @@ void ThreadedShell::RunCommandLine() {
 #ifndef KOS_BUILD_APPS
         if (kos::sys::RunIsolatedCommand(argc, argv, nullptr, 0, nullptr, !queued_command) != kos::sys::kNotIsolatedCommand) return;
         if (!kos::kernel::LegacyExecutionEnabled()) {
-            TTY::Write("Protected mode: choose an isolated .uelf; Ring 0 programs are disabled\n");
+            kos::sys::SetCwd((const int8_t*)cwd);
+            if (kos::fs::g_fs_ptr && !kos::sys::ProgramExists((const int8_t*)command)) {
+                kos::sys::CommandNotFound((const int8_t*)command, [](const int8_t* s) { TTY::Write(s); });
+            } else {
+                TTY::Write("Protected mode: choose an isolated .uelf; Ring 0 programs are disabled\n");
+            }
             return;
         }
 #endif
@@ -1071,11 +1076,7 @@ void ThreadedShell::RunCommandLine() {
             } else if (n == kos::sys::kPathTooLong) {
                 TTY::Write("shell: program path too long\n");
             } else {
-                bool isPath = false;
-                for (const int8_t* c = (const int8_t*)command; *c; ++c) if (*c == '/') isPath = true;
-                TTY::Write((const int8_t*)(isPath ? "No such program: " : "Unknown command: "));
-                TTY::Write((const int8_t*)command);
-                TTY::Write((const int8_t*)"\n");
+                kos::sys::CommandNotFound((const int8_t*)command, [](const int8_t* s) { TTY::Write(s); });
             }
             if (elfBuf) kos::memory::Heap::Free(elfBuf);
         } else {

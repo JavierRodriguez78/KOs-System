@@ -409,13 +409,23 @@ static int findIndexById(uint32_t id) {
     return -1;
 }
 
+static TitleIconFn g_title_icon = nullptr;
+
+void SetTitleIconProvider(TitleIconFn provider) { g_title_icon = provider; }
+
 bool RenderWindowFrame(uint32_t windowId, uint8_t bodyOpacity) {
     int idx = findIndexById(windowId);
     if (idx < 0 || g_windows[idx].state == WindowState::Minimized) return false;
     if (g_windows[idx].flags & WF_Frameless) {
         RenderFramelessWindow(g_windows[idx].desc);
     } else {
-        Compositor::DrawWindow(g_windows[idx].desc, g_windows[idx].id == g_focused_window, bodyOpacity);
+        const WindowDesc& d = g_windows[idx].desc;
+        // Icon at x+6, then the title 4 pixels after it
+        const bool icon = g_title_icon && d.h >= TitleBarHeight() && d.w > 120 &&
+                          g_title_icon(windowId, d.title, 0, 0, false);
+        Compositor::DrawWindow(d, g_windows[idx].id == g_focused_window, bodyOpacity,
+                               icon ? kTitleIconSize + 2u : 0u);
+        if (icon) g_title_icon(windowId, d.title, d.x + 6u, d.y + (TitleBarHeight() - kTitleIconSize) / 2u, true);
     }
     return true;
 }
