@@ -17,7 +17,7 @@ jobs:
   isolation:
     name: Ring 3 isolation (${{ matrix.cpus }} vCPU)
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
@@ -33,7 +33,7 @@ jobs:
         run: |
           cmake -S . -B /tmp/kos-normal
           cmake --build /tmp/kos-normal --parallel 4 \
-            --target ring3-policy-test ring3-user-io-test ring3-net-test ring3-monitor-test ring3-memtest-test ring3-fputest-test ring3-smpbench-test ring3-hardware-test ring3-ping-test ring3-traceroute-test ring3-kcc-ide-test
+            --target ring3-policy-test ring3-user-io-test ring3-net-test ring3-monitor-test ring3-memtest-test ring3-fputest-test ring3-smpbench-test ring3-hardware-test ring3-ping-test ring3-traceroute-test ring3-kcc-ide-test ring3-kcc-bin-test
           if nm /tmp/kos-normal/mykernel.bin | grep -E 'kos_media_user_begin|kos_ring3_elf_begin'; then
             echo "Test-only images must not be embedded in the normal ISO"
             exit 1
@@ -59,11 +59,12 @@ jobs:
             -DKOS_RING3_UACCESS_TEST=ON -DKOS_RING3_SYSCALL_TEST=ON -DKOS_RING3_ELF_TEST=ON
           cmake --build /tmp/kos-abi --parallel 4 --target ring3-syscall-test
 
-      - name: Verify graphical IDE and explicit compatibility mode
+      - name: Verify graphical protected IDE
+        run: cmake --build /tmp/kos-probes --parallel 4 --target ring3-kcc-graphics-test
+
+      - name: Verify explicit compatibility mode
         if: matrix.cpus == 4
-        run: |
-          cmake --build /tmp/kos-probes --parallel 4 --target ring3-kcc-graphics-test
-          cmake --build /tmp/kos-normal --parallel 4 --target context-menu-test
+        run: cmake --build /tmp/kos-normal --parallel 4 --target context-menu-test
 
       - name: Verify protected and legacy hardware commands in both shells
         if: matrix.cpus == 4

@@ -151,7 +151,7 @@ def run(iso, seed, work, cpus=1, isolated=False, project_check=None, disk_cache=
 
                         def open_isolated(project):
                             key("f3")
-                            write(f"/home/users/0/{project}/project.kcc")
+                            write(f"/home/users/0/{project}/" + ("project name.kcc" if project == "ring" else "project.kcc"))
                             key("ret")
                             wait(lambda: f"kcc-test: opened {project}" in log(), f"open {project}", 25)
                             wait(lambda: pixel(screen(), ix + 2, iy + 26) == BAR, "project tree shown")

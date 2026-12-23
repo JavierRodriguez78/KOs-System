@@ -1,8 +1,8 @@
 #pragma once
 
 namespace kos::lib::system_bin {
-    enum class Capability { None, RootLanDiagnostic, TraceDiagnostic, ForegroundConsole };
-    enum class Image { HelloUser, Traceroute, Browser, KCurses, Help };
+    enum class Capability { None, RootLanDiagnostic, TraceDiagnostic, ForegroundConsole, ProjectCompiler };
+    enum class Image { HelloUser, Traceroute, Browser, KCurses, Help, KccUser };
     enum class Format { Elf32I386 };
 
     struct Entry {

@@ -36,7 +36,7 @@ KOS_HELP_ENTRY("help", "Consola", "Ambas consolas", "Abre /bin/help.uelf en Ring
 KOS_HELP_ENTRY("ide", "Desarrollo", "Consola de texto; modo protegido", "Abre el IDE de texto para un archivo o proyecto KCC aislado.", "ide [archivo.c|proyecto.kcc]", "ide /home/examples/hola.c", SHELL_TEXT)
 KOS_HELP_ENTRY("ifconfig", "Red", "Ring 3; lectura", "Muestra la interfaz Ethernet, direccion IPv4, mascara, puerta de enlace y DNS.", "ifconfig", "ifconfig", AUTO)
 KOS_HELP_ENTRY("kcc", "Desarrollo", "Solo LEGACY", "Compilador original de C. Usa kcc-user para proyectos en modo protegido.", "kcc archivo.c", "kcc hola.c", LEGACY)
-KOS_HELP_ENTRY("kcc-user", "Desarrollo", "Ring 3; carpeta privada", "Compila un proyecto C y escribe un ejecutable aislado bajo tu carpeta.", "kcc-user --project -o <archivo.uelf> <fuente>", "kcc-user --project -o /home/users/0/hola.uelf /home/examples/hola.c", EMBEDDED)
+KOS_HELP_ENTRY("kcc-user", "Desarrollo", "Ring 3; carpeta privada", "Ejecuta /bin/kcc-user.uelf y compila C con salida aislada en tu carpeta.", "kcc-user --project -o <archivo.uelf> <fuente>", "kcc-user --project -o /home/users/0/hola.uelf /home/examples/hola.c", AUTO)
 KOS_HELP_ENTRY("kcursers_demo", "Consola", "Alias protegido", "Nombre historico de la demo protegida. No ejecuta el ELF antiguo.", "kcursers_demo", "kcursers_demo", AUTO)
 KOS_HELP_ENTRY("kcurses", "Consola", "Ring 3; primer plano", "Ejecuta /bin/kcurses.uelf. Q, Intro o F10 devuelve el control a la consola.", "kcurses [--help]", "kcurses", AUTO)
 KOS_HELP_ENTRY("kcurses_demo", "Consola", "Alias protegido", "Alias de kcurses, la demo de consola aislada.", "kcurses_demo", "kcurses_demo", AUTO)

@@ -857,6 +857,7 @@ static char read_system_image(const kos::lib::system_bin::Entry& entry,
         case bin::Image::Browser: reference = kos_browser_user_begin; end = kos_browser_user_end; break;
         case bin::Image::KCurses: reference = kos_kcurses_user_begin; end = kos_kcurses_user_end; break;
         case bin::Image::Help: reference = kos_help_user_begin; end = kos_help_user_end; break;
+        case bin::Image::KccUser: reference = kos_kcc_user_begin; end = kos_kcc_user_end; break;
     }
     const auto bytes = uint32_t((uintptr_t)end - (uintptr_t)reference);
     if (!reference || !bytes || bytes > KOS_KCC_USER_IMAGE_MAX) return KOS_HELP_INVALID;
@@ -991,6 +992,12 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
         if (code) *code = 1;
         return -2;
     };
+    // A build grant is possible only for the compiled manifest's compiler,
+    // never from argv[0], the target file's basename, or a private ELF.
+    const bool trusted_compiler = system_bin &&
+        system_bin->capability == kos::lib::system_bin::Capability::ProjectCompiler &&
+        system_bin->image == kos::lib::system_bin::Image::KccUser;
+    if (build != trusted_compiler) return failure("Ring 3: invalid compiler launch role\n");
     if (!kos::fs::g_fs_ptr) return failure("Ring 3: no mounted filesystem\n");
     kos::process::Cpu0Scope cpu0;
     const auto* user_service = kos::services::GetUserService();
@@ -1070,7 +1077,7 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
         (context.terminal >= 0 || (foreground && !kos::gfx::IsAvailable()));
 #endif
     char path[KOS_SC_CWD_CAPACITY];
-    if (!bundled && (!normalize_abs_path(argv[build ? 3 : (direct ? 0 : 1)], context.cwd, path, sizeof(path)) ||
+    if ((build || !bundled) && (!normalize_abs_path(argv[build ? 3 : (direct ? 0 : 1)], context.cwd, path, sizeof(path)) ||
         !kos::lib::UserBuildPathAllowed(path, context.uid)))
         return failure("Ring 3: choose a .uelf output under /home/users/<UID>\n");
 
@@ -1152,10 +1159,6 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
 #else
         prepared = program.Prepare(kos_hello_user_begin, bytes, argc, argv);
 #endif
-    } else if (build) {
-        for (uint32_t i = 0; (context.build_target[i] = path[i]); ++i) {}
-        const uint32_t bytes = (uint32_t)kos_kcc_user_end - (uint32_t)kos_kcc_user_begin;
-        prepared = program.Prepare(kos_kcc_user_begin, bytes, argc, argv);
     } else {
         auto* raw = static_cast<uint8_t*>(kos::memory::Heap::Alloc(KOS_KCC_USER_IMAGE_MAX));
         if (!raw) return failure("Ring 3: out of memory\n");
@@ -1170,6 +1173,11 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     }
     if (prepared != kos::lib::UserElfResult::Ok)
         return failure("Ring 3: isolated ELF preparation failed\n");
+    // Only the verified and prepared compiler gets the original, normalized
+    // per-process publication target. The syscall still validates UID and
+    // ELF marker and refuses any other file or an unmarked existing output.
+    if (build)
+        for (uint32_t i = 0; (context.build_target[i] = path[i]); ++i) {}
     // A verified, prepared demo may borrow only its own foreground terminal.
     // Output capture and background/programmatic launch cannot obtain a panel.
     if ((curses || help) && interactive && !out && !capacity) {
@@ -1481,7 +1489,8 @@ int32_t kos::sys::RunIsolatedCommand(int32_t argc, const int8_t* const* argv,
     if (installed.match != bin::Match::Missing) {
         if (installed.match != bin::Match::Found || !installed.entry->enabled ||
             argc > kos::lib::command_line::MaxArgs ||
-            (kos::kernel::LegacyExecutionEnabled() && installed.entry->capability != bin::Capability::TraceDiagnostic)) {
+            (kos::kernel::LegacyExecutionEnabled() && installed.entry->capability != bin::Capability::TraceDiagnostic &&
+                installed.entry->capability != bin::Capability::ProjectCompiler)) {
             constexpr char msg[] = "System /bin: ambiguous or unavailable protected command\n";
             if (code) *code = 1;
             if (out && capacity) {
@@ -1494,7 +1503,10 @@ int32_t kos::sys::RunIsolatedCommand(int32_t argc, const int8_t* const* argv,
         const int8_t* launch[kos::lib::command_line::MaxArgs];
         launch[0] = installed.entry->name;
         for (int32_t i = 1; i < argc; ++i) launch[i] = argv[i];
-        return run_isolated_program(false, true, argc, launch, out, capacity, code, true,
+        const bool compiler = installed.entry->capability == bin::Capability::ProjectCompiler;
+        // Keep the IDE's captured diagnostics, private output validation and
+        // existing build timeout. Both spellings use the same verified file.
+        return run_isolated_program(compiler, !compiler, argc, launch, out, capacity, code, !compiler,
                                     foreground, nullptr, 0xff, installed.entry);
     }
     // Existing FAT disks can still have the retired executable or its
@@ -1519,8 +1531,6 @@ int32_t kos::sys::RunIsolatedCommand(int32_t argc, const int8_t* const* argv,
         } else TTY::Write(msg);
         return -2;
     }
-    if (kos::lib::String::strcmp(argv[0], "kcc-user") == 0)
-        return run_isolated_program(true, false, argc, argv, out, capacity, code);
     if (kos::lib::String::strcmp(argv[0], "run-kcc-user") == 0)
         return run_isolated_program(false, false, argc, argv, out, capacity, code, false, foreground);
 #ifdef KOS_USER_DNS_PRIVATE

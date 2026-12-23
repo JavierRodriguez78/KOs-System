@@ -395,7 +395,7 @@ created.
 
 ## Ring 3 programs (kcc-user)
 
-A project whose manifest says `target=ring3` is built by `kcc-user` and run
+A project whose manifest says `target=ring3` is built by `kcc-user` (installed as `/bin/kcc-user.uelf`) and run
 isolated in Ring 3, each program in its own address space
 ([Ring 3 contract](ring3.md), [system calls](user_syscall_abi.md)):
 
@@ -422,6 +422,10 @@ including those in headers. **F9** compiles again, passes the arguments,
 runs the result in Ring 3 and shows its exit code. **Ctrl+C** in its terminal
 stops a program; it has no time limit otherwise.
 
+The installed compiler carries the existing runtime and SDK headers inside
+its ELF; no writable SDK or legacy executable supplies privileged code.
+Both the short name and exact path use the same verified file. Missing or
+mismatched files fail closed and the IDE reports the build failure.
 `kcc-user` may only publish its `.uelf` inside the user's folder. The kernel
 checks the ELF's mark and structure before publishing it, and does not
 overwrite an existing file that is not marked as KCC output. Renaming an old
@@ -431,7 +435,7 @@ their `.uelf` goes to `/home/users/<UID>/` under the output's name, and runs
 from there. From a terminal:
 
     cd /home/examples/ceniza
-    kcc-user --project -o /home/users/0/ceniza.uelf ./ceniza.c
+    /bin/kcc-user.uelf --project -o /home/users/0/ceniza.uelf ./ceniza.c
     run-kcc-user /home/users/0/ceniza.uelf --bench
 
 Manifests without a target keep using the Ring 0 compiler and `.elf`, from
@@ -440,7 +444,7 @@ projects ([protected mode](ring3.md#modo-protegido-por-defecto-113)). Two QEMU
 tests use throwaway copies of the disk:
 
     cmake -S . -B /tmp/kos-kcc-user
-    cmake --build /tmp/kos-kcc-user --target ring3-kcc-ide-test
+    cmake --build /tmp/kos-kcc-user --target ring3-kcc-ide-test ring3-kcc-bin-test
     cmake -S . -B /tmp/kos-kcc-gui -DKOS_RING3_KCC_TEST=ON
     cmake --build /tmp/kos-kcc-gui --target ring3-kcc-graphics-test
 

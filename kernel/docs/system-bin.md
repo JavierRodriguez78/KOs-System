@@ -100,3 +100,18 @@ launcher, and uses the actual bundled routes plus per-sheet shell metadata.
 An alias inherits its canonical file's availability. The status of a stub,
 missing/foreign binary or disabled profile is not reported as installed.
 Requirements remain separate from the route state; no examples are run.
+
+## KCC protected compiler (#414)
+
+The normal and fixture seeds install /bin/kcc-user.uelf from the existing
+protected KCC build, carrying its runtime, headers and libgfx3d sources.
+Name and exact path share the manifest ProjectCompiler role. The kernel
+normalizes the requested .uelf output in the authenticated user's private
+directory before loading; only after full byte verification and successful
+ELF preparation does it assign that exact publication target. A user ELF
+cannot request this grant or change the destination, and the publication
+syscall still checks the marker, image layout, UID and existing output.
+The original 300-second timeout, captured diagnostics and text/graphical
+IDE F5/F8/F9 workflows are unchanged. No fallback to the embedded copy
+or the legacy compiler. The explicitly chosen LEGACY shell can still
+invoke this protected compiler; this does not change legacy KCC policy.

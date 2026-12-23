@@ -146,7 +146,7 @@ Also see the [login](docs/media/screenshot-login.png),
 - Shell with the same prompt and commands in text and graphics mode; system commands run in their own threads. Paths with spaces and accents work in quotes (`cd "/home/mi proyecto"`).
 - Userland programs: `ls`, `cat`, `echo`, `pwd`, `cd`, `mkdir`, `mv`, `rm`, `tree`, `free`, `date`, `top` (htop-like, per-CPU), `lscpu`, `lshw`, `ifconfig`, `ping`, `traceroute`, `ss`, `smpbench`, `fputest`, `gfxdemo`, `cube3d`, `gpuinfo`, `gputri`, `gpuscene`, `gpucompute`, `playwav`, `playogg`, `player`, `audiodemo`, `reboot`, `shutdown` and more.
 - The former `sshd` simulator is not shipped with new images. In protected mode, `sshd` reports that KOs does not implement an SSH server and opens no port. An old `/bin/sshd.elf` remains blocked.
-- **`kcc-user`** is an isolated C compiler with floating point, `long long` and the bundled 3D renderer. The graphical and text IDEs support protected C projects. The original `kcc` and standalone `ide.elf` remain legacy tools.
+- **`kcc-user`** is installed as `/bin/kcc-user.uelf`, a verified isolated C compiler with floating point, `long long` and the bundled 3D renderer. The graphical and text IDEs support protected C projects. The original `kcc` and standalone `ide.elf` remain legacy tools.
 - **KCurses demo** is installed as `/bin/kcurses.uelf`; `kcurses_demo` and `kcursers_demo` are aliases for the same verified Ring 3 executable.
 - **Interactive `top` and `help`** use the protected [kcurses panel ABI](kernel/docs/kcurses-ring3.md). `top` is read-only and shows the current UID's processes; `help` is installed as `/bin/help.uelf` and provides searchable command sheets with syntax, examples, requirements and actual launch state, without executing the examples.
 - `hello` / `neofetch` displays the KOs logo and system information; `logo32` opens the logo in a graphical window.
@@ -437,7 +437,7 @@ The real on-disk path remains `/home/users/UID`.
 
 ```text
 cd /home/examples
-kcc-user -o /home/users/0/hola.uelf ./hola.c
+kcc-user --project -o /home/users/0/hola.uelf ./hola.c
 run-kcc-user /home/users/0/hola.uelf
 ```
 

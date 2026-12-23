@@ -37,6 +37,9 @@ with tempfile.TemporaryDirectory(prefix="system-bin-host-") as raw:
     assert manifest["help"].path == "/bin/help.uelf"
     assert manifest["help"].image == "Help"
     assert manifest["help"].capability == "ForegroundConsole"
+    assert manifest["kcc-user"].path == "/bin/kcc-user.uelf"
+    assert manifest["kcc-user"].image == "KccUser"
+    assert manifest["kcc-user"].capability == "ProjectCompiler"
     bad = temp / "manifest.inc"
     base = 'KOS_SYSTEM_BIN("one", "/bin/one.uelf", "alias", "", 1, None, HelloUser, PortcheckEnabled)\n'
     bad.write_text(base + 'KOS_SYSTEM_BIN("two", "/bin/two.uelf", "alias", "", 1, None, HelloUser, PortcheckEnabled)\n')

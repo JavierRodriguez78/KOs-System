@@ -52,6 +52,12 @@ static_assert(Resolve("/bin/help.uelf", true).entry == Resolve("help", false).en
 static_assert(Resolve("help", false).entry->capability == Capability::ForegroundConsole);
 static_assert(Resolve("/home/users/0/help.uelf", true).match == Match::Missing);
 
+static_assert(Resolve("kcc-user", false).entry->image == Image::KccUser);
+static_assert(Resolve("/bin/kcc-user.uelf", true).entry == Resolve("kcc-user", false).entry);
+static_assert(Resolve("kcc-user", false).entry->capability == Capability::ProjectCompiler);
+static_assert(Resolve("/home/users/0/kcc-user.uelf", true).match == Match::Missing);
+static_assert(Resolve("/bin/kcc.elf", true).match == Match::Missing);
+
 int main() {
     unsigned char trusted[64] = {0x7f, 'E', 'L', 'F', 1, 1, 1};
     trusted[16] = 2; trusted[18] = 3;

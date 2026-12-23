@@ -582,6 +582,10 @@ add_custom_command(OUTPUT "${KOS_KCC_USER_ELF}"
 configure_file("${KOS_ROOT_DIR}/user/kcc_embedded.S.in" "${KOS_KCC_USER_EMBED}" @ONLY)
 set_source_files_properties("${KOS_KCC_USER_EMBED}" PROPERTIES OBJECT_DEPENDS "${KOS_KCC_USER_ELF}")
 target_sources(kernel_objs PRIVATE "${KOS_KCC_USER_EMBED}")
+# The same protected compiler carries the runtime and SDK. The embedded
+# copy is an immutable reference only; execution reads /bin/kcc-user.uelf.
+list(APPEND KOS_DISK_SYSTEM_BIN_ARGS --system-bin kcc-user "${KOS_KCC_USER_ELF}")
+list(APPEND KOS_DISK_SYSTEM_BIN_DEPS "${KOS_KCC_USER_ELF}")
 
 option(KOS_RING3_MEDIA_TEST "Build the isolated graphics and PCM QEMU probe" OFF)
 if(KOS_RING3_MEDIA_TEST)
@@ -1690,6 +1694,12 @@ add_custom_target(ide-project-wizard-test
 
 add_custom_target(ring3-kcc-ide-test
     COMMAND python3 "${KOS_ROOT_DIR}/../tools/ring3_kcc_ide_test.py" "${ISO_OUT}" "${KOS_SEED}"
+    DEPENDS iso diskimg
+    USES_TERMINAL
+    VERBATIM)
+
+add_custom_target(ring3-kcc-bin-test
+    COMMAND python3 "${KOS_ROOT_DIR}/../tools/ring3_kcc_bin_test.py" "${ISO_OUT}" "${KOS_SEED}"
     DEPENDS iso diskimg
     USES_TERMINAL
     VERBATIM)
