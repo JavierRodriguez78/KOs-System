@@ -11,6 +11,8 @@
 #include <services/user_service.hpp>
 
 extern "C" const uint8_t kos_hello_user_begin[], kos_hello_user_end[];
+extern "C" const uint8_t kos_ps_user_begin[], kos_ps_user_end[];
+extern "C" const uint8_t kos_threads_user_begin[], kos_threads_user_end[];
 extern "C" int32_t kos_kernel_proc_list(kos_proc_t*, int32_t);
 extern "C" int32_t kos_kernel_proc_control(uint32_t, int32_t, int32_t);
 
@@ -223,6 +225,46 @@ static void RunRing3ProcessProbe() {
     snapshot_for(22, "other");
     snapshot_for(0, "other");
     kos::console::Logger::Log("ring3-monitor: scoped snapshot and bounded sleep PASS");
+    // Run the two exact installed ELF artifacts as independent CPL3 readers,
+    // with an actual live process on the other CPU/UID. The shell's disk
+    // resolution/integrity policy is covered separately in the normal ISO.
+    auto contains = [](const char* buf, uint32_t size, const char* token) {
+        for (uint32_t i = 0; i < size; ++i) {
+            uint32_t j = 0;
+            while (token[j] && i + j < size && buf[i+j] == token[j]) ++j;
+            if (!token[j]) return true;
+        }
+        return false;
+    };
+    auto list_for = [&](bool threads, uint32_t uid, const char* expected) {
+        const auto* begin = threads ? kos_threads_user_begin : kos_ps_user_begin;
+        const auto* end = threads ? kos_threads_user_end : kos_ps_user_end;
+        const char* const argv[] = {threads ? "threads" : "ps"};
+        kos::lib::UserElf image;
+        KASSERT(image.Prepare(begin, uint32_t(end-begin), 1, argv) == kos::lib::UserElfResult::Ok);
+        UserProcessContext reader{};
+        reader.uid = uid;
+        const auto child = image.Start(argv[0], true, 0, &reader);
+        KASSERT(child);
+        char out[512];
+        ChildStatus result{};
+        KASSERT(scheduler.WaitUser(child, 180, out, sizeof(out), result) == ChildWait::Exited);
+        KASSERT(result.code == 0 && result.written > 0);
+        KASSERT(contains(out, result.written, expected));
+        KASSERT(contains(out, result.written, threads ? "TID(hex) PID UID CORE STATE TICKS COMMAND" :
+                                                       "PID UID CORE STATE TICKS COMMAND"));
+        KASSERT(contains(out, result.written, "cancel-target") == (uid == 21));
+        // Kernel task names must never leak, including for root.
+        KASSERT(!contains(out, result.written, "test-parent"));
+        KASSERT(scheduler.IsAlive(victim));
+    };
+    for (unsigned threads = 0; threads < 2; ++threads) {
+        list_for(threads, 21, "UID 21 | count 2");
+        list_for(threads, 22, "UID 22 | count 1");
+        list_for(threads, 0, "UID 0 | count 1");
+    }
+    kos::console::Logger::Log("ring3-process-bin: ps/threads UID isolation PASS");
+
     cancel(21, 0, "deny");
     cancel(0, 0, "deny");
     cancel(21, victim_pid, nullptr); // kernel rejects a grant assigned to a non-root identity

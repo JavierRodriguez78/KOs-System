@@ -64,8 +64,6 @@ struct ThreadedCommandContext {
 
 // Individual command thread implementations
 extern "C" void cmd_help_thread();
-extern "C" void cmd_ps_thread();
-extern "C" void cmd_threads_thread();
 extern "C" void cmd_pipes_thread();
 extern "C" void cmd_tasks_thread();
 extern "C" void cmd_mkpipe_thread();
@@ -461,8 +459,8 @@ void ThreadedShell::RunCommandLine() {
         TTY::Write("  help           - Show this help (threaded)\n");
         TTY::Write("  PgUp / PgDn    - Review earlier output at the shell prompt\n");
         TTY::Write("  clear / cls    - Clear this terminal and its scrollback\n");
-        TTY::Write("  ps             - Show scheduler statistics (threaded)\n");
-        TTY::Write("  threads        - Show all threads (threaded)\n");
+        TTY::Write("  ps             - List own Ring 3 processes\n");
+        TTY::Write("  threads        - List own Ring 3 threads\n");
         TTY::Write("  yield          - Yield CPU to other threads\n");
         CommandRegistry::PrintHardwareDiagnosticsHelp();
         TTY::Write("  gpuinfo        - virtio-gpu device and control queue\n");
@@ -525,17 +523,6 @@ void ThreadedShell::RunCommandLine() {
         // On the desktop, a window: the compositor would paint over pixels
         // put straight on the framebuffer
         if (!kos::ui::logowin::Open()) kos::console::PrintLogoFramebuffer32();
-        input_buffer_pos = 0;
-        return;
-    }
-
-    // Fast-path: 'ps' (scheduler stats) prints inline for reliability
-    if (String::strcmp((const int8_t*)command, (const int8_t*)"ps", 2) == 0 && command[2] == '\0') {
-        if (g_scheduler) {
-            g_scheduler->PrintTaskList();
-        } else {
-            TTY::Write("Scheduler not initialized\n");
-        }
         input_buffer_pos = 0;
         return;
     }
@@ -1184,10 +1171,6 @@ void* ThreadedShell::GetCommandEntryPoint(const char* command) {
     // Map commands to thread entry points
     if (String::strcmp((const int8_t*)command, (const int8_t*)"help", 4) == 0) {
         return (void*)cmd_help_thread;
-    } else if (String::strcmp((const int8_t*)command, (const int8_t*)"ps", 2) == 0) {
-        return (void*)cmd_ps_thread;
-    } else if (String::strcmp((const int8_t*)command, (const int8_t*)"threads", 7) == 0) {
-        return (void*)cmd_threads_thread;
     } else if (String::strcmp((const int8_t*)command, (const int8_t*)"pipes", 5) == 0) {
         return (void*)cmd_pipes_thread;
     } else if (String::strcmp((const int8_t*)command, (const int8_t*)"mkpipe", 6) == 0) {
@@ -1255,8 +1238,8 @@ extern "C" void cmd_help_thread() {
     TTY::Write("=== KOS Threaded Shell Commands ===\n");
     TTY::Write("System Commands:\n");
     TTY::Write("  help           - Show this help (threaded)\n");
-    TTY::Write("  ps             - Show scheduler statistics (threaded)\n");
-    TTY::Write("  threads        - Show all threads (threaded)\n");
+    TTY::Write("  ps             - List own Ring 3 processes\n");
+    TTY::Write("  threads        - List own Ring 3 threads\n");
     TTY::Write("  yield          - Yield CPU to other threads\n");
     TTY::Write("  mousespace [w h]- Calibrate mouse to desktop resolution\n");
     TTY::Write("  mousespace auto - Auto calibrate mouse desktop space\n");
@@ -1281,24 +1264,6 @@ extern "C" void cmd_help_thread() {
     TTY::Write("  logo32         - Show the KOs logo in a window\n");
     TTY::Write("\nAll commands now execute as independent threads!\n");
     
-    SchedulerAPI::ExitThread();
-}
-
-extern "C" void cmd_ps_thread() {
-    if (g_scheduler) {
-        g_scheduler->PrintTaskList();
-    } else {
-        TTY::Write("Scheduler not available\n");
-    }
-    SchedulerAPI::ExitThread();
-}
-
-extern "C" void cmd_threads_thread() {
-    if (g_thread_manager) {
-        g_thread_manager->PrintAllThreads();
-    } else {
-        TTY::Write("Thread manager not available\n");
-    }
     SchedulerAPI::ExitThread();
 }
 

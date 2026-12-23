@@ -139,3 +139,16 @@ fresh ordinary permissions. The same wait, captured/streamed stdout,
 exit status and foreground cancellation semantics are preserved. No
 system privilege is inherited from the launcher and arbitrary user ELFs
 cannot submit requests. Missing or foreign system images fail closed.
+
+## Process inventory (#416)
+
+Both seeds install ps.uelf and threads.uelf in /bin. Bare names and exact
+paths resolve through the same verified manifest without additional grants;
+no shell fallback prints kernel task lists. Both ELFs use PROCESS_INFO
+(UID) and PROCESS_LIST ABI v1 (1040-byte bounded snapshot shared with top).
+The PID is decimal, the scheduler thread ID is hexadecimal, CORE is the last
+CPU on which the task ran, STATE is the monitor state, and TICKS are accumulated
+runtime ticks (100 Hz). Each current isolated process owns one scheduler
+thread. Even root sees only its own UID in these tools, matching top; kernel
+threads and other users are not exposed. The graphical system process manager
+is a separate administrative interface. No process control is granted.

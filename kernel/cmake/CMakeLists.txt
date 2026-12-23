@@ -551,6 +551,56 @@ target_sources(kernel_objs PRIVATE "${KOS_USER_RUN_KCC_EMBED}")
 list(APPEND KOS_DISK_SYSTEM_BIN_ARGS --system-bin run-kcc-user "${KOS_USER_RUN_KCC_ELF}")
 list(APPEND KOS_DISK_SYSTEM_BIN_DEPS "${KOS_USER_RUN_KCC_ELF}")
 
+# Dedicated protected ps ELF; the embedded copy is an integrity reference.
+set(KOS_USER_PS_ELF "${CMAKE_CURRENT_BINARY_DIR}/ps.uelf")
+set(KOS_USER_PS_OBJ "${CMAKE_CURRENT_BINARY_DIR}/ps-user.o")
+set(KOS_USER_PS_CRT "${CMAKE_CURRENT_BINARY_DIR}/ps-crt0.o")
+set(KOS_USER_PS_EMBED "${CMAKE_CURRENT_BINARY_DIR}/ps-embedded.S")
+add_custom_command(OUTPUT "${KOS_USER_PS_ELF}"
+    COMMAND "${CMAKE_C_COMPILER}" -m32 -I "${KOS_INCLUDE_DIR}" -c
+            "${KOS_ROOT_DIR}/user/crt0.S" -o "${KOS_USER_PS_CRT}"
+    COMMAND "${CMAKE_C_COMPILER}" -m32 -march=i386 -std=c11 -O2 -ffreestanding
+            -fno-pie -fno-pic -fno-stack-protector -fno-asynchronous-unwind-tables
+            -Wall -Wextra -Werror -DKOS_PROCESS_LIST_THREADS=0 -I "${KOS_INCLUDE_DIR}" -c
+            "${KOS_ROOT_DIR}/user/process_list.c" -o "${KOS_USER_PS_OBJ}"
+    COMMAND "${CMAKE_LINKER}" -m elf_i386 -z max-page-size=0x1000 --build-id=none
+            -T "${KOS_ROOT_DIR}/user/user_i386.ld" -o "${KOS_USER_PS_ELF}"
+            "${KOS_USER_PS_CRT}" "${KOS_USER_PS_OBJ}"
+    DEPENDS "${KOS_ROOT_DIR}/user/process_list.c" "${KOS_INCLUDE_DIR}/kos/user_syscall.h" "${KOS_ROOT_DIR}/user/process_list_format.h"
+            "${KOS_ROOT_DIR}/user/crt0.S" "${KOS_ROOT_DIR}/user/user_i386.ld"
+            "${KOS_INCLUDE_DIR}/kos/user_process_monitor.h" "${KOS_INCLUDE_DIR}/kos/user_syscall.h"
+    VERBATIM)
+configure_file("${KOS_ROOT_DIR}/user/ps_embedded.S.in" "${KOS_USER_PS_EMBED}" @ONLY)
+set_source_files_properties("${KOS_USER_PS_EMBED}" PROPERTIES OBJECT_DEPENDS "${KOS_USER_PS_ELF}")
+target_sources(kernel_objs PRIVATE "${KOS_USER_PS_EMBED}")
+list(APPEND KOS_DISK_SYSTEM_BIN_ARGS --system-bin ps "${KOS_USER_PS_ELF}")
+list(APPEND KOS_DISK_SYSTEM_BIN_DEPS "${KOS_USER_PS_ELF}")
+
+# Dedicated protected threads ELF; the embedded copy is an integrity reference.
+set(KOS_USER_THREADS_ELF "${CMAKE_CURRENT_BINARY_DIR}/threads.uelf")
+set(KOS_USER_THREADS_OBJ "${CMAKE_CURRENT_BINARY_DIR}/threads-user.o")
+set(KOS_USER_THREADS_CRT "${CMAKE_CURRENT_BINARY_DIR}/threads-crt0.o")
+set(KOS_USER_THREADS_EMBED "${CMAKE_CURRENT_BINARY_DIR}/threads-embedded.S")
+add_custom_command(OUTPUT "${KOS_USER_THREADS_ELF}"
+    COMMAND "${CMAKE_C_COMPILER}" -m32 -I "${KOS_INCLUDE_DIR}" -c
+            "${KOS_ROOT_DIR}/user/crt0.S" -o "${KOS_USER_THREADS_CRT}"
+    COMMAND "${CMAKE_C_COMPILER}" -m32 -march=i386 -std=c11 -O2 -ffreestanding
+            -fno-pie -fno-pic -fno-stack-protector -fno-asynchronous-unwind-tables
+            -Wall -Wextra -Werror -DKOS_PROCESS_LIST_THREADS=1 -I "${KOS_INCLUDE_DIR}" -c
+            "${KOS_ROOT_DIR}/user/process_list.c" -o "${KOS_USER_THREADS_OBJ}"
+    COMMAND "${CMAKE_LINKER}" -m elf_i386 -z max-page-size=0x1000 --build-id=none
+            -T "${KOS_ROOT_DIR}/user/user_i386.ld" -o "${KOS_USER_THREADS_ELF}"
+            "${KOS_USER_THREADS_CRT}" "${KOS_USER_THREADS_OBJ}"
+    DEPENDS "${KOS_ROOT_DIR}/user/process_list.c" "${KOS_INCLUDE_DIR}/kos/user_syscall.h" "${KOS_ROOT_DIR}/user/process_list_format.h"
+            "${KOS_ROOT_DIR}/user/crt0.S" "${KOS_ROOT_DIR}/user/user_i386.ld"
+            "${KOS_INCLUDE_DIR}/kos/user_process_monitor.h" "${KOS_INCLUDE_DIR}/kos/user_syscall.h"
+    VERBATIM)
+configure_file("${KOS_ROOT_DIR}/user/threads_embedded.S.in" "${KOS_USER_THREADS_EMBED}" @ONLY)
+set_source_files_properties("${KOS_USER_THREADS_EMBED}" PROPERTIES OBJECT_DEPENDS "${KOS_USER_THREADS_ELF}")
+target_sources(kernel_objs PRIVATE "${KOS_USER_THREADS_EMBED}")
+list(APPEND KOS_DISK_SYSTEM_BIN_ARGS --system-bin threads "${KOS_USER_THREADS_ELF}")
+list(APPEND KOS_DISK_SYSTEM_BIN_DEPS "${KOS_USER_THREADS_ELF}")
+
 # Dedicated protected help ELF; the embedded copy is an integrity reference.
 set(KOS_USER_HELP_ELF "${CMAKE_CURRENT_BINARY_DIR}/help.uelf")
 set(KOS_USER_HELP_OBJ "${CMAKE_CURRENT_BINARY_DIR}/help-user.o")
@@ -1737,6 +1787,10 @@ add_custom_target(ring3-runuser-bin-test
     DEPENDS iso diskimg
     USES_TERMINAL
     VERBATIM)
+
+add_custom_target(ring3-process-bin-test
+    COMMAND python3 "${KOS_ROOT_DIR}/../tools/ring3_process_bin_test.py" "${ISO_OUT}" "${KOS_SEED}"
+    DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 
 if(KOS_RING3_KCC_TEST)
     add_custom_target(ring3-faro-test

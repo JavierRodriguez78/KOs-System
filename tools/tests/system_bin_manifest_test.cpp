@@ -64,6 +64,14 @@ static_assert(Resolve("run-kcc-user", false).entry->capability == Capability::Pr
 static_assert(Resolve("/bin/run-kcc-user.uelf", true).entry->image == Image::RunKcc);
 static_assert(Resolve("/home/users/0/run-kcc-user.uelf", true).match == Match::Missing);
 
+static_assert(Resolve("ps", false).entry->image == Image::Ps);
+static_assert(Resolve("threads", false).entry->image == Image::Threads);
+static_assert(Resolve("/bin/ps.uelf", true).entry == Resolve("ps", false).entry);
+static_assert(Resolve("/bin/threads.uelf", true).entry == Resolve("threads", false).entry);
+static_assert(Resolve("ps", false).entry->capability == Capability::None);
+static_assert(Resolve("threads", false).entry->capability == Capability::None);
+static_assert(Resolve("/home/users/0/ps.uelf", true).match == Match::Missing);
+
 constexpr Entry BadExecRole{"bad", "/bin/bad.uelf", "", "", 1, Capability::PrivateExec, Image::HelloUser, Format::Elf32I386, true};
 constexpr Entry BadDemoRole{"bad", "/bin/bad.uelf", "", "", 1, Capability::RunUserDemo, Image::KccUser, Format::Elf32I386, true};
 static_assert(!ValidManifest(&BadExecRole, 1));

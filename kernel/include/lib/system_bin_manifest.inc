@@ -9,3 +9,5 @@ KOS_SYSTEM_BIN("help", "/bin/help.uelf", "", "", 1, ForegroundConsole, Help, Alw
 KOS_SYSTEM_BIN("kcc-user", "/bin/kcc-user.uelf", "", "", 1, ProjectCompiler, KccUser, AlwaysEnabled)
 KOS_SYSTEM_BIN("runuser", "/bin/runuser.uelf", "", "", 1, RunUserDemo, HelloUser, AlwaysEnabled)
 KOS_SYSTEM_BIN("run-kcc-user", "/bin/run-kcc-user.uelf", "", "", 1, PrivateExec, RunKcc, AlwaysEnabled)
+KOS_SYSTEM_BIN("ps", "/bin/ps.uelf", "", "", 1, None, Ps, AlwaysEnabled)
+KOS_SYSTEM_BIN("threads", "/bin/threads.uelf", "", "", 1, None, Threads, AlwaysEnabled)

@@ -790,6 +790,8 @@ extern "C" const uint8_t kos_browser_user_begin[], kos_browser_user_end[];
 extern "C" const uint8_t kos_kcurses_user_begin[], kos_kcurses_user_end[];
 extern "C" const uint8_t kos_help_user_begin[], kos_help_user_end[];
 extern "C" const uint8_t kos_run_kcc_user_begin[], kos_run_kcc_user_end[];
+extern "C" const uint8_t kos_ps_user_begin[], kos_ps_user_end[];
+extern "C" const uint8_t kos_threads_user_begin[], kos_threads_user_end[];
 
 extern "C" const uint8_t kos_audiodemo_user_begin[], kos_audiodemo_user_end[];
 extern "C" const uint8_t kos_playwav_user_begin[], kos_playwav_user_end[];
@@ -862,6 +864,8 @@ static char read_system_image(const kos::lib::system_bin::Entry& entry,
         case bin::Image::Help: reference = kos_help_user_begin; end = kos_help_user_end; break;
         case bin::Image::KccUser: reference = kos_kcc_user_begin; end = kos_kcc_user_end; break;
         case bin::Image::RunKcc: reference = kos_run_kcc_user_begin; end = kos_run_kcc_user_end; break;
+        case bin::Image::Ps: reference = kos_ps_user_begin; end = kos_ps_user_end; break;
+        case bin::Image::Threads: reference = kos_threads_user_begin; end = kos_threads_user_end; break;
     }
     const auto bytes = uint32_t((uintptr_t)end - (uintptr_t)reference);
     if (!reference || !bytes || bytes > KOS_KCC_USER_IMAGE_MAX) return KOS_HELP_INVALID;
@@ -1527,7 +1531,8 @@ int32_t kos::sys::RunIsolatedCommand(int32_t argc, const int8_t* const* argv,
             (kos::kernel::LegacyExecutionEnabled() && installed.entry->capability != bin::Capability::TraceDiagnostic &&
                 installed.entry->capability != bin::Capability::ProjectCompiler &&
                 installed.entry->capability != bin::Capability::RunUserDemo &&
-                installed.entry->capability != bin::Capability::PrivateExec)) {
+                installed.entry->capability != bin::Capability::PrivateExec &&
+                installed.entry->image != bin::Image::Ps && installed.entry->image != bin::Image::Threads)) {
             constexpr char msg[] = "System /bin: ambiguous or unavailable protected command\n";
             if (code) *code = 1;
             if (out && capacity) {

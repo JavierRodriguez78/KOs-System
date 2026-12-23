@@ -493,28 +493,6 @@ void Shell::ExecuteCommand(const int8_t* command) {
 
 
 
-    // Built-in: show scheduler statistics
-    if (String::strcmp(prog, (const int8_t*)"ps", 2) == 0 &&
-        (prog[2] == 0)) {
-        if (!g_scheduler) {
-            tty.Write("Scheduler not initialized\n");
-        } else {
-            tty.Write("Scheduler Statistics:\n");
-            tty.Write("  Current task ID: ");
-            tty.WriteHex(SchedulerAPI::GetCurrentThreadId());
-            tty.Write("\n");
-
-            tty.Write("  Total tasks: ");
-            tty.WriteHex(g_scheduler->GetTaskCount());
-            tty.Write("\n");
-
-            tty.Write("  Scheduling enabled: ");
-            tty.Write(g_scheduler->IsSchedulingEnabled() ? "Yes" : "No");
-            tty.Write("\n");
-        }
-        return;
-    }
-
     // Built-in: whoami
     if (String::strcmp(prog, (const int8_t*)"whoami", 6) == 0 && (prog[6] == 0)) {
         const auto* usvc = kos::services::GetUserService();
@@ -572,17 +550,6 @@ void Shell::ExecuteCommand(const int8_t* command) {
         lock_until_ms = 0;
         tty.Write("Logged out.\n");
         tty.Write("KOS login: ");
-        return;
-    }
-
-    // Built-in: detailed thread list
-    if (String::strcmp(prog, (const int8_t*)"threads", 7) == 0 &&
-        (prog[7] == 0)) {
-        if (g_scheduler) {
-            g_scheduler->PrintTaskList();
-        } else {
-            tty.Write("Scheduler not initialized\n");
-        }
         return;
     }
 
@@ -984,8 +951,8 @@ void Shell::ExecuteCommand(const int8_t* command) {
     tty.Write("  shutdown --confirm - Power off (root only)\n");
         
         
-        tty.Write("  ps             - Show scheduler statistics\n");
-        tty.Write("  threads        - Show detailed thread list\n");
+        tty.Write("  ps             - List own Ring 3 processes\n");
+        tty.Write("  threads        - List own Ring 3 threads\n");
         tty.Write("  yield          - Yield CPU to other tasks\n");
         tty.Write("  kill <id>      - Kill thread by ID (hex)\n");
         tty.Write("  suspend <id>   - Suspend thread by ID (hex)\n");

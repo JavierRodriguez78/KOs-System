@@ -45,6 +45,11 @@ with tempfile.TemporaryDirectory(prefix="system-bin-host-") as raw:
     assert manifest["run-kcc-user"].path == "/bin/run-kcc-user.uelf"
     assert manifest["run-kcc-user"].capability == "PrivateExec"
     assert manifest["run-kcc-user"].image == "RunKcc"
+    for name in ("ps", "threads"):
+        assert manifest[name].path == f"/bin/{name}.uelf"
+        assert manifest[name].capability == "None"
+        assert manifest[name].enabled == "AlwaysEnabled"
+    assert manifest["ps"].image == "Ps" and manifest["threads"].image == "Threads"
     bad = temp / "manifest.inc"
     base = 'KOS_SYSTEM_BIN("one", "/bin/one.uelf", "alias", "", 1, None, HelloUser, PortcheckEnabled)\n'
     bad.write_text(base + 'KOS_SYSTEM_BIN("two", "/bin/two.uelf", "alias", "", 1, None, HelloUser, PortcheckEnabled)\n')
