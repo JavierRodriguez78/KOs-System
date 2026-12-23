@@ -1,8 +1,8 @@
 #pragma once
 
 namespace kos::lib::system_bin {
-    enum class Capability { None, RootLanDiagnostic };
-    enum class Image { HelloUser };
+    enum class Capability { None, RootLanDiagnostic, TraceDiagnostic };
+    enum class Image { HelloUser, Traceroute };
     enum class Format { Elf32I386 };
 
     struct Entry {
@@ -21,6 +21,8 @@ namespace kos::lib::system_bin {
 #else
     constexpr bool PortcheckEnabled = false;
 #endif
+
+    constexpr bool AlwaysEnabled = true;
 
     constexpr Entry Manifest[] = {
 #define KOS_SYSTEM_BIN(name, path, alias, version, capability, image, enabled) \

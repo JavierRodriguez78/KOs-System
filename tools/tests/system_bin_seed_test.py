@@ -21,6 +21,10 @@ with tempfile.TemporaryDirectory(prefix="system-bin-host-") as raw:
     assert manifest["portcheck"].path == "/bin/portcheck.uelf"
     assert manifest["portcheck"].version == 1
     assert manifest["portcheck"].capability == "RootLanDiagnostic"
+    assert manifest["traceroute"].path == "/bin/traceroute.uelf"
+    assert manifest["traceroute"].image == "Traceroute"
+    assert manifest["traceroute"].capability == "TraceDiagnostic"
+    assert manifest["traceroute"].enabled == "AlwaysEnabled"
     bad = temp / "manifest.inc"
     base = 'KOS_SYSTEM_BIN("one", "/bin/one.uelf", "alias", 1, None, HelloUser, PortcheckEnabled)\n'
     bad.write_text(base + 'KOS_SYSTEM_BIN("two", "/bin/two.uelf", "alias", 1, None, HelloUser, PortcheckEnabled)\n')

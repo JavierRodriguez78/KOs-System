@@ -21,6 +21,7 @@
 #include <drivers/net/e1000/e1000_poll.h>
 #include <console/logger.hpp>
 #include <lib/stdio.hpp>
+#include <process/scheduler.hpp>
 
 using kos::console::Logger;
 
@@ -987,13 +988,29 @@ bool dns_exchange(uint32_t server, const char* name, uint16_t qtype, uint32_t ti
 
 // Serialize DNS users: one query in flight at a time.
 struct DnsLock {
+    bool acquired = false;
     DnsLock() {
-        for (;;) {
-            { IrqGuard g; if (!g_dns.active) { g_dns.active = true; return; } }
-            Poll();
+        const auto start = NowUs();
+        // An interactive shell may have a higher priority than the network
+        // worker (which performs public-IP/geo DNS). Polling indefinitely
+        // can starve the worker holding this lease on a single CPU.
+        for (uint32_t attempts = 0; attempts < 100000u; ++attempts) {
+            { IrqGuard g; if (!g_dns.active) { g_dns.active = true; acquired = true; return; } }
+            if (NowUs() - start >= 2500000ull) break;
+            uint32_t flags;
+            asm volatile("pushfl; popl %0" : "=r"(flags));
+            if ((flags & 0x200u) && kos::process::g_scheduler &&
+                kos::process::g_scheduler->IsSchedulingEnabled() &&
+                kos::process::g_scheduler->GetCurrentTask()) {
+                kos::process::SchedulerAPI::SleepThread(10);
+            } else {
+                Poll();
+                asm volatile("pause");
+            }
         }
     }
-    ~DnsLock() { IrqGuard g; g_dns.active = false; }
+    ~DnsLock() { if (acquired) { IrqGuard g; g_dns.active = false; } }
+    explicit operator bool() const { return acquired; }
 };
 
 } // namespace
@@ -1108,6 +1125,7 @@ bool Resolve(const char* name, uint32_t* ip_out, uint32_t timeout_ms) {
     if (!g_ready || g_cfg.dns == 0 || g_cfg.ip == 0) return false;
 
     DnsLock lock;
+    if (!lock) return false;
     uint16_t id;
     if (!dns_exchange(g_cfg.dns, name, DNS_TYPE_A, timeout_ms, &id)) return false;
     IrqGuard g;
@@ -1128,6 +1146,7 @@ bool ResolveTxtVia(uint32_t server, const char* name, char* out, uint32_t out_si
     if (!g_ready || server == 0 || g_cfg.ip == 0) return false;
 
     DnsLock lock;
+    if (!lock) return false;
     uint16_t id;
     if (!dns_exchange(server, name, DNS_TYPE_TXT, timeout_ms, &id)) return false;
     IrqGuard g;

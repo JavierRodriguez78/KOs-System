@@ -13,7 +13,10 @@ The read-only kernel table is derived from
 command, exact full VFAT path, optional bare-command alias, positive contract
 version, ELF32/i386 format, capability, trusted embedded image and build
 availability. The first entry is portcheck, /bin/portcheck.uelf, no alias,
-version 1, root-only LAN diagnostics, matching embedded hello-user ELF. This
+version 1, root-only LAN diagnostics, matching embedded hello-user ELF. Traceroute (#410) has its own standalone
+ELF32/i386 image and /bin/traceroute.uelf path, no alias, version 1, and the
+TraceDiagnostic role. Its immutable reference is distinct from hello-user.
+It remains Ring 3 in explicitly selected LEGACY boot mode as before. This
 is a migration mechanism; other bundled commands retain their existing
 behavior until their respective issues are implemented.
 
@@ -57,3 +60,11 @@ The existing /bin write protection remains in force.
 - Normal portcheck-test exercises text/graphical LAN fixtures, no-grant
   checks, tampered/missing files, real CPL3 (name and absolute path), private
   homonym and legacy refusal with 1 and 4 virtual CPUs, using disposable images.
+
+Traceroute uses the same bounded kernel DNS/ICMP/UDP broker and tracked route
+map (including default hop geolocation and --no-geo). The installed image is
+verified before DNS resolution, and the trace role only assigned after ELF
+preparation. No old traceroute.elf or duplicate tracerouter is accepted.
+The ring3-traceroute-test covers name/path, private lookalikes, missing and
+foreign ELF, no-grant calls, DNS, timeout, cancellation, and the graphical
+world map with UDP retry and geography on a private simulated network.

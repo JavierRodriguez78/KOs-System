@@ -21,6 +21,13 @@ static_assert(Resolve("/bin/portcheck.elf", true).match == Match::Missing);
 static_assert(Resolve("portcheck.uelf", false).match == Match::Missing);
 static_assert(Resolve("portcheck", false).entry->version == 1);
 
+static_assert(Resolve("traceroute", false).entry->capability == Capability::TraceDiagnostic);
+static_assert(Resolve("/BIN/TRACEROUTE.UELF", true).entry->image == Image::Traceroute);
+static_assert(Resolve("tracerouter", false).match == Match::Missing);
+static_assert(Resolve("/home/users/0/traceroute.uelf", true).match == Match::Missing);
+static_assert(Resolve("traceroute", false).entry->enabled);
+static_assert(Resolve("traceroute", false).entry->image != Resolve("portcheck", false).entry->image);
+
 int main() {
     unsigned char trusted[64] = {0x7f, 'E', 'L', 'F', 1, 1, 1};
     trusted[16] = 2; trusted[18] = 3;

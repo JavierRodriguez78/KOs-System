@@ -776,6 +776,7 @@ namespace kos { namespace sys {
 // IDE frontends use the same explicit commands through RunCommand. These
 // do not consult the legacy loader even on an invalid artifact or a fault.
 extern "C" const uint8_t kos_hello_user_begin[], kos_hello_user_end[];
+extern "C" const uint8_t kos_traceroute_user_begin[], kos_traceroute_user_end[];
 extern "C" const uint8_t kos_kcc_user_begin[], kos_kcc_user_end[];
 
 extern "C" const uint8_t kos_gfxtest_user_begin[], kos_gfxtest_user_end[];
@@ -952,11 +953,11 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
 #endif
     const bool monitor = embedded_applet && is_monitor_applet(argv[0]);
     const bool ping = embedded_applet && kos::lib::String::strcmp(argv[0], "ping") == 0;
-    const bool trace = embedded_applet && kos::lib::String::strcmp(argv[0], "traceroute") == 0;
+    const bool trace = system_bin &&
+        system_bin->capability == kos::lib::system_bin::Capability::TraceDiagnostic;
     const bool portcheck = system_bin &&
         system_bin->capability == kos::lib::system_bin::Capability::RootLanDiagnostic;
     context.grant_ping = ping;
-    context.grant_trace = trace;
     context.grant_mac_status = embedded_applet && kos::lib::String::strcmp(argv[0], "mac") == 0;
     const bool curses = embedded_applet && is_curses_applet(argv[0]);
     const bool help = embedded_applet && kos::lib::String::strcmp(argv[0], "help") == 0;
@@ -977,6 +978,43 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     if (!bundled && (!normalize_abs_path(argv[build ? 3 : (direct ? 0 : 1)], context.cwd, path, sizeof(path)) ||
         !kos::lib::UserBuildPathAllowed(path, context.uid)))
         return failure("Ring 3: choose a .uelf output under /home/users/<UID>\n");
+
+    struct VerifiedSystemImage {
+        uint8_t* raw = nullptr;
+        uint32_t bytes = 0;
+        ~VerifiedSystemImage() { if (raw) kos::memory::Heap::Free(raw); }
+    } verified;
+    if (system_bin) {
+        // The manifest is compiled in the trusted kernel. Read once and
+        // validate the whole buffer, then prepare that exact verified buffer.
+        const uint8_t* reference = nullptr;
+        uint32_t bytes = 0;
+        switch (system_bin->image) {
+        case kos::lib::system_bin::Image::HelloUser:
+            reference = kos_hello_user_begin;
+            bytes = uint32_t((uintptr_t)kos_hello_user_end - (uintptr_t)kos_hello_user_begin);
+            break;
+        case kos::lib::system_bin::Image::Traceroute:
+            reference = kos_traceroute_user_begin;
+            bytes = uint32_t((uintptr_t)kos_traceroute_user_end - (uintptr_t)kos_traceroute_user_begin);
+            break;
+        }
+        if (!reference || !bytes || bytes > KOS_KCC_USER_IMAGE_MAX)
+            return failure("System /bin: invalid trusted executable size\n");
+        auto* raw = static_cast<uint8_t*>(kos::memory::Heap::Alloc(bytes));
+        if (!raw) return failure("System /bin: out of memory\n");
+        verified.raw = raw;
+        verified.bytes = bytes;
+        uint32_t size = 0;
+        const auto n = kos::fs::g_fs_ptr->ReadAt(system_bin->path, 0, raw, bytes, &size);
+        if (n < 0 || uint32_t(n) != bytes || size != bytes ||
+            !kos::lib::system_bin::TrustedBytes(raw, size, reference, bytes)) {
+            char msg[160];
+            kos::sys::snprintf(msg, sizeof(msg), "%s: install matching %s from the new seed image\n",
+                               system_bin->name, system_bin->path);
+            return failure(msg);
+        }
+    }
 
     // Resolve only the destination of the trusted applet, before entering
     // Ring 3. No new resolver syscall, privileges, or results from the child.
@@ -1011,36 +1049,13 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     kos::lib::UserElf program;
     kos::lib::UserElfResult prepared;
     if (system_bin) {
-        // The manifest is compiled in the trusted kernel. Read once and
-        // validate the whole buffer, then prepare that exact verified buffer.
-        const uint8_t* reference = nullptr;
-        uint32_t bytes = 0;
-        switch (system_bin->image) {
-        case kos::lib::system_bin::Image::HelloUser:
-            reference = kos_hello_user_begin;
-            bytes = uint32_t((uintptr_t)kos_hello_user_end - (uintptr_t)kos_hello_user_begin);
-            break;
-        }
-        if (!reference || !bytes || bytes > KOS_KCC_USER_IMAGE_MAX)
-            return failure("System /bin: invalid trusted executable size\n");
-        auto* raw = static_cast<uint8_t*>(kos::memory::Heap::Alloc(bytes));
-        if (!raw) return failure("System /bin: out of memory\n");
-        uint32_t size = 0;
-        const auto n = kos::fs::g_fs_ptr->ReadAt(system_bin->path, 0, raw, bytes, &size);
-        if (n < 0 || uint32_t(n) != bytes || size != bytes ||
-            !kos::lib::system_bin::TrustedBytes(raw, size, reference, bytes)) {
-            kos::memory::Heap::Free(raw);
-            char msg[160];
-            kos::sys::snprintf(msg, sizeof(msg), "%s: install matching %s from the new seed image\n",
-                               system_bin->name, system_bin->path);
-            return failure(msg);
-        }
 #ifndef KOS_BUILD_APPS
-        prepared = program.Prepare(raw, bytes, argc, host ? resolved_argv : argv);
+        prepared = program.Prepare(verified.raw, verified.bytes, argc, host ? resolved_argv : argv);
 #else
-        prepared = program.Prepare(raw, bytes, argc, argv);
+        prepared = program.Prepare(verified.raw, verified.bytes, argc, argv);
 #endif
-        kos::memory::Heap::Free(raw);
+        kos::memory::Heap::Free(verified.raw);
+        verified.raw = nullptr;
     } else if (media_app) {
         prepared = program.Prepare(media_app->begin, (uint32_t)((uintptr_t)media_app->end - (uintptr_t)media_app->begin), argc, argv);
     } else if (bundled) {
@@ -1068,6 +1083,7 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     }
     if (prepared != kos::lib::UserElfResult::Ok)
         return failure("Ring 3: isolated ELF preparation failed\n");
+    context.grant_trace = trace;
 #ifdef KOS_USER_PORTCHECK
     // Only the successfully verified system image receives the role.
     if (portcheck && foreground && !out && !capacity && user->uid == 0 &&
@@ -1320,7 +1336,7 @@ static int32_t run_isolated_smpbench(int32_t argc, const char* const* argv,
 const char* kos::sys::BundledCommand(const int8_t* name) {
     if (!name || !name[0]) return nullptr;
     const char* n = reinterpret_cast<const char*>(name);
-    static const char* const others[] = {"traceroute", "smpbench"};
+    static const char* const others[] = {"smpbench"};
     uint32_t length = 0;
     while (n[length]) ++length;
     // Disk images keep /bin in 8.3: HARDWARE.ELF is hardware_info_app
@@ -1366,7 +1382,8 @@ int32_t kos::sys::RunIsolatedCommand(int32_t argc, const int8_t* const* argv,
     }
     if (installed.match != bin::Match::Missing) {
         if (installed.match != bin::Match::Found || !installed.entry->enabled ||
-            argc > kos::lib::command_line::MaxArgs || kos::kernel::LegacyExecutionEnabled()) {
+            argc > kos::lib::command_line::MaxArgs ||
+            (kos::kernel::LegacyExecutionEnabled() && installed.entry->capability != bin::Capability::TraceDiagnostic)) {
             constexpr char msg[] = "System /bin: ambiguous or unavailable protected command\n";
             if (code) *code = 1;
             if (out && capacity) {
@@ -1404,8 +1421,6 @@ int32_t kos::sys::RunIsolatedCommand(int32_t argc, const int8_t* const* argv,
         } else TTY::Write(msg);
         return -2;
     }
-    if (kos::lib::String::strcmp(argv[0], "traceroute") == 0)
-        return run_isolated_program(false, true, argc, argv, out, capacity, code, true, foreground);
     if (kos::lib::String::strcmp(argv[0], "kcc-user") == 0)
         return run_isolated_program(true, false, argc, argv, out, capacity, code);
     if (kos::lib::String::strcmp(argv[0], "run-kcc-user") == 0)
