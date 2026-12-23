@@ -298,11 +298,18 @@ cannot be established, the adapter stays disabled with its DMA memory
 pinned until reboot. PCI configuration transactions serialize the CF8/CFC
 access shared by the device and inventory paths.
 
-The read-only shell command netstats reports the current link, TX/RX
-software counters, watchdog attempts, successful resets, terminal reset
-failures, and descriptors canceled by recovery. A reclaimed descriptor
-does not confirm packet delivery. Counters wrap at 32 bits and samples
-of separate counters may come from slightly different instants. Link
+The verified Ring 3 netstats and rxsnap executables in /bin report a
+versioned, 100-byte cached software snapshot (ABI 1 opcode 93, schema 1).
+netstats shows the current link, TX/RX counters, watchdog attempts,
+successful resets, terminal reset failures and descriptors canceled by
+recovery. rxsnap shows the redacted RX summary and recovery counters.
+An absent/inactive e1000 returns a valid zero-counter snapshot; no hardware
+or DMA addresses, raw registers, ring indices, payloads, MAC or peer data
+are exposed. Reading this API does not reclaim TX descriptors, poll RX,
+read MMIO (including read-to-clear ICR), or generate network traffic.
+Health and TX are copied under the driver lock, RX counters sampled
+independently. A reclaimed descriptor does not confirm packet delivery.
+Counters wrap at 32 bits and separate samples may differ slightly. Link
 changes and watchdog events log once per event, not per packet.
 
 The opt-in test uses private QEMU Ethernet traffic, QMP link flaps while

@@ -799,6 +799,8 @@ extern "C" const uint8_t kos_suspend_user_begin[], kos_suspend_user_end[];
 extern "C" const uint8_t kos_resume_user_begin[], kos_resume_user_end[];
 extern "C" const uint8_t kos_sleep_user_begin[], kos_sleep_user_end[];
 extern "C" const uint8_t kos_yield_user_begin[], kos_yield_user_end[];
+extern "C" const uint8_t kos_netstats_user_begin[], kos_netstats_user_end[];
+extern "C" const uint8_t kos_rxsnap_user_begin[], kos_rxsnap_user_end[];
 
 extern "C" const uint8_t kos_audiodemo_user_begin[], kos_audiodemo_user_end[];
 extern "C" const uint8_t kos_playwav_user_begin[], kos_playwav_user_end[];
@@ -878,6 +880,8 @@ static char read_system_image(const kos::lib::system_bin::Entry& entry,
         case bin::Image::Resume: reference = kos_resume_user_begin; end = kos_resume_user_end; break;
         case bin::Image::Sleep: reference = kos_sleep_user_begin; end = kos_sleep_user_end; break;
         case bin::Image::Yield: reference = kos_yield_user_begin; end = kos_yield_user_end; break;
+        case bin::Image::Netstats: reference = kos_netstats_user_begin; end = kos_netstats_user_end; break;
+        case bin::Image::Rxsnap: reference = kos_rxsnap_user_begin; end = kos_rxsnap_user_end; break;
     }
     const auto bytes = uint32_t((uintptr_t)end - (uintptr_t)reference);
     if (!reference || !bytes || bytes > KOS_KCC_USER_IMAGE_MAX) return KOS_HELP_INVALID;
@@ -1563,7 +1567,8 @@ int32_t kos::sys::RunIsolatedCommand(int32_t argc, const int8_t* const* argv,
                 installed.entry->capability != bin::Capability::PrivateExec &&
                 installed.entry->image != bin::Image::Ps && installed.entry->image != bin::Image::Threads &&
                 installed.entry->capability != bin::Capability::ProcessControl &&
-                installed.entry->image != bin::Image::Sleep && installed.entry->image != bin::Image::Yield)) {
+                installed.entry->image != bin::Image::Sleep && installed.entry->image != bin::Image::Yield &&
+                installed.entry->image != bin::Image::Netstats && installed.entry->image != bin::Image::Rxsnap)) {
             constexpr char msg[] = "System /bin: ambiguous or unavailable protected command\n";
             if (code) *code = 1;
             if (out && capacity) {

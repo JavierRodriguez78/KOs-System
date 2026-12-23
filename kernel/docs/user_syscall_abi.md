@@ -57,6 +57,7 @@ nivel, la tarea, CR3 y su pila privilegiada antes de despachar.
 | 1 | 47, TRUSTED_UTC | destino, 24, 0 | 0. UTC y margen solo si la referencia de arranque es fiable; si no, estado específico con hora y margen a cero. [Política UTC](browser-utc.md). |
 | 1 | 48, ENTROPY | destino, 1–64, 0 | 0 al copiar todos los bytes de semilla de hardware; error sin copiar si no hay fuente o se agotan los intentos. [Política de entropía](browser-entropy.md). |
 | 1 | 92, PROCESS_CONTROL | PID aislado, operación 1–3, 0 | Concesión exacta de ejecutable verificado; propietario o root; 0 petición aceptada. |
+| 1 | 93, E1000_STATS | destino, 100, versión de snapshot 1 | Contadores software e1000 redaccionados; sin NIC, flags y contadores a cero. |
 
 Errores: -1 contexto no apto, -2 ruta no encontrada, -5 fallo de E/S,
 -9 handle no concedido, inválido o de modo incorrecto, -11 reintentar
@@ -417,3 +418,17 @@ sin distinguirlos. No sustituye PROC_CANCEL (23), que conserva su concesión
 estrecha independiente. La suspensión remota se confirma con PROCESS_LIST;
 el tiempo de sueño original se conserva al reanudar. Los IDs no se reutilizan
 durante el mismo arranque.
+
+
+### Contadores e1000 (#419)
+
+KOS_SC_E1000_STATS (93, ABI 1) copia kos_e1000_stats_t de 100 bytes a
+una dirección de usuario válida. ECX = 100, EDX = 1 (versión del
+snapshot). E_ARGUMENT si el tamaño no coincide, E_VERSION si la versión
+no coincide, E_ADDRESS si el destino no es escribible, sin copia parcial.
+Sin adaptador activo se retorna OK, tamaño/versión y campos restantes
+a cero. Flags 1: e1000 activo, 2: enlace arriba (sólo si está activo).
+Contadores de 32 bits módulo 2^32, salud/TX bajo bloqueo y RX muestreado
+independientemente. No accede a registros MMIO, no reclama descriptores
+ni envía tráfico. No contiene punteros, DMA, índices de ring, MAC, IP ni
+datos de paquetes. Disponible en cualquier contexto Ring 3 válido.

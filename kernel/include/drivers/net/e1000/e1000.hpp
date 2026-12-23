@@ -61,6 +61,11 @@ namespace kos {
                             bool online;
                         };
                         Health health();
+                        // Cached software counters only. No descriptor reclaim,
+                        // MMIO or read-to-clear register access; health/TX are
+                        // copied under the same lock, RX fields are independent.
+                        struct RxStats;
+                        void software_counters(Health& h, TxStats& tx, RxStats& rx);
 
                         bool set_mac_address(const uint8_t mac[6]);
                         

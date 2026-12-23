@@ -515,8 +515,10 @@ from your private home, `/home/examples` or the read-only
 protected Ogg test reports elapsed time, not process CPU time.
 `audiodemo` plays a default tone (or `audiodemo play HZ MS`). Its old
 hardware and mixer diagnostics remain legacy-only. In both shells,
-`hdatone`, `hdainfo` and the raw network snapshot `rxsnap` require an
-explicit **LEGACY** boot; root does not bypass this in protected mode.
+`hdatone` and `hdainfo` require an explicit **LEGACY** boot.
+`netstats` and `rxsnap` use verified Ring 3 executables to expose only
+cached e1000 software counters; the old raw `rxsnap` command is confined
+to LEGACY. Root does not bypass the protected-mode boundary.
 Use `audiodemo play 440 2000`, `lshw` and `ifconfig` for protected playback
 and inventory. The Music Player opens from **A → Music Player** in protected
 mode, or with `player [FILE...]` in a graphical terminal. It uses isolated

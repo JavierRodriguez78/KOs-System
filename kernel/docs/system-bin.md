@@ -185,3 +185,16 @@ thread once. An explicit /bin/yield.uelf yields its own Ring 3 thread once.
 A missing yield.uelf cannot disable the bare shell operation. Both utilities
 have no privileged syscall capability, and missing or substituted binaries
 are refused by the normal manifest.
+
+## Network diagnostics (#419)
+
+Both seeds install netstats.uelf and rxsnap.uelf, with no privileged
+capabilities. E1000_STATS (ABI 1 opcode 93, schema version 1) returns
+exactly 100 bytes of cached software counters (size, version, flags,
+reserved zero, link/recovery, TX and RX counts). Inactive adapter means
+zero flags/counters. No read modifies hardware, reads descriptors or
+reclaims packets. The RX summary contains no raw addresses, payloads,
+identifiers or register values. Counter snapshots are valid for normal
+users and root alike. The bare rxsnap command explicitly in LEGACY mode
+retains its old kernel-only maintenance route; /bin/rxsnap.uelf always
+selects the safe executable.

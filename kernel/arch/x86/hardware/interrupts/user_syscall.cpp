@@ -2,6 +2,9 @@
 #include <arch/x86/hardware/interrupts/interrupt_frame.hpp>
 #include <kos/user_syscall.h>
 #include <kos/user_net.h>
+#include <kos/e1000_stats.h>
+#include <lib/e1000_stats_snapshot.hpp>
+#include <drivers/net/e1000/e1000_poll.h>
 #include <kos/user_dns.h>
 #include <kos/user_system.h>
 #include <kernel/trusted_utc.hpp>
@@ -409,6 +412,26 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
                 info.gateway = local.gateway;
                 info.dns = local.dns;
                 for (uint32_t i = 0; i < sizeof(info.mac); ++i) info.mac[i] = local.mac[i];
+                result = uaccess::CopyToUser(frame.ebx, &info, sizeof(info), sizeof(info)) ==
+                         uaccess::Result::Ok ? KOS_SC_OK : KOS_SC_E_ADDRESS;
+                break;
+            }
+            case KOS_SC_E1000_STATS: {
+                if (frame.ecx != sizeof(kos_e1000_stats_t)) {
+                    result = KOS_SC_E_ARGUMENT; break;
+                }
+                if (frame.edx != KOS_E1000_STATS_VERSION) {
+                    result = KOS_SC_E_VERSION; break;
+                }
+                if (uaccess::CheckWritable(frame.ebx, sizeof(kos_e1000_stats_t)) != uaccess::Result::Ok) {
+                    result = KOS_SC_E_ADDRESS; break;
+                }
+                using namespace kos::drivers::net::e1000;
+                E1000Driver::Health h{};
+                E1000Driver::TxStats tx{};
+                E1000Driver::RxStats rx{};
+                const bool active = ReadCounters(h, tx, rx);
+                const auto info = kos::lib::MakeE1000Stats(active, h, tx, rx);
                 result = uaccess::CopyToUser(frame.ebx, &info, sizeof(info), sizeof(info)) ==
                          uaccess::Result::Ok ? KOS_SC_OK : KOS_SC_E_ADDRESS;
                 break;

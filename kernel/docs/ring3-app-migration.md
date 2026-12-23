@@ -205,8 +205,11 @@ F9 en el IDE gráfico protegido; también se pueden compilar con `kcc-user`
 
 ### Diagnóstico directo de hardware
 
-En ambas consolas, `rxsnap`, `hdainfo` y `hdatone` son herramientas de
-mantenimiento con arranque **LEGACY** explícito. En modo protegido se rechazan
-antes de llegar al controlador, también para root. Las alternativas para el
-uso cotidiano son `ifconfig`, `lshw` y `audiodemo play HZ MS` en Ring 3.
-No se añaden llamadas de sistema para los registros, el códec ni el DMA.
+En ambas consolas, `hdainfo` y `hdatone` siguen siendo herramientas de
+mantenimiento con arranque **LEGACY** explícito. `netstats` y `rxsnap`
+funcionan en Ring 3 mediante ejecutables verificados de /bin: muestran
+contadores software del adaptador e1000, sin registros ni direcciones.
+El diagnóstico crudo antiguo de `rxsnap` sólo existe como comando sin ruta
+en LEGACY; la ruta /bin/rxsnap.uelf siempre muestra el resumen redaccionado.
+No se concede acceso a los registros, el códec ni el DMA, tampoco a root.
+Las alternativas habituales incluyen `ifconfig`, `lshw` y `audiodemo play HZ MS`.
