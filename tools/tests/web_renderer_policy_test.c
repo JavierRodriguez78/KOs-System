@@ -18,6 +18,7 @@ int main(void) {
     CHECK(KOS_SC_WEB_RENDER_REPLY != KOS_SC_EXEC_REQUEST);
     CHECK(!kos_web_renderer_allows(KOS_SC_EXEC_REQUEST));
     CHECK(!kos_web_renderer_allows(KOS_SC_CPU_LOAD_STEP));
+    CHECK(!kos_web_renderer_allows(KOS_SC_CPU_ADMIN));
     for (uint32_t op=0; op<=65535; ++op) {
         const int allow=op==KOS_SC_GET_ABI_INFO||op==KOS_SC_YIELD||op==KOS_SC_EXIT||
             op==KOS_SC_SLEEP_TICKS||op==KOS_SC_UPTIME||op==KOS_SC_WEB_RENDER_REPLY;

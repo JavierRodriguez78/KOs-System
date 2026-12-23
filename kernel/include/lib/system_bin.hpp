@@ -1,8 +1,8 @@
 #pragma once
 
 namespace kos::lib::system_bin {
-    enum class Capability { None, RootLanDiagnostic, TraceDiagnostic, ForegroundConsole, ProjectCompiler, RunUserDemo, PrivateExec, ProcessControl, CpuTelemetry, CpuLoad };
-    enum class Image { HelloUser, Traceroute, Browser, KCurses, Help, KccUser, RunKcc, Ps, Threads, Kill, Suspend, Resume, Sleep, Yield, Netstats, Rxsnap, Cpustat, Cpuload };
+    enum class Capability { None, RootLanDiagnostic, TraceDiagnostic, ForegroundConsole, ProjectCompiler, RunUserDemo, PrivateExec, ProcessControl, CpuTelemetry, CpuLoad, CpuAdmin };
+    enum class Image { HelloUser, Traceroute, Browser, KCurses, Help, KccUser, RunKcc, Ps, Threads, Kill, Suspend, Resume, Sleep, Yield, Netstats, Rxsnap, Cpustat, Cpuload, Cpumodel, Cpuquota, Cpuadapt };
     enum class Format { Elf32I386 };
 
     struct Entry {
@@ -66,6 +66,7 @@ namespace kos::lib::system_bin {
                 ((e.capability == Capability::PrivateExec) != (e.image == Image::RunKcc)) ||
                 ((e.capability == Capability::CpuTelemetry) != (e.image == Image::Cpustat)) ||
                 ((e.capability == Capability::CpuLoad) != (e.image == Image::Cpuload)) ||
+                ((e.capability == Capability::CpuAdmin) != (e.image == Image::Cpuquota || e.image == Image::Cpuadapt)) ||
                 ((e.capability == Capability::ProcessControl) !=
                  (e.image == Image::Kill || e.image == Image::Suspend || e.image == Image::Resume)) ||
                 (e.capability == Capability::ProcessControl &&

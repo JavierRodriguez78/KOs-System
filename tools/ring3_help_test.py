@@ -57,7 +57,7 @@ def verify_catalog():
     assert installed <= set(names)
     assert all(name in installed | bundled | media for name, route in routes.items() if route == "AUTO")
     assert routes["sshd"] == "STUB" and routes["kcc"] == "LEGACY"
-    assert routes["cd"] == "SHELL_BOTH" and routes["cpuadapt"] == "SHELL_GUI"
+    assert routes["cd"] == "SHELL_BOTH" and routes["cpuadapt"] == "AUTO"
     assert routes["adduser"] == "SHELL_TEXT"
     missing = commands.difference(names)
     if missing:

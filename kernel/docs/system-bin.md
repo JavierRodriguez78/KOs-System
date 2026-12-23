@@ -222,3 +222,29 @@ Both the command and `/bin/cpuload.uelf` resolve through the verified manifest.
 The terminal broker launches only fixed Ring 3 workers with bounded count and
 deadline; no kernel load thread or public process creation syscall is added.
 `cpuload stop` cancels only the caller's load. See [CPU telemetry](cpu_telemetry.md).
+
+### CPU model observer (#422)
+
+`cpumodel` and `/bin/cpumodel.uelf` use the same FP32 C++ reference model in a protected process. `test` runs the original fixed and variable-shape reference checks; `file ABSOLUTE_PATH` scores a validated model file without installing it. The model uses a bounded private buffer (up to 1,048,576 parameters plus normalization and scratch), a read-only owned handle and the public telemetry snapshot. Root can read files with the existing root read-only policy; other users retain their normal file scope. No model, quota or scheduler control syscall is added. Unknown or extra arguments fail.
+
+### CPU administration (#423)
+
+`cpuquota` and `cpuadapt` are installed as dedicated ELF32 Ring 3
+executables at `/bin/cpuquota.uelf` and `/bin/cpuadapt.uelf` in normal
+images. Both bare names and exact paths use the verified manifest. Status
+and bounded logs are available to authenticated users; model paths are
+redacted outside root. Only a verified foreground root invocation may
+change policy. The kernel parses and binds the exact request from the
+terminal, not any arguments supplied through the syscall. CPU_ADMIN (98,
+ABI 1) submits a one-shot request without arguments. The trusted launcher
+acts only after the child has exited successfully and been reaped; fault,
+cancellation, replacement images, private ELF programs, renderer and
+captured/queued mutation requests cannot apply a change.
+
+The existing quota controller owns all changes: 20–100%, five permitted
+percentage-point actions (-10, -5, 0, +5, +10), 5-second cooldown and bounded 1–60 second leases. Off
+restores 100% and cancels a sweep even if immediately re-enabled. The
+existing rule pilot remains opt-in and cancels an outstanding manual sweep;
+observe/off restore its normal quota.
+Untrained model activation remains refused. No training or model activation
+is performed by default; all changes are transient across reboot.

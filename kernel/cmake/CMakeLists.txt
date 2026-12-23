@@ -826,6 +826,81 @@ target_sources(kernel_objs PRIVATE "${KOS_USER_CPULOAD_EMBED}")
 list(APPEND KOS_DISK_SYSTEM_BIN_ARGS --system-bin cpuload "${KOS_USER_CPULOAD_ELF}")
 list(APPEND KOS_DISK_SYSTEM_BIN_DEPS "${KOS_USER_CPULOAD_ELF}")
 
+# Dedicated protected cpuquota ELF; the embedded copy is an integrity reference.
+set(KOS_USER_CPUQUOTA_ELF "${CMAKE_CURRENT_BINARY_DIR}/cpuquota.uelf")
+set(KOS_USER_CPUQUOTA_OBJ "${CMAKE_CURRENT_BINARY_DIR}/cpuquota-user.o")
+set(KOS_USER_CPUQUOTA_CRT "${CMAKE_CURRENT_BINARY_DIR}/cpuquota-crt0.o")
+set(KOS_USER_CPUQUOTA_EMBED "${CMAKE_CURRENT_BINARY_DIR}/cpuquota-embedded.S")
+add_custom_command(OUTPUT "${KOS_USER_CPUQUOTA_ELF}"
+    COMMAND "${CMAKE_C_COMPILER}" -m32 -I "${KOS_INCLUDE_DIR}" -c
+            "${KOS_ROOT_DIR}/user/crt0.S" -o "${KOS_USER_CPUQUOTA_CRT}"
+    COMMAND "${CMAKE_C_COMPILER}" -m32 -march=i386 -std=c11 -DKOS_CPU_ADAPT=0 -O2 -ffreestanding
+            -fno-pie -fno-pic -fno-stack-protector -fno-asynchronous-unwind-tables
+            -Wall -Wextra -Werror -I "${KOS_INCLUDE_DIR}" -c
+            "${KOS_ROOT_DIR}/user/cpu_admin.c" -o "${KOS_USER_CPUQUOTA_OBJ}"
+    COMMAND "${CMAKE_LINKER}" -m elf_i386 -z max-page-size=0x1000 --build-id=none
+            -T "${KOS_ROOT_DIR}/user/user_i386.ld" -o "${KOS_USER_CPUQUOTA_ELF}"
+            "${KOS_USER_CPUQUOTA_CRT}" "${KOS_USER_CPUQUOTA_OBJ}"
+    DEPENDS "${KOS_ROOT_DIR}/user/cpu_admin.c" "${KOS_INCLUDE_DIR}/kos/cpu_admin_command.h" "${KOS_INCLUDE_DIR}/kos/cpustat_command.h" "${KOS_INCLUDE_DIR}/kos/user_syscall.h" "${KOS_INCLUDE_DIR}/kos/cpu_sample.h"
+            "${KOS_ROOT_DIR}/user/crt0.S" "${KOS_ROOT_DIR}/user/user_i386.ld"
+            "${KOS_INCLUDE_DIR}/kos/user_process_monitor.h" "${KOS_INCLUDE_DIR}/kos/user_syscall.h"
+    VERBATIM)
+configure_file("${KOS_ROOT_DIR}/user/cpuquota_embedded.S.in" "${KOS_USER_CPUQUOTA_EMBED}" @ONLY)
+set_source_files_properties("${KOS_USER_CPUQUOTA_EMBED}" PROPERTIES OBJECT_DEPENDS "${KOS_USER_CPUQUOTA_ELF}")
+target_sources(kernel_objs PRIVATE "${KOS_USER_CPUQUOTA_EMBED}")
+list(APPEND KOS_DISK_SYSTEM_BIN_ARGS --system-bin cpuquota "${KOS_USER_CPUQUOTA_ELF}")
+list(APPEND KOS_DISK_SYSTEM_BIN_DEPS "${KOS_USER_CPUQUOTA_ELF}")
+
+# Dedicated protected cpuadapt ELF; the embedded copy is an integrity reference.
+set(KOS_USER_CPUADAPT_ELF "${CMAKE_CURRENT_BINARY_DIR}/cpuadapt.uelf")
+set(KOS_USER_CPUADAPT_OBJ "${CMAKE_CURRENT_BINARY_DIR}/cpuadapt-user.o")
+set(KOS_USER_CPUADAPT_CRT "${CMAKE_CURRENT_BINARY_DIR}/cpuadapt-crt0.o")
+set(KOS_USER_CPUADAPT_EMBED "${CMAKE_CURRENT_BINARY_DIR}/cpuadapt-embedded.S")
+add_custom_command(OUTPUT "${KOS_USER_CPUADAPT_ELF}"
+    COMMAND "${CMAKE_C_COMPILER}" -m32 -I "${KOS_INCLUDE_DIR}" -c
+            "${KOS_ROOT_DIR}/user/crt0.S" -o "${KOS_USER_CPUADAPT_CRT}"
+    COMMAND "${CMAKE_C_COMPILER}" -m32 -march=i386 -std=c11 -DKOS_CPU_ADAPT=1 -O2 -ffreestanding
+            -fno-pie -fno-pic -fno-stack-protector -fno-asynchronous-unwind-tables
+            -Wall -Wextra -Werror -I "${KOS_INCLUDE_DIR}" -c
+            "${KOS_ROOT_DIR}/user/cpu_admin.c" -o "${KOS_USER_CPUADAPT_OBJ}"
+    COMMAND "${CMAKE_LINKER}" -m elf_i386 -z max-page-size=0x1000 --build-id=none
+            -T "${KOS_ROOT_DIR}/user/user_i386.ld" -o "${KOS_USER_CPUADAPT_ELF}"
+            "${KOS_USER_CPUADAPT_CRT}" "${KOS_USER_CPUADAPT_OBJ}"
+    DEPENDS "${KOS_ROOT_DIR}/user/cpu_admin.c" "${KOS_INCLUDE_DIR}/kos/cpu_admin_command.h" "${KOS_INCLUDE_DIR}/kos/cpustat_command.h" "${KOS_INCLUDE_DIR}/kos/user_syscall.h" "${KOS_INCLUDE_DIR}/kos/cpu_sample.h"
+            "${KOS_ROOT_DIR}/user/crt0.S" "${KOS_ROOT_DIR}/user/user_i386.ld"
+            "${KOS_INCLUDE_DIR}/kos/user_process_monitor.h" "${KOS_INCLUDE_DIR}/kos/user_syscall.h"
+    VERBATIM)
+configure_file("${KOS_ROOT_DIR}/user/cpuadapt_embedded.S.in" "${KOS_USER_CPUADAPT_EMBED}" @ONLY)
+set_source_files_properties("${KOS_USER_CPUADAPT_EMBED}" PROPERTIES OBJECT_DEPENDS "${KOS_USER_CPUADAPT_ELF}")
+target_sources(kernel_objs PRIVATE "${KOS_USER_CPUADAPT_EMBED}")
+list(APPEND KOS_DISK_SYSTEM_BIN_ARGS --system-bin cpuadapt "${KOS_USER_CPUADAPT_ELF}")
+list(APPEND KOS_DISK_SYSTEM_BIN_DEPS "${KOS_USER_CPUADAPT_ELF}")
+
+# Read-only CPU model and reference self-checks run entirely in Ring 3.
+set(KOS_USER_CPUMODEL_ELF "${CMAKE_CURRENT_BINARY_DIR}/cpumodel.uelf")
+set(KOS_USER_CPUMODEL_EMBED "${CMAKE_CURRENT_BINARY_DIR}/cpumodel-embedded.S")
+set(KOS_MODEL_PARTS cpu_model cpu_model_check cpu_model_file cpu_model_file_check)
+set(KOS_MODEL_OBJECTS)
+set(KOS_MODEL_COMMANDS)
+set(KOS_MODEL_DEPS)
+foreach(part IN LISTS KOS_MODEL_PARTS)
+    list(APPEND KOS_MODEL_OBJECTS "${CMAKE_CURRENT_BINARY_DIR}/cpumodel-${part}.o")
+    list(APPEND KOS_MODEL_DEPS "${KOS_SRC_DIR}/process/${part}.cpp" "${KOS_INCLUDE_DIR}/process/${part}.hpp")
+    list(APPEND KOS_MODEL_COMMANDS COMMAND "${CMAKE_CXX_COMPILER}" -m32 -march=i386 -std=c++17 -O2 -ffreestanding -fno-builtin -fno-pie -fno-pic -fno-stack-protector -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-asynchronous-unwind-tables -I "${KOS_INCLUDE_DIR}" -c "${KOS_SRC_DIR}/process/${part}.cpp" -o "${CMAKE_CURRENT_BINARY_DIR}/cpumodel-${part}.o")
+endforeach()
+add_custom_command(OUTPUT "${KOS_USER_CPUMODEL_ELF}"
+    COMMAND "${CMAKE_C_COMPILER}" -m32 -I "${KOS_INCLUDE_DIR}" -c "${KOS_ROOT_DIR}/user/crt0.S" -o "${CMAKE_CURRENT_BINARY_DIR}/cpumodel-crt0.o"
+    COMMAND "${CMAKE_CXX_COMPILER}" -m32 -march=i386 -std=c++17 -O2 -ffreestanding -fno-builtin -fno-pie -fno-pic -fno-stack-protector -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-asynchronous-unwind-tables -Wall -Wextra -Werror -I "${KOS_INCLUDE_DIR}" -c "${KOS_ROOT_DIR}/user/cpumodel.cpp" -o "${CMAKE_CURRENT_BINARY_DIR}/cpumodel-user.o"
+    ${KOS_MODEL_COMMANDS}
+    COMMAND "${CMAKE_LINKER}" -m elf_i386 -z max-page-size=0x1000 --build-id=none -T "${KOS_ROOT_DIR}/user/user_i386.ld" -o "${KOS_USER_CPUMODEL_ELF}" "${CMAKE_CURRENT_BINARY_DIR}/cpumodel-crt0.o" "${CMAKE_CURRENT_BINARY_DIR}/cpumodel-user.o" ${KOS_MODEL_OBJECTS}
+    DEPENDS "${KOS_ROOT_DIR}/user/cpumodel.cpp" "${KOS_ROOT_DIR}/user/crt0.S" "${KOS_ROOT_DIR}/user/user_i386.ld" "${KOS_INCLUDE_DIR}/kos/cpu_sample.h" "${KOS_INCLUDE_DIR}/kos/cpustat_format.h" "${KOS_INCLUDE_DIR}/kos/user_syscall.h" "${KOS_INCLUDE_DIR}/process/cpu_model_testdata.hpp" "${KOS_INCLUDE_DIR}/process/cpu_telemetry.hpp" ${KOS_MODEL_DEPS}
+    VERBATIM)
+configure_file("${KOS_ROOT_DIR}/user/cpumodel_embedded.S.in" "${KOS_USER_CPUMODEL_EMBED}" @ONLY)
+set_source_files_properties("${KOS_USER_CPUMODEL_EMBED}" PROPERTIES OBJECT_DEPENDS "${KOS_USER_CPUMODEL_ELF}")
+target_sources(kernel_objs PRIVATE "${KOS_USER_CPUMODEL_EMBED}")
+list(APPEND KOS_DISK_SYSTEM_BIN_ARGS --system-bin cpumodel "${KOS_USER_CPUMODEL_ELF}")
+list(APPEND KOS_DISK_SYSTEM_BIN_DEPS "${KOS_USER_CPUMODEL_ELF}")
+
 # Dedicated protected help ELF; the embedded copy is an integrity reference.
 set(KOS_USER_HELP_ELF "${CMAKE_CURRENT_BINARY_DIR}/help.uelf")
 set(KOS_USER_HELP_OBJ "${CMAKE_CURRENT_BINARY_DIR}/help-user.o")
@@ -2085,6 +2160,16 @@ add_custom_target(ring3-net-diag-bin-test
     COMMAND python3 "${KOS_ROOT_DIR}/../tools/ring3_net_diag_bin_test.py" "${ISO_OUT}" "${KOS_SEED}"
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 
+add_custom_target(ring3-cpu-admin-test
+    COMMAND "${CMAKE_C_COMPILER}" -std=c11 -Wall -Wextra -Werror -I "${KOS_INCLUDE_DIR}" "${KOS_ROOT_DIR}/../tools/tests/cpu_admin_command_test.c" -o "${CMAKE_CURRENT_BINARY_DIR}/cpu-admin-command-test"
+    COMMAND "${CMAKE_CURRENT_BINARY_DIR}/cpu-admin-command-test"
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_cpu_admin_test.py" "${ISO_OUT}" "${KOS_SEED}"
+    DEPENDS iso diskimg USES_TERMINAL
+    VERBATIM)
+add_custom_target(ring3-cpumodel-test
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_cpumodel_test.py" "${ISO_OUT}" "${KOS_SEED}"
+    DEPENDS iso diskimg
+    VERBATIM)
 add_custom_target(ring3-cpuload-test
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_cpuload_test.py" "${ISO_OUT}" "${KOS_SEED}"
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)

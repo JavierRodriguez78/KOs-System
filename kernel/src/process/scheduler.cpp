@@ -147,6 +147,8 @@ uint32_t Scheduler::CreateUserTask(uint32_t pd, uint32_t ip, uint32_t user_top,
              context->control_pid == kIsolatedPidBit || context->uid == 0xffffffffu ||
              context->control_operation > KOS_SC_CONTROL_RESUME))) return 0;
         if (context->grant_cpu_record && (context->uid != 0 || context->cpu_record_seconds > KOS_CPU_RECORD_MAX_S)) return 0;
+        if (context->cpu_admin.op && (context->uid == 0xffffffffu || context->cpu_admin.op > CPU_ADAPT_FAULT ||
+            (kos_cpu_admin_mutates(context->cpu_admin.op) && context->uid != 0))) return 0;
         inherited = *context;
         // Never expose unused bytes of the caller's context storage.
         for (uint32_t i = length; i < sizeof(inherited.cwd); ++i) inherited.cwd[i] = 0;
@@ -761,6 +763,7 @@ ChildWait Scheduler::WaitUser(uint32_t child, uint32_t timeout_ticks, char* outp
                 }
                 result = ChildWait::Exited;
                 answer.code = found->exit_code;
+                answer.cpu_admin_requested = found->cpu_admin_requested && answer.code == 0;
                 answer.cpu = found->exit_cpu;
                 answer.written = found->output_size;
                 for (uint32_t i = 0; i < answer.written; ++i) output[i] = found->output[i];
@@ -802,6 +805,24 @@ bool Scheduler::ConsumeCpuRecordGrant(uint32_t seconds) {
             }
             break;
         }
+    }
+    Unlock(flags);
+    return allowed;
+}
+
+bool Scheduler::SubmitCpuAdminGrant() {
+    const auto flags=Lock();
+    const auto* actor=GetCurrentTask();
+    bool allowed=false;
+    if (actor && user_context(actor)) for (auto& item:user_completions) {
+        if (item.child!=actor->task_id || item.reaped || item.exited || item.faulted || item.cancelled) continue;
+        const auto& c=item.context;
+        if (c.cpu_admin.op && c.uid!=0xffffffffu && !item.cpu_admin_requested &&
+            (!kos_cpu_admin_mutates(c.cpu_admin.op) || c.uid==0)) {
+            item.cpu_admin_requested=true;
+            allowed=true;
+        }
+        break;
     }
     Unlock(flags);
     return allowed;

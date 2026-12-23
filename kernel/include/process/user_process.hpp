@@ -2,6 +2,7 @@
 #include <common/types.hpp>
 #include <kos/user_syscall.h>
 #include <kos/user_ipinfo.h>
+#include <kos/cpu_admin_command.h>
 
 namespace kos::process {
     using namespace kos::common;
@@ -15,6 +16,7 @@ namespace kos::process {
         bool grant_stdin = false;
         uint32_t cpu_record_seconds = 0; // verified foreground root passive recorder only
         bool grant_cpu_record = false;
+        kos_cpu_admin_request_t cpu_admin{}; // exact verified invocation, one action only
         // Fixed verified cpuload worker; zero duration means no role.
         uint32_t load_start = 0, load_duration = 0, load_burst = 0;
         bool load_background = false;
@@ -54,6 +56,7 @@ namespace kos::process {
     enum class ChildWait { Exited, Faulted, Cancelled, TimedOut, NotChild, BufferTooSmall, InvalidContext, OutputClosed };
     struct ChildStatus {
         uint32_t written = 0, code = 0, cpu = 0;
+        bool cpu_admin_requested = false;
     };
     constexpr uint32_t kIsolatedPidBit = 0x80000000u;
 }
