@@ -11,3 +11,6 @@ KOS_SYSTEM_BIN("runuser", "/bin/runuser.uelf", "", "", 1, RunUserDemo, HelloUser
 KOS_SYSTEM_BIN("run-kcc-user", "/bin/run-kcc-user.uelf", "", "", 1, PrivateExec, RunKcc, AlwaysEnabled)
 KOS_SYSTEM_BIN("ps", "/bin/ps.uelf", "", "", 1, None, Ps, AlwaysEnabled)
 KOS_SYSTEM_BIN("threads", "/bin/threads.uelf", "", "", 1, None, Threads, AlwaysEnabled)
+KOS_SYSTEM_BIN("kill", "/bin/kill.uelf", "", "", 1, ProcessControl, Kill, AlwaysEnabled)
+KOS_SYSTEM_BIN("suspend", "/bin/suspend.uelf", "", "", 1, ProcessControl, Suspend, AlwaysEnabled)
+KOS_SYSTEM_BIN("resume", "/bin/resume.uelf", "", "", 1, ProcessControl, Resume, AlwaysEnabled)

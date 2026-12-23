@@ -114,6 +114,11 @@
 /* One-shot exec request of the verified run-kcc-user frontend (#415).
    No UID, grants, arbitrary file handles or kernel pointers in the request. */
 #define KOS_SC_EXEC_REQUEST     91
+/* Exact target and operation bound by the verified /bin launcher. */
+#define KOS_SC_PROCESS_CONTROL  92
+#define KOS_SC_CONTROL_KILL      1u
+#define KOS_SC_CONTROL_SUSPEND   2u
+#define KOS_SC_CONTROL_RESUME    3u
 #define KOS_SC_EXEC_ARGS       256
 #define KOS_SC_EXEC_MAX_ARGS    15
 #define KOS_SC_EXEC_ARG_BYTES  128

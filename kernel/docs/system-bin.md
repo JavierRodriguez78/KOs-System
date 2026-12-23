@@ -152,3 +152,21 @@ runtime ticks (100 Hz). Each current isolated process owns one scheduler
 thread. Even root sees only its own UID in these tools, matching top; kernel
 threads and other users are not exposed. The graphical system process manager
 is a separate administrative interface. No process control is granted.
+
+## Process control (#417)
+
+kill.uelf, suspend.uelf and resume.uelf are independent Ring 3 programs in
+both seeds. Accept a public decimal PID from ps, or the hexadecimal task ID
+from threads (optional 0x). Zero, malformed numbers and overflow are rejected.
+A verified image launched explicitly in the foreground has one operation
+bound to the parsed PID and its authenticated UID. Root may administer other
+authenticated Ring 3 processes; standard users only their own. No arbitrary
+program, captured launch, stale ID, unauthenticated fixture or kernel thread
+can obtain control. The legacy kernel process table also refuses kernel-thread
+control in protected mode. IDs never recycle within a boot; exhaustion
+fails closed, and IDs are not persistent across reboot.
+Suspend requests are asynchronous on an executing CPU; use ps to confirm
+stopped. Resume may cancel a pending stop or restore a stopped task's original
+sleep deadline; a terminated or incompatible state is rejected. Kill uses
+the normal cancellation/reaper path. Exit codes: 0 accepted, 1 usage, 2 output
+failure, 3 incompatible state, 4 unavailable target or denied, 5 other error.

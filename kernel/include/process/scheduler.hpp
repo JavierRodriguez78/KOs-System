@@ -110,6 +110,10 @@ namespace kos {
             void UnlinkFromAll(Thread* task);
             bool QueueZombie(Thread* task);
             int32_t RetireOtherLocked(Thread* task);
+            int32_t ControlUserLocked(uint32_t tid, uint32_t uid, uint32_t actor_tid,
+                                      uint32_t operation, int32_t& wake_cpu);
+            void StopUserLocked(Thread* task);
+            void ResumeUserLocked(Thread* task);
             static void ReaperEntry();
             void RunReaper();
             void ProcessSleepingTasks();
@@ -200,6 +204,7 @@ namespace kos {
             bool CanReadUserMacStatus();
             uint32_t ClaimUserEcho(bool start, bool trace, uint32_t destination, uint32_t method, uint8_t& ttl, uint32_t& map);
             int32_t CancelUserWithGrant(uint32_t pid);
+            int32_t ControlUserWithGrant(uint32_t pid, uint32_t operation);
             uint32_t SnapshotUserProcesses(kos_proc_t* output, uint32_t capacity);
             int32_t ControlUserProcess(uint32_t tid, bool has_credential, uint32_t uid, int32_t operation);
             void AbandonUserCompletion(uint32_t child);

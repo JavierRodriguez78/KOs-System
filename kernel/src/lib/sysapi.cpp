@@ -11,6 +11,7 @@
 #include <lib/elfloader.hpp>
 #include <lib/user_elf.hpp>
 #include <lib/system_bin.hpp>
+#include <kos/process_control.h>
 #include <kos/help_status.h>
 #include <lib/user_exec_request.hpp>
 #include <console/runuser.hpp>
@@ -792,6 +793,9 @@ extern "C" const uint8_t kos_help_user_begin[], kos_help_user_end[];
 extern "C" const uint8_t kos_run_kcc_user_begin[], kos_run_kcc_user_end[];
 extern "C" const uint8_t kos_ps_user_begin[], kos_ps_user_end[];
 extern "C" const uint8_t kos_threads_user_begin[], kos_threads_user_end[];
+extern "C" const uint8_t kos_kill_user_begin[], kos_kill_user_end[];
+extern "C" const uint8_t kos_suspend_user_begin[], kos_suspend_user_end[];
+extern "C" const uint8_t kos_resume_user_begin[], kos_resume_user_end[];
 
 extern "C" const uint8_t kos_audiodemo_user_begin[], kos_audiodemo_user_end[];
 extern "C" const uint8_t kos_playwav_user_begin[], kos_playwav_user_end[];
@@ -866,6 +870,9 @@ static char read_system_image(const kos::lib::system_bin::Entry& entry,
         case bin::Image::RunKcc: reference = kos_run_kcc_user_begin; end = kos_run_kcc_user_end; break;
         case bin::Image::Ps: reference = kos_ps_user_begin; end = kos_ps_user_end; break;
         case bin::Image::Threads: reference = kos_threads_user_begin; end = kos_threads_user_end; break;
+        case bin::Image::Kill: reference = kos_kill_user_begin; end = kos_kill_user_end; break;
+        case bin::Image::Suspend: reference = kos_suspend_user_begin; end = kos_suspend_user_end; break;
+        case bin::Image::Resume: reference = kos_resume_user_begin; end = kos_resume_user_end; break;
     }
     const auto bytes = uint32_t((uintptr_t)end - (uintptr_t)reference);
     if (!reference || !bytes || bytes > KOS_KCC_USER_IMAGE_MAX) return KOS_HELP_INVALID;
@@ -1218,6 +1225,18 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     // No interpreter/compiler/system role can be inherited by the requested
     // user program. Only the verified frontend gets a one-shot exec request.
     context.grant_exec_request = exec_frontend;
+    // Grant precisely the parsed target and operation, only after preparing
+    // the corresponding verified installed image from the current session.
+    if (system_bin && system_bin->capability == kos::lib::system_bin::Capability::ProcessControl &&
+        foreground && !out && !capacity && argc == 2) {
+        const auto pid = kos_control_parse_pid(argv[1]);
+        if (pid) {
+            using kos::lib::system_bin::Image;
+            context.control_pid = pid;
+            context.control_operation = system_bin->image == Image::Kill ? KOS_SC_CONTROL_KILL :
+                system_bin->image == Image::Suspend ? KOS_SC_CONTROL_SUSPEND : KOS_SC_CONTROL_RESUME;
+        }
+    }
     context.grant_trace = trace;
 #ifdef KOS_USER_PORTCHECK
     // Only the successfully verified system image receives the role.
@@ -1532,7 +1551,8 @@ int32_t kos::sys::RunIsolatedCommand(int32_t argc, const int8_t* const* argv,
                 installed.entry->capability != bin::Capability::ProjectCompiler &&
                 installed.entry->capability != bin::Capability::RunUserDemo &&
                 installed.entry->capability != bin::Capability::PrivateExec &&
-                installed.entry->image != bin::Image::Ps && installed.entry->image != bin::Image::Threads)) {
+                installed.entry->image != bin::Image::Ps && installed.entry->image != bin::Image::Threads &&
+                installed.entry->capability != bin::Capability::ProcessControl)) {
             constexpr char msg[] = "System /bin: ambiguous or unavailable protected command\n";
             if (code) *code = 1;
             if (out && capacity) {

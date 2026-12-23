@@ -4,6 +4,7 @@
 #include <console/tty.hpp>
 #include <graphics/terminal.hpp>
 #include <lib/user_elf.hpp>
+#include <lib/sysapi.hpp>
 #include <memory/heap.hpp>
 #include <memory/paging.hpp>
 #include <memory/pmm.hpp>
@@ -13,6 +14,9 @@
 extern "C" const uint8_t kos_hello_user_begin[], kos_hello_user_end[];
 extern "C" const uint8_t kos_ps_user_begin[], kos_ps_user_end[];
 extern "C" const uint8_t kos_threads_user_begin[], kos_threads_user_end[];
+extern "C" const uint8_t kos_kill_user_begin[], kos_kill_user_end[];
+extern "C" const uint8_t kos_suspend_user_begin[], kos_suspend_user_end[];
+extern "C" const uint8_t kos_resume_user_begin[], kos_resume_user_end[];
 extern "C" int32_t kos_kernel_proc_list(kos_proc_t*, int32_t);
 extern "C" int32_t kos_kernel_proc_control(uint32_t, int32_t, int32_t);
 
@@ -32,6 +36,8 @@ namespace {
     constexpr uint32_t orphan_stack = orphan_ip + 2 * PAGE_SIZE;
     constexpr uint8_t orphan_loop[] = {0xEB, 0xFE};
     volatile uint32_t orphan_child_id;
+
+    void ControlKernelPeer() {}
 
     void RunOrphanProbeParent() {
         using kos::memory::AddressSpace;
@@ -264,6 +270,154 @@ static void RunRing3ProcessProbe() {
         list_for(threads, 0, "UID 0 | count 1");
     }
     kos::console::Logger::Log("ring3-process-bin: ps/threads UID isolation PASS");
+    auto hex_pid = [](uint32_t pid, char (&text)[9]) {
+        for (unsigned i = 0; i < 8; ++i) text[i] = "0123456789abcdef"[(pid >> (28-i*4)) & 15u];
+        text[8] = 0;
+    };
+    auto control_for = [&](uint32_t op, uint32_t uid, uint32_t pid,
+                           uint32_t grant_pid, uint32_t grant_op, uint32_t expected) {
+        const auto* begin = op == KOS_SC_CONTROL_KILL ? kos_kill_user_begin :
+                            op == KOS_SC_CONTROL_SUSPEND ? kos_suspend_user_begin : kos_resume_user_begin;
+        const auto* end = op == KOS_SC_CONTROL_KILL ? kos_kill_user_end :
+                          op == KOS_SC_CONTROL_SUSPEND ? kos_suspend_user_end : kos_resume_user_end;
+        const char* name = op == KOS_SC_CONTROL_KILL ? "kill" :
+                           op == KOS_SC_CONTROL_SUSPEND ? "suspend" : "resume";
+        char text[9]; hex_pid(pid, text);
+        const char* const argv[] = {name, text};
+        UserProcessContext reader{};
+        reader.uid = uid;
+        reader.control_pid = grant_pid;
+        reader.control_operation = grant_op;
+        kos::lib::UserElf image;
+        KASSERT(image.Prepare(begin, uint32_t(end-begin), 2, argv) == kos::lib::UserElfResult::Ok);
+        const auto child = image.Start(name, true, 0, &reader);
+        KASSERT(child);
+        char out[128];
+        ChildStatus answer{};
+        KASSERT(scheduler.WaitUser(child, 180, out, sizeof(out), answer) == ChildWait::Exited);
+        KASSERT(answer.code == expected && answer.written > 0);
+        KASSERT(contains(out, answer.written, expected == 0 ? "request accepted" :
+            expected == 3 ? "incompatible process state" : "not found or permission denied"));
+    };
+    auto row_for = [&](uint32_t tid) {
+        kos_proc_t snapshot[32]{};
+        const auto n = scheduler.SnapshotUserProcesses(snapshot, 32);
+        for (uint32_t i = 0; i < n; ++i) if (snapshot[i].tid == tid) return snapshot[i];
+        return kos_proc_t{};
+    };
+    auto wait_stopped = [&](uint32_t tid) {
+        for (unsigned i = 0; i < 40 && row_for(tid).state != TASK_SUSPENDED; ++i)
+            SchedulerAPI::SleepThread(10);
+        const auto row = row_for(tid);
+        KASSERT(row.tid == tid && row.state == TASK_SUSPENDED);
+        return row.runtime;
+    };
+    // A real running peer, pinned on the last CPU. Foreign, missing and
+    // mismatched grants must not change its state. Own operations may.
+    control_for(KOS_SC_CONTROL_KILL, 21, victim_pid, 0, 0, 4);
+    control_for(KOS_SC_CONTROL_KILL, 0, victim_pid, 0, 0, 4);
+    control_for(KOS_SC_CONTROL_KILL, 21, victim_pid, victim_pid, KOS_SC_CONTROL_SUSPEND, 4);
+    control_for(KOS_SC_CONTROL_KILL, 21, victim_pid, id | kIsolatedPidBit, KOS_SC_CONTROL_KILL, 4);
+    control_for(KOS_SC_CONTROL_SUSPEND, 22, victim_pid, victim_pid, KOS_SC_CONTROL_SUSPEND, 4);
+    control_for(KOS_SC_CONTROL_KILL, 22, victim_pid, victim_pid, KOS_SC_CONTROL_KILL, 4);
+    KASSERT(scheduler.IsAlive(victim));
+    control_for(KOS_SC_CONTROL_SUSPEND, 21, victim_pid, victim_pid, KOS_SC_CONTROL_SUSPEND, 0);
+    const auto stopped_ticks = wait_stopped(victim);
+    control_for(KOS_SC_CONTROL_SUSPEND, 21, victim_pid, victim_pid, KOS_SC_CONTROL_SUSPEND, 3);
+    control_for(KOS_SC_CONTROL_RESUME, 22, victim_pid, victim_pid, KOS_SC_CONTROL_RESUME, 4);
+    SchedulerAPI::SleepThread(100);
+    KASSERT(row_for(victim).state == TASK_SUSPENDED && row_for(victim).runtime == stopped_ticks);
+    control_for(KOS_SC_CONTROL_RESUME, 21, victim_pid, victim_pid, KOS_SC_CONTROL_RESUME, 0);
+    for (unsigned i = 0; i < 40 && row_for(victim).runtime <= stopped_ticks; ++i)
+        SchedulerAPI::SleepThread(10);
+    KASSERT(row_for(victim).runtime > stopped_ticks);
+    control_for(KOS_SC_CONTROL_RESUME, 21, victim_pid, victim_pid, KOS_SC_CONTROL_RESUME, 3);
+    {
+        const char* const argv[] = {"test-child", "probe-control-once", argument};
+        UserProcessContext reader{};
+        reader.uid = 21;
+        reader.control_pid = victim_pid;
+        reader.control_operation = KOS_SC_CONTROL_RESUME;
+        kos::lib::UserElf image;
+        KASSERT(image.Prepare(kos_hello_user_begin, hold_size, 3, argv) == kos::lib::UserElfResult::Ok);
+        const auto child = image.Start("one-shot-control-test", false, 0, &reader);
+        KASSERT(child);
+        ChildStatus answer{};
+        KASSERT(scheduler.WaitUser(child, 180, nullptr, 0, answer) == ChildWait::Exited && answer.code == 0);
+    }
+
+
+    // Non-user thread (even root with a matching test grant) cannot be
+    // manipulated. This task has not run yet; only kernel setup resumes it.
+    auto* kernel_peer = scheduler.CreateTask((void*)&ControlKernelPeer, 4096,
+                                PRIORITY_NORMAL, "control-kernel-peer", nullptr, 0, false);
+    KASSERT(kernel_peer);
+    const uint32_t kernel_id = kernel_peer->task_id, kernel_pid = kernel_id | kIsolatedPidBit;
+    for (uint32_t op = 1; op <= 3; ++op) control_for(op, 0, kernel_pid, kernel_pid, op, 4);
+    KASSERT(kernel_peer->state == TASK_SUSPENDED && scheduler.IsAlive(kernel_id));
+    KASSERT(scheduler.ResumeTask(kernel_id));
+
+    // The real installed path and authenticated launcher, not test-grant
+    // construction alone: a root command may administer another Ring 3 UID.
+    auto installed = [&](const char* command, uint32_t pid, bool foreground, int32_t expected) {
+        char text[9]; hex_pid(pid, text);
+        const int8_t* const argv[] = {command, text};
+        int32_t status = -1;
+        KASSERT(kos::sys::RunIsolatedCommand(2, argv, nullptr, 0, &status, foreground) == 0);
+        KASSERT(status == expected);
+    };
+    KASSERT(usvc->Login("root", "root"));
+    installed("/bin/suspend.uelf", victim_pid, false, 4); // no foreground grant
+    installed("/bin/suspend.uelf", victim_pid, true, 0);
+    wait_stopped(victim);
+    installed("resume", victim_pid, true, 0);
+    KASSERT(kos_kernel_proc_control(kernel_id, KOS_PROC_OP_KILL, 0) != 0);
+    usvc->Logout();
+
+    // Preserve the existing narrow cancellation test below; create an
+    // additional independent user-owned victim for actual /bin kill.
+    const auto own_pd = AddressSpace::CreateUser();
+    KASSERT(own_pd && AddressSpace::MapUserPages(own_pd, code, 1, false));
+    KASSERT(AddressSpace::MapUserPages(own_pd, stack, 1, true));
+    KASSERT(AddressSpace::InitializeUserPage(own_pd, code, loop, sizeof(loop)));
+    UserProcessContext own_context{};
+    own_context.uid = 1001;
+    const auto own = scheduler.CreateUserTask(own_pd, code, stack + PAGE_SIZE, "own-control-victim",
+                                          false, smp::OnlineCount() - 1, &own_context);
+    KASSERT(own && own > victim);
+    const auto own_pid = own | kIsolatedPidBit;
+    KASSERT(usvc->Login("user", "user") && usvc->CurrentUser()->uid == 1001);
+    installed("kill", victim_pid, true, 4);
+    installed("suspend", own_pid, true, 0);
+    wait_stopped(own);
+    installed("/bin/resume.uelf", own_pid, true, 0);
+    installed("/bin/kill.uelf", own_pid, true, 0);
+    ChildStatus own_result{};
+    KASSERT(scheduler.WaitUser(own, 180, nullptr, 0, own_result) == ChildWait::Cancelled);
+    KASSERT(!scheduler.IsAlive(own));
+    installed("kill", own_pid, true, 4);
+    usvc->Logout();
+
+    // A sleeping task is stopped without returning from sleep early on
+    // resume; the normal timer deadline is preserved.
+    const char* const sleep_argv[] = {"test-child", "probe-control-sleep"};
+    kos::lib::UserElf sleeper;
+    KASSERT(sleeper.Prepare(kos_hello_user_begin, hold_size, 2, sleep_argv) == kos::lib::UserElfResult::Ok);
+    const auto sleeping = sleeper.Start("sleep-control-peer", false, smp::OnlineCount()-1, &context);
+    KASSERT(sleeping && sleeping > own);
+    for (unsigned i = 0; i < 40 && row_for(sleeping).state != TASK_SLEEPING; ++i)
+        SchedulerAPI::SleepThread(10);
+    KASSERT(row_for(sleeping).state == TASK_SLEEPING);
+    const auto sleeping_pid = sleeping | kIsolatedPidBit;
+    control_for(KOS_SC_CONTROL_SUSPEND, 21, sleeping_pid, sleeping_pid, KOS_SC_CONTROL_SUSPEND, 0);
+    wait_stopped(sleeping);
+    control_for(KOS_SC_CONTROL_RESUME, 21, sleeping_pid, sleeping_pid, KOS_SC_CONTROL_RESUME, 0);
+    KASSERT(row_for(sleeping).state == TASK_SLEEPING);
+    KASSERT(scheduler.WaitUser(sleeping, 1, nullptr, 0, own_result) == ChildWait::TimedOut);
+    KASSERT(scheduler.WaitUser(sleeping, 180, nullptr, 0, own_result) == ChildWait::Exited &&
+            own_result.code == 42);
+    kos::console::Logger::Log("ring3-process-control: owner/root, suspend/resume, stale ID and cleanup PASS");
+
 
     cancel(21, 0, "deny");
     cancel(0, 0, "deny");

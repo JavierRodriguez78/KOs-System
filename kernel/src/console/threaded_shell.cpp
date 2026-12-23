@@ -68,9 +68,6 @@ extern "C" void cmd_pipes_thread();
 extern "C" void cmd_tasks_thread();
 extern "C" void cmd_mkpipe_thread();
 extern "C" void cmd_rmpipe_thread();
-extern "C" void cmd_kill_thread();
-extern "C" void cmd_suspend_thread();
-extern "C" void cmd_resume_thread();
 extern "C" void cmd_sleep_thread();
 extern "C" void cmd_yield_thread();
 extern "C" void cmd_logo_thread();
@@ -473,9 +470,9 @@ void ThreadedShell::RunCommandLine() {
         TTY::Write("  mousespace [w h]- Calibrate mouse to desktop resolution\n");
         TTY::Write("  mousespace auto - Auto calibrate mouse desktop space\n");
         TTY::Write("\nThread Management:\n");
-        TTY::Write("  kill <id>      - Kill thread by ID (hex)\n");
-        TTY::Write("  suspend <id>   - Suspend thread by ID (hex)\n");
-        TTY::Write("  resume <id>    - Resume thread by ID (hex)\n");
+        TTY::Write("  kill <id>      - Terminate authorized Ring 3 process\n");
+        TTY::Write("  suspend <id>   - Suspend authorized Ring 3 process\n");
+        TTY::Write("  resume <id>    - Resume authorized Ring 3 process\n");
         TTY::Write("  sleep <ms>     - Sleep current thread (decimal ms)\n");
         TTY::Write("\nPipe Commands:\n");
         TTY::Write("  pipes          - Show all active pipes (threaded)\n");
@@ -1177,12 +1174,6 @@ void* ThreadedShell::GetCommandEntryPoint(const char* command) {
         return (void*)cmd_mkpipe_thread;
     } else if (String::strcmp((const int8_t*)command, (const int8_t*)"rmpipe", 6) == 0) {
         return (void*)cmd_rmpipe_thread;
-    } else if (String::strcmp((const int8_t*)command, (const int8_t*)"kill", 4) == 0) {
-        return (void*)cmd_kill_thread;
-    } else if (String::strcmp((const int8_t*)command, (const int8_t*)"suspend", 7) == 0) {
-        return (void*)cmd_suspend_thread;
-    } else if (String::strcmp((const int8_t*)command, (const int8_t*)"resume", 6) == 0) {
-        return (void*)cmd_resume_thread;
     } else if (String::strcmp((const int8_t*)command, (const int8_t*)"sleep", 5) == 0) {
         return (void*)cmd_sleep_thread;
     } else if (String::strcmp((const int8_t*)command, (const int8_t*)"yield", 5) == 0) {
@@ -1244,9 +1235,9 @@ extern "C" void cmd_help_thread() {
     TTY::Write("  mousespace [w h]- Calibrate mouse to desktop resolution\n");
     TTY::Write("  mousespace auto - Auto calibrate mouse desktop space\n");
     TTY::Write("\nThread Management:\n");
-    TTY::Write("  kill <id>      - Kill thread by ID (hex)\n");
-    TTY::Write("  suspend <id>   - Suspend thread by ID (hex)\n");
-    TTY::Write("  resume <id>    - Resume thread by ID (hex)\n");
+    TTY::Write("  kill <id>      - Terminate authorized Ring 3 process\n");
+    TTY::Write("  suspend <id>   - Suspend authorized Ring 3 process\n");
+    TTY::Write("  resume <id>    - Resume authorized Ring 3 process\n");
     TTY::Write("  sleep <ms>     - Sleep current thread (decimal ms)\n");
     TTY::Write("\nPipe Commands:\n");
     TTY::Write("  pipes          - Show all active pipes (threaded)\n");
@@ -1305,21 +1296,6 @@ extern "C" void cmd_rmpipe_thread() {
     } else {
         TTY::Write("Failed to remove pipe or pipe not found\n");
     }
-    SchedulerAPI::ExitThread();
-}
-
-extern "C" void cmd_kill_thread() {
-    TTY::Write("Kill command - thread ID required\n");
-    SchedulerAPI::ExitThread();
-}
-
-extern "C" void cmd_suspend_thread() {
-    TTY::Write("Suspend command - thread ID required\n");
-    SchedulerAPI::ExitThread();
-}
-
-extern "C" void cmd_resume_thread() {
-    TTY::Write("Resume command - thread ID required\n");
     SchedulerAPI::ExitThread();
 }
 

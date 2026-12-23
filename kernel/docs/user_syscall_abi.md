@@ -56,6 +56,7 @@ nivel, la tarea, CR3 y su pila privilegiada antes de despachar.
 | 1 | 46, TOP_PANEL | búfer, bytes, modo | Solo el monitor integrado con terminal concedida. Modo 0: geometría visible y contadores CPU (140 bytes); modo 1: copia de una trama de celdas (80×25, 4000 bytes). No da acceso al framebuffer ni a otras terminales. |
 | 1 | 47, TRUSTED_UTC | destino, 24, 0 | 0. UTC y margen solo si la referencia de arranque es fiable; si no, estado específico con hora y margen a cero. [Política UTC](browser-utc.md). |
 | 1 | 48, ENTROPY | destino, 1–64, 0 | 0 al copiar todos los bytes de semilla de hardware; error sin copiar si no hay fuente o se agotan los intentos. [Política de entropía](browser-entropy.md). |
+| 1 | 92, PROCESS_CONTROL | PID aislado, operación 1–3, 0 | Concesión exacta de ejecutable verificado; propietario o root; 0 petición aceptada. |
 
 Errores: -1 contexto no apto, -2 ruta no encontrada, -5 fallo de E/S,
 -9 handle no concedido, inválido o de modo incorrecto, -11 reintentar
@@ -390,3 +391,19 @@ la petición se descarta al cancelar o fallar. El servicio verifica ruta
 privada, marca ELF y credenciales de la sesión original antes de crear
 el hijo. No es un exec/spawn general ni concede acceso a ejecutables del
 sistema.
+
+### Control de procesos (#417)
+
+KOS_SC_PROCESS_CONTROL (92, ABI 1): EBX = PID aislado de 32 bits con bit alto,
+ECX = 1 (kill), 2 (suspend), 3 (resume), EDX = 0. No punteros ni credenciales
+del usuario. Solo una operación ligada al PID y la imagen ELF32 verificada
+por el lanzador interactivo de /bin; el kernel vuelve a comprobar identidad,
+propiedad, destino y estado bajo el bloqueo del planificador. Root autorizado
+puede administrar otros procesos Ring 3 autenticados, no hilos del kernel.
+Retorna OK para petición aceptada, E_AGAIN para estado incompatible,
+E_ACCESS para permiso insuficiente, E_NOT_FOUND para ID obsoleto o inexistente,
+E_ARGUMENT para selector inválido. El frontend muestra acceso/ausencia
+sin distinguirlos. No sustituye PROC_CANCEL (23), que conserva su concesión
+estrecha independiente. La suspensión remota se confirma con PROCESS_LIST;
+el tiempo de sueño original se conserva al reanudar. Los IDs no se reutilizan
+durante el mismo arranque.

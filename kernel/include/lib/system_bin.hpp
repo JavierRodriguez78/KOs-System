@@ -1,8 +1,8 @@
 #pragma once
 
 namespace kos::lib::system_bin {
-    enum class Capability { None, RootLanDiagnostic, TraceDiagnostic, ForegroundConsole, ProjectCompiler, RunUserDemo, PrivateExec };
-    enum class Image { HelloUser, Traceroute, Browser, KCurses, Help, KccUser, RunKcc, Ps, Threads };
+    enum class Capability { None, RootLanDiagnostic, TraceDiagnostic, ForegroundConsole, ProjectCompiler, RunUserDemo, PrivateExec, ProcessControl };
+    enum class Image { HelloUser, Traceroute, Browser, KCurses, Help, KccUser, RunKcc, Ps, Threads, Kill, Suspend, Resume };
     enum class Format { Elf32I386 };
 
     struct Entry {
@@ -63,7 +63,11 @@ namespace kos::lib::system_bin {
         for (unsigned i = 0; i < count; ++i) {
             const auto& e = entries[i];
             if ((e.capability == Capability::RunUserDemo && e.image != Image::HelloUser) ||
-                ((e.capability == Capability::PrivateExec) != (e.image == Image::RunKcc)))
+                ((e.capability == Capability::PrivateExec) != (e.image == Image::RunKcc)) ||
+                ((e.capability == Capability::ProcessControl) !=
+                 (e.image == Image::Kill || e.image == Image::Suspend || e.image == Image::Resume)) ||
+                (e.capability == Capability::ProcessControl &&
+                 !Equal(e.name, e.image == Image::Kill ? "kill" : e.image == Image::Suspend ? "suspend" : "resume")))
                 return false;
             if (!ValidCommand(e.name) || !ValidPath(e.path, e.name) ||
                 !e.alias || (*e.alias && (!ValidCommand(e.alias) || Equal(e.name, e.alias))) ||

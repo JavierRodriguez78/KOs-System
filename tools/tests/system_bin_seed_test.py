@@ -50,6 +50,10 @@ with tempfile.TemporaryDirectory(prefix="system-bin-host-") as raw:
         assert manifest[name].capability == "None"
         assert manifest[name].enabled == "AlwaysEnabled"
     assert manifest["ps"].image == "Ps" and manifest["threads"].image == "Threads"
+    for name in ("kill", "suspend", "resume"):
+        assert manifest[name].path == f"/bin/{name}.uelf"
+        assert manifest[name].image == name.capitalize()
+        assert manifest[name].capability == "ProcessControl"
     bad = temp / "manifest.inc"
     base = 'KOS_SYSTEM_BIN("one", "/bin/one.uelf", "alias", "", 1, None, HelloUser, PortcheckEnabled)\n'
     bad.write_text(base + 'KOS_SYSTEM_BIN("two", "/bin/two.uelf", "alias", "", 1, None, HelloUser, PortcheckEnabled)\n')

@@ -1,0 +1,7 @@
+# Immutable integrity reference for the installed executable.
+.section .rodata
+.global kos_kill_user_begin, kos_kill_user_end
+kos_kill_user_begin:
+    .incbin "@KOS_USER_KILL_ELF@"
+kos_kill_user_end:
+.section .note.GNU-stack,"",@progbits

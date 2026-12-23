@@ -72,6 +72,16 @@ static_assert(Resolve("ps", false).entry->capability == Capability::None);
 static_assert(Resolve("threads", false).entry->capability == Capability::None);
 static_assert(Resolve("/home/users/0/ps.uelf", true).match == Match::Missing);
 
+static_assert(Resolve("kill", false).entry->image == Image::Kill);
+static_assert(Resolve("suspend", false).entry->image == Image::Suspend);
+static_assert(Resolve("resume", false).entry->image == Image::Resume);
+static_assert(Resolve("/bin/kill.uelf", true).entry->capability == Capability::ProcessControl);
+static_assert(Resolve("/home/users/0/kill.uelf", true).match == Match::Missing);
+constexpr Entry BadControlRole{"bad", "/bin/bad.uelf", "", "", 1, Capability::ProcessControl, Image::Ps, Format::Elf32I386, true};
+static_assert(!ValidManifest(&BadControlRole, 1));
+constexpr Entry WrongControlName{"kill", "/bin/kill.uelf", "", "", 1, Capability::ProcessControl, Image::Suspend, Format::Elf32I386, true};
+static_assert(!ValidManifest(&WrongControlName, 1));
+
 constexpr Entry BadExecRole{"bad", "/bin/bad.uelf", "", "", 1, Capability::PrivateExec, Image::HelloUser, Format::Elf32I386, true};
 constexpr Entry BadDemoRole{"bad", "/bin/bad.uelf", "", "", 1, Capability::RunUserDemo, Image::KccUser, Format::Elf32I386, true};
 static_assert(!ValidManifest(&BadExecRole, 1));

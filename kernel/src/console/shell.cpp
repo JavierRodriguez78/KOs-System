@@ -553,81 +553,6 @@ void Shell::ExecuteCommand(const int8_t* command) {
         return;
     }
 
-    // Built-in: kill thread
-    if (String::strcmp(prog, (const int8_t*)"kill", 4) == 0 &&
-        (prog[4] == 0) && argc >= 2) {
-        uint32_t thread_id = 0;
-        // Simple hex parsing for thread ID
-        const int8_t* id_str = argv[1];
-        for (int i = 0; id_str[i]; i++) {
-            thread_id <<= 4;
-            if (id_str[i] >= '0' && id_str[i] <= '9') {
-                thread_id += id_str[i] - '0';
-            } else if (id_str[i] >= 'a' && id_str[i] <= 'f') {
-                thread_id += id_str[i] - 'a' + 10;
-            } else if (id_str[i] >= 'A' && id_str[i] <= 'F') {
-                thread_id += id_str[i] - 'A' + 10;
-            }
-        }
-        
-        if (SchedulerAPI::KillThread(thread_id)) {
-            tty.Write("Thread killed successfully\n");
-        } else {
-            tty.Write("Failed to kill thread\n");
-        }
-        return;
-    }
-
-    // Built-in: suspend thread
-    if (String::strcmp(prog, (const int8_t*)"suspend", 7) == 0 &&
-        (prog[7] == 0) && argc >= 2) {
-        uint32_t thread_id = 0;
-        // Simple hex parsing for thread ID
-        const int8_t* id_str = argv[1];
-        for (int i = 0; id_str[i]; i++) {
-            thread_id <<= 4;
-            if (id_str[i] >= '0' && id_str[i] <= '9') {
-                thread_id += id_str[i] - '0';
-            } else if (id_str[i] >= 'a' && id_str[i] <= 'f') {
-                thread_id += id_str[i] - 'a' + 10;
-            } else if (id_str[i] >= 'A' && id_str[i] <= 'F') {
-                thread_id += id_str[i] - 'A' + 10;
-            }
-        }
-        
-        if (SchedulerAPI::SuspendThread(thread_id)) {
-            tty.Write("Thread suspended successfully\n");
-        } else {
-            tty.Write("Failed to suspend thread\n");
-        }
-        return;
-    }
-
-    // Built-in: resume thread
-    if (String::strcmp(prog, (const int8_t*)"resume", 6) == 0 &&
-        (prog[6] == 0) && argc >= 2) {
-        uint32_t thread_id = 0;
-        // Simple hex parsing for thread ID
-        const int8_t* id_str = argv[1];
-        for (int i = 0; id_str[i]; i++) {
-            thread_id <<= 4;
-            if (id_str[i] >= '0' && id_str[i] <= '9') {
-                thread_id += id_str[i] - '0';
-            } else if (id_str[i] >= 'a' && id_str[i] <= 'f') {
-                thread_id += id_str[i] - 'a' + 10;
-            } else if (id_str[i] >= 'A' && id_str[i] <= 'F') {
-                thread_id += id_str[i] - 'A' + 10;
-            }
-        }
-
-        if (SchedulerAPI::ResumeThread(thread_id)) {
-            tty.Write("Thread resumed successfully\n");
-        } else {
-            tty.Write("Failed to resume thread\n");
-        }
-        return;
-    }
-
     // Built-in: sleep current thread
     if (String::strcmp(prog, (const int8_t*)"sleep", 5) == 0 &&
         (prog[5] == 0) && argc >= 2) {
@@ -954,9 +879,9 @@ void Shell::ExecuteCommand(const int8_t* command) {
         tty.Write("  ps             - List own Ring 3 processes\n");
         tty.Write("  threads        - List own Ring 3 threads\n");
         tty.Write("  yield          - Yield CPU to other tasks\n");
-        tty.Write("  kill <id>      - Kill thread by ID (hex)\n");
-        tty.Write("  suspend <id>   - Suspend thread by ID (hex)\n");
-        tty.Write("  resume <id>    - Resume thread by ID (hex)\n");
+        tty.Write("  kill <id>      - Terminate authorized Ring 3 process\n");
+        tty.Write("  suspend <id>   - Suspend authorized Ring 3 process\n");
+        tty.Write("  resume <id>    - Resume authorized Ring 3 process\n");
         tty.Write("  sleep <ms>     - Sleep current thread (decimal ms)\n");
         tty.Write("  pipes          - Show all active pipes\n");
         tty.Write("  mkpipe <name>  - Create a new pipe\n");

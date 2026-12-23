@@ -43,11 +43,13 @@ def load_manifest(path=MANIFEST):
             raise ValueError(f"Ambiguous system /bin manifest: {name}")
         # A new capability/image must be implemented in the kernel and seed
         # validation explicitly, rather than silently accepting a new string.
-        if capability not in {"None", "RootLanDiagnostic", "TraceDiagnostic", "ForegroundConsole", "ProjectCompiler", "RunUserDemo", "PrivateExec"} or image not in {"HelloUser", "Traceroute", "Browser", "KCurses", "Help", "KccUser", "RunKcc", "Ps", "Threads"} \
+        if capability not in {"None", "RootLanDiagnostic", "TraceDiagnostic", "ForegroundConsole", "ProjectCompiler", "RunUserDemo", "PrivateExec", "ProcessControl"} or image not in {"HelloUser", "Traceroute", "Browser", "KCurses", "Help", "KccUser", "RunKcc", "Ps", "Threads", "Kill", "Suspend", "Resume"} \
                 or enabled not in {"PortcheckEnabled", "AlwaysEnabled"}:
             raise ValueError(f"Unknown system /bin policy: {name}")
         if ((capability == "RunUserDemo" and image != "HelloUser")
-                or (capability == "PrivateExec") != (image == "RunKcc")):
+                or (capability == "PrivateExec") != (image == "RunKcc")
+                or (capability == "ProcessControl") != (image in {"Kill", "Suspend", "Resume"})
+                or (capability == "ProcessControl" and name != image.lower())):
             raise ValueError(f"Invalid executor role/image pairing: {name}")
         entries[name] = Entry(name, target, alias, alias2, int(version), capability, image, enabled)
         names.update(spellings)

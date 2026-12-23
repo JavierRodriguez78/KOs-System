@@ -1691,6 +1691,24 @@ int main(int argc, char** argv) {
             return 1;
         }
 #ifdef KOS_RING3_PROCESS_TEST
+        if (eq(argv[1], "probe-control-once") && argc == 3 && length(argv[2]) == 8) {
+            uint32_t pid = 0;
+            for (unsigned i = 0; i < 8; ++i) {
+                const char ch = argv[2][i];
+                pid = (pid << 4) | (uint32_t)(ch <= '9' ? ch-'0' : ch-'a'+10);
+            }
+            // Do not use the diagnostic helper: it retries E_AGAIN,
+            // whereas this deliberately checks a one-shot control request.
+            const uint32_t selector = KOS_SC_ENCODE(KOS_SC_ABI_VERSION, KOS_SC_PROCESS_CONTROL);
+            if (kos_user_syscall3(selector, pid, KOS_SC_CONTROL_RESUME, 0) != KOS_SC_E_AGAIN ||
+                kos_user_syscall3(selector, pid, KOS_SC_CONTROL_RESUME, 0) != KOS_SC_E_ACCESS)
+                return 91;
+            return 0;
+        }
+        if (eq(argv[1], "probe-control-sleep")) {
+            if (call(KOS_SC_SLEEP_TICKS, KOS_USER_SLEEP_MAX, 0, 0) != KOS_SC_OK) return 90;
+            return 42;
+        }
         if (eq(argv[1], "probe-monitor") && argc == 4 && length(argv[2]) == 8) {
             uint32_t target = 0;
             for (unsigned i = 0; i < 8; ++i) {

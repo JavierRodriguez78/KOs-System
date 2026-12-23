@@ -177,6 +177,7 @@ void Thread::PrintInfo() const {
 Thread* ThreadFactory::CreateThread(uint32_t id, void* entry_point, 
                                    uint32_t stack_size, ThreadPriority priority,
                                    const char* name) {
+    if (!id) return nullptr; // ID space exhaustion must not allocate a recycled ID.
     Thread* thread = new Thread();
     if (!thread) {
         return nullptr;

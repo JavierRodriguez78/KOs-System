@@ -413,6 +413,9 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
                          uaccess::Result::Ok ? KOS_SC_OK : KOS_SC_E_ADDRESS;
                 break;
             }
+            case KOS_SC_PROCESS_CONTROL:
+                result = frame.edx ? KOS_SC_E_ARGUMENT : scheduler->ControlUserWithGrant(frame.ebx, frame.ecx);
+                break;
             case KOS_SC_PROC_CANCEL:
                 result = frame.ecx || frame.edx ? KOS_SC_E_ARGUMENT : scheduler->CancelUserWithGrant(frame.ebx);
                 break;
