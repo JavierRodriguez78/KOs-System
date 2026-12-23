@@ -28,6 +28,12 @@ static_assert(Resolve("/home/users/0/traceroute.uelf", true).match == Match::Mis
 static_assert(Resolve("traceroute", false).entry->enabled);
 static_assert(Resolve("traceroute", false).entry->image != Resolve("portcheck", false).entry->image);
 
+static_assert(Resolve("browser", false).entry->capability == Capability::None);
+static_assert(Resolve("/BIN/BROWSER.UELF", true).entry->image == Image::Browser);
+static_assert(Resolve("/home/users/0/browser.uelf", true).match == Match::Missing);
+static_assert(Resolve("/bin/browser.elf", true).match == Match::Missing);
+static_assert(Resolve("browser", false).entry->image != Resolve("traceroute", false).entry->image);
+
 int main() {
     unsigned char trusted[64] = {0x7f, 'E', 'L', 'F', 1, 1, 1};
     trusted[16] = 2; trusted[18] = 3;

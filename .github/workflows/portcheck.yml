@@ -16,6 +16,9 @@ on:
       - 'tools/tests/system_bin_*'
       - 'kernel/include/lib/system_bin*'
       - 'tools/portcheck_qemu_test.py'
+      - 'tools/browser_offline_test.py'
+      - 'tools/shell_scrollback_test.py'
+      - 'disk/usr/share/desktop/browser.desktop'
       - 'tools/tests/portcheck_policy_test.cpp'
       - 'docker/**'
       - '.github/workflows/portcheck.yml'
@@ -28,6 +31,9 @@ on:
       - 'tools/tests/system_bin_*'
       - 'kernel/include/lib/system_bin*'
       - 'tools/portcheck_qemu_test.py'
+      - 'tools/browser_offline_test.py'
+      - 'tools/shell_scrollback_test.py'
+      - 'disk/usr/share/desktop/browser.desktop'
       - '.github/workflows/portcheck.yml'
   workflow_dispatch:
 
@@ -48,13 +54,13 @@ jobs:
           g++ -std=c++17 -Wall -Wextra -Werror -I kernel/include tools/tests/system_bin_manifest_test.cpp -o "$RUNNER_TEMP/system-bin-manifest"
           "$RUNNER_TEMP/system-bin-manifest"
           python3 -B tools/tests/system_bin_seed_test.py
-      - name: Normal build and isolated synthetic LAN
+      - name: Normal build, isolated synthetic LAN and offline browser
         run: |
           sudo unshare --net bash -ec '
             ip link set dev lo up
             exec setpriv --reuid "$1" --regid "$2" --init-groups bash -ec "
               export KOS_QEMU_ACCEL=tcg
               cmake -S . -B \"\$1/kos-portcheck\"
-              cmake --build \"\$1/kos-portcheck\" --parallel 4 --target portcheck-test
+              cmake --build \"\$1/kos-portcheck\" --parallel 4 --target portcheck-test ring3-browser-offline-test
             " _ "$3"
           ' _ "$(id -u)" "$(id -g)" "$RUNNER_TEMP"

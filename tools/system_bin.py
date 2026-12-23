@@ -41,7 +41,7 @@ def load_manifest(path=MANIFEST):
             raise ValueError(f"Ambiguous system /bin manifest: {name}")
         # A new capability/image must be implemented in the kernel and seed
         # validation explicitly, rather than silently accepting a new string.
-        if capability not in {"None", "RootLanDiagnostic", "TraceDiagnostic"} or image not in {"HelloUser", "Traceroute"} \
+        if capability not in {"None", "RootLanDiagnostic", "TraceDiagnostic"} or image not in {"HelloUser", "Traceroute", "Browser"} \
                 or enabled not in {"PortcheckEnabled", "AlwaysEnabled"}:
             raise ValueError(f"Unknown system /bin policy: {name}")
         entries[name] = Entry(name, target, alias, int(version), capability, image, enabled)

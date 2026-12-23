@@ -794,7 +794,6 @@ static const BundledMediaApp kBundledMediaApps[] = {
     {"gfxtest", kos_gfxtest_user_begin, kos_gfxtest_user_end, false},
     {"gfxdemo", kos_gfxdemo_user_begin, kos_gfxdemo_user_end, false},
     {"cube3d", kos_cube3d_user_begin, kos_cube3d_user_end, false},
-    {"browser", kos_browser_user_begin, kos_browser_user_end, false},
     {"audiodemo", kos_audiodemo_user_begin, kos_audiodemo_user_end, true},
     {"playwav", kos_playwav_user_begin, kos_playwav_user_end, true},
     {"playogg", kos_playogg_user_begin, kos_playogg_user_end, true},
@@ -957,6 +956,9 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
         system_bin->capability == kos::lib::system_bin::Capability::TraceDiagnostic;
     const bool portcheck = system_bin &&
         system_bin->capability == kos::lib::system_bin::Capability::RootLanDiagnostic;
+    // The offline browser uses the ordinary per-process graphics ABI.
+    // Its manifest grants no file, network, terminal input or other role.
+    const bool browser = system_bin && system_bin->image == kos::lib::system_bin::Image::Browser;
     context.grant_ping = ping;
     context.grant_mac_status = embedded_applet && kos::lib::String::strcmp(argv[0], "mac") == 0;
     const bool curses = embedded_applet && is_curses_applet(argv[0]);
@@ -964,7 +966,7 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     // Only the foreground shell lends its terminal to a user program.
     // IDE builds and callers capturing output retain their non-interactive ABI.
     const bool interactive = foreground && !build && (!bundled || curses || (help && argc == 1) || (media_app && media_app->keyboard)) && !(out && capacity);
-    context.stream_stdout = interactive || (bundled && (media_app || help || is_file_applet(argv[0]) || monitor || ping || trace || portcheck ||
+    context.stream_stdout = interactive || (bundled && (media_app || browser || help || is_file_applet(argv[0]) || monitor || ping || trace || portcheck ||
         kos::lib::String::strcmp(argv[0], "lshw") == 0 ||
         kos::lib::String::strcmp(argv[0], "hardware_info_app") == 0));
     context.grant_stdin = interactive || ((monitor || ping || trace || portcheck) && !(out && capacity));
@@ -997,6 +999,10 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
         case kos::lib::system_bin::Image::Traceroute:
             reference = kos_traceroute_user_begin;
             bytes = uint32_t((uintptr_t)kos_traceroute_user_end - (uintptr_t)kos_traceroute_user_begin);
+            break;
+        case kos::lib::system_bin::Image::Browser:
+            reference = kos_browser_user_begin;
+            bytes = uint32_t((uintptr_t)kos_browser_user_end - (uintptr_t)kos_browser_user_begin);
             break;
         }
         if (!reference || !bytes || bytes > KOS_KCC_USER_IMAGE_MAX)
@@ -1132,7 +1138,7 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     // A build may take a while (a big program in QEMU); a program of the
     // user runs until it ends, its window closes or Ctrl+C in its terminal
     // stops it. Bundled applets keep their limits.
-    const uint32_t limit = build ? 100u * 300u : (!bundled || interactive || media_app || context.grant_top_panel) ? 0x7FFFFFFFu : monitor ? 3400u : trace ? 4600u : 1800u;
+    const uint32_t limit = build ? 100u * 300u : (!bundled || interactive || media_app || browser || context.grant_top_panel) ? 0x7FFFFFFFu : monitor ? 3400u : trace ? 4600u : 1800u;
     const auto result = scheduler->WaitUser(child, limit, captured, sizeof(captured), done,
         context.stream_stdout ? +consume : nullptr, &stream);
 #ifndef KOS_BUILD_APPS

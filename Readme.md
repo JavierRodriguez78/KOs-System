@@ -160,6 +160,8 @@ Also see the [login](docs/media/screenshot-login.png),
 
 ### Native browser (offline prototype)
 
+- Installed as /bin/browser.uelf; launch from the desktop or with browser in a graphical terminal. The kernel verifies the exact Ring 3 image.
+
 - The protected graphical **KOs Browser** opens four bundled pages from its address bar: `kos:/home`, `kos:/guide`, `kos:/about` and `kos:/media`. It has relative URL handling, bounded HTML/DOM parsing, CSS cascade and layout, reflow, scrolling (including the wheel), in-memory history and synthetic PNG/JPEG assets.
 - No live Internet pages, JavaScript execution, arbitrary local-file URLs or production certificate trust yet. The [browser roadmap](kernel/docs/browser-architecture.md) covers the remaining runtime, TLS/certificates, HTTP and scripting work. See the [offline browser guide](kernel/docs/browser-offline.md) for controls and testing.
 

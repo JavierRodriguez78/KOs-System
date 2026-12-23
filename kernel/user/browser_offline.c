@@ -281,6 +281,14 @@ static void key(const kos_gfx_event_t *e) {
 }
 
 int kos_demo_main(void) {
+    uint16_t cs;
+    __asm__ volatile ("movw %%cs, %0" : "=r"(cs));
+    if ((cs & 3) != 3) return 1;
+    if (kos_argc() == 2 && (!strcmp(kos_argv(1), "--help") || !strcmp(kos_argv(1), "-h"))) {
+        kos_printf("KOs Browser: Ring 3 (CPL3)\n");
+        kos_printf("Usage: browser (local kos:/ pages only)\n");
+        return 0;
+    }
     kos_gfx_window_desc_t desc = {sizeof(desc), KOS_GFX_ABI_VERSION, W, H,
                                     KOS_GFX_FORMAT_XRGB8888, 0, "KOs Browser"};
     kos_gfx_surface_t surface = {sizeof(surface), KOS_GFX_FORMAT_XRGB8888, W, H,

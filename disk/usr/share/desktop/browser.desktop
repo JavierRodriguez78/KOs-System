@@ -1,7 +1,7 @@
 [Desktop Entry]
 Name=KOs Browser
 Comment=Explore bundled offline pages
-Exec=builtin:browser
+Exec=/bin/browser.uelf
 Icon=browser.png
 Type=Application
 Terminal=false

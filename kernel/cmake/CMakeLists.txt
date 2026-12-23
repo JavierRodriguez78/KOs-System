@@ -707,6 +707,10 @@ add_custom_command(OUTPUT "${KOS_DEMO_ELF}"
 configure_file("${KOS_ROOT_DIR}/user/gfx_demo_embedded.S.in" "${KOS_DEMO_EMBED}" @ONLY)
 set_source_files_properties("${KOS_DEMO_EMBED}" PROPERTIES OBJECT_DEPENDS "${KOS_DEMO_ELF}")
 target_sources(kernel_objs PRIVATE "${KOS_DEMO_EMBED}")
+# The existing standalone Ring 3 browser is now installed in the seed.
+# Its embedded bytes are only the launcher's immutable integrity reference.
+list(APPEND KOS_DISK_SYSTEM_BIN_ARGS --system-bin browser "${KOS_DEMO_ELF}")
+list(APPEND KOS_DISK_SYSTEM_BIN_DEPS "${KOS_DEMO_ELF}")
 
 # Ogg Vorbis decoder of playogg (#38): stb_vorbis (public domain, unmodified)
 # behind application/ogg/vorbis_dec.c. Built without the host's libc: the

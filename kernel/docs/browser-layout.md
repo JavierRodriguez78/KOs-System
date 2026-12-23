@@ -2,7 +2,7 @@
 
 Issue #165 connects the existing offline window, fixture DOM and CSS
 cascade. In protected graphical mode open **A → KOs Browser** or type
-**browser** in the terminal. The three bundled pages now use HTML and
+**browser** or **/bin/browser.uelf** in the terminal. The three bundled pages now use HTML and
 CSS instead of hard-coded text rows. Network and filesystem navigation
 are still disabled; no scripting or resource fetches are enabled.
 

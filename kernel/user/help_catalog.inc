@@ -2,7 +2,7 @@
     {"./archivo.uelf", "Desarrollo", "Programa propio", "Ejecuta un ELF aislado compilado en tu carpeta privada.", "./archivo.uelf [args]", "./hola.uelf"},
     {"adduser", "Usuarios", "Consola de texto; root", "Crea una cuenta local. Elige una clave, nunca uses la del ejemplo.", "adduser <usuario> <clave>", "adduser prueba CLAVE_DE_PRUEBA"},
     {"audiodemo", "Multimedia", "Audio compatible", "Muestra el dispositivo de audio o reproduce un tono de prueba.", "audiodemo [play Hz ms]", "audiodemo play 440 500"},
-    {"browser", "Multimedia", "Escritorio grafico", "Abre KOs Browser. La imagen normal navega por las paginas locales kos:.", "browser", "browser"},
+    {"browser", "Multimedia", "Escritorio grafico", "Abre /bin/browser.uelf en Ring 3. Solo paginas locales kos:.", "browser [--help]", "browser"},
     {"cat", "Archivos", "Ring 3; lectura", "Muestra el contenido de uno o varios archivos permitidos.", "cat [--] <archivo> [archivo...]", "cat \"/home/examples/hola.c\""},
     {"cd", "Archivos", "Ambas consolas", "Cambia el directorio de trabajo de la consola actual.", "cd [directorio]", "cd /home/examples"},
     {"clear", "Consola", "Ambas consolas", "Limpia la pantalla y el historial de esta consola.", "clear", "clear"},

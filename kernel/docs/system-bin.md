@@ -68,3 +68,15 @@ preparation. No old traceroute.elf or duplicate tracerouter is accepted.
 The ring3-traceroute-test covers name/path, private lookalikes, missing and
 foreign ELF, no-grant calls, DNS, timeout, cancellation, and the graphical
 world map with UDP retry and geography on a private simulated network.
+
+## Offline browser (#411)
+
+The existing protected browser engine is installed as /bin/browser.uelf
+with an independent integrity reference and Capability::None. The exact
+desktop entry and legacy builtin:browser alias both call that file via
+the same manifest launcher as the terminal. An old, missing or different
+ELF is rejected; no embedded execution fallback. The normal per-process
+graphics ABI is sufficient and no additional file, network, TLS or script
+privilege is assigned. Local pages, HTML/CSS, image bytes and session
+history remain in Ring 3. Upgrade existing disks offline from a matching
+trusted seed; no automatic replacement of user data.
