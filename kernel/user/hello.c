@@ -977,6 +977,149 @@ static int mac_command(int argc, char** argv) {
            show_mac("Original: ", info.original) ? 0 : 1;
 }
 
+#include <kos/user_ipinfo.h>
+
+/* ipinfo HOST|IP: the report the launcher made with DNS questions only
+   (kernel/docs/networking.md#ipinfo). This process asks nothing itself. */
+static kos_ipinfo_t ipinfo_report;
+
+static int ipinfo_ip(uint32_t address) {
+    char text[16]; uint32_t n = 0;
+    for (int shift = 24; shift >= 0; shift -= 8) {
+        const uint32_t v = (address >> shift) & 255u;
+        if (v >= 100) text[n++] = (char)('0' + v / 100u);
+        if (v >= 10) text[n++] = (char)('0' + (v / 10u) % 10u);
+        text[n++] = (char)('0' + v % 10u);
+        if (shift) text[n++] = '.';
+    }
+    text[n] = 0;
+    return emit(text);
+}
+
+static int ipinfo_line(const char* label, const char* value) {
+    return emit("  ") && emit(label) && emit(value) && emit("\n");
+}
+
+static int ipinfo_seconds(const char* label, uint32_t value) {
+    return emit(label) && emit_size(value) && emit(" s");
+}
+
+static int ipinfo_command(int argc, char** argv) {
+    static const char usage[] =
+        "Usage: ipinfo HOST|IPv4\n"
+        "Where a name or an address is hosted and who holds it, from DNS:\n"
+        "addresses, reverse name, AS, prefix, country, registry, zone (SOA),\n"
+        "name servers, mail, TXT and the CAs allowed to issue certificates (CAA).\n";
+    if (argc == 2 && (eq(argv[1], "-h") || eq(argv[1], "--help"))) return emit(usage) ? 0 : 1;
+    if (argc != 2) { emit(usage); return 2; }
+    kos_ipinfo_t* r = &ipinfo_report;
+    const int32_t status = kos_user_ipinfo(r);
+    if (status == KOS_SC_E_ACCESS) {
+        emit("ipinfo: not a valid host name or IPv4 address\n");
+        emit(usage);
+        return 2;
+    }
+    if (status != KOS_SC_OK || r->size != sizeof(*r)) { emit("ipinfo: no report (Ring 3)\n"); return 1; }
+    if (!emit("ipinfo: ") || !emit(r->target) || !emit("\n")) return 1;
+    if (r->have & KOS_IPINFO_NO_NETWORK) {
+        emit("ipinfo: network unavailable (no interface or DNS server)\n");
+        if (!(r->have & KOS_IPINFO_PRIVATE)) return 1;
+    }
+    if (r->have & KOS_IPINFO_NXDOMAIN) { emit("ipinfo: the name does not exist (NXDOMAIN)\n"); return 1; }
+
+    /* The name and its addresses */
+    if (r->have & KOS_IPINFO_HAVE_CNAME) ipinfo_line("Canonical:  ", r->cname);
+    if (r->address_count) {
+        emit(r->is_address ? "  Address:    " : "  Addresses:  ");
+        for (uint32_t i = 0; i < r->address_count; ++i) {
+            if (i) emit(", ");
+            ipinfo_ip(r->addresses[i]);
+        }
+        emit("\n");
+    } else if (!r->is_address) {
+        emit("  Addresses:  none (no A record answered)\n");
+    }
+    if (r->have & KOS_IPINFO_PRIVATE) {
+        emit("  A private, loopback or reserved address: not on the public Internet,\n"
+             "  so it has no public owner to show.\n");
+        return 0;
+    }
+    if (r->have & KOS_IPINFO_HAVE_PTR) {
+        emit("  Reverse:    "); emit(r->ptr);
+        if (r->address_count > 1) { emit(" ("); ipinfo_ip(r->addresses[0]); emit(")"); }
+        emit("\n");
+    } else if (r->address_count) {
+        emit("  Reverse:    none\n");
+    }
+
+    /* Who holds the address */
+    if (r->have & KOS_IPINFO_HAVE_ORIGIN) {
+        emit("Network of "); ipinfo_ip(r->addresses[0]); emit(" (Team Cymru)\n");
+        emit("  AS:         AS"); emit_size(r->asn);
+        if (r->have & KOS_IPINFO_HAVE_AS_NAME) { emit("  "); emit(r->as_name); }
+        emit("\n");
+        if (r->prefix[0]) ipinfo_line("Prefix:     ", r->prefix);
+        if (r->cc[0]) {
+            emit("  Country:    "); emit(r->cc);
+            if (r->country[0]) { emit(" ("); emit(r->country); emit(")"); }
+            emit("\n              where the block is registered, not where the server is\n");
+        }
+        if (r->registry[0]) {
+            emit("  Registry:   "); emit(r->registry);
+            if (r->allocated[0]) { emit(", allocated "); emit(r->allocated); }
+            emit("\n");
+        }
+    } else if (r->address_count) {
+        emit("Network:      no AS data answered\n");
+    }
+
+    /* The zone that holds the name */
+    if (r->have & KOS_IPINFO_HAVE_ZONE) {
+        emit("Zone "); emit(r->zone); emit(" (SOA)\n");
+        ipinfo_line("Primary NS: ", r->soa_primary);
+        ipinfo_line("Contact:    ", r->soa_contact);
+        emit("  Serial:     "); emit_size(r->soa_serial); emit("\n");
+        emit("  Timers:    ");
+        ipinfo_seconds(" refresh ", r->soa_refresh); ipinfo_seconds(", retry ", r->soa_retry);
+        ipinfo_seconds(", expire ", r->soa_expire); ipinfo_seconds(", min ", r->soa_minimum);
+        emit("\n");
+    }
+    for (uint32_t i = 0; i < r->server_count; ++i) ipinfo_line(i ? "            " : "NS:         ", r->servers[i]);
+    if (r->mail_count) emit(r->have & KOS_IPINFO_MX_OF_ZONE ? "  Mail (MX) of the zone:\n" : "  Mail (MX):\n");
+    for (uint32_t i = 0; i < r->mail_count; ++i) {
+        emit("    "); emit_size(r->mail_preference[i]); emit(" ");
+        /* RFC 7505: "0 ." says the domain accepts no mail */
+        emit(r->mail[i][0] ? r->mail[i] : ". (null MX: accepts no mail)"); emit("\n");
+    }
+    if (r->have & KOS_IPINFO_HAVE_TXT) {
+        emit(r->have & KOS_IPINFO_TXT_OF_ZONE ? "  TXT of the zone:\n" : "  TXT:\n");
+        const char* t = r->txt;
+        while (*t) {
+            char line[KOS_SC_MAX_WRITE];
+            uint32_t n = 0;
+            while (*t && *t != '\n' && n + 1 < sizeof(line)) line[n++] = *t++;
+            line[n] = 0;
+            if (*t == '\n') ++t;
+            emit("    "); emit(line); emit("\n");
+        }
+    }
+    if (r->caa_count) {
+        emit("  Certificates may be issued by (CAA):\n");
+        for (uint32_t i = 0; i < r->caa_count; ++i) {
+            emit("    "); emit(r->caa[i].tag); emit(" "); emit(r->caa[i].value[0] ? r->caa[i].value : "(none)");
+            if (r->caa[i].flags & 128) emit("  (critical)");
+            emit("\n");
+        }
+    } else if (!r->is_address && (r->have & KOS_IPINFO_HAVE_ZONE)) {
+        emit("  Certificates (CAA): no restriction published: any CA may issue\n");
+    }
+    if (r->have & KOS_IPINFO_TRUNCATED) emit("  (an answer did not fit in 512 bytes: some records are missing)\n");
+    emit("Not shown: the registrant (WHOIS/RDAP) and the TLS certificate, which need\n"
+         "TCP and TLS access that KOs does not grant yet.\n");
+    emit_size(r->queries); emit(" DNS questions, "); emit_size(r->elapsed_ms); emit(" ms\n");
+    return r->address_count || (r->have & KOS_IPINFO_HAVE_ZONE) ? 0 : 1;
+}
+
 #ifdef KOS_TCP_SS_TEST
 #include <kos/user_tcp_inventory.h>
 
@@ -1826,6 +1969,7 @@ int main(int argc, char** argv) {
         return argc == 1 ? kcurses_demo() : 1;
     }
     if (argc > 0 && eq(argv[0], "mac")) return mac_command(argc, argv);
+    if (argc > 0 && eq(argv[0], "ipinfo")) return ipinfo_command(argc, argv);
     if (argc > 0 && eq(argv[0], "date")) return date_command(argc, argv);
     if (argc > 0 && eq(argv[0], "smpbench-worker")) return kos_user_smpbench_worker(argc, argv);
     if (argc > 0 && eq(argv[0], "fputest")) return kos_user_fputest(argc, argv);
