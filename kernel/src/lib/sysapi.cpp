@@ -1007,6 +1007,24 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
 #endif
     kos::lib::UserElf program;
     kos::lib::UserElfResult prepared;
+#ifdef KOS_USER_PORTCHECK
+    if (portcheck) {
+        // Only the exact installed system ELF may receive this root-only
+        // LAN diagnostic capability. Never grant by a user-controlled name.
+        const uint32_t bytes = uint32_t((uintptr_t)kos_hello_user_end - (uintptr_t)kos_hello_user_begin);
+        auto* raw = static_cast<uint8_t*>(kos::memory::Heap::Alloc(bytes));
+        if (!raw) return failure("portcheck: out of memory\n");
+        uint32_t size = 0;
+        const auto n = kos::fs::g_fs_ptr->ReadAt("/bin/portcheck.uelf", 0, raw, bytes, &size);
+        if (n < 0 || uint32_t(n) != bytes || size != bytes ||
+            kos::lib::String::memcmp(raw, kos_hello_user_begin, bytes) != 0) {
+            kos::memory::Heap::Free(raw);
+            return failure("portcheck: install matching /bin/portcheck.uelf from the new seed image\n");
+        }
+        prepared = program.Prepare(raw, bytes, argc, argv);
+        kos::memory::Heap::Free(raw);
+    } else
+#endif
     if (media_app) {
         prepared = program.Prepare(media_app->begin, (uint32_t)((uintptr_t)media_app->end - (uintptr_t)media_app->begin), argc, argv);
     } else if (bundled) {
@@ -1395,6 +1413,21 @@ int32_t kos::sys::RunIsolatedCommand(int32_t argc, const int8_t* const* argv,
     // and do not load a similarly named legacy executable on failure.
     if (!kos::kernel::LegacyExecutionEnabled() && is_bundled_applet(argv[0]))
         return run_isolated_program(false, true, argc, argv, out, capacity, code, true, foreground);
+#ifdef KOS_USER_PORTCHECK
+    if (!kos::kernel::LegacyExecutionEnabled() && IsIsolatedProgramName(argv[0])) {
+        char absolute[KOS_SC_CWD_CAPACITY];
+        if (normalize_abs_path(argv[0], table()->cwd, absolute, sizeof(absolute))) {
+            for (char* p = absolute; *p; ++p) if (*p >= 'A' && *p <= 'Z') *p += 'a' - 'A';
+            if (!kos::lib::String::strcmp(absolute, "/bin/portcheck.uelf") &&
+                argc <= kos::lib::command_line::MaxArgs) {
+                const int8_t* launch[kos::lib::command_line::MaxArgs];
+                launch[0] = "portcheck";
+                for (int32_t i = 1; i < argc; ++i) launch[i] = argv[i];
+                return run_isolated_program(false, true, argc, launch, out, capacity, code, true, foreground);
+            }
+        }
+    }
+#endif
     if (IsIsolatedProgramName(argv[0]))
         return run_isolated_program(false, true, argc, argv, out, capacity, code, false, foreground);
     return kNotIsolatedCommand;

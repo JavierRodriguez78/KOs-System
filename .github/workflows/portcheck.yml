@@ -1,0 +1,51 @@
+name: Default LAN diagnostics
+
+on:
+  pull_request:
+    paths:
+      - 'kernel/cmake/**'
+      - 'kernel/src/lib/sysapi.cpp'
+      - 'kernel/src/net/**'
+      - 'kernel/src/process/**'
+      - 'kernel/include/net/**'
+      - 'kernel/include/process/**'
+      - 'kernel/arch/x86/**'
+      - 'kernel/user/**'
+      - 'tools/disk_image.py'
+      - 'tools/portcheck_qemu_test.py'
+      - 'tools/tests/portcheck_policy_test.cpp'
+      - 'docker/**'
+      - '.github/workflows/portcheck.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'kernel/**'
+      - 'tools/disk_image.py'
+      - 'tools/portcheck_qemu_test.py'
+      - '.github/workflows/portcheck.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  normal-image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash tools/ci_install_qemu_deps.sh
+      - name: Validate policy
+        run: |
+          g++ -std=c++17 -Wall -Wextra -Werror -I kernel/include tools/tests/portcheck_policy_test.cpp -o "$RUNNER_TEMP/portcheck-policy"
+          "$RUNNER_TEMP/portcheck-policy"
+      - name: Normal build and isolated synthetic LAN
+        run: |
+          sudo unshare --net bash -ec '
+            ip link set dev lo up
+            exec setpriv --reuid "$1" --regid "$2" --init-groups bash -ec "
+              export KOS_QEMU_ACCEL=tcg
+              cmake -S . -B \"\$1/kos-portcheck\"
+              cmake --build \"\$1/kos-portcheck\" --parallel 4 --target portcheck-test
+            " _ "$3"
+          ' _ "$(id -u)" "$(id -g)" "$RUNNER_TEMP"

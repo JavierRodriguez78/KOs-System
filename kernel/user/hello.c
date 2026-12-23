@@ -1789,9 +1789,19 @@ int main(int argc, char** argv) {
 #ifndef KOS_RING3_LOOPBACK_PAIR_TEST
     if (argc == 2 && eq(argv[1], "tcp-abi-disabled"))
         return kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, KOS_SC_TCP_CONNECT_IPV4),
-                                 0x7f000001u, 19010, 300) == KOS_SC_E_OPERATION &&
+                                 0x7f000001u, 19010, 300) ==
+#ifdef KOS_USER_PORTCHECK
+            KOS_SC_E_ACCESS &&
+#else
+            KOS_SC_E_OPERATION &&
+#endif
             kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, KOS_SC_TCP_CANCEL),
-                              1, 0, 0) == KOS_SC_E_OPERATION &&
+                              1, 0, 0) ==
+#ifdef KOS_USER_PORTCHECK
+            KOS_SC_E_ACCESS &&
+#else
+            KOS_SC_E_OPERATION &&
+#endif
 #ifndef KOS_RING3_PASSIVE_TEST
             kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, KOS_SC_TCP_LISTEN_IPV4),
                               19010, 0, 0) == KOS_SC_E_OPERATION &&
@@ -1804,7 +1814,12 @@ int main(int argc, char** argv) {
     if (argc == 2 && eq(argv[1], "dns-abi-disabled")) {
         uint32_t answer[2];
         return kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, KOS_SC_DNS_TAKE),
-                                 1, (uint32_t)answer, sizeof(answer)) == KOS_SC_E_OPERATION &&
+                                 1, (uint32_t)answer, sizeof(answer)) ==
+#ifdef KOS_USER_PORTCHECK
+            KOS_SC_E_ACCESS &&
+#else
+            KOS_SC_E_OPERATION &&
+#endif
             emit("DNS take disabled PASS\n") ? 0 : 200;
     }
 #endif

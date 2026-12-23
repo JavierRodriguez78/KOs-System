@@ -66,7 +66,7 @@
     {"player", "Multimedia", "Escritorio grafico; audio compatible", "Abre el reproductor de musica WAV y Ogg.", "player", "player"},
     {"playogg", "Multimedia", "Audio compatible; lectura autorizada", "Reproduce un archivo Ogg Vorbis.", "playogg <archivo.ogg>", "playogg cancion.ogg"},
     {"playwav", "Multimedia", "Audio compatible; lectura autorizada", "Reproduce un archivo de audio WAV compatible.", "playwav <archivo.wav>", "playwav tono.wav"},
-    {"portcheck", "Red", "Root; perfil TCP de diagnostico; Ring 3", "Comprueba puertos TCP de una IPv4 privada local y muestra servicio habitual y saludo observado.", "portcheck [--text] IPV4 [PORT ...]", "portcheck 192.168.1.10 22 80 443"},
+    {"portcheck", "Red", "Root; imagen normal; Ring 3", "Comprueba puertos TCP de una IPv4 privada local y muestra servicio habitual y saludo observado.", "portcheck [--text] IPV4 [PORT ...]", "portcheck 192.168.1.10 22 80 443"},
     {"process_monitor_app", "Procesos", "Ring 3; solo lectura", "Alias de top para abrir el monitor de procesos propios.", "process_monitor_app [-n muestras] [-d decimas]", "process_monitor_app -n 2"},
     {"ps", "Procesos", "Ambas consolas", "Muestra las estadisticas del planificador o los procesos disponibles segun el modo.", "ps", "ps"},
     {"pwd", "Archivos", "Ring 3; lectura", "Imprime el directorio de trabajo actual.", "pwd", "pwd"},

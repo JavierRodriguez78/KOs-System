@@ -56,7 +56,7 @@ def copy_files(image, directory, dest):
         run("mcopy", "-s", "-i", image, *files, dest)
 
 
-def populate(image, source, apps, fixture):
+def populate(image, source, apps, fixture, portcheck_elf=None):
     dirs = ("/BIN", "/ETC", "/ETC/INIT.D", "/USR", "/USR/SHARE", "/USR/SHARE/DESKTOP",
             "/USR/SHARE/SOUNDS", "/HOME", "/HOME/EXAMPLES")
     run("mmd", "-i", image, *("::" + name for name in dirs), short=True)
@@ -70,6 +70,11 @@ def populate(image, source, apps, fixture):
         if not plain_file(binary):
             raise FileNotFoundError(binary)
         run("mcopy", "-i", image, binary, "::/BIN/" + leaf, short=True)
+    if portcheck_elf is not None:
+        if not plain_file(portcheck_elf):
+            raise FileNotFoundError(portcheck_elf)
+        # Full VFAT filename, unlike the historical 8.3 legacy ELFs.
+        run("mcopy", "-i", image, portcheck_elf, "::/BIN/portcheck.uelf")
     for name in ("NETWORK.CFG", "SERVICES.CFG"):
         config = source / "etc" / name
         if not plain_file(config):
@@ -103,7 +108,7 @@ def populate(image, source, apps, fixture):
         copy_files(image, FIXTURES, "::/HOME/EXAMPLES/")
 
 
-def build(outdir, source, apps, fixture):
+def build(outdir, source, apps, fixture, portcheck_elf=None):
     outdir.mkdir(parents=True, exist_ok=True)
     if outdir.is_symlink() or not outdir.is_dir():
         raise ValueError(f"Expected a real build artifact directory: {outdir}")
@@ -117,7 +122,7 @@ def build(outdir, source, apps, fixture):
         with image.open("xb") as file:
             file.truncate(128 * MIB)
         run("mkfs.fat", "-F", "32", "-n", "KOSVFAT" if fixture else "KOS_DISK", image)
-        populate(image, source, apps, fixture)
+        populate(image, source, apps, fixture, portcheck_elf)
         run("fsck.fat", "-n", image)
         os.replace(image, dest)
     print(dest)
@@ -152,12 +157,13 @@ def main():
     generation.add_argument("--source", type=Path, required=True)
     generation.add_argument("--apps", nargs="+", required=True)
     generation.add_argument("--fixture", action="store_true")
+    generation.add_argument("--portcheck-elf", type=Path)
     copy = modes.add_parser("init")
     copy.add_argument("seed", type=Path)
     copy.add_argument("destination", type=Path)
     args = parser.parse_args()
     if args.action == "build":
-        build(args.outdir, args.source, args.apps, args.fixture)
+        build(args.outdir, args.source, args.apps, args.fixture, args.portcheck_elf)
     else:
         initialize(args.seed, args.destination)
 

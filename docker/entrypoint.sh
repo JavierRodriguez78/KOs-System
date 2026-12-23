@@ -146,12 +146,18 @@ echo "[kos] VGA=${vga} MEM=${KOS_MEM}MB CPUS=${KOS_CPUS:-4} ACCEL=${accel}"
 echo "[kos] Browser: http://localhost:6080/vnc.html?autoconnect=1&resize=scale"
 echo "[kos] VNC client: localhost:5900"
 echo "[kos] Serial console follows (docker logs)"
+# The Docker-specific ISO explicitly trusts its controlled QEMU CPU.
+# Physical ISO builds and unsupported RDSEED continue to fail closed.
+case "$accel" in
+    kvm) cpu=host ;;
+    *) cpu=max,rdseed=on,hypervisor=on ;;
+esac
 
 # shellcheck disable=SC2086  # $display is several words
 exec qemu-system-i386 \
     -boot d -cdrom /opt/kos/mykernel.iso \
     -drive file=/data/disk.img,format=raw,if=ide,index=0 \
-    -m "${KOS_MEM:-512}" -smp "${KOS_CPUS:-4}" -accel "$accel" \
+    -m "${KOS_MEM:-512}" -smp "${KOS_CPUS:-4}" -accel "$accel" -cpu "$cpu" \
     -vga "$vga" -machine usb=off \
     $display \
     -serial stdio \

@@ -198,7 +198,25 @@ option(KOS_USER_TCP_E1000 "Allow an explicitly authorized server on the private 
 option(KOS_USER_TCP_CLIENT "Allow explicitly authorized TCP clients on the private e1000 test link" OFF)
 option(KOS_USER_NET_PRIVATE "Allow separate DNS and TCP grants in one private application image" OFF)
 option(KOS_USER_NET_WEB "Enable explicitly granted Ring 3 DNS and outbound web TCP" OFF)
-option(KOS_USER_PORTCHECK "Enable root-only bounded LAN TCP diagnostics" OFF)
+# Normal builds include the root-only LAN diagnostic. Explicit fixture and
+# application profiles retain their independent endpoint/grant policies.
+option(KOS_NORMAL_PORTCHECK "Package bounded LAN diagnostics in normal images" ON)
+option(KOS_USER_PORTCHECK "Explicitly select the legacy diagnostic profile" OFF)
+set(KOS_SPECIAL_PROFILE OFF)
+get_cmake_property(KOS_PROFILE_VARIABLES VARIABLES)
+foreach(flag IN LISTS KOS_PROFILE_VARIABLES)
+    if(flag MATCHES "^KOS_.*_TEST$" AND ${flag})
+        set(KOS_SPECIAL_PROFILE ON)
+    endif()
+endforeach()
+if(KOS_USER_NET_WEB OR KOS_USER_NET_PRIVATE OR KOS_USER_TCP_CLIENT OR
+   KOS_USER_TCP_LOCAL OR KOS_USER_TCP_E1000 OR KOS_USER_DNS_PRIVATE)
+    set(KOS_SPECIAL_PROFILE ON)
+endif()
+if(KOS_NORMAL_PORTCHECK AND NOT KOS_SPECIAL_PROFILE)
+    set(KOS_USER_PORTCHECK ON)
+    set(KOS_TCP_LWIP ON)
+endif()
 if(KOS_USER_PORTCHECK)
     if(KOS_USER_NET_WEB OR KOS_USER_NET_PRIVATE OR KOS_USER_TCP_CLIENT OR KOS_USER_TCP_LOCAL OR KOS_USER_TCP_E1000)
         message(FATAL_ERROR "Portcheck is a separate diagnostic profile")
@@ -348,6 +366,9 @@ target_include_directories(kernel_objs PRIVATE ${KOS_INCLUDE_DIR} ${KOS_ROOT_DIR
 # Build the bundled Ring 3 demo as a separate freestanding ELF32. Only
 # the explicitly selected shell command starts it in an isolated space.
 set(KOS_USER_HELLO_DEFINES)
+if(KOS_USER_PORTCHECK)
+    list(APPEND KOS_USER_HELLO_DEFINES -DKOS_USER_PORTCHECK)
+endif()
 # The standalone Ring 3 ELF uses the same wire format as the NIC-less
 # kernel fixture; do not enable the e1000 sustained transfer in that ELF.
 if(KOS_RING3_LOOPBACK_TEST)
@@ -448,6 +469,10 @@ add_custom_command(OUTPUT "${KOS_USER_HELLO_ELF}"
 configure_file("${KOS_ROOT_DIR}/user/hello_embedded.S.in" "${KOS_USER_EMBED}" @ONLY)
 set_source_files_properties("${KOS_USER_EMBED}" PROPERTIES OBJECT_DEPENDS "${KOS_USER_HELLO_ELF}")
 target_sources(kernel_objs PRIVATE "${KOS_USER_EMBED}")
+if(KOS_USER_PORTCHECK)
+    set(KOS_DISK_PORTCHECK_ARGS --portcheck-elf "${KOS_USER_HELLO_ELF}")
+    set(KOS_DISK_PORTCHECK_DEP "${KOS_USER_HELLO_ELF}")
+endif()
 
 # Compile the same KCC frontend against Ring 3 stubs, never the legacy table.
 set(KOS_KCC_USER_ELF "${CMAKE_CURRENT_BINARY_DIR}/kcc-user.elf")
@@ -1041,16 +1066,23 @@ set(ISO_DIR ${CMAKE_BINARY_DIR}/iso)
 set(ISO_BOOT_DIR ${ISO_DIR}/boot)
 set(ISO_GRUB_DIR ${ISO_BOOT_DIR}/grub)
 set(ISO_OUT ${CMAKE_BINARY_DIR}/mykernel.iso)
+option(KOS_TRUSTED_VM_ENTROPY "Trust RDSEED in an operator-controlled VM image" OFF)
+set(KOS_VM_ENTROPY_ARG "")
+if(KOS_TRUSTED_VM_ENTROPY)
+    set(KOS_VM_ENTROPY_ARG " entropy=rdseed-vm")
+endif()
+set(KOS_GRUB_CONFIG "${CMAKE_CURRENT_BINARY_DIR}/grub.cfg")
+configure_file("${KOS_ROOT_DIR}/arch/x86/boot/grub-cmake.cfg" "${KOS_GRUB_CONFIG}" @ONLY)
 
 add_custom_command(
     OUTPUT ${ISO_OUT}
     COMMAND ${CMAKE_COMMAND} -E rm -rf ${ISO_DIR}
     COMMAND ${CMAKE_COMMAND} -E make_directory ${ISO_GRUB_DIR}
     COMMAND ${CMAKE_COMMAND} -E copy ${KERNEL_BIN} ${ISO_BOOT_DIR}/mykernel.bin
-    COMMAND ${CMAKE_COMMAND} -E copy ${KOS_ROOT_DIR}/arch/x86/boot/grub-cmake.cfg ${ISO_GRUB_DIR}/grub.cfg
+    COMMAND ${CMAKE_COMMAND} -E copy "${KOS_GRUB_CONFIG}" ${ISO_GRUB_DIR}/grub.cfg
     COMMAND ${CMAKE_COMMAND} -E copy "${KOS_ROOT_DIR}/vendor/lwip/COPYING" "${ISO_DIR}/LICENSE-lwIP.txt"
     COMMAND grub-mkrescue --output=${ISO_OUT} ${ISO_DIR}
-    DEPENDS kernel_bin ${KERNEL_BIN} ${KOS_ROOT_DIR}/arch/x86/boot/grub-cmake.cfg "${KOS_ROOT_DIR}/vendor/lwip/COPYING"
+    DEPENDS kernel_bin ${KERNEL_BIN} "${KOS_GRUB_CONFIG}" "${KOS_ROOT_DIR}/vendor/lwip/COPYING"
     VERBATIM
 )
 
@@ -1195,8 +1227,8 @@ file(GLOB_RECURSE KOS_FIXTURE_CONTENT CONFIGURE_DEPENDS
 add_custom_command(
     OUTPUT "${KOS_SEED}"
     COMMAND python3 "${KOS_DISK_TOOL}" build --outdir "${KOS_ARTIFACT_DIR}"
-            --source "${KOS_DISK_SOURCE}" --apps ${KOS_APPS}
-    DEPENDS apps ${KOS_APP_FILES} ${KOS_DISK_CONTENT} "${KOS_DISK_TOOL}" "${CMAKE_CURRENT_LIST_FILE}"
+            --source "${KOS_DISK_SOURCE}" ${KOS_DISK_PORTCHECK_ARGS} --apps ${KOS_APPS}
+    DEPENDS apps ${KOS_APP_FILES} ${KOS_DISK_PORTCHECK_DEP} ${KOS_DISK_CONTENT} "${KOS_DISK_TOOL}" "${CMAKE_CURRENT_LIST_FILE}"
     COMMENT "Building a new FAT32 template (no changes to disk.img)"
     VERBATIM)
 add_custom_target(diskimg DEPENDS "${KOS_SEED}")
@@ -1204,8 +1236,8 @@ add_custom_target(diskimg DEPENDS "${KOS_SEED}")
 add_custom_command(
     OUTPUT "${KOS_VFAT_FIXTURE}"
     COMMAND python3 "${KOS_DISK_TOOL}" build --outdir "${KOS_ARTIFACT_DIR}"
-            --source "${KOS_DISK_SOURCE}" --fixture --apps ${KOS_APPS}
-    DEPENDS apps ${KOS_APP_FILES} ${KOS_DISK_CONTENT} ${KOS_FIXTURE_CONTENT} "${KOS_DISK_TOOL}" "${CMAKE_CURRENT_LIST_FILE}"
+            --source "${KOS_DISK_SOURCE}" --fixture ${KOS_DISK_PORTCHECK_ARGS} --apps ${KOS_APPS}
+    DEPENDS apps ${KOS_APP_FILES} ${KOS_DISK_PORTCHECK_DEP} ${KOS_DISK_CONTENT} ${KOS_FIXTURE_CONTENT} "${KOS_DISK_TOOL}" "${CMAKE_CURRENT_LIST_FILE}"
     COMMENT "Building an isolated VFAT test disk"
     VERBATIM)
 add_custom_target(diskimg-vfat-fixture DEPENDS "${KOS_VFAT_FIXTURE}")
@@ -1420,7 +1452,11 @@ if(KOS_TCP_LWIP_TEST)
         DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 endif()
 
-if(KOS_USER_NET_WEB)
+if(KOS_USER_PORTCHECK)
+    add_custom_target(portcheck-test
+        COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/portcheck_qemu_test.py" "${ISO_OUT}" "${KOS_SEED}"
+        DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+elseif(KOS_USER_NET_WEB)
     add_custom_target(ring3-net-web-test
         COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_net_app_test.py" "${ISO_OUT}" "${KOS_SEED}" --web
         DEPENDS iso diskimg USES_TERMINAL VERBATIM)

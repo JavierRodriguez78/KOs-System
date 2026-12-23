@@ -2,6 +2,7 @@
 """Portcheck on a private, simulated Ethernet segment; no external traffic."""
 from pathlib import Path
 import os
+import subprocess
 import struct
 import sys
 import tempfile
@@ -52,8 +53,11 @@ class Scenario:
     def __init__(self):
         self.completed = Event()
 
-    def prepare(self, _disk, temp):
+    def prepare(self, disk, temp):
         self.vga = temp/"portcheck-vga.bin"
+        binary = temp/"portcheck.uelf"
+        subprocess.run(["mcopy", "-i", str(disk), "::/BIN/portcheck.uelf", str(binary)], check=True)
+        assert binary.read_bytes()[:7] == b"\x7fELF\x01\x01\x01", "missing protected ELF32"
 
     def qemu_args(self, _temp):
         return ["-cpu","max,rdseed=on,hypervisor=on"]
@@ -82,7 +86,7 @@ class Scenario:
             assert pos>=0 and raw[pos*2+1]&15==color, (word,color)
         key("q")
         visible("Expected service is conventional")
-        command("portcheck --text 8.8.8.8 80")
+        command("/bin/portcheck.uelf --text 8.8.8.8 80")
         visible("80 DENIED")
         self.completed.set()
 
@@ -97,6 +101,30 @@ class GraphicalScenario(Scenario):
             wait(lambda: shown(word,colour),word,10)
         key("q")
         wait(lambda: not shown("Complete - Up/Down, Q exits", "55ffff"),"restored terminal",15)
+        self.completed.set()
+
+class IntegrityScenario(Scenario):
+    def prepare(self, disk, temp):
+        super().prepare(disk, temp)
+        binary = temp/"portcheck.uelf"
+        content = bytearray(binary.read_bytes())
+        content[-1] ^= 1
+        binary.write_bytes(content)
+        subprocess.run(["mcopy", "-o", "-i", str(disk), str(binary), "::/BIN/portcheck.uelf"], check=True)
+
+    def exercise(self, _shot, qmp, type_text, key):
+        def screen():
+            qmp("pmemsave",val=0xb8000,size=4000,filename=str(self.vga))
+            data = self.vga.read_bytes()[::2]
+            return "\n".join(data[i:i+80].decode("ascii","replace") for i in range(0,len(data),80))
+        def command(line, marker):
+            type_text(line)
+            key("ret")
+            wait(lambda: marker in screen(), marker, 25)
+            wait(lambda: screen().rstrip().endswith("root@kos:/#"), "fresh shell prompt", 15)
+        command("portcheck --help", "install matching /bin/portcheck.uelf")
+        command("runuser tcp-abi-disabled", "TCP connect disabled PASS")
+        command("runuser dns-abi-disabled", "DNS take disabled PASS")
         self.completed.set()
 
 if __name__=="__main__":
@@ -114,3 +142,7 @@ if __name__=="__main__":
                     run(trusted,seed,graphical,Path(vm),trace_fd=fd,scenario=scenario)
                 assert fixture.sent and fixture.closed and fixture.silent
                 print(f"Portcheck kcurses: PASS ({cpu} vCPU, {'graphical' if graphical else 'text'}, open/closed/no reply, passive SSH)",flush=True)
+    os.environ["KOS_QEMU_CPUS"]="1"
+    with tempfile.TemporaryDirectory(prefix="portcheck-integrity-") as vm:
+        run(iso,seed,False,Path(vm),scenario=IntegrityScenario())
+    print("Default portcheck integrity and ungranted TCP/DNS: PASS",flush=True)
