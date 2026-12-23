@@ -1111,6 +1111,37 @@ foreach(demo IN ITEMS gfxtest gfxdemo cube3d)
     target_sources(kernel_objs PRIVATE "${KOS_DEMO_EMBED}")
 endforeach()
 
+# Dedicated protected system GPU programs; same isolated graphics runtime.
+foreach(demo IN ITEMS gpuinfo gputri)
+    add_library(${demo}_isolated OBJECT ${KOS_ROOT_DIR}/user/${demo}.c)
+    target_include_directories(${demo}_isolated PRIVATE ${KOS_INCLUDE_DIR})
+    target_compile_options(${demo}_isolated PRIVATE ${KOS_GFX_DEMO_CFLAGS} -Wall -Wextra -Werror)
+    target_compile_definitions(${demo}_isolated PRIVATE main=kos_demo_main)
+    set(DEMO_EXTRA)
+    set(DEMO_DEPS)
+    if(demo STREQUAL "gputri")
+        target_sources(gputri_isolated PRIVATE ${KOS_ROOT_DIR}/libgfx3d/user_device.c)
+        target_compile_definitions(gputri_isolated PRIVATE KOS_G3D_RING3_NATIVE)
+        set(DEMO_EXTRA $<TARGET_OBJECTS:gfx3d>)
+        set(DEMO_DEPS gfx3d ${DEMO_EXTRA})
+    endif()
+    set(KOS_DEMO_ELF "${CMAKE_CURRENT_BINARY_DIR}/${demo}.uelf")
+    set(KOS_DEMO_EMBED "${CMAKE_CURRENT_BINARY_DIR}/${demo}-user-embedded.S")
+    add_custom_command(OUTPUT "${KOS_DEMO_ELF}"
+        COMMAND "${CMAKE_LINKER}" -m elf_i386 -z max-page-size=0x1000 --build-id=none
+                -T "${KOS_ROOT_DIR}/user/user_i386.ld" -o "${KOS_DEMO_ELF}"
+                $<TARGET_OBJECTS:${demo}_isolated> $<TARGET_OBJECTS:gfx_demo_runtime> ${DEMO_EXTRA}
+        DEPENDS ${demo}_isolated gfx_demo_runtime ${DEMO_DEPS}
+                $<TARGET_OBJECTS:${demo}_isolated> $<TARGET_OBJECTS:gfx_demo_runtime>
+                "${KOS_ROOT_DIR}/user/user_i386.ld"
+        COMMAND_EXPAND_LISTS VERBATIM)
+    configure_file("${KOS_ROOT_DIR}/user/gfx_demo_embedded.S.in" "${KOS_DEMO_EMBED}" @ONLY)
+    set_source_files_properties("${KOS_DEMO_EMBED}" PROPERTIES OBJECT_DEPENDS "${KOS_DEMO_ELF}")
+    target_sources(kernel_objs PRIVATE "${KOS_DEMO_EMBED}")
+    list(APPEND KOS_DISK_SYSTEM_BIN_ARGS --system-bin ${demo} "${KOS_DEMO_ELF}")
+    list(APPEND KOS_DISK_SYSTEM_BIN_DEPS "${KOS_DEMO_ELF}")
+endforeach()
+
 # Protected offline browser; reuse the graphical syscall runtime, never the legacy table.
 add_library(browser_image_decoder OBJECT ${KOS_ROOT_DIR}/user/web_image.c)
 target_include_directories(browser_image_decoder PRIVATE
@@ -2160,6 +2191,12 @@ add_custom_target(ring3-net-diag-bin-test
     COMMAND python3 "${KOS_ROOT_DIR}/../tools/ring3_net_diag_bin_test.py" "${ISO_OUT}" "${KOS_SEED}"
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 
+add_custom_target(ring3-gpu-bin-test
+    COMMAND "${CMAKE_C_COMPILER}" -std=c11 -Wall -Wextra -Werror -I "${KOS_INCLUDE_DIR}" "${KOS_ROOT_DIR}/../tools/tests/gpu_bin_test.c" -o "${CMAKE_CURRENT_BINARY_DIR}/gpu-bin-command-test"
+    COMMAND "${CMAKE_CURRENT_BINARY_DIR}/gpu-bin-command-test"
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_gpu_bin_test.py" "${ISO_OUT}" "${KOS_SEED}"
+    DEPENDS iso diskimg USES_TERMINAL
+    VERBATIM)
 add_custom_target(ring3-cpu-admin-test
     COMMAND "${CMAKE_C_COMPILER}" -std=c11 -Wall -Wextra -Werror -I "${KOS_INCLUDE_DIR}" "${KOS_ROOT_DIR}/../tools/tests/cpu_admin_command_test.c" -o "${CMAKE_CURRENT_BINARY_DIR}/cpu-admin-command-test"
     COMMAND "${CMAKE_CURRENT_BINARY_DIR}/cpu-admin-command-test"

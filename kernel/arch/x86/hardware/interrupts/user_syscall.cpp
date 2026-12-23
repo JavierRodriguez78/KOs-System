@@ -1,4 +1,5 @@
 #include <kos/user_ipinfo.h>
+#include <kos/gpu_report.h>
 #include <arch/x86/hardware/interrupts/user_syscall.hpp>
 #include <arch/x86/hardware/interrupts/interrupt_frame.hpp>
 #include <kos/user_syscall.h>
@@ -342,6 +343,16 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
                 break;
             }
 #endif
+            case KOS_SC_GPU_REPORT: {
+                if (frame.ecx != sizeof(kos_gpu_report_t) || frame.edx) { result = KOS_SC_E_ARGUMENT; break; }
+                auto* report = static_cast<kos_gpu_report_t*>(kos::memory::Heap::Alloc(sizeof(kos_gpu_report_t)));
+                if (!report) { result = KOS_SC_E_MEMORY; break; }
+                if (!scheduler->ReadUserGpuReport(report)) result = KOS_SC_E_ACCESS;
+                else result = uaccess::CopyToUser(frame.ebx, report, sizeof(*report), sizeof(*report)) ==
+                              uaccess::Result::Ok ? KOS_SC_OK : KOS_SC_E_ADDRESS;
+                kos::memory::Heap::Free(report);
+                break;
+            }
             case KOS_SC_IPINFO_REPORT: {
                 if (frame.ecx != sizeof(kos_ipinfo_t) || frame.edx) { result = KOS_SC_E_ARGUMENT; break; }
                 auto* report = static_cast<kos_ipinfo_t*>(kos::memory::Heap::Alloc(sizeof(kos_ipinfo_t)));

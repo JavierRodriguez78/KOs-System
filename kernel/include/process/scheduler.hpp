@@ -214,6 +214,7 @@ namespace kos {
             bool CanReadUserMacStatus();
             // ipinfo: copies the report of the caller's launch (false: no grant)
             bool ReadUserIpinfo(kos_ipinfo_t* out);
+            bool ReadUserGpuReport(kos_gpu_report_t* out);
             uint32_t ClaimUserEcho(bool start, bool trace, uint32_t destination, uint32_t method, uint8_t& ttl, uint32_t& map);
             int32_t CancelUserWithGrant(uint32_t pid);
             int32_t ControlUserWithGrant(uint32_t pid, uint32_t operation);

@@ -1,17 +1,24 @@
 /* libgfx3d's 3D device in an isolated (Ring 3) program: a g3d_device_t whose
  * calls are system calls (g3d_user.h). kcc-user compiles it with every
- * program that includes <kos/gfx3d.h>; nothing else does. On a kernel without
+ * program that includes <kos/gfx3d.h>; native protected demos can link this
+ * same adapter using the normal i386 syscall wrapper. On a kernel without
  * these calls, query() says there is no device and the CPU draws. */
 
 #include <kos/user_syscall.h>
 #include "g3d_device.h"
 #include "g3d_user.h"
 
+#ifdef KOS_G3D_RING3_NATIVE
+#define G3D_USER_CALL(op,a,b,c) kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION,op),a,b,c)
+#else
+#define G3D_USER_CALL(op,a,b,c) __builtin_kos_syscall((KOS_SC_ABI_VERSION << 16) | (op),a,b,c)
+#endif
+
 static int32_t user_call(uint32_t op, uint32_t a, uint32_t b, uint32_t c) {
     for (;;) {
-        const int32_t r = __builtin_kos_syscall((KOS_SC_ABI_VERSION << 16) | op, a, b, c);
+        const int32_t r = G3D_USER_CALL(op,a,b,c);
         if (r != KOS_SC_E_AGAIN) return r;
-        __builtin_kos_syscall((KOS_SC_ABI_VERSION << 16) | KOS_SC_YIELD, 0, 0, 0);
+        G3D_USER_CALL(KOS_SC_YIELD,0,0,0);
     }
 }
 

@@ -129,3 +129,9 @@ int main() {
 
 static_assert(Resolve("cpuquota", false).entry->capability == Capability::CpuAdmin);
 static_assert(Resolve("/bin/cpuadapt.uelf", true).entry->image == Image::Cpuadapt);
+
+static_assert(Resolve("gpuinfo", false).entry->capability == Capability::GpuInventory);
+static_assert(Resolve("/bin/gputri.uelf", true).entry->image == Image::Gputri);
+
+constexpr Entry BadGpuInventory{"badgpu", "/bin/badgpu.uelf", "", "", 1, Capability::GpuInventory, Image::Gputri, Format::Elf32I386, true};
+static_assert(!ValidManifest(&BadGpuInventory, 1));

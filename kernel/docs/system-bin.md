@@ -248,3 +248,18 @@ existing rule pilot remains opt-in and cancels an outstanding manual sweep;
 observe/off restore its normal quota.
 Untrained model activation remains refused. No training or model activation
 is performed by default; all changes are transient across reboot.
+
+
+### GPU inventory and triangle (#424)
+
+`gpuinfo` and `gputri` are dedicated ELF32/i386 executables installed in
+normal images. The inventory receives one bounded (3704-byte) snapshot
+from the verified launcher through GPU_REPORT (99, ABI 1), including
+the existing full virtio-gpu report. It does not expose MMIO, DMA
+addresses, raw device control, or another process's buffers. Unknown
+or absent host acceleration is reported honestly. `gputri` uses the
+existing protected 2D/3D APIs with its own colour buffer, window and
+context. Auto selects the available device or CPU; `--hardware`
+refuses missing 3D and `--software` forces the CPU. Space toggles the
+triangle; Escape/close releases resources. `--seconds 1..60` is a
+bounded timed demo. Native AMD/NVIDIA drivers remain separate (#299).

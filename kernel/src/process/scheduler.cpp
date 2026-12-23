@@ -1057,6 +1057,26 @@ bool Scheduler::ReadUserIpinfo(kos_ipinfo_t* out) {
     return granted;
 }
 
+bool Scheduler::ReadUserGpuReport(kos_gpu_report_t* out) {
+    const auto flags = Lock();
+    const auto* task = GetCurrentTask();
+    bool granted = false;
+    if (out && task && user_context(task)) {
+        for (const auto& item : user_completions) {
+            if (item.child != task->task_id) continue;
+            granted = item.context.gpu_report && !item.cancelled && !item.faulted && !item.reaped && !item.exited;
+            if (granted) {
+                const auto* from = reinterpret_cast<const uint8_t*>(item.context.gpu_report);
+                auto* to = reinterpret_cast<uint8_t*>(out);
+                for (uint32_t i = 0; i < sizeof(kos_gpu_report_t); ++i) to[i] = from[i];
+            }
+            break;
+        }
+    }
+    Unlock(flags);
+    return granted;
+}
+
 uint32_t Scheduler::ClaimUserEcho(bool start, bool trace, uint32_t destination, uint32_t method, uint8_t& ttl, uint32_t& map) {
     const auto flags = Lock();
     const auto* task = GetCurrentTask();
