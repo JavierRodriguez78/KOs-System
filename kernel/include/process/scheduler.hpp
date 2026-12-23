@@ -15,6 +15,7 @@
 #include <arch/x86/hardware/cpu/smp.hpp>
 
 using namespace kos::common;
+namespace kos::process::telemetry { struct Counters; }
 
 namespace kos {
     namespace process {
@@ -82,6 +83,7 @@ namespace kos {
                 char output[kUserConsoleCapacity]{};
                 UserFaultStatus fault{};
                 UserProcessContext context{};
+                kos_user_exec_request_t exec_request{};
                 uint8_t input_head = 0, input_size = 0;
                 uint8_t input[32]{};
             };
@@ -109,6 +111,10 @@ namespace kos {
             void UnlinkFromAll(Thread* task);
             bool QueueZombie(Thread* task);
             int32_t RetireOtherLocked(Thread* task);
+            int32_t ControlUserLocked(uint32_t tid, uint32_t uid, uint32_t actor_tid,
+                                      uint32_t operation, int32_t& wake_cpu);
+            void StopUserLocked(Thread* task);
+            void ResumeUserLocked(Thread* task);
             static void ReaperEntry();
             void RunReaper();
             void ProcessSleepingTasks();
@@ -186,7 +192,11 @@ namespace kos {
                               uint32_t* ticks = nullptr);
             ChildWait WaitUser(uint32_t child, uint32_t timeout_ticks, char* output,
                                uint32_t capacity, ChildStatus& status,
-                               UserOutputSink sink = nullptr, void* sink_ctx = nullptr);
+                               UserOutputSink sink = nullptr, void* sink_ctx = nullptr,
+                               kos_user_exec_request_t* exec_request = nullptr);
+            bool CanRequestUserExec();
+            bool ConsumeCpuRecordGrant(uint32_t seconds);
+            int32_t SubmitUserExec(const kos_user_exec_request_t& request);
             bool GetUserBuildTarget(char (&target)[KOS_SC_CWD_CAPACITY], uint32_t& uid);
             bool CanAdminReadFiles();
             bool IsCurrentWebRenderer();
@@ -200,6 +210,7 @@ namespace kos {
             bool ReadUserIpinfo(kos_ipinfo_t* out);
             uint32_t ClaimUserEcho(bool start, bool trace, uint32_t destination, uint32_t method, uint8_t& ttl, uint32_t& map);
             int32_t CancelUserWithGrant(uint32_t pid);
+            int32_t ControlUserWithGrant(uint32_t pid, uint32_t operation);
             uint32_t SnapshotUserProcesses(kos_proc_t* output, uint32_t capacity);
             int32_t ControlUserProcess(uint32_t tid, bool has_credential, uint32_t uid, int32_t operation);
             void AbandonUserCompletion(uint32_t child);
@@ -226,6 +237,7 @@ namespace kos {
             // Tasks waiting in the ready queues, the CPUs' idle threads not
             // counted (CPU telemetry)
             uint32_t CountReadyTasks();
+            void ReadCpuTelemetryCounters(telemetry::Counters& out);
             // The background CPU quota (#78): set it (permille, held for
             // `lease_ticks`; kNormal = no limit), and read it back. Only
             // quota::QuotaControl (cpu_quota.cpp) should set it.

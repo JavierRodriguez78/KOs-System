@@ -4,6 +4,7 @@
 // The layout must match KernelSyscallTable in syscall_app_stubs.cpp: only append.
 
 #include <lib/syscalls.hpp>
+#include <kernel/boot_options.hpp>
 #include <lib/libc/proc.h>
 #include <kos/gfx.h>
 #include <kos/gfx3d.h>
@@ -216,6 +217,7 @@ int32_t kernel_proc_control(uint32_t tid, int32_t op, int32_t arg) {
         const auto result = g_scheduler->ControlUserProcess(tid, actor != nullptr, actor ? actor->uid : 0, op);
         if (result != -2) return result;
     }
+    if (!kos::kernel::LegacyExecutionEnabled()) return -1;
     ThreadEntry* e = g_thread_manager->GetThreadEntry(tid);
     if (!e || !e->thread) return -2;
     // Threads the system cannot live without, and the caller itself.

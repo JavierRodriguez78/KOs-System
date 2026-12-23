@@ -42,13 +42,15 @@ class HardwareDiagnostics:
             return "e1000: RX register snapshot" in self.serial.read_text(errors="replace")
 
         if self.legacy:
+            expect("/bin/rxsnap.uelf", "rxsnap: redacted software counters only")
+            assert not snapshot_logged()
             expect("rxsnap", "Snapshot logged to kernel logger")
             wait(snapshot_logged, "e1000 driver snapshot")
             expect("hdainfo", "HDA 1.0")
             expect("hdatone 440x 150", "usage: hdatone")
             expect("hdatone 440 150", "7200 frames written")
         else:
-            expect("rxsnap", "rxsnap: LEGACY only")
+            expect("rxsnap", "rxsnap: redacted software counters only")
             expect("hdainfo", "hdainfo: LEGACY only")
             expect("hdatone 440 150", "hdatone: LEGACY only")
             assert not shown("7200 frames written") and not snapshot_logged()

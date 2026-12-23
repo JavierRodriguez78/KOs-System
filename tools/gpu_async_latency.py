@@ -89,7 +89,7 @@ def boot(name, order, iso, seed, cpus, gpu_env, quiet):
             wait(lambda: "gpucompute: posted done " in d.log(), "gpucompute posted", 300)
             posted = [l for l in d.log().splitlines() if l.startswith("gpucompute: posted ")]
             d.start_mouse()
-            d.command("cpustat stream 400", r"cpustat-stream: .*")
+            d.command("cpustat record 400", r"cpustat-stream: .*")
             d.command(f"gpucompute latency {order}", r"gpucompute: host=.*")      # again if keys were lost
             wait(lambda: "gpucompute: latency loaded" in d.log(), "the model", 120)
             d.typ("cube3d 320 240 --hardware")

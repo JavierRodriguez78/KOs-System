@@ -572,6 +572,13 @@ E1000Driver::Health E1000Driver::health() {
     return health_;
 }
 
+void E1000Driver::software_counters(Health& h, TxStats& tx, RxStats& rx) {
+    TxGuard guard(tx_lock_);
+    h = health_;
+    tx = tx_stats_;
+    rx = rx_stats(); // atomic software fields, no access to device or rings
+}
+
 void E1000Driver::set_online_locked(bool online) {
     if (health_.online == online) return;
     health_.online = online;
@@ -689,9 +696,10 @@ bool ReadHealth(E1000Driver::Health& out) {
     return true;
 }
 bool ReadCounters(E1000Driver::Health& h, E1000Driver::TxStats& tx, E1000Driver::RxStats& rx) {
-    if (!ReadHealth(h)) return false;
-    tx = g_e1000_instance->tx_stats();
-    rx = g_e1000_instance->rx_stats();
+    // The active instance is published at boot and remains pinned. Do not
+    // invoke tx_stats(), which reclaims DMA descriptors as a side effect.
+    if (!g_e1000_instance) return false;
+    g_e1000_instance->software_counters(h, tx, rx);
     return true;
 }
 void Service() {

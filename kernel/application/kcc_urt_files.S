@@ -12,6 +12,8 @@
     .section .rodata.kcc_files,"a",@progbits
 KCC_FILE(kcc_urt_c, "application/kcc_urt.c")
 KCC_FILE(kcc_inc_user_syscall_h, "include/kos/user_syscall.h")
+KCC_FILE(kcc_inc_e1000_stats_h, "include/kos/e1000_stats.h")
+KCC_FILE(kcc_inc_cpu_sample_h, "include/kos/cpu_sample.h")
 KCC_FILE(kcc_inc_gfx_h, "include/kos/gfx.h")
 KCC_FILE(kcc_inc_audio_h, "include/kos/audio.h")
 KCC_FILE(kcc_inc_gfx3d_h, "include/kos/gfx3d.h")

@@ -1,0 +1,90 @@
+name: Default LAN diagnostics
+
+on:
+  pull_request:
+    paths:
+      - 'kernel/cmake/**'
+      - 'kernel/src/lib/sysapi.cpp'
+      - 'kernel/src/net/**'
+      - 'kernel/src/process/**'
+      - 'kernel/include/net/**'
+      - 'kernel/include/process/**'
+      - 'kernel/arch/x86/**'
+      - 'kernel/user/**'
+      - 'tools/disk_image.py'
+      - 'tools/system_bin.py'
+      - 'tools/tests/system_bin_*'
+      - 'kernel/include/lib/system_bin*'
+      - 'kernel/include/kos/help_status.h'
+      - 'tools/portcheck_qemu_test.py'
+      - 'tools/browser_offline_test.py'
+      - 'tools/shell_scrollback_test.py'
+      - 'tools/ring3_kcurses_top_test.py'
+      - 'tools/ring3_help_test.py'
+      - 'disk/usr/share/desktop/browser.desktop'
+      - 'tools/tests/portcheck_policy_test.cpp'
+      - 'docker/**'
+      - '.github/workflows/portcheck.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'kernel/**'
+      - 'tools/disk_image.py'
+      - 'tools/system_bin.py'
+      - 'tools/tests/system_bin_*'
+      - 'kernel/include/lib/system_bin*'
+      - 'kernel/include/kos/help_status.h'
+      - 'tools/portcheck_qemu_test.py'
+      - 'tools/browser_offline_test.py'
+      - 'tools/shell_scrollback_test.py'
+      - 'tools/ring3_kcurses_top_test.py'
+      - 'tools/ring3_help_test.py'
+      - 'disk/usr/share/desktop/browser.desktop'
+      - '.github/workflows/portcheck.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  normal-image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash tools/ci_install_qemu_deps.sh
+      - name: Validate policy
+        run: |
+          g++ -std=c++17 -Wall -Wextra -Werror -I kernel/include tools/tests/portcheck_policy_test.cpp -o "$RUNNER_TEMP/portcheck-policy"
+          "$RUNNER_TEMP/portcheck-policy"
+          g++ -std=c++17 -Wall -Wextra -Werror -I kernel/include tools/tests/system_bin_manifest_test.cpp -o "$RUNNER_TEMP/system-bin-manifest"
+          "$RUNNER_TEMP/system-bin-manifest"
+          python3 -B tools/tests/system_bin_seed_test.py
+      - name: Normal build, isolated LAN, offline browser and console utilities
+        run: |
+          sudo unshare --net bash -ec '
+            ip link set dev lo up
+            exec setpriv --reuid "$1" --regid "$2" --init-groups bash -ec "
+              export KOS_QEMU_ACCEL=tcg
+              cmake -S . -B \"\$1/kos-portcheck\"
+              cmake --build \"\$1/kos-portcheck\" --parallel 4 --target portcheck-test ring3-browser-offline-test ring3-kcurses-top-test ring3-help-test
+            " _ "$3"
+          ' _ "$(id -u)" "$(id -g)" "$RUNNER_TEMP"
+
+  help-without-portcheck:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash tools/ci_install_qemu_deps.sh
+      - name: Catalog reflects disabled manifest entries
+        run: |
+          sudo unshare --net bash -ec '
+            ip link set dev lo up
+            exec setpriv --reuid "$1" --regid "$2" --init-groups bash -ec "
+              export KOS_QEMU_ACCEL=tcg
+              cmake -S . -B \"\$1/kos-help-disabled\" -DKOS_NORMAL_PORTCHECK=OFF -DKOS_USER_PORTCHECK=OFF
+              cmake --build \"\$1/kos-help-disabled\" --parallel 4 --target iso diskimg
+              python3 -B tools/ring3_help_test.py \"\$1/kos-help-disabled/mykernel.iso\" \"\$1/kos-help-disabled/images/kos-seed.img\" --disabled-profile
+            " _ "$3"
+          ' _ "$(id -u)" "$(id -g)" "$RUNNER_TEMP"

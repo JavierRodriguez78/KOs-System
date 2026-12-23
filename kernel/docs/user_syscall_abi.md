@@ -56,6 +56,8 @@ nivel, la tarea, CR3 y su pila privilegiada antes de despachar.
 | 1 | 46, TOP_PANEL | búfer, bytes, modo | Solo el monitor integrado con terminal concedida. Modo 0: geometría visible y contadores CPU (140 bytes); modo 1: copia de una trama de celdas (80×25, 4000 bytes). No da acceso al framebuffer ni a otras terminales. |
 | 1 | 47, TRUSTED_UTC | destino, 24, 0 | 0. UTC y margen solo si la referencia de arranque es fiable; si no, estado específico con hora y margen a cero. [Política UTC](browser-utc.md). |
 | 1 | 48, ENTROPY | destino, 1–64, 0 | 0 al copiar todos los bytes de semilla de hardware; error sin copiar si no hay fuente o se agotan los intentos. [Política de entropía](browser-entropy.md). |
+| 1 | 92, PROCESS_CONTROL | PID aislado, operación 1–3, 0 | Concesión exacta de ejecutable verificado; propietario o root; 0 petición aceptada. |
+| 1 | 93, E1000_STATS | destino, 100, versión de snapshot 1 | Contadores software e1000 redaccionados; sin NIC, flags y contadores a cero. |
 
 Errores: -1 contexto no apto, -2 ruta no encontrada, -5 fallo de E/S,
 -9 handle no concedido, inválido o de modo incorrecto, -11 reintentar
@@ -351,6 +353,16 @@ de su propia terminal que se retira al salir, cancelar o cerrar la pestaña.
 Reutiliza la lista del UID actual y los contadores agregados; necesita
 dos muestras para estimar CPU a partir de diferencias de ticks.
 
+En #418, /bin/sleep.uelf reutiliza SLEEP_TICKS con tramos de hasta 100
+ticks, redondeo y margen de fase para milisegundos positivos (0–60000).
+No reintenta E_AGAIN en un bucle activo. El padre permanece bloqueado
+en WaitUser hasta la salida o el plazo; una consola en primer plano
+puede cancelar con Ctrl+C sin conceder al hijo lectura de entrada.
+El comando yield sin ruta cede el turno de la propia shell, mientras
+que /bin/yield.uelf llama a YIELD una vez en su propio contexto Ring 3.
+No se añaden syscalls ni privilegios para estas utilidades.
+
+
 ## Eco ICMP de usuario
 
 El lanzador concede hasta cuatro inicios al applet ping, no a los ELF
@@ -380,3 +392,67 @@ datos gráficos o geográficos suministrados por el proceso.
 No requiere concesión: cualquier programa aislado puede leer el reloj.
 El runtime de kcc-user lo usa para `clock`, `time`, `sleep_ms` y
 `kos_uptime_us`.
+
+## Solicitud de ejecución privada (opcode 96, #415)
+
+KOS_SC_EXEC_REQUEST, selector ABI 1, acepta EBX = puntero a
+kos_user_exec_request_t, ECX = sizeof(kos_user_exec_request_t), EDX = 0.
+El formato es argc (1..15), bytes (1..256), y argv de 256 bytes con
+argumentos terminados en NUL ya separados. Cada argumento ocupa como máximo
+128 bytes incluyendo su terminador; solo argv[0] no puede ser vacío.
+El resto del buffer debe ser cero. No contiene UID, GID ni permisos.
+
+Solo el frontal verificado /bin/run-kcc-user.uelf recibe el permiso de
+entregar una petición; los demás procesos obtienen E_ACCESS. Se rechazan
+tamaños/formatos incorrectos, direcciones inválidas y una segunda petición.
+El kernel copia los datos antes de que termine el proceso. El padre
+autorizado los recoge únicamente tras una salida correcta y recolección;
+la petición se descarta al cancelar o fallar. El servicio verifica ruta
+privada, marca ELF y credenciales de la sesión original antes de crear
+el hijo. No es un exec/spawn general ni concede acceso a ejecutables del
+sistema.
+
+### Control de procesos (#417)
+
+KOS_SC_PROCESS_CONTROL (92, ABI 1): EBX = PID aislado de 32 bits con bit alto,
+ECX = 1 (kill), 2 (suspend), 3 (resume), EDX = 0. No punteros ni credenciales
+del usuario. Solo una operación ligada al PID y la imagen ELF32 verificada
+por el lanzador interactivo de /bin; el kernel vuelve a comprobar identidad,
+propiedad, destino y estado bajo el bloqueo del planificador. Root autorizado
+puede administrar otros procesos Ring 3 autenticados, no hilos del kernel.
+Retorna OK para petición aceptada, E_AGAIN para estado incompatible,
+E_ACCESS para permiso insuficiente, E_NOT_FOUND para ID obsoleto o inexistente,
+E_ARGUMENT para selector inválido. El frontend muestra acceso/ausencia
+sin distinguirlos. No sustituye PROC_CANCEL (23), que conserva su concesión
+estrecha independiente. La suspensión remota se confirma con PROCESS_LIST;
+el tiempo de sueño original se conserva al reanudar. Los IDs no se reutilizan
+durante el mismo arranque.
+
+
+### Contadores e1000 (#419)
+
+KOS_SC_E1000_STATS (93, ABI 1) copia kos_e1000_stats_t de 100 bytes a
+una dirección de usuario válida. ECX = 100, EDX = 1 (versión del
+snapshot). E_ARGUMENT si el tamaño no coincide, E_VERSION si la versión
+no coincide, E_ADDRESS si el destino no es escribible, sin copia parcial.
+Sin adaptador activo se retorna OK, tamaño/versión y campos restantes
+a cero. Flags 1: e1000 activo, 2: enlace arriba (sólo si está activo).
+Contadores de 32 bits módulo 2^32, salud/TX bajo bloqueo y RX muestreado
+independientemente. No accede a registros MMIO, no reclama descriptores
+ni envía tráfico. No contiene punteros, DMA, índices de ring, MAC, IP ni
+datos de paquetes. Disponible en cualquier contexto Ring 3 válido.
+
+### Telemetría CPU (#420)
+
+CPU_SAMPLE (94): EBX destino escribible, ECX 440, EDX secuencia (0 =
+la más reciente). Copia completa de kos_cpu_sample_t, esquema 1,
+con tamaño, versión, secuencia, número de muestras retenidas, ventana,
+máscaras de CPUs detectadas/en línea/válidas, datos agregados y deltas
+por CPU. No hay punteros, identificadores de tareas, APIC IDs ni contenido
+de eventos de entrada. E_AGAIN si no hay muestras, E_NOT_FOUND para una
+secuencia fuera del historial, E_ARGUMENT para tamaño incorrecto,
+E_ADDRESS para destino no permitido. No altera el planificador.
+CPU_RECORD (95): EBX segundos 0..3600, ECX=EDX=0. Solo una petición exacta
+del frontend cpustat verificado e iniciado por root en primer plano.
+Configura únicamente el plazo de captura serial pasiva (0 detiene);
+no cambia prioridad, cuotas ni afinidad. Otros contextos reciben E_ACCESS.

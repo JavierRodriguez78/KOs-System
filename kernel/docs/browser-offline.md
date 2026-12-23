@@ -31,3 +31,15 @@ From a host with QEMU and mtools installed:
 
 The test starts a disposable protected VM with the network card disabled,
 at one and four vCPUs. It uses real input and the resulting framebuffer.
+
+### Installed executable (#411)
+
+The normal FAT32 seed contains the verified ELF32 /bin/browser.uelf. Start it
+from the desktop menu, with browser, or with /bin/browser.uelf from a
+graphical terminal. Use browser --help to check actual Ring 3 execution.
+All three entry points use the same installed image and protected loader.
+The launcher rejects missing, stale and substituted binaries, including a
+private lookalike. The bundled pages, images and session history are
+unchanged; network navigation and JavaScript remain disabled. Existing
+disks require the matching executable from a trusted new seed; the build
+does not overwrite a persistent disk.

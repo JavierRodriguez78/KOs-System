@@ -12,6 +12,7 @@ extern "C" {
 #include <drivers/net/e1000/e1000.hpp>
 namespace kos::drivers::net::e1000 {
 bool ReadHealth(E1000Driver::Health& out);
+// Read-only cached software statistics; never polls or reclaims descriptors.
 bool ReadCounters(E1000Driver::Health& h, E1000Driver::TxStats& tx, E1000Driver::RxStats& rx);
 void Service();
 }

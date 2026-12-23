@@ -315,7 +315,7 @@ static bool StartsWith(const char* s, const char* prefix) {
 
 struct ProtectedDesktopApp { const int8_t* name; bool running; uint32_t uid; };
 static ProtectedDesktopApp s_player{"player", false, 0};
-static ProtectedDesktopApp s_browser{"browser", false, 0};
+static ProtectedDesktopApp s_browser{"/bin/browser.uelf", false, 0};
 
 static void RunProtectedDesktopApp(ProtectedDesktopApp& app) {
     const auto* users = kos::services::GetUserService();
@@ -323,7 +323,13 @@ static void RunProtectedDesktopApp(ProtectedDesktopApp& app) {
     if (user && user->uid == __atomic_load_n(&app.uid, __ATOMIC_ACQUIRE)) {
         const int8_t* const argv[] = {app.name};
         int8_t out[128] = {};
-        kos::sys::RunIsolatedCommand(1, argv, out, sizeof(out), nullptr);
+        int32_t code = 0;
+        const auto result = kos::sys::RunIsolatedCommand(1, argv, out, sizeof(out), &code);
+        if (&app == &s_browser && (result != 0 || code != 0)) {
+            kos::lib::serial_write("[WM] browser launch failed: ");
+            kos::lib::serial_write(out);
+            kos::lib::serial_write("\n");
+        }
     }
     __atomic_store_n(&app.running, false, __ATOMIC_RELEASE);
 }
@@ -334,7 +340,9 @@ static void LaunchProtectedBrowser() { RunProtectedDesktopApp(s_browser); }
 static bool LaunchDesktopApp(const DesktopAppEntry& app) {
     // Match exact trusted aliases; do not execute arbitrary desktop entry text.
     const bool player = StrEq(app.exec, "builtin:player") || StrEq(app.exec, "/bin/player.elf");
-    const bool browser = StrEq(app.exec, "builtin:browser");
+    // Old .desktop files are compatible, but both spellings now resolve
+    // the same installed protected ELF. No embedded or legacy fallback.
+    const bool browser = StrEq(app.exec, "/bin/browser.uelf") || StrEq(app.exec, "builtin:browser");
     if (browser && kos::kernel::LegacyExecutionEnabled()) return false;
     if ((player || browser) && !kos::kernel::LegacyExecutionEnabled()) {
         ProtectedDesktopApp& target = browser ? s_browser : s_player;

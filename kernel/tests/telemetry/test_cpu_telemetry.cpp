@@ -68,6 +68,37 @@ static void windows() {
     CHECK(s.ticks == 0x50 + 0x20 && s.background_ticks == 4 && s.background_units == 10 && s.complete);
 }
 
+static void cores() {
+    Sample s;
+    Counters a{}, b{};
+    a.now_us=1000000; b.now_us=2000000;
+    a.cpus=b.cpus=2; a.detected=b.detected=4; a.online_mask=b.online_mask=9;
+    a.core[0]={100,200,30}; b.core[0]={140,260,40};
+    a.core[3]={100,200,20}; b.core[3]={180,220,50};
+    Build(a,b,nullptr,0,0,0,s);
+    CHECK(s.complete && s.detected==4 && s.online_mask==9 && s.valid_mask==9);
+    CHECK(s.ticks==200 && s.cpu_permille==600 && s.background_ticks==40 && s.background_permille==200);
+    CHECK(s.core[0].busy_ticks==40 && s.core[0].idle_ticks==60 && s.core[0].cpu_permille==400);
+    CHECK(s.core[3].busy_ticks==80 && s.core[3].idle_ticks==20 && s.core[3].cpu_permille==800);
+    CHECK(s.core[1].cpu_permille==kNone && s.core[2].cpu_permille==kNone);
+    b.online_mask=3; b.core[1]={100,100,0};
+    Build(a,b,nullptr,0,0,0,s);
+    CHECK(!s.complete && s.valid_mask==1 && s.ticks==100);
+    b.online_mask=9; b.core[3]=a.core[3]; b.core[0]={260,300,40};
+    Build(a,b,nullptr,0,0,0,s);
+    CHECK(!s.complete && s.valid_mask==1);
+    a.online_mask=b.online_mask=1;a.cpus=b.cpus=1;
+    a.core[0]={0xfffffff0u,0xfffffff0u,0xfffffff0u};b.core[0]={24,44,4};
+    Build(a,b,nullptr,0,0,0,s);
+    CHECK(s.complete && s.ticks==100 && s.core[0].busy_ticks==40 &&
+          s.core[0].idle_ticks==60 && s.core[0].background_ticks==20);
+    b.now_us=a.now_us-1;
+    Build(a,b,nullptr,0,0,0,s);
+    CHECK(!s.complete && !s.valid_mask && !s.ticks);
+    Build(Counters{},b,nullptr,0,0,0,s);
+    CHECK(!s.complete && !s.valid_mask && !s.ticks);
+}
+
 static void frames() {
     Sample s;
     Counters a = at(1000000, 1, 0, 0), b = at(2000000, 1, 50, 50);
@@ -216,6 +247,7 @@ static void quota_budget() {
 int main() {
     percentiles();
     windows();
+    cores();
     frames();
     input();
     model();

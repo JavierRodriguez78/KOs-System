@@ -156,7 +156,7 @@ def collect(iso, seed, name, uelf=None, dwell=DWELL_S):
             def drawing():
                 return any(s["frames"] for s in d.stats()[-2:])
 
-            d.command(f"cpustat stream {seconds + 180}", r"cpustat-stream: .*")
+            d.command(f"cpustat record {seconds + 180}", r"cpustat-stream: .*")
             if program:
                 # Before the load, which would lose keys. Its terminal waits
                 # for it: the other commands go to a new one.

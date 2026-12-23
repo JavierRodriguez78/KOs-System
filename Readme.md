@@ -147,8 +147,9 @@ Also see the [login](docs/media/screenshot-login.png),
 - Shell with the same prompt and commands in text and graphics mode; system commands run in their own threads. Paths with spaces and accents work in quotes (`cd "/home/mi proyecto"`).
 - Userland programs: `ls`, `cat`, `echo`, `pwd`, `cd`, `mkdir`, `mv`, `rm`, `tree`, `free`, `date`, `top` (htop-like, per-CPU), `lscpu`, `lshw`, `ifconfig`, `ping`, `traceroute`, `ss`, `smpbench`, `fputest`, `gfxdemo`, `cube3d`, `gpuinfo`, `gputri`, `gpuscene`, `gpucompute`, `playwav`, `playogg`, `player`, `audiodemo`, `reboot`, `shutdown` and more.
 - The former `sshd` simulator is not shipped with new images. In protected mode, `sshd` reports that KOs does not implement an SSH server and opens no port. An old `/bin/sshd.elf` remains blocked.
-- **`kcc-user`** is an isolated C compiler with floating point, `long long` and the bundled 3D renderer. The graphical and text IDEs support protected C projects. The original `kcc` and standalone `ide.elf` remain legacy tools.
-- **Interactive `top` and `help`** use the protected [kcurses panel ABI](kernel/docs/kcurses-ring3.md). `top` is read-only and shows the current UID's processes; `help` provides searchable command sheets with syntax, examples and availability, without executing the examples.
+- **`kcc-user`** is installed as `/bin/kcc-user.uelf`, a verified isolated C compiler with floating point, `long long` and the bundled 3D renderer. The graphical and text IDEs support protected C projects. The original `kcc` and standalone `ide.elf` remain legacy tools.
+- **KCurses demo** is installed as `/bin/kcurses.uelf`; `kcurses_demo` and `kcursers_demo` are aliases for the same verified Ring 3 executable.
+- **Interactive `top` and `help`** use the protected [kcurses panel ABI](kernel/docs/kcurses-ring3.md). `top` is read-only and shows the current UID's processes; `help` is installed as `/bin/help.uelf` and provides searchable command sheets with syntax, examples, requirements and actual launch state, without executing the examples.
 - `hello` / `neofetch` displays the KOs logo and system information; `logo32` opens the logo in a graphical window.
 - Kernel services: user accounts and login, journal, network manager (IPv4, ARP, ICMP, UDP, DNS), optional bounded TCP profiles, and init daemon. Demo accounts use development-only authentication, not production credentials.
 
@@ -157,9 +158,15 @@ Also see the [login](docs/media/screenshot-login.png),
 - **Intel e1000 and IPv4:** ARP, DHCP/static configuration, ICMP, UDP and DNS; descriptor reuse, recovery, bounded traffic and local fixtures are covered by the [integration tests](kernel/docs/net-integration.md).
 - **Real TCP over IPv4 (opt-in lwIP):** client and server, send/receive, retransmission, window handling, FIN/cancellation, reconnect, bounded backlog and memory. Dedicated builds exercise local and e1000 connections from isolated Ring 3 apps, typed asynchronous DNS, owned handles, per-process capabilities and cleanup on exit. Normal images do not expose unrestricted sockets.
 - **Web transport:** a separate opt-in build (`KOS_TCP_LWIP=ON`, `KOS_USER_NET_WEB=ON`) permits explicit root-authorized DNS and outbound routed IPv4 TCP to ports 80/443 with trusted RDSEED. DNS and TCP grants remain independent; ordinary launches are denied. This is transport, not HTTP, TLS, DNSSEC, a public TCP service or an Internet-ready browser. See [the web egress profile](kernel/docs/net-integration.md#opt-in-web-egress-profile-164).
-- **Diagnostics:** `ping` accepts hostnames or IPv4, `traceroute` uses ICMP/UDP and a graphical route map with approximate country/ASN markers, `mac status` shows session and original MAC. Real `ss` inventory is read-only in dedicated test images (root sees all live rows, other UIDs their own); normal images still report it unavailable.
+- **Process inventory:** `ps` and `threads` are independent verified Ring 3 executables in `/bin`, using the same read-only UID-scoped snapshot as `top`; thread IDs, public PIDs, CPU, state and runtime are shown without kernel threads.
+- **Process control:** `kill`, `suspend`, and `resume` are verified Ring 3 executables in `/bin`. They accept a PID from `ps` or a hexadecimal thread ID, enforce ownership in the kernel, and never control kernel threads.
+- **Waiting and yielding:** `sleep <ms>` runs `/bin/sleep.uelf` (0–60000 ms) with blocking scheduler waits and foreground cancellation. Bare `yield` yields the shell itself; `/bin/yield.uelf` yields only its Ring 3 child.
+- **CPU telemetry:** cpustat (verified /bin/cpustat.uelf) shows aggregate and per-core history, online/offline state and a cancellable live stream in both consoles. Passive serial recording for measurements is separately root-authorized.
+- **Diagnostics:** `ping` accepts hostnames or IPv4, `traceroute` (installed as `/bin/traceroute.uelf`) uses ICMP/UDP and a graphical route map with approximate country/ASN markers, `mac status` shows session and original MAC. Real `ss` inventory is read-only in dedicated test images (root sees all live rows, other UIDs their own); normal images still report it unavailable. The normal image also installs [`portcheck`](kernel/docs/portcheck.md) as `/bin/portcheck.uelf`: a root-only Ring 3 KCurses diagnostic for one private on-link IPv4 address, with open/refused/no-reply states and passive service evidence. The Docker image boots its controlled QEMU with trusted entropy; generic images preserve the explicit entropy policy.
 
 ### Native browser (offline prototype)
+
+- Installed as /bin/browser.uelf; launch from the desktop or with browser in a graphical terminal. The kernel verifies the exact Ring 3 image.
 
 - The protected graphical **KOs Browser** opens four bundled pages from its address bar: `kos:/home`, `kos:/guide`, `kos:/about` and `kos:/media`. It has relative URL handling, bounded HTML/DOM parsing, CSS cascade and layout, reflow, scrolling (including the wheel), in-memory history and synthetic PNG/JPEG assets.
 - No live Internet pages, JavaScript execution, arbitrary local-file URLs or production certificate trust yet. The [browser roadmap](kernel/docs/browser-architecture.md) covers the remaining runtime, TLS/certificates, HTTP and scripting work. See the [offline browser guide](kernel/docs/browser-offline.md) for controls and testing.
@@ -389,7 +396,7 @@ root@kos:/# ps            # scheduler view: running, ready and sleeping tasks
 root@kos:/# threads       # every thread with its state and priority
 ```
 
-In protected mode, run migrated commands by name and your own isolated programs with `run-kcc-user`. An unrecognized command does not fall back to an old `/bin/*.elf`. Legacy app packaging and development are documented in the [KCC guide](kernel/docs/kcc.md).
+In protected mode, run migrated commands by name and your own isolated programs with `run-kcc-user` (installed as `/bin/run-kcc-user.uelf`). The demo `runuser` is installed as `/bin/runuser.uelf`. An unrecognized command does not fall back to an old `/bin/*.elf`. Legacy app packaging and development are documented in the [KCC guide](kernel/docs/kcc.md).
 
 ### Network diagnostics
 
@@ -435,7 +442,7 @@ The real on-disk path remains `/home/users/UID`.
 
 ```text
 cd /home/examples
-kcc-user -o /home/users/0/hola.uelf ./hola.c
+kcc-user --project -o /home/users/0/hola.uelf ./hola.c
 run-kcc-user /home/users/0/hola.uelf
 ```
 
@@ -510,8 +517,10 @@ from your private home, `/home/examples` or the read-only
 protected Ogg test reports elapsed time, not process CPU time.
 `audiodemo` plays a default tone (or `audiodemo play HZ MS`). Its old
 hardware and mixer diagnostics remain legacy-only. In both shells,
-`hdatone`, `hdainfo` and the raw network snapshot `rxsnap` require an
-explicit **LEGACY** boot; root does not bypass this in protected mode.
+`hdatone` and `hdainfo` require an explicit **LEGACY** boot.
+`netstats` and `rxsnap` use verified Ring 3 executables to expose only
+cached e1000 software counters; the old raw `rxsnap` command is confined
+to LEGACY. Root does not bypass the protected-mode boundary.
 Use `audiodemo play 440 2000`, `lshw` and `ifconfig` for protected playback
 and inventory. The Music Player opens from **A → Music Player** in protected
 mode, or with `player [FILE...]` in a graphical terminal. It uses isolated

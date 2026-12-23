@@ -4,6 +4,11 @@
 #include <kos/user_syscall.h>
 #include <kos/web_renderer.h>
 #include <kos/user_net.h>
+#include <kos/e1000_stats.h>
+#include <kos/cpu_sample.h>
+#include <lib/cpu_sample_snapshot.hpp>
+#include <lib/e1000_stats_snapshot.hpp>
+#include <drivers/net/e1000/e1000_poll.h>
 #include <kos/user_dns.h>
 #include <kos/user_system.h>
 #include <kernel/trusted_utc.hpp>
@@ -134,6 +139,17 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
                 result = frame.ebx != KOS_SC_STDIN ? KOS_SC_E_HANDLE :
                          (frame.ecx || frame.edx ? KOS_SC_E_ARGUMENT : scheduler->ReadUserConsole());
                 break;
+            case KOS_SC_EXEC_REQUEST: {
+                if (!scheduler->CanRequestUserExec()) { result = KOS_SC_E_ACCESS; break; }
+                kos_user_exec_request_t request{};
+                if (frame.ecx != sizeof(request) || frame.edx) { result = KOS_SC_E_ARGUMENT; break; }
+                if (uaccess::CopyFromUser(&request, sizeof(request), frame.ebx, frame.ecx) != uaccess::Result::Ok) {
+                    result = KOS_SC_E_ADDRESS;
+                    break;
+                }
+                result = scheduler->SubmitUserExec(request);
+                break;
+            }
             case KOS_SC_BUILD_PUBLISH:
                 result = kos::lib::PublishUserBuild(frame.ebx, frame.ecx, frame.edx);
                 break;
@@ -355,9 +371,11 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
 #ifdef KOS_USER_DNS_PRIVATE
                 if (op == KOS_SC_DNS_POLL) { result = KOS_SC_E_OPERATION; break; }
 #endif
-                if (smp::CurrentCpu() != 0) { result = KOS_SC_E_UNSUPPORTED; break; }
+                // Deny ungranted DNS consistently on every CPU. Only an authorized
+                // request may reach the CPU0-only resolver and its arguments.
                 const auto owner = scheduler->GetUserNetworkGrant(op).owner;
                 if (!owner) { result = KOS_SC_E_ACCESS; break; }
+                if (smp::CurrentCpu() != 0) { result = KOS_SC_E_UNSUPPORTED; break; }
                 if (op == KOS_SC_DNS_START) {
                     char name[KOS_SC_DNS_MAX_NAME];
                     if (!frame.ecx || frame.ecx > sizeof(name)) { result = KOS_SC_E_ARGUMENT; break; }
@@ -426,6 +444,55 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
                          uaccess::Result::Ok ? KOS_SC_OK : KOS_SC_E_ADDRESS;
                 break;
             }
+            case KOS_SC_CPU_SAMPLE: {
+                if (frame.ecx != sizeof(kos_cpu_sample_t)) { result = KOS_SC_E_ARGUMENT; break; }
+                if (uaccess::CheckWritable(frame.ebx, sizeof(kos_cpu_sample_t)) != uaccess::Result::Ok) {
+                    result = KOS_SC_E_ADDRESS; break;
+                }
+                process::telemetry::Sample sample{};
+                uint32_t have = 0;
+                if (!process::telemetry::Read(frame.edx, sample, have)) {
+                    result = have ? KOS_SC_E_NOT_FOUND : KOS_SC_E_AGAIN;
+                    break;
+                }
+                const auto public_sample = kos::lib::MakeCpuSample(sample, have);
+                result = uaccess::CopyToUser(frame.ebx, &public_sample, sizeof(public_sample), sizeof(public_sample)) ==
+                         uaccess::Result::Ok ? KOS_SC_OK : KOS_SC_E_ADDRESS;
+                break;
+            }
+            case KOS_SC_CPU_RECORD:
+                if (frame.ebx > KOS_CPU_RECORD_MAX_S || frame.ecx || frame.edx)
+                    result = KOS_SC_E_ARGUMENT;
+                else if (kos::arch::x86::smp::CurrentCpu() != 0 ||
+                         !scheduler->ConsumeCpuRecordGrant(frame.ebx)) result = KOS_SC_E_ACCESS;
+                else {
+                    process::telemetry::Stream(frame.ebx);
+                    result = KOS_SC_OK;
+                }
+                break;
+            case KOS_SC_E1000_STATS: {
+                if (frame.ecx != sizeof(kos_e1000_stats_t)) {
+                    result = KOS_SC_E_ARGUMENT; break;
+                }
+                if (frame.edx != KOS_E1000_STATS_VERSION) {
+                    result = KOS_SC_E_VERSION; break;
+                }
+                if (uaccess::CheckWritable(frame.ebx, sizeof(kos_e1000_stats_t)) != uaccess::Result::Ok) {
+                    result = KOS_SC_E_ADDRESS; break;
+                }
+                using namespace kos::drivers::net::e1000;
+                E1000Driver::Health h{};
+                E1000Driver::TxStats tx{};
+                E1000Driver::RxStats rx{};
+                const bool active = ReadCounters(h, tx, rx);
+                const auto info = kos::lib::MakeE1000Stats(active, h, tx, rx);
+                result = uaccess::CopyToUser(frame.ebx, &info, sizeof(info), sizeof(info)) ==
+                         uaccess::Result::Ok ? KOS_SC_OK : KOS_SC_E_ADDRESS;
+                break;
+            }
+            case KOS_SC_PROCESS_CONTROL:
+                result = frame.edx ? KOS_SC_E_ARGUMENT : scheduler->ControlUserWithGrant(frame.ebx, frame.ecx);
+                break;
             case KOS_SC_PROC_CANCEL:
                 result = frame.ecx || frame.edx ? KOS_SC_E_ARGUMENT : scheduler->CancelUserWithGrant(frame.ebx);
                 break;

@@ -19,7 +19,7 @@ WORKDIR /src
 COPY . .
 
 # Out-of-source build; the iso and diskimg targets also compile the /bin apps.
-RUN cmake -S /src -B /build -G "Unix Makefiles" \
+RUN cmake -S /src -B /build -G "Unix Makefiles" -DKOS_TRUSTED_VM_ENTROPY=ON \
     && cmake --build /build --target iso diskimg -j"$(nproc)" \
     && mkdir -p /out \
     && cp /build/mykernel.iso /out/mykernel.iso \

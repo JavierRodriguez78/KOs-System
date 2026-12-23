@@ -1,20 +1,29 @@
 # Portcheck: TCP diagnostics in Ring 3
 
-The trusted bundled shell applet uses the shared kcurses surface, not direct
-screen access. It runs in protected mode, in the foreground as root. The
-normal image keeps the diagnostic grant disabled. Enable it explicitly in a
-separate build:
+Portcheck is included in the normal image as the Ring 3 system executable
+`/bin/portcheck.uelf`. It shares the trusted applet implementation and kcurses
+surface with the other tools. The kernel checks that the installed ELF matches
+the current kernel's embedded build before giving the foreground root process
+its bounded diagnostic capability. A copied, modified or user-provided ELF
+does not acquire this capability.
 
-    cmake -S . -B /tmp/kos-portcheck -DKOS_TCP_LWIP=ON -DKOS_USER_PORTCHECK=ON
+    cmake -S . -B /tmp/kos-portcheck
     cmake --build /tmp/kos-portcheck --parallel 4 --target iso diskimg
 
-Use trusted hardware entropy. QEMU requires explicitly authorized VM RDSEED
-(see [browser entropy](browser-entropy.md)); the test runner authorizes it
-only on its disposable ISO.
+No special network build flag is necessary for a normal image. Explicitly
+selected network/test fixtures keep their original, separate grant policy.
+Older persistent disks are not overwritten: install the matching executable
+from the new seed (or boot a new disposable seed) after rebuilding.
 
     portcheck 192.168.1.10 22 23 80 443
-    portcheck --text 192.168.1.10 22 443
+    /bin/portcheck.uelf --text 192.168.1.10 22 443
     portcheck --help
+
+Trusted entropy is still required: the Docker build explicitly opts into
+its operator-controlled QEMU VM entropy and supplies a compatible CPU.
+Generic physical/VM ISOs preserve the existing explicit entropy boot policy
+(see [browser entropy](browser-entropy.md)); unsupported or unauthorized
+entropy fails closed, never falling back to predictable randomness.
 
 Targets must be a single on-link private IPv4 address on a network you are
 authorized to diagnose; the kernel rejects public and off-link addresses.
@@ -41,4 +50,12 @@ and address restrictions. No external targets are contacted.
 
     g++ -std=c++17 -Wall -Wextra -Werror -I kernel/include tools/tests/portcheck_policy_test.cpp -o /tmp/portcheck-policy-test
     /tmp/portcheck-policy-test
-    python3 tools/portcheck_qemu_test.py /tmp/kos-portcheck/mykernel.iso /tmp/kos-portcheck/images/kos-seed.img
+    cmake --build /tmp/kos-portcheck --target portcheck-test
+
+Local verification on the normal build: the seed contains a VFAT
+`/bin/portcheck.uelf` (ELF32/i386) identical to the trusted kernel build.
+All four synthetic QEMU profiles passed (text and graphical, 1 and 4 vCPU).
+A fifth text profile corrupts one byte of the disposable executable and
+checks that the launcher refuses it; ordinary Ring 3 TCP and DNS
+requests remain denied. The opt-in web and DNS fixture CMake profiles
+retain their original network capability definitions.

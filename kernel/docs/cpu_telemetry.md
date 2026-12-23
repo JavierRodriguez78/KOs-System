@@ -23,14 +23,29 @@ root@kos:/# cpuload 2 15
 cpuload: 2 background threads for 15 s
 ```
 
-`cpustat [N]` prints the last N samples (5 by default; 64 are kept). The
-same lines also go to the serial log, prefixed `cpustat: `. In the kernel,
-`kos::process::telemetry::Copy()` returns them
-([`cpu_telemetry.hpp`](../include/process/cpu_telemetry.hpp)).
+cpustat is now a verified Ring 3 ELF installed as /bin/cpustat.uelf.
+cpustat [N] prints the last N samples (default 5, maximum 64) in either
+console, with the aggregate followed by a row for each detected CPU.
+Offline CPUs have no values; online CPUs whose window is not yet
+measurable are marked sample=unavailable. The aggregate derives from the
+same valid core deltas, and topology changes mark a window incomplete.
+Normal foreground aggregate lines are also mirrored to the serial log
+with the stable cpustat: prefix; core rows have cpustat-core: instead.
 
-`cpustat stream S` writes each new sample to the serial log for S seconds
-(0 stops it). Typing is input, and the terminal's drawing takes CPU, so a data
-set (#81) is taken this way, with nobody typing.
+cpustat stream S is an interactive, bounded 1–3600 second stream:
+the process sleeps in the scheduler between samples, prints new sequences
+and can be cancelled with Ctrl+C without affecting another terminal.
+cpustat record S is the explicit low-disturbance serial recorder used
+by the CPU research tools (0 stops it; 1–3600 seconds). It replaces their
+old asynchronous stream spelling. Only an authenticated root foreground
+launch of the verified ELF can configure that passive logger; it never
+changes CPU quotas or scheduling. The recorder retains the historical
+cpustat-stream acknowledgment and aggregate serial format. For data sets
+it avoids rendering the terminal and typing during the measurement.
+
+In the kernel, telemetry::Copy() still returns the bounded history for
+the adaptive service. User CPU_SAMPLE (94, ABI 1, 440-byte schema 1)
+returns the newest sample or one retained sequence, as a value copy.
 
 ## A sample
 

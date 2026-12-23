@@ -276,7 +276,7 @@ def run(iso, seed, graphical, temp, clock=False, tabs=False, trace_fd=None, trac
                             wait(lambda: panel_visible("Pulsa Q o Intro."), "first tab waiting")
                             click(x + 126, y - 10)
                             wait(lambda: (pos := tab_origin()) and pos[0] == x + 116, "second tab selected")
-                            command("kcursers_demo")
+                            command("/bin/kcurses.uelf")
                             wait(lambda: panel_visible("Pulsa Q o Intro."), "second tab waiting")
                             key("q")
                             wait(lambda: text_visible("cursers: fin"), "second tab exits")
@@ -350,7 +350,7 @@ def run(iso, seed, graphical, temp, clock=False, tabs=False, trace_fd=None, trac
                         wait(lambda: glyph_text_origin(shot(), "reached in 2 hops", bytes.fromhex("4ade80"), 1),
                              "UDP port unreachable at destination marks success", 20)
                         assert trace_geo == [], trace_geo
-                        type_text("traceroute -m 2 route.test")
+                        type_text("/bin/traceroute.uelf -m 2 route.test")
                         key("ret")
                         wait(lambda: trace_hops == route + route, "second trace", 35)
                         wait(lambda: trace_geo == ["ES", "US"], "geo DNS for measured public hops", 22)

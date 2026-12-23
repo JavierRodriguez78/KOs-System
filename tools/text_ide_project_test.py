@@ -141,7 +141,7 @@ def run(iso, seed, work, cpus=1, isolated=False):
                         key("f9")
                         visible("program finished with code 0", 60)
                         key("spc")
-                        open_project("/home/users/0/ring project/project.kcc")
+                        open_project("/home/users/0/ring project/project name.kcc")
                         key("f5")
                         visible("Build OK:", 60)
                         key("f9")
@@ -274,7 +274,7 @@ def prepare_isolated(image, work, text_mode=False):
             '  puts("argument ok"); return 37;\n}\n'
             if project == sample else '#include "broken.h"\nint main(void) { return calculate(); }\n'
         )
-        host("mcopy", "-i", image, manifest, folder + "/project.kcc")
+        host("mcopy", "-i", image, manifest, folder + ("/project name.kcc" if project == sample else "/project.kcc"))
         host("mcopy", "-i", image, source, folder + "/" + entry)
         if project == "bad":
             header.write_text("int calculate(void) {\n    return missing_value;\n}\n")

@@ -9,9 +9,9 @@
 #include <lib/serial.hpp>
 #include <kernel/boot_options.hpp>
 #include <lib/sysapi.hpp>
+#include <lib/system_bin.hpp>
 #include <console/threaded_shell.hpp>
 #ifndef KOS_BUILD_APPS
-#include <console/runuser.hpp>
 #endif
 #include <drivers/gpu/virtio_gpu.hpp>
 #include <graphics/terminal.hpp>
@@ -65,17 +65,10 @@ struct ThreadedCommandContext {
 
 // Individual command thread implementations
 extern "C" void cmd_help_thread();
-extern "C" void cmd_ps_thread();
-extern "C" void cmd_threads_thread();
 extern "C" void cmd_pipes_thread();
 extern "C" void cmd_tasks_thread();
 extern "C" void cmd_mkpipe_thread();
 extern "C" void cmd_rmpipe_thread();
-extern "C" void cmd_kill_thread();
-extern "C" void cmd_suspend_thread();
-extern "C" void cmd_resume_thread();
-extern "C" void cmd_sleep_thread();
-extern "C" void cmd_yield_thread();
 extern "C" void cmd_logo_thread();
 extern "C" void cmd_logo32_thread();
 
@@ -434,12 +427,6 @@ void ThreadedShell::RunCommandLine() {
     if (!argc || !argv[0][0]) return;
     const char* command = argv[0];
 
-#ifndef KOS_BUILD_APPS
-    if (String::strcmp(command, "runuser", 7) == 0 && command[7] == 0) {
-        RunUserHello((uint32_t)argc, argv, terminal);
-        return;
-    }
-#endif
     if (kos::lib::String::strcmp(command, "cd") == 0) {
         if (argc > 2) TTY::Write("Usage: cd [directory]\n");
         else if (kos::console::user_home::ChangeDirectory(argc == 2 ? argv[1] : "/") != 0)
@@ -449,6 +436,14 @@ void ThreadedShell::RunCommandLine() {
 #ifndef KOS_BUILD_APPS
     if (kos::kernel::power::HandleConsole(argc, argv, !queued_command)) return;
 #endif
+    // Bare yield acts on this terminal's own shell thread. Explicit
+    // /bin/yield.uelf is a separate, unprivileged Ring 3 child.
+    if (kos::lib::system_bin::Equal(command, "yield")) {
+        if (argc != 1) { TTY::Write("Usage: yield\n"); return; }
+        SchedulerAPI::YieldThread();
+        TTY::Write("yield: shell resumed\n");
+        return;
+    }
     // Embedded apps and ELFs receive the same complete argv.
     if (auto* entry = kos::console::CommandRegistry::Find(argv[0])) {
         kos::sys::SetArgs(argc, argv, input_buffer);
@@ -468,9 +463,9 @@ void ThreadedShell::RunCommandLine() {
         TTY::Write("  help           - Show this help (threaded)\n");
         TTY::Write("  PgUp / PgDn    - Review earlier output at the shell prompt\n");
         TTY::Write("  clear / cls    - Clear this terminal and its scrollback\n");
-        TTY::Write("  ps             - Show scheduler statistics (threaded)\n");
-        TTY::Write("  threads        - Show all threads (threaded)\n");
-        TTY::Write("  yield          - Yield CPU to other threads\n");
+        TTY::Write("  ps             - List own Ring 3 processes\n");
+        TTY::Write("  threads        - List own Ring 3 threads\n");
+        TTY::Write("  yield          - Yield this shell; /bin/yield.uelf yields a child\n");
         CommandRegistry::PrintHardwareDiagnosticsHelp();
         TTY::Write("  gpuinfo        - virtio-gpu device and control queue\n");
         TTY::Write("  gputri         - Window with a triangle drawn by the virtual GPU\n");
@@ -482,10 +477,10 @@ void ThreadedShell::RunCommandLine() {
         TTY::Write("  mousespace [w h]- Calibrate mouse to desktop resolution\n");
         TTY::Write("  mousespace auto - Auto calibrate mouse desktop space\n");
         TTY::Write("\nThread Management:\n");
-        TTY::Write("  kill <id>      - Kill thread by ID (hex)\n");
-        TTY::Write("  suspend <id>   - Suspend thread by ID (hex)\n");
-        TTY::Write("  resume <id>    - Resume thread by ID (hex)\n");
-        TTY::Write("  sleep <ms>     - Sleep current thread (decimal ms)\n");
+        TTY::Write("  kill <id>      - Terminate authorized Ring 3 process\n");
+        TTY::Write("  suspend <id>   - Suspend authorized Ring 3 process\n");
+        TTY::Write("  resume <id>    - Resume authorized Ring 3 process\n");
+        TTY::Write("  sleep <ms>     - Wait 0..60000 ms in Ring 3\n");
         TTY::Write("\nPipe Commands:\n");
         TTY::Write("  pipes          - Show all active pipes (threaded)\n");
         TTY::Write("  mkpipe <name>  - Create a new pipe (threaded)\n");
@@ -498,7 +493,7 @@ void ThreadedShell::RunCommandLine() {
         TTY::Write("  mqrecv <q> [n] - Receive IPC message\n");
         
         TTY::Write("\nCPU telemetry:\n");
-        TTY::Write("  cpustat [N|stream S] - Last N one-second samples: CPU, input latency, RAM, background work\n");
+        TTY::Write("  cpustat [N|stream S|record S] - Ring 3 CPU telemetry\n");
         TTY::Write("  cpuload T S [B] [fg] - Load: T threads for S seconds, in bursts of B (background unless fg)\n");
         TTY::Write("  cpuquota [on|off|-10|-5|0|+5|+10 [S]|sweep S] - Background CPU quota\n");
         TTY::Write("  cpumodel [test] - The adaptive CPU model; test: its self-check\n");
@@ -532,55 +527,6 @@ void ThreadedShell::RunCommandLine() {
         // On the desktop, a window: the compositor would paint over pixels
         // put straight on the framebuffer
         if (!kos::ui::logowin::Open()) kos::console::PrintLogoFramebuffer32();
-        input_buffer_pos = 0;
-        return;
-    }
-
-    // Fast-path: 'ps' (scheduler stats) prints inline for reliability
-    if (String::strcmp((const int8_t*)command, (const int8_t*)"ps", 2) == 0 && command[2] == '\0') {
-        if (g_scheduler) {
-            g_scheduler->PrintTaskList();
-        } else {
-            TTY::Write("Scheduler not initialized\n");
-        }
-        input_buffer_pos = 0;
-        return;
-    }
-
-    // Fast-path: CPU and desktop telemetry (#80). `cpustat [N]` prints the
-    // last N samples (5 by default, at most 64); the lines also go to the
-    // serial log, prefixed `cpustat:`, for tools/cpu_telemetry_test.py.
-    if (String::strcmp((const int8_t*)command, (const int8_t*)"cpustat", 7) == 0 && command[7] == '\0') {
-        // `cpustat stream N`: each new sample to the serial log for N seconds
-        if (args && String::strcmp((const int8_t*)args, (const int8_t*)"stream", 6) == 0 && (args[6] == ' ' || !args[6])) {
-            uint32_t seconds = 0;
-            const char* p = args + 6;
-            while (*p == ' ') ++p;
-            for (; *p >= '0' && *p <= '9' && seconds < 100000; ++p) seconds = seconds * 10 + (uint32_t)(*p - '0');
-            kos::process::telemetry::Stream(seconds);
-            char line[64];
-            kos::sys::snprintf(line, sizeof line, "cpustat-stream: %u s\n", seconds);
-            TTY::Write(line);
-            kos::lib::serial_write(line);
-            input_buffer_pos = 0;
-            return;
-        }
-        uint32_t n = 5;
-        if (args && *args >= '0' && *args <= '9') {
-            n = 0;
-            for (const char* p = args; *p >= '0' && *p <= '9' && n < 1000; ++p) n = n * 10 + (uint32_t)(*p - '0');
-        }
-        if (n == 0) n = 1;
-        if (n > kos::process::telemetry::kHistory) n = kos::process::telemetry::kHistory;
-        static kos::process::telemetry::Sample samples[kos::process::telemetry::kHistory];
-        const uint32_t got = kos::process::telemetry::Copy(samples, n);
-        if (!got) TTY::Write("cpustat: no samples yet (one a second after boot)\n");
-        for (uint32_t i = 0; i < got; ++i) {
-            char line[384];
-            kos::process::telemetry::Format(samples[i], line, sizeof line);
-            TTY::Write(line); TTY::Write("\n");
-            kos::lib::serial_write("cpustat: "); kos::lib::serial_write(line); kos::lib::serial_write("\n");
-        }
         input_buffer_pos = 0;
         return;
     }
@@ -1201,26 +1147,12 @@ void* ThreadedShell::GetCommandEntryPoint(const char* command) {
     // Map commands to thread entry points
     if (String::strcmp((const int8_t*)command, (const int8_t*)"help", 4) == 0) {
         return (void*)cmd_help_thread;
-    } else if (String::strcmp((const int8_t*)command, (const int8_t*)"ps", 2) == 0) {
-        return (void*)cmd_ps_thread;
-    } else if (String::strcmp((const int8_t*)command, (const int8_t*)"threads", 7) == 0) {
-        return (void*)cmd_threads_thread;
     } else if (String::strcmp((const int8_t*)command, (const int8_t*)"pipes", 5) == 0) {
         return (void*)cmd_pipes_thread;
     } else if (String::strcmp((const int8_t*)command, (const int8_t*)"mkpipe", 6) == 0) {
         return (void*)cmd_mkpipe_thread;
     } else if (String::strcmp((const int8_t*)command, (const int8_t*)"rmpipe", 6) == 0) {
         return (void*)cmd_rmpipe_thread;
-    } else if (String::strcmp((const int8_t*)command, (const int8_t*)"kill", 4) == 0) {
-        return (void*)cmd_kill_thread;
-    } else if (String::strcmp((const int8_t*)command, (const int8_t*)"suspend", 7) == 0) {
-        return (void*)cmd_suspend_thread;
-    } else if (String::strcmp((const int8_t*)command, (const int8_t*)"resume", 6) == 0) {
-        return (void*)cmd_resume_thread;
-    } else if (String::strcmp((const int8_t*)command, (const int8_t*)"sleep", 5) == 0) {
-        return (void*)cmd_sleep_thread;
-    } else if (String::strcmp((const int8_t*)command, (const int8_t*)"yield", 5) == 0) {
-        return (void*)cmd_yield_thread;
     } else if (String::strcmp((const int8_t*)command, (const int8_t*)"logo", 4) == 0) {
         return (void*)cmd_logo_thread;
     } else if (String::strcmp((const int8_t*)command, (const int8_t*)"logo32", 6) == 0) {
@@ -1305,16 +1237,16 @@ extern "C" void cmd_help_thread() {
     TTY::Write("=== KOS Threaded Shell Commands ===\n");
     TTY::Write("System Commands:\n");
     TTY::Write("  help           - Show this help (threaded)\n");
-    TTY::Write("  ps             - Show scheduler statistics (threaded)\n");
-    TTY::Write("  threads        - Show all threads (threaded)\n");
-    TTY::Write("  yield          - Yield CPU to other threads\n");
+    TTY::Write("  ps             - List own Ring 3 processes\n");
+    TTY::Write("  threads        - List own Ring 3 threads\n");
+    TTY::Write("  yield          - Yield this shell; /bin/yield.uelf yields a child\n");
     TTY::Write("  mousespace [w h]- Calibrate mouse to desktop resolution\n");
     TTY::Write("  mousespace auto - Auto calibrate mouse desktop space\n");
     TTY::Write("\nThread Management:\n");
-    TTY::Write("  kill <id>      - Kill thread by ID (hex)\n");
-    TTY::Write("  suspend <id>   - Suspend thread by ID (hex)\n");
-    TTY::Write("  resume <id>    - Resume thread by ID (hex)\n");
-    TTY::Write("  sleep <ms>     - Sleep current thread (decimal ms)\n");
+    TTY::Write("  kill <id>      - Terminate authorized Ring 3 process\n");
+    TTY::Write("  suspend <id>   - Suspend authorized Ring 3 process\n");
+    TTY::Write("  resume <id>    - Resume authorized Ring 3 process\n");
+    TTY::Write("  sleep <ms>     - Wait 0..60000 ms in Ring 3\n");
     TTY::Write("\nPipe Commands:\n");
     TTY::Write("  pipes          - Show all active pipes (threaded)\n");
     TTY::Write("  mkpipe <name>  - Create a new pipe (threaded)\n");
@@ -1334,37 +1266,12 @@ extern "C" void cmd_help_thread() {
     SchedulerAPI::ExitThread();
 }
 
-extern "C" void cmd_ps_thread() {
-    if (g_scheduler) {
-        g_scheduler->PrintTaskList();
-    } else {
-        TTY::Write("Scheduler not available\n");
-    }
-    SchedulerAPI::ExitThread();
-}
-
-extern "C" void cmd_threads_thread() {
-    if (g_thread_manager) {
-        g_thread_manager->PrintAllThreads();
-    } else {
-        TTY::Write("Thread manager not available\n");
-    }
-    SchedulerAPI::ExitThread();
-}
-
 extern "C" void cmd_pipes_thread() {
     if (g_pipe_manager) {
         g_pipe_manager->PrintAllPipes();
     } else {
         TTY::Write("Pipe manager not available\n");
     }
-    SchedulerAPI::ExitThread();
-}
-
-extern "C" void cmd_yield_thread() {
-    TTY::Write("Yielding CPU from command thread...\n");
-    SchedulerAPI::YieldThread();
-    TTY::Write("Command thread resumed\n");
     SchedulerAPI::ExitThread();
 }
 
@@ -1390,28 +1297,6 @@ extern "C" void cmd_rmpipe_thread() {
     } else {
         TTY::Write("Failed to remove pipe or pipe not found\n");
     }
-    SchedulerAPI::ExitThread();
-}
-
-extern "C" void cmd_kill_thread() {
-    TTY::Write("Kill command - thread ID required\n");
-    SchedulerAPI::ExitThread();
-}
-
-extern "C" void cmd_suspend_thread() {
-    TTY::Write("Suspend command - thread ID required\n");
-    SchedulerAPI::ExitThread();
-}
-
-extern "C" void cmd_resume_thread() {
-    TTY::Write("Resume command - thread ID required\n");
-    SchedulerAPI::ExitThread();
-}
-
-extern "C" void cmd_sleep_thread() {
-    TTY::Write("Sleep command - sleeping for 1 second\n");
-    SchedulerAPI::SleepThread(1000);
-    TTY::Write("Sleep command finished\n");
     SchedulerAPI::ExitThread();
 }
 

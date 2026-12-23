@@ -1,0 +1,7 @@
+# Immutable integrity reference for the installed executable.
+.section .rodata
+.global kos_netstats_user_begin, kos_netstats_user_end
+kos_netstats_user_begin:
+    .incbin "@KOS_USER_NETSTATS_ELF@"
+kos_netstats_user_end:
+.section .note.GNU-stack,"",@progbits

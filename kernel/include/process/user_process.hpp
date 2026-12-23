@@ -13,6 +13,9 @@ namespace kos::process {
         int32_t terminal = -1;
         uint32_t terminal_window = 0;
         bool grant_stdin = false;
+        uint32_t cpu_record_seconds = 0; // verified foreground root passive recorder only
+        bool grant_cpu_record = false;
+        bool grant_cancel = false; // Foreground sleep only: Ctrl+C, not input.
         bool grant_top_panel = false;  // Trusted foreground monitor only.
         bool grant_ping = false;
         bool grant_trace = false;
@@ -31,6 +34,9 @@ namespace kos::process {
 #endif
         static constexpr uint8_t TcpFixtureListener = 3, TcpFixtureLocalClient = 4;
         static constexpr uint8_t TcpLocalServer = 5, TcpLocalClient = 6, TcpPrivateServer = 7, TcpPrivateClient = 8, TcpPortcheck = 9;
+        uint32_t control_pid = 0; // Exact verified /bin control target; never inherited.
+        uint8_t control_operation = 0;
+        bool grant_exec_request = false; // Verified launcher only: one deferred private exec.
         // Nonzero, kernel-assigned pair for one isolated web document.
         uint32_t web_document = 0, web_origin = 0;
         bool stream_stdout = false; // Explicitly granted by a trusted launcher.

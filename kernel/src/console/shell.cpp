@@ -4,7 +4,6 @@
 #include <kernel/boot_options.hpp>
 
 #include <console/shell.hpp>
-#include <console/runuser.hpp>
 #include <console/tty.hpp>
 #include <lib/string.hpp>
 #include <lib/command_line.hpp>
@@ -17,6 +16,7 @@
 // sys API utilities are declared in stdio.hpp
 #include <lib/stdio.hpp>
 #include <lib/sysapi.hpp>
+#include <lib/system_bin.hpp>
 // Logo printer
 #include <console/logo.hpp>
 #include <graphics/framebuffer.hpp>
@@ -304,10 +304,6 @@ void Shell::ExecuteCommand(const int8_t* command) {
     if (argc < 0) { tty.Write(command_line::Message(argc)); return; }
     if (!argc || !argv[0][0]) return;
     const int8_t* prog = argv[0];
-    if (String::strcmp(prog, "runuser", 7) == 0 && prog[7] == 0) {
-        RunUserHello((uint32_t)argc, argv);
-        return;
-    }
     if (kos::lib::String::strcmp(prog, "cd") == 0) {
         if (argc > 2) tty.Write("Usage: cd [directory]\n");
         else if (kos::console::user_home::ChangeDirectory(argc == 2 ? argv[1] : "/") != 0)
@@ -521,28 +517,6 @@ void Shell::ExecuteCommand(const int8_t* command) {
 
 
 
-    // Built-in: show scheduler statistics
-    if (String::strcmp(prog, (const int8_t*)"ps", 2) == 0 &&
-        (prog[2] == 0)) {
-        if (!g_scheduler) {
-            tty.Write("Scheduler not initialized\n");
-        } else {
-            tty.Write("Scheduler Statistics:\n");
-            tty.Write("  Current task ID: ");
-            tty.WriteHex(SchedulerAPI::GetCurrentThreadId());
-            tty.Write("\n");
-
-            tty.Write("  Total tasks: ");
-            tty.WriteHex(g_scheduler->GetTaskCount());
-            tty.Write("\n");
-
-            tty.Write("  Scheduling enabled: ");
-            tty.Write(g_scheduler->IsSchedulingEnabled() ? "Yes" : "No");
-            tty.Write("\n");
-        }
-        return;
-    }
-
     // Built-in: whoami
     if (String::strcmp(prog, (const int8_t*)"whoami", 6) == 0 && (prog[6] == 0)) {
         const auto* usvc = kos::services::GetUserService();
@@ -603,116 +577,11 @@ void Shell::ExecuteCommand(const int8_t* command) {
         return;
     }
 
-    // Built-in: detailed thread list
-    if (String::strcmp(prog, (const int8_t*)"threads", 7) == 0 &&
-        (prog[7] == 0)) {
-        if (g_scheduler) {
-            g_scheduler->PrintTaskList();
-        } else {
-            tty.Write("Scheduler not initialized\n");
-        }
-        return;
-    }
-
-    // Built-in: kill thread
-    if (String::strcmp(prog, (const int8_t*)"kill", 4) == 0 &&
-        (prog[4] == 0) && argc >= 2) {
-        uint32_t thread_id = 0;
-        // Simple hex parsing for thread ID
-        const int8_t* id_str = argv[1];
-        for (int i = 0; id_str[i]; i++) {
-            thread_id <<= 4;
-            if (id_str[i] >= '0' && id_str[i] <= '9') {
-                thread_id += id_str[i] - '0';
-            } else if (id_str[i] >= 'a' && id_str[i] <= 'f') {
-                thread_id += id_str[i] - 'a' + 10;
-            } else if (id_str[i] >= 'A' && id_str[i] <= 'F') {
-                thread_id += id_str[i] - 'A' + 10;
-            }
-        }
-        
-        if (SchedulerAPI::KillThread(thread_id)) {
-            tty.Write("Thread killed successfully\n");
-        } else {
-            tty.Write("Failed to kill thread\n");
-        }
-        return;
-    }
-
-    // Built-in: suspend thread
-    if (String::strcmp(prog, (const int8_t*)"suspend", 7) == 0 &&
-        (prog[7] == 0) && argc >= 2) {
-        uint32_t thread_id = 0;
-        // Simple hex parsing for thread ID
-        const int8_t* id_str = argv[1];
-        for (int i = 0; id_str[i]; i++) {
-            thread_id <<= 4;
-            if (id_str[i] >= '0' && id_str[i] <= '9') {
-                thread_id += id_str[i] - '0';
-            } else if (id_str[i] >= 'a' && id_str[i] <= 'f') {
-                thread_id += id_str[i] - 'a' + 10;
-            } else if (id_str[i] >= 'A' && id_str[i] <= 'F') {
-                thread_id += id_str[i] - 'A' + 10;
-            }
-        }
-        
-        if (SchedulerAPI::SuspendThread(thread_id)) {
-            tty.Write("Thread suspended successfully\n");
-        } else {
-            tty.Write("Failed to suspend thread\n");
-        }
-        return;
-    }
-
-    // Built-in: resume thread
-    if (String::strcmp(prog, (const int8_t*)"resume", 6) == 0 &&
-        (prog[6] == 0) && argc >= 2) {
-        uint32_t thread_id = 0;
-        // Simple hex parsing for thread ID
-        const int8_t* id_str = argv[1];
-        for (int i = 0; id_str[i]; i++) {
-            thread_id <<= 4;
-            if (id_str[i] >= '0' && id_str[i] <= '9') {
-                thread_id += id_str[i] - '0';
-            } else if (id_str[i] >= 'a' && id_str[i] <= 'f') {
-                thread_id += id_str[i] - 'a' + 10;
-            } else if (id_str[i] >= 'A' && id_str[i] <= 'F') {
-                thread_id += id_str[i] - 'A' + 10;
-            }
-        }
-
-        if (SchedulerAPI::ResumeThread(thread_id)) {
-            tty.Write("Thread resumed successfully\n");
-        } else {
-            tty.Write("Failed to resume thread\n");
-        }
-        return;
-    }
-
-    // Built-in: sleep current thread
-    if (String::strcmp(prog, (const int8_t*)"sleep", 5) == 0 &&
-        (prog[5] == 0) && argc >= 2) {
-        uint32_t ms = 0;
-        // Simple decimal parsing for milliseconds
-        const int8_t* ms_str = argv[1];
-        for (int i = 0; ms_str[i]; i++) {
-            if (ms_str[i] >= '0' && ms_str[i] <= '9') {
-                ms = ms * 10 + (ms_str[i] - '0');
-            }
-        }
-        
-        tty.Write("Sleeping for ");
-        tty.WriteHex(ms);
-        tty.Write(" ms...\n");
-        SchedulerAPI::SleepThread(ms);
-        return;
-    }
-
-    // Built-in: yield current task (if any)
-    if (String::strcmp(prog, (const int8_t*)"yield", 5) == 0 &&
-        (prog[5] == 0)) {
-        tty.Write("Yielding CPU...\n");
+    // A bare yield must yield the shell itself, not a child process.
+    if (kos::lib::system_bin::Equal(prog, "yield")) {
+        if (argc != 1) { tty.Write("Usage: yield\n"); return; }
         SchedulerAPI::YieldThread();
+        tty.Write("yield: shell resumed\n");
         return;
     }
 
@@ -1012,13 +881,13 @@ void Shell::ExecuteCommand(const int8_t* command) {
     tty.Write("  shutdown --confirm - Power off (root only)\n");
         
         
-        tty.Write("  ps             - Show scheduler statistics\n");
-        tty.Write("  threads        - Show detailed thread list\n");
-        tty.Write("  yield          - Yield CPU to other tasks\n");
-        tty.Write("  kill <id>      - Kill thread by ID (hex)\n");
-        tty.Write("  suspend <id>   - Suspend thread by ID (hex)\n");
-        tty.Write("  resume <id>    - Resume thread by ID (hex)\n");
-        tty.Write("  sleep <ms>     - Sleep current thread (decimal ms)\n");
+        tty.Write("  ps             - List own Ring 3 processes\n");
+        tty.Write("  threads        - List own Ring 3 threads\n");
+        tty.Write("  yield          - Yield this shell; /bin/yield.uelf yields a child\n");
+        tty.Write("  kill <id>      - Terminate authorized Ring 3 process\n");
+        tty.Write("  suspend <id>   - Suspend authorized Ring 3 process\n");
+        tty.Write("  resume <id>    - Resume authorized Ring 3 process\n");
+        tty.Write("  sleep <ms>     - Wait 0..60000 ms in Ring 3\n");
         tty.Write("  pipes          - Show all active pipes\n");
         tty.Write("  mkpipe <name>  - Create a new pipe\n");
         tty.Write("  rmpipe <name>  - Remove a pipe\n");

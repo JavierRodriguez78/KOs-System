@@ -20,15 +20,32 @@ from ring3_trace_fixture import trace_fixture
 import kos_keys
 
 
-def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, fresh_home=False, mutate=False, system=False, monitor=False, memory=False, fpu=False, smpbench=False, hardware=False, ping=False, trace=False, examples=False, legacy_trace=False, sshd_catalog=None, clear_shell=False, user_dns=False, dns_seed_mode=None):
+def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, fresh_home=False, mutate=False, system=False, monitor=False, memory=False, fpu=False, smpbench=False, hardware=False, ping=False, trace=False, examples=False, legacy_trace=False, sshd_catalog=None, clear_shell=False, user_dns=False, dns_seed_mode=None, trace_invalid=None):
     with ExitStack() as cleanup:
         directory = cleanup.enter_context(tempfile.TemporaryDirectory(prefix="kos-runuser-"))
         work = Path(directory)
         disk, serial, qmp, dump = (work / name for name in ("disk.img", "serial.log", "qmp.sock", "vga.bin"))
         shutil.copyfile(seed, disk)
         if trace:
-            catalog = subprocess.check_output(["mdir", "-i", str(disk), "::/bin"]).lower()
-            assert b"tracerou" not in catalog, "duplicate traceroute in the new seed"
+            trace_image = subprocess.check_output(["mtype", "-i", str(disk), "::/bin/traceroute.uelf"])
+            assert trace_image[:7] == b"\x7fELF\x01\x01\x01"
+            for retired in ("traceroute.elf", "tracerou.elf", "tracerouter.uelf"):
+                check = subprocess.run(["mdir", "-i", str(disk), "::/bin/" + retired], capture_output=True)
+                assert check.returncode != 0, f"duplicate traceroute: {retired}"
+            if trace_invalid == "missing":
+                subprocess.run(["mdel", "-i", str(disk), "::/bin/traceroute.uelf"], check=True)
+            elif trace_invalid == "foreign":
+                # Even a different real ELF cannot hold the trace capability.
+                other = work / "foreign.uelf"
+                other.write_bytes(subprocess.check_output(["mtype", "-i", str(disk), "::/bin/echo.elf"]))
+                subprocess.run(["mcopy", "-o", "-i", str(disk), str(other), "::/bin/traceroute.uelf"], check=True)
+            else:
+                for folder in ("::/home/users", "::/home/users/0"):
+                    if subprocess.run(["mdir", "-i", str(disk), folder], capture_output=True).returncode:
+                        subprocess.run(["mmd", "-i", str(disk), folder], check=True)
+                copy = work / "traceroute.uelf"
+                copy.write_bytes(trace_image)
+                subprocess.run(["mcopy", "-i", str(disk), str(copy), "::/home/users/0/traceroute.uelf"], check=True)
         if legacy_trace:
             # Even with a historical disk, the old executable must not run.
             legacy = work / "traceroute.elf"
@@ -119,7 +136,7 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
             return pair_names <= {q.split(b"\0", 1)[0] for q in dns_queries[pair_begin:]}
 
         fd, observed_hops = (cleanup.enter_context(trace_fixture(
-            ping=ping, dns_queries=dns_queries if ping or user_dns else None,
+            ping=ping, dns_queries=dns_queries if ping or user_dns or trace else None,
             dns_reply_gate=dns_pair_gate if user_dns else None))
                              if (trace or ping or user_dns) and adapter else (None, []))
         network = (["-netdev", f"socket,id=trace,fd={fd}", "-device",
@@ -378,6 +395,23 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
                             print("LEGACY text: PASS (one Ring 3 traceroute, old ELF not executed)")
                             return
                         elif trace:
+                            if trace_invalid:
+                                for spelling in ("traceroute", "/bin/traceroute.uelf"):
+                                    command(spelling + " route.test")
+                                    wait(lambda: "install matching /bin/traceroute.uelf" in screen().rsplit(spelling + " route.test", 1)[-1],
+                                         "invalid installed image rejected")
+                                assert not observed_hops and not dns_queries, (observed_hops, dns_queries)
+                                command("echo shell-ready")
+                                visible("\nshell-ready\n")
+                                q("quit")
+                                vm.wait(timeout=8)
+                                print(f"Traceroute {trace_invalid} ({cpus} vCPU): PASS (no DNS or probes)")
+                                return
+                            command("runuser trace-ungranted")
+                            visible("Trace capability denial PASS")
+                            command("/home/users/0/traceroute.uelf -m 1 127.0.0.1")
+                            visible("missing or unmarked KCC build")
+                            assert not observed_hops, observed_hops
                             command("traceroute -m 1 127.0.0.1")
                             visible("1  Reached 127.0.0.1")
                             command("traceroute -m 31 127.0.0.1")
@@ -396,9 +430,22 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
                                 wait(lambda: "2  Reached 192.0.2.9" in screen().rsplit("route.test", 1)[-1],
                                      "DNS A answers are traced")
                                 assert observed_hops == [1, 2, 1, 1, 2], observed_hops
+                                command("/bin/traceroute.uelf -m 2 route.test")
+                                wait(lambda: "2  Reached 192.0.2.9" in screen().rsplit("route.test", 1)[-1],
+                                     "absolute path traces same two hops")
+                                assert observed_hops == [1, 2, 1, 1, 2, 1, 2], observed_hops
                                 command("traceroute missing.test")
                                 visible("traceroute: could not resolve hostname (DNS A)")
-                                assert observed_hops == [1, 2, 1, 1, 2], observed_hops
+                                assert b"\x07missing\x04test\x00\x00\x01\x00\x01" in dns_queries, dns_queries
+                                assert observed_hops == [1, 2, 1, 1, 2, 1, 2], observed_hops
+                                command("traceroute -m 1 192.0.2.10")
+                                visible("* (timeout)")
+                                command("traceroute -m 30 192.0.2.10")
+                                visible("traceroute (Ring 3) to 192.0.2.10")
+                                key("q")
+                                visible("traceroute: stopped")
+                                command("echo shell-ready")
+                                visible("\nshell-ready\n")
                                 command("traceroute a..test")
                                 visible("traceroute: invalid hostname or IPv4 address")
                             else:
@@ -921,6 +968,10 @@ if __name__ == "__main__":
         run(iso, seed, 1, net=True, adapter=False)
     if mode == "--ping" and 1 in cpus:
         run(iso, seed, 1, ping=True, adapter=False)
+    if mode == "--traceroute":
+        for cpu in cpus:
+            for invalid in ("missing", "foreign"):
+                run(iso, seed, cpu, trace=True, adapter=True, trace_invalid=invalid)
     if mode == "--traceroute" and 1 in cpus:
         run(iso, seed, 1, trace=True, adapter=False)
         run(iso, seed, 1, trace=True, legacy_trace=True)

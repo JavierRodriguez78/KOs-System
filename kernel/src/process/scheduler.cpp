@@ -3,6 +3,10 @@
 #include <arch/x86/memory/tss.hpp>
 #include <common/panic.hpp>
 #include <process/scheduler.hpp>
+#include <process/task_id.hpp>
+#include <process/cpu_telemetry.hpp>
+#include <kos/cpu_sample.h>
+#include <lib/user_exec_request.hpp>
 #include <kos/web_renderer.h>
 #include <lib/libc/keys.h>
 #include <audio/audio_kernel.hpp>
@@ -94,7 +98,7 @@ void Scheduler::UnlockKeepIrqOff() { asm volatile("" ::: "memory"); lock.value =
 
 uint32_t Scheduler::AllocateTaskId() {
     uint32_t f = Lock();
-    uint32_t id = next_task_id++;
+    uint32_t id = AllocateFreshTaskId(next_task_id);
     Unlock(f);
     return id;
 }
@@ -137,6 +141,11 @@ uint32_t Scheduler::CreateUserTask(uint32_t pd, uint32_t ip, uint32_t user_top,
             ++target_length;
         if (target_length == sizeof(context->build_target) ||
             (target_length && (context->build_target[0] != '/' || context->uid == 0xFFFFFFFFu))) return 0;
+        if (bool(context->control_pid) != bool(context->control_operation) ||
+            (context->control_pid && (!(context->control_pid & kIsolatedPidBit) ||
+             context->control_pid == kIsolatedPidBit || context->uid == 0xffffffffu ||
+             context->control_operation > KOS_SC_CONTROL_RESUME))) return 0;
+        if (context->grant_cpu_record && (context->uid != 0 || context->cpu_record_seconds > KOS_CPU_RECORD_MAX_S)) return 0;
         inherited = *context;
         // Never expose unused bytes of the caller's context storage.
         for (uint32_t i = length; i < sizeof(inherited.cwd); ++i) inherited.cwd[i] = 0;
@@ -435,9 +444,15 @@ void Scheduler::FinishSwitch() {
     } else if (t->suspend_pending) {
         t->suspend_pending = 0;
         if (t->state != TASK_TERMINATED) {
-            RemoveFromReadyQueues(t);
-            RemoveFromSleeping(t);
-            t->state = TASK_SUSPENDED;
+            if (user_context(t)) {
+                // A request made while running must not detach a kernel
+                // wait dependency established before the CPU switched.
+                if (t->state != TASK_BLOCKED) StopUserLocked(t);
+            } else {
+                RemoveFromReadyQueues(t);
+                RemoveFromSleeping(t);
+                t->state = TASK_SUSPENDED;
+            }
         }
     }
     const bool wake_reaper = t->state == TASK_TERMINATED && QueueZombie(t);
@@ -526,7 +541,7 @@ uint32_t Scheduler::OnWakeIpi(uint32_t esp) {
     smp::PerCpu& c = smp::g_cpus[cpu];
     if (cur && c.irq_depth <= 1) {
         Thread* next = PeekHighestPriorityTask(cur, cpu);
-        if (next && (cur == c.idle || cur->kill_pending || (int)next->priority < (int)cur->priority ||
+        if (next && (cur == c.idle || cur->kill_pending || cur->suspend_pending || (int)next->priority < (int)cur->priority ||
                      (cur->background && bg_budget.Over(smp::OnlineCount(), RunningBackground())) ||
                      !CanRunOn(cur, cpu) || LeaveForOtherCpu(cur, cpu))) {
             RemoveFromReadyQueues(next);
@@ -688,7 +703,8 @@ bool Scheduler::TakeUserExit(uint32_t child, uint8_t& code, char* output,
 }
 
 ChildWait Scheduler::WaitUser(uint32_t child, uint32_t timeout_ticks, char* output,
-                             uint32_t capacity, ChildStatus& status, UserOutputSink sink, void* sink_ctx) {
+                             uint32_t capacity, ChildStatus& status, UserOutputSink sink, void* sink_ctx,
+                             kos_user_exec_request_t* exec_request) {
     if (!child || timeout_ticks > 0x7FFFFFFFu || !CanSwitchNow())
         return ChildWait::InvalidContext;
     const auto deadline = GetCurrentTick() + timeout_ticks;
@@ -739,6 +755,12 @@ ChildWait Scheduler::WaitUser(uint32_t child, uint32_t timeout_ticks, char* outp
                 answer.written = found->output_size;
                 for (uint32_t i = 0; i < answer.written; ++i) output[i] = found->output[i];
             }
+            if (exec_request) {
+                *exec_request = {};
+                if (result == ChildWait::Exited && answer.code == 0 &&
+                    found->context.grant_exec_request)
+                    *exec_request = found->exec_request;
+            }
             *found = {};
             status = answer;
             Unlock(flags);
@@ -757,12 +779,64 @@ ChildWait Scheduler::WaitUser(uint32_t child, uint32_t timeout_ticks, char* outp
     }
 }
 
+bool Scheduler::ConsumeCpuRecordGrant(uint32_t seconds) {
+    const auto flags = Lock();
+    const auto* actor = GetCurrentTask();
+    bool allowed = false;
+    if (actor && user_context(actor)) {
+        for (auto& item : user_completions) {
+            if (item.child != actor->task_id || item.reaped || item.exited || item.faulted || item.cancelled) continue;
+            if (item.context.uid == 0 && item.context.grant_cpu_record && item.context.cpu_record_seconds == seconds) {
+                allowed = true;
+                item.context.grant_cpu_record = false;
+            }
+            break;
+        }
+    }
+    Unlock(flags);
+    return allowed;
+}
+
+bool Scheduler::CanRequestUserExec() {
+    const auto flags = Lock();
+    const auto* task = GetCurrentTask();
+    bool allowed = false;
+    for (const auto& item : user_completions)
+        if (task && user_context(task) && item.child == task->task_id &&
+            item.context.grant_exec_request && !item.exited && !item.cancelled) {
+            allowed = true;
+            break;
+        }
+    Unlock(flags);
+    return allowed;
+}
+
+int32_t Scheduler::SubmitUserExec(const kos_user_exec_request_t& request) {
+    const char* argv[KOS_SC_EXEC_MAX_ARGS];
+    if (!kos::lib::user_exec::Decode(request, argv)) return KOS_SC_E_ARGUMENT;
+    const auto flags = Lock();
+    const auto* task = GetCurrentTask();
+    int32_t result = KOS_SC_E_ACCESS;
+    for (auto& item : user_completions) {
+        if (!task || !user_context(task) || item.child != task->task_id ||
+            !item.context.grant_exec_request || item.exited || item.cancelled) continue;
+        // Only the creating kernel thread can collect the request when this
+        // process exits successfully. Cancellation, faults and reaping discard it.
+        if (item.exec_request.argc) result = KOS_SC_E_EXISTS;
+        else { item.exec_request = request; result = KOS_SC_OK; }
+        break;
+    }
+    Unlock(flags);
+    return result;
+}
+
 bool Scheduler::RouteUserKey(int32_t terminal, uint32_t window, uint8_t key) {
     const auto flags = Lock();
     bool claimed = false;
     int32_t wake_cpu = -1;
     for (auto& item : user_completions) {
-        if (!item.child || !item.context.grant_stdin || item.exited || item.faulted ||
+        if (!item.child || (!item.context.grant_stdin && !(key == 3 && item.context.grant_cancel)) ||
+            item.exited || item.faulted ||
             item.cancelled || item.reaped || item.context.terminal != terminal ||
             item.context.terminal_window != window) continue;
         // Ambiguous foreground claims never deliver input to a second child.
@@ -1109,20 +1183,102 @@ uint32_t Scheduler::SnapshotUserProcesses(kos_proc_t* output, uint32_t capacity)
     return count;
 }
 
+// Scheduler lock held throughout authorization and mutation; task IDs
+// are never recycled during this boot. A foreign or kernel task is never
+// passed to the generic legacy thread-control endpoints.
+void Scheduler::StopUserLocked(Thread* task) {
+    task->suspended_sleep = task->state == TASK_SLEEPING;
+    RemoveFromReadyQueues(task);
+    RemoveFromSleeping(task);
+    task->state = TASK_SUSPENDED;
+}
+void Scheduler::ResumeUserLocked(Thread* task) {
+    const uint32_t remaining = task->sleep_until - current_tick;
+    if (task->suspended_sleep && remaining && remaining <= KOS_USER_SLEEP_MAX) {
+        task->state = TASK_SLEEPING;
+        task->next = sleeping_tasks;
+        sleeping_tasks = task;
+    } else AddToReadyQueue(task);
+    task->suspended_sleep = false;
+}
+
+int32_t Scheduler::ControlUserLocked(uint32_t tid, uint32_t uid, uint32_t actor_tid,
+                                      uint32_t operation, int32_t& wake_cpu) {
+    if (!tid || uid == 0xffffffffu || tid == actor_tid || tid == reaper_tid) return KOS_SC_E_ACCESS;
+    for (auto& item : user_completions) {
+        if (item.child != tid || item.reaped || item.exited || item.faulted || item.cancelled) continue;
+        auto* task = FindTask(tid);
+        if (!task || !user_context(task) || task->state == TASK_TERMINATED || task->kill_pending)
+            break;
+        if (item.context.uid == 0xffffffffu || (uid != 0 && uid != item.context.uid))
+            return KOS_SC_E_ACCESS;
+        if (operation < KOS_SC_CONTROL_KILL || operation > KOS_SC_CONTROL_RESUME)
+            return KOS_SC_E_ARGUMENT;
+        if (operation == KOS_SC_CONTROL_KILL) {
+            item.cancelled = true;
+            wake_cpu = RetireOtherLocked(task);
+            return KOS_SC_OK;
+        }
+        if (operation == KOS_SC_CONTROL_SUSPEND) {
+            if (task->suspend_pending || task->state == TASK_SUSPENDED) return KOS_SC_E_AGAIN;
+            // Do not change the state of a task with a kernel wait dependency.
+            if (task->state != TASK_READY && task->state != TASK_RUNNING && task->state != TASK_SLEEPING)
+                return KOS_SC_E_AGAIN;
+            if (task->on_cpu) {
+                task->suspend_pending = 1;
+                wake_cpu = task->last_cpu;
+            } else StopUserLocked(task);
+            return KOS_SC_OK;
+        }
+        if (task->suspend_pending) {
+            task->suspend_pending = 0; // cancel an outstanding stop
+            // SwitchTo may already have skipped enqueueing this running
+            // task. Restore that enqueue before FinishSwitch releases it.
+            if (task->on_cpu && task->state == TASK_RUNNING &&
+                current_task[task->last_cpu] != task) AddToReadyQueue(task);
+        }
+        else if (task->state == TASK_SUSPENDED && !task->on_cpu) {
+            ResumeUserLocked(task);
+            if (task->state == TASK_READY) wake_cpu = task->cpu_affinity;
+        } else return KOS_SC_E_AGAIN;
+        return KOS_SC_OK;
+    }
+    return KOS_SC_E_NOT_FOUND;
+}
+
 int32_t Scheduler::ControlUserProcess(uint32_t tid, bool has_credential, uint32_t uid, int32_t operation) {
-    if (!tid) return -2;
+    int32_t wake_cpu = -1;
     const auto flags = Lock();
-    bool allowed = false, found = false;
-    for (const auto& item : user_completions) {
-        if (item.child != tid || item.reaped || !FindTask(tid)) continue;
-        found = true;
-        allowed = has_credential && (uid == 0 || (uid != 0xFFFFFFFFu && uid == item.context.uid));
-        break;
+    const auto* actor = GetCurrentTask();
+    const auto result = ControlUserLocked(tid, has_credential ? uid : 0xffffffffu,
+                                         actor ? actor->task_id : 0, operation, wake_cpu);
+    Unlock(flags);
+    if (wake_cpu >= 0) smp::SendWake(static_cast<uint32_t>(wake_cpu));
+    return result == KOS_SC_OK ? 0 : (result == KOS_SC_E_NOT_FOUND ? -2 : -1);
+}
+
+int32_t Scheduler::ControlUserWithGrant(uint32_t pid, uint32_t operation) {
+    if (!(pid & kIsolatedPidBit) || pid == kIsolatedPidBit) return KOS_SC_E_ARGUMENT;
+    if (operation < KOS_SC_CONTROL_KILL || operation > KOS_SC_CONTROL_RESUME) return KOS_SC_E_ARGUMENT;
+    int32_t wake_cpu = -1, result = KOS_SC_E_ACCESS;
+    const auto flags = Lock();
+    const auto* actor = GetCurrentTask();
+    if (actor && user_context(actor)) {
+        for (auto& item : user_completions) {
+            if (item.child != actor->task_id || item.reaped || item.exited || item.faulted || item.cancelled)
+                continue;
+            if (item.context.control_pid != pid || item.context.control_operation != operation) break;
+            // One attempted operation per verified frontend, even if denied.
+            item.context.control_pid = 0;
+            item.context.control_operation = 0;
+            result = ControlUserLocked(pid & ~kIsolatedPidBit, item.context.uid,
+                                       actor->task_id, operation, wake_cpu);
+            break;
+        }
     }
     Unlock(flags);
-    if (!found) return -2;
-    if (!allowed || operation != KOS_PROC_OP_KILL) return -1;
-    return KillTask(tid) ? 0 : -2;
+    if (wake_cpu >= 0) smp::SendWake(static_cast<uint32_t>(wake_cpu));
+    return result;
 }
 
 int32_t Scheduler::CancelUserWithGrant(uint32_t pid) {
@@ -1339,6 +1495,23 @@ void Scheduler::GetBackgroundQuota(uint32_t& permille, uint32_t& ticks_left, uin
     ticks_left = bg_budget.Limited() && !lapsed ? bg_budget.expires_tick - current_tick : 0;
     expirations = bg_budget.expirations + (lapsed ? 1 : 0);
     Unlock(f);
+}
+
+void Scheduler::ReadCpuTelemetryCounters(telemetry::Counters& out) {
+    const auto flags = Lock();
+    out.detected = smp::DetectedCount();
+    out.cpus = out.online_mask = out.busy_ticks = out.idle_ticks = out.background_ticks = 0;
+    static_assert(smp::kMaxCpus == telemetry::kCpuSlots);
+    for (uint32_t i=0; i<smp::kMaxCpus; ++i) {
+        const auto& p = smp::g_cpus[i];
+        if (!p.online) continue;
+        ++out.cpus;
+        out.online_mask |= 1u<<i;
+        auto& c = out.core[i];
+        c.busy=p.busy_ticks; c.idle=p.idle_ticks; c.background=p.background_ticks;
+        out.busy_ticks+=c.busy; out.idle_ticks+=c.idle; out.background_ticks+=c.background;
+    }
+    Unlock(flags);
 }
 
 uint32_t Scheduler::CountReadyTasks() {

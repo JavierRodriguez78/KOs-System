@@ -1,17 +1,51 @@
-/* Included by the protected user applets; the catalog never executes commands. */
+/* Included by the standalone protected help ELF; never executes commands. */
 typedef struct kos_help_entry {
     const char* name;
     const char* category;
-    const char* availability;
+    const char* requirements;
     const char* purpose;
     const char* usage;
     const char* example;
 } kos_help_entry_t;
 
 static const kos_help_entry_t help_entries[] = {
+#define KOS_HELP_ENTRY(name, category, requirements, purpose, usage, example, route) \
+    {name, category, requirements, purpose, usage, example},
 #include "help_catalog.inc"
+#undef KOS_HELP_ENTRY
 };
 #define HELP_COUNT (sizeof(help_entries) / sizeof(help_entries[0]))
+static const char* help_snapshot;
+static const char* help_status(char state) {
+    switch (state) {
+        case KOS_HELP_INSTALLED: return "Instalado /bin (Ring 3)";
+        case KOS_HELP_ALIAS: return "Alias /bin (Ring 3)";
+        case KOS_HELP_MISSING: return "No instalado o ilegible";
+        case KOS_HELP_INVALID: return "Binario no coincide";
+        case KOS_HELP_DISABLED: return "Deshabilitado en esta imagen";
+        case KOS_HELP_EMBEDDED: return "Integrado Ring 3";
+        case KOS_HELP_SHELL: return "Interno de consola";
+        case KOS_HELP_OTHER_CONSOLE: return "Solo otra consola";
+        case KOS_HELP_LEGACY: return "Bloqueado en protegido";
+        case KOS_HELP_STUB: return "No implementado (aviso)";
+        case KOS_HELP_PRIVATE: return "Compilar programa propio";
+        case KOS_HELP_ROOT: return "Requiere root";
+        case KOS_HELP_UNKNOWN: return "Sin ruta comprobada";
+        default: return 0;
+    }
+}
+static int help_set_snapshot(const char* arg) {
+    const char* prefix = KOS_HELP_SNAPSHOT_PREFIX;
+    while (*prefix) if (*arg++ != *prefix++) return 0;
+    for (unsigned i = 0; i < HELP_COUNT; ++i)
+        if (!arg[i] || !help_status(arg[i])) return 0;
+    if (arg[HELP_COUNT]) return 0;
+    help_snapshot = arg;
+    return 1;
+}
+static const char* availability(const kos_help_entry_t* e) {
+    return help_status(help_snapshot[e - help_entries]);
+}
 
 enum { HELP_NORMAL = 0x07, HELP_BAR = 0x2F, HELP_SELECTED = 0x3F, HELP_LABEL = 0x0B };
 
@@ -32,13 +66,15 @@ static int help_text_detail(const kos_help_entry_t* e) {
         emit("Para que sirve: ") && emit(e->purpose) && emit("\n") &&
         emit("Uso: ") && emit(e->usage) && emit("\n") &&
         emit("Ejemplo: ") && emit(e->example) && emit("\n") &&
-        emit("Disponible: ") && emit(e->availability) && emit("\n") ? 0 : 1;
+        emit("Requisitos: ") && emit(e->requirements) && emit("\n") &&
+        emit("Estado: ") && emit(availability(e)) && emit("\n") ? 0 : 1;
 }
 
 static int help_list(void) {
     if (!emit("Comandos de KOs | help <comando> para ver su ficha\n")) return 1;
     for (unsigned i = 0; i < HELP_COUNT; ++i)
-        if (!emit(help_entries[i].name) || !emit("\n")) return 1;
+        if (!emit(help_entries[i].name) || !emit(" - ") ||
+            !emit(availability(&help_entries[i])) || !emit("\n")) return 1;
     return 0;
 }
 
@@ -101,7 +137,8 @@ static int help_panel(void) {
             unsigned y = help_field(0, scroll, "Para que sirve:", detail->purpose);
             y = help_field(y, scroll, "Uso:", detail->usage);
             y = help_field(y, scroll, "Ejemplo:", detail->example);
-            details_rows = help_field(y, scroll, "Disponible:", detail->availability);
+            y = help_field(y, scroll, "Requisitos:", detail->requirements);
+            details_rows = help_field(y, scroll, "Estado:", availability(detail));
         } else {
             unsigned x = kcurses_text(&console_surface, 1, 1, "Buscar: ", HELP_LABEL);
             x = kcurses_text(&console_surface, x, 1, filter, HELP_NORMAL);
@@ -115,8 +152,12 @@ static int help_panel(void) {
                 if (j == selected) kcurses_fill(&console_surface, y, attr);
                 kcurses_text(&console_surface, 0, y, j == selected ? "> " : "  ", attr);
                 kcurses_text(&console_surface, 2, y, entry->name, attr);
-                if (console_surface.width >= 40) kcurses_text(&console_surface, 23, y, entry->category, attr);
-                if (console_surface.width >= 65) kcurses_text(&console_surface, 39, y, entry->availability, attr);
+                if (console_surface.width >= 65) {
+                    kcurses_text(&console_surface, 23, y, entry->category, attr);
+                    kcurses_text(&console_surface, 39, y, availability(entry), attr);
+                } else if (console_surface.width >= 40) {
+                    kcurses_text(&console_surface, 23, y, availability(entry), attr);
+                }
             }
             if (!count) kcurses_text(&console_surface, 1, 4, "No hay coincidencias.", HELP_LABEL);
         }

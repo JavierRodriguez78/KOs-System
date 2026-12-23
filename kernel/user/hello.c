@@ -2,71 +2,15 @@
 #include <kos/user_process_monitor.h>
 #include <kos/user_system.h>
 #include <kos/user_syscall.h>
+#include "diagnostic_io.h"
 
 static volatile uint32_t demo_revision = 1; // keep a separate writable PT_LOAD
 
-static int print(const char* line) {
-    uint32_t len = 0;
-    while (line[len]) ++len;
-    return kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, KOS_SC_CONSOLE_WRITE),
-                            KOS_SC_STDOUT, (uint32_t)line, len) == (int32_t)len;
-}
-
-static int32_t call(uint32_t op, uint32_t a, uint32_t b, uint32_t c) {
-    for (uint32_t attempt = 0; attempt < 120000; ++attempt) {
-        const int32_t status = kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, op), a, b, c);
-        if (status != KOS_SC_E_AGAIN) return status;
-        kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, KOS_SC_YIELD), 0, 0, 0);
-    }
-    return KOS_SC_E_AGAIN;
-}
-
-/* Each Ring 3 process has its own surface. The trusted foreground shell
-   restores the previous terminal when the process exits or is cancelled. */
 #include <kos/kcurses.h>
 #include <lib/libc/keys.h>
+// Independent surface for the remaining embedded top/help/portcheck applets.
 static kos_kcurses_t console_surface;
 
-static int kcurses_demo(void) {
-    kos_top_panel_info_t panel;
-    if (kcurses_query(&panel) != KOS_SC_OK)
-        return print("kcurses: requires a foreground Ring 3 terminal.\n") ? 1 : 2;
-    kcurses_begin(&console_surface, panel.cols, panel.rows, 0x07);
-    kcurses_fill(&console_surface, 0, 0x2f);
-    kcurses_text(&console_surface, 1, 0, "KOs kcurses | Ring 3", 0x2f);
-    kcurses_text(&console_surface, 1, 2, "Pulsa Q o Intro.", 0x07);
-    kcurses_text(&console_surface, 1, 3, "Solo controla esta consola.", 0x07);
-    if (kcurses_present(&console_surface) != KOS_SC_OK) return 1;
-    for (;;) {
-        const int32_t k = kcurses_key();
-        if (k == 'q' || k == 'Q' || k == '\n' || k == (uint8_t)KOS_KEY_F10)
-            return print("kcursers: fin\n") ? 0 : 1;
-        if (k < 0 && k != KOS_SC_E_AGAIN) return 1;
-        if (call(KOS_SC_SLEEP_TICKS, 1, 0, 0) != KOS_SC_OK) return 1;
-    }
-}
-
-static int eq(const char* a, const char* b) {
-    while (*a && *a == *b) { ++a; ++b; }
-    return *a == *b;
-}
-static uint32_t length(const char* text) {
-    uint32_t count = 0;
-    while (text[count]) ++count;
-    return count;
-}
-static int show_ip(const char* label, uint32_t address) {
-    char text[17]; uint32_t n = 0;
-    for (int shift = 24; shift >= 0; shift -= 8) {
-        const uint32_t v = (address >> shift) & 255u;
-        if (v >= 100) text[n++] = (char)('0' + v / 100u);
-        if (v >= 10) text[n++] = (char)('0' + (v / 10u) % 10u);
-        text[n++] = (char)('0' + v % 10u);
-        text[n++] = shift ? '.' : '\n';
-    }
-    text[n] = 0;
-    return print(label) && print(text);
-}
 static int ifconfig(void) {
     kos_user_net_info_t info;
     if (kos_user_net_info(&info) != 0 || info.size != sizeof(info)) {
@@ -193,18 +137,6 @@ static int file_probe(const char* token) {
 }
 #endif
 
-// Stream each argument in syscall-sized pieces without using kernel pointers.
-static int emit(const char* text) {
-    for (uint32_t left = length(text); left;) {
-        const uint32_t n = left < KOS_SC_MAX_WRITE ? left : KOS_SC_MAX_WRITE;
-        if (call(KOS_SC_CONSOLE_WRITE, KOS_SC_STDOUT, (uint32_t)text, n) != (int32_t)n)
-            return 0;
-        text += n;
-        left -= n;
-    }
-    return 1;
-}
-
 static int echo(int argc, char** argv) {
     int i = 1, newline = 1;
     for (; i < argc; ++i) {
@@ -274,14 +206,6 @@ static int cat(int argc, char** argv) {
         else if (i + 1 < argc && last != '\n' && !emit("\n")) return 1;
     }
     return failed;
-}
-
-static int emit_size(uint32_t size) {
-    char text[11];
-    char* pos = text + sizeof(text) - 1;
-    *pos = 0;
-    do { *--pos = '0' + size % 10u; size /= 10u; } while (size);
-    return emit(pos);
 }
 
 static int ls(int argc, char** argv) {
@@ -599,7 +523,6 @@ static int monitor_sample(uint32_t n, const kos_user_monitor_info_t* previous,
 }
 
 #include "top_panel.inc"
-#include "help_browser.inc"
 
 // Captured output and explicit sample counts stay as bounded plain text.
 static int top_command(int argc, char** argv) {
@@ -773,42 +696,6 @@ static int rm_command(int argc, char** argv) {
     return failed;
 }
 
-static int parse_ipv4(const char* s, uint32_t* ip) {
-    uint32_t addr = 0;
-    for (unsigned part = 0; part < 4; ++part) {
-        uint32_t n = 0, digits = 0;
-        while (*s >= '0' && *s <= '9') {
-            n = n * 10u + (uint32_t)(*s++ - '0');
-            if (++digits > 3 || n > 255) return 0;
-        }
-        if (!digits || *s != (part == 3 ? '\0' : '.')) return 0;
-        addr = (addr << 8) | n;
-        if (part != 3) ++s;
-    }
-    *ip = addr;
-    return 1;
-}
-
-static int ping_stopped(void) {
-    for (unsigned i = 0; i < 8; ++i) {
-        const int32_t key = kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, KOS_SC_CONSOLE_READ),
-                                               KOS_SC_STDIN, 0, 0);
-        if (key < 0) break;
-        if (key == 'q' || key == 'Q' || key == 3) return 1;
-    }
-    return 0;
-}
-
-static int ping_sleep(uint32_t ticks) {
-    for (unsigned i = 0; i < 8; ++i) {
-        const int32_t status = kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, KOS_SC_SLEEP_TICKS),
-                                                 ticks, 0, 0);
-        if (status != KOS_SC_E_AGAIN) return status == KOS_SC_OK;
-        kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, KOS_SC_YIELD), 0, 0, 0);
-    }
-    return 0;
-}
-
 #include "portcheck.inc"
 
 static int ping_command(int argc, char** argv) {
@@ -857,82 +744,6 @@ done:
     if (!emit_size(sent) || !emit(" probes, ") || !emit_size(received) ||
         !emit(" replies\n")) return 1;
     return received ? 0 : 1;
-}
-
-static int32_t trace_probe(uint32_t dst, unsigned method, kos_ping_result_t* reply) {
-    if (ping_stopped()) return KOS_SC_E_CANCELLED;
-    const int32_t begin = kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, KOS_SC_TRACE_START),
-                                           dst, method, 0);
-    if (begin != KOS_SC_OK) return begin;
-    for (unsigned poll = 0; poll < 110; ++poll) {
-        if (ping_stopped()) return KOS_SC_E_CANCELLED;
-        const int32_t status = kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, KOS_SC_PING_POLL),
-                                                (uint32_t)reply, KOS_USER_PING_BYTES, 0);
-        if (status != KOS_SC_E_AGAIN) return status;
-        if (!ping_sleep(1)) break;
-    }
-    return KOS_SC_E_TIMEOUT;
-}
-
-static int trace_error(int32_t error) {
-    if (error == KOS_SC_E_CANCELLED) emit("traceroute: stopped\n");
-    else if (error == KOS_SC_E_AGAIN) emit("traceroute: busy; retry shortly\n");
-    else if (error == KOS_SC_E_ARGUMENT) emit("traceroute: invalid unicast destination\n");
-    else if (error == KOS_SC_E_UNAVAILABLE) emit("traceroute: network unavailable\n");
-    else emit("traceroute: probe unavailable\n");
-    return 1;
-}
-
-static int traceroute_command(int argc, char** argv) {
-    const char* usage = "Usage: traceroute [-I|-U] [-m 1..30] [--geo|--no-geo] HOST\n"
-                        "ICMP by default; retry with UDP if the destination replies at hop 1.\n"
-                        "Graphical map: public hop countries via Team Cymru DNS by default; --no-geo disables it. q stops.\n";
-    if (argc == 2 && (eq(argv[1], "-h") || eq(argv[1], "--help"))) return emit(usage) ? 0 : 1;
-    kos_trace_options_t options;
-    uint32_t dst = 0;
-    if (!kos_trace_parse(argc, (const char* const*)argv, &options) || !parse_ipv4(options.host, &dst)) {
-        emit(usage);
-        return 1;
-    }
-    if (!show_ip("traceroute (Ring 3) to ", dst)) return 1;
-
-    const int automatic = options.transport == 0;
-    unsigned method = options.transport == 2 ? KOS_USER_TRACE_UDP : KOS_USER_TRACE_ICMP;
-    int early_echo = 0;
-    kos_user_net_info_t network;
-    const int on_link = (dst >> 24) == 127u ||
-        (kos_user_net_info(&network) == KOS_SC_OK && network.ip && network.mask &&
-         (dst & network.mask) == (network.ip & network.mask));
-
-    for (unsigned hop = 1; hop <= options.hops; ++hop) {
-        kos_ping_result_t reply;
-        int32_t status = trace_probe(dst, method, &reply);
-        if (status != KOS_SC_OK) return trace_error(status);
-        if (automatic && !on_link && hop == 1 && reply.status == KOS_PING_REPLY) {
-            early_echo = 1;
-            if (!emit("ICMP replied at hop 1; retrying with UDP.\n") || !ping_sleep(26)) return 1;
-            status = trace_probe(dst, KOS_USER_TRACE_RETRY, &reply);
-            if (status != KOS_SC_OK) return trace_error(status);
-            method = KOS_USER_TRACE_UDP;
-        }
-        if (!emit_size(hop) || !emit("  ")) return 1;
-        if (reply.status == KOS_PING_TIMEOUT) {
-            if (!emit("* (timeout)\n")) return 1;
-        } else if (reply.status == KOS_PING_UNREACHABLE) {
-            if (reply.from_ip && !show_ip("Unreachable from ", reply.from_ip)) return 1;
-            emit("Destination unreachable by this probe\n");
-            if (early_echo) emit("Destination replied to ICMP; UDP route incomplete.\n");
-            return 1;
-        } else if (reply.status == KOS_PING_REPLY || reply.status == KOS_PING_TTL_EXCEEDED) {
-            if (!show_ip(reply.status == KOS_PING_REPLY ? "Reached " : "Hop ", reply.from_ip) ||
-                !emit("RTT: ") || !emit_size(reply.rtt_us) || !emit(" us\n")) return 1;
-            if (reply.status == KOS_PING_REPLY) return 0;
-        } else { emit("traceroute: could not send probe\n"); return 1; }
-        if (hop < options.hops && !ping_sleep(32)) return 1;
-    }
-    emit(early_echo ? "Destination replied to ICMP; UDP route incomplete.\n"
-                    : "traceroute: destination not reached\n");
-    return 1;
 }
 
 static int power_command(int argc, char** argv) {
@@ -1889,7 +1700,12 @@ int main(int argc, char** argv) {
     uint16_t cs;
     __asm__ volatile ("movw %%cs, %0" : "=r"(cs));
     if ((cs & 3) != 3 || demo_revision != 1) return 1;
-    if (argc > 0 && eq(argv[0], "help")) return help_command(argc, argv);
+    if (argc == 2 && eq(argv[1], "trace-ungranted")) {
+        const int32_t denied = kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, KOS_SC_TRACE_START),
+                                               0x7f000001u, KOS_USER_TRACE_ICMP, 0);
+        return (denied == KOS_SC_E_ACCESS || denied == KOS_SC_E_UNSUPPORTED) &&
+            emit("Trace capability denial PASS\n") ? 0 : 201;
+    }
 #ifdef KOS_RING3_TCP_TEST
     if (argc == 3 && (eq(argv[2], "0") || eq(argv[2], "1"))) {
 #ifdef KOS_RING3_LOOPBACK_PAIR_TEST
@@ -1932,9 +1748,19 @@ int main(int argc, char** argv) {
 #ifndef KOS_RING3_LOOPBACK_PAIR_TEST
     if (argc == 2 && eq(argv[1], "tcp-abi-disabled"))
         return kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, KOS_SC_TCP_CONNECT_IPV4),
-                                 0x7f000001u, 19010, 300) == KOS_SC_E_OPERATION &&
+                                 0x7f000001u, 19010, 300) ==
+#ifdef KOS_USER_PORTCHECK
+            KOS_SC_E_ACCESS &&
+#else
+            KOS_SC_E_OPERATION &&
+#endif
             kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, KOS_SC_TCP_CANCEL),
-                              1, 0, 0) == KOS_SC_E_OPERATION &&
+                              1, 0, 0) ==
+#ifdef KOS_USER_PORTCHECK
+            KOS_SC_E_ACCESS &&
+#else
+            KOS_SC_E_OPERATION &&
+#endif
 #ifndef KOS_RING3_PASSIVE_TEST
             kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, KOS_SC_TCP_LISTEN_IPV4),
                               19010, 0, 0) == KOS_SC_E_OPERATION &&
@@ -1947,7 +1773,12 @@ int main(int argc, char** argv) {
     if (argc == 2 && eq(argv[1], "dns-abi-disabled")) {
         uint32_t answer[2];
         return kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, KOS_SC_DNS_TAKE),
-                                 1, (uint32_t)answer, sizeof(answer)) == KOS_SC_E_OPERATION &&
+                                 1, (uint32_t)answer, sizeof(answer)) ==
+#ifdef KOS_USER_PORTCHECK
+            KOS_SC_E_ACCESS &&
+#else
+            KOS_SC_E_OPERATION &&
+#endif
             emit("DNS take disabled PASS\n") ? 0 : 200;
     }
 #endif
@@ -1957,17 +1788,10 @@ int main(int argc, char** argv) {
     if (argc > 0 && (eq(argv[0], "lshw") || eq(argv[0], "hardware_info_app")))
         return hardware_command(argc, argv, 1);
     if (argc > 0 && eq(argv[0], "ping")) return ping_command(argc, argv);
-    if (argc > 0 && eq(argv[0], "traceroute")) return traceroute_command(argc, argv);
     if (argc > 0 && eq(argv[0], "portcheck")) return portcheck_command(argc, argv);
     if (argc > 0 && eq(argv[0], "ss")) return ss_command(argc, argv);
     if (argc > 0 && (eq(argv[0], "reboot") || eq(argv[0], "shutdown")))
         return power_command(argc, argv);
-    if (argc > 0 && (eq(argv[0], "kcurses") || eq(argv[0], "kcurses_demo") ||
-                     eq(argv[0], "kcursers_demo"))) {
-        if (argc == 2 && (eq(argv[1], "-h") || eq(argv[1], "--help")))
-            return print("Usage: kcurses (Ring 3 console demo)\n") ? 0 : 1;
-        return argc == 1 ? kcurses_demo() : 1;
-    }
     if (argc > 0 && eq(argv[0], "mac")) return mac_command(argc, argv);
     if (argc > 0 && eq(argv[0], "ipinfo")) return ipinfo_command(argc, argv);
     if (argc > 0 && eq(argv[0], "date")) return date_command(argc, argv);
@@ -2011,6 +1835,24 @@ int main(int argc, char** argv) {
             return 1;
         }
 #ifdef KOS_RING3_PROCESS_TEST
+        if (eq(argv[1], "probe-control-once") && argc == 3 && length(argv[2]) == 8) {
+            uint32_t pid = 0;
+            for (unsigned i = 0; i < 8; ++i) {
+                const char ch = argv[2][i];
+                pid = (pid << 4) | (uint32_t)(ch <= '9' ? ch-'0' : ch-'a'+10);
+            }
+            // Do not use the diagnostic helper: it retries E_AGAIN,
+            // whereas this deliberately checks a one-shot control request.
+            const uint32_t selector = KOS_SC_ENCODE(KOS_SC_ABI_VERSION, KOS_SC_PROCESS_CONTROL);
+            if (kos_user_syscall3(selector, pid, KOS_SC_CONTROL_RESUME, 0) != KOS_SC_E_AGAIN ||
+                kos_user_syscall3(selector, pid, KOS_SC_CONTROL_RESUME, 0) != KOS_SC_E_ACCESS)
+                return 91;
+            return 0;
+        }
+        if (eq(argv[1], "probe-control-sleep")) {
+            if (call(KOS_SC_SLEEP_TICKS, KOS_USER_SLEEP_MAX, 0, 0) != KOS_SC_OK) return 90;
+            return 42;
+        }
         if (eq(argv[1], "probe-monitor") && argc == 4 && length(argv[2]) == 8) {
             uint32_t target = 0;
             for (unsigned i = 0; i < 8; ++i) {

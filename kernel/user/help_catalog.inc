@@ -1,94 +1,94 @@
-/* name, category, availability, purpose, usage, example */
-    {"./archivo.uelf", "Desarrollo", "Programa propio", "Ejecuta un ELF aislado compilado en tu carpeta privada.", "./archivo.uelf [args]", "./hola.uelf"},
-    {"adduser", "Usuarios", "Consola de texto; root", "Crea una cuenta local. Elige una clave, nunca uses la del ejemplo.", "adduser <usuario> <clave>", "adduser prueba CLAVE_DE_PRUEBA"},
-    {"audiodemo", "Multimedia", "Audio compatible", "Muestra el dispositivo de audio o reproduce un tono de prueba.", "audiodemo [play Hz ms]", "audiodemo play 440 500"},
-    {"browser", "Multimedia", "Escritorio grafico", "Abre KOs Browser. La imagen normal navega por las paginas locales kos:.", "browser", "browser"},
-    {"cat", "Archivos", "Ring 3; lectura", "Muestra el contenido de uno o varios archivos permitidos.", "cat [--] <archivo> [archivo...]", "cat \"/home/examples/hola.c\""},
-    {"cd", "Archivos", "Ambas consolas", "Cambia el directorio de trabajo de la consola actual.", "cd [directorio]", "cd /home/examples"},
-    {"clear", "Consola", "Ambas consolas", "Limpia la pantalla y el historial de esta consola.", "clear", "clear"},
-    {"cls", "Consola", "Ambas consolas", "Alias de clear. No afecta a las demas pestanas.", "cls", "cls"},
-    {"cpuadapt", "CPU", "Terminal grafico", "Consulta las decisiones del servicio de CPU adaptativa. Observe no aplica cambios.", "cpuadapt [observe|log N|test]", "cpuadapt log 5"},
-    {"cpuload", "CPU", "Terminal grafico", "Genera una carga acotada para comparar el rendimiento del sistema.", "cpuload <hilos> <segundos> [rafaga] [fg]", "cpuload 1 2"},
-    {"cpumodel", "CPU", "Terminal grafico", "Muestra el modelo de CPU o ejecuta su autocomprobacion.", "cpumodel [test]", "cpumodel test"},
-    {"cpuquota", "CPU", "Terminal grafico", "Consulta o ajusta la cuota de tareas de fondo. Sin argumentos solo informa.", "cpuquota [on|off|ajuste [segundos]|sweep segundos]", "cpuquota"},
-    {"cpustat", "CPU", "Terminal grafico", "Muestra muestras de CPU, latencia, memoria y trabajo de fondo.", "cpustat [N|stream segundos]", "cpustat 5"},
-    {"cube3d", "Multimedia", "Escritorio grafico", "Abre la demostracion de un cubo 3D en una ventana.", "cube3d", "cube3d"},
-    {"cursor", "Consola", "Consola de texto; requiere graficos", "Consulta o cambia el estilo del puntero del raton.", "cursor [crosshair|triangle]", "cursor triangle"},
-    {"date", "Sistema", "Ring 3; lectura", "Muestra la fecha y hora del reloj. -u usa el modo UTC del comando.", "date [-u] [+FORMATO]", "date -u +%Y-%m-%d"},
-    {"dir", "Archivos", "Ring 3; lectura", "Alias de ls para listar un directorio.", "dir [-l] [-a] [directorio]", "dir -l /home/examples"},
-    {"echo", "Consola", "Ring 3", "Escribe texto. -n omite el salto de linea final.", "echo [-n] [--] [texto...]", "echo Hola KOs"},
-    {"fputest", "CPU", "Ring 3", "Comprueba operaciones y aislamiento del estado de coma flotante.", "fputest", "fputest"},
-    {"free", "Sistema", "Ring 3; lectura", "Muestra una instantanea de la memoria total, libre y usada.", "free", "free"},
-    {"gfxclear", "Multimedia", "Consola de texto; requiere graficos", "Limpia el framebuffer con un color hexadecimal.", "gfxclear [RRGGBB]", "gfxclear 203040"},
-    {"gfxdemo", "Multimedia", "Escritorio grafico", "Abre una ventana con una demostracion de graficos 2D.", "gfxdemo", "gfxdemo"},
-    {"gfxinfo", "Multimedia", "Consola de texto; requiere graficos", "Muestra la informacion del framebuffer si esta disponible.", "gfxinfo", "gfxinfo"},
-    {"gfxinit", "Multimedia", "Consola de texto; requiere graficos", "Inicializa la salida grafica, limpia la pantalla y dibuja el logotipo.", "gfxinit", "gfxinit"},
-    {"gfxtest", "Multimedia", "Escritorio grafico", "Prueba la interfaz grafica en una ventana aislada.", "gfxtest", "gfxtest"},
-    {"gpucompute", "Multimedia", "Terminal grafico; GPU virtual compatible", "Compara productos de matrices en GPU y CPU; incluye pruebas de modelos y latencia.", "gpucompute [memory | posted | model | latency 0 | latency 1]", "gpucompute"},
-    {"gpuinfo", "Multimedia", "Terminal grafico; virtio-gpu", "Muestra el estado del dispositivo virtio-gpu y su cola de control.", "gpuinfo", "gpuinfo"},
-    {"gpuscene", "Multimedia", "Terminal grafico; virtio-gpu", "Compara una escena con profundidad y texturas entre GPU virtual y CPU.", "gpuscene", "gpuscene"},
-    {"gputri", "Multimedia", "Terminal grafico; virtio-gpu", "Dibuja un triangulo con la GPU virtual compatible.", "gputri", "gputri"},
-    {"hardware_info_app", "Sistema", "Ring 3; lectura", "Abre el informe de hardware equivalente a lshw.", "hardware_info_app [-h]", "hardware_info_app"},
-    {"hdainfo", "Diagnostico", "Solo LEGACY", "Muestra datos internos del controlador HDA. En modo protegido usa lshw.", "hdainfo", "hdainfo"},
-    {"hdatone", "Diagnostico", "Solo LEGACY", "Prueba el controlador HDA con un tono. En modo protegido usa audiodemo.", "hdatone [Hz] [ms] [stall_ms]", "hdatone 440 500"},
-    {"hello", "Consola", "Ambas consolas", "Muestra un saludo de prueba de la consola.", "hello", "hello"},
-    {"help", "Consola", "Ambas consolas", "Abre este catalogo. Con un nombre muestra la ficha en texto.", "help [comando|--list|--help]", "help top"},
-    {"ide", "Desarrollo", "Consola de texto; modo protegido", "Abre el IDE de texto para un archivo o proyecto KCC aislado.", "ide [archivo.c|proyecto.kcc]", "ide /home/examples/hola.c"},
-    {"ifconfig", "Red", "Ring 3; lectura", "Muestra la interfaz Ethernet, direccion IPv4, mascara, puerta de enlace y DNS.", "ifconfig", "ifconfig"},
-    {"ipinfo", "Red", "Ring 3; requiere red y DNS", "Donde esta alojado un nombre o una IP y quien lo tiene: direcciones, DNS inverso, AS, prefijo, pais y registro (Team Cymru), zona SOA, NS, MX, TXT y CAA. Solo DNS: sin WHOIS ni certificado TLS.", "ipinfo HOST|IPv4", "ipinfo www.example.com"},
-    {"kcc", "Desarrollo", "Solo LEGACY", "Compilador original de C. Usa kcc-user para proyectos en modo protegido.", "kcc archivo.c", "kcc hola.c"},
-    {"kcc-user", "Desarrollo", "Ring 3; carpeta privada", "Compila un proyecto C y escribe un ejecutable aislado bajo tu carpeta.", "kcc-user --project -o <archivo.uelf> <fuente>", "kcc-user --project -o /home/users/0/hola.uelf /home/examples/hola.c"},
-    {"kcursers_demo", "Consola", "Alias protegido", "Nombre historico de la demo protegida. No ejecuta el ELF antiguo.", "kcursers_demo", "kcursers_demo"},
-    {"kcurses", "Consola", "Ring 3; primer plano", "Abre la demo del panel protegido. Q o Intro devuelve el control a la consola.", "kcurses [--help]", "kcurses"},
-    {"kcurses_demo", "Consola", "Alias protegido", "Alias de kcurses, la demo de consola aislada.", "kcurses_demo", "kcurses_demo"},
-    {"kill", "Procesos", "Depende del modo y permisos", "Termina el hilo indicado. Sustituye el ID por el de un hilo de prueba.", "kill <id_hex>", "kill 2a"},
-    {"logo", "Consola", "Ambas consolas", "Muestra el logotipo en arte de bloques.", "logo", "logo"},
-    {"logo32", "Consola", "Requiere graficos", "Dibuja el logotipo en el framebuffer.", "logo32", "logo32"},
-    {"logout", "Usuarios", "Consola de texto", "Cierra la sesion actual y vuelve al inicio de sesion.", "logout", "logout"},
-    {"ls", "Archivos", "Ring 3; lectura", "Lista archivos. -l muestra detalles y -a incluye elementos ocultos.", "ls [-l] [-a] [--] [directorio]", "ls -l /home/examples"},
-    {"lscpu", "Sistema", "Ring 3; lectura", "Muestra arquitectura, CPU y nucleos detectados.", "lscpu [-h]", "lscpu"},
-    {"lshw", "Sistema", "Ring 3; lectura", "Muestra CPU, memoria, video, audio, red e inventario PCI.", "lshw [-h]", "lshw"},
-    {"mac", "Red", "Lectura en Ring 3; cambios requieren root", "Muestra MAC activa y original. random y restore cambian el estado de la interfaz.", "mac [status|random|restore]", "mac status"},
-    {"memtest", "Sistema", "Ring 3", "Ejecuta una prueba de patrones en un area acotada de memoria propia.", "memtest [--help]", "memtest"},
-    {"mkdir", "Archivos", "Ring 3; carpeta autorizada", "Crea directorios; -p crea tambien los padres necesarios.", "mkdir [-p] [--] <directorio> [directorio...]", "mkdir -p proyectos/demo"},
-    {"mkmq", "IPC", "Ambas consolas", "Crea una cola con capacidad de mensajes y tamano opcionales.", "mkmq <nombre> [mensajes] [bytes]", "mkmq pruebas 8 128"},
-    {"mkpipe", "IPC", "Ambas consolas", "Crea una tuberia con un bufer opcional.", "mkpipe <nombre> [bytes]", "mkpipe pruebas 1024"},
-    {"mousedbg", "Diagnostico", "Consola de texto", "Consulta o activa la salida de depuracion del raton.", "mousedbg [on|off]", "mousedbg off"},
-    {"mousespace", "Diagnostico", "Ambas consolas; requiere raton", "Consulta o calibra el espacio de coordenadas del puntero.", "mousespace [auto|ancho alto]", "mousespace auto"},
-    {"mqrecv", "IPC", "Ambas consolas", "Lee un mensaje disponible sin bloquear la consola.", "mqrecv <cola> [max_bytes]", "mqrecv pruebas 128"},
-    {"mqsend", "IPC", "Ambas consolas", "Envia un mensaje a un receptor. Usa su identificador real.", "mqsend <cola> <receptor_id> <mensaje>", "mqsend pruebas 42 hola"},
-    {"mqueues", "IPC", "Ambas consolas", "Lista las colas de mensajes registradas.", "mqueues", "mqueues"},
-    {"mv", "Archivos", "Ring 3; carpeta autorizada", "Renombra o mueve sin sobrescribir el destino.", "mv [--] <origen> <destino>", "mv borrador.txt nota.txt"},
-    {"neofetch", "Consola", "Alias de hello", "Muestra el logotipo de KOs y los detalles del sistema.", "neofetch", "neofetch"},
-    {"netstats", "Red", "Requiere e1000", "Muestra contadores de enlace, transmision, recepcion y recuperacion.", "netstats", "netstats"},
-    {"passwd", "Usuarios", "Consola de texto; root o propia cuenta", "Cambia una clave local. Usa una clave real distinta de la de ejemplo.", "passwd <usuario> <nueva_clave>", "passwd prueba NUEVA_CLAVE"},
-    {"ping", "Red", "Ring 3; requiere red", "Envia sondas ICMP a una IPv4 o un nombre DNS.", "ping [-c 1..4] HOST", "ping -c 2 10.0.2.2"},
-    {"pipes", "IPC", "Ambas consolas", "Lista las tuberias registradas.", "pipes", "pipes"},
-    {"player", "Multimedia", "Escritorio grafico; audio compatible", "Abre el reproductor de musica WAV y Ogg.", "player", "player"},
-    {"playogg", "Multimedia", "Audio compatible; lectura autorizada", "Reproduce un archivo Ogg Vorbis.", "playogg <archivo.ogg>", "playogg cancion.ogg"},
-    {"playwav", "Multimedia", "Audio compatible; lectura autorizada", "Reproduce un archivo de audio WAV compatible.", "playwav <archivo.wav>", "playwav tono.wav"},
-    {"portcheck", "Red", "Root; perfil TCP de diagnostico; Ring 3", "Comprueba puertos TCP de una IPv4 privada local y muestra servicio habitual y saludo observado.", "portcheck [--text] IPV4 [PORT ...]", "portcheck 192.168.1.10 22 80 443"},
-    {"process_monitor_app", "Procesos", "Ring 3; solo lectura", "Alias de top para abrir el monitor de procesos propios.", "process_monitor_app [-n muestras] [-d decimas]", "process_monitor_app -n 2"},
-    {"ps", "Procesos", "Ambas consolas", "Muestra las estadisticas del planificador o los procesos disponibles segun el modo.", "ps", "ps"},
-    {"pwd", "Archivos", "Ring 3; lectura", "Imprime el directorio de trabajo actual.", "pwd", "pwd"},
-    {"reboot", "Sistema", "Root; confirmacion explicita", "Reinicia el equipo solo si confirmas la orden.", "reboot --confirm", "reboot --confirm"},
-    {"resume", "Procesos", "Depende del modo y permisos", "Reanuda un hilo suspendido. Usa el ID exacto mostrado por threads.", "resume <id_hex>", "resume 2a"},
-    {"rm", "Archivos", "Ring 3; carpeta autorizada", "Borra archivos concretos. No acepta directorios ni borrado recursivo.", "rm [--] <archivo> [archivo...]", "rm temporal.txt"},
-    {"rmmq", "IPC", "Ambas consolas", "Elimina una cola de mensajes por nombre.", "rmmq <nombre>", "rmmq pruebas"},
-    {"rmpipe", "IPC", "Ambas consolas", "Elimina una tuberia por nombre.", "rmpipe <nombre>", "rmpipe pruebas"},
-    {"run-kcc-user", "Desarrollo", "Ring 3; carpeta privada", "Ejecuta un ELF marcado, generado por kcc-user.", "run-kcc-user <archivo.uelf> [args]", "run-kcc-user /home/users/0/hola.uelf"},
-    {"runuser", "Desarrollo", "Ambas consolas; Ring 3", "Ejecuta la demostracion aislada incluida en el sistema.", "runuser [args]", "runuser"},
-    {"rxsnap", "Diagnostico", "Solo LEGACY", "Registra una instantanea de recepcion e1000. En protegido usa netstats.", "rxsnap", "rxsnap"},
-    {"shutdown", "Sistema", "Root; confirmacion explicita", "Apaga el equipo solo si confirmas la orden.", "shutdown --confirm", "shutdown --confirm"},
-    {"sleep", "Procesos", "Ambas consolas", "Pausa el hilo de la consola el numero indicado de milisegundos.", "sleep <ms>", "sleep 500"},
-    {"smpbench", "CPU", "Ring 3", "Ejecuta una prueba acotada de trabajo en varios nucleos.", "smpbench [N] [-t hilos]", "smpbench"},
-    {"ss", "Red", "Ring 3; inventario segun compilacion", "Consulta diagnosticos de sockets. La imagen normal puede no disponer de inventario TCP o UDP.", "ss [-tulnp]", "ss -t"},
-    {"sshd", "Red", "No implementado", "Muestra el aviso de que KOs no incluye servidor SSH; no abre ningun puerto.", "sshd", "sshd"},
-    {"su", "Usuarios", "Consola de texto", "Cambia a otra cuenta local despues de autenticarla.", "su <usuario> <clave>", "su prueba CLAVE_DE_PRUEBA"},
-    {"suspend", "Procesos", "Depende del modo y permisos", "Suspende un hilo por ID. Usa solo un hilo de prueba que puedas reanudar.", "suspend <id_hex>", "suspend 2a"},
-    {"threads", "Procesos", "Ambas consolas", "Lista hilos y sus identificadores. El alcance depende del modo.", "threads", "threads"},
-    {"top", "Procesos", "Ring 3; solo lectura", "Monitor interactivo con barras, filtro y ordenacion. -n selecciona el modo texto.", "top [-n muestras] [-d decimas]", "top -n 2"},
-    {"traceroute", "Red", "Ring 3; requiere red", "Muestra saltos hasta un host. El mapa geografico es aproximado y opcional.", "traceroute [-I|-U] [-m 1..30] [--geo|--no-geo] HOST", "traceroute --no-geo 10.0.2.2"},
-    {"tree", "Archivos", "Ring 3; lectura", "Dibuja el arbol de un directorio. -L limita la profundidad.", "tree [-a] [-L profundidad] [--] [directorio]", "tree -L 2 /home/examples"},
-    {"whoami", "Usuarios", "Consola de texto", "Muestra la cuenta local de la sesion actual.", "whoami", "whoami"},
-    {"yield", "Procesos", "Ambas consolas", "Cede al planificador el turno de ejecucion del hilo actual.", "yield", "yield"},
+/* name, category, requirements, purpose, usage, example, fallback route */
+KOS_HELP_ENTRY("./archivo.uelf", "Desarrollo", "Programa propio", "Ejecuta un ELF aislado compilado en tu carpeta privada.", "./archivo.uelf [args]", "./hola.uelf", PRIVATE)
+KOS_HELP_ENTRY("adduser", "Usuarios", "Consola de texto; root", "Crea una cuenta local. Elige una clave, nunca uses la del ejemplo.", "adduser <usuario> <clave>", "adduser prueba CLAVE_DE_PRUEBA", SHELL_TEXT)
+KOS_HELP_ENTRY("audiodemo", "Multimedia", "Audio compatible", "Muestra el dispositivo de audio o reproduce un tono de prueba.", "audiodemo [play Hz ms]", "audiodemo play 440 500", AUTO)
+KOS_HELP_ENTRY("browser", "Multimedia", "Escritorio grafico", "Abre /bin/browser.uelf en Ring 3. Solo paginas locales kos:.", "browser [--help]", "browser", AUTO)
+KOS_HELP_ENTRY("cat", "Archivos", "Ring 3; lectura", "Muestra el contenido de uno o varios archivos permitidos.", "cat [--] <archivo> [archivo...]", "cat \"/home/examples/hola.c\"", AUTO)
+KOS_HELP_ENTRY("cd", "Archivos", "Ambas consolas", "Cambia el directorio de trabajo de la consola actual.", "cd [directorio]", "cd /home/examples", SHELL_BOTH)
+KOS_HELP_ENTRY("clear", "Consola", "Ambas consolas", "Limpia la pantalla y el historial de esta consola.", "clear", "clear", SHELL_BOTH)
+KOS_HELP_ENTRY("cls", "Consola", "Ambas consolas", "Alias de clear. No afecta a las demas pestanas.", "cls", "cls", SHELL_BOTH)
+KOS_HELP_ENTRY("cpuadapt", "CPU", "Terminal grafico", "Consulta las decisiones del servicio de CPU adaptativa. Observe no aplica cambios.", "cpuadapt [observe|log N|test]", "cpuadapt log 5", SHELL_GUI)
+KOS_HELP_ENTRY("cpuload", "CPU", "Terminal grafico", "Genera una carga acotada para comparar el rendimiento del sistema.", "cpuload <hilos> <segundos> [rafaga] [fg]", "cpuload 1 2", SHELL_GUI)
+KOS_HELP_ENTRY("cpumodel", "CPU", "Terminal grafico", "Muestra el modelo de CPU o ejecuta su autocomprobacion.", "cpumodel [test]", "cpumodel test", SHELL_GUI)
+KOS_HELP_ENTRY("cpuquota", "CPU", "Terminal grafico", "Consulta o ajusta la cuota de tareas de fondo. Sin argumentos solo informa.", "cpuquota [on|off|ajuste [segundos]|sweep segundos]", "cpuquota", SHELL_GUI)
+KOS_HELP_ENTRY("cpustat", "CPU", "Ring 3; solo lectura", "Muestra telemetria global y por CPU. Stream se cancela con Ctrl+C. Record es captura serial pasiva solo para root.", "cpustat [N|stream S|record S]", "cpustat 5", AUTO)
+KOS_HELP_ENTRY("cube3d", "Multimedia", "Escritorio grafico", "Abre la demostracion de un cubo 3D en una ventana.", "cube3d", "cube3d", AUTO)
+KOS_HELP_ENTRY("cursor", "Consola", "Consola de texto; requiere graficos", "Consulta o cambia el estilo del puntero del raton.", "cursor [crosshair|triangle]", "cursor triangle", SHELL_TEXT)
+KOS_HELP_ENTRY("date", "Sistema", "Ring 3; lectura", "Muestra la fecha y hora del reloj. -u usa el modo UTC del comando.", "date [-u] [+FORMATO]", "date -u +%Y-%m-%d", AUTO)
+KOS_HELP_ENTRY("dir", "Archivos", "Ring 3; lectura", "Alias de ls para listar un directorio.", "dir [-l] [-a] [directorio]", "dir -l /home/examples", AUTO)
+KOS_HELP_ENTRY("echo", "Consola", "Ring 3", "Escribe texto. -n omite el salto de linea final.", "echo [-n] [--] [texto...]", "echo Hola KOs", AUTO)
+KOS_HELP_ENTRY("fputest", "CPU", "Ring 3", "Comprueba operaciones y aislamiento del estado de coma flotante.", "fputest", "fputest", AUTO)
+KOS_HELP_ENTRY("free", "Sistema", "Ring 3; lectura", "Muestra una instantanea de la memoria total, libre y usada.", "free", "free", AUTO)
+KOS_HELP_ENTRY("gfxclear", "Multimedia", "Consola de texto; requiere graficos", "Limpia el framebuffer con un color hexadecimal.", "gfxclear [RRGGBB]", "gfxclear 203040", SHELL_TEXT)
+KOS_HELP_ENTRY("gfxdemo", "Multimedia", "Escritorio grafico", "Abre una ventana con una demostracion de graficos 2D.", "gfxdemo", "gfxdemo", AUTO)
+KOS_HELP_ENTRY("gfxinfo", "Multimedia", "Consola de texto; requiere graficos", "Muestra la informacion del framebuffer si esta disponible.", "gfxinfo", "gfxinfo", SHELL_TEXT)
+KOS_HELP_ENTRY("gfxinit", "Multimedia", "Consola de texto; requiere graficos", "Inicializa la salida grafica, limpia la pantalla y dibuja el logotipo.", "gfxinit", "gfxinit", SHELL_TEXT)
+KOS_HELP_ENTRY("gfxtest", "Multimedia", "Escritorio grafico", "Prueba la interfaz grafica en una ventana aislada.", "gfxtest", "gfxtest", AUTO)
+KOS_HELP_ENTRY("gpucompute", "Multimedia", "Terminal grafico; GPU virtual compatible", "Compara productos de matrices en GPU y CPU; incluye pruebas de modelos y latencia.", "gpucompute [memory | posted | model | latency 0 | latency 1]", "gpucompute", SHELL_GUI)
+KOS_HELP_ENTRY("gpuinfo", "Multimedia", "Terminal grafico; virtio-gpu", "Muestra el estado del dispositivo virtio-gpu y su cola de control.", "gpuinfo", "gpuinfo", SHELL_GUI)
+KOS_HELP_ENTRY("gpuscene", "Multimedia", "Terminal grafico; virtio-gpu", "Compara una escena con profundidad y texturas entre GPU virtual y CPU.", "gpuscene", "gpuscene", SHELL_GUI)
+KOS_HELP_ENTRY("gputri", "Multimedia", "Terminal grafico; virtio-gpu", "Dibuja un triangulo con la GPU virtual compatible.", "gputri", "gputri", SHELL_GUI)
+KOS_HELP_ENTRY("hardware_info_app", "Sistema", "Ring 3; lectura", "Abre el informe de hardware equivalente a lshw.", "hardware_info_app [-h]", "hardware_info_app", AUTO)
+KOS_HELP_ENTRY("hdainfo", "Diagnostico", "Solo LEGACY", "Muestra datos internos del controlador HDA. En modo protegido usa lshw.", "hdainfo", "hdainfo", LEGACY)
+KOS_HELP_ENTRY("hdatone", "Diagnostico", "Solo LEGACY", "Prueba el controlador HDA con un tono. En modo protegido usa audiodemo.", "hdatone [Hz] [ms] [stall_ms]", "hdatone 440 500", LEGACY)
+KOS_HELP_ENTRY("hello", "Consola", "Ambas consolas", "Muestra un saludo de prueba de la consola.", "hello", "hello", SHELL_BOTH)
+KOS_HELP_ENTRY("help", "Consola", "Ambas consolas", "Abre /bin/help.uelf en Ring 3. Con un nombre muestra la ficha en texto.", "help [comando|--list|--help]", "help top", AUTO)
+KOS_HELP_ENTRY("ide", "Desarrollo", "Consola de texto; modo protegido", "Abre el IDE de texto para un archivo o proyecto KCC aislado.", "ide [archivo.c|proyecto.kcc]", "ide /home/examples/hola.c", SHELL_TEXT)
+KOS_HELP_ENTRY("ifconfig", "Red", "Ring 3; lectura", "Muestra la interfaz Ethernet, direccion IPv4, mascara, puerta de enlace y DNS.", "ifconfig", "ifconfig", AUTO)
+KOS_HELP_ENTRY("ipinfo", "Red", "Ring 3; requiere red y DNS", "Donde esta alojado un nombre o una IP y quien lo tiene: direcciones, DNS inverso, AS, prefijo, pais y registro (Team Cymru), zona SOA, NS, MX, TXT y CAA. Solo DNS: sin WHOIS ni certificado TLS.", "ipinfo HOST|IPv4", "ipinfo www.example.com", AUTO)
+KOS_HELP_ENTRY("kcc", "Desarrollo", "Solo LEGACY", "Compilador original de C. Usa kcc-user para proyectos en modo protegido.", "kcc archivo.c", "kcc hola.c", LEGACY)
+KOS_HELP_ENTRY("kcc-user", "Desarrollo", "Ring 3; carpeta privada", "Ejecuta /bin/kcc-user.uelf y compila C con salida aislada en tu carpeta.", "kcc-user --project -o <archivo.uelf> <fuente>", "kcc-user --project -o /home/users/0/hola.uelf /home/examples/hola.c", AUTO)
+KOS_HELP_ENTRY("kcursers_demo", "Consola", "Alias protegido", "Nombre historico de la demo protegida. No ejecuta el ELF antiguo.", "kcursers_demo", "kcursers_demo", AUTO)
+KOS_HELP_ENTRY("kcurses", "Consola", "Ring 3; primer plano", "Ejecuta /bin/kcurses.uelf. Q, Intro o F10 devuelve el control a la consola.", "kcurses [--help]", "kcurses", AUTO)
+KOS_HELP_ENTRY("kcurses_demo", "Consola", "Alias protegido", "Alias de kcurses, la demo de consola aislada.", "kcurses_demo", "kcurses_demo", AUTO)
+KOS_HELP_ENTRY("kill", "Procesos", "Ring 3; propietario o root", "Termina un proceso Ring 3 autorizado. Usa el PID decimal de ps o el ID hexadecimal de threads.", "kill <pid|id_hex>", "kill 2a", AUTO)
+KOS_HELP_ENTRY("logo", "Consola", "Ambas consolas", "Muestra el logotipo en arte de bloques.", "logo", "logo", SHELL_BOTH)
+KOS_HELP_ENTRY("logo32", "Consola", "Requiere graficos", "Dibuja el logotipo en el framebuffer.", "logo32", "logo32", SHELL_BOTH)
+KOS_HELP_ENTRY("logout", "Usuarios", "Consola de texto", "Cierra la sesion actual y vuelve al inicio de sesion.", "logout", "logout", SHELL_TEXT)
+KOS_HELP_ENTRY("ls", "Archivos", "Ring 3; lectura", "Lista archivos. -l muestra detalles y -a incluye elementos ocultos.", "ls [-l] [-a] [--] [directorio]", "ls -l /home/examples", AUTO)
+KOS_HELP_ENTRY("lscpu", "Sistema", "Ring 3; lectura", "Muestra arquitectura, CPU y nucleos detectados.", "lscpu [-h]", "lscpu", AUTO)
+KOS_HELP_ENTRY("lshw", "Sistema", "Ring 3; lectura", "Muestra CPU, memoria, video, audio, red e inventario PCI.", "lshw [-h]", "lshw", AUTO)
+KOS_HELP_ENTRY("mac", "Red", "Lectura en Ring 3; cambios requieren root", "Muestra MAC activa y original. random y restore cambian el estado de la interfaz.", "mac [status|random|restore]", "mac status", SHELL_BOTH)
+KOS_HELP_ENTRY("memtest", "Sistema", "Ring 3", "Ejecuta una prueba de patrones en un area acotada de memoria propia.", "memtest [--help]", "memtest", AUTO)
+KOS_HELP_ENTRY("mkdir", "Archivos", "Ring 3; carpeta autorizada", "Crea directorios; -p crea tambien los padres necesarios.", "mkdir [-p] [--] <directorio> [directorio...]", "mkdir -p proyectos/demo", AUTO)
+KOS_HELP_ENTRY("mkmq", "IPC", "Ambas consolas", "Crea una cola con capacidad de mensajes y tamano opcionales.", "mkmq <nombre> [mensajes] [bytes]", "mkmq pruebas 8 128", SHELL_BOTH)
+KOS_HELP_ENTRY("mkpipe", "IPC", "Ambas consolas", "Crea una tuberia con un bufer opcional.", "mkpipe <nombre> [bytes]", "mkpipe pruebas 1024", SHELL_BOTH)
+KOS_HELP_ENTRY("mousedbg", "Diagnostico", "Consola de texto", "Consulta o activa la salida de depuracion del raton.", "mousedbg [on|off]", "mousedbg off", SHELL_TEXT)
+KOS_HELP_ENTRY("mousespace", "Diagnostico", "Ambas consolas; requiere raton", "Consulta o calibra el espacio de coordenadas del puntero.", "mousespace [auto|ancho alto]", "mousespace auto", SHELL_BOTH)
+KOS_HELP_ENTRY("mqrecv", "IPC", "Ambas consolas", "Lee un mensaje disponible sin bloquear la consola.", "mqrecv <cola> [max_bytes]", "mqrecv pruebas 128", SHELL_BOTH)
+KOS_HELP_ENTRY("mqsend", "IPC", "Ambas consolas", "Envia un mensaje a un receptor. Usa su identificador real.", "mqsend <cola> <receptor_id> <mensaje>", "mqsend pruebas 42 hola", SHELL_BOTH)
+KOS_HELP_ENTRY("mqueues", "IPC", "Ambas consolas", "Lista las colas de mensajes registradas.", "mqueues", "mqueues", SHELL_BOTH)
+KOS_HELP_ENTRY("mv", "Archivos", "Ring 3; carpeta autorizada", "Renombra o mueve sin sobrescribir el destino.", "mv [--] <origen> <destino>", "mv borrador.txt nota.txt", AUTO)
+KOS_HELP_ENTRY("neofetch", "Consola", "Alias de hello", "Muestra el logotipo de KOs y los detalles del sistema.", "neofetch", "neofetch", SHELL_BOTH)
+KOS_HELP_ENTRY("netstats", "Red", "Ring 3; solo lectura", "Muestra contadores software e1000 de enlace, TX, RX y recuperacion, o indica que el adaptador no esta activo.", "netstats", "netstats", AUTO)
+KOS_HELP_ENTRY("passwd", "Usuarios", "Consola de texto; root o propia cuenta", "Cambia una clave local. Usa una clave real distinta de la de ejemplo.", "passwd <usuario> <nueva_clave>", "passwd prueba NUEVA_CLAVE", SHELL_TEXT)
+KOS_HELP_ENTRY("ping", "Red", "Ring 3; requiere red", "Envia sondas ICMP a una IPv4 o un nombre DNS.", "ping [-c 1..4] HOST", "ping -c 2 10.0.2.2", AUTO)
+KOS_HELP_ENTRY("pipes", "IPC", "Ambas consolas", "Lista las tuberias registradas.", "pipes", "pipes", SHELL_BOTH)
+KOS_HELP_ENTRY("player", "Multimedia", "Escritorio grafico; audio compatible", "Abre el reproductor de musica WAV y Ogg.", "player", "player", AUTO)
+KOS_HELP_ENTRY("playogg", "Multimedia", "Audio compatible; lectura autorizada", "Reproduce un archivo Ogg Vorbis.", "playogg <archivo.ogg>", "playogg cancion.ogg", AUTO)
+KOS_HELP_ENTRY("playwav", "Multimedia", "Audio compatible; lectura autorizada", "Reproduce un archivo de audio WAV compatible.", "playwav <archivo.wav>", "playwav tono.wav", AUTO)
+KOS_HELP_ENTRY("portcheck", "Red", "Root; imagen normal; Ring 3", "Comprueba puertos TCP de una IPv4 privada local y muestra servicio habitual y saludo observado.", "portcheck [--text] IPV4 [PORT ...]", "portcheck 192.168.1.10 22 80 443", AUTO)
+KOS_HELP_ENTRY("process_monitor_app", "Procesos", "Ring 3; solo lectura", "Alias de top para abrir el monitor de procesos propios.", "process_monitor_app [-n muestras] [-d decimas]", "process_monitor_app -n 2", AUTO)
+KOS_HELP_ENTRY("ps", "Procesos", "Ring 3", "Muestra los procesos propios del UID, con PID, CPU, estado y tiempo.", "ps", "ps", AUTO)
+KOS_HELP_ENTRY("pwd", "Archivos", "Ring 3; lectura", "Imprime el directorio de trabajo actual.", "pwd", "pwd", AUTO)
+KOS_HELP_ENTRY("reboot", "Sistema", "Root; confirmacion explicita", "Reinicia el equipo solo si confirmas la orden.", "reboot --confirm", "reboot --confirm", ROOT_SHELL)
+KOS_HELP_ENTRY("resume", "Procesos", "Ring 3; propietario o root", "Reanuda un proceso Ring 3 autorizado. Usa el PID decimal de ps o el ID hexadecimal de threads.", "resume <pid|id_hex>", "resume 2a", AUTO)
+KOS_HELP_ENTRY("rm", "Archivos", "Ring 3; carpeta autorizada", "Borra archivos concretos. No acepta directorios ni borrado recursivo.", "rm [--] <archivo> [archivo...]", "rm temporal.txt", AUTO)
+KOS_HELP_ENTRY("rmmq", "IPC", "Ambas consolas", "Elimina una cola de mensajes por nombre.", "rmmq <nombre>", "rmmq pruebas", SHELL_BOTH)
+KOS_HELP_ENTRY("rmpipe", "IPC", "Ambas consolas", "Elimina una tuberia por nombre.", "rmpipe <nombre>", "rmpipe pruebas", SHELL_BOTH)
+KOS_HELP_ENTRY("run-kcc-user", "Desarrollo", "Ring 3; carpeta privada", "Ejecuta un ELF marcado y privado desde /bin/run-kcc-user.uelf.", "run-kcc-user <archivo.uelf> [args]", "run-kcc-user /home/users/0/hola.uelf", AUTO)
+KOS_HELP_ENTRY("runuser", "Desarrollo", "Ambas consolas; Ring 3", "Ejecuta /bin/runuser.uelf, la demostracion aislada.", "runuser [args]", "runuser", AUTO)
+KOS_HELP_ENTRY("rxsnap", "Diagnostico", "Ring 3; solo lectura", "Resume RX e1000 con contadores software sin registros ni direcciones. El comando sin ruta en LEGACY permite el diagnostico antiguo.", "rxsnap", "rxsnap", AUTO)
+KOS_HELP_ENTRY("shutdown", "Sistema", "Root; confirmacion explicita", "Apaga el equipo solo si confirmas la orden.", "shutdown --confirm", "shutdown --confirm", ROOT_SHELL)
+KOS_HELP_ENTRY("sleep", "Procesos", "Ring 3; Ctrl+C", "Espera de 0 a 60000 ms mediante el planificador, sin ocupar la CPU ni bloquear otras consolas.", "sleep <ms>", "sleep 500", AUTO)
+KOS_HELP_ENTRY("smpbench", "CPU", "Ring 3", "Ejecuta una prueba acotada de trabajo en varios nucleos.", "smpbench [N] [-t hilos]", "smpbench", EMBEDDED)
+KOS_HELP_ENTRY("ss", "Red", "Ring 3; inventario segun compilacion", "Consulta diagnosticos de sockets. La imagen normal puede no disponer de inventario TCP o UDP.", "ss [-tulnp]", "ss -t", AUTO)
+KOS_HELP_ENTRY("sshd", "Red", "No implementado; solo aviso", "Muestra el aviso de que KOs no incluye servidor SSH; no abre ningun puerto.", "sshd", "sshd", STUB)
+KOS_HELP_ENTRY("su", "Usuarios", "Consola de texto", "Cambia a otra cuenta local despues de autenticarla.", "su <usuario> <clave>", "su prueba CLAVE_DE_PRUEBA", SHELL_TEXT)
+KOS_HELP_ENTRY("suspend", "Procesos", "Ring 3; propietario o root", "Suspende un proceso Ring 3 autorizado. Usa el PID decimal de ps o el ID hexadecimal de threads.", "suspend <pid|id_hex>", "suspend 2a", AUTO)
+KOS_HELP_ENTRY("threads", "Procesos", "Ring 3", "Lista hilos Ring 3 propios, con ID hexadecimal, PID, CPU y estado.", "threads", "threads", AUTO)
+KOS_HELP_ENTRY("top", "Procesos", "Ring 3; solo lectura", "Monitor interactivo con barras, filtro y ordenacion. -n selecciona el modo texto.", "top [-n muestras] [-d decimas]", "top -n 2", AUTO)
+KOS_HELP_ENTRY("traceroute", "Red", "Ring 3; requiere red", "Muestra saltos hasta un host. El mapa geografico es aproximado y opcional.", "traceroute [-I|-U] [-m 1..30] [--geo|--no-geo] HOST", "traceroute --no-geo 10.0.2.2", AUTO)
+KOS_HELP_ENTRY("tree", "Archivos", "Ring 3; lectura", "Dibuja el arbol de un directorio. -L limita la profundidad.", "tree [-a] [-L profundidad] [--] [directorio]", "tree -L 2 /home/examples", AUTO)
+KOS_HELP_ENTRY("whoami", "Usuarios", "Consola de texto", "Muestra la cuenta local de la sesion actual.", "whoami", "whoami", SHELL_TEXT)
+KOS_HELP_ENTRY("yield", "Procesos", "Shell o ejecutable Ring 3", "yield cede el turno de la propia shell. /bin/yield.uelf cede el turno del proceso aislado una vez.", "yield | /bin/yield.uelf", "yield", SHELL_BOTH)

@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+"""Host regressions for shared manifest and non-destructive seed initialization."""
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from disk_image import initialize
+from system_bin import load_manifest, selected_binaries, verify_elf
+
+def reject(action):
+    try:
+        action()
+    except (ValueError, FileNotFoundError):
+        return
+    raise AssertionError("Expected refusal")
+
+with tempfile.TemporaryDirectory(prefix="system-bin-host-") as raw:
+    temp = Path(raw)
+    manifest = load_manifest()
+    assert manifest["portcheck"].path == "/bin/portcheck.uelf"
+    assert manifest["portcheck"].version == 1
+    assert manifest["portcheck"].capability == "RootLanDiagnostic"
+    assert manifest["traceroute"].path == "/bin/traceroute.uelf"
+    assert manifest["traceroute"].image == "Traceroute"
+    assert manifest["traceroute"].capability == "TraceDiagnostic"
+    assert manifest["traceroute"].enabled == "AlwaysEnabled"
+    assert manifest["browser"].path == "/bin/browser.uelf"
+    assert manifest["browser"].image == "Browser"
+    assert manifest["browser"].capability == "None"
+    assert manifest["browser"].enabled == "AlwaysEnabled"
+    assert manifest["kcurses"].path == "/bin/kcurses.uelf"
+    assert manifest["kcurses"].image == "KCurses"
+    assert manifest["kcurses"].capability == "ForegroundConsole"
+    assert (manifest["kcurses"].alias, manifest["kcurses"].alias2) == ("kcurses_demo", "kcursers_demo")
+    assert "kcurses_demo" not in manifest and "kcursers_demo" not in manifest
+    assert manifest["help"].path == "/bin/help.uelf"
+    assert manifest["help"].image == "Help"
+    assert manifest["help"].capability == "ForegroundConsole"
+    assert manifest["kcc-user"].path == "/bin/kcc-user.uelf"
+    assert manifest["kcc-user"].image == "KccUser"
+    assert manifest["kcc-user"].capability == "ProjectCompiler"
+    assert manifest["runuser"].path == "/bin/runuser.uelf"
+    assert manifest["runuser"].capability == "RunUserDemo"
+    assert manifest["run-kcc-user"].path == "/bin/run-kcc-user.uelf"
+    assert manifest["run-kcc-user"].capability == "PrivateExec"
+    assert manifest["run-kcc-user"].image == "RunKcc"
+    for name in ("ps", "threads"):
+        assert manifest[name].path == f"/bin/{name}.uelf"
+        assert manifest[name].capability == "None"
+        assert manifest[name].enabled == "AlwaysEnabled"
+    assert manifest["ps"].image == "Ps" and manifest["threads"].image == "Threads"
+    for name in ("kill", "suspend", "resume"):
+        assert manifest[name].path == f"/bin/{name}.uelf"
+        assert manifest[name].image == name.capitalize()
+        assert manifest[name].capability == "ProcessControl"
+    for name in ("sleep", "yield"):
+        assert manifest[name].path == f"/bin/{name}.uelf"
+        assert manifest[name].image == name.capitalize()
+        assert manifest[name].capability == "None"
+    for name in ("netstats", "rxsnap"):
+        assert manifest[name].path == f"/bin/{name}.uelf"
+        assert manifest[name].image == name.capitalize()
+        assert manifest[name].capability == "None"
+    assert manifest["cpustat"].path == "/bin/cpustat.uelf"
+    assert manifest["cpustat"].image == "Cpustat"
+    assert manifest["cpustat"].capability == "CpuTelemetry"
+    bad = temp / "manifest.inc"
+    base = 'KOS_SYSTEM_BIN("one", "/bin/one.uelf", "alias", "", 1, None, HelloUser, PortcheckEnabled)\n'
+    bad.write_text(base + 'KOS_SYSTEM_BIN("two", "/bin/two.uelf", "alias", "", 1, None, HelloUser, PortcheckEnabled)\n')
+    reject(lambda: load_manifest(bad))
+    bad.write_text(base + 'KOS_SYSTEM_BIN("two", "/bin/two.uelf", "other", "alias", 1, None, HelloUser, AlwaysEnabled)\n')
+    reject(lambda: load_manifest(bad))
+    bad.write_text(base.replace('"alias", ""', '"alias", "alias"'))
+    reject(lambda: load_manifest(bad))
+    bad.write_text(base.replace("/bin/one.uelf", "/home/one.uelf"))
+    reject(lambda: load_manifest(bad))
+    elf = temp / "test.uelf"
+    header = bytearray(64)
+    header[:7] = b"\x7fELF\x01\x01\x01"
+    header[16] = 2; header[18] = 3
+    elf.write_bytes(header)
+    assert list(selected_binaries([("portcheck", str(elf))]))[0][0] == manifest["portcheck"]
+    reject(lambda: list(selected_binaries([("portcheck", str(elf)), ("portcheck", str(elf))])))
+    reject(lambda: list(selected_binaries([("unknown", str(elf))])))
+    header[4] = 2
+    elf.write_bytes(header)
+    reject(lambda: verify_elf(elf))
+    seed, disk = temp / "seed", temp / "disk"
+    seed.write_bytes(b"old trusted image")
+    initialize(seed, disk)
+    disk.write_bytes(b"user persistent data")
+    seed.write_bytes(b"new trusted image")
+    initialize(seed, disk)
+    assert disk.read_bytes() == b"user persistent data" and seed.read_bytes() == b"new trusted image"
+print("System /bin seed validation and persistent disk preservation: PASS")

@@ -1,0 +1,120 @@
+#include <lib/system_bin.hpp>
+#include <cassert>
+#include <cstdio>
+
+using namespace kos::lib::system_bin;
+
+constexpr Entry One{"one", "/bin/one.uelf", "alias", "", 1, Capability::None, Image::HelloUser, Format::Elf32I386, true};
+constexpr Entry Two{"two", "/bin/two.uelf", "alias", "", 2, Capability::None, Image::HelloUser, Format::Elf32I386, true};
+constexpr Entry Collision[]{One, Two};
+static_assert(!ValidManifest(Collision, 2));
+static_assert(Resolve(Collision, 2, "ALIAS", false).match == Match::Ambiguous);
+static_assert(ValidManifest(&One, 1));
+static_assert(Resolve(&One, 1, "ALIAS", false).entry == &One);
+static_assert(Resolve(&One, 1, "alias", true).match == Match::Missing);
+static_assert(Resolve("portcheck", false).match == Match::Found);
+static_assert(Resolve("/BIN/PORTCHECK.UELF", true).match == Match::Found);
+static_assert(Resolve("/home/users/root/portcheck.uelf", true).match == Match::Missing);
+static_assert(Resolve("/home/users/0/portcheck.uelf", true).match == Match::Missing);
+static_assert(Resolve("/bin/portch~1.uel", true).match == Match::Missing);
+static_assert(Resolve("/bin/portcheck.elf", true).match == Match::Missing);
+static_assert(Resolve("portcheck.uelf", false).match == Match::Missing);
+static_assert(Resolve("portcheck", false).entry->version == 1);
+
+static_assert(Resolve("traceroute", false).entry->capability == Capability::TraceDiagnostic);
+static_assert(Resolve("/BIN/TRACEROUTE.UELF", true).entry->image == Image::Traceroute);
+static_assert(Resolve("tracerouter", false).match == Match::Missing);
+static_assert(Resolve("/home/users/0/traceroute.uelf", true).match == Match::Missing);
+static_assert(Resolve("traceroute", false).entry->enabled);
+static_assert(Resolve("traceroute", false).entry->image != Resolve("portcheck", false).entry->image);
+
+static_assert(Resolve("browser", false).entry->capability == Capability::None);
+static_assert(Resolve("/BIN/BROWSER.UELF", true).entry->image == Image::Browser);
+static_assert(Resolve("/home/users/0/browser.uelf", true).match == Match::Missing);
+static_assert(Resolve("/bin/browser.elf", true).match == Match::Missing);
+static_assert(Resolve("browser", false).entry->image != Resolve("traceroute", false).entry->image);
+
+static_assert(Resolve("kcurses", false).entry->capability == Capability::ForegroundConsole);
+static_assert(Resolve("KCurses_Demo", false).entry == Resolve("kcurses", false).entry);
+static_assert(Resolve("kcursers_demo", false).entry == Resolve("/bin/kcurses.uelf", true).entry);
+static_assert(Resolve("/bin/kcurses_demo.uelf", true).match == Match::Missing);
+static_assert(Resolve("/home/users/0/kcurses.uelf", true).match == Match::Missing);
+static_assert(Resolve("kcursers_demo.elf", false).match == Match::Missing);
+constexpr Entry AliasTwo{"two", "/bin/two.uelf", "new", "alias", 1, Capability::None, Image::HelloUser, Format::Elf32I386, true};
+constexpr Entry BothAliases[]{One, AliasTwo};
+static_assert(!ValidManifest(BothAliases, 2));
+static_assert(Resolve(BothAliases, 2, "alias", false).match == Match::Ambiguous);
+constexpr Entry DuplicateAlias{"two", "/bin/two.uelf", "alias", "alias", 1, Capability::None, Image::HelloUser, Format::Elf32I386, true};
+static_assert(!ValidManifest(&DuplicateAlias, 1));
+
+static_assert(Resolve("help", false).entry->image == Image::Help);
+static_assert(Resolve("/bin/help.uelf", true).entry == Resolve("help", false).entry);
+static_assert(Resolve("help", false).entry->capability == Capability::ForegroundConsole);
+static_assert(Resolve("/home/users/0/help.uelf", true).match == Match::Missing);
+
+static_assert(Resolve("kcc-user", false).entry->image == Image::KccUser);
+static_assert(Resolve("/bin/kcc-user.uelf", true).entry == Resolve("kcc-user", false).entry);
+static_assert(Resolve("kcc-user", false).entry->capability == Capability::ProjectCompiler);
+static_assert(Resolve("/home/users/0/kcc-user.uelf", true).match == Match::Missing);
+static_assert(Resolve("/bin/kcc.elf", true).match == Match::Missing);
+
+static_assert(Resolve("runuser", false).entry->capability == Capability::RunUserDemo);
+static_assert(Resolve("/bin/runuser.uelf", true).entry == Resolve("runuser", false).entry);
+static_assert(Resolve("run-kcc-user", false).entry->capability == Capability::PrivateExec);
+static_assert(Resolve("/bin/run-kcc-user.uelf", true).entry->image == Image::RunKcc);
+static_assert(Resolve("/home/users/0/run-kcc-user.uelf", true).match == Match::Missing);
+
+static_assert(Resolve("ps", false).entry->image == Image::Ps);
+static_assert(Resolve("threads", false).entry->image == Image::Threads);
+static_assert(Resolve("/bin/ps.uelf", true).entry == Resolve("ps", false).entry);
+static_assert(Resolve("/bin/threads.uelf", true).entry == Resolve("threads", false).entry);
+static_assert(Resolve("ps", false).entry->capability == Capability::None);
+static_assert(Resolve("threads", false).entry->capability == Capability::None);
+static_assert(Resolve("/home/users/0/ps.uelf", true).match == Match::Missing);
+
+static_assert(Resolve("kill", false).entry->image == Image::Kill);
+static_assert(Resolve("suspend", false).entry->image == Image::Suspend);
+static_assert(Resolve("resume", false).entry->image == Image::Resume);
+static_assert(Resolve("/bin/kill.uelf", true).entry->capability == Capability::ProcessControl);
+static_assert(Resolve("/home/users/0/kill.uelf", true).match == Match::Missing);
+constexpr Entry BadControlRole{"bad", "/bin/bad.uelf", "", "", 1, Capability::ProcessControl, Image::Ps, Format::Elf32I386, true};
+static_assert(!ValidManifest(&BadControlRole, 1));
+constexpr Entry WrongControlName{"kill", "/bin/kill.uelf", "", "", 1, Capability::ProcessControl, Image::Suspend, Format::Elf32I386, true};
+static_assert(!ValidManifest(&WrongControlName, 1));
+
+static_assert(Resolve("sleep", false).entry->image == Image::Sleep);
+static_assert(Resolve("yield", false).entry->image == Image::Yield);
+static_assert(Resolve("/bin/sleep.uelf", true).entry->capability == Capability::None);
+static_assert(Resolve("/bin/yield.uelf", true).entry->capability == Capability::None);
+static_assert(Resolve("/home/users/0/sleep.uelf", true).match == Match::Missing);
+static_assert(Resolve("netstats", false).entry->image == Image::Netstats);
+static_assert(Resolve("rxsnap", false).entry->image == Image::Rxsnap);
+static_assert(Resolve("/bin/netstats.uelf", true).entry->capability == Capability::None);
+static_assert(Resolve("/bin/rxsnap.uelf", true).entry->capability == Capability::None);
+static_assert(Resolve("/home/users/0/rxsnap.uelf", true).match == Match::Missing);
+static_assert(Resolve("cpustat", false).entry->image == Image::Cpustat);
+static_assert(Resolve("/bin/cpustat.uelf", true).entry->capability == Capability::CpuTelemetry);
+static_assert(Resolve("/home/users/0/cpustat.uelf", true).match == Match::Missing);
+constexpr Entry BadTelemetry{"bad", "/bin/bad.uelf", "", "", 1, Capability::CpuTelemetry, Image::Sleep, Format::Elf32I386, true};
+static_assert(!ValidManifest(&BadTelemetry, 1));
+constexpr Entry BadExecRole{"bad", "/bin/bad.uelf", "", "", 1, Capability::PrivateExec, Image::HelloUser, Format::Elf32I386, true};
+constexpr Entry BadDemoRole{"bad", "/bin/bad.uelf", "", "", 1, Capability::RunUserDemo, Image::KccUser, Format::Elf32I386, true};
+static_assert(!ValidManifest(&BadExecRole, 1));
+static_assert(!ValidManifest(&BadDemoRole, 1));
+
+int main() {
+    unsigned char trusted[64] = {0x7f, 'E', 'L', 'F', 1, 1, 1};
+    trusted[16] = 2; trusted[18] = 3;
+    unsigned char data[64]{};
+    for (unsigned i = 0; i < sizeof(data); ++i) data[i] = trusted[i];
+    assert(TrustedBytes(data, sizeof(data), trusted, sizeof(trusted)));
+    assert(!TrustedBytes(data, 63, trusted, 64));
+    data[63] = 1;
+    assert(!TrustedBytes(data, 64, trusted, 64));
+    data[63] = 0; data[4] = 2;
+    assert(!TrustedBytes(data, 64, data, 64)); // ELF64 denied, even equal
+    data[4] = 1; data[18] = 62;
+    assert(!TrustedBytes(data, 64, data, 64)); // wrong architecture
+    assert(!TrustedBytes(nullptr, 64, trusted, 64));
+    std::puts("System /bin manifest, alias ambiguity and trusted bytes: PASS");
+}

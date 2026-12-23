@@ -1,0 +1,217 @@
+# Protected system executables in /bin (#408)
+
+There are three different execution paths: a registered installed system
+utility, a private marked KCC .uelf, and an explicitly legacy executable.
+Only the first may receive a system utility capability. Protected mode does not
+execute legacy .elf binaries and a bare name never falls back to one if the
+registered system executable is unavailable or invalid.
+
+## Manifest
+
+The read-only kernel table is derived from
+**kernel/include/lib/system_bin_manifest.inc**. Each row records a canonical
+command, exact full VFAT path, up to two optional bare-command aliases, positive contract
+version, ELF32/i386 format, capability, trusted embedded image and build
+availability. The first entry is portcheck, /bin/portcheck.uelf, no alias,
+version 1, root-only LAN diagnostics, matching embedded hello-user ELF. Traceroute (#410) has its own standalone
+ELF32/i386 image and /bin/traceroute.uelf path, no alias, version 1, and the
+TraceDiagnostic role. Its immutable reference is distinct from hello-user.
+It remains Ring 3 in explicitly selected LEGACY boot mode as before. This
+is a migration mechanism; other bundled commands retain their existing
+behavior until their respective issues are implemented.
+
+Name and alias lookup is ASCII case-insensitive, and path lookup is matched
+against an exact normalized absolute path. An arbitrary basename, FAT short
+alias, private lookalike or .elf does not identify a system utility.
+Compile-time validation rejects duplicate names, aliases and destinations.
+Future migration must remove conflicting shell/bundled command spellings
+before registering the same name. Aliases are shell names, not extra copies or file aliases.
+
+The seed builder consumes the same rows via tools/system_bin.py, accepting
+--system-bin NAME ELF for an explicitly selected build artifact. Only known
+names and regular ELF32/i386 ET_EXEC files are accepted. CMake lists those
+selected by the current profile. No writable disk manifest or user-supplied
+path controls permissions.
+
+## Launch and update
+
+The launcher reads the selected file once, checks the reported size and every
+byte against the matching trusted embedded ELF, then prepares the exact same
+buffer with the Ring 3 ELF loader. A matching name is insufficient. Only after
+successful preparation may the normal foreground/root policy assign the
+diagnostic role, with the original LAN and entropy restrictions unchanged.
+Private marked KCC executables retain their separate loader, uid and no system
+role. Missing, stale, malformed or tampered binaries fail closed.
+
+The normal image rebuild generates a **new seed**, atomically; initialization
+keeps an existing runtime disk untouched. When updating a persistent disk,
+install the matching system binary from the trusted new image via an authorized
+offline update. An old binary fails integrity verification rather than running
+with the new kernel's privileges. There is no automatic overwrite or fallback.
+The existing /bin write protection remains in force.
+
+## Tests
+
+- tools/tests/system_bin_manifest_test.cpp validates lookup, ambiguity,
+  private/legacy names, byte integrity and architecture.
+- tools/tests/system_bin_seed_test.py validates manifest parsing and selection,
+  wrong formats and persistent disk preservation.
+- Normal portcheck-test exercises text/graphical LAN fixtures, no-grant
+  checks, tampered/missing files, real CPL3 (name and absolute path), private
+  homonym and legacy refusal with 1 and 4 virtual CPUs, using disposable images.
+
+Traceroute uses the same bounded kernel DNS/ICMP/UDP broker and tracked route
+map (including default hop geolocation and --no-geo). The installed image is
+verified before DNS resolution, and the trace role only assigned after ELF
+preparation. No old traceroute.elf or duplicate tracerouter is accepted.
+The ring3-traceroute-test covers name/path, private lookalikes, missing and
+foreign ELF, no-grant calls, DNS, timeout, cancellation, and the graphical
+world map with UDP retry and geography on a private simulated network.
+
+## Offline browser (#411)
+
+The existing protected browser engine is installed as /bin/browser.uelf
+with an independent integrity reference and Capability::None. The exact
+desktop entry and legacy builtin:browser alias both call that file via
+the same manifest launcher as the terminal. An old, missing or different
+ELF is rejected; no embedded execution fallback. The normal per-process
+graphics ABI is sufficient and no additional file, network, TLS or script
+privilege is assigned. Local pages, HTML/CSS, image bytes and session
+history remain in Ring 3. Upgrade existing disks offline from a matching
+trusted seed; no automatic replacement of user data.
+
+## KCurses demonstration (#412)
+
+KCurses installs a dedicated /bin/kcurses.uelf on new seeds. The historical
+kcurses_demo and kcursers_demo shell spellings resolve the same entry (no
+additional executable or legacy build). ForegroundConsole is granted only
+after verification and ELF preparation, to the currently attached terminal;
+captured or background output gets no console surface. The SDK remains
+shared with top, help and portcheck. The KCC educational example remains
+independent and does not receive the system panel privilege.
+
+## Dynamic help catalog (#413)
+
+The protected /bin/help.uelf uses the verified foreground console role only
+for interactive launches. Name, exact path and list/detail output use a
+single executable, no embedded fallback. Its launch-time catalog snapshot
+uses the same immutable manifest and image-verification function as the
+launcher, and uses the actual bundled routes plus per-sheet shell metadata.
+An alias inherits its canonical file's availability. The status of a stub,
+missing/foreign binary or disabled profile is not reported as installed.
+Requirements remain separate from the route state; no examples are run.
+
+## KCC protected compiler (#414)
+
+The normal and fixture seeds install /bin/kcc-user.uelf from the existing
+protected KCC build, carrying its runtime, headers and libgfx3d sources.
+Name and exact path share the manifest ProjectCompiler role. The kernel
+normalizes the requested .uelf output in the authenticated user's private
+directory before loading; only after full byte verification and successful
+ELF preparation does it assign that exact publication target. A user ELF
+cannot request this grant or change the destination, and the publication
+syscall still checks the marker, image layout, UID and existing output.
+The original 300-second timeout, captured diagnostics and text/graphical
+IDE F5/F8/F9 workflows are unchanged. No fallback to the embedded copy
+or the legacy compiler. The explicitly chosen LEGACY shell can still
+invoke this protected compiler; this does not change legacy KCC policy.
+
+## Private execution frontends (#415)
+
+Both normal and fixture seeds install /bin/runuser.uelf and
+/bin/run-kcc-user.uelf. The former uses the existing Ring 3 demo image
+(including the build-specific test probes). It is no longer a shell
+builtin and the kernel coordinator verifies the installed bytes before
+preparing that exact image; it retains the demo's argv, stdin and exit
+display. Diagnostic fixture-only grants remain compile-time opt-ins and
+are not available to a captured or background launcher.
+
+The second is a small standalone Ring 3 frontend. It packs the already
+parsed arguments into a bounded NUL-separated version-1 execution request
+(KOS_SC_EXEC_REQUEST). Only the verified frontend gets a one-shot request
+grant. The scheduler copies the request, and the original kernel caller
+collects it only after successful exit and reaping; faults, cancellation
+and unsuccessful exit discard it. No user pointer or requested identity is
+retained. The caller's UID, GID, cwd and terminal/window are snapshotted;
+a changed session or terminal is rejected. The broker then applies the
+existing private-path and marked-ELF checks and launches the child with
+fresh ordinary permissions. The same wait, captured/streamed stdout,
+exit status and foreground cancellation semantics are preserved. No
+system privilege is inherited from the launcher and arbitrary user ELFs
+cannot submit requests. Missing or foreign system images fail closed.
+
+## Process inventory (#416)
+
+Both seeds install ps.uelf and threads.uelf in /bin. Bare names and exact
+paths resolve through the same verified manifest without additional grants;
+no shell fallback prints kernel task lists. Both ELFs use PROCESS_INFO
+(UID) and PROCESS_LIST ABI v1 (1040-byte bounded snapshot shared with top).
+The PID is decimal, the scheduler thread ID is hexadecimal, CORE is the last
+CPU on which the task ran, STATE is the monitor state, and TICKS are accumulated
+runtime ticks (100 Hz). Each current isolated process owns one scheduler
+thread. Even root sees only its own UID in these tools, matching top; kernel
+threads and other users are not exposed. The graphical system process manager
+is a separate administrative interface. No process control is granted.
+
+## Process control (#417)
+
+kill.uelf, suspend.uelf and resume.uelf are independent Ring 3 programs in
+both seeds. Accept a public decimal PID from ps, or the hexadecimal task ID
+from threads (optional 0x). Zero, malformed numbers and overflow are rejected.
+A verified image launched explicitly in the foreground has one operation
+bound to the parsed PID and its authenticated UID. Root may administer other
+authenticated Ring 3 processes; standard users only their own. No arbitrary
+program, captured launch, stale ID, unauthenticated fixture or kernel thread
+can obtain control. The legacy kernel process table also refuses kernel-thread
+control in protected mode. IDs never recycle within a boot; exhaustion
+fails closed, and IDs are not persistent across reboot.
+Suspend requests are asynchronous on an executing CPU; use ps to confirm
+stopped. Resume may cancel a pending stop or restore a stopped task's original
+sleep deadline; a terminated or incompatible state is rejected. Kill uses
+the normal cancellation/reaper path. Exit codes: 0 accepted, 1 usage, 2 output
+failure, 3 incompatible state, 4 unavailable target or denied, 5 other error.
+
+## Sleep and yield (#418)
+
+Both seeds install sleep.uelf and yield.uelf. sleep takes exactly one decimal
+millisecond value between 0 and 60000 (inclusive). Zero is immediate; positive
+intervals round up to 100 Hz scheduler ticks plus one phase-margin tick.
+The child uses SLEEP_TICKS in blocking chunks of at most 100 ticks, without
+polling or spinning; its parent waits for completion (65 second deadline).
+Other terminals remain responsive. Foreground Ctrl+C cancels the sleeper
+without giving the program terminal input, and the normal reaper releases it.
+A bare yield is deliberately a shell operation: it yields the actual shell
+thread once. An explicit /bin/yield.uelf yields its own Ring 3 thread once.
+A missing yield.uelf cannot disable the bare shell operation. Both utilities
+have no privileged syscall capability, and missing or substituted binaries
+are refused by the normal manifest.
+
+## Network diagnostics (#419)
+
+Both seeds install netstats.uelf and rxsnap.uelf, with no privileged
+capabilities. E1000_STATS (ABI 1 opcode 93, schema version 1) returns
+exactly 100 bytes of cached software counters (size, version, flags,
+reserved zero, link/recovery, TX and RX counts). Inactive adapter means
+zero flags/counters. No read modifies hardware, reads descriptors or
+reclaims packets. The RX summary contains no raw addresses, payloads,
+identifiers or register values. Counter snapshots are valid for normal
+users and root alike. The bare rxsnap command explicitly in LEGACY mode
+retains its old kernel-only maintenance route; /bin/rxsnap.uelf always
+selects the safe executable.
+
+## CPU telemetry (#420)
+
+cpustat.uelf is installed in both seeds. CPU_SAMPLE (94, ABI 1, 440-byte
+schema 1) returns a single coherent copied sample: size, version, history
+count, sequence, aggregate metrics, detected/online/valid masks and up to
+16 per-core busy, idle and background tick deltas and percentages. No task
+identities, pointers, APIC IDs, private input contents or quota mutation.
+The online core counters are read together under the scheduler lock;
+offline or unmeasurable windows are marked, never fabricated. A requested
+sequence that has expired returns E_NOT_FOUND. Empty initial history
+returns E_AGAIN. cpustat N reads history; cpustat stream S uses bounded
+sleep syscalls and is cancelable with Ctrl+C in its own foreground
+terminal. The historical passive serial recorder is separately requested
+as cpustat record S (0 stops, maximum 3600); its one-shot exact grant is
+root-only and derived from the verified image, not its name. It changes
+only a serial logging deadline, never the scheduler or background quota.

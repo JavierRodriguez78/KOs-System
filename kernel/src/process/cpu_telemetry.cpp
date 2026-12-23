@@ -9,6 +9,8 @@
 #include <net/netstack.hpp>
 #include <lib/stdio.hpp>
 #include <lib/serial.hpp>
+#include <lib/cpu_sample_snapshot.hpp>
+#include <kos/cpustat_format.h>
 #include <console/logger.hpp>
 
 namespace smp = kos::arch::x86::smp;
@@ -37,20 +39,14 @@ uint32_t g_next = 0;
 volatile uint32_t g_background_units = 0;
 volatile uint64_t g_load_start_us = 0, g_load_end_us = 0;
 volatile uint32_t g_load_burst_us = 0;               // 0: without rests
-volatile uint64_t g_stream_end_us = 0;
+smp::SpinLock g_stream_lock;
+uint64_t g_stream_end_us = 0;
 bool g_started = false;
 
 Counters read_counters() {
     Counters c;
     c.now_us = NowUs();
-    for (uint32_t i = 0; i < smp::kMaxCpus; ++i) {
-        const smp::PerCpu& p = smp::g_cpus[i];
-        if (!p.online) continue;
-        ++c.cpus;
-        c.busy_ticks += p.busy_ticks;
-        c.idle_ticks += p.idle_ticks;
-        c.background_ticks += p.background_ticks;
-    }
+    if (g_scheduler) g_scheduler->ReadCpuTelemetryCounters(c);
     c.background_units = __atomic_load_n(&g_background_units, __ATOMIC_RELAXED);
     const uint32_t f = smp::SpinLockIrqSave(g_frame_lock);
     c.frames = g_frames;
@@ -103,10 +99,16 @@ void sampler_entry() {
         g_history[g_next % kHistory] = s;
         ++g_next;
         smp::SpinUnlockIrqRestore(g_history_lock, f);
-        if (NowUs() < g_stream_end_us) {
-            char line[384];
-            Format(s, line, sizeof line);
-            kos::lib::serial_write("cpustat: "); kos::lib::serial_write(line); kos::lib::serial_write("\n");
+        const uint32_t g = smp::SpinLockIrqSave(g_stream_lock);
+        const bool recording = NowUs() < g_stream_end_us;
+        smp::SpinUnlockIrqRestore(g_stream_lock, g);
+        if (recording) {
+            const auto snapshot = kos::lib::MakeCpuSample(s, seq < kHistory ? seq : kHistory);
+            // The explicit low-disturbance recorder retains aggregate serial
+            // samples only. Interactive presentation is in the Ring 3 ELF.
+            kos_cpustat_render(&snapshot, 0, [](const char* line, unsigned, void*) -> int {
+                kos::lib::serial_write(line); return 1;
+            }, nullptr);
         }
     }
 }
@@ -172,7 +174,9 @@ void RecordFrame(uint32_t us) {
 }
 
 void Stream(uint32_t seconds) {
+    uint32_t f = smp::SpinLockIrqSave(g_stream_lock);
     g_stream_end_us = seconds ? NowUs() + (uint64_t)seconds * 1000000u : 0;
+    smp::SpinUnlockIrqRestore(g_stream_lock, f);
 }
 
 uint32_t Copy(Sample* out, uint32_t max) {
@@ -184,32 +188,16 @@ uint32_t Copy(Sample* out, uint32_t max) {
     return n;
 }
 
-static void fmt_value(char* out, uint32_t size, uint32_t v) {
-    if (v == kNone) kos::sys::snprintf(out, size, "-");
-    else kos::sys::snprintf(out, size, "%u", v);
-}
-
-static void fmt_permille(char* out, uint32_t size, uint32_t v) {
-    if (v == kNone) kos::sys::snprintf(out, size, "-");
-    else kos::sys::snprintf(out, size, "%u.%u", v / 10, v % 10);
-}
-
-void Format(const Sample& s, char* out, uint32_t size) {
-    char cpu[12], bg[12], p50[12], p95[12], mx[12], quota[12], frame[12];
-    fmt_permille(cpu, sizeof cpu, s.cpu_permille);
-    fmt_permille(bg, sizeof bg, s.background_permille);
-    fmt_value(p50, sizeof p50, s.input_p50_us);
-    fmt_value(p95, sizeof p95, s.input_p95_us);
-    fmt_value(mx, sizeof mx, s.input_max_us);
-    fmt_value(frame, sizeof frame, s.frame_us);
-    if (s.quota_permille < 0) kos::sys::snprintf(quota, sizeof quota, "none");
-    else fmt_permille(quota, sizeof quota, (uint32_t)s.quota_permille);
-    kos::sys::snprintf(out, size,
-        "seq=%u window_us=%u complete=%u cpus=%u ticks=%u cpu_pct=%s ready=%u input=%u p50_us=%s p95_us=%s "
-        "max_us=%s dropped=%u frames=%u frame_us=%s ram_free_kib=%u ram_total_kib=%u bg_ticks=%u bg_pct=%s bg_units=%u quota=%s cost_us=%u",
-        s.seq, s.window_us, (uint32_t)s.complete, s.cpus, s.ticks, cpu, s.ready_tasks, s.input_events, p50, p95,
-        mx, s.input_dropped, s.frames, frame, s.ram_free_kib, s.ram_total_kib, s.background_ticks, bg, s.background_units, quota,
-        s.cost_us);
+bool Read(uint32_t seq, Sample& out, uint32_t& count) {
+    const uint32_t f = smp::SpinLockIrqSave(g_history_lock);
+    count = g_next < kHistory ? g_next : kHistory;
+    bool found = false;
+    for (uint32_t i=0; i<count; ++i) {
+        const auto& sample = g_history[(g_next-1-i)%kHistory];
+        if (!seq || sample.seq == seq) { out = sample; found = true; break; }
+    }
+    smp::SpinUnlockIrqRestore(g_history_lock, f);
+    return found;
 }
 
 uint32_t StartLoad(uint32_t threads, uint32_t seconds, bool background, uint32_t burst_s) {

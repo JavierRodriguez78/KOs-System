@@ -10,6 +10,14 @@
 #include <fs/filesystem.hpp>
 #include <lib/elfloader.hpp>
 #include <lib/user_elf.hpp>
+#include <lib/system_bin.hpp>
+#include <kos/process_control.h>
+#include <kos/sleep_command.h>
+#include <kos/cpustat_command.h>
+#include <kos/help_status.h>
+#include <lib/user_exec_request.hpp>
+#include <console/runuser.hpp>
+#include <console/shell.hpp>
 #include <lib/user_file_io.hpp>
 #include <services/user_service.hpp>
 #ifdef KOS_RING3_KCC_TEST
@@ -777,12 +785,26 @@ namespace kos { namespace sys {
 // IDE frontends use the same explicit commands through RunCommand. These
 // do not consult the legacy loader even on an invalid artifact or a fault.
 extern "C" const uint8_t kos_hello_user_begin[], kos_hello_user_end[];
+extern "C" const uint8_t kos_traceroute_user_begin[], kos_traceroute_user_end[];
 extern "C" const uint8_t kos_kcc_user_begin[], kos_kcc_user_end[];
 
 extern "C" const uint8_t kos_gfxtest_user_begin[], kos_gfxtest_user_end[];
 extern "C" const uint8_t kos_gfxdemo_user_begin[], kos_gfxdemo_user_end[];
 extern "C" const uint8_t kos_cube3d_user_begin[], kos_cube3d_user_end[];
 extern "C" const uint8_t kos_browser_user_begin[], kos_browser_user_end[];
+extern "C" const uint8_t kos_kcurses_user_begin[], kos_kcurses_user_end[];
+extern "C" const uint8_t kos_help_user_begin[], kos_help_user_end[];
+extern "C" const uint8_t kos_run_kcc_user_begin[], kos_run_kcc_user_end[];
+extern "C" const uint8_t kos_ps_user_begin[], kos_ps_user_end[];
+extern "C" const uint8_t kos_threads_user_begin[], kos_threads_user_end[];
+extern "C" const uint8_t kos_kill_user_begin[], kos_kill_user_end[];
+extern "C" const uint8_t kos_suspend_user_begin[], kos_suspend_user_end[];
+extern "C" const uint8_t kos_resume_user_begin[], kos_resume_user_end[];
+extern "C" const uint8_t kos_sleep_user_begin[], kos_sleep_user_end[];
+extern "C" const uint8_t kos_yield_user_begin[], kos_yield_user_end[];
+extern "C" const uint8_t kos_netstats_user_begin[], kos_netstats_user_end[];
+extern "C" const uint8_t kos_rxsnap_user_begin[], kos_rxsnap_user_end[];
+extern "C" const uint8_t kos_cpustat_user_begin[], kos_cpustat_user_end[];
 
 extern "C" const uint8_t kos_audiodemo_user_begin[], kos_audiodemo_user_end[];
 extern "C" const uint8_t kos_playwav_user_begin[], kos_playwav_user_end[];
@@ -794,7 +816,6 @@ static const BundledMediaApp kBundledMediaApps[] = {
     {"gfxtest", kos_gfxtest_user_begin, kos_gfxtest_user_end, false},
     {"gfxdemo", kos_gfxdemo_user_begin, kos_gfxdemo_user_end, false},
     {"cube3d", kos_cube3d_user_begin, kos_cube3d_user_end, false},
-    {"browser", kos_browser_user_begin, kos_browser_user_end, false},
     {"audiodemo", kos_audiodemo_user_begin, kos_audiodemo_user_end, true},
     {"playwav", kos_playwav_user_begin, kos_playwav_user_end, true},
     {"playogg", kos_playogg_user_begin, kos_playogg_user_end, true},
@@ -819,12 +840,6 @@ static bool is_file_applet(const char* name) {
            kos::lib::String::strcmp(name, "rm") == 0;
 }
 
-static bool is_curses_applet(const char* name) {
-    return kos::lib::String::strcmp(name, "kcurses") == 0 ||
-           kos::lib::String::strcmp(name, "kcurses_demo") == 0 ||
-           kos::lib::String::strcmp(name, "kcursers_demo") == 0;
-}
-
 static bool is_monitor_applet(const char* name) {
     return kos::lib::String::strcmp(name, "top") == 0 ||
            kos::lib::String::strcmp(name, "process_monitor_app") == 0;
@@ -832,16 +847,122 @@ static bool is_monitor_applet(const char* name) {
 
 // Exact names of the applets RunIsolatedCommand starts in protected mode
 static const char* const kBundledApplets[] = {
-    "help", "echo", "lscpu", "lshw", "hardware_info_app", "date", "free", "memtest",
-    "fputest", "pwd", "ping", "ss", "mac", "ifconfig", "ipinfo", "portcheck",
+    "echo", "lscpu", "lshw", "hardware_info_app", "date", "free", "memtest",
+    "fputest", "pwd", "ping", "ss", "mac", "ifconfig", "ipinfo",
     "top", "process_monitor_app",                       // is_monitor_applet
-    "kcurses", "kcurses_demo", "kcursers_demo",          // is_curses_applet
     "cat", "ls", "dir", "tree", "mkdir", "mv", "rm",     // is_file_applet
 };
 static bool is_bundled_applet(const char* name) {
     for (const char* applet : kBundledApplets)
         if (kos::lib::String::strcmp(name, applet) == 0) return true;
     return false;
+}
+
+// Read exactly the same bytes and immutable reference used in the launcher.
+struct VerifiedSystemImage {
+    uint8_t* raw = nullptr;
+    uint32_t bytes = 0;
+    ~VerifiedSystemImage() { if (raw) kos::memory::Heap::Free(raw); }
+};
+static char read_system_image(const kos::lib::system_bin::Entry& entry,
+                              VerifiedSystemImage& verified) {
+    namespace bin = kos::lib::system_bin;
+    const uint8_t* reference = nullptr;
+    const uint8_t* end = nullptr;
+    switch (entry.image) {
+        case bin::Image::HelloUser: reference = kos_hello_user_begin; end = kos_hello_user_end; break;
+        case bin::Image::Traceroute: reference = kos_traceroute_user_begin; end = kos_traceroute_user_end; break;
+        case bin::Image::Browser: reference = kos_browser_user_begin; end = kos_browser_user_end; break;
+        case bin::Image::KCurses: reference = kos_kcurses_user_begin; end = kos_kcurses_user_end; break;
+        case bin::Image::Help: reference = kos_help_user_begin; end = kos_help_user_end; break;
+        case bin::Image::KccUser: reference = kos_kcc_user_begin; end = kos_kcc_user_end; break;
+        case bin::Image::RunKcc: reference = kos_run_kcc_user_begin; end = kos_run_kcc_user_end; break;
+        case bin::Image::Ps: reference = kos_ps_user_begin; end = kos_ps_user_end; break;
+        case bin::Image::Threads: reference = kos_threads_user_begin; end = kos_threads_user_end; break;
+        case bin::Image::Kill: reference = kos_kill_user_begin; end = kos_kill_user_end; break;
+        case bin::Image::Suspend: reference = kos_suspend_user_begin; end = kos_suspend_user_end; break;
+        case bin::Image::Resume: reference = kos_resume_user_begin; end = kos_resume_user_end; break;
+        case bin::Image::Sleep: reference = kos_sleep_user_begin; end = kos_sleep_user_end; break;
+        case bin::Image::Yield: reference = kos_yield_user_begin; end = kos_yield_user_end; break;
+        case bin::Image::Netstats: reference = kos_netstats_user_begin; end = kos_netstats_user_end; break;
+        case bin::Image::Rxsnap: reference = kos_rxsnap_user_begin; end = kos_rxsnap_user_end; break;
+        case bin::Image::Cpustat: reference = kos_cpustat_user_begin; end = kos_cpustat_user_end; break;
+    }
+    const auto bytes = uint32_t((uintptr_t)end - (uintptr_t)reference);
+    if (!reference || !bytes || bytes > KOS_KCC_USER_IMAGE_MAX) return KOS_HELP_INVALID;
+    if (!kos::fs::g_fs_ptr) return KOS_HELP_MISSING;
+    verified.raw = static_cast<uint8_t*>(kos::memory::Heap::Alloc(bytes));
+    verified.bytes = bytes;
+    if (!verified.raw) return KOS_HELP_UNKNOWN;
+    uint32_t size = 0;
+    const auto n = kos::fs::g_fs_ptr->ReadAt(entry.path, 0, verified.raw, bytes, &size);
+    if (n < 0) return KOS_HELP_MISSING;
+    if (uint32_t(n) != bytes || size != bytes ||
+        !bin::TrustedBytes(verified.raw, size, reference, bytes)) return KOS_HELP_INVALID;
+    return KOS_HELP_INSTALLED;
+}
+
+// Fallback route metadata is kept beside the human-facing command sheet.
+// Manifest entries always take precedence, so migrating a utility needs no
+// independent status edit. The remaining AUTO routes use the actual launcher.
+enum class HelpRoute { AUTO, SHELL_BOTH, SHELL_TEXT, SHELL_GUI, LEGACY,
+                       EMBEDDED, STUB, PRIVATE, ROOT_SHELL };
+struct HelpRouteEntry { const char* name; HelpRoute route; };
+static constexpr HelpRouteEntry kHelpRoutes[] = {
+#define KOS_HELP_ENTRY(name, category, requirements, purpose, usage, example, route) {name, HelpRoute::route},
+#include "../../user/help_catalog.inc"
+#undef KOS_HELP_ENTRY
+};
+static constexpr unsigned kHelpCatalogCount = sizeof(kHelpRoutes) / sizeof(kHelpRoutes[0]);
+static_assert(sizeof(KOS_HELP_SNAPSHOT_PREFIX) + kHelpCatalogCount <= kos::lib::UserElf::kMaxArgBytes,
+              "Help catalog snapshot exceeds the bounded argv slot");
+
+static void build_help_snapshot(char* snapshot, uint32_t uid, bool graphical) {
+    namespace bin = kos::lib::system_bin;
+    // At most one read per registered executable, including aliases.
+    char states[bin::Count]{};
+    const char* prefix = KOS_HELP_SNAPSHOT_PREFIX;
+    while (*prefix) *snapshot++ = *prefix++;
+    for (unsigned i = 0; i < kHelpCatalogCount; ++i) {
+        const auto& row = kHelpRoutes[i];
+        const auto installed = bin::Resolve(row.name, false);
+        char state = KOS_HELP_UNKNOWN;
+        if (installed.match == bin::Match::Found) {
+            const auto& e = *installed.entry;
+            const auto index = unsigned(installed.entry - bin::Manifest);
+            if (!states[index]) {
+                if (!e.enabled) states[index] = KOS_HELP_DISABLED;
+                else {
+                    VerifiedSystemImage image;
+                    states[index] = read_system_image(e, image);
+                }
+            }
+            state = states[index];
+            if (state == KOS_HELP_INSTALLED) {
+                if (e.capability == bin::Capability::RootLanDiagnostic && uid != 0) state = KOS_HELP_ROOT;
+                else if (!bin::Equal(row.name, e.name)) state = KOS_HELP_ALIAS;
+            }
+        } else if (installed.match == bin::Match::Missing) {
+            switch (row.route) {
+                case HelpRoute::STUB: state = KOS_HELP_STUB; break;
+                case HelpRoute::LEGACY: state = KOS_HELP_LEGACY; break;
+                case HelpRoute::PRIVATE: state = KOS_HELP_PRIVATE; break;
+                case HelpRoute::EMBEDDED: state = KOS_HELP_EMBEDDED; break;
+                case HelpRoute::ROOT_SHELL: state = uid == 0 ? KOS_HELP_SHELL : KOS_HELP_ROOT; break;
+                case HelpRoute::SHELL_BOTH: state = KOS_HELP_SHELL; break;
+                case HelpRoute::SHELL_TEXT:
+                    state = graphical ? KOS_HELP_OTHER_CONSOLE :
+                            (uid != 0 && bin::Equal(row.name, "adduser") ? KOS_HELP_ROOT : KOS_HELP_SHELL);
+                    break;
+                case HelpRoute::SHELL_GUI: state = graphical ? KOS_HELP_SHELL : KOS_HELP_OTHER_CONSOLE; break;
+                case HelpRoute::AUTO:
+                    if (is_bundled_applet(row.name) || bundled_media_app(row.name)) state = KOS_HELP_EMBEDDED;
+                    break;
+            }
+        }
+        *snapshot++ = state;
+    }
+    *snapshot = 0;
 }
 
 #ifndef KOS_BUILD_APPS
@@ -879,12 +1000,20 @@ static constexpr char kRunTcpClient[] = "run-tcp-private-client";
 #endif
 #endif
 
+struct PrivateExecDispatch {
+    kos_user_exec_request_t request{};
+    kos::process::UserProcessContext caller{};
+};
+
 static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const char* const* argv,
                                 char* out, uint32_t capacity, int32_t* code, bool bundled = false,
                                 bool foreground = false,
 
                                 const BundledMediaApp* media_app = nullptr,
-                                [[maybe_unused]] uint8_t tcp_local_role = 0xff) {
+                                [[maybe_unused]] uint8_t tcp_local_role = 0xff,
+                                const kos::lib::system_bin::Entry* system_bin = nullptr,
+                                PrivateExecDispatch* exec_dispatch = nullptr,
+                                const kos::process::UserProcessContext* exec_caller = nullptr) {
     auto output = [&](const char* text, uint32_t n) {
         if (out && capacity) {
             if (n >= capacity) n = capacity - 1;
@@ -899,6 +1028,18 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
         if (code) *code = 1;
         return -2;
     };
+    // A build grant is possible only for the compiled manifest's compiler,
+    // never from argv[0], the target file's basename, or a private ELF.
+    const bool trusted_compiler = system_bin &&
+        system_bin->capability == kos::lib::system_bin::Capability::ProjectCompiler &&
+        system_bin->image == kos::lib::system_bin::Image::KccUser;
+    if (build != trusted_compiler) return failure("Ring 3: invalid compiler launch role\n");
+    const bool exec_frontend = system_bin &&
+        system_bin->capability == kos::lib::system_bin::Capability::PrivateExec &&
+        system_bin->image == kos::lib::system_bin::Image::RunKcc;
+    if (exec_frontend != bool(exec_dispatch) ||
+        (exec_caller && (build || bundled || system_bin || !direct || media_app || tcp_local_role != 0xff)))
+        return failure("Ring 3: invalid execution broker role\n");
     if (!kos::fs::g_fs_ptr) return failure("Ring 3: no mounted filesystem\n");
     kos::process::Cpu0Scope cpu0;
     const auto* user_service = kos::services::GetUserService();
@@ -910,11 +1051,16 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
                             kos::lib::String::strcmp(argv[2], "-o")) : argc < (direct ? 1 : 2))
         return failure("Ring 3: invalid isolated project command\n");
 
-    const auto* cwd = kos::sys::table()->cwd;
+    // The verified frontend may request only a private marked executable.
+    // Use the immutable authenticated caller snapshot, not credentials from
+    // a child, and fail if the signed-in session has changed in the meantime.
+    if (exec_caller && (user->uid != exec_caller->uid || user->gid != exec_caller->gid))
+        return failure("Ring 3: session changed during execution request\n");
+    const auto* cwd = exec_caller ? exec_caller->cwd : kos::sys::table()->cwd;
     if (!cwd || !*cwd) cwd = "/";
     kos::process::UserProcessContext context{};
-    context.uid = user->uid;
-    context.gid = user->gid;
+    context.uid = exec_caller ? exec_caller->uid : user->uid;
+    context.gid = exec_caller ? exec_caller->gid : user->gid;
 #ifdef KOS_USER_DNS_PRIVATE
     if (kos::lib::String::strcmp(argv[0], "run-dns-user") == 0
 #ifdef KOS_USER_NET_PRIVATE
@@ -938,45 +1084,83 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
         context.tcp_fixture_peer = tcp_local_role;
     }
 #endif
-    context.grant_admin_file_read = bundled && user->uid == 0 && is_read_applet(argv[0]);
+    // Previous embedded applets keep their own launcher policy. Installed
+    // utilities never inherit those name-based roles; capabilities come only
+    // from their compiled manifest and successful image verification.
+    const bool embedded_applet = bundled && !system_bin;
+    context.grant_admin_file_read = embedded_applet && user->uid == 0 && is_read_applet(argv[0]);
     if (!normalize_abs_path(cwd, "/", context.cwd, sizeof(context.cwd)))
         return failure("Ring 3: working directory does not fit\n");
 #ifndef KOS_BUILD_APPS
     const auto term = kos::gfx::Terminal::ThreadTerminal(scheduler->GetCurrentTask()->task_id);
     const auto window = kos::gfx::Terminal::WindowOf(term);
+    if (exec_caller && (term != exec_caller->terminal ||
+        (term >= 0 && window != exec_caller->terminal_window)))
+        return failure("Ring 3: terminal changed during execution request\n");
     if (term >= 0 && window) { context.terminal = term; context.terminal_window = window; }
 #endif
-    const bool monitor = bundled && is_monitor_applet(argv[0]);
-    const bool ping = bundled && kos::lib::String::strcmp(argv[0], "ping") == 0;
-    const bool trace = bundled && kos::lib::String::strcmp(argv[0], "traceroute") == 0;
-    const bool ipinfo = bundled && kos::lib::String::strcmp(argv[0], "ipinfo") == 0;
-    const bool portcheck = bundled && kos::lib::String::strcmp(argv[0], "portcheck") == 0;
-#ifdef KOS_USER_PORTCHECK
-    if (portcheck && foreground && !out && !capacity && user->uid == 0 && !kos::kernel::LegacyExecutionEnabled())
-        context.tcp_fixture_peer = kos::process::UserProcessContext::TcpPortcheck;
-#endif
+    const bool monitor = embedded_applet && is_monitor_applet(argv[0]);
+    const bool ping = embedded_applet && kos::lib::String::strcmp(argv[0], "ping") == 0;
+    const bool trace = system_bin &&
+        system_bin->capability == kos::lib::system_bin::Capability::TraceDiagnostic;
+    const bool portcheck = system_bin &&
+        system_bin->capability == kos::lib::system_bin::Capability::RootLanDiagnostic;
+    // The offline browser uses the ordinary per-process graphics ABI.
+    // Its manifest grants no file, network, terminal input or other role.
+    const bool browser = system_bin && system_bin->image == kos::lib::system_bin::Image::Browser;
+    const bool sleeping = system_bin && system_bin->image == kos::lib::system_bin::Image::Sleep;
+    const bool cpustat = system_bin && system_bin->image == kos::lib::system_bin::Image::Cpustat &&
+                         system_bin->capability == kos::lib::system_bin::Capability::CpuTelemetry;
+    kos_cpustat_options_t cpu_options{};
+    const bool cpu_options_ok = cpustat && kos_cpustat_parse(argc, argv, &cpu_options);
+    const bool ipinfo = embedded_applet && kos::lib::String::strcmp(argv[0], "ipinfo") == 0;
     context.grant_ping = ping;
-    context.grant_trace = trace;
-    context.grant_mac_status = bundled && kos::lib::String::strcmp(argv[0], "mac") == 0;
-    const bool curses = bundled && is_curses_applet(argv[0]);
-    const bool help = bundled && kos::lib::String::strcmp(argv[0], "help") == 0;
+    context.grant_mac_status = embedded_applet && kos::lib::String::strcmp(argv[0], "mac") == 0;
+    const bool help = system_bin && system_bin->image == kos::lib::system_bin::Image::Help;
+    const bool curses = system_bin && !help &&
+        system_bin->capability == kos::lib::system_bin::Capability::ForegroundConsole;
     // Only the foreground shell lends its terminal to a user program.
     // IDE builds and callers capturing output retain their non-interactive ABI.
     const bool interactive = foreground && !build && (!bundled || curses || (help && argc == 1) || (media_app && media_app->keyboard)) && !(out && capacity);
-    context.stream_stdout = interactive || (bundled && (media_app || help || is_file_applet(argv[0]) || monitor || ping || trace || ipinfo || portcheck ||
+    context.stream_stdout = interactive || (bundled && (media_app || browser || help || is_file_applet(argv[0]) || monitor || ping || trace || ipinfo || portcheck || cpustat ||
         kos::lib::String::strcmp(argv[0], "lshw") == 0 ||
         kos::lib::String::strcmp(argv[0], "hardware_info_app") == 0));
-    context.grant_stdin = interactive || ((monitor || ping || trace || portcheck) && !(out && capacity));
+    context.grant_stdin = (interactive && !curses && !help) || ((monitor || ping || trace || portcheck) && !(out && capacity));
 #ifndef KOS_BUILD_APPS
     // Desktop launchers queue the installed applet into a dedicated shell.
     // Captured output and unattached GUI contexts cannot draw a panel.
-    context.grant_top_panel = (monitor || curses || help || portcheck) && context.grant_stdin &&
+    context.grant_top_panel = (monitor || portcheck) && context.grant_stdin &&
         (context.terminal >= 0 || (foreground && !kos::gfx::IsAvailable()));
 #endif
     char path[KOS_SC_CWD_CAPACITY];
-    if (!bundled && (!normalize_abs_path(argv[build ? 3 : (direct ? 0 : 1)], context.cwd, path, sizeof(path)) ||
+    if ((build || !bundled) && (!normalize_abs_path(argv[build ? 3 : (direct ? 0 : 1)], context.cwd, path, sizeof(path)) ||
         !kos::lib::UserBuildPathAllowed(path, context.uid)))
         return failure("Ring 3: choose a .uelf output under /home/users/<UID>\n");
+
+    VerifiedSystemImage verified;
+    if (system_bin) {
+        const auto status = read_system_image(*system_bin, verified);
+        if (status != KOS_HELP_INSTALLED) {
+            char msg[160];
+            kos::sys::snprintf(msg, sizeof(msg), "%s: install matching %s from the new seed image\n",
+                               system_bin->name, system_bin->path);
+            return failure(msg);
+        }
+    }
+
+    // Only the verified help ELF receives this bounded read-only launch snapshot.
+    char help_snapshot[sizeof(KOS_HELP_SNAPSHOT_PREFIX) + kHelpCatalogCount];
+    const char* help_argv[4];
+    uint32_t help_argc = 0;
+    if (help) {
+        build_help_snapshot(help_snapshot, context.uid, context.terminal >= 0);
+        help_argv[help_argc++] = argv[0];
+        if (argc == 2) help_argv[help_argc++] = argv[1];
+        else if (argc > 2) { help_argv[help_argc++] = "--invalid"; help_argv[help_argc++] = "--invalid"; }
+        // An invalid command uses a marker argument instead of an unbounded
+        // user-supplied list; help still emits its usual usage error.
+        help_argv[help_argc++] = help_snapshot;
+    }
 
     // Resolve only the destination of the trusted applet, before entering
     // Ring 3. No new resolver syscall, privileges, or results from the child.
@@ -1042,7 +1226,19 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
 #endif
     kos::lib::UserElf program;
     kos::lib::UserElfResult prepared;
-    if (media_app) {
+    if (help) {
+        prepared = program.Prepare(verified.raw, verified.bytes, help_argc, help_argv);
+        kos::memory::Heap::Free(verified.raw);
+        verified.raw = nullptr;
+    } else if (system_bin) {
+#ifndef KOS_BUILD_APPS
+        prepared = program.Prepare(verified.raw, verified.bytes, argc, host ? resolved_argv : argv);
+#else
+        prepared = program.Prepare(verified.raw, verified.bytes, argc, argv);
+#endif
+        kos::memory::Heap::Free(verified.raw);
+        verified.raw = nullptr;
+    } else if (media_app) {
         prepared = program.Prepare(media_app->begin, (uint32_t)((uintptr_t)media_app->end - (uintptr_t)media_app->begin), argc, argv);
     } else if (bundled) {
         const uint32_t bytes = (uint32_t)kos_hello_user_end - (uint32_t)kos_hello_user_begin;
@@ -1051,10 +1247,6 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
 #else
         prepared = program.Prepare(kos_hello_user_begin, bytes, argc, argv);
 #endif
-    } else if (build) {
-        for (uint32_t i = 0; (context.build_target[i] = path[i]); ++i) {}
-        const uint32_t bytes = (uint32_t)kos_kcc_user_end - (uint32_t)kos_kcc_user_begin;
-        prepared = program.Prepare(kos_kcc_user_begin, bytes, argc, argv);
     } else {
         auto* raw = static_cast<uint8_t*>(kos::memory::Heap::Alloc(KOS_KCC_USER_IMAGE_MAX));
         if (!raw) return failure("Ring 3: out of memory\n");
@@ -1069,6 +1261,50 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     }
     if (prepared != kos::lib::UserElfResult::Ok)
         return failure("Ring 3: isolated ELF preparation failed\n");
+    // Only the verified and prepared compiler gets the original, normalized
+    // per-process publication target. The syscall still validates UID and
+    // ELF marker and refuses any other file or an unmarked existing output.
+    if (build)
+        for (uint32_t i = 0; (context.build_target[i] = path[i]); ++i) {}
+    // A verified, prepared demo may borrow only its own foreground terminal.
+    // Output capture and background/programmatic launch cannot obtain a panel.
+    if ((curses || help) && interactive && !out && !capacity) {
+        context.grant_stdin = true;
+#ifndef KOS_BUILD_APPS
+        context.grant_top_panel = context.terminal >= 0 || !kos::gfx::IsAvailable();
+#endif
+    }
+    // No interpreter/compiler/system role can be inherited by the requested
+    // user program. Only the verified frontend gets a one-shot exec request.
+    context.grant_exec_request = exec_frontend;
+    // A foreground sleeper borrows cancellation only, not terminal input.
+    // WaitUser blocks until exit/reaping or the bounded deadline, without
+    // polling screen output on every tick.
+    context.grant_cancel = (sleeping || cpustat) && foreground && !out && !capacity;
+    if (cpu_options_ok && cpu_options.mode == KOS_CPUSTAT_RECORD && foreground && !out && !capacity &&
+        user->uid == 0) {
+        context.grant_cpu_record = true;
+        context.cpu_record_seconds = cpu_options.value;
+    }
+    // Grant precisely the parsed target and operation, only after preparing
+    // the corresponding verified installed image from the current session.
+    if (system_bin && system_bin->capability == kos::lib::system_bin::Capability::ProcessControl &&
+        foreground && !out && !capacity && argc == 2) {
+        const auto pid = kos_control_parse_pid(argv[1]);
+        if (pid) {
+            using kos::lib::system_bin::Image;
+            context.control_pid = pid;
+            context.control_operation = system_bin->image == Image::Kill ? KOS_SC_CONTROL_KILL :
+                system_bin->image == Image::Suspend ? KOS_SC_CONTROL_SUSPEND : KOS_SC_CONTROL_RESUME;
+        }
+    }
+    context.grant_trace = trace;
+#ifdef KOS_USER_PORTCHECK
+    // Only the successfully verified system image receives the role.
+    if (portcheck && foreground && !out && !capacity && user->uid == 0 &&
+        !kos::kernel::LegacyExecutionEnabled())
+        context.tcp_fixture_peer = kos::process::UserProcessContext::TcpPortcheck;
+#endif
 #ifndef KOS_BUILD_APPS
     if (trace_host && context.terminal >= 0 && !(out && capacity) && (destination_ip >> 24) > 0 &&
         (destination_ip >> 24) < 224) {
@@ -1086,7 +1322,11 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
         char* dest;
         uint32_t capacity, used;
         bool truncated;
-    } stream{context, *scheduler, out, capacity, 0, false};
+        bool telemetry;
+        char serial_line[512]{};
+        uint32_t serial_used = 0;
+        bool serial_discard = false;
+    } stream{context, *scheduler, out, capacity, 0, false, cpustat && foreground && !out && !capacity};
     if (context.stream_stdout && out && capacity) out[0] = 0;
     const auto consume = [](void* opaque, const char* text, uint32_t n) -> bool {
         auto& dst = *static_cast<Stream*>(opaque);
@@ -1095,10 +1335,10 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
              kos::gfx::Terminal::ThreadTerminal(dst.scheduler.GetCurrentTask()->task_id) != dst.context.terminal))
             return false;
         if (!dst.dest || !dst.capacity) {
-            if (dst.context.terminal >= 0)
-                return kos::gfx::Terminal::WriteForWindow(dst.context.terminal,
-                    dst.context.terminal_window, text, n);
-            for (uint32_t i = 0; i < n; ++i) TTY::PutChar(text[i]);
+            if (dst.context.terminal >= 0) {
+                if (!kos::gfx::Terminal::WriteForWindow(dst.context.terminal,
+                    dst.context.terminal_window, text, n)) return false;
+            } else for (uint32_t i = 0; i < n; ++i) TTY::PutChar(text[i]);
         } else {
             const uint32_t left = dst.capacity - 1 - dst.used;
             const uint32_t count = n < left ? n : left;
@@ -1106,14 +1346,36 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
             dst.dest[dst.used] = 0;
             dst.truncated |= count != n;
         }
+        // Mirror only complete known diagnostic lines from the verified
+        // cpustat frontend, not arbitrary Ring 3 stdout or partial serial
+        // chunks. Existing offline measurement tools retain their format.
+        if (dst.telemetry) for (uint32_t i=0; i<n; ++i) {
+            const char ch = text[i];
+            if (ch == '\n') {
+                if (!dst.serial_discard && dst.serial_used + 2 <= sizeof(dst.serial_line)) {
+                    dst.serial_line[dst.serial_used++] = '\n';
+                    dst.serial_line[dst.serial_used] = 0;
+                    const auto* line = dst.serial_line;
+                    if (kos::lib::String::strcmp(line, "cpustat: seq=", 13)==0 ||
+                        kos::lib::String::strcmp(line, "cpustat-core: seq=", 18)==0 ||
+                        kos::lib::String::strcmp(line, "cpustat-stream: ", 16)==0)
+                        kos::lib::serial_write(line);
+                }
+                dst.serial_used = 0;
+                dst.serial_discard = false;
+            } else if (dst.serial_used + 2 < sizeof(dst.serial_line))
+                dst.serial_line[dst.serial_used++] = ch;
+            else dst.serial_discard = true;
+        }
         return true;
     };
     // A build may take a while (a big program in QEMU); a program of the
     // user runs until it ends, its window closes or Ctrl+C in its terminal
     // stops it. Bundled applets keep their limits.
-    const uint32_t limit = build ? 100u * 300u : (!bundled || interactive || media_app || context.grant_top_panel) ? 0x7FFFFFFFu : monitor ? 3400u : trace ? 4600u : 1800u;
+    const uint32_t limit = cpustat ? (cpu_options_ok && cpu_options.mode == KOS_CPUSTAT_STREAM ? cpu_options.value*100u+1000u : 9000u) : sleeping ? (KOS_SLEEP_MAX_MS / 10u + 500u) : build ? 100u * 300u : (!bundled || interactive || media_app || browser || context.grant_top_panel) ? 0x7FFFFFFFu : monitor ? 3400u : trace ? 4600u : 1800u;
     const auto result = scheduler->WaitUser(child, limit, captured, sizeof(captured), done,
-        context.stream_stdout ? +consume : nullptr, &stream);
+        context.stream_stdout ? +consume : nullptr, &stream,
+        exec_dispatch ? &exec_dispatch->request : nullptr);
 #ifndef KOS_BUILD_APPS
     if (context.grant_top_panel) {
         const auto owner = scheduler->GetCurrentTask()->task_id;
@@ -1152,6 +1414,12 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
         kos::lib::serial_write(status);
     }
 #endif
+    if (exec_frontend && done.code == 0) {
+        if (!exec_dispatch->request.argc)
+            return failure("run-kcc-user: no execution request\n");
+        exec_dispatch->caller = context; // Only identity, cwd and terminal are consumed.
+        return 0;
+    }
     if (!context.stream_stdout) output(captured, done.written);
     if (stream.truncated) {
         if (code) *code = 1;
@@ -1315,7 +1583,7 @@ static int32_t run_isolated_smpbench(int32_t argc, const char* const* argv,
 const char* kos::sys::BundledCommand(const int8_t* name) {
     if (!name || !name[0]) return nullptr;
     const char* n = reinterpret_cast<const char*>(name);
-    static const char* const others[] = {"traceroute", "smpbench"};
+    static const char* const others[] = {"smpbench"};
     uint32_t length = 0;
     while (n[length]) ++length;
     // Disk images keep /bin in 8.3: HARDWARE.ELF is hardware_info_app
@@ -1425,6 +1693,85 @@ int32_t kos::sys::RunIsolatedCommand(int32_t argc, const int8_t* const* argv,
         return ok ? 0 : -2;
     }
 #endif
+    namespace bin = kos::lib::system_bin;
+    auto installed = bin::Resolve(argv[0], false);
+    if (installed.match == bin::Match::Missing && IsIsolatedProgramName(argv[0])) {
+        char absolute[KOS_SC_CWD_CAPACITY];
+        if (normalize_abs_path(argv[0], table()->cwd, absolute, sizeof(absolute)))
+            installed = bin::Resolve(absolute, true);
+    }
+    if (kos::kernel::LegacyExecutionEnabled() && installed.match == bin::Match::Found &&
+        installed.entry->image == bin::Image::Help && bin::Equal(argv[0], "help"))
+        return kNotIsolatedCommand;
+    if (installed.match != bin::Match::Missing) {
+        if (installed.match != bin::Match::Found || !installed.entry->enabled ||
+            argc > kos::lib::command_line::MaxArgs ||
+            (kos::kernel::LegacyExecutionEnabled() && installed.entry->capability != bin::Capability::TraceDiagnostic &&
+                installed.entry->capability != bin::Capability::ProjectCompiler &&
+                installed.entry->capability != bin::Capability::RunUserDemo &&
+                installed.entry->capability != bin::Capability::PrivateExec &&
+                installed.entry->image != bin::Image::Ps && installed.entry->image != bin::Image::Threads &&
+                installed.entry->capability != bin::Capability::ProcessControl &&
+                installed.entry->image != bin::Image::Sleep && installed.entry->image != bin::Image::Yield &&
+                installed.entry->image != bin::Image::Netstats && installed.entry->image != bin::Image::Rxsnap &&
+                installed.entry->image != bin::Image::Cpustat)) {
+            constexpr char msg[] = "System /bin: ambiguous or unavailable protected command\n";
+            if (code) *code = 1;
+            if (out && capacity) {
+                uint32_t n = 0;
+                while (n + 1 < capacity && msg[n]) { out[n] = msg[n]; ++n; }
+                out[n] = 0;
+            } else TTY::Write(msg);
+            return -2;
+        }
+        const int8_t* launch[kos::lib::command_line::MaxArgs];
+        launch[0] = installed.entry->name;
+        for (int32_t i = 1; i < argc; ++i) launch[i] = argv[i];
+#ifndef KOS_BUILD_APPS
+        if (installed.entry->capability == bin::Capability::RunUserDemo) {
+            kos::process::Cpu0Scope cpu0;
+            VerifiedSystemImage image;
+            if (read_system_image(*installed.entry, image) != KOS_HELP_INSTALLED) {
+                constexpr char msg[] = "runuser: install matching /bin/runuser.uelf from the new seed image\n";
+                if (code) *code = 1;
+                if (out && capacity) {
+                    unsigned n = 0;
+                    while (n + 1 < capacity && msg[n]) { out[n] = msg[n]; ++n; }
+                    out[n] = 0;
+                } else TTY::Write(msg);
+                return -2;
+            }
+            const auto* task = kos::process::g_scheduler ? kos::process::g_scheduler->GetCurrentTask() : nullptr;
+            const auto term = task ? kos::gfx::Terminal::ThreadTerminal(task->task_id) : -1;
+            return kos::console::RunInstalledUserHello(image.raw, image.bytes, argc, launch,
+                                                       term, out, capacity, code, foreground);
+        }
+#endif
+        if (installed.entry->capability == bin::Capability::PrivateExec) {
+            // Complete the facade first, without a nested call on the small
+            // kernel stack. The broker executes only a marked private ELF.
+            PrivateExecDispatch dispatch{};
+            int32_t frontend_code = 0;
+            const auto rc = run_isolated_program(false, true, argc, launch, out, capacity,
+                &frontend_code, true, foreground, nullptr, 0xff, installed.entry, &dispatch);
+            if (rc != 0 || frontend_code != 0) {
+                if (code) *code = frontend_code ? frontend_code : 1;
+                return rc;
+            }
+            const char* child_argv[KOS_SC_EXEC_MAX_ARGS];
+            if (!kos::lib::user_exec::Decode(dispatch.request, child_argv)) {
+                if (code) *code = 1;
+                return -2;
+            }
+            return run_isolated_program(false, true, dispatch.request.argc, child_argv, out,
+                capacity, code, false, foreground, nullptr, 0xff, nullptr, nullptr, &dispatch.caller);
+        }
+        const bool compiler = installed.entry->capability == bin::Capability::ProjectCompiler;
+        // Keep the IDE's captured diagnostics, private output validation and
+        // existing build timeout. Both spellings use the same verified file.
+        return run_isolated_program(compiler, !compiler, argc, launch, out, capacity, code, !compiler,
+                                    foreground, nullptr, 0xff, installed.entry);
+    }
     // Existing FAT disks can still have the retired executable or its
     // short FAT alias. Refuse those names rather than loading it in LEGACY.
     const int8_t* leaf = argv[0];
@@ -1447,12 +1794,6 @@ int32_t kos::sys::RunIsolatedCommand(int32_t argc, const int8_t* const* argv,
         } else TTY::Write(msg);
         return -2;
     }
-    if (kos::lib::String::strcmp(argv[0], "traceroute") == 0)
-        return run_isolated_program(false, true, argc, argv, out, capacity, code, true, foreground);
-    if (kos::lib::String::strcmp(argv[0], "kcc-user") == 0)
-        return run_isolated_program(true, false, argc, argv, out, capacity, code);
-    if (kos::lib::String::strcmp(argv[0], "run-kcc-user") == 0)
-        return run_isolated_program(false, false, argc, argv, out, capacity, code, false, foreground);
 #ifdef KOS_USER_DNS_PRIVATE
     if (kos::lib::String::strcmp(argv[0], "run-dns-user") == 0)
         return run_isolated_program(false, false, argc, argv, out, capacity, code, false, foreground);
