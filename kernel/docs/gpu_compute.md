@@ -96,6 +96,9 @@ contents after the loan, on llvmpipe and on the GTX 1660 Ti.
 - **Room**: a model may take what the host's card has available minus
   256 MiB, and at most 256 MiB in all. Without that figure (llvmpipe), only the
   second applies.
+- **The buffer is freed** once every layer is loaded (#280), and made again
+  only to check them. Before, its 256 KiB of guest memory stayed for as long
+  as the model did.
 - **On failure** the layer is freed. The caller closes the product, which
   frees the other layers, and uses the CPU.
 

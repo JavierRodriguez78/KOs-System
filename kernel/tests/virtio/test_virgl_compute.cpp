@@ -257,12 +257,18 @@ static void Loading() {
     for (int again = 0; again < 3; ++again) {
         EXPECT(p.Open(rig.g3d, side, 2) == Gpu3dResult::Ok);
         Fill(p, side, 2, m, w, 0);
-        const uint32_t ram = rig.mem.LiveBytes(), held = rig.g3d.GetStats().device_bytes;
-        EXPECT(ram < LayerProduct::kStageBytes + 64 * 1024);
+        // No stage until weights are loaded (#280)
+        const uint32_t ram = rig.mem.LiveBytes(), held = rig.g3d.GetStats().device_bytes, stage = LayerProduct::kStageBytes;
+        EXPECT(ram < 64 * 1024);
         g_steps = 0;
         EXPECT(p.LoadWeights(With, 0, Model::Rows, &m, layer) == Gpu3dResult::Ok);
-        EXPECT(g_steps == 4 + 2 * 16);              // the desktop gets its turn between pieces
+        EXPECT(g_steps == 1 + 4 + 2 * 16);          // the stage, then the desktop gets its turn between pieces
+        const uint32_t staged = rig.mem.LiveBytes();
+        EXPECT(staged == ram + stage && rig.g3d.GetStats().device_bytes == held + layer + stage);   // a buffer there too
+        // Freed, the weights stay on the device; checking them lends a stage again and frees it
+        p.FreeStage(With);
         EXPECT(rig.mem.LiveBytes() == ram && rig.g3d.GetStats().device_bytes == held + layer);
+        EXPECT(p.CheckWeights(With, 0) == Gpu3dResult::Ok && rig.mem.LiveBytes() == ram);
         // No room for the next: nothing is sent, the first stays
         const size_t sent = rig.gpu.log.size();
         EXPECT(p.LoadWeights(With, 1, Model::Rows, &m, layer - 1) == Gpu3dResult::NoMemory && rig.gpu.log.size() == sent);
@@ -270,7 +276,10 @@ static void Loading() {
         // The device has none, and does not say so
         rig.gpu.capacity = held + layer + layer / 2;
         EXPECT(p.LoadWeights(With, 1, Model::Rows, &m, kRoom) == Gpu3dResult::Mismatch);
-        EXPECT(rig.g3d.GetStats().device_bytes == held + layer && rig.mem.LiveBytes() == ram);
+        EXPECT(rig.g3d.GetStats().device_bytes == held + layer + stage && rig.mem.LiveBytes() == staged);
+        // A failed load keeps the stage until FreeStage or Close
+        p.FreeStage(With);
+        EXPECT(rig.mem.LiveBytes() == ram);
         EXPECT(p.Start(rig.g3d) == Gpu3dResult::BadArgs);
         // With room again it loads; then one bit changes on the device
         rig.gpu.capacity = ~0ull;

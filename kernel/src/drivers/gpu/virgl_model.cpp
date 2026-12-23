@@ -93,6 +93,7 @@ Gpu3dResult ModelProduct::Load(LayerProduct::Run run, uint32_t allowance) {
         r = product_.LoadWeights(run, k, Rows, this, allowance);
         if (r == Gpu3dResult::Ok) allowance -= product_.LayerBytes(k);
     }
+    product_.FreeStage(run);              // the weights keep no RAM: nor does their stage (#280)
     return r;
 }
 

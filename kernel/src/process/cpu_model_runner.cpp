@@ -510,15 +510,20 @@ void Get(Info& out) {
     out.busy_permille = g_busy_permille;
     out.totals = g_totals;
     smp::SpinUnlockIrqRestore(g_lock, f);
+    out.host = "-";
+    if (vg::VirtioGpuDriver::Ready3d()) {
+        const vg::HostRenderer h = vg::VirtioGpuDriver::GetVirgl().host;
+        out.host = h == vg::HostRenderer::Software ? "software" : h == vg::HostRenderer::Reported ? "reported" : "unknown";
+    }
 }
 
 void Format(const Info& i, char* out, uint32_t size) {
     const PlaceTotals& t = i.totals;
     kos::sys::snprintf(out, size,
-        "model_file=%s file_status=%s run=%s where=%s place=%s gpu=%s cpu_ok=%u worth=%u params=%u "
+        "model_file=%s file_status=%s run=%s where=%s place=%s gpu=%s gpu_host=%s cpu_ok=%u worth=%u params=%u "
         "model_ram_kib=%u model_gpu_kib=%u cpu_infer_us=%u gpu_cpu_us=%u gpu_wait_us=%u gpu_busy_pct=%u.%u "
         "on_cpu=%u on_gpu=%u not_run=%u changes=%u to_gpu=%u busy_windows=%u gpu_failures=%u gpu_retries=%u",
-        i.path[0] ? i.path : "-", Name(i.status), Name(i.mode), Name(i.where), Name(i.why), Name(i.gpu),
+        i.path[0] ? i.path : "-", Name(i.status), Name(i.mode), Name(i.where), Name(i.why), Name(i.gpu), i.host,
         (uint32_t)i.cpu_ok, (uint32_t)i.worth, i.params, (i.ram_bytes + 1023) / 1024, (i.gpu_bytes + 1023) / 1024,
         i.cpu_us, i.gpu_us, i.gpu_wait_us, i.busy_permille / 10, i.busy_permille % 10,
         t.cpu, t.gpu, t.none, t.changes, t.to_gpu, t.busy, t.failures, t.retries);
