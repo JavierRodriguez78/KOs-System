@@ -82,6 +82,7 @@ namespace kos {
                 char output[kUserConsoleCapacity]{};
                 UserFaultStatus fault{};
                 UserProcessContext context{};
+                kos_user_exec_request_t exec_request{};
                 uint8_t input_head = 0, input_size = 0;
                 uint8_t input[32]{};
             };
@@ -186,7 +187,10 @@ namespace kos {
                               uint32_t* ticks = nullptr);
             ChildWait WaitUser(uint32_t child, uint32_t timeout_ticks, char* output,
                                uint32_t capacity, ChildStatus& status,
-                               UserOutputSink sink = nullptr, void* sink_ctx = nullptr);
+                               UserOutputSink sink = nullptr, void* sink_ctx = nullptr,
+                               kos_user_exec_request_t* exec_request = nullptr);
+            bool CanRequestUserExec();
+            int32_t SubmitUserExec(const kos_user_exec_request_t& request);
             bool GetUserBuildTarget(char (&target)[KOS_SC_CWD_CAPACITY], uint32_t& uid);
             bool CanAdminReadFiles();
             bool GetCurrentUserProcessInfo(kos_user_process_info_t& info);

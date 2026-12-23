@@ -4,7 +4,6 @@
 #include <kernel/boot_options.hpp>
 
 #include <console/shell.hpp>
-#include <console/runuser.hpp>
 #include <console/tty.hpp>
 #include <lib/string.hpp>
 #include <lib/command_line.hpp>
@@ -281,10 +280,6 @@ void Shell::ExecuteCommand(const int8_t* command) {
     if (argc < 0) { tty.Write(command_line::Message(argc)); return; }
     if (!argc || !argv[0][0]) return;
     const int8_t* prog = argv[0];
-    if (String::strcmp(prog, "runuser", 7) == 0 && prog[7] == 0) {
-        RunUserHello((uint32_t)argc, argv);
-        return;
-    }
     if (kos::lib::String::strcmp(prog, "cd") == 0) {
         if (argc > 2) tty.Write("Usage: cd [directory]\n");
         else if (kos::console::user_home::ChangeDirectory(argc == 2 ? argv[1] : "/") != 0)

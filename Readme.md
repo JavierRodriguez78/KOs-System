@@ -391,7 +391,7 @@ root@kos:/# ps            # scheduler view: running, ready and sleeping tasks
 root@kos:/# threads       # every thread with its state and priority
 ```
 
-In protected mode, run migrated commands by name and your own isolated programs with `run-kcc-user`. An unrecognized command does not fall back to an old `/bin/*.elf`. Legacy app packaging and development are documented in the [KCC guide](kernel/docs/kcc.md).
+In protected mode, run migrated commands by name and your own isolated programs with `run-kcc-user` (installed as `/bin/run-kcc-user.uelf`). The demo `runuser` is installed as `/bin/runuser.uelf`. An unrecognized command does not fall back to an old `/bin/*.elf`. Legacy app packaging and development are documented in the [KCC guide](kernel/docs/kcc.md).
 
 ### Network diagnostics
 

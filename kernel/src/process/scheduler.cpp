@@ -2,6 +2,7 @@
 #include <arch/x86/memory/tss.hpp>
 #include <common/panic.hpp>
 #include <process/scheduler.hpp>
+#include <lib/user_exec_request.hpp>
 #include <lib/libc/keys.h>
 #include <audio/audio_kernel.hpp>
 #include <ui/app_gfx.hpp>
@@ -684,7 +685,8 @@ bool Scheduler::TakeUserExit(uint32_t child, uint8_t& code, char* output,
 }
 
 ChildWait Scheduler::WaitUser(uint32_t child, uint32_t timeout_ticks, char* output,
-                             uint32_t capacity, ChildStatus& status, UserOutputSink sink, void* sink_ctx) {
+                             uint32_t capacity, ChildStatus& status, UserOutputSink sink, void* sink_ctx,
+                             kos_user_exec_request_t* exec_request) {
     if (!child || timeout_ticks > 0x7FFFFFFFu || !CanSwitchNow())
         return ChildWait::InvalidContext;
     const auto deadline = GetCurrentTick() + timeout_ticks;
@@ -735,6 +737,12 @@ ChildWait Scheduler::WaitUser(uint32_t child, uint32_t timeout_ticks, char* outp
                 answer.written = found->output_size;
                 for (uint32_t i = 0; i < answer.written; ++i) output[i] = found->output[i];
             }
+            if (exec_request) {
+                *exec_request = {};
+                if (result == ChildWait::Exited && answer.code == 0 &&
+                    found->context.grant_exec_request)
+                    *exec_request = found->exec_request;
+            }
             *found = {};
             status = answer;
             Unlock(flags);
@@ -751,6 +759,39 @@ ChildWait Scheduler::WaitUser(uint32_t child, uint32_t timeout_ticks, char* outp
         RaiseSwitch();
         irq_restore(flags);
     }
+}
+
+bool Scheduler::CanRequestUserExec() {
+    const auto flags = Lock();
+    const auto* task = GetCurrentTask();
+    bool allowed = false;
+    for (const auto& item : user_completions)
+        if (task && user_context(task) && item.child == task->task_id &&
+            item.context.grant_exec_request && !item.exited && !item.cancelled) {
+            allowed = true;
+            break;
+        }
+    Unlock(flags);
+    return allowed;
+}
+
+int32_t Scheduler::SubmitUserExec(const kos_user_exec_request_t& request) {
+    const char* argv[KOS_SC_EXEC_MAX_ARGS];
+    if (!kos::lib::user_exec::Decode(request, argv)) return KOS_SC_E_ARGUMENT;
+    const auto flags = Lock();
+    const auto* task = GetCurrentTask();
+    int32_t result = KOS_SC_E_ACCESS;
+    for (auto& item : user_completions) {
+        if (!task || !user_context(task) || item.child != task->task_id ||
+            !item.context.grant_exec_request || item.exited || item.cancelled) continue;
+        // Only the creating kernel thread can collect the request when this
+        // process exits successfully. Cancellation, faults and reaping discard it.
+        if (item.exec_request.argc) result = KOS_SC_E_EXISTS;
+        else { item.exec_request = request; result = KOS_SC_OK; }
+        break;
+    }
+    Unlock(flags);
+    return result;
 }
 
 bool Scheduler::RouteUserKey(int32_t terminal, uint32_t window, uint8_t key) {

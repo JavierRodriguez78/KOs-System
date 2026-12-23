@@ -58,6 +58,17 @@ static_assert(Resolve("kcc-user", false).entry->capability == Capability::Projec
 static_assert(Resolve("/home/users/0/kcc-user.uelf", true).match == Match::Missing);
 static_assert(Resolve("/bin/kcc.elf", true).match == Match::Missing);
 
+static_assert(Resolve("runuser", false).entry->capability == Capability::RunUserDemo);
+static_assert(Resolve("/bin/runuser.uelf", true).entry == Resolve("runuser", false).entry);
+static_assert(Resolve("run-kcc-user", false).entry->capability == Capability::PrivateExec);
+static_assert(Resolve("/bin/run-kcc-user.uelf", true).entry->image == Image::RunKcc);
+static_assert(Resolve("/home/users/0/run-kcc-user.uelf", true).match == Match::Missing);
+
+constexpr Entry BadExecRole{"bad", "/bin/bad.uelf", "", "", 1, Capability::PrivateExec, Image::HelloUser, Format::Elf32I386, true};
+constexpr Entry BadDemoRole{"bad", "/bin/bad.uelf", "", "", 1, Capability::RunUserDemo, Image::KccUser, Format::Elf32I386, true};
+static_assert(!ValidManifest(&BadExecRole, 1));
+static_assert(!ValidManifest(&BadDemoRole, 1));
+
 int main() {
     unsigned char trusted[64] = {0x7f, 'E', 'L', 'F', 1, 1, 1};
     trusted[16] = 2; trusted[18] = 3;

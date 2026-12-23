@@ -11,7 +11,6 @@
 #include <lib/sysapi.hpp>
 #include <console/threaded_shell.hpp>
 #ifndef KOS_BUILD_APPS
-#include <console/runuser.hpp>
 #endif
 #include <drivers/gpu/virtio_gpu.hpp>
 #include <graphics/terminal.hpp>
@@ -434,12 +433,6 @@ void ThreadedShell::RunCommandLine() {
     if (!argc || !argv[0][0]) return;
     const char* command = argv[0];
 
-#ifndef KOS_BUILD_APPS
-    if (String::strcmp(command, "runuser", 7) == 0 && command[7] == 0) {
-        RunUserHello((uint32_t)argc, argv, terminal);
-        return;
-    }
-#endif
     if (kos::lib::String::strcmp(command, "cd") == 0) {
         if (argc > 2) TTY::Write("Usage: cd [directory]\n");
         else if (kos::console::user_home::ChangeDirectory(argc == 2 ? argv[1] : "/") != 0)

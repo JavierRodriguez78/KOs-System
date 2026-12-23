@@ -1,0 +1,7 @@
+# Immutable integrity reference for the installed executable.
+.section .rodata
+.global kos_run_kcc_user_begin, kos_run_kcc_user_end
+kos_run_kcc_user_begin:
+    .incbin "@KOS_USER_RUN_KCC_ELF@"
+kos_run_kcc_user_end:
+.section .note.GNU-stack,"",@progbits

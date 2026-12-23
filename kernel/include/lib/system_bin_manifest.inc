@@ -7,3 +7,5 @@ KOS_SYSTEM_BIN("browser", "/bin/browser.uelf", "", "", 1, None, Browser, AlwaysE
 KOS_SYSTEM_BIN("kcurses", "/bin/kcurses.uelf", "kcurses_demo", "kcursers_demo", 1, ForegroundConsole, KCurses, AlwaysEnabled)
 KOS_SYSTEM_BIN("help", "/bin/help.uelf", "", "", 1, ForegroundConsole, Help, AlwaysEnabled)
 KOS_SYSTEM_BIN("kcc-user", "/bin/kcc-user.uelf", "", "", 1, ProjectCompiler, KccUser, AlwaysEnabled)
+KOS_SYSTEM_BIN("runuser", "/bin/runuser.uelf", "", "", 1, RunUserDemo, HelloUser, AlwaysEnabled)
+KOS_SYSTEM_BIN("run-kcc-user", "/bin/run-kcc-user.uelf", "", "", 1, PrivateExec, RunKcc, AlwaysEnabled)

@@ -118,6 +118,17 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
                 result = frame.ebx != KOS_SC_STDIN ? KOS_SC_E_HANDLE :
                          (frame.ecx || frame.edx ? KOS_SC_E_ARGUMENT : scheduler->ReadUserConsole());
                 break;
+            case KOS_SC_EXEC_REQUEST: {
+                if (!scheduler->CanRequestUserExec()) { result = KOS_SC_E_ACCESS; break; }
+                kos_user_exec_request_t request{};
+                if (frame.ecx != sizeof(request) || frame.edx) { result = KOS_SC_E_ARGUMENT; break; }
+                if (uaccess::CopyFromUser(&request, sizeof(request), frame.ebx, frame.ecx) != uaccess::Result::Ok) {
+                    result = KOS_SC_E_ADDRESS;
+                    break;
+                }
+                result = scheduler->SubmitUserExec(request);
+                break;
+            }
             case KOS_SC_BUILD_PUBLISH:
                 result = kos::lib::PublishUserBuild(frame.ebx, frame.ecx, frame.edx);
                 break;

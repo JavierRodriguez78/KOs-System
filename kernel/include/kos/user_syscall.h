@@ -111,6 +111,13 @@
 #define KOS_SC_TCP_LISTEN_IPV4  89
 #define KOS_SC_TCP_ACCEPT       90
 
+/* One-shot exec request of the verified run-kcc-user frontend (#415).
+   No UID, grants, arbitrary file handles or kernel pointers in the request. */
+#define KOS_SC_EXEC_REQUEST     91
+#define KOS_SC_EXEC_ARGS       256
+#define KOS_SC_EXEC_MAX_ARGS    15
+#define KOS_SC_EXEC_ARG_BYTES  128
+
 #define KOS_SC_OK                0
 #define KOS_SC_E_CONTEXT        (-1)
 #define KOS_SC_E_HANDLE         (-9)
@@ -137,6 +144,14 @@
 #include <lib/libc/stdint.h>
 
 #define KOS_SC_ENCODE(v, op)    ((((uint32_t)(v) & 0xFFFFu) << 16) | ((uint32_t)(op) & 0xFFFFu))
+
+/* A validated flat argument vector is exact: no reparsing, trailing data
+   or embedded extra tokens. Empty arguments are allowed except argv[0]. */
+typedef struct kos_user_exec_request {
+    uint32_t argc;
+    uint32_t bytes;
+    char argv[KOS_SC_EXEC_ARGS];
+} kos_user_exec_request_t;
 
 /* Positioned read on an owned read handle. len=0 queries size only.
    Does not change the sequential position. */
@@ -170,10 +185,12 @@ typedef struct kos_user_dirent {
 } kos_user_dirent_t;
 
 #ifdef __cplusplus
+static_assert(sizeof(kos_user_exec_request_t) == 264, "Ring 3 exec request layout");
 static_assert(sizeof(kos_user_dirent_t) == KOS_SC_DIRENT_SIZE, "Ring 3 dirent layout");
 static_assert(sizeof(kos_user_abi_info_t) == KOS_SC_ABI_INFO_SIZE, "Ring 3 ABI info layout");
 static_assert(sizeof(kos_user_process_info_t) == KOS_SC_PROCESS_INFO_SIZE, "Ring 3 process info layout");
 #else
+_Static_assert(sizeof(kos_user_exec_request_t) == 264, "Ring 3 exec request layout");
 _Static_assert(sizeof(kos_user_dirent_t) == KOS_SC_DIRENT_SIZE, "Ring 3 dirent layout");
 _Static_assert(sizeof(kos_user_abi_info_t) == KOS_SC_ABI_INFO_SIZE, "Ring 3 ABI info layout");
 _Static_assert(sizeof(kos_user_process_info_t) == KOS_SC_PROCESS_INFO_SIZE, "Ring 3 process info layout");

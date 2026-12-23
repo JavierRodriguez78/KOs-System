@@ -1,8 +1,8 @@
 #pragma once
 
 namespace kos::lib::system_bin {
-    enum class Capability { None, RootLanDiagnostic, TraceDiagnostic, ForegroundConsole, ProjectCompiler };
-    enum class Image { HelloUser, Traceroute, Browser, KCurses, Help, KccUser };
+    enum class Capability { None, RootLanDiagnostic, TraceDiagnostic, ForegroundConsole, ProjectCompiler, RunUserDemo, PrivateExec };
+    enum class Image { HelloUser, Traceroute, Browser, KCurses, Help, KccUser, RunKcc };
     enum class Format { Elf32I386 };
 
     struct Entry {
@@ -62,6 +62,9 @@ namespace kos::lib::system_bin {
     constexpr bool ValidManifest(const Entry* entries, unsigned count) {
         for (unsigned i = 0; i < count; ++i) {
             const auto& e = entries[i];
+            if ((e.capability == Capability::RunUserDemo && e.image != Image::HelloUser) ||
+                ((e.capability == Capability::PrivateExec) != (e.image == Image::RunKcc)))
+                return false;
             if (!ValidCommand(e.name) || !ValidPath(e.path, e.name) ||
                 !e.alias || (*e.alias && (!ValidCommand(e.alias) || Equal(e.name, e.alias))) ||
                 !e.alias2 || (*e.alias2 && (!ValidCommand(e.alias2) || Equal(e.name, e.alias2) || Equal(e.alias, e.alias2))) ||

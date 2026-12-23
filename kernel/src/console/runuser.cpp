@@ -10,21 +10,30 @@
 #include <net/tcp_ipv4.hpp>
 #endif
 
-extern "C" const uint8_t kos_hello_user_begin[], kos_hello_user_end[];
-
 namespace kos::console {
-void RunUserHello(uint32_t argc, const char* const* argv, int32_t terminal) {
+int32_t RunInstalledUserHello(const uint8_t* image, uint32_t bytes,
+        uint32_t argc, const char* const* argv, int32_t terminal,
+        char* captured, uint32_t capacity, int32_t* code, bool foreground) {
+    if (code) *code = 1;
+    auto fail = [&](const char* msg) {
+        if (captured && capacity) {
+            uint32_t n = 0;
+            while (n + 1 < capacity && msg[n]) { captured[n] = msg[n]; ++n; }
+            captured[n] = 0;
+        } else TTY::Write(msg);
+        return -2;
+    };
+    if (!image || !bytes) return fail("runuser: no verified image\n");
     namespace smp = kos::arch::x86::smp;
     using namespace kos::process;
     auto* scheduler = g_scheduler;
     if (!scheduler || !scheduler->IsSchedulingEnabled() || !smp::g_percpu_ready) {
-        TTY::Write("runuser: scheduler is not ready\n");
-        return;
+        return fail("runuser: scheduler is not ready\n");
     }
     UserProcessContext inherited{};
     auto* usvc = kos::services::GetUserService();
     const auto* user = usvc ? usvc->CurrentUser() : nullptr;
-    if (!user) { TTY::Write("runuser: no signed-in user\n"); return; }
+    if (!user) return fail("runuser: no signed-in user\n");
     inherited.uid = user->uid;
     inherited.gid = user->gid;
     const auto* cwd = kos::sys::table()->cwd;
@@ -34,7 +43,7 @@ void RunUserHello(uint32_t argc, const char* const* argv, int32_t terminal) {
         inherited.cwd[i] = cwd[i];
         ++i;
     }
-    if (i == sizeof(inherited.cwd)) { TTY::Write("runuser: directory too long\n"); return; }
+    if (i == sizeof(inherited.cwd)) return fail("runuser: directory too long\n");
     inherited.cwd[i] = 0;
     inherited.terminal = terminal;
     const char* mode = argc > 1 ? argv[1] : "";
@@ -43,7 +52,12 @@ void RunUserHello(uint32_t argc, const char* const* argv, int32_t terminal) {
         while (*text && *text == *name) { ++text; ++name; }
         return *text == *name;
     };
-    inherited.grant_stdin = is("read") && argc == 2;
+    const bool interactive = foreground && !captured && !capacity;
+    // Private diagnostic fixture coordination belongs only to a foreground
+    // shell in those build profiles, never a programmatic/captured runner.
+    if (!interactive && kos::lib::String::strcmp(mode, "probe-", 6) == 0)
+        return fail("runuser: foreground shell required for diagnostic probe\n");
+    inherited.grant_stdin = interactive && is("read") && argc == 2;
     bool needs_cpu0 = is("cat") || is("ls") || is("append") || is("ifconfig");
 #if defined(KOS_RING3_DNS_TEST) && !defined(KOS_USER_DNS_PRIVATE)
     inherited.grant_dns_fixture = is("probe-dns") || is("probe-dns-cleanup") ||
@@ -57,17 +71,16 @@ void RunUserHello(uint32_t argc, const char* const* argv, int32_t terminal) {
         inherited.terminal_window = kos::gfx::Terminal::WindowOf(terminal);
         if (!inherited.terminal_window ||
             kos::gfx::Terminal::ThreadTerminal(SchedulerAPI::GetCurrentThreadId()) != terminal)
-            return;
+            return -2;
     }
 #if defined(KOS_RING3_DNS_TEST) && !defined(KOS_USER_DNS_PRIVATE)
     if (argc == 2 && is("probe-dns-pair")) {
         uint32_t children[2]{};
-        const uint32_t len = (uint32_t)kos_hello_user_end - (uint32_t)kos_hello_user_begin;
         inherited.grant_dns_fixture = true;
         for (unsigned n = 0; n < 2; ++n) {
             kos::lib::UserElf child;
             const char* args[] = {"runuser", "dns-pair-child", n ? "resolve" : "cancel"};
-            if (child.Prepare(kos_hello_user_begin, len, 3, args) != kos::lib::UserElfResult::Ok)
+            if (child.Prepare(image, bytes, 3, args) != kos::lib::UserElfResult::Ok)
                 break;
             children[n] = child.Start("dns-ring3-probe", true, 0, &inherited);
             if (!children[n]) break;
@@ -98,7 +111,8 @@ void RunUserHello(uint32_t argc, const char* const* argv, int32_t terminal) {
             }
         }
         TTY::Write(success ? "Ring 3 DNS pair PASS\n" : "Ring 3 DNS pair FAIL\n");
-        return;
+        if (code) *code = success ? 0 : 1;
+        return success ? 0 : -2;
     }
 #endif
 #if defined(KOS_RING3_TCP_TEST) && !defined(KOS_USER_TCP_LOCAL) && !defined(KOS_USER_TCP_E1000) && !defined(KOS_USER_TCP_CLIENT)
@@ -106,13 +120,13 @@ void RunUserHello(uint32_t argc, const char* const* argv, int32_t terminal) {
     const bool ss_probe = is("probe-tcp-ss-pair");
     const kos::services::User* accounts[2]{};
     if (ss_probe) {
-        if (argc != 2 || user->uid != 0) { TTY::Write("TCP ss probe: root required\n"); return; }
+        if (argc != 2 || user->uid != 0) { TTY::Write("TCP ss probe: root required\n"); return -2; }
         accounts[0] = usvc->Find(reinterpret_cast<const int8_t*>("netalpha"));
         accounts[1] = usvc->Find(reinterpret_cast<const int8_t*>("netbeta"));
         if (!accounts[0] || !accounts[1] || accounts[0]->locked || accounts[1]->locked ||
             !accounts[0]->uid || !accounts[1]->uid || accounts[0]->uid == accounts[1]->uid) {
             TTY::Write("TCP ss probe: two fixture accounts required\n");
-            return;
+            return -2;
         }
     }
 #else
@@ -122,7 +136,8 @@ void RunUserHello(uint32_t argc, const char* const* argv, int32_t terminal) {
     if (argc == 2 && is("probe-tcp-memory-report")) {
         kos::net::tcp_ipv4::RequestRing3MemoryReport();
         TTY::Write("TCP memory report queued\n");
-        return;
+        if (code) *code = 0;
+        return 0;
     }
 #endif
 #ifdef KOS_RING3_LOOPBACK_PAIR_TEST
@@ -134,7 +149,6 @@ void RunUserHello(uint32_t argc, const char* const* argv, int32_t terminal) {
     if ((is("probe-tcp-pair") || ss_probe) && argc == 2) {
 #endif
         uint32_t children[2]{};
-        const uint32_t len = (uint32_t)kos_hello_user_end - (uint32_t)kos_hello_user_begin;
         for (unsigned i = 0; i < 2; ++i) {
             kos::lib::UserElf child;
             const char* args[] = {"runuser", loop_pair ? "tcp-local-role" :
@@ -148,7 +162,7 @@ void RunUserHello(uint32_t argc, const char* const* argv, int32_t terminal) {
             inherited.tcp_fixture_peer = loop_pair ?
                 (i ? UserProcessContext::TcpFixtureLocalClient : UserProcessContext::TcpFixtureListener)
                 : uint8_t(i);
-            if (child.Prepare(kos_hello_user_begin, len, cancel_pair ? 4u : 3u, args) != kos::lib::UserElfResult::Ok)
+            if (child.Prepare(image, bytes, cancel_pair ? 4u : 3u, args) != kos::lib::UserElfResult::Ok)
                 break;
             children[i] = child.Start("tcp-ring3-probe", true, i ? smp::OnlineCount() - 1 : 0,
                                       &inherited);
@@ -181,7 +195,8 @@ void RunUserHello(uint32_t argc, const char* const* argv, int32_t terminal) {
             }
         }
         TTY::Write(success ? "Ring 3 TCP pair PASS\n" : "Ring 3 TCP pair FAIL\n");
-        return;
+        if (code) *code = success ? 0 : 1;
+        return success ? 0 : -2;
     }
 #ifndef KOS_RING3_LOOPBACK_PAIR_TEST
     if (argc == 2 && (is("probe-tcp-timeout") || is("probe-tcp-abandon") || is("probe-tcp-cancel")))
@@ -198,7 +213,7 @@ void RunUserHello(uint32_t argc, const char* const* argv, int32_t terminal) {
         const auto* account = usvc->Find(reinterpret_cast<const int8_t*>("netalpha"));
         if (user->uid != 0 || !account || account->locked || !account->uid) {
             TTY::Write("TCP incoming ss probe: unprivileged fixture account required\n");
-            return;
+            return -2;
         }
         inherited.uid = account->uid;
         inherited.gid = account->gid;
@@ -209,18 +224,15 @@ void RunUserHello(uint32_t argc, const char* const* argv, int32_t terminal) {
 #endif
 #endif
     kos::lib::UserElf program;
-    const uint32_t size = (uint32_t)kos_hello_user_end - (uint32_t)kos_hello_user_begin;
-    const auto result = program.Prepare(kos_hello_user_begin, size, argc, argv);
+    const auto result = program.Prepare(image, bytes, argc, argv);
     if (result != kos::lib::UserElfResult::Ok) {
-        TTY::Write(result == kos::lib::UserElfResult::InvalidArguments
+        return fail(result == kos::lib::UserElfResult::InvalidArguments
                    ? "runuser: arguments exceed the pilot limits\n"
                    : "runuser: the isolated ELF could not be prepared\n");
-        return;
     }
     const auto tid = program.Start("hello-user", true, needs_cpu0 ? 0u : smp::OnlineCount() - 1, &inherited);
     if (!tid) {
-        TTY::Write("runuser: cannot start isolated task\n");
-        return;
+        return fail("runuser: cannot start isolated task\n");
     }
     if (inherited.grant_stdin) TTY::Write("runuser: type one key\n");
     char output[kUserConsoleCapacity];
@@ -236,21 +248,30 @@ void RunUserHello(uint32_t argc, const char* const* argv, int32_t terminal) {
     // Never redirect this process's output to a different window.
     if (terminal >= 0 &&
         (kos::gfx::Terminal::WindowOf(terminal) != inherited.terminal_window ||
-         kos::gfx::Terminal::ThreadTerminal(SchedulerAPI::GetCurrentThreadId()) != terminal)) return;
+         kos::gfx::Terminal::ThreadTerminal(SchedulerAPI::GetCurrentThreadId()) != terminal)) return -2;
     char line[48];
     switch (result_wait) {
         case ChildWait::Exited:
-            for (uint32_t n = 0; n < status.written; ++n) TTY::PutChar(output[n]);
-            kos::sys::snprintf(line, sizeof(line), "runuser: exit %u\n", status.code);
-            TTY::Write(line);
-            break;
+            if (captured && capacity) {
+                uint32_t n = status.written < capacity ? status.written : capacity - 1;
+                for (uint32_t i = 0; i < n; ++i) captured[i] = output[i];
+                captured[n] = 0;
+                if (n != status.written) return -2;
+            } else {
+                for (uint32_t n = 0; n < status.written; ++n) TTY::PutChar(output[n]);
+                if (!code) {
+                    kos::sys::snprintf(line, sizeof(line), "runuser: exit %u\n", status.code);
+                    TTY::Write(line);
+                }
+            }
+            if (code) *code = status.code;
+            return 0;
         case ChildWait::Faulted:
             kos::sys::snprintf(line, sizeof(line), "runuser: user exception %u\n", status.code);
-            TTY::Write(line);
-            break;
-        case ChildWait::Cancelled: TTY::Write("runuser: cancelled\n"); break;
-        case ChildWait::TimedOut:  TTY::Write("runuser: timeout; task stopped\n"); break;
-        default:                  TTY::Write("runuser: no exit status\n"); break;
+            return fail(line);
+        case ChildWait::Cancelled: return fail("runuser: cancelled\n");
+        case ChildWait::TimedOut:  return fail("runuser: timeout; task stopped\n");
+        default:                  return fail("runuser: no exit status\n");
     }
 }
 }

@@ -115,3 +115,27 @@ The original 300-second timeout, captured diagnostics and text/graphical
 IDE F5/F8/F9 workflows are unchanged. No fallback to the embedded copy
 or the legacy compiler. The explicitly chosen LEGACY shell can still
 invoke this protected compiler; this does not change legacy KCC policy.
+
+## Private execution frontends (#415)
+
+Both normal and fixture seeds install /bin/runuser.uelf and
+/bin/run-kcc-user.uelf. The former uses the existing Ring 3 demo image
+(including the build-specific test probes). It is no longer a shell
+builtin and the kernel coordinator verifies the installed bytes before
+preparing that exact image; it retains the demo's argv, stdin and exit
+display. Diagnostic fixture-only grants remain compile-time opt-ins and
+are not available to a captured or background launcher.
+
+The second is a small standalone Ring 3 frontend. It packs the already
+parsed arguments into a bounded NUL-separated version-1 execution request
+(KOS_SC_EXEC_REQUEST). Only the verified frontend gets a one-shot request
+grant. The scheduler copies the request, and the original kernel caller
+collects it only after successful exit and reaping; faults, cancellation
+and unsuccessful exit discard it. No user pointer or requested identity is
+retained. The caller's UID, GID, cwd and terminal/window are snapshotted;
+a changed session or terminal is rejected. The broker then applies the
+existing private-path and marked-ELF checks and launches the child with
+fresh ordinary permissions. The same wait, captured/streamed stdout,
+exit status and foreground cancellation semantics are preserved. No
+system privilege is inherited from the launcher and arbitrary user ELFs
+cannot submit requests. Missing or foreign system images fail closed.

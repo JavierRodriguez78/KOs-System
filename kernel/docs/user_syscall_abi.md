@@ -371,3 +371,22 @@ datos gráficos o geográficos suministrados por el proceso.
 No requiere concesión: cualquier programa aislado puede leer el reloj.
 El runtime de kcc-user lo usa para `clock`, `time`, `sleep_ms` y
 `kos_uptime_us`.
+
+## Solicitud de ejecución privada (opcode 91, #415)
+
+KOS_SC_EXEC_REQUEST, selector ABI 1, acepta EBX = puntero a
+kos_user_exec_request_t, ECX = sizeof(kos_user_exec_request_t), EDX = 0.
+El formato es argc (1..15), bytes (1..256), y argv de 256 bytes con
+argumentos terminados en NUL ya separados. Cada argumento ocupa como máximo
+128 bytes incluyendo su terminador; solo argv[0] no puede ser vacío.
+El resto del buffer debe ser cero. No contiene UID, GID ni permisos.
+
+Solo el frontal verificado /bin/run-kcc-user.uelf recibe el permiso de
+entregar una petición; los demás procesos obtienen E_ACCESS. Se rechazan
+tamaños/formatos incorrectos, direcciones inválidas y una segunda petición.
+El kernel copia los datos antes de que termine el proceso. El padre
+autorizado los recoge únicamente tras una salida correcta y recolección;
+la petición se descarta al cancelar o fallar. El servicio verifica ruta
+privada, marca ELF y credenciales de la sesión original antes de crear
+el hijo. No es un exec/spawn general ni concede acceso a ejecutables del
+sistema.
