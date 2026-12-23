@@ -231,8 +231,9 @@ special keys, or the ASCII code of the key's unshifted character (`'a'`,
 `'1'`); `text` holds the character it produces with the current modifiers
 (`'A'`, `'!'`) or 0. `modifiers` has `KOS_GFX_MOD_SHIFT/CTRL/ALT`. `time_ms`
 is the uptime when the event happened, on the same clock as
-`kos_uptime_ms()`. Keys follow the US layout; Ctrl+letter produces 1..26 in
-`text`.
+`kos_uptime_ms()`. `key` names the key by its place on a US keyboard;
+`text` follows the desktop's [keyboard layout](keyboard.md) (ES by default,
+or US), AltGr included. Ctrl+letter produces 1..26 in `text`.
 
 Holding a key repeats it: the keyboard itself sends the key again, and the
 desktop marks every `KEY_DOWN` of a key that is already down with

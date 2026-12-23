@@ -12,6 +12,7 @@ import time
 
 sys.dont_write_bytecode = True
 from context_menu_test import picture, pixel, wait
+import kos_keys
 
 BAR = bytes.fromhex("1a2130")
 PANEL = bytes.fromhex("0e131b")
@@ -109,7 +110,8 @@ def run(iso, seed, work, cpus=1, isolated=False, project_check=None, disk_cache=
 
                     def write(text):
                         for c in text:
-                            key({" ": "spc", ".": "dot", "/": "slash"}.get(c, c))
+                            q("send-key", keys=kos_keys.events(c), **{"hold-time": 40})
+                            time.sleep(0.1)
 
                     def click(x, y, button="left"):
                         q("input-send-event", events=[

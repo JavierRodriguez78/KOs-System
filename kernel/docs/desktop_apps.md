@@ -25,9 +25,11 @@ above it:
   again opens a new desktop. If a program keeps its window past those
   5 seconds, KOs stays logged in and says *A program did not close*.
   Programs without a window keep running.
-- **Restart** and **Shut down**: the same confirmation as the taskbar's
-  **R** button (*Confirm restart*, *Confirm shutdown*). Only root may do
-  it; anyone else sees *Root sign-in required*.
+- **Restart** and **Shut down**: *Confirm restart* or *Confirm shutdown*.
+  Only root may do it; anyone else sees *Root sign-in required*.
+
+The taskbar's right end has the [keyboard's layout](keyboard.md) (ES by
+default).
 
 [`tools/start_menu_test.py`](../../tools/start_menu_test.py)
 (`cmake --build build --target start-menu-test`) checks all of it in QEMU

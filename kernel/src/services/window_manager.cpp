@@ -49,6 +49,7 @@
 #include <ui/ide_component.hpp>
 #include <ui/desktop_icons.hpp>
 #include <ui/app_gfx.hpp>
+#include <drivers/keyboard/keyboard_layout.hpp>
 #include <drivers/gpu/gfx3d_device.hpp>
 #include <ui/theme.hpp>
 #include <kos/context_menu.h>
@@ -105,12 +106,16 @@ static uint32_t s_app_menu_win_id = 0;
 static constexpr uint32_t kTaskbarHeight = 22;
 
 static kos_context_menu_t s_context_menu{};
-enum class ContextKind { Desktop, Power, PowerDenied, LogOut, LogOutFailed };
+enum class ContextKind { Desktop, Power, PowerDenied, LogOut, LogOutFailed, Keyboard };
 static ContextKind s_context_kind = ContextKind::Desktop;
 static constexpr const char* kPowerLabels[] = {"Cancel", "Confirm restart", "Confirm shutdown"};
 static constexpr const char* kPowerDeniedLabels[] = {"Root sign-in required", "Close"};
 static constexpr const char* kLogOutLabels[] = {"Cancel", "Confirm log out"};
 static constexpr const char* kLogOutFailedLabels[] = {"A program did not close", "Close"};
+// The keyboard button's menu: a row per layout, in keyboard::layout::Layout order
+static constexpr const char* kKeyboardLabels[] = {"US  English (US)", "ES  Spanish (Spain)"};
+static_assert(sizeof(kKeyboardLabels) / sizeof(*kKeyboardLabels) == kos::drivers::keyboard::layout::kCount,
+              "a label per layout");
 // Log out: every window is asked to close; programs get this long to do it
 static bool s_logout_pending = false;
 static uint32_t s_logout_deadline_ms = 0;
@@ -660,6 +665,17 @@ static void DesktopContextAction(int row, ContextKind kind) {
         if (row == 1) BeginLogOut();
         return;
     }
+    if (kind == ContextKind::Keyboard) {
+        namespace kl = kos::drivers::keyboard::layout;
+        if (row < 0 || (uint32_t)row >= kl::kCount) return;
+        kl::Set((kl::Layout)row);
+        const bool saved = kl::Save();
+        kos::lib::serial_write("keyboard: layout ");
+        kos::lib::serial_write(kl::Name(kl::Current()));
+        kos::lib::serial_write(saved ? " (saved)\n" : " (not saved)\n");
+        kos::ui::RequestRedraw();
+        return;
+    }
     if (kind != ContextKind::Desktop) return;
     switch (row) {
         case 0: WindowManager::SpawnTerminal(false); break;
@@ -692,7 +708,8 @@ static void DrawDesktopContextMenu() {
         const char* label = s_context_kind == ContextKind::Power ? kPowerLabels[i] :
             s_context_kind == ContextKind::PowerDenied ? kPowerDeniedLabels[i] :
             s_context_kind == ContextKind::LogOut ? kLogOutLabels[i] :
-            s_context_kind == ContextKind::LogOutFailed ? kLogOutFailedLabels[i] : kContextLabels[i];
+            s_context_kind == ContextKind::LogOutFailed ? kLogOutFailedLabels[i] :
+            s_context_kind == ContextKind::Keyboard ? kKeyboardLabels[i] : kContextLabels[i];
         for (int j = 0; label[j]; ++j)
             Compositor::DrawGlyph8x8(m.x + 10 + j * 8, y + (m.row_height - 8) / 2,
                 kos::gfx::kFont8x8Basic[label[j] - 32], theme::kTextPrimary, 0);
@@ -946,7 +963,11 @@ static LoginKeyboardHandler s_login_handler;
 
 static constexpr uint32_t kTaskbarSpawnBtnId = 0xFFFFFFFFu;
 static constexpr uint32_t kTaskbarAppBtnId = 0xFFFFFFFDu;
-static constexpr uint32_t kTaskbarRebootBtnId = 0xFFFFFFFEu;
+static constexpr uint32_t kTaskbarKeyboardBtnId = 0xFFFFFFFEu;
+// The keyboard button, at the right end of the taskbar: a keyboard and the
+// layout's name. It opens the layout menu (restart and shut down are in the
+// applications menu).
+static constexpr uint32_t kKeyboardBtnW = 48;
 
 
 static constexpr uint32_t kTaskbarPad = 4;
@@ -982,6 +1003,28 @@ static void DrawTaskbarButton(uint32_t x, uint32_t y, uint32_t w, uint32_t h,
     }
 }
 
+// A small keyboard (16 x 9: a frame, two rows of keys and the space bar)
+// and the layout's name
+static void DrawKeyboardButton(uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
+    namespace theme = kos::ui::theme;
+    DrawTaskbarButton(x, y, w, h, nullptr, TaskBtnStyle::Launcher);
+    const uint32_t ink = theme::kAccentHover;
+    const uint32_t kx = x + 5, ky = y + (h > 9 ? (h - 9) / 2 : 0);
+    kos::gfx::Compositor::FillRect(kx, ky, 16, 1, ink);
+    kos::gfx::Compositor::FillRect(kx, ky + 8, 16, 1, ink);
+    kos::gfx::Compositor::FillRect(kx, ky, 1, 9, ink);
+    kos::gfx::Compositor::FillRect(kx + 15, ky, 1, 9, ink);
+    for (uint32_t k = 0; k < 6; ++k) {
+        kos::gfx::Compositor::FillRect(kx + 2 + k * 2, ky + 2, 1, 1, ink);
+        kos::gfx::Compositor::FillRect(kx + 3 + k * 2, ky + 4, 1, 1, ink);
+    }
+    kos::gfx::Compositor::FillRect(kx + 4, ky + 6, 8, 1, ink);
+    const char* name = kos::drivers::keyboard::layout::Name(kos::drivers::keyboard::layout::Current());
+    const uint32_t ty = y + (h > 8 ? (h - 8) / 2 : 0);
+    for (uint32_t i = 0; name[i] && i < 2; ++i)
+        kos::gfx::Compositor::DrawGlyph8x8(kx + 21 + i * 8, ty, kos::gfx::kFont8x8Basic[name[i] - 32], ink, 0);
+}
+
 struct TaskbarButtonGeom { uint32_t x,y,w,h; uint32_t winId; bool minimized; bool focused; };
 static TaskbarButtonGeom s_taskButtons[16];
 static uint32_t s_taskButtonCount = 0;
@@ -992,7 +1035,7 @@ static void BuildTaskbarButtons() {
     const auto& fb = kos::gfx::GetInfo();
     const uint32_t spawnW = 20;
     const uint32_t appW = 20;
-    const uint32_t rebootW = 28;
+    const uint32_t rebootW = kKeyboardBtnW;
     uint32_t x = kTaskbarPad + spawnW + 4 + appW + 4;
     uint32_t y = fb.height - kTaskbarHeight + (kTaskbarHeight - kTaskButtonH)/2;
     for (uint32_t i = 0; i < kos::ui::GetWindowCount() && s_taskButtonCount < 16; ++i) {
@@ -1044,11 +1087,11 @@ static uint32_t TaskbarHitTest(int mx, int my) {
         return kTaskbarAppBtnId;
     }
 
-    const uint32_t rebootW = 28;
-    const uint32_t rebootX = fb.width - kTaskbarPad - rebootW;
-    const uint32_t rebootY = spawnY;
-    if ((uint32_t)mx >= rebootX && (uint32_t)mx < rebootX + rebootW && (uint32_t)my >= rebootY && (uint32_t)my < rebootY + spawnH) {
-        return kTaskbarRebootBtnId;
+    const uint32_t kbdW = kKeyboardBtnW;
+    const uint32_t kbdX = fb.width - kTaskbarPad - kbdW;
+    const uint32_t kbdY = spawnY;
+    if ((uint32_t)mx >= kbdX && (uint32_t)mx < kbdX + kbdW && (uint32_t)my >= kbdY && (uint32_t)my < kbdY + spawnH) {
+        return kTaskbarKeyboardBtnId;
     }
 
     for (uint32_t i = 0; i < s_taskButtonCount; ++i) {
@@ -1716,13 +1759,13 @@ void WindowManager::Tick() {
                 WindowManager::SpawnTerminal();
             } else if (tbWin == kTaskbarAppBtnId) {
                 ShowAppMenuWindow();
-            } else if (tbWin == kTaskbarRebootBtnId) {
+            } else if (tbWin == kTaskbarKeyboardBtnId) {
+                namespace kl = kos::drivers::keyboard::layout;
                 const auto& fb = kos::gfx::GetInfo();
-                const bool authorized = kos::kernel::power::IsAuthorized();
-                if (kos_menu_open(&s_context_menu, mx, my, 200, 22, authorized ? 3 : 2,
+                if (kos_menu_open(&s_context_menu, mx, my, 200, 22, (int)kl::kCount,
                                   fb.width, fb.height - kTaskbarHeight)) {
-                    s_context_kind = authorized ? ContextKind::Power : ContextKind::PowerDenied;
-                    s_context_menu.hover = authorized ? 0 : 1;
+                    s_context_kind = ContextKind::Keyboard;
+                    s_context_menu.hover = (int)kl::Current();
                     CloseAppMenuWindow();
                     kos::ui::SetDesktopMenuActive(true);
                     s_context_mouse_tick = s_context_keyboard_tick = true;
@@ -2028,10 +2071,11 @@ void WindowManager::Tick() {
                                             theme::kTaskbarTop, theme::kTaskbarBottom);
         kos::gfx::Compositor::FillRect(0, barY, fbinfo.width, 1, theme::kTaskbarEdge);
         const uint32_t btnY = barY + (kTaskbarHeight - kTaskButtonH) / 2;
-        // Launcher buttons: '+' spawns a terminal, 'A' opens apps, 'R' reboots.
+        // Launcher buttons: '+' spawns a terminal, 'A' opens apps; at the
+        // right, the keyboard's layout
         DrawTaskbarButton(kTaskbarPad, btnY, 20, kTaskButtonH, "+", TaskBtnStyle::Launcher);
         DrawTaskbarButton(kTaskbarPad + 20 + 4, btnY, 20, kTaskButtonH, "A", TaskBtnStyle::Launcher);
-        DrawTaskbarButton(fbinfo.width - kTaskbarPad - 28, btnY, 28, kTaskButtonH, "R", TaskBtnStyle::Launcher);
+        DrawKeyboardButton(fbinfo.width - kTaskbarPad - kKeyboardBtnW, btnY, kKeyboardBtnW, kTaskButtonH);
         // Window buttons
         for (uint32_t i=0;i<s_taskButtonCount;++i) {
             const auto& b = s_taskButtons[i];

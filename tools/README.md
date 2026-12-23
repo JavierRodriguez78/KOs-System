@@ -40,6 +40,8 @@ the disk (never `disk.img`) and drive it through QMP:
 | `vfat_read_test.sh`, `vfat_shell_test.py`, `vfat_explorer_test.py`, `vfat_kcc_test.py` | Long VFAT names read by the kernel, in both shells, in the file browser and in an IDE project (Faro), edits kept across reboots (`vfat-roundtrip-test`; the ISO needs `-DKOS_VFAT_READ_TEST=ON`) |
 | `context_menu_test.py` | Real mouse clicks on the desktop's and programs' right-click menus (`context-menu-test`) |
 | `start_menu_test.py` | The applications menu: its search, log out with a program window open, restart (`start-menu-test`) |
+| `keyboard_layout_test.py` | The keyboard's layout: ES by default, the taskbar's button, saved and loaded again (`keyboard-layout-test`) |
+| `kos_keys.py` | The QMP keys that type each character on KOs's layout (ES or US), for the tools that type in KOs |
 | `ide_project_wizard_test.py` | The desktop IDE's New Project wizard: cancel, collision, the tree menu (`ide-project-wizard-test`) |
 | `text_ide_project_test.py` | The text-mode `ide` in VGA text mode, driven from the keyboard (`text-ide-project-test`) |
 | `ring3_paging_test.py` | The Ring 3 paging probe, and with `--tss` the per-CPU TSS probe, with 1 and 4 CPUs and no writable disk (`ring3-paging-test`, `ring3-tss-test`) |

@@ -1,3 +1,4 @@
+#include <drivers/keyboard/keyboard_layout.hpp>
 #include <memory/uaccess.hpp>
 #include <kos/user_media.h>
 #include <ui/input.hpp>
@@ -238,7 +239,8 @@ uint32_t g_raw_head = 0, g_raw_count = 0;
 uint8_t g_raw_e0 = 0, g_raw_skip = 0;
 smp::SpinLock g_raw_lock;
 
-// Set-1 scancode -> KOS_GFX_KEY_* or the unshifted ASCII character (US layout).
+// Set-1 scancode -> KOS_GFX_KEY_* or the unshifted ASCII character of the
+// key on a US keyboard: the key's position, whatever the layout (`text` follows it).
 uint32_t key_code(uint8_t code, bool ext) {
     if (ext) {
         switch (code) {
@@ -284,8 +286,13 @@ uint32_t key_code(uint8_t code, bool ext) {
     return KOS_GFX_KEY_UNKNOWN;
 }
 
-// Character a key produces with the given modifiers (US layout), 0 if none.
-uint32_t key_text(uint32_t key, uint32_t mods) {
+// Window manager state of the keyboard as programs see it
+uint32_t g_mods = 0;                  // KOS_GFX_MOD_*
+uint8_t  g_mod_down = 0;              // bit per modifier key (left/right kept apart)
+
+// Character a key produces on the keyboard's layout with the modifiers as
+// they are (AltGr: the right Alt), 0 if none.
+uint32_t key_text(uint32_t key, uint8_t code, bool ext, uint32_t mods) {
     switch (key) {
         case KOS_GFX_KEY_ENTER: return '\n';
         case KOS_GFX_KEY_TAB: return '\t';
@@ -294,21 +301,15 @@ uint32_t key_text(uint32_t key, uint32_t mods) {
         default: break;
     }
     if (key < 0x20 || key > 0x7E) return 0;
-    char c = (char)key;
-    if (mods & KOS_GFX_MOD_SHIFT) {
-        static const char kFrom[] = "1234567890-=[];'`\\,./";
-        static const char kTo[]   = "!@#$%^&*()_+{}:\"~|<>?";
-        if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
-        else for (uint32_t k = 0; kFrom[k]; ++k) if (kFrom[k] == c) { c = kTo[k]; break; }
-    }
+    char c = (char)key;                               // keypad keys: the same on every layout
+    if (!ext && code != 0x4A && code != 0x4E && code != 0x37)
+        c = kos::drivers::keyboard::layout::Translate(code, (mods & KOS_GFX_MOD_SHIFT) != 0, (g_mod_down & 0x20) != 0);
+    if (!c) return 0;
     if ((mods & KOS_GFX_MOD_CTRL) && ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')))
         return (uint32_t)((c | 0x20) - 'a' + 1);       // Ctrl+letter: 1..26
     return (uint32_t)(uint8_t)c;
 }
 
-// Window manager state of the keyboard as programs see it
-uint32_t g_mods = 0;                  // KOS_GFX_MOD_*
-uint8_t  g_mod_down = 0;              // bit per modifier key (left/right kept apart)
 int32_t  g_focus_slot = -1;           // slot with the keyboard, -1 none
 uint32_t g_focus_gen = 0;
 
@@ -388,7 +389,7 @@ void deliver_keyboard(bool desktop_menu_captures_keys) {
         } else {
             const bool repeat = d < s.ndown;          // the keyboard's own auto-repeat
             if (!repeat && s.ndown < kMaxDownKeys) s.down[s.ndown++] = key;
-            push_event(i, KOS_GFX_EVENT_KEY_DOWN, key, key_text(key, g_mods), g_mods,
+            push_event(i, KOS_GFX_EVENT_KEY_DOWN, key, key_text(key, k.code, k.ext != 0, g_mods), g_mods,
                        repeat ? KOS_GFX_EVF_REPEAT : 0, k.time);
         }
     }

@@ -1,3 +1,4 @@
+#include <drivers/keyboard/keyboard_layout.hpp>
 #include <kernel/fs.hpp>
 #include <drivers/ata/ata.hpp>
 #include <fs/fat16.hpp>
@@ -51,6 +52,7 @@ bool ScanAndMountFilesystems()
             Logger::LogKV("FAT32 mounted on", cands[i].name);
             Logger::LogStatus("Filesystem ready", true);
             SetMountedFilesystem(cands[i].fs32);
+            kos::drivers::keyboard::layout::Load();   // ES unless /ETC/KEYBOARD.CFG says otherwise
             return true;
         } else {
             Logger::LogKV("Not FAT32 at", cands[i].name);
@@ -59,6 +61,7 @@ bool ScanAndMountFilesystems()
                 Logger::LogKV("FAT16 mounted on", cands[i].name);
                 Logger::LogStatus("Filesystem ready", true);
                 SetMountedFilesystem(cands[i].fs16);
+                kos::drivers::keyboard::layout::Load();   // ES unless /ETC/KEYBOARD.CFG says otherwise
                 return true;
             }
         }
