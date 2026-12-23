@@ -30,6 +30,7 @@
 #include <kernel/globals.hpp>
 #include <services/service_manager.hpp>
 #include <ui/theme.hpp>
+#include <ui/desktop_icons.hpp>
 #include <kernel/time_zone_config.hpp>
 #include <services/network_manager.hpp>
 #include <net/netstack.hpp>
@@ -2537,15 +2538,74 @@ bool MenuClientRect(uint32_t wid, uint32_t& cx, uint32_t& cy, uint32_t& cw, uint
 }
 }
 
+namespace {
+constexpr const char* kSessionLabels[] = {"Log out", "Restart", "Shut down"};
+
+char LowerAscii(char c) { return (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c; }
+}
+
+bool AppMenuComponent::Matches(const char* text, const char* query) {
+    if (!query || !query[0]) return true;
+    if (!text) return false;
+    for (uint32_t i = 0; text[i]; ++i) {
+        uint32_t k = 0;
+        while (query[k] && text[i + k] && LowerAscii(text[i + k]) == LowerAscii(query[k])) ++k;
+        if (!query[k]) return true;
+    }
+    return false;
+}
+
+void AppMenuComponent::SetAppList(const DesktopAppEntry* apps, uint32_t count) {
+    if (!apps || count > kMaxApps) return;
+    for (uint32_t i = 0; i < count; ++i) apps_[i] = apps[i];
+    app_count_ = count;
+    query_len_ = 0;
+    query_[0] = 0;
+    selection_pending_ = close_pending_ = false;
+    session_action_ = SessionAction::None;
+    pressed_index_ = pressed_button_ = hover_button_ = -1;
+    Filter();
+}
+
+void AppMenuComponent::Filter() {
+    shown_count_ = 0;
+    for (uint32_t i = 0; i < app_count_; ++i)
+        if (Matches(apps_[i].name, query_) || Matches(apps_[i].comment, query_)) shown_[shown_count_++] = (uint8_t)i;
+    highlighted_index_ = 0;
+}
+
 int32_t AppMenuComponent::ItemAt(int32_t mx, int32_t my) const {
     uint32_t cx, cy, cw, ch;
     if (!MenuClientRect(GetWindowId(), cx, cy, cw, ch)) return -1;
-    const int32_t top = (int32_t)(cy + kPadding);
+    const int32_t top = (int32_t)(cy + kSearchHeight + kPadding);
     if (mx < (int32_t)cx || mx >= (int32_t)(cx + cw) || my < top) return -1;
     const uint32_t idx = (uint32_t)(my - top) / kItemHeight;
-    if (idx >= app_count_) return -1;
-    if (top + (int32_t)((idx + 1) * kItemHeight) > (int32_t)(cy + ch)) return -1;
+    if (idx >= shown_count_) return -1;
+    if (top + (int32_t)((idx + 1) * kItemHeight) > (int32_t)(cy + ch - kFooterHeight)) return -1;
     return (int32_t)idx;
+}
+
+bool AppMenuComponent::SessionButtonRect(SessionAction a, int32_t& x, int32_t& y, uint32_t& w, uint32_t& h) const {
+    if (a == SessionAction::None) return false;
+    uint32_t cx, cy, cw, ch;
+    if (!MenuClientRect(GetWindowId(), cx, cy, cw, ch) || ch < kFooterHeight || cw < 16u) return false;
+    const uint32_t i = (uint32_t)a - 1u;
+    const uint32_t gap = 6u, bw = (cw - 8u - (kButtons - 1u) * gap) / kButtons;
+    x = (int32_t)(cx + 4u + i * (bw + gap));
+    y = (int32_t)(cy + ch - kFooterHeight + 5u);
+    w = bw;
+    h = kFooterHeight - 10u;
+    return true;
+}
+
+int32_t AppMenuComponent::ButtonAt(int32_t mx, int32_t my) const {
+    for (uint32_t i = 0; i < kButtons; ++i) {
+        int32_t x, y;
+        uint32_t w, h;
+        if (SessionButtonRect((SessionAction)(i + 1u), x, y, w, h) &&
+            mx >= x && mx < x + (int32_t)w && my >= y && my < y + (int32_t)h) return (int32_t)i;
+    }
+    return -1;
 }
 
 void AppMenuComponent::Render() {
@@ -2554,37 +2614,97 @@ void AppMenuComponent::Render() {
 
     kos::gfx::Compositor::FillRect(cx, cy, cw, ch, theme::kSurface);
 
-    if (app_count_ == 0) {
-        DrawText8x8Shadowed(cx + 10, cy + 12, "No applications in /usr/share/desktop", theme::kTextMuted, 0);
-        ClearRedrawFlag();
-        return;
+    // The search field: what was typed, or a hint
+    {
+        const uint32_t fx = cx + 6u, fy = cy + 5u, fw = cw > 12u ? cw - 12u : cw, fh = kSearchHeight - 10u;
+        kos::gfx::Compositor::FillRect(fx, fy, fw, fh, theme::kAccent);
+        kos::gfx::Compositor::FillRect(fx + 1u, fy + 1u, fw - 2u, fh - 2u, theme::kSurfaceHover);
+        // A small magnifier
+        const uint32_t gx = fx + 7u, gy = fy + 5u;
+        kos::gfx::Compositor::FillRect(gx + 1u, gy, 4u, 1u, theme::kTextSecondary);
+        kos::gfx::Compositor::FillRect(gx + 1u, gy + 5u, 4u, 1u, theme::kTextSecondary);
+        kos::gfx::Compositor::FillRect(gx, gy + 1u, 1u, 4u, theme::kTextSecondary);
+        kos::gfx::Compositor::FillRect(gx + 5u, gy + 1u, 1u, 4u, theme::kTextSecondary);
+        for (uint32_t k = 0; k < 4u; ++k)
+            kos::gfx::Compositor::FillRect(gx + 5u + k, gy + 5u + k, 2u, 1u, theme::kTextSecondary);
+        const uint32_t tx = gx + 16u, ty = fy + (fh - 8u) / 2u;
+        const uint32_t room = fw > 40u ? (fw - 40u) / 8u : 1u;
+        if (query_len_) {
+            const uint32_t first = query_len_ > room ? query_len_ - room : 0u;   // the end stays in view
+            DrawText8x8ShadowedN(tx, ty, query_ + first, room, theme::kTextPrimary, 0);
+            const uint32_t caret = tx + (query_len_ - first) * 8u + 1u;
+            kos::gfx::Compositor::FillRect(caret, ty - 1u, 1u, 10u, theme::kTextPrimary);
+        } else {
+            kos::gfx::Compositor::FillRect(tx, ty - 1u, 1u, 10u, theme::kTextPrimary);
+            DrawText8x8Shadowed(tx + 4u, ty, "Type to search", theme::kTextMuted, 0);
+        }
     }
 
-    const uint32_t maxChars = (cw > 60u) ? (cw - 52u) / 8u : 1u;
-    uint32_t y = cy + kPadding;
-    for (uint32_t i = 0; i < app_count_ && y + kItemHeight <= cy + ch; ++i, y += kItemHeight) {
+    const uint32_t listTop = cy + kSearchHeight + kPadding;
+    const uint32_t listBottom = cy + ch - kFooterHeight;
+    if (app_count_ == 0) {
+        DrawText8x8Shadowed(cx + 10, listTop + 8, "No applications in /usr/share/desktop", theme::kTextMuted, 0);
+    } else if (shown_count_ == 0) {
+        DrawText8x8Shadowed(cx + 10, listTop + 8, "No application matches", theme::kTextMuted, 0);
+    }
+
+    const uint32_t textX = cx + 4u + 10u + kIconSize + 10u;
+    const uint32_t maxChars = (cx + cw > textX + 8u) ? (cx + cw - textX - 8u) / 8u : 1u;
+    uint32_t y = listTop;
+    for (uint32_t i = 0; i < shown_count_ && y + kItemHeight <= listBottom; ++i, y += kItemHeight) {
+        const DesktopAppEntry& app = apps_[shown_[i]];
         const bool hi = (i == highlighted_index_);
         const uint32_t ix = cx + 4, iw = cw > 8 ? cw - 8 : cw;
         if (hi) {
             kos::gfx::Compositor::FillRect(ix, y + 1, iw, kItemHeight - 2, theme::kTaskBtnFocused);
             kos::gfx::Compositor::FillRect(ix, y + 1, 3, kItemHeight - 2, theme::kAccent);
         }
-        // A small badge with the first letter
-        const uint32_t bx = ix + 10, by = y + (kItemHeight - 20) / 2;
-        kos::gfx::Compositor::FillRect(bx, by, 20, 20, hi ? theme::kAccent : theme::kSurfaceHover);
-        const char letter[2] = { apps_[i].name[0], 0 };
-        DrawText8x8Shadowed(bx + 6, by + 6, letter, 0xFFFFFFFFu, 0);
-
-        const uint32_t tx = bx + 30;
-        DrawText8x8ShadowedN(tx, y + 7, apps_[i].name, maxChars, hi ? 0xFFFFFFFFu : theme::kTextPrimary, 0);
-        if (apps_[i].comment[0])
-            DrawText8x8ShadowedN(tx, y + 21, apps_[i].comment, maxChars, hi ? theme::kTextSecondary : theme::kTextMuted, 0);
+        // The application's own picture, as on the desktop; else its letter
+        const uint32_t bx = ix + 10, by = y + (kItemHeight - kIconSize) / 2;
+        if (!desktop_icons::DrawSmall(app.name, bx, by, kIconSize)) {
+            kos::gfx::Compositor::FillRect(bx, by, kIconSize, kIconSize, hi ? theme::kAccent : theme::kSurfaceHover);
+            const char letter[2] = { app.name[0], 0 };
+            DrawText8x8Shadowed(bx + (kIconSize - 8u) / 2u, by + (kIconSize - 8u) / 2u, letter, 0xFFFFFFFFu, 0);
+        }
+        const bool two = app.comment[0] != 0;
+        DrawText8x8ShadowedN(textX, y + (two ? 5u : 12u), app.name, maxChars, hi ? 0xFFFFFFFFu : theme::kTextPrimary, 0);
+        if (two)
+            DrawText8x8ShadowedN(textX, y + 18u, app.comment, maxChars, hi ? theme::kTextSecondary : theme::kTextMuted, 0);
     }
 
-    // Hint at the bottom
-    const uint32_t hy = cy + ch - kHintHeight;
-    kos::gfx::Compositor::FillRect(cx, hy, cw, 1, theme::kBorder);
-    DrawText8x8Shadowed(cx + 10, hy + 7, "Click or Enter: open   Esc: close", theme::kTextMuted, 0);
+    // The session's buttons
+    kos::gfx::Compositor::FillRect(cx, listBottom, cw, 1, theme::kBorder);
+    for (uint32_t i = 0; i < kButtons; ++i) {
+        int32_t bx, by;
+        uint32_t bw, bh;
+        if (!SessionButtonRect((SessionAction)(i + 1u), bx, by, bw, bh)) continue;
+        const bool hot = (int32_t)i == hover_button_;
+        const bool down = (int32_t)i == pressed_button_;
+        kos::gfx::Compositor::FillRect((uint32_t)bx, (uint32_t)by, bw, bh, hot ? theme::kAccent : theme::kBorder);
+        kos::gfx::Compositor::FillRect((uint32_t)bx + 1u, (uint32_t)by + 1u, bw - 2u, bh - 2u,
+                                       down ? theme::kTaskBtnFocused : hot ? theme::kSurfaceHover : theme::kSurface);
+        // A mark for each: an arrow out of a door, a circle arrow, the power sign
+        const uint32_t mx = (uint32_t)bx + 6u, my = (uint32_t)by + (bh - 10u) / 2u;
+        const uint32_t ink = i == 2u ? 0xFFE0605Au : i == 1u ? 0xFFE0B050u : theme::kTextSecondary;
+        auto px = [&](uint32_t dx, uint32_t dy, uint32_t w, uint32_t h) {
+            kos::gfx::Compositor::FillRect(mx + dx, my + dy, w, h, ink);
+        };
+        if (i == 0u) {            // door and arrow
+            px(0, 0, 5, 1); px(0, 9, 5, 1); px(0, 0, 1, 10);
+            px(3, 4, 6, 2); px(7, 2, 1, 6); px(8, 3, 1, 4);
+        } else {                   // a ring open at the top
+            px(2, 2, 1, 6); px(7, 2, 1, 6); px(3, 8, 4, 1); px(3, 1, 1, 1); px(6, 1, 1, 1);
+            if (i == 2u) px(4, 0, 2, 5);              // power: a bar in the gap
+            else { px(6, 0, 3, 1); px(8, 0, 1, 3); }  // restart: an arrow head
+        }
+        const char* label = kSessionLabels[i];
+        uint32_t len = 0;
+        while (label[len]) ++len;
+        const uint32_t room = bw > 24u ? (bw - 22u) / 8u : 0u;
+        if (len > room) len = room;
+        const uint32_t lx = (uint32_t)bx + 18u + (bw > 22u + len * 8u ? (bw - 22u - len * 8u) / 2u : 0u);
+        DrawText8x8ShadowedN(lx, (uint32_t)by + (bh - 8u) / 2u, label, len, hot ? 0xFFFFFFFFu : theme::kTextPrimary, 0);
+    }
 
     ClearRedrawFlag();
 }
@@ -2594,29 +2714,43 @@ bool AppMenuComponent::OnInputEvent(const input::InputEvent& event) {
 
     if (event.type == input::EventType::MouseMove) {
         const int32_t idx = ItemAt(event.mouse_data.x, event.mouse_data.y);
+        const int32_t btn = ButtonAt(event.mouse_data.x, event.mouse_data.y);
+        bool changed = btn != hover_button_;
+        hover_button_ = btn;
         if (idx >= 0 && (uint32_t)idx != highlighted_index_) {
             highlighted_index_ = (uint32_t)idx;
+            changed = true;
+        }
+        if (changed) {
             InvalidateContent();
             kos::ui::InvalidateWindow(GetWindowId());
         }
-        return idx >= 0;
+        return idx >= 0 || btn >= 0;
     }
     // One click opens the entry, on release: closing the menu on the press
     // would let the rest of the click land on the window below it.
     if (event.type == input::EventType::MousePress && (event.mouse_data.changed_button == 1u)) {
         const int32_t idx = ItemAt(event.mouse_data.x, event.mouse_data.y);
         pressed_index_ = idx;
-        if (idx < 0) return false;
-        highlighted_index_ = (uint32_t)idx;
+        pressed_button_ = ButtonAt(event.mouse_data.x, event.mouse_data.y);
+        if (idx < 0 && pressed_button_ < 0) return false;
+        if (idx >= 0) highlighted_index_ = (uint32_t)idx;
         InvalidateContent();
         return true;
     }
     if (event.type == input::EventType::MouseRelease && event.mouse_data.changed_button == 1u) {
         const int32_t idx = ItemAt(event.mouse_data.x, event.mouse_data.y);
+        const int32_t btn = ButtonAt(event.mouse_data.x, event.mouse_data.y);
         const bool open = (idx >= 0 && idx == pressed_index_);
-        pressed_index_ = -1;
-        if (!open) return false;
-        selection_pending_ = true;
+        const bool button = (btn >= 0 && btn == pressed_button_);
+        const bool had = pressed_button_ >= 0;
+        pressed_index_ = pressed_button_ = -1;
+        if (button) session_action_ = (SessionAction)(btn + 1);
+        else if (open) selection_pending_ = true;
+        else {
+            if (had) InvalidateContent();
+            return false;
+        }
         InvalidateContent();
         return true;
     }
@@ -2624,28 +2758,29 @@ bool AppMenuComponent::OnInputEvent(const input::InputEvent& event) {
         // Keys arrive as characters / KOs key codes (0xF3 up, 0xF4 down, ...)
         const uint32_t key = event.key_data.key_code & 0xFFu;
         if (key == 0xF3u) {                                  // Up
-            highlighted_index_ = highlighted_index_ > 0 ? highlighted_index_ - 1 : (app_count_ ? app_count_ - 1 : 0);
+            highlighted_index_ = highlighted_index_ > 0 ? highlighted_index_ - 1 : (shown_count_ ? shown_count_ - 1 : 0);
         } else if (key == 0xF4u) {                           // Down
-            highlighted_index_ = (highlighted_index_ + 1 < app_count_) ? highlighted_index_ + 1 : 0;
+            highlighted_index_ = (highlighted_index_ + 1 < shown_count_) ? highlighted_index_ + 1 : 0;
         } else if (key == 0xF7u || key == 0xF1u) {           // Home, PgUp
             highlighted_index_ = 0;
         } else if (key == 0xF8u || key == 0xF2u) {           // End, PgDn
-            highlighted_index_ = app_count_ ? app_count_ - 1 : 0;
-        } else if (key == '\n' || key == '\r' || key == ' ') {
-            if (app_count_) selection_pending_ = true;
-        } else if (key == 27u) {                             // Esc
-            close_pending_ = true;
+            highlighted_index_ = shown_count_ ? shown_count_ - 1 : 0;
+        } else if (key == '\n' || key == '\r') {
+            if (shown_count_) selection_pending_ = true;
+        } else if (key == 27u) {                             // Esc: the search first, then the menu
+            if (query_len_) { query_len_ = 0; query_[0] = 0; Filter(); }
+            else close_pending_ = true;
+        } else if (key == 8u || key == 127u) {               // Backspace
+            if (!query_len_) return true;
+            query_[--query_len_] = 0;
+            Filter();
+        } else if (key >= 32u && key < 127u) {               // typed: search
+            if (query_len_ + 1u >= kQueryMax || (key == ' ' && !query_len_)) return true;
+            query_[query_len_++] = (char)key;
+            query_[query_len_] = 0;
+            Filter();
         } else {
-            // A letter jumps to the next entry starting with it
-            char c = (char)key;
-            if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
-            if (!(c >= 'a' && c <= 'z')) return false;
-            for (uint32_t k = 1; k <= app_count_; ++k) {
-                const uint32_t i = (highlighted_index_ + k) % app_count_;
-                char f = apps_[i].name[0];
-                if (f >= 'A' && f <= 'Z') f = (char)(f - 'A' + 'a');
-                if (f == c) { highlighted_index_ = i; break; }
-            }
+            return false;
         }
         InvalidateContent();
         return true;

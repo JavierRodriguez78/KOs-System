@@ -13,6 +13,7 @@ import time
 sys.dont_write_bytecode = True
 from context_menu_test import wait
 from ide_project_wizard_test import host
+import kos_keys
 
 
 def run(iso, seed, work, cpus=1, isolated=False):
@@ -61,12 +62,7 @@ def run(iso, seed, work, cpus=1, isolated=False):
 
                     def type_text(text):
                         for c in text:
-                            if c == "/":
-                                key("slash")
-                            elif c == '"':
-                                key("shift", "apostrophe")
-                            else:
-                                key({" ": "spc", ".": "dot", "-": "minus"}.get(c, c))
+                            key(*kos_keys.keys(c))
 
                     def screen():
                         q("pmemsave", val=0xB8000, size=4000, filename=str(screen_file))

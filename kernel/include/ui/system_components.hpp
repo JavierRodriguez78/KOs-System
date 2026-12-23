@@ -370,8 +370,9 @@ private:
 };
 
 /**
- * Wrapper component for Application Menu.
- * Displays discovered desktop applications in a graphical menu.
+ * The applications menu (the "A" taskbar button): a search field, the
+ * desktop applications with their icons, and the session's buttons.
+ * Typing filters the list by name and description.
  */
 class AppMenuComponent : public BaseSystemComponent {
 public:
@@ -383,29 +384,27 @@ public:
         uint32_t priority;
     };
 
+    // The buttons at the bottom of the menu
+    enum class SessionAction : uint8_t { None, LogOut, Restart, PowerOff };
+
     AppMenuComponent() : BaseSystemComponent("AppMenu") {}
 
     void Render() override;
     bool OnInputEvent(const input::InputEvent& event) override;
 
     // Set the app list from window manager
-    void SetAppList(const DesktopAppEntry* apps, uint32_t count) {
-        if (!apps || count > kMaxApps) return;
-        for (uint32_t i = 0; i < count; ++i) apps_[i] = apps[i];
-        app_count_ = count;
-        highlighted_index_ = 0;
-        selection_pending_ = false;
-        close_pending_ = false;
-        pressed_index_ = -1;
-    }
+    void SetAppList(const DesktopAppEntry* apps, uint32_t count);
 
-    // Window size that shows count entries
-    static uint32_t ContentHeightFor(uint32_t count) { return kPadding + count * kItemHeight + kHintHeight; }
+    // Window size that shows count entries (the list keeps that height while
+    // a search hides some)
+    static uint32_t ContentHeightFor(uint32_t count) {
+        return kSearchHeight + kPadding + (count ? count : 1u) * kItemHeight + kFooterHeight;
+    }
     static constexpr uint32_t kWidth = 340u;
 
     // Get selected app for launching
     const DesktopAppEntry* GetSelectedApp() const {
-        return (highlighted_index_ < app_count_) ? &apps_[highlighted_index_] : nullptr;
+        return highlighted_index_ < shown_count_ ? &apps_[shown_[highlighted_index_]] : nullptr;
     }
 
     // An app was chosen (click or Enter)
@@ -414,22 +413,47 @@ public:
     // The menu should close (Esc)
     bool IsClosePending() const { return close_pending_; }
     void ClearClosePending() { close_pending_ = false; }
+    // A session button was clicked; the window manager asks for confirmation
+    SessionAction TakeSessionAction() {
+        const SessionAction a = session_action_;
+        session_action_ = SessionAction::None;
+        return a;
+    }
+    // Screen rectangle of a session button (for a confirmation next to it)
+    bool SessionButtonRect(SessionAction a, int32_t& x, int32_t& y, uint32_t& w, uint32_t& h) const;
+
+    // Is the text a match for the search (case ignored, anywhere in it)?
+    static bool Matches(const char* text, const char* query);
 
 private:
     static constexpr uint32_t kMaxApps = 16u;
-    static constexpr uint32_t kItemHeight = 36u;
-    static constexpr uint32_t kPadding = 6u;
-    static constexpr uint32_t kHintHeight = 20u;
+    static constexpr uint32_t kItemHeight = 32u;
+    static constexpr uint32_t kIconSize = 24u;
+    static constexpr uint32_t kPadding = 4u;
+    static constexpr uint32_t kSearchHeight = 30u;
+    static constexpr uint32_t kFooterHeight = 32u;
+    static constexpr uint32_t kQueryMax = 32u;
+    static constexpr uint32_t kButtons = 3u;
 
     DesktopAppEntry apps_[kMaxApps]{};
     uint32_t app_count_ = 0;
-    uint32_t highlighted_index_ = 0;
+    uint8_t shown_[kMaxApps]{};       // the entries the search leaves, in order
+    uint32_t shown_count_ = 0;
+    uint32_t highlighted_index_ = 0;  // in shown_
+    char query_[kQueryMax]{};
+    uint32_t query_len_ = 0;
     bool selection_pending_ = false;
     bool close_pending_ = false;
-    int32_t pressed_index_ = -1;     // entry under the last press
+    SessionAction session_action_ = SessionAction::None;
+    int32_t pressed_index_ = -1;      // entry under the last press
+    int32_t pressed_button_ = -1;     // session button under the last press
+    int32_t hover_button_ = -1;
 
-    // Entry under screen point (mx, my), or -1
+    void Filter();
+    // Entry (in shown_) under screen point (mx, my), or -1
     int32_t ItemAt(int32_t mx, int32_t my) const;
+    // Session button under screen point, or -1
+    int32_t ButtonAt(int32_t mx, int32_t my) const;
 };
 
 }}  // namespace kos::ui

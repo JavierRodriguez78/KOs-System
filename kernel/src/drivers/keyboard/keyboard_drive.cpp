@@ -8,6 +8,7 @@
 #include <lib/serial.hpp>
 #include <input/event_queue.hpp>
 #include <ui/app_gfx.hpp>
+#include <drivers/keyboard/keyboard_layout.hpp>
 using namespace kos::drivers::keyboard;
 using namespace kos::console;
 
@@ -30,8 +31,10 @@ static inline void enqueue_key_event(kos::input::EventType type, uint8_t keyCode
 }
 
 
-// Shift state and the keys the base tables below do not cover (set 1).
+// Shift and AltGr (right Alt) state. The layout (keyboard_layout.cpp) gives
+// the characters; the tables here only have the keys that are not characters.
 static bool g_kbd_shift = false;
+static bool g_kbd_altgr = false;
 
 // Extended (E0-prefixed) navigation keys -> internal codes (lib/libc/keys.h)
 static int8_t kbd_extended(uint8_t key) {
@@ -48,36 +51,31 @@ static int8_t kbd_extended(uint8_t key) {
     }
 }
 
-// Esc, function keys and punctuation missing from the main tables
+// Esc and the function keys
 static int8_t kbd_extra(uint8_t key) {
     if (key >= 0x3B && key <= 0x44) return (int8_t)(0xE1 + (key - 0x3B));   // F1..F10
     switch (key) {
         case 0x01: return 0x1B;              // Esc
         case 0x57: return (int8_t)0xEB;      // F11
         case 0x58: return (int8_t)0xEC;      // F12
-        case 0x0D: return '=';
-        case 0x1A: return '[';
-        case 0x1B: return ']';
-        case 0x27: return ';';
-        case 0x28: return '\'';
-        case 0x29: return '`';
-        case 0x2B: return '\\';
         default: return 0;
     }
 }
 
-// US layout shifted characters
-static int8_t kbd_shifted(int8_t ch) {
-    if (ch >= 'a' && ch <= 'z') return (int8_t)(ch - 'a' + 'A');
-    switch (ch) {
-        case '1': return '!'; case '2': return '@'; case '3': return '#'; case '4': return '$';
-        case '5': return '%'; case '6': return '^'; case '7': return '&'; case '8': return '*';
-        case '9': return '('; case '0': return ')'; case '-': return '_'; case '=': return '+';
-        case '[': return '{'; case ']': return '}'; case ';': return ':'; case '\'': return '"';
-        case '`': return '~'; case '\\': return '|'; case ',': return '<'; case '.': return '>';
-        case '/': return '?';
-        default: return ch;
+// A key that is not a modifier, set 1, no E0: its character on the layout,
+// or a control key
+static int8_t kbd_char(uint8_t key) {
+    switch (key) {
+        case 0x0E: return '\b';
+        case 0x0F: return 0x09;              // Tab
+        case 0x1C: return '\n';
+        case 0x4A: return '-';               // keypad -
+        case 0x4E: return '+';               // keypad +
+        case 0x37: return '*';               // keypad *
+        default: break;
     }
+    const int8_t ch = (int8_t)kos::drivers::keyboard::layout::Translate(key, g_kbd_shift, g_kbd_altgr);
+    return ch ? ch : kbd_extra(key);
 }
 
 // Complete PS/2 Keyboard Set 2 scancode map for make (press) codes only.
@@ -329,6 +327,7 @@ uint32_t KeyboardDriver::HandleInterrupt(uint32_t esp)
             if (code == 0x1D) { // Right Ctrl release
                 ctrlRight = false;
             }
+            if (code == 0x38) g_kbd_altgr = false;   // AltGr release
             e0Prefix = false;
         } else {
             if (code == 0x1D) { // Left Ctrl release
@@ -348,6 +347,9 @@ uint32_t KeyboardDriver::HandleInterrupt(uint32_t esp)
             switch (key) {
                 case 0x1D: // Right Ctrl press
                     ctrlRight = true;
+                    break;
+                case 0x38: // AltGr (right Alt) press
+                    g_kbd_altgr = true;
                     break;
                 case 0x1C: // Numpad Enter (E0 1C)
                     activeHandler->OnKeyDown('\n');
@@ -395,84 +397,8 @@ uint32_t KeyboardDriver::HandleInterrupt(uint32_t esp)
         }
 
         if (key == 0x2A || key == 0x36) { g_kbd_shift = true; return esp; }  // Shift press
-        int8_t ch = 0;
-        switch(key)
-        {
-            // Backspace
-            case 0x0E: ch = '\b'; break;
-            // Tab
-            case 0x0F: ch = 0x09; break;
-            // Numeric Keys (main row)
-            case 0x02: ch = '1'; break;
-            case 0x03: ch = '2'; break;
-            case 0x04: ch = '3'; break;
-            case 0x05: ch = '4'; break;
-            case 0x06: ch = '5'; break;
-            case 0x07: ch = '6'; break;
-            case 0x08: ch = '7'; break;
-            case 0x09: ch = '8'; break;
-            case 0x0A: ch = '9'; break;
-            case 0x0B: ch = '0'; break;
-            case 0x0C: ch = '-'; break; // Main row '-'
-
-            case 0x10: ch = 'q'; break;
-            case 0x11: ch = 'w'; break;
-            case 0x12: ch = 'e'; break;
-            case 0x13: ch = 'r'; break;
-            case 0x14: ch = 't'; break;
-            case 0x15: ch = 'y'; break;  // US QWERTY layout
-            case 0x16: ch = 'u'; break;
-            case 0x17: ch = 'i'; break;
-            case 0x18: ch = 'o'; break;
-            case 0x19: ch = 'p'; break;
-
-            case 0x1E: ch = 'a'; break;
-            case 0x1F: ch = 's'; break;
-            case 0x20: ch = 'd'; break;
-            case 0x21: ch = 'f'; break;
-            case 0x22: ch = 'g'; break;
-            case 0x23: ch = 'h'; break;
-            case 0x24: ch = 'j'; break;
-            case 0x25: ch = 'k'; break;
-            case 0x26: ch = 'l'; break;
-
-            case 0x2C: ch = 'z'; break;  // US QWERTY layout
-            case 0x2D: ch = 'x'; break;
-            case 0x2E: ch = 'c'; break;
-            case 0x2F: ch = 'v'; break;
-            case 0x30: ch = 'b'; break;
-            case 0x31: ch = 'n'; break;
-            case 0x32: ch = 'm'; break;
-            case 0x33: ch = ','; break;
-            case 0x34: ch = '.'; break;
-            case 0x35: ch = '/'; break; // Main row slash
-            case 0x4A: ch = '-'; break; // Keypad '-'
-
-            case 0x1C: ch = '\n'; break;
-            case 0x39: ch = ' '; break;
-
-            case 0x1D: // Left Ctrl press
-                ctrlLeft = true;
-                break;
-
-            default:
-            {
-                // Log unmapped scancodes for debugging
-#if KOS_INPUT_DEBUG
-                if (key < 0x60) {  // Only log likely keyboard scancodes, not special codes
-                    kos::lib::serial_write("[KBD] Unmapped scancode: 0x");
-                    const char* hex = "0123456789ABCDEF";
-                    kos::lib::serial_putc(hex[(key >> 4) & 0xF]);
-                    kos::lib::serial_putc(hex[key & 0xF]);
-                    kos::lib::serial_write("\n");
-                }
-#endif
-                break; // ch remains 0
-            }
-        }
-
-        if (!ch) ch = kbd_extra(key);
-        if (ch && g_kbd_shift) ch = kbd_shifted(ch);
+        if (key == 0x1D) { ctrlLeft = true; return esp; }               // Left Ctrl press
+        int8_t ch = kbd_char(key);
         // If we obtained a character, apply Ctrl mapping if needed and deliver
         if (ch) {
             if ((ctrlLeft || ctrlRight)) {
@@ -640,7 +566,7 @@ bool KeyboardDriver::PollOnce() {
     if (key == 0xE0) { e0Prefix = true; return true; }
     if (key & 0x80) {
         uint8_t code = key & 0x7F;
-        if (e0Prefix) { if (code == 0x1D) ctrlRight = false; e0Prefix=false; }
+        if (e0Prefix) { if (code == 0x1D) ctrlRight = false; if (code == 0x38) g_kbd_altgr = false; e0Prefix=false; }
         else if (code == 0x1D) { ctrlLeft = false; }
         else if (code == 0x2A || code == 0x36) { g_kbd_shift = false; }
         return true; // release handled
@@ -649,6 +575,7 @@ bool KeyboardDriver::PollOnce() {
         e0Prefix = false;
         switch (key) {
             case 0x1D: ctrlRight = true; break;
+            case 0x38: g_kbd_altgr = true; break;
             case 0x1C:
                 activeHandler->OnKeyDown('\n');
                 enqueue_key_event(kos::input::EventType::KeyPress, (uint8_t)'\n', kbd_modifiers(ctrlLeft, ctrlRight));
@@ -688,18 +615,8 @@ bool KeyboardDriver::PollOnce() {
         return true;
     }
     if (key == 0x2A || key == 0x36) { g_kbd_shift = true; return true; }  // Shift press
-    int8_t ch = 0;
-    switch(key) {
-        case 0x0E: ch='\b'; break; case 0x0F: ch=0x09; break; // Tab
-        case 0x02: ch='1'; break; case 0x03: ch='2'; break; case 0x04: ch='3'; break; case 0x05: ch='4'; break; case 0x06: ch='5'; break; case 0x07: ch='6'; break; case 0x08: ch='7'; break; case 0x09: ch='8'; break; case 0x0A: ch='9'; break; case 0x0B: ch='0'; break; case 0x0C: ch='-'; break;
-        case 0x10: ch='q'; break; case 0x11: ch='w'; break; case 0x12: ch='e'; break; case 0x13: ch='r'; break; case 0x14: ch='t'; break; case 0x15: ch='y'; break; case 0x16: ch='u'; break; case 0x17: ch='i'; break; case 0x18: ch='o'; break; case 0x19: ch='p'; break;
-        case 0x1E: ch='a'; break; case 0x1F: ch='s'; break; case 0x20: ch='d'; break; case 0x21: ch='f'; break; case 0x22: ch='g'; break; case 0x23: ch='h'; break; case 0x24: ch='j'; break; case 0x25: ch='k'; break; case 0x26: ch='l'; break;
-        case 0x2C: ch='z'; break; case 0x2D: ch='x'; break; case 0x2E: ch='c'; break; case 0x2F: ch='v'; break; case 0x30: ch='b'; break; case 0x31: ch='n'; break; case 0x32: ch='m'; break; case 0x33: ch=','; break; case 0x34: ch='.'; break; case 0x35: ch='/'; break; case 0x4A: ch='-'; break;
-        case 0x1C: ch='\n'; break; case 0x39: ch=' '; break; case 0x1D: ctrlLeft=true; break;
-        default: break;
-    }
-    if (!ch) ch = kbd_extra(key);
-    if (ch && g_kbd_shift) ch = kbd_shifted(ch);
+    if (key == 0x1D) { ctrlLeft = true; return true; }               // Left Ctrl press
+    int8_t ch = kbd_char(key);
     if (ch) {
         if ((ctrlLeft||ctrlRight) && ch >= 'a' && ch <= 'z') ch = (int8_t)(ch - 'a' + 1);
         if ((ctrlLeft||ctrlRight) && ch >= 'A' && ch <= 'Z') ch = (int8_t)(ch - 'A' + 1);

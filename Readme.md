@@ -113,7 +113,8 @@ Also see the [login](docs/media/screenshot-login.png),
 - Per-terminal key queues and a locked filesystem, so concurrent programs do not get in each other's way.
 
 ### Drivers
-- PS/2 keyboard and mouse, including the **VMware absolute pointer** (the mouse stays in sync with the host cursor under QEMU).
+- PS/2 keyboard and mouse, including the **VMware absolute pointer** (the mouse stays in sync with the host cursor under QEMU). Spanish (default) or US [keyboard layout](kernel/docs/keyboard.md), chosen from the taskbar and saved on the disk.
+- Shells keep the last 50 command lines of each terminal: <kbd>Up</kbd> and <kbd>Down</kbd> at the prompt walk them ([shell history](kernel/docs/shell_history.md)).
 - ATA disk access with **FAT32** (and FAT16) filesystem support, including **VFAT long file names** (spaces, accents, UTF-8) with their 8.3 aliases kept, for creating, renaming and deleting files ([VFAT](kernel/docs/vfat.md)).
 - Framebuffer graphics through VESA/Bochs VGA and a **VMware SVGA II** backend with a hardware cursor and accelerated screen updates. A **virtio-gpu with VirGL** draws 3D with the host's GPU (resources, fences, shaders, depth, culling and textures), and when it is the display the desktop is [composed by the GPU](kernel/docs/virtio_gpu.md#the-desktop-on-the-device).
 - **Intel HD Audio**: controller reset, codec discovery, an analog output route and DMA playback ([HD Audio driver](kernel/docs/audio_hda.md)).
@@ -215,7 +216,7 @@ Pass them on the command line, for example `make docker-run VGA=std MEM=1024`.
 | `IMAGE` / `CONTAINER` | `kos-system` / `kos` | Image and container names. |
 
 > [!NOTE]
-> Ports are published on `127.0.0.1` only because the VNC server has no password. The keyboard layout inside KOs is Spanish, so a few symbols may differ from what your browser layout sends.
+> Ports are published on `127.0.0.1` only because the VNC server has no password. The keyboard layout inside KOs is Spanish by default; the taskbar's keyboard button switches it to US ([keyboard](kernel/docs/keyboard.md)).
 
 The Docker files live in [`docker/`](docker): the multi-stage [`Dockerfile`](docker/Dockerfile) and the [`entrypoint.sh`](docker/entrypoint.sh) that launches QEMU. Inside the container the entrypoint also honours `KOS_VGA`, `KOS_GPU`, `KOS_MEM` and `KOS_ACCEL`.
 
@@ -362,7 +363,7 @@ On the login screen press <kbd>Tab</kbd> to move to the password field and <kbd>
 
 - The taskbar lists open windows; click one to focus, minimize or restore it.
 - <kbd>+</kbd> opens a new terminal, <kbd>A</kbd> opens the application launcher and <kbd>R</kbd> opens the power menu (root only, with confirmation).
-- The launcher opens an entry with a click, or with the arrows (or its first letter) and <kbd>Enter</kbd>; <kbd>Esc</kbd> or a click outside closes it. Entries come from `/usr/share/desktop/*.desktop` ([desktop apps](kernel/docs/desktop_apps.md)).
+- The launcher shows each application's icon and has a search field: type to filter, then a click or <kbd>Enter</kbd> opens an entry; <kbd>Esc</kbd> clears the search, then closes it. Its bottom row has Log out, Restart and Shut down. Entries come from `/usr/share/desktop/*.desktop` ([desktop apps](kernel/docs/desktop_apps.md)).
 - Drag desktop icons to arrange them; right-click the empty desktop to sort by name or type, or open Terminal, Files, IDE and Applications.
 - In the file browser, double-click folders (including `..`), source files/projects or recognized isolated programs; right-click for the context menu. Use Back/Forward/Up/Home/Refresh or the wheel to navigate. Deletion asks for explicit confirmation.
 - Open **Date and Time** for the calendar, clock and time-zone selection.

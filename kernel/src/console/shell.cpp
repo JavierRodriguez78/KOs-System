@@ -222,16 +222,25 @@ void Shell::InputChar(int8_t c) {
             return;
         }
         buffer[bufferIndex] = 0;
-        if (bufferIndex == 0) { PrintPrompt(); return; }
+        if (bufferIndex == 0) { history.StopBrowsing(); PrintPrompt(); return; }
+        history.Add((const char*)buffer);
         for (int32_t i = 0; i <= bufferIndex; ++i) pendingLine[i] = buffer[i];
         bufferIndex = 0;
         pending = true;                       // Run() executes it and prints the prompt
         return;
     } else if (c == '\b' || c == 127) { // Backspace
+        history.StopBrowsing();
         if (bufferIndex > 0) {
             bufferIndex--;
             tty.Write("\b \b");
         }
+        return;
+    } else if (c == (int8_t)0xF3 || c == (int8_t)0xF4) {   // Up, Down: the lines run before
+        buffer[bufferIndex] = 0;
+        const char* line = c == (int8_t)0xF3 ? history.Older((const char*)buffer) : history.Newer();
+        if (line) ReplaceLine(line);
+        return;
+    } else if (uint8_t(c) >= 0xE1) {    // other special keys (F1..F12, arrows...): nothing to type
         return;
     }
 
@@ -239,6 +248,7 @@ void Shell::InputChar(int8_t c) {
     if (c > 0 && c < 32) {
         switch (c) {
             case 3: // Ctrl+C: cancel current line
+                history.StopBrowsing();
                 tty.Write("^C\n");
                 bufferIndex = 0;
                 lineOverflow = false;
@@ -249,6 +259,7 @@ void Shell::InputChar(int8_t c) {
                 PrintPrompt();
                 return;
             case 21: // Ctrl+U: kill line
+                history.StopBrowsing();
                 lineOverflow = false;
                 while (bufferIndex > 0) {
                     bufferIndex--;
@@ -260,10 +271,22 @@ void Shell::InputChar(int8_t c) {
                 return;
         }
     } else if (!lineOverflow && uint8_t(c) >= 32) {
+        history.StopBrowsing();
         if (bufferIndex == BUFFER_SIZE - 1) { lineOverflow = true; return; }
         buffer[bufferIndex++] = c;
         tty.PutChar(c);
     }
+}
+
+void Shell::ReplaceLine(const char* line) {
+    while (bufferIndex > 0) { bufferIndex--; tty.Write("\b \b"); }
+    lineOverflow = false;
+    while (line[bufferIndex] && bufferIndex < BUFFER_SIZE - 1) {
+        buffer[bufferIndex] = (int8_t)line[bufferIndex];
+        ++bufferIndex;
+    }
+    buffer[bufferIndex] = 0;
+    tty.Write(buffer);
 }
 
 void Shell::ExecuteCommand() {

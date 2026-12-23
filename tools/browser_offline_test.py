@@ -9,6 +9,7 @@ import time
 
 sys.dont_write_bytecode = True
 from context_menu_test import pixel, wait
+import kos_keys
 import shell_scrollback_test as screen_helpers
 from shell_scrollback_test import glyph_text_origin, run
 
@@ -47,7 +48,7 @@ class Browser:
             key("ctrl", "l")
             for part in s.split(":")[:-1]:
                 type_text(part)
-                key("shift", "semicolon")
+                key(*kos_keys.keys(":"))
             type_text(s.split(":")[-1])
             key("ret")
 

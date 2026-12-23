@@ -49,6 +49,7 @@
 #include <ui/ide_component.hpp>
 #include <ui/desktop_icons.hpp>
 #include <ui/app_gfx.hpp>
+#include <drivers/keyboard/keyboard_layout.hpp>
 #include <drivers/gpu/gfx3d_device.hpp>
 #include <ui/theme.hpp>
 #include <kos/context_menu.h>
@@ -105,10 +106,21 @@ static uint32_t s_app_menu_win_id = 0;
 static constexpr uint32_t kTaskbarHeight = 22;
 
 static kos_context_menu_t s_context_menu{};
-enum class ContextKind { Desktop, Power, PowerDenied };
+enum class ContextKind { Desktop, Power, PowerDenied, LogOut, LogOutFailed, Keyboard };
 static ContextKind s_context_kind = ContextKind::Desktop;
 static constexpr const char* kPowerLabels[] = {"Cancel", "Confirm restart", "Confirm shutdown"};
 static constexpr const char* kPowerDeniedLabels[] = {"Root sign-in required", "Close"};
+static constexpr const char* kLogOutLabels[] = {"Cancel", "Confirm log out"};
+static constexpr const char* kLogOutFailedLabels[] = {"A program did not close", "Close"};
+// The keyboard button's menu: a row per layout, in keyboard::layout::Layout order
+static constexpr const char* kKeyboardLabels[] = {"US  English (US)", "ES  Spanish (Spain)"};
+static_assert(sizeof(kKeyboardLabels) / sizeof(*kKeyboardLabels) == kos::drivers::keyboard::layout::kCount,
+              "a label per layout");
+// Log out: every window is asked to close; programs get this long to do it
+static bool s_logout_pending = false;
+static uint32_t s_logout_deadline_ms = 0;
+static constexpr uint32_t kLogOutWaitMs = 5000;
+static void BeginLogOut();
 static bool s_context_left = false;    // swallow the release of a menu click
 static bool s_context_mouse_tick = false;
 static bool s_context_keyboard_tick = false;
@@ -649,6 +661,21 @@ static void DesktopContextAction(int row, ContextKind kind) {
         }
         return;
     }
+    if (kind == ContextKind::LogOut) {
+        if (row == 1) BeginLogOut();
+        return;
+    }
+    if (kind == ContextKind::Keyboard) {
+        namespace kl = kos::drivers::keyboard::layout;
+        if (row < 0 || (uint32_t)row >= kl::kCount) return;
+        kl::Set((kl::Layout)row);
+        const bool saved = kl::Save();
+        kos::lib::serial_write("keyboard: layout ");
+        kos::lib::serial_write(kl::Name(kl::Current()));
+        kos::lib::serial_write(saved ? " (saved)\n" : " (not saved)\n");
+        kos::ui::RequestRedraw();
+        return;
+    }
     if (kind != ContextKind::Desktop) return;
     switch (row) {
         case 0: WindowManager::SpawnTerminal(false); break;
@@ -679,11 +706,38 @@ static void DrawDesktopContextMenu() {
         if (m.hover == i)
             Compositor::FillRect(m.x + 2, y + 2, m.width - 4, m.row_height - 4, theme::kTaskBtnFocused);
         const char* label = s_context_kind == ContextKind::Power ? kPowerLabels[i] :
-            s_context_kind == ContextKind::PowerDenied ? kPowerDeniedLabels[i] : kContextLabels[i];
+            s_context_kind == ContextKind::PowerDenied ? kPowerDeniedLabels[i] :
+            s_context_kind == ContextKind::LogOut ? kLogOutLabels[i] :
+            s_context_kind == ContextKind::LogOutFailed ? kLogOutFailedLabels[i] :
+            s_context_kind == ContextKind::Keyboard ? kKeyboardLabels[i] : kContextLabels[i];
         for (int j = 0; label[j]; ++j)
             Compositor::DrawGlyph8x8(m.x + 10 + j * 8, y + (m.row_height - 8) / 2,
                 kos::gfx::kFont8x8Basic[label[j] - 32], theme::kTextPrimary, 0);
     }
+}
+
+// A confirmation for a session action, its top left corner near (x, y):
+// restart and shut down (root only, as the taskbar's button) or log out.
+static void OpenSessionMenu(kos::ui::AppMenuComponent::SessionAction action, int x, int y) {
+    using Action = kos::ui::AppMenuComponent::SessionAction;
+    const auto& fb = kos::gfx::GetInfo();
+    const int bottom = (int)fb.height - (s_taskbar_enabled ? (int)kTaskbarHeight : 0);
+    ContextKind kind = ContextKind::LogOut;
+    int rows = 2, hover = 1;
+    if (action == Action::Restart || action == Action::PowerOff) {
+        const bool authorized = kos::kernel::power::IsAuthorized();
+        kind = authorized ? ContextKind::Power : ContextKind::PowerDenied;
+        rows = authorized ? 3 : 2;
+        hover = authorized ? (action == Action::Restart ? 1 : 2) : 1;
+    } else if (action != Action::LogOut) {
+        return;
+    }
+    if (!kos_menu_open(&s_context_menu, x, y, 200, 22, rows, (int)fb.width, bottom)) return;
+    s_context_kind = kind;
+    s_context_menu.hover = hover;
+    kos::ui::SetDesktopMenuActive(true);
+    s_context_mouse_tick = s_context_keyboard_tick = true;
+    kos::ui::RequestRedraw();
 }
 
 static bool DesktopContextInput(const kos::input::InputEvent& ev, bool bare_desktop) {
@@ -909,7 +963,11 @@ static LoginKeyboardHandler s_login_handler;
 
 static constexpr uint32_t kTaskbarSpawnBtnId = 0xFFFFFFFFu;
 static constexpr uint32_t kTaskbarAppBtnId = 0xFFFFFFFDu;
-static constexpr uint32_t kTaskbarRebootBtnId = 0xFFFFFFFEu;
+static constexpr uint32_t kTaskbarKeyboardBtnId = 0xFFFFFFFEu;
+// The keyboard button, at the right end of the taskbar: a keyboard and the
+// layout's name. It opens the layout menu (restart and shut down are in the
+// applications menu).
+static constexpr uint32_t kKeyboardBtnW = 48;
 
 
 static constexpr uint32_t kTaskbarPad = 4;
@@ -945,6 +1003,28 @@ static void DrawTaskbarButton(uint32_t x, uint32_t y, uint32_t w, uint32_t h,
     }
 }
 
+// A small keyboard (16 x 9: a frame, two rows of keys and the space bar)
+// and the layout's name
+static void DrawKeyboardButton(uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
+    namespace theme = kos::ui::theme;
+    DrawTaskbarButton(x, y, w, h, nullptr, TaskBtnStyle::Launcher);
+    const uint32_t ink = theme::kAccentHover;
+    const uint32_t kx = x + 5, ky = y + (h > 9 ? (h - 9) / 2 : 0);
+    kos::gfx::Compositor::FillRect(kx, ky, 16, 1, ink);
+    kos::gfx::Compositor::FillRect(kx, ky + 8, 16, 1, ink);
+    kos::gfx::Compositor::FillRect(kx, ky, 1, 9, ink);
+    kos::gfx::Compositor::FillRect(kx + 15, ky, 1, 9, ink);
+    for (uint32_t k = 0; k < 6; ++k) {
+        kos::gfx::Compositor::FillRect(kx + 2 + k * 2, ky + 2, 1, 1, ink);
+        kos::gfx::Compositor::FillRect(kx + 3 + k * 2, ky + 4, 1, 1, ink);
+    }
+    kos::gfx::Compositor::FillRect(kx + 4, ky + 6, 8, 1, ink);
+    const char* name = kos::drivers::keyboard::layout::Name(kos::drivers::keyboard::layout::Current());
+    const uint32_t ty = y + (h > 8 ? (h - 8) / 2 : 0);
+    for (uint32_t i = 0; name[i] && i < 2; ++i)
+        kos::gfx::Compositor::DrawGlyph8x8(kx + 21 + i * 8, ty, kos::gfx::kFont8x8Basic[name[i] - 32], ink, 0);
+}
+
 struct TaskbarButtonGeom { uint32_t x,y,w,h; uint32_t winId; bool minimized; bool focused; };
 static TaskbarButtonGeom s_taskButtons[16];
 static uint32_t s_taskButtonCount = 0;
@@ -955,7 +1035,7 @@ static void BuildTaskbarButtons() {
     const auto& fb = kos::gfx::GetInfo();
     const uint32_t spawnW = 20;
     const uint32_t appW = 20;
-    const uint32_t rebootW = 28;
+    const uint32_t rebootW = kKeyboardBtnW;
     uint32_t x = kTaskbarPad + spawnW + 4 + appW + 4;
     uint32_t y = fb.height - kTaskbarHeight + (kTaskbarHeight - kTaskButtonH)/2;
     for (uint32_t i = 0; i < kos::ui::GetWindowCount() && s_taskButtonCount < 16; ++i) {
@@ -1007,11 +1087,11 @@ static uint32_t TaskbarHitTest(int mx, int my) {
         return kTaskbarAppBtnId;
     }
 
-    const uint32_t rebootW = 28;
-    const uint32_t rebootX = fb.width - kTaskbarPad - rebootW;
-    const uint32_t rebootY = spawnY;
-    if ((uint32_t)mx >= rebootX && (uint32_t)mx < rebootX + rebootW && (uint32_t)my >= rebootY && (uint32_t)my < rebootY + spawnH) {
-        return kTaskbarRebootBtnId;
+    const uint32_t kbdW = kKeyboardBtnW;
+    const uint32_t kbdX = fb.width - kTaskbarPad - kbdW;
+    const uint32_t kbdY = spawnY;
+    if ((uint32_t)mx >= kbdX && (uint32_t)mx < kbdX + kbdW && (uint32_t)my >= kbdY && (uint32_t)my < kbdY + spawnH) {
+        return kTaskbarKeyboardBtnId;
     }
 
     for (uint32_t i = 0; i < s_taskButtonCount; ++i) {
@@ -1081,6 +1161,108 @@ static void UpdateWorkArea() {
 // Desktop widgets: one row of equal tiles along the top, from the left:
 // network, CPU/memory, neural network, clock. Screens too narrow for four
 // have no neural network tile, and those too narrow for three no network tile.
+// The login window, over an empty desktop: at boot and after logging out.
+static void OpenLoginWindow() {
+    uint32_t w = 320, h = 380;
+    s_login_win_id = kos::ui::CreateWindowEx(kos::ui::kAutoCoord, kos::ui::kAutoCoord, w, h, kos::ui::theme::kSurface, "Login",
+                 kos::ui::WindowRole::Dialog, kos::ui::WF_Frameless, 0);
+    if (!s_login_win_id) return;
+    s_login_active = true;
+    kos::ui::BringToFront(s_login_win_id);
+    kos::ui::SetFocusedWindow(s_login_win_id);
+    kos::ui::LoginScreen::Initialize(s_login_win_id);
+    // Swap keyboard handler to capture login input - use global override for reliability
+    ::kos::g_keyboard_handler_override = &s_login_handler;
+    // Also try to set via driver if available
+    if (::kos::g_keyboard_driver_ptr) {
+        ::kos::g_keyboard_driver_ptr->SetHandler(&s_login_handler);
+    }
+}
+
+// Removes a window and its component (no owner is asked)
+static void ForgetWindow(uint32_t id) {
+    kos::ui::WindowRegistry::Instance().UnregisterComponent(id);
+    kos::ui::CloseWindow(id);
+}
+
+// Log out, step 1: every window is closed. Program windows and windows
+// whose owner closes them are asked to, and get kLogOutWaitMs; the desktop
+// widgets stay until the end. Terminals closed here stop their shells.
+static void BeginLogOut() {
+    if (s_login_active || s_logout_pending) return;
+    CloseAppMenuWindow();
+    uint32_t ids[64];
+    uint32_t n = 0;
+    const uint32_t count = kos::ui::GetWindowCount();
+    for (uint32_t i = 0; i < count && n < sizeof(ids) / sizeof(*ids); ++i) {
+        uint32_t id = 0, flags = 0;
+        kos::gfx::WindowDesc d;
+        kos::ui::WindowState state;
+        if (kos::ui::GetWindowAt(i, id, d, state, flags) && id) ids[n++] = id;
+    }
+    for (uint32_t i = 0; i < n; ++i) {
+        kos::gfx::WindowDesc d;
+        if (!kos::ui::GetWindowDesc(ids[i], d)) continue;              // gone with its parent
+        if (kos::ui::GetWindowRole(ids[i]) == kos::ui::WindowRole::Desktop) continue;
+        kos::ui::IUIComponent* c = kos::ui::GetWindowComponent(ids[i]);
+        if (kos::ui::appgfx::IsAppWindow(ids[i])) {
+            if (c) (void)c->OnCloseRequested();                       // the program closes it
+            continue;
+        }
+        if (c && c->OnCloseRequested() && kos::ui::GetWindowDesc(ids[i], d)) continue;
+        ForgetWindow(ids[i]);
+    }
+    s_logout_pending = true;
+    s_logout_deadline_ms = (uint32_t)ServiceManager::UptimeMs() + kLogOutWaitMs;
+    kos::lib::serial_write("[WM] log out: windows closing\n");
+    kos::ui::RequestRedraw();
+}
+
+// Log out, step 2, every tick: once only the widgets are left, back to the
+// login window. A program that keeps its window past the wait cancels it.
+static void ServiceLogOut() {
+    if (!s_logout_pending) return;
+    uint32_t left = 0;
+    const uint32_t count = kos::ui::GetWindowCount();
+    uint32_t ids[64];
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        uint32_t id = 0, flags = 0;
+        kos::gfx::WindowDesc d;
+        kos::ui::WindowState state;
+        if (!kos::ui::GetWindowAt(i, id, d, state, flags) || !id) continue;
+        if (kos::ui::GetWindowRole(id) != kos::ui::WindowRole::Desktop) ++left;
+        else if (n < sizeof(ids) / sizeof(*ids)) ids[n++] = id;
+    }
+    if (left) {
+        if ((int32_t)((uint32_t)ServiceManager::UptimeMs() - s_logout_deadline_ms) < 0) return;
+        s_logout_pending = false;
+        kos::lib::serial_write("[WM] log out cancelled: a program did not close\n");
+        const auto& fb = kos::gfx::GetInfo();
+        if (kos_menu_open(&s_context_menu, ((int)fb.width - 200) / 2, ((int)fb.height - 44) / 2, 200, 22, 2,
+                          (int)fb.width, (int)fb.height)) {
+            s_context_kind = ContextKind::LogOutFailed;
+            s_context_menu.hover = 1;
+            kos::ui::SetDesktopMenuActive(true);
+            s_context_mouse_tick = s_context_keyboard_tick = true;
+        }
+        kos::ui::RequestRedraw();
+        return;
+    }
+    s_logout_pending = false;
+    for (uint32_t i = 0; i < n; ++i) ForgetWindow(ids[i]);
+    s_mouse_win_id = s_process_monitor_win_id = 0;
+    s_clock_win_id = s_system_hud_win_id = s_network_hud_win_id = s_neural_win_id = 0;
+    s_hardware_info_win_id = s_datetime_win_id = s_file_browser_win_id = 0;
+    s_app_menu_win_id = 0;
+    kos::ui::desktop_icons::Clear();
+    s_desktop_app_count = 0;
+    if (auto* users = GetUserService()) users->Logout();
+    kos::lib::serial_write("[WM] logged out\n");
+    OpenLoginWindow();
+    kos::ui::RequestRedraw();
+}
+
 static void CreateDesktopWidgets() {
     static constexpr uint32_t kGap = 8u, kMinW = 256u, kMaxW = 416u, kMinH = 112u;
     const uint32_t width = kos::gfx::GetInfo().width;
@@ -1341,24 +1523,7 @@ bool WindowManager::Start() {
     // Define desktop work area (reserve bottom strip for taskbar/panel).
     UpdateWorkArea();
     // Create a login window first, before any terminal. This is blocking.
-    {
-        uint32_t w = 320, h = 380;
-        s_login_win_id = kos::ui::CreateWindowEx(kos::ui::kAutoCoord, kos::ui::kAutoCoord, w, h, kos::ui::theme::kSurface, "Login",
-                     kos::ui::WindowRole::Dialog, kos::ui::WF_Frameless, 0);
-        if (s_login_win_id) {
-            s_login_active = true;
-            kos::ui::BringToFront(s_login_win_id);
-            kos::ui::SetFocusedWindow(s_login_win_id);
-            kos::ui::LoginScreen::Initialize(s_login_win_id);
-            // Swap keyboard handler to capture login input - use global override for reliability
-            ::kos::g_keyboard_handler_override = &s_login_handler;
-            
-            // Also try to set via driver if available
-            if (::kos::g_keyboard_driver_ptr) {
-                ::kos::g_keyboard_driver_ptr->SetHandler(&s_login_handler);
-            }
-        }
-    }
+    OpenLoginWindow();
     // Desktop windows are created only after successful login.
     s_mouse_win_id = 0;
     s_process_monitor_win_id = 0;
@@ -1594,13 +1759,13 @@ void WindowManager::Tick() {
                 WindowManager::SpawnTerminal();
             } else if (tbWin == kTaskbarAppBtnId) {
                 ShowAppMenuWindow();
-            } else if (tbWin == kTaskbarRebootBtnId) {
+            } else if (tbWin == kTaskbarKeyboardBtnId) {
+                namespace kl = kos::drivers::keyboard::layout;
                 const auto& fb = kos::gfx::GetInfo();
-                const bool authorized = kos::kernel::power::IsAuthorized();
-                if (kos_menu_open(&s_context_menu, mx, my, 200, 22, authorized ? 3 : 2,
+                if (kos_menu_open(&s_context_menu, mx, my, 200, 22, (int)kl::kCount,
                                   fb.width, fb.height - kTaskbarHeight)) {
-                    s_context_kind = authorized ? ContextKind::Power : ContextKind::PowerDenied;
-                    s_context_menu.hover = authorized ? 0 : 1;
+                    s_context_kind = ContextKind::Keyboard;
+                    s_context_menu.hover = (int)kl::Current();
                     CloseAppMenuWindow();
                     kos::ui::SetDesktopMenuActive(true);
                     s_context_mouse_tick = s_context_keyboard_tick = true;
@@ -1653,6 +1818,19 @@ void WindowManager::Tick() {
         s_app_menu_component.ClearSelectionPending();
         ProcessAppMenuSelection();
     }
+    {
+        const auto action = s_app_menu_component.TakeSessionAction();
+        if (action != kos::ui::AppMenuComponent::SessionAction::None && s_app_menu_win_id) {
+            int32_t bx = 4, by = 0;
+            uint32_t bw = 0, bh = 0;
+            (void)s_app_menu_component.SessionButtonRect(action, bx, by, bw, bh);
+            CloseAppMenuWindow();
+            // Above the button (the menu clamps it to the screen)
+            const int rows = action == kos::ui::AppMenuComponent::SessionAction::LogOut ? 2 : 3;
+            OpenSessionMenu(action, bx, by - rows * 22 - 2);
+        }
+    }
+    ServiceLogOut();
     if (s_app_menu_component.IsClosePending()) {
         s_app_menu_component.ClearClosePending();
         CloseAppMenuWindow();
@@ -1893,10 +2071,11 @@ void WindowManager::Tick() {
                                             theme::kTaskbarTop, theme::kTaskbarBottom);
         kos::gfx::Compositor::FillRect(0, barY, fbinfo.width, 1, theme::kTaskbarEdge);
         const uint32_t btnY = barY + (kTaskbarHeight - kTaskButtonH) / 2;
-        // Launcher buttons: '+' spawns a terminal, 'A' opens apps, 'R' reboots.
+        // Launcher buttons: '+' spawns a terminal, 'A' opens apps; at the
+        // right, the keyboard's layout
         DrawTaskbarButton(kTaskbarPad, btnY, 20, kTaskButtonH, "+", TaskBtnStyle::Launcher);
         DrawTaskbarButton(kTaskbarPad + 20 + 4, btnY, 20, kTaskButtonH, "A", TaskBtnStyle::Launcher);
-        DrawTaskbarButton(fbinfo.width - kTaskbarPad - 28, btnY, 28, kTaskButtonH, "R", TaskBtnStyle::Launcher);
+        DrawKeyboardButton(fbinfo.width - kTaskbarPad - kKeyboardBtnW, btnY, kKeyboardBtnW, kTaskButtonH);
         // Window buttons
         for (uint32_t i=0;i<s_taskButtonCount;++i) {
             const auto& b = s_taskButtons[i];

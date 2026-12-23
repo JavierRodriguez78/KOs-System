@@ -3,6 +3,7 @@
 
 #include <common/types.hpp>
 #include <process/sync.hpp>
+#include <console/line_history.hpp>
 
 using namespace kos::common;
 
@@ -38,6 +39,7 @@ namespace kos {
             char launch_cwd[128]{}; // Nonempty only for an IDE project launch.
             uint32_t queued_head = 0, queued_tail = 0;
             bool Enqueue(const char* line, const char* working_dir);
+            void ReplaceLine(const char* line);
             
             // Internal methods
             void ShowWelcome();
@@ -59,6 +61,8 @@ namespace kos {
             
             // Input handling
             void OnKeyPressed(char key);
+            // The lines run in this shell's terminal (Up and Down)
+            LineHistory& History();
             // Ask the shell thread to print its prompt (and pending input) again.
             void RequestPromptRedraw() { prompt_redraw_requested = true; }
             // Graphical terminal of this shell (-1 = whichever is current)

@@ -155,8 +155,9 @@ typedef struct kos_gfx_surface {
 #define KOS_GFX_MOD_ALT           0x04u
 
 /* Key codes (kos_gfx_event_t.key). Keys that produce a character use the
-   ASCII code of their unshifted character ('a', '1', ' ', ...); `text`
-   carries the character the layout and modifiers produce ('A', '!'), or 0. */
+   ASCII code of their unshifted character on a US keyboard ('a', '1', ' ',
+   ...), which names the key by its position; `text` carries the character
+   the desktop's layout (US or ES) and modifiers produce ('A', '!'), or 0. */
 #define KOS_GFX_KEY_UNKNOWN       0x000u
 #define KOS_GFX_KEY_BACKSPACE     0x008u
 #define KOS_GFX_KEY_TAB           0x009u

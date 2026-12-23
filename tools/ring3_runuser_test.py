@@ -17,6 +17,7 @@ sys.dont_write_bytecode = True
 from qemu_accel import selected as selected_accel
 from context_menu_test import wait
 from ring3_trace_fixture import trace_fixture
+import kos_keys
 
 
 def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, fresh_home=False, mutate=False, system=False, monitor=False, memory=False, fpu=False, smpbench=False, hardware=False, ping=False, trace=False, examples=False, legacy_trace=False, sshd_catalog=None, clear_shell=False, user_dns=False, dns_seed_mode=None):
@@ -167,12 +168,7 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
 
                         def command(text):
                             for c in text:
-                                if c in "+%_~":
-                                    key("shift", {"+": "equal", "%": "5", "_": "minus", "~": "grave_accent"}[c])
-                                elif "A" <= c <= "Z":
-                                    key("shift", c.lower())
-                                else:
-                                    key({" ": "spc", "'": "apostrophe", ".": "dot", "/": "slash", "-": "minus"}.get(c, c))
+                                key(*kos_keys.keys(c))
                             key("ret")
 
                         def screen():

@@ -48,7 +48,6 @@ PROFILES = {"none": ("cpu", None), "soft": ("soft-copy", "llvmpipe"), "gpu": ("g
 MEAN, SCALE = [50.0, 1.0, 100.0, 50.0, 30.0, 50.0], [30.0, 1.5, 100.0, 30.0, 30.0, 30.0]
 MODELS = {"s24.mdl": (24,), "big.mdl": (256, 256)}
 CUBE_S = 30
-KEYS = {" ": "spc", "-": "minus", "/": "kp_divide", ".": "dot"}     # Spanish layout: `slash` is '-'
 STATUS = r"cpuadapt: result=\w+ .*"
 RECORD = re.compile(r"cpuadapt-log: seq=(\d+) .*? frames=(\d+) .*? model=(\S+) .*? run=(\S+) place=(\S+) "
                     r"gpu_wait_us=(\d+) gpu_busy_pct=([\d.]+)")
@@ -57,7 +56,7 @@ RECORD = re.compile(r"cpuadapt-log: seq=(\d+) .*? frames=(\d+) .*? model=(\S+) .
 class Guest(A.Guest):
     def typ(self, text):
         for ch in text:
-            self.key(KEYS.get(ch, ch))
+            self.char(ch)
         self.key("ret")
 
     def status(self, command="cpuadapt"):

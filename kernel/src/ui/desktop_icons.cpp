@@ -491,6 +491,48 @@ void Render() {
     }
 }
 
+bool DrawSmall(const char* name, uint32_t x, uint32_t y, uint32_t size) {
+    if (!name || size < 8u || size > (uint32_t)kTile) return false;
+    const Icon* icon = nullptr;
+    for (uint32_t i = 0; i < g_count && !icon; ++i)
+        if (SameText(g_icons[i].name, name)) icon = &g_icons[i];
+    if (!icon) return false;
+    // Each pixel of the small square averages the part of the tile it covers:
+    // in units of 1/size of a tile pixel, it spans [d * kTile, (d + 1) * kTile)
+    static uint32_t small[kTile * kTile];
+    const uint32_t S = (uint32_t)kTile;
+    for (uint32_t dy = 0; dy < size; ++dy) {
+        for (uint32_t dx = 0; dx < size; ++dx) {
+            uint32_t sum[3] = {0, 0, 0}, total = 0;
+            const uint32_t x0 = dx * S, x1 = x0 + S, y0 = dy * S, y1 = y0 + S;
+            for (uint32_t sy = y0 / size; sy * size < y1; ++sy) {
+                const uint32_t top = sy * size > y0 ? sy * size : y0;
+                const uint32_t bottom = (sy + 1) * size < y1 ? (sy + 1) * size : y1;
+                for (uint32_t sx = x0 / size; sx * size < x1; ++sx) {
+                    const uint32_t left = sx * size > x0 ? sx * size : x0;
+                    const uint32_t right = (sx + 1) * size < x1 ? (sx + 1) * size : x1;
+                    const uint32_t w = (right - left) * (bottom - top);
+                    const uint32_t p = icon->pixels[sy * S + sx];
+                    sum[0] += (p & 255u) * w;
+                    sum[1] += (p >> 8 & 255u) * w;
+                    sum[2] += (p >> 16 & 255u) * w;
+                    total += w;
+                }
+            }
+            small[dy * size + dx] = 0xFF000000u | (sum[2] / total) << 16 | (sum[1] / total) << 8 | sum[0] / total;
+        }
+    }
+    // The tile's rounded corners, scaled
+    for (uint32_t row = 0; row < size; ++row) {
+        const uint32_t from_edge = row < size - 1u - row ? row : size - 1u - row;
+        const uint32_t src_row = from_edge * S / size;
+        const uint32_t cut = src_row < (uint32_t)kCornerRows ? (kCorner[src_row] * size + S / 2u) / S : 0u;
+        if (2u * cut >= size) continue;
+        Compositor::DrawImage(x + cut, y + row, size - 2u * cut, 1, small + row * size + cut, size);
+    }
+    return true;
+}
+
 int32_t HitTest(int32_t x, int32_t y) {
     for (uint32_t i = 0; i < g_count; ++i) {
         const int32_t dx = x - (int32_t)g_icons[i].x, dy = y - (int32_t)g_icons[i].y;
