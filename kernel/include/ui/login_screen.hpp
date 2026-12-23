@@ -9,6 +9,10 @@ namespace kos { namespace ui {
 
 class LoginScreen {
 public:
+    // The login card's size: the window manager opens a frameless window
+    // this big for it
+    static const uint32_t kWidth = 360;
+    static const uint32_t kHeight = 476;
     // Initialize with a window id to render into
     static void Initialize(uint32_t windowId);
     // Render the login UI contents into the window
@@ -36,11 +40,12 @@ private:
     static bool s_focus_user; // true=user field, false=pass field
     static uint8_t s_session_idx; // selected desktop session
     static char s_message[96]; // status / error text
+    static bool s_message_ok;  // the message reports success
     static bool s_user_menu_open;
-    static void drawText(uint32_t x, uint32_t y, const char* text, uint32_t fg, uint32_t bg);
     static void loadUsersFromService();
     static void selectUser(int idx);
     static bool tryAuthenticate();
+    static void setMessage(const char* text, bool ok);
 };
 
 }}

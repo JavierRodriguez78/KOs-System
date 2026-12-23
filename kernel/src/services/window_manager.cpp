@@ -1171,7 +1171,7 @@ static void UpdateWorkArea() {
 // have no neural network tile, and those too narrow for three no network tile.
 // The login window, over an empty desktop: at boot and after logging out.
 static void OpenLoginWindow() {
-    uint32_t w = 320, h = 380;
+    uint32_t w = kos::ui::LoginScreen::kWidth, h = kos::ui::LoginScreen::kHeight;
     s_login_win_id = kos::ui::CreateWindowEx(kos::ui::kAutoCoord, kos::ui::kAutoCoord, w, h, kos::ui::theme::kSurface, "Login",
                  kos::ui::WindowRole::Dialog, kos::ui::WF_Frameless, 0);
     if (!s_login_win_id) return;

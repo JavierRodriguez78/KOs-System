@@ -36,6 +36,20 @@ struct IrqGuard {
     ~IrqGuard() { if (flags & 0x200u) asm volatile("sti" ::: "memory"); }
 };
 
+// The blinking hardware cursor goes where the next character will be
+// written; off the screen while looking back or while a panel covers it.
+void PlaceHardwareCursor(uint32_t col, uint32_t row) {
+#ifdef KOS_BUILD_APPS
+    (void)col; (void)row;                 // programs have no port access
+#else
+    const uint32_t pos = (back || panel_owner || row >= VGA_HEIGHT) ? kScreenCells : row * VGA_WIDTH + col;
+    asm volatile("outb %0, %1" :: "a"((uint8_t)0x0F), "Nd"((uint16_t)0x3D4));
+    asm volatile("outb %0, %1" :: "a"((uint8_t)(pos & 0xFF)), "Nd"((uint16_t)0x3D5));
+    asm volatile("outb %0, %1" :: "a"((uint8_t)0x0E), "Nd"((uint16_t)0x3D4));
+    asm volatile("outb %0, %1" :: "a"((uint8_t)(pos >> 8)), "Nd"((uint16_t)0x3D5));
+#endif
+}
+
 void RenderView(volatile uint16_t* video) {
     for (uint32_t row = 0; row < VGA_HEIGHT; ++row) {
         const auto logical = retained - back + row;
@@ -56,6 +70,7 @@ bool VGA::ShowTopPanel(uint32_t owner, const uint16_t* cells) {
         for (uint32_t i = 0; i < kScreenCells; ++i) live[i] = video[i];
     panel_owner = owner;
     for (uint32_t i = 0; i < kScreenCells; ++i) video[i] = cells[i];
+    PlaceHardwareCursor(0, 0);
     return true;
 }
 
@@ -64,6 +79,7 @@ void VGA::HideTopPanel(uint32_t owner) {
     if (!owner || panel_owner != owner) return;
     panel_owner = 0;
     RenderView(VideoMemory);
+    PlaceHardwareCursor(x, y);
 }
 
 void VGA::Clear() {
@@ -75,6 +91,7 @@ void VGA::Clear() {
         if (panel_owner) live[i] = blank; else video[i] = blank;
     }
     x = y = 0;
+    PlaceHardwareCursor(x, y);
 }
 
 void VGA::ScrollBack(bool older) {
@@ -88,6 +105,7 @@ void VGA::ScrollBack(bool older) {
     if (!back) for (uint32_t i = 0; i < kScreenCells; ++i) live[i] = video[i];
     back = next;
     RenderView(video);
+    PlaceHardwareCursor(x, y);
 }
 
 void VGA::FollowOutput() {
@@ -95,6 +113,7 @@ void VGA::FollowOutput() {
     if (!back || panel_owner) return;
     back = 0;
     RenderView(VideoMemory);
+    PlaceHardwareCursor(x, y);
 }
 
 void VGA::PutChar(int8_t c) {
@@ -111,7 +130,7 @@ void VGA::PutChar(int8_t c) {
         cells[y * VGA_WIDTH + x] = ((uint16_t)attr << 8) | (uint8_t)c;
         if (++x >= VGA_WIDTH) { x = 0; ++y; }
     }
-    if (y < VGA_HEIGHT) return;
+    if (y < VGA_HEIGHT) { PlaceHardwareCursor(x, y); return; }
 
     const uint32_t slot = (oldest + retained) % kHistoryRows;
     for (uint32_t col = 0; col < VGA_WIDTH; ++col) history[slot][col] = cells[col];
@@ -126,6 +145,7 @@ void VGA::PutChar(int8_t c) {
         if (back < retained) ++back;
         if (!panel_owner) RenderView(VideoMemory);
     }
+    PlaceHardwareCursor(x, y);
 }
 
 void VGA::Write(const int8_t* str) {
@@ -153,4 +173,6 @@ void VGA::SetCursor(uint8_t cx, uint8_t cy) {
     if (cy >= VGA_HEIGHT) cy = VGA_HEIGHT - 1;
     x = cx;
     y = cy;
+    IrqGuard guard;
+    PlaceHardwareCursor(x, y);
 }
