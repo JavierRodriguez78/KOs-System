@@ -19,6 +19,7 @@
 #include <lib/sysapi.hpp>
 // Logo printer
 #include <console/logo.hpp>
+#include <console/logger.hpp>
 #include <graphics/framebuffer.hpp>
 #include <ui/cursor.hpp>
 #include <ui/input.hpp>
@@ -99,17 +100,45 @@ void Shell::PrintPrompt() {
     tty.Write(isRoot ? (const int8_t*)"# " : (const int8_t*)"$ ");
 }
 
-void Shell::Run() {
- 
-    if (kos::gfx::IsAvailable()) {
-        PrintLogoFramebuffer32();
-    } else {
-        PrintLogoBlockArt();
+// The login screen of the text console: the screen is cleared, the small
+// logo is centred at the top and the prompt sits below a short heading, so
+// on 80 x 25 everything fits with room for a few failed attempts.
+void Shell::ShowLoginScreen(const char* notice) {
+    tty.SetAttr(0x07);
+    tty.Clear();
+    tty.PutChar('\n');
+    PrintLogoCompact();
+    auto centred = [&](const char* text, uint8_t attr) {
+        uint32_t len = 0;
+        while (text[len]) ++len;
+        for (uint32_t i = len < 80 ? (80 - len) / 2 : 0; i > 0; --i) tty.PutChar(' ');
+        tty.SetAttr(attr);
+        tty.Write(text);
+        tty.SetAttr(0x07);
+        tty.PutChar('\n');
+    };
+    tty.PutChar('\n');
+    centred("KOs System - text console", 0x0F);
+    centred(kos::kernel::LegacyExecutionEnabled()
+                ? "LEGACY mode: only run trusted software (Ring 0)"
+                : "Sign in to continue", 0x08);
+    tty.PutChar('\n');
+    if (notice) {
+        tty.Write(notice);
+        tty.PutChar('\n');
     }
+    tty.Write("KOS login: ");
+}
+
+void Shell::Run() {
+    // From the login prompt on, kernel messages go to the serial line and
+    // the journal only: written here they would land in the middle of the
+    // prompt and of what is typed.
+    Logger::MuteTTY(true);
     // Initialize built-in command registry so core commands are available
     kos::console::CommandRegistry::Init();
     // Interactive login prompt before normal shell
-    tty.Write("KOS login: ");
+    ShowLoginScreen();
     // Initialize current working directory to filesystem root
     // Regardless of filesystem presence, use "/" as the starting directory
     SetCwd((const int8_t*)"/");
@@ -598,8 +627,7 @@ void Shell::ExecuteCommand(const int8_t* command) {
         bufferIndex = 0;
         retries_left = 3;
         lock_until_ms = 0;
-        tty.Write("Logged out.\n");
-        tty.Write("KOS login: ");
+        ShowLoginScreen("Logged out.");
         return;
     }
 

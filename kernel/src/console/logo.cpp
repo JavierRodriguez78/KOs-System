@@ -85,7 +85,7 @@ namespace kos {
             // Ink where the brightest channel is `percent` of the way from the
             // background to full; cyan where blue clearly beats red. A
             // distance to the three colours would make the grey edges of the
-            // white letters cyan.
+            // white letters cyan; grey has blue no higher than red.
             uint8_t bg[3];
             DecodePixelAt(0, 0, bg);
             int32_t most = r > g ? r : g;
@@ -93,7 +93,9 @@ namespace kos {
             int32_t back = bg[0] > bg[1] ? bg[0] : bg[1];
             if (bg[2] > back) back = bg[2];
             if (100 * (most - back) < percent * (255 - back)) return kBack;
-            return b - r > 96 ? kCyan : kWhite;
+            // Relative to the brightness: the dimmer cyan of an edge, half
+            // background, is still cyan
+            return 3 * (b - r) > most - back ? kCyan : kWhite;
         }
 
         // Small sizes count thinner strokes as ink: otherwise a bar thinner
@@ -261,6 +263,50 @@ namespace kos {
             uint8_t bg[3];
             DecodePixelAt(0, 0, bg);
             return 0xFF000000u | (uint32_t)bg[0] << 16 | (uint32_t)bg[1] << 8 | bg[2];
+        }
+
+        uint32_t LogoOver(uint32_t* out, uint32_t width, uint32_t max_height, uint32_t backdrop) {
+            if (!out || width == 0 || max_height == 0) return 0;
+            const Box box = Content();
+            const uint32_t bw = box.x1 - box.x0, bh = box.y1 - box.y0;
+            if (bw == 0 || bh == 0) return 0;
+            uint32_t rows = width * bh / bw;
+            if (rows > max_height) rows = max_height;
+            if (rows == 0) return 0;
+            uint8_t bg[3], p[3];
+            DecodePixelAt(0, 0, bg);
+            int32_t back = bg[0] > bg[1] ? bg[0] : bg[1];
+            if (bg[2] > back) back = bg[2];
+            const int32_t to[3] = { (int32_t)(backdrop >> 16 & 0xFF), (int32_t)(backdrop >> 8 & 0xFF), (int32_t)(backdrop & 0xFF) };
+            for (uint32_t y = 0; y < rows; ++y)
+                for (uint32_t x = 0; x < width; ++x) {
+                    int32_t sum[3] = {0, 0, 0};
+                    for (uint32_t j = 0; j < 4; ++j)
+                        for (uint32_t i = 0; i < 4; ++i) {
+                            const uint32_t sx = box.x0 + ((8 * x + 2 * i + 1) * bw) / (8 * width);
+                            const uint32_t sy = box.y0 + ((8 * y + 2 * j + 1) * bh) / (8 * rows);
+                            DecodePixelAt(sx < KOS_LOGO_WIDTH ? sx : KOS_LOGO_WIDTH - 1,
+                                          sy < KOS_LOGO_HEIGHT ? sy : KOS_LOGO_HEIGHT - 1, p);
+                            for (int k = 0; k < 3; ++k) sum[k] += p[k];
+                        }
+                    // The pixel is the background plus a share `a` of a
+                    // letter: keep that share and swap the background, so
+                    // out = avg + (backdrop - bg) * (1 - a)
+                    int32_t avg[3], most = 0;
+                    for (int k = 0; k < 3; ++k) { avg[k] = sum[k] / 16; if (avg[k] > most) most = avg[k]; }
+                    int32_t a = back < 255 ? 256 * (most - back) / (255 - back) : 256;
+                    if (a < 0) a = 0;
+                    if (a > 256) a = 256;
+                    uint32_t c = 0xFF000000u;
+                    for (int k = 0; k < 3; ++k) {
+                        int32_t v = avg[k] + (to[k] - bg[k]) * (256 - a) / 256;
+                        if (v < 0) v = 0;
+                        if (v > 255) v = 255;
+                        c |= (uint32_t)v << (16 - 8 * k);
+                    }
+                    out[y * width + x] = c;
+                }
+            return rows;
         }
 
         // Straight to the framebuffer, centred: only where nothing else draws

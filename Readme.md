@@ -357,7 +357,7 @@ buffers fill. Clearing the terminal also clears its output history.
 | `root` | `root` | Superuser |
 | `user` | `user` | Regular account |
 
-On the login screen press <kbd>Tab</kbd> to move to the password field and <kbd>Enter</kbd> to sign in.
+On the login screen the first user is chosen and the password field has the focus: type the password and press <kbd>Enter</kbd>. <kbd>Up</kbd>/<kbd>Down</kbd> (or a click on the name) choose another user, and <kbd>Tab</kbd> moves between the user and the password. In text mode the console asks for the user name, then the password.
 
 ### Desktop
 
