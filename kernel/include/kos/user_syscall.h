@@ -130,6 +130,7 @@
 #define KOS_SC_E_OPERATION      (-38)
 #define KOS_SC_E_VERSION        (-93)
 #define KOS_SC_E_TIMEOUT       (-110)
+#define KOS_SC_E_CONNREFUSED   (-111) /* verified reset while connecting (diagnostic profile) */
 #define KOS_SC_E_CANCELLED     (-125)
 
 #ifndef __ASSEMBLER__

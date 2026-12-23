@@ -32,6 +32,7 @@ constexpr uint32_t kGrid    = 0xFF14223Au;
 constexpr uint32_t kLand    = 0xFF2B3A50u;
 constexpr uint32_t kRoute   = 0xFFF59E0Bu;
 constexpr uint32_t kOutline = 0xFF05080Du;
+constexpr uint32_t kOrigin  = 0xFF34D399u;     // this machine
 
 struct Hop {
     uint32_t ttl, ip, rtt_us;
@@ -45,6 +46,8 @@ struct State {
     uint32_t count;
     bool done, reached, tracked, locate;
     uint32_t geo_next;
+    bool origin_asked;          // the origin's lookup ran (located or not)
+    kos_geo_t origin;           // this machine: its public address's country
     Hop hops[kMaxHops];
 };
 
@@ -213,10 +216,17 @@ void RouteMapComponent::Render() {
         int32_t px[kMaxHops], py[kMaxHops], bx[kMaxHops], by[kMaxHops];
         int32_t lxo[kMaxHops], lyo[kMaxHops];   // label offset from the marker
         bool has[kMaxHops];
+        // The origin: where the trace starts. Hops in the LAN in front of
+        // it (private addresses) are shown around it
+        int32_t ox = 0, oy = 0;
+        const bool origin = s.origin.located;
+        if (origin) Project(m, s.origin.lat, s.origin.lon, ox, oy);
         for (uint32_t i = 0; i < s.count; ++i) {
             const kos_geo_t& g = s.hops[i].geo;
-            has[i] = s.hops[i].ip != 0 && g.located;
-            if (has[i]) Project(m, g.lat, g.lon, bx[i], by[i]);
+            has[i] = s.hops[i].ip != 0 && (g.located || (origin && g.kind == KOS_GEO_PRIVATE));
+            if (!has[i]) continue;
+            if (g.located) Project(m, g.lat, g.lon, bx[i], by[i]);
+            else { bx[i] = ox; by[i] = oy; }
         }
         for (uint32_t i = 0; i < s.count; ++i) {
             if (!has[i]) continue;
@@ -243,12 +253,17 @@ void RouteMapComponent::Render() {
         // Country anchors of clusters
         for (uint32_t i = 0; i < s.count; ++i)
             if (has[i] && (px[i] != bx[i] || py[i] != by[i])) Disc(bx[i], by[i], 2, kRoute);
-        // Path, then markers on top, then labels
-        int32_t lx = 0, ly = 0; bool have_last = false;
+        // Path from the origin, then markers on top, then labels. A hop
+        // without a location breaks the line: no route is invented across it
+        int32_t lx = ox, ly = oy; bool have_last = origin;
         for (uint32_t i = 0; i < s.count; ++i) {
             if (!has[i]) { have_last = false; continue; }
             if (have_last) Line(lx, ly, px[i], py[i], kRoute);
             lx = px[i]; ly = py[i]; have_last = true;
+        }
+        if (origin) {
+            Compositor::FillRect((uint32_t)(ox - 6), (uint32_t)(oy - 6), 13u, 13u, kOutline);
+            Compositor::FillRect((uint32_t)(ox - 5), (uint32_t)(oy - 5), 11u, 11u, kOrigin);
         }
         for (uint32_t i = 0; i < s.count; ++i) {
             if (!has[i]) continue;
@@ -263,6 +278,20 @@ void RouteMapComponent::Render() {
             if (!has[i]) continue;
             Buf b; b.num(s.hops[i].ttl);
             DrawText((uint32_t)(px[i] + lxo[i]), (uint32_t)(py[i] + lyo[i]), b.s, theme::kTextPrimary);
+        }
+        if (origin) {
+            Buf o; o.str("KOs");
+            if (s.origin.cc[0]) o.chr(' ').str(s.origin.cc);
+            // Left of the ring of hops that share its point
+            int32_t ring = 0;
+            for (uint32_t i = 0; i < s.count; ++i) {
+                if (!has[i] || bx[i] != ox || by[i] != oy) continue;
+                const int32_t dx = px[i] - ox, dy = py[i] - oy;
+                const int32_t r = (dx < 0 ? -dx : dx) > (dy < 0 ? -dy : dy) ? (dx < 0 ? -dx : dx) : (dy < 0 ? -dy : dy);
+                if (r > ring) ring = r;
+            }
+            const int32_t at = ox - ring - 12 - (int32_t)o.n * 8;
+            DrawText((uint32_t)(at > (int32_t)m.x ? at : (int32_t)m.x + 2), (uint32_t)(oy - 4), o.s, kOrigin);
         }
     }
 
@@ -328,6 +357,8 @@ static uint32_t open_route(const char* host, uint32_t dst_ip, bool tracked, bool
         g_state.tracked = tracked;
         g_state.locate = locate;
         g_state.geo_next = 0;
+        g_state.origin_asked = false;
+        for (uint32_t k = 0; k < sizeof(g_state.origin); ++k) ((uint8_t*)&g_state.origin)[k] = 0;
         if (++g_generation == 0) ++g_generation;
         token = g_generation;
         g_open_request = true;
@@ -369,25 +400,36 @@ void FinishTracked(uint32_t token) {
 
 void ServiceGeo() {
     uint32_t generation = 0, index = 0, ip = 0;
+    bool origin = false;
     {
         IrqGuard guard;
         // Wait for the final hop list; the tentative TTL=1 ICMP answer
         // may be replaced by UDP and must not be sent to a DNS provider.
         if (!g_state.tracked || !g_state.done || !g_state.locate) return;
-        while (g_state.geo_next < g_state.count) {
-            index = g_state.geo_next++;
-            ip = g_state.hops[index].ip;
-            if (ip) break;
-        }
-        if (!ip) return;
         generation = g_generation;
+        if (!g_state.origin_asked) {
+            g_state.origin_asked = true;
+            origin = true;
+        } else {
+            while (g_state.geo_next < g_state.count) {
+                index = g_state.geo_next++;
+                ip = g_state.hops[index].ip;
+                if (ip) break;
+            }
+            if (!ip) return;
+        }
     }
     kos_geo_t geo{};
-    kos::net::stack::GeoLookupHop(ip, geo);
+    // The origin first: this network's public address and its country,
+    // which the network worker keeps cached for the desktop's NET tile
+    if (origin) kos::net::stack::GeoLookup(0, &geo);
+    else kos::net::stack::GeoLookupHop(ip, geo);
     {
         IrqGuard guard;
-        if (generation != g_generation || g_state.hops[index].ip != ip) return;
-        g_state.hops[index].geo = geo;
+        if (generation != g_generation) return;
+        if (origin) g_state.origin = geo;
+        else if (g_state.hops[index].ip == ip) g_state.hops[index].geo = geo;
+        else return;
     }
     request_redraw();
 }

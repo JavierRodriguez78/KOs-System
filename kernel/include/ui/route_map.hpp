@@ -1,7 +1,8 @@
 #pragma once
 
 // Route map window: a world map with the hops of a traceroute, each placed at
-// its country (see net::stack::GeoLookup), linked in order and listed with
+// its country (see net::stack::GeoLookup), linked in order from the origin
+// (this network's public address; private hops around it) and listed with
 // its round-trip time. Apps drive it through kos_routemap_* (lib/libc/net.h);
 // the window itself is created on the window manager's thread.
 

@@ -198,6 +198,16 @@ option(KOS_USER_TCP_E1000 "Allow an explicitly authorized server on the private 
 option(KOS_USER_TCP_CLIENT "Allow explicitly authorized TCP clients on the private e1000 test link" OFF)
 option(KOS_USER_NET_PRIVATE "Allow separate DNS and TCP grants in one private application image" OFF)
 option(KOS_USER_NET_WEB "Enable explicitly granted Ring 3 DNS and outbound web TCP" OFF)
+option(KOS_USER_PORTCHECK "Enable root-only bounded LAN TCP diagnostics" OFF)
+if(KOS_USER_PORTCHECK)
+    if(KOS_USER_NET_WEB OR KOS_USER_NET_PRIVATE OR KOS_USER_TCP_CLIENT OR KOS_USER_TCP_LOCAL OR KOS_USER_TCP_E1000)
+        message(FATAL_ERROR "Portcheck is a separate diagnostic profile")
+    endif()
+    # Reuse the web broker, entropy and tuple filtering; the diagnostic
+    # profile replaces its grants and endpoint policy, not the web profile.
+    set(KOS_USER_NET_WEB ON)
+    target_compile_definitions(kernel_objs PRIVATE KOS_USER_PORTCHECK)
+endif()
 if(KOS_USER_NET_WEB)
     if(KOS_USER_NET_PRIVATE)
         message(FATAL_ERROR "Choose either web egress or the private reference profile")
@@ -421,6 +431,7 @@ add_custom_command(OUTPUT "${KOS_USER_HELLO_ELF}"
             "${KOS_USER_CRT}" "${KOS_USER_HELLO_OBJECT}" "${KOS_USER_MEMTEST_OBJECT}" "${KOS_USER_FPUTEST_OBJECT}"
             "${KOS_USER_SMPBENCH_OBJECT}" "${KOS_USER_STRING_OBJECT}"
     DEPENDS "${KOS_ROOT_DIR}/user/crt0.S" "${KOS_ROOT_DIR}/user/hello.c"
+                "${KOS_ROOT_DIR}/user/portcheck.inc" "${KOS_INCLUDE_DIR}/kos/portcheck_service.h"
             "${KOS_INCLUDE_DIR}/kos/kcurses.h"
             "${KOS_ROOT_DIR}/user/top_panel.inc" "${KOS_ROOT_DIR}/user/help_browser.inc"
             "${KOS_ROOT_DIR}/user/help_catalog.inc" "${KOS_INCLUDE_DIR}/lib/libc/keys.h"
