@@ -9,7 +9,7 @@ static inline const char *portcheck_expected(unsigned port) {
     case 110:return "POP3";case 143:return "IMAP";case 443:return "HTTPS";
     case 445:return "SMB";case 465:return "SMTPS";case 587:return "Submission";
     case 993:return "IMAPS";case 995:return "POP3S";case 3306:return "MySQL";
-    case 3389:return "RDP";case 5432:return "PostgreSQL";case 6379:return "Redis";
+    case 3389:return "RDP";case 5432:return "PostgreSQL";case 5900:return "VNC";case 6379:return "Redis";
     case 8080:return "HTTP-alt";default:return "?";
     }
 }
@@ -40,6 +40,7 @@ static inline const char *portcheck_observed(const unsigned char *b,unsigned n) 
         if(ftp&&!smtp)return "FTP";
         return "220 greeting";
     }
+    if(portcheck_prefix(b,n,"RFB "))return "VNC";
     if(portcheck_prefix(b,n,"+OK")&&portcheck_contains(b,n,"pop3"))return "POP3";
     if(portcheck_prefix(b,n,"* OK")&&portcheck_contains(b,n,"imap"))return "IMAP";
     return "Unknown banner";
