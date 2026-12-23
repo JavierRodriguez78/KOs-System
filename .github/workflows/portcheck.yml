@@ -12,6 +12,9 @@ on:
       - 'kernel/arch/x86/**'
       - 'kernel/user/**'
       - 'tools/disk_image.py'
+      - 'tools/system_bin.py'
+      - 'tools/tests/system_bin_*'
+      - 'kernel/include/lib/system_bin*'
       - 'tools/portcheck_qemu_test.py'
       - 'tools/tests/portcheck_policy_test.cpp'
       - 'docker/**'
@@ -21,6 +24,9 @@ on:
     paths:
       - 'kernel/**'
       - 'tools/disk_image.py'
+      - 'tools/system_bin.py'
+      - 'tools/tests/system_bin_*'
+      - 'kernel/include/lib/system_bin*'
       - 'tools/portcheck_qemu_test.py'
       - '.github/workflows/portcheck.yml'
   workflow_dispatch:
@@ -39,6 +45,9 @@ jobs:
         run: |
           g++ -std=c++17 -Wall -Wextra -Werror -I kernel/include tools/tests/portcheck_policy_test.cpp -o "$RUNNER_TEMP/portcheck-policy"
           "$RUNNER_TEMP/portcheck-policy"
+          g++ -std=c++17 -Wall -Wextra -Werror -I kernel/include tools/tests/system_bin_manifest_test.cpp -o "$RUNNER_TEMP/system-bin-manifest"
+          "$RUNNER_TEMP/system-bin-manifest"
+          python3 -B tools/tests/system_bin_seed_test.py
       - name: Normal build and isolated synthetic LAN
         run: |
           sudo unshare --net bash -ec '

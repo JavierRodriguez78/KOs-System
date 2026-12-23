@@ -1,0 +1,39 @@
+#include <lib/system_bin.hpp>
+#include <cassert>
+#include <cstdio>
+
+using namespace kos::lib::system_bin;
+
+constexpr Entry One{"one", "/bin/one.uelf", "alias", 1, Capability::None, Image::HelloUser, Format::Elf32I386, true};
+constexpr Entry Two{"two", "/bin/two.uelf", "alias", 2, Capability::None, Image::HelloUser, Format::Elf32I386, true};
+constexpr Entry Collision[]{One, Two};
+static_assert(!ValidManifest(Collision, 2));
+static_assert(Resolve(Collision, 2, "ALIAS", false).match == Match::Ambiguous);
+static_assert(ValidManifest(&One, 1));
+static_assert(Resolve(&One, 1, "ALIAS", false).entry == &One);
+static_assert(Resolve(&One, 1, "alias", true).match == Match::Missing);
+static_assert(Resolve("portcheck", false).match == Match::Found);
+static_assert(Resolve("/BIN/PORTCHECK.UELF", true).match == Match::Found);
+static_assert(Resolve("/home/users/root/portcheck.uelf", true).match == Match::Missing);
+static_assert(Resolve("/home/users/0/portcheck.uelf", true).match == Match::Missing);
+static_assert(Resolve("/bin/portch~1.uel", true).match == Match::Missing);
+static_assert(Resolve("/bin/portcheck.elf", true).match == Match::Missing);
+static_assert(Resolve("portcheck.uelf", false).match == Match::Missing);
+static_assert(Resolve("portcheck", false).entry->version == 1);
+
+int main() {
+    unsigned char trusted[64] = {0x7f, 'E', 'L', 'F', 1, 1, 1};
+    trusted[16] = 2; trusted[18] = 3;
+    unsigned char data[64]{};
+    for (unsigned i = 0; i < sizeof(data); ++i) data[i] = trusted[i];
+    assert(TrustedBytes(data, sizeof(data), trusted, sizeof(trusted)));
+    assert(!TrustedBytes(data, 63, trusted, 64));
+    data[63] = 1;
+    assert(!TrustedBytes(data, 64, trusted, 64));
+    data[63] = 0; data[4] = 2;
+    assert(!TrustedBytes(data, 64, data, 64)); // ELF64 denied, even equal
+    data[4] = 1; data[18] = 62;
+    assert(!TrustedBytes(data, 64, data, 64)); // wrong architecture
+    assert(!TrustedBytes(nullptr, 64, trusted, 64));
+    std::puts("System /bin manifest, alias ambiguity and trusted bytes: PASS");
+}

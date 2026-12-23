@@ -1,0 +1,77 @@
+"""Shared /bin manifest reader for seed construction. The kernel trusts only
+its own compiled table and embedded bytes, never this module or disk metadata.
+"""
+from dataclasses import dataclass
+from pathlib import Path
+import re
+import struct
+
+MANIFEST = Path(__file__).resolve().parents[1] / "kernel/include/lib/system_bin_manifest.inc"
+ROW = re.compile(
+    r'KOS_SYSTEM_BIN\("([a-z0-9_-]{1,48})", "(/bin/[a-z0-9_-]{1,48}\.uelf)", '
+    r'"([a-z0-9_-]{0,48})", ([1-9][0-9]*), ([A-Za-z]+), ([A-Za-z]+), ([A-Za-z]+)\)'
+)
+
+
+@dataclass(frozen=True)
+class Entry:
+    name: str
+    path: str
+    alias: str
+    version: int
+    capability: str
+    image: str
+    enabled: str
+
+
+def load_manifest(path=MANIFEST):
+    entries = {}
+    names, paths = set(), set()
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("//"):
+            continue
+        row = ROW.fullmatch(line)
+        if not row:
+            raise ValueError(f"Invalid system /bin manifest row: {line}")
+        name, target, alias, version, capability, image, enabled = row.groups()
+        if (target != f"/bin/{name}.uelf" or target.casefold() in paths
+                or name in names or (alias and (alias == name or alias in names))
+                or int(version) > 0xffffffff):
+            raise ValueError(f"Ambiguous system /bin manifest: {name}")
+        # A new capability/image must be implemented in the kernel and seed
+        # validation explicitly, rather than silently accepting a new string.
+        if capability not in {"None", "RootLanDiagnostic"} or image != "HelloUser" \
+                or enabled != "PortcheckEnabled":
+            raise ValueError(f"Unknown system /bin policy: {name}")
+        entries[name] = Entry(name, target, alias, int(version), capability, image, enabled)
+        names.add(name)
+        if alias:
+            names.add(alias)
+        paths.add(target.casefold())
+    if not entries:
+        raise ValueError("Empty system /bin manifest")
+    return entries
+
+
+def verify_elf(path):
+    if path.is_symlink() or not path.is_file():
+        raise ValueError(f"Expected regular protected executable: {path}")
+    if not 52 <= path.stat().st_size <= 2 * 1024 * 1024:
+        raise ValueError(f"Invalid protected executable size: {path}")
+    with path.open("rb") as file:
+        header = file.read(52)
+    if header[:7] != b"\x7fELF\x01\x01\x01" or struct.unpack_from("<HH", header, 16) != (2, 3):
+        raise ValueError(f"Expected ELF32/i386 ET_EXEC: {path}")
+
+
+def selected_binaries(requests):
+    manifest = load_manifest()
+    selected = set()
+    for name, file in requests:
+        if name not in manifest or name in selected:
+            raise ValueError(f"Unknown or repeated system /bin command: {name}")
+        selected.add(name)
+        path = Path(file)
+        verify_elf(path)
+        yield manifest[name], path

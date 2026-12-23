@@ -10,6 +10,7 @@
 #include <fs/filesystem.hpp>
 #include <lib/elfloader.hpp>
 #include <lib/user_elf.hpp>
+#include <lib/system_bin.hpp>
 #include <lib/user_file_io.hpp>
 #include <services/user_service.hpp>
 #ifdef KOS_RING3_KCC_TEST
@@ -831,7 +832,7 @@ static bool is_monitor_applet(const char* name) {
 // Exact names of the applets RunIsolatedCommand starts in protected mode
 static const char* const kBundledApplets[] = {
     "help", "echo", "lscpu", "lshw", "hardware_info_app", "date", "free", "memtest",
-    "fputest", "pwd", "ping", "ss", "mac", "ifconfig", "portcheck",
+    "fputest", "pwd", "ping", "ss", "mac", "ifconfig",
     "top", "process_monitor_app",                       // is_monitor_applet
     "kcurses", "kcurses_demo", "kcursers_demo",          // is_curses_applet
     "cat", "ls", "dir", "tree", "mkdir", "mv", "rm",     // is_file_applet
@@ -882,7 +883,8 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
                                 bool foreground = false,
 
                                 const BundledMediaApp* media_app = nullptr,
-                                [[maybe_unused]] uint8_t tcp_local_role = 0xff) {
+                                [[maybe_unused]] uint8_t tcp_local_role = 0xff,
+                                const kos::lib::system_bin::Entry* system_bin = nullptr) {
     auto output = [&](const char* text, uint32_t n) {
         if (out && capacity) {
             if (n >= capacity) n = capacity - 1;
@@ -936,7 +938,11 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
         context.tcp_fixture_peer = tcp_local_role;
     }
 #endif
-    context.grant_admin_file_read = bundled && user->uid == 0 && is_read_applet(argv[0]);
+    // Previous embedded applets keep their own launcher policy. Installed
+    // utilities never inherit those name-based roles; capabilities come only
+    // from their compiled manifest and successful image verification.
+    const bool embedded_applet = bundled && !system_bin;
+    context.grant_admin_file_read = embedded_applet && user->uid == 0 && is_read_applet(argv[0]);
     if (!normalize_abs_path(cwd, "/", context.cwd, sizeof(context.cwd)))
         return failure("Ring 3: working directory does not fit\n");
 #ifndef KOS_BUILD_APPS
@@ -944,19 +950,16 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     const auto window = kos::gfx::Terminal::WindowOf(term);
     if (term >= 0 && window) { context.terminal = term; context.terminal_window = window; }
 #endif
-    const bool monitor = bundled && is_monitor_applet(argv[0]);
-    const bool ping = bundled && kos::lib::String::strcmp(argv[0], "ping") == 0;
-    const bool trace = bundled && kos::lib::String::strcmp(argv[0], "traceroute") == 0;
-    const bool portcheck = bundled && kos::lib::String::strcmp(argv[0], "portcheck") == 0;
-#ifdef KOS_USER_PORTCHECK
-    if (portcheck && foreground && !out && !capacity && user->uid == 0 && !kos::kernel::LegacyExecutionEnabled())
-        context.tcp_fixture_peer = kos::process::UserProcessContext::TcpPortcheck;
-#endif
+    const bool monitor = embedded_applet && is_monitor_applet(argv[0]);
+    const bool ping = embedded_applet && kos::lib::String::strcmp(argv[0], "ping") == 0;
+    const bool trace = embedded_applet && kos::lib::String::strcmp(argv[0], "traceroute") == 0;
+    const bool portcheck = system_bin &&
+        system_bin->capability == kos::lib::system_bin::Capability::RootLanDiagnostic;
     context.grant_ping = ping;
     context.grant_trace = trace;
-    context.grant_mac_status = bundled && kos::lib::String::strcmp(argv[0], "mac") == 0;
-    const bool curses = bundled && is_curses_applet(argv[0]);
-    const bool help = bundled && kos::lib::String::strcmp(argv[0], "help") == 0;
+    context.grant_mac_status = embedded_applet && kos::lib::String::strcmp(argv[0], "mac") == 0;
+    const bool curses = embedded_applet && is_curses_applet(argv[0]);
+    const bool help = embedded_applet && kos::lib::String::strcmp(argv[0], "help") == 0;
     // Only the foreground shell lends its terminal to a user program.
     // IDE builds and callers capturing output retain their non-interactive ABI.
     const bool interactive = foreground && !build && (!bundled || curses || (help && argc == 1) || (media_app && media_app->keyboard)) && !(out && capacity);
@@ -1007,25 +1010,38 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
 #endif
     kos::lib::UserElf program;
     kos::lib::UserElfResult prepared;
-#ifdef KOS_USER_PORTCHECK
-    if (portcheck) {
-        // Only the exact installed system ELF may receive this root-only
-        // LAN diagnostic capability. Never grant by a user-controlled name.
-        const uint32_t bytes = uint32_t((uintptr_t)kos_hello_user_end - (uintptr_t)kos_hello_user_begin);
-        auto* raw = static_cast<uint8_t*>(kos::memory::Heap::Alloc(bytes));
-        if (!raw) return failure("portcheck: out of memory\n");
-        uint32_t size = 0;
-        const auto n = kos::fs::g_fs_ptr->ReadAt("/bin/portcheck.uelf", 0, raw, bytes, &size);
-        if (n < 0 || uint32_t(n) != bytes || size != bytes ||
-            kos::lib::String::memcmp(raw, kos_hello_user_begin, bytes) != 0) {
-            kos::memory::Heap::Free(raw);
-            return failure("portcheck: install matching /bin/portcheck.uelf from the new seed image\n");
+    if (system_bin) {
+        // The manifest is compiled in the trusted kernel. Read once and
+        // validate the whole buffer, then prepare that exact verified buffer.
+        const uint8_t* reference = nullptr;
+        uint32_t bytes = 0;
+        switch (system_bin->image) {
+        case kos::lib::system_bin::Image::HelloUser:
+            reference = kos_hello_user_begin;
+            bytes = uint32_t((uintptr_t)kos_hello_user_end - (uintptr_t)kos_hello_user_begin);
+            break;
         }
+        if (!reference || !bytes || bytes > KOS_KCC_USER_IMAGE_MAX)
+            return failure("System /bin: invalid trusted executable size\n");
+        auto* raw = static_cast<uint8_t*>(kos::memory::Heap::Alloc(bytes));
+        if (!raw) return failure("System /bin: out of memory\n");
+        uint32_t size = 0;
+        const auto n = kos::fs::g_fs_ptr->ReadAt(system_bin->path, 0, raw, bytes, &size);
+        if (n < 0 || uint32_t(n) != bytes || size != bytes ||
+            !kos::lib::system_bin::TrustedBytes(raw, size, reference, bytes)) {
+            kos::memory::Heap::Free(raw);
+            char msg[160];
+            kos::sys::snprintf(msg, sizeof(msg), "%s: install matching %s from the new seed image\n",
+                               system_bin->name, system_bin->path);
+            return failure(msg);
+        }
+#ifndef KOS_BUILD_APPS
+        prepared = program.Prepare(raw, bytes, argc, host ? resolved_argv : argv);
+#else
         prepared = program.Prepare(raw, bytes, argc, argv);
-        kos::memory::Heap::Free(raw);
-    } else
 #endif
-    if (media_app) {
+        kos::memory::Heap::Free(raw);
+    } else if (media_app) {
         prepared = program.Prepare(media_app->begin, (uint32_t)((uintptr_t)media_app->end - (uintptr_t)media_app->begin), argc, argv);
     } else if (bundled) {
         const uint32_t bytes = (uint32_t)kos_hello_user_end - (uint32_t)kos_hello_user_begin;
@@ -1052,6 +1068,12 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     }
     if (prepared != kos::lib::UserElfResult::Ok)
         return failure("Ring 3: isolated ELF preparation failed\n");
+#ifdef KOS_USER_PORTCHECK
+    // Only the successfully verified system image receives the role.
+    if (portcheck && foreground && !out && !capacity && user->uid == 0 &&
+        !kos::kernel::LegacyExecutionEnabled())
+        context.tcp_fixture_peer = kos::process::UserProcessContext::TcpPortcheck;
+#endif
 #ifndef KOS_BUILD_APPS
     if (trace_host && context.terminal >= 0 && !(out && capacity) && (destination_ip >> 24) > 0 &&
         (destination_ip >> 24) < 224) {
@@ -1335,6 +1357,31 @@ bool kos::sys::IsIsolatedProgramName(const int8_t* path) {
 int32_t kos::sys::RunIsolatedCommand(int32_t argc, const int8_t* const* argv,
                                       int8_t* out, uint32_t capacity, int32_t* code, bool foreground) {
     if (argc <= 0 || !argv || !argv[0] || !argv[0][0]) return kNotIsolatedCommand;
+    namespace bin = kos::lib::system_bin;
+    auto installed = bin::Resolve(argv[0], false);
+    if (installed.match == bin::Match::Missing && IsIsolatedProgramName(argv[0])) {
+        char absolute[KOS_SC_CWD_CAPACITY];
+        if (normalize_abs_path(argv[0], table()->cwd, absolute, sizeof(absolute)))
+            installed = bin::Resolve(absolute, true);
+    }
+    if (installed.match != bin::Match::Missing) {
+        if (installed.match != bin::Match::Found || !installed.entry->enabled ||
+            argc > kos::lib::command_line::MaxArgs || kos::kernel::LegacyExecutionEnabled()) {
+            constexpr char msg[] = "System /bin: ambiguous or unavailable protected command\n";
+            if (code) *code = 1;
+            if (out && capacity) {
+                uint32_t n = 0;
+                while (n + 1 < capacity && msg[n]) { out[n] = msg[n]; ++n; }
+                out[n] = 0;
+            } else TTY::Write(msg);
+            return -2;
+        }
+        const int8_t* launch[kos::lib::command_line::MaxArgs];
+        launch[0] = installed.entry->name;
+        for (int32_t i = 1; i < argc; ++i) launch[i] = argv[i];
+        return run_isolated_program(false, true, argc, launch, out, capacity, code, true,
+                                    foreground, nullptr, 0xff, installed.entry);
+    }
     // Existing FAT disks can still have the retired executable or its
     // short FAT alias. Refuse those names rather than loading it in LEGACY.
     const int8_t* leaf = argv[0];
@@ -1413,21 +1460,6 @@ int32_t kos::sys::RunIsolatedCommand(int32_t argc, const int8_t* const* argv,
     // and do not load a similarly named legacy executable on failure.
     if (!kos::kernel::LegacyExecutionEnabled() && is_bundled_applet(argv[0]))
         return run_isolated_program(false, true, argc, argv, out, capacity, code, true, foreground);
-#ifdef KOS_USER_PORTCHECK
-    if (!kos::kernel::LegacyExecutionEnabled() && IsIsolatedProgramName(argv[0])) {
-        char absolute[KOS_SC_CWD_CAPACITY];
-        if (normalize_abs_path(argv[0], table()->cwd, absolute, sizeof(absolute))) {
-            for (char* p = absolute; *p; ++p) if (*p >= 'A' && *p <= 'Z') *p += 'a' - 'A';
-            if (!kos::lib::String::strcmp(absolute, "/bin/portcheck.uelf") &&
-                argc <= kos::lib::command_line::MaxArgs) {
-                const int8_t* launch[kos::lib::command_line::MaxArgs];
-                launch[0] = "portcheck";
-                for (int32_t i = 1; i < argc; ++i) launch[i] = argv[i];
-                return run_isolated_program(false, true, argc, launch, out, capacity, code, true, foreground);
-            }
-        }
-    }
-#endif
     if (IsIsolatedProgramName(argv[0]))
         return run_isolated_program(false, true, argc, argv, out, capacity, code, false, foreground);
     return kNotIsolatedCommand;

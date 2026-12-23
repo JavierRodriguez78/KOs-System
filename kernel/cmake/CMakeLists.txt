@@ -470,8 +470,8 @@ configure_file("${KOS_ROOT_DIR}/user/hello_embedded.S.in" "${KOS_USER_EMBED}" @O
 set_source_files_properties("${KOS_USER_EMBED}" PROPERTIES OBJECT_DEPENDS "${KOS_USER_HELLO_ELF}")
 target_sources(kernel_objs PRIVATE "${KOS_USER_EMBED}")
 if(KOS_USER_PORTCHECK)
-    set(KOS_DISK_PORTCHECK_ARGS --portcheck-elf "${KOS_USER_HELLO_ELF}")
-    set(KOS_DISK_PORTCHECK_DEP "${KOS_USER_HELLO_ELF}")
+    list(APPEND KOS_DISK_SYSTEM_BIN_ARGS --system-bin portcheck "${KOS_USER_HELLO_ELF}")
+    list(APPEND KOS_DISK_SYSTEM_BIN_DEPS "${KOS_USER_HELLO_ELF}")
 endif()
 
 # Compile the same KCC frontend against Ring 3 stubs, never the legacy table.
@@ -1227,8 +1227,8 @@ file(GLOB_RECURSE KOS_FIXTURE_CONTENT CONFIGURE_DEPENDS
 add_custom_command(
     OUTPUT "${KOS_SEED}"
     COMMAND python3 "${KOS_DISK_TOOL}" build --outdir "${KOS_ARTIFACT_DIR}"
-            --source "${KOS_DISK_SOURCE}" ${KOS_DISK_PORTCHECK_ARGS} --apps ${KOS_APPS}
-    DEPENDS apps ${KOS_APP_FILES} ${KOS_DISK_PORTCHECK_DEP} ${KOS_DISK_CONTENT} "${KOS_DISK_TOOL}" "${CMAKE_CURRENT_LIST_FILE}"
+            --source "${KOS_DISK_SOURCE}" ${KOS_DISK_SYSTEM_BIN_ARGS} --apps ${KOS_APPS}
+    DEPENDS apps ${KOS_APP_FILES} ${KOS_DISK_SYSTEM_BIN_DEPS} ${KOS_DISK_CONTENT} "${KOS_DISK_TOOL}" "${KOS_ROOT_DIR}/../tools/system_bin.py" "${KOS_INCLUDE_DIR}/lib/system_bin_manifest.inc" "${CMAKE_CURRENT_LIST_FILE}"
     COMMENT "Building a new FAT32 template (no changes to disk.img)"
     VERBATIM)
 add_custom_target(diskimg DEPENDS "${KOS_SEED}")
@@ -1236,8 +1236,8 @@ add_custom_target(diskimg DEPENDS "${KOS_SEED}")
 add_custom_command(
     OUTPUT "${KOS_VFAT_FIXTURE}"
     COMMAND python3 "${KOS_DISK_TOOL}" build --outdir "${KOS_ARTIFACT_DIR}"
-            --source "${KOS_DISK_SOURCE}" --fixture ${KOS_DISK_PORTCHECK_ARGS} --apps ${KOS_APPS}
-    DEPENDS apps ${KOS_APP_FILES} ${KOS_DISK_PORTCHECK_DEP} ${KOS_DISK_CONTENT} ${KOS_FIXTURE_CONTENT} "${KOS_DISK_TOOL}" "${CMAKE_CURRENT_LIST_FILE}"
+            --source "${KOS_DISK_SOURCE}" --fixture ${KOS_DISK_SYSTEM_BIN_ARGS} --apps ${KOS_APPS}
+    DEPENDS apps ${KOS_APP_FILES} ${KOS_DISK_SYSTEM_BIN_DEPS} ${KOS_DISK_CONTENT} ${KOS_FIXTURE_CONTENT} "${KOS_DISK_TOOL}" "${KOS_ROOT_DIR}/../tools/system_bin.py" "${KOS_INCLUDE_DIR}/lib/system_bin_manifest.inc" "${CMAKE_CURRENT_LIST_FILE}"
     COMMENT "Building an isolated VFAT test disk"
     VERBATIM)
 add_custom_target(diskimg-vfat-fixture DEPENDS "${KOS_VFAT_FIXTURE}")

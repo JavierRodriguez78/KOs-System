@@ -64,7 +64,11 @@ static int portcheck_command(int argc,char**argv){
         "One private on-link IPv4; max 16 unique TCP ports; Q cancels.\n"
         "Requires a root foreground shell and trusted entropy.\n";
     int at=1,text=0;
-    if(argc==2&&(eq(argv[1],"-h")||eq(argv[1],"--help")))return emit(usage)?0:1;
+    uint16_t cs;
+    __asm__ volatile ("mov %%cs, %0" : "=r"(cs));
+    if ((cs & 3u) != 3u) return 1;
+    if(argc==2&&(eq(argv[1],"-h")||eq(argv[1],"--help")))
+        return emit(usage)&&emit("Execution: Ring 3 (CPL3)\n")?0:1;
     if(at<argc&&eq(argv[at],"--text")){text=1;++at;}
     uint32_t ip;
     if(at==argc||!parse_ipv4(argv[at],&ip)||argc-at-1>16){emit(usage);return 1;}

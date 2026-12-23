@@ -1,0 +1,48 @@
+#!/usr/bin/env python3
+"""Host regressions for shared manifest and non-destructive seed initialization."""
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from disk_image import initialize
+from system_bin import load_manifest, selected_binaries, verify_elf
+
+def reject(action):
+    try:
+        action()
+    except (ValueError, FileNotFoundError):
+        return
+    raise AssertionError("Expected refusal")
+
+with tempfile.TemporaryDirectory(prefix="system-bin-host-") as raw:
+    temp = Path(raw)
+    manifest = load_manifest()
+    assert manifest["portcheck"].path == "/bin/portcheck.uelf"
+    assert manifest["portcheck"].version == 1
+    assert manifest["portcheck"].capability == "RootLanDiagnostic"
+    bad = temp / "manifest.inc"
+    base = 'KOS_SYSTEM_BIN("one", "/bin/one.uelf", "alias", 1, None, HelloUser, PortcheckEnabled)\n'
+    bad.write_text(base + 'KOS_SYSTEM_BIN("two", "/bin/two.uelf", "alias", 1, None, HelloUser, PortcheckEnabled)\n')
+    reject(lambda: load_manifest(bad))
+    bad.write_text(base.replace("/bin/one.uelf", "/home/one.uelf"))
+    reject(lambda: load_manifest(bad))
+    elf = temp / "test.uelf"
+    header = bytearray(64)
+    header[:7] = b"\x7fELF\x01\x01\x01"
+    header[16] = 2; header[18] = 3
+    elf.write_bytes(header)
+    assert list(selected_binaries([("portcheck", str(elf))]))[0][0] == manifest["portcheck"]
+    reject(lambda: list(selected_binaries([("portcheck", str(elf)), ("portcheck", str(elf))])))
+    reject(lambda: list(selected_binaries([("unknown", str(elf))])))
+    header[4] = 2
+    elf.write_bytes(header)
+    reject(lambda: verify_elf(elf))
+    seed, disk = temp / "seed", temp / "disk"
+    seed.write_bytes(b"old trusted image")
+    initialize(seed, disk)
+    disk.write_bytes(b"user persistent data")
+    seed.write_bytes(b"new trusted image")
+    initialize(seed, disk)
+    assert disk.read_bytes() == b"user persistent data" and seed.read_bytes() == b"new trusted image"
+print("System /bin seed validation and persistent disk preservation: PASS")

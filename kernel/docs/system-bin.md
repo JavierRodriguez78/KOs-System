@@ -1,0 +1,59 @@
+# Protected system executables in /bin (#408)
+
+There are three different execution paths: a registered installed system
+utility, a private marked KCC .uelf, and an explicitly legacy executable.
+Only the first may receive a system utility capability. Protected mode does not
+execute legacy .elf binaries and a bare name never falls back to one if the
+registered system executable is unavailable or invalid.
+
+## Manifest
+
+The read-only kernel table is derived from
+**kernel/include/lib/system_bin_manifest.inc**. Each row records a canonical
+command, exact full VFAT path, optional bare-command alias, positive contract
+version, ELF32/i386 format, capability, trusted embedded image and build
+availability. The first entry is portcheck, /bin/portcheck.uelf, no alias,
+version 1, root-only LAN diagnostics, matching embedded hello-user ELF. This
+is a migration mechanism; other bundled commands retain their existing
+behavior until their respective issues are implemented.
+
+Name and alias lookup is ASCII case-insensitive, and path lookup is matched
+against an exact normalized absolute path. An arbitrary basename, FAT short
+alias, private lookalike or .elf does not identify a system utility.
+Compile-time validation rejects duplicate names, aliases and destinations.
+Future migration must remove conflicting shell/bundled command spellings
+before registering the same name. The optional alias is a shell name, not a
+second copy or a file alias.
+
+The seed builder consumes the same rows via tools/system_bin.py, accepting
+--system-bin NAME ELF for an explicitly selected build artifact. Only known
+names and regular ELF32/i386 ET_EXEC files are accepted. CMake lists those
+selected by the current profile. No writable disk manifest or user-supplied
+path controls permissions.
+
+## Launch and update
+
+The launcher reads the selected file once, checks the reported size and every
+byte against the matching trusted embedded ELF, then prepares the exact same
+buffer with the Ring 3 ELF loader. A matching name is insufficient. Only after
+successful preparation may the normal foreground/root policy assign the
+diagnostic role, with the original LAN and entropy restrictions unchanged.
+Private marked KCC executables retain their separate loader, uid and no system
+role. Missing, stale, malformed or tampered binaries fail closed.
+
+The normal image rebuild generates a **new seed**, atomically; initialization
+keeps an existing runtime disk untouched. When updating a persistent disk,
+install the matching system binary from the trusted new image via an authorized
+offline update. An old binary fails integrity verification rather than running
+with the new kernel's privileges. There is no automatic overwrite or fallback.
+The existing /bin write protection remains in force.
+
+## Tests
+
+- tools/tests/system_bin_manifest_test.cpp validates lookup, ambiguity,
+  private/legacy names, byte integrity and architecture.
+- tools/tests/system_bin_seed_test.py validates manifest parsing and selection,
+  wrong formats and persistent disk preservation.
+- Normal portcheck-test exercises text/graphical LAN fixtures, no-grant
+  checks, tampered/missing files, real CPL3 (name and absolute path), private
+  homonym and legacy refusal with 1 and 4 virtual CPUs, using disposable images.
