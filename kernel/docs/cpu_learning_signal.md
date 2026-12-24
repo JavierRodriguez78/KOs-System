@@ -175,9 +175,36 @@ rule goes, and exploration adds about 10 points where the rule does not go
   sooner, at a cost not measured here. It stays as written until #480 shows
   whether real use needs it.
 
-### Not done here
+## In KOs
 
-- **Exploration in KOs.** The limits above are checked in the replay, not in
-  the kernel. The pilot does not explore yet, and the service still only
-  observes by default: putting the rule in charge with exploration is a change
-  of behaviour that waits for that decision.
+Exploration is in the pilot (`cpu_adaptive_pilot.cpp`, `kExploreStep`,
+`kExploreGap`, `kExplorePermille`), with the rule in charge: **KOs learns by
+default**, as decided after the validation above (`cpuadapt.mode=learn` in
+`/etc/services.cfg`; `cpuadapt observe` or `cpuadapt.mode=observe` to only
+observe, `cpuadapt learn` to learn again). The status counts the tries
+(`tries=`, and `tries_kept=` for lowerings that stayed); a record whose step
+was a try says `explored=1`, and so does its experience on disk (flag 2,
+[cpu_experience.md](cpu_experience.md)), so that #476 can tell them apart.
+Each try also writes a line to the log (`CPU adaptive service: tried: -5`).
+
+How a try goes through the pilot:
+
+- it is a wish, like the rule's, acted on at the end of the pilot's next
+  measurement, through the quota's control (bounds, cooldown, lease);
+- a lowering stays only if it gains 10% in frame time, as any lowering of the
+  pilot; 5 points rarely do, so most are taken back **after one measurement**
+  (not the pilot's three), and a try taken back **does not lengthen the hold**
+  that keeps the rule from lowering after a change that did not pay;
+- the 30 windows between tries count from when a try is made, not from when
+  it was chosen.
+
+**Added in the kernel, after measuring**: tries only come **while background
+work is running** (at least 5% of the CPU, the rule's own `kMinBackground`).
+Without it the quota holds nothing back and a try teaches nothing. Every
+scenario of #81 with a program drawing had a background load, so the
+validation above is not affected.
+
+Tests: `pilot_explores` in `telemetry_tests` (tries ±5 points at least 30
+windows apart, taken back without holding the rule back, none with no program
+drawing, no background work, or the rule wanting a change, and a lowering that
+gains enough kept), and `cpu-learn-test` in QEMU.

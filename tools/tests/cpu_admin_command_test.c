@@ -26,6 +26,9 @@ int main(void){
     CHECK(1,CPU_ADAPT_INVALID,"cpuadapt","fault","gpu","extra");
     CHECK(1,CPU_ADAPT_GPU,"cpuadapt","run","gpu");
     CHECK(1,CPU_ADAPT_OBSERVE,"cpuadapt","observe");
+    CHECK(1,CPU_ADAPT_LEARN,"cpuadapt","learn");
+    CHECK(1,CPU_ADAPT_INVALID,"cpuadapt","learn","extra");
+    assert(kos_cpu_admin_mutates(CPU_ADAPT_LEARN)&&CPU_ADMIN_LAST==CPU_ADAPT_LEARN);
     assert(!kos_cpu_admin_mutates(CPU_ADAPT_LOG)&&!kos_cpu_admin_mutates(CPU_QUOTA_INVALID));
     assert(kos_cpu_admin_mutates(CPU_ADAPT_FILE)&&kos_cpu_admin_mutates(CPU_QUOTA_DELTA));
     puts("CPU admin grammar and grant classification PASS");

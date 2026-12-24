@@ -6,23 +6,31 @@ what two choosers would do with the background CPU quota
 ([cpu_quota.md](cpu_quota.md), #78): a fixed rule, and the model
 ([cpu_model.md](cpu_model.md), #79).
 
-**By default it only observes.** It records the proposals and changes nothing.
-The [active mode](#the-active-mode) acts on them, only when asked to.
+**By default it learns** (#475): the rule is in charge of the quota through
+the [active mode](#the-active-mode), and now and then tries a change of its own
+of 5 points, so that the model can learn from what follows
+([cpu_learning_signal.md](cpu_learning_signal.md#exploration)). The model never
+acts while learning: it only proposes, and is recorded. `cpuadapt observe`, or
+`cpuadapt.mode=observe` in `/etc/services.cfg`, leaves it only observing:
+recording the proposals and changing nothing.
 
 ## Turning it on and off
 
 It starts with KOs, with the test weights loaded until there are trained ones
-(#81), and only observes.
+(#81), and learns.
 
 - Not at boot: `service.cpuadapt=off` in `/etc/services.cfg`. Started by hand
   after that, it has no model until `cpuadapt model test`.
+- What it does at boot: `cpuadapt.mode=learn` (the default), `observe` or
+  `rule` (the rule in charge, with no tries) in `/etc/services.cfg`.
 - In a desktop terminal: `cpuadapt on` and `cpuadapt off`.
 
 | Command | |
 |---|---|
 | `cpuadapt` | its state and totals |
 | `cpuadapt on`, `cpuadapt off` | start it, stop it |
-| `cpuadapt active rule` | puts the rule in charge of the quota |
+| `cpuadapt learn` | the rule in charge, with tries of its own: the default at boot |
+| `cpuadapt active rule` | puts the rule in charge of the quota, with no tries |
 | `cpuadapt active model` | the same for the model; refused while it has no trained weights |
 | `cpuadapt observe` | back to observing, with the quota at 100% at once |
 | `cpuadapt log [N]` | the last N records (8 by default, 64 at most) |
@@ -124,16 +132,18 @@ samples, it holds counts and times only: never which key was pressed or what
 was typed. `cpuadapt` adds the totals: steps, samples not used, what each
 chooser proposed, how often both agreed, and the cost.
 
-While observing, the quota stays at 100%. The rule and the model therefore
+While only observing, the quota stays at 100%. The rule and the model therefore
 see the same desktop every time, and go on proposing to lower it for as long
 as it is slow. What would happen after a change is not in these records:
 that is measured in #81 and #83.
 
 ## The active mode
 
-With `cpuadapt active rule`, a pilot (`cpu_adaptive_pilot.cpp`) decides which
-proposals to act on. It lasts until `cpuadapt observe`, `cpuadapt off` or a
-reboot. Every change goes through the quota's control ([cpu_quota.md](cpu_quota.md)),
+With `cpuadapt active rule`, or while learning, a pilot
+(`cpu_adaptive_pilot.cpp`) decides which proposals to act on. It lasts until
+`cpuadapt observe`, `cpuadapt off` or a reboot (which learns again). While the
+rule is in charge, the quota cannot be changed by hand (`cpuquota` answers
+`refused`): `cpuadapt observe` first. Every change goes through the quota's control ([cpu_quota.md](cpu_quota.md)),
 with its bounds, cooldown and lease: if the service dies, the quota goes back
 to 100% by itself.
 
@@ -206,14 +216,15 @@ order. The tool repeats a run when other work used the computer.
 
 The model is not in this comparison. It did not beat the rule on the recorded
 samples ([training](cpu_training.md#results)), so KOs refuses to put it in
-charge. The rule stays opt-in, and by default the service only observes.
+charge. Since #475 the rule is in charge by default, with tries, so that the
+model can learn ([cpu_learning_signal.md](cpu_learning_signal.md)).
 
 ## GPU or CPU
 
 With `cpuadapt model file PATH` the service runs a [model file](cpu_model_file.md)
 of any size in place of its built-in 6-8-5 model (#278). It chooses for each
 inference whether the [virtual GPU](gpu_compute.md#models-on-the-gpu) or the
-CPU computes it. Nothing else changes: the service still only observes, and
+CPU computes it. Nothing else changes: the model still only proposes, and
 a model file never takes charge of the quota (`cpuadapt active model` is
 refused while no model beats the rule).
 

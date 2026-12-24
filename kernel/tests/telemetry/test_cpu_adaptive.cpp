@@ -262,7 +262,7 @@ struct Plant {
     uint32_t noise = 0;                        // percent, up and down
     uint32_t rng = 1;
     uint32_t cpus = 2;
-    bool signal = true, progress = true, partial = false;
+    bool signal = true, progress = true, partial = false, background = true;
     bool throttled_show = false;               // held-back tasks counted as ready, some of the time
     PilotAction last;
 
@@ -275,7 +275,7 @@ struct Plant {
         r.quota_permille = (int32_t)quota;
         r.cpus = (uint8_t)cpus;
         r.ready_tasks = ready + (throttled_show && quota < quota::kNormal && t / 7 % 2 ? cpus : 0);
-        r.background_permille = quota * 7 / 10;
+        r.background_permille = background ? quota * 7 / 10 : 0;
         r.background_units = progress ? quota : 0;
         if (worst) {
             uint32_t f = best + (worst - best) * (quota - quota::kMin) / (quota::kNormal - quota::kMin);
@@ -360,6 +360,73 @@ static void pilot_no_gain() {
     CHECK(reverted_at < quota::kNormal);
     f.run(60, 0);
     CHECK(f.quota > reverted_at && f.quota < quota::kNormal);
+}
+
+// Exploration (#475): tries of its own while the rule keeps the quota
+static void pilot_explores() {
+    // A program the quota helps: tries come, ±5 points each, at least
+    // kExploreGap windows apart. 5 points never gain the 10% a lowering needs
+    // to stay here: each is taken back after one measurement
+    for (uint32_t seed = 1; seed <= 5; ++seed) {
+        Plant d(150000, 400000, 5);
+        d.pilot.Start(true, seed);
+        uint32_t last_try = 0, tries = 0, gap = 1000000;
+        for (uint32_t i = 0; i < 1800; ++i) {
+            const uint32_t before = d.quota;
+            d.step(0);
+            if (d.pilot.Tried()) {
+                CHECK(d.quota + 50 == before || before + 50 == d.quota);
+                if (tries++ && d.t - last_try < gap) gap = d.t - last_try;
+                last_try = d.t;
+            }
+            CHECK(d.quota >= quota::kMin && d.quota <= quota::kNormal);
+        }
+        CHECK(d.pilot.Sum().tries == tries && tries >= 5 && tries <= 1800 / kExploreGap);
+        CHECK(gap >= kExploreGap);
+        CHECK(d.pilot.Sum().tries_kept == 0 && d.pilot.Sum().confirmed == 0);
+        CHECK(d.pilot.Sum().reverted + 1 >= d.pilot.Sum().lowered);
+    }
+    // A program the quota does nothing for: every lowering tried is taken back
+    // after one measurement, and the rule is not held back for it
+    Plant f(200000, 200000);
+    f.pilot.Start(true, 3);
+    CHECK(f.until(PilotWhy::Unconfirmed, 400, 0));
+    CHECK(f.pilot.Sum().tries == 1 && f.pilot.Sum().tries_kept == 0 && f.quota == quota::kNormal);
+    uint32_t wait = 0;
+    while (f.step(-10) != PilotWhy::Lowered && wait < 1000) ++wait;
+    CHECK(wait <= 2 * kMeasureWindows + 2);
+    Plant g(200000, 200000);
+    g.pilot.Start(true, 9);
+    g.run(1800, 0);
+    CHECK(g.pilot.Sum().tries >= 5 && g.pilot.Sum().tries_kept == 0 && g.pilot.Sum().confirmed == 0);
+    CHECK(g.pilot.Sum().reverted >= g.pilot.Sum().tries - 1);
+    // No program drawing: no tries; the rule wanting a change: none either
+    Plant n(0, 0);
+    n.pilot.Start(true, 4);
+    n.run(900, 0);
+    CHECK(n.pilot.Sum().tries == 0 && n.changes == 0);
+    Plant b(150000, 400000);                    // no background work to hold back
+    b.pilot.Start(true, 4);
+    b.background = false;
+    b.run(900, 0);
+    CHECK(b.pilot.Sum().tries == 0 && b.changes == 0);
+    Plant r(150000, 400000);
+    r.pilot.Start(true, 4);
+    r.run(900, -10);
+    CHECK(r.pilot.Sum().tries == 0);
+    // A program much faster 5 points lower: the try stays, as the rule's would
+    Plant k(150000, 400000);
+    k.pilot.Start(true, 2);
+    for (uint32_t i = 0; i < 1800 && !k.pilot.Sum().tries_kept; ++i) {
+        k.step(0);
+        k.best = k.quota < quota::kNormal ? 100000 : 150000;   // steeper under 100%
+        k.worst = k.quota < quota::kNormal ? 300000 : 400000;
+    }
+    CHECK(k.pilot.Sum().tries_kept == 1 && k.quota == 950);
+    // Off unless asked for
+    Plant o(150000, 400000);
+    o.run(900, 0);
+    CHECK(o.pilot.Sum().tries == 0 && o.changes == 0 && !o.pilot.Exploring());
 }
 
 static void pilot_safety() {
@@ -646,6 +713,7 @@ int main() {
     pilot_gains();
     pilot_no_gain();
     pilot_safety();
+    pilot_explores();
     pilot_own_effect();
     pilot_bursts();
     unusable_samples();

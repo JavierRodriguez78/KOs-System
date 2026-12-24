@@ -114,6 +114,11 @@ static void encoding() {
     // Counts too large for the record are clamped, not wrapped
     r = record(10); r.ready_tasks = 70000; r.frames = 1u << 20;
     CHECK(FromRecord(r, Charge::Nobody, e) && e.ready_tasks == 0xFFFE && e.frames == 0xFFFE);
+    // A try of the pilot's own (#475) is marked, and reads back
+    r = record(12); r.explored = 1;
+    CHECK(FromRecord(r, Charge::Rule, e) && e.flags == kExplored);
+    { uint8_t b2[kRecordBytes]; Entry d2; e.number = 3; Encode(e, b2); CHECK(Decode(b2, d2) && d2.flags == kExplored); }
+    { uint8_t b2[kRecordBytes]; Entry d2; Entry u = e; u.flags = 4; Encode(u, b2); CHECK(!Decode(b2, d2)); }
     // Only counts and times: the input events (and their latency) are not kept
     Entry a, z;
     adaptive::Record r1 = record(11), r2 = record(11);

@@ -47,6 +47,8 @@ enum class Charge : uint8_t { Nobody = 0, Rule = 1, Model = 2 };
 
 enum Flags : uint8_t {
     kPartial = 1,        // fewer than kHorizon windows: a gap, an incomplete sample or a stop
+    kExplored = 2,       // the quota changed at this step as a try of the pilot's own (#475)
+    kKnownFlags = kPartial | kExplored,
 };
 
 // One step with a complete sample, and its outcome. Only counts and times,

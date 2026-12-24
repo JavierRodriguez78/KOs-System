@@ -87,7 +87,7 @@ Little-endian. Bytes 60–63 are the CRC-32 of bytes 0–59.
 | 48 | 4 | mean_frame_us | over those; 0xFFFFFFFF: none |
 | 52 | 4 | background_units_sum | over the outcome's windows |
 | 56 | 2 | quota_end_permille | signed; −1: none |
-| 58 | 1 | flags | 1: partial |
+| 58 | 1 | flags | 1: partial; 2: the quota changed at this step as a try of the pilot's own (#475) |
 | 59 | 1 | reserved | 0 |
 | 60 | 4 | CRC-32 | |
 

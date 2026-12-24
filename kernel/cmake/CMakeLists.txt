@@ -2292,6 +2292,11 @@ add_custom_target(cpu-experience-test
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/cpu_experience_test.py" "${ISO_OUT}" "${KOS_SEED}"
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 
+# KOs learns by default: the rule in charge, with tries of its own (#475)
+add_custom_target(cpu-learn-test
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/cpu_learn_test.py" "${ISO_OUT}" "${KOS_SEED}"
+    DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+
 # Its active mode: the rule in charge of the quota
 add_custom_target(cpu-adaptive-active-test
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/cpu_adaptive_active_test.py" "${ISO_OUT}" "${KOS_SEED}"

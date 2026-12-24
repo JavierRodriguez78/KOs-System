@@ -55,7 +55,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cpu_model_collect as C  # noqa: E402
 import gpu_cpu_choice_test as G  # noqa: E402
 import gpu_profile as P  # noqa: E402
-from cpu_telemetry_test import parse, wait  # noqa: E402
+from cpu_telemetry_test import adapt_mode, parse, wait  # noqa: E402
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "cpu_model_279"
 PROFILES = {"cpu": ("cpu", None), "soft": ("soft-copy", "llvmpipe"), "gpu": ("gpu-copy", "gpu")}
@@ -88,6 +88,7 @@ CHANGES_PER_CUBE = 2    # --long: changes of side per cube3d drawing (off the de
 def disk(seed, work):
     out = work / "seed.img"
     out.write_bytes(seed.read_bytes())
+    adapt_mode(out, "observe")               # the GPU is measured with the quota left alone
     files = []
     for name, hidden in SIZES.items():
         src = FIXTURES / f"cpu_model_6-{'-'.join(map(str, hidden))}-5.mdl"
