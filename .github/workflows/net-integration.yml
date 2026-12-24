@@ -1,9 +1,11 @@
 name: Network integration
 
 on:
-  pull_request:
-  push:
-    branches: [main]
+  workflow_call:
+    inputs:
+      shared_dependencies:
+        type: boolean
+        default: false
   workflow_dispatch:
 
 permissions:
@@ -19,6 +21,7 @@ concurrency:
 
 jobs:
   prepare-dependencies:
+    if: inputs.shared_dependencies != true
     uses: ./.github/workflows/ci-prepare-deps.yml
 
   integration:
@@ -41,7 +44,7 @@ jobs:
           echo "KOS_CI_EVIDENCE_DIR=$RUNNER_TEMP/kos-ci-evidence" >> "$GITHUB_ENV"
           echo "KOS_CI_JOB_DEADLINE=$(($(date +%s)+2460))" >> "$GITHUB_ENV"
       - name: Require prepared dependencies
-        if: needs.prepare-dependencies.result != 'success'
+        if: inputs.shared_dependencies != true && needs.prepare-dependencies.result != 'success'
         run: |
           echo "::error::Dependency preparation failed; tests cannot run"
           exit 1

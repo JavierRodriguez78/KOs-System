@@ -1,59 +1,12 @@
 name: Web renderer isolation
 on:
-  pull_request:
-    paths:
-      - 'kernel/user/web_*'
-      - 'kernel/include/kos/web_renderer.h'
-      - 'kernel/include/kos/user_syscall.h'
-      - 'kernel/include/process/**'
-      - 'kernel/src/process/**'
-      - 'kernel/src/lib/sysapi.cpp'
-      - 'kernel/arch/x86/hardware/interrupts/user_syscall.cpp'
-      - 'kernel/cmake/**'
-      - 'tools/browser_renderer_test.py'
-      - 'tools/tests/web_renderer_policy_test.c'
-      - 'tools/ci_install_qemu_deps.sh'
-      - 'tools/ci_dependency_cache.py'
-      - 'tools/ci_ccache*'
-      - 'tools/ci_compile.py'
-      - 'tools/browser_runtime_test.py'
-      - '.github/actions/compile-cache*/**'
-      - 'tools/tests/ci_ccache_test.py'
-      - 'tools/ci_image_bundle.py'
-      - '.github/workflows/ci-build-images.yml'
-      - 'tools/ci_phase.py'
-      - 'tools/ci_evidence.py'
-      - '.github/actions/ci-evidence/**'
-      - '.github/actions/qemu-deps/**'
-      - '.github/workflows/web-renderer.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'kernel/user/web_*'
-      - 'kernel/include/kos/web_renderer.h'
-      - 'kernel/include/kos/user_syscall.h'
-      - 'kernel/include/process/**'
-      - 'kernel/src/process/**'
-      - 'kernel/src/lib/sysapi.cpp'
-      - 'kernel/arch/x86/hardware/interrupts/user_syscall.cpp'
-      - 'kernel/cmake/**'
-      - 'tools/browser_renderer_test.py'
-      - 'tools/tests/web_renderer_policy_test.c'
-      - 'tools/ci_install_qemu_deps.sh'
-      - 'tools/ci_dependency_cache.py'
-      - 'tools/ci_ccache*'
-      - 'tools/ci_compile.py'
-      - 'tools/browser_runtime_test.py'
-      - '.github/actions/compile-cache*/**'
-      - 'tools/tests/ci_ccache_test.py'
-      - 'tools/ci_image_bundle.py'
-      - '.github/workflows/ci-build-images.yml'
-      - 'tools/ci_phase.py'
-      - 'tools/ci_evidence.py'
-      - '.github/actions/ci-evidence/**'
-      - '.github/actions/qemu-deps/**'
-      - '.github/workflows/web-renderer.yml'
+  workflow_call:
+    inputs:
+      shared_dependencies:
+        type: boolean
+        default: false
   workflow_dispatch:
+
 permissions:
   contents: read
 
@@ -75,6 +28,8 @@ jobs:
           echo "KOS_CI_JOB_DEADLINE=$(($(date +%s)+2460))" >> "$GITHUB_ENV"
       - uses: ./.github/actions/qemu-deps
         timeout-minutes: 12
+        with:
+          artifact: ${{ inputs.shared_dependencies && 'kos-apt-base' || '' }}
       - name: Restore compiler cache
         continue-on-error: true
         timeout-minutes: 2

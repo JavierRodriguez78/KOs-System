@@ -1,76 +1,11 @@
 name: Default LAN diagnostics
 
 on:
-  pull_request:
-    paths:
-      - 'kernel/cmake/**'
-      - 'kernel/src/lib/sysapi.cpp'
-      - 'kernel/src/net/**'
-      - 'kernel/src/process/**'
-      - 'kernel/include/net/**'
-      - 'kernel/include/process/**'
-      - 'kernel/arch/x86/**'
-      - 'kernel/user/**'
-      - 'tools/disk_image.py'
-      - 'tools/system_bin.py'
-      - 'tools/tests/system_bin_*'
-      - 'kernel/include/lib/system_bin*'
-      - 'kernel/include/kos/help_status.h'
-      - 'tools/portcheck_qemu_test.py'
-      - 'tools/browser_offline_test.py'
-      - 'tools/tests/browser_offline_sync_test.py'
-      - 'tools/shell_scrollback_test.py'
-      - 'tools/ring3_kcurses_top_test.py'
-      - 'tools/ring3_help_test.py'
-      - 'disk/usr/share/desktop/browser.desktop'
-      - 'tools/tests/portcheck_policy_test.cpp'
-      - 'docker/**'
-      - 'tools/ci_install_qemu_deps.sh'
-      - 'tools/ci_dependency_cache.py'
-      - 'tools/ci_ccache*'
-      - 'tools/ci_compile.py'
-      - 'tools/browser_runtime_test.py'
-      - '.github/actions/compile-cache*/**'
-      - 'tools/tests/ci_ccache_test.py'
-      - 'tools/ci_image_bundle.py'
-      - '.github/workflows/ci-build-images.yml'
-      - 'tools/ci_phase.py'
-      - 'tools/ci_evidence.py'
-      - '.github/actions/ci-evidence/**'
-      - '.github/actions/qemu-deps/**'
-      - '.github/workflows/ci-prepare-deps.yml'
-      - '.github/workflows/portcheck.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'kernel/**'
-      - 'tools/disk_image.py'
-      - 'tools/system_bin.py'
-      - 'tools/tests/system_bin_*'
-      - 'kernel/include/lib/system_bin*'
-      - 'kernel/include/kos/help_status.h'
-      - 'tools/portcheck_qemu_test.py'
-      - 'tools/browser_offline_test.py'
-      - 'tools/tests/browser_offline_sync_test.py'
-      - 'tools/shell_scrollback_test.py'
-      - 'tools/ring3_kcurses_top_test.py'
-      - 'tools/ring3_help_test.py'
-      - 'disk/usr/share/desktop/browser.desktop'
-      - 'tools/ci_install_qemu_deps.sh'
-      - 'tools/ci_dependency_cache.py'
-      - 'tools/ci_ccache*'
-      - 'tools/ci_compile.py'
-      - 'tools/browser_runtime_test.py'
-      - '.github/actions/compile-cache*/**'
-      - 'tools/tests/ci_ccache_test.py'
-      - 'tools/ci_image_bundle.py'
-      - '.github/workflows/ci-build-images.yml'
-      - 'tools/ci_phase.py'
-      - 'tools/ci_evidence.py'
-      - '.github/actions/ci-evidence/**'
-      - '.github/actions/qemu-deps/**'
-      - '.github/workflows/ci-prepare-deps.yml'
-      - '.github/workflows/portcheck.yml'
+  workflow_call:
+    inputs:
+      shared_dependencies:
+        type: boolean
+        default: false
   workflow_dispatch:
 
 permissions:
@@ -85,6 +20,7 @@ concurrency:
 
 jobs:
   prepare-dependencies:
+    if: inputs.shared_dependencies != true
     uses: ./.github/workflows/ci-prepare-deps.yml
 
   normal-image:
@@ -99,7 +35,7 @@ jobs:
           echo "KOS_CI_EVIDENCE_DIR=$RUNNER_TEMP/kos-ci-evidence" >> "$GITHUB_ENV"
           echo "KOS_CI_JOB_DEADLINE=$(($(date +%s)+2160))" >> "$GITHUB_ENV"
       - name: Require prepared dependencies
-        if: needs.prepare-dependencies.result != 'success'
+        if: inputs.shared_dependencies != true && needs.prepare-dependencies.result != 'success'
         run: |
           echo "::error::Dependency preparation failed; tests cannot run"
           exit 1
@@ -121,6 +57,7 @@ jobs:
           python3 -B tools/ci_phase.py test host-test --limit 1m -- "$RUNNER_TEMP/system-bin-manifest"
           python3 -B tools/ci_phase.py test host-test --limit 2m -- python3 -B tools/tests/system_bin_seed_test.py
           python3 -B tools/ci_phase.py test host-test --limit 1m -- python3 -B tools/tests/browser_offline_sync_test.py
+          python3 -B tools/ci_phase.py test host-test --limit 1m -- python3 -B tools/tests/terminal_input_sync_test.py
       - name: Normal build, isolated LAN, offline browser and console utilities
         run: |
           sudo unshare --net bash -ec '
@@ -159,7 +96,7 @@ jobs:
           echo "KOS_CI_EVIDENCE_DIR=$RUNNER_TEMP/kos-ci-evidence" >> "$GITHUB_ENV"
           echo "KOS_CI_JOB_DEADLINE=$(($(date +%s)+1080))" >> "$GITHUB_ENV"
       - name: Require prepared dependencies
-        if: needs.prepare-dependencies.result != 'success'
+        if: inputs.shared_dependencies != true && needs.prepare-dependencies.result != 'success'
         run: |
           echo "::error::Dependency preparation failed; tests cannot run"
           exit 1

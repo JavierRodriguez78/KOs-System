@@ -143,7 +143,7 @@ class ImageBundleTests(unittest.TestCase):
         producer=(root/"ci-build-images.yml").read_text()
         consumer=(root/"ring3.yml").read_text()
         self.assertIn("contents: read",producer)
-        self.assertIn("needs: [prepare-dependencies, prepare-images]",consumer)
+        self.assertIn("needs: [selection, prepare-dependencies, prepare-images]",consumer)
         self.assertIn("name: kos-ring3-images",consumer)
         self.assertNotIn("run-id:",consumer)
         self.assertNotIn("github-token:",consumer)
