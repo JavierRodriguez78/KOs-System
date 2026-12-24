@@ -148,12 +148,12 @@ void StartWriter() {
 }
 
 void Submit(const adaptive::Record& r, Charge charge) {
-    Entry done[kHorizon + 1];
+    Entry done[kWait + 1];
     hand_over(done, g_horizon.Push(r, charge, done));
 }
 
 void FlushSteps() {
-    Entry done[kHorizon];
+    Entry done[kWait];
     hand_over(done, g_horizon.Flush(done));
     const uint32_t f = smp::SpinLockIrqSave(g_lock);
     g_flush = true;

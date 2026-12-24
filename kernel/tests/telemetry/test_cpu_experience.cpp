@@ -126,19 +126,19 @@ static void encoding() {
 
 static void horizon() {
     Horizon h;
-    Entry out[kHorizon + 1];
+    Entry out[kWait + 1];
     std::vector<Entry> got;
     // Frame times 10, 20, ... ms; quota lowered from seq 3
     for (uint32_t s = 1; s <= 12; ++s) {
         const uint32_t n = h.Push(record(s, s * 10000, s < 3 ? 1000 : 900, s * 100), Charge::Rule, out);
         got.insert(got.end(), out, out + n);
     }
-    CHECK(got.size() == 12 - kHorizon);
-    CHECK(h.Waiting() == kHorizon);
-    // Step 1's outcome: windows 2..6
+    CHECK(got.size() == 12 - kWait);
+    CHECK(h.Waiting() == kWait);
+    // Step 1's outcome: window 2 left out (the change ran for part of it), then 3..7
     CHECK(got[0].seq == 1 && got[0].windows == kHorizon && got[0].frame_windows == kHorizon && got[0].flags == 0);
-    CHECK(got[0].mean_frame_us == (20 + 30 + 40 + 50 + 60) * 1000 / 5);
-    CHECK(got[0].background_units_sum == 200 + 300 + 400 + 500 + 600);
+    CHECK(got[0].mean_frame_us == (30 + 40 + 50 + 60 + 70) * 1000 / 5);
+    CHECK(got[0].background_units_sum == 300 + 400 + 500 + 600 + 700);
     CHECK(got[0].quota_permille == 1000 && got[0].quota_end_permille == 900);
     CHECK(got[0].charge == Charge::Rule);
     for (size_t i = 0; i < got.size(); ++i) CHECK(got[i].seq == i + 1);
@@ -147,15 +147,16 @@ static void horizon() {
     got.clear();
     uint32_t n = h.Push(record(20), Charge::Nobody, out);
     got.insert(got.end(), out, out + n);
-    CHECK(n == kHorizon);
+    CHECK(n == kWait);
     for (auto& e : got) CHECK(e.flags & kPartial);
+    CHECK(got.front().seq == 7 && got.front().windows == kHorizon - 1);
     CHECK(got.back().seq == 12 && got.back().windows == 0 && got.back().mean_frame_us == kNone);
     CHECK(h.Waiting() == 1);
 
     // An incomplete sample does too, and is no step itself
     h.Push(record(21), Charge::Nobody, out);
     n = h.Push(record(22, 1, 1000, 1, false), Charge::Nobody, out);
-    CHECK(n == 2 && out[0].seq == 20 && out[0].windows == 1 && out[1].seq == 21 && out[1].windows == 0);
+    CHECK(n == 2 && out[0].seq == 20 && out[0].windows == 0 && out[1].seq == 21 && out[1].windows == 0);
     CHECK(h.Waiting() == 0);
     // ...and the next complete one starts again without seeing the gap as a window
     CHECK(h.Push(record(23), Charge::Nobody, out) == 0 && h.Waiting() == 1);
@@ -163,15 +164,16 @@ static void horizon() {
     // Windows with no frame time count, but not in the mean
     Horizon g;
     g.Push(record(1), Charge::Nobody, out);
-    for (uint32_t s = 2; s <= 6; ++s) {
+    for (uint32_t s = 2; s <= 7; ++s) {
         n = g.Push(record(s, s % 2 ? telemetry::kNone : 30000), Charge::Nobody, out);
     }
-    CHECK(n == 1 && out[0].windows == 5 && out[0].frame_windows == 3 && out[0].mean_frame_us == 30000);
+    CHECK(n == 1 && out[0].windows == 5 && out[0].frame_windows == 2 && out[0].mean_frame_us == 30000);
 
     // A stop: the steps waiting, as partial
     n = g.Flush(out);
-    CHECK(n == kHorizon);
-    for (uint32_t i = 0; i < n; ++i) CHECK((out[i].flags & kPartial) && out[i].windows == kHorizon - 1 - i);
+    CHECK(n == kWait);
+    for (uint32_t i = 0; i < n; ++i)
+        CHECK((out[i].flags & kPartial) && out[i].windows == (i < kHorizon - 1 ? kHorizon - 1 - i : 0));
     CHECK(g.Waiting() == 0);
 }
 

@@ -2,7 +2,7 @@
 //
 // One record per step with a complete sample: the model's six inputs, unscaled,
 // what the rule and the model proposed, who was in charge, and what happened
-// over the next kHorizon windows. They go to a ring of fixed-size segment
+// over the kHorizon windows after the next one. They go to a ring of fixed-size segment
 // files, so that the learning of #476 has the real use of KOs to learn from.
 //
 // Plain C++ with fixed buffers and no kernel calls: the host tests build it.
@@ -26,6 +26,10 @@ using kos::common::uint64_t;
 // Decided before measuring (#474): the outcome of a step is measured over the
 // same windows the pilot averages to judge a change (kMeasureWindows, #83).
 constexpr uint32_t kHorizon = 5;
+// The window right after a step is left out, as the pilot does: a change made
+// at the step ran for only part of it (skip_ in cpu_adaptive_pilot.cpp)
+constexpr uint32_t kSkip = 1;
+constexpr uint32_t kWait = kSkip + kHorizon;          // windows a step waits for
 constexpr uint8_t kFormat = 1;
 constexpr uint32_t kRecordBytes = 64;
 constexpr uint32_t kSegments = 16;
@@ -80,19 +84,21 @@ bool Decode(const uint8_t in[kRecordBytes], Entry& e);      // false: not a vali
 // The step of a record taken with a complete sample, or false
 bool FromRecord(const adaptive::Record& r, Charge charge, Entry& e);
 
-// Waits kHorizon windows after each step to fill in its outcome. A window that
-// is not the next one, or not complete, ends the steps waiting as partial.
+// Waits kWait windows after each step to fill in its outcome from the last
+// kHorizon of them. A window that is not the next one, or not complete, ends
+// the steps waiting as partial.
 class Horizon {
 public:
-    // A record of the service; its finished entries go to out (up to kHorizon + 1)
+    // A record of the service; its finished entries go to out (up to kWait + 1)
     uint32_t Push(const adaptive::Record& r, Charge charge, Entry* out);
     uint32_t Flush(Entry* out);      // the steps waiting, as partial; at a stop
     void Clear() { n_ = 0; last_seq_ = 0; }
     uint32_t Waiting() const { return n_; }
 private:
     uint32_t Close(uint32_t i, Entry* out, uint32_t k);
-    Entry wait_[kHorizon];
-    uint64_t frame_sum_[kHorizon] = {};
+    Entry wait_[kWait];
+    uint64_t frame_sum_[kWait] = {};
+    uint8_t seen_[kWait] = {};       // windows seen, the skipped one included
     uint32_t n_ = 0;
     uint32_t last_seq_ = 0;
 };

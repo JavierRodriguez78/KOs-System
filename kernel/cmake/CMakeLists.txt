@@ -1301,6 +1301,7 @@ add_custom_target(telemetry_tests
     COMMAND ${CMAKE_BINARY_DIR}/adaptive_test
     COMMAND ${CMAKE_BINARY_DIR}/experience_test
     COMMAND python3 -B ${KOS_ROOT_DIR}/../tools/cpu_experience.py selftest
+    COMMAND python3 -B ${KOS_ROOT_DIR}/../tools/cpu_learning_signal.py --selftest
     COMMENT "Building and running the CPU telemetry host tests"
     VERBATIM)
 add_custom_target(audio_tests
