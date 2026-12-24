@@ -52,7 +52,7 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
-      - run: bash tools/ci_install_qemu_deps.sh
+      - uses: ./.github/actions/qemu-deps
       - name: Validate policy
         run: |
           g++ -std=c++17 -Wall -Wextra -Werror -I kernel/include tools/tests/portcheck_policy_test.cpp -o "$RUNNER_TEMP/portcheck-policy"
@@ -76,7 +76,7 @@ jobs:
     timeout-minutes: 18
     steps:
       - uses: actions/checkout@v4
-      - run: bash tools/ci_install_qemu_deps.sh
+      - uses: ./.github/actions/qemu-deps
       - name: Catalog reflects disabled manifest entries
         run: |
           sudo unshare --net bash -ec '
