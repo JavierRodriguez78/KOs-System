@@ -84,10 +84,12 @@ class Scenario:
         for word,color in (("OPEN",10),("CLOSED",12),("NO REPLY",14)):
             pos=raw[::2].find(word.encode())
             assert pos>=0 and raw[pos*2+1]&15==color, (word,color)
+        assert "3 ports in " in s and ": 1 open, 1 closed, 1 no reply" in s, s
         key("q")
         visible("Expected service is conventional")
         command("/bin/portcheck.uelf --text 8.8.8.8 80")
         visible("80 DENIED")
+        visible("8.8.8.8 is not a private address; network 10.0.2.0/24")
         self.completed.set()
 
 class GraphicalScenario(Scenario):

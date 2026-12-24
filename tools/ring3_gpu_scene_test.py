@@ -23,7 +23,12 @@ class Probe:
         if self.mode=="display":return ["-device","virtio-gpu-pci"]
         return []
     def exercise(self,shot,qmp,type_text,key):
-        def log():return self.serial.read_text(errors="replace")
+        def log():
+            # The window manager logs this event on a different CPU. Its
+            # complete diagnostic can appear inside a guest stdout record.
+            # Strip only this exact non-error event from the parsing view;
+            # keep the raw serial log and all scene assertions unchanged.
+            return self.serial.read_text(errors="replace").replace("UI: window closed\n", "")
         def enter(line):type_text(line);key("ret")
         def screen():
             qmp("pmemsave",val=0xB8000,size=4000,filename=str(self.vga))

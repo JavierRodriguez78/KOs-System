@@ -27,7 +27,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install build and emulation tools
-        run: bash tools/ci_install_qemu_deps.sh
+        uses: ./.github/actions/qemu-deps
 
       - name: Verify the normal ISO and launch policy
         run: |
