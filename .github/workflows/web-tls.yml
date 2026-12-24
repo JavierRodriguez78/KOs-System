@@ -23,6 +23,8 @@ on:
       - 'tools/web_ca*'
       - 'tools/tests/web_tls_host_client.c'
       - 'tools/ci_phase.py'
+      - 'tools/ci_evidence.py'
+      - '.github/actions/ci-evidence/**'
       - '.github/workflows/web-tls.yml'
   push:
     branches: [main]
@@ -47,6 +49,8 @@ on:
       - 'tools/web_ca*'
       - 'tools/tests/web_tls_host_client.c'
       - 'tools/ci_phase.py'
+      - 'tools/ci_evidence.py'
+      - '.github/actions/ci-evidence/**'
       - '.github/workflows/web-tls.yml'
   workflow_dispatch:
 
@@ -54,8 +58,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: web-tls-${{ github.ref }}
-  cancel-in-progress: true
+  group: web-tls-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.run_attempt == 1 }}
 
 jobs:
   laboratory:
@@ -63,7 +67,12 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+      - name: Start CI phase budget
+        run: |
+          echo "KOS_CI_EVIDENCE_DIR=$RUNNER_TEMP/kos-ci-evidence" >> "$GITHUB_ENV"
+          echo "KOS_CI_JOB_DEADLINE=$(($(date +%s)+2460))" >> "$GITHUB_ENV"
       - name: Install build and emulation tools
+        timeout-minutes: 12
         uses: ./.github/actions/qemu-deps
         with:
           profile: tls
@@ -83,7 +92,7 @@ jobs:
       - name: Verify or fetch pinned TLS and CA archives
         env:
           PINNED_CACHE: ${{ steps.pinned-key.outputs.path }}
-        run: python3 -B tools/ci_pinned_downloads.py fetch --cache "$PINNED_CACHE" --output "$RUNNER_TEMP"
+        run: python3 -B tools/ci_phase.py external_download pinned-inputs --limit 5m -- python3 -B tools/ci_pinned_downloads.py fetch --cache "$PINNED_CACHE" --output "$RUNNER_TEMP"
       - if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.pinned-restore.outputs.cache-hit != 'true'
         continue-on-error: true
         uses: actions/cache/save@v4
@@ -94,22 +103,22 @@ jobs:
         run: |
           sudo unshare --net bash -ec '
             ip link set dev lo up
-            exec setpriv --reuid "$1" --regid "$2" --init-groups env TMPDIR="$3" KOS_QEMU_ACCEL=tcg KOS_CI_METRICS=1 bash -ec "
+            exec setpriv --reuid "$1" --regid "$2" --init-groups env TMPDIR="$3" KOS_QEMU_ACCEL=tcg KOS_CI_METRICS=1 KOS_CI_EVIDENCE_DIR="$3/kos-ci-evidence" KOS_CI_JOB_DEADLINE="$4" bash -ec "
               set -o pipefail
-              python3 -B tools/ci_phase.py test web_tls_host_test -- python3 -B tools/web_tls_host_test.py \"\$TMPDIR/mbedtls-4.1.2.tar.bz2\" 2>&1 | tee \"\$TMPDIR/tls-host.log\"
-              python3 -B tools/ci_phase.py test web_ca_test -- python3 -B tools/web_ca_test.py \"\$TMPDIR/mbedtls-4.1.2.tar.bz2\" \"\$TMPDIR/cacert.pem\" 2>&1 | tee \"\$TMPDIR/ca-host.log\"
-              python3 -B tools/ci_phase.py build web_tls_build -- python3 -B tools/web_tls_build.py \"\$TMPDIR/mbedtls-4.1.2.tar.bz2\" \"\$TMPDIR/tls.uelf\" 2>&1 | tee \"\$TMPDIR/tls-build.log\"
-              python3 -B tools/ci_phase.py configure cmake -- cmake -S . -B \"\$TMPDIR/kos-tls\" -DKOS_TCP_LWIP=ON -DKOS_USER_NET_WEB=ON
-              python3 -B tools/ci_phase.py build cmake -- cmake --build \"\$TMPDIR/kos-tls\" --parallel 4 --target iso diskimg
-              python3 -B tools/ci_phase.py test web_tls_qemu_test -- python3 -B tools/web_tls_qemu_test.py \"\$TMPDIR/kos-tls/mykernel.iso\" \"\$TMPDIR/kos-tls/images/kos-seed.img\" \"\$TMPDIR/tls.uelf\" 2>&1 | tee \"\$TMPDIR/tls-qemu.log\"
-              python3 -B tools/ci_phase.py test web_tls_qemu_test -- python3 -B tools/web_tls_qemu_test.py \"\$TMPDIR/kos-tls/mykernel.iso\" \"\$TMPDIR/kos-tls/images/kos-seed.img\" \"\$TMPDIR/tls.uelf\" trust \"\$TMPDIR/cacert.pem\" 2>&1 | tee \"\$TMPDIR/ca-qemu.log\"
+              python3 -B tools/ci_phase.py test web_tls_host_test --limit 4m -- python3 -B tools/web_tls_host_test.py \"\$TMPDIR/mbedtls-4.1.2.tar.bz2\" 2>&1 | tee \"\$TMPDIR/tls-host.log\"
+              python3 -B tools/ci_phase.py test web_ca_test --limit 4m -- python3 -B tools/web_ca_test.py \"\$TMPDIR/mbedtls-4.1.2.tar.bz2\" \"\$TMPDIR/cacert.pem\" 2>&1 | tee \"\$TMPDIR/ca-host.log\"
+              python3 -B tools/ci_phase.py build web_tls_build --limit 5m -- python3 -B tools/web_tls_build.py \"\$TMPDIR/mbedtls-4.1.2.tar.bz2\" \"\$TMPDIR/tls.uelf\" 2>&1 | tee \"\$TMPDIR/tls-build.log\"
+              python3 -B tools/ci_phase.py configure cmake --limit 2m -- cmake -S . -B \"\$TMPDIR/kos-tls\" -DKOS_TCP_LWIP=ON -DKOS_USER_NET_WEB=ON
+              python3 -B tools/ci_phase.py build cmake --limit 4m -- cmake --build \"\$TMPDIR/kos-tls\" --parallel 4 --target iso diskimg
+              python3 -B tools/ci_phase.py test web_tls_qemu_test --limit 8m -- python3 -B tools/web_tls_qemu_test.py \"\$TMPDIR/kos-tls/mykernel.iso\" \"\$TMPDIR/kos-tls/images/kos-seed.img\" \"\$TMPDIR/tls.uelf\" 2>&1 | tee \"\$TMPDIR/tls-qemu.log\"
+              python3 -B tools/ci_phase.py test web_tls_qemu_test --limit 8m -- python3 -B tools/web_tls_qemu_test.py \"\$TMPDIR/kos-tls/mykernel.iso\" \"\$TMPDIR/kos-tls/images/kos-seed.img\" \"\$TMPDIR/tls.uelf\" trust \"\$TMPDIR/cacert.pem\" 2>&1 | tee \"\$TMPDIR/ca-qemu.log\"
             "
-          ' _ "$(id -u)" "$(id -g)" "$RUNNER_TEMP"
+          ' _ "$(id -u)" "$(id -g)" "$RUNNER_TEMP" "$KOS_CI_JOB_DEADLINE"
       - name: Upload TLS laboratory logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: tls-lab-results
+          name: tls-lab-results-attempt-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/tls-host.log
             ${{ runner.temp }}/tls-build.log
@@ -117,3 +126,9 @@ jobs:
             ${{ runner.temp }}/ca-host.log
             ${{ runner.temp }}/ca-qemu.log
           if-no-files-found: warn
+      - name: Publish CI phase evidence
+        if: always()
+        timeout-minutes: 3
+        uses: ./.github/actions/ci-evidence
+        with:
+          name: ci-evidence-web-tls

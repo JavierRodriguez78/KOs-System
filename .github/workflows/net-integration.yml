@@ -10,8 +10,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: net-integration-${{ github.ref }}
-  cancel-in-progress: true
+  group: net-integration-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.run_attempt == 1 }}
 
 jobs:
   prepare-dependencies:
@@ -22,7 +22,7 @@ jobs:
     if: ${{ always() && !cancelled() }}
     name: Network (${{ matrix.suite }}, 1 and 4 vCPU)
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -31,13 +31,18 @@ jobs:
       NET_GROUP: ${{ matrix.suite }}
       JOBS: "4"
     steps:
+      - uses: actions/checkout@v4
+      - name: Start CI phase budget
+        run: |
+          echo "KOS_CI_EVIDENCE_DIR=$RUNNER_TEMP/kos-ci-evidence" >> "$GITHUB_ENV"
+          echo "KOS_CI_JOB_DEADLINE=$(($(date +%s)+2460))" >> "$GITHUB_ENV"
       - name: Require prepared dependencies
         if: needs.prepare-dependencies.result != 'success'
         run: |
           echo "::error::Dependency preparation failed; tests cannot run"
           exit 1
-      - uses: actions/checkout@v4
       - name: Install build and emulation tools
+        timeout-minutes: 12
         uses: ./.github/actions/qemu-deps
         with:
           artifact: kos-apt-base
@@ -48,8 +53,10 @@ jobs:
           sudo unshare --net bash -ec '
             ip link set dev lo up
             exec setpriv --reuid "$1" --regid "$2" --init-groups \
-              env "TMPDIR=$3" "NET_GROUP=$4" "JOBS=$5" KOS_CI_METRICS=1 make net-integration-test
-          ' _ "$(id -u)" "$(id -g)" "$TMPDIR" "$NET_GROUP" "$JOBS"
+              env "TMPDIR=$3" "NET_GROUP=$4" "JOBS=$5" KOS_CI_METRICS=1 \
+              KOS_CI_EVIDENCE_DIR="$3/kos-ci-evidence" KOS_CI_JOB_DEADLINE="$6" \
+              KOS_CI_REVISION="$7" KOS_CI_RUN_ID="$8" KOS_CI_ATTEMPT="$9" make net-integration-test
+          ' _ "$(id -u)" "$(id -g)" "$TMPDIR" "$NET_GROUP" "$JOBS" "$KOS_CI_JOB_DEADLINE" "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
       - name: Upload configure and test logs
         if: always()
         uses: actions/upload-artifact@v4
@@ -58,19 +65,30 @@ jobs:
           path: |
             ${{ runner.temp }}/kos-net-integration.*/*.log
             ${{ runner.temp }}/kos-net-integration.*/results.tsv
+            ${{ runner.temp }}/kos-net-integration.*/identity.tsv
           if-no-files-found: warn
           overwrite: true
+      - name: Publish CI phase evidence
+        if: always()
+        timeout-minutes: 3
+        uses: ./.github/actions/ci-evidence
+        with:
+          name: ci-evidence-net-${{ matrix.suite }}
 
   report:
     name: NET matrix evidence
     runs-on: ubuntu-24.04
     needs: integration
     if: ${{ always() }}
-    timeout-minutes: 5
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
+      - name: Start CI phase budget
+        run: |
+          echo "KOS_CI_EVIDENCE_DIR=$RUNNER_TEMP/kos-ci-evidence" >> "$GITHUB_ENV"
+          echo "KOS_CI_JOB_DEADLINE=$(($(date +%s)+240))" >> "$GITHUB_ENV"
       - name: Test matrix evidence reader
-        run: python3 tools/tests/net_matrix_report_test.py
+        run: python3 -B tools/ci_phase.py test net-matrix-report-tests --limit 1m -- python3 -B tools/tests/net_matrix_report_test.py
       - name: Download matrix results
         uses: actions/download-artifact@v4
         continue-on-error: true
@@ -82,7 +100,7 @@ jobs:
           MATRIX_RESULT: ${{ needs.integration.result }}
         run: |
           set +e
-          python3 -B tools/ci_phase.py evidence net_matrix_report -- python3 tools/net_matrix_report.py \
+          python3 -B tools/ci_phase.py evidence net_matrix_report --limit 2m -- python3 tools/net_matrix_report.py \
             --artifact-root network-results \
             --output net-matrix-report.md \
             --workflow .github/workflows/net-integration.yml \
@@ -101,3 +119,9 @@ jobs:
           path: net-matrix-report.md
           overwrite: true
           if-no-files-found: warn
+      - name: Publish CI phase evidence
+        if: always()
+        timeout-minutes: 3
+        uses: ./.github/actions/ci-evidence
+        with:
+          name: ci-evidence-net-report

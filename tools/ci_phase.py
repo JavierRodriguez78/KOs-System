@@ -47,19 +47,37 @@ def measured(phase, label):
 
 
 def main():
-    if len(sys.argv) < 5 or sys.argv[3] != "--":
-        print("usage: ci_phase.py PHASE LABEL -- COMMAND [ARG...]", file=sys.stderr)
+    if len(sys.argv) < 5:
+        print("usage: ci_phase.py PHASE LABEL [--limit 8m] -- COMMAND [ARG...]", file=sys.stderr)
         return 2
     phase, label = sys.argv[1:3]
+    limit = None
+    offset = 3
+    if sys.argv[offset] == "--limit":
+        from ci_evidence import duration
+        try:
+            limit = duration(sys.argv[offset + 1])
+        except (IndexError, ValueError):
+            return 2
+        offset += 2
+    if len(sys.argv) <= offset + 1 or sys.argv[offset] != "--":
+        return 2
     start = begin(phase, label)
-    try:
-        rc = subprocess.call(sys.argv[4:])
-    except FileNotFoundError:
-        rc = 127
-    except PermissionError:
-        rc = 126
-    if rc < 0:
-        rc = 128 - rc
+    command = sys.argv[offset+1:]
+    evidence = os.environ.get("KOS_CI_EVIDENCE_DIR")
+    if limit is not None or evidence or os.environ.get("KOS_CI_JOB_DEADLINE"):
+        from ci_evidence import supervise
+        rc = supervise(phase, label, command, limit, evidence)
+    else:
+        # Keep legacy direct wrapper behavior when no supervision is requested.
+        try:
+            rc = subprocess.call(command)
+        except FileNotFoundError:
+            rc = 127
+        except PermissionError:
+            rc = 126
+        if rc < 0:
+            rc = 128 - rc
     end(phase, label, start, rc)
     return rc
 

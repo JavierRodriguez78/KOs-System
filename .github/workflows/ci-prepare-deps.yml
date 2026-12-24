@@ -10,12 +10,23 @@ jobs:
   archives:
     name: Prepare verified APT archives
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 17
     steps:
       - uses: actions/checkout@v4
+      - name: Start CI phase budget
+        run: |
+          echo "KOS_CI_EVIDENCE_DIR=$RUNNER_TEMP/kos-ci-evidence" >> "$GITHUB_ENV"
+          echo "KOS_CI_JOB_DEADLINE=$(($(date +%s)+780))" >> "$GITHUB_ENV"
       - name: Fetch and seal APT archives once
+        timeout-minutes: 13
         uses: ./.github/actions/qemu-deps
         with:
           profile: base
           mode: prepare
           artifact: kos-apt-base
+      - name: Publish CI phase evidence
+        if: always()
+        timeout-minutes: 3
+        uses: ./.github/actions/ci-evidence
+        with:
+          name: ci-evidence-prepare

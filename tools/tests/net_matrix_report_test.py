@@ -23,6 +23,7 @@ class MatrixReportTests(unittest.TestCase):
         rows = [[p, s, "pass", "0", "7"] for p, s in report.GROUPS[group]]
         if edits is not None:
             rows = edits(rows)
+        (directory / "identity.tsv").write_text(f"1\t{group}\t" + "a"*40 + "\t1234\t1\n")
         path = directory / name
         with path.open("w", newline="", encoding="utf-8") as stream:
             w = csv.writer(stream, delimiter="\t")
@@ -161,6 +162,29 @@ class MatrixReportTests(unittest.TestCase):
             path.write_text(bad)
             with self.assertRaises(ValueError):
                 report.workflow_groups(path)
+
+    def test_same_revision_previous_attempt_allowed(self):
+        self.populate()
+        output, ok = report.report(self.root, self.groups, "a"*40, "1234", "success", "2", require_identity=True)
+        self.assertTrue(ok)
+        self.assertIn("59/59", output)
+
+    def test_mismatched_identity_blocks(self):
+        self.populate()
+        p = self.write("driver").with_name("identity.tsv")
+        for identity in ("", "1\tdriver\t" + "b"*40 + "\t1234\t1\n",
+                         "1\tdriver\t" + "a"*40 + "\t9999\t1\n",
+                         "1\tdriver\t" + "a"*40 + "\t1234\t2\n"):
+            p.write_text(identity)
+            output, ok = report.report(self.root, self.groups, "a"*40, "1234", "success", "1", require_identity=True)
+            self.assertFalse(ok)
+            self.assertIn("missing or mismatched revision/run identity", output)
+
+    def test_matrix_selection_incomplete_blocks(self):
+        self.populate()
+        output, ok = report.report(self.root, self.groups, "a"*40, "1234", "success", "1", require_identity=True, matrix_valid=False)
+        self.assertFalse(ok)
+        self.assertIn("workflow suite list omits", output)
 
     def test_bad_header(self):
         self.populate()
