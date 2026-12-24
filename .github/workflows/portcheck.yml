@@ -65,9 +65,9 @@ jobs:
           sudo unshare --net bash -ec '
             ip link set dev lo up
             exec setpriv --reuid "$1" --regid "$2" --init-groups bash -ec "
-              export KOS_QEMU_ACCEL=tcg
-              cmake -S . -B \"\$1/kos-portcheck\"
-              cmake --build \"\$1/kos-portcheck\" --parallel 4 --target portcheck-test ring3-browser-offline-test ring3-kcurses-top-test ring3-help-test
+              export KOS_QEMU_ACCEL=tcg KOS_CI_METRICS=1
+              python3 -B tools/ci_phase.py configure cmake -- cmake -S . -B \"\$1/kos-portcheck\"
+              python3 -B tools/ci_phase.py build_test cmake -- cmake --build \"\$1/kos-portcheck\" --parallel 4 --target portcheck-test ring3-browser-offline-test ring3-kcurses-top-test ring3-help-test
             " _ "$3"
           ' _ "$(id -u)" "$(id -g)" "$RUNNER_TEMP"
 
@@ -82,9 +82,9 @@ jobs:
           sudo unshare --net bash -ec '
             ip link set dev lo up
             exec setpriv --reuid "$1" --regid "$2" --init-groups bash -ec "
-              export KOS_QEMU_ACCEL=tcg
-              cmake -S . -B \"\$1/kos-help-disabled\" -DKOS_NORMAL_PORTCHECK=OFF -DKOS_USER_PORTCHECK=OFF
-              cmake --build \"\$1/kos-help-disabled\" --parallel 4 --target iso diskimg
-              python3 -B tools/ring3_help_test.py \"\$1/kos-help-disabled/mykernel.iso\" \"\$1/kos-help-disabled/images/kos-seed.img\" --disabled-profile
+              export KOS_QEMU_ACCEL=tcg KOS_CI_METRICS=1
+              python3 -B tools/ci_phase.py configure cmake -- cmake -S . -B \"\$1/kos-help-disabled\" -DKOS_NORMAL_PORTCHECK=OFF -DKOS_USER_PORTCHECK=OFF
+              python3 -B tools/ci_phase.py build cmake -- cmake --build \"\$1/kos-help-disabled\" --parallel 4 --target iso diskimg
+              python3 -B tools/ci_phase.py test ring3_help_test -- python3 -B tools/ring3_help_test.py \"\$1/kos-help-disabled/mykernel.iso\" \"\$1/kos-help-disabled/images/kos-seed.img\" --disabled-profile
             " _ "$3"
           ' _ "$(id -u)" "$(id -g)" "$RUNNER_TEMP"

@@ -20,6 +20,9 @@ from ring3_trace_fixture import trace_fixture
 import kos_keys
 
 
+from ci_phase import begin, end, measured
+
+@measured("test", "ring3-runuser")
 def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, fresh_home=False, mutate=False, system=False, monitor=False, memory=False, fpu=False, smpbench=False, hardware=False, ping=False, trace=False, examples=False, legacy_trace=False, sshd_catalog=None, clear_shell=False, user_dns=False, dns_seed_mode=None, trace_invalid=None):
     with ExitStack() as cleanup:
         directory = cleanup.enter_context(tempfile.TemporaryDirectory(prefix="kos-runuser-"))
@@ -149,6 +152,7 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
             raise ValueError("KOS_TEST_ATA_READ_IOPS must be non-negative")
         if slow_disk:
             drive += f",cache=writethrough,iops_rd={slow_disk}"
+        boot_start = begin("boot", "ring3-runuser")
         with subprocess.Popen([
             "qemu-system-i386", "-accel", selected_accel(), "-m", "256", "-smp", str(cpus),
             "-boot", "d", "-cdrom", str(iso), "-drive", drive,
@@ -211,6 +215,7 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
                         command("root")
                         command("root")
                         visible("root@kos:")
+                        end("boot", "ring3-runuser", boot_start)
                         if examples:
                             command("kcursers_demo")
                             visible("Pulsa Q o Intro.")

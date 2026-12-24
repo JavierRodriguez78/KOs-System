@@ -15,6 +15,7 @@ sys.dont_write_bytecode = True
 from qemu_accel import selected as selected_accel
 from context_menu_test import picture, pixel, wait
 import kos_keys
+from ci_phase import begin, end, measured
 
 BG = bytes.fromhex("0e131b")
 FG = bytes.fromhex("cbd5e1")
@@ -64,6 +65,7 @@ def glyph_run_origin(frame, char):
     return glyph_text_origin(frame, char * 18)
 
 
+@measured("test", "shell-scrollback")
 def run(iso, seed, graphical, temp, clock=False, tabs=False, trace_fd=None, trace_hops=None, trace_geo=None, demo=False, graphics_demos=False, scenario=None, top_panel=False, clear_shell=False, legacy=False):
     disk, serial, qmp, dump = (temp / n for n in ("scratch.img", "serial.log", "qmp.sock", "screen"))
     shutil.copyfile(seed, disk)
@@ -99,6 +101,8 @@ def run(iso, seed, graphical, temp, clock=False, tabs=False, trace_fd=None, trac
     def log():
         return serial.read_text(errors="replace") if serial.exists() else ""
 
+    boot_label = "graphical-shell" if graphical else "text-shell"
+    boot_start = begin("boot", boot_label)
     with subprocess.Popen([
         "qemu-system-i386", "-accel", selected_accel(), "-m", "256", "-smp", os.environ.get("KOS_QEMU_CPUS", "2"),
         "-boot", "d", "-cdrom", str(iso), "-drive", f"file={disk},format=raw,if=ide,snapshot=on",
@@ -168,6 +172,7 @@ def run(iso, seed, graphical, temp, clock=False, tabs=False, trace_fd=None, trac
                         time.sleep(0.35)
                     execution_mode = "LEGACY" if legacy else "PROTECTED"
                     wait(lambda: f"Execution mode: {execution_mode}" in log(), f"{execution_mode} boot")
+                    end("boot", boot_label, boot_start)
                     if clock:
                         # The window's left border clips the first pixel column.
                         wait(lambda: glyph_text_origin(shot(), "024-02-29 13:"), "protected Clock menu output", 18)

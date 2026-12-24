@@ -36,7 +36,7 @@ jobs:
           sudo unshare --net bash -ec '
             ip link set dev lo up
             exec setpriv --reuid "$1" --regid "$2" --init-groups \
-              env "TMPDIR=$3" "NET_GROUP=$4" "JOBS=$5" make net-integration-test
+              env "TMPDIR=$3" "NET_GROUP=$4" "JOBS=$5" KOS_CI_METRICS=1 make net-integration-test
           ' _ "$(id -u)" "$(id -g)" "$TMPDIR" "$NET_GROUP" "$JOBS"
       - name: Upload configure and test logs
         if: always()
@@ -70,7 +70,7 @@ jobs:
           MATRIX_RESULT: ${{ needs.integration.result }}
         run: |
           set +e
-          python3 tools/net_matrix_report.py \
+          python3 -B tools/ci_phase.py evidence net_matrix_report -- python3 tools/net_matrix_report.py \
             --artifact-root network-results \
             --output net-matrix-report.md \
             --workflow .github/workflows/net-integration.yml \

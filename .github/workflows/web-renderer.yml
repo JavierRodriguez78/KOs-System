@@ -44,9 +44,9 @@ jobs:
           set -o pipefail
           gcc -std=c11 -Wall -Wextra -Werror -I kernel/include tools/tests/web_renderer_policy_test.c -o "$RUNNER_TEMP/renderer-policy"
           "$RUNNER_TEMP/renderer-policy"
-          cmake -S . -B "$RUNNER_TEMP/kos-renderer" -DKOS_TCP_LWIP=ON -DKOS_USER_NET_WEB=ON -DKOS_WEB_RENDERER_LAB=ON
-          cmake --build "$RUNNER_TEMP/kos-renderer" --parallel 4 --target iso diskimg
-          python3 -B tools/browser_renderer_test.py "$RUNNER_TEMP/kos-renderer/mykernel.iso" "$RUNNER_TEMP/kos-renderer/images/kos-seed.img" | tee "$RUNNER_TEMP/renderer-qemu.log"
+          python3 -B tools/ci_phase.py configure cmake -- cmake -S . -B "$RUNNER_TEMP/kos-renderer" -DKOS_TCP_LWIP=ON -DKOS_USER_NET_WEB=ON -DKOS_WEB_RENDERER_LAB=ON
+          python3 -B tools/ci_phase.py build cmake -- cmake --build "$RUNNER_TEMP/kos-renderer" --parallel 4 --target iso diskimg
+          python3 -B tools/ci_phase.py test browser_renderer_test -- python3 -B tools/browser_renderer_test.py "$RUNNER_TEMP/kos-renderer/mykernel.iso" "$RUNNER_TEMP/kos-renderer/images/kos-seed.img" | tee "$RUNNER_TEMP/renderer-qemu.log"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
