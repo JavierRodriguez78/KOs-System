@@ -22,7 +22,7 @@ runs:
     - shell: bash
       env:
         KOS_APT_CACHE: ${{ steps.key.outputs.dir }}
-      run: bash tools/ci_install_qemu_deps.sh
+      run: python3 -B tools/ci_phase.py dependencies apt -- bash tools/ci_install_qemu_deps.sh
     # Save right after installing, so a later test failure still keeps it.
     # Parallel jobs race for the same key; losing that race is harmless.
     - if: steps.restore.outputs.cache-hit != 'true'

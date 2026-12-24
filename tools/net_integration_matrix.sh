@@ -36,7 +36,10 @@ failures=0
 stage() {
     local profile=$1 name=$2 limit=$3 started=$SECONDS rc status=pass
     shift 3
-    if timeout --kill-after=20s "$limit" "$@" 2>&1 | tee "$logs/$profile-$name.log"; then
+    local metric_phase=test
+    if [[ $name == configure ]]; then metric_phase=configure; fi
+    if [[ $1 == cmake && ${2:-} == --build ]]; then metric_phase=build_test; fi
+    if timeout --kill-after=20s "$limit" python3 -B "$src/tools/ci_phase.py" "$metric_phase" "$profile-$name" -- "$@" 2>&1 | tee "$logs/$profile-$name.log"; then
         rc=0
     else
         rc=$?

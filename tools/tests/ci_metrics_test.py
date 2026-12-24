@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+"""Offline regression for CI metric extraction and exit-status preservation."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import unittest
+
+sys.dont_write_bytecode = True
+TOOLS = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(TOOLS))
+from ci_metrics import parse_log, summarize_job, stats, phase
+
+STAMP = "2026-12-24T08:03:00.1234567Z "
+def log(*lines):
+    return "\n".join(STAMP + line for line in lines)
+
+def job(conclusion, step_conclusion, step_name="Install build and emulation tools"):
+    return {"id": 42, "name": "Network (driver, 1 and 4 vCPU)", "run_attempt": 1,
+            "status": "completed", "conclusion": conclusion, "started_at": "2026-12-24T08:00:02Z",
+            "completed_at": "2026-12-24T08:05:02Z",
+            "steps": [{"name": step_name, "conclusion": step_conclusion,
+                       "started_at": "2026-12-24T08:00:04Z", "completed_at": "2026-12-24T08:05:01Z"},
+                      {"name": "Verify test", "conclusion": "skipped"}]}
+
+RUN = {"created_at": "2026-12-24T08:00:00Z"}
+
+class Metrics(unittest.TestCase):
+    def test_numeric_only(self):
+        r = parse_log(log("Need to get 0 B/212 MB of archives.",
+                          "Fetched 12.9 MB in 1s (10.3 MB/s)",
+                          "Cache restored successfully",
+                          "KOS_CI_BYTES mbedtls 456",
+                          "KOS_CI_METRIC build cmake start",
+                          "KOS_CI_METRIC build cmake end elapsed_ms=123 rc=0",
+                          "##[secret] token=DO_NOT_RETAIN",
+                          "KOS_CI_METRIC build token=DO_NOT_RETAIN start",
+                          "KOS_CI_METRIC build DO_NOT_RETAIN start",
+                          "KOS_CI_METRIC build DO_NOT_RETAIN end elapsed_ms=1 rc=0",
+                          "- Successful required stages: 59/59. A stage is not a CPU-specific test count."))
+        self.assertEqual(r["apt_requested_bytes"], 0)
+        self.assertEqual(r["apt_fetch_reported_bytes"], 12900000)
+        self.assertEqual(r["apt_cache_restores"], 1)
+        self.assertEqual(r["external_verified_bytes"], {"mbedtls": 456})
+        self.assertEqual(r["net_stages"], [59, 59])
+        self.assertEqual(r["metrics"], [{"phase":"build","label":"cmake","elapsed_ms":123,"rc":0}])
+        self.assertNotIn("DO_NOT_RETAIN", json.dumps(r))
+
+    def test_failure_not_cancelled(self):
+        r = summarize_job(job("failure","failure","Verify fault, pointer and ABI probes"), RUN,
+                          log("KOS_CI_METRIC build_test cmake start",
+                              "KOS_CI_METRIC build_test cmake end elapsed_ms=100 rc=2"))
+        self.assertEqual(r["cause"], "step_failure")
+        self.assertEqual(r["failed_phases"], ["build_test"])
+        self.assertEqual(r["log"]["metrics"][0]["rc"], 2)
+        nested = summarize_job(job("failure","failure","Verify fault, pointer and ABI probes"), RUN,
+                               log("KOS_CI_METRIC build cmake start",
+                                   "KOS_CI_METRIC build cmake end elapsed_ms=21 rc=2"))
+        self.assertEqual(nested["failed_phases"], ["build_test","build"])
+
+
+    def test_cancelled_unknown_cause_and_incomplete(self):
+        r = summarize_job(job("cancelled","cancelled","Run bash tools/ci_install_qemu_deps.sh"), RUN,
+                          log("KOS_CI_METRIC dependencies apt start", "##[error]The operation was canceled."))
+        self.assertEqual(r["failed_phases"], ["dependencies"])
+        self.assertEqual(r["cause"], "cancelled_unattributed")
+        self.assertEqual(r["log"]["unfinished_metrics"], [{"phase":"dependencies","label":"apt","count":1}])
+        self.assertEqual(r["runner_seconds"], 300)
+        self.assertEqual(r["step_seconds"]["dependencies"], 297)
+
+    def test_explicit_cause(self):
+        self.assertEqual(parse_log(log("##[error]Job has timed out"))["cancellation_hint"], "timeout")
+        self.assertEqual(parse_log(log("Cancelling since a higher priority waiting request exists"))["cancellation_hint"], "concurrency")
+        self.assertIsNone(parse_log(log("test duration exceeds timeout threshold"))["cancellation_hint"])
+
+    def test_missing_not_zero(self):
+        j = job("success","success")
+        j["completed_at"] = None
+        j["steps"][0]["completed_at"] = None
+        r = summarize_job(j, RUN, None)
+        self.assertIsNone(r["log"])
+        self.assertIsNone(r["runner_seconds"])
+        self.assertIsNone(r["step_seconds"]["dependencies"])
+        self.assertIn("dependencies",r["incomplete_phases"])
+        self.assertIsNone(parse_log("")["apt_requested_bytes"])
+        self.assertEqual(stats([10,20,None]), {"n":2,"p50":15,"p95":None})
+        self.assertEqual(stats(list(range(1,21)))["p95"],19)
+        self.assertEqual(phase("Validate policy and real protected QEMU worker"),"build_test")
+
+    def test_wrapper(self):
+        env = dict(os.environ, KOS_CI_METRICS="1")
+        for rc in (0, 7):
+            p = subprocess.run([sys.executable, "-B", str(TOOLS/"ci_phase.py"),
+                                "test", "synthetic", "--", sys.executable, "-c",
+                                f"import sys; sys.exit({rc})"], env=env, capture_output=True, text=True)
+            self.assertEqual(p.returncode, rc)
+            parsed = parse_log(log(*p.stdout.splitlines()))
+            self.assertEqual(parsed["metrics"][0]["rc"], rc)
+        # No shell interpolation; the command receives literal argv.
+        p = subprocess.run([sys.executable,"-B",str(TOOLS/"ci_phase.py"),"test","literal","--",
+                            sys.executable,"-c","import sys; assert sys.argv[1] == '$HOME;false'","$HOME;false"],
+                           env=env,capture_output=True,text=True)
+        self.assertEqual(p.returncode,0)
+        self.assertNotIn("$HOME",p.stdout)
+
+    def test_external_timeout(self):
+        env = dict(os.environ, KOS_CI_METRICS="1")
+        p = subprocess.run(["timeout", "0.5s", sys.executable, "-B", str(TOOLS/"ci_phase.py"),
+                            "test", "synthetic", "--", sys.executable, "-c", "import time; time.sleep(20)"],
+                           env=env,capture_output=True,text=True,timeout=4)
+        self.assertEqual(p.returncode,124)
+        result=parse_log(log(*p.stdout.splitlines()))
+        self.assertEqual(result["unfinished_metrics"], [{"phase":"test","label":"synthetic","count":1}])
+        self.assertEqual(result["metrics"],[])
+
+if __name__ == "__main__":
+    unittest.main()

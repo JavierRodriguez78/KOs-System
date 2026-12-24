@@ -58,12 +58,12 @@ jobs:
         run: |
           sudo unshare --net bash -ec '
             ip link set dev lo up
-            exec setpriv --reuid "$1" --regid "$2" --init-groups env TMPDIR="$3" KOS_QEMU_ACCEL=tcg bash -ec "
+            exec setpriv --reuid "$1" --regid "$2" --init-groups env TMPDIR="$3" KOS_QEMU_ACCEL=tcg KOS_CI_METRICS=1 bash -ec "
               set -o pipefail
-              python3 -B tools/web_http_build.py \"\$TMPDIR/http.uelf\"
-              cmake -S . -B \"\$TMPDIR/kos-http\" -DKOS_TCP_LWIP=ON -DKOS_USER_NET_WEB=ON
-              cmake --build \"\$TMPDIR/kos-http\" --parallel 4 --target iso diskimg
-              python3 -B tools/web_http_qemu_test.py \"\$TMPDIR/kos-http/mykernel.iso\" \"\$TMPDIR/kos-http/images/kos-seed.img\" \"\$TMPDIR/http.uelf\" 2>&1 | tee \"\$TMPDIR/http-qemu.log\"
+              python3 -B tools/ci_phase.py build web_http_build -- python3 -B tools/web_http_build.py \"\$TMPDIR/http.uelf\"
+              python3 -B tools/ci_phase.py configure cmake -- cmake -S . -B \"\$TMPDIR/kos-http\" -DKOS_TCP_LWIP=ON -DKOS_USER_NET_WEB=ON
+              python3 -B tools/ci_phase.py build cmake -- cmake --build \"\$TMPDIR/kos-http\" --parallel 4 --target iso diskimg
+              python3 -B tools/ci_phase.py test web_http_qemu_test -- python3 -B tools/web_http_qemu_test.py \"\$TMPDIR/kos-http/mykernel.iso\" \"\$TMPDIR/kos-http/images/kos-seed.img\" \"\$TMPDIR/http.uelf\" 2>&1 | tee \"\$TMPDIR/http-qemu.log\"
             "
           ' _ "$(id -u)" "$(id -g)" "$RUNNER_TEMP"
       - uses: actions/upload-artifact@v4
