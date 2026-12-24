@@ -27,6 +27,8 @@ FETCHED = re.compile(r"^Fetched " + NUMBER + r" in \d")
 MARKER = re.compile(r"^KOS_CI_METRIC (configure|build|build_test|test|boot|dependencies|external_download|evidence) ([a-zA-Z0-9_.-]{1,80}) (start|end)(?: elapsed_ms=(\d{1,14}) rc=(\d{1,3}))?$")
 PHASE_PROGRESS = re.compile(r"^KOS_CI_PROGRESS (configure|build|build_test|test|boot|dependencies|external_download|evidence) ([a-zA-Z0-9_.-]{1,80}) elapsed_s=(\d{1,7})$")
 PHASE_RESULT = re.compile(r"^KOS_CI_RESULT (configure|build|build_test|test|boot|dependencies|external_download|evidence) ([a-zA-Z0-9_.-]{1,80}) outcome=(pass|phase_timeout|job_budget_exhausted|interrupted|orphaned_process|apt_infrastructure|dependency_install_failure|dependency_failure|configure_failure|build_failure|test_timeout|assertion_failure|test_failure|mixed_failure|external_download_failure|execution_failure) rc=(\d{1,3})$")
+TIMEOUT = re.compile(r"(?i)exceeded the (?:maximum execution time|timeout)|job has timed out|job exceeded.*time")
+CONCURRENCY = re.compile(r"(?i)cancel(?:led|ing|ation).*concurrency group|higher priority waiting request")
 DEP_CACHE = re.compile(r"^KOS_DEP_CACHE (hit|miss|rejected|bypass|seal) count=(\d{1,5}) bytes=(\d{1,15})$")
 COMPILER_RESTORE = re.compile(r"^KOS_CCACHE_RESTORE elapsed_s=(\d{1,7}) outcome=(success|failure|cancelled|skipped) exact=(true|false) matched=([01])$")
 COMPILER_COUNTERS = ("direct_cache_hit", "preprocessed_cache_hit", "cache_miss", "cache_size_kibibyte",
@@ -180,11 +182,13 @@ def parse_log(log):
                 starts[key] -= 1
                 metrics.append({"phase": m[1], "label": m[2],
                                 "elapsed_ms": int(m[4]), "rc": int(m[5])})
-        if "The operation was canceled" in line or "The operation was cancelled" in line:
+        # An explicit reason wins over the generic line that follows it.
+        if ("The operation was canceled" in line or "The operation was cancelled" in line) \
+                and cancellation is None:
             cancellation = "cancelled_unattributed"
-        if re.search(r"(?i)exceeded the (?:maximum execution time|timeout)|job has timed out|job exceeded.*time", line):
+        if TIMEOUT.search(line):
             cancellation = "timeout"
-        if re.search(r"(?i)cancel(?:led|ing|ation).*concurrency group|higher priority waiting request", line):
+        if CONCURRENCY.search(line):
             cancellation = "concurrency"
     return {"apt_requested_bytes": sum(need) if need else None,
             "apt_fetch_reported_bytes": sum(fetched) if fetched else None,
@@ -203,7 +207,24 @@ def parse_log(log):
             "cancellation_hint": cancellation}
 
 
-def summarize_job(job, run, log):
+def annotation_cause(messages):
+    """The reason GitHub gives in a job's check-run annotations, never their text.
+
+    A job stopped by timeout-minutes ends "cancelled", and its log only says
+    "The operation was canceled": the limit appears only in an annotation.
+    """
+    cause = None
+    for message in messages or ():
+        if not isinstance(message, str):
+            continue
+        if TIMEOUT.search(message):
+            return "timeout"
+        if CONCURRENCY.search(message):
+            cause = "concurrency"
+    return cause
+
+
+def summarize_job(job, run, log, annotations=None):
     durations = {p: 0.0 for p in PHASES}
     known = set()
     incomplete = []
@@ -224,8 +245,10 @@ def summarize_job(job, run, log):
     parsed = parse_log(log) if log is not None else None
     cause = None
     if conclusion in ("cancelled", "timed_out"):
+        hint = parsed["cancellation_hint"] if parsed else None
         cause = "timeout" if conclusion == "timed_out" else (
-            parsed["cancellation_hint"] if parsed else None) or "cancelled_unattributed"
+            annotation_cause(annotations) or
+            (hint if hint != "cancelled_unattributed" else None) or "cancelled_unattributed")
     elif conclusion == "failure":
         cause = "step_failure"
         # Preserve step-level classification and add observed nested failures.
@@ -245,6 +268,22 @@ def summarize_job(job, run, log):
             "step_seconds": {p: durations[p] if p in known else None for p in PHASES},
             "incomplete_phases": incomplete, "failed_phases": failed_phases,
             "cause": cause, "log": parsed}
+
+
+def inherit_causes(jobs):
+    """Give a carried-over job copy the cause found on its original.
+
+    A later run attempt lists the jobs it did not rerun again, with the same
+    name and times but without their annotations.
+    """
+    known = {}
+    for j in jobs:
+        if j["cause"] not in (None, "cancelled_unattributed"):
+            known[(j["name"], j["started_at"], j["completed_at"])] = j["cause"]
+    for j in jobs:
+        if j["cause"] == "cancelled_unattributed":
+            j["cause"] = known.get((j["name"], j["started_at"], j["completed_at"]), j["cause"])
+    return jobs
 
 
 def gh(path, raw=False):
@@ -271,9 +310,16 @@ def get_run(repo, run_id):
             log = gh(f"repos/{repo}/actions/jobs/{job['id']}/logs", True)
         except (subprocess.SubprocessError, OSError):
             pass
-        return summarize_job(job, run, log)
+        annotations = None
+        if job.get("conclusion") in ("cancelled", "timed_out"):
+            try:
+                annotations = [a.get("message") for a in
+                               gh(f"repos/{repo}/check-runs/{job['id']}/annotations")]
+            except (subprocess.SubprocessError, OSError, ValueError, AttributeError, TypeError):
+                pass
+        return summarize_job(job, run, log, annotations)
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-        result = list(pool.map(read, jobs))
+        result = inherit_causes(list(pool.map(read, jobs)))
     return {"id": run["id"], "name": run["name"], "head_sha": run["head_sha"],
             "event": run["event"], "conclusion": run.get("conclusion"),
             "attempt": run.get("run_attempt"), "created_at": run.get("created_at"),

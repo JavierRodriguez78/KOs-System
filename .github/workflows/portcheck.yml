@@ -18,6 +18,7 @@ on:
       - 'kernel/include/kos/help_status.h'
       - 'tools/portcheck_qemu_test.py'
       - 'tools/browser_offline_test.py'
+      - 'tools/tests/browser_offline_sync_test.py'
       - 'tools/shell_scrollback_test.py'
       - 'tools/ring3_kcurses_top_test.py'
       - 'tools/ring3_help_test.py'
@@ -50,6 +51,7 @@ on:
       - 'kernel/include/kos/help_status.h'
       - 'tools/portcheck_qemu_test.py'
       - 'tools/browser_offline_test.py'
+      - 'tools/tests/browser_offline_sync_test.py'
       - 'tools/shell_scrollback_test.py'
       - 'tools/ring3_kcurses_top_test.py'
       - 'tools/ring3_help_test.py'
@@ -118,6 +120,7 @@ jobs:
           python3 -B tools/ci_phase.py build host-compile --limit 1m -- python3 -B tools/ci_compile.py g++ -std=c++17 -Wall -Wextra -Werror -I kernel/include tools/tests/system_bin_manifest_test.cpp -o "$RUNNER_TEMP/system-bin-manifest"
           python3 -B tools/ci_phase.py test host-test --limit 1m -- "$RUNNER_TEMP/system-bin-manifest"
           python3 -B tools/ci_phase.py test host-test --limit 2m -- python3 -B tools/tests/system_bin_seed_test.py
+          python3 -B tools/ci_phase.py test host-test --limit 1m -- python3 -B tools/tests/browser_offline_sync_test.py
       - name: Normal build, isolated LAN, offline browser and console utilities
         run: |
           sudo unshare --net bash -ec '

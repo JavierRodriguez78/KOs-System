@@ -9,7 +9,8 @@ enum {
     CPU_QUOTA_DELTA, CPU_QUOTA_SWEEP, CPU_ADAPT_STATUS, CPU_ADAPT_INVALID, CPU_ADAPT_LOG,
     CPU_ADAPT_ON, CPU_ADAPT_OFF, CPU_ADAPT_OBSERVE, CPU_ADAPT_RULE, CPU_ADAPT_MODEL,
     CPU_ADAPT_NONE, CPU_ADAPT_TEST, CPU_ADAPT_BAD, CPU_ADAPT_FILE, CPU_ADAPT_AUTO,
-    CPU_ADAPT_CPU, CPU_ADAPT_GPU, CPU_ADAPT_FAULT
+    CPU_ADAPT_CPU, CPU_ADAPT_GPU, CPU_ADAPT_FAULT, CPU_ADAPT_LEARN, CPU_ADAPT_TRAIN, CPU_ADAPT_TRAIN_STOP,
+    CPU_ADMIN_LAST = CPU_ADAPT_TRAIN_STOP /* the highest valid op: new ones go before this line */
 };
 typedef struct kos_cpu_admin_request {
     uint32_t op, seconds;
@@ -52,6 +53,8 @@ static inline uint32_t kos_cpu_admin_parse(int adapt,int argc,const char*const* 
         if(cpu_arg_equal(a,"on"))return out->op=CPU_ADAPT_ON;
         if(cpu_arg_equal(a,"off"))return out->op=CPU_ADAPT_OFF;
         if(cpu_arg_equal(a,"observe"))return out->op=CPU_ADAPT_OBSERVE;
+        if(cpu_arg_equal(a,"learn"))return out->op=CPU_ADAPT_LEARN;
+        if(cpu_arg_equal(a,"train"))return out->op=CPU_ADAPT_TRAIN;
     }
     if(argc==3) {
         const char* b=argv[2];
@@ -70,6 +73,7 @@ static inline uint32_t kos_cpu_admin_parse(int adapt,int argc,const char*const* 
             if(cpu_arg_equal(b,"gpu"))return out->op=CPU_ADAPT_GPU;
         }
         if(cpu_arg_equal(a,"fault")&&cpu_arg_equal(b,"gpu"))return out->op=CPU_ADAPT_FAULT;
+        if(cpu_arg_equal(a,"train")&&cpu_arg_equal(b,"stop"))return out->op=CPU_ADAPT_TRAIN_STOP;
     }
     if(argc==4&&cpu_arg_equal(a,"model")&&cpu_arg_equal(argv[2],"file")) {
         const char* p=argv[3];unsigned n=0;
