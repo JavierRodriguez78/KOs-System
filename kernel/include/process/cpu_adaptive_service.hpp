@@ -50,6 +50,15 @@ enum class Charge : uint8_t { Nobody, Rule, Model };
 // explore: with the rule in charge, tries of its own (#475)
 bool SetCharge(Charge c, bool explore = false);      // false: the service is off, or the model is not trained
 
+// The shadow evaluation's (#478, cpu_shadow.md). HandOver: the model takes
+// the quota, only while learning (the rule in charge with tries) and with
+// learned weights that loaded. HandBack: the rule takes it again, with tries.
+// The service gives it back by itself when the model fails or other weights
+// come (Fallback in the state); leaving Rule or Model restores 100% at once.
+bool HandOver();
+bool HandBack();
+enum class Fallback : uint8_t { None, Failed, NewWeights };
+
 // What it does once started at boot: /etc/services.cfg, key cpuadapt.mode
 enum class BootMode : uint8_t { Learn, Observe, Rule };
 // A cpuadapt.* key of /etc/services.cfg; false if unknown
@@ -59,6 +68,8 @@ struct State {
     Charge charge = Charge::Nobody;
     ModelSource source = ModelSource::None;     // the weights it was last given
     bool explore = false;          // learning: the rule in charge, with tries
+    Fallback fallback = Fallback::None;   // why the service last gave the model's quota back itself
+    uint32_t fallbacks = 0;
     PilotWhy pilot_why = PilotWhy::Off;
     PilotTotals pilot;
     bool wanted = false;           // on

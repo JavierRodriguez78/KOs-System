@@ -6,7 +6,7 @@ and at boot the adaptive service ([cpu_adaptive.md](cpu_adaptive.md)) gets the
 learned weights in place of the test weights.
 
 The weights only propose, as any model does: the rule stays in charge until
-the shadow evaluation (#478) shows that the model beats it.
+the [shadow evaluation](cpu_shadow.md) (#478) shows that the model beats it.
 
 ## Files
 

@@ -32,8 +32,9 @@ It starts with KOs, with the test weights loaded until there are trained ones
 | `cpuadapt learn` | the rule in charge, with tries of its own: the default at boot |
 | `cpuadapt train`, `cpuadapt train stop` | a run of the [training inside KOs](cpu_learn.md) now, or its end |
 | `cpuadapt model previous` | back to the previous [learned weights](cpu_weights.md) |
+| `cpuadapt shadow` | a [shadow evaluation](cpu_shadow.md) now: the learned weights against the rule |
 | `cpuadapt active rule` | puts the rule in charge of the quota, with no tries |
-| `cpuadapt active model` | the same for the model; refused while it has no trained weights |
+| `cpuadapt active model` | the quota to the learned weights, while learning; refused without them. Normally the [shadow evaluation](cpu_shadow.md) hands it over |
 | `cpuadapt observe` | back to observing, with the quota at 100% at once |
 | `cpuadapt log [N]` | the last N records (8 by default, 64 at most) |
 | `cpuadapt model none\|test\|bad` | for testing: no model, the test weights, or invalid weights |
@@ -228,7 +229,7 @@ of any size in place of its built-in 6-8-5 model (#278). It chooses for each
 inference whether the [virtual GPU](gpu_compute.md#models-on-the-gpu) or the
 CPU computes it. Nothing else changes: the model still only proposes, and
 a model file never takes charge of the quota (`cpuadapt active model` is
-refused while no model beats the rule).
+refused: only learned weights take it, see [shadow evaluation](cpu_shadow.md)).
 
 ### Loading
 

@@ -39,6 +39,8 @@ Totals g_totals;
 Trace g_trace;
 Charge g_charge = Charge::Nobody;
 bool g_explore = false;
+Fallback g_fallback = Fallback::None;
+uint32_t g_fallbacks = 0;
 BootMode g_boot_mode = BootMode::Learn;      // until /etc/services.cfg says otherwise
 bool g_pilot_restart = false;
 PilotWhy g_pilot_why = PilotWhy::Off;
@@ -92,6 +94,34 @@ void release() {
     g_explore = false;
     g_pilot_why = PilotWhy::Off;
     quota::SetEnabled(false);
+}
+
+// Someone in charge from the normal quota. g_lock held, after release().
+void take_charge(Charge c, bool explore) {
+    // A pilot takes exclusive control from manual quota/sweep.
+    // Cancel any old sweep and begin at the normal quota.
+    quota::SetEnabled(false);
+    g_charge = c;
+    g_explore = explore && c == Charge::Rule;
+    g_pilot_restart = true;
+    g_pilot_why = PilotWhy::Measuring;
+    g_pilot_totals = PilotTotals{};
+    quota::SetEnabled(true);
+}
+
+// The model's quota back to the rule, learning, by the service itself (#478)
+void fall_back(Fallback why) {
+    const uint32_t f = smp::SpinLockIrqSave(g_lock);
+    const bool was = g_charge == Charge::Model;
+    if (was) {
+        release();
+        take_charge(Charge::Rule, true);
+        g_fallback = why;
+        ++g_fallbacks;
+    }
+    smp::SpinUnlockIrqRestore(g_lock, f);
+    if (was) Logger::LogKV("CPU adaptive control: the rule takes the quota back",
+                           why == Fallback::Failed ? "failed" : "new-weights");
 }
 
 // What the pilot decided, if whoever was in charge still is
@@ -149,6 +179,8 @@ void service_entry() {
         if (restart) g_engine.Restart();
         if (pilot_restart) g_pilot.Start(explore, (uint32_t)telemetry::NowUs() | 1);
         if (load) {
+            // Other weights start in shadow (#478)
+            if (charge == Charge::Model) { fall_back(Fallback::NewWeights); charge = Charge::Rule; }
             const bool done = load_model(source, path);
             const uint32_t f = smp::SpinLockIrqSave(g_lock);
             if (!done && !g_model_pending) g_model_pending = true;      // unless another came meanwhile
@@ -160,6 +192,11 @@ void service_entry() {
         const bool have = telemetry::Copy(&s, 1) != 0;
         const uint64_t t0 = telemetry::NowUs();
         if ((have && s.seq != last_seq) || t0 - last_step >= kSilenceUs) {
+            // A model in charge that stopped loading: the rule takes over before it acts
+            if (charge == Charge::Model && g_engine.ModelStatus() != cpumodel::Status::Ok) {
+                fall_back(Fallback::Failed);
+                charge = Charge::Rule;
+            }
             Record r;
             g_engine.Step(have ? &s : nullptr, t0, r);
             // Waiting for the GPU is not the CPU's cost
@@ -274,21 +311,35 @@ void Stop() {
 
 bool SetCharge(Charge c, bool explore) {
     const uint32_t f = smp::SpinLockIrqSave(g_lock);
-    // Test weights are for checking the service, never for deciding
+    // Test weights are for checking the service, never for deciding; and only
+    // the shadow evaluation hands the quota to the model (HandOver, #478)
     const bool ok = c == Charge::Nobody || (c == Charge::Rule && g_wanted);
     if (ok) {
         release();
-        if (c != Charge::Nobody) {
-            // A pilot takes exclusive control from manual quota/sweep.
-            // Cancel any old sweep and begin at the normal quota.
-            quota::SetEnabled(false);
-            g_charge = c;
-            g_explore = explore && c == Charge::Rule;
-            g_pilot_restart = true;
-            g_pilot_why = PilotWhy::Measuring;
-            g_pilot_totals = PilotTotals{};
-            quota::SetEnabled(true);
-        }
+        if (c != Charge::Nobody) take_charge(c, explore);
+    }
+    smp::SpinUnlockIrqRestore(g_lock, f);
+    return ok;
+}
+
+bool HandOver() {
+    const uint32_t f = smp::SpinLockIrqSave(g_lock);
+    const bool ok = g_wanted && g_charge == Charge::Rule && g_explore && g_model == ModelSource::Learned &&
+                    !g_model_pending && g_model_status == cpumodel::Status::Ok;
+    if (ok) {
+        release();
+        take_charge(Charge::Model, false);
+    }
+    smp::SpinUnlockIrqRestore(g_lock, f);
+    return ok;
+}
+
+bool HandBack() {
+    const uint32_t f = smp::SpinLockIrqSave(g_lock);
+    const bool ok = g_charge == Charge::Model;
+    if (ok) {
+        release();
+        take_charge(Charge::Rule, true);
     }
     smp::SpinUnlockIrqRestore(g_lock, f);
     return ok;
@@ -343,6 +394,8 @@ State Get() {
     s.charge = g_charge;
     s.source = g_model;
     s.explore = g_explore;
+    s.fallback = g_fallback;
+    s.fallbacks = g_fallbacks;
     s.pilot_why = g_pilot_why;
     s.pilot = g_pilot_totals;
     s.totals = g_totals;
