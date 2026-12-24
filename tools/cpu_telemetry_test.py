@@ -53,15 +53,33 @@ def parse(lines):
     return samples
 
 
+def adapt_mode(disk, mode):
+    """Sets cpuadapt.mode in the disk's /etc/services.cfg (#475). KOs learns by
+    default, the rule in charge of the quota: tests that drive the quota by hand
+    boot it only observing."""
+    cfg = Path(str(disk) + ".services.cfg")
+    env = dict(os.environ, MTOOLS_NO_VFAT="1")
+    subprocess.run(["mcopy", "-n", "-o", "-i", str(disk), "::/ETC/SERVICES.CFG", str(cfg)], check=True, env=env)
+    text = cfg.read_text()
+    if "cpuadapt.mode=learn" not in text:
+        raise RuntimeError("the seed's SERVICES.CFG has no cpuadapt.mode=learn")
+    cfg.write_text(text.replace("cpuadapt.mode=learn", f"cpuadapt.mode={mode}"))
+    subprocess.run(["mcopy", "-o", "-i", str(disk), str(cfg), "::/ETC/SERVICES.CFG"], check=True, env=env)
+    cfg.unlink()
+
+
 class Desktop:
     """KOs booted in QEMU on a throwaway copy of the seed disk, logged in,
-    with a desktop terminal open. Also used by cpu_quota_test.py."""
+    with a desktop terminal open. Also used by cpu_quota_test.py. The adaptive
+    service only observes unless mode says otherwise (learn is KOs's default)."""
 
-    def __init__(self, iso, seed, work, cpus):
+    def __init__(self, iso, seed, work, cpus, mode="observe"):
         self.work, self.cpus = work, cpus
         self.serial, self.qmp_path = work / "serial.log", work / "qmp.sock"
         disk = work / "disk.img"
         shutil.copyfile(seed, disk)
+        if mode != "learn":
+            adapt_mode(disk, mode)
         self.cmd = ["qemu-system-i386", "-accel", "tcg", "-m", "512", "-smp", str(cpus),
                     "-boot", "d", "-cdrom", str(iso), "-drive", f"file={disk},format=raw,if=ide,snapshot=on",
                     "-display", "none", "-vga", "std", "-nic", "none", "-monitor", "none", "-machine", "usb=off",

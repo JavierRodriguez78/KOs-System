@@ -10,7 +10,7 @@ import unittest
 sys.dont_write_bytecode = True
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
-from ci_metrics import parse_log, summarize_job, stats, phase
+from ci_metrics import parse_log, summarize_job, stats, phase, inherit_causes
 
 STAMP = "2026-12-24T08:03:00.1234567Z "
 def log(*lines):
@@ -147,6 +147,31 @@ class Metrics(unittest.TestCase):
         self.assertEqual(parse_log(log("##[error]Job has timed out"))["cancellation_hint"], "timeout")
         self.assertEqual(parse_log(log("Cancelling since a higher priority waiting request exists"))["cancellation_hint"], "concurrency")
         self.assertIsNone(parse_log(log("test duration exceeds timeout threshold"))["cancellation_hint"])
+
+    def test_timeout_from_annotation(self):
+        # timeout-minutes: the job ends "cancelled" and only the annotation says why.
+        canceled = log("KOS_CI_METRIC dependencies apt start", "##[error]The operation was canceled.")
+        j = job("cancelled", "cancelled")
+        timed = summarize_job(j, RUN, canceled, ["The job has exceeded the maximum execution time of 35m0s"])
+        self.assertEqual(timed["cause"], "timeout")
+        self.assertNotIn("35m0s", json.dumps(timed))
+        queued = summarize_job(j, RUN, canceled, ["Canceling since a higher priority waiting request for 'x' exists"])
+        self.assertEqual(queued["cause"], "concurrency")
+        unrelated = summarize_job(j, RUN, canceled, ["Node.js 20 is deprecated.", None])
+        self.assertEqual(unrelated["cause"], "cancelled_unattributed")
+        self.assertEqual(summarize_job(j, RUN, None, None)["cause"], "cancelled_unattributed")
+        # A later generic line does not hide an explicit reason in the log.
+        self.assertEqual(parse_log(log("##[error]Job has timed out",
+                                       "##[error]The operation was canceled."))["cancellation_hint"], "timeout")
+
+    def test_carried_over_copy_inherits_cause(self):
+        j = job("cancelled", "cancelled")
+        original = summarize_job(j, RUN, None, ["The job has exceeded the maximum execution time of 35m0s"])
+        copy = summarize_job(dict(j, id=43, run_attempt=2), RUN, None, [])
+        other = summarize_job(dict(j, id=44, started_at="2026-12-24T09:00:00Z"), RUN, None, [])
+        inherit_causes([copy, original, other])
+        self.assertEqual(copy["cause"], "timeout")
+        self.assertEqual(other["cause"], "cancelled_unattributed")
 
     def test_missing_not_zero(self):
         j = job("success","success")

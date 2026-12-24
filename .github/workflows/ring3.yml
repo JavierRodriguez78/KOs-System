@@ -23,7 +23,7 @@ jobs:
 
   prepare-images:
     needs: prepare-dependencies
-    if: vars.KOS_CI_REUSE_IMAGES != '0'
+    if: (vars.KOS_CI_REUSE_IMAGES || '1') != '0'
     uses: ./.github/workflows/ci-build-images.yml
     with:
       profiles: normal,ring3-probes,ring3-media
@@ -56,10 +56,17 @@ jobs:
           echo "::error::Dependency preparation failed; tests cannot run"
           exit 1
       - name: Require prepared image profiles
-        if: vars.KOS_CI_REUSE_IMAGES != '0' && needs.prepare-images.result != 'success'
+        env:
+          KOS_PREPARE_IMAGES_RESULT: ${{ needs.prepare-images.result }}
         run: |
-          echo "::error::Image preparation failed; tests cannot use unverified inputs"
-          exit 1
+          if [[ "$KOS_CI_REUSE_IMAGES" != 0 && "$KOS_PREPARE_IMAGES_RESULT" != success ]]; then
+            echo "::error::Image preparation did not succeed; tests cannot use unverified inputs"
+            exit 1
+          fi
+          if [[ "$KOS_CI_REUSE_IMAGES" == 0 && "$KOS_PREPARE_IMAGES_RESULT" != skipped ]]; then
+            echo "::error::Image producer and explicit local-build override disagree"
+            exit 1
+          fi
       - name: Install build and emulation tools
         timeout-minutes: 12
         uses: ./.github/actions/qemu-deps
@@ -73,17 +80,17 @@ jobs:
           profile: ring3-${{ matrix.cpus }}-${{ matrix.shard }}
 
       - name: Start image download measurement
-        if: vars.KOS_CI_REUSE_IMAGES != '0'
+        if: (vars.KOS_CI_REUSE_IMAGES || '1') != '0'
         run: echo "KOS_IMAGE_DOWNLOAD_START=$(date +%s%3N)" >> "$GITHUB_ENV"
       - name: Download image profiles from this workflow run
-        if: vars.KOS_CI_REUSE_IMAGES != '0'
+        if: (vars.KOS_CI_REUSE_IMAGES || '1') != '0'
         timeout-minutes: 3
         uses: actions/download-artifact@v4
         with:
           name: kos-ring3-images
           path: ${{ runner.temp }}/kos-ring3-images
       - name: Record image download cost
-        if: vars.KOS_CI_REUSE_IMAGES != '0'
+        if: (vars.KOS_CI_REUSE_IMAGES || '1') != '0'
         run: |
           bytes=$(du -sb "$RUNNER_TEMP/kos-ring3-images" | cut -f1)
           echo "KOS_IMAGE_TRANSFER direction=download raw_bytes=$bytes elapsed_ms=$(($(date +%s%3N)-KOS_IMAGE_DOWNLOAD_START))"
@@ -142,7 +149,8 @@ jobs:
           SHARDS_RESULT: ${{ needs.shards.result }}
         run: |
           if [[ "$DEPS_RESULT" != success || "$SHARDS_RESULT" != success ||
-                ( "$KOS_CI_REUSE_IMAGES" != 0 && "$IMAGES_RESULT" != success ) ]]; then
+                ( "$KOS_CI_REUSE_IMAGES" != 0 && "$IMAGES_RESULT" != success ) ||
+                ( "$KOS_CI_REUSE_IMAGES" == 0 && "$IMAGES_RESULT" != skipped ) ]]; then
             echo "::error::Ring 3 required preparation or shard failed, was skipped or was cancelled"
             exit 1
           fi

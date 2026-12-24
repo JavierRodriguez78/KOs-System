@@ -219,13 +219,16 @@ class ShardTests(unittest.TestCase):
         script = "\n".join(line[10:] for line in script.splitlines())
         for result in ("success", "failure", "cancelled", "skipped"):
             for reuse in ("0", "1"):
-                env = dict(os.environ, DEPS_RESULT="success", IMAGES_RESULT="success",
+                env = dict(os.environ, DEPS_RESULT="success", IMAGES_RESULT=("skipped" if reuse == "0" else "success"),
                            SHARDS_RESULT=result, KOS_CI_REUSE_IMAGES=reuse)
                 p = subprocess.run(["bash","-ec",script], env=env, capture_output=True)
                 self.assertEqual(p.returncode == 0, result == "success")
         for deps, images, reuse, allowed in (("failure","success","1",False),
                                              ("success","skipped","1",False),
-                                             ("success","skipped","0",True)):
+                                             ("success","skipped","0",True),
+                                             ("success","success","0",False),
+                                             ("success","failure","0",False),
+                                             ("success","cancelled","0",False)):
             env = dict(os.environ, DEPS_RESULT=deps, IMAGES_RESULT=images,
                        SHARDS_RESULT="success", KOS_CI_REUSE_IMAGES=reuse)
             p = subprocess.run(["bash","-ec",script], env=env, capture_output=True)

@@ -2,6 +2,7 @@
 """Positive and negative controls for exact same-run image consumption."""
 import copy
 import os
+import subprocess
 from pathlib import Path
 import tempfile
 import unittest
@@ -148,6 +149,42 @@ class ImageBundleTests(unittest.TestCase):
         self.assertNotIn("github-token:",consumer)
         self.assertNotIn("pull_request_target",producer+consumer)
         self.assertIn("KOS_CI_REUSE_IMAGES",consumer)
+
+    def test_workflow_uses_one_default_for_producer_and_download(self):
+        consumer = (images.ROOT / ".github/workflows/ring3.yml").read_text()
+        default = "(vars.KOS_CI_REUSE_IMAGES || '1') != '0'"
+        self.assertIn("KOS_CI_REUSE_IMAGES: ${{ vars.KOS_CI_REUSE_IMAGES || '1' }}", consumer)
+        self.assertIn("    if: " + default + "\n    uses: ./.github/workflows/ci-build-images.yml", consumer)
+        for step in ("Start image download measurement",
+                     "Download image profiles from this workflow run",
+                     "Record image download cost"):
+            self.assertIn("      - name: " + step + "\n        if: " + default, consumer)
+        self.assertNotIn("vars.KOS_CI_REUSE_IMAGES != '0'", consumer)
+        # The shard runner owns the imports/postchecks; receipt tests exercise
+        # their actual plans in both reuse modes.
+        self.assertIn("tools/ci_ring3_shards.py run", consumer)
+        self.assertIn('reuse = os.environ.get("KOS_CI_REUSE_IMAGES", "1") != "0"',
+                      (images.ROOT / "tools/ci_ring3_shards.py").read_text())
+
+    def test_workflow_guard_checks_actual_producer_result(self):
+        # Exercise the actual unconditional shell guard, not a separate implementation.
+        consumer = (images.ROOT / ".github/workflows/ring3.yml").read_text()
+        block = consumer.split("      - name: Require prepared image profiles\n", 1)[1]
+        block = block.split("\n      - name:", 1)[0]
+        self.assertNotIn("        if:", block)
+        self.assertIn("KOS_PREPARE_IMAGES_RESULT: ${{ needs.prepare-images.result }}", block)
+        guard = block.split("        run: |\n", 1)[1]
+        guard = "\n".join(line[10:] for line in guard.splitlines())
+        for enabled, result, expected in (
+                ("1", "success", 0), ("1", "skipped", 1),
+                ("1", "failure", 1), ("1", "cancelled", 1),
+                ("1", "", 1), ("0", "skipped", 0),
+                ("0", "success", 1), ("0", "failure", 1)):
+            with self.subTest(enabled=enabled, result=result):
+                r = subprocess.run(["bash", "-ec", guard], capture_output=True,
+                                   env=dict(os.environ, KOS_CI_REUSE_IMAGES=enabled,
+                                            KOS_PREPARE_IMAGES_RESULT=result))
+                self.assertEqual(r.returncode, expected, r.stdout + r.stderr)
 
     def test_profile_flags_are_exact(self):
         import re
