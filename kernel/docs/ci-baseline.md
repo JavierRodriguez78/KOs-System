@@ -111,10 +111,14 @@ enclosing test timing until instrumented; no historical boot time inferred.
 
 The reader separates infrastructure step failure from cancellation, records
 the failed/canceled phase and an explicit timeout/concurrency reason only
-when evidence says so. For the five first-attempt cancellations below,
-APT was active and test steps skipped. Their durations around job limits
-are consistent with timeout, but job metadata does not establish a
-definitive cause; they retain cancelled_unattributed. NET reports were
+when evidence says so. The five first-attempt cancellations below were
+timeouts: APT was still active, the test steps were skipped, and each
+check run carries GitHub's annotation "The job has exceeded the maximum
+execution time" of its limit (35m0s for NET, 40m0s for normal-image).
+The log itself only says "The operation was canceled" and the job ends
+"cancelled", so the reader takes the reason from the annotations. Copies
+of a job that a later attempt carries over without rerunning it have no
+annotations; they inherit their original's cause. NET reports were
 failures because their matrix evidence was incomplete. A compiler/test
 exit remains a failure, even if a separate phase or rerun later passes.
 
@@ -210,9 +214,9 @@ in the following table (open at /actions/runs/ID in this repository).
 - Cache restores: 0; ISO target events: 87; compile object events: 10905.
 - Runner minutes (complete timestamps): 250.1.
 - NET evidence: 55/59
-- Job 158876683881 (Network (dns-seeded, 1 and 4 vCPU)): cancelled, phase(s) dependencies, cause cancelled_unattributed.
+- Job 158876683881 (Network (dns-seeded, 1 and 4 vCPU)): cancelled, phase(s) dependencies, cause timeout.
 - Job 158900825191 (NET matrix evidence): failure, phase(s) evidence, cause step_failure.
-- Job 158876683840 (normal-image): cancelled, phase(s) dependencies, cause cancelled_unattributed.
+- Job 158876683840 (normal-image): cancelled, phase(s) dependencies, cause timeout.
 
 ### e16167d69a4e — first attempt (21 jobs)
 
@@ -234,9 +238,9 @@ in the following table (open at /actions/runs/ID in this repository).
 - Cache restores: 0; ISO target events: 89; compile object events: 11109.
 - Runner minutes (complete timestamps): 248.2.
 - NET evidence: 55/59
-- Job 158896308330 (Network (dns-seeded, 1 and 4 vCPU)): cancelled, phase(s) dependencies, cause cancelled_unattributed.
+- Job 158896308330 (Network (dns-seeded, 1 and 4 vCPU)): cancelled, phase(s) dependencies, cause timeout.
 - Job 158920143575 (NET matrix evidence): failure, phase(s) evidence, cause step_failure.
-- Job 158896307508 (normal-image): cancelled, phase(s) dependencies, cause cancelled_unattributed.
+- Job 158896307508 (normal-image): cancelled, phase(s) dependencies, cause timeout.
 
 ### 3bde40f68025 — first attempt (21 jobs)
 
@@ -258,7 +262,7 @@ in the following table (open at /actions/runs/ID in this repository).
 - Cache restores: 0; ISO target events: 93; compile object events: 10917.
 - Runner minutes (complete timestamps): 273.6.
 - NET evidence: 53/59
-- Job 158915943725 (Network (driver, 1 and 4 vCPU)): cancelled, phase(s) dependencies, cause cancelled_unattributed.
+- Job 158915943725 (Network (driver, 1 and 4 vCPU)): cancelled, phase(s) dependencies, cause timeout.
 - Job 158943310071 (NET matrix evidence): failure, phase(s) evidence, cause step_failure.
 
 ### f8401ebf155f — first attempt (21 jobs)
