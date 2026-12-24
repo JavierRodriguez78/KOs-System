@@ -14,7 +14,9 @@ on:
       - 'tools/ring3_net_gui_tabs.py'
       - 'tools/shell_scrollback_test.py'
       - 'tools/ci_install_qemu_deps.sh'
+      - 'tools/ci_dependency_cache.py'
       - '.github/actions/qemu-deps/**'
+      - 'tools/ci_phase.py'
       - '.github/workflows/web-http.yml'
   push:
     branches: [main]
@@ -31,7 +33,9 @@ on:
       - 'tools/ring3_net_gui_tabs.py'
       - 'tools/shell_scrollback_test.py'
       - 'tools/ci_install_qemu_deps.sh'
+      - 'tools/ci_dependency_cache.py'
       - '.github/actions/qemu-deps/**'
+      - 'tools/ci_phase.py'
       - '.github/workflows/web-http.yml'
   workflow_dispatch:
 permissions:

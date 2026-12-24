@@ -24,6 +24,11 @@ on:
       - 'disk/usr/share/desktop/browser.desktop'
       - 'tools/tests/portcheck_policy_test.cpp'
       - 'docker/**'
+      - 'tools/ci_install_qemu_deps.sh'
+      - 'tools/ci_dependency_cache.py'
+      - 'tools/ci_phase.py'
+      - '.github/actions/qemu-deps/**'
+      - '.github/workflows/ci-prepare-deps.yml'
       - '.github/workflows/portcheck.yml'
   push:
     branches: [main]
@@ -40,6 +45,11 @@ on:
       - 'tools/ring3_kcurses_top_test.py'
       - 'tools/ring3_help_test.py'
       - 'disk/usr/share/desktop/browser.desktop'
+      - 'tools/ci_install_qemu_deps.sh'
+      - 'tools/ci_dependency_cache.py'
+      - 'tools/ci_phase.py'
+      - '.github/actions/qemu-deps/**'
+      - '.github/workflows/ci-prepare-deps.yml'
       - '.github/workflows/portcheck.yml'
   workflow_dispatch:
 
@@ -47,12 +57,24 @@ permissions:
   contents: read
 
 jobs:
+  prepare-dependencies:
+    uses: ./.github/workflows/ci-prepare-deps.yml
+
   normal-image:
+    needs: prepare-dependencies
+    if: ${{ always() && !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
+      - name: Require prepared dependencies
+        if: needs.prepare-dependencies.result != 'success'
+        run: |
+          echo "::error::Dependency preparation failed; tests cannot run"
+          exit 1
       - uses: actions/checkout@v4
       - uses: ./.github/actions/qemu-deps
+        with:
+          artifact: kos-apt-base
       - name: Validate policy
         run: |
           g++ -std=c++17 -Wall -Wextra -Werror -I kernel/include tools/tests/portcheck_policy_test.cpp -o "$RUNNER_TEMP/portcheck-policy"
@@ -72,11 +94,20 @@ jobs:
           ' _ "$(id -u)" "$(id -g)" "$RUNNER_TEMP"
 
   help-without-portcheck:
+    needs: prepare-dependencies
+    if: ${{ always() && !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 18
     steps:
+      - name: Require prepared dependencies
+        if: needs.prepare-dependencies.result != 'success'
+        run: |
+          echo "::error::Dependency preparation failed; tests cannot run"
+          exit 1
       - uses: actions/checkout@v4
       - uses: ./.github/actions/qemu-deps
+        with:
+          artifact: kos-apt-base
       - name: Catalog reflects disabled manifest entries
         run: |
           sudo unshare --net bash -ec '
