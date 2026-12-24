@@ -512,8 +512,8 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
                             command("hardware_info_app --help")
                             visible("Usage: hardware_info_app")
                             command("hardware_info_app.elf")
-                            wait(lambda: "hardware_info_app.elf: command not found" in screen(),
-                                 "no legacy hardware executable by its long name")
+                            wait(lambda: "Ring 0 programs are disabled" in screen().rsplit("hardware_info_app.elf", 1)[-1],
+                                 "protected mode refuses legacy hardware executable")
                             command("lscpu.elf")
                             visible("Ring 0 programs are disabled")
                         if user_dns and dns_seed_mode == "denied":
