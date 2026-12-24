@@ -118,6 +118,37 @@ class EvidenceTests(unittest.TestCase):
                 proc.terminate()
                 proc.wait(timeout=8)
 
+    def test_actual_normal_image_guard_workflow_command(self):
+        # Execute the literal workflow command, not merely bash -n:
+        # shell syntax was valid even with the original nested quote bug.
+        root = TOOLS.parent
+        workflow = (root / ".github/workflows/ring3.yml").read_text()
+        line = next(line.strip() for line in workflow.splitlines()
+                    if " -- bash tools/ci_normal_image_guard.sh " in line)
+        kernel = self.root / "image with spaces.o"
+        import shlex
+        command = line.replace("/tmp/kos-normal/mykernel.bin", shlex.quote(str(kernel)))
+        self.assertNotEqual(command, line)
+        for symbol, expected in (("normal_image", 0), ("kos_media_user_begin", 1),
+                                 ("kos_ring3_elf_begin", 1)):
+            subprocess.run(["cc", "-c", "-x", "c", "-", "-o", str(kernel)],
+                           input=f"int {symbol};\n", text=True, check=True)
+            result = subprocess.run(["bash", "-ec", command], cwd=root, env=self.env,
+                                    capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, expected, result.stdout+result.stderr)
+            if expected:
+                self.assertIn("Test-only images must not be embedded", result.stdout+result.stderr)
+        subprocess.run(["strip", "--strip-all", str(kernel)], check=True)
+        stripped = subprocess.run(["bash", "-ec", command], cwd=root, env=self.env,
+                                  capture_output=True, text=True, timeout=10)
+        self.assertNotEqual(stripped.returncode, 0)
+        self.assertIn("Cannot verify a kernel without symbols", stripped.stdout+stripped.stderr)
+        kernel.write_text("invalid ELF")
+        result = subprocess.run(["bash", "-ec", command], cwd=root, env=self.env,
+                                capture_output=True, text=True, timeout=10)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("outcome=pass", result.stdout)
+
     def test_summary_never_passes_missing_running_or_forged_records(self):
         self.assertIn("No phase records",evidence.summarize(self.root))
         (self.root/"partial.json").write_text(json.dumps({"phase":"test","label":"synthetic",
