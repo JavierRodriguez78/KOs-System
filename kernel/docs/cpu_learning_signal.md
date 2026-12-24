@@ -110,4 +110,74 @@ chosen on the evaluation ones.
 
 ## Results
 
-*To be filled in by the validation run.*
+`python3 tools/cpu_learning_signal.py`, 2026-12-24, on the 50 recorded runs of
+#279 (30 scenarios: 15 training, 5 validation, 10 evaluation). The rule's
+thresholds chosen on the training scenarios are 20, 40 and 100 ms, as in #81.
+Each figure is the mean over the scenarios of a set and three seeds; a run is
+180 windows, #81's length.
+
+| p | Set | Direction right | Exact change | Frame time vs the rule alone | Background work vs the rule alone | Regret | Regret, rule alone |
+|---|---|---|---|---|---|---|---|
+| 0 | training | 47.3% | 39.9% | — | — | 0.295 | 0.295 |
+| 0 | validation | 62.7% | 62.0% | — | — | 0.252 | 0.252 |
+| 0 | evaluation | 73.7% | 72.4% | — | — | 0.254 | 0.254 |
+| 0.05 | training | 48.6% | 42.0% | +1.0% | +1.5% | 0.299 | 0.295 |
+| 0.05 | validation | 62.6% | 61.6% | +2.9% | +3.7% | 0.273 | 0.252 |
+| 0.05 | evaluation | 66.6% | 61.7% | +0.8% | +2.8% | 0.246 | 0.254 |
+| **0.1** | training | 49.6% | 39.7% | +1.0% | +2.4% | 0.302 | 0.295 |
+| **0.1** | validation | 59.7% | 59.6% | +2.9% | +4.0% | 0.259 | 0.252 |
+| **0.1** | evaluation | 72.7% | 70.1% | +1.0% | +3.8% | 0.242 | 0.254 |
+| 0.2 | training | 47.3% | 40.3% | +0.8% | +2.6% | 0.293 | 0.295 |
+| 0.2 | validation | 62.2% | 61.6% | +3.2% | +2.9% | 0.276 | 0.252 |
+| 0.2 | evaluation | 64.5% | 62.9% | +1.6% | +6.0% | 0.231 | 0.254 |
+
+A positive frame time is slower; positive background work is more work.
+
+- **In 3 minutes the signal is right in direction about half to three
+  quarters of the time.** Every step had a label: the rule starts at 100%, so
+  every load has observations there.
+- **Exploring costs little**: with p = 0.1 the program draws 1–3% slower than
+  under the rule alone, background work does 2–4% more, and the regret moves
+  by less than its spread between seeds. **It barely helps either, in 3
+  minutes**: one try every 30 windows gives about 4 tries a run.
+- **Where it fails is the light programs** (`small-*`, training): the rule
+  never lowers the quota for them, so the signal sees only 80–100% and puts
+  their target there, while it is 20–50%. That is the rule's own blind spot
+  (#81: "light programs that the rule's fixed thresholds miss"); ±5 points at
+  a time do not reach far from it.
+- **Loads**: the grouping did not split any of the 50 recorded runs, even
+  with the quota down to 20% and up to 12 background threads.
+
+### Afterwards: more time under one load
+
+*Not decided before measuring*: the same signal and exploration, with runs of
+15 and 30 minutes under one load. Nothing was chosen with it.
+
+| Windows | p | Training | Validation | Evaluation |
+|---|---|---|---|---|
+| 900 | 0 | 62.7% | 81.9% | 92.9% |
+| 900 | 0.1 | 72.1% | 78.0% | 92.9% |
+| 1800 | 0 | 65.6% | 84.3% | 96.2% |
+| 1800 | 0.1 | **76.7%** | 79.0% | 94.5% |
+
+(direction right). With time the signal approaches the true label where the
+rule goes, and exploration adds about 10 points where the rule does not go
+(training, with the light programs).
+
+### What this means for #476 and #478
+
+- The labels are good where the rule has been, and poor where it has not. The
+  model trained on them (#476) will at first learn the rule's habits; it can
+  only do better than the rule where exploration has shown it something.
+- So the model has to earn control in shadow (#478), with the gain measured on
+  real outcomes, not on these labels.
+- Wider exploration (±10 points, or more tries) would reach the light programs
+  sooner, at a cost not measured here. It stays as written until #480 shows
+  whether real use needs it.
+
+### Not done here
+
+- **Exploration in KOs.** The limits above are checked in the replay, not in
+  the kernel. The pilot does not explore yet, and the service still only
+  observes by default: putting the rule in charge with exploration is a change
+  of behaviour that waits for that decision.
