@@ -86,6 +86,9 @@ def parse_log(log):
         if not STAMP.match(raw):
             continue
         line = STAMP.sub("", raw).strip().replace("\r", "")
+        if line == "KOS_APT_REUSED all required tools; no APT network or installation":
+            need.append(0)
+            fetched.append(0)
         m = NEED.fullmatch(line)
         if m:
             need.append(byte_count(m[1], m[2]))

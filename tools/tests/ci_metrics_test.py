@@ -47,6 +47,11 @@ class Metrics(unittest.TestCase):
         self.assertEqual(r["metrics"], [{"phase":"build","label":"cmake","elapsed_ms":123,"rc":0}])
         self.assertNotIn("DO_NOT_RETAIN", json.dumps(r))
 
+    def test_apt_reused_is_measured_zero(self):
+        r = parse_log(log("KOS_APT_REUSED all required tools; no APT network or installation"))
+        self.assertEqual(r["apt_requested_bytes"], 0)
+        self.assertEqual(r["apt_fetch_reported_bytes"], 0)
+
     def test_failure_not_cancelled(self):
         r = summarize_job(job("failure","failure","Verify fault, pointer and ABI probes"), RUN,
                           log("KOS_CI_METRIC build_test cmake start",

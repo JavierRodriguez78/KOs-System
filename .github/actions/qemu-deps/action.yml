@@ -1,9 +1,12 @@
 name: QEMU build dependencies
 description: >
-  Install the packages shared by the QEMU jobs (tools/ci_install_qemu_deps.sh),
-  reusing the downloaded .deb files. The archive mirror is sometimes slow
-  enough that ~200 MB per job hits the job timeout; with the cache only the
-  first job of the week (or of a changed package list) downloads them.
+  Reuse compatible preinstalled QEMU/build tools and install only missing
+  dependencies for the selected profile, reusing authenticated .deb archives.
+  Bounded update/download attempts avoid spending a job timeout on a slow mirror.
+inputs:
+  profile:
+    description: Dependency profile (base or tls)
+    default: base
 runs:
   using: composite
   steps:
@@ -16,13 +19,16 @@ runs:
       uses: actions/cache/restore@v4
       with:
         path: ${{ steps.key.outputs.dir }}
-        key: kos-apt-${{ runner.os }}-${{ hashFiles('tools/ci_install_qemu_deps.sh') }}-${{ steps.key.outputs.week }}
+        key: kos-apt-${{ runner.os }}-${{ inputs.profile }}-${{ hashFiles('tools/ci_install_qemu_deps.sh') }}-${{ steps.key.outputs.week }}
         restore-keys: |
-          kos-apt-${{ runner.os }}-${{ hashFiles('tools/ci_install_qemu_deps.sh') }}-
+          kos-apt-${{ runner.os }}-${{ inputs.profile }}-${{ hashFiles('tools/ci_install_qemu_deps.sh') }}-
+          kos-apt-${{ runner.os }}-a37920a9dd9f5bcc303a2ca5f9990a47236e5c3cb241d506b0b0f08e8c4b4ad4-
     - shell: bash
       env:
         KOS_APT_CACHE: ${{ steps.key.outputs.dir }}
-      run: python3 -B tools/ci_phase.py dependencies apt -- bash tools/ci_install_qemu_deps.sh
+        KOS_APT_PROFILE: ${{ inputs.profile }}
+      run: python3 -B tools/ci_phase.py dependencies apt -- bash tools/ci_install_qemu_deps.sh "$KOS_APT_PROFILE"
+    # Legacy key is a migration bridge for #458; APT re-verifies packages.
     # Save right after installing, so a later test failure still keeps it.
     # Parallel jobs race for the same key; losing that race is harmless.
     - if: steps.restore.outputs.cache-hit != 'true'
