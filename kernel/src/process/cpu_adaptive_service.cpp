@@ -44,8 +44,9 @@ Pilot g_pilot;
 
 // All the memory the service can use
 static_assert(sizeof(Engine) + sizeof(Pilot) + sizeof(Trace) + kStackBytes <= 16384, "the adaptive service's memory budget");
-// A step's outcome is measured over the windows the pilot judges a change by
-static_assert(experience::kHorizon == kMeasureWindows, "the experience horizon (#474)");
+// A step's outcome is measured as the pilot judges a change: the window after
+// it left out, then kMeasureWindows windows
+static_assert(experience::kHorizon == kMeasureWindows && experience::kSkip == 1, "the experience horizon (#474)");
 
 // False: a model file's last load has not ended yet; try again later
 bool load_model(ModelSource m, const char* path) {

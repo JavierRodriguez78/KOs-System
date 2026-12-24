@@ -116,7 +116,9 @@ uint32_t Horizon::Close(uint32_t i, Entry* out, uint32_t k) {
     if (e.frame_windows) e.mean_frame_us = (uint32_t)(frame_sum_[i] / e.frame_windows);
     if (e.windows < kHorizon) e.flags |= kPartial;
     out[k] = e;
-    for (uint32_t j = i + 1; j < n_; ++j) { wait_[j - 1] = wait_[j]; frame_sum_[j - 1] = frame_sum_[j]; }
+    for (uint32_t j = i + 1; j < n_; ++j) {
+        wait_[j - 1] = wait_[j]; frame_sum_[j - 1] = frame_sum_[j]; seen_[j - 1] = seen_[j];
+    }
     --n_;
     return k + 1;
 }
@@ -130,17 +132,20 @@ uint32_t Horizon::Push(const adaptive::Record& r, Charge charge, Entry* out) {
     for (uint32_t i = 0; i < n_;) {
         Entry& e = wait_[i];
         if (!next) { k = Close(i, out, k); continue; }
-        ++e.windows;
-        if (r.frame_us != telemetry::kNone) { frame_sum_[i] += r.frame_us; ++e.frame_windows; }
-        e.background_units_sum += r.background_units;
-        e.quota_end_permille = step.quota_permille;
-        if (e.windows >= kHorizon) { k = Close(i, out, k); continue; }
+        if (++seen_[i] > kSkip) {
+            ++e.windows;
+            if (r.frame_us != telemetry::kNone) { frame_sum_[i] += r.frame_us; ++e.frame_windows; }
+            e.background_units_sum += r.background_units;
+            e.quota_end_permille = step.quota_permille;
+        }
+        if (seen_[i] >= kWait) { k = Close(i, out, k); continue; }
         ++i;
     }
     if (r.seq) last_seq_ = complete ? r.seq : 0;
-    if (complete && n_ < kHorizon) {
+    if (complete && n_ < kWait) {
         wait_[n_] = step;
         frame_sum_[n_] = 0;
+        seen_[n_] = 0;
         ++n_;
     }
     return k;

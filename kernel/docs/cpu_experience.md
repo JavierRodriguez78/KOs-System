@@ -18,13 +18,17 @@ One record per step with a complete sample (`sample=ok`), 64 bytes:
   frame time, free and total RAM, background CPU and the quota in force;
 - **the proposals**: the rule's and the model's change (−10 … +10 points, or
   none), and who was in charge of the quota (nobody, the rule, the model);
-- **the outcome** over the next **5 windows**: how many were complete, how
-  many had a frame time, the mean frame time, the background work done (the
-  sum of `background_units`) and the quota at the end.
+- **the outcome** over **5 windows, after leaving out the next one**: how
+  many were complete, how many had a frame time, the mean frame time, the
+  background work done (the sum of `background_units`) and the quota at the
+  end.
 
-The 5 windows were decided before measuring: they are the windows the pilot
-averages to judge a change (`kMeasureWindows`, #83), and the service checks
-that both stay equal when KOs is compiled. A window that is not the next one,
+Both numbers were decided before measuring, as the pilot judges a change
+(#83): a change made at a step runs for only part of the next window, so the
+pilot skips it (`skip_`), then averages 5 (`kMeasureWindows`). The collection
+of #81 also leaves out the first window at each quota. The service checks
+that the store and the pilot stay equal when KOs is compiled. A window that is
+not the next one,
 or not complete, ends the steps still waiting: they are written with fewer
 windows and the `partial` flag. So does a stop of the service.
 
@@ -78,7 +82,7 @@ Little-endian. Bytes 60–63 are the CRC-32 of bytes 0–59.
 | 36 | 4 | ram_total_kib | |
 | 40 | 4 | background_units | in its own window |
 | 44 | 2 | frames | at most 65,534 |
-| 46 | 1 | windows | of the outcome, 0 to 5 |
+| 46 | 1 | windows | of the outcome, 0 to 5 (the skipped one not counted) |
 | 47 | 1 | frame_windows | of them, with a frame time |
 | 48 | 4 | mean_frame_us | over those; 0xFFFFFFFF: none |
 | 52 | 4 | background_units_sum | over the outcome's windows |
@@ -97,7 +101,7 @@ know.
 - **A thread of its own, `cpu-experience`**, at low priority on any CPU, writes
   the records in **batches of 32** (2 KiB), or what there is after a minute.
   The disk never takes the service's time, and FAT32 gets a 16 KiB stack.
-- **Memory**: up to 64 records waiting in memory, plus the 5 steps waiting for
+- **Memory**: up to 64 records waiting in memory, plus the 6 steps waiting for
   their outcome, checked when KOs is compiled (8 KiB at most, outside the
   writer's stack). With no room, records are dropped and counted.
 - A power cut loses what was still in memory: at most a batch and a minute.
