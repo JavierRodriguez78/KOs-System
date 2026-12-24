@@ -72,7 +72,7 @@ HOST = (
 UNITS = (
     "ci_metrics_test.py", "ci_install_qemu_deps_test.sh", "ci_dependency_cache_test.py",
     "ci_evidence_test.py", "ci_ccache_test.py", "ci_image_bundle_test.py",
-    "ci_ring3_shards_test.py", "ci_selection_test.py",
+    "ci_ring3_shards_test.py", "ci_selection_test.py", "ci_nightly_test.py",
 )
 MAX_RECEIPT = 32 * 1024
 

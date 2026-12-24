@@ -80,6 +80,7 @@ jobs:
             ${{ runner.temp }}/kos-net-integration.*/results.tsv
             ${{ runner.temp }}/kos-net-integration.*/identity.tsv
           if-no-files-found: warn
+          retention-days: 7
           overwrite: true
       - name: Compiler cache statistics on failure
         if: failure()
@@ -140,6 +141,7 @@ jobs:
           path: net-matrix-report.md
           overwrite: true
           if-no-files-found: warn
+          retention-days: 7
       - name: Publish CI phase evidence
         if: always()
         timeout-minutes: 3

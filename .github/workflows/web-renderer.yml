@@ -52,6 +52,7 @@ jobs:
           name: renderer-qemu-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/renderer-qemu.log
           if-no-files-found: warn
+          retention-days: 7
       - name: Compiler cache statistics on failure
         if: failure()
         continue-on-error: true

@@ -5,6 +5,9 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+  schedule:
+    # UTC, away from the busiest top-of-hour schedules.
+    - cron: "23 2 * * *"
 
 permissions:
   contents: read
@@ -243,3 +246,50 @@ jobs:
             echo "::error::CI coverage failed, was skipped or was cancelled"
             exit 1
           fi
+
+  nightly:
+    # Same mandatory suites as main/PR CI; never run this reporting job on a PR.
+    name: Nightly regression report
+    needs: [selection, coverage, isolation]
+    if: ${{ always() && !cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test nightly evidence validation
+        run: python3 -B tools/tests/ci_nightly_test.py
+      - name: Download same-run NET report
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/download-artifact@v4
+        with:
+          name: net-matrix-report
+          path: ${{ runner.temp }}/nightly-net
+      - name: Measure and require complete nightly coverage
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_SELECTION_RESULT: ${{ needs.selection.result }}
+          CI_SELECTION_MODE: ${{ needs.selection.outputs.mode }}
+          CI_COVERAGE_RESULT: ${{ needs.coverage.result }}
+          CI_ISOLATION_RESULT: ${{ needs.isolation.result }}
+        run: |
+          set -o pipefail
+          python3 -B tools/ci_nightly.py --net-report "$RUNNER_TEMP/nightly-net/net-matrix-report.md" \
+            --output "$RUNNER_TEMP/nightly-results" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Retain numeric metrics and nightly verdict
+        if: always()
+        timeout-minutes: 2
+        uses: actions/upload-artifact@v4
+        with:
+          name: kos-nightly-metrics-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/nightly-results/
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true

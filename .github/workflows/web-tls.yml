@@ -85,6 +85,7 @@ jobs:
             ${{ runner.temp }}/ca-host.log
             ${{ runner.temp }}/ca-qemu.log
           if-no-files-found: warn
+          retention-days: 7
       - name: Compiler cache statistics on failure
         if: failure()
         continue-on-error: true
