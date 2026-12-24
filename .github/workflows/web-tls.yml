@@ -15,11 +15,14 @@ on:
       - 'kernel/src/kernel/utc_policy.cpp'
       - 'kernel/cmake/**'
       - 'tools/ci_install_qemu_deps.sh'
+      - 'tools/ci_dependency_cache.py'
+      - 'tools/ci_pinned_downloads.py'
       - '.github/actions/qemu-deps/**'
       - 'kernel/arch/x86/hardware/interrupts/user_syscall.cpp'
       - 'tools/web_tls*'
       - 'tools/web_ca*'
       - 'tools/tests/web_tls_host_client.c'
+      - 'tools/ci_phase.py'
       - '.github/workflows/web-tls.yml'
   push:
     branches: [main]
@@ -36,11 +39,14 @@ on:
       - 'kernel/src/kernel/utc_policy.cpp'
       - 'kernel/cmake/**'
       - 'tools/ci_install_qemu_deps.sh'
+      - 'tools/ci_dependency_cache.py'
+      - 'tools/ci_pinned_downloads.py'
       - '.github/actions/qemu-deps/**'
       - 'kernel/arch/x86/hardware/interrupts/user_syscall.cpp'
       - 'tools/web_tls*'
       - 'tools/web_ca*'
       - 'tools/tests/web_tls_host_client.c'
+      - 'tools/ci_phase.py'
       - '.github/workflows/web-tls.yml'
   workflow_dispatch:
 
@@ -61,16 +67,29 @@ jobs:
         uses: ./.github/actions/qemu-deps
         with:
           profile: tls
-      - name: Fetch pinned upstream archive
+      - id: pinned-key
+        name: Identify pinned downloads
         run: |
-          python3 -B tools/ci_phase.py external_download mbedtls -- curl -fL --retry 2 -o "$RUNNER_TEMP/mbedtls-4.1.2.tar.bz2" https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-4.1.2/mbedtls-4.1.2.tar.bz2
-          printf '%s  %s\n' 392215e5e4846df04e2f4c4516079303bd73edde837d8f3e68fb4d4d7ddf0126 "$RUNNER_TEMP/mbedtls-4.1.2.tar.bz2" | sha256sum -c
-          printf "KOS_CI_BYTES mbedtls %s\n" "$(stat -c %s "$RUNNER_TEMP/mbedtls-4.1.2.tar.bz2")"
-      - name: Fetch pinned Mozilla CA snapshot
-        run: |
-          python3 -B tools/ci_phase.py external_download mozilla-ca -- curl -fL --retry 2 -o "$RUNNER_TEMP/cacert.pem" https://curl.se/ca/cacert-2026-12-03.pem
-          printf '%s  %s\n' e356a5219f234da64b8589947e3a6f1ed9fc0906358c8d354d804bf3c0ff2f12 "$RUNNER_TEMP/cacert.pem" | sha256sum -c
-          printf "KOS_CI_BYTES mozilla-ca %s\n" "$(stat -c %s "$RUNNER_TEMP/cacert.pem")"
+          echo "path=$RUNNER_TEMP/kos-pinned-cache" >> "$GITHUB_OUTPUT"
+          echo "key=kos-pinned-v1-trusted-$(python3 -B tools/ci_pinned_downloads.py key)-$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+          echo "prefix=kos-pinned-v1-trusted-$(python3 -B tools/ci_pinned_downloads.py key)-" >> "$GITHUB_OUTPUT"
+      - id: pinned-restore
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ steps.pinned-key.outputs.path }}
+          key: ${{ steps.pinned-key.outputs.key }}
+          restore-keys: ${{ steps.pinned-key.outputs.prefix }}
+      - name: Verify or fetch pinned TLS and CA archives
+        env:
+          PINNED_CACHE: ${{ steps.pinned-key.outputs.path }}
+        run: python3 -B tools/ci_pinned_downloads.py fetch --cache "$PINNED_CACHE" --output "$RUNNER_TEMP"
+      - if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.pinned-restore.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ steps.pinned-key.outputs.path }}
+          key: ${{ steps.pinned-key.outputs.key }}
       - name: Build and verify with no external network
         run: |
           sudo unshare --net bash -ec '

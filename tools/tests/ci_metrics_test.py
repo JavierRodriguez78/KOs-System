@@ -52,6 +52,21 @@ class Metrics(unittest.TestCase):
         self.assertEqual(r["apt_requested_bytes"], 0)
         self.assertEqual(r["apt_fetch_reported_bytes"], 0)
 
+    def test_structured_cache_evidence(self):
+        r = parse_log(log("KOS_DEP_CACHE hit count=141 bytes=143477098",
+                          "KOS_DEP_CACHE rejected count=0 bytes=0",
+                          "KOS_DEP_CACHE bypass count=0 bytes=0",
+                          "KOS_DEP_AUTH accepted=140 rejected=1",
+                          "KOS_PINNED_CACHE mbedtls hit bytes=6552353",
+                          "KOS_PINNED_CACHE mozilla-ca rejected bytes=189475",
+                          "KOS_DEP_CACHE secret count=1 bytes=7"))
+        self.assertEqual(len(r["dependency_cache"]), 3)
+        self.assertEqual(r["dependency_cache"][0]["bytes"], 143477098)
+        self.assertEqual(r["dependency_auth"], [{"accepted":140,"rejected":1}])
+        self.assertEqual(r["pinned_cache"]["mbedtls"], {"outcome":"hit","bytes":6552353})
+        self.assertEqual(r["pinned_cache"]["mozilla-ca"]["outcome"], "rejected")
+        self.assertNotIn("secret", json.dumps(r))
+
     def test_failure_not_cancelled(self):
         r = summarize_job(job("failure","failure","Verify fault, pointer and ABI probes"), RUN,
                           log("KOS_CI_METRIC build_test cmake start",

@@ -14,7 +14,12 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  prepare-dependencies:
+    uses: ./.github/workflows/ci-prepare-deps.yml
+
   isolation:
+    needs: prepare-dependencies
+    if: ${{ always() && !cancelled() }}
     name: Ring 3 isolation (${{ matrix.cpus }} vCPU)
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -25,15 +30,23 @@ jobs:
     env:
       KOS_QEMU_CPUS: "${{ matrix.cpus }}"
     steps:
+      - name: Require prepared dependencies
+        if: needs.prepare-dependencies.result != 'success'
+        run: |
+          echo "::error::Dependency preparation failed; tests cannot run"
+          exit 1
       - uses: actions/checkout@v4
       - name: Install build and emulation tools
         uses: ./.github/actions/qemu-deps
+        with:
+          artifact: kos-apt-base
 
       - name: Verify CI metric parsing and exit status
         if: matrix.cpus == 1
         run: |
           python3 -B tools/tests/ci_metrics_test.py
           bash tools/tests/ci_install_qemu_deps_test.sh
+          python3 -B tools/tests/ci_dependency_cache_test.py
 
       - name: Verify the normal ISO and launch policy
         run: |

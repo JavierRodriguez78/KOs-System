@@ -1,39 +1,101 @@
 name: QEMU build dependencies
-description: >
-  Reuse compatible preinstalled QEMU/build tools and install only missing
-  dependencies for the selected profile, reusing authenticated .deb archives.
-  Bounded update/download attempts avoid spending a job timeout on a slow mirror.
+description: Restore verified archives, prepare once per fan-out, and install only missing tools.
 inputs:
   profile:
     description: Dependency profile (base or tls)
     default: base
+  mode:
+    description: prepare downloads only; install verifies actual tools
+    default: install
+  artifact:
+    description: Job-local workflow-run artifact to upload (prepare) or download (install)
+    default: ''
 runs:
   using: composite
   steps:
-    - id: key
+    - id: context
       shell: bash
+      env:
+        PROFILE: ${{ inputs.profile }}
+        MODE: ${{ inputs.mode }}
       run: |
-        echo "dir=$RUNNER_TEMP/kos-apt-archives" >> "$GITHUB_OUTPUT"
-        echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+        case "$MODE" in prepare|install) ;; *) exit 2 ;; esac
+        key=$(python3 -B tools/ci_dependency_cache.py key --profile "$PROFILE")
+        echo "key=kos-apt-v2-trusted-${key}-$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+        echo "prefix=kos-apt-v2-trusted-${key}-" >> "$GITHUB_OUTPUT"
+        echo "cache=$RUNNER_TEMP/kos-apt-cache" >> "$GITHUB_OUTPUT"
+        archives=$(mktemp -d "$RUNNER_TEMP/kos-apt-archives.XXXXXX")
+        chmod 755 "$archives"
+        echo "archives=$archives" >> "$GITHUB_OUTPUT"
+        plan=$(bash tools/ci_install_qemu_deps.sh "$PROFILE" plan)
+        printf '%s\n' "$plan"
+        if grep -Eq '^KOS_APT_PLAN profile=(base|tls) requested=0$' <<<"$plan"; then
+          echo "need=false" >> "$GITHUB_OUTPUT"
+        else
+          echo "need=true" >> "$GITHUB_OUTPUT"
+        fi
+    - id: from-artifact
+      if: steps.context.outputs.need == 'true' && inputs.mode == 'install' && inputs.artifact != ''
+      continue-on-error: true
+      uses: actions/download-artifact@v4
+      with:
+        name: ${{ inputs.artifact }}
+        path: ${{ steps.context.outputs.cache }}
     - id: restore
+      if: steps.context.outputs.need == 'true' && (inputs.mode == 'prepare' || inputs.artifact == '' || steps.from-artifact.outcome != 'success')
+      continue-on-error: true
       uses: actions/cache/restore@v4
       with:
-        path: ${{ steps.key.outputs.dir }}
-        key: kos-apt-${{ runner.os }}-${{ inputs.profile }}-${{ hashFiles('tools/ci_install_qemu_deps.sh') }}-${{ steps.key.outputs.week }}
-        restore-keys: |
-          kos-apt-${{ runner.os }}-${{ inputs.profile }}-${{ hashFiles('tools/ci_install_qemu_deps.sh') }}-
-          kos-apt-${{ runner.os }}-a37920a9dd9f5bcc303a2ca5f9990a47236e5c3cb241d506b0b0f08e8c4b4ad4-
+        path: ${{ steps.context.outputs.cache }}
+        key: ${{ steps.context.outputs.key }}
+        restore-keys: ${{ steps.context.outputs.prefix }}
     - shell: bash
       env:
-        KOS_APT_CACHE: ${{ steps.key.outputs.dir }}
+        PROFILE: ${{ inputs.profile }}
+        ARCHIVES: ${{ steps.context.outputs.archives }}
+        CACHE: ${{ steps.context.outputs.cache }}
+        NEED: ${{ steps.context.outputs.need }}
+      run: |
+        if [[ "$NEED" == true ]]; then
+          python3 -B tools/ci_dependency_cache.py restore --profile "$PROFILE" --cache "$CACHE" --archives "$ARCHIVES"
+        else
+          echo "KOS_DEP_CACHE bypass count=0 bytes=0"
+        fi
+    - shell: bash
+      env:
+        KOS_APT_CACHE: ${{ steps.context.outputs.archives }}
         KOS_APT_PROFILE: ${{ inputs.profile }}
-      run: python3 -B tools/ci_phase.py dependencies apt -- bash tools/ci_install_qemu_deps.sh "$KOS_APT_PROFILE"
-    # Legacy key is a migration bridge for #458; APT re-verifies packages.
-    # Save right after installing, so a later test failure still keeps it.
-    # Parallel jobs race for the same key; losing that race is harmless.
-    - if: steps.restore.outputs.cache-hit != 'true'
+        MODE: ${{ inputs.mode }}
+      run: python3 -B tools/ci_phase.py dependencies apt -- bash tools/ci_install_qemu_deps.sh "$KOS_APT_PROFILE" "$MODE"
+    - id: seal
+      if: inputs.mode == 'prepare' || (steps.context.outputs.need == 'true' && inputs.artifact == '' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.restore.outputs.cache-hit != 'true')
+      shell: bash
+      env:
+        PROFILE: ${{ inputs.profile }}
+        ARCHIVES: ${{ steps.context.outputs.archives }}
+        CACHE: ${{ steps.context.outputs.cache }}
+      run: |
+        staging=$(mktemp -d "$RUNNER_TEMP/kos-apt-sealed.XXXXXX")
+        python3 -B tools/ci_dependency_cache.py seal --profile "$PROFILE" --archives "$ARCHIVES" --cache "$staging"
+        if [[ -e "$CACHE" || -L "$CACHE" ]]; then
+          previous=$(mktemp -d "$RUNNER_TEMP/kos-apt-previous.XXXXXX")
+          mv -- "$CACHE" "$previous/restored"
+        fi
+        mv -- "$staging" "$CACHE"
+    # Cache writes are restricted to trusted main. PRs only consume a cache or
+    # a sealed, immutable artifact produced within the same workflow run.
+    - if: steps.context.outputs.need == 'true' && steps.seal.outcome == 'success' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.restore.outputs.cache-hit != 'true'
       continue-on-error: true
       uses: actions/cache/save@v4
       with:
-        path: ${{ steps.key.outputs.dir }}
-        key: ${{ steps.restore.outputs.cache-primary-key }}
+        path: ${{ steps.context.outputs.cache }}
+        key: ${{ steps.context.outputs.key }}
+    - if: inputs.mode == 'prepare' && inputs.artifact != ''
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ inputs.artifact }}
+        path: ${{ steps.context.outputs.cache }}
+        if-no-files-found: error
+        retention-days: 1
+        compression-level: 0
+        overwrite: true
