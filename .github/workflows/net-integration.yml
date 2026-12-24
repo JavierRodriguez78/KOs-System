@@ -11,6 +11,7 @@ permissions:
 
 env:
   KOS_CI_CCACHE: ${{ vars.KOS_CI_CCACHE || '1' }}
+  KOS_CI_REUSE_IMAGES: ${{ vars.KOS_CI_REUSE_IMAGES || '1' }}
 
 concurrency:
   group: net-integration-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
@@ -64,8 +65,8 @@ jobs:
             exec setpriv --reuid "$1" --regid "$2" --init-groups \
               env "TMPDIR=$3" "NET_GROUP=$4" "JOBS=$5" KOS_CI_METRICS=1 \
               KOS_CI_EVIDENCE_DIR="$3/kos-ci-evidence" KOS_CI_JOB_DEADLINE="$6" \
-              KOS_CI_REVISION="$7" KOS_CI_RUN_ID="$8" KOS_CI_ATTEMPT="$9" bash tools/ci_ccache_env.sh "$3/kos-ccache.env" make net-integration-test
-          ' _ "$(id -u)" "$(id -g)" "$TMPDIR" "$NET_GROUP" "$JOBS" "$KOS_CI_JOB_DEADLINE" "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+              KOS_CI_REVISION="$7" KOS_CI_RUN_ID="$8" KOS_CI_ATTEMPT="$9" KOS_CI_REUSE_IMAGES="${10}" bash tools/ci_ccache_env.sh "$3/kos-ccache.env" make net-integration-test
+          ' _ "$(id -u)" "$(id -g)" "$TMPDIR" "$NET_GROUP" "$JOBS" "$KOS_CI_JOB_DEADLINE" "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$KOS_CI_REUSE_IMAGES"
       - name: Upload configure and test logs
         if: always()
         uses: actions/upload-artifact@v4

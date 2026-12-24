@@ -37,6 +37,13 @@ if("$ENV{KOS_CI_CCACHE}" STREQUAL "1" AND NOT "$ENV{KOS_CCACHE_EXECUTABLE}" STRE
 endif()
 set(KOS_HOST_COMPILE python3 -B "${KOS_ROOT_DIR}/../tools/ci_compile.py")
 
+# CI consumers use only a manifest-verified read-only copy of one specific
+# image profile. Normal/local builds leave this setting empty.
+set(KOS_CI_PREBUILT_PROFILE "" CACHE STRING "Internal CI verified image profile")
+if(KOS_CI_PREBUILT_PROFILE AND NOT KOS_CI_PREBUILT_PROFILE MATCHES "^(normal|ring3-probes|ring3-media)$")
+    message(FATAL_ERROR "Unknown CI prebuilt image profile")
+endif()
+
 # Kernel sources
 set(KERNEL_ASM_SOURCES
     ${KOS_SRC_DIR}/loader.s
@@ -1006,6 +1013,9 @@ endif()
 # Link kernel using ld and the provided linker script
 set(KERNEL_BIN ${CMAKE_BINARY_DIR}/mykernel.bin)
 
+if(KOS_CI_PREBUILT_PROFILE)
+    add_custom_target(kernel_bin)
+else()
 add_custom_command(
     OUTPUT ${KERNEL_BIN}
     # libgfx3d is linked in too: the syscall table offers it to programs that
@@ -1024,6 +1034,8 @@ add_custom_target(kernel_bin ALL DEPENDS ${KERNEL_BIN})
 add_custom_command(TARGET kernel_bin POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy ${KERNEL_BIN} ${KOS_ROOT_DIR}/mykernel.bin
 )
+
+endif()
 
 # -----------------------
 # Applications (.elf) build
@@ -1588,7 +1600,9 @@ endforeach()
 add_custom_target(apps DEPENDS ${KOS_APP_TARGETS})
 
 # Ensure apps are built before kernel
-add_dependencies(kernel_bin apps)
+if(NOT KOS_CI_PREBUILT_PROFILE)
+    add_dependencies(kernel_bin apps)
+endif()
 
 # -----------------------
 # ISO generation
@@ -1605,6 +1619,14 @@ endif()
 set(KOS_GRUB_CONFIG "${CMAKE_CURRENT_BINARY_DIR}/grub.cfg")
 configure_file("${KOS_ROOT_DIR}/arch/x86/boot/grub-cmake.cfg" "${KOS_GRUB_CONFIG}" @ONLY)
 
+if(KOS_CI_PREBUILT_PROFILE)
+    add_custom_target(ci_verified_images
+        COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ci_image_bundle.py" verify-local
+                --profile "${KOS_CI_PREBUILT_PROFILE}" --build-dir "${CMAKE_BINARY_DIR}"
+        VERBATIM)
+    add_dependencies(kernel_bin ci_verified_images)
+    add_custom_target(iso DEPENDS ci_verified_images)
+else()
 add_custom_command(
     OUTPUT ${ISO_OUT}
     COMMAND ${CMAKE_COMMAND} -E rm -rf ${ISO_DIR}
@@ -1624,6 +1646,8 @@ add_custom_command(TARGET iso POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E make_directory ${KOS_ROOT_DIR}/../output
     COMMAND ${CMAKE_COMMAND} -E copy ${ISO_OUT} ${KOS_ROOT_DIR}/../output/mykernel.iso
 )
+
+endif()
 
 # -----------------------
 # QEMU helpers
@@ -1763,6 +1787,9 @@ list(REMOVE_DUPLICATES KOS_DISK_SYSTEM_BIN_DEPS)
 add_custom_target(system_bin_images DEPENDS ${KOS_DISK_SYSTEM_BIN_DEPS})
 add_dependencies(kernel_objs system_bin_images)
 
+if(KOS_CI_PREBUILT_PROFILE)
+    add_custom_target(diskimg DEPENDS ci_verified_images)
+else()
 add_custom_command(
     OUTPUT "${KOS_SEED}"
     COMMAND python3 "${KOS_DISK_TOOL}" build --outdir "${KOS_ARTIFACT_DIR}"
@@ -1771,6 +1798,8 @@ add_custom_command(
     COMMENT "Building a new FAT32 template (no changes to disk.img)"
     VERBATIM)
 add_custom_target(diskimg DEPENDS "${KOS_SEED}")
+
+endif()
 
 add_custom_command(
     OUTPUT "${KOS_VFAT_FIXTURE}"

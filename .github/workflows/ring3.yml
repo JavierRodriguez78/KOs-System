@@ -11,6 +11,7 @@ permissions:
 
 env:
   KOS_CI_CCACHE: ${{ vars.KOS_CI_CCACHE || '1' }}
+  KOS_CI_REUSE_IMAGES: ${{ vars.KOS_CI_REUSE_IMAGES || '1' }}
 
 concurrency:
   group: ring3-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
@@ -20,8 +21,17 @@ jobs:
   prepare-dependencies:
     uses: ./.github/workflows/ci-prepare-deps.yml
 
-  isolation:
+  prepare-images:
     needs: prepare-dependencies
+    if: vars.KOS_CI_REUSE_IMAGES != '0'
+    uses: ./.github/workflows/ci-build-images.yml
+    with:
+      profiles: normal,ring3-probes,ring3-media
+      artifact: kos-ring3-images
+      dependency_artifact: kos-apt-base
+
+  isolation:
+    needs: [prepare-dependencies, prepare-images]
     if: ${{ always() && !cancelled() }}
     name: Ring 3 isolation (${{ matrix.cpus }} vCPU)
     runs-on: ubuntu-24.04
@@ -43,6 +53,11 @@ jobs:
         run: |
           echo "::error::Dependency preparation failed; tests cannot run"
           exit 1
+      - name: Require prepared image profiles
+        if: vars.KOS_CI_REUSE_IMAGES != '0' && needs.prepare-images.result != 'success'
+        run: |
+          echo "::error::Image preparation failed; tests cannot use unverified inputs"
+          exit 1
       - name: Install build and emulation tools
         timeout-minutes: 12
         uses: ./.github/actions/qemu-deps
@@ -55,6 +70,22 @@ jobs:
         with:
           profile: ring3-${{ matrix.cpus }}
 
+      - name: Start image download measurement
+        if: vars.KOS_CI_REUSE_IMAGES != '0'
+        run: echo "KOS_IMAGE_DOWNLOAD_START=$(date +%s%3N)" >> "$GITHUB_ENV"
+      - name: Download image profiles from this workflow run
+        if: vars.KOS_CI_REUSE_IMAGES != '0'
+        timeout-minutes: 3
+        uses: actions/download-artifact@v4
+        with:
+          name: kos-ring3-images
+          path: ${{ runner.temp }}/kos-ring3-images
+      - name: Record image download cost
+        if: vars.KOS_CI_REUSE_IMAGES != '0'
+        run: |
+          bytes=$(du -sb "$RUNNER_TEMP/kos-ring3-images" | cut -f1)
+          echo "KOS_IMAGE_TRANSFER direction=download raw_bytes=$bytes elapsed_ms=$(($(date +%s%3N)-KOS_IMAGE_DOWNLOAD_START))"
+
       - name: Verify CI metric parsing and exit status
         if: matrix.cpus == 1
         run: |
@@ -64,6 +95,7 @@ jobs:
           python3 -B tools/tests/ci_dependency_cache_test.py
           python3 -B tools/tests/ci_evidence_test.py
           python3 -B tools/tests/ci_ccache_test.py
+          python3 -B tools/tests/ci_image_bundle_test.py
           '
 
       - name: Verify the normal ISO and launch policy
@@ -82,8 +114,12 @@ jobs:
           python3 -B tools/ci_phase.py test host-test --limit 1m -- /tmp/kos-cpustat-test
           python3 -B tools/ci_phase.py build host-compile --limit 1m -- python3 -B tools/ci_compile.py cc -std=c11 -Wall -Wextra -Werror -I kernel/include tools/tests/cpuload_command_test.c -o /tmp/kos-cpuload-test
           python3 -B tools/ci_phase.py test host-test --limit 1m -- /tmp/kos-cpuload-test
-          python3 -B tools/ci_phase.py configure cmake --limit 2m -- cmake -S . -B /tmp/kos-normal
-          python3 -B tools/ci_phase.py build ring3-normal --limit 4m -- cmake --build /tmp/kos-normal --parallel 4 --target iso diskimg
+          if [[ "$KOS_CI_REUSE_IMAGES" != 0 ]]; then
+            python3 -B tools/ci_phase.py configure image-normal-import --limit 2m -- python3 -B tools/ci_image_bundle.py consume --profile normal --bundle "$RUNNER_TEMP/kos-ring3-images/normal" --build-dir /tmp/kos-normal
+          else
+            python3 -B tools/ci_phase.py configure cmake --limit 2m -- cmake -S . -B /tmp/kos-normal
+            python3 -B tools/ci_phase.py build ring3-normal --limit 4m -- cmake --build /tmp/kos-normal --parallel 4 --target iso diskimg
+          fi
           python3 -B tools/ci_phase.py build_test ring3-normal --limit 55m -- cmake --build /tmp/kos-normal --parallel 4 \
             --target ring3-policy-test ring3-user-io-test ring3-net-test ring3-monitor-test ring3-memtest-test ring3-fputest-test ring3-smpbench-test ring3-hardware-test ring3-ping-test ring3-traceroute-test ring3-kcc-ide-test ring3-kcc-bin-test ring3-runuser-bin-test ring3-process-bin-test ring3-process-control-test ring3-sleep-yield-test ring3-net-diag-bin-test ring3-cpustat-bin-test ring3-cpuload-test ring3-cpumodel-test ring3-cpu-admin-test ring3-gpu-bin-test ring3-gpu-scene-test telemetry_tests cpu-model-file-test
           python3 -B tools/ci_phase.py test host-test --limit 1m -- bash tools/ci_normal_image_guard.sh /tmp/kos-normal/mykernel.bin
@@ -92,10 +128,14 @@ jobs:
         env:
           KOS_REQUIRE_SMP_PROBES: "1"
         run: |
-          python3 -B tools/ci_phase.py configure cmake --limit 2m -- cmake -S . -B /tmp/kos-probes \
-            -DKOS_RING3_PAGING_TEST=ON -DKOS_RING3_TSS_TEST=ON \
-            -DKOS_RING3_SMP_TEST=ON -DKOS_RING3_PROCESS_TEST=ON \
-            -DKOS_RING3_KCC_TEST=ON
+          if [[ "$KOS_CI_REUSE_IMAGES" != 0 ]]; then
+            python3 -B tools/ci_phase.py configure image-probes-import --limit 2m -- python3 -B tools/ci_image_bundle.py consume --profile ring3-probes --bundle "$RUNNER_TEMP/kos-ring3-images/ring3-probes" --build-dir /tmp/kos-probes
+          else
+            python3 -B tools/ci_phase.py configure cmake --limit 2m -- cmake -S . -B /tmp/kos-probes \
+              -DKOS_RING3_PAGING_TEST=ON -DKOS_RING3_TSS_TEST=ON \
+              -DKOS_RING3_SMP_TEST=ON -DKOS_RING3_PROCESS_TEST=ON \
+              -DKOS_RING3_KCC_TEST=ON
+          fi
           python3 -B tools/ci_phase.py build_test ring3-probes --limit 4m -- cmake --build /tmp/kos-probes --parallel 4 --target ring3-process-test
 
       - name: Verify fault, pointer and ABI probes
@@ -121,8 +161,19 @@ jobs:
 
       - name: Verify graphical and PCM isolation
         run: |
-          python3 -B tools/ci_phase.py configure cmake --limit 2m -- cmake -S . -B /tmp/kos-media -DKOS_RING3_MEDIA_TEST=ON
+          if [[ "$KOS_CI_REUSE_IMAGES" != 0 ]]; then
+            python3 -B tools/ci_phase.py configure image-media-import --limit 2m -- python3 -B tools/ci_image_bundle.py consume --profile ring3-media --bundle "$RUNNER_TEMP/kos-ring3-images/ring3-media" --build-dir /tmp/kos-media
+          else
+            python3 -B tools/ci_phase.py configure cmake --limit 2m -- cmake -S . -B /tmp/kos-media -DKOS_RING3_MEDIA_TEST=ON
+          fi
           python3 -B tools/ci_phase.py build_test ring3-media --limit 4m -- cmake --build /tmp/kos-media --parallel 4 --target ring3-media-test
+      - name: Verify all consumed images remain unchanged
+        if: vars.KOS_CI_REUSE_IMAGES != '0' && success()
+        timeout-minutes: 2
+        run: |
+          python3 -B tools/ci_phase.py evidence image-postcheck --limit 1m -- python3 -B tools/ci_image_bundle.py verify-local --profile normal --build-dir /tmp/kos-normal
+          python3 -B tools/ci_phase.py evidence image-postcheck --limit 1m -- python3 -B tools/ci_image_bundle.py verify-local --profile ring3-probes --build-dir /tmp/kos-probes
+          python3 -B tools/ci_phase.py evidence image-postcheck --limit 1m -- python3 -B tools/ci_image_bundle.py verify-local --profile ring3-media --build-dir /tmp/kos-media
       - name: Compiler cache statistics on failure
         if: failure()
         continue-on-error: true

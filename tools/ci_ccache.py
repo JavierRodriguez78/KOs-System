@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 KEY_FILES = (
     "CMakeLists.txt", "CMakePresets.json", "kernel/cmake/CMakeLists.txt", "tools/ci_compile.py",
     "tools/ci_ccache.py", "tools/ci_ccache_env.sh", "tools/ci_install_qemu_deps.sh",
+    "tools/ci_image_bundle.py", ".github/workflows/ci-build-images.yml",
     "tools/net_integration_matrix.sh", "tools/browser_runtime_test.py", "tools/vfat_read_test.sh",
     "tools/web_http_build.py", "tools/web_tls_build.py", "tools/web_tls_host_test.py",
     ".github/actions/compile-cache/action.yml",

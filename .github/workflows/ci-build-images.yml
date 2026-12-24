@@ -1,0 +1,75 @@
+name: Build verified image profiles
+on:
+  workflow_call:
+    inputs:
+      profiles:
+        type: string
+        required: true
+      artifact:
+        type: string
+        required: true
+      dependency_artifact:
+        type: string
+        required: true
+permissions:
+  contents: read
+env:
+  KOS_CI_CCACHE: ${{ vars.KOS_CI_CCACHE || '1' }}
+jobs:
+  images:
+    name: Build immutable ISO and FAT32 profiles
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start CI phase budget
+        run: |
+          echo "KOS_CI_EVIDENCE_DIR=$RUNNER_TEMP/kos-ci-evidence" >> "$GITHUB_ENV"
+          echo "KOS_CI_JOB_DEADLINE=$(($(date +%s)+1260))" >> "$GITHUB_ENV"
+      - name: Install build tools
+        timeout-minutes: 12
+        uses: ./.github/actions/qemu-deps
+        with:
+          artifact: ${{ inputs.dependency_artifact }}
+      - name: Restore compiler cache
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: ./.github/actions/compile-cache
+        with:
+          profile: ring3-image-producer
+      - name: Build and verify each distinct profile
+        env:
+          PROFILES: ${{ inputs.profiles }}
+        run: |
+          python3 -B tools/ci_phase.py build image-profiles --limit 8m -- python3 -B tools/ci_image_bundle.py build \
+            --profiles "$PROFILES" --build-dir "$RUNNER_TEMP/kos-image-build" --bundle "$RUNNER_TEMP/kos-image-artifacts"
+      - name: Start upload measurement
+        run: echo "KOS_IMAGE_UPLOAD_START=$(date +%s%3N)" >> "$GITHUB_ENV"
+      - name: Upload immutable same-run image profiles
+        timeout-minutes: 3
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.artifact }}
+          path: ${{ runner.temp }}/kos-image-artifacts
+          if-no-files-found: error
+          overwrite: true
+          compression-level: 6
+          retention-days: 7
+      - name: Record image upload cost
+        run: |
+          bytes=$(du -sb "$RUNNER_TEMP/kos-image-artifacts" | cut -f1)
+          echo "KOS_IMAGE_TRANSFER direction=upload raw_bytes=$bytes elapsed_ms=$(($(date +%s%3N)-KOS_IMAGE_UPLOAD_START))"
+      - name: Compiler cache statistics on failure
+        if: failure()
+        continue-on-error: true
+        run: python3 -B tools/ci_ccache.py report
+      - name: Compiler cache statistics and save
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: ./.github/actions/compile-cache-finish
+      - name: Publish CI phase evidence
+        if: always()
+        timeout-minutes: 3
+        uses: ./.github/actions/ci-evidence
+        with:
+          name: ci-evidence-image-producer

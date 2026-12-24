@@ -44,6 +44,9 @@ if [[ -n "${KOS_CI_REVISION:-}${KOS_CI_RUN_ID:-}${KOS_CI_ATTEMPT:-}" ]]; then
     printf '1\t%s\t%s\t%s\t%s\n' "$group" "$KOS_CI_REVISION" "$KOS_CI_RUN_ID" "$KOS_CI_ATTEMPT" >"$logs/identity.tsv"
 fi
 failures=0
+# In local opt-in tests use a unique private invocation identity; hosted
+# evidence always has the actual checkout/run/attempt from Actions.
+export KOS_IMAGE_RUN_ID="${KOS_IMAGE_RUN_ID:-$(date +%s)}"
 
 stage() {
     local profile=$1 name=$2 limit=$3 started=$SECONDS rc=0 status=pass
@@ -61,7 +64,7 @@ stage() {
         # Separate the image build from the existing CMake test target.
         # TX requires only ISO. All other NET profiles use the disposable
         # FAT seed; the original CMake dependencies still guard test inputs.
-        if [[ $name == test ]]; then
+        if [[ $name == test ]] && ! grep -Eq '^KOS_CI_PREBUILT_PROFILE:STRING=.+$' "$logs/$profile/CMakeCache.txt"; then
             local -a images=(iso diskimg)
             if [[ $profile == tx ]]; then images=(iso); fi
             if python3 -B "$src/tools/ci_phase.py" build "$profile-build" --limit 3m -- \
@@ -72,11 +75,38 @@ stage() {
             fi
         fi
     fi
+    if ((rc == 0)) && [[ "$profile" == ipv4-1vcpu && "$name" == test && "${KOS_CI_REUSE_IMAGES:-0}" != 0 ]]; then
+        # Seal the clean image before the first guest boots; its harness
+        # already makes a private writable copy for each test.
+        if python3 -B "$src/tools/ci_phase.py" evidence image-seal --limit 2m -- \
+            python3 -B "$src/tools/ci_image_bundle.py" seal --profile normal \
+                --build-dir "$logs/$profile" --bundle "$logs/ipv4-immutable" 2>&1 | tee -a "$logfile"; then
+            rc=0
+        else
+            rc=$?
+        fi
+    fi
     if ((rc == 0)); then
         if python3 -B "$src/tools/ci_phase.py" "$metric_phase" "$profile-$name" --limit "$limit" -- "$@" 2>&1 | tee -a "$logfile"; then
             rc=0
         else
             rc=$?
+        fi
+    fi
+    if ((rc == 0)) && [[ "$name" == test && "${KOS_CI_REUSE_IMAGES:-0}" != 0 ]]; then
+        local -a verify=()
+        case "$profile" in
+            ipv4-1vcpu) verify=(verify-produced --bundle "$logs/ipv4-immutable");;
+            ipv4-4vcpu) verify=(verify-local);;
+        esac
+        if ((${#verify[@]})); then
+            if python3 -B "$src/tools/ci_phase.py" evidence image-postcheck --limit 2m -- \
+                python3 -B "$src/tools/ci_image_bundle.py" "${verify[@]}" --profile normal \
+                --build-dir "$logs/$profile" 2>&1 | tee -a "$logfile"; then
+                rc=0
+            else
+                rc=$?
+            fi
         fi
     fi
     if ((rc)); then status=fail; fi
@@ -215,10 +245,18 @@ if [[ $group == all || $group == ring3-memory ]]; then
         -DKOS_RING3_LOOPBACK_TEST=ON -DKOS_RING3_LOOPBACK_PAIR_TEST=ON -DKOS_RING3_TCP_MEMORY_TEST=ON
 fi
 if [[ $group == all || $group == ipv4 ]]; then
-    for cpus in 1 4; do
-        KOS_QEMU_CPUS=$cpus run "ipv4-${cpus}vcpu" \
-            ring3-net-test ring3-ping-test ring3-traceroute-test
-    done
+    KOS_QEMU_CPUS=1 run ipv4-1vcpu ring3-net-test ring3-ping-test ring3-traceroute-test
+    if [[ "${KOS_CI_REUSE_IMAGES:-0}" != 0 ]]; then
+        if ! stage ipv4-4vcpu configure 2m python3 -B "$src/tools/ci_image_bundle.py" consume \
+            --profile normal --bundle "$logs/ipv4-immutable" --build-dir "$logs/ipv4-4vcpu"; then
+            failures=$((failures+1))
+        elif ! KOS_QEMU_CPUS=4 stage ipv4-4vcpu test 8m cmake --build "$logs/ipv4-4vcpu" \
+                --parallel "${JOBS:-4}" --target ring3-net-test ring3-ping-test ring3-traceroute-test; then
+            failures=$((failures+1))
+        fi
+    else
+        KOS_QEMU_CPUS=4 run ipv4-4vcpu ring3-net-test ring3-ping-test ring3-traceroute-test
+    fi
 fi
 if (( failures )); then
     printf '\nNetwork integration failed (%s): %s profile(s). Results: %s\n' \
