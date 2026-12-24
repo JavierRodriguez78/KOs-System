@@ -31,6 +31,10 @@ struct State {
 State Get();
 void Format(const State& s, char* out, uint32_t size);
 
+// The kernel's files, for reading the store from another thread (#476). Each
+// call holds the filesystem's lock: a record being written reads as damaged.
+Files& KernelFilesystem();
+
 }}}  // namespace kos::process::experience
 
 #endif

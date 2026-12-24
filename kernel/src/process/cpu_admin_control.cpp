@@ -1,6 +1,7 @@
 #include <process/cpu_admin_control.hpp>
 #include <process/cpu_adaptive_service.hpp>
 #include <process/cpu_experience_service.hpp>
+#include <process/cpu_learn_service.hpp>
 #include <process/cpu_quota_control.hpp>
 #include <process/cpu_model_runner.hpp>
 #include <drivers/gpu/virtio_gpu.hpp>
@@ -45,6 +46,8 @@ int32_t FormatCpuAdmin(const kos_cpu_admin_request_t& req,const adaptive::Record
             case CPU_ADAPT_OBSERVE:ad::SetCharge(ad::Charge::Nobody);result="observe";break;
             case CPU_ADAPT_RULE:result=ad::SetCharge(ad::Charge::Rule)?"active":"refused";break;
             case CPU_ADAPT_LEARN:result=ad::SetCharge(ad::Charge::Rule,true)?"learn":"refused";break;
+            case CPU_ADAPT_TRAIN:kos::process::learn::TrainNow();result="train";break;
+            case CPU_ADAPT_TRAIN_STOP:kos::process::learn::StopRun();result="train-stop";break;
             case CPU_ADAPT_MODEL:result=ad::SetCharge(ad::Charge::Model)?"active":"refused";break;
             case CPU_ADAPT_NONE:ad::UseModel(ad::ModelSource::None);result="model";break;
             case CPU_ADAPT_TEST:ad::UseModel(ad::ModelSource::Test);result="model";break;
@@ -75,6 +78,11 @@ int32_t FormatCpuAdmin(const kos_cpu_admin_request_t& req,const adaptive::Record
         if(k+2<size) {
             line[k++]=' ';
             kos::process::experience::Format(kos::process::experience::Get(),line+k,size-k);
+        }
+        k=kos::lib::String::strlen((const int8_t*)line);
+        if(k+2<size) {
+            line[k++]=' ';
+            kos::process::learn::Format(kos::process::learn::Get(),line+k,size-k);
         }
     }
     unsigned n=kos::lib::String::strlen((const int8_t*)line);

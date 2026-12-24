@@ -1294,6 +1294,12 @@ add_custom_target(telemetry_tests
             ${KOS_SRC_DIR}/process/cpu_model_check.cpp ${KOS_SRC_DIR}/process/cpu_model_file.cpp
             ${KOS_SRC_DIR}/process/cpu_model_file_check.cpp
             -o ${CMAKE_BINARY_DIR}/experience_test
+    COMMAND c++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all
+            -DKOS_TELEMETRY_HOST -I${KOS_INCLUDE_DIR} ${KOS_ROOT_DIR}/tests/telemetry/test_cpu_learn.cpp
+            ${KOS_SRC_DIR}/process/cpu_learn.cpp ${KOS_SRC_DIR}/process/cpu_experience.cpp
+            ${KOS_SRC_DIR}/process/cpu_model.cpp ${KOS_SRC_DIR}/process/cpu_model_check.cpp
+            ${KOS_SRC_DIR}/process/cpu_model_file.cpp ${KOS_SRC_DIR}/process/cpu_model_file_check.cpp
+            -o ${CMAKE_BINARY_DIR}/learn_test
     COMMAND python3 -B ${KOS_ROOT_DIR}/../tools/cpu_model_ref.py --check
     COMMAND python3 -B ${KOS_ROOT_DIR}/../tools/cpu_model_file.py selftest
     COMMAND python3 -B ${KOS_ROOT_DIR}/../tools/cpu_model_sizes.py selftest
@@ -1302,6 +1308,9 @@ add_custom_target(telemetry_tests
     COMMAND ${CMAKE_BINARY_DIR}/experience_test
     COMMAND python3 -B ${KOS_ROOT_DIR}/../tools/cpu_experience.py selftest
     COMMAND python3 -B ${KOS_ROOT_DIR}/../tools/cpu_learning_signal.py --selftest
+    COMMAND ${CMAKE_BINARY_DIR}/learn_test
+    COMMAND python3 -B ${KOS_ROOT_DIR}/../tools/cpu_learn.py selftest
+    COMMAND python3 -B ${KOS_ROOT_DIR}/../tools/cpu_learn.py compare ${CMAKE_BINARY_DIR}/learn_test
     COMMENT "Building and running the CPU telemetry host tests"
     VERBATIM)
 add_custom_target(audio_tests
@@ -2290,6 +2299,11 @@ add_custom_target(cpu-adaptive-test
 # The adaptive service's experiences on disk (#474): four boots on a kept disk
 add_custom_target(cpu-experience-test
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/cpu_experience_test.py" "${ISO_OUT}" "${KOS_SEED}"
+    DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+
+# Training the model inside KOs, on made-up experiences (#476)
+add_custom_target(cpu-learn-train-test
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/cpu_learn_train_test.py" "${ISO_OUT}" "${KOS_SEED}"
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 
 # KOs learns by default: the rule in charge, with tries of its own (#475)
