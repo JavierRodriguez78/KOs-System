@@ -11,10 +11,38 @@ void Pilot::Hold() {
     proven_ = false;
 }
 
+// xorshift32: no more is needed to pick when to try
+uint32_t Pilot::Random() {
+    rng_ ^= rng_ << 13;
+    rng_ ^= rng_ >> 17;
+    rng_ ^= rng_ << 5;
+    return rng_;
+}
+
+// A try of its own (#475): ±5 points around what the rule leaves, only when
+// nothing else is going on, the program in use is drawing, there is background
+// work for the quota to hold back, and the rule wants no change. It goes
+// through the pilot as a wish, like the rule's.
+void Pilot::Explore(bool drawing, bool background) {
+    if (since_try_ < kExploreGap) ++since_try_;
+    if (trying_ && !wish_) trying_ = false;           // forgotten before it was made
+    if (!explore_ || wish_ || returning_ || trial_ || !drawing || !background || since_try_ < kExploreGap) return;
+    const bool reduced = expected_ < quota::kNormal;
+    const bool down = expected_ >= floor_ + kExploreStep * 10 && !hold_;
+    if (!down && !reduced) return;
+    if (Random() % 1000 >= kExplorePermille) return;
+    wish_ = down && (!reduced || Random() % 2) ? -kExploreStep : kExploreStep;
+    wish_age_ = 0;
+    trying_ = true;
+    since_try_ = 0;
+}
+
 // The normal policy at once, and everything measured forgotten
 PilotAction Pilot::ToNormal(PilotWhy why) {
     why_ = why;
-    if (expected_ < quota::kNormal) { ++totals_.reverted; Hold(); }
+    // A try that did not pay is no reason to hold the rule back
+    if (expected_ < quota::kNormal) { ++totals_.reverted; if (!try_) Hold(); }
+    trying_ = try_ = false;
     expected_ = anchor_quota_ = quota::kNormal;
     floor_ = quota::kMin;
     now_ = Measure{};
@@ -33,7 +61,8 @@ PilotAction Pilot::ToNormal(PilotWhy why) {
 PilotAction Pilot::TakeBack() {
     if (anchor_quota_ >= quota::kNormal) return ToNormal(PilotWhy::Unconfirmed);
     ++totals_.reverted;
-    Hold();
+    if (!try_) Hold();
+    try_ = false;
     returning_ = true;
     trial_ = trial_measures_ = 0;
     wish_ = 0;
@@ -76,11 +105,13 @@ PilotAction Pilot::Step(const Record& r, const Proposal& p) {
     stalled_ = reduced && r.background_permille >= kMinBackground && r.background_units == 0 ? stalled_ + 1 : 0;
     if (stalled_ >= 2) return ToNormal(PilotWhy::NoProgress);
 
-    if (p.delta_pp) { wish_ = p.delta_pp; wish_age_ = 0; }
+    if (p.delta_pp) { wish_ = p.delta_pp; wish_age_ = 0; trying_ = false; }
     else if (wish_ && ++wish_age_ >= kWishWindows) wish_ = 0;
 
     // A program starts or stops drawing: two windows, not one lost frame
     const bool drawing = r.frame_us != telemetry::kNone;
+    Explore(drawing && drawing == drawing_,
+            r.background_permille != telemetry::kNone && r.background_permille >= kMinBackground);
     if (drawing != drawing_) {
         now_ = Measure{};
         if (++flips_ < 2) { why_ = PilotWhy::Measuring; return Keep(); }
@@ -141,12 +172,15 @@ PilotAction Pilot::Step(const Record& r, const Proposal& p) {
     } else if (trial_) {
         if (m.frame * 100 <= anchor_.frame * (100 - kMinGainPercent)) {
             ++totals_.confirmed;
+            if (try_) ++totals_.tries_kept;
+            try_ = false;
             proven_ = true;
             why_ = PilotWhy::Confirmed;
             anchor_ = m;
             anchor_quota_ = expected_;
             trial_ = trial_measures_ = steady_ = 0;
-        } else if (trial_ >= kMaxTrial || ++trial_measures_ >= kTrialMeasures) {
+        } else if (trial_ >= kMaxTrial || ++trial_measures_ >= (try_ ? 1u : kTrialMeasures)) {
+            // A try lasts one measurement: then the rule decides again
             return TakeBack();
         }
     }
@@ -162,6 +196,7 @@ PilotAction Pilot::Step(const Record& r, const Proposal& p) {
 }
 
 void Pilot::Done(const PilotAction& a, bool accepted, uint32_t quota) {
+    tried_ = false;
     if (a.kind != PilotAction::Change) return;
     // Too soon after the last change: it asks again after the next measurement
     if (!accepted) { ++totals_.refused; why_ = PilotWhy::Refused; return; }
@@ -169,8 +204,13 @@ void Pilot::Done(const PilotAction& a, bool accepted, uint32_t quota) {
     now_ = Measure{};
     skip_ = 1;
     wish_ = 0;
+    tried_ = trying_ && !returning_;
+    trying_ = false;
+    if (tried_) { ++totals_.tries; since_try_ = 0; }
     if (a.delta_pp < 0) {
         ++totals_.lowered;
+        // A try on top of a trial is judged as the trial is
+        if (tried_ && !trial_) try_ = true;
         ++trial_;
         trial_measures_ = 0;
         why_ = PilotWhy::Lowered;

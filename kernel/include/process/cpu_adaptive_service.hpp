@@ -1,8 +1,11 @@
 // The adaptive CPU service (#82, kernel/docs/cpu_adaptive.md): a kernel
 // thread that runs the adaptive engine once per telemetry sample. It starts at
-// boot unless /etc/services.cfg says service.cpuadapt=off. It only observes,
-// unless `cpuadapt active rule|model` puts the rule or the model in charge of
-// the background quota (#83), until `cpuadapt observe` or a reboot.
+// boot unless /etc/services.cfg says service.cpuadapt=off. By default it
+// learns (#475): the rule in charge of the background quota (#83), with tries
+// of its own now and then, so that the model can learn from what follows.
+// cpuadapt.mode=observe in /etc/services.cfg, or `cpuadapt observe`, leaves it
+// only observing; `cpuadapt active rule|model` puts the rule or the model in
+// charge without tries.
 #ifndef KOS_PROCESS_CPU_ADAPTIVE_SERVICE_HPP
 #define KOS_PROCESS_CPU_ADAPTIVE_SERVICE_HPP
 
@@ -40,10 +43,17 @@ void UseModelFile(const char* path);
 // Who is in charge of the background quota. Leaving Rule or Model, or stopping
 // the service, restores 100% at once.
 enum class Charge : uint8_t { Nobody, Rule, Model };
-bool SetCharge(Charge c);      // false: the service is off, or the model is not trained
+// explore: with the rule in charge, tries of its own (#475)
+bool SetCharge(Charge c, bool explore = false);      // false: the service is off, or the model is not trained
+
+// What it does once started at boot: /etc/services.cfg, key cpuadapt.mode
+enum class BootMode : uint8_t { Learn, Observe, Rule };
+// A cpuadapt.* key of /etc/services.cfg; false if unknown
+bool Configure(const char* key, const char* value);
 
 struct State {
     Charge charge = Charge::Nobody;
+    bool explore = false;          // learning: the rule in charge, with tries
     PilotWhy pilot_why = PilotWhy::Off;
     PilotTotals pilot;
     bool wanted = false;           // on

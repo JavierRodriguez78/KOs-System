@@ -118,6 +118,37 @@ class EvidenceTests(unittest.TestCase):
                 proc.terminate()
                 proc.wait(timeout=8)
 
+    def test_actual_normal_image_guard_workflow_command(self):
+        # Execute the literal workflow command, not merely bash -n:
+        # shell syntax was valid even with the original nested quote bug.
+        root = TOOLS.parent
+        workflow = (root / ".github/workflows/ring3.yml").read_text()
+        line = next(line.strip() for line in workflow.splitlines()
+                    if " -- bash tools/ci_normal_image_guard.sh " in line)
+        kernel = self.root / "image with spaces.o"
+        import shlex
+        command = line.replace("/tmp/kos-normal/mykernel.bin", shlex.quote(str(kernel)))
+        self.assertNotEqual(command, line)
+        for symbol, expected in (("normal_image", 0), ("kos_media_user_begin", 1),
+                                 ("kos_ring3_elf_begin", 1)):
+            subprocess.run(["cc", "-c", "-x", "c", "-", "-o", str(kernel)],
+                           input=f"int {symbol};\n", text=True, check=True)
+            result = subprocess.run(["bash", "-ec", command], cwd=root, env=self.env,
+                                    capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, expected, result.stdout+result.stderr)
+            if expected:
+                self.assertIn("Test-only images must not be embedded", result.stdout+result.stderr)
+        subprocess.run(["strip", "--strip-all", str(kernel)], check=True)
+        stripped = subprocess.run(["bash", "-ec", command], cwd=root, env=self.env,
+                                  capture_output=True, text=True, timeout=10)
+        self.assertNotEqual(stripped.returncode, 0)
+        self.assertIn("Cannot verify a kernel without symbols", stripped.stdout+stripped.stderr)
+        kernel.write_text("invalid ELF")
+        result = subprocess.run(["bash", "-ec", command], cwd=root, env=self.env,
+                                capture_output=True, text=True, timeout=10)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("outcome=pass", result.stdout)
+
     def test_summary_never_passes_missing_running_or_forged_records(self):
         self.assertIn("No phase records",evidence.summarize(self.root))
         (self.root/"partial.json").write_text(json.dumps({"phase":"test","label":"synthetic",
@@ -127,6 +158,46 @@ class EvidenceTests(unittest.TestCase):
         text=evidence.summarize(self.root)
         self.assertIn("running | incomplete",text)
         self.assertNotIn("|fake|",text)
+
+
+class TelemetrySerialTests(unittest.TestCase):
+    def test_partial_core_row_not_counted_until_newline(self):
+        from ring3_cpustat_bin_test import completed_serial_lines, snapshot_rows
+        with tempfile.TemporaryDirectory() as work:
+            serial = Path(work)/"serial.log"
+            serial.write_bytes(b"boot complete\r\ncpustat: seq=13 cpus=1 ticks=99 bg_ticks=0\r\n"
+                               b"cpustat-core: seq=13 cpu=0 state=online busy=78 idle=21 bg=0 cpu_pct")
+            # This exact tail previously satisfied the row count and then
+            # raised KeyError on the unfinished cpu_pct field.
+            self.assertIsNone(snapshot_rows(completed_serial_lines(serial), 1, 1, 1))
+            with serial.open("ab") as stream:
+                stream.write(b"=78.8 bg_pct=0.0\r")
+            self.assertIsNone(snapshot_rows(completed_serial_lines(serial), 1, 1, 1))
+            with serial.open("ab") as stream:
+                stream.write(b"\n")
+            rows, cores = snapshot_rows(completed_serial_lines(serial), 1, 1, 1)
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(cores[0]["cpu_pct"], "78.8")
+            self.assertEqual(cores[0]["bg_pct"], "0.0")
+
+    def test_multicore_snapshot_waits_and_does_not_hide_bad_complete_row(self):
+        from ring3_cpustat_bin_test import completed_serial_lines, snapshot_rows
+        with tempfile.TemporaryDirectory() as work:
+            serial = Path(work)/"serial.log"
+            serial.write_bytes(b"cpustat: seq=1 cpus=4 ticks=100 bg_ticks=0\n"
+                + b"".join(f"cpustat-core: seq=1 cpu={n} state=online busy=1 idle=24 bg=0 cpu_pct=4.0 bg_pct=0.0\n".encode() for n in range(3))
+                + b"cpustat-core: seq=1 cpu=3 state=online busy=1 idle=24 bg=0")
+            self.assertIsNone(snapshot_rows(completed_serial_lines(serial), 0, 1, 4))
+            with serial.open("ab") as stream:
+                stream.write(b"\n")
+            _, cores = snapshot_rows(completed_serial_lines(serial), 0, 1, 4)
+            self.assertEqual(len(cores),4)
+            self.assertNotIn("cpu_pct", cores[-1])
+            # Completed malformed telemetry must still be rejected by the
+            # original field validation rather than silently filtered out.
+            with self.assertRaises(KeyError):
+                float(cores[-1]["cpu_pct"])
+
 
 
 class WorkflowBudgetTests(unittest.TestCase):

@@ -87,6 +87,7 @@ struct Record {
     uint8_t cpus = 0;
     uint8_t model_trained = 0;
     uint8_t pilot = 0;             // PilotWhy; 0: only observing
+    uint8_t explored = 0;          // the pilot changed the quota at this step as a try (#475)
     cpumodel::Status model_status = cpumodel::Status::NoModel;
     Why why = Why::NoSignal;
     uint32_t model_version = 0;
