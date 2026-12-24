@@ -157,11 +157,14 @@ class ImageBundleTests(unittest.TestCase):
         self.assertIn("    if: " + default + "\n    uses: ./.github/workflows/ci-build-images.yml", consumer)
         for step in ("Start image download measurement",
                      "Download image profiles from this workflow run",
-                     "Record image download cost",
-                     "Verify all consumed images remain unchanged"):
+                     "Record image download cost"):
             self.assertIn("      - name: " + step + "\n        if: " + default, consumer)
         self.assertNotIn("vars.KOS_CI_REUSE_IMAGES != '0'", consumer)
-        self.assertEqual(consumer.count('if [[ "$KOS_CI_REUSE_IMAGES" != 0 ]]; then'), 3)
+        # The shard runner owns the imports/postchecks; receipt tests exercise
+        # their actual plans in both reuse modes.
+        self.assertIn("tools/ci_ring3_shards.py run", consumer)
+        self.assertIn('reuse = os.environ.get("KOS_CI_REUSE_IMAGES", "1") != "0"',
+                      (images.ROOT / "tools/ci_ring3_shards.py").read_text())
 
     def test_workflow_guard_checks_actual_producer_result(self):
         # Exercise the actual unconditional shell guard, not a separate implementation.

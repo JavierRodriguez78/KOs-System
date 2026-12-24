@@ -17,6 +17,7 @@ import sys
 from pathlib import Path
 sys.dont_write_bytecode = True
 from net_matrix_report import GROUPS
+from ci_ring3_shards import SHARDS, labels as ring3_shard_labels
 
 PHASES = ("setup", "dependencies", "external_download", "configure",
           "build", "test", "build_test", "evidence", "other")
@@ -39,6 +40,7 @@ IMAGE_SEALED = re.compile(r"^KOS_IMAGE_SEALED profile=(normal|ring3-probes|ring3
 IMAGE_REUSED = re.compile(r"^KOS_IMAGE_REUSED profile=(normal|ring3-probes|ring3-media) bytes=(\d{1,14}) elapsed_ms=(\d{1,14})$")
 IMAGE_ARCHIVE = re.compile(r"^Artifact kos-ring3-images has been successfully uploaded! Final size is (\d{1,14}) bytes\. Artifact ID is \d+\s*$")
 IMAGE_TRANSFER = re.compile(r"^KOS_IMAGE_TRANSFER direction=(upload|download) raw_bytes=(\d{1,14}) elapsed_ms=(\d{1,14})$")
+RING3_SHARD = re.compile(r"^KOS_RING3_SHARD cpus=(1|4) shard=(" + "|".join(SHARDS) + r") elapsed_ms=(\d{1,8}) steps=(\d{1,3})$")
 DEP_AUTH = re.compile(r"^KOS_DEP_AUTH accepted=(\d{1,5}) rejected=(\d{1,5})$")
 PINNED_CACHE = re.compile(r"^KOS_PINNED_CACHE (mbedtls|mozilla-ca) (hit|miss|rejected) bytes=(\d{1,15})$")
 BYTES = re.compile(r"^KOS_CI_BYTES (mbedtls|mozilla-ca) (\d{1,15})$")
@@ -53,6 +55,7 @@ LABELS = {"apt", "cmake", "mbedtls", "mozilla-ca", "web_http_build",
           "ring3-hardware", "ring3-media", "lan-normal", "lan-disabled", "pinned-inputs", "net-matrix-report-tests"}
 LABELS.update(("image-profiles", "image-normal-import", "image-probes-import",
                "image-media-import", "image-seal", "image-postcheck"))
+LABELS.update(ring3_shard_labels())
 LABELS.update(f"{profile}-{stage}" for pairs in GROUPS.values() for profile, stage in pairs)
 LABELS.update(f"{profile}-build" for pairs in GROUPS.values() for profile, _ in pairs)
 
@@ -79,7 +82,7 @@ def phase(name):
         return "configure"
     if "upload" in name or "download matrix" in name or "publish consolidated" in name:
         return "evidence"
-    if "build" in name or "verify" in name or "run without external" in name or "catalog reflects" in name or "qemu worker" in name:
+    if "run required ring 3 shard" in name or "build" in name or "verify" in name or "run without external" in name or "catalog reflects" in name or "qemu worker" in name:
         return "build_test"
     if "test" in name or "validate policy" in name:
         return "test"
@@ -100,6 +103,7 @@ def parse_log(log):
     phase_results, progress = [], {}
     compiler_restore, compiler_stats, compiler_rejected = None, None, False
     image_events = []
+    ring3_shards = []
     compiled = 0
     iso = 0
     configured = 0
@@ -153,6 +157,10 @@ def parse_log(log):
         m = IMAGE_TRANSFER.fullmatch(line)
         if m:
             image_events.append({"event": m[1], "raw_bytes": int(m[2]), "elapsed_ms": int(m[3])})
+        m = RING3_SHARD.fullmatch(line)
+        if m and 0 < int(m[3]) <= 3_600_000 and 0 < int(m[4]) <= 100:
+            ring3_shards.append({"cpus": int(m[1]), "shard": m[2],
+                                 "elapsed_ms": int(m[3]), "steps": int(m[4])})
         m = DEP_AUTH.fullmatch(line)
         if m:
             dep_auth.append({"accepted": int(m[1]), "rejected": int(m[2])})
@@ -194,7 +202,7 @@ def parse_log(log):
             "apt_fetch_reported_bytes": sum(fetched) if fetched else None,
             "apt_cache_restores": hits, "external_verified_bytes": external,
             "dependency_cache": dep_cache, "dependency_auth": dep_auth, "pinned_cache": pinned_cache,
-            "image_events": image_events,
+            "image_events": image_events, "ring3_shards": ring3_shards,
             "compiler_restore": compiler_restore, "compiler_stats": compiler_stats,
             "compiler_cache_rejected": compiler_rejected,
             "phase_results": phase_results,
@@ -407,6 +415,13 @@ def render(data):
                 rows = [m for m in image_rows if m["event"] == event]
                 if rows:
                     lines.append(f"- Image {event}: {len(rows)} transfers; {sum(m['elapsed_ms'] for m in rows)/1000:.1f} s total, {sum(m['raw_bytes'] for m in rows)/1e6:.1f} MB raw files (not compressed transfer bytes).")
+        shard_rows = [m for l in logs for m in l.get("ring3_shards", [])]
+        if shard_rows:
+            unique = {(m["cpus"], m["shard"]) for m in shard_rows}
+            lines.append(f"- Ring 3 completed shard payloads: {len(unique)}/10 distinct CPU/shard combinations; "
+                         f"longest {max(m['elapsed_ms'] for m in shard_rows)/60000:.1f} min; "
+                         f"sum {sum(m['elapsed_ms'] for m in shard_rows)/60000:.1f} min "
+                         "(not runner time or aggregate verdict; includes only logged successful payloads).")
         lines.append(f"- Runner minutes (complete timestamps): {nfmt(sum(j['runner_seconds'] for j in jobs if j['runner_seconds'] is not None)/60)}.")
         lines.append("- NET evidence: " + ", ".join(f"{l['net_stages'][0]}/{l['net_stages'][1]}" for l in logs if l["net_stages"]) )
         records = [m for l in logs for m in l["metrics"]]
