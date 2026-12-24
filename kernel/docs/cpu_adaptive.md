@@ -37,8 +37,8 @@ The same lines go to the serial log, where the records start with
 ## Its experiences on disk
 
 Each step with a complete sample is also kept on disk, with what happened over
-the next 5 windows, for the learning inside KOs (#473). See
-[cpu_experience.md](cpu_experience.md) (#474); `cpuadapt` ends its status with
+5 windows after the next one, for the learning inside KOs (#473). See
+[cpu_experience.md](cpu_experience.md) (#474), and what the model learns from them [cpu_learning_signal.md](cpu_learning_signal.md) (#475); `cpuadapt` ends its status with
 the store's (`store=…`).
 
 ## The thread
