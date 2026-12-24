@@ -161,6 +161,8 @@ void FlushSteps() {
     smp::SpinUnlockIrqRestore(g_lock, f);
 }
 
+Files& KernelFilesystem() { return g_files; }
+
 State Get() {
     const uint32_t f = smp::SpinLockIrqSave(g_lock);
     State s = g_state;

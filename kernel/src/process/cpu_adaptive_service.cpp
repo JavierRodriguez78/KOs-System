@@ -7,6 +7,7 @@
 #include <process/cpu_model_runner.hpp>
 #include <process/cpu_quota_control.hpp>
 #include <process/cpu_experience_service.hpp>
+#include <process/cpu_learn_service.hpp>
 #include <process/scheduler.hpp>
 #include <arch/x86/hardware/cpu/smp.hpp>
 #include <console/logger.hpp>
@@ -235,6 +236,7 @@ bool Start() {
     g_alive = true;
     smp::SpinUnlockIrqRestore(g_lock, f);
     experience::StartWriter();
+    learn::StartTrainer();                   // #476: candidates from the experiences, while idle
     if (!create) return true;
     // Normal priority on any CPU: a full background load delays it a little,
     // and it never takes the CPU from the desktop's input or the sampler

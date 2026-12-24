@@ -28,7 +28,10 @@ int main(void){
     CHECK(1,CPU_ADAPT_OBSERVE,"cpuadapt","observe");
     CHECK(1,CPU_ADAPT_LEARN,"cpuadapt","learn");
     CHECK(1,CPU_ADAPT_INVALID,"cpuadapt","learn","extra");
-    assert(kos_cpu_admin_mutates(CPU_ADAPT_LEARN)&&CPU_ADMIN_LAST==CPU_ADAPT_LEARN);
+    CHECK(1,CPU_ADAPT_TRAIN,"cpuadapt","train");
+    CHECK(1,CPU_ADAPT_TRAIN_STOP,"cpuadapt","train","stop");
+    CHECK(1,CPU_ADAPT_INVALID,"cpuadapt","train","now");
+    assert(kos_cpu_admin_mutates(CPU_ADAPT_LEARN)&&kos_cpu_admin_mutates(CPU_ADAPT_TRAIN)&&CPU_ADMIN_LAST==CPU_ADAPT_TRAIN_STOP);
     assert(!kos_cpu_admin_mutates(CPU_ADAPT_LOG)&&!kos_cpu_admin_mutates(CPU_QUOTA_INVALID));
     assert(kos_cpu_admin_mutates(CPU_ADAPT_FILE)&&kos_cpu_admin_mutates(CPU_QUOTA_DELTA));
     puts("CPU admin grammar and grant classification PASS");

@@ -35,6 +35,15 @@ BLOCK = 5                        # kMeasureWindows: ready tasks are compared as 
 SEEDS = (81, 82, 83)
 
 
+def mean(v):
+    """Summed in order, as cpu_learn.cpp does (statistics.mean rounds otherwise)"""
+    return sum(v) / len(v)
+
+
+def quota_pct(permille):
+    return (permille + 5) // 10
+
+
 def direction(delta):
     return (delta > 0) - (delta < 0)
 
@@ -57,7 +66,7 @@ class Signal:
         if 100 not in self.units:
             return None
         size = [len(self.units[q]) for q in levels]
-        units = dict(zip(levels, train.isotonic([statistics.mean(self.units[q]) for q in levels], size)))
+        units = dict(zip(levels, train.isotonic([mean(self.units[q]) for q in levels], size)))
         top = units[100]
         if not self.draws or top == 0:
             return 100
@@ -65,9 +74,11 @@ class Signal:
         seen = [q for q in levels if self.frames.get(q)]
         if not seen:
             return 100
-        frame = dict(zip(seen, train.isotonic([statistics.mean(self.frames[q]) for q in seen],
+        frame = dict(zip(seen, train.isotonic([mean(self.frames[q]) for q in seen],
                                               [len(self.frames[q]) for q in seen])))
         allowed = [q for q in allowed if q in frame]
+        if not allowed:
+            return 100
         best = min(frame[q] for q in allowed)
         return max(q for q in allowed if frame[q] <= train.FRAME_SLACK * best)
 
@@ -123,13 +134,13 @@ def label_records(records):
         draws = any(e["frame_us"] != NONE32 for e in group)
         signal = Signal(draws)
         for e in group:
-            if e["windows"] == 5 and not e["flags"] & 1 and e["quota_end_permille"] == e["quota_permille"] >= 0:
-                q = round(e["quota_end_permille"] / 10)
+            if e["windows"] == 5 and not e["flags"] & 1 and 1000 >= e["quota_end_permille"] == e["quota_permille"] >= 0:
+                q = quota_pct(e["quota_end_permille"])
                 per_window = e["background_units_sum"] / e["windows"]
                 frame = None if e["mean_frame_us"] == NONE32 else e["mean_frame_us"]
                 signal.observe(q, {"bg_units": per_window, "frame_us": frame})
         for e in group:
-            q = round(e["quota_permille"] / 10) if e["quota_permille"] >= 0 else None
+            q = quota_pct(e["quota_permille"]) if e["quota_permille"] >= 0 else None
             out.append((e, None if q is None else signal.label(q)))
     return out
 
