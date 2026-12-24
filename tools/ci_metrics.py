@@ -25,6 +25,8 @@ NUMBER = r"([0-9]{1,14}(?:\.[0-9]{1,6})?)\s*([kMGT]?B)"
 NEED = re.compile(r"^Need to get " + NUMBER + r"(?:/" + NUMBER + r")? of archives\.")
 FETCHED = re.compile(r"^Fetched " + NUMBER + r" in \d")
 MARKER = re.compile(r"^KOS_CI_METRIC (configure|build|build_test|test|boot|dependencies|external_download|evidence) ([a-zA-Z0-9_.-]{1,80}) (start|end)(?: elapsed_ms=(\d{1,14}) rc=(\d{1,3}))?$")
+PHASE_PROGRESS = re.compile(r"^KOS_CI_PROGRESS (configure|build|build_test|test|boot|dependencies|external_download|evidence) ([a-zA-Z0-9_.-]{1,80}) elapsed_s=(\d{1,7})$")
+PHASE_RESULT = re.compile(r"^KOS_CI_RESULT (configure|build|build_test|test|boot|dependencies|external_download|evidence) ([a-zA-Z0-9_.-]{1,80}) outcome=(pass|phase_timeout|job_budget_exhausted|interrupted|orphaned_process|apt_infrastructure|dependency_install_failure|dependency_failure|configure_failure|build_failure|test_timeout|assertion_failure|test_failure|mixed_failure|external_download_failure|execution_failure) rc=(\d{1,3})$")
 TIMEOUT = re.compile(r"(?i)exceeded the (?:maximum execution time|timeout)|job has timed out|job exceeded.*time")
 CONCURRENCY = re.compile(r"(?i)cancel(?:led|ing|ation).*concurrency group|higher priority waiting request")
 DEP_CACHE = re.compile(r"^KOS_DEP_CACHE (hit|miss|rejected|bypass|seal) count=(\d{1,5}) bytes=(\d{1,15})$")
@@ -37,8 +39,11 @@ LABELS = {"apt", "cmake", "mbedtls", "mozilla-ca", "web_http_build",
           "web_http_qemu_test", "web_tls_qemu_test", "browser_renderer_test",
           "ring3_help_test", "net_matrix_report", "shell-scrollback",
           "graphical-shell", "text-shell", "ring3-runuser", "gpu-scene",
-          "synthetic", "literal"}
+          "synthetic", "literal", "host-compile", "host-test", "ci-unit-tests",
+          "ring3-normal", "ring3-probes", "ring3-abi", "ring3-ide-graphics", "ring3-compat",
+          "ring3-hardware", "ring3-media", "lan-normal", "lan-disabled", "pinned-inputs", "net-matrix-report-tests"}
 LABELS.update(f"{profile}-{stage}" for pairs in GROUPS.values() for profile, stage in pairs)
+LABELS.update(f"{profile}-build" for pairs in GROUPS.values() for profile, _ in pairs)
 
 
 
@@ -81,6 +86,7 @@ def parse_log(log):
     need, fetched, external, metrics, starts = [], [], {}, [], {}
     hits = 0
     dep_cache, dep_auth, pinned_cache = [], [], {}
+    phase_results, progress = [], {}
     compiled = 0
     iso = 0
     configured = 0
@@ -101,6 +107,12 @@ def parse_log(log):
         m = FETCHED.match(line)
         if m:
             fetched.append(byte_count(m[1], m[2]))
+        m = PHASE_PROGRESS.fullmatch(line)
+        if m and m[2] in LABELS:
+            progress[(m[1], m[2])] = int(m[3])
+        m = PHASE_RESULT.fullmatch(line)
+        if m and m[2] in LABELS and int(m[4]) <= 255 and (m[3] == "pass") == (int(m[4]) == 0):
+            phase_results.append({"phase": m[1], "label": m[2], "outcome": m[3], "rc": int(m[4])})
         m = DEP_CACHE.fullmatch(line)
         if m:
             dep_cache.append({"outcome": m[1], "count": int(m[2]), "bytes": int(m[3])})
@@ -145,6 +157,8 @@ def parse_log(log):
             "apt_fetch_reported_bytes": sum(fetched) if fetched else None,
             "apt_cache_restores": hits, "external_verified_bytes": external,
             "dependency_cache": dep_cache, "dependency_auth": dep_auth, "pinned_cache": pinned_cache,
+            "phase_results": phase_results,
+            "phase_progress": [{"phase": p, "label": l, "elapsed_s": sec} for (p,l),sec in sorted(progress.items())],
             "cmake_configure_events": configured, "compile_object_events": compiled,
             "iso_target_events": iso, "net_stages": net_stages,
             "metrics": metrics, "unfinished_metrics": [
@@ -203,6 +217,9 @@ def summarize_job(job, run, log, annotations=None):
             for m in parsed["metrics"]:
                 if m["rc"] != 0 and m["phase"] not in failed_phases:
                     failed_phases.append(m["phase"])
+            outcomes = {r["outcome"] for r in parsed["phase_results"] if r["rc"] != 0}
+            if outcomes:
+                cause = next(iter(outcomes)) if len(outcomes) == 1 else "multiple_phase_failures"
     return {"id": job["id"], "name": job["name"], "attempt": job.get("run_attempt"), "status": job.get("status"),
             "conclusion": conclusion, "started_at": job.get("started_at"),
             "completed_at": job.get("completed_at"),

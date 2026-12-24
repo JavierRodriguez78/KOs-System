@@ -89,6 +89,18 @@ class Metrics(unittest.TestCase):
         self.assertEqual(r["runner_seconds"], 300)
         self.assertEqual(r["step_seconds"]["dependencies"], 297)
 
+    def test_structured_phase_failure_cause(self):
+        for cause, phase_name, rc in (("apt_infrastructure","dependencies",124),
+                                      ("build_failure","build",2),
+                                      ("assertion_failure","test",1),
+                                      ("test_timeout","build_test",1),
+                                      ("phase_timeout","test",124)):
+            r = summarize_job(job("failure","failure"), RUN,
+                              log(f"KOS_CI_PROGRESS {phase_name} synthetic elapsed_s=60",
+                                  f"KOS_CI_RESULT {phase_name} synthetic outcome={cause} rc={rc}"))
+            self.assertEqual(r["cause"], cause)
+            self.assertEqual(r["log"]["phase_progress"][0]["elapsed_s"], 60)
+
     def test_explicit_cause(self):
         self.assertEqual(parse_log(log("##[error]Job has timed out"))["cancellation_hint"], "timeout")
         self.assertEqual(parse_log(log("Cancelling since a higher priority waiting request exists"))["cancellation_hint"], "concurrency")
@@ -135,6 +147,8 @@ class Metrics(unittest.TestCase):
 
     def test_wrapper(self):
         env = dict(os.environ, KOS_CI_METRICS="1")
+        env.pop("KOS_CI_EVIDENCE_DIR", None)
+        env.pop("KOS_CI_JOB_DEADLINE", None)
         for rc in (0, 7):
             p = subprocess.run([sys.executable, "-B", str(TOOLS/"ci_phase.py"),
                                 "test", "synthetic", "--", sys.executable, "-c",
@@ -151,6 +165,8 @@ class Metrics(unittest.TestCase):
 
     def test_external_timeout(self):
         env = dict(os.environ, KOS_CI_METRICS="1")
+        env.pop("KOS_CI_EVIDENCE_DIR", None)
+        env.pop("KOS_CI_JOB_DEADLINE", None)
         p = subprocess.run(["timeout", "0.5s", sys.executable, "-B", str(TOOLS/"ci_phase.py"),
                             "test", "synthetic", "--", sys.executable, "-c", "import time; time.sleep(20)"],
                            env=env,capture_output=True,text=True,timeout=4)

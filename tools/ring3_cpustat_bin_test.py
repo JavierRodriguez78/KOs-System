@@ -36,6 +36,26 @@ int main(int argc, char **argv) {
 def fields(line):
     return dict(word.split("=",1) for word in line.split() if "=" in word)
 
+
+def completed_serial_lines(path):
+    """The guest can still be writing the final line when the host polls.
+
+    Only LF-terminated records belong to the snapshot. Do not ignore a
+    malformed completed record: the existing telemetry assertions must
+    still reject it.
+    """
+    return [line.rstrip(b"\r").decode("utf-8", errors="replace")
+            for line in path.read_bytes().split(b"\n")[:-1]]
+
+
+def snapshot_rows(lines, offset, count, cpus):
+    new = lines[offset:]
+    aggregates = [fields(line) for line in new if line.startswith("cpustat: seq=")]
+    cores = [fields(line) for line in new if line.startswith("cpustat-core: seq=")]
+    if len(aggregates) < count or len(cores) < count * cpus:
+        return None
+    return aggregates, cores
+
 class Probe:
     def __init__(self, mode, graphical=False):
         self.mode = mode
@@ -63,8 +83,7 @@ class Probe:
 
     def exercise(self,shot,qmp,type_text,key):
         cpus=int(os.environ["KOS_QEMU_CPUS"])
-        def log():return self.serial.read_text(errors="replace")
-        def lines():return log().splitlines()
+        def lines():return completed_serial_lines(self.serial)
         def stats():return [fields(l) for l in lines() if l.startswith("cpustat: seq=")]
         def screen():
             qmp("pmemsave",val=0xB8000,size=4000,filename=str(self.vga))
@@ -112,10 +131,7 @@ class Probe:
             fresh(marker)
             offset=len(lines());type_line(line);key("ret")
             def complete():
-                new=lines()[offset:]
-                aggregates=[fields(l) for l in new if l.startswith("cpustat: seq=")]
-                cores=[fields(l) for l in new if l.startswith("cpustat-core: seq=")]
-                return (aggregates,cores) if len(aggregates)>=n and len(cores)>=n*cpus else None
+                return snapshot_rows(lines(), offset, n, cpus)
             aggregates,cores=wait(complete,"complete serial snapshot and every core",40)
             assert len(aggregates)==n,aggregates
             seqs=[int(row["seq"]) for row in aggregates]

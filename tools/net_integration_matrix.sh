@@ -31,20 +31,50 @@ trap 'printf "Network integration failed; see %s\n" "$logs" >&2' ERR
 
 results="$logs/results.tsv"
 printf 'profile\tstage\tstatus\texit_code\telapsed_seconds\n' >"$results"
+# The report accepts previous successful attempts in this same run/revision,
+# never an artifact from a different revision or workflow run.
+if [[ -n "${KOS_CI_REVISION:-}${KOS_CI_RUN_ID:-}${KOS_CI_ATTEMPT:-}" ]]; then
+    if [[ ! "${KOS_CI_REVISION:-}" =~ ^[0-9a-f]{40}$ ||
+          ! "${KOS_CI_RUN_ID:-}" =~ ^[1-9][0-9]{0,15}$ ||
+          ! "${KOS_CI_ATTEMPT:-}" =~ ^[1-9][0-9]{0,6}$ ||
+          "$(git -C "$src" rev-parse HEAD)" != "$KOS_CI_REVISION" ]]; then
+        echo 'NET evidence revision/run identity mismatch' >&2
+        exit 2
+    fi
+    printf '1\t%s\t%s\t%s\t%s\n' "$group" "$KOS_CI_REVISION" "$KOS_CI_RUN_ID" "$KOS_CI_ATTEMPT" >"$logs/identity.tsv"
+fi
 failures=0
 
 stage() {
-    local profile=$1 name=$2 limit=$3 started=$SECONDS rc status=pass
+    local profile=$1 name=$2 limit=$3 started=$SECONDS rc=0 status=pass
     shift 3
-    local metric_phase=test
+    local metric_phase=test logfile="$logs/$profile-$name.log"
     if [[ $name == configure ]]; then metric_phase=configure; fi
-    if [[ $1 == cmake && ${2:-} == --build ]]; then metric_phase=build_test; fi
-    if timeout --kill-after=20s "$limit" python3 -B "$src/tools/ci_phase.py" "$metric_phase" "$profile-$name" -- "$@" 2>&1 | tee "$logs/$profile-$name.log"; then
-        rc=0
-    else
-        rc=$?
-        status=fail
+    if [[ $1 == c++ || $1 == gcc || $1 == g++ ]]; then metric_phase=build; fi
+    if [[ $1 == cmake && ${2:-} == --build ]]; then
+        metric_phase=build_test
+        # Separate the image build from the existing CMake test target.
+        # TX requires only ISO. All other NET profiles use the disposable
+        # FAT seed; the original CMake dependencies still guard test inputs.
+        if [[ $name == test ]]; then
+            local -a images=(iso diskimg)
+            if [[ $profile == tx ]]; then images=(iso); fi
+            if python3 -B "$src/tools/ci_phase.py" build "$profile-build" --limit 3m -- \
+                cmake --build "$logs/$profile" --parallel "${JOBS:-4}" --target "${images[@]}" 2>&1 | tee "$logfile"; then
+                rc=0
+            else
+                rc=$?
+            fi
+        fi
     fi
+    if ((rc == 0)); then
+        if python3 -B "$src/tools/ci_phase.py" "$metric_phase" "$profile-$name" --limit "$limit" -- "$@" 2>&1 | tee -a "$logfile"; then
+            rc=0
+        else
+            rc=$?
+        fi
+    fi
+    if ((rc)); then status=fail; fi
     printf '%s\t%s\t%s\t%s\t%s\n' "$profile" "$name" "$status" "$rc" \
         "$((SECONDS-started))" >>"$results" || exit 1
     return "$rc"

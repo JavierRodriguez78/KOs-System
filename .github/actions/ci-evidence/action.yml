@@ -1,0 +1,20 @@
+name: Publish CI phase evidence
+description: Publish structured phase status and bounded partial logs even after a failure.
+inputs:
+  name:
+    description: Unique job evidence prefix
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        directory="${KOS_CI_EVIDENCE_DIR:-$RUNNER_TEMP/kos-ci-evidence}"
+        mkdir -p "$directory"
+        python3 -B tools/ci_evidence.py "$directory" | tee "$directory/summary.md" >> "$GITHUB_STEP_SUMMARY"
+    - uses: actions/upload-artifact@v4
+      with:
+        name: ${{ inputs.name }}-attempt-${{ github.run_attempt }}
+        path: ${{ runner.temp }}/kos-ci-evidence
+        if-no-files-found: warn
+        retention-days: 7

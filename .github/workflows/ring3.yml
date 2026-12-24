@@ -10,8 +10,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ring3-${{ github.ref }}
-  cancel-in-progress: true
+  group: ring3-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.run_attempt == 1 }}
 
 jobs:
   prepare-dependencies:
@@ -22,7 +22,7 @@ jobs:
     if: ${{ always() && !cancelled() }}
     name: Ring 3 isolation (${{ matrix.cpus }} vCPU)
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
@@ -30,13 +30,18 @@ jobs:
     env:
       KOS_QEMU_CPUS: "${{ matrix.cpus }}"
     steps:
+      - uses: actions/checkout@v4
+      - name: Start CI phase budget
+        run: |
+          echo "KOS_CI_EVIDENCE_DIR=$RUNNER_TEMP/kos-ci-evidence" >> "$GITHUB_ENV"
+          echo "KOS_CI_JOB_DEADLINE=$(($(date +%s)+4260))" >> "$GITHUB_ENV"
       - name: Require prepared dependencies
         if: needs.prepare-dependencies.result != 'success'
         run: |
           echo "::error::Dependency preparation failed; tests cannot run"
           exit 1
-      - uses: actions/checkout@v4
       - name: Install build and emulation tools
+        timeout-minutes: 12
         uses: ./.github/actions/qemu-deps
         with:
           artifact: kos-apt-base
@@ -44,66 +49,73 @@ jobs:
       - name: Verify CI metric parsing and exit status
         if: matrix.cpus == 1
         run: |
+          python3 -B tools/ci_phase.py test ci-unit-tests --limit 2m -- bash -ec '
           python3 -B tools/tests/ci_metrics_test.py
           bash tools/tests/ci_install_qemu_deps_test.sh
           python3 -B tools/tests/ci_dependency_cache_test.py
+          python3 -B tools/tests/ci_evidence_test.py
+          '
 
       - name: Verify the normal ISO and launch policy
         run: |
-          g++ -std=c++17 -Wall -Wextra -Werror -I kernel/include tools/tests/user_exec_request_test.cpp -o /tmp/kos-exec-request-test
-          /tmp/kos-exec-request-test
-          cc -std=c11 -Wall -Wextra -Werror -I kernel/include tools/tests/process_list_format_test.c -o /tmp/kos-process-list-test
-          /tmp/kos-process-list-test
-          g++ -std=c++17 -Wall -Wextra -Werror -I kernel/include tools/tests/process_control_test.cpp -o /tmp/kos-process-control-test
-          /tmp/kos-process-control-test
-          cc -std=c11 -Wall -Wextra -Werror -I kernel/include tools/tests/sleep_command_test.c -o /tmp/kos-sleep-command-test
-          /tmp/kos-sleep-command-test
-          g++ -std=c++17 -Wall -Wextra -Werror -I kernel/include tools/tests/e1000_stats_test.cpp -o /tmp/kos-e1000-stats-test
-          /tmp/kos-e1000-stats-test
-          g++ -std=c++17 -Wall -Wextra -Werror -DKOS_TELEMETRY_HOST -I kernel/include tools/tests/cpustat_test.cpp -o /tmp/kos-cpustat-test
-          /tmp/kos-cpustat-test
-          cc -std=c11 -Wall -Wextra -Werror -I kernel/include tools/tests/cpuload_command_test.c -o /tmp/kos-cpuload-test
-          /tmp/kos-cpuload-test
-          python3 -B tools/ci_phase.py configure cmake -- cmake -S . -B /tmp/kos-normal
-          python3 -B tools/ci_phase.py build_test cmake -- cmake --build /tmp/kos-normal --parallel 4 \
+          python3 -B tools/ci_phase.py build host-compile --limit 1m -- g++ -std=c++17 -Wall -Wextra -Werror -I kernel/include tools/tests/user_exec_request_test.cpp -o /tmp/kos-exec-request-test
+          python3 -B tools/ci_phase.py test host-test --limit 1m -- /tmp/kos-exec-request-test
+          python3 -B tools/ci_phase.py build host-compile --limit 1m -- cc -std=c11 -Wall -Wextra -Werror -I kernel/include tools/tests/process_list_format_test.c -o /tmp/kos-process-list-test
+          python3 -B tools/ci_phase.py test host-test --limit 1m -- /tmp/kos-process-list-test
+          python3 -B tools/ci_phase.py build host-compile --limit 1m -- g++ -std=c++17 -Wall -Wextra -Werror -I kernel/include tools/tests/process_control_test.cpp -o /tmp/kos-process-control-test
+          python3 -B tools/ci_phase.py test host-test --limit 1m -- /tmp/kos-process-control-test
+          python3 -B tools/ci_phase.py build host-compile --limit 1m -- cc -std=c11 -Wall -Wextra -Werror -I kernel/include tools/tests/sleep_command_test.c -o /tmp/kos-sleep-command-test
+          python3 -B tools/ci_phase.py test host-test --limit 1m -- /tmp/kos-sleep-command-test
+          python3 -B tools/ci_phase.py build host-compile --limit 1m -- g++ -std=c++17 -Wall -Wextra -Werror -I kernel/include tools/tests/e1000_stats_test.cpp -o /tmp/kos-e1000-stats-test
+          python3 -B tools/ci_phase.py test host-test --limit 1m -- /tmp/kos-e1000-stats-test
+          python3 -B tools/ci_phase.py build host-compile --limit 1m -- g++ -std=c++17 -Wall -Wextra -Werror -DKOS_TELEMETRY_HOST -I kernel/include tools/tests/cpustat_test.cpp -o /tmp/kos-cpustat-test
+          python3 -B tools/ci_phase.py test host-test --limit 1m -- /tmp/kos-cpustat-test
+          python3 -B tools/ci_phase.py build host-compile --limit 1m -- cc -std=c11 -Wall -Wextra -Werror -I kernel/include tools/tests/cpuload_command_test.c -o /tmp/kos-cpuload-test
+          python3 -B tools/ci_phase.py test host-test --limit 1m -- /tmp/kos-cpuload-test
+          python3 -B tools/ci_phase.py configure cmake --limit 2m -- cmake -S . -B /tmp/kos-normal
+          python3 -B tools/ci_phase.py build ring3-normal --limit 4m -- cmake --build /tmp/kos-normal --parallel 4 --target iso diskimg
+          python3 -B tools/ci_phase.py build_test ring3-normal --limit 55m -- cmake --build /tmp/kos-normal --parallel 4 \
             --target ring3-policy-test ring3-user-io-test ring3-net-test ring3-monitor-test ring3-memtest-test ring3-fputest-test ring3-smpbench-test ring3-hardware-test ring3-ping-test ring3-traceroute-test ring3-kcc-ide-test ring3-kcc-bin-test ring3-runuser-bin-test ring3-process-bin-test ring3-process-control-test ring3-sleep-yield-test ring3-net-diag-bin-test ring3-cpustat-bin-test ring3-cpuload-test ring3-cpumodel-test ring3-cpu-admin-test ring3-gpu-bin-test ring3-gpu-scene-test telemetry_tests cpu-model-file-test
-          if nm /tmp/kos-normal/mykernel.bin | grep -E 'kos_media_user_begin|kos_ring3_elf_begin'; then
-            echo "Test-only images must not be embedded in the normal ISO"
-            exit 1
-          fi
+          python3 -B tools/ci_phase.py test host-test --limit 1m -- bash tools/ci_normal_image_guard.sh /tmp/kos-normal/mykernel.bin
 
       - name: Verify permissions, reaping and SMP
         env:
           KOS_REQUIRE_SMP_PROBES: "1"
         run: |
-          python3 -B tools/ci_phase.py configure cmake -- cmake -S . -B /tmp/kos-probes \
+          python3 -B tools/ci_phase.py configure cmake --limit 2m -- cmake -S . -B /tmp/kos-probes \
             -DKOS_RING3_PAGING_TEST=ON -DKOS_RING3_TSS_TEST=ON \
             -DKOS_RING3_SMP_TEST=ON -DKOS_RING3_PROCESS_TEST=ON \
             -DKOS_RING3_KCC_TEST=ON
-          python3 -B tools/ci_phase.py build_test cmake -- cmake --build /tmp/kos-probes --parallel 4 --target ring3-process-test
+          python3 -B tools/ci_phase.py build_test ring3-probes --limit 4m -- cmake --build /tmp/kos-probes --parallel 4 --target ring3-process-test
 
       - name: Verify fault, pointer and ABI probes
         env:
           KOS_REQUIRE_ABI_PROBES: "1"
         if: matrix.cpus == 1
         run: |
-          python3 -B tools/ci_phase.py configure cmake -- cmake -S . -B /tmp/kos-abi \
+          python3 -B tools/ci_phase.py configure cmake --limit 2m -- cmake -S . -B /tmp/kos-abi \
             -DKOS_RING3_CONTEXT_TEST=ON -DKOS_RING3_FAULT_TEST=ON \
             -DKOS_RING3_UACCESS_TEST=ON -DKOS_RING3_SYSCALL_TEST=ON -DKOS_RING3_ELF_TEST=ON
-          python3 -B tools/ci_phase.py build_test cmake -- cmake --build /tmp/kos-abi --parallel 4 --target ring3-syscall-test
+          python3 -B tools/ci_phase.py build_test ring3-abi --limit 4m -- cmake --build /tmp/kos-abi --parallel 4 --target ring3-syscall-test
 
       - name: Verify graphical protected IDE
-        run: python3 -B tools/ci_phase.py build_test cmake -- cmake --build /tmp/kos-probes --parallel 4 --target ring3-kcc-graphics-test
+        run: python3 -B tools/ci_phase.py build_test ring3-ide-graphics --limit 4m -- cmake --build /tmp/kos-probes --parallel 4 --target ring3-kcc-graphics-test
 
       - name: Verify explicit compatibility mode
         if: matrix.cpus == 4
-        run: python3 -B tools/ci_phase.py build_test cmake -- cmake --build /tmp/kos-normal --parallel 4 --target context-menu-test
+        run: python3 -B tools/ci_phase.py build_test ring3-compat --limit 4m -- cmake --build /tmp/kos-normal --parallel 4 --target context-menu-test
 
       - name: Verify protected and legacy hardware commands in both shells
         if: matrix.cpus == 4
-        run: python3 -B tools/ci_phase.py build_test cmake -- cmake --build /tmp/kos-normal --parallel 4 --target ring3-hardware-diagnostics-test
+        run: python3 -B tools/ci_phase.py build_test ring3-hardware --limit 5m -- cmake --build /tmp/kos-normal --parallel 4 --target ring3-hardware-diagnostics-test
 
       - name: Verify graphical and PCM isolation
         run: |
-          python3 -B tools/ci_phase.py configure cmake -- cmake -S . -B /tmp/kos-media -DKOS_RING3_MEDIA_TEST=ON
-          python3 -B tools/ci_phase.py build_test cmake -- cmake --build /tmp/kos-media --parallel 4 --target ring3-media-test
+          python3 -B tools/ci_phase.py configure cmake --limit 2m -- cmake -S . -B /tmp/kos-media -DKOS_RING3_MEDIA_TEST=ON
+          python3 -B tools/ci_phase.py build_test ring3-media --limit 4m -- cmake --build /tmp/kos-media --parallel 4 --target ring3-media-test
+      - name: Publish CI phase evidence
+        if: always()
+        timeout-minutes: 3
+        uses: ./.github/actions/ci-evidence
+        with:
+          name: ci-evidence-ring3-${{ matrix.cpus }}

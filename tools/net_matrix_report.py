@@ -40,7 +40,7 @@ class Stage:
     seconds: int
 
 
-def inspect(group, root):
+def inspect(group, root, identity=None):
     """Return checked rows and deterministic problems; unknown data is never displayed."""
     expected = set(GROUPS[group])
     directory = root / ("network-" + group)
@@ -51,6 +51,19 @@ def inspect(group, root):
     if len(candidates) != 1 or candidates[0].is_symlink():
         return rows, ["expected exactly one regular results.tsv"]
     path = candidates[0]
+    if identity is not None:
+        revision, run_id, attempt = identity
+        meta = path.with_name("identity.tsv")
+        try:
+            if meta.is_symlink() or not meta.is_file() or meta.stat().st_size > 512:
+                raise ValueError()
+            fields = meta.read_text(encoding="ascii").strip().split("\t")
+            if (len(fields) != 5 or fields[:4] != ["1", group, revision, run_id]
+                    or not re.fullmatch(r"[1-9][0-9]{0,6}", fields[4])
+                    or int(fields[4]) > int(attempt)):
+                raise ValueError()
+        except (OSError, UnicodeError, ValueError):
+            return rows, ["missing or mismatched revision/run identity"]
     try:
         if path.stat().st_size > MAX_TSV_BYTES or not path.is_file():
             return rows, ["invalid results.tsv size or type"]
@@ -92,17 +105,17 @@ def inspect(group, root):
     return rows, problems
 
 
-def report(root, groups, revision, run_id, job_result, attempt):
+def report(root, groups, revision, run_id, job_result, attempt, require_identity=False, matrix_valid=True):
     details = []
     total, passed = 0, 0
     for group in groups:
-        rows, problems = inspect(group, root)
+        rows, problems = inspect(group, root, (revision, run_id, attempt) if require_identity else None)
         expected = len(GROUPS[group])
         successful = sum(r.status == "pass" for r in rows.values())
         total += expected
         passed += successful
         details.append((group, rows, problems, expected, successful))
-    ok = job_result == "success" and all(not row[2] for row in details)
+    ok = matrix_valid and job_result == "success" and all(not row[2] for row in details)
     lines = [
         "# NET integration evidence (#237)", "",
         f"**Result: {'PASS' if ok else 'INCOMPLETE / FAIL'}**", "",
@@ -114,6 +127,8 @@ def report(root, groups, revision, run_id, job_result, attempt):
         "", "| Suite | Evidence | Passed stages | Runner time (s) |",
         "|---|---|---:|---:|",
     ]
+    if not matrix_valid:
+        lines[3:3] = ["The workflow suite list omits required NET stages.", ""]
     for group, rows, problems, expected, successful in details:
         elapsed = sum(row.seconds for row in rows.values())
         lines.append(f"| {group} | {'PASS' if not problems else 'FAIL / MISSING'} | {successful}/{expected} | {elapsed} |")
@@ -166,8 +181,11 @@ def main():
         parser.error(str(err))
     if int(args.run_id) < 1 or int(args.attempt) < 1 or len(groups) != len(set(groups)):
         parser.error("invalid run metadata or duplicate groups")
+    matrix_valid = not args.workflow or set(groups) == set(GROUPS)
+    if args.workflow and not matrix_valid:
+        groups = list(GROUPS)
     markdown, ok = report(args.artifact_root, groups, args.revision, args.run_id,
-                          args.job_result, args.attempt)
+                          args.job_result, args.attempt, require_identity=bool(args.workflow), matrix_valid=matrix_valid)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(markdown, encoding="utf-8")
     print(markdown)
