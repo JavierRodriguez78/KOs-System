@@ -44,6 +44,7 @@ int32_t FormatCpuAdmin(const kos_cpu_admin_request_t& req,const adaptive::Record
             case CPU_ADAPT_OFF:ad::Stop();result="off";break;
             case CPU_ADAPT_OBSERVE:ad::SetCharge(ad::Charge::Nobody);result="observe";break;
             case CPU_ADAPT_RULE:result=ad::SetCharge(ad::Charge::Rule)?"active":"refused";break;
+            case CPU_ADAPT_LEARN:result=ad::SetCharge(ad::Charge::Rule,true)?"learn":"refused";break;
             case CPU_ADAPT_MODEL:result=ad::SetCharge(ad::Charge::Model)?"active":"refused";break;
             case CPU_ADAPT_NONE:ad::UseModel(ad::ModelSource::None);result="model";break;
             case CPU_ADAPT_TEST:ad::UseModel(ad::ModelSource::Test);result="model";break;

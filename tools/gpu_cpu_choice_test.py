@@ -42,7 +42,7 @@ import cpu_model_file as mf  # noqa: E402
 import gpu_async_latency as A  # noqa: E402
 import gpu_profile as P  # noqa: E402
 from cpu_model_collect import wait_until_quiet  # noqa: E402
-from cpu_telemetry_test import wait  # noqa: E402
+from cpu_telemetry_test import adapt_mode, wait  # noqa: E402
 
 PROFILES = {"none": ("cpu", None), "soft": ("soft-copy", "llvmpipe"), "gpu": ("gpu-copy", "gpu")}
 MEAN, SCALE = [50.0, 1.0, 100.0, 50.0, 30.0, 50.0], [30.0, 1.5, 100.0, 30.0, 30.0, 30.0]
@@ -92,6 +92,7 @@ class Guest(A.Guest):
 def disk(seed, work):
     out = work / "seed.img"
     out.write_bytes(seed.read_bytes())
+    adapt_mode(out, "observe")               # the GPU is measured with the quota left alone
     for name, hidden in MODELS.items():
         (work / name).write_bytes(mf.pack(mf.random_layers((6, *hidden, 5), 278), MEAN, SCALE))
     subprocess.run(["mcopy", "-i", str(out), *(str(work / n) for n in MODELS), "::/"], check=True,

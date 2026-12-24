@@ -29,6 +29,7 @@ HORIZON = 5
 NONE32, NONE16 = 0xFFFFFFFF, 0xFFFF
 NO_PROPOSAL = -128
 PARTIAL = 1
+EXPLORED = 2                     # the quota changed at this step as a try (#475)
 CHARGES = ("nobody", "rule", "model")
 # Offsets in cpu_experience.cpp's Encode; the CRC-32 covers bytes 0..59
 LAYOUT = struct.Struct("<HBBIIIBBbbHHhHIIIIHBBIIhBB")
@@ -68,7 +69,7 @@ def decode(raw):
     if (e["magic"] != MAGIC or e["format"] != FORMAT or e["feature_version"] != FEATURE_VERSION
             or e["reserved"] or e["charge"] > 2 or e["rule_pp"] not in ok_pp or e["model_pp"] not in ok_pp
             or e["number"] == 0 or e["windows"] > HORIZON or e["frame_windows"] > e["windows"]
-            or e["flags"] & ~PARTIAL):
+            or e["flags"] & ~(PARTIAL | EXPLORED)):
         return None
     for k in ("magic", "format", "reserved"):
         del e[k]
@@ -113,6 +114,7 @@ def summary(records, invalid):
             "unique_numbers": len(set(numbers)) == len(numbers),
             "complete_outcomes": sum(e["windows"] == HORIZON for e in records),
             "partial": sum(bool(e["flags"] & PARTIAL) for e in records),
+            "explored": sum(bool(e["flags"] & EXPLORED) for e in records),
             "with_frames": sum(e["frame_us"] != NONE32 for e in records),
             "charge": {c: sum(e["charge"] == i for e in records) for i, c in enumerate(CHARGES)}}
 

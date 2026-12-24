@@ -147,7 +147,7 @@ uint32_t Scheduler::CreateUserTask(uint32_t pd, uint32_t ip, uint32_t user_top,
              context->control_pid == kIsolatedPidBit || context->uid == 0xffffffffu ||
              context->control_operation > KOS_SC_CONTROL_RESUME))) return 0;
         if (context->grant_cpu_record && (context->uid != 0 || context->cpu_record_seconds > KOS_CPU_RECORD_MAX_S)) return 0;
-        if (context->cpu_admin.op && (context->uid == 0xffffffffu || context->cpu_admin.op > CPU_ADAPT_FAULT ||
+        if (context->cpu_admin.op && (context->uid == 0xffffffffu || context->cpu_admin.op > CPU_ADMIN_LAST ||
             (kos_cpu_admin_mutates(context->cpu_admin.op) && context->uid != 0))) return 0;
         inherited = *context;
         // Never expose unused bytes of the caller's context storage.

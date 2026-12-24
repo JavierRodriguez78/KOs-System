@@ -85,7 +85,7 @@ bool Decode(const uint8_t in[kRecordBytes], Entry& e) {
     d.background_units_sum = get32(in + 52);
     d.quota_end_permille = (int16_t)get16(in + 56);
     d.flags = in[58];
-    if (d.number == 0 || d.windows > kHorizon || d.frame_windows > d.windows || (d.flags & ~kPartial)) return false;
+    if (d.number == 0 || d.windows > kHorizon || d.frame_windows > d.windows || (d.flags & ~kKnownFlags)) return false;
     e = d;
     return true;
 }
@@ -107,6 +107,7 @@ bool FromRecord(const adaptive::Record& r, Charge charge, Entry& e) {
     d.ram_total_kib = r.ram_total_kib;
     d.background_units = r.background_units;
     d.frames = clamp16(r.frames);
+    if (r.explored) d.flags |= kExplored;
     e = d;
     return true;
 }

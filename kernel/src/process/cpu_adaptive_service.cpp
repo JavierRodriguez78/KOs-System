@@ -34,6 +34,8 @@ cpumodel::Status g_model_status = cpumodel::Status::NoModel;
 Totals g_totals;
 Trace g_trace;
 Charge g_charge = Charge::Nobody;
+bool g_explore = false;
+BootMode g_boot_mode = BootMode::Learn;      // until /etc/services.cfg says otherwise
 bool g_pilot_restart = false;
 PilotWhy g_pilot_why = PilotWhy::Off;
 PilotTotals g_pilot_totals;
@@ -73,6 +75,7 @@ bool load_model(ModelSource m, const char* path) {
 void release() {
     if (g_charge == Charge::Nobody) return;
     g_charge = Charge::Nobody;
+    g_explore = false;
     g_pilot_why = PilotWhy::Off;
     quota::SetEnabled(false);
 }
@@ -90,20 +93,23 @@ void act(Record& r, Charge charge) {
             const quota::Result done = quota::Request(a.delta_pp);      // 0 renews the lease
             const bool ok = done == quota::Result::Ok || done == quota::Result::Clamped;
             g_pilot.Done(a, ok, ok ? quota::Get().quota : 0);
-            if (ok && a.delta_pp && p.delta_pp == a.delta_pp) p.outcome = Outcome::Applied;
+            if (ok && a.delta_pp && p.delta_pp == a.delta_pp && !g_pilot.Tried()) p.outcome = Outcome::Applied;
+            r.explored = g_pilot.Tried();
         }
         g_pilot_why = g_pilot.Why();
         g_pilot_totals = g_pilot.Sum();
     }
     smp::SpinUnlockIrqRestore(g_lock, f);
     r.pilot = (uint8_t)g_pilot.Why();
+    // At most one every kExploreGap windows: worth a line in the log
+    if (r.explored) Logger::LogKV("CPU adaptive service: tried", a.delta_pp < 0 ? "-5" : "+5");
 }
 
 void service_entry() {
     uint32_t last_seq = 0;
     uint64_t last_step = telemetry::NowUs();
     for (;;) {
-        bool load = false, restart = false, pilot_restart = false;
+        bool load = false, restart = false, pilot_restart = false, explore = false;
         Charge charge = Charge::Nobody;
         ModelSource source = ModelSource::None;
         char path[filemodel::kPathMax];
@@ -115,6 +121,7 @@ void service_entry() {
             g_restart = false;
             charge = g_charge;
             pilot_restart = g_pilot_restart;
+            explore = g_explore;
             g_pilot_restart = false;
             if (!stop && g_model_pending) {
                 load = true;
@@ -126,7 +133,7 @@ void service_entry() {
             if (stop) { experience::FlushSteps(); return; }
         }
         if (restart) g_engine.Restart();
-        if (pilot_restart) g_pilot.Start();
+        if (pilot_restart) g_pilot.Start(explore, (uint32_t)telemetry::NowUs() | 1);
         if (load) {
             const bool done = load_model(source, path);
             const uint32_t f = smp::SpinLockIrqSave(g_lock);
@@ -196,8 +203,26 @@ void AdaptiveService::Stop() { adaptive::Stop(); }
 
 void StartConfigured() {
     if (!g_configured) return;
-    UseModel(ModelSource::Test);             // they only show the network at work: it observes
-    adaptive::Start();
+    UseModel(ModelSource::Test);             // they only show the network at work: never in charge
+    if (!adaptive::Start()) return;
+    if (g_boot_mode == BootMode::Observe) return;
+    const bool learn = g_boot_mode == BootMode::Learn;
+    if (SetCharge(Charge::Rule, learn))
+        Logger::Log(learn ? "CPU adaptive service: learning, the rule in charge with tries (cpuadapt)"
+                          : "CPU adaptive service: the rule in charge (cpuadapt)");
+}
+
+bool Configure(const char* key, const char* value) {
+    auto same = [](const char* a, const char* b) {
+        while (*a && *a == *b) { ++a; ++b; }
+        return *a == *b;
+    };
+    if (!same(key, "cpuadapt.mode")) return false;
+    if (same(value, "learn")) g_boot_mode = BootMode::Learn;
+    else if (same(value, "observe")) g_boot_mode = BootMode::Observe;
+    else if (same(value, "rule")) g_boot_mode = BootMode::Rule;
+    else return false;
+    return true;
 }
 
 bool Start() {
@@ -231,7 +256,7 @@ void Stop() {
     smp::SpinUnlockIrqRestore(g_lock, f);
 }
 
-bool SetCharge(Charge c) {
+bool SetCharge(Charge c, bool explore) {
     const uint32_t f = smp::SpinLockIrqSave(g_lock);
     // Test weights are for checking the service, never for deciding
     const bool ok = c == Charge::Nobody || (c == Charge::Rule && g_wanted);
@@ -242,6 +267,7 @@ bool SetCharge(Charge c) {
             // Cancel any old sweep and begin at the normal quota.
             quota::SetEnabled(false);
             g_charge = c;
+            g_explore = explore && c == Charge::Rule;
             g_pilot_restart = true;
             g_pilot_why = PilotWhy::Measuring;
             g_pilot_totals = PilotTotals{};
@@ -277,6 +303,7 @@ State Get() {
     s.over_budget = g_over_budget;
     s.model = g_model_status;
     s.charge = g_charge;
+    s.explore = g_explore;
     s.pilot_why = g_pilot_why;
     s.pilot = g_pilot_totals;
     s.totals = g_totals;
@@ -313,10 +340,10 @@ void Format(const Record& r, char* out, uint32_t size) {
     kos::sys::snprintf(out, size,
         "seq=%u sample=%s age_ms=%u cpus=%u cpu_pct=%s ready=%u input=%u p95_us=%s frames=%u frame_us=%s ram_free_kib=%u ram_total_kib=%u "
         "bg_pct=%s bg_units=%u quota=%s rule=%s why=%s rule_outcome=%s model=%s model_status=%s model_version=%u "
-        "trained=%u model_outcome=%s pilot=%s cost_us=%u run=%s place=%s gpu_wait_us=%u gpu_busy_pct=%u.%u",
+        "trained=%u model_outcome=%s pilot=%s explored=%u cost_us=%u run=%s place=%s gpu_wait_us=%u gpu_busy_pct=%u.%u",
         r.seq, Name(r.input), r.age_ms, (uint32_t)r.cpus, cpu, r.ready_tasks, r.input_events, p95, r.frames, frame, r.ram_free_kib,
         r.ram_total_kib, bg, r.background_units, quota, rule, Name(r.why), Name(r.rule.outcome), model,
-        Name(r.model_status), r.model_version, (uint32_t)r.model_trained, Name(r.model.outcome), Name((PilotWhy)r.pilot), r.cost_us,
+        Name(r.model_status), r.model_version, (uint32_t)r.model_trained, Name(r.model.outcome), Name((PilotWhy)r.pilot), (uint32_t)r.explored, r.cost_us,
         Name(r.run), r.place == PlaceWhy::NoModel ? "-" : Name(r.place), r.wait_us,
         r.gpu_busy_permille / 10, r.gpu_busy_permille % 10);
 }
@@ -325,11 +352,12 @@ void Format(const State& s, char* out, uint32_t size) {
     const Totals& t = s.totals;
     const uint32_t steps = t.steps ? t.steps : 1;
     kos::sys::snprintf(out, size,
-        "mode=%s pilot=%s lowered=%u raised=%u confirmed=%u reverted=%u refused=%u on=%u running=%u over_budget_stop=%u model=%s steps=%u stale=%u incomplete=%u "
+        "mode=%s pilot=%s lowered=%u raised=%u confirmed=%u reverted=%u refused=%u tries=%u tries_kept=%u on=%u running=%u over_budget_stop=%u model=%s steps=%u stale=%u incomplete=%u "
         "rule_lower=%u rule_raise=%u rule_keep=%u rule_rejected=%u model_lower=%u model_raise=%u model_keep=%u "
         "model_rejected=%u both=%u agree=%u over_budget=%u mean_cost_us=%u max_cost_us=%u",
-        s.charge == Charge::Rule ? "rule" : s.charge == Charge::Model ? "model" : "observe", Name(s.pilot_why),
-        s.pilot.lowered, s.pilot.raised, s.pilot.confirmed, s.pilot.reverted, s.pilot.refused,
+        s.charge == Charge::Rule ? (s.explore ? "learn" : "rule") : s.charge == Charge::Model ? "model" : "observe",
+        Name(s.pilot_why), s.pilot.lowered, s.pilot.raised, s.pilot.confirmed, s.pilot.reverted, s.pilot.refused,
+        s.pilot.tries, s.pilot.tries_kept,
         (uint32_t)s.wanted, (uint32_t)s.alive, (uint32_t)s.over_budget, Name(s.model), t.steps, t.stale, t.incomplete,
         t.rule.lower, t.rule.raise, t.rule.keep, t.rule.rejected, t.model.lower, t.model.raise, t.model.keep,
         t.model.rejected, t.both, t.agree, t.over_budget, (uint32_t)t.cost_us / steps, t.max_cost_us);

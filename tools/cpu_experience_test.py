@@ -132,7 +132,9 @@ def main():
         expect(sum1["boots"] == [1] and bad1 == 0 and sum1["unique_numbers"], f"boot 1 disk: {sum1}")
         expect([e["number"] for e in r1] == list(range(1, len(r1) + 1)), "boot 1: numbers with a gap")
         expect(len(r1) >= int(s1["store_written"]), f"boot 1: {len(r1)} on disk, {s1['store_written']} reported written")
-        expect(sum1["complete_outcomes"] >= len(r1) - 1 and sum1["charge"]["nobody"] == len(r1),
+        # KOs learns by default (#475): the rule is in charge from the first step
+        expect(s1["mode"] == "learn", f"boot 1 mode: {s1}")
+        expect(sum1["complete_outcomes"] >= len(r1) - 1 and sum1["charge"]["rule"] == len(r1),
                f"boot 1 outcomes: {sum1}")
         expect(all(e["cpus"] == args.cpus and e["ram_total_kib"] > 0 for e in r1), "boot 1: implausible inputs")
         result["boot1"] = {"status": s1, "disk": sum1}
