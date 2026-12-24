@@ -159,14 +159,16 @@ class WorkflowPolicyTests(unittest.TestCase):
             self.assertEqual(text.count("uses: ./.github/workflows/ci-prepare-deps.yml"), 1)
             if name == "ring3":
                 self.assertIn("prepare-images:\n    needs: prepare-dependencies", text)
-                self.assertIn("shards:\n    needs: [prepare-dependencies, prepare-images]", text)
+                self.assertIn("shards:\n    needs: [selection, prepare-dependencies, prepare-images]", text)
                 self.assertIn("dependency_artifact: kos-apt-base", text)
                 producer = (workflows / "ci-build-images.yml").read_text()
                 self.assertIn("uses: ./.github/actions/qemu-deps", producer)
                 self.assertIn("artifact: ${{ inputs.dependency_artifact }}", producer)
             else:
                 self.assertEqual(text.count("needs: prepare-dependencies"), gates)
-            self.assertEqual(text.count("if: needs.prepare-dependencies.result != 'success'"), gates)
+            gate = ("if: needs.prepare-dependencies.result != 'success'" if name == "ring3"
+                    else "if: inputs.shared_dependencies != true && needs.prepare-dependencies.result != 'success'")
+            self.assertEqual(text.count(gate), gates)
             self.assertEqual(sum(line.strip() == "artifact: kos-apt-base"
                                  for line in text.splitlines()), gates)
         for name in ("web-http", "web-renderer", "web-tls"):
@@ -177,8 +179,11 @@ class WorkflowPolicyTests(unittest.TestCase):
         root = TOOLS.parent / ".github"
         for name in ("portcheck", "web-http", "web-renderer", "web-tls"):
             text = (root / "workflows" / (name + ".yml")).read_text()
-            self.assertEqual(text.count("'tools/ci_dependency_cache.py'"), 2)
-            self.assertEqual(text.count("'.github/actions/qemu-deps/**'"), 2)
+            trigger = text.split("on:\n", 1)[1].split("permissions:", 1)[0]
+            self.assertIn("workflow_call:", trigger)
+            self.assertNotIn("paths:", trigger)
+            self.assertIn(f"uses: ./.github/workflows/{name}.yml",
+                          (root / "workflows/ring3.yml").read_text())
             self.assertNotIn("pull_request_target:", text)
         for path in (root / "actions/qemu-deps/action.yml", root / "workflows/web-tls.yml"):
             text = path.read_text()

@@ -72,7 +72,7 @@ HOST = (
 UNITS = (
     "ci_metrics_test.py", "ci_install_qemu_deps_test.sh", "ci_dependency_cache_test.py",
     "ci_evidence_test.py", "ci_ccache_test.py", "ci_image_bundle_test.py",
-    "ci_ring3_shards_test.py",
+    "ci_ring3_shards_test.py", "ci_selection_test.py",
 )
 MAX_RECEIPT = 32 * 1024
 
@@ -95,7 +95,8 @@ def required(cpus, shard, reuse):
     if shard == "diagnostics":
         if cpus == 1:
             plan += ["unit:" + s for s in UNITS]
-        plan += ["host:" + h[3] for h in HOST]
+            # Pure host binaries do not consume guest vCPU configuration.
+            plan += ["host:" + h[3] for h in HOST]
     profiles = []
     for profile, target, _ in targets(cpus, shard):
         if profile not in profiles:
@@ -153,13 +154,13 @@ def run_shard(cpus, shard, root, images, receipt, reuse, execute=phase, get_iden
                 step("unit:" + script, "test",
                      "ring3-unit-" + script.removesuffix(".py").removesuffix(".sh"),
                      2, command)
-        for cc, std, source, name, extra in HOST:
-            executable = root / ("host-" + name)
-            execute("build", "ring3-host-" + name, 1,
-                    [sys.executable, "-B", "tools/ci_compile.py", cc, "-std=" + std,
-                     "-Wall", "-Wextra", "-Werror", *extra, "-I", "kernel/include",
-                     "tools/tests/" + source, "-o", str(executable)], env)
-            step("host:" + name, "test", "ring3-host-" + name, 1, [str(executable)])
+            for cc, std, source, name, extra in HOST:
+                executable = root / ("host-" + name)
+                execute("build", "ring3-host-" + name, 1,
+                        [sys.executable, "-B", "tools/ci_compile.py", cc, "-std=" + std,
+                         "-Wall", "-Wextra", "-Werror", *extra, "-I", "kernel/include",
+                         "tools/tests/" + source, "-o", str(executable)], env)
+                step("host:" + name, "test", "ring3-host-" + name, 1, [str(executable)])
 
     profiles = []
     for profile, target, limit in targets(cpus, shard):
@@ -219,11 +220,13 @@ def reject_duplicates(pairs):
     return result
 
 
-def verify_receipts(directory, cpus, reuse, ident):
+def verify_receipts(directory, cpus, reuse, ident, combined=False):
     if cpus not in CPUS or directory.is_symlink() or not directory.is_dir():
         raise ValueError("invalid receipt directory")
     expected = {f"kos-ring3-result-{cpus}-{s}" for s in SHARDS}
-    if {p.name for p in directory.iterdir()} != expected:
+    allowed = ({f"kos-ring3-result-{c}-{s}" for c in CPUS for s in SHARDS}
+               if combined else expected)
+    if {p.name for p in directory.iterdir()} != allowed:
         raise ValueError("missing or unexpected shard receipts")
     rows = []
     fields = {"schema", "revision", "run_id", "attempt", "cpus", "shard", "reuse",
@@ -263,21 +266,29 @@ def main():
     check = sub.add_parser("verify")
     check.add_argument("--cpus", type=int, choices=CPUS, required=True)
     check.add_argument("--directory", type=Path, required=True)
+    both = sub.add_parser("verify-all")
+    both.add_argument("--directory", type=Path, required=True)
     args = parser.parse_args()
     reuse = os.environ.get("KOS_CI_REUSE_IMAGES", "1") != "0"
     try:
         if args.action == "run":
             run_shard(args.cpus, args.shard, args.workspace, args.images, args.receipt, reuse)
         else:
-            rows = verify_receipts(args.directory, args.cpus, reuse, identity())
-            print(f"**Ring 3 isolation ({args.cpus} vCPU): PASS — {len(rows)}/{len(SHARDS)} required shards**")
-            print("| Shard | Completed steps | Test/build minutes* | Attempt |")
-            print("|---|---:|---:|---:|")
-            for shard, count, elapsed, attempt in rows:
-                print(f"| {shard} | {count} | {elapsed/60000:.2f} | {attempt} |")
-            print(f"Longest shard payload: {max(r[2] for r in rows)/60000:.2f} min; "
-                  f"total shard payload: {sum(r[2] for r in rows)/60000:.2f} min.")
-            print("* Excludes runner queue/setup/dependencies/transfer; actual runner times in ci_metrics.py.")
+            combined = args.action == "verify-all"
+            ident = identity()
+            for cpus in CPUS if combined else (args.cpus,):
+                rows = verify_receipts(args.directory, cpus, reuse, ident, combined=combined)
+                label = "Ring 3 isolation" if combined else "Ring 3 shard receipts"
+                print(f"**{label} ({cpus} vCPU): PASS — {len(rows)}/{len(SHARDS)} required shards**")
+                if not combined:
+                    print("Single CPU evidence only; CI coverage requires verify-all.")
+                print("| Shard | Completed steps | Test/build minutes* | Attempt |")
+                print("|---|---:|---:|---:|")
+                for shard, count, elapsed, attempt in rows:
+                    print(f"| {shard} | {count} | {elapsed/60000:.2f} | {attempt} |")
+                print(f"Longest shard payload: {max(r[2] for r in rows)/60000:.2f} min; "
+                      f"total shard payload: {sum(r[2] for r in rows)/60000:.2f} min.")
+                print("* Excludes runner queue/setup/dependencies/transfer; actual runner times in ci_metrics.py.")
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         print(f"Ring 3 shard failed: {error}", file=sys.stderr)
         return 1
