@@ -290,7 +290,7 @@ static void BlendBody(uint32_t x, uint32_t y, uint32_t w, uint32_t h,
     }
 }
 
-void Compositor::DrawWindow(const WindowDesc& win, bool focused, uint8_t bodyOpacity) {
+void Compositor::DrawWindow(const WindowDesc& win, bool focused, uint8_t bodyOpacity, uint32_t titleInset) {
     if (!s_ready) return;
     // Clamp to screen
     uint32_t x = win.x, y = win.y, w = win.w, h = win.h;
@@ -335,7 +335,7 @@ void Compositor::DrawWindow(const WindowDesc& win, bool focused, uint8_t bodyOpa
 
     // Title text, truncated before the buttons.
     if (win.title && th >= 10) {
-        const uint32_t padX = 8;
+        const uint32_t padX = 8 + titleInset;
         const uint32_t textRight = (rMin.x > x + padX + 4) ? rMin.x - 4 : x + padX;
         const uint32_t maxChars = (textRight - (x + padX)) / 8;
         const uint32_t ty = y + (th - 8) / 2;

@@ -736,6 +736,35 @@ namespace kos { namespace sys {
         return n;
     }
 
+    bool ProgramExists(const int8_t* command) {
+        uint8_t probe[4];
+        int8_t path[176];
+        if (ReadProgram(command, probe, sizeof(probe), path, sizeof(path)) > 0) return true;
+        // A name typed with its extension ("date.elf") is /bin/date.elf, not
+        // the /bin/date.elf.elf that ReadProgram looks for.
+        if (!kos::fs::g_fs_ptr || !command) return false;
+        int len = 0;
+        for (; command[len]; ++len) if (command[len] == '/') return false;
+        if (len < 5 || len >= 151) return false;
+        const int8_t* ext = command + len - 4;
+        if (ext[0] != '.' || (ext[1] | 0x20) != 'e' || (ext[2] | 0x20) != 'l' || (ext[3] | 0x20) != 'f')
+            return false;
+        const char* pre = "/bin/";
+        int o = 0;
+        for (int i = 0; pre[i]; ++i) path[o++] = pre[i];
+        for (int i = 0; i < len; ++i) path[o++] = command[i];
+        path[o] = 0;
+        return kos::fs::g_fs_ptr->ReadFile(path, probe, sizeof(probe)) > 0;
+    }
+
+    void CommandNotFound(const int8_t* command, void (*write)(const int8_t*)) {
+        bool isPath = false;
+        for (const int8_t* c = command; c && *c; ++c) if (*c == '/') isPath = true;
+        write(command);
+        write(isPath ? (const int8_t*)": no such program\n"
+                     : (const int8_t*)": command not found. Type 'help' to list the commands.\n");
+    }
+
     // Setter utilities for the kernel/shell to populate before launching an app
     void SetArgs(int32_t argc, const int8_t** argv, const int8_t* cmdline) {
         // A thread setting arguments gets a page of its own first, so that

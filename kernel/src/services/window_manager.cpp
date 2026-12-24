@@ -1054,19 +1054,56 @@ static void DrawStartButton(uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
     DrawPixels(tx + (tile - 10) / 2, ty + (tile - 12) / 2, kK, 12, kLogoCyan);
 }
 
-// The new-terminal button: a small terminal window with a ">_" prompt
-static void DrawShellButton(uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
+// A small terminal window with a ">_" prompt, 14 x 12, corner at (ix, iy):
+// the new-terminal button and the title bar of every terminal window.
+static void DrawShellIcon(uint32_t ix, uint32_t iy) {
     namespace theme = kos::ui::theme;
     static const char* const kPrompt[] = { "##...", ".##..", "..##.", ".##..", "##..." };
-    DrawTaskbarButton(x, y, w, h, nullptr, TaskBtnStyle::Launcher);
     constexpr uint32_t iw = 14, ih = 12;
-    const uint32_t ix = x + (w - iw) / 2, iy = y + (h > ih ? (h - ih) / 2 : 0);
     kos::gfx::Compositor::FillRect(ix, iy, iw, ih, 0xFF94A3B8u);              // frame
     kos::gfx::Compositor::FillRect(ix + 1, iy + 3, iw - 2, ih - 4, 0xFF0B1220u); // screen
     kos::gfx::Compositor::FillRect(ix + 1, iy + 1, 2, 1, 0xFF0B1220u);       // title-bar dots
     kos::gfx::Compositor::FillRect(ix + 4, iy + 1, 2, 1, 0xFF0B1220u);
     DrawPixels(ix + 2, iy + 4, kPrompt, 5, theme::kAccentHover);
     kos::gfx::Compositor::FillRect(ix + 8, iy + 8, 4, 1, 0xFFF1F5F9u);       // cursor
+}
+
+// The new-terminal button
+static void DrawShellButton(uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
+    DrawTaskbarButton(x, y, w, h, nullptr, TaskBtnStyle::Launcher);
+    DrawShellIcon(x + (w - 14) / 2, y + (h > 12 ? (h - 12) / 2 : 0));
+}
+
+// Which application a window belongs to, by its title: the name of its
+// .desktop entry (whose picture the applications menu shows), or null.
+static const char* AppForTitle(const char* title) {
+    if (!title) return nullptr;
+    // Windows whose title is not their menu name
+    static const struct { const char* prefix; const char* app; } kAliases[] = {
+        {"System Process Monitor", "Process Monitor"},
+        {"System Hardware Info", "Hardware Info"},
+        {"IDE", "IDE (C)"},
+    };
+    auto starts = [](const char* text, const char* prefix) {
+        uint32_t i = 0;
+        for (; prefix[i]; ++i) if (text[i] != prefix[i]) return false;
+        return text[i] == 0 || text[i] == ' ' || text[i] == '-' || text[i] == ':';
+    };
+    for (const auto& a : kAliases)
+        if (starts(title, a.prefix)) return a.app;
+    return title;
+}
+
+// Title-bar icon: the shell's for terminals, else the application's own
+static bool TitleIcon(uint32_t windowId, const char* title, uint32_t x, uint32_t y, bool draw) {
+    if (kos::gfx::Terminal::ForWindow(windowId) != kos::gfx::Terminal::kNone) {
+        if (draw) DrawShellIcon(x, y + 1);
+        return true;
+    }
+    const char* app = AppForTitle(title);
+    if (!app || !kos::ui::desktop_icons::Has(app)) return false;
+    if (draw) (void)kos::ui::desktop_icons::DrawSmall(app, x, y, kos::ui::kTitleIconSize);
+    return true;
 }
 
 struct TaskbarButtonGeom { uint32_t x,y,w,h; uint32_t winId; bool minimized; bool focused; };
@@ -1564,6 +1601,7 @@ bool WindowManager::Start() {
     kos::console::Logger::MuteTTY(true);
     // Input subsystem was initialized earlier at BootStage::InputInit
     kos::ui::Init();
+    kos::ui::SetTitleIconProvider(TitleIcon);
     // Define desktop work area (reserve bottom strip for taskbar/panel).
     UpdateWorkArea();
     // Create a login window first, before any terminal. This is blocking.

@@ -222,7 +222,7 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
                             key("q")
                             visible("kcursers: fin")
                             command("kcursers_demo.elf")
-                            visible("Ring 0 programs are disabled")
+                            visible("kcursers_demo.elf: command not found")
                             command("mkdir -p /home/users/0/console")
                             visible("root@kos:/#")
                             command("cd /home/examples")
@@ -458,7 +458,7 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
                             command("traceroute.elf")
                             visible("Legacy traceroute retired")
                             command("tracerouter")
-                            wait(lambda: "Ring 0 programs are disabled" in screen().rsplit("tracerouter", 1)[-1],
+                            wait(lambda: "tracerouter: command not found" in screen(),
                                  "tracerouter is not an alias")
                         if ping:
                             command("ping -c 1 127.0.0.1")
