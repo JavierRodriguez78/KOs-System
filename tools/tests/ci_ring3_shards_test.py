@@ -91,7 +91,7 @@ class ShardTests(unittest.TestCase):
             self.assertEqual(set(items), baseline(cpus))
             self.assertEqual(len(items), len(set(items)))
         self.assertEqual({source for _, _, source, _, _ in shards.HOST}, BASELINE_HOST)
-        self.assertEqual(set(shards.UNITS), BASELINE_UNITS | {"ci_ring3_shards_test.py"})
+        self.assertEqual(set(shards.UNITS), BASELINE_UNITS | {"ci_ring3_shards_test.py", "ci_selection_test.py"})
 
     def test_all_ten_execution_plans_in_both_image_modes(self):
         for reuse in (True, False):
@@ -120,7 +120,7 @@ class ShardTests(unittest.TestCase):
                         flags = shards.ABI_FLAGS if profile == "abi" else shards.PROFILES[profile]
                         self.assertEqual(set(cmd[5:]), {"-D"+k+"="+v for k,v in flags.items()})
                     host = [c for c in calls if c[0]=="build" and "tools/ci_compile.py" in c[3]]
-                    self.assertEqual(len(host), 7 if name=="diagnostics" else 0)
+                    self.assertEqual(len(host), 7 if name=="diagnostics" and cpus==1 else 0)
                     for compile_call in host:
                         self.assertEqual(compile_call[3][-2], "-o")
                         self.assertTrue(Path(compile_call[3][-1]).name.startswith("host-"))
@@ -206,30 +206,38 @@ class ShardTests(unittest.TestCase):
         text = (TOOLS.parent / ".github/workflows/ring3.yml").read_text()
         self.assertIn("shard: [" + ", ".join(shards.SHARDS) + "]", text)
         self.assertEqual(text.count("name: Ring 3 isolation (${{ matrix.cpus }} vCPU)"), 1)
-        self.assertIn("needs: [prepare-dependencies, prepare-images, shards]", text)
+        self.assertIn("needs: coverage", text)
         self.assertIn("if: ${{ always() }}", text)
         self.assertIn("fail-fast: false", text)
         self.assertIn("max-parallel: 8", text)
         self.assertIn("if-no-files-found: error", text)
         self.assertIn("merge-multiple: false", text)
-        self.assertIn("pattern: kos-ring3-result-${{ matrix.cpus }}-*", text)
-        self.assertIn("set -o pipefail", text)
-        block = text.split("      - name: Require all shard jobs and input preparation", 1)[1]
-        script = block.split("        run: |\n", 1)[1].split("      - uses:",1)[0]
+        self.assertIn("pattern: kos-ring3-result-*", text)
+        self.assertIn("verify-all --directory", text)
+        block = text.split("      - name: Require complete CI coverage", 1)[1]
+        script = block.split("        run: |\n", 1)[1]
         script = "\n".join(line[10:] for line in script.splitlines())
-        for result in ("success", "failure", "cancelled", "skipped"):
-            for reuse in ("0", "1"):
-                env = dict(os.environ, DEPS_RESULT="success", IMAGES_RESULT="success",
-                           SHARDS_RESULT=result, KOS_CI_REUSE_IMAGES=reuse)
-                p = subprocess.run(["bash","-ec",script], env=env, capture_output=True)
-                self.assertEqual(p.returncode == 0, result == "success")
-        for deps, images, reuse, allowed in (("failure","success","1",False),
-                                             ("success","skipped","1",False),
-                                             ("success","skipped","0",True)):
-            env = dict(os.environ, DEPS_RESULT=deps, IMAGES_RESULT=images,
-                       SHARDS_RESULT="success", KOS_CI_REUSE_IMAGES=reuse)
-            p = subprocess.run(["bash","-ec",script], env=env, capture_output=True)
-            self.assertEqual(p.returncode==0, allowed)
+        for result in ("success", "failure", "cancelled", "skipped", ""):
+            p = subprocess.run(["bash","-ec",script],
+                               env=dict(os.environ, COVERAGE_RESULT=result), capture_output=True)
+            self.assertEqual(p.returncode == 0, result == "success")
+
+    def test_joint_receipts_prove_common_host_and_all_guest_targets(self):
+        one, four = self.receipts(1), self.receipts(4)
+        for folder in four.iterdir():
+            folder.rename(one/folder.name)
+        self.assertEqual(len(shards.verify_receipts(one, 1, True, IDENT, combined=True)), 5)
+        self.assertEqual(len(shards.verify_receipts(one, 4, True, IDENT, combined=True)), 5)
+        one_diag = one/"kos-ring3-result-1-diagnostics/receipt.json"
+        four_diag = one/"kos-ring3-result-4-diagnostics/receipt.json"
+        data = json.loads(one_diag.read_text())
+        self.assertEqual([x for x in data["steps"] if x.startswith("host:")],
+                         ["host:"+h[3] for h in shards.HOST])
+        self.assertFalse(any(x.startswith("host:") for x in json.loads(four_diag.read_text())["steps"]))
+        data["steps"].remove("host:exec-request")
+        one_diag.write_text(json.dumps(data))
+        with self.assertRaises(ValueError):
+            shards.verify_receipts(one, 1, True, IDENT, combined=True)
 
 
 if __name__ == "__main__":

@@ -4,6 +4,11 @@ The two existing required check names remain **Ring 3 isolation (1 vCPU)**
 and **Ring 3 isolation (4 vCPU)**. They are blocking aggregate jobs.
 Every original target remains mandatory.
 
+**Follow-up #464:** [safe test selection](ci-test-selection.md) supersedes
+the automatic workflow aggregation and runs the seven identical native host
+binaries once with joint receipt evidence. This document describes the #463
+baseline and its original shard plan.
+
 ## Measured baseline and partition
 
 Source: successful Ring 3 run [51575949573](https://github.com/JavierRodriguez78/KOs-System/actions/runs/51575949573),
