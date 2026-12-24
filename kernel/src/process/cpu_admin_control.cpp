@@ -1,5 +1,6 @@
 #include <process/cpu_admin_control.hpp>
 #include <process/cpu_adaptive_service.hpp>
+#include <process/cpu_experience_service.hpp>
 #include <process/cpu_quota_control.hpp>
 #include <process/cpu_model_runner.hpp>
 #include <drivers/gpu/virtio_gpu.hpp>
@@ -68,6 +69,11 @@ int32_t FormatCpuAdmin(const kos_cpu_admin_request_t& req,const adaptive::Record
             auto res=vgd::VirtioGpuDriver::ResourceStats();
             kos::sys::snprintf(line+k,size-k," heap_kib=%u gpu_resources=%u gpu_resource_kib=%u gpu_device_kib=%u",
                 kos::memory::Heap::Used()/1024,res.resources,res.bytes/1024,res.device_bytes/1024);
+        }
+        k=kos::lib::String::strlen((const int8_t*)line);
+        if(k+2<size) {
+            line[k++]=' ';
+            kos::process::experience::Format(kos::process::experience::Get(),line+k,size-k);
         }
     }
     unsigned n=kos::lib::String::strlen((const int8_t*)line);
