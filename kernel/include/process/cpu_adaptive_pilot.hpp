@@ -1,6 +1,7 @@
 // The adaptive CPU service's active mode (#83, kernel/docs/cpu_adaptive.md):
 // given what the rule or the model proposes, when to really change the
-// background quota, and when to take it back. Off unless asked for.
+// background quota, and when to take it back. While the model learns (#475),
+// it also tries, now and then, a change of its own around the rule's choice.
 //
 // Plain C++ with no kernel calls, like the engine: the host tests build it as
 // it is. It only decides; the service's thread asks the quota's control.
@@ -27,6 +28,11 @@ constexpr uint32_t kHoldWindows = 30;        // no lowering after taking a chang
 constexpr uint32_t kMaxHoldWindows = 480;    // ...doubled each time, up to this
 constexpr uint32_t kSteadyWindows = 60;      // this long after a confirmed gain: the hold starts again at 30
 
+// Exploration (#475, kernel/docs/cpu_learning_signal.md), decided before measuring
+constexpr int32_t kExploreStep = 5;          // percentage points, never more
+constexpr uint32_t kExploreGap = 30;         // windows between tries, at least
+constexpr uint32_t kExplorePermille = 100;   // chance of a try at each window it is allowed
+
 enum class PilotWhy : uint8_t {
     Off,           // only observing
     Measuring,     // collecting windows at the quota in force
@@ -50,16 +56,26 @@ struct PilotAction {
 
 struct PilotTotals {
     uint32_t lowered = 0, raised = 0, confirmed = 0, reverted = 0, refused = 0;
+    uint32_t tries = 0, tries_kept = 0;     // exploration: changes tried, and lowerings that stayed
 };
 
 class Pilot {
 public:
-    void Start() { *this = Pilot{}; why_ = PilotWhy::Measuring; }
+    // explore: try changes of its own (#475); seed: of their randomness, not 0
+    void Start(bool explore = false, uint32_t seed = 1) {
+        *this = Pilot{};
+        why_ = PilotWhy::Measuring;
+        explore_ = explore;
+        rng_ = seed ? seed : 1;
+    }
     // One step of the engine, and the proposal of whoever is in charge
     PilotAction Step(const Record& r, const Proposal& p);
     // Whether the control did it, and the quota it left (permille)
     void Done(const PilotAction& a, bool accepted, uint32_t quota);
     PilotWhy Why() const { return why_; }
+    // Whether the change of the last Done() was a try of its own
+    bool Tried() const { return tried_; }
+    bool Exploring() const { return explore_; }
     const PilotTotals& Sum() const { return totals_; }
 
 private:
@@ -73,6 +89,8 @@ private:
     PilotAction Keep() const;
     void Hold();
     bool SameLoad(const Measure& m, uint32_t cpus) const;
+    void Explore(bool drawing, bool background);
+    uint32_t Random();
 
     PilotWhy why_ = PilotWhy::Off;
     uint32_t expected_ = quota::kNormal;     // the quota it believes is in force
@@ -87,6 +105,11 @@ private:
     uint32_t wish_age_ = 0;
     bool drawing_ = false, returning_ = false, reanchor_ = true;
     bool proven_ = false;                    // a gain confirmed since the last change taken back
+    bool explore_ = false;
+    uint32_t rng_ = 1, since_try_ = 0;
+    bool trying_ = false;                    // wish_ is a try, not yet made
+    bool try_ = false;                       // the lowering on trial is a try
+    bool tried_ = false;
     PilotTotals totals_;
 };
 
