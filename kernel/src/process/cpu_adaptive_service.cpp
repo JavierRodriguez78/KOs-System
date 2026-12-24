@@ -6,6 +6,7 @@
 #include <process/cpu_model_testdata.hpp>
 #include <process/cpu_model_runner.hpp>
 #include <process/cpu_quota_control.hpp>
+#include <process/cpu_experience_service.hpp>
 #include <process/scheduler.hpp>
 #include <arch/x86/hardware/cpu/smp.hpp>
 #include <console/logger.hpp>
@@ -43,6 +44,8 @@ Pilot g_pilot;
 
 // All the memory the service can use
 static_assert(sizeof(Engine) + sizeof(Pilot) + sizeof(Trace) + kStackBytes <= 16384, "the adaptive service's memory budget");
+// A step's outcome is measured over the windows the pilot judges a change by
+static_assert(experience::kHorizon == kMeasureWindows, "the experience horizon (#474)");
 
 // False: a model file's last load has not ended yet; try again later
 bool load_model(ModelSource m, const char* path) {
@@ -119,7 +122,7 @@ void service_entry() {
                 g_model_pending = false;
             }
             smp::SpinUnlockIrqRestore(g_lock, f);
-            if (stop) return;
+            if (stop) { experience::FlushSteps(); return; }
         }
         if (restart) g_engine.Restart();
         if (pilot_restart) g_pilot.Start();
@@ -161,6 +164,9 @@ void service_entry() {
             if (!go_on) { g_wanted = false; g_over_budget = true; release(); }
             smp::SpinUnlockIrqRestore(g_lock, f);
             if (!go_on) Logger::Log("CPU adaptive service: over its time budget, stopped");
+            // To disk, for learning (#474): after the step, outside its budget
+            experience::Submit(r, charge == Charge::Rule ? experience::Charge::Rule :
+                                  charge == Charge::Model ? experience::Charge::Model : experience::Charge::Nobody);
         }
         SchedulerAPI::SleepThread(kPollMs);
     }
@@ -202,6 +208,7 @@ bool Start() {
     const bool create = !g_alive;            // else a thread about to end goes on
     g_alive = true;
     smp::SpinUnlockIrqRestore(g_lock, f);
+    experience::StartWriter();
     if (!create) return true;
     // Normal priority on any CPU: a full background load delays it a little,
     // and it never takes the CPU from the desktop's input or the sampler

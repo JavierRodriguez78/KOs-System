@@ -34,6 +34,13 @@ It starts with KOs, with the test weights loaded until there are trained ones
 The same lines go to the serial log, where the records start with
 `cpuadapt-log: `.
 
+## Its experiences on disk
+
+Each step with a complete sample is also kept on disk, with what happened over
+the next 5 windows, for the learning inside KOs (#473). See
+[cpu_experience.md](cpu_experience.md) (#474); `cpuadapt` ends its status with
+the store's (`store=…`).
+
 ## The thread
 
 - It has its own thread, `cpu-adaptive`, at normal priority on any CPU. It

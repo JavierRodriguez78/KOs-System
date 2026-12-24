@@ -1288,11 +1288,19 @@ add_custom_target(telemetry_tests
             ${KOS_SRC_DIR}/process/cpu_model.cpp ${KOS_SRC_DIR}/process/cpu_quota_policy.cpp
             ${KOS_SRC_DIR}/process/cpu_model_place.cpp
             -o ${CMAKE_BINARY_DIR}/adaptive_test
+    COMMAND c++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all
+            -DKOS_TELEMETRY_HOST -I${KOS_INCLUDE_DIR} ${KOS_ROOT_DIR}/tests/telemetry/test_cpu_experience.cpp
+            ${KOS_SRC_DIR}/process/cpu_experience.cpp ${KOS_SRC_DIR}/process/cpu_model.cpp
+            ${KOS_SRC_DIR}/process/cpu_model_check.cpp ${KOS_SRC_DIR}/process/cpu_model_file.cpp
+            ${KOS_SRC_DIR}/process/cpu_model_file_check.cpp
+            -o ${CMAKE_BINARY_DIR}/experience_test
     COMMAND python3 -B ${KOS_ROOT_DIR}/../tools/cpu_model_ref.py --check
     COMMAND python3 -B ${KOS_ROOT_DIR}/../tools/cpu_model_file.py selftest
     COMMAND python3 -B ${KOS_ROOT_DIR}/../tools/cpu_model_sizes.py selftest
     COMMAND ${CMAKE_BINARY_DIR}/telemetry_test
     COMMAND ${CMAKE_BINARY_DIR}/adaptive_test
+    COMMAND ${CMAKE_BINARY_DIR}/experience_test
+    COMMAND python3 -B ${KOS_ROOT_DIR}/../tools/cpu_experience.py selftest
     COMMENT "Building and running the CPU telemetry host tests"
     VERBATIM)
 add_custom_target(audio_tests
@@ -2276,6 +2284,11 @@ add_custom_target(cpu-quota-test
 # The adaptive CPU service in QEMU: observing changes nothing (kernel/docs/cpu_adaptive.md)
 add_custom_target(cpu-adaptive-test
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/cpu_adaptive_test.py" "${ISO_OUT}" "${KOS_SEED}"
+    DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+
+# The adaptive service's experiences on disk (#474): four boots on a kept disk
+add_custom_target(cpu-experience-test
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/cpu_experience_test.py" "${ISO_OUT}" "${KOS_SEED}"
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 
 # Its active mode: the rule in charge of the quota
