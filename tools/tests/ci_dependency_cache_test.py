@@ -159,7 +159,7 @@ class WorkflowPolicyTests(unittest.TestCase):
             self.assertEqual(text.count("uses: ./.github/workflows/ci-prepare-deps.yml"), 1)
             if name == "ring3":
                 self.assertIn("prepare-images:\n    needs: prepare-dependencies", text)
-                self.assertIn("isolation:\n    needs: [prepare-dependencies, prepare-images]", text)
+                self.assertIn("shards:\n    needs: [prepare-dependencies, prepare-images]", text)
                 self.assertIn("dependency_artifact: kos-apt-base", text)
                 producer = (workflows / "ci-build-images.yml").read_text()
                 self.assertIn("uses: ./.github/actions/qemu-deps", producer)

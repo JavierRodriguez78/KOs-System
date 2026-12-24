@@ -93,6 +93,22 @@ class Metrics(unittest.TestCase):
         self.assertEqual(r["image_events"][2]["elapsed_ms"],2000)
         self.assertNotIn("SECRET",json.dumps(r))
 
+    def test_ring3_shard_metrics_are_numeric_and_bounded(self):
+        r = parse_log(log(
+            "KOS_RING3_SHARD cpus=4 shard=policy elapsed_ms=600000 steps=15",
+            "KOS_RING3_SHARD cpus=1 shard=ide elapsed_ms=700000 steps=10",
+            "KOS_RING3_SHARD cpus=2 shard=policy elapsed_ms=100 steps=1",
+            "KOS_RING3_SHARD cpus=4 shard=SECRET elapsed_ms=100 steps=1",
+            "KOS_RING3_SHARD cpus=4 shard=policy elapsed_ms=0 steps=10",
+            "KOS_RING3_SHARD cpus=4 shard=policy elapsed_ms=3600001 steps=10",
+            "KOS_CI_METRIC build_test ring3-kcc-bin-test start",
+            "KOS_CI_METRIC build_test ring3-kcc-bin-test end elapsed_ms=100 rc=0"))
+        self.assertEqual(len(r["ring3_shards"]), 2)
+        self.assertEqual(r["ring3_shards"][0], {"cpus":4,"shard":"policy","elapsed_ms":600000,"steps":15})
+        self.assertEqual(r["metrics"][0]["label"], "ring3-kcc-bin-test")
+        self.assertEqual(phase("Run required Ring 3 shard"), "build_test")
+        self.assertNotIn("SECRET",json.dumps(r))
+
     def test_failure_not_cancelled(self):
         r = summarize_job(job("failure","failure","Verify fault, pointer and ABI probes"), RUN,
                           log("KOS_CI_METRIC build_test cmake start",
