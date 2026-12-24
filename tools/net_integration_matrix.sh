@@ -50,7 +50,12 @@ stage() {
     shift 3
     local metric_phase=test logfile="$logs/$profile-$name.log"
     if [[ $name == configure ]]; then metric_phase=configure; fi
-    if [[ $1 == c++ || $1 == gcc || $1 == g++ ]]; then metric_phase=build; fi
+    if [[ $1 == c++ || $1 == gcc || $1 == g++ ]]; then
+        metric_phase=build
+        if [[ " $* " != *" -fsyntax-only "* ]]; then
+            set -- python3 -B "$src/tools/ci_compile.py" "$@"
+        fi
+    fi
     if [[ $1 == cmake && ${2:-} == --build ]]; then
         metric_phase=build_test
         # Separate the image build from the existing CMake test target.

@@ -5,6 +5,7 @@ from pathlib import Path
 import socket
 import ssl
 import subprocess
+from ci_compile import host_compile
 import sys
 import tempfile
 import threading
@@ -24,7 +25,7 @@ def build(src, out):
     run("cmake", "--build", build_dir, "--parallel", "4")
     user = ROOT / "kernel/user"
     exe = out / "client"
-    run(os.environ.get("CC", "gcc"), "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
+    host_compile(os.environ.get("CC", "gcc"), "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
         "-I", user, "-I", src/"include", "-I", src/"tf-psa-crypto/include",
         "-I", src/"tf-psa-crypto/drivers/builtin/include",
         "-I", build_dir/"tf-psa-crypto/include",

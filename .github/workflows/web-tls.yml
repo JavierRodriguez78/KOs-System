@@ -22,6 +22,11 @@ on:
       - 'tools/web_tls*'
       - 'tools/web_ca*'
       - 'tools/tests/web_tls_host_client.c'
+      - 'tools/ci_ccache*'
+      - 'tools/ci_compile.py'
+      - 'tools/browser_runtime_test.py'
+      - '.github/actions/compile-cache*/**'
+      - 'tools/tests/ci_ccache_test.py'
       - 'tools/ci_phase.py'
       - 'tools/ci_evidence.py'
       - '.github/actions/ci-evidence/**'
@@ -48,6 +53,11 @@ on:
       - 'tools/web_tls*'
       - 'tools/web_ca*'
       - 'tools/tests/web_tls_host_client.c'
+      - 'tools/ci_ccache*'
+      - 'tools/ci_compile.py'
+      - 'tools/browser_runtime_test.py'
+      - '.github/actions/compile-cache*/**'
+      - 'tools/tests/ci_ccache_test.py'
       - 'tools/ci_phase.py'
       - 'tools/ci_evidence.py'
       - '.github/actions/ci-evidence/**'
@@ -56,6 +66,9 @@ on:
 
 permissions:
   contents: read
+
+env:
+  KOS_CI_CCACHE: ${{ vars.KOS_CI_CCACHE || '1' }}
 
 concurrency:
   group: web-tls-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
@@ -76,6 +89,12 @@ jobs:
         uses: ./.github/actions/qemu-deps
         with:
           profile: tls
+      - name: Restore compiler cache
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: ./.github/actions/compile-cache
+        with:
+          profile: web-tls
       - id: pinned-key
         name: Identify pinned downloads
         run: |
@@ -103,7 +122,7 @@ jobs:
         run: |
           sudo unshare --net bash -ec '
             ip link set dev lo up
-            exec setpriv --reuid "$1" --regid "$2" --init-groups env TMPDIR="$3" KOS_QEMU_ACCEL=tcg KOS_CI_METRICS=1 KOS_CI_EVIDENCE_DIR="$3/kos-ci-evidence" KOS_CI_JOB_DEADLINE="$4" bash -ec "
+            exec setpriv --reuid "$1" --regid "$2" --init-groups env TMPDIR="$3" KOS_QEMU_ACCEL=tcg KOS_CI_METRICS=1 KOS_CI_EVIDENCE_DIR="$3/kos-ci-evidence" KOS_CI_JOB_DEADLINE="$4" bash tools/ci_ccache_env.sh "$3/kos-ccache.env" bash -ec "
               set -o pipefail
               python3 -B tools/ci_phase.py test web_tls_host_test --limit 4m -- python3 -B tools/web_tls_host_test.py \"\$TMPDIR/mbedtls-4.1.2.tar.bz2\" 2>&1 | tee \"\$TMPDIR/tls-host.log\"
               python3 -B tools/ci_phase.py test web_ca_test --limit 4m -- python3 -B tools/web_ca_test.py \"\$TMPDIR/mbedtls-4.1.2.tar.bz2\" \"\$TMPDIR/cacert.pem\" 2>&1 | tee \"\$TMPDIR/ca-host.log\"
@@ -126,6 +145,14 @@ jobs:
             ${{ runner.temp }}/ca-host.log
             ${{ runner.temp }}/ca-qemu.log
           if-no-files-found: warn
+      - name: Compiler cache statistics on failure
+        if: failure()
+        continue-on-error: true
+        run: python3 -B tools/ci_ccache.py report
+      - name: Compiler cache statistics and save
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: ./.github/actions/compile-cache-finish
       - name: Publish CI phase evidence
         if: always()
         timeout-minutes: 3

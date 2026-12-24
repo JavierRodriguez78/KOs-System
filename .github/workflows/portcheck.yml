@@ -26,6 +26,11 @@ on:
       - 'docker/**'
       - 'tools/ci_install_qemu_deps.sh'
       - 'tools/ci_dependency_cache.py'
+      - 'tools/ci_ccache*'
+      - 'tools/ci_compile.py'
+      - 'tools/browser_runtime_test.py'
+      - '.github/actions/compile-cache*/**'
+      - 'tools/tests/ci_ccache_test.py'
       - 'tools/ci_phase.py'
       - 'tools/ci_evidence.py'
       - '.github/actions/ci-evidence/**'
@@ -49,6 +54,11 @@ on:
       - 'disk/usr/share/desktop/browser.desktop'
       - 'tools/ci_install_qemu_deps.sh'
       - 'tools/ci_dependency_cache.py'
+      - 'tools/ci_ccache*'
+      - 'tools/ci_compile.py'
+      - 'tools/browser_runtime_test.py'
+      - '.github/actions/compile-cache*/**'
+      - 'tools/tests/ci_ccache_test.py'
       - 'tools/ci_phase.py'
       - 'tools/ci_evidence.py'
       - '.github/actions/ci-evidence/**'
@@ -59,6 +69,9 @@ on:
 
 permissions:
   contents: read
+
+env:
+  KOS_CI_CCACHE: ${{ vars.KOS_CI_CCACHE || '1' }}
 
 concurrency:
   group: default-lan-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
@@ -88,24 +101,38 @@ jobs:
         timeout-minutes: 12
         with:
           artifact: kos-apt-base
+      - name: Restore compiler cache
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: ./.github/actions/compile-cache
+        with:
+          profile: lan-normal
       - name: Validate policy
         run: |
-          python3 -B tools/ci_phase.py build host-compile --limit 1m -- g++ -std=c++17 -Wall -Wextra -Werror -I kernel/include tools/tests/portcheck_policy_test.cpp -o "$RUNNER_TEMP/portcheck-policy"
+          python3 -B tools/ci_phase.py build host-compile --limit 1m -- python3 -B tools/ci_compile.py g++ -std=c++17 -Wall -Wextra -Werror -I kernel/include tools/tests/portcheck_policy_test.cpp -o "$RUNNER_TEMP/portcheck-policy"
           python3 -B tools/ci_phase.py test host-test --limit 1m -- "$RUNNER_TEMP/portcheck-policy"
-          python3 -B tools/ci_phase.py build host-compile --limit 1m -- g++ -std=c++17 -Wall -Wextra -Werror -I kernel/include tools/tests/system_bin_manifest_test.cpp -o "$RUNNER_TEMP/system-bin-manifest"
+          python3 -B tools/ci_phase.py build host-compile --limit 1m -- python3 -B tools/ci_compile.py g++ -std=c++17 -Wall -Wextra -Werror -I kernel/include tools/tests/system_bin_manifest_test.cpp -o "$RUNNER_TEMP/system-bin-manifest"
           python3 -B tools/ci_phase.py test host-test --limit 1m -- "$RUNNER_TEMP/system-bin-manifest"
           python3 -B tools/ci_phase.py test host-test --limit 2m -- python3 -B tools/tests/system_bin_seed_test.py
       - name: Normal build, isolated LAN, offline browser and console utilities
         run: |
           sudo unshare --net bash -ec '
             ip link set dev lo up
-            exec setpriv --reuid "$1" --regid "$2" --init-groups bash -ec "
+            exec setpriv --reuid "$1" --regid "$2" --init-groups bash tools/ci_ccache_env.sh "$3/kos-ccache.env" bash -ec "
               export KOS_QEMU_ACCEL=tcg KOS_CI_METRICS=1 KOS_CI_EVIDENCE_DIR=\"\$1/kos-ci-evidence\" KOS_CI_JOB_DEADLINE=\"\$2\"
               python3 -B tools/ci_phase.py configure cmake --limit 2m -- cmake -S . -B \"\$1/kos-portcheck\"
               python3 -B tools/ci_phase.py build lan-normal --limit 4m -- cmake --build \"\$1/kos-portcheck\" --parallel 4 --target iso diskimg
               python3 -B tools/ci_phase.py build_test lan-normal --limit 22m -- cmake --build \"\$1/kos-portcheck\" --parallel 4 --target portcheck-test ring3-browser-offline-test ring3-kcurses-top-test ring3-help-test
             " _ "$3" "$4"
           ' _ "$(id -u)" "$(id -g)" "$RUNNER_TEMP" "$KOS_CI_JOB_DEADLINE"
+      - name: Compiler cache statistics on failure
+        if: failure()
+        continue-on-error: true
+        run: python3 -B tools/ci_ccache.py report
+      - name: Compiler cache statistics and save
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: ./.github/actions/compile-cache-finish
       - name: Publish CI phase evidence
         if: always()
         timeout-minutes: 3
@@ -133,17 +160,31 @@ jobs:
         timeout-minutes: 12
         with:
           artifact: kos-apt-base
+      - name: Restore compiler cache
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: ./.github/actions/compile-cache
+        with:
+          profile: lan-disabled
       - name: Catalog reflects disabled manifest entries
         run: |
           sudo unshare --net bash -ec '
             ip link set dev lo up
-            exec setpriv --reuid "$1" --regid "$2" --init-groups bash -ec "
+            exec setpriv --reuid "$1" --regid "$2" --init-groups bash tools/ci_ccache_env.sh "$3/kos-ccache.env" bash -ec "
               export KOS_QEMU_ACCEL=tcg KOS_CI_METRICS=1 KOS_CI_EVIDENCE_DIR=\"\$1/kos-ci-evidence\" KOS_CI_JOB_DEADLINE=\"\$2\"
               python3 -B tools/ci_phase.py configure cmake --limit 2m -- cmake -S . -B \"\$1/kos-help-disabled\" -DKOS_NORMAL_PORTCHECK=OFF -DKOS_USER_PORTCHECK=OFF
               python3 -B tools/ci_phase.py build lan-disabled --limit 4m -- cmake --build \"\$1/kos-help-disabled\" --parallel 4 --target iso diskimg
               python3 -B tools/ci_phase.py test ring3_help_test --limit 5m -- python3 -B tools/ring3_help_test.py \"\$1/kos-help-disabled/mykernel.iso\" \"\$1/kos-help-disabled/images/kos-seed.img\" --disabled-profile
             " _ "$3" "$4"
           ' _ "$(id -u)" "$(id -g)" "$RUNNER_TEMP" "$KOS_CI_JOB_DEADLINE"
+      - name: Compiler cache statistics on failure
+        if: failure()
+        continue-on-error: true
+        run: python3 -B tools/ci_ccache.py report
+      - name: Compiler cache statistics and save
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: ./.github/actions/compile-cache-finish
       - name: Publish CI phase evidence
         if: always()
         timeout-minutes: 3

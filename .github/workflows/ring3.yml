@@ -9,6 +9,9 @@ on:
 permissions:
   contents: read
 
+env:
+  KOS_CI_CCACHE: ${{ vars.KOS_CI_CCACHE || '1' }}
+
 concurrency:
   group: ring3-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.run_attempt == 1 }}
@@ -45,6 +48,12 @@ jobs:
         uses: ./.github/actions/qemu-deps
         with:
           artifact: kos-apt-base
+      - name: Restore compiler cache
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: ./.github/actions/compile-cache
+        with:
+          profile: ring3-${{ matrix.cpus }}
 
       - name: Verify CI metric parsing and exit status
         if: matrix.cpus == 1
@@ -54,23 +63,24 @@ jobs:
           bash tools/tests/ci_install_qemu_deps_test.sh
           python3 -B tools/tests/ci_dependency_cache_test.py
           python3 -B tools/tests/ci_evidence_test.py
+          python3 -B tools/tests/ci_ccache_test.py
           '
 
       - name: Verify the normal ISO and launch policy
         run: |
-          python3 -B tools/ci_phase.py build host-compile --limit 1m -- g++ -std=c++17 -Wall -Wextra -Werror -I kernel/include tools/tests/user_exec_request_test.cpp -o /tmp/kos-exec-request-test
+          python3 -B tools/ci_phase.py build host-compile --limit 1m -- python3 -B tools/ci_compile.py g++ -std=c++17 -Wall -Wextra -Werror -I kernel/include tools/tests/user_exec_request_test.cpp -o /tmp/kos-exec-request-test
           python3 -B tools/ci_phase.py test host-test --limit 1m -- /tmp/kos-exec-request-test
-          python3 -B tools/ci_phase.py build host-compile --limit 1m -- cc -std=c11 -Wall -Wextra -Werror -I kernel/include tools/tests/process_list_format_test.c -o /tmp/kos-process-list-test
+          python3 -B tools/ci_phase.py build host-compile --limit 1m -- python3 -B tools/ci_compile.py cc -std=c11 -Wall -Wextra -Werror -I kernel/include tools/tests/process_list_format_test.c -o /tmp/kos-process-list-test
           python3 -B tools/ci_phase.py test host-test --limit 1m -- /tmp/kos-process-list-test
-          python3 -B tools/ci_phase.py build host-compile --limit 1m -- g++ -std=c++17 -Wall -Wextra -Werror -I kernel/include tools/tests/process_control_test.cpp -o /tmp/kos-process-control-test
+          python3 -B tools/ci_phase.py build host-compile --limit 1m -- python3 -B tools/ci_compile.py g++ -std=c++17 -Wall -Wextra -Werror -I kernel/include tools/tests/process_control_test.cpp -o /tmp/kos-process-control-test
           python3 -B tools/ci_phase.py test host-test --limit 1m -- /tmp/kos-process-control-test
-          python3 -B tools/ci_phase.py build host-compile --limit 1m -- cc -std=c11 -Wall -Wextra -Werror -I kernel/include tools/tests/sleep_command_test.c -o /tmp/kos-sleep-command-test
+          python3 -B tools/ci_phase.py build host-compile --limit 1m -- python3 -B tools/ci_compile.py cc -std=c11 -Wall -Wextra -Werror -I kernel/include tools/tests/sleep_command_test.c -o /tmp/kos-sleep-command-test
           python3 -B tools/ci_phase.py test host-test --limit 1m -- /tmp/kos-sleep-command-test
-          python3 -B tools/ci_phase.py build host-compile --limit 1m -- g++ -std=c++17 -Wall -Wextra -Werror -I kernel/include tools/tests/e1000_stats_test.cpp -o /tmp/kos-e1000-stats-test
+          python3 -B tools/ci_phase.py build host-compile --limit 1m -- python3 -B tools/ci_compile.py g++ -std=c++17 -Wall -Wextra -Werror -I kernel/include tools/tests/e1000_stats_test.cpp -o /tmp/kos-e1000-stats-test
           python3 -B tools/ci_phase.py test host-test --limit 1m -- /tmp/kos-e1000-stats-test
-          python3 -B tools/ci_phase.py build host-compile --limit 1m -- g++ -std=c++17 -Wall -Wextra -Werror -DKOS_TELEMETRY_HOST -I kernel/include tools/tests/cpustat_test.cpp -o /tmp/kos-cpustat-test
+          python3 -B tools/ci_phase.py build host-compile --limit 1m -- python3 -B tools/ci_compile.py g++ -std=c++17 -Wall -Wextra -Werror -DKOS_TELEMETRY_HOST -I kernel/include tools/tests/cpustat_test.cpp -o /tmp/kos-cpustat-test
           python3 -B tools/ci_phase.py test host-test --limit 1m -- /tmp/kos-cpustat-test
-          python3 -B tools/ci_phase.py build host-compile --limit 1m -- cc -std=c11 -Wall -Wextra -Werror -I kernel/include tools/tests/cpuload_command_test.c -o /tmp/kos-cpuload-test
+          python3 -B tools/ci_phase.py build host-compile --limit 1m -- python3 -B tools/ci_compile.py cc -std=c11 -Wall -Wextra -Werror -I kernel/include tools/tests/cpuload_command_test.c -o /tmp/kos-cpuload-test
           python3 -B tools/ci_phase.py test host-test --limit 1m -- /tmp/kos-cpuload-test
           python3 -B tools/ci_phase.py configure cmake --limit 2m -- cmake -S . -B /tmp/kos-normal
           python3 -B tools/ci_phase.py build ring3-normal --limit 4m -- cmake --build /tmp/kos-normal --parallel 4 --target iso diskimg
@@ -118,6 +128,14 @@ jobs:
         run: |
           python3 -B tools/ci_phase.py configure cmake --limit 2m -- cmake -S . -B /tmp/kos-media -DKOS_RING3_MEDIA_TEST=ON
           python3 -B tools/ci_phase.py build_test ring3-media --limit 4m -- cmake --build /tmp/kos-media --parallel 4 --target ring3-media-test
+      - name: Compiler cache statistics on failure
+        if: failure()
+        continue-on-error: true
+        run: python3 -B tools/ci_ccache.py report
+      - name: Compiler cache statistics and save
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: ./.github/actions/compile-cache-finish
       - name: Publish CI phase evidence
         if: always()
         timeout-minutes: 3

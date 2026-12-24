@@ -3,6 +3,7 @@
 import os
 from pathlib import Path
 import subprocess
+from ci_compile import compile_command
 import sys
 import tempfile
 from browser_runtime_test import fix_header
@@ -19,7 +20,7 @@ def build(output):
         paths.append(K/"src/lib/libc/string.c")
         for p in paths:
             obj=Path(d)/(p.stem+".o")
-            subprocess.run([os.environ.get("CC","gcc"),*flags,"-c",p,"-o",obj],check=True)
+            subprocess.run(compile_command(os.environ.get("CC","gcc"),*flags,"-c",p,"-o",obj),check=True)
             objects.append(obj)
         subprocess.run([os.environ.get("LD","ld"),"-m","elf_i386","-z","max-page-size=0x1000",
                         "--build-id=none","-T",K/"user/user_i386.ld","-o",output,*objects],check=True)
