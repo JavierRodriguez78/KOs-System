@@ -31,7 +31,9 @@ jobs:
 
       - name: Verify CI metric parsing and exit status
         if: matrix.cpus == 1
-        run: python3 -B tools/tests/ci_metrics_test.py
+        run: |
+          python3 -B tools/tests/ci_metrics_test.py
+          bash tools/tests/ci_install_qemu_deps_test.sh
 
       - name: Verify the normal ISO and launch policy
         run: |
