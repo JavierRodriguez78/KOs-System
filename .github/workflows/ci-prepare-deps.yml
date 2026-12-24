@@ -6,6 +6,9 @@ on:
 permissions:
   contents: read
 
+env:
+  KOS_CI_CCACHE: ${{ vars.KOS_CI_CCACHE || '1' }}
+
 jobs:
   archives:
     name: Prepare verified APT archives

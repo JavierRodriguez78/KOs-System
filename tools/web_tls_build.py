@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import struct
 import subprocess
+from ci_compile import compile_command
 import tarfile
 import tempfile
 
@@ -58,7 +59,7 @@ def build(archive, output, sysroot=None):
         objects=[]
         for source in sources:
             obj=work/(source.stem+".o")
-            subprocess.run([cc,*flags,*includes,"-c",source,"-o",obj],check=True)
+            subprocess.run(compile_command(cc,*flags,*includes,"-c",source,"-o",obj),check=True)
             objects.append(obj)
         subprocess.run([os.environ.get("LD","ld"),"-m","elf_i386","--gc-sections","-z",
                         "max-page-size=0x1000","--build-id=none","-T",user/"user_i386.ld",

@@ -16,6 +16,11 @@ on:
       - 'tools/ci_install_qemu_deps.sh'
       - 'tools/ci_dependency_cache.py'
       - '.github/actions/qemu-deps/**'
+      - 'tools/ci_ccache*'
+      - 'tools/ci_compile.py'
+      - 'tools/browser_runtime_test.py'
+      - '.github/actions/compile-cache*/**'
+      - 'tools/tests/ci_ccache_test.py'
       - 'tools/ci_phase.py'
       - 'tools/ci_evidence.py'
       - '.github/actions/ci-evidence/**'
@@ -37,6 +42,11 @@ on:
       - 'tools/ci_install_qemu_deps.sh'
       - 'tools/ci_dependency_cache.py'
       - '.github/actions/qemu-deps/**'
+      - 'tools/ci_ccache*'
+      - 'tools/ci_compile.py'
+      - 'tools/browser_runtime_test.py'
+      - '.github/actions/compile-cache*/**'
+      - 'tools/tests/ci_ccache_test.py'
       - 'tools/ci_phase.py'
       - 'tools/ci_evidence.py'
       - '.github/actions/ci-evidence/**'
@@ -44,6 +54,9 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+
+env:
+  KOS_CI_CCACHE: ${{ vars.KOS_CI_CCACHE || '1' }}
 concurrency:
   group: web-http-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.run_attempt == 1 }}
@@ -59,10 +72,16 @@ jobs:
           echo "KOS_CI_JOB_DEADLINE=$(($(date +%s)+2460))" >> "$GITHUB_ENV"
       - uses: ./.github/actions/qemu-deps
         timeout-minutes: 12
+      - name: Restore compiler cache
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: ./.github/actions/compile-cache
+        with:
+          profile: web-http
       - name: Framing, bounds and policy tests
         run: |
           set -o pipefail
-          python3 -B tools/ci_phase.py build host-compile --limit 1m -- gcc -std=c99 -O1 -g -Wall -Wextra -Werror -pedantic \
+          python3 -B tools/ci_phase.py build host-compile --limit 1m -- python3 -B tools/ci_compile.py gcc -std=c99 -O1 -g -Wall -Wextra -Werror -pedantic \
             -fsanitize=address,undefined -fno-pie -no-pie -I kernel/user \
             kernel/user/web_http.c kernel/user/web_url.c tools/tests/web_http_test.c \
             -o "$RUNNER_TEMP/web-http-test"
@@ -71,7 +90,7 @@ jobs:
         run: |
           sudo unshare --net bash -ec '
             ip link set dev lo up
-            exec setpriv --reuid "$1" --regid "$2" --init-groups env TMPDIR="$3" KOS_QEMU_ACCEL=tcg KOS_CI_METRICS=1 KOS_CI_EVIDENCE_DIR="$3/kos-ci-evidence" KOS_CI_JOB_DEADLINE="$4" bash -ec "
+            exec setpriv --reuid "$1" --regid "$2" --init-groups env TMPDIR="$3" KOS_QEMU_ACCEL=tcg KOS_CI_METRICS=1 KOS_CI_EVIDENCE_DIR="$3/kos-ci-evidence" KOS_CI_JOB_DEADLINE="$4" bash tools/ci_ccache_env.sh "$3/kos-ccache.env" bash -ec "
               set -o pipefail
               python3 -B tools/ci_phase.py build web_http_build --limit 3m -- python3 -B tools/web_http_build.py \"\$TMPDIR/http.uelf\"
               python3 -B tools/ci_phase.py configure cmake --limit 2m -- cmake -S . -B \"\$TMPDIR/kos-http\" -DKOS_TCP_LWIP=ON -DKOS_USER_NET_WEB=ON
@@ -87,6 +106,14 @@ jobs:
             ${{ runner.temp }}/http-unit.log
             ${{ runner.temp }}/http-qemu.log
           if-no-files-found: warn
+      - name: Compiler cache statistics on failure
+        if: failure()
+        continue-on-error: true
+        run: python3 -B tools/ci_ccache.py report
+      - name: Compiler cache statistics and save
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: ./.github/actions/compile-cache-finish
       - name: Publish CI phase evidence
         if: always()
         timeout-minutes: 3

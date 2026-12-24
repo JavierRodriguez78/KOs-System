@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import struct
 import subprocess
+from ci_compile import compile_command
 import sys
 import tempfile
 
@@ -30,7 +31,7 @@ def build(output, probe="web_runtime_probe.c", extra=()):
     objects = []
     for source in sources:
         obj = output.parent / (source.stem + ".o")
-        subprocess.run([cc, *flags, "-c", source, "-o", obj], check=True)
+        subprocess.run(compile_command(cc, *flags, "-c", source, "-o", obj), check=True)
         objects.append(obj)
     subprocess.run([ld, "-m", "elf_i386", "-z", "max-page-size=0x1000",
                     "--build-id=none", "-T", KERNEL / "user/user_i386.ld",

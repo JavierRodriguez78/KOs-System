@@ -18,7 +18,7 @@ trap cleanup EXIT
 export LC_ALL=C.UTF-8
 unset MTOOLS_NO_VFAT
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
-g++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie \
+python3 -B "$root/tools/ci_compile.py" g++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie \
     -I"$root/kernel/include" "$root/tools/tests/vfat_name_test.cpp" -o "$tmp/test"
 "$tmp/test"
 d32=$tmp/fat32.img

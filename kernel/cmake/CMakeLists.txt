@@ -27,6 +27,16 @@ set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${COMMON_32_FLAGS} ${COMMON_NOSTDLIB_FLA
 # Use -m32 (not --32) so gcc/cc assembles 32-bit
 set(CMAKE_ASM_FLAGS "${CMAKE_ASM_FLAGS} -m32")
 
+# Apply launchers to direct compiler invocations as well as native targets.
+# CI's separate build directories (normal, probes, ABI, NET profiles) also
+# use separate ccache namespaces. Compiler flags and headers remain hashed.
+if("$ENV{KOS_CI_CCACHE}" STREQUAL "1" AND NOT "$ENV{KOS_CCACHE_EXECUTABLE}" STREQUAL "")
+    get_filename_component(KOS_CACHE_PROFILE "${CMAKE_BINARY_DIR}" NAME)
+    set(CMAKE_C_COMPILER_LAUNCHER "${CMAKE_COMMAND};-E;env;CCACHE_NAMESPACE=kos-${KOS_CACHE_PROFILE};$ENV{KOS_CCACHE_EXECUTABLE}")
+    set(CMAKE_CXX_COMPILER_LAUNCHER "${CMAKE_C_COMPILER_LAUNCHER}")
+endif()
+set(KOS_HOST_COMPILE python3 -B "${KOS_ROOT_DIR}/../tools/ci_compile.py")
+
 # Kernel sources
 set(KERNEL_ASM_SOURCES
     ${KOS_SRC_DIR}/loader.s
@@ -332,7 +342,7 @@ if(KOS_RING3_ELF_TEST)
     set(ELF_TEST_OBJECT "${CMAKE_CURRENT_BINARY_DIR}/ring3-elf-fixture.o")
     set(ELF_EMBED_SOURCE "${CMAKE_CURRENT_BINARY_DIR}/ring3-elf-embedded.S")
     add_custom_command(OUTPUT "${KOS_RING3_FIXTURE}"
-        COMMAND "${CMAKE_C_COMPILER}" -m32 -I "${KOS_INCLUDE_DIR}" -c
+        COMMAND ${CMAKE_C_COMPILER_LAUNCHER} "${CMAKE_C_COMPILER}" -m32 -I "${KOS_INCLUDE_DIR}" -c
                 "${ELF_TEST_SRC}/ring3_elf_app.S" -o "${ELF_TEST_OBJECT}"
         COMMAND "${CMAKE_LINKER}" -m elf_i386 -z max-page-size=0x1000 --build-id=none
                 -T "${ELF_TEST_SRC}/ring3_elf_app.ld" -o "${KOS_RING3_FIXTURE}" "${ELF_TEST_OBJECT}"
@@ -425,25 +435,25 @@ set(KOS_USER_SMPBENCH_OBJECT "${CMAKE_CURRENT_BINARY_DIR}/user-smpbench.o")
 set(KOS_USER_STRING_OBJECT "${CMAKE_CURRENT_BINARY_DIR}/user-string.o")
 set(KOS_USER_EMBED "${CMAKE_CURRENT_BINARY_DIR}/hello-user-embedded.S")
 add_custom_command(OUTPUT "${KOS_USER_HELLO_ELF}"
-    COMMAND "${CMAKE_C_COMPILER}" -m32 -I "${KOS_INCLUDE_DIR}" -c
+    COMMAND ${CMAKE_C_COMPILER_LAUNCHER} "${CMAKE_C_COMPILER}" -m32 -I "${KOS_INCLUDE_DIR}" -c
             "${KOS_ROOT_DIR}/user/crt0.S" -o "${KOS_USER_CRT}"
-    COMMAND "${CMAKE_C_COMPILER}" -m32 -march=i386 -std=c11 -ffreestanding
+    COMMAND ${CMAKE_C_COMPILER_LAUNCHER} "${CMAKE_C_COMPILER}" -m32 -march=i386 -std=c11 -ffreestanding
             -fno-pie -fno-pic -fno-stack-protector -fno-asynchronous-unwind-tables
             -Wall -Wextra -Werror -I "${KOS_INCLUDE_DIR}" ${KOS_USER_HELLO_DEFINES} -c
             "${KOS_ROOT_DIR}/user/hello.c" -o "${KOS_USER_HELLO_OBJECT}"
-    COMMAND "${CMAKE_C_COMPILER}" -m32 -march=i386 -std=c11 -ffreestanding
+    COMMAND ${CMAKE_C_COMPILER_LAUNCHER} "${CMAKE_C_COMPILER}" -m32 -march=i386 -std=c11 -ffreestanding
             -fno-pie -fno-pic -fno-stack-protector -fno-asynchronous-unwind-tables
             -Wall -Wextra -Werror -I "${KOS_INCLUDE_DIR}" -c
             "${KOS_ROOT_DIR}/user/memtest.c" -o "${KOS_USER_MEMTEST_OBJECT}"
-    COMMAND "${CMAKE_C_COMPILER}" -m32 -march=i386 -std=c11 -ffreestanding
+    COMMAND ${CMAKE_C_COMPILER_LAUNCHER} "${CMAKE_C_COMPILER}" -m32 -march=i386 -std=c11 -ffreestanding
             -fno-pie -fno-pic -fno-stack-protector -fno-asynchronous-unwind-tables
             -Wall -Wextra -Werror -I "${KOS_INCLUDE_DIR}" -c
             "${KOS_ROOT_DIR}/user/fputest.c" -o "${KOS_USER_FPUTEST_OBJECT}"
-    COMMAND "${CMAKE_C_COMPILER}" -m32 -march=i386 -std=c11 -O2 -ffreestanding
+    COMMAND ${CMAKE_C_COMPILER_LAUNCHER} "${CMAKE_C_COMPILER}" -m32 -march=i386 -std=c11 -O2 -ffreestanding
             -fno-pie -fno-pic -fno-stack-protector -fno-asynchronous-unwind-tables
             -Wall -Wextra -Werror -I "${KOS_INCLUDE_DIR}" -c
             "${KOS_ROOT_DIR}/user/smpbench.c" -o "${KOS_USER_SMPBENCH_OBJECT}"
-    COMMAND "${CMAKE_C_COMPILER}" -m32 -march=i386 -std=gnu11 -ffreestanding
+    COMMAND ${CMAKE_C_COMPILER_LAUNCHER} "${CMAKE_C_COMPILER}" -m32 -march=i386 -std=gnu11 -ffreestanding
             -fno-pie -fno-pic -fno-stack-protector -fno-asynchronous-unwind-tables
             -Wall -Wextra -Werror -I "${KOS_INCLUDE_DIR}" -c
             "${KOS_SRC_DIR}/lib/libc/string.c" -o "${KOS_USER_STRING_OBJECT}"
@@ -482,9 +492,9 @@ set(KOS_USER_TRACE_OBJ "${CMAKE_CURRENT_BINARY_DIR}/traceroute-user.o")
 set(KOS_USER_TRACE_CRT "${CMAKE_CURRENT_BINARY_DIR}/traceroute-crt0.o")
 set(KOS_USER_TRACE_EMBED "${CMAKE_CURRENT_BINARY_DIR}/traceroute-embedded.S")
 add_custom_command(OUTPUT "${KOS_USER_TRACE_ELF}"
-    COMMAND "${CMAKE_C_COMPILER}" -m32 -I "${KOS_INCLUDE_DIR}" -c
+    COMMAND ${CMAKE_C_COMPILER_LAUNCHER} "${CMAKE_C_COMPILER}" -m32 -I "${KOS_INCLUDE_DIR}" -c
             "${KOS_ROOT_DIR}/user/crt0.S" -o "${KOS_USER_TRACE_CRT}"
-    COMMAND "${CMAKE_C_COMPILER}" -m32 -march=i386 -std=c11 -O2 -ffreestanding
+    COMMAND ${CMAKE_C_COMPILER_LAUNCHER} "${CMAKE_C_COMPILER}" -m32 -march=i386 -std=c11 -O2 -ffreestanding
             -fno-pie -fno-pic -fno-stack-protector -fno-asynchronous-unwind-tables
             -Wall -Wextra -Werror -I "${KOS_INCLUDE_DIR}" -c
             "${KOS_ROOT_DIR}/user/traceroute.c" -o "${KOS_USER_TRACE_OBJ}"
@@ -507,9 +517,9 @@ set(KOS_USER_KCURSES_OBJ "${CMAKE_CURRENT_BINARY_DIR}/kcurses-user.o")
 set(KOS_USER_KCURSES_CRT "${CMAKE_CURRENT_BINARY_DIR}/kcurses-crt0.o")
 set(KOS_USER_KCURSES_EMBED "${CMAKE_CURRENT_BINARY_DIR}/kcurses-embedded.S")
 add_custom_command(OUTPUT "${KOS_USER_KCURSES_ELF}"
-    COMMAND "${CMAKE_C_COMPILER}" -m32 -I "${KOS_INCLUDE_DIR}" -c
+    COMMAND ${CMAKE_C_COMPILER_LAUNCHER} "${CMAKE_C_COMPILER}" -m32 -I "${KOS_INCLUDE_DIR}" -c
             "${KOS_ROOT_DIR}/user/crt0.S" -o "${KOS_USER_KCURSES_CRT}"
-    COMMAND "${CMAKE_C_COMPILER}" -m32 -march=i386 -std=c11 -O2 -ffreestanding
+    COMMAND ${CMAKE_C_COMPILER_LAUNCHER} "${CMAKE_C_COMPILER}" -m32 -march=i386 -std=c11 -O2 -ffreestanding
             -fno-pie -fno-pic -fno-stack-protector -fno-asynchronous-unwind-tables
             -Wall -Wextra -Werror -I "${KOS_INCLUDE_DIR}" -c
             "${KOS_ROOT_DIR}/user/kcurses_demo.c" -o "${KOS_USER_KCURSES_OBJ}"
@@ -532,9 +542,9 @@ set(KOS_USER_RUN_KCC_OBJ "${CMAKE_CURRENT_BINARY_DIR}/run-kcc-user-user.o")
 set(KOS_USER_RUN_KCC_CRT "${CMAKE_CURRENT_BINARY_DIR}/run-kcc-user-crt0.o")
 set(KOS_USER_RUN_KCC_EMBED "${CMAKE_CURRENT_BINARY_DIR}/run-kcc-user-embedded.S")
 add_custom_command(OUTPUT "${KOS_USER_RUN_KCC_ELF}"
-    COMMAND "${CMAKE_C_COMPILER}" -m32 -I "${KOS_INCLUDE_DIR}" -c
+    COMMAND ${CMAKE_C_COMPILER_LAUNCHER} "${CMAKE_C_COMPILER}" -m32 -I "${KOS_INCLUDE_DIR}" -c
             "${KOS_ROOT_DIR}/user/crt0.S" -o "${KOS_USER_RUN_KCC_CRT}"
-    COMMAND "${CMAKE_C_COMPILER}" -m32 -march=i386 -std=c11 -O2 -ffreestanding
+    COMMAND ${CMAKE_C_COMPILER_LAUNCHER} "${CMAKE_C_COMPILER}" -m32 -march=i386 -std=c11 -O2 -ffreestanding
             -fno-pie -fno-pic -fno-stack-protector -fno-asynchronous-unwind-tables
             -Wall -Wextra -Werror -I "${KOS_INCLUDE_DIR}" -c
             "${KOS_ROOT_DIR}/user/run_kcc_user.c" -o "${KOS_USER_RUN_KCC_OBJ}"
@@ -557,9 +567,9 @@ set(KOS_USER_PS_OBJ "${CMAKE_CURRENT_BINARY_DIR}/ps-user.o")
 set(KOS_USER_PS_CRT "${CMAKE_CURRENT_BINARY_DIR}/ps-crt0.o")
 set(KOS_USER_PS_EMBED "${CMAKE_CURRENT_BINARY_DIR}/ps-embedded.S")
 add_custom_command(OUTPUT "${KOS_USER_PS_ELF}"
-    COMMAND "${CMAKE_C_COMPILER}" -m32 -I "${KOS_INCLUDE_DIR}" -c
+    COMMAND ${CMAKE_C_COMPILER_LAUNCHER} "${CMAKE_C_COMPILER}" -m32 -I "${KOS_INCLUDE_DIR}" -c
             "${KOS_ROOT_DIR}/user/crt0.S" -o "${KOS_USER_PS_CRT}"
-    COMMAND "${CMAKE_C_COMPILER}" -m32 -march=i386 -std=c11 -O2 -ffreestanding
+    COMMAND ${CMAKE_C_COMPILER_LAUNCHER} "${CMAKE_C_COMPILER}" -m32 -march=i386 -std=c11 -O2 -ffreestanding
             -fno-pie -fno-pic -fno-stack-protector -fno-asynchronous-unwind-tables
             -Wall -Wextra -Werror -DKOS_PROCESS_LIST_THREADS=0 -I "${KOS_INCLUDE_DIR}" -c
             "${KOS_ROOT_DIR}/user/process_list.c" -o "${KOS_USER_PS_OBJ}"
@@ -582,9 +592,9 @@ set(KOS_USER_THREADS_OBJ "${CMAKE_CURRENT_BINARY_DIR}/threads-user.o")
 set(KOS_USER_THREADS_CRT "${CMAKE_CURRENT_BINARY_DIR}/threads-crt0.o")
 set(KOS_USER_THREADS_EMBED "${CMAKE_CURRENT_BINARY_DIR}/threads-embedded.S")
 add_custom_command(OUTPUT "${KOS_USER_THREADS_ELF}"
-    COMMAND "${CMAKE_C_COMPILER}" -m32 -I "${KOS_INCLUDE_DIR}" -c
+    COMMAND ${CMAKE_C_COMPILER_LAUNCHER} "${CMAKE_C_COMPILER}" -m32 -I "${KOS_INCLUDE_DIR}" -c
             "${KOS_ROOT_DIR}/user/crt0.S" -o "${KOS_USER_THREADS_CRT}"
-    COMMAND "${CMAKE_C_COMPILER}" -m32 -march=i386 -std=c11 -O2 -ffreestanding
+    COMMAND ${CMAKE_C_COMPILER_LAUNCHER} "${CMAKE_C_COMPILER}" -m32 -march=i386 -std=c11 -O2 -ffreestanding
             -fno-pie -fno-pic -fno-stack-protector -fno-asynchronous-unwind-tables
             -Wall -Wextra -Werror -DKOS_PROCESS_LIST_THREADS=1 -I "${KOS_INCLUDE_DIR}" -c
             "${KOS_ROOT_DIR}/user/process_list.c" -o "${KOS_USER_THREADS_OBJ}"
@@ -607,9 +617,9 @@ set(KOS_USER_KILL_OBJ "${CMAKE_CURRENT_BINARY_DIR}/kill-user.o")
 set(KOS_USER_KILL_CRT "${CMAKE_CURRENT_BINARY_DIR}/kill-crt0.o")
 set(KOS_USER_KILL_EMBED "${CMAKE_CURRENT_BINARY_DIR}/kill-embedded.S")
 add_custom_command(OUTPUT "${KOS_USER_KILL_ELF}"
-    COMMAND "${CMAKE_C_COMPILER}" -m32 -I "${KOS_INCLUDE_DIR}" -c
+    COMMAND ${CMAKE_C_COMPILER_LAUNCHER} "${CMAKE_C_COMPILER}" -m32 -I "${KOS_INCLUDE_DIR}" -c
             "${KOS_ROOT_DIR}/user/crt0.S" -o "${KOS_USER_KILL_CRT}"
-    COMMAND "${CMAKE_C_COMPILER}" -m32 -march=i386 -std=c11 -O2 -ffreestanding
+    COMMAND ${CMAKE_C_COMPILER_LAUNCHER} "${CMAKE_C_COMPILER}" -m32 -march=i386 -std=c11 -O2 -ffreestanding
             -fno-pie -fno-pic -fno-stack-protector -fno-asynchronous-unwind-tables
             -Wall -Wextra -Werror -DKOS_PROCESS_CONTROL_OP=1 -I "${KOS_INCLUDE_DIR}" -c
             "${KOS_ROOT_DIR}/user/process_control.c" -o "${KOS_USER_KILL_OBJ}"
@@ -632,9 +642,9 @@ set(KOS_USER_SUSPEND_OBJ "${CMAKE_CURRENT_BINARY_DIR}/suspend-user.o")
 set(KOS_USER_SUSPEND_CRT "${CMAKE_CURRENT_BINARY_DIR}/suspend-crt0.o")
 set(KOS_USER_SUSPEND_EMBED "${CMAKE_CURRENT_BINARY_DIR}/suspend-embedded.S")
 add_custom_command(OUTPUT "${KOS_USER_SUSPEND_ELF}"
-    COMMAND "${CMAKE_C_COMPILER}" -m32 -I "${KOS_INCLUDE_DIR}" -c
+    COMMAND ${CMAKE_C_COMPILER_LAUNCHER} "${CMAKE_C_COMPILER}" -m32 -I "${KOS_INCLUDE_DIR}" -c
             "${KOS_ROOT_DIR}/user/crt0.S" -o "${KOS_USER_SUSPEND_CRT}"
-    COMMAND "${CMAKE_C_COMPILER}" -m32 -march=i386 -std=c11 -O2 -ffreestanding
+    COMMAND ${CMAKE_C_COMPILER_LAUNCHER} "${CMAKE_C_COMPILER}" -m32 -march=i386 -std=c11 -O2 -ffreestanding
             -fno-pie -fno-pic -fno-stack-protector -fno-asynchronous-unwind-tables
             -Wall -Wextra -Werror -DKOS_PROCESS_CONTROL_OP=2 -I "${KOS_INCLUDE_DIR}" -c
             "${KOS_ROOT_DIR}/user/process_control.c" -o "${KOS_USER_SUSPEND_OBJ}"
@@ -657,9 +667,9 @@ set(KOS_USER_RESUME_OBJ "${CMAKE_CURRENT_BINARY_DIR}/resume-user.o")
 set(KOS_USER_RESUME_CRT "${CMAKE_CURRENT_BINARY_DIR}/resume-crt0.o")
 set(KOS_USER_RESUME_EMBED "${CMAKE_CURRENT_BINARY_DIR}/resume-embedded.S")
 add_custom_command(OUTPUT "${KOS_USER_RESUME_ELF}"
-    COMMAND "${CMAKE_C_COMPILER}" -m32 -I "${KOS_INCLUDE_DIR}" -c
+    COMMAND ${CMAKE_C_COMPILER_LAUNCHER} "${CMAKE_C_COMPILER}" -m32 -I "${KOS_INCLUDE_DIR}" -c
             "${KOS_ROOT_DIR}/user/crt0.S" -o "${KOS_USER_RESUME_CRT}"
-    COMMAND "${CMAKE_C_COMPILER}" -m32 -march=i386 -std=c11 -O2 -ffreestanding
+    COMMAND ${CMAKE_C_COMPILER_LAUNCHER} "${CMAKE_C_COMPILER}" -m32 -march=i386 -std=c11 -O2 -ffreestanding
             -fno-pie -fno-pic -fno-stack-protector -fno-asynchronous-unwind-tables
             -Wall -Wextra -Werror -DKOS_PROCESS_CONTROL_OP=3 -I "${KOS_INCLUDE_DIR}" -c
             "${KOS_ROOT_DIR}/user/process_control.c" -o "${KOS_USER_RESUME_OBJ}"
@@ -682,9 +692,9 @@ set(KOS_USER_SLEEP_OBJ "${CMAKE_CURRENT_BINARY_DIR}/sleep-user.o")
 set(KOS_USER_SLEEP_CRT "${CMAKE_CURRENT_BINARY_DIR}/sleep-crt0.o")
 set(KOS_USER_SLEEP_EMBED "${CMAKE_CURRENT_BINARY_DIR}/sleep-embedded.S")
 add_custom_command(OUTPUT "${KOS_USER_SLEEP_ELF}"
-    COMMAND "${CMAKE_C_COMPILER}" -m32 -I "${KOS_INCLUDE_DIR}" -c
+    COMMAND ${CMAKE_C_COMPILER_LAUNCHER} "${CMAKE_C_COMPILER}" -m32 -I "${KOS_INCLUDE_DIR}" -c
             "${KOS_ROOT_DIR}/user/crt0.S" -o "${KOS_USER_SLEEP_CRT}"
-    COMMAND "${CMAKE_C_COMPILER}" -m32 -march=i386 -std=c11 -O2 -ffreestanding
+    COMMAND ${CMAKE_C_COMPILER_LAUNCHER} "${CMAKE_C_COMPILER}" -m32 -march=i386 -std=c11 -O2 -ffreestanding
             -fno-pie -fno-pic -fno-stack-protector -fno-asynchronous-unwind-tables
             -Wall -Wextra -Werror -DKOS_YIELD_COMMAND=0 -I "${KOS_INCLUDE_DIR}" -c
             "${KOS_ROOT_DIR}/user/sleep_yield.c" -o "${KOS_USER_SLEEP_OBJ}"
@@ -707,9 +717,9 @@ set(KOS_USER_YIELD_OBJ "${CMAKE_CURRENT_BINARY_DIR}/yield-user.o")
 set(KOS_USER_YIELD_CRT "${CMAKE_CURRENT_BINARY_DIR}/yield-crt0.o")
 set(KOS_USER_YIELD_EMBED "${CMAKE_CURRENT_BINARY_DIR}/yield-embedded.S")
 add_custom_command(OUTPUT "${KOS_USER_YIELD_ELF}"
-    COMMAND "${CMAKE_C_COMPILER}" -m32 -I "${KOS_INCLUDE_DIR}" -c
+    COMMAND ${CMAKE_C_COMPILER_LAUNCHER} "${CMAKE_C_COMPILER}" -m32 -I "${KOS_INCLUDE_DIR}" -c
             "${KOS_ROOT_DIR}/user/crt0.S" -o "${KOS_USER_YIELD_CRT}"
-    COMMAND "${CMAKE_C_COMPILER}" -m32 -march=i386 -std=c11 -O2 -ffreestanding
+    COMMAND ${CMAKE_C_COMPILER_LAUNCHER} "${CMAKE_C_COMPILER}" -m32 -march=i386 -std=c11 -O2 -ffreestanding
             -fno-pie -fno-pic -fno-stack-protector -fno-asynchronous-unwind-tables
             -Wall -Wextra -Werror -DKOS_YIELD_COMMAND=1 -I "${KOS_INCLUDE_DIR}" -c
             "${KOS_ROOT_DIR}/user/sleep_yield.c" -o "${KOS_USER_YIELD_OBJ}"
@@ -732,9 +742,9 @@ set(KOS_USER_NETSTATS_OBJ "${CMAKE_CURRENT_BINARY_DIR}/netstats-user.o")
 set(KOS_USER_NETSTATS_CRT "${CMAKE_CURRENT_BINARY_DIR}/netstats-crt0.o")
 set(KOS_USER_NETSTATS_EMBED "${CMAKE_CURRENT_BINARY_DIR}/netstats-embedded.S")
 add_custom_command(OUTPUT "${KOS_USER_NETSTATS_ELF}"
-    COMMAND "${CMAKE_C_COMPILER}" -m32 -I "${KOS_INCLUDE_DIR}" -c
+    COMMAND ${CMAKE_C_COMPILER_LAUNCHER} "${CMAKE_C_COMPILER}" -m32 -I "${KOS_INCLUDE_DIR}" -c
             "${KOS_ROOT_DIR}/user/crt0.S" -o "${KOS_USER_NETSTATS_CRT}"
-    COMMAND "${CMAKE_C_COMPILER}" -m32 -march=i386 -std=c11 -O2 -ffreestanding
+    COMMAND ${CMAKE_C_COMPILER_LAUNCHER} "${CMAKE_C_COMPILER}" -m32 -march=i386 -std=c11 -O2 -ffreestanding
             -fno-pie -fno-pic -fno-stack-protector -fno-asynchronous-unwind-tables
             -Wall -Wextra -Werror -DKOS_RXSNAP_COMMAND=0 -I "${KOS_INCLUDE_DIR}" -c
             "${KOS_ROOT_DIR}/user/net_diag.c" -o "${KOS_USER_NETSTATS_OBJ}"
@@ -757,9 +767,9 @@ set(KOS_USER_RXSNAP_OBJ "${CMAKE_CURRENT_BINARY_DIR}/rxsnap-user.o")
 set(KOS_USER_RXSNAP_CRT "${CMAKE_CURRENT_BINARY_DIR}/rxsnap-crt0.o")
 set(KOS_USER_RXSNAP_EMBED "${CMAKE_CURRENT_BINARY_DIR}/rxsnap-embedded.S")
 add_custom_command(OUTPUT "${KOS_USER_RXSNAP_ELF}"
-    COMMAND "${CMAKE_C_COMPILER}" -m32 -I "${KOS_INCLUDE_DIR}" -c
+    COMMAND ${CMAKE_C_COMPILER_LAUNCHER} "${CMAKE_C_COMPILER}" -m32 -I "${KOS_INCLUDE_DIR}" -c
             "${KOS_ROOT_DIR}/user/crt0.S" -o "${KOS_USER_RXSNAP_CRT}"
-    COMMAND "${CMAKE_C_COMPILER}" -m32 -march=i386 -std=c11 -O2 -ffreestanding
+    COMMAND ${CMAKE_C_COMPILER_LAUNCHER} "${CMAKE_C_COMPILER}" -m32 -march=i386 -std=c11 -O2 -ffreestanding
             -fno-pie -fno-pic -fno-stack-protector -fno-asynchronous-unwind-tables
             -Wall -Wextra -Werror -DKOS_RXSNAP_COMMAND=1 -I "${KOS_INCLUDE_DIR}" -c
             "${KOS_ROOT_DIR}/user/net_diag.c" -o "${KOS_USER_RXSNAP_OBJ}"
@@ -782,9 +792,9 @@ set(KOS_USER_CPUSTAT_OBJ "${CMAKE_CURRENT_BINARY_DIR}/cpustat-user.o")
 set(KOS_USER_CPUSTAT_CRT "${CMAKE_CURRENT_BINARY_DIR}/cpustat-crt0.o")
 set(KOS_USER_CPUSTAT_EMBED "${CMAKE_CURRENT_BINARY_DIR}/cpustat-embedded.S")
 add_custom_command(OUTPUT "${KOS_USER_CPUSTAT_ELF}"
-    COMMAND "${CMAKE_C_COMPILER}" -m32 -I "${KOS_INCLUDE_DIR}" -c
+    COMMAND ${CMAKE_C_COMPILER_LAUNCHER} "${CMAKE_C_COMPILER}" -m32 -I "${KOS_INCLUDE_DIR}" -c
             "${KOS_ROOT_DIR}/user/crt0.S" -o "${KOS_USER_CPUSTAT_CRT}"
-    COMMAND "${CMAKE_C_COMPILER}" -m32 -march=i386 -std=c11 -O2 -ffreestanding
+    COMMAND ${CMAKE_C_COMPILER_LAUNCHER} "${CMAKE_C_COMPILER}" -m32 -march=i386 -std=c11 -O2 -ffreestanding
             -fno-pie -fno-pic -fno-stack-protector -fno-asynchronous-unwind-tables
             -Wall -Wextra -Werror -I "${KOS_INCLUDE_DIR}" -c
             "${KOS_ROOT_DIR}/user/cpustat.c" -o "${KOS_USER_CPUSTAT_OBJ}"
@@ -807,9 +817,9 @@ set(KOS_USER_CPULOAD_OBJ "${CMAKE_CURRENT_BINARY_DIR}/cpuload-user.o")
 set(KOS_USER_CPULOAD_CRT "${CMAKE_CURRENT_BINARY_DIR}/cpuload-crt0.o")
 set(KOS_USER_CPULOAD_EMBED "${CMAKE_CURRENT_BINARY_DIR}/cpuload-embedded.S")
 add_custom_command(OUTPUT "${KOS_USER_CPULOAD_ELF}"
-    COMMAND "${CMAKE_C_COMPILER}" -m32 -I "${KOS_INCLUDE_DIR}" -c
+    COMMAND ${CMAKE_C_COMPILER_LAUNCHER} "${CMAKE_C_COMPILER}" -m32 -I "${KOS_INCLUDE_DIR}" -c
             "${KOS_ROOT_DIR}/user/crt0.S" -o "${KOS_USER_CPULOAD_CRT}"
-    COMMAND "${CMAKE_C_COMPILER}" -m32 -march=i386 -std=c11 -O2 -ffreestanding
+    COMMAND ${CMAKE_C_COMPILER_LAUNCHER} "${CMAKE_C_COMPILER}" -m32 -march=i386 -std=c11 -O2 -ffreestanding
             -fno-pie -fno-pic -fno-stack-protector -fno-asynchronous-unwind-tables
             -Wall -Wextra -Werror -I "${KOS_INCLUDE_DIR}" -c
             "${KOS_ROOT_DIR}/user/cpuload.c" -o "${KOS_USER_CPULOAD_OBJ}"
@@ -832,9 +842,9 @@ set(KOS_USER_CPUQUOTA_OBJ "${CMAKE_CURRENT_BINARY_DIR}/cpuquota-user.o")
 set(KOS_USER_CPUQUOTA_CRT "${CMAKE_CURRENT_BINARY_DIR}/cpuquota-crt0.o")
 set(KOS_USER_CPUQUOTA_EMBED "${CMAKE_CURRENT_BINARY_DIR}/cpuquota-embedded.S")
 add_custom_command(OUTPUT "${KOS_USER_CPUQUOTA_ELF}"
-    COMMAND "${CMAKE_C_COMPILER}" -m32 -I "${KOS_INCLUDE_DIR}" -c
+    COMMAND ${CMAKE_C_COMPILER_LAUNCHER} "${CMAKE_C_COMPILER}" -m32 -I "${KOS_INCLUDE_DIR}" -c
             "${KOS_ROOT_DIR}/user/crt0.S" -o "${KOS_USER_CPUQUOTA_CRT}"
-    COMMAND "${CMAKE_C_COMPILER}" -m32 -march=i386 -std=c11 -DKOS_CPU_ADAPT=0 -O2 -ffreestanding
+    COMMAND ${CMAKE_C_COMPILER_LAUNCHER} "${CMAKE_C_COMPILER}" -m32 -march=i386 -std=c11 -DKOS_CPU_ADAPT=0 -O2 -ffreestanding
             -fno-pie -fno-pic -fno-stack-protector -fno-asynchronous-unwind-tables
             -Wall -Wextra -Werror -I "${KOS_INCLUDE_DIR}" -c
             "${KOS_ROOT_DIR}/user/cpu_admin.c" -o "${KOS_USER_CPUQUOTA_OBJ}"
@@ -857,9 +867,9 @@ set(KOS_USER_CPUADAPT_OBJ "${CMAKE_CURRENT_BINARY_DIR}/cpuadapt-user.o")
 set(KOS_USER_CPUADAPT_CRT "${CMAKE_CURRENT_BINARY_DIR}/cpuadapt-crt0.o")
 set(KOS_USER_CPUADAPT_EMBED "${CMAKE_CURRENT_BINARY_DIR}/cpuadapt-embedded.S")
 add_custom_command(OUTPUT "${KOS_USER_CPUADAPT_ELF}"
-    COMMAND "${CMAKE_C_COMPILER}" -m32 -I "${KOS_INCLUDE_DIR}" -c
+    COMMAND ${CMAKE_C_COMPILER_LAUNCHER} "${CMAKE_C_COMPILER}" -m32 -I "${KOS_INCLUDE_DIR}" -c
             "${KOS_ROOT_DIR}/user/crt0.S" -o "${KOS_USER_CPUADAPT_CRT}"
-    COMMAND "${CMAKE_C_COMPILER}" -m32 -march=i386 -std=c11 -DKOS_CPU_ADAPT=1 -O2 -ffreestanding
+    COMMAND ${CMAKE_C_COMPILER_LAUNCHER} "${CMAKE_C_COMPILER}" -m32 -march=i386 -std=c11 -DKOS_CPU_ADAPT=1 -O2 -ffreestanding
             -fno-pie -fno-pic -fno-stack-protector -fno-asynchronous-unwind-tables
             -Wall -Wextra -Werror -I "${KOS_INCLUDE_DIR}" -c
             "${KOS_ROOT_DIR}/user/cpu_admin.c" -o "${KOS_USER_CPUADAPT_OBJ}"
@@ -886,11 +896,11 @@ set(KOS_MODEL_DEPS)
 foreach(part IN LISTS KOS_MODEL_PARTS)
     list(APPEND KOS_MODEL_OBJECTS "${CMAKE_CURRENT_BINARY_DIR}/cpumodel-${part}.o")
     list(APPEND KOS_MODEL_DEPS "${KOS_SRC_DIR}/process/${part}.cpp" "${KOS_INCLUDE_DIR}/process/${part}.hpp")
-    list(APPEND KOS_MODEL_COMMANDS COMMAND "${CMAKE_CXX_COMPILER}" -m32 -march=i386 -std=c++17 -O2 -ffreestanding -fno-builtin -fno-pie -fno-pic -fno-stack-protector -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-asynchronous-unwind-tables -I "${KOS_INCLUDE_DIR}" -c "${KOS_SRC_DIR}/process/${part}.cpp" -o "${CMAKE_CURRENT_BINARY_DIR}/cpumodel-${part}.o")
+    list(APPEND KOS_MODEL_COMMANDS COMMAND ${CMAKE_CXX_COMPILER_LAUNCHER} "${CMAKE_CXX_COMPILER}" -m32 -march=i386 -std=c++17 -O2 -ffreestanding -fno-builtin -fno-pie -fno-pic -fno-stack-protector -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-asynchronous-unwind-tables -I "${KOS_INCLUDE_DIR}" -c "${KOS_SRC_DIR}/process/${part}.cpp" -o "${CMAKE_CURRENT_BINARY_DIR}/cpumodel-${part}.o")
 endforeach()
 add_custom_command(OUTPUT "${KOS_USER_CPUMODEL_ELF}"
-    COMMAND "${CMAKE_C_COMPILER}" -m32 -I "${KOS_INCLUDE_DIR}" -c "${KOS_ROOT_DIR}/user/crt0.S" -o "${CMAKE_CURRENT_BINARY_DIR}/cpumodel-crt0.o"
-    COMMAND "${CMAKE_CXX_COMPILER}" -m32 -march=i386 -std=c++17 -O2 -ffreestanding -fno-builtin -fno-pie -fno-pic -fno-stack-protector -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-asynchronous-unwind-tables -Wall -Wextra -Werror -I "${KOS_INCLUDE_DIR}" -c "${KOS_ROOT_DIR}/user/cpumodel.cpp" -o "${CMAKE_CURRENT_BINARY_DIR}/cpumodel-user.o"
+    COMMAND ${CMAKE_C_COMPILER_LAUNCHER} "${CMAKE_C_COMPILER}" -m32 -I "${KOS_INCLUDE_DIR}" -c "${KOS_ROOT_DIR}/user/crt0.S" -o "${CMAKE_CURRENT_BINARY_DIR}/cpumodel-crt0.o"
+    COMMAND ${CMAKE_CXX_COMPILER_LAUNCHER} "${CMAKE_CXX_COMPILER}" -m32 -march=i386 -std=c++17 -O2 -ffreestanding -fno-builtin -fno-pie -fno-pic -fno-stack-protector -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-asynchronous-unwind-tables -Wall -Wextra -Werror -I "${KOS_INCLUDE_DIR}" -c "${KOS_ROOT_DIR}/user/cpumodel.cpp" -o "${CMAKE_CURRENT_BINARY_DIR}/cpumodel-user.o"
     ${KOS_MODEL_COMMANDS}
     COMMAND "${CMAKE_LINKER}" -m elf_i386 -z max-page-size=0x1000 --build-id=none -T "${KOS_ROOT_DIR}/user/user_i386.ld" -o "${KOS_USER_CPUMODEL_ELF}" "${CMAKE_CURRENT_BINARY_DIR}/cpumodel-crt0.o" "${CMAKE_CURRENT_BINARY_DIR}/cpumodel-user.o" ${KOS_MODEL_OBJECTS}
     DEPENDS "${KOS_ROOT_DIR}/user/cpumodel.cpp" "${KOS_ROOT_DIR}/user/crt0.S" "${KOS_ROOT_DIR}/user/user_i386.ld" "${KOS_INCLUDE_DIR}/kos/cpu_sample.h" "${KOS_INCLUDE_DIR}/kos/cpustat_format.h" "${KOS_INCLUDE_DIR}/kos/user_syscall.h" "${KOS_INCLUDE_DIR}/process/cpu_model_testdata.hpp" "${KOS_INCLUDE_DIR}/process/cpu_telemetry.hpp" ${KOS_MODEL_DEPS}
@@ -907,9 +917,9 @@ set(KOS_USER_HELP_OBJ "${CMAKE_CURRENT_BINARY_DIR}/help-user.o")
 set(KOS_USER_HELP_CRT "${CMAKE_CURRENT_BINARY_DIR}/help-crt0.o")
 set(KOS_USER_HELP_EMBED "${CMAKE_CURRENT_BINARY_DIR}/help-embedded.S")
 add_custom_command(OUTPUT "${KOS_USER_HELP_ELF}"
-    COMMAND "${CMAKE_C_COMPILER}" -m32 -I "${KOS_INCLUDE_DIR}" -c
+    COMMAND ${CMAKE_C_COMPILER_LAUNCHER} "${CMAKE_C_COMPILER}" -m32 -I "${KOS_INCLUDE_DIR}" -c
             "${KOS_ROOT_DIR}/user/crt0.S" -o "${KOS_USER_HELP_CRT}"
-    COMMAND "${CMAKE_C_COMPILER}" -m32 -march=i386 -std=c11 -O2 -ffreestanding
+    COMMAND ${CMAKE_C_COMPILER_LAUNCHER} "${CMAKE_C_COMPILER}" -m32 -march=i386 -std=c11 -O2 -ffreestanding
             -fno-pie -fno-pic -fno-stack-protector -fno-asynchronous-unwind-tables
             -Wall -Wextra -Werror -I "${KOS_INCLUDE_DIR}" -c
             "${KOS_ROOT_DIR}/user/help.c" -o "${KOS_USER_HELP_OBJ}"
@@ -942,13 +952,13 @@ set(KOS_KCC_USER_CARRIED
     "${KOS_ROOT_DIR}/libgfx3d/g3d_internal.h" "${KOS_ROOT_DIR}/libgfx3d/g3d_device.h"
     "${KOS_ROOT_DIR}/libgfx3d/g3d_user.h" "${KOS_ROOT_DIR}/libgfx3d/user_device.c")
 add_custom_command(OUTPUT "${KOS_KCC_USER_ELF}"
-    COMMAND "${CMAKE_C_COMPILER}" -m32 -I "${KOS_INCLUDE_DIR}" -c
+    COMMAND ${CMAKE_C_COMPILER_LAUNCHER} "${CMAKE_C_COMPILER}" -m32 -I "${KOS_INCLUDE_DIR}" -c
             "${KOS_ROOT_DIR}/user/crt0.S" -o "${KOS_KCC_USER_CRT}"
-    COMMAND "${CMAKE_C_COMPILER}" -m32 -march=i386 -std=c11 -O1 -ffreestanding -fno-builtin
+    COMMAND ${CMAKE_C_COMPILER_LAUNCHER} "${CMAKE_C_COMPILER}" -m32 -march=i386 -std=c11 -O1 -ffreestanding -fno-builtin
             -fno-pie -fno-pic -fno-stack-protector -fno-asynchronous-unwind-tables
             -DKOS_KCC_USER_COMPILER -I "${KOS_INCLUDE_DIR}" -c
             "${KOS_ROOT_DIR}/application/kcc.c" -o "${KOS_KCC_USER_OBJ}"
-    COMMAND "${CMAKE_C_COMPILER}" -m32 "-Wa,-I${KOS_ROOT_DIR}" -c
+    COMMAND ${CMAKE_C_COMPILER_LAUNCHER} "${CMAKE_C_COMPILER}" -m32 "-Wa,-I${KOS_ROOT_DIR}" -c
             "${KOS_ROOT_DIR}/application/kcc_urt_files.S" -o "${KOS_KCC_USER_FILES_OBJ}"
     COMMAND "${CMAKE_LINKER}" -m elf_i386 -z max-page-size=0x1000 --build-id=none
             -T "${KOS_ROOT_DIR}/user/user_i386.ld" -o "${KOS_KCC_USER_ELF}"
@@ -974,9 +984,9 @@ if(KOS_RING3_MEDIA_TEST)
     set(KOS_USER_MEDIA_CRT "${CMAKE_CURRENT_BINARY_DIR}/media-crt0.o")
     set(KOS_USER_MEDIA_EMBED "${CMAKE_CURRENT_BINARY_DIR}/media-user-embedded.S")
     add_custom_command(OUTPUT "${KOS_USER_MEDIA_ELF}"
-        COMMAND "${CMAKE_C_COMPILER}" -m32 -I "${KOS_INCLUDE_DIR}" -c
+        COMMAND ${CMAKE_C_COMPILER_LAUNCHER} "${CMAKE_C_COMPILER}" -m32 -I "${KOS_INCLUDE_DIR}" -c
                 "${KOS_ROOT_DIR}/user/crt0.S" -o "${KOS_USER_MEDIA_CRT}"
-        COMMAND "${CMAKE_C_COMPILER}" -m32 -march=i386 -std=c11 -O1 -ffreestanding
+        COMMAND ${CMAKE_C_COMPILER_LAUNCHER} "${CMAKE_C_COMPILER}" -m32 -march=i386 -std=c11 -O1 -ffreestanding
                 -fno-pie -fno-pic -fno-stack-protector -fno-asynchronous-unwind-tables
                 -Wall -Wextra -Werror -I "${KOS_INCLUDE_DIR}" -c
                 "${KOS_ROOT_DIR}/user/media_probe.c" -o "${KOS_USER_MEDIA_OBJ}"
@@ -1276,13 +1286,13 @@ set(AUDIO_TEST_FLAGS -std=c++17 -O1 -g -Wall -Wextra -Werror
 # variable size (#274) and the models of several sizes (#279), and of the background
 # quota's rules and budget (#78), and of the adaptive service's decisions (#82)
 add_custom_target(telemetry_tests
-    COMMAND c++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all
+    COMMAND ${KOS_HOST_COMPILE} c++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all
             -DKOS_TELEMETRY_HOST -I${KOS_INCLUDE_DIR} ${KOS_ROOT_DIR}/tests/telemetry/test_cpu_telemetry.cpp
             ${KOS_SRC_DIR}/process/cpu_telemetry_stats.cpp ${KOS_SRC_DIR}/process/cpu_model.cpp
             ${KOS_SRC_DIR}/process/cpu_model_check.cpp ${KOS_SRC_DIR}/process/cpu_quota_policy.cpp
             ${KOS_SRC_DIR}/process/cpu_model_file.cpp ${KOS_SRC_DIR}/process/cpu_model_file_check.cpp
             -o ${CMAKE_BINARY_DIR}/telemetry_test
-    COMMAND c++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all
+    COMMAND ${KOS_HOST_COMPILE} c++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all
             -DKOS_TELEMETRY_HOST -I${KOS_INCLUDE_DIR} ${KOS_ROOT_DIR}/tests/telemetry/test_cpu_adaptive.cpp
             ${KOS_SRC_DIR}/process/cpu_adaptive.cpp ${KOS_SRC_DIR}/process/cpu_adaptive_pilot.cpp
             ${KOS_SRC_DIR}/process/cpu_model.cpp ${KOS_SRC_DIR}/process/cpu_quota_policy.cpp
@@ -1314,7 +1324,7 @@ add_custom_target(telemetry_tests
     COMMENT "Building and running the CPU telemetry host tests"
     VERBATIM)
 add_custom_target(audio_tests
-    COMMAND c++ ${AUDIO_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/audio/test_audio_service.cpp
+    COMMAND ${KOS_HOST_COMPILE} c++ ${AUDIO_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/audio/test_audio_service.cpp
             ${KOS_ROOT_DIR}/src/audio/audio_service.cpp -o ${CMAKE_BINARY_DIR}/audio_test_service
     COMMAND ${CMAKE_BINARY_DIR}/audio_test_service
     COMMENT "Building and running the audio service host tests"
@@ -1328,7 +1338,7 @@ set(CENIZA_DIR ${KOS_ROOT_DIR}/../disk/home/examples/ceniza)
 file(GLOB CENIZA_MODULES CONFIGURE_DEPENDS
     ${CENIZA_DIR}/game/*.c ${CENIZA_DIR}/gfx/*.c ${CENIZA_DIR}/audio/*.c)
 add_custom_target(ceniza_tests
-    COMMAND cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all
+    COMMAND ${KOS_HOST_COMPILE} cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all
             -I${KOS_ROOT_DIR}/tests/gfx3d/host -I${KOS_INCLUDE_DIR} -I${KOS_ROOT_DIR}/libgfx3d
             -I${CENIZA_DIR}
             ${KOS_ROOT_DIR}/tests/ceniza/test_ceniza.c
@@ -1339,21 +1349,21 @@ add_custom_target(ceniza_tests
     VERBATIM)
 # Time zones of the desktop's clocks (kernel/docs/date_time.md)
 add_custom_target(time_tests
-    COMMAND c++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all
+    COMMAND ${KOS_HOST_COMPILE} c++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all
             -I${KOS_INCLUDE_DIR} ${KOS_ROOT_DIR}/tests/time/test_time_zone.cpp ${KOS_SRC_DIR}/kernel/time_zone.cpp
             -o ${CMAKE_BINARY_DIR}/time_zone_test
     COMMAND ${CMAKE_BINARY_DIR}/time_zone_test
     COMMENT "Building and running the time zone host tests"
     VERBATIM)
 add_custom_target(net_tests
-    COMMAND c++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all
+    COMMAND ${KOS_HOST_COMPILE} c++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all
             -I${KOS_INCLUDE_DIR} ${KOS_ROOT_DIR}/tests/net/test_dns_message.cpp ${KOS_SRC_DIR}/net/dns_message.cpp
             ${KOS_SRC_DIR}/net/ipinfo.cpp ${KOS_SRC_DIR}/net/whois.cpp -o ${CMAKE_BINARY_DIR}/dns_message_test
     COMMAND ${CMAKE_BINARY_DIR}/dns_message_test
     COMMENT "Building and running the DNS message and ipinfo host tests"
     VERBATIM)
 add_custom_target(wav_tests
-    COMMAND cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all
+    COMMAND ${KOS_HOST_COMPILE} cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all
             ${KOS_ROOT_DIR}/tests/wav/test_wav_parse.c -o ${CMAKE_BINARY_DIR}/wav_test_parse
     COMMAND ${CMAKE_BINARY_DIR}/wav_test_parse
     COMMENT "Building and running the WAV parser host tests"
@@ -1361,7 +1371,7 @@ add_custom_target(wav_tests
 # The Ogg Vorbis decoder of playogg (#38): the test tune decoded page by page
 # against stb_vorbis on the whole file, cut and damaged files, x87 math
 add_custom_target(ogg_tests
-    COMMAND cc -std=c11 -O1 -g -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all -w
+    COMMAND ${KOS_HOST_COMPILE} cc -std=c11 -O1 -g -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all -w
             ${KOS_ROOT_DIR}/tests/ogg/test_vorbis_dec.c -lm -o ${CMAKE_BINARY_DIR}/ogg_test_decoder
     COMMAND ${CMAKE_BINARY_DIR}/ogg_test_decoder ${KOS_ROOT_DIR}/../disk/usr/share/sounds/faro.ogg 1152000
             ${KOS_ROOT_DIR}/tests/ogg/short.ogg 96000
@@ -1371,46 +1381,46 @@ add_custom_target(ogg_tests
 # VirGL resources, transfers and fences (#47), drawing (#48, #49), depth and textures
 # (#50, against libgfx3d), and libgfx3d drawing with them (#51): simulated devices
 add_custom_target(virtio_tests
-    COMMAND c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/virtio/test_virtio_pci.cpp
+    COMMAND ${KOS_HOST_COMPILE} c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/virtio/test_virtio_pci.cpp
             ${KOS_ROOT_DIR}/src/drivers/virtio/virtio_pci.cpp -o ${CMAKE_BINARY_DIR}/virtio_test_pci
     COMMAND ${CMAKE_BINARY_DIR}/virtio_test_pci
-    COMMAND c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/virtio/test_virgl.cpp
+    COMMAND ${KOS_HOST_COMPILE} c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/virtio/test_virgl.cpp
             ${KOS_ROOT_DIR}/src/drivers/gpu/virgl_probe.cpp -o ${CMAKE_BINARY_DIR}/virtio_test_virgl
     COMMAND ${CMAKE_BINARY_DIR}/virtio_test_virgl
-    COMMAND c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/virtio/test_virgl_resources.cpp
+    COMMAND ${KOS_HOST_COMPILE} c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/virtio/test_virgl_resources.cpp
             ${KOS_ROOT_DIR}/src/drivers/gpu/virgl_resources.cpp -o ${CMAKE_BINARY_DIR}/virtio_test_virgl_resources
     COMMAND ${CMAKE_BINARY_DIR}/virtio_test_virgl_resources
-    COMMAND c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/virtio/test_virgl_draw.cpp
+    COMMAND ${KOS_HOST_COMPILE} c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/virtio/test_virgl_draw.cpp
             ${KOS_ROOT_DIR}/src/drivers/gpu/virgl_resources.cpp ${KOS_ROOT_DIR}/src/drivers/gpu/virgl_draw.cpp
             -o ${CMAKE_BINARY_DIR}/virtio_test_virgl_draw
     COMMAND ${CMAKE_BINARY_DIR}/virtio_test_virgl_draw
-    COMMAND c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/virtio/test_virgl_compute.cpp
+    COMMAND ${KOS_HOST_COMPILE} c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/virtio/test_virgl_compute.cpp
             ${KOS_ROOT_DIR}/src/drivers/gpu/virgl_resources.cpp ${KOS_ROOT_DIR}/src/drivers/gpu/virgl_draw.cpp
             ${KOS_ROOT_DIR}/src/drivers/gpu/virgl_compute.cpp -o ${CMAKE_BINARY_DIR}/virtio_test_virgl_compute
     COMMAND ${CMAKE_BINARY_DIR}/virtio_test_virgl_compute
-    COMMAND c++ ${HDA_TEST_FLAGS} -DKOS_TELEMETRY_HOST ${KOS_ROOT_DIR}/tests/virtio/test_virgl_model.cpp
+    COMMAND ${KOS_HOST_COMPILE} c++ ${HDA_TEST_FLAGS} -DKOS_TELEMETRY_HOST ${KOS_ROOT_DIR}/tests/virtio/test_virgl_model.cpp
             ${KOS_ROOT_DIR}/src/drivers/gpu/virgl_resources.cpp ${KOS_ROOT_DIR}/src/drivers/gpu/virgl_draw.cpp
             ${KOS_ROOT_DIR}/src/drivers/gpu/virgl_compute.cpp ${KOS_ROOT_DIR}/src/drivers/gpu/virgl_model.cpp
             ${KOS_SRC_DIR}/process/cpu_model.cpp ${KOS_SRC_DIR}/process/cpu_model_file.cpp
             -o ${CMAKE_BINARY_DIR}/virtio_test_virgl_model
     COMMAND ${CMAKE_BINARY_DIR}/virtio_test_virgl_model
-    COMMAND c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/virtio/test_virgl_memory.cpp
+    COMMAND ${KOS_HOST_COMPILE} c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/virtio/test_virgl_memory.cpp
             ${KOS_ROOT_DIR}/src/drivers/gpu/virgl_resources.cpp ${KOS_ROOT_DIR}/src/drivers/gpu/virgl_memory.cpp
             -o ${CMAKE_BINARY_DIR}/virtio_test_virgl_memory
     COMMAND ${CMAKE_BINARY_DIR}/virtio_test_virgl_memory
-    COMMAND cc ${GFX3D_TEST_FLAGS} -r -nostdlib ${GFX3D_SOURCES} -o ${CMAKE_BINARY_DIR}/virtio_test_gfx3d.o
-    COMMAND c++ -I${KOS_ROOT_DIR}/tests/gfx3d/host ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/virtio/test_virgl_scene.cpp
+    COMMAND ${KOS_HOST_COMPILE} cc ${GFX3D_TEST_FLAGS} -r -nostdlib ${GFX3D_SOURCES} -o ${CMAKE_BINARY_DIR}/virtio_test_gfx3d.o
+    COMMAND ${KOS_HOST_COMPILE} c++ -I${KOS_ROOT_DIR}/tests/gfx3d/host ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/virtio/test_virgl_scene.cpp
             ${KOS_ROOT_DIR}/src/drivers/gpu/virgl_resources.cpp ${KOS_ROOT_DIR}/src/drivers/gpu/virgl_draw.cpp
             ${KOS_ROOT_DIR}/src/drivers/gpu/virgl_scene.cpp ${CMAKE_BINARY_DIR}/virtio_test_gfx3d.o
             -o ${CMAKE_BINARY_DIR}/virtio_test_virgl_scene
     COMMAND ${CMAKE_BINARY_DIR}/virtio_test_virgl_scene
-    COMMAND c++ -I${KOS_ROOT_DIR}/tests/gfx3d/host ${HDA_TEST_FLAGS} -I${KOS_ROOT_DIR}/libgfx3d
+    COMMAND ${KOS_HOST_COMPILE} c++ -I${KOS_ROOT_DIR}/tests/gfx3d/host ${HDA_TEST_FLAGS} -I${KOS_ROOT_DIR}/libgfx3d
             ${KOS_ROOT_DIR}/tests/virtio/test_virgl_gfx3d.cpp
             ${KOS_ROOT_DIR}/src/drivers/gpu/virgl_resources.cpp ${KOS_ROOT_DIR}/src/drivers/gpu/virgl_draw.cpp
             ${KOS_ROOT_DIR}/src/drivers/gpu/virgl_scene.cpp ${KOS_ROOT_DIR}/src/drivers/gpu/virgl_gfx3d.cpp
             ${CMAKE_BINARY_DIR}/virtio_test_gfx3d.o -o ${CMAKE_BINARY_DIR}/virtio_test_virgl_gfx3d
     COMMAND ${CMAKE_BINARY_DIR}/virtio_test_virgl_gfx3d
-    COMMAND c++ -I${KOS_ROOT_DIR}/tests/gfx3d/host ${HDA_TEST_FLAGS} -I${KOS_ROOT_DIR}/libgfx3d
+    COMMAND ${KOS_HOST_COMPILE} c++ -I${KOS_ROOT_DIR}/tests/gfx3d/host ${HDA_TEST_FLAGS} -I${KOS_ROOT_DIR}/libgfx3d
             ${KOS_ROOT_DIR}/tests/virtio/test_virgl_present.cpp
             ${KOS_ROOT_DIR}/src/drivers/gpu/virgl_resources.cpp ${KOS_ROOT_DIR}/src/drivers/gpu/virgl_draw.cpp
             ${KOS_ROOT_DIR}/src/drivers/gpu/virgl_scene.cpp ${KOS_ROOT_DIR}/src/drivers/gpu/virgl_gfx3d.cpp
@@ -1420,21 +1430,21 @@ add_custom_target(virtio_tests
     COMMENT "Building and running the VirtIO transport and VirGL host tests"
     VERBATIM)
 add_custom_target(hda_tests
-    COMMAND c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/hda/test_hda_reset.cpp
+    COMMAND ${KOS_HOST_COMPILE} c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/hda/test_hda_reset.cpp
             ${KOS_ROOT_DIR}/src/drivers/audio/hda/hda_controller.cpp -o ${CMAKE_BINARY_DIR}/hda_test_reset
     COMMAND ${CMAKE_BINARY_DIR}/hda_test_reset
-    COMMAND c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/hda/test_hda_codec.cpp
+    COMMAND ${KOS_HOST_COMPILE} c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/hda/test_hda_codec.cpp
             ${KOS_ROOT_DIR}/src/drivers/audio/hda/hda_controller.cpp
             ${KOS_ROOT_DIR}/src/drivers/audio/hda/hda_command.cpp
             ${KOS_ROOT_DIR}/src/drivers/audio/hda/hda_codec.cpp -o ${CMAKE_BINARY_DIR}/hda_test_codec
     COMMAND ${CMAKE_BINARY_DIR}/hda_test_codec
-    COMMAND c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/hda/test_hda_path.cpp
+    COMMAND ${KOS_HOST_COMPILE} c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/hda/test_hda_path.cpp
             ${KOS_ROOT_DIR}/src/drivers/audio/hda/hda_controller.cpp
             ${KOS_ROOT_DIR}/src/drivers/audio/hda/hda_command.cpp
             ${KOS_ROOT_DIR}/src/drivers/audio/hda/hda_codec.cpp
             ${KOS_ROOT_DIR}/src/drivers/audio/hda/hda_path.cpp -o ${CMAKE_BINARY_DIR}/hda_test_path
     COMMAND ${CMAKE_BINARY_DIR}/hda_test_path
-    COMMAND c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/hda/test_hda_stream.cpp
+    COMMAND ${KOS_HOST_COMPILE} c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/hda/test_hda_stream.cpp
             ${KOS_ROOT_DIR}/src/drivers/audio/hda/hda_controller.cpp
             ${KOS_ROOT_DIR}/src/drivers/audio/hda/hda_command.cpp
             ${KOS_ROOT_DIR}/src/drivers/audio/hda/hda_codec.cpp
@@ -1446,15 +1456,15 @@ add_custom_target(hda_tests
 
 add_custom_target(gfx3d_tests
     COMMAND sh ${KOS_ROOT_DIR}/tests/gfx3d/check_no_libgcc.sh $<TARGET_OBJECTS:gfx3d>
-    COMMAND cc ${GFX3D_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/gfx3d/test_raster.c ${GFX3D_SOURCES}
+    COMMAND ${KOS_HOST_COMPILE} cc ${GFX3D_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/gfx3d/test_raster.c ${GFX3D_SOURCES}
             -o ${CMAKE_BINARY_DIR}/gfx3d_test_raster
-    COMMAND cc ${GFX3D_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/gfx3d/test_pipeline.c ${GFX3D_SOURCES} -lm
+    COMMAND ${KOS_HOST_COMPILE} cc ${GFX3D_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/gfx3d/test_pipeline.c ${GFX3D_SOURCES} -lm
             -o ${CMAKE_BINARY_DIR}/gfx3d_test_pipeline
-    COMMAND cc ${GFX3D_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/gfx3d/test_depth.c ${GFX3D_SOURCES} -lm
+    COMMAND ${KOS_HOST_COMPILE} cc ${GFX3D_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/gfx3d/test_depth.c ${GFX3D_SOURCES} -lm
             -o ${CMAKE_BINARY_DIR}/gfx3d_test_depth
-    COMMAND cc ${GFX3D_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/gfx3d/test_texture.c ${GFX3D_SOURCES} -lm
+    COMMAND ${KOS_HOST_COMPILE} cc ${GFX3D_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/gfx3d/test_texture.c ${GFX3D_SOURCES} -lm
             -o ${CMAKE_BINARY_DIR}/gfx3d_test_texture
-    COMMAND cc ${GFX3D_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/gfx3d/test_backend.c ${GFX3D_SOURCES} -lm
+    COMMAND ${KOS_HOST_COMPILE} cc ${GFX3D_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/gfx3d/test_backend.c ${GFX3D_SOURCES} -lm
             -o ${CMAKE_BINARY_DIR}/gfx3d_test_backend
     COMMAND ${CMAKE_BINARY_DIR}/gfx3d_test_raster
     COMMAND ${CMAKE_BINARY_DIR}/gfx3d_test_pipeline
@@ -2129,7 +2139,7 @@ add_custom_target(ring3-user-io-test
     VERBATIM)
 
 add_custom_target(user-home-terminal-test
-    COMMAND c++ -std=c++17 -Wall -Wextra -Werror -I "${KOS_INCLUDE_DIR}"
+    COMMAND ${KOS_HOST_COMPILE} c++ -std=c++17 -Wall -Wextra -Werror -I "${KOS_INCLUDE_DIR}"
             "${KOS_ROOT_DIR}/../tools/tests/user_home_path_test.cpp" -o "${CMAKE_BINARY_DIR}/user-home-path-unit"
     COMMAND "${CMAKE_BINARY_DIR}/user-home-path-unit"
     COMMAND python3 "${KOS_ROOT_DIR}/../tools/user_home_terminal_test.py" "${ISO_OUT}" "${KOS_SEED}"
@@ -2161,7 +2171,7 @@ add_custom_target(start-menu-test
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 
 add_custom_target(context-menu-test
-    COMMAND cc -std=c11 -Wall -Wextra -Werror -I "${KOS_INCLUDE_DIR}"
+    COMMAND ${KOS_HOST_COMPILE} cc -std=c11 -Wall -Wextra -Werror -I "${KOS_INCLUDE_DIR}"
             "${KOS_ROOT_DIR}/../tools/tests/context_menu_test.c" -o "${CMAKE_BINARY_DIR}/context-menu-unit"
     COMMAND "${CMAKE_BINARY_DIR}/context-menu-unit"
     COMMAND python3 "${KOS_ROOT_DIR}/../tools/context_menu_test.py" "${ISO_OUT}" "${KOS_SEED}"
@@ -2214,13 +2224,13 @@ add_custom_target(ring3-gpu-scene-test
     DEPENDS iso diskimg USES_TERMINAL
     VERBATIM)
 add_custom_target(ring3-gpu-bin-test
-    COMMAND "${CMAKE_C_COMPILER}" -std=c11 -Wall -Wextra -Werror -I "${KOS_INCLUDE_DIR}" "${KOS_ROOT_DIR}/../tools/tests/gpu_bin_test.c" -o "${CMAKE_CURRENT_BINARY_DIR}/gpu-bin-command-test"
+    COMMAND ${KOS_HOST_COMPILE} "${CMAKE_C_COMPILER}" -std=c11 -Wall -Wextra -Werror -I "${KOS_INCLUDE_DIR}" "${KOS_ROOT_DIR}/../tools/tests/gpu_bin_test.c" -o "${CMAKE_CURRENT_BINARY_DIR}/gpu-bin-command-test"
     COMMAND "${CMAKE_CURRENT_BINARY_DIR}/gpu-bin-command-test"
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_gpu_bin_test.py" "${ISO_OUT}" "${KOS_SEED}"
     DEPENDS iso diskimg USES_TERMINAL
     VERBATIM)
 add_custom_target(ring3-cpu-admin-test
-    COMMAND "${CMAKE_C_COMPILER}" -std=c11 -Wall -Wextra -Werror -I "${KOS_INCLUDE_DIR}" "${KOS_ROOT_DIR}/../tools/tests/cpu_admin_command_test.c" -o "${CMAKE_CURRENT_BINARY_DIR}/cpu-admin-command-test"
+    COMMAND ${KOS_HOST_COMPILE} "${CMAKE_C_COMPILER}" -std=c11 -Wall -Wextra -Werror -I "${KOS_INCLUDE_DIR}" "${KOS_ROOT_DIR}/../tools/tests/cpu_admin_command_test.c" -o "${CMAKE_CURRENT_BINARY_DIR}/cpu-admin-command-test"
     COMMAND "${CMAKE_CURRENT_BINARY_DIR}/cpu-admin-command-test"
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_cpu_admin_test.py" "${ISO_OUT}" "${KOS_SEED}"
     DEPENDS iso diskimg USES_TERMINAL

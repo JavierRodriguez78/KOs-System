@@ -14,6 +14,11 @@ on:
       - 'tools/tests/web_renderer_policy_test.c'
       - 'tools/ci_install_qemu_deps.sh'
       - 'tools/ci_dependency_cache.py'
+      - 'tools/ci_ccache*'
+      - 'tools/ci_compile.py'
+      - 'tools/browser_runtime_test.py'
+      - '.github/actions/compile-cache*/**'
+      - 'tools/tests/ci_ccache_test.py'
       - 'tools/ci_phase.py'
       - 'tools/ci_evidence.py'
       - '.github/actions/ci-evidence/**'
@@ -34,6 +39,11 @@ on:
       - 'tools/tests/web_renderer_policy_test.c'
       - 'tools/ci_install_qemu_deps.sh'
       - 'tools/ci_dependency_cache.py'
+      - 'tools/ci_ccache*'
+      - 'tools/ci_compile.py'
+      - 'tools/browser_runtime_test.py'
+      - '.github/actions/compile-cache*/**'
+      - 'tools/tests/ci_ccache_test.py'
       - 'tools/ci_phase.py'
       - 'tools/ci_evidence.py'
       - '.github/actions/ci-evidence/**'
@@ -42,6 +52,9 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+
+env:
+  KOS_CI_CCACHE: ${{ vars.KOS_CI_CCACHE || '1' }}
 concurrency:
   group: web-renderer-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.run_attempt == 1 }}
@@ -58,12 +71,18 @@ jobs:
           echo "KOS_CI_JOB_DEADLINE=$(($(date +%s)+2460))" >> "$GITHUB_ENV"
       - uses: ./.github/actions/qemu-deps
         timeout-minutes: 12
+      - name: Restore compiler cache
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: ./.github/actions/compile-cache
+        with:
+          profile: web-renderer
       - name: Validate policy and real protected QEMU worker
         env:
           KOS_QEMU_ACCEL: tcg
         run: |
           set -o pipefail
-          python3 -B tools/ci_phase.py build host-compile --limit 1m -- gcc -std=c11 -Wall -Wextra -Werror -I kernel/include tools/tests/web_renderer_policy_test.c -o "$RUNNER_TEMP/renderer-policy"
+          python3 -B tools/ci_phase.py build host-compile --limit 1m -- python3 -B tools/ci_compile.py gcc -std=c11 -Wall -Wextra -Werror -I kernel/include tools/tests/web_renderer_policy_test.c -o "$RUNNER_TEMP/renderer-policy"
           python3 -B tools/ci_phase.py test host-test --limit 2m -- "$RUNNER_TEMP/renderer-policy"
           python3 -B tools/ci_phase.py configure cmake --limit 2m -- cmake -S . -B "$RUNNER_TEMP/kos-renderer" -DKOS_TCP_LWIP=ON -DKOS_USER_NET_WEB=ON -DKOS_WEB_RENDERER_LAB=ON
           python3 -B tools/ci_phase.py build cmake --limit 4m -- cmake --build "$RUNNER_TEMP/kos-renderer" --parallel 4 --target iso diskimg
@@ -74,6 +93,14 @@ jobs:
           name: renderer-qemu-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/renderer-qemu.log
           if-no-files-found: warn
+      - name: Compiler cache statistics on failure
+        if: failure()
+        continue-on-error: true
+        run: python3 -B tools/ci_ccache.py report
+      - name: Compiler cache statistics and save
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: ./.github/actions/compile-cache-finish
       - name: Publish CI phase evidence
         if: always()
         timeout-minutes: 3

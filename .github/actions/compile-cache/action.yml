@@ -1,0 +1,52 @@
+name: Compiler cache restore
+description: Restore a bounded, nonprivileged compiler cache; fall back to clean compilation.
+inputs:
+  profile:
+    description: Unique workflow and suite profile
+    required: true
+runs:
+  using: composite
+  steps:
+    - id: identity
+      shell: bash
+      env:
+        PROFILE: ${{ inputs.profile }}
+        ENABLED: ${{ env.KOS_CI_CCACHE }}
+      run: |
+        echo "start=$(date +%s)" >> "$GITHUB_OUTPUT"
+        if [[ "$ENABLED" == 0 ]] || ! command -v ccache >/dev/null || ! key=$(python3 -B tools/ci_ccache.py key "$PROFILE"); then
+          echo "enabled=false" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        prefix="kos-ccache-v1-trusted-$key-"
+        echo "enabled=true" >> "$GITHUB_OUTPUT"
+        echo "prefix=$prefix" >> "$GITHUB_OUTPUT"
+        echo "key=$prefix$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+    - id: restore
+      if: steps.identity.outputs.enabled == 'true'
+      continue-on-error: true
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ runner.temp }}/kos-ccache
+        key: ${{ steps.identity.outputs.key }}
+        restore-keys: ${{ steps.identity.outputs.prefix }}
+    - shell: bash
+      env:
+        ENABLED: ${{ steps.identity.outputs.enabled }}
+        KEY: ${{ steps.identity.outputs.key }}
+        START: ${{ steps.identity.outputs.start }}
+        RESULT: ${{ steps.restore.outcome }}
+        MATCH: ${{ steps.restore.outputs.cache-matched-key }}
+        HIT: ${{ steps.restore.outputs.cache-hit }}
+      run: |
+        matched=0
+        if [[ -n "$MATCH" ]]; then matched=1; fi
+        echo "KOS_CCACHE_RESTORE elapsed_s=$(($(date +%s)-START)) outcome=${RESULT:-skipped} exact=${HIT:-false} matched=$matched"
+        if [[ "$ENABLED" != true ]]; then
+          python3 -B tools/ci_ccache.py setup "$RUNNER_TEMP" --disabled
+        elif ! python3 -B tools/ci_ccache.py setup "$RUNNER_TEMP"; then
+          echo "::warning::Compiler cache setup failed; using an uncached build"
+          python3 -B tools/ci_ccache.py setup "$RUNNER_TEMP" --disabled
+        fi
+        echo "KOS_CCACHE_KEY=$KEY" >> "$GITHUB_ENV"
+        echo "KOS_CCACHE_EXACT_HIT=$HIT" >> "$GITHUB_ENV"

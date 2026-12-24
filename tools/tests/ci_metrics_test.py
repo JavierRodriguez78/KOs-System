@@ -67,6 +67,19 @@ class Metrics(unittest.TestCase):
         self.assertEqual(r["pinned_cache"]["mozilla-ca"]["outcome"], "rejected")
         self.assertNotIn("secret", json.dumps(r))
 
+    def test_compiler_cache_not_apt_and_numeric_only(self):
+        r = parse_log(log(
+            "KOS_CCACHE_RESTORE elapsed_s=3 outcome=success exact=false matched=1",
+            "KOS_CCACHE_STATS direct_cache_hit=11 preprocessed_cache_hit=2 cache_miss=1 cache_size_kibibyte=1234 files_in_cache=21 local_storage_hit=13 local_storage_miss=1",
+            "KOS_CCACHE_RESTORE rejected",
+            "KOS_CCACHE_STATS direct_cache_hit=SECRET",
+            "KOS_CCACHE_RESTORE elapsed_s=5 outcome=SECRET exact=true matched=1"))
+        self.assertIsNone(r["apt_requested_bytes"])
+        self.assertEqual(r["compiler_stats"]["direct_cache_hit"], 11)
+        self.assertTrue(r["compiler_cache_rejected"])
+        self.assertEqual(r["compiler_restore"], {"elapsed_s": 3, "outcome": "success", "exact": False, "matched": True})
+        self.assertNotIn("SECRET", json.dumps(r))
+
     def test_failure_not_cancelled(self):
         r = summarize_job(job("failure","failure","Verify fault, pointer and ABI probes"), RUN,
                           log("KOS_CI_METRIC build_test cmake start",

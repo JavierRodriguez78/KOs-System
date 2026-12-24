@@ -30,6 +30,10 @@ PHASE_RESULT = re.compile(r"^KOS_CI_RESULT (configure|build|build_test|test|boot
 TIMEOUT = re.compile(r"(?i)exceeded the (?:maximum execution time|timeout)|job has timed out|job exceeded.*time")
 CONCURRENCY = re.compile(r"(?i)cancel(?:led|ing|ation).*concurrency group|higher priority waiting request")
 DEP_CACHE = re.compile(r"^KOS_DEP_CACHE (hit|miss|rejected|bypass|seal) count=(\d{1,5}) bytes=(\d{1,15})$")
+COMPILER_RESTORE = re.compile(r"^KOS_CCACHE_RESTORE elapsed_s=(\d{1,7}) outcome=(success|failure|cancelled|skipped) exact=(true|false) matched=([01])$")
+COMPILER_COUNTERS = ("direct_cache_hit", "preprocessed_cache_hit", "cache_miss", "cache_size_kibibyte",
+                     "files_in_cache", "local_storage_hit", "local_storage_miss")
+COMPILER_STATS = re.compile(r"^KOS_CCACHE_STATS " + " ".join(k + r"=(\d{1,14})" for k in COMPILER_COUNTERS) + "$")
 DEP_AUTH = re.compile(r"^KOS_DEP_AUTH accepted=(\d{1,5}) rejected=(\d{1,5})$")
 PINNED_CACHE = re.compile(r"^KOS_PINNED_CACHE (mbedtls|mozilla-ca) (hit|miss|rejected) bytes=(\d{1,15})$")
 BYTES = re.compile(r"^KOS_CI_BYTES (mbedtls|mozilla-ca) (\d{1,15})$")
@@ -87,6 +91,7 @@ def parse_log(log):
     hits = 0
     dep_cache, dep_auth, pinned_cache = [], [], {}
     phase_results, progress = [], {}
+    compiler_restore, compiler_stats, compiler_rejected = None, None, False
     compiled = 0
     iso = 0
     configured = 0
@@ -116,6 +121,15 @@ def parse_log(log):
         m = DEP_CACHE.fullmatch(line)
         if m:
             dep_cache.append({"outcome": m[1], "count": int(m[2]), "bytes": int(m[3])})
+        if line == "KOS_CCACHE_RESTORE rejected":
+            compiler_rejected = True
+        m = COMPILER_RESTORE.fullmatch(line)
+        if m:
+            compiler_restore = {"elapsed_s": int(m[1]), "outcome": m[2],
+                                "exact": m[3] == "true", "matched": m[4] == "1"}
+        m = COMPILER_STATS.fullmatch(line)
+        if m:
+            compiler_stats = dict(zip(COMPILER_COUNTERS, map(int, m.groups())))
         m = DEP_AUTH.fullmatch(line)
         if m:
             dep_auth.append({"accepted": int(m[1]), "rejected": int(m[2])})
@@ -157,6 +171,8 @@ def parse_log(log):
             "apt_fetch_reported_bytes": sum(fetched) if fetched else None,
             "apt_cache_restores": hits, "external_verified_bytes": external,
             "dependency_cache": dep_cache, "dependency_auth": dep_auth, "pinned_cache": pinned_cache,
+            "compiler_restore": compiler_restore, "compiler_stats": compiler_stats,
+            "compiler_cache_rejected": compiler_rejected,
             "phase_results": phase_results,
             "phase_progress": [{"phase": p, "label": l, "elapsed_s": sec} for (p,l),sec in sorted(progress.items())],
             "cmake_configure_events": configured, "compile_object_events": compiled,
@@ -343,6 +359,17 @@ def render(data):
             fetched_payload = sum(m["bytes"] for m in pinned_rows if m["outcome"] != "hit")
             reused_payload = sum(m["bytes"] for m in pinned_rows if m["outcome"] == "hit")
             lines.append(f"- Pinned successful payloads: {nfmt(fetched_payload/1e6)} MB downloaded, {nfmt(reused_payload/1e6)} MB reused.")
+        comp = [l["compiler_stats"] for l in logs if l.get("compiler_stats") is not None]
+        restores = [l["compiler_restore"] for l in logs if l.get("compiler_restore") is not None]
+        if comp:
+            hits = sum(m["direct_cache_hit"] + m["preprocessed_cache_hit"] for m in comp)
+            misses = sum(m["cache_miss"] for m in comp)
+            rate = nfmt(100 * hits / (hits + misses) if hits + misses else None)
+            used = sum(m["cache_size_kibibyte"] for m in comp) / 1024
+            lines.append(f"- Compiler cache: {hits} hits, {misses} misses ({rate}% cacheable calls); {used:.1f} MiB across {len(comp)} jobs (not network transfer).")
+        if restores:
+            st = stats([m["elapsed_s"] for m in restores])
+            lines.append(f"- Compiler cache restore/setup: {sum(m['matched'] for m in restores)} matched/{len(restores)}; p50 {nfmt(st['p50'])} s (includes key calculation); {sum(l.get('compiler_cache_rejected', False) for l in logs)} structurally rejected.")
         lines.append(f"- Runner minutes (complete timestamps): {nfmt(sum(j['runner_seconds'] for j in jobs if j['runner_seconds'] is not None)/60)}.")
         lines.append("- NET evidence: " + ", ".join(f"{l['net_stages'][0]}/{l['net_stages'][1]}" for l in logs if l["net_stages"]) )
         records = [m for l in logs for m in l["metrics"]]

@@ -48,6 +48,7 @@ fake_probes() {
     tls_libgcc_ok() { return 0; }
     curl_ok() { return 0; }
     openssl_ok() { return 0; }
+    ccache_ok() { return 0; }
     cmake_ok() { return 0; }
     grub_ok() { return 0; }
     fat_ok() { return 0; }
@@ -79,6 +80,17 @@ check_reuse_and_profiles() {
     compiler_ok() { return 1; }
     select_packages
     [[ "${packages[*]}" == build-essential ]]
+}
+check_optional_ccache() {
+    fake_probes
+    profile=base
+    ccache_ok() { return 1; }
+    KOS_CI_CCACHE=1
+    select_packages
+    [[ "${packages[*]}" == ccache ]]
+    KOS_CI_CCACHE=0
+    select_packages
+    [[ "${#packages[@]}" == 0 ]]
 }
 check_partial_install() {
     fake_probes
@@ -157,7 +169,7 @@ check_postinstall_failure() {
     if verify_tools; then return 1; fi
 }
 
-for t in check_have_all check_official_fallback check_no_unverified_mirror check_reuse_and_profiles check_partial_install check_transient_primary check_slow_download_exhaustion check_real_timeout_and_apt_options check_no_dpkg_retry check_postinstall_failure; do
+for t in check_have_all check_official_fallback check_no_unverified_mirror check_reuse_and_profiles check_optional_ccache check_partial_install check_transient_primary check_slow_download_exhaustion check_real_timeout_and_apt_options check_no_dpkg_retry check_postinstall_failure; do
     run_test "$t"
 done
-printf 'APT dependency tests: %s/10 PASS\n' "$passed"
+printf 'APT dependency tests: %s/11 PASS\n' "$passed"

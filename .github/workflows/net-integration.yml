@@ -9,6 +9,9 @@ on:
 permissions:
   contents: read
 
+env:
+  KOS_CI_CCACHE: ${{ vars.KOS_CI_CCACHE || '1' }}
+
 concurrency:
   group: net-integration-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.run_attempt == 1 }}
@@ -46,6 +49,12 @@ jobs:
         uses: ./.github/actions/qemu-deps
         with:
           artifact: kos-apt-base
+      - name: Restore compiler cache
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: ./.github/actions/compile-cache
+        with:
+          profile: net-${{ matrix.suite }}
       - name: Run without external network access
         env:
           TMPDIR: ${{ runner.temp }}
@@ -55,7 +64,7 @@ jobs:
             exec setpriv --reuid "$1" --regid "$2" --init-groups \
               env "TMPDIR=$3" "NET_GROUP=$4" "JOBS=$5" KOS_CI_METRICS=1 \
               KOS_CI_EVIDENCE_DIR="$3/kos-ci-evidence" KOS_CI_JOB_DEADLINE="$6" \
-              KOS_CI_REVISION="$7" KOS_CI_RUN_ID="$8" KOS_CI_ATTEMPT="$9" make net-integration-test
+              KOS_CI_REVISION="$7" KOS_CI_RUN_ID="$8" KOS_CI_ATTEMPT="$9" bash tools/ci_ccache_env.sh "$3/kos-ccache.env" make net-integration-test
           ' _ "$(id -u)" "$(id -g)" "$TMPDIR" "$NET_GROUP" "$JOBS" "$KOS_CI_JOB_DEADLINE" "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
       - name: Upload configure and test logs
         if: always()
@@ -68,6 +77,14 @@ jobs:
             ${{ runner.temp }}/kos-net-integration.*/identity.tsv
           if-no-files-found: warn
           overwrite: true
+      - name: Compiler cache statistics on failure
+        if: failure()
+        continue-on-error: true
+        run: python3 -B tools/ci_ccache.py report
+      - name: Compiler cache statistics and save
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: ./.github/actions/compile-cache-finish
       - name: Publish CI phase evidence
         if: always()
         timeout-minutes: 3

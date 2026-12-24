@@ -41,6 +41,7 @@ tls_libgcc_ok() {
             -Wl,-e,_start -x c - -lgcc -o "$scratch/i386-tls" &&
     elf32 "$scratch/i386-tls"
 }
+ccache_ok() { have ccache && ccache --version >/dev/null; }
 curl_ok() { have curl && [[ -s /etc/ssl/certs/ca-certificates.crt ]] && curl --version >/dev/null; }
 openssl_ok() { have openssl && openssl version >/dev/null; }
 cmake_ok() {
@@ -86,6 +87,7 @@ select_packages() {
         need curl_ok curl ca-certificates
         need openssl_ok openssl
     fi
+    if [[ "${KOS_CI_CCACHE:-0}" == 1 ]]; then need ccache_ok ccache; fi
     need cmake_ok cmake
     need grub_ok grub-common grub-pc-bin
     if ! have xorriso || ! xorriso -version >/dev/null 2>&1; then packages+=(xorriso); fi
