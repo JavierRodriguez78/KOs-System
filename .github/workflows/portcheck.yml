@@ -30,6 +30,8 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Start CI phase budget
         run: |
           echo "KOS_CI_EVIDENCE_DIR=$RUNNER_TEMP/kos-ci-evidence" >> "$GITHUB_ENV"
@@ -89,6 +91,8 @@ jobs:
     timeout-minutes: 22
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Start CI phase budget
         run: |
           echo "KOS_CI_EVIDENCE_DIR=$RUNNER_TEMP/kos-ci-evidence" >> "$GITHUB_ENV"
