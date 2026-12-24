@@ -1,0 +1,21 @@
+name: Prepare QEMU dependencies
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  archives:
+    name: Prepare verified APT archives
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch and seal APT archives once
+        uses: ./.github/actions/qemu-deps
+        with:
+          profile: base
+          mode: prepare
+          artifact: kos-apt-base

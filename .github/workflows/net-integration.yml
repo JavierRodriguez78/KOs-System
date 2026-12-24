@@ -14,7 +14,12 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  prepare-dependencies:
+    uses: ./.github/workflows/ci-prepare-deps.yml
+
   integration:
+    needs: prepare-dependencies
+    if: ${{ always() && !cancelled() }}
     name: Network (${{ matrix.suite }}, 1 and 4 vCPU)
     runs-on: ubuntu-24.04
     timeout-minutes: 35
@@ -26,9 +31,16 @@ jobs:
       NET_GROUP: ${{ matrix.suite }}
       JOBS: "4"
     steps:
+      - name: Require prepared dependencies
+        if: needs.prepare-dependencies.result != 'success'
+        run: |
+          echo "::error::Dependency preparation failed; tests cannot run"
+          exit 1
       - uses: actions/checkout@v4
       - name: Install build and emulation tools
         uses: ./.github/actions/qemu-deps
+        with:
+          artifact: kos-apt-base
       - name: Run without external network access
         env:
           TMPDIR: ${{ runner.temp }}

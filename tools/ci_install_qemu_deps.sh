@@ -171,12 +171,25 @@ apt_call() {
     return "$rc"
 }
 
+# Restored archives never bypass the freshly authenticated APT indexes.
+# A clean direct installation can run on a minimal Ubuntu without Python.
+# CI cache/prepare mode always has Python available on the hosted runner.
+authenticate_cache() {
+    local source=$1
+    shift
+    if [[ -z "${KOS_APT_CACHE:-}" ]]; then return 0; fi
+    python3 -B "$(dirname "${BASH_SOURCE[0]}")/ci_dependency_cache.py" authenticate \
+        --archives "$archives" --source "$source" "$@"
+}
+
 download_packages() {
     local source=$1 fallback=$2 attempt rc=0
     for attempt in 1 2; do
         printf 'KOS_APT_ATTEMPT %s mirror=%s\n' "$attempt" "$([[ "$source" == "$fallback" ]] && echo fallback || echo primary)"
         if apt_call 90 update "$source" -o APT::Update::Error-Mode=any update &&
-           apt_call 180 download "$source" install -y --no-install-recommends --no-remove --download-only "${packages[@]}"; then
+           authenticate_cache "$source" &&
+           apt_call 180 download "$source" install -y --no-install-recommends --no-remove --download-only "${packages[@]}" &&
+           authenticate_cache "$source" --strict; then
             chosen_source=$source
             return 0
         else
@@ -193,7 +206,12 @@ download_packages() {
 
 main() {
     profile=${1:-base}
-    case "$profile" in base|tls) ;; *) echo 'Usage: ci_install_qemu_deps.sh [base|tls]' >&2; return 2 ;; esac
+    local mode=${2:-install}
+    case "$profile" in base|tls) ;; *) echo 'Usage: ci_install_qemu_deps.sh [base|tls] [install|prepare|plan]' >&2; return 2 ;; esac
+    case "$mode" in install|prepare|plan) ;; *) return 2 ;; esac
+    if [[ "$mode" == prepare && -z "${KOS_APT_CACHE:-}" ]]; then
+        echo 'KOS_APT_FAILURE phase=prepare cache_directory_required' >&2; return 2
+    fi
     local ubuntu_sources=/etc/apt/sources.list.d/ubuntu.sources fallback= rc=0
     scratch=$(mktemp -d)
     trap 'rm -rf -- "$scratch"' EXIT
@@ -204,6 +222,7 @@ main() {
     mkdir -p "$archives/partial"
     select_packages
     printf 'KOS_APT_PLAN profile=%s requested=%d\n' "$profile" "${#packages[@]}"
+    if [[ "$mode" == plan ]]; then return 0; fi
     if (("${#packages[@]}")); then
         if [[ ! -r "$ubuntu_sources" ]]; then
             echo 'KOS_APT_FAILURE phase=sources missing_ubuntu_sources' >&2
@@ -220,10 +239,12 @@ main() {
         fi
         # Same authenticated indexes, same package request. Never attempt a
         # second installation if apt/dpkg reports an installation error.
-        apt_call 0 install "$chosen_source" install -y --no-install-recommends --no-remove --no-download "${packages[@]}" || rc=$?
-        if ((rc)); then
-            echo 'KOS_APT_FAILURE phase=install dpkg_or_apt' >&2
-            return "$rc"
+        if [[ "$mode" == install ]]; then
+            apt_call 0 install "$chosen_source" install -y --no-install-recommends --no-remove --no-download "${packages[@]}" || rc=$?
+            if ((rc)); then
+                echo 'KOS_APT_FAILURE phase=install dpkg_or_apt' >&2
+                return "$rc"
+            fi
         fi
         if [[ -n "${KOS_APT_CACHE:-}" ]]; then
             apt_call 0 autoclean "$chosen_source" autoclean
@@ -233,7 +254,11 @@ main() {
     else
         echo 'KOS_APT_REUSED all required tools; no APT network or installation'
     fi
-    verify_tools
+    if [[ "$mode" == prepare ]]; then
+        printf 'KOS_APT_PREPARED profile=%s\n' "$profile"
+    else
+        verify_tools
+    fi
 }
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then main "$@"; fi

@@ -12,6 +12,10 @@ on:
       - 'kernel/cmake/**'
       - 'tools/browser_renderer_test.py'
       - 'tools/tests/web_renderer_policy_test.c'
+      - 'tools/ci_install_qemu_deps.sh'
+      - 'tools/ci_dependency_cache.py'
+      - 'tools/ci_phase.py'
+      - '.github/actions/qemu-deps/**'
       - '.github/workflows/web-renderer.yml'
   push:
     branches: [main]
@@ -26,6 +30,10 @@ on:
       - 'kernel/cmake/**'
       - 'tools/browser_renderer_test.py'
       - 'tools/tests/web_renderer_policy_test.c'
+      - 'tools/ci_install_qemu_deps.sh'
+      - 'tools/ci_dependency_cache.py'
+      - 'tools/ci_phase.py'
+      - '.github/actions/qemu-deps/**'
       - '.github/workflows/web-renderer.yml'
   workflow_dispatch:
 permissions:
