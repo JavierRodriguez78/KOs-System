@@ -104,7 +104,7 @@ class TextProbe:
         command("top -n 2 -d 1")
         visible("Own Ring 3 processes | sample 2")
         command("kcursers_demo.elf")
-        visible("Ring 0 programs are disabled")
+        visible("kcursers_demo.elf: command not found")
 
 
 if __name__ == "__main__":

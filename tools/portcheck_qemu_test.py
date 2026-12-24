@@ -173,7 +173,7 @@ class ManifestScenario(Scenario):
         command("/bin/portcheck.uelf --help", marker)
         if not self.missing:
             command("/home/users/0/portcheck.uelf --help", "missing or unmarked KCC build")
-            command("/bin/portchec.elf --help", "Ring 0 programs are disabled")
+            command("/bin/portchec.elf --help", "/bin/portchec.elf: no such program")
         self.completed.set()
 
 

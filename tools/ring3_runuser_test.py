@@ -217,7 +217,7 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
                             key("q")
                             visible("kcursers: fin")
                             command("kcursers_demo.elf")
-                            visible("Ring 0 programs are disabled")
+                            visible("kcursers_demo.elf: command not found")
                             command("mkdir -p /home/users/0/console")
                             visible("root@kos:/#")
                             command("cd /home/examples")
@@ -453,7 +453,7 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
                             command("traceroute.elf")
                             visible("Legacy traceroute retired")
                             command("tracerouter")
-                            wait(lambda: "Ring 0 programs are disabled" in screen().rsplit("tracerouter", 1)[-1],
+                            wait(lambda: "tracerouter: command not found" in screen(),
                                  "tracerouter is not an alias")
                         if ping:
                             command("ping -c 1 127.0.0.1")
@@ -512,8 +512,8 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
                             command("hardware_info_app --help")
                             visible("Usage: hardware_info_app")
                             command("hardware_info_app.elf")
-                            wait(lambda: "Ring 0 programs are disabled" in screen().rsplit("hardware_info_app.elf", 1)[-1],
-                                 "protected mode refuses legacy hardware executable")
+                            wait(lambda: "hardware_info_app.elf: command not found" in screen(),
+                                 "no legacy hardware executable by its long name")
                             command("lscpu.elf")
                             visible("Ring 0 programs are disabled")
                         if user_dns and dns_seed_mode == "denied":

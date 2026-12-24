@@ -734,7 +734,22 @@ namespace kos { namespace sys {
     bool ProgramExists(const int8_t* command) {
         uint8_t probe[4];
         int8_t path[176];
-        return ReadProgram(command, probe, sizeof(probe), path, sizeof(path)) > 0;
+        if (ReadProgram(command, probe, sizeof(probe), path, sizeof(path)) > 0) return true;
+        // A name typed with its extension ("date.elf") is /bin/date.elf, not
+        // the /bin/date.elf.elf that ReadProgram looks for.
+        if (!kos::fs::g_fs_ptr || !command) return false;
+        int len = 0;
+        for (; command[len]; ++len) if (command[len] == '/') return false;
+        if (len < 5 || len >= 151) return false;
+        const int8_t* ext = command + len - 4;
+        if (ext[0] != '.' || (ext[1] | 0x20) != 'e' || (ext[2] | 0x20) != 'l' || (ext[3] | 0x20) != 'f')
+            return false;
+        const char* pre = "/bin/";
+        int o = 0;
+        for (int i = 0; pre[i]; ++i) path[o++] = pre[i];
+        for (int i = 0; i < len; ++i) path[o++] = command[i];
+        path[o] = 0;
+        return kos::fs::g_fs_ptr->ReadFile(path, probe, sizeof(probe)) > 0;
     }
 
     void CommandNotFound(const int8_t* command, void (*write)(const int8_t*)) {
