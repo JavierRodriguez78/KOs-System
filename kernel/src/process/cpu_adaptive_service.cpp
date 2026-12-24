@@ -139,6 +139,11 @@ void act(Record& r, Charge charge) {
             g_pilot.Done(a, ok, ok ? quota::Get().quota : 0);
             if (ok && a.delta_pp && p.delta_pp == a.delta_pp && !g_pilot.Tried()) p.outcome = Outcome::Applied;
             r.explored = g_pilot.Tried();
+            if (ok && a.delta_pp) {          // for the desktop's widget (#479)
+                g_view.changed_by = r.explored ? View::By::Try : charge == Charge::Rule ? View::By::Rule : View::By::Model;
+                g_view.changed_pp = (int8_t)a.delta_pp;
+                g_view.changed_at_us = telemetry::NowUs();
+            }
         }
         g_pilot_why = g_pilot.Why();
         g_pilot_totals = g_pilot.Sum();
@@ -214,6 +219,8 @@ void service_entry() {
             g_trace.Push(r);
             g_totals = g_engine.Sum();
             g_model_status = g_engine.ModelStatus();
+            g_view.rule_pp = r.rule.proposed ? (int8_t)r.rule.delta_pp : (int8_t)-128;
+            g_view.model_pp = r.model.proposed ? (int8_t)r.model.delta_pp : (int8_t)-128;
             if (inferred) {
                 g_view.activity = shown.activity;
                 g_view.trained = r.model_trained != 0;

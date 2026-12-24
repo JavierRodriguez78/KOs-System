@@ -88,6 +88,13 @@ struct View {
     uint32_t serial = 0;           // one more per inference; 0: none yet
     uint64_t at_us = 0;            // when (telemetry::NowUs)
     cpumodel::Activity activity;
+    // The last step's proposals (#479), kNoProposal when none
+    int8_t rule_pp = -128, model_pp = -128;
+    // The last change the pilot made to the quota, and whose it was
+    enum class By : uint8_t { Nobody, Rule, Model, Try };
+    By changed_by = By::Nobody;
+    int8_t changed_pp = 0;
+    uint64_t changed_at_us = 0;
 };
 void GetView(View& out);
 

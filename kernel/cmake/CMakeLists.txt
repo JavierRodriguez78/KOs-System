@@ -2322,6 +2322,11 @@ add_custom_target(cpu-learn-train-test
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/cpu_learn_train_test.py" "${ISO_OUT}" "${KOS_SEED}"
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 
+# The learning in the NeuralNet tile, read back from screenshots (#479)
+add_custom_target(cpu-dock-test
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/cpu_dock_test.py" "${ISO_OUT}" "${KOS_SEED}"
+    DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+
 # The shadow evaluation: who has the quota, the rule or the model (#478)
 add_custom_target(cpu-shadow-test
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/cpu_shadow_test.py" "${ISO_OUT}" "${KOS_SEED}"

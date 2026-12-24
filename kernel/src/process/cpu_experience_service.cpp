@@ -94,6 +94,7 @@ void writer_entry() {
             g_state.boot = g_store.Boot();
             g_state.segment = g_store.Segment();
             g_state.segment_fill = g_store.SegmentFill();
+            g_state.total = g_store.NextNumber() - 1;
             smp::SpinUnlockIrqRestore(g_lock, f);
             if (s != Status::Ok) {
                 if (!told) Logger::Log("CPU experience store: no directory, records kept in memory only");
@@ -127,6 +128,7 @@ void writer_entry() {
         g_state.status = g_store.GetStatus();
         g_state.segment = g_store.Segment();
         g_state.segment_fill = g_store.SegmentFill();
+            g_state.total = g_store.NextNumber() - 1;
         g_state.last_write_us = took;
         if (took > g_state.max_write_us) g_state.max_write_us = took;
         smp::SpinUnlockIrqRestore(g_lock, f);
