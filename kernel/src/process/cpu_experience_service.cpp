@@ -43,6 +43,14 @@ public:
         fs::Filesystem* f = fs::g_fs_ptr;
         return f && (f->Mkdir((const int8_t*)path, 1) >= 0 || f->DirExists((const int8_t*)path));
     }
+    bool Remove(const char* path) override {
+        fs::Filesystem* f = fs::g_fs_ptr;
+        return f && f->Remove((const int8_t*)path) >= 0;
+    }
+    bool Rename(const char* from, const char* to) override {
+        fs::Filesystem* f = fs::g_fs_ptr;
+        return f && f->Rename((const int8_t*)from, (const int8_t*)to) == 0;
+    }
 };
 
 smp::SpinLock g_lock;                        // the pending records and the state

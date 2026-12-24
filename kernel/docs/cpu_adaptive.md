@@ -31,6 +31,7 @@ It starts with KOs, with the test weights loaded until there are trained ones
 | `cpuadapt on`, `cpuadapt off` | start it, stop it |
 | `cpuadapt learn` | the rule in charge, with tries of its own: the default at boot |
 | `cpuadapt train`, `cpuadapt train stop` | a run of the [training inside KOs](cpu_learn.md) now, or its end |
+| `cpuadapt model previous` | back to the previous [learned weights](cpu_weights.md) |
 | `cpuadapt active rule` | puts the rule in charge of the quota, with no tries |
 | `cpuadapt active model` | the same for the model; refused while it has no trained weights |
 | `cpuadapt observe` | back to observing, with the quota at 100% at once |
