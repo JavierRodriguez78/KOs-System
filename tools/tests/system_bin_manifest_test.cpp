@@ -135,3 +135,6 @@ static_assert(Resolve("/bin/gputri.uelf", true).entry->image == Image::Gputri);
 
 constexpr Entry BadGpuInventory{"badgpu", "/bin/badgpu.uelf", "", "", 1, Capability::GpuInventory, Image::Gputri, Format::Elf32I386, true};
 static_assert(!ValidManifest(&BadGpuInventory, 1));
+
+static_assert(Resolve("/bin/gpuscene.uelf", true).entry->image == Image::Gpuscene);
+static_assert(Resolve("gpuscene", false).entry->capability == Capability::None);

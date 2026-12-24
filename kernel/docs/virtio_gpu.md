@@ -692,7 +692,7 @@ Two renderers do not round alike. Each pixel is one of these:
 
 The scene is right with at most 6 wrong and 1% (300) moved, of 30000.
 
-| Host renderer | Moved, at boot | `gpuscene` while turning |
+| Host renderer | Moved, at boot | Historical kernel `gpuscene` while turning |
 |---|---|---|
 | llvmpipe | 8 | at most 9, every frame right |
 | D3D12, GeForce GTX 1660 Ti | 8 | at most 14, every frame right |
@@ -712,14 +712,32 @@ on.
 
 ### Seeing it: `gpuscene`
 
-`gpuscene` in a desktop shell opens a window with the device's picture on
-the left and the CPU's on the right, the cube turning. Every frame is
-compared. Space stops it and Esc closes it; then it says how many frames were
-not right, and the time of each renderer. One at a time.
+As of #425, `/bin/gpuscene.uelf` is a protected Ring 3 executable.
+The same scene data used by the boot pixel-verification test now lives in
+`<kos/gfx_scene_reference.h>`. Both halves use libgfx3d, with the CPU
+reference rendered into a private texture and composited onto the right
+half of a 320×120 surface. The left 160×120 view is rendered by the
+selected virtual GPU or CPU backend; the right view is always the CPU
+reference of the same angle. Both halves are presented through the
+ordinary window API. The CPU texture upload is measured separately.
 
-At this size the GPU is not faster: 12-18 ms a draw with D3D12, 8 ms with
-llvmpipe, 9-14 ms for the CPU renderer. Most of it is the wait for each
-command, not the triangles.
+Space pauses/resumes; Escape, window close, or `--seconds 1..60` exits.
+Auto chooses a compatible 3D device or CPU; `--software` forces CPU, and
+`--hardware` refuses unavailable 3D (including missing texture modulation).
+A lost device in auto mode switches to CPU and relabels the window.
+
+The program reports reference checksum and drawn pixels, CPU and selected
+scene draw time, composition (including reference texture upload) and
+present time, averaged over completed frames. These are elapsed software
+times, not physical GPU timestamps. In CPU mode it also verifies the
+left/reference pixels with the existing neighbour tolerance and the right
+copy. Device-owned frames are intentionally not read in userland; GPU/CPU
+visual comparison is done on QEMU screenshots, and the original driver
+boot/host pixel tests still verify the shared geometry independently.
+
+The table above describes the historical kernel-only diagnostic: it
+used full device read-back and compared every frame. Its numbers are
+not performance or equality claims from the new protected applet.
 
 ## The desktop on the device
 
@@ -787,8 +805,9 @@ desktop is put together 30 times a second at most, so a program that
 presents more often has frames nobody sees.
 
 **Limits.** 3D windows need a `kos_g3d_present` with
-`KOS_G3D_FLAG_DEVICE_PIXELS`. `gputri` and `gpuscene` keep reading back: they
-check the pixels. QEMU itself reads the screen on the host to send it by VNC
+`KOS_G3D_FLAG_DEVICE_PIXELS`. The current Ring 3 `gputri` and `gpuscene` use
+this path, avoiding a GPU read-back when the display supports it. The
+historical kernel diagnostics read pixels explicitly. QEMU itself reads the screen on the host to send it by VNC
 (`egl-headless`); that is outside the guest.
 
 ## Where it shows
@@ -1129,9 +1148,10 @@ In QEMU (headless, 2 CPUs):
   before.
 - **Boot triangle:** drawn and correct with `virtio-gpu-gl-pci` and with
   `virtio-vga-gl`, in about 90 ms.
-- **Boot scene and `gpuscene`** with `virtio-gpu-gl-pci`, on llvmpipe and on
-  D3D12 (NVIDIA): right, in 120-210 ms at boot. With `virtio-gpu-pci`, or no
-  virtio-gpu, `gpuscene` says there is no 3D device.
+- **Boot scene and historical `gpuscene` diagnostic** with `virtio-gpu-gl-pci`,
+  on llvmpipe and on D3D12 (NVIDIA): right, in 120-210 ms at boot.
+  The protected #425 applet uses CPU fallback for 2D-only or absent devices
+  and tests visual equivalence via QEMU screenshots, without device read-back.
 - **`gputri`** with `virtio-vga-gl`, driven by injected keys and clicks:
   - the triangle turns in its window; Space removes it and brings it back;
   - closed with Esc and with the close button, and started again. Then

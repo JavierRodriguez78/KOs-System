@@ -818,7 +818,7 @@ extern "C" const uint8_t kos_cpumodel_user_begin[], kos_cpumodel_user_end[];
 extern "C" const uint8_t kos_cpustat_user_begin[], kos_cpustat_user_end[];
 extern "C" const uint8_t kos_cpuload_user_begin[], kos_cpuload_user_end[];
 extern "C" const uint8_t kos_cpuquota_user_begin[], kos_cpuquota_user_end[], kos_cpuadapt_user_begin[], kos_cpuadapt_user_end[];
-extern "C" const uint8_t kos_gpuinfo_user_begin[], kos_gpuinfo_user_end[], kos_gputri_user_begin[], kos_gputri_user_end[];
+extern "C" const uint8_t kos_gpuinfo_user_begin[], kos_gpuinfo_user_end[], kos_gputri_user_begin[], kos_gputri_user_end[], kos_gpuscene_user_begin[], kos_gpuscene_user_end[];
 
 extern "C" const uint8_t kos_audiodemo_user_begin[], kos_audiodemo_user_end[];
 extern "C" const uint8_t kos_playwav_user_begin[], kos_playwav_user_end[];
@@ -903,6 +903,7 @@ static char read_system_image(const kos::lib::system_bin::Entry& entry,
         case bin::Image::Cpustat: reference = kos_cpustat_user_begin; end = kos_cpustat_user_end; break;
         case bin::Image::Cpumodel: reference = kos_cpumodel_user_begin; end = kos_cpumodel_user_end; break;
         case bin::Image::Gpuinfo: reference = kos_gpuinfo_user_begin; end = kos_gpuinfo_user_end; break;
+        case bin::Image::Gpuscene: reference = kos_gpuscene_user_begin; end = kos_gpuscene_user_end; break;
         case bin::Image::Gputri: reference = kos_gputri_user_begin; end = kos_gputri_user_end; break;
         case bin::Image::Cpuquota: reference = kos_cpuquota_user_begin; end = kos_cpuquota_user_end; break;
         case bin::Image::Cpuadapt: reference = kos_cpuadapt_user_begin; end = kos_cpuadapt_user_end; break;
@@ -1196,7 +1197,7 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     const bool sleeping = system_bin && system_bin->image == kos::lib::system_bin::Image::Sleep;
     const bool cpumodel = system_bin && system_bin->image == kos::lib::system_bin::Image::Cpumodel;
     const bool gpuinfo = system_bin && system_bin->capability == kos::lib::system_bin::Capability::GpuInventory;
-    const bool gputri = system_bin && system_bin->image == kos::lib::system_bin::Image::Gputri;
+    const bool gputri = system_bin && (system_bin->image == kos::lib::system_bin::Image::Gputri || system_bin->image == kos::lib::system_bin::Image::Gpuscene);
     const bool cpuadmin = system_bin && system_bin->capability == kos::lib::system_bin::Capability::CpuAdmin;
     const bool cpustat = system_bin && system_bin->image == kos::lib::system_bin::Image::Cpustat &&
                          system_bin->capability == kos::lib::system_bin::Capability::CpuTelemetry;
@@ -1519,7 +1520,8 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
                         kos::lib::String::strcmp(line, "cpumodel: ", 10)==0 ||
                         kos::lib::String::strcmp(line, "Usage: cpumodel ", 16)==0 ||
                         kos::lib::String::strcmp(line, "gpuinfo: ", 9)==0 ||
-                        kos::lib::String::strcmp(line, "gputri: ", 8)==0)
+                        kos::lib::String::strcmp(line, "gputri: ", 8)==0 ||
+                        kos::lib::String::strcmp(line, "gpuscene: ", 10)==0)
                         kos::lib::serial_write(line);
                 }
                 dst.serial_used = 0;
@@ -1908,7 +1910,7 @@ int32_t kos::sys::RunIsolatedCommand(int32_t argc, const int8_t* const* argv,
                 installed.entry->capability != bin::Capability::ProcessControl &&
                 installed.entry->image != bin::Image::Sleep && installed.entry->image != bin::Image::Yield &&
                 installed.entry->image != bin::Image::Netstats && installed.entry->image != bin::Image::Rxsnap &&
-                installed.entry->image != bin::Image::Cpustat && installed.entry->image != bin::Image::Cpuload && installed.entry->image != bin::Image::Cpumodel && installed.entry->capability != bin::Capability::CpuAdmin && installed.entry->image != bin::Image::Gpuinfo && installed.entry->image != bin::Image::Gputri)) {
+                installed.entry->image != bin::Image::Cpustat && installed.entry->image != bin::Image::Cpuload && installed.entry->image != bin::Image::Cpumodel && installed.entry->capability != bin::Capability::CpuAdmin && installed.entry->image != bin::Image::Gpuinfo && installed.entry->image != bin::Image::Gputri && installed.entry->image != bin::Image::Gpuscene)) {
             constexpr char msg[] = "System /bin: ambiguous or unavailable protected command\n";
             if (code) *code = 1;
             if (out && capacity) {
