@@ -34,6 +34,11 @@ COMPILER_RESTORE = re.compile(r"^KOS_CCACHE_RESTORE elapsed_s=(\d{1,7}) outcome=
 COMPILER_COUNTERS = ("direct_cache_hit", "preprocessed_cache_hit", "cache_miss", "cache_size_kibibyte",
                      "files_in_cache", "local_storage_hit", "local_storage_miss")
 COMPILER_STATS = re.compile(r"^KOS_CCACHE_STATS " + " ".join(k + r"=(\d{1,14})" for k in COMPILER_COUNTERS) + "$")
+IMAGE_BUILT = re.compile(r"^KOS_IMAGE_BUILT profile=(normal|ring3-probes|ring3-media) elapsed_ms=(\d{1,14})$")
+IMAGE_SEALED = re.compile(r"^KOS_IMAGE_SEALED profile=(normal|ring3-probes|ring3-media) bytes=(\d{1,14})$")
+IMAGE_REUSED = re.compile(r"^KOS_IMAGE_REUSED profile=(normal|ring3-probes|ring3-media) bytes=(\d{1,14}) elapsed_ms=(\d{1,14})$")
+IMAGE_ARCHIVE = re.compile(r"^Artifact kos-ring3-images has been successfully uploaded! Final size is (\d{1,14}) bytes\. Artifact ID is \d+\s*$")
+IMAGE_TRANSFER = re.compile(r"^KOS_IMAGE_TRANSFER direction=(upload|download) raw_bytes=(\d{1,14}) elapsed_ms=(\d{1,14})$")
 DEP_AUTH = re.compile(r"^KOS_DEP_AUTH accepted=(\d{1,5}) rejected=(\d{1,5})$")
 PINNED_CACHE = re.compile(r"^KOS_PINNED_CACHE (mbedtls|mozilla-ca) (hit|miss|rejected) bytes=(\d{1,15})$")
 BYTES = re.compile(r"^KOS_CI_BYTES (mbedtls|mozilla-ca) (\d{1,15})$")
@@ -46,6 +51,8 @@ LABELS = {"apt", "cmake", "mbedtls", "mozilla-ca", "web_http_build",
           "synthetic", "literal", "host-compile", "host-test", "ci-unit-tests",
           "ring3-normal", "ring3-probes", "ring3-abi", "ring3-ide-graphics", "ring3-compat",
           "ring3-hardware", "ring3-media", "lan-normal", "lan-disabled", "pinned-inputs", "net-matrix-report-tests"}
+LABELS.update(("image-profiles", "image-normal-import", "image-probes-import",
+               "image-media-import", "image-seal", "image-postcheck"))
 LABELS.update(f"{profile}-{stage}" for pairs in GROUPS.values() for profile, stage in pairs)
 LABELS.update(f"{profile}-build" for pairs in GROUPS.values() for profile, _ in pairs)
 
@@ -92,6 +99,7 @@ def parse_log(log):
     dep_cache, dep_auth, pinned_cache = [], [], {}
     phase_results, progress = [], {}
     compiler_restore, compiler_stats, compiler_rejected = None, None, False
+    image_events = []
     compiled = 0
     iso = 0
     configured = 0
@@ -130,6 +138,21 @@ def parse_log(log):
         m = COMPILER_STATS.fullmatch(line)
         if m:
             compiler_stats = dict(zip(COMPILER_COUNTERS, map(int, m.groups())))
+        m = IMAGE_BUILT.fullmatch(line)
+        if m:
+            image_events.append({"event": "build", "profile": m[1], "elapsed_ms": int(m[2])})
+        m = IMAGE_SEALED.fullmatch(line)
+        if m:
+            image_events.append({"event": "seal", "profile": m[1], "bytes": int(m[2])})
+        m = IMAGE_REUSED.fullmatch(line)
+        if m:
+            image_events.append({"event": "reuse", "profile": m[1], "bytes": int(m[2]), "elapsed_ms": int(m[3])})
+        m = IMAGE_ARCHIVE.fullmatch(line)
+        if m:
+            image_events.append({"event": "archive", "compressed_bytes": int(m[1])})
+        m = IMAGE_TRANSFER.fullmatch(line)
+        if m:
+            image_events.append({"event": m[1], "raw_bytes": int(m[2]), "elapsed_ms": int(m[3])})
         m = DEP_AUTH.fullmatch(line)
         if m:
             dep_auth.append({"accepted": int(m[1]), "rejected": int(m[2])})
@@ -171,6 +194,7 @@ def parse_log(log):
             "apt_fetch_reported_bytes": sum(fetched) if fetched else None,
             "apt_cache_restores": hits, "external_verified_bytes": external,
             "dependency_cache": dep_cache, "dependency_auth": dep_auth, "pinned_cache": pinned_cache,
+            "image_events": image_events,
             "compiler_restore": compiler_restore, "compiler_stats": compiler_stats,
             "compiler_cache_rejected": compiler_rejected,
             "phase_results": phase_results,
@@ -370,6 +394,19 @@ def render(data):
         if restores:
             st = stats([m["elapsed_s"] for m in restores])
             lines.append(f"- Compiler cache restore/setup: {sum(m['matched'] for m in restores)} matched/{len(restores)}; p50 {nfmt(st['p50'])} s (includes key calculation); {sum(l.get('compiler_cache_rejected', False) for l in logs)} structurally rejected.")
+        image_rows = [m for l in logs for m in l.get("image_events", [])]
+        if image_rows:
+            built = [m for m in image_rows if m["event"] == "build"]
+            used = [m for m in image_rows if m["event"] == "reuse"]
+            sealed = [m for m in image_rows if m["event"] == "seal"]
+            lines.append(f"- Verified image profiles: {len(sealed)} sealed; {len(built)} timed producer builds; {len(used)} consumer imports. Import total {sum(m['elapsed_ms'] for m in used)/1000:.1f} s.")
+            archives = [m for m in image_rows if m["event"] == "archive"]
+            if archives:
+                lines.append(f"- Compressed Ring3 artifacts uploaded: {sum(m['compressed_bytes'] for m in archives)/1e6:.1f} MB ({len(archives)} uploads).")
+            for event in ("upload", "download"):
+                rows = [m for m in image_rows if m["event"] == event]
+                if rows:
+                    lines.append(f"- Image {event}: {len(rows)} transfers; {sum(m['elapsed_ms'] for m in rows)/1000:.1f} s total, {sum(m['raw_bytes'] for m in rows)/1e6:.1f} MB raw files (not compressed transfer bytes).")
         lines.append(f"- Runner minutes (complete timestamps): {nfmt(sum(j['runner_seconds'] for j in jobs if j['runner_seconds'] is not None)/60)}.")
         lines.append("- NET evidence: " + ", ".join(f"{l['net_stages'][0]}/{l['net_stages'][1]}" for l in logs if l["net_stages"]) )
         records = [m for l in logs for m in l["metrics"]]

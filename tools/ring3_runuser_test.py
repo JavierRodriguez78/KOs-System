@@ -22,6 +22,21 @@ import kos_keys
 
 from ci_phase import begin, end, measured
 
+def trace_after_command(display, command, marker, require_prompt=False):
+    """Match only the output of the exact latest command, not scrollback."""
+    prompt = "root@kos:/#"
+    prefix = f"{prompt} {command}\n"
+    if prefix not in display:
+        return False
+    output = display.rsplit(prefix, 1)[-1]
+    if marker not in output:
+        return False
+    if require_prompt:
+        rows = output.rstrip().splitlines()
+        return bool(rows) and rows[-1] == prompt
+    return True
+
+
 @measured("test", "ring3-runuser")
 def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, fresh_home=False, mutate=False, system=False, monitor=False, memory=False, fpu=False, smpbench=False, hardware=False, ping=False, trace=False, examples=False, legacy_trace=False, sshd_catalog=None, clear_shell=False, user_dns=False, dns_seed_mode=None, trace_invalid=None):
     with ExitStack() as cleanup:
@@ -443,12 +458,35 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
                                 visible("traceroute: could not resolve hostname (DNS A)")
                                 assert b"\x07missing\x04test\x00\x00\x01\x00\x01" in dns_queries, dns_queries
                                 assert observed_hops == [1, 2, 1, 1, 2, 1, 2], observed_hops
-                                command("traceroute -m 1 192.0.2.10")
-                                visible("* (timeout)")
-                                command("traceroute -m 30 192.0.2.10")
-                                visible("traceroute (Ring 3) to 192.0.2.10")
+                                # The short trace can display its timeout before
+                                # the program exits. Wait for the fresh prompt,
+                                # then match the exact long command and its own
+                                # header before sending q. Old scrollback has
+                                # the same destination and must not trigger it.
+                                def trace_prompt_ready():
+                                    rows = screen().rstrip().splitlines()
+                                    return bool(rows) and rows[-1] == "root@kos:/#"
+
+                                def trace_wait(predicate, description):
+                                    try:
+                                        wait(predicate, description)
+                                    except RuntimeError:
+                                        print(screen(), file=sys.stderr)
+                                        raise
+
+                                trace_wait(trace_prompt_ready, "prompt after DNS failure")
+                                short_trace = "traceroute -m 1 192.0.2.10"
+                                command(short_trace)
+                                trace_wait(lambda: trace_after_command(screen(), short_trace, "* (timeout)", True),
+                                           "short trace timed out and returned to prompt")
+                                long_trace = "traceroute -m 30 192.0.2.10"
+                                command(long_trace)
+                                trace_wait(lambda: trace_after_command(screen(), long_trace,
+                                                                       "traceroute (Ring 3) to 192.0.2.10"),
+                                           "fresh long trace running")
                                 key("q")
-                                visible("traceroute: stopped")
+                                trace_wait(lambda: trace_after_command(screen(), long_trace, "traceroute: stopped", True),
+                                           "long trace stopped and returned to prompt")
                                 command("echo shell-ready")
                                 visible("\nshell-ready\n")
                                 command("traceroute a..test")

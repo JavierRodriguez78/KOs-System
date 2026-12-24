@@ -80,6 +80,19 @@ class Metrics(unittest.TestCase):
         self.assertEqual(r["compiler_restore"], {"elapsed_s": 3, "outcome": "success", "exact": False, "matched": True})
         self.assertNotIn("SECRET", json.dumps(r))
 
+    def test_image_bundle_metrics_are_numeric_and_profile_bounded(self):
+        r = parse_log(log(
+            "KOS_IMAGE_BUILT profile=normal elapsed_ms=12000",
+            "KOS_IMAGE_SEALED profile=normal bytes=150000000",
+            "KOS_IMAGE_REUSED profile=normal bytes=150000000 elapsed_ms=2000",
+            "KOS_IMAGE_TRANSFER direction=download raw_bytes=150000000 elapsed_ms=4000",
+            "Artifact kos-ring3-images has been successfully uploaded! Final size is 25000000 bytes. Artifact ID is 99",
+            "KOS_IMAGE_REUSED profile=SECRET bytes=1 elapsed_ms=1"))
+        self.assertEqual(len(r["image_events"]),5)
+        self.assertEqual(r["image_events"][4]["compressed_bytes"],25000000)
+        self.assertEqual(r["image_events"][2]["elapsed_ms"],2000)
+        self.assertNotIn("SECRET",json.dumps(r))
+
     def test_failure_not_cancelled(self):
         r = summarize_job(job("failure","failure","Verify fault, pointer and ABI probes"), RUN,
                           log("KOS_CI_METRIC build_test cmake start",

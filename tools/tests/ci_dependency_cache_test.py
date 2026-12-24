@@ -157,9 +157,18 @@ class WorkflowPolicyTests(unittest.TestCase):
         for name, gates in (("net-integration", 1), ("ring3", 1), ("portcheck", 2)):
             text = (workflows / (name + ".yml")).read_text()
             self.assertEqual(text.count("uses: ./.github/workflows/ci-prepare-deps.yml"), 1)
-            self.assertEqual(text.count("needs: prepare-dependencies"), gates)
+            if name == "ring3":
+                self.assertIn("prepare-images:\n    needs: prepare-dependencies", text)
+                self.assertIn("isolation:\n    needs: [prepare-dependencies, prepare-images]", text)
+                self.assertIn("dependency_artifact: kos-apt-base", text)
+                producer = (workflows / "ci-build-images.yml").read_text()
+                self.assertIn("uses: ./.github/actions/qemu-deps", producer)
+                self.assertIn("artifact: ${{ inputs.dependency_artifact }}", producer)
+            else:
+                self.assertEqual(text.count("needs: prepare-dependencies"), gates)
             self.assertEqual(text.count("if: needs.prepare-dependencies.result != 'success'"), gates)
-            self.assertEqual(text.count("artifact: kos-apt-base"), gates)
+            self.assertEqual(sum(line.strip() == "artifact: kos-apt-base"
+                                 for line in text.splitlines()), gates)
         for name in ("web-http", "web-renderer", "web-tls"):
             self.assertNotIn("uses: ./.github/workflows/ci-prepare-deps.yml",
                              (workflows / (name + ".yml")).read_text())
