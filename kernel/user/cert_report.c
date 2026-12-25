@@ -1,5 +1,6 @@
 /* A host's TLS certificate for ipinfo (cert_report.h) */
 #include "cert_report.h"
+#include "web_tls.h"
 #include <mbedtls/x509.h>
 #include <string.h>
 
@@ -82,6 +83,8 @@ static void when(const mbedtls_x509_time *t, char out[24]) {
     memcpy(p, " UTC", 5);
 }
 
+void cert_time_text(const mbedtls_x509_time *t, char out[24]) { when(t, out); }
+
 static void key_text(const mbedtls_x509_crt *crt, char out[32]) {
     const size_t bits = mbedtls_pk_get_bitlen(&crt->pk);
     const char *kind = bits == 256 ? "EC P-256" : bits == 384 ? "EC P-384" : bits == 521 ? "EC P-521" : "RSA";
@@ -155,6 +158,8 @@ void cert_flags_text(uint32_t flags, char *out, size_t size) {
         {MBEDTLS_X509_BADCERT_FUTURE, "not yet valid"},
         {MBEDTLS_X509_BADCERT_CN_MISMATCH, "the name is not among its names"},
         {MBEDTLS_X509_BADCERT_NOT_TRUSTED, "not issued by a trusted root (self-signed or unknown CA)"},
+        {KOS_TLS_BADCERT_DISTRUSTED, "issued after Mozilla stopped trusting its root"},
+        {KOS_TLS_BADCERT_NAME_CONSTRAINT, "a name its root may not certify"},
         {MBEDTLS_X509_BADCERT_REVOKED, "revoked"},
         {MBEDTLS_X509_BADCERT_KEY_USAGE, "key usage does not allow it"},
         {MBEDTLS_X509_BADCERT_EXT_KEY_USAGE, "not for TLS servers"},

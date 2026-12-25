@@ -73,6 +73,45 @@ a separately reviewed constrained trust policy. Its update date is not a
 claim of continued certificate validity. The TLS port's upstream maintenance
 must also be verified before an Internet-facing release.
 
+## Mozilla's restrictions (KCA2)
+
+curl's PEM export, used above, keeps Mozilla's roots but drops the
+restrictions Mozilla places on some of them. KOs's products (ipinfo, and the
+browser when it opens public HTTPS, #171) therefore use Mozilla's root store
+itself: NSS's `certdata.txt`, vendored in `kernel/vendor/mozilla-nss` at one
+Mercurial revision, pinned by SHA-256 in
+[mozilla_roots.py](../../tools/mozilla_roots.py). The converter keeps the
+roots whose trust record says `CKA_TRUST_SERVER_AUTH CKT_NSS_TRUSTED_DELEGATOR`
+(checked against the record's SHA-1 of the certificate) and writes KCA2,
+which carries after every root a length and its rules:
+
+| Tag | Rule | Source |
+| --- | --- | --- |
+| 1 | Server distrust after (UTCTime): a leaf whose notBefore is later is refused | `CKA_NSS_SERVER_DISTRUST_AFTER` |
+| 2 | Permitted DNS subtree: every dNSName SAN of the leaf must fall within one | NSS's `builtInNameConstraints`, `lib/certdb/genname.c` |
+
+`web_tls.c` reads KCA1 and KCA2; any unknown tag or malformed rule rejects
+the whole bundle. The rules apply to the root the verified chain ends at,
+on the leaf, as NSS does: the distrust date against the leaf's notBefore,
+the subtrees against its DNS names (".tr" covers names under tr; a name
+without a leading dot covers itself and its subdomains; IP addresses are
+not constrained by DNS subtrees). A failure adds `KOS_TLS_BADCERT_DISTRUSTED`
+or `KOS_TLS_BADCERT_NAME_CONSTRAINT` to the leaf's verification flags, so a
+strict handshake fails as with Mbed TLS's own flags.
+
+At the pinned revision (NSS builtins 2.96), 112 roots: four with a distrust
+date (Izenpe.com, DigiCert Trusted Root G4, emSign Root CA - G1,
+Firmaprofesional CIF A62634068) and one name-constrained root (TUBITAK Kamu
+SM, `.tr`). ANSSI's constraint stays in the converter though its root has left
+the store. Mozilla applies other policies outside NSS (OneCRL and CRLite
+revocation, Certificate Transparency in Firefox); KOs does not.
+
+To update: download `certdata.txt` and `genname.c` at a newer revision of
+`https://hg.mozilla.org/projects/nss`, review the root changes and the
+constraints table, and update `REVISION`, `SOURCE_SHA256`, `COUNT`,
+`IMPOSED_NAME_CONSTRAINTS` and `BUNDLE_SHA256` in `tools/mozilla_roots.py`,
+then the digest in `kernel/user/ipinfo_rdap.c`.
+
 ## Revocation, HSTS and initial trust
 
 The current laboratory does not implement OCSP or CRL checking, certificate

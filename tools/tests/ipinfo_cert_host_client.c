@@ -64,7 +64,9 @@ int main(int argc, char **argv) {
         digest[n] = (unsigned char)byte;
     }
     if (psa_crypto_init() != PSA_SUCCESS) return 2;
-    struct peer p = {socket(AF_INET, SOCK_STREAM, 0), !strcmp(argv[6], "clock")};
+    /* clock, no-clock, or strict: the browser's and RDAP's verified handshake */
+    const int strict = !strcmp(argv[6], "strict");
+    struct peer p = {socket(AF_INET, SOCK_STREAM, 0), strict || !strcmp(argv[6], "clock")};
     struct sockaddr_in addr = {0};
     addr.sin_family = AF_INET;
     if (inet_pton(AF_INET, argv[3], &addr.sin_addr) != 1) return 2;
@@ -75,7 +77,8 @@ int main(int argc, char **argv) {
     static cert_report report;
     static kos_tls_client c;
     cert_report_init(&report);
-    int e = kos_tls_begin_inspect(&c, &io, argv[5], roots, len, digest, 8000000, cert_report_add, &report);
+    int e = strict ? kos_tls_begin_bundle(&c, &io, argv[5], roots, len, digest, 8000000)
+                   : kos_tls_begin_inspect(&c, &io, argv[5], roots, len, digest, 8000000, cert_report_add, &report);
     while (!e || e == MBEDTLS_ERR_SSL_WANT_READ || e == MBEDTLS_ERR_SSL_WANT_WRITE) {
         e = kos_tls_step(&c);
         if (!e) break;
@@ -83,6 +86,11 @@ int main(int argc, char **argv) {
         nanosleep(&t, NULL);
     }
     printf("RESULT=%d\n", e);
+    if (strict) {
+        kos_tls_free(&c);
+        close(p.fd);
+        return 0;
+    }
     if (!e) {
         uint32_t flags = kos_tls_verify_flags(&c);
         char why[256];
@@ -92,6 +100,9 @@ int main(int argc, char **argv) {
         unsigned char b[4];
         printf("READ=%d\nWRITE=%d\n", kos_tls_read(&c, b, 4), kos_tls_write(&c, (const unsigned char *)"ping", 4));
         printf("COUNT=%u\nSAN=%s\n", report.count, report.san);
+        char distrust[24] = "";
+        if (kos_tls_distrust_after(&c)) cert_time_text(kos_tls_distrust_after(&c), distrust);
+        printf("DISTRUST=%s\n", distrust);
         for (unsigned i = 0; i < report.count; ++i)
             printf("CERT%u=%s|%s|%s|%s|%s|%u|%d|%d\n", i, report.chain[i].subject, report.chain[i].issuer,
                    report.chain[i].from, report.chain[i].to, report.chain[i].key, report.chain[i].flags,
