@@ -1265,6 +1265,40 @@ foreach(demo IN ITEMS gpuinfo gputri gpuscene gpucompute)
     list(APPEND KOS_DISK_SYSTEM_BIN_DEPS "${KOS_DEMO_ELF}")
 endforeach()
 
+# KOs presentation programs: deterministic bounded raster derived from the
+# existing logo asset; no kernel framebuffer address or global drawing API.
+set(KOS_PRESENT_LOGO "${CMAKE_CURRENT_BINARY_DIR}/presentation_logo_generated.h")
+add_custom_command(OUTPUT "${KOS_PRESENT_LOGO}"
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/presentation_logo.py"
+        "${KOS_INCLUDE_DIR}/common/logo.h" "${KOS_PRESENT_LOGO}"
+    DEPENDS "${KOS_INCLUDE_DIR}/common/logo.h" "${KOS_ROOT_DIR}/../tools/presentation_logo.py"
+    VERBATIM)
+add_custom_target(presentation-logo DEPENDS "${KOS_PRESENT_LOGO}")
+foreach(demo IN ITEMS gfxinfo logo logo32)
+    add_library(${demo}_isolated OBJECT ${KOS_ROOT_DIR}/user/${demo}.c)
+    target_include_directories(${demo}_isolated PRIVATE ${KOS_INCLUDE_DIR} ${CMAKE_CURRENT_BINARY_DIR})
+    target_compile_options(${demo}_isolated PRIVATE ${KOS_GFX_DEMO_CFLAGS} -Wall -Wextra -Werror)
+    target_compile_definitions(${demo}_isolated PRIVATE main=kos_demo_main)
+    if(NOT demo STREQUAL "gfxinfo")
+        add_dependencies(${demo}_isolated presentation-logo)
+    endif()
+    set(KOS_DEMO_ELF "${CMAKE_CURRENT_BINARY_DIR}/${demo}.uelf")
+    set(KOS_DEMO_EMBED "${CMAKE_CURRENT_BINARY_DIR}/${demo}-user-embedded.S")
+    add_custom_command(OUTPUT "${KOS_DEMO_ELF}"
+        COMMAND "${CMAKE_LINKER}" -m elf_i386 -z max-page-size=0x1000 --build-id=none
+            -T "${KOS_ROOT_DIR}/user/user_i386.ld" -o "${KOS_DEMO_ELF}"
+            $<TARGET_OBJECTS:${demo}_isolated> $<TARGET_OBJECTS:gfx_demo_runtime>
+        DEPENDS ${demo}_isolated gfx_demo_runtime
+            $<TARGET_OBJECTS:${demo}_isolated> $<TARGET_OBJECTS:gfx_demo_runtime>
+            "${KOS_ROOT_DIR}/user/user_i386.ld"
+        COMMAND_EXPAND_LISTS VERBATIM)
+    configure_file("${KOS_ROOT_DIR}/user/gfx_demo_embedded.S.in" "${KOS_DEMO_EMBED}" @ONLY)
+    set_source_files_properties("${KOS_DEMO_EMBED}" PROPERTIES OBJECT_DEPENDS "${KOS_DEMO_ELF}")
+    target_sources(kernel_objs PRIVATE "${KOS_DEMO_EMBED}")
+    list(APPEND KOS_DISK_SYSTEM_BIN_ARGS --system-bin ${demo} "${KOS_DEMO_ELF}")
+    list(APPEND KOS_DISK_SYSTEM_BIN_DEPS "${KOS_DEMO_ELF}")
+endforeach()
+
 # Protected offline browser; reuse the graphical syscall runtime, never the legacy table.
 add_library(browser_image_decoder OBJECT ${KOS_ROOT_DIR}/user/web_image.c)
 target_include_directories(browser_image_decoder PRIVATE
@@ -2389,6 +2423,10 @@ add_custom_target(ring3-gpu-bin-test
     COMMAND "${CMAKE_CURRENT_BINARY_DIR}/gpu-compute-command-test"
     DEPENDS iso diskimg USES_TERMINAL
     VERBATIM)
+add_custom_target(ring3-presentation-bin-test
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/tests/presentation_logo_test.py"
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_presentation_bin_test.py" "${ISO_OUT}" "${KOS_SEED}"
+    DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 
 # Full focused compute diagnostics are also available independently; routine CI
 # exercises compute inside the existing GPU inventory/triangle boots.

@@ -13,6 +13,15 @@
 #define KOS_USER_AUDIO_BUFFER 8192u
 #define KOS_USER_AUDIO_WRITE  1024u
 
+typedef struct kos_user_display_info {
+    uint32_t size, available, width, height, bpp;
+} kos_user_display_info_t;
+#ifdef __cplusplus
+static_assert(sizeof(kos_user_display_info_t)==20, "display info ABI");
+#else
+_Static_assert(sizeof(kos_user_display_info_t)==20, "display info ABI");
+#endif
+
 /* Ring 3, i386; see kernel/docs/user_syscall_abi.md. Never use ApiTable. */
 #if defined(__i386__)
 static inline int32_t kos_user_media_call(uint32_t op, uint32_t a, uint32_t b, uint32_t c) {

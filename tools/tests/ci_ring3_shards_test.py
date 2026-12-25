@@ -40,6 +40,8 @@ IDENT = {"revision": "a" * 40, "run_id": "46301", "attempt": 2}
 
 def baseline(cpus):
     result = {("normal", name) for name in BASELINE_NORMAL}
+    # #427 adds coverage; never replace any target in the original baseline.
+    result.add(("normal", "ring3-presentation-bin-test"))
     result.update({("ring3-probes", "ring3-process-test"),
                    ("ring3-probes", "ring3-kcc-graphics-test"),
                    ("ring3-media", "ring3-media-test")})

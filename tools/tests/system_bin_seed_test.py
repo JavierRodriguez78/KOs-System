@@ -79,6 +79,9 @@ with tempfile.TemporaryDirectory(prefix="system-bin-host-") as raw:
     for name in ("gpuinfo", "gputri", "gpuscene", "gpucompute"):
         assert manifest[name].path == f"/bin/{name}.uelf"
         assert manifest[name].capability == ({"gpuinfo":"GpuInventory","gpucompute":"GpuCompute"}.get(name,"None"))
+    for name,image in (("gfxinfo","Gfxinfo"),("logo","Logo"),("logo32","LogoWindow")):
+        assert manifest[name].path == f"/bin/{name}.uelf"
+        assert manifest[name].capability == "None" and manifest[name].image == image
     assert manifest["ipinfo"].path == "/bin/ipinfo.uelf"
     assert manifest["ipinfo"].capability == "Ipinfo"
     assert manifest["ipinfo"].image == "Ipinfo"
