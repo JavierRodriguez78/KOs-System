@@ -152,6 +152,13 @@ void cert_report_add(void *report, const mbedtls_x509_crt *crt, int depth, uint3
     if (depth == 0) sans(r, crt);
 }
 
+const char *cert_verdict(uint32_t flags, int no_time, int rtc_only) {
+    if (flags) return "NOT VALID: ";
+    if (no_time) return "NOT VERIFIED: dates not checked";
+    if (rtc_only) return "PROVISIONAL: RTC only (TLS time not verified)";
+    return "valid";
+}
+
 void cert_flags_text(uint32_t flags, char *out, size_t size) {
     static const struct { uint32_t bit; const char *text; } reasons[] = {
         {MBEDTLS_X509_BADCERT_EXPIRED, "expired"},

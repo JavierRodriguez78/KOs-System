@@ -83,6 +83,7 @@ jobs:
           name: tls-lab-results-attempt-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/tls-host.log
+            ${{ runner.temp }}/ipinfo-cert-host.log
             ${{ runner.temp }}/tls-build.log
             ${{ runner.temp }}/tls-qemu.log
             ${{ runner.temp }}/ca-host.log

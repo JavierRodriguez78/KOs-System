@@ -206,6 +206,7 @@ def main():
         assert leaf[0] == "CN=tls.test" and leaf[1] == "CN=KOs Lab Root" and leaf[4] == "EC P-256", leaf
         assert root[0] == "CN=KOs Lab Root" and root[6:] == ["1", "1"], root    # self-signed, the bundled root
         assert 8 <= int(r["DAYS"]) <= 10, r
+        assert r["VERDICT"] == "valid" and r["RTC_VERDICT"] == "PROVISIONAL: RTC only (TLS time not verified)", r
         print("valid certificate: PASS", flush=True)
 
         r = inspect(exe, kca, digest, leaves["good"], "wrong.test", expect_sni="wrong.test")
@@ -231,6 +232,7 @@ def main():
         # by KOs (this host build of Mbed TLS checks them itself: HAVE_TIME)
         r = inspect(exe, kca, digest, leaves["good"], "tls.test", "no-clock", expect_sni="tls.test")
         assert r["NO_TIME"] == "1" and r["FLAGS"] == "0" and r["COUNT"] == "2", r
+        assert r["VERDICT"] == "NOT VERIFIED: dates not checked", r
         print("no clock: PASS", flush=True)
 
         # Mozilla's restrictions (KCA2): the same lab root, with rules

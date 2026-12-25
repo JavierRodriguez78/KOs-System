@@ -132,6 +132,8 @@ TLS certificate of www.example.org (104.20.26.136:443, TLSv1.3, TLS1-3-CHACHA20-
   address's IP SAN, without SNI), plus KOs's date check: strict over trusted
   UTC, the RTC widened by a day otherwise (`TLS time not verified`), and with
   no plausible clock at all the dates are not checked and the report says so.
+  A successful chain/name check with RTC only is labelled provisional; without
+  usable time it is labelled not verified, never an unconditional valid verdict.
   Mozilla's restrictions on the root come on top: a certificate issued after
   its root's distrust date shows "issued after Mozilla stopped trusting its
   root" (and a `Root:` line with the date), a name outside the subtrees NSS

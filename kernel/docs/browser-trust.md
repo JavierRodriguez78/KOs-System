@@ -1,7 +1,8 @@
 # X.509 server identity and CA bundle (#168)
 
-This extends the isolated TLS laboratory (#166). It does not enable public
-HTTPS in the browser or ship a CA in the normal disk image.
+This extends the isolated TLS laboratory (#166). Public HTTPS navigation in
+the browser remains disabled. The normal image now embeds the pinned KCA2
+store in the protected ipinfo executable (#444, #445), described below.
 
 ## Server identity
 

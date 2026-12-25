@@ -119,9 +119,8 @@ static void ipinfo_cert(const kos_ipinfo_t* r, uint32_t address) {
     char why[200];
     cert_flags_text(a.flags, why, sizeof why);
     emit("  Verdict:    ");
-    emit(a.flags ? "NOT VALID: " : "valid");
+    emit(cert_verdict(a.flags, a.no_time, a.unverified_time));
     if (a.flags) emit(why);
-    if (!a.flags && a.no_time) emit(" (dates not checked)");
     emit("\n");
     if (a.distrust_after[0]) {
         emit("  Root:       Mozilla trusts it only for certificates issued up to ");

@@ -96,6 +96,7 @@ int main(int argc, char **argv) {
         char why[256];
         cert_flags_text(flags, why, sizeof why);
         printf("FLAGS=%u\nWHY=%s\nNO_TIME=%u\nVERSION=%s\n", flags, why, c.no_time, mbedtls_ssl_get_version(&c.ssl));
+        printf("VERDICT=%s\nRTC_VERDICT=%s\n", cert_verdict(flags, c.no_time, 0), cert_verdict(flags, 0, 1));
         /* Inspection never carries application data */
         unsigned char b[4];
         printf("READ=%d\nWRITE=%d\n", kos_tls_read(&c, b, 4), kos_tls_write(&c, (const unsigned char *)"ping", 4));

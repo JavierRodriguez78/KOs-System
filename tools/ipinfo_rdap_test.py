@@ -23,7 +23,7 @@ CASES = (
                             "TLS time not verified", "(RDAP rdap.arin.net)\n",
                             # some networks reset TLS to example.com: any outcome, said plainly
                             "TLS certificate of example.com (")),
-    ("ipinfo www.example.org", ("TLS certificate of www.example.org (", "TLSv1.3", "Verdict:    valid\n",
+    ("ipinfo www.example.org", ("TLS certificate of www.example.org (", "TLSv1.3", "Verdict:    PROVISIONAL: RTC only (TLS time not verified)",
                                 "www.example.org is among them", "Chain:", "(bundled root)", "days left)")),
     ("ipinfo 8.8.8.8", ("Network of 8.8.8.8 (RDAP rdap.arin.net)", "Holder:     Google LLC",
                         "Range:      8.8.8.0/24", "TLS certificate of 8.8.8.8 (port 443",
