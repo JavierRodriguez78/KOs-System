@@ -19,8 +19,9 @@ with tempfile.TemporaryDirectory(prefix="system-bin-host-") as raw:
     temp = Path(raw)
     manifest = load_manifest()
     assert manifest["portcheck"].path == "/bin/portcheck.uelf"
-    assert manifest["portcheck"].version == 1
-    assert manifest["portcheck"].capability == "RootLanDiagnostic"
+    assert manifest["portcheck"].version == 2
+    assert manifest["portcheck"].image == "Portcheck"
+    assert manifest["portcheck"].capability == "RootTcpDiagnostic"
     assert manifest["traceroute"].path == "/bin/traceroute.uelf"
     assert manifest["traceroute"].image == "Traceroute"
     assert manifest["traceroute"].capability == "TraceDiagnostic"

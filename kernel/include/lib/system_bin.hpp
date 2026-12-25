@@ -1,8 +1,8 @@
 #pragma once
 
 namespace kos::lib::system_bin {
-    enum class Capability { None, RootLanDiagnostic, TraceDiagnostic, ForegroundConsole, ProjectCompiler, RunUserDemo, PrivateExec, ProcessControl, CpuTelemetry, CpuLoad, CpuAdmin, GpuInventory, GpuCompute };
-    enum class Image { HelloUser, Traceroute, Browser, KCurses, Help, KccUser, RunKcc, Ps, Threads, Kill, Suspend, Resume, Sleep, Yield, Netstats, Rxsnap, Cpustat, Cpuload, Cpumodel, Cpuquota, Cpuadapt, Gpuinfo, Gputri, Gpuscene, Gpucompute };
+    enum class Capability { None, RootTcpDiagnostic, TraceDiagnostic, ForegroundConsole, ProjectCompiler, RunUserDemo, PrivateExec, ProcessControl, CpuTelemetry, CpuLoad, CpuAdmin, GpuInventory, GpuCompute };
+    enum class Image { HelloUser, Portcheck, Traceroute, Browser, KCurses, Help, KccUser, RunKcc, Ps, Threads, Kill, Suspend, Resume, Sleep, Yield, Netstats, Rxsnap, Cpustat, Cpuload, Cpumodel, Cpuquota, Cpuadapt, Gpuinfo, Gputri, Gpuscene, Gpucompute };
     enum class Format { Elf32I386 };
 
     struct Entry {
@@ -62,7 +62,9 @@ namespace kos::lib::system_bin {
     constexpr bool ValidManifest(const Entry* entries, unsigned count) {
         for (unsigned i = 0; i < count; ++i) {
             const auto& e = entries[i];
-            if ((e.capability == Capability::RunUserDemo && e.image != Image::HelloUser) ||
+            if (((e.capability == Capability::RootTcpDiagnostic) != (e.image == Image::Portcheck)) ||
+                (e.capability == Capability::RootTcpDiagnostic && !Equal(e.name, "portcheck")) ||
+                (e.capability == Capability::RunUserDemo && e.image != Image::HelloUser) ||
                 ((e.capability == Capability::PrivateExec) != (e.image == Image::RunKcc)) ||
                 ((e.capability == Capability::CpuTelemetry) != (e.image == Image::Cpustat)) ||
                 ((e.capability == Capability::CpuLoad) != (e.image == Image::Cpuload)) ||
