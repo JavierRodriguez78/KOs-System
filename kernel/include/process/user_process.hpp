@@ -3,6 +3,7 @@
 #include <kos/user_syscall.h>
 #include <kos/user_ipinfo.h>
 #include <kos/gpu_report.h>
+#include <kos/gpu_compute_command.h>
 #include <kos/cpu_admin_command.h>
 
 namespace kos::process {
@@ -36,6 +37,7 @@ namespace kos::process {
         // with the TcpIpinfo role, the only addresses it may connect to (port 443)
         uint32_t ipinfo_servers[2] = {0, 0};
         const kos_gpu_report_t* gpu_report = nullptr; // verified inventory launch only
+        kos_gpu_compute_request_t gpu_compute{}; // exact verified one-shot request
 #ifdef KOS_RING3_DNS_TEST
         bool grant_dns_fixture = false;  // Trusted private DNS launcher only.
 #endif

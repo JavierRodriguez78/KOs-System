@@ -46,6 +46,16 @@ class Guest(Desktop):
             self.cmd[self.cmd.index("-display") + 1] = "egl-headless"
             self.cmd += ["-device", "virtio-gpu-gl-pci"]
 
+    def q(self, name, **a):
+        reply=super().q(name, **a)
+        if name=="qmp_capabilities":
+            # The original large stress profiles deliberately use the
+            # explicit LEGACY graphical entry, never the protected default.
+            time.sleep(2.5)
+            for code in ("down","down","down","ret"):
+                self.key(code)
+        return reply
+
 
 def run(name, iso, seed, cpus, gpu_env):
     accel, gl = PROFILES[name]
@@ -58,6 +68,8 @@ def run(name, iso, seed, cpus, gpu_env):
     try:
         with tempfile.TemporaryDirectory(prefix="kos-compute-") as work, Guest(iso, seed, Path(work), cpus, accel, gl) as d:
             card.start()
+            if "Execution mode: LEGACY" not in d.log():
+                raise RuntimeError("legacy GPU laboratory boot not confirmed")
             time.sleep(3)
             began = time.monotonic()
             d.typ("gpucompute")

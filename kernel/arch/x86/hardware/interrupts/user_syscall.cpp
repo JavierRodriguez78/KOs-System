@@ -354,6 +354,22 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
                 break;
             }
 #endif
+            case KOS_SC_GPU_COMPUTE: {
+                if(frame.edx==KOS_GPU_COMPUTE_SUBMIT) {
+                    if(frame.ecx!=sizeof(kos_gpu_compute_request_t)){result=KOS_SC_E_ARGUMENT;break;}
+                    kos_gpu_compute_request_t req{};
+                    if(uaccess::CopyFromUser(&req,sizeof(req),frame.ebx,frame.ecx)!=uaccess::Result::Ok){result=KOS_SC_E_ADDRESS;break;}
+                    result=kos_gpu_compute_valid(&req)?scheduler->SubmitGpuCompute(req):KOS_SC_E_ARGUMENT;
+                } else if(frame.edx==KOS_GPU_COMPUTE_POLL) {
+                    if(frame.ecx!=sizeof(kos_gpu_compute_reply_t)){result=KOS_SC_E_ARGUMENT;break;}
+                    if(uaccess::CheckWritable(frame.ebx,frame.ecx)!=uaccess::Result::Ok){result=KOS_SC_E_ADDRESS;break;}
+                    kos_gpu_compute_reply_t reply{};
+                    result=scheduler->PollGpuCompute(reply);
+                    if(result==KOS_SC_OK && uaccess::CopyToUser(frame.ebx,&reply,sizeof(reply),frame.ecx)!=uaccess::Result::Ok)
+                        result=KOS_SC_E_ADDRESS;
+                } else result=KOS_SC_E_ARGUMENT;
+                break;
+            }
             case KOS_SC_GPU_REPORT: {
                 if (frame.ecx != sizeof(kos_gpu_report_t) || frame.edx) { result = KOS_SC_E_ARGUMENT; break; }
                 auto* report = static_cast<kos_gpu_report_t*>(kos::memory::Heap::Alloc(sizeof(kos_gpu_report_t)));

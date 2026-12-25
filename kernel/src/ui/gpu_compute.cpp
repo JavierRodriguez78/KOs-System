@@ -709,4 +709,188 @@ bool RunGpuCompute(const char* mode, void (*sink)(void* ctx, const char* line), 
     return true;
 }
 
+
+// Protected benchmark worker: the parent takes an authenticated one-shot
+// mailbox. The child supplies only a bounded scalar recipe. GPU resources
+// belong to this operation's local context, not the legacy global product or
+// the learning service. No driver call takes place in a syscall.
+namespace {
+struct ProtectedMatrix {
+    LayerProduct product;
+    const kos_gpu_compute_request_t& req;
+    static Gpu3dResult Open(Gpu3d& g,void* a) {
+        auto& m=*static_cast<ProtectedMatrix*>(a);
+        return m.product.Open(g,m.req.side,m.req.layers);
+    }
+    static Gpu3dResult Close(Gpu3d& g,void* a) {
+        static_cast<ProtectedMatrix*>(a)->product.Close(g);return Gpu3dResult::Ok;
+    }
+    static void Rows(void* a,uint32_t layer,uint32_t row,uint32_t rows,float* out) {
+        const auto& r=static_cast<ProtectedMatrix*>(a)->req;
+        for(uint32_t y=0;y<rows;++y)for(uint32_t x=0;x<r.side;++x)
+            *out++=kos_gpu_compute_weight(r.seed,layer,row+y,x,r.side);
+    }
+};
+struct ProtectedModel {
+    ModelProduct product;
+    cm::Net net;
+    static Gpu3dResult Open(Gpu3d& g,void* a) {
+        auto& m=*static_cast<ProtectedModel*>(a);return m.product.Open(g,m.net);
+    }
+    static Gpu3dResult Close(Gpu3d& g,void* a) {
+        static_cast<ProtectedModel*>(a)->product.Close(g);return Gpu3dResult::Ok;
+    }
+};
+struct ProtectedStep {
+    LayerProduct* product;
+    uint32_t now,limit;
+    static Gpu3dResult Begin(Gpu3d& g,void* a) {
+        auto& s=*static_cast<ProtectedStep*>(a);return s.product->Begin(g,s.now,s.limit);
+    }
+    static Gpu3dResult Next(Gpu3d& g,void* a) {
+        auto& s=*static_cast<ProtectedStep*>(a);return s.product->Step(g,s.now);
+    }
+};
+constexpr uint32_t kProtectedBudgetUs=10000000u, kProtectedInferenceUs=2000000u;
+constexpr uint32_t kProtectedBytes=256u*1024u;
+bool ProtectedAlive(kos::process::Scheduler& scheduler,uint32_t child,uint32_t began) {
+    return scheduler.GpuComputeAlive(child) && uint32_t(NowUs()-began)<kProtectedBudgetUs;
+}
+int32_t ProtectedError(Gpu3dResult x) {
+    switch(x) {
+        case Gpu3dResult::Ok:return KOS_SC_OK;
+        case Gpu3dResult::NotReady:return KOS_SC_E_UNAVAILABLE;
+        case Gpu3dResult::NoMemory:return KOS_SC_E_MEMORY;
+        case Gpu3dResult::TooMany:return KOS_SC_E_CAPACITY;
+        case Gpu3dResult::Late:return KOS_SC_E_TIMEOUT;
+        default:return KOS_SC_E_IO;
+    }
+}
+Gpu3dResult ProtectedInference(LayerProduct& product,kos::process::Scheduler& scheduler,
+    uint32_t child,uint32_t began,kos_gpu_compute_reply_t& res) {
+    ProtectedStep step{&product,NowUs(),kProtectedInferenceUs};
+    Gpu3dResult r=Gpu3dResult::Busy;
+    bool initial=true;
+    const uint32_t inference_start=step.now;
+    while(ProtectedAlive(scheduler,child,began)) {
+        const uint32_t at=NowUs(); step.now=at;
+        const bool got=VirtioGpuDriver::TryWith3d(initial?ProtectedStep::Begin:ProtectedStep::Next,&step,5000,&r);
+        const uint32_t elapsed=NowUs()-at;
+        if(elapsed>res.max_step_us)res.max_step_us=elapsed;
+        if(got) {
+            if(initial && r==Gpu3dResult::Ok && product.Running())initial=false;
+            else if(r!=Gpu3dResult::Pending&&r!=Gpu3dResult::Busy)return r;
+            else if(r==Gpu3dResult::Pending)initial=false;
+        }
+        if(uint32_t(NowUs()-inference_start)>=kProtectedInferenceUs)break;
+        kos::process::SchedulerAPI::SleepThread(1);
+    }
+    product.Cancel();
+    return Gpu3dResult::Late;
+}
+void ProtectedMatrixRun(const kos_gpu_compute_request_t& req,kos_gpu_compute_reply_t& res,
+    kos::process::Scheduler& scheduler,uint32_t child,bool device,uint32_t began) {
+    if(!device)return; // private Ring 3 CPU reference is the fallback
+    ProtectedMatrix m{{},req};
+    const uint32_t start=NowUs();
+    auto r=VirtioGpuDriver::With3d(ProtectedMatrix::Open,&m);
+    uint32_t remaining=Allowance();if(remaining>kProtectedBytes)remaining=kProtectedBytes;
+    for(uint32_t k=0;k<req.layers && r==Gpu3dResult::Ok;++k) {
+        if(!ProtectedAlive(scheduler,child,began)){r=Gpu3dResult::Late;break;}
+        const uint32_t bytes=m.product.LayerBytes(k);
+        if(bytes>remaining){r=Gpu3dResult::NoMemory;break;}
+        r=m.product.LoadWeights(VirtioGpuDriver::With3d,k,ProtectedMatrix::Rows,&m,remaining);
+        if(r==Gpu3dResult::Ok){remaining-=bytes;res.bytes+=bytes;}
+    }
+    m.product.FreeStage(VirtioGpuDriver::With3d);
+    res.load_us=NowUs()-start;
+    for(uint32_t n=0;n<req.runs && r==Gpu3dResult::Ok;++n) {
+        if(!ProtectedAlive(scheduler,child,began)){r=Gpu3dResult::Late;break;}
+        for(uint32_t i=0;i<req.side;++i)m.product.Input()[i]=kos_gpu_compute_input(req.seed,i);
+        const uint32_t at=NowUs();
+        r=ProtectedInference(m.product,scheduler,child,began,res);
+        res.gpu_us+=NowUs()-at;
+        if(r==Gpu3dResult::Ok) {
+            const auto* out=m.product.Output();
+            for(uint32_t i=0;i<req.side;++i) {
+                union {float f;uint32_t u;} bits;bits.f=out[i];res.output[i]=bits.u;
+            }
+            res.count=req.side;++res.runs;
+        }
+        // Latency probe samples independent periodic inferences, not a
+        // continuous load or quota adjustment. Yield between samples and
+        // check cancellation; do not include the gap in GPU time.
+        if(req.mode==KOS_GPU_COMPUTE_LATENCY && n+1<req.runs && r==Gpu3dResult::Ok)
+            for(unsigned tick=0;tick<20;++tick) {
+                if(!ProtectedAlive(scheduler,child,began)){r=Gpu3dResult::Late;break;}
+                kos::process::SchedulerAPI::SleepThread(1);
+            }
+    }
+    if(req.mode==KOS_GPU_COMPUTE_MEMORY)for(uint32_t k=0;k<req.layers && r==Gpu3dResult::Ok;++k) {
+        if(!ProtectedAlive(scheduler,child,began)){r=Gpu3dResult::Late;break;}
+        r=m.product.CheckWeights(VirtioGpuDriver::With3d,k);
+        if(r==Gpu3dResult::Ok)++res.intact;
+    }
+    VirtioGpuDriver::With3d(ProtectedMatrix::Close,&m);
+    res.closed=1;
+    res.status=ProtectedError(r);
+    if(r==Gpu3dResult::Ok) {res.backend=KOS_GPU_COMPUTE_VIRGL;res.gpu_us/=req.runs;}
+}
+void ProtectedModelRun(const kos_gpu_compute_request_t& req,kos_gpu_compute_reply_t& res,
+    kos::process::Scheduler& scheduler,uint32_t child,bool device,uint32_t began) {
+    // The test net is private; never the scheduler's weights, input, or action.
+    ProtectedModel m{};
+    const uint32_t widths[]={cm::kInputs,req.side,cm::kOutputs};
+    float storage[512],scratch[64],features[cm::kInputs];
+    if(!MakeTestNet(widths,3,req.seed,storage,512,m.net)){res.status=KOS_SC_E_ARGUMENT;return;}
+    MakeTestFeatures(req.seed,features);
+    const uint32_t start=NowUs();
+    cm::Decision cpu{};
+    for(uint32_t n=0;n<req.runs;++n)cpu=cm::InferNet(m.net,features,scratch,64);
+    res.cpu_us=(NowUs()-start)/req.runs;
+    if(!cpu.proposed){res.status=KOS_SC_E_IO;return;}
+    if(!device){res.runs=req.runs;return;}
+    auto r=VirtioGpuDriver::With3d(ProtectedModel::Open,&m);
+    if(r==Gpu3dResult::Ok) {
+        const uint32_t at=NowUs();uint32_t bytes=Allowance();
+        if(bytes>kProtectedBytes)bytes=kProtectedBytes;
+        r=m.product.Load(VirtioGpuDriver::With3d,bytes);
+        res.load_us=NowUs()-at;res.bytes=m.product.DeviceBytes();
+    }
+    for(uint32_t n=0;n<req.runs&&r==Gpu3dResult::Ok;++n) {
+        if(!ProtectedAlive(scheduler,child,began)){r=Gpu3dResult::Late;break;}
+        if(!m.product.SetInput(features)){r=Gpu3dResult::BadArgs;break;}
+        // SetInput prepares the product; use the existing asynchronous layer
+        // contract, then compare scores with the pure CPU model contract.
+        const uint32_t at=NowUs();
+        r=ProtectedInference(m.product.Product(),scheduler,child,began,res);
+        res.gpu_us+=NowUs()-at;
+        if(r==Gpu3dResult::Ok) {
+            const auto cmp=CompareScores(m.product.Decide(),cpu);
+            if(cmp.error_e9>res.error_e9)res.error_e9=cmp.error_e9;
+            if(!cmp.agree){r=Gpu3dResult::Mismatch;break;}
+            ++res.runs;
+        }
+    }
+    VirtioGpuDriver::With3d(ProtectedModel::Close,&m);
+    res.closed=1;res.status=ProtectedError(r);
+    if(r==Gpu3dResult::Ok){res.backend=KOS_GPU_COMPUTE_VIRGL;res.gpu_us/=req.runs;}
+}
+}
+
+void PumpProtectedGpuCompute(kos::process::Scheduler& scheduler,uint32_t child) {
+    kos_gpu_compute_request_t req{};
+    if(!scheduler.TakeGpuCompute(child,req))return;
+    kos_gpu_compute_reply_t reply{};
+    reply.size=sizeof(reply);reply.mode=req.mode;reply.closed=1;
+    kos_gpu_info_t info{};info.struct_size=sizeof(info);
+    const bool ready=VirtioGpuDriver::Query(&info)==0 &&
+        info.state==KOS_GPU_READY_3D && VirtioGpuDriver::GetVirgl().caps.float_textures;
+    reply.host=info.host;
+    const uint32_t began=NowUs();
+    if(req.mode==KOS_GPU_COMPUTE_MODEL)ProtectedModelRun(req,reply,scheduler,child,ready,began);
+    else ProtectedMatrixRun(req,reply,scheduler,child,ready,began);
+    scheduler.CompleteGpuCompute(child,reply);
+}
+
 }} // namespace kos::ui

@@ -467,3 +467,19 @@ role. It returns 0 to perform a chunk, positive bounded rest ticks, `E_TIMEOUT`
 at its assigned deadline, and `E_ACCESS` to every other process. The worker
 uses the normal bounded sleep syscall during rests. It cannot change its duration,
 affinity, background mark, credentials, other processes, or CPU quota.
+
+## GPU compute diagnosis (opcode 100, #426)
+
+`KOS_SC_GPU_COMPUTE`, ABI 1, EBX user buffer, ECX exact size, EDX:
+1 submits one 24-byte `kos_gpu_compute_request_t`; 2 polls a writable
+316-byte `kos_gpu_compute_reply_t`. Neither contains pointers or driver
+handles. Submission is permitted once only for the verified installed
+gpucompute image and the exact recipe bound by its trusted foreground
+launcher. Invalid dimensions, sizes or operations return E_ARGUMENT;
+bad user addresses E_ADDRESS; other processes, duplicate submission,
+unauthorized recipe, or a consumed result E_ACCESS. E_AGAIN means the
+request is queued/running. Results are one-shot and only the owner may
+poll them. Renderer processes cannot use the syscall. The scheduler
+stores a private value-only mailbox; the trusted waiting parent performs
+bounded GPU steps outside the syscall/interrupt and scheduler lock.
+No GPU addresses or control of the live model/quotas are exposed.
