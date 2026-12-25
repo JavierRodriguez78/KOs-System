@@ -47,13 +47,73 @@ Reproduce the numeric report offline:
 ```sh
 python3 tools/ci_rollout_report.py report \
   kernel/docs/ci-baseline-2026-12-24.json \
-  kernel/docs/ci-rollout-intermediate-2026-12-24.json
+  kernel/docs/ci-rollout-intermediate-2026-12-24.json \
+  kernel/docs/ci-rollout-optimized-2026-12-25.json
 ```
 
 The snapshot stores public run/job identities, timestamps, numeric
 metric counters, fixed phase/enum classifications and validated Ubuntu
 image/version fields; the historical baseline predates runner-image
 recording, so its runner versions are unknown.
+
+## Optimized unified CI observations (25 December)
+
+The [optimized numeric snapshot](ci-rollout-optimized-2026-12-25.json)
+adds seven completed, real unified workflow runs (260 recorded job
+attempts, including deliberate skips). All 245 executed jobs have logs
+and the identical runner image version `ubuntu-24.04@20261129.29.1`.
+The four successful runs independently verify the full graph, both
+required checks, and same-run NET 59/59. The other three are retained as
+failed observations, not accepted evidence. All are first attempts.
+
+| Trigger / run | Wall min | Runner min | Completed APT MB | Verified full |
+|---|---:|---:|---:|---|
+| #492 PR / [51683792778](https://github.com/JavierRodriguez78/KOs-System/actions/runs/51683792778) | 23.3 | 202.6 | 387.0 | yes |
+| main / [51687013044](https://github.com/JavierRodriguez78/KOs-System/actions/runs/51687013044) | 24.4 | 194.5 | 387.0 | no |
+| #493 PR / [51687586710](https://github.com/JavierRodriguez78/KOs-System/actions/runs/51687586710) | 30.7 | 206.7 | 375.6 | yes |
+| main / [51693212927](https://github.com/JavierRodriguez78/KOs-System/actions/runs/51693212927) | 23.3 | 207.2 | 387.0 | yes |
+| main / [51696328662](https://github.com/JavierRodriguez78/KOs-System/actions/runs/51696328662) | 28.4 | 206.1 | 387.0 | yes |
+| main / [51696553169](https://github.com/JavierRodriguez78/KOs-System/actions/runs/51696553169) | 29.5 | 192.8 | 387.0 | no |
+| #494 original PR / [51770341749](https://github.com/JavierRodriguez78/KOs-System/actions/runs/51770341749) | 22.7 | 206.5 | 387.0 | no |
+
+The successful runs range from 23.3 to 30.7 minutes: two meet the
+15–25 minute goal, two exceed it. The historical full runs took about
+50–53 minutes. Runner minutes still average approximately 206 for
+these four successful runs; do not infer billing savings from wall
+time. All seven report zero cancelled jobs and 375.6–387.0 MB of
+completed APT fetches, but three runs fail actual assertions/timeouts.
+The snapshot records mixed APT cache restoration and cold compiler
+cache observations; there is no controlled cold/warm cohort. The #493
+PR and its main push do share an identical tested Git tree, but both
+are cold, and two runs are insufficient.
+
+The failed runs provide useful hosted coverage-gate negative evidence:
+main run 51687013044 timed out focusing the browser address field;
+main run 51696553169 had the same browser focus timeout, a Ring 3
+runuser quoted-argument timeout, and the same NET driver root-prompt
+timeout later observed on #494. In #494 run 51770341749 all ten Ring 3
+shards, LAN, HTTP, TLS and renderer succeeded; NET driver failed
+before the first 4-vCPU MAC command, and the NET evidence, joint
+coverage gate and both required checks correctly failed. The local
+VGA login synchronization correction landed on the #494 branch; its
+new hosted run is pending at this observation. Do not equate any of
+these failures with runner cancellation, nor assume the GUI timeouts
+are fixed without a successful subsequent run.
+
+Recheck the actual branch protection: two original Ring 3 check
+contexts, GitHub app ID unchanged, non-strict mode and no additional
+required contexts. This read-only audit did not change merge rules.
+In all four successful unified runs the last runtime job was
+`Ring 3 shard (4 vCPU, diagnostics)`. It started 11.62–17.10 minutes
+after workflow creation and ran for 11.25–13.32 minutes, while the
+image producer itself ran for 1.10–1.82 minutes. The two slower full
+runs started that final shard around 17 minutes into the workflow.
+These measurements identify the residual critical path; start offset
+includes dependencies, max-parallel scheduling and runner availability,
+so it is not a direct queue-time metric. If the controlled runs still
+miss the target, investigate ordering/rebalancing this long shard
+first (retaining every test and all coverage receipts), rather than
+weakening tests or increasing deadlines.
 
 ## Coverage, reproducible final measurements
 
@@ -242,13 +302,13 @@ Rollback, **without weakening required checks**:
 | Required evidence | Status |
 |---|---|
 | Baseline and intermediate measurements reproducible | Verified (historical six-workflow graph) |
-| Branch context read-only snapshot | Verified on 24 Dec 2026; recheck after merge |
-| Full #464/#465/#466 hosted PR / NET 59/59 / both CPUs | Pending integration |
+| Branch context read-only snapshot | Verified 24–25 Dec; recheck after merge |
+| Full #464/#465/#466 hosted PR / NET 59/59 / both CPUs | #464 verified; updated #465 and #466 pending |
 | Actual docs-only PR with four light jobs | Pending separately approved PR |
-| Main full and first actual scheduled/manual regression | Pending #465 merge |
+| Main full and first actual scheduled/manual regression | Earlier main runs verified; latest main failed; nightly pending #465 merge |
 | Three comparable cold+warm full observations | Pending measured runs |
-| Negative control and fail-closed local receipts/gate | Local regression; hosted controlled failure pending separate approval |
-| Actual final graph ≤25 min and runner-cost reduction | Pending; intermediate graph still ~51 min |
+| Negative control and fail-closed local receipts/gate | Local regression and actual failed #494 aggregate verified; controlled injection pending approval |
+| Actual final graph ≤25 min and runner-cost reduction | Observed 23.3–30.7 min; controlled comparison and final graph pending |
 | Final supply-chain / artifact review | Local configuration audited; verify actual final artifacts |
 | Maintainer accepts optimized deployment | Pending |
 
@@ -270,3 +330,16 @@ missing artifact or an unverified runner cohort cannot pass
 `--require-final`. No new guest payload was modified or run solely for
 this reporting/credential change; actual final hosted checks remain
 mandatory.
+
+### Updated local preparation evidence (25 December)
+
+The #466 worktree was integrated with the repaired #465 branch. All 170
+CI regression cases passed, including the five new VGA login tests and
+14 rollout audit cases. Actionlint and diff checks passed; all 13 checkout
+steps now explicitly disable credential persistence and the eight
+workflow job structures are otherwise identical to the #465 branch.
+The seven-run optimized snapshot was collected with the read-only
+auditor; the scanner found no common credential patterns in the numeric
+snapshot, not a universal proof of secret absence. The reporter still
+rejects final acceptance until the required main, docs-only, scheduled,
+manual and controlled cache measurements are complete.

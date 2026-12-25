@@ -1310,11 +1310,45 @@ add_custom_target(telemetry_tests
             ${KOS_SRC_DIR}/process/cpu_model.cpp ${KOS_SRC_DIR}/process/cpu_quota_policy.cpp
             ${KOS_SRC_DIR}/process/cpu_model_place.cpp
             -o ${CMAKE_BINARY_DIR}/adaptive_test
+    COMMAND c++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all
+            -DKOS_TELEMETRY_HOST -I${KOS_INCLUDE_DIR} ${KOS_ROOT_DIR}/tests/telemetry/test_cpu_experience.cpp
+            ${KOS_SRC_DIR}/process/cpu_experience.cpp ${KOS_SRC_DIR}/process/cpu_model.cpp
+            ${KOS_SRC_DIR}/process/cpu_model_check.cpp ${KOS_SRC_DIR}/process/cpu_model_file.cpp
+            ${KOS_SRC_DIR}/process/cpu_model_file_check.cpp
+            -o ${CMAKE_BINARY_DIR}/experience_test
+    COMMAND c++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all
+            -DKOS_TELEMETRY_HOST -I${KOS_INCLUDE_DIR} ${KOS_ROOT_DIR}/tests/telemetry/test_cpu_learn.cpp
+            ${KOS_SRC_DIR}/process/cpu_learn.cpp ${KOS_SRC_DIR}/process/cpu_experience.cpp
+            ${KOS_SRC_DIR}/process/cpu_model.cpp ${KOS_SRC_DIR}/process/cpu_model_check.cpp
+            ${KOS_SRC_DIR}/process/cpu_model_file.cpp ${KOS_SRC_DIR}/process/cpu_model_file_check.cpp
+            -o ${CMAKE_BINARY_DIR}/learn_test
+    COMMAND c++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all
+            -DKOS_TELEMETRY_HOST -I${KOS_INCLUDE_DIR} ${KOS_ROOT_DIR}/tests/telemetry/test_cpu_weights.cpp
+            ${KOS_SRC_DIR}/process/cpu_weights.cpp ${KOS_SRC_DIR}/process/cpu_experience.cpp
+            ${KOS_SRC_DIR}/process/cpu_model.cpp ${KOS_SRC_DIR}/process/cpu_model_check.cpp
+            ${KOS_SRC_DIR}/process/cpu_model_file.cpp ${KOS_SRC_DIR}/process/cpu_model_file_check.cpp
+            -o ${CMAKE_BINARY_DIR}/weights_test
+    COMMAND c++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all
+            -DKOS_TELEMETRY_HOST -I${KOS_INCLUDE_DIR} ${KOS_ROOT_DIR}/tests/telemetry/test_cpu_shadow.cpp
+            ${KOS_SRC_DIR}/process/cpu_shadow.cpp ${KOS_SRC_DIR}/process/cpu_learn.cpp
+            ${KOS_SRC_DIR}/process/cpu_experience.cpp ${KOS_SRC_DIR}/process/cpu_model.cpp
+            ${KOS_SRC_DIR}/process/cpu_model_check.cpp ${KOS_SRC_DIR}/process/cpu_model_file.cpp
+            ${KOS_SRC_DIR}/process/cpu_model_file_check.cpp
+            -o ${CMAKE_BINARY_DIR}/shadow_test
     COMMAND python3 -B ${KOS_ROOT_DIR}/../tools/cpu_model_ref.py --check
     COMMAND python3 -B ${KOS_ROOT_DIR}/../tools/cpu_model_file.py selftest
     COMMAND python3 -B ${KOS_ROOT_DIR}/../tools/cpu_model_sizes.py selftest
     COMMAND ${CMAKE_BINARY_DIR}/telemetry_test
     COMMAND ${CMAKE_BINARY_DIR}/adaptive_test
+    COMMAND ${CMAKE_BINARY_DIR}/experience_test
+    COMMAND python3 -B ${KOS_ROOT_DIR}/../tools/cpu_experience.py selftest
+    COMMAND python3 -B ${KOS_ROOT_DIR}/../tools/cpu_learning_signal.py --selftest
+    COMMAND ${CMAKE_BINARY_DIR}/learn_test
+    COMMAND python3 -B ${KOS_ROOT_DIR}/../tools/cpu_learn.py selftest
+    COMMAND python3 -B ${KOS_ROOT_DIR}/../tools/cpu_learn.py compare ${CMAKE_BINARY_DIR}/learn_test
+    COMMAND ${CMAKE_BINARY_DIR}/weights_test
+    COMMAND ${CMAKE_BINARY_DIR}/shadow_test
+    COMMAND python3 -B ${KOS_ROOT_DIR}/../tools/cpu_weights.py check ${CMAKE_BINARY_DIR}/weights_test
     COMMENT "Building and running the CPU telemetry host tests"
     VERBATIM)
 add_custom_target(audio_tests
@@ -2002,9 +2036,14 @@ if(KOS_E1000_RX_TEST)
         DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 endif()
 
+add_custom_target(mac-dhcp-test
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/mac_dhcp_test.py" "${ISO_OUT}" "${KOS_SEED}"
+    DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+
 if(KOS_E1000_RECOVERY_TEST)
     add_custom_target(e1000-recovery-test
         COMMAND python3 "${KOS_ROOT_DIR}/../tools/e1000_recovery_test.py" "${ISO_OUT}" "${KOS_SEED}"
+        COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/mac_dhcp_test.py" "${ISO_OUT}" "${KOS_SEED}"
         DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 endif()
 
@@ -2315,6 +2354,36 @@ add_custom_target(cpu-quota-test
 # The adaptive CPU service in QEMU: observing changes nothing (kernel/docs/cpu_adaptive.md)
 add_custom_target(cpu-adaptive-test
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/cpu_adaptive_test.py" "${ISO_OUT}" "${KOS_SEED}"
+    DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+
+# The adaptive service's experiences on disk (#474): four boots on a kept disk
+add_custom_target(cpu-experience-test
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/cpu_experience_test.py" "${ISO_OUT}" "${KOS_SEED}"
+    DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+
+# Training the model inside KOs, on made-up experiences (#476)
+add_custom_target(cpu-learn-train-test
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/cpu_learn_train_test.py" "${ISO_OUT}" "${KOS_SEED}"
+    DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+
+# The learning in the NeuralNet tile, read back from screenshots (#479)
+add_custom_target(cpu-dock-test
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/cpu_dock_test.py" "${ISO_OUT}" "${KOS_SEED}"
+    DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+
+# The shadow evaluation: who has the quota, the rule or the model (#478)
+add_custom_target(cpu-shadow-test
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/cpu_shadow_test.py" "${ISO_OUT}" "${KOS_SEED}"
+    DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+
+# The learned weights on disk: kept, loaded at boot, rolled back (#477)
+add_custom_target(cpu-weights-test
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/cpu_weights_test.py" "${ISO_OUT}" "${KOS_SEED}"
+    DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+
+# KOs learns by default: the rule in charge, with tries of its own (#475)
+add_custom_target(cpu-learn-test
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/cpu_learn_test.py" "${ISO_OUT}" "${KOS_SEED}"
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 
 # Its active mode: the rule in charge of the quota

@@ -280,9 +280,21 @@ Look for these lines in the serial log / journal:
   read when the adapter was initialized. Changing it requires root.
 - The NET widget shows **ACT** (active, cyan) and **ORG** (original, amber).
   The driver's permanent address is not rewritten; the change is session-only.
-- DHCP is requested again after a change. If DHCP does not answer, the command
-  attempts to restore the previous MAC and IPv4 configuration. Static IPv4
-  settings are retained. The change can interrupt existing connections.
+- Before changing a DHCP-configured MAC, KOs sends a DHCPRELEASE using its
+  current lease and identity, then obtains a fresh DHCP ACK. Some DHCP servers
+  (including libslirp 4.7.0 in QEMU user-mode NAT) ignore RELEASE and have a
+  fixed lease pool. If a freshly generated address receives no lease, `mac random`
+  may explicitly report reuse of a randomly selected previously leased session
+  MAC (different from the current and original addresses). The server must
+  confirm its IP again; KOs never assumes ownership of the former IP. The
+  bounded history is cleared on link changes and DHCP server changes.
+- If renewal fails, KOs reapplies the previous MAC and requests a lease again.
+  If that also fails, it reports an unconfigured interface and networkd retries;
+  it does not announce a released or guessed lease. `mac restore` never substitutes
+  another MAC. Static IPv4 settings are retained and send no DHCP packets.
+  Existing connections can be interrupted. Run
+  `cmake --build <build-dir> --target mac-dhcp-test` for the isolated QEMU
+  rotation and recovery regression.
 - This controls KOs Ethernet frames on the local link, not the public IP,
   browser identity or the physical host's adapter when KOs runs in a VM.
 

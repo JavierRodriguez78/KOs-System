@@ -21,6 +21,69 @@ MENU = bytes.fromhex("e2e8f0")
 ERROR = bytes.fromhex("ffae9f")
 BORDER = bytes.fromhex("587ea1")
 BACKGROUND = bytes.fromhex("22344d")
+INK = bytes.fromhex("e9f0fd")
+ACTIVE_STRIPE = bytes.fromhex("37bfae")
+CHROME = bytes.fromhex("121c2c")
+ADDRESS_FOCUS = bytes.fromhex("315070")
+CLIENT_WIDTH = 320
+
+
+def active_browser_origin(frame):
+    """Guest FOCUS_IN paints the stripe; tolerate the composited mouse pointer."""
+    width, height, _ = frame
+    for title in ("Start page", "Offline guide", "About KOs Browser", "Local media"):
+        pos = glyph_text_origin(frame, title, ACCENT, 1)
+        if pos is None:
+            continue
+        x, y = pos[0] - 12, pos[1] - 68
+        if not (x >= 0 and y >= 0 and x + CLIENT_WIDTH <= width and y + 34 < height):
+            continue
+        # The QEMU mouse pointer may cover a few pixels of either stripe row.
+        # The inactive stripe is a different color across the full client.
+        if (all(sum(pixel(frame, x + dx, y + row) == ACTIVE_STRIPE
+                    for dx in range(CLIENT_WIDTH)) >= CLIENT_WIDTH - 20 for row in (0, 1))
+                and sum(pixel(frame, x + dx, y + 4) == CHROME
+                        for dx in range(CLIENT_WIDTH)) >= CLIENT_WIDTH - 20):
+            return x, y
+    return None
+
+
+def focused_address_is(frame, value):
+    """Prove clear/focus and every typed glyph, including no extra characters."""
+    if len(value) >= 35 or any(not 32 <= ord(ch) < 128 for ch in value):
+        raise ValueError("address fixture exceeds the visible field")
+    origin = active_browser_origin(frame)
+    if origin is None:
+        return False
+    x, y = origin
+    if pixel(frame, x + 12, y + 10) != ADDRESS_FOCUS:
+        return False
+    # The underline locates the actual cursor. Exact glyph/background checks
+    # reject a partial URL, an appended URL, or an unfocused stale frame.
+    if not all(pixel(frame, x + 18 + len(value) * 8 + dx, y + 26) == ACCENT
+               for dx in range(7)):
+        return False
+    glyphs = [screen_helpers.GLYPHS[ord(ch) - 32] for ch in value]
+    for row in range(8):
+        for col in range(35 * 8):
+            idx, bit = divmod(col, 8)
+            ink = idx < len(glyphs) and glyphs[idx][row] & (1 << bit)
+            if pixel(frame, x + 18 + col, y + 17 + row) != (INK if ink else ADDRESS_FOCUS):
+                return False
+    return True
+
+
+def enter_address(shot, type_text, key, value):
+    wait(lambda: active_browser_origin(shot()), "active browser keyboard focus")
+    key("ctrl", "l")
+    wait(lambda: focused_address_is(shot(), ""), "Ctrl+L cleared and focused the address field")
+    # Keep the original Spanish keyboard mapping and all navigation checks.
+    for part in value.split(":")[:-1]:
+        type_text(part)
+        key(*kos_keys.keys(":"))
+    type_text(value.split(":")[-1])
+    wait(lambda: focused_address_is(shot(), value), "exact typed address before Enter: " + value)
+    key("ret")
 
 
 class Browser:
@@ -59,12 +122,7 @@ class Browser:
                 time.sleep(0.14)
 
         def address(s):
-            key("ctrl", "l")
-            for part in s.split(":")[:-1]:
-                type_text(part)
-                key(*kos_keys.keys(":"))
-            type_text(s.split(":")[-1])
-            key("ret")
+            enter_address(shot, type_text, key, s)
 
         def command(s):
             type_text(s)

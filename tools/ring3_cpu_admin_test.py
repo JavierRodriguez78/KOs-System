@@ -50,9 +50,10 @@ int main(void){
         if self.mode=="foreign":
             for name in ("cpuquota","/bin/cpuquota.uelf"):
                 command(name+" on","install matching /bin/cpuquota.uelf",False)
-            command("cpuadapt","mode=observe")
+            command("cpuadapt","mode=learn")
             return
         if self.mode=="handoff":
+            command("cpuadapt observe","result=observe mode=observe")
             command("cpuquota on","result=on enabled=1")
             command("cpuquota sweep 6","result=sweep")
             time.sleep(1)
@@ -63,6 +64,7 @@ int main(void){
             assert "cpuquota-sweep: stopped" in self.serial.read_text(errors="replace")
             return
         if self.mode=="reboot":
+            command("cpuadapt observe","result=observe mode=observe")
             command("cpuquota on","result=on enabled=1")
             command("cpuquota -10 60","result=ok enabled=1 quota_pct=90.0")
             at=len(self.serial.read_text(errors="replace"))
@@ -73,12 +75,17 @@ int main(void){
             time.sleep(.7)
             for part in ("root","root"):enter(part)
             wait(prompt,"root prompt after reboot",30)
-            command("cpuquota","enabled=0 quota_pct=100.0")
-            command("cpuadapt","mode=observe")
+            # KOs learns again from boot (#475): the rule in charge, at 100%
+            command("cpuquota","enabled=1 quota_pct=100.0")
+            command("cpuadapt","mode=learn")
             return
+        # Learning by default (#475): the rule holds the quota, nobody else may
+        command("cpuquota","enabled=1 quota_pct=100.0")
+        command("/bin/cpuadapt.uelf","mode=learn")
+        command("cpuquota -10 3","result=refused")
+        command("cpuadapt active model","result=refused mode=learn")
+        command("cpuadapt observe","result=observe mode=observe")
         command("cpuquota","enabled=0 quota_pct=100.0")
-        command("/bin/cpuadapt.uelf","mode=observe")
-        command("cpuadapt active model","result=refused mode=observe")
         command("cpuadapt log 2","cpuadapt-log:")
         command("cpuquota -7","result=invalid")
         command("cpuquota on extra","result=invalid")
@@ -88,6 +95,7 @@ int main(void){
         command("cpuquota","enabled=1 quota_pct=100.0")
         command("cpuquota off","result=off enabled=0 quota_pct=100.0")
         command("cpuadapt active rule","result=active mode=rule")
+        command("cpuadapt learn","result=learn mode=learn")
         command("cpuadapt observe","result=observe mode=observe")
         command("cpuquota","enabled=0 quota_pct=100.0")
         enter("su user user");account="user";wait(prompt,"ordinary user")
@@ -95,7 +103,7 @@ int main(void){
         command("cpuadapt","mode=observe")
         command("cpuadapt log 1","cpuadapt-log:")
         for cmd in ("cpuquota on","cpuquota -10 60","cpuquota sweep 6",
-                    "cpuadapt off","cpuadapt active rule","cpuadapt model file /model.mdl","cpuadapt fault gpu"):
+                    "cpuadapt off","cpuadapt active rule","cpuadapt learn","cpuadapt model file /model.mdl","cpuadapt fault gpu"):
             command(cmd,"denied (root foreground required)",False)
         command("cpuquota","enabled=0 quota_pct=100.0")
         enter("su root root");account="root";wait(prompt,"root session")

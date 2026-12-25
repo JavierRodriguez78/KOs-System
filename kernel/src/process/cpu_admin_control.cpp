@@ -1,10 +1,13 @@
 #include <process/cpu_admin_control.hpp>
 #include <process/cpu_adaptive_service.hpp>
+#include <process/cpu_experience_service.hpp>
+#include <process/cpu_learn_service.hpp>
 #include <process/cpu_quota_control.hpp>
 #include <process/cpu_model_runner.hpp>
 #include <drivers/gpu/virtio_gpu.hpp>
 #include <memory/heap.hpp>
 #include <lib/stdio.hpp>
+#include <console/logger.hpp>
 #include <kos/user_syscall.h>
 #include <lib/string.hpp>
 
@@ -43,10 +46,18 @@ int32_t FormatCpuAdmin(const kos_cpu_admin_request_t& req,const adaptive::Record
             case CPU_ADAPT_OFF:ad::Stop();result="off";break;
             case CPU_ADAPT_OBSERVE:ad::SetCharge(ad::Charge::Nobody);result="observe";break;
             case CPU_ADAPT_RULE:result=ad::SetCharge(ad::Charge::Rule)?"active":"refused";break;
-            case CPU_ADAPT_MODEL:result=ad::SetCharge(ad::Charge::Model)?"active":"refused";break;
+            case CPU_ADAPT_LEARN:result=ad::SetCharge(ad::Charge::Rule,true)?"learn":"refused";break;
+            case CPU_ADAPT_TRAIN:kos::process::learn::TrainNow();result="train";break;
+            case CPU_ADAPT_TRAIN_STOP:kos::process::learn::StopRun();result="train-stop";break;
+            case CPU_ADAPT_MODEL:   // #478: the learned weights, without waiting for the evaluation
+                result=ad::HandOver()?"active":"refused";
+                if(result[0]=='a')kos::console::Logger::Log("CPU adaptive control: the model takes the quota (asked)");
+                break;
+            case CPU_ADAPT_SHADOW:kos::process::learn::EvaluateNow();result="shadow";break;
             case CPU_ADAPT_NONE:ad::UseModel(ad::ModelSource::None);result="model";break;
             case CPU_ADAPT_TEST:ad::UseModel(ad::ModelSource::Test);result="model";break;
             case CPU_ADAPT_BAD:ad::UseModel(ad::ModelSource::Bad);result="model";break;
+            case CPU_ADAPT_PREVIOUS:kos::process::learn::RollBack();result="previous";break;
             case CPU_ADAPT_FILE:ad::UseModelFile(req.path);result="model";break;
             case CPU_ADAPT_AUTO:fm::SetMode(ad::RunMode::Auto);result="run";break;
             case CPU_ADAPT_CPU:fm::SetMode(ad::RunMode::Cpu);result="run";break;
@@ -68,6 +79,16 @@ int32_t FormatCpuAdmin(const kos_cpu_admin_request_t& req,const adaptive::Record
             auto res=vgd::VirtioGpuDriver::ResourceStats();
             kos::sys::snprintf(line+k,size-k," heap_kib=%u gpu_resources=%u gpu_resource_kib=%u gpu_device_kib=%u",
                 kos::memory::Heap::Used()/1024,res.resources,res.bytes/1024,res.device_bytes/1024);
+        }
+        k=kos::lib::String::strlen((const int8_t*)line);
+        if(k+2<size) {
+            line[k++]=' ';
+            kos::process::experience::Format(kos::process::experience::Get(),line+k,size-k);
+        }
+        k=kos::lib::String::strlen((const int8_t*)line);
+        if(k+2<size) {
+            line[k++]=' ';
+            kos::process::learn::Format(kos::process::learn::Get(),line+k,size-k);
         }
     }
     unsigned n=kos::lib::String::strlen((const int8_t*)line);

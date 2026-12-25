@@ -65,6 +65,109 @@ def glyph_run_origin(frame, char):
     return glyph_text_origin(frame, char * 18)
 
 
+TAB_ACCENT = bytes.fromhex("5eead4")
+PROMPT_USER = bytes.fromhex("55ff55")
+PROMPT_MARKER = bytes.fromhex("55ffff")
+TAB_WIDTH = 116
+ROOT_PROMPT = "root@kos:/# "
+
+
+def focused_terminal_input(frame, first_tab, tab_index, value):
+    """Match the selected terminal's *live* root prompt and exact input.
+
+    The inverse 8x16 cursor block is painted only for a focused terminal
+    outside a foreground panel. The historical prompt alone is not enough.
+    The client border clips column zero, so ignore only that pixel column.
+    """
+    if any(not 32 <= ord(ch) < 127 for ch in value):
+        raise ValueError("terminal input fixture must be printable ASCII")
+    w, h, _ = frame
+    x, y = first_tab
+    tab_x = x + tab_index * TAB_WIDTH
+    if not (tab_index in (0, 1) and x >= 1 and y >= 0
+            and tab_x + TAB_WIDTH - 1 <= w and y + 2 < h):
+        return False
+    if not all(pixel(frame, tab_x + dx, y + dy) == TAB_ACCENT
+               for dy in (0, 1) for dx in range(TAB_WIDTH - 1)):
+        return False
+    left = x - 1
+    text = ROOT_PROMPT + value
+    cursor = left + len(text) * 8
+    if len(text) >= 80 or cursor + 8 > w:
+        return False
+
+    def glyph_at(ch, color, col, gy):
+        glyph = GLYPHS[ord(ch) - 32]
+        gx = left + col * 8
+        return all((pixel(frame, gx + b, gy + r) == color)
+                   == bool(glyph[r // 2] & (1 << b))
+                   for r in range(16) for b in range(1 if col == 0 else 0, 8))
+
+    # The fixture creates an 80x25 terminal with the tall font. Old prompts
+    # can still be above it; the exact cursor position identifies the live one.
+    for gy in range(y + 2, min(y + 2 + 25 * 16, h - 15), 16):
+        if not all(pixel(frame, cursor + dx, gy + dy) == FG
+                   for dy in range(16) for dx in range(8)):
+            continue
+        if all(glyph_at(ch, PROMPT_USER if col < 4 else
+                        PROMPT_MARKER if col == 10 else FG, col, gy)
+               for col, ch in enumerate(text)):
+            return True
+    return False
+
+
+def submit_terminal_command(shot, type_text, key, first_tab, tab_index, value):
+    """Prove readiness and echo each key before submitting; never retry a key."""
+    wait(lambda: focused_terminal_input(shot(), first_tab, tab_index, ""),
+         f"tab {tab_index + 1} focused shell prompt")
+    for end, ch in enumerate(value, 1):
+        type_text(ch)
+        wait(lambda: focused_terminal_input(shot(), first_tab, tab_index, value[:end]),
+             f"tab {tab_index + 1} command input {value[:end]!r}", 5)
+    key("ret")
+
+
+
+def vga_text(data):
+    """Decode the visible 80x25 VGA text cells, ignoring their attributes."""
+    if len(data) != 4000:
+        raise RuntimeError("Incomplete VGA text screen")
+    cells = data[::2]
+    return "\n".join(cells[i:i+80].decode("ascii", "replace").rstrip()
+                     for i in range(0, len(cells), 80))
+
+
+def text_login(screen, type_text, key):
+    """Log in once, only when the guest has acknowledged each input.
+
+    Serial boot messages precede the usable VGA login prompt and can also
+    interleave with other CPUs' logs. Match the last visible nonempty line,
+    not a historical prompt. Password feedback is masked by the guest.
+    """
+    deadline = time.monotonic() + 25
+
+    def expect(value, description, budget=25):
+        def match():
+            lines = screen().rstrip().splitlines()
+            return bool(lines) and lines[-1] == value.rstrip()
+        remaining = min(budget, deadline - time.monotonic())
+        if remaining <= 0:
+            raise RuntimeError(f"Timed out: {description}")
+        wait(match, description, remaining)
+
+    expect("KOS login:", "visible text login prompt")
+    for end, char in enumerate("root", 1):
+        type_text(char)
+        expect("KOS login: " + "root"[:end], "text login username echo", 5)
+    key("ret")
+    expect("Password:", "visible text password prompt")
+    for end, char in enumerate("root", 1):
+        type_text(char)
+        expect("Password: " + "*" * end, "text login masked password echo", 5)
+    key("ret")
+    expect(ROOT_PROMPT, "authenticated root prompt")
+
+
 @measured("test", "shell-scrollback")
 def run(iso, seed, graphical, temp, clock=False, tabs=False, trace_fd=None, trace_hops=None, trace_geo=None, demo=False, graphics_demos=False, scenario=None, top_panel=False, clear_shell=False, legacy=False):
     disk, serial, qmp, dump = (temp / n for n in ("scratch.img", "serial.log", "qmp.sock", "screen"))
@@ -155,11 +258,14 @@ def run(iso, seed, graphical, temp, clock=False, tabs=False, trace_fd=None, trac
                         for k in ("down",) * entry + ("ret",):
                             key(k)
                     if not graphical:
-                        wait(lambda: "Starting text shell" in log(), "text shell")
-                        time.sleep(0.7)
-                        for part in ("root", "root"):
-                            type_text(part)
-                            key("ret")
+                        def login_screen():
+                            q("pmemsave", val=0xB8000, size=4000, filename=str(dump))
+                            return vga_text(dump.read_bytes())
+                        try:
+                            text_login(login_screen, type_text, key)
+                        except RuntimeError:
+                            print("VGA at text login failure:\n" + login_screen(), flush=True)
+                            raise
                     else:
                         wait(lambda: "BOOT STAGE: Complete" in log(), "graphical boot", 55)
                         for k in ("tab", *"root", "ret"):
@@ -277,23 +383,30 @@ def run(iso, seed, graphical, temp, clock=False, tabs=False, trace_fd=None, trac
                             def panel_visible(label):
                                 return glyph_text_origin(shot(), label, FG, 2)
 
-                            command("kcurses")
+                            def submit(tab, line):
+                                submit_terminal_command(shot, type_text, key, (x, y), tab, line)
+
+                            def ready(tab):
+                                return focused_terminal_input(shot(), (x, y), tab, "")
+
+                            submit(0, "kcurses")
                             wait(lambda: panel_visible("Pulsa Q o Intro."), "first tab waiting")
                             click(x + 126, y - 10)
                             wait(lambda: (pos := tab_origin()) and pos[0] == x + 116, "second tab selected")
-                            command("/bin/kcurses.uelf")
+                            submit(1, "/bin/kcurses.uelf")
                             wait(lambda: panel_visible("Pulsa Q o Intro."), "second tab waiting")
                             key("q")
                             wait(lambda: text_visible("cursers: fin"), "second tab exits")
-                            command("echo secondready")
-                            wait(lambda: text_visible("secondready"), "second tab prompt returned")
+                            submit(1, "echo secondready")
+                            wait(lambda: text_visible("secondready") and ready(1), "second tab prompt returned")
                             click(x + 15, y - 10)
                             wait(lambda: (pos := tab_origin()) and pos[0] == x, "first tab selected again")
-                            assert panel_visible("Pulsa Q o Intro.") and not text_visible("cursers: fin")
+                            wait(lambda: panel_visible("Pulsa Q o Intro."), "first tab panel still waiting")
+                            assert not text_visible("cursers: fin")
                             key("q")
                             wait(lambda: text_visible("cursers: fin"), "first tab gets its own Q")
-                            command("echo firstready")
-                            wait(lambda: text_visible("firstready"), "first tab prompt returned")
+                            submit(0, "echo firstready")
+                            wait(lambda: text_visible("firstready") and ready(0), "first tab prompt returned")
                             q("quit")
                             vm.wait(timeout=8)
                             print("Console demo: PASS (two terminal tabs; one Q stops only its own program)")

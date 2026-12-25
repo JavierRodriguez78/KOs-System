@@ -2,6 +2,7 @@
 #define KOS_SERVICES_NETWORK_MANAGER_HPP
 
 #include <services/service.hpp>
+#include <net/netstack.hpp>
 
 namespace kos {
     namespace services {
@@ -105,7 +106,8 @@ namespace kos {
             static void StartWorker();
 
             // CPU 0, terminal/root only. Returns a printable status on failure.
-            static const char* ChangeMac(const uint8_t mac[6]);
+            // Only random changes pass reused; exact restore must never substitute another MAC.
+            static const char* ChangeMac(const uint8_t mac[6], bool* reused = nullptr);
 
         private:
 
@@ -128,6 +130,7 @@ namespace kos {
             * @return True if a lease was obtained (cfg_ is filled from it)
             */
             bool runDhcp(bool recovery = false);
+            void rememberDhcpMac();
             void publishConfig();
 
             /*
@@ -149,7 +152,15 @@ namespace kos {
             */
             NetConfig cfg_{};
             bool dhcp_configured_ = false;
+            kos::net::stack::DhcpLease dhcp_lease_{};
             char configured_dns_[16]{};
+            // Volatile, session-only list of random identities that DHCP has
+            // accepted on this link/server. Never reuse an IP without a fresh ACK.
+            static constexpr unsigned kKnownMacs = 16;
+            uint8_t known_macs_[kKnownMacs][6]{};
+            unsigned known_mac_count_ = 0, known_mac_next_ = 0;
+            uint32_t known_server_ = 0;
+            bool dhcp_retry_requested_ = false;
             
             // Optional worker thread so the service is visible in 'top'
             /*
