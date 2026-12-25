@@ -120,19 +120,46 @@ bool NetworkManagerService::runDhcp(bool recovery) {
     // The stack runs unconfigured (accepting any destination) during the exchange.
     kos::net::stack::Init(0, 0, 0, 0);
     kos::net::stack::DhcpLease lease{};
+    dhcp_lease_ = {};
     if (!kos::net::stack::Dhcp(&lease, 6000)) {
         Logger::Log(recovery ? "NetworkManager: DHCP recovery did not get a lease" :
                                "NetworkManager: DHCP: no answer, using defaults");
         return false;
     }
+    dhcp_lease_ = lease;
     ip_to_str(lease.ip, cfg_.ip, sizeof(cfg_.ip));
     ip_to_str(lease.mask, cfg_.mask, sizeof(cfg_.mask));
+    cfg_.gw[0] = 0;
+    String::strncpy((int8_t*)cfg_.dns, (const int8_t*)configured_dns_, sizeof(cfg_.dns) - 1);
     if (lease.gateway) ip_to_str(lease.gateway, cfg_.gw, sizeof(cfg_.gw));
     if (lease.dns && cfg_.dns[0] == 0) ip_to_str(lease.dns, cfg_.dns, sizeof(cfg_.dns));
+    rememberDhcpMac();
     char srv[16];
     kos::net::stack::FormatIp(lease.server, srv);
     Logger::LogKV("NetworkManager: DHCP lease from", srv);
     return true;
+}
+
+namespace {
+bool same_mac(const uint8_t* a, const uint8_t* b) {
+    for (unsigned i = 0; i < 6; ++i) if (a[i] != b[i]) return false;
+    return true;
+}
+}
+
+void NetworkManagerService::rememberDhcpMac() {
+    if (known_server_ != dhcp_lease_.server) {
+        known_server_ = dhcp_lease_.server;
+        known_mac_count_ = known_mac_next_ = 0;
+    }
+    uint8_t active[6], original[6];
+    if (!known_server_ || !kos_nic_get_mac(active) || !kos_nic_get_original_mac(original) ||
+        same_mac(active, original) || (active[0] & 3u) != 2u) return;
+    for (unsigned i = 0; i < known_mac_count_; ++i)
+        if (same_mac(active, known_macs_[i])) return;
+    for (unsigned i = 0; i < 6; ++i) known_macs_[known_mac_next_][i] = active[i];
+    known_mac_next_ = (known_mac_next_ + 1) % kKnownMacs;
+    if (known_mac_count_ < kKnownMacs) ++known_mac_count_;
 }
 
 bool NetworkManagerService::tryDhcpStub() {
@@ -270,7 +297,8 @@ public:
 };
 }
 
-const char* NetworkManagerService::ChangeMac(const uint8_t mac[6]) {
+const char* NetworkManagerService::ChangeMac(const uint8_t mac[6], bool* reused) {
+    if (reused) *reused = false;
     const auto* actor = GetUserService();
     if (!actor || !actor->IsSuperuser()) return "Changing the address requires root.";
     auto* self = s_self;
@@ -280,37 +308,90 @@ const char* NetworkManagerService::ChangeMac(const uint8_t mac[6]) {
 
     uint8_t previous[6];
     if (!kos_nic_get_mac(previous)) return "No supported Ethernet adapter.";
-    bool same = true;
-    for (int i = 0; i < 6; ++i) if (mac[i] != previous[i]) same = false;
-    if (same) return nullptr;
+    if (same_mac(mac, previous)) return nullptr;
 
-    const auto old = self->cfg_;
-    const bool dynamic = self->dhcp_configured_;
-    if (!kos::net::stack::ChangeLinkMac(mac, dynamic)) return "The adapter could not apply the MAC.";
-    if (dynamic) {
-        auto cfg = GetInterface();
-        cfg.up = false;
-        SetInterface(cfg);
-        self->cfg_.ip[0] = self->cfg_.gw[0] = 0;
-        if (!self->runDhcp()) {
-            if (!kos::net::stack::ChangeLinkMac(previous, true)) {
-                // Do not publish the old address under a different MAC.
-                self->cfg_.mask[0] = self->cfg_.dns[0] = 0;
-                self->publishConfig();
-                self->writeStateFiles();
-                return "DHCP failed and the adapter could not restore the previous MAC.";
-            }
-            self->cfg_ = old;
-            self->publishConfig();
-            kos::net::stack::AnnounceAddress();
-            return "DHCP did not respond; the previous MAC and IP were restored.";
-        }
-        String::strncpy((int8_t*)self->cfg_.mode, (const int8_t*)"dhcp", sizeof(self->cfg_.mode)-1);
+    if (!self->dhcp_configured_) {
+        if (!kos::net::stack::ChangeLinkMac(mac, false)) return "The adapter could not apply the MAC.";
+        self->publishConfig();
+        self->writeStateFiles();
+        kos::net::stack::AnnounceAddress();
+        return nullptr;
     }
+
+    // DHCPRELEASE must be sent before changing the MAC or discarding the IP.
+    // It is unacknowledged; some virtual DHCP servers ignore it. In either
+    // case the previous IP must not be blindly restored after this point.
+    if (self->dhcp_lease_.ip) {
+        if (!kos::net::stack::ReleaseDhcp(self->dhcp_lease_))
+            Logger::Log("NetworkManager: could not transmit DHCP RELEASE");
+        self->dhcp_lease_ = {};
+    }
+
+    auto cfg = GetInterface();
+    cfg.up = false;
+    SetInterface(cfg);
+    self->cfg_.ip[0] = self->cfg_.mask[0] = self->cfg_.gw[0] = 0;
+    String::strncpy((int8_t*)self->cfg_.dns, (const int8_t*)self->configured_dns_,
+                    sizeof(self->cfg_.dns) - 1);
+
+    auto apply = [](const uint8_t candidate[6]) {
+        uint8_t current[6];
+        return kos_nic_get_mac(current) &&
+            (same_mac(candidate, current) || kos::net::stack::ChangeLinkMac(candidate, true));
+    };
+    auto publish_lease = [self]() {
+        String::strncpy((int8_t*)self->cfg_.mode, (const int8_t*)"dhcp", sizeof(self->cfg_.mode)-1);
+        __atomic_store_n(&self->dhcp_retry_requested_, false, __ATOMIC_RELEASE);
+        self->publishConfig();
+        self->writeStateFiles();
+        kos::net::stack::AnnounceAddress();
+    };
+
+    const bool applied = apply(mac);
+    if (applied && self->runDhcp()) {
+        publish_lease();
+        return nullptr;
+    }
+
+    // QEMU user-mode NAT, for example, has a fixed lease pool and may ignore
+    // RELEASE. For "random" only, sample previously accepted session MACs
+    // in the order selected by the new random bits. Reacquire from the server,
+    // never claim or assign an IP on our own. Do not substitute on "restore".
+    if (applied && reused && self->known_mac_count_) {
+        const unsigned count = self->known_mac_count_;
+        const uint32_t mix = (uint32_t(mac[1]) << 24) | (uint32_t(mac[2]) << 16) |
+                             (uint32_t(mac[3]) << 8) | uint32_t(mac[4]);
+        unsigned tries = 0;
+        for (unsigned i = 0; i < count && tries < 2; ++i) {
+            uint8_t candidate[6];
+            const unsigned index = (mix % count + i) % count;
+            for (unsigned j = 0; j < 6; ++j) candidate[j] = self->known_macs_[index][j];
+            if (same_mac(candidate, previous) || same_mac(candidate, mac)) continue;
+            ++tries;
+            if (apply(candidate) && self->runDhcp()) {
+                publish_lease();
+                *reused = true;
+                return nullptr;
+            }
+        }
+    }
+
+    // No alternative worked. Restore the exact previous MAC and obtain a new
+    // ACK for it, because the old lease may have been released. If that fails,
+    // leave the interface unconfigured and allow networkd to keep retrying.
+    const bool restored = apply(previous);
+    if (restored && self->runDhcp(true)) {
+        publish_lease();
+        return applied ? "DHCP did not respond for the new MAC; previous MAC restored and DHCP lease reacquired."
+                       : "The adapter could not apply the MAC; previous DHCP lease reacquired.";
+    }
+    self->dhcp_lease_ = {};
+    self->cfg_.ip[0] = self->cfg_.mask[0] = self->cfg_.gw[0] = self->cfg_.dns[0] = 0;
     self->publishConfig();
     self->writeStateFiles();
-    kos::net::stack::AnnounceAddress();
-    return nullptr;
+    __atomic_store_n(&self->dhcp_retry_requested_, true, __ATOMIC_RELEASE);
+    return restored ? "DHCP did not respond; previous MAC restored without an IP. DHCP recovery pending."
+                    : "Could not restore the previous MAC or obtain a lease. DHCP recovery pending.";
 }
 
 // Static members
@@ -375,6 +456,10 @@ void NetworkManagerService::worker_trampoline() {
     bool dhcp_pending = false;
     for (;;) {
         Service();
+        if (__atomic_exchange_n(&self->dhcp_retry_requested_, false, __ATOMIC_ACQ_REL)) {
+            dhcp_pending = true;
+            dhcp_retry_at = 0;
+        }
         E1000Driver::Health health{};
         const bool present = ReadHealth(health);
         if (present && health.generation != link_generation) {
@@ -395,6 +480,9 @@ void NetworkManagerService::worker_trampoline() {
                 }
                 next_lookup = 0;
                 if (recovering) {
+                    self->dhcp_lease_ = {};
+                    self->known_server_ = 0;
+                    self->known_mac_count_ = self->known_mac_next_ = 0;
                     self->cfg_.ip[0] = self->cfg_.mask[0] = self->cfg_.gw[0] = 0;
                     String::strncpy((int8_t*)self->cfg_.dns, (const int8_t*)self->configured_dns_,
                                     sizeof(self->cfg_.dns) - 1);
@@ -410,7 +498,10 @@ void NetworkManagerService::worker_trampoline() {
         if (present && health.online && dhcp_pending && kos::net::stack::NowUs() >= dhcp_retry_at) {
             ConfigLease lease;
             if (lease) {
-                if (self->runDhcp(true)) {
+                if (self->dhcp_lease_.ip && self->cfg_.ip[0]) {
+                    // A serialized manual MAC change already obtained a lease.
+                    dhcp_pending = false;
+                } else if (self->runDhcp(true)) {
                     String::strncpy((int8_t*)self->cfg_.mode, (const int8_t*)"dhcp",
                                     sizeof(self->cfg_.mode)-1);
                     self->publishConfig();

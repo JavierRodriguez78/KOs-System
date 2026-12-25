@@ -2020,9 +2020,14 @@ if(KOS_E1000_RX_TEST)
         DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 endif()
 
+add_custom_target(mac-dhcp-test
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/mac_dhcp_test.py" "${ISO_OUT}" "${KOS_SEED}"
+    DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+
 if(KOS_E1000_RECOVERY_TEST)
     add_custom_target(e1000-recovery-test
         COMMAND python3 "${KOS_ROOT_DIR}/../tools/e1000_recovery_test.py" "${ISO_OUT}" "${KOS_SEED}"
+        COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/mac_dhcp_test.py" "${ISO_OUT}" "${KOS_SEED}"
         DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 endif()
 
