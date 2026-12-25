@@ -157,6 +157,46 @@ class EvidenceTests(unittest.TestCase):
         self.assertNotIn("|fake|",text)
 
 
+class TelemetrySerialTests(unittest.TestCase):
+    def test_partial_core_row_not_counted_until_newline(self):
+        from ring3_cpustat_bin_test import completed_serial_lines, snapshot_rows
+        with tempfile.TemporaryDirectory() as work:
+            serial = Path(work)/"serial.log"
+            serial.write_bytes(b"boot complete\r\ncpustat: seq=13 cpus=1 ticks=99 bg_ticks=0\r\n"
+                               b"cpustat-core: seq=13 cpu=0 state=online busy=78 idle=21 bg=0 cpu_pct")
+            # This exact tail previously satisfied the row count and then
+            # raised KeyError on the unfinished cpu_pct field.
+            self.assertIsNone(snapshot_rows(completed_serial_lines(serial), 1, 1, 1))
+            with serial.open("ab") as stream:
+                stream.write(b"=78.8 bg_pct=0.0\r")
+            self.assertIsNone(snapshot_rows(completed_serial_lines(serial), 1, 1, 1))
+            with serial.open("ab") as stream:
+                stream.write(b"\n")
+            rows, cores = snapshot_rows(completed_serial_lines(serial), 1, 1, 1)
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(cores[0]["cpu_pct"], "78.8")
+            self.assertEqual(cores[0]["bg_pct"], "0.0")
+
+    def test_multicore_snapshot_waits_and_does_not_hide_bad_complete_row(self):
+        from ring3_cpustat_bin_test import completed_serial_lines, snapshot_rows
+        with tempfile.TemporaryDirectory() as work:
+            serial = Path(work)/"serial.log"
+            serial.write_bytes(b"cpustat: seq=1 cpus=4 ticks=100 bg_ticks=0\n"
+                + b"".join(f"cpustat-core: seq=1 cpu={n} state=online busy=1 idle=24 bg=0 cpu_pct=4.0 bg_pct=0.0\n".encode() for n in range(3))
+                + b"cpustat-core: seq=1 cpu=3 state=online busy=1 idle=24 bg=0")
+            self.assertIsNone(snapshot_rows(completed_serial_lines(serial), 0, 1, 4))
+            with serial.open("ab") as stream:
+                stream.write(b"\n")
+            _, cores = snapshot_rows(completed_serial_lines(serial), 0, 1, 4)
+            self.assertEqual(len(cores),4)
+            self.assertNotIn("cpu_pct", cores[-1])
+            # Completed malformed telemetry must still be rejected by the
+            # original field validation rather than silently filtered out.
+            with self.assertRaises(KeyError):
+                float(cores[-1]["cpu_pct"])
+
+
+
 class WorkflowBudgetTests(unittest.TestCase):
     def test_concurrency_scoped_to_same_pr_new_commit_and_evidence(self):
         root=TOOLS.parent / ".github" / "workflows"

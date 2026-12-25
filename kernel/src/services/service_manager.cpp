@@ -6,6 +6,7 @@
 #include <services/network_manager.hpp>
 #include <services/user_service.hpp>
 #include <application/init/service.hpp>
+#include <process/cpu_adaptive_service.hpp>
 #include <fs/filesystem.hpp>
 #include <lib/string.hpp>
 #include <lib/libc/string.h>
@@ -150,6 +151,12 @@ void ServiceManager::ApplyConfig() {
             s_debugCfg = (String::strcmp((const char*)val, "on") == 0 ||
                           String::strcmp((const char*)val, "true") == 0 ||
                           String::strcmp((const char*)val, "1") == 0);
+            continue;
+        }
+
+        // Settings of the adaptive CPU service (#475)
+        if (starts_with(key, "cpuadapt.")) {
+            if (!kos::process::adaptive::Configure(key, val)) Logger::LogKV("services.cfg: unknown setting", key);
             continue;
         }
 
