@@ -3,7 +3,9 @@
 handshake-only mode (kernel/user/web_tls.c) and the certificate report
 (kernel/user/cert_report.c), built natively against the pinned Mbed TLS and
 run against local TLS 1.3 servers with laboratory certificates: valid, expired,
-wrong name, self-signed, no clock, and an address without SNI. Offline.
+wrong name, self-signed, no clock, and an address without SNI. Also Mozilla's
+restrictions of a KCA2 bundle (tools/mozilla_roots.py): a root's distrust
+date and imposed name constraints, inspected and in a strict handshake. Offline.
 
 usage: ipinfo_cert_host_test.py MBEDTLS_ARCHIVE [--internet]
        --internet also inspects www.example.org:443 (needs the network)
@@ -27,8 +29,10 @@ sys.path.insert(0, str(ROOT / "tools"))
 sys.dont_write_bytecode = True
 from kos_tls_lib import SHA256, VERSION, SOURCES, INCLUDES   # noqa: E402
 import web_ca_bundle                                          # noqa: E402
+import mozilla_roots                                          # noqa: E402
 
 FLAGS_EXPIRED, FLAGS_CN, FLAGS_NOT_TRUSTED, FLAGS_FUTURE = 0x01, 0x04, 0x08, 0x200
+FLAGS_DISTRUSTED, FLAGS_NAME_CONSTRAINT = 0x01000000, 0x02000000    # web_tls.h
 
 
 def run(*args, **kw):
@@ -104,7 +108,50 @@ def make_pki(out):
     bundle = web_ca_bundle.pack([der.read_bytes()])
     kca = out / "roots.kca"
     kca.write_bytes(bundle)
+    (out / "ca.der.bin").write_bytes(der.read_bytes())
     return kca, hashlib.sha256(bundle).hexdigest(), leaves
+
+
+def kca2(out, name, root, *rules):
+    """A KCA2 laboratory bundle: the lab root with these (tag, value) rules"""
+    data = mozilla_roots.pack([(root, b"".join(bytes([tag, len(v)]) + v for tag, v in rules))])
+    path = out / f"{name}.kca"
+    path.write_bytes(data)
+    return path, hashlib.sha256(data).hexdigest()
+
+
+def serve_once(leaf):
+    """A TLS 1.3 server for one connection; returns (port, thread)"""
+    key, crt = leaf
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    listener.settimeout(8)
+
+    def server():
+        try:
+            with listener, listener.accept()[0] as raw:
+                ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+                ctx.load_cert_chain(crt, key)
+                with ctx.wrap_socket(raw, server_side=True) as conn:
+                    conn.settimeout(3)
+                    conn.recv(16)
+        except (OSError, ssl.SSLError):
+            pass
+    t = threading.Thread(target=server)
+    t.start()
+    return listener.getsockname()[1], t
+
+
+def strict(exe, kca, digest, leaf, identity):
+    """The result code of a strict (verified) handshake"""
+    port, t = serve_once(leaf)
+    p = subprocess.run([str(exe), str(kca), digest, "127.0.0.1", str(port), identity, "strict"],
+                       capture_output=True, text=True, timeout=20)
+    t.join(10)
+    assert p.returncode == 0, p.stderr
+    return int(p.stdout.split("RESULT=")[1].split()[0])
 
 
 def inspect(exe, kca, digest, leaf, identity, clock="clock", expect_sni=None):
@@ -186,10 +233,54 @@ def main():
         assert r["NO_TIME"] == "1" and r["FLAGS"] == "0" and r["COUNT"] == "2", r
         print("no clock: PASS", flush=True)
 
+        # Mozilla's restrictions (KCA2): the same lab root, with rules
+        root = (out / "ca.der.bin").read_bytes()
+        good = leaves["good"]
+        assert strict(exe, kca, digest, good, "tls.test") == 0
+        k, h = kca2(out, "plain", root)
+        assert strict(exe, k, h, good, "tls.test") == 0
+        r = inspect(exe, k, h, good, "tls.test", expect_sni="tls.test")
+        assert r["FLAGS"] == "0" and r["DISTRUST"] == "", r
+        print("KCA2 without rules: PASS", flush=True)
+
+        k, h = kca2(out, "distrusted", root, (1, b"250101000000Z"))
+        r = inspect(exe, k, h, good, "tls.test", expect_sni="tls.test")
+        assert int(r["FLAGS"]) == FLAGS_DISTRUSTED and "Mozilla stopped trusting its root" in r["WHY"], r
+        assert r["DISTRUST"] == "2025-01-01 00:00:00 UTC", r
+        assert strict(exe, k, h, good, "tls.test") != 0
+        k, h = kca2(out, "distrust-later", root, (1, b"491231235959Z"))
+        r = inspect(exe, k, h, good, "tls.test", expect_sni="tls.test")
+        assert r["FLAGS"] == "0" and r["DISTRUST"] == "2049-12-31 23:59:59 UTC", r
+        assert strict(exe, k, h, good, "tls.test") == 0
+        print("root distrusted after a date: PASS (leaf issued before it is kept)", flush=True)
+
+        for permitted, ok in ((b".test", True), (b"tls.test", True), (b".example", False),
+                              (b"ls.test", False), (b".tls.test", False)):
+            k, h = kca2(out, "nc-" + permitted.decode().strip("."), root, (2, permitted))
+            r = inspect(exe, k, h, good, "tls.test", expect_sni="tls.test")
+            flags = int(r["FLAGS"])
+            assert (flags == 0) if ok else (flags == FLAGS_NAME_CONSTRAINT and
+                                            "a name its root may not certify" in r["WHY"]), (permitted, r)
+            assert (strict(exe, k, h, good, "tls.test") == 0) == ok, permitted
+        # Names of other kinds are not constrained by DNS subtrees (RFC 5280)
+        k, h = kca2(out, "nc-ip", root, (2, b".test"))
+        assert inspect(exe, k, h, good, "127.0.0.1")["FLAGS"] == "0"
+        print("imposed name constraints: PASS (.test, exact, other suffix, label boundary)", flush=True)
+
+        for name, rules in (("bad-tag", [(9, b"x")]), ("bad-date", [(1, b"2501010000Z")]),
+                            ("bad-name", [(2, b"Upper.test")]), ("two-dates", [(1, b"250101000000Z")] * 2)):
+            k, h = kca2(out, name, root, *rules)
+            assert strict(exe, k, h, good, "tls.test") != 0, name
+        print("malformed KCA2 rules rejected: PASS", flush=True)
+
+        # The vendored root store converts to the pinned KCA2
+        real = out / "mozilla.kca"
+        run(sys.executable, "-B", ROOT / "tools/mozilla_roots.py",
+            ROOT / "kernel/vendor/mozilla-nss/certdata.txt", real, stdout=subprocess.DEVNULL)
+        assert hashlib.sha256(real.read_bytes()).hexdigest() == mozilla_roots.BUNDLE_SHA256
+        print("Mozilla root store (KCA2): PASS", flush=True)
+
         if len(sys.argv) == 3 and sys.argv[2] == "--internet":
-            pem = ROOT / "kernel/vendor/cacert/cacert-2026-12-03.pem"
-            real = out / "mozilla.kca"
-            run(sys.executable, "-B", ROOT / "tools/web_ca_bundle.py", pem, real)
             ip = socket.gethostbyname("www.example.org")
             p = subprocess.run([str(exe), str(real), hashlib.sha256(real.read_bytes()).hexdigest(), ip, "443",
                                 "www.example.org", "clock"], capture_output=True, text=True, timeout=20)

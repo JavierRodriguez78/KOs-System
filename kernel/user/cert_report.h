@@ -36,5 +36,7 @@ void cert_report_add(void *report, const mbedtls_x509_crt *crt, int depth, uint3
 /* The reasons of `flags` (the whole chain's), comma-separated; "" when none */
 void cert_flags_text(uint32_t flags, char *out, size_t size);
 /* Whole days from `now` to `until` (negative once past) */
+/* "YYYY-MM-DD HH:MM:SS UTC" */
+void cert_time_text(const mbedtls_x509_time *t, char out[24]);
 long cert_days_left(uint64_t now, uint64_t until);
 #endif

@@ -32,6 +32,7 @@ typedef struct {
     char version[16];
     char suite[64];
     char failure[40];             /* error's text when it carries a code */
+    char distrust_after[24];      /* the root's Mozilla distrust date, when it has one */
     cert_report report;
 } ipinfo_cert_answer;
 void ipinfo_cert_inspect(uint32_t address, const char *identity, ipinfo_cert_answer *out);
