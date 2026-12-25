@@ -385,7 +385,11 @@ def run(iso, seed, graphical, temp, clock=False, tabs=False, trace_fd=None, trac
                         # The autostart and default shell are created before
                         # the desktop finishes switching focus after login.
                         time.sleep(1.1)
-                        key("ret")
+                        # Scenarios that verify the actual focused prompt do not
+                        # need an extra Enter during shell startup. Sending it
+                        # while ShowPrompt is drawing can split "root@kos:/# ".
+                        if not getattr(scenario, "skip_boot_enter", False):
+                            key("ret")
                         time.sleep(0.35)
                     execution_mode = "LEGACY" if legacy else "PROTECTED"
                     wait(lambda: f"Execution mode: {execution_mode}" in log(), f"{execution_mode} boot")

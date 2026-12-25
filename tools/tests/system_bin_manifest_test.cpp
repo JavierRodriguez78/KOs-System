@@ -19,7 +19,11 @@ static_assert(Resolve("/home/users/0/portcheck.uelf", true).match == Match::Miss
 static_assert(Resolve("/bin/portch~1.uel", true).match == Match::Missing);
 static_assert(Resolve("/bin/portcheck.elf", true).match == Match::Missing);
 static_assert(Resolve("portcheck.uelf", false).match == Match::Missing);
-static_assert(Resolve("portcheck", false).entry->version == 1);
+static_assert(Resolve("portcheck", false).entry->version == 2);
+static_assert(Resolve("portcheck", false).entry->image == Image::Portcheck);
+static_assert(Resolve("portcheck", false).entry->capability == Capability::RootTcpDiagnostic);
+constexpr Entry WrongPortRole{"portcheck", "/bin/portcheck.uelf", "", "", 2, Capability::RootTcpDiagnostic, Image::HelloUser, Format::Elf32I386, true};
+static_assert(!ValidManifest(&WrongPortRole, 1));
 
 static_assert(Resolve("traceroute", false).entry->capability == Capability::TraceDiagnostic);
 static_assert(Resolve("/BIN/TRACEROUTE.UELF", true).entry->image == Image::Traceroute);
@@ -147,3 +151,11 @@ static_assert(Resolve("/bin/gpucompute.uelf", true).entry->image == Image::Gpuco
 constexpr Entry BadCompute{"badcompute","/bin/badcompute.uelf","","",1,Capability::GpuCompute,Image::Gputri,Format::Elf32I386,true};
 static_assert(!ValidManifest(&BadCompute,1));
 static_assert(Resolve("gpuscene", false).entry->capability == Capability::None);
+
+static_assert(Resolve("ipinfo", false).entry->capability == Capability::Ipinfo);
+static_assert(Resolve("/bin/ipinfo.uelf", true).entry->image == Image::Ipinfo);
+static_assert(Resolve("/home/users/root/ipinfo.uelf", true).match == Match::Missing);
+constexpr Entry WrongIpinfo{"ipinfo", "/bin/ipinfo.uelf", "", "", 1, Capability::Ipinfo, Image::Portcheck, Format::Elf32I386, true};
+static_assert(!ValidManifest(&WrongIpinfo,1));
+constexpr Entry WrongIpinfoName{"other", "/bin/other.uelf", "", "", 1, Capability::Ipinfo, Image::Ipinfo, Format::Elf32I386, true};
+static_assert(!ValidManifest(&WrongIpinfoName,1));
