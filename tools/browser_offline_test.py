@@ -73,8 +73,46 @@ def focused_address_is(frame, value):
     return True
 
 
-def enter_address(shot, type_text, key, value):
-    wait(lambda: active_browser_origin(shot()), "active browser keyboard focus")
+def park_browser_pointer(q):
+    """Keep the guest mouse sprite away from screenshot assertions.
+
+    The compositor paints the pointer over the client surface. An exact
+    address glyph or underline check must not mistake that sprite for a
+    failed Ctrl+L. Move it outside the test windows without clicking.
+    """
+    q("input-send-event", events=[
+        {"type": "abs", "data": {"axis": "x", "value": 0}},
+        {"type": "abs", "data": {"axis": "y", "value": 0}},
+    ])
+
+
+def focused_shell_origin(frame):
+    """Find the fixture's single terminal tab with its *live* root prompt."""
+    width, _, rgb = frame
+    needle = screen_helpers.TAB_ACCENT * (screen_helpers.TAB_WIDTH - 1)
+    at = rgb.find(needle)
+    while at >= 0:
+        if at % 3 == 0:
+            origin = (at // 3 % width, at // 3 // width)
+            if screen_helpers.focused_terminal_input(frame, origin, 0, ""):
+                return origin
+        at = rgb.find(needle, at + 1)
+    return None
+
+
+def submit_browser_shell_command(shot, type_text, key, value, park_pointer):
+    park_pointer()
+    origin = wait(lambda: focused_shell_origin(shot()), "live terminal prompt")
+    screen_helpers.submit_terminal_command(shot, type_text, key, origin, 0, value)
+
+
+def enter_address(shot, type_text, key, value, park_pointer):
+    park_pointer()
+    origin = wait(lambda: active_browser_origin(shot()), "active browser keyboard focus")
+    # A compositor frame may predate a focus transition during app launch.
+    # Require the same genuine active client on a second capture; never send
+    # a chord to a stale document title or retry a lost input.
+    wait(lambda: active_browser_origin(shot()) == origin, "stable active browser focus")
     key("ctrl", "l")
     wait(lambda: focused_address_is(shot(), ""), "Ctrl+L cleared and focused the address field")
     # Keep the original Spanish keyboard mapping and all navigation checks.
@@ -120,13 +158,13 @@ class Browser:
             for down in (True, False):
                 q("input-send-event", events=[{"type": "btn", "data": {"button": "left", "down": down}}])
                 time.sleep(0.14)
+            park_browser_pointer(q)
 
         def address(s):
-            enter_address(shot, type_text, key, s)
+            enter_address(shot, type_text, key, s, lambda: park_browser_pointer(q))
 
         def command(s):
-            type_text(s)
-            key("ret")
+            submit_browser_shell_command(shot, type_text, key, s, lambda: park_browser_pointer(q))
 
         _, h, _ = shot()
         click(38, h - 10)
@@ -256,11 +294,9 @@ class BrowserInvalid(Browser):
     def exercise(self, shot, q, type_text, key):
         marker = "install matching /bin/browser.uelf"
         def command(line):
-            type_text("clear")
-            key("ret")
+            submit_browser_shell_command(shot, type_text, key, "clear", lambda: park_browser_pointer(q))
             wait(lambda: not glyph_text_origin(shot(), marker), "clean shell")
-            type_text(line)
-            key("ret")
+            submit_browser_shell_command(shot, type_text, key, line, lambda: park_browser_pointer(q))
             wait(lambda: glyph_text_origin(shot(), marker), "untrusted browser rejected")
             assert not glyph_text_origin(shot(), "Start page", ACCENT, 1)
 
@@ -276,6 +312,7 @@ class BrowserInvalid(Browser):
             for down in (True, False):
                 q("input-send-event", events=[{"type": "btn", "data": {"button": "left", "down": down}}])
                 time.sleep(0.14)
+            park_browser_pointer(q)
         _, h, _ = shot()
         click(38, h - 10)
         x, y = wait(lambda: glyph_text_origin(shot(), "KOs Browser", MENU, 1), "desktop entry")
