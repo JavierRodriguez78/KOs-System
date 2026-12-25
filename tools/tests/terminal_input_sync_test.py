@@ -13,7 +13,8 @@ import shell_scrollback_test as terminal
 FIRST = (21, 20)
 
 
-def frame(value="", tab=1, focused=True, cursor=None, prompt=True):
+def frame(value="", tab=1, focused=True, cursor=None, prompt=True,
+          prompt_text=terminal.ROOT_PROMPT, path_cols=()):
     width, height = 720, 430
     rgb = bytearray(width * height * 3)
     x, y = FIRST
@@ -28,7 +29,8 @@ def frame(value="", tab=1, focused=True, cursor=None, prompt=True):
     def line(gy, text, col_cursor=None):
         for col, ch in enumerate(text):
             ink = (terminal.PROMPT_USER if col < 4 else
-                   terminal.PROMPT_MARKER if col == 10 else terminal.FG)
+                   terminal.PROMPT_MARKER if col == len(prompt_text)-2 else
+                   bytes.fromhex("ffff55") if col in path_cols else terminal.FG)
             glyph = terminal.GLYPHS[ord(ch) - 32]
             for r in range(16):
                 for b in range(8):
@@ -38,9 +40,9 @@ def frame(value="", tab=1, focused=True, cursor=None, prompt=True):
             rect(x - 1 + col_cursor * 8, gy, 8, 16, terminal.FG)
 
     # A previous root prompt is visible as history but has no cursor.
-    line(y + 2, terminal.ROOT_PROMPT)
+    line(y + 2, prompt_text)
     if prompt:
-        text = terminal.ROOT_PROMPT + value
+        text = prompt_text + value
         col = len(text) if cursor is None else cursor
         line(y + 2 + 16 * 3, text, col if focused else None)
     return width, height, bytes(rgb)
@@ -56,6 +58,22 @@ class TerminalInputSync(unittest.TestCase):
                     frame(value, cursor=12), frame(value, focused=False),
                     frame(value, prompt=False)):
             self.assertFalse(terminal.focused_terminal_input(bad, FIRST, 1, value))
+
+    def test_colored_home_prompt_requires_exact_input_and_live_cursor(self):
+        prompt = "root@kos:~# "
+        value = 'run-kcc-user "./quoted program.uelf" "uno dos" ""'
+        args = {"prompt": prompt, "path_cols": (9,)}
+        shown = lambda text, **kw: frame(text, tab=0, prompt_text=prompt,
+                                          path_cols=(9,), **kw)
+        self.assertTrue(terminal.focused_terminal_input(shown(value), FIRST, 0,
+                                                       value, **args))
+        self.assertFalse(terminal.focused_terminal_input(shown(value[:-1]), FIRST, 0,
+                                                        value, **args))
+        self.assertFalse(terminal.focused_terminal_input(shown(value, focused=False),
+                                                        FIRST, 0, value, **args))
+        self.assertFalse(terminal.focused_terminal_input(shown(value), FIRST, 0, value))
+        self.assertFalse(terminal.focused_terminal_input(
+            frame(value, tab=0, prompt_text=prompt), FIRST, 0, value, **args))
 
     def test_panel_or_historical_prompt_is_not_ready(self):
         self.assertFalse(terminal.focused_terminal_input(frame(prompt=False), FIRST, 1, ""))
