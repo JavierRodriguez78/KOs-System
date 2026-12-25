@@ -13,6 +13,26 @@ speed.
 ([below](#models-on-the-gpu), #277). The adaptive service chooses between the
 GPU and the CPU for them ([cpu_adaptive.md](cpu_adaptive.md#gpu-or-cpu), #278).
 
+## Protected command and legacy laboratory (#426)
+
+Normal protected KOs installs `/bin/gpucompute.uelf` and the command runs
+in Ring 3, using a bounded synthetic recipe (matrix sides 8–64, at most
+three layers and four inferences; model 6-N-5 with N up to 32).
+Matrix fallback really computes in the isolated process. Memory verifies
+the device's weights, posted uses the asynchronous ticket path, and
+latency samples periodic bounded inferences. The model benchmark uses
+a synthetic network, not the live adaptive service's weights. See
+[System /bin](system-bin.md#protected-gpu-compute-benchmark-426) for the
+permission and cleanup contract. The five modes and private resources
+are exercised with 1 and 4 vCPU, no device and virtual VirGL.
+
+The large-scale historical results, million-parameter workloads and
+alternate desktop contention experiments described below refer to the
+**explicit LEGACY graphical laboratory**, not permissions of the
+production command. The manual `gpu-compute-profile`, `gpu-model-test`
+and `gpu-async-latency` tools deliberately boot that laboratory and
+verify the boot mode; the normal image stays protected.
+
 ## How it works
 
 `y = max(0, W x)`, layer after layer, in 32-bit floats (`LayerProduct`,
@@ -27,8 +47,9 @@ GPU and the CPU for them ([cpu_adaptive.md](cpu_adaptive.md#gpu-or-cpu), #278).
 
 It needs float textures that can be sampled and drawn into. KOs reads that
 from the capability set, as well as whether the host has compute shaders.
-Without a 3D device or float textures, `gpucompute` says so and computes
-nothing.
+Without a 3D device or float textures, the legacy laboratory reports
+that the device is unavailable; the protected command computes a CPU
+reference instead.
 
 ## Fragment or compute shaders
 

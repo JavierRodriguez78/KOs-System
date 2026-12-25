@@ -75,9 +75,9 @@ with tempfile.TemporaryDirectory(prefix="system-bin-host-") as raw:
         assert manifest[name].path == f"/bin/{name}.uelf"
         assert manifest[name].capability == "CpuAdmin"
         assert manifest[name].image == name.capitalize()
-    for name in ("gpuinfo", "gputri", "gpuscene"):
+    for name in ("gpuinfo", "gputri", "gpuscene", "gpucompute"):
         assert manifest[name].path == f"/bin/{name}.uelf"
-        assert manifest[name].capability == ("GpuInventory" if name == "gpuinfo" else "None")
+        assert manifest[name].capability == ({"gpuinfo":"GpuInventory","gpucompute":"GpuCompute"}.get(name,"None"))
     bad = temp / "manifest.inc"
     base = 'KOS_SYSTEM_BIN("one", "/bin/one.uelf", "alias", "", 1, None, HelloUser, PortcheckEnabled)\n'
     bad.write_text(base + 'KOS_SYSTEM_BIN("two", "/bin/two.uelf", "alias", "", 1, None, HelloUser, PortcheckEnabled)\n')
