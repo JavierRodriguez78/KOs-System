@@ -149,6 +149,9 @@ uint32_t Scheduler::CreateUserTask(uint32_t pd, uint32_t ip, uint32_t user_top,
         if (context->grant_cpu_record && (context->uid != 0 || context->cpu_record_seconds > KOS_CPU_RECORD_MAX_S)) return 0;
         if (context->cpu_admin.op && (context->uid == 0xffffffffu || context->cpu_admin.op > CPU_ADMIN_LAST ||
             (kos_cpu_admin_mutates(context->cpu_admin.op) && context->uid != 0))) return 0;
+        if (context->gpu_compute.mode && (context->uid == 0xffffffffu ||
+            !kos_gpu_compute_valid(&context->gpu_compute) || context->web_document ||
+            !context->stream_stdout || !context->grant_cancel)) return 0;
         inherited = *context;
         // Never expose unused bytes of the caller's context storage.
         for (uint32_t i = length; i < sizeof(inherited.cwd); ++i) inherited.cwd[i] = 0;
@@ -716,7 +719,8 @@ bool Scheduler::TakeUserExit(uint32_t child, uint8_t& code, char* output,
 
 ChildWait Scheduler::WaitUser(uint32_t child, uint32_t timeout_ticks, char* output,
                              uint32_t capacity, ChildStatus& status, UserOutputSink sink, void* sink_ctx,
-                             kos_user_exec_request_t* exec_request) {
+                             kos_user_exec_request_t* exec_request,
+                             void (*compute)(Scheduler&, uint32_t)) {
     if (!child || timeout_ticks > 0x7FFFFFFFu || !CanSwitchNow())
         return ChildWait::InvalidContext;
     const auto deadline = GetCurrentTick() + timeout_ticks;
@@ -746,6 +750,15 @@ ChildWait Scheduler::WaitUser(uint32_t child, uint32_t timeout_ticks, char* outp
             found->output_size = 0;
             Unlock(flags);
             if (!sink(sink_ctx, chunk, n)) return ChildWait::OutputClosed;
+            continue;
+        }
+        if (compute && found->gpu_compute_state == 1 && !found->reaped &&
+            !found->cancelled && !found->faulted && !found->exited) {
+            // Keep the terminal cancellation route bound to the exact child
+            // while its parent runs the bounded broker outside the lock.
+            parent->wait_user_child = child;
+            Unlock(flags);
+            compute(*this, child);
             continue;
         }
         if (found->reaped) {
@@ -790,6 +803,64 @@ ChildWait Scheduler::WaitUser(uint32_t child, uint32_t timeout_ticks, char* outp
         RaiseSwitch();
         irq_restore(flags);
     }
+}
+
+// Mailbox stored in the scheduler-owned completion record. Only the exact
+// verified invocation can submit once; no guest pointer crosses this boundary.
+// The parent takes a stable value and runs the device operation outside both
+// the scheduler lock and the syscall. Cancellation/reaping discards results.
+int32_t Scheduler::SubmitGpuCompute(const kos_gpu_compute_request_t& req) {
+    const auto flags=Lock();
+    const auto* actor=GetCurrentTask();
+    int32_t result=KOS_SC_E_ACCESS;
+    if(actor&&user_context(actor)) for(auto& item:user_completions) {
+        if(item.child!=actor->task_id || item.reaped || item.exited || item.faulted || item.cancelled)continue;
+        if(kos_gpu_compute_matches(&item.context.gpu_compute,&req)) {
+            if(item.gpu_compute_state==0){item.gpu_compute_state=1;result=KOS_SC_OK;}
+            else result=KOS_SC_E_ACCESS;
+        }
+        break;
+    }
+    Unlock(flags);return result;
+}
+int32_t Scheduler::PollGpuCompute(kos_gpu_compute_reply_t& reply) {
+    const auto flags=Lock();const auto* actor=GetCurrentTask();
+    int32_t result=KOS_SC_E_ACCESS;
+    if(actor&&user_context(actor))for(auto& item:user_completions) {
+        if(item.child!=actor->task_id||item.reaped||item.exited||item.faulted||item.cancelled)continue;
+        if(kos_gpu_compute_valid(&item.context.gpu_compute)) {
+            if(item.gpu_compute_state==1||item.gpu_compute_state==2)result=KOS_SC_E_AGAIN;
+            else if(item.gpu_compute_state==3){reply=item.gpu_compute_reply;item.gpu_compute_state=4;result=KOS_SC_OK;}
+        }
+        break;
+    }
+    Unlock(flags);return result;
+}
+bool Scheduler::TakeGpuCompute(uint32_t child,kos_gpu_compute_request_t& req) {
+    const auto flags=Lock();const auto* parent=GetCurrentTask();bool ok=false;
+    if(parent&&!user_context(parent))for(auto& item:user_completions) {
+        if(item.child!=child||item.parent!=parent->task_id||item.reaped||item.exited||
+           item.faulted||item.cancelled||item.gpu_compute_state!=1)continue;
+        if(kos_gpu_compute_valid(&item.context.gpu_compute)){req=item.context.gpu_compute;item.gpu_compute_state=2;ok=true;}
+        break;
+    }
+    Unlock(flags);return ok;
+}
+bool Scheduler::GpuComputeAlive(uint32_t child) {
+    const auto flags=Lock();const auto* parent=GetCurrentTask();bool ok=false;
+    if(parent&&!user_context(parent))for(auto& item:user_completions)
+        if(item.child==child&&item.parent==parent->task_id&&item.gpu_compute_state==2&&
+           !item.reaped&&!item.exited&&!item.faulted&&!item.cancelled){ok=true;break;}
+    Unlock(flags);return ok;
+}
+void Scheduler::CompleteGpuCompute(uint32_t child,const kos_gpu_compute_reply_t& reply) {
+    const auto flags=Lock();const auto* parent=GetCurrentTask();
+    if(parent&&!user_context(parent))for(auto& item:user_completions)
+        if(item.child==child&&item.parent==parent->task_id&&item.gpu_compute_state==2&&
+           !item.reaped&&!item.exited&&!item.faulted&&!item.cancelled) {
+            item.gpu_compute_reply=reply;item.gpu_compute_state=3;break;
+        }
+    Unlock(flags);
 }
 
 bool Scheduler::ConsumeCpuRecordGrant(uint32_t seconds) {

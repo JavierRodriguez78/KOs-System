@@ -72,7 +72,7 @@ TAB_WIDTH = 116
 ROOT_PROMPT = "root@kos:/# "
 
 
-def focused_terminal_input(frame, first_tab, tab_index, value):
+def focused_terminal_input(frame, first_tab, tab_index, value, prompt=ROOT_PROMPT, path_cols=()):
     """Match the selected terminal's *live* root prompt and exact input.
 
     The inverse 8x16 cursor block is painted only for a focused terminal
@@ -91,7 +91,7 @@ def focused_terminal_input(frame, first_tab, tab_index, value):
                for dy in (0, 1) for dx in range(TAB_WIDTH - 1)):
         return False
     left = x - 1
-    text = ROOT_PROMPT + value
+    text = prompt + value
     cursor = left + len(text) * 8
     if len(text) >= 80 or cursor + 8 > w:
         return False
@@ -110,19 +110,20 @@ def focused_terminal_input(frame, first_tab, tab_index, value):
                    for dy in range(16) for dx in range(8)):
             continue
         if all(glyph_at(ch, PROMPT_USER if col < 4 else
-                        PROMPT_MARKER if col == 10 else FG, col, gy)
+                        PROMPT_MARKER if col == len(prompt)-2 else
+                        bytes.fromhex("ffff55") if col in path_cols else FG, col, gy)
                for col, ch in enumerate(text)):
             return True
     return False
 
 
-def submit_terminal_command(shot, type_text, key, first_tab, tab_index, value):
+def submit_terminal_command(shot, type_text, key, first_tab, tab_index, value, prompt=ROOT_PROMPT, path_cols=()):
     """Prove readiness and echo each key before submitting; never retry a key."""
-    wait(lambda: focused_terminal_input(shot(), first_tab, tab_index, ""),
+    wait(lambda: focused_terminal_input(shot(), first_tab, tab_index, "", prompt, path_cols),
          f"tab {tab_index + 1} focused shell prompt")
     for end, ch in enumerate(value, 1):
         type_text(ch)
-        wait(lambda: focused_terminal_input(shot(), first_tab, tab_index, value[:end]),
+        wait(lambda: focused_terminal_input(shot(), first_tab, tab_index, value[:end], prompt, path_cols),
              f"tab {tab_index + 1} command input {value[:end]!r}", 5)
     key("ret")
 
@@ -141,15 +142,37 @@ def text_login(screen, type_text, key):
     """Log in once, only when the guest has acknowledged each input.
 
     Serial boot messages precede the usable VGA login prompt and can also
-    interleave with other CPUs' logs. Match the last visible nonempty line,
-    not a historical prompt. Password feedback is masked by the guest.
+    interleave with other CPUs' logs. The actual login screen has a centered
+    heading, mode label and blank separator followed by the editable row.
+    Match that row and the following password/welcome rows, not stray boot
+    text left below them. Password feedback is masked by the guest.
     """
     deadline = time.monotonic() + 25
 
     def expect(value, description, budget=25):
         def match():
-            lines = screen().rstrip().splitlines()
-            return bool(lines) and lines[-1] == value.rstrip()
+            lines = screen().splitlines()
+            headings = [i for i in range(len(lines)-2)
+                        if lines[i].strip() == "KOs System - text console"
+                        and lines[i+1].strip() in (
+                            "Sign in to continue",
+                            "LEGACY mode: only run trusted software (Ring 0)")
+                        and not lines[i+2].strip()]
+            if len(headings) != 1:
+                return False
+            row = headings[0] + 3
+            if value.startswith("KOS login:"):
+                return row < len(lines) and lines[row] == value.rstrip()
+            if value.startswith("Password:"):
+                return (row+1 < len(lines) and lines[row] == "KOS login: root"
+                        and lines[row+1] == value.rstrip())
+            return (row+4 < len(lines) and lines[row] == "KOS login: root"
+                    and lines[row+1] == "Password: ****"
+                    and lines[row+2] == "Welcome to KOS Shell"
+                    and lines[row+3] in (
+                        "PROTECTED: external programs run in Ring 3",
+                        "LEGACY: only run trusted software (Ring 0)")
+                    and lines[row+4] == value.rstrip())
         remaining = min(budget, deadline - time.monotonic())
         if remaining <= 0:
             raise RuntimeError(f"Timed out: {description}")
@@ -166,6 +189,94 @@ def text_login(screen, type_text, key):
         expect("Password: " + "*" * end, "text login masked password echo", 5)
     key("ret")
     expect(ROOT_PROMPT, "authenticated root prompt")
+
+
+def authenticated_text_root_row(screen):
+    """Return the root prompt row anchored to the just-completed login."""
+    rows = screen.splitlines()
+    expected = ("KOS login: root", "Password: ****", "Welcome to KOS Shell",
+                "PROTECTED: external programs run in Ring 3", ROOT_PROMPT.rstrip())
+    matches = [i + 7 for i in range(len(rows) - 7)
+               if rows[i].strip() == "KOs System - text console"
+               and rows[i+1].strip() == "Sign in to continue"
+               and not rows[i+2].strip()
+               and tuple(rows[i+3:i+8]) == expected]
+    return matches[0] if len(matches) == 1 else None
+
+
+class TextProcessSession:
+    """Track the live text prompt through the process-test command flow.
+
+    These fixtures start at the authenticated root prompt, stay in / and
+    clear before each command. VGA cells below the current cursor may
+    contain stale boot output; a trailing row is not a cursor position.
+    """
+    def __init__(self, screen, type_text, key):
+        self.screen, self.type_text, self.key = screen, type_text, key
+        self.prompt = ROOT_PROMPT
+        self.row = None
+
+        def ready():
+            self.row = authenticated_text_root_row(self.screen())
+            return self.row is not None
+        wait(ready, "authenticated process-test root prompt")
+
+    def _row_is(self, row, value):
+        rows = self.screen().splitlines()
+        return row < len(rows) and rows[row] == value.rstrip()
+
+    def _submit(self, value):
+        if not value or len(self.prompt + value) >= 80 or any(
+                not 32 <= ord(ch) < 127 for ch in value):
+            raise ValueError("process-test command must fit one VGA row")
+        wait(lambda: self._row_is(self.row, self.prompt), "current text prompt")
+        for end, ch in enumerate(value, 1):
+            self.type_text(ch)
+            wait(lambda: self._row_is(self.row, self.prompt + value[:end]),
+                 f"text command input {value[:end]!r}", 5)
+        self.key("ret")
+
+    def switch_to_user(self):
+        if self.prompt != ROOT_PROMPT:
+            raise RuntimeError("expected root session before su")
+        row = self.row
+        expected = (ROOT_PROMPT + "su user user", "Login successful", "user@kos:/$")
+        self._submit("su user user")
+        # Require the verified input and successful authentication immediately
+        # before the new prompt. A historical user prompt is not sufficient.
+        wait(lambda: tuple(self.screen().splitlines()[row:row+3]) == expected,
+             "user session")
+        self.row = row + 2
+        self.prompt = "user@kos:/$ "
+
+    def command(self, value, marker, seconds=30):
+        self._submit("clear")
+
+        def cleared():
+            rows = self.screen().splitlines()
+            return bool(rows) and rows[0] == self.prompt.rstrip() and not any(rows[1:])
+        wait(cleared, "fresh text screen and restored prompt")
+        self.row = 0
+        self._submit(value)
+
+        def output_ready():
+            rows = self.screen().splitlines()
+            return bool(rows) and rows[0] == self.prompt + value and any(
+                marker in line for line in rows[1:])
+        wait(output_ready, f"{value}: {marker}", seconds)
+
+        def completed():
+            rows = self.screen().splitlines()
+            if not rows or rows[0] != self.prompt + value:
+                return False
+            matches = [i for i in range(1, len(rows))
+                       if rows[i] == self.prompt.rstrip()
+                       and any(marker in line for line in rows[1:i])]
+            if len(matches) != 1:
+                return False
+            self.row = matches[0]
+            return True
+        wait(completed, f"{value}: returned text prompt", 20)
 
 
 @measured("test", "shell-scrollback")

@@ -253,6 +253,14 @@ extern "C" void kernelMain(const void* multiboot_structure, uint32_t multiboot_m
 
     // Built-in commands removed; rely on /bin/<cmd>.elf execution
 
+    // In text mode, give VGA to the interactive shell before any worker
+    // or secondary CPU can start a console log. Muting in Shell::Run()
+    // is too late: a logger that already passed the mute check can write
+    // into the cleared login screen. Status logs still go to serial/journal.
+    if (kos::g_display_mode != kos::kernel::DisplayMode::Graphics || !kos::gfx::IsAvailable()) {
+        Logger::MuteTTY(true);
+    }
+
     // Start the threading system and threaded shell
     ThreadManagerAPI::StartMultitasking();
     Logger::LogStatus("Multitasking environment started", true);

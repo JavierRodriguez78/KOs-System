@@ -10,7 +10,9 @@ import time
 
 sys.dont_write_bytecode = True
 from context_menu_test import wait
-from shell_scrollback_test import FG, glyph_text_origin, run
+from shell_scrollback_test import (FG, TAB_ACCENT, TAB_WIDTH, focused_terminal_input,
+                                  glyph_text_origin, run, submit_terminal_command,
+                                  TextProcessSession, vga_text)
 
 class Probe:
     def __init__(self, mode, graphical=False):
@@ -40,9 +42,7 @@ class Probe:
     def exercise(self, shot, qmp, type_text, key):
         def screen():
             qmp("pmemsave", val=0xB8000, size=4000, filename=str(self.vga))
-            data = self.vga.read_bytes()[::2]
-            return "\n".join(data[i:i+80].decode("ascii", "replace").rstrip()
-                             for i in range(0, len(data), 80))
+            return vga_text(self.vga.read_bytes())
 
         def visible(text):
             if not self.graphical:
@@ -51,29 +51,46 @@ class Probe:
             return glyph_text_origin(frame, text, FG) or (
                 len(text) > 5 and glyph_text_origin(frame, text[1:], FG))
 
-        def enter(command):
-            type_text(command)
-            key("ret")
+        session = None if self.graphical else TextProcessSession(screen, type_text, key)
+        first_tab = None
+        if self.graphical:
+            # Do not let the mouse sprite obscure exact glyph/cursor checks.
+            qmp("input-send-event", events=[
+                {"type": "abs", "data": {"axis": "x", "value": 0}},
+                {"type": "abs", "data": {"axis": "y", "value": 0}},
+            ])
 
-        account, uid = "root", 0
+            def gui_prompt():
+                frame = shot()
+                w, _, rgb = frame
+                offset = rgb.find(TAB_ACCENT * (TAB_WIDTH - 1))
+                if offset < 0:
+                    return None
+                pos = (offset // 3 % w, offset // 3 // w)
+                return pos if focused_terminal_input(frame, pos, 0, "") else None
+            first_tab = wait(gui_prompt, "focused process-list terminal")
+        uid = 0
         if self.mode == "user":
-            enter("su user user")
-            account, uid = "user", 1001
-            wait(lambda: screen().rstrip().splitlines()[-1].startswith("user@kos:"), "user session")
+            session.switch_to_user()
+            uid = 1001
         def command(line, marker):
-            enter("clear")
-            wait(lambda: not visible(marker), "fresh screen")
-            enter(line)
+            if session:
+                try:
+                    session.command(line, marker)
+                except RuntimeError as err:
+                    raise RuntimeError(screen()) from err
+                return
             try:
+                submit_terminal_command(shot, type_text, key, first_tab, 0, "clear")
+                wait(lambda: not visible(marker) and focused_terminal_input(
+                    shot(), first_tab, 0, ""), "fresh screen and focused prompt")
+                submit_terminal_command(shot, type_text, key, first_tab, 0, line)
                 wait(lambda: visible(marker), f"{line}: {marker}", 30)
-                if not self.graphical:
-                    wait(lambda: screen().rstrip().splitlines()[-1].startswith(account + "@kos:") and
-                         screen().rstrip().endswith(("#", "$")), "prompt returned", 20)
-            except RuntimeError as err:
-                if self.graphical:
-                    qmp("screendump", filename="/tmp/kos-process-bin-failed.ppm")
-                    raise
-                raise RuntimeError(screen()) from err
+                wait(lambda: focused_terminal_input(shot(), first_tab, 0, ""),
+                     "process-list prompt returned", 20)
+            except RuntimeError:
+                qmp("screendump", filename="/tmp/kos-process-bin-failed.ppm")
+                raise
             time.sleep(0.35)
 
         for name in ("ps", "threads"):
