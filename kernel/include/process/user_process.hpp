@@ -32,9 +32,10 @@ namespace kos::process {
         // ipinfo: the report its launcher made (kos/user_ipinfo.h); it lives
         // until the launcher has waited for the child. Never from Ring 3.
         const kos_ipinfo_t* ipinfo = nullptr;
-        // ipinfo's RDAP servers (#444), chosen and resolved by its launcher:
-        // with the TcpIpinfo role, the only addresses it may connect to (port 443)
-        uint32_t ipinfo_servers[2] = {0, 0};
+        // ipinfo's RDAP servers (#444) and the target's address (its TLS
+        // certificate, #445), chosen and resolved by its launcher: with the
+        // TcpIpinfo role, the only addresses it may connect to (port 443)
+        uint32_t ipinfo_servers[3] = {0, 0, 0};
         const kos_gpu_report_t* gpu_report = nullptr; // verified inventory launch only
 #ifdef KOS_RING3_DNS_TEST
         bool grant_dns_fixture = false;  // Trusted private DNS launcher only.

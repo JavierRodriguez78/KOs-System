@@ -1414,12 +1414,17 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
         if (!network) ipinfo_report.report->have |= KOS_IPINFO_NO_NETWORK;
         context.ipinfo = ipinfo_report.report;
 #ifdef KOS_USER_PORTCHECK
-        // RDAP (#444): the applet may connect to the servers chosen above, port
-        // 443, and nowhere else (user_syscall.cpp, OpenMailboxIpinfo)
+        // RDAP (#444) and the target's certificate (#445): the applet may
+        // connect to the servers chosen above and to the target's first
+        // address, port 443, and nowhere else (user_syscall.cpp, OpenMailboxIpinfo)
         const kos_ipinfo_t& planned = *ipinfo_report.report;
-        if (!kos::kernel::LegacyExecutionEnabled() && (planned.rdap_domain.server || planned.rdap_network.server)) {
+        const uint32_t target = planned.address_count && !(planned.have & KOS_IPINFO_PRIVATE) &&
+                                !kos::net::ipinfo::IsPrivate(planned.addresses[0]) ? planned.addresses[0] : 0;
+        if (!kos::kernel::LegacyExecutionEnabled() && network &&
+            (planned.rdap_domain.server || planned.rdap_network.server || target)) {
             context.ipinfo_servers[0] = planned.rdap_domain.server;
             context.ipinfo_servers[1] = planned.rdap_network.server;
+            context.ipinfo_servers[2] = target;
             context.tcp_fixture_peer = kos::process::UserProcessContext::TcpIpinfo;
         }
 #else

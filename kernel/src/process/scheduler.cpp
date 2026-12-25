@@ -1015,8 +1015,7 @@ UserNetworkGrant Scheduler::GetUserNetworkGrant(uint32_t operation) {
             grant = AuthorizeUserNetworkOp(operation, task->task_id, item.context.uid,
                                           live, dns, profile, peer);
             if (grant.owner) {
-                grant.servers[0] = item.context.ipinfo_servers[0];
-                grant.servers[1] = item.context.ipinfo_servers[1];
+                for (unsigned i = 0; i < 3; ++i) grant.servers[i] = item.context.ipinfo_servers[i];
             }
             break;
         }

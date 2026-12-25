@@ -31,6 +31,10 @@ typedef struct {
     unsigned char ipv4[4];
     int error;
     unsigned initialized, connected, failed, closing;
+    /* Inspection (kos_tls_begin_inspect) */
+    unsigned inspect, no_time;
+    void (*chain)(void *, const mbedtls_x509_crt *, int, uint32_t);
+    void *chain_context;
 } kos_tls_client;
 
 /* A caller supplies one DER laboratory CA, explicitly trusted by its caller.
@@ -44,6 +48,20 @@ int kos_tls_begin(kos_tls_client *, const kos_tls_io *, const char *hostname,
 int kos_tls_begin_bundle(kos_tls_client *, const kos_tls_io *, const char *identity,
                          const unsigned char *bundle, size_t bundle_len,
                          const unsigned char approved_sha256[32], uint64_t timeout_us);
+/* Inspection (ipinfo's certificate, #445): a handshake only, to show what
+ * the peer presents, even when it does not verify. A verification failure
+ * does not end the handshake: step returns zero and kos_tls_verify_flags
+ * says what failed. No clock is not an error here: the dates are then not
+ * checked (no_time). `chain` sees every certificate of the chain as it is
+ * verified (the root first, the leaf at depth 0) with its MBEDTLS_X509_BADCERT_*
+ * flags. Read and write are refused: no application data is ever exchanged
+ * with an unverified peer. */
+int kos_tls_begin_inspect(kos_tls_client *, const kos_tls_io *, const char *identity,
+                          const unsigned char *bundle, size_t bundle_len,
+                          const unsigned char approved_sha256[32], uint64_t timeout_us,
+                          void (*chain)(void *, const mbedtls_x509_crt *, int depth, uint32_t flags),
+                          void *chain_context);
+uint32_t kos_tls_verify_flags(const kos_tls_client *);
 int kos_tls_step(kos_tls_client *);
 int kos_tls_read(kos_tls_client *, unsigned char *, size_t);
 int kos_tls_write(kos_tls_client *, const unsigned char *, size_t);
