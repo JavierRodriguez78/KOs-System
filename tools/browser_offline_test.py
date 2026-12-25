@@ -26,7 +26,14 @@ ACTIVE_STRIPE = bytes.fromhex("37bfae")
 INACTIVE_STRIPE = bytes.fromhex("435169")
 CHROME = bytes.fromhex("121c2c")
 ADDRESS_FOCUS = bytes.fromhex("315070")
-CLIENT_WIDTH = 320
+SMALL_WIDTH = 320          # the layout's own size; the window opens maximized
+
+
+def client_width(frame, x, y):
+    """The browser's client width: its chrome row runs to the right edge."""
+    width = frame[0]
+    right = max((i for i in range(x, width) if pixel(frame, i, y + 4) == CHROME), default=x)
+    return right - x + 1
 
 
 def browser_origin(frame, require_active=False):
@@ -37,16 +44,19 @@ def browser_origin(frame, require_active=False):
         if pos is None:
             continue
         x, y = pos[0] - 12, pos[1] - 68
-        if not (x >= 0 and y >= 0 and x + CLIENT_WIDTH <= width and y + 34 < height):
+        if not (x >= 0 and y >= 0 and x + SMALL_WIDTH <= width and y + 34 < height):
             continue
+        cw = client_width(frame, x, y)
         # The QEMU mouse pointer may cover a few pixels of either stripe row.
         # The inactive stripe is a different color across the full client.
+        if cw < SMALL_WIDTH:
+            continue
         stripes = (ACTIVE_STRIPE,) if require_active else (ACTIVE_STRIPE, INACTIVE_STRIPE)
         if (any(all(sum(pixel(frame, x + dx, y + row) == color
-                        for dx in range(CLIENT_WIDTH)) >= CLIENT_WIDTH - 20 for row in (0, 1))
+                        for dx in range(cw)) >= cw - 20 for row in (0, 1))
                 for color in stripes)
                 and sum(pixel(frame, x + dx, y + 4) == CHROME
-                        for dx in range(CLIENT_WIDTH)) >= CLIENT_WIDTH - 20):
+                        for dx in range(cw)) >= cw - 20):
             return x, y
     return None
 
@@ -237,7 +247,13 @@ class Browser:
         click(38, h - 10)
         x, y = shown("KOs Browser", MENU)
         click(x + 19, y + 3)
-        shown("Start page", ACCENT)
+        sx, sy = shown("Start page", ACCENT)
+        # Maximized: the window fills the work area, the screen's width
+        frame = shot()
+        cw = client_width(frame, sx - 12, sy - 68)
+        assert cw > SMALL_WIDTH and cw >= frame[0] - 2 - 2, (cw, frame[0])
+        print(f"maximized browser: client width {cw} of a {frame[0]}-pixel screen", flush=True)
+        wide = min(cw - 46, 1280)
         key("tab")
         key("ret")
         gx, gy = shown("Offline guide", ACCENT)
@@ -245,23 +261,28 @@ class Browser:
             frame = shot()
             left, y = gx - 12 + 10, gy + 15
             run = 0
-            while run <= 274 and pixel(frame, left + run, y) == BORDER:
+            while run <= wide and pixel(frame, left + run, y) == BORDER:
                 run += 1
             if run and pixel(frame, left + 3, y + 3) == BACKGROUND:
                 return run
             return 0
-        wait(lambda: band_width() == 274, "wide viewport reference (border + background)")
+        wait(lambda: band_width() == wide, "wide viewport reference (border + background)")
         key("f6")
         wait(lambda: band_width() == 184, "narrow viewport reference (border + background)")
         key("f6")
-        wait(lambda: band_width() == 274, "restored wide layout")
-        assert not glyph_text_origin(shot(), "Read about the browser", LINK, 2)
+        wait(lambda: band_width() == wide, "restored wide layout")
+        # The maximized window shows the whole guide; narrowed, it scrolls
+        key("f6")
+        wait(lambda: band_width() == 184, "narrow layout for the scrolling checks")
+        # Narrowed, the link wraps: "Read about the" / "browser"
+        assert not glyph_text_origin(shot(), "Read about the", LINK, 2)
         key("pgdn")
         wait(lambda: band_width() < 10, "page down scrolls the top of the card away")
         key("end")
-        x, y = shown("Read about the browser", LINK, scale=2)
+        x, y = shown("Read about the", LINK, scale=2)
         click(x + 14, y + 3)
         shown("About KOs Browser", ACCENT)
+        key("f6")                                   # back to the wide layout
         key("alt", "left")
         shown("Offline guide", ACCENT)
         key("alt", "right")
@@ -309,7 +330,7 @@ class Browser:
         shown("Imagen ausente", bytes.fromhex("e9f0fd"), scale=2)
         address("kos:/home")
         x, y = shown("Start page", ACCENT)
-        click(x - 12 + 320 - 11, y - 68 - 11)
+        click(x - 12 + cw - 11, y - 68 - 11)
         wait(lambda: not glyph_text_origin(shot(), "Start page", ACCENT, 1),
              "close button removes browser window")
         time.sleep(0.35)
@@ -324,7 +345,7 @@ class Browser:
         wait(two_images, "same PNG and JPEG from terminal launch")
         key("alt", "left")
         x, y = shown("Start page", ACCENT)
-        click(x - 12 + 320 - 11, y - 68 - 11)
+        click(x - 12 + cw - 11, y - 68 - 11)
         wait(lambda: not glyph_text_origin(shot(), "Start page", ACCENT, 1),
              "terminal browser closes cleanly")
         time.sleep(0.4)
@@ -334,7 +355,7 @@ class Browser:
         shown("Offline guide", ACCENT)
         key("alt", "left")
         x, y = shown("Start page", ACCENT)
-        click(x - 12 + 320 - 11, y - 68 - 11)
+        click(x - 12 + cw - 11, y - 68 - 11)
         wait(lambda: not glyph_text_origin(shot(), "Start page", ACCENT, 1),
              "absolute path browser closes cleanly")
         time.sleep(0.4)

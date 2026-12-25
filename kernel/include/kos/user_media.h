@@ -7,8 +7,8 @@
 
 #define KOS_USER_MEDIA_GFX      1u
 #define KOS_USER_MEDIA_AUDIO    2u
-#define KOS_USER_GFX_WIDTH    320u
-#define KOS_USER_GFX_HEIGHT   240u
+#define KOS_USER_GFX_WIDTH    320u   /* largest window, unless KOS_GFX_WINDOW_MAXIMIZED: */
+#define KOS_USER_GFX_HEIGHT   240u   /* then KOS_GFX_MAX_WIDTH x KOS_GFX_MAX_HEIGHT */
 #define KOS_USER_GFX_WINDOWS    2u
 #define KOS_USER_AUDIO_BUFFER 8192u
 #define KOS_USER_AUDIO_WRITE  1024u

@@ -12,17 +12,17 @@ from shell_scrollback_test import GLYPHS
 from terminal_input_sync_test import frame as terminal_frame, FIRST
 
 
-def frame(value="", active=True, focused=True, cursor=None, pointer=False, address_pointer=False):
-    width,height=400,100
+def frame(value="", active=True, focused=True, cursor=None, pointer=False, address_pointer=False, client_width=320):
+    width,height=max(400, client_width+40),100
     rgb=bytearray(width*height*3)
     x,y=20,5
     def rect(xx,yy,w,h,color):
         for row in range(yy,yy+h):
             i=(row*width+xx)*3
             rgb[i:i+w*3]=color*w
-    rect(x,y,320,80,browser.CHROME)
-    rect(x,y,320,2,browser.ACTIVE_STRIPE if active else bytes.fromhex("435169"))
-    rect(x+10,y+9,300,24,browser.ADDRESS_FOCUS if focused else bytes.fromhex("243650"))
+    rect(x,y,client_width,80,browser.CHROME)
+    rect(x,y,client_width,2,browser.ACTIVE_STRIPE if active else browser.INACTIVE_STRIPE)
+    rect(x+10,y+9,client_width-20,24,browser.ADDRESS_FOCUS if focused else bytes.fromhex("243650"))
     for j,ch in enumerate("Start page"):
         for r in range(8):
             for b in range(8):
@@ -55,6 +55,24 @@ class BrowserSync(unittest.TestCase):
                     frame("kos:/guid"),frame("kos:/guidee"),frame("kos:/gude"),
                     frame(value,cursor=1)):
             self.assertFalse(browser.focused_address_is(bad,value))
+
+    def test_maximized_client_uses_full_width_and_preserves_focus(self):
+        for active in (True, False):
+            with self.subTest(active=active):
+                full = frame("kos:/guide", active=active, pointer=True, client_width=1278)
+                self.assertEqual(browser.client_width(full, 20, 5), 1278)
+                self.assertEqual(browser.browser_origin(full), (20, 5))
+                self.assertEqual(browser.active_browser_origin(full), (20, 5) if active else None)
+                self.assertEqual(browser.focused_address_is(full, "kos:/guide"), active)
+
+    def test_partial_chrome_or_stripe_does_not_confirm_browser(self):
+        self.assertIsNone(browser.browser_origin(frame(client_width=300)))
+        width, height, rgb = frame(client_width=1278)
+        altered = bytearray(rgb)
+        for row in (5, 6):
+            start = (row * width + 20 + 320) * 3
+            altered[start:start + (1278-320)*3] = bytes((1278-320)*3)
+        self.assertIsNone(browser.browser_origin((width, height, bytes(altered))))
 
     def test_clear_requires_active_focus_and_no_previous_text(self):
         self.assertTrue(browser.focused_address_is(frame(),""))
