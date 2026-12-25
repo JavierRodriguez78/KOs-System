@@ -2,6 +2,7 @@
 #include <memory/uaccess.hpp>
 #include <ui/app_gfx.hpp>
 #include <audio/audio_kernel.hpp>
+#include <graphics/framebuffer.hpp>
 
 namespace kos::lib {
 namespace {
@@ -49,6 +50,16 @@ int32_t DispatchUserMedia(uint32_t op, uint32_t a, uint32_t b, uint32_t c) {
             if (a || b || c) return KOS_SC_E_ARGUMENT;
             return (gfx::Available() ? KOS_USER_MEDIA_GFX : 0u) |
                    (pcm::PlaybackAvailable() ? KOS_USER_MEDIA_AUDIO : 0u);
+        case KOS_SC_DISPLAY_INFO: {
+            kos_user_display_info_t info{};
+            if (b != sizeof(info) || c) return KOS_SC_E_ARGUMENT;
+            info.size = sizeof(info);
+            if (kos::gfx::IsAvailable()) {
+                const auto& fb = kos::gfx::GetInfo();
+                info.available = 1; info.width = fb.width; info.height = fb.height; info.bpp = fb.bpp;
+            }
+            return Write(a, info, KOS_SC_OK);
+        }
         case KOS_SC_GFX_OPEN: {
             kos_gfx_window_desc_t desc;
             if (b != sizeof(desc) || c) return KOS_SC_E_ARGUMENT;

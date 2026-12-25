@@ -105,12 +105,14 @@ constexpr uint32_t arp_retry_ms = 250;
 #ifdef KOS_USER_NET_WEB
 #ifdef KOS_USER_PORTCHECK
 constexpr auto ProfileEndpoint = PortcheckEndpoint;
-// The LAN diagnostic, and ipinfo's WHOIS (port 43 of a public address),
-// which only the kernel's own launcher can open (WhoisExchange)
+// The bounded TCP diagnostic, ipinfo's WHOIS (port 43 of a public address), which
+// only the kernel's own launcher can open (WhoisExchange), and ipinfo's RDAP
+// (port 443 of the servers its launcher chose, OpenMailboxIpinfo)
 constexpr bool NormalPacket(const uint8_t* b, unsigned len, uint32_t local, uint32_t mask,
                             uint32_t gateway, bool outgoing) {
     return PortcheckPacket(b, len, local, mask, gateway, outgoing) ||
-           WhoisPacket(b, len, local, mask, gateway, outgoing);
+           WhoisPacket(b, len, local, mask, gateway, outgoing) ||
+           RdapPacket(b, len, local, mask, gateway, outgoing);
 }
 constexpr auto ProfilePacket = NormalPacket;
 #else
@@ -813,9 +815,10 @@ void service_mailboxes() {
 #ifdef KOS_USER_PORTCHECK
                 const bool allowed = c.kernel_whois
                     ? WhoisEndpoint(c.ipv4, c.port, link.ip, link.mask, link.gateway)
+                    : c.ipinfo_rdap ? RdapEndpoint(c.ipv4, c.port, link.ip, link.mask, link.gateway)
                     : ProfileEndpoint(c.ipv4, c.port, link.ip, link.mask, link.gateway);
 #else
-                const bool allowed = !c.kernel_whois &&
+                const bool allowed = !c.kernel_whois && !c.ipinfo_rdap &&
                     ProfileEndpoint(c.ipv4, c.port, link.ip, link.mask, link.gateway);
 #endif
 #else
@@ -1814,6 +1817,24 @@ int32_t OpenMailboxPrivateClient(uint32_t owner, uint32_t address, uint32_t port
     return handle ? int32_t(handle) : KOS_SC_E_CAPACITY;
 }
 #ifdef KOS_USER_PORTCHECK
+// The ipinfo applet's RDAP connection (#444): the caller already checked
+// that `address` is one of the servers its launcher chose
+int32_t OpenMailboxIpinfo(uint32_t owner, uint32_t address, uint32_t timeout_ms, uint32_t uid) {
+    if (timeout_ms < 100u || timeout_ms > 5000u) return KOS_SC_E_ARGUMENT;
+    const auto candidate = ReadLink();
+    if (!WebLink(candidate.ip, candidate.mask, candidate.gateway)) return KOS_SC_E_UNAVAILABLE;
+    if (!RdapEndpoint(address, 443, candidate.ip, candidate.mask, candidate.gateway)) return KOS_SC_E_ACCESS;
+    Mailbox::Command cmd{};
+    cmd.op = MailOp::Connect;
+    cmd.ipv4 = address;
+    cmd.port = 443;
+    cmd.timeout_ms = uint16_t(timeout_ms);
+    cmd.ipinfo_rdap = true;
+    MailboxGuard guard;
+    const auto handle = mailbox.open(owner, cmd, uid);
+    return handle ? int32_t(handle) : KOS_SC_E_CAPACITY;
+}
+
 namespace {
 // Kernel-owned mailbox owners: user owners carry kIsolatedPidBit instead
 constexpr uint32_t kWhoisOwnerBit = 0x40000000u;

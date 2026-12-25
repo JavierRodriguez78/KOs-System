@@ -40,6 +40,8 @@ IDENT = {"revision": "a" * 40, "run_id": "46301", "attempt": 2}
 
 def baseline(cpus):
     result = {("normal", name) for name in BASELINE_NORMAL}
+    # #427 adds coverage; never replace any target in the original baseline.
+    result.add(("normal", "ring3-presentation-bin-test"))
     result.update({("ring3-probes", "ring3-process-test"),
                    ("ring3-probes", "ring3-kcc-graphics-test"),
                    ("ring3-media", "ring3-media-test")})
@@ -91,7 +93,7 @@ class ShardTests(unittest.TestCase):
             self.assertEqual(set(items), baseline(cpus))
             self.assertEqual(len(items), len(set(items)))
         self.assertEqual({source for _, _, source, _, _ in shards.HOST}, BASELINE_HOST)
-        self.assertEqual(set(shards.UNITS), BASELINE_UNITS | {"ci_ring3_shards_test.py", "ci_selection_test.py", "ci_nightly_test.py"})
+        self.assertEqual(set(shards.UNITS), BASELINE_UNITS | {"ci_ring3_shards_test.py", "ci_selection_test.py", "ci_nightly_test.py", "ci_rollout_report_test.py"})
 
     def test_all_ten_execution_plans_in_both_image_modes(self):
         for reuse in (True, False):

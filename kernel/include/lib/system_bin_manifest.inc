@@ -1,7 +1,8 @@
 // Canonical command, exact VFAT path, up to two optional command aliases, contract version,
 // kernel-only capability, trusted embedded image, build availability.
 // Consumed by system_bin.hpp and tools/system_bin.py. Never read from disk.
-KOS_SYSTEM_BIN("portcheck", "/bin/portcheck.uelf", "", "", 1, RootLanDiagnostic, HelloUser, PortcheckEnabled)
+KOS_SYSTEM_BIN("portcheck", "/bin/portcheck.uelf", "", "", 2, RootTcpDiagnostic, Portcheck, PortcheckEnabled)
+KOS_SYSTEM_BIN("ipinfo", "/bin/ipinfo.uelf", "", "", 1, Ipinfo, Ipinfo, AlwaysEnabled)
 KOS_SYSTEM_BIN("traceroute", "/bin/traceroute.uelf", "", "", 1, TraceDiagnostic, Traceroute, AlwaysEnabled)
 KOS_SYSTEM_BIN("browser", "/bin/browser.uelf", "", "", 1, None, Browser, AlwaysEnabled)
 KOS_SYSTEM_BIN("kcurses", "/bin/kcurses.uelf", "kcurses_demo", "kcursers_demo", 1, ForegroundConsole, KCurses, AlwaysEnabled)
@@ -27,3 +28,6 @@ KOS_SYSTEM_BIN("gpuinfo", "/bin/gpuinfo.uelf", "", "", 1, GpuInventory, Gpuinfo,
 KOS_SYSTEM_BIN("gputri", "/bin/gputri.uelf", "", "", 1, None, Gputri, AlwaysEnabled)
 KOS_SYSTEM_BIN("gpuscene", "/bin/gpuscene.uelf", "", "", 1, None, Gpuscene, AlwaysEnabled)
 KOS_SYSTEM_BIN("gpucompute", "/bin/gpucompute.uelf", "", "", 1, GpuCompute, Gpucompute, AlwaysEnabled)
+KOS_SYSTEM_BIN("gfxinfo", "/bin/gfxinfo.uelf", "", "", 1, None, Gfxinfo, AlwaysEnabled)
+KOS_SYSTEM_BIN("logo", "/bin/logo.uelf", "", "", 1, None, Logo, AlwaysEnabled)
+KOS_SYSTEM_BIN("logo32", "/bin/logo32.uelf", "", "", 1, None, LogoWindow, AlwaysEnabled)

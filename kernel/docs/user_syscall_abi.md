@@ -483,3 +483,14 @@ poll them. Renderer processes cannot use the syscall. The scheduler
 stores a private value-only mailbox; the trusted waiting parent performs
 bounded GPU steps outside the syscall/interrupt and scheduler lock.
 No GPU addresses or control of the live model/quotas are exposed.
+
+### Public display metadata (101)
+
+`KOS_SC_DISPLAY_INFO` takes EBX = writable user pointer, ECX = 20 bytes,
+EDX = 0. The pointer-free `kos_user_display_info_t` in
+`<kos/user_media.h>` contains size, availability, width, height and bpp
+as five uint32 values. If no RGB framebuffer is available, all metadata
+apart from size is zero. Invalid size/flags or inaccessible destination
+fail with the usual ABI errors. No pitch, physical address, framebuffer
+mapping, pixel read, window handles or mutation is exposed. The
+restricted web renderer does not gain access to this opcode.

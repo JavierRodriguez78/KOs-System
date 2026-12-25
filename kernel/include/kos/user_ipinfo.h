@@ -2,12 +2,17 @@
 #define KOS_USER_IPINFO_H
 
 /* `ipinfo HOST|IP`: where an address or a name is hosted, and who holds it,
-   from DNS and WHOIS (kernel/docs/networking.md#ipinfo).
+   from DNS, RDAP and WHOIS (kernel/docs/networking.md#ipinfo).
 
    The trusted launcher validates the target, asks every question itself and
    keeps the answers in a report. The Ring 3 applet only reads the report of
    its own launch (IPINFO_REPORT: destination, sizeof(kos_ipinfo_t), 0) and
-   prints it: it cannot choose a name to ask about. */
+   prints it: it cannot choose a name to ask about.
+
+   RDAP (#444, kernel/docs/ipinfo-tls.md) is the one exchange the applet makes
+   itself, since it needs TLS: the launcher chooses each server from IANA's
+   bootstrap and resolves it, and the applet may connect only to those
+   addresses, port 443, and must find the chosen name in their certificates. */
 
 #include <kos/user_syscall.h>
 
@@ -41,7 +46,11 @@
 #define KOS_IPINFO_WHOIS_OFF          0x40000u  /* this kernel has no WHOIS transport */
 #define KOS_IPINFO_WHOIS_NO_ENTROPY   0x80000u  /* no trusted entropy source: TCP cannot start */
 
+#define KOS_IPINFO_RDAP_OFF           0x100000u /* this kernel grants the applet no RDAP connection */
+
 #define KOS_IPINFO_FIELD       64      /* a WHOIS value, NUL included (longer ones are cut) */
+#define KOS_IPINFO_RDAP_HOST   64      /* an RDAP server's name, NUL included */
+#define KOS_IPINFO_RDAP_PATH  160      /* its query: base path, then domain/NAME or ip/ADDRESS */
 
 /* What a WHOIS server (RFC 3912, port 43) says about the name's domain or
    about addresses[0]'s network. Empty fields were not in the answer. */
@@ -62,6 +71,16 @@ typedef struct kos_ipinfo_whois {
     char status[KOS_IPINFO_FIELD];
     char abuse[KOS_IPINFO_FIELD];  /* where to report abuse */
 } kos_ipinfo_whois_t;
+
+/* One RDAP query (RFC 9082), chosen by the launcher: the applet may reach
+   `server`, port 443, and nothing else. `host` empty: no RDAP for it (the
+   TLD has no RDAP server, or the address is not public). */
+typedef struct kos_ipinfo_rdap {
+    uint32_t server;               /* host's first IPv4 address; 0 when it did not resolve */
+    int32_t error;                 /* KOS_SC_E_NOT_FOUND when host did not resolve */
+    char host[KOS_IPINFO_RDAP_HOST];   /* the name its certificate must carry (SNI) */
+    char path[KOS_IPINFO_RDAP_PATH];   /* /com/v1/domain/example.com, /registry/ip/8.8.8.8 */
+} kos_ipinfo_rdap_t;
 
 typedef struct kos_ipinfo_caa {
     uint8_t flags;
@@ -109,6 +128,10 @@ typedef struct kos_ipinfo {
     uint32_t whois_ms;             /* the WHOIS exchanges, in all */
     kos_ipinfo_whois_t whois_domain;
     kos_ipinfo_whois_t whois_network;
+
+    /* RDAP: the same two questions, as JSON over HTTPS; the applet asks them */
+    kos_ipinfo_rdap_t rdap_domain;
+    kos_ipinfo_rdap_t rdap_network;
 } kos_ipinfo_t;
 
 #if defined(__i386__)

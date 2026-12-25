@@ -825,7 +825,11 @@ namespace kos { namespace sys {
 // IDE frontends use the same explicit commands through RunCommand. These
 // do not consult the legacy loader even on an invalid artifact or a fault.
 extern "C" const uint8_t kos_hello_user_begin[], kos_hello_user_end[];
+#ifdef KOS_USER_PORTCHECK
+extern "C" const uint8_t kos_portcheck_user_begin[], kos_portcheck_user_end[];
+#endif
 extern "C" const uint8_t kos_traceroute_user_begin[], kos_traceroute_user_end[];
+extern "C" const uint8_t kos_ipinfo_user_begin[], kos_ipinfo_user_end[];
 extern "C" const uint8_t kos_kcc_user_begin[], kos_kcc_user_end[];
 
 extern "C" const uint8_t kos_gfxtest_user_begin[], kos_gfxtest_user_end[];
@@ -848,6 +852,7 @@ extern "C" const uint8_t kos_cpumodel_user_begin[], kos_cpumodel_user_end[];
 extern "C" const uint8_t kos_cpustat_user_begin[], kos_cpustat_user_end[];
 extern "C" const uint8_t kos_cpuload_user_begin[], kos_cpuload_user_end[];
 extern "C" const uint8_t kos_cpuquota_user_begin[], kos_cpuquota_user_end[], kos_cpuadapt_user_begin[], kos_cpuadapt_user_end[];
+extern "C" const uint8_t kos_gfxinfo_user_begin[], kos_gfxinfo_user_end[], kos_logo_user_begin[], kos_logo_user_end[], kos_logo32_user_begin[], kos_logo32_user_end[];
 extern "C" const uint8_t kos_gpuinfo_user_begin[], kos_gpuinfo_user_end[], kos_gputri_user_begin[], kos_gputri_user_end[], kos_gpuscene_user_begin[], kos_gpuscene_user_end[], kos_gpucompute_user_begin[], kos_gpucompute_user_end[];
 
 extern "C" const uint8_t kos_audiodemo_user_begin[], kos_audiodemo_user_end[];
@@ -892,7 +897,7 @@ static bool is_monitor_applet(const char* name) {
 // Exact names of the applets RunIsolatedCommand starts in protected mode
 static const char* const kBundledApplets[] = {
     "echo", "lscpu", "lshw", "hardware_info_app", "date", "free", "memtest",
-    "fputest", "pwd", "ping", "ss", "mac", "ifconfig", "ipinfo",
+    "fputest", "pwd", "ping", "ss", "mac", "ifconfig",
     "top", "process_monitor_app",                       // is_monitor_applet
     "cat", "ls", "dir", "tree", "mkdir", "mv", "rm",     // is_file_applet
 };
@@ -914,8 +919,14 @@ static char read_system_image(const kos::lib::system_bin::Entry& entry,
     const uint8_t* reference = nullptr;
     const uint8_t* end = nullptr;
     switch (entry.image) {
+        case bin::Image::Portcheck:
+#ifdef KOS_USER_PORTCHECK
+            reference = kos_portcheck_user_begin; end = kos_portcheck_user_end;
+#endif
+            break;
         case bin::Image::HelloUser: reference = kos_hello_user_begin; end = kos_hello_user_end; break;
         case bin::Image::Traceroute: reference = kos_traceroute_user_begin; end = kos_traceroute_user_end; break;
+        case bin::Image::Ipinfo: reference = kos_ipinfo_user_begin; end = kos_ipinfo_user_end; break;
         case bin::Image::Browser: reference = kos_browser_user_begin; end = kos_browser_user_end; break;
         case bin::Image::KCurses: reference = kos_kcurses_user_begin; end = kos_kcurses_user_end; break;
         case bin::Image::Help: reference = kos_help_user_begin; end = kos_help_user_end; break;
@@ -932,6 +943,9 @@ static char read_system_image(const kos::lib::system_bin::Entry& entry,
         case bin::Image::Rxsnap: reference = kos_rxsnap_user_begin; end = kos_rxsnap_user_end; break;
         case bin::Image::Cpustat: reference = kos_cpustat_user_begin; end = kos_cpustat_user_end; break;
         case bin::Image::Cpumodel: reference = kos_cpumodel_user_begin; end = kos_cpumodel_user_end; break;
+        case bin::Image::Gfxinfo: reference = kos_gfxinfo_user_begin; end = kos_gfxinfo_user_end; break;
+        case bin::Image::Logo: reference = kos_logo_user_begin; end = kos_logo_user_end; break;
+        case bin::Image::LogoWindow: reference = kos_logo32_user_begin; end = kos_logo32_user_end; break;
         case bin::Image::Gpuinfo: reference = kos_gpuinfo_user_begin; end = kos_gpuinfo_user_end; break;
         case bin::Image::Gpuscene: reference = kos_gpuscene_user_begin; end = kos_gpuscene_user_end; break;
         case bin::Image::Gpucompute: reference = kos_gpucompute_user_begin; end = kos_gpucompute_user_end; break;
@@ -1056,7 +1070,7 @@ static void build_help_snapshot(char* snapshot, uint32_t uid, bool graphical) {
             }
             state = states[index];
             if (state == KOS_HELP_INSTALLED) {
-                if (e.capability == bin::Capability::RootLanDiagnostic && uid != 0) state = KOS_HELP_ROOT;
+                if (e.capability == bin::Capability::RootTcpDiagnostic && uid != 0) state = KOS_HELP_ROOT;
                 else if (!bin::Equal(row.name, e.name)) state = KOS_HELP_ALIAS;
             }
         } else if (installed.match == bin::Match::Missing) {
@@ -1221,7 +1235,7 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     const bool trace = system_bin &&
         system_bin->capability == kos::lib::system_bin::Capability::TraceDiagnostic;
     const bool portcheck = system_bin &&
-        system_bin->capability == kos::lib::system_bin::Capability::RootLanDiagnostic;
+        system_bin->capability == kos::lib::system_bin::Capability::RootTcpDiagnostic;
     // The offline browser uses the ordinary per-process graphics ABI.
     // Its manifest grants no file, network, terminal input or other role.
     const bool browser = system_bin && system_bin->image == kos::lib::system_bin::Image::Browser;
@@ -1229,13 +1243,14 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     const bool cpumodel = system_bin && system_bin->image == kos::lib::system_bin::Image::Cpumodel;
     const bool gpuinfo = system_bin && system_bin->capability == kos::lib::system_bin::Capability::GpuInventory;
     const bool gpucompute = system_bin && system_bin->capability == kos::lib::system_bin::Capability::GpuCompute;
-    const bool gputri = system_bin && (system_bin->image == kos::lib::system_bin::Image::Gputri || system_bin->image == kos::lib::system_bin::Image::Gpuscene);
+    const bool private_graphics = system_bin && (system_bin->image == kos::lib::system_bin::Image::Gputri || system_bin->image == kos::lib::system_bin::Image::Gpuscene || system_bin->image == kos::lib::system_bin::Image::LogoWindow);
     const bool cpuadmin = system_bin && system_bin->capability == kos::lib::system_bin::Capability::CpuAdmin;
     const bool cpustat = system_bin && system_bin->image == kos::lib::system_bin::Image::Cpustat &&
                          system_bin->capability == kos::lib::system_bin::Capability::CpuTelemetry;
     kos_cpustat_options_t cpu_options{};
     const bool cpu_options_ok = cpustat && kos_cpustat_parse(argc, argv, &cpu_options);
-    const bool ipinfo = embedded_applet && kos::lib::String::strcmp(argv[0], "ipinfo") == 0;
+    // ipinfo (#444): its own verified image, since it links TLS for RDAP
+    const bool ipinfo = system_bin && system_bin->capability == kos::lib::system_bin::Capability::Ipinfo;
     context.grant_ping = ping;
     context.grant_mac_status = embedded_applet && kos::lib::String::strcmp(argv[0], "mac") == 0;
     const bool help = system_bin && system_bin->image == kos::lib::system_bin::Image::Help;
@@ -1244,15 +1259,15 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     // Only the foreground shell lends its terminal to a user program.
     // IDE builds and callers capturing output retain their non-interactive ABI.
     const bool interactive = foreground && !build && (!bundled || curses || (help && argc == 1) || (media_app && media_app->keyboard)) && !(out && capacity);
-    context.stream_stdout = interactive || (bundled && (media_app || browser || help || is_file_applet(argv[0]) || monitor || ping || trace || ipinfo || portcheck || cpustat || cpumodel || cpuadmin || gpuinfo || gputri || gpucompute ||
+    context.stream_stdout = interactive || (bundled && (media_app || browser || help || is_file_applet(argv[0]) || monitor || ping || trace || ipinfo || portcheck || cpustat || cpumodel || cpuadmin || gpuinfo || private_graphics || gpucompute ||
         kos::lib::String::strcmp(argv[0], "lshw") == 0 ||
         kos::lib::String::strcmp(argv[0], "hardware_info_app") == 0));
     context.grant_stdin = (interactive && !curses && !help) || ((monitor || ping || trace || portcheck) && !(out && capacity));
 #ifndef KOS_BUILD_APPS
     // Desktop launchers queue the installed applet into a dedicated shell.
     // Captured output and unattached GUI contexts cannot draw a panel.
-    context.grant_top_panel = (monitor || portcheck) && context.grant_stdin &&
-        (context.terminal >= 0 || (foreground && !kos::gfx::IsAvailable()));
+    context.grant_top_panel = (monitor || (portcheck && !kos::gfx::IsAvailable())) &&
+        context.grant_stdin && (context.terminal >= 0 || (foreground && !kos::gfx::IsAvailable()));
 #endif
     char path[KOS_SC_CWD_CAPACITY];
     if ((build || !bundled) && (!normalize_abs_path(argv[build ? 3 : (direct ? 0 : 1)], context.cwd, path, sizeof(path)) ||
@@ -1365,7 +1380,7 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
         if (!ipinfo_report.report) return failure("ipinfo: out of memory\n");
         if (!(out && capacity)) {
 #ifdef KOS_USER_PORTCHECK
-            constexpr char asking[] = "ipinfo: asking DNS and WHOIS...\n";
+            constexpr char asking[] = "ipinfo: asking DNS, RDAP and WHOIS...\n";
 #else
             constexpr char asking[] = "ipinfo: asking DNS...\n";
 #endif
@@ -1409,6 +1424,7 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
             asker.whois_buffer = whois_buffer.bytes;
             asker.whois_capacity = kWhoisCapacity;
             asker.whois_budget_ms = 15000;
+            asker.rdap = true;               // the applet's own RDAP, to the servers chosen here
         }
         kos::kernel::entropy::Wipe(&probe, sizeof probe);
         uint32_t caller = scheduler->GetCurrentTask()->task_id;
@@ -1418,6 +1434,18 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
         ipinfo_report.report->have |= whois_flags;
         if (!network) ipinfo_report.report->have |= KOS_IPINFO_NO_NETWORK;
         context.ipinfo = ipinfo_report.report;
+#ifdef KOS_USER_PORTCHECK
+        // RDAP (#444): the applet may connect to the servers chosen above, port
+        // 443, and nowhere else (user_syscall.cpp, OpenMailboxIpinfo)
+        const kos_ipinfo_t& planned = *ipinfo_report.report;
+        if (!kos::kernel::LegacyExecutionEnabled() && (planned.rdap_domain.server || planned.rdap_network.server)) {
+            context.ipinfo_servers[0] = planned.rdap_domain.server;
+            context.ipinfo_servers[1] = planned.rdap_network.server;
+            context.tcp_fixture_peer = kos::process::UserProcessContext::TcpIpinfo;
+        }
+#else
+        ipinfo_report.report->have |= KOS_IPINFO_RDAP_OFF;
+#endif
     }
 #endif
     kos::lib::UserElf program;
@@ -1476,7 +1504,7 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     // A foreground sleeper borrows cancellation only, not terminal input.
     // WaitUser blocks until exit/reaping or the bounded deadline, without
     // polling screen output on every tick.
-    context.grant_cancel = (sleeping || cpustat || cpumodel || cpuadmin || gputri || gpucompute) && foreground && !out && !capacity;
+    context.grant_cancel = (sleeping || cpustat || cpumodel || cpuadmin || private_graphics || gpucompute) && foreground && !out && !capacity;
     if (cpu_options_ok && cpu_options.mode == KOS_CPUSTAT_RECORD && foreground && !out && !capacity &&
         user->uid == 0) {
         context.grant_cpu_record = true;
@@ -1522,7 +1550,7 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
         char serial_line[512]{};
         uint32_t serial_used = 0;
         bool serial_discard = false;
-    } stream{context, *scheduler, out, capacity, 0, false, (cpustat || cpumodel || gpuinfo || gputri || gpucompute) && foreground && !out && !capacity};
+    } stream{context, *scheduler, out, capacity, 0, false, (cpustat || cpumodel || gpuinfo || private_graphics || gpucompute) && foreground && !out && !capacity};
     if (context.stream_stdout && out && capacity) out[0] = 0;
     const auto consume = [](void* opaque, const char* text, uint32_t n) -> bool {
         auto& dst = *static_cast<Stream*>(opaque);
@@ -1560,6 +1588,7 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
                         kos::lib::String::strcmp(line, "gpuinfo: ", 9)==0 ||
                         kos::lib::String::strcmp(line, "gputri: ", 8)==0 ||
                         kos::lib::String::strcmp(line, "gpuscene: ", 10)==0 ||
+                        kos::lib::String::strcmp(line, "logo32: ", 8)==0 ||
                         kos::lib::String::strcmp(line, "gpucompute: ", 12)==0)
                         kos::lib::serial_write(line);
                 }
@@ -1574,7 +1603,7 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     // A build may take a while (a big program in QEMU); a program of the
     // user runs until it ends, its window closes or Ctrl+C in its terminal
     // stops it. Bundled applets keep their limits.
-    const uint32_t limit = gpucompute ? 6000u : cpumodel ? 9000u : cpustat ? (cpu_options_ok && cpu_options.mode == KOS_CPUSTAT_STREAM ? cpu_options.value*100u+1000u : 9000u) : sleeping ? (KOS_SLEEP_MAX_MS / 10u + 500u) : build ? 100u * 300u : (!bundled || interactive || media_app || browser || gputri || context.grant_top_panel) ? 0x7FFFFFFFu : monitor ? 3400u : trace ? 4600u : 1800u;
+    const uint32_t limit = gpucompute ? 6000u : cpumodel ? 9000u : cpustat ? (cpu_options_ok && cpu_options.mode == KOS_CPUSTAT_STREAM ? cpu_options.value*100u+1000u : 9000u) : sleeping ? (KOS_SLEEP_MAX_MS / 10u + 500u) : build ? 100u * 300u : (!bundled || interactive || media_app || browser || private_graphics || (portcheck && foreground && !out && !capacity) || context.grant_top_panel) ? 0x7FFFFFFFu : monitor ? 3400u : trace ? 4600u : 1800u;
     const auto result = scheduler->WaitUser(child, limit, captured, sizeof(captured), done,
         context.stream_stdout ? +consume : nullptr, &stream,
         exec_dispatch ? &exec_dispatch->request : nullptr,
@@ -1950,7 +1979,7 @@ int32_t kos::sys::RunIsolatedCommand(int32_t argc, const int8_t* const* argv,
                 installed.entry->capability != bin::Capability::ProcessControl &&
                 installed.entry->image != bin::Image::Sleep && installed.entry->image != bin::Image::Yield &&
                 installed.entry->image != bin::Image::Netstats && installed.entry->image != bin::Image::Rxsnap &&
-                installed.entry->image != bin::Image::Cpustat && installed.entry->image != bin::Image::Cpuload && installed.entry->image != bin::Image::Cpumodel && installed.entry->capability != bin::Capability::CpuAdmin && installed.entry->image != bin::Image::Gpuinfo && installed.entry->image != bin::Image::Gputri && installed.entry->image != bin::Image::Gpuscene && installed.entry->image != bin::Image::Gpucompute)) {
+                installed.entry->image != bin::Image::Cpustat && installed.entry->image != bin::Image::Cpuload && installed.entry->image != bin::Image::Cpumodel && installed.entry->capability != bin::Capability::CpuAdmin && installed.entry->image != bin::Image::Gpuinfo && installed.entry->image != bin::Image::Gputri && installed.entry->image != bin::Image::Gpuscene && installed.entry->image != bin::Image::Gpucompute && installed.entry->image != bin::Image::Gfxinfo && installed.entry->image != bin::Image::Logo && installed.entry->image != bin::Image::LogoWindow)) {
             constexpr char msg[] = "System /bin: ambiguous or unavailable protected command\n";
             if (code) *code = 1;
             if (out && capacity) {

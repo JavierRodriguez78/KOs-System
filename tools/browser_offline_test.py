@@ -23,6 +23,7 @@ BORDER = bytes.fromhex("587ea1")
 BACKGROUND = bytes.fromhex("22344d")
 INK = bytes.fromhex("e9f0fd")
 ACTIVE_STRIPE = bytes.fromhex("37bfae")
+INACTIVE_STRIPE = bytes.fromhex("435169")
 CHROME = bytes.fromhex("121c2c")
 ADDRESS_FOCUS = bytes.fromhex("315070")
 SMALL_WIDTH = 320          # the layout's own size; the window opens maximized
@@ -35,8 +36,8 @@ def client_width(frame, x, y):
     return right - x + 1
 
 
-def active_browser_origin(frame):
-    """Guest FOCUS_IN paints the stripe; tolerate the composited mouse pointer."""
+def browser_origin(frame, require_active=False):
+    """Locate a real visible browser client, optionally requiring keyboard focus."""
     width, height, _ = frame
     for title in ("Start page", "Offline guide", "About KOs Browser", "Local media"):
         pos = glyph_text_origin(frame, title, ACCENT, 1)
@@ -48,12 +49,21 @@ def active_browser_origin(frame):
         cw = client_width(frame, x, y)
         # The QEMU mouse pointer may cover a few pixels of either stripe row.
         # The inactive stripe is a different color across the full client.
-        if (all(sum(pixel(frame, x + dx, y + row) == ACTIVE_STRIPE
-                    for dx in range(cw)) >= cw - 20 for row in (0, 1))
+        if cw < SMALL_WIDTH:
+            continue
+        stripes = (ACTIVE_STRIPE,) if require_active else (ACTIVE_STRIPE, INACTIVE_STRIPE)
+        if (any(all(sum(pixel(frame, x + dx, y + row) == color
+                        for dx in range(cw)) >= cw - 20 for row in (0, 1))
+                for color in stripes)
                 and sum(pixel(frame, x + dx, y + 4) == CHROME
                         for dx in range(cw)) >= cw - 20):
             return x, y
     return None
+
+
+def active_browser_origin(frame):
+    """Guest FOCUS_IN paints the active stripe."""
+    return browser_origin(frame, require_active=True)
 
 
 def focused_address_is(frame, value):
@@ -81,16 +91,100 @@ def focused_address_is(frame, value):
     return True
 
 
-def enter_address(shot, type_text, key, value):
-    wait(lambda: active_browser_origin(shot()), "active browser keyboard focus")
-    key("ctrl", "l")
+def park_browser_pointer(q):
+    """Keep the guest mouse sprite away from screenshot assertions.
+
+    The compositor paints the pointer over the client surface. An exact
+    address glyph or underline check must not mistake that sprite for a
+    failed Ctrl+L. Move it outside the test windows without clicking.
+    """
+    q("input-send-event", events=[
+        {"type": "abs", "data": {"axis": "x", "value": 0}},
+        {"type": "abs", "data": {"axis": "y", "value": 0}},
+    ])
+
+
+def focused_shell_origin(frame):
+    """Find the fixture's single terminal tab with its *live* root prompt."""
+    width, _, rgb = frame
+    needle = screen_helpers.TAB_ACCENT * (screen_helpers.TAB_WIDTH - 1)
+    at = rgb.find(needle)
+    while at >= 0:
+        if at % 3 == 0:
+            origin = (at // 3 % width, at // 3 // width)
+            if screen_helpers.focused_terminal_input(frame, origin, 0, ""):
+                return origin
+        at = rgb.find(needle, at + 1)
+    return None
+
+
+def submit_browser_shell_command(shot, type_text, key, value, park_pointer):
+    park_pointer()
+    origin = wait(lambda: focused_shell_origin(shot()), "live terminal prompt")
+    screen_helpers.submit_terminal_command(shot, type_text, key, origin, 0, value)
+
+
+def clear_address_chord(q):
+    """Send real Ctrl+L, with modifier and letter as separate ordered events."""
+    def event(name, down):
+        q("input-send-event", events=[{"type": "key", "data": {
+            "key": {"type": "qcode", "data": name}, "down": down}}])
+    event("ctrl", True)
+    try:
+        # Keep the modifier down across the letter's make and break events.
+        time.sleep(0.13)
+        event("l", True)
+        try:
+            time.sleep(0.13)
+        finally:
+            event("l", False)
+    finally:
+        event("ctrl", False)
+
+
+def cancel_reload(q):
+    """Queue reload and cancellation as real ordered keys in one QMP request.
+
+    The guest's local reload deadline is 180 ms of guest uptime. Host sleeps
+    or separate QMP requests can exceed it when the runner is descheduled.
+    Send the complete two-key sequence together; still require Stopped from
+    the browser afterwards, never silently accept a reload that completed.
+    """
+    q("input-send-event", events=[
+        {"type": "key", "data": {"key": {"type": "qcode", "data": name},
+                                  "down": down}}
+        for name in ("f5", "esc") for down in (True, False)
+    ])
+
+
+def enter_address(shot, type_text, key, value, park_pointer, focus_browser=None, clear_address=None):
+    park_pointer()
+    if focus_browser is not None:
+        origin = wait(lambda: browser_origin(shot()), "visible browser client")
+        # A painted active stripe can lag the actual window manager focus.
+        # Bring the intended browser forward through its titlebar explicitly,
+        # without touching the field or triggering navigation.
+        focus_browser(origin)
+        park_pointer()
+        wait(lambda: active_browser_origin(shot()) == origin, "active browser keyboard focus")
+    else:
+        origin = wait(lambda: active_browser_origin(shot()), "active browser keyboard focus")
+    # Require fresh focus after the click; never blindly send a second chord.
+    wait(lambda: active_browser_origin(shot()) == origin, "stable active browser focus")
+    if clear_address is not None:
+        clear_address()
+    else:
+        key("ctrl", "l")
     wait(lambda: focused_address_is(shot(), ""), "Ctrl+L cleared and focused the address field")
-    # Keep the original Spanish keyboard mapping and all navigation checks.
-    for part in value.split(":")[:-1]:
-        type_text(part)
-        key(*kos_keys.keys(":"))
-    type_text(value.split(":")[-1])
-    wait(lambda: focused_address_is(shot(), value), "exact typed address before Enter: " + value)
+    # Verify each actual echoed glyph and the cursor before sending another.
+    # Preserve the Spanish keyboard mapping for the URL separator.
+    for index, character in enumerate(value, 1):
+        if character == ":":
+            key(*kos_keys.keys(":"))
+        else:
+            type_text(character)
+        wait(lambda: focused_address_is(shot(), value[:index]),
+             "exact typed address before Enter: " + value[:index])
     key("ret")
 
 
@@ -115,6 +209,17 @@ class Browser:
         return []
 
     def exercise(self, shot, q, type_text, key):
+        try:
+            self._exercise(shot, q, type_text, key)
+        except RuntimeError:
+            # Keep the real guest framebuffer in hosted CI evidence; a timeout
+            # alone cannot distinguish lost input, focus and glyph occlusion.
+            evidence = Path(os.environ.get("KOS_CI_EVIDENCE_DIR", "/tmp"))
+            evidence.mkdir(parents=True, exist_ok=True)
+            q("screendump", filename=str(evidence / "kos-browser-offline-failed.ppm"))
+            raise
+
+    def _exercise(self, shot, q, type_text, key):
         def shown(value, fg, seconds=20, scale=1):
             return wait(lambda: glyph_text_origin(shot(), value, fg, scale), value, seconds)
 
@@ -128,13 +233,15 @@ class Browser:
             for down in (True, False):
                 q("input-send-event", events=[{"type": "btn", "data": {"button": "left", "down": down}}])
                 time.sleep(0.14)
+            park_browser_pointer(q)
 
         def address(s):
-            enter_address(shot, type_text, key, s)
+            enter_address(shot, type_text, key, s, lambda: park_browser_pointer(q),
+                          focus_browser=lambda origin: click(origin[0] + 140, origin[1] - 10),
+                          clear_address=lambda: clear_address_chord(q))
 
         def command(s):
-            type_text(s)
-            key("ret")
+            submit_browser_shell_command(shot, type_text, key, s, lambda: park_browser_pointer(q))
 
         _, h, _ = shot()
         click(38, h - 10)
@@ -183,10 +290,10 @@ class Browser:
         key("f5")
         shown("Reloaded", MUTED)
 
-        # Send Esc immediately after F5, without depending on screenshot timing.
-        for press in ("f5", "esc"):
-            q("send-key", keys=[{"type": "qcode", "data": press}], **{"hold-time": 30})
-            time.sleep(0.05)
+        # Preserve the strict cancellation assertion. Queue both keys in one
+        # input transaction so host scheduling cannot leave a gap between them.
+        wait(lambda: active_browser_origin(shot()), "browser active before cancellation")
+        cancel_reload(q)
         shown("Stopped", MUTED)
         address("https://example.com/")
         shown("Internet disabled", ERROR)
@@ -275,11 +382,9 @@ class BrowserInvalid(Browser):
     def exercise(self, shot, q, type_text, key):
         marker = "install matching /bin/browser.uelf"
         def command(line):
-            type_text("clear")
-            key("ret")
+            submit_browser_shell_command(shot, type_text, key, "clear", lambda: park_browser_pointer(q))
             wait(lambda: not glyph_text_origin(shot(), marker), "clean shell")
-            type_text(line)
-            key("ret")
+            submit_browser_shell_command(shot, type_text, key, line, lambda: park_browser_pointer(q))
             wait(lambda: glyph_text_origin(shot(), marker), "untrusted browser rejected")
             assert not glyph_text_origin(shot(), "Start page", ACCENT, 1)
 
@@ -295,6 +400,7 @@ class BrowserInvalid(Browser):
             for down in (True, False):
                 q("input-send-event", events=[{"type": "btn", "data": {"button": "left", "down": down}}])
                 time.sleep(0.14)
+            park_browser_pointer(q)
         _, h, _ = shot()
         click(38, h - 10)
         x, y = wait(lambda: glyph_text_origin(shot(), "KOs Browser", MENU, 1), "desktop entry")

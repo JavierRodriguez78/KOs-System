@@ -19,8 +19,9 @@ with tempfile.TemporaryDirectory(prefix="system-bin-host-") as raw:
     temp = Path(raw)
     manifest = load_manifest()
     assert manifest["portcheck"].path == "/bin/portcheck.uelf"
-    assert manifest["portcheck"].version == 1
-    assert manifest["portcheck"].capability == "RootLanDiagnostic"
+    assert manifest["portcheck"].version == 2
+    assert manifest["portcheck"].image == "Portcheck"
+    assert manifest["portcheck"].capability == "RootTcpDiagnostic"
     assert manifest["traceroute"].path == "/bin/traceroute.uelf"
     assert manifest["traceroute"].image == "Traceroute"
     assert manifest["traceroute"].capability == "TraceDiagnostic"
@@ -78,7 +79,17 @@ with tempfile.TemporaryDirectory(prefix="system-bin-host-") as raw:
     for name in ("gpuinfo", "gputri", "gpuscene", "gpucompute"):
         assert manifest[name].path == f"/bin/{name}.uelf"
         assert manifest[name].capability == ({"gpuinfo":"GpuInventory","gpucompute":"GpuCompute"}.get(name,"None"))
+    for name,image in (("gfxinfo","Gfxinfo"),("logo","Logo"),("logo32","LogoWindow")):
+        assert manifest[name].path == f"/bin/{name}.uelf"
+        assert manifest[name].capability == "None" and manifest[name].image == image
+    assert manifest["ipinfo"].path == "/bin/ipinfo.uelf"
+    assert manifest["ipinfo"].capability == "Ipinfo"
+    assert manifest["ipinfo"].image == "Ipinfo"
     bad = temp / "manifest.inc"
+    bad.write_text('KOS_SYSTEM_BIN("other", "/bin/other.uelf", "", "", 1, Ipinfo, Ipinfo, AlwaysEnabled)\n')
+    reject(lambda: load_manifest(bad))
+    bad.write_text('KOS_SYSTEM_BIN("ipinfo", "/bin/ipinfo.uelf", "", "", 1, Ipinfo, Portcheck, AlwaysEnabled)\n')
+    reject(lambda: load_manifest(bad))
     base = 'KOS_SYSTEM_BIN("one", "/bin/one.uelf", "alias", "", 1, None, HelloUser, PortcheckEnabled)\n'
     bad.write_text(base + 'KOS_SYSTEM_BIN("two", "/bin/two.uelf", "alias", "", 1, None, HelloUser, PortcheckEnabled)\n')
     reject(lambda: load_manifest(bad))

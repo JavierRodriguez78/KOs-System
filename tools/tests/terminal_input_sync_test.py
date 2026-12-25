@@ -75,6 +75,15 @@ class TerminalInputSync(unittest.TestCase):
         self.assertFalse(terminal.focused_terminal_input(
             frame(value, tab=0, prompt_text=prompt), FIRST, 0, value, **args))
 
+    def test_home_prompt_and_highlighted_path(self):
+        home="root@kos:~# "
+        f=frame("pwd",prompt_text=home,path_cols=(9,))
+        self.assertTrue(terminal.focused_terminal_input(f,FIRST,1,"pwd",home,(9,)))
+        self.assertFalse(terminal.focused_terminal_input(f,FIRST,1,"pwd"))
+        self.assertFalse(terminal.focused_terminal_input(f,FIRST,1,"pwd",home,()))
+        self.assertFalse(terminal.focused_terminal_input(frame("pwd",prompt_text=home,
+            path_cols=(9,),focused=False),FIRST,1,"pwd",home,(9,)))
+
     def test_panel_or_historical_prompt_is_not_ready(self):
         self.assertFalse(terminal.focused_terminal_input(frame(prompt=False), FIRST, 1, ""))
         self.assertFalse(terminal.focused_terminal_input(frame(focused=False), FIRST, 1, ""))

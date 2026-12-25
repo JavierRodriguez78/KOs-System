@@ -11,6 +11,7 @@
 #include <net/dns_message.hpp>
 #include <net/ipinfo.hpp>
 #include <net/whois.hpp>
+#include <net/rdap.hpp>
 
 using namespace kos::net;
 
@@ -476,10 +477,57 @@ static void Whois() {
     g_whois = nullptr;
 }
 
+// RDAP (#444): the server and the query, from IANA's bootstrap; the launcher
+// resolves it and the applet may reach nothing else
+static void Rdap() {
+    kos_ipinfo_rdap_t q;
+    EXPECT(rdap::ForDomain("Example.COM", q) && !std::strcmp(q.host, "rdap.verisign.com") &&
+           !std::strcmp(q.path, "/com/v1/domain/example.com"));
+    EXPECT(rdap::ForDomain("example.org.", q) && !std::strcmp(q.host, "rdap.publicinterestregistry.org") &&
+           !std::strcmp(q.path, "/rdap/domain/example.org"));
+    EXPECT(rdap::ForDomain("bbc.co.uk", q) && !std::strcmp(q.host, "rdap.nominet.uk") &&
+           !std::strcmp(q.path, "/uk/domain/bbc.co.uk"));
+    EXPECT(!rdap::ForDomain("example.es", q) && !q.host[0]);          // .es has no RDAP: WHOIS
+    EXPECT(!rdap::ForDomain("com", q) && !rdap::ForDomain("", q) && !rdap::ForDomain("a b.com", q));
+    EXPECT(!rdap::ForDomain("exa%2fmple.com", q));                      // only what a path carries
+    EXPECT(rdap::ForAddress(0x08080808, "arin", q) && !std::strcmp(q.host, "rdap.arin.net") &&
+           !std::strcmp(q.path, "/registry/ip/8.8.8.8"));
+    EXPECT(rdap::ForAddress(0x5DB8D822, "ripencc", q) && !std::strcmp(q.host, "rdap.db.ripe.net") &&
+           !std::strcmp(q.path, "/ip/93.184.216.34"));
+    // The prefix's RIR wins over the /8's (ARIN's 8/8 address held by... RIPE)
+    EXPECT(rdap::ForAddress(0x08080808, "ripencc", q) && !std::strcmp(q.host, "rdap.db.ripe.net"));
+    EXPECT(rdap::ForAddress(0xC8000001, nullptr, q) && !std::strcmp(q.host, "rdap.lacnic.net") &&
+           !std::strcmp(q.path, "/rdap/ip/200.0.0.1"));
+    EXPECT(rdap::ForAddress(0x01020304, "unknown", q) && !std::strcmp(q.host, "rdap.apnic.net"));
+
+    // The plan inside the report
+    Fake f;
+    { Msg m(0, 0, "www.example.com", dns::kTypeA); m.a(0, "www.example.com", 0x5DB8D822); f.add("www.example.com", dns::kTypeA, m); }
+    { Msg m(0, 0, "34.216.184.93.origin.asn.cymru.com", dns::kTypeTxt); m.txt("34.216.184.93.origin.asn.cymru.com", {"15133 | 93.184.216.0/24 | EU | ripencc | 2008-06-02"}); f.add("34.216.184.93.origin.asn.cymru.com", dns::kTypeTxt, m); }
+    { Msg m(0, 0, "www.example.com", dns::kTypeSoa); m.soa(1, "example.com", "ns.icann.org", "noc.dns.icann.org", 1); f.add("www.example.com", dns::kTypeSoa, m); }
+    { Msg m(0, 0, "rdap.verisign.com", dns::kTypeA); m.a(0, "rdap.verisign.com", 0x48A1C8E1); f.add("rdap.verisign.com", dns::kTypeA, m); }
+    { Msg m(0, 0, "rdap.db.ripe.net", dns::kTypeA); m.a(0, "rdap.db.ripe.net", 0x0A000001); f.add("rdap.db.ripe.net", dns::kTypeA, m); }
+    ipinfo::Asker a{fake_query, &f, clock_ms, country, 10000};
+    a.rdap = true;
+    kos_ipinfo_t r;
+    ipinfo::Collect("www.example.com", a, r);
+    EXPECT(r.rdap_domain.server == 0x48A1C8E1 && !std::strcmp(r.rdap_domain.path, "/com/v1/domain/example.com"));
+    // A server that resolves to a private address is refused
+    EXPECT(!r.rdap_network.server && r.rdap_network.error == KOS_SC_E_NOT_FOUND &&
+           !std::strcmp(r.rdap_network.path, "/ip/93.184.216.34"));
+    a.rdap = false;
+    ipinfo::Collect("www.example.com", a, r);
+    EXPECT(!r.rdap_domain.host[0] && !r.rdap_network.host[0]);
+    a.rdap = true;
+    ipinfo::Collect("10.1.2.3", a, r);
+    EXPECT(!r.rdap_domain.host[0] && !r.rdap_network.host[0]);          // private: nothing to ask
+}
+
 int main() {
     Parser();
     Report();
     Whois();
+    Rdap();
     std::printf("dns message, whois and ipinfo: %d checks, %d failed\n", g_checks, g_failed);
     return g_failed ? 1 : 0;
 }
