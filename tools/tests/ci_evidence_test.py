@@ -124,26 +124,31 @@ class EvidenceTests(unittest.TestCase):
         root = TOOLS.parent
         from ci_ring3_shards import guard_command
         kernel = self.root / "image with spaces.o"
+        guard_limit = "1m"
+        # Let the real phase supervisor enforce its deadline and finish writing
+        # evidence, including SIGTERM/SIGKILL cleanup. The outer test watchdog
+        # must not kill it after 10s while its 60s budget is still valid.
+        guard_timeout = evidence.duration(guard_limit) + 2 * evidence.GRACE + 4
         command = [sys.executable, "-B", "tools/ci_phase.py", "test", "host-test",
-                   "--limit", "1m", "--", *guard_command(kernel)]
+                   "--limit", guard_limit, "--", *guard_command(kernel)]
         for symbol, expected in (("normal_image", 0), ("kos_media_user_begin", 1),
                                  ("kos_ring3_elf_begin", 1)):
             subprocess.run(["cc", "-c", "-x", "c", "-", "-o", str(kernel)],
                            input=f"int {symbol};\n", text=True, check=True)
             result = subprocess.run(command, cwd=root, env=self.env,
-                                    capture_output=True, text=True, timeout=10)
+                                    capture_output=True, text=True, timeout=guard_timeout)
             self.assertEqual(result.returncode, expected, result.stdout+result.stderr)
             if expected:
                 self.assertIn("Test-only images must not be embedded", result.stdout+result.stderr)
         subprocess.run(["strip", "--strip-all", str(kernel)], check=True)
         stripped = subprocess.run(command, cwd=root, env=self.env,
-                                  capture_output=True, text=True, timeout=10)
-        self.assertNotEqual(stripped.returncode, 0)
+                                  capture_output=True, text=True, timeout=guard_timeout)
+        self.assertEqual(stripped.returncode, 1, stripped.stdout+stripped.stderr)
         self.assertIn("Cannot verify a kernel without symbols", stripped.stdout+stripped.stderr)
         kernel.write_text("invalid ELF")
         result = subprocess.run(command, cwd=root, env=self.env,
-                                capture_output=True, text=True, timeout=10)
-        self.assertNotEqual(result.returncode, 0)
+                                capture_output=True, text=True, timeout=guard_timeout)
+        self.assertEqual(result.returncode, 1, result.stdout+result.stderr)
         self.assertNotIn("outcome=pass", result.stdout)
 
     def test_summary_never_passes_missing_running_or_forged_records(self):

@@ -1134,14 +1134,14 @@ foreach(demo IN ITEMS gfxtest gfxdemo cube3d)
 endforeach()
 
 # Dedicated protected system GPU programs; same isolated graphics runtime.
-foreach(demo IN ITEMS gpuinfo gputri gpuscene)
+foreach(demo IN ITEMS gpuinfo gputri gpuscene gpucompute)
     add_library(${demo}_isolated OBJECT ${KOS_ROOT_DIR}/user/${demo}.c)
     target_include_directories(${demo}_isolated PRIVATE ${KOS_INCLUDE_DIR})
     target_compile_options(${demo}_isolated PRIVATE ${KOS_GFX_DEMO_CFLAGS} -Wall -Wextra -Werror)
     target_compile_definitions(${demo}_isolated PRIVATE main=kos_demo_main)
     set(DEMO_EXTRA)
     set(DEMO_DEPS)
-    if(NOT demo STREQUAL "gpuinfo")
+    if(NOT demo STREQUAL "gpuinfo" AND NOT demo STREQUAL "gpucompute")
         target_sources(${demo}_isolated PRIVATE ${KOS_ROOT_DIR}/libgfx3d/user_device.c)
         target_compile_definitions(${demo}_isolated PRIVATE KOS_G3D_RING3_NATIVE)
         set(DEMO_EXTRA $<TARGET_OBJECTS:gfx3d>)
@@ -2277,8 +2277,16 @@ add_custom_target(ring3-gpu-bin-test
     COMMAND ${KOS_HOST_COMPILE} "${CMAKE_C_COMPILER}" -std=c11 -Wall -Wextra -Werror -I "${KOS_INCLUDE_DIR}" "${KOS_ROOT_DIR}/../tools/tests/gpu_bin_test.c" -o "${CMAKE_CURRENT_BINARY_DIR}/gpu-bin-command-test"
     COMMAND "${CMAKE_CURRENT_BINARY_DIR}/gpu-bin-command-test"
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_gpu_bin_test.py" "${ISO_OUT}" "${KOS_SEED}"
+    COMMAND ${KOS_HOST_COMPILE} "${CMAKE_C_COMPILER}" -std=c11 -Wall -Wextra -Werror -I "${KOS_INCLUDE_DIR}" "${KOS_ROOT_DIR}/../tools/tests/gpu_compute_command_test.c" -o "${CMAKE_CURRENT_BINARY_DIR}/gpu-compute-command-test"
+    COMMAND "${CMAKE_CURRENT_BINARY_DIR}/gpu-compute-command-test"
     DEPENDS iso diskimg USES_TERMINAL
     VERBATIM)
+
+# Full focused compute diagnostics are also available independently; routine CI
+# exercises compute inside the existing GPU inventory/triangle boots.
+add_custom_target(ring3-gpu-compute-test
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_gpu_compute_test.py" "${ISO_OUT}" "${KOS_SEED}"
+    DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 add_custom_target(ring3-cpu-admin-test
     COMMAND ${KOS_HOST_COMPILE} "${CMAKE_C_COMPILER}" -std=c11 -Wall -Wextra -Werror -I "${KOS_INCLUDE_DIR}" "${KOS_ROOT_DIR}/../tools/tests/cpu_admin_command_test.c" -o "${CMAKE_CURRENT_BINARY_DIR}/cpu-admin-command-test"
     COMMAND "${CMAKE_CURRENT_BINARY_DIR}/cpu-admin-command-test"

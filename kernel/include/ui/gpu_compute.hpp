@@ -1,5 +1,7 @@
 #ifndef KOS_UI_GPU_COMPUTE_HPP
 #define KOS_UI_GPU_COMPUTE_HPP
+#include <kos/gpu_compute_command.h>
+namespace kos::process { class Scheduler; }
 
 namespace kos { namespace ui {
 
@@ -15,6 +17,7 @@ namespace kos { namespace ui {
 // "model" (#277): model files' shapes from today's 101 parameters to a
 // million, on the device and on the CPU: scores, decisions, what moved, times.
 // False for another mode.
+void PumpProtectedGpuCompute(kos::process::Scheduler& scheduler, uint32_t child);
 bool RunGpuCompute(const char* mode, void (*sink)(void* ctx, const char* line), void* ctx);
 
 }} // namespace kos::ui

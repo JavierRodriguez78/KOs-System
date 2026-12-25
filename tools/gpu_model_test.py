@@ -44,6 +44,8 @@ def run(name, iso, seed, cpus, gpu_env, quiet=True):
     try:
         with tempfile.TemporaryDirectory(prefix="kos-model-") as work, Guest(iso, seed, Path(work), cpus, "tcg", gl) as d:
             wait(lambda: re.search(r"virtio-gpu(\.models|: models not run on the device)", d.log()) or not gl, "the boot check", 120)
+            if "Execution mode: LEGACY" not in d.log():
+                raise RuntimeError("legacy GPU laboratory boot not confirmed")
             d.typ("gpucompute model")
             wait(lambda: "gpucompute: done " in d.log(), "gpucompute model", 900)
             libs, _ = P.host_view(d.vm.pid)
