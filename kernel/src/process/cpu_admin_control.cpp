@@ -7,6 +7,7 @@
 #include <drivers/gpu/virtio_gpu.hpp>
 #include <memory/heap.hpp>
 #include <lib/stdio.hpp>
+#include <console/logger.hpp>
 #include <kos/user_syscall.h>
 #include <lib/string.hpp>
 
@@ -48,10 +49,15 @@ int32_t FormatCpuAdmin(const kos_cpu_admin_request_t& req,const adaptive::Record
             case CPU_ADAPT_LEARN:result=ad::SetCharge(ad::Charge::Rule,true)?"learn":"refused";break;
             case CPU_ADAPT_TRAIN:kos::process::learn::TrainNow();result="train";break;
             case CPU_ADAPT_TRAIN_STOP:kos::process::learn::StopRun();result="train-stop";break;
-            case CPU_ADAPT_MODEL:result=ad::SetCharge(ad::Charge::Model)?"active":"refused";break;
+            case CPU_ADAPT_MODEL:   // #478: the learned weights, without waiting for the evaluation
+                result=ad::HandOver()?"active":"refused";
+                if(result[0]=='a')kos::console::Logger::Log("CPU adaptive control: the model takes the quota (asked)");
+                break;
+            case CPU_ADAPT_SHADOW:kos::process::learn::EvaluateNow();result="shadow";break;
             case CPU_ADAPT_NONE:ad::UseModel(ad::ModelSource::None);result="model";break;
             case CPU_ADAPT_TEST:ad::UseModel(ad::ModelSource::Test);result="model";break;
             case CPU_ADAPT_BAD:ad::UseModel(ad::ModelSource::Bad);result="model";break;
+            case CPU_ADAPT_PREVIOUS:kos::process::learn::RollBack();result="previous";break;
             case CPU_ADAPT_FILE:ad::UseModelFile(req.path);result="model";break;
             case CPU_ADAPT_AUTO:fm::SetMode(ad::RunMode::Auto);result="run";break;
             case CPU_ADAPT_CPU:fm::SetMode(ad::RunMode::Cpu);result="run";break;

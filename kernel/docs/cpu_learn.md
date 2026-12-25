@@ -10,7 +10,8 @@ its real use (#473). Until now the weights were made outside KOs, by
 - in a thread at low priority that only works while the computer is idle.
 
 **What it makes is a candidate.** It is kept in memory and decides nothing:
-the shadow evaluation (#478) says whether it may, and #477 keeps it on disk.
+the shadow evaluation (#478) says whether it may. Each one is kept on disk
+and loaded at the next boot ([learned weights](cpu_weights.md), #477).
 
 ## A run
 
@@ -77,7 +78,7 @@ filesystem's lock; a record caught halfway reads as damaged.
 **Stopping halfway leaves no half weights**: the trainer works on its own
 copy; the candidate changes only when a run ends with every weight finite.
 `cpuadapt train stop` ends a run between two batches; a reboot loses only the
-run (the candidate is in memory until #477).
+run; the candidates before it are on disk ([cpu_weights.md](cpu_weights.md)).
 
 ## Commands and state
 

@@ -6,6 +6,8 @@
 #define KOS_PROCESS_CPU_LEARN_SERVICE_HPP
 
 #include <process/cpu_learn.hpp>
+#include <process/cpu_weights.hpp>
+#include <process/cpu_shadow.hpp>
 
 namespace kos { namespace process { namespace learn {
 
@@ -23,6 +25,10 @@ void StartTrainer();
 void TrainNow();
 // Ends a run between two batches; the candidate it had stays
 void StopRun();
+// Back to the previous learned weights (#477), at the thread's next wake-up
+void RollBack();
+// A shadow evaluation (#478) at the thread's next wake-up, logged
+void EvaluateNow();
 
 struct State {
     bool thread = false;
@@ -35,6 +41,16 @@ struct State {
     uint32_t minute_cpu_us = 0;      // its CPU time in the current minute
     uint32_t waits = 0;              // times it waited for the computer to be idle
     uint32_t candidate = 0;          // the candidate's model version; 0: none
+    // The learned weights on disk (#477)
+    weights::Loaded weights;         // what was offered to the adaptive service
+    bool weights_loaded = false;     // false: none valid, it keeps the test weights
+    uint32_t saves = 0, save_errors = 0, rollbacks = 0, rollback_errors = 0;
+    // The shadow evaluation (#478, cpu_shadow.md) of the weights offered
+    shadow::Verdict verdict = shadow::Verdict::None;
+    shadow::Why why = shadow::Why::None;     // of the last change of hands
+    bool in_charge = false;                  // the model has the quota
+    uint32_t wins = 0, need = shadow::kWins, losses = 0, evaluations = 0, takes = 0, gives = 0;
+    shadow::Score score;                     // of the last evaluation
 };
 State Get();
 // The candidate, if there is one

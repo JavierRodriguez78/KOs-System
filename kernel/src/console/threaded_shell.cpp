@@ -409,7 +409,7 @@ void ThreadedShell::RunCommandLine() {
         TTY::Write("  cpuload T S [B] [fg] - Load: T threads for S seconds, in bursts of B (background unless fg)\n");
         TTY::Write("  cpuquota [on|off|-10|-5|0|+5|+10 [S]|sweep S] - Background CPU quota\n");
         TTY::Write("  cpumodel [test|file PATH] - Read-only CPU model in Ring 3\n");
-        TTY::Write("  cpuadapt [on|off|observe|learn|train [stop]|active rule|active model|log [N]|model none|test|bad|file PATH|run auto|cpu|gpu|fault gpu] - The adaptive CPU service\n");
+        TTY::Write("  cpuadapt [on|off|observe|learn|train [stop]|active rule|active model|log [N]|model none|test|bad|previous|file PATH|shadow|run auto|cpu|gpu|fault gpu] - The adaptive CPU service\n");
         TTY::Write("\nDemo Commands:\n");
         TTY::Write("  tasks          - Start scheduler demo tasks (threaded)\n");
         TTY::Write("  hello / neofetch - The KOs logo and the system details\n");

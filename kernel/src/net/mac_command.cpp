@@ -67,9 +67,12 @@ int32_t kos::net::MacCommand(uint32_t action) {
             if (!unique) { TTY::Write("mac: could not generate a different address.\n"); return 1; }
         }
         TTY::Write("Changing Ethernet MAC (existing connections may drop)...\n");
-        if (const auto* error = kos::services::NetworkManagerService::ChangeMac(next)) {
+        bool reused = false;
+        if (const auto* error = kos::services::NetworkManagerService::ChangeMac(next, random ? &reused : nullptr)) {
             TTY::Write("mac: "); TTY::Write(error); TTY::Write("\n");
             status = 1;
+        } else if (reused) {
+            TTY::Write("DHCP did not offer a fresh lease; reused a previous random MAC.\n");
         }
         kos_nic_get_mac(active);
         kos::ui::RequestRedraw();

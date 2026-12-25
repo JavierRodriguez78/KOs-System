@@ -470,7 +470,10 @@ void on_udp(const uint8_t* iph, const uint8_t* udp, uint32_t len) {
     }
     if (g_dhcp.active && !g_dhcp.done && sport == 67 && dport == 68 &&
         ulen >= 240 && ulen <= sizeof(g_dhcp.buf) && rd32(udp + UDP_HDR + 4) == g_dhcp.xid) {
-        copy(g_dhcp.buf, udp + UDP_HDR, ulen);
+        const auto* b = udp + UDP_HDR;
+        if (b[0] != 2 || b[1] != 1 || b[2] != 6 || rd32(b + 236) != 0x63825363u) return;
+        for (int i = 0; i < 6; ++i) if (b[28 + i] != g_cfg.mac[i]) return;
+        copy(g_dhcp.buf, b, ulen);
         g_dhcp.len = ulen;
         g_dhcp.done = true;
     }
@@ -1224,7 +1227,7 @@ void FormatIp(uint32_t ip, char* out) {
 
 namespace {
 
-constexpr uint8_t DHCP_DISCOVER = 1, DHCP_OFFER = 2, DHCP_REQUEST = 3, DHCP_ACK = 5, DHCP_NAK = 6;
+constexpr uint8_t DHCP_DISCOVER = 1, DHCP_OFFER = 2, DHCP_REQUEST = 3, DHCP_ACK = 5, DHCP_NAK = 6, DHCP_RELEASE = 7;
 
 bool dhcp_option(const uint8_t* m, uint32_t len, uint8_t code, const uint8_t** val, uint32_t* vlen) {
     uint32_t pos = 240;
@@ -1251,8 +1254,9 @@ uint8_t dhcp_type(const uint8_t* m, uint32_t len) {
     return (dhcp_option(m, len, 53, &v, &n) && n == 1) ? v[0] : 0;
 }
 
-// Broadcast a DISCOVER or REQUEST (requested ip / server id when non-zero).
-bool dhcp_send(uint8_t type, uint32_t xid, uint32_t req_ip, uint32_t server) {
+// DISCOVER/REQUEST broadcast; RELEASE is unicast from the leased address.
+bool dhcp_send(uint8_t type, uint32_t xid, uint32_t req_ip, uint32_t server,
+               const uint8_t* release_dst = nullptr) {
     static uint8_t frame[ETH_HDR + IP_HDR + UDP_HDR + 300];
     IrqGuard g;
     uint8_t* udp = frame + ETH_HDR + IP_HDR;
@@ -1260,7 +1264,8 @@ bool dhcp_send(uint8_t type, uint32_t xid, uint32_t req_ip, uint32_t server) {
     for (uint32_t i = 0; i < 300; ++i) b[i] = 0;
     b[0] = 1; b[1] = 1; b[2] = 6;                 // BOOTREQUEST, Ethernet, 6-byte MAC
     wr32(b + 4, xid);
-    wr16(b + 10, 0x8000);                         // ask for broadcast replies
+    if (type == DHCP_RELEASE) wr32(b + 12, g_cfg.ip); // ciaddr: the address being released
+    else wr16(b + 10, 0x8000);                    // ask for broadcast replies
     copy(b + 28, g_cfg.mac, 6);
     wr32(b + 236, 0x63825363);                    // magic cookie
     uint32_t o = 240;
@@ -1268,15 +1273,18 @@ bool dhcp_send(uint8_t type, uint32_t xid, uint32_t req_ip, uint32_t server) {
     b[o++] = 61; b[o++] = 7; b[o++] = 1; copy(b + o, g_cfg.mac, 6); o += 6;
     if (req_ip) { b[o++] = 50; b[o++] = 4; wr32(b + o, req_ip); o += 4; }
     if (server) { b[o++] = 54; b[o++] = 4; wr32(b + o, server); o += 4; }
-    b[o++] = 12; b[o++] = 3; b[o++] = 'k'; b[o++] = 'o'; b[o++] = 's';   // host name
-    b[o++] = 55; b[o++] = 4; b[o++] = 1; b[o++] = 3; b[o++] = 6; b[o++] = 51;
+    if (type != DHCP_RELEASE) {
+        b[o++] = 12; b[o++] = 3; b[o++] = 'k'; b[o++] = 'o'; b[o++] = 's';   // host name
+        b[o++] = 55; b[o++] = 4; b[o++] = 1; b[o++] = 3; b[o++] = 6; b[o++] = 51;
+    }
     b[o++] = 255;
     const uint32_t len = 300;                     // BOOTP minimum size
     wr16(udp + 0, 68);
     wr16(udp + 2, 67);
     wr16(udp + 4, (uint16_t)(UDP_HDR + len));
     wr16(udp + 6, 0);
-    return ip_send(BROADCAST, 0xFFFFFFFFu, PROTO_UDP, 64, frame, UDP_HDR + len);
+    return ip_send(release_dst ? release_dst : BROADCAST, release_dst ? server : 0xFFFFFFFFu,
+                   PROTO_UDP, 64, frame, UDP_HDR + len);
 }
 
 // Wait for a reply of type want (or a NAK); returns its type, 0 on timeout.
@@ -1296,6 +1304,17 @@ uint8_t dhcp_wait(uint8_t want, uint32_t timeout_ms) {
 }
 
 } // namespace
+
+bool ReleaseDhcp(const DhcpLease& lease) {
+    // ConfigLease serializes callers on CPU0. Do not send a RELEASE for a
+    // guessed/static address, a different interface state, or an active exchange.
+    if (!g_ready || g_dhcp.active || !lease.ip || !lease.server || g_cfg.ip != lease.ip) return false;
+    const auto hop = next_hop(lease.server);
+    uint8_t mac[6];
+    if (!hop || !arp_resolve(hop, mac, 350)) return false;
+    if (g_dhcp.active || g_cfg.ip != lease.ip) return false;
+    return dhcp_send(DHCP_RELEASE, static_cast<uint32_t>(rdtsc()), 0, lease.server, mac);
+}
 
 bool Dhcp(DhcpLease* out, uint32_t timeout_ms) {
     if (!out || !g_ready) return false;
@@ -1321,7 +1340,10 @@ bool Dhcp(DhcpLease* out, uint32_t timeout_ms) {
         IrqGuard g;
         const uint8_t* m = g_dhcp.buf;
         const uint32_t len = g_dhcp.len;
-        out->ip = rd32(m + 16);
+        const uint32_t ack_ip = rd32(m + 16);
+        const uint32_t ack_server = dhcp_opt_ip(m, len, 54);
+        if (!ack_ip || ack_ip != offered || (ack_server && ack_server != server)) continue;
+        out->ip = ack_ip;
         out->mask = dhcp_opt_ip(m, len, 1);
         out->gateway = dhcp_opt_ip(m, len, 3);
         out->dns = dhcp_opt_ip(m, len, 6);

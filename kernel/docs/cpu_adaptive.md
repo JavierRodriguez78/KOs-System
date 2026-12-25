@@ -31,8 +31,10 @@ It starts with KOs, with the test weights loaded until there are trained ones
 | `cpuadapt on`, `cpuadapt off` | start it, stop it |
 | `cpuadapt learn` | the rule in charge, with tries of its own: the default at boot |
 | `cpuadapt train`, `cpuadapt train stop` | a run of the [training inside KOs](cpu_learn.md) now, or its end |
+| `cpuadapt model previous` | back to the previous [learned weights](cpu_weights.md) |
+| `cpuadapt shadow` | a [shadow evaluation](cpu_shadow.md) now: the learned weights against the rule |
 | `cpuadapt active rule` | puts the rule in charge of the quota, with no tries |
-| `cpuadapt active model` | the same for the model; refused while it has no trained weights |
+| `cpuadapt active model` | the quota to the learned weights, while learning; refused without them. Normally the [shadow evaluation](cpu_shadow.md) hands it over |
 | `cpuadapt observe` | back to observing, with the quota at 100% at once |
 | `cpuadapt log [N]` | the last N records (8 by default, 64 at most) |
 | `cpuadapt model none\|test\|bad` | for testing: no model, the test weights, or invalid weights |
@@ -227,7 +229,7 @@ of any size in place of its built-in 6-8-5 model (#278). It chooses for each
 inference whether the [virtual GPU](gpu_compute.md#models-on-the-gpu) or the
 CPU computes it. Nothing else changes: the model still only proposes, and
 a model file never takes charge of the quota (`cpuadapt active model` is
-refused while no model beats the rule).
+refused: only learned weights take it, see [shadow evaluation](cpu_shadow.md)).
 
 ### Loading
 
@@ -355,8 +357,13 @@ machines and containers were running (`--busy`), so the times are rough.
 
 ## On the desktop
 
-The *NEURAL NET* tile shows the model's 6-8-5 network with the values of its
-last real inference (`cpumodel::Explain`):
+The *NEURAL NET* tile shows the model's 6-8-5 network on the left, and the
+learning on the right (#479).
+
+### The network
+
+The network is drawn with the values of the model's last real inference
+(`cpumodel::Explain`):
 
 - **Neurons**: brighter the larger their value, within their own layer. The
   output in green is the change the model proposes.
@@ -365,17 +372,45 @@ last real inference (`cpumodel::Explain`):
 - **Pulses** run once per inference along the connections that count. An
   inference takes microseconds: its trip is slowed down to 0.8 s.
 
-| State | Meaning |
+The dot in the header says whether the model infers:
+
+| Dot | Meaning |
 |---|---|
-| `WORKING` | an inference in the last 2.5 s |
-| `WAITING` | on and with a model, but without a usable sample |
-| `NO MODEL` | the service is on and only the rule proposes |
+| green | an inference in the last 2.5 s |
+| amber | on, but without a usable sample, or with no model (only the rule proposes) |
+| grey | the service is off |
+
+### The learning
+
+The words in the header say who has the background quota:
+
+| Header | Meaning |
+|---|---|
+| `OBSERVING` | nobody: the quota stays at 100% |
+| `LEARNING` | the rule, with tries of its own ([learning signal](cpu_learning_signal.md)) |
+| `RULE ONLY` | the rule, without tries (`cpuadapt active rule`) |
+| `MODEL IN CHARGE` | the model, handed the quota by the [shadow evaluation](cpu_shadow.md) |
 | `STOPPED` | the service is off |
 
-`TEST` says the weights are not trained.
+The panel has seven lines. Before there is anything to show, each line says so
+(`NONE YET`, `NOT YET`, `NO MODEL`) instead of showing zeros:
+
+| Line | Example | What it shows |
+|---|---|---|
+| experiences | `EXP 1992 7%` | records kept on disk ([cpu_experience.md](cpu_experience.md)) and their share of the 2 MiB of room |
+| training | `TRAINING 45%`, `TRAINED 1X` | a run in progress, or the runs done since boot ([cpu_learn.md](cpu_learn.md)); `NO DATA`, `FAILED` |
+| weights | `WEIGHTS V3`, `WEIGHTS V2 PREV`, `WEIGHTS: TEST` | the version of the learned weights the service runs ([cpu_weights.md](cpu_weights.md)) |
+| shadow | `SHADOW LOSS 0/3` | the last verdict and the wins in a row, out of those needed |
+| scores | `ERR M0.11 R0.05` | the model's and the rule's mean error in that verdict, in steps of 5 points |
+| proposals | `RULE 0   MODEL -5` | the last step's proposals; whoever has the quota in green |
+| last change | `LAST -5 TRY 2M` | the last change made to the quota: by the rule, the model, or a try, and how long ago |
 
 Each step draws only the tile, at most ten times a second, and none while a
-window covers any part of it; it is then up to date once a second. In QEMU
+window covers any part of it; it is then up to date once a second. The panel
+is drawn again only when what it shows changes, at most once a second (the
+proposals and the time since the last change), as the network already was.
+With the panel, the desktop's input latency is no worse than with the tile
+before it (`cpu-dock-test --baseline`). In QEMU
 (TCG, 2 vCPU, desktop at rest, one run) the CPUs were 13% busy with the pulses
 and 5% with the service on and no model. Screens narrower than 1064 pixels do
 not have the tile.

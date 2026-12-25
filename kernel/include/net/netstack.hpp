@@ -88,6 +88,9 @@ struct DhcpLease {
 // (the stack then accepts frames for any address), then Init again with the
 // lease. The lease is not renewed.
 bool Dhcp(DhcpLease* out, uint32_t timeout_ms);
+// Release a current DHCP lease with its original MAC and IP. No ACK is expected.
+// True means the RELEASE was transmitted, not that the server honored it.
+bool ReleaseDhcp(const DhcpLease& lease);
 
 // This network's public IPv4 address (the NAT's outside address): asks
 // Google's authoritative servers for o-o.myaddr.l.google.com TXT, which

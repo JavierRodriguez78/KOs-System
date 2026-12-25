@@ -8,6 +8,7 @@
 #include <process/cpu_quota_control.hpp>
 #include <process/cpu_experience_service.hpp>
 #include <process/cpu_learn_service.hpp>
+#include <process/cpu_weights.hpp>
 #include <process/scheduler.hpp>
 #include <arch/x86/hardware/cpu/smp.hpp>
 #include <console/logger.hpp>
@@ -31,11 +32,15 @@ bool g_restart = false;
 bool g_model_pending = false;
 ModelSource g_model = ModelSource::None;
 char g_model_path[filemodel::kPathMax];
+uint8_t g_learned[cpumodel::kWeightBytes];   // the learned weights to load, and their info
+cpumodel::ModelInfo g_learned_info{};
 cpumodel::Status g_model_status = cpumodel::Status::NoModel;
 Totals g_totals;
 Trace g_trace;
 Charge g_charge = Charge::Nobody;
 bool g_explore = false;
+Fallback g_fallback = Fallback::None;
+uint32_t g_fallbacks = 0;
 BootMode g_boot_mode = BootMode::Learn;      // until /etc/services.cfg says otherwise
 bool g_pilot_restart = false;
 PilotWhy g_pilot_why = PilotWhy::Off;
@@ -64,6 +69,16 @@ bool load_model(ModelSource m, const char* path) {
     filemodel::Clear();
     if (m == ModelSource::None) { g_engine.ClearModel(); return true; }
     if (m == ModelSource::Test) { g_engine.LoadModel(td::kWeights, sizeof td::kWeights, td::kInfo); return true; }
+    if (m == ModelSource::Learned) {
+        uint8_t bytes[cpumodel::kWeightBytes];
+        cpumodel::ModelInfo info;
+        const uint32_t f = smp::SpinLockIrqSave(g_lock);
+        for (uint32_t i = 0; i < sizeof bytes; ++i) bytes[i] = g_learned[i];
+        info = g_learned_info;
+        smp::SpinUnlockIrqRestore(g_lock, f);
+        g_engine.LoadModel(bytes, sizeof bytes, info);
+        return true;
+    }
     uint8_t bad[cpumodel::kWeightBytes];
     for (uint32_t i = 0; i < sizeof bad; ++i) bad[i] = td::kWeights[i];
     bad[2] = 0xC0; bad[3] = 0x7F;                       // the first weight is a NaN
@@ -81,6 +96,34 @@ void release() {
     quota::SetEnabled(false);
 }
 
+// Someone in charge from the normal quota. g_lock held, after release().
+void take_charge(Charge c, bool explore) {
+    // A pilot takes exclusive control from manual quota/sweep.
+    // Cancel any old sweep and begin at the normal quota.
+    quota::SetEnabled(false);
+    g_charge = c;
+    g_explore = explore && c == Charge::Rule;
+    g_pilot_restart = true;
+    g_pilot_why = PilotWhy::Measuring;
+    g_pilot_totals = PilotTotals{};
+    quota::SetEnabled(true);
+}
+
+// The model's quota back to the rule, learning, by the service itself (#478)
+void fall_back(Fallback why) {
+    const uint32_t f = smp::SpinLockIrqSave(g_lock);
+    const bool was = g_charge == Charge::Model;
+    if (was) {
+        release();
+        take_charge(Charge::Rule, true);
+        g_fallback = why;
+        ++g_fallbacks;
+    }
+    smp::SpinUnlockIrqRestore(g_lock, f);
+    if (was) Logger::LogKV("CPU adaptive control: the rule takes the quota back",
+                           why == Fallback::Failed ? "failed" : "new-weights");
+}
+
 // What the pilot decided, if whoever was in charge still is
 void act(Record& r, Charge charge) {
     Proposal& p = charge == Charge::Rule ? r.rule : r.model;
@@ -96,6 +139,11 @@ void act(Record& r, Charge charge) {
             g_pilot.Done(a, ok, ok ? quota::Get().quota : 0);
             if (ok && a.delta_pp && p.delta_pp == a.delta_pp && !g_pilot.Tried()) p.outcome = Outcome::Applied;
             r.explored = g_pilot.Tried();
+            if (ok && a.delta_pp) {          // for the desktop's widget (#479)
+                g_view.changed_by = r.explored ? View::By::Try : charge == Charge::Rule ? View::By::Rule : View::By::Model;
+                g_view.changed_pp = (int8_t)a.delta_pp;
+                g_view.changed_at_us = telemetry::NowUs();
+            }
         }
         g_pilot_why = g_pilot.Why();
         g_pilot_totals = g_pilot.Sum();
@@ -136,6 +184,8 @@ void service_entry() {
         if (restart) g_engine.Restart();
         if (pilot_restart) g_pilot.Start(explore, (uint32_t)telemetry::NowUs() | 1);
         if (load) {
+            // Other weights start in shadow (#478)
+            if (charge == Charge::Model) { fall_back(Fallback::NewWeights); charge = Charge::Rule; }
             const bool done = load_model(source, path);
             const uint32_t f = smp::SpinLockIrqSave(g_lock);
             if (!done && !g_model_pending) g_model_pending = true;      // unless another came meanwhile
@@ -147,6 +197,11 @@ void service_entry() {
         const bool have = telemetry::Copy(&s, 1) != 0;
         const uint64_t t0 = telemetry::NowUs();
         if ((have && s.seq != last_seq) || t0 - last_step >= kSilenceUs) {
+            // A model in charge that stopped loading: the rule takes over before it acts
+            if (charge == Charge::Model && g_engine.ModelStatus() != cpumodel::Status::Ok) {
+                fall_back(Fallback::Failed);
+                charge = Charge::Rule;
+            }
             Record r;
             g_engine.Step(have ? &s : nullptr, t0, r);
             // Waiting for the GPU is not the CPU's cost
@@ -164,6 +219,8 @@ void service_entry() {
             g_trace.Push(r);
             g_totals = g_engine.Sum();
             g_model_status = g_engine.ModelStatus();
+            g_view.rule_pp = r.rule.proposed ? (int8_t)r.rule.delta_pp : (int8_t)-128;
+            g_view.model_pp = r.model.proposed ? (int8_t)r.model.delta_pp : (int8_t)-128;
             if (inferred) {
                 g_view.activity = shown.activity;
                 g_view.trained = r.model_trained != 0;
@@ -204,7 +261,8 @@ void AdaptiveService::Stop() { adaptive::Stop(); }
 
 void StartConfigured() {
     if (!g_configured) return;
-    UseModel(ModelSource::Test);             // they only show the network at work: never in charge
+    // The test weights until the trainer's thread offers learned ones from the disk (#477)
+    UseModel(ModelSource::Test);
     if (!adaptive::Start()) return;
     if (g_boot_mode == BootMode::Observe) return;
     const bool learn = g_boot_mode == BootMode::Learn;
@@ -260,21 +318,35 @@ void Stop() {
 
 bool SetCharge(Charge c, bool explore) {
     const uint32_t f = smp::SpinLockIrqSave(g_lock);
-    // Test weights are for checking the service, never for deciding
+    // Test weights are for checking the service, never for deciding; and only
+    // the shadow evaluation hands the quota to the model (HandOver, #478)
     const bool ok = c == Charge::Nobody || (c == Charge::Rule && g_wanted);
     if (ok) {
         release();
-        if (c != Charge::Nobody) {
-            // A pilot takes exclusive control from manual quota/sweep.
-            // Cancel any old sweep and begin at the normal quota.
-            quota::SetEnabled(false);
-            g_charge = c;
-            g_explore = explore && c == Charge::Rule;
-            g_pilot_restart = true;
-            g_pilot_why = PilotWhy::Measuring;
-            g_pilot_totals = PilotTotals{};
-            quota::SetEnabled(true);
-        }
+        if (c != Charge::Nobody) take_charge(c, explore);
+    }
+    smp::SpinUnlockIrqRestore(g_lock, f);
+    return ok;
+}
+
+bool HandOver() {
+    const uint32_t f = smp::SpinLockIrqSave(g_lock);
+    const bool ok = g_wanted && g_charge == Charge::Rule && g_explore && g_model == ModelSource::Learned &&
+                    !g_model_pending && g_model_status == cpumodel::Status::Ok;
+    if (ok) {
+        release();
+        take_charge(Charge::Model, false);
+    }
+    smp::SpinUnlockIrqRestore(g_lock, f);
+    return ok;
+}
+
+bool HandBack() {
+    const uint32_t f = smp::SpinLockIrqSave(g_lock);
+    const bool ok = g_charge == Charge::Model;
+    if (ok) {
+        release();
+        take_charge(Charge::Rule, true);
     }
     smp::SpinUnlockIrqRestore(g_lock, f);
     return ok;
@@ -286,6 +358,28 @@ void UseModelFile(const char* path) {
     for (; path[n] && n + 1 < filemodel::kPathMax; ++n) g_model_path[n] = path[n];
     g_model_path[n] = 0;
     g_model = ModelSource::File;
+    g_model_pending = true;
+    smp::SpinUnlockIrqRestore(g_lock, f);
+}
+
+const char* Name(ModelSource m) {
+    switch (m) {
+        case ModelSource::None: return "none";
+        case ModelSource::Test: return "test";
+        case ModelSource::Bad: return "bad";
+        case ModelSource::File: return "file";
+        case ModelSource::Learned: return "learned";
+    }
+    return "?";
+}
+
+void UseLearned(const cpumodel::Model& m) {
+    uint8_t bytes[cpumodel::kWeightBytes];
+    weights::Raw(m, bytes);
+    const uint32_t f = smp::SpinLockIrqSave(g_lock);
+    for (uint32_t i = 0; i < sizeof bytes; ++i) g_learned[i] = bytes[i];
+    g_learned_info = m.info;
+    g_model = ModelSource::Learned;
     g_model_pending = true;
     smp::SpinUnlockIrqRestore(g_lock, f);
 }
@@ -305,7 +399,10 @@ State Get() {
     s.over_budget = g_over_budget;
     s.model = g_model_status;
     s.charge = g_charge;
+    s.source = g_model;
     s.explore = g_explore;
+    s.fallback = g_fallback;
+    s.fallbacks = g_fallbacks;
     s.pilot_why = g_pilot_why;
     s.pilot = g_pilot_totals;
     s.totals = g_totals;
@@ -354,13 +451,13 @@ void Format(const State& s, char* out, uint32_t size) {
     const Totals& t = s.totals;
     const uint32_t steps = t.steps ? t.steps : 1;
     kos::sys::snprintf(out, size,
-        "mode=%s pilot=%s lowered=%u raised=%u confirmed=%u reverted=%u refused=%u tries=%u tries_kept=%u on=%u running=%u over_budget_stop=%u model=%s steps=%u stale=%u incomplete=%u "
+        "mode=%s pilot=%s lowered=%u raised=%u confirmed=%u reverted=%u refused=%u tries=%u tries_kept=%u on=%u running=%u over_budget_stop=%u model=%s weights=%s steps=%u stale=%u incomplete=%u "
         "rule_lower=%u rule_raise=%u rule_keep=%u rule_rejected=%u model_lower=%u model_raise=%u model_keep=%u "
         "model_rejected=%u both=%u agree=%u over_budget=%u mean_cost_us=%u max_cost_us=%u",
         s.charge == Charge::Rule ? (s.explore ? "learn" : "rule") : s.charge == Charge::Model ? "model" : "observe",
         Name(s.pilot_why), s.pilot.lowered, s.pilot.raised, s.pilot.confirmed, s.pilot.reverted, s.pilot.refused,
         s.pilot.tries, s.pilot.tries_kept,
-        (uint32_t)s.wanted, (uint32_t)s.alive, (uint32_t)s.over_budget, Name(s.model), t.steps, t.stale, t.incomplete,
+        (uint32_t)s.wanted, (uint32_t)s.alive, (uint32_t)s.over_budget, Name(s.model), Name(s.source), t.steps, t.stale, t.incomplete,
         t.rule.lower, t.rule.raise, t.rule.keep, t.rule.rejected, t.model.lower, t.model.raise, t.model.keep,
         t.model.rejected, t.both, t.agree, t.over_budget, (uint32_t)t.cost_us / steps, t.max_cost_us);
 }
