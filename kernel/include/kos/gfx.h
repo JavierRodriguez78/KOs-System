@@ -35,8 +35,9 @@ extern "C" {
 /* 2: mouse events (KOS_GFX_EVENT_MOUSE_*), for windows opened with
    abi_version >= 2 only
    3: the mouse wheel (KOS_GFX_EVENT_MOUSE_WHEEL), for windows opened with
-   abi_version >= 3 only */
-#define KOS_GFX_ABI_VERSION 3u
+   abi_version >= 3 only
+   4: maximized windows (KOS_GFX_WINDOW_MAXIMIZED) and KOS_GFX_EVENT_RESIZE */
+#define KOS_GFX_ABI_VERSION 4u
 
 /* ---- Handles ------------------------------------------------------------ */
 
@@ -63,8 +64,8 @@ typedef uint32_t kos_gfx_window_t;
 
 /* ---- Limits ------------------------------------------------------------- */
 
-#define KOS_GFX_MAX_WIDTH         1024u  /* client area, in pixels */
-#define KOS_GFX_MAX_HEIGHT        768u
+#define KOS_GFX_MAX_WIDTH         1280u  /* client area, in pixels: a 1280x800 screen */
+#define KOS_GFX_MAX_HEIGHT        800u
 #define KOS_GFX_MAX_WINDOWS       4u     /* open windows per process */
 #define KOS_GFX_TITLE_MAX         48u    /* bytes in title[], NUL included */
 #define KOS_GFX_EVENT_QUEUE       64u    /* queued events per window */
@@ -86,7 +87,7 @@ typedef struct kos_gfx_window_desc {
     uint32_t width;         /* client area, 1..KOS_GFX_MAX_WIDTH */
     uint32_t height;        /* client area, 1..KOS_GFX_MAX_HEIGHT */
     uint32_t format;        /* KOS_GFX_FORMAT_XRGB8888 */
-    uint32_t flags;         /* none defined yet: must be 0 */
+    uint32_t flags;         /* KOS_GFX_WINDOW_*, or 0 */
     char     title[KOS_GFX_TITLE_MAX]; /* UTF-8/ASCII, NUL-terminated; truncated if not */
 } kos_gfx_window_desc_t;
 
@@ -104,6 +105,13 @@ typedef struct kos_gfx_surface {
     uint32_t    length;      /* bytes readable at pixels: >= stride * (height - 1) + width * 4 */
     const void* pixels;      /* first pixel of the top row, 4-byte aligned */
 } kos_gfx_surface_t;
+
+/* Window flags (ABI 4: abi_version >= 4 only; other bits are refused).
+   MAXIMIZED: the window fills the desktop's work area, title bar included,
+   but its client area is never larger than desc->width x desc->height, the
+   most the program is ready to draw. The size chosen comes as the first
+   event, KOS_GFX_EVENT_RESIZE; every present must match it. */
+#define KOS_GFX_WINDOW_MAXIMIZED  0x01u
 
 /* ---- Events ------------------------------------------------------------- */
 
@@ -135,6 +143,11 @@ typedef struct kos_gfx_surface {
    opened with abi_version >= 3 only). KOS_GFX_WHEEL(ev) notches, > 0 when it
    turned away from the user (scroll up), < 0 towards the user (scroll down). */
 #define KOS_GFX_EVENT_MOUSE_WHEEL 10u
+/* ABI 4: the client area's size, KOS_GFX_RESIZE_W(ev) x KOS_GFX_RESIZE_H(ev).
+   A KOS_GFX_WINDOW_MAXIMIZED window gets it first, before anything else. */
+#define KOS_GFX_EVENT_RESIZE      11u
+#define KOS_GFX_RESIZE_W(ev)      ((ev).key)
+#define KOS_GFX_RESIZE_H(ev)      ((ev).text)
 
 #define KOS_GFX_BUTTON_LEFT       0x01u
 #define KOS_GFX_BUTTON_RIGHT      0x02u

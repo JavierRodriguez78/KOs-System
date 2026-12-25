@@ -326,8 +326,22 @@ static void RunProtectedDesktopApp(ProtectedDesktopApp& app) {
         int32_t code = 0;
         const auto result = kos::sys::RunIsolatedCommand(1, argv, out, sizeof(out), &code);
         if (&app == &s_browser && (result != 0 || code != 0)) {
+            // result: RunIsolatedCommand's; code: the program's exit status
+            char n[40];
+            uint32_t k = 0;
+            const int32_t v[2] = {result, code};
+            for (int f = 0; f < 2; ++f) {
+                n[k++] = f ? ' ' : '(';   // "(result code)"
+                uint32_t x = v[f] < 0 ? (n[k++] = '-', (uint32_t)-v[f]) : (uint32_t)v[f];
+                char d[12]; int m = 0;
+                do { d[m++] = (char)('0' + x % 10); x /= 10; } while (x);
+                while (m) n[k++] = d[--m];
+            }
+            n[k++] = ')'; n[k] = 0;
             kos::lib::serial_write("[WM] browser launch failed: ");
             kos::lib::serial_write(out);
+            kos::lib::serial_write(" ");
+            kos::lib::serial_write(n);
             kos::lib::serial_write("\n");
         }
     }

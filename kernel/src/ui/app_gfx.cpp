@@ -76,6 +76,7 @@ struct Slot {
     uint32_t owner_pd;     // address space of the process that opened it
     uint32_t owner_tid;    // thread that opened it
     uint32_t width, height;
+    bool     maximized;    // KOS_GFX_WINDOW_MAXIMIZED: placed over the work area
     char     title[KOS_GFX_TITLE_MAX];
     // The desktop's copies of the window content, width x height, packed.
     // `front` is the last complete frame (what Render draws); Present copies
@@ -567,7 +568,7 @@ int32_t check_surface(const kos_gfx_surface_t* sf, uint32_t w, uint32_t h, bool 
     if (sf->struct_size < kSurfaceV1Size) return KOS_GFX_E_INVALID;
     if (sf->format != KOS_GFX_FORMAT_XRGB8888) return KOS_GFX_E_UNSUPPORTED;
     if (sf->width != w || sf->height != h) return KOS_GFX_E_INVALID;
-    const uint32_t row = w * 4u;                     // w <= 1024: no overflow
+    const uint32_t row = w * 4u;                     // w <= KOS_GFX_MAX_WIDTH: no overflow
     if (sf->stride < row || (sf->stride & 3u)) return KOS_GFX_E_INVALID;
     const uint32_t addr = (uint32_t)sf->pixels;
     if (!addr || (addr & 3u)) return KOS_GFX_E_INVALID;
@@ -587,7 +588,12 @@ uint32_t create_window(uint32_t i) {
         h = g_slots[i].height;
         for (uint32_t k = 0; k < sizeof(title); ++k) title[k] = g_slots[i].title[k];
     }
-    const uint32_t win = kos::ui::CreateWindowEx(kAutoCoord, kAutoCoord, w + 2u, h + TitleBarHeight() + 2u,
+    kos::gfx::Rect area{};
+    bool maximized;
+    { Locked g; maximized = g_slots[i].maximized; }
+    const bool placed = maximized && kos::ui::GetWorkArea(area);
+    const uint32_t win = kos::ui::CreateWindowEx(placed ? area.x : kAutoCoord, placed ? area.y : kAutoCoord,
+                                                 w + 2u, h + TitleBarHeight() + 2u,
                                                  0xFF000000u, title, WindowRole::Normal,
                                                  WF_Minimizable | WF_Closable);
     if (!win) return 0;
@@ -616,10 +622,24 @@ static int32_t OpenImpl(const kos_gfx_window_desc_t* desc, kos_gfx_window_t* out
     if (desc->struct_size < sizeof(kos_gfx_window_desc_t)) return KOS_GFX_E_INVALID;
     if (desc->abi_version == 0) return KOS_GFX_E_INVALID;
     if (desc->abi_version > KOS_GFX_ABI_VERSION) return KOS_GFX_E_UNSUPPORTED;
-    if (desc->format != KOS_GFX_FORMAT_XRGB8888 || desc->flags != 0) return KOS_GFX_E_UNSUPPORTED;
+    const bool maximized = desc->flags == KOS_GFX_WINDOW_MAXIMIZED;
+    if (desc->format != KOS_GFX_FORMAT_XRGB8888 || (desc->flags != 0 && !maximized) ||
+        (maximized && desc->abi_version < 4)) return KOS_GFX_E_UNSUPPORTED;
     if (desc->width == 0 || desc->height == 0 ||
         desc->width > KOS_GFX_MAX_WIDTH || desc->height > KOS_GFX_MAX_HEIGHT) return KOS_GFX_E_INVALID;
     if (!graphics_desktop()) return KOS_GFX_E_UNAVAILABLE;
+
+    // A maximized window's client area: the work area less the frame, at
+    // most what the program asked for.
+    uint32_t width = desc->width, height = desc->height;
+    if (maximized) {
+        kos::gfx::Rect area{};
+        if (!kos::ui::GetWorkArea(area)) return KOS_GFX_E_UNAVAILABLE;
+        const uint32_t frame_h = TitleBarHeight() + 2u;
+        if (area.w <= 2u || area.h <= frame_h) return KOS_GFX_E_UNAVAILABLE;
+        if (area.w - 2u < width) width = area.w - 2u;
+        if (area.h - frame_h < height) height = area.h - frame_h;
+    }
 
     const uint32_t pd = current_pd();
     const uint32_t tid = current_tid();
@@ -635,7 +655,7 @@ static int32_t OpenImpl(const kos_gfx_window_desc_t* desc, kos_gfx_window_t* out
             if (st == State::Free && idx < 0) idx = (int32_t)i;
         }
         if (mine >= (queued ? KOS_USER_GFX_WINDOWS : KOS_GFX_MAX_WINDOWS) || idx < 0) return KOS_GFX_E_LIMIT;
-        const uint32_t two = desc->width * desc->height * 8u;   // <= 6 MiB
+        const uint32_t two = width * height * 8u;   // <= 8 MiB (1280x800)
         if (g_surface_bytes + two > kSurfaceBudget) return KOS_GFX_E_NO_MEMORY;
         g_surface_bytes += two;
         Slot& s = g_slots[idx];
@@ -643,8 +663,9 @@ static int32_t OpenImpl(const kos_gfx_window_desc_t* desc, kos_gfx_window_t* out
         s.state = State::Reserved;      // not visible to the API or Service yet
         s.owner_pd = pd;
         s.owner_tid = tid;
-        s.width = desc->width;
-        s.height = desc->height;
+        s.width = width;
+        s.height = height;
+        s.maximized = maximized;
         uint32_t k = 0;
         for (; k + 1 < KOS_GFX_TITLE_MAX && desc->title[k]; ++k) {
             const char c = desc->title[k];
@@ -670,7 +691,7 @@ static int32_t OpenImpl(const kos_gfx_window_desc_t* desc, kos_gfx_window_t* out
     }
 
     // The two frames the window shows: it starts black.
-    const uint32_t bytes = desc->width * desc->height * 4u;   // <= 1024*768*4, no overflow
+    const uint32_t bytes = width * height * 4u;   // <= 1280*800*4, no overflow
     uint32_t* front = (uint32_t*)kos::memory::Heap::Alloc(bytes, 16);
     uint32_t* back = front ? (uint32_t*)kos::memory::Heap::Alloc(bytes, 16) : nullptr;
     { Locked g; g_slots[idx].front = front; g_slots[idx].back = back; }
@@ -686,6 +707,8 @@ static int32_t OpenImpl(const kos_gfx_window_desc_t* desc, kos_gfx_window_t* out
         Slot& s = g_slots[idx];
         s.state = State::Pending;
         handle = make_handle((uint32_t)idx, s.gen);
+        // The program's first event: the size it must draw
+        if (maximized) push_event((uint32_t)idx, KOS_GFX_EVENT_RESIZE, width, height, 0, 0, now_ms());
     }
     kos::ui::RequestRedraw();
 
@@ -778,10 +801,14 @@ static int32_t PresentImpl(kos_gfx_window_t window, const kos_gfx_surface_t* sur
         if (user) {
             namespace u = kos::memory::uaccess;
             const uint32_t row = reinterpret_cast<uint32_t>(src) + y * stride;
-            if (u::CopyFromUser(out, w * 4u, row, w * 4u) != u::Result::Ok) {
-                copied = false;
-                break;
+            // A copy is at most kMaxCopy bytes: rows wider than 1024 pixels
+            // (KOS_GFX_MAX_WIDTH is 1280) come in pieces.
+            for (uint32_t done = 0; copied && done < w * 4u; ) {
+                const uint32_t n = w * 4u - done < u::kMaxCopy ? w * 4u - done : u::kMaxCopy;
+                copied = u::CopyFromUser(reinterpret_cast<uint8_t*>(out) + done, n, row + done, n) == u::Result::Ok;
+                done += n;
             }
+            if (!copied) break;
             for (uint32_t x = 0; x < w; ++x) out[x] |= 0xFF000000u;
         } else {
             const uint32_t* in = (const uint32_t*)(src + y * stride);

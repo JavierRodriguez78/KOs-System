@@ -6,7 +6,7 @@
 
 #define WEB_PAINT_LIMIT 3072u
 #define WEB_LAYOUT_MAX_HEIGHT 32760
-#define WEB_LAYOUT_MAX_WIDTH 1024
+#define WEB_LAYOUT_MAX_WIDTH 1280   /* a maximized browser on a 1280x800 screen */
 
 enum web_layout_result { WEB_LAYOUT_OK, WEB_LAYOUT_LIMIT, WEB_LAYOUT_ARGUMENT };
 enum web_paint_kind { WEB_PAINT_BOX = 1, WEB_PAINT_GLYPH, WEB_PAINT_IMAGE };
