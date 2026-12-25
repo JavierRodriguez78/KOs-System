@@ -2376,6 +2376,13 @@ add_custom_target(cpu-shadow-test
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/cpu_shadow_test.py" "${ISO_OUT}" "${KOS_SEED}"
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 
+# The learning series under long real use, with cuts and reboots (#480,
+# kernel/docs/cpu_soak.md). Four hours; the results stay in build/cpu-soak
+add_custom_target(cpu-soak
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/cpu_soak.py" "${ISO_OUT}" "${KOS_SEED}"
+            "${CMAKE_BINARY_DIR}/cpu-soak" --hours 4 --compare 5
+    DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+
 # The learned weights on disk: kept, loaded at boot, rolled back (#477)
 add_custom_target(cpu-weights-test
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/cpu_weights_test.py" "${ISO_OUT}" "${KOS_SEED}"
