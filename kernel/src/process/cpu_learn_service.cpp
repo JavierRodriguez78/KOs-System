@@ -22,13 +22,24 @@ constexpr uint64_t kMinuteUs = 60000000;
 smp::SpinLock g_lock;                        // the state, the candidate and the requests
 State g_state;
 cpumodel::Model g_candidate;
-bool g_now = false, g_stop = false, g_rollback = false;
+bool g_now = false, g_stop = false, g_rollback = false, g_eval_now = false;
 
 // The thread's only: fixed, and counted at compile time
 experience::Entry g_entries[kWindow];
 Row g_rows[kWindow];
 Trainer g_trainer;
-static_assert(sizeof(g_entries) + sizeof(g_rows) + sizeof(Trainer) + sizeof(cpumodel::Model) <= 256 * 1024,
+// The shadow evaluation's (#478), the same thread's
+int8_t g_labels[kWindow];
+uint16_t g_load_of[kWindow];
+cpumodel::Model g_loaded;                    // the weights offered to the service
+bool g_have_loaded = false;
+shadow::Judge g_judge;
+shadow::Since g_since;
+uint32_t g_after = 0;                        // the newest record already judged
+adaptive::PilotTotals g_pilot_at;            // the pilot's totals at the last evaluation
+uint32_t g_fallbacks_seen = 0;
+static_assert(sizeof(g_entries) + sizeof(g_rows) + sizeof(Trainer) + 2 * sizeof(cpumodel::Model) +
+              sizeof(g_labels) + sizeof(g_load_of) <= 256 * 1024,
               "the trainer's memory budget");
 
 bool idle() {
@@ -60,6 +71,88 @@ struct Hex8 {
     }
 };
 
+void publish_shadow(bool in_charge) {
+    update([&](State& s) {
+        s.verdict = g_judge.Last();
+        s.why = g_judge.LastWhy();
+        s.in_charge = in_charge;
+        s.wins = g_judge.Wins();
+        s.need = g_judge.Need();
+        s.losses = g_judge.Losses();
+        s.evaluations = g_judge.Evaluations();
+        s.takes = g_judge.Takes();
+        s.gives = g_judge.Gives();
+    });
+}
+
+uint32_t since_then(uint32_t now, uint32_t then) { return now >= then ? now - then : now; }
+
+void log_change(const char* what, shadow::Why why, const shadow::Score& sc) {
+    char line[160];
+    kos::sys::snprintf(line, sizeof line, "CPU adaptive control: %s (%s: model error %u, rule %u, thousandths of a step, %u records)",
+                       what, shadow::Name(why), sc.model_err_milli, sc.rule_err_milli, sc.scored);
+    Logger::Log(line);
+}
+
+// The model's quota given back by the service itself: the judge follows
+void follow_service() {
+    const adaptive::State a = adaptive::Get();
+    update([&](State& s) { s.in_charge = a.charge == adaptive::Charge::Model; });
+    if (a.fallbacks == g_fallbacks_seen) return;
+    g_fallbacks_seen = a.fallbacks;
+    g_judge.Changed(false, a.fallback == adaptive::Fallback::Failed ? shadow::Why::Failed : shadow::Why::NewWeights);
+    g_pilot_at = a.pilot;
+    publish_shadow(false);
+}
+
+// One evaluation of the weights offered: the rule's proposals against theirs
+void evaluate(bool asked) {
+    if (!g_have_loaded) {
+        if (asked) Logger::Log("CPU shadow evaluation: no learned weights");
+        return;
+    }
+    uint32_t bad = 0;
+    const int32_t n = ReadNewest(experience::KernelFilesystem(), g_entries, kWindow, bad);
+    if (n <= 0) return;
+    Label(g_entries, (uint32_t)n, g_labels, g_load_of);
+    const shadow::Score sc = Evaluate(g_entries, (uint32_t)n, g_labels, g_loaded, g_since, g_after);
+    const adaptive::State a = adaptive::Get();
+    const bool in_charge = a.charge == adaptive::Charge::Model;
+    // The pilot's totals start again when the quota changes hands
+    const uint32_t confirmed = since_then(a.pilot.confirmed, g_pilot_at.confirmed);
+    const uint32_t reverted = since_then(a.pilot.reverted, g_pilot_at.reverted);
+    const shadow::Event ev = g_judge.Step(sc, in_charge, confirmed, reverted);
+    if (g_judge.Last() != shadow::Verdict::Waiting) {
+        g_after = sc.last_number;            // judged: the next evaluation takes newer records
+        g_pilot_at = a.pilot;
+        update([&](State& s) { s.score = sc; });
+    }
+    bool now_in_charge = in_charge;
+    if (ev == shadow::Event::TakeControl && adaptive::HandOver()) {
+        g_judge.Changed(true, shadow::Why::Better);
+        g_pilot_at = adaptive::PilotTotals{};
+        now_in_charge = true;
+        log_change("the model takes the quota", shadow::Why::Better, sc);
+    } else if (ev == shadow::Event::GiveBack) {
+        const shadow::Why why = g_judge.LastWhy();
+        // Unless someone else took it meanwhile (cpuadapt observe, rule)
+        if (adaptive::HandBack()) {
+            log_change("the rule takes the quota back", why, sc);
+            g_judge.Changed(false, why);
+        }
+        g_pilot_at = adaptive::PilotTotals{};
+        now_in_charge = false;
+    }
+    publish_shadow(now_in_charge);
+    if (asked) {
+        char line[160];
+        kos::sys::snprintf(line, sizeof line, "CPU shadow evaluation: %s (model error %u, rule %u, %u records), wins %u/%u",
+                           shadow::Name(g_judge.Last()), sc.model_err_milli, sc.rule_err_milli, sc.scored,
+                           g_judge.Wins(), g_judge.Need());
+        Logger::Log(line);
+    }
+}
+
 // The learned weights on disk to the adaptive service: the learned, else the
 // previous, else it keeps the test weights. Logged, and in the state.
 void offer(const char* why) {
@@ -67,7 +160,18 @@ void offer(const char* why) {
     how.recovered = g_state.weights.recovered;
     cpumodel::Model m;
     const bool ok = weights::Load(experience::KernelFilesystem(), m, how);
-    if (ok) adaptive::UseLearned(m);
+    if (ok) {
+        // In shadow from the next record (#478): the service loads them at its next wake-up
+        g_loaded = m;
+        telemetry::Sample s;
+        g_since.boot = experience::Get().boot;
+        g_since.seq = (telemetry::Copy(&s, 1) ? s.seq : 0) + 2;
+        g_after = 0;
+        g_judge.Reset();
+        adaptive::UseLearned(m);
+    }
+    g_have_loaded = ok;
+    publish_shadow(false);
     update([&](State& s) { s.weights = how; s.weights_loaded = ok; });
     char line[160];
     if (ok)
@@ -149,7 +253,7 @@ void trainer_entry() {
     update([&](State& s) { s.weights.recovered = recovered; });
     offer("boot");
     const uint64_t start = telemetry::NowUs();
-    uint64_t last = 0, minute_start = start;
+    uint64_t last = 0, minute_start = start, last_eval = start;
     uint32_t written_at_last = 0, minute_cpu = 0;
     bool ran = false;
     for (;;) {
@@ -162,12 +266,21 @@ void trainer_entry() {
             if (ok) offer("rolled back");
             else Logger::Log("CPU model weights: no valid previous weights to go back to");
         }
+        follow_service();
         const bool asked = take(g_now);
         const uint64_t now = telemetry::NowUs();
+        const bool eval_asked = take(g_eval_now);
+        if (eval_asked || now - last_eval >= (uint64_t)shadow::kEvalSeconds * 1000000) {
+            last_eval = now;
+            evaluate(eval_asked);
+        }
         const uint32_t written = experience::Get().written;
+        // Once there are weights, a new candidate only when they are not good enough (#478)
+        const bool in_charge = adaptive::Get().charge == adaptive::Charge::Model;
+        const bool wanted = !g_have_loaded || g_judge.RetrainDue(in_charge);
         const bool due = asked ||
-            (!ran ? now - start >= (uint64_t)kFirstRunS * 1000000
-                  : now - last >= (uint64_t)kPeriodS * 1000000 && written - written_at_last >= kNewRecords);
+            (wanted && (!ran ? now - start >= (uint64_t)kFirstRunS * 1000000
+                             : now - last >= (uint64_t)kPeriodS * 1000000 && written - written_at_last >= kNewRecords));
         if (!due) continue;
         if (!idle()) {
             update([](State& s) { ++s.waits; });
@@ -199,6 +312,12 @@ void StartTrainer() {
 void TrainNow() {
     const uint32_t f = smp::SpinLockIrqSave(g_lock);
     g_now = true;
+    smp::SpinUnlockIrqRestore(g_lock, f);
+}
+
+void EvaluateNow() {
+    const uint32_t f = smp::SpinLockIrqSave(g_lock);
+    g_eval_now = true;
     smp::SpinUnlockIrqRestore(g_lock, f);
 }
 
@@ -235,13 +354,17 @@ void Format(const State& s, char* out, uint32_t size) {
         "train=%s train_runs=%u candidate=%u train_rows=%u train_loads=%u train_bad=%u labels=%u/%u/%u/%u/%u "
         "epoch=%u/%u batches=%u/%u accuracy=%u.%u batch_us=%u max_batch_us=%u minute_cpu_ms=%u train_waits=%u "
         "weights_from=%s weights_version=%u weights_crc=%s learned_file=%s previous_file=%s recovered=%u "
-        "saves=%u save_errors=%u rollbacks=%u rollback_errors=%u",
+        "saves=%u save_errors=%u rollbacks=%u rollback_errors=%u "
+        "shadow=%s control_why=%s wins=%u/%u losses=%u evaluations=%u takes=%u gives=%u "
+        "scored=%u rule_err=%u model_err=%u agree=%u",
         Name(s.status), s.runs, s.candidate, d.rows, d.loads, d.bad, d.by_label[0], d.by_label[1], d.by_label[2],
         d.by_label[3], d.by_label[4], s.epoch, kEpochs, s.batches, s.total_batches, s.accuracy_permille / 10,
         s.accuracy_permille % 10, s.last_batch_us, s.max_batch_us, s.minute_cpu_us / 1000, s.waits,
         s.weights_loaded ? weights::Name(s.weights.source) : "test", s.weights.model_version, Hex8(s.weights.checksum).s,
         cpumodel::StatusName(s.weights.learned), cpumodel::StatusName(s.weights.previous), (uint32_t)s.weights.recovered,
-        s.saves, s.save_errors, s.rollbacks, s.rollback_errors);
+        s.saves, s.save_errors, s.rollbacks, s.rollback_errors,
+        shadow::Name(s.verdict), shadow::Name(s.why), s.wins, s.need, s.losses,
+        s.evaluations, s.takes, s.gives, s.score.scored, s.score.rule_err_milli, s.score.model_err_milli, s.score.agree);
 }
 
 }}}  // namespace kos::process::learn

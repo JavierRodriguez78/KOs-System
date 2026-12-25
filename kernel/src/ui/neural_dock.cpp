@@ -7,6 +7,8 @@
 #include <lib/stdio.hpp>
 #include <memory/heap.hpp>
 #include <process/cpu_telemetry.hpp>
+#include <process/cpu_experience_service.hpp>
+#include <process/cpu_learn_service.hpp>
 
 namespace kos { namespace ui {
 
@@ -33,7 +35,72 @@ uint32_t blend(uint32_t a, uint32_t b, uint32_t t) {   // t: 0 (a) to 255 (b)
 
 uint32_t magnitude(int32_t v) { return (uint32_t)(v < 0 ? -v : v); }
 
+// A proposal as text: -10, -5, 0, +5, +10, or - for none
+const char* pp_text(int32_t pp, char out[8]) {
+    if (pp == -128) return "-";
+    kos::sys::snprintf(out, 8, "%s%d", pp > 0 ? "+" : "", pp);
+    return out;
+}
+
+// Thousandths of a step as 0.41
+const char* err_text(uint32_t milli, char out[12]) {
+    const uint32_t hundredths = (milli + 5) / 10;
+    kos::sys::snprintf(out, 12, "%u.%u%u", hundredths / 100, hundredths / 10 % 10, hundredths % 10);
+    return out;
+}
+
+// Seconds rounded to what is shown: seconds, then minutes, then hours
+uint32_t shown_ago(uint32_t s) { return s < 100 ? s : s < 6000 ? s / 60 * 60 : s / 3600 * 3600; }
+
+const char* ago_text(uint32_t s, char out[12]) {
+    if (s < 100) kos::sys::snprintf(out, 12, "%uS", s);
+    else if (s < 6000) kos::sys::snprintf(out, 12, "%uM", s / 60);
+    else kos::sys::snprintf(out, 12, "%uH", s / 3600);
+    return out;
+}
+
 }  // namespace
+
+bool NeuralDockComponent::Learning::operator!=(const Learning& o) const {
+    static_assert(sizeof(Learning) % 4 == 0, "plain 32-bit fields");
+    const uint32_t* a = reinterpret_cast<const uint32_t*>(this);
+    const uint32_t* b = reinterpret_cast<const uint32_t*>(&o);
+    for (uint32_t i = 0; i < sizeof(Learning) / 4; ++i) if (a[i] != b[i]) return true;
+    return false;
+}
+
+NeuralDockComponent::Learning NeuralDockComponent::LearningOf(const ad::View& v, uint64_t now_us) {
+    namespace ex = kos::process::experience;
+    namespace ln = kos::process::learn;
+    Learning l;
+    const ad::State a = ad::Get();
+    l.charge = !v.running ? 0 : a.charge == ad::Charge::Nobody ? 1 : a.charge == ad::Charge::Model ? 4 : a.explore ? 2 : 3;
+    const ex::State e = ex::Get();
+    constexpr uint32_t kRoom = ex::kSegments * ex::kSegmentRecords;
+    l.store_ok = e.status == ex::Status::Ok;
+    l.kept = e.total < kRoom ? e.total : kRoom;
+    l.space_pct = l.kept ? (l.kept * 100u + kRoom - 1) / kRoom : 0;      // a record or more: at least 1%
+    const ln::State s = ln::Get();
+    l.train = (uint32_t)s.status;
+    l.train_pct = s.total_batches ? s.batches * 100u / s.total_batches : 0;
+    l.runs = s.runs;
+    // The weights the service has: learned ones only while it runs them
+    l.weights = a.source != ad::ModelSource::Learned ? 0 : s.weights.source == kos::process::weights::Source::Previous ? 2 : 1;
+    l.version = l.weights ? s.weights.model_version : 0;
+    l.verdict = (uint32_t)s.verdict;
+    l.wins = s.wins;
+    l.need = s.need;
+    l.scored = s.score.scored;
+    l.rule_err = s.score.rule_err_milli;
+    l.model_err = s.score.model_err_milli;
+    l.rule_pp = v.running ? v.rule_pp : -128;
+    l.model_pp = v.running ? v.model_pp : -128;
+    l.changed_by = (uint32_t)v.changed_by;
+    l.changed_pp = v.changed_pp;
+    l.changed_ago = v.changed_by == ad::View::By::Nobody || now_us < v.changed_at_us ? 0
+                  : shown_ago((uint32_t)((now_us - v.changed_at_us) / 1000000u));
+    return l;
+}
 
 NeuralDockComponent::Mode NeuralDockComponent::ModeOf(const ad::View& v, uint64_t now_us) {
     if (!v.running) return Mode::Stopped;
@@ -47,7 +114,8 @@ bool NeuralDockComponent::WantsFrame(uint64_t now_us) {
     next_step_us_ = now_us + kStepMs * 1000u;
     ad::GetView(view_);
     mode_ = ModeOf(view_, now_us);
-    if (mode_ != drawn_mode_ || view_.serial != drawn_serial_) stale_ = true;
+    learning_ = LearningOf(view_, now_us);
+    if (mode_ != drawn_mode_ || view_.serial != drawn_serial_ || learning_ != drawn_learning_) stale_ = true;
     // One step past the end, to take the last pulses away
     const bool pulses = mode_ == Mode::Working && now_us - view_.at_us < (kPulseMs + kStepMs) * 1000u;
     return stale_ || pulses;
@@ -88,8 +156,11 @@ void NeuralDockComponent::Text(int32_t x, int32_t y, const char* text, uint32_t 
     }
 }
 
+// The network on the left, the learning on the right
+int32_t NeuralDockComponent::NetWidth() const { return (int32_t)w_ * 48 / 100; }
+
 void NeuralDockComponent::At(uint32_t layer, uint32_t index, int32_t& x, int32_t& y) const {
-    const int32_t left = 42, right = (int32_t)w_ - 42;
+    const int32_t left = 38, right = NetWidth() - 34;
     x = left + (right - left) * (int32_t)layer / 2;
     const int32_t top = kHeader + 2, room = (int32_t)h_ - top - 4, n = (int32_t)kCount[layer];
     y = top + (room * (2 * (int32_t)index + 1)) / (2 * n);
@@ -136,17 +207,77 @@ void NeuralDockComponent::Draw() {
         }
     }
 
-    const char* state = "STOPPED";
-    uint32_t color = theme::kTextMuted;
-    if (mode_ == Mode::NoModel) { state = "NO MODEL"; color = theme::kWarn; }
-    if (mode_ == Mode::Waiting) { state = "WAITING"; color = theme::kWarn; }
-    if (mode_ == Mode::Working) { state = "WORKING"; color = theme::kOk; }
+    // The dot: whether the model infers; the words: who has the quota
+    uint32_t dot = theme::kTextMuted;
+    if (mode_ == Mode::NoModel || mode_ == Mode::Waiting) dot = theme::kWarn;
+    if (mode_ == Mode::Working) dot = theme::kOk;
+    static const char* const kCharge[5] = { "STOPPED", "OBSERVING", "LEARNING", "RULE ONLY", "MODEL IN CHARGE" };
+    static const uint32_t kChargeColor[5] = { theme::kTextMuted, theme::kTextSecondary, theme::kAccentHover,
+                                              theme::kTextSecondary, theme::kOk };
     Text(7, 5, "NEURAL NET", theme::kAccentHover);
-    for (int32_t j = 0; j < 6; ++j) for (int32_t i = 0; i < 6; ++i) Plot(101 + i, 6 + j, color);
-    Text(111, 5, state, color);
-    // Test weights are not a trained model: say so
-    if ((mode_ == Mode::Working || mode_ == Mode::Waiting) && !view_.trained)
-        Text((int32_t)w_ - 7 - 4 * 8, 5, "TEST", theme::kWarn);
+    for (int32_t j = 0; j < 6; ++j) for (int32_t i = 0; i < 6; ++i) Plot(101 + i, 6 + j, dot);
+    Text(111, 5, kCharge[learning_.charge], kChargeColor[learning_.charge]);
+    const int32_t split = NetWidth() + 2;
+    for (int32_t y = kHeader + 2; y < (int32_t)h_ - 4; ++y) Plot(split, y, theme::kBorder);
+    Panel(split + 4);
+}
+
+// Seven lines; with nothing yet, each says so rather than showing zeros
+void NeuralDockComponent::Panel(int32_t x) {
+    namespace ln = kos::process::learn;
+    namespace sh = kos::process::shadow;
+    const Learning& l = learning_;
+    char t[32], a[12], b[12];
+    int32_t y = kHeader + 2;
+    auto line = [&](const char* text, uint32_t color) { Text(x, y, text, color); y += 12; };
+    const uint32_t muted = theme::kTextMuted, plain = theme::kTextSecondary;
+
+    if (l.kept) { kos::sys::snprintf(t, sizeof t, "EXP %u %u%%", l.kept, l.space_pct); line(t, plain); }
+    else line(l.store_ok ? "EXP: NONE YET" : "EXP: NO STORE", l.store_ok ? muted : theme::kWarn);
+
+    const ln::Status ts = (ln::Status)l.train;
+    if (ts == ln::Status::Training || ts == ln::Status::Reading) {
+        kos::sys::snprintf(t, sizeof t, "TRAINING %u%%", l.train_pct);
+        line(t, theme::kAccentHover);
+    } else if (ts == ln::Status::NoData) line("TRAIN: NO DATA", theme::kWarn);
+    else if (ts == ln::Status::NotFinite || ts == ln::Status::BadData || ts == ln::Status::NoStore) line("TRAIN: FAILED", theme::kWarn);
+    else if (l.runs) { kos::sys::snprintf(t, sizeof t, "TRAINED %uX", l.runs); line(t, plain); }
+    else line(l.weights ? "TRAIN: IDLE" : "TRAIN: NOT YET", muted);
+
+    if (!l.weights) line("WEIGHTS: TEST", theme::kWarn);
+    else {
+        kos::sys::snprintf(t, sizeof t, l.weights == 2 ? "WEIGHTS V%u PREV" : "WEIGHTS V%u", l.version);
+        line(t, theme::kOk);
+    }
+
+    const sh::Verdict v = (sh::Verdict)l.verdict;
+    if (!l.weights) line("SHADOW: NO MODEL", muted);
+    else if (v == sh::Verdict::None) line("SHADOW: NONE YET", muted);
+    else if (v == sh::Verdict::Waiting && !l.scored) line("SHADOW: WAITING", muted);
+    else {
+        const char* word = v == sh::Verdict::Win ? "WIN" : v == sh::Verdict::Tie ? "TIE" : v == sh::Verdict::Loss ? "LOSS" : "WAIT";
+        kos::sys::snprintf(t, sizeof t, "SHADOW %s %u/%u", word, l.wins, l.need);
+        line(t, v == sh::Verdict::Win ? theme::kOk : v == sh::Verdict::Loss ? theme::kWarn : plain);
+    }
+    if (l.weights && l.scored) {
+        kos::sys::snprintf(t, sizeof t, "ERR M%s R%s", err_text(l.model_err, a), err_text(l.rule_err, b));
+        line(t, plain);
+    } else line("ERR: NONE YET", muted);
+
+    // The proposals; the one whose holder has the quota in green
+    const bool rule_on = l.charge == 2 || l.charge == 3, model_on = l.charge == 4;
+    kos::sys::snprintf(t, sizeof t, "RULE %s", pp_text(l.rule_pp, a));
+    Text(x, y, t, rule_on ? theme::kOk : plain);
+    kos::sys::snprintf(t, sizeof t, "MODEL %s", pp_text(l.model_pp, b));
+    Text(x + 9 * 8, y, t, model_on ? theme::kOk : plain);
+    y += 12;
+
+    if (l.changed_by == (uint32_t)ad::View::By::Nobody) line("NO CHANGE YET", muted);
+    else {
+        static const char* const kBy[4] = { "", "RULE", "MODEL", "TRY" };
+        kos::sys::snprintf(t, sizeof t, "LAST %s %s %s", pp_text(l.changed_pp, a), kBy[l.changed_by & 3], ago_text(l.changed_ago, b));
+        line(t, plain);
+    }
 }
 
 void NeuralDockComponent::Render() {
@@ -164,6 +295,7 @@ void NeuralDockComponent::Render() {
         Draw();
         drawn_serial_ = view_.serial;
         drawn_mode_ = mode_;
+        drawn_learning_ = learning_;
         stale_ = false;
     }
     using kos::gfx::Compositor;

@@ -21,6 +21,7 @@ struct State {
     Status status = Status::Closed;
     uint32_t boot = 0;
     uint32_t written = 0;            // records written since boot
+    uint32_t total = 0;              // records ever written, across boots: the newest number
     uint32_t pending = 0;            // in memory, not written yet
     uint32_t waiting = 0;            // steps still waiting for their outcome
     uint32_t dropped = 0;            // lost: no room in memory, or a failed write
