@@ -33,6 +33,9 @@ namespace kos::process {
         // ipinfo: the report its launcher made (kos/user_ipinfo.h); it lives
         // until the launcher has waited for the child. Never from Ring 3.
         const kos_ipinfo_t* ipinfo = nullptr;
+        // ipinfo's RDAP servers (#444), chosen and resolved by its launcher:
+        // with the TcpIpinfo role, the only addresses it may connect to (port 443)
+        uint32_t ipinfo_servers[2] = {0, 0};
         const kos_gpu_report_t* gpu_report = nullptr; // verified inventory launch only
         kos_gpu_compute_request_t gpu_compute{}; // exact verified one-shot request
 #ifdef KOS_RING3_DNS_TEST
@@ -42,7 +45,7 @@ namespace kos::process {
         uint8_t tcp_fixture_peer = 0xff; // Kernel launcher assigns a distinct fixture or application role.
 #endif
         static constexpr uint8_t TcpFixtureListener = 3, TcpFixtureLocalClient = 4;
-        static constexpr uint8_t TcpLocalServer = 5, TcpLocalClient = 6, TcpPrivateServer = 7, TcpPrivateClient = 8, TcpPortcheck = 9;
+        static constexpr uint8_t TcpLocalServer = 5, TcpLocalClient = 6, TcpPrivateServer = 7, TcpPrivateClient = 8, TcpPortcheck = 9, TcpIpinfo = 10;
         uint32_t control_pid = 0; // Exact verified /bin control target; never inherited.
         uint8_t control_operation = 0;
         bool grant_exec_request = false; // Verified launcher only: one deferred private exec.

@@ -40,6 +40,8 @@ struct Asker {
     uint8_t* whois_buffer = nullptr;   // one answer at a time
     uint32_t whois_capacity = 0;
     uint32_t whois_budget_ms = 0;      // no exchange starts after this long
+    // RDAP (#444): choose and resolve the servers the applet may ask
+    bool rdap = false;
 };
 
 // True when `target` is a dotted quad or a valid host name (the report is

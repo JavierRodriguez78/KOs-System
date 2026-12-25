@@ -539,6 +539,86 @@ target_sources(kernel_objs PRIVATE "${KOS_USER_TRACE_EMBED}")
 list(APPEND KOS_DISK_SYSTEM_BIN_ARGS --system-bin traceroute "${KOS_USER_TRACE_ELF}")
 list(APPEND KOS_DISK_SYSTEM_BIN_DEPS "${KOS_USER_TRACE_ELF}")
 
+# Dedicated protected ipinfo ELF (#444, kernel/docs/ipinfo-tls.md): the
+# bundled Mbed TLS for RDAP, built freestanding from the pinned archive in
+# kernel/vendor/mbedtls, and the Mozilla roots of kernel/vendor/cacert as KCA1.
+# Both are checked against their SHA-256 here; nothing is downloaded.
+set(KOS_TLS_DIR "${CMAKE_CURRENT_BINARY_DIR}/kostls")
+set(KOS_TLS_ARCHIVE "${KOS_ROOT_DIR}/vendor/mbedtls/mbedtls-4.1.2.tar.bz2")
+set(KOS_TLS_LIB "${KOS_TLS_DIR}/libkostls.a")
+execute_process(COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/kos_tls_lib.py" --print-flags "${KOS_TLS_DIR}"
+                        --cc "${CMAKE_C_COMPILER}"
+                OUTPUT_VARIABLE KOS_TLS_CFLAGS OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+add_custom_command(OUTPUT "${KOS_TLS_LIB}"
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/kos_tls_lib.py" "${KOS_TLS_ARCHIVE}" "${KOS_TLS_DIR}"
+            --cc "${CMAKE_C_COMPILER}"
+    DEPENDS "${KOS_TLS_ARCHIVE}" "${KOS_ROOT_DIR}/../tools/kos_tls_lib.py"
+            "${KOS_ROOT_DIR}/user/web_tls_config.h" "${KOS_ROOT_DIR}/user/web_tls_psa_config.h"
+            "${KOS_ROOT_DIR}/user/tls_libc/string.h" "${KOS_ROOT_DIR}/user/tls_libc/stdlib.h"
+            "${KOS_ROOT_DIR}/user/tls_libc/stdio.h" "${KOS_ROOT_DIR}/user/tls_libc/limits.h"
+    COMMENT "Building the bundled Mbed TLS (freestanding i386)"
+    VERBATIM)
+set(KOS_USER_CA_KCA "${CMAKE_CURRENT_BINARY_DIR}/ipinfo-roots.kca")
+set(KOS_USER_CA_PEM "${KOS_ROOT_DIR}/vendor/cacert/cacert-2026-12-03.pem")
+add_custom_command(OUTPUT "${KOS_USER_CA_KCA}"
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/web_ca_bundle.py" "${KOS_USER_CA_PEM}" "${KOS_USER_CA_KCA}"
+    DEPENDS "${KOS_USER_CA_PEM}" "${KOS_ROOT_DIR}/../tools/web_ca_bundle.py"
+    COMMENT "Converting the pinned Mozilla roots to KCA1"
+    VERBATIM)
+set(KOS_USER_IPINFO_ELF "${CMAKE_CURRENT_BINARY_DIR}/ipinfo.uelf")
+set(KOS_USER_IPINFO_OBJ_DIR "${CMAKE_CURRENT_BINARY_DIR}/ipinfo-obj")
+set(KOS_USER_IPINFO_EMBED "${CMAKE_CURRENT_BINARY_DIR}/ipinfo-embedded.S")
+set(KOS_USER_IPINFO_ROOTS_S "${CMAKE_CURRENT_BINARY_DIR}/ipinfo-roots.S")
+file(WRITE "${KOS_USER_IPINFO_ROOTS_S}"
+    ".section .rodata\n.balign 4\n.global kos_ipinfo_roots, kos_ipinfo_roots_end\n"
+    "kos_ipinfo_roots:\n    .incbin \"${KOS_USER_CA_KCA}\"\nkos_ipinfo_roots_end:\n"
+    ".section .note.GNU-stack,\"\",@progbits\n")
+# Its own sources, then KOs's TLS adapter of #166, compiled as Mbed TLS is
+set(KOS_USER_IPINFO_SOURCES ipinfo.c ipinfo_rdap.c rdap_json.c tls_compiler_rt.c
+    web_tls.c web_tls_entropy.c web_tls_libc.c web_entropy.c web_runtime.c web_utc.c web_utf8.c)
+set(KOS_USER_IPINFO_OBJS)
+set(KOS_USER_IPINFO_DEPS)
+foreach(src IN LISTS KOS_USER_IPINFO_SOURCES)
+    list(APPEND KOS_USER_IPINFO_DEPS "${KOS_ROOT_DIR}/user/${src}")
+endforeach()
+file(GLOB KOS_USER_IPINFO_HEADERS "${KOS_ROOT_DIR}/user/ipinfo*.h" "${KOS_ROOT_DIR}/user/rdap*.h"
+     "${KOS_ROOT_DIR}/user/web_tls*.h" "${KOS_ROOT_DIR}/user/web_utc.h" "${KOS_ROOT_DIR}/user/web_runtime.h")
+foreach(src IN LISTS KOS_USER_IPINFO_SOURCES)
+    get_filename_component(stem "${src}" NAME_WE)
+    set(obj "${KOS_USER_IPINFO_OBJ_DIR}/${stem}.o")
+    add_custom_command(OUTPUT "${obj}"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${KOS_USER_IPINFO_OBJ_DIR}"
+        COMMAND ${CMAKE_C_COMPILER_LAUNCHER} "${CMAKE_C_COMPILER}" ${KOS_TLS_CFLAGS} -O2 -Wall -Wextra -Werror
+                -I "${KOS_INCLUDE_DIR}" -I "${KOS_ROOT_DIR}/user" -c "${KOS_ROOT_DIR}/user/${src}" -o "${obj}"
+        DEPENDS "${KOS_ROOT_DIR}/user/${src}" ${KOS_USER_IPINFO_HEADERS} "${KOS_TLS_LIB}"
+                "${KOS_INCLUDE_DIR}/kos/user_ipinfo.h" "${KOS_INCLUDE_DIR}/kos/user_tcp.h"
+                "${KOS_INCLUDE_DIR}/kos/user_syscall.h" "${KOS_ROOT_DIR}/user/diagnostic_io.h"
+        VERBATIM)
+    list(APPEND KOS_USER_IPINFO_OBJS "${obj}")
+endforeach()
+add_custom_command(OUTPUT "${KOS_USER_IPINFO_ELF}"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${KOS_USER_IPINFO_OBJ_DIR}"
+    COMMAND ${CMAKE_C_COMPILER_LAUNCHER} "${CMAKE_C_COMPILER}" -m32 -I "${KOS_INCLUDE_DIR}" -c
+            "${KOS_ROOT_DIR}/user/crt0.S" -o "${KOS_USER_IPINFO_OBJ_DIR}/crt0.o"
+    COMMAND "${CMAKE_C_COMPILER}" -m32 -c "${KOS_USER_IPINFO_ROOTS_S}" -o "${KOS_USER_IPINFO_OBJ_DIR}/roots.o"
+    COMMAND ${CMAKE_C_COMPILER_LAUNCHER} "${CMAKE_C_COMPILER}" -m32 -march=i386 -std=gnu11 -O2 -ffreestanding
+            -fno-pie -fno-pic -fno-stack-protector -fno-asynchronous-unwind-tables -ffunction-sections
+            -Wall -Wextra -Werror -I "${KOS_INCLUDE_DIR}" -c "${KOS_SRC_DIR}/lib/libc/string.c"
+            -o "${KOS_USER_IPINFO_OBJ_DIR}/string.o"
+    COMMAND "${CMAKE_LINKER}" -m elf_i386 --gc-sections -z max-page-size=0x1000 --build-id=none
+            -T "${KOS_ROOT_DIR}/user/user_i386.ld" -o "${KOS_USER_IPINFO_ELF}"
+            "${KOS_USER_IPINFO_OBJ_DIR}/crt0.o" ${KOS_USER_IPINFO_OBJS} "${KOS_USER_IPINFO_OBJ_DIR}/string.o"
+            "${KOS_USER_IPINFO_OBJ_DIR}/roots.o" --start-group "${KOS_TLS_LIB}" --end-group
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/kos_tls_lib.py" --check-elf "${KOS_USER_IPINFO_ELF}" "${KOS_TLS_DIR}"
+    DEPENDS ${KOS_USER_IPINFO_OBJS} "${KOS_TLS_LIB}" "${KOS_USER_CA_KCA}" "${KOS_USER_IPINFO_ROOTS_S}"
+            "${KOS_ROOT_DIR}/user/crt0.S" "${KOS_ROOT_DIR}/user/user_i386.ld" "${KOS_SRC_DIR}/lib/libc/string.c"
+    VERBATIM)
+configure_file("${KOS_ROOT_DIR}/user/ipinfo_embedded.S.in" "${KOS_USER_IPINFO_EMBED}" @ONLY)
+set_source_files_properties("${KOS_USER_IPINFO_EMBED}" PROPERTIES OBJECT_DEPENDS "${KOS_USER_IPINFO_ELF}")
+target_sources(kernel_objs PRIVATE "${KOS_USER_IPINFO_EMBED}")
+list(APPEND KOS_DISK_SYSTEM_BIN_ARGS --system-bin ipinfo "${KOS_USER_IPINFO_ELF}")
+list(APPEND KOS_DISK_SYSTEM_BIN_DEPS "${KOS_USER_IPINFO_ELF}")
+
 # Dedicated protected kcurses ELF; the embedded copy is an integrity reference.
 set(KOS_USER_KCURSES_ELF "${CMAKE_CURRENT_BINARY_DIR}/kcurses.uelf")
 set(KOS_USER_KCURSES_OBJ "${CMAKE_CURRENT_BINARY_DIR}/kcurses-user.o")
@@ -1407,9 +1487,16 @@ add_custom_target(time_tests
 add_custom_target(net_tests
     COMMAND ${KOS_HOST_COMPILE} c++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all
             -I${KOS_INCLUDE_DIR} ${KOS_ROOT_DIR}/tests/net/test_dns_message.cpp ${KOS_SRC_DIR}/net/dns_message.cpp
-            ${KOS_SRC_DIR}/net/ipinfo.cpp ${KOS_SRC_DIR}/net/whois.cpp -o ${CMAKE_BINARY_DIR}/dns_message_test
+            ${KOS_SRC_DIR}/net/ipinfo.cpp ${KOS_SRC_DIR}/net/whois.cpp ${KOS_SRC_DIR}/net/rdap.cpp
+            -o ${CMAKE_BINARY_DIR}/dns_message_test
     COMMAND ${CMAKE_BINARY_DIR}/dns_message_test
-    COMMENT "Building and running the DNS message and ipinfo host tests"
+    COMMAND ${KOS_HOST_COMPILE} cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all
+            -I${KOS_ROOT_DIR}/user ${KOS_ROOT_DIR}/tests/net/test_rdap_json.c ${KOS_ROOT_DIR}/user/rdap_json.c
+            -o ${CMAKE_BINARY_DIR}/rdap_json_test
+    COMMAND ${CMAKE_BINARY_DIR}/rdap_json_test
+    COMMAND python3 -B ${KOS_ROOT_DIR}/../tools/rdap_bootstrap.py ${KOS_ROOT_DIR}/vendor/iana-rdap
+            --check ${KOS_SRC_DIR}/net/rdap_bootstrap.inc
+    COMMENT "Building and running the DNS message, ipinfo and RDAP host tests"
     VERBATIM)
 add_custom_target(wav_tests
     COMMAND ${KOS_HOST_COMPILE} cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all

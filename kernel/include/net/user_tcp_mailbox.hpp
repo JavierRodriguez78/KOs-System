@@ -18,6 +18,9 @@ public:
         // Set only by the kernel's ipinfo launcher (tcp_ipv4::WhoisExchange):
         // a Connect checked against the WHOIS policy. Syscalls never set it.
         bool kernel_whois{};
+        // Set only for the ipinfo applet's RDAP (OpenMailboxIpinfo), after
+        // the kernel checked the server against its launcher's choice
+        bool ipinfo_rdap{};
         uint8_t bytes[MaxBytes]{};
     };
     struct Job {

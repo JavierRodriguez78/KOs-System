@@ -28,8 +28,11 @@ entropy fails closed, never falling back to predictable randomness.
 
 The same TCP transport also carries `ipinfo`'s WHOIS questions (#444):
 port 43 of public servers, opened by the kernel's ipinfo launcher itself
-under a separate policy (`WhoisEndpoint`). It grants portcheck nothing
-more, and no program any TCP ([networking.md](networking.md#ipinfo)).
+under a separate policy (`WhoisEndpoint`), and `ipinfo`'s RDAP: port 443 of
+the (at most two) registry servers its launcher chose, for the `/bin/ipinfo.uelf`
+process alone (`RdapEndpoint`, [ipinfo-tls.md](ipinfo-tls.md)). Neither grants
+portcheck anything more, nor any other program TCP
+([networking.md](networking.md#ipinfo)).
 
 Choose a single IPv4 address you are authorized to diagnose. The kernel
 allows on-link RFC1918 private targets and ordinary non-private unicast

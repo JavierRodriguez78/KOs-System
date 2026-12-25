@@ -10,12 +10,17 @@ namespace kos::process {
         uint32_t owner = 0;
         uint32_t uid = 0xffffffffu;
         uint8_t peer = 0xff;
+        uint32_t servers[2] = {0, 0};   // TcpIpinfo: the RDAP servers its launcher chose
     };
 
     // The syscall table chooses which operations exist in the image. This
     // policy separately authorizes a live process, never an address or port.
     constexpr bool AllowsUserNetworkOp(uint32_t op, bool dns, UserTcpProfile profile, uint8_t peer) {
         if (profile == UserTcpProfile::PortcheckApplication) {
+            // ipinfo's RDAP (#444): a client that writes, to its launcher's servers only
+            if (peer == UserProcessContext::TcpIpinfo)
+                return op == KOS_SC_TCP_CONNECT_IPV4 || op == KOS_SC_TCP_POLL || op == KOS_SC_TCP_READ ||
+                    op == KOS_SC_TCP_WRITE || op == KOS_SC_TCP_CANCEL || op == KOS_SC_TCP_CLOSE;
             if (peer != UserProcessContext::TcpPortcheck) return false;
             return op == KOS_SC_TCP_CONNECT_IPV4 || op == KOS_SC_TCP_POLL ||
                 op == KOS_SC_TCP_READ || op == KOS_SC_TCP_CANCEL || op == KOS_SC_TCP_CLOSE;
@@ -70,7 +75,7 @@ namespace kos::process {
         if (!live || !task_id || (task_id & kIsolatedPidBit) || uid == 0xffffffffu ||
             ((profile == UserTcpProfile::LocalApplication || profile == UserTcpProfile::PrivateServerApplication ||
             profile == UserTcpProfile::PrivateClientApplication || profile == UserTcpProfile::PrivateCombinedApplication ||
-            profile == UserTcpProfile::PortcheckApplication) && uid != 0) ||
+            (profile == UserTcpProfile::PortcheckApplication && peer != UserProcessContext::TcpIpinfo)) && uid != 0) ||
             !AllowsUserNetworkOp(op, dns, profile, peer)) return {};
         return {task_id | kIsolatedPidBit, uid, peer};
     }

@@ -43,7 +43,7 @@ def load_manifest(path=MANIFEST):
             raise ValueError(f"Ambiguous system /bin manifest: {name}")
         # A new capability/image must be implemented in the kernel and seed
         # validation explicitly, rather than silently accepting a new string.
-        if capability not in {"None", "RootTcpDiagnostic", "TraceDiagnostic", "ForegroundConsole", "ProjectCompiler", "RunUserDemo", "PrivateExec", "ProcessControl", "CpuTelemetry", "CpuLoad", "CpuAdmin", "GpuInventory", "GpuCompute"} or image not in {"HelloUser", "Portcheck", "Traceroute", "Browser", "KCurses", "Help", "KccUser", "RunKcc", "Ps", "Threads", "Kill", "Suspend", "Resume", "Sleep", "Yield", "Netstats", "Rxsnap", "Cpustat", "Cpuload", "Cpumodel", "Cpuquota", "Cpuadapt", "Gpuinfo", "Gputri", "Gpuscene", "Gpucompute"} \
+        if capability not in {"None", "RootTcpDiagnostic", "TraceDiagnostic", "ForegroundConsole", "ProjectCompiler", "RunUserDemo", "PrivateExec", "ProcessControl", "CpuTelemetry", "CpuLoad", "CpuAdmin", "GpuInventory", "GpuCompute", "Ipinfo"} or image not in {"HelloUser", "Portcheck", "Traceroute", "Browser", "KCurses", "Help", "KccUser", "RunKcc", "Ps", "Threads", "Kill", "Suspend", "Resume", "Sleep", "Yield", "Netstats", "Rxsnap", "Cpustat", "Cpuload", "Cpumodel", "Cpuquota", "Cpuadapt", "Gpuinfo", "Gputri", "Gpuscene", "Gpucompute", "Ipinfo"} \
                 or enabled not in {"PortcheckEnabled", "AlwaysEnabled"}:
             raise ValueError(f"Unknown system /bin policy: {name}")
         if ((capability == "RootTcpDiagnostic") != (image == "Portcheck")
@@ -55,6 +55,8 @@ def load_manifest(path=MANIFEST):
                 or (capability == "CpuAdmin") != (image in {"Cpuquota", "Cpuadapt"})
                 or (capability == "GpuInventory") != (image == "Gpuinfo")
                 or (capability == "GpuCompute") != (image == "Gpucompute")
+                or (capability == "Ipinfo") != (image == "Ipinfo")
+                or (capability == "Ipinfo" and name != "ipinfo")
                 or (capability == "ProcessControl") != (image in {"Kill", "Suspend", "Resume"})
                 or (capability == "ProcessControl" and name != image.lower())):
             raise ValueError(f"Invalid executor role/image pairing: {name}")

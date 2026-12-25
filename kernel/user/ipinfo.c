@@ -1,0 +1,267 @@
+/* ipinfo HOST|IP (kernel/docs/networking.md#ipinfo): its own protected
+   executable, /bin/ipinfo.uelf, since it links the bundled TLS for RDAP
+   (#444, kernel/docs/ipinfo-tls.md). The launcher asks DNS and WHOIS,
+   chooses the RDAP servers and hands this process the report of its launch;
+   this process asks only those servers, over TLS 1.3. */
+#include <stdint.h>
+#include <stddef.h>
+/* The compiler's stdint.h already defined these types (built as Mbed TLS is) */
+#define LIBC__STDINT_H
+#pragma GCC diagnostic ignored "-Wunused-function"   /* diagnostic_io.h's other helpers */
+#include "diagnostic_io.h"
+#include <kos/user_ipinfo.h>
+#include "ipinfo_rdap.h"
+
+/* ipinfo HOST|IP: the report the launcher made with DNS questions and
+   WHOIS (kernel/docs/networking.md#ipinfo). This process asks nothing itself. */
+static kos_ipinfo_t ipinfo_report;
+
+static int ipinfo_ip(uint32_t address) {
+    char text[16]; uint32_t n = 0;
+    for (int shift = 24; shift >= 0; shift -= 8) {
+        const uint32_t v = (address >> shift) & 255u;
+        if (v >= 100) text[n++] = (char)('0' + v / 100u);
+        if (v >= 10) text[n++] = (char)('0' + (v / 10u) % 10u);
+        text[n++] = (char)('0' + v % 10u);
+        if (shift) text[n++] = '.';
+    }
+    text[n] = 0;
+    return emit(text);
+}
+
+static int ipinfo_line(const char* label, const char* value) {
+    return emit("  ") && emit(label) && emit(value) && emit("\n");
+}
+
+static int ipinfo_seconds(const char* label, uint32_t value) {
+    return emit(label) && emit_size(value) && emit(" s");
+}
+
+static const char* ipinfo_whois_error(int32_t error) {
+    switch (error) {
+    case KOS_SC_E_TIMEOUT: return "no answer in time";
+    case KOS_SC_E_NOT_FOUND: return "the server's name did not resolve";
+    case KOS_SC_E_CONNREFUSED: return "connection refused";
+    case KOS_SC_E_ACCESS: return "not a public server";
+    case KOS_SC_E_CAPACITY: return "busy: another ipinfo is asking";
+    case KOS_SC_E_UNAVAILABLE: return "TCP unavailable (no route or no interface)";
+    default: return "connection failed";
+    }
+}
+
+/* One WHOIS section: what came, or why nothing did */
+static void ipinfo_whois(const char* title, const kos_ipinfo_whois_t* w, int have) {
+    emit(title);
+    if (!have) {
+        if (w->not_found) emit(": no record\n");
+        else if (w->error) { emit(": "); emit(ipinfo_whois_error(w->error)); emit("\n"); }
+        else emit(": no answer\n");
+        if (w->server[0]) ipinfo_line("Server:     ", w->server);
+        return;
+    }
+    emit(" (WHOIS "); emit(w->server); emit(")\n");
+    if (w->holder[0]) ipinfo_line("Holder:     ", w->holder);
+    if (w->name[0]) ipinfo_line("Name:       ", w->name);
+    if (w->range[0]) ipinfo_line("Range:      ", w->range);
+    if (w->registrar[0]) ipinfo_line("Registrar:  ", w->registrar);
+    if (w->country[0]) ipinfo_line("Country:    ", w->country);
+    if (w->created[0]) ipinfo_line("Created:    ", w->created);
+    if (w->updated[0]) ipinfo_line("Updated:    ", w->updated);
+    if (w->expires[0]) ipinfo_line("Expires:    ", w->expires);
+    if (w->status[0]) ipinfo_line("Status:     ", w->status);
+    if (w->abuse[0]) ipinfo_line("Abuse:      ", w->abuse);
+}
+
+static int ipinfo_rdap_unverified;   /* an answer's certificates were checked against the RTC */
+
+static void ipinfo_rdap_line(const char* label, const char* value) {
+    if (value[0]) ipinfo_line(label, value);
+}
+
+/* One RDAP answer; 0 when it gave nothing, so WHOIS is shown instead */
+static int ipinfo_rdap(const char* title, const kos_ipinfo_rdap_t* q, int usable) {
+    static ipinfo_rdap_answer a;
+    if (!usable || !q->host[0]) return 0;
+    ipinfo_rdap_ask(q, &a);
+    emit(title); emit(" (RDAP "); emit(q->host); emit(")");
+    if (!a.ok) { emit(": "); emit(a.error); emit("; WHOIS instead:\n"); return 0; }
+    const rdap_result* r = &a.result;
+    if (r->not_found) { emit(": no record\n"); return 1; }
+    emit("\n");
+    ipinfo_rdap_line("Name:       ", r->name);
+    ipinfo_rdap_line("Handle:     ", r->handle);
+    ipinfo_rdap_line("Holder:     ", r->holder);
+    ipinfo_rdap_line("Range:      ", r->range);
+    ipinfo_rdap_line("Type:       ", r->type);
+    ipinfo_rdap_line("Registrar:  ", r->registrar);
+    ipinfo_rdap_line("Country:    ", r->country);
+    ipinfo_rdap_line("Created:    ", r->created);
+    ipinfo_rdap_line("Updated:    ", r->updated);
+    ipinfo_rdap_line("Expires:    ", r->expires);
+    ipinfo_rdap_line("Status:     ", r->status);
+    ipinfo_rdap_line("NS:         ", r->nameservers);
+    ipinfo_rdap_line("Abuse:      ", r->abuse);
+    ipinfo_rdap_unverified |= a.unverified_time;
+    return 1;
+}
+
+static int ipinfo_command(int argc, char** argv) {
+    static const char usage[] =
+        "Usage: ipinfo HOST|IPv4\n"
+        "Where a name or an address is hosted and who holds it, from DNS:\n"
+        "addresses, reverse name, AS, prefix, country, registry, zone (SOA),\n"
+        "name servers, mail, TXT and the CAs allowed to issue certificates (CAA);\n"
+        "then who registered the domain and the network: RDAP over TLS 1.3,\n"
+        "or WHOIS where there is no RDAP or it did not answer.\n";
+    if (argc == 2 && (eq(argv[1], "-h") || eq(argv[1], "--help"))) return emit(usage) ? 0 : 1;
+    if (argc != 2) { emit(usage); return 2; }
+    kos_ipinfo_t* r = &ipinfo_report;
+    const int32_t status = kos_user_ipinfo(r);
+    if (status == KOS_SC_E_ACCESS) {
+        emit("ipinfo: not a valid host name or IPv4 address\n");
+        emit(usage);
+        return 2;
+    }
+    if (status != KOS_SC_OK || r->size != sizeof(*r)) { emit("ipinfo: no report (Ring 3)\n"); return 1; }
+    if (!emit("ipinfo: ") || !emit(r->target) || !emit("\n")) return 1;
+    if (r->have & KOS_IPINFO_NO_NETWORK) {
+        emit("ipinfo: network unavailable (no interface or DNS server)\n");
+        if (!(r->have & KOS_IPINFO_PRIVATE)) return 1;
+    }
+    if (r->have & KOS_IPINFO_NXDOMAIN) { emit("ipinfo: the name does not exist (NXDOMAIN)\n"); return 1; }
+
+    /* The name and its addresses */
+    if (r->have & KOS_IPINFO_HAVE_CNAME) ipinfo_line("Canonical:  ", r->cname);
+    if (r->address_count) {
+        emit(r->is_address ? "  Address:    " : "  Addresses:  ");
+        for (uint32_t i = 0; i < r->address_count; ++i) {
+            if (i) emit(", ");
+            ipinfo_ip(r->addresses[i]);
+        }
+        emit("\n");
+    } else if (!r->is_address) {
+        emit("  Addresses:  none (no A record answered)\n");
+    }
+    if (r->have & KOS_IPINFO_PRIVATE) {
+        emit("  A private, loopback or reserved address: not on the public Internet,\n"
+             "  so it has no public owner to show.\n");
+        return 0;
+    }
+    if (r->have & KOS_IPINFO_HAVE_PTR) {
+        emit("  Reverse:    "); emit(r->ptr);
+        if (r->address_count > 1) { emit(" ("); ipinfo_ip(r->addresses[0]); emit(")"); }
+        emit("\n");
+    } else if (r->address_count) {
+        emit("  Reverse:    none\n");
+    }
+
+    /* Who holds the address */
+    if (r->have & KOS_IPINFO_HAVE_ORIGIN) {
+        emit("Network of "); ipinfo_ip(r->addresses[0]); emit(" (Team Cymru)\n");
+        emit("  AS:         AS"); emit_size(r->asn);
+        if (r->have & KOS_IPINFO_HAVE_AS_NAME) { emit("  "); emit(r->as_name); }
+        emit("\n");
+        if (r->prefix[0]) ipinfo_line("Prefix:     ", r->prefix);
+        if (r->cc[0]) {
+            emit("  Country:    "); emit(r->cc);
+            if (r->country[0]) { emit(" ("); emit(r->country); emit(")"); }
+            emit("\n              where the block is registered, not where the server is\n");
+        }
+        if (r->registry[0]) {
+            emit("  Registry:   "); emit(r->registry);
+            if (r->allocated[0]) { emit(", allocated "); emit(r->allocated); }
+            emit("\n");
+        }
+    } else if (r->address_count) {
+        emit("Network:      no AS data answered\n");
+    }
+
+    /* The zone that holds the name */
+    if (r->have & KOS_IPINFO_HAVE_ZONE) {
+        emit("Zone "); emit(r->zone); emit(" (SOA)\n");
+        ipinfo_line("Primary NS: ", r->soa_primary);
+        ipinfo_line("Contact:    ", r->soa_contact);
+        emit("  Serial:     "); emit_size(r->soa_serial); emit("\n");
+        emit("  Timers:    ");
+        ipinfo_seconds(" refresh ", r->soa_refresh); ipinfo_seconds(", retry ", r->soa_retry);
+        ipinfo_seconds(", expire ", r->soa_expire); ipinfo_seconds(", min ", r->soa_minimum);
+        emit("\n");
+    }
+    for (uint32_t i = 0; i < r->server_count; ++i) ipinfo_line(i ? "            " : "NS:         ", r->servers[i]);
+    if (r->mail_count) emit(r->have & KOS_IPINFO_MX_OF_ZONE ? "  Mail (MX) of the zone:\n" : "  Mail (MX):\n");
+    for (uint32_t i = 0; i < r->mail_count; ++i) {
+        emit("    "); emit_size(r->mail_preference[i]); emit(" ");
+        /* RFC 7505: "0 ." says the domain accepts no mail */
+        emit(r->mail[i][0] ? r->mail[i] : ". (null MX: accepts no mail)"); emit("\n");
+    }
+    if (r->have & KOS_IPINFO_HAVE_TXT) {
+        emit(r->have & KOS_IPINFO_TXT_OF_ZONE ? "  TXT of the zone:\n" : "  TXT:\n");
+        const char* t = r->txt;
+        while (*t) {
+            char line[KOS_SC_MAX_WRITE];
+            uint32_t n = 0;
+            while (*t && *t != '\n' && n + 1 < sizeof(line)) line[n++] = *t++;
+            line[n] = 0;
+            if (*t == '\n') ++t;
+            emit("    "); emit(line); emit("\n");
+        }
+    }
+    if (r->caa_count) {
+        emit("  Certificates may be issued by (CAA):\n");
+        for (uint32_t i = 0; i < r->caa_count; ++i) {
+            emit("    "); emit(r->caa[i].tag); emit(" "); emit(r->caa[i].value[0] ? r->caa[i].value : "(none)");
+            if (r->caa[i].flags & 128) emit("  (critical)");
+            emit("\n");
+        }
+    } else if (!r->is_address && (r->have & KOS_IPINFO_HAVE_ZONE)) {
+        emit("  Certificates (CAA): no restriction published: any CA may issue\n");
+    }
+    if (r->have & KOS_IPINFO_TRUNCATED) emit("  (an answer did not fit in 512 bytes: some records are missing)\n");
+
+    /* Who registered them (WHOIS, port 43) */
+    if (r->have & KOS_IPINFO_WHOIS_OFF) {
+        emit("Registration (WHOIS): not available in this build\n");
+    } else if (r->have & KOS_IPINFO_WHOIS_NO_ENTROPY) {
+        emit("Registration (WHOIS): TCP needs a trusted entropy source; boot with\n"
+             "  entropy=rdseed (or entropy=rdseed-vm in a trusted VM)\n");
+    } else if (!(r->have & KOS_IPINFO_NO_NETWORK)) {
+        /* RDAP first (the servers the launcher chose), WHOIS where it gives nothing */
+        int rdap = !(r->have & KOS_IPINFO_RDAP_OFF) && (r->rdap_domain.host[0] || r->rdap_network.host[0]);
+        if (rdap) {
+            const char* why = ipinfo_rdap_start();
+            if (why) { emit("RDAP: "); emit(why); emit("; WHOIS instead:\n"); rdap = 0; }
+        }
+        if (!r->is_address && !ipinfo_rdap("Domain", &r->rdap_domain, rdap))
+            ipinfo_whois("Domain", &r->whois_domain, (r->have & KOS_IPINFO_HAVE_WHOIS_DOMAIN) != 0);
+        if (r->address_count) {
+            char title[32] = "Network of ";
+            uint32_t n = length(title);
+            const uint32_t ip = r->addresses[0];
+            for (int shift = 24; shift >= 0; shift -= 8) {
+                const uint32_t v = (ip >> shift) & 255u;
+                if (v >= 100) title[n++] = (char)('0' + v / 100u);
+                if (v >= 10) title[n++] = (char)('0' + (v / 10u) % 10u);
+                title[n++] = (char)('0' + v % 10u);
+                if (shift) title[n++] = '.';
+            }
+            title[n] = 0;
+            if (!ipinfo_rdap(title, &r->rdap_network, rdap)) {
+                emit(title);
+                ipinfo_whois("", &r->whois_network, (r->have & KOS_IPINFO_HAVE_WHOIS_NETWORK) != 0);
+            }
+        }
+        ipinfo_rdap_stop();
+        if (ipinfo_rdap_unverified)
+            emit("RDAP time not verified: certificate dates were checked against the RTC,\n"
+                 "  as KOs was booted without a trusted UTC reference (utc_reference=)\n");
+    }
+    emit_size(r->queries); emit(" DNS questions, "); emit_size(r->elapsed_ms); emit(" ms");
+    if (r->whois_ms) { emit("; WHOIS "); emit_size(r->whois_ms); emit(" ms"); }
+    emit("\n");
+    return r->address_count || (r->have & KOS_IPINFO_HAVE_ZONE) ? 0 : 1;
+}
+
+
+int main(int argc, char** argv) {
+    return ipinfo_command(argc, argv);
+}

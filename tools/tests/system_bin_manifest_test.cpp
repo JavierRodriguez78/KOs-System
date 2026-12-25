@@ -146,3 +146,11 @@ static_assert(Resolve("/bin/gpucompute.uelf", true).entry->image == Image::Gpuco
 constexpr Entry BadCompute{"badcompute","/bin/badcompute.uelf","","",1,Capability::GpuCompute,Image::Gputri,Format::Elf32I386,true};
 static_assert(!ValidManifest(&BadCompute,1));
 static_assert(Resolve("gpuscene", false).entry->capability == Capability::None);
+
+static_assert(Resolve("ipinfo", false).entry->capability == Capability::Ipinfo);
+static_assert(Resolve("/bin/ipinfo.uelf", true).entry->image == Image::Ipinfo);
+static_assert(Resolve("/home/users/root/ipinfo.uelf", true).match == Match::Missing);
+constexpr Entry WrongIpinfo{"ipinfo", "/bin/ipinfo.uelf", "", "", 1, Capability::Ipinfo, Image::Portcheck, Format::Elf32I386, true};
+static_assert(!ValidManifest(&WrongIpinfo,1));
+constexpr Entry WrongIpinfoName{"other", "/bin/other.uelf", "", "", 1, Capability::Ipinfo, Image::Ipinfo, Format::Elf32I386, true};
+static_assert(!ValidManifest(&WrongIpinfoName,1));

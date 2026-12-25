@@ -56,6 +56,24 @@ static_assert(!AuthorizeUserNetworkOp(KOS_SC_TCP_CONNECT_IPV4,1,1,true,false,p,r
 static_assert(!AuthorizeUserNetworkOp(KOS_SC_TCP_CONNECT_IPV4,1,0,false,false,p,role).owner);
 static_assert(!AuthorizeUserNetworkOp(KOS_SC_TCP_CONNECT_IPV4,1,0,true,false,p,UserProcessContext::TcpPrivateClient).owner);
 static_assert(!AuthorizeUserNetworkOp(KOS_SC_TCP_CONNECT_IPV4,1,0,true,false,UserTcpProfile::PrivateCombinedApplication,role).owner);
+// ipinfo's RDAP (#444): port 443 of a public address via the gateway; the
+// syscall also limits it to the servers the launcher chose (user_syscall.cpp)
+static_assert(RdapEndpoint(0xc0a1c8e1u,443,local,mask,gateway));
+static_assert(!RdapEndpoint(0xc0a1c8e1u,80,local,mask,gateway));            // never plaintext
+static_assert(!RdapEndpoint(0xc0a1c8e1u,43,local,mask,gateway));
+static_assert(!RdapEndpoint(peer,443,local,mask,gateway));                  // the LAN
+static_assert(!RdapEndpoint(0xc0a80101u,443,local,mask,gateway));
+static_assert(!RdapEndpoint(0x7f000001u,443,local,mask,gateway));
+static_assert(!RdapEndpoint(0xc0a1c8e1u,443,local,mask,0));
+constexpr auto rdap=UserProcessContext::TcpIpinfo;
+static_assert(AuthorizeUserNetworkOp(KOS_SC_TCP_CONNECT_IPV4,1,1000,true,false,p,rdap).owner);   // any user
+static_assert(AuthorizeUserNetworkOp(KOS_SC_TCP_WRITE,1,0,true,false,p,rdap).owner);
+static_assert(AuthorizeUserNetworkOp(KOS_SC_TCP_READ,1,0,true,false,p,rdap).owner);
+static_assert(!AuthorizeUserNetworkOp(KOS_SC_TCP_LISTEN_IPV4,1,0,true,false,p,rdap).owner);
+static_assert(!AuthorizeUserNetworkOp(KOS_SC_TCP_ACCEPT,1,0,true,false,p,rdap).owner);
+static_assert(!AuthorizeUserNetworkOp(KOS_SC_DNS_START,1,0,true,true,p,rdap).owner);
+static_assert(!AuthorizeUserNetworkOp(KOS_SC_TCP_CONNECT_IPV4,1,0,false,false,p,rdap).owner);
+static_assert(!AuthorizeUserNetworkOp(KOS_SC_TCP_CONNECT_IPV4,1,0,true,false,UserTcpProfile::PrivateClientApplication,rdap).owner);
 static void banner(const char*s,const char*expected){
     assert(!std::strcmp(portcheck_observed(reinterpret_cast<const unsigned char*>(s),std::strlen(s)),expected));
 }
