@@ -52,6 +52,7 @@ int32_t FormatCpuAdmin(const kos_cpu_admin_request_t& req,const adaptive::Record
             case CPU_ADAPT_NONE:ad::UseModel(ad::ModelSource::None);result="model";break;
             case CPU_ADAPT_TEST:ad::UseModel(ad::ModelSource::Test);result="model";break;
             case CPU_ADAPT_BAD:ad::UseModel(ad::ModelSource::Bad);result="model";break;
+            case CPU_ADAPT_PREVIOUS:kos::process::learn::RollBack();result="previous";break;
             case CPU_ADAPT_FILE:ad::UseModelFile(req.path);result="model";break;
             case CPU_ADAPT_AUTO:fm::SetMode(ad::RunMode::Auto);result="run";break;
             case CPU_ADAPT_CPU:fm::SetMode(ad::RunMode::Cpu);result="run";break;

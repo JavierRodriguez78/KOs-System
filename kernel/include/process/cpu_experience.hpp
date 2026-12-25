@@ -112,6 +112,9 @@ public:
     virtual int32_t ReadAt(const char* path, uint32_t offset, uint8_t* buf, uint32_t len) = 0;
     virtual bool Write(const char* path, const uint8_t* data, uint32_t len, bool append) = 0;
     virtual bool MakeDir(const char* path) = 0;
+    // For the learned weights (#477); the store does not need them
+    virtual bool Remove(const char* path) { (void)path; return false; }
+    virtual bool Rename(const char* from, const char* to) { (void)from; (void)to; return false; }   // fails if `to` exists
 protected:
     ~Files() = default;
 };

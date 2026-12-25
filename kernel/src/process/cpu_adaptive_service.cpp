@@ -8,6 +8,7 @@
 #include <process/cpu_quota_control.hpp>
 #include <process/cpu_experience_service.hpp>
 #include <process/cpu_learn_service.hpp>
+#include <process/cpu_weights.hpp>
 #include <process/scheduler.hpp>
 #include <arch/x86/hardware/cpu/smp.hpp>
 #include <console/logger.hpp>
@@ -31,6 +32,8 @@ bool g_restart = false;
 bool g_model_pending = false;
 ModelSource g_model = ModelSource::None;
 char g_model_path[filemodel::kPathMax];
+uint8_t g_learned[cpumodel::kWeightBytes];   // the learned weights to load, and their info
+cpumodel::ModelInfo g_learned_info{};
 cpumodel::Status g_model_status = cpumodel::Status::NoModel;
 Totals g_totals;
 Trace g_trace;
@@ -64,6 +67,16 @@ bool load_model(ModelSource m, const char* path) {
     filemodel::Clear();
     if (m == ModelSource::None) { g_engine.ClearModel(); return true; }
     if (m == ModelSource::Test) { g_engine.LoadModel(td::kWeights, sizeof td::kWeights, td::kInfo); return true; }
+    if (m == ModelSource::Learned) {
+        uint8_t bytes[cpumodel::kWeightBytes];
+        cpumodel::ModelInfo info;
+        const uint32_t f = smp::SpinLockIrqSave(g_lock);
+        for (uint32_t i = 0; i < sizeof bytes; ++i) bytes[i] = g_learned[i];
+        info = g_learned_info;
+        smp::SpinUnlockIrqRestore(g_lock, f);
+        g_engine.LoadModel(bytes, sizeof bytes, info);
+        return true;
+    }
     uint8_t bad[cpumodel::kWeightBytes];
     for (uint32_t i = 0; i < sizeof bad; ++i) bad[i] = td::kWeights[i];
     bad[2] = 0xC0; bad[3] = 0x7F;                       // the first weight is a NaN
@@ -204,7 +217,8 @@ void AdaptiveService::Stop() { adaptive::Stop(); }
 
 void StartConfigured() {
     if (!g_configured) return;
-    UseModel(ModelSource::Test);             // they only show the network at work: never in charge
+    // The test weights until the trainer's thread offers learned ones from the disk (#477)
+    UseModel(ModelSource::Test);
     if (!adaptive::Start()) return;
     if (g_boot_mode == BootMode::Observe) return;
     const bool learn = g_boot_mode == BootMode::Learn;
@@ -290,6 +304,28 @@ void UseModelFile(const char* path) {
     smp::SpinUnlockIrqRestore(g_lock, f);
 }
 
+const char* Name(ModelSource m) {
+    switch (m) {
+        case ModelSource::None: return "none";
+        case ModelSource::Test: return "test";
+        case ModelSource::Bad: return "bad";
+        case ModelSource::File: return "file";
+        case ModelSource::Learned: return "learned";
+    }
+    return "?";
+}
+
+void UseLearned(const cpumodel::Model& m) {
+    uint8_t bytes[cpumodel::kWeightBytes];
+    weights::Raw(m, bytes);
+    const uint32_t f = smp::SpinLockIrqSave(g_lock);
+    for (uint32_t i = 0; i < sizeof bytes; ++i) g_learned[i] = bytes[i];
+    g_learned_info = m.info;
+    g_model = ModelSource::Learned;
+    g_model_pending = true;
+    smp::SpinUnlockIrqRestore(g_lock, f);
+}
+
 void UseModel(ModelSource m) {
     const uint32_t f = smp::SpinLockIrqSave(g_lock);
     g_model = m;
@@ -305,6 +341,7 @@ State Get() {
     s.over_budget = g_over_budget;
     s.model = g_model_status;
     s.charge = g_charge;
+    s.source = g_model;
     s.explore = g_explore;
     s.pilot_why = g_pilot_why;
     s.pilot = g_pilot_totals;
@@ -354,13 +391,13 @@ void Format(const State& s, char* out, uint32_t size) {
     const Totals& t = s.totals;
     const uint32_t steps = t.steps ? t.steps : 1;
     kos::sys::snprintf(out, size,
-        "mode=%s pilot=%s lowered=%u raised=%u confirmed=%u reverted=%u refused=%u tries=%u tries_kept=%u on=%u running=%u over_budget_stop=%u model=%s steps=%u stale=%u incomplete=%u "
+        "mode=%s pilot=%s lowered=%u raised=%u confirmed=%u reverted=%u refused=%u tries=%u tries_kept=%u on=%u running=%u over_budget_stop=%u model=%s weights=%s steps=%u stale=%u incomplete=%u "
         "rule_lower=%u rule_raise=%u rule_keep=%u rule_rejected=%u model_lower=%u model_raise=%u model_keep=%u "
         "model_rejected=%u both=%u agree=%u over_budget=%u mean_cost_us=%u max_cost_us=%u",
         s.charge == Charge::Rule ? (s.explore ? "learn" : "rule") : s.charge == Charge::Model ? "model" : "observe",
         Name(s.pilot_why), s.pilot.lowered, s.pilot.raised, s.pilot.confirmed, s.pilot.reverted, s.pilot.refused,
         s.pilot.tries, s.pilot.tries_kept,
-        (uint32_t)s.wanted, (uint32_t)s.alive, (uint32_t)s.over_budget, Name(s.model), t.steps, t.stale, t.incomplete,
+        (uint32_t)s.wanted, (uint32_t)s.alive, (uint32_t)s.over_budget, Name(s.model), Name(s.source), t.steps, t.stale, t.incomplete,
         t.rule.lower, t.rule.raise, t.rule.keep, t.rule.rejected, t.model.lower, t.model.raise, t.model.keep,
         t.model.rejected, t.both, t.agree, t.over_budget, (uint32_t)t.cost_us / steps, t.max_cost_us);
 }

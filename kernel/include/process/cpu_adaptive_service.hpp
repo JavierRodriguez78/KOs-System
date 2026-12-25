@@ -34,8 +34,12 @@ void Stop();       // returns at once; the thread ends at its next wake-up (250 
 
 // The model the thread takes at its next wake-up. Test and Bad are for
 // checking the service; #81 will bring the trained weights.
-enum class ModelSource : uint8_t { None, Test, Bad, File };
+enum class ModelSource : uint8_t { None, Test, Bad, File, Learned };
 void UseModel(ModelSource m);
+// Weights learned in KOs (#477), from the disk: they only propose, as any
+// model, until the shadow evaluation (#478)
+void UseLearned(const cpumodel::Model& m);
+const char* Name(ModelSource m);
 // A model file of format 2 (#274), run on the GPU or the CPU (#278,
 // cpu_model_runner.hpp); its absolute path
 void UseModelFile(const char* path);
@@ -53,6 +57,7 @@ bool Configure(const char* key, const char* value);
 
 struct State {
     Charge charge = Charge::Nobody;
+    ModelSource source = ModelSource::None;     // the weights it was last given
     bool explore = false;          // learning: the rule in charge, with tries
     PilotWhy pilot_why = PilotWhy::Off;
     PilotTotals pilot;
