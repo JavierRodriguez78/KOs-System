@@ -824,6 +824,9 @@ namespace kos { namespace sys {
 // IDE frontends use the same explicit commands through RunCommand. These
 // do not consult the legacy loader even on an invalid artifact or a fault.
 extern "C" const uint8_t kos_hello_user_begin[], kos_hello_user_end[];
+#ifdef KOS_USER_PORTCHECK
+extern "C" const uint8_t kos_portcheck_user_begin[], kos_portcheck_user_end[];
+#endif
 extern "C" const uint8_t kos_traceroute_user_begin[], kos_traceroute_user_end[];
 extern "C" const uint8_t kos_kcc_user_begin[], kos_kcc_user_end[];
 
@@ -913,6 +916,11 @@ static char read_system_image(const kos::lib::system_bin::Entry& entry,
     const uint8_t* reference = nullptr;
     const uint8_t* end = nullptr;
     switch (entry.image) {
+        case bin::Image::Portcheck:
+#ifdef KOS_USER_PORTCHECK
+            reference = kos_portcheck_user_begin; end = kos_portcheck_user_end;
+#endif
+            break;
         case bin::Image::HelloUser: reference = kos_hello_user_begin; end = kos_hello_user_end; break;
         case bin::Image::Traceroute: reference = kos_traceroute_user_begin; end = kos_traceroute_user_end; break;
         case bin::Image::Browser: reference = kos_browser_user_begin; end = kos_browser_user_end; break;
@@ -1054,7 +1062,7 @@ static void build_help_snapshot(char* snapshot, uint32_t uid, bool graphical) {
             }
             state = states[index];
             if (state == KOS_HELP_INSTALLED) {
-                if (e.capability == bin::Capability::RootLanDiagnostic && uid != 0) state = KOS_HELP_ROOT;
+                if (e.capability == bin::Capability::RootTcpDiagnostic && uid != 0) state = KOS_HELP_ROOT;
                 else if (!bin::Equal(row.name, e.name)) state = KOS_HELP_ALIAS;
             }
         } else if (installed.match == bin::Match::Missing) {
@@ -1219,7 +1227,7 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     const bool trace = system_bin &&
         system_bin->capability == kos::lib::system_bin::Capability::TraceDiagnostic;
     const bool portcheck = system_bin &&
-        system_bin->capability == kos::lib::system_bin::Capability::RootLanDiagnostic;
+        system_bin->capability == kos::lib::system_bin::Capability::RootTcpDiagnostic;
     // The offline browser uses the ordinary per-process graphics ABI.
     // Its manifest grants no file, network, terminal input or other role.
     const bool browser = system_bin && system_bin->image == kos::lib::system_bin::Image::Browser;
@@ -1248,8 +1256,8 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
 #ifndef KOS_BUILD_APPS
     // Desktop launchers queue the installed applet into a dedicated shell.
     // Captured output and unattached GUI contexts cannot draw a panel.
-    context.grant_top_panel = (monitor || portcheck) && context.grant_stdin &&
-        (context.terminal >= 0 || (foreground && !kos::gfx::IsAvailable()));
+    context.grant_top_panel = (monitor || (portcheck && !kos::gfx::IsAvailable())) &&
+        context.grant_stdin && (context.terminal >= 0 || (foreground && !kos::gfx::IsAvailable()));
 #endif
     char path[KOS_SC_CWD_CAPACITY];
     if ((build || !bundled) && (!normalize_abs_path(argv[build ? 3 : (direct ? 0 : 1)], context.cwd, path, sizeof(path)) ||
@@ -1564,7 +1572,7 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     // A build may take a while (a big program in QEMU); a program of the
     // user runs until it ends, its window closes or Ctrl+C in its terminal
     // stops it. Bundled applets keep their limits.
-    const uint32_t limit = cpumodel ? 9000u : cpustat ? (cpu_options_ok && cpu_options.mode == KOS_CPUSTAT_STREAM ? cpu_options.value*100u+1000u : 9000u) : sleeping ? (KOS_SLEEP_MAX_MS / 10u + 500u) : build ? 100u * 300u : (!bundled || interactive || media_app || browser || gputri || context.grant_top_panel) ? 0x7FFFFFFFu : monitor ? 3400u : trace ? 4600u : 1800u;
+    const uint32_t limit = cpumodel ? 9000u : cpustat ? (cpu_options_ok && cpu_options.mode == KOS_CPUSTAT_STREAM ? cpu_options.value*100u+1000u : 9000u) : sleeping ? (KOS_SLEEP_MAX_MS / 10u + 500u) : build ? 100u * 300u : (!bundled || interactive || media_app || browser || gputri || (portcheck && foreground && !out && !capacity) || context.grant_top_panel) ? 0x7FFFFFFFu : monitor ? 3400u : trace ? 4600u : 1800u;
     const auto result = scheduler->WaitUser(child, limit, captured, sizeof(captured), done,
         context.stream_stdout ? +consume : nullptr, &stream,
         exec_dispatch ? &exec_dispatch->request : nullptr);

@@ -13,7 +13,7 @@ The read-only kernel table is derived from
 command, exact full VFAT path, up to two optional bare-command aliases, positive contract
 version, ELF32/i386 format, capability, trusted embedded image and build
 availability. The first entry is portcheck, /bin/portcheck.uelf, no alias,
-version 1, root-only LAN diagnostics, matching embedded hello-user ELF. Traceroute (#410) has its own standalone
+version 2, root-only TCP diagnostics, matching dedicated embedded portcheck ELF. Traceroute (#410) has its own standalone
 ELF32/i386 image and /bin/traceroute.uelf path, no alias, version 1, and the
 TraceDiagnostic role. Its immutable reference is distinct from hello-user.
 It remains Ring 3 in explicitly selected LEGACY boot mode as before. This
@@ -56,7 +56,7 @@ The existing /bin write protection remains in force.
   private/legacy names, byte integrity and architecture.
 - tools/tests/system_bin_seed_test.py validates manifest parsing and selection,
   wrong formats and persistent disk preservation.
-- Normal portcheck-test exercises text/graphical LAN fixtures, no-grant
+- Normal portcheck-test exercises text/graphical on-link and routed fixtures, no-grant
   checks, tampered/missing files, real CPL3 (name and absolute path), private
   homonym and legacy refusal with 1 and 4 virtual CPUs, using disposable images.
 

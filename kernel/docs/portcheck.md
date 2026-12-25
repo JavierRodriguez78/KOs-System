@@ -1,8 +1,8 @@
 # Portcheck: TCP diagnostics in Ring 3
 
 Portcheck is included in the normal image as the Ring 3 system executable
-`/bin/portcheck.uelf`. It shares the trusted applet implementation and kcurses
-surface with the other tools. The kernel checks that the installed ELF matches
+`/bin/portcheck.uelf`. It is a dedicated verified ELF32/i386 application with its own bounded pixel
+surface in graphical mode and the existing kcurses table in text mode. The kernel checks that the installed ELF matches
 the current kernel's embedded build before giving the foreground root process
 its bounded diagnostic capability. A copied, modified or user-provided ELF
 does not acquire this capability.
@@ -31,8 +31,13 @@ port 43 of public servers, opened by the kernel's ipinfo launcher itself
 under a separate policy (`WhoisEndpoint`). It grants portcheck nothing
 more, and no program any TCP ([networking.md](networking.md#ipinfo)).
 
-Targets must be a single on-link private IPv4 address on a network you are
-authorized to diagnose; the kernel rejects public and off-link addresses.
+Choose a single IPv4 address you are authorized to diagnose. The kernel
+allows on-link RFC1918 private targets and ordinary non-private unicast
+targets reached by the configured IPv4 route (including the default gateway
+for an off-link target). Off-link private, CGNAT, local-self, loopback,
+link-local, broadcast and multicast destinations remain refused. The
+diagnostic role is still restricted to the verified foreground root
+application; it cannot send application payloads, listen or resolve DNS.
 The default list is 12 common ports; explicit lists accept up to 16 unique
 TCP ports. UDP, address ranges, parallel scanning, and active protocol
 identification are outside this diagnostic profile.
@@ -42,18 +47,26 @@ the elapsed time and a spinner (also on the row being probed), so a silent
 port that waits for its timeout is visibly still in progress. When it
 finishes, a summary line counts the ports and the open, closed and silent
 ones (`12 ports in 1.4 s: 2 open, 10 closed, 0 no reply`); the text output
-ends with the same line. If the kernel refuses the target, the panel says
-"Stopped" instead of "Complete", marks the remaining ports SKIPPED and
-explains why with this machine's network, for example
-`Denied: 192.168.1.10 is outside this network 10.0.2.0/24` followed by
-`Try an address on 10.0.2.0/24, e.g. the gateway 10.0.2.2`. Inside QEMU or
-the Docker image the guest's network is QEMU's 10.0.2.0/24, not the host's
-LAN, so a host LAN address is refused; 10.0.2.2 reaches the host itself.
+ends with the same line. If the kernel refuses the target, the view says
+"Stopped" instead of "Complete", marks remaining ports SKIPPED and explains
+a missing IPv4 configuration, gateway, or scope/authorization problem.
+In QEMU, private hosts on a different physical LAN remain outside the
+allowed local scope; the guest can reach public destinations through its
+virtual gateway if the host routing/NAT permits it.
+
+In the graphical desktop, a separate native Ring 3 window shows progress,
+all sixteen possible rows, final summary and the same state colors. Q,
+Escape or the window close button exits or cancels an active probe. No
+result table is dumped into the graphical terminal afterward. In text
+mode the existing kcurses interface remains; `--text` explicitly requests
+line-oriented terminal output in either mode.
 
 The table reports OPEN (connection succeeded), CLOSED (verified TCP
 connection refusal), NO REPLY (timeout, not a confirmed closed port),
-DENIED, DISABLED, or NET ERROR. Green/red/yellow distinguish the main
-states. Up/Down scroll the completed panel; Q cancels or exits. The text
+DENIED, DISABLED, BUSY or NET ERROR. A bounded wait on a local mailbox
+capacity refusal lets the previous connection finish draining; no SYN was
+emitted and network outcomes are never retried. Green/red/yellow distinguish the main
+states. Up/Down scroll the completed kcurses panel; Q cancels or exits. The text
 fallback prints the same results.
 
 EXPECTED means the conventional service associated with the port, based on
@@ -63,8 +76,9 @@ application data is sent, and raw banners are not printed. Port 22 or an
 SSH greeting does not establish that SFTP is enabled. Port 443 does not
 prove HTTPS; an HTTPS service usually waits for a TLS client hello.
 
-Verification uses an isolated synthetic QEMU e1000 peer, a scripted SSH
-greeting, TCP refusal and a silent port. The policy test verifies grants
+Verification uses isolated synthetic QEMU e1000 peers (on-link and a
+routed documentation IPv4 address), a scripted SSH greeting, TCP refusal
+and a silent port. No external targets are contacted. The policy test verifies grants
 and address restrictions. No external targets are contacted.
 
     g++ -std=c++17 -Wall -Wextra -Werror -I kernel/include tools/tests/portcheck_policy_test.cpp -o /tmp/portcheck-policy-test
@@ -73,8 +87,8 @@ and address restrictions. No external targets are contacted.
 
 Local verification on the normal build: the seed contains a VFAT
 `/bin/portcheck.uelf` (ELF32/i386) identical to the trusted kernel build.
-All four synthetic QEMU profiles passed (text and graphical, 1 and 4 vCPU).
-A fifth text profile corrupts one byte of the disposable executable and
-checks that the launcher refuses it; ordinary Ring 3 TCP and DNS
-requests remain denied. The opt-in web and DNS fixture CMake profiles
+The QEMU matrix covers both route types, text and graphical, 1 and 4 vCPU.
+Additional profiles exercise cancellation via the real window close button
+(no next probe), corrupted/missing executables and private homonyms.
+Ordinary Ring 3 TCP and DNS requests remain denied. The opt-in web and DNS fixture CMake profiles
 retain their original network capability definitions.

@@ -19,7 +19,11 @@ static_assert(Resolve("/home/users/0/portcheck.uelf", true).match == Match::Miss
 static_assert(Resolve("/bin/portch~1.uel", true).match == Match::Missing);
 static_assert(Resolve("/bin/portcheck.elf", true).match == Match::Missing);
 static_assert(Resolve("portcheck.uelf", false).match == Match::Missing);
-static_assert(Resolve("portcheck", false).entry->version == 1);
+static_assert(Resolve("portcheck", false).entry->version == 2);
+static_assert(Resolve("portcheck", false).entry->image == Image::Portcheck);
+static_assert(Resolve("portcheck", false).entry->capability == Capability::RootTcpDiagnostic);
+constexpr Entry WrongPortRole{"portcheck", "/bin/portcheck.uelf", "", "", 2, Capability::RootTcpDiagnostic, Image::HelloUser, Format::Elf32I386, true};
+static_assert(!ValidManifest(&WrongPortRole, 1));
 
 static_assert(Resolve("traceroute", false).entry->capability == Capability::TraceDiagnostic);
 static_assert(Resolve("/BIN/TRACEROUTE.UELF", true).entry->image == Image::Traceroute);

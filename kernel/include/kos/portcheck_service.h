@@ -1,5 +1,12 @@
 #ifndef KOS_PORTCHECK_SERVICE_H
 #define KOS_PORTCHECK_SERVICE_H
+#include <kos/user_syscall.h>
+
+/* A refused local enqueue emits no SYN. Only these statuses may wait
+   for the previous owner slot to drain; never retry a network outcome. */
+static inline int portcheck_retryable_open(int32_t result) {
+    return result == KOS_SC_E_CAPACITY || result == KOS_SC_E_AGAIN;
+}
 /* A small conventional TCP port table, not a fingerprint database.
  * Only explicit passive greetings are classified; no raw banner is shown. */
 static inline const char *portcheck_expected(unsigned port) {
