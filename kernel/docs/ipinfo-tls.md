@@ -55,10 +55,14 @@ the kernel compares it with its own embedded copy before it runs, as for
 - **Never weaker.** No TLS 1.2, no plaintext: when TLS fails, ipinfo shows
   why and falls back to WHOIS (port 43, whose answers were never
   authenticated, as before).
-- **Roots.** Mozilla's CA set as curl publishes it (`cacert-2026-12-03.pem`,
-  vendored in `kernel/vendor/cacert`), converted to KCA1 by
-  `tools/web_ca_bundle.py`, which checks the PEM's SHA-256 and the result's.
-  The applet embeds the KCA1 and checks it against the digest compiled into
+- **Roots.** Mozilla's root store itself (NSS's `certdata.txt`, vendored
+  in `kernel/vendor/mozilla-nss`), converted to KCA2 by
+  `tools/mozilla_roots.py`, which checks the source's SHA-256 and the
+  result's. KCA2 keeps Mozilla's restrictions that a PEM export drops: a
+  root's "distrust after" date (certificates issued later under it are
+  refused) and the name constraints NSS imposes on some roots
+  ([browser-trust.md](browser-trust.md#mozillas-restrictions-kca2)). The
+  applet embeds the KCA2 and checks it against the digest compiled into
   `user/ipinfo_rdap.c` before trusting any root.
 - **Name.** The server's certificate must carry the name the launcher chose
   (SNI and subjectAltName); the chain must end in a bundled root.
@@ -128,6 +132,10 @@ TLS certificate of www.example.org (104.20.26.136:443, TLSv1.3, TLS1-3-CHACHA20-
   address's IP SAN, without SNI), plus KOs's date check: strict over trusted
   UTC, the RTC widened by a day otherwise (`TLS time not verified`), and with
   no plausible clock at all the dates are not checked and the report says so.
+  Mozilla's restrictions on the root come on top: a certificate issued after
+  its root's distrust date shows "issued after Mozilla stopped trusting its
+  root" (and a `Root:` line with the date), a name outside the subtrees NSS
+  imposes on the root "a name its root may not certify".
 - **Text from the network** (names, serials) is shown as printable ASCII
   only; names are formatted by KOs (common attributes by name), not by
   Mbed TLS's `snprintf`-based helpers.
@@ -148,7 +156,7 @@ replace the release (`kernel/vendor/mbedtls/UPSTREAM.md`) or the library if
 it is no longer maintained.
 
 The roots and the bootstrap files age too: update them from reviewed
-downloads (`kernel/vendor/cacert/UPSTREAM.md`,
+downloads (`kernel/vendor/mozilla-nss/UPSTREAM.md`,
 `kernel/vendor/iana-rdap/UPSTREAM.md`), changing the pinned digests in the
 tools named there. Nothing is downloaded during a build.
 
@@ -164,7 +172,9 @@ tools named there. Nothing is downloaded during a build.
   CI job): the inspection mode and the certificate report against local
   TLS 1.3 servers with laboratory certificates (valid, wrong name, expired,
   self-signed, an address without SNI, no clock); that no application data
-  is sent; `--internet` adds www.example.org.
+  is sent; Mozilla's restrictions of KCA2 (distrust date, name constraints,
+  malformed rules), inspected and in a strict handshake; the vendored root
+  store against its pinned KCA2; `--internet` adds www.example.org.
 - `tools/ipinfo_rdap_test.py ISO DISK` (needs Internet, not in CI): boots
   the normal image under QEMU's user network and checks the answers of
   Verisign, ARIN and RIPE, WHOIS for `.es`, and the certificates of

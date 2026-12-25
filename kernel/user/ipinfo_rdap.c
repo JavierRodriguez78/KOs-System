@@ -1,7 +1,7 @@
 /* ipinfo's RDAP client (ipinfo_rdap.h). The transport is the TCP broker of
    kos/user_tcp.h: the kernel lets this process reach only the servers its
    launcher chose, port 443. TLS is KOs's adapter of #166 (web_tls.c) over
-   the bundled Mbed TLS, with the bundled roots (KCA1) checked against the
+   the bundled Mbed TLS, with Mozilla's roots and their restrictions (KCA2) checked against the
    digest pinned here. */
 #include "web_tls.h"
 #include <mbedtls/memory_buffer_alloc.h>
@@ -18,10 +18,10 @@
 
 extern const unsigned char kos_ipinfo_roots[], kos_ipinfo_roots_end[];
 
-/* tools/web_ca_bundle.py BUNDLE_SHA256: the KCA1 of cacert-2026-12-03.pem */
+/* tools/mozilla_roots.py BUNDLE_SHA256: the KCA2 of NSS's certdata.txt */
 static const unsigned char roots_sha256[32] = {
-    0x70, 0xb8, 0xcb, 0x7a, 0x8e, 0x4e, 0x6d, 0x8f, 0x6f, 0x5b, 0xb9, 0xf2, 0xc0, 0x68, 0x1a, 0xad,
-    0x15, 0x80, 0xe3, 0x3d, 0xc2, 0xf5, 0xef, 0x0b, 0xdf, 0xda, 0x53, 0x4c, 0x07, 0x6a, 0xd1, 0x9c,
+    0xb5, 0x59, 0xe0, 0x73, 0xab, 0xad, 0x68, 0xf9, 0xe7, 0x79, 0x15, 0xd0, 0xd9, 0x3a, 0x3c, 0x04,
+    0x2b, 0xaa, 0xb1, 0x07, 0x9e, 0x2b, 0xb5, 0xa5, 0x38, 0x62, 0xba, 0xb6, 0x4b, 0x64, 0xf7, 0xe9,
 };
 
 #define ANSWER_MAX (96u * 1024u)  /* one HTTP response, headers included */
@@ -321,6 +321,8 @@ void ipinfo_cert_inspect(uint32_t address, const char *identity, ipinfo_cert_ans
     if (!e) {
         out->ok = 1;
         out->flags = kos_tls_verify_flags(&client);
+        const mbedtls_x509_time *distrust = kos_tls_distrust_after(&client);
+        if (distrust) cert_time_text(distrust, out->distrust_after);
         const char *v = mbedtls_ssl_get_version(&client.ssl);
         const char *s = mbedtls_ssl_get_ciphersuite(&client.ssl);
         copy_text(out->version, sizeof out->version, v ? v : "?");

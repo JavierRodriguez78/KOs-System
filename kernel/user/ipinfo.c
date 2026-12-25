@@ -123,6 +123,10 @@ static void ipinfo_cert(const kos_ipinfo_t* r, uint32_t address) {
     if (a.flags) emit(why);
     if (!a.flags && a.no_time) emit(" (dates not checked)");
     emit("\n");
+    if (a.distrust_after[0]) {
+        emit("  Root:       Mozilla trusts it only for certificates issued up to ");
+        emit(a.distrust_after); emit("\n");
+    }
     if (!c->count) return;
     const cert_entry* leaf = &c->chain[0];
     ipinfo_line("Subject:    ", leaf->subject);
