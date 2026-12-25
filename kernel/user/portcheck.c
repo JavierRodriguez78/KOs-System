@@ -163,8 +163,11 @@ static int pc_stopped(pc_view*v){
         int32_t r=kos_user_gfx_event(v->window,&ev);
         if(r==KOS_SC_E_AGAIN||r==0)break;
         if(r<0||ev.type==KOS_GFX_EVENT_CLOSE)return 1;
+        /* Enter launches the command from the terminal and can still be
+           held/repeated when focus transfers to this new window. It must not
+           cancel the diagnostic. Only the advertised Q/Esc and Ctrl+C do. */
         if(ev.type==KOS_GFX_EVENT_KEY_DOWN&&(ev.key=='q'||ev.text=='q'||ev.text=='Q'||
-           ev.key==KOS_GFX_KEY_ESCAPE||ev.key==KOS_GFX_KEY_ENTER||
+           ev.key==KOS_GFX_KEY_ESCAPE||
            (ev.key=='c'&&(ev.modifiers&KOS_GFX_MOD_CTRL))))return 1;
     }
     return 0;

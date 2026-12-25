@@ -125,7 +125,12 @@ class GraphicalScenario(Scenario):
         first=self.focus(shot,qmp)
         submit_terminal_command(shot,type_text,key,first,0,f"portcheck {self.target} 22 23 443")
         origin=wait(lambda:shown("PORTCHECK | TCP diagnostics","55ffff"),"native portcheck window",30)
+        # A repeated Enter from the launching terminal may reach the newly
+        # focused application. It must neither cancel the scan nor dismiss
+        # its results; only Q/Esc or the close button may do that.
+        key("ret")
         wait(lambda:shown("Complete - Q or Esc exits","55ffff"),"graphical completion",30)
+        key("ret")
         for word,colour in (("OPEN","55ff55"),("CLOSED","ff5555"),("NO REPLY","ffff55"),("SSH/SFTP","cbd5e1")):
             wait(lambda:shown(word,colour),word,10)
         # Native content uses the 8x8 font rather than the terminal's
