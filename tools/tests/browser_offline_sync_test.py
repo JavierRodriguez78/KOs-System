@@ -47,6 +47,7 @@ class BrowserSync(unittest.TestCase):
     def test_exact_focus_and_address(self):
         value="kos:/guide"
         self.assertEqual(browser.active_browser_origin(frame(value)),(20,5))
+        self.assertEqual(browser.browser_origin(frame(value,active=False)),(20,5))
         self.assertEqual(browser.active_browser_origin(frame(value,pointer=True)),(20,5))
         self.assertFalse(browser.focused_address_is(frame(value,active=False,pointer=True),value))
         self.assertTrue(browser.focused_address_is(frame(value),value))
@@ -85,8 +86,8 @@ class BrowserSync(unittest.TestCase):
     def test_wait_for_guest_confirmation_before_each_input(self):
         value="kos:/guide"
         frames=iter([frame("kos:/home",active=False),frame("kos:/home",focused=False),
-                     frame("kos:/home",focused=False),frame("kos:/home",focused=False),
-                     frame(""),frame("kos:/guid"),frame(value)])
+                     frame("kos:/home",focused=False),frame(""),
+                     *[frame(value[:i]) for i in range(1,len(value)+1)]])
         actions=[]
         def wait(predicate,description):
             for _ in range(3):
@@ -116,6 +117,49 @@ class BrowserSync(unittest.TestCase):
             browser.enter_address(lambda:next(frames),lambda _:None,lambda *keys:sent.append(keys),
                                   "kos:/guide",lambda:None)
         self.assertNotIn(("ret",),sent)
+
+    def test_refocus_after_stale_active_frame_and_type_exact_prefixes(self):
+        value="kos:/guide"
+        frames=iter([frame("kos:/home"),frame("kos:/home",active=False),
+                     frame("kos:/home"),frame("kos:/home"),frame(""),
+                     *[frame(value[:i]) for i in range(1,len(value)+1)]])
+        actions=[]
+        def wait(predicate,description):
+            for _ in range(3):
+                result=predicate()
+                if result:
+                    actions.append(description);return result
+            raise RuntimeError(description)
+        with patch.object(browser,"wait",side_effect=wait):
+            browser.enter_address(lambda:next(frames),lambda part:actions.append(("type",part)),
+                lambda *keys:actions.append(keys),value,lambda:actions.append("park"),
+                focus_browser=lambda origin:actions.append(("focus",origin)),
+                clear_address=lambda:actions.append("Ctrl+L"))
+        self.assertEqual(actions[:7],["park","visible browser client",("focus",(20,5)),
+            "park","active browser keyboard focus","stable active browser focus","Ctrl+L"])
+        self.assertEqual(actions.count("Ctrl+L"),1)
+        self.assertEqual(actions[-1],("ret",))
+
+    def test_ctrl_l_order_and_releases(self):
+        actions=[]
+        def q(method,**kw):
+            actions.append((method,kw["events"][0]["data"]["key"]["data"],
+                            kw["events"][0]["data"]["down"]))
+        with patch.object(browser.time,"sleep"):
+            browser.clear_address_chord(q)
+        self.assertEqual(actions,[("input-send-event","ctrl",True),
+            ("input-send-event","l",True),("input-send-event","l",False),
+            ("input-send-event","ctrl",False)])
+
+    def test_ctrl_released_on_letter_press_failure(self):
+        actions=[]
+        def q(method,**kw):
+            event=kw["events"][0]["data"]
+            pair=(event["key"]["data"],event["down"]);actions.append(pair)
+            if pair==("l",True):raise RuntimeError("qmp error")
+        with patch.object(browser.time,"sleep"), self.assertRaisesRegex(RuntimeError,"qmp error"):
+            browser.clear_address_chord(q)
+        self.assertEqual(actions,[("ctrl",True),("l",True),("ctrl",False)])
 
     def test_never_send_ctrl_l_to_lost_focus(self):
         sent=[]

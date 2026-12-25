@@ -72,7 +72,7 @@ TAB_WIDTH = 116
 ROOT_PROMPT = "root@kos:/# "
 
 
-def focused_terminal_input(frame, first_tab, tab_index, value):
+def focused_terminal_input(frame, first_tab, tab_index, value, prompt=ROOT_PROMPT, path_cols=()):
     """Match the selected terminal's *live* root prompt and exact input.
 
     The inverse 8x16 cursor block is painted only for a focused terminal
@@ -91,7 +91,7 @@ def focused_terminal_input(frame, first_tab, tab_index, value):
                for dy in (0, 1) for dx in range(TAB_WIDTH - 1)):
         return False
     left = x - 1
-    text = ROOT_PROMPT + value
+    text = prompt + value
     cursor = left + len(text) * 8
     if len(text) >= 80 or cursor + 8 > w:
         return False
@@ -110,19 +110,20 @@ def focused_terminal_input(frame, first_tab, tab_index, value):
                    for dy in range(16) for dx in range(8)):
             continue
         if all(glyph_at(ch, PROMPT_USER if col < 4 else
-                        PROMPT_MARKER if col == 10 else FG, col, gy)
+                        PROMPT_MARKER if col == len(prompt)-2 else
+                        bytes.fromhex("ffff55") if col in path_cols else FG, col, gy)
                for col, ch in enumerate(text)):
             return True
     return False
 
 
-def submit_terminal_command(shot, type_text, key, first_tab, tab_index, value):
+def submit_terminal_command(shot, type_text, key, first_tab, tab_index, value, prompt=ROOT_PROMPT, path_cols=()):
     """Prove readiness and echo each key before submitting; never retry a key."""
-    wait(lambda: focused_terminal_input(shot(), first_tab, tab_index, ""),
+    wait(lambda: focused_terminal_input(shot(), first_tab, tab_index, "", prompt, path_cols),
          f"tab {tab_index + 1} focused shell prompt")
     for end, ch in enumerate(value, 1):
         type_text(ch)
-        wait(lambda: focused_terminal_input(shot(), first_tab, tab_index, value[:end]),
+        wait(lambda: focused_terminal_input(shot(), first_tab, tab_index, value[:end], prompt, path_cols),
              f"tab {tab_index + 1} command input {value[:end]!r}", 5)
     key("ret")
 
