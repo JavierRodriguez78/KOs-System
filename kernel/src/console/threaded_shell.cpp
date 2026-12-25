@@ -444,7 +444,7 @@ void ThreadedShell::RunCommandLine() {
     }
 
     // Fast-path: matrix products, the device against the CPU (#273)
-    if (String::strcmp((const int8_t*)command, (const int8_t*)"gpucompute", 10) == 0 && command[10] == '\0') {
+    if (kos::kernel::LegacyExecutionEnabled() && String::strcmp((const int8_t*)command, (const int8_t*)"gpucompute", 10) == 0 && command[10] == '\0') {
         if (!kos::ui::RunGpuCompute(args ? args : "", [](void*, const char* line) { TTY::Write(line); TTY::Write("\n"); }, nullptr))
             TTY::Write("usage: gpucompute [memory | posted | model | latency 0 | latency 1]\n");
         input_buffer_pos = 0;

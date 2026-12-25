@@ -144,8 +144,10 @@ void StartWriter() {
     g_writer = true;
     smp::SpinUnlockIrqRestore(g_lock, f);
     if (!create || !g_scheduler) return;
-    // Low priority on any CPU: the disk waits for the desktop and the service
-    if (!g_scheduler->CreateTask((void*)&writer_entry, kStackBytes, PRIORITY_LOW, "cpu-experience", nullptr, -1)) {
+    // Normal priority on any CPU (#480): at low priority a busy desktop kept
+    // it off the CPUs for over a minute, and the records waiting were dropped,
+    // the busiest ones. It sleeps between batches: 2 KiB every ~32 s.
+    if (!g_scheduler->CreateTask((void*)&writer_entry, kStackBytes, PRIORITY_NORMAL, "cpu-experience", nullptr, -1)) {
         f = smp::SpinLockIrqSave(g_lock);
         g_writer = false;
         smp::SpinUnlockIrqRestore(g_lock, f);

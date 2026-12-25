@@ -140,6 +140,18 @@ class BrowserSync(unittest.TestCase):
         self.assertEqual(actions.count("Ctrl+L"),1)
         self.assertEqual(actions[-1],("ret",))
 
+    def test_reload_and_escape_single_ordered_transaction(self):
+        actions=[]
+        browser.cancel_reload(lambda method,**kw:actions.append((method,kw)))
+        self.assertEqual(len(actions),1)
+        method,kwargs=actions[0]
+        self.assertEqual(method,"input-send-event")
+        events=kwargs["events"]
+        self.assertTrue(all(e["type"]=="key" and e["data"]["key"]["type"]=="qcode"
+                            for e in events))
+        self.assertEqual([(e["data"]["key"]["data"],e["data"]["down"]) for e in events],
+                         [("f5",True),("f5",False),("esc",True),("esc",False)])
+
     def test_ctrl_l_order_and_releases(self):
         actions=[]
         def q(method,**kw):

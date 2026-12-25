@@ -98,8 +98,10 @@ know.
 
 - The service's thread hands each step over after it is taken, **outside its
   2 ms budget**: the step's cost is measured before.
-- **A thread of its own, `cpu-experience`**, at low priority on any CPU, writes
-  the records in **batches of 32** (2 KiB), or what there is after a minute.
+- **A thread of its own, `cpu-experience`**, at normal priority on any CPU,
+  writes the records in **batches of 32** (2 KiB), or what there is after a
+  minute. At low priority a busy desktop kept it off the CPUs for over a
+  minute and 11% of the records were dropped ([cpu_soak.md](cpu_soak.md), #480).
   The disk never takes the service's time, and FAT32 gets a 16 KiB stack.
 - **Memory**: up to 64 records waiting in memory, plus the 6 steps waiting for
   their outcome, checked when KOs is compiled (8 KiB at most, outside the

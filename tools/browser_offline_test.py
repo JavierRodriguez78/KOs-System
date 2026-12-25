@@ -132,6 +132,21 @@ def clear_address_chord(q):
         event("ctrl", False)
 
 
+def cancel_reload(q):
+    """Queue reload and cancellation as real ordered keys in one QMP request.
+
+    The guest's local reload deadline is 180 ms of guest uptime. Host sleeps
+    or separate QMP requests can exceed it when the runner is descheduled.
+    Send the complete two-key sequence together; still require Stopped from
+    the browser afterwards, never silently accept a reload that completed.
+    """
+    q("input-send-event", events=[
+        {"type": "key", "data": {"key": {"type": "qcode", "data": name},
+                                  "down": down}}
+        for name in ("f5", "esc") for down in (True, False)
+    ])
+
+
 def enter_address(shot, type_text, key, value, park_pointer, focus_browser=None, clear_address=None):
     park_pointer()
     if focus_browser is not None:
@@ -254,10 +269,10 @@ class Browser:
         key("f5")
         shown("Reloaded", MUTED)
 
-        # Send Esc immediately after F5, without depending on screenshot timing.
-        for press in ("f5", "esc"):
-            q("send-key", keys=[{"type": "qcode", "data": press}], **{"hold-time": 30})
-            time.sleep(0.05)
+        # Preserve the strict cancellation assertion. Queue both keys in one
+        # input transaction so host scheduling cannot leave a gap between them.
+        wait(lambda: active_browser_origin(shot()), "browser active before cancellation")
+        cancel_reload(q)
         shown("Stopped", MUTED)
         address("https://example.com/")
         shown("Internet disabled", ERROR)

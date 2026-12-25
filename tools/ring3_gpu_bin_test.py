@@ -7,18 +7,26 @@ from context_menu_test import wait
 from shell_scrollback_test import (run, glyph_text_origin, FG, ROOT_PROMPT, TAB_ACCENT, TAB_WIDTH,
     focused_terminal_input, submit_terminal_command)
 
+
+def compute_gui(shot,type_text,key,log,first):
+    for cmd in ("gpucompute","gpucompute memory","gpucompute model","gpucompute posted"):
+        at=len(log())
+        submit_terminal_command(shot,type_text,key,first,0,cmd)
+        wait(lambda:"gpucompute: done backend=VirGL closed=1 (Ring 3)" in log()[at:],cmd,40)
+
+
 class Probe:
     def __init__(self,mode):
         self.mode=mode
         self.display="egl-headless" if mode=="virgl" else "none"
     def prepare(self,disk,work):
         self.serial=work/"serial.log";self.vga=work/"cells.bin"
-        for name in ("gpuinfo","gputri"):
+        for name in ("gpuinfo","gputri","gpucompute"):
             elf=subprocess.check_output(["mtype","-i",str(disk),f"::/bin/{name}.uelf"])
             assert elf[:7]==b"\x7fELF\x01\x01\x01"
         if self.mode=="foreign":
             f=work/"foreign.uelf";f.write_bytes(subprocess.check_output(["mtype","-i",str(disk),"::/bin/yield.uelf"]))
-            for name in ("gpuinfo","gputri"):
+            for name in ("gpuinfo","gputri","gpucompute"):
                 subprocess.run(["mcopy","-o","-i",str(disk),str(f),f"::/bin/{name}.uelf"],check=True)
             return
         if self.mode=="text":return
@@ -34,6 +42,11 @@ static unsigned int pixels[240*180];
 int main(int argc,char** argv) {
     unsigned code=KOS_SC_ENCODE(KOS_SC_ABI_VERSION,KOS_SC_GPU_REPORT);
     if(__builtin_kos_syscall(code,(unsigned)report,sizeof(report),0)!=KOS_SC_E_ACCESS)return 1;
+    unsigned compute[6]={24,1,8,2,1,17};
+    unsigned result[79];
+    code=KOS_SC_ENCODE(KOS_SC_ABI_VERSION,KOS_SC_GPU_COMPUTE);
+    if(__builtin_kos_syscall(code,(unsigned)compute,sizeof(compute),1)!=KOS_SC_E_ACCESS)return 7;
+    if(__builtin_kos_syscall(code,(unsigned)result,sizeof(result),2)!=KOS_SC_E_ACCESS)return 8;
     if(argc!=2)return 2;
     unsigned h=0;char* p=argv[1];while(*p>='0'&&*p<='9'){h=h*10+(*p-'0');p++;}
     if(!h||*p)return 3;
@@ -78,7 +91,7 @@ int main(int argc,char** argv) {
             wait(prompt,"returned prompt")
             return log()[at:]
         if self.mode=="foreign":
-            for name in ("gpuinfo","gputri"):
+            for name in ("gpuinfo","gputri","gpucompute"):
                 for cmd in (name,f"/bin/{name}.uelf"):
                     text_cmd(cmd,"install matching /bin/"+name+".uelf",False)
             return
@@ -86,9 +99,12 @@ int main(int argc,char** argv) {
             text_cmd("gpuinfo","gpuinfo: state=absent contexts=0 resources=0")
             text_cmd("/bin/gpuinfo.uelf","inventory complete (Ring 3)")
             text_cmd("gputri","needs the graphical desktop")
+            text_cmd("gpucompute","gpucompute: done backend=CPU closed=1 (Ring 3)")
+            text_cmd("gpucompute --size 999","gpucompute: usage")
             enter("su user user");account="user";wait(prompt,"ordinary user")
             text_cmd("gpuinfo","gpuinfo: state=absent")
             text_cmd("/bin/gputri.uelf","needs the graphical desktop")
+            text_cmd("/bin/gpucompute.uelf","gpucompute: done backend=CPU closed=1 (Ring 3)")
             return
         # A created shell thread is not yet a focused terminal. Track the
         # exact active tab/prompt and verify each character before Enter.
@@ -162,6 +178,9 @@ int main(int argc,char** argv) {
             return
         expected="ready-3d" if self.mode=="virgl" else "display-only-or-failed" if self.mode=="display" else "absent"
         before=inventory();assert before[0]==expected,before
+        if self.mode=="virgl":
+            compute_gui(shot,type_text,key,log,first)
+            assert inventory()==before,"compute resources left after closure"
         gui_cmd("cd /home/users/0")
         gui_cmd("kcc-user --project -o gpucheck.uelf ./gpucheck.c")
         wait(lambda:glyph_text_origin(shot(),"gpucheck.uelf (",FG),"compile GPU permission probe",90)

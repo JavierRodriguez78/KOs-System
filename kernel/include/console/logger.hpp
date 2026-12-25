@@ -36,7 +36,7 @@ namespace kos {
                         kos::lib::serial_write(msg);
                         kos::lib::serial_write("\n");
                     }
-                    if (s_mutedTTY) { // Still forward to journal, but skip TTY
+                    if (TTYMuted()) { // Still forward to journal, but skip TTY
                         extern void LogToJournal(const char* message);
                         LogToJournal(msg);
                         return;
@@ -74,7 +74,7 @@ namespace kos {
                         kos::lib::serial_write(value ? value : "(null)");
                         kos::lib::serial_write("\n");
                     }
-                    if (s_mutedTTY) {
+                    if (TTYMuted()) {
                         extern void LogToJournalKV(const char* key, const char* value);
                         LogToJournalKV(key, value);
                         return;
@@ -93,7 +93,7 @@ namespace kos {
                 }
 
                 static void LogRaw(const char* msg) {
-                    if (s_mutedTTY) return;
+                    if (TTYMuted()) return;
                     TTY::Write((const int8_t*)msg);
                 }
 
@@ -104,7 +104,7 @@ namespace kos {
                             kos::lib::serial_write(msg);
                             kos::lib::serial_write(ok ? " [ OK ]\n" : " [FAIL]\n");
                         }
-                        if (s_mutedTTY) {
+                        if (TTYMuted()) {
                             extern void LogToJournalStatus(const char* msg, bool ok);
                             LogToJournalStatus(msg, ok);
                             return;
@@ -138,7 +138,8 @@ namespace kos {
 
             private:
             public: // control API (kept simple)
-            static inline void MuteTTY(bool m) { s_mutedTTY = m; }
+            static inline bool TTYMuted() { return __atomic_load_n(&s_mutedTTY, __ATOMIC_ACQUIRE); }
+            static inline void MuteTTY(bool m) { __atomic_store_n(&s_mutedTTY, m, __ATOMIC_RELEASE); }
             static void write2(uint8_t v) {
                 char b[3];
                 b[0] = '0' + (v / 10);

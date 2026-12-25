@@ -47,7 +47,7 @@ class Guest(C.Desktop):
     def q(self, name, **a):
         reply = super().q(name, **a)
         if name == "qmp_capabilities":      # GRUB: the LEGACY graphics entry, as in gpu_profile.py.
-            time.sleep(2.5)                 # Ring 3 programs do not reach the 3D device
+            time.sleep(2.5)                 # Deliberately use the large legacy research workload.
             for code in ("down", "down", "down", "ret"):
                 self.key(code)
         return reply
@@ -85,6 +85,8 @@ def boot(name, order, iso, seed, cpus, gpu_env, quiet):
     os.environ.update(gpu_env if on_gpu else {"GALLIUM_DRIVER": "llvmpipe"})
     try:
         with tempfile.TemporaryDirectory(prefix="kos-async-") as work, Guest(iso, seed, Path(work), cpus, devices) as d:
+            if "Execution mode: LEGACY" not in d.log():
+                raise RuntimeError("legacy GPU laboratory boot not confirmed")
             d.typ("gpucompute posted")
             wait(lambda: "gpucompute: posted done " in d.log(), "gpucompute posted", 300)
             posted = [l for l in d.log().splitlines() if l.startswith("gpucompute: posted ")]
