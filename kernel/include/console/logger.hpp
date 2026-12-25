@@ -26,6 +26,8 @@ namespace kos {
                 static bool s_debugEnabled;
                 // When true, suppress output to TTY (used to hide boot logs from GUI terminal)
                 static bool s_mutedTTY;
+                static volatile uint32_t s_mutedWord;    // the flag the TTY writers check (MuteTTY)
+                static volatile uint32_t s_ttyWriters;   // TTY writes in progress
 
                 // Enable/disable debug logging
                 static inline void SetDebugEnabled(bool en) { s_debugEnabled = en; }
@@ -36,7 +38,7 @@ namespace kos {
                         kos::lib::serial_write(msg);
                         kos::lib::serial_write("\n");
                     }
-                    if (s_mutedTTY) { // Still forward to journal, but skip TTY
+                    if (!BeginTTY()) { // Still forward to journal, but skip TTY
                         extern void LogToJournal(const char* message);
                         LogToJournal(msg);
                         return;
@@ -46,6 +48,7 @@ namespace kos {
                     TTY::Write((const int8_t*)" ");
                     TTY::Write((const int8_t*)msg);
                     TTY::PutChar('\n');
+                    EndTTY();
                     // Forward log to JournalService for journald-like persistence
                     extern void LogToJournal(const char* message);
                     LogToJournal(msg);
@@ -74,7 +77,7 @@ namespace kos {
                         kos::lib::serial_write(value ? value : "(null)");
                         kos::lib::serial_write("\n");
                     }
-                    if (s_mutedTTY) {
+                    if (!BeginTTY()) {
                         extern void LogToJournalKV(const char* key, const char* value);
                         LogToJournalKV(key, value);
                         return;
@@ -87,14 +90,16 @@ namespace kos {
                     TTY::Write((const int8_t*)": ");
                     TTY::Write((const int8_t*)value);
                     TTY::PutChar('\n');
+                    EndTTY();
                     // Forward log to JournalService
                     extern void LogToJournalKV(const char* key, const char* value);
                     LogToJournalKV(key, value);
                 }
 
                 static void LogRaw(const char* msg) {
-                    if (s_mutedTTY) return;
+                    if (!BeginTTY()) return;
                     TTY::Write((const int8_t*)msg);
+                    EndTTY();
                 }
 
                 // Linux-like status at end of the line: [ OK ] or [FAIL]
@@ -104,7 +109,7 @@ namespace kos {
                             kos::lib::serial_write(msg);
                             kos::lib::serial_write(ok ? " [ OK ]\n" : " [FAIL]\n");
                         }
-                        if (s_mutedTTY) {
+                        if (!BeginTTY()) {
                             extern void LogToJournalStatus(const char* msg, bool ok);
                             LogToJournalStatus(msg, ok);
                             return;
@@ -131,6 +136,7 @@ namespace kos {
                             TTY::SetAttr(0x07);
                             TTY::Write((const int8_t*)"]\n");
                         }
+                        EndTTY();
                         // Forward status log to JournalService
                         extern void LogToJournalStatus(const char* msg, bool ok);
                         LogToJournalStatus(msg, ok);
@@ -138,7 +144,28 @@ namespace kos {
 
             private:
             public: // control API (kept simple)
-            static inline void MuteTTY(bool m) { s_mutedTTY = m; }
+            // Muting waits for the TTY writes already past their check: once it
+            // returns, no log line can land on the screen (the text login
+            // clears it right after, #499). xchg and lock-prefixed counts are
+            // full barriers, so either a writer sees the flag or this sees the
+            // writer. Bounded, in case a writer was preempted on this CPU.
+            static inline void MuteTTY(bool m) {
+                uint32_t v = m ? 1u : 0u;
+                __asm__ __volatile__("xchgl %0, %1" : "+r"(v), "+m"(s_mutedWord) :: "memory");
+                s_mutedTTY = m;
+                if (!m) return;
+                for (uint32_t spins = 0; s_ttyWriters && spins < 50000000u; ++spins)
+                    __asm__ __volatile__("pause" ::: "memory");
+            }
+            static inline bool BeginTTY() {
+                __asm__ __volatile__("lock incl %0" : "+m"(s_ttyWriters) :: "memory");
+                if (!s_mutedWord) return true;
+                EndTTY();
+                return false;
+            }
+            static inline void EndTTY() {
+                __asm__ __volatile__("lock decl %0" : "+m"(s_ttyWriters) :: "memory");
+            }
             static void write2(uint8_t v) {
                 char b[3];
                 b[0] = '0' + (v / 10);
