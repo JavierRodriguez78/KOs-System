@@ -115,6 +115,48 @@ miss the target, investigate ordering/rebalancing this long shard
 first (retaining every test and all coverage receipts), rather than
 weakening tests or increasing deadlines.
 
+## Post-integration observations (26 December)
+
+The #465 and #466 implementation PRs (#494 and #496) are now merged.
+The following first-attempt observations use the actual GitHub Actions
+run and paginated job metadata (38 jobs per run), plus the same-run
+coverage and NET evidence-job logs for each successful run. Each success
+reports all six runtime suites, both 5/5 shard receipts, NET 59/59,
+35 passing jobs and three intentional skips. These are observational
+samples from different source trees, not a controlled cache comparison;
+log inspection is not the final numeric artifact audit.
+
+| Trigger / run | Wall min | Runner min | Outcome |
+|---|---:|---:|---|
+| #494 PR / [51774329101](https://github.com/JavierRodriguez78/KOs-System/actions/runs/51774329101) | 23.37 | 204.50 | pass |
+| main after #494 / [51779772842](https://github.com/JavierRodriguez78/KOs-System/actions/runs/51779772842) | 25.20 | 191.70 | fail (LAN) |
+| #495 PR / [51832286552](https://github.com/JavierRodriguez78/KOs-System/actions/runs/51832286552) | 26.08 | 202.60 | pass |
+| #496 PR / [51839462487](https://github.com/JavierRodriguez78/KOs-System/actions/runs/51839462487) | 58.02 | 202.65 | pass |
+| main after #496 / [51846528514](https://github.com/JavierRodriguez78/KOs-System/actions/runs/51846528514) | 24.32 | 203.30 | pass |
+| #497 PR / [51847772463](https://github.com/JavierRodriguez78/KOs-System/actions/runs/51847772463) | 24.27 | 208.38 | pass |
+| #499 PR / [51852639383](https://github.com/JavierRodriguez78/KOs-System/actions/runs/51852639383) | 24.53 | 208.17 | pass |
+| #500 PR / [51857294404](https://github.com/JavierRodriguez78/KOs-System/actions/runs/51857294404) | 25.85 | 211.15 | pass |
+| #512 PR / [51861595468](https://github.com/JavierRodriguez78/KOs-System/actions/runs/51861595468) | 26.50 | 212.28 | pass |
+
+Eight of nine observed runs succeeded, four of those eight within the
+15–25 minute goal (median 25.19 minutes). There were no cancelled jobs.
+The failed main run after #494 timed out while focusing the offline
+browser address field (`Ctrl+L`); LAN, the coverage gate and both required
+checks failed, providing another hosted fail-closed observation. The
+successful post-#496 main run confirms the updated graph, not the absence
+of every possible intermittent failure.
+
+The #496 PR outlier started its first job 20.82 minutes after workflow
+creation and took 58.02 minutes in total, despite 202.65 runner minutes.
+This initial delay is not compilation or guest execution; the metadata
+alone does not establish its cause. In the next four successful PRs,
+wall time was 24.27–26.50 minutes. The last runtime job was the 4-vCPU
+diagnostics shard in three and the 4-vCPU compute shard in #512. These
+are candidates for further measured scheduling improvements without
+omitting tests. A nightly and manual main run, a verified four-job
+Markdown-only PR, controlled cache cohorts, branch-protection and
+artifact rechecks remain necessary before final acceptance.
+
 ## Coverage, reproducible final measurements
 
 1. After #463/#464 land, verify the full #464 PR: selection full,
@@ -303,12 +345,12 @@ Rollback, **without weakening required checks**:
 |---|---|
 | Baseline and intermediate measurements reproducible | Verified (historical six-workflow graph) |
 | Branch context read-only snapshot | Verified 24–25 Dec; recheck after merge |
-| Full #464/#465/#466 hosted PR / NET 59/59 / both CPUs | #464 verified; updated #465 and #466 pending |
+| Full #464/#465/#466 hosted PR / NET 59/59 / both CPUs | All three PRs passed; #465 and #466 also merged; same-run gate and NET logs verified |
 | Actual docs-only PR with four light jobs | Pending separately approved PR |
-| Main full and first actual scheduled/manual regression | Earlier main runs verified; latest main failed; nightly pending #465 merge |
+| Main full and first actual scheduled/manual regression | Main after #466 passed; actual scheduled and manual runs still pending |
 | Three comparable cold+warm full observations | Pending measured runs |
 | Negative control and fail-closed local receipts/gate | Local regression and actual failed #494 aggregate verified; controlled injection pending approval |
-| Actual final graph ≤25 min and runner-cost reduction | Observed 23.3–30.7 min; controlled comparison and final graph pending |
+| Actual final graph ≤25 min and runner-cost reduction | Eight new successes: 23.37–58.02 min; median 25.19 min, four within target; controlled comparison pending |
 | Final supply-chain / artifact review | Local configuration audited; verify actual final artifacts |
 | Maintainer accepts optimized deployment | Pending |
 
