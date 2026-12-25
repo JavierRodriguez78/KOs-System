@@ -97,5 +97,68 @@ class TerminalInputSync(unittest.TestCase):
         self.assertEqual(actions, [("type", "/")])
 
 
+class TextLoginSync(unittest.TestCase):
+    def drive(self, screens, fail=None):
+        actions = []
+        frames = iter(screens)
+        def wait(predicate, description, seconds=25):
+            for _ in range(3):
+                if predicate():
+                    actions.append(description)
+                    return True
+            raise RuntimeError(description)
+        with patch.object(terminal, "wait", side_effect=wait):
+            call = lambda: terminal.text_login(lambda: next(frames),
+                lambda ch: actions.append(("type", ch)), lambda *keys: actions.append(keys))
+            if fail:
+                with self.assertRaisesRegex(RuntimeError, fail):
+                    call()
+            else:
+                call()
+        return actions
+
+    def test_exact_vga_cells(self):
+        data = bytearray(b" \x07" * 2000)
+        data[:12] = b"K\x07O\x07S\x07 \x07X\x07Y\x07"
+        self.assertEqual(terminal.vga_text(data).splitlines()[0], "KOS XY")
+        with self.assertRaisesRegex(RuntimeError, "Incomplete"):
+            terminal.vga_text(data[:-1])
+
+    def test_wait_for_real_login_and_each_echo(self):
+        screens = ["KOS login:\nBooting", "KOS login:", "KOS login:",
+                   "KOS login: r", "KOS login: ro", "KOS login: roo", "KOS login: root",
+                   "KOS login: root\nPassword:", "Password:", "Password: *",
+                   "Password: **", "Password: ***", "Password: ****",
+                   "Welcome to KOS Shell\nroot@kos:/#"]
+        actions = self.drive(screens)
+        self.assertEqual(actions, ["visible text login prompt",
+            ("type","r"), "text login username echo", ("type","o"), "text login username echo",
+            ("type","o"), "text login username echo", ("type","t"), "text login username echo",
+            ("ret",), "visible text password prompt",
+            ("type","r"), "text login masked password echo", ("type","o"), "text login masked password echo",
+            ("type","o"), "text login masked password echo", ("type","t"), "text login masked password echo",
+            ("ret",), "authenticated root prompt"])
+
+    def test_never_type_on_stale_prompt_or_submit_partial_username(self):
+        self.assertEqual(self.drive(["KOS login:\nBooting"]*3, "visible text login"), [])
+        actions = self.drive(["KOS login:"] + ["KOS login:"]*3, "username echo")
+        self.assertEqual(actions, ["visible text login prompt", ("type","r")])
+
+    def test_no_retry_or_password_submission_on_wrong_echo(self):
+        actions = self.drive(["KOS login:", "KOS login: r", "KOS login: ro",
+            "KOS login: roo", "KOS login: root", "Password:"]+["Password: **"]*3,
+            "masked password echo")
+        self.assertEqual(actions.count(("ret",)), 1)
+        self.assertEqual(actions[-1], ("type","r"))
+
+    def test_authentication_failure_never_accepted_or_retried(self):
+        actions = self.drive(["KOS login:", "KOS login: r", "KOS login: ro",
+            "KOS login: roo", "KOS login: root", "Password:", "Password: *",
+            "Password: **", "Password: ***", "Password: ****"]+
+            ["Login incorrect\nKOS login:"]*3, "authenticated root prompt")
+        self.assertEqual(actions.count(("ret",)), 2)
+        self.assertEqual(actions[-1], ("ret",))
+
+
 if __name__ == "__main__":
     unittest.main()

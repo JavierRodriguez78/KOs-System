@@ -91,7 +91,7 @@ class ShardTests(unittest.TestCase):
             self.assertEqual(set(items), baseline(cpus))
             self.assertEqual(len(items), len(set(items)))
         self.assertEqual({source for _, _, source, _, _ in shards.HOST}, BASELINE_HOST)
-        self.assertEqual(set(shards.UNITS), BASELINE_UNITS | {"ci_ring3_shards_test.py", "ci_selection_test.py"})
+        self.assertEqual(set(shards.UNITS), BASELINE_UNITS | {"ci_ring3_shards_test.py", "ci_selection_test.py", "ci_nightly_test.py"})
 
     def test_all_ten_execution_plans_in_both_image_modes(self):
         for reuse in (True, False):
@@ -216,7 +216,13 @@ class ShardTests(unittest.TestCase):
         self.assertIn("verify-all --directory", text)
         block = text.split("      - name: Require complete CI coverage", 1)[1]
         script = block.split("        run: |\n", 1)[1]
-        script = "\n".join(line[10:] for line in script.splitlines())
+        # Read only the indented YAML block, not following workflow jobs.
+        lines = []
+        for line in script.splitlines():
+            if line.strip() and not line.startswith(" " * 10):
+                break
+            lines.append(line[10:])
+        script = "\n".join(lines)
         for result in ("success", "failure", "cancelled", "skipped", ""):
             p = subprocess.run(["bash","-ec",script],
                                env=dict(os.environ, COVERAGE_RESULT=result), capture_output=True)
