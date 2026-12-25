@@ -105,7 +105,7 @@ constexpr uint32_t arp_retry_ms = 250;
 #ifdef KOS_USER_NET_WEB
 #ifdef KOS_USER_PORTCHECK
 constexpr auto ProfileEndpoint = PortcheckEndpoint;
-// The LAN diagnostic, ipinfo's WHOIS (port 43 of a public address), which
+// The bounded TCP diagnostic, ipinfo's WHOIS (port 43 of a public address), which
 // only the kernel's own launcher can open (WhoisExchange), and ipinfo's RDAP
 // (port 443 of the servers its launcher chose, OpenMailboxIpinfo)
 constexpr bool NormalPacket(const uint8_t* b, unsigned len, uint32_t local, uint32_t mask,

@@ -8,7 +8,7 @@ static volatile uint32_t demo_revision = 1; // keep a separate writable PT_LOAD
 
 #include <kos/kcurses.h>
 #include <lib/libc/keys.h>
-// Independent surface for the remaining embedded top/help/portcheck applets.
+// Independent surface for the remaining embedded top/help applets.
 static kos_kcurses_t console_surface;
 
 static int ifconfig(void) {
@@ -696,7 +696,6 @@ static int rm_command(int argc, char** argv) {
     return failed;
 }
 
-#include "portcheck.inc"
 
 static int ping_command(int argc, char** argv) {
     const char* usage = "Usage: ping [-c 1..4] HOST\nIPv4 address or DNS hostname; q stops.\n";
@@ -1645,7 +1644,6 @@ int main(int argc, char** argv) {
     if (argc > 0 && (eq(argv[0], "lshw") || eq(argv[0], "hardware_info_app")))
         return hardware_command(argc, argv, 1);
     if (argc > 0 && eq(argv[0], "ping")) return ping_command(argc, argv);
-    if (argc > 0 && eq(argv[0], "portcheck")) return portcheck_command(argc, argv);
     if (argc > 0 && eq(argv[0], "ss")) return ss_command(argc, argv);
     if (argc > 0 && (eq(argv[0], "reboot") || eq(argv[0], "shutdown")))
         return power_command(argc, argv);

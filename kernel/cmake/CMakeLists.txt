@@ -469,7 +469,7 @@ add_custom_command(OUTPUT "${KOS_USER_HELLO_ELF}"
             "${KOS_USER_CRT}" "${KOS_USER_HELLO_OBJECT}" "${KOS_USER_MEMTEST_OBJECT}" "${KOS_USER_FPUTEST_OBJECT}"
             "${KOS_USER_SMPBENCH_OBJECT}" "${KOS_USER_STRING_OBJECT}"
     DEPENDS "${KOS_ROOT_DIR}/user/crt0.S" "${KOS_ROOT_DIR}/user/hello.c"
-                "${KOS_ROOT_DIR}/user/portcheck.inc" "${KOS_ROOT_DIR}/user/diagnostic_io.h" "${KOS_INCLUDE_DIR}/kos/portcheck_service.h"
+            "${KOS_ROOT_DIR}/user/diagnostic_io.h"
             "${KOS_INCLUDE_DIR}/kos/kcurses.h"
             "${KOS_ROOT_DIR}/user/top_panel.inc" "${KOS_INCLUDE_DIR}/lib/libc/keys.h"
             "${KOS_ROOT_DIR}/user/user_i386.ld" "${KOS_INCLUDE_DIR}/kos/user_syscall.h"
@@ -489,8 +489,29 @@ target_sources(kernel_objs PRIVATE "${KOS_USER_EMBED}")
 list(APPEND KOS_DISK_SYSTEM_BIN_ARGS --system-bin runuser "${KOS_USER_HELLO_ELF}")
 list(APPEND KOS_DISK_SYSTEM_BIN_DEPS "${KOS_USER_HELLO_ELF}")
 if(KOS_USER_PORTCHECK)
-    list(APPEND KOS_DISK_SYSTEM_BIN_ARGS --system-bin portcheck "${KOS_USER_HELLO_ELF}")
-    list(APPEND KOS_DISK_SYSTEM_BIN_DEPS "${KOS_USER_HELLO_ELF}")
+    # Own ELF and surface; unrelated hello applets do not allocate a frame.
+    add_library(portcheck_isolated OBJECT
+        ${KOS_ROOT_DIR}/user/portcheck.c ${KOS_ROOT_DIR}/user/crt0.S
+        ${KOS_SRC_DIR}/graphics/font8x8_basic.cpp ${KOS_SRC_DIR}/lib/libc/string.c)
+    target_include_directories(portcheck_isolated PRIVATE ${KOS_INCLUDE_DIR})
+    target_compile_options(portcheck_isolated PRIVATE -m32 -march=i386 -O2 -ffreestanding
+        -fno-builtin -fno-pie -fno-pic -fno-stack-protector -fno-asynchronous-unwind-tables
+        -Wall -Wextra -Werror)
+    set(demo portcheck)
+    set(KOS_DEMO_ELF "${CMAKE_CURRENT_BINARY_DIR}/portcheck.uelf")
+    set(KOS_DEMO_EMBED "${CMAKE_CURRENT_BINARY_DIR}/portcheck-user-embedded.S")
+    add_custom_command(OUTPUT "${KOS_DEMO_ELF}"
+        COMMAND "${CMAKE_LINKER}" -m elf_i386 -z max-page-size=0x1000 --build-id=none
+                -T "${KOS_ROOT_DIR}/user/user_i386.ld" -o "${KOS_DEMO_ELF}"
+                $<TARGET_OBJECTS:portcheck_isolated>
+        DEPENDS portcheck_isolated $<TARGET_OBJECTS:portcheck_isolated>
+                "${KOS_ROOT_DIR}/user/user_i386.ld"
+        COMMAND_EXPAND_LISTS VERBATIM)
+    configure_file("${KOS_ROOT_DIR}/user/gfx_demo_embedded.S.in" "${KOS_DEMO_EMBED}" @ONLY)
+    set_source_files_properties("${KOS_DEMO_EMBED}" PROPERTIES OBJECT_DEPENDS "${KOS_DEMO_ELF}")
+    target_sources(kernel_objs PRIVATE "${KOS_DEMO_EMBED}")
+    list(APPEND KOS_DISK_SYSTEM_BIN_ARGS --system-bin portcheck "${KOS_DEMO_ELF}")
+    list(APPEND KOS_DISK_SYSTEM_BIN_DEPS "${KOS_DEMO_ELF}")
 endif()
 
 # Dedicated protected traceroute ELF; the embedded copy is an integrity reference.

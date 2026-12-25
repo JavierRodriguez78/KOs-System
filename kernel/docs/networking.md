@@ -130,7 +130,7 @@ RDAP time not verified: certificate dates were checked against the RTC,
   answer. Only port 43 of a public address reached through the gateway is
   allowed (`WhoisEndpoint` in `net/web_egress.hpp`), and only for these
   kernel-owned connections (`tcp_ipv4::WhoisExchange`): no program gets TCP
-  from it, and the LAN diagnostic (`portcheck`) keeps its own policy. The
+  from it, and the bounded TCP diagnostic (`portcheck`) keeps its own policy. The
   server names come from IANA, the regional registries and their referrals,
   and are resolved with the configured DNS server.
 - **RDAP is on by default** too, and is the one exchange the applet makes
