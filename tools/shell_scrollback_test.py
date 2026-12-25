@@ -141,15 +141,37 @@ def text_login(screen, type_text, key):
     """Log in once, only when the guest has acknowledged each input.
 
     Serial boot messages precede the usable VGA login prompt and can also
-    interleave with other CPUs' logs. Match the last visible nonempty line,
-    not a historical prompt. Password feedback is masked by the guest.
+    interleave with other CPUs' logs. The actual login screen has a centered
+    heading, mode label and blank separator followed by the editable row.
+    Match that row and the following password/welcome rows, not stray boot
+    text left below them. Password feedback is masked by the guest.
     """
     deadline = time.monotonic() + 25
 
     def expect(value, description, budget=25):
         def match():
-            lines = screen().rstrip().splitlines()
-            return bool(lines) and lines[-1] == value.rstrip()
+            lines = screen().splitlines()
+            headings = [i for i in range(len(lines)-2)
+                        if lines[i].strip() == "KOs System - text console"
+                        and lines[i+1].strip() in (
+                            "Sign in to continue",
+                            "LEGACY mode: only run trusted software (Ring 0)")
+                        and not lines[i+2].strip()]
+            if len(headings) != 1:
+                return False
+            row = headings[0] + 3
+            if value.startswith("KOS login:"):
+                return row < len(lines) and lines[row] == value.rstrip()
+            if value.startswith("Password:"):
+                return (row+1 < len(lines) and lines[row] == "KOS login: root"
+                        and lines[row+1] == value.rstrip())
+            return (row+4 < len(lines) and lines[row] == "KOS login: root"
+                    and lines[row+1] == "Password: ****"
+                    and lines[row+2] == "Welcome to KOS Shell"
+                    and lines[row+3] in (
+                        "PROTECTED: external programs run in Ring 3",
+                        "LEGACY: only run trusted software (Ring 0)")
+                    and lines[row+4] == value.rstrip())
         remaining = min(budget, deadline - time.monotonic())
         if remaining <= 0:
             raise RuntimeError(f"Timed out: {description}")

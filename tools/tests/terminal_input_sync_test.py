@@ -98,6 +98,19 @@ class TerminalInputSync(unittest.TestCase):
 
 
 class TextLoginSync(unittest.TestCase):
+    @staticmethod
+    def screen(login="KOS login:", password=None, welcome=False, tail="", legacy=False):
+        rows = ["boot residue", "   KOs System - text console",
+                "   " + ("LEGACY mode: only run trusted software (Ring 0)" if legacy
+                          else "Sign in to continue"), "", login]
+        if password is not None:
+            rows.append(password)
+        if welcome:
+            rows.extend(("Welcome to KOS Shell",
+                         "LEGACY: only run trusted software (Ring 0)" if legacy
+                         else "PROTECTED: external programs run in Ring 3", "root@kos:/#"))
+        return "\n".join(rows + ["", "", "", tail])
+
     def drive(self, screens, fail=None):
         actions = []
         frames = iter(screens)
@@ -124,38 +137,47 @@ class TextLoginSync(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "Incomplete"):
             terminal.vga_text(data[:-1])
 
+    def sequence(self, legacy=False, tail=""):
+        frame = lambda login="KOS login:", password=None, welcome=False: self.screen(
+            login, password, welcome, tail, legacy)
+        return [frame(), *[frame("KOS login: " + "root"[:i]) for i in range(1,5)],
+                frame("KOS login: root", "Password:"),
+                *[frame("KOS login: root", "Password: " + "*"*i) for i in range(1,5)],
+                frame("KOS login: root", "Password: ****", True)]
+
     def test_wait_for_real_login_and_each_echo(self):
-        screens = ["KOS login:\nBooting", "KOS login:", "KOS login:",
-                   "KOS login: r", "KOS login: ro", "KOS login: roo", "KOS login: root",
-                   "KOS login: root\nPassword:", "Password:", "Password: *",
-                   "Password: **", "Password: ***", "Password: ****",
-                   "Welcome to KOS Shell\nroot@kos:/#"]
-        actions = self.drive(screens)
+        actions = self.drive(["KOS login:\nBooting"] + self.sequence())
         self.assertEqual(actions, ["visible text login prompt",
             ("type","r"), "text login username echo", ("type","o"), "text login username echo",
             ("type","o"), "text login username echo", ("type","t"), "text login username echo",
-            ("ret",), "visible text password prompt",
-            ("type","r"), "text login masked password echo", ("type","o"), "text login masked password echo",
-            ("type","o"), "text login masked password echo", ("type","t"), "text login masked password echo",
-            ("ret",), "authenticated root prompt"])
+            ("ret",), "visible text password prompt", ("type","r"), "text login masked password echo",
+            ("type","o"), "text login masked password echo", ("type","o"), "text login masked password echo",
+            ("type","t"), "text login masked password echo", ("ret",), "authenticated root prompt"])
+
+    def test_residual_boot_log_below_prompt(self):
+        # Actual failure from PR #495: trailing fragment is not the active row.
+        for legacy in (False, True):
+            actions = self.drive(self.sequence(legacy, "                            del weights"))
+            self.assertEqual(actions.count(("ret",)), 2)
+            self.assertEqual(actions[-1], "authenticated root prompt")
 
     def test_never_type_on_stale_prompt_or_submit_partial_username(self):
         self.assertEqual(self.drive(["KOS login:\nBooting"]*3, "visible text login"), [])
-        actions = self.drive(["KOS login:"] + ["KOS login:"]*3, "username echo")
+        self.assertEqual(self.drive([self.screen("Booting", tail="KOS login:")]*3,
+                                    "visible text login"), [])
+        actions = self.drive([self.screen()]*4, "username echo")
         self.assertEqual(actions, ["visible text login prompt", ("type","r")])
 
     def test_no_retry_or_password_submission_on_wrong_echo(self):
-        actions = self.drive(["KOS login:", "KOS login: r", "KOS login: ro",
-            "KOS login: roo", "KOS login: root", "Password:"]+["Password: **"]*3,
-            "masked password echo")
+        actions = self.drive(self.sequence()[:6] +
+            [self.screen("KOS login: root", "Password: **")]*3, "masked password echo")
         self.assertEqual(actions.count(("ret",)), 1)
         self.assertEqual(actions[-1], ("type","r"))
 
     def test_authentication_failure_never_accepted_or_retried(self):
-        actions = self.drive(["KOS login:", "KOS login: r", "KOS login: ro",
-            "KOS login: roo", "KOS login: root", "Password:", "Password: *",
-            "Password: **", "Password: ***", "Password: ****"]+
-            ["Login incorrect\nKOS login:"]*3, "authenticated root prompt")
+        actions = self.drive(self.sequence()[:-1]+
+            [self.screen("KOS login: root", "Password: ****", tail="root@kos:/#")]*3,
+            "authenticated root prompt")
         self.assertEqual(actions.count(("ret",)), 2)
         self.assertEqual(actions[-1], ("ret",))
 
