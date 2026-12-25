@@ -10,7 +10,7 @@ namespace kos::process {
         uint32_t owner = 0;
         uint32_t uid = 0xffffffffu;
         uint8_t peer = 0xff;
-        uint32_t servers[2] = {0, 0};   // TcpIpinfo: the RDAP servers its launcher chose
+        uint32_t servers[3] = {0, 0, 0};   // TcpIpinfo: the RDAP servers and the target its launcher chose
     };
 
     // The syscall table chooses which operations exist in the image. This

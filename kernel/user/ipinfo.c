@@ -105,6 +105,64 @@ static int ipinfo_rdap(const char* title, const kos_ipinfo_rdap_t* q, int usable
     return 1;
 }
 
+/* The certificate the target presents on port 443 (#445): what it says and
+   whether it verifies, a handshake only */
+static void ipinfo_cert(const kos_ipinfo_t* r, uint32_t address) {
+    static ipinfo_cert_answer a;
+    ipinfo_cert_inspect(address, r->target, &a);
+    emit("TLS certificate of "); emit(r->target); emit(" (");
+    if (r->is_address) { emit("port 443"); }
+    else { ipinfo_ip(address); emit(":443"); }
+    if (!a.ok) { emit("): "); emit(a.error); emit("\n"); return; }
+    emit(", "); emit(a.version); emit(", "); emit(a.suite); emit(")\n");
+    const cert_report* c = &a.report;
+    char why[200];
+    cert_flags_text(a.flags, why, sizeof why);
+    emit("  Verdict:    ");
+    emit(a.flags ? "NOT VALID: " : "valid");
+    if (a.flags) emit(why);
+    if (!a.flags && a.no_time) emit(" (dates not checked)");
+    emit("\n");
+    if (!c->count) return;
+    const cert_entry* leaf = &c->chain[0];
+    ipinfo_line("Subject:    ", leaf->subject);
+    ipinfo_line("Issuer:     ", leaf->issuer);
+    ipinfo_line("Serial:     ", leaf->serial);
+    emit("  Valid:      "); emit(leaf->from); emit(" to "); emit(leaf->to);
+    if (a.now && leaf->to_s && !a.no_time) {
+        const long days = cert_days_left(a.now, leaf->to_s);
+        emit(" (");
+        if (days >= 0) { emit_size((uint32_t)days); emit(days == 1 ? " day left)" : " days left)"); }
+        else { emit("expired "); emit_size((uint32_t)-days); emit(" days ago)"); }
+    }
+    emit("\n");
+    if (a.no_time)
+        emit("              dates not checked: no trusted UTC and no plausible RTC\n");
+    emit("  Names:      "); emit(c->san_count ? c->san : "none (no subjectAltName)"); emit("\n");
+    emit("              "); emit(r->target);
+    emit(leaf->flags & MBEDTLS_X509_BADCERT_CN_MISMATCH ? " is NOT among them\n" : " is among them\n");
+    if (r->is_address)
+        emit("              an address, no name: asked without SNI, so the host may\n"
+             "              present its default certificate\n");
+    ipinfo_line("Key:        ", leaf->key);
+    emit("  Chain:\n");
+    for (unsigned i = 0; i < c->count; ++i) {
+        const cert_entry* e = &c->chain[i];
+        emit("    "); emit_size(i); emit(" ");
+        emit(e->subject[0] ? e->subject : "(missing)");
+        emit(i == 0 ? "  (this host)" : e->bundled_root ? "  (bundled root)" : e->self_signed ? "  (self-signed)" : "");
+        emit("\n");
+        const uint32_t own = e->flags & ~(uint32_t)MBEDTLS_X509_BADCERT_CN_MISMATCH;
+        if (own) {
+            char reasons[200];
+            cert_flags_text(own, reasons, sizeof reasons);
+            emit("      "); emit(reasons); emit("\n");
+        }
+    }
+    if (c->dropped) { emit("    ... "); emit_size(c->dropped); emit(" more\n"); }
+    ipinfo_rdap_unverified |= a.unverified_time;
+}
+
 static int ipinfo_command(int argc, char** argv) {
     static const char usage[] =
         "Usage: ipinfo HOST|IPv4\n"
@@ -112,7 +170,8 @@ static int ipinfo_command(int argc, char** argv) {
         "addresses, reverse name, AS, prefix, country, registry, zone (SOA),\n"
         "name servers, mail, TXT and the CAs allowed to issue certificates (CAA);\n"
         "then who registered the domain and the network: RDAP over TLS 1.3,\n"
-        "or WHOIS where there is no RDAP or it did not answer.\n";
+        "or WHOIS where there is no RDAP or it did not answer; and the TLS\n"
+        "certificate the host presents on port 443, and whether it is valid.\n";
     if (argc == 2 && (eq(argv[1], "-h") || eq(argv[1], "--help"))) return emit(usage) ? 0 : 1;
     if (argc != 2) { emit(usage); return 2; }
     kos_ipinfo_t* r = &ipinfo_report;
@@ -226,10 +285,11 @@ static int ipinfo_command(int argc, char** argv) {
              "  entropy=rdseed (or entropy=rdseed-vm in a trusted VM)\n");
     } else if (!(r->have & KOS_IPINFO_NO_NETWORK)) {
         /* RDAP first (the servers the launcher chose), WHOIS where it gives nothing */
-        int rdap = !(r->have & KOS_IPINFO_RDAP_OFF) && (r->rdap_domain.host[0] || r->rdap_network.host[0]);
-        if (rdap) {
-            const char* why = ipinfo_rdap_start();
-            if (why) { emit("RDAP: "); emit(why); emit("; WHOIS instead:\n"); rdap = 0; }
+        const int tls_granted = !(r->have & KOS_IPINFO_RDAP_OFF);
+        const char* tls_why = tls_granted ? ipinfo_rdap_start() : "not available in this build";
+        int rdap = !tls_why && (r->rdap_domain.host[0] || r->rdap_network.host[0]);
+        if (tls_why && tls_granted && (r->rdap_domain.host[0] || r->rdap_network.host[0])) {
+            emit("RDAP: "); emit(tls_why); emit("; WHOIS instead:\n");
         }
         if (!r->is_address && !ipinfo_rdap("Domain", &r->rdap_domain, rdap))
             ipinfo_whois("Domain", &r->whois_domain, (r->have & KOS_IPINFO_HAVE_WHOIS_DOMAIN) != 0);
@@ -250,9 +310,14 @@ static int ipinfo_command(int argc, char** argv) {
                 ipinfo_whois("", &r->whois_network, (r->have & KOS_IPINFO_HAVE_WHOIS_NETWORK) != 0);
             }
         }
+        /* The target's own certificate (#445) */
+        if (r->address_count) {
+            if (tls_why) { emit("TLS certificate: "); emit(tls_why); emit("\n"); }
+            else ipinfo_cert(r, r->addresses[0]);
+        }
         ipinfo_rdap_stop();
         if (ipinfo_rdap_unverified)
-            emit("RDAP time not verified: certificate dates were checked against the RTC,\n"
+            emit("TLS time not verified: certificate dates were checked against the RTC,\n"
                  "  as KOs was booted without a trusted UTC reference (utc_reference=)\n");
     }
     emit_size(r->queries); emit(" DNS questions, "); emit_size(r->elapsed_ms); emit(" ms");

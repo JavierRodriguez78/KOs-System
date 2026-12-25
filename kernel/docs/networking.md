@@ -92,6 +92,19 @@ nothing, from WHOIS (RFC 3912, TCP port 43):
 | The domain (the zone of a name): holder, registrar, country, created, updated, expires, status, the registrar's abuse address | IANA (`whois.iana.org`) names the TLD's registry; the registry; and the registrar's own server when the registry names one (thin registries such as `.com` and `.net`) |
 | The network of the first address: holder, name, range, country, created, updated, type, abuse address | The regional registry Team Cymru named (ARIN, RIPE NCC, APNIC, LACNIC, AFRINIC), or IANA's referral; and the server ARIN refers to for blocks another registry manages |
 
+Last, the TLS certificate the target presents on port 443 of its first
+address (#445; a handshake only, TLS 1.3):
+
+| Part | Shown |
+|---|---|
+| Verdict | `valid`, or `NOT VALID:` and why: expired, not yet valid, the name is not among its names, not issued by a trusted root (self-signed or unknown CA), key usage... |
+| The host's certificate | subject, issuer, serial number, key, validity (from, to, days left or since when expired), the names it covers (subjectAltName) and whether the name asked is among them |
+| The chain | every certificate up to the root, marked when it is the bundled root or self-signed, with its own failures |
+| The connection | TLS version and cipher suite |
+
+For an address, the certificate is asked without SNI: the host may present
+its default one, and the report says so.
+
 ```
 root@kos:/# ipinfo 8.8.8.8
 ipinfo: 8.8.8.8
@@ -114,7 +127,7 @@ Network of 8.8.8.8 (RDAP rdap.arin.net)
   Created:    2023-12-28
   Status:     active
   Abuse:      network-abuse@google.com
-RDAP time not verified: certificate dates were checked against the RTC,
+TLS time not verified: certificate dates were checked against the RTC,
   as KOs was booted without a trusted UTC reference (utc_reference=)
 ```
 
@@ -133,12 +146,13 @@ RDAP time not verified: certificate dates were checked against the RTC,
   from it, and the bounded TCP diagnostic (`portcheck`) keeps its own policy. The
   server names come from IANA, the regional registries and their referrals,
   and are resolved with the configured DNS server.
-- **RDAP is on by default** too, and is the one exchange the applet makes
-  itself (`/bin/ipinfo.uelf`, a verified system image linking Mbed TLS): the
-  launcher chooses and resolves the servers, and the kernel lets the applet
-  reach only those addresses, port 443. Certificates are verified against
+- **RDAP and the certificate are on by default** too, and are the only
+  exchanges the applet makes itself (`/bin/ipinfo.uelf`, a verified system
+  image linking Mbed TLS): the launcher chooses and resolves the RDAP servers,
+  and the kernel lets the applet reach only those addresses and the target's
+  first address, port 443. Certificates are verified against
   the bundled Mozilla roots; without a trusted UTC reference their dates are
-  checked against the RTC and the report says `RDAP time not verified`
+  checked against the RTC and the report says `TLS time not verified`
   ([ipinfo-tls.md](ipinfo-tls.md)).
 - **TCP needs a trusted entropy source** (random ports and sequence numbers,
   [browser-entropy.md](browser-entropy.md)): boot with `entropy=rdseed`, or
@@ -155,8 +169,11 @@ RDAP time not verified: certificate dates were checked against the RTC,
   large TXT sets are then missing, and the report says so. Some zones answer
   a missing name with no data instead of NXDOMAIN (Cloudflare's signed
   zones): the zone is still shown.
-- **Not shown yet:** the host's own TLS certificate (subject, issuer,
-  validity, SANs, chain, #445).
+- **The certificate** is shown whatever its verdict: the handshake runs in an
+  inspection mode that never sends application data, so a certificate that
+  does not verify can be shown safely. Hosts that offer only TLS 1.2 cannot
+  be inspected (KOs speaks TLS 1.3 only): the report says so. See
+  [ipinfo-tls.md](ipinfo-tls.md#the-hosts-certificate-445).
 
 ## Architecture
 
