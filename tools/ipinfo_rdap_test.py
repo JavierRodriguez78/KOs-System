@@ -20,12 +20,22 @@ from context_menu_test import wait
 
 CASES = (
     ("ipinfo example.com", ("Domain (RDAP rdap.verisign.com)", "Name:       example.com", "Expires:",
-                            "RDAP time not verified", "(RDAP rdap.arin.net)\n")),
+                            "TLS time not verified", "(RDAP rdap.arin.net)\n",
+                            # some networks reset TLS to example.com: any outcome, said plainly
+                            "TLS certificate of example.com (")),
+    ("ipinfo www.example.org", ("TLS certificate of www.example.org (", "TLSv1.3", "Verdict:    valid\n",
+                                "www.example.org is among them", "Chain:", "(bundled root)", "days left)")),
     ("ipinfo 8.8.8.8", ("Network of 8.8.8.8 (RDAP rdap.arin.net)", "Holder:     Google LLC",
-                        "Range:      8.8.8.0/24")),
+                        "Range:      8.8.8.0/24", "TLS certificate of 8.8.8.8 (port 443",
+                        "8.8.8.8 is among them", "asked without SNI")),
     # .es has no RDAP server in IANA's bootstrap: the domain stays WHOIS (which
     # whois.nic.es may not answer), the network is RIPE's RDAP
     ("ipinfo nic.es", ("(RDAP rdap.db.ripe.net)\n", "Country:    ES")),
+    # A certificate that does not verify is shown, and says why (wrong names
+    # and self-signed ones: ipinfo_cert_host_test.py, few such hosts offer TLS 1.3)
+    ("ipinfo expired-ecc-dv.ssl.com", ("Verdict:    NOT VALID: expired", "(expired ", "Subject:    CN=expired-ecc-dv.ssl.com")),
+    # TLS 1.2 only: said plainly
+    ("ipinfo tls-v1-2.badssl.com", ("does not offer TLS 1.3",)),
 )
 
 
@@ -81,7 +91,7 @@ def main():
         trusted = authorized_iso(args.iso.resolve(strict=True), Path(root))
         with tempfile.TemporaryDirectory(prefix="ipinfo-vm-") as vm:
             run(trusted, args.disk.resolve(strict=True), False, Path(vm), scenario=Scenario(None))
-    print("ipinfo RDAP over TLS 1.3 (domain, address, WHOIS fallback): PASS", flush=True)
+    print("ipinfo RDAP and certificates over TLS 1.3 (domain, address, WHOIS fallback, invalid certificates): PASS", flush=True)
 
 
 if __name__ == "__main__":

@@ -27,6 +27,7 @@ static const unsigned char roots_sha256[32] = {
 #define ANSWER_MAX (96u * 1024u)  /* one HTTP response, headers included */
 #define TLS_TIMEOUT_US 20000000u  /* the handshake, the request and the answer */
 #define RTC_SLACK (24u * 3600u)   /* the RTC may keep local time, and drift */
+#define CERT_TIMEOUT_US 15000000u /* the certificate's handshake */
 
 static unsigned char heap[512 * 1024] __attribute__((aligned(16)));
 static unsigned char answer[ANSWER_MAX + 1];
@@ -34,7 +35,7 @@ static kos_tls_client client;
 static int started;
 static int rtc_used;
 
-typedef struct { uint32_t handle; unsigned pending, requested; } peer;
+typedef struct { uint32_t handle; unsigned pending, requested, broken; } peer;   /* broken: TCP failed */
 
 static int32_t sys(uint32_t op, uint32_t a, uint32_t b, uint32_t c) {
     return kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, op), a, b, c);
@@ -94,7 +95,9 @@ static int tx(void *ctx, const unsigned char *buf, size_t len) {
     const int e = pending_result(p, 1, n, &r);
     if (e) return e;
     if (r.result == KOS_SC_E_AGAIN) return MBEDTLS_ERR_SSL_WANT_WRITE;
-    return r.result > 0 && !r.count && (unsigned)r.result <= p->requested ? r.result : MBEDTLS_ERR_SSL_INTERNAL_ERROR;
+    if (r.result > 0 && !r.count && (unsigned)r.result <= p->requested) return r.result;
+    p->broken = 1;
+    return MBEDTLS_ERR_SSL_INTERNAL_ERROR;
 }
 static int rx(void *ctx, unsigned char *buf, size_t len) {
     peer *p = ctx;
@@ -110,7 +113,10 @@ static int rx(void *ctx, unsigned char *buf, size_t len) {
     const int e = pending_result(p, 2, n, &r);
     if (e) return e;
     if (r.result == KOS_SC_E_AGAIN || r.result == KOS_SC_E_TIMEOUT) return MBEDTLS_ERR_SSL_WANT_READ;
-    if (r.result < 0 || r.count != (uint32_t)r.result || r.count > p->requested) return MBEDTLS_ERR_SSL_INTERNAL_ERROR;
+    if (r.result < 0 || r.count != (uint32_t)r.result || r.count > p->requested) {
+        p->broken = 1;                            /* reset, or the network failed */
+        return MBEDTLS_ERR_SSL_INTERNAL_ERROR;
+    }
     memcpy(buf, r.bytes, r.count);
     return r.result;                              /* 0: the server closed */
 }
@@ -173,6 +179,30 @@ static const char *tls_error(int e) {
     }
 }
 
+/* Port 443 of `address`, connected: the handle, or 0 with *error set */
+static int32_t open_stream(uint32_t address, const char **error) {
+    /* One stream per process: the previous query's slot frees asynchronously */
+    int32_t h = KOS_SC_E_CAPACITY;
+    for (unsigned tries = 0; tries < 300 && (h == KOS_SC_E_CAPACITY || h == KOS_SC_E_AGAIN); ++tries) {
+        h = kos_tcp_connect_ipv4(address, 443, 5000);
+        if (h == KOS_SC_E_CAPACITY || h == KOS_SC_E_AGAIN) pause_one();
+    }
+    if (h <= 0) {
+        *error = h == KOS_SC_E_ACCESS ? "not allowed to reach that server"
+               : h == KOS_SC_E_CAPACITY ? "busy: another connection is still open"
+               : "TCP unavailable (no route or no interface)";
+        return 0;
+    }
+    const int32_t c = connected((uint32_t)h);
+    if (c) {
+        kos_tcp_cancel((uint32_t)h);
+        *error = c == KOS_SC_E_CONNREFUSED ? "connection refused (nothing listens on port 443)"
+               : c == KOS_SC_E_TIMEOUT ? "no answer in time" : "connection failed";
+        return 0;
+    }
+    return h;
+}
+
 const char *ipinfo_rdap_start(void) {
     if (started) return 0;
     mbedtls_platform_set_exit(platform_exit);
@@ -206,26 +236,9 @@ void ipinfo_rdap_ask(const kos_ipinfo_rdap_t *q, ipinfo_rdap_answer *out) {
     const size_t request_len = rdap_http_request(request, sizeof request, q->host, q->path);
     if (!request_len) { out->error = "the query does not fit"; return; }
 
-    /* One stream per process: the previous query's slot frees asynchronously */
-    int32_t h = KOS_SC_E_CAPACITY;
-    for (unsigned tries = 0; tries < 300 && (h == KOS_SC_E_CAPACITY || h == KOS_SC_E_AGAIN); ++tries) {
-        h = kos_tcp_connect_ipv4(q->server, 443, 5000);
-        if (h == KOS_SC_E_CAPACITY || h == KOS_SC_E_AGAIN) pause_one();
-    }
-    if (h <= 0) {
-        out->error = h == KOS_SC_E_ACCESS ? "not allowed to reach that server"
-                   : h == KOS_SC_E_CAPACITY ? "busy: another connection is still open"
-                   : "TCP unavailable (no route or no interface)";
-        return;
-    }
-    const int32_t c = connected((uint32_t)h);
-    if (c) {
-        kos_tcp_cancel((uint32_t)h);
-        out->error = c == KOS_SC_E_CONNREFUSED ? "connection refused" : c == KOS_SC_E_TIMEOUT ? "no answer in time"
-                                                                                           : "connection failed";
-        return;
-    }
-    peer p = {(uint32_t)h, 0, 0};
+    const int32_t h = open_stream(q->server, &out->error);
+    if (!h) return;
+    peer p = {(uint32_t)h, 0, 0, 0};
     const kos_tls_io io = {&p, tx, rx, mono, utc, never};
     int e = kos_tls_begin_bundle(&client, &io, q->host, kos_ipinfo_roots,
                                  (size_t)(kos_ipinfo_roots_end - kos_ipinfo_roots), roots_sha256, TLS_TIMEOUT_US);
@@ -257,7 +270,7 @@ void ipinfo_rdap_ask(const kos_ipinfo_rdap_t *q, ipinfo_rdap_answer *out) {
     kos_tls_free(&client);
     kos_tcp_cancel((uint32_t)h);
     if (too_large) { out->error = "the answer is larger than 96 KiB"; return; }
-    if (e) { out->error = tls_error(e); return; }
+    if (e) { out->error = p.broken ? "the connection was reset (by the server or the network)" : tls_error(e); return; }
 
     unsigned status = 0;
     char *body = 0, location[96];
@@ -274,4 +287,63 @@ void ipinfo_rdap_ask(const kos_ipinfo_rdap_t *q, ipinfo_rdap_answer *out) {
     if (parsed == RDAP_E_LIMIT) { out->error = "the answer is too complex"; return; }
     if (parsed) { out->error = "not an RDAP answer"; return; }
     out->ok = 1;
+}
+
+/* ---------------------------------------------------------------- the host's certificate (#445) */
+
+static void copy_text(char *out, size_t size, const char *s) {
+    size_t n = 0;
+    for (; s[n] && n + 1 < size; ++n) out[n] = s[n];
+    out[n] = 0;
+}
+
+void ipinfo_cert_inspect(uint32_t address, const char *identity, ipinfo_cert_answer *out) {
+    memset(out, 0, sizeof *out);
+    cert_report_init(&out->report);
+    if (!started) { out->error = "TLS is not set up"; return; }
+    uint64_t lo = 0, hi = 0;
+    rtc_used = 0;
+    if (!utc(0, &lo, &hi)) out->now = lo + (hi - lo) / 2;
+    const int32_t h = open_stream(address, &out->error);
+    if (!h) return;
+    peer p = {(uint32_t)h, 0, 0, 0};
+    const kos_tls_io io = {&p, tx, rx, mono, utc, never};
+    int e = kos_tls_begin_inspect(&client, &io, identity, kos_ipinfo_roots,
+                                  (size_t)(kos_ipinfo_roots_end - kos_ipinfo_roots), roots_sha256,
+                                  CERT_TIMEOUT_US, cert_report_add, &out->report);
+    if (!e)
+        do {
+            e = kos_tls_step(&client);
+            if (waiting(e)) pause_one();
+        } while (waiting(e));
+    out->no_time = client.no_time;
+    out->unverified_time = rtc_used && !client.no_time;
+    if (!e) {
+        out->ok = 1;
+        out->flags = kos_tls_verify_flags(&client);
+        const char *v = mbedtls_ssl_get_version(&client.ssl);
+        const char *s = mbedtls_ssl_get_ciphersuite(&client.ssl);
+        copy_text(out->version, sizeof out->version, v ? v : "?");
+        copy_text(out->suite, sizeof out->suite, s ? s : "?");
+    } else {
+        out->error = p.broken ? "the connection was reset during the handshake (by the host or the network)"
+                   : e == MBEDTLS_ERR_SSL_TIMEOUT ? "no TLS answer in time"
+                   : e == MBEDTLS_ERR_SSL_BAD_PROTOCOL_VERSION || e == MBEDTLS_ERR_SSL_HANDSHAKE_FAILURE
+                       ? "the host does not offer TLS 1.3 (KOs speaks only TLS 1.3)"
+                   : e == MBEDTLS_ERR_SSL_FATAL_ALERT_MESSAGE
+                       ? "the host refused the handshake: most likely it does not offer TLS 1.3"
+                   : e == MBEDTLS_ERR_SSL_BAD_INPUT_DATA ? "the name is not usable for TLS"
+                   : 0;
+        if (!out->error) {
+            static const char digits[] = "0123456789abcdef";
+            unsigned v = (unsigned)-e;
+            char *p = out->failure + sizeof "the TLS handshake failed (-0x" - 1;
+            copy_text(out->failure, sizeof out->failure, "the TLS handshake failed (-0x0000)");
+            for (int i = 3; i >= 0; --i) { p[i] = digits[v & 15]; v >>= 4; }
+            out->error = out->failure;
+        }
+    }
+    /* Handshake only: nothing is sent after it, the stream is dropped */
+    kos_tls_free(&client);
+    kos_tcp_cancel((uint32_t)h);
 }
