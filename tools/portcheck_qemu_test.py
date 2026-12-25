@@ -106,6 +106,9 @@ class Scenario:
         self.completed.set()
 
 class GraphicalScenario(Scenario):
+    # Wait for the real focused prompt instead of submitting a startup Enter.
+    skip_boot_enter = True
+
     @staticmethod
     def focus(shot,qmp):
         def prompt():

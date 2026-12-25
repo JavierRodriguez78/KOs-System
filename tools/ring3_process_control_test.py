@@ -10,7 +10,7 @@ import time
 sys.dont_write_bytecode = True
 from context_menu_test import wait
 from ring3_net_gui_tabs import ProgressTabs
-from shell_scrollback_test import FG, glyph_text_origin, run
+from shell_scrollback_test import FG, glyph_text_origin, run, TextProcessSession, vga_text
 
 NAMES = ("kill", "suspend", "resume")
 
@@ -56,9 +56,7 @@ int main(void) {
     def exercise(self, shot, qmp, type_text, key):
         def screen():
             qmp("pmemsave", val=0xB8000, size=4000, filename=str(self.vga))
-            data = self.vga.read_bytes()[::2]
-            return "\n".join(data[i:i+80].decode("ascii", "replace").rstrip()
-                             for i in range(0, len(data), 80))
+            return vga_text(self.vga.read_bytes())
 
         def visible(text):
             if not self.graphical:
@@ -71,13 +69,17 @@ int main(void) {
             type_text(command)
             key("ret")
 
-        account = "root"
+        session = None if self.graphical else TextProcessSession(screen, type_text, key)
         if self.mode == "user":
-            enter("su user user")
-            account = "user"
-            wait(lambda: screen().rstrip().splitlines()[-1].startswith("user@kos:"), "user session")
+            session.switch_to_user()
 
         def command(line, marker, seconds=30):
+            if session:
+                try:
+                    session.command(line, marker, seconds)
+                except RuntimeError as err:
+                    raise RuntimeError(screen()) from err
+                return
             enter("clear")
             wait(lambda: not visible(marker), "fresh screen")
             if self.graphical:
@@ -95,18 +97,11 @@ int main(void) {
                     type_text(line)
                     wait(lambda: glyph_text_origin(shot(), line, FG), "complete retyped input", 5)
                 key("ret")
-            else:
-                enter(line)
             try:
                 wait(lambda: visible(marker), f"{line}: {marker}", seconds)
-                if not self.graphical:
-                    wait(lambda: screen().rstrip().splitlines()[-1].startswith(account + "@kos:") and
-                         screen().rstrip().endswith(("#", "$")), "prompt returned", 20)
-            except RuntimeError as err:
-                if self.graphical:
-                    qmp("screendump", filename="/tmp/kos-process-control-failed.ppm")
-                    raise
-                raise RuntimeError(screen()) from err
+            except RuntimeError:
+                qmp("screendump", filename="/tmp/kos-process-control-failed.ppm")
+                raise
             time.sleep(0.35)
 
         for name in NAMES:
