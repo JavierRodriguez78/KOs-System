@@ -67,6 +67,21 @@ constexpr bool WhoisPacket(const uint8_t* b, unsigned len, uint32_t local, uint3
         WhoisEndpoint(ClientWord(b + (outgoing ? 16 : 12)),
             ClientPort(b + (outgoing ? 22 : 20)), local, mask, gateway);
 }
+// RDAP for ipinfo (#444): port 443 of a public address, reached through the
+// gateway. The ipinfo applet may connect only to the servers its launcher
+// chose (UserProcessContext::ipinfo_servers); this is the link-level part.
+constexpr bool RdapEndpoint(uint32_t ip, uint32_t port, uint32_t local, uint32_t mask, uint32_t gateway) {
+    return port == 443 && gateway && WhoisPublic(ip) && (ip & mask) != (local & mask) &&
+           WebRoute(ip, local, mask, gateway);
+}
+constexpr bool RdapPacket(const uint8_t* b, unsigned len, uint32_t local, uint32_t mask,
+                          uint32_t gateway, bool outgoing) {
+    if (!ClientPacketShape(b, len)) return false;
+    return ClientPort(b + (outgoing ? 20 : 22)) >= 49152 &&
+        ClientWord(b + (outgoing ? 12 : 16)) == local &&
+        RdapEndpoint(ClientWord(b + (outgoing ? 16 : 12)),
+            ClientPort(b + (outgoing ? 22 : 20)), local, mask, gateway);
+}
 constexpr bool PortcheckPacket(const uint8_t* b, unsigned len, uint32_t local, uint32_t mask,
                               uint32_t gateway, bool outgoing) {
     if (!ClientPacketShape(b, len)) return false;

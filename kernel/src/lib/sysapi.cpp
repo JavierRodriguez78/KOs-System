@@ -825,6 +825,7 @@ namespace kos { namespace sys {
 // do not consult the legacy loader even on an invalid artifact or a fault.
 extern "C" const uint8_t kos_hello_user_begin[], kos_hello_user_end[];
 extern "C" const uint8_t kos_traceroute_user_begin[], kos_traceroute_user_end[];
+extern "C" const uint8_t kos_ipinfo_user_begin[], kos_ipinfo_user_end[];
 extern "C" const uint8_t kos_kcc_user_begin[], kos_kcc_user_end[];
 
 extern "C" const uint8_t kos_gfxtest_user_begin[], kos_gfxtest_user_end[];
@@ -891,7 +892,7 @@ static bool is_monitor_applet(const char* name) {
 // Exact names of the applets RunIsolatedCommand starts in protected mode
 static const char* const kBundledApplets[] = {
     "echo", "lscpu", "lshw", "hardware_info_app", "date", "free", "memtest",
-    "fputest", "pwd", "ping", "ss", "mac", "ifconfig", "ipinfo",
+    "fputest", "pwd", "ping", "ss", "mac", "ifconfig",
     "top", "process_monitor_app",                       // is_monitor_applet
     "cat", "ls", "dir", "tree", "mkdir", "mv", "rm",     // is_file_applet
 };
@@ -915,6 +916,7 @@ static char read_system_image(const kos::lib::system_bin::Entry& entry,
     switch (entry.image) {
         case bin::Image::HelloUser: reference = kos_hello_user_begin; end = kos_hello_user_end; break;
         case bin::Image::Traceroute: reference = kos_traceroute_user_begin; end = kos_traceroute_user_end; break;
+        case bin::Image::Ipinfo: reference = kos_ipinfo_user_begin; end = kos_ipinfo_user_end; break;
         case bin::Image::Browser: reference = kos_browser_user_begin; end = kos_browser_user_end; break;
         case bin::Image::KCurses: reference = kos_kcurses_user_begin; end = kos_kcurses_user_end; break;
         case bin::Image::Help: reference = kos_help_user_begin; end = kos_help_user_end; break;
@@ -1232,7 +1234,8 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
                          system_bin->capability == kos::lib::system_bin::Capability::CpuTelemetry;
     kos_cpustat_options_t cpu_options{};
     const bool cpu_options_ok = cpustat && kos_cpustat_parse(argc, argv, &cpu_options);
-    const bool ipinfo = embedded_applet && kos::lib::String::strcmp(argv[0], "ipinfo") == 0;
+    // ipinfo (#444): its own verified image, since it links TLS for RDAP
+    const bool ipinfo = system_bin && system_bin->capability == kos::lib::system_bin::Capability::Ipinfo;
     context.grant_ping = ping;
     context.grant_mac_status = embedded_applet && kos::lib::String::strcmp(argv[0], "mac") == 0;
     const bool help = system_bin && system_bin->image == kos::lib::system_bin::Image::Help;
@@ -1356,7 +1359,7 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
         if (!ipinfo_report.report) return failure("ipinfo: out of memory\n");
         if (!(out && capacity)) {
 #ifdef KOS_USER_PORTCHECK
-            constexpr char asking[] = "ipinfo: asking DNS and WHOIS...\n";
+            constexpr char asking[] = "ipinfo: asking DNS, RDAP and WHOIS...\n";
 #else
             constexpr char asking[] = "ipinfo: asking DNS...\n";
 #endif
@@ -1400,6 +1403,7 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
             asker.whois_buffer = whois_buffer.bytes;
             asker.whois_capacity = kWhoisCapacity;
             asker.whois_budget_ms = 15000;
+            asker.rdap = true;               // the applet's own RDAP, to the servers chosen here
         }
         kos::kernel::entropy::Wipe(&probe, sizeof probe);
         uint32_t caller = scheduler->GetCurrentTask()->task_id;
@@ -1409,6 +1413,18 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
         ipinfo_report.report->have |= whois_flags;
         if (!network) ipinfo_report.report->have |= KOS_IPINFO_NO_NETWORK;
         context.ipinfo = ipinfo_report.report;
+#ifdef KOS_USER_PORTCHECK
+        // RDAP (#444): the applet may connect to the servers chosen above, port
+        // 443, and nowhere else (user_syscall.cpp, OpenMailboxIpinfo)
+        const kos_ipinfo_t& planned = *ipinfo_report.report;
+        if (!kos::kernel::LegacyExecutionEnabled() && (planned.rdap_domain.server || planned.rdap_network.server)) {
+            context.ipinfo_servers[0] = planned.rdap_domain.server;
+            context.ipinfo_servers[1] = planned.rdap_network.server;
+            context.tcp_fixture_peer = kos::process::UserProcessContext::TcpIpinfo;
+        }
+#else
+        ipinfo_report.report->have |= KOS_IPINFO_RDAP_OFF;
+#endif
     }
 #endif
     kos::lib::UserElf program;
