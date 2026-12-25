@@ -3,6 +3,7 @@
 #include <arch/x86/memory/tss.hpp>
 #include <common/panic.hpp>
 #include <process/scheduler.hpp>
+#include <kos/graphics_control.h>
 #include <process/task_id.hpp>
 #include <process/cpu_telemetry.hpp>
 #include <kos/cpu_sample.h>
@@ -152,6 +153,8 @@ uint32_t Scheduler::CreateUserTask(uint32_t pd, uint32_t ip, uint32_t user_top,
         if (context->gpu_compute.mode && (context->uid == 0xffffffffu ||
             !kos_gpu_compute_valid(&context->gpu_compute) || context->web_document ||
             !context->stream_stdout || !context->grant_cancel)) return 0;
+        if (context->cursor_change && (!kos_cursor_mutation(context->cursor_change) || context->uid != 0 ||
+            context->terminal < 0 || !context->terminal_window || context->web_document)) return 0;
         inherited = *context;
         // Never expose unused bytes of the caller's context storage.
         for (uint32_t i = length; i < sizeof(inherited.cwd); ++i) inherited.cwd[i] = 0;
@@ -881,6 +884,24 @@ bool Scheduler::ConsumeCpuRecordGrant(uint32_t seconds) {
     return allowed;
 }
 
+bool Scheduler::ConsumeCursorGrant(uint32_t operation) {
+    const auto flags=Lock();
+    const auto* actor=GetCurrentTask();
+    bool allowed=false;
+    if (actor && user_context(actor) && kos_cursor_mutation(operation)) {
+        for (auto& item:user_completions) {
+            if (item.child!=actor->task_id || item.reaped || item.exited || item.faulted || item.cancelled) continue;
+            if (item.context.uid==0 && item.context.cursor_change==operation &&
+                item.context.terminal>=0 && item.context.terminal_window && !item.context.web_document) {
+                item.context.cursor_change=0;
+                allowed=true;
+            }
+            break;
+        }
+    }
+    Unlock(flags);
+    return allowed;
+}
 bool Scheduler::SubmitCpuAdminGrant() {
     const auto flags=Lock();
     const auto* actor=GetCurrentTask();

@@ -147,3 +147,10 @@ static_assert(Resolve("/bin/gpucompute.uelf", true).entry->image == Image::Gpuco
 constexpr Entry BadCompute{"badcompute","/bin/badcompute.uelf","","",1,Capability::GpuCompute,Image::Gputri,Format::Elf32I386,true};
 static_assert(!ValidManifest(&BadCompute,1));
 static_assert(Resolve("gpuscene", false).entry->capability == Capability::None);
+
+static_assert(Resolve("gfxinit", false).entry->image == Image::Gfxinit);
+static_assert(Resolve("/bin/gfxclear.uelf", true).entry->capability == Capability::None);
+static_assert(Resolve("cursor", false).entry->capability == Capability::CursorAdmin);
+static_assert(Resolve("/home/users/root/cursor.uelf", true).match == Match::Missing);
+constexpr Entry BadCursorAdmin{"badcursor", "/bin/badcursor.uelf", "", "", 1, Capability::CursorAdmin, Image::Gfxclear, Format::Elf32I386, true};
+static_assert(!ValidManifest(&BadCursorAdmin, 1));

@@ -379,7 +379,7 @@ def run(iso, seed, graphical, temp, clock=False, tabs=False, trace_fd=None, trac
                             raise
                     else:
                         wait(lambda: "BOOT STAGE: Complete" in log(), "graphical boot", 55)
-                        for k in ("tab", *"root", "ret"):
+                        for k in getattr(scenario, "graphical_login_keys", ("tab", *"root", "ret")):
                             key(k)
                         wait(lambda: log().count("Threaded shell created") >= 2, "visible terminal")
                         # The autostart and default shell are created before

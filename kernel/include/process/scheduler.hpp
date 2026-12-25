@@ -202,6 +202,7 @@ namespace kos {
             bool CanRequestUserExec();
             bool ConsumeCpuRecordGrant(uint32_t seconds);
             bool SubmitCpuAdminGrant();
+            bool ConsumeCursorGrant(uint32_t operation);
             int32_t CpuLoadStep(uint32_t report);
             uint32_t CancelCpuLoads(uint32_t uid);
             void ExpireCpuLoads();

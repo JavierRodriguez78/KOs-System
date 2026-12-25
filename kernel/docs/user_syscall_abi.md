@@ -494,3 +494,17 @@ apart from size is zero. Invalid size/flags or inaccessible destination
 fail with the usual ABI errors. No pitch, physical address, framebuffer
 mapping, pixel read, window handles or mutation is exposed. The
 restricted web renderer does not gain access to this opcode.
+
+### Cursor control (102)
+
+KOS_SC_CURSOR_CONTROL: EBX is a scalar operation (0 query, 1 crosshair,
+2 triangle); ECX/EDX must be zero. Query returns 1 or 2 for the
+effective GUI cursor, or an availability error. Changes require an
+exact one-shot grant from the verified /bin/cursor.uelf launcher,
+root credentials, an attached foreground graphical terminal, and
+explicit confirmation in the invocation. Invalid operations, foreign
+images, unauthorized callers and replay are refused. The restricted
+web renderer is denied this operation. No caller receives a pointer,
+register, device handle, screen-memory address, or a global drawing
+primitive. A hardware crosshair change is unsupported rather than
+silently succeeding.

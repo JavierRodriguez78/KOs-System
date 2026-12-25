@@ -325,3 +325,22 @@ text rendition, never writes the global framebuffer. No arguments are
 accepted. The original boot/logo drawing remains a kernel-internal
 presentation service; unrelated legacy graphics administration is not
 part of this issue.
+
+### Private graphics controls (#428)
+
+gfxinit opens a protected preview of the original logo; it never
+reinitializes video hardware. gfxclear [RRGGBB] fills a private
+240×160 surface (default black, exact six hexadecimal digits, optional
+0x prefix). Both return an error without a graphical desktop and close
+with Esc or the window close button. The shell's own clear continues
+to clear its console only. No command exposes framebuffer addresses,
+draws over other windows, or replaces the desktop.
+
+cursor queries the effective pointer style. The explicit form
+cursor crosshair --confirm or cursor triangle --confirm changes
+the software pointer only for an integrity-verified foreground root
+invocation on the GUI. A hardware cursor does not support crosshair;
+the command reports that limitation without modifying the device.
+Ordinary users, private executables and unconfirmed mutations cannot
+change the global cursor. All three are installed as ELF32/i386
+protected binaries, with no legacy framebuffer fallback.

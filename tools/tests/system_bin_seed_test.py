@@ -78,9 +78,11 @@ with tempfile.TemporaryDirectory(prefix="system-bin-host-") as raw:
     for name in ("gpuinfo", "gputri", "gpuscene", "gpucompute"):
         assert manifest[name].path == f"/bin/{name}.uelf"
         assert manifest[name].capability == ({"gpuinfo":"GpuInventory","gpucompute":"GpuCompute"}.get(name,"None"))
-    for name,image in (("gfxinfo","Gfxinfo"),("logo","Logo"),("logo32","LogoWindow")):
+    for name,image in (("gfxinfo","Gfxinfo"),("logo","Logo"),("logo32","LogoWindow"),("gfxinit","Gfxinit"),("gfxclear","Gfxclear")):
         assert manifest[name].path == f"/bin/{name}.uelf"
         assert manifest[name].capability == "None" and manifest[name].image == image
+    assert manifest["cursor"].capability == "CursorAdmin" and manifest["cursor"].image == "Cursor"
+    assert manifest["cursor"].path == "/bin/cursor.uelf"
     bad = temp / "manifest.inc"
     base = 'KOS_SYSTEM_BIN("one", "/bin/one.uelf", "alias", "", 1, None, HelloUser, PortcheckEnabled)\n'
     bad.write_text(base + 'KOS_SYSTEM_BIN("two", "/bin/two.uelf", "alias", "", 1, None, HelloUser, PortcheckEnabled)\n')
