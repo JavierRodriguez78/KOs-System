@@ -63,8 +63,6 @@ extern "C" void cmd_pipes_thread();
 extern "C" void cmd_tasks_thread();
 extern "C" void cmd_mkpipe_thread();
 extern "C" void cmd_rmpipe_thread();
-extern "C" void cmd_logo_thread();
-extern "C" void cmd_logo32_thread();
 
 ThreadedShell::ThreadedShell() 
     : input_buffer_pos(0), shell_thread_id(0), command_count(0),
@@ -414,7 +412,8 @@ void ThreadedShell::RunCommandLine() {
         TTY::Write("  tasks          - Start scheduler demo tasks (threaded)\n");
         TTY::Write("  hello / neofetch - The KOs logo and the system details\n");
         TTY::Write("  logo           - Show the KOs logo in the terminal\n");
-        TTY::Write("  logo32         - Show the KOs logo in a window\n");
+        TTY::Write("  logo32         - Show the KOs logo in its own window\n");
+        TTY::Write("  gfxinfo        - Public framebuffer metadata\n");
         TTY::Write("\nExternal Apps:\n");
 #ifndef KOS_BUILD_APPS
         TTY::Write("  runuser [args] - Run the bundled Ring 3 demo\n");
@@ -426,22 +425,15 @@ void ThreadedShell::RunCommandLine() {
         return;
     }
 
-    // Fast-path: logo commands execute immediately (direct execution without threading)
-    if (String::strcmp((const int8_t*)command, (const int8_t*)"logo", 4) == 0 && command[4] == '\0') {
-        TTY::Write("\n");
-        kos::console::PrintLogoBlockArt();
-        TTY::Write("\n");
-        input_buffer_pos = 0;
+    // Route all three through the verified installed Ring 3 launcher.
+#ifndef KOS_BUILD_APPS
+    if (kos::lib::system_bin::Equal(command, "logo") ||
+        kos::lib::system_bin::Equal(command, "logo32") ||
+        kos::lib::system_bin::Equal(command, "gfxinfo")) {
+        (void)kos::sys::RunIsolatedCommand(argc, argv, nullptr, 0, nullptr, !queued_command);
         return;
     }
-
-    if (String::strcmp((const int8_t*)command, (const int8_t*)"logo32", 6) == 0 && command[6] == '\0') {
-        // On the desktop, a window: the compositor would paint over pixels
-        // put straight on the framebuffer
-        if (!kos::ui::logowin::Open()) kos::console::PrintLogoFramebuffer32();
-        input_buffer_pos = 0;
-        return;
-    }
+#endif
 
     // Fast-path: matrix products, the device against the CPU (#273)
     if (String::strcmp((const int8_t*)command, (const int8_t*)"gpucompute", 10) == 0 && command[10] == '\0') {
@@ -839,10 +831,6 @@ void* ThreadedShell::GetCommandEntryPoint(const char* command) {
         return (void*)cmd_mkpipe_thread;
     } else if (String::strcmp((const int8_t*)command, (const int8_t*)"rmpipe", 6) == 0) {
         return (void*)cmd_rmpipe_thread;
-    } else if (String::strcmp((const int8_t*)command, (const int8_t*)"logo", 4) == 0) {
-        return (void*)cmd_logo_thread;
-    } else if (String::strcmp((const int8_t*)command, (const int8_t*)"logo32", 6) == 0) {
-        return (void*)cmd_logo32_thread;
     }
     
     return nullptr; // Unknown command
@@ -983,24 +971,6 @@ extern "C" void cmd_rmpipe_thread() {
     } else {
         TTY::Write("Failed to remove pipe or pipe not found\n");
     }
-    SchedulerAPI::ExitThread();
-}
-
-extern "C" void cmd_logo_thread() {
-    TTY::Write("\n");
-    kos::console::PrintLogoBlockArt();
-    TTY::Write("\n");
-    
-    // Give some time for output to be processed before thread exits
-    SchedulerAPI::SleepThread(100);
-    SchedulerAPI::ExitThread();
-}
-
-extern "C" void cmd_logo32_thread() {
-    if (!kos::ui::logowin::Open()) kos::console::PrintLogoFramebuffer32();
-    
-    // Give some time for output to be processed before thread exits
-    SchedulerAPI::SleepThread(100);
     SchedulerAPI::ExitThread();
 }
 

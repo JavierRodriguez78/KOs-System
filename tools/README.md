@@ -94,3 +94,9 @@ python3 tools/analyze_unused.py --root kernel/src --min-usages 1
 python3 --version
 python3 tools/analyze_unused.py --root kernel/src
 ```
+
+
+* `ring3-presentation-bin-test` checks the bounded generated logo asset,
+  the protected installed gfxinfo/logo/logo32 in text and graphical shells,
+  replacement-image denial, display ABI bounds, foreign-window isolation
+  and clean closure at both 1 and 4 vCPU.

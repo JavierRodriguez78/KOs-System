@@ -124,6 +124,8 @@
 #define KOS_SC_CPU_LOAD_STEP    97
 #define KOS_SC_CPU_ADMIN        98
 #define KOS_SC_GPU_REPORT       99
+/* Public display metadata only; no physical address, handles or pixels. */
+#define KOS_SC_DISPLAY_INFO     101
 #define KOS_SC_CONTROL_KILL      1u
 #define KOS_SC_CONTROL_SUSPEND   2u
 #define KOS_SC_CONTROL_RESUME    3u

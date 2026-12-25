@@ -279,3 +279,21 @@ visible halves. CPU fallback additionally verifies the reference copy.
 Escape or window close cancels, Space pauses, `--seconds N` provides
 a bounded run. Explicit hardware mode requires a usable virtual device;
 native physical GPU support remains separate.
+
+
+### Presentation utilities (#427)
+
+The installed `gfxinfo.uelf`, `logo.uelf` and `logo32.uelf` are verified
+ELF32/i386 executables without special manifest capabilities. Both shells
+resolve bare names and explicit `/bin/…` paths. `gfxinfo` reports only
+public display dimensions, bits per pixel and availability; it never
+reports physical framebuffer addresses or reads pixel memory.
+`logo` writes the existing logo as bounded text art to its own console.
+`logo32` presents the original logo's downsampled colors in a private
+XRGB8888 window using the ordinary Ring 3 surface API (max 320×240).
+Escape, desktop close, cancellation and process cleanup release its
+window; in text mode it reports unavailable graphics and prints the
+text rendition, never writes the global framebuffer. No arguments are
+accepted. The original boot/logo drawing remains a kernel-internal
+presentation service; unrelated legacy graphics administration is not
+part of this issue.

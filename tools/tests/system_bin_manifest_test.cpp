@@ -130,6 +130,11 @@ int main() {
 static_assert(Resolve("cpuquota", false).entry->capability == Capability::CpuAdmin);
 static_assert(Resolve("/bin/cpuadapt.uelf", true).entry->image == Image::Cpuadapt);
 
+static_assert(Resolve("gfxinfo", false).entry->image == Image::Gfxinfo);
+static_assert(Resolve("/bin/logo.uelf", true).entry->image == Image::Logo);
+static_assert(Resolve("logo32", false).entry->image == Image::LogoWindow);
+static_assert(Resolve("/bin/logo32.uelf", true).entry->capability == Capability::None);
+static_assert(Resolve("/home/users/0/logo32.uelf", true).match == Match::Missing);
 static_assert(Resolve("gpuinfo", false).entry->capability == Capability::GpuInventory);
 static_assert(Resolve("/bin/gputri.uelf", true).entry->image == Image::Gputri);
 

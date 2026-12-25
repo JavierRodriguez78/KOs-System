@@ -349,51 +349,12 @@ void Shell::ExecuteCommand(const int8_t* command) {
         return;
     }
 
-    // Built-in: show logo (text mode)
-    if (String::strcmp(prog, (const int8_t*)"logo", 4) == 0 &&
-        (prog[4] == 0)) {
-        tty.Write("\n");
-        PrintLogoBlockArt();
-        tty.Write("\n");
-        return;
-    }
-
-    // Built-in: show logo on framebuffer (32bpp)
-    if (String::strcmp(prog, (const int8_t*)"logo32", 6) == 0 &&
-        (prog[6] == 0)) {
-        // A window on the desktop; else straight to the framebuffer, or
-        // blocks in text mode (PrintLogoFramebuffer32 decides)
-        if (!kos::ui::logowin::Open()) PrintLogoFramebuffer32();
-        return;
-    }
-
-    // Built-in: gfxinfo (print framebuffer information)
-    if (String::strcmp(prog, (const int8_t*)"gfxinfo", 7) == 0 &&
-        (prog[7] == 0)) {
-        if (gfx::IsAvailable()) {
-            const auto& fb = gfx::GetInfo();
-            tty.Write("Framebuffer: ");
-            tty.Write("addr=0x");
-            // Print high then low for 64-bit addr readability (simple hex pairs)
-            uint64_t a = fb.addr;
-            for (int i = 7; i >= 0; --i) {
-                uint8_t byte = (a >> (i*8)) & 0xFF;
-                tty.WriteHex(byte);
-            }
-            tty.Write(" pitch=");
-            tty.WriteHex((fb.pitch >> 8) & 0xFF); tty.WriteHex(fb.pitch & 0xFF);
-            tty.Write(" size=");
-            tty.WriteHex((fb.width >> 8) & 0xFF); tty.WriteHex(fb.width & 0xFF);
-            tty.Write("x");
-            tty.WriteHex((fb.height >> 8) & 0xFF); tty.WriteHex(fb.height & 0xFF);
-            tty.Write("x");
-            tty.WriteHex(fb.bpp);
-            tty.Write(" type=");
-            tty.WriteHex(fb.type);
-            tty.Write("\n");
-        } else {
-            tty.Write("Framebuffer not available. Reboot using the 'graphic mode' GRUB entry.\n");
-        }
+    // Presentation utilities are installed Ring 3 executables. No global
+    // framebuffer fallback is reachable from logo32 or gfxinfo.
+    if (kos::lib::system_bin::Equal(prog, "logo") ||
+        kos::lib::system_bin::Equal(prog, "logo32") ||
+        kos::lib::system_bin::Equal(prog, "gfxinfo")) {
+        (void)kos::sys::RunIsolatedCommand(argc, argv, nullptr, 0, nullptr, true);
         return;
     }
 
@@ -895,8 +856,8 @@ void Shell::ExecuteCommand(const int8_t* command) {
     tty.Write("  clear          - Clear the text screen\n");
     tty.Write("  cls            - Alias for clear\n");
         tty.Write("  logo           - Show KOS logo in text mode\n");
-        tty.Write("  logo32         - Show KOS logo on framebuffer\n");
-    tty.Write("  gfxinfo        - Show framebuffer info (if available)\n");
+        tty.Write("  logo32         - Show KOs logo in its own window\n");
+    tty.Write("  gfxinfo        - Show public framebuffer metadata\n");
     tty.Write("  gfxinit        - Initialize graphics: clear and draw logo\n");
     tty.Write("  gfxclear [hex] - Clear framebuffer to RRGGBB (default black)\n");
     tty.Write("  cursor [style] - Show or set cursor style (crosshair|triangle)\n");

@@ -467,3 +467,15 @@ role. It returns 0 to perform a chunk, positive bounded rest ticks, `E_TIMEOUT`
 at its assigned deadline, and `E_ACCESS` to every other process. The worker
 uses the normal bounded sleep syscall during rests. It cannot change its duration,
 affinity, background mark, credentials, other processes, or CPU quota.
+
+
+### Public display metadata (101)
+
+`KOS_SC_DISPLAY_INFO` takes EBX = writable user pointer, ECX = 20 bytes,
+EDX = 0. The pointer-free `kos_user_display_info_t` in
+`<kos/user_media.h>` contains size, availability, width, height and bpp
+as five uint32 values. If no RGB framebuffer is available, all metadata
+apart from size is zero. Invalid size/flags or inaccessible destination
+fail with the usual ABI errors. No pitch, physical address, framebuffer
+mapping, pixel read, window handles or mutation is exposed. The
+restricted web renderer does not gain access to this opcode.

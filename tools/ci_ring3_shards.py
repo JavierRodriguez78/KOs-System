@@ -48,6 +48,7 @@ TARGETS = {
         ("normal", "ring3-cpumodel-test", 4),
         ("normal", "ring3-gpu-bin-test", 5),
         ("normal", "ring3-gpu-scene-test", 4),
+        ("normal", "ring3-presentation-bin-test", 5),
         ("ring3-media", "ring3-media-test", 4),
     ),
     "diagnostics": (
