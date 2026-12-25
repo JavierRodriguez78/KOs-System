@@ -280,6 +280,34 @@ Escape or window close cancels, Space pauses, `--seconds N` provides
 a bounded run. Explicit hardware mode requires a usable virtual device;
 native physical GPU support remains separate.
 
+### Protected GPU compute benchmark (#426)
+
+`gpucompute` and `/bin/gpucompute.uelf` now run the same verified ELF32
+in either terminal. Normal protected mode never calls the old shell
+benchmark. The executable parses a fixed recipe, computes a private CPU
+matrix reference, requests the GPU operation, polls the result, compares
+it and presents the timings. The CPU reference runs in Ring 3; synthetic
+model mode uses the existing bounded model CPU/GPU contract in the broker.
+Neither changes the active model, quotas, affinity or scheduler policy.
+
+- `gpucompute [memory|posted|model|latency 0|latency 1] [--size N] [--layers N] [--runs N]`
+- Matrix side 8–64, multiple of 4; 1–3 layers; 1–4 samples. Model uses
+  synthetic 6-N-5 (N ≤32, two layers). No arbitrary files, weights,
+  shader programs, MMIO or raw GPU addresses.
+- Memory mode checks weights read back intact; posted mode uses the
+  asynchronous LayerProduct ticket path. Latency mode samples periodic
+  inferences; the reported step time excludes the interval between samples.
+- When no usable float-texture VirGL is available, the CPU reference
+  executes and reports CPU explicitly. A device operation failure is not
+  labelled a successful GPU computation. Host software rendering remains
+  labelled as such; physical acceleration cannot be verified in the guest.
+- One request per integrity-verified foreground launch, identity-bound
+  scheduler mailbox; return only copied scalars and private output values.
+  Ctrl+C or closing the terminal cancels the exact child. The broker
+  checks the child's lifetime and deadline between bounded driver steps,
+  closes its context and discards a result from a terminated child.
+  The legacy full-size benchmark remains available only through the
+  explicit LEGACY graphical boot entry for the offline research tools.
 
 ### Presentation utilities (#427)
 

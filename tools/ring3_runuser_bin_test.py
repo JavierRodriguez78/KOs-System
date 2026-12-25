@@ -9,7 +9,8 @@ import time
 
 sys.dont_write_bytecode = True
 from context_menu_test import wait
-from shell_scrollback_test import FG, glyph_text_origin, run
+from shell_scrollback_test import (FG, TAB_ACCENT, TAB_WIDTH, ROOT_PROMPT,
+    focused_terminal_input, glyph_text_origin, run, submit_terminal_command)
 
 class Probe:
     def __init__(self, mode="normal", graphical=False):
@@ -78,26 +79,68 @@ int main(void) {
             return glyph_text_origin(frame, text, FG) or (
                 len(text) > 5 and glyph_text_origin(frame, text[1:], FG))
 
+        home = False
+        first_tab = None
+        def gui_args():
+            if home:
+                return {"prompt": "root@kos:~# ", "path_cols": (9,)}
+            return {"prompt": ROOT_PROMPT}
+
+        def gui_ready(frame):
+            return focused_terminal_input(frame, first_tab, 0, "", **gui_args())
+
+        if self.graphical:
+            # The mouse sprite must not overlap exact glyph checks.
+            qmp("input-send-event", events=[
+                {"type": "abs", "data": {"axis": "x", "value": 0}},
+                {"type": "abs", "data": {"axis": "y", "value": 0}},
+            ])
+            def find_prompt():
+                frame = shot()
+                w, _, rgb = frame
+                offset = rgb.find(TAB_ACCENT * (TAB_WIDTH - 1))
+                if offset < 0:
+                    return None
+                pos = (offset // 3 % w, offset // 3 // w)
+                return pos if focused_terminal_input(frame, pos, 0, "") else None
+            first_tab = wait(find_prompt, "focused runuser terminal")
+
         def enter(line):
-            type_text(line)
-            key("ret")
+            if self.graphical:
+                submit_terminal_command(shot, type_text, key, first_tab, 0, line,
+                                        **gui_args())
+            else:
+                type_text(line)
+                key("ret")
+
+        def returned():
+            if self.graphical:
+                wait(lambda: gui_ready(shot()), "runuser focused prompt returned", 20)
 
         account = "root"
         def command(line, marker, seconds=30):
-            enter("clear")
-            wait(lambda: not visible(marker), "fresh screen")
-            enter(line)
             try:
+                enter("clear")
+                wait(lambda: not visible(marker) and (
+                    not self.graphical or gui_ready(shot())), "fresh screen and prompt")
+                enter(line)
                 wait(lambda: visible(marker), f"{line}: {marker}", seconds)
-                if not self.graphical:
+                if self.graphical:
+                    returned()
+                else:
                     wait(lambda: screen().rstrip().splitlines()[-1].startswith(account + "@kos:") and
                          screen().rstrip().endswith(("#", "$")), "prompt returned", 20)
             except RuntimeError as err:
                 if self.graphical:
-                    qmp("screendump", filename="/tmp/kos-runuser-bin-failed.ppm")
+                    # Preserve the guest framebuffer in hosted CI evidence, not
+                    # just in the discarded job /tmp directory.
+                    evidence = Path(os.environ.get("KOS_CI_EVIDENCE_DIR", "/tmp"))
+                    evidence.mkdir(parents=True, exist_ok=True)
+                    qmp("screendump", filename=str(evidence / "kos-runuser-bin-failed.ppm"))
                     raise
                 raise RuntimeError(screen()) from err
-            time.sleep(0.7)
+            if not self.graphical:
+                time.sleep(0.7)
 
         if self.mode == "user":
             enter("cd /home/users/0")
@@ -127,7 +170,11 @@ int main(void) {
         command('/bin/runuser.uelf "otro argumento"', "argv: otro argumento")
         if not self.graphical: assert "runuser: exit 42" in screen()
         enter("cd /home/users/0")
-        time.sleep(0.7)
+        if self.graphical:
+            home = True
+            returned()
+        else:
+            time.sleep(0.7)
         command('kcc-user --project -o "quoted program.uelf" ./args.c', "quoted program.uelf (", 60)
         command('run-kcc-user "./quoted program.uelf" "uno dos" ""', "EXEC DENIAL PASS")
         if not self.graphical:
@@ -142,7 +189,10 @@ int main(void) {
         wait(lambda: visible("EXEC HOLD" if not self.graphical else "XEC HOLD"), "foreground child running")
         key("ctrl", "c")
         wait(lambda: visible("stopped (Ctrl+C)"), "foreground cancellation")
-        time.sleep(0.7)
+        if self.graphical:
+            returned()
+        else:
+            time.sleep(0.7)
         command("echo shell-ready", "shell-ready")
 
 

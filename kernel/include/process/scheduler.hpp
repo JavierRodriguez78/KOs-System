@@ -80,6 +80,8 @@ namespace kos {
                 uint8_t exit_code = 0, exit_cpu = 0, echo_started = 0;
                 bool trace_retried = false;
                 bool cpu_admin_requested = false;
+                uint8_t gpu_compute_state = 0; // 0 fresh, 1 queued, 2 running, 3 result, 4 consumed
+                kos_gpu_compute_reply_t gpu_compute_reply{};
                 uint32_t output_size = 0, exit_ticks = 0;
                 char output[kUserConsoleCapacity]{};
                 UserFaultStatus fault{};
@@ -195,7 +197,8 @@ namespace kos {
             ChildWait WaitUser(uint32_t child, uint32_t timeout_ticks, char* output,
                                uint32_t capacity, ChildStatus& status,
                                UserOutputSink sink = nullptr, void* sink_ctx = nullptr,
-                               kos_user_exec_request_t* exec_request = nullptr);
+                               kos_user_exec_request_t* exec_request = nullptr,
+                               void (*compute)(Scheduler&, uint32_t) = nullptr);
             bool CanRequestUserExec();
             bool ConsumeCpuRecordGrant(uint32_t seconds);
             bool SubmitCpuAdminGrant();
@@ -215,6 +218,11 @@ namespace kos {
             // ipinfo: copies the report of the caller's launch (false: no grant)
             bool ReadUserIpinfo(kos_ipinfo_t* out);
             bool ReadUserGpuReport(kos_gpu_report_t* out);
+            int32_t SubmitGpuCompute(const kos_gpu_compute_request_t& req);
+            int32_t PollGpuCompute(kos_gpu_compute_reply_t& reply);
+            bool TakeGpuCompute(uint32_t child, kos_gpu_compute_request_t& req);
+            bool GpuComputeAlive(uint32_t child);
+            void CompleteGpuCompute(uint32_t child, const kos_gpu_compute_reply_t& reply);
             uint32_t ClaimUserEcho(bool start, bool trace, uint32_t destination, uint32_t method, uint8_t& ttl, uint32_t& map);
             int32_t CancelUserWithGrant(uint32_t pid);
             int32_t ControlUserWithGrant(uint32_t pid, uint32_t operation);

@@ -142,4 +142,8 @@ constexpr Entry BadGpuInventory{"badgpu", "/bin/badgpu.uelf", "", "", 1, Capabil
 static_assert(!ValidManifest(&BadGpuInventory, 1));
 
 static_assert(Resolve("/bin/gpuscene.uelf", true).entry->image == Image::Gpuscene);
+static_assert(Resolve("gpucompute", false).entry->capability == Capability::GpuCompute);
+static_assert(Resolve("/bin/gpucompute.uelf", true).entry->image == Image::Gpucompute);
+constexpr Entry BadCompute{"badcompute","/bin/badcompute.uelf","","",1,Capability::GpuCompute,Image::Gputri,Format::Elf32I386,true};
+static_assert(!ValidManifest(&BadCompute,1));
 static_assert(Resolve("gpuscene", false).entry->capability == Capability::None);
