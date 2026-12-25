@@ -182,5 +182,107 @@ class TextLoginSync(unittest.TestCase):
         self.assertEqual(actions[-1], ("ret",))
 
 
+class TextProcessSync(unittest.TestCase):
+    def setUp(self):
+        self.rows = [""] * 25
+        self.rows[12:20] = [
+            "   KOs System - text console", "  Sign in to continue", "",
+            "KOS login: root", "Password: ****", "Welcome to KOS Shell",
+            "PROTECTED: external programs run in Ring 3", "root@kos:/#"]
+        self.row, self.prompt, self.input = 19, terminal.ROOT_PROMPT, ""
+        self.actions = []
+        self.reject_login = False
+        self.drop_key = None
+        self.bad_output = False
+        self.residue = True
+
+    def screen(self):
+        return "\n".join(self.rows)
+
+    def type_text(self, ch):
+        self.actions.append(("type", ch))
+        if ch == self.drop_key:
+            return
+        self.input += ch
+        self.rows[self.row] = (self.prompt + self.input).rstrip()
+
+    def key(self, name):
+        self.actions.append((name,))
+        assert name == "ret"
+        value, self.input = self.input, ""
+        if value == "su user user":
+            if self.reject_login:
+                self.rows[20:23] = ["Authentication failed", "root@kos:/#", "user@kos:/$"]
+                self.row = 21
+            else:
+                self.rows[20:22] = ["Login successful", "user@kos:/$"]
+                self.row, self.prompt = 21, "user@kos:/$ "
+            if self.residue:
+                self.rows[24] = "                            del weights"
+        elif value == "clear":
+            self.rows = [self.prompt.rstrip()] + [""] * 24
+            self.row = 0
+        else:
+            # The output must appear after the echoed command, not in it.
+            self.rows[1:4] = ["WRONG" if self.bad_output else "permission denied",
+                              "[Ring 3 program finished with code 4]", self.prompt.rstrip()]
+            self.row = 3
+            if self.residue:
+                self.rows[24] = "                            del weights"
+
+    @staticmethod
+    def wait(predicate, description, seconds=25):
+        for _ in range(3):
+            if predicate():
+                return True
+        raise RuntimeError(description)
+
+    def session(self):
+        return terminal.TextProcessSession(self.screen, self.type_text, self.key)
+
+    def test_su_and_command_ignore_trailing_boot_residue(self):
+        with patch.object(terminal, "wait", side_effect=self.wait):
+            session = self.session()
+            session.switch_to_user()
+            self.assertFalse(self.screen().rstrip().splitlines()[-1].startswith("user@kos:"))
+            self.assertEqual(session.row, 21)
+            session.command("kill 1", "permission denied")
+            self.assertEqual(session.row, 3)
+            session.command("resume 1", "permission denied")
+            self.assertEqual(session.row, 3)
+        self.assertEqual(self.actions.count(("ret",)), 5)
+
+    def test_root_authentication_must_be_anchored(self):
+        self.rows[12] = "stale history"
+        with patch.object(terminal, "wait", side_effect=self.wait), self.assertRaisesRegex(
+                RuntimeError, "authenticated process-test"):
+            self.session()
+        self.assertEqual(self.actions, [])
+
+    def test_partial_su_input_is_never_submitted(self):
+        self.drop_key = "u"
+        with patch.object(terminal, "wait", side_effect=self.wait):
+            session = self.session()
+            with self.assertRaisesRegex(RuntimeError, "text command input"):
+                session.switch_to_user()
+        self.assertEqual(self.actions, [("type", "s"), ("type", "u")])
+
+    def test_failed_authentication_and_stale_user_prompt_are_not_success(self):
+        self.reject_login = True
+        with patch.object(terminal, "wait", side_effect=self.wait):
+            session = self.session()
+            with self.assertRaisesRegex(RuntimeError, "user session"):
+                session.switch_to_user()
+        self.assertEqual(self.actions.count(("ret",)), 1)
+
+    def test_output_must_be_new_and_not_echoed_command(self):
+        self.bad_output = True
+        with patch.object(terminal, "wait", side_effect=self.wait):
+            session = self.session()
+            with self.assertRaisesRegex(RuntimeError, "permission denied"):
+                session.command("echo permission denied", "permission denied")
+        self.assertEqual(self.actions.count(("ret",)), 2)
+
+
 if __name__ == "__main__":
     unittest.main()
