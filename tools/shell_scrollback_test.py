@@ -127,6 +127,47 @@ def submit_terminal_command(shot, type_text, key, first_tab, tab_index, value):
     key("ret")
 
 
+
+def vga_text(data):
+    """Decode the visible 80x25 VGA text cells, ignoring their attributes."""
+    if len(data) != 4000:
+        raise RuntimeError("Incomplete VGA text screen")
+    cells = data[::2]
+    return "\n".join(cells[i:i+80].decode("ascii", "replace").rstrip()
+                     for i in range(0, len(cells), 80))
+
+
+def text_login(screen, type_text, key):
+    """Log in once, only when the guest has acknowledged each input.
+
+    Serial boot messages precede the usable VGA login prompt and can also
+    interleave with other CPUs' logs. Match the last visible nonempty line,
+    not a historical prompt. Password feedback is masked by the guest.
+    """
+    deadline = time.monotonic() + 25
+
+    def expect(value, description, budget=25):
+        def match():
+            lines = screen().rstrip().splitlines()
+            return bool(lines) and lines[-1] == value.rstrip()
+        remaining = min(budget, deadline - time.monotonic())
+        if remaining <= 0:
+            raise RuntimeError(f"Timed out: {description}")
+        wait(match, description, remaining)
+
+    expect("KOS login:", "visible text login prompt")
+    for end, char in enumerate("root", 1):
+        type_text(char)
+        expect("KOS login: " + "root"[:end], "text login username echo", 5)
+    key("ret")
+    expect("Password:", "visible text password prompt")
+    for end, char in enumerate("root", 1):
+        type_text(char)
+        expect("Password: " + "*" * end, "text login masked password echo", 5)
+    key("ret")
+    expect(ROOT_PROMPT, "authenticated root prompt")
+
+
 @measured("test", "shell-scrollback")
 def run(iso, seed, graphical, temp, clock=False, tabs=False, trace_fd=None, trace_hops=None, trace_geo=None, demo=False, graphics_demos=False, scenario=None, top_panel=False, clear_shell=False, legacy=False):
     disk, serial, qmp, dump = (temp / n for n in ("scratch.img", "serial.log", "qmp.sock", "screen"))
@@ -217,11 +258,14 @@ def run(iso, seed, graphical, temp, clock=False, tabs=False, trace_fd=None, trac
                         for k in ("down",) * entry + ("ret",):
                             key(k)
                     if not graphical:
-                        wait(lambda: "Starting text shell" in log(), "text shell")
-                        time.sleep(0.7)
-                        for part in ("root", "root"):
-                            type_text(part)
-                            key("ret")
+                        def login_screen():
+                            q("pmemsave", val=0xB8000, size=4000, filename=str(dump))
+                            return vga_text(dump.read_bytes())
+                        try:
+                            text_login(login_screen, type_text, key)
+                        except RuntimeError:
+                            print("VGA at text login failure:\n" + login_screen(), flush=True)
+                            raise
                     else:
                         wait(lambda: "BOOT STAGE: Complete" in log(), "graphical boot", 55)
                         for k in ("tab", *"root", "ret"):
