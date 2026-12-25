@@ -91,7 +91,7 @@ class ShardTests(unittest.TestCase):
             self.assertEqual(set(items), baseline(cpus))
             self.assertEqual(len(items), len(set(items)))
         self.assertEqual({source for _, _, source, _, _ in shards.HOST}, BASELINE_HOST)
-        self.assertEqual(set(shards.UNITS), BASELINE_UNITS | {"ci_ring3_shards_test.py", "ci_selection_test.py", "ci_nightly_test.py"})
+        self.assertEqual(set(shards.UNITS), BASELINE_UNITS | {"ci_ring3_shards_test.py", "ci_selection_test.py", "ci_nightly_test.py", "ci_rollout_report_test.py"})
 
     def test_all_ten_execution_plans_in_both_image_modes(self):
         for reuse in (True, False):

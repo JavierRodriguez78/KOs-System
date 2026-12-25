@@ -309,6 +309,13 @@ CI run and the successful retry are recorded. KVM and physical e1000
 results are tracked separately in [#236](https://github.com/JavierRodriguez78/KOs-System/issues/236).
 The normal Docker/QEMU image does not enable these opt-in network fixtures.
 
+### CI validation and troubleshooting
+
+See the [CI rollout validation](kernel/docs/ci-rollout.md) for measured
+runner/latency costs, the retained Ring 3/NET coverage, reproducible
+full and documentation-only checks, selective retries and safe rollback.
+The final performance acceptance is tracked in [#466](https://github.com/JavierRodriguez78/KOs-System/issues/466).
+
 ## Running in QEMU
 
 The normal QEMU targets create `disk.img` on first run. Later builds,

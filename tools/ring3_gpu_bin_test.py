@@ -4,7 +4,8 @@ import os,re,sys,time,tempfile,subprocess
 from pathlib import Path
 sys.dont_write_bytecode=True
 from context_menu_test import wait
-from shell_scrollback_test import run,glyph_text_origin,FG,submit_terminal_command
+from shell_scrollback_test import (run, glyph_text_origin, FG, ROOT_PROMPT, TAB_ACCENT, TAB_WIDTH,
+    focused_terminal_input, submit_terminal_command)
 
 
 def compute_gui(shot,type_text,key,log,first):
@@ -65,6 +66,16 @@ int main(int argc,char** argv) {
         if self.mode=="display":return ["-device","virtio-gpu-pci"]
         return []
     def exercise(self,shot,qmp,type_text,key):
+        try:
+            self._exercise(shot,qmp,type_text,key)
+        except RuntimeError:
+            if self.mode not in ("text","foreign"):
+                evidence = Path(os.environ.get("KOS_CI_EVIDENCE_DIR", str(self.serial.parent)))
+                evidence.mkdir(parents=True, exist_ok=True)
+                qmp("screendump", filename=str(evidence / f"kos-gpu-bin-{self.mode}-{os.environ.get('KOS_QEMU_CPUS','2')}cpu-failed.ppm"))
+            raise
+
+    def _exercise(self,shot,qmp,type_text,key):
         def log():return self.serial.read_text(errors="replace")
         def enter(line):type_text(line);key("ret")
         def screen():
@@ -95,8 +106,45 @@ int main(int argc,char** argv) {
             text_cmd("/bin/gputri.uelf","needs the graphical desktop")
             text_cmd("/bin/gpucompute.uelf","gpucompute: done backend=CPU closed=1 (Ring 3)")
             return
+        # A created shell thread is not yet a focused terminal. Track the
+        # exact active tab/prompt and verify each character before Enter.
+        def park_pointer():
+            qmp("input-send-event", events=[
+                {"type":"abs","data":{"axis":"x","value":0}},
+                {"type":"abs","data":{"axis":"y","value":0}},
+            ])
+        park_pointer()
+        def find_first_tab():
+            frame=shot()
+            w,_,rgb=frame
+            needle=TAB_ACCENT*(TAB_WIDTH-1)
+            offset=rgb.find(needle)
+            while offset>=0:
+                if offset%3==0:
+                    pos=(offset//3%w,offset//3//w)
+                    if focused_terminal_input(frame,pos,0,""):
+                        return pos
+                offset=rgb.find(needle,offset+1)
+            return None
+        first=wait(find_first_tab,"focused first GPU terminal")
+        tab=0
+        prompt_text=ROOT_PROMPT
+        path_cols=()
+        def ready():
+            return focused_terminal_input(shot(),first,tab,"",prompt=prompt_text,
+                                          path_cols=path_cols)
         def gui_cmd(line,marker=None,timeout=40):
-            time.sleep(.4);at=len(log());enter(line)
+            nonlocal prompt_text,path_cols
+            at=len(log())
+            submit_terminal_command(shot,type_text,key,first,tab,line,
+                                    prompt=prompt_text,path_cols=path_cols)
+            if line=="cd /home/users/0":
+                prompt_text="root@kos:~# ";path_cols=(9,)
+                wait(ready,"GPU terminal home prompt")
+            elif line=="cd /home/examples":
+                prompt_text="root@kos:/home/examples# "
+                path_cols=tuple(range(len("root@kos:/home/"),len("root@kos:/home/examples")))
+                wait(ready,"GPU terminal examples prompt")
             if marker:wait(lambda:marker in log()[at:],line,timeout)
             return at
         def color(rgb,count=10):
@@ -111,10 +159,14 @@ int main(int argc,char** argv) {
             time.sleep(.15)
             for down in (True,False):
                 qmp("input-send-event",events=[{"type":"btn","data":{"button":"left","down":down}}]);time.sleep(.18)
+            # Do not let the mouse sprite obscure exact glyph/cursor checks.
+            park_pointer()
         def inventory():
             off=gui_cmd("gpuinfo","inventory complete (Ring 3)")
             m=re.search(r"gpuinfo: state=(\S+) contexts=(\d+) resources=(\d+) resource_kib=(\d+)",log()[off:])
-            assert m,log()[off:];return m[1],int(m[2]),int(m[3]),int(m[4])
+            assert m,log()[off:]
+            wait(ready,"GPU inventory prompt returned")
+            return m[1],int(m[2]),int(m[3]),int(m[4])
         if self.mode=="kcc":
             gui_cmd("cd /home/examples")
             gui_cmd("kcc-user --project -o /home/users/0/cubo.uelf ./cubo.c")
@@ -127,7 +179,6 @@ int main(int argc,char** argv) {
         expected="ready-3d" if self.mode=="virgl" else "display-only-or-failed" if self.mode=="display" else "absent"
         before=inventory();assert before[0]==expected,before
         if self.mode=="virgl":
-            first=wait(lambda:color("5eead4",115),"focused first tab")
             compute_gui(shot,type_text,key,log,first)
             assert inventory()==before,"compute resources left after closure"
         gui_cmd("cd /home/users/0")
@@ -139,11 +190,16 @@ int main(int argc,char** argv) {
         wait(lambda:color("36c8f2"),"triangle actually drawn",45)
         key("spc");wait(lambda:not color("36c8f2"),"triangle hides")
         key("spc");wait(lambda:color("36c8f2"),"triangle returns")
-        tx,ty=wait(lambda:color("5eead4",115),"terminal tab bar")
+        tx,ty=first
         shells=log().count("Threaded shell created")
         click(tx+126,ty-10)
         wait(lambda:log().count("Threaded shell created")>shells,"second terminal tab")
-        time.sleep(.6)
+        # Select the actual second tab after it exists and put keyboard focus
+        # on its client. The first tab is intentionally still waiting on gputri.
+        tab=1;prompt_text=ROOT_PROMPT;path_cols=()
+        click(tx+TAB_WIDTH+16,ty-10)
+        click(tx+30,ty+20)
+        wait(ready,"focused second GPU terminal")
         gui_cmd(f"run-kcc-user /home/users/0/gpucheck.uelf {owner}")
         wait(lambda:glyph_text_origin(shot(),"PU FOREIGN DENIED PASS",FG),"private ELF denied both inventory and foreign window",45)
         assert color("36c8f2"),"other process changed the first triangle"
@@ -156,8 +212,9 @@ int main(int argc,char** argv) {
         wait(lambda:"gputri: closed cleanly" in log()[at:],"first triangle closed")
         wait(lambda:not color("36c8f2"),"clean window removal")
         # Return to second tab (or click the terminal) before collecting resources.
-        tx,ty=wait(lambda:color("5eead4",115),"active terminal")
-        click(tx+20,ty-10)
+        click(tx+TAB_WIDTH+16,ty-10)
+        click(tx+30,ty+20)
+        wait(ready,"second GPU terminal after first window closes")
         after=inventory()
         assert after[1:]==before[1:],(before,during,after)
         if self.mode!="virgl":gui_cmd("gputri --hardware","gputri: no renderer")
