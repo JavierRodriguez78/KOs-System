@@ -41,15 +41,15 @@ for an off-link target). Off-link private, CGNAT, local-self, loopback,
 link-local, broadcast and multicast destinations remain refused. The
 diagnostic role is still restricted to the verified foreground root
 application; it cannot send application payloads, listen or resolve DNS.
-The default list is 12 common ports; explicit lists accept up to 16 unique
-TCP ports. UDP, address ranges, parallel scanning, and active protocol
+The default list is 32 common ports; explicit lists accept up to 32 unique
+TCP ports, space or comma separated (e.g. `22,80,443,8443`). UDP, address ranges, parallel scanning, and active protocol
 identification are outside this diagnostic profile.
 
 While it runs, the panel shows a progress bar with the port being checked,
 the elapsed time and a spinner (also on the row being probed), so a silent
 port that waits for its timeout is visibly still in progress. When it
 finishes, a summary line counts the ports and the open, closed and silent
-ones (`12 ports in 1.4 s: 2 open, 10 closed, 0 no reply`); the text output
+ones (`32 ports in 5.4 s: 2 open, 30 closed, 0 no reply`); the text output
 ends with the same line. If the kernel refuses the target, the view says
 "Stopped" instead of "Complete", marks remaining ports SKIPPED and explains
 a missing IPv4 configuration, gateway, or scope/authorization problem.
@@ -58,7 +58,7 @@ allowed local scope; the guest can reach public destinations through its
 virtual gateway if the host routing/NAT permits it.
 
 In the graphical desktop, a separate native Ring 3 window shows progress,
-all sixteen possible rows, final summary and the same state colors. Q,
+up to fifteen rows per page, with Up/Down and PageUp/PageDown navigation after completion, final summary and the same state colors. Q,
 Escape or the window close button exits or cancels an active probe. No
 result table is dumped into the graphical terminal afterward. In text
 mode the existing kcurses interface remains; `--text` explicitly requests
@@ -78,6 +78,15 @@ OBSERVED means a recognizable unsolicited greeting (if received); no
 application data is sent, and raw banners are not printed. Port 22 or an
 SSH greeting does not establish that SFTP is enabled. Port 443 does not
 prove HTTPS; an HTTPS service usually waits for a TLS client hello.
+
+The OS hint summarizes explicit, complete printable OpenSSH identification
+lines from successful connections, e.g. an Ubuntu or Debian package label,
+OpenSSH_for_Windows, or BSD/Darwin tokens. The source port(s) are shown.
+Generic SSH, port numbers alone, silence and truncated greetings yield
+Unknown; incompatible hints yield Mixed hints. Host OS is not established by
+this evidence: proxies, containers or misleading greetings are possible.
+No active fingerprint probes, raw packets, queries or application payloads
+are added, and raw greetings are never displayed.
 
 Verification uses isolated synthetic QEMU e1000 peers (on-link and a
 routed documentation IPv4 address), a scripted SSH greeting, TCP refusal

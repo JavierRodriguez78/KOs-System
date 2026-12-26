@@ -67,7 +67,7 @@ KOS_HELP_ENTRY("pipes", "IPC", "Ring 3; ambas consolas", "Lista solo las tuberia
 KOS_HELP_ENTRY("player", "Multimedia", "Escritorio grafico; audio compatible", "Abre el reproductor de musica WAV y Ogg.", "player", "player", AUTO)
 KOS_HELP_ENTRY("playogg", "Multimedia", "Audio compatible; lectura autorizada", "Reproduce un archivo Ogg Vorbis.", "playogg <archivo.ogg>", "playogg cancion.ogg", AUTO)
 KOS_HELP_ENTRY("playwav", "Multimedia", "Audio compatible; lectura autorizada", "Reproduce un archivo de audio WAV compatible.", "playwav <archivo.wav>", "playwav tono.wav", AUTO)
-KOS_HELP_ENTRY("portcheck", "Red", "Root; imagen normal; Ring 3", "Comprueba puertos TCP de una IPv4 publica o privada local autorizada, con ventana grafica o kcurses.", "portcheck [--text] IPV4 [PORT ...]", "portcheck 192.168.1.10 22 80 443", AUTO)
+KOS_HELP_ENTRY("portcheck", "Red", "Root; imagen normal; Ring 3", "Comprueba hasta 32 puertos TCP de una IPv4 autorizada; indica el SO probable por saludo SSH, sin garantias.", "portcheck [--text] IPV4 [PORT[,PORT] ...]", "portcheck 192.168.1.10 22 80 443", AUTO)
 KOS_HELP_ENTRY("process_monitor_app", "Procesos", "Ring 3; solo lectura", "Alias de top para abrir el monitor de procesos propios.", "process_monitor_app [-n muestras] [-d decimas]", "process_monitor_app -n 2", AUTO)
 KOS_HELP_ENTRY("ps", "Procesos", "Ring 3", "Muestra los procesos propios del UID, con PID, CPU, estado y tiempo.", "ps", "ps", AUTO)
 KOS_HELP_ENTRY("pwd", "Archivos", "Ring 3; lectura", "Imprime el directorio de trabajo actual.", "pwd", "pwd", AUTO)

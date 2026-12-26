@@ -14,7 +14,7 @@ enum pc_phase { PC_RUNNING, PC_COMPLETE, PC_STOPPED };
 typedef struct {
     pc_row *rows; unsigned count, offset, done, current, spin, phase, panel;
     const char *ip; uint32_t start_ms, end_ms, window;
-    unsigned draw_failed;
+    unsigned draw_failed, os_hints, os_sources, os_first_port;
     char reason[80], hint[80];
 } pc_view;
 static const char* pc_state(unsigned s) {
@@ -83,10 +83,23 @@ static void pc_summary(const pc_view*v,char*b){
     pc_cat_num(b,&n,open);pc_cat(b,&n," open, ");pc_cat_num(b,&n,closed);pc_cat(b,&n," closed, ");
     pc_cat_num(b,&n,silent);pc_cat(b,&n," no reply");
 }
-/* Private Ring 3 window: 320x240 pixels, the current user graphics limit.
-   Render the same rows as kcurses, all sixteen visible at once. */
+static void pc_os_summary(const pc_view*v,char*b){
+    unsigned n=0;b[0]=0;pc_cat(b,&n,"OS hint: ");
+    pc_cat(b,&n,portcheck_os_label(v->os_hints));
+    if(v->os_sources){
+        pc_cat(b,&n," (SSH:");pc_cat_num(b,&n,v->os_first_port);
+        if(v->os_sources>1){pc_cat(b,&n," +");pc_cat_num(b,&n,v->os_sources-1);}
+        pc_cat(b,&n,")");
+    }
+}
+static void pc_scroll(pc_view*v,int delta,unsigned visible){
+    const unsigned max=v->count>visible?v->count-visible:0;
+    int offset=(int)v->offset+delta;
+    v->offset=(unsigned)(offset<0?0:offset>(int)max?(int)max:offset);
+}
+/* Private Ring 3 window: 320x240 pixels; scroll bounded rows. */
 extern const uint8_t pc_font[96][8] __asm__("_ZN3kos3gfx13kFont8x8BasicE");
-enum { PC_W=KOS_USER_GFX_WIDTH, PC_H=KOS_USER_GFX_HEIGHT };
+enum { PC_W=KOS_USER_GFX_WIDTH, PC_H=KOS_USER_GFX_HEIGHT, PC_GUI_ROWS=15 };
 static uint32_t pc_pixels[PC_W*PC_H];
 static void pc_rect(unsigned x,unsigned y,unsigned w,unsigned h,uint32_t color){
     for(unsigned ry=y;ry<y+h&&ry<PC_H;++ry)
@@ -138,8 +151,8 @@ static void pc_gdraw(pc_view*v){
     pc_rect(0,58,PC_W,12,0x273b50);
     pc_gtext(4,60,"PORT",5,ink);pc_gtext(48,60,"STATE",9,ink);
     pc_gtext(124,60,"EXPECTED",10,ink);pc_gtext(208,60,"OBSERVED",14,ink);
-    for(unsigned i=0;i<v->count;++i){
-        const pc_row*r=&v->rows[i];unsigned y=71+i*9;
+    for(unsigned i=0;i<PC_GUI_ROWS&&v->offset+i<v->count;++i){
+        const pc_row*r=&v->rows[v->offset+i];unsigned y=71+i*9;
         if(i&1)pc_rect(0,y,PC_W,9,0x192331);
         n=0;line[0]=0;pc_cat_num(line,&n,r->port);
         pc_gtext(4,y,line,5,ink);pc_gtext(48,y,pc_short_state(r->state),9,pc_gcolor(r->state));
@@ -150,7 +163,16 @@ static void pc_gdraw(pc_view*v){
         }else pc_gtext(208,y,r->observed?r->observed:"-",14,ink);
     }
     if(v->phase==PC_STOPPED)pc_gwrap(218,v->hint,muted);
-    else pc_gtext(8,222,"Expected != proof; no reply != closed",38,muted);
+    else {
+        pc_os_summary(v,line);pc_gtext(8,208,line,38,accent);
+        n=0;line[0]=0;
+        pc_cat_num(line,&n,v->offset+1);pc_cat(line,&n,"-");
+        pc_cat_num(line,&n,v->count-v->offset>PC_GUI_ROWS?v->offset+PC_GUI_ROWS:v->count);
+        pc_cat(line,&n,"/");pc_cat_num(line,&n,v->count);
+        if(v->count>PC_GUI_ROWS)pc_cat(line,&n,"  Up/Down, PgUp/PgDn");
+        pc_gtext(8,219,line,38,muted);
+        pc_gtext(8,230,"OS is hint only; no reply != closed",38,muted);
+    }
     const kos_gfx_surface_t surface={sizeof(surface),KOS_GFX_FORMAT_XRGB8888,
         PC_W,PC_H,PC_W*4,sizeof(pc_pixels),pc_pixels};
     if(call(KOS_SC_GFX_PRESENT,v->window,(uint32_t)&surface,sizeof(surface))<0)v->draw_failed=1;
@@ -169,6 +191,14 @@ static int pc_stopped(pc_view*v){
         if(ev.type==KOS_GFX_EVENT_KEY_DOWN&&(ev.key=='q'||ev.text=='q'||ev.text=='Q'||
            ev.key==KOS_GFX_KEY_ESCAPE||
            (ev.key=='c'&&(ev.modifiers&KOS_GFX_MOD_CTRL))))return 1;
+        if(ev.type==KOS_GFX_EVENT_KEY_DOWN&&v->phase!=PC_RUNNING){
+            unsigned prev=v->offset;
+            if(ev.key==KOS_GFX_KEY_UP)pc_scroll(v,-1,PC_GUI_ROWS);
+            if(ev.key==KOS_GFX_KEY_DOWN)pc_scroll(v,1,PC_GUI_ROWS);
+            if(ev.key==KOS_GFX_KEY_PAGEUP)pc_scroll(v,-PC_GUI_ROWS,PC_GUI_ROWS);
+            if(ev.key==KOS_GFX_KEY_PAGEDOWN)pc_scroll(v,PC_GUI_ROWS,PC_GUI_ROWS);
+            if(prev!=v->offset)pc_gdraw(v);
+        }
     }
     return 0;
 }
@@ -215,7 +245,10 @@ static void pc_draw(pc_view*v) {
     }
     if(info.rows>=2){
         if(v->phase==PC_STOPPED)kcurses_text(&console_surface,1,info.rows-2,v->hint,0x07);
-        else kcurses_text(&console_surface,1,info.rows-2,"Expected != verified. No reply is not closed.",0x08);
+        else {
+            kcurses_text(&console_surface,1,info.rows-2,"Expected != verified. No reply is not closed.",0x08);
+            pc_os_summary(v,line);kcurses_text(&console_surface,1,info.rows-1,line,0x0b);
+        }
     }
     (void)kcurses_present(&console_surface);
 }
@@ -256,19 +289,10 @@ static int pc_poll(pc_view*v,uint32_t h,kos_user_tcp_result_t*r,unsigned ticks){
     }
     return KOS_SC_E_TIMEOUT;
 }
-static int pc_port(const char* s,uint16_t*out){
-    if(!s||!*s)return 0;
-    unsigned n=0;
-    for(;*s;s++){
-        if(*s<'0'||*s>'9')return 0;
-        n=n*10u+(unsigned)(*s-'0');if(n>65535)return 0;
-    }
-    if(!n)return 0;
-    *out=(uint16_t)n;return 1;
-}
 int main(int argc,char**argv){
-    const char*usage="Usage: portcheck [--text] IPV4 [PORT ...]\n"
-        "One on-link private or routed public IPv4; max 16 unique TCP ports.\n"
+    const char*usage="Usage: portcheck [--text] IPV4 [PORT[,PORT] ...]\n"
+        "One on-link private or routed public IPv4; max 32 unique TCP ports.\n"
+        "Defaults: 32 common TCP ports. OS: unverified SSH greeting hint only.\n"
         "Check only authorized targets; Q cancels.\n"
         "Requires a root foreground shell and trusted entropy.\n";
     int at=1,text=0;
@@ -279,17 +303,17 @@ int main(int argc,char**argv){
         return emit(usage)&&emit("Execution: Ring 3 (CPL3)\n")?0:1;
     if(at<argc&&eq(argv[at],"--text")){text=1;++at;}
     uint32_t ip;
-    if(at==argc||!parse_ipv4(argv[at],&ip)||argc-at-1>16){emit(usage);return 1;}
+    if(at==argc||!parse_ipv4(argv[at],&ip)){emit(usage);return 1;}
     const char*ip_text=argv[at++];
-    pc_row rows[16]={0};unsigned count=0;
-    static const uint16_t defaults[]={21,22,23,25,53,80,110,143,443,445,3389,8080};
-    if(at==argc){count=sizeof(defaults)/sizeof(defaults[0]);for(unsigned i=0;i<count;i++)rows[i].port=defaults[i];}
-    else for(;at<argc;at++){
-        uint16_t p;
-        if(!pc_port(argv[at],&p)){emit(usage);return 1;}
-        for(unsigned j=0;j<count;j++)if(rows[j].port==p){emit("portcheck: duplicate port\n");return 1;}
-        rows[count++].port=p;
+    pc_row rows[PORTCHECK_MAX_PORTS]={0};unsigned count=0;
+    uint16_t selected[PORTCHECK_MAX_PORTS]={0};
+    if(at==argc){count=PORTCHECK_MAX_PORTS;for(unsigned i=0;i<count;++i)selected[i]=portcheck_defaults[i];}
+    else for(;at<argc;++at){
+        if(!portcheck_append_ports(argv[at],selected,&count)){
+            emit("portcheck: invalid, duplicate or excessive ports\n");emit(usage);return 1;
+        }
     }
+    for(unsigned i=0;i<count;++i)rows[i].port=selected[i];
     kos_top_panel_info_t info;
     pc_view v={0};
     v.rows=rows;v.count=count;v.ip=ip_text;
@@ -301,7 +325,7 @@ int main(int argc,char**argv){
         if(h<=0){emit("portcheck: cannot open graphical window\n");return 1;}
         v.window=(uint32_t)h;v.panel=1;
     }else v.panel=!text&&kcurses_query(&info)==KOS_SC_OK&&info.rows>=8;
-    unsigned visible=v.window?count:v.panel?info.rows-6:0,stopped=0,unavailable=0;
+    unsigned visible=v.window?PC_GUI_ROWS:v.panel?info.rows-6:0,stopped=0,unavailable=0;
     v.start_ms=pc_now();
     if(!v.panel){
         emit("Checking ");pc_decimal(count);emit(count==1?" TCP port on ":" TCP ports on ");
@@ -325,8 +349,14 @@ int main(int argc,char**argv){
             int32_t re=kos_tcp_read((uint32_t)h,300,96);
             if(!re){
                 re=pc_poll(&v,(uint32_t)h,&r,60);
-                if(!re&&r.result>0&&r.count==(uint32_t)r.result&&r.count<=96)
+                if(!re&&r.result>0&&r.count==(uint32_t)r.result&&r.count<=96){
                     rows[i].observed=portcheck_observed(r.bytes,r.count);
+                    unsigned hint=portcheck_os_hint(r.bytes,r.count);
+                    if(hint){
+                        if(!v.os_sources)v.os_first_port=rows[i].port;
+                        v.os_hints|=hint;++v.os_sources;
+                    }
+                }
                 if(re==KOS_SC_E_CANCELLED)stopped=1;
             }
         }else if(portcheck_retryable_open(e)){rows[i].state=PC_BUSY;rows[i].error=e;}
@@ -355,15 +385,19 @@ int main(int argc,char**argv){
         for(;;){
             int32_t k=kcurses_key();
             if(k=='q'||k=='Q'||k==3||k=='\r'||k=='\n'||k==27)break;
-            if(k==(uint8_t)KOS_KEY_UP&&v.offset)v.offset--;
-            if(k==(uint8_t)KOS_KEY_DOWN&&v.offset+visible<count)v.offset++;
-            if(k==(uint8_t)KOS_KEY_UP||k==(uint8_t)KOS_KEY_DOWN)pc_draw(&v);
+            unsigned previous=v.offset;
+            if(k==(uint8_t)KOS_KEY_UP)pc_scroll(&v,-1,visible);
+            if(k==(uint8_t)KOS_KEY_DOWN)pc_scroll(&v,1,visible);
+            if(k==(uint8_t)KOS_KEY_PAGEUP)pc_scroll(&v,-(int)visible,visible);
+            if(k==(uint8_t)KOS_KEY_PAGEDOWN)pc_scroll(&v,(int)visible,visible);
+            if(v.offset!=previous)pc_draw(&v);
             if(!ping_sleep(1))break;
         }
     }
     if(v.panel){for(unsigned i=0;i<v.done;i++)pc_text(&rows[i]);}
     if(unavailable){emit("portcheck: ");emit(v.reason);emit("\nportcheck: ");emit(v.hint);emit("\n");}
-    else if(!stopped){char line[80];pc_summary(&v,line);emit(line);emit("\n");}
+    else if(!stopped){char line[80];pc_summary(&v,line);emit(line);emit("\n");
+        pc_os_summary(&v,line);emit(line);emit("\n");}
     if(stopped)emit("portcheck: cancelled\n");
     emit("Expected service is conventional; observed is passive evidence only.\n");
     return stopped||unavailable?1:0;

@@ -15,12 +15,15 @@ from shell_scrollback_test import (run, glyph_text_origin, TAB_ACCENT, TAB_WIDTH
                                    focused_terminal_input, submit_terminal_command, vga_text)
 from context_menu_test import wait
 
+DEFAULT_PORTS=(21,22,23,25,53,80,110,111,135,139,143,389,443,445,465,587,
+               631,636,993,995,1433,2049,3306,3389,5432,5900,6379,8000,8080,8443,8888,9090)
 class Fixture(Peer):
-    def __init__(self, routed=False):
+    def __init__(self, routed=False, expanded=False):
         super().__init__(web=routed)
         self.routed = routed
         self.gateway_arp = 0
-        self.ports = (22, 23, 443)
+        self.ports = DEFAULT_PORTS if expanded else (22, 23, 443)
+        self.probed=set()
         self.sent = False
         self.closed = False
         self.silent = False
@@ -39,7 +42,8 @@ class Fixture(Peer):
             assert frame[:6] == ROUTER_MAC, "public target must use gateway MAC"
         assert checksum(LOCAL+self.ip+struct.pack("!BBH",0,6,len(seg))+seg)==0
         assert len(seg)==(offset>>4)*4, "unexpected application payload"
-        if port == 23:
+        if flags&2:self.probed.add(port)
+        if port not in (22,443):
             if flags & 2:
                 self.closed = True
                 return self.tcp_reply(mac, port, source, 0, seq+1, 0x14)
@@ -51,7 +55,7 @@ class Fixture(Peer):
         result = super().override(frame)
         if flags == 0x10 and not self.sent:
             flow = self.flows[port]
-            banner = b"SSH-2.0-KOsFixture\r\n"
+            banner = b"SSH-2.0-OpenSSH_9.2p1 Debian-2+deb12u7\r\n"
             self.sent = True
             result = self.tcp_reply(mac, port, source, flow["send"], flow["recv"], 0x18, banner)
             flow["send"] = (flow["send"]+len(banner)) & MASK
@@ -98,6 +102,7 @@ class Scenario:
             pos=raw[::2].find(word.encode())
             assert pos>=0 and raw[pos*2+1]&15==color, (word,color)
         assert "3 ports in " in s and ": 1 open, 1 closed, 1 no reply" in s, s
+        assert "OS hint: Debian/Linux (SSH:22)" in s,s
         key("q")
         visible("Expected service is conventional")
         command("/bin/portcheck.uelf --text 10.1.2.3 80")
@@ -134,6 +139,7 @@ class GraphicalScenario(Scenario):
         key("ret")
         wait(lambda:shown("Complete - Q or Esc exits","55ffff"),"graphical completion",30)
         key("ret")
+        wait(lambda:shown("OS hint: Debian/Linux (SSH:22)","55ffff"),"SSH OS hint",10)
         for word,colour in (("OPEN","55ff55"),("CLOSED","ff5555"),("NO REPLY","ffff55"),("SSH/SFTP","cbd5e1")):
             wait(lambda:shown(word,colour),word,10)
         # Native content uses the 8x8 font rather than the terminal's
@@ -149,6 +155,46 @@ class GraphicalScenario(Scenario):
         assert not glyph_text_origin(shot(),"Expected service is conventional",bytes.fromhex("cbd5e1"))
         self.completed.set()
 
+
+class ExpandedScenario(GraphicalScenario):
+    def exercise(self,shot,qmp,type_text,key):
+        def shown(word, colour="cbd5e1"):
+            return glyph_text_origin(shot(),word,bytes.fromhex(colour),step_y=1)
+        first=self.focus(shot,qmp)
+        submit_terminal_command(shot,type_text,key,first,0,f"portcheck {self.target}")
+        wait(lambda:shown("Complete - Q or Esc exits","55ffff"),"32 port completion",90)
+        wait(lambda:shown("9090"),"last default port",20)
+        wait(lambda:shown("18-32/32","8899ac"),"last result page",20)
+        wait(lambda:shown("OS hint: Debian/Linux (SSH:22)","55ffff"),"OS hint persists after scrolling",20)
+        key("pgup");key("pgup")
+        wait(lambda:shown("1-15/32","8899ac"),"first result page",20)
+        wait(lambda:shown("SSH/SFTP"),"first page retains SSH evidence",20)
+        key("down");wait(lambda:shown("2-16/32","8899ac"),"one-row scrolling",15)
+        key("pgdn");wait(lambda:shown("17-31/32","8899ac"),"page-down scrolling",15)
+        key("q");wait(lambda:focused_terminal_input(shot(),first,0,""),"restored terminal",20)
+        self.completed.set()
+
+class ExpandedTextScenario(Scenario):
+    def exercise(self,_shot,qmp,type_text,key):
+        def screen():
+            qmp("pmemsave",val=0xb8000,size=4000,filename=str(self.vga))
+            return vga_text(self.vga.read_bytes())
+        wait(lambda:screen().rstrip().endswith("root@kos:/#"),"root prompt")
+        # A malformed list must stop before any probe.
+        type_text(f"portcheck {self.target} 22,22");key("ret")
+        wait(lambda:"invalid, duplicate or excessive ports" in screen(),"reject duplicate",20)
+        wait(lambda:screen().rstrip().endswith("root@kos:/#"),"root prompt")
+        type_text("clear");key("ret")
+        wait(lambda:"invalid, duplicate" not in screen() and "@kos:" in screen(),"fresh prompt")
+        type_text(f"portcheck {self.target} 21,22,23,25,53,80,110,111,135,139,143,389,443,445,465,587 631,636,993,995,1433,2049,3306,3389,5432,5900,6379,8000,8080,8443,8888,9090")
+        key("ret")
+        wait(lambda:"Complete - Up/Down, Q exits" in screen(),"32 ports completed",90)
+        assert "OS hint: Debian/Linux (SSH:22)" in screen(),screen()
+        assert "9090" in screen(),screen()
+        key("pgup");key("pgup")
+        wait(lambda:"SSH/SFTP" in screen(),"first rows after pageup",20)
+        key("q");wait(lambda:"32 ports in " in screen() and "1 open, 30 closed, 1 no reply" in screen(),"exact summary",30)
+        self.completed.set()
 
 class CancelScenario(GraphicalScenario):
     def __init__(self,fixture):
@@ -276,6 +322,15 @@ if __name__=="__main__":
                     assert fixture.sent and fixture.closed and fixture.silent
                     if routed: assert fixture.gateway_arp and not fixture.arp
                     print(f"Portcheck: PASS ({cpu} vCPU, {'native-window' if graphical else 'kcurses'}, {'routed' if routed else 'LAN'}, open/closed/no reply, passive SSH)",flush=True)
+            for graphical in (False,True):
+                if os.environ.get("PORTCHECK_GUI_ONLY") and not graphical:continue
+                fixture=Fixture(False,expanded=True)
+                scenario=ExpandedScenario(False) if graphical else ExpandedTextScenario(False)
+                with tempfile.TemporaryDirectory(prefix="portcheck-expanded-") as vm, trace_fixture(dns_queries=[],guest_completed=scenario.completed,frame_override=fixture.override) as (fd,_):
+                    run(trusted,seed,graphical,Path(vm),trace_fd=fd,scenario=scenario)
+                assert fixture.probed==set(DEFAULT_PORTS),fixture.probed
+                assert fixture.sent and fixture.closed and fixture.silent
+                print(f"Expanded portcheck: PASS ({cpu} vCPU, {'native-window' if graphical else 'kcurses'}, 32 ports, OS hint, scroll)",flush=True)
             fixture=Fixture(True)
             scenario=CancelScenario(fixture)
             with tempfile.TemporaryDirectory(prefix="portcheck-cancel-") as vm, trace_fixture(dns_queries=[],guest_completed=scenario.completed,frame_override=fixture.override) as (fd,_):

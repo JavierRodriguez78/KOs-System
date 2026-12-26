@@ -5,6 +5,7 @@
 #include <cstring>
 #include <cassert>
 #include <cstdio>
+#include <initializer_list>
 using namespace kos::net;
 using namespace kos::process;
 constexpr uint32_t local=0x0a00024du,mask=0xffffff00u,gateway=0x0a000202u,peer=0x0a000264u;
@@ -88,7 +89,38 @@ static_assert(!AllowsIpinfoEndpoint(UserNetworkGrant{1u,0,rdap,{0,0,0}}, 0, 443)
 static void banner(const char*s,const char*expected){
     assert(!std::strcmp(portcheck_observed(reinterpret_cast<const unsigned char*>(s),std::strlen(s)),expected));
 }
+static unsigned hint(const char *s){return portcheck_os_hint(reinterpret_cast<const unsigned char*>(s),std::strlen(s));}
 int main(){
+    unsigned count=0;uint16_t ports[PORTCHECK_MAX_PORTS]{};
+    assert(portcheck_append_ports("22,80,443",ports,&count)&&count==3&&ports[2]==443);
+    assert(portcheck_append_ports("65535",ports,&count)&&count==4);
+    for(const char* bad:{"0","65536","22","80,9000","23,","23,,24","23-24","00000000001","-1","1x",""}) {
+        unsigned before=count;assert(!portcheck_append_ports(bad,ports,&count)&&count==before);
+    }
+    for(unsigned i=1;i<=28;++i)if(i!=22){char buf[6];std::snprintf(buf,sizeof(buf),"%u",i);assert(portcheck_append_ports(buf,ports,&count));}
+    assert(portcheck_append_ports("29",ports,&count)&&count==PORTCHECK_MAX_PORTS);
+    assert(!portcheck_append_ports("30",ports,&count));
+    for(unsigned i=0;i<PORTCHECK_MAX_PORTS;++i){
+        assert(std::strcmp(portcheck_expected(portcheck_defaults[i]),"?"));
+        for(unsigned j=0;j<i;++j)assert(portcheck_defaults[i]!=portcheck_defaults[j]);
+    }
+    assert(hint("SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu1\r\n")==PC_OS_UBUNTU);
+    assert(hint("SSH-2.0-OpenSSH_9.2p1 Debian-2+deb12u7\r\n")==PC_OS_DEBIAN);
+    assert(hint("SSH-2.0-OpenSSH_for_Windows_9.5\r\n")==PC_OS_WINDOWS);
+    assert(hint("SSH-2.0-OpenSSH_9.2 FreeBSD-20231006\r\n")==PC_OS_FREEBSD);
+    assert(hint("SSH-2.0-OpenSSH_9.2 OpenBSD\r\n")==PC_OS_OPENBSD);
+    assert(hint("SSH-2.0-OpenSSH_9.2 Darwin\r\n")==PC_OS_DARWIN);
+    assert(hint("SSH-2.0-OpenSSH_9.2\r\n")==0);
+    assert(hint("SSH-2.0-OpenSSH_9.2 Debian")==0);
+    assert(hint("SSH-2.0-OpenSSH_9.2 NotDebian\r\n")==0);
+    assert(hint("SSH-2.0-Dropbear Debian\r\n")==0);
+    assert(hint("220 Windows FTP ready\r\n")==0);
+    assert(hint("SSH-2.0-OpenSSH_9.2 Debian\x1b\r\n")==0);
+    assert(hint("SSH-2.0-OpenSSH_for_WindowsFake\r\n")==0);
+    assert(hint("SSH-2.0-OpenSSH_9.2 Debian Windows\r\n")==PC_OS_DEBIAN);
+    assert(!std::strcmp(portcheck_os_label(PC_OS_WINDOWS|PC_OS_DEBIAN),"Mixed hints"));
+    assert(!std::strcmp(portcheck_os_label(0),"Unknown"));
+
     // One foreground owner can have one stream. Revocation does not
     // release that slot until the worker has disposed of the PCB.
     UserTcpMailbox box;
