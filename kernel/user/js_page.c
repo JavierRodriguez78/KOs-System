@@ -10,8 +10,10 @@ static struct js_page_limits page;
 static JSRuntime *rt;
 static JSContext *ctx;
 static uint64_t started, spent;          /* ms: this script's start, earlier scripts' total */
+static uint32_t limit_ms;                /* the page's time, or a task's (#167) */
 static int timed_out, out_of_memory;
 static void (*setup_hook)(JSContext *);
+static void (*close_hook)(JSContext *);
 
 /* Calls fn(arg) with the stack pointer at top; returns on the caller's stack */
 void kos_js_call_on_stack(void (*fn)(void *), void *arg, void *top);
@@ -39,7 +41,7 @@ static void on_page_stack(void (*fn)(void *), void *arg) {
 
 static int interrupt(JSRuntime *r, void *opaque) {
     (void)r; (void)opaque;
-    if (page.now_ms && spent + (page.now_ms() - started) >= page.time_ms) timed_out = 1;
+    if (page.now_ms && spent + (page.now_ms() - started) >= limit_ms) timed_out = 1;
     return timed_out;
 }
 
@@ -93,6 +95,7 @@ static void open_on_stack(void *arg) {
 int js_page_open(const struct js_page_limits *limits) {
     page = *limits;
     started = spent = 0;
+    limit_ms = page.time_ms;
     timed_out = out_of_memory = 0;
     kos_js_fpu_double();
     kos_js_heap_init(page.heap, page.heap_bytes);
@@ -166,6 +169,16 @@ static enum js_page_result failure(struct run *r) {
     return JS_PAGE_THROWN;
 }
 
+/* The promise jobs queued so far: 0, or -1 if one threw */
+static int drain_jobs(void) {
+    for (;;) {
+        JSContext *job;
+        const int done = JS_ExecutePendingJob(rt, &job);
+        if (done == 0) return 0;
+        if (done < 0) return -1;
+    }
+}
+
 static void run_on_stack(void *arg) {
     struct run *r = arg;
     JS_UpdateStackTop(rt);
@@ -191,14 +204,8 @@ static void run_on_stack(void *arg) {
     js_free(ctx, text);
     if (JS_IsException(v)) { r->result = failure(r); return; }
     JS_FreeValue(ctx, v);
-    /* The promise jobs it queued (there is no event loop beyond them) */
-    for (;;) {
-        JSContext *job;
-        const int done = JS_ExecutePendingJob(rt, &job);
-        if (done == 0) break;
-        if (done < 0) { r->result = failure(r); return; }
-    }
-    r->result = JS_PAGE_OK;
+    /* The promise jobs it queued (the microtasks) */
+    r->result = drain_jobs() ? failure(r) : JS_PAGE_OK;
 }
 
 enum js_page_result js_page_run(const char *source, uint32_t length, const char *name,
@@ -222,8 +229,52 @@ enum js_page_result js_page_run(const char *source, uint32_t length, const char 
 
 uint32_t js_page_elapsed_ms(void) { return (uint32_t)spent; }
 
+/* --- a task (#167) ---------------------------------------------------------- */
+
+struct task {
+    int (*fn)(JSContext *, void *);
+    void *arg;
+    struct run r;
+};
+
+static void task_on_stack(void *arg) {
+    struct task *t = arg;
+    JS_UpdateStackTop(rt);
+    if (t->fn(ctx, t->arg) < 0) { t->r.result = failure(&t->r); drain_jobs(); return; }
+    t->r.result = drain_jobs() ? failure(&t->r) : JS_PAGE_OK;
+}
+
+enum js_page_result js_page_task(int (*fn)(JSContext *, void *), void *arg, uint32_t budget_ms,
+                                 const char *name, char *message, uint32_t cap) {
+    if (cap) message[0] = 0;
+    if (!ctx) {
+        copy_text(message, cap, "the script engine could not start");
+        return JS_PAGE_BROKEN;
+    }
+    if (timed_out) {
+        copy_text(message, cap, "the page's time limit was already used up");
+        return JS_PAGE_TIME;
+    }
+    struct task t = {fn, arg, {0, name ? name : "task", 0, 0, message, cap, JS_PAGE_BROKEN}};
+    /* Its own time, apart from the page's scripts' total */
+    const uint64_t page_spent = spent;
+    const uint32_t page_limit = limit_ms;
+    spent = 0;
+    limit_ms = budget_ms;
+    started = page.now_ms ? page.now_ms() : 0;
+    out_of_memory = 0;
+    on_page_stack(task_on_stack, &t);
+    spent = page_spent;
+    limit_ms = page_limit;
+    return t.r.result;
+}
+
+int js_page_stopped(void) { return timed_out || !ctx; }
+
 static void close_on_stack(void *arg) {
     (void)arg;
+    if (close_hook) close_hook(ctx);
+    close_hook = 0;
     JS_FreeContext(ctx);
     JS_FreeRuntime(rt);
 }
@@ -235,4 +286,6 @@ void js_page_close(void) {
 }
 
 JSContext *js_page_context(void) { return ctx; }
+void js_page_set_close(void (*hook)(JSContext *)) { close_hook = hook; }
+uint64_t js_page_now_ms(void) { return page.now_ms ? page.now_ms() : 0; }
 void js_page_set_setup(void (*setup)(JSContext *)) { setup_hook = setup; }

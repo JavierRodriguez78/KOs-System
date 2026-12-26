@@ -30,13 +30,18 @@ and reuses the renderer role from the [#154 lab](browser-renderer-isolation.md).
    `Date`), `VIEW` (viewport size,
    whether the focus is on the page), the document bytes in `DATA` chunks
    of up to 16 KiB, and `END`. Built-in `kos:/` pages travel by name: the
-   renderer carries them. Then come `INPUT` messages: scroll, Tab, a click
-   or Enter on the focused link.
+   renderer carries them. Then come `INPUT` messages: scroll, Tab, a click,
+   and the keys pressed while the page has the focus (`KOS_WEB_INPUT_KEY`,
+   #167): the page's scripts and form fields see them first, then the
+   renderer follows the focused link or scrolls. Page Up/Down, Tab, Esc,
+   F5, F6 and the Ctrl/Alt chords stay the browser's.
 5. The renderer answers each `END`, `VIEW` and `INPUT` with a frame
    (`KOS_SC_WEB_IPC_FRAME`) and then a `STATE`: status, title, scroll,
    focused link, frame number, and how the page's scripts ended. A page
    with scripts sends one more frame and state once they have run, after
-   its first frame. An activated link comes back as `NAVIGATE`
+   its first frame. After that, each of its timers or events that changes
+   the page sends a frame and a state too ([JavaScript](browser-js.md)).
+   An activated link, or a script setting `location.href`, comes back as `NAVIGATE`
    with its href. The browser resolves and checks the href itself
    ([URL policy](browser-url-policy.md)), as if the user had clicked it.
 6. The page on screen stays until the new document's first frame arrives.

@@ -32,11 +32,12 @@ outside the local DOM's element vocabulary cannot be selected.
 | **margin**, **padding** | One nonnegative integer 0–512 px for all sides | 0 |
 | **border-width** | One nonnegative integer 0–512 px for all sides | 0 |
 | **border-color** | Named palette, hex, **transparent**, **currentColor** | Computed text color |
+| **display** | **none** hides the element and what it holds; **block**, **inline**, **inline-block**, **flex**, **grid** and the like change nothing (#167) | shown |
 
 The palette is black, white, red, green, blue, yellow, gray/grey, and navy.
 Unitless zero is accepted for spacing and border width. This version
 does not support shorthand lists, negative or fractional sizes, percentages,
-relative units, CSS variables, gradients, **display**, **position**,
+relative units, CSS variables, gradients, other **display** layouts, **position**,
 flex/grid, border styles, font files, at-rules, or animation.
 
 Normal precedence is browser sheet → author sheet → inline style;

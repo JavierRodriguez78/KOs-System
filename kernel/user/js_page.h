@@ -13,6 +13,8 @@
 #include <stdint.h>
 #endif
 
+struct JSContext;
+
 struct js_page_limits {
     void *heap;                 /* the engine's whole heap, 8-byte aligned */
     uint32_t heap_bytes;
@@ -43,6 +45,15 @@ int js_page_open(const struct js_page_limits *limits);
 enum js_page_result js_page_run(const char *source, uint32_t length, const char *name,
                                 unsigned flags, char *message, uint32_t cap);
 
+/* One task after the page's scripts (#167: an event, a timer): fn(ctx, arg)
+ * runs on the page's stack with budget_ms of its own, then the promise jobs it
+ * queued. fn returns 0, or -1 with an exception pending. A task past its time
+ * stops the page's scripts, as one past the page's time does. */
+enum js_page_result js_page_task(int (*fn)(struct JSContext *, void *), void *arg, uint32_t budget_ms,
+                                 const char *name, char *message, uint32_t cap);
+/* Nothing more runs: the page's scripts were stopped (time), or never started */
+int js_page_stopped(void);
+
 /* The milliseconds the page's scripts have used so far */
 uint32_t js_page_elapsed_ms(void);
 
@@ -51,8 +62,12 @@ void js_page_close(void);
 
 /* For the Test262 runner: the context, and a hook run on the page's stack
  * just before each script (to add $262 and print to new contexts). */
-struct JSContext;
 struct JSContext *js_page_context(void);
 void js_page_set_setup(void (*setup)(struct JSContext *));
+/* Run on the page's stack by js_page_close, before the context goes: to
+ * release the values a caller kept (#167) */
+void js_page_set_close(void (*hook)(struct JSContext *));
+/* The page's monotonic clock, in ms */
+uint64_t js_page_now_ms(void);
 
 #endif

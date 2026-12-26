@@ -1,16 +1,16 @@
-# JavaScript in KOs Browser (#162)
+# JavaScript in KOs Browser (#162, #167)
 
 KOs Browser runs ECMAScript with [QuickJS](https://bellard.org/quickjs/)
 2026-06-04: an interpreter, with no JIT. It runs inside the page's
 [isolated renderer](browser-renderer-ipc.md), one engine per document. The
 renderer has no files, network, window or console, and a page's scripts get
-less: the language only. There is no `window`, `document`, `console`,
-timers, `fetch`, storage or modules. QuickJS's OS library (`quickjs-libc`:
-files, processes, timers, workers) is not built.
+less: the language, and the page (#167): its document, events, timers and
+microtasks. There is no `fetch`, storage, cookies or modules. QuickJS's OS
+library (`quickjs-libc`: files, processes, timers, workers) is not built.
 
-The page APIs (#167) and scripts for web pages (#172) come later. For now
-only the bundled `kos:/` pages run their scripts. A web page's scripts are
-counted on the status line ("3 scripts not run"), never run.
+Scripts for web pages (#172) come later. For now only the bundled `kos:/`
+pages run their scripts. A web page's scripts are counted on the status line
+("3 scripts not run"), never run.
 
 ## What a page's scripts get
 
@@ -22,6 +22,7 @@ counted on the status line ("3 scripts not run"), never run.
 | Memory | a 6 MiB heap and a 1 MiB stack, in the renderer's own address space. A script can nest about 2,700 calls before `InternalError: stack overflow`, which it can catch. |
 | Clock | `Date` gets the browser's time when the page loaded (trusted UTC, else the RTC, else the epoch), moving with the renderer's clock. Time zone: UTC. |
 | Threads | none. `Atomics.wait` throws, as on a browser's main thread. |
+| The page | `document`, its elements, events, timers and microtasks: [below](#the-page-167) |
 
 A script that throws is reported, and the page's next scripts still run. A
 script past the time or the heap stops, and with it the page's other
@@ -41,8 +42,66 @@ The status line tells how they ended:
 | `… \| 3 scripts not run` | a web page, or external/module scripts |
 
 **kos:/javascript** checks the language when it opens (status `1 script ran`).
-It links to three demos: a script that never ends, one that fills its
-memory, and one that throws.
+It links to four demos: a page its script changes (kos:/javascript-dom), a
+script that never ends, one that fills its memory, and one that throws.
+
+## The page (#167)
+
+The scripts' tree lives in the page's JavaScript context, built by
+[js_dom.js](../user/js_dom.js) before the page's scripts run. The renderer
+hands its parsed DOM over, and after every task that changed the tree takes
+it back flattened, restyles it, lays it out and paints a new frame. The
+renderer's DOM keeps its budgets (4,096 nodes, 65,000 bytes of text, 24
+levels): a tree past them is drawn cut, and the status line says
+`page cut short`.
+
+| | |
+| --- | --- |
+| `document` | `getElementById`, `querySelector(All)` (type, `#id`, `.class`, `[attr]`, `[attr=v]` and its `~= \|= ^= $= *=` forms, `*`, `:not()`, `:first-child`, `:last-child`, `:focus`; descendant, `>`, `+` and `~`), `getElementsByTagName/ClassName/Name`, `createElement`, `createTextNode`, `createDocumentFragment`, `body`, `head`, `documentElement`, `title` (read and set: the browser's title changes), `activeElement`, `readyState`, `forms`, `links`, `images` |
+| Nodes | `parentNode`, `childNodes`, `firstChild`, `nextSibling`… `appendChild`, `insertBefore`, `removeChild`, `replaceChild`, `remove`, `append`, `prepend`, `replaceChildren`, `before`, `after`, `replaceWith`, `cloneNode`, `contains`, `textContent` |
+| Elements | `id`, `className`, `classList` (`add`, `remove`, `toggle`, `contains`, `replace`), attributes (`get/set/remove/has/toggleAttribute`), `dataset`, `style` (the style attribute, a property at a time: `el.style.color = '#f00'`, `display = 'none'`), `hidden`, `innerHTML`, `outerHTML`, `insertAdjacentHTML`, `matches`, `closest`, `children`, `focus()`, `click()` |
+| Events | `addEventListener` (`capture`, `once`), `removeEventListener`, `dispatchEvent`, `on…` properties; capture, target and bubbling phases; `preventDefault`, `stopPropagation`, `stopImmediatePropagation`. `Event`, `CustomEvent`, `MouseEvent`, `KeyboardEvent`, `InputEvent`, `SubmitEvent` |
+| From the user | `click` (`clientX`, `clientY`) on the element drawn under the pointer; `keydown` and `keyup` (`key`, `code`, `keyCode`, modifiers) on the focused link or control, else the body; `input` and `submit` from form fields |
+| Loading | `DOMContentLoaded` on the document, then `load` on the window, once the page's scripts ran |
+| Tasks | `setTimeout`, `setInterval` (at least 10 ms), `clear…`, `requestAnimationFrame` (16 ms), `queueMicrotask`, promise jobs |
+| Window | `window`, `self`, `location` (read; setting `href`, `assign()` or `replace()` opens the address as a link would), `navigator`, `performance.now()`, `innerWidth`, `innerHeight`; `console` and `alert` do nothing |
+
+What the user does goes to the page first, then to the browser's default,
+unless a listener called `preventDefault()`: a click follows its link, Enter
+and Space follow the focused link or press the focused button, the arrows,
+Home and End scroll.
+
+**Forms**: `<form>`, `<input>` (text fields; `type=submit`, `button`,
+`reset` and `hidden`) and `<button>` are drawn, take the focus (a click, or
+Tab) and take typed text (with Backspace). A submit button or Enter in a
+field sends `submit` to the form's listeners. A form is never sent anywhere:
+KOs Browser has no forms for the network. Without a script the fields still
+show, but typing into them needs the page's DOM.
+
+**Tasks**: the renderer runs one task at a time between the browser's
+messages: an event, or the earliest timer due. After each come its promise
+jobs, then a new frame if the tree changed. A listener that throws never
+stops the others: its error is reported once, on the status line, like a
+script's. Each task has 1 second of its own, apart from the page's 2 seconds
+for its scripts. A task past its second, or past the heap, stops the page's
+scripts: no timer or event runs again, and the page stays as drawn.
+
+**The tree left behind**: each document has its own renderer process, and
+leaving it ends that process with its timers and listeners. The kernel
+checks the document's generation on every message, so nothing of an old
+page can reach the next one.
+
+**Separation**: the object js_dom.js gives the renderer is never reachable
+from the page. A page that replaces the built-ins (`Array.prototype.join`,
+`Map.prototype.get`) only breaks its own scripts: the code that flattens the
+tree uses the built-ins as they were before the page's scripts ran. The
+renderer checks every record it gets back (UTF-8, depth, order, budgets)
+before it becomes its DOM.
+
+**kos:/javascript-dom** shows it: buttons whose listeners rewrite their own
+text and toggle the page's classes, a timer, the last key pressed, a local
+form that greets the name typed into it, and the order a script, a
+microtask, `DOMContentLoaded` and a timer run in.
 
 ## How it is built
 
@@ -53,8 +112,11 @@ memory, and one that throws.
 | [user/js_libc](../user/js_libc) | the C headers QuickJS includes: only what KOs defines |
 | [user/js_runtime.c](../user/js_runtime.c) | malloc on the page's heap (boundary tags, size classes), a complete `snprintf`, `Date`'s clock, and the single-threaded atomics gcc calls for `-march=i386` |
 | [user/js_math.c](../user/js_math.c) | libm on the x87 FPU |
-| [user/js_page.c](../user/js_page.c) | one page's engine: limits, the interrupt, the private stack, error messages |
-| [user/webrender_js.c](../user/webrender_js.c) | finds the page's scripts and runs them |
+| [user/js_page.c](../user/js_page.c) | one page's engine: limits, the interrupt, the private stack, error messages, tasks |
+| [user/js_dom.js](../user/js_dom.js) | the page's DOM, events, timers and `window`, in JavaScript; `kos_js_lib.py` embeds it |
+| [user/js_dom.c](../user/js_dom.c) | the renderer's side of it: the tree in and out as records, one task per event or timer |
+| [user/webrender_dom.c](../user/webrender_dom.c) | the renderer's DOM as records, and the records checked and turned back into it |
+| [user/webrender_js.c](../user/webrender_js.c) | finds the page's scripts and runs them, then their events and timers |
 
 ECMAScript requires double-precision arithmetic, and the x87 FPU computes in
 extended precision. Scripts therefore run with the FPU rounding to double.
@@ -88,6 +150,14 @@ buffers that is 14.6 MB, inside the 16 MiB user window.
   60-digit reference, within 1 ulp; 665 results that must be exact (cubes,
   powers, square roots).
 - `tools/tests/webrender_js_scan_test.c` (host): which `<script>` elements run.
+- `tools/js_dom_test.py` (host): the renderer's script code and the engine
+  in a static i386 program (`tools/tests/js_dom_host.c`). Pages, their
+  scripts, clicks, keys and timers, checking the DOM the renderer gets back:
+  queries, changes, `innerHTML` and `style`, bubbling and capture,
+  `preventDefault`, a throwing listener, the order of microtasks and timers,
+  a timer past its second, a form typed into and submitted, focus and
+  navigation, budgets and depth, a page that replaces the built-ins, and an
+  old page's timers.
 - `ring3-browser-offline-test` (QEMU, 1 and 4 vCPU): one boot opens the
   JavaScript pages.
   - kos:/javascript reports `1 script ran`.
@@ -96,8 +166,19 @@ buffers that is 14.6 MB, inside the 16 MiB user window.
     reports.
   - The thrown error is shown with its line.
   - The terminal still answers.
+- The same test's DOM boot (#167): kos:/javascript-dom.
+  - `DOMContentLoaded` rewrote its text; the order is script, microtask,
+    `DOMContentLoaded`, timer; the interval timer counts.
+  - Clicks rewrite a button's text; another toggles the page's classes
+    (new colours).
+  - A key reaches the page's listener.
+  - A name typed into the form's field is greeted on submit.
+  - Its link opens kos:/javascript, where the old page's timer never
+    reaches.
+  - On kos:/javascript-loop, whose script stopped, the link still works.
 
 To run them from the repository:
 
     python3 tools/js_test262.py
     python3 tools/js_math_test.py
+    python3 tools/js_dom_test.py

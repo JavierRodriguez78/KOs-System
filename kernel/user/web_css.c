@@ -8,7 +8,10 @@ enum { DESC_MAX = 4, CLASS_MAX = 3, IDENT_MAX = 48 };
 
 const char web_css_browser_defaults[] =
     "h1{font-size:24px;font-weight:bold} h2{font-size:20px;font-weight:bold}"
-    "a{color:blue} pre{font-family:monospace} code{font-family:monospace}";
+    "a{color:blue} pre{font-family:monospace} code{font-family:monospace}"
+    /* Form controls (#167): dark text on a light field, as other browsers draw them */
+    "input{color:#111111;background-color:#ffffff;border-width:1px;border-color:#767676;padding:2px}"
+    "button{color:#111111;background-color:#e1e5ec;border-width:1px;border-color:#767676;padding:2px}";
 const uint32_t web_css_browser_defaults_length = sizeof(web_css_browser_defaults) - 1u;
 
 struct Span { const char *p; uint32_t n; };
@@ -18,10 +21,10 @@ struct Context { const struct web_dom *dom; struct web_css *css; unsigned rules,
 
 static const char *const props[CSS_PROP_COUNT] = {
     "color", "background-color", "font-size", "font-weight", "font-family",
-    "margin", "padding", "border-width", "border-color"
+    "margin", "padding", "border-width", "border-color", "display"
 };
 static const uint32_t defaults[CSS_PROP_COUNT] = {
-    0, WEB_CSS_TRANSPARENT, 16, 400, CSS_SANS, 0, 0, 0, CURRENT
+    0, WEB_CSS_TRANSPARENT, 16, 400, CSS_SANS, 0, 0, 0, CURRENT, 0
 };
 
 static unsigned lower(unsigned c) { return c >= 'A' && c <= 'Z' ? c + 32u : c; }
@@ -167,6 +170,14 @@ static int decode(struct Span s, unsigned p, uint32_t *v) {
         else if (equal(s, "monospace", 1)) *v = CSS_MONOSPACE;
         else return 0;
         return 1;
+    case CSS_DISPLAY: {
+        static const char *const shown[] = {"block", "inline", "inline-block", "list-item", "flex",
+                                            "inline-flex", "grid", "inline-grid", "contents", "table"};
+        if (equal(s, "none", 1)) { *v = CSS_DISPLAY_NONE; return 1; }
+        for (unsigned i = 0; i < sizeof shown / sizeof *shown; ++i)
+            if (equal(s, shown[i], 1)) { *v = 0; return 1; }
+        return 0;
+    }
     case CSS_FONT_WEIGHT:
         if (equal(s, "normal", 1)) *v = 400;
         else if (equal(s, "bold", 1)) *v = 700;

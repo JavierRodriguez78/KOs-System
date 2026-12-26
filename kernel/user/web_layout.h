@@ -12,11 +12,14 @@
 
 enum web_layout_result { WEB_LAYOUT_OK, WEB_LAYOUT_LIMIT, WEB_LAYOUT_ARGUMENT };
 enum web_paint_kind { WEB_PAINT_BOX = 1, WEB_PAINT_GLYPH, WEB_PAINT_IMAGE };
+enum web_control { WEB_CONTROL_INPUT = 1, WEB_CONTROL_BUTTON };
 
 struct web_paint {
     int16_t x, y, w, h, left, right;
     uint16_t link;               /* DOM anchor index, or zero */
+    uint16_t node;               /* the innermost element it draws (#167): what a click hits */
     uint8_t kind, border, bold;
+    uint8_t control;             /* a box: WEB_CONTROL_* (character: an input's caret, from x) */
     uint32_t color, background, character;
     const struct web_image *image;
 };
@@ -40,6 +43,13 @@ int web_layout_scroll(const struct web_layout *layout, int height, int requested
 uint16_t web_layout_hit(const struct web_layout *layout, struct web_viewport port,
                         int scroll, int x, int y);
 int web_layout_anchor_y(const struct web_layout *layout, uint16_t link);
+/* The innermost element drawn at a viewport point, 0 for none (#167) */
+uint16_t web_layout_hit_node(const struct web_layout *layout, struct web_viewport port,
+                             int scroll, int x, int y);
+/* The top of what an element draws, -1 if it draws nothing */
+int web_layout_node_y(const struct web_layout *layout, uint16_t node);
+/* focused: a link (its text drawn highlighted) or a control (a ring, and an
+   input's caret) */
 int web_layout_paint(const struct web_layout *layout, struct web_viewport port,
     int scroll, uint16_t focused, struct web_surface surface, const uint8_t font[96][8]);
 

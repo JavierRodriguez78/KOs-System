@@ -26,7 +26,8 @@ enum Badge { BADGE_NONE, BADGE_SECURE, BADGE_UNVERIFIED, BADGE_INSECURE };
 
 /* The renderer carries these pages; the browser only knows their names */
 static const char *const builtin[] = {"kos:/home", "kos:/guide", "kos:/about", "kos:/media", "kos:/javascript",
-                                      "kos:/javascript-loop", "kos:/javascript-memory", "kos:/javascript-error"};
+                                      "kos:/javascript-dom", "kos:/javascript-loop", "kos:/javascript-memory",
+                                      "kos:/javascript-error"};
 
 static uint32_t frame[MAX_W * MAX_H];
 static int W = SMALL_W, H = SMALL_H;
@@ -557,6 +558,7 @@ static void mouse(int x, int y) {
             if (y < VIEW_Y + 23) input(KOS_WEB_INPUT_SCROLL_BY, -22, 0);
             if (y >= VIEW_Y + VIEW_H - 23) input(KOS_WEB_INPUT_SCROLL_BY, 22, 0);
         } else if (x >= port.x && x < port.x + port.w) {
+            if (rd.open && rd.shown) ui.focus = PAGE;              /* its keys go to the page */
             input(KOS_WEB_INPUT_CLICK, x - port.x, y - port.y);   /* a link answers with its address */
         }
     }
@@ -574,6 +576,12 @@ static void key(const kos_gfx_event_t *e) {
     else if (k == KOS_GFX_KEY_F1 + 4) activate(RELOAD);
     else if (k == KOS_GFX_KEY_F1 + 5) ui.narrow = !ui.narrow;   /* the new width reflows the page */
     else if (k == KOS_GFX_KEY_TAB) tab((mods & KOS_GFX_MOD_SHIFT) != 0);
+    /* The page's own keys (#167): its scripts and fields see them first; the
+       renderer follows the focused link and scrolls when nothing took them */
+    else if (ui.focus == PAGE && rd.open && rd.shown && !(mods & (KOS_GFX_MOD_CTRL | KOS_GFX_MOD_ALT)) &&
+             k != KOS_GFX_KEY_PAGEUP && k != KOS_GFX_KEY_PAGEDOWN && k != KOS_GFX_KEY_SHIFT &&
+             k != KOS_GFX_KEY_CTRL && k != KOS_GFX_KEY_ALT && !(k >= KOS_GFX_KEY_F1 && k <= KOS_GFX_KEY_F12))
+        input(KOS_WEB_INPUT_KEY, (int32_t)k, (int32_t)((e->text & 0xffffu) | (mods & 0xffu) << 16));
     else if (k == KOS_GFX_KEY_ENTER || (k == KOS_GFX_KEY_SPACE && ui.focus != ADDRESS))
         activate(ui.focus);
     else if (k == KOS_GFX_KEY_PAGEUP) input(KOS_WEB_INPUT_SCROLL_BY, -(VIEW_H - 20), 0);

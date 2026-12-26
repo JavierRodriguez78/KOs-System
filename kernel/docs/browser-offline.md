@@ -13,16 +13,17 @@ line follow its size, up to 1280 × 800 ([maximized windows](gfx_api.md#maximize
 On a desktop without maximized windows it opens at 320 × 240, as before.
 
 The address bar accepts the bundled pages: **kos:/home**, **kos:/guide**,
-**kos:/about**, **kos:/media** and **kos:/javascript** (with its three demos
-of a script's limits). The media page contains [Spanish text
+**kos:/about**, **kos:/media** and **kos:/javascript** (with a page its
+script changes, kos:/javascript-dom, and three demos of a script's limits). The media page contains [Spanish text
 and synthetic PNG/JPEG assets](browser-media.md). The app resolves relative links using the
 [URL policy](browser-url-policy.md) but resolves pages from its own fixed
 table, not by opening files. Its built-in HTML and CSS are drawn by the
 [2D fixture layout](browser-layout.md). HTTP(S) addresses are fetched over
 the network ([browser-https.md](browser-https.md)). Filesystem URLs and unknown
 pages are rejected. The bundled pages' scripts run in the page's renderer,
-with the language only and bounded time and memory: see
-[JavaScript](browser-js.md). Web pages' scripts are counted, not run.
+with the language and the page's DOM, events and timers, in bounded time
+and memory: see [JavaScript](browser-js.md). Web pages' scripts are
+counted, not run.
 
 Click links and toolbar buttons or use **Tab / Shift+Tab** and **Enter**.
 **Ctrl+L** clears and focuses the address; **Alt+Left / Alt+Right** walks
