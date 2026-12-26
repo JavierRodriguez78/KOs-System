@@ -494,3 +494,18 @@ apart from size is zero. Invalid size/flags or inaccessible destination
 fail with the usual ABI errors. No pitch, physical address, framebuffer
 mapping, pixel read, window handles or mutation is exposed. The
 restricted web renderer does not gain access to this opcode.
+
+### KOs Browser and its renderer (102–105, #171)
+
+The channel between the verified browser and the isolated renderer the
+kernel starts for each of its documents
+([browser-renderer-ipc.md](browser-renderer-ipc.md), `<kos/web_render_ipc.h>`).
+The caller's role decides what each opcode does. Every other process gets
+E_ACCESS.
+
+| Opcode | Browser | Renderer |
+| --- | --- | --- |
+| 102, WEB_IPC_OPEN | 0, 0, 0: a new document; returns its generation (> 0). E_CAPACITY if two browsers already hold the channels | E_ACCESS |
+| 103, WEB_IPC_SEND | message, bytes, 0: queued (at most 2 in flight); E_AGAIN when full; E_UNAVAILABLE if the renderer ended | the same, the other way |
+| 104, WEB_IPC_RECV | buffer, capacity, 0: returns the message's bytes; E_AGAIN when there is none; E_UNAVAILABLE if the renderer ended | the same; E_CANCELLED once a newer document replaced it |
+| 105, WEB_IPC_FRAME | pixels, capacity, info (16 bytes): takes the pending frame; E_AGAIN when there is none | pixels, width << 16 \| height, sequence: hands over one frame (at most 1280 × 800); E_AGAIN while the previous one is still pending |

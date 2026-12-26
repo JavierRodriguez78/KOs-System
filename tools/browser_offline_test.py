@@ -365,6 +365,55 @@ class Browser:
         wait(lambda: glyph_text_origin(shot(), "browserdone"), "shell alive after close", 20)
 
 
+class BrowserRendererKill(Browser):
+    """Each page is drawn by its own renderer process (#171): killing it
+    leaves the browser and the desktop alive, and F5 starts a new one."""
+
+    def exercise(self, shot, q, type_text, key):
+        def click(x, y):
+            w, h, _ = shot()
+            q("input-send-event", events=[
+                {"type": "abs", "data": {"axis": "x", "value": round(x * 32767 / (w - 1))}},
+                {"type": "abs", "data": {"axis": "y", "value": round(y * 32767 / (h - 1))}},
+            ])
+            time.sleep(0.14)
+            for down in (True, False):
+                q("input-send-event", events=[{"type": "btn", "data": {"button": "left", "down": down}}])
+                time.sleep(0.14)
+            park_browser_pointer(q)
+
+        def renderers():
+            log = (self.work / "serial.log").read_text(errors="replace")
+            return re.findall(r"web: renderer 0x([0-9a-f]{8}) for document (\d+)\n", log)
+
+        def taskbar(label):
+            w, h, _ = shot()
+            pos = wait(lambda: (lambda p: p if p and p[1] > h - 20 else None)(
+                glyph_text_origin(shot(), label, MENU, 1)), f"taskbar button {label}")
+            click(pos[0] + 8, pos[1] + 3)
+
+        _, h, _ = shot()
+        click(38, h - 10)
+        x, y = wait(lambda: glyph_text_origin(shot(), "KOs Browser", MENU, 1), "desktop entry")
+        click(x + 19, y + 3)
+        wait(lambda: glyph_text_origin(shot(), "Start page", ACCENT, 1), "start page from a renderer")
+        started = wait(renderers, "the renderer's start on the serial line")
+        pid = started[-1][0]
+        assert pid != "00000000", started
+        # The terminal, behind the maximized browser: kill the page's renderer
+        taskbar("Shell")
+        submit_browser_shell_command(shot, type_text, key, "kill 0x" + pid, lambda: park_browser_pointer(q))
+        taskbar("KOs Browser")
+        wait(lambda: glyph_text_origin(shot(), "The page stopped", ERROR, 1), "browser alive, renderer ended")
+        assert len(renderers()) == len(started), "no renderer is started behind the user's back"
+        wait(lambda: active_browser_origin(shot()), "browser focused again")
+        key("f5")
+        wait(lambda: glyph_text_origin(shot(), "Reloaded", MUTED, 1), "F5 draws the page again")
+        wait(lambda: glyph_text_origin(shot(), "Start page", ACCENT, 1), "the page's title again")
+        again = renderers()
+        assert len(again) == len(started) + 1 and again[-1][0] != pid, again
+
+
 class BrowserInvalid(Browser):
     def __init__(self, mode):
         self.mode = mode
@@ -421,6 +470,9 @@ if __name__ == "__main__":
         with tempfile.TemporaryDirectory(prefix="kos-browser-ui-") as work:
             run(iso, seed, True, Path(work), scenario=Browser())
         print(f"Protected offline browser: PASS ({cpus} vCPU, desktop/name/path, media, history and close)", flush=True)
+        with tempfile.TemporaryDirectory(prefix="kos-browser-renderer-") as work:
+            run(iso, seed, True, Path(work), scenario=BrowserRendererKill())
+        print(f"Browser renderer killed: PASS ({cpus} vCPU, browser alive, F5 starts a new renderer)", flush=True)
         for mode in ("foreign", "missing"):
             with tempfile.TemporaryDirectory(prefix="kos-browser-integrity-") as work:
                 run(iso, seed, True, Path(work), scenario=BrowserInvalid(mode))

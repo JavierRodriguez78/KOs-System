@@ -1,5 +1,10 @@
 # Isolated renderer laboratory (#154)
 
+> KOs Browser now uses this role for every page: see
+> [the browser's isolated renderer](browser-renderer-ipc.md) (#171). This
+> page describes the original fixture lab, which still builds with
+> `-DKOS_WEB_RENDERER_LAB=ON`.
+
 The ordinary offline browser remains unchanged. This milestone adds a
 separate protected document worker and an opt-in fixture broker, not public
 HTTPS or a remote browser. The browser's production UI-to-renderer transport
