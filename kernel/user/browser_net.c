@@ -71,6 +71,18 @@ static uint64_t unix_seconds(unsigned year, unsigned month, unsigned day, unsign
     const unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     return ((uint64_t)era * 146097 + doe - 719468) * 86400 + hour * 3600u + minute * 60u + second;
 }
+/* The time a page's scripts see (#162): the middle of the trusted UTC window,
+   else the RTC as it is, else 0 */
+uint64_t browser_utc_ms(void) {
+    kos_web_utc_window w;
+    if (kos_web_utc_for_certificates(&w) == KOS_UTC_TRUSTED) return (w.earliest + (w.latest - w.earliest) / 2u) * 1000u;
+    kos_user_rtc_info_t t;
+    memset(&t, 0, sizeof t);
+    t.size = sizeof t;
+    if (sys(KOS_SC_RTC_INFO, (uint32_t)(uintptr_t)&t, sizeof t, 0) != KOS_SC_OK || t.year < 2026) return 0;
+    return unix_seconds(t.year, t.month, t.day, t.hour, t.minute, t.second) * 1000u;
+}
+
 /* The certificates' time, as ipinfo: KOs's trusted UTC (#160) when the boot
    set one up; else the RTC widened by a day each way, and the page is marked */
 static int utc(void *ctx, uint64_t *lo, uint64_t *hi) {

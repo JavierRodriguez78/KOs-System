@@ -1,6 +1,7 @@
 #ifndef KOS_WEB_RENDERER_H
 #define KOS_WEB_RENDERER_H
 #include <kos/user_syscall.h>
+#include <kos/web_render_ipc.h>
 
 /* Versioned copy-only laboratory response. No pointers, handles, HTML or
  * terminal commands cross this boundary. IDs are assigned by the broker. */
@@ -34,6 +35,8 @@ static inline int kos_web_renderer_allows(uint32_t op) {
     switch (op) {
     case KOS_SC_GET_ABI_INFO: case KOS_SC_YIELD: case KOS_SC_EXIT:
     case KOS_SC_SLEEP_TICKS: case KOS_SC_UPTIME: case KOS_SC_WEB_RENDER_REPLY:
+    /* KOs Browser's renderer (#171): its channel only (kos/web_render_ipc.h) */
+    case KOS_SC_WEB_IPC_SEND: case KOS_SC_WEB_IPC_RECV: case KOS_SC_WEB_IPC_FRAME:
         return 1;
     default: return 0;
     }

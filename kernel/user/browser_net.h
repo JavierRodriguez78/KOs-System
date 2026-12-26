@@ -38,6 +38,8 @@ int browser_net_begin(const struct web_url *url);
 int browser_net_step(unsigned budget_ms);
 /* Abort the fetch in progress and release its connection. */
 void browser_net_cancel(void);
+/* Unix milliseconds for a page's Date: trusted UTC, else the RTC, else 0 */
+uint64_t browser_utc_ms(void);
 const struct browser_net_page *browser_net_page(void);
 /* After DONE with a 3xx status: the redirect's target, checked by web_url's
    policy (never from https to http, at most WEB_URL_MAX_REDIRECTS). document

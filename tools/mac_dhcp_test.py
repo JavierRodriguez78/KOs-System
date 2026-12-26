@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Real MAC rotations, DHCP RELEASE, fresh ACKs and safe rollback in QEMU."""
+"""Real MAC rotations, DHCP RELEASE, fresh ACKs and safe rollback in QEMU;
+and, with mode=dhcp but no server (Docker NET=tap), MAC changes that keep
+the default address."""
 import os
 from pathlib import Path
 import re
@@ -154,11 +156,21 @@ class Probe:
                 assert self.active != old and self.active != ORIGINAL and self.active[0] & 3 == 2, out
                 assert "mac:" not in out, out
                 self.reused += REUSED in out
-            if self.mode != "static":
+            if self.mode not in ("static", "noserver"):
                 self.transitions.append((old, self.active))
             return out
 
         assert read_mac(command("mac status")) == ORIGINAL
+        if self.mode == "noserver":
+            # mode=dhcp, but no server answers (Docker NET=tap): the defaults
+            # stay through MAC changes, without DHCP, and the network works
+            wait(lambda: "DHCP: no answer, using defaults" in (self.work/"serial.log").read_text(
+                errors="replace"), "boot without a DHCP server", 30)
+            for line in ("mac random", "mac random", "mac restore"):
+                rotate(line)
+                assert "IPv4: 10.0.2.15" in command("ifconfig")
+                assert "Reply from 10.0.2.2" in command("ping -c 1 10.0.2.2")
+            return
         if self.mode == "static":
             rotate("mac random"); assert "IPv4: 10.0.2.77" in command("ifconfig")
             rotate("mac restore"); assert "IPv4: 10.0.2.77" in command("ifconfig")
@@ -277,6 +289,9 @@ def exercise(iso, seed, cpus, mode, peer=None):
         events = pcap_events(probe.capture)
         if mode == "static":
             assert not events, "static MAC changes must not use DHCP"
+        elif mode == "noserver":
+            # The boot's DISCOVERs only: the MAC changes ask nothing
+            assert events and all(e["type"] == 1 and e["mac"] == ORIGINAL for e in events), events
         else:
             verify_changes(events, probe.transitions)
         print(f"MAC DHCP: PASS ({cpus} vCPU, {mode}, {len(probe.transitions)} ACK-verified changes, "
@@ -290,3 +305,6 @@ if __name__ == "__main__":
     exercise(iso, seed, 1, "static")
     with LimitedDhcp() as peer:
         exercise(iso, seed, 4, "limited", peer)
+    with LimitedDhcp() as peer:
+        peer.offline = True
+        exercise(iso, seed, 1, "noserver", peer)

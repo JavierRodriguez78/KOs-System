@@ -545,3 +545,18 @@ per session. Duplicate, missing, exhausted quota and stale session fail
 with -17, -2, -28 and -13 respectively. Authorization comes from the
 immutable uid and authenticated login epoch captured for the process. The
 renderer is denied. Payload access is not part of this ABI.
+
+### KOs Browser and its renderer (128–131, #171)
+
+The channel between the verified browser and the isolated renderer the
+kernel starts for each of its documents
+([browser-renderer-ipc.md](browser-renderer-ipc.md), `<kos/web_render_ipc.h>`).
+The caller's role decides what each opcode does. Every other process gets
+E_ACCESS.
+
+| Opcode | Browser | Renderer |
+| --- | --- | --- |
+| 128, WEB_IPC_OPEN | 0, 0, 0: a new document; returns its generation (> 0). E_CAPACITY if two browsers already hold the channels | E_ACCESS |
+| 129, WEB_IPC_SEND | message, bytes, 0: queued (at most 2 in flight); E_AGAIN when full; E_UNAVAILABLE if the renderer ended | the same, the other way |
+| 130, WEB_IPC_RECV | buffer, capacity, 0: returns the message's bytes; E_AGAIN when there is none; E_UNAVAILABLE if the renderer ended | the same; E_CANCELLED once a newer document replaced it |
+| 131, WEB_IPC_FRAME | pixels, capacity, info (16 bytes): takes the pending frame; E_AGAIN when there is none | pixels, width << 16 \| height, sequence: hands over one frame (at most 1280 × 800); E_AGAIN while the previous one is still pending |

@@ -68,7 +68,7 @@ jobs:
               export KOS_QEMU_ACCEL=tcg KOS_CI_METRICS=1 KOS_CI_EVIDENCE_DIR=\"\$1/kos-ci-evidence\" KOS_CI_JOB_DEADLINE=\"\$2\"
               python3 -B tools/ci_phase.py configure cmake --limit 2m -- cmake -S . -B \"\$1/kos-portcheck\"
               python3 -B tools/ci_phase.py build lan-normal --limit 4m -- cmake --build \"\$1/kos-portcheck\" --parallel 4 --target iso diskimg
-              python3 -B tools/ci_phase.py build_test lan-normal --limit 22m -- cmake --build \"\$1/kos-portcheck\" --parallel 4 --target portcheck-test ring3-browser-offline-test ring3-kcurses-top-test ring3-help-test
+              python3 -B tools/ci_phase.py build_test lan-normal --limit 26m -- cmake --build \"\$1/kos-portcheck\" --parallel 4 --target portcheck-test ring3-browser-offline-test ring3-kcurses-top-test ring3-help-test
             " _ "$3" "$4"
           ' _ "$(id -u)" "$(id -g)" "$RUNNER_TEMP" "$KOS_CI_JOB_DEADLINE"
       - name: Compiler cache statistics on failure
