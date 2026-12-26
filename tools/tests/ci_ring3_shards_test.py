@@ -27,7 +27,7 @@ ring3-cpuload-test ring3-cpumodel-test ring3-cpu-admin-test ring3-gpu-bin-test
 ring3-gpu-scene-test telemetry_tests cpu-model-file-test
 """.split()
 BASELINE_HOST = {
-    "user_exec_request_test.cpp", "process_list_format_test.c", "process_control_test.cpp", "user_identity_test.cpp",
+    "user_exec_request_test.cpp", "process_list_format_test.c", "process_control_test.cpp", "user_identity_test.cpp", "account_admin_test.c",
     "sleep_command_test.c", "e1000_stats_test.cpp", "cpustat_test.cpp",
     "cpuload_command_test.c",
 }
@@ -47,6 +47,7 @@ def baseline(cpus):
     result.add(("normal", "ring3-mqueue-payload-test"))
 
     result.add(("normal", "ring3-whoami-test"))
+    result.add(("normal", "ring3-account-admin-test"))
     result.update({("ring3-probes", "ring3-process-test"),
                    ("ring3-probes", "ring3-kcc-graphics-test"),
                    ("ring3-media", "ring3-media-test")})

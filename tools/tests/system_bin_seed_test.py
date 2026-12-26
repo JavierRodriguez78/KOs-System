@@ -93,6 +93,8 @@ with tempfile.TemporaryDirectory(prefix="system-bin-host-") as raw:
     for name, image in (("hdainfo", "HdaInfo"), ("hdatone", "HdaTone"), ("pipes","Pipes"), ("mkpipe","Mkpipe"), ("rmpipe","Rmpipe"), ("mqueues","Mqueues"), ("mkmq","Mkmq"), ("rmmq","Rmmq"), ("mqsend","Mqsend"), ("mqrecv","Mqrecv"), ("whoami","Whoami")):
         assert manifest[name].capability == "None" and manifest[name].image == image
         assert manifest[name].path == f"/bin/{name}.uelf"
+    for name in ("adduser","passwd"):
+        assert manifest[name].capability == "AccountAdmin" and manifest[name].path == f"/bin/{name}.uelf"
     bad = temp / "manifest.inc"
     bad.write_text('KOS_SYSTEM_BIN("other", "/bin/other.uelf", "", "", 1, MouseAdmin, Mousespace, AlwaysEnabled)\n')
     reject(lambda: load_manifest(bad))

@@ -445,7 +445,9 @@ void ThreadedShell::RunCommandLine() {
         kos::lib::system_bin::Equal(command, "rmmq") ||
         kos::lib::system_bin::Equal(command, "mqsend") ||
         kos::lib::system_bin::Equal(command, "mqrecv") ||
-        kos::lib::system_bin::Equal(command, "whoami")) {
+        kos::lib::system_bin::Equal(command, "whoami") ||
+        kos::lib::system_bin::Equal(command, "adduser") ||
+        kos::lib::system_bin::Equal(command, "passwd")) {
         (void)kos::sys::RunIsolatedCommand(argc, argv, nullptr, 0, nullptr, !queued_command);
         return;
     }

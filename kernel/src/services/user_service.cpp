@@ -76,54 +76,26 @@ bool UserService::Start() {
                 if (m_user_count < kMaxUsers) {
                     User u{}; u.uid = uid; u.gid = gid; u.pass_hash = passh; u.salt = salt; u.locked = locked;
                     int i = 0; while (name[i] && i < (int)sizeof(u.name)-1) { u.name[i] = name[i]; ++i; } u.name[i] = 0;
-                    m_users[m_user_count++] = u;
+                    const auto existing=IndexOf(u.name);
+                    if(existing>=0) {
+                        if(m_users[existing].uid==u.uid&&m_users[existing].gid==u.gid)m_users[existing]=u;
+                    } else {
+                        bool uid_used=false;
+                        for(int32_t j=0;j<m_user_count;++j)if(m_users[j].uid==u.uid)uid_used=true;
+                        if(!uid_used)m_users[m_user_count++]=u;
+                    }
                 }
             }
             loaded = (m_user_count > 0);
         }
     }
     if (!loaded) {
-        // Bootstrap defaults
+        // Keep the default login usable even on a read-only boot disk.
+        m_bootstrapping=true;
         AddUser((const int8_t*)"root", (const int8_t*)"root", true);
         AddUser((const int8_t*)"user", (const int8_t*)"user", false);
-        // Persist defaults if possible
-        if (kos::fs::g_fs_ptr) {
-            // Save current users
-            // Build text content
-            char out[1024]; int pos = 0;
-            for (int i=0;i<m_user_count;++i) {
-                const User& u = m_users[i];
-                // name:uid:gid:passhash:salt:locked\n
-                // name
-                for (int j=0; u.name[j] && pos < (int)sizeof(out)-1; ++j) out[pos++] = u.name[j];
-                out[pos++]=':';
-                // uid
-                char num[16]; int ni=0; uint32_t v=u.uid; char tmp[16]; int t=0; if (v==0){tmp[t++]='0';}
-                while (v>0) { tmp[t++] = char('0' + (v%10)); v/=10; }
-                while (t>0) num[ni++]=tmp[--t]; num[ni]=0; for(int j=0;j<ni && pos<(int)sizeof(out)-1;++j) out[pos++]=num[j];
-                out[pos++]=':';
-                // gid
-                ni=0; v=u.gid; t=0; if (v==0){tmp[t++]='0';}
-                while (v>0) { tmp[t++] = char('0' + (v%10)); v/=10; }
-                while (t>0) num[ni++]=tmp[--t]; num[ni]=0; for(int j=0;j<ni && pos<(int)sizeof(out)-1;++j) out[pos++]=num[j];
-                out[pos++]=':';
-                // hash hex
-                out[pos++]='0'; out[pos++]='x';
-                uint64_t hv=u.pass_hash; int sh=60; for(; sh>=0 && pos<(int)sizeof(out)-1; sh-=4){
-                    uint8_t nib=(hv>>sh)&0xF; out[pos++] = (nib<10)?char('0'+nib):char('a'+(nib-10));
-                }
-                out[pos++]=':';
-                // salt hex
-                out[pos++]='0'; out[pos++]='x';
-                uint64_t sv=u.salt; int shs=60; for(; shs>=0 && pos<(int)sizeof(out)-1; shs-=4){
-                    uint8_t nib=(sv>>shs)&0xF; out[pos++] = (nib<10)?char('0'+nib):char('a'+(nib-10));
-                }
-                out[pos++]=':';
-                out[pos++] = u.locked ? '1' : '0';
-                out[pos++]='\n';
-            }
-            kos::fs::g_fs_ptr->WriteFile((const int8_t*)"/ETC/USERS.CFG", (const uint8_t*)out, (uint32_t)pos);
-        }
+        m_bootstrapping=false;
+        SaveUsers();
     }
 
     Logger::Log("UserService started: root + user created");
@@ -157,123 +129,79 @@ int32_t UserService::IndexOf(const int8_t* name) const {
     return -1;
 }
 
-bool UserService::AddUser(const int8_t* name, const int8_t* password, bool superuser) {
-    if (!name || !*name) return false;
-    if (m_user_count >= kMaxUsers) return false;
-    if (IndexOf(name) >= 0) return false;
-    User u{};
-    // uid: 0 reserved for root, others start at 1000
-    u.uid = superuser ? 0u : (uint32_t)(1000u + (uint32_t)m_user_count);
-    u.gid = superuser ? 0u : u.uid;
-    u.locked = false;
-    // copy name
-    int i = 0; while (name[i] && i < (int)sizeof(u.name)-1) { u.name[i] = name[i]; ++i; } u.name[i] = 0;
-    // derive per-user salt deterministically (no RNG available)
-    uint64_t s = 0x9e3779b97f4a7c15ULL;
-    for (int j=0; name[j]; ++j) { s ^= (uint8_t)name[j]; s = (s<<13) | (s>>51); s *= 0x100000001b3ULL; }
-    s ^= (uint64_t)m_user_count * 0x5851f42d4c957f2dULL;
-    u.salt = s;
-    u.pass_hash = HashPassword(password, u.salt);
-    m_users[m_user_count++] = u;
-    // Persist change
-    if (kos::fs::g_fs_ptr) {
-        // simple resave all
-        char out[1024]; int pos = 0;
-        for (int i=0;i<m_user_count;++i) {
-            const User& uu = m_users[i];
-            for (int j=0; uu.name[j] && pos < (int)sizeof(out)-1; ++j) out[pos++] = uu.name[j];
-            out[pos++]=':';
-            // uid
-            char num[16]; int ni=0; uint32_t v=uu.uid; char tmp[16]; int t=0; if (v==0){tmp[t++]='0';}
-            while (v>0) { tmp[t++] = char('0' + (v%10)); v/=10; }
-            while (t>0) num[ni++]=tmp[--t]; num[ni]=0; for(int j=0;j<ni && pos<(int)sizeof(out)-1;++j) out[pos++]=num[j];
-            out[pos++]=':';
-            // gid
-            ni=0; v=uu.gid; t=0; if (v==0){tmp[t++]='0';}
-            while (v>0) { tmp[t++] = char('0' + (v%10)); v/=10; }
-            while (t>0) num[ni++]=tmp[--t]; num[ni]=0; for(int j=0;j<ni && pos<(int)sizeof(out)-1;++j) out[pos++]=num[j];
-            out[pos++]=':';
-            // hash hex
-            out[pos++]='0'; out[pos++]='x';
-            uint64_t hv=uu.pass_hash; int sh=60; for(; sh>=0 && pos<(int)sizeof(out)-1; sh-=4){
-                uint8_t nib=(hv>>sh)&0xF; out[pos++] = (nib<10)?char('0'+nib):char('a'+(nib-10));
-            }
-            out[pos++]=':';
-            out[pos++] = uu.locked ? '1' : '0';
-            out[pos++]='\n';
-        }
-        kos::fs::g_fs_ptr->WriteFile((const int8_t*)"/ETC/USERS.CFG", (const uint8_t*)out, (uint32_t)pos);
+bool UserService::ValidateUsername(const int8_t* name) const {
+    if(!name||name[0]<'a'||name[0]>'z')return false;
+    for(uint32_t i=0;i<32;++i) {
+        const auto c=name[i];
+        if(!c)return true;
+        if(!((c>='a'&&c<='z')||(c>='0'&&c<='9')||c=='-'||c=='_'))return false;
     }
-    return true;
+    return false;
+}
+
+bool UserService::SaveUsers() {
+    if(!kos::fs::g_fs_ptr)return true; // memory-only boot remains supported
+    // Each of at most 16 records has 31 + 2*10 + 2*18 + delimiters bytes.
+    // Replace, do NOT append: old credential records must not win on reboot.
+    char out[2048]{};uint32_t pos=0;
+    auto put=[&](char c){if(pos>=sizeof(out))return false;out[pos++]=c;return true;};
+    auto dec=[&](uint32_t n){char rev[10];uint32_t count=0;do{rev[count++]=char('0'+n%10);n/=10;}while(n);while(count)if(!put(rev[--count]))return false;return true;};
+    auto hex=[&](uint64_t v){if(!put('0')||!put('x'))return false;for(int shift=60;shift>=0;shift-=4){const auto n=(v>>shift)&15u;if(!put(char(n<10?'0'+n:'a'+n-10)))return false;}return true;};
+    for(int32_t i=0;i<m_user_count;++i) {
+        const auto& u=m_users[i];
+        for(uint32_t n=0;n<sizeof(u.name)&&u.name[n];++n)if(!put(u.name[n]))return false;
+        if(!put(':')||!dec(u.uid)||!put(':')||!dec(u.gid)||!put(':')||!hex(u.pass_hash)||
+            !put(':')||!hex(u.salt)||!put(':')||!put(u.locked?'1':'0')||!put('\n'))return false;
+    }
+    return kos::fs::g_fs_ptr->WriteFileMode("/ETC/USERS.CFG",(const uint8_t*)out,pos,false)==int32_t(pos);
+}
+
+bool UserService::AddUser(const int8_t* name, const int8_t* password, bool superuser) {
+    if(!ValidateUsername(name)||!password||!*password||m_user_count>=kMaxUsers||IndexOf(name)>=0)return false;
+    // Names are canonical lower case; prevent aliases to older mixed-case accounts.
+    for(int32_t i=0;i<m_user_count;++i){
+        const auto* old=m_users[i].name;uint32_t n=0;
+        for(;old[n]&&name[n];++n){auto c=old[n];if(c>='A'&&c<='Z')c+=32;if(c!=name[n])break;}
+        if(!old[n]&&!name[n])return false;
+    }
+    if(superuser&&m_user_count)return false;
+    User u{};u.uid=superuser?0u:1000u;
+    if(!superuser)for(int32_t i=0;i<m_user_count;++i)if(m_users[i].uid>=u.uid){
+        if(m_users[i].uid>=0xfffffffeu)return false;
+        u.uid=m_users[i].uid+1;
+    }
+    // Preserve the established default UID 1001 for the user account.
+    if(!superuser&&u.uid==1000u)u.uid=1001u;
+    u.gid=u.uid;
+    for(uint32_t i=0;name[i];++i)u.name[i]=name[i];
+    uint64_t salt=0x9e3779b97f4a7c15ULL;
+    for(uint32_t i=0;name[i];++i){salt^=(uint8_t)name[i];salt=(salt<<13)|(salt>>51);salt*=0x100000001b3ULL;}
+    salt^=(uint64_t)m_user_count*0x5851f42d4c957f2dULL;
+    u.salt=salt;u.pass_hash=HashPassword(password,salt);
+    m_users[m_user_count++]=u;
+    if(m_bootstrapping||SaveUsers())return true;
+    m_users[--m_user_count]={};return false;
 }
 
 bool UserService::DelUser(const int8_t* name) {
-    int32_t idx = IndexOf(name);
-    if (idx < 0) return false;
-    // Prevent deleting root
-    if (m_users[idx].uid == 0) return false;
-    // If deleting current user, logout
-    if (idx == m_current_index) m_current_index = -1;
-    // Compact array
-    for (int32_t i = idx + 1; i < m_user_count; ++i) m_users[i-1] = m_users[i];
-    --m_user_count;
-    if (kos::fs::g_fs_ptr) {
-        char out[1024]; int pos = 0;
-        for (int i=0;i<m_user_count;++i) {
-            const User& uu = m_users[i];
-            for (int j=0; uu.name[j] && pos < (int)sizeof(out)-1; ++j) out[pos++] = uu.name[j];
-            out[pos++]=':';
-            char num[16]; int ni=0; uint32_t v=uu.uid; char tmp[16]; int t=0; if (v==0){tmp[t++]='0';}
-            while (v>0) { tmp[t++] = char('0' + (v%10)); v/=10; }
-            while (t>0) num[ni++]=tmp[--t]; num[ni]=0; for(int j=0;j<ni && pos<(int)sizeof(out)-1;++j) out[pos++]=num[j];
-            out[pos++]=':';
-            ni=0; v=uu.gid; t=0; if (v==0){tmp[t++]='0';}
-            while (v>0) { tmp[t++] = char('0' + (v%10)); v/=10; }
-            while (t>0) num[ni++]=tmp[--t]; num[ni]=0; for(int j=0;j<ni && pos<(int)sizeof(out)-1;++j) out[pos++]=num[j];
-            out[pos++]=':';
-            out[pos++]='0'; out[pos++]='x';
-            uint64_t hv=uu.pass_hash; int sh=60; for(; sh>=0 && pos<(int)sizeof(out)-1; sh-=4){
-                uint8_t nib=(hv>>sh)&0xF; out[pos++] = (nib<10)?char('0'+nib):char('a'+(nib-10));
-            }
-            out[pos++]=':';
-            out[pos++] = uu.locked ? '1' : '0';
-            out[pos++]='\n';
-        }
-        kos::fs::g_fs_ptr->WriteFile((const int8_t*)"/ETC/USERS.CFG", (const uint8_t*)out, (uint32_t)pos);
-    }
-    return true;
+    const auto idx=IndexOf(name);
+    if(idx<0||m_users[idx].uid==0)return false;
+    const auto removed=m_users[idx];const auto former=m_current_index;
+    for(int32_t i=idx+1;i<m_user_count;++i)m_users[i-1]=m_users[i];
+    m_users[--m_user_count]={};
+    if(idx==m_current_index)m_current_index=-1;
+    else if(idx<m_current_index)--m_current_index;
+    if(SaveUsers())return true;
+    for(int32_t i=m_user_count;i>idx;--i)m_users[i]=m_users[i-1];
+    m_users[idx]=removed;++m_user_count;m_current_index=former;return false;
 }
-
-bool UserService::SetPassword(const int8_t* name, const int8_t* newPassword) {
-    int32_t idx = IndexOf(name);
-    if (idx < 0) return false;
-    if (m_users[idx].locked) return false;
-    m_users[idx].pass_hash = HashPassword(newPassword, m_users[idx].salt);
-    if (kos::fs::g_fs_ptr) {
-        char out[1024]; int pos = 0;
-        for (int i=0;i<m_user_count;++i) {
-            const User& uu = m_users[i];
-            for (int j=0; uu.name[j] && pos < (int)sizeof(out)-1; ++j) out[pos++] = uu.name[j];
-            out[pos++]=':';
-            char num[16]; int ni=0; uint32_t v=uu.uid; char tmp[16]; int t=0; if (v==0){tmp[t++]='0';}
-            while (v>0) { tmp[t++] = char('0' + (v%10)); v/=10; }
-            while (t>0) num[ni++]=tmp[--t]; num[ni]=0; for(int j=0;j<ni && pos<(int)sizeof(out)-1;++j) out[pos++]=num[j];
-            out[pos++]=':';
-            ni=0; v=uu.gid; t=0; if (v==0){tmp[t++]='0';}
-            while (v>0) { tmp[t++] = char('0' + (v%10)); v/=10; }
-            while (t>0) num[ni++]=tmp[--t]; num[ni]=0; for(int j=0;j<ni && pos<(int)sizeof(out)-1;++j) out[pos++]=num[j];
-            out[pos++]=':';
-            out[pos++]='0'; out[pos++]='x';
-            uint64_t hv=uu.pass_hash; int sh=60; for(; sh>=0 && pos<(int)sizeof(out)-1; sh-=4){
-                uint8_t nib=(hv>>sh)&0xF; out[pos++] = (nib<10)?char('0'+nib):char('a'+(nib-10));
-            }
-            out[pos++]=':';
-            out[pos++] = uu.locked ? '1' : '0';
-            out[pos++]='\n';
-        }
-        kos::fs::g_fs_ptr->WriteFile((const int8_t*)"/ETC/USERS.CFG", (const uint8_t*)out, (uint32_t)pos);
-    }
-    return true;
+bool UserService::SetPassword(const int8_t* name,const int8_t* password) {
+    const auto idx=IndexOf(name);
+    if(idx<0||m_users[idx].locked||!password||!*password)return false;
+    const auto previous=m_users[idx].pass_hash;
+    m_users[idx].pass_hash=HashPassword(password,m_users[idx].salt);
+    if(SaveUsers())return true;
+    m_users[idx].pass_hash=previous;return false;
 }
 
 bool UserService::Authenticate(const int8_t* name, const int8_t* password) {

@@ -8,6 +8,7 @@ import sys
 import tempfile
 
 sys.dont_write_bytecode = True
+from account_test_helpers import create_account
 from context_menu_test import wait
 from shell_scrollback_test import run
 from tcp_server_ipv4_test import read_exact
@@ -62,8 +63,8 @@ class Probe:
         wait(lambda: "NET234 TCP SERVER READY" in self.serial.read_text(errors="replace"),
              "test TCP listener", 30)
         root = "root@kos:"
-        command("adduser netalpha labpass", "User added", root)
-        command("adduser netbeta labpass", "User added", root)
+        create_account(lambda line: (type_text(line), key("ret")), screen, 'netalpha', 'labpass')
+        create_account(lambda line: (type_text(line), key("ret")), screen, 'netbeta', 'labpass')
         listen = f"LISTEN {self.address}:19010 *:*"
         clean = command("ss", listen, root)
         if "ESTAB " in clean:

@@ -862,7 +862,7 @@ extern "C" const uint8_t kos_mousedbg_user_begin[], kos_mousedbg_user_end[], kos
 extern "C" const uint8_t kos_gfxinit_user_begin[], kos_gfxinit_user_end[], kos_gfxclear_user_begin[], kos_gfxclear_user_end[], kos_cursor_user_begin[], kos_cursor_user_end[];
 extern "C" const uint8_t kos_gpuinfo_user_begin[], kos_gpuinfo_user_end[], kos_gputri_user_begin[], kos_gputri_user_end[], kos_gpuscene_user_begin[], kos_gpuscene_user_end[], kos_gpucompute_user_begin[], kos_gpucompute_user_end[];
 
-extern "C" const uint8_t kos_whoami_user_begin[], kos_whoami_user_end[];
+extern "C" const uint8_t kos_whoami_user_begin[], kos_whoami_user_end[], kos_adduser_user_begin[], kos_adduser_user_end[], kos_passwd_user_begin[], kos_passwd_user_end[];
 extern "C" const uint8_t kos_pipes_user_begin[], kos_pipes_user_end[], kos_mkpipe_user_begin[], kos_mkpipe_user_end[], kos_rmpipe_user_begin[], kos_rmpipe_user_end[];
 extern "C" const uint8_t kos_mqueues_user_begin[], kos_mqueues_user_end[], kos_mkmq_user_begin[], kos_mkmq_user_end[], kos_rmmq_user_begin[], kos_rmmq_user_end[];
 extern "C" const uint8_t kos_mqsend_user_begin[], kos_mqsend_user_end[], kos_mqrecv_user_begin[], kos_mqrecv_user_end[];
@@ -974,6 +974,8 @@ static char read_system_image(const kos::lib::system_bin::Entry& entry,
         case bin::Image::Mqsend: reference = kos_mqsend_user_begin; end = kos_mqsend_user_end; break;
         case bin::Image::Mqrecv: reference = kos_mqrecv_user_begin; end = kos_mqrecv_user_end; break;
         case bin::Image::Whoami: reference = kos_whoami_user_begin; end = kos_whoami_user_end; break;
+        case bin::Image::Adduser: reference = kos_adduser_user_begin; end = kos_adduser_user_end; break;
+        case bin::Image::Passwd: reference = kos_passwd_user_begin; end = kos_passwd_user_end; break;
         case bin::Image::Gpuinfo: reference = kos_gpuinfo_user_begin; end = kos_gpuinfo_user_end; break;
         case bin::Image::Gpuscene: reference = kos_gpuscene_user_begin; end = kos_gpuscene_user_end; break;
         case bin::Image::Gpucompute: reference = kos_gpucompute_user_begin; end = kos_gpucompute_user_end; break;
@@ -1294,13 +1296,14 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     context.grant_mac_status = embedded_applet && kos::lib::String::strcmp(argv[0], "mac") == 0;
     const bool help = system_bin && system_bin->image == kos::lib::system_bin::Image::Help;
     const bool hdatone = system_bin && system_bin->image == kos::lib::system_bin::Image::HdaTone;
+    const bool account_admin = system_bin && system_bin->capability == kos::lib::system_bin::Capability::AccountAdmin;
     const bool mqrecv = system_bin && system_bin->image == kos::lib::system_bin::Image::Mqrecv;
     const bool curses = system_bin && !help &&
         system_bin->capability == kos::lib::system_bin::Capability::ForegroundConsole;
     // Only the foreground shell lends its terminal to a user program.
     // IDE builds and callers capturing output retain their non-interactive ABI.
-    const bool interactive = foreground && !build && (!bundled || curses || hdatone || mqrecv || (help && argc == 1) || (media_app && media_app->keyboard)) && !(out && capacity);
-    context.stream_stdout = interactive || (bundled && (media_app || hdatone || mqrecv || browser || help || is_file_applet(argv[0]) || monitor || ping || trace || ipinfo || portcheck || cpustat || cpumodel || cpuadmin || gpuinfo || private_graphics || gpucompute ||
+    const bool interactive = foreground && !build && (!bundled || curses || hdatone || mqrecv || account_admin || (help && argc == 1) || (media_app && media_app->keyboard)) && !(out && capacity);
+    context.stream_stdout = interactive || (bundled && (media_app || hdatone || mqrecv || account_admin || browser || help || is_file_applet(argv[0]) || monitor || ping || trace || ipinfo || portcheck || cpustat || cpumodel || cpuadmin || gpuinfo || private_graphics || gpucompute ||
         kos::lib::String::strcmp(argv[0], "lshw") == 0 ||
         kos::lib::String::strcmp(argv[0], "hardware_info_app") == 0));
     context.grant_stdin = (interactive && !curses && !help) || ((monitor || ping || trace || portcheck || ipinfo) && !(out && capacity));
@@ -1615,6 +1618,21 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
         context.trace_map = presentation.token;
     }
 #endif
+    if(account_admin) {
+        const bool add=system_bin->image==kos::lib::system_bin::Image::Adduser;
+        if(!interactive || !foreground || out || capacity || !context.mq_epoch)
+            return failure("Account administration: foreground authenticated console required\n");
+        if((add&&argc!=2)||(!add&&(argc<1||argc>2)))
+            return failure(add?"Usage: adduser NAME\n":"Usage: passwd [NAME]\n");
+        const auto* name=argc==2?argv[1]:context.user_name;
+        uint32_t i=0;
+        while(i+1<sizeof(context.account_admin_name)&&name[i]){context.account_admin_name[i]=name[i];++i;}
+        if(name[i]||!kos_account_string(context.account_admin_name,sizeof(context.account_admin_name),1,0))
+            return failure("Invalid account name\n");
+        if((add&&context.uid!=0)||(context.uid!=0&&kos::lib::String::strcmp(context.account_admin_name,context.user_name)))
+            return failure("Account administration: permission denied\n");
+        context.account_admin_op=add?KOS_ACCOUNT_ADD:KOS_ACCOUNT_PASSWD;
+    }
     const auto child = program.Start(bundled ? argv[0] : (build ? "kcc-user" : "kcc-program"), true, 0, &context);
     if (!child) return failure("Ring 3: could not start the isolated process\n");
     char captured[kos::process::kUserConsoleCapacity + 1];
@@ -1685,11 +1703,16 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     // user runs until it ends, its window closes or Ctrl+C in its terminal
     // stops it. Bundled applets keep their limits.
     const uint32_t limit = mqrecv ? 3500u : hdatone ? 7000u : gpucompute ? 6000u : cpumodel ? 9000u : cpustat ? (cpu_options_ok && cpu_options.mode == KOS_CPUSTAT_STREAM ? cpu_options.value*100u+1000u : 9000u) : sleeping ? (KOS_SLEEP_MAX_MS / 10u + 500u) : build ? 100u * 300u : (!bundled || interactive || media_app || browser || private_graphics || (portcheck && foreground && !out && !capacity) || ipinfo_view || context.grant_top_panel) ? 0x7FFFFFFFu : monitor ? 3400u : trace ? 4600u : 1800u;
+    struct SecretRequest {
+        kos_account_request_t value{};
+        ~SecretRequest(){kos_account_wipe(&value,sizeof(value));}
+    } secret;
     const auto result = scheduler->WaitUser(child, limit, captured, sizeof(captured), done,
         context.stream_stdout ? +consume : nullptr, &stream,
         exec_dispatch ? &exec_dispatch->request : nullptr,
         gpucompute ? kos::ui::PumpProtectedGpuCompute :
-        context.grant_web_renderer ? kos::process::web_ipc::Pump : nullptr);
+        context.grant_web_renderer ? kos::process::web_ipc::Pump : nullptr,
+        account_admin ? &secret.value : nullptr);
     // Whatever the browser's end, its renderer ends with it
     if (context.grant_web_renderer) kos::process::web_ipc::Close(*scheduler, child);
 #ifndef KOS_BUILD_APPS
@@ -1730,6 +1753,28 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
         kos::lib::serial_write(status);
     }
 #endif
+    if(account_admin&&done.code==0) {
+        auto* accounts=kos::services::GetUserService();
+        const auto* current=accounts?accounts->CurrentUser():nullptr;
+        auto* queues=kos::process::g_message_queue_manager;
+        if(!current||current->uid!=context.uid||current->gid!=context.gid||
+           kos::lib::String::strcmp(current->name,context.user_name)||!queues||
+           queues->ProtectedEpoch(context.uid)!=context.mq_epoch||
+           !kos_account_request_valid(&secret.value)||secret.value.op!=context.account_admin_op)
+            return failure("Account administration: authorization changed\n");
+        const auto& request=secret.value;
+        bool ok=false;
+        if(request.op==KOS_ACCOUNT_ADD&&context.uid==0)
+            ok=accounts->AddUser(request.name,request.password,false);
+        else if(request.op==KOS_ACCOUNT_PASSWD&&
+                (context.uid==0||(!kos::lib::String::strcmp(request.name,context.user_name)&&accounts->Authenticate(request.name,request.current))))
+            ok=accounts->SetPassword(request.name,request.password);
+        const char* message=ok?(request.op==KOS_ACCOUNT_ADD?"User added\n":"Password updated\n"):
+                                     "Account administration: operation failed\n";
+        output(message,kos::lib::String::strlen(message));
+        if(code)*code=ok?0:1;
+        return ok?0:-2;
+    }
     if (cpuadmin && done.code == 0) {
         if (!done.cpu_admin_requested || !context.cpu_admin.op)
             return failure("CPU administration: no authorized request\n");
@@ -2063,7 +2108,7 @@ int32_t kos::sys::RunIsolatedCommand(int32_t argc, const int8_t* const* argv,
                 installed.entry->capability != bin::Capability::ProcessControl &&
                 installed.entry->image != bin::Image::Sleep && installed.entry->image != bin::Image::Yield &&
                 installed.entry->image != bin::Image::Netstats && installed.entry->image != bin::Image::Rxsnap &&
-                installed.entry->image != bin::Image::Cpustat && installed.entry->image != bin::Image::Cpuload && installed.entry->image != bin::Image::Cpumodel && installed.entry->capability != bin::Capability::CpuAdmin && installed.entry->image != bin::Image::Gpuinfo && installed.entry->image != bin::Image::Gputri && installed.entry->image != bin::Image::Gpuscene && installed.entry->image != bin::Image::Gpucompute && installed.entry->image != bin::Image::Gfxinfo && installed.entry->image != bin::Image::Logo && installed.entry->image != bin::Image::LogoWindow && installed.entry->image != bin::Image::Gfxinit && installed.entry->image != bin::Image::Gfxclear && installed.entry->image != bin::Image::Cursor && installed.entry->image != bin::Image::Mousedbg && installed.entry->image != bin::Image::Mousespace && installed.entry->image != bin::Image::HdaInfo && installed.entry->image != bin::Image::HdaTone && installed.entry->image != bin::Image::Pipes && installed.entry->image != bin::Image::Mkpipe && installed.entry->image != bin::Image::Rmpipe && installed.entry->image != bin::Image::Mqueues && installed.entry->image != bin::Image::Mkmq && installed.entry->image != bin::Image::Rmmq && installed.entry->image != bin::Image::Mqsend && installed.entry->image != bin::Image::Mqrecv && installed.entry->image != bin::Image::Whoami)) {
+                installed.entry->image != bin::Image::Cpustat && installed.entry->image != bin::Image::Cpuload && installed.entry->image != bin::Image::Cpumodel && installed.entry->capability != bin::Capability::CpuAdmin && installed.entry->image != bin::Image::Gpuinfo && installed.entry->image != bin::Image::Gputri && installed.entry->image != bin::Image::Gpuscene && installed.entry->image != bin::Image::Gpucompute && installed.entry->image != bin::Image::Gfxinfo && installed.entry->image != bin::Image::Logo && installed.entry->image != bin::Image::LogoWindow && installed.entry->image != bin::Image::Gfxinit && installed.entry->image != bin::Image::Gfxclear && installed.entry->image != bin::Image::Cursor && installed.entry->image != bin::Image::Mousedbg && installed.entry->image != bin::Image::Mousespace && installed.entry->image != bin::Image::HdaInfo && installed.entry->image != bin::Image::HdaTone && installed.entry->image != bin::Image::Pipes && installed.entry->image != bin::Image::Mkpipe && installed.entry->image != bin::Image::Rmpipe && installed.entry->image != bin::Image::Mqueues && installed.entry->image != bin::Image::Mkmq && installed.entry->image != bin::Image::Rmmq && installed.entry->image != bin::Image::Mqsend && installed.entry->image != bin::Image::Mqrecv && installed.entry->image != bin::Image::Whoami && installed.entry->capability != bin::Capability::AccountAdmin)) {
             constexpr char msg[] = "System /bin: ambiguous or unavailable protected command\n";
             if (code) *code = 1;
             if (out && capacity) {

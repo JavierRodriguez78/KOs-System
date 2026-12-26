@@ -54,9 +54,11 @@ namespace services {
         User      m_users[kMaxUsers];
         int32_t   m_user_count = 0;
         int32_t   m_current_index = -1;
+        bool m_bootstrapping = false;
 
         uint64_t HashPassword(const int8_t* s, uint64_t salt) const;
         int32_t  IndexOf(const int8_t* name) const;
+        bool     SaveUsers();
         bool     ValidateUsername(const int8_t* name) const;
     };
 

@@ -15,6 +15,7 @@ import time
 
 sys.dont_write_bytecode = True
 from qemu_accel import selected as selected_accel
+from account_test_helpers import create_account
 from context_menu_test import wait
 from ring3_trace_fixture import trace_fixture
 import kos_keys
@@ -883,7 +884,7 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
                                  screen().rsplit("ss.elf", 1)[-1],
                                  "protected mode refuses legacy ss ELF")
                             if adapter:
-                                command("adduser macreader labpass")
+                                create_account(command, screen, 'macreader', 'labpass')
                                 visible("User added")
                                 command("su macreader labpass")
                                 visible("macreader@kos:")
@@ -926,7 +927,7 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
                         visible("argv: survived")
                         visible("root@kos:")
                         if io:
-                            fresh_output("adduser readonly labpass", "User added")
+                            create_account(command, screen, 'readonly', 'labpass')
                             fresh_output("su readonly labpass", "Login successful")
                             visible("readonly@kos:")
                             fresh_output("ls /etc", "ls: access denied: /etc")

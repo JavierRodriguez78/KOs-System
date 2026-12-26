@@ -782,6 +782,15 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
                 result = KOS_SC_E_AGAIN;
                 break;
             }
+            case KOS_SC_ACCOUNT_ADMIN: {
+                kos_account_request_t request{};
+                if(frame.ecx!=sizeof(request)||frame.edx){result=KOS_SC_E_ARGUMENT;break;}
+                if(uaccess::CopyFromUser(&request,sizeof(request),frame.ebx,sizeof(request))!=uaccess::Result::Ok)
+                    result=KOS_SC_E_ADDRESS;
+                else result=scheduler->SubmitAccountAdmin(request);
+                kos_account_wipe(&request,sizeof(request));
+                break;
+            }
             case KOS_SC_SELF_IDENTITY: {
                 if (frame.ecx != KOS_SC_IDENTITY_SIZE || frame.edx) { result = KOS_SC_E_ARGUMENT; break; }
                 kos_user_identity_t identity{};

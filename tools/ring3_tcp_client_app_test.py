@@ -13,6 +13,7 @@ from threading import Event
 
 from browser_runtime_test import build
 from browser_entropy_test import authorized_iso
+from account_test_helpers import create_account
 from context_menu_test import wait
 from ring3_net_gui_tabs import ProgressTabs
 from ring3_tcp_test import Probe, recv_exact
@@ -98,7 +99,7 @@ class Scenario(Probe):
             command("run-kcc-user "+path+" deny", "TCP NO GRANT PASS")
             wait(lambda: "finished with code 0" in screen(), "ungranted root exits cleanly", 15)
             print("Private TCP client denial: PASS (ungranted root)", flush=True)
-            command("adduser netguest labpass", "User added")
+            create_account(lambda line: (type_text(line), key("ret")), screen, 'netguest', 'labpass')
             command("su netguest labpass", "netguest@kos:")
             command(self.launcher+" "+path+" a", "root foreground protected shell required")
             return

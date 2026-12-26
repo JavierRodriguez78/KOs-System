@@ -715,7 +715,7 @@ bool Scheduler::TakeUserExit(uint32_t child, uint8_t& code, char* output,
         if (ticks) *ticks = item.exit_ticks;
         written = item.output_size;
         for (uint32_t i = 0; i < written; ++i) output[i] = item.output[i];
-        item = {};
+        kos_account_wipe(&item.account_request,sizeof(item.account_request)); kos_account_wipe(item.input,sizeof(item.input)); item = {};
         found = true;
         break;
     }
@@ -726,7 +726,8 @@ bool Scheduler::TakeUserExit(uint32_t child, uint8_t& code, char* output,
 ChildWait Scheduler::WaitUser(uint32_t child, uint32_t timeout_ticks, char* output,
                              uint32_t capacity, ChildStatus& status, UserOutputSink sink, void* sink_ctx,
                              kos_user_exec_request_t* exec_request,
-                             void (*compute)(Scheduler&, uint32_t)) {
+                             void (*compute)(Scheduler&, uint32_t),
+                             kos_account_request_t* account_request) {
     if (!child || timeout_ticks > 0x7FFFFFFFu || !CanSwitchNow())
         return ChildWait::InvalidContext;
     const auto deadline = GetCurrentTick() + timeout_ticks;
@@ -793,6 +794,11 @@ ChildWait Scheduler::WaitUser(uint32_t child, uint32_t timeout_ticks, char* outp
                     found->context.grant_exec_request)
                     *exec_request = found->exec_request;
             }
+            if (account_request && result == ChildWait::Exited && answer.code == 0 &&
+                found->context.account_admin_op && found->account_requested)
+                *account_request = found->account_request;
+            kos_account_wipe(&found->account_request,sizeof(found->account_request));
+            kos_account_wipe(found->input,sizeof(found->input));
             *found = {};
             status = answer;
             Unlock(flags);
@@ -1022,7 +1028,7 @@ bool Scheduler::RouteUserKey(int32_t terminal, uint32_t window, uint8_t key) {
             item.context.terminal_window != window) continue;
         // Ambiguous foreground claims never deliver input to a second child.
         auto* parent = FindTask(item.parent);
-        if (!parent || parent->wait_user_child != item.child) continue;
+        if (!parent || (parent->wait_user_child != item.child && !item.context.account_admin_op)) continue;
         if (key == 3) {                 // Ctrl+C in its terminal stops the program
             auto* task = FindTask(item.child);
             if (task && user_context(task) && task->state != TASK_TERMINATED) {
@@ -1036,7 +1042,7 @@ bool Scheduler::RouteUserKey(int32_t terminal, uint32_t window, uint8_t key) {
         const bool panel_key = item.context.grant_top_panel &&
             (key == KOS_KEY_ESC || (key >= uint8_t(KOS_KEY_F1) && key <= uint8_t(KOS_KEY_F10)) ||
              (key >= uint8_t(KOS_KEY_PAGEUP) && key <= uint8_t(KOS_KEY_END)));
-        const bool mq_escape = item.context.grant_mq_escape && key == KOS_KEY_ESC;
+        const bool mq_escape = (item.context.grant_mq_escape || item.context.account_admin_op) && key == KOS_KEY_ESC;
         if ((mq_escape || panel_key || key == '\n' || key == '\b' || key == '\t' || (key >= 32 && key <= 126)) &&
             item.input_size < sizeof(item.input)) {
             item.input[(item.input_head + item.input_size) % sizeof(item.input)] = key;
@@ -1060,6 +1066,7 @@ int32_t Scheduler::ReadUserConsole() {
         result = KOS_SC_E_AGAIN;
         if (item.input_size) {
             result = item.input[item.input_head];
+            item.input[item.input_head] = 0;
             item.input_head = (item.input_head + 1u) % sizeof(item.input);
             --item.input_size;
         }
@@ -1229,6 +1236,25 @@ uint32_t Scheduler::ClaimUserEcho(bool start, bool trace, uint32_t destination, 
     return owner;
 }
 
+int32_t Scheduler::SubmitAccountAdmin(const kos_account_request_t& request) {
+    if(!kos_account_request_valid(&request))return KOS_SC_E_ARGUMENT;
+    const auto flags=Lock();
+    const auto* actor=GetCurrentTask();
+    int32_t result=KOS_SC_E_ACCESS;
+    if(actor&&user_context(actor))for(auto& item:user_completions){
+        if(item.child!=actor->task_id||item.exited||item.cancelled||item.reaped||item.faulted)continue;
+        const auto& c=item.context;
+        if(c.account_admin_op==request.op&&c.grant_stdin&&c.mq_epoch&&!c.web_document&&!item.account_requested){
+            bool match=true;
+            for(uint32_t i=0;i<sizeof(request.name);++i)if(c.account_admin_name[i]!=request.name[i])match=false;
+            if(match&&(c.uid==0||(request.op==KOS_ACCOUNT_PASSWD&&request.current[0]))) {
+                item.account_request=request;item.account_requested=true;result=KOS_SC_OK;
+            }
+        }
+        break;
+    }
+    Unlock(flags);return result;
+}
 bool Scheduler::CanAdminReadFiles() {
     const auto flags = Lock();
     const auto* task = GetCurrentTask();
@@ -1680,7 +1706,7 @@ void Scheduler::AbandonUserCompletion(uint32_t child) {
     const auto* parent = GetCurrentTask();
     for (auto& item : user_completions) {
         if (parent && item.child == child && item.parent == parent->task_id) {
-            item = {};
+            kos_account_wipe(&item.account_request,sizeof(item.account_request)); kos_account_wipe(item.input,sizeof(item.input)); item = {};
             break;
         }
     }
@@ -1720,7 +1746,7 @@ bool Scheduler::TakeUserFault(uint32_t child, UserFaultStatus& status) {
         if (parent && item.child == child && item.parent == parent->task_id &&
             item.faulted && item.reaped && !item.cancelled) {
             status = item.fault;
-            item = {};
+            kos_account_wipe(&item.account_request,sizeof(item.account_request)); kos_account_wipe(item.input,sizeof(item.input)); item = {};
             found = true;
             break;
         }
@@ -2050,10 +2076,10 @@ void Scheduler::ReapZombies() {
         for (auto& item : user_completions) {
             if (item.parent == tid) {
                 if (!item.reaped && FindTask(item.child)) orphan[orphans++] = item.child;
-                item = {};
+                kos_account_wipe(&item.account_request,sizeof(item.account_request)); kos_account_wipe(item.input,sizeof(item.input)); item = {};
             } else if (item.child == tid) {
                 // Detached bounded load has no parent waiter; free its slot only after address-space reaping.
-                if (item.context.load_duration) { item = {}; continue; }
+                if (item.context.load_duration) { kos_account_wipe(&item.account_request,sizeof(item.account_request)); kos_account_wipe(item.input,sizeof(item.input)); item = {}; continue; }
                 auto* parent = FindTask(item.parent);
                 if (parent && (item.faulted || item.exited || item.cancelled)) {
                     item.context.grant_stdin = false;
@@ -2065,7 +2091,7 @@ void Scheduler::ReapZombies() {
                         AddToReadyQueue(parent);
                         wake = parent->cpu_affinity;
                     }
-                } else item = {};
+                } else { kos_account_wipe(&item.account_request,sizeof(item.account_request)); kos_account_wipe(item.input,sizeof(item.input)); item = {}; }
             }
         }
         Unlock(flags);

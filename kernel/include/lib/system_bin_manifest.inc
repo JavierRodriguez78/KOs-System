@@ -49,3 +49,5 @@ KOS_SYSTEM_BIN("mqsend", "/bin/mqsend.uelf", "", "", 1, None, Mqsend, AlwaysEnab
 KOS_SYSTEM_BIN("mqrecv", "/bin/mqrecv.uelf", "", "", 1, None, Mqrecv, AlwaysEnabled)
 
 KOS_SYSTEM_BIN("whoami", "/bin/whoami.uelf", "", "", 1, None, Whoami, AlwaysEnabled)
+KOS_SYSTEM_BIN("adduser", "/bin/adduser.uelf", "", "", 1, AccountAdmin, Adduser, AlwaysEnabled)
+KOS_SYSTEM_BIN("passwd", "/bin/passwd.uelf", "", "", 1, AccountAdmin, Passwd, AlwaysEnabled)

@@ -31,6 +31,7 @@ int main(void) {
     CHECK(!kos_web_renderer_allows(KOS_SC_MQ_SEND));
     CHECK(!kos_web_renderer_allows(KOS_SC_MQ_RECEIVE));
 
+    CHECK(KOS_SC_ACCOUNT_ADMIN == 111 && !kos_web_renderer_allows(KOS_SC_ACCOUNT_ADMIN));
     CHECK(KOS_SC_SELF_IDENTITY == 110 && !kos_web_renderer_allows(KOS_SC_SELF_IDENTITY));
     for (uint32_t op=0; op<=65535; ++op) {
         const int allow=op==KOS_SC_GET_ABI_INFO||op==KOS_SC_YIELD||op==KOS_SC_EXIT||

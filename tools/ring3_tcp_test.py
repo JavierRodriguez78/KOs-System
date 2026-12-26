@@ -11,6 +11,7 @@ import tempfile
 from threading import Event
 
 sys.dont_write_bytecode = True
+from account_test_helpers import create_account
 from context_menu_test import wait
 from shell_scrollback_test import run
 
@@ -105,7 +106,7 @@ class Probe:
 
         if self.ss:
             for name in ("netalpha", "netbeta"):
-                expect(f"adduser {name} labpass", "User added")
+                create_account(lambda line: (type_text(line), key("ret")), screen, name, 'labpass')
         mode = "probe-tcp-ss-pair" if self.ss else "probe-tcp-pair"
         self.start.set()
         display = expect(f"runuser {mode}", "Ring 3 TCP pair PASS")

@@ -133,3 +133,5 @@ back to DHCP/default settings.
   denial in actual QEMU text/desktop at 1/4 vCPU.
 
 `ring3-whoami-test` verifies exact authenticated account output in text and graphical consoles (root and ordinary user), private ELF self-identity ABI bounds and tampered installed image rejection on 1/4 vCPU.
+
+* `ring3-account-admin-test`: verifies hidden account prompts, session authorization, persistence format, and private ELF denial at 1/4 vCPU.

@@ -6,6 +6,7 @@
 #include <common/types.hpp>
 #include <kos/user_process_monitor.h>
 #include <kos/user_mqueue.h>
+#include <kos/user_account_admin.h>
 #include <memory/memory.hpp>
 #include <process/thread.h>
 #include <process/user_process.hpp>
@@ -76,6 +77,8 @@ namespace kos {
             // Reserved before a child runs: reporting a fault needs no
             // allocation. Only the creating thread can collect the result.
             struct UserCompletion {
+                bool account_requested = false;
+                kos_account_request_t account_request{};
                 uint32_t parent = 0, child = 0;
                 bool faulted = false, exited = false, cancelled = false, reaped = false, console = false;
                 uint8_t exit_code = 0, exit_cpu = 0, echo_started = 0;
@@ -200,8 +203,10 @@ namespace kos {
                                uint32_t capacity, ChildStatus& status,
                                UserOutputSink sink = nullptr, void* sink_ctx = nullptr,
                                kos_user_exec_request_t* exec_request = nullptr,
-                               void (*compute)(Scheduler&, uint32_t) = nullptr);
+                               void (*compute)(Scheduler&, uint32_t) = nullptr,
+                               kos_account_request_t* account_request = nullptr);
             bool CanRequestUserExec();
+            int32_t SubmitAccountAdmin(const kos_account_request_t& request);
             bool ConsumeCpuRecordGrant(uint32_t seconds);
             bool SubmitCpuAdminGrant();
             bool ConsumeCursorGrant(uint32_t operation);

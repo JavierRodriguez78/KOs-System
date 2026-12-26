@@ -9,6 +9,7 @@ import tempfile
 import time
 
 from browser_runtime_test import build
+from account_test_helpers import create_account
 from context_menu_test import wait
 from ring3_tcp_passive_test import Probe, sustained_echo
 from shell_scrollback_test import run
@@ -108,7 +109,7 @@ class Application(Probe):
                 print(f"Private server exchange {session+1}: 8192 bytes each way, {elapsed:.3f}s", flush=True)
         completed("TCP E1000 APP PASS")
         clear()
-        command("adduser netguest labpass")
+        create_account(command, screen, 'netguest', 'labpass')
         visible("User added")
         command("su netguest labpass")
         visible("netguest@kos:")
