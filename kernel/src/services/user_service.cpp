@@ -1,6 +1,7 @@
 #include <services/user_service.hpp>
 #include <ui/input.hpp>
 #include <process/pipe.hpp>
+#include <process/message_queue.hpp>
 #include <lib/string.hpp>
 #include <console/logger.hpp>
 #include <memory/heap.hpp>
@@ -289,6 +290,7 @@ bool UserService::Login(const int8_t* name, const int8_t* password) {
     if (m_current_index>=0) {
         kos::ui::BeginMouseSession(m_users[m_current_index].uid);
         if(kos::process::g_pipe_manager)kos::process::g_pipe_manager->BeginProtectedSession(m_users[m_current_index].uid);
+        if(kos::process::g_message_queue_manager)kos::process::g_message_queue_manager->BeginProtectedSession(m_users[m_current_index].uid);
     }
     return (m_current_index >= 0);
 }
@@ -296,6 +298,7 @@ bool UserService::Login(const int8_t* name, const int8_t* password) {
 void UserService::Logout() {
     kos::ui::EndMouseSession();
     if(kos::process::g_pipe_manager)kos::process::g_pipe_manager->BeginProtectedSession(0xffffffffu);
+    if(kos::process::g_message_queue_manager)kos::process::g_message_queue_manager->BeginProtectedSession(0xffffffffu);
     m_current_index = -1;
 }
 

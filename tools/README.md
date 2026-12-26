@@ -121,3 +121,8 @@ back to DHCP/default settings.
 * `ring3-pipe-bin-test` tests installed pipe catalog applets, exact name and
   capacity limits, replacement denial, session switching, direct invalid ABI
   requests and fixed-slot reuse in QEMU 1/4 vCPU.
+
+* `ring3-mqueue-bin-test` tests installed message queue catalog applets,
+  ownership, count/byte quotas, exact ABI bounds and image replacement
+  denial in actual text/graphical Ring 3 QEMU; the host catalog verifies
+  stale sessions and 10,000 slot reuse cycles.

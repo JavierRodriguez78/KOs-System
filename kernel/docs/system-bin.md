@@ -384,3 +384,17 @@ commands in the current login, removal releases the slot, and successful
 login/su/logout clears all eight and invalidates the old epoch. Kernel raw
 pipes are separate and unaffected. Subsequent IPC work can add scoped
 payload operations; this issue adds only lifecycle and safe catalog metadata.
+
+### Session message queue catalog (#432)
+`mqueues`, `mkmq NAME [1..64 messages] [1..1024 bytes]` and
+`rmmq NAME` are verified Ring 3 ELF32 applets in both shells. Defaults are
+64 messages of 256 bytes. Each queue is limited to 16 KiB logical payload
+capacity, with a combined 64 KiB budget and at most eight queues per active
+login. A successful removal releases both its slot and reservation.
+Names are exact, 1..31 ASCII letters, digits, hyphens or underscores.
+The existing MessageQueueManager owns a fixed pool of actual reusable
+MessageQueue objects separate from raw kernel queues. No per-command kernel
+allocation, pointers, raw IDs or payloads are exported. Root and other UIDs
+have the same session-scoped quota; login/su/logout clears the catalog and
+invalidates stale contexts. `mqsend`/`mqrecv` raw operations remain explicit
+legacy-only until the separately scoped protected data plane (#433).

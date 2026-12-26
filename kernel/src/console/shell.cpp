@@ -363,7 +363,10 @@ void Shell::ExecuteCommand(const int8_t* command) {
         kos::lib::system_bin::Equal(prog, "hdatone") ||
         kos::lib::system_bin::Equal(prog, "pipes") ||
         kos::lib::system_bin::Equal(prog, "mkpipe") ||
-        kos::lib::system_bin::Equal(prog, "rmpipe")) {
+        kos::lib::system_bin::Equal(prog, "rmpipe") ||
+        kos::lib::system_bin::Equal(prog, "mqueues") ||
+        kos::lib::system_bin::Equal(prog, "mkmq") ||
+        kos::lib::system_bin::Equal(prog, "rmmq")) {
         (void)kos::sys::RunIsolatedCommand(argc, argv, nullptr, 0, nullptr, true);
         return;
     }
@@ -435,81 +438,10 @@ void Shell::ExecuteCommand(const int8_t* command) {
         return;
     }
 
-    // Built-in: mqueues command (show all active message queues)
-    if (String::strcmp(prog, (const int8_t*)"mqueues", 7) == 0 &&
-        (prog[7] == 0)) {
-        if (g_message_queue_manager) {
-            g_message_queue_manager->PrintAllQueues();
-        } else {
-            tty.Write("Message queue manager not initialized\n");
-        }
-        return;
-    }
-
-    // Built-in: mkmq <name> [max_messages] [max_message_size]
-    if (String::strcmp(prog, (const int8_t*)"mkmq", 4) == 0 &&
-        (prog[4] == 0)) {
-        if (argc < 2) {
-            tty.Write("Usage: mkmq <name> [max_messages] [max_message_size]\n");
-            return;
-        }
-
-        uint32_t max_messages = 64;
-        uint32_t max_message_size = 256;
-
-        if (argc >= 3) {
-            const int8_t* s = argv[2];
-            uint32_t v = 0;
-            for (int i = 0; s[i]; ++i) {
-                if (s[i] < '0' || s[i] > '9') break;
-                v = v * 10u + (uint32_t)(s[i] - '0');
-            }
-            if (v > 0) max_messages = v;
-        }
-        if (argc >= 4) {
-            const int8_t* s = argv[3];
-            uint32_t v = 0;
-            for (int i = 0; s[i]; ++i) {
-                if (s[i] < '0' || s[i] > '9') break;
-                v = v * 10u + (uint32_t)(s[i] - '0');
-            }
-            if (v > 0) max_message_size = v;
-        }
-
-        uint32_t qid = MessageQueueAPI::CreateQueue((const char*)argv[1], max_messages, max_message_size);
-        if (qid) {
-            tty.Write("Created message queue: ");
-            tty.Write(argv[1]);
-            tty.Write(" (ID: ");
-            tty.WriteHex(qid);
-            tty.Write(")\n");
-        } else {
-            tty.Write("Failed to create message queue\n");
-        }
-        return;
-    }
-
-    // Built-in: rmmq <name>
-    if (String::strcmp(prog, (const int8_t*)"rmmq", 4) == 0 &&
-        (prog[4] == 0)) {
-        if (argc < 2) {
-            tty.Write("Usage: rmmq <name>\n");
-            return;
-        }
-
-        if (MessageQueueAPI::DestroyQueue((const char*)argv[1])) {
-            tty.Write("Removed message queue: ");
-            tty.Write(argv[1]);
-            tty.Write("\n");
-        } else {
-            tty.Write("Failed to remove message queue or queue not found\n");
-        }
-        return;
-    }
-
     // Built-in: mqsend <queue> <receiver_id> <payload>
     if (String::strcmp(prog, (const int8_t*)"mqsend", 6) == 0 &&
         (prog[6] == 0)) {
+        if (!kos::kernel::LegacyExecutionEnabled()) { tty.Write("Protected queue payload API pending (#433)\n"); return; }
         if (argc < 4) {
             tty.Write("Usage: mqsend <queue> <receiver_id> <payload>\n");
             return;
@@ -561,6 +493,7 @@ void Shell::ExecuteCommand(const int8_t* command) {
     // Built-in: mqrecv <queue> [max_bytes]
     if (String::strcmp(prog, (const int8_t*)"mqrecv", 6) == 0 &&
         (prog[6] == 0)) {
+        if (!kos::kernel::LegacyExecutionEnabled()) { tty.Write("Protected queue payload API pending (#433)\n"); return; }
         if (argc < 2) {
             tty.Write("Usage: mqrecv <queue> [max_bytes]\n");
             return;
@@ -648,11 +581,11 @@ void Shell::ExecuteCommand(const int8_t* command) {
         tty.Write("  pipes          - List own session pipes (Ring 3)\n");
         tty.Write("  mkpipe <name>  - Create bounded session pipe\n");
         tty.Write("  rmpipe <name>  - Remove own pipe\n");
-        tty.Write("  mqueues        - Show all active message queues\n");
-        tty.Write("  mkmq <n> [m] [s]- Create message queue\n");
-        tty.Write("  rmmq <name>    - Remove message queue\n");
-        tty.Write("  mqsend <q> <r> <msg> - Send IPC message\n");
-        tty.Write("  mqrecv <q> [n] - Receive IPC message\n");
+        tty.Write("  mqueues        - List own session queues\n");
+        tty.Write("  mkmq <n> [m] [s]- Create bounded session queue\n");
+        tty.Write("  rmmq <name>    - Remove own session queue\n");
+        tty.Write("  mqsend <q> <r> <msg> - Legacy payload; protected pending #433\n");
+        tty.Write("  mqrecv <q> [n] - Legacy payload; protected pending #433\n");
         tty.Write("  runuser [args] - Run the bundled Ring 3 demo\n");
         tty.Write("  ./prog.uelf    - Execute an isolated ELF from your private folder\n");
         CommandRegistry::PrintHardwareDiagnosticsHelp();

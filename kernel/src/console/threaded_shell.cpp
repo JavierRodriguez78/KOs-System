@@ -395,11 +395,11 @@ void ThreadedShell::RunCommandLine() {
         TTY::Write("  mkpipe <name>  - Create bounded session pipe\n");
         TTY::Write("  rmpipe <name>  - Remove own pipe\n");
         TTY::Write("\nMessage Queue Commands:\n");
-        TTY::Write("  mqueues        - Show all active message queues\n");
-        TTY::Write("  mkmq <n> [m] [s]- Create message queue\n");
-        TTY::Write("  rmmq <name>    - Remove message queue\n");
-        TTY::Write("  mqsend <q> <r> <msg> - Send IPC message\n");
-        TTY::Write("  mqrecv <q> [n] - Receive IPC message\n");
+        TTY::Write("  mqueues        - List own session queues\n");
+        TTY::Write("  mkmq <n> [m] [s]- Create bounded session queue\n");
+        TTY::Write("  rmmq <name>    - Remove own session queue\n");
+        TTY::Write("  mqsend <q> <r> <msg> - Legacy payload; protected pending #433\n");
+        TTY::Write("  mqrecv <q> [n] - Legacy payload; protected pending #433\n");
         
         TTY::Write("\nCPU telemetry:\n");
         TTY::Write("  cpustat [N|stream S|record S] - Ring 3 CPU telemetry\n");
@@ -438,7 +438,10 @@ void ThreadedShell::RunCommandLine() {
         kos::lib::system_bin::Equal(command, "hdatone") ||
         kos::lib::system_bin::Equal(command, "pipes") ||
         kos::lib::system_bin::Equal(command, "mkpipe") ||
-        kos::lib::system_bin::Equal(command, "rmpipe")) {
+        kos::lib::system_bin::Equal(command, "rmpipe") ||
+        kos::lib::system_bin::Equal(command, "mqueues") ||
+        kos::lib::system_bin::Equal(command, "mkmq") ||
+        kos::lib::system_bin::Equal(command, "rmmq")) {
         (void)kos::sys::RunIsolatedCommand(argc, argv, nullptr, 0, nullptr, !queued_command);
         return;
     }
@@ -452,92 +455,8 @@ void ThreadedShell::RunCommandLine() {
         return;
     }
 
-    // Fast-path: message queue commands (need argument parsing)
-    if (String::strcmp((const int8_t*)command, (const int8_t*)"mqueues", 7) == 0 && command[7] == '\0') {
-        if (g_message_queue_manager) {
-            g_message_queue_manager->PrintAllQueues();
-        } else {
-            TTY::Write("Message queue manager not available\n");
-        }
-        input_buffer_pos = 0;
-        return;
-    }
-
-    if (String::strcmp((const int8_t*)command, (const int8_t*)"mkmq", 4) == 0 && command[4] == '\0') {
-        char argsCopy[256];
-        int cp = 0;
-        while (args[cp] && cp < (int)sizeof(argsCopy) - 1) { argsCopy[cp] = args[cp]; ++cp; }
-        argsCopy[cp] = 0;
-
-        const int kMaxArgs = 4;
-        char* argv[kMaxArgs];
-        int argc = 0;
-        char* p = argsCopy;
-        while (*p && argc < kMaxArgs) {
-            while (*p == ' ') ++p;
-            if (!*p) break;
-            argv[argc++] = p;
-            while (*p && *p != ' ') ++p;
-            if (*p) { *p = 0; ++p; }
-        }
-
-        if (argc < 1) {
-            TTY::Write("Usage: mkmq <name> [max_messages] [max_message_size]\n");
-            input_buffer_pos = 0;
-            return;
-        }
-
-        uint32_t max_messages = 64;
-        uint32_t max_message_size = 256;
-        if (argc >= 2) {
-            uint32_t v = 0;
-            for (int i = 0; argv[1][i]; ++i) {
-                if (argv[1][i] < '0' || argv[1][i] > '9') break;
-                v = v * 10u + (uint32_t)(argv[1][i] - '0');
-            }
-            if (v > 0) max_messages = v;
-        }
-        if (argc >= 3) {
-            uint32_t v = 0;
-            for (int i = 0; argv[2][i]; ++i) {
-                if (argv[2][i] < '0' || argv[2][i] > '9') break;
-                v = v * 10u + (uint32_t)(argv[2][i] - '0');
-            }
-            if (v > 0) max_message_size = v;
-        }
-
-        uint32_t qid = MessageQueueAPI::CreateQueue(argv[0], max_messages, max_message_size);
-        if (qid) {
-            TTY::Write("Created message queue: ");
-            TTY::Write(argv[0]);
-            TTY::Write(" (ID: ");
-            TTY::WriteHex(qid);
-            TTY::Write(")\n");
-        } else {
-            TTY::Write("Failed to create message queue\n");
-        }
-        input_buffer_pos = 0;
-        return;
-    }
-
-    if (String::strcmp((const int8_t*)command, (const int8_t*)"rmmq", 4) == 0 && command[4] == '\0') {
-        if (!args[0]) {
-            TTY::Write("Usage: rmmq <name>\n");
-            input_buffer_pos = 0;
-            return;
-        }
-        if (MessageQueueAPI::DestroyQueue(args)) {
-            TTY::Write("Removed message queue: ");
-            TTY::Write(args);
-            TTY::Write("\n");
-        } else {
-            TTY::Write("Failed to remove message queue or queue not found\n");
-        }
-        input_buffer_pos = 0;
-        return;
-    }
-
     if (String::strcmp((const int8_t*)command, (const int8_t*)"mqsend", 6) == 0 && command[6] == '\0') {
+        if (!kos::kernel::LegacyExecutionEnabled()) { TTY::Write("Protected queue payload API pending (#433)\n"); input_buffer_pos = 0; return; }
         char argsCopy[256];
         int cp = 0;
         while (args[cp] && cp < (int)sizeof(argsCopy) - 1) { argsCopy[cp] = args[cp]; ++cp; }
@@ -602,6 +521,7 @@ void ThreadedShell::RunCommandLine() {
     }
 
     if (String::strcmp((const int8_t*)command, (const int8_t*)"mqrecv", 6) == 0 && command[6] == '\0') {
+        if (!kos::kernel::LegacyExecutionEnabled()) { TTY::Write("Protected queue payload API pending (#433)\n"); input_buffer_pos = 0; return; }
         char argsCopy[256];
         int cp = 0;
         while (args[cp] && cp < (int)sizeof(argsCopy) - 1) { argsCopy[cp] = args[cp]; ++cp; }
@@ -854,11 +774,11 @@ extern "C" void cmd_help_thread() {
     TTY::Write("  mkpipe <name>  - Create bounded session pipe\n");
     TTY::Write("  rmpipe <name>  - Remove own pipe\n");
     TTY::Write("\nMessage Queue Commands:\n");
-    TTY::Write("  mqueues        - Show all active message queues\n");
-    TTY::Write("  mkmq <n> [m] [s]- Create message queue\n");
-    TTY::Write("  rmmq <name>    - Remove message queue\n");
-    TTY::Write("  mqsend <q> <r> <msg> - Send IPC message\n");
-    TTY::Write("  mqrecv <q> [n] - Receive IPC message\n");
+    TTY::Write("  mqueues        - List own session queues\n");
+    TTY::Write("  mkmq <n> [m] [s]- Create bounded session queue\n");
+    TTY::Write("  rmmq <name>    - Remove own session queue\n");
+    TTY::Write("  mqsend <q> <r> <msg> - Legacy payload; protected pending #433\n");
+    TTY::Write("  mqrecv <q> [n] - Legacy payload; protected pending #433\n");
     TTY::Write("\nDemo Commands:\n");
     TTY::Write("  hello / neofetch - The KOs logo and the system details\n");
     TTY::Write("  logo           - Show the KOs logo in the terminal\n");

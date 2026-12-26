@@ -1289,6 +1289,16 @@ bool Scheduler::GetCurrentPipeSession(uint32_t& uid,uint32_t& epoch) {
     }
     Unlock(flags);return found;
 }
+bool Scheduler::GetCurrentMqSession(uint32_t& uid,uint32_t& epoch) {
+    const auto flags=Lock();
+    const auto* actor=GetCurrentTask();
+    bool found=false;
+    if(actor&&user_context(actor))for(const auto& item:user_completions){
+        if(item.child!=actor->task_id||item.exited||item.cancelled||item.reaped||item.faulted)continue;
+        uid=item.context.uid;epoch=item.context.mq_epoch;found=epoch!=0;break;
+    }
+    Unlock(flags);return found;
+}
 bool Scheduler::GetCurrentUserProcessInfo(kos_user_process_info_t& info) {
     const auto flags = Lock();
     const auto* task = GetCurrentTask();

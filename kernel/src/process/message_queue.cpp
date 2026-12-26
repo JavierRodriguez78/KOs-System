@@ -1,4 +1,5 @@
 #include <process/message_queue.hpp>
+#include <arch/x86/hardware/cpu/smp.hpp>
 #include <process/scheduler.hpp>
 #include <process/thread_manager.hpp>
 #include <memory/heap.hpp>
@@ -244,11 +245,60 @@ void MessageQueue::PrintInfo() const {
     TTY::Write("\n");
 }
 
+namespace {
+namespace smp = kos::arch::x86::smp;
+smp::SpinLock mq_catalog_lock;
+struct MqCatalogGuard {
+    uint32_t flags=smp::SpinLockIrqSave(mq_catalog_lock);
+    ~MqCatalogGuard(){smp::SpinUnlockIrqRestore(mq_catalog_lock,flags);}
+};
+}
+void MessageQueue::ConfigureCatalogSlot(const char* slot_name,uint32_t max_msgs,uint32_t max_bytes) {
+    // These are actual MessageQueue objects, but no raw kernel lookup can
+    // reach them. This lifecycle-only API never enqueues payloads.
+    for(uint32_t i=0;i<sizeof(name);++i)name[i]=slot_name?slot_name[i]:0;
+    max_messages=max_msgs;max_message_size=max_bytes;message_count=0;
+    message_head=nullptr;message_tail=nullptr;next_message_id=1;
+    is_closed=!max_msgs;blocking_mode=false;
+}
+void MessageQueueManager::BeginProtectedSession(uint32_t uid) {
+    MqCatalogGuard guard;
+    protected_catalog.Begin(uid);
+    for(auto* q:protected_slots)if(q)q->ConfigureCatalogSlot(nullptr,0,0);
+}
+uint32_t MessageQueueManager::ProtectedEpoch(uint32_t uid) {
+    MqCatalogGuard guard;
+    return protected_ready?protected_catalog.Epoch(uid):0;
+}
+int32_t MessageQueueManager::ProtectedChange(uint32_t uid,uint32_t epoch,uint32_t op,const kos_mq_request_t& r) {
+    MqCatalogGuard guard;
+    if(!protected_ready)return KOS_SC_E_UNAVAILABLE;
+    if(op!=KOS_MQ_CREATE&&op!=KOS_MQ_REMOVE)return KOS_SC_E_ARGUMENT;
+    int32_t slot=op==KOS_MQ_CREATE?protected_catalog.Create(uid,epoch,r):protected_catalog.Remove(uid,epoch,r);
+    if(slot<0)return slot;
+    protected_slots[slot]->ConfigureCatalogSlot(op==KOS_MQ_CREATE?r.name:nullptr,
+        op==KOS_MQ_CREATE?r.max_messages:0,op==KOS_MQ_CREATE?r.max_message_bytes:0);
+    return KOS_SC_OK;
+}
+int32_t MessageQueueManager::ProtectedList(uint32_t uid,uint32_t epoch,kos_mq_snapshot_t& out) {
+    MqCatalogGuard guard;
+    return protected_ready?protected_catalog.List(uid,epoch,out):KOS_SC_E_UNAVAILABLE;
+}
 MessageQueueManager::MessageQueueManager() : queue_count(0), next_queue_id(1) {
     for (int i = 0; i < 64; ++i) {
         queues[i] = nullptr;
     }
     manager_mutex = new Mutex();
+    // Bound lifetime allocations: global delete is a no-op in the kernel.
+    // Create/remove only configures these existing slots, with no allocation
+    // or blocking wait in the syscall path.
+    protected_ready=true;
+    for(uint32_t i=0;i<KOS_MQ_LIMIT;++i){
+        protected_slots[i]=new MessageQueue(i+1,"",KOS_MQ_DEFAULT_MESSAGES,KOS_MQ_DEFAULT_MESSAGE_BYTES);
+        auto* q=protected_slots[i];
+        if(!q||!q->queue_mutex||!q->read_cv||!q->write_cv){protected_ready=false;continue;}
+        q->ConfigureCatalogSlot(nullptr,0,0);
+    }
     Logger::Log("Message queue manager initialized");
 }
 
@@ -348,6 +398,7 @@ int MessageQueueManager::FindQueueIndex(const char* name) const {
 }
 
 void MessageQueueManager::CloseAllQueues() {
+    BeginProtectedSession(0xffffffffu);
     LockGuard lock(*manager_mutex);
 
     for (int i = 0; i < 64; ++i) {
