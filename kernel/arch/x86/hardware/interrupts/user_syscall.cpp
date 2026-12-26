@@ -4,6 +4,7 @@
 #include <arch/x86/hardware/interrupts/interrupt_frame.hpp>
 #include <kos/user_syscall.h>
 #include <kos/web_renderer.h>
+#include <process/web_render_channel.hpp>
 #include <kos/user_net.h>
 #include <kos/e1000_stats.h>
 #include <kos/cpu_sample.h>
@@ -124,6 +125,11 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
                 result = scheduler->SubmitWebRendererReply(reply, sizeof(reply));
                 break;
             }
+            // KOs Browser and its isolated renderer (#171): the role decides
+            case KOS_SC_WEB_IPC_OPEN: case KOS_SC_WEB_IPC_SEND:
+            case KOS_SC_WEB_IPC_RECV: case KOS_SC_WEB_IPC_FRAME:
+                result = process::web_ipc::Dispatch(op, frame.ebx, frame.ecx, frame.edx);
+                break;
             case KOS_SC_GET_ABI_INFO:
                 result = DescribeAbi(frame.ebx, frame.ecx, frame.edx);
                 break;

@@ -4,6 +4,8 @@ In the protected graphical desktop open **A → KOs Browser**, or type
 **browser** in a graphical terminal. Both launch the same embedded Ring 3
 ELF32 program. There is no legacy executable. Since #171 it also opens
 public web pages over HTTPS: see [read-only HTTPS navigation](browser-https.md).
+Every page, the bundled ones too, is drawn by its own
+[isolated renderer process](browser-renderer-ipc.md).
 
 The window opens maximized: it fills the desktop's work area (the screen
 less the taskbar, its title bar kept) and the page, address bar and status
@@ -37,6 +39,8 @@ From a host with QEMU and mtools installed:
 
 The test starts a disposable protected VM with the network card disabled,
 at one and four vCPUs. It uses real input and the resulting framebuffer.
+It also kills the page's renderer from a terminal: the browser must stay
+alive and say so, and F5 must draw the page again.
 Without trusted entropy, an https:// address reports "HTTPS unavailable".
 
 ### Installed executable (#411)

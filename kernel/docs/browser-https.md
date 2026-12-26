@@ -1,10 +1,10 @@
-# KOs Browser: read-only HTTPS navigation (#171, phase 1)
+# KOs Browser: read-only HTTPS navigation (#171)
 
 KOs Browser opens public web pages in the normal image. It needs no build
 profile. The browser stays a Ring 3 program and never runs JavaScript.
-Phase 2 of #171 moves the HTML/CSS renderer into a separate isolated
-process with frame IPC. This phase keeps fetching and drawing in the
-browser's one process.
+It fetches pages, but never reads them: each document is parsed and drawn
+by its own [isolated renderer process](browser-renderer-ipc.md), which has
+no files, network or window.
 
 ## What it opens
 
@@ -65,7 +65,9 @@ The browser has no file access beyond its own image.
   [HTTP/1.1](browser-http.md), with a timeout for each stage. The
   User-Agent is `KOs-Browser/0.1`.
 - [browser_offline.c](../user/browser_offline.c): address bar, history of
-  URLs (16), status line and rendering.
+  URLs (16), status line, and the frames its renderer draws.
+- [webrender.c](../user/webrender.c): the renderer (HTML, CSS, layout,
+  Latin-1 decoding, painting), one process per document.
 - [web_roots.h](../user/web_roots.h): the KCA2 bundle's pinned SHA-256,
   shared with ipinfo. `tools/ipinfo_cert_host_test.py` checks that it
   matches `tools/mozilla_roots.py`.
