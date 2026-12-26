@@ -1533,6 +1533,12 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     if (portcheck && foreground && !out && !capacity && user->uid == 0 &&
         !kos::kernel::LegacyExecutionEnabled())
         context.tcp_fixture_peer = kos::process::UserProcessContext::TcpPortcheck;
+    // KOs Browser (#171): the verified system image only, from any user, a
+    // desktop or terminal launch: its own DNS and ports 80/443 of public
+    // addresses (BrowserEndpoint), nothing on the local network
+    if (system_bin && system_bin->image == kos::lib::system_bin::Image::Browser &&
+        !kos::kernel::LegacyExecutionEnabled())
+        context.tcp_fixture_peer = kos::process::UserProcessContext::TcpBrowser;
 #endif
 #ifndef KOS_BUILD_APPS
     if (trace_host && context.terminal >= 0 && !(out && capacity) && (destination_ip >> 24) > 0 &&

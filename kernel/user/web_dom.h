@@ -3,9 +3,15 @@
 
 #include <lib/libc/stdint.h>
 
+#ifndef WEB_DOM_INPUT_MAX   /* a program may raise it for all of its objects */
 #define WEB_DOM_INPUT_MAX 12288u
+#endif
+#ifndef WEB_DOM_NODE_MAX
 #define WEB_DOM_NODE_MAX 192u
+#endif
+#ifndef WEB_DOM_TEXT_MAX
 #define WEB_DOM_TEXT_MAX 8192u
+#endif
 #define WEB_DOM_DEPTH_MAX 24u
 
 enum web_dom_kind {

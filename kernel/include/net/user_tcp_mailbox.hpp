@@ -21,6 +21,9 @@ public:
         // Set only for the ipinfo applet's RDAP (OpenMailboxIpinfo), after
         // the kernel checked the server against its launcher's choice
         bool ipinfo_rdap{};
+        // Set only for KOs Browser's streams (OpenMailboxBrowser): the
+        // BrowserEndpoint policy, ports 80 and 443 of public addresses
+        bool browser{};
         uint8_t bytes[MaxBytes]{};
     };
     struct Job {

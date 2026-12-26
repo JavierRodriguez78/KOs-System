@@ -41,15 +41,17 @@ static int request(web_http_client *c) {
     if(append(c,c->method==WEB_HTTP_HEAD?"HEAD ":"GET ")||append(c,c->url.path))return WEB_HTTP_LIMIT;
     if(c->url.has_query && (append(c,"?")||append(c,c->url.query)))return WEB_HTTP_LIMIT;
     if(append(c," HTTP/1.1\r\nHost: ")||append(c,c->url.host))return WEB_HTTP_LIMIT;
-    if(c->url.port!=80) {
+    if(c->url.port!=(c->url.scheme==WEB_URL_HTTPS?443u:80u)) {
         char digits[7];size_t p=sizeof(digits)-1;unsigned v=c->url.port;digits[p]=0;
         do{digits[--p]=(char)('0'+v%10u);v/=10u;}while(v);
         if(append(c,":")||append(c,digits+p))return WEB_HTTP_LIMIT;
     }
-    return append(c,"\r\nConnection: close\r\nAccept-Encoding: identity\r\nAccept: */*\r\n\r\n");
+    return append(c,"\r\nConnection: close\r\nAccept-Encoding: identity\r\nAccept: */*\r\n"
+                    "User-Agent: KOs-Browser/0.1\r\n\r\n");
 }
-int web_http_begin(web_http_client *c,const web_http_io *io,enum web_http_method method,
-                   const char *url,size_t url_len,unsigned char *body,size_t capacity,uint64_t timeout) {
+static int begin(web_http_client *c,const web_http_io *io,enum web_http_method method,
+                 const char *url,size_t url_len,unsigned char *body,size_t capacity,uint64_t timeout,
+                 enum web_url_scheme scheme) {
     uint64_t now;
     if(!c)return WEB_HTTP_INVALID;
     memset(c,0,sizeof(*c));
@@ -58,11 +60,19 @@ int web_http_begin(web_http_client *c,const web_http_io *io,enum web_http_method
        capacity>WEB_HTTP_BODY_MAX||!timeout||timeout>30000000u)
         return fail(c,WEB_HTTP_INVALID);
     if(web_url_parse(url,url_len,NULL,&c->url)!=WEB_URL_OK||
-       c->url.scheme!=WEB_URL_HTTP)return fail(c,WEB_HTTP_POLICY);
+       c->url.scheme!=scheme)return fail(c,WEB_HTTP_POLICY);
     if(io->now_us(io->context,&now)||now>UINT64_MAX-timeout)return fail(c,WEB_HTTP_TIMEOUT);
     c->io=*io;c->method=method;c->body=body;c->capacity=capacity;
     c->deadline=now+timeout;c->last_now=now;c->result=WEB_HTTP_MORE;c->state=SEND;
     int e=request(c);return e?fail(c,e):WEB_HTTP_MORE;
+}
+int web_http_begin(web_http_client *c,const web_http_io *io,enum web_http_method method,
+                   const char *url,size_t url_len,unsigned char *body,size_t capacity,uint64_t timeout) {
+    return begin(c,io,method,url,url_len,body,capacity,timeout,WEB_URL_HTTP);
+}
+int web_http_begin_tls(web_http_client *c,const web_http_io *io,enum web_http_method method,
+                       const char *url,size_t url_len,unsigned char *body,size_t capacity,uint64_t timeout) {
+    return begin(c,io,method,url,url_len,body,capacity,timeout,WEB_URL_HTTPS);
 }
 static int number(const char *s,size_t n,unsigned base,size_t *value) {
     size_t v=0;

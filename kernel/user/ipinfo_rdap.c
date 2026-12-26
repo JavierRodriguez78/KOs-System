@@ -15,14 +15,12 @@
 #include "ipinfo_rdap.h"
 #include "web_runtime.h"
 #include "web_utc.h"
+#include "web_roots.h"
 
 extern const unsigned char kos_ipinfo_roots[], kos_ipinfo_roots_end[];
 
 /* tools/mozilla_roots.py BUNDLE_SHA256: the KCA2 of NSS's certdata.txt */
-static const unsigned char roots_sha256[32] = {
-    0xb5, 0x59, 0xe0, 0x73, 0xab, 0xad, 0x68, 0xf9, 0xe7, 0x79, 0x15, 0xd0, 0xd9, 0x3a, 0x3c, 0x04,
-    0x2b, 0xaa, 0xb1, 0x07, 0x9e, 0x2b, 0xb5, 0xa5, 0x38, 0x62, 0xba, 0xb6, 0x4b, 0x64, 0xf7, 0xe9,
-};
+#define roots_sha256 kos_web_roots_sha256
 
 #define ANSWER_MAX (96u * 1024u)  /* one HTTP response, headers included */
 #define TLS_TIMEOUT_US 20000000u  /* the handshake, the request and the answer */

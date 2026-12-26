@@ -7,7 +7,7 @@
 #ifdef KOS_USER_NET_WEB
 #include <net/web_egress.hpp>
 #endif
-#ifdef KOS_RING3_DNS_TEST
+#ifdef KOS_USER_DNS
 #include <net/dns_a.hpp>
 #include <net/dns_wire_identity.hpp>
 #ifdef KOS_RING3_DNS_SEEDED_TEST
@@ -134,7 +134,7 @@ struct DnsWait {
     uint32_t len;
 } g_dns;
 
-#ifdef KOS_RING3_DNS_TEST
+#ifdef KOS_USER_DNS
 #ifndef KOS_USER_NET_WEB
 constexpr uint32_t user_dns_server = 0x0A000202u; // QEMU socket fixture only.
 #endif
@@ -459,7 +459,7 @@ void on_udp(const uint8_t* iph, const uint8_t* udp, uint32_t len) {
     uint32_t ulen = rd16(udp + 4);
     if (ulen < UDP_HDR || ulen > len) return;
     ulen -= UDP_HDR;
-#ifdef KOS_RING3_DNS_TEST
+#ifdef KOS_USER_DNS
     on_user_dns(iph, sport, dport, udp + UDP_HDR, ulen);
 #endif
     if (g_dns.active && !g_dns.done && sport == 53 && dport == g_dns.port &&
@@ -1018,7 +1018,7 @@ struct DnsLock {
 
 } // namespace
 
-#ifdef KOS_RING3_DNS_TEST
+#ifdef KOS_USER_DNS
 int32_t StartUserDns(uint32_t owner, const char* name, uint32_t bytes, uint32_t timeout_ms) {
     dns_a::Name q{};
     if (!owner || timeout_ms < 100 || timeout_ms > 5000 || !dns_a::Normalize(name, bytes, q))
