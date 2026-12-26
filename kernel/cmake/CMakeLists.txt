@@ -579,7 +579,7 @@ file(WRITE "${KOS_USER_IPINFO_ROOTS_S}"
     "kos_ipinfo_roots:\n    .incbin \"${KOS_USER_CA_KCA}\"\nkos_ipinfo_roots_end:\n"
     ".section .note.GNU-stack,\"\",@progbits\n")
 # Its own sources, then KOs's TLS adapter of #166, compiled as Mbed TLS is
-set(KOS_USER_IPINFO_SOURCES ipinfo.c ipinfo_rdap.c rdap_json.c cert_report.c tls_compiler_rt.c
+set(KOS_USER_IPINFO_SOURCES ipinfo.c ipinfo_screen.c ipinfo_view.c ipinfo_rdap.c rdap_json.c cert_report.c tls_compiler_rt.c
     web_tls.c web_tls_entropy.c web_tls_libc.c web_entropy.c web_runtime.c web_utc.c web_utf8.c)
 set(KOS_USER_IPINFO_OBJS)
 set(KOS_USER_IPINFO_DEPS)
@@ -610,13 +610,19 @@ add_custom_command(OUTPUT "${KOS_USER_IPINFO_ELF}"
             -fno-pie -fno-pic -fno-stack-protector -fno-asynchronous-unwind-tables -ffunction-sections
             -Wall -Wextra -Werror -I "${KOS_INCLUDE_DIR}" -c "${KOS_SRC_DIR}/lib/libc/string.c"
             -o "${KOS_USER_IPINFO_OBJ_DIR}/string.o"
+    # The report window's text (ipinfo_screen.c)
+    COMMAND ${CMAKE_CXX_COMPILER_LAUNCHER} "${CMAKE_CXX_COMPILER}" -m32 -march=i386 -O2 -ffreestanding -fno-exceptions
+            -fno-rtti -fno-pie -fno-pic -fno-stack-protector -fno-asynchronous-unwind-tables -Wall -Wextra -Werror
+            -I "${KOS_INCLUDE_DIR}" -c "${KOS_SRC_DIR}/graphics/font8x8_basic.cpp" -o "${KOS_USER_IPINFO_OBJ_DIR}/font8x8.o"
     COMMAND "${CMAKE_LINKER}" -m elf_i386 --gc-sections -z max-page-size=0x1000 --build-id=none
             -T "${KOS_ROOT_DIR}/user/user_i386.ld" -o "${KOS_USER_IPINFO_ELF}"
             "${KOS_USER_IPINFO_OBJ_DIR}/crt0.o" ${KOS_USER_IPINFO_OBJS} "${KOS_USER_IPINFO_OBJ_DIR}/string.o"
+            "${KOS_USER_IPINFO_OBJ_DIR}/font8x8.o"
             "${KOS_USER_IPINFO_OBJ_DIR}/roots.o" --start-group "${KOS_TLS_LIB}" --end-group
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/kos_tls_lib.py" --check-elf "${KOS_USER_IPINFO_ELF}" "${KOS_TLS_DIR}"
     DEPENDS ${KOS_USER_IPINFO_OBJS} "${KOS_TLS_LIB}" "${KOS_USER_CA_KCA}" "${KOS_USER_IPINFO_ROOTS_S}"
             "${KOS_ROOT_DIR}/user/crt0.S" "${KOS_ROOT_DIR}/user/user_i386.ld" "${KOS_SRC_DIR}/lib/libc/string.c"
+            "${KOS_SRC_DIR}/graphics/font8x8_basic.cpp"
     VERBATIM)
 configure_file("${KOS_ROOT_DIR}/user/ipinfo_embedded.S.in" "${KOS_USER_IPINFO_EMBED}" @ONLY)
 set_source_files_properties("${KOS_USER_IPINFO_EMBED}" PROPERTIES OBJECT_DEPENDS "${KOS_USER_IPINFO_ELF}")
@@ -2249,6 +2255,15 @@ add_custom_target(ring3-hda-audio-quick-test
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_hardware_diagnostics_test.py" "${ISO_OUT}" "${KOS_SEED}" text protected hda
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_hardware_diagnostics_test.py" "${ISO_OUT}" "${KOS_SEED}" text protected absent
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_hardware_diagnostics_test.py" "${ISO_OUT}" "${KOS_SEED}" text protected capture
+    DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+
+# ipinfo's report in its own window (graphical) and a kcurses panel (text)
+add_custom_target(ring3-ipinfo-view-test
+    COMMAND ${KOS_HOST_COMPILE} "${CMAKE_C_COMPILER}" -std=c11 -Wall -Wextra -Werror -I "${KOS_ROOT_DIR}/user"
+            "${KOS_ROOT_DIR}/../tools/tests/ipinfo_view_test.c" "${KOS_ROOT_DIR}/user/ipinfo_view.c"
+            -o "${CMAKE_CURRENT_BINARY_DIR}/ipinfo-view-test"
+    COMMAND "${CMAKE_CURRENT_BINARY_DIR}/ipinfo-view-test"
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ipinfo_view_qemu_test.py" "${ISO_OUT}" "${KOS_SEED}"
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 
 add_custom_target(ring3-pipe-bin-test
