@@ -1,5 +1,5 @@
 /* The 64-bit division helpers GCC calls on i386, for the bundled Mbed TLS
-   (kernel/docs/ipinfo-tls.md). Protected programs link no libgcc; the kernel
+   (kernel/docs/ipinfo-tls.md) and QuickJS (kernel/docs/browser-js.md). Protected programs link no libgcc; the kernel
    has its own copy (src/lib/compiler_rt.cpp). Division by zero gives 0. */
 #include <stdint.h>
 
@@ -8,6 +8,7 @@ uint64_t __udivdi3(uint64_t n, uint64_t d);
 uint64_t __umoddi3(uint64_t n, uint64_t d);
 int64_t __divdi3(int64_t a, int64_t b);
 int64_t __moddi3(int64_t a, int64_t b);
+int64_t __divmoddi4(int64_t a, int64_t b, int64_t* rem);
 
 uint64_t __udivmoddi4(uint64_t n, uint64_t d, uint64_t* rem) {
     uint64_t q = 0, r = 0;
@@ -53,4 +54,10 @@ int64_t __moddi3(int64_t a, int64_t b) {
     uint64_t r;
     __udivmoddi4(magnitude(a), magnitude(b), &r);
     return a < 0 ? (int64_t)((uint64_t)0 - r) : (int64_t)r;
+}
+
+int64_t __divmoddi4(int64_t a, int64_t b, int64_t* rem) {
+    const int64_t q = __divdi3(a, b);
+    if (rem) *rem = __moddi3(a, b);
+    return q;
 }

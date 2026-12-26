@@ -51,6 +51,7 @@ typedef struct kos_web_ipc_header {
 
 typedef struct kos_web_load {
     uint32_t kind, charset, total, cut;  /* cut: the browser dropped bytes past KOS_WEB_DOC_MAX */
+    uint64_t utc_ms;                     /* the time for the page's Date, 0 when unknown (#162) */
     char url[KOS_WEB_URL_MAX];           /* NUL-terminated; kos:/ path for built-in pages */
 } kos_web_load_t;
 
@@ -85,7 +86,19 @@ typedef struct kos_web_state {
     int32_t scroll, max_scroll;
     uint32_t frame_seq;         /* the frame that shows this state */
     char title[96];
+    /* The page's scripts (#162, kernel/docs/browser-js.md) */
+    uint32_t scripts;           /* inline classic scripts to run (built-in pages only, for now) */
+    uint32_t scripts_ran;       /* ... that ran to their end */
+    uint32_t scripts_skipped;   /* not run: a web page's, external (src=) and module scripts */
+    uint32_t script_result;     /* KOS_WEB_SCRIPT_* */
+    char script_message[128];   /* why the first one that did not run to its end stopped */
 } kos_web_state_t;
+#define KOS_WEB_SCRIPT_NONE     0u  /* no scripts, or all ran */
+#define KOS_WEB_SCRIPT_PENDING  1u  /* not run yet */
+#define KOS_WEB_SCRIPT_THROWN   2u  /* one threw: the others still ran */
+#define KOS_WEB_SCRIPT_TIME     3u  /* stopped at the page's time limit */
+#define KOS_WEB_SCRIPT_MEMORY   4u  /* stopped at the page's memory limit */
+#define KOS_WEB_SCRIPT_BROKEN   5u  /* the engine did not start */
 
 /* The frame a browser takes (KOS_SC_WEB_IPC_FRAME: ebx pixels, ecx their
    capacity in bytes, edx this) */

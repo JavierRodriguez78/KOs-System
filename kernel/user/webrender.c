@@ -1,13 +1,16 @@
 /* KOs Browser's renderer (#171, phase 2): one isolated Ring 3 process per
    document, started by the kernel for the browser (kos/web_render_ipc.h).
-   It parses, styles, lays out and paints the page it is sent; the only
-   system calls it may make are its channel's, the clock, sleep and exit.
-   It never opens files, the network, a window or a console. */
+   It parses, styles, lays out and paints the page it is sent, and runs its
+   inline scripts (#162, webrender_js.h); the only system calls it may make
+   are its channel's, the clock, sleep and exit. It never opens files, the
+   network, a window or a console. */
 #include <kos/web_render_ipc.h>
 #include "gfx_demo_runtime.h"
 #include "web_layout.h"
 #include "web_assets.h"
 #include "web_runtime.h"
+#include "js_runtime.h"
+#include "webrender_js.h"
 
 extern const uint8_t font[96][8] __asm__("_ZN3kos3gfx13kFont8x8BasicE");
 
@@ -30,7 +33,8 @@ static const struct Page pages[] = {
         "<p>F5 reloads the document. F6 toggles viewport width.</p>"
         "<p>The mouse wheel, Page Up and Page Down scroll. End jumps to the final link.</p>"
         "<p>Built-in pages: kos:/home is the start page, kos:/guide this guide, "
-        "kos:/about what the browser does, and kos:/media Spanish text with PNG and JPEG images.</p>"
+        "kos:/about what the browser does, kos:/media Spanish text with PNG and JPEG images, "
+        "and kos:/javascript how pages run scripts.</p>"
         "<p>Web pages open read-only: an address without a scheme opens over HTTPS. "
         "http:// opens only when typed, and the status line marks it Not secure.</p>"
         "<p>The window opens maximized: the page uses the whole screen above the taskbar. "
@@ -39,11 +43,67 @@ static const struct Page pages[] = {
         "The arrows on the right scroll a page longer than the window.</p>"
         "<p><a href=about>Read about the browser</a></p></section>"),
     PAGE("about", "About KOs Browser",
-        "<section class=card><h1>About this browser</h1><p><strong>HTML and CSS</strong> only.</p>"
-        "<p>No JavaScript, cookies or forms. HTTPS uses TLS 1.3 and Mozilla's root store.</p>"
+        "<section class=card><h1>About this browser</h1><p><strong>HTML, CSS and JavaScript</strong>.</p>"
+        "<p>Scripts get the language only: no page APIs yet. No cookies or forms. "
+        "HTTPS uses TLS 1.3 and Mozilla's root store.</p>"
         "<p>Each page is drawn by its own isolated process, with no files or network.</p>"
+        "<p><a href=javascript>How pages run JavaScript</a></p>"
         "<p><a href=guide>Return to the guide</a></p>"
         "<p><a href=home>Return to the start page</a></p></section>"),
+    /* #162: the scripts check the language and the page's limits; the status
+       line reports how they ended (kernel/docs/browser-js.md) */
+    PAGE("javascript", "JavaScript",
+        "<section class=card><h1>JavaScript</h1>"
+        "<p>Pages run their inline scripts in their own renderer, after the page shows.</p>"
+        "<p>Scripts get the language only (ECMAScript, by QuickJS). There are no page APIs yet: "
+        "a script can compute, but not change the page, fetch or store anything.</p>"
+        "<p>All the scripts of a page share 2 seconds, 6 MiB of memory and 1 MiB of stack. "
+        "Past them the scripts stop and the page stays.</p>"
+        "<p>The status line says how the scripts ended. This page checks the language.</p>"
+        "<p><a href=javascript-loop>A script that never ends</a></p>"
+        "<p><a href=javascript-memory>A script that fills its memory</a></p>"
+        "<p><a href=javascript-error>A script with an error</a></p>"
+        "<p><a href=about>About the browser</a></p></section>"
+        "<script>(function () {\n"
+        "  function check(ok, what) { if (!ok) throw new Error('language check failed: ' + what); }\n"
+        "  check([1, 2, 3].map(x => x * 2).join() === '2,4,6', 'arrow functions');\n"
+        "  class A { #x = 1; get x() { return this.#x; } static s() { return 's'; } }\n"
+        "  check(new A().x === 1 && A.s() === 's', 'classes');\n"
+        "  function* g() { yield 1; yield 2; }\n"
+        "  check([...g()].join() === '1,2', 'generators');\n"
+        "  const { a, ...rest } = { a: 1, b: 2, c: 3 };\n"
+        "  check(a === 1 && Object.keys(rest).join() === 'b,c', 'destructuring');\n"
+        "  check(JSON.stringify(JSON.parse('{\\\"k\\\":[1,\\\"x\\\",null]}')) === '{\\\"k\\\":[1,\\\"x\\\",null]}', 'JSON');\n"
+        "  check(/(\\d+)-(?<m>\\d+)/.exec('2026-12').groups.m === '12', 'regular expressions');\n"
+        "  check(10n ** 20n === 100000000000000000000n, 'BigInt');\n"
+        "  check(Math.hypot(3, 4) === 5 && Math.cbrt(27) === 3 && Math.sqrt(2) === 1.4142135623730951 &&\n"
+        "        Math.sin(Math.PI / 2) === 1 && Math.exp(1) === Math.E, 'Math');\n"
+        "  check((0.1 + 0.2).toFixed(2) === '0.30' && (123.456).toPrecision(4) === '123.5' &&\n"
+        "        0.1 + 0.2 === 0.30000000000000004 && String(1e21) === '1e+21', 'numbers');\n"
+        "  check(new Map([[1, 'a']]).get(1) === 'a' && new Set([1, 1, 2]).size === 2, 'collections');\n"
+        "  check(new Uint8Array([1, 2, 300])[2] === 44, 'typed arrays');\n"
+        "  check(String.fromCodePoint(0x1F600).length === 2 && '\\u00e9'.normalize('NFD').length === 2, 'Unicode');\n"
+        "  check(new Date(Date.UTC(2026, 11, 26)).toISOString() === '2026-12-26T00:00:00.000Z', 'Date');\n"
+        "  check(new Proxy({}, { get: (t, k) => k }).hi === 'hi', 'Proxy');\n"
+        "  check(typeof document === 'undefined' && typeof window === 'undefined' && typeof fetch === 'undefined' &&\n"
+        "        typeof std === 'undefined' && typeof os === 'undefined', 'no page or system APIs');\n"
+        "})();</script>"),
+    PAGE("javascript-loop", "A script that never ends",
+        "<section class=card><h1>A script that never ends</h1>"
+        "<p>Its loop stops at the page's 2 seconds. The page stays, and the browser answers all along.</p>"
+        "<p><a href=javascript>Back to JavaScript</a></p></section>"
+        "<script>for (;;) {}</script>"),
+    PAGE("javascript-memory", "A script that fills its memory",
+        "<section class=card><h1>A script that fills its memory</h1>"
+        "<p>It stops at the page's 6 MiB. Nothing else in KOs loses memory.</p>"
+        "<p><a href=javascript>Back to JavaScript</a></p></section>"
+        "<script>var keep = []; for (;;) keep.push(new Array(4096).fill(keep.length));</script>"),
+    PAGE("javascript-error", "A script with an error",
+        "<section class=card><h1>A script with an error</h1>"
+        "<p>The first script throws; the second still runs.</p>"
+        "<p><a href=javascript>Back to JavaScript</a></p></section>"
+        "<script>var answer = 42;\nanswer.toUpperCase();</script>"
+        "<script>var after = answer + 1;</script>"),
     PAGE("media", "Local media",
         "<section class=card><h1>Espa&#241;a</h1><p>Canci&#243;n, cig&#252;e&#241;a y caf&#233;.</p>"
         "<p><img src=assets/band.png alt='PNG no disponible'> "
@@ -77,9 +137,12 @@ static union { kos_web_ipc_header_t h; unsigned char bytes[KOS_WEB_IPC_MESSAGE];
 static struct { kos_web_ipc_header_t h; kos_web_state_t s; } out_state;
 static struct { kos_web_ipc_header_t h; char href[KOS_WEB_URL_MAX]; } out_link;
 
+static struct webjs_page js;
+
 static struct {
     kos_web_load_t load;
     int loaded, built, web, cut, status;
+    int scripts_due;               /* run the page's scripts once its first frame is out */
     int w, h, focused, scroll, focus, left;
     uint32_t input_seq, frame_seq;
     int answer;                    /* a VIEW, INPUT or END wants a frame and a state */
@@ -199,6 +262,27 @@ static int decode_text(const unsigned char *src, size_t n) {
     return 0;
 }
 
+/* The scripts run from the document as it came (raw, not the ASCII copy).
+   Only the built-in pages run theirs for now: web pages get scripts with the
+   page APIs and the same-origin policy (#167, #172). Theirs are counted as
+   not run. */
+static const char *script_source;
+static void find_scripts(const char *html, uint32_t n, int run) {
+    webjs_scan(&js, html, n);
+    if (!run) {
+        js.skipped += js.found;
+        js.found = js.count = 0;
+    }
+    script_source = html;
+    r.scripts_due = js.count > 0;
+    if (r.scripts_due) js.result = KOS_WEB_SCRIPT_PENDING;
+}
+
+static void run_scripts(void) {
+    r.scripts_due = 0;
+    webjs_run(&js, script_source, r.web && r.load.charset == KOS_WEB_CHARSET_LATIN1, r.load.utc_ms, kos_uptime_ms);
+}
+
 static void build_document(void) {
     r.built = 1;
     r.status = KOS_WEB_STATE_OK;
@@ -211,6 +295,7 @@ static void build_document(void) {
         if (!p) { r.status = KOS_WEB_STATE_NOT_FOUND; return; }
         memcpy(r.title, p->title, strlen(p->title) + 1);
         if (!build(p->html, (uint32_t)p->length)) r.status = KOS_WEB_STATE_DOC_BUDGET;
+        else find_scripts(p->html, (uint32_t)p->length, 1);
         return;
     }
     r.web = 1;
@@ -222,6 +307,7 @@ static void build_document(void) {
     else {
         if (built == 2) r.cut = 1;
         title_from_dom();
+        if (r.load.kind == KOS_WEB_DOC_HTML) find_scripts((const char *)raw, raw_len, 0);
     }
 }
 
@@ -314,6 +400,12 @@ static int answer(void) {
     s->frame_seq = r.frame_seq;
     memcpy(s->title, r.title, sizeof s->title);
     s->title[sizeof s->title - 1] = 0;
+    s->scripts = js.found;
+    s->scripts_ran = js.ran;
+    s->scripts_skipped = js.skipped;
+    s->script_result = js.result;
+    memcpy(s->script_message, js.message, sizeof s->script_message);
+    s->script_message[sizeof s->script_message - 1] = 0;
     return call(KOS_SC_WEB_IPC_SEND, (uint32_t)(uintptr_t)&out_state, sizeof out_state, 0) != KOS_SC_E_AGAIN;
 }
 
@@ -379,9 +471,16 @@ static int confined(void) {
     return 1;
 }
 
+/* QuickJS gave up (a failed assertion): end the page, not the browser */
+static void js_fatal(const char *why) {
+    (void)why;
+    for (;;) call(KOS_SC_EXIT, 5, 0, 0);
+}
+
 int kos_demo_main(void) {
     unsigned idle = 0;
     if (!confined()) return 4;
+    kos_js_set_fatal(js_fatal);
     for (;;) {
         const int32_t got = call(KOS_SC_WEB_IPC_RECV, (uint32_t)(uintptr_t)&in, sizeof in, 0);
         if (got > 0) {
@@ -393,6 +492,12 @@ int kos_demo_main(void) {
         if (got == KOS_SC_E_CANCELLED) return 0;   /* a newer document replaced this one */
         if (got != KOS_SC_E_AGAIN) return 3;
         if (r.answer && answer()) r.answer = 0;
+        /* The scripts run once the page shows; their result goes out with a new state */
+        if (!r.answer && r.scripts_due) {
+            run_scripts();
+            r.answer = 1;
+            continue;
+        }
         /* Right after a message more usually follow: yield before sleeping */
         if (++idle < 64) call(KOS_SC_YIELD, 0, 0, 0);
         else call(KOS_SC_SLEEP_TICKS, 1, 0, 0);

@@ -1312,11 +1312,28 @@ add_library(browser_isolated OBJECT
     ${KOS_SRC_DIR}/graphics/font8x8_basic.cpp)
 target_include_directories(browser_isolated PRIVATE ${KOS_INCLUDE_DIR})
 target_compile_options(browser_isolated PRIVATE ${KOS_GFX_DEMO_CFLAGS} -Wall -Wextra -Werror)
+# The bundled QuickJS for the renderer's scripts (#162, kernel/docs/browser-js.md):
+# built freestanding from the pinned archive in kernel/vendor/quickjs, checked
+# against its SHA-256 here, with KOs's own libc and libm; nothing is downloaded.
+set(KOS_JS_DIR "${CMAKE_CURRENT_BINARY_DIR}/kosjs")
+set(KOS_JS_ARCHIVE "${KOS_ROOT_DIR}/vendor/quickjs/quickjs-2026-06-04.tar.xz")
+set(KOS_JS_LIB "${KOS_JS_DIR}/libkosjs.a")
+file(GLOB KOS_JS_LIBC_HEADERS "${KOS_ROOT_DIR}/user/js_libc/*.h" "${KOS_ROOT_DIR}/user/js_libc/sys/*.h")
+add_custom_command(OUTPUT "${KOS_JS_LIB}"
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/kos_js_lib.py" "${KOS_JS_ARCHIVE}" "${KOS_JS_DIR}"
+            --cc "${CMAKE_C_COMPILER}"
+    DEPENDS "${KOS_JS_ARCHIVE}" "${KOS_ROOT_DIR}/../tools/kos_js_lib.py" ${KOS_JS_LIBC_HEADERS}
+            "${KOS_ROOT_DIR}/user/js_runtime.c" "${KOS_ROOT_DIR}/user/js_runtime.h"
+            "${KOS_ROOT_DIR}/user/js_math.c" "${KOS_ROOT_DIR}/user/js_page.c" "${KOS_ROOT_DIR}/user/js_page.h"
+    COMMENT "Building the bundled QuickJS (freestanding i386)"
+    VERBATIM)
+add_custom_target(kos_js_lib DEPENDS "${KOS_JS_LIB}")
 # Its renderer (#171, phase 2): one isolated process per document, started by
 # the kernel from this embedded image (process/web_render_channel.cpp), with
-# no files, network, window or console
+# no files, network, window or console. It runs the page's scripts (#162).
 add_library(webrender_isolated OBJECT
-    ${KOS_ROOT_DIR}/user/webrender.c ${KOS_ROOT_DIR}/user/web_url.c
+    ${KOS_ROOT_DIR}/user/webrender.c ${KOS_ROOT_DIR}/user/webrender_js.c
+    ${KOS_ROOT_DIR}/user/tls_compiler_rt.c ${KOS_ROOT_DIR}/user/web_url.c
     ${KOS_ROOT_DIR}/user/web_dom.c ${KOS_ROOT_DIR}/user/web_utf8.c
     ${KOS_ROOT_DIR}/user/web_css.c ${KOS_ROOT_DIR}/user/web_layout.c
     ${KOS_ROOT_DIR}/user/web_font.c ${KOS_ROOT_DIR}/user/web_assets.c
@@ -1334,8 +1351,9 @@ add_custom_command(OUTPUT "${KOS_DEMO_ELF}"
     COMMAND "${CMAKE_LINKER}" -m elf_i386 --gc-sections -z max-page-size=0x1000 --build-id=none
             -T "${KOS_ROOT_DIR}/user/user_i386.ld" -o "${KOS_DEMO_ELF}"
             $<TARGET_OBJECTS:gfx_demo_runtime> $<TARGET_OBJECTS:webrender_isolated>
-            $<TARGET_OBJECTS:browser_image_decoder>
-    DEPENDS webrender_isolated gfx_demo_runtime browser_image_decoder
+            $<TARGET_OBJECTS:browser_image_decoder> "${KOS_JS_LIB}"
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/kos_tls_lib.py" --check-elf "${KOS_DEMO_ELF}" "${KOS_JS_DIR}"
+    DEPENDS webrender_isolated gfx_demo_runtime browser_image_decoder kos_js_lib "${KOS_JS_LIB}"
             $<TARGET_OBJECTS:webrender_isolated> $<TARGET_OBJECTS:gfx_demo_runtime>
             $<TARGET_OBJECTS:browser_image_decoder> "${KOS_ROOT_DIR}/user/user_i386.ld"
     COMMAND_EXPAND_LISTS VERBATIM)

@@ -1,7 +1,8 @@
 # KOs Browser: read-only HTTPS navigation (#171)
 
 KOs Browser opens public web pages in the normal image. It needs no build
-profile. The browser stays a Ring 3 program and never runs JavaScript.
+profile. The browser stays a Ring 3 program and runs no web page's
+JavaScript: the status line counts a page's scripts as not run ([JavaScript](browser-js.md)).
 It fetches pages, but never reads them: each document is parsed and drawn
 by its own [isolated renderer process](browser-renderer-ipc.md), which has
 no files, network or window.

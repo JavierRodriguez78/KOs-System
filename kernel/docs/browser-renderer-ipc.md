@@ -9,7 +9,7 @@ and reuses the renderer role from the [#154 lab](browser-renderer-isolation.md).
 | Process | Has | Does |
 | --- | --- | --- |
 | Browser (`/bin/browser.uelf`, verified) | its window, the address bar, history, DNS and TCP to ports 80/443 ([HTTPS](browser-https.md)), TLS and the Mozilla roots | fetches, checks URLs and redirects, shows the frames it is given, sends input |
-| Renderer (`webrender`, embedded in the kernel) | its private memory and its channel | parses HTML, computes CSS, lays out, decodes the images of `kos:/media`, paints the page, handles focus, scrolling and link hits |
+| Renderer (`webrender`, embedded in the kernel) | its private memory and its channel | parses HTML, computes CSS, lays out, decodes the images of `kos:/media`, paints the page, handles focus, scrolling and link hits, runs the built-in pages' scripts ([JavaScript](browser-js.md)) |
 | Kernel | the channel, the one pending frame | starts and stops renderers, copies messages, checks sizes, directions and generations; never reads a page or a pixel |
 
 ## Lifecycle
@@ -26,14 +26,17 @@ and reuses the renderer role from the [#154 lab](browser-renderer-isolation.md).
 3. Before reading anything, the renderer checks that the kernel refuses it
    files, the window, the console, DNS, TCP, entropy, process control and
    `WEB_IPC_OPEN`. If any of these calls got through, it draws nothing.
-4. The browser sends `LOAD` (kind, charset, URL), `VIEW` (viewport size,
+4. The browser sends `LOAD` (kind, charset, URL, the time for the page's
+   `Date`), `VIEW` (viewport size,
    whether the focus is on the page), the document bytes in `DATA` chunks
    of up to 16 KiB, and `END`. Built-in `kos:/` pages travel by name: the
    renderer carries them. Then come `INPUT` messages: scroll, Tab, a click
    or Enter on the focused link.
 5. The renderer answers each `END`, `VIEW` and `INPUT` with a frame
    (`KOS_SC_WEB_IPC_FRAME`) and then a `STATE`: status, title, scroll,
-   focused link, frame number. An activated link comes back as `NAVIGATE`
+   focused link, frame number, and how the page's scripts ended. A page
+   with scripts sends one more frame and state once they have run, after
+   its first frame. An activated link comes back as `NAVIGATE`
    with its href. The browser resolves and checks the href itself
    ([URL policy](browser-url-policy.md)), as if the user had clicked it.
 6. The page on screen stays until the new document's first frame arrives.

@@ -25,7 +25,8 @@ enum Load { IDLE, NEW, REFRESH, MOVE };
 enum Badge { BADGE_NONE, BADGE_SECURE, BADGE_UNVERIFIED, BADGE_INSECURE };
 
 /* The renderer carries these pages; the browser only knows their names */
-static const char *const builtin[] = {"kos:/home", "kos:/guide", "kos:/about", "kos:/media"};
+static const char *const builtin[] = {"kos:/home", "kos:/guide", "kos:/about", "kos:/media", "kos:/javascript",
+                                      "kos:/javascript-loop", "kos:/javascript-memory", "kos:/javascript-error"};
 
 static uint32_t frame[MAX_W * MAX_H];
 static int W = SMALL_W, H = SMALL_H;
@@ -103,6 +104,7 @@ static struct {
     int tab_back;
     uint32_t until;               /* poll it often until then (ms) */
     kos_web_state_t state;
+    uint32_t script_result;       /* the scripts' result the status line shows */
     char commit[160];             /* the status line once the page shows */
     char host[96];                /* the title of a page without one */
 } rd;
@@ -158,6 +160,7 @@ static void open_document(uint32_t kind, uint32_t charset, const char *url, int 
     load.charset = charset;
     load.total = body_len;
     load.cut = (uint32_t)cut;
+    load.utc_ms = browser_utc_ms();
     copy(load.url, sizeof load.url, url);
     queue(KOS_WEB_MSG_LOAD, &load, sizeof load);
     sync_view();
@@ -186,6 +189,41 @@ static void flush(void) {
 }
 
 static void begin(const char *s, enum Load kind, int typed);
+
+/* The status line of a page that shows: how it loaded, then its scripts */
+static void page_status(void) {
+    const kos_web_state_t *st = &rd.state;
+    char line[sizeof ui.status];
+    rd.script_result = st->script_result;
+    switch (st->script_result) {
+    case KOS_WEB_SCRIPT_THROWN:
+        snprintf(line, sizeof line, "Script error: %s", st->script_message);
+        set_status(line, 1);
+        return;
+    case KOS_WEB_SCRIPT_TIME:
+        set_status("Scripts stopped: they ran past the page's 2 seconds", 1);
+        return;
+    case KOS_WEB_SCRIPT_MEMORY:
+        set_status("Scripts stopped: they used up the page's memory", 1);
+        return;
+    case KOS_WEB_SCRIPT_BROKEN:
+        snprintf(line, sizeof line, "Scripts did not run: %s", st->script_message);
+        set_status(line, 1);
+        return;
+    }
+    char scripts[64] = "";
+    const uint32_t n = st->scripts, skipped = st->scripts_skipped;
+    if (st->script_result == KOS_WEB_SCRIPT_PENDING)
+        snprintf(scripts, sizeof scripts, " | running %u script%s", n, n == 1 ? "" : "s");
+    else if (n && skipped)
+        snprintf(scripts, sizeof scripts, " | %u script%s ran, %u not run", n, n == 1 ? "" : "s", skipped);
+    else if (n)
+        snprintf(scripts, sizeof scripts, " | %u script%s ran", n, n == 1 ? "" : "s");
+    else if (skipped)               /* web pages, external and module scripts (#172) */
+        snprintf(scripts, sizeof scripts, " | %u script%s not run", skipped, skipped == 1 ? "" : "s");
+    snprintf(line, sizeof line, "%s%s%s", rd.commit, st->cut ? " | page cut short" : "", scripts);
+    set_status(line, 0);
+}
 
 /* What the renderer says: states (with their frames) and activated links.
    1 when the window needs painting. */
@@ -225,12 +263,9 @@ static int receive(void) {
             if (s == KOS_WEB_STATE_DOC_BUDGET) set_status("Page exceeds document budget", 1);
             else if (s == KOS_WEB_STATE_LAYOUT_BUDGET) set_status("Page exceeds layout budget", 1);
             else if (s == KOS_WEB_STATE_NOT_FOUND) set_status("Page not available | Try kos:/home", 1);
-            else {
-                char line[sizeof ui.status];
-                snprintf(line, sizeof line, "%s%s", rd.commit, rd.state.cut ? " | page cut short" : "");
-                set_status(line, 0);
-            }
+            else page_status();
         } else if (rd.state.status == KOS_WEB_STATE_LAYOUT_BUDGET) set_status("Page exceeds layout budget", 1);
+        else if (rd.state.status == KOS_WEB_STATE_OK && rd.state.script_result != rd.script_result) page_status();
         /* A TAB past the page's links: the focus goes back to the toolbar */
         if (ui.focus == PAGE && rd.state.left_page && rd.state.input_seq == rd.tab_seq)
             ui.focus = rd.tab_back ? GO : ADDRESS;
