@@ -64,8 +64,12 @@ int32_t DispatchUserMedia(uint32_t op, uint32_t a, uint32_t b, uint32_t c) {
             kos_gfx_window_desc_t desc;
             if (b != sizeof(desc) || c) return KOS_SC_E_ARGUMENT;
             if (!Read(desc, a)) return KOS_SC_E_ADDRESS;
-            if (desc.struct_size != sizeof(desc) || desc.width > KOS_USER_GFX_WIDTH ||
-                desc.height > KOS_USER_GFX_HEIGHT) return KOS_SC_E_ARGUMENT;
+            // A window of its own size stays small; a maximized one may
+            // fill the work area, up to the desktop's limit (kos/gfx.h).
+            const bool maximized = desc.flags == KOS_GFX_WINDOW_MAXIMIZED;
+            if (desc.struct_size != sizeof(desc) ||
+                desc.width > (maximized ? KOS_GFX_MAX_WIDTH : KOS_USER_GFX_WIDTH) ||
+                desc.height > (maximized ? KOS_GFX_MAX_HEIGHT : KOS_USER_GFX_HEIGHT)) return KOS_SC_E_ARGUMENT;
             kos_gfx_window_t h = 0;
             const auto r = gfx::OpenQueued(&desc, &h);
             return r < 0 ? GfxResult(r) : static_cast<int32_t>(h);
@@ -76,7 +80,7 @@ int32_t DispatchUserMedia(uint32_t op, uint32_t a, uint32_t b, uint32_t c) {
             if (c != sizeof(sf)) return KOS_SC_E_ARGUMENT;
             if (!Read(sf, b)) return KOS_SC_E_ADDRESS;
             if (sf.struct_size != sizeof(sf) || !sf.width || !sf.height ||
-                sf.width > KOS_USER_GFX_WIDTH || sf.height > KOS_USER_GFX_HEIGHT ||
+                sf.width > KOS_GFX_MAX_WIDTH || sf.height > KOS_GFX_MAX_HEIGHT ||   // PresentUser: the window's size
                 sf.stride != sf.width * 4u || sf.length != sf.stride * sf.height)
                 return KOS_SC_E_ARGUMENT;
             return GfxResult(gfx::PresentUser(a, &sf));

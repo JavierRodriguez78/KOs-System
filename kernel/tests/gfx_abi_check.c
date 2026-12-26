@@ -15,7 +15,9 @@
 #define OFF(t, f) __builtin_offsetof(t, f)
 
 CHECK(sizeof(void*) == 4);
-CHECK(KOS_GFX_ABI_VERSION == 3u);
+CHECK(KOS_GFX_ABI_VERSION == 4u);
+/* ABI 4: maximized windows, told their size by the first event */
+CHECK(KOS_GFX_WINDOW_MAXIMIZED == 1u && KOS_GFX_EVENT_RESIZE == 11u);
 /* ABI 2: mouse events, carried in the existing event fields */
 CHECK(KOS_GFX_EVENT_MOUSE_DOWN == 7u && KOS_GFX_EVENT_MOUSE_UP == 8u && KOS_GFX_EVENT_MOUSE_MOVE == 9u);
 CHECK(KOS_GFX_EVENT_MOUSE_WHEEL == 10u);

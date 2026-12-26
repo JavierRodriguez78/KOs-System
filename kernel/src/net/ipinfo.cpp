@@ -14,6 +14,7 @@
 //   the network of the first address: the RIR Team Cymru named (or IANA),
 //   and the server it refers to (ARIN's ReferralServer)
 #include <net/ipinfo.hpp>
+#include <net/rdap.hpp>
 #include <net/dns_message.hpp>
 #include <net/whois.hpp>
 
@@ -252,6 +253,23 @@ const char* parent(const char* name) {
     return nullptr;
 }
 
+// The first address of `host`, or 0. Not limited by the DNS budget: these
+// names belong to the WHOIS and RDAP phases.
+uint32_t first_address(Session& s, const char* host) {
+    uint16_t id = 0;
+    ++s.r.queries;
+    s.len = s.a.query(s.a.ctx, host, dns::kTypeA, &id, s.m, sizeof s.m);
+    if (!s.len || s.len > sizeof s.m || !dns::ReadHeader(s.m, s.len, id, s.h) || !s.ok()) return 0;
+    struct First { Session* s; uint32_t ip; } first{&s, 0};
+    dns::ForEach(s.m, s.len, [](const dns::Record& rec, void* ctx) {
+        First& f = *(First*)ctx;
+        if (rec.section == dns::Section::Answer && rec.type == dns::kTypeA && dns::ReadA(f.s->m, f.s->len, rec, f.ip))
+            return false;
+        return true;
+    }, &first);
+    return first.ip;
+}
+
 // ------------------------------------------------------------------ WHOIS
 
 constexpr uint32_t kMaxHops = 3;
@@ -263,22 +281,7 @@ struct WhoisRun {
 
     const char* text() const { return (const char*)s.a.whois_buffer; }
 
-    // The first address of `host`, or 0. Not limited by the DNS budget:
-    // these names belong to the WHOIS phase.
-    uint32_t resolve(const char* host) {
-        uint16_t id = 0;
-        ++s.r.queries;
-        s.len = s.a.query(s.a.ctx, host, dns::kTypeA, &id, s.m, sizeof s.m);
-        if (!s.len || s.len > sizeof s.m || !dns::ReadHeader(s.m, s.len, id, s.h) || !s.ok()) return 0;
-        struct First { Session* s; uint32_t ip; } first{&s, 0};
-        dns::ForEach(s.m, s.len, [](const dns::Record& rec, void* ctx) {
-            First& f = *(First*)ctx;
-            if (rec.section == dns::Section::Answer && rec.type == dns::kTypeA && dns::ReadA(f.s->m, f.s->len, rec, f.ip))
-                return false;
-            return true;
-        }, &first);
-        return first.ip;
-    }
+    uint32_t resolve(const char* host) { return first_address(s, host); }
 
     // Asks `host`; true with the answer (NUL-terminated) in the buffer
     bool ask(const char* host, const char* query, kos_ipinfo_whois_t& w) {
@@ -387,6 +390,23 @@ struct WhoisRun {
     }
 };
 
+// ------------------------------------------------------------------- RDAP
+
+// The servers the applet may ask (#444): chosen from IANA's bootstrap and
+// resolved here. A server that resolves to a private address is refused.
+void plan_rdap(Session& s, uint32_t ip) {
+    kos_ipinfo_t& r = s.r;
+    auto resolve = [&](kos_ipinfo_rdap_t& q) {
+        if (!q.host[0]) return;
+        q.server = first_address(s, q.host);
+        if (!q.server || IsPrivate(q.server)) { q.server = 0; q.error = KOS_SC_E_NOT_FOUND; }
+    };
+    if (!r.is_address && !(r.have & KOS_IPINFO_NXDOMAIN) &&
+        rdap::ForDomain((r.have & KOS_IPINFO_HAVE_ZONE) ? r.zone : r.target, r.rdap_domain))
+        resolve(r.rdap_domain);
+    if (ip && !IsPrivate(ip) && rdap::ForAddress(ip, r.registry[0] ? r.registry : nullptr, r.rdap_network)) resolve(r.rdap_network);
+}
+
 void collect_whois(Session& s, uint32_t ip) {
     const Asker& a = s.a;
     if (!a.whois || !a.whois_buffer || a.whois_capacity < 1024 || !a.whois_budget_ms) return;
@@ -448,6 +468,7 @@ void Collect(const char* target, const Asker& asker, kos_ipinfo_t& r) {
     const char* name = r.is_address ? (r.have & KOS_IPINFO_HAVE_PTR ? r.ptr : nullptr) : target;
     if (!name) {
         r.elapsed_ms = asker.clock() - s.start;
+        if (asker.rdap) plan_rdap(s, ip);
         collect_whois(s, ip);
         return;
     }
@@ -479,6 +500,7 @@ void Collect(const char* target, const Asker& asker, kos_ipinfo_t& r) {
         if (r.caa_count) r.have |= KOS_IPINFO_HAVE_CAA;
     }
     r.elapsed_ms = asker.clock() - s.start;
+    if (asker.rdap) plan_rdap(s, ip);
     collect_whois(s, ip);
 }
 

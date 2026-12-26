@@ -37,16 +37,20 @@ constexpr bool WebPacket(const uint8_t* b, unsigned len, uint32_t local, uint32_
         WebEndpoint(ClientWord(b + (outgoing ? 16 : 12)),
                     ClientPort(b + (outgoing ? 22 : 20)), local, mask, gateway);
 }
-// The diagnostic profile is intentionally restricted to a directly attached
-// RFC1918 subnet. It does not widen the separate web transport policy.
+// Portcheck keeps private diagnostics on link. Public unicast may use
+// the configured IPv4 route, without widening the separate web policy.
 constexpr bool PortcheckPrivate(uint32_t ip) {
     return (ip & 0xff000000u) == 0x0a000000u ||
            (ip & 0xfff00000u) == 0xac100000u ||
            (ip & 0xffff0000u) == 0xc0a80000u;
 }
 constexpr bool PortcheckEndpoint(uint32_t ip, uint32_t port, uint32_t local, uint32_t mask, uint32_t gateway) {
-    return port > 0 && port <= 65535 && PortcheckPrivate(ip) && PortcheckPrivate(local) &&
-        WebRoute(ip, local, mask, gateway) && WebLocalHost(ip, local, mask);
+    if (!port || port > 65535 || !WebRoute(ip, local, mask, gateway)) return false;
+    if (PortcheckPrivate(ip)) return PortcheckPrivate(local) && WebLocalHost(ip, local, mask);
+    // Not a general private-network scanner, local loopback or shared CGNAT.
+    // The verified foreground diagnostic executable still permits only one
+    // target, a bounded list of TCP ports, and read/cancel (never write).
+    return (ip & 0xffc00000u) != 0x64400000u;
 }
 // WHOIS for ipinfo (RFC 3912, #444): port 43 of a public address, reached
 // through the gateway. Only the kernel's ipinfo launcher opens these
@@ -65,6 +69,21 @@ constexpr bool WhoisPacket(const uint8_t* b, unsigned len, uint32_t local, uint3
     return ClientPort(b + (outgoing ? 20 : 22)) >= 49152 &&
         ClientWord(b + (outgoing ? 12 : 16)) == local &&
         WhoisEndpoint(ClientWord(b + (outgoing ? 16 : 12)),
+            ClientPort(b + (outgoing ? 22 : 20)), local, mask, gateway);
+}
+// RDAP for ipinfo (#444): port 443 of a public address, reached through the
+// gateway. The ipinfo applet may connect only to the servers its launcher
+// chose (UserProcessContext::ipinfo_servers); this is the link-level part.
+constexpr bool RdapEndpoint(uint32_t ip, uint32_t port, uint32_t local, uint32_t mask, uint32_t gateway) {
+    return port == 443 && gateway && WhoisPublic(ip) && (ip & mask) != (local & mask) &&
+           WebRoute(ip, local, mask, gateway);
+}
+constexpr bool RdapPacket(const uint8_t* b, unsigned len, uint32_t local, uint32_t mask,
+                          uint32_t gateway, bool outgoing) {
+    if (!ClientPacketShape(b, len)) return false;
+    return ClientPort(b + (outgoing ? 20 : 22)) >= 49152 &&
+        ClientWord(b + (outgoing ? 12 : 16)) == local &&
+        RdapEndpoint(ClientWord(b + (outgoing ? 16 : 12)),
             ClientPort(b + (outgoing ? 22 : 20)), local, mask, gateway);
 }
 constexpr bool PortcheckPacket(const uint8_t* b, unsigned len, uint32_t local, uint32_t mask,

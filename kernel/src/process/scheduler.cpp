@@ -1106,6 +1106,9 @@ UserNetworkGrant Scheduler::GetUserNetworkGrant(uint32_t operation) {
             const bool live = !item.cancelled && !item.faulted && !item.exited && !item.reaped;
             grant = AuthorizeUserNetworkOp(operation, task->task_id, item.context.uid,
                                           live, dns, profile, peer);
+            if (grant.owner) {
+                for (unsigned i = 0; i < 3; ++i) grant.servers[i] = item.context.ipinfo_servers[i];
+            }
             break;
         }
     }

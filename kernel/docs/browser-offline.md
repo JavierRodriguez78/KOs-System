@@ -4,6 +4,11 @@ In the protected graphical desktop open **A → KOs Browser**, or type
 **browser** in a graphical terminal. Both launch the same embedded Ring 3
 ELF32 program. There is no legacy executable or network connection.
 
+The window opens maximized: it fills the desktop's work area (the screen
+less the taskbar, its title bar kept) and the page, address bar and status
+line follow its size, up to 1280 × 800 ([maximized windows](gfx_api.md#maximized-windows)).
+On a desktop without maximized windows it opens at 320 × 240, as before.
+
 The address bar accepts four bundled pages: **kos:/home**, **kos:/guide**,
 **kos:/about** and **kos:/media**. The media page contains [Spanish text
 and synthetic PNG/JPEG assets](browser-media.md). The app resolves relative links using the

@@ -36,7 +36,7 @@ RTT: 21760 us
 | `ping HOST` (protected mode) | `-c 1..4` (default 4) | Resolves DNS A before starting the Ring 3 applet; literal IPv4 skips DNS. `q` stops the probes. |
 | `traceroute HOST` | `-I` ICMP only, `-U` UDP only, `-m 1..30`, `--geo` / `--no-geo` | One probe per TTL; automatic UDP retry when off-link ICMP already reports the destination at TTL 1. `q` stops. |
 | `ifconfig` | | Interface, addresses and MAC. |
-| `ipinfo HOST\|IP` | | Where a name or an address is hosted and who holds it, from DNS and WHOIS: see [ipinfo](#ipinfo). |
+| `ipinfo HOST\|IP` | | Where a name or an address is hosted and who holds it, from DNS, RDAP and WHOIS: see [ipinfo](#ipinfo). |
 
 `HOST` is a name (resolved by DNS) or a dotted quad.
 
@@ -81,12 +81,29 @@ The land mask and country label points come from Natural Earth
 | Text records (SPF, verifications...) | TXT of the name, or of the zone (marked) |
 | Who may issue certificates | CAA of the name, else of its parents up to the zone (RFC 8659) |
 
-Then, from WHOIS (RFC 3912, TCP port 43, #444):
+Then who registered the domain and the network: from RDAP (RFC 9083, JSON
+over HTTPS, TLS 1.3, #444), asked by the applet itself of the TLD's registry
+and the address's regional registry, as IANA's bootstrap names them; see
+[ipinfo-tls.md](ipinfo-tls.md). Where there is no RDAP server, or it gives
+nothing, from WHOIS (RFC 3912, TCP port 43):
 
 | Part | Servers asked |
 |---|---|
 | The domain (the zone of a name): holder, registrar, country, created, updated, expires, status, the registrar's abuse address | IANA (`whois.iana.org`) names the TLD's registry; the registry; and the registrar's own server when the registry names one (thin registries such as `.com` and `.net`) |
 | The network of the first address: holder, name, range, country, created, updated, type, abuse address | The regional registry Team Cymru named (ARIN, RIPE NCC, APNIC, LACNIC, AFRINIC), or IANA's referral; and the server ARIN refers to for blocks another registry manages |
+
+Last, the TLS certificate the target presents on port 443 of its first
+address (#445; a handshake only, TLS 1.3):
+
+| Part | Shown |
+|---|---|
+| Verdict | `valid`, or `NOT VALID:` and why: expired, not yet valid, the name is not among its names, not issued by a trusted root (self-signed or unknown CA), key usage... |
+| The host's certificate | subject, issuer, serial number, key, validity (from, to, days left or since when expired), the names it covers (subjectAltName) and whether the name asked is among them |
+| The chain | every certificate up to the root, marked when it is the bundled root or self-signed, with its own failures |
+| The connection | TLS version and cipher suite |
+
+For an address, the certificate is asked without SNI: the host may present
+its default one, and the report says so.
 
 ```
 root@kos:/# ipinfo 8.8.8.8
@@ -101,14 +118,17 @@ Network of 8.8.8.8 (Team Cymru)
   Registry:   arin, allocated 2023-12-28
 Zone dns.google (SOA)
   ...
-Network of 8.8.8.8 (WHOIS whois.arin.net)
-  Holder:     Google LLC
+Network of 8.8.8.8 (RDAP rdap.arin.net)
   Name:       GOGL
-  Range:      8.8.8.0 - 8.8.8.255
-  Country:    US
+  Handle:     NET-8-8-8-0-2
+  Holder:     Google LLC
+  Range:      8.8.8.0/24
+  Type:       DIRECT ALLOCATION
   Created:    2023-12-28
-  Status:     Direct Allocation
+  Status:     active
   Abuse:      network-abuse@google.com
+TLS time not verified: certificate dates were checked against the RTC,
+  as KOs was booted without a trusted UTC reference (utc_reference=)
 ```
 
 - **Who asks.** The trusted launcher validates the target and asks every
@@ -123,9 +143,17 @@ Network of 8.8.8.8 (WHOIS whois.arin.net)
   answer. Only port 43 of a public address reached through the gateway is
   allowed (`WhoisEndpoint` in `net/web_egress.hpp`), and only for these
   kernel-owned connections (`tcp_ipv4::WhoisExchange`): no program gets TCP
-  from it, and the LAN diagnostic (`portcheck`) keeps its own policy. The
+  from it, and the bounded TCP diagnostic (`portcheck`) keeps its own policy. The
   server names come from IANA, the regional registries and their referrals,
   and are resolved with the configured DNS server.
+- **RDAP and the certificate are on by default** too, and are the only
+  exchanges the applet makes itself (`/bin/ipinfo.uelf`, a verified system
+  image linking Mbed TLS): the launcher chooses and resolves the RDAP servers,
+  and the kernel lets the applet reach only those addresses and the target's
+  first address, port 443. Certificates are verified against
+  the bundled Mozilla roots; without a trusted UTC reference their dates are
+  checked against the RTC and the report says `TLS time not verified`
+  ([ipinfo-tls.md](ipinfo-tls.md)).
 - **TCP needs a trusted entropy source** (random ports and sequence numbers,
   [browser-entropy.md](browser-entropy.md)): boot with `entropy=rdseed`, or
   `entropy=rdseed-vm` in a trusted VM (the Docker image does). Without one,
@@ -141,9 +169,11 @@ Network of 8.8.8.8 (WHOIS whois.arin.net)
   large TXT sets are then missing, and the report says so. Some zones answer
   a missing name with no data instead of NXDOMAIN (Cloudflare's signed
   zones): the zone is still shown.
-- **Not shown yet:** RDAP (WHOIS's JSON successor over HTTPS) and the TLS
-  certificate (subject, issuer, validity, SANs, chain, #445). Both need TLS,
-  which the normal image does not offer yet ([browser-tls.md](browser-tls.md)).
+- **The certificate** is shown whatever its verdict: the handshake runs in an
+  inspection mode that never sends application data, so a certificate that
+  does not verify can be shown safely. Hosts that offer only TLS 1.2 cannot
+  be inspected (KOs speaks TLS 1.3 only): the report says so. See
+  [ipinfo-tls.md](ipinfo-tls.md#the-hosts-certificate-445).
 
 ## Architecture
 

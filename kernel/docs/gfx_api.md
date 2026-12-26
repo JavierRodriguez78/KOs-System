@@ -2,8 +2,9 @@
 
 Status: **the 2D API is complete (#5–#9)**: windows open and close,
 frames are presented, and keyboard, focus and close events are delivered.
-Since ABI 2 windows can also get mouse events (see "Mouse"), and since ABI 3
-the mouse wheel.
+Since ABI 2 windows can also get mouse events (see "Mouse"), since ABI 3
+the mouse wheel, and since ABI 4 a window can open maximized (see
+"Maximized windows").
 `gfxdemo` shows it working, and `player` uses the mouse. The CPU 3D renderer built on top of it is
 described in [gfx3d.md](gfx3d.md) (#10–#15).
 Tracking issue: #4.
@@ -162,7 +163,7 @@ Codes may be appended later. Treat any other negative value as a failure.
 
 | Constant | Value |
 |---|---|
-| `KOS_GFX_MAX_WIDTH × KOS_GFX_MAX_HEIGHT` | 1024 × 768 client pixels |
+| `KOS_GFX_MAX_WIDTH × KOS_GFX_MAX_HEIGHT` | 1280 × 800 client pixels (the desktop's largest mode; 1024 × 768 before ABI 4) |
 | `KOS_GFX_MAX_WINDOWS` | 4 open windows per process |
 | `KOS_GFX_TITLE_MAX` | 48 bytes, NUL included |
 | `KOS_GFX_EVENT_QUEUE` | 64 queued events per window |
@@ -224,6 +225,7 @@ programs together (two frames per window; a full 1024×768 window takes
 | `MOUSE_UP` | that button released, wherever the pointer is (ABI 2) |
 | `MOUSE_MOVE` | the pointer moved (ABI 2) |
 | `MOUSE_WHEEL` | the wheel turned over the client area (ABI 3) |
+| `RESIZE` | the client area's size, `KOS_GFX_RESIZE_W(ev)` × `KOS_GFX_RESIZE_H(ev)` (ABI 4): the first event of a maximized window |
 
 Key events go only to the focused window, and keys typed in a program's
 window are not offered to other programs or to the shell. `key` is a `KOS_GFX_KEY_*` code for
@@ -295,6 +297,32 @@ the calling thread (not the desktop) until an event arrives or the time runs
 out. The desktop only appends to queues; it never waits for a program, so a
 program that stops reading events cannot freeze it.
 
+## Maximized windows
+
+With `desc.flags = KOS_GFX_WINDOW_MAXIMIZED` (and `abi_version` 4 or later)
+the window fills the desktop's work area: the screen less the taskbar, its
+title bar and close button still shown. `desc.width × desc.height` is then
+the largest client area the program is ready to draw, not the size: the
+desktop chooses the work area less the window frame, at most that. The size
+chosen is the window's first event, `KOS_GFX_EVENT_RESIZE`, and every present
+must match it. Any other flag is refused with `KOS_GFX_E_UNSUPPORTED`, so a
+program can fall back to a window of its own size on an older desktop.
+
+Ring 3 programs (`kos/user_media.h`) keep windows of at most
+`KOS_USER_GFX_WIDTH × KOS_USER_GFX_HEIGHT` (320 × 240), except maximized
+ones, up to `KOS_GFX_MAX_WIDTH × KOS_GFX_MAX_HEIGHT`. KOs Browser opens
+this way.
+
+```c
+kos_gfx_window_desc_t d = { sizeof d, KOS_GFX_ABI_VERSION, KOS_GFX_MAX_WIDTH, KOS_GFX_MAX_HEIGHT,
+                            KOS_GFX_FORMAT_XRGB8888, KOS_GFX_WINDOW_MAXIMIZED, "big" };
+kos_gfx_event_t ev;
+if (kos_gfx_open(&d, &win) == KOS_GFX_OK && kos_gfx_next_event(win, &ev, 2000) == 1 &&
+    ev.type == KOS_GFX_EVENT_RESIZE) {
+    width = KOS_GFX_RESIZE_W(ev); height = KOS_GFX_RESIZE_H(ev);
+}
+```
+
 ## ABI and compatibility
 
 - 32-bit x86, ELF32, cdecl, `int32_t` returns. Programs call the API through
@@ -308,11 +336,13 @@ program that stops reading events cannot freeze it.
 - Every input structure starts with `struct_size`. The desktop reads only the
   fields that fit in the size the program built against and treats missing
   ones as 0, so old programs keep working when a structure grows.
-- `desc.abi_version` is `KOS_GFX_ABI_VERSION` at build time (2 today). The
+- `desc.abi_version` is `KOS_GFX_ABI_VERSION` at build time (4 today). The
   desktop accepts every version up to its own and returns
   `KOS_GFX_E_UNSUPPORTED` for a newer one.
 - ABI 2 added the mouse events. The event structure did not change: mouse
   events reuse its fields, and only windows opened with version 2 get them.
+- ABI 4 added `KOS_GFX_WINDOW_MAXIMIZED`, `KOS_GFX_EVENT_RESIZE` and raised
+  the size limit to 1280 × 800; only maximized windows get `RESIZE`.
 
 ## Not in scope
 

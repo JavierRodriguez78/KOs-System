@@ -72,28 +72,86 @@ static int leaf_identity(const kos_tls_client *c, const mbedtls_x509_crt *crt) {
 }
 
 /* KCA1: versioned magic, little-endian count, then count length+DER pairs.
+ * KCA2 (tools/mozilla_roots.py) adds after every root a length and its
+ * restrictions: tag, length, value entries. Unknown tags reject the bundle.
  * The pinned digest is supplied by the trusted caller, never the network.
  * Failure leaves the client unusable; free releases partially parsed roots. */
 static uint32_t le32(const unsigned char *b) {
     return (uint32_t)b[0]|(uint32_t)b[1]<<8|(uint32_t)b[2]<<16|(uint32_t)b[3]<<24;
 }
-static int append_root(mbedtls_x509_crt *chain,const unsigned char *data,size_t len) {
+static const mbedtls_x509_crt *append_root(mbedtls_x509_crt *chain,const unsigned char *data,
+                                           size_t len,int *error) {
     int e=mbedtls_x509_crt_parse_der(chain,data,len);
-    if(e) return e;
+    if(e) {*error=e;return NULL;}
     const mbedtls_x509_crt *root=chain;
     while(root->next) root=root->next;
     if(root->raw.len!=len || !mbedtls_x509_crt_get_ca_istrue(root) ||
        mbedtls_x509_crt_check_key_usage(root,MBEDTLS_X509_KU_KEY_CERT_SIGN) ||
        root->subject_raw.len!=root->issuer_raw.len ||
-       memcmp(root->subject_raw.p,root->issuer_raw.p,root->subject_raw.len))
-        return MBEDTLS_ERR_X509_INVALID_FORMAT;
+       memcmp(root->subject_raw.p,root->issuer_raw.p,root->subject_raw.len)) {
+        *error=MBEDTLS_ERR_X509_INVALID_FORMAT;
+        return NULL;
+    }
+    *error=0;
+    return root;
+}
+static int digits(const unsigned char *p,unsigned n,int lo,int hi,int *out) {
+    int v=0;
+    for(unsigned i=0;i<n;i++) {
+        if(p[i]<'0'||p[i]>'9') return 0;
+        v=v*10+(p[i]-'0');
+    }
+    *out=v;
+    return v>=lo && v<=hi;
+}
+/* UTCTime YYMMDDHHMMSSZ, years 50-99 being 19xx (RFC 5280) */
+static int utctime(const unsigned char *p,unsigned len,mbedtls_x509_time *t) {
+    int yy;
+    if(len!=13||p[12]!='Z'||!digits(p,2,0,99,&yy)||!digits(p+2,2,1,12,&t->mon)||
+       !digits(p+4,2,1,31,&t->day)||!digits(p+6,2,0,23,&t->hour)||
+       !digits(p+8,2,0,59,&t->min)||!digits(p+10,2,0,59,&t->sec)) return 0;
+    t->year=yy<50?2000+yy:1900+yy;
+    return 1;
+}
+static int dns_subtree(const unsigned char *p,unsigned len) {
+    if(!len||len>63) return 0;
+    for(unsigned i=0;i<len;i++) {
+        unsigned char ch=p[i];
+        if(!((ch>='a'&&ch<='z')||(ch>='0'&&ch<='9')||ch=='-'||ch=='.')) return 0;
+    }
+    return 1;
+}
+static int add_policy(kos_tls_client *c,const mbedtls_x509_crt *root,
+                      const unsigned char *p,size_t len) {
+    kos_tls_root_policy rule;
+    memset(&rule,0,sizeof(rule));
+    rule.root=root;
+    for(size_t pos=0;pos<len;) {
+        if(len-pos<2||p[pos+1]>len-pos-2) return MBEDTLS_ERR_X509_INVALID_FORMAT;
+        unsigned tag=p[pos],size=p[pos+1];
+        const unsigned char *v=p+pos+2;
+        if(tag==1) {
+            if(rule.has_distrust||!utctime(v,size,&rule.distrust_after)) return MBEDTLS_ERR_X509_INVALID_FORMAT;
+            rule.has_distrust=1;
+        } else if(tag==2) {
+            if(!dns_subtree(v,size)||rule.permitted_len+size+1>KOS_TLS_MAX_PERMITTED)
+                return MBEDTLS_ERR_X509_INVALID_FORMAT;
+            memcpy(rule.permitted+rule.permitted_len,v,size);
+            rule.permitted_len+=size+1;          /* the NUL is already there */
+        } else return MBEDTLS_ERR_X509_INVALID_FORMAT;
+        pos+=2+size;
+    }
+    if(!len) return 0;
+    if(c->policy_count==KOS_TLS_MAX_POLICIES) return MBEDTLS_ERR_X509_INVALID_FORMAT;
+    c->policy[c->policy_count++]=rule;
     return 0;
 }
 static int load_bundle(kos_tls_client *c,const unsigned char *data,size_t len,
                        const unsigned char approved[32]) {
     unsigned char digest[32];
     size_t written=0;
-    if (!approved || len<8 || len>TLS_MAX_BUNDLE || memcmp(data,"KCA1",4) ||
+    unsigned v2=len>=4 && !memcmp(data,"KCA2",4);
+    if (!approved || len<8 || len>TLS_MAX_BUNDLE || (memcmp(data,"KCA1",4) && !v2) ||
         psa_hash_compute(PSA_ALG_SHA_256,data,len,digest,sizeof(digest),&written)!=PSA_SUCCESS ||
         written!=32 || memcmp(digest,approved,32)) return MBEDTLS_ERR_X509_CERT_VERIFY_FAILED;
     uint32_t count=le32(data+4);
@@ -103,11 +161,60 @@ static int load_bundle(kos_tls_client *c,const unsigned char *data,size_t len,
         if(len-pos<4) return MBEDTLS_ERR_X509_INVALID_FORMAT;
         uint32_t size=le32(data+pos);pos+=4;
         if(!size||size>TLS_MAX_CA||size>len-pos) return MBEDTLS_ERR_X509_INVALID_FORMAT;
-        int e=append_root(&c->trust,data+pos,size);
-        if(e) return e;
+        int e;
+        const mbedtls_x509_crt *root=append_root(&c->trust,data+pos,size,&e);
+        if(!root) return e;
         pos+=size;
+        if(v2) {
+            if(len-pos<4) return MBEDTLS_ERR_X509_INVALID_FORMAT;
+            uint32_t rules=le32(data+pos);pos+=4;
+            if(rules>256||rules>len-pos) return MBEDTLS_ERR_X509_INVALID_FORMAT;
+            e=add_policy(c,root,data+pos,rules);
+            if(e) return e;
+            pos+=rules;
+        }
     }
     return pos==len?0:MBEDTLS_ERR_X509_INVALID_FORMAT;
+}
+
+/* A DNS SAN within a permitted subtree: ".tr" covers any name under tr,
+ * "example.org" that name and the names under it. ASCII, case ignored. */
+static unsigned char lower(unsigned char ch) {
+    return ch>='A'&&ch<='Z'?(unsigned char)(ch+32):ch;
+}
+static int ends_with(const unsigned char *name,size_t len,const char *suffix,size_t n) {
+    if(n>len) return 0;
+    for(size_t i=0;i<n;i++)
+        if(lower(name[len-n+i])!=(unsigned char)suffix[i]) return 0;
+    return 1;
+}
+static int permitted(const kos_tls_root_policy *rule,const unsigned char *name,size_t len) {
+    for(unsigned pos=0;pos<rule->permitted_len;) {
+        const char *sub=rule->permitted+pos;
+        size_t n=strlen(sub);
+        pos+=(unsigned)n+1;
+        if(sub[0]=='.') {
+            if(len>n && ends_with(name,len,sub,n)) return 1;
+        } else if(ends_with(name,len,sub,n) && (len==n || name[len-n-1]=='.')) return 1;
+    }
+    return 0;
+}
+/* Mozilla's rules for the root the chain ended at, on the leaf (NSS: the
+ * distrust date is compared with the leaf's notBefore). */
+static uint32_t root_policy(const kos_tls_client *c,const mbedtls_x509_crt *leaf) {
+    const kos_tls_root_policy *rule=c->anchor;
+    uint32_t flags=0;
+    if(!rule) return 0;
+    if(rule->has_distrust && mbedtls_x509_time_cmp(&leaf->valid_from,&rule->distrust_after)>0)
+        flags|=KOS_TLS_BADCERT_DISTRUSTED;
+    if(rule->permitted_len)
+        for(const mbedtls_x509_sequence *san=&leaf->subject_alt_names;san;san=san->next)
+            if(san->buf.p && san->buf.tag==(0x80|MBEDTLS_X509_SAN_DNS_NAME) &&
+               !permitted(rule,san->buf.p,san->buf.len)) {
+                flags|=KOS_TLS_BADCERT_NAME_CONSTRAINT;
+                break;
+            }
+    return flags;
 }
 
 /* Convert only the UTC range authorized by the KOs clock policy. */
@@ -140,15 +247,26 @@ static int interval(kos_tls_client *c, mbedtls_x509_time *lo, mbedtls_x509_time 
 
 static int verify(void *ctx, mbedtls_x509_crt *crt, int depth, uint32_t *flags) {
     kos_tls_client *c = ctx;
+    if(!c->anchor_seen) {                     /* the top of the chain comes first */
+        c->anchor_seen=1;
+        for(unsigned n=0;n<c->policy_count;n++)
+            if(c->policy[n].root==crt) c->anchor=&c->policy[n];
+    }
     if(depth==0) {
         c->seen_leaf=1;
         if(!leaf_identity(c,crt)) *flags |= MBEDTLS_X509_BADCERT_CN_MISMATCH;
+        *flags |= root_policy(c,crt);
     }
     mbedtls_x509_time lo, hi;
     /* Never clear the library's existing chain/name/key-usage failure flags.
      * Check the entire trusted UTC uncertainty interval for every cert. */
+    if (c->inspect && c->no_time) {           /* dates not checked: reported as such */
+        if (c->chain) c->chain(c->chain_context, crt, depth, *flags);
+        return 0;
+    }
     if (!interval(c, &lo, &hi)) {
         *flags |= MBEDTLS_X509_BADCERT_OTHER;
+        if (c->inspect && c->chain) c->chain(c->chain_context, crt, depth, *flags);
         return 0;
     }
     if (mbedtls_x509_time_cmp(&crt->valid_from, &lo) > 0) *flags |= MBEDTLS_X509_BADCERT_FUTURE;
@@ -158,6 +276,7 @@ static int verify(void *ctx, mbedtls_x509_crt *crt, int depth, uint32_t *flags) 
     if (!c->seen_certificates || mbedtls_x509_time_cmp(&crt->valid_to,&c->valid_to_min)<0)
         c->valid_to_min=crt->valid_to;
     c->seen_certificates=1;
+    if (c->inspect && c->chain) c->chain(c->chain_context, crt, depth, *flags);
     return 0;
 }
 
@@ -181,11 +300,16 @@ static int recv_bio(void *ctx, unsigned char *buf, size_t len) {
 }
 
 static int begin(kos_tls_client *c, const kos_tls_io *io, const char *hostname,
-                  const unsigned char *ca, size_t ca_len,const unsigned char *approved, uint64_t timeout_us) {
+                  const unsigned char *ca, size_t ca_len,const unsigned char *approved, uint64_t timeout_us,
+                  void (*chain)(void *, const mbedtls_x509_crt *, int, uint32_t), void *chain_context,
+                  unsigned inspect) {
     uint64_t now = 0;
     mbedtls_x509_time lo, hi;
     if (!c) return MBEDTLS_ERR_SSL_BAD_INPUT_DATA;
     memset(c, 0, sizeof(*c));
+    c->inspect = inspect;
+    c->chain = chain;
+    c->chain_context = chain_context;
     c->ip_identity=(unsigned)ipv4_name(hostname,c->ipv4);
     if (!io || !io->send || !io->recv || !io->now_us || !io->utc || !io->cancelled ||
         (!c->ip_identity && !dns_name(hostname)) || !ca || !ca_len ||
@@ -193,7 +317,10 @@ static int begin(kos_tls_client *c, const kos_tls_io *io, const char *hostname,
         !timeout_us || timeout_us > TLS_MAX_TIMEOUT_US)
         return fail(c, MBEDTLS_ERR_SSL_BAD_INPUT_DATA);
     c->io = *io;
-    if (!interval(c, &lo, &hi)) return fail(c, MBEDTLS_ERR_X509_CERT_VERIFY_FAILED);
+    if (!interval(c, &lo, &hi)) {
+        if (!inspect) return fail(c, MBEDTLS_ERR_X509_CERT_VERIFY_FAILED);
+        c->no_time = 1;
+    }
     if (io->now_us(io->context, &now) || now > UINT64_MAX - timeout_us)
         return fail(c, MBEDTLS_ERR_SSL_TIMEOUT);
     c->deadline = now + timeout_us;
@@ -202,7 +329,9 @@ static int begin(kos_tls_client *c, const kos_tls_io *io, const char *hostname,
     mbedtls_ssl_config_init(&c->config);
     mbedtls_x509_crt_init(&c->trust);
     c->initialized = 1;
-    int e = approved?load_bundle(c,ca,ca_len,approved):append_root(&c->trust, ca, ca_len);
+    int e = 0;
+    if (approved) e = load_bundle(c,ca,ca_len,approved);
+    else append_root(&c->trust, ca, ca_len, &e);
     if (e) return fail(c, e);
     e = mbedtls_ssl_config_defaults(&c->config, MBEDTLS_SSL_IS_CLIENT,
                                     MBEDTLS_SSL_TRANSPORT_STREAM, MBEDTLS_SSL_PRESET_DEFAULT);
@@ -216,7 +345,8 @@ static int begin(kos_tls_client *c, const kos_tls_io *io, const char *hostname,
 #if defined(MBEDTLS_SSL_EARLY_DATA)
     mbedtls_ssl_conf_early_data(&c->config, MBEDTLS_SSL_EARLY_DATA_DISABLED);
 #endif
-    mbedtls_ssl_conf_authmode(&c->config, MBEDTLS_SSL_VERIFY_REQUIRED);
+    /* Inspection completes the handshake whatever the verdict, and keeps it */
+    mbedtls_ssl_conf_authmode(&c->config, inspect ? MBEDTLS_SSL_VERIFY_OPTIONAL : MBEDTLS_SSL_VERIFY_REQUIRED);
     mbedtls_ssl_conf_ca_chain(&c->config, &c->trust, NULL);
     mbedtls_ssl_conf_verify(&c->config, verify, c);
     e = mbedtls_ssl_setup(&c->ssl, &c->config);
@@ -227,7 +357,7 @@ static int begin(kos_tls_client *c, const kos_tls_io *io, const char *hostname,
 }
 int kos_tls_begin(kos_tls_client *c,const kos_tls_io *io,const char *identity,
                   const unsigned char *ca,size_t len,uint64_t timeout) {
-    return begin(c,io,identity,ca,len,NULL,timeout);
+    return begin(c,io,identity,ca,len,NULL,timeout,NULL,NULL,0);
 }
 int kos_tls_begin_bundle(kos_tls_client *c,const kos_tls_io *io,const char *identity,
                          const unsigned char *bundle,size_t len,const unsigned char approved[32],
@@ -236,7 +366,25 @@ int kos_tls_begin_bundle(kos_tls_client *c,const kos_tls_io *io,const char *iden
         if(c) {memset(c,0,sizeof(*c));return fail(c,MBEDTLS_ERR_SSL_BAD_INPUT_DATA);}
         return MBEDTLS_ERR_SSL_BAD_INPUT_DATA;
     }
-    return begin(c,io,identity,bundle,len,approved,timeout);
+    return begin(c,io,identity,bundle,len,approved,timeout,NULL,NULL,0);
+}
+int kos_tls_begin_inspect(kos_tls_client *c,const kos_tls_io *io,const char *identity,
+                          const unsigned char *bundle,size_t len,const unsigned char approved[32],
+                          uint64_t timeout,
+                          void (*chain)(void *, const mbedtls_x509_crt *, int, uint32_t),
+                          void *chain_context) {
+    if(!approved) {
+        if(c) {memset(c,0,sizeof(*c));return fail(c,MBEDTLS_ERR_SSL_BAD_INPUT_DATA);}
+        return MBEDTLS_ERR_SSL_BAD_INPUT_DATA;
+    }
+    return begin(c,io,identity,bundle,len,approved,timeout,chain,chain_context,1);
+}
+const mbedtls_x509_time *kos_tls_distrust_after(const kos_tls_client *c) {
+    return c && c->anchor && c->anchor->has_distrust ? &c->anchor->distrust_after : NULL;
+}
+uint32_t kos_tls_verify_flags(const kos_tls_client *c) {
+    if (!c || !c->initialized) return 0xffffffffu;
+    return mbedtls_ssl_get_verify_result(&c->ssl);
 }
 static int result(kos_tls_client *c,int e) {
     if (e < 0 && e != MBEDTLS_ERR_SSL_WANT_READ && e != MBEDTLS_ERR_SSL_WANT_WRITE)
@@ -248,6 +396,12 @@ int kos_tls_step(kos_tls_client *c) {
     int e = live(c);
     if (!e) e = mbedtls_ssl_handshake(&c->ssl);
     if (e) return result(c,e);
+    if (c->inspect) {                         /* the verdict is the caller's to show */
+        if (mbedtls_ssl_get_version_number(&c->ssl) != MBEDTLS_SSL_VERSION_TLS1_3)
+            return fail(c,MBEDTLS_ERR_SSL_BAD_PROTOCOL_VERSION);
+        c->connected = 1;
+        return 0;
+    }
     mbedtls_x509_time lo, hi;
     if (mbedtls_ssl_get_verify_result(&c->ssl) ||
         mbedtls_ssl_get_version_number(&c->ssl) != MBEDTLS_SSL_VERSION_TLS1_3 ||
@@ -259,7 +413,7 @@ int kos_tls_step(kos_tls_client *c) {
     return 0;
 }
 int kos_tls_read(kos_tls_client *c,unsigned char *out,size_t len) {
-    if (!c || !c->connected || c->closing || !out || !len) return MBEDTLS_ERR_SSL_BAD_INPUT_DATA;
+    if (!c || !c->connected || c->closing || c->inspect || !out || !len) return MBEDTLS_ERR_SSL_BAD_INPUT_DATA;
     int e = live(c);
     if (!e) e = mbedtls_ssl_read(&c->ssl,out,len);
 #if defined(MBEDTLS_SSL_SESSION_TICKETS)
@@ -272,7 +426,7 @@ int kos_tls_read(kos_tls_client *c,unsigned char *out,size_t len) {
     return result(c,e);
 }
 int kos_tls_write(kos_tls_client *c,const unsigned char *in,size_t len) {
-    if (!c || !c->connected || c->closing || !in || !len) return MBEDTLS_ERR_SSL_BAD_INPUT_DATA;
+    if (!c || !c->connected || c->closing || c->inspect || !in || !len) return MBEDTLS_ERR_SSL_BAD_INPUT_DATA;
     int e = live(c);
     return result(c,e ? e : mbedtls_ssl_write(&c->ssl,in,len));
 }

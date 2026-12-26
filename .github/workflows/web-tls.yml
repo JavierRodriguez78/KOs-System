@@ -20,6 +20,8 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Start CI phase budget
         run: |
           echo "KOS_CI_EVIDENCE_DIR=$RUNNER_TEMP/kos-ci-evidence" >> "$GITHUB_ENV"
@@ -66,6 +68,7 @@ jobs:
               set -o pipefail
               python3 -B tools/ci_phase.py test web_tls_host_test --limit 4m -- python3 -B tools/web_tls_host_test.py \"\$TMPDIR/mbedtls-4.1.2.tar.bz2\" 2>&1 | tee \"\$TMPDIR/tls-host.log\"
               python3 -B tools/ci_phase.py test web_ca_test --limit 4m -- python3 -B tools/web_ca_test.py \"\$TMPDIR/mbedtls-4.1.2.tar.bz2\" \"\$TMPDIR/cacert.pem\" 2>&1 | tee \"\$TMPDIR/ca-host.log\"
+              python3 -B tools/ci_phase.py test ipinfo_cert_host_test --limit 5m -- python3 -B tools/ipinfo_cert_host_test.py kernel/vendor/mbedtls/mbedtls-4.1.2.tar.bz2 2>&1 | tee \"\$TMPDIR/ipinfo-cert-host.log\"
               python3 -B tools/ci_phase.py build web_tls_build --limit 5m -- python3 -B tools/web_tls_build.py \"\$TMPDIR/mbedtls-4.1.2.tar.bz2\" \"\$TMPDIR/tls.uelf\" 2>&1 | tee \"\$TMPDIR/tls-build.log\"
               python3 -B tools/ci_phase.py configure cmake --limit 2m -- cmake -S . -B \"\$TMPDIR/kos-tls\" -DKOS_TCP_LWIP=ON -DKOS_USER_NET_WEB=ON
               python3 -B tools/ci_phase.py build cmake --limit 4m -- cmake --build \"\$TMPDIR/kos-tls\" --parallel 4 --target iso diskimg
@@ -80,6 +83,7 @@ jobs:
           name: tls-lab-results-attempt-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/tls-host.log
+            ${{ runner.temp }}/ipinfo-cert-host.log
             ${{ runner.temp }}/tls-build.log
             ${{ runner.temp }}/tls-qemu.log
             ${{ runner.temp }}/ca-host.log

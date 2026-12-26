@@ -7,8 +7,12 @@
 
 extern const uint8_t font[96][8] __asm__("_ZN3kos3gfx13kFont8x8BasicE");
 
-enum { W = KOS_USER_GFX_WIDTH, H = KOS_USER_GFX_HEIGHT,
-       VIEW_Y = 83, VIEW_H = 134, HISTORY = 16,
+/* The window opens maximized: its client area, W x H, comes from the
+   desktop (KOS_GFX_EVENT_RESIZE), at most the largest the API allows.
+   SMALL_* is the window of desktops without maximized windows. */
+enum { MAX_W = KOS_GFX_MAX_WIDTH, MAX_H = KOS_GFX_MAX_HEIGHT,
+       SMALL_W = KOS_USER_GFX_WIDTH, SMALL_H = KOS_USER_GFX_HEIGHT,
+       VIEW_Y = 83, HISTORY = 16,
        ADDRESS = 0, BACK, FORWARD, RELOAD, STOP, GO, FIRST_LINK };
 enum { INK = 0xe9f0fd, ACCENT = 0x7cead9, MUTED = 0x96a8c0, ERROR = 0xffae9f };
 enum Load { IDLE, NEW, REFRESH };
@@ -29,6 +33,12 @@ static const struct Page pages[] = {
         "<p>F5 reloads the document. F6 toggles viewport width.</p>"
         "<p>The mouse wheel, Page Up and Page Down scroll. End jumps to the final link.</p>"
         "<p>Only built-in pages can open. History stays in memory.</p>"
+        "<p>Built-in pages: kos:/home is the start page, kos:/guide this guide, "
+        "kos:/about what the browser does, and kos:/media Spanish text with PNG and JPEG images.</p>"
+        "<p>The window opens maximized: the page uses the whole screen above the taskbar. "
+        "F6 narrows the page to read long lines more easily.</p>"
+        "<p>Links show in light blue. The focused one is drawn in white. "
+        "The arrows on the right scroll a page longer than the window.</p>"
         "<p><a href=about>Read about the browser</a></p></section>"),
     PAGE("about", "About KOs Browser",
         "<section class=card><h1>About this browser</h1><p><strong>HTML and CSS</strong> are local.</p>"
@@ -49,7 +59,10 @@ static const char author[] =
     ".card{color:#e9f0fd;background-color:#22344d;border-width:2px;border-color:#587ea1;padding:5px}"
     "h1{color:#7cead9;font-size:20px;margin:2px}p{margin:2px}"
     "a{color:#a2c8ff;font-size:16px}";
-static uint32_t frame[W * H];
+static uint32_t frame[MAX_W * MAX_H];
+static int W = SMALL_W, H = SMALL_H;
+#define VIEW_H (H - 106)          /* the page, between the toolbar and the status line */
+#define COLUMNS(x) ((W - (x)) / 8) /* characters that fit from x to the right edge */
 static struct web_dom dom;
 static struct web_css css;
 static struct web_layout layout;
@@ -79,7 +92,8 @@ static void text(int x, int y, const char *s, int max, uint32_t color) {
 }
 static const struct Page *current(void) { return &pages[ui.timeline[ui.index]]; }
 static struct web_viewport viewport(void) {
-    return (struct web_viewport){10, VIEW_Y, ui.narrow ? 184 : 274, VIEW_H};
+    const int wide = W - 46 < WEB_LAYOUT_MAX_WIDTH ? W - 46 : WEB_LAYOUT_MAX_WIDTH;
+    return (struct web_viewport){10, VIEW_Y, ui.narrow ? 184 : wide, VIEW_H};
 }
 static int max_scroll(void) { return web_layout_scroll(&layout, VIEW_H, WEB_LAYOUT_MAX_HEIGHT); }
 static void scroll_to(int n) { ui.scroll = web_layout_scroll(&layout, VIEW_H, n); }
@@ -175,8 +189,9 @@ static void paint(void) {
     rect(0, 0, W, 2, ui.active ? 0x37bfae : 0x435169);
     rect(10, 9, W - 20, 24, ui.focus == ADDRESS && ui.active ? 0x315070 : 0x243650);
     if (ui.cursor < ui.offset) ui.offset = ui.cursor;
-    if (ui.cursor - ui.offset >= 35) ui.offset = ui.cursor - 34;
-    text(18, 17, ui.address + ui.offset, 35, INK);
+    const size_t visible = (size_t)COLUMNS(18 + 10);
+    if (ui.cursor - ui.offset >= visible) ui.offset = ui.cursor - (visible - 1);
+    text(18, 17, ui.address + ui.offset, (int)visible, INK);
     if (ui.focus == ADDRESS && ui.active)
         rect(18 + (int)(ui.cursor - ui.offset) * 8, 26, 7, 1, ACCENT);
     for (int i = BACK; i <= GO; ++i) {
@@ -187,8 +202,8 @@ static void paint(void) {
         text(x + 6, 45, labels[i - BACK], 7, disabled ? MUTED : INK);
     }
 
-    rect(0, 64, W, 153, 0x192740);
-    text(12, 68, current()->title, 36, ACCENT);
+    rect(0, 64, W, H - 87, 0x192740);
+    text(12, 68, current()->title, COLUMNS(12 + 12), ACCENT);
     const struct web_viewport port = viewport();
     (void)web_layout_paint(&layout, port, ui.scroll,
         ui.active && displayed_link(ui.focus) ? (uint16_t)(ui.focus - FIRST_LINK) : 0,
@@ -198,9 +213,9 @@ static void paint(void) {
         rect(W - 30, VIEW_Y + VIEW_H - 23, 22, 23, 0x375979);
         text(W - 23, VIEW_Y + 7, "^", 1, INK);
         text(W - 23, VIEW_Y + VIEW_H - 15, "v", 1, INK);
-        rect(W - 21, VIEW_Y + 29 + ui.scroll * 52 / max_scroll(), 4, 24, ACCENT);
+        rect(W - 21, VIEW_Y + 29 + ui.scroll * (VIEW_H - 82) / max_scroll(), 4, 24, ACCENT);
     }
-    text(12, H - 15, ui.status, 37, ui.error ? ERROR : MUTED);
+    text(12, H - 15, ui.status, COLUMNS(12 + 12), ui.error ? ERROR : MUTED);
 }
 static void activate(int f) {
     if (f == ADDRESS || f == GO) begin(ui.address, NEW);
@@ -289,12 +304,28 @@ int kos_demo_main(void) {
         kos_printf("Usage: browser (local kos:/ pages only)\n");
         return 0;
     }
-    kos_gfx_window_desc_t desc = {sizeof(desc), KOS_GFX_ABI_VERSION, W, H,
-                                    KOS_GFX_FORMAT_XRGB8888, 0, "KOs Browser"};
-    kos_gfx_surface_t surface = {sizeof(surface), KOS_GFX_FORMAT_XRGB8888, W, H,
-                                 W * 4, sizeof(frame), frame};
+    kos_gfx_window_desc_t desc = {sizeof(desc), KOS_GFX_ABI_VERSION, MAX_W, MAX_H,
+                                    KOS_GFX_FORMAT_XRGB8888, KOS_GFX_WINDOW_MAXIMIZED, "KOs Browser"};
     kos_gfx_window_t window;
-    if (kos_gfx_open(&desc, &window) != KOS_GFX_OK) {
+    int32_t opened = kos_gfx_open(&desc, &window);
+    if (opened == KOS_GFX_OK) {
+        /* The desktop's first event is the size it chose */
+        kos_gfx_event_t e;
+        if (kos_gfx_next_event(window, &e, 2000) != 1 || e.type != KOS_GFX_EVENT_RESIZE ||
+            KOS_GFX_RESIZE_W(e) < SMALL_W || KOS_GFX_RESIZE_W(e) > MAX_W ||   /* never below */
+            KOS_GFX_RESIZE_H(e) < SMALL_H || KOS_GFX_RESIZE_H(e) > MAX_H) {   /* the layout's size */
+            kos_gfx_close(window);
+            opened = KOS_GFX_E_UNSUPPORTED;
+        } else {
+            W = (int)KOS_GFX_RESIZE_W(e);
+            H = (int)KOS_GFX_RESIZE_H(e);
+        }
+    }
+    if (opened == KOS_GFX_E_UNSUPPORTED) {          /* an older desktop: the small window */
+        desc.width = SMALL_W; desc.height = SMALL_H; desc.flags = 0;
+        opened = kos_gfx_open(&desc, &window);
+    }
+    if (opened != KOS_GFX_OK) {
         kos_printf("browser: graphical desktop required\n");
         return 1;
     }
@@ -304,6 +335,8 @@ int kos_demo_main(void) {
     for (;;) {
         if (dirty) {
             paint();
+            const kos_gfx_surface_t surface = {sizeof(surface), KOS_GFX_FORMAT_XRGB8888, (uint32_t)W, (uint32_t)H,
+                                               (uint32_t)W * 4u, (uint32_t)(W * H) * 4u, frame};
             if (kos_gfx_present(window, &surface) < 0) { failure = 1; break; }
             dirty = 0;
         }
@@ -326,7 +359,10 @@ int kos_demo_main(void) {
             }
         }
         /* Yield to the event loop between submission and local lookup. */
-        if (ui.load != IDLE && kos_uptime_ms() - ui.started >= 180) { finish(); dirty = 1; }
+        /* Input already queued (a Stop) comes first; a stream of events
+           cannot hold a load back for more than a second. */
+        const uint32_t loading = kos_uptime_ms() - ui.started;
+        if (ui.load != IDLE && ((r == 0 && loading >= 180) || loading >= 1000)) { finish(); dirty = 1; }
     }
     kos_gfx_close(window);
     return failure;
