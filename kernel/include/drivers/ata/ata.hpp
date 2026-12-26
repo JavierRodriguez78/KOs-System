@@ -97,6 +97,7 @@ namespace kos {
                     Drive driveSel;
 
                     void SelectDrive();
+                    bool WaitForCommandSlot(bool selecting=false);
                     bool WaitForReady();
                     bool WaitForCompletion();
             };

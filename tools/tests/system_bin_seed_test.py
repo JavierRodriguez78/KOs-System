@@ -79,13 +79,25 @@ with tempfile.TemporaryDirectory(prefix="system-bin-host-") as raw:
     for name in ("gpuinfo", "gputri", "gpuscene", "gpucompute"):
         assert manifest[name].path == f"/bin/{name}.uelf"
         assert manifest[name].capability == ({"gpuinfo":"GpuInventory","gpucompute":"GpuCompute"}.get(name,"None"))
-    for name,image in (("gfxinfo","Gfxinfo"),("logo","Logo"),("logo32","LogoWindow")):
+    for name,image in (("gfxinfo","Gfxinfo"),("logo","Logo"),("logo32","LogoWindow"),("gfxinit","Gfxinit"),("gfxclear","Gfxclear")):
         assert manifest[name].path == f"/bin/{name}.uelf"
         assert manifest[name].capability == "None" and manifest[name].image == image
     assert manifest["ipinfo"].path == "/bin/ipinfo.uelf"
     assert manifest["ipinfo"].capability == "Ipinfo"
     assert manifest["ipinfo"].image == "Ipinfo"
+    assert manifest["cursor"].capability == "CursorAdmin" and manifest["cursor"].image == "Cursor"
+    assert manifest["cursor"].path == "/bin/cursor.uelf"
+    assert manifest["mousedbg"].capability == "None" and manifest["mousedbg"].image == "Mousedbg"
+    assert manifest["mousespace"].capability == "MouseAdmin" and manifest["mousespace"].image == "Mousespace"
+    assert manifest["mousespace"].path == "/bin/mousespace.uelf"
+    for name, image in (("hdainfo", "HdaInfo"), ("hdatone", "HdaTone")):
+        assert manifest[name].capability == "None" and manifest[name].image == image
+        assert manifest[name].path == f"/bin/{name}.uelf"
     bad = temp / "manifest.inc"
+    bad.write_text('KOS_SYSTEM_BIN("other", "/bin/other.uelf", "", "", 1, MouseAdmin, Mousespace, AlwaysEnabled)\n')
+    reject(lambda: load_manifest(bad))
+    bad.write_text('KOS_SYSTEM_BIN("mousespace", "/bin/mousespace.uelf", "", "", 1, MouseAdmin, Mousedbg, AlwaysEnabled)\n')
+    reject(lambda: load_manifest(bad))
     bad.write_text('KOS_SYSTEM_BIN("other", "/bin/other.uelf", "", "", 1, Ipinfo, Ipinfo, AlwaysEnabled)\n')
     reject(lambda: load_manifest(bad))
     bad.write_text('KOS_SYSTEM_BIN("ipinfo", "/bin/ipinfo.uelf", "", "", 1, Ipinfo, Portcheck, AlwaysEnabled)\n')

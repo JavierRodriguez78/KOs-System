@@ -241,9 +241,9 @@ if(KOS_USER_PORTCHECK)
     # Reuse the web broker, entropy and tuple filtering; the diagnostic
     # profile replaces its grants and endpoint policy, not the web profile.
     set(KOS_USER_NET_WEB ON)
-    # The browser's DNS (#171): the user DNS broker of #164, any name, the
-    # configured resolver, for the TcpBrowser role only
-    target_compile_definitions(kernel_objs PRIVATE KOS_USER_PORTCHECK KOS_USER_DNS)
+    # The browser uses the same DNS implementation as the application
+    # profiles below, with the separate TcpBrowser grant.
+    target_compile_definitions(kernel_objs PRIVATE KOS_USER_PORTCHECK)
 endif()
 if(KOS_USER_NET_WEB)
     if(KOS_USER_NET_PRIVATE)
@@ -415,8 +415,11 @@ if(KOS_USER_DNS_PRIVATE OR KOS_USER_NET_PRIVATE)
     if(KOS_USER_TCP_LOCAL OR KOS_USER_TCP_E1000 OR KOS_USER_TCP_CLIENT OR KOS_RING3_DNS_TEST OR KOS_RING3_DNS_SEEDED_TEST OR KOS_RING3_TCP_TEST OR KOS_TCP_LWIP_TEST OR KOS_TCP_SERVER_TEST OR KOS_TCP_MAILBOX_TEST)
         message(FATAL_ERROR "KOS_USER_DNS_PRIVATE must not mix with network fixtures")
     endif()
-    # Internal implementation only; do not compile bundled DNS probe commands.
-    target_compile_definitions(kernel_objs PRIVATE KOS_USER_DNS_PRIVATE
+    # Enable the shared DNS implementation and syscall dispatch in every
+    # application profile (including the normal browser via KOS_USER_NET_WEB).
+    # Retain the private grants and seeded identities; do not compile bundled
+    # DNS probe commands.
+    target_compile_definitions(kernel_objs PRIVATE KOS_USER_DNS KOS_USER_DNS_PRIVATE
         KOS_RING3_DNS_TEST KOS_RING3_DNS_SEEDED_TEST)
 endif()
 if(KOS_RING3_DNS_SEEDED_TEST AND NOT KOS_RING3_DNS_TEST)
@@ -1276,12 +1279,12 @@ add_custom_command(OUTPUT "${KOS_PRESENT_LOGO}"
     DEPENDS "${KOS_INCLUDE_DIR}/common/logo.h" "${KOS_ROOT_DIR}/../tools/presentation_logo.py"
     VERBATIM)
 add_custom_target(presentation-logo DEPENDS "${KOS_PRESENT_LOGO}")
-foreach(demo IN ITEMS gfxinfo logo logo32)
+foreach(demo IN ITEMS gfxinfo logo logo32 gfxinit gfxclear cursor mousedbg mousespace)
     add_library(${demo}_isolated OBJECT ${KOS_ROOT_DIR}/user/${demo}.c)
     target_include_directories(${demo}_isolated PRIVATE ${KOS_INCLUDE_DIR} ${CMAKE_CURRENT_BINARY_DIR})
     target_compile_options(${demo}_isolated PRIVATE ${KOS_GFX_DEMO_CFLAGS} -Wall -Wextra -Werror)
     target_compile_definitions(${demo}_isolated PRIVATE main=kos_demo_main)
-    if(NOT demo STREQUAL "gfxinfo")
+    if(demo STREQUAL "logo" OR demo STREQUAL "logo32" OR demo STREQUAL "gfxinit")
         add_dependencies(${demo}_isolated presentation-logo)
     endif()
     set(KOS_DEMO_ELF "${CMAKE_CURRENT_BINARY_DIR}/${demo}.uelf")
@@ -1456,12 +1459,12 @@ add_library(player_gfx_runtime OBJECT ${KOS_ROOT_DIR}/user/gfx_demo_runtime.c)
 target_include_directories(player_gfx_runtime PRIVATE ${KOS_INCLUDE_DIR})
 target_compile_options(player_gfx_runtime PRIVATE ${KOS_GFX_DEMO_CFLAGS})
 target_compile_definitions(player_gfx_runtime PRIVATE KOS_GFX_ONLY)
-foreach(demo IN ITEMS audiodemo playwav playogg player)
+foreach(demo IN ITEMS audiodemo playwav playogg player hdainfo hdatone)
     set(AUDIO_SOURCE "${KOS_ROOT_DIR}/application/${demo}.c")
     set(AUDIO_EXTRA)
     set(AUDIO_DEPS)
-    if(demo STREQUAL "audiodemo")
-        set(AUDIO_SOURCE "${KOS_ROOT_DIR}/user/audiodemo.c")
+    if(demo STREQUAL "audiodemo" OR demo STREQUAL "hdainfo" OR demo STREQUAL "hdatone")
+        set(AUDIO_SOURCE "${KOS_ROOT_DIR}/user/${demo}.c")
     elseif(demo STREQUAL "playogg" OR demo STREQUAL "player")
         set(AUDIO_EXTRA $<TARGET_OBJECTS:vorbis_dec>)
         set(AUDIO_DEPS vorbis_dec ${AUDIO_EXTRA})
@@ -1476,6 +1479,11 @@ foreach(demo IN ITEMS audiodemo playwav playogg player)
         list(APPEND AUDIO_DEPS player_gfx_runtime $<TARGET_OBJECTS:player_gfx_runtime>)
     endif()
     set(KOS_DEMO_ELF "${CMAKE_CURRENT_BINARY_DIR}/${demo}-user.elf")
+    if(demo STREQUAL "hdainfo" OR demo STREQUAL "hdatone")
+        set(KOS_DEMO_ELF "${CMAKE_CURRENT_BINARY_DIR}/${demo}.uelf")
+        list(APPEND KOS_DISK_SYSTEM_BIN_ARGS --system-bin ${demo} "${KOS_DEMO_ELF}")
+        list(APPEND KOS_DISK_SYSTEM_BIN_DEPS "${KOS_DEMO_ELF}")
+    endif()
     set(KOS_DEMO_EMBED "${CMAKE_CURRENT_BINARY_DIR}/${demo}-user-embedded.S")
     add_custom_command(OUTPUT "${KOS_DEMO_ELF}"
         COMMAND "${CMAKE_LINKER}" -m elf_i386 -z max-page-size=0x1000 --build-id=none
@@ -2231,7 +2239,16 @@ add_custom_target(ring3-top-panel-test
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 
 add_custom_target(ring3-hardware-diagnostics-test
+    COMMAND ${KOS_HOST_COMPILE} "${CMAKE_C_COMPILER}" -std=c11 -Wall -Wextra -Werror -I "${KOS_INCLUDE_DIR}" "${KOS_ROOT_DIR}/../tools/tests/hda_tone_test.c" -o "${CMAKE_CURRENT_BINARY_DIR}/hda-tone-test"
+    COMMAND "${CMAKE_CURRENT_BINARY_DIR}/hda-tone-test"
     COMMAND python3 "${KOS_ROOT_DIR}/../tools/ring3_hardware_diagnostics_test.py" "${ISO_OUT}" "${KOS_SEED}"
+    DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+
+# 1-vCPU HDA coverage; the full matrix remains mandatory at 4 vCPU.
+add_custom_target(ring3-hda-audio-quick-test
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_hardware_diagnostics_test.py" "${ISO_OUT}" "${KOS_SEED}" text protected hda
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_hardware_diagnostics_test.py" "${ISO_OUT}" "${KOS_SEED}" text protected absent
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_hardware_diagnostics_test.py" "${ISO_OUT}" "${KOS_SEED}" text protected capture
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 
 add_custom_target(ring3-sshd-catalog-test
@@ -2304,6 +2321,8 @@ endif()
 if(KOS_RING3_DNS_TEST)
     if(KOS_RING3_DNS_SEEDED_TEST)
         add_custom_target(ring3-browser-dns-test
+            COMMAND ${KOS_HOST_COMPILE} "${CMAKE_CXX_COMPILER}" -std=c++17 -Wall -Wextra -Werror -I "${KOS_INCLUDE_DIR}" "${KOS_ROOT_DIR}/../tools/tests/ata_transfer_policy_test.cpp" -o "${CMAKE_CURRENT_BINARY_DIR}/ata-transfer-policy-test"
+            COMMAND "${CMAKE_CURRENT_BINARY_DIR}/ata-transfer-policy-test"
             COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_dns_seed_test.py" "${ISO_OUT}" "${KOS_SEED}"
             DEPENDS iso diskimg USES_TERMINAL VERBATIM)
     else()
@@ -2502,6 +2521,10 @@ add_custom_target(ring3-gpu-bin-test
     DEPENDS iso diskimg USES_TERMINAL
     VERBATIM)
 add_custom_target(ring3-presentation-bin-test
+    COMMAND ${KOS_HOST_COMPILE} "${CMAKE_C_COMPILER}" -std=c11 -Wall -Wextra -Werror -I "${KOS_INCLUDE_DIR}" "${KOS_ROOT_DIR}/../tools/tests/graphics_control_test.c" -o "${CMAKE_CURRENT_BINARY_DIR}/graphics-control-test"
+    COMMAND "${CMAKE_CURRENT_BINARY_DIR}/graphics-control-test"
+    COMMAND ${KOS_HOST_COMPILE} "${CMAKE_C_COMPILER}" -std=c11 -Wall -Wextra -Werror -I "${KOS_INCLUDE_DIR}" "${KOS_ROOT_DIR}/../tools/tests/mouse_control_test.c" -o "${CMAKE_CURRENT_BINARY_DIR}/mouse-control-test"
+    COMMAND "${CMAKE_CURRENT_BINARY_DIR}/mouse-control-test"
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/tests/presentation_logo_test.py"
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_presentation_bin_test.py" "${ISO_OUT}" "${KOS_SEED}"
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
@@ -2632,6 +2655,7 @@ add_custom_target(cpu-adaptive-active-test
 
 # Model files of variable size in QEMU: self-check and loading from disk (kernel/docs/cpu_model_file.md)
 add_custom_target(cpu-model-file-test
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/tests/cpu_serial_sync_test.py"
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/cpu_model_file_test.py" "${ISO_OUT}" "${KOS_SEED}"
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 

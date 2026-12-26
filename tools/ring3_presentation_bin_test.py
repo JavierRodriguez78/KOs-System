@@ -4,11 +4,13 @@ import os,re,sys,tempfile,subprocess,time
 from pathlib import Path
 sys.dont_write_bytecode=True
 from context_menu_test import wait
-from shell_scrollback_test import run, vga_text, glyph_text_origin, FG, submit_terminal_command
+from shell_scrollback_test import run, vga_text, glyph_text_origin, FG, submit_terminal_command, focused_terminal_input, TextProcessSession
 
-NAMES=("gfxinfo","logo","logo32")
+NAMES=("gfxinfo","logo","logo32","gfxinit","gfxclear","cursor","mousedbg","mousespace")
 class Probe:
-    def __init__(self,mode):self.mode=mode
+    def __init__(self,mode):
+        self.mode=mode
+        if mode=="gui-user":self.graphical_login_keys=("down","tab",*"user","ret")
     def prepare(self,disk,work):
         self.serial=work/"serial.log";self.vga=work/"cells.bin"
         for name in NAMES:
@@ -37,6 +39,21 @@ int main(int argc,char** argv){
     kos_gfx_window_desc_t d;d.struct_size=sizeof(d);d.abi_version=KOS_GFX_ABI_VERSION;d.flags=0;d.title[0]=0;
     d.width=321;d.height=240;d.format=KOS_GFX_FORMAT_XRGB8888;
     if(__builtin_kos_syscall(KOS_SC_ENCODE(KOS_SC_ABI_VERSION,KOS_SC_GFX_OPEN),(unsigned)&d,sizeof(d),0)!=KOS_SC_E_ARGUMENT)return 6;
+    unsigned cursor=KOS_SC_ENCODE(KOS_SC_ABI_VERSION,KOS_SC_CURSOR_CONTROL);
+    if(__builtin_kos_syscall(cursor,2,0,0)!=KOS_SC_E_ACCESS)return 11;
+    if(__builtin_kos_syscall(cursor,3,0,0)!=KOS_SC_E_ARGUMENT)return 12;
+    if(__builtin_kos_syscall(cursor,0,0,1)!=KOS_SC_E_ARGUMENT)return 13;
+    if(__builtin_kos_syscall(cursor,0,0,0)<=0)return 14;
+    unsigned minfo[9];
+    unsigned mi=KOS_SC_ENCODE(KOS_SC_ABI_VERSION,KOS_SC_MOUSE_INFO);
+    unsigned mc=KOS_SC_ENCODE(KOS_SC_ABI_VERSION,KOS_SC_MOUSE_CALIBRATE);
+    if(__builtin_kos_syscall(mi,(unsigned)minfo,36,0)!=0||minfo[0]!=36||minfo[1]!=1||!(minfo[2]&8))return 15;
+    if(__builtin_kos_syscall(mi,(unsigned)minfo,35,0)!=KOS_SC_E_ARGUMENT)return 16;
+    if(__builtin_kos_syscall(mi,0,36,0)!=KOS_SC_E_ADDRESS)return 17;
+    if(__builtin_kos_syscall(mi,(unsigned)minfo,36,1)!=KOS_SC_E_ARGUMENT)return 18;
+    if(__builtin_kos_syscall(mc,2,0,0)!=KOS_SC_E_ACCESS)return 19;
+    if(__builtin_kos_syscall(mc,3,1600,1000)!=KOS_SC_E_ACCESS)return 20;
+    if(__builtin_kos_syscall(mc,3,0,1000)!=KOS_SC_E_ARGUMENT)return 21;
     if(argc!=4)return 7;
     unsigned h=0,w=0,t=0;char* p=argv[1];while(*p>='0'&&*p<='9'){h=h*10+(*p-'0');p++;}
     p=argv[2];while(*p>='0'&&*p<='9'){w=w*10+(*p-'0');p++;}
@@ -53,17 +70,13 @@ int main(int argc,char** argv){
     def qemu_args(self,_):return []
     def exercise(self,shot,q,type_text,key):
         def log():return self.serial.read_text(errors="replace")
-        def enter(line):type_text(line);key("ret")
         def screen():
             q("pmemsave",val=0xB8000,size=4000,filename=str(self.vga))
             return vga_text(self.vga.read_bytes())
-        if self.mode!="gui":
-            account="root"
-            def prompt():
-                return screen().rstrip().splitlines()[-1].startswith(account+"@kos:") and screen().rstrip().endswith(("#","$"))
+        if self.mode not in ("gui","gui-user"):
+            session=TextProcessSession(screen,type_text,key)
             def cmd(line,marker):
-                enter("clear");wait(prompt,"clear prompt",20)
-                enter(line);wait(lambda:marker in screen(),line,30);wait(prompt,"returned prompt",20)
+                session.command(line,marker)
                 return screen()
             if self.mode=="foreign":
                 for name in NAMES:
@@ -77,9 +90,25 @@ int main(int argc,char** argv){
                     if name=="logo32":assert "graphical desktop unavailable" in out,out
                     assert "addr=0x" not in out
                 cmd(name+" invalid","Usage: "+name)
-            enter("su user user");account="user";wait(prompt,"ordinary user",30)
+            for name in ("gfxinit","gfxclear","cursor"):
+                for line in (name,f"/bin/{name}.uelf"):
+                    cmd(line,"graphical desktop unavailable")
+            for line in ("mousedbg","/bin/mousedbg.uelf"):
+                out=cmd(line,"Raw byte dumps disabled");assert "Ring 3" in out
+                assert "[MD]" not in out
+            cmd("mousedbg on","Usage: mousedbg")
+            for line in ("mousespace","/bin/mousespace.uelf","mousespace auto"):
+                cmd(line,"graphical desktop unavailable")
+            cmd("mousespace 4294967296 800 --confirm","Usage: mousespace")
+            cmd("gfxclear 1234567","Usage: gfxclear")
+            cmd("cursor crosshair","Usage: cursor")
+            cmd("gfxinit invalid","Usage: gfxinit")
+            session.switch_to_user()
             cmd("logo","KOs SYSTEM")
             cmd("gfxinfo","Framebuffer not available")
+            cmd("cursor","graphical desktop unavailable")
+            cmd("mousedbg","Raw byte dumps disabled")
+            cmd("mousespace auto","graphical desktop unavailable")
             return
         def color(rgb,count=10):
             w,_,p=shot();needle=bytes.fromhex(rgb)*count;at=p.find(needle)
@@ -87,15 +116,17 @@ int main(int argc,char** argv){
                 if at%3==0:return at//3%w,at//3//w
                 at=p.find(needle,at+1)
             return None
-        def click(x,y):
+        def click(x,y,park=True):
             w,h,_=shot()
             q("input-send-event",events=[{"type":"abs","data":{"axis":"x","value":round(x*32767/(w-1))}},{"type":"abs","data":{"axis":"y","value":round(y*32767/(h-1))}}])
             time.sleep(.15)
             for down in (True,False):
                 q("input-send-event",events=[{"type":"btn","data":{"button":"left","down":down}}]);time.sleep(.18)
-            # Keep the mouse sprite from masking the accent or prompt glyphs.
-            q("input-send-event",events=[{"type":"abs","data":{"axis":"x","value":0}},{"type":"abs","data":{"axis":"y","value":0}}])
-            time.sleep(.1)
+            # Keep the mouse sprite from masking prompt glyphs, except in
+            # menus whose hover/focus must remain on the clicked control.
+            if park:
+                q("input-send-event",events=[{"type":"abs","data":{"axis":"x","value":0}},{"type":"abs","data":{"axis":"y","value":0}}])
+                time.sleep(.1)
         first=wait(lambda:color("5eead4",115),"first terminal tab")
         def command(line,tab=0,home=False):
             try:
@@ -106,6 +137,49 @@ int main(int argc,char** argv){
                 debug=os.environ.get("KOS_PRESENT_TEST_DEBUG")
                 if debug:Path(debug).write_bytes(f"P6\n{w} {h}\n255\n".encode()+p)
                 raise
+        if self.mode=="gui-user":
+            prompt="user@kos:/$ "
+            wait(lambda:focused_terminal_input(shot(),first,0,"",prompt=prompt),"ordinary user login",30)
+            submit_terminal_command(shot,type_text,key,first,0,"cursor crosshair --confirm",prompt=prompt)
+            wait(lambda:glyph_text_origin(shot(),"ccess denied",FG),"ordinary user cursor denied",30)
+            submit_terminal_command(shot,type_text,key,first,0,"cursor",prompt=prompt)
+            wait(lambda:glyph_text_origin(shot(),"ursor style: triangle",FG),"cursor unchanged",30)
+            submit_terminal_command(shot,type_text,key,first,0,"mousespace auto",prompt=prompt)
+            wait(lambda:glyph_text_origin(shot(),"preview only",FG),"ordinary user auto preview",30)
+            submit_terminal_command(shot,type_text,key,first,0,"mousespace auto --confirm",prompt=prompt)
+            wait(lambda:glyph_text_origin(shot(),"ousespace: access denied",FG),"ordinary user auto denied",30)
+            submit_terminal_command(shot,type_text,key,first,0,"clear",prompt=prompt)
+            submit_terminal_command(shot,type_text,key,first,0,"mousespace 1600 1000 --confirm",prompt=prompt)
+            wait(lambda:glyph_text_origin(shot(),"ousespace: access denied",FG),"ordinary user manual denied",30)
+            submit_terminal_command(shot,type_text,key,first,0,"clear",prompt=prompt)
+            submit_terminal_command(shot,type_text,key,first,0,"mousespace",prompt=prompt)
+            wait(lambda:glyph_text_origin(shot(),"ouse space: 1280x800",FG),"ordinary session unchanged",30)
+            return
+        command("cursor")
+        wait(lambda:glyph_text_origin(shot(),"ursor style: triangle",FG),"cursor read-only query",30)
+        command("cursor crosshair")
+        wait(lambda:glyph_text_origin(shot(),"sage: cursor",FG),"explicit confirmation required",30)
+        command("cursor crosshair --confirm")
+        wait(lambda:glyph_text_origin(shot(),"ursor style set to crosshair",FG),"root confirmed cursor change",30)
+        command("/bin/cursor.uelf")
+        wait(lambda:glyph_text_origin(shot(),"ursor style: crosshair",FG),"cursor state changed",30)
+        command("cursor triangle --confirm")
+        wait(lambda:glyph_text_origin(shot(),"ursor style set to triangle",FG),"root restores triangle",30)
+        command("mousedbg")
+        wait(lambda:glyph_text_origin(shot(),"aw byte dumps disabled",FG),"redacted mouse diagnostic",30)
+        command("mousespace 1600 1000 --confirm")
+        wait(lambda:glyph_text_origin(shot(),"ouse space: 1600x1000",FG),"root session calibration",30)
+        command("clear")
+        command("mousespace auto")
+        wait(lambda:glyph_text_origin(shot(),"preview only",FG),"auto preview",30)
+        assert glyph_text_origin(shot(),"ouse space: 1600x1000",FG),"preview changed calibration"
+        command("mousespace 320 200 --confirm")
+        wait(lambda:glyph_text_origin(shot(),"invalid dimensions",FG),"scale bound rejected",30)
+        command("clear")
+        command("mousespace")
+        wait(lambda:glyph_text_origin(shot(),"ouse space: 1600x1000",FG),"invalid command left calibration intact",30)
+        command("mousespace auto --confirm")
+        wait(lambda:glyph_text_origin(shot(),"ouse space: 1280x800",FG),"root confirmed auto",30)
         command("gfxinfo")
         wait(lambda:glyph_text_origin(shot(),"uffer: size=",FG),"public display dimensions")
         command("logo")
@@ -145,13 +219,50 @@ int main(int argc,char** argv){
         at=len(log());click(x+288,y-10)
         wait(lambda:"logo32: closed cleanly" in log()[at:],"second close via window button",30)
         wait(lambda:not art(),"second window gone",30)
+        click(tx+20,ty-10)
+        at=len(log());command("/bin/gfxinit.uelf")
+        wait(lambda:"gfxinit: private window " in log()[at:],"private graphics preview",30)
+        pos=wait(art,"graphics preview original artwork",30)
+        click(pos[0]+5,pos[1]+1);at=len(log());key("esc")
+        wait(lambda:"gfxinit: closed cleanly" in log()[at:],"graphics preview closed",30)
+        wait(lambda:not art(),"preview removed",30)
+        click(tx+20,ty-10)
+        at=len(log());command("gfxclear 203040")
+        wait(lambda:"gfxclear: private window " in log()[at:],"private color preview",30)
+        x,y=wait(lambda:color("203040",240),"private color pixels",30)
+        assert color("5eead4",115),"terminal was erased"
+        click(x+230,y-10)
+        wait(lambda:"gfxclear: closed cleanly" in log()[at:],"color preview closed",30)
+        click(tx+20,ty-10)
+        command("gfxclear 20304Z")
+        wait(lambda:glyph_text_origin(shot(),"sage: gfxclear",FG),"bad color rejected",30)
+        command("mousespace 1600 1000 --confirm")
+        wait(lambda:glyph_text_origin(shot(),"ouse space: 1600x1000",FG),"calibrate before logout",30)
+        # Actual desktop logout closes this session. Its temporary setting
+        # must not survive into the next ordinary user's desktop.
+        shells=log().count("Threaded shell created")
+        w,h,_=shot()
+        click(38,h-11,park=False);time.sleep(1.5)
+        click(62,h-43,park=False);time.sleep(1);key("ret")
+        wait(lambda:"[WM] logged out" in log(),"actual desktop logout",40)
+        time.sleep(2)
+        for k in ("down","tab",*"user","ret"):key(k)
+        wait(lambda:log().count("Threaded shell created")>=shells+2,"next user's terminal",60)
+        time.sleep(1.3)
+        first=wait(lambda:color("5eead4",115),"new session terminal")
+        prompt="user@kos:/$ "
+        wait(lambda:focused_terminal_input(shot(),first,0,"",prompt=prompt),"new authenticated prompt",30)
+        submit_terminal_command(shot,type_text,key,first,0,"mousespace",prompt=prompt)
+        wait(lambda:glyph_text_origin(shot(),"ouse space: 1280x800",FG),"new session baseline restored",30)
+        assert all(marker not in log() for marker in ("[MD] IRQ b=","[MD] POL b=","[MOUSE-IRQ] b=","[MOUSE->UI]"))
+
 
 if __name__=="__main__":
     iso,seed=[Path(p).resolve(strict=True) for p in sys.argv[1:3]]
     counts=[int(os.environ["KOS_QEMU_CPUS"])] if "KOS_QEMU_CPUS" in os.environ else [1,4]
     for cpus in counts:
         os.environ["KOS_QEMU_CPUS"]=str(cpus)
-        for mode in ((sys.argv[3],) if len(sys.argv)>3 else ("text","foreign","gui")):
+        for mode in ((sys.argv[3],) if len(sys.argv)>3 else ("text","foreign","gui","gui-user")):
             with tempfile.TemporaryDirectory(prefix="kos-presentation-") as raw:
-                run(iso,seed,mode=="gui",Path(raw),scenario=Probe(mode),legacy=(mode=="legacy"))
+                run(iso,seed,mode in ("gui","gui-user"),Path(raw),scenario=Probe(mode),legacy=(mode=="legacy"))
             print(f"Presentation bin {mode}: PASS ({cpus} vCPU)",flush=True)

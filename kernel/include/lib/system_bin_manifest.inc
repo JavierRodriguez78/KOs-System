@@ -31,3 +31,11 @@ KOS_SYSTEM_BIN("gpucompute", "/bin/gpucompute.uelf", "", "", 1, GpuCompute, Gpuc
 KOS_SYSTEM_BIN("gfxinfo", "/bin/gfxinfo.uelf", "", "", 1, None, Gfxinfo, AlwaysEnabled)
 KOS_SYSTEM_BIN("logo", "/bin/logo.uelf", "", "", 1, None, Logo, AlwaysEnabled)
 KOS_SYSTEM_BIN("logo32", "/bin/logo32.uelf", "", "", 1, None, LogoWindow, AlwaysEnabled)
+
+KOS_SYSTEM_BIN("gfxinit", "/bin/gfxinit.uelf", "", "", 1, None, Gfxinit, AlwaysEnabled)
+KOS_SYSTEM_BIN("gfxclear", "/bin/gfxclear.uelf", "", "", 1, None, Gfxclear, AlwaysEnabled)
+KOS_SYSTEM_BIN("cursor", "/bin/cursor.uelf", "", "", 1, CursorAdmin, Cursor, AlwaysEnabled)
+KOS_SYSTEM_BIN("mousedbg", "/bin/mousedbg.uelf", "", "", 1, None, Mousedbg, AlwaysEnabled)
+KOS_SYSTEM_BIN("mousespace", "/bin/mousespace.uelf", "", "", 1, MouseAdmin, Mousespace, AlwaysEnabled)
+KOS_SYSTEM_BIN("hdainfo", "/bin/hdainfo.uelf", "", "", 1, None, HdaInfo, AlwaysEnabled)
+KOS_SYSTEM_BIN("hdatone", "/bin/hdatone.uelf", "", "", 1, None, HdaTone, AlwaysEnabled)

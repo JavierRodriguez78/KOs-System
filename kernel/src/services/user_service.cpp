@@ -1,4 +1,5 @@
 #include <services/user_service.hpp>
+#include <ui/input.hpp>
 #include <lib/string.hpp>
 #include <console/logger.hpp>
 #include <memory/heap.hpp>
@@ -284,10 +285,12 @@ bool UserService::Authenticate(const int8_t* name, const int8_t* password) {
 bool UserService::Login(const int8_t* name, const int8_t* password) {
     if (!Authenticate(name, password)) return false;
     m_current_index = IndexOf(name);
+    if (m_current_index>=0) kos::ui::BeginMouseSession(m_users[m_current_index].uid);
     return (m_current_index >= 0);
 }
 
 void UserService::Logout() {
+    kos::ui::EndMouseSession();
     m_current_index = -1;
 }
 

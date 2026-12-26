@@ -98,6 +98,22 @@ python3 tools/analyze_unused.py --root kernel/src
 
 
 * `ring3-presentation-bin-test` checks the bounded generated logo asset,
-  the protected installed gfxinfo/logo/logo32 in text and graphical shells,
+  the protected installed graphics and mouse applets in text and graphical shells,
   replacement-image denial, display ABI bounds, foreign-window isolation
-  and clean closure at both 1 and 4 vCPU.
+  and clean closure at both 1 and 4 vCPU. Mouse control checks strict argument bounds,
+  redacted diagnostics, unauthorized and forged requests, and calibration reset at actual logout.
+
+For an intentionally slow ATA backend on a disposable QEMU network fixture,
+set `KOS_TEST_ATA_READ_IOPS=2 KOS_TEST_ATA_WRITE_IOPS=1` when running
+`ring3-browser-dns-test`. Only this opt-in stress run has a longer boot
+allowance and removes the artificial throttle once boot configuration is
+verified; the static IP/DNS settings, DNS seed checks, packet assertions
+and command deadlines remain unchanged. The ordinary CI run also verifies
+that the guest applied the exact static fixture instead of silently falling
+back to DHCP/default settings.
+
+* `ring3-hardware-diagnostics-test` exercises both installed HDA commands
+  through real shells, including explicit legacy boot, absence, replacement,
+  invalid arguments, playback, cancellation and reopening. An isolated WAV
+  capture verifies 700 Hz and requested peak amplitude, with no host audio.
+  No physical hardware result is claimed.

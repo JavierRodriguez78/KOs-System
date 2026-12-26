@@ -22,6 +22,10 @@ int main(void) {
     CHECK(!kos_web_renderer_allows(KOS_SC_GPU_REPORT));
     CHECK(!kos_web_renderer_allows(KOS_SC_GPU_COMPUTE));
     CHECK(!kos_web_renderer_allows(KOS_SC_DISPLAY_INFO));
+    CHECK(!kos_web_renderer_allows(KOS_SC_CURSOR_CONTROL));
+    CHECK(!kos_web_renderer_allows(KOS_SC_MOUSE_INFO));
+    CHECK(!kos_web_renderer_allows(KOS_SC_MOUSE_CALIBRATE));
+    CHECK(!kos_web_renderer_allows(KOS_SC_AUDIO_DEVICE_INFO));
     for (uint32_t op=0; op<=65535; ++op) {
         const int allow=op==KOS_SC_GET_ABI_INFO||op==KOS_SC_YIELD||op==KOS_SC_EXIT||
             op==KOS_SC_SLEEP_TICKS||op==KOS_SC_UPTIME||op==KOS_SC_WEB_RENDER_REPLY||
@@ -31,7 +35,13 @@ int main(void) {
 
     /* KOs Browser's renderer channel (#171, kos/web_render_ipc.h) */
     CHECK(!kos_web_renderer_allows(KOS_SC_WEB_IPC_OPEN));   /* only the browser asks for renderers */
-    CHECK(KOS_SC_WEB_IPC_OPEN > KOS_SC_DISPLAY_INFO && KOS_SC_WEB_IPC_OPEN > KOS_SC_GPU_COMPUTE);
+    /* Keep published BIN ABI numbers stable, including the pending pipe catalog
+       at 106. Browser IPC must live in its distinct 128–131 block. */
+    CHECK(KOS_SC_CURSOR_CONTROL == 102 && KOS_SC_MOUSE_INFO == 103);
+    CHECK(KOS_SC_MOUSE_CALIBRATE == 104 && KOS_SC_AUDIO_DEVICE_INFO == 105);
+    CHECK(KOS_SC_WEB_IPC_OPEN == 128 && KOS_SC_WEB_IPC_SEND == 129);
+    CHECK(KOS_SC_WEB_IPC_RECV == 130 && KOS_SC_WEB_IPC_FRAME == 131);
+    CHECK(!kos_web_renderer_allows(106u));
     static unsigned char m[KOS_WEB_IPC_MESSAGE + 4];
     kos_web_ipc_header_t *h = (kos_web_ipc_header_t *)m;
     const uint32_t hs = sizeof *h;

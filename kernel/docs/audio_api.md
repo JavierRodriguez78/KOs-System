@@ -382,10 +382,9 @@ again from the histories:
   (1024 frames). Each stream also takes its history: one heap block of
   queue + 32 KiB.
 
-**Sharing the output.** `hdatone` and the service each claim the output
-first (`HdaDriver::OutputClaim`). While a program plays, `hdatone` answers
-"the output is in use". If `hdatone` is playing when a program starts, that
-program's stream goes to `ERROR`.
+**Sharing the output.** The internal driver self-test and service each claim the output
+first (`HdaDriver::OutputClaim`). The installed `hdatone` uses the ordinary PCM
+service and its own stream, never bypasses mixing, and never claims the device directly.
 
 **Process exit.** `kernel_app_exit_cleanup` calls
 `kos::audio::ProcessExit(pd)`. It closes the streams of that address space,
@@ -516,7 +515,7 @@ underrun.
 999.999 Hz. Its largest step between samples is 1080, smaller than the
 native 48 kHz tone's (1175): there is no step at block edges.
 
-`tools/audio_test.py run` (the #33 tone, through `hdatone`) still passes.
+`tools/audio_test.py run` (the #33 internal driver self-test) still passes.
 Without a sound card, `audiodemo` reports 0 devices, `open` returns
 `KOS_AUDIO_E_UNAVAILABLE`, and it passes.
 

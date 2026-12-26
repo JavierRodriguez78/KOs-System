@@ -1,4 +1,5 @@
 #pragma once
+#include <kos/mouse_control.h>
 #include <common/types.hpp>
 #include <kos/user_syscall.h>
 #include <kos/user_ipinfo.h>
@@ -16,6 +17,9 @@ namespace kos::process {
         int32_t terminal = -1;
         uint32_t terminal_window = 0;
         bool grant_stdin = false;
+        kos_mouse_request_t mouse_request{};
+        uint32_t mouse_epoch = 0;
+        uint32_t cursor_change = 0; // exact confirmed mutation, verified foreground root only
         uint32_t cpu_record_seconds = 0; // verified foreground root passive recorder only
         bool grant_cpu_record = false;
         kos_cpu_admin_request_t cpu_admin{}; // exact verified invocation, one action only

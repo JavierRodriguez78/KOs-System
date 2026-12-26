@@ -353,159 +353,17 @@ void Shell::ExecuteCommand(const int8_t* command) {
     // framebuffer fallback is reachable from logo32 or gfxinfo.
     if (kos::lib::system_bin::Equal(prog, "logo") ||
         kos::lib::system_bin::Equal(prog, "logo32") ||
-        kos::lib::system_bin::Equal(prog, "gfxinfo")) {
+        kos::lib::system_bin::Equal(prog, "gfxinfo") ||
+        kos::lib::system_bin::Equal(prog, "gfxinit") ||
+        kos::lib::system_bin::Equal(prog, "gfxclear") ||
+        kos::lib::system_bin::Equal(prog, "cursor") ||
+        kos::lib::system_bin::Equal(prog, "mousedbg") ||
+        kos::lib::system_bin::Equal(prog, "mousespace") ||
+        kos::lib::system_bin::Equal(prog, "hdainfo") ||
+        kos::lib::system_bin::Equal(prog, "hdatone")) {
         (void)kos::sys::RunIsolatedCommand(argc, argv, nullptr, 0, nullptr, true);
         return;
     }
-
-    // Built-in: gfxinit (clear framebuffer, draw logo) and optional gfxclear <RRGGBB>
-    if (String::strcmp(prog, (const int8_t*)"gfxinit", 7) == 0 && (prog[7] == 0)) {
-        if (!gfx::IsAvailable()) {
-            tty.Write("Framebuffer not available. Reboot using the 'graphic mode' GRUB entry.\n");
-            return;
-        }
-        // Clear to black and draw logo
-        gfx::Clear32(0xFF000000u);
-        PrintLogoFramebuffer32();
-        tty.Write("Graphics initialized.\n");
-        return;
-    }
-
-    // Built-in: cursor [crosshair|triangle] (query or set cursor style)
-    if (String::strcmp(prog, (const int8_t*)"cursor", 6) == 0 && (prog[6] == 0)) {
-        if (!gfx::IsAvailable()) {
-            tty.Write("Graphics mode not active; no cursor.\n");
-            return;
-        }
-        if (argc == 1) {
-            kos::ui::CursorStyle cs = kos::ui::GetCursorStyle();
-            tty.Write("Cursor style: ");
-            if (cs == kos::ui::CursorStyle::Crosshair) tty.Write("crosshair\n"); else tty.Write("triangle\n");
-            return;
-        }
-        const int8_t* arg = argv[1];
-        if (String::strcmp(arg, (const int8_t*)"crosshair", 9) == 0 && arg[9] == 0) {
-            kos::ui::SetCursorStyle(kos::ui::CursorStyle::Crosshair);
-            tty.Write("Cursor style set to crosshair\n");
-            return;
-        } else if (String::strcmp(arg, (const int8_t*)"triangle", 8) == 0 && arg[8] == 0) {
-            kos::ui::SetCursorStyle(kos::ui::CursorStyle::Triangle);
-            tty.Write("Cursor style set to triangle\n");
-            return;
-        } else {
-            tty.Write("Usage: cursor [crosshair|triangle]\n");
-            return;
-        }
-    }
-
-    // Built-in: mousedbg [on|off] - dump raw mouse bytes (limited)
-    if (String::strcmp(prog, (const int8_t*)"mousedbg", 8) == 0 && (prog[8] == 0)) {
-        if (argc == 1) {
-            tty.Write("Usage: mousedbg [on|off]\n");
-            return;
-        }
-        // Use kernel global pointer (namespace ::kos)
-        if (!::kos::g_mouse_driver_ptr) { tty.Write("Mouse driver not initialized\n"); return; }
-        const int8_t* arg = argv[1];
-        if (String::strcmp(arg, (const int8_t*)"on", 2) == 0 && arg[2] == 0) {
-            ::kos::g_mouse_driver_ptr->EnableDebugDump(true);
-            tty.Write("Mouse debug dump enabled (prints ~96 bytes)\n");
-        } else if (String::strcmp(arg, (const int8_t*)"off", 3) == 0 && arg[3] == 0) {
-            ::kos::g_mouse_driver_ptr->EnableDebugDump(false);
-            tty.Write("Mouse debug dump disabled\n");
-        } else {
-            tty.Write("Usage: mousedbg [on|off]\n");
-        }
-        return;
-    }
-
-    if (String::strcmp(prog, (const int8_t*)"gfxclear", 8) == 0 && (prog[8] == 0)) {
-        if (!gfx::IsAvailable()) {
-            tty.Write("Framebuffer not available.\n");
-            return;
-        }
-        // Optional argument: RRGGBB (hex)
-        uint32_t rgba = 0xFF000000u; // default black
-        if (argc >= 2) {
-            const int8_t* s = argv[1];
-            // Skip leading 0x if present
-            if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) s += 2;
-            uint32_t val = 0;
-            for (int i = 0; s[i]; ++i) {
-                int8_t ch = s[i];
-                uint8_t v;
-                if (ch >= '0' && ch <= '9') v = ch - '0';
-                else if (ch >= 'a' && ch <= 'f') v = 10 + (ch - 'a');
-                else if (ch >= 'A' && ch <= 'F') v = 10 + (ch - 'A');
-                else break;
-                val = (val << 4) | v;
-            }
-            // Interpret as RRGGBB
-            if (val <= 0xFFFFFFu) rgba = 0xFF000000u | val;
-        }
-        gfx::Clear32(rgba);
-        tty.Write("Framebuffer cleared.\n");
-        return;
-    }
-
-    // Built-in: mousespace [desktop_w desktop_h]
-    if (String::strcmp(prog, (const int8_t*)"mousespace", 10) == 0 && (prog[10] == 0)) {
-        if (!kos::gfx::IsAvailable()) {
-            tty.Write("Graphics mode not active\n");
-            return;
-        }
-
-        if (argc == 1) {
-            int w = 0, h = 0;
-            kos::ui::GetMouseDesktopSpace(w, h);
-            tty.Write("Mouse desktop space: ");
-            tty.WriteHex((uint32_t)w);
-            tty.Write("x");
-            tty.WriteHex((uint32_t)h);
-            tty.Write(" (hex)\n");
-            tty.Write("Usage: mousespace <desktop_w> <desktop_h>\n");
-            tty.Write("       mousespace auto\n");
-            return;
-        }
-
-        if (argc == 2 && String::strcmp(argv[1], (const int8_t*)"auto", 4) == 0 && argv[1][4] == 0) {
-            kos::ui::AutoCalibrateMouseDesktopSpace();
-            bool saved = kos::ui::SaveMouseDesktopSpaceConfig();
-            tty.Write(saved ? "Mouse desktop space auto-calibrated and saved\n"
-                            : "Mouse desktop space auto-calibrated (save failed)\n");
-            return;
-        }
-
-        if (argc < 3) {
-            tty.Write("Usage: mousespace <desktop_w> <desktop_h>\n");
-            tty.Write("       mousespace auto\n");
-            return;
-        }
-
-        uint32_t w = 0;
-        uint32_t h = 0;
-        for (int i = 0; argv[1][i]; ++i) {
-            if (argv[1][i] < '0' || argv[1][i] > '9') break;
-            w = w * 10u + (uint32_t)(argv[1][i] - '0');
-        }
-        for (int i = 0; argv[2][i]; ++i) {
-            if (argv[2][i] < '0' || argv[2][i] > '9') break;
-            h = h * 10u + (uint32_t)(argv[2][i] - '0');
-        }
-
-        if (w == 0 || h == 0) {
-            tty.Write("Invalid dimensions\n");
-            return;
-        }
-
-        kos::ui::SetMouseDesktopSpace((int)w, (int)h);
-        bool saved = kos::ui::SaveMouseDesktopSpaceConfig();
-        tty.Write(saved ? "Mouse desktop space updated and saved\n"
-                        : "Mouse desktop space updated (save failed)\n");
-        return;
-    }
-
-
 
     // Built-in: whoami
     if (String::strcmp(prog, (const int8_t*)"whoami", 6) == 0 && (prog[6] == 0)) {
@@ -858,13 +716,14 @@ void Shell::ExecuteCommand(const int8_t* command) {
         tty.Write("  logo           - Show KOS logo in text mode\n");
         tty.Write("  logo32         - Show KOs logo in its own window\n");
     tty.Write("  gfxinfo        - Show public framebuffer metadata\n");
-    tty.Write("  gfxinit        - Initialize graphics: clear and draw logo\n");
-    tty.Write("  gfxclear [hex] - Clear framebuffer to RRGGBB (default black)\n");
-    tty.Write("  cursor [style] - Show or set cursor style (crosshair|triangle)\n");
-    tty.Write("  mousespace [w h]- Calibrate mouse to desktop resolution\n");
-    tty.Write("  mousespace auto - Auto calibrate mouse desktop space\n");
-    tty.Write("  mousedbg on/off- Dump raw mouse bytes (IRQ/POLL)\n");
-    tty.Write("  cursor [style] - Show or set cursor style (crosshair|triangle)\n");
+    tty.Write("  gfxinit        - Preview graphics in a private logo window\n");
+    tty.Write("  gfxclear [hex] - Preview color in a private window\n");
+    tty.Write("  cursor [style] - Query cursor; change as root with --confirm\n");
+    tty.Write("  mousespace [w h]- Session calibration (root --confirm)\n");
+    tty.Write("  mousespace auto - Preview suggested mouse space\n");
+    tty.Write("  hdainfo        - Safe PCM output inventory (Ring 3)\n");
+    tty.Write("  hdatone [hz ms]- PCM test tone; Esc/q stops (Ring 3)\n");
+    tty.Write("  mousedbg       - Read-only mouse diagnostics\n");
         tty.Write("  lshw           - Hardware info: CPU, memory, display, network, audio, PCI\n");
     tty.Write("  reboot --confirm   - Reboot (root only)\n");
     tty.Write("  shutdown --confirm - Power off (root only)\n");

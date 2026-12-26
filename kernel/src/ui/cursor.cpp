@@ -41,8 +41,8 @@ void BuildCursorImage(uint32_t* argb, uint32_t& hot_x, uint32_t& hot_y) {
     }
 }
 
-void SetCursorStyle(CursorStyle s) { g_style = s; }
-CursorStyle GetCursorStyle() { return g_style; }
+void SetCursorStyle(CursorStyle s) { __atomic_store_n(&g_style, s, __ATOMIC_RELEASE); }
+CursorStyle GetCursorStyle() { return __atomic_load_n(&g_style, __ATOMIC_ACQUIRE); }
 
 void RenderCursor() {
     if (!kos::gfx::IsAvailable()) return;
@@ -59,7 +59,7 @@ void RenderCursor() {
     else if (mb & 4u) fill = 0xFFE3FFE3u; // middle pressed
     else if (mb & 2u) fill = 0xFFE3E3FFu; // right pressed
 
-    switch (g_style) {
+    switch (GetCursorStyle()) {
         case CursorStyle::Crosshair: {
             // Crosshair 7x7 centered at (mx,my)
             for (int dx=-3; dx<=3; ++dx) {

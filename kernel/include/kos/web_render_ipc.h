@@ -12,11 +12,6 @@
  * document's generation; it never reads HTML or pixels. */
 #include <kos/user_syscall.h>
 
-#define KOS_SC_WEB_IPC_OPEN   102  /* browser: a new renderer; returns its generation */
-#define KOS_SC_WEB_IPC_SEND   103  /* either side: ebx message, ecx bytes */
-#define KOS_SC_WEB_IPC_RECV   104  /* either side: ebx buffer, ecx capacity; returns bytes */
-#define KOS_SC_WEB_IPC_FRAME  105  /* renderer: put pixels; browser: take them */
-
 #define KOS_WEB_IPC_VERSION   1u
 #define KOS_WEB_IPC_PAYLOAD   16384u
 #define KOS_WEB_IPC_SLOTS     2u

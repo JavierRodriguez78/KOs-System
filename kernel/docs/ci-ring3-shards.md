@@ -30,7 +30,7 @@ The table sums target durations assigned to each new shard; it is a
 | ide | user-io, kcc-ide, kcc-bin, runuser-bin, protected graphical KCC | 706 | 709 |
 | process | process-bin, process-control, sleep-yield | 512 | 517 |
 | compute | cpustat-bin, cpuload, cpumodel, gpu-bin, gpu-scene, protected media | 561 | 622 |
-| diagnostics | net-diag-bin, cpu-admin, telemetry_tests, cpu-model-file-test; context-menu and hardware-diagnostics (4 only), seven host binaries (both), CI unit suite (1 only) | 496 | 584 |
+| diagnostics | net-diag-bin, cpu-admin, telemetry_tests, cpu-model-file-test; context-menu and full hardware-diagnostics (4 only), HDA PCM quick test (1 only), seven host binaries (both), CI unit suite (1 only) | 496 | 584 |
 
 The counts are **29 and 30 distinct CMake targets**, respectively
 (25 normal plus 3 additional targets for both CPUs, one ABI probe for 1,

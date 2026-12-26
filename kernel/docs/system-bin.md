@@ -325,3 +325,49 @@ text rendition, never writes the global framebuffer. No arguments are
 accepted. The original boot/logo drawing remains a kernel-internal
 presentation service; unrelated legacy graphics administration is not
 part of this issue.
+
+### Private graphics controls (#428)
+
+gfxinit opens a protected preview of the original logo; it never
+reinitializes video hardware. gfxclear [RRGGBB] fills a private
+240×160 surface (default black, exact six hexadecimal digits, optional
+0x prefix). Both return an error without a graphical desktop and close
+with Esc or the window close button. The shell's own clear continues
+to clear its console only. No command exposes framebuffer addresses,
+draws over other windows, or replaces the desktop.
+
+cursor queries the effective pointer style. The explicit form
+cursor crosshair --confirm or cursor triangle --confirm changes
+the software pointer only for an integrity-verified foreground root
+invocation on the GUI. A hardware cursor does not support crosshair;
+the command reports that limitation without modifying the device.
+Ordinary users, private executables and unconfirmed mutations cannot
+change the global cursor. All three are installed as ELF32/i386
+protected binaries, with no legacy framebuffer fallback.
+
+### Protected mouse diagnostics (#429)
+
+`/bin/mousedbg.uelf` reports device presence, absolute/relative mode and wheel support,
+without raw bytes, mouse coordinates, button presses, event counters, or other sessions'
+input. The former raw packet logging command is intentionally unsupported.
+
+`/bin/mousespace.uelf` reports logical and framebuffer dimensions. `mousespace auto`
+only previews the suggested profile. A verified root foreground graphical terminal
+may use `mousespace auto --confirm` or `mousespace 1600 1000 --confirm` to change the
+current desktop session. Strict dimensions (320–8192 by 200–8192) must also be
+between half and four times the framebuffer on each axis. Invalid requests,
+unprivileged callers and foreign executables cannot change the pointer.
+Calibration remains temporary; each login/logout restores the boot baseline
+and invalidates old grants. No write to /etc/mouse.cfg is issued by these commands.
+
+### Audio diagnostics (#430)
+`hdainfo` and `hdatone` resolve to verified installed ELF32 images, in both
+protected and legacy shells. No new privileged launcher role is assigned.
+`hdainfo` reports the service's output device name, formats, rates and channels;
+without an available PCM output it says so, never asserts hardware is working.
+`hdatone [HZ [MS [--volume 0..25]]]` plays a bounded PCM triangle tone
+(20–20000 Hz, 1–60000 ms, default 440 Hz/2000 ms/10% peak amplitude).
+The foreground terminal may cancel with Esc/q; completion drains and closes
+the stream, cancellation discards queued sound and closes it. A deadline also
+bounds stalled playback. The internal raw HDA self-test remains available
+through its existing explicit boot fixture, not the shell.

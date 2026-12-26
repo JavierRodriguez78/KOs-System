@@ -23,7 +23,7 @@ import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cpu_model_file as mf                      # noqa: E402
-from cpu_telemetry_test import Desktop          # noqa: E402
+from cpu_telemetry_test import Desktop, serial_matches          # noqa: E402
 
 TOOLS = Path(__file__).resolve().parent
 MEAN, SCALE = [50.0, 1.0, 100.0, 50.0, 30.0, 50.0], [30.0, 1.5, 100.0, 30.0, 30.0, 30.0]
@@ -62,6 +62,14 @@ def files():
     return out
 
 
+def model_result_pattern(name):
+    # The guest writes its status and file size in one logical record.
+    # A partial "bad-c" or interrupted line must never be treated as a verdict.
+    return (rf"(?m)^cpumodel: file /{re.escape(name)} status=[a-z-]+ "
+            r"(?:bytes=[0-9]+|shape=[0-9-]+ params=[0-9]+ bytes=[0-9]+ model=[0-9]+ "
+            r"trained=[0-9]+ input=(?:sample|mean) result=[a-z-]+ change_pp=-?[0-9]+)$")
+
+
 class Terminal(Desktop):
     def typ(self, text):
         for ch in text:
@@ -91,10 +99,10 @@ def main():
             assert "no change proposed" in status
             t.command("cpumodel test extra", r"Usage: cpumodel .*")
             test = t.command("/bin/cpumodel.uelf test", r"cpumodel: test .*")
-            files_line = re.findall(r"cpumodel: files .*", t.log())[-1]
+            files_line = serial_matches(r"cpumodel: files .*", t.log())[-1]
             results = {}
             for name in models:
-                results[name] = t.command(f"cpumodel file /{name}", rf"cpumodel: file /{re.escape(name)} .*", settle=1.0)
+                results[name] = t.command(f"cpumodel file /{name}", model_result_pattern(name), settle=1.0)
     print(files_line)
     print(test)
     fields = dict(kv.split("=", 1) for kv in files_line.split() if "=" in kv)
@@ -107,6 +115,8 @@ def main():
         line = results[name]
         print(f"{name:10} {len(data):8} bytes, reference {want:15} KOs: {line.split(' ', 3)[3]}")
         got = re.search(r"status=(\S+)", line).group(1)
+        if int(re.search(r"bytes=(\d+)", line).group(1)) != len(data):
+            problems.append(f"{name}: wrong byte count: {line}")
         if got != want:
             problems.append(f"{name}: KOs says {got}, the reference {want}")
         if got == "ok" and "result=ok" not in line:

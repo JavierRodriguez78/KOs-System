@@ -2,6 +2,7 @@
 #define KOS_UI_INPUT_HPP
 
 #include <common/types.hpp>
+#include <kos/mouse_control.h>
 using namespace kos::common;
 
 namespace kos { namespace ui {
@@ -32,6 +33,14 @@ void GetMouseDesktopSpace(int& width, int& height);
 
 // Auto-select a desktop-space profile based on current framebuffer aspect/size.
 void AutoCalibrateMouseDesktopSpace();
+
+// The single active desktop session owns temporary calibration; old grants
+// cannot survive login or logout, and no user command updates /etc/mouse.cfg.
+void BeginMouseSession(uint32_t uid);
+void EndMouseSession();
+uint32_t MouseSessionEpoch(uint32_t uid);
+kos_mouse_info_t MouseInfo();
+int32_t ApplyMouseCalibration(uint32_t epoch, kos_mouse_request_t request);
 
 // Persistent configuration helpers. They read/write /etc mouse calibration data.
 bool LoadMouseDesktopSpaceConfig();

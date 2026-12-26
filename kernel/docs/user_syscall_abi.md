@@ -189,6 +189,7 @@ por el kernel; para 3D con la GPU, ver [Dispositivo 3D](#dispositivo-3d).
 | 19, AUDIO_STATUS | handle, destino, 48 | 0; copia el estado y contadores del flujo. |
 | 20, AUDIO_CLOSE | handle, 0, 0 | 0; invalida el handle; el servicio libera el flujo, sin drenar el resto. |
 | 45, AUDIO_DRAIN | handle, 0, 0 | Inicia o consulta el drenado, incluso por debajo del umbral. Devuelve 0 al terminar o -110 mientras quede audio. Nunca duerme dentro de la syscall. |
+| 105, AUDIO_DEVICE_INFO | index, destino, 84 | Copia inventario PCM de tamaño exacto; sin salida o índice inexistente devuelve -19. Sin punteros de driver ni direcciones DMA. |
 | 21, MEDIA_FEATURES | 0, 0, 0 | Bits: 1 escritorio gráfico, 2 salida PCM disponible. En kernels anteriores devuelve -38. |
 
 - Ventanas XRGB8888 de hasta 320 × 240, máximo dos por proceso. Las
@@ -495,7 +496,33 @@ fail with the usual ABI errors. No pitch, physical address, framebuffer
 mapping, pixel read, window handles or mutation is exposed. The
 restricted web renderer does not gain access to this opcode.
 
-### KOs Browser and its renderer (102–105, #171)
+### Cursor control (102)
+
+KOS_SC_CURSOR_CONTROL: EBX is a scalar operation (0 query, 1 crosshair,
+2 triangle); ECX/EDX must be zero. Query returns 1 or 2 for the
+effective GUI cursor, or an availability error. Changes require an
+exact one-shot grant from the verified /bin/cursor.uelf launcher,
+root credentials, an attached foreground graphical terminal, and
+explicit confirmation in the invocation. Invalid operations, foreign
+images, unauthorized callers and replay are refused. The restricted
+web renderer is denied this operation. No caller receives a pointer,
+register, device handle, screen-memory address, or a global drawing
+primitive. A hardware crosshair change is unsupported rather than
+silently succeeding.
+
+### Read-only mouse metadata and session calibration
+
+- `KOS_SC_MOUSE_INFO` (103): EBX user output, ECX exactly 36 (v1), EDX zero.
+  Bounded copy of size, version, device flags, framebuffer/logical dimensions
+  and suggested dimensions. Never exports packet contents, coordinates, buttons,
+  live counters, hardware addresses or session IDs.
+- `KOS_SC_MOUSE_CALIBRATE` (104): EBX operation (2 auto, 3 set), ECX/EDX width/height
+  (both zero for auto). Requires a one-shot, exact request from the integrity-verified
+  foreground root mousespace executable and the same active login epoch; no raw
+  pointers or file access. Applies to the current session, not a persistent profile.
+  The renderer denies both operations.
+
+### KOs Browser and its renderer (128–131, #171)
 
 The channel between the verified browser and the isolated renderer the
 kernel starts for each of its documents
@@ -505,7 +532,7 @@ E_ACCESS.
 
 | Opcode | Browser | Renderer |
 | --- | --- | --- |
-| 102, WEB_IPC_OPEN | 0, 0, 0: a new document; returns its generation (> 0). E_CAPACITY if two browsers already hold the channels | E_ACCESS |
-| 103, WEB_IPC_SEND | message, bytes, 0: queued (at most 2 in flight); E_AGAIN when full; E_UNAVAILABLE if the renderer ended | the same, the other way |
-| 104, WEB_IPC_RECV | buffer, capacity, 0: returns the message's bytes; E_AGAIN when there is none; E_UNAVAILABLE if the renderer ended | the same; E_CANCELLED once a newer document replaced it |
-| 105, WEB_IPC_FRAME | pixels, capacity, info (16 bytes): takes the pending frame; E_AGAIN when there is none | pixels, width << 16 \| height, sequence: hands over one frame (at most 1280 × 800); E_AGAIN while the previous one is still pending |
+| 128, WEB_IPC_OPEN | 0, 0, 0: a new document; returns its generation (> 0). E_CAPACITY if two browsers already hold the channels | E_ACCESS |
+| 129, WEB_IPC_SEND | message, bytes, 0: queued (at most 2 in flight); E_AGAIN when full; E_UNAVAILABLE if the renderer ended | the same, the other way |
+| 130, WEB_IPC_RECV | buffer, capacity, 0: returns the message's bytes; E_AGAIN when there is none; E_UNAVAILABLE if the renderer ended | the same; E_CANCELLED once a newer document replaced it |
+| 131, WEB_IPC_FRAME | pixels, capacity, info (16 bytes): takes the pending frame; E_AGAIN when there is none | pixels, width << 16 \| height, sequence: hands over one frame (at most 1280 × 800); E_AGAIN while the previous one is still pending |
