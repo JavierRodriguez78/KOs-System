@@ -39,6 +39,7 @@
 #include <memory/paging.hpp>
 #include <process/scheduler.hpp>
 #include <process/pipe.hpp>
+#include <process/message_queue.hpp>
 #ifndef KOS_BUILD_APPS
 #include <graphics/terminal.hpp>
 #include <drivers/vga/vga.hpp>
@@ -862,6 +863,7 @@ extern "C" const uint8_t kos_gfxinit_user_begin[], kos_gfxinit_user_end[], kos_g
 extern "C" const uint8_t kos_gpuinfo_user_begin[], kos_gpuinfo_user_end[], kos_gputri_user_begin[], kos_gputri_user_end[], kos_gpuscene_user_begin[], kos_gpuscene_user_end[], kos_gpucompute_user_begin[], kos_gpucompute_user_end[];
 
 extern "C" const uint8_t kos_pipes_user_begin[], kos_pipes_user_end[], kos_mkpipe_user_begin[], kos_mkpipe_user_end[], kos_rmpipe_user_begin[], kos_rmpipe_user_end[];
+extern "C" const uint8_t kos_mqueues_user_begin[], kos_mqueues_user_end[], kos_mkmq_user_begin[], kos_mkmq_user_end[], kos_rmmq_user_begin[], kos_rmmq_user_end[];
 extern "C" const uint8_t kos_hdainfo_user_begin[], kos_hdainfo_user_end[], kos_hdatone_user_begin[], kos_hdatone_user_end[];
 extern "C" const uint8_t kos_audiodemo_user_begin[], kos_audiodemo_user_end[];
 extern "C" const uint8_t kos_playwav_user_begin[], kos_playwav_user_end[];
@@ -964,6 +966,9 @@ static char read_system_image(const kos::lib::system_bin::Entry& entry,
         case bin::Image::Pipes: reference = kos_pipes_user_begin; end = kos_pipes_user_end; break;
         case bin::Image::Mkpipe: reference = kos_mkpipe_user_begin; end = kos_mkpipe_user_end; break;
         case bin::Image::Rmpipe: reference = kos_rmpipe_user_begin; end = kos_rmpipe_user_end; break;
+        case bin::Image::Mqueues: reference = kos_mqueues_user_begin; end = kos_mqueues_user_end; break;
+        case bin::Image::Mkmq: reference = kos_mkmq_user_begin; end = kos_mkmq_user_end; break;
+        case bin::Image::Rmmq: reference = kos_rmmq_user_begin; end = kos_rmmq_user_end; break;
         case bin::Image::Gpuinfo: reference = kos_gpuinfo_user_begin; end = kos_gpuinfo_user_end; break;
         case bin::Image::Gpuscene: reference = kos_gpuscene_user_begin; end = kos_gpuscene_user_end; break;
         case bin::Image::Gpucompute: reference = kos_gpucompute_user_begin; end = kos_gpucompute_user_end; break;
@@ -1211,6 +1216,7 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     context.uid = exec_caller ? exec_caller->uid : user->uid;
     context.gid = exec_caller ? exec_caller->gid : user->gid;
     context.pipe_epoch=exec_caller?exec_caller->pipe_epoch:(kos::process::g_pipe_manager?kos::process::g_pipe_manager->ProtectedEpoch(context.uid):0);
+    context.mq_epoch=exec_caller?exec_caller->mq_epoch:(kos::process::g_message_queue_manager?kos::process::g_message_queue_manager->ProtectedEpoch(context.uid):0);
 #ifdef KOS_USER_DNS_PRIVATE
     if (kos::lib::String::strcmp(argv[0], "run-dns-user") == 0
 #ifdef KOS_USER_NET_PRIVATE
@@ -2044,7 +2050,7 @@ int32_t kos::sys::RunIsolatedCommand(int32_t argc, const int8_t* const* argv,
                 installed.entry->capability != bin::Capability::ProcessControl &&
                 installed.entry->image != bin::Image::Sleep && installed.entry->image != bin::Image::Yield &&
                 installed.entry->image != bin::Image::Netstats && installed.entry->image != bin::Image::Rxsnap &&
-                installed.entry->image != bin::Image::Cpustat && installed.entry->image != bin::Image::Cpuload && installed.entry->image != bin::Image::Cpumodel && installed.entry->capability != bin::Capability::CpuAdmin && installed.entry->image != bin::Image::Gpuinfo && installed.entry->image != bin::Image::Gputri && installed.entry->image != bin::Image::Gpuscene && installed.entry->image != bin::Image::Gpucompute && installed.entry->image != bin::Image::Gfxinfo && installed.entry->image != bin::Image::Logo && installed.entry->image != bin::Image::LogoWindow && installed.entry->image != bin::Image::Gfxinit && installed.entry->image != bin::Image::Gfxclear && installed.entry->image != bin::Image::Cursor && installed.entry->image != bin::Image::Mousedbg && installed.entry->image != bin::Image::Mousespace && installed.entry->image != bin::Image::HdaInfo && installed.entry->image != bin::Image::HdaTone && installed.entry->image != bin::Image::Pipes && installed.entry->image != bin::Image::Mkpipe && installed.entry->image != bin::Image::Rmpipe)) {
+                installed.entry->image != bin::Image::Cpustat && installed.entry->image != bin::Image::Cpuload && installed.entry->image != bin::Image::Cpumodel && installed.entry->capability != bin::Capability::CpuAdmin && installed.entry->image != bin::Image::Gpuinfo && installed.entry->image != bin::Image::Gputri && installed.entry->image != bin::Image::Gpuscene && installed.entry->image != bin::Image::Gpucompute && installed.entry->image != bin::Image::Gfxinfo && installed.entry->image != bin::Image::Logo && installed.entry->image != bin::Image::LogoWindow && installed.entry->image != bin::Image::Gfxinit && installed.entry->image != bin::Image::Gfxclear && installed.entry->image != bin::Image::Cursor && installed.entry->image != bin::Image::Mousedbg && installed.entry->image != bin::Image::Mousespace && installed.entry->image != bin::Image::HdaInfo && installed.entry->image != bin::Image::HdaTone && installed.entry->image != bin::Image::Pipes && installed.entry->image != bin::Image::Mkpipe && installed.entry->image != bin::Image::Rmpipe && installed.entry->image != bin::Image::Mqueues && installed.entry->image != bin::Image::Mkmq && installed.entry->image != bin::Image::Rmmq)) {
             constexpr char msg[] = "System /bin: ambiguous or unavailable protected command\n";
             if (code) *code = 1;
             if (out && capacity) {

@@ -533,6 +533,19 @@ root. Eight fixed reusable slots; existing, missing and full return
 -17, -2 and -28. Stale or unauthorized session returns -13. Data-plane
 operations are not provided here. Renderer policy denies the syscall.
 
+### Session message queue catalog (107)
+`KOS_SC_MQ_CATALOG`: EBX operation (1 list, 2 create, 3 remove), ECX
+user pointer, EDX exact size (368-byte zeroed snapshot for list, 44-byte
+request for create/remove). Snapshot contains count, logical reserved/max
+bytes and at most eight name/limit/count entries. No raw queue IDs, pointers
+or foreign metadata. Request has exact size, canonical zero-padded name,
+messages and per-message bytes (both zero for removal). Creation validates
+1..64 messages, 1..1024 bytes, at most 16384 bytes per queue and 65536
+per session. Duplicate, missing, exhausted quota and stale session fail
+with -17, -2, -28 and -13 respectively. Authorization comes from the
+immutable uid and authenticated login epoch captured for the process. The
+renderer is denied. Payload access is not part of this ABI.
+
 ### KOs Browser and its renderer (128–131, #171)
 
 The channel between the verified browser and the isolated renderer the

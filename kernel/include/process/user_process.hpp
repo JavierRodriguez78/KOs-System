@@ -15,6 +15,7 @@ namespace kos::process {
     struct UserProcessContext {
         uint32_t uid = 0xFFFFFFFFu, gid = 0xFFFFFFFFu;
         uint32_t pipe_epoch = 0; // authenticated session, never inherited from ELF
+        uint32_t mq_epoch = 0; // independently authenticated queue session
         int32_t terminal = -1;
         uint32_t terminal_window = 0;
         bool grant_stdin = false;

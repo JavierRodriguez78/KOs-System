@@ -7,6 +7,23 @@ from context_menu_test import wait
 from shell_scrollback_test import run, vga_text, glyph_text_origin, FG, submit_terminal_command, focused_terminal_input, TextProcessSession
 
 NAMES=("gfxinfo","logo","logo32","gfxinit","gfxclear","cursor","mousedbg","mousespace")
+
+def closed_cleanly(raw_tail, app):
+    # The window manager may print this complete diagnostic in the middle
+    # of guest stdout on SMP. Remove only that exact non-error event from
+    # the fresh post-action slice, leaving the raw serial log unchanged.
+    return f"{app}: closed cleanly (Ring 3)\n" in raw_tail.replace("UI: window closed\n", "")
+
+def check_close_log_parser():
+    for app in ("logo32","gfxinit","gfxclear"):
+        marker=f"{app}: closed cleanly (Ring 3)\n"
+        assert closed_cleanly(marker,app)
+        for i in range(len(marker)+1):
+            assert closed_cleanly(marker[:i]+"UI: window closed\n"+marker[i:],app)
+        assert not closed_cleanly("UI: window closed\n",app)
+        assert not closed_cleanly(f"{app}: stopped with error\n",app)
+        assert not closed_cleanly(f"{app}: closed cleanly",app)
+        assert not closed_cleanly(marker[:2]+"unexpected error\n"+marker[2:],app)
 class Probe:
     def __init__(self,mode):
         self.mode=mode
@@ -206,7 +223,7 @@ int main(int argc,char** argv){
         wait(lambda:glyph_text_origin(shot(),"RESENTATION ISOLATION PASS",FG),"foreign window and invalid request denied",45)
         pos=art();assert pos,"foreign program destroyed or erased the logo"
         click(pos[0]+5,pos[1]+1);at=len(log());key("esc")
-        wait(lambda:"logo32: closed cleanly" in log()[at:],"clean logo close",30)
+        wait(lambda:closed_cleanly(log()[at:],"logo32"),"clean logo close",30)
         wait(lambda:not art(),"logo removed",30)
         click(tx+20,ty-10)
         at=len(log());command("logo32")
@@ -217,14 +234,14 @@ int main(int argc,char** argv){
         x,y=wait(lambda:color("111111",298),"private logo surface background")
         assert x <= pos[0] < x+298 and y <= pos[1] < y+60,(x,y,pos)
         at=len(log());click(x+288,y-10)
-        wait(lambda:"logo32: closed cleanly" in log()[at:],"second close via window button",30)
+        wait(lambda:closed_cleanly(log()[at:],"logo32"),"second close via window button",30)
         wait(lambda:not art(),"second window gone",30)
         click(tx+20,ty-10)
         at=len(log());command("/bin/gfxinit.uelf")
         wait(lambda:"gfxinit: private window " in log()[at:],"private graphics preview",30)
         pos=wait(art,"graphics preview original artwork",30)
         click(pos[0]+5,pos[1]+1);at=len(log());key("esc")
-        wait(lambda:"gfxinit: closed cleanly" in log()[at:],"graphics preview closed",30)
+        wait(lambda:closed_cleanly(log()[at:],"gfxinit"),"graphics preview closed",30)
         wait(lambda:not art(),"preview removed",30)
         click(tx+20,ty-10)
         at=len(log());command("gfxclear 203040")
@@ -232,7 +249,8 @@ int main(int argc,char** argv){
         x,y=wait(lambda:color("203040",240),"private color pixels",30)
         assert color("5eead4",115),"terminal was erased"
         click(x+230,y-10)
-        wait(lambda:"gfxclear: closed cleanly" in log()[at:],"color preview closed",30)
+        wait(lambda:closed_cleanly(log()[at:],"gfxclear"),"color preview closed",30)
+        wait(lambda:not color("203040",240),"color preview removed",30)
         click(tx+20,ty-10)
         command("gfxclear 20304Z")
         wait(lambda:glyph_text_origin(shot(),"sage: gfxclear",FG),"bad color rejected",30)
@@ -258,6 +276,7 @@ int main(int argc,char** argv){
 
 
 if __name__=="__main__":
+    check_close_log_parser()
     iso,seed=[Path(p).resolve(strict=True) for p in sys.argv[1:3]]
     counts=[int(os.environ["KOS_QEMU_CPUS"])] if "KOS_QEMU_CPUS" in os.environ else [1,4]
     for cpus in counts:

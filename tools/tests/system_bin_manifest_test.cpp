@@ -183,3 +183,8 @@ static_assert(Resolve("pipes",false).entry->image==Image::Pipes);
 static_assert(Resolve("/bin/mkpipe.uelf",true).entry->capability==Capability::None);
 static_assert(Resolve("rmpipe",false).entry->image==Image::Rmpipe);
 static_assert(Resolve("/home/users/root/mkpipe.uelf",true).match==Match::Missing);
+
+static_assert(Resolve("mqueues",false).entry->image==Image::Mqueues);
+static_assert(Resolve("/bin/mkmq.uelf",true).entry->capability==Capability::None);
+static_assert(Resolve("rmmq",false).entry->image==Image::Rmmq);
+static_assert(Resolve("/home/users/root/mkmq.uelf",true).match==Match::Missing);

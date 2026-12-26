@@ -3,6 +3,7 @@
 
 #include <common/types.hpp>
 #include <process/sync.hpp>
+#include <process/mqueue_catalog.hpp>
 
 using namespace kos::common;
 
@@ -33,6 +34,8 @@ namespace kos {
 
         class MessageQueue {
         private:
+            friend class MessageQueueManager;
+            void ConfigureCatalogSlot(const char* slot_name,uint32_t max_msgs,uint32_t max_bytes);
             uint32_t queue_id;
             char name[32];
             uint32_t max_messages;
@@ -92,6 +95,9 @@ namespace kos {
             uint32_t queue_count;
             uint32_t next_queue_id;
             Mutex* manager_mutex;
+            MqueueCatalog protected_catalog;
+            MessageQueue* protected_slots[KOS_MQ_LIMIT]{};
+            bool protected_ready=false;
 
             int FindQueueIndex(uint32_t queue_id) const;
             int FindQueueIndex(const char* name) const;
@@ -108,6 +114,10 @@ namespace kos {
             MessageQueue* FindQueue(uint32_t queue_id) const;
             MessageQueue* FindQueue(const char* name) const;
 
+            void BeginProtectedSession(uint32_t uid);
+            uint32_t ProtectedEpoch(uint32_t uid);
+            int32_t ProtectedChange(uint32_t uid,uint32_t epoch,uint32_t op,const kos_mq_request_t& r);
+            int32_t ProtectedList(uint32_t uid,uint32_t epoch,kos_mq_snapshot_t& out);
             void CloseAllQueues();
             void PrintAllQueues() const;
             uint32_t GetQueueCount() const { return queue_count; }
