@@ -221,6 +221,7 @@ namespace kos {
             bool GetChildIdentity(uint32_t child, uint32_t& uid, uint32_t& gid);  // its parent
             int32_t SubmitWebRendererReply(const char* bytes, uint32_t count);
             bool GetCurrentUserProcessInfo(kos_user_process_info_t& info);
+            bool GetCurrentUserIdentity(kos_user_identity_t& identity);
             bool GetCurrentPipeSession(uint32_t& uid,uint32_t& epoch);
             bool GetCurrentMqSession(uint32_t& uid,uint32_t& epoch);
             int32_t SendCurrentMq(const kos_mq_send_t& request);

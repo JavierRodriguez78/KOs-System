@@ -2,7 +2,7 @@
 
 namespace kos::lib::system_bin {
     enum class Capability { None, RootTcpDiagnostic, TraceDiagnostic, ForegroundConsole, ProjectCompiler, RunUserDemo, PrivateExec, ProcessControl, CpuTelemetry, CpuLoad, CpuAdmin, GpuInventory, GpuCompute, Ipinfo, CursorAdmin, MouseAdmin };
-    enum class Image { HelloUser, Portcheck, Traceroute, Browser, KCurses, Help, KccUser, RunKcc, Ps, Threads, Kill, Suspend, Resume, Sleep, Yield, Netstats, Rxsnap, Cpustat, Cpuload, Cpumodel, Cpuquota, Cpuadapt, Gpuinfo, Gputri, Gpuscene, Gpucompute, Ipinfo, Gfxinfo, Logo, LogoWindow, Gfxinit, Gfxclear, Cursor, Mousedbg, Mousespace, HdaInfo, HdaTone, Pipes, Mkpipe, Rmpipe, Mqueues, Mkmq, Rmmq, Mqsend, Mqrecv };
+    enum class Image { HelloUser, Portcheck, Traceroute, Browser, KCurses, Help, KccUser, RunKcc, Ps, Threads, Kill, Suspend, Resume, Sleep, Yield, Netstats, Rxsnap, Cpustat, Cpuload, Cpumodel, Cpuquota, Cpuadapt, Gpuinfo, Gputri, Gpuscene, Gpucompute, Ipinfo, Gfxinfo, Logo, LogoWindow, Gfxinit, Gfxclear, Cursor, Mousedbg, Mousespace, HdaInfo, HdaTone, Pipes, Mkpipe, Rmpipe, Mqueues, Mkmq, Rmmq, Mqsend, Mqrecv, Whoami };
     enum class Format { Elf32I386 };
 
     struct Entry {

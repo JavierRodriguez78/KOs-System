@@ -368,17 +368,9 @@ void Shell::ExecuteCommand(const int8_t* command) {
         kos::lib::system_bin::Equal(prog, "mkmq") ||
         kos::lib::system_bin::Equal(prog, "rmmq") ||
         kos::lib::system_bin::Equal(prog, "mqsend") ||
-        kos::lib::system_bin::Equal(prog, "mqrecv")) {
+        kos::lib::system_bin::Equal(prog, "mqrecv") ||
+        kos::lib::system_bin::Equal(prog, "whoami")) {
         (void)kos::sys::RunIsolatedCommand(argc, argv, nullptr, 0, nullptr, true);
-        return;
-    }
-
-    // Built-in: whoami
-    if (String::strcmp(prog, (const int8_t*)"whoami", 6) == 0 && (prog[6] == 0)) {
-        const auto* usvc = kos::services::GetUserService();
-        const int8_t* uname = usvc ? usvc->CurrentUserName() : (const int8_t*)"(none)";
-        tty.Write(uname);
-        tty.PutChar('\n');
         return;
     }
 

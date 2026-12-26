@@ -44,6 +44,8 @@ TARGETS = {
         ("normal", "ring3-pipe-bin-test", 12),
         ("normal", "ring3-mqueue-bin-test", 12),
         ("normal", "ring3-mqueue-payload-test", 12),
+
+        ("normal", "ring3-whoami-test", 12),
     ),
     "compute": (
         ("normal", "ring3-cpustat-bin-test", 6),
@@ -68,6 +70,7 @@ HOST = (
     ("g++", "c++17", "user_exec_request_test.cpp", "exec-request", ()),
     ("cc", "c11", "process_list_format_test.c", "process-list", ()),
     ("g++", "c++17", "process_control_test.cpp", "process-control", ()),
+    ("g++", "c++17", "user_identity_test.cpp", "user-identity", ()),
     ("cc", "c11", "sleep_command_test.c", "sleep-command", ()),
     ("g++", "c++17", "e1000_stats_test.cpp", "e1000-stats", ()),
     ("g++", "c++17", "cpustat_test.cpp", "cpustat", ("-DKOS_TELEMETRY_HOST",)),

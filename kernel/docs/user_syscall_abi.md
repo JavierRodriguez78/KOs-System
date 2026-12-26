@@ -575,3 +575,7 @@ E_ACCESS.
 | 129, WEB_IPC_SEND | message, bytes, 0: queued (at most 2 in flight); E_AGAIN when full; E_UNAVAILABLE if the renderer ended | the same, the other way |
 | 130, WEB_IPC_RECV | buffer, capacity, 0: returns the message's bytes; E_AGAIN when there is none; E_UNAVAILABLE if the renderer ended | the same; E_CANCELLED once a newer document replaced it |
 | 131, WEB_IPC_FRAME | pixels, capacity, info (16 bytes): takes the pending frame; E_AGAIN when there is none | pixels, width << 16 \| height, sequence: hands over one frame (at most 1280 × 800); E_AGAIN while the previous one is still pending |
+
+### Self identity (#434)
+
+`KOS_SC_SELF_IDENTITY` (110): EBX writable destination, ECX exactly 44 bytes, EDX zero. Returns `kos_user_identity_t` (size, UID, GID, bounded NUL-terminated 32-byte account name, zero padding), captured at trusted process launch. No UID argument, lookup of another account, password hash, salt, group membership, or mutable session query. Unauthenticated tasks and restricted renderers are denied; malformed size/reserved argument and invalid address fail. Opcode 5 is unchanged.

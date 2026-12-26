@@ -131,3 +131,5 @@ back to DHCP/default settings.
   bounded capacity, no truncation, live targeted endpoint isolation,
   recipient reaping, cancellation, stale session and verified image
   denial in actual QEMU text/desktop at 1/4 vCPU.
+
+`ring3-whoami-test` verifies exact authenticated account output in text and graphical consoles (root and ordinary user), private ELF self-identity ABI bounds and tampered installed image rejection on 1/4 vCPU.

@@ -1421,6 +1421,26 @@ bool Scheduler::WebRendererGone(uint32_t child) {
     return gone;
 }
 
+bool Scheduler::GetCurrentUserIdentity(kos_user_identity_t& identity) {
+    const auto flags = Lock();
+    const auto* actor = GetCurrentTask();
+    bool found = false;
+    identity = {};
+    if (actor && user_context(actor)) for (const auto& item : user_completions) {
+        if (item.child != actor->task_id || item.exited || item.cancelled || item.reaped || item.faulted) continue;
+        const auto& c = item.context;
+        if (c.uid == 0xffffffffu || c.gid == 0xffffffffu || !c.user_name[0] ||
+            c.user_name[sizeof(c.user_name)-1] || c.web_document) break;
+        identity.size = sizeof(identity);
+        identity.uid = c.uid; identity.gid = c.gid;
+        for (uint32_t i=0;i<sizeof(identity.name);++i) identity.name[i]=c.user_name[i];
+        found = true;
+        break;
+    }
+    Unlock(flags);
+    return found;
+}
+
 bool Scheduler::GetCurrentUserProcessInfo(kos_user_process_info_t& info) {
     const auto flags = Lock();
     const auto* task = GetCurrentTask();
