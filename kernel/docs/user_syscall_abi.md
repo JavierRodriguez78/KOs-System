@@ -508,3 +508,15 @@ web renderer is denied this operation. No caller receives a pointer,
 register, device handle, screen-memory address, or a global drawing
 primitive. A hardware crosshair change is unsupported rather than
 silently succeeding.
+
+### Read-only mouse metadata and session calibration
+
+- `KOS_SC_MOUSE_INFO` (103): EBX user output, ECX exactly 36 (v1), EDX zero.
+  Bounded copy of size, version, device flags, framebuffer/logical dimensions
+  and suggested dimensions. Never exports packet contents, coordinates, buttons,
+  live counters, hardware addresses or session IDs.
+- `KOS_SC_MOUSE_CALIBRATE` (104): EBX operation (2 auto, 3 set), ECX/EDX width/height
+  (both zero for auto). Requires a one-shot, exact request from the integrity-verified
+  foreground root mousespace executable and the same active login epoch; no raw
+  pointers or file access. Applies to the current session, not a persistent profile.
+  The renderer denies both operations.

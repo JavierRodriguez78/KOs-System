@@ -35,3 +35,5 @@ KOS_SYSTEM_BIN("logo32", "/bin/logo32.uelf", "", "", 1, None, LogoWindow, Always
 KOS_SYSTEM_BIN("gfxinit", "/bin/gfxinit.uelf", "", "", 1, None, Gfxinit, AlwaysEnabled)
 KOS_SYSTEM_BIN("gfxclear", "/bin/gfxclear.uelf", "", "", 1, None, Gfxclear, AlwaysEnabled)
 KOS_SYSTEM_BIN("cursor", "/bin/cursor.uelf", "", "", 1, CursorAdmin, Cursor, AlwaysEnabled)
+KOS_SYSTEM_BIN("mousedbg", "/bin/mousedbg.uelf", "", "", 1, None, Mousedbg, AlwaysEnabled)
+KOS_SYSTEM_BIN("mousespace", "/bin/mousespace.uelf", "", "", 1, MouseAdmin, Mousespace, AlwaysEnabled)

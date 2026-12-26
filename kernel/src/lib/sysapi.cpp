@@ -17,6 +17,7 @@
 #include <kos/cpuload_command.h>
 #include <kos/cpu_admin_command.h>
 #include <kos/graphics_control.h>
+#include <ui/input.hpp>
 #include <kos/gpu_report.h>
 #include <ui/gpu_compute.hpp>
 #include <drivers/gpu/virtio_gpu.hpp>
@@ -854,6 +855,7 @@ extern "C" const uint8_t kos_cpustat_user_begin[], kos_cpustat_user_end[];
 extern "C" const uint8_t kos_cpuload_user_begin[], kos_cpuload_user_end[];
 extern "C" const uint8_t kos_cpuquota_user_begin[], kos_cpuquota_user_end[], kos_cpuadapt_user_begin[], kos_cpuadapt_user_end[];
 extern "C" const uint8_t kos_gfxinfo_user_begin[], kos_gfxinfo_user_end[], kos_logo_user_begin[], kos_logo_user_end[], kos_logo32_user_begin[], kos_logo32_user_end[];
+extern "C" const uint8_t kos_mousedbg_user_begin[], kos_mousedbg_user_end[], kos_mousespace_user_begin[], kos_mousespace_user_end[];
 extern "C" const uint8_t kos_gfxinit_user_begin[], kos_gfxinit_user_end[], kos_gfxclear_user_begin[], kos_gfxclear_user_end[], kos_cursor_user_begin[], kos_cursor_user_end[];
 extern "C" const uint8_t kos_gpuinfo_user_begin[], kos_gpuinfo_user_end[], kos_gputri_user_begin[], kos_gputri_user_end[], kos_gpuscene_user_begin[], kos_gpuscene_user_end[], kos_gpucompute_user_begin[], kos_gpucompute_user_end[];
 
@@ -951,6 +953,8 @@ static char read_system_image(const kos::lib::system_bin::Entry& entry,
         case bin::Image::Gfxinit: reference = kos_gfxinit_user_begin; end = kos_gfxinit_user_end; break;
         case bin::Image::Gfxclear: reference = kos_gfxclear_user_begin; end = kos_gfxclear_user_end; break;
         case bin::Image::Cursor: reference = kos_cursor_user_begin; end = kos_cursor_user_end; break;
+        case bin::Image::Mousedbg: reference = kos_mousedbg_user_begin; end = kos_mousedbg_user_end; break;
+        case bin::Image::Mousespace: reference = kos_mousespace_user_begin; end = kos_mousespace_user_end; break;
         case bin::Image::Gpuinfo: reference = kos_gpuinfo_user_begin; end = kos_gpuinfo_user_end; break;
         case bin::Image::Gpuscene: reference = kos_gpuscene_user_begin; end = kos_gpuscene_user_end; break;
         case bin::Image::Gpucompute: reference = kos_gpucompute_user_begin; end = kos_gpucompute_user_end; break;
@@ -1324,6 +1328,16 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
         context.terminal >= 0 && context.terminal_window) {
         const auto op=kos_cursor_parse(argc,argc>1?argv[1]:nullptr,argc>2?argv[2]:nullptr);
         if(kos_cursor_mutation(op))context.cursor_change=op;
+    }
+
+    if (system_bin && system_bin->capability == kos::lib::system_bin::Capability::MouseAdmin &&
+        context.uid == 0 && foreground && !out && !capacity &&
+        context.terminal >= 0 && context.terminal_window) {
+        auto r=kos_mouse_parse(argc,argc>1?argv[1]:nullptr,argc>2?argv[2]:nullptr,argc>3?argv[3]:nullptr);
+        if(kos_mouse_mutation(r)) {
+            context.mouse_epoch=kos::ui::MouseSessionEpoch(context.uid);
+            if(context.mouse_epoch)context.mouse_request=r;
+        }
     }
 
     // Only the integrity-verified applet gets an exact, kernel-parsed
@@ -2000,7 +2014,7 @@ int32_t kos::sys::RunIsolatedCommand(int32_t argc, const int8_t* const* argv,
                 installed.entry->capability != bin::Capability::ProcessControl &&
                 installed.entry->image != bin::Image::Sleep && installed.entry->image != bin::Image::Yield &&
                 installed.entry->image != bin::Image::Netstats && installed.entry->image != bin::Image::Rxsnap &&
-                installed.entry->image != bin::Image::Cpustat && installed.entry->image != bin::Image::Cpuload && installed.entry->image != bin::Image::Cpumodel && installed.entry->capability != bin::Capability::CpuAdmin && installed.entry->image != bin::Image::Gpuinfo && installed.entry->image != bin::Image::Gputri && installed.entry->image != bin::Image::Gpuscene && installed.entry->image != bin::Image::Gpucompute && installed.entry->image != bin::Image::Gfxinfo && installed.entry->image != bin::Image::Logo && installed.entry->image != bin::Image::LogoWindow && installed.entry->image != bin::Image::Gfxinit && installed.entry->image != bin::Image::Gfxclear && installed.entry->image != bin::Image::Cursor)) {
+                installed.entry->image != bin::Image::Cpustat && installed.entry->image != bin::Image::Cpuload && installed.entry->image != bin::Image::Cpumodel && installed.entry->capability != bin::Capability::CpuAdmin && installed.entry->image != bin::Image::Gpuinfo && installed.entry->image != bin::Image::Gputri && installed.entry->image != bin::Image::Gpuscene && installed.entry->image != bin::Image::Gpucompute && installed.entry->image != bin::Image::Gfxinfo && installed.entry->image != bin::Image::Logo && installed.entry->image != bin::Image::LogoWindow && installed.entry->image != bin::Image::Gfxinit && installed.entry->image != bin::Image::Gfxclear && installed.entry->image != bin::Image::Cursor && installed.entry->image != bin::Image::Mousedbg && installed.entry->image != bin::Image::Mousespace)) {
             constexpr char msg[] = "System /bin: ambiguous or unavailable protected command\n";
             if (code) *code = 1;
             if (out && capacity) {

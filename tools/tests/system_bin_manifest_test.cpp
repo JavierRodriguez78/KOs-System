@@ -165,3 +165,10 @@ static_assert(Resolve("cursor", false).entry->capability == Capability::CursorAd
 static_assert(Resolve("/home/users/root/cursor.uelf", true).match == Match::Missing);
 constexpr Entry BadCursorAdmin{"badcursor", "/bin/badcursor.uelf", "", "", 1, Capability::CursorAdmin, Image::Gfxclear, Format::Elf32I386, true};
 static_assert(!ValidManifest(&BadCursorAdmin, 1));
+static_assert(Resolve("mousedbg", false).entry->image == Image::Mousedbg);
+static_assert(Resolve("/bin/mousespace.uelf", true).entry->capability == Capability::MouseAdmin);
+static_assert(Resolve("/home/users/root/mousespace.uelf", true).match == Match::Missing);
+constexpr Entry WrongMouseAdmin{"mousespace", "/bin/mousespace.uelf", "", "", 1, Capability::MouseAdmin, Image::Mousedbg, Format::Elf32I386, true};
+static_assert(!ValidManifest(&WrongMouseAdmin,1));
+constexpr Entry WrongMouseName{"other", "/bin/other.uelf", "", "", 1, Capability::MouseAdmin, Image::Mousespace, Format::Elf32I386, true};
+static_assert(!ValidManifest(&WrongMouseName,1));

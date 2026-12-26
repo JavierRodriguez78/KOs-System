@@ -2,6 +2,9 @@
 #include <graphics/framebuffer.hpp>
 #include <fs/filesystem.hpp>
 #include <graphics/gpu_accel.hpp>
+#include <arch/x86/hardware/cpu/smp.hpp>
+#include <kernel/globals.hpp>
+#include <kos/user_syscall.h>
 
 using namespace kos::ui;
 
@@ -18,6 +21,16 @@ static int32_t g_lx_fp = 0; // logical X in Q24.8 fixed-point
 static int32_t g_ly_fp = 0; // logical Y in Q24.8 fixed-point
 static constexpr int32_t kFpShift = 8;
 static constexpr int32_t kFpOne = (1 << kFpShift);
+namespace smp = kos::arch::x86::smp;
+static smp::SpinLock g_input_lock;
+struct InputGuard {
+    uint32_t flags=smp::SpinLockIrqSave(g_input_lock);
+    ~InputGuard(){smp::SpinUnlockIrqRestore(g_input_lock,flags);}
+};
+static uint32_t g_session_uid = 0xffffffffu;
+static uint32_t g_session_epoch=0;
+static int g_base_w=0,g_base_h=0;
+
 
 struct DesktopProfile {
     int w;
@@ -63,6 +76,7 @@ static bool ParseMouseCfg(const uint8_t* buf, uint32_t len, int& outW, int& outH
         bool hasW = false;
         while (i < len && buf[i] >= '0' && buf[i] <= '9') {
             hasW = true;
+            if (w>819) return false;
             w = w * 10 + (int)(buf[i] - '0');
             ++i;
         }
@@ -76,11 +90,13 @@ static bool ParseMouseCfg(const uint8_t* buf, uint32_t len, int& outW, int& outH
         bool hasH = false;
         while (i < len && buf[i] >= '0' && buf[i] <= '9') {
             hasH = true;
+            if (h>819) return false;
             h = h * 10 + (int)(buf[i] - '0');
             ++i;
         }
 
-        if (hasH && w > 0 && h > 0) {
+        if (hasH && kos_mouse_dims((uint32_t)w,(uint32_t)h) &&
+            (i==len || buf[i]==' ' || buf[i]=='\r' || buf[i]=='\n' || buf[i]=='\t')) {
             outW = w;
             outH = h;
             return true;
@@ -167,6 +183,7 @@ static void ProjectScreenToLogical(int x, int y) {
 }
 
 void InitInput() {
+    InputGuard guard;
     g_mx = 10;
     g_my = 10;
     g_mb = 0;
@@ -187,14 +204,18 @@ void InitInput() {
 }
 
 void MouseMove(int dx, int dy) {
-    if (!kos::gfx::IsAvailable()) return;
-    EnsureDesktopSpace();
-    // apply sensitivity scaling
-    if (g_sens_den <= 0) g_sens_den = 1;
-    g_lx_fp += (dx * g_sens_num * kFpOne) / g_sens_den;
-    g_ly_fp += (dy * g_sens_num * kFpOne) / g_sens_den;
-    ProjectLogicalToScreen();
-    kos::gfx::gpu::MoveHardwareCursor(g_mx, g_my);
+    int x,y;
+    {
+        InputGuard guard;
+        if (!kos::gfx::IsAvailable()) return;
+        EnsureDesktopSpace();
+        if (g_sens_den <= 0) g_sens_den = 1;
+        g_lx_fp += (dx * g_sens_num * kFpOne) / g_sens_den;
+        g_ly_fp += (dy * g_sens_num * kFpOne) / g_sens_den;
+        ProjectLogicalToScreen();
+        x=g_mx;y=g_my;
+    }
+    kos::gfx::gpu::MoveHardwareCursor(x,y);
 }
 
 static volatile bool s_desktop_menu_active = false;
@@ -202,62 +223,64 @@ void SetDesktopMenuActive(bool active) { s_desktop_menu_active = active; }
 bool DesktopMenuActive() { return s_desktop_menu_active; }
 
 void MouseButtonDown(uint8_t button) {
+    InputGuard guard;
     if (button < 1 || button > 3) return;
     g_mb |= (1u << (button - 1));
 }
 
 void MouseButtonUp(uint8_t button) {
+    InputGuard guard;
     if (button < 1 || button > 3) return;
     g_mb &= ~(1u << (button - 1));
 }
 
 void GetMouseState(int& x, int& y, uint8_t& buttons) {
+    InputGuard guard;
     x = g_mx; y = g_my; buttons = g_mb;
 }
 
 void SetCursorPos(int x, int y) {
-    if (!kos::gfx::IsAvailable()) return;
-    const auto& fb = kos::gfx::GetInfo();
-    if (x < 0) x = 0; if (y < 0) y = 0;
-    if (x >= (int)fb.width) x = (int)fb.width - 1;
-    if (y >= (int)fb.height) y = (int)fb.height - 1;
-    g_mx = x;
-    g_my = y;
-    ProjectScreenToLogical(x, y);
-    kos::gfx::gpu::MoveHardwareCursor(g_mx, g_my);
+    {
+        InputGuard guard;
+        if (!kos::gfx::IsAvailable()) return;
+        const auto& fb = kos::gfx::GetInfo();
+        if (x < 0) x = 0; if (y < 0) y = 0;
+        if (x >= (int)fb.width) x = (int)fb.width - 1;
+        if (y >= (int)fb.height) y = (int)fb.height - 1;
+        g_mx = x; g_my = y;
+        ProjectScreenToLogical(x, y);
+    }
+    kos::gfx::gpu::MoveHardwareCursor(x,y);
 }
 
 void SetMouseSensitivity(int num, int den) {
+    InputGuard guard;
     if (num <= 0) num = 1; if (den <= 0) den = 1;
     g_sens_num = num; g_sens_den = den;
 }
 
-void SetMouseDesktopSpace(int width, int height) {
-    if (!kos::gfx::IsAvailable()) return;
+static bool SetDesktopSpaceLocked(int width, int height) {
+    if (!kos::gfx::IsAvailable()) return false;
     const auto& fb = kos::gfx::GetInfo();
-    if (fb.width == 0 || fb.height == 0) return;
-    if (width <= 0) width = (int)fb.width;
-    if (height <= 0) height = (int)fb.height;
-
-    g_space_w = width;
-    g_space_h = height;
+    if (!kos_mouse_scale((uint32_t)width,(uint32_t)height,fb.width,fb.height))return false;
+    g_space_w = width; g_space_h = height;
+    // Keep the visible pointer in place; only rescale subsequent relative motion.
     ProjectScreenToLogical(g_mx, g_my);
-    ProjectLogicalToScreen();
+    return true;
+}
+void SetMouseDesktopSpace(int width, int height) {
+    InputGuard guard;
+    (void)SetDesktopSpaceLocked(width,height);
 }
 
 void GetMouseDesktopSpace(int& width, int& height) {
+    InputGuard guard;
     EnsureDesktopSpace();
     width = g_space_w;
     height = g_space_h;
 }
 
-void AutoCalibrateMouseDesktopSpace() {
-    if (!kos::gfx::IsAvailable()) return;
-    const auto& fb = kos::gfx::GetInfo();
-    if (fb.width == 0 || fb.height == 0) return;
-
-    const int fbw = (int)fb.width;
-    const int fbh = (int)fb.height;
+static void SuggestMouseSpace(int fbw,int fbh,int& targetW,int& targetH) {
 
     static const DesktopProfile kProfiles16x9[] = {
         {1280, 720}, {1366, 768}, {1600, 900}, {1920, 1080}, {2560, 1440}, {3840, 2160}
@@ -269,8 +292,8 @@ void AutoCalibrateMouseDesktopSpace() {
         {1024, 768}, {1280, 960}, {1400, 1050}, {1600, 1200}, {2048, 1536}
     };
 
-    int targetW = fbw;
-    int targetH = fbh;
+    targetW = fbw;
+    targetH = fbh;
     if (AspectNear(fbw, fbh, 16, 9)) {
         PickProfileAtLeast(kProfiles16x9, (int)(sizeof(kProfiles16x9) / sizeof(kProfiles16x9[0])), fbw, fbh, targetW, targetH);
     } else if (AspectNear(fbw, fbh, 16, 10)) {
@@ -279,7 +302,60 @@ void AutoCalibrateMouseDesktopSpace() {
         PickProfileAtLeast(kProfiles4x3, (int)(sizeof(kProfiles4x3) / sizeof(kProfiles4x3[0])), fbw, fbh, targetW, targetH);
     }
 
-    SetMouseDesktopSpace(targetW, targetH);
+}
+void AutoCalibrateMouseDesktopSpace() {
+    InputGuard guard;
+    if (!kos::gfx::IsAvailable()) return;
+    const auto& fb=kos::gfx::GetInfo();
+    int w,h;SuggestMouseSpace((int)fb.width,(int)fb.height,w,h);
+    (void)SetDesktopSpaceLocked(w,h);
+}
+
+static void NextSessionLocked(uint32_t uid) {
+    // Capture trusted boot calibration once. Each login/logout invalidates
+    // pending grants and restores the baseline rather than persisting a change.
+    EnsureDesktopSpace();
+    if (!g_base_w && !g_base_h) {g_base_w=g_space_w;g_base_h=g_space_h;}
+    if (++g_session_epoch==0) ++g_session_epoch;
+    g_session_uid=uid;
+    if(g_base_w&&g_base_h)(void)SetDesktopSpaceLocked(g_base_w,g_base_h);
+}
+void BeginMouseSession(uint32_t uid) {InputGuard guard;NextSessionLocked(uid);}
+void EndMouseSession() {InputGuard guard;NextSessionLocked(0xffffffffu);}
+uint32_t MouseSessionEpoch(uint32_t uid) {
+    InputGuard guard;
+    return uid!=0xffffffffu&&g_session_uid==uid?g_session_epoch:0;
+}
+kos_mouse_info_t MouseInfo() {
+    InputGuard guard;
+    kos_mouse_info_t i{};
+    i.size=sizeof(i);i.version=KOS_MOUSE_INFO_VERSION;
+    if (auto* mouse=::kos::g_mouse_driver_ptr) {
+        i.flags|=KOS_MOUSE_PRESENT;
+        if(mouse->IsAbsolute())i.flags|=KOS_MOUSE_ABSOLUTE;
+        if(mouse->HasWheel())i.flags|=KOS_MOUSE_WHEEL;
+    }
+    if (kos::gfx::IsAvailable()) {
+        const auto& fb=kos::gfx::GetInfo();
+        if(kos_mouse_dims(fb.width,fb.height)){
+            EnsureDesktopSpace();
+            i.flags|=KOS_MOUSE_GRAPHICS;i.framebuffer_w=fb.width;i.framebuffer_h=fb.height;
+            i.logical_w=(uint32_t)g_space_w;i.logical_h=(uint32_t)g_space_h;
+            int w,h;SuggestMouseSpace((int)fb.width,(int)fb.height,w,h);
+            i.suggested_w=(uint32_t)w;i.suggested_h=(uint32_t)h;
+        }
+    }
+    return i;
+}
+int32_t ApplyMouseCalibration(uint32_t epoch,kos_mouse_request_t request) {
+    InputGuard guard;
+    if(!epoch||epoch!=g_session_epoch||g_session_uid!=0)return KOS_SC_E_ACCESS;
+    if(!kos_mouse_mutation(request))return KOS_SC_E_ARGUMENT;
+    if(!kos::gfx::IsAvailable())return KOS_SC_E_UNAVAILABLE;
+    const auto& fb=kos::gfx::GetInfo();
+    int w=(int)request.w,h=(int)request.h;
+    if(request.op==KOS_MOUSE_AUTO)SuggestMouseSpace((int)fb.width,(int)fb.height,w,h);
+    return SetDesktopSpaceLocked(w,h)?KOS_SC_OK:KOS_SC_E_ARGUMENT;
 }
 
 bool LoadMouseDesktopSpaceConfig() {
@@ -296,8 +372,8 @@ bool LoadMouseDesktopSpaceConfig() {
     int h = 0;
     if (!ParseMouseCfg(buf, (uint32_t)n, w, h)) return false;
 
-    SetMouseDesktopSpace(w, h);
-    return true;
+    InputGuard guard;
+    return SetDesktopSpaceLocked(w,h);
 }
 
 bool SaveMouseDesktopSpaceConfig() {

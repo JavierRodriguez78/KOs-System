@@ -1274,7 +1274,7 @@ add_custom_command(OUTPUT "${KOS_PRESENT_LOGO}"
     DEPENDS "${KOS_INCLUDE_DIR}/common/logo.h" "${KOS_ROOT_DIR}/../tools/presentation_logo.py"
     VERBATIM)
 add_custom_target(presentation-logo DEPENDS "${KOS_PRESENT_LOGO}")
-foreach(demo IN ITEMS gfxinfo logo logo32 gfxinit gfxclear cursor)
+foreach(demo IN ITEMS gfxinfo logo logo32 gfxinit gfxclear cursor mousedbg mousespace)
     add_library(${demo}_isolated OBJECT ${KOS_ROOT_DIR}/user/${demo}.c)
     target_include_directories(${demo}_isolated PRIVATE ${KOS_INCLUDE_DIR} ${CMAKE_CURRENT_BINARY_DIR})
     target_compile_options(${demo}_isolated PRIVATE ${KOS_GFX_DEMO_CFLAGS} -Wall -Wextra -Werror)
@@ -2426,6 +2426,8 @@ add_custom_target(ring3-gpu-bin-test
 add_custom_target(ring3-presentation-bin-test
     COMMAND ${KOS_HOST_COMPILE} "${CMAKE_C_COMPILER}" -std=c11 -Wall -Wextra -Werror -I "${KOS_INCLUDE_DIR}" "${KOS_ROOT_DIR}/../tools/tests/graphics_control_test.c" -o "${CMAKE_CURRENT_BINARY_DIR}/graphics-control-test"
     COMMAND "${CMAKE_CURRENT_BINARY_DIR}/graphics-control-test"
+    COMMAND ${KOS_HOST_COMPILE} "${CMAKE_C_COMPILER}" -std=c11 -Wall -Wextra -Werror -I "${KOS_INCLUDE_DIR}" "${KOS_ROOT_DIR}/../tools/tests/mouse_control_test.c" -o "${CMAKE_CURRENT_BINARY_DIR}/mouse-control-test"
+    COMMAND "${CMAKE_CURRENT_BINARY_DIR}/mouse-control-test"
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/tests/presentation_logo_test.py"
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_presentation_bin_test.py" "${ISO_OUT}" "${KOS_SEED}"
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)

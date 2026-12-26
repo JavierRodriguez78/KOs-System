@@ -203,6 +203,7 @@ namespace kos {
             bool ConsumeCpuRecordGrant(uint32_t seconds);
             bool SubmitCpuAdminGrant();
             bool ConsumeCursorGrant(uint32_t operation);
+            uint32_t ConsumeMouseGrant(kos_mouse_request_t request);
             int32_t CpuLoadStep(uint32_t report);
             uint32_t CancelCpuLoads(uint32_t uid);
             void ExpireCpuLoads();

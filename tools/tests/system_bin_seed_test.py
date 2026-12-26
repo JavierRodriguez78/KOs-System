@@ -87,7 +87,14 @@ with tempfile.TemporaryDirectory(prefix="system-bin-host-") as raw:
     assert manifest["ipinfo"].image == "Ipinfo"
     assert manifest["cursor"].capability == "CursorAdmin" and manifest["cursor"].image == "Cursor"
     assert manifest["cursor"].path == "/bin/cursor.uelf"
+    assert manifest["mousedbg"].capability == "None" and manifest["mousedbg"].image == "Mousedbg"
+    assert manifest["mousespace"].capability == "MouseAdmin" and manifest["mousespace"].image == "Mousespace"
+    assert manifest["mousespace"].path == "/bin/mousespace.uelf"
     bad = temp / "manifest.inc"
+    bad.write_text('KOS_SYSTEM_BIN("other", "/bin/other.uelf", "", "", 1, MouseAdmin, Mousespace, AlwaysEnabled)\n')
+    reject(lambda: load_manifest(bad))
+    bad.write_text('KOS_SYSTEM_BIN("mousespace", "/bin/mousespace.uelf", "", "", 1, MouseAdmin, Mousedbg, AlwaysEnabled)\n')
+    reject(lambda: load_manifest(bad))
     bad.write_text('KOS_SYSTEM_BIN("other", "/bin/other.uelf", "", "", 1, Ipinfo, Ipinfo, AlwaysEnabled)\n')
     reject(lambda: load_manifest(bad))
     bad.write_text('KOS_SYSTEM_BIN("ipinfo", "/bin/ipinfo.uelf", "", "", 1, Ipinfo, Portcheck, AlwaysEnabled)\n')

@@ -23,6 +23,8 @@ int main(void) {
     CHECK(!kos_web_renderer_allows(KOS_SC_GPU_COMPUTE));
     CHECK(!kos_web_renderer_allows(KOS_SC_DISPLAY_INFO));
     CHECK(!kos_web_renderer_allows(KOS_SC_CURSOR_CONTROL));
+    CHECK(!kos_web_renderer_allows(KOS_SC_MOUSE_INFO));
+    CHECK(!kos_web_renderer_allows(KOS_SC_MOUSE_CALIBRATE));
     for (uint32_t op=0; op<=65535; ++op) {
         const int allow=op==KOS_SC_GET_ABI_INFO||op==KOS_SC_YIELD||op==KOS_SC_EXIT||
             op==KOS_SC_SLEEP_TICKS||op==KOS_SC_UPTIME||op==KOS_SC_WEB_RENDER_REPLY;

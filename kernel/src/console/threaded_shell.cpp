@@ -384,8 +384,8 @@ void ThreadedShell::RunCommandLine() {
         TTY::Write("  gpucompute memory - Models kept in the GPU's memory only, checked\n");
         TTY::Write("  gpucompute posted - The same models without waiting for the GPU\n");
         TTY::Write("  gpucompute model - Model files on the GPU against the CPU (#277)\n");
-        TTY::Write("  mousespace [w h]- Calibrate mouse to desktop resolution\n");
-        TTY::Write("  mousespace auto - Auto calibrate mouse desktop space\n");
+        TTY::Write("  mousespace [w h]- Session calibration (root --confirm)\n");
+        TTY::Write("  mousespace auto - Preview suggested mouse space\n");
         TTY::Write("\nThread Management:\n");
         TTY::Write("  kill <id>      - Terminate authorized Ring 3 process\n");
         TTY::Write("  suspend <id>   - Suspend authorized Ring 3 process\n");
@@ -432,7 +432,9 @@ void ThreadedShell::RunCommandLine() {
         kos::lib::system_bin::Equal(command, "gfxinfo") ||
         kos::lib::system_bin::Equal(command, "gfxinit") ||
         kos::lib::system_bin::Equal(command, "gfxclear") ||
-        kos::lib::system_bin::Equal(command, "cursor")) {
+        kos::lib::system_bin::Equal(command, "cursor") ||
+        kos::lib::system_bin::Equal(command, "mousedbg") ||
+        kos::lib::system_bin::Equal(command, "mousespace")) {
         (void)kos::sys::RunIsolatedCommand(argc, argv, nullptr, 0, nullptr, !queued_command);
         return;
     }
@@ -442,83 +444,6 @@ void ThreadedShell::RunCommandLine() {
     if (kos::kernel::LegacyExecutionEnabled() && String::strcmp((const int8_t*)command, (const int8_t*)"gpucompute", 10) == 0 && command[10] == '\0') {
         if (!kos::ui::RunGpuCompute(args ? args : "", [](void*, const char* line) { TTY::Write(line); TTY::Write("\n"); }, nullptr))
             TTY::Write("usage: gpucompute [memory | posted | model | latency 0 | latency 1]\n");
-        input_buffer_pos = 0;
-        return;
-    }
-
-    if (String::strcmp((const int8_t*)command, (const int8_t*)"mousespace", 10) == 0 && command[10] == '\0') {
-        if (!kos::gfx::IsAvailable()) {
-            TTY::Write("Graphics mode not active\n");
-            input_buffer_pos = 0;
-            return;
-        }
-
-        if (!args[0]) {
-            int w = 0, h = 0;
-            kos::ui::GetMouseDesktopSpace(w, h);
-            TTY::Write("Mouse desktop space: ");
-            TTY::WriteHex((uint32_t)w);
-            TTY::Write("x");
-            TTY::WriteHex((uint32_t)h);
-            TTY::Write(" (hex)\nUsage: mousespace <desktop_w> <desktop_h>\n");
-            TTY::Write("       mousespace auto\n");
-            input_buffer_pos = 0;
-            return;
-        }
-
-        char argsCopy[256];
-        int cp = 0;
-        while (args[cp] && cp < (int)sizeof(argsCopy) - 1) { argsCopy[cp] = args[cp]; ++cp; }
-        argsCopy[cp] = 0;
-
-        char* argv[3];
-        int argc = 0;
-        char* p = argsCopy;
-        while (*p && argc < 3) {
-            while (*p == ' ') ++p;
-            if (!*p) break;
-            argv[argc++] = p;
-            while (*p && *p != ' ') ++p;
-            if (*p) { *p = 0; ++p; }
-        }
-
-        if (argc == 1 && String::strcmp((const int8_t*)argv[0], (const int8_t*)"auto", 4) == 0 && argv[0][4] == 0) {
-            kos::ui::AutoCalibrateMouseDesktopSpace();
-            bool saved = kos::ui::SaveMouseDesktopSpaceConfig();
-            TTY::Write(saved ? "Mouse desktop space auto-calibrated and saved\n"
-                             : "Mouse desktop space auto-calibrated (save failed)\n");
-            input_buffer_pos = 0;
-            return;
-        }
-
-        if (argc < 2) {
-            TTY::Write("Usage: mousespace <desktop_w> <desktop_h>\n");
-            TTY::Write("       mousespace auto\n");
-            input_buffer_pos = 0;
-            return;
-        }
-
-        uint32_t w = 0;
-        uint32_t h = 0;
-        for (int i = 0; argv[0][i]; ++i) {
-            if (argv[0][i] < '0' || argv[0][i] > '9') break;
-            w = w * 10u + (uint32_t)(argv[0][i] - '0');
-        }
-        for (int i = 0; argv[1][i]; ++i) {
-            if (argv[1][i] < '0' || argv[1][i] > '9') break;
-            h = h * 10u + (uint32_t)(argv[1][i] - '0');
-        }
-
-        if (w == 0 || h == 0) {
-            TTY::Write("Invalid dimensions\n");
-            input_buffer_pos = 0;
-            return;
-        }
-
-        kos::ui::SetMouseDesktopSpace((int)w, (int)h);
-        bool saved = kos::ui::SaveMouseDesktopSpaceConfig();
-        TTY::Write(saved ? "Mouse desktop space updated and saved\n"
-                         : "Mouse desktop space updated (save failed)\n");
         input_buffer_pos = 0;
         return;
     }
@@ -917,8 +842,8 @@ extern "C" void cmd_help_thread() {
     TTY::Write("  ps             - List own Ring 3 processes\n");
     TTY::Write("  threads        - List own Ring 3 threads\n");
     TTY::Write("  yield          - Yield this shell; /bin/yield.uelf yields a child\n");
-    TTY::Write("  mousespace [w h]- Calibrate mouse to desktop resolution\n");
-    TTY::Write("  mousespace auto - Auto calibrate mouse desktop space\n");
+    TTY::Write("  mousespace [w h]- Session calibration (root --confirm)\n");
+    TTY::Write("  mousespace auto - Preview suggested mouse space\n");
     TTY::Write("\nThread Management:\n");
     TTY::Write("  kill <id>      - Terminate authorized Ring 3 process\n");
     TTY::Write("  suspend <id>   - Suspend authorized Ring 3 process\n");
