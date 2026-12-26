@@ -11,7 +11,7 @@ Service:
 - APIs: add/delete user, set password, authenticate, login/logout, query current user
 
 Shell Commands:
-- `whoami` — shows current user
+- `whoami` — verified Ring 3 executable in /bin; shows its own authenticated account
 - `su <user> <password>` — login as user
 - `adduser <user> <password>` — add user (root only)
 - `passwd <user> <newpass>` — change password (root or the target user)

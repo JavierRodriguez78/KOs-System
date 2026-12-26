@@ -14,6 +14,15 @@ namespace kos::process {
     // inherited from an ELF image. stdout is a separate explicit grant.
     struct UserProcessContext {
         uint32_t uid = 0xFFFFFFFFu, gid = 0xFFFFFFFFu;
+        // Immutable authenticated account name, captured by the trusted launcher.
+        // Never consult the mutable global login when a Ring 3 process asks.
+        char user_name[KOS_SC_IDENTITY_NAME]{};
+        void BindIdentity(uint32_t user, uint32_t group, const int8_t (&name)[KOS_SC_IDENTITY_NAME]) {
+            uid = user; gid = group;
+            uint32_t i = 0;
+            while (i + 1 < sizeof(user_name) && name[i]) { user_name[i] = char(name[i]); ++i; }
+            while (i < sizeof(user_name)) user_name[i++] = 0;
+        }
         uint32_t pipe_epoch = 0; // authenticated session, never inherited from ELF
         int32_t terminal = -1;
         uint32_t terminal_window = 0;

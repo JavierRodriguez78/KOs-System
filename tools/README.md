@@ -121,3 +121,5 @@ back to DHCP/default settings.
 * `ring3-pipe-bin-test` tests installed pipe catalog applets, exact name and
   capacity limits, replacement denial, session switching, direct invalid ABI
   requests and fixed-slot reuse in QEMU 1/4 vCPU.
+
+`ring3-whoami-test` verifies exact authenticated account output in text and graphical consoles (root and ordinary user), private ELF self-identity ABI bounds and tampered installed image rejection on 1/4 vCPU.

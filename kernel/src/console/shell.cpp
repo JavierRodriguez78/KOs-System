@@ -363,17 +363,9 @@ void Shell::ExecuteCommand(const int8_t* command) {
         kos::lib::system_bin::Equal(prog, "hdatone") ||
         kos::lib::system_bin::Equal(prog, "pipes") ||
         kos::lib::system_bin::Equal(prog, "mkpipe") ||
-        kos::lib::system_bin::Equal(prog, "rmpipe")) {
+        kos::lib::system_bin::Equal(prog, "rmpipe") ||
+        kos::lib::system_bin::Equal(prog, "whoami")) {
         (void)kos::sys::RunIsolatedCommand(argc, argv, nullptr, 0, nullptr, true);
-        return;
-    }
-
-    // Built-in: whoami
-    if (String::strcmp(prog, (const int8_t*)"whoami", 6) == 0 && (prog[6] == 0)) {
-        const auto* usvc = kos::services::GetUserService();
-        const int8_t* uname = usvc ? usvc->CurrentUserName() : (const int8_t*)"(none)";
-        tty.Write(uname);
-        tty.PutChar('\n');
         return;
     }
 

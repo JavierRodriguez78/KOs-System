@@ -384,3 +384,7 @@ commands in the current login, removal releases the slot, and successful
 login/su/logout clears all eight and invalidates the old epoch. Kernel raw
 pipes are separate and unaffected. Subsequent IPC work can add scoped
 payload operations; this issue adds only lifecycle and safe catalog metadata.
+
+### whoami (#434)
+
+`whoami` and `/bin/whoami.uelf` print the authenticated process account name in both consoles. The verified ELF32 runs in Ring 3 with no additional capability. The kernel captures the account name with UID/GID at launch, not from argv, the global current login at query time or the account file. Arguments, including an alternate user name, are rejected.

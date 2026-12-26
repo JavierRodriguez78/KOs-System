@@ -132,6 +132,10 @@
 #define KOS_SC_MOUSE_CALIBRATE   104
 #define KOS_SC_AUDIO_DEVICE_INFO 105
 #define KOS_SC_PIPE_CATALOG      106
+/* 107-109: message queue catalog/send/receive. Self identity only. */
+#define KOS_SC_SELF_IDENTITY     110
+#define KOS_SC_IDENTITY_NAME      32
+#define KOS_SC_IDENTITY_SIZE      44
 /* Dedicated browser-renderer IPC block; keep 102–105 and BIN IPC stable. */
 #define KOS_SC_WEB_IPC_OPEN       128
 #define KOS_SC_WEB_IPC_SEND       129
@@ -204,6 +208,12 @@ typedef struct kos_user_process_info {
     char cwd[KOS_SC_CWD_CAPACITY];
 } kos_user_process_info_t;
 
+/* Copy-only identity of the calling process, never an account lookup. */
+typedef struct kos_user_identity {
+    uint32_t size, uid, gid;
+    char name[KOS_SC_IDENTITY_NAME];
+} kos_user_identity_t;
+
 typedef struct kos_user_dirent {
     uint32_t size;
     uint32_t flags;
@@ -211,11 +221,13 @@ typedef struct kos_user_dirent {
 } kos_user_dirent_t;
 
 #ifdef __cplusplus
+static_assert(sizeof(kos_user_identity_t) == KOS_SC_IDENTITY_SIZE, "Ring 3 identity layout");
 static_assert(sizeof(kos_user_exec_request_t) == 264, "Ring 3 exec request layout");
 static_assert(sizeof(kos_user_dirent_t) == KOS_SC_DIRENT_SIZE, "Ring 3 dirent layout");
 static_assert(sizeof(kos_user_abi_info_t) == KOS_SC_ABI_INFO_SIZE, "Ring 3 ABI info layout");
 static_assert(sizeof(kos_user_process_info_t) == KOS_SC_PROCESS_INFO_SIZE, "Ring 3 process info layout");
 #else
+_Static_assert(sizeof(kos_user_identity_t) == KOS_SC_IDENTITY_SIZE, "Ring 3 identity layout");
 _Static_assert(sizeof(kos_user_exec_request_t) == 264, "Ring 3 exec request layout");
 _Static_assert(sizeof(kos_user_dirent_t) == KOS_SC_DIRENT_SIZE, "Ring 3 dirent layout");
 _Static_assert(sizeof(kos_user_abi_info_t) == KOS_SC_ABI_INFO_SIZE, "Ring 3 ABI info layout");

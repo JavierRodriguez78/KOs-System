@@ -394,6 +394,7 @@ void ThreadedShell::RunCommandLine() {
         TTY::Write("  pipes          - List own session pipes (Ring 3)\n");
         TTY::Write("  mkpipe <name>  - Create bounded session pipe\n");
         TTY::Write("  rmpipe <name>  - Remove own pipe\n");
+        TTY::Write("  whoami         - Print own authenticated user\n");
         TTY::Write("\nMessage Queue Commands:\n");
         TTY::Write("  mqueues        - Show all active message queues\n");
         TTY::Write("  mkmq <n> [m] [s]- Create message queue\n");
@@ -438,7 +439,8 @@ void ThreadedShell::RunCommandLine() {
         kos::lib::system_bin::Equal(command, "hdatone") ||
         kos::lib::system_bin::Equal(command, "pipes") ||
         kos::lib::system_bin::Equal(command, "mkpipe") ||
-        kos::lib::system_bin::Equal(command, "rmpipe")) {
+        kos::lib::system_bin::Equal(command, "rmpipe") ||
+        kos::lib::system_bin::Equal(command, "whoami")) {
         (void)kos::sys::RunIsolatedCommand(argc, argv, nullptr, 0, nullptr, !queued_command);
         return;
     }
@@ -853,6 +855,7 @@ extern "C" void cmd_help_thread() {
     TTY::Write("  pipes          - List own session pipes (Ring 3)\n");
     TTY::Write("  mkpipe <name>  - Create bounded session pipe\n");
     TTY::Write("  rmpipe <name>  - Remove own pipe\n");
+    TTY::Write("  whoami         - Print own authenticated user\n");
     TTY::Write("\nMessage Queue Commands:\n");
     TTY::Write("  mqueues        - Show all active message queues\n");
     TTY::Write("  mkmq <n> [m] [s]- Create message queue\n");

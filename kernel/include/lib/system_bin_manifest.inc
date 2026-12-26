@@ -42,3 +42,4 @@ KOS_SYSTEM_BIN("hdatone", "/bin/hdatone.uelf", "", "", 1, None, HdaTone, AlwaysE
 KOS_SYSTEM_BIN("pipes", "/bin/pipes.uelf", "", "", 1, None, Pipes, AlwaysEnabled)
 KOS_SYSTEM_BIN("mkpipe", "/bin/mkpipe.uelf", "", "", 1, None, Mkpipe, AlwaysEnabled)
 KOS_SYSTEM_BIN("rmpipe", "/bin/rmpipe.uelf", "", "", 1, None, Rmpipe, AlwaysEnabled)
+KOS_SYSTEM_BIN("whoami", "/bin/whoami.uelf", "", "", 1, None, Whoami, AlwaysEnabled)
