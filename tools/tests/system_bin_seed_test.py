@@ -90,6 +90,9 @@ with tempfile.TemporaryDirectory(prefix="system-bin-host-") as raw:
     assert manifest["mousedbg"].capability == "None" and manifest["mousedbg"].image == "Mousedbg"
     assert manifest["mousespace"].capability == "MouseAdmin" and manifest["mousespace"].image == "Mousespace"
     assert manifest["mousespace"].path == "/bin/mousespace.uelf"
+    for name, image in (("hdainfo", "HdaInfo"), ("hdatone", "HdaTone")):
+        assert manifest[name].capability == "None" and manifest[name].image == image
+        assert manifest[name].path == f"/bin/{name}.uelf"
     bad = temp / "manifest.inc"
     bad.write_text('KOS_SYSTEM_BIN("other", "/bin/other.uelf", "", "", 1, MouseAdmin, Mousespace, AlwaysEnabled)\n')
     reject(lambda: load_manifest(bad))

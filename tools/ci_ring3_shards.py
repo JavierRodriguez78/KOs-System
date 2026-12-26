@@ -84,9 +84,11 @@ def targets(cpus, shard):
     result = list(TARGETS[shard])
     if shard == "policy" and cpus == 1:
         result.append(("abi", "ring3-syscall-test", 4))
+    if shard == "diagnostics" and cpus == 1:
+        result.append(("normal", "ring3-hda-audio-quick-test", 6))
     if shard == "diagnostics" and cpus == 4:
         result.extend((("normal", "context-menu-test", 4),
-                       ("normal", "ring3-hardware-diagnostics-test", 5)))
+                       ("normal", "ring3-hardware-diagnostics-test", 14)))
     return result
 
 

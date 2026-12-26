@@ -359,3 +359,15 @@ between half and four times the framebuffer on each axis. Invalid requests,
 unprivileged callers and foreign executables cannot change the pointer.
 Calibration remains temporary; each login/logout restores the boot baseline
 and invalidates old grants. No write to /etc/mouse.cfg is issued by these commands.
+
+### Audio diagnostics (#430)
+`hdainfo` and `hdatone` resolve to verified installed ELF32 images, in both
+protected and legacy shells. No new privileged launcher role is assigned.
+`hdainfo` reports the service's output device name, formats, rates and channels;
+without an available PCM output it says so, never asserts hardware is working.
+`hdatone [HZ [MS [--volume 0..25]]]` plays a bounded PCM triangle tone
+(20–20000 Hz, 1–60000 ms, default 440 Hz/2000 ms/10% peak amplitude).
+The foreground terminal may cancel with Esc/q; completion drains and closes
+the stream, cancellation discards queued sound and closes it. A deadline also
+bounds stalled playback. The internal raw HDA self-test remains available
+through its existing explicit boot fixture, not the shell.

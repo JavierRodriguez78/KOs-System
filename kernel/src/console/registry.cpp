@@ -8,7 +8,6 @@
 #include <net/mac_cli.h>
 #include <net/mac_command.hpp>
 #include <lib/sysapi.hpp>
-#include <drivers/audio/hda/hda_driver.hpp>
 #include <drivers/net/e1000/e1000_poll.h>
 
 using namespace kos::common;
@@ -75,13 +74,6 @@ namespace kos{
             TTY::ClearShell();
         }
 
-        using kos::drivers::audio::hda::HdaDriver;
-
-        static void PrintDiagnosticLine(void*, const char* line) {
-            TTY::Write(line);
-            TTY::Write("\n");
-        }
-
         static void cmd_rxsnap() {
             if (!kos::kernel::LegacyExecutionEnabled()) {
                 TTY::Write("rxsnap: LEGACY only; use ifconfig for interface status\n");
@@ -96,59 +88,12 @@ namespace kos{
             TTY::Write("Snapshot logged to kernel logger\n");
         }
 
-        static void cmd_hdainfo() {
-            if (!kos::kernel::LegacyExecutionEnabled()) {
-                TTY::Write("hdainfo: LEGACY only; use lshw for audio inventory\n");
-                return;
-            }
-            if (kos::sys::table()->get_argc() != 1) {
-                TTY::Write("usage: hdainfo\n");
-                return;
-            }
-            HdaDriver::Describe(PrintDiagnosticLine, nullptr);
-        }
-
-        // Reject malformed or overflowing decimal parameters, including trailing
-        // text. Even in legacy mode, do not claim the output for invalid input.
-        static bool ParseDiagnosticNumber(const int8_t* arg, uint32_t limit, uint32_t& value) {
-            if (!arg || !*arg) return false;
-            uint32_t n = 0;
-            for (; *arg; ++arg) {
-                if (*arg < '0' || *arg > '9') return false;
-                const uint32_t digit = static_cast<uint32_t>(*arg - '0');
-                if (n > limit / 10 || (n == limit / 10 && digit > limit % 10)) return false;
-                n = n * 10 + digit;
-            }
-            value = n;
-            return true;
-        }
-
-        static void cmd_hdatone() {
-            if (!kos::kernel::LegacyExecutionEnabled()) {
-                TTY::Write("hdatone: LEGACY only; use audiodemo play HZ MS\n");
-                return;
-            }
-            const auto* t = kos::sys::table();
-            const auto argc = t->get_argc();
-            uint32_t hz = 440, ms = 2000, stall = 0;
-            if (argc > 4 ||
-                (argc > 1 && (!ParseDiagnosticNumber(t->get_arg(1), 20000, hz) || hz < 20)) ||
-                (argc > 2 && (!ParseDiagnosticNumber(t->get_arg(2), 60000, ms) || ms == 0)) ||
-                (argc > 3 && !ParseDiagnosticNumber(t->get_arg(3), 10000, stall))) {
-                TTY::Write("usage: hdatone [20..20000 Hz] [1..60000 ms] [stall 0..10000 ms]\n");
-                return;
-            }
-            HdaDriver::PlayTone(hz, ms, stall, PrintDiagnosticLine, nullptr);
-        }
-
         void CommandRegistry::PrintHardwareDiagnosticsHelp() {
             if (!kos::kernel::LegacyExecutionEnabled()) return;
 #ifndef KOS_BUILD_APPS
             TTY::Write("  netstats       - Ring 3 E1000 software counters\n");
 #endif
             TTY::Write("  rxsnap         - E1000 RX register snapshot (LEGACY)\n");
-            TTY::Write("  hdainfo        - HDA controller and codec topology (LEGACY)\n");
-            TTY::Write("  hdatone [hz] [ms] [stall_ms] - Driver test tone (LEGACY)\n");
         }
 
         // Weak declarations for optional app_* commands.
@@ -172,8 +117,6 @@ namespace kos{
             // installed paths always use the verified redacted ELF.
             if (kos::kernel::LegacyExecutionEnabled())
                 Register((const int8_t*)"rxsnap", &cmd_rxsnap);
-            Register((const int8_t*)"hdainfo", &cmd_hdainfo);
-            Register((const int8_t*)"hdatone", &cmd_hdatone);
             // Protected-mode echo, pwd and ifconfig are dispatched as Ring 3 applets.
 
             // Register embedded application commands if linked into kernel

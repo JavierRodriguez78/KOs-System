@@ -37,3 +37,5 @@ KOS_SYSTEM_BIN("gfxclear", "/bin/gfxclear.uelf", "", "", 1, None, Gfxclear, Alwa
 KOS_SYSTEM_BIN("cursor", "/bin/cursor.uelf", "", "", 1, CursorAdmin, Cursor, AlwaysEnabled)
 KOS_SYSTEM_BIN("mousedbg", "/bin/mousedbg.uelf", "", "", 1, None, Mousedbg, AlwaysEnabled)
 KOS_SYSTEM_BIN("mousespace", "/bin/mousespace.uelf", "", "", 1, MouseAdmin, Mousespace, AlwaysEnabled)
+KOS_SYSTEM_BIN("hdainfo", "/bin/hdainfo.uelf", "", "", 1, None, HdaInfo, AlwaysEnabled)
+KOS_SYSTEM_BIN("hdatone", "/bin/hdatone.uelf", "", "", 1, None, HdaTone, AlwaysEnabled)

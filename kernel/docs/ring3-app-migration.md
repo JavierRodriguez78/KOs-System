@@ -205,8 +205,10 @@ F9 en el IDE gráfico protegido; también se pueden compilar con `kcc-user`
 
 ### Diagnóstico directo de hardware
 
-En ambas consolas, `hdainfo` y `hdatone` siguen siendo herramientas de
-mantenimiento con arranque **LEGACY** explícito. `netstats` y `rxsnap`
+En ambas consolas, `hdainfo` y `hdatone` son ejecutables Ring 3 verificados en /bin.
+El primero consulta únicamente metadatos PCM; el segundo reproduce un tono limitado,
+cancelable, sin modificar el volumen global. El diagnóstico crudo y el stall del
+driver quedan internos para pruebas de arranque. `netstats` y `rxsnap`
 funcionan en Ring 3 mediante ejecutables verificados de /bin: muestran
 contadores software del adaptador e1000, sin registros ni direcciones.
 El diagnóstico crudo antiguo de `rxsnap` sólo existe como comando sin ruta

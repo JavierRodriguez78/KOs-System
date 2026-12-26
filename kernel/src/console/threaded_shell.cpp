@@ -386,6 +386,8 @@ void ThreadedShell::RunCommandLine() {
         TTY::Write("  gpucompute model - Model files on the GPU against the CPU (#277)\n");
         TTY::Write("  mousespace [w h]- Session calibration (root --confirm)\n");
         TTY::Write("  mousespace auto - Preview suggested mouse space\n");
+        TTY::Write("  hdainfo        - Safe PCM output inventory (Ring 3)\n");
+        TTY::Write("  hdatone [hz ms]- PCM test tone; Esc/q stops (Ring 3)\n");
         TTY::Write("\nThread Management:\n");
         TTY::Write("  kill <id>      - Terminate authorized Ring 3 process\n");
         TTY::Write("  suspend <id>   - Suspend authorized Ring 3 process\n");
@@ -434,7 +436,9 @@ void ThreadedShell::RunCommandLine() {
         kos::lib::system_bin::Equal(command, "gfxclear") ||
         kos::lib::system_bin::Equal(command, "cursor") ||
         kos::lib::system_bin::Equal(command, "mousedbg") ||
-        kos::lib::system_bin::Equal(command, "mousespace")) {
+        kos::lib::system_bin::Equal(command, "mousespace") ||
+        kos::lib::system_bin::Equal(command, "hdainfo") ||
+        kos::lib::system_bin::Equal(command, "hdatone")) {
         (void)kos::sys::RunIsolatedCommand(argc, argv, nullptr, 0, nullptr, !queued_command);
         return;
     }
@@ -844,6 +848,8 @@ extern "C" void cmd_help_thread() {
     TTY::Write("  yield          - Yield this shell; /bin/yield.uelf yields a child\n");
     TTY::Write("  mousespace [w h]- Session calibration (root --confirm)\n");
     TTY::Write("  mousespace auto - Preview suggested mouse space\n");
+    TTY::Write("  hdainfo        - Safe PCM output inventory (Ring 3)\n");
+    TTY::Write("  hdatone [hz ms]- PCM test tone; Esc/q stops (Ring 3)\n");
     TTY::Write("\nThread Management:\n");
     TTY::Write("  kill <id>      - Terminate authorized Ring 3 process\n");
     TTY::Write("  suspend <id>   - Suspend authorized Ring 3 process\n");

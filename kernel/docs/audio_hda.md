@@ -146,7 +146,7 @@ mapped block only if the reset succeeded.
 - **`lshw`** (terminal): an "Audio devices" section lists PCI multimedia
   devices, then the outputs programs see through `<kos/audio.h>` and their
   master volume.
-- **`hdainfo`** (terminal, explicit LEGACY boot only): the full controller, codec and route dump.
+- **`hdainfo`** (terminal, Ring 3): the PCM output name, formats, rates and channels; raw controller/codec/route diagnostics remain in the kernel.
 
 ## Codec commands (#30)
 
@@ -232,7 +232,7 @@ Ranges that go backwards or are too large are skipped and flagged. A failed
 command marks the widget `INCOMPLETE`.
 
 **Results.** The topology stays in `HdaDriver::GetCodec(i)` for the output
-path (#31). It is logged at boot, and the shell command `hdainfo` prints it
+path (#31). It is logged at boot, and the internal driver diagnostic prints it
 again together with the controller and the transport statistics. The same
 codec always produces the same text.
 
@@ -323,7 +323,7 @@ step audible:
   pins), then unmute the amplifiers at 0 dB.
 - **Muting:** mute the amplifiers first, then disable the pin.
 
-`hdainfo` shows the route and whether it is muted.
+The internal driver diagnostic shows the route and whether it is muted.
 
 **Limitations.** These are not promises of universal compatibility:
 
@@ -406,7 +406,7 @@ own streams in #34, and the audio service mixes them into this one (#35)
 with the non-blocking calls (`OutputWriteNow`, `OutputFree`,
 `OutputUnplayed`, `OutputRewind`, `OutputRingFrames`).
 
-**`hdatone [hz] [ms] [stall_ms]`** plays a sine from a 256-entry table with a
+**Internal driver self-test** (`opt/kos/audiotest=hz:ms:stall_ms`) plays a sine from a 256-entry table with a
 32-bit phase accumulator. With `stall_ms` the writer sleeps half-way, which
 forces an underrun. In QEMU (`hda-duplex`, captured with
 `-audiodev wav,...`):
@@ -420,7 +420,7 @@ hdatone: 440 Hz, 2000 ms at 48000 Hz: 96000 frames written, 108529 played, 2216 
   drained, stopped, ring freed, longest writer wait 63 ms
 ```
 
-The second run is `hdatone 440 2000 400`. "longest writer wait" is the
+The second run is the internal fixture `440:2000:400`. "longest writer wait" is the
 longest a 2 ms sleep of the writer actually took: the scheduling latency the
 ring has to cover.
 
@@ -449,8 +449,8 @@ cmake -S . -B <build> -DKOS_AUDIO=pa     # then: cmake --build <build> --target 
 ```
 
 To listen in protected mode, run `audiodemo play 440 2000` in a terminal.
-Run `hdatone 440 2000` only after an explicit LEGACY boot to test the driver
-without the audio service. On WSL use `pa`: WSLg provides a PulseAudio server.
+Run `hdatone 440 2000 --volume 10` in either shell to test the PCM service in Ring 3.
+The raw driver self-test remains an explicit emulator boot fixture, not a shell command. On WSL use `pa`: WSLg provides a PulseAudio server.
 
 **Docker.** Containers always have the Intel HDA card, so programs find a
 device. noVNC carries only the screen, so the sound reaches the host
@@ -552,7 +552,7 @@ today:
 
 **What already works without a disk.** The kernel logs the controller, the
 codecs and the chosen route while it boots (see "What the log shows").
-`hdainfo` prints the same again from the shell. When nothing matches, the
+The internal diagnostic prints the full data; `hdainfo` only reports safe PCM output metadata. When nothing matches, the
 driver logs why and boot goes on:
 
 - no controller (checked in QEMU);

@@ -196,7 +196,7 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
             }
             case KOS_SC_GFX_OPEN: case KOS_SC_GFX_PRESENT: case KOS_SC_GFX_EVENT: case KOS_SC_GFX_CLOSE:
             case KOS_SC_AUDIO_OPEN: case KOS_SC_AUDIO_WRITE: case KOS_SC_AUDIO_STATUS: case KOS_SC_AUDIO_CLOSE:
-            case KOS_SC_AUDIO_DRAIN:
+            case KOS_SC_AUDIO_DRAIN: case KOS_SC_AUDIO_DEVICE_INFO:
             case KOS_SC_MEDIA_FEATURES: case KOS_SC_DISPLAY_INFO:
                 result = kos::lib::DispatchUserMedia(op, frame.ebx, frame.ecx, frame.edx);
                 break;

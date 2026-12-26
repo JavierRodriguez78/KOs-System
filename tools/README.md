@@ -111,3 +111,9 @@ verified; the static IP/DNS settings, DNS seed checks, packet assertions
 and command deadlines remain unchanged. The ordinary CI run also verifies
 that the guest applied the exact static fixture instead of silently falling
 back to DHCP/default settings.
+
+* `ring3-hardware-diagnostics-test` exercises both installed HDA commands
+  through real shells, including explicit legacy boot, absence, replacement,
+  invalid arguments, playback, cancellation and reopening. An isolated WAV
+  capture verifies 700 Hz and requested peak amplitude, with no host audio.
+  No physical hardware result is claimed.

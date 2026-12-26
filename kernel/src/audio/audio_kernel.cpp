@@ -61,7 +61,7 @@ public:
         return true;
     }
     bool Open() override {
-        if (!HdaDriver::OutputClaim()) return false;          // hdatone is playing
+        if (!HdaDriver::OutputClaim()) return false;          // internal driver self-test is playing
         if (!HdaDriver::OutputOpen()) { HdaDriver::OutputRelease(); return false; }
         open_ = true;
         return true;
