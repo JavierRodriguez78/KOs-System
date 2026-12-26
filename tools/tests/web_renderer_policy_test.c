@@ -66,9 +66,23 @@ int main(void) {
     h->type = KOS_WEB_MSG_NAVIGATE; h->length = 1; CHECK(kos_web_ipc_valid(h, hs + 1, 1));
     h->length = 0; CHECK(!kos_web_ipc_valid(h, hs, 1));
     h->length = KOS_WEB_URL_MAX; CHECK(!kos_web_ipc_valid(h, hs + h->length, 1));
+    /* The page's requests (#172): asked by the renderer, answered by the browser */
+    h->type = KOS_WEB_MSG_FETCH; h->length = sizeof(kos_web_fetch_t);
+    CHECK(kos_web_ipc_valid(h, hs + h->length, 1) && !kos_web_ipc_valid(h, hs + h->length, 0));
+    h->length = sizeof(kos_web_fetch_t) - 1; CHECK(!kos_web_ipc_valid(h, hs + h->length, 1));
+    h->type = KOS_WEB_MSG_CANCEL; h->length = 4;
+    CHECK(kos_web_ipc_valid(h, hs + 4, 1) && !kos_web_ipc_valid(h, hs + 4, 0));
+    h->length = 8; CHECK(!kos_web_ipc_valid(h, hs + 8, 1));
+    h->type = KOS_WEB_MSG_REPLY; h->length = sizeof(kos_web_reply_t);
+    CHECK(kos_web_ipc_valid(h, hs + h->length, 0) && !kos_web_ipc_valid(h, hs + h->length, 1));
+    h->type = KOS_WEB_MSG_BODY; h->length = 5;
+    CHECK(kos_web_ipc_valid(h, hs + 5, 0) && !kos_web_ipc_valid(h, hs + 5, 1));
+    h->length = 4; CHECK(!kos_web_ipc_valid(h, hs + 4, 0));   /* an id and no bytes */
+    h->length = KOS_WEB_IPC_PAYLOAD; CHECK(kos_web_ipc_valid(h, hs + h->length, 0));
     for (uint32_t t = 0; t < 64; ++t) {                      /* unknown types, both ways */
         if (t == KOS_WEB_MSG_LOAD || t == KOS_WEB_MSG_DATA || t == KOS_WEB_MSG_END ||
-            t == KOS_WEB_MSG_VIEW || t == KOS_WEB_MSG_INPUT || t == KOS_WEB_MSG_STATE || t == KOS_WEB_MSG_NAVIGATE) continue;
+            t == KOS_WEB_MSG_VIEW || t == KOS_WEB_MSG_INPUT || t == KOS_WEB_MSG_STATE || t == KOS_WEB_MSG_NAVIGATE ||
+            t == KOS_WEB_MSG_FETCH || t == KOS_WEB_MSG_CANCEL || t == KOS_WEB_MSG_REPLY || t == KOS_WEB_MSG_BODY) continue;
         h->type = t; h->length = 4;
         CHECK(!kos_web_ipc_valid(h, hs + 4, 0) && !kos_web_ipc_valid(h, hs + 4, 1));
     }
@@ -76,5 +90,6 @@ int main(void) {
     CHECK(!kos_web_frame_size_valid(0, 1) && !kos_web_frame_size_valid(1, 0));
     CHECK(!kos_web_frame_size_valid(KOS_WEB_FRAME_MAX_W + 1, 1) && !kos_web_frame_size_valid(1, KOS_WEB_FRAME_MAX_H + 1));
     CHECK(sizeof(kos_web_load_t) <= KOS_WEB_IPC_PAYLOAD && KOS_WEB_URL_MAX > 1200u);
+    CHECK(sizeof(kos_web_reply_t) <= KOS_WEB_IPC_PAYLOAD && sizeof(kos_web_fetch_t) <= KOS_WEB_IPC_PAYLOAD);
     return 0;
 }

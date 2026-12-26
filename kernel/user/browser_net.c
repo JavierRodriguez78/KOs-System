@@ -445,3 +445,7 @@ int browser_net_step(unsigned budget_ms) {
 int browser_net_redirect(const struct web_url *document, unsigned hops, struct web_url *out) {
     return web_http_redirect(&http, document, 0, hops, out);
 }
+const struct web_url *browser_net_url(void) { return &target; }
+int browser_net_resource_redirect(const struct web_url *document, unsigned hops, struct web_url *out) {
+    return web_http_redirect(&http, document, 1, hops, out);
+}

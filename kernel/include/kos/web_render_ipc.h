@@ -33,9 +33,13 @@ typedef struct kos_web_ipc_header {
 #define KOS_WEB_MSG_END       3u   /* no payload: build the page */
 #define KOS_WEB_MSG_VIEW      4u   /* kos_web_view_t */
 #define KOS_WEB_MSG_INPUT     5u   /* kos_web_input_t */
+#define KOS_WEB_MSG_REPLY     6u   /* kos_web_reply_t: how a FETCH ended (#172) */
+#define KOS_WEB_MSG_BODY      7u   /* a FETCH's body: its uint32_t id, then up to 16 KiB - 4 bytes */
 /* Renderer -> browser */
 #define KOS_WEB_MSG_STATE     16u  /* kos_web_state_t */
 #define KOS_WEB_MSG_NAVIGATE  17u  /* the href of an activated link, as text */
+#define KOS_WEB_MSG_FETCH     18u  /* kos_web_fetch_t: a script or fetch() of the page's origin (#172) */
+#define KOS_WEB_MSG_CANCEL    19u  /* a FETCH's uint32_t id: no longer wanted */
 
 #define KOS_WEB_DOC_BUILTIN   1u   /* a kos:/ page the renderer carries */
 #define KOS_WEB_DOC_HTML      2u
@@ -70,6 +74,34 @@ typedef struct kos_web_input {
     int32_t a, b;
 } kos_web_input_t;
 
+/* The page's own requests (#172, kernel/docs/browser-fetch.md). The
+   renderer asks; the browser resolves the address against the document's,
+   refuses another origin (after every redirect too), fetches with GET and
+   answers each FETCH with one REPLY, then the body in BODY messages, in
+   order, one response at a time. A new document cancels them all. */
+#define KOS_WEB_FETCH_MAX     262144u  /* body bytes of one response */
+#define KOS_WEB_FETCHES       16u      /* a renderer's requests not answered yet */
+#define KOS_WEB_FETCH_SCRIPT  1u       /* a <script src> */
+#define KOS_WEB_FETCH_DATA    2u       /* fetch() */
+typedef struct kos_web_fetch {
+    uint32_t id, kind;                 /* id: non-zero, the renderer's own */
+    char url[KOS_WEB_URL_MAX];         /* NUL-terminated, as the page wrote it */
+} kos_web_fetch_t;
+#define KOS_WEB_REPLY_OK        0u     /* status, total and the rest are set; total bytes follow */
+#define KOS_WEB_REPLY_BLOCKED   1u     /* another origin, a redirect that left it, not http(s) */
+#define KOS_WEB_REPLY_FAILED    2u     /* the network or the server: error says why */
+#define KOS_WEB_REPLY_TOO_LARGE 3u     /* more than KOS_WEB_FETCH_MAX */
+#define KOS_WEB_REPLY_CANCELLED 4u     /* the user stopped it, or the page asked */
+#define KOS_WEB_REPLY_BUSY      5u     /* past KOS_WEB_FETCHES */
+typedef struct kos_web_reply {
+    uint32_t id, result;
+    uint32_t status, total;            /* HTTP status; body bytes that follow */
+    uint32_t charset, redirected;      /* KOS_WEB_CHARSET_*; a redirect led to url */
+    char mime[96];                     /* lower case, "" none */
+    char url[KOS_WEB_URL_MAX];         /* the final address */
+    char error[96];
+} kos_web_reply_t;
+
 #define KOS_WEB_STATE_OK            0u
 #define KOS_WEB_STATE_DOC_BUDGET    1u  /* the document did not fit */
 #define KOS_WEB_STATE_LAYOUT_BUDGET 2u
@@ -84,9 +116,9 @@ typedef struct kos_web_state {
     uint32_t frame_seq;         /* the frame that shows this state */
     char title[96];
     /* The page's scripts (#162, kernel/docs/browser-js.md) */
-    uint32_t scripts;           /* inline classic scripts to run (built-in pages only, for now) */
+    uint32_t scripts;           /* classic scripts to run: inline, and external of the page's origin (#172) */
     uint32_t scripts_ran;       /* ... that ran to their end */
-    uint32_t scripts_skipped;   /* not run: a web page's, external (src=) and module scripts */
+    uint32_t scripts_skipped;   /* not run: module scripts, and external ones that did not load */
     uint32_t script_result;     /* KOS_WEB_SCRIPT_* */
     char script_message[128];   /* why the first one that did not run to its end stopped */
 } kos_web_state_t;
@@ -109,13 +141,17 @@ static inline int kos_web_ipc_valid(const kos_web_ipc_header_t *h, uint32_t byte
         h->length > KOS_WEB_IPC_PAYLOAD || h->length != bytes - sizeof(*h)) return 0;
     if (from_renderer)
         return (h->type == KOS_WEB_MSG_STATE && h->length == sizeof(kos_web_state_t)) ||
-               (h->type == KOS_WEB_MSG_NAVIGATE && h->length >= 1u && h->length < KOS_WEB_URL_MAX);
+               (h->type == KOS_WEB_MSG_NAVIGATE && h->length >= 1u && h->length < KOS_WEB_URL_MAX) ||
+               (h->type == KOS_WEB_MSG_FETCH && h->length == sizeof(kos_web_fetch_t)) ||
+               (h->type == KOS_WEB_MSG_CANCEL && h->length == sizeof(uint32_t));
     switch (h->type) {
     case KOS_WEB_MSG_LOAD: return h->length == sizeof(kos_web_load_t);
     case KOS_WEB_MSG_DATA: return h->length >= 1u;
     case KOS_WEB_MSG_END: return h->length == 0u;
     case KOS_WEB_MSG_VIEW: return h->length == sizeof(kos_web_view_t);
     case KOS_WEB_MSG_INPUT: return h->length == sizeof(kos_web_input_t);
+    case KOS_WEB_MSG_REPLY: return h->length == sizeof(kos_web_reply_t);
+    case KOS_WEB_MSG_BODY: return h->length > sizeof(uint32_t);
     default: return 0;
     }
 }

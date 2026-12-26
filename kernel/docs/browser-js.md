@@ -1,23 +1,24 @@
-# JavaScript in KOs Browser (#162, #167)
+# JavaScript in KOs Browser (#162, #167, #172)
 
 KOs Browser runs ECMAScript with [QuickJS](https://bellard.org/quickjs/)
 2026-06-04: an interpreter, with no JIT. It runs inside the page's
 [isolated renderer](browser-renderer-ipc.md), one engine per document. The
 renderer has no files, network, window or console, and a page's scripts get
 less: the language, and the page (#167): its document, events, timers and
-microtasks. There is no `fetch`, storage, cookies or modules. QuickJS's OS
-library (`quickjs-libc`: files, processes, timers, workers) is not built.
+microtasks, and `fetch` from the page's own origin (#172). There is no
+storage, cookies or modules. QuickJS's OS library (`quickjs-libc`: files,
+processes, timers, workers) is not built.
 
-Scripts for web pages (#172) come later. For now only the bundled `kos:/`
-pages run their scripts. A web page's scripts are counted on the status line
-("3 scripts not run"), never run.
+Web pages and the bundled `kos:/` pages run their scripts. A web page's
+external scripts and fetches come from its own origin only, through the
+browser ([fetch](browser-fetch.md)); built-in pages fetch nothing.
 
 ## What a page's scripts get
 
 | | |
 | --- | --- |
 | Language | ECMAScript as QuickJS implements it: classes, private fields, generators, async functions and promises, destructuring, BigInt, Proxy, Reflect, typed arrays, `Map`/`Set`/`WeakRef`, RegExp with Unicode properties, JSON, `Date` (UTC) |
-| Scripts | inline classic `<script>` elements (no `type`, or a JavaScript MIME type), in document order, after the page's first frame. `src=` scripts are not fetched and `type=module` ones are not run. Both are counted as not run. At most 64 per page. |
+| Scripts | classic `<script>` elements (no `type`, or a JavaScript MIME type), in document order, after the page's first frame: inline ones, and external ones (`src=`) of the page's own origin, each fetched when its turn comes ([fetch](browser-fetch.md)). One that does not load and `type=module` ones are counted as not run. At most 64 per page. |
 | Time | 2 seconds for all of a page's scripts, measured on the renderer's clock. The engine checks it every few thousand bytecodes and inside regular expressions. |
 | Memory | a 6 MiB heap and a 1 MiB stack, in the renderer's own address space. A script can nest about 2,700 calls before `InternalError: stack overflow`, which it can catch. |
 | Clock | `Date` gets the browser's time when the page loaded (trusted UTC, else the RTC, else the epoch), moving with the renderer's clock. Time zone: UTC. |
@@ -34,12 +35,12 @@ The status line tells how they ended:
 
 | Status line | |
 | --- | --- |
-| `… \| running 2 scripts` | they run (the page already shows) |
+| `… \| running 2 scripts` | they run, or wait for an external script (the page already shows) |
 | `… \| 2 scripts ran` | all ran to their end |
 | `Script error: TypeError: not a function (script 1, line 2)` | one threw: the first error, with its script and line |
 | `Scripts stopped: they ran past the page's 2 seconds` | |
 | `Scripts stopped: they used up the page's memory` | |
-| `… \| 3 scripts not run` | a web page, or external/module scripts |
+| `… \| 2 scripts ran, 1 not run` | a module script, or an external one that did not load (another origin, a failure, not 2xx) |
 
 **kos:/javascript** checks the language when it opens (status `1 script ran`).
 It links to four demos: a page its script changes (kos:/javascript-dom), a
@@ -114,9 +115,9 @@ microtask, `DOMContentLoaded` and a timer run in.
 | [user/js_math.c](../user/js_math.c) | libm on the x87 FPU |
 | [user/js_page.c](../user/js_page.c) | one page's engine: limits, the interrupt, the private stack, error messages, tasks |
 | [user/js_dom.js](../user/js_dom.js) | the page's DOM, events, timers and `window`, in JavaScript; `kos_js_lib.py` embeds it |
-| [user/js_dom.c](../user/js_dom.c) | the renderer's side of it: the tree in and out as records, one task per event or timer |
+| [user/js_dom.c](../user/js_dom.c) | the renderer's side of it: the tree in and out as records, one task per event, timer or fetch response |
 | [user/webrender_dom.c](../user/webrender_dom.c) | the renderer's DOM as records, and the records checked and turned back into it |
-| [user/webrender_js.c](../user/webrender_js.c) | finds the page's scripts and runs them, then their events and timers |
+| [user/webrender_js.c](../user/webrender_js.c) | finds the page's scripts and runs them, waiting for each external one, then their events, timers and fetches |
 
 ECMAScript requires double-precision arithmetic, and the x87 FPU computes in
 extended precision. Scripts therefore run with the FPU rounding to double.
@@ -149,7 +150,7 @@ buffers that is 14.6 MB, inside the 16 MiB user window.
 - `tools/js_math_test.py`: every Math function on random arguments against a
   60-digit reference, within 1 ulp; 665 results that must be exact (cubes,
   powers, square roots).
-- `tools/tests/webrender_js_scan_test.c` (host): which `<script>` elements run.
+- `tools/tests/webrender_js_scan_test.c` (host): which `<script>` elements run, and the address of an external one.
 - `tools/js_dom_test.py` (host): the renderer's script code and the engine
   in a static i386 program (`tools/tests/js_dom_host.c`). Pages, their
   scripts, clicks, keys and timers, checking the DOM the renderer gets back:
@@ -157,7 +158,8 @@ buffers that is 14.6 MB, inside the 16 MiB user window.
   `preventDefault`, a throwing listener, the order of microtasks and timers,
   a timer past its second, a form typed into and submitted, focus and
   navigation, budgets and depth, a page that replaces the built-ins, and an
-  old page's timers.
+  old page's timers. With a stand-in browser (#172): external scripts in
+  order, and `fetch` ([fetch](browser-fetch.md#tests)).
 - `ring3-browser-offline-test` (QEMU, 1 and 4 vCPU): one boot opens the
   JavaScript pages.
   - kos:/javascript reports `1 script ran`.

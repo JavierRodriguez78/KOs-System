@@ -67,6 +67,17 @@ class Host:
         data = html.encode()
         return self.send(f"PAGE {len(data)}", data)
 
+    def put(self, line, data=b""):
+        self.p.stdin.write(line.encode() + b"\n" + data)
+        self.p.stdin.flush()
+
+    def url(self, address):
+        self.put(f"URL {address}")
+
+    def file(self, address, status, body, mime="-"):
+        data = body.encode()
+        self.put(f"FILE {address} {status} {mime} {len(data)}", data)
+
 
 CASES = []
 
@@ -284,6 +295,101 @@ def old_listeners_do_not_reach_new_page(h):
     r = h.page("<p id=p>new</p><script>void 0;</script>")
     r = h.send("WAIT 100")
     assert '<p id="p">new</p>' in body(r) and r["timer"] == "-1", r
+
+
+# --- #172: external scripts and fetch, with a stand-in browser -----------------
+
+@case
+def external_scripts_run_in_order(h):
+    h.url("https://a.test/dir/page")
+    h.file("one.js", 200, "log.textContent += ' E1';")
+    h.file("missing.js", 404, "log.textContent += ' NO';")
+    r = h.page("<p id=log></p><script>var log = document.getElementById('log'); log.textContent = 'I1';</script>"
+               "<script src=one.js></script>"
+               "<script src=missing.js></script>"
+               "<script type=module>log.textContent += ' M';</script>"
+               "<script>log.textContent += ' I2';"
+               "document.addEventListener('DOMContentLoaded', () => log.textContent += ' D');</script>")
+    assert '<p id="log">I1 E1 I2 D</p>' in body(r), r["dom"]
+    assert r["ran"] == "3" and r["found"] == "3" and r["skipped"] == "2" and r["live"] == "1", r
+
+
+@case
+def external_script_error_is_reported(h):
+    h.url("https://a.test/")
+    h.file("bad.js", 200, "null.x;")
+    r = h.page("<p id=p>0</p><script src=bad.js></script><script>document.getElementById('p').textContent = 'after';</script>")
+    assert '<p id="p">after</p>' in body(r) and r["result"] == "2" and "script 1" in r["msg"], r
+
+
+@case
+def fetch_same_origin(h):
+    h.url("https://a.test/page")
+    h.file("data.json", 200, '{"n": 4, "word": "ca\u00f1\u00f3n"}', "application/json")
+    r = h.page("<p id=p>wait</p><script>"
+               "fetch('data.json').then(r => { document.getElementById('p').dataset.meta ="
+               "  [r.ok, r.status, r.headers.get('Content-Type'), r.url, r.type].join('|'); return r.json(); })"
+               ".then(j => { document.getElementById('p').textContent = j.n * 2 + ' ' + j.word; });"
+               "</script>")
+    assert r["asked"] == "1" and '<p id="p">wait</p>' in body(r), r
+    r = h.send("SERVE")
+    assert '<p id="p">8 cañón</p>' in body(r), r["dom"]
+    assert r["result"] == "0", r
+
+
+@case
+def fetch_status_and_text(h):
+    h.url("https://a.test/")
+    h.file("gone", 404, "not here", "text/plain")
+    h.page("<p id=p></p><script>"
+           "fetch('gone').then(r => r.text().then(t => { document.getElementById('p').textContent = r.ok + ' ' + r.status + ' ' + t;"
+           "  return r.text(); })).catch(e => { document.getElementById('p').textContent += ' | ' + e.message; });"
+           "</script>")
+    r = h.send("SERVE")
+    assert '<p id="p">false 404 not here | the body was already read</p>' in body(r), r["dom"]
+
+
+@case
+def fetch_other_origin_is_refused(h):
+    h.url("https://a.test/")
+    h.page("<p id=p></p><script>"
+           "fetch('https://b.test/secret').then(() => { document.getElementById('p').textContent = 'leaked'; },"
+           "  e => { document.getElementById('p').textContent = e.name + ': ' + e.message; });"
+           "</script>")
+    r = h.send("SERVE")
+    assert '<p id="p">TypeError: fetch: blocked: not the page' in body(r) and "leaked" not in body(r), r["dom"]
+
+
+@case
+def fetch_abort(h):
+    h.url("https://a.test/")
+    h.file("slow", 200, "late")
+    r = h.page("<p id=p></p><script>"
+               "const c = new AbortController(); let aborted = 0;"
+               "c.signal.addEventListener('abort', () => aborted++);"
+               "fetch('slow', { signal: c.signal }).then(() => { document.getElementById('p').textContent = 'resolved'; },"
+               "  e => { document.getElementById('p').textContent = e.name + ' ' + aborted + ' ' + c.signal.aborted; });"
+               "c.abort();"
+               "</script>")
+    assert r["asked"] == "1" and r["cancelled"] == "1", r
+    assert '<p id="p">AbortError 1 true</p>' in body(r), r["dom"]
+    r = h.send("SERVE")                                   # nothing left to answer
+    assert '<p id="p">AbortError 1 true</p>' in body(r), r["dom"]
+
+
+@case
+def fetch_refuses_what_it_does_not_do(h):
+    h.url("https://a.test/")
+    r = h.page("<p id=p></p><script>"
+               "const out = [];"
+               "const note = e => out.push(e.constructor.name);"
+               "Promise.all([fetch('x', { method: 'POST', body: 'a' }).catch(note),"
+               "  fetch('x\\u0000y'.replace('\\\\u0000', '\\0')).catch(note),"
+               "  ...Array.from({ length: 17 }, (_, i) => { const p = fetch('n' + i); p.catch(note); return 0; })])"
+               ".then(() => { document.getElementById('p').textContent = out.join(','); });"
+               "</script>")
+    assert r["asked"] == "16", r
+    assert '<p id="p">TypeError,TypeError,TypeError</p>' in body(r), r["dom"]
 
 
 def main():

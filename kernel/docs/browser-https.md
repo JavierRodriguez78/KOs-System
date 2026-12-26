@@ -1,11 +1,11 @@
 # KOs Browser: read-only HTTPS navigation (#171)
 
 KOs Browser opens public web pages in the normal image. It needs no build
-profile. The browser stays a Ring 3 program and runs no web page's
-JavaScript: the status line counts a page's scripts as not run ([JavaScript](browser-js.md)).
-It fetches pages, but never reads them: each document is parsed and drawn
-by its own [isolated renderer process](browser-renderer-ipc.md), which has
-no files, network or window.
+profile. The browser stays a Ring 3 program. It fetches pages, but never
+reads them: each document is parsed, drawn and scripted by its own
+[isolated renderer process](browser-renderer-ipc.md), which has no files,
+network or window. A page's scripts may load scripts and data from the
+page's own origin only, through the browser ([fetch](browser-fetch.md)).
 
 ## What it opens
 
@@ -19,8 +19,9 @@ no files, network or window.
 - A link or redirect from an HTTPS page to http:// is blocked ("Blocked: the
   link leaves HTTPS (type it to open it)"). The client follows at most
   [5 redirects](browser-url-policy.md).
-- Only the HTML document is fetched. Images, style sheets and scripts are
-  not, so an HTTPS page loads no mixed content. Pages are read with the
+- The HTML document is fetched, and what its scripts ask for from its own
+  origin (#172: external scripts, `fetch()`). Images and style sheets are
+  not. An HTTPS page's requests are HTTPS too, so it loads no mixed content. Pages are read with the
   browser's own style (black on white) plus their inline `style` attributes.
   Their `<style>` sheets are not read yet. Latin-1 and invalid UTF-8 are
   decoded. A page larger than the layout budget is cut short, and the

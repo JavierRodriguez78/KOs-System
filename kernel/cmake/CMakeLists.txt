@@ -1414,6 +1414,10 @@ list(APPEND KOS_DISK_SYSTEM_BIN_ARGS --system-bin browser "${KOS_DEMO_ELF}")
 list(APPEND KOS_DISK_SYSTEM_BIN_DEPS "${KOS_DEMO_ELF}")
 
 # Opt-in isolated document worker; the normal browser remains offline.
+option(KOS_WEB_FETCH_LAB "Let KOs Browser reach the two QEMU fixture origins of tools/browser_fetch_test.py (CI only)" OFF)
+if(KOS_WEB_FETCH_LAB)
+    target_compile_definitions(kernel_objs PRIVATE KOS_WEB_FETCH_LAB)
+endif()
 option(KOS_WEB_RENDERER_LAB "Enable the isolated web renderer fixture broker" OFF)
 if(KOS_WEB_RENDERER_LAB)
     target_compile_definitions(kernel_objs PRIVATE KOS_WEB_RENDERER_LAB)
