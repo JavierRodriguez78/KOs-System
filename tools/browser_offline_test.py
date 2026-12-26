@@ -27,6 +27,8 @@ INACTIVE_STRIPE = bytes.fromhex("435169")
 CHROME = bytes.fromhex("121c2c")
 ADDRESS_FOCUS = bytes.fromhex("315070")
 SMALL_WIDTH = 320          # the layout's own size; the window opens maximized
+# Page titles that locate the browser's client (browser_https_test.py adds its own)
+TITLES = ["Start page", "Offline guide", "About KOs Browser", "Local media"]
 
 
 def client_width(frame, x, y):
@@ -39,7 +41,7 @@ def client_width(frame, x, y):
 def browser_origin(frame, require_active=False):
     """Locate a real visible browser client, optionally requiring keyboard focus."""
     width, height, _ = frame
-    for title in ("Start page", "Offline guide", "About KOs Browser", "Local media"):
+    for title in TITLES:
         pos = glyph_text_origin(frame, title, ACCENT, 1)
         if pos is None:
             continue
@@ -296,7 +298,7 @@ class Browser:
         cancel_reload(q)
         shown("Stopped", MUTED)
         address("https://example.com/")
-        shown("Internet disabled", ERROR)
+        shown("HTTPS unavailable", ERROR)          # no trusted entropy in this boot
         shown("About KOs Browser", ACCENT)
         address("file:///home/test")
         shown("Invalid or unsupported address", ERROR)

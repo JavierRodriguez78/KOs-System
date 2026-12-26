@@ -241,6 +241,8 @@ if(KOS_USER_PORTCHECK)
     # Reuse the web broker, entropy and tuple filtering; the diagnostic
     # profile replaces its grants and endpoint policy, not the web profile.
     set(KOS_USER_NET_WEB ON)
+    # The browser uses the same DNS implementation as the application
+    # profiles below, with the separate TcpBrowser grant.
     target_compile_definitions(kernel_objs PRIVATE KOS_USER_PORTCHECK)
 endif()
 if(KOS_USER_NET_WEB)
@@ -413,8 +415,11 @@ if(KOS_USER_DNS_PRIVATE OR KOS_USER_NET_PRIVATE)
     if(KOS_USER_TCP_LOCAL OR KOS_USER_TCP_E1000 OR KOS_USER_TCP_CLIENT OR KOS_RING3_DNS_TEST OR KOS_RING3_DNS_SEEDED_TEST OR KOS_RING3_TCP_TEST OR KOS_TCP_LWIP_TEST OR KOS_TCP_SERVER_TEST OR KOS_TCP_MAILBOX_TEST)
         message(FATAL_ERROR "KOS_USER_DNS_PRIVATE must not mix with network fixtures")
     endif()
-    # Internal implementation only; do not compile bundled DNS probe commands.
-    target_compile_definitions(kernel_objs PRIVATE KOS_USER_DNS_PRIVATE
+    # Enable the shared DNS implementation and syscall dispatch in every
+    # application profile (including the normal browser via KOS_USER_NET_WEB).
+    # Retain the private grants and seeded identities; do not compile bundled
+    # DNS probe commands.
+    target_compile_definitions(kernel_objs PRIVATE KOS_USER_DNS KOS_USER_DNS_PRIVATE
         KOS_RING3_DNS_TEST KOS_RING3_DNS_SEEDED_TEST)
 endif()
 if(KOS_RING3_DNS_SEEDED_TEST AND NOT KOS_RING3_DNS_TEST)
@@ -427,7 +432,7 @@ if((KOS_USER_TCP_LOCAL OR KOS_USER_TCP_E1000 OR KOS_USER_TCP_CLIENT OR KOS_USER_
     message(FATAL_ERROR "TCP application profiles must not mix with the DNS fixture")
 endif()
 if(KOS_RING3_DNS_TEST)
-    target_compile_definitions(kernel_objs PRIVATE KOS_RING3_DNS_TEST)
+    target_compile_definitions(kernel_objs PRIVATE KOS_RING3_DNS_TEST KOS_USER_DNS)
     list(APPEND KOS_USER_HELLO_DEFINES -DKOS_RING3_DNS_TEST)
 endif()
 if(KOS_RING3_PROCESS_TEST)
@@ -1311,17 +1316,51 @@ add_library(browser_isolated OBJECT
     ${KOS_ROOT_DIR}/user/web_font.c ${KOS_ROOT_DIR}/user/web_assets.c
     ${KOS_SRC_DIR}/graphics/font8x8_basic.cpp)
 target_include_directories(browser_isolated PRIVATE ${KOS_INCLUDE_DIR})
+# Web pages (#171) are larger than the built-in ones: these budgets apply to
+# every object of the browser (web_dom.h, web_layout.h)
+target_compile_definitions(browser_isolated PRIVATE WEB_DOM_INPUT_MAX=262144u WEB_DOM_NODE_MAX=4096u
+    WEB_DOM_TEXT_MAX=65000u WEB_PAINT_LIMIT=24576u)
 target_compile_options(browser_isolated PRIVATE ${KOS_GFX_DEMO_CFLAGS} -Wall -Wextra -Werror)
+# The browser's network (#171): HTTP and TLS 1.3 over the bundled Mbed TLS,
+# compiled as ipinfo's TLS client is, with the same pinned Mozilla roots
+set(KOS_BROWSER_NET_OBJ_DIR "${CMAKE_CURRENT_BINARY_DIR}/browser-net-obj")
+set(KOS_BROWSER_ROOTS_S "${CMAKE_CURRENT_BINARY_DIR}/browser-roots.S")
+file(WRITE "${KOS_BROWSER_ROOTS_S}"
+    ".section .rodata\n.balign 4\n.global kos_browser_roots, kos_browser_roots_end\n"
+    "kos_browser_roots:\n    .incbin \"${KOS_USER_CA_KCA}\"\nkos_browser_roots_end:\n"
+    ".section .note.GNU-stack,\"\",@progbits\n")
+set(KOS_BROWSER_NET_SOURCES browser_net.c web_http.c web_tls.c web_tls_entropy.c web_tls_libc.c
+    web_entropy.c web_utc.c tls_compiler_rt.c)
+set(KOS_BROWSER_NET_OBJS)
+foreach(src IN LISTS KOS_BROWSER_NET_SOURCES)
+    get_filename_component(stem "${src}" NAME_WE)
+    set(obj "${KOS_BROWSER_NET_OBJ_DIR}/${stem}.o")
+    add_custom_command(OUTPUT "${obj}"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${KOS_BROWSER_NET_OBJ_DIR}"
+        COMMAND ${CMAKE_C_COMPILER_LAUNCHER} "${CMAKE_C_COMPILER}" ${KOS_TLS_CFLAGS} -O2 -Wall -Wextra -Werror
+                -I "${KOS_INCLUDE_DIR}" -I "${KOS_ROOT_DIR}/user" -c "${KOS_ROOT_DIR}/user/${src}" -o "${obj}"
+        DEPENDS "${KOS_ROOT_DIR}/user/${src}" ${KOS_USER_IPINFO_HEADERS} "${KOS_TLS_LIB}"
+                "${KOS_ROOT_DIR}/user/browser_net.h" "${KOS_ROOT_DIR}/user/web_http.h"
+                "${KOS_ROOT_DIR}/user/web_url.h" "${KOS_ROOT_DIR}/user/web_roots.h"
+                "${KOS_INCLUDE_DIR}/kos/user_tcp.h" "${KOS_INCLUDE_DIR}/kos/user_dns.h"
+                "${KOS_INCLUDE_DIR}/kos/user_syscall.h"
+        VERBATIM)
+    list(APPEND KOS_BROWSER_NET_OBJS "${obj}")
+endforeach()
 set(demo browser)
 set(KOS_DEMO_ELF "${CMAKE_CURRENT_BINARY_DIR}/browser-user.elf")
 set(KOS_DEMO_EMBED "${CMAKE_CURRENT_BINARY_DIR}/browser-user-embedded.S")
 add_custom_command(OUTPUT "${KOS_DEMO_ELF}"
-    COMMAND "${CMAKE_LINKER}" -m elf_i386 -z max-page-size=0x1000 --build-id=none
+    COMMAND "${CMAKE_C_COMPILER}" -m32 -c "${KOS_BROWSER_ROOTS_S}" -o "${KOS_BROWSER_NET_OBJ_DIR}/roots.o"
+    COMMAND "${CMAKE_LINKER}" -m elf_i386 --gc-sections -z max-page-size=0x1000 --build-id=none
             -T "${KOS_ROOT_DIR}/user/user_i386.ld" -o "${KOS_DEMO_ELF}"
-            $<TARGET_OBJECTS:browser_isolated> $<TARGET_OBJECTS:gfx_demo_runtime> $<TARGET_OBJECTS:browser_image_decoder>
+            $<TARGET_OBJECTS:gfx_demo_runtime> $<TARGET_OBJECTS:browser_isolated> $<TARGET_OBJECTS:browser_image_decoder>
+            ${KOS_BROWSER_NET_OBJS} "${KOS_BROWSER_NET_OBJ_DIR}/roots.o" --start-group "${KOS_TLS_LIB}" --end-group
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/kos_tls_lib.py" --check-elf "${KOS_DEMO_ELF}" "${KOS_TLS_DIR}"
     DEPENDS browser_isolated gfx_demo_runtime browser_image_decoder
             $<TARGET_OBJECTS:browser_image_decoder> $<TARGET_OBJECTS:browser_isolated>
             $<TARGET_OBJECTS:gfx_demo_runtime> "${KOS_ROOT_DIR}/user/user_i386.ld"
+            ${KOS_BROWSER_NET_OBJS} "${KOS_TLS_LIB}" "${KOS_USER_CA_KCA}" "${KOS_BROWSER_ROOTS_S}"
     COMMAND_EXPAND_LISTS VERBATIM)
 configure_file("${KOS_ROOT_DIR}/user/gfx_demo_embedded.S.in" "${KOS_DEMO_EMBED}" @ONLY)
 set_source_files_properties("${KOS_DEMO_EMBED}" PROPERTIES OBJECT_DEPENDS "${KOS_DEMO_ELF}")

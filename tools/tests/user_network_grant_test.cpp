@@ -91,3 +91,16 @@ static_assert(!AuthorizeUserNetworkOp(KOS_SC_TCP_CONNECT_IPV4, 17, 1000, true, t
 static_assert(!AuthorizeUserNetworkOp(KOS_SC_DNS_START, 17, 0, false, true, combined, private_client).owner);
 static_assert(AuthorizeUserNetworkOp(KOS_SC_DNS_START, 17, 0, true, true, combined, 0xff).owner);
 static_assert(AuthorizeUserNetworkOp(KOS_SC_TCP_CONNECT_IPV4, 17, 0, true, true, combined, private_client).owner);
+
+// #171: enabling the shared DNS dispatch must not widen other process grants.
+constexpr auto browser = UserProcessContext::TcpBrowser;
+constexpr auto normal = P::PortcheckApplication;
+static_assert(AuthorizeUserNetworkOp(KOS_SC_DNS_START,17,1000,true,false,normal,browser).owner);
+static_assert(AuthorizeUserNetworkOp(KOS_SC_DNS_TAKE,17,1000,true,false,normal,browser).owner);
+static_assert(AuthorizeUserNetworkOp(KOS_SC_DNS_CLOSE,17,1000,true,false,normal,browser).owner);
+static_assert(AuthorizeUserNetworkOp(KOS_SC_TCP_CONNECT_IPV4,17,1000,true,false,normal,browser).owner);
+static_assert(!AuthorizeUserNetworkOp(KOS_SC_DNS_START,17,0,true,false,normal,0xff).owner);
+static_assert(!AuthorizeUserNetworkOp(KOS_SC_DNS_START,17,1000,true,false,combined,browser).owner);
+static_assert(!AuthorizeUserNetworkOp(KOS_SC_DNS_START,17,1000,false,false,normal,browser).owner);
+static_assert(!AuthorizeUserNetworkOp(KOS_SC_DNS_POLL,17,1000,true,false,normal,browser).owner);
+static_assert(!AuthorizeUserNetworkOp(KOS_SC_TCP_LISTEN_IPV4,17,1000,true,false,normal,browser).owner);

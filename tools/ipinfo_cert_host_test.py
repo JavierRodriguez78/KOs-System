@@ -13,6 +13,7 @@ usage: ipinfo_cert_host_test.py MBEDTLS_ARCHIVE [--internet]
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import os
+import re
 from pathlib import Path
 import socket
 import ssl
@@ -319,6 +320,9 @@ def main():
         run(sys.executable, "-B", ROOT / "tools/mozilla_roots.py",
             ROOT / "kernel/vendor/mozilla-nss/certdata.txt", real, stdout=subprocess.DEVNULL)
         assert hashlib.sha256(real.read_bytes()).hexdigest() == mozilla_roots.BUNDLE_SHA256
+        pinned = (ROOT / "kernel/user/web_roots.h").read_text()
+        digits = "".join(re.findall(r"0x([0-9a-f]{2})", pinned))
+        assert digits == mozilla_roots.BUNDLE_SHA256, "web_roots.h differs from mozilla_roots.py"
         print("Mozilla root store (KCA2): PASS", flush=True)
 
         if len(sys.argv) == 3 and sys.argv[2] == "--internet":
