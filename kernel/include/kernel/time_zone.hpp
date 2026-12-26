@@ -45,6 +45,10 @@ struct Zone {
 uint32_t ZoneCount();
 const Zone& ZoneAt(uint32_t i);          // 0 is UTC
 int32_t FindZone(const char* name);      // -1 if not in the table
+// The zone of a country (ISO 3166 alpha-2, "ES"), -1 if the table has none.
+// `several` (optional): the country spans more zones, and this is its most
+// populous one
+int32_t ZoneForCountry(const char* cc, bool* several = nullptr);
 
 // Days since 1970-01-01 and back (proleptic Gregorian)
 int64_t DaysFromCivil(int32_t y, uint32_t m, uint32_t d);

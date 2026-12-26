@@ -3,6 +3,7 @@
 #include <services/user_service.hpp>
 #include <services/network_manager.hpp>
 #include <console/logger.hpp>
+#include <kernel/time_zone_config.hpp>
 #include <fs/filesystem.hpp>
 #include <lib/string.hpp>
 #include <net/netstack.hpp>
@@ -431,6 +432,8 @@ static bool refresh_public() {
         for (int i = 0; i < 3; ++i) info.cc[i] = geo.cc[i];
         if (geo.asn) kos::net::stack::AsName(geo.asn, info.isp, sizeof(info.isp));
         info.state = 1;
+        // The clocks' zone, when the host gave none (kernel/docs/date_time.md)
+        if (info.cc[0] && info.cc[1]) kos::kernel::tz::NoteCountry(info.cc);
     }
     // Keep the last good answer through a failed refresh.
     if (info.state != 1 && s_public.state == 1) return false;

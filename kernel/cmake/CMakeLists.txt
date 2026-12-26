@@ -2251,6 +2251,11 @@ add_custom_target(ring3-hda-audio-quick-test
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_hardware_diagnostics_test.py" "${ISO_OUT}" "${KOS_SEED}" text protected capture
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 
+# The clocks' zone detected at boot: the host's, a chosen one, an unknown one
+add_custom_target(ring3-time-zone-test
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/time_zone_detect_test.py" "${ISO_OUT}" "${KOS_SEED}"
+    DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+
 add_custom_target(ring3-sshd-catalog-test
     COMMAND python3 "${KOS_ROOT_DIR}/../tools/ring3_runuser_test.py" "${ISO_OUT}" "${KOS_SEED}"
             --sshd-catalog "${CMAKE_BINARY_DIR}/mykernel.bin"
