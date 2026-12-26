@@ -344,3 +344,18 @@ the command reports that limitation without modifying the device.
 Ordinary users, private executables and unconfirmed mutations cannot
 change the global cursor. All three are installed as ELF32/i386
 protected binaries, with no legacy framebuffer fallback.
+
+### Protected mouse diagnostics (#429)
+
+`/bin/mousedbg.uelf` reports device presence, absolute/relative mode and wheel support,
+without raw bytes, mouse coordinates, button presses, event counters, or other sessions'
+input. The former raw packet logging command is intentionally unsupported.
+
+`/bin/mousespace.uelf` reports logical and framebuffer dimensions. `mousespace auto`
+only previews the suggested profile. A verified root foreground graphical terminal
+may use `mousespace auto --confirm` or `mousespace 1600 1000 --confirm` to change the
+current desktop session. Strict dimensions (320–8192 by 200–8192) must also be
+between half and four times the framebuffer on each axis. Invalid requests,
+unprivileged callers and foreign executables cannot change the pointer.
+Calibration remains temporary; each login/logout restores the boot baseline
+and invalidates old grants. No write to /etc/mouse.cfg is issued by these commands.

@@ -902,6 +902,24 @@ bool Scheduler::ConsumeCursorGrant(uint32_t operation) {
     Unlock(flags);
     return allowed;
 }
+uint32_t Scheduler::ConsumeMouseGrant(kos_mouse_request_t request) {
+    const auto flags=Lock();
+    const auto* actor=GetCurrentTask();
+    uint32_t epoch=0;
+    if (actor && user_context(actor) && kos_mouse_mutation(request)) {
+        for (auto& item:user_completions) {
+            if (item.child!=actor->task_id || item.reaped || item.exited || item.faulted || item.cancelled) continue;
+            auto& c=item.context;
+            if (c.uid==0 && c.mouse_epoch && c.terminal>=0 && c.terminal_window && !c.web_document &&
+                c.mouse_request.op==request.op && c.mouse_request.w==request.w && c.mouse_request.h==request.h) {
+                epoch=c.mouse_epoch;c.mouse_epoch=0;c.mouse_request={};
+            }
+            break;
+        }
+    }
+    Unlock(flags);
+    return epoch;
+}
 bool Scheduler::SubmitCpuAdminGrant() {
     const auto flags=Lock();
     const auto* actor=GetCurrentTask();

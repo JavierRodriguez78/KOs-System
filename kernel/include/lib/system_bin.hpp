@@ -1,8 +1,8 @@
 #pragma once
 
 namespace kos::lib::system_bin {
-    enum class Capability { None, RootTcpDiagnostic, TraceDiagnostic, ForegroundConsole, ProjectCompiler, RunUserDemo, PrivateExec, ProcessControl, CpuTelemetry, CpuLoad, CpuAdmin, GpuInventory, GpuCompute, Ipinfo, CursorAdmin };
-    enum class Image { HelloUser, Portcheck, Traceroute, Browser, KCurses, Help, KccUser, RunKcc, Ps, Threads, Kill, Suspend, Resume, Sleep, Yield, Netstats, Rxsnap, Cpustat, Cpuload, Cpumodel, Cpuquota, Cpuadapt, Gpuinfo, Gputri, Gpuscene, Gpucompute, Ipinfo, Gfxinfo, Logo, LogoWindow, Gfxinit, Gfxclear, Cursor };
+    enum class Capability { None, RootTcpDiagnostic, TraceDiagnostic, ForegroundConsole, ProjectCompiler, RunUserDemo, PrivateExec, ProcessControl, CpuTelemetry, CpuLoad, CpuAdmin, GpuInventory, GpuCompute, Ipinfo, CursorAdmin, MouseAdmin };
+    enum class Image { HelloUser, Portcheck, Traceroute, Browser, KCurses, Help, KccUser, RunKcc, Ps, Threads, Kill, Suspend, Resume, Sleep, Yield, Netstats, Rxsnap, Cpustat, Cpuload, Cpumodel, Cpuquota, Cpuadapt, Gpuinfo, Gputri, Gpuscene, Gpucompute, Ipinfo, Gfxinfo, Logo, LogoWindow, Gfxinit, Gfxclear, Cursor, Mousedbg, Mousespace };
     enum class Format { Elf32I386 };
 
     struct Entry {
@@ -74,6 +74,8 @@ namespace kos::lib::system_bin {
                 ((e.capability == Capability::Ipinfo) != (e.image == Image::Ipinfo)) ||
                 (e.capability == Capability::Ipinfo && !Equal(e.name, "ipinfo")) ||
                 ((e.capability == Capability::CursorAdmin) != (e.image == Image::Cursor)) ||
+                ((e.capability == Capability::MouseAdmin) != (e.image == Image::Mousespace)) ||
+                (e.capability == Capability::MouseAdmin && !Equal(e.name, "mousespace")) ||
                 ((e.capability == Capability::ProcessControl) !=
                  (e.image == Image::Kill || e.image == Image::Suspend || e.image == Image::Resume)) ||
                 (e.capability == Capability::ProcessControl &&

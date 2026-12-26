@@ -356,90 +356,12 @@ void Shell::ExecuteCommand(const int8_t* command) {
         kos::lib::system_bin::Equal(prog, "gfxinfo") ||
         kos::lib::system_bin::Equal(prog, "gfxinit") ||
         kos::lib::system_bin::Equal(prog, "gfxclear") ||
-        kos::lib::system_bin::Equal(prog, "cursor")) {
+        kos::lib::system_bin::Equal(prog, "cursor") ||
+        kos::lib::system_bin::Equal(prog, "mousedbg") ||
+        kos::lib::system_bin::Equal(prog, "mousespace")) {
         (void)kos::sys::RunIsolatedCommand(argc, argv, nullptr, 0, nullptr, true);
         return;
     }
-
-    // Built-in: mousedbg [on|off] - dump raw mouse bytes (limited)
-    if (String::strcmp(prog, (const int8_t*)"mousedbg", 8) == 0 && (prog[8] == 0)) {
-        if (argc == 1) {
-            tty.Write("Usage: mousedbg [on|off]\n");
-            return;
-        }
-        // Use kernel global pointer (namespace ::kos)
-        if (!::kos::g_mouse_driver_ptr) { tty.Write("Mouse driver not initialized\n"); return; }
-        const int8_t* arg = argv[1];
-        if (String::strcmp(arg, (const int8_t*)"on", 2) == 0 && arg[2] == 0) {
-            ::kos::g_mouse_driver_ptr->EnableDebugDump(true);
-            tty.Write("Mouse debug dump enabled (prints ~96 bytes)\n");
-        } else if (String::strcmp(arg, (const int8_t*)"off", 3) == 0 && arg[3] == 0) {
-            ::kos::g_mouse_driver_ptr->EnableDebugDump(false);
-            tty.Write("Mouse debug dump disabled\n");
-        } else {
-            tty.Write("Usage: mousedbg [on|off]\n");
-        }
-        return;
-    }
-
-    // Built-in: mousespace [desktop_w desktop_h]
-    if (String::strcmp(prog, (const int8_t*)"mousespace", 10) == 0 && (prog[10] == 0)) {
-        if (!kos::gfx::IsAvailable()) {
-            tty.Write("Graphics mode not active\n");
-            return;
-        }
-
-        if (argc == 1) {
-            int w = 0, h = 0;
-            kos::ui::GetMouseDesktopSpace(w, h);
-            tty.Write("Mouse desktop space: ");
-            tty.WriteHex((uint32_t)w);
-            tty.Write("x");
-            tty.WriteHex((uint32_t)h);
-            tty.Write(" (hex)\n");
-            tty.Write("Usage: mousespace <desktop_w> <desktop_h>\n");
-            tty.Write("       mousespace auto\n");
-            return;
-        }
-
-        if (argc == 2 && String::strcmp(argv[1], (const int8_t*)"auto", 4) == 0 && argv[1][4] == 0) {
-            kos::ui::AutoCalibrateMouseDesktopSpace();
-            bool saved = kos::ui::SaveMouseDesktopSpaceConfig();
-            tty.Write(saved ? "Mouse desktop space auto-calibrated and saved\n"
-                            : "Mouse desktop space auto-calibrated (save failed)\n");
-            return;
-        }
-
-        if (argc < 3) {
-            tty.Write("Usage: mousespace <desktop_w> <desktop_h>\n");
-            tty.Write("       mousespace auto\n");
-            return;
-        }
-
-        uint32_t w = 0;
-        uint32_t h = 0;
-        for (int i = 0; argv[1][i]; ++i) {
-            if (argv[1][i] < '0' || argv[1][i] > '9') break;
-            w = w * 10u + (uint32_t)(argv[1][i] - '0');
-        }
-        for (int i = 0; argv[2][i]; ++i) {
-            if (argv[2][i] < '0' || argv[2][i] > '9') break;
-            h = h * 10u + (uint32_t)(argv[2][i] - '0');
-        }
-
-        if (w == 0 || h == 0) {
-            tty.Write("Invalid dimensions\n");
-            return;
-        }
-
-        kos::ui::SetMouseDesktopSpace((int)w, (int)h);
-        bool saved = kos::ui::SaveMouseDesktopSpaceConfig();
-        tty.Write(saved ? "Mouse desktop space updated and saved\n"
-                        : "Mouse desktop space updated (save failed)\n");
-        return;
-    }
-
-
 
     // Built-in: whoami
     if (String::strcmp(prog, (const int8_t*)"whoami", 6) == 0 && (prog[6] == 0)) {
@@ -795,9 +717,9 @@ void Shell::ExecuteCommand(const int8_t* command) {
     tty.Write("  gfxinit        - Preview graphics in a private logo window\n");
     tty.Write("  gfxclear [hex] - Preview color in a private window\n");
     tty.Write("  cursor [style] - Query cursor; change as root with --confirm\n");
-    tty.Write("  mousespace [w h]- Calibrate mouse to desktop resolution\n");
-    tty.Write("  mousespace auto - Auto calibrate mouse desktop space\n");
-    tty.Write("  mousedbg on/off- Dump raw mouse bytes (IRQ/POLL)\n");
+    tty.Write("  mousespace [w h]- Session calibration (root --confirm)\n");
+    tty.Write("  mousespace auto - Preview suggested mouse space\n");
+    tty.Write("  mousedbg       - Read-only mouse diagnostics\n");
         tty.Write("  lshw           - Hardware info: CPU, memory, display, network, audio, PCI\n");
     tty.Write("  reboot --confirm   - Reboot (root only)\n");
     tty.Write("  shutdown --confirm - Power off (root only)\n");

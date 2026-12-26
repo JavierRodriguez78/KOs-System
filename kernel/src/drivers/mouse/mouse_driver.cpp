@@ -377,16 +377,6 @@ void MouseDriver::ProcessByte(uint8_t b, uint8_t* buf, uint8_t& off, uint8_t sou
     // First byte of a packet must have the always-one bit 3 set.
     if (off == 0 && (b & MOUSE_SYNC_BIT) == 0) return;
 
-    if (dumpEnabled && dumpCount < 96) {
-        const char* hex = "0123456789ABCDEF";
-        char msg[20]; int i = 0;
-        const char* tag = (source == 1) ? "[MD] IRQ b=0x" : "[MD] POL b=0x";
-        while (*tag) msg[i++] = *tag++;
-        msg[i++] = hex[(b >> 4) & 0xF]; msg[i++] = hex[b & 0xF]; msg[i] = 0;
-        Logger::Log(msg);
-        if (++dumpCount == 96) { Logger::Log("[MD] dump complete"); dumpEnabled = false; }
-    }
-
     buf[off++] = b;
     if (off < packetSize) return;
     off = 0;
@@ -410,17 +400,6 @@ uint32_t MouseDriver::HandleInterrupt(uint32_t esp)
         return esp;
 
     uint8_t b = ps2.ReadData();
-#if KOS_INPUT_DEBUG
-    static int irq_count = 0;
-    if (irq_count < 5) {
-        const char* hx2 = "0123456789ABCDEF";
-        kos::lib::serial_write("[MOUSE-IRQ] b=0x");
-        kos::lib::serial_putc(hx2[(b >> 4) & 0xF]);
-        kos::lib::serial_putc(hx2[b & 0xF]);
-        kos::lib::serial_write("\n");
-        ++irq_count;
-    }
-#endif
     ProcessByte(b, buffer, offset, 1);
     return esp;
 }
