@@ -4,6 +4,7 @@
 #include <common/types.hpp>
 #include <process/thread.h>
 #include <process/sync.hpp>
+#include <process/pipe_catalog.hpp>
 
 using namespace kos::common;
 
@@ -29,6 +30,9 @@ namespace kos {
         // Pipe for inter-task communication
         class Pipe {
         private:
+            friend class PipeManager;
+            // Protected slots are not reachable through raw PipeAPI.
+            void ConfigureCatalogSlot(const char* slot_name, uint32_t capacity);
             uint32_t pipe_id;              // Unique pipe identifier
             char name[32];                 // Pipe name for identification
             uint32_t buffer_size;          // Maximum buffer size in bytes
@@ -97,6 +101,9 @@ namespace kos {
             uint32_t pipe_count;           // Number of active pipes
             uint32_t next_pipe_id;         // For generating unique pipe IDs
             Mutex* manager_mutex;          // Mutex for thread-safe access
+            PipeCatalog protected_catalog;
+            Pipe* protected_slots[KOS_PIPE_LIMIT]{}; // fixed pool, no alloc/free per command
+            bool protected_ready=false;
             
             // Internal helpers
             int FindPipeIndex(uint32_t pipe_id) const;
@@ -115,6 +122,12 @@ namespace kos {
             Pipe* FindPipe(uint32_t pipe_id) const;
             Pipe* FindPipe(const char* name) const;
             
+            // Session-owned metadata API; never returns a Pipe pointer to Ring 3.
+            void BeginProtectedSession(uint32_t uid);
+            uint32_t ProtectedEpoch(uint32_t uid);
+            int32_t ProtectedChange(uint32_t uid,uint32_t epoch,uint32_t op,const kos_pipe_request_t& r);
+            int32_t ProtectedList(uint32_t uid,uint32_t epoch,kos_pipe_snapshot_t& out);
+
             // System operations
             void CloseAllPipes();
             void PrintAllPipes() const;

@@ -1282,6 +1282,17 @@ int32_t Scheduler::SubmitWebRendererReply(const char* bytes, uint32_t count) {
     return result;
 }
 
+bool Scheduler::GetCurrentPipeSession(uint32_t& uid,uint32_t& epoch) {
+    const auto flags=Lock();
+    const auto* actor=GetCurrentTask();
+    bool found=false;
+    if(actor&&user_context(actor))for(const auto& item:user_completions){
+        if(item.child!=actor->task_id||item.exited||item.cancelled||item.reaped||item.faulted)continue;
+        uid=item.context.uid;epoch=item.context.pipe_epoch;found=epoch!=0;break;
+    }
+    Unlock(flags);return found;
+}
+
 WebIpcRole Scheduler::GetWebIpcRole(uint32_t& self, uint32_t& generation, uint32_t& channel) {
     const auto flags = Lock();
     const auto* task = GetCurrentTask();

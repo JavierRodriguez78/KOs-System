@@ -178,3 +178,8 @@ static_assert(Resolve("/bin/hdainfo.uelf", true).entry->capability == Capability
 static_assert(Resolve("hdatone", false).entry->image == Image::HdaTone);
 static_assert(Resolve("/bin/hdatone.uelf", true).entry->capability == Capability::None);
 static_assert(Resolve("/home/users/root/hdatone.uelf", true).match == Match::Missing);
+
+static_assert(Resolve("pipes",false).entry->image==Image::Pipes);
+static_assert(Resolve("/bin/mkpipe.uelf",true).entry->capability==Capability::None);
+static_assert(Resolve("rmpipe",false).entry->image==Image::Rmpipe);
+static_assert(Resolve("/home/users/root/mkpipe.uelf",true).match==Match::Missing);

@@ -39,3 +39,6 @@ KOS_SYSTEM_BIN("mousedbg", "/bin/mousedbg.uelf", "", "", 1, None, Mousedbg, Alwa
 KOS_SYSTEM_BIN("mousespace", "/bin/mousespace.uelf", "", "", 1, MouseAdmin, Mousespace, AlwaysEnabled)
 KOS_SYSTEM_BIN("hdainfo", "/bin/hdainfo.uelf", "", "", 1, None, HdaInfo, AlwaysEnabled)
 KOS_SYSTEM_BIN("hdatone", "/bin/hdatone.uelf", "", "", 1, None, HdaTone, AlwaysEnabled)
+KOS_SYSTEM_BIN("pipes", "/bin/pipes.uelf", "", "", 1, None, Pipes, AlwaysEnabled)
+KOS_SYSTEM_BIN("mkpipe", "/bin/mkpipe.uelf", "", "", 1, None, Mkpipe, AlwaysEnabled)
+KOS_SYSTEM_BIN("rmpipe", "/bin/rmpipe.uelf", "", "", 1, None, Rmpipe, AlwaysEnabled)

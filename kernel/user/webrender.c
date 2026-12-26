@@ -465,7 +465,7 @@ static int confined(void) {
         KOS_SC_TCP_CONNECT_IPV4, KOS_SC_TCP_LISTEN_IPV4, KOS_SC_ENTROPY, KOS_SC_TRUSTED_UTC,
         KOS_SC_PROCESS_LIST, KOS_SC_PROCESS_CONTROL, KOS_SC_EXEC_REQUEST, KOS_SC_NET_INFO,
         KOS_SC_CURSOR_CONTROL, KOS_SC_MOUSE_INFO, KOS_SC_MOUSE_CALIBRATE,
-        KOS_SC_AUDIO_DEVICE_INFO, KOS_SC_WEB_IPC_OPEN, 65535u
+        KOS_SC_AUDIO_DEVICE_INFO, KOS_SC_PIPE_CATALOG, KOS_SC_WEB_IPC_OPEN, 65535u
     };
     for (unsigned i = 0; i < sizeof denied / sizeof *denied; ++i)
         if (call(denied[i], 0, 0, 0) != KOS_SC_E_ACCESS) return 0;

@@ -117,3 +117,7 @@ back to DHCP/default settings.
   invalid arguments, playback, cancellation and reopening. An isolated WAV
   capture verifies 700 Hz and requested peak amplitude, with no host audio.
   No physical hardware result is claimed.
+
+* `ring3-pipe-bin-test` tests installed pipe catalog applets, exact name and
+  capacity limits, replacement denial, session switching, direct invalid ABI
+  requests and fixed-slot reuse in QEMU 1/4 vCPU.

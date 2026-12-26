@@ -59,10 +59,7 @@ struct ThreadedCommandContext {
 
 // Individual command thread implementations
 extern "C" void cmd_help_thread();
-extern "C" void cmd_pipes_thread();
 extern "C" void cmd_tasks_thread();
-extern "C" void cmd_mkpipe_thread();
-extern "C" void cmd_rmpipe_thread();
 
 ThreadedShell::ThreadedShell() 
     : input_buffer_pos(0), shell_thread_id(0), command_count(0),
@@ -394,9 +391,9 @@ void ThreadedShell::RunCommandLine() {
         TTY::Write("  resume <id>    - Resume authorized Ring 3 process\n");
         TTY::Write("  sleep <ms>     - Wait 0..60000 ms in Ring 3\n");
         TTY::Write("\nPipe Commands:\n");
-        TTY::Write("  pipes          - Show all active pipes (threaded)\n");
-        TTY::Write("  mkpipe <name>  - Create a new pipe (threaded)\n");
-        TTY::Write("  rmpipe <name>  - Remove a pipe (threaded)\n");
+        TTY::Write("  pipes          - List own session pipes (Ring 3)\n");
+        TTY::Write("  mkpipe <name>  - Create bounded session pipe\n");
+        TTY::Write("  rmpipe <name>  - Remove own pipe\n");
         TTY::Write("\nMessage Queue Commands:\n");
         TTY::Write("  mqueues        - Show all active message queues\n");
         TTY::Write("  mkmq <n> [m] [s]- Create message queue\n");
@@ -438,7 +435,10 @@ void ThreadedShell::RunCommandLine() {
         kos::lib::system_bin::Equal(command, "mousedbg") ||
         kos::lib::system_bin::Equal(command, "mousespace") ||
         kos::lib::system_bin::Equal(command, "hdainfo") ||
-        kos::lib::system_bin::Equal(command, "hdatone")) {
+        kos::lib::system_bin::Equal(command, "hdatone") ||
+        kos::lib::system_bin::Equal(command, "pipes") ||
+        kos::lib::system_bin::Equal(command, "mkpipe") ||
+        kos::lib::system_bin::Equal(command, "rmpipe")) {
         (void)kos::sys::RunIsolatedCommand(argc, argv, nullptr, 0, nullptr, !queued_command);
         return;
     }
@@ -757,12 +757,6 @@ void* ThreadedShell::GetCommandEntryPoint(const char* command) {
     // Map commands to thread entry points
     if (String::strcmp((const int8_t*)command, (const int8_t*)"help", 4) == 0) {
         return (void*)cmd_help_thread;
-    } else if (String::strcmp((const int8_t*)command, (const int8_t*)"pipes", 5) == 0) {
-        return (void*)cmd_pipes_thread;
-    } else if (String::strcmp((const int8_t*)command, (const int8_t*)"mkpipe", 6) == 0) {
-        return (void*)cmd_mkpipe_thread;
-    } else if (String::strcmp((const int8_t*)command, (const int8_t*)"rmpipe", 6) == 0) {
-        return (void*)cmd_rmpipe_thread;
     }
     
     return nullptr; // Unknown command
@@ -856,9 +850,9 @@ extern "C" void cmd_help_thread() {
     TTY::Write("  resume <id>    - Resume authorized Ring 3 process\n");
     TTY::Write("  sleep <ms>     - Wait 0..60000 ms in Ring 3\n");
     TTY::Write("\nPipe Commands:\n");
-    TTY::Write("  pipes          - Show all active pipes (threaded)\n");
-    TTY::Write("  mkpipe <name>  - Create a new pipe (threaded)\n");
-    TTY::Write("  rmpipe <name>  - Remove a pipe (threaded)\n");
+    TTY::Write("  pipes          - List own session pipes (Ring 3)\n");
+    TTY::Write("  mkpipe <name>  - Create bounded session pipe\n");
+    TTY::Write("  rmpipe <name>  - Remove own pipe\n");
     TTY::Write("\nMessage Queue Commands:\n");
     TTY::Write("  mqueues        - Show all active message queues\n");
     TTY::Write("  mkmq <n> [m] [s]- Create message queue\n");
@@ -871,40 +865,6 @@ extern "C" void cmd_help_thread() {
     TTY::Write("  logo32         - Show the KOs logo in a window\n");
     TTY::Write("\nAll commands now execute as independent threads!\n");
     
-    SchedulerAPI::ExitThread();
-}
-
-extern "C" void cmd_pipes_thread() {
-    if (g_pipe_manager) {
-        g_pipe_manager->PrintAllPipes();
-    } else {
-        TTY::Write("Pipe manager not available\n");
-    }
-    SchedulerAPI::ExitThread();
-}
-
-// Additional command thread implementations
-
-extern "C" void cmd_mkpipe_thread() {
-    // Create pipe (simplified - would need argument parsing)
-    uint32_t pipe_id = PipeAPI::CreatePipe("demo-pipe", 1024, 16);
-    if (pipe_id) {
-        TTY::Write("Created pipe: demo-pipe (ID: ");
-        TTY::WriteHex(pipe_id);
-        TTY::Write(")\n");
-    } else {
-        TTY::Write("Failed to create pipe\n");
-    }
-    SchedulerAPI::ExitThread();
-}
-
-extern "C" void cmd_rmpipe_thread() {
-    // Remove pipe (simplified)
-    if (PipeAPI::DestroyPipe("demo-pipe")) {
-        TTY::Write("Removed pipe: demo-pipe\n");
-    } else {
-        TTY::Write("Failed to remove pipe or pipe not found\n");
-    }
     SchedulerAPI::ExitThread();
 }
 
