@@ -522,6 +522,17 @@ silently succeeding.
   pointers or file access. Applies to the current session, not a persistent profile.
   The renderer denies both operations.
 
+### Session pipe catalog (106)
+`KOS_SC_PIPE_CATALOG`: EBX operation (1 list, 2 create, 3 remove), ECX
+user pointer, EDX exact size (296-byte zeroed snapshot for list, 40-byte
+request for create/remove). Input size is exact; name must be NUL-terminated
+and zero-padded. Creation accepts 256..8192 bytes; removal requires zero.
+The kernel uses immutable authenticated uid and login epoch, not caller
+arguments. No foreign session or raw kernel pipe can be accessed even by
+root. Eight fixed reusable slots; existing, missing and full return
+-17, -2 and -28. Stale or unauthorized session returns -13. Data-plane
+operations are not provided here. Renderer policy denies the syscall.
+
 ### KOs Browser and its renderer (128–131, #171)
 
 The channel between the verified browser and the isolated renderer the

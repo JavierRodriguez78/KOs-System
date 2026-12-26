@@ -360,7 +360,10 @@ void Shell::ExecuteCommand(const int8_t* command) {
         kos::lib::system_bin::Equal(prog, "mousedbg") ||
         kos::lib::system_bin::Equal(prog, "mousespace") ||
         kos::lib::system_bin::Equal(prog, "hdainfo") ||
-        kos::lib::system_bin::Equal(prog, "hdatone")) {
+        kos::lib::system_bin::Equal(prog, "hdatone") ||
+        kos::lib::system_bin::Equal(prog, "pipes") ||
+        kos::lib::system_bin::Equal(prog, "mkpipe") ||
+        kos::lib::system_bin::Equal(prog, "rmpipe")) {
         (void)kos::sys::RunIsolatedCommand(argc, argv, nullptr, 0, nullptr, true);
         return;
     }
@@ -429,100 +432,6 @@ void Shell::ExecuteCommand(const int8_t* command) {
         if (argc != 1) { tty.Write("Usage: yield\n"); return; }
         SchedulerAPI::YieldThread();
         tty.Write("yield: shell resumed\n");
-        return;
-    }
-
-    // Built-in: pipes command (show all pipes)
-    if (String::strcmp(prog, (const int8_t*)"pipes", 5) == 0 &&
-        (prog[5] == 0)) {
-        if (g_pipe_manager) {
-            g_pipe_manager->PrintAllPipes();
-        } else {
-            tty.Write("Pipe manager not initialized\n");
-        }
-        return;
-    }
-
-    // Built-in: mkpipe command (create pipe)
-    if (String::strcmp(prog, (const int8_t*)"mkpipe", 6) == 0 &&
-        (prog[6] == ' ' || prog[6] == 0)) {
-        if (prog[6] == 0) {
-            tty.Write("Usage: mkpipe <name> [buffer_size]\n");
-            return;
-        }
-        
-        // Find pipe name
-        const int8_t* name_start = prog + 7;
-        while (*name_start == ' ') name_start++; // Skip spaces
-        
-        if (*name_start == 0) {
-            tty.Write("Usage: mkpipe <name> [buffer_size]\n");
-            return;
-        }
-        
-        // Find end of name
-        const int8_t* name_end = name_start;
-        while (*name_end && *name_end != ' ') name_end++;
-        
-        // Extract name
-        char pipe_name[32];
-        int name_len = name_end - name_start;
-        if (name_len >= sizeof(pipe_name)) name_len = sizeof(pipe_name) - 1;
-        for (int i = 0; i < name_len; i++) {
-            pipe_name[i] = name_start[i];
-        }
-        pipe_name[name_len] = 0;
-        
-        uint32_t pipe_id = PipeAPI::CreatePipe(pipe_name);
-        if (pipe_id) {
-            tty.Write("Created pipe: ");
-            tty.Write(pipe_name);
-            tty.Write(" (ID: ");
-            tty.WriteHex(pipe_id);
-            tty.Write(")\n");
-        } else {
-            tty.Write("Failed to create pipe\n");
-        }
-        return;
-    }
-
-    // Built-in: rmpipe command (remove pipe)
-    if (String::strcmp(prog, (const int8_t*)"rmpipe", 6) == 0 &&
-        (prog[6] == ' ' || prog[6] == 0)) {
-        if (prog[6] == 0) {
-            tty.Write("Usage: rmpipe <name>\n");
-            return;
-        }
-        
-        // Find pipe name
-        const int8_t* name_start = prog + 7;
-        while (*name_start == ' ') name_start++; // Skip spaces
-        
-        if (*name_start == 0) {
-            tty.Write("Usage: rmpipe <name>\n");
-            return;
-        }
-        
-        // Find end of name
-        const int8_t* name_end = name_start;
-        while (*name_end && *name_end != ' ') name_end++;
-        
-        // Extract name
-        char pipe_name[32];
-        int name_len = name_end - name_start;
-        if (name_len >= sizeof(pipe_name)) name_len = sizeof(pipe_name) - 1;
-        for (int i = 0; i < name_len; i++) {
-            pipe_name[i] = name_start[i];
-        }
-        pipe_name[name_len] = 0;
-        
-        if (PipeAPI::DestroyPipe(pipe_name)) {
-            tty.Write("Removed pipe: ");
-            tty.Write(pipe_name);
-            tty.Write("\n");
-        } else {
-            tty.Write("Failed to remove pipe or pipe not found\n");
-        }
         return;
     }
 
@@ -736,9 +645,9 @@ void Shell::ExecuteCommand(const int8_t* command) {
         tty.Write("  suspend <id>   - Suspend authorized Ring 3 process\n");
         tty.Write("  resume <id>    - Resume authorized Ring 3 process\n");
         tty.Write("  sleep <ms>     - Wait 0..60000 ms in Ring 3\n");
-        tty.Write("  pipes          - Show all active pipes\n");
-        tty.Write("  mkpipe <name>  - Create a new pipe\n");
-        tty.Write("  rmpipe <name>  - Remove a pipe\n");
+        tty.Write("  pipes          - List own session pipes (Ring 3)\n");
+        tty.Write("  mkpipe <name>  - Create bounded session pipe\n");
+        tty.Write("  rmpipe <name>  - Remove own pipe\n");
         tty.Write("  mqueues        - Show all active message queues\n");
         tty.Write("  mkmq <n> [m] [s]- Create message queue\n");
         tty.Write("  rmmq <name>    - Remove message queue\n");
