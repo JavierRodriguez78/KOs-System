@@ -1,0 +1,33 @@
+# Test262 runs that KOs's JavaScript engine fails (tools/js_test262.py).
+# All are failures of QuickJS 2026-06-04 itself: they are listed in its
+# test262_errors.txt. The bundled engine and KOs's C library add none.
+
+# Annex B: a call as an assignment target is a runtime ReferenceError on the
+# web; QuickJS rejects it early as a SyntaxError.
+test/annexB/language/expressions/assignmenttargettype/callexpression-as-for-in-lhs.js sloppy
+test/annexB/language/expressions/assignmenttargettype/callexpression-as-for-of-lhs.js sloppy
+test/annexB/language/expressions/assignmenttargettype/callexpression-in-compound-assignment.js sloppy
+test/annexB/language/expressions/assignmenttargettype/callexpression-in-postfix-update.js sloppy
+test/annexB/language/expressions/assignmenttargettype/callexpression-in-prefix-update.js sloppy
+test/annexB/language/expressions/assignmenttargettype/callexpression.js sloppy
+test/annexB/language/expressions/assignmenttargettype/cover-callexpression-and-asyncarrowhead.js sloppy
+
+# A reference inside `with` is resolved again after the right-hand side
+# changes the object, instead of once before it.
+test/language/expressions/assignment/S11.13.1_A6_T1.js sloppy
+test/language/expressions/assignment/S11.13.1_A6_T2.js sloppy
+test/language/expressions/compound-assignment/S11.13.2_A6.10_T1.js sloppy
+test/language/expressions/compound-assignment/S11.13.2_A6.11_T1.js sloppy
+test/language/expressions/compound-assignment/S11.13.2_A6.1_T1.js sloppy
+test/language/expressions/compound-assignment/S11.13.2_A6.2_T1.js sloppy
+test/language/expressions/compound-assignment/S11.13.2_A6.3_T1.js sloppy
+test/language/expressions/compound-assignment/S11.13.2_A6.4_T1.js sloppy
+test/language/expressions/compound-assignment/S11.13.2_A6.5_T1.js sloppy
+test/language/expressions/compound-assignment/S11.13.2_A6.6_T1.js sloppy
+test/language/expressions/compound-assignment/S11.13.2_A6.7_T1.js sloppy
+test/language/expressions/compound-assignment/S11.13.2_A6.8_T1.js sloppy
+test/language/expressions/compound-assignment/S11.13.2_A6.9_T1.js sloppy
+
+# Strict code assigning to a global deleted during the assignment succeeds
+# instead of throwing ReferenceError.
+test/language/identifier-resolution/assign-to-global-undefined.js strict

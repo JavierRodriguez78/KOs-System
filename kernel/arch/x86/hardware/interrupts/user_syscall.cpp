@@ -4,6 +4,7 @@
 #include <arch/x86/hardware/interrupts/interrupt_frame.hpp>
 #include <kos/user_syscall.h>
 #include <kos/web_renderer.h>
+#include <process/web_render_channel.hpp>
 #include <kos/user_net.h>
 #include <kos/e1000_stats.h>
 #include <kos/cpu_sample.h>
@@ -36,6 +37,7 @@
 #include <kos/graphics_control.h>
 #include <ui/cursor.hpp>
 #include <ui/input.hpp>
+#include <process/pipe.hpp>
 #include <ui/app_gfx.hpp>
 #include <graphics/gpu_accel.hpp>
 #include <lib/user_gfx3d.hpp>
@@ -129,6 +131,11 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
                 result = scheduler->SubmitWebRendererReply(reply, sizeof(reply));
                 break;
             }
+            // KOs Browser and its isolated renderer (#171): the role decides
+            case KOS_SC_WEB_IPC_OPEN: case KOS_SC_WEB_IPC_SEND:
+            case KOS_SC_WEB_IPC_RECV: case KOS_SC_WEB_IPC_FRAME:
+                result = process::web_ipc::Dispatch(op, frame.ebx, frame.ecx, frame.edx);
+                break;
             case KOS_SC_GET_ABI_INFO:
                 result = DescribeAbi(frame.ebx, frame.ecx, frame.edx);
                 break;
@@ -165,6 +172,26 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
             case KOS_SC_FILE_RENAME: case KOS_SC_FILE_REMOVE:
                 result = kos::lib::DispatchUserFileIo(op, frame.ebx, frame.ecx, frame.edx);
                 break;
+            case KOS_SC_PIPE_CATALOG: {
+                uint32_t uid=0xffffffffu,epoch=0;
+                if(!scheduler->GetCurrentPipeSession(uid,epoch)){result=KOS_SC_E_ACCESS;break;}
+                auto* manager=kos::process::g_pipe_manager;
+                if(!manager){result=KOS_SC_E_UNAVAILABLE;break;}
+                if(frame.ebx==KOS_PIPE_LIST){
+                    kos_pipe_snapshot_t snapshot{};
+                    if(frame.edx!=sizeof(snapshot)){result=KOS_SC_E_ARGUMENT;break;}
+                    if(uaccess::CheckWritable(frame.ecx,sizeof(snapshot))!=uaccess::Result::Ok){result=KOS_SC_E_ADDRESS;break;}
+                    result=manager->ProtectedList(uid,epoch,snapshot);
+                    if(result==KOS_SC_OK&&uaccess::CopyToUser(frame.ecx,&snapshot,sizeof(snapshot),sizeof(snapshot))!=uaccess::Result::Ok)
+                        result=KOS_SC_E_ADDRESS;
+                }else if(frame.ebx==KOS_PIPE_CREATE||frame.ebx==KOS_PIPE_REMOVE){
+                    kos_pipe_request_t request{};
+                    if(frame.edx!=sizeof(request)){result=KOS_SC_E_ARGUMENT;break;}
+                    if(uaccess::CopyFromUser(&request,sizeof(request),frame.ecx,sizeof(request))!=uaccess::Result::Ok){result=KOS_SC_E_ADDRESS;break;}
+                    result=manager->ProtectedChange(uid,epoch,frame.ebx,request);
+                }else result=KOS_SC_E_ARGUMENT;
+                break;
+            }
             case KOS_SC_MOUSE_INFO: {
                 if(frame.ecx!=sizeof(kos_mouse_info_t)||frame.edx){result=KOS_SC_E_ARGUMENT;break;}
                 const auto info=kos::ui::MouseInfo();

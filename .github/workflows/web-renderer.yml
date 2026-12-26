@@ -17,6 +17,39 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.run_attempt == 1 }}
 
 jobs:
+  # KOs Browser's JavaScript engine (#162, kernel/docs/browser-js.md): the
+  # renderer's exact i386 build of QuickJS, run on the host
+  javascript-engine:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Start CI phase budget
+        run: |
+          echo "KOS_CI_EVIDENCE_DIR=$RUNNER_TEMP/kos-ci-evidence" >> "$GITHUB_ENV"
+          echo "KOS_CI_JOB_DEADLINE=$(($(date +%s)+1080))" >> "$GITHUB_ENV"
+      # Test262 at QuickJS's pinned revision, checked against its SHA-256
+      - name: Restore Test262
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/kos-test262/test262-5c8206929d81b2d3d727ca6aac56c18358c8d790.tar.gz
+          key: test262-5c8206929d81b2d3d727ca6aac56c18358c8d790
+      - name: Script finder, Math accuracy and Test262
+        run: |
+          set -o pipefail
+          python3 -B tools/ci_phase.py build host-compile --limit 1m -- python3 -B tools/ci_compile.py gcc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -I kernel/include -I kernel/user tools/tests/webrender_js_scan_test.c kernel/user/webrender_js.c -o "$RUNNER_TEMP/webrender-js-scan"
+          python3 -B tools/ci_phase.py test host-test --limit 1m -- "$RUNNER_TEMP/webrender-js-scan"
+          python3 -B tools/ci_phase.py test js_math_test --limit 4m -- python3 -B tools/js_math_test.py
+          python3 -B tools/ci_phase.py test js_test262 --limit 10m -- python3 -B tools/js_test262.py --jobs 4
+      - name: Publish CI phase evidence
+        if: always()
+        timeout-minutes: 3
+        uses: ./.github/actions/ci-evidence
+        with:
+          name: ci-evidence-javascript-engine
+
   isolated-renderer:
     runs-on: ubuntu-24.04
     timeout-minutes: 45

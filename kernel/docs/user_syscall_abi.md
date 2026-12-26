@@ -521,3 +521,29 @@ silently succeeding.
   foreground root mousespace executable and the same active login epoch; no raw
   pointers or file access. Applies to the current session, not a persistent profile.
   The renderer denies both operations.
+
+### Session pipe catalog (106)
+`KOS_SC_PIPE_CATALOG`: EBX operation (1 list, 2 create, 3 remove), ECX
+user pointer, EDX exact size (296-byte zeroed snapshot for list, 40-byte
+request for create/remove). Input size is exact; name must be NUL-terminated
+and zero-padded. Creation accepts 256..8192 bytes; removal requires zero.
+The kernel uses immutable authenticated uid and login epoch, not caller
+arguments. No foreign session or raw kernel pipe can be accessed even by
+root. Eight fixed reusable slots; existing, missing and full return
+-17, -2 and -28. Stale or unauthorized session returns -13. Data-plane
+operations are not provided here. Renderer policy denies the syscall.
+
+### KOs Browser and its renderer (128–131, #171)
+
+The channel between the verified browser and the isolated renderer the
+kernel starts for each of its documents
+([browser-renderer-ipc.md](browser-renderer-ipc.md), `<kos/web_render_ipc.h>`).
+The caller's role decides what each opcode does. Every other process gets
+E_ACCESS.
+
+| Opcode | Browser | Renderer |
+| --- | --- | --- |
+| 128, WEB_IPC_OPEN | 0, 0, 0: a new document; returns its generation (> 0). E_CAPACITY if two browsers already hold the channels | E_ACCESS |
+| 129, WEB_IPC_SEND | message, bytes, 0: queued (at most 2 in flight); E_AGAIN when full; E_UNAVAILABLE if the renderer ended | the same, the other way |
+| 130, WEB_IPC_RECV | buffer, capacity, 0: returns the message's bytes; E_AGAIN when there is none; E_UNAVAILABLE if the renderer ended | the same; E_CANCELLED once a newer document replaced it |
+| 131, WEB_IPC_FRAME | pixels, capacity, info (16 bytes): takes the pending frame; E_AGAIN when there is none | pixels, width << 16 \| height, sequence: hands over one frame (at most 1280 × 800); E_AGAIN while the previous one is still pending |

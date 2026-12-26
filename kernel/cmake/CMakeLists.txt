@@ -1285,7 +1285,7 @@ add_custom_command(OUTPUT "${KOS_PRESENT_LOGO}"
     DEPENDS "${KOS_INCLUDE_DIR}/common/logo.h" "${KOS_ROOT_DIR}/../tools/presentation_logo.py"
     VERBATIM)
 add_custom_target(presentation-logo DEPENDS "${KOS_PRESENT_LOGO}")
-foreach(demo IN ITEMS gfxinfo logo logo32 gfxinit gfxclear cursor mousedbg mousespace)
+foreach(demo IN ITEMS gfxinfo logo logo32 gfxinit gfxclear cursor mousedbg mousespace pipes mkpipe rmpipe)
     add_library(${demo}_isolated OBJECT ${KOS_ROOT_DIR}/user/${demo}.c)
     target_include_directories(${demo}_isolated PRIVATE ${KOS_INCLUDE_DIR} ${CMAKE_CURRENT_BINARY_DIR})
     target_compile_options(${demo}_isolated PRIVATE ${KOS_GFX_DEMO_CFLAGS} -Wall -Wextra -Werror)
@@ -1315,18 +1315,60 @@ add_library(browser_image_decoder OBJECT ${KOS_ROOT_DIR}/user/web_image.c)
 target_include_directories(browser_image_decoder PRIVATE
     ${KOS_INCLUDE_DIR} ${KOS_ROOT_DIR}/application/ogg/shim)
 target_compile_options(browser_image_decoder PRIVATE ${KOS_GFX_DEMO_CFLAGS} -Wall -Wextra -Werror)
+# The browser's chrome and network: it never parses HTML or CSS (#171)
 add_library(browser_isolated OBJECT
     ${KOS_ROOT_DIR}/user/browser_offline.c ${KOS_ROOT_DIR}/user/web_url.c
+    ${KOS_SRC_DIR}/graphics/font8x8_basic.cpp)
+target_include_directories(browser_isolated PRIVATE ${KOS_INCLUDE_DIR})
+target_compile_options(browser_isolated PRIVATE ${KOS_GFX_DEMO_CFLAGS} -Wall -Wextra -Werror)
+# The bundled QuickJS for the renderer's scripts (#162, kernel/docs/browser-js.md):
+# built freestanding from the pinned archive in kernel/vendor/quickjs, checked
+# against its SHA-256 here, with KOs's own libc and libm; nothing is downloaded.
+set(KOS_JS_DIR "${CMAKE_CURRENT_BINARY_DIR}/kosjs")
+set(KOS_JS_ARCHIVE "${KOS_ROOT_DIR}/vendor/quickjs/quickjs-2026-06-04.tar.xz")
+set(KOS_JS_LIB "${KOS_JS_DIR}/libkosjs.a")
+file(GLOB KOS_JS_LIBC_HEADERS "${KOS_ROOT_DIR}/user/js_libc/*.h" "${KOS_ROOT_DIR}/user/js_libc/sys/*.h")
+add_custom_command(OUTPUT "${KOS_JS_LIB}"
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/kos_js_lib.py" "${KOS_JS_ARCHIVE}" "${KOS_JS_DIR}"
+            --cc "${CMAKE_C_COMPILER}"
+    DEPENDS "${KOS_JS_ARCHIVE}" "${KOS_ROOT_DIR}/../tools/kos_js_lib.py" ${KOS_JS_LIBC_HEADERS}
+            "${KOS_ROOT_DIR}/user/js_runtime.c" "${KOS_ROOT_DIR}/user/js_runtime.h"
+            "${KOS_ROOT_DIR}/user/js_math.c" "${KOS_ROOT_DIR}/user/js_page.c" "${KOS_ROOT_DIR}/user/js_page.h"
+    COMMENT "Building the bundled QuickJS (freestanding i386)"
+    VERBATIM)
+add_custom_target(kos_js_lib DEPENDS "${KOS_JS_LIB}")
+# Its renderer (#171, phase 2): one isolated process per document, started by
+# the kernel from this embedded image (process/web_render_channel.cpp), with
+# no files, network, window or console. It runs the page's scripts (#162).
+add_library(webrender_isolated OBJECT
+    ${KOS_ROOT_DIR}/user/webrender.c ${KOS_ROOT_DIR}/user/webrender_js.c
+    ${KOS_ROOT_DIR}/user/tls_compiler_rt.c ${KOS_ROOT_DIR}/user/web_url.c
     ${KOS_ROOT_DIR}/user/web_dom.c ${KOS_ROOT_DIR}/user/web_utf8.c
     ${KOS_ROOT_DIR}/user/web_css.c ${KOS_ROOT_DIR}/user/web_layout.c
     ${KOS_ROOT_DIR}/user/web_font.c ${KOS_ROOT_DIR}/user/web_assets.c
     ${KOS_SRC_DIR}/graphics/font8x8_basic.cpp)
-target_include_directories(browser_isolated PRIVATE ${KOS_INCLUDE_DIR})
+target_include_directories(webrender_isolated PRIVATE ${KOS_INCLUDE_DIR})
 # Web pages (#171) are larger than the built-in ones: these budgets apply to
-# every object of the browser (web_dom.h, web_layout.h)
-target_compile_definitions(browser_isolated PRIVATE WEB_DOM_INPUT_MAX=262144u WEB_DOM_NODE_MAX=4096u
+# every object of the renderer (web_dom.h, web_layout.h)
+target_compile_definitions(webrender_isolated PRIVATE WEB_DOM_INPUT_MAX=262144u WEB_DOM_NODE_MAX=4096u
     WEB_DOM_TEXT_MAX=65000u WEB_PAINT_LIMIT=24576u)
-target_compile_options(browser_isolated PRIVATE ${KOS_GFX_DEMO_CFLAGS} -Wall -Wextra -Werror)
+target_compile_options(webrender_isolated PRIVATE ${KOS_GFX_DEMO_CFLAGS} -Wall -Wextra -Werror)
+set(demo webrender)
+set(KOS_DEMO_ELF "${CMAKE_CURRENT_BINARY_DIR}/webrender-user.elf")
+set(KOS_DEMO_EMBED "${CMAKE_CURRENT_BINARY_DIR}/webrender-user-embedded.S")
+add_custom_command(OUTPUT "${KOS_DEMO_ELF}"
+    COMMAND "${CMAKE_LINKER}" -m elf_i386 --gc-sections -z max-page-size=0x1000 --build-id=none
+            -T "${KOS_ROOT_DIR}/user/user_i386.ld" -o "${KOS_DEMO_ELF}"
+            $<TARGET_OBJECTS:gfx_demo_runtime> $<TARGET_OBJECTS:webrender_isolated>
+            $<TARGET_OBJECTS:browser_image_decoder> "${KOS_JS_LIB}"
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/kos_tls_lib.py" --check-elf "${KOS_DEMO_ELF}" "${KOS_JS_DIR}"
+    DEPENDS webrender_isolated gfx_demo_runtime browser_image_decoder kos_js_lib "${KOS_JS_LIB}"
+            $<TARGET_OBJECTS:webrender_isolated> $<TARGET_OBJECTS:gfx_demo_runtime>
+            $<TARGET_OBJECTS:browser_image_decoder> "${KOS_ROOT_DIR}/user/user_i386.ld"
+    COMMAND_EXPAND_LISTS VERBATIM)
+configure_file("${KOS_ROOT_DIR}/user/gfx_demo_embedded.S.in" "${KOS_DEMO_EMBED}" @ONLY)
+set_source_files_properties("${KOS_DEMO_EMBED}" PROPERTIES OBJECT_DEPENDS "${KOS_DEMO_ELF}")
+target_sources(kernel_objs PRIVATE "${KOS_DEMO_EMBED}")
 # The browser's network (#171): HTTP and TLS 1.3 over the bundled Mbed TLS,
 # compiled as ipinfo's TLS client is, with the same pinned Mozilla roots
 set(KOS_BROWSER_NET_OBJ_DIR "${CMAKE_CURRENT_BINARY_DIR}/browser-net-obj")
@@ -1360,11 +1402,11 @@ add_custom_command(OUTPUT "${KOS_DEMO_ELF}"
     COMMAND "${CMAKE_C_COMPILER}" -m32 -c "${KOS_BROWSER_ROOTS_S}" -o "${KOS_BROWSER_NET_OBJ_DIR}/roots.o"
     COMMAND "${CMAKE_LINKER}" -m elf_i386 --gc-sections -z max-page-size=0x1000 --build-id=none
             -T "${KOS_ROOT_DIR}/user/user_i386.ld" -o "${KOS_DEMO_ELF}"
-            $<TARGET_OBJECTS:gfx_demo_runtime> $<TARGET_OBJECTS:browser_isolated> $<TARGET_OBJECTS:browser_image_decoder>
+            $<TARGET_OBJECTS:gfx_demo_runtime> $<TARGET_OBJECTS:browser_isolated>
             ${KOS_BROWSER_NET_OBJS} "${KOS_BROWSER_NET_OBJ_DIR}/roots.o" --start-group "${KOS_TLS_LIB}" --end-group
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/kos_tls_lib.py" --check-elf "${KOS_DEMO_ELF}" "${KOS_TLS_DIR}"
-    DEPENDS browser_isolated gfx_demo_runtime browser_image_decoder
-            $<TARGET_OBJECTS:browser_image_decoder> $<TARGET_OBJECTS:browser_isolated>
+    DEPENDS browser_isolated gfx_demo_runtime
+            $<TARGET_OBJECTS:browser_isolated>
             $<TARGET_OBJECTS:gfx_demo_runtime> "${KOS_ROOT_DIR}/user/user_i386.ld"
             ${KOS_BROWSER_NET_OBJS} "${KOS_TLS_LIB}" "${KOS_USER_CA_KCA}" "${KOS_BROWSER_ROOTS_S}"
     COMMAND_EXPAND_LISTS VERBATIM)
@@ -2222,6 +2264,12 @@ add_custom_target(ring3-ipinfo-view-test
             -o "${CMAKE_CURRENT_BINARY_DIR}/ipinfo-view-test"
     COMMAND "${CMAKE_CURRENT_BINARY_DIR}/ipinfo-view-test"
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ipinfo_view_qemu_test.py" "${ISO_OUT}" "${KOS_SEED}"
+    DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+
+add_custom_target(ring3-pipe-bin-test
+    COMMAND ${KOS_HOST_COMPILE} "${CMAKE_CXX_COMPILER}" -std=c++17 -Wall -Wextra -Werror -I "${KOS_INCLUDE_DIR}" "${KOS_ROOT_DIR}/../tools/tests/pipe_catalog_test.cpp" -o "${CMAKE_CURRENT_BINARY_DIR}/pipe-catalog-test"
+    COMMAND "${CMAKE_CURRENT_BINARY_DIR}/pipe-catalog-test"
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_pipe_bin_test.py" "${ISO_OUT}" "${KOS_SEED}"
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 
 add_custom_target(ring3-sshd-catalog-test

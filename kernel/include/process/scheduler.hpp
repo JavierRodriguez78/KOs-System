@@ -81,6 +81,7 @@ namespace kos {
                 bool trace_retried = false;
                 bool cpu_admin_requested = false;
                 uint8_t gpu_compute_state = 0; // 0 fresh, 1 queued, 2 running, 3 result, 4 consumed
+                bool web_render_request = false; // the browser asked for a new renderer (web_ipc::Pump)
                 kos_gpu_compute_reply_t gpu_compute_reply{};
                 uint32_t output_size = 0, exit_ticks = 0;
                 char output[kUserConsoleCapacity]{};
@@ -211,8 +212,15 @@ namespace kos {
             bool GetUserBuildTarget(char (&target)[KOS_SC_CWD_CAPACITY], uint32_t& uid);
             bool CanAdminReadFiles();
             bool IsCurrentWebRenderer();
+            // KOs Browser and its renderers (process/web_render_channel.hpp)
+            WebIpcRole GetWebIpcRole(uint32_t& self, uint32_t& generation, uint32_t& channel);
+            bool RequestWebRenderer();                    // the current browser
+            bool TakeWebRendererRequest(uint32_t child);  // its launcher
+            bool WebRendererGone(uint32_t child);
+            bool GetChildIdentity(uint32_t child, uint32_t& uid, uint32_t& gid);  // its parent
             int32_t SubmitWebRendererReply(const char* bytes, uint32_t count);
             bool GetCurrentUserProcessInfo(kos_user_process_info_t& info);
+            bool GetCurrentPipeSession(uint32_t& uid,uint32_t& epoch);
 #if defined(KOS_RING3_TCP_TEST) || defined(KOS_RING3_DNS_TEST)
             UserNetworkGrant GetUserNetworkGrant(uint32_t operation);
 #endif

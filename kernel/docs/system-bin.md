@@ -371,3 +371,16 @@ The foreground terminal may cancel with Esc/q; completion drains and closes
 the stream, cancellation discards queued sound and closes it. A deadline also
 bounds stalled playback. The internal raw HDA self-test remains available
 through its existing explicit boot fixture, not the shell.
+
+### Session pipe catalog (#431)
+`pipes`, `mkpipe NAME [256..8192 bytes]`, and `rmpipe NAME` are verified
+installed Ring 3 ELF32 applets in text and graphical terminals. The protected
+PipeManager pool holds eight actual reusable Pipe slots per active login,
+logically bounded to 64 KiB total. Names are exact, 1..31 ASCII letters,
+digits, hyphens or underscores; `shell-input` is reserved for the kernel.
+No pointer, legacy pipe ID, payload or raw PipeAPI is exposed. Root has the
+same session boundary and quota. Creation persists across short-lived
+commands in the current login, removal releases the slot, and successful
+login/su/logout clears all eight and invalidates the old epoch. Kernel raw
+pipes are separate and unaffected. Subsequent IPC work can add scoped
+payload operations; this issue adds only lifecycle and safe catalog metadata.

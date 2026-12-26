@@ -163,6 +163,8 @@ uint32_t Scheduler::CreateUserTask(uint32_t pd, uint32_t ip, uint32_t user_top,
         inherited.stream_stdout || inherited.terminal >= 0 || inherited.web_document ||
         inherited.load_duration > KOS_CPULOAD_MAX_SECONDS*KOS_CPULOAD_HZ ||
         inherited.load_burst > KOS_CPULOAD_MAX_BURST*KOS_CPULOAD_HZ)) return 0;
+    if ((inherited.web_ipc && !inherited.web_document) ||
+        (inherited.grant_web_renderer && (inherited.web_document || inherited.uid == 0xffffffffu))) return 0;
     if ((!inherited.web_document != !inherited.web_origin) ||
         (inherited.web_document && (grant_console || inherited.stream_stdout || inherited.terminal >= 0))) return 0;
     auto* task = new Thread();
@@ -755,7 +757,7 @@ ChildWait Scheduler::WaitUser(uint32_t child, uint32_t timeout_ticks, char* outp
             if (!sink(sink_ctx, chunk, n)) return ChildWait::OutputClosed;
             continue;
         }
-        if (compute && found->gpu_compute_state == 1 && !found->reaped &&
+        if (compute && (found->gpu_compute_state == 1 || found->web_render_request) && !found->reaped &&
             !found->cancelled && !found->faulted && !found->exited) {
             // Keep the terminal cancellation route bound to the exact child
             // while its parent runs the bounded broker outside the lock.
@@ -1265,7 +1267,8 @@ int32_t Scheduler::SubmitWebRendererReply(const char* bytes, uint32_t count) {
     for (auto& item : user_completions) {
         if (!task || !user_context(task) || item.child != task->task_id ||
             !item.context.web_document || item.cancelled || item.faulted || item.reaped) continue;
-        if (item.output_size) result = KOS_SC_E_EXISTS;
+        if (item.context.web_ipc) result = KOS_SC_E_ACCESS;   // the browser's renderers use the channel
+        else if (item.output_size) result = KOS_SC_E_EXISTS;
         else if (!kos_web_render_reply_valid(&reply, item.context.web_document, item.context.web_origin))
             result = KOS_SC_E_ARGUMENT;
         else {
@@ -1277,6 +1280,95 @@ int32_t Scheduler::SubmitWebRendererReply(const char* bytes, uint32_t count) {
     }
     Unlock(flags);
     return result;
+}
+
+bool Scheduler::GetCurrentPipeSession(uint32_t& uid,uint32_t& epoch) {
+    const auto flags=Lock();
+    const auto* actor=GetCurrentTask();
+    bool found=false;
+    if(actor&&user_context(actor))for(const auto& item:user_completions){
+        if(item.child!=actor->task_id||item.exited||item.cancelled||item.reaped||item.faulted)continue;
+        uid=item.context.uid;epoch=item.context.pipe_epoch;found=epoch!=0;break;
+    }
+    Unlock(flags);return found;
+}
+
+WebIpcRole Scheduler::GetWebIpcRole(uint32_t& self, uint32_t& generation, uint32_t& channel) {
+    const auto flags = Lock();
+    const auto* task = GetCurrentTask();
+    WebIpcRole role = WebIpcRole::None;
+    if (task && user_context(task)) for (const auto& item : user_completions) {
+        if (item.child != task->task_id) continue;
+        if (!item.cancelled && !item.faulted && !item.reaped) {
+            if (item.context.grant_web_renderer) role = WebIpcRole::Browser;
+            else if (item.context.web_ipc && item.context.web_document && item.context.web_origin) {
+                role = WebIpcRole::Renderer;
+                generation = item.context.web_document;
+                channel = item.context.web_origin - 1;
+            }
+            self = task->task_id;
+        }
+        break;
+    }
+    Unlock(flags);
+    return role;
+}
+
+bool Scheduler::RequestWebRenderer() {
+    const auto flags = Lock();
+    const auto* task = GetCurrentTask();
+    bool ok = false;
+    if (task && user_context(task)) for (auto& item : user_completions) {
+        if (item.child != task->task_id) continue;
+        if (item.context.grant_web_renderer && !item.cancelled && !item.faulted && !item.reaped && !item.exited) {
+            item.web_render_request = true;
+            ok = true;
+        }
+        break;
+    }
+    Unlock(flags);
+    return ok;
+}
+
+bool Scheduler::TakeWebRendererRequest(uint32_t child) {
+    const auto flags = Lock();
+    const auto* parent = GetCurrentTask();
+    bool ok = false;
+    if (parent && !user_context(parent)) for (auto& item : user_completions) {
+        if (item.child != child || item.parent != parent->task_id) continue;
+        ok = item.web_render_request;
+        item.web_render_request = false;
+        break;
+    }
+    Unlock(flags);
+    return ok;
+}
+
+bool Scheduler::GetChildIdentity(uint32_t child, uint32_t& uid, uint32_t& gid) {
+    const auto flags = Lock();
+    const auto* parent = GetCurrentTask();
+    bool ok = false;
+    if (parent && !user_context(parent)) for (const auto& item : user_completions)
+        if (child && item.child == child && item.parent == parent->task_id) {
+            uid = item.context.uid;
+            gid = item.context.gid;
+            ok = true;
+            break;
+        }
+    Unlock(flags);
+    return ok;
+}
+
+bool Scheduler::WebRendererGone(uint32_t child) {
+    const auto flags = Lock();
+    bool gone = true;
+    for (const auto& item : user_completions)
+        if (child && item.child == child) {
+            gone = item.faulted || item.exited || item.cancelled || item.reaped;
+            break;
+        }
+    Unlock(flags);
+    return gone;
 }
 
 bool Scheduler::GetCurrentUserProcessInfo(kos_user_process_info_t& info) {
