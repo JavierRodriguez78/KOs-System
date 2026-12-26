@@ -27,6 +27,10 @@ int main(void) {
     CHECK(!kos_web_renderer_allows(KOS_SC_MOUSE_CALIBRATE));
     CHECK(!kos_web_renderer_allows(KOS_SC_AUDIO_DEVICE_INFO));
     CHECK(!kos_web_renderer_allows(KOS_SC_PIPE_CATALOG));
+    CHECK(!kos_web_renderer_allows(KOS_SC_MQ_CATALOG));
+    CHECK(!kos_web_renderer_allows(KOS_SC_MQ_SEND));
+    CHECK(!kos_web_renderer_allows(KOS_SC_MQ_RECEIVE));
+
     CHECK(KOS_SC_SELF_IDENTITY == 110 && !kos_web_renderer_allows(KOS_SC_SELF_IDENTITY));
     for (uint32_t op=0; op<=65535; ++op) {
         const int allow=op==KOS_SC_GET_ABI_INFO||op==KOS_SC_YIELD||op==KOS_SC_EXIT||
@@ -44,6 +48,7 @@ int main(void) {
     CHECK(KOS_SC_WEB_IPC_OPEN == 128 && KOS_SC_WEB_IPC_SEND == 129);
     CHECK(KOS_SC_WEB_IPC_RECV == 130 && KOS_SC_WEB_IPC_FRAME == 131);
     CHECK(KOS_SC_PIPE_CATALOG == 106);
+    CHECK(KOS_SC_MQ_CATALOG == 107);
     static unsigned char m[KOS_WEB_IPC_MESSAGE + 4];
     kos_web_ipc_header_t *h = (kos_web_ipc_header_t *)m;
     const uint32_t hs = sizeof *h;

@@ -132,10 +132,14 @@
 #define KOS_SC_MOUSE_CALIBRATE   104
 #define KOS_SC_AUDIO_DEVICE_INFO 105
 #define KOS_SC_PIPE_CATALOG      106
+#define KOS_SC_MQ_CATALOG        107
+#define KOS_SC_MQ_SEND           108
+#define KOS_SC_MQ_RECEIVE        109
 /* 107-109: message queue catalog/send/receive. Self identity only. */
 #define KOS_SC_SELF_IDENTITY     110
 #define KOS_SC_IDENTITY_NAME      32
 #define KOS_SC_IDENTITY_SIZE      44
+
 /* Dedicated browser-renderer IPC block; keep 102–105 and BIN IPC stable. */
 #define KOS_SC_WEB_IPC_OPEN       128
 #define KOS_SC_WEB_IPC_SEND       129

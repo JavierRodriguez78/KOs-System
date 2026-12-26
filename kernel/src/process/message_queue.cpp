@@ -1,4 +1,5 @@
 #include <process/message_queue.hpp>
+#include <arch/x86/hardware/cpu/smp.hpp>
 #include <process/scheduler.hpp>
 #include <process/thread_manager.hpp>
 #include <memory/heap.hpp>
@@ -45,6 +46,7 @@ QueueMessage::QueueMessage(uint32_t id, uint32_t sender, uint32_t receiver,
         data = (uint8_t*)Heap::Alloc(size);
         if (data) {
             memcpy(data, payload, size);
+            owns_data=true;
         } else {
             data_size = 0;
         }
@@ -52,7 +54,7 @@ QueueMessage::QueueMessage(uint32_t id, uint32_t sender, uint32_t receiver,
 }
 
 QueueMessage::~QueueMessage() {
-    if (data) {
+    if (data && owns_data) {
         Heap::Free(data);
         data = nullptr;
     }
@@ -164,20 +166,18 @@ bool MessageQueue::Receive(uint32_t receiver_id, MessageType* out_type,
     if (out_sender_id) *out_sender_id = msg->sender_id;
     if (out_message_id) *out_message_id = msg->message_id;
 
-    if (prev) {
-        prev->next = msg->next;
-    } else {
-        message_head = msg->next;
-    }
-    if (message_tail == msg) {
-        message_tail = prev;
-    }
-
-    message_count--;
+    UnlinkMessage(msg,prev);
     delete msg;
 
     write_cv->Signal();
     return true;
+}
+
+void MessageQueue::UnlinkMessage(QueueMessage* msg,QueueMessage* prev) {
+    if(prev)prev->next=msg->next;
+    else message_head=msg->next;
+    if(message_tail==msg)message_tail=prev;
+    --message_count;
 }
 
 bool MessageQueue::Peek(uint32_t receiver_id, MessageType* out_type,
@@ -244,11 +244,138 @@ void MessageQueue::PrintInfo() const {
     TTY::Write("\n");
 }
 
+namespace {
+namespace smp = kos::arch::x86::smp;
+smp::SpinLock mq_catalog_lock;
+struct MqCatalogGuard {
+    uint32_t flags=smp::SpinLockIrqSave(mq_catalog_lock);
+    ~MqCatalogGuard(){smp::SpinUnlockIrqRestore(mq_catalog_lock,flags);}
+};
+}
+void MessageQueue::ConfigureCatalogSlot(const char* slot_name,uint32_t max_msgs,uint32_t max_bytes) {
+    // The catalog lock serializes reset, removal and copying. Raw kernel
+    // lookup cannot reach these slots. Zero every byte before reassignment.
+    if(protected_storage){
+        for(auto& n:protected_storage->nodes)n=QueueMessage();
+        memset(protected_storage->bytes,0,sizeof(protected_storage->bytes));
+    }
+    for(uint32_t i=0;i<sizeof(name);++i)name[i]=slot_name?slot_name[i]:0;
+    max_messages=max_msgs;max_message_size=max_bytes;message_count=0;
+    message_head=nullptr;message_tail=nullptr;next_message_id=1;
+    is_closed=!max_msgs;blocking_mode=false;
+}
+void MessageQueue::ReleaseProtectedMessage(QueueMessage* msg) {
+    memset(msg->data,0,max_message_size);
+    *msg=QueueMessage(); // borrowed storage, never Heap::Free or delete
+}
+int32_t MessageQueue::ProtectedSend(uint32_t sender,const kos_mq_send_t& r) {
+    if(is_closed||!protected_storage)return KOS_SC_E_UNAVAILABLE;
+    if(r.bytes>max_message_size)return KOS_SC_E_TOO_LONG;
+    if(IsFull())return KOS_SC_E_AGAIN;
+    for(uint32_t i=0;i<max_messages;++i){
+        auto& n=protected_storage->nodes[i];
+        if(n.data)continue;
+        n.message_id=next_message_id++;if(!next_message_id)next_message_id=1;
+        n.sender_id=sender;n.receiver_id=r.receiver_pid;n.type=MSG_TYPE_COMMAND;n.data_size=r.bytes;
+        n.data=protected_storage->bytes+i*max_message_size;
+        memcpy(n.data,r.payload,r.bytes);
+        n.next=nullptr;
+        if(message_tail)message_tail->next=&n;else message_head=&n;
+        message_tail=&n;++message_count;
+        return KOS_SC_OK;
+    }
+    return KOS_SC_E_CAPACITY;
+}
+int32_t MessageQueue::ProtectedReceive(uint32_t receiver,kos_mq_receive_t& r) {
+    if(is_closed||!protected_storage)return KOS_SC_E_UNAVAILABLE;
+    QueueMessage* prev=nullptr;
+    auto* msg=FindMatchingMessage(receiver,&prev);
+    if(!msg)return KOS_SC_E_AGAIN;
+    // Do not dequeue or truncate a message whose destination is too small.
+    if(msg->data_size>r.capacity)return KOS_SC_E_TOO_LONG;
+    memset(r.payload,0,sizeof(r.payload));
+    r.sender_pid=msg->sender_id;r.bytes=msg->data_size;
+    memcpy(r.payload,msg->data,msg->data_size);
+    UnlinkMessage(msg,prev);ReleaseProtectedMessage(msg);
+    return KOS_SC_OK;
+}
+void MessageQueue::DropProtectedReceiver(uint32_t receiver) {
+    if(!receiver||!protected_storage)return;
+    QueueMessage* prev=nullptr;
+    for(auto* msg=message_head;msg;){
+        auto* next=msg->next;
+        if(msg->receiver_id==receiver){
+            UnlinkMessage(msg,prev);ReleaseProtectedMessage(msg);
+        }else prev=msg;
+        msg=next;
+    }
+}
+void MessageQueueManager::BeginProtectedSession(uint32_t uid) {
+    MqCatalogGuard guard;
+    protected_catalog.Begin(uid);
+    for(auto* q:protected_slots)if(q)q->ConfigureCatalogSlot(nullptr,0,0);
+}
+uint32_t MessageQueueManager::ProtectedEpoch(uint32_t uid) {
+    MqCatalogGuard guard;
+    return protected_ready?protected_catalog.Epoch(uid):0;
+}
+int32_t MessageQueueManager::ProtectedChange(uint32_t uid,uint32_t epoch,uint32_t op,const kos_mq_request_t& r) {
+    MqCatalogGuard guard;
+    if(!protected_ready)return KOS_SC_E_UNAVAILABLE;
+    if(op!=KOS_MQ_CREATE&&op!=KOS_MQ_REMOVE)return KOS_SC_E_ARGUMENT;
+    int32_t slot=op==KOS_MQ_CREATE?protected_catalog.Create(uid,epoch,r):protected_catalog.Remove(uid,epoch,r);
+    if(slot<0)return slot;
+    protected_slots[slot]->ConfigureCatalogSlot(op==KOS_MQ_CREATE?r.name:nullptr,
+        op==KOS_MQ_CREATE?r.max_messages:0,op==KOS_MQ_CREATE?r.max_message_bytes:0);
+    return KOS_SC_OK;
+}
+int32_t MessageQueueManager::ProtectedList(uint32_t uid,uint32_t epoch,kos_mq_snapshot_t& out) {
+    MqCatalogGuard guard;
+    if(!protected_ready)return KOS_SC_E_UNAVAILABLE;
+    const auto rc=protected_catalog.List(uid,epoch,out);
+    if(rc==KOS_SC_OK)for(uint32_t i=0;i<out.count;++i){
+        const auto slot=protected_catalog.Find(uid,epoch,out.entries[i].name);
+        if(slot>=0)out.entries[i].message_count=protected_slots[slot]->GetMessageCount();
+    }
+    return rc;
+}
+int32_t MessageQueueManager::ProtectedSend(uint32_t uid,uint32_t epoch,uint32_t sender,const kos_mq_send_t& r) {
+    MqCatalogGuard guard;
+    if(!protected_ready)return KOS_SC_E_UNAVAILABLE;
+    if(!kos_mq_send_valid(&r)||!sender)return KOS_SC_E_ARGUMENT;
+    const auto slot=protected_catalog.Find(uid,epoch,r.name);
+    return slot<0?slot:protected_slots[slot]->ProtectedSend(sender,r);
+}
+int32_t MessageQueueManager::ProtectedReceive(uint32_t uid,uint32_t epoch,uint32_t receiver,kos_mq_receive_t& r) {
+    MqCatalogGuard guard;
+    if(!protected_ready)return KOS_SC_E_UNAVAILABLE;
+    if(!kos_mq_receive_valid(&r)||!receiver)return KOS_SC_E_ARGUMENT;
+    const auto slot=protected_catalog.Find(uid,epoch,r.name);
+    return slot<0?slot:protected_slots[slot]->ProtectedReceive(receiver,r);
+}
+void MessageQueueManager::DropProtectedReceiver(uint32_t receiver) {
+    MqCatalogGuard guard;
+    // A reaped PID can never receive again. Broadcast messages and messages
+    // already sent by this PID to other live recipients remain queued.
+    for(auto* q:protected_slots)if(q)q->DropProtectedReceiver(receiver);
+}
 MessageQueueManager::MessageQueueManager() : queue_count(0), next_queue_id(1) {
     for (int i = 0; i < 64; ++i) {
         queues[i] = nullptr;
     }
     manager_mutex = new Mutex();
+    // Bound lifetime allocations: global delete is a no-op in the kernel.
+    // Create/remove only configures these existing slots, with no allocation
+    // or blocking wait in the syscall path.
+    protected_ready=true;
+    for(uint32_t i=0;i<KOS_MQ_LIMIT;++i){
+        protected_slots[i]=new MessageQueue(i+1,"",KOS_MQ_DEFAULT_MESSAGES,KOS_MQ_DEFAULT_MESSAGE_BYTES);
+        auto* q=protected_slots[i];
+        if(!q||!q->queue_mutex||!q->read_cv||!q->write_cv){protected_ready=false;continue;}
+        q->protected_storage=new MessageQueue::ProtectedStorage();
+        if(!q->protected_storage){protected_ready=false;continue;}
+        q->ConfigureCatalogSlot(nullptr,0,0);
+    }
     Logger::Log("Message queue manager initialized");
 }
 
@@ -348,6 +475,7 @@ int MessageQueueManager::FindQueueIndex(const char* name) const {
 }
 
 void MessageQueueManager::CloseAllQueues() {
+    BeginProtectedSession(0xffffffffu);
     LockGuard lock(*manager_mutex);
 
     for (int i = 0; i < 64; ++i) {

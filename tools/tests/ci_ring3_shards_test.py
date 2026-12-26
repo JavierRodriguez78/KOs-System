@@ -43,6 +43,9 @@ def baseline(cpus):
     # #427 adds coverage; never replace any target in the original baseline.
     result.add(("normal", "ring3-presentation-bin-test"))
     result.add(("normal", "ring3-pipe-bin-test"))
+    result.add(("normal", "ring3-mqueue-bin-test"))
+    result.add(("normal", "ring3-mqueue-payload-test"))
+
     result.add(("normal", "ring3-whoami-test"))
     result.update({("ring3-probes", "ring3-process-test"),
                    ("ring3-probes", "ring3-kcc-graphics-test"),

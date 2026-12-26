@@ -42,6 +42,9 @@ TARGETS = {
         ("normal", "ring3-process-control-test", 7),
         ("normal", "ring3-sleep-yield-test", 7),
         ("normal", "ring3-pipe-bin-test", 12),
+        ("normal", "ring3-mqueue-bin-test", 12),
+        ("normal", "ring3-mqueue-payload-test", 12),
+
         ("normal", "ring3-whoami-test", 12),
     ),
     "compute": (

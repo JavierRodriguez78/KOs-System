@@ -122,4 +122,14 @@ back to DHCP/default settings.
   capacity limits, replacement denial, session switching, direct invalid ABI
   requests and fixed-slot reuse in QEMU 1/4 vCPU.
 
+* `ring3-mqueue-bin-test` tests installed message queue catalog applets,
+  ownership, count/byte quotas, exact ABI bounds and image replacement
+  denial in actual text/graphical Ring 3 QEMU; the host catalog verifies
+  stale sessions and 10,000 slot reuse cycles.
+
+* `ring3-mqueue-payload-test` tests exact binary payload and sender PID,
+  bounded capacity, no truncation, live targeted endpoint isolation,
+  recipient reaping, cancellation, stale session and verified image
+  denial in actual QEMU text/desktop at 1/4 vCPU.
+
 `ring3-whoami-test` verifies exact authenticated account output in text and graphical consoles (root and ordinary user), private ELF self-identity ABI bounds and tampered installed image rejection on 1/4 vCPU.

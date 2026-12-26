@@ -38,6 +38,7 @@
 #include <ui/cursor.hpp>
 #include <ui/input.hpp>
 #include <process/pipe.hpp>
+#include <process/message_queue.hpp>
 #include <ui/app_gfx.hpp>
 #include <graphics/gpu_accel.hpp>
 #include <lib/user_gfx3d.hpp>
@@ -190,6 +191,43 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
                     if(uaccess::CopyFromUser(&request,sizeof(request),frame.ecx,sizeof(request))!=uaccess::Result::Ok){result=KOS_SC_E_ADDRESS;break;}
                     result=manager->ProtectedChange(uid,epoch,frame.ebx,request);
                 }else result=KOS_SC_E_ARGUMENT;
+                break;
+            }
+            case KOS_SC_MQ_CATALOG: {
+                uint32_t uid=0xffffffffu,epoch=0;
+                if(!scheduler->GetCurrentMqSession(uid,epoch)){result=KOS_SC_E_ACCESS;break;}
+                auto* manager=kos::process::g_message_queue_manager;
+                if(!manager){result=KOS_SC_E_UNAVAILABLE;break;}
+                if(frame.ebx==KOS_MQ_LIST){
+                    kos_mq_snapshot_t snapshot{};
+                    if(frame.edx!=sizeof(snapshot)){result=KOS_SC_E_ARGUMENT;break;}
+                    if(uaccess::CheckWritable(frame.ecx,sizeof(snapshot))!=uaccess::Result::Ok){result=KOS_SC_E_ADDRESS;break;}
+                    result=manager->ProtectedList(uid,epoch,snapshot);
+                    if(result==KOS_SC_OK&&uaccess::CopyToUser(frame.ecx,&snapshot,sizeof(snapshot),sizeof(snapshot))!=uaccess::Result::Ok)
+                        result=KOS_SC_E_ADDRESS;
+                }else if(frame.ebx==KOS_MQ_CREATE||frame.ebx==KOS_MQ_REMOVE){
+                    kos_mq_request_t request{};
+                    if(frame.edx!=sizeof(request)){result=KOS_SC_E_ARGUMENT;break;}
+                    if(uaccess::CopyFromUser(&request,sizeof(request),frame.ecx,sizeof(request))!=uaccess::Result::Ok){result=KOS_SC_E_ADDRESS;break;}
+                    result=manager->ProtectedChange(uid,epoch,frame.ebx,request);
+                }else result=KOS_SC_E_ARGUMENT;
+                break;
+            }
+            case KOS_SC_MQ_SEND: {
+                kos_mq_send_t request{};
+                if(frame.ecx!=sizeof(request)||frame.edx){result=KOS_SC_E_ARGUMENT;break;}
+                if(uaccess::CopyFromUser(&request,sizeof(request),frame.ebx,sizeof(request))!=uaccess::Result::Ok){result=KOS_SC_E_ADDRESS;break;}
+                result=scheduler->SendCurrentMq(request);
+                break;
+            }
+            case KOS_SC_MQ_RECEIVE: {
+                kos_mq_receive_t request{};
+                if(frame.ecx!=sizeof(request)||frame.edx){result=KOS_SC_E_ARGUMENT;break;}
+                if(uaccess::CheckWritable(frame.ebx,sizeof(request))!=uaccess::Result::Ok||
+                    uaccess::CopyFromUser(&request,sizeof(request),frame.ebx,sizeof(request))!=uaccess::Result::Ok){result=KOS_SC_E_ADDRESS;break;}
+                result=scheduler->ReceiveCurrentMq(request);
+                if(result==KOS_SC_OK&&uaccess::CopyToUser(frame.ebx,&request,sizeof(request),sizeof(request))!=uaccess::Result::Ok)
+                    result=KOS_SC_E_ADDRESS;
                 break;
             }
             case KOS_SC_MOUSE_INFO: {

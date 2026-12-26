@@ -533,6 +533,34 @@ root. Eight fixed reusable slots; existing, missing and full return
 -17, -2 and -28. Stale or unauthorized session returns -13. Data-plane
 operations are not provided here. Renderer policy denies the syscall.
 
+### Session message queue catalog (107)
+`KOS_SC_MQ_CATALOG`: EBX operation (1 list, 2 create, 3 remove), ECX
+user pointer, EDX exact size (368-byte zeroed snapshot for list, 44-byte
+request for create/remove). Snapshot contains count, logical reserved/max
+bytes and at most eight name/limit/count entries. No raw queue IDs, pointers
+or foreign metadata. Request has exact size, canonical zero-padded name,
+messages and per-message bytes (both zero for removal). Creation validates
+1..64 messages, 1..1024 bytes, at most 16384 bytes per queue and 65536
+per session. Duplicate, missing, exhausted quota and stale session fail
+with -17, -2, -28 and -13 respectively. Authorization comes from the
+immutable uid and authenticated login epoch captured for the process. The
+renderer is denied. Payload access is not part of this ABI.
+
+### Authenticated queue payload operations (108–109)
+`KOS_SC_MQ_SEND` and `KOS_SC_MQ_RECEIVE`: EBX user struct, ECX exact size
+(1068/1072), EDX zero. Send includes queue name, recipient PID (zero for
+any receiver in the authenticated session) and 1..1024 bytes. No sender
+credential can be supplied. Receive is a read/write struct with capacity
+1..1024, zero sender/length on input; kernel copies exact bytes, actual
+sender PID and length, zeroes unused payload. A too-small or over-limit
+message returns -36 without dequeue; empty/full returns -11. An absent
+queue returns -2. An invalid/stale/foreign recipient or session is denied.
+Only a live isolated PID with the same UID and epoch is eligible. The
+scheduler authenticates while holding its lock through queue mutation;
+no raw queue pointers, handles, kernel IDs or blocking waits. Session
+reset/removal zero and release storage; reaper drops targeted messages
+for dead recipients. Both calls denied to web renderer.
+
 ### KOs Browser and its renderer (128–131, #171)
 
 The channel between the verified browser and the isolated renderer the
