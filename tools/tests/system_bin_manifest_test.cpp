@@ -159,3 +159,9 @@ constexpr Entry WrongIpinfo{"ipinfo", "/bin/ipinfo.uelf", "", "", 1, Capability:
 static_assert(!ValidManifest(&WrongIpinfo,1));
 constexpr Entry WrongIpinfoName{"other", "/bin/other.uelf", "", "", 1, Capability::Ipinfo, Image::Ipinfo, Format::Elf32I386, true};
 static_assert(!ValidManifest(&WrongIpinfoName,1));
+static_assert(Resolve("gfxinit", false).entry->image == Image::Gfxinit);
+static_assert(Resolve("/bin/gfxclear.uelf", true).entry->capability == Capability::None);
+static_assert(Resolve("cursor", false).entry->capability == Capability::CursorAdmin);
+static_assert(Resolve("/home/users/root/cursor.uelf", true).match == Match::Missing);
+constexpr Entry BadCursorAdmin{"badcursor", "/bin/badcursor.uelf", "", "", 1, Capability::CursorAdmin, Image::Gfxclear, Format::Elf32I386, true};
+static_assert(!ValidManifest(&BadCursorAdmin, 1));

@@ -44,6 +44,16 @@ def wait(check, what, seconds):
     raise RuntimeError(f"timed out: {what}")
 
 
+def completed_serial(text):
+    """Serial writes are observable byte by byte. An unfinished tail is not a result."""
+    end = text.rfind("\n")
+    return text[:end + 1] if end >= 0 else ""
+
+
+def serial_matches(pattern, text):
+    return re.findall(pattern, completed_serial(text))
+
+
 def parse(lines):
     samples = []
     for line in lines:
@@ -182,18 +192,18 @@ class Desktop:
         Under load the terminal may still be drawing the last output: wait
         `settle` seconds first, and type it again if it never ran."""
         for _ in range(3):
-            before = len(re.findall(pattern, self.log()))
+            before = len(serial_matches(pattern, self.log()))
             time.sleep(settle)
             self.typ(text)
             try:
-                return wait(lambda: (m := re.findall(pattern, self.log()))[before:] and m[before], text, 20)
+                return wait(lambda: (m := serial_matches(pattern, self.log()))[before:] and m[before], text, 20)
             except RuntimeError:
                 self.key("ret")
                 settle = 2.0
         raise RuntimeError(f"no output from {text!r}")
 
     def stat_lines(self):
-        return [l[len("cpustat: "):] for l in self.log().splitlines() if l.startswith("cpustat: ")]
+        return [l[len("cpustat: "):] for l in completed_serial(self.log()).splitlines() if l.startswith("cpustat: ")]
 
     def samples(self, n, after):
         """Waits `after` seconds, then returns the last n cpustat samples"""

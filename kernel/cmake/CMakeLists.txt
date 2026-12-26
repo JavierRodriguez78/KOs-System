@@ -1274,12 +1274,12 @@ add_custom_command(OUTPUT "${KOS_PRESENT_LOGO}"
     DEPENDS "${KOS_INCLUDE_DIR}/common/logo.h" "${KOS_ROOT_DIR}/../tools/presentation_logo.py"
     VERBATIM)
 add_custom_target(presentation-logo DEPENDS "${KOS_PRESENT_LOGO}")
-foreach(demo IN ITEMS gfxinfo logo logo32)
+foreach(demo IN ITEMS gfxinfo logo logo32 gfxinit gfxclear cursor)
     add_library(${demo}_isolated OBJECT ${KOS_ROOT_DIR}/user/${demo}.c)
     target_include_directories(${demo}_isolated PRIVATE ${KOS_INCLUDE_DIR} ${CMAKE_CURRENT_BINARY_DIR})
     target_compile_options(${demo}_isolated PRIVATE ${KOS_GFX_DEMO_CFLAGS} -Wall -Wextra -Werror)
     target_compile_definitions(${demo}_isolated PRIVATE main=kos_demo_main)
-    if(NOT demo STREQUAL "gfxinfo")
+    if(demo STREQUAL "logo" OR demo STREQUAL "logo32" OR demo STREQUAL "gfxinit")
         add_dependencies(${demo}_isolated presentation-logo)
     endif()
     set(KOS_DEMO_ELF "${CMAKE_CURRENT_BINARY_DIR}/${demo}.uelf")
@@ -2226,6 +2226,8 @@ endif()
 if(KOS_RING3_DNS_TEST)
     if(KOS_RING3_DNS_SEEDED_TEST)
         add_custom_target(ring3-browser-dns-test
+            COMMAND ${KOS_HOST_COMPILE} "${CMAKE_CXX_COMPILER}" -std=c++17 -Wall -Wextra -Werror -I "${KOS_INCLUDE_DIR}" "${KOS_ROOT_DIR}/../tools/tests/ata_transfer_policy_test.cpp" -o "${CMAKE_CURRENT_BINARY_DIR}/ata-transfer-policy-test"
+            COMMAND "${CMAKE_CURRENT_BINARY_DIR}/ata-transfer-policy-test"
             COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_dns_seed_test.py" "${ISO_OUT}" "${KOS_SEED}"
             DEPENDS iso diskimg USES_TERMINAL VERBATIM)
     else()
@@ -2424,6 +2426,8 @@ add_custom_target(ring3-gpu-bin-test
     DEPENDS iso diskimg USES_TERMINAL
     VERBATIM)
 add_custom_target(ring3-presentation-bin-test
+    COMMAND ${KOS_HOST_COMPILE} "${CMAKE_C_COMPILER}" -std=c11 -Wall -Wextra -Werror -I "${KOS_INCLUDE_DIR}" "${KOS_ROOT_DIR}/../tools/tests/graphics_control_test.c" -o "${CMAKE_CURRENT_BINARY_DIR}/graphics-control-test"
+    COMMAND "${CMAKE_CURRENT_BINARY_DIR}/graphics-control-test"
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/tests/presentation_logo_test.py"
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_presentation_bin_test.py" "${ISO_OUT}" "${KOS_SEED}"
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
@@ -2554,6 +2558,7 @@ add_custom_target(cpu-adaptive-active-test
 
 # Model files of variable size in QEMU: self-check and loading from disk (kernel/docs/cpu_model_file.md)
 add_custom_target(cpu-model-file-test
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/tests/cpu_serial_sync_test.py"
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/cpu_model_file_test.py" "${ISO_OUT}" "${KOS_SEED}"
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 

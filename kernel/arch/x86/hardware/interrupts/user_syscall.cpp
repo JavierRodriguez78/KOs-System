@@ -33,6 +33,10 @@
 #include <memory/uaccess.hpp>
 #include <lib/user_file_io.hpp>
 #include <lib/user_media.hpp>
+#include <kos/graphics_control.h>
+#include <ui/cursor.hpp>
+#include <ui/app_gfx.hpp>
+#include <graphics/gpu_accel.hpp>
 #include <lib/user_gfx3d.hpp>
 #include <process/scheduler.hpp>
 #include <graphics/terminal.hpp>
@@ -160,6 +164,22 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
             case KOS_SC_FILE_RENAME: case KOS_SC_FILE_REMOVE:
                 result = kos::lib::DispatchUserFileIo(op, frame.ebx, frame.ecx, frame.edx);
                 break;
+            case KOS_SC_CURSOR_CONTROL: {
+                const auto op=frame.ebx;
+                if(frame.ecx||frame.edx||(op!=KOS_CURSOR_QUERY&&!kos_cursor_mutation(op))) {
+                    result=KOS_SC_E_ARGUMENT;break;
+                }
+                if(op!=KOS_CURSOR_QUERY&&!scheduler->ConsumeCursorGrant(op)) {result=KOS_SC_E_ACCESS;break;}
+                if(!kos::ui::appgfx::Available()) {result=KOS_SC_E_UNAVAILABLE;break;}
+                const bool hw=kos::gfx::gpu::HardwareCursorActive();
+                if(op==KOS_CURSOR_QUERY) {
+                    result=hw||kos::ui::GetCursorStyle()==kos::ui::CursorStyle::Triangle?
+                        KOS_CURSOR_TRIANGLE:KOS_CURSOR_CROSSHAIR;break;
+                }
+                if(hw&&op==KOS_CURSOR_CROSSHAIR) {result=KOS_SC_E_UNSUPPORTED;break;}
+                kos::ui::SetCursorStyle(op==KOS_CURSOR_TRIANGLE?kos::ui::CursorStyle::Triangle:kos::ui::CursorStyle::Crosshair);
+                result=KOS_SC_OK;break;
+            }
             case KOS_SC_GFX_OPEN: case KOS_SC_GFX_PRESENT: case KOS_SC_GFX_EVENT: case KOS_SC_GFX_CLOSE:
             case KOS_SC_AUDIO_OPEN: case KOS_SC_AUDIO_WRITE: case KOS_SC_AUDIO_STATUS: case KOS_SC_AUDIO_CLOSE:
             case KOS_SC_AUDIO_DRAIN:

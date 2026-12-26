@@ -78,8 +78,11 @@ namespace kos{
         // -----------------------------
         constexpr int32_t ATA_IDENTIFY_TIMEOUT = 10000; // Iterations for IDENTIFY timeout
         // An I/O count alone can expire before a slow host delivers a sector.
-        constexpr uint32_t ATA_TRANSFER_TIMEOUT_MS = 500;
-        constexpr uint32_t ATA_TRANSFER_MAX_POLLS = 10000000;
+        // Hosted/sparse backends can take over half a second on a PIO
+        // write or cache flush. Keep a real, bounded wait rather than
+        // abandoning a still-busy controller and corrupting the next command.
+        constexpr uint32_t ATA_TRANSFER_TIMEOUT_MS = 2500;
+        constexpr uint32_t ATA_TRANSFER_MAX_POLLS = 50000000;
         constexpr int32_t ATA_NO_DEVICE_FF_STREAK_LIMIT = 1000; // Number Read FF Streak Limit
         constexpr int32_t ATA_NO_DEVICE_CHECK_LIMIT = 1000; // Iterations for presence check
         constexpr int32_t ATA_NO_DEVICE_THRESHOLD = 900; // Dispositive Device Threshold

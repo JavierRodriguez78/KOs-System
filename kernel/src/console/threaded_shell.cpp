@@ -429,7 +429,10 @@ void ThreadedShell::RunCommandLine() {
 #ifndef KOS_BUILD_APPS
     if (kos::lib::system_bin::Equal(command, "logo") ||
         kos::lib::system_bin::Equal(command, "logo32") ||
-        kos::lib::system_bin::Equal(command, "gfxinfo")) {
+        kos::lib::system_bin::Equal(command, "gfxinfo") ||
+        kos::lib::system_bin::Equal(command, "gfxinit") ||
+        kos::lib::system_bin::Equal(command, "gfxclear") ||
+        kos::lib::system_bin::Equal(command, "cursor")) {
         (void)kos::sys::RunIsolatedCommand(argc, argv, nullptr, 0, nullptr, !queued_command);
         return;
     }

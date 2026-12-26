@@ -9,7 +9,7 @@ import time
 sys.dont_write_bytecode = True
 from browser_runtime_test import build
 from context_menu_test import wait
-from shell_scrollback_test import run, glyph_text_origin
+from shell_scrollback_test import run, glyph_text_origin, submit_terminal_command
 
 class Scenario:
     def __init__(self, binary, graphical):
@@ -39,9 +39,24 @@ class Scenario:
                     wait(lambda:text in screen(),text,timeout)
                 except RuntimeError as err:
                     raise RuntimeError(screen()) from err
+        first = None
+        if self.graphical:
+            # Keep the pointer off the text and wait for a live shell prompt,
+            # rather than racing the desktop focus transition after login.
+            qmp("input-send-event", events=[
+                {"type":"abs","data":{"axis":"x","value":0}},
+                {"type":"abs","data":{"axis":"y","value":0}}])
+            def tab():
+                w,_,rgb=shot()
+                at=rgb.find(bytes.fromhex("5eead4")*115)
+                return (at//3%w,at//3//w) if at>=0 and at%3==0 else None
+            first=wait(tab,"renderer terminal tab",30)
         def command(line):
-            type_text(line)
-            key("ret")
+            if self.graphical:
+                submit_terminal_command(shot,type_text,key,first,0,line)
+            else:
+                type_text(line)
+                key("ret")
         command("run-kcc-user /home/users/0/deny.uelf")
         visible("WEB UNGRANTED REPLY DENIED")
         command("web-render-lab")
