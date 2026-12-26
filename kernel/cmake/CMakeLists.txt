@@ -241,9 +241,9 @@ if(KOS_USER_PORTCHECK)
     # Reuse the web broker, entropy and tuple filtering; the diagnostic
     # profile replaces its grants and endpoint policy, not the web profile.
     set(KOS_USER_NET_WEB ON)
-    # The browser's DNS (#171): the user DNS broker of #164, any name, the
-    # configured resolver, for the TcpBrowser role only
-    target_compile_definitions(kernel_objs PRIVATE KOS_USER_PORTCHECK KOS_USER_DNS)
+    # The browser uses the same DNS implementation as the application
+    # profiles below, with the separate TcpBrowser grant.
+    target_compile_definitions(kernel_objs PRIVATE KOS_USER_PORTCHECK)
 endif()
 if(KOS_USER_NET_WEB)
     if(KOS_USER_NET_PRIVATE)
@@ -415,8 +415,11 @@ if(KOS_USER_DNS_PRIVATE OR KOS_USER_NET_PRIVATE)
     if(KOS_USER_TCP_LOCAL OR KOS_USER_TCP_E1000 OR KOS_USER_TCP_CLIENT OR KOS_RING3_DNS_TEST OR KOS_RING3_DNS_SEEDED_TEST OR KOS_RING3_TCP_TEST OR KOS_TCP_LWIP_TEST OR KOS_TCP_SERVER_TEST OR KOS_TCP_MAILBOX_TEST)
         message(FATAL_ERROR "KOS_USER_DNS_PRIVATE must not mix with network fixtures")
     endif()
-    # Internal implementation only; do not compile bundled DNS probe commands.
-    target_compile_definitions(kernel_objs PRIVATE KOS_USER_DNS_PRIVATE
+    # Enable the shared DNS implementation and syscall dispatch in every
+    # application profile (including the normal browser via KOS_USER_NET_WEB).
+    # Retain the private grants and seeded identities; do not compile bundled
+    # DNS probe commands.
+    target_compile_definitions(kernel_objs PRIVATE KOS_USER_DNS KOS_USER_DNS_PRIVATE
         KOS_RING3_DNS_TEST KOS_RING3_DNS_SEEDED_TEST)
 endif()
 if(KOS_RING3_DNS_SEEDED_TEST AND NOT KOS_RING3_DNS_TEST)
