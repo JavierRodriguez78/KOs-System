@@ -1870,7 +1870,7 @@ void Scheduler::ReapZombies() {
 #ifdef KOS_RING3_TCP_TEST
             kos::net::tcp_ipv4::ReleaseMailboxOwner(z->task_id | kIsolatedPidBit);
 #endif
-#ifdef KOS_RING3_DNS_TEST
+#ifdef KOS_USER_DNS
             kos::net::stack::CancelUserDns(z->task_id | kIsolatedPidBit);
 #endif
         }

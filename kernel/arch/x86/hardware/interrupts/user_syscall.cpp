@@ -265,6 +265,12 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
                         : kos::net::tcp_ipv4::OpenMailboxIpinfo(grant.owner, frame.ebx, frame.edx, grant.uid);
                     break;
                 }
+                // KOs Browser (#171): ports 80 and 443 of public addresses
+                if (grant.peer == kos::process::UserProcessContext::TcpBrowser) {
+                    result = (frame.ecx != 80 && frame.ecx != 443) || !frame.ebx ? KOS_SC_E_ACCESS
+                        : kos::net::tcp_ipv4::OpenMailboxBrowser(grant.owner, frame.ebx, frame.ecx, frame.edx, grant.uid);
+                    break;
+                }
 #endif
                 result = kos::net::tcp_ipv4::OpenMailboxPrivateClient(grant.owner, frame.ebx, frame.ecx,
                                                                     frame.edx, grant.uid);
@@ -300,7 +306,8 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
                 if (!owner) { result = KOS_SC_E_ACCESS; break; }
 #ifdef KOS_USER_PORTCHECK
                 if (op == KOS_SC_TCP_READ && frame.edx > 96u &&
-                    grant.peer != kos::process::UserProcessContext::TcpIpinfo) { result = KOS_SC_E_ARGUMENT; break; }
+                    grant.peer != kos::process::UserProcessContext::TcpIpinfo &&
+                    grant.peer != kos::process::UserProcessContext::TcpBrowser) { result = KOS_SC_E_ARGUMENT; break; }
 #endif
                 auto operation = op;
 #if defined(KOS_RING3_PASSIVE_TEST) || defined(KOS_USER_TCP_CLIENT)
@@ -447,7 +454,7 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
                          uaccess::Result::Ok ? KOS_SC_OK : KOS_SC_E_ADDRESS;
                 break;
             }
-#ifdef KOS_RING3_DNS_TEST
+#ifdef KOS_USER_DNS
             case KOS_SC_DNS_START: case KOS_SC_DNS_POLL: case KOS_SC_DNS_CLOSE:
             case KOS_SC_DNS_TAKE: {
 #ifdef KOS_USER_DNS_PRIVATE

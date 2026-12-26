@@ -4,7 +4,9 @@
 #include "web_css.h"
 #include "web_image.h"
 
+#ifndef WEB_PAINT_LIMIT   /* a program may raise it for all of its objects */
 #define WEB_PAINT_LIMIT 3072u
+#endif
 #define WEB_LAYOUT_MAX_HEIGHT 32760
 #define WEB_LAYOUT_MAX_WIDTH 1280   /* a maximized browser on a 1280x800 screen */
 

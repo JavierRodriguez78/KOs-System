@@ -112,7 +112,8 @@ constexpr bool NormalPacket(const uint8_t* b, unsigned len, uint32_t local, uint
                             uint32_t gateway, bool outgoing) {
     return PortcheckPacket(b, len, local, mask, gateway, outgoing) ||
            WhoisPacket(b, len, local, mask, gateway, outgoing) ||
-           RdapPacket(b, len, local, mask, gateway, outgoing);
+           RdapPacket(b, len, local, mask, gateway, outgoing) ||
+           BrowserPacket(b, len, local, mask, gateway, outgoing);
 }
 constexpr auto ProfilePacket = NormalPacket;
 #else
@@ -816,9 +817,10 @@ void service_mailboxes() {
                 const bool allowed = c.kernel_whois
                     ? WhoisEndpoint(c.ipv4, c.port, link.ip, link.mask, link.gateway)
                     : c.ipinfo_rdap ? RdapEndpoint(c.ipv4, c.port, link.ip, link.mask, link.gateway)
+                    : c.browser ? BrowserEndpoint(c.ipv4, c.port, link.ip, link.mask, link.gateway)
                     : ProfileEndpoint(c.ipv4, c.port, link.ip, link.mask, link.gateway);
 #else
-                const bool allowed = !c.kernel_whois && !c.ipinfo_rdap &&
+                const bool allowed = !c.kernel_whois && !c.ipinfo_rdap && !c.browser &&
                     ProfileEndpoint(c.ipv4, c.port, link.ip, link.mask, link.gateway);
 #endif
 #else
@@ -1830,6 +1832,22 @@ int32_t OpenMailboxIpinfo(uint32_t owner, uint32_t address, uint32_t timeout_ms,
     cmd.port = 443;
     cmd.timeout_ms = uint16_t(timeout_ms);
     cmd.ipinfo_rdap = true;
+    MailboxGuard guard;
+    const auto handle = mailbox.open(owner, cmd, uid);
+    return handle ? int32_t(handle) : KOS_SC_E_CAPACITY;
+}
+
+int32_t OpenMailboxBrowser(uint32_t owner, uint32_t address, uint32_t port, uint32_t timeout_ms, uint32_t uid) {
+    if (timeout_ms < 100u || timeout_ms > 5000u) return KOS_SC_E_ARGUMENT;
+    const auto candidate = ReadLink();
+    if (!WebLink(candidate.ip, candidate.mask, candidate.gateway)) return KOS_SC_E_UNAVAILABLE;
+    if (!BrowserEndpoint(address, port, candidate.ip, candidate.mask, candidate.gateway)) return KOS_SC_E_ACCESS;
+    Mailbox::Command cmd{};
+    cmd.op = MailOp::Connect;
+    cmd.ipv4 = address;
+    cmd.port = uint16_t(port);
+    cmd.timeout_ms = uint16_t(timeout_ms);
+    cmd.browser = true;
     MailboxGuard guard;
     const auto handle = mailbox.open(owner, cmd, uid);
     return handle ? int32_t(handle) : KOS_SC_E_CAPACITY;

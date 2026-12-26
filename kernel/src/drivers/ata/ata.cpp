@@ -1,5 +1,6 @@
 #include <drivers/ata/ata.hpp>
 #include <drivers/ata/ata_constants.hpp>
+#include <drivers/ata/ata_transfer_policy.hpp>
 #include <process/timer.hpp>
 #include <console/logger.hpp>
 
@@ -14,8 +15,9 @@ class TransferDeadline {
 public:
     bool Expired(uint32_t polls) const {
         // The polling ceiling also covers early boot or a stalled/masked IRQ0.
-        return polls >= ATA_TRANSFER_MAX_POLLS ||
-            ((polls & 255u) == 0 && kos::process::PIT::TickCount() - start > ticks);
+        if (polls >= ATA_TRANSFER_MAX_POLLS) return true;
+        return (polls & 255u) == 0 &&
+            TransferExpired(polls, start, kos::process::PIT::TickCount(), ticks);
     }
 };
 }
@@ -79,6 +81,22 @@ bool ATADriver::Identify() {
     return false; // timeout
 }
 
+bool ATADriver::WaitForCommandSlot(bool selecting) {
+    // ATA command registers may not be programmed while BSY/DRQ are set.
+    // ERR from a previous command is not sticky permission to send another
+    // while it is still busy. A floating/absent bus is checked separately
+    // after drive select, so another drive can still be probed.
+    const TransferDeadline deadline;
+    for (uint32_t polls=0; !deadline.Expired(polls); ++polls) {
+        const uint8_t status=commandPort.Read();
+        if (CommandSlot(status,selecting)) return true;
+        if (!selecting && (status==0 || status==0xff ||
+                            (!(status&ATA_STATUS_BSY) && (status&ATA_STATUS_DF)))) return false;
+    }
+    kos::console::Logger::Log("ATA: previous command still busy; new command not issued");
+    return false;
+}
+
 bool ATADriver::WaitForReady() {
     // Poll status with timeout: Bit7=BSY, Bit3=DRQ, Bit0=ERR, Bit5=DF
     uint8_t status;
@@ -121,6 +139,7 @@ bool ATADriver::ReadSectors(uint32_t lba, uint8_t sectorCount, uint8_t* buffer) 
         return true;
     } 
 
+    if (!WaitForCommandSlot(true)) return false;
     SelectDrive();
     // Program drive/head first with high LBA bits and LBA mode
     uint8_t driveHead = 0xE0 | (driveSel == Slave ? 0x10 : 0) | ((lba >> 24) & 0x0F);
@@ -143,6 +162,7 @@ bool ATADriver::ReadSectors(uint32_t lba, uint8_t sectorCount, uint8_t* buffer) 
     }
 
     // Then set sector count and LBA low/mid/high
+    if (!WaitForCommandSlot()) return false;
     sectorCountPort.Write(sectorCount);
     lbaLowPort.Write((uint8_t)(lba & 0xFF));
     lbaMidPort.Write((uint8_t)((lba >> 8) & 0xFF));
@@ -163,11 +183,14 @@ bool ATADriver::ReadSectors(uint32_t lba, uint8_t sectorCount, uint8_t* buffer) 
             buffer[s*ATA_SECTOR_SIZE + i*2 + 1] = (uint8_t)((word >> 8) & 0xFF);
         }
     }
-    return true;
+    // A PIO data block is not the final ATA command status. Check it before
+    // returning success and allowing the next read/write to program registers.
+    return WaitForCompletion();
 }
 
 bool ATADriver::WriteSectors(uint32_t lba, uint8_t sectorCount, const uint8_t* buffer) {
     if (sectorCount == 0) return true;
+    if (!WaitForCommandSlot(true)) return false;
 
     SelectDrive();
     uint8_t driveHead = 0xE0 | (driveSel == Slave ? 0x10 : 0) | ((lba >> 24) & 0x0F);
@@ -186,6 +209,7 @@ bool ATADriver::WriteSectors(uint32_t lba, uint8_t sectorCount, const uint8_t* b
         }
     }
 
+    if (!WaitForCommandSlot()) return false;
     sectorCountPort.Write(sectorCount);
     lbaLowPort.Write((uint8_t)(lba & 0xFF));
     lbaMidPort.Write((uint8_t)((lba >> 8) & 0xFF));

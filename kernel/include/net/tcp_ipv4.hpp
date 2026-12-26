@@ -40,6 +40,8 @@ int32_t OpenMailboxLoopback(uint32_t owner, uint32_t address, uint32_t port,
 #elif defined(KOS_USER_TCP_CLIENT)
 // ipinfo's RDAP (#444): port 443 of a server its launcher chose
 int32_t OpenMailboxIpinfo(uint32_t owner, uint32_t address, uint32_t timeout_ms, uint32_t uid);
+// KOs Browser (#171): port 80 or 443 of a public address (BrowserEndpoint)
+int32_t OpenMailboxBrowser(uint32_t owner, uint32_t address, uint32_t port, uint32_t timeout_ms, uint32_t uid);
 int32_t OpenMailboxPrivateClient(uint32_t owner, uint32_t address, uint32_t port,
                                 uint32_t timeout_ms, uint32_t uid);
 #ifdef KOS_USER_PORTCHECK

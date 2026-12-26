@@ -162,11 +162,16 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
         drive = f"file={disk},format=raw,if=ide"
         # Opt-in way to reproduce slow PIO reads in the network case on a
         # disposable disk. Keep the same static address and assertions.
-        slow_disk = int(os.environ.get("KOS_TEST_ATA_READ_IOPS", "0")) if net and adapter else 0
-        if slow_disk < 0:
-            raise ValueError("KOS_TEST_ATA_READ_IOPS must be non-negative")
-        if slow_disk:
-            drive += f",cache=writethrough,iops_rd={slow_disk}"
+        slow_read = int(os.environ.get("KOS_TEST_ATA_READ_IOPS", "0")) if adapter else 0
+        slow_write = int(os.environ.get("KOS_TEST_ATA_WRITE_IOPS", "0")) if adapter else 0
+        if slow_read < 0 or slow_write < 0:
+            raise ValueError("KOS_TEST_ATA_*_IOPS must be non-negative")
+        if slow_read or slow_write:
+            drive += ",id=kos-test-disk,cache=writethrough"
+            if slow_read:
+                drive += f",iops_rd={slow_read}"
+            if slow_write:
+                drive += f",iops_wr={slow_write}"
         boot_start = begin("boot", "ring3-runuser")
         with subprocess.Popen([
             "qemu-system-i386", "-accel", selected_accel(), "-m", "256", "-smp", str(cpus),
@@ -225,7 +230,25 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
                         for k in (("down",) * (4 if legacy_trace else 2) + ("ret",)):
                             key(k)
                         wait(lambda: serial.exists() and "Starting text shell" in serial.read_text(errors="replace"),
-                             "text-mode boot", 45)
+                             "text-mode boot", 180 if slow_read or slow_write else 45)
+                        # DNS tests are not allowed to silently fall back to
+                        # DHCP/defaults when the disk fixture was not read.
+                        if user_dns and adapter:
+                            boot_log = serial.read_text(errors="replace")
+                            required = ("net.mode: static", "net.ip: 10.0.2.77", "net.dns: 10.0.2.2")
+                            if any(marker not in boot_log for marker in required):
+                                raise RuntimeError("DNS fixture boot did not apply the static disk configuration")
+                            if slow_read or slow_write:
+                                if "ATA: timed out" in boot_log or "ATA: previous command still busy" in boot_log:
+                                    raise RuntimeError("ATA timeout during the slow-disk boot")
+                                # Stress only the boot/configuration failure. At two
+                                # reads/sec loading the test ELF itself can exceed
+                                # the DNS watchdog before any DNS packet exists.
+                                # Restore ordinary disk throughput; don't extend
+                                # or relax any DNS command/packet assertions.
+                                q("block_set_io_throttle", device="kos-test-disk",
+                                  bps=0, bps_rd=0, bps_wr=0, iops=0, iops_rd=0, iops_wr=0)
+                                print("DNS slow-disk boot: static fixture preserved, no ATA timeout",flush=True)
                         time.sleep(0.8)
                         command("root")
                         command("root")

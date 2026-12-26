@@ -52,6 +52,13 @@ typedef struct {
 int web_http_begin(web_http_client *,const web_http_io *,enum web_http_method,
                    const char *url,size_t url_len,unsigned char *body,size_t capacity,
                    uint64_t timeout_us);
+/* HTTPS (#171): only over a TLS client whose handshake verified the URL's
+   host (web_tls.c, strict mode); io carries that session's plaintext. recv
+   0 must mean the peer's close_notify: a TCP close without it is an error,
+   so a close-delimited body is authenticated. */
+int web_http_begin_tls(web_http_client *,const web_http_io *,enum web_http_method,
+                       const char *url,size_t url_len,unsigned char *body,size_t capacity,
+                       uint64_t timeout_us);
 int web_http_step(web_http_client *);
 /* Resolve and authorize exactly one redirect; no I/O. Caller retains first
    initiating document and increments hops; use new connection for every hop. */
