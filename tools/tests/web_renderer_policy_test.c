@@ -28,6 +28,8 @@ int main(void) {
     CHECK(!kos_web_renderer_allows(KOS_SC_AUDIO_DEVICE_INFO));
     CHECK(!kos_web_renderer_allows(KOS_SC_PIPE_CATALOG));
     CHECK(!kos_web_renderer_allows(KOS_SC_MQ_CATALOG));
+    CHECK(!kos_web_renderer_allows(KOS_SC_MQ_SEND));
+    CHECK(!kos_web_renderer_allows(KOS_SC_MQ_RECEIVE));
     for (uint32_t op=0; op<=65535; ++op) {
         const int allow=op==KOS_SC_GET_ABI_INFO||op==KOS_SC_YIELD||op==KOS_SC_EXIT||
             op==KOS_SC_SLEEP_TICKS||op==KOS_SC_UPTIME||op==KOS_SC_WEB_RENDER_REPLY;

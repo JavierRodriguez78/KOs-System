@@ -19,6 +19,13 @@ public:
     bool Active(uint32_t uid,uint32_t epoch)const {
         return epoch && epoch==Epoch(uid);
     }
+    int32_t Find(uint32_t uid,uint32_t epoch,const char* name)const {
+        if(!Active(uid,epoch))return KOS_SC_E_ACCESS;
+        if(!kos_mq_name_valid(name))return KOS_SC_E_ARGUMENT;
+        for(uint32_t i=0;i<KOS_MQ_LIMIT;++i)
+            if(entries_[i].max_messages&&kos_mq_equal(entries_[i].name,name))return (int32_t)i;
+        return KOS_SC_E_NOT_FOUND;
+    }
     int32_t Create(uint32_t uid,uint32_t epoch,const kos_mq_request_t& r) {
         if(!Active(uid,epoch))return KOS_SC_E_ACCESS;
         if(!kos_mq_request_valid(KOS_MQ_CREATE,&r))return KOS_SC_E_ARGUMENT;

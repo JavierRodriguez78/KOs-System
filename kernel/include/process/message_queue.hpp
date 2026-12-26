@@ -26,6 +26,9 @@ namespace kos {
             uint32_t data_size;
             uint8_t* data;
             QueueMessage* next;
+            bool owns_data=false;
+            QueueMessage(): message_id(0),sender_id(0),receiver_id(0),type(MSG_TYPE_GENERIC),
+                            data_size(0),data(nullptr),next(nullptr) {}
 
             QueueMessage(uint32_t id, uint32_t sender, uint32_t receiver,
                          MessageType msg_type, uint32_t size, const void* payload);
@@ -35,7 +38,20 @@ namespace kos {
         class MessageQueue {
         private:
             friend class MessageQueueManager;
+            // Same QueueMessage nodes and FIFO links as the existing queue.
+            // A boot-time bounded backing store replaces heap allocations on
+            // the protected, nonblocking data path.
+            struct ProtectedStorage {
+                QueueMessage nodes[KOS_MQ_MAX_MESSAGES]{};
+                uint8_t bytes[KOS_MQ_MAX_QUEUE_BYTES]{};
+            };
+            ProtectedStorage* protected_storage=nullptr;
             void ConfigureCatalogSlot(const char* slot_name,uint32_t max_msgs,uint32_t max_bytes);
+            void UnlinkMessage(QueueMessage* msg,QueueMessage* prev);
+            void ReleaseProtectedMessage(QueueMessage* msg);
+            int32_t ProtectedSend(uint32_t sender,const kos_mq_send_t& r);
+            int32_t ProtectedReceive(uint32_t receiver,kos_mq_receive_t& r);
+            void DropProtectedReceiver(uint32_t receiver);
             uint32_t queue_id;
             char name[32];
             uint32_t max_messages;
@@ -118,6 +134,9 @@ namespace kos {
             uint32_t ProtectedEpoch(uint32_t uid);
             int32_t ProtectedChange(uint32_t uid,uint32_t epoch,uint32_t op,const kos_mq_request_t& r);
             int32_t ProtectedList(uint32_t uid,uint32_t epoch,kos_mq_snapshot_t& out);
+            int32_t ProtectedSend(uint32_t uid,uint32_t epoch,uint32_t sender,const kos_mq_send_t& r);
+            int32_t ProtectedReceive(uint32_t uid,uint32_t epoch,uint32_t receiver,kos_mq_receive_t& r);
+            void DropProtectedReceiver(uint32_t receiver);
             void CloseAllQueues();
             void PrintAllQueues() const;
             uint32_t GetQueueCount() const { return queue_count; }

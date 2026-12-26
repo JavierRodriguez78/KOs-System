@@ -44,6 +44,7 @@ def baseline(cpus):
     result.add(("normal", "ring3-presentation-bin-test"))
     result.add(("normal", "ring3-pipe-bin-test"))
     result.add(("normal", "ring3-mqueue-bin-test"))
+    result.add(("normal", "ring3-mqueue-payload-test"))
     result.update({("ring3-probes", "ring3-process-test"),
                    ("ring3-probes", "ring3-kcc-graphics-test"),
                    ("ring3-media", "ring3-media-test")})

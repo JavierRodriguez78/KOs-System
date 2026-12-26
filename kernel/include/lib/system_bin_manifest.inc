@@ -45,3 +45,5 @@ KOS_SYSTEM_BIN("rmpipe", "/bin/rmpipe.uelf", "", "", 1, None, Rmpipe, AlwaysEnab
 KOS_SYSTEM_BIN("mqueues", "/bin/mqueues.uelf", "", "", 1, None, Mqueues, AlwaysEnabled)
 KOS_SYSTEM_BIN("mkmq", "/bin/mkmq.uelf", "", "", 1, None, Mkmq, AlwaysEnabled)
 KOS_SYSTEM_BIN("rmmq", "/bin/rmmq.uelf", "", "", 1, None, Rmmq, AlwaysEnabled)
+KOS_SYSTEM_BIN("mqsend", "/bin/mqsend.uelf", "", "", 1, None, Mqsend, AlwaysEnabled)
+KOS_SYSTEM_BIN("mqrecv", "/bin/mqrecv.uelf", "", "", 1, None, Mqrecv, AlwaysEnabled)

@@ -19,6 +19,7 @@ namespace kos::process {
         int32_t terminal = -1;
         uint32_t terminal_window = 0;
         bool grant_stdin = false;
+        bool grant_mq_escape = false; // verified foreground mqrecv only; not a panel grant
         kos_mouse_request_t mouse_request{};
         uint32_t mouse_epoch = 0;
         uint32_t cursor_change = 0; // exact confirmed mutation, verified foreground root only

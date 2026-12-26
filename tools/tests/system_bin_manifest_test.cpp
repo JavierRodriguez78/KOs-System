@@ -188,3 +188,7 @@ static_assert(Resolve("mqueues",false).entry->image==Image::Mqueues);
 static_assert(Resolve("/bin/mkmq.uelf",true).entry->capability==Capability::None);
 static_assert(Resolve("rmmq",false).entry->image==Image::Rmmq);
 static_assert(Resolve("/home/users/root/mkmq.uelf",true).match==Match::Missing);
+
+static_assert(Resolve("mqsend",false).entry->image==Image::Mqsend);
+static_assert(Resolve("/bin/mqrecv.uelf",true).entry->capability==Capability::None);
+static_assert(Resolve("/home/users/root/mqrecv.uelf",true).match==Match::Missing);

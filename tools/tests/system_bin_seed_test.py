@@ -90,7 +90,7 @@ with tempfile.TemporaryDirectory(prefix="system-bin-host-") as raw:
     assert manifest["mousedbg"].capability == "None" and manifest["mousedbg"].image == "Mousedbg"
     assert manifest["mousespace"].capability == "MouseAdmin" and manifest["mousespace"].image == "Mousespace"
     assert manifest["mousespace"].path == "/bin/mousespace.uelf"
-    for name, image in (("hdainfo", "HdaInfo"), ("hdatone", "HdaTone"), ("pipes","Pipes"), ("mkpipe","Mkpipe"), ("rmpipe","Rmpipe"), ("mqueues","Mqueues"), ("mkmq","Mkmq"), ("rmmq","Rmmq")):
+    for name, image in (("hdainfo", "HdaInfo"), ("hdatone", "HdaTone"), ("pipes","Pipes"), ("mkpipe","Mkpipe"), ("rmpipe","Rmpipe"), ("mqueues","Mqueues"), ("mkmq","Mkmq"), ("rmmq","Rmmq"), ("mqsend","Mqsend"), ("mqrecv","Mqrecv")):
         assert manifest[name].capability == "None" and manifest[name].image == image
         assert manifest[name].path == f"/bin/{name}.uelf"
     bad = temp / "manifest.inc"
