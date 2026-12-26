@@ -734,7 +734,7 @@
   });
   function parseHTML(html, into) {
     const stack = [into];
-    const re = /<!--[\s\S]*?(?:-->|$)|<(\/?)([a-zA-Z][\w:-]*)((?:\s+[^\s"'>\/=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?)*)\s*(\/?)>|([^<]+|<)/g;
+    const re = /<!--[\s\S]*?(?:-->|$)|<(\/?)([a-zA-Z][\w:-]*)([^>]*?)\s*(\/?)>|([^<]+|<)/g;
     let m;
     while ((m = re.exec(html))) {
       const top = stack[stack.length - 1];
