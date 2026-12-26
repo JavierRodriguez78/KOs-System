@@ -34,8 +34,7 @@ int32_t RunInstalledUserHello(const uint8_t* image, uint32_t bytes,
     auto* usvc = kos::services::GetUserService();
     const auto* user = usvc ? usvc->CurrentUser() : nullptr;
     if (!user) return fail("runuser: no signed-in user\n");
-    inherited.uid = user->uid;
-    inherited.gid = user->gid;
+    inherited.BindIdentity(user->uid,user->gid,user->name);
     const auto* cwd = kos::sys::table()->cwd;
     if (!cwd || !*cwd) cwd = "/";
     uint32_t i = 0;

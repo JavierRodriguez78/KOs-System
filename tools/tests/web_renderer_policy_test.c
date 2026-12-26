@@ -30,6 +30,8 @@ int main(void) {
     CHECK(!kos_web_renderer_allows(KOS_SC_MQ_CATALOG));
     CHECK(!kos_web_renderer_allows(KOS_SC_MQ_SEND));
     CHECK(!kos_web_renderer_allows(KOS_SC_MQ_RECEIVE));
+
+    CHECK(KOS_SC_SELF_IDENTITY == 110 && !kos_web_renderer_allows(KOS_SC_SELF_IDENTITY));
     for (uint32_t op=0; op<=65535; ++op) {
         const int allow=op==KOS_SC_GET_ABI_INFO||op==KOS_SC_YIELD||op==KOS_SC_EXIT||
             op==KOS_SC_SLEEP_TICKS||op==KOS_SC_UPTIME||op==KOS_SC_WEB_RENDER_REPLY||

@@ -27,7 +27,7 @@ ring3-cpuload-test ring3-cpumodel-test ring3-cpu-admin-test ring3-gpu-bin-test
 ring3-gpu-scene-test telemetry_tests cpu-model-file-test
 """.split()
 BASELINE_HOST = {
-    "user_exec_request_test.cpp", "process_list_format_test.c", "process_control_test.cpp",
+    "user_exec_request_test.cpp", "process_list_format_test.c", "process_control_test.cpp", "user_identity_test.cpp",
     "sleep_command_test.c", "e1000_stats_test.cpp", "cpustat_test.cpp",
     "cpuload_command_test.c",
 }
@@ -45,6 +45,8 @@ def baseline(cpus):
     result.add(("normal", "ring3-pipe-bin-test"))
     result.add(("normal", "ring3-mqueue-bin-test"))
     result.add(("normal", "ring3-mqueue-payload-test"))
+
+    result.add(("normal", "ring3-whoami-test"))
     result.update({("ring3-probes", "ring3-process-test"),
                    ("ring3-probes", "ring3-kcc-graphics-test"),
                    ("ring3-media", "ring3-media-test")})
@@ -126,7 +128,7 @@ class ShardTests(unittest.TestCase):
                         flags = shards.ABI_FLAGS if profile == "abi" else shards.PROFILES[profile]
                         self.assertEqual(set(cmd[5:]), {"-D"+k+"="+v for k,v in flags.items()})
                     host = [c for c in calls if c[0]=="build" and "tools/ci_compile.py" in c[3]]
-                    self.assertEqual(len(host), 7 if name=="diagnostics" and cpus==1 else 0)
+                    self.assertEqual(len(host), len(BASELINE_HOST) if name=="diagnostics" and cpus==1 else 0)
                     for compile_call in host:
                         self.assertEqual(compile_call[3][-2], "-o")
                         self.assertTrue(Path(compile_call[3][-1]).name.startswith("host-"))

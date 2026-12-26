@@ -192,3 +192,7 @@ static_assert(Resolve("/home/users/root/mkmq.uelf",true).match==Match::Missing);
 static_assert(Resolve("mqsend",false).entry->image==Image::Mqsend);
 static_assert(Resolve("/bin/mqrecv.uelf",true).entry->capability==Capability::None);
 static_assert(Resolve("/home/users/root/mqrecv.uelf",true).match==Match::Missing);
+
+static_assert(Resolve("whoami",false).entry->image==Image::Whoami);
+static_assert(Resolve("/bin/whoami.uelf",true).entry->capability==Capability::None);
+static_assert(Resolve("/home/users/root/whoami.uelf",true).match==Match::Missing);

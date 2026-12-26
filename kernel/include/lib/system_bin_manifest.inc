@@ -47,3 +47,5 @@ KOS_SYSTEM_BIN("mkmq", "/bin/mkmq.uelf", "", "", 1, None, Mkmq, AlwaysEnabled)
 KOS_SYSTEM_BIN("rmmq", "/bin/rmmq.uelf", "", "", 1, None, Rmmq, AlwaysEnabled)
 KOS_SYSTEM_BIN("mqsend", "/bin/mqsend.uelf", "", "", 1, None, Mqsend, AlwaysEnabled)
 KOS_SYSTEM_BIN("mqrecv", "/bin/mqrecv.uelf", "", "", 1, None, Mqrecv, AlwaysEnabled)
+
+KOS_SYSTEM_BIN("whoami", "/bin/whoami.uelf", "", "", 1, None, Whoami, AlwaysEnabled)

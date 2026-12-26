@@ -90,5 +90,5 @@ KOS_HELP_ENTRY("threads", "Procesos", "Ring 3", "Lista hilos Ring 3 propios, con
 KOS_HELP_ENTRY("top", "Procesos", "Ring 3; solo lectura", "Monitor interactivo con barras, filtro y ordenacion. -n selecciona el modo texto.", "top [-n muestras] [-d decimas]", "top -n 2", AUTO)
 KOS_HELP_ENTRY("traceroute", "Red", "Ring 3; requiere red", "Muestra saltos hasta un host. El mapa geografico es aproximado y opcional.", "traceroute [-I|-U] [-m 1..30] [--geo|--no-geo] HOST", "traceroute --no-geo 10.0.2.2", AUTO)
 KOS_HELP_ENTRY("tree", "Archivos", "Ring 3; lectura", "Dibuja el arbol de un directorio. -L limita la profundidad.", "tree [-a] [-L profundidad] [--] [directorio]", "tree -L 2 /home/examples", AUTO)
-KOS_HELP_ENTRY("whoami", "Usuarios", "Consola de texto", "Muestra la cuenta local de la sesion actual.", "whoami", "whoami", SHELL_TEXT)
+KOS_HELP_ENTRY("whoami", "Usuarios", "Ring 3; ambas consolas", "Muestra solo la identidad autenticada del proceso.", "whoami", "whoami", SHELL_BOTH)
 KOS_HELP_ENTRY("yield", "Procesos", "Shell o ejecutable Ring 3", "yield cede el turno de la propia shell. /bin/yield.uelf cede el turno del proceso aislado una vez.", "yield | /bin/yield.uelf", "yield", SHELL_BOTH)

@@ -782,6 +782,14 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
                 result = KOS_SC_E_AGAIN;
                 break;
             }
+            case KOS_SC_SELF_IDENTITY: {
+                if (frame.ecx != KOS_SC_IDENTITY_SIZE || frame.edx) { result = KOS_SC_E_ARGUMENT; break; }
+                kos_user_identity_t identity{};
+                if (!scheduler->GetCurrentUserIdentity(identity)) { result = KOS_SC_E_ACCESS; break; }
+                result = uaccess::CopyToUser(frame.ebx, &identity, sizeof(identity), sizeof(identity)) ==
+                             uaccess::Result::Ok ? KOS_SC_OK : KOS_SC_E_ADDRESS;
+                break;
+            }
             case KOS_SC_PROCESS_INFO: {
                 if (frame.ecx != KOS_SC_PROCESS_INFO_SIZE || frame.edx) {
                     result = KOS_SC_E_ARGUMENT;

@@ -412,3 +412,7 @@ Existing MessageQueue FIFO nodes use a boot-reserved reusable backing
 store (8 x 16 KiB plus bounded node metadata); no per-message heap
 allocation. Reaping a recipient releases its targeted messages; broadcast
 messages persist for an authorized receiver. Session change clears all.
+
+### whoami (#434)
+
+`whoami` and `/bin/whoami.uelf` print the authenticated process account name in both consoles. The verified ELF32 runs in Ring 3 with no additional capability. The kernel captures the account name with UID/GID at launch, not from argv, the global current login at query time or the account file. Arguments, including an alternate user name, are rejected.
