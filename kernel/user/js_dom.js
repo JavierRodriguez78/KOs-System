@@ -732,26 +732,93 @@
     }
     return ENTITIES[e.toLowerCase()] ?? m;
   });
+  // The fragment grammar is intentionally smaller than HTML5. Tokenize with
+  // a forward-only cursor: a quoted value owns its '>' characters and even
+  // an unterminated token is consumed once, not retried at every '<'.
   function parseHTML(html, into) {
     const stack = [into];
-    const re = /<!--[\s\S]*?(?:-->|$)|<(\/?)([a-zA-Z][\w:-]*)([^>]*?)\s*(\/?)>|([^<]+|<)/g;
-    let m;
-    while ((m = re.exec(html))) {
+    const end = html.length;
+    const space = c => /\s/.test(c);
+    const letter = c => /[a-zA-Z]/.test(c);
+    const tagChar = c => /[\w:-]/.test(c);
+    const attrChar = c => !/[\s"'><\/=]/.test(c);
+    let i = 0;
+    const skipSpace = () => { while (i < end && space(html[i])) ++i; };
+    while (i < end) {
       const top = stack[stack.length - 1];
-      if (m[5] !== undefined) { top.appendChild(new Text(decodeEntities(m[5]))); continue; }
-      if (!m[2]) continue;                                   // a comment
-      const tag = m[2].toLowerCase();
-      if (m[1]) {
+      const start = i;
+      const text = () => top.appendChild(new Text(decodeEntities(html.slice(start, i))));
+      if (html[i] !== '<') {
+        while (i < end && html[i] !== '<') ++i;
+        text();
+        continue;
+      }
+      if (html.startsWith('<!--', i)) {
+        const close = html.indexOf('-->', i + 4);
+        i = close < 0 ? end : close + 3;
+        continue;
+      }
+      ++i;
+      const closing = html[i] === '/';
+      if (closing) ++i;
+      if (i >= end || !letter(html[i])) { text(); continue; }
+
+      const nameStart = i++;
+      while (i < end && tagChar(html[i])) ++i;
+      const tag = html.slice(nameStart, i).toLowerCase();
+      const attrs = new Map();
+      let selfClose = false, complete = false;
+      // A tag/attribute name or value must be followed by whitespace or a
+      // delimiter. A boolean attribute may already have consumed whitespace
+      // while looking for an optional '='.
+      let separated = false;
+      while (i < end) {
+        const beforeSpace = i;
+        skipSpace();
+        separated = separated || i !== beforeSpace;
+        if (html[i] === '>') { ++i; complete = true; break; }
+        if (html[i] === '/' && html[i + 1] === '>') {
+          i += 2; selfClose = complete = true; break;
+        }
+        if (i >= end || !separated || !attrChar(html[i])) break;
+        const attrStart = i++;
+        while (i < end && attrChar(html[i])) ++i;
+        const name = html.slice(attrStart, i).toLowerCase();
+        const afterName = i;
+        skipSpace();
+        separated = i !== afterName;
+        let value = '';
+        if (html[i] === '=') {
+          ++i;
+          skipSpace();
+          if (i >= end || html[i] === '>' || html[i] === '<') break;
+          const quote = html[i];
+          if (quote === '"' || quote === "'") {
+            const valueStart = ++i;
+            while (i < end && html[i] !== quote) ++i;
+            if (i === end) break;
+            value = html.slice(valueStart, i++);
+          } else {
+            const valueStart = i;
+            // As in HTML, '/' belongs to an unquoted value unless it was
+            // separated from that value by whitespace.
+            while (i < end && !space(html[i]) && html[i] !== '>' && html[i] !== '<') ++i;
+            value = html.slice(valueStart, i);
+          }
+          separated = false;
+        }
+        if (!closing) attrs.set(name, decodeEntities(value));
+      }
+      if (!complete) { text(); continue; }
+      if (closing) {
         for (let k = stack.length - 1; k > 0; --k)
           if (stack[k]._tag === tag) { stack.length = k; break; }
         continue;
       }
       const el = document.createElement(tag);
-      const attr = /([^\s"'>\/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g;
-      let a;
-      while ((a = attr.exec(m[3]))) el._attrs.set(a[1].toLowerCase(), decodeEntities(a[2] ?? a[3] ?? a[4] ?? ''));
+      for (const [name, value] of attrs) el._attrs.set(name, value);
       top.appendChild(el);
-      if (!m[4] && !VOID.has(tag) && stack.length < 64) stack.push(el);
+      if (!selfClose && !VOID.has(tag) && stack.length < 64) stack.push(el);
     }
   }
   const escapeText = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
