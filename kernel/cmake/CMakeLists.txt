@@ -541,7 +541,7 @@ list(APPEND KOS_DISK_SYSTEM_BIN_DEPS "${KOS_USER_TRACE_ELF}")
 
 # Dedicated protected ipinfo ELF (#444, kernel/docs/ipinfo-tls.md): the
 # bundled Mbed TLS for RDAP, built freestanding from the pinned archive in
-# kernel/vendor/mbedtls, and the Mozilla roots of kernel/vendor/cacert as KCA1.
+# kernel/vendor/mbedtls, and Mozilla's root store of kernel/vendor/mozilla-nss as KCA2.
 # Both are checked against their SHA-256 here; nothing is downloaded.
 set(KOS_TLS_DIR "${CMAKE_CURRENT_BINARY_DIR}/kostls")
 set(KOS_TLS_ARCHIVE "${KOS_ROOT_DIR}/vendor/mbedtls/mbedtls-4.1.2.tar.bz2")
@@ -559,11 +559,11 @@ add_custom_command(OUTPUT "${KOS_TLS_LIB}"
     COMMENT "Building the bundled Mbed TLS (freestanding i386)"
     VERBATIM)
 set(KOS_USER_CA_KCA "${CMAKE_CURRENT_BINARY_DIR}/ipinfo-roots.kca")
-set(KOS_USER_CA_PEM "${KOS_ROOT_DIR}/vendor/cacert/cacert-2026-12-03.pem")
+set(KOS_USER_CA_SOURCE "${KOS_ROOT_DIR}/vendor/mozilla-nss/certdata.txt")
 add_custom_command(OUTPUT "${KOS_USER_CA_KCA}"
-    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/web_ca_bundle.py" "${KOS_USER_CA_PEM}" "${KOS_USER_CA_KCA}"
-    DEPENDS "${KOS_USER_CA_PEM}" "${KOS_ROOT_DIR}/../tools/web_ca_bundle.py"
-    COMMENT "Converting the pinned Mozilla roots to KCA1"
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/mozilla_roots.py" "${KOS_USER_CA_SOURCE}" "${KOS_USER_CA_KCA}"
+    DEPENDS "${KOS_USER_CA_SOURCE}" "${KOS_ROOT_DIR}/../tools/mozilla_roots.py"
+    COMMENT "Converting Mozilla's pinned root store to KCA2"
     VERBATIM)
 set(KOS_USER_IPINFO_ELF "${CMAKE_CURRENT_BINARY_DIR}/ipinfo.uelf")
 set(KOS_USER_IPINFO_OBJ_DIR "${CMAKE_CURRENT_BINARY_DIR}/ipinfo-obj")
@@ -574,14 +574,14 @@ file(WRITE "${KOS_USER_IPINFO_ROOTS_S}"
     "kos_ipinfo_roots:\n    .incbin \"${KOS_USER_CA_KCA}\"\nkos_ipinfo_roots_end:\n"
     ".section .note.GNU-stack,\"\",@progbits\n")
 # Its own sources, then KOs's TLS adapter of #166, compiled as Mbed TLS is
-set(KOS_USER_IPINFO_SOURCES ipinfo.c ipinfo_rdap.c rdap_json.c tls_compiler_rt.c
+set(KOS_USER_IPINFO_SOURCES ipinfo.c ipinfo_rdap.c rdap_json.c cert_report.c tls_compiler_rt.c
     web_tls.c web_tls_entropy.c web_tls_libc.c web_entropy.c web_runtime.c web_utc.c web_utf8.c)
 set(KOS_USER_IPINFO_OBJS)
 set(KOS_USER_IPINFO_DEPS)
 foreach(src IN LISTS KOS_USER_IPINFO_SOURCES)
     list(APPEND KOS_USER_IPINFO_DEPS "${KOS_ROOT_DIR}/user/${src}")
 endforeach()
-file(GLOB KOS_USER_IPINFO_HEADERS "${KOS_ROOT_DIR}/user/ipinfo*.h" "${KOS_ROOT_DIR}/user/rdap*.h"
+file(GLOB KOS_USER_IPINFO_HEADERS "${KOS_ROOT_DIR}/user/ipinfo*.h" "${KOS_ROOT_DIR}/user/rdap*.h" "${KOS_ROOT_DIR}/user/cert_report.h"
      "${KOS_ROOT_DIR}/user/web_tls*.h" "${KOS_ROOT_DIR}/user/web_utc.h" "${KOS_ROOT_DIR}/user/web_runtime.h")
 foreach(src IN LISTS KOS_USER_IPINFO_SOURCES)
     get_filename_component(stem "${src}" NAME_WE)

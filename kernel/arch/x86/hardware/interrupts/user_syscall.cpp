@@ -224,10 +224,9 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
                 if (!grant.owner) { result = KOS_SC_E_ACCESS; break; }
 #ifdef KOS_USER_TCP_CLIENT
 #ifdef KOS_USER_PORTCHECK
-                // ipinfo (#444): only a server its launcher chose, port 443
+                // ipinfo (#444, #445): only an address its launcher chose, port 443
                 if (grant.peer == kos::process::UserProcessContext::TcpIpinfo) {
-                    result = frame.ecx != 443 || !frame.ebx ||
-                             (frame.ebx != grant.servers[0] && frame.ebx != grant.servers[1])
+                    result = !kos::process::AllowsIpinfoEndpoint(grant, frame.ebx, frame.ecx)
                         ? KOS_SC_E_ACCESS
                         : kos::net::tcp_ipv4::OpenMailboxIpinfo(grant.owner, frame.ebx, frame.edx, grant.uid);
                     break;

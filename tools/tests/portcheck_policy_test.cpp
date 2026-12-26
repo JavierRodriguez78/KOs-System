@@ -74,6 +74,17 @@ static_assert(!AuthorizeUserNetworkOp(KOS_SC_TCP_ACCEPT,1,0,true,false,p,rdap).o
 static_assert(!AuthorizeUserNetworkOp(KOS_SC_DNS_START,1,0,true,true,p,rdap).owner);
 static_assert(!AuthorizeUserNetworkOp(KOS_SC_TCP_CONNECT_IPV4,1,0,false,false,p,rdap).owner);
 static_assert(!AuthorizeUserNetworkOp(KOS_SC_TCP_CONNECT_IPV4,1,0,true,false,UserTcpProfile::PrivateClientApplication,rdap).owner);
+// Only the two registry endpoints and the exact inspected host, never a fourth.
+constexpr UserNetworkGrant cert_grant{1u | kIsolatedPidBit, 1000, rdap, {0xc0a1c8e1u, 0x08080808u, routed}};
+static_assert(AllowsIpinfoEndpoint(cert_grant, cert_grant.servers[0], 443));
+static_assert(AllowsIpinfoEndpoint(cert_grant, cert_grant.servers[1], 443));
+static_assert(AllowsIpinfoEndpoint(cert_grant, routed, 443));
+static_assert(!AllowsIpinfoEndpoint(cert_grant, routed + 1, 443));
+static_assert(!AllowsIpinfoEndpoint(cert_grant, routed, 80));
+static_assert(!AllowsIpinfoEndpoint(cert_grant, 0, 443));
+static_assert(!AllowsIpinfoEndpoint(UserNetworkGrant{}, routed, 443));
+static_assert(!AllowsIpinfoEndpoint(UserNetworkGrant{1u,0,role,{routed,0,0}}, routed, 443));
+static_assert(!AllowsIpinfoEndpoint(UserNetworkGrant{1u,0,rdap,{0,0,0}}, 0, 443));
 static void banner(const char*s,const char*expected){
     assert(!std::strcmp(portcheck_observed(reinterpret_cast<const unsigned char*>(s),std::strlen(s)),expected));
 }

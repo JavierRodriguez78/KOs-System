@@ -46,7 +46,7 @@
 #define KOS_IPINFO_WHOIS_OFF          0x40000u  /* this kernel has no WHOIS transport */
 #define KOS_IPINFO_WHOIS_NO_ENTROPY   0x80000u  /* no trusted entropy source: TCP cannot start */
 
-#define KOS_IPINFO_RDAP_OFF           0x100000u /* this kernel grants the applet no RDAP connection */
+#define KOS_IPINFO_RDAP_OFF           0x100000u /* this kernel grants the applet no TLS connection (RDAP, certificate) */
 
 #define KOS_IPINFO_FIELD       64      /* a WHOIS value, NUL included (longer ones are cut) */
 #define KOS_IPINFO_RDAP_HOST   64      /* an RDAP server's name, NUL included */

@@ -10,8 +10,16 @@ namespace kos::process {
         uint32_t owner = 0;
         uint32_t uid = 0xffffffffu;
         uint8_t peer = 0xff;
-        uint32_t servers[2] = {0, 0};   // TcpIpinfo: the RDAP servers its launcher chose
+        uint32_t servers[3] = {0, 0, 0};   // TcpIpinfo: the RDAP servers and the target its launcher chose
     };
+
+    // A verified, live ipinfo grant may use only the three addresses chosen
+    // by its launcher, and only TLS port 443. The mailbox separately checks
+    // that the selected address is reachable via the authorized public route.
+    constexpr bool AllowsIpinfoEndpoint(const UserNetworkGrant& grant, uint32_t address, uint32_t port) {
+        return grant.owner && grant.peer == UserProcessContext::TcpIpinfo && address && port == 443 &&
+               (address == grant.servers[0] || address == grant.servers[1] || address == grant.servers[2]);
+    }
 
     // The syscall table chooses which operations exist in the image. This
     // policy separately authorizes a live process, never an address or port.
