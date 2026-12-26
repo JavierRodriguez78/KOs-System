@@ -172,3 +172,9 @@ constexpr Entry WrongMouseAdmin{"mousespace", "/bin/mousespace.uelf", "", "", 1,
 static_assert(!ValidManifest(&WrongMouseAdmin,1));
 constexpr Entry WrongMouseName{"other", "/bin/other.uelf", "", "", 1, Capability::MouseAdmin, Image::Mousespace, Format::Elf32I386, true};
 static_assert(!ValidManifest(&WrongMouseName,1));
+
+static_assert(Resolve("hdainfo", false).entry->image == Image::HdaInfo);
+static_assert(Resolve("/bin/hdainfo.uelf", true).entry->capability == Capability::None);
+static_assert(Resolve("hdatone", false).entry->image == Image::HdaTone);
+static_assert(Resolve("/bin/hdatone.uelf", true).entry->capability == Capability::None);
+static_assert(Resolve("/home/users/root/hdatone.uelf", true).match == Match::Missing);

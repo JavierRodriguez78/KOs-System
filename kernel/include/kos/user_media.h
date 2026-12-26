@@ -42,6 +42,9 @@ static inline int32_t kos_user_gfx_event(uint32_t h, kos_gfx_event_t* e) {
 static inline int32_t kos_user_gfx_close(uint32_t h) {
     return kos_user_media_call(KOS_SC_GFX_CLOSE, h, 0, 0);
 }
+static inline int32_t kos_user_audio_device_info(uint32_t index, kos_audio_device_info_t* out) {
+    return kos_user_media_call(KOS_SC_AUDIO_DEVICE_INFO, index, (uint32_t)(uintptr_t)out, sizeof(*out));
+}
 static inline int32_t kos_user_audio_open(const kos_audio_stream_desc_t* d) {
     return kos_user_media_call(KOS_SC_AUDIO_OPEN, (uint32_t)(uintptr_t)d, sizeof(*d), 0);
 }

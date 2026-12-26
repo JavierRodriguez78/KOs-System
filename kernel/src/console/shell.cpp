@@ -358,7 +358,9 @@ void Shell::ExecuteCommand(const int8_t* command) {
         kos::lib::system_bin::Equal(prog, "gfxclear") ||
         kos::lib::system_bin::Equal(prog, "cursor") ||
         kos::lib::system_bin::Equal(prog, "mousedbg") ||
-        kos::lib::system_bin::Equal(prog, "mousespace")) {
+        kos::lib::system_bin::Equal(prog, "mousespace") ||
+        kos::lib::system_bin::Equal(prog, "hdainfo") ||
+        kos::lib::system_bin::Equal(prog, "hdatone")) {
         (void)kos::sys::RunIsolatedCommand(argc, argv, nullptr, 0, nullptr, true);
         return;
     }
@@ -719,6 +721,8 @@ void Shell::ExecuteCommand(const int8_t* command) {
     tty.Write("  cursor [style] - Query cursor; change as root with --confirm\n");
     tty.Write("  mousespace [w h]- Session calibration (root --confirm)\n");
     tty.Write("  mousespace auto - Preview suggested mouse space\n");
+    tty.Write("  hdainfo        - Safe PCM output inventory (Ring 3)\n");
+    tty.Write("  hdatone [hz ms]- PCM test tone; Esc/q stops (Ring 3)\n");
     tty.Write("  mousedbg       - Read-only mouse diagnostics\n");
         tty.Write("  lshw           - Hardware info: CPU, memory, display, network, audio, PCI\n");
     tty.Write("  reboot --confirm   - Reboot (root only)\n");

@@ -96,6 +96,15 @@ int32_t DispatchUserMedia(uint32_t op, uint32_t a, uint32_t b, uint32_t c) {
         }
         case KOS_SC_GFX_CLOSE:
             return b || c ? KOS_SC_E_ARGUMENT : GfxResult(gfx::Close(a));
+        case KOS_SC_AUDIO_DEVICE_INFO: {
+            kos_audio_device_info_t info{};
+            if (c != sizeof(info)) return KOS_SC_E_ARGUMENT;
+            if (u::CheckWritable(b, sizeof(info)) != u::Result::Ok) return KOS_SC_E_ADDRESS;
+            if (!pcm::PlaybackAvailable()) return KOS_SC_E_UNAVAILABLE;
+            info.struct_size = sizeof(info);
+            const auto r = pcm::DeviceInfo(a, &info);
+            return r < 0 ? AudioResult(r) : Write(b, info, r);
+        }
         case KOS_SC_AUDIO_OPEN: {
             kos_audio_stream_desc_t desc;
             if (b != sizeof(desc) || c) return KOS_SC_E_ARGUMENT;

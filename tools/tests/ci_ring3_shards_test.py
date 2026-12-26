@@ -47,6 +47,7 @@ def baseline(cpus):
                    ("ring3-media", "ring3-media-test")})
     if cpus == 1:
         result.add(("abi", "ring3-syscall-test"))
+        result.add(("normal", "ring3-hda-audio-quick-test"))
     else:
         result.update({("normal", "context-menu-test"),
                        ("normal", "ring3-hardware-diagnostics-test")})

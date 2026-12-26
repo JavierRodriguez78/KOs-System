@@ -57,6 +57,19 @@ static int owner(int fault) {
         {KOS_AUDIO_FORMAT_S16LE, 2, 48000}, 0, 8192, 1024, {0}, "Ring 3 tone"
     };
     REQUIRE(kos_user_media_features() == (KOS_USER_MEDIA_GFX | KOS_USER_MEDIA_AUDIO), 10);
+    kos_audio_device_info_t info = {0};
+    REQUIRE(kos_user_audio_device_info(0,&info)==0 &&
+            info.struct_size==sizeof(info) && info.id!=0 &&
+            info.flags==(KOS_AUDIO_DEV_OUTPUT|KOS_AUDIO_DEV_DEFAULT) &&
+            info.formats==KOS_AUDIO_FORMAT_BIT(KOS_AUDIO_FORMAT_S16LE) &&
+            info.rates==(KOS_AUDIO_RATE_44100|KOS_AUDIO_RATE_48000) &&
+            info.channels_max==2 && info.preferred.rate==48000 &&
+            info.name[KOS_AUDIO_NAME_MAX-1]==0 &&
+            !info.reserved[0] && !info.reserved[1] && !info.reserved[2] && !info.reserved[3], 70);
+    REQUIRE(kos_user_audio_device_info(1,&info)==KOS_SC_E_UNAVAILABLE, 71);
+    REQUIRE(kos_user_audio_device_info(0,(kos_audio_device_info_t*)0)==KOS_SC_E_ADDRESS, 72);
+    REQUIRE(kos_user_media_call(KOS_SC_AUDIO_DEVICE_INFO,0,(uint32_t)(uintptr_t)&info,sizeof(info)-1)==KOS_SC_E_ARGUMENT, 73);
+    REQUIRE(kos_user_media_call(KOS_SC_AUDIO_DEVICE_INFO,0,0x02000000u,sizeof(info))==KOS_SC_E_ADDRESS, 74);
     int32_t g = kos_user_gfx_open(&gd), a = kos_user_audio_open(&ad);
     REQUIRE(g > 0, 11);
     REQUIRE(a > 0, 12);

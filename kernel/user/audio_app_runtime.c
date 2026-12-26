@@ -123,6 +123,10 @@ int32_t kos_audio_device_count(void) {
     const int32_t r = call(KOS_SC_MEDIA_FEATURES, 0, 0, 0);
     return r < 0 ? audio_status(r) : !!(r & KOS_USER_MEDIA_AUDIO);
 }
+int32_t kos_audio_device_info(uint32_t i, kos_audio_device_info_t* out) {
+    if (!out || out->struct_size != sizeof(*out)) return KOS_AUDIO_E_INVALID;
+    return audio_status(call(KOS_SC_AUDIO_DEVICE_INFO, i, (uint32_t)(uintptr_t)out, sizeof(*out)));
+}
 int32_t kos_audio_open(const kos_audio_stream_desc_t* d, kos_audio_stream_t* out) {
     if (!d || !out) return KOS_AUDIO_E_INVALID;
     kos_audio_stream_desc_t request = *d;

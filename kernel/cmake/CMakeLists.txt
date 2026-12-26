@@ -1417,12 +1417,12 @@ add_library(player_gfx_runtime OBJECT ${KOS_ROOT_DIR}/user/gfx_demo_runtime.c)
 target_include_directories(player_gfx_runtime PRIVATE ${KOS_INCLUDE_DIR})
 target_compile_options(player_gfx_runtime PRIVATE ${KOS_GFX_DEMO_CFLAGS})
 target_compile_definitions(player_gfx_runtime PRIVATE KOS_GFX_ONLY)
-foreach(demo IN ITEMS audiodemo playwav playogg player)
+foreach(demo IN ITEMS audiodemo playwav playogg player hdainfo hdatone)
     set(AUDIO_SOURCE "${KOS_ROOT_DIR}/application/${demo}.c")
     set(AUDIO_EXTRA)
     set(AUDIO_DEPS)
-    if(demo STREQUAL "audiodemo")
-        set(AUDIO_SOURCE "${KOS_ROOT_DIR}/user/audiodemo.c")
+    if(demo STREQUAL "audiodemo" OR demo STREQUAL "hdainfo" OR demo STREQUAL "hdatone")
+        set(AUDIO_SOURCE "${KOS_ROOT_DIR}/user/${demo}.c")
     elseif(demo STREQUAL "playogg" OR demo STREQUAL "player")
         set(AUDIO_EXTRA $<TARGET_OBJECTS:vorbis_dec>)
         set(AUDIO_DEPS vorbis_dec ${AUDIO_EXTRA})
@@ -1437,6 +1437,11 @@ foreach(demo IN ITEMS audiodemo playwav playogg player)
         list(APPEND AUDIO_DEPS player_gfx_runtime $<TARGET_OBJECTS:player_gfx_runtime>)
     endif()
     set(KOS_DEMO_ELF "${CMAKE_CURRENT_BINARY_DIR}/${demo}-user.elf")
+    if(demo STREQUAL "hdainfo" OR demo STREQUAL "hdatone")
+        set(KOS_DEMO_ELF "${CMAKE_CURRENT_BINARY_DIR}/${demo}.uelf")
+        list(APPEND KOS_DISK_SYSTEM_BIN_ARGS --system-bin ${demo} "${KOS_DEMO_ELF}")
+        list(APPEND KOS_DISK_SYSTEM_BIN_DEPS "${KOS_DEMO_ELF}")
+    endif()
     set(KOS_DEMO_EMBED "${CMAKE_CURRENT_BINARY_DIR}/${demo}-user-embedded.S")
     add_custom_command(OUTPUT "${KOS_DEMO_ELF}"
         COMMAND "${CMAKE_LINKER}" -m elf_i386 -z max-page-size=0x1000 --build-id=none
@@ -2192,7 +2197,16 @@ add_custom_target(ring3-top-panel-test
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 
 add_custom_target(ring3-hardware-diagnostics-test
+    COMMAND ${KOS_HOST_COMPILE} "${CMAKE_C_COMPILER}" -std=c11 -Wall -Wextra -Werror -I "${KOS_INCLUDE_DIR}" "${KOS_ROOT_DIR}/../tools/tests/hda_tone_test.c" -o "${CMAKE_CURRENT_BINARY_DIR}/hda-tone-test"
+    COMMAND "${CMAKE_CURRENT_BINARY_DIR}/hda-tone-test"
     COMMAND python3 "${KOS_ROOT_DIR}/../tools/ring3_hardware_diagnostics_test.py" "${ISO_OUT}" "${KOS_SEED}"
+    DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+
+# 1-vCPU HDA coverage; the full matrix remains mandatory at 4 vCPU.
+add_custom_target(ring3-hda-audio-quick-test
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_hardware_diagnostics_test.py" "${ISO_OUT}" "${KOS_SEED}" text protected hda
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_hardware_diagnostics_test.py" "${ISO_OUT}" "${KOS_SEED}" text protected absent
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_hardware_diagnostics_test.py" "${ISO_OUT}" "${KOS_SEED}" text protected capture
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 
 add_custom_target(ring3-sshd-catalog-test

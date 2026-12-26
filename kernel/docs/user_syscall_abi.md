@@ -189,6 +189,7 @@ por el kernel; para 3D con la GPU, ver [Dispositivo 3D](#dispositivo-3d).
 | 19, AUDIO_STATUS | handle, destino, 48 | 0; copia el estado y contadores del flujo. |
 | 20, AUDIO_CLOSE | handle, 0, 0 | 0; invalida el handle; el servicio libera el flujo, sin drenar el resto. |
 | 45, AUDIO_DRAIN | handle, 0, 0 | Inicia o consulta el drenado, incluso por debajo del umbral. Devuelve 0 al terminar o -110 mientras quede audio. Nunca duerme dentro de la syscall. |
+| 105, AUDIO_DEVICE_INFO | index, destino, 84 | Copia inventario PCM de tamaño exacto; sin salida o índice inexistente devuelve -19. Sin punteros de driver ni direcciones DMA. |
 | 21, MEDIA_FEATURES | 0, 0, 0 | Bits: 1 escritorio gráfico, 2 salida PCM disponible. En kernels anteriores devuelve -38. |
 
 - Ventanas XRGB8888 de hasta 320 × 240, máximo dos por proceso. Las
