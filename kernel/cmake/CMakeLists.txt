@@ -1328,6 +1328,7 @@ add_custom_command(OUTPUT "${KOS_JS_LIB}"
     DEPENDS "${KOS_JS_ARCHIVE}" "${KOS_ROOT_DIR}/../tools/kos_js_lib.py" ${KOS_JS_LIBC_HEADERS}
             "${KOS_ROOT_DIR}/user/js_runtime.c" "${KOS_ROOT_DIR}/user/js_runtime.h"
             "${KOS_ROOT_DIR}/user/js_math.c" "${KOS_ROOT_DIR}/user/js_page.c" "${KOS_ROOT_DIR}/user/js_page.h"
+            "${KOS_ROOT_DIR}/user/js_dom.c" "${KOS_ROOT_DIR}/user/js_dom.h" "${KOS_ROOT_DIR}/user/js_dom.js"
     COMMENT "Building the bundled QuickJS (freestanding i386)"
     VERBATIM)
 add_custom_target(kos_js_lib DEPENDS "${KOS_JS_LIB}")
@@ -1335,7 +1336,7 @@ add_custom_target(kos_js_lib DEPENDS "${KOS_JS_LIB}")
 # the kernel from this embedded image (process/web_render_channel.cpp), with
 # no files, network, window or console. It runs the page's scripts (#162).
 add_library(webrender_isolated OBJECT
-    ${KOS_ROOT_DIR}/user/webrender.c ${KOS_ROOT_DIR}/user/webrender_js.c
+    ${KOS_ROOT_DIR}/user/webrender.c ${KOS_ROOT_DIR}/user/webrender_js.c ${KOS_ROOT_DIR}/user/webrender_dom.c
     ${KOS_ROOT_DIR}/user/tls_compiler_rt.c ${KOS_ROOT_DIR}/user/web_url.c
     ${KOS_ROOT_DIR}/user/web_dom.c ${KOS_ROOT_DIR}/user/web_utf8.c
     ${KOS_ROOT_DIR}/user/web_css.c ${KOS_ROOT_DIR}/user/web_layout.c

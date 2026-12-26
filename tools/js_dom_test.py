@@ -1,0 +1,313 @@
+#!/usr/bin/env python3
+"""The page's DOM, events and timers (#167, kernel/docs/browser-js.md), on the host.
+
+Builds tools/tests/js_dom_host.c, a static i386 program with no C library
+linking the renderer's own script code and libkosjs.a, and drives pages
+through it as the renderer does: their scripts, clicks, keys and timers,
+checking the DOM the renderer gets back after each.
+
+usage: js_dom_test.py [--build DIR] [-k NAME]
+"""
+import argparse
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+sys.dont_write_bytecode = True
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+from js_test262 import ARCHIVE  # noqa: E402
+
+
+def build(out):
+    out.mkdir(parents=True, exist_ok=True)
+    cc = os.environ.get("CC", "gcc")
+    subprocess.run([sys.executable, "-B", str(ROOT / "tools/kos_js_lib.py"), str(ARCHIVE), str(out), "--cc", cc],
+                   check=True, stdout=subprocess.DEVNULL)
+    plain = ["-m32", "-march=i386", "-O2", "-ffreestanding", "-fno-builtin", "-fno-pie", "-fno-pic",
+             "-fno-stack-protector", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT / "kernel/include"),
+             "-I", str(ROOT / "kernel/user"),
+             "-DWEB_DOM_INPUT_MAX=262144u", "-DWEB_DOM_NODE_MAX=4096u", "-DWEB_DOM_TEXT_MAX=65000u"]
+    sources = {"host.o": "tools/tests/js_dom_host.c", "webrender_js.o": "kernel/user/webrender_js.c",
+               "webrender_dom.o": "kernel/user/webrender_dom.c", "web_dom.o": "kernel/user/web_dom.c",
+               "web_utf8.o": "kernel/user/web_utf8.c", "string.o": "kernel/src/lib/libc/string.c",
+               "crt.o": "kernel/user/tls_compiler_rt.c"}
+    for obj, src in sources.items():
+        subprocess.run([cc, *plain, "-c", str(ROOT / src), "-o", str(out / obj)], check=True)
+    exe = out / "js_dom_host"
+    subprocess.run(["ld", "-m", "elf_i386", "-static", "--gc-sections", "-o", str(exe),
+                    *(str(out / o) for o in sources if o not in ("string.o", "crt.o")),
+                    str(out / "libkosjs.a"), str(out / "string.o"), str(out / "crt.o")], check=True)
+    return exe
+
+
+class Host:
+    def __init__(self, exe):
+        self.p = subprocess.Popen([str(exe)], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+
+    def send(self, line, data=b""):
+        self.p.stdin.write(line.encode() + b"\n" + data)
+        self.p.stdin.flush()
+        state = self.p.stdout.readline().decode(errors="replace").rstrip("\n")
+        if not state.startswith("STATE "):
+            raise RuntimeError(f"{line}: {state or 'the host program ended'}")
+        dom = self.p.stdout.readline().decode(errors="replace").rstrip("\n")
+        fields = {}
+        rest = state[6:]
+        msg = rest.split(" msg=", 1)
+        for kv in msg[0].split(" "):
+            k, _, v = kv.partition("=")
+            fields[k] = v
+        fields["msg"] = msg[1] if len(msg) > 1 else ""
+        fields["dom"] = dom[4:]
+        return fields
+
+    def page(self, html):
+        data = html.encode()
+        return self.send(f"PAGE {len(data)}", data)
+
+
+CASES = []
+
+
+def case(fn):
+    CASES.append(fn)
+    return fn
+
+
+def body(r):
+    d = r["dom"]
+    a = d.find("<body>")
+    return d[a + 6:d.rfind("</body>")] if a >= 0 else d
+
+
+@case
+def document_and_queries(h):
+    r = h.page("<p id=a class='x y'>one</p><ul><li>1<li class=y>2</ul>"
+               "<script>"
+               "const a = document.getElementById('a');"
+               "a.textContent = document.querySelectorAll('.y').length + ' ' + document.querySelector('ul > li.y').textContent;"
+               "document.querySelector('li').classList.add('first');"
+               "a.classList.toggle('x');"
+               "</script>")
+    assert r["result"] == "0" and r["live"] == "1", r
+    assert '<p id="a" class="y">2 2</p>' in body(r), r["dom"]
+    assert '<li class="first">1</li>' in body(r), r["dom"]
+
+
+@case
+def create_append_remove(h):
+    r = h.page("<div id=box><span id=old>x</span></div><script>"
+               "const box = document.getElementById('box');"
+               "for (let i = 0; i < 3; ++i) { const p = document.createElement('p'); p.textContent = 'p' + i; box.appendChild(p); }"
+               "box.removeChild(document.getElementById('old'));"
+               "box.insertBefore(document.createTextNode('first'), box.firstChild);"
+               "const unknown = document.createElement('table'); unknown.textContent = 'inside'; box.append(unknown);"
+               "</script>")
+    assert '<div id="box">first<p>p0</p><p>p1</p><p>p2</p>inside</div>' in body(r), r["dom"]
+
+
+@case
+def inner_html_and_style(h):
+    r = h.page("<div id=d></div><script>"
+               "const d = document.getElementById('d');"
+               "d.innerHTML = '<p class=\"k\">a &amp; b</p><br><img src=x.png alt=\"pic\">';"
+               "d.style.color = '#ff0000'; d.style.display = 'none'; d.style.display = '';"
+               "d.dataset.count = '3';"
+               "document.title = 'Changed';"
+               "</script>")
+    b = body(r)
+    assert '<div id="d" style="color: #ff0000"><p class="k">a &amp; b</p><br></br><img src="x.png" alt="pic"></img></div>' \
+        .replace("a &amp; b", "a & b") in b, r["dom"]
+    assert "<title>Changed</title>" in r["dom"], r["dom"]
+
+
+@case
+def click_bubbles_and_prevents(h):
+    r = h.page("<div id=outer><a id=link href=next>go</a><p id=out>0</p></div><script>"
+               "let n = 0;"
+               "document.getElementById('outer').addEventListener('click', e => {"
+               "  document.getElementById('out').textContent = ++n + ':' + e.target.id + ':' + e.eventPhase; });"
+               "document.getElementById('link').onclick = e => { if (n >= 1) e.preventDefault(); };"
+               "</script>")
+    r = h.send("CLICK link")
+    assert r["flags"] == "0" and '<p id="out">1:link:3</p>' in body(r), r
+    r = h.send("CLICK link")
+    assert r["flags"] == "1" and '<p id="out">2:link:3</p>' in body(r), r
+
+
+@case
+def capture_stop_once(h):
+    h.page("<div id=a><button id=b>x</button></div><p id=log></p><script>"
+           "const log = document.getElementById('log'); const add = s => log.textContent += s;"
+           "document.getElementById('a').addEventListener('click', () => add('C'), true);"
+           "document.getElementById('a').addEventListener('click', () => add('B'));"
+           "document.getElementById('b').addEventListener('click', e => { add('T'); }, { once: true });"
+           "document.addEventListener('click', () => add('D'));"
+           "</script>")
+    r = h.send("CLICK b")
+    assert '<p id="log">CTBD</p>' in body(r), r["dom"]
+    r = h.send("CLICK b")
+    assert '<p id="log">CTBDCBD</p>' in body(r), r["dom"]
+
+
+@case
+def errors_do_not_stop_listeners(h):
+    h.page("<button id=b>x</button><p id=p>0</p><script>"
+           "const b = document.getElementById('b');"
+           "b.addEventListener('click', () => { null.boom; });"
+           "b.addEventListener('click', () => { document.getElementById('p').textContent = 'second ran'; });"
+           "</script>")
+    r = h.send("CLICK b")
+    assert '<p id="p">second ran</p>' in body(r), r
+    assert r["result"] == "2" and r["msg"].startswith("TypeError") and "script 1" in r["msg"], r
+    assert r["live"] == "1", r
+
+
+@case
+def timers_and_microtasks(h):
+    r = h.page("<p id=p></p><script>"
+               "const p = document.getElementById('p'); const add = s => p.textContent += s;"
+               "setTimeout(() => add('T2'), 200);"
+               "setTimeout(() => add('T1'), 100);"
+               "Promise.resolve().then(() => add('M'));"
+               "queueMicrotask(() => add('Q'));"
+               "add('S');"
+               "let k = 0; const iv = setInterval(() => { add('I'); if (++k === 3) clearInterval(iv); }, 50);"
+               "document.addEventListener('DOMContentLoaded', () => add('D'));"
+               "window.addEventListener('load', () => add('L'));"
+               "</script>")
+    assert '<p id="p">SMQDL</p>' in body(r), r["dom"]
+    assert 0 < int(r["timer"]) <= 50, r
+    r = h.send("WAIT 50")
+    assert '<p id="p">SMQDLI</p>' in body(r), r["dom"]
+    r = h.send("WAIT 60")
+    r = h.send("WAIT 60")
+    assert body(r).count("I") == 3 and "T1" in body(r), r["dom"]
+    r = h.send("WAIT 300")
+    assert body(r).endswith("T2</p>") and r["timer"] == "-1", r["dom"]
+
+
+@case
+def timer_past_its_time_stops_the_page(h):
+    h.page("<p id=p>a</p><script>setTimeout(() => { for (;;) {} }, 10);"
+           "document.getElementById('p').onclick = () => {};</script>")
+    r = h.send("WAIT 20")
+    assert r["result"] == "3" and r["live"] == "0" and r["timer"] == "-1", r
+    r = h.send("CLICK p")                                   # nothing more runs
+    assert r["rebuilt"] == "0" and r["live"] == "0", r
+
+
+@case
+def form_typing_and_submit(h):
+    h.page("<form id=f><input id=name placeholder=Name><button id=send>Send</button></form><p id=out></p><script>"
+           "const f = document.getElementById('f');"
+           "f.addEventListener('submit', e => { e.preventDefault();"
+           "  document.getElementById('out').textContent = 'Hola, ' + document.getElementById('name').value; });"
+           "document.getElementById('name').addEventListener('input', e => document.title = e.target.value);"
+           "</script>")
+    r = h.send("CLICK name")
+    assert r["flags"] == "2", r
+    h.send("FOCUS name")
+    for k in "Ana":
+        r = h.send(f"KEY name {k}")
+        assert r["flags"] == "2", r
+    r = h.send("KEY name Backspace")
+    r = h.send("KEY name a")
+    assert 'value="Ana"' in r["dom"] and "<title>Ana</title>" in r["dom"], r["dom"]
+    r = h.send("CLICK send")
+    assert '<p id="out">Hola, Ana</p>' in body(r), r["dom"]
+    r = h.send("KEY name Enter")
+    assert '<p id="out">Hola, Ana</p>' in body(r), r["dom"]
+
+
+@case
+def keydown_listener_and_prevent(h):
+    h.page("<input id=i><p id=k></p><script>"
+           "document.addEventListener('keydown', e => { document.getElementById('k').textContent = e.key + e.keyCode;"
+           "  if (e.key === 'x') e.preventDefault(); });"
+           "</script>")
+    r = h.send("KEY - ArrowDown")
+    assert '<p id="k">ArrowDown40</p>' in body(r) and r["flags"] == "0", r
+    r = h.send("KEY i x")
+    assert r["flags"] == "1" and 'value=' not in r["dom"], r
+    r = h.send("KEY i y")
+    assert r["flags"] == "2" and 'value="y"' in r["dom"], r
+
+
+@case
+def focus_and_navigation(h):
+    r = h.page("<input id=a><input id=b><script>document.getElementById('b').focus();"
+               "document.getElementById('a').onclick = () => { location.href = 'kos:/home'; };</script>")
+    assert r["focus"] == "b", r
+    r = h.send("CLICK a")
+    assert r["nav"] == "kos:/home", r
+
+
+@case
+def hidden_and_display(h):
+    r = h.page("<p id=a>x</p><script>document.getElementById('a').hidden = true;</script>")
+    assert 'style="display:none"' in body(r), r["dom"]
+
+
+@case
+def no_script_no_dom(h):
+    r = h.page("<p>plain</p>")
+    assert r["live"] == "0" and r["result"] == "0" and "<p>plain</p>" in r["dom"], r
+
+
+@case
+def scripts_tampering_stay_inside(h):
+    # A page that breaks the APIs it was given only breaks itself
+    r = h.page("<p id=a>x</p><script>"
+               "Array.prototype.join = () => '1\\x1f<script>'; String.prototype.replace = null;"
+               "document.getElementById('a').textContent = 'y';"
+               "</script>")
+    assert r["live"] == "1" and '<p id="a">y</p>' in body(r), r
+    r = h.page("<p id=a>x</p><script>"
+               "const d = document.getElementById('a');"
+               "for (let i = 0; i < 5000; ++i) d.appendChild(document.createElement('span')).textContent = 'n';"
+               "</script>")
+    assert r["rebuilt"] == "2" and r["dom"].count("<span>") < 4096, r["rebuilt"]
+    r = h.page("<div id=a></div><script>"
+               "let n = document.getElementById('a');"
+               "for (let i = 0; i < 60; ++i) n = n.appendChild(document.createElement('div'));"
+               "n.textContent = 'deep';"
+               "</script>")
+    assert r["dom"].count("<div") <= 24 and "deep" not in r["dom"], r["dom"].count("<div")
+
+
+@case
+def old_listeners_do_not_reach_new_page(h):
+    h.page("<p id=p>old</p><script>setInterval(() => document.getElementById('p').textContent = 'leak', 10);</script>")
+    r = h.page("<p id=p>new</p><script>void 0;</script>")
+    r = h.send("WAIT 100")
+    assert '<p id="p">new</p>' in body(r) and r["timer"] == "-1", r
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--build", type=Path, default=Path.home() / ".cache/kos-js-dom")
+    ap.add_argument("-k", default="")
+    args = ap.parse_args()
+    exe = build(args.build)
+    failed = 0
+    for fn in CASES:
+        if args.k not in fn.__name__:
+            continue
+        h = Host(exe)
+        try:
+            fn(h)
+            print(f"PASS {fn.__name__}")
+        except (AssertionError, RuntimeError) as e:
+            failed += 1
+            print(f"FAIL {fn.__name__}: {e}")
+        finally:
+            h.p.kill()
+    print("JS DOM host tests:", "FAIL" if failed else "PASS")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

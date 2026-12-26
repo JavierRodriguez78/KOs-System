@@ -5,12 +5,14 @@
    are its channel's, the clock, sleep and exit. It never opens files, the
    network, a window or a console. */
 #include <kos/web_render_ipc.h>
+#include <kos/gfx.h>
 #include "gfx_demo_runtime.h"
 #include "web_layout.h"
 #include "web_assets.h"
 #include "web_runtime.h"
 #include "js_runtime.h"
 #include "webrender_js.h"
+#include "js_dom.h"
 
 extern const uint8_t font[96][8] __asm__("_ZN3kos3gfx13kFont8x8BasicE");
 
@@ -34,7 +36,7 @@ static const struct Page pages[] = {
         "<p>The mouse wheel, Page Up and Page Down scroll. End jumps to the final link.</p>"
         "<p>Built-in pages: kos:/home is the start page, kos:/guide this guide, "
         "kos:/about what the browser does, kos:/media Spanish text with PNG and JPEG images, "
-        "and kos:/javascript how pages run scripts.</p>"
+        "kos:/javascript how pages run scripts, and kos:/javascript-dom a page its scripts change.</p>"
         "<p>Web pages open read-only: an address without a scheme opens over HTTPS. "
         "http:// opens only when typed, and the status line marks it Not secure.</p>"
         "<p>The window opens maximized: the page uses the whole screen above the taskbar. "
@@ -44,7 +46,7 @@ static const struct Page pages[] = {
         "<p><a href=about>Read about the browser</a></p></section>"),
     PAGE("about", "About KOs Browser",
         "<section class=card><h1>About this browser</h1><p><strong>HTML, CSS and JavaScript</strong>.</p>"
-        "<p>Scripts get the language only: no page APIs yet. No cookies or forms. "
+        "<p>Scripts change the page: its document, events and timers. No cookies, and forms are never sent. "
         "HTTPS uses TLS 1.3 and Mozilla's root store.</p>"
         "<p>Each page is drawn by its own isolated process, with no files or network.</p>"
         "<p><a href=javascript>How pages run JavaScript</a></p>"
@@ -55,11 +57,12 @@ static const struct Page pages[] = {
     PAGE("javascript", "JavaScript",
         "<section class=card><h1>JavaScript</h1>"
         "<p>Pages run their inline scripts in their own renderer, after the page shows.</p>"
-        "<p>Scripts get the language only (ECMAScript, by QuickJS). There are no page APIs yet: "
-        "a script can compute, but not change the page, fetch or store anything.</p>"
-        "<p>All the scripts of a page share 2 seconds, 6 MiB of memory and 1 MiB of stack. "
-        "Past them the scripts stop and the page stays.</p>"
+        "<p>Scripts get the language (ECMAScript, by QuickJS) and the page: document, its elements, "
+        "events, timers and microtasks. They cannot fetch or store anything.</p>"
+        "<p>All the scripts of a page share 2 seconds, 6 MiB of memory and 1 MiB of stack; "
+        "each event or timer then gets 1 second. Past them the scripts stop and the page stays.</p>"
         "<p>The status line says how the scripts ended. This page checks the language.</p>"
+        "<p><a href=javascript-dom>A page its scripts change</a></p>"
         "<p><a href=javascript-loop>A script that never ends</a></p>"
         "<p><a href=javascript-memory>A script that fills its memory</a></p>"
         "<p><a href=javascript-error>A script with an error</a></p>"
@@ -85,8 +88,55 @@ static const struct Page pages[] = {
         "  check(String.fromCodePoint(0x1F600).length === 2 && '\\u00e9'.normalize('NFD').length === 2, 'Unicode');\n"
         "  check(new Date(Date.UTC(2026, 11, 26)).toISOString() === '2026-12-26T00:00:00.000Z', 'Date');\n"
         "  check(new Proxy({}, { get: (t, k) => k }).hi === 'hi', 'Proxy');\n"
-        "  check(typeof document === 'undefined' && typeof window === 'undefined' && typeof fetch === 'undefined' &&\n"
-        "        typeof std === 'undefined' && typeof os === 'undefined', 'no page or system APIs');\n"
+        "  check(typeof document === 'object' && window === globalThis && typeof setTimeout === 'function', 'the page');\n"
+        "  check(typeof fetch === 'undefined' && typeof XMLHttpRequest === 'undefined' && typeof localStorage === 'undefined' &&\n"
+        "        typeof std === 'undefined' && typeof os === 'undefined', 'no network, storage or system APIs');\n"
+        "})();</script>"),
+    /* #167: the page's DOM, events, timers and a local form; without its
+       script it still reads and its links work (kernel/docs/browser-js.md) */
+    PAGE("javascript-dom", "A page its scripts change",
+        "<section class=card id=card><h1>A page its scripts change</h1>"
+        "<p id=status>Its script has not run: the page reads and its links work without it.</p>"
+        "<p><button id=count>Clicked 0 times</button> <button id=colours>Change colours</button></p>"
+        "<p id=clock>Timer: not started</p>"
+        "<p id=keys>Keys: click here, then press one</p>"
+        "<form id=hello><p>Name: <input id=name placeholder='Type a name'> <button id=greet>Say hello</button></p></form>"
+        "<p id=greeting>Nobody greeted yet. The form is never sent.</p>"
+        "<p id=order>Order: not known</p>"
+        "<p><a href=javascript>Back to JavaScript</a></p></section>"
+        "<script>(function () {\n"
+        "  const $ = id => document.getElementById(id);\n"
+        "  const order = [];\n"
+        "  let clicks = 0, ticks = 0;\n"
+        "  $('count').addEventListener('click', () => {\n"
+        "    clicks += 1;\n"
+        "    $('count').textContent = 'Clicked ' + clicks + (clicks === 1 ? ' time' : ' times');\n"
+        "  });\n"
+        "  $('colours').addEventListener('click', () => {\n"
+        "    $('card').classList.toggle('alt');\n"
+        "    $('status').classList.toggle('note');\n"
+        "  });\n"
+        "  const timer = setInterval(() => {\n"
+        "    ticks += 1;\n"
+        "    $('clock').textContent = 'Timer: ' + ticks + ' s';\n"
+        "    if (ticks === 3600) clearInterval(timer);\n"
+        "  }, 1000);\n"
+        "  document.addEventListener('keydown', e => {\n"
+        "    if (e.target.tagName !== 'INPUT') $('keys').textContent = 'Keys: ' + (e.key === ' ' ? 'Space' : e.key);\n"
+        "  });\n"
+        "  $('hello').addEventListener('submit', e => {\n"
+        "    e.preventDefault();\n"
+        "    const name = $('name').value.trim();\n"
+        "    $('greeting').textContent = name ? 'Hola, ' + name + '!' : 'Type a name first';\n"
+        "  });\n"
+        "  setTimeout(() => order.push('timer'), 0);\n"
+        "  Promise.resolve().then(() => order.push('microtask'));\n"
+        "  document.addEventListener('DOMContentLoaded', () => {\n"
+        "    order.push('DOMContentLoaded');\n"
+        "    $('status').textContent = 'Its script ran: the page answers clicks, keys and timers.';\n"
+        "  });\n"
+        "  setTimeout(() => { $('order').textContent = 'Order: ' + order.join(', '); }, 20);\n"
+        "  order.push('script');\n"
         "})();</script>"),
     PAGE("javascript-loop", "A script that never ends",
         "<section class=card><h1>A script that never ends</h1>"
@@ -118,7 +168,8 @@ static const struct Page pages[] = {
 static const char author[] =
     ".card{color:#e9f0fd;background-color:#22344d;border-width:2px;border-color:#587ea1;padding:5px}"
     "h1{color:#7cead9;font-size:20px;margin:2px}p{margin:2px}"
-    "a{color:#a2c8ff;font-size:16px}";
+    "a{color:#a2c8ff;font-size:16px}"
+    ".card.alt{background-color:#3a2c4f;border-color:#b58cd9}.note{color:#ffd37a}";
 /* Web pages: their own style sheets are not read yet, only inline style
    attributes; black on white, as the web expects */
 static const char web_author[] =
@@ -158,6 +209,18 @@ static int32_t call(uint32_t op, uint32_t a, uint32_t b, uint32_t c) {
 static int displayed_link(int node) {
     return node > 1 && node <= (int)dom.count && dom.nodes[node].kind == DOM_A && dom.nodes[node].href &&
            web_layout_anchor_y(&layout, (uint16_t)node) >= 0;
+}
+/* What Tab and clicks focus: shown links and form controls (#167) */
+static int control(int node) {
+    if (node <= 1 || node > (int)dom.count) return 0;
+    const struct web_dom_node *n = &dom.nodes[node];
+    if (n->kind == DOM_BUTTON) return 1;
+    if (n->kind != DOM_INPUT) return 0;
+    const char *t = n->type ? dom.strings + n->type : "";
+    return strcmp(t, "hidden") != 0;
+}
+static int focusable(int node) {
+    return displayed_link(node) || (control(node) && web_layout_node_y(&layout, (uint16_t)node) >= 0);
 }
 static int view_width(void) { return r.w < WEB_LAYOUT_MAX_WIDTH ? r.w : WEB_LAYOUT_MAX_WIDTH; }
 static int layout_page(void) {
@@ -278,9 +341,39 @@ static void find_scripts(const char *html, uint32_t n, int run) {
     if (r.scripts_due) js.result = KOS_WEB_SCRIPT_PENDING;
 }
 
+static void send_navigation(const char *href);
+
+/* After a script task (#167): its tree restyled and laid out again, the
+   focus it asked for, the address it went to */
+static void apply_js(void) {
+    if (js.rebuilt) {
+        if (js.rebuilt == 2) r.cut = 1;
+        if (!compute_style() || !layout_page()) r.status = KOS_WEB_STATE_LAYOUT_BUDGET;
+        else {
+            title_from_dom();
+            scroll_to(r.scroll);
+        }
+        r.answer = 1;
+    }
+    if (js.focus >= 0) {
+        r.focus = focusable(js.focus) ? js.focus : 0;
+        if (r.focus) r.left = 0;
+        r.answer = 1;
+    }
+    if (r.focus && !focusable(r.focus)) r.focus = 0;
+    webjs_focus((uint32_t)r.focus);
+    if (js.navigation[0]) send_navigation(js.navigation);
+}
+
 static void run_scripts(void) {
     r.scripts_due = 0;
-    webjs_run(&js, script_source, r.web && r.load.charset == KOS_WEB_CHARSET_LATIN1, r.load.utc_ms, kos_uptime_ms);
+    webjs_view(view_width(), r.h);
+    webjs_focus((uint32_t)r.focus);
+    /* doc holds a web page's UTF-8 copy; a built-in page's scripts use it for
+       their DOM's records */
+    webjs_run(&js, script_source, r.web && r.load.charset == KOS_WEB_CHARSET_LATIN1, r.load.utc_ms, kos_uptime_ms,
+              &dom, r.load.url, doc, sizeof doc);
+    apply_js();
 }
 
 static void build_document(void) {
@@ -314,7 +407,8 @@ static void build_document(void) {
 /* ------------------------------------------------------------------ input */
 
 static void reveal(int node) {
-    const int y = web_layout_anchor_y(&layout, (uint16_t)node);
+    const int y = displayed_link(node) ? web_layout_anchor_y(&layout, (uint16_t)node)
+                                       : web_layout_node_y(&layout, (uint16_t)node);
     if (y < r.scroll || y + 20 > r.scroll + r.h) scroll_to(y);
 }
 
@@ -323,7 +417,7 @@ static void tab(int back, int enter) {
     int f = enter ? (back ? last + 1 : 1) : r.focus;
     r.left = 0;
     do f += back ? -1 : 1;
-    while (f >= 2 && f <= last && !displayed_link(f));
+    while (f >= 2 && f <= last && !focusable(f));
     if (f < 2 || f > last) { r.focus = 0; r.left = 1; return; }
     r.focus = f;
     reveal(f);
@@ -331,7 +425,10 @@ static void tab(int back, int enter) {
 
 static void navigate(int node) {
     if (!displayed_link(node)) return;
-    const char *href = dom.strings + dom.nodes[node].href;
+    send_navigation(dom.strings + dom.nodes[node].href);
+}
+
+static void send_navigation(const char *href) {
     const size_t n = strlen(href);
     if (!n || n >= sizeof out_link.href) return;
     out_link.h = (kos_web_ipc_header_t){KOS_WEB_IPC_VERSION, KOS_WEB_MSG_NAVIGATE, 0, (uint32_t)n};
@@ -345,6 +442,68 @@ static void navigate(int node) {
     }
 }
 
+/* The DOM's name of a key (#167): "a", "Enter", "ArrowUp"; "" for none */
+static void key_name(uint32_t code, uint32_t ch, char out[8]) {
+    static const struct { uint32_t code; const char *name; } named[] = {
+        {KOS_GFX_KEY_ENTER, "Enter"}, {KOS_GFX_KEY_BACKSPACE, "Backspace"}, {KOS_GFX_KEY_DELETE, "Delete"},
+        {KOS_GFX_KEY_UP, "ArrowUp"}, {KOS_GFX_KEY_DOWN, "ArrowDown"}, {KOS_GFX_KEY_LEFT, "ArrowLeft"},
+        {KOS_GFX_KEY_RIGHT, "ArrowRight"}, {KOS_GFX_KEY_HOME, "Home"}, {KOS_GFX_KEY_END, "End"},
+        {KOS_GFX_KEY_SPACE, " "}, {KOS_GFX_KEY_INSERT, "Insert"},
+    };
+    out[0] = 0;
+    for (unsigned i = 0; i < sizeof named / sizeof *named; ++i)
+        if (named[i].code == code) { memcpy(out, named[i].name, strlen(named[i].name) + 1); return; }
+    if (ch >= 32 && ch < 127) { out[0] = (char)ch; out[1] = 0; }
+    else if (ch >= 160 && ch < 256) {             /* Latin-1, as UTF-8 */
+        out[0] = (char)(0xc0 | ch >> 6); out[1] = (char)(0x80 | (ch & 0x3f)); out[2] = 0;
+    }
+}
+
+/* What a click does: the page's listeners first, then the link or the
+   control under it, unless one prevented it */
+static void click(int x, int y) {
+    const struct web_viewport port = {0, 0, view_width(), r.h};
+    const uint16_t link = web_layout_hit(&layout, port, r.scroll, x, y);
+    const uint16_t node = web_layout_hit_node(&layout, port, r.scroll, x, y);
+    char href[KOS_WEB_URL_MAX] = "";
+    if (link && displayed_link(link)) {
+        const char *h = dom.strings + dom.nodes[link].href;
+        if (strlen(h) < sizeof href) memcpy(href, h, strlen(h) + 1);
+    }
+    if (js.live) {
+        const int flags = webjs_click(&js, node, x, y);
+        apply_js();
+        if (flags & JS_DOM_PREVENTED) return;
+        if (href[0]) send_navigation(href);
+        return;
+    }
+    if (link) { r.focus = link; navigate(link); }
+    else if (control(node)) r.focus = node;
+}
+
+static void key(uint32_t code, uint32_t ch, uint32_t mods) {
+    char name[8];
+    key_name(code, ch, name);
+    const int focus = focusable(r.focus) ? r.focus : 0;
+    char href[KOS_WEB_URL_MAX] = "";
+    if (displayed_link(focus)) {
+        const char *h = dom.strings + dom.nodes[focus].href;
+        if (strlen(h) < sizeof href) memcpy(href, h, strlen(h) + 1);
+    }
+    if (js.live && name[0]) {
+        const unsigned m = (mods & 1u ? JS_DOM_SHIFT : 0u) | (mods & 2u ? JS_DOM_CTRL : 0u) | (mods & 4u ? JS_DOM_ALT : 0u);
+        const int flags = webjs_key(&js, (uint32_t)focus, name, m);
+        apply_js();
+        if (flags & (JS_DOM_PREVENTED | JS_DOM_TEXT)) return;
+    }
+    /* The defaults: Enter and Space follow the focused link; the arrows scroll */
+    if ((code == KOS_GFX_KEY_ENTER || code == KOS_GFX_KEY_SPACE) && href[0]) send_navigation(href);
+    else if (code == KOS_GFX_KEY_UP) scroll_to(r.scroll - 20);
+    else if (code == KOS_GFX_KEY_DOWN) scroll_to(r.scroll + 20);
+    else if (code == KOS_GFX_KEY_HOME) scroll_to(0);
+    else if (code == KOS_GFX_KEY_END) scroll_to(WEB_LAYOUT_MAX_HEIGHT);
+}
+
 static void input(const kos_web_input_t *e) {
     r.input_seq = e->seq;
     r.left = 0;
@@ -353,15 +512,11 @@ static void input(const kos_web_input_t *e) {
     case KOS_WEB_INPUT_SCROLL_TO: scroll_to(e->a); break;
     case KOS_WEB_INPUT_SCROLL_BY: scroll_to(r.scroll + e->a); break;
     case KOS_WEB_INPUT_SCROLL_END: scroll_to(WEB_LAYOUT_MAX_HEIGHT); break;
-    case KOS_WEB_INPUT_TAB: tab(e->a != 0, e->b != 0); break;
-    case KOS_WEB_INPUT_CLICK: {
-        const struct web_viewport port = {0, 0, view_width(), r.h};
-        const uint16_t link = web_layout_hit(&layout, port, r.scroll, e->a, e->b);
-        if (link) { r.focus = link; navigate(link); }
-        break;
-    }
+    case KOS_WEB_INPUT_TAB: tab(e->a != 0, e->b != 0); webjs_focus((uint32_t)r.focus); break;
+    case KOS_WEB_INPUT_CLICK: click(e->a, e->b); break;
     case KOS_WEB_INPUT_ACTIVATE: navigate(r.focus); break;
-    case KOS_WEB_INPUT_FOCUS_TOP: r.focus = 0; break;
+    case KOS_WEB_INPUT_FOCUS_TOP: r.focus = 0; webjs_focus(0); break;
+    case KOS_WEB_INPUT_KEY: key((uint32_t)e->a, (uint32_t)e->b & 0xffffu, (uint32_t)e->b >> 16); break;
     default: break;
     }
 }
@@ -375,7 +530,7 @@ static void paint(void) {
     if (!r.built || r.status != KOS_WEB_STATE_OK) return;
     const struct web_viewport port = {0, 0, view_width(), h};
     (void)web_layout_paint(&layout, port, r.scroll,
-        r.focused && displayed_link(r.focus) ? (uint16_t)r.focus : 0,
+        r.focused && focusable(r.focus) ? (uint16_t)r.focus : 0,
         (struct web_surface){pixels, w, h}, font);
 }
 
@@ -439,6 +594,7 @@ static int handle(void) {
             return 0;
         const int reflow = r.built && r.status == KOS_WEB_STATE_OK && view_width() != (v.width < WEB_LAYOUT_MAX_WIDTH ? v.width : WEB_LAYOUT_MAX_WIDTH);
         r.w = v.width; r.h = v.height; r.focused = v.focused != 0;
+        webjs_view(view_width(), r.h);
         if (reflow && !layout_page()) r.status = KOS_WEB_STATE_LAYOUT_BUDGET;
         if (r.built && r.status == KOS_WEB_STATE_OK) scroll_to(r.scroll);
         r.answer = r.built;
@@ -497,6 +653,16 @@ int kos_demo_main(void) {
         if (!r.answer && r.scripts_due) {
             run_scripts();
             r.answer = 1;
+            continue;
+        }
+        /* The page's timers (#167), between messages */
+        if (!r.answer && js.live && js.next_timer >= 0 && (int64_t)kos_uptime_ms() >= js.next_timer) {
+            const uint32_t before = js.result;
+            if (webjs_timers(&js)) {
+                apply_js();
+                if (js.result != before || !js.live) r.answer = 1;
+            }
+            idle = 0;
             continue;
         }
         /* Right after a message more usually follow: yield before sleeping */

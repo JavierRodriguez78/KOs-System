@@ -1,6 +1,8 @@
 /* The scripts of the renderer's page (webrender_js.h, kernel/docs/browser-js.md) */
 #include <kos/web_render_ipc.h>
 #include "js_page.h"
+#include "js_dom.h"
+#include "webrender_dom.h"
 #include "webrender_js.h"
 
 /* The engine's memory: part of the renderer's own address space, so a page
@@ -128,8 +130,64 @@ static uint64_t now_ms(void) { return clock_ms(); }
 /* Date: the browser's time at load, moving with the renderer's clock */
 static uint64_t utc_us(void) { return (load_utc_ms + (uint32_t)(clock_ms() - loaded_at)) * 1000u; }
 
+static void copy_message(struct webjs_page *page, const char *m) {
+    uint32_t k = 0;
+    for (; m[k] && k + 1 < sizeof page->message; ++k) page->message[k] = m[k];
+    page->message[k] = 0;
+}
+
+static uint32_t kind_of(enum js_page_result r) {
+    return r == JS_PAGE_THROWN ? KOS_WEB_SCRIPT_THROWN : r == JS_PAGE_TIME ? KOS_WEB_SCRIPT_TIME
+         : r == JS_PAGE_MEMORY ? KOS_WEB_SCRIPT_MEMORY : KOS_WEB_SCRIPT_BROKEN;
+}
+
+/* How a script or a task ended: the first reason stays; one that stops the
+   page replaces a thrown error. 1 if the page's scripts go on. */
+static int note(struct webjs_page *page, enum js_page_result r, const char *message) {
+    if (r == JS_PAGE_OK) return 1;
+    const uint32_t result = kind_of(r);
+    if (page->result == KOS_WEB_SCRIPT_NONE || result != KOS_WEB_SCRIPT_THROWN) {
+        page->result = result;
+        copy_message(page, message);
+    }
+    return result == KOS_WEB_SCRIPT_THROWN;
+}
+
+/* The scripts' tree, flattened after a task: the renderer's DOM again */
+static void take(void *ctx, const char *records, uint32_t length) {
+    struct webjs_page *page = ctx;
+    const int r = webdom_from_records(page->dom, records, length);
+    page->rebuilt = r ? r : 2;
+}
+
+static struct js_dom_effects fx;
+
+/* After a task: what it left, and whether the page's scripts go on */
+static void effects(struct webjs_page *page, enum js_page_result r, const char *message) {
+    if (r == JS_PAGE_OK && fx.error[0]) note(page, JS_PAGE_THROWN, fx.error);   /* a listener's, reported once */
+    if (!note(page, r, message)) { page->live = 0; page->next_timer = -1; return; }
+    if (r != JS_PAGE_OK) return;
+    page->next_timer = fx.next_timer;
+    if (fx.focus >= 0) page->focus = fx.focus;
+    if (fx.navigation[0]) {
+        uint32_t k = 0;
+        for (; fx.navigation[k] && k + 1 < sizeof page->navigation; ++k) page->navigation[k] = fx.navigation[k];
+        page->navigation[k] = 0;
+    }
+}
+
+static void begin(struct webjs_page *page) {
+    page->rebuilt = 0;
+    page->focus = -1;
+    page->navigation[0] = 0;
+}
+
 void webjs_run(struct webjs_page *page, const char *html, int latin1, uint64_t utc_ms,
-               uint32_t (*monotonic_ms)(void)) {
+               uint32_t (*monotonic_ms)(void), struct web_dom *dom, const char *url, char *scratch, uint32_t cap) {
+    page->live = 0;
+    page->next_timer = -1;
+    page->dom = dom;
+    begin(page);
     if (!page->count) return;
     page->result = KOS_WEB_SCRIPT_NONE;              /* no longer pending */
     clock_ms = monotonic_ms;
@@ -138,11 +196,21 @@ void webjs_run(struct webjs_page *page, const char *html, int latin1, uint64_t u
     const struct js_page_limits limits = {heap, sizeof heap, stack, sizeof stack, WEBJS_TIME_MS, now_ms, utc_us};
     if (js_page_open(&limits) != 0) {
         page->result = KOS_WEB_SCRIPT_BROKEN;
-        const char why[] = "the script engine could not start";
-        for (uint32_t k = 0; k < sizeof why; ++k) page->message[k] = why[k];
+        copy_message(page, "the script engine could not start");
         return;
     }
     char message[sizeof page->message];
+    /* The page's DOM first: its scripts find document ready to use */
+    int with_dom = 0;
+    if (dom && scratch) {
+        const uint32_t n = webdom_records(dom, scratch, cap);
+        const enum js_page_result r = n || dom->count <= 1
+            ? js_dom_open(scratch, n, url, WEB_DOM_NODE_MAX, WEB_DOM_DEPTH_MAX, take, page, &fx, message, sizeof message)
+            : JS_PAGE_BROKEN;
+        if (r == JS_PAGE_BROKEN && !n) copy_message(page, "the page's DOM did not fit");
+        with_dom = r == JS_PAGE_OK;
+        if (!with_dom && !note(page, r, message)) return;
+    }
     for (uint32_t i = 0; i < page->count; ++i) {
         char name[16] = "script ";
         uint32_t v = i + 1u, d = 7;
@@ -154,14 +222,42 @@ void webjs_run(struct webjs_page *page, const char *html, int latin1, uint64_t u
         const enum js_page_result r = js_page_run(html + page->script[i].offset, page->script[i].length, name,
                                                   latin1 ? JS_PAGE_LATIN1 : 0, message, sizeof message);
         if (r == JS_PAGE_OK) { ++page->ran; continue; }
-        const uint32_t result = r == JS_PAGE_THROWN ? KOS_WEB_SCRIPT_THROWN : r == JS_PAGE_TIME ? KOS_WEB_SCRIPT_TIME
-                              : r == JS_PAGE_MEMORY ? KOS_WEB_SCRIPT_MEMORY : KOS_WEB_SCRIPT_BROKEN;
-        /* The first reason stays; one that stops the page replaces a thrown error */
-        if (page->result == KOS_WEB_SCRIPT_NONE || result != KOS_WEB_SCRIPT_THROWN) {
-            page->result = result;
-            for (uint32_t k = 0; k < sizeof message; ++k) page->message[k] = message[k];
-        }
-        if (result != KOS_WEB_SCRIPT_THROWN) break;     /* nothing more runs on a stopped page */
+        if (!note(page, r, message)) return;            /* nothing more runs on a stopped page */
     }
+    if (!with_dom) return;
+    /* DOMContentLoaded and load; from then on, events and timers */
+    page->live = 1;
+    effects(page, js_dom_ready(&fx, message, sizeof message), message);
     /* The engine stays as it is: the process ends with the page */
 }
+
+int webjs_click(struct webjs_page *page, uint32_t node, int32_t x, int32_t y) {
+    begin(page);
+    if (!page->live) return 0;
+    char message[sizeof page->message];
+    int flags = 0;
+    effects(page, js_dom_click(node, x, y, &flags, &fx, message, sizeof message), message);
+    return flags;
+}
+
+int webjs_key(struct webjs_page *page, uint32_t node, const char *key, unsigned modifiers) {
+    begin(page);
+    if (!page->live) return 0;
+    char message[sizeof page->message];
+    int flags = 0;
+    effects(page, js_dom_key(node, key, modifiers, &flags, &fx, message, sizeof message), message);
+    return flags;
+}
+
+int webjs_timers(struct webjs_page *page) {
+    begin(page);
+    if (!page->live || page->next_timer < 0) return 0;
+    const uint64_t now = js_page_now_ms();
+    if ((int64_t)now < page->next_timer) return 0;
+    char message[sizeof page->message];
+    effects(page, js_dom_timer(now, &fx, message, sizeof message), message);
+    return 1;
+}
+
+void webjs_focus(uint32_t node) { js_dom_focus(node); }
+void webjs_view(int32_t width, int32_t height) { js_dom_view(width, height); }
