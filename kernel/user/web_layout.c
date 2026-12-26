@@ -10,7 +10,7 @@ struct LayoutContext {
     void *image_ctx;
     int bad;
 };
-struct Flow { int left, right, x, y, line, gap; uint16_t link; uint32_t background; };
+struct Flow { int left, right, x, y, line, gap; uint16_t link; uint32_t background; uint16_t node; };
 
 static int min(int a, int b) { return a < b ? a : b; }
 static int max(int a, int b) { return a > b ? a : b; }
@@ -18,7 +18,7 @@ static int space(unsigned c) { return c == 32 || c == 9 || c == 10 || c == 12 ||
 
 static int block(unsigned k) {
     return k == DOM_BODY || k == DOM_DIV || k == DOM_SECTION || k == DOM_P ||
-           k == DOM_UL || k == DOM_OL || k == DOM_LI || k == DOM_PRE ||
+           k == DOM_UL || k == DOM_OL || k == DOM_LI || k == DOM_PRE || k == DOM_FORM ||
            (k >= DOM_H1 && k <= DOM_H6);
 }
 static struct web_paint *append(struct LayoutContext *c, struct Flow *f, int kind) {
@@ -31,6 +31,7 @@ static struct web_paint *append(struct LayoutContext *c, struct Flow *f, int kin
     o->kind = (uint8_t)kind;
     o->left = (int16_t)f->left;
     o->right = (int16_t)f->right;
+    o->node = f->node;
     return o;
 }
 static void newline(struct LayoutContext *c, struct Flow *f, int empty) {
@@ -98,6 +99,93 @@ static void image(struct LayoutContext *c, struct Flow *f, const struct web_imag
     f->line = max(f->line, h + 4);
 }
 
+/* A form control's label: an input's value (or its placeholder, muted), a
+   button's text. Collapsed spaces, at most cap - 1 bytes. */
+static int same(const char *a, const char *b) {
+    while (*a && (*a | 0x20) == *b) { ++a; ++b; }
+    return !*a && !*b;
+}
+static void gather(const struct web_dom *d, uint16_t node, char *out, uint32_t cap, uint32_t *n, unsigned depth) {
+    for (; node && depth <= WEB_DOM_DEPTH_MAX; node = d->nodes[node].next) {
+        const struct web_dom_node *x = &d->nodes[node];
+        if (x->kind == DOM_TEXT && x->text)
+            for (const char *s = d->strings + x->text; *s && *n + 1 < cap; ++s) {
+                if (space((unsigned char)*s)) { if (*n && out[*n - 1] != ' ') out[(*n)++] = ' '; }
+                else out[(*n)++] = *s;
+            }
+        else if (x->first_child > node) gather(d, x->first_child, out, cap, n, depth + 1u);
+    }
+}
+static void control(struct LayoutContext *c, struct Flow *f, uint16_t node, const uint32_t *v) {
+    const struct web_dom *d = c->dom;
+    const struct web_dom_node *n = &d->nodes[node];
+    const char *type = n->type ? d->strings + n->type : "";
+    char label[128];
+    uint32_t len = 0;
+    int muted = 0, input = n->kind == DOM_INPUT;
+    if (input && same(type, "hidden")) return;
+    if (input && (same(type, "submit") || same(type, "button") || same(type, "reset"))) {
+        input = 0;
+        const char *s = n->value ? d->strings + n->value : same(type, "reset") ? "Reset" : "Submit";
+        while (s[len] && len + 1 < sizeof label) { label[len] = s[len]; ++len; }
+    } else if (input) {
+        const char *s = n->value && d->strings[n->value] ? d->strings + n->value : 0;
+        if (!s && n->placeholder) { s = d->strings + n->placeholder; muted = 1; }
+        while (s && s[len] && len + 1 < sizeof label) { label[len] = s[len]; ++len; }
+    } else gather(d, n->first_child > node ? n->first_child : 0, label, sizeof label, &len, 0);
+    while (len && label[len - 1] == ' ') --len;
+    label[len] = 0;
+    /* Its characters, as UTF-8 scalars */
+    uint32_t chars[128], count = 0;
+    for (uint32_t p = 0; p < len && count < 128;) {
+        uint32_t scalar;
+        const int32_t k = kos_web_utf8((const uint8_t *)label + p, len - p, &scalar);
+        if (k <= 0) break;
+        chars[count++] = scalar;
+        p += (uint32_t)k;
+    }
+    const int fs = font_size(v), gw = fs / 2;
+    const int border = min((int)v[CSS_BORDER_WIDTH], 4), pad = min((int)v[CSS_PADDING], 8);
+    const int inset = border + pad;
+    const int room = f->right - f->left;
+    /* An input is 20 characters wide and shows the end of a longer value */
+    int columns = input ? 20 : (int)count;
+    if (columns * gw + 2 * inset > room) columns = max(1, (room - 2 * inset) / max(1, gw));
+    const int w = min(room, max(2 * inset + gw, columns * gw + 2 * inset)), h = fs + 2 * inset;
+    const int gap = f->gap ? gw : 0;
+    if (f->x != f->left && f->x + gap + w > f->right) newline(c, f, 0);
+    if (f->gap && f->x != f->left) glyph(c, f, ' ', v);
+    f->gap = 0;
+    if (f->y + h >= WEB_LAYOUT_MAX_HEIGHT) { c->bad = 1; return; }
+    const uint16_t outer = f->node;
+    f->node = node;
+    struct web_paint *box = append(c, f, WEB_PAINT_BOX);
+    if (!box) return;
+    box->x = (int16_t)f->x; box->y = (int16_t)f->y; box->w = (int16_t)w; box->h = (int16_t)h;
+    box->border = (uint8_t)border;
+    box->color = v[CSS_BORDER_COLOR];
+    box->background = v[CSS_BACKGROUND_COLOR];
+    box->control = (uint8_t)(input ? WEB_CONTROL_INPUT : WEB_CONTROL_BUTTON);
+    box->link = f->link;
+    const uint32_t first = (uint32_t)columns < count ? count - (uint32_t)columns : 0;
+    const uint32_t shown = count - first < (uint32_t)columns ? count - first : (uint32_t)columns;
+    const int text_x = f->x + inset + (input ? 0 : max(0, (w - 2 * inset - (int)shown * gw) / 2));
+    box->character = (uint32_t)(inset + (muted ? 0 : (int)shown * gw));
+    for (uint32_t i = 0; i < shown && !c->bad; ++i) {
+        struct web_paint *o = append(c, f, WEB_PAINT_GLYPH);
+        if (!o) break;
+        o->x = (int16_t)(text_x + (int)i * gw); o->y = (int16_t)(f->y + inset);
+        o->w = (int16_t)gw; o->h = (int16_t)fs; o->link = f->link;
+        o->character = chars[first + i];
+        o->bold = v[CSS_FONT_WEIGHT] >= 600;
+        o->color = muted ? 0x767676u : v[CSS_COLOR];
+        o->background = WEB_CSS_TRANSPARENT;
+    }
+    f->node = outer;
+    f->x += w;
+    f->line = max(f->line, h + 4);
+}
+
 static void walk(struct LayoutContext *c, struct Flow *f, uint16_t node, unsigned depth) {
     if (depth > WEB_DOM_DEPTH_MAX + 1u) { c->bad = 1; return; }
     for (; node && !c->bad;) {
@@ -107,15 +195,20 @@ static void walk(struct LayoutContext *c, struct Flow *f, uint16_t node, unsigne
             n->text >= c->dom->used || n->alt >= c->dom->used || n->src >= c->dom->used) { c->bad = 1; break; }
         const uint32_t *v = c->css->nodes[node].value;
         const unsigned k = n->kind;
+        if (k != DOM_TEXT && v[CSS_DISPLAY] == CSS_DISPLAY_NONE) { node = n->next; continue; }
         if (k == DOM_TEXT) words(c, f, c->dom->strings + n->text, v);
+        else if (k == DOM_INPUT || k == DOM_BUTTON) control(c, f, node, v);
         else if (k == DOM_BR) newline(c, f, font_size(v) + 4);
         else if (k == DOM_IMG) {
             const struct web_image *img = c->image && n->src ?
                 c->image(c->image_ctx, c->dom->strings + n->src) : 0;
+            const uint16_t outer = f->node;
+            f->node = node;
             if (img && img->width && img->height &&
                 img->width <= WEB_IMAGE_MAX_WIDTH && img->height <= WEB_IMAGE_MAX_HEIGHT)
                 image(c, f, img, v);
             else words(c, f, n->alt ? c->dom->strings + n->alt : "[image]", v);
+            f->node = outer;
         } else if (block(k)) {
             newline(c, f, 0);
             const int wide = f->right - f->left;
@@ -126,13 +219,16 @@ static void walk(struct LayoutContext *c, struct Flow *f, uint16_t node, unsigne
             const int inset = border + padding;
             const int x = f->left + margin, y = f->y + margin;
             if (y + inset >= WEB_LAYOUT_MAX_HEIGHT) { c->bad = 1; break; }
+            const uint16_t outer = f->node;
+            f->node = node;
             struct web_paint *box = append(c, f, WEB_PAINT_BOX);
+            f->node = outer;
             if (!box) break;
             box->x = (int16_t)x; box->w = (int16_t)bw; box->y = (int16_t)y;
             box->border = (uint8_t)border;
             box->color = v[CSS_BORDER_COLOR]; box->background = v[CSS_BACKGROUND_COLOR];
             struct Flow child = {x + inset, x + bw - inset, x + inset, y + inset, 0, 0,
-                                 f->link, WEB_CSS_TRANSPARENT};
+                                 f->link, WEB_CSS_TRANSPARENT, node};
             if (k == DOM_LI) words(c, &child, "- ", v);
             walk(c, &child, n->first_child, depth + 1u);
             newline(c, &child, 0);
@@ -141,12 +237,14 @@ static void walk(struct LayoutContext *c, struct Flow *f, uint16_t node, unsigne
             box->h = (int16_t)(end - margin - y);
             f->y = end;
         } else if (k != DOM_HEAD && k != DOM_TITLE) {
-            const uint16_t link = f->link;
+            const uint16_t link = f->link, outer = f->node;
             const uint32_t bg = f->background;
             if (k == DOM_A && n->href) f->link = node;
             if (v[CSS_BACKGROUND_COLOR] != WEB_CSS_TRANSPARENT)
                 f->background = v[CSS_BACKGROUND_COLOR];
+            f->node = node;
             walk(c, f, n->first_child, depth + 1u);
+            f->node = outer;
             f->background = bg;
             f->link = link;
         }
@@ -166,7 +264,7 @@ enum web_layout_result web_layout_build_media(const struct web_dom *dom, const s
         dom->strings[dom->used - 1] != 0 || width < 32 || width > WEB_LAYOUT_MAX_WIDTH)
         return WEB_LAYOUT_ARGUMENT;
     struct LayoutContext ctx = {dom, css, out, resolve, ctx_image, 0};
-    struct Flow f = {0, width, 0, 0, 0, 0, 0, WEB_CSS_TRANSPARENT};
+    struct Flow f = {0, width, 0, 0, 0, 0, 0, WEB_CSS_TRANSPARENT, 0};
     walk(&ctx, &f, dom->nodes[1].first_child, 1);
     newline(&ctx, &f, 0);
     if (ctx.bad) { out->count = 0; return WEB_LAYOUT_LIMIT; }
@@ -196,6 +294,26 @@ uint16_t web_layout_hit(const struct web_layout *layout, struct web_viewport por
             y >= o->y && y < o->y + o->h) return o->link;
     }
     return 0;
+}
+uint16_t web_layout_hit_node(const struct web_layout *layout, struct web_viewport port,
+                             int scroll, int x, int y) {
+    if (!layout || !valid_port(port) || x < port.x || x >= port.x + port.w ||
+        y < port.y || y >= port.y + port.h || layout->count > WEB_PAINT_LIMIT) return 0;
+    x -= port.x;
+    y = y - port.y + web_layout_scroll(layout, port.h, scroll);
+    /* Later operations draw over earlier ones, and inner elements come later */
+    for (uint16_t i = layout->count; i;) {
+        const struct web_paint *o = &layout->ops[--i];
+        if (o->node && x >= max(o->left, o->x) && x < min(o->right, o->x + o->w) &&
+            y >= o->y && y < o->y + o->h) return o->node;
+    }
+    return 0;
+}
+int web_layout_node_y(const struct web_layout *layout, uint16_t node) {
+    if (!layout || !node || layout->count > WEB_PAINT_LIMIT) return -1;
+    for (uint16_t i = 0; i < layout->count; ++i)
+        if (layout->ops[i].node == node) return layout->ops[i].y;
+    return -1;
 }
 int web_layout_anchor_y(const struct web_layout *layout, uint16_t link) {
     if (!layout || !link || layout->count > WEB_PAINT_LIMIT) return -1;
@@ -237,11 +355,19 @@ int web_layout_paint(const struct web_layout *layout, struct web_viewport port,
         if (l >= r || t >= b) continue;
         if (o->kind == WEB_PAINT_BOX) {
             fill(s, l, t, r, b, o->background);
-            if (o->border) {
-                fill(s, l, t, r, min(b, oy + o->border), o->color);
-                fill(s, l, max(t, oy + o->h - o->border), r, b, o->color);
-                fill(s, l, t, min(r, ox + o->border), b, o->color);
-                fill(s, max(l, ox + o->w - o->border), t, r, b, o->color);
+            /* A focused control: a 2-pixel ring, and an input's caret */
+            const int ring = focused && o->control && o->node == focused;
+            const int bw = ring ? max(2, o->border) : o->border;
+            const uint32_t edge = ring ? 0x2f6fdfu : o->color;
+            if (bw) {
+                fill(s, l, t, r, min(b, oy + bw), edge);
+                fill(s, l, max(t, oy + o->h - bw), r, b, edge);
+                fill(s, l, t, min(r, ox + bw), b, edge);
+                fill(s, max(l, ox + o->w - bw), t, r, b, edge);
+            }
+            if (ring && o->control == WEB_CONTROL_INPUT) {
+                const int cx = ox + (int)o->character, inset = o->h > 8 ? 3 : 1;
+                fill(s, max(l, cx), max(t, oy + inset), min(r, cx + 1), min(b, oy + o->h - inset), 0x111111u);
             }
         } else if (o->kind == WEB_PAINT_IMAGE && o->image) {
             const struct web_image *img = o->image;

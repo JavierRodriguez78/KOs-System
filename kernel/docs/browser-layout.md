@@ -17,6 +17,14 @@ Mouse hit-testing uses the same clipped glyph boxes (and the current
 scroll offset), so a hidden link is not clickable. Tab brings a link
 into view before Enter opens it.
 
+Every paint command also names the innermost element it draws, so a click
+lands on that element for the page's scripts (#167, `web_layout_hit_node`).
+Form controls (`input`, `button`) are inline boxes: a field 20 characters
+wide showing the end of its value (its placeholder muted when empty), a
+button as wide as its text. A focused control gets a 2-pixel blue ring, and
+a field its caret. `display:none` (and the `hidden` attribute, through the
+page's DOM) leaves the element out.
+
 **F6** toggles the content viewport between 274 and 184 pixels and
 forces reflow. The Ring 3 window ABI does not report client-size
 changes, so dragging the OS window border is not a reflow trigger.

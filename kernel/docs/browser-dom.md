@@ -40,8 +40,10 @@ libc allocation, or host imports. There is no new external dependency.
   ignored, paragraph/list-item boundaries recover common omissions,
   and an unknown closing tag does not disturb the open stack. Unclosed
   comment, quoted tag, or opaque block discards its unfinished tail.
-  Markup for forms, tables, templates and foreign namespaces has no
-  browser-compatible semantics here. Do not feed this tree into a
+  **form**, **input** (void) and **button** (#167) are kept with **value**,
+  **type**, **name** and, on inputs, **placeholder**; **label** is kept as
+  inline text. They are drawn and edited, never sent. Markup for tables,
+  templates and foreign namespaces has no browser-compatible semantics here. Do not feed this tree into a
   security-sensitive renderer or use its projected URLs as authorization.
 - Caps: 12 KiB input, 192 nodes including the root, 24 open element
   levels, and 8 KiB for strings including terminators. Overflow returns

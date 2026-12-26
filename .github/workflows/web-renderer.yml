@@ -41,6 +41,7 @@ jobs:
           set -o pipefail
           python3 -B tools/ci_phase.py build host-compile --limit 1m -- python3 -B tools/ci_compile.py gcc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -I kernel/include -I kernel/user tools/tests/webrender_js_scan_test.c kernel/user/webrender_js.c -o "$RUNNER_TEMP/webrender-js-scan"
           python3 -B tools/ci_phase.py test host-test --limit 1m -- "$RUNNER_TEMP/webrender-js-scan"
+          python3 -B tools/ci_phase.py test js_dom_test --limit 4m -- python3 -B tools/js_dom_test.py --build "$RUNNER_TEMP/js-dom"
           python3 -B tools/ci_phase.py test js_math_test --limit 4m -- python3 -B tools/js_math_test.py
           python3 -B tools/ci_phase.py test js_test262 --limit 10m -- python3 -B tools/js_test262.py --jobs 4
       - name: Publish CI phase evidence

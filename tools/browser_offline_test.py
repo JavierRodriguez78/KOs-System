@@ -29,7 +29,8 @@ ADDRESS_FOCUS = bytes.fromhex("315070")
 SMALL_WIDTH = 320          # the layout's own size; the window opens maximized
 # Page titles that locate the browser's client (browser_https_test.py adds its own)
 TITLES = ["Start page", "Offline guide", "About KOs Browser", "Local media", "JavaScript",
-          "A script that never ends", "A script that fills its memory", "A script with an error"]
+          "A page its scripts change", "A script that never ends", "A script that fills its memory",
+          "A script with an error"]
 
 
 def client_width(frame, x, y):
@@ -488,6 +489,89 @@ class BrowserScripts(Browser):
         wait(lambda: glyph_text_origin(shot(), "scriptsdone"), "shell answers after the scripts")
 
 
+class BrowserDom(Browser):
+    """#167: kos:/javascript-dom's script answers clicks, keys and timers,
+    changes text and classes and greets from a local form; its links still
+    work, a page whose scripts stopped stays usable, and the page left
+    behind never updates the next one."""
+
+    def _exercise(self, shot, q, type_text, key):
+        def click(x, y):
+            w, h, _ = shot()
+            q("input-send-event", events=[
+                {"type": "abs", "data": {"axis": "x", "value": round(x * 32767 / (w - 1))}},
+                {"type": "abs", "data": {"axis": "y", "value": round(y * 32767 / (h - 1))}},
+            ])
+            time.sleep(0.14)
+            for down in (True, False):
+                q("input-send-event", events=[{"type": "btn", "data": {"button": "left", "down": down}}])
+                time.sleep(0.14)
+            park_browser_pointer(q)
+
+        def shown(value, fg, seconds=20, scale=1):
+            return wait(lambda: glyph_text_origin(shot(), value, fg, scale), value, seconds)
+
+        def address(s):
+            enter_address(shot, type_text, key, s, lambda: park_browser_pointer(q),
+                          focus_browser=lambda origin: click(origin[0] + 140, origin[1] - 10),
+                          clear_address=lambda: clear_address_chord(q))
+
+        dark, field, note, alt = (bytes.fromhex(c) for c in ("111111", "767676", "ffd37a", "3a2c4f"))
+        _, h, _ = shot()
+        click(38, h - 10)
+        x, y = shown("KOs Browser", MENU)
+        click(x + 19, y + 3)
+        shown("Start page", ACCENT)
+        address("kos:/javascript-dom")
+        shown("A page its scripts change", ACCENT)
+        shown("Ready | kos:/ page | 1 script ran", MUTED)
+        # DOMContentLoaded changed the text; the order of script, microtask, event and timer
+        shown("Its script ran: the page answers clicks, keys and timers.", INK, scale=2)
+        shown("Order: script, microtask, DOMContentLoaded, timer", INK, scale=2)
+        # The interval timer keeps changing the page
+        shown("Timer: 2 s", INK, 10, scale=2)
+        shown("Timer: 3 s", INK, 10, scale=2)
+        # Clicks: the button's listener rewrites its own text
+        bx, by = shown("Clicked 0 times", dark, scale=2)
+        click(bx + 20, by + 8)
+        bx, by = shown("Clicked 1 time", dark, scale=2)
+        click(bx + 20, by + 8)
+        shown("Clicked 2 times", dark, scale=2)
+        # Classes: the card and the status line change colour
+        cx, cy = shown("Change colours", dark, scale=2)
+        click(cx + 20, cy + 8)
+        shown("Its script ran: the page answers clicks, keys and timers.", note, scale=2)
+        assert pixel(shot(), cx - 30, cy + 40) == alt, "the card took its new class"
+        # Keys reach the page's listener once the page has the focus
+        kx, ky = shown("Keys: click here, then press one", INK, scale=2)
+        click(kx + 40, ky + 8)
+        type_text("k")
+        shown("Keys: k", INK, scale=2)
+        # The local form: typed into its field, greeted by its submit listener
+        fx, fy = shown("Type a name", field, scale=2)
+        click(fx + 20, fy + 8)
+        for character in "Ana":
+            type_text(character)
+        shown("Ana", dark, scale=2)
+        gx, gy = shown("Say hello", dark, scale=2)
+        click(gx + 20, gy + 8)
+        shown("Hola, Ana!", INK, scale=2)
+        assert glyph_text_origin(shot(), "Ready | kos:/ page | 1 script ran", MUTED, 1), "no script error"
+        # A link still navigates; the page left behind never paints into the next
+        lx, ly = shown("Back to JavaScript", LINK, scale=2)
+        click(lx + 20, ly + 8)
+        shown("JavaScript", ACCENT)
+        shown("Ready | kos:/ page | 1 script ran", MUTED)
+        time.sleep(2.5)
+        assert not glyph_text_origin(shot(), "Timer:", INK, 2), "the old page's timer reached the new one"
+        # Scripts stopped at their limit: the page still reads and its link works
+        address("kos:/javascript-loop")
+        shown("Scripts stopped: they ran past the page's 2 seconds", ERROR)
+        lx, ly = shown("Back to JavaScript", LINK, scale=2)
+        click(lx + 20, ly + 8)
+        shown("Pages run their inline scripts", INK, scale=2)
+
+
 class BrowserInvalid(Browser):
     def __init__(self, mode):
         self.mode = mode
@@ -550,6 +634,10 @@ if __name__ == "__main__":
         with tempfile.TemporaryDirectory(prefix="kos-browser-scripts-") as work:
             run(iso, seed, True, Path(work), scenario=BrowserScripts())
         print(f"Browser scripts: PASS ({cpus} vCPU, language check, time and memory limits, cancel, errors)",
+              flush=True)
+        with tempfile.TemporaryDirectory(prefix="kos-browser-dom-") as work:
+            run(iso, seed, True, Path(work), scenario=BrowserDom())
+        print(f"Browser DOM and events: PASS ({cpus} vCPU, clicks, classes, keys, timers, local form, links)",
               flush=True)
         for mode in ("foreign", "missing"):
             with tempfile.TemporaryDirectory(prefix="kos-browser-integrity-") as work:

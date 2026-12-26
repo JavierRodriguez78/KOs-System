@@ -63,6 +63,8 @@ typedef struct kos_web_view {
 #define KOS_WEB_INPUT_CLICK     5u  /* a, b: viewport coordinates */
 #define KOS_WEB_INPUT_ACTIVATE  6u  /* the focused link */
 #define KOS_WEB_INPUT_FOCUS_TOP 7u  /* the focus leaves the page */
+#define KOS_WEB_INPUT_KEY       8u  /* a key on the page (#167): a KOS_GFX_KEY_* or ASCII code; b: the
+                                       character (low 16 bits) | KOS_GFX_MOD_* << 16 */
 typedef struct kos_web_input {
     uint32_t seq, kind;
     int32_t a, b;
