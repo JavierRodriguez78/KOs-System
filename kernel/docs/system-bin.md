@@ -396,5 +396,19 @@ The existing MessageQueueManager owns a fixed pool of actual reusable
 MessageQueue objects separate from raw kernel queues. No per-command kernel
 allocation, pointers, raw IDs or payloads are exported. Root and other UIDs
 have the same session-scoped quota; login/su/logout clears the catalog and
-invalidates stale contexts. `mqsend`/`mqrecv` raw operations remain explicit
-legacy-only until the separately scoped protected data plane (#433).
+invalidates stale contexts. The protected data plane is provided by #433.
+
+### Authenticated message payloads (#433)
+`mqsend NAME PID|0 MESSAGE` and `mqrecv NAME [1..1024 bytes] [--wait 1..30000 ms]`
+run as verified ELF32 Ring 3 applets in both shells, with no raw fallback.
+Zero means the next authorized receiver of the same queue, not a duplicated
+broadcast. A nonzero isolated PID must refer to a live process of the same UID
+and authenticated session. The kernel supplies the sender identity. Delivery
+preserves exact bytes and FIFO among messages matching the recipient; no
+partial receive or eviction on a too-small buffer. The terminal escapes
+nonprintable bytes. Default receive is nonblocking; optional bounded wait
+may cancel with Esc/q, with no pending kernel handle or reservation.
+Existing MessageQueue FIFO nodes use a boot-reserved reusable backing
+store (8 x 16 KiB plus bounded node metadata); no per-message heap
+allocation. Reaping a recipient releases its targeted messages; broadcast
+messages persist for an authorized receiver. Session change clears all.

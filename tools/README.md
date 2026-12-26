@@ -126,3 +126,8 @@ back to DHCP/default settings.
   ownership, count/byte quotas, exact ABI bounds and image replacement
   denial in actual text/graphical Ring 3 QEMU; the host catalog verifies
   stale sessions and 10,000 slot reuse cycles.
+
+* `ring3-mqueue-payload-test` tests exact binary payload and sender PID,
+  bounded capacity, no truncation, live targeted endpoint isolation,
+  recipient reaping, cancellation, stale session and verified image
+  denial in actual QEMU text/desktop at 1/4 vCPU.

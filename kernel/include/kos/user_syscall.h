@@ -133,6 +133,9 @@
 #define KOS_SC_AUDIO_DEVICE_INFO 105
 #define KOS_SC_PIPE_CATALOG      106
 #define KOS_SC_MQ_CATALOG        107
+#define KOS_SC_MQ_SEND           108
+#define KOS_SC_MQ_RECEIVE        109
+
 
 /* Dedicated browser-renderer IPC block; keep 102–105 and BIN IPC stable. */
 #define KOS_SC_WEB_IPC_OPEN       128

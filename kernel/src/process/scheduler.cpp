@@ -3,6 +3,7 @@
 #include <arch/x86/memory/tss.hpp>
 #include <common/panic.hpp>
 #include <process/scheduler.hpp>
+#include <process/message_queue.hpp>
 #include <kos/graphics_control.h>
 #include <process/task_id.hpp>
 #include <process/cpu_telemetry.hpp>
@@ -1035,7 +1036,8 @@ bool Scheduler::RouteUserKey(int32_t terminal, uint32_t window, uint8_t key) {
         const bool panel_key = item.context.grant_top_panel &&
             (key == KOS_KEY_ESC || (key >= uint8_t(KOS_KEY_F1) && key <= uint8_t(KOS_KEY_F10)) ||
              (key >= uint8_t(KOS_KEY_PAGEUP) && key <= uint8_t(KOS_KEY_END)));
-        if ((panel_key || key == '\n' || key == '\b' || key == '\t' || (key >= 32 && key <= 126)) &&
+        const bool mq_escape = item.context.grant_mq_escape && key == KOS_KEY_ESC;
+        if ((mq_escape || panel_key || key == '\n' || key == '\b' || key == '\t' || (key >= 32 && key <= 126)) &&
             item.input_size < sizeof(item.input)) {
             item.input[(item.input_head + item.input_size) % sizeof(item.input)] = key;
             ++item.input_size;
@@ -1302,6 +1304,43 @@ bool Scheduler::GetCurrentMqSession(uint32_t& uid,uint32_t& epoch) {
     }
     Unlock(flags);return found;
 }
+int32_t Scheduler::SendCurrentMq(const kos_mq_send_t& r) {
+    if(!kos_mq_send_valid(&r))return KOS_SC_E_ARGUMENT;
+    const auto flags=Lock();
+    const auto* actor=GetCurrentTask();
+    int32_t result=KOS_SC_E_ACCESS;
+    if(actor&&user_context(actor))for(const auto& item:user_completions){
+        if(item.child!=actor->task_id||item.exited||item.cancelled||item.reaped||item.faulted||!item.context.mq_epoch)continue;
+        bool permitted=!r.receiver_pid;
+        if(r.receiver_pid)for(const auto& peer:user_completions){
+            if((peer.child|kIsolatedPidBit)!=r.receiver_pid||!peer.child||peer.exited||peer.cancelled||peer.reaped||peer.faulted)continue;
+            const auto* target=FindTask(peer.child);
+            permitted=target&&user_context(target)&&target->state!=TASK_TERMINATED&&
+                peer.context.uid==item.context.uid&&peer.context.mq_epoch==item.context.mq_epoch;
+            break;
+        }
+        // Keep the scheduler lock across recipient validation and enqueue:
+        // the reaper cannot unlink the target until this operation commits.
+        if(permitted)result=g_message_queue_manager?g_message_queue_manager->ProtectedSend(item.context.uid,item.context.mq_epoch,
+            actor->task_id|kIsolatedPidBit,r):KOS_SC_E_UNAVAILABLE;
+        break;
+    }
+    Unlock(flags);return result;
+}
+int32_t Scheduler::ReceiveCurrentMq(kos_mq_receive_t& r) {
+    if(!kos_mq_receive_valid(&r))return KOS_SC_E_ARGUMENT;
+    const auto flags=Lock();
+    const auto* actor=GetCurrentTask();
+    int32_t result=KOS_SC_E_ACCESS;
+    if(actor&&user_context(actor))for(const auto& item:user_completions){
+        if(item.child!=actor->task_id||item.exited||item.cancelled||item.reaped||item.faulted||!item.context.mq_epoch)continue;
+        result=g_message_queue_manager?g_message_queue_manager->ProtectedReceive(item.context.uid,item.context.mq_epoch,
+            actor->task_id|kIsolatedPidBit,r):KOS_SC_E_UNAVAILABLE;
+        break;
+    }
+    Unlock(flags);return result;
+}
+
 
 
 WebIpcRole Scheduler::GetWebIpcRole(uint32_t& self, uint32_t& generation, uint32_t& channel) {
@@ -1966,6 +2005,7 @@ void Scheduler::ReapZombies() {
         // Its program's memory goes when no thread is left in it
         const uint32_t pd = z->page_dir;
         if (pd && user_context(z)) {
+            if(g_message_queue_manager)g_message_queue_manager->DropProtectedReceiver(z->task_id|kIsolatedPidBit);
             kos::ui::appgfx::ProcessExit(pd);
             kos::drivers::gpu::gfx3d_device::ProcessExit(pd);
             kos::audio::ProcessExit(pd);

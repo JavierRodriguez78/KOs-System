@@ -52,5 +52,18 @@ int main(){
     assert(c.Remove(1001,user,rm)==KOS_SC_E_ACCESS);
     assert(c.List(1001,c.Epoch(1001),s)==0&&s.count==0&&s.reserved_bytes==0);
     c.Begin(0xffffffffu);assert(!c.Epoch(1001));
+    uint32_t pid=0;
+    assert(kos_mq_parse_pid("0",&pid)&&pid==0);
+    assert(kos_mq_parse_pid("0x80000042",&pid)&&pid==0x80000042u);
+    assert(kos_mq_parse_pid("2147483714",&pid)&&pid==0x80000042u);
+    assert(!kos_mq_parse_pid("0x80000000",&pid)&&!kos_mq_parse_pid("42",&pid));
+    assert(!kos_mq_parse_pid("4294967296",&pid)&&!kos_mq_parse_pid("0x100000000",&pid));
+    kos_mq_send_t send{};send.size=sizeof(send);send.bytes=4;
+    send.name[0]='q';assert(kos_mq_send_valid(&send));
+    send.receiver_pid=42;assert(!kos_mq_send_valid(&send));
+    send.receiver_pid=0x80000042u;assert(kos_mq_send_valid(&send));
+    send.bytes=1025;assert(!kos_mq_send_valid(&send));
+    kos_mq_receive_t recv{};recv.size=sizeof(recv);recv.capacity=1024;recv.name[0]='q';
+    assert(kos_mq_receive_valid(&recv));recv.sender_pid=1;assert(!kos_mq_receive_valid(&recv));
     std::puts("Queue catalog: strict names, count/byte quotas, ownership, stale sessions and 10000 slot reuses PASS");
 }

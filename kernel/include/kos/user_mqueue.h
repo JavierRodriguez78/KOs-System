@@ -66,4 +66,50 @@ static inline int kos_mq_build_name(kos_mq_request_t* r,const char* s){
     for(;i<KOS_MQ_NAME_BYTES;++i)r->name[i]=0;
     return kos_mq_name_valid(r->name);
 }
+
+/* Fixed copied messages, no user pointers or sender credential in a request.
+   A zero recipient is any receiver in the authenticated session. */
+#define KOS_MQ_WAIT_MAX_MS 30000u
+#define KOS_MQ_PID_BIT 0x80000000u
+typedef struct kos_mq_send {
+    uint32_t size, receiver_pid, bytes;
+    char name[KOS_MQ_NAME_BYTES];
+    uint8_t payload[KOS_MQ_MAX_MESSAGE_BYTES];
+} kos_mq_send_t;
+typedef struct kos_mq_receive {
+    uint32_t size, capacity, sender_pid, bytes;
+    char name[KOS_MQ_NAME_BYTES];
+    uint8_t payload[KOS_MQ_MAX_MESSAGE_BYTES];
+} kos_mq_receive_t;
+#ifdef __cplusplus
+static_assert(sizeof(kos_mq_send_t)==1068 && sizeof(kos_mq_receive_t)==1072,"message payload ABI");
+#else
+_Static_assert(sizeof(kos_mq_send_t)==1068 && sizeof(kos_mq_receive_t)==1072,"message payload ABI");
+#endif
+static inline int kos_mq_send_valid(const kos_mq_send_t* r) {
+    return r && r->size==sizeof(*r) && kos_mq_name_valid(r->name) &&
+        r->bytes && r->bytes<=KOS_MQ_MAX_MESSAGE_BYTES &&
+        (!r->receiver_pid || ((r->receiver_pid&KOS_MQ_PID_BIT) && r->receiver_pid!=KOS_MQ_PID_BIT));
+}
+static inline int kos_mq_receive_valid(const kos_mq_receive_t* r) {
+    return r && r->size==sizeof(*r) && kos_mq_name_valid(r->name) &&
+        r->capacity && r->capacity<=KOS_MQ_MAX_MESSAGE_BYTES && !r->sender_pid && !r->bytes;
+}
+/* Decimal (as ps displays) or explicitly hex-tagged isolated PID, plus zero. */
+static inline int kos_mq_parse_pid(const char* s,uint32_t* out){
+    if(!s||!*s||!out)return 0;
+    uint32_t n=0,base=10;
+    if(s[0]=='0'&&(s[1]=='x'||s[1]=='X')){base=16;s+=2;if(!*s)return 0;}
+    for(;*s;++s){
+        uint32_t d;
+        if(*s>='0'&&*s<='9')d=*s-'0';
+        else if(*s>='a'&&*s<='f')d=*s-'a'+10u;
+        else if(*s>='A'&&*s<='F')d=*s-'A'+10u;
+        else return 0;
+        if(d>=base || n>(0xffffffffu-d)/base)return 0;
+        n=n*base+d;
+    }
+    if(n&&(!(n&KOS_MQ_PID_BIT)||n==KOS_MQ_PID_BIT))return 0;
+    *out=n;return 1;
+}
 #endif

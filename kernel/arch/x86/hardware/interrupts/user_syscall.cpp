@@ -213,6 +213,23 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
                 }else result=KOS_SC_E_ARGUMENT;
                 break;
             }
+            case KOS_SC_MQ_SEND: {
+                kos_mq_send_t request{};
+                if(frame.ecx!=sizeof(request)||frame.edx){result=KOS_SC_E_ARGUMENT;break;}
+                if(uaccess::CopyFromUser(&request,sizeof(request),frame.ebx,sizeof(request))!=uaccess::Result::Ok){result=KOS_SC_E_ADDRESS;break;}
+                result=scheduler->SendCurrentMq(request);
+                break;
+            }
+            case KOS_SC_MQ_RECEIVE: {
+                kos_mq_receive_t request{};
+                if(frame.ecx!=sizeof(request)||frame.edx){result=KOS_SC_E_ARGUMENT;break;}
+                if(uaccess::CheckWritable(frame.ebx,sizeof(request))!=uaccess::Result::Ok||
+                    uaccess::CopyFromUser(&request,sizeof(request),frame.ebx,sizeof(request))!=uaccess::Result::Ok){result=KOS_SC_E_ADDRESS;break;}
+                result=scheduler->ReceiveCurrentMq(request);
+                if(result==KOS_SC_OK&&uaccess::CopyToUser(frame.ebx,&request,sizeof(request),sizeof(request))!=uaccess::Result::Ok)
+                    result=KOS_SC_E_ADDRESS;
+                break;
+            }
             case KOS_SC_MOUSE_INFO: {
                 if(frame.ecx!=sizeof(kos_mouse_info_t)||frame.edx){result=KOS_SC_E_ARGUMENT;break;}
                 const auto info=kos::ui::MouseInfo();

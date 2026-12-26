@@ -5,6 +5,7 @@
 #include <process/cpu_quota.hpp>
 #include <common/types.hpp>
 #include <kos/user_process_monitor.h>
+#include <kos/user_mqueue.h>
 #include <memory/memory.hpp>
 #include <process/thread.h>
 #include <process/user_process.hpp>
@@ -222,6 +223,8 @@ namespace kos {
             bool GetCurrentUserProcessInfo(kos_user_process_info_t& info);
             bool GetCurrentPipeSession(uint32_t& uid,uint32_t& epoch);
             bool GetCurrentMqSession(uint32_t& uid,uint32_t& epoch);
+            int32_t SendCurrentMq(const kos_mq_send_t& request);
+            int32_t ReceiveCurrentMq(kos_mq_receive_t& request);
 #if defined(KOS_RING3_TCP_TEST) || defined(KOS_RING3_DNS_TEST)
             UserNetworkGrant GetUserNetworkGrant(uint32_t operation);
 #endif
