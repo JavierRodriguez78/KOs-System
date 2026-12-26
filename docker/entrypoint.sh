@@ -96,6 +96,15 @@ case "${KOS_AUDIO:-none}" in
         echo "[kos] unknown KOS_AUDIO=${KOS_AUDIO} (off, none, pa or wav)" >&2
         exit 2 ;;
 esac
+# The clocks' time zone: the host's, which `make docker-run` passes as KOS_TZ
+# (kernel/docs/date_time.md). Without it KOs uses the public address's country.
+if [ -n "${KOS_TZ:-}" ]; then
+    case "$KOS_TZ" in
+        *[!A-Za-z0-9/_+-]*) echo "[kos] ignoring KOS_TZ=$KOS_TZ (not a zone name)" >&2 ;;
+        *) set -- -fw_cfg "name=opt/kos/timezone,string=${KOS_TZ}" "$@"
+           echo "[kos] time zone: ${KOS_TZ}" ;;
+    esac
+fi
 if [ -n "${KOS_AUDIO_TEST:-}" ]; then
     set -- -fw_cfg "name=opt/kos/audiotest,string=${KOS_AUDIO_TEST}" "$@"
     echo "[kos] audio self-test: ${KOS_AUDIO_TEST}"

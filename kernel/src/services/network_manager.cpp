@@ -3,6 +3,7 @@
 #include <services/user_service.hpp>
 #include <services/network_manager.hpp>
 #include <console/logger.hpp>
+#include <kernel/time_zone_config.hpp>
 #include <fs/filesystem.hpp>
 #include <lib/string.hpp>
 #include <net/netstack.hpp>
@@ -310,7 +311,11 @@ const char* NetworkManagerService::ChangeMac(const uint8_t mac[6], bool* reused)
     if (!kos_nic_get_mac(previous)) return "No supported Ethernet adapter.";
     if (same_mac(mac, previous)) return nullptr;
 
-    if (!self->dhcp_configured_) {
+    // An address DHCP did not lease keeps working: a static one, or the
+    // defaults used when no server answered at boot (Docker NET=tap has no
+    // DHCP server). Only the MAC changes, and neighbours learn it. Releasing
+    // and asking again would leave such a network without any address.
+    if (!self->dhcp_configured_ || !self->dhcp_lease_.ip) {
         if (!kos::net::stack::ChangeLinkMac(mac, false)) return "The adapter could not apply the MAC.";
         self->publishConfig();
         self->writeStateFiles();
@@ -431,6 +436,8 @@ static bool refresh_public() {
         for (int i = 0; i < 3; ++i) info.cc[i] = geo.cc[i];
         if (geo.asn) kos::net::stack::AsName(geo.asn, info.isp, sizeof(info.isp));
         info.state = 1;
+        // The clocks' zone, when the host gave none (kernel/docs/date_time.md)
+        if (info.cc[0] && info.cc[1]) kos::kernel::tz::NoteCountry(info.cc);
     }
     // Keep the last good answer through a failed refresh.
     if (info.state != 1 && s_public.state == 1) return false;
@@ -466,7 +473,9 @@ void NetworkManagerService::worker_trampoline() {
             ConfigLease lease;
             if (lease) {
                 link_generation = health.generation;
-                const bool recovering = self->dhcp_configured_;
+                // Only a DHCP lease is given up and asked for again; the
+                // defaults used without a server stay, as a static address does
+                const bool recovering = self->dhcp_configured_ && self->dhcp_lease_.ip;
                 kos::net::stack::InvalidateNeighbors();
                 auto iface = GetInterface();
                 iface.running = health.online;

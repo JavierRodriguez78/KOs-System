@@ -2,14 +2,20 @@
 #include <kernel/time_zone_config.hpp>
 #include <fs/filesystem.hpp>
 #include <lib/stdio.hpp>
+#include <console/logger.hpp>
+#include <drivers/qemu/fw_cfg.hpp>
 
 namespace kos { namespace kernel { namespace tz {
 
 namespace {
 
 constexpr const char* kPath = "/etc/TIME.CFG";
-volatile uint32_t g_zone = 0;
+volatile int32_t g_chosen = -1;        // -1: automatic
+volatile int32_t g_host = -1;          // detected zones, -1 until known
+volatile int32_t g_country = -1;
+volatile uint32_t g_approximate = 0;
 volatile uint32_t g_loaded = 0;
+char g_cc[3];
 
 bool starts(const char* s, const char* p) {
     while (*p) if (*s++ != *p++) return false;
@@ -35,30 +41,97 @@ void load() {
             char* e = v;
             while (*e && *e != ' ' && *e != '\t' && *e != '#') ++e;
             *e = 0;
-            const int32_t i = FindZone(v);
-            if (i >= 0) __atomic_store_n(&g_zone, (uint32_t)i, __ATOMIC_RELEASE);
+            // "auto", or a zone not in the table: detected
+            const int32_t zone = FindZone(v);
+            __atomic_store_n(&g_chosen, zone, __ATOMIC_RELEASE);
+            if (zone >= 0) kos::console::Logger::LogKV("Time zone: chosen in /etc/TIME.CFG", v);
         }
         if (!keep) break;
         line = end + 1;
     }
 }
 
+bool write(const char* zone) {
+    if (!kos::fs::g_fs_ptr) return false;
+    char text[128];
+    const int n = kos::sys::snprintf(text, sizeof text,
+        "# The desktop's time zone (kernel/docs/date_time.md): a zone, or auto to detect it\nzone=%s\n", zone);
+    return n > 0 && kos::fs::g_fs_ptr->WriteFileMode((const int8_t*)kPath, (const uint8_t*)text, (uint32_t)n, false) == n;
+}
+
+void log_detected(const char* how) {
+    char line[96];
+    kos::sys::snprintf(line, sizeof line, "%s (%s)", ZoneAt(CurrentZone()).name, how);
+    kos::console::Logger::LogKV("Time zone", line);
+}
+
 }  // namespace
 
 uint32_t CurrentZone() {
     load();
-    return __atomic_load_n(&g_zone, __ATOMIC_ACQUIRE);
+    const int32_t chosen = __atomic_load_n(&g_chosen, __ATOMIC_ACQUIRE);
+    if (chosen >= 0) return (uint32_t)chosen;
+    const int32_t host = __atomic_load_n(&g_host, __ATOMIC_ACQUIRE);
+    if (host >= 0) return (uint32_t)host;
+    const int32_t country = __atomic_load_n(&g_country, __ATOMIC_ACQUIRE);
+    return country >= 0 ? (uint32_t)country : 0u;
 }
+
+ZoneSource CurrentSource() {
+    load();
+    if (__atomic_load_n(&g_chosen, __ATOMIC_ACQUIRE) >= 0) return ZoneSource::Chosen;
+    if (__atomic_load_n(&g_host, __ATOMIC_ACQUIRE) >= 0) return ZoneSource::Host;
+    if (__atomic_load_n(&g_country, __ATOMIC_ACQUIRE) >= 0) return ZoneSource::Country;
+    return ZoneSource::Utc;
+}
+
+bool IsAutomatic() { return CurrentSource() != ZoneSource::Chosen; }
+
+const char* DetectedCountry() { return g_cc; }
+
+bool CountryApproximate() { return __atomic_load_n(&g_approximate, __ATOMIC_ACQUIRE) != 0; }
 
 bool SetZone(uint32_t index) {
     if (index >= ZoneCount()) return false;
     load();
-    __atomic_store_n(&g_zone, index, __ATOMIC_RELEASE);
-    if (!kos::fs::g_fs_ptr) return false;
-    char text[96];
-    const int n = kos::sys::snprintf(text, sizeof text, "# The desktop's time zone (kernel/docs/date_time.md)\nzone=%s\n",
-                                     ZoneAt(index).name);
-    return n > 0 && kos::fs::g_fs_ptr->WriteFileMode((const int8_t*)kPath, (const uint8_t*)text, (uint32_t)n, false) == n;
+    __atomic_store_n(&g_chosen, (int32_t)index, __ATOMIC_RELEASE);
+    return write(ZoneAt(index).name);
+}
+
+bool SetAutomatic() {
+    load();
+    __atomic_store_n(&g_chosen, -1, __ATOMIC_RELEASE);
+    return write("auto");
+}
+
+void DetectFromHost() {
+    char name[64];
+    if (kos::drivers::qemu::FwCfgRead("opt/kos/timezone", name, sizeof name) <= 0) return;
+    // A line, as /etc/timezone has it
+    for (char* c = name; *c; ++c)
+        if (*c == '\n' || *c == '\r' || *c == ' ') { *c = 0; break; }
+    const int32_t zone = FindZone(name);
+    if (zone < 0) {
+        kos::console::Logger::LogKV("Time zone: the host's is not in the table", name);
+        return;
+    }
+    __atomic_store_n(&g_host, zone, __ATOMIC_RELEASE);
+    kos::console::Logger::LogKV("Time zone: the host's", name);
+}
+
+void NoteCountry(const char* cc) {
+    bool several = false;
+    const int32_t zone = ZoneForCountry(cc, &several);
+    if (zone < 0 || (g_cc[0] == cc[0] && g_cc[1] == cc[1] && g_country == zone)) return;
+    g_cc[0] = cc[0]; g_cc[1] = cc[1]; g_cc[2] = 0;
+    __atomic_store_n(&g_approximate, several ? 1u : 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_country, zone, __ATOMIC_RELEASE);
+    if (CurrentSource() == ZoneSource::Country) {
+        char how[48];
+        kos::sys::snprintf(how, sizeof how, "the public address is in %s%s", g_cc,
+                           several ? ", which has several zones" : "");
+        log_detected(how);
+    }
 }
 
 Local Now(Civil* utc) {

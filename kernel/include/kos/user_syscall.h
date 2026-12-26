@@ -135,6 +135,13 @@
 #define KOS_SC_MQ_CATALOG        107
 #define KOS_SC_MQ_SEND           108
 #define KOS_SC_MQ_RECEIVE        109
+
+
+/* Dedicated browser-renderer IPC block; keep 102–105 and BIN IPC stable. */
+#define KOS_SC_WEB_IPC_OPEN       128
+#define KOS_SC_WEB_IPC_SEND       129
+#define KOS_SC_WEB_IPC_RECV       130
+#define KOS_SC_WEB_IPC_FRAME      131
 #define KOS_SC_CONTROL_KILL      1u
 #define KOS_SC_CONTROL_SUSPEND   2u
 #define KOS_SC_CONTROL_RESUME    3u

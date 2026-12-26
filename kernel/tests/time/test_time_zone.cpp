@@ -139,7 +139,27 @@ static void names() {
     FormatOffset(330, b, 6); CHECK(!std::strcmp(b, "UTC+0"));
 }
 
+// The public address's country, when the host gives no zone
+static void countries() {
+    bool several = true;
+    CHECK(ZoneForCountry("ES", &several) == FindZone("Europe/Madrid") && several);   // and the Canaries
+    CHECK(ZoneForCountry("nl", &several) == FindZone("Europe/Amsterdam") && !several);
+    CHECK(ZoneForCountry("US", &several) == FindZone("America/New_York") && several);
+    CHECK(ZoneForCountry("JP") == FindZone("Asia/Tokyo"));
+    CHECK(ZoneForCountry("LU") == FindZone("Europe/Brussels"));
+    CHECK(ZoneForCountry("ZZ") == -1 && ZoneForCountry("") == -1 && ZoneForCountry(nullptr) == -1 &&
+          ZoneForCountry("E") == -1);
+    // Every country names a zone of the table
+    static const char* const all[] = {"GB","IE","PT","ES","AD","FR","MC","BE","LU","NL","DE","CH","LI","IT","SM",
+        "VA","MT","AT","SI","CZ","SK","PL","HU","RS","HR","BA","ME","MK","AL","DK","NO","SE","NG","GR","CY","FI",
+        "EE","LV","LT","RO","MD","BG","UA","ZA","TR","RU","BY","SA","QA","KW","BH","KE","AE","OM","PK","IN","TH",
+        "VN","ID","CN","HK","MO","TW","SG","MY","PH","KR","JP","AU","NZ","BR","AR","UY","VE","US","CA","CO","EC",
+        "PE","MX"};
+    for (const char* cc : all) CHECK(ZoneForCountry(cc) > 0);
+}
+
 int main() {
+    countries();
     calendar();
     europe();
     america();
