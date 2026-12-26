@@ -83,7 +83,9 @@ itself: NSS's `certdata.txt`, vendored in `kernel/vendor/mozilla-nss` at one
 Mercurial revision, pinned by SHA-256 in
 [mozilla_roots.py](../../tools/mozilla_roots.py). The converter keeps the
 roots whose trust record says `CKA_TRUST_SERVER_AUTH CKT_NSS_TRUSTED_DELEGATOR`
-(checked against the record's SHA-1 of the certificate) and writes KCA2,
+(checked against the exact DER issuer and serial in the trust record and
+subject in the certificate metadata, with both source and output pinned by
+SHA-256) and writes KCA2,
 which carries after every root a length and its rules:
 
 | Tag | Rule | Source |

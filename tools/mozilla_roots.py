@@ -120,6 +120,52 @@ def distrust_after(cert):
     return attr[1]
 
 
+def der_element(data, pos, limit, tag):
+    """Return (whole DER element, payload start, end), within its parent."""
+    start = pos
+    if pos + 2 > limit or data[pos] != tag:
+        raise ValueError("unexpected DER certificate field")
+    pos += 1
+    length = data[pos]
+    pos += 1
+    if length & 0x80:
+        n = length & 0x7f
+        if not 1 <= n <= 3 or pos + n > limit or data[pos] == 0:
+            raise ValueError("invalid DER certificate length")
+        length = int.from_bytes(data[pos:pos+n], "big")
+        pos += n
+        if length < 128:
+            raise ValueError("noncanonical DER certificate length")
+    end = pos + length
+    if end > limit:
+        raise ValueError("truncated DER certificate field")
+    return data[start:end], pos, end
+
+
+def certificate_identity(der):
+    """Read exact DER issuer, serial and subject from TBSCertificate.
+
+    This is only a bounded structural identity check on the pinned NSS
+    data, not a certificate verifier. TLS verification stays in Mbed TLS.
+    """
+    if not 0 < len(der) <= MAX_ROOT:
+        raise ValueError("invalid DER certificate size")
+    _, pos, end = der_element(der, 0, len(der), 0x30)
+    if end != len(der):
+        raise ValueError("trailing DER certificate data")
+    _, pos, tbs_end = der_element(der, pos, end, 0x30)
+    if pos < tbs_end and der[pos] == 0xa0:
+        _, _, pos = der_element(der, pos, tbs_end, 0xa0)
+    serial, payload, pos = der_element(der, pos, tbs_end, 0x02)
+    if payload == pos:
+        raise ValueError("empty DER certificate serial")
+    _, _, pos = der_element(der, pos, tbs_end, 0x30)  # signature algorithm
+    issuer, _, pos = der_element(der, pos, tbs_end, 0x30)
+    _, _, pos = der_element(der, pos, tbs_end, 0x30)  # validity
+    subject, _, _ = der_element(der, pos, tbs_end, 0x30)
+    return issuer, serial, subject
+
+
 def server_roots(objects):
     """The certificates Mozilla trusts to issue TLS server certificates."""
     certs = {}
@@ -140,10 +186,12 @@ def server_roots(objects):
         if cert is None:
             raise ValueError("trust record without its certificate")
         der = value(cert, "CKA_VALUE", "MULTILINE_OCTAL")
-        sha1 = value(obj, "CKA_CERT_SHA1_HASH", "MULTILINE_OCTAL")
-        if hashlib.sha1(der).digest() != sha1:
-            raise ValueError("certificate does not match its trust record")
         subject = value(cert, "CKA_SUBJECT", "MULTILINE_OCTAL")
+        # The source and final bundle have reviewed SHA-256 pins. Match the
+        # trust record's actual DER issuer/serial and the certificate subject
+        # (which determines imposed name constraints), not a legacy hash.
+        if certificate_identity(der) != (k[0], k[1], subject):
+            raise ValueError("certificate DER does not match its trust metadata")
         label = value(cert, "CKA_LABEL", "UTF8").strip('"')
         roots.append((label, der, subject, distrust_after(cert)))
     return roots

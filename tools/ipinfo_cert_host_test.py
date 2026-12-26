@@ -189,10 +189,49 @@ def inspect(exe, kca, digest, leaf, identity, clock="clock", expect_sni=None):
     return out
 
 
+def check_trust_identity():
+    """The NSS issuer/serial join must also match the actual certificate DER."""
+    source = (ROOT / "kernel/vendor/mozilla-nss/certdata.txt").read_bytes()
+    bundle, _ = mozilla_roots.convert(source)
+    assert hashlib.sha256(bundle).hexdigest() == mozilla_roots.BUNDLE_SHA256
+    objects = mozilla_roots.parse_certdata(source.decode("utf-8"))
+    trusts = [x for x in objects if x.get("CKA_TRUST_SERVER_AUTH", ("", ""))[1] == "CKT_NSS_TRUSTED_DELEGATOR"]
+    certs = [x for x in objects if x.get("CKA_CLASS") == ("CK_OBJECT_CLASS", "CKO_CERTIFICATE")]
+    trust = trusts[0]
+    cert = next(x for x in certs if x["CKA_ISSUER"] == trust["CKA_ISSUER"] and
+                x["CKA_SERIAL_NUMBER"] == trust["CKA_SERIAL_NUMBER"])
+    other = next(x for x in certs if x["CKA_VALUE"] != cert["CKA_VALUE"])
+    assert len(mozilla_roots.server_roots([cert, trust])) == 1
+
+    def reject(action):
+        try:
+            action()
+        except ValueError:
+            return
+        raise AssertionError("inconsistent NSS trust metadata accepted")
+
+    reject(lambda: mozilla_roots.convert(source + b"\n"))
+    reject(lambda: mozilla_roots.server_roots([dict(cert, CKA_VALUE=other["CKA_VALUE"]), trust]))
+    reject(lambda: mozilla_roots.server_roots([dict(cert, CKA_SUBJECT=("MULTILINE_OCTAL", b"\x30\0")), trust]))
+    bad_issuer = ("MULTILINE_OCTAL", b"\x30\0")
+    reject(lambda: mozilla_roots.server_roots([dict(cert, CKA_ISSUER=bad_issuer),
+                                              dict(trust, CKA_ISSUER=bad_issuer)]))
+    bad_serial = ("MULTILINE_OCTAL", b"\x02\x01\x01")
+    reject(lambda: mozilla_roots.server_roots([dict(cert, CKA_SERIAL_NUMBER=bad_serial),
+                                              dict(trust, CKA_SERIAL_NUMBER=bad_serial)]))
+    reject(lambda: mozilla_roots.server_roots([cert, cert, trust]))
+    reject(lambda: mozilla_roots.server_roots([trust]))
+    der = cert["CKA_VALUE"][1]
+    for damaged in (b"", der[:-1], der + b"x", b"\x30\x80" + der[2:], b"\x30\x81\x01\x00"):
+        reject(lambda damaged=damaged: mozilla_roots.certificate_identity(damaged))
+    print("NSS trust identity: pinned bundle unchanged; 12 tampered or malformed inputs rejected: PASS", flush=True)
+
+
 def main():
     if len(sys.argv) not in (2, 3):
         raise SystemExit(__doc__)
     archive = Path(sys.argv[1]).resolve(strict=True)
+    check_trust_identity()
     with tempfile.TemporaryDirectory(prefix="ipinfo-cert-") as d:
         out = Path(d)
         exe = build(archive, out)
