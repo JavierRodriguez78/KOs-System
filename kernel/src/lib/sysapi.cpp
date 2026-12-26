@@ -1276,6 +1276,9 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     const bool cpu_options_ok = cpustat && kos_cpustat_parse(argc, argv, &cpu_options);
     // ipinfo (#444): its own verified image, since it links TLS for RDAP
     const bool ipinfo = system_bin && system_bin->capability == kos::lib::system_bin::Capability::Ipinfo;
+    // Its report stays in a window or a panel until the user closes it;
+    // ipinfo --text and captured output keep the time limit
+    const bool ipinfo_view = ipinfo && argc == 2 && foreground && !out && !capacity;
     context.grant_ping = ping;
     context.grant_mac_status = embedded_applet && kos::lib::String::strcmp(argv[0], "mac") == 0;
     const bool help = system_bin && system_bin->image == kos::lib::system_bin::Image::Help;
@@ -1288,11 +1291,12 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     context.stream_stdout = interactive || (bundled && (media_app || hdatone || browser || help || is_file_applet(argv[0]) || monitor || ping || trace || ipinfo || portcheck || cpustat || cpumodel || cpuadmin || gpuinfo || private_graphics || gpucompute ||
         kos::lib::String::strcmp(argv[0], "lshw") == 0 ||
         kos::lib::String::strcmp(argv[0], "hardware_info_app") == 0));
-    context.grant_stdin = (interactive && !curses && !help) || ((monitor || ping || trace || portcheck) && !(out && capacity));
+    context.grant_stdin = (interactive && !curses && !help) || ((monitor || ping || trace || portcheck || ipinfo) && !(out && capacity));
 #ifndef KOS_BUILD_APPS
     // Desktop launchers queue the installed applet into a dedicated shell.
     // Captured output and unattached GUI contexts cannot draw a panel.
-    context.grant_top_panel = (monitor || (portcheck && !kos::gfx::IsAvailable())) &&
+    // ipinfo's report panel (a text console); on the desktop it opens a window
+    context.grant_top_panel = (monitor || ((portcheck || ipinfo) && !kos::gfx::IsAvailable())) &&
         context.grant_stdin && (context.terminal >= 0 || (foreground && !kos::gfx::IsAvailable()));
 #endif
     char path[KOS_SC_CWD_CAPACITY];
@@ -1420,7 +1424,10 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
         kos_ipinfo_t* report = nullptr;
         ~IpinfoReport() { if (report) kos::memory::Heap::Free(report); }
     } ipinfo_report;
-    if (ipinfo && argc == 2 && kos::net::ipinfo::Valid(argv[1])) {
+    // ipinfo HOST, or ipinfo --text HOST (plain lines, no window or panel)
+    const char* ipinfo_target = ipinfo && (argc == 2 || (argc == 3 && kos::lib::String::strcmp(argv[1], "--text") == 0))
+                                ? argv[argc - 1] : nullptr;
+    if (ipinfo_target && kos::net::ipinfo::Valid(ipinfo_target)) {
         ipinfo_report.report = static_cast<kos_ipinfo_t*>(kos::memory::Heap::Alloc(sizeof(kos_ipinfo_t)));
         if (!ipinfo_report.report) return failure("ipinfo: out of memory\n");
         if (!(out && capacity)) {
@@ -1475,7 +1482,7 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
         uint32_t caller = scheduler->GetCurrentTask()->task_id;
         asker.ctx = &caller;                   // the DNS query ignores it
 #endif
-        kos::net::ipinfo::Collect(argv[1], asker, *ipinfo_report.report);     // without a network nothing answers
+        kos::net::ipinfo::Collect(ipinfo_target, asker, *ipinfo_report.report);     // without a network nothing answers
         ipinfo_report.report->have |= whois_flags;
         if (!network) ipinfo_report.report->have |= KOS_IPINFO_NO_NETWORK;
         context.ipinfo = ipinfo_report.report;
@@ -1664,7 +1671,7 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     // A build may take a while (a big program in QEMU); a program of the
     // user runs until it ends, its window closes or Ctrl+C in its terminal
     // stops it. Bundled applets keep their limits.
-    const uint32_t limit = hdatone ? 7000u : gpucompute ? 6000u : cpumodel ? 9000u : cpustat ? (cpu_options_ok && cpu_options.mode == KOS_CPUSTAT_STREAM ? cpu_options.value*100u+1000u : 9000u) : sleeping ? (KOS_SLEEP_MAX_MS / 10u + 500u) : build ? 100u * 300u : (!bundled || interactive || media_app || browser || private_graphics || (portcheck && foreground && !out && !capacity) || context.grant_top_panel) ? 0x7FFFFFFFu : monitor ? 3400u : trace ? 4600u : 1800u;
+    const uint32_t limit = hdatone ? 7000u : gpucompute ? 6000u : cpumodel ? 9000u : cpustat ? (cpu_options_ok && cpu_options.mode == KOS_CPUSTAT_STREAM ? cpu_options.value*100u+1000u : 9000u) : sleeping ? (KOS_SLEEP_MAX_MS / 10u + 500u) : build ? 100u * 300u : (!bundled || interactive || media_app || browser || private_graphics || (portcheck && foreground && !out && !capacity) || ipinfo_view || context.grant_top_panel) ? 0x7FFFFFFFu : monitor ? 3400u : trace ? 4600u : 1800u;
     const auto result = scheduler->WaitUser(child, limit, captured, sizeof(captured), done,
         context.stream_stdout ? +consume : nullptr, &stream,
         exec_dispatch ? &exec_dispatch->request : nullptr,

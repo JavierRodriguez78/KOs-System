@@ -1,3 +1,4 @@
+#include <kernel/time_zone_config.hpp>
 #include <kernel/trusted_utc.hpp>
 #include <process/cpu_telemetry.hpp>
 #include <process/cpu_adaptive_service.hpp>
@@ -303,6 +304,9 @@ extern "C" void kernelMain(const void* multiboot_structure, uint32_t multiboot_m
 #ifdef KOS_RING3_MEDIA_TEST
     StartRing3MediaProbe();
 #endif
+    // The host's time zone, when QEMU hands it over (fw_cfg opt/kos/timezone);
+    // else the network service notes the public address's country
+    kos::kernel::tz::DetectFromHost();
     // Opt-in audio self-test (QEMU fw_cfg opt/kos/audiotest); no-op otherwise
     kos::drivers::audio::hda::HdaDriver::StartSelfTest();
     // Now that multitasking is active, use a single ServiceManager tick driver per mode:

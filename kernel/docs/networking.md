@@ -36,7 +36,7 @@ RTT: 21760 us
 | `ping HOST` (protected mode) | `-c 1..4` (default 4) | Resolves DNS A before starting the Ring 3 applet; literal IPv4 skips DNS. `q` stops the probes. |
 | `traceroute HOST` | `-I` ICMP only, `-U` UDP only, `-m 1..30`, `--geo` / `--no-geo` | One probe per TTL; automatic UDP retry when off-link ICMP already reports the destination at TTL 1. `q` stops. |
 | `ifconfig` | | Interface, addresses and MAC. |
-| `ipinfo HOST\|IP` | | Where a name or an address is hosted and who holds it, from DNS, RDAP and WHOIS: see [ipinfo](#ipinfo). |
+| `ipinfo [--text] HOST\|IP` | | Where a name or an address is hosted and who holds it, from DNS, RDAP and WHOIS, in its own window or a kcurses panel: see [ipinfo](#ipinfo). |
 
 `HOST` is a name (resolved by DNS) or a dotted quad.
 
@@ -68,7 +68,7 @@ The land mask and country label points come from Natural Earth
 
 ### ipinfo
 
-`ipinfo HOST|IPv4` reports, from DNS answers:
+`ipinfo [--text] HOST|IPv4` reports, from DNS answers:
 
 | Part | Source |
 |---|---|
@@ -106,7 +106,7 @@ For an address, the certificate is asked without SNI: the host may present
 its default one, and the report says so.
 
 ```
-root@kos:/# ipinfo 8.8.8.8
+root@kos:/# ipinfo --text 8.8.8.8
 ipinfo: 8.8.8.8
   Address:    8.8.8.8
   Reverse:    dns.google
@@ -131,6 +131,23 @@ TLS time not verified: certificate dates were checked against the RTC,
   as KOs was booted without a trusted UTC reference (utc_reference=)
 ```
 
+- **Where it shows.** On the graphical desktop the report opens in its own
+  window ("KOs ipinfo"), and the terminal only says so. In a text console it
+  opens in a kcurses panel, and the plain report stays in the console after
+  Q. Each section (the name, its network, the zone, the domain and network
+  registrations, the certificate) has its own bar with its source on the
+  right (`Team Cymru`, `SOA`, `RDAP rdap.arin.net`, `WHOIS ...`); fields are
+  aligned, and the verdict is coloured: green valid, red not valid, expired
+  or a name not covered, yellow a part that could not answer. Both draw the
+  report as it grows, with what ipinfo is asking meanwhile, and scroll with
+  Up/Down, PgUp/PgDn, Home/End (and the wheel in the window). Q or Esc (or
+  the close button) closes, and stops what is still being asked. Enter does
+  not, since it may still repeat from launching the command.
+  `ipinfo --text HOST` prints plain lines, as does output that is captured;
+  only then does the launch keep its time limit. The layout:
+  `kernel/user/ipinfo_view.c`; the window and the panel:
+  `kernel/user/ipinfo_screen.c`. Tests: `tools/tests/ipinfo_view_test.c`
+  (host) and `ring3-ipinfo-view-test` (QEMU, no network needed).
 - **Who asks.** The trusted launcher validates the target and asks every
   question itself, through the configured DNS server, before starting the
   Ring 3 applet: at most 12 s in all, 1.5 s per question. The applet only

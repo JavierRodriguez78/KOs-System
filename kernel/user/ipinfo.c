@@ -2,7 +2,10 @@
    executable, /bin/ipinfo.uelf, since it links the bundled TLS for RDAP
    (#444, kernel/docs/ipinfo-tls.md). The launcher asks DNS and WHOIS,
    chooses the RDAP servers and hands this process the report of its launch;
-   this process asks only those servers, over TLS 1.3. */
+   this process asks only those servers, over TLS 1.3.
+   The report shows in its own window on the graphical desktop, in a kcurses
+   panel in a text console, or as plain lines (--text, captured output):
+   ipinfo_screen.h. */
 #include <stdint.h>
 #include <stddef.h>
 /* The compiler's stdint.h already defined these types (built as Mbed TLS is) */
@@ -11,6 +14,47 @@
 #include "diagnostic_io.h"
 #include <kos/user_ipinfo.h>
 #include "ipinfo_rdap.h"
+#include "ipinfo_screen.h"
+
+/* The report, as text: printed as it grows (plain), or kept for the window
+   and the panel to lay out (ipinfo_view.h), then printed after the panel */
+static char ipinfo_text[32 * 1024];
+static uint32_t ipinfo_text_length;
+static int ipinfo_plain = 1, ipinfo_cut;
+
+/* Straight to the console, in pieces the system call takes */
+static int ipinfo_console(const char* text) { return emit(text); }
+
+static int ipinfo_out(const char* text) {
+    for (const char* t = text; *t; ++t) {
+        if (ipinfo_text_length + 1 < sizeof ipinfo_text) ipinfo_text[ipinfo_text_length++] = *t;
+        else ipinfo_cut = 1;
+    }
+    ipinfo_text[ipinfo_text_length] = 0;
+    return ipinfo_plain ? emit(text) : 1;
+}
+
+static int ipinfo_out_size(uint32_t size) {
+    char text[11];
+    char* pos = text + sizeof(text) - 1;
+    *pos = 0;
+    do { *--pos = (char)('0' + size % 10u); size /= 10u; } while (size);
+    return ipinfo_out(pos);
+}
+
+/* What ipinfo is doing, shown while it waits for an answer */
+static void ipinfo_progress(const char* doing, const char* host) {
+    char status[120];
+    uint32_t n = 0;
+    for (const char* t = doing; *t && n + 4 < sizeof status; ++t) status[n++] = *t;
+    for (const char* t = host; t && *t && n + 4 < sizeof status; ++t) status[n++] = *t;
+    status[n++] = '.'; status[n++] = '.'; status[n++] = '.'; status[n] = 0;
+    ipinfo_screen_show(ipinfo_text, ipinfo_text_length, status);
+}
+
+/* Every line below goes to the report */
+#define emit ipinfo_out
+#define emit_size ipinfo_out_size
 
 /* ipinfo HOST|IP: the report the launcher made with DNS questions and
    WHOIS (kernel/docs/networking.md#ipinfo). This process asks nothing itself. */
@@ -81,7 +125,8 @@ static void ipinfo_rdap_line(const char* label, const char* value) {
 /* One RDAP answer; 0 when it gave nothing, so WHOIS is shown instead */
 static int ipinfo_rdap(const char* title, const kos_ipinfo_rdap_t* q, int usable) {
     static ipinfo_rdap_answer a;
-    if (!usable || !q->host[0]) return 0;
+    if (!usable || !q->host[0] || ipinfo_screen_cancelled()) return 0;
+    ipinfo_progress("Asking RDAP ", q->host);
     ipinfo_rdap_ask(q, &a);
     emit(title); emit(" (RDAP "); emit(q->host); emit(")");
     if (!a.ok) { emit(": "); emit(a.error); emit("; WHOIS instead:\n"); return 0; }
@@ -109,6 +154,8 @@ static int ipinfo_rdap(const char* title, const kos_ipinfo_rdap_t* q, int usable
    whether it verifies, a handshake only */
 static void ipinfo_cert(const kos_ipinfo_t* r, uint32_t address) {
     static ipinfo_cert_answer a;
+    if (ipinfo_screen_cancelled()) return;
+    ipinfo_progress("Checking the TLS certificate of ", r->target);
     ipinfo_cert_inspect(address, r->target, &a);
     emit("TLS certificate of "); emit(r->target); emit(" (");
     if (r->is_address) { emit("port 443"); }
@@ -166,17 +213,23 @@ static void ipinfo_cert(const kos_ipinfo_t* r, uint32_t address) {
     ipinfo_rdap_unverified |= a.unverified_time;
 }
 
+static int ipinfo_report_lines(const kos_ipinfo_t* r);
+
 static int ipinfo_command(int argc, char** argv) {
     static const char usage[] =
-        "Usage: ipinfo HOST|IPv4\n"
+        "Usage: ipinfo [--text] HOST|IPv4\n"
         "Where a name or an address is hosted and who holds it, from DNS:\n"
         "addresses, reverse name, AS, prefix, country, registry, zone (SOA),\n"
         "name servers, mail, TXT and the CAs allowed to issue certificates (CAA);\n"
         "then who registered the domain and the network: RDAP over TLS 1.3,\n"
         "or WHOIS where there is no RDAP or it did not answer; and the TLS\n"
-        "certificate the host presents on port 443, and whether it is valid.\n";
+        "certificate the host presents on port 443, and whether it is valid.\n"
+        "On the graphical desktop the report opens in its own window; in a text\n"
+        "console, in a panel (Up/Down, PgUp/PgDn scroll, Q exits). --text prints\n"
+        "plain lines.\n";
     if (argc == 2 && (eq(argv[1], "-h") || eq(argv[1], "--help"))) return emit(usage) ? 0 : 1;
-    if (argc != 2) { emit(usage); return 2; }
+    const int text_only = argc == 3 && eq(argv[1], "--text");
+    if (argc != 2 && !text_only) { emit(usage); return 2; }
     kos_ipinfo_t* r = &ipinfo_report;
     const int32_t status = kos_user_ipinfo(r);
     if (status == KOS_SC_E_ACCESS) {
@@ -185,7 +238,28 @@ static int ipinfo_command(int argc, char** argv) {
         return 2;
     }
     if (status != KOS_SC_OK || r->size != sizeof(*r)) { emit("ipinfo: no report (Ring 3)\n"); return 1; }
+    const enum ipinfo_screen_mode screen = ipinfo_screen_open(text_only);
+    if (screen == IPINFO_SCREEN_WINDOW)
+        ipinfo_console("ipinfo: the report opens in its own window (Q or Esc closes it)\n");
+    ipinfo_plain = screen == IPINFO_SCREEN_PLAIN;
+    const int result = ipinfo_report_lines(r);
+    if (screen != IPINFO_SCREEN_PLAIN) {
+        ipinfo_screen_wait(ipinfo_text, ipinfo_text_length);
+        ipinfo_screen_close();
+        /* The panel gives the console back: the report stays in it */
+        if (screen == IPINFO_SCREEN_PANEL) {
+            ipinfo_console(ipinfo_text);
+            if (ipinfo_cut) ipinfo_console("ipinfo: (the report was cut short)\n");
+        }
+    }
+    return result;
+}
+
+/* The report itself, from the launcher's answers and this process's own
+   RDAP and certificate questions */
+static int ipinfo_report_lines(const kos_ipinfo_t* r) {
     if (!emit("ipinfo: ") || !emit(r->target) || !emit("\n")) return 1;
+    ipinfo_screen_show(ipinfo_text, ipinfo_text_length, "Reading DNS answers...");
     if (r->have & KOS_IPINFO_NO_NETWORK) {
         emit("ipinfo: network unavailable (no interface or DNS server)\n");
         if (!(r->have & KOS_IPINFO_PRIVATE)) return 1;
