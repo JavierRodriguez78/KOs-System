@@ -57,6 +57,11 @@ namespace kos::process {
         bool grant_exec_request = false; // Verified launcher only: one deferred private exec.
         // Nonzero, kernel-assigned pair for one isolated web document.
         uint32_t web_document = 0, web_origin = 0;
+        // KOs Browser's renderer (#171): web_document is its generation and
+        // web_origin its channel + 1 (process/web_render_channel.hpp)
+        bool web_ipc = false;
+        // The verified KOs Browser: may ask its launcher for renderers
+        bool grant_web_renderer = false;
         bool stream_stdout = false; // Explicitly granted by a trusted launcher.
         // Exact isolated PID authorized for cancellation by the trusted parent.
         // Never set from argv, a manifest, or an executable.
@@ -66,6 +71,7 @@ namespace kos::process {
     };
 
     using UserOutputSink = bool (*)(void*, const char*, uint32_t);
+    enum class WebIpcRole { None, Browser, Renderer };
     enum class ChildWait { Exited, Faulted, Cancelled, TimedOut, NotChild, BufferTooSmall, InvalidContext, OutputClosed };
     struct ChildStatus {
         uint32_t written = 0, code = 0, cpu = 0;

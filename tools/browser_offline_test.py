@@ -28,7 +28,8 @@ CHROME = bytes.fromhex("121c2c")
 ADDRESS_FOCUS = bytes.fromhex("315070")
 SMALL_WIDTH = 320          # the layout's own size; the window opens maximized
 # Page titles that locate the browser's client (browser_https_test.py adds its own)
-TITLES = ["Start page", "Offline guide", "About KOs Browser", "Local media"]
+TITLES = ["Start page", "Offline guide", "About KOs Browser", "Local media", "JavaScript",
+          "A script that never ends", "A script that fills its memory", "A script with an error"]
 
 
 def client_width(frame, x, y):
@@ -365,6 +366,128 @@ class Browser:
         wait(lambda: glyph_text_origin(shot(), "browserdone"), "shell alive after close", 20)
 
 
+class BrowserRendererKill(Browser):
+    """Each page is drawn by its own renderer process (#171): killing it
+    leaves the browser and the desktop alive, and F5 starts a new one."""
+
+    def exercise(self, shot, q, type_text, key):
+        def click(x, y):
+            w, h, _ = shot()
+            q("input-send-event", events=[
+                {"type": "abs", "data": {"axis": "x", "value": round(x * 32767 / (w - 1))}},
+                {"type": "abs", "data": {"axis": "y", "value": round(y * 32767 / (h - 1))}},
+            ])
+            time.sleep(0.14)
+            for down in (True, False):
+                q("input-send-event", events=[{"type": "btn", "data": {"button": "left", "down": down}}])
+                time.sleep(0.14)
+            park_browser_pointer(q)
+
+        def renderers():
+            log = (self.work / "serial.log").read_text(errors="replace")
+            return re.findall(r"web: renderer 0x([0-9a-f]{8}) for document (\d+)\n", log)
+
+        def taskbar(label):
+            w, h, _ = shot()
+            pos = wait(lambda: (lambda p: p if p and p[1] > h - 20 else None)(
+                glyph_text_origin(shot(), label, MENU, 1)), f"taskbar button {label}")
+            click(pos[0] + 8, pos[1] + 3)
+
+        _, h, _ = shot()
+        click(38, h - 10)
+        x, y = wait(lambda: glyph_text_origin(shot(), "KOs Browser", MENU, 1), "desktop entry")
+        click(x + 19, y + 3)
+        wait(lambda: glyph_text_origin(shot(), "Start page", ACCENT, 1), "start page from a renderer")
+        started = wait(renderers, "the renderer's start on the serial line")
+        pid = started[-1][0]
+        assert pid != "00000000", started
+        # The terminal, behind the maximized browser: kill the page's renderer
+        taskbar("Shell")
+        submit_browser_shell_command(shot, type_text, key, "kill 0x" + pid, lambda: park_browser_pointer(q))
+        taskbar("KOs Browser")
+        wait(lambda: glyph_text_origin(shot(), "The page stopped", ERROR, 1), "browser alive, renderer ended")
+        assert len(renderers()) == len(started), "no renderer is started behind the user's back"
+        wait(lambda: active_browser_origin(shot()), "browser focused again")
+        key("f5")
+        wait(lambda: glyph_text_origin(shot(), "Reloaded", MUTED, 1), "F5 draws the page again")
+        wait(lambda: glyph_text_origin(shot(), "Start page", ACCENT, 1), "the page's title again")
+        again = renderers()
+        assert len(again) == len(started) + 1 and again[-1][0] != pid, again
+
+
+class BrowserScripts(Browser):
+    """Pages run their inline scripts in their renderer (#162): the language
+    check passes, and a script past the page's time or memory stops alone,
+    while the browser and the desktop keep answering."""
+
+    def _exercise(self, shot, q, type_text, key):
+        def click(x, y):
+            w, h, _ = shot()
+            q("input-send-event", events=[
+                {"type": "abs", "data": {"axis": "x", "value": round(x * 32767 / (w - 1))}},
+                {"type": "abs", "data": {"axis": "y", "value": round(y * 32767 / (h - 1))}},
+            ])
+            time.sleep(0.14)
+            for down in (True, False):
+                q("input-send-event", events=[{"type": "btn", "data": {"button": "left", "down": down}}])
+                time.sleep(0.14)
+            park_browser_pointer(q)
+
+        def shown(value, fg, seconds=20):
+            return wait(lambda: glyph_text_origin(shot(), value, fg, 1), value, seconds)
+
+        def address(s):
+            enter_address(shot, type_text, key, s, lambda: park_browser_pointer(q),
+                          focus_browser=lambda origin: click(origin[0] + 140, origin[1] - 10),
+                          clear_address=lambda: clear_address_chord(q))
+
+        def renderers():
+            log = (self.work / "serial.log").read_text(errors="replace")
+            return re.findall(r"web: renderer 0x([0-9a-f]{8}) for document (\d+)\n", log)
+
+        _, h, _ = shot()
+        click(38, h - 10)
+        x, y = shown("KOs Browser", MENU)
+        click(x + 19, y + 3)
+        shown("Start page", ACCENT)
+        # The language check of kos:/javascript: one script, run to its end
+        address("kos:/javascript")
+        shown("JavaScript", ACCENT)
+        shown("Ready | kos:/ page | 1 script ran", MUTED)
+        # A loop stops at the page's 2 seconds; the page stays
+        address("kos:/javascript-loop")
+        shown("A script that never ends", ACCENT)
+        shown("Scripts stopped: they ran past the page's 2 seconds", ERROR)
+        wait(lambda: glyph_text_origin(shot(), "Its loop stops at the page", bytes.fromhex("e9f0fd"), 2),
+             "the page stays after its script stopped")
+        # Leaving a page whose script still runs stops its renderer at once
+        address("kos:/home")
+        shown("Start page", ACCENT)
+        before = len(renderers())
+        address("kos:/javascript-loop")
+        shown("running 1 script", MUTED)
+        key("alt", "left")
+        shown("Start page", ACCENT)
+        wait(lambda: len(renderers()) == before + 2, "a new renderer for the page gone back to")
+        time.sleep(3)                               # past the loop's 2 seconds: it never reports
+        assert not glyph_text_origin(shot(), "Scripts stopped", ERROR, 1), "the left page's script kept running"
+        assert glyph_text_origin(shot(), "Ready | kos:/ page", MUTED, 1)
+        # The heap: the page's 6 MiB, nothing more
+        address("kos:/javascript-memory")
+        shown("A script that fills its memory", ACCENT)
+        shown("Scripts stopped: they used up the page's memory", ERROR, 60)
+        # A thrown error is reported with its place; the next script still runs
+        address("kos:/javascript-error")
+        shown("A script with an error", ACCENT)
+        shown("Script error: TypeError: not a function (script 1, line 2)", ERROR)
+        # The desktop answers: a command in the terminal behind the browser
+        pos = wait(lambda: (lambda p: p if p and p[1] > h - 20 else None)(
+            glyph_text_origin(shot(), "Shell", MENU, 1)), "taskbar button Shell")
+        click(pos[0] + 8, pos[1] + 3)
+        submit_browser_shell_command(shot, type_text, key, "echo scriptsdone", lambda: park_browser_pointer(q))
+        wait(lambda: glyph_text_origin(shot(), "scriptsdone"), "shell answers after the scripts")
+
+
 class BrowserInvalid(Browser):
     def __init__(self, mode):
         self.mode = mode
@@ -421,6 +544,13 @@ if __name__ == "__main__":
         with tempfile.TemporaryDirectory(prefix="kos-browser-ui-") as work:
             run(iso, seed, True, Path(work), scenario=Browser())
         print(f"Protected offline browser: PASS ({cpus} vCPU, desktop/name/path, media, history and close)", flush=True)
+        with tempfile.TemporaryDirectory(prefix="kos-browser-renderer-") as work:
+            run(iso, seed, True, Path(work), scenario=BrowserRendererKill())
+        print(f"Browser renderer killed: PASS ({cpus} vCPU, browser alive, F5 starts a new renderer)", flush=True)
+        with tempfile.TemporaryDirectory(prefix="kos-browser-scripts-") as work:
+            run(iso, seed, True, Path(work), scenario=BrowserScripts())
+        print(f"Browser scripts: PASS ({cpus} vCPU, language check, time and memory limits, cancel, errors)",
+              flush=True)
         for mode in ("foreign", "missing"):
             with tempfile.TemporaryDirectory(prefix="kos-browser-integrity-") as work:
                 run(iso, seed, True, Path(work), scenario=BrowserInvalid(mode))
