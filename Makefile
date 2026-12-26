@@ -31,6 +31,7 @@
 #                                  AUDIO=off removes the card
 #   make docker-run AUDIO=wav AUDIO_TEST=440:1000
 #                                  ... and KOs plays that tone once at boot
+#   make docker-run TZ=Asia/Tokyo  The clocks' time zone (default: the host's, from /etc/timezone)
 #   make docker-logs               Follow the serial console
 #   make docker-stop               Stop the container
 #   make docker-reset              Delete the persistent data volume
@@ -55,13 +56,16 @@ AUDIO_TEST  ?=
 PULSE_SOCKET ?= $(firstword $(wildcard /mnt/wslg/PulseServer $(XDG_RUNTIME_DIR)/pulse/native /run/user/$(shell id -u)/pulse/native))
 PULSE_COOKIE ?= $(firstword $(wildcard $(HOME)/.config/pulse/cookie))
 AUDIO_OUT   ?= $(CURDIR)/output
+# The host's time zone, for KOs's clocks (kernel/docs/date_time.md); TZ= to choose another
+TZ_NAME     ?= $(or $(TZ),$(shell cat /etc/timezone 2>/dev/null || readlink /etc/localtime 2>/dev/null | sed 's|.*/zoneinfo/||'))
 
 DOCKER      ?= docker
 
 RUN_OPTS := --rm -d --name $(CONTAINER) \
 	-p 127.0.0.1:$(NOVNC_PORT):6080 \
 	-p 127.0.0.1:$(VNC_PORT):5900 \
-	-e KOS_VGA=$(VGA) -e KOS_MEM=$(MEM) -e KOS_CPUS=$(CPUS) -e KOS_NET=$(NET)
+	-e KOS_VGA=$(VGA) -e KOS_MEM=$(MEM) -e KOS_CPUS=$(CPUS) -e KOS_NET=$(NET) \
+	-e KOS_TZ=$(TZ_NAME)
 
 ifeq ($(PERSIST),1)
 RUN_OPTS += -v $(VOLUME):/data
@@ -135,7 +139,7 @@ endif
 .PHONY: docker-build docker-run docker-stop docker-logs docker-restart docker-reset docker-help
 
 docker-help:
-	@sed -n '3,33p' Makefile
+	@sed -n '3,34p' Makefile
 
 docker-build:
 	$(DOCKER) build -f docker/Dockerfile -t $(IMAGE) .
@@ -148,6 +152,7 @@ docker-run:
 	@echo "or a VNC client on localhost:$(VNC_PORT). Login: root / root"
 	@echo "3D: $(GPU)$(if $(filter off,$(GPU)),, (type gpuinfo or gputri in the KOs shell))"
 	@echo "Audio: $(AUDIO)$(if $(filter pa,$(AUDIO)), (through $(PULSE_SOCKET)),)"
+	@echo "Time zone: $(or $(TZ_NAME),detected from the public address)"
 
 docker-stop:
 	-$(DOCKER) stop $(CONTAINER)

@@ -258,8 +258,9 @@ void DateTimeComponent::Render() {
     if (now.offset_min == 0) kos::sys::snprintf(off, sizeof off, "UTC+00:00");
     bool same = len(now.abbr) == len(zone.name);
     for (uint32_t i = 0; same && now.abbr[i]; ++i) same = now.abbr[i] == zone.name[i];
-    kos::sys::snprintf(buf, sizeof buf, "%s  %s%s%s%s", zone.name, same ? "" : now.abbr, same ? "" : "  ", off,
-                       now.dst ? "  summer time" : "");
+    const bool automatic = tz::IsAutomatic();
+    kos::sys::snprintf(buf, sizeof buf, "%s%s  %s%s%s%s", automatic ? "Automatic: " : "", zone.name,
+                       same ? "" : now.abbr, same ? "" : "  ", off, now.dst ? "  summer time" : "");
     next_zone_ = { bx + 26u, zy + 6u, 22u, 16u };            // fixed, whatever the name's length
     const Box* const zones[] = { &prev_zone_, &next_zone_ };
     for (const Box* b : zones) {
@@ -271,8 +272,20 @@ void DateTimeComponent::Render() {
     text(bx + 58u, zy + 10u, buf, theme::kTextPrimary);
     char clock[12];
     hms(clock, sizeof clock, utc.hour, utc.minute, utc.second);
-    kos::sys::snprintf(buf, sizeof buf, "UTC %s-%s-%s %s, from the RTC%s%s", Digits(utc.year, 4).s, Digits(utc.month, 2).s,
-                       Digits(utc.day, 2).s, clock, zone_note_ ? "  " : "", zone_note_ ? zone_note_ : "");
+    // Where the zone comes from
+    char source[64];
+    switch (tz::CurrentSource()) {
+    case tz::ZoneSource::Host: kos::sys::snprintf(source, sizeof source, "the host's zone"); break;
+    case tz::ZoneSource::Country:
+        kos::sys::snprintf(source, sizeof source, "public address in %s%s", tz::DetectedCountry(),
+                           tz::CountryApproximate() ? ", several zones" : "");
+        break;
+    case tz::ZoneSource::Utc: kos::sys::snprintf(source, sizeof source, "nothing detected yet"); break;
+    default: kos::sys::snprintf(source, sizeof source, "chosen"); break;
+    }
+    kos::sys::snprintf(buf, sizeof buf, "UTC %s-%s-%s %s, from the RTC | %s%s%s", Digits(utc.year, 4).s,
+                       Digits(utc.month, 2).s, Digits(utc.day, 2).s, clock, source,
+                       zone_note_ ? "  " : "", zone_note_ ? zone_note_ : "");
     text(cx + pad, zy + 28u, buf, theme::kTextMuted);
 }
 
@@ -287,9 +300,14 @@ bool DateTimeComponent::OnInputEvent(const input::InputEvent& event) {
     else if (next_month_.In(x, y)) ShiftMonth(1);
     else if (today_shown_ && today_.In(x, y)) view_month_ = 0;
     else if (prev_zone_.In(x, y) || next_zone_.In(x, y)) {
-        const uint32_t n = tz::ZoneCount(), at = tz::CurrentZone();
-        const uint32_t next = prev_zone_.In(x, y) ? (at + n - 1) % n : (at + 1) % n;
-        zone_note_ = tz::SetZone(next) ? nullptr : "(not saved)";
+        // Automatic, then every zone of the table, round
+        const int32_t n = (int32_t)tz::ZoneCount();
+        const int32_t at = tz::IsAutomatic() ? -1 : (int32_t)tz::CurrentZone();
+        int32_t next = prev_zone_.In(x, y) ? at - 1 : at + 1;
+        if (next < -1) next = n - 1;
+        if (next >= n) next = -1;
+        const bool saved = next < 0 ? tz::SetAutomatic() : tz::SetZone((uint32_t)next);
+        zone_note_ = saved ? nullptr : "(not saved)";
     } else {
         handled = false;
     }

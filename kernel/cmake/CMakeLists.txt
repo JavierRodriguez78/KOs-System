@@ -2257,6 +2257,11 @@ add_custom_target(ring3-hda-audio-quick-test
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_hardware_diagnostics_test.py" "${ISO_OUT}" "${KOS_SEED}" text protected capture
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 
+# The clocks' zone detected at boot: the host's, a chosen one, an unknown one
+add_custom_target(ring3-time-zone-test
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/time_zone_detect_test.py" "${ISO_OUT}" "${KOS_SEED}"
+    DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+
 # ipinfo's report in its own window (graphical) and a kcurses panel (text)
 add_custom_target(ring3-ipinfo-view-test
     COMMAND ${KOS_HOST_COMPILE} "${CMAKE_C_COMPILER}" -std=c11 -Wall -Wextra -Werror -I "${KOS_ROOT_DIR}/user"
