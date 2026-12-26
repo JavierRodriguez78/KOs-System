@@ -124,6 +124,63 @@ def inner_html_and_style(h):
 
 
 @case
+def fragment_quoted_attributes(h):
+    r = h.page("<div id=d></div><script>"
+               "const d = document.getElementById('d');"
+               "d.innerHTML = '<SPAN title=\"a > b\" data-alt=\\'x < y &amp; z\\' hidden data-n=42>ok</SPAN>'"
+               " + '<!-- ignored > < --><br/><p id=after>after</p>';"
+               "const p = d.querySelector('span');"
+               "if (p.getAttribute('title') !== 'a > b' || p.getAttribute('data-alt') !== 'x < y & z'"
+               " || p.getAttribute('hidden') !== '' || p.getAttribute('data-n') !== '42'"
+               " || p.textContent !== 'ok' || d.children.length !== 3) throw Error('fragment attributes');"
+               "d.insertAdjacentHTML('beforeend', '<img src=\"a>b\"/><i data-x=one data-x=two>next</i>');"
+               "if (d.querySelector('img').getAttribute('src') !== 'a>b'"
+               " || d.querySelector('i').getAttribute('data-x') !== 'two') throw Error('adjacent HTML');"
+               "d.append(document.createTextNode('FRAGMENT_OK'));"
+               "</script>")
+    assert r["result"] == "0" and r["live"] == "1" and "FRAGMENT_OK" in body(r), r
+    assert '<p id="after">after</p>' in body(r), r
+
+
+@case
+def fragment_malformed_recovery(h):
+    r = h.page("<div id=d></div><script>"
+               "const d = document.getElementById('d');"
+               "d.innerHTML = 'a < 2 <p id=valid>ok</p><broken!<b>next</b>';"
+               "if (d.textContent !== 'a < 2 ok<broken!next' || d.children.length !== 2"
+               " || d.querySelector('#valid').textContent !== 'ok') throw Error('malformed token');"
+               "d.innerHTML = '<span title=\"missing > <b>text';"
+               "if (d.children.length !== 0 || d.textContent !== '<span title=\"missing > <b>text')"
+               " throw Error('unterminated quote');"
+               "d.innerHTML = '<p>ok</p><!-- never closed <p>discarded';"
+               "if (d.children.length !== 1 || d.textContent !== 'ok') throw Error('unterminated comment');"
+               "d.innerHTML = '<a href=x/y/>link</a><p data-n=\"&amp;lt;\">&#65;</p>';"
+               "if (d.querySelector('a').getAttribute('href') !== 'x/y/' || d.querySelector('a').textContent !== 'link'"
+               " || d.querySelector('p').getAttribute('data-n') !== '&lt;'"
+               " || d.querySelector('p').textContent !== 'A') throw Error('value grammar');"
+               "d.textContent = 'RECOVERY_OK';"
+               "</script>")
+    assert r["result"] == "0" and r["live"] == "1" and "RECOVERY_OK" in body(r), r
+
+
+@case
+def fragment_long_input(h):
+    # Exercise long runs of whitespace and malformed tags without allowing
+    # the worst-case regex ambiguity to recur. Build input inside the guest
+    # script, within the renderer's real heap and execution budget.
+    r = h.page("<div id=d></div><script>"
+               "const d = document.getElementById('d');"
+               "d.innerHTML = '<span' + ' '.repeat(8192) + 'title=\"a>b\">ok</span>';"
+               "if (d.children.length !== 1 || d.firstChild.getAttribute('title') !== 'a>b') throw Error('long spaces');"
+               "const bad = '<span ' + ' '.repeat(8192) + 'title=\"' + '<b>'.repeat(1000);"
+               "d.innerHTML = bad;"
+               "if (d.children.length !== 0 || d.textContent !== bad) throw Error('long malformed');"
+               "d.textContent = 'BOUNDED_OK';"
+               "</script>")
+    assert r["result"] == "0" and r["live"] == "1" and "BOUNDED_OK" in body(r), r
+
+
+@case
 def click_bubbles_and_prevents(h):
     r = h.page("<div id=outer><a id=link href=next>go</a><p id=out>0</p></div><script>"
                "let n = 0;"
