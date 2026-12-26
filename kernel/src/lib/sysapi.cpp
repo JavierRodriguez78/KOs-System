@@ -1,3 +1,4 @@
+#include <process/web_render_channel.hpp>
 #include <kernel/boot_options.hpp>
 #include <lib/command_line.hpp>
 
@@ -1560,6 +1561,9 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
         }
     }
     context.grant_trace = trace;
+    // KOs Browser (#171): only the verified image may ask for renderers,
+    // which this launcher starts while it waits (web_ipc::Pump)
+    context.grant_web_renderer = browser && !kos::kernel::LegacyExecutionEnabled();
 #ifdef KOS_USER_PORTCHECK
     // Only the successfully verified system image receives the role.
     if (portcheck && foreground && !out && !capacity && user->uid == 0 &&
@@ -1652,7 +1656,10 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     const auto result = scheduler->WaitUser(child, limit, captured, sizeof(captured), done,
         context.stream_stdout ? +consume : nullptr, &stream,
         exec_dispatch ? &exec_dispatch->request : nullptr,
-        gpucompute ? kos::ui::PumpProtectedGpuCompute : nullptr);
+        gpucompute ? kos::ui::PumpProtectedGpuCompute :
+        context.grant_web_renderer ? kos::process::web_ipc::Pump : nullptr);
+    // Whatever the browser's end, its renderer ends with it
+    if (context.grant_web_renderer) kos::process::web_ipc::Close(*scheduler, child);
 #ifndef KOS_BUILD_APPS
     if (context.grant_top_panel) {
         const auto owner = scheduler->GetCurrentTask()->task_id;

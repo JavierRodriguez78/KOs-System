@@ -4,20 +4,25 @@ In the protected graphical desktop open **A → KOs Browser**, or type
 **browser** in a graphical terminal. Both launch the same embedded Ring 3
 ELF32 program. There is no legacy executable. Since #171 it also opens
 public web pages over HTTPS: see [read-only HTTPS navigation](browser-https.md).
+Every page, the bundled ones too, is drawn by its own
+[isolated renderer process](browser-renderer-ipc.md).
 
 The window opens maximized: it fills the desktop's work area (the screen
 less the taskbar, its title bar kept) and the page, address bar and status
 line follow its size, up to 1280 × 800 ([maximized windows](gfx_api.md#maximized-windows)).
 On a desktop without maximized windows it opens at 320 × 240, as before.
 
-The address bar accepts four bundled pages: **kos:/home**, **kos:/guide**,
-**kos:/about** and **kos:/media**. The media page contains [Spanish text
+The address bar accepts the bundled pages: **kos:/home**, **kos:/guide**,
+**kos:/about**, **kos:/media** and **kos:/javascript** (with its three demos
+of a script's limits). The media page contains [Spanish text
 and synthetic PNG/JPEG assets](browser-media.md). The app resolves relative links using the
 [URL policy](browser-url-policy.md) but resolves pages from its own fixed
 table, not by opening files. Its built-in HTML and CSS are drawn by the
 [2D fixture layout](browser-layout.md). HTTP(S) addresses are fetched over
 the network ([browser-https.md](browser-https.md)). Filesystem URLs and unknown
-pages are rejected. There is no JavaScript engine.
+pages are rejected. The bundled pages' scripts run in the page's renderer,
+with the language only and bounded time and memory: see
+[JavaScript](browser-js.md). Web pages' scripts are counted, not run.
 
 Click links and toolbar buttons or use **Tab / Shift+Tab** and **Enter**.
 **Ctrl+L** clears and focuses the address; **Alt+Left / Alt+Right** walks
@@ -37,6 +42,10 @@ From a host with QEMU and mtools installed:
 
 The test starts a disposable protected VM with the network card disabled,
 at one and four vCPUs. It uses real input and the resulting framebuffer.
+It also kills the page's renderer from a terminal: the browser must stay
+alive and say so, and F5 must draw the page again. A third boot runs the
+JavaScript pages: the language check, a loop and a memory bomb that stop at
+the page's limits, a page left while its script runs, and a thrown error.
 Without trusted entropy, an https:// address reports "HTTPS unavailable".
 
 ### Installed executable (#411)
@@ -47,6 +56,6 @@ graphical terminal. Use browser --help to check actual Ring 3 execution.
 All three entry points use the same installed image and protected loader.
 The launcher rejects missing, stale and substituted binaries, including a
 private lookalike. The bundled pages, images and session history are
-unchanged and JavaScript remains disabled. Existing
+the same whichever way it starts. Existing
 disks require the matching executable from a trusted new seed; the build
 does not overwrite a persistent disk.
