@@ -2226,6 +2226,8 @@ endif()
 if(KOS_RING3_DNS_TEST)
     if(KOS_RING3_DNS_SEEDED_TEST)
         add_custom_target(ring3-browser-dns-test
+            COMMAND ${KOS_HOST_COMPILE} "${CMAKE_CXX_COMPILER}" -std=c++17 -Wall -Wextra -Werror -I "${KOS_INCLUDE_DIR}" "${KOS_ROOT_DIR}/../tools/tests/ata_transfer_policy_test.cpp" -o "${CMAKE_CURRENT_BINARY_DIR}/ata-transfer-policy-test"
+            COMMAND "${CMAKE_CURRENT_BINARY_DIR}/ata-transfer-policy-test"
             COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_dns_seed_test.py" "${ISO_OUT}" "${KOS_SEED}"
             DEPENDS iso diskimg USES_TERMINAL VERBATIM)
     else()
@@ -2556,6 +2558,7 @@ add_custom_target(cpu-adaptive-active-test
 
 # Model files of variable size in QEMU: self-check and loading from disk (kernel/docs/cpu_model_file.md)
 add_custom_target(cpu-model-file-test
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/tests/cpu_serial_sync_test.py"
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/cpu_model_file_test.py" "${ISO_OUT}" "${KOS_SEED}"
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 

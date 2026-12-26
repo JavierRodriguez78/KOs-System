@@ -101,3 +101,12 @@ python3 tools/analyze_unused.py --root kernel/src
   the protected installed gfxinfo/logo/logo32 and gfxinit/gfxclear/cursor in text and graphical shells,
   replacement-image denial, display ABI bounds, foreign-window isolation
   and clean closure at both 1 and 4 vCPU.
+
+For an intentionally slow ATA backend on a disposable QEMU network fixture,
+set `KOS_TEST_ATA_READ_IOPS=2 KOS_TEST_ATA_WRITE_IOPS=1` when running
+`ring3-browser-dns-test`. Only this opt-in stress run has a longer boot
+allowance and removes the artificial throttle once boot configuration is
+verified; the static IP/DNS settings, DNS seed checks, packet assertions
+and command deadlines remain unchanged. The ordinary CI run also verifies
+that the guest applied the exact static fixture instead of silently falling
+back to DHCP/default settings.
