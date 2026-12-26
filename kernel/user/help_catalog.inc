@@ -1,6 +1,6 @@
 /* name, category, requirements, purpose, usage, example, fallback route */
 KOS_HELP_ENTRY("./archivo.uelf", "Desarrollo", "Programa propio", "Ejecuta un ELF aislado compilado en tu carpeta privada.", "./archivo.uelf [args]", "./hola.uelf", PRIVATE)
-KOS_HELP_ENTRY("adduser", "Usuarios", "Consola de texto; root", "Crea una cuenta local. Elige una clave, nunca uses la del ejemplo.", "adduser <usuario> <clave>", "adduser prueba CLAVE_DE_PRUEBA", SHELL_TEXT)
+KOS_HELP_ENTRY("adduser", "Usuarios", "Ring 3; root; ambas consolas", "Crea una cuenta local con clave oculta.", "adduser <usuario>", "adduser prueba", SHELL_BOTH)
 KOS_HELP_ENTRY("audiodemo", "Multimedia", "Audio compatible", "Muestra el dispositivo de audio o reproduce un tono de prueba.", "audiodemo [play Hz ms]", "audiodemo play 440 500", AUTO)
 KOS_HELP_ENTRY("browser", "Multimedia", "Escritorio grafico", "Abre /bin/browser.uelf en Ring 3. Solo paginas locales kos:.", "browser [--help]", "browser", AUTO)
 KOS_HELP_ENTRY("cat", "Archivos", "Ring 3; lectura", "Muestra el contenido de uno o varios archivos permitidos.", "cat [--] <archivo> [archivo...]", "cat \"/home/examples/hola.c\"", AUTO)
@@ -61,7 +61,7 @@ KOS_HELP_ENTRY("mqueues", "IPC", "Ring 3; ambas consolas", "Lista solo las colas
 KOS_HELP_ENTRY("mv", "Archivos", "Ring 3; carpeta autorizada", "Renombra o mueve sin sobrescribir el destino.", "mv [--] <origen> <destino>", "mv borrador.txt nota.txt", AUTO)
 KOS_HELP_ENTRY("neofetch", "Consola", "Alias de hello", "Muestra el logotipo de KOs y los detalles del sistema.", "neofetch", "neofetch", SHELL_BOTH)
 KOS_HELP_ENTRY("netstats", "Red", "Ring 3; solo lectura", "Muestra contadores software e1000 de enlace, TX, RX y recuperacion, o indica que el adaptador no esta activo.", "netstats", "netstats", AUTO)
-KOS_HELP_ENTRY("passwd", "Usuarios", "Consola de texto; root o propia cuenta", "Cambia una clave local. Usa una clave real distinta de la de ejemplo.", "passwd <usuario> <nueva_clave>", "passwd prueba NUEVA_CLAVE", SHELL_TEXT)
+KOS_HELP_ENTRY("passwd", "Usuarios", "Ring 3; root o propia cuenta", "Cambia una clave local con entrada oculta.", "passwd [usuario]", "passwd", SHELL_BOTH)
 KOS_HELP_ENTRY("ping", "Red", "Ring 3; requiere red", "Envia sondas ICMP a una IPv4 o un nombre DNS.", "ping [-c 1..4] HOST", "ping -c 2 10.0.2.2", AUTO)
 KOS_HELP_ENTRY("pipes", "IPC", "Ring 3; ambas consolas", "Lista solo las tuberias de la sesion autenticada.", "pipes", "pipes", SHELL_BOTH)
 KOS_HELP_ENTRY("player", "Multimedia", "Escritorio grafico; audio compatible", "Abre el reproductor de musica WAV y Ogg.", "player", "player", AUTO)

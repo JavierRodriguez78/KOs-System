@@ -416,3 +416,7 @@ messages persist for an authorized receiver. Session change clears all.
 ### whoami (#434)
 
 `whoami` and `/bin/whoami.uelf` print the authenticated process account name in both consoles. The verified ELF32 runs in Ring 3 with no additional capability. The kernel captures the account name with UID/GID at launch, not from argv, the global current login at query time or the account file. Arguments, including an alternate user name, are rejected.
+
+### adduser and passwd (#435)
+
+Verified Ring 3 executables, foreground only, no password in argv. Root creates an ordinary account or resets a password; another user can only change their own with the current password. Hidden prompts use the exact foreground console. The kernel accepts one bounded copy-only request and applies it in the parent only after successful exit and renewed session checks. No account-file access, hash or salt in the ABI.

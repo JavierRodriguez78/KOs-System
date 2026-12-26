@@ -13,8 +13,8 @@ Service:
 Shell Commands:
 - `whoami` — verified Ring 3 executable in /bin; shows its own authenticated account
 - `su <user> <password>` — login as user
-- `adduser <user> <password>` — add user (root only)
-- `passwd <user> <newpass>` — change password (root or the target user)
+- `adduser <user>` — add user (root only)
+- `passwd [user]` — change password (root or the target user)
 - `reboot`, `shutdown` — guarded; require root
 
 Prompt:
@@ -22,4 +22,4 @@ Prompt:
 
 Notes:
 - Password hashing is non-cryptographic; replace with stronger hashing when crypto is available.
-- Persistence is not implemented yet; accounts reset on reboot. Future work: persist to `/etc/passwd`-like file.
+- Accounts persist in the kernel-owned /etc/users.cfg; no password is supplied as a command argument. The verified Ring 3 frontends use hidden prompts; non-root changes require the current password. Existing salted password hash format is unchanged and is not a modern password KDF.

@@ -9,6 +9,7 @@ from threading import Event
 
 from browser_entropy_test import authorized_iso
 from browser_runtime_test import build
+from account_test_helpers import create_account
 from context_menu_test import wait
 from ring3_net_gui_tabs import ProgressTabs
 from ring3_trace_fixture import trace_fixture
@@ -54,7 +55,7 @@ class Scenario:
             command("run-dns-user " + APP + " noseed")
             wait(lambda: "DNS NO SEED PASS" in screen() and "finished with code 0" in screen(),
                  "explicit grant without seed cannot resolve", 15)
-            command("adduser netguest labpass")
+            create_account(command, screen, 'netguest', 'labpass')
             wait(lambda: "User added" in screen(), "disposable unprivileged user", 10)
             command("su netguest labpass")
             wait(lambda: "netguest@kos:" in screen(), "standard user prompt", 10)

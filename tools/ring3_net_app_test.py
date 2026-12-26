@@ -12,6 +12,7 @@ from threading import Event
 
 from browser_entropy_test import authorized_iso
 from browser_runtime_test import build
+from account_test_helpers import create_account
 from context_menu_test import wait
 from ring3_trace_fixture import trace_fixture, checksum, ROUTER_IP, ROUTER_MAC
 from shell_scrollback_test import run
@@ -237,7 +238,7 @@ class Scenario:
             completed("NET DNS TCP PASS")
             wait(self.peer.complete,"host observed FIN and cancelled RST",10)
         clear()
-        command("adduser netguest labpass")
+        create_account(command, screen, 'netguest', 'labpass')
         visible("User added")
         command("su netguest labpass")
         visible("netguest@kos:")

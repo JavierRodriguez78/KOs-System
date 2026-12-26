@@ -369,7 +369,9 @@ void Shell::ExecuteCommand(const int8_t* command) {
         kos::lib::system_bin::Equal(prog, "rmmq") ||
         kos::lib::system_bin::Equal(prog, "mqsend") ||
         kos::lib::system_bin::Equal(prog, "mqrecv") ||
-        kos::lib::system_bin::Equal(prog, "whoami")) {
+        kos::lib::system_bin::Equal(prog, "whoami") ||
+        kos::lib::system_bin::Equal(prog, "adduser") ||
+        kos::lib::system_bin::Equal(prog, "passwd")) {
         (void)kos::sys::RunIsolatedCommand(argc, argv, nullptr, 0, nullptr, true);
         return;
     }
@@ -384,29 +386,6 @@ void Shell::ExecuteCommand(const int8_t* command) {
         } else {
             tty.Write("Authentication failed\n");
         }
-        return;
-    }
-
-    // Built-in: adduser <user> <password> (root only)
-    if (String::strcmp(prog, (const int8_t*)"adduser", 7) == 0 && (prog[7] == 0)) {
-        auto* usvc = kos::services::GetUserService();
-        if (!usvc) { tty.Write("UserService not available\n"); return; }
-        if (!usvc->IsSuperuser()) { tty.Write("adduser: permission denied\n"); return; }
-        if (argc < 3) { tty.Write("Usage: adduser <user> <password>\n"); return; }
-        if (usvc->AddUser(argv[1], argv[2], false)) tty.Write("User added\n"); else tty.Write("Failed to add user\n");
-        return;
-    }
-
-    // Built-in: passwd <user> <newpass> (root or self)
-    if (String::strcmp(prog, (const int8_t*)"passwd", 6) == 0 && (prog[6] == 0)) {
-        auto* usvc = kos::services::GetUserService();
-        if (!usvc) { tty.Write("UserService not available\n"); return; }
-        if (argc < 3) { tty.Write("Usage: passwd <user> <newpass>\n"); return; }
-        const int8_t* target = argv[1];
-        const int8_t* curr = usvc->CurrentUserName();
-        bool allowed = usvc->IsSuperuser() || (String::strcmp(target, curr) == 0);
-        if (!allowed) { tty.Write("passwd: permission denied\n"); return; }
-        if (usvc->SetPassword(target, argv[2])) tty.Write("Password updated\n"); else tty.Write("Failed to update password\n");
         return;
     }
 
@@ -481,8 +460,8 @@ void Shell::ExecuteCommand(const int8_t* command) {
         if (kos::kernel::LegacyExecutionEnabled()) tty.Write("  <cmd>          - Execute a trusted legacy ELF (Ring 0)\n");
         tty.Write("  whoami         - Print current user\n");
         tty.Write("  su <u> <p>     - Switch user (login)\n");
-        tty.Write("  adduser <u> <p>- Add user (root)\n");
-        tty.Write("  passwd <u> <p> - Change password (root or self)\n");
+        tty.Write("  adduser <user> - Add user (root; hidden password)\n");
+        tty.Write("  passwd [user] - Change password (hidden input)\n");
         return;
     }
 

@@ -28,6 +28,8 @@ namespace kos::process {
         int32_t terminal = -1;
         uint32_t terminal_window = 0;
         bool grant_stdin = false;
+        uint32_t account_admin_op = 0;
+        char account_admin_name[KOS_SC_IDENTITY_NAME]{};
         bool grant_mq_escape = false; // verified foreground mqrecv only; not a panel grant
         kos_mouse_request_t mouse_request{};
         uint32_t mouse_epoch = 0;

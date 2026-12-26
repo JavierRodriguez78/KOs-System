@@ -286,7 +286,7 @@ def run(iso, seed, graphical, temp, clock=False, tabs=False, trace_fd=None, trac
     output = temp / "scroll.txt"
     output.write_text(("A" * 36 + "\n") * 45 + ("Q" * 36 + "\n") * 240
                       + ("Y" * 36 + "\n") * 22 + ("Z" * 36 + "\n") * 22 + "X" * 36 + "\n")
-    subprocess.run(["mcopy", "-i", str(disk), str(output), "::/home/examples/scroll.txt"], check=True)
+    subprocess.run(["mcopy", "-o", "-i", str(disk), str(output), "::/home/examples/scroll.txt"], check=True)
     if clock:
         path = "::/usr/share/desktop/CLOCK.DES"
         installed = subprocess.check_output(["mtype", "-i", str(disk), path])
@@ -319,7 +319,7 @@ def run(iso, seed, graphical, temp, clock=False, tabs=False, trace_fd=None, trac
     boot_start = begin("boot", boot_label)
     with subprocess.Popen([
         "qemu-system-i386", "-accel", selected_accel(), "-m", "256", "-smp", os.environ.get("KOS_QEMU_CPUS", "2"),
-        "-boot", "d", "-cdrom", str(iso), "-drive", f"file={disk},format=raw,if=ide,snapshot=on",
+        "-boot", "d", "-cdrom", str(iso), "-drive", f"file={disk},format=raw,if=ide,snapshot={'off' if getattr(scenario, 'persist_scratch', False) else 'on'}",
         "-display", getattr(scenario, "display", "none"), "-monitor", "none",
         "-serial", f"file:{serial}", "-qmp", f"unix:{qmp},server=on,wait=off",
     ] + network + (scenario.qemu_args(temp) if scenario else []) + (["-rtc", "base=2024-02-29T13:14:00,clock=vm"] if clock else []),

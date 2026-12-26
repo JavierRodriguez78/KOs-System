@@ -11,6 +11,7 @@ import tempfile
 import time
 
 sys.dont_write_bytecode = True
+from account_test_helpers import create_account
 from context_menu_test import picture, pixel, wait
 import kos_keys
 
@@ -98,7 +99,7 @@ def run(iso, seed, cpus, graphical, work):
                         command("root")
                         command("root")
                         wait(lambda: "root@kos:" in screen(), "root prompt")
-                        output("adduser poweruser testpass", "User added")
+                        create_account(command, screen, 'poweruser', 'testpass')
                         output("su poweruser testpass", "poweruser@kos:")
                         for name in ("reboot", "shutdown"):
                             output(name + " --confirm", "interactive root session required")

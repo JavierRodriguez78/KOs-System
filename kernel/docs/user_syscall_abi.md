@@ -579,3 +579,7 @@ E_ACCESS.
 ### Self identity (#434)
 
 `KOS_SC_SELF_IDENTITY` (110): EBX writable destination, ECX exactly 44 bytes, EDX zero. Returns `kos_user_identity_t` (size, UID, GID, bounded NUL-terminated 32-byte account name, zero padding), captured at trusted process launch. No UID argument, lookup of another account, password hash, salt, group membership, or mutable session query. Unauthenticated tasks and restricted renderers are denied; malformed size/reserved argument and invalid address fail. Opcode 5 is unchanged.
+
+### Account administration (111)
+
+KOS_SC_ACCOUNT_ADMIN: EBX points to the exact 104-byte request, ECX=104, EDX=0. Only an integrity-verified foreground adduser/passwd with matching operation and target may submit once. Root-only creation, root reset or current-password verified self-change. Parent applies after successful exit/reaping, checking immutable identity and live session epoch. Secrets are cleared on consumption and discard. Web renderer and private ELF denied.

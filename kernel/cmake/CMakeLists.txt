@@ -1285,7 +1285,7 @@ add_custom_command(OUTPUT "${KOS_PRESENT_LOGO}"
     DEPENDS "${KOS_INCLUDE_DIR}/common/logo.h" "${KOS_ROOT_DIR}/../tools/presentation_logo.py"
     VERBATIM)
 add_custom_target(presentation-logo DEPENDS "${KOS_PRESENT_LOGO}")
-foreach(demo IN ITEMS gfxinfo logo logo32 gfxinit gfxclear cursor mousedbg mousespace pipes mkpipe rmpipe mqueues mkmq rmmq mqsend mqrecv whoami)
+foreach(demo IN ITEMS gfxinfo logo logo32 gfxinit gfxclear cursor mousedbg mousespace pipes mkpipe rmpipe mqueues mkmq rmmq mqsend mqrecv whoami adduser passwd)
     add_library(${demo}_isolated OBJECT ${KOS_ROOT_DIR}/user/${demo}.c)
     target_include_directories(${demo}_isolated PRIVATE ${KOS_INCLUDE_DIR} ${CMAKE_CURRENT_BINARY_DIR})
     target_compile_options(${demo}_isolated PRIVATE ${KOS_GFX_DEMO_CFLAGS} -Wall -Wextra -Werror)
@@ -2285,6 +2285,10 @@ add_custom_target(ring3-mqueue-bin-test
 
 add_custom_target(ring3-mqueue-payload-test
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_mqueue_payload_test.py" "${ISO_OUT}" "${KOS_SEED}"
+    DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+
+add_custom_target(ring3-account-admin-test
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_account_admin_test.py" "${ISO_OUT}" "${KOS_SEED}"
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 
 add_custom_target(ring3-whoami-test

@@ -10,6 +10,7 @@ import tempfile
 import time
 
 sys.dont_write_bytecode = True
+from account_test_helpers import create_account
 from context_menu_test import wait
 from shell_scrollback_test import FG, glyph_text_origin, run
 
@@ -58,7 +59,7 @@ def verify_catalog():
     assert all(name in installed | bundled | media for name, route in routes.items() if route == "AUTO")
     assert routes["sshd"] == "STUB" and routes["kcc"] == "LEGACY"
     assert routes["cd"] == "SHELL_BOTH" and routes["cpuadapt"] == "AUTO"
-    assert routes["adduser"] == "SHELL_TEXT"
+    assert routes["adduser"] == "SHELL_BOTH"
     missing = commands.difference(names)
     if missing:
         raise RuntimeError(f"Commands from the shell or registry lack help: {sorted(missing)}")
@@ -214,7 +215,7 @@ class StatusProbe:
             command("/bin/help.uelf browser", "Estado: Instalado /bin (Ring 3)")
         elif self.mode == "rights":
             command("help portcheck", "Estado: Instalado /bin (Ring 3)")
-            command("adduser helpcheck labpass", "User added")
+            create_account(lambda line: (type_text(line), key("ret")), screen, 'helpcheck', 'labpass')
             type_text("su helpcheck labpass")
             key("ret")
             wait(lambda: "helpcheck@kos:" in screen(), "standard authenticated user", 20)

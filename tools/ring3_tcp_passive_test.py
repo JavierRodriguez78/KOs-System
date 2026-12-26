@@ -9,6 +9,7 @@ import sys
 import tempfile
 import time
 
+from account_test_helpers import create_account
 from context_menu_test import wait
 from shell_scrollback_test import run
 from tcp_server_ipv4_test import read_exact
@@ -188,7 +189,7 @@ class Probe:
             return
 
         if self.ss:
-            command("adduser netalpha labpass")
+            create_account(command, screen, 'netalpha', 'labpass')
             wait(lambda: "User added" in screen(), "unprivileged fixture owner", 10)
         command("runuser probe-tcp-passive-denied")
         wait(lambda: completed("TCP passive capability denial PASS"), "capability denial", 10)

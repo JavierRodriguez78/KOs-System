@@ -137,6 +137,7 @@
 #define KOS_SC_MQ_RECEIVE        109
 /* 107-109: message queue catalog/send/receive. Self identity only. */
 #define KOS_SC_SELF_IDENTITY     110
+#define KOS_SC_ACCOUNT_ADMIN     111
 #define KOS_SC_IDENTITY_NAME      32
 #define KOS_SC_IDENTITY_SIZE      44
 
