@@ -2,7 +2,7 @@
 """ipinfo's RDAP over TLS 1.3 against the real Internet (#444).
 
 Boots the normal image with entropy=rdseed-vm and QEMU's user network, then
-runs ipinfo on a domain and an address and reads the VGA text screen: the
+runs ipinfo --text on a domain and an address and reads the VGA text screen: the
 answers must come from the registry's and the RIR's RDAP servers (RDAP ...),
 with their certificates checked against the RTC (no utc_reference= here).
 Needs Internet access; not part of CI.
@@ -19,23 +19,23 @@ from shell_scrollback_test import run
 from context_menu_test import wait
 
 CASES = (
-    ("ipinfo example.com", ("Domain (RDAP rdap.verisign.com)", "Name:       example.com", "Expires:",
+    ("ipinfo --text example.com", ("Domain (RDAP rdap.verisign.com)", "Name:       example.com", "Expires:",
                             "TLS time not verified", "(RDAP rdap.arin.net)\n",
                             # some networks reset TLS to example.com: any outcome, said plainly
                             "TLS certificate of example.com (")),
-    ("ipinfo www.example.org", ("TLS certificate of www.example.org (", "TLSv1.3", "Verdict:    PROVISIONAL: RTC only (TLS time not verified)",
+    ("ipinfo --text www.example.org", ("TLS certificate of www.example.org (", "TLSv1.3", "Verdict:    PROVISIONAL: RTC only (TLS time not verified)",
                                 "www.example.org is among them", "Chain:", "(bundled root)", "days left)")),
-    ("ipinfo 8.8.8.8", ("Network of 8.8.8.8 (RDAP rdap.arin.net)", "Holder:     Google LLC",
+    ("ipinfo --text 8.8.8.8", ("Network of 8.8.8.8 (RDAP rdap.arin.net)", "Holder:     Google LLC",
                         "Range:      8.8.8.0/24", "TLS certificate of 8.8.8.8 (port 443",
                         "8.8.8.8 is among them", "asked without SNI")),
     # .es has no RDAP server in IANA's bootstrap: the domain stays WHOIS (which
     # whois.nic.es may not answer), the network is RIPE's RDAP
-    ("ipinfo nic.es", ("(RDAP rdap.db.ripe.net)\n", "Country:    ES")),
+    ("ipinfo --text nic.es", ("(RDAP rdap.db.ripe.net)\n", "Country:    ES")),
     # A certificate that does not verify is shown, and says why (wrong names
     # and self-signed ones: ipinfo_cert_host_test.py, few such hosts offer TLS 1.3)
-    ("ipinfo expired-ecc-dv.ssl.com", ("Verdict:    NOT VALID: expired", "(expired ", "Subject:    CN=expired-ecc-dv.ssl.com")),
+    ("ipinfo --text expired-ecc-dv.ssl.com", ("Verdict:    NOT VALID: expired", "(expired ", "Subject:    CN=expired-ecc-dv.ssl.com")),
     # TLS 1.2 only: said plainly
-    ("ipinfo tls-v1-2.badssl.com", ("does not offer TLS 1.3",)),
+    ("ipinfo --text tls-v1-2.badssl.com", ("does not offer TLS 1.3",)),
 )
 
 
