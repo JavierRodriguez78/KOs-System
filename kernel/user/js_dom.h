@@ -42,6 +42,32 @@ enum js_page_result js_dom_open(const char *records, uint32_t length, const char
                                 uint32_t max_depth, js_dom_take_fn take, void *ctx,
                                 struct js_dom_effects *out, char *message, uint32_t cap);
 
+/* The page's fetches (#172): each task's new requests go to fn, with
+ * the address as the script gave it (no control characters); a cancel
+ * (AbortController) comes with url NULL. Set before js_dom_open. */
+#define JS_DOM_FETCHES 16u            /* in flight at once */
+#define JS_DOM_URL_MAX 1200u
+typedef void (*js_dom_fetch_fn)(void *ctx, uint32_t id, const char *url, uint32_t length);
+void js_dom_set_fetch(js_dom_fetch_fn fn, void *ctx);
+
+/* A task with no work of its own: its promise jobs, then what the page's
+ * scripts left (a changed tree, fetches) */
+enum js_page_result js_dom_poll(struct js_dom_effects *out, char *message, uint32_t cap);
+
+/* A fetch ended. failure: why it failed (NULL when it did not); otherwise
+ * the HTTP status, the final address, whether a redirect led there, the
+ * MIME type and the body (UTF-8, its invalid bytes replaced, or Latin-1) */
+struct js_dom_response {
+    const char *failure;
+    uint32_t status;
+    int redirected, latin1;
+    const char *url, *type;
+    const char *body;
+    uint32_t length;
+};
+enum js_page_result js_dom_fetched(uint32_t id, const struct js_dom_response *response,
+                                   struct js_dom_effects *out, char *message, uint32_t cap);
+
 /* The page's scripts ran: DOMContentLoaded and load */
 enum js_page_result js_dom_ready(struct js_dom_effects *out, char *message, uint32_t cap);
 /* The earliest timer due at now_ms */

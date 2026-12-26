@@ -528,6 +528,8 @@ class BrowserDom(Browser):
         # DOMContentLoaded changed the text; the order of script, microtask, event and timer
         shown("Its script ran: the page answers clicks, keys and timers.", INK, scale=2)
         shown("Order: script, microtask, DOMContentLoaded, timer", INK, scale=2)
+        # #172: a built-in page's fetch goes to the browser, which refuses it
+        shown("Fetch: refused, blocked: not the page's origin", INK, scale=2)
         # The interval timer keeps changing the page
         shown("Timer: 2 s", INK, 10, scale=2)
         shown("Timer: 3 s", INK, 10, scale=2)
@@ -569,7 +571,7 @@ class BrowserDom(Browser):
         shown("Scripts stopped: they ran past the page's 2 seconds", ERROR)
         lx, ly = shown("Back to JavaScript", LINK, scale=2)
         click(lx + 20, ly + 8)
-        shown("Pages run their inline scripts", INK, scale=2)
+        shown("Pages run their scripts in their own renderer", INK, scale=2)
 
 
 class BrowserInvalid(Browser):

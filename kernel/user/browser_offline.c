@@ -1,10 +1,11 @@
 /* Ring 3 browser chrome: built-in kos:/ pages, and read-only web pages
    (#171) fetched by browser_net.c: https:// verified with TLS 1.3 and
-   Mozilla's roots, http:// only when typed, marked not secure. No
-   JavaScript, no files, no cookies, no forms; images only on kos:/ pages.
-   Pages are parsed and drawn by an isolated renderer process, one per
-   document (webrender.c, kos/web_render_ipc.h): this process, which holds
-   the network, never reads HTML or CSS. */
+   Mozilla's roots, http:// only when typed, marked not secure. No files,
+   no cookies, nothing sent; images only on kos:/ pages. Pages are parsed,
+   drawn and scripted by an isolated renderer process, one per document
+   (webrender.c, kos/web_render_ipc.h): this process, which holds the
+   network, never reads HTML, CSS or scripts. It fetches what a page's
+   scripts ask for only from the page's own origin (#172). */
 #include "gfx_demo_runtime.h"
 #include "web_url.h"
 #include "browser_net.h"
@@ -95,7 +96,11 @@ static kos_web_frame_info_t page_info;
 static unsigned char body[KOS_WEB_DOC_MAX];   /* the document being sent */
 static uint32_t body_len, body_sent;
 static union { kos_web_ipc_header_t h; unsigned char bytes[KOS_WEB_IPC_MESSAGE]; } msg;
-struct Out { uint32_t type, length; unsigned char payload[sizeof(kos_web_load_t)]; };
+struct Out {
+    uint32_t type, length;
+    unsigned char payload[sizeof(kos_web_reply_t) > sizeof(kos_web_load_t) ? sizeof(kos_web_reply_t)
+                                                                          : sizeof(kos_web_load_t)];
+};
 static struct Out outbox[OUTBOX];
 static struct {
     int open, shown, has_frame;   /* a renderer exists; its first state arrived; a frame to show */
@@ -106,9 +111,24 @@ static struct {
     uint32_t until;               /* poll it often until then (ms) */
     kos_web_state_t state;
     uint32_t script_result;       /* the scripts' result the status line shows */
+    uint32_t scripts, scripts_skipped;   /* ... and their counts */
     char commit[160];             /* the status line once the page shows */
     char host[96];                /* the title of a page without one */
 } rd;
+
+/* The page's own requests (#172): a script's src or a fetch(), one on the
+   network at a time and only while no document loads */
+enum { FETCH_QUEUE = KOS_WEB_FETCHES + 4 };
+static struct {
+    struct { uint32_t id; char url[KOS_WEB_URL_MAX]; } queue[FETCH_QUEUE];
+    unsigned head, count;
+    int active;                   /* one is on the network */
+    int streaming;                /* a body is going to the renderer, from fetch_body */
+    uint32_t id, body_id, sent, total;   /* on the network; the body streaming */
+    unsigned hops;
+    struct web_url document;      /* the page's address: the origin it keeps */
+} sub;
+static unsigned char fetch_body[KOS_WEB_FETCH_MAX];   /* its own copy: a new document reuses the network's buffer */
 
 static int32_t ipc(uint32_t op, uint32_t a, uint32_t b, uint32_t c) {
     return kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, op), a, b, c);
@@ -139,9 +159,12 @@ static void sync_view(void) {
     if (queue(KOS_WEB_MSG_VIEW, &v, sizeof v)) { rd.w = port.w; rd.h = port.h; rd.focused = focused; }
 }
 
+static void fetch_reset(void);
+
 /* A fresh renderer for a document: its kind and url, and for web pages the
    bytes in body. The page shown stays until the new one has drawn. */
 static void open_document(uint32_t kind, uint32_t charset, const char *url, int cut, const char *status) {
+    fetch_reset();                                  /* the old page's requests end with it */
     const int32_t generation = ipc(KOS_SC_WEB_IPC_OPEN, 0, 0, 0);
     rd.open = generation > 0;
     rd.shown = 0;
@@ -178,12 +201,20 @@ static void flush(void) {
         if (o->type == KOS_WEB_MSG_DATA) {
             n = body_len - body_sent < KOS_WEB_IPC_PAYLOAD ? body_len - body_sent : KOS_WEB_IPC_PAYLOAD;
             memcpy(msg.bytes + sizeof msg.h, body + body_sent, n);
+        } else if (o->type == KOS_WEB_MSG_BODY) {      /* a page's response */
+            const uint32_t room = KOS_WEB_IPC_PAYLOAD - (uint32_t)sizeof sub.id;
+            n = sub.total - sub.sent < room ? sub.total - sub.sent : room;
+            memcpy(msg.bytes + sizeof msg.h, &sub.body_id, sizeof sub.body_id);
+            memcpy(msg.bytes + sizeof msg.h + sizeof sub.id, fetch_body + sub.sent, n);
+            n += (uint32_t)sizeof sub.id;
         } else if (n) memcpy(msg.bytes + sizeof msg.h, o->payload, n);
         msg.h.length = n;
         const int32_t e = ipc(KOS_SC_WEB_IPC_SEND, (uint32_t)(uintptr_t)&msg, (uint32_t)sizeof msg.h + n, 0);
         if (e == KOS_SC_E_AGAIN) return;
         if (e != KOS_SC_OK) return;                       /* receive() reports a renderer that ended */
         if (o->type == KOS_WEB_MSG_DATA && (body_sent += n) < body_len) continue;
+        if (o->type == KOS_WEB_MSG_BODY && (sub.sent += n - (uint32_t)sizeof sub.id) < sub.total) continue;
+        if (o->type == KOS_WEB_MSG_BODY) sub.streaming = 0;
         rd.head = (rd.head + 1) % OUTBOX;
         --rd.count;
     }
@@ -191,11 +222,144 @@ static void flush(void) {
 
 static void begin(const char *s, enum Load kind, int typed);
 
+/* ------------------------------------------------------ the page's requests */
+
+static void answer_fetch(uint32_t id, uint32_t result, const char *error) {
+    static kos_web_reply_t reply;
+    memset(&reply, 0, sizeof reply);
+    reply.id = id;
+    reply.result = result;
+    if (error) copy(reply.error, sizeof reply.error, error);
+    queue(KOS_WEB_MSG_REPLY, &reply, sizeof reply);
+}
+
+/* A new document: its renderer starts with none */
+static void fetch_reset(void) {
+    if (sub.active) browser_net_cancel();
+    memset(&sub, 0, sizeof sub);
+}
+
+/* The user stopped, or leaves the page: what it asked for ends, cancelled */
+static void fetch_cancel_all(void) {
+    if (sub.active) { browser_net_cancel(); answer_fetch(sub.id, KOS_WEB_REPLY_CANCELLED, 0); }
+    sub.active = 0;
+    while (sub.count) {
+        if (sub.queue[sub.head].id) answer_fetch(sub.queue[sub.head].id, KOS_WEB_REPLY_CANCELLED, 0);
+        sub.head = (sub.head + 1) % FETCH_QUEUE;
+        --sub.count;
+    }
+}
+
+/* The renderer asks (FETCH) or no longer wants one (CANCEL) */
+static void fetch_asked(const kos_web_fetch_t *f) {
+    if (!f->id) return;
+    if (sub.count == FETCH_QUEUE) { answer_fetch(f->id, KOS_WEB_REPLY_BUSY, 0); return; }
+    const unsigned i = (sub.head + sub.count++) % FETCH_QUEUE;
+    sub.queue[i].id = f->id;
+    copy(sub.queue[i].url, sizeof sub.queue[i].url, f->url);
+}
+static void fetch_cancelled(uint32_t id) {
+    if (sub.active && sub.id == id) {
+        browser_net_cancel();
+        sub.active = 0;
+        answer_fetch(id, KOS_WEB_REPLY_CANCELLED, 0);
+        return;
+    }
+    for (unsigned k = 0; k < sub.count; ++k) {
+        const unsigned i = (sub.head + k) % FETCH_QUEUE;
+        if (sub.queue[i].id != id) continue;
+        sub.queue[i].id = 0;                /* skipped when its turn comes */
+        answer_fetch(id, KOS_WEB_REPLY_CANCELLED, 0);
+        return;
+    }
+}
+
+/* The next request: resolved against the page's address, and only of its
+   origin (web_url's resource policy: same scheme, host and port) */
+static void fetch_next(void) {
+    while (sub.count && !sub.active && !sub.streaming && rd.count + 2 <= OUTBOX) {
+        const unsigned i = sub.head;
+        sub.head = (sub.head + 1) % FETCH_QUEUE;
+        --sub.count;
+        const uint32_t id = sub.queue[i].id;
+        if (!id) continue;
+        struct web_url to;
+        if (!ui.web || web_url_parse(ui.url, strlen(ui.url), 0, &sub.document) != WEB_URL_OK) {
+            answer_fetch(id, KOS_WEB_REPLY_BLOCKED, "built-in pages fetch nothing");
+            continue;
+        }
+        const char *u = sub.queue[i].url;
+        const enum web_url_result parsed = web_url_parse(u, strlen(u), &sub.document, &to);
+        if (parsed != WEB_URL_OK) {
+            answer_fetch(id, parsed == WEB_URL_UNSUPPORTED ? KOS_WEB_REPLY_BLOCKED : KOS_WEB_REPLY_FAILED,
+                         parsed == WEB_URL_UNSUPPORTED ? "not a web address" : "invalid address");
+            continue;
+        }
+        if (web_url_check(WEB_URL_RESOURCE, &sub.document, 0, &to, 0) != WEB_URL_OK) {
+            answer_fetch(id, KOS_WEB_REPLY_BLOCKED, "another origin");
+            continue;
+        }
+        if (browser_net_begin(&to) == BROWSER_NET_FAILED) {
+            answer_fetch(id, KOS_WEB_REPLY_FAILED, browser_net_page()->error);
+            continue;
+        }
+        sub.active = 1;
+        sub.id = id;
+        sub.hops = 0;
+    }
+}
+
+/* The request on the network finished: a redirect of the same origin is
+   followed, anything else answered */
+static void fetch_done(void) {
+    const struct browser_net_page *p = browser_net_page();
+    if (p->status >= 300 && p->status < 400 && p->status != 304 && p->location[0]) {
+        struct web_url next;
+        if (browser_net_resource_redirect(&sub.document, sub.hops, &next)) {
+            sub.active = 0;
+            answer_fetch(sub.id, sub.hops >= WEB_URL_MAX_REDIRECTS ? KOS_WEB_REPLY_FAILED : KOS_WEB_REPLY_BLOCKED,
+                         sub.hops >= WEB_URL_MAX_REDIRECTS ? "too many redirects" : "a redirect left the origin");
+            return;
+        }
+        ++sub.hops;
+        if (browser_net_begin(&next) == BROWSER_NET_FAILED) {
+            sub.active = 0;
+            answer_fetch(sub.id, KOS_WEB_REPLY_FAILED, browser_net_page()->error);
+        }
+        return;
+    }
+    sub.active = 0;
+    if (p->length > KOS_WEB_FETCH_MAX) { answer_fetch(sub.id, KOS_WEB_REPLY_TOO_LARGE, 0); return; }
+    static kos_web_reply_t reply;
+    memset(&reply, 0, sizeof reply);
+    reply.id = sub.id;
+    reply.result = KOS_WEB_REPLY_OK;
+    reply.status = p->status;
+    reply.total = (uint32_t)p->length;
+    const char *cs = p->charset;
+    reply.charset = !strcmp(cs, "iso-8859-1") || !strcmp(cs, "windows-1252") || !strcmp(cs, "latin1") ||
+                    !strcmp(cs, "us-ascii") ? KOS_WEB_CHARSET_LATIN1 : KOS_WEB_CHARSET_UTF8;
+    reply.redirected = sub.hops > 0;
+    copy(reply.mime, sizeof reply.mime, p->mime);
+    browser_url_text(browser_net_url(), reply.url, sizeof reply.url);
+    queue(KOS_WEB_MSG_REPLY, &reply, sizeof reply);
+    if (reply.total) {
+        memcpy(fetch_body, p->body, reply.total);
+        sub.streaming = 1;
+        sub.body_id = sub.id;
+        sub.sent = 0;
+        sub.total = reply.total;
+        queue(KOS_WEB_MSG_BODY, 0, 0);       /* streamed from fetch_body */
+    }
+}
+
 /* The status line of a page that shows: how it loaded, then its scripts */
 static void page_status(void) {
     const kos_web_state_t *st = &rd.state;
     char line[sizeof ui.status];
     rd.script_result = st->script_result;
+    rd.scripts = st->scripts;
+    rd.scripts_skipped = st->scripts_skipped;
     switch (st->script_result) {
     case KOS_WEB_SCRIPT_THROWN:
         snprintf(line, sizeof line, "Script error: %s", st->script_message);
@@ -252,6 +416,19 @@ static int receive(void) {
             dirty = 1;
             continue;
         }
+        if (in.h.type == KOS_WEB_MSG_FETCH && in.h.length == sizeof(kos_web_fetch_t)) {
+            static kos_web_fetch_t f;
+            memcpy(&f, p, sizeof f);
+            f.url[sizeof f.url - 1] = 0;
+            fetch_asked(&f);
+            continue;
+        }
+        if (in.h.type == KOS_WEB_MSG_CANCEL && in.h.length == sizeof(uint32_t)) {
+            uint32_t id;
+            memcpy(&id, p, sizeof id);
+            fetch_cancelled(id);
+            continue;
+        }
         if (in.h.type != KOS_WEB_MSG_STATE || in.h.length != sizeof rd.state) continue;
         memcpy(&rd.state, p, sizeof rd.state);
         rd.state.title[sizeof rd.state.title - 1] = 0;
@@ -266,7 +443,9 @@ static int receive(void) {
             else if (s == KOS_WEB_STATE_NOT_FOUND) set_status("Page not available | Try kos:/home", 1);
             else page_status();
         } else if (rd.state.status == KOS_WEB_STATE_LAYOUT_BUDGET) set_status("Page exceeds layout budget", 1);
-        else if (rd.state.status == KOS_WEB_STATE_OK && rd.state.script_result != rd.script_result) page_status();
+        else if (rd.state.status == KOS_WEB_STATE_OK &&
+                 (rd.state.script_result != rd.script_result || rd.state.scripts != rd.scripts ||
+                  rd.state.scripts_skipped != rd.scripts_skipped)) page_status();
         /* A TAB past the page's links: the focus goes back to the toolbar */
         if (ui.focus == PAGE && rd.state.left_page && rd.state.input_seq == rd.tab_seq)
             ui.focus = rd.tab_back ? GO : ADDRESS;
@@ -436,6 +615,7 @@ static void begin(const char *s, enum Load kind, int typed) {
         }
     }
     if (!browser_url_text(&to, ui.request, sizeof ui.request)) { set_status("Address exceeds URL budget", 1); return; }
+    fetch_cancel_all();                             /* leaving the page: its requests end */
     ui.first = to;
     ui.hops = 0;
     ui.load = kind;
@@ -571,6 +751,7 @@ static void key(const kos_gfx_event_t *e) {
     else if ((mods & KOS_GFX_MOD_ALT) && k == KOS_GFX_KEY_RIGHT) seek(1);
     else if (k == KOS_GFX_KEY_ESCAPE) {
         if (ui.load != IDLE) cancel();
+        else if (sub.active || sub.count) { fetch_cancel_all(); set_status("Stopped the page's requests", 0); }
         else { set_addr(ui.url); ui.focus = GO; }
     }
     else if (k == KOS_GFX_KEY_F1 + 4) activate(RELOAD);
@@ -666,7 +847,7 @@ int kos_demo_main(void) {
         }
         const int waiting = rd.open && (rd.count || (int32_t)(rd.until - kos_uptime_ms()) > 0);
         kos_gfx_event_t e;
-        const int r = kos_gfx_next_event(window, &e, ui.network ? 1 : waiting ? 5 : ui.load == IDLE ? 200 : 20);
+        const int r = kos_gfx_next_event(window, &e, ui.network || sub.active ? 1 : waiting ? 5 : ui.load == IDLE ? 200 : 20);
         if (r < 0) { failure = 1; break; }
         if (r > 0) {
             if (e.type == KOS_GFX_EVENT_CLOSE) break;
@@ -695,6 +876,19 @@ int kos_demo_main(void) {
                 } else if (browser_net_page()->phase != before) { progress(); dirty = 1; }
             }
             continue;
+        }
+        /* The page's own requests (#172), while no document loads */
+        if (ui.load == IDLE) {
+            fetch_next();
+            if (sub.active && (r == 0 || kos_uptime_ms() - ui.stepped >= 50)) {
+                ui.stepped = kos_uptime_ms();
+                const int step = browser_net_step(15);
+                if (step == BROWSER_NET_DONE) fetch_done();
+                else if (step == BROWSER_NET_FAILED) {
+                    sub.active = 0;
+                    answer_fetch(sub.id, KOS_WEB_REPLY_FAILED, browser_net_page()->error);
+                }
+            }
         }
         /* Built-in pages: input already queued (a Stop) comes first; a
            stream of events cannot hold a load back for more than a second. */

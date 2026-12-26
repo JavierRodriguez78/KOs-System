@@ -895,6 +895,126 @@
     call(pick.fn, g, pick.args);
   }
 
+  // --- fetch (#172) ------------------------------------------------------------
+  // GET only, of the page's own origin: the renderer hands each request to
+  // the browser, which resolves it against the page's address, refuses other
+  // origins (after every redirect too) and fetches it. The body comes back
+  // as text. Leaving the page cancels what is still running.
+  const requests = new Map();  // id -> { resolve, reject, signal, abort }
+  let outgoing = [];           // for the renderer: [id, address], or [id, null] to cancel
+  let nextFetch = 1;
+  const BAD_URL = /[\x00-\x1f\x7f]/;
+  class AbortSignal extends EventTarget {
+    constructor() { super(); this.aborted = false; this.reason = undefined; }
+    throwIfAborted() { if (this.aborted) throw this.reason; }
+    static abort(reason) { const c = new AbortController(); c.abort(reason); return c.signal; }
+    static timeout(ms) {
+      const c = new AbortController();
+      addTimer(() => c.abort(new DOMException('The operation timed out.', 'TimeoutError')), ms, [], false);
+      return c.signal;
+    }
+  }
+  handlerProperty(AbortSignal.prototype, 'onabort');
+  class AbortController {
+    constructor() { this.signal = new AbortSignal(); }
+    abort(reason) {
+      const s = this.signal;
+      if (s.aborted) return;
+      s.aborted = true;
+      s.reason = reason === undefined ? new DOMException('signal is aborted without reason', 'AbortError') : reason;
+      dispatch(s, new Event('abort'));
+    }
+  }
+  class Headers {
+    constructor(init) {
+      this._map = new Map();
+      if (init instanceof Headers) init._map.forEach((v, k) => this._map.set(k, v));
+      else if (Array.isArray(init)) for (const [k, v] of init) this.append(k, v);
+      else if (init && typeof init === 'object') for (const k of Object.keys(init)) this.append(k, init[k]);
+    }
+    append(k, v) {
+      k = String(k).toLowerCase();
+      const old = this._map.get(k);
+      this._map.set(k, old === undefined ? String(v) : old + ', ' + v);
+    }
+    set(k, v) { this._map.set(String(k).toLowerCase(), String(v)); }
+    get(k) { const v = this._map.get(String(k).toLowerCase()); return v === undefined ? null : v; }
+    has(k) { return this._map.has(String(k).toLowerCase()); }
+    delete(k) { this._map.delete(String(k).toLowerCase()); }
+    forEach(fn, self) { for (const [k, v] of this.entries()) fn.call(self, v, k, this); }
+    entries() { return [...this._map].sort((a, b) => (a[0] < b[0] ? -1 : 1))[Symbol.iterator](); }
+    keys() { return [...this._map.keys()].sort()[Symbol.iterator](); }
+    values() { return [...this.entries()].map(e => e[1])[Symbol.iterator](); }
+    [Symbol.iterator]() { return this.entries(); }
+  }
+  // The text as UTF-8 bytes
+  function utf8(s) {
+    const out = [];
+    for (const ch of s) {
+      const c = ch.codePointAt(0);
+      if (c < 0x80) out.push(c);
+      else if (c < 0x800) out.push(0xc0 | c >> 6, 0x80 | (c & 63));
+      else if (c < 0x10000) out.push(0xe0 | c >> 12, 0x80 | (c >> 6 & 63), 0x80 | (c & 63));
+      else out.push(0xf0 | c >> 18, 0x80 | (c >> 12 & 63), 0x80 | (c >> 6 & 63), 0x80 | (c & 63));
+    }
+    return new Uint8Array(out);
+  }
+  class Response {
+    constructor(body, init) {
+      init = init || {};
+      this._body = body == null ? '' : String(body);
+      this.status = init.status === undefined ? 200 : init.status | 0;
+      this.statusText = init.statusText === undefined ? '' : String(init.statusText);
+      this.headers = new Headers(init.headers);
+      this.url = '';
+      this.redirected = false;
+      this.type = 'default';
+      this.bodyUsed = false;
+    }
+    get ok() { return this.status >= 200 && this.status < 300; }
+    _read() {
+      if (this.bodyUsed) return Promise.reject(new TypeError('the body was already read'));
+      this.bodyUsed = true;
+      return Promise.resolve(this._body);
+    }
+    text() { return this._read(); }
+    json() { return this._read().then(t => JSON.parse(t)); }
+    arrayBuffer() { return this._read().then(t => utf8(t).buffer); }
+    clone() {
+      if (this.bodyUsed) throw new TypeError('the body was already read');
+      const r = new Response(this._body, this);
+      r.url = this.url; r.redirected = this.redirected; r.type = this.type;
+      return r;
+    }
+  }
+  function fetch(input, init) {
+    return new Promise((resolve, reject) => {
+      init = init || {};
+      const address = input && typeof input === 'object' && 'url' in input ? String(input.url) : String(input);
+      const method = String(init.method || 'GET').toUpperCase();
+      if (method !== 'GET') throw new TypeError('fetch: KOs Browser fetches with GET only, not ' + method);
+      if (init.body != null) throw new TypeError('fetch: a GET request has no body');
+      const signal = init.signal || null;
+      if (signal && signal.aborted) throw signal.reason;
+      if (!address || address.length > limits.urlMax || BAD_URL.test(address))
+        throw new TypeError('fetch: invalid address');
+      if (requests.size >= limits.fetches) throw new TypeError('fetch: too many requests at once');
+      const id = nextFetch++;
+      const req = { resolve, reject, signal, abort: null };
+      if (signal) {
+        req.abort = () => {
+          if (!mapHas(requests, id)) return;
+          mapDelete(requests, id);
+          outgoing.push([id, null]);
+          reject(signal.reason);
+        };
+        signal.addEventListener('abort', req.abort, { once: true });
+      }
+      mapSet(requests, id, req);
+      outgoing.push([id, address]);
+    });
+  }
+
   // --- window ----------------------------------------------------------------
   const url = String(limits.url || '');
   const parts = /^([a-z][\w+.-]*:)(?:\/\/([^\/?#]*))?([^?#]*)(\?[^#]*)?(#.*)?$/i.exec(url) || [];
@@ -927,7 +1047,7 @@
   define('document', document);
   define('location', location);
   define('navigator', Object.freeze({ userAgent: 'KOs Browser', language: 'es-ES', languages: ['es-ES', 'en'],
-                                       platform: 'KOs', onLine: false, cookieEnabled: false }));
+                                       platform: 'KOs', onLine: true, cookieEnabled: false }));
   define('console', Object.freeze({ log: noop, info: noop, warn: noop, error: noop, debug: noop, trace: noop,
                                      dir: noop, table: noop, group: noop, groupEnd: noop, assert: noop }));
   define('performance', Object.freeze({ now: () => now() - limits.start, timeOrigin: Date.now() }));
@@ -941,6 +1061,7 @@
     if (typeof fn !== 'function') throw new TypeError('queueMicrotask needs a function');
     Promise.resolve().then(() => call(fn, g, []));
   });
+  define('fetch', fetch);
   define('alert', noop);
   define('confirm', () => false);
   define('prompt', () => null);
@@ -951,7 +1072,8 @@
   Object.defineProperty(g, 'innerHeight', { get: () => viewport[1], configurable: true });
   for (const [k, v] of Object.entries({ Node, Text, Comment, Element, HTMLElement: Element, HTMLDocument,
     Document: HTMLDocument, DocumentFragment, EventTarget, Event, CustomEvent, UIEvent, MouseEvent, KeyboardEvent,
-    InputEvent, SubmitEvent, FocusEvent, DOMException, DOMTokenList, CSSStyleDeclaration }))
+    InputEvent, SubmitEvent, FocusEvent, DOMException, DOMTokenList, CSSStyleDeclaration, AbortController,
+    AbortSignal, Headers, Response }))
     define(k, v);
 
   // --- the renderer's side ---------------------------------------------------
@@ -1047,13 +1169,21 @@
     return out;
   }
   // What the renderer reads after each task: dirty (1, 0), the next timer
-  // (ms, -1 none), navigation ("" none, "=" + address), error ("" none)
+  // (ms, -1 none), navigation ("" none, "=" + address), error ("" none),
+  // then the fetches to start ("id\x1d=address") and cancel ("id\x1d"),
+  // joined by \x1c
   function take() {
     const nav = navigation === null ? '' : '=' + clean(navigation);
     navigation = null;
     const error = firstError;
     firstError = '';
-    return (dirty ? '1' : '0') + '\x1f' + nextDue() + '\x1f' + nav + '\x1f' + clean(error);
+    let fetches = '';
+    for (let i = 0; i < outgoing.length; ++i) {
+      const o = outgoing[i];
+      fetches += (i ? '\x1c' : '') + o[0] + '\x1d' + (o[1] === null ? '' : '=' + o[1]);
+    }
+    outgoing = [];
+    return (dirty ? '1' : '0') + '\x1f' + nextDue() + '\x1f' + nav + '\x1f' + clean(error) + '\x1f' + fetches;
   }
   // After the task: the node to focus (element.focus(), or the focused one
   // under its new number after a flatten; 0 none), -1 unchanged
@@ -1085,6 +1215,20 @@
     take,
     focusAgain,
     timer(time) { runTimer(time); },
+    // A fetch ended: failure is why it failed ("" it did not); the response
+    // otherwise
+    fetched(id, failure, status, address, redirected, type, body) {
+      const req = mapGet(requests, id);
+      if (!req) return;
+      mapDelete(requests, id);
+      if (req.abort) req.signal.removeEventListener('abort', req.abort);
+      if (failure) { req.reject(new TypeError('fetch: ' + failure)); return; }
+      const r = new Response(body, { status, headers: type ? { 'content-type': type } : {} });
+      r.url = address;
+      r.redirected = !!redirected;
+      r.type = 'basic';
+      req.resolve(r);
+    },
     // The page's scripts ran: DOMContentLoaded, then load
     ready() {
       ready = 'interactive';

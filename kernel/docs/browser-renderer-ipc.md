@@ -9,7 +9,7 @@ and reuses the renderer role from the [#154 lab](browser-renderer-isolation.md).
 | Process | Has | Does |
 | --- | --- | --- |
 | Browser (`/bin/browser.uelf`, verified) | its window, the address bar, history, DNS and TCP to ports 80/443 ([HTTPS](browser-https.md)), TLS and the Mozilla roots | fetches, checks URLs and redirects, shows the frames it is given, sends input |
-| Renderer (`webrender`, embedded in the kernel) | its private memory and its channel | parses HTML, computes CSS, lays out, decodes the images of `kos:/media`, paints the page, handles focus, scrolling and link hits, runs the built-in pages' scripts ([JavaScript](browser-js.md)) |
+| Renderer (`webrender`, embedded in the kernel) | its private memory and its channel | parses HTML, computes CSS, lays out, decodes the images of `kos:/media`, paints the page, handles focus, scrolling and link hits, runs the page's scripts ([JavaScript](browser-js.md)) and asks the browser for their requests ([fetch](browser-fetch.md)) |
 | Kernel | the channel, the one pending frame | starts and stops renderers, copies messages, checks sizes, directions and generations; never reads a page or a pixel |
 
 ## Lifecycle
@@ -44,6 +44,9 @@ and reuses the renderer role from the [#154 lab](browser-renderer-isolation.md).
    An activated link, or a script setting `location.href`, comes back as `NAVIGATE`
    with its href. The browser resolves and checks the href itself
    ([URL policy](browser-url-policy.md)), as if the user had clicked it.
+   An external script or a `fetch()` comes as `FETCH` (and `CANCEL` when
+   aborted). The browser checks the origin and answers with a `REPLY`, then
+   the body in `BODY` messages ([fetch](browser-fetch.md#protocol)).
 6. The page on screen stays until the new document's first frame arrives.
 
 When the browser ends, its launcher stops the renderer and frees the

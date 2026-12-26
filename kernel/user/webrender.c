@@ -1,8 +1,9 @@
 /* KOs Browser's renderer (#171, phase 2): one isolated Ring 3 process per
    document, started by the kernel for the browser (kos/web_render_ipc.h).
    It parses, styles, lays out and paints the page it is sent, and runs its
-   inline scripts (#162, webrender_js.h); the only system calls it may make
-   are its channel's, the clock, sleep and exit. It never opens files, the
+   scripts (#162, #167, webrender_js.h); their external sources and fetches
+   come through the browser, from the page's origin only (#172). The only
+   system calls it may make are its channel's, the clock, sleep and exit. It never opens files, the
    network, a window or a console. */
 #include <kos/web_render_ipc.h>
 #include <kos/gfx.h>
@@ -39,6 +40,7 @@ static const struct Page pages[] = {
         "kos:/javascript how pages run scripts, and kos:/javascript-dom a page its scripts change.</p>"
         "<p>Web pages open read-only: an address without a scheme opens over HTTPS. "
         "http:// opens only when typed, and the status line marks it Not secure.</p>"
+        "<p>Web pages run their scripts. Scripts load and fetch only from the page's own site.</p>"
         "<p>The window opens maximized: the page uses the whole screen above the taskbar. "
         "F6 narrows the page to read long lines more easily.</p>"
         "<p>Links show in light blue. The focused one is drawn in white. "
@@ -46,7 +48,8 @@ static const struct Page pages[] = {
         "<p><a href=about>Read about the browser</a></p></section>"),
     PAGE("about", "About KOs Browser",
         "<section class=card><h1>About this browser</h1><p><strong>HTML, CSS and JavaScript</strong>.</p>"
-        "<p>Scripts change the page: its document, events and timers. No cookies, and forms are never sent. "
+        "<p>Scripts change the page: its document, events and timers. They fetch only from the page's own site. "
+        "No cookies, and forms are never sent. "
         "HTTPS uses TLS 1.3 and Mozilla's root store.</p>"
         "<p>Each page is drawn by its own isolated process, with no files or network.</p>"
         "<p><a href=javascript>How pages run JavaScript</a></p>"
@@ -56,9 +59,11 @@ static const struct Page pages[] = {
        line reports how they ended (kernel/docs/browser-js.md) */
     PAGE("javascript", "JavaScript",
         "<section class=card><h1>JavaScript</h1>"
-        "<p>Pages run their inline scripts in their own renderer, after the page shows.</p>"
+        "<p>Pages run their scripts in their own renderer, after the page shows: inline ones, "
+        "and on web pages those of the page's own site (src=), in document order.</p>"
         "<p>Scripts get the language (ECMAScript, by QuickJS) and the page: document, its elements, "
-        "events, timers and microtasks. They cannot fetch or store anything.</p>"
+        "events, timers and microtasks. fetch() reads with GET from the page's own site only; "
+        "built-in pages fetch nothing. Scripts cannot store anything.</p>"
         "<p>All the scripts of a page share 2 seconds, 6 MiB of memory and 1 MiB of stack; "
         "each event or timer then gets 1 second. Past them the scripts stop and the page stays.</p>"
         "<p>The status line says how the scripts ended. This page checks the language.</p>"
@@ -89,8 +94,9 @@ static const struct Page pages[] = {
         "  check(new Date(Date.UTC(2026, 11, 26)).toISOString() === '2026-12-26T00:00:00.000Z', 'Date');\n"
         "  check(new Proxy({}, { get: (t, k) => k }).hi === 'hi', 'Proxy');\n"
         "  check(typeof document === 'object' && window === globalThis && typeof setTimeout === 'function', 'the page');\n"
-        "  check(typeof fetch === 'undefined' && typeof XMLHttpRequest === 'undefined' && typeof localStorage === 'undefined' &&\n"
-        "        typeof std === 'undefined' && typeof os === 'undefined', 'no network, storage or system APIs');\n"
+        "  check(typeof fetch === 'function' && typeof AbortController === 'function', 'fetch');\n"
+        "  check(typeof XMLHttpRequest === 'undefined' && typeof localStorage === 'undefined' &&\n"
+        "        typeof std === 'undefined' && typeof os === 'undefined', 'no other network, storage or system APIs');\n"
         "})();</script>"),
     /* #167: the page's DOM, events, timers and a local form; without its
        script it still reads and its links work (kernel/docs/browser-js.md) */
@@ -103,6 +109,7 @@ static const struct Page pages[] = {
         "<form id=hello><p>Name: <input id=name placeholder='Type a name'> <button id=greet>Say hello</button></p></form>"
         "<p id=greeting>Nobody greeted yet. The form is never sent.</p>"
         "<p id=order>Order: not known</p>"
+        "<p id=fetch>Fetch: not tried</p>"
         "<p><a href=javascript>Back to JavaScript</a></p></section>"
         "<script>(function () {\n"
         "  const $ = id => document.getElementById(id);\n"
@@ -137,6 +144,8 @@ static const struct Page pages[] = {
         "  });\n"
         "  setTimeout(() => { $('order').textContent = 'Order: ' + order.join(', '); }, 20);\n"
         "  order.push('script');\n"
+        "  fetch('home').then(() => { $('fetch').textContent = 'Fetch: answered'; },\n"
+        "    e => { $('fetch').textContent = 'Fetch: refused, ' + e.message.replace('fetch: ', ''); });\n"
         "})();</script>"),
     PAGE("javascript-loop", "A script that never ends",
         "<section class=card><h1>A script that never ends</h1>"
@@ -325,21 +334,85 @@ static int decode_text(const unsigned char *src, size_t n) {
     return 0;
 }
 
-/* The scripts run from the document as it came (raw, not the ASCII copy).
-   Only the built-in pages run theirs for now: web pages get scripts with the
-   page APIs and the same-origin policy (#167, #172). Theirs are counted as
-   not run. */
+/* The scripts run from the document as it came (raw, not the ASCII copy):
+   the built-in pages' and web pages' (#172), whose external scripts and
+   fetches the browser loads from the page's own origin */
 static const char *script_source;
-static void find_scripts(const char *html, uint32_t n, int run) {
+static void find_scripts(const char *html, uint32_t n) {
     webjs_scan(&js, html, n);
-    if (!run) {
-        js.skipped += js.found;
-        js.found = js.count = 0;
-    }
     script_source = html;
     r.scripts_due = js.count > 0;
     if (r.scripts_due) js.result = KOS_WEB_SCRIPT_PENDING;
 }
+
+/* ------------------------------------------------------------- requests */
+
+/* FETCH and CANCEL messages not sent yet; the channel takes two at a time */
+enum { REQUESTS_OUT = 48 };
+static struct { kos_web_ipc_header_t h; kos_web_fetch_t f; } out_fetch;
+struct request { uint32_t type; kos_web_fetch_t f; };
+static struct request requests[REQUESTS_OUT];
+static unsigned requests_head, requests_count;
+#define SCRIPT_ID 0x80000000u            /* | the script's index: a <script src> */
+
+static int request(uint32_t type, uint32_t id, uint32_t kind, const char *url, uint32_t length) {
+    if (requests_count == REQUESTS_OUT || length >= KOS_WEB_URL_MAX) return 0;
+    struct request *q = &requests[(requests_head + requests_count++) % REQUESTS_OUT];
+    memset(q, 0, sizeof *q);
+    q->type = type;
+    q->f.id = id;
+    q->f.kind = kind;
+    if (length) memcpy(q->f.url, url, length);
+    return 1;
+}
+static void send_requests(void) {
+    while (requests_count) {
+        const unsigned i = requests_head;
+        uint32_t n = sizeof out_fetch.f;
+        if (requests[i].type == KOS_WEB_MSG_CANCEL) n = sizeof(uint32_t);
+        out_fetch.h = (kos_web_ipc_header_t){KOS_WEB_IPC_VERSION, requests[i].type, 0, n};
+        memcpy(&out_fetch.f, &requests[i].f, sizeof out_fetch.f);
+        if (call(KOS_SC_WEB_IPC_SEND, (uint32_t)(uintptr_t)&out_fetch, (uint32_t)sizeof out_fetch.h + n, 0) ==
+            KOS_SC_E_AGAIN) return;
+        requests_head = (requests_head + 1) % REQUESTS_OUT;
+        --requests_count;
+    }
+}
+
+/* fetch() and AbortController, from the page's scripts (js_dom.h) */
+static void page_fetch(void *ctx, uint32_t id, const char *url, uint32_t length) {
+    (void)ctx;
+    if (!url) { request(KOS_WEB_MSG_CANCEL, id, 0, 0, 0); return; }
+    request(KOS_WEB_MSG_FETCH, id, KOS_WEB_FETCH_DATA, url, length);
+}
+
+/* The external script whose turn it is: its src, its HTML character
+   references decoded (the common ones) */
+static void request_script(void) {
+    if (!js.waiting || js.next >= js.count) return;
+    const char *s = script_source + js.script[js.next].offset;
+    const uint32_t n = js.script[js.next].length;
+    char url[KOS_WEB_URL_MAX];
+    uint32_t o = 0;
+    static const struct { const char *name; char c; } refs[] = {
+        {"&amp;", '&'}, {"&quot;", '"'}, {"&#39;", '\''}, {"&apos;", '\''}, {"&lt;", '<'}, {"&gt;", '>'}};
+    for (uint32_t i = 0; i < n && o + 1 < sizeof url;) {
+        unsigned k = 0, len = 0;
+        if (s[i] == '&')
+            for (; k < sizeof refs / sizeof *refs; ++k) {
+                len = (unsigned)strlen(refs[k].name);
+                if (i + len <= n && !memcmp(s + i, refs[k].name, len)) break;
+            }
+        if (s[i] == '&' && k < sizeof refs / sizeof *refs) { url[o++] = refs[k].c; i += len; }
+        else url[o++] = s[i++];
+    }
+    /* The queue holds the page's 16 fetches, their cancels and this one */
+    request(KOS_WEB_MSG_FETCH, SCRIPT_ID | js.next, KOS_WEB_FETCH_SCRIPT, url, o);
+}
+
+/* The response streaming in: one at a time, in the order they were asked */
+static unsigned char fetched[KOS_WEB_FETCH_MAX];
+static struct { int active; kos_web_reply_t reply; uint32_t received; } stream;
 
 static void send_navigation(const char *href);
 
@@ -369,11 +442,70 @@ static void run_scripts(void) {
     r.scripts_due = 0;
     webjs_view(view_width(), r.h);
     webjs_focus((uint32_t)r.focus);
+    js_dom_set_fetch(page_fetch, 0);
     /* doc holds a web page's UTF-8 copy; a built-in page's scripts use it for
        their DOM's records */
-    webjs_run(&js, script_source, r.web && r.load.charset == KOS_WEB_CHARSET_LATIN1, r.load.utc_ms, kos_uptime_ms,
-              &dom, r.load.url, doc, sizeof doc);
+    if (webjs_start(&js, script_source, r.web && r.load.charset == KOS_WEB_CHARSET_LATIN1, r.load.utc_ms,
+                    kos_uptime_ms, &dom, r.load.url, doc, sizeof doc))
+        request_script();
     apply_js();
+}
+
+/* A response came in whole, or failed: to the script waiting for it, or to
+   the fetch() that asked */
+static void complete(const kos_web_reply_t *reply, const unsigned char *body, uint32_t length) {
+    webjs_view(view_width(), r.h);
+    webjs_focus((uint32_t)r.focus);
+    const int ok = reply->result == KOS_WEB_REPLY_OK;
+    if (reply->id & SCRIPT_ID) {
+        if (!js.waiting || (reply->id & ~SCRIPT_ID) != js.next) return;
+        const int good = ok && reply->status >= 200 && reply->status < 300;
+        if (webjs_external(&js, good ? (const char *)body : 0, good ? length : 0,
+                           reply->charset == KOS_WEB_CHARSET_LATIN1))
+            request_script();
+    } else {
+        static const char *const why[] = {"", "blocked: not the page's origin", "the request failed",
+                                          "the response is larger than 256 KiB", "cancelled", "too many requests"};
+        char failure[160];
+        if (!ok) {
+            const char *base = reply->result < sizeof why / sizeof *why ? why[reply->result] : "the request failed";
+            if (reply->error[0]) snprintf(failure, sizeof failure, "%s (%s)", base, reply->error);
+            else snprintf(failure, sizeof failure, "%s", base);
+        }
+        const struct js_dom_response response = {ok ? 0 : failure, reply->status, reply->redirected != 0,
+                                                 reply->charset == KOS_WEB_CHARSET_LATIN1, reply->url, reply->mime,
+                                                 (const char *)body, length};
+        if (!webjs_fetched(&js, reply->id, &response)) return;
+    }
+    apply_js();
+    r.answer = 1;
+}
+
+static int reply(const unsigned char *p) {
+    if (stream.active) return 0;                       /* the previous body has not ended */
+    memcpy(&stream.reply, p, sizeof stream.reply);
+    kos_web_reply_t *q = &stream.reply;
+    q->mime[sizeof q->mime - 1] = 0;
+    q->url[sizeof q->url - 1] = 0;
+    q->error[sizeof q->error - 1] = 0;
+    if (q->result == KOS_WEB_REPLY_OK && q->total > KOS_WEB_FETCH_MAX) return 0;
+    if (q->result != KOS_WEB_REPLY_OK || !q->total) { complete(q, fetched, 0); return 1; }
+    stream.active = 1;
+    stream.received = 0;
+    return 1;
+}
+
+static int body_part(const unsigned char *p, uint32_t n) {
+    uint32_t id;
+    memcpy(&id, p, sizeof id);
+    n -= (uint32_t)sizeof id;
+    if (!stream.active || id != stream.reply.id || n > stream.reply.total - stream.received) return 0;
+    memcpy(fetched + stream.received, p + sizeof id, n);
+    if ((stream.received += n) == stream.reply.total) {
+        stream.active = 0;
+        complete(&stream.reply, fetched, stream.received);
+    }
+    return 1;
 }
 
 static void build_document(void) {
@@ -388,7 +520,7 @@ static void build_document(void) {
         if (!p) { r.status = KOS_WEB_STATE_NOT_FOUND; return; }
         memcpy(r.title, p->title, strlen(p->title) + 1);
         if (!build(p->html, (uint32_t)p->length)) r.status = KOS_WEB_STATE_DOC_BUDGET;
-        else find_scripts(p->html, (uint32_t)p->length, 1);
+        else find_scripts(p->html, (uint32_t)p->length);
         return;
     }
     r.web = 1;
@@ -400,7 +532,7 @@ static void build_document(void) {
     else {
         if (built == 2) r.cut = 1;
         title_from_dom();
-        if (r.load.kind == KOS_WEB_DOC_HTML) find_scripts((const char *)raw, raw_len, 0);
+        if (r.load.kind == KOS_WEB_DOC_HTML) find_scripts((const char *)raw, raw_len);
     }
 }
 
@@ -536,6 +668,12 @@ static void paint(void) {
 
 /* Paint, hand over the frame, then the state that it shows. 1 done, 0 the
    browser has not taken the previous frame yet (try again later). */
+static int state_owed;              /* a frame went out; its state has not yet */
+static void send_state(void) {
+    if (call(KOS_SC_WEB_IPC_SEND, (uint32_t)(uintptr_t)&out_state, sizeof out_state, 0) != KOS_SC_E_AGAIN)
+        state_owed = 0;
+}
+
 static int answer(void) {
     if (r.w < 1 || r.h < 1) return 1;
     paint();
@@ -558,10 +696,16 @@ static int answer(void) {
     s->scripts = js.found;
     s->scripts_ran = js.ran;
     s->scripts_skipped = js.skipped;
-    s->script_result = js.result;
+    /* Still loading an external script: pending, whatever ran before it */
+    s->script_result = js.waiting && js.result == KOS_WEB_SCRIPT_NONE ? KOS_WEB_SCRIPT_PENDING : js.result;
     memcpy(s->script_message, js.message, sizeof s->script_message);
     s->script_message[sizeof s->script_message - 1] = 0;
-    return call(KOS_SC_WEB_IPC_SEND, (uint32_t)(uintptr_t)&out_state, sizeof out_state, 0) != KOS_SC_E_AGAIN;
+    /* The channel may be full (requests share it): the state is owed, and
+       no new frame goes out before it, since the browser takes a frame only
+       with its state */
+    state_owed = 1;
+    send_state();
+    return 1;
 }
 
 /* ------------------------------------------------------------------ main */
@@ -600,6 +744,8 @@ static int handle(void) {
         r.answer = r.built;
         return 1;
     }
+    case KOS_WEB_MSG_REPLY: return r.built && reply(p);
+    case KOS_WEB_MSG_BODY: return r.built && body_part(p, n);
     case KOS_WEB_MSG_INPUT: {
         kos_web_input_t e;
         memcpy(&e, p, sizeof e);
@@ -648,7 +794,9 @@ int kos_demo_main(void) {
         }
         if (got == KOS_SC_E_CANCELLED) return 0;   /* a newer document replaced this one */
         if (got != KOS_SC_E_AGAIN) return 3;
-        if (r.answer && answer()) r.answer = 0;
+        send_requests();
+        if (state_owed) send_state();
+        else if (r.answer && answer()) r.answer = 0;
         /* The scripts run once the page shows; their result goes out with a new state */
         if (!r.answer && r.scripts_due) {
             run_scripts();
