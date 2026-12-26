@@ -213,6 +213,7 @@ namespace kos {
             bool IsCurrentWebRenderer();
             int32_t SubmitWebRendererReply(const char* bytes, uint32_t count);
             bool GetCurrentUserProcessInfo(kos_user_process_info_t& info);
+            bool GetCurrentPipeSession(uint32_t& uid,uint32_t& epoch);
 #if defined(KOS_RING3_TCP_TEST) || defined(KOS_RING3_DNS_TEST)
             UserNetworkGrant GetUserNetworkGrant(uint32_t operation);
 #endif

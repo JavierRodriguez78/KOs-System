@@ -1,4 +1,5 @@
 #include <process/pipe.hpp>
+#include <arch/x86/hardware/cpu/smp.hpp>
 #include <process/scheduler.hpp>
 #include <memory/heap.hpp>
 #include <lib/string.hpp>
@@ -327,6 +328,47 @@ void Pipe::PrintInfo() const {
     TTY::Write("\n");
 }
 
+// The protected pool is separate from the legacy lookup table. No operation
+// allocates or calls a blocking mutex from the syscall. Existing Pipe objects
+// are retained and reused; the data plane remains internal in this issue.
+namespace {
+namespace smp = kos::arch::x86::smp;
+smp::SpinLock catalog_lock;
+struct CatalogGuard {
+    uint32_t flags=smp::SpinLockIrqSave(catalog_lock);
+    ~CatalogGuard(){smp::SpinUnlockIrqRestore(catalog_lock,flags);}
+};
+}
+void Pipe::ConfigureCatalogSlot(const char* slot_name,uint32_t capacity) {
+    // All protected objects are empty and no legacy reader/writer can reach
+    // them. Only the manager calls this under catalog_lock.
+    for(uint32_t i=0;i<sizeof(name);++i)name[i]=slot_name?slot_name[i]:0;
+    buffer_size=capacity;current_size=0;message_count=0;is_closed=!capacity;
+}
+void PipeManager::BeginProtectedSession(uint32_t uid) {
+    CatalogGuard guard;
+    protected_catalog.Begin(uid);
+    for(auto* pipe:protected_slots)if(pipe)pipe->ConfigureCatalogSlot(nullptr,0);
+}
+uint32_t PipeManager::ProtectedEpoch(uint32_t uid) {
+    CatalogGuard guard;
+    return protected_ready?protected_catalog.Epoch(uid):0;
+}
+int32_t PipeManager::ProtectedChange(uint32_t uid,uint32_t epoch,uint32_t op,const kos_pipe_request_t& r) {
+    CatalogGuard guard;
+    if(!protected_ready)return KOS_SC_E_UNAVAILABLE;
+    if(op!=KOS_PIPE_CREATE&&op!=KOS_PIPE_REMOVE)return KOS_SC_E_ARGUMENT;
+    int32_t slot=op==KOS_PIPE_CREATE?protected_catalog.Create(uid,epoch,r):protected_catalog.Remove(uid,epoch,r);
+    if(slot<0)return slot;
+    protected_slots[slot]->ConfigureCatalogSlot(op==KOS_PIPE_CREATE?r.name:nullptr,
+                                               op==KOS_PIPE_CREATE?r.capacity:0);
+    return KOS_SC_OK;
+}
+int32_t PipeManager::ProtectedList(uint32_t uid,uint32_t epoch,kos_pipe_snapshot_t& out) {
+    CatalogGuard guard;
+    return protected_ready?protected_catalog.List(uid,epoch,out):KOS_SC_E_UNAVAILABLE;
+}
+
 // PipeManager implementation
 
 PipeManager::PipeManager() : pipe_count(0), next_pipe_id(1) {
@@ -334,6 +376,15 @@ PipeManager::PipeManager() : pipe_count(0), next_pipe_id(1) {
         pipes[i] = nullptr;
     }
     manager_mutex = new Mutex();
+    // Bound lifetime storage at boot. The kernel's global delete is a no-op;
+    // never repeatedly allocate Pipe/Mutex/CV objects for user create/remove.
+    protected_ready=true;
+    for(uint32_t i=0;i<KOS_PIPE_LIMIT;++i){
+        protected_slots[i]=new Pipe(i+1,"",KOS_PIPE_DEFAULT_CAPACITY,64);
+        auto* p=protected_slots[i];
+        if(!p||!p->pipe_mutex||!p->read_cv||!p->write_cv){protected_ready=false;continue;}
+        p->ConfigureCatalogSlot(nullptr,0);
+    }
     Logger::Log("Pipe manager initialized");
 }
 
@@ -438,6 +489,7 @@ int PipeManager::FindPipeIndex(const char* name) const {
 }
 
 void PipeManager::CloseAllPipes() {
+    BeginProtectedSession(0xffffffffu);
     LockGuard lock(*manager_mutex);
     
     for (int i = 0; i < 64; i++) {
