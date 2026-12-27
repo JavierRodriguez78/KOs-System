@@ -25,6 +25,7 @@ static const char* help_status(char state) {
         case KOS_HELP_DISABLED: return "Deshabilitado en esta imagen";
         case KOS_HELP_EMBEDDED: return "Integrado Ring 3";
         case KOS_HELP_SHELL: return "Interno de consola";
+        case KOS_HELP_SHELL_ALIAS: return "Alias interno de consola";
         case KOS_HELP_OTHER_CONSOLE: return "Solo otra consola";
         case KOS_HELP_LEGACY: return "Bloqueado en protegido";
         case KOS_HELP_STUB: return "No implementado (aviso)";

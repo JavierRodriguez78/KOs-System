@@ -4,6 +4,25 @@
 
 using namespace kos::lib::system_bin;
 
+static_assert(Resolve("ls", false).entry->capability == Capability::DirectoryRead);
+static_assert(Resolve("DIR", false).entry == Resolve("ls", false).entry);
+static_assert(Resolve("/BIN/LS.UELF", true).entry == Resolve("dir", false).entry);
+static_assert(Resolve("/bin/dir.uelf", true).match == Match::Missing);
+static_assert(Resolve("/home/users/0/ls.uelf", true).match == Match::Missing);
+static_assert(Resolve("/bin/ls.elf", true).match == Match::Missing);
+static_assert(Equal(CanonicalShellName("CLS"), "clear"));
+static_assert(Equal(CanonicalShellName("NEOFETCH"), "hello"));
+static_assert(Equal(CanonicalShellName("/bin/cls"), "/bin/cls"));
+static_assert(IsShellAlias("cls") && IsShellAlias("neofetch") && !IsShellAlias("hello"));
+static_assert(RetiredAliasPath("/BIN/CLS.ELF") && RetiredAliasPath("/bin/ls"));
+static_assert(RetiredAliasPath("/bin/dir.elf") && RetiredAliasLeaf("NEOFETCH.ELF", false));
+static_assert(!RetiredAliasPath("/home/users/0/ls.elf") && !RetiredAliasPath("/bin/ls.uelf"));
+static_assert(!RetiredAliasLeaf("clear", false) && RetiredAliasLeaf("clear", true));
+constexpr Entry WrongLs{"other", "/bin/other.uelf", "", "", 1, Capability::DirectoryRead, Image::Ls, Format::Elf32I386, true};
+static_assert(!ValidManifest(&WrongLs, 1));
+constexpr Entry WrongRead{"ls", "/bin/ls.uelf", "dir", "", 1, Capability::DirectoryRead, Image::HelloUser, Format::Elf32I386, true};
+static_assert(!ValidManifest(&WrongRead, 1));
+
 constexpr Entry One{"one", "/bin/one.uelf", "alias", "", 1, Capability::None, Image::HelloUser, Format::Elf32I386, true};
 constexpr Entry Two{"two", "/bin/two.uelf", "alias", "", 2, Capability::None, Image::HelloUser, Format::Elf32I386, true};
 constexpr Entry Collision[]{One, Two};

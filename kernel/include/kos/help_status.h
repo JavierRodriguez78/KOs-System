@@ -10,6 +10,7 @@
 #define KOS_HELP_DISABLED 'D'
 #define KOS_HELP_EMBEDDED 'E'
 #define KOS_HELP_SHELL 'S'
+#define KOS_HELP_SHELL_ALIAS 'B'
 #define KOS_HELP_OTHER_CONSOLE 'C'
 #define KOS_HELP_LEGACY 'L'
 #define KOS_HELP_STUB 'N'

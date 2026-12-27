@@ -455,6 +455,18 @@ extern "C" int32_t sys_readfile_at(const int8_t* path, uint32_t offset, uint8_t*
     return kos::fs::g_fs_ptr->ReadAt(absBuf, offset, buf, len, size);
 }
 
+// Do not treat old on-disk command aliases as programs, even in LEGACY.
+static bool retired_alias_program(const char* command) {
+    namespace bin = kos::lib::system_bin;
+    if (!command) return false;
+    bool path = false;
+    for (const char* p = command; *p; ++p) if (*p == '/') path = true;
+    if (!path) return bin::RetiredAliasLeaf(command, false);
+    char absolute[176];
+    return normalize_abs_path(command, table()->cwd, absolute, sizeof(absolute)) &&
+           bin::RetiredAliasPath(absolute);
+}
+
 // Execute an ELF32 by path with argv; returns 0 on success
 extern "C" int32_t sys_exec(const int8_t* path, int32_t argc, const int8_t** argv, const int8_t* cmdline) {
     if (!kos::fs::g_fs_ptr || !path) return -1;
@@ -465,7 +477,7 @@ extern "C" int32_t sys_exec(const int8_t* path, int32_t argc, const int8_t** arg
         for (int32_t i = 1; i < argc; ++i) launch[i] = argv[i];
         return kos::sys::RunIsolatedCommand(argc ? argc : 1, launch);
     }
-    if (!kos::kernel::LegacyExecutionEnabled()) return -2;
+    if (!kos::kernel::LegacyExecutionEnabled() || retired_alias_program(path)) return -2;
     // Load file
     const uint32_t kElfMax = 256 * 1024;
     uint8_t* elfBuf = (uint8_t*)kos::memory::Heap::Alloc(kElfMax, 16);
@@ -710,9 +722,7 @@ namespace kos { namespace sys {
     int32_t ReadProgram(const int8_t* command, uint8_t* buf, uint32_t maxLen,
                         int8_t* outPath, uint32_t outSize) {
         if (!kos::fs::g_fs_ptr || !command || !command[0] || !outPath || outSize < 8) return -1;
-        // Both shells can run dir even when ls is only present as an ELF.
-        if (command[0] == 'd' && command[1] == 'i' && command[2] == 'r' && !command[3])
-            command = "ls";
+        if (retired_alias_program(command) || kos::lib::system_bin::RetiredAliasLeaf(command, true)) return -1;
         bool hasSlash = false;
         int len = 0;
         for (; command[len]; ++len) if (command[len] == '/') hasSlash = true;
@@ -862,6 +872,7 @@ extern "C" const uint8_t kos_mousedbg_user_begin[], kos_mousedbg_user_end[], kos
 extern "C" const uint8_t kos_gfxinit_user_begin[], kos_gfxinit_user_end[], kos_gfxclear_user_begin[], kos_gfxclear_user_end[], kos_cursor_user_begin[], kos_cursor_user_end[];
 extern "C" const uint8_t kos_gpuinfo_user_begin[], kos_gpuinfo_user_end[], kos_gputri_user_begin[], kos_gputri_user_end[], kos_gpuscene_user_begin[], kos_gpuscene_user_end[], kos_gpucompute_user_begin[], kos_gpucompute_user_end[];
 
+extern "C" const uint8_t kos_ls_user_begin[], kos_ls_user_end[];
 extern "C" const uint8_t kos_whoami_user_begin[], kos_whoami_user_end[], kos_adduser_user_begin[], kos_adduser_user_end[], kos_passwd_user_begin[], kos_passwd_user_end[], kos_su_user_begin[], kos_su_user_end[], kos_logout_user_begin[], kos_logout_user_end[];
 extern "C" const uint8_t kos_pipes_user_begin[], kos_pipes_user_end[], kos_mkpipe_user_begin[], kos_mkpipe_user_end[], kos_rmpipe_user_begin[], kos_rmpipe_user_end[];
 extern "C" const uint8_t kos_mqueues_user_begin[], kos_mqueues_user_end[], kos_mkmq_user_begin[], kos_mkmq_user_end[], kos_rmmq_user_begin[], kos_rmmq_user_end[];
@@ -889,8 +900,6 @@ static const BundledMediaApp* bundled_media_app(const char* command) {
 }
 static bool is_read_applet(const char* name) {
     return kos::lib::String::strcmp(name, "cat") == 0 ||
-           kos::lib::String::strcmp(name, "ls") == 0 ||
-           kos::lib::String::strcmp(name, "dir") == 0 ||
            kos::lib::String::strcmp(name, "tree") == 0;
 }
 
@@ -911,7 +920,7 @@ static const char* const kBundledApplets[] = {
     "echo", "lscpu", "lshw", "hardware_info_app", "date", "free", "memtest",
     "fputest", "pwd", "ping", "ss", "mac", "ifconfig",
     "top", "process_monitor_app",                       // is_monitor_applet
-    "cat", "ls", "dir", "tree", "mkdir", "mv", "rm",     // is_file_applet
+    "cat", "tree", "mkdir", "mv", "rm",     // is_file_applet
 };
 static bool is_bundled_applet(const char* name) {
     for (const char* applet : kBundledApplets)
@@ -973,6 +982,7 @@ static char read_system_image(const kos::lib::system_bin::Entry& entry,
         case bin::Image::Rmmq: reference = kos_rmmq_user_begin; end = kos_rmmq_user_end; break;
         case bin::Image::Mqsend: reference = kos_mqsend_user_begin; end = kos_mqsend_user_end; break;
         case bin::Image::Mqrecv: reference = kos_mqrecv_user_begin; end = kos_mqrecv_user_end; break;
+        case bin::Image::Ls: reference = kos_ls_user_begin; end = kos_ls_user_end; break;
         case bin::Image::Whoami: reference = kos_whoami_user_begin; end = kos_whoami_user_end; break;
         case bin::Image::Adduser: reference = kos_adduser_user_begin; end = kos_adduser_user_end; break;
         case bin::Image::Passwd: reference = kos_passwd_user_begin; end = kos_passwd_user_end; break;
@@ -1114,7 +1124,7 @@ static void build_help_snapshot(char* snapshot, uint32_t uid, bool graphical) {
                 case HelpRoute::PRIVATE: state = KOS_HELP_PRIVATE; break;
                 case HelpRoute::EMBEDDED: state = KOS_HELP_EMBEDDED; break;
                 case HelpRoute::ROOT_SHELL: state = uid == 0 ? KOS_HELP_SHELL : KOS_HELP_ROOT; break;
-                case HelpRoute::SHELL_BOTH: state = KOS_HELP_SHELL; break;
+                case HelpRoute::SHELL_BOTH: state = bin::IsShellAlias(row.name) ? KOS_HELP_SHELL_ALIAS : KOS_HELP_SHELL; break;
                 case HelpRoute::SHELL_TEXT:
                     state = graphical ? KOS_HELP_OTHER_CONSOLE :
                             (uid != 0 && bin::Equal(row.name, "adduser") ? KOS_HELP_ROOT : KOS_HELP_SHELL);
@@ -1263,6 +1273,8 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     // utilities never inherit those name-based roles; capabilities come only
     // from their compiled manifest and successful image verification.
     const bool embedded_applet = bundled && !system_bin;
+    const bool directory_read = system_bin && system_bin->image == kos::lib::system_bin::Image::Ls &&
+        system_bin->capability == kos::lib::system_bin::Capability::DirectoryRead;
     context.grant_admin_file_read = embedded_applet && user->uid == 0 && is_read_applet(argv[0]);
     if (!normalize_abs_path(cwd, "/", context.cwd, sizeof(context.cwd)))
         return failure("Ring 3: working directory does not fit\n");
@@ -1310,7 +1322,7 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     // Only the foreground shell lends its terminal to a user program.
     // IDE builds and callers capturing output retain their non-interactive ABI.
     const bool interactive = foreground && !build && (!bundled || curses || hdatone || mqrecv || account_admin || (help && argc == 1) || (media_app && media_app->keyboard)) && !(out && capacity);
-    context.stream_stdout = interactive || (bundled && (media_app || hdatone || mqrecv || account_admin || browser || help || is_file_applet(argv[0]) || monitor || ping || trace || ipinfo || portcheck || cpustat || cpumodel || cpuadmin || gpuinfo || private_graphics || gpucompute ||
+    context.stream_stdout = interactive || (bundled && (media_app || hdatone || mqrecv || account_admin || browser || help || directory_read || is_file_applet(argv[0]) || monitor || ping || trace || ipinfo || portcheck || cpustat || cpumodel || cpuadmin || gpuinfo || private_graphics || gpucompute ||
         kos::lib::String::strcmp(argv[0], "lshw") == 0 ||
         kos::lib::String::strcmp(argv[0], "hardware_info_app") == 0));
     context.grant_stdin = (interactive && !curses && !help) || ((monitor || ping || trace || portcheck || ipinfo) && !(out && capacity));
@@ -1393,6 +1405,10 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
         if (!kos_cpu_admin_mutates(req.op) || (context.uid == 0 && foreground && !out && !capacity))
             context.cpu_admin = req;
     }
+
+    // Same root-only read policy as the former embedded ls. Only the verified
+    // directory listing image gets this read-only grant.
+    if (directory_read && user->uid == 0) context.grant_admin_file_read = true;
 
     // Same root-only read policy as cat; the image has already been verified.
     if (cpumodel && user->uid == 0 && argc == 3 && kos::lib::String::strcmp(argv[1], "file") == 0)
@@ -2131,7 +2147,7 @@ int32_t kos::sys::RunIsolatedCommand(int32_t argc, const int8_t* const* argv,
                 installed.entry->capability != bin::Capability::ProcessControl &&
                 installed.entry->image != bin::Image::Sleep && installed.entry->image != bin::Image::Yield &&
                 installed.entry->image != bin::Image::Netstats && installed.entry->image != bin::Image::Rxsnap &&
-                installed.entry->image != bin::Image::Cpustat && installed.entry->image != bin::Image::Cpuload && installed.entry->image != bin::Image::Cpumodel && installed.entry->capability != bin::Capability::CpuAdmin && installed.entry->image != bin::Image::Gpuinfo && installed.entry->image != bin::Image::Gputri && installed.entry->image != bin::Image::Gpuscene && installed.entry->image != bin::Image::Gpucompute && installed.entry->image != bin::Image::Gfxinfo && installed.entry->image != bin::Image::Logo && installed.entry->image != bin::Image::LogoWindow && installed.entry->image != bin::Image::Gfxinit && installed.entry->image != bin::Image::Gfxclear && installed.entry->image != bin::Image::Cursor && installed.entry->image != bin::Image::Mousedbg && installed.entry->image != bin::Image::Mousespace && installed.entry->image != bin::Image::HdaInfo && installed.entry->image != bin::Image::HdaTone && installed.entry->image != bin::Image::Pipes && installed.entry->image != bin::Image::Mkpipe && installed.entry->image != bin::Image::Rmpipe && installed.entry->image != bin::Image::Mqueues && installed.entry->image != bin::Image::Mkmq && installed.entry->image != bin::Image::Rmmq && installed.entry->image != bin::Image::Mqsend && installed.entry->image != bin::Image::Mqrecv && installed.entry->image != bin::Image::Whoami && installed.entry->capability != bin::Capability::AccountAdmin && installed.entry->capability != bin::Capability::SessionControl)) {
+                installed.entry->image != bin::Image::Cpustat && installed.entry->image != bin::Image::Cpuload && installed.entry->image != bin::Image::Cpumodel && installed.entry->capability != bin::Capability::CpuAdmin && installed.entry->image != bin::Image::Gpuinfo && installed.entry->image != bin::Image::Gputri && installed.entry->image != bin::Image::Gpuscene && installed.entry->image != bin::Image::Gpucompute && installed.entry->image != bin::Image::Gfxinfo && installed.entry->image != bin::Image::Logo && installed.entry->image != bin::Image::LogoWindow && installed.entry->image != bin::Image::Gfxinit && installed.entry->image != bin::Image::Gfxclear && installed.entry->image != bin::Image::Cursor && installed.entry->image != bin::Image::Mousedbg && installed.entry->image != bin::Image::Mousespace && installed.entry->image != bin::Image::HdaInfo && installed.entry->image != bin::Image::HdaTone && installed.entry->image != bin::Image::Pipes && installed.entry->image != bin::Image::Mkpipe && installed.entry->image != bin::Image::Rmpipe && installed.entry->image != bin::Image::Mqueues && installed.entry->image != bin::Image::Mkmq && installed.entry->image != bin::Image::Rmmq && installed.entry->image != bin::Image::Mqsend && installed.entry->image != bin::Image::Mqrecv && installed.entry->image != bin::Image::Whoami && installed.entry->image != bin::Image::Ls && installed.entry->capability != bin::Capability::AccountAdmin && installed.entry->capability != bin::Capability::SessionControl)) {
             constexpr char msg[] = "System /bin: ambiguous or unavailable protected command\n";
             if (code) *code = 1;
             if (out && capacity) {
@@ -2190,6 +2206,16 @@ int32_t kos::sys::RunIsolatedCommand(int32_t argc, const int8_t* const* argv,
         // existing build timeout. Both spellings use the same verified file.
         return run_isolated_program(compiler, !compiler, argc, launch, out, capacity, code, !compiler,
                                     foreground, nullptr, 0xff, installed.entry, nullptr, nullptr, session_change);
+    }
+    if (retired_alias_program(argv[0])) {
+        constexpr char msg[] = "Ring 0 programs are disabled for retired aliases; use clear/cls, ls/dir or hello/neofetch without .elf\n";
+        if (code) *code = 1;
+        if (out && capacity) {
+            uint32_t n = 0;
+            while (n + 1 < capacity && msg[n]) { out[n] = msg[n]; ++n; }
+            out[n] = 0;
+        } else TTY::Write(msg);
+        return -2;
     }
     // Existing FAT disks can still have the retired executable or its
     // short FAT alias. Refuse those names rather than loading it in LEGACY.
