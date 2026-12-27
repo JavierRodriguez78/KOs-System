@@ -1665,7 +1665,7 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
         gpucompute ? kos::ui::PumpProtectedGpuCompute :
         context.grant_web_renderer ? kos::process::web_ipc::Pump : nullptr);
     // Whatever the browser's end, its renderer ends with it
-    if (context.grant_web_renderer) kos::process::web_ipc::Close(*scheduler, child);
+    if (context.grant_web_renderer) kos::process::web_ipc::Close(*scheduler, child, done.end_tick);
 #ifndef KOS_BUILD_APPS
     if (context.grant_top_panel) {
         const auto owner = scheduler->GetCurrentTask()->task_id;

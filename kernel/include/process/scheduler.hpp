@@ -84,6 +84,7 @@ namespace kos {
                 bool web_render_request = false; // the browser asked for a new renderer (web_ipc::Pump)
                 kos_gpu_compute_reply_t gpu_compute_reply{};
                 uint32_t output_size = 0, exit_ticks = 0;
+                uint32_t end_tick = 0;   // PIT tick from which it could run no more (0: still could)
                 char output[kUserConsoleCapacity]{};
                 UserFaultStatus fault{};
                 UserProcessContext context{};
@@ -115,6 +116,11 @@ namespace kos {
             void UnlinkFromAll(Thread* task);
             bool QueueZombie(Thread* task);
             int32_t RetireOtherLocked(Thread* task);
+            // A program can run no more: note when, and its CPU time
+            void NoteEndLocked(const Thread* task);
+            // The browser started by `launcher` ended: so do its renderers,
+            // there and then. Returns a mask of CPUs to wake.
+            uint32_t RetireWebRenderersLocked(uint32_t launcher);
             uint32_t RetireCpuLoads(bool expired_only, uint32_t uid);
             int32_t ControlUserLocked(uint32_t tid, uint32_t uid, uint32_t actor_tid,
                                       uint32_t operation, int32_t& wake_cpu);
@@ -217,10 +223,15 @@ namespace kos {
             bool RequestWebRenderer();                    // the current browser
             bool TakeWebRendererRequest(uint32_t child);  // its launcher
             bool WebRendererGone(uint32_t child);
+            // Stops a renderer at once, from any thread (the browser leaving
+            // its document): only a process started as a renderer
+            bool StopWebRenderer(uint32_t renderer);
             // CPU time (timer ticks) and address space of a task, for KOs
-            // Browser's per-document metrics (#173). A program that exited
-            // keeps its CPU time, with page_dir 0; false if unknown.
-            bool GetTaskUsage(uint32_t task_id, uint32_t& runtime_ticks, uint32_t& page_dir);
+            // Browser's per-document metrics (#173). A program that ended
+            // keeps its CPU time, with page_dir 0, and the PIT tick it ended
+            // at (end_tick, 0 while it can run); false if unknown.
+            bool GetTaskUsage(uint32_t task_id, uint32_t& runtime_ticks, uint32_t& page_dir,
+                              uint32_t* end_tick = nullptr);
             bool GetChildIdentity(uint32_t child, uint32_t& uid, uint32_t& gid);  // its parent
             int32_t SubmitWebRendererReply(const char* bytes, uint32_t count);
             bool GetCurrentUserProcessInfo(kos_user_process_info_t& info);

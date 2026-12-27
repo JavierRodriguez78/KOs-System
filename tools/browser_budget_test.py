@@ -6,6 +6,7 @@ The kernel logs one line per document when its renderer stops
 
     web: metrics document N: first frame F ms, renderer R KiB, browser B KiB,
          channel C KiB, cpu U ms, after first frame A of W ms, stop S ms
+         (launcher L ms)
 
 This test opens KOs Browser on the normal image with no network, visits the
 built-in pages ROUNDS times (each static page stays 5 s, so the CPU it uses
@@ -17,14 +18,15 @@ kernel/docs/browser-architecture.md:
     the renderer within its 16 MiB private window;
   * CPU: a static page uses <= 5 % of a vCPU in the 5 s after it painted;
   * latency: <= 100 ms to cancel or close: from leaving a page whose script
-    still runs, and from closing the browser, to the renderer's end;
+    still runs, and from closing the browser, to the renderer's end. The
+    same bound holds for leaving a finished page for the next one;
   * a page past its script budgets stops cleanly: the browser keeps going.
 
-First-paint latency, and the time to stop the renderer of a finished page
-when moving to the next one (part of that next page's first paint), have no
-budget in the ADR: they are reported (p50, p95) with everything else in a
-JSON file, $KOS_CI_EVIDENCE_DIR/browser-budget.json. KOS_QEMU_CPUS picks the
-vCPUs (2 by default; the ADR asks for 1 and 4).
+First-paint latency, and the launcher's delay before it starts the next
+renderer (part of that first paint), have no budget in the ADR: they are
+reported (p50, p95) with everything else in a JSON file,
+$KOS_CI_EVIDENCE_DIR/browser-budget.json. KOS_QEMU_CPUS picks the vCPUs
+(2 by default; the ADR asks for 1 and 4).
 
 usage: browser_budget_test.py ISO DISK.img [--rounds N]
 """
@@ -199,19 +201,25 @@ def evaluate(scenario):
     cancel_p95 = percentile(cancels, 95)
     if cancel_p95 is not None and cancel_p95 > BUDGET_STOP_P95_MS:
         failures.append(f"cancel or close: p95 {cancel_p95} ms ({cancels}), over {BUDGET_STOP_P95_MS} ms")
+    stop_p95 = percentile(stops, 95)
+    if stop_p95 is not None and stop_p95 > BUDGET_STOP_P95_MS:
+        failures.append(f"leaving a finished page: p95 {stop_p95} ms, over {BUDGET_STOP_P95_MS} ms")
+    launchers = [m["launcher_ms"] for m in rows]
     idle = [m["idle_cpu"] for m in rows if "idle_cpu" in m]
     summary = {
         "documents": len(rows),
         "first_frame_ms": {"p50": percentile(frames, 50), "p95": percentile(frames, 95), "max": max(frames, default=None)},
         "cancel_close_ms": {"samples": cancels, "p95": cancel_p95},
-        "navigation_stop_ms": {"p50": percentile(stops, 50), "p95": percentile(stops, 95), "max": max(stops, default=None)},
+        "navigation_stop_ms": {"p50": percentile(stops, 50), "p95": stop_p95, "max": max(stops, default=None)},
+        "launcher_ms": {"p50": percentile(launchers, 50), "p95": percentile(launchers, 95),
+                        "max": max(launchers, default=None)},
         "total_kib_max": max((m["total_kib"] for m in rows), default=None),
         "renderer_kib_max": max((m["renderer_kib"] for m in rows), default=None),
         "browser_kib_max": max((m["browser_kib"] for m in rows), default=None),
         "idle_cpu_max": max(idle, default=None),
         "idle_cpu_mean": round(statistics.mean(idle), 4) if idle else None,
         "budgets": {"total_kib": BUDGET_TOTAL_KIB, "renderer_kib": BUDGET_RENDERER_KIB,
-                    "idle_cpu": BUDGET_IDLE_CPU, "cancel_close_p95_ms": BUDGET_STOP_P95_MS},
+                    "idle_cpu": BUDGET_IDLE_CPU, "stop_p95_ms": BUDGET_STOP_P95_MS},
     }
     return rows, summary, failures
 

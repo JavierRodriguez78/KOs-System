@@ -89,11 +89,14 @@ browser ended:
 - **cpu**: the renderer's CPU time. **after first frame A of W**: CPU time
   used after the first frame, out of the wall time the page stayed up.
 - **stop**: from the browser leaving the document (its next `OPEN`, or the
-  browser's end) to the renderer's end. It is an upper bound, because it
-  includes the wait for the launcher's `Pump`. A renderer whose calls start
-  failing with `E_CANCELLED` often ends by itself first, and its CPU time
-  then comes from its exit record. **launcher** is the part of it spent
-  before `Pump` ran.
+  browser's end) to the moment the renderer could run no more. The
+  scheduler notes that moment in the renderer's record
+  (`Scheduler::NoteEndLocked`). It is 0 when the renderer ended by itself
+  before, as one whose calls fail with `E_CANCELLED` may. The renderer's
+  CPU time then comes from that record. **launcher**: how long the
+  launcher took to get to the document after the browser left it. It
+  delays the next renderer's start, and so the next first frame, not the
+  stop.
 
 Times come from the 100 Hz PIT, so each figure is good to 10 ms.
 `tools/browser_budget_test.py` visits the built-in pages several times
@@ -107,20 +110,23 @@ script still runs, and closes the browser. Budgets
 | ≤ 32 MiB for one tab | renderer + browser + channel, for every document |
 | JS heap within the renderer's 16 MiB window | renderer ≤ 16 MiB |
 | ≤ 5 % of a vCPU once a static page painted | `after first frame` / `of`, for static pages up 5 s or more |
-| p95 ≤ 100 ms to cancel or close | `stop` of the page left while its script runs, and of the closed browser |
+| p95 ≤ 100 ms to cancel or close | `stop` of the page left while its script runs, and of the closed browser; the same bound for every other page left |
 | script budgets stop cleanly | the page shows its "Scripts stopped" status, and the browser and the next page keep working |
 
-Stopping the renderer of a finished page on the way to the next one is
-neither a cancel nor a close. Pump does it before it starts the next
-renderer, so that time is part of the next page's first frame. It is
-reported, not judged. On 2 vCPUs under TCG it is usually 10 ms, with about
-one document in six near 100 ms, all of it before `Pump` ran (`launcher`).
-Raising the launcher's priority did not change it. Something else holds the
-processor then, and finding it is a follow-up.
+The renderer stops in the browser's own `OPEN` call, or as the browser
+ends, so `stop` is 0 ms on 2 vCPUs under TCG. Before that change the
+launcher stopped it, and about one document in six took 100 ms or more.
+The launcher thread, the browser and its renderers all run on CPU 0. The
+desktop's main loop (`kernel-main`) runs there too, at critical priority,
+and while pages load and paint one of its frames can take 90 to 230 ms.
+No thread on CPU 0 runs during such a frame, whatever its priority. The
+`launcher` figure still shows those waits. They delay the next page's
+first frame.
 
 The test writes every document's figures and the summary to
-`$KOS_CI_EVIDENCE_DIR/browser-budget.json`: p50 and p95 of the first frame
-and of stopping on navigation, and the cancel and close samples.
+`$KOS_CI_EVIDENCE_DIR/browser-budget.json`: p50 and p95 of the first frame,
+of stopping on navigation and of the launcher's delay, and the cancel and
+close samples.
 `KOS_QEMU_CPUS` sets the number of vCPUs (2 by default). The ADR asks for 1
 and 4.
 CI keeps that file with the run's evidence. To compare a change, run the

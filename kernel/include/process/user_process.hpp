@@ -75,6 +75,7 @@ namespace kos::process {
     enum class ChildWait { Exited, Faulted, Cancelled, TimedOut, NotChild, BufferTooSmall, InvalidContext, OutputClosed };
     struct ChildStatus {
         uint32_t written = 0, code = 0, cpu = 0;
+        uint32_t end_tick = 0;   // PIT tick the child ended at (0: unknown)
         bool cpu_admin_requested = false;
     };
     constexpr uint32_t kIsolatedPidBit = 0x80000000u;
