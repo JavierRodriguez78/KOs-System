@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -213,7 +214,23 @@ class ShardTests(unittest.TestCase):
 
     def test_required_actual_workflow_gate(self):
         text = (TOOLS.parent / ".github/workflows/ring3.yml").read_text()
-        self.assertIn("shard: [" + ", ".join(shards.SHARDS) + "]", text)
+        block = text.split("\n  shards:\n", 1)[1].split("\n  net:\n", 1)[0]
+        matrix = block.split("      matrix:\n", 1)[1].split("    env:\n", 1)[0]
+        entries = [line.strip() for line in matrix.splitlines()
+                   if line.strip() and not line.lstrip().startswith("#")]
+        self.assertEqual(entries[0], "include:")
+        pairs = []
+        for line in entries[1:]:
+            match = re.fullmatch(r"- \{cpus: ([14]), shard: ([a-z]+)\}", line)
+            self.assertIsNotNone(match, line)
+            pairs.append((int(match[1]), match[2]))
+        self.assertCountEqual(pairs, [(cpu, shard) for cpu in shards.CPUS
+                                     for shard in shards.SHARDS])
+        self.assertEqual(pairs, [
+            (4, "process"), (1, "process"), (4, "compute"), (1, "compute"),
+            (4, "diagnostics"), (4, "ide"), (1, "ide"), (1, "policy"),
+            (1, "diagnostics"), (4, "policy"),
+        ])
         self.assertEqual(text.count("name: Ring 3 isolation (${{ matrix.cpus }} vCPU)"), 1)
         self.assertIn("needs: coverage", text)
         self.assertIn("if: ${{ always() }}", text)
