@@ -292,14 +292,21 @@ static int sheet(struct Context *c, struct web_css_input in, unsigned origin) {
         }
         if (level) break;
         if (++c->rules > WEB_CSS_RULES) return 0;
-        struct Selector sel;
-        if (!nested && selector((struct Span){s.p + p, x - p}, &sel)) {
-            uint16_t nodes[WEB_DOM_NODE_MAX];
-            unsigned count = 0;
-            for (uint16_t i = 2; i <= c->dom->count; ++i)
-                if (matches(c->dom, i, &sel)) nodes[count++] = i;
-            if (!declarations(c, (struct Span){s.p + x + 1, y - x - 2},
-                              origin, sel.specificity, nodes, count)) return 0;
+        /* A selector list (#174): each selector it supports applies, with
+           its own specificity; one it does not is skipped, not the rule */
+        const struct Span list = {s.p + p, x - p};
+        for (uint32_t q = 0; !nested && q <= list.n;) {
+            const uint32_t comma = separator(list, q, ',', ',');
+            struct Selector sel;
+            if (selector((struct Span){list.p + q, comma - q}, &sel)) {
+                uint16_t nodes[WEB_DOM_NODE_MAX];
+                unsigned count = 0;
+                for (uint16_t i = 2; i <= c->dom->count; ++i)
+                    if (matches(c->dom, i, &sel)) nodes[count++] = i;
+                if (!declarations(c, (struct Span){s.p + x + 1, y - x - 2},
+                                  origin, sel.specificity, nodes, count)) return 0;
+            }
+            q = comma + 1;
         }
         p = y;
     }

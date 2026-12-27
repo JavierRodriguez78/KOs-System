@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html><head><title>Style sheets</title>
+<style>
+/* a page's own sheet, with what the cascade skips */
+body { color: #222222; background-color: #fafafa; margin: 8px }
+h1, h2 { color: navy; font-weight: bold }
+.note, p.warn { color: #a00000; border-width: 1px; border-color: #a00000; padding: 4px }
+nav a:hover, nav a { color: #0645ad }
+@media (min-width: 800px) { body { margin: 24px } }
+@font-face { font-family: X; src: url(x.woff2) }
+.hidden { display: none }
+:root { --accent: #c00 }
+p > em { color: var(--accent) }
+</style>
+<style media="print">body { color: black; background-color: white }</style>
+<link rel="stylesheet" href="/site.css">
+</head><body>
+<nav><a href="/">Home</a> <a href="/about">About</a></nav>
+<h1>Style sheets</h1>
+<p class="note">A note, framed by the page's own rule.</p>
+<p class="warn">A warning.</p>
+<p class="hidden">Never shown.</p>
+<h2>Second heading</h2>
+<p>Text with <em>emphasis</em>.</p>
+</body></html>

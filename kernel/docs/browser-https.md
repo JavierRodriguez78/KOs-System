@@ -22,8 +22,12 @@ page's own origin only, through the browser ([fetch](browser-fetch.md)).
 - The HTML document is fetched, and what its scripts ask for from its own
   origin (#172: external scripts, `fetch()`). Images and style sheets are
   not. An HTTPS page's requests are HTTPS too, so it loads no mixed content. Pages are read with the
-  browser's own style (black on white) plus their inline `style` attributes.
-  Their `<style>` sheets are not read yet. Latin-1 and invalid UTF-8 are
+  browser's own style (black on white), then their `<style>` sheets (#174,
+  [web_page_css.h](../user/web_page_css.h): screen and all media, whole
+  rules up to the [cascade's](browser-css.md) 8 KiB and about 100 rule blocks) and
+  their inline `style` attributes. A page whose sheets go past the
+  cascade's other budgets is drawn without them. Linked sheets
+  (`<link rel=stylesheet>`) are not fetched. Latin-1 and invalid UTF-8 are
   decoded. A page larger than the layout budget is cut short, and the
   status line says so.
 

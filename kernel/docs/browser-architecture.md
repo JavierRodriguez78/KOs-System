@@ -31,6 +31,8 @@ El gestor de orígenes (#155) distingue esquema, host y puerto, bloquea HTTP des
 | JavaScript, DOM y eventos | No | No | Scripts clásicos del mismo origen; texto, atributos, selección básica, clic y temporizadores acotados |
 | Formularios de red, login, cookies persistentes, extensiones, WebGL, vídeo/DRM y HTTP/2/3 | No | No | No |
 
+La matriz publicada con la versión 0.1, con lo probado, lo medido y las decisiones pendientes, está en [browser-mvp.md](browser-mvp.md) (#174).
+
 En la fase interactiva, `fetch` no se habilita hasta probar cancelación y el control de mismo origen del servicio. No se promete compatibilidad con aplicaciones web modernas. Ante un elemento no soportado se conserva el texto útil donde sea posible; ante tamaño o plazo excedido se muestra un error claro en la interfaz.
 
 ## Presupuestos iniciales y medición
@@ -45,7 +47,7 @@ Son **objetivos a validar**, no prestaciones medidas de un navegador que aún no
 | CPU y capacidad de respuesta | Renderizado por CPU; al HTML estático pintarse, media ≤5 % de una vCPU durante 5 s; latencia p95 ≤100 ms para cancelar o cerrar, incluso con una carga en curso. |
 | Primera pintura | p95 ≤2 s en 1 vCPU desde la orden de abrir un fixture UTF-8 de 64 KiB, con escritorio ya listo; no incluye arranque de la VM o transferencia de Internet. |
 
-Medir en QEMU TCG 256 MiB con 1 y 4 vCPU, misma revisión de KOs, binarios optimizados con el mismo toolchain y disco desechable. Para elegir porte, ejecutar 20 repeticiones por variante con idénticos fixtures y publicar ELF en disco, máximo incremental de páginas, CPU de invitado y primera pintura (p50/p95), más resultado de salida esperada, cancelación y límite de memoria. Registrar por separado el perfil local sin NIC y el de HTTPS con servidor de prueba local y certificados de fixture. No usar equipos físicos ni sitios públicos como referencia de aceptación de esta ADR.
+Medir en QEMU TCG 256 MiB con 1 y 4 vCPU, misma revisión de KOs, binarios optimizados con el mismo toolchain y disco desechable. Para elegir porte, ejecutar 20 repeticiones por variante con idénticos fixtures y publicar ELF en disco, máximo incremental de páginas, CPU de invitado y primera pintura (p50/p95), más resultado de salida esperada, cancelación y límite de memoria. Registrar por separado el perfil local sin NIC y el de HTTPS con servidor de prueba local y certificados de fixture. No usar equipos físicos ni sitios públicos como referencia de aceptación de esta ADR. La medición automática por documento está en [browser-maintenance.md](browser-maintenance.md#budgets-measured).
 
 **Referencia actual, sin navegador:** KOs `9bd827e`, QEMU 8.2.2 TCG, 256 MiB, sin NIC. El binario aislado `gfxdemo-user.elf` ocupa 17 872 bytes y es ELF32/i386. En tres arranques independientes por configuración, desde pulsar Intro con `gfxdemo` escrito hasta detectar el cuadrado de la aplicación mediante QMP:
 
@@ -68,4 +70,4 @@ cmake --build /tmp/kos-web-reference --target ring3-graphics-demos-test
 - Evaluar [Lexbor](https://lexbor.com/) para HTML/CSS. Compararlo con un visor mínimo solo en el corpus local; no prometer equivalencia en HTML mal formado. Validar árbol y cascada esperados con fixtures idénticos antes de decidir.
 - Evaluar [QuickJS](https://bellard.org/quickjs/) en i386 antes de adoptarlo. Medir ELF, heap, interrupción temporal y recuperación tras terminación. No usar shell, módulos de sistema ni acceso a redes del runtime.
 - En #166, la [sonda TLS 1.3 de laboratorio](browser-tls.md) porta Mbed TLS 4.1.2 a Ring 3, con verificación de certificados, entropía y UTC confiables, y sockets autorizados. La [política X.509 y raíces CA](browser-trust.md) de #168 verifica SAN y bundles versionados; no habilitar tráfico público sin una política completa de restricciones de confianza y mantenimiento vigente de la biblioteca.
-- Al incorporar terceros, fijar versión y commit, guardar licencia y procedencia, separar parches locales y asignar un responsable antes de habilitar compilaciones de release. Revisar avisos mensualmente y al publicarse una alerta relevante. Cada actualización repite fixtures, comparación de presupuestos y smoke de QEMU; si un porte deja de ser mantenible, mantener la función deshabilitada.
+- Al incorporar terceros, fijar versión y commit, guardar licencia y procedencia, separar parches locales y asignar un responsable antes de habilitar compilaciones de release. Revisar avisos mensualmente y al publicarse una alerta relevante. Cada actualización repite fixtures, comparación de presupuestos y smoke de QEMU; si un porte deja de ser mantenible, mantener la función deshabilitada. Inventario, verificación y procedimiento: [browser-maintenance.md](browser-maintenance.md) (#173).

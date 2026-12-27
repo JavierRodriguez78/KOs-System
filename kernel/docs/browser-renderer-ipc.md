@@ -15,12 +15,16 @@ and reuses the renderer role from the [#154 lab](browser-renderer-isolation.md).
 ## Lifecycle
 
 1. For each document the browser calls `KOS_SC_WEB_IPC_OPEN`. The kernel
-   gives the document a new generation, empties the channel and flags the
-   request in the browser's completion record.
+   gives the document a new generation, empties the channel, stops the
+   previous document's renderer within that call
+   (`Scheduler::StopWebRenderer`) and flags the request in the browser's
+   completion record.
 2. The browser's launcher is a kernel thread waiting for the browser in
    `Scheduler::WaitUser`. It sees the flag and runs `web_ipc::Pump`. That
-   stops the previous renderer and starts a new one from the embedded
-   image. The new process gets the generation, the channel and the
+   collects the previous renderer and starts a new one from the embedded
+   image. The launcher shares CPU 0 with the desktop, which can hold it for
+   a frame (up to about 200 ms under TCG), so nothing that must stop
+   promptly waits for it. The new process gets the generation, the channel and the
    browser's user, and nothing else: no terminal, files, graphics or
    network. The serial line logs `web: renderer 0x… for document N`.
 3. Before reading anything, the renderer checks that the kernel refuses it
@@ -49,8 +53,9 @@ and reuses the renderer role from the [#154 lab](browser-renderer-isolation.md).
    the body in `BODY` messages ([fetch](browser-fetch.md#protocol)).
 6. The page on screen stays until the new document's first frame arrives.
 
-When the browser ends, its launcher stops the renderer and frees the
-channel (`web_ipc::Close`). A renderer from an older document gets
+When the browser ends, however it ends (exit, fault, kill or cancel), the
+scheduler stops its renderers at that moment (`Scheduler::NoteEndLocked`).
+The launcher then collects them and frees the channel (`web_ipc::Close`). A renderer from an older document gets
 `E_CANCELLED` on its next call and ends. While a killed renderer can still
 run on another CPU, its completion record keeps it confined. The record is
 freed only after the task is gone.

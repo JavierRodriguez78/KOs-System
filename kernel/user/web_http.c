@@ -165,6 +165,7 @@ static int end_headers(web_http_client *c) {
     }
     if(s==204&&(c->cl||c->te))return WEB_HTTP_INVALID;
     if(c->method==WEB_HTTP_HEAD||s==204||s==304)return done(c);
+    c->in_body=1;
     if(c->te)c->state=CHUNK_SIZE;
     else if(c->cl){
         if(c->remaining>c->capacity)return WEB_HTTP_LIMIT;
@@ -173,8 +174,26 @@ static int end_headers(web_http_client *c) {
     }else c->state=EOF_BODY;
     return WEB_HTTP_MORE;
 }
+/* A header line past WEB_HTTP_LINE_MAX: a field the client never reads
+   (Content-Security-Policy, Set-Cookie…) whose name is whole and valid may
+   go on, unread, to its end. The fields that frame or describe the response
+   must fit, and so must every trailer. */
+static int long_field(const web_http_client *c) {
+    static const char *const read[]={"content-length","transfer-encoding","content-encoding",
+                                     "content-type","location"};
+    size_t colon=0;
+    if(c->state!=HEADER)return 0;
+    while(colon<c->line_len&&token((unsigned char)c->line[colon]))++colon;
+    if(!colon||colon==c->line_len||c->line[colon]!=':')return 0;
+    for(size_t i=0;i<sizeof(read)/sizeof(*read);++i)if(eq(c->line,colon,read[i]))return 0;
+    return 1;
+}
 static int line_complete(web_http_client *c) {
     const char *l=c->line;size_t n=c->line_len;int e=0;
+    if(c->skip) {
+        c->skip=0;c->line_len=0;
+        return ++c->fields>64?WEB_HTTP_LIMIT:WEB_HTTP_MORE;
+    }
     c->line[n]=0;
     if(c->state==STATUS) {
         if(n<13||memcmp(l,"HTTP/1.1 ",9)||l[9]<'1'||l[9]>'5'||l[10]<'0'||l[10]>'9'||
@@ -224,7 +243,11 @@ static int consume(web_http_client *c,unsigned char ch) {
     if(ch=='\r'){c->cr=1;return WEB_HTTP_MORE;}
     if(ch<32&&ch!='\t')return WEB_HTTP_INVALID;
     if(ch==127)return WEB_HTTP_INVALID;
-    if(c->line_len>=WEB_HTTP_LINE_MAX)return WEB_HTTP_LIMIT;
+    if(c->skip)return WEB_HTTP_MORE;
+    if(c->line_len>=WEB_HTTP_LINE_MAX) {
+        if(!long_field(c))return WEB_HTTP_LIMIT;
+        c->skip=1;return WEB_HTTP_MORE;
+    }
     c->line[c->line_len++]=(char)ch;return WEB_HTTP_MORE;
 }
 int web_http_step(web_http_client *c) {

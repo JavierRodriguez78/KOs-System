@@ -1,0 +1,82 @@
+name: Web public smoke
+
+# KOs Browser against real public sites (#173, kernel/docs/browser-maintenance.md).
+# Never part of pull-request CI: public sites change and go down, so a red
+# run is a lead to follow up. Also lists the dependency reviews that are due.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 5 * * 1"   # Mondays, 05:17 UTC
+
+permissions:
+  contents: read
+
+env:
+  KOS_CI_CCACHE: ${{ vars.KOS_CI_CCACHE || '1' }}
+
+concurrency:
+  group: web-smoke
+  cancel-in-progress: false
+
+jobs:
+  dependency-reviews:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Inventory and reviews due
+        run: |
+          python3 -B tools/web_deps_check.py
+          python3 -B tools/web_deps_check.py --due | tee -a "$GITHUB_STEP_SUMMARY"
+
+  public-https:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Start CI phase budget
+        run: |
+          echo "KOS_CI_EVIDENCE_DIR=$RUNNER_TEMP/kos-ci-evidence" >> "$GITHUB_ENV"
+          echo "KOS_CI_JOB_DEADLINE=$(($(date +%s)+2460))" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/qemu-deps
+        timeout-minutes: 12
+      - name: Restore compiler cache
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: ./.github/actions/compile-cache
+        with:
+          profile: web-smoke
+      - name: Real sites over HTTPS, with one retry since public servers time out
+        env:
+          KOS_QEMU_ACCEL: tcg
+        run: |
+          set -o pipefail
+          python3 -B tools/ci_phase.py configure cmake --limit 2m -- cmake -S . -B "$RUNNER_TEMP/kos-smoke"
+          python3 -B tools/ci_phase.py build cmake --limit 6m -- cmake --build "$RUNNER_TEMP/kos-smoke" --parallel 4 --target iso diskimg
+          for attempt in 1 2; do
+            if python3 -B tools/ci_phase.py test browser_https_test --limit 12m -- python3 -B tools/browser_https_test.py "$RUNNER_TEMP/kos-smoke/mykernel.iso" "$RUNNER_TEMP/kos-smoke/images/kos-seed.img" 2>&1 | tee "$RUNNER_TEMP/smoke-$attempt.log"; then
+              exit 0
+            fi
+          done
+          exit 1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: web-smoke-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/smoke-*.log
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Compiler cache statistics and save
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: ./.github/actions/compile-cache-finish
+      - name: Publish CI phase evidence
+        if: always()
+        timeout-minutes: 3
+        uses: ./.github/actions/ci-evidence
+        with:
+          name: ci-evidence-web-smoke
