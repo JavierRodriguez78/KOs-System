@@ -2504,6 +2504,12 @@ add_custom_target(keyboard-layout-test
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/keyboard_layout_test.py" "${ISO_OUT}" "${KOS_SEED}"
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 
+# The numeric keypad: digits with Num Lock on, navigation with it off
+# (kernel/docs/keyboard.md#the-numeric-keypad)
+add_custom_target(keyboard-numpad-test
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/keyboard_numpad_test.py" "${ISO_OUT}" "${KOS_SEED}"
+    DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+
 # The applications menu: search, log out with a program open, restart
 # (kernel/docs/desktop_apps.md)
 add_custom_target(start-menu-test

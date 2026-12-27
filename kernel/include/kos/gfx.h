@@ -170,7 +170,11 @@ typedef struct kos_gfx_surface {
 /* Key codes (kos_gfx_event_t.key). Keys that produce a character use the
    ASCII code of their unshifted character on a US keyboard ('a', '1', ' ',
    ...), which names the key by its position; `text` carries the character
-   the desktop's layout (US or ES) and modifiers produce ('A', '!'), or 0. */
+   the desktop's layout (US or ES) and modifiers produce ('A', '!'), or 0.
+   The numeric keypad's 0-9 and '.' give their digit ('7', text '7') while
+   Num Lock is on and the navigation key printed on them (KOS_GFX_KEY_HOME)
+   while it is off; Shift held swaps the two. Its / * - + are '/' '*' '-'
+   '+' and its Enter is KOS_GFX_KEY_ENTER, always. */
 #define KOS_GFX_KEY_UNKNOWN       0x000u
 #define KOS_GFX_KEY_BACKSPACE     0x008u
 #define KOS_GFX_KEY_TAB           0x009u
