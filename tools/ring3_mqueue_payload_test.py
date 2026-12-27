@@ -89,8 +89,11 @@ class Payload:
         cmd(1,"mqsend q 0 exact","Sent 5 bytes")
         cmd(1,"mqrecv q","Received 5 bytes from PID")
         visible("exact")
-        # The graphical shell does not implement su yet (#436). The text
-        # scenario above and the host catalog verify session invalidation.
+        # Desktop login is global, not an independent identity per tab.
+        # Neither verified session frontend can mutate it from a GUI shell.
+        cmd(0,"su user","authenticated text shell required")
+        cmd(1,"/bin/logout.uelf","authenticated text shell required")
+        cmd(1,"mqueues","qdrop: 0/1 msgs x 32 bytes")
         # Prove the second cancellation control independently.
         tabs.select(0,prompt=True)
         submit_terminal_command(shot,type_text,key,(tabs.x,tabs.y),0,"clear")

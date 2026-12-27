@@ -3,6 +3,7 @@
 import os,re,sys,time,tempfile,subprocess
 from pathlib import Path
 sys.dont_write_bytecode=True
+from account_test_helpers import switch_account
 from context_menu_test import wait
 from shell_scrollback_test import run
 from cpu_model_file_test import files
@@ -60,7 +61,7 @@ class Probe:
         time.sleep(2);after=memory()
         assert after>=before-4,(before,after)
         # Original internal file command bypassed normal permissions; this one cannot.
-        enter("su user user");account="user";wait(prompt,"ordinary user")
+        switch_account(enter,screen,"user","user");account="user";wait(prompt,"ordinary user")
         command("cpumodel file /m685.mdl","status=read-error",True)
         command("cpumodel","no change proposed",True)
         time.sleep(2);ubefore=memory()

@@ -95,6 +95,8 @@ with tempfile.TemporaryDirectory(prefix="system-bin-host-") as raw:
         assert manifest[name].path == f"/bin/{name}.uelf"
     for name in ("adduser","passwd"):
         assert manifest[name].capability == "AccountAdmin" and manifest[name].path == f"/bin/{name}.uelf"
+    for name in ("su","logout"):
+        assert manifest[name].capability == "SessionControl" and manifest[name].path == f"/bin/{name}.uelf"
     bad = temp / "manifest.inc"
     bad.write_text('KOS_SYSTEM_BIN("other", "/bin/other.uelf", "", "", 1, MouseAdmin, Mousespace, AlwaysEnabled)\n')
     reject(lambda: load_manifest(bad))

@@ -16,6 +16,7 @@
 // sys API utilities are declared in stdio.hpp
 #include <lib/stdio.hpp>
 #include <lib/sysapi.hpp>
+#include <kos/user_account_admin.h>
 #include <lib/system_bin.hpp>
 // Logo printer
 #include <console/logo.hpp>
@@ -376,33 +377,6 @@ void Shell::ExecuteCommand(const int8_t* command) {
         return;
     }
 
-    // Built-in: su <user> <password>
-    if (String::strcmp(prog, (const int8_t*)"su", 2) == 0 && (prog[2] == 0)) {
-        if (argc < 3) { tty.Write("Usage: su <user> <password>\n"); return; }
-        auto* usvc = kos::services::GetUserService();
-        if (!usvc) { tty.Write("UserService not available\n"); return; }
-        if (usvc->Login(argv[1], argv[2])) {
-            tty.Write("Login successful\n");
-        } else {
-            tty.Write("Authentication failed\n");
-        }
-        return;
-    }
-
-    // Built-in: logout - return to login prompt
-    if (String::strcmp(prog, (const int8_t*)"logout", 6) == 0 && (prog[6] == 0)) {
-        auto* usvc = kos::services::GetUserService();
-        if (usvc) usvc->Logout();
-        // reset shell to login mode
-        mode = Mode::LoginUser;
-        loginUserLen = 0;
-        bufferIndex = 0;
-        retries_left = 3;
-        lock_until_ms = 0;
-        ShowLoginScreen("Logged out.");
-        return;
-    }
-
     // A bare yield must yield the shell itself, not a child process.
     if (kos::lib::system_bin::Equal(prog, "yield")) {
         if (argc != 1) { tty.Write("Usage: yield\n"); return; }
@@ -459,13 +433,28 @@ void Shell::ExecuteCommand(const int8_t* command) {
         CommandRegistry::PrintHardwareDiagnosticsHelp();
         if (kos::kernel::LegacyExecutionEnabled()) tty.Write("  <cmd>          - Execute a trusted legacy ELF (Ring 0)\n");
         tty.Write("  whoami         - Print current user\n");
-        tty.Write("  su <u> <p>     - Switch user (login)\n");
+        tty.Write("  su <user>      - Switch user (hidden password)\n");
         tty.Write("  adduser <user> - Add user (root; hidden password)\n");
         tty.Write("  passwd [user] - Change password (hidden input)\n");
         return;
     }
 
-    if (kos::sys::RunIsolatedCommand(argc, argv, nullptr, 0, nullptr, true) != kos::sys::kNotIsolatedCommand) return;
+    uint32_t session_change=0;
+    if (kos::sys::RunIsolatedCommand(argc, argv, nullptr, 0, nullptr, true, &session_change) != kos::sys::kNotIsolatedCommand) {
+        if(session_change) {
+            history.Clear();
+            if(session_change==KOS_ACCOUNT_LOGOUT) {
+                mode=Mode::LoginUser;
+                loginUserLen=bufferIndex=0;
+                retries_left=3;
+                lock_until_ms=0;
+                lineOverflow=false;
+                SetCwd("/");
+                ShowLoginScreen("Logged out.");
+            }
+        }
+        return;
+    }
     if (!kos::kernel::LegacyExecutionEnabled()) {
         if (kos::fs::g_fs_ptr && !kos::sys::ProgramExists(prog)) {
             kos::sys::CommandNotFound(prog, [](const int8_t* s) { TTY::Write(s); });

@@ -3,6 +3,8 @@
 #include <kos/user_syscall.h>
 #define KOS_ACCOUNT_ADD 1u
 #define KOS_ACCOUNT_PASSWD 2u
+#define KOS_ACCOUNT_SU 3u
+#define KOS_ACCOUNT_LOGOUT 4u
 #define KOS_ACCOUNT_SECRET 32u
 typedef struct kos_account_request {
     uint32_t size, op;
@@ -25,11 +27,12 @@ static inline int kos_account_string(const char *s, uint32_t n, int name, int em
     return 1;
 }
 static inline int kos_account_request_valid(const kos_account_request_t *r) {
-    return r && r->size==sizeof(*r) && (r->op==KOS_ACCOUNT_ADD||r->op==KOS_ACCOUNT_PASSWD) &&
+    return r && r->size==sizeof(*r) && (r->op==KOS_ACCOUNT_ADD||r->op==KOS_ACCOUNT_PASSWD||r->op==KOS_ACCOUNT_SU||r->op==KOS_ACCOUNT_LOGOUT) &&
         kos_account_string(r->name,sizeof(r->name),1,0) &&
         kos_account_string(r->current,sizeof(r->current),0,1)&&
-        kos_account_string(r->password,sizeof(r->password),0,0) &&
-        (r->op!=KOS_ACCOUNT_ADD||!r->current[0]);
+        kos_account_string(r->password,sizeof(r->password),0,r->op==KOS_ACCOUNT_LOGOUT) &&
+        (r->op==KOS_ACCOUNT_PASSWD||!r->current[0]) &&
+        (r->op!=KOS_ACCOUNT_LOGOUT||!r->password[0]);
 }
 #ifdef __cplusplus
 static_assert(sizeof(kos_account_request_t)==104,"account request ABI");

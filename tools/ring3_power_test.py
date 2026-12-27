@@ -11,7 +11,7 @@ import tempfile
 import time
 
 sys.dont_write_bytecode = True
-from account_test_helpers import create_account
+from account_test_helpers import create_account, switch_account
 from context_menu_test import picture, pixel, wait
 import kos_keys
 
@@ -100,11 +100,11 @@ def run(iso, seed, cpus, graphical, work):
                         command("root")
                         wait(lambda: "root@kos:" in screen(), "root prompt")
                         create_account(command, screen, 'poweruser', 'testpass')
-                        output("su poweruser testpass", "poweruser@kos:")
+                        switch_account(command,screen,"poweruser","testpass")
                         for name in ("reboot", "shutdown"):
                             output(name + " --confirm", "interactive root session required")
                         assert "power: confirmed" not in log()
-                        output("su root root", "root@kos:")
+                        switch_account(command,screen,"root","root")
                         output("reboot", "Usage: reboot --confirm")
                         output("shutdown --cancel", "power: cancelled")
                         output("shutdown --wrong", "Usage: shutdown --confirm")

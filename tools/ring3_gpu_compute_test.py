@@ -3,6 +3,7 @@
 import os,re,sys,tempfile,subprocess
 from pathlib import Path
 sys.dont_write_bytecode=True
+from account_test_helpers import switch_account
 from context_menu_test import wait
 from shell_scrollback_test import run
 
@@ -102,7 +103,7 @@ int main(void) {
             enter("cd /home/users/0");wait(prompt,"enter own home")
             command("kcc-user --project -o denygpu.uelf ./denygpu.c","denygpu.uelf (",False,100)
             command("run-kcc-user /home/users/0/denygpu.uelf","GPU COMPUTE FOREIGN DENIED PASS",False)
-            enter("su user user");account="user";wait(prompt,"ordinary user")
+            switch_account(enter,screen,"user","user");account="user";wait(prompt,"ordinary user")
             command("gpucompute --size 8 --runs 1",done)
         print(f"gpucompute: {self.mode} modes, bounds, permissions and resource cleanup PASS {before} -> {after}",flush=True)
 

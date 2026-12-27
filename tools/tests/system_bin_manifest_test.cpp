@@ -199,3 +199,5 @@ static_assert(Resolve("/home/users/root/passwd.uelf",true).match==Match::Missing
 static_assert(Resolve("whoami",false).entry->image==Image::Whoami);
 static_assert(Resolve("/bin/whoami.uelf",true).entry->capability==Capability::None);
 static_assert(Resolve("/home/users/root/whoami.uelf",true).match==Match::Missing);
+
+static_assert(kos::lib::system_bin::Resolve("su",false).entry->capability==kos::lib::system_bin::Capability::SessionControl);

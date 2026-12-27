@@ -207,6 +207,7 @@ namespace kos {
                                kos_account_request_t* account_request = nullptr);
             bool CanRequestUserExec();
             int32_t SubmitAccountAdmin(const kos_account_request_t& request);
+            void RetireSessionChildren(uint32_t uid, uint32_t epoch);
             bool ConsumeCpuRecordGrant(uint32_t seconds);
             bool SubmitCpuAdminGrant();
             bool ConsumeCursorGrant(uint32_t operation);

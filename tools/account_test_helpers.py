@@ -20,3 +20,21 @@ def create_account(command, screen, name, password):
         return False
     wait(completed,"account created and prompt restored",30)
     assert password not in screen(),"fixture password appeared in console"
+
+def switch_account(command, screen, name, password):
+    """Authenticate in a real foreground hidden prompt, never in argv."""
+    command("clear")
+    def ready():
+        rows=screen().splitlines()
+        return bool(rows and re.fullmatch(r"[a-z0-9_-]+@kos:.*[#$]\s*",rows[0]) and not any(line.strip() for line in rows[1:]))
+    wait(ready,"fresh session prompt",20)
+    command("su "+name)
+    wait(lambda:screen().rstrip().endswith("Password:"),"hidden su prompt",20)
+    command(password)
+    def switched():
+        rows=screen().splitlines()
+        for i,row in enumerate(rows):
+            if row=="Login successful" and any(re.fullmatch(re.escape(name)+r"@kos:.*[#$]\s*",line) for line in rows[i+1:]):
+                return True
+        return False
+    wait(switched,"authenticated switch and restored prompt",30)

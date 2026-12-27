@@ -3,6 +3,7 @@
 import os,re,sys,time,tempfile,subprocess
 from pathlib import Path
 sys.dont_write_bytecode=True
+from account_test_helpers import switch_account
 from context_menu_test import wait
 from shell_scrollback_test import run
 
@@ -46,7 +47,7 @@ class Probe:
             return
         if self.mode=="text":
             text_cmd("gpuscene","needs the graphical desktop")
-            enter("su user user");account="user";wait(prompt,"ordinary user")
+            switch_account(enter,screen,"user","user");account="user";wait(prompt,"ordinary user")
             text_cmd("/bin/gpuscene.uelf","needs the graphical desktop")
             return
         def gui(line,marker,timeout=45):

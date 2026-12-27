@@ -9,7 +9,7 @@ import tempfile
 import time
 
 from browser_runtime_test import build
-from account_test_helpers import create_account
+from account_test_helpers import create_account, switch_account
 from context_menu_test import wait
 from ring3_tcp_passive_test import Probe, sustained_echo
 from shell_scrollback_test import run
@@ -111,7 +111,7 @@ class Application(Probe):
         clear()
         create_account(command, screen, 'netguest', 'labpass')
         visible("User added")
-        command("su netguest labpass")
+        switch_account(command,screen,"netguest","labpass")
         visible("netguest@kos:")
         command("run-tcp-private-server " + APP + " server")
         visible("root foreground protected shell required")

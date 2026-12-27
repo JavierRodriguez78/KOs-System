@@ -51,3 +51,5 @@ KOS_SYSTEM_BIN("mqrecv", "/bin/mqrecv.uelf", "", "", 1, None, Mqrecv, AlwaysEnab
 KOS_SYSTEM_BIN("whoami", "/bin/whoami.uelf", "", "", 1, None, Whoami, AlwaysEnabled)
 KOS_SYSTEM_BIN("adduser", "/bin/adduser.uelf", "", "", 1, AccountAdmin, Adduser, AlwaysEnabled)
 KOS_SYSTEM_BIN("passwd", "/bin/passwd.uelf", "", "", 1, AccountAdmin, Passwd, AlwaysEnabled)
+KOS_SYSTEM_BIN("su", "/bin/su.uelf", "", "", 1, SessionControl, Su, AlwaysEnabled)
+KOS_SYSTEM_BIN("logout", "/bin/logout.uelf", "", "", 1, SessionControl, Logout, AlwaysEnabled)

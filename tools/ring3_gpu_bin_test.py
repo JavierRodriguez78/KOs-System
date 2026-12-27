@@ -3,6 +3,7 @@
 import os,re,sys,time,tempfile,subprocess
 from pathlib import Path
 sys.dont_write_bytecode=True
+from account_test_helpers import switch_account
 from context_menu_test import wait
 from shell_scrollback_test import (run, glyph_text_origin, FG, ROOT_PROMPT, TAB_ACCENT, TAB_WIDTH,
     focused_terminal_input, submit_terminal_command)
@@ -101,7 +102,7 @@ int main(int argc,char** argv) {
             text_cmd("gputri","needs the graphical desktop")
             text_cmd("gpucompute","gpucompute: done backend=CPU closed=1 (Ring 3)")
             text_cmd("gpucompute --size 999","gpucompute: usage")
-            enter("su user user");account="user";wait(prompt,"ordinary user")
+            switch_account(enter,screen,"user","user");account="user";wait(prompt,"ordinary user")
             text_cmd("gpuinfo","gpuinfo: state=absent")
             text_cmd("/bin/gputri.uelf","needs the graphical desktop")
             text_cmd("/bin/gpucompute.uelf","gpucompute: done backend=CPU closed=1 (Ring 3)")

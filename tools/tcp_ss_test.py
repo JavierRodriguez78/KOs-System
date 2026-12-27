@@ -8,7 +8,7 @@ import sys
 import tempfile
 
 sys.dont_write_bytecode = True
-from account_test_helpers import create_account
+from account_test_helpers import create_account, switch_account
 from context_menu_test import wait
 from shell_scrollback_test import run
 from tcp_server_ipv4_test import read_exact
@@ -88,12 +88,12 @@ class Probe:
             for name in ("netalpha", "netbeta"):
                 keep_alive()
                 prompt = f"{name}@kos:"
-                command(f"su {name} labpass", prompt, prompt)
+                switch_account(lambda line:(type_text(line),key("ret")),screen,name,"labpass")
                 private = command("ss -t", "ss: no visible TCP sockets.", prompt)
                 if self.address in private or "LISTEN " in private or "ESTAB " in private:
                     raise RuntimeError(private)
                 keep_alive()
-                command("su root root", root, root)
+                switch_account(lambda line:(type_text(line),key("ret")),screen,"root","root")
             keep_alive()
             command("ss -t", established, root)
             peer.shutdown(socket.SHUT_WR)
