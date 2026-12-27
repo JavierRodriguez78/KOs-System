@@ -13,7 +13,8 @@ pruebas normales pero no recibe el token de lectura del informe nocturno.
 
 Se conservan los cinco shards de Ring 3 por CPU (1/4 vCPU), perfiles
 normal, ring3-probes y ring3-media, las 13 familias NET (59 etapas),
-Default LAN, HTTP, TLS y el renderer aislado. La verificación conjunta
+Default LAN (red/navegador, consola normal y perfil deshabilitado),
+HTTP, TLS, renderer aislado, motor JavaScript y fetch de páginas. La verificación conjunta
 de receipts y los dos checks de aislamiento conservan sus nombres,
 dependencias y comportamiento. El informe nocturno es **adicional**;
 no reemplaza el CI de PR ni modifica la protección de ramas.

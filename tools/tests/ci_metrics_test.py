@@ -47,6 +47,14 @@ class Metrics(unittest.TestCase):
         self.assertEqual(r["metrics"], [{"phase":"build","label":"cmake","elapsed_ms":123,"rc":0}])
         self.assertNotIn("DO_NOT_RETAIN", json.dumps(r))
 
+    def test_lan_console_and_web_phase_labels(self):
+        for label in ("lan-console", "browser_fetch_test", "js_dom_test",
+                      "js_math_test", "js_test262"):
+            r = parse_log(log(f"KOS_CI_METRIC test {label} start",
+                              f"KOS_CI_METRIC test {label} end elapsed_ms=123 rc=0"))
+            self.assertEqual(r["metrics"], [
+                {"phase":"test","label":label,"elapsed_ms":123,"rc":0}])
+
     def test_apt_reused_is_measured_zero(self):
         r = parse_log(log("KOS_APT_REUSED all required tools; no APT network or installation"))
         self.assertEqual(r["apt_requested_bytes"], 0)

@@ -154,7 +154,7 @@ class PinnedTests(unittest.TestCase):
 class WorkflowPolicyTests(unittest.TestCase):
     def test_matrix_preparation_and_gate(self):
         workflows = TOOLS.parent / ".github" / "workflows"
-        for name, gates in (("net-integration", 1), ("ring3", 1), ("portcheck", 2)):
+        for name, gates in (("net-integration", 1), ("ring3", 1), ("portcheck", 3)):
             text = (workflows / (name + ".yml")).read_text()
             self.assertEqual(text.count("uses: ./.github/workflows/ci-prepare-deps.yml"), 1)
             if name == "ring3":

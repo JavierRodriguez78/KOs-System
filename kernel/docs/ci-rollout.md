@@ -206,14 +206,18 @@ artifact rechecks remain necessary before final acceptance.
    job attempts, records runner-image versions only from exact bounded
    log markers, and reads the actual required contexts. It separates
    whole-run cost from the test graph excluding the additional nightly
-   report job. Cache cohorts require evidence for all 29 current
-   compiler-cache profiles, complete test-graph logs/runner versions,
+   report job. Cache cohorts require evidence for all 31 current
+   compiler-cache profiles (including LAN console and page-fetch),
+   complete current test-graph logs/runner versions,
    successful first attempt, matching tree, and both cold and warm
    restoration results; mixed or missing data is not a controlled sample.
    APT fetches, misses, cache transfers and compile hits are distinct.
    p50/range are shown for comparable samples; p95 is reported only
    for n≥20. `--require-final` fails if the evidence is incomplete;
    readiness is for human review, never automatic PR merge or issue closure.
+   Older snapshots retain their historical verdicts but do not validate
+   a newer graph with additional required jobs; use the auditor at the
+   historical revision when recollecting older runs.
 5. Check the 15–25 min target against actual complete first-attempt
    graph wall time and show the whole-run time and runner minutes
    separately. More parallel runners may cost more despite lower wall
