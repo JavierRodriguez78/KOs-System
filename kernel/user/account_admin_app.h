@@ -2,7 +2,7 @@
 #include "gfx_demo_runtime.h"
 #include <kos/user_account_admin.h>
 #include <kos/user_media.h>
-static int read_secret(const char *prompt, char *out) {
+static inline int read_secret(const char *prompt, char *out) {
     kos_puts(prompt);
     uint32_t n=0;int overflow=0;
     const uint32_t start=kos_uptime_ms();
@@ -19,7 +19,7 @@ static int read_secret(const char *prompt, char *out) {
     }
     return 0;
 }
-static int account_main(uint32_t op) {
+static inline int account_main(uint32_t op) {
     uint16_t cs; __asm__ volatile ("movw %%cs,%0":"=r"(cs));
     if((cs&3)!=3)return 2;
     int argc=kos_argc();

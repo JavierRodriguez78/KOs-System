@@ -3,6 +3,7 @@
 import os,re,sys,time,tempfile,subprocess
 from pathlib import Path
 sys.dont_write_bytecode=True
+from account_test_helpers import switch_account
 from context_menu_test import wait
 from shell_scrollback_test import FG,glyph_text_origin,run
 from ring3_net_gui_tabs import ProgressTabs
@@ -101,11 +102,11 @@ int main(void) {
             cmd("cpuload stop",f"stopped {cpus} Ring 3 workers")
             time.sleep(1.3);count(1);after=memory();assert after>=before-4,(before,during,after)
             cmd("cpuload 1 100 fg","1 foreground threads for 100 s");count(2)
-            enter("su user user");account="user";wait(prompt,"standard session")
+            switch_account(enter,screen,"user","user");account="user";wait(prompt,"standard session")
             count(1,1001);cmd("cpuload stop","stopped 0 Ring 3 workers")
             cmd("cpuload 1 60 1","1 background threads for 60 s");count(2,1001)
             cmd("cpuload stop","stopped 1 Ring 3 workers");time.sleep(1.3);count(1,1001)
-            enter("su root root");account="root";wait(prompt,"root session");count(2)
+            switch_account(enter,screen,"root","root");account="root";wait(prompt,"root session");count(2)
             cmd("cpuload stop","stopped 1 Ring 3 workers");time.sleep(1.3);count(1)
             cmd("cpuload 1 5 1","1 background threads for 5 s");count(2)
             time.sleep(6.5);count(1);print(f"Memory frames before/during/after: {before}/{during}/{after}",flush=True)

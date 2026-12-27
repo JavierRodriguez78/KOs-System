@@ -420,3 +420,16 @@ messages persist for an authorized receiver. Session change clears all.
 ### adduser and passwd (#435)
 
 Verified Ring 3 executables, foreground only, no password in argv. Root creates an ordinary account or resets a password; another user can only change their own with the current password. Hidden prompts use the exact foreground console. The kernel accepts one bounded copy-only request and applies it in the parent only after successful exit and renewed session checks. No account-file access, hash or salt in the ABI.
+
+### su and logout (#436)
+
+`su NAME` and `logout` are dedicated manifest-verified ELF32 Ring 3
+frontends (also `/bin/su.uelf NAME` and `/bin/logout.uelf`). The
+authenticated text shell alone can apply the one-shot session result;
+`su` asks for the password without echo and accepts no password argument.
+Incorrect credentials, Escape and nonmatching images do not change the
+login. Logout releases protected session IPC, mouse state, and live
+children owned by this shell's authenticated epoch. GUI terminal tabs
+cannot change the desktop-wide login; the desktop login/logout UI remains
+the supported route until independently authenticated terminal sessions
+exist. See [user management](user_management.md).

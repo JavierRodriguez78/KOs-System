@@ -219,6 +219,7 @@ class TextProcessSync(unittest.TestCase):
         self.row, self.prompt, self.input = 19, terminal.ROOT_PROMPT, ""
         self.actions = []
         self.reject_login = False
+        self.hidden = False
         self.drop_key = None
         self.bad_output = False
         self.residue = True
@@ -231,19 +232,26 @@ class TextProcessSync(unittest.TestCase):
         if ch == self.drop_key:
             return
         self.input += ch
-        self.rows[self.row] = (self.prompt + self.input).rstrip()
+        if not self.hidden:
+            self.rows[self.row] = (self.prompt + self.input).rstrip()
 
     def key(self, name):
         self.actions.append((name,))
         assert name == "ret"
         value, self.input = self.input, ""
-        if value == "su user user":
+        if value == "su user":
+            self.hidden=True
+            self.rows[20]="Password:"
+            self.row=20
+        elif self.hidden:
+            self.hidden=False
+            assert value=="user"
             if self.reject_login:
-                self.rows[20:23] = ["Authentication failed", "root@kos:/#", "user@kos:/$"]
-                self.row = 21
+                self.rows[21:24] = ["Authentication failed", "root@kos:/#", "user@kos:/$"]
+                self.row = 22
             else:
-                self.rows[20:22] = ["Login successful", "user@kos:/$"]
-                self.row, self.prompt = 21, "user@kos:/$ "
+                self.rows[21:23] = ["Login successful", "user@kos:/$"]
+                self.row, self.prompt = 22, "user@kos:/$ "
             if self.residue:
                 self.rows[24] = "                            del weights"
         elif value == "clear":
@@ -272,12 +280,12 @@ class TextProcessSync(unittest.TestCase):
             session = self.session()
             session.switch_to_user()
             self.assertFalse(self.screen().rstrip().splitlines()[-1].startswith("user@kos:"))
-            self.assertEqual(session.row, 21)
+            self.assertEqual(session.row, 22)
             session.command("kill 1", "permission denied")
             self.assertEqual(session.row, 3)
             session.command("resume 1", "permission denied")
             self.assertEqual(session.row, 3)
-        self.assertEqual(self.actions.count(("ret",)), 5)
+        self.assertEqual(self.actions.count(("ret",)), 6)
 
     def test_root_authentication_must_be_anchored(self):
         self.rows[12] = "stale history"
@@ -300,7 +308,7 @@ class TextProcessSync(unittest.TestCase):
             session = self.session()
             with self.assertRaisesRegex(RuntimeError, "user session"):
                 session.switch_to_user()
-        self.assertEqual(self.actions.count(("ret",)), 1)
+        self.assertEqual(self.actions.count(("ret",)), 2)
 
     def test_output_must_be_new_and_not_echoed_command(self):
         self.bad_output = True

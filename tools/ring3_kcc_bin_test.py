@@ -8,6 +8,7 @@ import tempfile
 import time
 
 sys.dont_write_bytecode = True
+from account_test_helpers import switch_account
 from context_menu_test import wait
 from shell_scrollback_test import run
 
@@ -98,7 +99,7 @@ int main(int argc, char **argv) {
             time.sleep(0.35)
 
         if self.mode == "user":
-            enter("su user user")
+            switch_account(enter,screen,"user","user")
             account = "user"
             wait(prompt, "standard user prompt", 20)
             enter("cd /home/examples")

@@ -15,7 +15,7 @@ import time
 
 sys.dont_write_bytecode = True
 from qemu_accel import selected as selected_accel
-from account_test_helpers import create_account
+from account_test_helpers import create_account, switch_account
 from context_menu_test import wait
 from ring3_trace_fixture import trace_fixture
 import kos_keys
@@ -886,7 +886,7 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
                             if adapter:
                                 create_account(command, screen, 'macreader', 'labpass')
                                 visible("User added")
-                                command("su macreader labpass")
+                                switch_account(command,screen,"macreader","labpass")
                                 visible("macreader@kos:")
                                 command("mac status")
                                 wait(lambda: "Ethernet MAC (Ring 3)" in
@@ -898,9 +898,7 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
                                     wait(lambda: "changing the address requires root" in
                                          screen().rsplit(line, 1)[-1],
                                          "MAC mutation still requires root: " + op)
-                                command("su root root")
-                                wait(lambda: "root@kos:" in screen().rsplit("su root root", 1)[-1],
-                                     "return to root for the shared smoke checks")
+                                switch_account(command,screen,"root","root")
                         if isolated_elf:
                             boot = serial.read_text(errors="replace")
                             assert "Execution mode: PROTECTED" in boot
@@ -928,7 +926,7 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
                         visible("root@kos:")
                         if io:
                             create_account(command, screen, 'readonly', 'labpass')
-                            fresh_output("su readonly labpass", "Login successful")
+                            switch_account(command,screen,"readonly","labpass")
                             visible("readonly@kos:")
                             fresh_output("ls /etc", "ls: access denied: /etc")
                             fresh_output("dir /home/users/0", "ls: access denied: /home/users/0")

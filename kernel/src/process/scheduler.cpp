@@ -1247,13 +1247,33 @@ int32_t Scheduler::SubmitAccountAdmin(const kos_account_request_t& request) {
         if(c.account_admin_op==request.op&&c.grant_stdin&&c.mq_epoch&&!c.web_document&&!item.account_requested){
             bool match=true;
             for(uint32_t i=0;i<sizeof(request.name);++i)if(c.account_admin_name[i]!=request.name[i])match=false;
-            if(match&&(c.uid==0||(request.op==KOS_ACCOUNT_PASSWD&&request.current[0]))) {
+            if(match&&(c.uid==0||request.op==KOS_ACCOUNT_SU||request.op==KOS_ACCOUNT_LOGOUT||(request.op==KOS_ACCOUNT_PASSWD&&request.current[0]))) {
                 item.account_request=request;item.account_requested=true;result=KOS_SC_OK;
             }
         }
         break;
     }
     Unlock(flags);return result;
+}
+// Only the trusted launching shell can retire its own live children of
+// the authenticated session. Never use UID (root included) alone.
+void Scheduler::RetireSessionChildren(uint32_t uid, uint32_t epoch) {
+    if(!epoch)return;
+    uint32_t wake_mask=0;
+    const auto flags=Lock();
+    const auto* parent=GetCurrentTask();
+    if(parent&&!user_context(parent))for(auto& item:user_completions) {
+        if(item.parent!=parent->task_id || item.context.uid!=uid ||
+           item.context.session_epoch!=epoch || item.reaped || item.exited ||
+           item.faulted || item.cancelled)continue;
+        auto* task=FindTask(item.child);
+        if(!task||!user_context(task)||task->state==TASK_TERMINATED)continue;
+        item.cancelled=true;
+        const int32_t cpu=RetireOtherLocked(task);
+        if(cpu>=0&&(uint32_t)cpu<smp::kMaxCpus)wake_mask|=1u<<cpu;
+    }
+    Unlock(flags);
+    for(uint32_t cpu=0;cpu<smp::kMaxCpus;++cpu)if(wake_mask&(1u<<cpu))smp::SendWake(cpu);
 }
 bool Scheduler::CanAdminReadFiles() {
     const auto flags = Lock();

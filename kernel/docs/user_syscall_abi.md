@@ -583,3 +583,12 @@ E_ACCESS.
 ### Account administration (111)
 
 KOS_SC_ACCOUNT_ADMIN: EBX points to the exact 104-byte request, ECX=104, EDX=0. Only an integrity-verified foreground adduser/passwd with matching operation and target may submit once. Root-only creation, root reset or current-password verified self-change. Parent applies after successful exit/reaping, checking immutable identity and live session epoch. Secrets are cleared on consumption and discard. Web renderer and private ELF denied.
+
+BIN #436 extends the existing 104-byte account request (ABI 111) with
+`KOS_ACCOUNT_SU` and `KOS_ACCOUNT_LOGOUT`. The latter requires both secret
+arrays to be empty; SU requires a nonempty target password and an empty
+current-password array. Only an integrity-verified session frontend launched
+by the authenticated text shell receives the matching grant. The existing
+parent completion mailbox applies the request after a successful exit and
+live identity/epoch validation. Other callers, including GUI tabs and
+private ELFs, receive no session-control grant.

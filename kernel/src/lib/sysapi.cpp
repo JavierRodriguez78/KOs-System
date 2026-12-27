@@ -862,7 +862,7 @@ extern "C" const uint8_t kos_mousedbg_user_begin[], kos_mousedbg_user_end[], kos
 extern "C" const uint8_t kos_gfxinit_user_begin[], kos_gfxinit_user_end[], kos_gfxclear_user_begin[], kos_gfxclear_user_end[], kos_cursor_user_begin[], kos_cursor_user_end[];
 extern "C" const uint8_t kos_gpuinfo_user_begin[], kos_gpuinfo_user_end[], kos_gputri_user_begin[], kos_gputri_user_end[], kos_gpuscene_user_begin[], kos_gpuscene_user_end[], kos_gpucompute_user_begin[], kos_gpucompute_user_end[];
 
-extern "C" const uint8_t kos_whoami_user_begin[], kos_whoami_user_end[], kos_adduser_user_begin[], kos_adduser_user_end[], kos_passwd_user_begin[], kos_passwd_user_end[];
+extern "C" const uint8_t kos_whoami_user_begin[], kos_whoami_user_end[], kos_adduser_user_begin[], kos_adduser_user_end[], kos_passwd_user_begin[], kos_passwd_user_end[], kos_su_user_begin[], kos_su_user_end[], kos_logout_user_begin[], kos_logout_user_end[];
 extern "C" const uint8_t kos_pipes_user_begin[], kos_pipes_user_end[], kos_mkpipe_user_begin[], kos_mkpipe_user_end[], kos_rmpipe_user_begin[], kos_rmpipe_user_end[];
 extern "C" const uint8_t kos_mqueues_user_begin[], kos_mqueues_user_end[], kos_mkmq_user_begin[], kos_mkmq_user_end[], kos_rmmq_user_begin[], kos_rmmq_user_end[];
 extern "C" const uint8_t kos_mqsend_user_begin[], kos_mqsend_user_end[], kos_mqrecv_user_begin[], kos_mqrecv_user_end[];
@@ -976,6 +976,8 @@ static char read_system_image(const kos::lib::system_bin::Entry& entry,
         case bin::Image::Whoami: reference = kos_whoami_user_begin; end = kos_whoami_user_end; break;
         case bin::Image::Adduser: reference = kos_adduser_user_begin; end = kos_adduser_user_end; break;
         case bin::Image::Passwd: reference = kos_passwd_user_begin; end = kos_passwd_user_end; break;
+        case bin::Image::Su: reference = kos_su_user_begin; end = kos_su_user_end; break;
+        case bin::Image::Logout: reference = kos_logout_user_begin; end = kos_logout_user_end; break;
         case bin::Image::Gpuinfo: reference = kos_gpuinfo_user_begin; end = kos_gpuinfo_user_end; break;
         case bin::Image::Gpuscene: reference = kos_gpuscene_user_begin; end = kos_gpuscene_user_end; break;
         case bin::Image::Gpucompute: reference = kos_gpucompute_user_begin; end = kos_gpucompute_user_end; break;
@@ -1034,6 +1036,7 @@ static int32_t run_cpu_load(const kos::lib::system_bin::Entry& entry,int32_t arg
     }
     kos::process::UserProcessContext context{};
     context.BindIdentity(user->uid,user->gid,user->name);
+    context.session_epoch=kos::process::g_message_queue_manager?kos::process::g_message_queue_manager->ProtectedEpoch(context.uid):0;
     context.load_duration=options.seconds*KOS_CPULOAD_HZ;
     context.load_burst=options.burst*KOS_CPULOAD_HZ;
     context.load_background=options.background;
@@ -1100,7 +1103,8 @@ static void build_help_snapshot(char* snapshot, uint32_t uid, bool graphical) {
             }
             state = states[index];
             if (state == KOS_HELP_INSTALLED) {
-                if (e.capability == bin::Capability::RootTcpDiagnostic && uid != 0) state = KOS_HELP_ROOT;
+                if (e.capability == bin::Capability::SessionControl && graphical) state = KOS_HELP_OTHER_CONSOLE;
+                else if (e.capability == bin::Capability::RootTcpDiagnostic && uid != 0) state = KOS_HELP_ROOT;
                 else if (!bin::Equal(row.name, e.name)) state = KOS_HELP_ALIAS;
             }
         } else if (installed.match == bin::Match::Missing) {
@@ -1174,7 +1178,8 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
                                 [[maybe_unused]] uint8_t tcp_local_role = 0xff,
                                 const kos::lib::system_bin::Entry* system_bin = nullptr,
                                 PrivateExecDispatch* exec_dispatch = nullptr,
-                                const kos::process::UserProcessContext* exec_caller = nullptr) {
+                                const kos::process::UserProcessContext* exec_caller = nullptr,
+                                uint32_t* session_change = nullptr) {
     auto output = [&](const char* text, uint32_t n) {
         if (out && capacity) {
             if (n >= capacity) n = capacity - 1;
@@ -1230,6 +1235,7 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     }
     context.pipe_epoch=exec_caller?exec_caller->pipe_epoch:(kos::process::g_pipe_manager?kos::process::g_pipe_manager->ProtectedEpoch(context.uid):0);
     context.mq_epoch=exec_caller?exec_caller->mq_epoch:(kos::process::g_message_queue_manager?kos::process::g_message_queue_manager->ProtectedEpoch(context.uid):0);
+    context.session_epoch=exec_caller?exec_caller->session_epoch:context.mq_epoch;
 #ifdef KOS_USER_DNS_PRIVATE
     if (kos::lib::String::strcmp(argv[0], "run-dns-user") == 0
 #ifdef KOS_USER_NET_PRIVATE
@@ -1296,7 +1302,8 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     context.grant_mac_status = embedded_applet && kos::lib::String::strcmp(argv[0], "mac") == 0;
     const bool help = system_bin && system_bin->image == kos::lib::system_bin::Image::Help;
     const bool hdatone = system_bin && system_bin->image == kos::lib::system_bin::Image::HdaTone;
-    const bool account_admin = system_bin && system_bin->capability == kos::lib::system_bin::Capability::AccountAdmin;
+    const bool session_control = system_bin && system_bin->capability == kos::lib::system_bin::Capability::SessionControl;
+    const bool account_admin = session_control || (system_bin && system_bin->capability == kos::lib::system_bin::Capability::AccountAdmin);
     const bool mqrecv = system_bin && system_bin->image == kos::lib::system_bin::Image::Mqrecv;
     const bool curses = system_bin && !help &&
         system_bin->capability == kos::lib::system_bin::Capability::ForegroundConsole;
@@ -1620,18 +1627,21 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
 #endif
     if(account_admin) {
         const bool add=system_bin->image==kos::lib::system_bin::Image::Adduser;
+        const bool su=system_bin->image==kos::lib::system_bin::Image::Su;
+        if(session_control && (!session_change || context.terminal>=0 || kos::gfx::IsAvailable()))
+            return failure("Session control: authenticated text shell required; use desktop login/logout for the desktop session\n");
         if(!interactive || !foreground || out || capacity || !context.mq_epoch)
             return failure("Account administration: foreground authenticated console required\n");
-        if((add&&argc!=2)||(!add&&(argc<1||argc>2)))
-            return failure(add?"Usage: adduser NAME\n":"Usage: passwd [NAME]\n");
+        if(session_control ? (su ? argc!=2 : argc!=1) : ((add&&argc!=2)||(!add&&(argc<1||argc>2))))
+            return failure(session_control?(su?"Usage: su NAME (password entered privately)\n":"Usage: logout\n"):(add?"Usage: adduser NAME\n":"Usage: passwd [NAME]\n"));
         const auto* name=argc==2?argv[1]:context.user_name;
         uint32_t i=0;
         while(i+1<sizeof(context.account_admin_name)&&name[i]){context.account_admin_name[i]=name[i];++i;}
         if(name[i]||!kos_account_string(context.account_admin_name,sizeof(context.account_admin_name),1,0))
             return failure("Invalid account name\n");
-        if((add&&context.uid!=0)||(context.uid!=0&&kos::lib::String::strcmp(context.account_admin_name,context.user_name)))
+        if(!session_control&&((add&&context.uid!=0)||(context.uid!=0&&kos::lib::String::strcmp(context.account_admin_name,context.user_name))))
             return failure("Account administration: permission denied\n");
-        context.account_admin_op=add?KOS_ACCOUNT_ADD:KOS_ACCOUNT_PASSWD;
+        context.account_admin_op=session_control?(su?KOS_ACCOUNT_SU:KOS_ACCOUNT_LOGOUT):(add?KOS_ACCOUNT_ADD:KOS_ACCOUNT_PASSWD);
     }
     const auto child = program.Start(bundled ? argv[0] : (build ? "kcc-user" : "kcc-program"), true, 0, &context);
     if (!child) return failure("Ring 3: could not start the isolated process\n");
@@ -1764,6 +1774,18 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
             return failure("Account administration: authorization changed\n");
         const auto& request=secret.value;
         bool ok=false;
+        if(session_control) {
+            if(request.op==KOS_ACCOUNT_SU) ok=accounts->Login(request.name,request.password);
+            else if(request.op==KOS_ACCOUNT_LOGOUT) {
+                scheduler->RetireSessionChildren(context.uid,context.mq_epoch);
+                accounts->Logout(); ok=true;
+            }
+            if(ok) *session_change=request.op;
+            const char* message=ok?(request.op==KOS_ACCOUNT_SU?"Login successful\n":"Logged out.\n"):"Authentication failed\n";
+            output(message,kos::lib::String::strlen(message));
+            if(code)*code=ok?0:1;
+            return ok?0:-2;
+        }
         if(request.op==KOS_ACCOUNT_ADD&&context.uid==0)
             ok=accounts->AddUser(request.name,request.password,false);
         else if(request.op==KOS_ACCOUNT_PASSWD&&
@@ -2076,7 +2098,8 @@ static bool run_web_renderer_lab() {
 #endif
 
 int32_t kos::sys::RunIsolatedCommand(int32_t argc, const int8_t* const* argv,
-                                      int8_t* out, uint32_t capacity, int32_t* code, bool foreground) {
+                                      int8_t* out, uint32_t capacity, int32_t* code, bool foreground, uint32_t* session_change) {
+    if(session_change)*session_change=0;
     if (argc <= 0 || !argv || !argv[0] || !argv[0][0]) return kNotIsolatedCommand;
 #ifdef KOS_WEB_RENDERER_LAB
     if (kos::lib::String::strcmp(argv[0], "web-render-lab") == 0) {
@@ -2108,7 +2131,7 @@ int32_t kos::sys::RunIsolatedCommand(int32_t argc, const int8_t* const* argv,
                 installed.entry->capability != bin::Capability::ProcessControl &&
                 installed.entry->image != bin::Image::Sleep && installed.entry->image != bin::Image::Yield &&
                 installed.entry->image != bin::Image::Netstats && installed.entry->image != bin::Image::Rxsnap &&
-                installed.entry->image != bin::Image::Cpustat && installed.entry->image != bin::Image::Cpuload && installed.entry->image != bin::Image::Cpumodel && installed.entry->capability != bin::Capability::CpuAdmin && installed.entry->image != bin::Image::Gpuinfo && installed.entry->image != bin::Image::Gputri && installed.entry->image != bin::Image::Gpuscene && installed.entry->image != bin::Image::Gpucompute && installed.entry->image != bin::Image::Gfxinfo && installed.entry->image != bin::Image::Logo && installed.entry->image != bin::Image::LogoWindow && installed.entry->image != bin::Image::Gfxinit && installed.entry->image != bin::Image::Gfxclear && installed.entry->image != bin::Image::Cursor && installed.entry->image != bin::Image::Mousedbg && installed.entry->image != bin::Image::Mousespace && installed.entry->image != bin::Image::HdaInfo && installed.entry->image != bin::Image::HdaTone && installed.entry->image != bin::Image::Pipes && installed.entry->image != bin::Image::Mkpipe && installed.entry->image != bin::Image::Rmpipe && installed.entry->image != bin::Image::Mqueues && installed.entry->image != bin::Image::Mkmq && installed.entry->image != bin::Image::Rmmq && installed.entry->image != bin::Image::Mqsend && installed.entry->image != bin::Image::Mqrecv && installed.entry->image != bin::Image::Whoami && installed.entry->capability != bin::Capability::AccountAdmin)) {
+                installed.entry->image != bin::Image::Cpustat && installed.entry->image != bin::Image::Cpuload && installed.entry->image != bin::Image::Cpumodel && installed.entry->capability != bin::Capability::CpuAdmin && installed.entry->image != bin::Image::Gpuinfo && installed.entry->image != bin::Image::Gputri && installed.entry->image != bin::Image::Gpuscene && installed.entry->image != bin::Image::Gpucompute && installed.entry->image != bin::Image::Gfxinfo && installed.entry->image != bin::Image::Logo && installed.entry->image != bin::Image::LogoWindow && installed.entry->image != bin::Image::Gfxinit && installed.entry->image != bin::Image::Gfxclear && installed.entry->image != bin::Image::Cursor && installed.entry->image != bin::Image::Mousedbg && installed.entry->image != bin::Image::Mousespace && installed.entry->image != bin::Image::HdaInfo && installed.entry->image != bin::Image::HdaTone && installed.entry->image != bin::Image::Pipes && installed.entry->image != bin::Image::Mkpipe && installed.entry->image != bin::Image::Rmpipe && installed.entry->image != bin::Image::Mqueues && installed.entry->image != bin::Image::Mkmq && installed.entry->image != bin::Image::Rmmq && installed.entry->image != bin::Image::Mqsend && installed.entry->image != bin::Image::Mqrecv && installed.entry->image != bin::Image::Whoami && installed.entry->capability != bin::Capability::AccountAdmin && installed.entry->capability != bin::Capability::SessionControl)) {
             constexpr char msg[] = "System /bin: ambiguous or unavailable protected command\n";
             if (code) *code = 1;
             if (out && capacity) {
@@ -2166,7 +2189,7 @@ int32_t kos::sys::RunIsolatedCommand(int32_t argc, const int8_t* const* argv,
         // Keep the IDE's captured diagnostics, private output validation and
         // existing build timeout. Both spellings use the same verified file.
         return run_isolated_program(compiler, !compiler, argc, launch, out, capacity, code, !compiler,
-                                    foreground, nullptr, 0xff, installed.entry);
+                                    foreground, nullptr, 0xff, installed.entry, nullptr, nullptr, session_change);
     }
     // Existing FAT disks can still have the retired executable or its
     // short FAT alias. Refuse those names rather than loading it in LEGACY.

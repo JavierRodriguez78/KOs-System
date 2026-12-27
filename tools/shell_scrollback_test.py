@@ -240,13 +240,18 @@ class TextProcessSession:
         if self.prompt != ROOT_PROMPT:
             raise RuntimeError("expected root session before su")
         row = self.row
-        expected = (ROOT_PROMPT + "su user user", "Login successful", "user@kos:/$")
-        self._submit("su user user")
+        expected = (ROOT_PROMPT + "su user", "Password:", "Login successful", "user@kos:/$")
+        self._submit("su user")
+        wait(lambda: tuple(self.screen().splitlines()[row:row+2]) == expected[:2],
+             "hidden su password prompt")
+        self.type_text("user")
+        wait(lambda: self._row_is(row+1, "Password:"), "password remains hidden")
+        self.key("ret")
         # Require the verified input and successful authentication immediately
         # before the new prompt. A historical user prompt is not sufficient.
-        wait(lambda: tuple(self.screen().splitlines()[row:row+3]) == expected,
+        wait(lambda: tuple(self.screen().splitlines()[row:row+4]) == expected,
              "user session")
-        self.row = row + 2
+        self.row = row + 3
         self.prompt = "user@kos:/$ "
 
     def command(self, value, marker, seconds=30):

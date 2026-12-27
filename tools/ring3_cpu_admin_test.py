@@ -3,6 +3,7 @@
 import os,re,sys,time,tempfile,subprocess
 from pathlib import Path
 sys.dont_write_bytecode=True
+from account_test_helpers import switch_account
 from context_menu_test import wait
 from shell_scrollback_test import run
 
@@ -98,7 +99,7 @@ int main(void){
         command("cpuadapt learn","result=learn mode=learn")
         command("cpuadapt observe","result=observe mode=observe")
         command("cpuquota","enabled=0 quota_pct=100.0")
-        enter("su user user");account="user";wait(prompt,"ordinary user")
+        switch_account(enter,screen,"user","user");account="user";wait(prompt,"ordinary user")
         command("cpuquota","enabled=0 quota_pct=100.0")
         command("cpuadapt","mode=observe")
         command("cpuadapt log 1","cpuadapt-log:")
@@ -106,7 +107,7 @@ int main(void){
                     "cpuadapt off","cpuadapt active rule","cpuadapt learn","cpuadapt model file /model.mdl","cpuadapt fault gpu"):
             command(cmd,"denied (root foreground required)",False)
         command("cpuquota","enabled=0 quota_pct=100.0")
-        enter("su root root");account="root";wait(prompt,"root session")
+        switch_account(enter,screen,"root","root");account="root";wait(prompt,"root session")
         enter("cd /home/users/0");wait(prompt,"private directory")
         command("kcc-user --project -o cpuperm.uelf ./cpuperm.c","cpuperm.uelf (",False)
         command("run-kcc-user /home/users/0/cpuperm.uelf","CPU ADMIN DENIED PASS",False)

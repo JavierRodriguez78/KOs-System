@@ -9,6 +9,7 @@ import tempfile
 import time
 
 sys.dont_write_bytecode = True
+from account_test_helpers import switch_account
 from context_menu_test import wait
 from ring3_trace_fixture import trace_fixture
 from shell_scrollback_test import FG, glyph_text_origin, run
@@ -99,7 +100,7 @@ class Probe:
 
         account = "root"
         if self.mode == "user":
-            enter("su user user")
+            switch_account(enter,screen,"user","user")
             account = "user"
             wait(lambda: screen().rstrip().splitlines()[-1].startswith("user@kos:"), "user session")
 

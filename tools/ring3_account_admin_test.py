@@ -15,7 +15,7 @@ class Account:
         if mode=="gui-user":self.graphical_login_keys=("down","tab",*"user","ret")
     def prepare(self,disk,root):
         self.vga=root/"vga"
-        for binary in ("adduser","passwd"):
+        for binary in ("adduser","passwd","su","logout"):
             data=subprocess.check_output(["mtype","-i",str(disk),"::/bin/"+binary+".uelf"])
             assert data[:7]==b"\x7fELF\x01\x01\x01" and data[16:20]==b"\x02\0\x03\0"
         if self.mode=="foreign":
@@ -24,7 +24,8 @@ class Account:
                 if subprocess.run(["mdir","-i",str(disk),folder],capture_output=True).returncode:
                     subprocess.run(["mmd","-i",str(disk),folder],check=True)
             subprocess.run(["mcopy","-i",str(disk),str(probe),"::/home/users/0/adduser.uelf"],check=True)
-            subprocess.run(["mcopy","-o","-i",str(disk),str(probe),"::/bin/passwd.uelf"],check=True)
+            for binary in ("passwd","su","logout"):
+                subprocess.run(["mcopy","-o","-i",str(disk),str(probe),"::/bin/"+binary+".uelf"],check=True)
     def qemu_args(self,_):return []
     def exercise(self,shot,q,type_text,key):
         def screen():
@@ -36,16 +37,35 @@ class Account:
             see("root@kos:")
             if self.mode=="foreign":
                 send("run-kcc-user /home/users/0/adduser.uelf");see("UNGRANTED ACCOUNT ABI DENIED")
-                send("/bin/passwd.uelf");see("install matching /bin/passwd.uelf");return
+                send("/bin/passwd.uelf");see("install matching /bin/passwd.uelf")
+                for binary,args in (("su"," root"),("logout","")):
+                    wait(lambda:screen().rstrip().endswith("#"),"still root",30)
+                    send("/bin/"+binary+".uelf"+args);see("install matching /bin/"+binary+".uelf")
+                wait(lambda:screen().rstrip().endswith("#"),"still root",30)
+                return
             send("cat /etc/users.cfg");see("access denied")
             send("clear");wait(lambda:"access denied" not in screen(),"fresh root")
             send("adduser abandoned");see("New password:")
             type_text("cancelthis");key("esc");see("cancelled")
             assert "cancelthis" not in screen()
             create_account(send,screen,"accttest","hiddenfirst")
-            send("logout");see("KOS login:")
-            send("accttest");see("Password:")
-            send("hiddenfirst");see("accttest@kos:")
+            send("clear");wait(lambda:screen().splitlines()[0].startswith("root@kos:"),"fresh root")
+            send("su accttest extra");see("Usage: su NAME")
+            wait(lambda:screen().rstrip().endswith("#"),"legacy syntax denied")
+            send("clear");wait(lambda:screen().splitlines()[0].startswith("root@kos:"),"fresh root")
+            send("su accttest");see("Password:")
+            type_text("suinvalid")
+            assert "suinvalid" not in screen()
+            key("ret");see("Authentication failed")
+            wait(lambda:screen().rstrip().endswith("#"),"still root")
+            send("clear");wait(lambda:"Authentication failed" not in screen(),"fresh root")
+            send("su accttest");see("Password:")
+            type_text("cancelthis");key("esc");see("cancelled")
+            wait(lambda:screen().rstrip().endswith("#"),"still root after cancel")
+            send("clear");wait(lambda:"cancelled" not in screen(),"fresh root")
+            send("/bin/su.uelf accttest");see("Password:")
+            type_text("hiddenfirst");assert "hiddenfirst" not in screen()
+            key("ret");see("accttest@kos:")
             send("clear");wait(lambda:screen().splitlines()[0].startswith("accttest@kos:"),"fresh user prompt")
             send("adduser other");see("permission denied")
             send("clear");wait(lambda:"permission denied" not in screen(),"clear denial")
@@ -61,11 +81,27 @@ class Account:
             send("hiddensecond");see("Repeat password:")
             send("hiddensecond");see("Password updated")
             assert "hiddenfirst" not in screen() and "hiddensecond" not in screen()
-            send("logout");see("KOS login:")
+            send("clear");wait(lambda:screen().splitlines()[0].startswith("accttest@kos:"),"fresh user")
+            send("mkmq sessq");see("Created queue: sessq")
+            wait(lambda:screen().rstrip().endswith("$"),"queue created and prompt restored",30)
+            send("mkpipe sessp");see("Created pipe: sessp")
+            wait(lambda:screen().rstrip().endswith("$"),"pipe created and prompt restored",30)
+            send("cpuload 1 90");see("1 background threads for 90 s")
+            wait(lambda:screen().rstrip().endswith("$"),"worker created and prompt restored",30)
+            send("ps");see("Own Ring 3 processes | UID 1002 | count 2")
+            wait(lambda:screen().rstrip().endswith("$"),"worker visible in owning session",30)
+            send("/bin/logout.uelf");see("KOS login:")
             send("accttest");see("Password:")
             send("hiddenfirst");see("Login incorrect")
             send("accttest");see("Password:")
             send("hiddensecond");see("accttest@kos:")
+            send("clear");wait(lambda:screen().splitlines()[0].startswith("accttest@kos:"),"fresh relogin")
+            send("mqueues");see("Own session queues (Ring 3): 0/8")
+            wait(lambda:screen().rstrip().endswith("$"),"queue command returned",30)
+            send("pipes");see("Own session pipes (Ring 3): 0/8")
+            wait(lambda:screen().rstrip().endswith("$"),"pipe command returned",30)
+            send("ps");see("Own Ring 3 processes | UID 1002 | count 1")
+            wait(lambda:screen().rstrip().endswith("$"),"logged-out worker was retired",30)
             return
         user=self.mode=="gui-user";prompt="user@kos:/$ " if user else "root@kos:/# "
         def tab():
@@ -105,7 +141,7 @@ if __name__=="__main__":
             p=Path(work)
             run(iso,seed,mode.startswith("gui"),p,scenario=Account(mode))
             serial=(p/"serial.log").read_bytes()
-            assert all(s not in serial for s in (b"hiddenfirst",b"hiddensecond",b"guisecret",b"cancelthis",b"wrongold",b"notchanged"))
+            assert all(s not in serial for s in (b"hiddenfirst",b"hiddensecond",b"guisecret",b"cancelthis",b"wrongold",b"notchanged",b"suinvalid"))
             if mode=="text":
                 records=subprocess.check_output(["mtype","-i",str(p/"scratch.img"),"::/ETC/USERS.CFG"]).decode().splitlines()
                 assert len([r for r in records if r.startswith("accttest:")])==1

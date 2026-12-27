@@ -10,7 +10,7 @@ import tempfile
 import time
 
 sys.dont_write_bytecode = True
-from account_test_helpers import create_account
+from account_test_helpers import create_account, switch_account
 from context_menu_test import wait
 from shell_scrollback_test import FG, glyph_text_origin, run
 
@@ -216,8 +216,7 @@ class StatusProbe:
         elif self.mode == "rights":
             command("help portcheck", "Estado: Instalado /bin (Ring 3)")
             create_account(lambda line: (type_text(line), key("ret")), screen, 'helpcheck', 'labpass')
-            type_text("su helpcheck labpass")
-            key("ret")
+            switch_account(lambda line:(type_text(line),key("ret")),screen,"helpcheck","labpass")
             wait(lambda: "helpcheck@kos:" in screen(), "standard authenticated user", 20)
             time.sleep(0.5)
             type_text("help portcheck")

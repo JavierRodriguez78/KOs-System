@@ -9,7 +9,7 @@ import tempfile
 import time
 
 from browser_runtime_test import build
-from account_test_helpers import create_account
+from account_test_helpers import create_account, switch_account
 from context_menu_test import wait
 from ring3_net_gui_tabs import ProgressTabs
 from shell_scrollback_test import run, glyph_text_origin
@@ -56,7 +56,7 @@ class Scenario:
                  "ordinary root application has no TCP capability", 15)
             create_account(command, screen, 'netguest', 'labpass')
             wait(lambda: "User added" in screen(), "create disposable user", 10)
-            command("su netguest labpass")
+            switch_account(command,screen,"netguest","labpass")
             wait(lambda: "netguest@kos:" in screen(), "standard user prompt", 10)
             command("run-tcp-local-server /home/users/0/loc.uelf server")
             wait(lambda: "root foreground protected shell required" in screen(), "non-root grant denied", 15)

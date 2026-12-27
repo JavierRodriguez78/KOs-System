@@ -8,6 +8,7 @@ import tempfile
 import time
 
 sys.dont_write_bytecode = True
+from account_test_helpers import switch_account
 from context_menu_test import wait
 from shell_scrollback_test import (FG, TAB_ACCENT, TAB_WIDTH, ROOT_PROMPT,
     focused_terminal_input, glyph_text_origin, run, submit_terminal_command)
@@ -146,7 +147,7 @@ int main(void) {
             enter("cd /home/users/0")
             time.sleep(0.7)
             command("kcc-user --project -o rootonly.uelf ./args.c", "rootonly.uelf (", 60)
-            enter("su user user")
+            switch_account(enter,screen,"user","user")
             account = "user"
             wait(lambda: screen().rstrip().splitlines()[-1].startswith("user@kos:"),
                  "standard user prompt", 20)

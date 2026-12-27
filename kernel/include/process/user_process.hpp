@@ -25,6 +25,7 @@ namespace kos::process {
         }
         uint32_t pipe_epoch = 0; // authenticated session, never inherited from ELF
         uint32_t mq_epoch = 0; // independently authenticated queue session
+        uint32_t session_epoch = 0; // ownership only; never grants an IPC syscall
         int32_t terminal = -1;
         uint32_t terminal_window = 0;
         bool grant_stdin = false;
