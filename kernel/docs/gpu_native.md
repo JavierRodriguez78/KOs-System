@@ -95,3 +95,74 @@ Any one of these:
   memory, a channel, and a clear.
 
 Each would reopen #55 with a concrete card.
+
+## PCI and MMIO preparation (#300)
+
+The existing boot-time display scan now caches every type-0 PCI display
+controller it encounters (up to eight, with an explicit truncation
+indicator). The scan checks all 256 buses and avoids descriptor reads for
+absent slots. It runs in both console modes. It reads vendor/device,
+subsystem vendor/device, revision, BDF, class/interface and command
+state, and decodes each of the six memory/I/O BAR slots, including the
+upper half of a 64-bit BAR. No native GPU BAR, command register, MMIO or
+firmware is written; existing virtual GPU drivers retain their own paths.
+A known GPU is not a ready 3D device. The framebuffer and CPU fallback
+remain intact.
+
+The verified Ring 3 `gpuinfo` executable receives a bounded cached PCI
+inventory with redacted BAR kinds (including unassigned, invalid and
+above-4-GiB), not physical addresses, pointers, or a new syscall for
+configuration access. It does not expose an MMIO map or device handle.
+
+### Safe aperture contract
+
+`drivers/gpu/native_pci.hpp` separates raw PCI addresses from verified
+resource extents. A BAR value alone cannot identify its size. Do not
+perform the destructive sizing-by-write sequence on a live GPU driving
+the only display, nor infer a size from the gap to another BAR. The
+resource authority must confirm the assigned base, extent, exclusivity
+and lack of overlap with RAM, the boot framebuffer or other resources.
+Until a trusted resource source and platform mapper exist, **no native
+GPU MMIO is installed, not even read-only**.
+
+The preparatory mapper contract validates a power-of-two, aligned,
+non-wrapping verified memory extent, the register byte range, complete
+page boundaries and a page-aligned window limited to 64 KiB. It explicitly
+rejects I/O, legacy/invalid/unassigned BARs, unknown extents and any
+allocation above 4 GiB. KOs i386 currently uses non-PAE 32-bit physical
+page entries; a 64-bit BAR below 4 GiB is addressable, but a high BAR must
+wait for a wider physical-address implementation (x86_64 or a separately
+validated PAE design). No truncation. For a future approved register
+aperture, the adapter must reserve exclusively, check existing mappings
+and physical aliases, set supervisor-only/read-only PCD/PWT attributes,
+synchronize page tables and TLBs, and transactionally roll back only
+leased pages on failure/reset. This contract does not enable DMA, program
+the PCI command register, change scanout or touch a hardware register.
+The current production path intentionally does not instantiate a page
+mapper: a live resource authority and hardware validation remain required.
+
+### Physical host observation (27 December 2026)
+
+Read-only Windows CIM/PnP inventory on the available physical PC confirms
+NVIDIA GeForce GTX 1660 Ti, PCI `10de:2182`, subsystem `103c:8556`,
+revision `a1`. Its three OS-reported allocated memory ranges are 16,
+256 and 32 MiB, all wholly below 4 GiB. These are Windows resource
+observations, not verified BAR indices or resource extents supplied to
+KOs. No AMD display controller was reported; an AMD test card still
+needs to be selected. No firmware, video mode, PCI register or system
+setting was changed. Do not hard-code these observations as a KOs
+resource authority or claim KOs boot validation from Windows.
+
+The host tests exercise PCI decoding and the abstract exclusive page
+mapper (unknown/malformed/overflowing extents, high and low 64-bit BARs,
+page rounding, conflicts, partial map rollback, normal release).
+The existing Ring 3 GPU target passed on QEMU TCG with 1 and 4 vCPU:
+text, tampered/foreign binary denial and graphical CPU fallback (6/6).
+In both graphical cases foreign-window access was denied and resources
+returned to their original counts. Explicit display-only virtio-gpu
+also passed on both CPU counts (2/2); the device was not reported as
+3D-ready. The ISO and FAT32 seed built successfully. All tests used
+disposable images, not the physical disk. Native KOs boot and safe
+physical MMIO reads have **not** been demonstrated; #300 remains
+partially validated until these checks can be run on a safe physical
+test installation.

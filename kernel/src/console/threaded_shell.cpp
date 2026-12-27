@@ -374,7 +374,7 @@ void ThreadedShell::RunCommandLine() {
         TTY::Write("  threads        - List own Ring 3 threads\n");
         TTY::Write("  yield          - Yield this shell; /bin/yield.uelf yields a child\n");
         CommandRegistry::PrintHardwareDiagnosticsHelp();
-        TTY::Write("  gpuinfo        - virtio-gpu device and control queue\n");
+        TTY::Write("  gpuinfo        - PCI display inventory and virtio-gpu\n");
         TTY::Write("  gputri         - Window with a triangle drawn by the virtual GPU\n");
         TTY::Write("  gpuscene       - Depth and textures: virtual GPU and CPU side by side\n");
         TTY::Write("  gpucompute     - Matrix products: virtual GPU against CPU, timed\n");

@@ -22,6 +22,7 @@
 #include <kos/gpu_report.h>
 #include <ui/gpu_compute.hpp>
 #include <drivers/gpu/virtio_gpu.hpp>
+#include <graphics/gpu_accel.hpp>
 #include <process/cpu_adaptive_service.hpp>
 #include <process/cpu_admin_control.hpp>
 #include <kos/help_status.h>
@@ -1365,6 +1366,9 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
         namespace gpu=kos::drivers::gpu::virtio_gpu;
         if(gpu::VirtioGpuDriver::Query(&inventory.report->info)!=0)
             return failure("gpuinfo: inventory unavailable\n");
+        kos::gfx::gpu::DescribePciInventory([](void* ptr,const char* line){
+            kos_gpu_report_append(static_cast<kos_gpu_report_t*>(ptr),line);
+        },inventory.report);
         gpu::VirtioGpuDriver::Describe([](void* ptr,const char* line){
             kos_gpu_report_append(static_cast<kos_gpu_report_t*>(ptr),line);
         },inventory.report);

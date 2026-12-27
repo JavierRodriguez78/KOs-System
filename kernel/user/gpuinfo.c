@@ -5,7 +5,7 @@ static kos_gpu_report_t report;
 int main(void) {
     uint16_t cs;__asm__ volatile("movw %%cs,%0":"=r"(cs));if((cs&3)!=3)return 2;
     if(kos_argc()!=1) {
-        kos_printf("Usage: gpuinfo (read-only virtio-gpu inventory)\n");
+        kos_printf("Usage: gpuinfo (read-only PCI display and virtio-gpu inventory)\n");
         return 1;
     }
     int32_t result=kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION,KOS_SC_GPU_REPORT),
