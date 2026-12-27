@@ -56,7 +56,8 @@ static enum kind script_type(const char *v, uint32_t n, int has_type) {
 }
 
 void webjs_scan(struct webjs_page *page, const char *s, uint32_t n) {
-    page->found = page->skipped = page->ran = page->count = 0;
+    page->found = page->skipped = page->ran = page->count = page->next = 0;
+    page->waiting = page->opened = 0;
     page->result = KOS_WEB_SCRIPT_NONE;
     page->message[0] = 0;
     uint32_t i = 0;
@@ -72,7 +73,7 @@ void webjs_scan(struct webjs_page *page, const char *s, uint32_t n) {
         /* The attributes: src, and type */
         uint32_t p = i + 7;
         int has_src = 0, has_type = 0;
-        uint32_t type_at = 0, type_len = 0;
+        uint32_t type_at = 0, type_len = 0, src_at = 0, src_len = 0;
         while (p < n && s[p] != '>') {
             if (space((unsigned char)s[p]) || s[p] == '/') { ++p; continue; }
             const uint32_t name = p;
@@ -95,7 +96,11 @@ void webjs_scan(struct webjs_page *page, const char *s, uint32_t n) {
                     value_len = p - value;
                 }
             }
-            if (name_len == 3 && starts(s, n, name, "src")) has_src = 1;
+            if (name_len == 3 && starts(s, n, name, "src") && !has_src) {
+                has_src = 1;
+                src_at = value;
+                src_len = value_len;
+            }
             if (name_len == 4 && starts(s, n, name, "type") && !has_type) {
                 has_type = 1;
                 type_at = value;
@@ -110,14 +115,19 @@ void webjs_scan(struct webjs_page *page, const char *s, uint32_t n) {
             ++end;
         if (end >= n) return;                           /* cut short: not run */
         const enum kind kind = script_type(s + type_at, type_len, has_type);
-        if (kind == SKIPPED || (kind == CLASSIC && has_src)) ++page->skipped;
+        /* An external script (#172): its address, fetched when its turn comes */
+        while (src_len && space((unsigned char)s[src_at])) { ++src_at; --src_len; }
+        while (src_len && space((unsigned char)s[src_at + src_len - 1])) --src_len;
+        if (kind == SKIPPED || (kind == CLASSIC && has_src && (!src_len || src_len >= WEBJS_SRC_MAX)))
+            ++page->skipped;
         else if (kind == CLASSIC) {
             ++page->found;
             if (page->count < WEBJS_SCRIPTS_MAX) {
-                page->script[page->count].offset = body;
-                page->script[page->count].length = end - body;
+                page->script[page->count].offset = has_src ? src_at : body;
+                page->script[page->count].length = has_src ? src_len : end - body;
+                page->script[page->count].external = (uint8_t)has_src;
                 ++page->count;
-            } else ++page->skipped;
+            } else { --page->found; ++page->skipped; }
         }
         i = end + 8;
     }
@@ -165,7 +175,7 @@ static struct js_dom_effects fx;
 /* After a task: what it left, and whether the page's scripts go on */
 static void effects(struct webjs_page *page, enum js_page_result r, const char *message) {
     if (r == JS_PAGE_OK && fx.error[0]) note(page, JS_PAGE_THROWN, fx.error);   /* a listener's, reported once */
-    if (!note(page, r, message)) { page->live = 0; page->next_timer = -1; return; }
+    if (!note(page, r, message)) { page->live = page->opened = 0; page->next_timer = -1; return; }
     if (r != JS_PAGE_OK) return;
     page->next_timer = fx.next_timer;
     if (fx.focus >= 0) page->focus = fx.focus;
@@ -182,14 +192,66 @@ static void begin(struct webjs_page *page) {
     page->navigation[0] = 0;
 }
 
-void webjs_run(struct webjs_page *page, const char *html, int latin1, uint64_t utc_ms,
-               uint32_t (*monotonic_ms)(void), struct web_dom *dom, const char *url, char *scratch, uint32_t cap) {
-    page->live = 0;
+static const char *source;           /* the document the inline scripts are in */
+static int source_latin1;
+
+/* "script N" */
+static void script_name(char name[16], uint32_t i) {
+    static const char word[] = "script ";
+    uint32_t v = i + 1u, d = 0, t = 0;
+    char digits[4];
+    for (; word[d]; ++d) name[d] = word[d];
+    while (v && t < 4) { digits[t++] = (char)('0' + v % 10u); v /= 10u; }
+    while (t) name[d++] = digits[--t];
+    name[d] = 0;
+}
+
+/* Runs one script; 1 if the page's scripts go on */
+static int run_one(struct webjs_page *page, const char *text, uint32_t length, int latin1) {
+    char name[16], message[sizeof page->message];
+    script_name(name, page->next);
+    const enum js_page_result r = js_page_run(text, length, name, latin1 ? JS_PAGE_LATIN1 : 0, message, sizeof message);
+    if (r == JS_PAGE_OK) { ++page->ran; return 1; }
+    return note(page, r, message);
+}
+
+/* The scripts from page->next on, until an external one (its source is
+   fetched) or the end (DOMContentLoaded and load) */
+static int step(struct webjs_page *page) {
+    char message[sizeof page->message];
+    page->waiting = 0;
+    while (page->next < page->count) {
+        if (page->script[page->next].external) {
+            page->waiting = 1;
+            /* What the scripts so far asked for goes out while it loads */
+            if (page->opened) effects(page, js_dom_poll(&fx, message, sizeof message), message);
+            if (page->result == KOS_WEB_SCRIPT_TIME || page->result == KOS_WEB_SCRIPT_MEMORY ||
+                page->result == KOS_WEB_SCRIPT_BROKEN) { page->waiting = 0; page->opened = 0; return 0; }
+            return 1;
+        }
+        const int go = run_one(page, source + page->script[page->next].offset, page->script[page->next].length,
+                               source_latin1);
+        ++page->next;
+        if (!go) { page->opened = 0; return 0; }   /* nothing more runs on a stopped page */
+    }
+    if (!page->opened) return 0;
+    /* DOMContentLoaded and load; from then on, events and timers */
+    page->live = 1;
+    effects(page, js_dom_ready(&fx, message, sizeof message), message);
+    return 0;
+}
+
+int webjs_start(struct webjs_page *page, const char *html, int latin1, uint64_t utc_ms,
+                uint32_t (*monotonic_ms)(void), struct web_dom *dom, const char *url, char *scratch, uint32_t cap) {
+    page->live = page->opened = page->waiting = 0;
     page->next_timer = -1;
+    page->next = 0;
     page->dom = dom;
     begin(page);
-    if (!page->count) return;
+    if (!page->count) return 0;
     page->result = KOS_WEB_SCRIPT_NONE;              /* no longer pending */
+    source = html;
+    source_latin1 = latin1;
     clock_ms = monotonic_ms;
     load_utc_ms = utc_ms;
     loaded_at = monotonic_ms();
@@ -197,38 +259,48 @@ void webjs_run(struct webjs_page *page, const char *html, int latin1, uint64_t u
     if (js_page_open(&limits) != 0) {
         page->result = KOS_WEB_SCRIPT_BROKEN;
         copy_message(page, "the script engine could not start");
-        return;
+        return 0;
     }
     char message[sizeof page->message];
     /* The page's DOM first: its scripts find document ready to use */
-    int with_dom = 0;
     if (dom && scratch) {
         const uint32_t n = webdom_records(dom, scratch, cap);
         const enum js_page_result r = n || dom->count <= 1
             ? js_dom_open(scratch, n, url, WEB_DOM_NODE_MAX, WEB_DOM_DEPTH_MAX, take, page, &fx, message, sizeof message)
             : JS_PAGE_BROKEN;
         if (r == JS_PAGE_BROKEN && !n) copy_message(page, "the page's DOM did not fit");
-        with_dom = r == JS_PAGE_OK;
-        if (!with_dom && !note(page, r, message)) return;
+        page->opened = r == JS_PAGE_OK;
+        if (!page->opened && !note(page, r, message)) return 0;
     }
-    for (uint32_t i = 0; i < page->count; ++i) {
-        char name[16] = "script ";
-        uint32_t v = i + 1u, d = 7;
-        char digits[4];
-        int t = 0;
-        while (v && t < 4) { digits[t++] = (char)('0' + v % 10u); v /= 10u; }
-        while (t) name[d++] = digits[--t];
-        name[d] = 0;
-        const enum js_page_result r = js_page_run(html + page->script[i].offset, page->script[i].length, name,
-                                                  latin1 ? JS_PAGE_LATIN1 : 0, message, sizeof message);
-        if (r == JS_PAGE_OK) { ++page->ran; continue; }
-        if (!note(page, r, message)) return;            /* nothing more runs on a stopped page */
-    }
-    if (!with_dom) return;
-    /* DOMContentLoaded and load; from then on, events and timers */
-    page->live = 1;
-    effects(page, js_dom_ready(&fx, message, sizeof message), message);
+    return step(page);
     /* The engine stays as it is: the process ends with the page */
+}
+
+int webjs_external(struct webjs_page *page, const char *text, uint32_t length, int latin1) {
+    begin(page);
+    if (!page->waiting || page->next >= page->count) return 0;
+    if (text) run_one(page, text, length, latin1);
+    else { --page->found; ++page->skipped; }       /* it did not load: counted as not run */
+    const int stopped = page->result == KOS_WEB_SCRIPT_TIME || page->result == KOS_WEB_SCRIPT_MEMORY ||
+                        page->result == KOS_WEB_SCRIPT_BROKEN;
+    ++page->next;
+    if (stopped) { page->waiting = 0; page->opened = 0; return 0; }
+    return step(page);
+}
+
+void webjs_run(struct webjs_page *page, const char *html, int latin1, uint64_t utc_ms,
+               uint32_t (*monotonic_ms)(void), struct web_dom *dom, const char *url, char *scratch, uint32_t cap) {
+    /* No network here: external scripts count as not loaded */
+    for (int more = webjs_start(page, html, latin1, utc_ms, monotonic_ms, dom, url, scratch, cap); more;
+         more = webjs_external(page, 0, 0, 0)) {}
+}
+
+int webjs_fetched(struct webjs_page *page, uint32_t id, const struct js_dom_response *response) {
+    begin(page);
+    if (!page->opened) return 0;
+    char message[sizeof page->message];
+    effects(page, js_dom_fetched(id, response, &fx, message, sizeof message), message);
+    return 1;
 }
 
 int webjs_click(struct webjs_page *page, uint32_t node, int32_t x, int32_t y) {

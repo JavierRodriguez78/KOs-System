@@ -25,6 +25,10 @@ enum js_page_result js_dom_click(uint32_t n, int32_t x, int32_t y, int *f, struc
 { (void)n; (void)x; (void)y; (void)f; (void)o; (void)m; (void)c; return JS_PAGE_BROKEN; }
 enum js_page_result js_dom_key(uint32_t n, const char *k, unsigned mo, int *f, struct js_dom_effects *o, char *m, uint32_t c)
 { (void)n; (void)k; (void)mo; (void)f; (void)o; (void)m; (void)c; return JS_PAGE_BROKEN; }
+enum js_page_result js_dom_poll(struct js_dom_effects *o, char *m, uint32_t c)
+{ (void)o; (void)m; (void)c; return JS_PAGE_OK; }
+enum js_page_result js_dom_fetched(uint32_t id, const struct js_dom_response *r, struct js_dom_effects *o, char *m, uint32_t c)
+{ (void)id; (void)r; (void)o; (void)m; (void)c; return JS_PAGE_OK; }
 void js_dom_focus(uint32_t n) { (void)n; }
 void js_dom_view(int32_t w, int32_t h) { (void)w; (void)h; }
 uint32_t webdom_records(const struct web_dom *d, char *o, uint32_t c) { (void)d; (void)o; (void)c; return 0; }
@@ -45,12 +49,17 @@ int main(void) {
     const char *a = "<p>x</p><script>one()</script><SCRIPT type='text/javascript'>two()</SCRIPT >";
     scan(a);
     CHECK(page.found == 2 && page.skipped == 0 && script_is(a, 0, "one()") && script_is(a, 1, "two()"));
-    /* External, module and data blocks; a comment hides a script */
+    /* External (#172: its src, fetched in turn), module and data blocks; a comment hides a script */
     const char *b = "<script src=x.js>ignored()</script><script type=module>m()</script>"
                     "<script type=application/json>{}</script><!-- <script>hidden()</script> -->"
                     "<script type=\"\">empty_type()</script><script language=javascript nomodule>legacy()</script>";
     scan(b);
-    CHECK(page.found == 2 && page.skipped == 2 && script_is(b, 0, "empty_type()") && script_is(b, 1, "legacy()"));
+    CHECK(page.found == 3 && page.skipped == 1 && script_is(b, 0, "x.js") && page.script[0].external &&
+          script_is(b, 1, "empty_type()") && !page.script[1].external && script_is(b, 2, "legacy()"));
+    /* src trimmed; an empty one is not run */
+    const char *e = "<script src=' /a.js?x=1&amp;y=2 '></script><script src=\"\"></script><script src></script>";
+    scan(e);
+    CHECK(page.found == 1 && page.skipped == 2 && script_is(e, 0, "/a.js?x=1&amp;y=2") && page.script[0].external);
     /* The text runs to the first </script>, even inside a string; > inside a quoted attribute */
     const char *c = "<script data-x='a>b'>var s = '</scrip'; var t = 1;</script><scripts>no()</scripts>";
     scan(c);
@@ -65,7 +74,7 @@ int main(void) {
     many[0] = 0;
     for (unsigned i = 0; i < WEBJS_SCRIPTS_MAX + 3; ++i) strcat(many, "<script>x</script>");
     scan(many);
-    CHECK(page.found == WEBJS_SCRIPTS_MAX + 3 && page.count == WEBJS_SCRIPTS_MAX && page.skipped == 3);
+    CHECK(page.found == WEBJS_SCRIPTS_MAX && page.count == WEBJS_SCRIPTS_MAX && page.skipped == 3);
     CHECK(page.result == KOS_WEB_SCRIPT_NONE);
     /* The engine failing to start is reported, not hidden */
     webjs_run(&page, many, 0, 0, clock_ms, 0, "kos:/test", 0, 0);

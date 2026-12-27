@@ -9,9 +9,15 @@
  *   KEY ID KEY    a key on that element (- for the body): "a", "Enter", "Space"
  *   WAIT MS       the clock moves MS on; the timers due run
  *   FOCUS ID      the renderer's focus
- * After each, stdout gets one line: "STATE result=N live=N rebuilt=N focus=ID
- * flags=N nav=ADDRESS timer=MS msg=TEXT", then "DOM " and the renderer's DOM
- * as HTML. */
+ *   URL ADDRESS   the next PAGE's address (kos:/test by default)
+ *   FILE ADDRESS STATUS TYPE LENGTH, then LENGTH bytes: what the "browser"
+ *                 answers for that address, as the page wrote it (#172);
+ *                 an address with no FILE is refused as another origin
+ *   SERVE         answer the page's fetches asked so far, in order
+ * External scripts are answered as soon as their turn comes. After each
+ * command, stdout gets one line: "STATE result=N live=N rebuilt=N focus=ID
+ * flags=N nav=ADDRESS timer=MS ran=N found=N skipped=N asked=N cancelled=N
+ * msg=TEXT", then "DOM " and the renderer's DOM as HTML. */
 #include <lib/libc/stdint.h>
 #include <lib/libc/string.h>
 #include <kos/web_render_ipc.h>
@@ -70,6 +76,66 @@ static struct webjs_page js;
 static char html[WEB_DOM_INPUT_MAX];
 static char scratch[WEB_DOM_INPUT_MAX];
 static int flags;
+static char page_url[256] = "kos:/test";
+
+/* The "browser": its answers, and the fetches waiting for one */
+static struct { char url[128], type[64]; uint32_t status, offset, length; } files[16];
+static uint32_t file_count;
+static char file_data[1u << 18];
+static uint32_t file_used;
+static struct { uint32_t id; char url[128]; } asked[32];
+static uint32_t asked_count, asked_total, cancelled_total;
+
+static void copy_text(char *out, uint32_t cap, const char *s, uint32_t n) {
+    if (n >= cap) n = cap - 1u;
+    memcpy(out, s, n);
+    out[n] = 0;
+}
+static int file_for(const char *url, uint32_t n) {
+    for (uint32_t i = 0; i < file_count; ++i)
+        if (strlen(files[i].url) == n && !memcmp(files[i].url, url, n)) return (int)i;
+    return -1;
+}
+static void page_fetch(void *ctx, uint32_t id, const char *url, uint32_t n) {
+    (void)ctx;
+    if (!url) {
+        ++cancelled_total;
+        for (uint32_t i = 0; i < asked_count; ++i)
+            if (asked[i].id == id) { asked[i] = asked[--asked_count]; break; }
+        return;
+    }
+    ++asked_total;
+    if (asked_count == sizeof asked / sizeof *asked) return;
+    asked[asked_count].id = id;
+    copy_text(asked[asked_count++].url, sizeof asked[0].url, url, n);
+}
+static void serve_scripts(void) {
+    while (js.waiting) {
+        const int f = file_for(html + js.script[js.next].offset, js.script[js.next].length);
+        const int good = f >= 0 && files[f].status >= 200 && files[f].status < 300;
+        webjs_external(&js, good ? file_data + files[f].offset : 0, good ? files[f].length : 0, 0);
+    }
+}
+static void serve(void) {
+    const uint32_t n = asked_count;
+    static struct { uint32_t id; char url[128]; } now[32];
+    memcpy(now, asked, sizeof now);
+    asked_count = 0;
+    for (uint32_t i = 0; i < n; ++i) {
+        const int f = file_for(now[i].url, (uint32_t)strlen(now[i].url));
+        struct js_dom_response r = {"blocked: not the page's origin (another origin)", 0, 0, 0, 0, 0, 0, 0};
+        if (f >= 0) {
+            r.failure = 0;
+            r.status = files[f].status;
+            r.redirected = 0;
+            r.url = files[f].url;
+            r.type = files[f].type;
+            r.body = file_data + files[f].offset;
+            r.length = files[f].length;
+        }
+        webjs_fetched(&js, now[i].id, &r);
+    }
+}
 
 /* The node with this id attribute, 0 for none */
 static uint32_t find(const char *id) {
@@ -108,6 +174,10 @@ static void report(void) {
     outs(" nav="); outs(js.navigation);
     outs(" timer="); outn(js.next_timer < 0 ? -1 : js.next_timer - (int64_t)clock_ms());
     outs(" ran="); outn(js.ran);
+    outs(" found="); outn(js.found);
+    outs(" skipped="); outn(js.skipped);
+    outs(" asked="); outn(asked_total);
+    outs(" cancelled="); outn(cancelled_total);
     outs(" msg="); outs(js.message);
     outs("\nDOM ");
     if (dom.count) dump_node(1);
@@ -155,7 +225,32 @@ static int main_c(void) {
             webjs_scan(&js, html, length);
             webjs_focus(0);
             webjs_view(800, 600);
-            webjs_run(&js, html, 0, 1798243200000ull, clock_ms, &dom, "kos:/test", scratch, sizeof scratch);
+            js_dom_set_fetch(page_fetch, 0);
+            if (webjs_start(&js, html, 0, 1798243200000ull, clock_ms, &dom, page_url, scratch, sizeof scratch))
+                serve_scripts();
+        } else if (!strcmp(cmd, "URL")) {
+            const char *u = word(&p);
+            copy_text(page_url, sizeof page_url, u, (uint32_t)strlen(u));
+            continue;
+        } else if (!strcmp(cmd, "FILE")) {
+            if (file_count == sizeof files / sizeof *files) fatal("too many files");
+            const char *u = word(&p);
+            copy_text(files[file_count].url, sizeof files[0].url, u, (uint32_t)strlen(u));
+            files[file_count].status = number(word(&p));
+            const char *t = word(&p);
+            copy_text(files[file_count].type, sizeof files[0].type, strcmp(t, "-") ? t : "", strcmp(t, "-") ? (uint32_t)strlen(t) : 0);
+            const uint32_t length = number(word(&p));
+            if (length > sizeof file_data - file_used) fatal("files too large");
+            for (uint32_t i = 0; i < length; ++i) {
+                if ((c = in_byte()) < 0) fatal("truncated file");
+                file_data[file_used + i] = (char)c;
+            }
+            files[file_count].offset = file_used;
+            files[file_count++].length = length;
+            file_used += length;
+            continue;
+        } else if (!strcmp(cmd, "SERVE")) {
+            serve();
         } else if (!strcmp(cmd, "CLICK")) {
             const char *id = word(&p);
             flags = webjs_click(&js, strcmp(id, "-") ? find(id) : 0, 10, 20);

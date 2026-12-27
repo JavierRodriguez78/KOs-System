@@ -103,3 +103,57 @@ jobs:
         uses: ./.github/actions/ci-evidence
         with:
           name: ci-evidence-web-renderer
+
+  # A web page's own scripts and fetches between two origins (#172,
+  # kernel/docs/browser-fetch.md): the lab build lets the browser reach two
+  # QEMU fixtures; the normal image never reaches the local network
+  page-fetch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Start CI phase budget
+        run: |
+          echo "KOS_CI_EVIDENCE_DIR=$RUNNER_TEMP/kos-ci-evidence" >> "$GITHUB_ENV"
+          echo "KOS_CI_JOB_DEADLINE=$(($(date +%s)+2460))" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/qemu-deps
+        timeout-minutes: 12
+        with:
+          artifact: ${{ inputs.shared_dependencies && 'kos-apt-base' || '' }}
+      - name: Restore compiler cache
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: ./.github/actions/compile-cache
+        with:
+          profile: web-fetch
+      - name: Egress policy and two-origin QEMU fixture
+        env:
+          KOS_QEMU_ACCEL: tcg
+        run: |
+          set -o pipefail
+          python3 -B tools/ci_phase.py build host-compile --limit 1m -- python3 -B tools/ci_compile.py g++ -std=c++17 -Wall -Wextra -Werror -I kernel/include tools/tests/browser_egress_test.cpp -o "$RUNNER_TEMP/browser-egress"
+          python3 -B tools/ci_phase.py test host-test --limit 1m -- "$RUNNER_TEMP/browser-egress"
+          python3 -B tools/ci_phase.py build host-compile --limit 1m -- python3 -B tools/ci_compile.py g++ -std=c++17 -Wall -Wextra -Werror -DKOS_WEB_FETCH_LAB -I kernel/include tools/tests/browser_egress_test.cpp -o "$RUNNER_TEMP/browser-egress-lab"
+          python3 -B tools/ci_phase.py test host-test --limit 1m -- "$RUNNER_TEMP/browser-egress-lab"
+          python3 -B tools/ci_phase.py configure cmake --limit 2m -- cmake -S . -B "$RUNNER_TEMP/kos-fetch" -DKOS_WEB_FETCH_LAB=ON
+          python3 -B tools/ci_phase.py build cmake --limit 6m -- cmake --build "$RUNNER_TEMP/kos-fetch" --parallel 4 --target iso diskimg
+          python3 -B tools/ci_phase.py test browser_fetch_test --limit 10m -- python3 -B tools/browser_fetch_test.py "$RUNNER_TEMP/kos-fetch/mykernel.iso" "$RUNNER_TEMP/kos-fetch/images/kos-seed.img" | tee "$RUNNER_TEMP/fetch-qemu.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fetch-qemu-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/fetch-qemu.log
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Compiler cache statistics and save
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: ./.github/actions/compile-cache-finish
+      - name: Publish CI phase evidence
+        if: always()
+        timeout-minutes: 3
+        uses: ./.github/actions/ci-evidence
+        with:
+          name: ci-evidence-web-fetch

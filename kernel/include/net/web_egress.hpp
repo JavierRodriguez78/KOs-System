@@ -75,9 +75,20 @@ constexpr bool WhoisPacket(const uint8_t* b, unsigned len, uint32_t local, uint3
 // gateway: never the local network, private, loopback or reserved ranges,
 // so a page cannot reach the LAN. DNS answers are checked here as well,
 // when the browser connects (no rebinding to a private address).
+// The #172 lab build only (KOS_WEB_FETCH_LAB, never the normal image): two
+// QEMU guestfwd fixtures on the local network, 10.0.2.100 and 10.0.2.101
+// port 80, stand in for two web origins (tools/browser_fetch_test.py).
+#ifdef KOS_WEB_FETCH_LAB
+constexpr bool BrowserFixture(uint32_t ip, uint32_t port, uint32_t local, uint32_t mask) {
+    return port == 80 && (ip == 0x0a000264u || ip == 0x0a000265u) && ip != local &&
+           (ip & mask) == (local & mask);
+}
+#else
+constexpr bool BrowserFixture(uint32_t, uint32_t, uint32_t, uint32_t) { return false; }
+#endif
 constexpr bool BrowserEndpoint(uint32_t ip, uint32_t port, uint32_t local, uint32_t mask, uint32_t gateway) {
-    return (port == 80 || port == 443) && gateway && WhoisPublic(ip) && (ip & mask) != (local & mask) &&
-           WebRoute(ip, local, mask, gateway);
+    return ((port == 80 || port == 443) && gateway && WhoisPublic(ip) && (ip & mask) != (local & mask) &&
+            WebRoute(ip, local, mask, gateway)) || BrowserFixture(ip, port, local, mask);
 }
 constexpr bool BrowserPacket(const uint8_t* b, unsigned len, uint32_t local, uint32_t mask,
                              uint32_t gateway, bool outgoing) {

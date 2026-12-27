@@ -22,12 +22,14 @@ table, not by opening files. Its built-in HTML and CSS are drawn by the
 the network ([browser-https.md](browser-https.md)). Filesystem URLs and unknown
 pages are rejected. The bundled pages' scripts run in the page's renderer,
 with the language and the page's DOM, events and timers, in bounded time
-and memory: see [JavaScript](browser-js.md). Web pages' scripts are
-counted, not run.
+and memory: see [JavaScript](browser-js.md). Web pages run theirs too,
+and load scripts and data from their own origin only ([fetch](browser-fetch.md));
+the built-in pages fetch nothing.
 
 Click links and toolbar buttons or use **Tab / Shift+Tab** and **Enter**.
 **Ctrl+L** clears and focuses the address; **Alt+Left / Alt+Right** walks
-the existing history. **F5** reloads and **Esc** stops pending navigation.
+the existing history. **F5** reloads and **Esc** stops pending navigation
+(on a loaded web page, its scripts' requests).
 Scroll with **Page Up / Page Down**, the arrow keys outside the address bar,
 or the side arrows. **F6** changes the internal viewport width and
 reflows the text. The graphics ABI does not expose a mouse wheel or a

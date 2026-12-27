@@ -1,6 +1,7 @@
 #ifndef KOS_BROWSER_NET_H
 #define KOS_BROWSER_NET_H
-/* KOs Browser's network (#171, phase 1): one document at a time, fetched
+/* KOs Browser's network (#171, phase 1): one document (or one of a page's
+   own requests, #172) at a time, fetched
    over the TCP broker with the browser's own DNS. https:// runs TLS 1.3
    through web_tls.c in strict mode against Mozilla's root store (KCA2,
    pinned by web_roots.h); a failure never falls back to plain HTTP.
@@ -41,10 +42,15 @@ void browser_net_cancel(void);
 /* Unix milliseconds for a page's Date: trusted UTC, else the RTC, else 0 */
 uint64_t browser_utc_ms(void);
 const struct browser_net_page *browser_net_page(void);
+/* The address being fetched (after the redirects followed) */
+const struct web_url *browser_net_url(void);
 /* After DONE with a 3xx status: the redirect's target, checked by web_url's
    policy (never from https to http, at most WEB_URL_MAX_REDIRECTS). document
    is the navigation's first URL; hops counts redirects followed. Zero, or
    a web_http_result. */
 int browser_net_redirect(const struct web_url *document, unsigned hops, struct web_url *out);
+/* The same for a page's own request (#172): document is the page's
+   address, and the target must keep its origin (WEB_URL_RESOURCE_REDIRECT) */
+int browser_net_resource_redirect(const struct web_url *document, unsigned hops, struct web_url *out);
 
 #endif
