@@ -8,6 +8,8 @@
 #include <lib/stdio.hpp>
 #include <lib/serial.hpp>
 #include <memory/heap.hpp>
+#include <memory/paging.hpp>
+#include <process/timer.hpp>
 #include <memory/uaccess.hpp>
 #include <kos/web_render_ipc.h>
 #include <kos/web_renderer.h>
@@ -38,6 +40,19 @@ struct Queue {
 
 enum class State : uint8_t { Idle, Requested, Running, Failed };
 
+// One document's measurements (#173, kernel/docs/browser-maintenance.md),
+// in PIT ticks: reported on the serial line when its renderer stops
+struct Metrics {
+    uint32_t generation = 0;
+    uint32_t opened = 0;        // the browser's OPEN
+    uint32_t first_frame = 0;   // the renderer's first frame
+    uint32_t frame_cpu = 0;     // the renderer's CPU ticks at that frame
+    uint32_t left = 0;          // the browser left it (next OPEN, or ended)
+    uint32_t peak_kib = 0;      // the renderer's memory at its frames
+    bool painted = false;
+    bool started = false;       // Pump started its renderer
+};
+
 struct Channel {
     uint32_t owner = 0;        // the browser's task, 0: free
     uint32_t generation = 0;   // the current document
@@ -47,6 +62,8 @@ struct Channel {
     uint32_t* frame = nullptr; // kFrameBytes, kept for the next browser
     uint32_t frame_w = 0, frame_h = 0, frame_seq = 0;
     bool frame_ready = false;
+    Metrics metrics;           // the current document
+    Metrics replaced;          // the previous one, until Pump collects its renderer
 };
 
 Channel channels[kChannels];
@@ -114,7 +131,7 @@ int32_t pop(Queue& q, uint32_t user, uint32_t capacity, uint32_t generation) {
 int32_t browser_call(Scheduler& scheduler, uint32_t self, uint32_t op, uint32_t a, uint32_t b, uint32_t c) {
     if (op == KOS_SC_WEB_IPC_OPEN) {
         if (a || b || c) return KOS_SC_E_ARGUMENT;
-        uint32_t generation;
+        uint32_t generation, old = 0;
         {
             Guard g;
             Channel* ch = owned_by(self);
@@ -126,8 +143,20 @@ int32_t browser_call(Scheduler& scheduler, uint32_t self, uint32_t op, uint32_t 
             ch->generation = generation = last_generation;
             ch->state = State::Requested;
             reset(*ch);
+            // A document that never got a renderer has nothing to report
+            if (ch->metrics.started) {
+                ch->replaced = ch->metrics;
+                ch->replaced.left = PIT::TickCount();
+                old = ch->renderer;
+            }
+            ch->metrics = Metrics{};
+            ch->metrics.generation = generation;
+            ch->metrics.opened = PIT::TickCount();
         }
-        // Its launcher starts the renderer (Pump); the old one is stopped there
+        // The page left stops now, on the browser's own time: its launcher,
+        // which collects it and starts the next renderer (Pump), shares
+        // CPU 0 with the desktop and may run only some ticks later
+        if (old) (void)scheduler.StopWebRenderer(old);
         if (!scheduler.RequestWebRenderer()) return KOS_SC_E_ACCESS;
         return (int32_t)generation;
     }
@@ -188,6 +217,13 @@ int32_t renderer_call(uint32_t generation, uint32_t index,
         copy(ch.frame, reinterpret_cast<const void*>(a), w * h * 4u);
         ch.frame_w = w; ch.frame_h = h; ch.frame_seq = c;
         ch.frame_ready = true;
+        if (!ch.metrics.painted) {
+            // The caller is the renderer's thread
+            ch.metrics.painted = true;
+            ch.metrics.first_frame = PIT::TickCount();
+            auto* self = g_scheduler ? g_scheduler->GetCurrentTask() : nullptr;
+            ch.metrics.frame_cpu = self ? self->total_runtime : 0;
+        }
         return KOS_SC_OK;
     }
     default: return KOS_SC_E_ACCESS;
@@ -201,6 +237,53 @@ void stop(Scheduler& scheduler, uint32_t renderer) {
     scheduler.KillTask(renderer);
     for (uint32_t i = 0; i < 500 && scheduler.IsAlive(renderer); ++i) scheduler.SleepTask(scheduler.GetCurrentTask()->task_id, 10);
     if (!scheduler.IsAlive(renderer)) scheduler.AbandonUserCompletion(renderer);
+}
+
+uint32_t ms(uint32_t ticks) {
+    const uint32_t hz = PIT::GetFrequency();
+    return hz ? (uint32_t)((uint64_t)ticks * 1000u / hz) : 0;
+}
+
+uint32_t kib(Scheduler& scheduler, uint32_t task, uint32_t* cpu = nullptr, uint32_t* end = nullptr) {
+    uint32_t runtime = 0, pd = 0;
+    if (!scheduler.GetTaskUsage(task, runtime, pd, end)) return 0;
+    if (cpu) *cpu = runtime;
+    return pd ? kos::memory::AddressSpace::ProgramPages(pd) * 4u : 0;
+}
+
+// Collect a document's renderer and log what it cost: time to its first
+// frame, the private memory of the renderer (the most seen, at its frames
+// or now) and of the browser (pages mapped in their program windows), the
+// channel's kernel buffers, the renderer's CPU time before and after that
+// frame, the time from the browser leaving the document to the renderer's
+// end (0 if it had ended by itself before; the scheduler notes when, see
+// Scheduler::NoteEndLocked) and how long the launcher took to get there.
+// browser = 0 once the browser has ended.
+void stop_measured(Scheduler& scheduler, uint32_t renderer, const Metrics& m, uint32_t browser) {
+    if (!renderer) return;
+    const uint32_t pumped = PIT::TickCount();
+    uint32_t cpu = m.frame_cpu, end = 0;
+    uint32_t renderer_kib = kib(scheduler, renderer, &cpu, &end);
+    if (renderer_kib < m.peak_kib) renderer_kib = m.peak_kib;
+    const uint32_t browser_kib = browser ? kib(scheduler, browser) : 0;
+    const uint32_t channel_kib = (2u * KOS_WEB_IPC_SLOTS * kMessage + kFrameBytes) / 1024u;
+    const uint32_t ended = m.left ? m.left : pumped;
+    stop(scheduler, renderer);
+    // Still running when the launcher came (it never should): until now
+    if (!end) end = PIT::TickCount();
+    const uint32_t stop_ticks = (int32_t)(end - ended) > 0 ? end - ended : 0u;
+    const uint32_t launcher_ticks = (int32_t)(pumped - ended) > 0 ? pumped - ended : 0u;
+    char first[16] = "none";
+    if (m.painted) kos::sys::snprintf(first, sizeof(first), "%u", ms(m.first_frame - m.opened));
+    const uint32_t after = m.painted && cpu >= m.frame_cpu ? cpu - m.frame_cpu : 0;
+    char line[256];
+    kos::sys::snprintf(line, sizeof(line),
+        "web: metrics document %u: first frame %s ms, renderer %u KiB, browser %u KiB, channel %u KiB, "
+        "cpu %u ms, after first frame %u of %u ms, stop %u ms (launcher %u ms)\n",
+        m.generation, first, renderer_kib, browser_kib, channel_kib, ms(cpu),
+        ms(after), m.painted && (int32_t)(ended - m.first_frame) > 0 ? ms(ended - m.first_frame) : 0u,
+        ms(stop_ticks), ms(launcher_ticks));
+    kos::lib::serial_write(line);
 }
 
 bool buffers(Channel& c) {
@@ -217,8 +300,21 @@ int32_t Dispatch(uint32_t op, uint32_t a, uint32_t b, uint32_t c) {
     uint32_t self = 0, generation = 0, index = 0;
     switch (scheduler->GetWebIpcRole(self, generation, index)) {
     case WebIpcRole::Browser: return browser_call(*scheduler, self, op, a, b, c);
-    case WebIpcRole::Renderer:
-        return op == KOS_SC_WEB_IPC_OPEN ? KOS_SC_E_ACCESS : renderer_call(generation, index, op, a, b, c);
+    case WebIpcRole::Renderer: {
+        if (op == KOS_SC_WEB_IPC_OPEN) return KOS_SC_E_ACCESS;
+        const int32_t r = renderer_call(generation, index, op, a, b, c);
+        if (r == KOS_SC_OK && op == KOS_SC_WEB_IPC_FRAME) {
+            // The renderer's memory as it presents: its peak for the metrics,
+            // should it have ended by the time it is stopped
+            auto* self = scheduler->GetCurrentTask();
+            const uint32_t now_kib = self && self->page_dir
+                ? kos::memory::AddressSpace::ProgramPages(self->page_dir) * 4u : 0;
+            Guard g;
+            Channel& ch = channels[index];
+            if (ch.generation == generation && now_kib > ch.metrics.peak_kib) ch.metrics.peak_kib = now_kib;
+        }
+        return r;
+    }
     default: return KOS_SC_E_ACCESS;
     }
 }
@@ -226,6 +322,7 @@ int32_t Dispatch(uint32_t op, uint32_t a, uint32_t b, uint32_t c) {
 void Pump(Scheduler& scheduler, uint32_t browser) {
     if (!scheduler.TakeWebRendererRequest(browser)) return;
     uint32_t old = 0, generation = 0, index = 0;
+    Metrics replaced;
     Channel* ch = nullptr;
     {
         Guard g;
@@ -234,9 +331,11 @@ void Pump(Scheduler& scheduler, uint32_t browser) {
         old = ch->renderer;
         ch->renderer = 0;
         generation = ch->generation;
+        replaced = ch->replaced;
+        ch->replaced = Metrics{};
         index = (uint32_t)(ch - channels);
     }
-    stop(scheduler, old);
+    stop_measured(scheduler, old, replaced, browser);
     uint32_t child = 0;
     if (buffers(*ch)) {
         Cpu0Scope cpu0;
@@ -266,24 +365,31 @@ void Pump(Scheduler& scheduler, uint32_t browser) {
         else {
             ch->renderer = child;
             // A newer document asked meanwhile: the next Pump replaces this one
-            if (ch->generation == generation) ch->state = child ? State::Running : State::Failed;
+            if (ch->generation == generation) {
+                ch->state = child ? State::Running : State::Failed;
+                ch->metrics.started = child != 0;
+            }
         }
     }
     if (orphan) stop(scheduler, child);
 }
 
-void Close(Scheduler& scheduler, uint32_t browser) {
+void Close(Scheduler& scheduler, uint32_t browser, uint32_t ended) {
     uint32_t renderer = 0;
+    Metrics metrics;
     {
         Guard g;
         Channel* ch = owned_by(browser);
         if (!ch) return;
         renderer = ch->renderer;
+        metrics = ch->metrics;
+        // Measured from the browser's end, not from its launcher's wake
+        metrics.left = ended ? ended : PIT::TickCount();
         ch->owner = 0;
         ch->renderer = 0;
         ch->state = State::Idle;
         reset(*ch);
     }
-    stop(scheduler, renderer);
+    stop_measured(scheduler, renderer, metrics, 0);
 }
 } // namespace kos::process::web_ipc

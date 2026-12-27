@@ -97,10 +97,32 @@ int main(void){
     assert(start(&f,WEB_HTTP_GET,"http://example.test/",64)==WEB_HTTP_MORE);assert(finish()==WEB_HTTP_TRANSPORT);++count;
     f=(fixture){.input="HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\nbad",.fragment=512};f.len=strlen(f.input);
     assert(start(&f,WEB_HTTP_GET,"http://example.test/",64)==WEB_HTTP_MORE);assert(finish()==WEB_HTTP_INVALID);++count;
-    char big[9000];memset(big,'x',sizeof(big));
-    const char prefix[]="HTTP/1.1 200 OK\r\nX: ";
-    memcpy(big,prefix,sizeof(prefix)-1);big[sizeof(big)-1]=0;
+    static char big[WEB_HTTP_HEADER_MAX+4096];
+    /* #174: a long field the client does not read goes by unread... */
+    size_t at=(size_t)snprintf(big,sizeof(big),"HTTP/1.1 200 OK\r\nContent-Security-Policy: ");
+    memset(big+at,'x',4600);at+=4600;
+    snprintf(big+at,sizeof(big)-at,"\r\nContent-Length: 4\r\n\r\npong");
+    check("long-unread-field",big,WEB_HTTP_GET,WEB_HTTP_DONE,"pong");
+    /* ...but the fields that frame or describe the answer must fit */
+    at=(size_t)snprintf(big,sizeof(big),"HTTP/1.1 200 OK\r\nContent-Type: text/html; x=");
+    memset(big+at,'x',1300);at+=1300;
+    snprintf(big+at,sizeof(big)-at,"\r\nContent-Length: 4\r\n\r\npong");
     check("line-limit",big,WEB_HTTP_GET,WEB_HTTP_LIMIT,"");
+    /* a name that does not end within the line, and a long trailer */
+    memset(big,'x',sizeof(big));memcpy(big,"HTTP/1.1 200 OK\r\nX",18);big[18+1300]=0;
+    check("name-limit",big,WEB_HTTP_GET,WEB_HTTP_LIMIT,"");
+    at=(size_t)snprintf(big,sizeof(big),"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\npong\r\n0\r\nX-Trailer: ");
+    memset(big+at,'x',1300);at+=1300;
+    snprintf(big+at,sizeof(big)-at,"\r\n\r\n");
+    check("trailer-limit",big,WEB_HTTP_GET,WEB_HTTP_LIMIT,"");
+    /* and all of the header block is still bounded */
+    at=(size_t)snprintf(big,sizeof(big),"HTTP/1.1 200 OK\r\n");
+    for(unsigned n=0;n<WEB_HTTP_HEADER_MAX/2000+1;n++){
+        at+=(size_t)snprintf(big+at,sizeof(big)-at,"X-Long-%u: ",n);
+        memset(big+at,'y',2000);at+=2000;memcpy(big+at,"\r\n",2);at+=2;
+    }
+    snprintf(big+at,sizeof(big)-at,"Content-Length: 4\r\n\r\npong");
+    check("header-block-limit",big,WEB_HTTP_GET,WEB_HTTP_LIMIT,"");
     size_t off=(size_t)snprintf(big,sizeof(big),"HTTP/1.1 200 OK\r\n");
     for(unsigned n=0;n<65;n++)off+=(size_t)snprintf(big+off,sizeof(big)-off,"X-%u: y\r\n",n);
     memcpy(big+off,"\r\n",3);

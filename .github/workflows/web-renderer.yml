@@ -51,6 +51,87 @@ jobs:
         with:
           name: ci-evidence-javascript-engine
 
+  # Offline regressions (#173, kernel/docs/browser-maintenance.md): every
+  # host suite of the engine with sanitizers, the corpus and its mutants, and
+  # the dependency inventory
+  regressions:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Start CI phase budget
+        run: |
+          echo "KOS_CI_EVIDENCE_DIR=$RUNNER_TEMP/kos-ci-evidence" >> "$GITHUB_ENV"
+          echo "KOS_CI_JOB_DEADLINE=$(($(date +%s)+1080))" >> "$GITHUB_ENV"
+      - name: Host suites, corpus and dependency inventory with no external network
+        run: |
+          sudo unshare --net bash -ec '
+            ip link set dev lo up
+            exec setpriv --reuid "$1" --regid "$2" --init-groups env TMPDIR="$3" KOS_CI_EVIDENCE_DIR="$3/kos-ci-evidence" KOS_CI_JOB_DEADLINE="$4" bash -ec "
+              set -o pipefail
+              python3 -B tools/ci_phase.py test web_deps_check --limit 1m -- python3 -B tools/web_deps_check.py
+              python3 -B tools/ci_phase.py test web_host_suite --limit 8m -- python3 -B tools/web_host_suite.py --build \"\$TMPDIR/web-host\"
+            "
+          ' _ "$(id -u)" "$(id -g)" "$RUNNER_TEMP" "$KOS_CI_JOB_DEADLINE"
+      - name: Publish CI phase evidence
+        if: always()
+        timeout-minutes: 3
+        uses: ./.github/actions/ci-evidence
+        with:
+          name: ci-evidence-web-regressions
+
+  # Memory, CPU and latency budgets on the normal image with no NIC (#173)
+  budgets:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Start CI phase budget
+        run: |
+          echo "KOS_CI_EVIDENCE_DIR=$RUNNER_TEMP/kos-ci-evidence" >> "$GITHUB_ENV"
+          echo "KOS_CI_JOB_DEADLINE=$(($(date +%s)+2460))" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/qemu-deps
+        timeout-minutes: 12
+        with:
+          artifact: ${{ inputs.shared_dependencies && 'kos-apt-base' || '' }}
+      - name: Restore compiler cache
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: ./.github/actions/compile-cache
+        with:
+          profile: web-budgets
+      - name: Measure the budgets in QEMU
+        env:
+          KOS_QEMU_ACCEL: tcg
+        run: |
+          set -o pipefail
+          python3 -B tools/ci_phase.py configure cmake --limit 2m -- cmake -S . -B "$RUNNER_TEMP/kos-budget"
+          python3 -B tools/ci_phase.py build cmake --limit 6m -- cmake --build "$RUNNER_TEMP/kos-budget" --parallel 4 --target iso diskimg
+          python3 -B tools/ci_phase.py test browser_budget_test --limit 15m -- python3 -B tools/browser_budget_test.py "$RUNNER_TEMP/kos-budget/mykernel.iso" "$RUNNER_TEMP/kos-budget/images/kos-seed.img" | tee "$RUNNER_TEMP/budget-qemu.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: budget-qemu-attempt-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/budget-qemu.log
+            ${{ runner.temp }}/kos-ci-evidence/browser-budget.json
+          if-no-files-found: warn
+          retention-days: 30
+      - name: Compiler cache statistics and save
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: ./.github/actions/compile-cache-finish
+      - name: Publish CI phase evidence
+        if: always()
+        timeout-minutes: 3
+        uses: ./.github/actions/ci-evidence
+        with:
+          name: ci-evidence-web-budgets
+
   isolated-renderer:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -128,7 +209,7 @@ jobs:
         uses: ./.github/actions/compile-cache
         with:
           profile: web-fetch
-      - name: Egress policy and two-origin QEMU fixture
+      - name: Egress policy, two-origin QEMU fixture and release check
         env:
           KOS_QEMU_ACCEL: tcg
         run: |
@@ -140,6 +221,8 @@ jobs:
           python3 -B tools/ci_phase.py configure cmake --limit 2m -- cmake -S . -B "$RUNNER_TEMP/kos-fetch" -DKOS_WEB_FETCH_LAB=ON
           python3 -B tools/ci_phase.py build cmake --limit 6m -- cmake --build "$RUNNER_TEMP/kos-fetch" --parallel 4 --target iso diskimg
           python3 -B tools/ci_phase.py test browser_fetch_test --limit 10m -- python3 -B tools/browser_fetch_test.py "$RUNNER_TEMP/kos-fetch/mykernel.iso" "$RUNNER_TEMP/kos-fetch/images/kos-seed.img" | tee "$RUNNER_TEMP/fetch-qemu.log"
+          # #174: the release check on the same lab image (clean seed, page style, link, errors, JS demo)
+          python3 -B tools/ci_phase.py test browser_mvp_test --limit 10m -- python3 -B tools/browser_mvp_test.py "$RUNNER_TEMP/kos-fetch/mykernel.iso" "$RUNNER_TEMP/kos-fetch/images/kos-seed.img" | tee -a "$RUNNER_TEMP/fetch-qemu.log"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

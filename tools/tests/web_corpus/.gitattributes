@@ -1,0 +1,2 @@
+# Exact bytes: CRLF in HTTP responses and invalid UTF-8 are the point
+* -text

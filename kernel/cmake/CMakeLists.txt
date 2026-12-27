@@ -1345,7 +1345,7 @@ add_library(webrender_isolated OBJECT
     ${KOS_ROOT_DIR}/user/webrender.c ${KOS_ROOT_DIR}/user/webrender_js.c ${KOS_ROOT_DIR}/user/webrender_dom.c
     ${KOS_ROOT_DIR}/user/tls_compiler_rt.c ${KOS_ROOT_DIR}/user/web_url.c
     ${KOS_ROOT_DIR}/user/web_dom.c ${KOS_ROOT_DIR}/user/web_utf8.c
-    ${KOS_ROOT_DIR}/user/web_css.c ${KOS_ROOT_DIR}/user/web_layout.c
+    ${KOS_ROOT_DIR}/user/web_css.c ${KOS_ROOT_DIR}/user/web_page_css.c ${KOS_ROOT_DIR}/user/web_layout.c
     ${KOS_ROOT_DIR}/user/web_font.c ${KOS_ROOT_DIR}/user/web_assets.c
     ${KOS_SRC_DIR}/graphics/font8x8_basic.cpp)
 target_include_directories(webrender_isolated PRIVATE ${KOS_INCLUDE_DIR})
@@ -2235,6 +2235,11 @@ add_custom_target(ring3-graphics-demos-test
 
 add_custom_target(ring3-browser-offline-test
     COMMAND python3 "${KOS_ROOT_DIR}/../tools/browser_offline_test.py" "${ISO_OUT}" "${KOS_SEED}"
+    DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+
+# KOs Browser's memory, CPU and latency budgets (#173, kernel/docs/browser-maintenance.md)
+add_custom_target(ring3-browser-budget-test
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/browser_budget_test.py" "${ISO_OUT}" "${KOS_SEED}"
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 
 add_custom_target(ring3-help-test

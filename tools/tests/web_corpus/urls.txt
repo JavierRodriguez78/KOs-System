@@ -1,0 +1,21 @@
+# expected-result URL (IDNs are refused: browser-url-policy.md); relative URLs resolve against https://example.org/dir/page?q=1#f
+ok https://example.org/
+ok http://example.org:8080/a/b?c=d#e
+ok HTTPS://EXAMPLE.ORG/%41%42
+ok /root-relative
+ok ../up/./here
+ok ?only-query
+ok #only-fragment
+ok kos:/about
+bad https://xn--nandu-hva.example/
+bad https://ñandú.example/
+bad javascript:alert(1)
+bad data:text/html,<p>x</p>
+bad file:///etc/passwd
+bad ftp://example.org/
+bad https://user:pass@example.org/
+bad https://exa mple.org/
+bad https://example.org:99999/
+bad https://[::1]/
+bad http://
+bad https://example.org/%zz

@@ -1,6 +1,6 @@
 [Desktop Entry]
 Name=KOs Browser
-Comment=Explore bundled offline pages
+Comment=Read web pages over HTTPS, and the bundled guide
 Exec=/bin/browser.uelf
 Icon=browser.png
 Type=Application
