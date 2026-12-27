@@ -127,8 +127,13 @@ void corpus_net_generated(char *big, size_t cap) {
 
     current = "generated: header block over WEB_HTTP_HEADER_MAX";
     {
-        size_t n = repeat(big, cap, "HTTP/1.1 200 OK\r\n", "X-Filler: 0123456789abcdef0123456789abcdef\r\n",
-                          WEB_HTTP_HEADER_MAX / 40 + 2, "Content-Length: 0\r\n\r\n");
+        /* Long fields the client skips unread (#174): the block's bound still holds */
+        static char field[2048 + 16];
+        memcpy(field, "X-Filler: ", 10);
+        memset(field + 10, 'f', 2048);
+        memcpy(field + 2058, "\r\n", 3);
+        size_t n = repeat(big, cap, "HTTP/1.1 200 OK\r\n", field,
+                          WEB_HTTP_HEADER_MAX / 2048 + 1, "Content-Length: 0\r\n\r\n");
         corpus_http((const unsigned char *)big, n, LIMIT);
     }
 

@@ -164,12 +164,12 @@ Also see the [login](docs/media/screenshot-login.png),
 - **CPU telemetry:** cpustat (verified /bin/cpustat.uelf) shows aggregate and per-core history, online/offline state and a cancellable live stream in both consoles. Passive serial recording for measurements is separately root-authorized.
 - **Diagnostics:** `ping` accepts hostnames or IPv4, `traceroute` (installed as `/bin/traceroute.uelf`) uses ICMP/UDP and a graphical route map with approximate country/ASN markers, `mac status` shows session and original MAC. Real `ss` inventory is read-only in dedicated test images (root sees all live rows, other UIDs their own); normal images still report it unavailable. The normal image also installs [`portcheck`](kernel/docs/portcheck.md) as `/bin/portcheck.uelf`: a root-only Ring 3 diagnostic for one on-link private or routed public IPv4 address, showing open/refused/no-reply states in a native graphical window or text KCurses interface and passive service evidence. [`ipinfo`](kernel/docs/networking.md#ipinfo) (`/bin/ipinfo.uelf`) shows where a name or an address is hosted and who registered it, from DNS, then RDAP over TLS 1.3 to the registries' servers alone (bundled Mbed TLS and Mozilla roots, [ipinfo-tls.md](kernel/docs/ipinfo-tls.md)), with WHOIS as fallback. The Docker image boots its controlled QEMU with trusted entropy; generic images preserve the explicit entropy policy.
 
-### Native browser (offline prototype)
+### Native browser (KOs Browser 0.1)
 
 - Installed as /bin/browser.uelf; launch from the desktop or with browser in a graphical terminal. The kernel verifies the exact Ring 3 image.
-
-- The protected graphical **KOs Browser** opens four bundled pages from its address bar: `kos:/home`, `kos:/guide`, `kos:/about` and `kos:/media`. It has relative URL handling, bounded HTML/DOM parsing, CSS cascade and layout, reflow, scrolling (including the wheel), in-memory history and synthetic PNG/JPEG assets.
-- No live Internet pages, JavaScript execution, arbitrary local-file URLs or production certificate trust yet. The [browser roadmap](kernel/docs/browser-architecture.md) covers the remaining runtime, TLS/certificates, HTTP and scripting work. See the [offline browser guide](kernel/docs/browser-offline.md) for controls and testing.
+- Opens public web pages over HTTPS (TLS 1.3, verified against Mozilla's roots) and typed `http://` addresses, with the bundled `kos:/` pages and guide. Each page is parsed, styled, laid out and scripted by its own isolated renderer process, with no files, network or window.
+- Reads HTML, the page's own `<style>` sheets and inline styles, and runs its scripts (QuickJS: DOM, events, timers, same-origin `fetch()`) within time and memory limits. Pages it cannot read give a readable error on the status line. HTTPS needs a trusted entropy source on the boot line (`entropy=rdseed` or `entropy=rdseed-vm`).
+- For reading, not complex web applications: no flex/grid layout, web images, cookies or forms sent over the network. The [release page](kernel/docs/browser-mvp.md) has the compatibility matrix, measured budgets, limits and update plan; the [offline guide](kernel/docs/browser-offline.md) the controls.
 
 ### Native adaptive CPU service
 
@@ -619,7 +619,7 @@ KOs-System/
 - [x] Ring 3 kcurses, htop-style top and interactive command help
 - [x] Native CPU model observation, variable model files, host training experiments and virtual GPU/CPU inference selection
 - [ ] KVM and physical e1000 validation ([#236](https://github.com/JavierRodriguez78/KOs-System/issues/236)); the NET tracker [#229](https://github.com/JavierRodriguez78/KOs-System/issues/229) stays open for this work
-- [ ] Native i386 browser: offline HTML/CSS/media prototype available; public HTTPS/TLS, certificates and JavaScript pending ([architecture](kernel/docs/browser-architecture.md), [#151](https://github.com/JavierRodriguez78/KOs-System/issues/151))
+- [x] Native i386 browser: KOs Browser 0.1 reads HTTPS pages with their style sheets and scripts in an isolated renderer ([release and compatibility](kernel/docs/browser-mvp.md), [architecture](kernel/docs/browser-architecture.md), [#151](https://github.com/JavierRodriguez78/KOs-System/issues/151))
 - [ ] Native x86-64 kernel and UEFI boot (separate from the current i386 build; [#378](https://github.com/JavierRodriguez78/KOs-System/issues/378))
 - [ ] Native AMD/NVIDIA GPU drivers ([#299](https://github.com/JavierRodriguez78/KOs-System/issues/299)); current GPU acceleration uses virtual VirtIO-GPU/VirGL
 - [ ] Further SMP scheduling and load balancing ([#319](https://github.com/JavierRodriguez78/KOs-System/issues/319))

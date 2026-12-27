@@ -9,6 +9,7 @@
 #include <kos/gfx.h>
 #include "gfx_demo_runtime.h"
 #include "web_layout.h"
+#include "web_page_css.h"
 #include "web_assets.h"
 #include "web_runtime.h"
 #include "js_runtime.h"
@@ -52,6 +53,11 @@ static const struct Page pages[] = {
         "No cookies, and forms are never sent. "
         "HTTPS uses TLS 1.3 and Mozilla's root store.</p>"
         "<p>Each page is drawn by its own isolated process, with no files or network.</p>"
+        "<p><strong>KOs Browser 0.1</strong> is a first release, for reading. It shows a page's text, "
+        "links and forms, its own style sheets (colors, fonts, spacing and borders) and its scripts. "
+        "Not yet: images from the web, linked style sheets, flex and grid layout, cookies, "
+        "logins, and forms sent over the network.</p>"
+        "<p>A page it cannot read says why on the status line.</p>"
         "<p><a href=javascript>How pages run JavaScript</a></p>"
         "<p><a href=guide>Return to the guide</a></p>"
         "<p><a href=home>Return to the start page</a></p></section>"),
@@ -179,14 +185,16 @@ static const char author[] =
     "h1{color:#7cead9;font-size:20px;margin:2px}p{margin:2px}"
     "a{color:#a2c8ff;font-size:16px}"
     ".card.alt{background-color:#3a2c4f;border-color:#b58cd9}.note{color:#ffd37a}";
-/* Web pages: their own style sheets are not read yet, only inline style
-   attributes; black on white, as the web expects */
+/* Web pages: black on white, as the web expects, then their own <style>
+   sheets (#174, web_page_css.h) and inline style attributes */
 static const char web_author[] =
     "body{color:#111111;margin:4px}a{color:#1a4fd6}h1{margin:4px}h2{margin:3px}p{margin:3px}"
     "li{margin:1px}pre{color:#202020}";
 
 static struct web_dom dom;
 static struct web_css css;
+static char page_css[WEB_CSS_BYTES];       /* web_author and the page's sheets */
+static uint32_t page_css_len;              /* 0: none of its own */
 static struct web_layout layout;
 static unsigned char raw[KOS_WEB_DOC_MAX];  /* the document as the browser sent it */
 static uint32_t raw_len;
@@ -241,6 +249,10 @@ static int compute_style(void) {
     const struct web_css_input ua = {web_css_browser_defaults, web_css_browser_defaults_length};
     const struct web_css_input sheet = r.web ? (struct web_css_input){web_author, sizeof(web_author) - 1u}
                                              : (struct web_css_input){author, sizeof(author) - 1u};
+    /* A page's own sheets past the cascade's budgets: without them */
+    if (r.web && page_css_len &&
+        web_css_compute(&dom, ua, (struct web_css_input){page_css, page_css_len}, &css) == WEB_CSS_OK)
+        return 1;
     if (web_css_compute(&dom, ua, sheet, &css) == WEB_CSS_OK) return 1;
     if (!r.web) return 0;
     /* A page's inline styles beyond the budget: without them */
@@ -524,9 +536,15 @@ static void build_document(void) {
         return;
     }
     r.web = 1;
+    page_css_len = 0;
     r.cut = (r.load.kind == KOS_WEB_DOC_TEXT ? decode_text(raw, raw_len)
                                               : decode(raw, raw_len, r.load.charset == KOS_WEB_CHARSET_LATIN1)) ||
             r.load.cut || raw_len < r.load.total;
+    /* The browser's own sheet takes some of the cascade's rule blocks */
+    if (r.load.kind == KOS_WEB_DOC_HTML)
+        page_css_len = web_page_css(doc, doc_len, web_author, sizeof(web_author) - 1u,
+                                    WEB_CSS_RULES - 16u, page_css, sizeof page_css);
+    if (page_css_len == sizeof(web_author)) page_css_len = 0;   /* web_author alone */
     const int built = build(doc, doc_len);
     if (!built) r.status = KOS_WEB_STATE_DOC_BUDGET;
     else {

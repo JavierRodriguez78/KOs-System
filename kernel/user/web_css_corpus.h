@@ -62,7 +62,9 @@ static int css_corpus(void) {
         "h1{color:#1z4} p{margin:512px; margin:513px; padding:0; border-width:2px} "
         "#area p.lead{ border-color:#0a1; }"
         "h1,a{background-color:yellow!important} "), &css) == WEB_CSS_OK);
-    CHECK(V(4,CSS_COLOR) == 0x000080 && V(4,CSS_BACKGROUND_COLOR) == 0xaabbcc);
+    /* "h1,a": a selector list applies to both (#174) */
+    CHECK(V(4,CSS_COLOR) == 0x000080 && V(4,CSS_BACKGROUND_COLOR) == 0xffff00);
+    CHECK(V(10,CSS_BACKGROUND_COLOR) == 0xffff00);
     CHECK(V(6,CSS_MARGIN) == 512 && V(6,CSS_PADDING) == 9 && V(6,CSS_BORDER_COLOR) == 0x00aa11);
     CHECK(V(8,CSS_FONT_FAMILY) == CSS_MONOSPACE && V(6,CSS_COLOR) == 0x000080);
     CHECK(V(12,CSS_BORDER_WIDTH) == 2 && V(12,CSS_PADDING) == 0);

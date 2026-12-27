@@ -16,10 +16,12 @@ and [Selectors](https://www.w3.org/TR/selectors-4/), not a full CSS engine.
 | Class and ID | **.note**, **#intro** | Case-sensitive ASCII identifiers, up to 48 characters; HTML class attributes split on ASCII whitespace. |
 | Compound | **p#intro.note.wide** | One type/universal, one ID and up to three classes in each compound. |
 | Descendant | **section .lead a** | Up to four compounds; search ancestors, not just the parent. |
+| List | **h1, h2, .note** | Each selector of the list applies with its own specificity (#174). |
 
-Unsupported selectors include lists separated by commas, pseudo-classes,
-attribute selectors, escaped identifiers and explicit child/sibling
-combinators. The whole unsupported selector is skipped. HTML kinds
+Unsupported selectors include pseudo-classes, attribute selectors, escaped
+identifiers and explicit child/sibling combinators. An unsupported selector
+is skipped. In a list only that selector is skipped, and the others still
+apply. CSS would drop the whole rule there. KOs keeps what it can draw. HTML kinds
 outside the local DOM's element vocabulary cannot be selected.
 
 | Properties | Values | Initial |

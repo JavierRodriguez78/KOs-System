@@ -37,6 +37,9 @@ SUITES = {
             [U + "web_dom.c", U + "web_utf8.c", "tools/tests/web_dom_test.c"], []),
     "css": ("cc", ["-std=c11", *WARN, *SAN, "-I", "kernel/include"],
             [U + "web_css.c", U + "web_dom.c", U + "web_utf8.c", "tools/tests/web_css_test.c"], []),
+    "page-css": ("cc", ["-std=c11", *WARN, *SAN, "-I", "kernel/include", "-I", "kernel/user"],
+                 [U + "web_page_css.c", U + "web_css.c", U + "web_dom.c", U + "web_utf8.c",
+                  "tools/tests/web_page_css_test.c"], []),
     "layout": ("cc", ["-std=c11", *WARN, *SAN, "-I", "kernel/include", "-I", "kernel/user"],
                [*ENGINE, "tools/tests/web_layout_test.c"], []),
     "media": ("cc", ["-std=c11", *WARN, *SAN, "-I", "kernel/include", "-I", "kernel/user"],
@@ -51,7 +54,7 @@ SUITES = {
     "egress-lab": ("c++", ["-std=c++17", *WARN, "-DKOS_WEB_FETCH_LAB", "-I", "kernel/include"],
                    ["tools/tests/browser_egress_test.cpp"], []),
     "corpus": ("cc", ["-std=c11", *WARN, *SAN, "-I", "kernel/include", "-I", "kernel/user"],
-               [*ENGINE, U + "web_url.c", U + "web_http.c", "tools/tests/web_corpus_test.c",
+               [*ENGINE, U + "web_url.c", U + "web_http.c", U + "web_page_css.c", "tools/tests/web_corpus_test.c",
                 "tools/tests/web_corpus_net.c"],
                ["tools/tests/web_corpus"]),
 }

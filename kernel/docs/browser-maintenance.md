@@ -10,7 +10,7 @@ the vendored libraries and the root store.
 
 | Suite | Where | Network | What it covers |
 | --- | --- | --- | --- |
-| `tools/web_host_suite.py` | host, ASan + UBSan | none | URL, HTTP/1.1, DOM, CSS, layout, media, the renderer's script finder and policy, egress rules, the corpus |
+| `tools/web_host_suite.py` | host, ASan + UBSan | none | URL, HTTP/1.1, DOM, CSS, page style sheets, layout, media, the renderer's script finder and policy, egress rules, the corpus |
 | `tools/tests/web_corpus_test.c` (in the suite) | host | none | the corpus and its deterministic mutants (below) |
 | `tools/web_deps_check.py` | host | none | the dependency inventory (below) |
 | `tools/js_dom_test.py`, `js_math_test.py`, `js_test262.py` | host, i386 static | Test262 archive, cached and pinned | QuickJS as the renderer builds it ([browser-js.md](browser-js.md)) |
@@ -19,8 +19,10 @@ the vendored libraries and the root store.
 | `tools/browser_offline_test.py` | QEMU | none | the browser's interface, built-in pages, script budgets (`BrowserScripts`), DOM (`BrowserDom`) |
 | `tools/browser_renderer_test.py` | QEMU, lab build | none | the isolated renderer's denials |
 | `tools/browser_fetch_test.py` | QEMU, lab build | two local origins | page scripts and same-origin fetch ([browser-fetch.md](browser-fetch.md)) |
+| `tools/browser_mvp_test.py` | QEMU, lab build | one local origin | the release check on a clean seed ([browser-mvp.md](browser-mvp.md)) |
 | `tools/browser_budget_test.py` | QEMU | none | memory, CPU and latency budgets (below) |
 | `tools/browser_https_test.py` | QEMU | **public Internet** | smoke test against real sites: `web-smoke.yml` only |
+| `tools/browser_sites_survey.py` | QEMU | **public Internet** | how real sites read, for the compatibility matrix: by hand only |
 
 The workflows: `web-http.yml`, `web-tls.yml` and `web-renderer.yml` (called
 by `ring3.yml` on pull requests) run everything above except the smoke

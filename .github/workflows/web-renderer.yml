@@ -209,7 +209,7 @@ jobs:
         uses: ./.github/actions/compile-cache
         with:
           profile: web-fetch
-      - name: Egress policy and two-origin QEMU fixture
+      - name: Egress policy, two-origin QEMU fixture and release check
         env:
           KOS_QEMU_ACCEL: tcg
         run: |
@@ -221,6 +221,8 @@ jobs:
           python3 -B tools/ci_phase.py configure cmake --limit 2m -- cmake -S . -B "$RUNNER_TEMP/kos-fetch" -DKOS_WEB_FETCH_LAB=ON
           python3 -B tools/ci_phase.py build cmake --limit 6m -- cmake --build "$RUNNER_TEMP/kos-fetch" --parallel 4 --target iso diskimg
           python3 -B tools/ci_phase.py test browser_fetch_test --limit 10m -- python3 -B tools/browser_fetch_test.py "$RUNNER_TEMP/kos-fetch/mykernel.iso" "$RUNNER_TEMP/kos-fetch/images/kos-seed.img" | tee "$RUNNER_TEMP/fetch-qemu.log"
+          # #174: the release check on the same lab image (clean seed, page style, link, errors, JS demo)
+          python3 -B tools/ci_phase.py test browser_mvp_test --limit 10m -- python3 -B tools/browser_mvp_test.py "$RUNNER_TEMP/kos-fetch/mykernel.iso" "$RUNNER_TEMP/kos-fetch/images/kos-seed.img" | tee -a "$RUNNER_TEMP/fetch-qemu.log"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
