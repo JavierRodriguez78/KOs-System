@@ -97,16 +97,27 @@ static void pc_scroll(pc_view*v,int delta,unsigned visible){
     int offset=(int)v->offset+delta;
     v->offset=(unsigned)(offset<0?0:offset>(int)max?(int)max:offset);
 }
-/* Private Ring 3 window: 320x240 pixels; scroll bounded rows. */
+/* Use the desktop's bounded maximized-window ABI, without changing the
+   small window limit for other Ring 3 programs. */
 extern const uint8_t pc_font[96][8] __asm__("_ZN3kos3gfx13kFont8x8BasicE");
-enum { PC_W=KOS_USER_GFX_WIDTH, PC_H=KOS_USER_GFX_HEIGHT, PC_GUI_ROWS=15 };
-static uint32_t pc_pixels[PC_W*PC_H];
+enum { PC_MAX_W=800, PC_MAX_H=600, PC_TABLE_Y=71, PC_FOOTER=34 };
+static uint32_t pc_pixels[PC_MAX_W*PC_MAX_H];
+static unsigned pc_w=KOS_USER_GFX_WIDTH, pc_h=KOS_USER_GFX_HEIGHT;
+static unsigned pc_row_height=9, pc_gui_rows=15;
+static void pc_layout(unsigned w,unsigned h){
+    pc_w=w;pc_h=h;
+    unsigned available=h-PC_FOOTER-PC_TABLE_Y;
+    pc_row_height=available/PORTCHECK_MAX_PORTS;
+    if(pc_row_height<9)pc_row_height=9;
+    if(pc_row_height>14)pc_row_height=14;
+    pc_gui_rows=available/pc_row_height;
+}
 static void pc_rect(unsigned x,unsigned y,unsigned w,unsigned h,uint32_t color){
-    for(unsigned ry=y;ry<y+h&&ry<PC_H;++ry)
-        for(unsigned rx=x;rx<x+w&&rx<PC_W;++rx)pc_pixels[ry*PC_W+rx]=color;
+    for(unsigned ry=y;ry<y+h&&ry<pc_h;++ry)
+        for(unsigned rx=x;rx<x+w&&rx<pc_w;++rx)pc_pixels[ry*pc_w+rx]=color;
 }
 static void pc_gtext(unsigned x,unsigned y,const char*s,unsigned max,uint32_t color){
-    for(unsigned i=0;i<max&&s[i]&&x+i*8+8<=PC_W;++i){
+    for(unsigned i=0;i<max&&s[i]&&x+i*8+8<=pc_w;++i){
         unsigned c=(unsigned char)s[i];if(c<32||c>126)c='?';
         const uint8_t*g=pc_font[c-32];
         for(unsigned r=0;r<8;++r)for(unsigned b=0;b<8;++b)
@@ -114,11 +125,33 @@ static void pc_gtext(unsigned x,unsigned y,const char*s,unsigned max,uint32_t co
     }
 }
 static void pc_gwrap(unsigned y,const char*s,uint32_t color){
-    unsigned n=length(s), first=n>38?38:n;
-    if(n>38)while(first>0&&s[first]!=' ')--first;
-    if(!first)first=38;
+    unsigned cols=(pc_w-16)/8,n=length(s),first=n>cols?cols:n;
+    if(n>cols)while(first>0&&s[first]!=' ')--first;
+    if(!first)first=cols;
     pc_gtext(8,y,s,first,color);
-    if(n>first){if(s[first]==' ')++first;pc_gtext(8,y+10,s+first,38,color);}
+    if(n>first){if(s[first]==' ')++first;pc_gtext(8,y+10,s+first,cols,color);}
+}
+static int32_t pc_window_open(void){
+    kos_gfx_window_desc_t desc={sizeof(desc),KOS_GFX_ABI_VERSION,PC_MAX_W,PC_MAX_H,
+        KOS_GFX_FORMAT_XRGB8888,KOS_GFX_WINDOW_MAXIMIZED,"KOs Portcheck"};
+    int32_t h=kos_user_gfx_open(&desc);
+    if(h>0){
+        /* The first event is generated atomically by the desktop at open.
+           Use its actual client size, not the requested maximum. */
+        kos_gfx_event_t ev;
+        if(kos_user_gfx_event((uint32_t)h,&ev)==1&&ev.type==KOS_GFX_EVENT_RESIZE&&
+           KOS_GFX_RESIZE_W(ev)>=KOS_USER_GFX_WIDTH&&KOS_GFX_RESIZE_W(ev)<=PC_MAX_W&&
+           KOS_GFX_RESIZE_H(ev)>=KOS_USER_GFX_HEIGHT&&KOS_GFX_RESIZE_H(ev)<=PC_MAX_H){
+            pc_layout(KOS_GFX_RESIZE_W(ev),KOS_GFX_RESIZE_H(ev));
+            return h;
+        }
+        (void)kos_user_gfx_close((uint32_t)h);
+    }
+    /* A small desktop or an unavailable maximized surface keeps the prior
+       320x240 window and scrollable table. */
+    desc.width=KOS_USER_GFX_WIDTH;desc.height=KOS_USER_GFX_HEIGHT;desc.flags=0;
+    pc_layout(desc.width,desc.height);
+    return kos_user_gfx_open(&desc);
 }
 static const char* pc_short_state(unsigned s){
     return s==PC_CHECKING?"CHECKING":pc_state(s);
@@ -130,51 +163,55 @@ static uint32_t pc_gcolor(unsigned state){
 static void pc_gdraw(pc_view*v){
     const uint32_t bg=0x0e131b, ink=0xcbd5e1, accent=0x55ffff, muted=0x8899ac;
     char line[80];unsigned n=0;line[0]=0;
-    pc_rect(0,0,PC_W,PC_H,bg);pc_rect(0,0,PC_W,23,0x20344a);
-    pc_gtext(8,4,"PORTCHECK | TCP diagnostics",38,accent);
-    pc_gtext(8,14,v->ip,38,ink);
+    const unsigned cols=(pc_w-16)/8, bar=pc_w-16;
+    const unsigned state_x=pc_w>=480?64:48, expected_x=pc_w>=480?176:124,
+                   observed_x=pc_w>=480?320:208;
+    const unsigned footer=pc_h-PC_FOOTER;
+    pc_rect(0,0,pc_w,pc_h,bg);pc_rect(0,0,pc_w,23,0x20344a);
+    pc_gtext(8,4,"PORTCHECK | TCP diagnostics",cols,accent);
+    pc_gtext(8,14,v->ip,cols,ink);
     if(v->phase==PC_RUNNING){
         pc_cat_num(line,&n,v->done);pc_cat(line,&n,"/");pc_cat_num(line,&n,v->count);
         pc_cat(line,&n," checked  ");
         if(v->current<v->count){pc_cat(line,&n,"port ");pc_cat_num(line,&n,v->rows[v->current].port);pc_cat(line,&n,"  ");}
         pc_cat_seconds(line,&n,pc_now()-v->start_ms);
-        pc_gtext(8,27,line,38,accent);
-        pc_rect(8,39,304,4,0x293d53);pc_rect(8,39,v->done*304/v->count,4,0x55ffff);
-        pc_gtext(8,46,"Q or Esc cancels",38,muted);
+        pc_gtext(8,27,line,cols,accent);
+        pc_rect(8,39,bar,4,0x293d53);pc_rect(8,39,v->done*bar/v->count,4,0x55ffff);
+        pc_gtext(8,46,"Q or Esc cancels",cols,muted);
     }else if(v->phase==PC_COMPLETE){
-        pc_gtext(8,27,"Complete - Q or Esc exits",38,accent);
+        pc_gtext(8,27,"Complete - Q or Esc exits",cols,accent);
         pc_summary(v,line);pc_gwrap(38,line,ink);
     }else{
-        pc_gtext(8,27,"Stopped - Q or Esc exits",38,0xffff55);
+        pc_gtext(8,27,"Stopped - Q or Esc exits",cols,0xffff55);
         pc_gwrap(38,v->reason,0xff5555);
     }
-    pc_rect(0,58,PC_W,12,0x273b50);
-    pc_gtext(4,60,"PORT",5,ink);pc_gtext(48,60,"STATE",9,ink);
-    pc_gtext(124,60,"EXPECTED",10,ink);pc_gtext(208,60,"OBSERVED",14,ink);
-    for(unsigned i=0;i<PC_GUI_ROWS&&v->offset+i<v->count;++i){
-        const pc_row*r=&v->rows[v->offset+i];unsigned y=71+i*9;
-        if(i&1)pc_rect(0,y,PC_W,9,0x192331);
+    pc_rect(0,58,pc_w,12,0x273b50);
+    pc_gtext(4,60,"PORT",5,ink);pc_gtext(state_x,60,"STATE",9,ink);
+    pc_gtext(expected_x,60,"EXPECTED",10,ink);pc_gtext(observed_x,60,"OBSERVED",14,ink);
+    for(unsigned i=0;i<pc_gui_rows&&v->offset+i<v->count;++i){
+        const pc_row*r=&v->rows[v->offset+i];unsigned y=PC_TABLE_Y+i*pc_row_height;
+        if(i&1)pc_rect(0,y,pc_w,pc_row_height,0x192331);
         n=0;line[0]=0;pc_cat_num(line,&n,r->port);
-        pc_gtext(4,y,line,5,ink);pc_gtext(48,y,pc_short_state(r->state),9,pc_gcolor(r->state));
-        pc_gtext(124,y,portcheck_expected(r->port),10,ink);
+        pc_gtext(4,y,line,5,ink);pc_gtext(state_x,y,pc_short_state(r->state),9,pc_gcolor(r->state));
+        pc_gtext(expected_x,y,portcheck_expected(r->port),10,ink);
         if(r->error<0){
             n=0;line[0]=0;pc_cat(line,&n,"err -");pc_cat_num(line,&n,(uint32_t)(-(int64_t)r->error));
-            pc_gtext(208,y,line,14,ink);
-        }else pc_gtext(208,y,r->observed?r->observed:"-",14,ink);
+            pc_gtext(observed_x,y,line,14,ink);
+        }else pc_gtext(observed_x,y,r->observed?r->observed:"-",14,ink);
     }
-    if(v->phase==PC_STOPPED)pc_gwrap(218,v->hint,muted);
+    if(v->phase==PC_STOPPED)pc_gwrap(footer+12,v->hint,muted);
     else {
-        pc_os_summary(v,line);pc_gtext(8,208,line,38,accent);
+        pc_os_summary(v,line);pc_gtext(8,footer+2,line,cols,accent);
         n=0;line[0]=0;
         pc_cat_num(line,&n,v->offset+1);pc_cat(line,&n,"-");
-        pc_cat_num(line,&n,v->count-v->offset>PC_GUI_ROWS?v->offset+PC_GUI_ROWS:v->count);
+        pc_cat_num(line,&n,v->count-v->offset>pc_gui_rows?v->offset+pc_gui_rows:v->count);
         pc_cat(line,&n,"/");pc_cat_num(line,&n,v->count);
-        if(v->count>PC_GUI_ROWS)pc_cat(line,&n,"  Up/Down, PgUp/PgDn");
-        pc_gtext(8,219,line,38,muted);
-        pc_gtext(8,230,"OS is hint only; no reply != closed",38,muted);
+        if(v->count>pc_gui_rows)pc_cat(line,&n,"  Up/Down, PgUp/PgDn");
+        pc_gtext(8,footer+13,line,cols,muted);
+        pc_gtext(8,footer+24,"OS is hint only; no reply != closed",cols,muted);
     }
     const kos_gfx_surface_t surface={sizeof(surface),KOS_GFX_FORMAT_XRGB8888,
-        PC_W,PC_H,PC_W*4,sizeof(pc_pixels),pc_pixels};
+        pc_w,pc_h,pc_w*4,pc_w*pc_h*4,pc_pixels};
     if(call(KOS_SC_GFX_PRESENT,v->window,(uint32_t)&surface,sizeof(surface))<0)v->draw_failed=1;
 }
 static int pc_stopped(pc_view*v){
@@ -193,10 +230,10 @@ static int pc_stopped(pc_view*v){
            (ev.key=='c'&&(ev.modifiers&KOS_GFX_MOD_CTRL))))return 1;
         if(ev.type==KOS_GFX_EVENT_KEY_DOWN&&v->phase!=PC_RUNNING){
             unsigned prev=v->offset;
-            if(ev.key==KOS_GFX_KEY_UP)pc_scroll(v,-1,PC_GUI_ROWS);
-            if(ev.key==KOS_GFX_KEY_DOWN)pc_scroll(v,1,PC_GUI_ROWS);
-            if(ev.key==KOS_GFX_KEY_PAGEUP)pc_scroll(v,-PC_GUI_ROWS,PC_GUI_ROWS);
-            if(ev.key==KOS_GFX_KEY_PAGEDOWN)pc_scroll(v,PC_GUI_ROWS,PC_GUI_ROWS);
+            if(ev.key==KOS_GFX_KEY_UP)pc_scroll(v,-1,pc_gui_rows);
+            if(ev.key==KOS_GFX_KEY_DOWN)pc_scroll(v,1,pc_gui_rows);
+            if(ev.key==KOS_GFX_KEY_PAGEUP)pc_scroll(v,-(int)pc_gui_rows,pc_gui_rows);
+            if(ev.key==KOS_GFX_KEY_PAGEDOWN)pc_scroll(v,(int)pc_gui_rows,pc_gui_rows);
             if(prev!=v->offset)pc_gdraw(v);
         }
     }
@@ -319,13 +356,11 @@ int main(int argc,char**argv){
     v.rows=rows;v.count=count;v.ip=ip_text;
     const int32_t features=kos_user_media_features();
     if(!text&&features>=0&&(features&KOS_USER_MEDIA_GFX)){
-        kos_gfx_window_desc_t desc={sizeof(desc),KOS_GFX_ABI_VERSION,PC_W,PC_H,
-            KOS_GFX_FORMAT_XRGB8888,0,"KOs Portcheck"};
-        int32_t h=call(KOS_SC_GFX_OPEN,(uint32_t)&desc,sizeof(desc),0);
+        int32_t h=pc_window_open();
         if(h<=0){emit("portcheck: cannot open graphical window\n");return 1;}
         v.window=(uint32_t)h;v.panel=1;
     }else v.panel=!text&&kcurses_query(&info)==KOS_SC_OK&&info.rows>=8;
-    unsigned visible=v.window?PC_GUI_ROWS:v.panel?info.rows-6:0,stopped=0,unavailable=0;
+    unsigned visible=v.window?pc_gui_rows:v.panel?info.rows-6:0,stopped=0,unavailable=0;
     v.start_ms=pc_now();
     if(!v.panel){
         emit("Checking ");pc_decimal(count);emit(count==1?" TCP port on ":" TCP ports on ");

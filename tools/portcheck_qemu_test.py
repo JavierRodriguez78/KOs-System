@@ -127,6 +127,24 @@ class GraphicalScenario(Scenario):
             {"type":"abs","data":{"axis":"y","value":0}}])
         return wait(prompt,"focused terminal")
 
+    @staticmethod
+    def client(frame):
+        w,h,rgb=frame
+        origin=glyph_text_origin(frame,"PORTCHECK | TCP diagnostics",bytes.fromhex("55ffff"),step_y=1)
+        assert origin, "native title missing"
+        x,y=origin[0]-8,origin[1]-4
+        width=0
+        while x+width<w and rgb[(y*w+x+width)*3:(y*w+x+width+1)*3]==bytes.fromhex("20344a"):
+            width+=1
+        assert width>=480, ("window did not expand",width)
+        return x,y,width
+
+    @staticmethod
+    def crop(frame,x,y,w,h):
+        sw,sh,rgb=frame
+        assert 0<=x<=sw-w and 0<=y<=sh-h
+        return w,h,b"".join(rgb[(r*sw+x)*3:(r*sw+x+w)*3] for r in range(y,y+h))
+
     def exercise(self, shot, qmp, type_text, key):
         def shown(word, colour):
             return glyph_text_origin(shot(), word, bytes.fromhex(colour), step_y=1)
@@ -144,9 +162,8 @@ class GraphicalScenario(Scenario):
             wait(lambda:shown(word,colour),word,10)
         # Native content uses the 8x8 font rather than the terminal's
         # duplicated 8x16 grid. The observed SSH greeting has its own column.
-        w,h,rgb=shot();x=origin[0]-8+208;y=origin[1]-4+71
-        cropped=b"".join(rgb[(r*w+x)*3:(r*w+x+112)*3] for r in range(y,y+8))
-        assert glyph_text_origin((112,8,cropped),"SSH",bytes.fromhex("cbd5e1"),step_y=1)==(0,0)
+        frame=shot();x,y,width=self.client(frame)
+        assert glyph_text_origin(self.crop(frame,x+320,y+71,112,8),"SSH",bytes.fromhex("cbd5e1"),step_y=1)==(0,0)
         qmp("screendump",filename=str(self.vga.parent/"portcheck-window.ppm"))
         key("q")
         wait(lambda:not shown("PORTCHECK | TCP diagnostics","55ffff"),"closed native window",15)
@@ -163,14 +180,27 @@ class ExpandedScenario(GraphicalScenario):
         first=self.focus(shot,qmp)
         submit_terminal_command(shot,type_text,key,first,0,f"portcheck {self.target}")
         wait(lambda:shown("Complete - Q or Esc exits","55ffff"),"32 port completion",90)
-        wait(lambda:shown("9090"),"last default port",20)
-        wait(lambda:shown("18-32/32","8899ac"),"last result page",20)
-        wait(lambda:shown("OS hint: Debian/Linux (SSH:22)","55ffff"),"OS hint persists after scrolling",20)
-        key("pgup");key("pgup")
-        wait(lambda:shown("1-15/32","8899ac"),"first result page",20)
-        wait(lambda:shown("SSH/SFTP"),"first page retains SSH evidence",20)
-        key("down");wait(lambda:shown("2-16/32","8899ac"),"one-row scrolling",15)
-        key("pgdn");wait(lambda:shown("17-31/32","8899ac"),"page-down scrolling",15)
+        wait(lambda:shown("1-32/32","8899ac"),"all ports in one view",20)
+        wait(lambda:shown("OS hint: Debian/Linux (SSH:22)","55ffff"),"OS hint",20)
+        # One screenshot, no scrolling: verify each of the 32 visible port
+        # numbers and the state of every row, including the last one.
+        frame=shot()
+        x,y,width=self.client(frame)
+        footer=glyph_text_origin(frame,"OS hint: Debian/Linux (SSH:22)",bytes.fromhex("55ffff"),step_y=1)
+        assert footer
+        height=footer[1]-y+32
+        pitch=max(9,min(14,(height-34-71)//32))
+        assert height>=71+32*pitch+34, (width,height,pitch)
+        assert width<=800 and height<=600, (width,height)
+        for i,port in enumerate(DEFAULT_PORTS):
+            ry=y+71+i*pitch
+            assert glyph_text_origin(self.crop(frame,x+4,ry,40,8),str(port),bytes.fromhex("cbd5e1"),step_y=1)==(0,0),port
+            state,colour=("OPEN","55ff55") if port==22 else ("NO REPLY","ffff55") if port==443 else ("CLOSED","ff5555")
+            assert glyph_text_origin(self.crop(frame,x+64,ry,72,8),state,bytes.fromhex(colour),step_y=1)==(0,0),(port,state)
+        qmp("screendump",filename=str(self.vga.parent/"portcheck-all-32.ppm"))
+        key("pgdn");key("down")
+        assert shown("1-32/32","8899ac"), "fully visible list must not scroll"
+        print(f"Native Portcheck: all 32 rows visible at {width}x{height}",flush=True)
         key("q");wait(lambda:focused_terminal_input(shot(),first,0,""),"restored terminal",20)
         self.completed.set()
 
@@ -212,9 +242,10 @@ class CancelScenario(GraphicalScenario):
             active=glyph_text_origin(frame,"CHECKING",bytes.fromhex("55ffff"),step_y=1)
             return origin if origin and active and self.fixture.silent else None
         x,y=wait(checking,"native window checking silent port",25)
-        # The client is 320 pixels wide; the close button is ten pixels
-        # inside its right edge and ten pixels above its first row.
-        w,h,_=shot();x=x-8+310;y=y-4-10
+        # Derive the close button from the actual client geometry, not
+        # the previous fixed 320 pixel width.
+        frame=shot();w,h,_=frame
+        x,y,width=self.client(frame);x=x+width-10;y=y-10
         qmp("input-send-event",events=[
             {"type":"abs","data":{"axis":"x","value":round(x*32767/(w-1))}},
             {"type":"abs","data":{"axis":"y","value":round(y*32767/(h-1))}}])
@@ -330,7 +361,7 @@ if __name__=="__main__":
                     run(trusted,seed,graphical,Path(vm),trace_fd=fd,scenario=scenario)
                 assert fixture.probed==set(DEFAULT_PORTS),fixture.probed
                 assert fixture.sent and fixture.closed and fixture.silent
-                print(f"Expanded portcheck: PASS ({cpu} vCPU, {'native-window' if graphical else 'kcurses'}, 32 ports, OS hint, scroll)",flush=True)
+                print(f"Expanded portcheck: PASS ({cpu} vCPU, {'native-window' if graphical else 'kcurses'}, 32 ports, OS hint, complete graphical view/text scroll)",flush=True)
             fixture=Fixture(True)
             scenario=CancelScenario(fixture)
             with tempfile.TemporaryDirectory(prefix="portcheck-cancel-") as vm, trace_fixture(dns_queries=[],guest_completed=scenario.completed,frame_override=fixture.override) as (fd,_):

@@ -57,8 +57,12 @@ In QEMU, private hosts on a different physical LAN remain outside the
 allowed local scope; the guest can reach public destinations through its
 virtual gateway if the host routing/NAT permits it.
 
-In the graphical desktop, a separate native Ring 3 window shows progress,
-up to fifteen rows per page, with Up/Down and PageUp/PageDown navigation after completion, final summary and the same state colors. Q,
+In the graphical desktop, a separate native Ring 3 window opens in the
+desktop's available work area (up to 800 × 600 client pixels). It fits all
+32 default ports in the same view when the height permits, with adaptive
+row spacing, progress, final summary and the same state colors. On smaller
+surfaces, Up/Down and PageUp/PageDown navigate the completed results; the
+320 × 240 window remains the fallback if a large surface is unavailable. Q,
 Escape or the window close button exits or cancels an active probe. No
 result table is dumped into the graphical terminal afterward. In text
 mode the existing kcurses interface remains; `--text` explicitly requests
