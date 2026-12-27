@@ -287,6 +287,7 @@ This produces:
 | `ring3-policy-test`, `ring3-process-test`, `ring3-syscall-test`, `ring3-media-test`, ... | The checks of the **Ring 3** CI workflow (`.github/workflows/ring3.yml`): the launch policy, CPL3, memory permissions, faults, reaping, the ABI, windows and sound, with 1 and 4 CPUs ([Ring 3](kernel/docs/ring3.md#comprobación)). |
 | `ring3-help-test`, `ring3-kcurses-top-test` | Protected interactive help, kcurses and top, including text and graphical consoles. |
 | `ring3-browser-offline-test` | Offline browser UI on disposable protected VMs (no NIC, 1/4 vCPU). |
+| `ring3-browser-budget-test` | KOs Browser's memory, idle CPU and stop-latency budgets, per document ([browser-maintenance.md](kernel/docs/browser-maintenance.md)). |
 | `time_tests` | Calendar and time-zone/DST boundary tests. |
 | `gpu-cpu-choice-test` | Adaptive model CPU/GPU selection; GPU results depend on the host backend. |
 | `gfx3d_tests` | Builds and runs the host tests of the 3D renderer (rasterizer, pipeline, depth, textures, backend choice) with ASan/UBSan, after checking that the i386 library needs no libgcc. |
