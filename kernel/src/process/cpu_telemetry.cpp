@@ -11,6 +11,7 @@
 #include <lib/serial.hpp>
 #include <lib/cpu_sample_snapshot.hpp>
 #include <kos/cpustat_format.h>
+#include <kos/sched_stats_format.h>
 #include <console/logger.hpp>
 
 namespace smp = kos::arch::x86::smp;
@@ -108,6 +109,15 @@ void sampler_entry() {
             kos_cpustat_render(&snapshot, 0, [](const char* line, unsigned, void*) -> int {
                 kos::lib::serial_write(line); return 1;
             }, nullptr);
+            // and the scheduler's counters per CPU (#320), cumulative: a
+            // measurement takes the difference between two seconds
+            static kos_sched_stats_t sched;    // this thread only
+            if (g_scheduler) {
+                g_scheduler->ReadSchedStats(sched);
+                kos_sched_stats_render(&sched, [](const char* line, unsigned, void*) -> int {
+                    kos::lib::serial_write(line); return 1;
+                }, nullptr);
+            }
         }
     }
 }

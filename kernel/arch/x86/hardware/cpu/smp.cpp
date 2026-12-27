@@ -213,8 +213,11 @@ void send_ipi(uint32_t apic_id, uint32_t low) {
 
 } // namespace
 
+IdleClock g_idle_clock[kMaxCpus];
+
 void SendWake(uint32_t cpu) {
     if (cpu >= kMaxCpus || !g_cpus[cpu].online || !g_percpu_ready || cpu == CurrentCpu()) return;
+    __atomic_fetch_add(&g_idle_clock[CurrentCpu()].ipi_sent, 1u, __ATOMIC_RELAXED);
     // One ICR per CPU: keep an interrupt on this CPU from sending in between
     uint32_t flags;
     asm volatile("pushfl; popl %0; cli" : "=r"(flags) :: "memory");
@@ -277,7 +280,7 @@ void load_gs(uint32_t cpu) {
 void ap_idle_loop() {
     for (;;) {
         if (g_scheduler && g_scheduler->HasOtherReadyTask()) SchedulerAPI::YieldThread();
-        else asm volatile("sti; hlt" ::: "memory");
+        else IdleHalt();
     }
 }
 

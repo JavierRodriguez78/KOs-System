@@ -1,8 +1,10 @@
 #include <kos/cpustat_command.h>
 #include <kos/cpustat_format.h>
+#include <kos/sched_stats_format.h>
 #include <kos/user_process_monitor.h>
 
 static kos_cpu_sample_t sample;
+static kos_sched_stats_t sched;
 static int32_t call(uint32_t op,uint32_t a,uint32_t b,uint32_t c) {
     return kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION,op),a,b,c);
 }
@@ -36,13 +38,18 @@ int main(int argc,char** argv) {
     if((cs&3)!=3)return 2;
     kos_cpustat_options_t opt;
     if(!kos_cpustat_parse(argc,(const char*const*)argv,&opt))
-        return message("Usage: cpustat [1..64|stream 1..3600|record 0..3600]\n",1);
+        return message("Usage: cpustat [1..64|stream 1..3600|record 0..3600|sched]\n",1);
     if(opt.mode==KOS_CPUSTAT_RECORD) {
         if(call(KOS_SC_CPU_RECORD,opt.value,0,0)!=KOS_SC_OK)
             return message("cpustat: recorder denied (root foreground required)\n",3);
         kos_cpu_line_t l={{0},0,1};
         cpu_field(&l,"cpustat-stream: ",opt.value);cpu_cat(&l," s");
         return cpu_flush(&l,send_line,0)?0:2;
+    }
+    if(opt.mode==KOS_CPUSTAT_SCHED) {
+        if(kos_user_sched_stats(&sched)!=KOS_SC_OK||!kos_sched_stats_render(&sched,send_line,0))
+            return message("cpustat: scheduler counters unavailable\n",3);
+        return 0;
     }
     int32_t result=read_sample(0);
     if(result!=KOS_SC_OK && result!=KOS_SC_E_AGAIN)

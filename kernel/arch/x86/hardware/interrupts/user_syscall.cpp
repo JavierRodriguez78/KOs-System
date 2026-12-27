@@ -8,6 +8,7 @@
 #include <kos/user_net.h>
 #include <kos/e1000_stats.h>
 #include <kos/cpu_sample.h>
+#include <kos/sched_stats.h>
 #include <lib/cpu_sample_snapshot.hpp>
 #include <lib/e1000_stats_snapshot.hpp>
 #include <drivers/net/e1000/e1000_poll.h>
@@ -611,6 +612,18 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
                 }
                 const auto public_sample = kos::lib::MakeCpuSample(sample, have);
                 result = uaccess::CopyToUser(frame.ebx, &public_sample, sizeof(public_sample), sizeof(public_sample)) ==
+                         uaccess::Result::Ok ? KOS_SC_OK : KOS_SC_E_ADDRESS;
+                break;
+            }
+            case KOS_SC_SCHED_STATS: {
+                // Counts only (#320): no task IDs, names or controls
+                if (frame.ecx != sizeof(kos_sched_stats_t) || frame.edx) { result = KOS_SC_E_ARGUMENT; break; }
+                if (uaccess::CheckWritable(frame.ebx, sizeof(kos_sched_stats_t)) != uaccess::Result::Ok) {
+                    result = KOS_SC_E_ADDRESS; break;
+                }
+                kos_sched_stats_t stats;
+                scheduler->ReadSchedStats(stats);
+                result = uaccess::CopyToUser(frame.ebx, &stats, sizeof(stats), sizeof(stats)) ==
                          uaccess::Result::Ok ? KOS_SC_OK : KOS_SC_E_ADDRESS;
                 break;
             }

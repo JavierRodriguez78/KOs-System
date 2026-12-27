@@ -138,6 +138,8 @@
 /* 107-109: message queue catalog/send/receive. Self identity only. */
 #define KOS_SC_SELF_IDENTITY     110
 #define KOS_SC_ACCOUNT_ADMIN     111
+/* Scheduler counters per CPU, read only (#320, kos/sched_stats.h) */
+#define KOS_SC_SCHED_STATS       112
 #define KOS_SC_IDENTITY_NAME      32
 #define KOS_SC_IDENTITY_SIZE      44
 

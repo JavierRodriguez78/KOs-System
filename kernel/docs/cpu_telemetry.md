@@ -42,6 +42,14 @@ launch of the verified ELF can configure that passive logger; it never
 changes CPU quotas or scheduling. The recorder retains the historical
 cpustat-stream acknowledgment and aggregate serial format. For data sets
 it avoids rendering the terminal and typing during the measurement.
+Each second it also writes the scheduler's counters per CPU
+(`cpustat-sched:` and `cpustat-sched-core:` lines, cumulative), which
+tools/smp_baseline.py turns into windows (#320, [smp.md](smp.md#measuring-how-work-spreads)).
+
+cpustat sched prints those counters once: what each CPU ran, its halted
+time measured with the TSC, ready threads, wake-ups, IPIs and a census of
+threads by affinity. SCHED_STATS (112, kos/sched_stats.h, 1456 bytes) is
+read only and holds counts, never task IDs or names.
 
 In the kernel, telemetry::Copy() still returns the bounded history for
 the adaptive service. User CPU_SAMPLE (94, ABI 1, 440-byte schema 1)

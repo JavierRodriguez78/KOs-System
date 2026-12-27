@@ -93,6 +93,41 @@ namespace smp {
     // ready queues now instead of at its next tick.
     void SendWake(uint32_t cpu);
 
+    // ---- Measurement (#320): halted time and wake-up IPIs per CPU --------
+    // Time in the idle loop's HLT, in TSC cycles, from the instruction to
+    // the interrupt that ends it: measured, where busy/idle ticks only
+    // sample which thread runs at each tick. Written by the CPU itself.
+    struct IdleClock {
+        volatile kos::common::uint64_t since = 0;    // TSC when HLT began; 0: not halted
+        volatile kos::common::uint64_t halted = 0;   // cumulative cycles
+        volatile uint32_t ipi_sent = 0; // wake-up IPIs this CPU sent
+    };
+    extern IdleClock g_idle_clock[kMaxCpus];
+    inline kos::common::uint64_t ReadTsc() {
+        uint32_t lo, hi;
+        asm volatile("rdtsc" : "=a"(lo), "=d"(hi));
+        return ((kos::common::uint64_t)hi << 32) | lo;
+    }
+    // The idle threads' wait: HLT until the next interrupt, timed
+    inline void IdleHalt() {
+        asm volatile("cli" ::: "memory");
+        g_idle_clock[CurrentCpu()].since = ReadTsc();
+        asm volatile("sti; hlt" ::: "memory");   // no interrupt between sti and hlt
+    }
+    // Every hardware interrupt (and IPI): ends a timed halt on this CPU
+    inline void NoteHardwareInterrupt() {
+        if (!g_percpu_ready) return;
+        IdleClock& c = g_idle_clock[CurrentCpu()];
+        const kos::common::uint64_t since = c.since;
+        if (since) { c.halted = c.halted + (ReadTsc() - since); c.since = 0; }
+    }
+    // Another CPU's cumulative halted cycles (a 64-bit value read twice)
+    inline kos::common::uint64_t HaltedCycles(uint32_t cpu) {
+        kos::common::uint64_t a, b;
+        do { a = g_idle_clock[cpu].halted; b = g_idle_clock[cpu].halted; } while (a != b);
+        return a;
+    }
+
     // Simple spinlock that also disables interrupts on the owning CPU.
     struct SpinLock {
         volatile uint32_t value = 0;
