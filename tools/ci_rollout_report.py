@@ -30,8 +30,8 @@ CONCLUSIONS = {"success","failure","cancelled","timed_out","skipped","neutral","
                "startup_failure","stale","unknown"}
 MAX_RUNS = 60
 CACHE_JOBS = ({"prepare-images / Build immutable ISO and FAT32 profiles", "lan / normal-image",
-               "lan / help-without-portcheck", "http / laboratory", "tls / laboratory",
-               "renderer / isolated-renderer"}
+               "lan / normal-console", "lan / help-without-portcheck", "http / laboratory", "tls / laboratory",
+               "renderer / isolated-renderer", "renderer / page-fetch"}
               | {f"Ring 3 shard ({c} vCPU, {s})" for c in CPUS for s in SHARDS}
               | {f"net / Network ({g}, 1 and 4 vCPU)" for g in GROUPS})
 
@@ -253,7 +253,12 @@ def cohort_metrics(runs, first):
     net=[l.get("net_stages") for l in logs if l.get("net_stages")]
     image_set=sorted({j["runner_image"] for j in graph if j.get("runner_image")})
     complete_images=bool(graph) and all(j.get("runner_image") for j in graph)
-    return {"jobs":len(executed),"runner_min":sum(durations)/60 if durations and all(v is not None for v in durations) else None,
+    # Historic snapshots retain their original verified verdict for the table,
+    # but must not stand in for acceptance of the expanded current job graph.
+    current_graph=expected_jobs(True) <= {
+        j["name"] for j in graph if j.get("status")=="completed" and j.get("conclusion")=="success"
+    }
+    return {"current_graph":current_graph,"jobs":len(executed),"runner_min":sum(durations)/60 if durations and all(v is not None for v in durations) else None,
             "wall_min":duration/60 if duration is not None else None,
             "graph_wall_min":graph_duration/60 if graph_duration is not None else None,
             "graph_runner_min":sum(graph_spans)/60 if graph_spans and all(v is not None for v in graph_spans) else None,
@@ -295,7 +300,7 @@ def compare(rows):
     for r in rows:
         f=r["first"]
         if (r["mode"]=="full" and r["verified"] and r["attempt_one"] and f["success"]
-                and f["images"] and r["tree"] and f["compiler_mode"] in {"cold","warm"}
+                and f["current_graph"] and f["images"] and r["tree"] and f["compiler_mode"] in {"cold","warm"}
                 and f["graph_log_jobs"]==f["graph_jobs"] and f["cache_profiles_verified"]
                 and f["graph_wall_min"] is not None and f["graph_runner_min"] is not None):
             groups[(r["tree"],tuple(f["images"]))].append(r)
@@ -327,15 +332,16 @@ def render(rows, branch):
         if row["all"].get("cancel_causes"):
             table.append(f"- {row['sha'][:12]} cancellations by observed cause (all attempts): {json.dumps(row['all']['cancel_causes'],sort_keys=True)}")
     docs=any(r["verified"] and r["mode"]=="docs" for r in rows)
-    pr=any(r["verified"] and r["mode"]=="full" and r["event"]=="pull_request" for r in rows)
-    main=any(r["verified"] and r["mode"]=="full" and r["main"] and r["event"] in {"push","schedule","workflow_dispatch"} for r in rows)
-    scheduled=any(r["verified"] and r["nightly_ok"] and r["main"] and r["event"]=="schedule" for r in rows)
-    manual=any(r["verified"] and r["nightly_ok"] and r["main"] and r["event"]=="workflow_dispatch" for r in rows)
+    full_rows=[r for r in rows if r["verified"] and r["mode"]=="full" and r["all"]["current_graph"]]
+    pr=any(r["event"]=="pull_request" for r in full_rows)
+    main=any(r["main"] and r["event"] in {"push","schedule","workflow_dispatch"} for r in full_rows)
+    scheduled=any(r["nightly_ok"] and r["main"] and r["event"]=="schedule" for r in full_rows)
+    manual=any(r["nightly_ok"] and r["main"] and r["event"]=="workflow_dispatch" for r in full_rows)
     groups=compare(rows)
-    table += ["",f"- Full optimized PR: {'verified' if pr else 'pending'}.",
-              f"- Full optimized main: {'verified' if main else 'pending'}.",
+    table += ["",f"- Full optimized PR (current graph): {'verified' if pr else 'pending'}.",
+              f"- Full optimized main (current graph): {'verified' if main else 'pending'}.",
               f"- Docs-only PR (four light runner jobs): {'verified' if docs else 'pending'}.",
-              f"- Scheduled/dispatch main nightly evidence: {'verified' if scheduled else 'pending'} / {'verified' if manual else 'pending'}.",
+              f"- Scheduled/dispatch main nightly evidence (current graph): {'verified' if scheduled else 'pending'} / {'verified' if manual else 'pending'}.",
               f"- Same-tree/runner-image cold+warm cohorts with ≥3 observations: {len(groups)}.",
               f"- Main branch required contexts unchanged: {'yes' if branch and branch.get('unchanged') else 'not verified / changed'}."]
     for (tree,images),rs in groups:

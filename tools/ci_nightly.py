@@ -71,9 +71,10 @@ def expected_jobs(reuse):
     base = {"CI test selection", "CI coverage",
             "Ring 3 isolation (1 vCPU)", "Ring 3 isolation (4 vCPU)",
             "prepare-dependencies / Prepare verified APT archives",
-            "net / NET matrix evidence", "lan / normal-image",
+            "net / NET matrix evidence", "lan / normal-image", "lan / normal-console",
             "lan / help-without-portcheck", "http / laboratory",
-            "tls / laboratory", "renderer / isolated-renderer"}
+            "tls / laboratory", "renderer / isolated-renderer",
+            "renderer / javascript-engine", "renderer / page-fetch"}
     base.update(f"Ring 3 shard ({cpu} vCPU, {group})"
                 for cpu in (1, 4) for group in SHARDS)
     base.update(f"net / Network ({group}, 1 and 4 vCPU)" for group in GROUPS)

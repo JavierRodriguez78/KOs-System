@@ -48,11 +48,12 @@ BYTES = re.compile(r"^KOS_CI_BYTES (mbedtls|mozilla-ca) (\d{1,15})$")
 LABELS = {"apt", "cmake", "mbedtls", "mozilla-ca", "web_http_build",
           "web_tls_build", "web_tls_host_test", "web_ca_test",
           "web_http_qemu_test", "web_tls_qemu_test", "browser_renderer_test",
+          "js_dom_test", "js_math_test", "js_test262", "browser_fetch_test",
           "ring3_help_test", "net_matrix_report", "shell-scrollback",
           "graphical-shell", "text-shell", "ring3-runuser", "gpu-scene",
           "synthetic", "literal", "host-compile", "host-test", "ci-unit-tests",
           "ring3-normal", "ring3-probes", "ring3-abi", "ring3-ide-graphics", "ring3-compat",
-          "ring3-hardware", "ring3-media", "lan-normal", "lan-disabled", "pinned-inputs", "net-matrix-report-tests"}
+          "ring3-hardware", "ring3-media", "lan-normal", "lan-console", "lan-disabled", "pinned-inputs", "net-matrix-report-tests"}
 LABELS.update(("image-profiles", "image-normal-import", "image-probes-import",
                "image-media-import", "image-seal", "image-postcheck"))
 LABELS.update(ring3_shard_labels())

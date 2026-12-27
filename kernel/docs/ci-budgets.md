@@ -67,6 +67,57 @@ targets retain dependency checks and may still build additional inputs;
 they are honestly labeled build_test. No coverage reduction or timing
 assertion relaxation. #462/#463 separately address duplicate builds/sharding.
 
+## Default LAN split (CI #466, 27 December)
+
+The main run [52100014685](https://github.com/JavierRodriguez78/KOs-System/actions/runs/52100014685/job/161098660424)
+expired at exactly 1,560 seconds in the cumulative 26-minute LAN phase.
+Portcheck (7m11s), offline browser (9m36s), and KCurses/top (3m39s)
+had passed before the remaining help scenarios were interrupted. This is
+a measured phase-budget failure, not proof of a defect in the help
+application or an APT failure. The other failure in the run was the NET
+passive incoming-ss QMP read timeout; do not treat that as corrected
+by partitioning LAN.
+
+The original four CMake targets are now split into two independently
+required jobs of the same reusable LAN workflow:
+
+| Job | Required tests | Mixed build/test cap |
+| --- | --- | ---: |
+| `normal-image` | `portcheck-test`, `ring3-browser-offline-test` | 22m |
+| `normal-console` | `ring3-kcurses-top-test`, `ring3-help-test` | 18m |
+| `help-without-portcheck` | original disabled-profile help and ipinfo | unchanged |
+
+Both normal jobs depend on the same prepared APT input, have separate
+disposable normal builds, bounded compiler-cache profiles and unique
+phase-evidence artifacts, and run in the existing isolated network
+namespace. The original host policy checks remain in normal-image.
+No guest scenarios, CPU configurations, dependency authenticity checks,
+or required isolation contexts are removed. A missing, failed, skipped
+or cancelled console job cannot pass the full nightly or rollout gate.
+The separate JavaScript engine and #172 page-fetch jobs are also explicitly
+required in the updated nightly/audit graph; page-fetch adds a compiler
+cache profile. There are now 31 expected compiler-cache profiles
+(including the new console and page-fetch profiles).
+
+Local verification on the merged main tree `720bd68` with QEMU TCG
+and the actual CMake targets under the new supervisors passed both
+phases: network/browser 1,052.6 s (20 Portcheck and 12 protected browser
+scenarios), console 706.8 s (top and help on 1/4 vCPU, all 93 catalog
+entries). The exact incoming-ss profile passed locally with both CPU
+counts (98.2 s); the following main run [52104016804](https://github.com/JavierRodriguez78/KOs-System/actions/runs/52104016804)
+also passed NET 59/59 and its original normal-image job in 24m56s.
+Local phases used one disposable normal build sequentially; hosted
+jobs have independent normal builds and can run concurrently. These
+are observed runtimes and not a prediction of hosted wall time.
+
+Splitting changes the workload fingerprint and adds one build/runner
+and artifact; measure hosted elapsed time and total runner minutes before
+claiming an improvement. The historical, pre-split numeric snapshots
+remain observational evidence for their original graph. Recollect them
+using the auditor at the pre-split tree (e.g. `720bd68`), as the current
+validator intentionally requires the expanded job graph and will not
+accept absent new jobs for final rollout proof.
+
 ## Concurrency and re-run semantics
 
 Workflow concurrency groups use workflow name and PR number; other triggers

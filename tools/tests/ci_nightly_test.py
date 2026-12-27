@@ -79,6 +79,23 @@ class Nightly(unittest.TestCase):
         rows[0]["status"]="in_progress"
         self.assertFalse(nightly.verdict(rows,1,True,True,True)[0])
 
+    def test_lan_console_independently_required(self):
+        rows = jobs()
+        console = next(j for j in rows if j["name"] == "lan / normal-console")
+        others = [j for j in rows if j is not console]
+        self.assertIn("lan / normal-image", {j["name"] for j in others})
+        self.assertFalse(nightly.verdict(others,1,True,True,True)[0])
+        for conclusion in ("failure","cancelled","skipped"):
+            self.assertFalse(nightly.verdict(others+[dict(console,conclusion=conclusion)],
+                                             1,True,True,True)[0])
+
+    def test_new_renderer_suites_required(self):
+        rows = jobs()
+        for name in ("renderer / javascript-engine", "renderer / page-fetch"):
+            self.assertIn(name, {j["name"] for j in rows})
+            self.assertFalse(nightly.verdict([j for j in rows if j["name"] != name],
+                                             1,True,True,True)[0])
+
     def test_new_unknown_failed_job_blocks(self):
         rows=jobs()+[{"id":999,"name":"New required test","run_attempt":1,
                       "status":"completed","conclusion":"failure"}]

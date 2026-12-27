@@ -62,7 +62,7 @@ jobs:
           python3 -B tools/ci_phase.py build host-compile --limit 1m -- python3 -B tools/ci_compile.py gcc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -I kernel/user tools/tests/ipinfo_view_test.c kernel/user/ipinfo_view.c -o "$RUNNER_TEMP/ipinfo-view"
           python3 -B tools/ci_phase.py test host-test --limit 1m -- "$RUNNER_TEMP/ipinfo-view"
           python3 -B tools/ci_phase.py test host-test --limit 1m -- python3 -B tools/tests/terminal_input_sync_test.py
-      - name: Normal build, isolated LAN, offline browser and console utilities
+      - name: Normal build, isolated LAN and offline browser
         run: |
           sudo unshare --net bash -ec '
             ip link set dev lo up
@@ -70,7 +70,7 @@ jobs:
               export KOS_QEMU_ACCEL=tcg KOS_CI_METRICS=1 KOS_CI_EVIDENCE_DIR=\"\$1/kos-ci-evidence\" KOS_CI_JOB_DEADLINE=\"\$2\"
               python3 -B tools/ci_phase.py configure cmake --limit 2m -- cmake -S . -B \"\$1/kos-portcheck\"
               python3 -B tools/ci_phase.py build lan-normal --limit 4m -- cmake --build \"\$1/kos-portcheck\" --parallel 4 --target iso diskimg
-              python3 -B tools/ci_phase.py build_test lan-normal --limit 26m -- cmake --build \"\$1/kos-portcheck\" --parallel 4 --target portcheck-test ring3-browser-offline-test ring3-kcurses-top-test ring3-help-test
+              python3 -B tools/ci_phase.py build_test lan-normal --limit 22m -- cmake --build \"\$1/kos-portcheck\" --parallel 4 --target portcheck-test ring3-browser-offline-test
             " _ "$3" "$4"
           ' _ "$(id -u)" "$(id -g)" "$RUNNER_TEMP" "$KOS_CI_JOB_DEADLINE"
       - name: Compiler cache statistics on failure
@@ -87,6 +87,63 @@ jobs:
         uses: ./.github/actions/ci-evidence
         with:
           name: ci-evidence-lan-normal
+
+  # The independent console suite uses the same normal profile, but its
+  # own disposable build and runner. A long network/browser phase no longer
+  # consumes the budget of help/top. Both jobs must pass the reusable workflow.
+  normal-console:
+    needs: prepare-dependencies
+    if: ${{ always() && !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 32
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Start CI phase budget
+        run: |
+          echo "KOS_CI_EVIDENCE_DIR=$RUNNER_TEMP/kos-ci-evidence" >> "$GITHUB_ENV"
+          echo "KOS_CI_JOB_DEADLINE=$(($(date +%s)+1680))" >> "$GITHUB_ENV"
+      - name: Require prepared dependencies
+        if: inputs.shared_dependencies != true && needs.prepare-dependencies.result != 'success'
+        run: |
+          echo "::error::Dependency preparation failed; tests cannot run"
+          exit 1
+      - uses: ./.github/actions/qemu-deps
+        timeout-minutes: 12
+        with:
+          artifact: kos-apt-base
+      - name: Restore compiler cache
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: ./.github/actions/compile-cache
+        with:
+          profile: lan-console
+      - name: Normal build, isolated console utilities
+        run: |
+          sudo unshare --net bash -ec '
+            ip link set dev lo up
+            exec setpriv --reuid "$1" --regid "$2" --init-groups bash tools/ci_ccache_env.sh "$3/kos-ccache.env" bash -ec "
+              export KOS_QEMU_ACCEL=tcg KOS_CI_METRICS=1 KOS_CI_EVIDENCE_DIR=\"\$1/kos-ci-evidence\" KOS_CI_JOB_DEADLINE=\"\$2\"
+              python3 -B tools/ci_phase.py configure cmake --limit 2m -- cmake -S . -B \"\$1/kos-lan-console\"
+              python3 -B tools/ci_phase.py build lan-console --limit 4m -- cmake --build \"\$1/kos-lan-console\" --parallel 4 --target iso diskimg
+              python3 -B tools/ci_phase.py build_test lan-console --limit 18m -- cmake --build \"\$1/kos-lan-console\" --parallel 4 --target ring3-kcurses-top-test ring3-help-test
+            " _ "$3" "$4"
+          ' _ "$(id -u)" "$(id -g)" "$RUNNER_TEMP" "$KOS_CI_JOB_DEADLINE"
+      - name: Compiler cache statistics on failure
+        if: failure()
+        continue-on-error: true
+        run: python3 -B tools/ci_ccache.py report
+      - name: Compiler cache statistics and save
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: ./.github/actions/compile-cache-finish
+      - name: Publish CI phase evidence
+        if: always()
+        timeout-minutes: 3
+        uses: ./.github/actions/ci-evidence
+        with:
+          name: ci-evidence-lan-console
 
   help-without-portcheck:
     needs: prepare-dependencies

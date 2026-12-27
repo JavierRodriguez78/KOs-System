@@ -35,7 +35,7 @@ def jobs(names):
 
 
 def row(run_id=123,mode="full",cache="warm",event="pull_request",main=False,nightly=False):
-    f={"jobs":35,"wall_min":18.0,"runner_min":200.0,"log_jobs":35,
+    f={"current_graph":True,"jobs":35,"wall_min":18.0,"runner_min":200.0,"log_jobs":35,
        "graph_wall_min":18.0,"graph_runner_min":200.0,"graph_jobs":35,"graph_log_jobs":35,
        "apt_mb":37.0,"apt_jobs":28,"apt_mode":"warm","compiler_mode":cache,
        "compiler_hits":999,"compiler_misses":1,"compiler_restore_jobs":29,
@@ -70,6 +70,30 @@ class Rollout(unittest.TestCase):
             defective=copy.deepcopy(rows);defective[0]["conclusion"]=state
             self.assertFalse(audit.classify_unified(RUN,defective,"full",True))
         self.assertFalse(audit.classify_unified(dict(RUN,conclusion="failure"),rows,"full",True))
+
+    def test_lan_split_preserves_targets_and_cache_profile(self):
+        workflow = (ROOT/".github/workflows/portcheck.yml").read_text()
+        network = workflow.split("  normal-image:",1)[1].split("  normal-console:",1)[0]
+        console = workflow.split("  normal-console:",1)[1].split("  help-without-portcheck:",1)[0]
+        self.assertIn("needs: prepare-dependencies",network)
+        self.assertIn("needs: prepare-dependencies",console)
+        self.assertIn("sudo unshare --net",network)
+        self.assertIn("sudo unshare --net",console)
+        for target in ("portcheck-test","ring3-browser-offline-test"):
+            self.assertIn("--target portcheck-test ring3-browser-offline-test",network)
+            self.assertNotIn(target,console)
+        for target in ("ring3-kcurses-top-test","ring3-help-test"):
+            self.assertIn("--target ring3-kcurses-top-test ring3-help-test",console)
+            self.assertNotIn(target,network)
+        self.assertIn("profile: lan-normal",network)
+        self.assertIn("profile: lan-console",console)
+        self.assertIn("name: ci-evidence-lan-console",console)
+        self.assertIn("lan / normal-console",audit.CACHE_JOBS)
+        self.assertIn("renderer / page-fetch",audit.CACHE_JOBS)
+        self.assertEqual(len(audit.CACHE_JOBS),31)
+        rows=jobs(audit.expected_jobs(True))
+        self.assertFalse(audit.classify_unified(RUN,[j for j in rows
+                        if j["name"]!="lan / normal-console"],"full",True))
 
     def test_docs_requires_four_real_jobs_and_pr(self):
         rows=jobs(audit.LIGHT)
@@ -135,7 +159,7 @@ class Rollout(unittest.TestCase):
         for field,value in (("tree","c"*40),("attempt_one",False),("verified",False)):
             changed=copy.deepcopy(rows);changed[0][field]=value
             self.assertEqual(audit.compare(changed),[])
-        for field,value in (("images",[]),("graph_log_jobs",5),("cache_profiles_verified",False),("compiler_mode","mixed")):
+        for field,value in (("images",[]),("graph_log_jobs",5),("cache_profiles_verified",False),("compiler_mode","mixed"),("current_graph",False)):
             changed=copy.deepcopy(rows);changed[0]["first"][field]=value
             self.assertEqual(audit.compare(changed),[])
 
@@ -149,6 +173,10 @@ class Rollout(unittest.TestCase):
             self.assertFalse(audit.render(rows[:missing]+rows[missing+1:],{"unchanged":True})[1])
         self.assertFalse(audit.render(rows,{"unchanged":False})[1])
         self.assertFalse(audit.render(rows,None)[1])
+        # A completed historical nightly cannot validate newly required jobs.
+        historical=copy.deepcopy(rows)
+        historical[5]["all"]["current_graph"]=False
+        self.assertFalse(audit.render(historical,{"unchanged":True})[1])
 
     def test_nightly_reporting_overhead_separate(self):
         job={"id":1,"name":"CI coverage","attempt":1,"status":"completed","conclusion":"success",
