@@ -6,7 +6,9 @@
 
 #define WEB_HTTP_BODY_MAX (1024u*1024u)
 #define WEB_HTTP_LINE_MAX 1200u
-#define WEB_HTTP_HEADER_MAX 8192u
+/* Cumulative status, header and trailer bytes: counted, never stored (#174:
+   sites send several KiB of Content-Security-Policy and cookies) */
+#define WEB_HTTP_HEADER_MAX 32768u
 #define WEB_HTTP_WIRE_MAX (2u*1024u*1024u)
 #define WEB_HTTP_IO_MAX 512u
 #define WEB_HTTP_IO_WAIT (-1)
@@ -39,6 +41,8 @@ typedef struct {
     size_t capacity,used,remaining,request_len,sent,line_len,wire,headers;
     uint64_t deadline,last_now;
     unsigned state,method,cr,fields,infos,cl,te,ce,ct,loc,chunk_count;
+    unsigned skip;      /* the rest of a long header field the client does not read */
+    unsigned in_body;   /* the final response's headers were read: a LIMIT is the body's */
     int result;
     char request[WEB_URL_INPUT_MAX+256],line[WEB_HTTP_LINE_MAX+1];
 } web_http_client;

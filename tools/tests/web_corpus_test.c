@@ -3,7 +3,8 @@
  * Runs every file of a corpus directory through the same engine code the
  * renderer and the browser use, then deterministic mutations of each file:
  *
- *   *.html  DOM -> CSS cascade -> layout at three widths -> paint and hit tests
+ *   *.html  DOM -> its <style> sheets (web_page_css) -> CSS cascade -> layout
+ *           at three widths -> paint and hit tests
  *   *.css   author sheet over a fixed document
  *   *.http  a response fed to the HTTP/1.1 client in random fragments
  *   urls.txt  "ok URL" / "bad URL" lines, against a fixed base
@@ -22,6 +23,7 @@
 #include "web_css.h"
 #include "web_dom.h"
 #include "web_layout.h"
+#include "web_page_css.h"
 #include "web_corpus.h"
 
 #include <dirent.h>
@@ -129,9 +131,15 @@ static void lay_out(const struct web_dom *d) {
     }
 }
 
+static char page_sheet[WEB_CSS_BYTES];
+
 static void html(const char *bytes, uint32_t length, const char *author, uint32_t author_len,
                  enum expect expect) {
     const double start = now_s();
+    /* The page's own sheets after the author's, as the renderer builds them */
+    const uint32_t page_len = web_page_css(bytes, length, author, author_len, WEB_CSS_RULES - 16u,
+                                           page_sheet, sizeof page_sheet);
+    if (page_len > sizeof page_sheet) FAIL("page sheet of %u bytes", page_len);
     const enum web_dom_result r = web_dom_parse(bytes, length, &dom);
     switch (r) {
     case WEB_DOM_OK:
@@ -140,7 +148,9 @@ static void html(const char *bytes, uint32_t length, const char *author, uint32_
         {
             const struct web_css_input ua = {web_css_browser_defaults, web_css_browser_defaults_length};
             const struct web_css_input sheet = {author, author_len};
-            const enum web_css_result c = web_css_compute(&dom, ua, sheet, &css);
+            enum web_css_result c = web_css_compute(&dom, ua, (struct web_css_input){page_sheet, page_len}, &css);
+            /* Past the cascade's budgets the renderer drops the page's sheets */
+            if (c == WEB_CSS_LIMIT) c = web_css_compute(&dom, ua, sheet, &css);
             if (c == WEB_CSS_OK) {
                 if (css.count != dom.count + 1u && css.count != dom.count) FAIL("css count %u for %u nodes", css.count, dom.count);
                 lay_out(&dom);

@@ -31,6 +31,8 @@ El gestor de orígenes (#155) distingue esquema, host y puerto, bloquea HTTP des
 | JavaScript, DOM y eventos | No | No | Scripts clásicos del mismo origen; texto, atributos, selección básica, clic y temporizadores acotados |
 | Formularios de red, login, cookies persistentes, extensiones, WebGL, vídeo/DRM y HTTP/2/3 | No | No | No |
 
+La matriz publicada con la versión 0.1, con lo probado, lo medido y las decisiones pendientes, está en [browser-mvp.md](browser-mvp.md) (#174).
+
 En la fase interactiva, `fetch` no se habilita hasta probar cancelación y el control de mismo origen del servicio. No se promete compatibilidad con aplicaciones web modernas. Ante un elemento no soportado se conserva el texto útil donde sea posible; ante tamaño o plazo excedido se muestra un error claro en la interfaz.
 
 ## Presupuestos iniciales y medición
