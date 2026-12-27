@@ -75,8 +75,19 @@ jobs:
       fail-fast: false
       max-parallel: 8
       matrix:
-        cpus: [1, 4]
-        shard: [policy, ide, process, compute, diagnostics]
+        # Longest observed jobs first; keep the same eight-slot concurrency,
+        # exact CPU/shard identities and coverage receipts. See ci-shard-order.md.
+        include:
+          - {cpus: 4, shard: process}
+          - {cpus: 1, shard: process}
+          - {cpus: 4, shard: compute}
+          - {cpus: 1, shard: compute}
+          - {cpus: 4, shard: diagnostics}
+          - {cpus: 4, shard: ide}
+          - {cpus: 1, shard: ide}
+          - {cpus: 1, shard: policy}
+          - {cpus: 1, shard: diagnostics}
+          - {cpus: 4, shard: policy}
     env:
       KOS_QEMU_CPUS: "${{ matrix.cpus }}"
     steps:
