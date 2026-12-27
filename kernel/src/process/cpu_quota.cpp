@@ -1,6 +1,7 @@
 // The background CPU quota's control in the kernel (#78): QuotaControl's
 // rules (cpu_quota_policy.cpp) over the scheduler's budget.
 // kernel/docs/cpu_quota.md describes both.
+#include <process/affinity.hpp>
 #include <process/cpu_quota_control.hpp>
 #include <process/cpu_telemetry.hpp>
 #include <process/scheduler.hpp>
@@ -94,7 +95,7 @@ bool StartSweep(uint32_t dwell_s) {
     if (start) { g_sweeping = true; g_sweep_cancelled = false; g_dwell_ms = dwell_s * 1000; }
     smp::SpinUnlockIrqRestore(g_lock, f);
     if (!start) return false;
-    if (g_scheduler->CreateTask((void*)&sweep_entry, 8192, PRIORITY_NORMAL, "cpuquota-sweep", nullptr, -1)) return true;
+    if (g_scheduler->CreateTask((void*)&sweep_entry, 8192, PRIORITY_NORMAL, "cpuquota-sweep", nullptr, kos::process::affinity::kAny)) return true;
     f = smp::SpinLockIrqSave(g_lock);
     g_sweeping = false;
     smp::SpinUnlockIrqRestore(g_lock, f);

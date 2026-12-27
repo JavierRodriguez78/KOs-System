@@ -1,5 +1,6 @@
 // "gpucompute" (#273, #275, #276): see include/ui/gpu_compute.hpp and kernel/docs/gpu_compute.md.
 
+#include <process/affinity.hpp>
 #include <ui/gpu_compute.hpp>
 #include <drivers/gpu/virgl_compute.hpp>
 #include <drivers/gpu/virgl_model.hpp>
@@ -663,7 +664,7 @@ bool RunGpuCompute(const char* mode, void (*sink)(void* ctx, const char* line), 
         // It hardly runs, but must run soon after it wakes: CPU 0 is the
         // desktop's, and a program that draws can keep the other for 100 ms
         auto* t = kos::process::g_scheduler->CreateTask((void*)&LatencyThread, 16384, kos::process::PRIORITY_HIGH, "gpucompute",
-                                                        nullptr, -1);
+                                                        nullptr, kos::process::affinity::kAny);
         if (t) { sink(ctx, "gpucompute: latency: start a program that draws"); return true; }
         work = nullptr;
         kos::sys::snprintf(line, sizeof line, "gpucompute: no thread");

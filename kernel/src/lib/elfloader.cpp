@@ -1,3 +1,4 @@
+#include <process/affinity.hpp>
 #include <kernel/boot_options.hpp>
 #include <lib/elfloader.hpp>
 #include <lib/user_elf.hpp>
@@ -419,7 +420,7 @@ static bool LoadAndExecuteLocked(const uint8_t* image, uint32_t size, int32_t* e
         // only safe on CPU 0 takes it there for the call (process/cpu0.hpp).
         // Loading it and cleaning up after it stay on CPU 0.
         auto* sch = kos::process::g_scheduler;
-        const int32_t affinity = sch ? sch->SetCurrentAffinity(-1) : 0;
+        const int32_t affinity = sch ? sch->SetCurrentAffinity(kos::process::affinity::kAny) : 0;
         // A clean FPU for the program (the thread may have run another)
         asm volatile("fninit" ::: "memory");
         *exitCode = entry();

@@ -1,5 +1,7 @@
 // The adaptive service's model file on the GPU or the CPU (#278). See
 // include/process/cpu_model_runner.hpp and kernel/docs/cpu_adaptive.md#gpu-or-cpu.
+#include <process/affinity.hpp>
+#include <process/cpu0.hpp>
 #include <process/cpu_model_runner.hpp>
 #include <process/cpu_model_file.hpp>
 #include <process/scheduler.hpp>
@@ -136,6 +138,8 @@ void drop_all() {
 
 // The file into new memory: the model and two scratches
 cm::Status read_file() {
+    // FAT32 and ATA are CPU 0 services; the loader runs on any CPU (#321)
+    kos::process::Cpu0Scope cpu0;
     DiskFile disk = { (const int8_t*)g_path };
     cm::Source src;
     src.ctx = &disk;
@@ -317,7 +321,7 @@ bool start_loader(Job job) {
     if (job == Job::Gpu) g_side = GpuSide::Loading;
     smp::SpinUnlockIrqRestore(g_lock, f);
     // Normal priority on any CPU: reading and checking may take a while
-    if (g_scheduler && g_scheduler->CreateTask((void*)&loader_entry, kLoaderStack, PRIORITY_NORMAL, "cpu-model-load", nullptr, -1))
+    if (g_scheduler && g_scheduler->CreateTask((void*)&loader_entry, kLoaderStack, PRIORITY_NORMAL, "cpu-model-load", nullptr, kos::process::affinity::kAny))
         return true;
     const uint32_t f2 = smp::SpinLockIrqSave(g_lock);
     g_alive = false;

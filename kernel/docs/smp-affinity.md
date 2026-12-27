@@ -1,0 +1,123 @@
+# Thread affinity: where every thread may run (#321)
+
+Part of #319 (spread threads over the CPUs). [#320](smp.md#measuring-how-work-spreads)
+measured that CPUs 1 and up stay idle while work waits for CPU 0. This
+page lists every place that creates a thread, the affinity it gets and the
+reason, and sorts the threads into those that must stay on CPU 0 and the
+candidates for placement (#322) and for Ring 3 migration (#324). It changes
+no permission and no placement.
+
+## The model
+
+`process/affinity.hpp`. Every creation path states the affinity; there is
+no default any more, so a new path cannot inherit CPU 0 by omission.
+
+| Kind | Value | Meaning |
+| --- | --- | --- |
+| Explicit | a CPU index | Chosen by the caller for a stated reason (a CPU's idle thread, one worker per CPU, a measurement). Kept as given: placement never moves it |
+| Automatic | `affinity::kAny` (-1) | Any online CPU; the scheduler places it |
+| CPU 0 service | `affinity::kCpu0` (0) | A thread of a single-CPU subsystem (below) |
+| Inherited | from the creator's request | A legacy program's workers (`kos_thread_create`) take the CPU the program asks for, or any. A kernel thread that needs a CPU 0 service for a moment takes `Cpu0Scope` (`cpu0.hpp`) and keeps its own affinity otherwise |
+
+Ring 3 threads are always pinned to one CPU: `uaccess` copies rely on it
+(#107). For them "automatic" can only mean choosing that one CPU when the
+program starts.
+
+### Why CPU 0
+
+- The PIC delivers every legacy interrupt (timer, keyboard, mouse, disk,
+  NIC) to CPU 0. Only the local-APIC timer and the wake-up IPI reach the
+  others.
+- The terminals (`TTY`), FAT32 and ATA, the window manager and the
+  network stack (lwIP, e1000) protect their data by disabling interrupts,
+  which does not stop another CPU. FAT32 holds no lock at all, and the
+  protected file calls refuse to run elsewhere (`user_file_io.cpp`:
+  "Current ATA/FAT services are CPU0-only").
+- What is already safe on any CPU: the scheduler (its spinlock), the heap,
+  PMM and paging (their spinlocks), the graphics API (its spinlock), the
+  browser's renderer channel (`web_render_channel.cpp`), CPU telemetry and
+  the experience store's queue.
+
+## Creation paths
+
+| Path | Callers | Affinity | Reason |
+| --- | --- | --- | --- |
+| `Scheduler::CreateTask` | all of the below | stated by the caller | — |
+| `ThreadManager::CreateSystemThread` | keyboard, `service-manager`, `networkd`, `tcp-ipv4`, `audiod`, `audiotest`, extra `shell`s, `initd` units and supervisor, `desktop-browser` / `desktop-player` launchers, `ide-build` | `kCpu0` | Drivers, terminals, file system, network, window manager |
+| `ThreadManager::CreateUserThread` | shell command threads | `kCpu0` | Terminal and file system |
+| `ThreadManager::SpawnProcess` | `init`, desktop apps (`window_manager.cpp`) | `kCpu0` | Loads the ELF from FAT32; the legacy loader then frees the program's own code (below) |
+| `SchedulerAPI::CreateThread` | none today | `kCpu0` | Kernel code of unknown needs |
+| `ThreadManager::CreateWorkerThread` | `kos_thread_create` (legacy programs) | inherited: the CPU asked for, or `kAny` | Workers compute; kernel services they call go through `OnCpu0` |
+| Legacy ELF loader (`elfloader.cpp`) | legacy programs | `kAny` while the program's code runs, back to `kCpu0` after | Its kernel calls are wrapped in `OnCpu0` (`sysapi.cpp`) |
+| `Scheduler::StartReaper` | boot | `kCpu0` | Frees stacks and address spaces; kept until #322 checks that path off CPU 0 |
+| CPU telemetry sampler | boot | `kCpu0` | Deliberate: high priority on CPU 0, so a load elsewhere cannot starve the measurement of itself |
+| `cpu-adaptive`, `cpu-experience`, `cpu-learn`, `cpuquota-sweep`, `cpu-model-load`, `gpu-model-check`, `gpucompute` | boot, commands | `kAny` | Computation; the file accesses take `Cpu0Scope` (fixed here, below) |
+| AP idle threads (`smp.cpp`) | `StartAps` | explicit: their CPU | One per CPU by definition |
+| `UserElf::Start` / `CreateUserTask` (Ring 3) | see the next table | explicit, always stated | One CPU per Ring 3 program (#107) |
+
+### Ring 3 programs
+
+| Started by | CPU | Reason |
+| --- | --- | --- |
+| Every `/bin` program (`run_isolated_program`), `kcc-user`, the browser | `kCpu0` | Protected file I/O, ping, DNS, MAC and `NET_INFO` refuse to run off CPU 0, and a Ring 3 thread cannot move in the middle of a syscall. Needs #324 |
+| The browser's renderer (`web_render_channel.cpp`), its lab variant | `kCpu0` | Candidate: its only syscalls are its channel's IPC, sleep and uptime, all safe on any CPU |
+| `cpuload` workers | explicit: worker *i* on CPU *i* mod *n* | Independent load, one per CPU |
+| `smpbench` workers | explicit: worker *i* on CPU *i* | One per CPU |
+| `runuser` probes | explicit: CPU 0 or the last CPU | Tests of #107 on a CPU other than 0 |
+
+## Threads observed
+
+`cpustat sched`'s census, with each thread's name dumped once from a local
+build (2 vCPUs, 2026-12-27):
+
+| Thread | Affinity | Text mode | Desktop | Verdict |
+| --- | --- | --- | --- | --- |
+| `kernel-main` (boot thread; the desktop's main loop, `PRIORITY_CRITICAL`) | 0 | yes | yes | Stays: the window manager and services |
+| `keyboard-thread` | 0 | yes | yes | Stays: keyboard IRQ and the terminal |
+| `shell` (one per terminal) | 0 | — | 2 | Stays: terminal and file system |
+| `networkd`, `tcp-ipv4` | 0 | yes | yes | Stay: e1000 IRQ, lwIP |
+| `process-reaper` | 0 | yes | yes | Candidate after a check of the teardown paths (#322) |
+| `cpu-telemetry` | 0 | yes | yes | Stays, deliberately |
+| `cpu-adaptive`, `cpu-experience`, `cpu-learn` | any | yes | yes | Free already; were seen on CPU 1 |
+| `idle-thread`, `idle-cpuN` | own CPU | yes | yes | By definition |
+| `cpustat` (the Ring 3 program reading) | 0 | yes | yes | Every `/bin` program: needs #324 |
+
+The census counts a thread as a program's when it has its own address
+space; `kernel-main` has one in text mode, so it counts there as a pinned
+program thread.
+
+## Found and fixed
+
+**Free threads used FAT32 from any CPU.** `cpu-experience`, `cpu-learn`
+(through the experience store's `KernelFiles`) and `cpu-model-load` run
+with `kAny` and called FAT32 directly: reads, appends, renames and
+removals of `/var/lib/cpuadapt`, and the model file. They were seen on
+CPU 1. FAT32 holds no lock, so a write there at the same time as the
+shell or a program on CPU 0 could corrupt the file system. Each of those
+calls now takes `Cpu0Scope`: the thread moves to CPU 0 for the call and is
+free again afterwards. Their computation stays on any CPU.
+
+## Open
+
+- **`Logger::Log` from free threads.** It writes to the terminal and
+  reads the RTC, both CPU 0 services, and the free threads above log from
+  any CPU. Wrapping it in the header is not safe: it is called from
+  interrupts and under spinlocks. To be routed through CPU 0 or a queue in
+  a later issue.
+
+## Candidates
+
+| Group | Threads | What it needs |
+| --- | --- | --- |
+| Safe for placement now (#322) | the browser's renderer (pin it at start to the least loaded CPU); new `kAny` kernel threads; woken `kAny` threads | Placement, and an IPI when a CPU 0 tick wakes a thread that may run elsewhere |
+| After a check (#322) | `process-reaper` | Teardown of address spaces and stacks off CPU 0 |
+| After Ring 3 migration (#324) | every `/bin` program, `kcc-user`, the browser | A way for a Ring 3 thread pinned elsewhere to reach CPU 0 services (file I/O, network), or those services made safe on any CPU |
+| Stay on CPU 0 | `kernel-main`, keyboard, shells, `networkd`, `tcp-ipv4`, `audiod`, `service-manager`, `initd`, `cpu-telemetry` | Their subsystems made safe for parallel use first |
+
+## Checked
+
+- Explicit affinities unchanged: `ring3_cpuload_test.py` (one worker per
+  CPU), `ring3-smpbench-test`, `ring3-runuser-test` (probes on the last
+  CPU) and `ring3-smp-test` (#107: CR3, TLB and lifecycle on several
+  CPUs).
+- No placement changed: `smp_baseline.py` gives the same census.

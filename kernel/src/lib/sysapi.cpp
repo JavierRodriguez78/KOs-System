@@ -1,3 +1,4 @@
+#include <process/affinity.hpp>
 #include <process/web_render_channel.hpp>
 #include <kernel/boot_options.hpp>
 #include <lib/command_line.hpp>
@@ -1643,7 +1644,10 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
             return failure("Account administration: permission denied\n");
         context.account_admin_op=session_control?(su?KOS_ACCOUNT_SU:KOS_ACCOUNT_LOGOUT):(add?KOS_ACCOUNT_ADD:KOS_ACCOUNT_PASSWD);
     }
-    const auto child = program.Start(bundled ? argv[0] : (build ? "kcc-user" : "kcc-program"), true, 0, &context);
+    // Every /bin program: protected file I/O is CPU 0 only (user_file_io.cpp)
+    // and a Ring 3 thread cannot move mid-syscall (#107); #324 decides more
+    const auto child = program.Start(bundled ? argv[0] : (build ? "kcc-user" : "kcc-program"), true,
+                                     kos::process::affinity::kCpu0, &context);
     if (!child) return failure("Ring 3: could not start the isolated process\n");
     char captured[kos::process::kUserConsoleCapacity + 1];
     kos::process::ChildStatus done{};
@@ -2053,7 +2057,7 @@ static bool run_web_renderer_lab() {
                                     (uintptr_t)kos_web_renderer_lab_user_begin);
         if (elf.Prepare(kos_web_renderer_lab_user_begin, size, 5, args) != kos::lib::UserElfResult::Ok)
             return uint32_t(0);
-        return elf.Start("web-renderer", false, 0, &context);
+        return elf.Start("web-renderer", false, kos::process::affinity::kCpu0, &context);
     };
     auto collect = [&](uint32_t child, uint32_t ticks, kos_web_render_reply_t& reply,
                        kos::process::ChildStatus& status) {

@@ -1,3 +1,4 @@
+#include <process/affinity.hpp>
 #include <kos/user_ipinfo.h>
 #include <arch/x86/hardware/interrupts/interrupt_frame.hpp>
 #include <arch/x86/memory/tss.hpp>
@@ -498,8 +499,10 @@ uint32_t Scheduler::SwitchTo(Thread* next, uint32_t esp, uint32_t cpu) {
 bool Scheduler::StartReaper() {
     // Bootstrap before exposing any user task to the shell.
     if (reaper_tid) return true;
+    // Frees stacks and address spaces; FinishSwitch on any CPU queues them.
+    // Kept on CPU 0 until #322 checks the teardown paths off it.
     auto* task = CreateTask((void*)&Scheduler::ReaperEntry, 16384, PRIORITY_HIGH,
-                            "process-reaper", nullptr, 0, false);
+                            "process-reaper", nullptr, affinity::kCpu0, false);
     if (!task) return false;
     bool wake = false;
     const auto flags = Lock();
@@ -2307,7 +2310,8 @@ namespace kos::process::SchedulerAPI {
     uint32_t CreateThread(void* entry_point, uint32_t stack_size, ThreadPriority priority, const char* name) {
         if (!g_scheduler) return 0;
         
-        Thread* task = g_scheduler->CreateTask(entry_point, stack_size, priority, name);
+        // Kernel code of unknown needs: CPU 0, where the single-CPU services are
+        Thread* task = g_scheduler->CreateTask(entry_point, stack_size, priority, name, nullptr, affinity::kCpu0);
         return task ? task->task_id : 0;
     }
     
