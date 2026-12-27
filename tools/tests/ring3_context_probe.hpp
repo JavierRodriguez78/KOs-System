@@ -4,6 +4,7 @@
 #include <common/panic.hpp>
 #include <console/logger.hpp>
 #include <memory/paging.hpp>
+#include <process/affinity.hpp>
 #include <process/scheduler.hpp>
 
 extern "C" const uint8_t kos_ring3_context_begin[], kos_ring3_context_end[];
@@ -24,15 +25,15 @@ static void RunRing3ContextProbe() {
     KASSERT(pd && AddressSpace::MapUserPages(pd, code, 1, false));
     KASSERT(AddressSpace::MapUserPages(pd, stack, 1, true));
     KASSERT(AddressSpace::InitializeUserPage(pd, code, kos_ring3_context_begin, size));
-    KASSERT(!scheduler.CreateUserTask(pd, stack, top, "invalid writable entry"));
-    KASSERT(!scheduler.CreateUserTask(pd, code, stack, "invalid unmapped stack"));
-    KASSERT(!scheduler.CreateUserTask(pd, code, top - 1, "invalid unaligned stack"));
+    KASSERT(!scheduler.CreateUserTask(pd, stack, top, "invalid writable entry", false, affinity::kCpu0));
+    KASSERT(!scheduler.CreateUserTask(pd, code, stack, "invalid unmapped stack", false, affinity::kCpu0));
+    KASSERT(!scheduler.CreateUserTask(pd, code, top - 1, "invalid unaligned stack", false, affinity::kCpu0));
     KASSERT(AddressSpace::EffectiveFlags(pd, stack - PAGE_SIZE) == 0);
 
-    const auto tid = scheduler.CreateUserTask(pd, code, top, "ring3-context");
+    const auto tid = scheduler.CreateUserTask(pd, code, top, "ring3-context", false, affinity::kCpu0);
     auto* task = scheduler.FindTask(tid);
     KASSERT(task && task->EntryStackTop() != 0);
-    KASSERT(!scheduler.CreateUserTask(pd, code, top, "invalid second owner"));
+    KASSERT(!scheduler.CreateUserTask(pd, code, top, "invalid second owner", false, affinity::kCpu0));
     KASSERT(!AddressSpace::MapUserPages(pd, stack + PAGE_SIZE, 1, true));
     KASSERT(!AddressSpace::InitializeUserPage(pd, code, kos_ring3_context_begin, size));
 

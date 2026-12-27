@@ -4,6 +4,7 @@
 #include <console/logger.hpp>
 #include <memory/paging.hpp>
 #include <memory/pmm.hpp>
+#include <process/affinity.hpp>
 #include <process/scheduler.hpp>
 
 extern kos::process::UserFaultStatus kos_ring3_test_fault;
@@ -30,7 +31,7 @@ static void RunRing3FaultProbe() {
         // Take IDs before the timer can run the short-lived new task.
         uint32_t flags;
         asm volatile("pushfl; popl %0; cli" : "=r"(flags) :: "memory");
-        const auto tid = scheduler.CreateUserTask(pd, code, top, name);
+        const auto tid = scheduler.CreateUserTask(pd, code, top, name, false, affinity::kCpu0);
         auto* task = scheduler.FindTask(tid);
         KASSERT(task && task->EntryStackTop());
         const Task result{task->GetId(), task->EntryStackTop()};

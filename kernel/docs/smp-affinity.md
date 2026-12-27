@@ -64,6 +64,7 @@ program starts.
 | `cpuload` workers | explicit: worker *i* on CPU *i* mod *n* | Independent load, one per CPU |
 | `smpbench` workers | explicit: worker *i* on CPU *i* | One per CPU |
 | `runuser` probes | explicit: CPU 0 or the last CPU | Tests of #107 on a CPU other than 0 |
+| ABI boot probes (context, fault, uaccess, syscall, ELF32) | `kCpu0` | Preserve their original pinned placement, PIT and interrupt assumptions; no console grant |
 
 ## Threads observed
 

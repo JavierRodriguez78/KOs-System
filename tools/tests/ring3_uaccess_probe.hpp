@@ -3,6 +3,7 @@
 #include <console/logger.hpp>
 #include <memory/paging.hpp>
 #include <memory/uaccess.hpp>
+#include <process/affinity.hpp>
 #include <process/scheduler.hpp>
 
 extern "C" const uint8_t kos_ring3_uaccess_begin[], kos_ring3_uaccess_end[];
@@ -103,7 +104,7 @@ static void RunRing3UaccessProbe() {
     const auto size = (uint32_t)kos_ring3_uaccess_end - (uint32_t)kos_ring3_uaccess_begin;
     KASSERT(size > 0 && size < PAGE_SIZE);
     KASSERT(AddressSpace::InitializeUserPage(pd, code, kos_ring3_uaccess_begin, size));
-    const auto tid = g_scheduler->CreateUserTask(pd, code, stack + PAGE_SIZE, "ring3-uaccess");
+    const auto tid = g_scheduler->CreateUserTask(pd, code, stack + PAGE_SIZE, "ring3-uaccess", false, affinity::kCpu0);
     auto* task = g_scheduler->FindTask(tid);
     KASSERT(task);
     const auto id = task->GetId();
