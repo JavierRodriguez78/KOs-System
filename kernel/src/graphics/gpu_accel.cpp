@@ -4,6 +4,8 @@
 #include <arch/x86/hardware/pci/peripheral_component_inter_constants.hpp>
 #include <console/logger.hpp>
 #include <drivers/gpu/vmsvga.hpp>
+#include <drivers/gpu/native_pci.hpp>
+#include <lib/stdio.hpp>
 #include <drivers/gpu/virtio_display.hpp>
 
 namespace kos {
@@ -17,6 +19,11 @@ bool g_backend_ready = false;
 const char* g_backend_name = "cpu-fallback";
 bool g_enabled = true;
 bool g_hw_cursor = false;
+namespace native = kos::drivers::gpu::native_pci;
+constexpr unsigned kDisplayLimit=8;
+native::Device g_inventory[kDisplayLimit]{};
+unsigned g_inventory_count=0;
+bool g_inventory_truncated=false;
 
 static inline bool IsDisplayClass(uint8_t class_id, uint8_t subclass_id) {
     if (class_id != 0x03u) return false;
@@ -36,22 +43,6 @@ static inline int ScoreDevice(const GpuDeviceInfo& d) {
     return score;
 }
 
-static uint32_t ReadBar0(kos::arch::x86::hardware::pci::PeripheralComponentIntercontroller& pci,
-                         uint16_t bus, uint16_t device, uint16_t function) {
-    uint32_t bar0 = pci.Read(bus, device, function, 0x10u);
-    if (bar0 == 0xFFFFFFFFu) return 0;
-    return bar0;
-}
-
-static uint32_t ReadMMIOBar0(kos::arch::x86::hardware::pci::PeripheralComponentIntercontroller& pci,
-                             uint16_t bus, uint16_t device, uint16_t function) {
-    uint32_t bar0 = ReadBar0(pci, bus, device, function);
-    if (bar0 == 0) return 0;
-    // BAR bit 0 set means I/O BAR, not MMIO.
-    if ((bar0 & 0x1u) != 0) return 0;
-    return (bar0 & 0xFFFFFFF0u);
-}
-
 } // namespace
 
 void ProbePCI() {
@@ -68,6 +59,8 @@ void ProbePCI() {
 
     for (uint16_t bus = 0; bus < 256; ++bus) {
         for (uint16_t dev = 0; dev < 32; ++dev) {
+            const uint16_t vendor=pci.Read(bus,dev,0,PCI_VENDOR_ID_OFFSET);
+            if (vendor==PCI_INVALID_VENDOR_1 || vendor==PCI_INVALID_VENDOR_2) continue;
             const uint16_t fnCount = pci.DeviceHasFunctions(bus, dev) ? 8 : 1;
             for (uint16_t fn = 0; fn < fnCount; ++fn) {
                 auto d = pci.GetDeviceDescriptor(bus, dev, fn);
@@ -75,6 +68,13 @@ void ProbePCI() {
                     if (fn == 0) break;
                     continue;
                 }
+                if (d.class_id != 3u) continue;
+                native::Device snapshot{};
+                const auto read=[&](uint32_t offset){return pci.Read(bus,dev,fn,offset);};
+                if (!native::Capture(read,uint8_t(bus),uint8_t(dev),uint8_t(fn),snapshot))
+                    continue;
+                if(g_inventory_count<kDisplayLimit) g_inventory[g_inventory_count++]=snapshot;
+                else g_inventory_truncated=true;
                 if (!IsDisplayClass(d.class_id, d.subclass_id)) continue;
 
                 GpuDeviceInfo cand = {};
@@ -88,9 +88,13 @@ void ProbePCI() {
                 cand.bus = bus;
                 cand.device = dev;
                 cand.function = fn;
-                cand.bar0 = ReadBar0(pci, bus, dev, fn);
-                cand.bar0_is_io = (cand.bar0 & 0x1u) != 0;
-                cand.mmio_bar0 = ReadMMIOBar0(pci, bus, dev, fn);
+                const auto& bar=snapshot.bars[0];
+                // Preserve the legacy VMSVGA raw I/O BAR contract; never
+                // truncate a 64-bit MMIO address into a 32-bit pointer.
+                cand.bar0=read(0x10);
+                cand.bar0_is_io=bar.kind==native::BarKind::Io && bar.base;
+                if ((bar.kind==native::BarKind::Mem32 || bar.kind==native::BarKind::Mem64)
+                    && bar.base<=0xffffffffull) cand.mmio_bar0=uint32_t(bar.base);
                 cand.compatible = IsVmwareSvga(cand);
 
                 const int score = ScoreDevice(cand);
@@ -114,6 +118,26 @@ void ProbePCI() {
     } else {
         kos::console::Logger::Log("GPU: no PCI display controller detected");
         kos::console::Logger::LogKV("GPU backend", "cpu-fallback");
+    }
+}
+
+void DescribePciInventory(void (*sink)(void*,const char*),void* ctx) {
+    char line[180];
+    if(!g_info.probed) { sink(ctx,"gpuinfo: PCI display inventory: not probed"); return; }
+    kos::sys::snprintf(line,sizeof line,"gpuinfo: PCI display inventory: %u device(s)%s (read-only; native MMIO/DMA not initialized)",
+        g_inventory_count,g_inventory_truncated?"+":"");
+    sink(ctx,line);
+    for(unsigned n=0;n<g_inventory_count;++n) {
+        const auto& d=g_inventory[n];
+        kos::sys::snprintf(line,sizeof line,"gpuinfo: pci %x:%x.%u id=%x:%x subsystem=%x:%x rev=%x",
+            unsigned(d.bus),unsigned(d.slot),unsigned(d.function),unsigned(d.vendor),
+            unsigned(d.device),unsigned(d.subsystem_vendor),unsigned(d.subsystem_device),unsigned(d.revision));
+        sink(ctx,line);
+        kos::sys::snprintf(line,sizeof line,"gpuinfo: BARs: %s %s %s %s %s %s; extents unknown",
+            native::BarDescription(d.bars[0]),native::BarDescription(d.bars[1]),
+            native::BarDescription(d.bars[2]),native::BarDescription(d.bars[3]),
+            native::BarDescription(d.bars[4]),native::BarDescription(d.bars[5]));
+        sink(ctx,line);
     }
 }
 

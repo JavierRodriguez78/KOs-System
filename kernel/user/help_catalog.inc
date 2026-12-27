@@ -25,7 +25,7 @@ KOS_HELP_ENTRY("gfxinfo", "Multimedia", "Ring 3; ambas consolas", "Muestra dimen
 KOS_HELP_ENTRY("gfxinit", "Multimedia", "Ring 3; requiere GUI", "Visualiza el logotipo en una superficie propia; no reinicializa el hardware.", "gfxinit", "gfxinit", SHELL_BOTH)
 KOS_HELP_ENTRY("gfxtest", "Multimedia", "Escritorio grafico", "Prueba la interfaz grafica en una ventana aislada.", "gfxtest", "gfxtest", AUTO)
 KOS_HELP_ENTRY("gpucompute", "Multimedia", "Ring 3; GPU virtual opcional", "Compara matrices FP32 y modelos sinteticos; CPU si no hay dispositivo. Limites y recursos privados.", "gpucompute [memory | posted | model | latency 0 | latency 1] [--size N] [--layers N] [--runs N]", "gpucompute", AUTO)
-KOS_HELP_ENTRY("gpuinfo", "Multimedia", "Ring 3; solo lectura", "Muestra disponibilidad, recursos y renderer de virtio-gpu sin acceso directo al hardware.", "gpuinfo", "gpuinfo", AUTO)
+KOS_HELP_ENTRY("gpuinfo", "Multimedia", "Ring 3; solo lectura", "Muestra dispositivos PCI de video, disponibilidad y recursos de virtio-gpu sin acceso directo al hardware.", "gpuinfo", "gpuinfo", AUTO)
 KOS_HELP_ENTRY("gpuscene", "Multimedia", "Ring 3; escritorio", "Compara la misma escena con texturas y profundidad: dispositivo virtual o CPU junto a CPU.", "gpuscene [--hardware|--software] [--seconds N]", "gpuscene", AUTO)
 KOS_HELP_ENTRY("gputri", "Multimedia", "Ring 3; escritorio", "Triangulo giratorio con GPU virtual si esta lista, o CPU. Espacio oculta, Esc cierra.", "gputri [--hardware|--software] [--seconds N]", "gputri", AUTO)
 KOS_HELP_ENTRY("hardware_info_app", "Sistema", "Ring 3; lectura", "Abre el informe de hardware equivalente a lshw.", "hardware_info_app [-h]", "hardware_info_app", AUTO)

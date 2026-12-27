@@ -29,6 +29,8 @@ struct GpuDeviceInfo {
 
 // Probe PCI and cache the first/best display controller found.
 void ProbePCI();
+// Sanitized boot snapshot: no physical addresses or configuration accesses.
+void DescribePciInventory(void (*sink)(void*,const char*),void* ctx);
 
 bool IsProbed();
 bool HasDevice();
