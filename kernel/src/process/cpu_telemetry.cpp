@@ -1,6 +1,7 @@
 // CPU and desktop telemetry (#80): the sampler thread, the input latency
 // record and the controlled background load (`cpuload`).
 // kernel/docs/cpu_telemetry.md describes the samples.
+#include <process/affinity.hpp>
 #include <process/cpu_telemetry.hpp>
 #include <common/hot.hpp>
 #include <process/scheduler.hpp>
@@ -131,7 +132,7 @@ void Start() {
     kos::net::stack::EnsureClock();
     // High priority on CPU 0: a background load must not starve the
     // measurement of itself. Its cost is in every sample (cost_us).
-    if (g_scheduler->CreateTask((void*)&sampler_entry, 8192, PRIORITY_HIGH, "cpu-telemetry", nullptr, 0)) {
+    if (g_scheduler->CreateTask((void*)&sampler_entry, 8192, PRIORITY_HIGH, "cpu-telemetry", nullptr, affinity::kCpu0)) {
         g_started = true;
         Logger::Log("CPU telemetry: one sample a second (cpustat)");
     }

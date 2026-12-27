@@ -3,6 +3,7 @@
 #include <console/logger.hpp>
 #include <kos/user_syscall.h>
 #include <memory/paging.hpp>
+#include <process/affinity.hpp>
 #include <process/scheduler.hpp>
 
 extern "C" const uint8_t kos_ring3_syscall_begin[], kos_ring3_syscall_end[];
@@ -35,7 +36,7 @@ static void RunRing3SyscallProbe() {
     KASSERT(AddressSpace::MapUserPages(pd, code, 1, false));
     KASSERT(AddressSpace::MapUserPages(pd, stack, 1, true));
     KASSERT(AddressSpace::InitializeUserPage(pd, code, kos_ring3_syscall_begin, size));
-    const auto tid = scheduler.CreateUserTask(pd, code, top, "ring3-syscall");
+    const auto tid = scheduler.CreateUserTask(pd, code, top, "ring3-syscall", false, affinity::kCpu0);
     auto* task = scheduler.FindTask(tid);
     KASSERT(task);
     const auto id = task->GetId();

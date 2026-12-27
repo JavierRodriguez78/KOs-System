@@ -36,7 +36,8 @@ namespace kos::lib {
                               uint32_t argc, const char* const* argv);
         // On success transfers the directory to the scheduler and returns
         // a task ID. On failure it remains owned and can be retried/freed.
-        uint32_t Start(const char* name, bool grant_console = false, uint32_t cpu = 0,
+        // cpu: the one CPU the program is pinned to (#107), always stated (#321)
+        uint32_t Start(const char* name, bool grant_console, uint32_t cpu,
                        const process::UserProcessContext* context = nullptr);
         uint32_t Directory() const { return pd_; }
         uint32_t Entry() const { return entry_; }

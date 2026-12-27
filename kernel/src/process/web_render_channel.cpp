@@ -1,5 +1,6 @@
 // KOs Browser's channel to its isolated renderer (#171, phase 2).
 // See process/web_render_channel.hpp and kernel/docs/browser-renderer-ipc.md.
+#include <process/affinity.hpp>
 #include <process/web_render_channel.hpp>
 #include <process/scheduler.hpp>
 #include <process/cpu0.hpp>
@@ -352,7 +353,9 @@ void Pump(Scheduler& scheduler, uint32_t browser) {
         (void)scheduler.GetChildIdentity(browser, context.uid, context.gid);
         const auto size = (uint32_t)((uintptr_t)kos_webrender_user_end - (uintptr_t)kos_webrender_user_begin);
         if (elf.Prepare(kos_webrender_user_begin, size, 1, args) == kos::lib::UserElfResult::Ok)
-            child = elf.Start("webrender", false, 0, &context);
+            // CPU 0 today. Its syscalls are only this channel's IPC, sleep and
+            // uptime, all safe on any CPU: the first candidate for placement (#322)
+            child = elf.Start("webrender", false, affinity::kCpu0, &context);
     }
     char line[96];
     kos::sys::snprintf(line, sizeof(line), "web: renderer 0x%x for document %u%s\n",

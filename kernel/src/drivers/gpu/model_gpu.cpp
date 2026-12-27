@@ -1,5 +1,6 @@
 // The boot check of models on the device (#277). See include/drivers/gpu/model_gpu.hpp.
 
+#include <process/affinity.hpp>
 #include <drivers/gpu/model_gpu.hpp>
 #include <drivers/gpu/virtio_gpu.hpp>
 #include <console/logger.hpp>
@@ -71,7 +72,7 @@ void StartCheck() {
     // High priority on any CPU: it hardly runs, and each step must follow
     // its wake (gpu_compute.md, "Without waiting for the GPU")
     if (!kos::process::g_scheduler ||
-        !kos::process::g_scheduler->CreateTask((void*)&CheckThread, 16384, kos::process::PRIORITY_HIGH, "gpu-model-check", nullptr, -1)) {
+        !kos::process::g_scheduler->CreateTask((void*)&CheckThread, 16384, kos::process::PRIORITY_HIGH, "gpu-model-check", nullptr, kos::process::affinity::kAny)) {
         g_report.result = Gpu3dResult::NoMemory;
         g_report.step = "thread";
         Set(State::Failed);

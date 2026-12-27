@@ -4,6 +4,7 @@
 #include <lib/user_elf.hpp>
 #include <memory/paging.hpp>
 #include <memory/pmm.hpp>
+#include <process/affinity.hpp>
 #include <process/scheduler.hpp>
 
 extern "C" const uint8_t kos_ring3_elf_begin[], kos_ring3_elf_end[];
@@ -82,7 +83,7 @@ static void RunRing3ElfProbe() {
     KASSERT(AddressSpace::EffectiveFlags(pd, top - PAGE_SIZE) == rw);
     KASSERT(AddressSpace::EffectiveFlags(pd, 0) == 0 && AddressSpace::EffectiveFlags(pd, 0x7F000) == 0);
 
-    const uint32_t id = prog.Start("ring3-elf32");
+    const uint32_t id = prog.Start("ring3-elf32", false, affinity::kCpu0);
     KASSERT(id && !prog.Directory());
     bool passed = false;
     for (unsigned attempt = 0; attempt < 30 && !passed; ++attempt) {

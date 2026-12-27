@@ -1,4 +1,5 @@
 // Training the CPU model inside KOs, its thread (#476). kernel/docs/cpu_learn.md.
+#include <process/affinity.hpp>
 #include <process/cpu_learn_service.hpp>
 #include <process/cpu_experience_service.hpp>
 #include <process/cpu_adaptive_service.hpp>
@@ -303,7 +304,7 @@ void StartTrainer() {
     smp::SpinUnlockIrqRestore(g_lock, f);
     if (!create || !g_scheduler) return;
     // Low priority on any CPU: anything else that wants the CPU goes first
-    if (!g_scheduler->CreateTask((void*)&trainer_entry, kStackBytes, PRIORITY_LOW, "cpu-learn", nullptr, -1)) {
+    if (!g_scheduler->CreateTask((void*)&trainer_entry, kStackBytes, PRIORITY_LOW, "cpu-learn", nullptr, kos::process::affinity::kAny)) {
         update([](State& s) { s.thread = false; });
         Logger::Log("CPU model training: no thread");
     }

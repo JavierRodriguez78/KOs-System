@@ -55,6 +55,8 @@ and never run on two CPUs at once. Programs are different:
 
 Moving more of the kernel off CPU 0 means making each subsystem safe for
 parallel use first.
+[smp-affinity.md](smp-affinity.md) lists every place that creates a thread,
+its affinity and why (#321).
 
 ## Commands
 

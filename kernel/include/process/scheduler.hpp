@@ -155,16 +155,16 @@ namespace kos {
             ~Scheduler();
 
             // Core scheduling functions
-            // affinity: CPU index or -1 for any. start=false leaves the task
-            // SUSPENDED (ResumeTask starts it).
-            Thread* CreateTask(void* entry_point, uint32_t stack_size = 4096, 
-                           ThreadPriority priority = PRIORITY_NORMAL, const char* name = "unnamed",
-                           void* user_arg = nullptr, int32_t affinity = 0, bool start = true);
+            // affinity: a CPU index, affinity::kAny or affinity::kCpu0
+            // (process/affinity.hpp): always stated, never a default (#321).
+            // start=false leaves the task SUSPENDED (ResumeTask starts it).
+            Thread* CreateTask(void* entry_point, uint32_t stack_size, ThreadPriority priority,
+                           const char* name, void* user_arg, int32_t affinity, bool start = true);
             // Kernel-only bootstrap; pinned to a single online CPU. On
             // success takes the caller's sole reference to an inactive
             // isolated directory. On failure it remains caller-owned.
             uint32_t CreateUserTask(uint32_t pd, uint32_t ip, uint32_t user_top, const char* name,
-                                     bool grant_console = false, uint32_t cpu = 0,
+                                     bool grant_console, uint32_t cpu,
                                      const UserProcessContext* context = nullptr);
             uint32_t AllocateTaskId();
             // Turn the code currently executing (the boot path of a CPU) into a schedulable task.

@@ -1,8 +1,10 @@
 // The adaptive service's experiences, written to disk (#474).
 // kernel/docs/cpu_experience.md.
+#include <process/affinity.hpp>
 #include <process/cpu_experience_service.hpp>
 #include <process/cpu_telemetry.hpp>
 #include <process/scheduler.hpp>
+#include <process/cpu0.hpp>
 #include <arch/x86/hardware/cpu/smp.hpp>
 #include <fs/filesystem.hpp>
 #include <console/logger.hpp>
@@ -22,9 +24,13 @@ constexpr uint32_t kPollMs = 1000;
 constexpr uint32_t kMaxAgeUs = 60000000;     // a partial batch is written after a minute
 
 // The kernel's files
+// FAT32 and ATA are CPU 0 services (cpu0.hpp, #321): the writer and the
+// trainer that use these run on any CPU, so each call moves to CPU 0 for
+// its length and the thread is free again afterwards.
 class KernelFiles final : public Files {
 public:
     int32_t Size(const char* path) override {
+        Cpu0Scope cpu0;
         fs::Filesystem* f = fs::g_fs_ptr;
         uint8_t none = 0;
         uint32_t size = 0;
@@ -32,22 +38,27 @@ public:
         return size > 0x7FFFFFFFu ? -1 : (int32_t)size;
     }
     int32_t ReadAt(const char* path, uint32_t offset, uint8_t* buf, uint32_t len) override {
+        Cpu0Scope cpu0;
         fs::Filesystem* f = fs::g_fs_ptr;
         return f ? f->ReadAt((const int8_t*)path, offset, buf, len, nullptr) : -1;
     }
     bool Write(const char* path, const uint8_t* data, uint32_t len, bool append) override {
+        Cpu0Scope cpu0;
         fs::Filesystem* f = fs::g_fs_ptr;
         return f && f->WriteFileMode((const int8_t*)path, data, len, append) == (int32_t)len;
     }
     bool MakeDir(const char* path) override {
+        Cpu0Scope cpu0;
         fs::Filesystem* f = fs::g_fs_ptr;
         return f && (f->Mkdir((const int8_t*)path, 1) >= 0 || f->DirExists((const int8_t*)path));
     }
     bool Remove(const char* path) override {
+        Cpu0Scope cpu0;
         fs::Filesystem* f = fs::g_fs_ptr;
         return f && f->Remove((const int8_t*)path) >= 0;
     }
     bool Rename(const char* from, const char* to) override {
+        Cpu0Scope cpu0;
         fs::Filesystem* f = fs::g_fs_ptr;
         return f && f->Rename((const int8_t*)from, (const int8_t*)to) == 0;
     }
@@ -147,7 +158,7 @@ void StartWriter() {
     // Normal priority on any CPU (#480): at low priority a busy desktop kept
     // it off the CPUs for over a minute, and the records waiting were dropped,
     // the busiest ones. It sleeps between batches: 2 KiB every ~32 s.
-    if (!g_scheduler->CreateTask((void*)&writer_entry, kStackBytes, PRIORITY_NORMAL, "cpu-experience", nullptr, -1)) {
+    if (!g_scheduler->CreateTask((void*)&writer_entry, kStackBytes, PRIORITY_NORMAL, "cpu-experience", nullptr, kos::process::affinity::kAny)) {
         f = smp::SpinLockIrqSave(g_lock);
         g_writer = false;
         smp::SpinUnlockIrqRestore(g_lock, f);

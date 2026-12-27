@@ -1,3 +1,4 @@
+#include <process/affinity.hpp>
 #include <kernel/boot_options.hpp>
 #include <memory/paging.hpp>
 #include <arch/x86/hardware/cpu/smp.hpp>
@@ -135,7 +136,9 @@ uint32_t ThreadManager::CreateSystemThread(void* entry_point, uint32_t stack_siz
                                           const char* description, uint32_t parent_id) {
     if (!g_scheduler) return 0;
     
-    Thread* thread = g_scheduler->CreateTask(entry_point, stack_size, priority, description);
+    // System threads (keyboard, services, terminals, drivers): CPU 0 services
+    Thread* thread = g_scheduler->CreateTask(entry_point, stack_size, priority, description, nullptr,
+                                             affinity::kCpu0);
     if (!thread) return 0;
     
     LockGuard lock(*manager_mutex);
@@ -180,7 +183,9 @@ uint32_t ThreadManager::CreateUserThread(void* entry_point, uint32_t stack_size,
                                         uint32_t parent_id) {
     if (!g_scheduler) return 0;
     
-    Thread* thread = g_scheduler->CreateTask(entry_point, stack_size, priority, description);
+    // Shell command threads: they use the terminal and the file system
+    Thread* thread = g_scheduler->CreateTask(entry_point, stack_size, priority, description, nullptr,
+                                             affinity::kCpu0);
     if (!thread) return 0;
     
     LockGuard lock(*manager_mutex);
@@ -453,8 +458,10 @@ uint32_t ThreadManager::SpawnProcess(const char* elf_path, const char* name, uin
     }
 
     // The context travels with the thread (Thread::user_arg).
+    // Loads the ELF from FAT32 on CPU 0; the legacy loader frees the
+    // program's own code to any CPU while it runs (elfloader.cpp)
     Thread* thread = g_scheduler->CreateTask((void*)elf_process_trampoline, stack_size, priority,
-                                             (name && *name) ? name : "proc", ctx);
+                                             (name && *name) ? name : "proc", ctx, affinity::kCpu0);
     if (!thread) {
         Heap::Free(ctx);
         return 0;

@@ -2,6 +2,7 @@
 //
 // The quota changes in two places only: act(), while the rule or the model is
 // in charge, and release(), which gives it back.
+#include <process/affinity.hpp>
 #include <process/cpu_adaptive_service.hpp>
 #include <process/cpu_model_testdata.hpp>
 #include <process/cpu_model_runner.hpp>
@@ -298,7 +299,7 @@ bool Start() {
     if (!create) return true;
     // Normal priority on any CPU: a full background load delays it a little,
     // and it never takes the CPU from the desktop's input or the sampler
-    if (g_scheduler->CreateTask((void*)&service_entry, kStackBytes, PRIORITY_NORMAL, "cpu-adaptive", nullptr, -1)) {
+    if (g_scheduler->CreateTask((void*)&service_entry, kStackBytes, PRIORITY_NORMAL, "cpu-adaptive", nullptr, kos::process::affinity::kAny)) {
         Logger::Log("CPU adaptive service: observing (cpuadapt)");
         return true;
     }
