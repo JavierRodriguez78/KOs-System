@@ -403,7 +403,7 @@ void ThreadedShell::RunCommandLine() {
         TTY::Write("  mqrecv <q> [n] - Send/receive own session IPC (Ring 3)\n");
         
         TTY::Write("\nCPU telemetry:\n");
-        TTY::Write("  cpustat [N|stream S|record S] - Ring 3 CPU telemetry\n");
+        TTY::Write("  cpustat [N|stream S|record S|sched] - Ring 3 CPU telemetry, scheduler counters\n");
         TTY::Write("  cpuload T S [B] [fg] - Load: T threads for S seconds, in bursts of B (background unless fg)\n");
         TTY::Write("  cpuquota [on|off|-10|-5|0|+5|+10 [S]|sweep S] - Background CPU quota\n");
         TTY::Write("  cpumodel [test|file PATH] - Read-only CPU model in Ring 3\n");

@@ -8,6 +8,7 @@
 #include <process/task_id.hpp>
 #include <process/cpu_telemetry.hpp>
 #include <kos/cpu_sample.h>
+#include <kos/sched_stats.h>
 #include <kos/cpuload_command.h>
 #include <lib/user_exec_request.hpp>
 #include <kos/web_renderer.h>
@@ -250,6 +251,14 @@ void Scheduler::AdoptCurrentContext(Thread* boot_thread, uint32_t cpu) {
 
 void Scheduler::AddToReadyQueue(Thread* task) {
     if (!task) return;
+    const auto was = task->state;
+    // A wake-up (not a preempted thread going back): count it on the CPU
+    // that makes it, as local or as one another CPU must take (#320)
+    if (was != TASK_RUNNING && was != TASK_READY && smp::g_percpu_ready) {
+        const uint32_t cpu = smp::CurrentCpu();
+        if (CanRunOn(task, cpu)) ++cpu_counters[cpu].wake_local;
+        else ++cpu_counters[cpu].wake_remote;
+    }
     task->state = TASK_READY;
     task->next = nullptr;
     int priority = (int)task->priority;
@@ -286,6 +295,75 @@ int32_t Scheduler::IdleOtherCpu(uint32_t cpu) const {
         if (!t || t == smp::g_cpus[i].idle) return (int32_t)i;
     }
     return -1;
+}
+
+void Scheduler::SampleReadyLocked(uint32_t cpu) {
+    const Thread* cur = current_task[cpu];
+    if (!cur || cpu >= smp::kMaxCpus) return;
+    const bool idle = cur == smp::g_cpus[cpu].idle;
+    auto& k = cpu_counters[cpu];
+    ++k.ready_samples;
+    for (int priority = 0; priority < 5; priority++)
+        for (const Thread* t = ready_queues[priority]; t; t = t->next) {
+            if (t->on_cpu) continue;               // still leaving another CPU
+            if (CanRunOn(t, cpu)) {
+                ++k.ready_eligible;
+                if (t->cpu_affinity >= 0) ++k.ready_pinned;
+            } else if (idle) ++k.stranded;         // waits for another CPU while this one idles
+        }
+}
+
+void Scheduler::ReadSchedStats(kos_sched_stats& out) {
+    out = {};
+    out.size = sizeof(out);
+    out.version = KOS_SCHED_STATS_VERSION;
+    out.detected = smp::DetectedCount();
+    out.online = smp::OnlineCount();
+    const auto flags = Lock();
+    out.tick = current_tick;
+    const uint64_t tsc = smp::ReadTsc();
+    out.tsc_lo = (uint32_t)tsc;
+    out.tsc_hi = (uint32_t)(tsc >> 32);
+    for (uint32_t cpu = 0; cpu < KOS_SCHED_STATS_SLOTS && cpu < smp::kMaxCpus; ++cpu) {
+        auto& o = out.core[cpu];
+        const auto& c = smp::g_cpus[cpu];
+        if (!c.online) {
+            o.state = cpu < out.detected ? KOS_SCHED_CPU_DETECTED : KOS_SCHED_CPU_ABSENT;
+            continue;
+        }
+        out.online_mask |= 1u << cpu;
+        o.state = KOS_SCHED_CPU_ONLINE;
+        o.busy_ticks = c.busy_ticks;
+        o.idle_ticks = c.idle_ticks;
+        const uint64_t halted = smp::HaltedCycles(cpu);
+        o.halted_lo = (uint32_t)halted;
+        o.halted_hi = (uint32_t)(halted >> 32);
+        const auto& k = cpu_counters[cpu];
+        o.switches = k.switches; o.runs = k.runs; o.migrations_in = k.migrations_in;
+        o.ready_samples = k.ready_samples; o.ready_eligible = k.ready_eligible;
+        o.ready_pinned = k.ready_pinned; o.stranded = k.stranded;
+        o.wake_local = k.wake_local; o.wake_remote = k.wake_remote;
+        o.ipi_sent = smp::g_idle_clock[cpu].ipi_sent; o.ipi_received = k.ipi_received;
+        o.affinity_moves = k.affinity_moves; o.handovers = k.handovers;
+        const Thread* t = current_task[cpu];
+        if (!t || t == c.idle) o.running = KOS_SCHED_RUN_IDLE;
+        else if (t->cpu_affinity >= 0)
+            o.running = t->page_dir ? KOS_SCHED_RUN_PINNED_PROGRAM : KOS_SCHED_RUN_PINNED_KERNEL;
+        else o.running = t->page_dir ? KOS_SCHED_RUN_FREE_PROGRAM : KOS_SCHED_RUN_FREE_KERNEL;
+    }
+    for (const Thread* t = all_tasks; t; t = t->all_next) {
+        if (t->state == TASK_TERMINATED) continue;
+        ++out.threads;
+        bool idle = false;
+        for (uint32_t cpu = 0; cpu < smp::kMaxCpus; ++cpu) idle = idle || t == smp::g_cpus[cpu].idle;
+        if (idle) continue;
+        if (t->cpu_affinity < 0) ++(t->page_dir ? out.free_program : out.free_kernel);
+        else if ((uint32_t)t->cpu_affinity < KOS_SCHED_STATS_SLOTS)
+            ++(t->page_dir ? out.core[t->cpu_affinity].pinned_program : out.core[t->cpu_affinity].pinned_kernel);
+    }
+    for (int priority = 0; priority < 5; priority++)
+        for (const Thread* t = ready_queues[priority]; t; t = t->next) ++out.ready_now;
+    Unlock(flags);
 }
 
 bool Scheduler::HasOtherReadyTask() {
@@ -400,6 +478,12 @@ uint32_t Scheduler::SwitchTo(Thread* next, uint32_t esp, uint32_t cpu) {
             AddToReadyQueue(prev);
         smp::g_cpus[cpu].release = prev;
     }
+    auto& counters = cpu_counters[cpu];
+    ++counters.switches;
+    if (next != smp::g_cpus[cpu].idle) {
+        ++counters.runs;
+        if (next->last_cpu != cpu) ++counters.migrations_in;
+    }
     current_task[cpu] = next;
     smp::SetEntryThread(next);
     next->state = TASK_RUNNING;
@@ -486,8 +570,13 @@ void Scheduler::FinishSwitch() {
     int32_t wake = -1;
     if (t->state == TASK_READY) {
         const uint32_t cpu = c.index;
-        if (t->cpu_affinity >= 0 && (uint32_t)t->cpu_affinity != cpu) wake = t->cpu_affinity;
-        else if (t->cpu_affinity < 0 && cpu == 0) wake = IdleOtherCpu(cpu);
+        if (t->cpu_affinity >= 0 && (uint32_t)t->cpu_affinity != cpu) {
+            wake = t->cpu_affinity;
+            ++cpu_counters[cpu].affinity_moves;
+        } else if (t->cpu_affinity < 0 && cpu == 0) {
+            wake = IdleOtherCpu(cpu);
+            if (wake >= 0) ++cpu_counters[cpu].handovers;
+        }
     }
     Unlock(f);
     if (wake >= 0) smp::SendWake((uint32_t)wake);
@@ -539,6 +628,8 @@ uint32_t Scheduler::OnTimerTick(uint32_t esp) {
     current_tick++;
     if (!scheduling_enabled) return esp;
     uint32_t f = Lock();
+    // Before this tick's wake-ups: threads due now are not yet waiting
+    SampleReadyLocked(smp::CurrentCpu());
     ProcessSleepingTasks();
     esp = Preempt(smp::CurrentCpu(), esp);
     Unlock(f);
@@ -548,6 +639,7 @@ uint32_t Scheduler::OnTimerTick(uint32_t esp) {
 uint32_t Scheduler::OnCpuTimerTick(uint32_t esp) {
     if (!scheduling_enabled) return esp;
     uint32_t f = Lock();
+    SampleReadyLocked(smp::CurrentCpu());
     esp = Preempt(smp::CurrentCpu(), esp);
     Unlock(f);
     return esp;
@@ -562,6 +654,7 @@ uint32_t Scheduler::OnWakeIpi(uint32_t esp) {
     uint32_t f = Lock();
     Thread* cur = current_task[cpu];
     smp::PerCpu& c = smp::g_cpus[cpu];
+    ++cpu_counters[cpu].ipi_received;
     if (cur && c.irq_depth <= 1) {
         Thread* next = PeekHighestPriorityTask(cur, cpu);
         if (next && (cur == c.idle || cur->kill_pending || cur->suspend_pending || (int)next->priority < (int)cur->priority ||

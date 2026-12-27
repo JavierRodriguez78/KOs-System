@@ -18,6 +18,7 @@
 
 using namespace kos::common;
 namespace kos::process::telemetry { struct Counters; }
+struct kos_sched_stats;
 
 namespace kos {
     namespace process {
@@ -99,6 +100,17 @@ namespace kos {
             static constexpr uint32_t kMaxUserCompletions = 32;
             UserCompletion user_completions[kMaxUserCompletions]{};
 
+            // Measurement per CPU (#320, kos/sched_stats.h), under `lock`
+            struct CpuCounters {
+                uint32_t switches = 0, runs = 0, migrations_in = 0;
+                uint32_t ready_samples = 0, ready_eligible = 0, ready_pinned = 0, stranded = 0;
+                uint32_t wake_local = 0, wake_remote = 0, ipi_received = 0;
+                uint32_t affinity_moves = 0, handovers = 0;
+            };
+            CpuCounters cpu_counters[kos::arch::x86::smp::kMaxCpus]{};
+            // At a tick: count the ready threads this CPU may and may not run
+            void SampleReadyLocked(uint32_t cpu);
+
             // Internal helpers (call with interrupts disabled)
             void AddToReadyQueue(Thread* task);
             Thread* PeekHighestPriorityTask(Thread* exclude, uint32_t cpu) const;
@@ -179,6 +191,8 @@ namespace kos {
             void ReapZombies();
             bool StartReaper();
             bool HasOtherReadyTask();
+            // Counters per CPU and a census of threads by affinity (#320)
+            void ReadSchedStats(kos_sched_stats& out);
             
             // Thread information
             Thread* FindTask(uint32_t task_id);

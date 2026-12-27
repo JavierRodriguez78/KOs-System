@@ -11,7 +11,7 @@ KOS_HELP_ENTRY("cpuadapt", "CPU", "Ring 3; root para cambios", "Consulta el serv
 KOS_HELP_ENTRY("cpuload", "CPU", "Ring 3; carga acotada", "Ejecuta carga aislada (1..16 procesos); fg evita la cuota de fondo; stop cancela tus cargas.", "cpuload <hilos> <segundos> [rafaga] [fg] | cpuload stop", "cpuload 1 2", AUTO)
 KOS_HELP_ENTRY("cpumodel", "CPU", "Ring 3; solo lectura", "Muestra el modelo de CPU o ejecuta su autocomprobacion.", "cpumodel [test|file PATH]", "cpumodel test", AUTO)
 KOS_HELP_ENTRY("cpuquota", "CPU", "Ring 3; root para cambios", "Consulta o ajusta la cuota de tareas de fondo. Sin argumentos solo informa.", "cpuquota [on|off|ajuste [segundos]|sweep segundos]", "cpuquota", AUTO)
-KOS_HELP_ENTRY("cpustat", "CPU", "Ring 3; solo lectura", "Muestra telemetria global y por CPU. Stream se cancela con Ctrl+C. Record es captura serial pasiva solo para root.", "cpustat [N|stream S|record S]", "cpustat 5", AUTO)
+KOS_HELP_ENTRY("cpustat", "CPU", "Ring 3; solo lectura", "Muestra telemetria global y por CPU. Stream se cancela con Ctrl+C. Record es captura serial pasiva solo para root. Sched da los contadores del planificador por CPU.", "cpustat [N|stream S|record S|sched]", "cpustat 5", AUTO)
 KOS_HELP_ENTRY("cube3d", "Multimedia", "Escritorio grafico", "Abre la demostracion de un cubo 3D en una ventana.", "cube3d", "cube3d", AUTO)
 KOS_HELP_ENTRY("cursor", "Consola", "Ring 3; GUI; root para cambiar", "Consulta el puntero o cambia su estilo con confirmacion explicita.", "cursor [crosshair|triangle --confirm]", "cursor triangle --confirm", SHELL_BOTH)
 KOS_HELP_ENTRY("date", "Sistema", "Ring 3; lectura", "Muestra la fecha y hora del reloj. -u usa el modo UTC del comando.", "date [-u] [+FORMATO]", "date -u +%Y-%m-%d", AUTO)

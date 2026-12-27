@@ -557,7 +557,7 @@ extern "C" void idle_thread() {
         if (g_scheduler && g_scheduler->HasOtherReadyTask()) {
             SchedulerAPI::YieldThread();
         } else {
-            asm volatile("sti; hlt");   // wait for the next interrupt
+            kos::arch::x86::smp::IdleHalt();   // wait for the next interrupt (timed, #320)
         }
     }
 }

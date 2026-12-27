@@ -313,6 +313,7 @@ uint32_t InterruptManager::DoHandleInterrupt(uint8_t interrupt, uint32_t esp)
                                interrupt == kos::arch::x86::smp::kWakeVector);
     const bool isHwIrq = isLapicTimer ||
         (hardwareInterruptOffset <= interrupt && interrupt < hardwareInterruptOffset + IRQ_COUNT);
+    if (isHwIrq) kos::arch::x86::smp::NoteHardwareInterrupt();   // ends a timed halt (#320)
     if (interrupt == KOS_SC_VECTOR) return DispatchUserSyscall(esp);
     const auto& frame = *reinterpret_cast<const InterruptFrame*>(esp);
 #ifdef KOS_RING3_UACCESS_TEST

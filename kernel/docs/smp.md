@@ -32,9 +32,13 @@ Most of the kernel (window manager, terminals, file system, network stack)
 was written for a single processor, so its threads keep `cpu_affinity = 0`
 and never run on two CPUs at once. Programs are different:
 
-- **A program runs on any CPU.** The loader sets its thread's affinity to
-  -1 while the program's code runs (loading it and cleaning up after it
-  stay on CPU 0). Its worker threads (`kos_thread_create`) also run on any
+- **A legacy program runs on any CPU.** The legacy loader sets its
+  thread's affinity to -1 while the program's code runs (loading it and
+  cleaning up after it stay on CPU 0). **Protected (Ring 3) programs do
+  not:** the launcher of every `/bin` program (`run_isolated_program`)
+  starts it pinned to CPU 0, and so do the browser's renderers. Only
+  `cpuload` and `smpbench` place their workers on other CPUs, by explicit
+  affinity. See [the baseline](#measuring-how-work-spreads). Its worker threads (`kos_thread_create`) also run on any
   CPU, or on the one they ask for.
 - **Kernel services move it to CPU 0 for the call.** Entry points that use
   single-CPU kernel code (printing, keys, files, `exec`, the network,
@@ -57,10 +61,100 @@ parallel use first.
 | Command | Notes |
 |---------|-------|
 | `smpbench [N] [-t threads]` | Counts the primes below N (default 3000000) with 1 worker thread, then with one per CPU, and prints the speed-up and the blocks each worker took. |
+| `cpustat sched` | The scheduler's counters per CPU (see [Measuring](#measuring-how-work-spreads)) |
 | `smpbench -s SECONDS` | Keeps every CPU busy for that long (watch the desktop CPU meter), then exits without waiting: the kernel ends the workers. |
 | `top` | One meter per CPU (two per row past 4), `CPU` column (processor each thread runs on), per-thread `CPU%` relative to one CPU (threads add up to n x 100%). `F6` can sort by `PROCESSOR`. |
 | Desktop CPU widget | Total `CPU:` plus, with more than one CPU, one meter per core (number, load and history; 2 per row, 4 per row without the percentage past 8 cores). The widget grows with the core count and the desktop work area moves down to match. |
 | `lscpu` | `CPU(s)` and `On-line CPU(s) list` from the processors the kernel started. |
+
+## Measuring how work spreads
+
+`cpustat sched` (#320) prints the scheduler's counters per CPU, and the
+recorder (`cpustat record S`) writes them to the serial port once a second.
+They come from `SCHED_STATS` (112, `kos/sched_stats.h`): counts only, no
+task IDs or names. Every counter is cumulative since boot; a measurement
+takes the difference of two readings.
+
+| Field | Meaning |
+|-------|---------|
+| `state` | `online`, or `detected` for a CPU the firmware lists that is not scheduling (not started, or failed to start) |
+| `busy`, `idle` | Timer ticks: which thread ran at each tick. This is what `top`, `cpustat` and the desktop meter show |
+| `halted` | TSC cycles the idle loop spent in `HLT`, from the instruction to the interrupt that ends it (`smp::IdleHalt`, `NoteHardwareInterrupt`). Measured, not sampled: busy = 1 − halted / elapsed TSC |
+| `switches`, `runs` | Context switches on the CPU, and those to a thread other than its idle thread |
+| `migrations_in` | Runs of a thread that last ran on another CPU (a thread's first run off CPU 0 counts too) |
+| `samples`, `eligible`, `ready_pinned` | At every tick, before that tick's wake-ups: ready threads this CPU may run, and of them those only it may run |
+| `stranded` | At the idle ticks: ready threads this CPU may not run, that is, work waiting for another CPU while this one has nothing to do |
+| `wake_local`, `wake_remote` | Threads this CPU made ready (woke, resumed) that may run on it, or must run elsewhere |
+| `ipi_sent`, `ipi_received` | Wake-up IPIs (vector `0x41`) |
+| `affinity_moves`, `handovers` | Threads that left the CPU for their affinity (kernel services moving to CPU 0), and free threads CPU 0 handed to an idle CPU |
+| `pinned_kernel`, `pinned_program`, `running`, `free_*` | A census at the reading: live threads only this CPU may run (kernel threads; threads of programs, with their own address space), what the CPU runs, and threads any CPU may run |
+
+`tools/smp_baseline.py ISO SEED` boots with 1, 2 and 4 vCPUs, in text mode
+and on the desktop, and measures windows from the recorder's readings,
+without typing during them: idle; `cpuload N` (one Ring 3 process per
+CPU, which the kernel pins round-robin); `smpbench` (one Ring 3 worker per
+CPU); a `kcc-user` compile; and one CPU-bound program started like every
+`/bin` program (`run-kcc-user`) for 10 s. `smpbench` and the compile last
+less than a second, so they are measured over the readings around them.
+
+### Baseline (2026-12-27, QEMU TCG)
+
+"Waiting" is `stranded` per idle tick of CPUs 1 and up: on average, that
+many ready threads wait for CPU 0 at each moment one of them is idle.
+
+| Setup | Window | CPU 0 busy, measured (ticks) | CPUs 1+ busy, measured | Waiting | CPU 0 runs/s |
+| --- | --- | --- | --- | --- | --- |
+| 1 vCPU, text mode | idle | 2.8 % (0.0 %) | — | — | 507 |
+| 1 vCPU, text mode | program | 100 % (100 %) | — | — | 310 |
+| 1 vCPU, desktop | idle | 18.3 % (9.9 %) | — | — | 639 |
+| 2 vCPU, text mode | idle | 3.1 % (0.0 %) | 0.5 % | 0.10 | 501 |
+| 2 vCPU, text mode | cpuload | 100 % (100 %) | 100 % | no idle ticks | 310 |
+| 2 vCPU, text mode | smpbench | 63.4 % (62.0 %) | 27.2 % | 2.11 | 317 |
+| 2 vCPU, text mode | kcc-user | 65.7 % (50.0 %) | 0.6 % | 2.21 | 306 |
+| 2 vCPU, text mode | program | 99.5 % (99.5 %) | 0.8 % | 3.50 | 303 |
+| 2 vCPU, desktop | idle | 17.7 % (9.2 %) | 0.6 % | 1.00 | 637 |
+| 2 vCPU, desktop | cpuload | 100 % (100 %) | 100 % | no idle ticks | 552 |
+| 4 vCPU, text mode | idle | 3.2 % (0.1 %) | 0.4–0.5 % | 0.11 | 501 |
+| 4 vCPU, text mode | cpuload | 100 % (100 %) | 100 % | no idle ticks | 310 |
+| 4 vCPU, text mode | smpbench | 52.0 % (49.0 %) | 9.8–17.2 % | 1.85 | 361 |
+| 4 vCPU, text mode | kcc-user | 66.1 % (51.5 %) | 0.7–0.8 % | 2.51 | 302 |
+| 4 vCPU, text mode | program | 98.5 % (98.4 %) | 0.3–0.5 % | 3.46 | 305 |
+| 4 vCPU, desktop | idle | 18.4 % (9.3 %) | 0.3–0.6 % | 1.08 | 638 |
+| 4 vCPU, desktop | cpuload | 100 % (100 %) | 100 % | no idle ticks | 533 |
+
+Census after each run: every one of the 5 kernel threads that are pinned
+(7 with the desktop) and every program is on CPU 0; 3 kernel threads are
+free; CPUs 1 and up hold only `cpuload` workers.
+
+What it shows:
+
+- **CPUs 1 and up are really idle; the view is not at fault.** Their
+  measured halted time agrees with their ticks (within 1 %). All 4 CPUs
+  start and stay online.
+- **The work waits for CPU 0 because of affinity, not for lack of it.**
+  One CPU-bound program fills CPU 0 while 3.5 ready threads, on average,
+  wait for it and CPUs 1–3 idle. On the idle desktop about one thread is
+  always waiting for CPU 0. Programs started from `/bin` are pinned to
+  CPU 0 (`run_isolated_program`, `UserElf::Start(..., cpu = 0)`), and the
+  system's own threads are too.
+- **Explicit placement works.** `cpuload` (round-robin affinity) keeps
+  every CPU at 100 %. `smpbench` pins one worker per CPU too; worker 0
+  shares CPU 0 with the system's threads, so the others finish first
+  and wait.
+- **The tick view underestimates CPU 0.** Idle, CPU 0 runs about 500
+  threads a second that wake on the tick and sleep again before the next
+  one: 0 % in ticks, 3 % measured; on the desktop 9 % against 18 %. `top`
+  and the desktop meter therefore show less load on CPU 0 than it has.
+- **Wake-ups.** Threads woken from sleep are made ready by CPU 0's tick
+  (`ProcessSleepingTasks`) and no IPI is sent: a thread that may run
+  elsewhere waits for that CPU's next tick. Today almost every woken
+  thread is pinned to CPU 0 (`wake_remote` near 0), so this matters once
+  threads are placed elsewhere (#322).
+- **One thread is not split.** On 1 vCPU every window is CPU 0 alone, and
+  the same program takes one CPU on 4.
+
+These are the starting points of #321 (which pinned threads must stay
+pinned) and #322 (placing new and woken threads on idle CPUs).
 
 ## Program interface (`lib/libc/proc.h`)
 
@@ -183,3 +277,5 @@ code (`app_ifconfig`). A `static_assert` keeps it within that space.
 | `src/process/timer.cpp` | `CpuTimerHandler` (AP tick) |
 | `src/lib/syscall_table_init.cpp` | `kos_cpu_*`, `kos_thread_*`, ending a program's workers |
 | `application/smpbench.c` | Parallel prime counting benchmark |
+| `include/kos/sched_stats.h`, `sched_stats_format.h` | Scheduler counters per CPU (#320) and their `cpustat sched` lines |
+| `tools/smp_baseline.py` | The measurement above, at 1, 2 and 4 vCPUs |
