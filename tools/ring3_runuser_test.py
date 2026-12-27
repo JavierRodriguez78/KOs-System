@@ -65,6 +65,17 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
                 copy = work / "traceroute.uelf"
                 copy.write_bytes(trace_image)
                 subprocess.run(["mcopy", "-i", str(disk), str(copy), "::/home/users/0/traceroute.uelf"], check=True)
+        if legacy_trace or io:
+            # New images contain no duplicate names or retired binaries.
+            listing_image = subprocess.check_output(["mtype", "-i", str(disk), "::/bin/ls.uelf"])
+            assert listing_image[:7] == b"\x7fELF\x01\x01\x01" and listing_image[16:20] == b"\x02\0\x03\0"
+            for name in ("ls.elf", "dir.elf", "dir.uelf", "clear.elf", "cls.elf", "hello.elf", "neofetch.elf"):
+                assert subprocess.run(["mdir", "-i", str(disk), "::/bin/" + name], capture_output=True).returncode
+            # A benign retired binary represents an upgraded disk.
+            old = work / "alias.elf"
+            old.write_bytes(subprocess.check_output(["mtype", "-i", str(disk), "::/bin/echo.elf"]))
+            for name in ("ls.elf", "dir.elf", "clear.elf", "cls.elf", "hello.elf", "neofetch.elf"):
+                subprocess.run(["mcopy", "-i", str(disk), str(old), "::/bin/" + name], check=True)
         if legacy_trace:
             # Even with a historical disk, the old executable must not run.
             legacy = work / "traceroute.elf"
@@ -434,6 +445,14 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
                             visible("1  Reached 127.0.0.1")
                             command("/bin/traceroute.elf")
                             visible("Legacy traceroute retired")
+                            for name in ("ls.elf", "/bin/dir.elf", "/bin/clear", "cls.elf",
+                                         "/BIN/hello.elf", "neofetch.elf"):
+                                command(name)
+                                visible("Ring 0 programs are disabled for retired aliases")
+                            command("ls /bin")
+                            visible("ls.uelf")
+                            command("DIR -h")
+                            visible("Usage: ls")
                             vm.terminate()
                             vm.wait(timeout=5)
                             print("LEGACY text: PASS (one Ring 3 traceroute, old ELF not executed)")
@@ -690,6 +709,12 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
                             fresh_output("ls -l", "examples/")
                             fresh_output("ls -l /", "etc/")
                             fresh_output("ls /etc", "root-list.txt")
+                            fresh_output("DIR /etc", "root-list.txt")
+                            fresh_output("/bin/ls.uelf /etc", "root-list.txt")
+                            for name in ("ls -z", "dir -z", "/bin/ls.uelf -z"):
+                                fresh_output(name, "Usage: ls")
+                            for name in ("ls.elf", "/bin/dir.elf", "cls.elf", "/bin/neofetch.elf"):
+                                fresh_output(name, "Ring 0 programs are disabled for retired aliases")
                             fresh_output("dir users/21", "private.txt")
                             fresh_output("cat users/21/private.txt", "ring3fixture")
 
@@ -929,6 +954,8 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
                             switch_account(command,screen,"readonly","labpass")
                             visible("readonly@kos:")
                             fresh_output("ls /etc", "ls: access denied: /etc")
+                            fresh_output("dir /etc", "ls: access denied: /etc")
+                            fresh_output("/bin/ls.uelf /etc", "ls: access denied: /etc")
                             fresh_output("dir /home/users/0", "ls: access denied: /home/users/0")
                             fresh_output("cat /home/users/21/private.txt",
                                          "cat: access denied: /home/users/21/private.txt")

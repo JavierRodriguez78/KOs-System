@@ -1,8 +1,8 @@
 #pragma once
 
 namespace kos::lib::system_bin {
-    enum class Capability { None, RootTcpDiagnostic, TraceDiagnostic, ForegroundConsole, ProjectCompiler, RunUserDemo, PrivateExec, ProcessControl, CpuTelemetry, CpuLoad, CpuAdmin, GpuInventory, GpuCompute, Ipinfo, CursorAdmin, MouseAdmin, AccountAdmin, SessionControl };
-    enum class Image { HelloUser, Portcheck, Traceroute, Browser, KCurses, Help, KccUser, RunKcc, Ps, Threads, Kill, Suspend, Resume, Sleep, Yield, Netstats, Rxsnap, Cpustat, Cpuload, Cpumodel, Cpuquota, Cpuadapt, Gpuinfo, Gputri, Gpuscene, Gpucompute, Ipinfo, Gfxinfo, Logo, LogoWindow, Gfxinit, Gfxclear, Cursor, Mousedbg, Mousespace, HdaInfo, HdaTone, Pipes, Mkpipe, Rmpipe, Mqueues, Mkmq, Rmmq, Mqsend, Mqrecv, Whoami, Adduser, Passwd, Su, Logout };
+    enum class Capability { None, RootTcpDiagnostic, TraceDiagnostic, ForegroundConsole, ProjectCompiler, RunUserDemo, PrivateExec, ProcessControl, CpuTelemetry, CpuLoad, CpuAdmin, GpuInventory, GpuCompute, Ipinfo, CursorAdmin, MouseAdmin, AccountAdmin, SessionControl, DirectoryRead };
+    enum class Image { HelloUser, Portcheck, Traceroute, Browser, KCurses, Help, KccUser, RunKcc, Ps, Threads, Kill, Suspend, Resume, Sleep, Yield, Netstats, Rxsnap, Cpustat, Cpuload, Cpumodel, Cpuquota, Cpuadapt, Gpuinfo, Gputri, Gpuscene, Gpucompute, Ipinfo, Gfxinfo, Logo, LogoWindow, Gfxinit, Gfxclear, Cursor, Mousedbg, Mousespace, HdaInfo, HdaTone, Pipes, Mkpipe, Rmpipe, Mqueues, Mkmq, Rmmq, Mqsend, Mqrecv, Whoami, Adduser, Passwd, Su, Logout, Ls };
     enum class Format { Elf32I386 };
 
     struct Entry {
@@ -63,6 +63,8 @@ namespace kos::lib::system_bin {
         for (unsigned i = 0; i < count; ++i) {
             const auto& e = entries[i];
             if (((e.capability == Capability::RootTcpDiagnostic) != (e.image == Image::Portcheck)) ||
+                ((e.capability == Capability::DirectoryRead) != (e.image == Image::Ls)) ||
+                (e.capability == Capability::DirectoryRead && !Equal(e.name, "ls")) ||
                 (e.capability == Capability::RootTcpDiagnostic && !Equal(e.name, "portcheck")) ||
                 (e.capability == Capability::RunUserDemo && e.image != Image::HelloUser) ||
                 ((e.capability == Capability::PrivateExec) != (e.image == Image::RunKcc)) ||
@@ -115,6 +117,56 @@ namespace kos::lib::system_bin {
     }
     constexpr Resolution Resolve(const char* query, bool path) {
         return Resolve(Manifest, Count, query, path);
+    }
+    // Shell-owned operations intentionally have no filesystem executable.
+    // These names and aliases must not collide with any installed image.
+    struct ShellAlias { const char* name; const char* alias; };
+    constexpr ShellAlias ShellAliases[] = {{"clear", "cls"}, {"hello", "neofetch"}};
+    constexpr bool ValidShellAliases() {
+        for (const auto& row : ShellAliases)
+            if (!ValidCommand(row.name) || !ValidCommand(row.alias) ||
+                Equal(row.name, row.alias) ||
+                Resolve(row.name, false).match != Match::Missing ||
+                Resolve(row.alias, false).match != Match::Missing) return false;
+        for (unsigned i = 0; i < sizeof(ShellAliases)/sizeof(ShellAliases[0]); ++i)
+            for (unsigned j = 0; j < i; ++j)
+                if (Equal(ShellAliases[i].name, ShellAliases[j].name) ||
+                    Equal(ShellAliases[i].name, ShellAliases[j].alias) ||
+                    Equal(ShellAliases[i].alias, ShellAliases[j].name) ||
+                    Equal(ShellAliases[i].alias, ShellAliases[j].alias)) return false;
+        return true;
+    }
+    static_assert(ValidShellAliases(), "Conflicting shell alias");
+    constexpr const char* CanonicalShellName(const char* name) {
+        for (const auto& row : ShellAliases)
+            if (Equal(name, row.name) || Equal(name, row.alias)) return row.name;
+        return name;
+    }
+    constexpr bool IsShellAlias(const char* name) {
+        for (const auto& row : ShellAliases) if (Equal(name, row.alias)) return true;
+        return false;
+    }
+    // A bare historic filename or an exact normalized /bin path must never
+    // be routed to a legacy ELF. A private path is not a shell alias.
+    constexpr bool RetiredAliasLeaf(const char* leaf, bool allowStem) {
+        if (!leaf) return false;
+        const char* end = leaf;
+        while (*end && *end != '.') ++end;
+        if ((!*end && !allowStem) || (*end && !Equal(end, ".elf"))) return false;
+        char stem[9]{};
+        unsigned n = unsigned(end - leaf);
+        if (!n || n >= sizeof(stem)) return false;
+        for (unsigned i = 0; i < n; ++i) stem[i] = leaf[i];
+        for (const auto& row : ShellAliases)
+            if (Equal(stem, row.name) || Equal(stem, row.alias)) return true;
+        const auto ls = Resolve(stem, false);
+        return ls.match == Match::Found && ls.entry->image == Image::Ls;
+    }
+    constexpr bool RetiredAliasPath(const char* path) {
+        if (!path) return false;
+        const char* prefix = "/bin/";
+        while (*prefix) if (Lower(*path++) != *prefix++) return false;
+        return RetiredAliasLeaf(path, true);
     }
     constexpr bool Elf32I386(const unsigned char* bytes, unsigned size) {
         return bytes && size >= 52 && bytes[0] == 0x7f && bytes[1] == 'E' &&

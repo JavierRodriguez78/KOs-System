@@ -97,7 +97,15 @@ with tempfile.TemporaryDirectory(prefix="system-bin-host-") as raw:
         assert manifest[name].capability == "AccountAdmin" and manifest[name].path == f"/bin/{name}.uelf"
     for name in ("su","logout"):
         assert manifest[name].capability == "SessionControl" and manifest[name].path == f"/bin/{name}.uelf"
+    assert manifest["ls"].path == "/bin/ls.uelf"
+    assert manifest["ls"].alias == "dir"
+    assert manifest["ls"].capability == "DirectoryRead" and manifest["ls"].image == "Ls"
+    assert not set(("dir", "clear", "cls", "hello", "neofetch")).intersection(manifest)
     bad = temp / "manifest.inc"
+    bad.write_text('KOS_SYSTEM_BIN("other", "/bin/other.uelf", "", "", 1, DirectoryRead, Ls, AlwaysEnabled)\n')
+    reject(lambda: load_manifest(bad))
+    bad.write_text('KOS_SYSTEM_BIN("ls", "/bin/ls.uelf", "dir", "", 1, DirectoryRead, HelloUser, AlwaysEnabled)\n')
+    reject(lambda: load_manifest(bad))
     bad.write_text('KOS_SYSTEM_BIN("other", "/bin/other.uelf", "", "", 1, MouseAdmin, Mousespace, AlwaysEnabled)\n')
     reject(lambda: load_manifest(bad))
     bad.write_text('KOS_SYSTEM_BIN("mousespace", "/bin/mousespace.uelf", "", "", 1, MouseAdmin, Mousedbg, AlwaysEnabled)\n')
@@ -123,6 +131,7 @@ with tempfile.TemporaryDirectory(prefix="system-bin-host-") as raw:
     assert list(selected_binaries([("portcheck", str(elf))]))[0][0] == manifest["portcheck"]
     reject(lambda: list(selected_binaries([("portcheck", str(elf)), ("portcheck", str(elf))])))
     reject(lambda: list(selected_binaries([("unknown", str(elf))])))
+    reject(lambda: list(selected_binaries([("dir", str(elf))])))
     header[4] = 2
     elf.write_bytes(header)
     reject(lambda: verify_elf(elf))

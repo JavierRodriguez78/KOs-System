@@ -433,3 +433,22 @@ children owned by this shell's authenticated epoch. GUI terminal tabs
 cannot change the desktop-wide login; the desktop login/logout UI remains
 the supported route until independently authenticated terminal sessions
 exist. See [user management](user_management.md).
+
+## Command aliases (#437)
+
+New seeds contain exactly one verified directory-listing image,
+`/bin/ls.uelf` (ELF32/i386). `ls`, `dir`, and the normalized absolute
+canonical path launch that same executable with identical arguments and
+read policy. Its immutable DirectoryRead role retains the former root-only
+read grant; ordinary users obtain only ordinary file permissions. No
+additional image or legacy fallback is used. Missing or different bytes
+fail closed for all three spellings.
+
+`clear` / `cls` remain shell-owned operations: they clear the current
+console's screen and its scrollback, never another terminal's. `hello` /
+`neofetch` remain one shell-owned system summary (no new device privilege).
+Both pairs are resolved through a shared collision-checked alias table;
+help distinguishes these internal aliases from installed Ring 3 aliases.
+The new seed no longer builds or installs hello.elf, clear.elf or ls.elf.
+Bare retired filenames and exact normalized /bin legacy paths are rejected
+even in explicit LEGACY mode. Private files do not become system commands.

@@ -1,6 +1,7 @@
 #include <console/shell.hpp>
 #include <console/tty.hpp>
 #include <console/neofetch.hpp>
+#include <lib/system_bin.hpp>
 #include <lib/string.hpp>
 #include <kernel/boot_options.hpp>
 #include <application/app.hpp>
@@ -31,6 +32,7 @@ namespace kos{
         }
 
         void (*CommandRegistry::Find(const int8_t* name))() {
+            name = kos::lib::system_bin::CanonicalShellName(name);
             for (int32_t i = 0; i < commandCount; ++i) {
             
                 if (String::strcmp(reinterpret_cast<const uint8_t*>(commandTable[i].name), reinterpret_cast<const uint8_t*>(name)) == 0) {
@@ -97,7 +99,6 @@ namespace kos{
         }
 
         // Weak declarations for optional app_* commands.
-        extern "C" void app_ls() __attribute__((weak));
         extern "C" void app_mkdir() __attribute__((weak));
         extern "C" void app_pwd() __attribute__((weak));
         extern "C" void app_cat() __attribute__((weak));
@@ -108,10 +109,8 @@ namespace kos{
         void CommandRegistry::Init() {
             // Register built-in demo commands
             Register((const int8_t*)"hello", &cmd_hello);
-            Register((const int8_t*)"neofetch", &cmd_hello);
             Register((const int8_t*)"mac", &cmd_mac);
             Register((const int8_t*)"clear", &cmd_clear);
-            Register((const int8_t*)"cls", &cmd_clear);
             // The raw diagnostic is deliberately available only as a bare
             // command in explicit LEGACY mode. Protected mode and exact
             // installed paths always use the verified redacted ELF.
@@ -120,10 +119,7 @@ namespace kos{
             // Protected-mode echo, pwd and ifconfig are dispatched as Ring 3 applets.
 
             // Register embedded application commands if linked into kernel
-            if (kos::kernel::LegacyExecutionEnabled() && app_ls) {
-                Register((const int8_t*)"ls", app_ls);
-                Register((const int8_t*)"dir", app_ls);
-            }
+            // ls and dir are resolved by the verified /bin manifest in both modes.
             if (kos::kernel::LegacyExecutionEnabled() && app_mkdir) Register((const int8_t*)"mkdir",  app_mkdir);
             if (kos::kernel::LegacyExecutionEnabled() && app_pwd) Register((const int8_t*)"pwd",    app_pwd);
             if (kos::kernel::LegacyExecutionEnabled() && app_cat) Register((const int8_t*)"cat",    app_cat);

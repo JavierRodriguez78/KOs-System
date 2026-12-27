@@ -1285,7 +1285,7 @@ add_custom_command(OUTPUT "${KOS_PRESENT_LOGO}"
     DEPENDS "${KOS_INCLUDE_DIR}/common/logo.h" "${KOS_ROOT_DIR}/../tools/presentation_logo.py"
     VERBATIM)
 add_custom_target(presentation-logo DEPENDS "${KOS_PRESENT_LOGO}")
-foreach(demo IN ITEMS gfxinfo logo logo32 gfxinit gfxclear cursor mousedbg mousespace pipes mkpipe rmpipe mqueues mkmq rmmq mqsend mqrecv whoami adduser passwd su logout)
+foreach(demo IN ITEMS gfxinfo logo logo32 gfxinit gfxclear cursor mousedbg mousespace pipes mkpipe rmpipe mqueues mkmq rmmq mqsend mqrecv whoami adduser passwd su logout ls)
     add_library(${demo}_isolated OBJECT ${KOS_ROOT_DIR}/user/${demo}.c)
     target_include_directories(${demo}_isolated PRIVATE ${KOS_INCLUDE_DIR} ${CMAKE_CURRENT_BINARY_DIR})
     target_compile_options(${demo}_isolated PRIVATE ${KOS_GFX_DEMO_CFLAGS} -Wall -Wextra -Werror)
@@ -1796,16 +1796,13 @@ function(add_app_cpp NAME)
     add_custom_target(${NAME}.elf ALL DEPENDS ${APP_ELF})
 endfunction()
 
-add_app(hello)
 add_app(echo)
-add_app(ls)
 add_app(mkdir)
 add_app(memtest)
 add_app(pwd)
 add_app(cd)
 add_app(free)
 add_app(lshw)
-add_app(clear)
 add_app(init)
 add_app(cat)
 add_app(top)
@@ -1861,7 +1858,7 @@ add_app(ss)
 
 # Convenience aggregate
 set(KOS_APPS
-    hello echo ls mkdir memtest pwd cd free lshw clear init cat top ping
+    echo mkdir memtest pwd cd free lshw init cat top ping
     mac reboot date shutdown mv tree process_monitor_app hardware_info_app lscpu ifconfig ss
     smpbench rm kcc ide gfxtest gfxdemo cube3d audiodemo playwav fputest playogg player)
 set(KOS_APP_TARGETS)

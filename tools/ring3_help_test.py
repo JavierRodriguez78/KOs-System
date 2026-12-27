@@ -6,13 +6,15 @@ from pathlib import Path
 import re
 import sys
 import subprocess
+import struct
 import tempfile
 import time
 
 sys.dont_write_bytecode = True
 from account_test_helpers import create_account, switch_account
 from context_menu_test import wait
-from shell_scrollback_test import FG, glyph_text_origin, run
+from shell_scrollback_test import (FG, ROOT_PROMPT, glyph_text_origin, run,
+    focused_terminal_input, submit_terminal_command)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -67,6 +69,8 @@ def verify_catalog():
 
 
 class Probe:
+    skip_boot_enter = True
+
     def __init__(self, graphical):
         self.graphical = graphical
 
@@ -83,12 +87,29 @@ class Probe:
             return "\n".join(data[i:i+80].decode("ascii", "replace").rstrip()
                              for i in range(0, len(data), 80))
 
+        if self.graphical:
+            def active_tab():
+                width, _, pixels = shot()
+                offset = pixels.find(bytes.fromhex("5eead4") * 115)
+                return (offset // 3 % width, offset // 3 // width) if offset >= 0 and offset % 3 == 0 else None
+            first_tab = wait(active_tab, "active terminal tab")
+
         def command(text):
-            type_text(text)
+            if self.graphical:
+                submit_terminal_command(shot, type_text, key, first_tab, 0, text)
+                return
+            # Require a fresh, empty prompt and each acknowledged character.
+            # Waiting for the previous output alone accepts a still-busy shell.
+            def ready():
+                rows = screen().splitlines()
+                matches = [i for i, row in enumerate(rows) if row == ROOT_PROMPT.rstrip()]
+                return (matches[-1],) if matches else None
+            row = wait(ready, "live text prompt")[0]
+            for end, ch in enumerate(text, 1):
+                type_text(ch)
+                wait(lambda: screen().splitlines()[row] == (ROOT_PROMPT + text[:end]).rstrip(),
+                     f"text command input {text[:end]!r}", 8)
             key("ret")
-            # A matching echo line alone does not mean the prior shell job
-            # has released foreground keyboard input.
-            time.sleep(0.65)
 
         def panel(text, fg=FG):
             if self.graphical:
@@ -153,11 +174,23 @@ class Probe:
         detail("help kcursers_demo", "Alias /bin (Ring 3)")
         detail("help cd", "Interno de consola")
         detail("help cpustat", "Instalado /bin (Ring 3)")
+        detail("help ls", "Instalado /bin (Ring 3)")
+        detail("help dir", "Alias /bin (Ring 3)")
+        detail("help cls", "Alias interno de consola")
+        detail("help neofetch", "Alias interno de consola")
+        detail("help hello", "Interno de consola")
         detail("help yield", "Instalado /bin (Ring 3)")
         wait(lambda: regular("yield | /bin/yield.uelf"), "both yield entry points documented")
         detail("/bin/help.uelf --list", "ield - Instalado /bin (Ring 3)")
         command("help nonexistent")
         wait(lambda: regular("comando no incluido"), "unknown command error")
+        # Canonical names and aliases execute the same command in both consoles.
+        usage = "sage: ls" if self.graphical else "Usage: ls"  # left edge clips the U
+        detail("ls -h", usage)
+        detail("dir -h", usage)
+        detail("/bin/ls.uelf -h", usage)
+        detail("hello", "KOs System i386")
+        detail("neofetch", "KOs System i386")
         command("echo afterhelp")
         wait(lambda: regular("afterhelp"), "console still accepts input")
 
@@ -178,8 +211,22 @@ class StatusProbe:
         if self.mode == "other-files":
             subprocess.run(["mdel", "-i", str(disk), "::/bin/kcurses.uelf"], check=True)
             target = "::/bin/browser.uelf"
+            # A private copy of the exact listing code, marked as a user
+            # build, must not inherit the installed root read capability.
+            private = root / "ls.uelf"
+            binary = bytearray(subprocess.check_output(["mtype", "-i", str(disk), "::/bin/ls.uelf"]))
+            struct.pack_into("<I", binary, 36, 0x4B4F5301)
+            private.write_bytes(binary)
+            for folder in ("::/home/users", "::/home/users/0"):
+                if subprocess.run(["mdir", "-i", str(disk), folder], capture_output=True).returncode:
+                    subprocess.run(["mmd", "-i", str(disk), folder], check=True)
+            subprocess.run(["mcopy", "-i", str(disk), str(private), "::/home/users/0/ls.uelf"], check=True)
+            foreign = root / "foreign-ls.uelf"
+            foreign.write_bytes(subprocess.check_output(["mtype", "-i", str(disk), "::/bin/yield.uelf"]))
+            subprocess.run(["mcopy", "-o", "-i", str(disk), str(foreign), "::/bin/ls.uelf"], check=True)
         if self.mode == "missing":
             subprocess.run(["mdel", "-i", str(disk), target], check=True)
+            subprocess.run(["mdel", "-i", str(disk), "::/bin/ls.uelf"], check=True)
         else:
             foreign = root / "foreign.uelf"
             foreign.write_bytes(subprocess.check_output(
@@ -227,12 +274,21 @@ class StatusProbe:
             command("/bin/help.uelf kcurses_demo", "Estado: No instalado o ilegible")
             command("help kcursers_demo", "Estado: No instalado o ilegible")
             command("help browser", "Estado: Binario no coincide")
+            command("help ls", "Estado: Binario no coincide")
+            command("help dir", "Estado: Binario no coincide")
+            for name in ("ls", "dir", "/bin/ls.uelf"):
+                command(name, "install matching /bin/ls.uelf")
+            command("/home/users/0/ls.uelf /etc", "ls: access denied: /etc")
+            command("/bin/dir.uelf", "choose a .uelf output under /home/users/")
             command("help traceroute", "Estado: Instalado /bin (Ring 3)")
             command("help sshd", "Estado: No implementado (aviso)")
             command("help kcc", "Estado: Bloqueado en protegido")
         else:
             command("help", "install matching /bin/help.uelf")
             command("/bin/help.uelf --list", "install matching /bin/help.uelf")
+            if self.mode == "missing":
+                for name in ("ls", "dir", "/bin/ls.uelf"):
+                    command(name, "install matching /bin/ls.uelf")
 
 
 if __name__ == "__main__":

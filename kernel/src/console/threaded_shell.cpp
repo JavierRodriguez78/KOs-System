@@ -418,7 +418,8 @@ void ThreadedShell::RunCommandLine() {
 #ifndef KOS_BUILD_APPS
         TTY::Write("  runuser [args] - Run the bundled Ring 3 demo\n");
 #endif
-        TTY::Write("  <cmd> [args]   - Executes /bin/<cmd>.elf if present on disk (e.g., ls, echo)\n");
+        TTY::Write("  ls / dir       - List files via /bin/ls.uelf (Ring 3)\n");
+        TTY::Write("  <cmd> [args]   - Executes an explicitly legacy ELF in LEGACY mode\n");
         TTY::Write("  ./prog [args]  - Executes a program by path (prog or prog.elf), e.g. one built with kcc\n\n");
         // Clear input buffer and return
         input_buffer_pos = 0;
