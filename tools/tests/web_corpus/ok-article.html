@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="es">
+<head><title>Notas de KOs &mdash; Un núcleo i386</title>
+<link rel="stylesheet" href="/site.css"><script src="/app.js"></script>
+<style>body { font-family: serif } .nav li { display: inline }</style>
+</head>
+<body style="color:#222;background-color:white">
+<ul class="nav"><li><a href="/">Inicio</a><li><a href="/blog/">Blog</a><li><a href="/acerca">Acerca de</a></ul>
+<section id="main">
+<h1>Cómo arranca KOs</h1>
+<p class="meta"><em>27 de diciembre de 2026</em> · <span>5 min</span></p>
+<h2>El cargador</h2>
+<p>GRUB carga el núcleo con <code>multiboot</code>; el núcleo activa la paginación y
+<strong>el planificador</strong> arranca los servicios. Ñandú, café, 日本語, emoji 🙂.</p>
+<pre>
+$ make iso
+$ qemu-system-i386 -cdrom mykernel.iso
+</pre>
+<h3>Imagen</h3>
+<p><img src="/img/boot.png" alt="Diagrama del arranque" title="Arranque"></p>
+<ol><li>BIOS<li>GRUB<li>KOs</ol>
+<h2 id="refs">Referencias</h2>
+<p>Ver <a href="#refs">esta sección</a> o <a href="https://example.org/a?b=1&amp;c=2">un enlace</a>.<br>
+Fin del artículo.</p>
+</section>
+<div style="font-size:12px;color:#777;border-width:1px;border-color:#ddd;padding:4px">© KOs</div>
+</body></html>

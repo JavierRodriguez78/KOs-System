@@ -18,7 +18,10 @@ responses. No boolean supplied by a renderer can bypass that gate.
   and Accept-Encoding: identity. No credentials, cookies, compression, proxy,
   POST, upgrades, keep-alive reuse, persistent cache, HTTP/2 or HTTP/3.
 - Strict HTTP/1.1 status and CRLF, case-insensitive header names, bounded
-  header count/length, up to 4 informational responses (not 101). Negative
+  header count/length (sites send several KiB of Content-Security-Policy
+  and cookies: such a field, which the client never reads, may run past the
+  line bound, unread; Content-Length, Transfer-Encoding, Content-Encoding,
+  Content-Type, Location and trailers must fit), up to 4 informational responses (not 101). Negative
   or overflowing lengths, obsolete folding, whitespace before colon, duplicate
   Content-Length (even identical), conflicting Transfer-Encoding/Content-Length,
   invalid chunk delimiters and truncation fail explicitly.
@@ -55,8 +58,9 @@ on failure body_len is zero even if staging bytes exist.
 | Resource | Bound |
 | --- | ---: |
 | Request/URL | URL #155 limits; request buffer 1,456 bytes |
-| Header/status/trailer cumulative bytes | 8 KiB |
+| Header/status/trailer cumulative bytes | 32 KiB, counted and never stored |
 | Individual line / number of fields | 1,200 bytes / 64 total |
+| A longer header field the client does not read | its name must fit and be valid; the rest of the line is counted and skipped (#174) |
 | Chunk count / received wire | 8,192 / 2 MiB |
 | Body | caller limit, at most 1 MiB |
 | Total operation deadline | at most 30 s; no idle-reset extension |

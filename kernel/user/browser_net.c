@@ -307,7 +307,9 @@ static const char *tls_error(int e) {
 }
 static const char *http_error(int e) {
     switch (e) {
-    case WEB_HTTP_LIMIT: return "The page is larger than 1 MiB";
+    case WEB_HTTP_LIMIT:
+        return http.in_body ? "The page is larger than 1 MiB"
+                            : "The server's answer has more headers than this browser reads";
     case WEB_HTTP_UNSUPPORTED: return "The server answered in a form this browser does not read";
     case WEB_HTTP_TIMEOUT: return "The server did not answer in time";
     case WEB_HTTP_TRUNCATED: return "The answer was cut short";

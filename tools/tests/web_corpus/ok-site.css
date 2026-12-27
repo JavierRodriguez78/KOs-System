@@ -1,0 +1,8 @@
+body { margin: 0; padding: 8px; color: #333; background-color: #fafafa; font-family: sans-serif }
+h1, h2, h3 { font-weight: bold; color: #102030 }
+.nav li { display: inline; margin: 0 4px }
+#main p { font-size: 15px }
+a:hover { color: red }
+@media (max-width: 600px) { body { padding: 2px } }
+@import url("other.css");
+div > p + p ~ span { border: 1px solid #ccc }

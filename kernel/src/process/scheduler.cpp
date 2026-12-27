@@ -27,6 +27,7 @@
 #include <lib/string.hpp>
 #include <console/logger.hpp>
 #include <arch/x86/hardware/interrupts/interrupt_manager.hpp>
+#include <process/timer.hpp>
 
 using namespace kos::process;
 using namespace kos::memory;
@@ -462,6 +463,7 @@ void Scheduler::FinishSwitch() {
         RemoveFromReadyQueues(t);
         RemoveFromSleeping(t);
         t->state = TASK_TERMINATED;
+        NoteEndLocked(t);
     } else if (t->suspend_pending) {
         t->suspend_pending = 0;
         if (t->state != TASK_TERMINATED) {
@@ -659,6 +661,7 @@ uint32_t Scheduler::OnUserFault(uint32_t esp, uint32_t vector, uint32_t error, u
         break;
     }
     task->state = TASK_TERMINATED;
+    NoteEndLocked(task);
     // Keep IRQs masked until the current frame has been replaced. The
     // normal switch defers retirement until execution is on the new stack.
     UnlockKeepIrqOff();
@@ -696,6 +699,7 @@ uint32_t Scheduler::OnUserExit(uint32_t esp, uint8_t code) {
         break;
     }
     task->state = TASK_TERMINATED;
+    NoteEndLocked(task);
     UnlockKeepIrqOff();
     return OnYieldInterrupt(esp);
 }
@@ -770,6 +774,7 @@ ChildWait Scheduler::WaitUser(uint32_t child, uint32_t timeout_ticks, char* outp
         }
         if (found->reaped) {
             ChildStatus answer{};
+            answer.end_tick = found->end_tick;
             ChildWait result;
             if (found->cancelled) {
                 result = ChildWait::Cancelled;
@@ -1487,6 +1492,25 @@ bool Scheduler::GetCurrentUserIdentity(kos_user_identity_t& identity) {
     return found;
 }
 
+bool Scheduler::GetTaskUsage(uint32_t task_id, uint32_t& runtime_ticks, uint32_t& page_dir,
+                             uint32_t* end_tick) {
+    const auto flags = Lock();
+    const Thread* t = task_id ? FindTask(task_id) : nullptr;
+    bool known = t != nullptr;
+    if (end_tick) *end_tick = 0;
+    if (t) { runtime_ticks = t->total_runtime; page_dir = t->page_dir; }
+    // A program that ended keeps its CPU time and end in its record
+    if (task_id)
+        for (const auto& item : user_completions) {
+            if (item.child != task_id || !item.end_tick) continue;
+            if (end_tick) *end_tick = item.end_tick;
+            if (!t) { runtime_ticks = item.exit_ticks; page_dir = 0; known = true; }
+            break;
+        }
+    Unlock(flags);
+    return known;
+}
+
 bool Scheduler::GetCurrentUserProcessInfo(kos_user_process_info_t& info) {
     const auto flags = Lock();
     const auto* task = GetCurrentTask();
@@ -1978,7 +2002,64 @@ int32_t Scheduler::RetireOtherLocked(Thread* task) {
     RemoveFromReadyQueues(task);
     RemoveFromSleeping(task);
     task->state = TASK_TERMINATED;
+    NoteEndLocked(task);
     return QueueZombie(task) ? 0 : -1;
+}
+
+void Scheduler::NoteEndLocked(const Thread* task) {
+    if (!user_context(task)) return;
+    uint32_t launcher = 0;
+    for (auto& item : user_completions) {
+        if (item.child != task->task_id) continue;
+        if (!item.end_tick) {
+            // Never 0, which means "can still run"
+            item.end_tick = PIT::TickCount() ? PIT::TickCount() : 1u;
+            if (!item.exited) item.exit_ticks = task->total_runtime;
+        }
+        if (item.context.grant_web_renderer) launcher = item.parent;
+        break;
+    }
+    // A browser's pages stop with it, whoever ends it and however: its
+    // launcher, which stops them otherwise, may wait for CPU 0 a while
+    if (launcher) (void)RetireWebRenderersLocked(launcher);
+}
+
+uint32_t Scheduler::RetireWebRenderersLocked(uint32_t launcher) {
+    uint32_t wake = 0;
+    for (auto& item : user_completions) {
+        if (item.parent != launcher || !item.child || !item.context.web_document ||
+            item.reaped || item.exited || item.faulted || item.cancelled) continue;
+        auto* task = FindTask(item.child);
+        if (!task || !user_context(task) || task->state == TASK_TERMINATED) continue;
+        item.cancelled = true;
+        // On another CPU it leaves at that CPU's next tick at the latest
+        const int32_t cpu = RetireOtherLocked(task);
+        if (cpu >= 0 && cpu < 32) wake |= 1u << cpu;
+    }
+    return wake;
+}
+
+bool Scheduler::StopWebRenderer(uint32_t renderer) {
+    if (!renderer) return false;
+    uint32_t wake = 0;
+    bool stopped = false;
+    const auto flags = Lock();
+    for (auto& item : user_completions) {
+        if (item.child != renderer) continue;
+        auto* task = FindTask(renderer);
+        if (item.context.web_document && !item.reaped && !item.exited && !item.faulted && !item.cancelled &&
+            task && user_context(task) && task->state != TASK_TERMINATED) {
+            item.cancelled = true;
+            const int32_t cpu = RetireOtherLocked(task);
+            if (cpu >= 0 && cpu < 32) wake |= 1u << cpu;
+            stopped = true;
+        }
+        break;
+    }
+    Unlock(flags);
+    for (uint32_t cpu = 0; cpu < smp::kMaxCpus && cpu < 32; ++cpu)
+        if (wake & (1u << cpu)) smp::SendWake(cpu);
+    return stopped;
 }
 
 bool Scheduler::SleepTask(uint32_t task_id, uint32_t milliseconds) {
