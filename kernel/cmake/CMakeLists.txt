@@ -2231,6 +2231,11 @@ add_custom_target(ring3-browser-offline-test
     COMMAND python3 "${KOS_ROOT_DIR}/../tools/browser_offline_test.py" "${ISO_OUT}" "${KOS_SEED}"
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 
+# KOs Browser's memory, CPU and latency budgets (#173, kernel/docs/browser-maintenance.md)
+add_custom_target(ring3-browser-budget-test
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/browser_budget_test.py" "${ISO_OUT}" "${KOS_SEED}"
+    DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+
 add_custom_target(ring3-help-test
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_help_test.py" "${ISO_OUT}" "${KOS_SEED}"
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)

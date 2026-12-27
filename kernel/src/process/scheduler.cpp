@@ -1371,6 +1371,23 @@ bool Scheduler::WebRendererGone(uint32_t child) {
     return gone;
 }
 
+bool Scheduler::GetTaskUsage(uint32_t task_id, uint32_t& runtime_ticks, uint32_t& page_dir) {
+    const auto flags = Lock();
+    const Thread* t = task_id ? FindTask(task_id) : nullptr;
+    bool known = t != nullptr;
+    if (t) { runtime_ticks = t->total_runtime; page_dir = t->page_dir; }
+    else if (task_id) {
+        // A program that already exited: its CPU time stays in its record
+        for (const auto& item : user_completions)
+            if (item.child == task_id && item.exited) {
+                runtime_ticks = item.exit_ticks; page_dir = 0; known = true;
+                break;
+            }
+    }
+    Unlock(flags);
+    return known;
+}
+
 bool Scheduler::GetCurrentUserProcessInfo(kos_user_process_info_t& info) {
     const auto flags = Lock();
     const auto* task = GetCurrentTask();

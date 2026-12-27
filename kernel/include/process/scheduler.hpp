@@ -217,6 +217,10 @@ namespace kos {
             bool RequestWebRenderer();                    // the current browser
             bool TakeWebRendererRequest(uint32_t child);  // its launcher
             bool WebRendererGone(uint32_t child);
+            // CPU time (timer ticks) and address space of a task, for KOs
+            // Browser's per-document metrics (#173). A program that exited
+            // keeps its CPU time, with page_dir 0; false if unknown.
+            bool GetTaskUsage(uint32_t task_id, uint32_t& runtime_ticks, uint32_t& page_dir);
             bool GetChildIdentity(uint32_t child, uint32_t& uid, uint32_t& gid);  // its parent
             int32_t SubmitWebRendererReply(const char* bytes, uint32_t count);
             bool GetCurrentUserProcessInfo(kos_user_process_info_t& info);
