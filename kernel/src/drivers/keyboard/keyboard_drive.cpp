@@ -36,6 +36,60 @@ static inline void enqueue_key_event(kos::input::EventType type, uint8_t keyCode
 static bool g_kbd_shift = false;
 static bool g_kbd_altgr = false;
 
+namespace layout = kos::drivers::keyboard::layout;
+
+// The keyboard's LEDs (only Num Lock is kept): command ED, its ACK, then
+// the LED byte and its ACK. The ACKs come back as interrupts, so each one
+// moves the exchange on (on_ack).
+static volatile uint8_t g_led_step = 0;          // 0 idle, 1 ED sent, 2 LED byte sent
+static uint8_t led_byte() { return layout::NumLock() ? 0x02 : 0x00; }
+static void send_leds() {
+    auto& ps2 = kos::drivers::ps2::PS2Controller::Instance();
+    g_led_step = 1;
+    ps2.WaitWrite(); ps2.WriteData(0xED);
+}
+static void on_ack() {
+    if (g_led_step == 1) {
+        auto& ps2 = kos::drivers::ps2::PS2Controller::Instance();
+        g_led_step = 2;
+        ps2.WaitWrite(); ps2.WriteData(led_byte());
+    } else if (g_led_step == 2) {
+        g_led_step = 0;
+    }
+}
+
+// Bytes of the Pause key's sequence still to skip (E1 1D 45 E1 9D C5): its
+// 45 is not Num Lock, its 1D not Ctrl
+static uint8_t g_e1_skip = 0;
+static bool skip_pause(uint8_t key) {
+    if (g_e1_skip) { --g_e1_skip; return true; }
+    if (key == 0xE1) { g_e1_skip = 2; return true; }
+    return false;
+}
+
+// Num Lock pressed: it toggles, and the LED follows
+static bool lock_key(uint8_t key) {
+    if (key != 0x45) return false;
+    layout::SetNumLock(!layout::NumLock());
+    send_leds();
+    return true;
+}
+
+// A keypad key without E0 (layout.hpp): its digit, or the navigation key
+// printed on it (5 gives nothing then)
+static int8_t kbd_keypad(uint8_t key) {
+    const char digit = layout::KeypadDigit(key);
+    if (!digit) return 0;
+    if (layout::KeypadDigits(g_kbd_shift)) return digit;
+    switch (key) {
+        case 0x49: return (int8_t)0xF1;  // Page Up
+        case 0x51: return (int8_t)0xF2;  // Page Down
+        case 0x4C: return 0;             // 5
+        default: break;
+    }
+    return 0;  // the rest: kbd_extended
+}
+
 // Extended (E0-prefixed) navigation keys -> internal codes (lib/libc/keys.h)
 static int8_t kbd_extended(uint8_t key) {
     switch (key) {
@@ -65,6 +119,10 @@ static int8_t kbd_extra(uint8_t key) {
 // A key that is not a modifier, set 1, no E0: its character on the layout,
 // or a control key
 static int8_t kbd_char(uint8_t key) {
+    if (layout::KeypadDigit(key)) {
+        const int8_t pad = kbd_keypad(key);
+        return pad ? pad : kbd_extended(key);       // off: same codes as the grey keys
+    }
     switch (key) {
         case 0x0E: return '\b';
         case 0x0F: return 0x09;              // Tab
@@ -241,6 +299,16 @@ void KeyboardDriver::Activate()
         tty.Write("[KBD] No keyboard response\n");
     }
     
+    // Num Lock starts on (layout.hpp): its LED too. Polled like the
+    // enable above; a keyboard without LEDs just does not answer.
+    const uint8_t leds[2] = {0xED, led_byte()};
+    for (uint32_t i = 0; i < 2; ++i) {
+        ps2.WaitWrite(); ps2.WriteData(leds[i]);
+        timeout = 100000;
+        while (timeout-- > 0 && !(ps2.ReadStatus() & 0x01)) {}
+        if (ps2.ReadStatus() & 0x01) (void)ps2.ReadData();
+    }
+
     tty.Write("[KBD] Keyboard activation complete\n");
 };
   
@@ -255,7 +323,7 @@ uint32_t KeyboardDriver::HandleInterrupt(uint32_t esp)
     uint8_t key = ps2.ReadData();
     // Program windows (<kos/gfx.h>) get presses and releases of every key.
     // 0xAA is a left Shift release only while Shift is down (else self-test).
-    if (key != 0xFA && key != 0xFE && (key != 0xAA || g_kbd_shift)) kos::ui::appgfx::OnScancode(key);
+    if (key != 0xFA && key != 0xFE && (key != 0xAA || g_kbd_shift || e0Prefix)) kos::ui::appgfx::OnScancode(key);
 
 #if KOS_INPUT_DEBUG
     const char* hex = "0123456789ABCDEF";
@@ -264,7 +332,11 @@ uint32_t KeyboardDriver::HandleInterrupt(uint32_t esp)
     // Filter out ACK and other special bytes that should not be processed as scancodes
     // ACK (0xFA), RESEND (0xFE), and SELF_TEST_OK (0xAA) are responses to commands, not scancodes
     // 0xAA is also the left Shift release code: only ignore it when Shift is up.
+    // E0 2A / E0 AA (and E0 36 / E0 B6): the Shift the keyboard fakes
+    // around the grey navigation keys while Num Lock is on, not a key
+    if (e0Prefix && ((key & 0x7F) == 0x2A || (key & 0x7F) == 0x36)) { e0Prefix = false; return esp; }
     if (key == 0xAA && g_kbd_shift) { g_kbd_shift = false; return esp; }
+    if (key == 0xFA) on_ack();
     if (key == 0xFA || key == 0xFE || key == 0xAA) {
 #if KOS_INPUT_DEBUG
         kos::lib::serial_write("[I]");
@@ -277,6 +349,7 @@ uint32_t KeyboardDriver::HandleInterrupt(uint32_t esp)
 #endif
         return esp;  // Ignore and return immediately
     }
+    if (skip_pause(key)) return esp;
     
     // Mark that we received actual keyboard activity (scancodes/releases, not control bytes)
     ::kos::g_kbd_input_source = 1;
@@ -396,6 +469,7 @@ uint32_t KeyboardDriver::HandleInterrupt(uint32_t esp)
             return esp;
         }
 
+        if (lock_key(key)) return esp;                                     // Num Lock
         if (key == 0x2A || key == 0x36) { g_kbd_shift = true; return esp; }  // Shift press
         if (key == 0x1D) { ctrlLeft = true; return esp; }               // Left Ctrl press
         int8_t ch = kbd_char(key);
@@ -522,11 +596,13 @@ bool KeyboardDriver::PollOnce() {
     static bool s_tty_notified = false;
 #endif
     uint8_t key = ps2.ReadData();
-    if (key != 0xFA && key != 0xFE && (key != 0xAA || g_kbd_shift)) kos::ui::appgfx::OnScancode(key);
+    if (key != 0xFA && key != 0xFE && (key != 0xAA || g_kbd_shift || e0Prefix)) kos::ui::appgfx::OnScancode(key);
     
     // Filter out ACK and other special bytes - these should not be processed as scancodes
     // 0xAA is also the left Shift release code: only ignore it when Shift is up.
+    if (e0Prefix && ((key & 0x7F) == 0x2A || (key & 0x7F) == 0x36)) { e0Prefix = false; return true; }  // fake Shift
     if (key == 0xAA && g_kbd_shift) { g_kbd_shift = false; return true; }
+    if (key == 0xFA) on_ack();
     if (key == 0xFA || key == 0xFE || key == 0xAA) {
 #if KOS_INPUT_DEBUG
         kos::lib::serial_write("[P]");
@@ -539,6 +615,7 @@ bool KeyboardDriver::PollOnce() {
 #endif
         return true; // Continue polling to drain other data
     }
+    if (skip_pause(key)) return true;
     
     // ALWAYS log polled keys
 #if KOS_INPUT_DEBUG
@@ -614,6 +691,7 @@ bool KeyboardDriver::PollOnce() {
         ::kos::g_kbd_input_source = 2;
         return true;
     }
+    if (lock_key(key)) return true;                                     // Num Lock
     if (key == 0x2A || key == 0x36) { g_kbd_shift = true; return true; }  // Shift press
     if (key == 0x1D) { ctrlLeft = true; return true; }               // Left Ctrl press
     int8_t ch = kbd_char(key);

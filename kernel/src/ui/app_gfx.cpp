@@ -303,12 +303,31 @@ uint32_t key_text(uint32_t key, uint8_t code, bool ext, uint32_t mods) {
     }
     if (key < 0x20 || key > 0x7E) return 0;
     char c = (char)key;                               // keypad keys: the same on every layout
-    if (!ext && code != 0x4A && code != 0x4E && code != 0x37)
+    if (!ext && code != 0x4A && code != 0x4E && code != 0x37 && !kos::drivers::keyboard::layout::KeypadDigit(code))
         c = kos::drivers::keyboard::layout::Translate(code, (mods & KOS_GFX_MOD_SHIFT) != 0, (g_mod_down & 0x20) != 0);
     if (!c) return 0;
     if ((mods & KOS_GFX_MOD_CTRL) && ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')))
         return (uint32_t)((c | 0x20) - 'a' + 1);       // Ctrl+letter: 1..26
     return (uint32_t)(uint8_t)c;
+}
+
+// The keypad's 7..9 4..6 1..3 0 . keys: their digit while Num Lock is on
+// (with Shift as it is), else the navigation key. What each gave when
+// pressed, for its release: Num Lock or Shift may change in between.
+uint32_t g_pad_key[0x53 - 0x47 + 1];
+
+uint32_t keypad_key(const Raw& k, uint32_t key) {
+    namespace layout = kos::drivers::keyboard::layout;
+    const char digit = k.ext ? 0 : layout::KeypadDigit(k.code);
+    if (!digit) return key;
+    uint32_t& held = g_pad_key[k.code - 0x47];
+    if (k.release) {
+        const uint32_t was = held;
+        held = 0;
+        return was ? was : key;
+    }
+    if (!held) held = layout::KeypadDigits((g_mods & KOS_GFX_MOD_SHIFT) != 0) ? (uint32_t)(uint8_t)digit : key;
+    return held;                                       // auto-repeat: the same key
 }
 
 int32_t  g_focus_slot = -1;           // slot with the keyboard, -1 none
@@ -376,7 +395,7 @@ void deliver_keyboard(bool desktop_menu_captures_keys) {
     for (uint32_t r = 0; r < n; ++r) {
         const Raw& k = batch[r];
         update_mods(k.code, k.ext != 0, k.release != 0);
-        const uint32_t key = key_code(k.code, k.ext != 0);
+        const uint32_t key = keypad_key(k, key_code(k.code, k.ext != 0));
         if (k.consumed || key == KOS_GFX_KEY_UNKNOWN || g_focus_slot < 0) continue;
         const uint32_t i = (uint32_t)g_focus_slot;
         Slot& s = g_slots[i];

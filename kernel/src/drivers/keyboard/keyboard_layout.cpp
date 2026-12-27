@@ -9,6 +9,7 @@ namespace kos { namespace drivers { namespace keyboard { namespace layout {
 namespace {
 
 volatile Layout g_layout = kDefault;
+volatile bool g_num_lock = true;
 
 // One key: its character alone, with Shift and with AltGr (0: none)
 struct Key { char plain, shift, altgr; };
@@ -95,6 +96,16 @@ char Translate(Layout layout, uint8_t code, bool shift, bool altgr) {
 }
 
 char Translate(uint8_t code, bool shift, bool altgr) { return Translate(g_layout, code, shift, altgr); }
+
+bool NumLock() { return g_num_lock; }
+void SetNumLock(bool on) { g_num_lock = on; }
+
+char KeypadDigit(uint8_t code) {
+    static const char kPad[] = "789-456+1230.";        // set-1 0x47..0x53
+    if (code < 0x47 || code > 0x53) return 0;
+    const char c = kPad[code - 0x47];
+    return (c == '-' || c == '+') ? 0 : c;
+}
 
 void Load() {
     if (!kos::fs::g_fs_ptr) return;
