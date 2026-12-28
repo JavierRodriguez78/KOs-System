@@ -2617,7 +2617,9 @@ add_custom_target(ring3-cube3d-test
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_cube3d_test.py" "${ISO_OUT}" "${KOS_SEED}"
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 add_custom_target(ring3-gpu-bin-test
-    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/tests/cube3d_link_test.py" "${CMAKE_NM}" "${CMAKE_CURRENT_BINARY_DIR}/cube3d-user.elf"
+    # The kernel is present in both local builds and verified CI consumers.
+    # Check the embedded ELF actually shipped, not an intermediate build file.
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/tests/cube3d_link_test.py" "${CMAKE_NM}" "${KERNEL_BIN}"
     COMMAND ${KOS_HOST_COMPILE} c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/virtio/test_nvidia_tu116_probe.cpp
             -o ${CMAKE_BINARY_DIR}/nvidia_tu116_probe_test
     COMMAND ${CMAKE_BINARY_DIR}/nvidia_tu116_probe_test
