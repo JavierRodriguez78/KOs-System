@@ -95,7 +95,8 @@ takes the difference of two readings.
 `tools/smp_baseline.py ISO SEED` boots with 1, 2 and 4 vCPUs, in text mode
 and on the desktop, and measures windows from the recorder's readings,
 without typing during them: idle; `cpuload N` (one Ring 3 process per
-CPU, each placed at start since #322; pinned round-robin before);
+CPU, each placed at start since #322 and free to move since #324; pinned
+round-robin before);
 `smpbench` (one Ring 3 worker per
 CPU); a `kcc-user` compile; and one CPU-bound program started like every
 `/bin` program (`run-kcc-user`) for 10 s. `smpbench` and the compile last
@@ -390,6 +391,11 @@ keeps every invariant #107 relies on:
   strictly less loaded CPU, and a woken one by #322's rule.
 - TLB: a CPU flushes user entries when it loads another CR3, and the lazy
   generation (`SyncTlb`) covers kernel changes, as for pinned programs.
+- Time: `UPTIME` reads the TSC of the CPU it runs on, so a program that
+  moves sees a monotonic clock only if the CPUs' TSCs agree. They do on
+  QEMU and on CPUs with an invariant TSC; programs pinned off CPU 0
+  already assumed it. The scheduler's ticks (`SLEEP_TICKS`, `cpuload`'s
+  deadline) are global.
 - Excluded: explicit affinities (`SetTaskAffinity` still refuses to change
   a Ring 3 thread's CPU), and every program that uses a CPU 0 service.
 
@@ -397,9 +403,9 @@ What it does not do: move the ordinary `/bin` programs off CPU 0. They are
 pinned there because the file system, the network and the terminals are
 CPU 0 services (`kernel/docs/smp-affinity.md`), not for lack of a way to
 move them; that needs those services made safe on any CPU, or a route to
-them, first. No program opts in yet: the mechanism is validated, and a
-program joins when its syscalls are known to be safe on any CPU (the
-`cpuload` workers and the browser's renderer are).
+them, first. A program joins when its syscalls are known to be safe on any
+CPU: the `cpuload` workers (load step, sleep, exit) and the browser's
+renderer (its channel's IPC, sleep, uptime) do.
 
 #### The probe
 

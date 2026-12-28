@@ -355,7 +355,8 @@ void Pump(Scheduler& scheduler, uint32_t browser) {
         if (elf.Prepare(kos_webrender_user_begin, size, 1, args) == kos::lib::UserElfResult::Ok)
             // Its syscalls are only this channel's IPC, sleep and uptime, all
             // safe on any CPU: placed at start on the least loaded CPU (#322)
-            child = elf.Start("webrender", false, affinity::kPlaceAtStart, &context);
+            // and free to move at user-mode boundaries (#324)
+            child = elf.Start("webrender", false, affinity::kMigrate, &context);
     }
     char line[96];
     kos::sys::snprintf(line, sizeof(line), "web: renderer 0x%x for document %u%s\n",

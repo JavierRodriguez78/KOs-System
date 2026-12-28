@@ -92,9 +92,15 @@ int main(void) {
             def count(n,uid=0):cmd("ps",f"Own Ring 3 processes | UID {uid} | count {n}")
             count(1);before=memory()
             cmd(f"/bin/cpuload.uelf {cpus} 90",f"cpuload: {cpus} background threads for 90 s")
-            count(cpus+1)
-            rows=re.findall(r"^2\d{9} 0 (\d+) (?:ready|running|waiting|sleeping) (\d+) cpuload$",screen(),re.M)
-            assert len(rows)==cpus and {int(c) for c,_ in rows}==set(range(cpus)),screen()
+            # One worker per CPU. They may move between CPUs (#324): `ps`
+            # itself runs on CPU 0 and can catch one in the middle of a move
+            for attempt in range(3):
+                count(cpus+1)
+                rows=re.findall(r"^2\d{9} 0 (\d+) (?:ready|running|waiting|sleeping) (\d+) cpuload$",screen(),re.M)
+                assert len(rows)==cpus and all(int(c)<cpus for c,_ in rows),screen()
+                if {int(c) for c,_ in rows}==set(range(cpus)):break
+                time.sleep(1)
+            else:raise AssertionError(screen())
             during=memory();assert during<before,(before,during)
             time.sleep(2);offset=len(self.serial.read_text(errors="replace"))
             cmd("cpustat 1","cpustat:")
