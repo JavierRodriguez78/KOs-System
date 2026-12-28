@@ -363,6 +363,65 @@ safe on any CPU are started that way: the `cpuload` workers and the
 browser's renderer (`kernel/docs/smp-affinity.md`). Every other `/bin`
 program stays on CPU 0 until #324.
 
+### Ring 3 migration
+
+#324, opt-in: `UserElf::Start` / `CreateUserTask` with
+`affinity::kMigrate` places the program at start like `kPlaceAtStart`, and
+the thread (`Thread::migratable`) may then move between CPUs. The rule
+keeps every invariant #107 relies on:
+
+- **While it runs it is pinned to its CPU** (`NoteRunLocked` sets
+  `cpu_affinity` to it): `uaccess` (`CurrentUserDirectory`), the syscall
+  frame check (`IsCurrentUserFrame`) and `RestoreContextToInterrupt` all
+  see the CPU they expect.
+- **At a switch it is freed only from user mode.** Saved from a user
+  frame, all its state is in its TCB (registers, x87 by `FNSAVE`) and its
+  directory, so any CPU may resume it: that CPU loads its CR3, puts its
+  entry stack in its own TSS (`SetEntryThread`) and its x87 state
+  (`FRSTOR`). Saved from a kernel frame (inside a syscall, on its entry
+  stack, where kernel code may hold this CPU's data) it stays pinned to
+  that CPU until its next switch from user mode. A KASSERT in
+  `NoteRunLocked` checks that a migratable thread is never resumed inside
+  a syscall on another CPU.
+- In practice a Ring 3 thread leaves its CPU at user boundaries: syscalls
+  run with interrupts off, and the ones that switch (`YIELD`,
+  `SLEEP_TICKS`, exit) do it from the syscall's user frame. A preempted
+  thread is then placed like any free thread (#323): it moves only to a
+  strictly less loaded CPU, and a woken one by #322's rule.
+- TLB: a CPU flushes user entries when it loads another CR3, and the lazy
+  generation (`SyncTlb`) covers kernel changes, as for pinned programs.
+- Excluded: explicit affinities (`SetTaskAffinity` still refuses to change
+  a Ring 3 thread's CPU), and every program that uses a CPU 0 service.
+
+What it does not do: move the ordinary `/bin` programs off CPU 0. They are
+pinned there because the file system, the network and the terminals are
+CPU 0 services (`kernel/docs/smp-affinity.md`), not for lack of a way to
+move them; that needs those services made safe on any CPU, or a route to
+them, first. No program opts in yet: the mechanism is validated, and a
+program joins when its syscalls are known to be safe on any CPU (the
+`cpuload` workers and the browser's renderer are).
+
+#### The probe
+
+`-DKOS_RING3_MIGRATE_TEST=ON` builds `tools/tests/ring3_migrate_probe.hpp`
+(and the program `ring3_migrate_probe.S`) into the boot; `make
+ring3-migrate-test` (`tools/ring3_paging_test.py ISO --migrate`) boots it
+with 1 and 4 vCPUs. Three rounds of 3 × CPUs migratable processes at
+once, each with its own cookie at the same user address. Every one of 24
+rounds a process loads the general registers and two x87 registers from
+its cookie, spins in user mode long enough to be preempted and moved with
+them live, then checks them, its own page and its own stack, writes its
+own printable tag to its output (a `uaccess` copy on whatever CPU it is
+on) and sleeps a tick. The second round kills a third of them while they
+run. The kernel checks every exit code, the exact output (24 copies of the
+tag), that the processes moved (migrations at least one per process, one
+process on at least 3 CPUs), and that frames, heap and address spaces come
+back after each round.
+
+2026-12-28, QEMU TCG, four runs with 4 vCPUs: each time 32 processes
+finished and 4 were killed, 89–144 migrations, processes on all 4 CPUs,
+no state lost; with 1 vCPU no migration.
+
 ### Interrupts
 
 The interrupt stubs push the vector number on the stack instead of storing it

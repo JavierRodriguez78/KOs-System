@@ -133,7 +133,8 @@ Thread* Scheduler::CreateTask(void* entry_point, uint32_t stack_size, ThreadPrio
 uint32_t Scheduler::CreateUserTask(uint32_t pd, uint32_t ip, uint32_t user_top,
                                   const char* name, bool grant_console, uint32_t cpu,
                                   const UserProcessContext* context) {
-    const bool place = cpu == affinity::kPlaceAtStart;
+    const bool migrate = cpu == affinity::kMigrate;
+    const bool place = migrate || cpu == affinity::kPlaceAtStart;
     if (!smp::g_percpu_ready || (!place && (cpu >= smp::OnlineCount() || !smp::g_cpus[cpu].online)) ||
         !Paging::WriteProtectionEnabled())
         return 0;
@@ -187,6 +188,7 @@ uint32_t Scheduler::CreateUserTask(uint32_t pd, uint32_t ip, uint32_t user_top,
     }
     task->SetName(name);
     if (!place) task->cpu_affinity = static_cast<int8_t>(cpu);
+    task->migratable = migrate;
     auto& c = task->context;
     c.eip = ip;
     c.esp = user_top;
@@ -569,6 +571,11 @@ uint32_t Scheduler::SwitchTo(Thread* next, uint32_t esp, uint32_t cpu) {
         if (prev->state != TASK_TERMINATED) {
             SaveContextFromInterrupt(prev, esp);
             SaveFpu(prev);
+            // A migratable Ring 3 thread (#324) switched out in user mode
+            // has all its state here and in its directory: any CPU may
+            // resume it. Inside a syscall (a kernel frame on its entry
+            // stack, kernel code that may hold this CPU's data) it stays.
+            if (prev->migratable) prev->cpu_affinity = user_context(prev) ? (int8_t)-1 : (int8_t)cpu;
         }
         // Still on prev's stack until the stub switches: FinishSwitch() lets
         // other CPUs have it (and reaps or stops it) once we are off it.
@@ -583,16 +590,28 @@ uint32_t Scheduler::SwitchTo(Thread* next, uint32_t esp, uint32_t cpu) {
         if (next->last_cpu != cpu) ++counters.migrations_in;
     }
     current_task[cpu] = next;
+    NoteRunLocked(next, cpu);
     smp::SetEntryThread(next);
     next->state = TASK_RUNNING;
     next->on_cpu = 1;
-    next->has_run = true;
-    next->last_cpu = (uint8_t)cpu;
     SetSliceFor(next);
     smp::SyncTlb(smp::g_cpus[cpu]);
     PrepareSpace(cpu, next);
     LoadFpu(next);
     return RestoreContextToInterrupt(next);
+}
+
+void Scheduler::NoteRunLocked(Thread* t, uint32_t cpu) {
+    // #324's invariant: a migratable thread resumed inside a syscall (a
+    // kernel context) is on the CPU it was switched out on
+    KASSERT(!t->migratable || user_context(t) || !t->has_run || t->last_cpu == cpu);
+    if (t->has_run && t->last_cpu != cpu && t->migrations != 0xFFFFu) ++t->migrations;
+    if (cpu < 16) t->cpu_mask |= (uint16_t)(1u << cpu);
+    t->has_run = true;
+    t->last_cpu = (uint8_t)cpu;
+    // Pinned while it runs: uaccess, the syscall frame checks and the
+    // entry stack in this CPU's TSS all expect the CPU it is on
+    if (t->migratable) t->cpu_affinity = (int8_t)cpu;
 }
 
 bool Scheduler::StartReaper() {
@@ -818,11 +837,10 @@ uint32_t Scheduler::OnYieldInterrupt(uint32_t esp) {
                 if (n) {
                     RemoveFromReadyQueues(n);
                     current_task[cpu] = n;
+                    NoteRunLocked(n, cpu);
                     smp::SetEntryThread(n);
                     n->state = TASK_RUNNING;
                     n->on_cpu = 1;
-                    n->has_run = true;
-                    n->last_cpu = (uint8_t)cpu;
                     SetSliceFor(n);
                     smp::SyncTlb(smp::g_cpus[cpu]);
                     PrepareSpace(cpu, n);
@@ -903,6 +921,8 @@ uint32_t Scheduler::OnUserExit(uint32_t esp, uint8_t code) {
         item.exit_code = code;
         item.exit_cpu = static_cast<uint8_t>(smp::CurrentCpu());
         item.exit_ticks = task->GetTotalRuntime();
+        item.exit_migrations = task->migrations;
+        item.exit_cpu_mask = task->cpu_mask;
         item.exited = true;
         break;
     }
@@ -913,7 +933,8 @@ uint32_t Scheduler::OnUserExit(uint32_t esp, uint8_t code) {
 }
 
 bool Scheduler::TakeUserExit(uint32_t child, uint8_t& code, char* output,
-                            uint32_t capacity, uint32_t& written, uint8_t* cpu, uint32_t* ticks) {
+                            uint32_t capacity, uint32_t& written, uint8_t* cpu, uint32_t* ticks,
+                            uint32_t* migrations, uint32_t* cpu_mask) {
     if (!child) return false;
     const auto flags = Lock();
     const auto* parent = GetCurrentTask();
@@ -925,6 +946,8 @@ bool Scheduler::TakeUserExit(uint32_t child, uint8_t& code, char* output,
         code = item.exit_code;
         if (cpu) *cpu = item.exit_cpu;
         if (ticks) *ticks = item.exit_ticks;
+        if (migrations) *migrations = item.exit_migrations;
+        if (cpu_mask) *cpu_mask = item.exit_cpu_mask;
         written = item.output_size;
         for (uint32_t i = 0; i < written; ++i) output[i] = item.output[i];
         kos_account_wipe(&item.account_request,sizeof(item.account_request)); kos_account_wipe(item.input,sizeof(item.input)); item = {};

@@ -113,7 +113,8 @@ free again afterwards. Their computation stays on any CPU.
 | --- | --- | --- |
 | Placed since #322 | the browser's renderer and `cpuload` workers (at start); new and woken `kAny` kernel threads | Done: [placement](smp.md#placement), with an IPI to the chosen CPU |
 | Checked in #322, stays | `process-reaper` | Its teardown calls CPU 0 services: the window manager (`appgfx::ProcessExit`), audio, ping, DNS and TCP mailboxes |
-| After Ring 3 migration (#324) | every `/bin` program, `kcc-user`, the browser | A way for a Ring 3 thread pinned elsewhere to reach CPU 0 services (file I/O, network), or those services made safe on any CPU |
+| Ring 3 migration validated (#324), opt-in (`affinity::kMigrate`) | none yet; may join: the `cpuload` workers, the browser's renderer | Their syscalls are safe on any CPU ([Ring 3 migration](smp.md#ring-3-migration)) |
+| Still on CPU 0 after #324 | every `/bin` program, `kcc-user`, the browser | Not a migration matter: a way for a Ring 3 thread elsewhere to reach CPU 0 services (file I/O, network, terminals), or those services made safe on any CPU |
 | Stay on CPU 0 | `kernel-main`, keyboard, shells, `networkd`, `tcp-ipv4`, `audiod`, `service-manager`, `initd`, `cpu-telemetry` | Their subsystems made safe for parallel use first |
 
 ## Checked

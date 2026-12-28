@@ -20,7 +20,7 @@ def run(iso: Path, cpus: int, mode: str, seed=None) -> None:
             cmd += ["-drive", f"file={seed},format=raw,if=ide,snapshot=on"]
         with subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) as vm:
             try:
-                deadline = time.monotonic() + 85
+                deadline = time.monotonic() + (180 if mode == "--migrate" else 85)
                 log = ""
                 while time.monotonic() < deadline:
                     if serial.exists():
@@ -43,6 +43,10 @@ def run(iso: Path, cpus: int, mode: str, seed=None) -> None:
                             )) and all(f"ring3-tss: CPU {i:02} PASS" in log for i in range(cpus))
                     elif mode == "--smp":
                         probe = "ring3-smp: pinned tasks + LAPIC/x87 + reuse + exits PASS" in log
+                    elif mode == "--migrate":
+                        probe = "ring3-migrate: moves at user boundaries + x87 + uaccess + kills + reuse PASS" in log
+                        if probe:
+                            print(next(l for l in log.splitlines() if l.startswith("ring3-migrate: cpus=")))
                     elif mode == "--elf":
                         probe = "ring3-elf: linked ELF32 + argv + BSS + guard + rollback PASS" in log
                     elif mode == "--syscall":
@@ -84,11 +88,11 @@ def run(iso: Path, cpus: int, mode: str, seed=None) -> None:
 
 
 if __name__ == "__main__":
-    modes = ("", "--tss", "--context", "--fault", "--uaccess", "--syscall", "--elf", "--smp", "--proc")
+    modes = ("", "--tss", "--context", "--fault", "--uaccess", "--syscall", "--elf", "--smp", "--migrate", "--proc")
     mode = sys.argv[2] if len(sys.argv) >= 3 else ""
     if (mode not in modes or len(sys.argv) not in ((4,) if mode == "--proc" else (2, 3))
             or not (iso := Path(sys.argv[1]).resolve()).is_file()):
-        raise SystemExit("usage: ring3_paging_test.py <test.iso> [--tss|--context|--fault|--uaccess|--syscall|--elf|--smp|--proc <seed.img>]")
+        raise SystemExit("usage: ring3_paging_test.py <test.iso> [--tss|--context|--fault|--uaccess|--syscall|--elf|--smp|--migrate|--proc <seed.img>]")
     seed = Path(sys.argv[3]).resolve(strict=True) if mode == "--proc" else None
     single = mode in ("--context", "--fault", "--uaccess", "--syscall", "--elf")
     matrix = (int(os.environ["KOS_QEMU_CPUS"]),) if "KOS_QEMU_CPUS" in os.environ else (1, 4)

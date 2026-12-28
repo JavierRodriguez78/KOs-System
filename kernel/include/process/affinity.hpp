@@ -35,6 +35,10 @@ constexpr kos::common::int32_t kAny = -1;
 constexpr kos::common::int32_t kCpu0 = 0;
 // UserElf::Start / Scheduler::CreateUserTask: least loaded CPU at start
 constexpr kos::common::uint32_t kPlaceAtStart = 0xFFFFFFFFu;
+// Same, and the program may then move between CPUs (#324): only when it is
+// switched out in user mode, never inside a syscall. Opt-in, for programs
+// whose syscalls are all safe on any CPU (kernel/docs/smp.md#ring-3-migration).
+constexpr kos::common::uint32_t kMigrate = 0xFFFFFFFEu;
 
 }  // namespace affinity
 }  // namespace process
