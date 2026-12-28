@@ -146,8 +146,10 @@ Both seeds install ps.uelf and threads.uelf in /bin. Bare names and exact
 paths resolve through the same verified manifest without additional grants;
 no shell fallback prints kernel task lists. Both ELFs use PROCESS_INFO
 (UID) and PROCESS_LIST ABI v1 (1040-byte bounded snapshot shared with top).
-The PID is decimal, the scheduler thread ID is hexadecimal, CORE is the last
-CPU on which the task ran, STATE is the monitor state, and TICKS are accumulated
+The PID is decimal, the scheduler thread ID is hexadecimal, CORE is the CPU
+running the task, else the last one (`-` before its first run), AFF is where
+it may run (#325: `any`, `mig` for Ring 3 migration, or the one allowed CPU
+number), STATE is the monitor state, and TICKS are accumulated
 runtime ticks (100 Hz). Each current isolated process owns one scheduler
 thread. Even root sees only its own UID in these tools, matching top; kernel
 threads and other users are not exposed. The graphical system process manager

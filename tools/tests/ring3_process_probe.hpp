@@ -259,8 +259,8 @@ static void RunRing3ProcessProbe() {
         KASSERT(scheduler.WaitUser(child, 180, out, sizeof(out), result) == ChildWait::Exited);
         KASSERT(result.code == 0 && result.written > 0);
         KASSERT(contains(out, result.written, expected));
-        KASSERT(contains(out, result.written, threads ? "TID(hex) PID UID CORE STATE TICKS COMMAND" :
-                                                       "PID UID CORE STATE TICKS COMMAND"));
+        KASSERT(contains(out, result.written, threads ? "TID(hex) PID UID CORE AFF STATE TICKS COMMAND" :
+                                                       "PID UID CORE AFF STATE TICKS COMMAND"));
         KASSERT(contains(out, result.written, "cancel-target") == (uid == 21));
         // Kernel task names must never leak, including for root.
         KASSERT(!contains(out, result.written, "test-parent"));

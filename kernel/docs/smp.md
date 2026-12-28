@@ -65,7 +65,8 @@ its affinity and why (#321).
 | `smpbench [N] [-t threads]` | Counts the primes below N (default 3000000) with 1 worker thread, then with one per CPU, and prints the speed-up and the blocks each worker took. |
 | `cpustat sched` | The scheduler's counters per CPU (see [Measuring](#measuring-how-work-spreads)) |
 | `smpbench -s SECONDS` | Keeps every CPU busy for that long (watch the desktop CPU meter), then exits without waiting: the kernel ends the workers. |
-| `top` | One meter per CPU (two per row past 4), `CPU` column (processor each thread runs on), per-thread `CPU%` relative to one CPU (threads add up to n x 100%). `F6` can sort by `PROCESSOR`. |
+| `top` | One meter per CPU the firmware listed (`off` when it is not scheduling, so an offline CPU never reads as idle), a `Ready` line (mean ready threads each CPU may run over the interval), and per own process `CORE` (CPU running it, else the last one; `-` before its first run), `AFF` (`any`, `mig` or the one allowed CPU) and `CPU%` relative to one CPU (threads add up to n x 100%). `top -n N` prints the same per CPU as a `CPU BUSY% READY STATE` table (`running`, `idle`, `offline`). See [Per-CPU view](#per-cpu-view-in-top-ps-and-threads). |
+| `ps`, `threads` | Own Ring 3 processes / threads with `CORE` and `AFF` as in `top`. |
 | Desktop CPU widget | Total `CPU:` plus, with more than one CPU, one meter per core (number, load and history; 2 per row, 4 per row without the percentage past 8 cores). The widget grows with the core count and the desktop work area moves down to match. |
 | `lscpu` | `CPU(s)` and `On-line CPU(s) list` from the processors the kernel started. |
 
@@ -427,6 +428,38 @@ back after each round.
 2026-12-28, QEMU TCG, four runs with 4 vCPUs: each time 32 processes
 finished and 4 were killed, 89–144 migrations, processes on all 4 CPUs,
 no state lost; with 1 vCPU no migration.
+
+### Per-CPU view in top, ps and threads
+
+#325. The views reuse the diagnostic counters instead of adding new
+scheduler work:
+
+- **CPUs** come from `SCHED_STATS` (no task IDs or names: any user may read
+  it). `top` shows one entry per CPU the firmware listed, by slot. Before
+  #325 the panel took the first `online_cpus` entries of `KOS_TOP_PANEL`,
+  so a CPU that failed to start shifted the others and never showed as
+  offline. Busy share is `busy_ticks` over busy + idle between two
+  readings; `Ready`/`READY` is `ready_eligible` over `ready_samples`, the
+  mean number of ready threads the CPU may run, sampled at every tick. The
+  ready queues are shared, so a free thread counts for every CPU that may
+  take it: compare the CPUs with each other rather than adding them up.
+  A CPU offline at either reading has no rates (`off`, `--`). The helpers
+  are in `kernel/user/cpu_view.h`, and the host test
+  `tools/tests/process_list_format_test.c` checks them.
+- **Rows** stay owner-only (`PROCESS_LIST`: own UID, own Ring 3 processes,
+  even for root). The two bytes that were `reserved` (0) now hold
+  `affinity` (`KOS_USER_AFFINITY_ANY` or the one allowed CPU) and `flags`
+  (`KOS_USER_ROW_MIGRATE`; `KOS_USER_ROW_NEW`, set before the first run,
+  when `cpu` means nothing). A migratable thread is pinned while it runs
+  (#324), so it is reported as `ANY` + `MIGRATE`, never as that CPU. The
+  snapshot size is unchanged. Clients reject unknown flags and CPUs past
+  16.
+
+The check is in `ring3-cpuload-test` (text mode, 1 and 4 vCPUs). With one
+worker per CPU, `threads` lists every worker as `mig`. In the second
+sample of `top -n 2 -d 10`, every CPU is listed, none is offline, and each
+CPU's busy share is within 25 points of the `cpustat` trace taken just
+before. The trace reads the same counters, so the two have to agree.
 
 ### Interrupts
 

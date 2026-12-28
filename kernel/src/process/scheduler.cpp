@@ -1804,6 +1804,15 @@ bool Scheduler::GetOwnedProcessSnapshot(kos_user_monitor_info_t& info) {
         row.pid = task->task_id | kIsolatedPidBit;
         row.runtime_ticks = task->GetTotalRuntime();
         row.cpu = task->last_cpu;
+        // #325: a migratable thread is pinned while it runs; report it free
+        if (task->migratable) {
+            row.affinity = KOS_USER_AFFINITY_ANY;
+            row.flags |= KOS_USER_ROW_MIGRATE;
+        } else {
+            row.affinity = task->cpu_affinity < 0 || task->cpu_affinity >= int8_t(KOS_TOP_CPUS)
+                ? KOS_USER_AFFINITY_ANY : uint8_t(task->cpu_affinity);
+        }
+        if (!task->has_run) { row.flags |= KOS_USER_ROW_NEW; row.cpu = 0; }
         switch (task->state) {
             case TASK_RUNNING: row.state = KOS_USER_PROC_RUNNING; break;
             case TASK_READY: row.state = KOS_USER_PROC_READY; break;

@@ -33,6 +33,37 @@ def check_load_windows(aggregates,cores,cpus,count):
     assert all(ticks>0 for ticks in background),background
     return background
 
+def parse_top(text,cpus):
+    """CPU table and own rows of the last top sample (#325)."""
+    last=text.rsplit("CPU  BUSY%  READY  STATE",1)
+    assert len(last)==2,text
+    table=re.findall(r"^(\d+) +(\d+|--) +(\d+\.\d|--) +(running|idle|offline)$",last[1],re.M)
+    assert [int(c) for c,*_ in table]==list(range(cpus)),text
+    rows=re.findall(r"^2\d{9} +(?:\d+|--) +(\d+|-) +(mig|any|\d+) +\w+ +(\S+)$",last[1],re.M)
+    return table,rows
+
+def top_view(cmd,screen,cpus):
+    cmd("top -n 2 -d 10","Own Ring 3 processes | sample 2")
+    return parse_top(screen(),cpus)
+
+def check_top_against_trace(view,cores,cpus):
+    """One worker per CPU: top's busy share of every CPU agrees with the
+    cpustat trace of the same counters, no CPU is offline, and every worker
+    row shows migration."""
+    table,rows=view
+    assert all(state!="offline" and busy!="--" and ready!="--" for _,busy,ready,state in table),table
+    workers=[r for r in rows if r[2]=="cpuload"]
+    assert len(workers)==cpus and all(aff=="mig" and core!="-" and int(core)<cpus
+                                      for core,aff,_ in workers),rows
+    traced=[]
+    for cpu in range(cpus):
+        group=[c for c in cores if int(c["cpu"])==cpu and "busy" in c]
+        busy=sum(int(c["busy"]) for c in group); total=busy+sum(int(c["idle"]) for c in group)
+        traced.append(busy*100//total)
+    pairs=[(int(table[c][1]),traced[c]) for c in range(cpus)]
+    assert all(top>=60 and trace>=60 and abs(top-trace)<=25 for top,trace in pairs),pairs
+    return pairs
+
 class Probe:
     def __init__(self,mode,graphical=False):
         self.mode,self.graphical=mode,graphical
@@ -121,7 +152,7 @@ int main(void) {
             # shows current/last placement, not CPU utilization over time.
             count(cpus+1)
             snapshot=screen()
-            rows=re.findall(r"^(2\d{9}) 0 (\d+) (?:ready|running|waiting|sleeping) (\d+) cpuload$",snapshot,re.M)
+            rows=re.findall(r"^(2\d{9}) 0 (\d+) mig (?:ready|running|waiting|sleeping) (\d+) cpuload$",snapshot,re.M)
             assert len(rows)==cpus and len({pid for pid,_,_ in rows})==cpus,snapshot
             assert all(0<=int(c)<cpus for _,c,_ in rows),snapshot
             during=memory();assert during<before,(before,during)
@@ -138,6 +169,12 @@ int main(void) {
                 "complete load telemetry",20)
             background=check_load_windows(aggregates,cores,cpus,samples)
             print(f"CPU load background ticks by core: {background}",flush=True)
+            # #325: threads and top show the same load as the cpustat trace
+            cmd("threads",f"Own Ring 3 threads | UID 0 | count {cpus+1}")
+            threads=re.findall(r"^[0-9a-f]+ 2\d{9} 0 (\d+) mig \w+ \d+ cpuload$",screen(),re.M)
+            assert len(threads)==cpus and all(int(c)<cpus for c in threads),screen()
+            trace=check_top_against_trace(top_view(cmd,screen,cpus),cores,cpus)
+            print(f"top busy% vs cpustat trace by core: {trace}",flush=True)
             cmd("cpuload stop",f"stopped {cpus} Ring 3 workers")
             time.sleep(1.3);count(1);after=memory();assert after>=before-4,(before,during,after)
             cmd("cpuload 1 100 fg","1 foreground threads for 100 s");count(2)

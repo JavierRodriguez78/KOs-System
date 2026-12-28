@@ -22,7 +22,10 @@ static int kos_list_valid(const kos_user_monitor_info_t* info, uint32_t self) {
     for (unsigned i = 0; i < info->count; ++i) {
         const kos_user_monitor_row_t* row = &info->rows[i];
         if (!(row->pid & KOS_LIST_PID_BIT) || !(row->pid & ~KOS_LIST_PID_BIT) ||
-            !kos_list_state(row->state) || row->reserved) return 0;
+            !kos_list_state(row->state) || (row->flags & ~KOS_USER_ROW_FLAGS) ||
+            (row->affinity != KOS_USER_AFFINITY_ANY && row->affinity >= KOS_TOP_CPUS) ||
+            ((row->flags & KOS_USER_ROW_MIGRATE) && row->affinity != KOS_USER_AFFINITY_ANY) ||
+            row->cpu >= KOS_TOP_CPUS) return 0;
         unsigned n = 0;
         for (; n < sizeof(row->name) && row->name[n]; ++n)
             if ((unsigned char)row->name[n] < 32 || (unsigned char)row->name[n] > 126) return 0;
@@ -44,6 +47,18 @@ static char* kos_list_num(char* dst, uint32_t value, unsigned base) {
     while (n) *dst++ = backwards[--n];
     return dst;
 }
+// CORE: the CPU running the row, else the last one; "-" before its first run
+static char* kos_list_core(char* dst, const kos_user_monitor_row_t* row) {
+    if (row->flags & KOS_USER_ROW_NEW) { *dst++ = '-'; return dst; }
+    return kos_list_num(dst, row->cpu, 10);
+}
+// AFF (#325): "mig" moves between CPUs in user mode, "any" may run anywhere,
+// else the one CPU allowed to run it
+static char* kos_list_affinity(char* dst, const kos_user_monitor_row_t* row) {
+    if (row->flags & KOS_USER_ROW_MIGRATE) return kos_list_text(dst, "mig");
+    if (row->affinity == KOS_USER_AFFINITY_ANY) return kos_list_text(dst, "any");
+    return kos_list_num(dst, row->affinity, 10);
+}
 
 // A snapshot has one row per isolated process, currently one scheduler thread.
 // Use the public PID unchanged, and the hexadecimal task ID as used by kill
@@ -55,8 +70,8 @@ static int kos_list_render(const kos_user_monitor_info_t* info, uint32_t uid,
     p = kos_list_num(p, uid, 10); p = kos_list_text(p, " | count ");
     p = kos_list_num(p, info->count, 10); *p++ = '\n';
     if (!emit(line, (unsigned)(p-line))) return 0;
-    p = kos_list_text(line, threads ? "TID(hex) PID UID CORE STATE TICKS COMMAND\n" :
-                                     "PID UID CORE STATE TICKS COMMAND\n");
+    p = kos_list_text(line, threads ? "TID(hex) PID UID CORE AFF STATE TICKS COMMAND\n" :
+                                     "PID UID CORE AFF STATE TICKS COMMAND\n");
     if (!emit(line, (unsigned)(p-line))) return 0;
     for (unsigned i = 0; i < info->count; ++i) {
         const kos_user_monitor_row_t* row = &info->rows[i];
@@ -64,7 +79,8 @@ static int kos_list_render(const kos_user_monitor_info_t* info, uint32_t uid,
         if (threads) { p = kos_list_num(p, row->pid & ~KOS_LIST_PID_BIT, 16); *p++ = ' '; }
         p = kos_list_num(p, row->pid, 10); *p++ = ' ';
         p = kos_list_num(p, uid, 10); *p++ = ' ';
-        p = kos_list_num(p, row->cpu, 10); *p++ = ' ';
+        p = kos_list_core(p, row); *p++ = ' ';
+        p = kos_list_affinity(p, row); *p++ = ' ';
         p = kos_list_text(p, kos_list_state(row->state)); *p++ = ' ';
         p = kos_list_num(p, row->runtime_ticks, 10); *p++ = ' ';
         p = kos_list_text(p, row->name); *p++ = '\n';

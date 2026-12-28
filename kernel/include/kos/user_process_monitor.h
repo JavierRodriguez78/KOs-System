@@ -24,10 +24,19 @@ typedef struct kos_top_panel_info {
 #define KOS_USER_PROC_WAITING 3u
 #define KOS_USER_PROC_STOPPED 4u
 
+/* Where a row may run (#325). affinity: the one CPU allowed to run it, or
+   KOS_USER_AFFINITY_ANY. KOS_USER_ROW_MIGRATE: moves between CPUs at user
+   mode boundaries (affinity::kMigrate, #324; affinity is then ANY).
+   KOS_USER_ROW_NEW: has not run yet, so cpu means nothing. */
+#define KOS_USER_AFFINITY_ANY 0xFFu
+#define KOS_USER_ROW_MIGRATE  0x01u
+#define KOS_USER_ROW_NEW      0x02u
+#define KOS_USER_ROW_FLAGS    0x03u
+
 typedef struct kos_user_monitor_row {
     uint32_t pid, runtime_ticks;
-    uint8_t cpu, state;
-    uint16_t reserved;
+    uint8_t cpu, state;               /* cpu: the CPU running it, else the last one */
+    uint8_t affinity, flags;          /* were uint16_t reserved (0) before #325 */
     char name[KOS_USER_MONITOR_NAME];
 } kos_user_monitor_row_t;
 

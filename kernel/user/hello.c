@@ -3,6 +3,7 @@
 #include <kos/user_system.h>
 #include <kos/user_syscall.h>
 #include "diagnostic_io.h"
+#include "cpu_view.h"
 
 static volatile uint32_t demo_revision = 1; // keep a separate writable PT_LOAD
 
@@ -420,6 +421,22 @@ static const char* monitor_state(uint8_t state) {
     }
 }
 
+static const char* monitor_affinity(const kos_user_monitor_row_t* row) {
+    static char pinned[4];
+    if (row->flags & KOS_USER_ROW_MIGRATE) return "mig";
+    if (row->affinity == KOS_USER_AFFINITY_ANY) return "any";
+    unsigned n = 0;
+    if (row->affinity >= 10) pinned[n++] = (char)('0' + row->affinity / 10u % 10u);
+    pinned[n++] = (char)('0' + row->affinity % 10u);
+    pinned[n] = 0;
+    return pinned;
+}
+
+static const char* monitor_cpu_state(const kos_cpu_view_t* cpu) {
+    if (cpu->state != KOS_SCHED_CPU_ONLINE) return "offline";
+    return cpu->running == KOS_SCHED_RUN_IDLE ? "idle" : "running";
+}
+
 static uint32_t bounded_number(const char* text, uint32_t max) {
     uint32_t value = 0;
     for (; *text; ++text) {
@@ -462,15 +479,35 @@ static int monitor_sample(uint32_t n, const kos_user_monitor_info_t* previous,
         order[j] = (uint8_t)i;
     }
     if (!emit("Own Ring 3 processes | sample ") || !emit_size(n) ||
-        !emit("\nPID          CPU%   CPU  STATE    COMMAND\n")) return 0;
+        !emit("\nPID          CPU%   CPU  AFF  STATE    COMMAND\n")) return 0;
     for (uint32_t j = 0; j < info->count; ++j) {
         const uint32_t i = order[j];
         const kos_user_monitor_row_t* row = &info->rows[i];
         if (!emit_size(row->pid) || !emit("   ") ||
-            !(cpu[i] == 101 ? emit("--") : emit_size(cpu[i])) ||
-            !emit("      ") || !emit_size(row->cpu) || !emit("    ") ||
+            !(cpu[i] == 101 ? emit("--") : emit_size(cpu[i])) || !emit("      ") ||
+            !((row->flags & KOS_USER_ROW_NEW) ? emit("-") : emit_size(row->cpu)) || !emit("    ") ||
+            !emit(monitor_affinity(row)) || !emit("  ") ||
             !emit(monitor_state(row->state)) || !emit("    ") ||
             !emit(row->name) || !emit("\n")) return 0;
+    }
+    return 1;
+}
+
+// Every CPU the firmware listed (#325): offline is not idle. READY is the
+// mean number of ready threads the CPU may run over the interval (the ready
+// queue is shared: a free thread counts for every CPU).
+static int monitor_cpus(const kos_sched_stats_t* before, const kos_sched_stats_t* now) {
+    kos_cpu_view_t view[KOS_SCHED_STATS_SLOTS];
+    const unsigned n = kos_cpu_view(before, now, view);
+    if (!n) return emit("CPUs: unavailable\n");
+    if (!emit("CPU  BUSY%  READY  STATE\n")) return 0;
+    for (unsigned i = 0; i < n; ++i) {
+        char ready[8];
+        *kos_cpu_view_tenths(ready, view[i].ready) = 0;
+        if (!emit_size(i) || !emit(i < 10 ? "    " : "   ") ||
+            !(view[i].busy == KOS_CPU_VIEW_UNKNOWN ? emit("--") : emit_size(view[i].busy)) ||
+            !emit("     ") || !emit(ready) || !emit("    ") ||
+            !emit(monitor_cpu_state(&view[i])) || !emit("\n")) return 0;
     }
     return 1;
 }
@@ -503,14 +540,19 @@ static int top_command(int argc, char** argv) {
     buffers[0].count = buffers[0].tick = 0;
     kos_user_monitor_info_t* previous = &buffers[0];
     kos_user_monitor_info_t* next = &buffers[1];
+    static kos_sched_stats_t sched[2];
+    kos_sched_stats_t* sched_before = &sched[0], *sched_now = &sched[1];
+    sched_before->size = 0;
     if (repeats > 1 && !emit("Read-only monitor; press q to stop.\n")) return 1;
     for (uint32_t n = 1; n <= repeats; ++n) {
         if (snapshot(KOS_SC_PROCESS_LIST, next, sizeof(*next)) != KOS_SC_OK ||
             next->size != sizeof(*next) || next->count > KOS_USER_MONITOR_ROWS) {
             emit("top: process snapshot unavailable\n"); return 1;
         }
-        if (!monitor_sample(n, previous, next)) return 1;
+        if (snapshot(KOS_SC_SCHED_STATS, sched_now, sizeof(*sched_now)) != KOS_SC_OK) sched_now->size = 0;
+        if (!monitor_cpus(sched_before, sched_now) || !monitor_sample(n, previous, next)) return 1;
         kos_user_monitor_info_t* swap = previous; previous = next; next = swap;
+        kos_sched_stats_t* sched_swap = sched_before; sched_before = sched_now; sched_now = sched_swap;
         if (n == repeats) break;
         for (uint32_t chunk = 0; chunk < tenths; ++chunk) {
             const int32_t key = kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, KOS_SC_CONSOLE_READ),
