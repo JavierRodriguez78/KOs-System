@@ -29,7 +29,7 @@ static kos_sched_stats_t sample(void) {
     s.core[0].state = KOS_SCHED_CPU_ONLINE; s.core[0].busy_ticks = 10; s.core[0].idle_ticks = 90;
     s.core[0].halted_hi = 0; s.core[0].halted_lo = 4000000000u;
     s.core[0].runs = 7; s.core[0].stranded = 0; s.core[0].pinned_kernel = 5; s.core[0].pinned_program = 2;
-    s.core[0].running = KOS_SCHED_RUN_PINNED_PROGRAM;
+    s.core[0].running = KOS_SCHED_RUN_PINNED_PROGRAM; s.core[0].placed = 4;
     s.core[1].state = KOS_SCHED_CPU_DETECTED;
     s.core[2].state = KOS_SCHED_CPU_ONLINE; s.core[2].stranded = 9; s.core[2].running = KOS_SCHED_RUN_IDLE;
     return s;
@@ -48,7 +48,7 @@ int main(void) {
     assert(strstr(output, "cpustat-sched: detected=3 online=2 online_mask=5 tick=1234 tsc=8589934597 "
                           "threads=14 ready=1 free_kernel=3 free_program=0\n"));
     assert(strstr(output, "cpustat-sched-core: cpu=0 state=online busy=10 idle=90 halted=4000000000 "));
-    assert(strstr(output, " pinned_kernel=5 pinned_program=2 running=pinned-program\n"));
+    assert(strstr(output, " handovers=0 placed=4 pinned_kernel=5 pinned_program=2 running=pinned-program\n"));
     assert(strstr(output, "cpustat-sched-core: cpu=1 state=detected\n"));
     assert(strstr(output, "cpustat-sched-core: cpu=2 state=online ") && strstr(output, " stranded=9 "));
     assert(strstr(output, " running=idle\n"));

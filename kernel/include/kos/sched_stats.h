@@ -40,7 +40,7 @@ typedef struct kos_sched_core {
     uint32_t pinned_kernel;           /* now: live kernel threads only this CPU may run (idle thread not counted) */
     uint32_t pinned_program;          /* now: same, threads of programs (own address space) */
     uint32_t running;                 /* now: KOS_SCHED_RUN_* */
-    uint32_t reserved;
+    uint32_t placed;                  /* ready threads placed on this CPU (#322; was reserved, 0) */
 } kos_sched_core_t;
 
 typedef struct kos_sched_stats {
