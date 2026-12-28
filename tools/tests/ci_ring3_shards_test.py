@@ -30,7 +30,7 @@ ring3-gpu-scene-test telemetry_tests cpu-model-file-test
 BASELINE_HOST = {
     "user_exec_request_test.cpp", "process_list_format_test.c", "process_control_test.cpp", "user_identity_test.cpp", "account_admin_test.c",
     "sleep_command_test.c", "e1000_stats_test.cpp", "cpustat_test.cpp",
-    "cpuload_command_test.c", "sched_stats_test.c",
+    "cpuload_command_test.c", "sched_stats_test.c", "smp_placement_test.cpp",
 }
 BASELINE_UNITS = {
     "ci_metrics_test.py", "ci_install_qemu_deps_test.sh", "ci_dependency_cache_test.py",

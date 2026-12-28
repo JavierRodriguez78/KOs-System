@@ -49,7 +49,7 @@ program starts.
 | `SchedulerAPI::CreateThread` | none today | `kCpu0` | Kernel code of unknown needs |
 | `ThreadManager::CreateWorkerThread` | `kos_thread_create` (legacy programs) | inherited: the CPU asked for, or `kAny` | Workers compute; kernel services they call go through `OnCpu0` |
 | Legacy ELF loader (`elfloader.cpp`) | legacy programs | `kAny` while the program's code runs, back to `kCpu0` after | Its kernel calls are wrapped in `OnCpu0` (`sysapi.cpp`) |
-| `Scheduler::StartReaper` | boot | `kCpu0` | Frees stacks and address spaces; kept until #322 checks that path off CPU 0 |
+| `Scheduler::StartReaper` | boot | `kCpu0` | Frees stacks and address spaces, and calls the window manager, audio and network teardown: stays (checked in #322) |
 | CPU telemetry sampler | boot | `kCpu0` | Deliberate: high priority on CPU 0, so a load elsewhere cannot starve the measurement of itself |
 | `cpu-adaptive`, `cpu-experience`, `cpu-learn`, `cpuquota-sweep`, `cpu-model-load`, `gpu-model-check`, `gpucompute` | boot, commands | `kAny` | Computation; the file accesses take `Cpu0Scope` (fixed here, below) |
 | AP idle threads (`smp.cpp`) | `StartAps` | explicit: their CPU | One per CPU by definition |
@@ -60,8 +60,9 @@ program starts.
 | Started by | CPU | Reason |
 | --- | --- | --- |
 | Every `/bin` program (`run_isolated_program`), `kcc-user`, the browser | `kCpu0` | Protected file I/O, ping, DNS, MAC and `NET_INFO` refuse to run off CPU 0, and a Ring 3 thread cannot move in the middle of a syscall. Needs #324 |
-| The browser's renderer (`web_render_channel.cpp`), its lab variant | `kCpu0` | Candidate: its only syscalls are its channel's IPC, sleep and uptime, all safe on any CPU |
-| `cpuload` workers | explicit: worker *i* on CPU *i* mod *n* | Independent load, one per CPU |
+| The browser's renderer (`web_render_channel.cpp`) | `kPlaceAtStart` (#322) | Its only syscalls are its channel's IPC, sleep and uptime, all safe on any CPU |
+| The renderer's lab variant (`KOS_WEB_RENDERER_LAB`) | `kCpu0` | A test build; kept as it was measured |
+| `cpuload` workers | `kPlaceAtStart` (#322); worker *i* on CPU *i* mod *n* before | Its only syscalls are the load step, sleep and exit |
 | `smpbench` workers | explicit: worker *i* on CPU *i* | One per CPU |
 | `runuser` probes | explicit: CPU 0 or the last CPU | Tests of #107 on a CPU other than 0 |
 | ABI boot probes (context, fault, uaccess, syscall, ELF32) | `kCpu0` | Preserve their original pinned placement, PIT and interrupt assumptions; no console grant |
@@ -77,7 +78,7 @@ build (2 vCPUs, 2026-12-27):
 | `keyboard-thread` | 0 | yes | yes | Stays: keyboard IRQ and the terminal |
 | `shell` (one per terminal) | 0 | — | 2 | Stays: terminal and file system |
 | `networkd`, `tcp-ipv4` | 0 | yes | yes | Stay: e1000 IRQ, lwIP |
-| `process-reaper` | 0 | yes | yes | Candidate after a check of the teardown paths (#322) |
+| `process-reaper` | 0 | yes | yes | Stays: its teardown calls the window manager, audio and the network stack (checked in #322) |
 | `cpu-telemetry` | 0 | yes | yes | Stays, deliberately |
 | `cpu-adaptive`, `cpu-experience`, `cpu-learn` | any | yes | yes | Free already; were seen on CPU 1 |
 | `idle-thread`, `idle-cpuN` | own CPU | yes | yes | By definition |
@@ -110,8 +111,8 @@ free again afterwards. Their computation stays on any CPU.
 
 | Group | Threads | What it needs |
 | --- | --- | --- |
-| Safe for placement now (#322) | the browser's renderer (pin it at start to the least loaded CPU); new `kAny` kernel threads; woken `kAny` threads | Placement, and an IPI when a CPU 0 tick wakes a thread that may run elsewhere |
-| After a check (#322) | `process-reaper` | Teardown of address spaces and stacks off CPU 0 |
+| Placed since #322 | the browser's renderer and `cpuload` workers (at start); new and woken `kAny` kernel threads | Done: [placement](smp.md#placement), with an IPI to the chosen CPU |
+| Checked in #322, stays | `process-reaper` | Its teardown calls CPU 0 services: the window manager (`appgfx::ProcessExit`), audio, ping, DNS and TCP mailboxes |
 | After Ring 3 migration (#324) | every `/bin` program, `kcc-user`, the browser | A way for a Ring 3 thread pinned elsewhere to reach CPU 0 services (file I/O, network), or those services made safe on any CPU |
 | Stay on CPU 0 | `kernel-main`, keyboard, shells, `networkd`, `tcp-ipv4`, `audiod`, `service-manager`, `initd`, `cpu-telemetry` | Their subsystems made safe for parallel use first |
 

@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Measure how work spreads over the CPUs (#320), without changing it.
+"""Measure how work spreads over the CPUs (#320, #322).
 
 Boots KOs in text mode with 1, 2 and 4 vCPUs (or KOS_QEMU_CPUS) and reads
 `cpustat sched` (scheduler counters per CPU, kos/sched_stats.h) around each
 window:
 
   idle      nothing started: the system's own threads
-  cpuload   one independent Ring 3 process per CPU (the kernel pins them
-            round-robin) for LOAD seconds
+  cpuload   one independent Ring 3 process per CPU for LOAD seconds, each
+            placed at start on the least loaded CPU (#322)
   smpbench  the Ring 3 prime benchmark: one worker per CPU
   kcc-user  a C compile: one ordinary /bin program, as every program starts
   program   one CPU-bound program for LOAD seconds, started the same way
@@ -21,7 +21,11 @@ TSC, and reports runs, migrations, ready threads, threads stranded while
 the CPU idles, wake-ups and IPIs. A census of threads by affinity comes
 with every reading.
 
-Usage: smp_baseline.py ISO SEED [--out DIR]
+With --check (#322's acceptance): in the cpuload windows every online CPU
+is busy (measured) at least CHECK_BUSY %, and no CPU's count of pinned
+kernel threads changes from the first reading to the last.
+
+Usage: smp_baseline.py ISO SEED [--out DIR] [--check]
 Writes DIR/smp-baseline.json and DIR/smp-baseline.md.
 """
 import argparse
@@ -54,6 +58,7 @@ int main(int argc, char** argv) {
 }
 """
 LOAD_S = 10
+CHECK_BUSY = 70
 RUNNING = ("idle", "pinned-kernel", "pinned-program", "free-kernel", "free-program")
 
 
@@ -102,6 +107,7 @@ def window(name, a, b, seconds):
             "wake_local": d["wake_local"], "wake_remote": d["wake_remote"],
             "ipi_sent": d["ipi_sent"], "ipi_received": d["ipi_received"],
             "affinity_moves": d["affinity_moves"], "handovers": d["handovers"],
+            "placed": d.get("placed", 0),
             "pinned_kernel": cb["pinned_kernel"], "pinned_program": cb["pinned_program"],
             "running": cb["running"],
         })
@@ -209,11 +215,7 @@ class Baseline:
             start = time.monotonic()
             time.sleep(LOAD_S - 1); phase("desktop cpuload", start, start + LOAD_S - 1)
             stop.set()
-            last = readings[-1]
-            self.census = {"threads": last["threads"], "free_kernel": last["free_kernel"],
-                           "free_program": last["free_program"],
-                           "pinned": [(c["pinned_kernel"], c["pinned_program"]) for c in last["cores"]
-                                      if c["state"] == "online"]}
+            self.take_census(readings)
             return
         wait(prompt, "root prompt", 120)
         time.sleep(5)    # let the boot settle (services, first telemetry samples)
@@ -231,11 +233,15 @@ class Baseline:
         phase("program", *command(f"run-kcc-user /home/users/0/spin.uelf {LOAD_S}", "spin done", 120))
         command("cpustat record 0")
         stop.set()
+        self.take_census(readings)
+
+    def take_census(self, readings):
+        def pinned(r):
+            return [(c["pinned_kernel"], c["pinned_program"]) for c in r["cores"] if c["state"] == "online"]
         last = readings[-1]
         self.census = {"threads": last["threads"], "free_kernel": last["free_kernel"],
-                       "free_program": last["free_program"],
-                       "pinned": [(c["pinned_kernel"], c["pinned_program"]) for c in last["cores"]
-                                  if c["state"] == "online"]}
+                       "free_program": last["free_program"], "pinned": pinned(last),
+                       "pinned_first": pinned(readings[0])}
 
 
 def markdown(results):
@@ -247,19 +253,38 @@ def markdown(results):
         out.append(f"Threads after the run: {c['threads']} live; free (any CPU): {c['free_kernel']} kernel, "
                    f"{c['free_program']} program; pinned: {pinned}.\n")
         out.append("| Window | CPU | Busy, ticks | Busy, measured (TSC) | Runs/s | Migrations in | "
-                   "Ready eligible | Stranded / idle tick | Wakes local/remote | IPIs sent/received |")
-        out.append("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
+                   "Ready eligible | Stranded / idle tick | Wakes local/remote | IPIs sent/received | Placed |")
+        out.append("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
         for w in data["windows"]:
             for r in w["cpus"]:
                 if r["state"] != "online":
-                    out.append(f"| {w['window']} | {r['cpu']} | {r['state']} | | | | | | | |")
+                    out.append(f"| {w['window']} | {r['cpu']} | {r['state']} | | | | | | | | |")
                     continue
                 out.append(f"| {w['window']} ({w['seconds']} s) | {r['cpu']} | {r['tick_busy_pct']} % | "
                            f"{r['measured_busy_pct']} % | {r['runs_s']} | {r['migrations_in']} | "
                            f"{r['ready_eligible_avg']} | {r['stranded_per_idle_tick']} | "
-                           f"{r['wake_local']}/{r['wake_remote']} | {r['ipi_sent']}/{r['ipi_received']} |")
+                           f"{r['wake_local']}/{r['wake_remote']} | {r['ipi_sent']}/{r['ipi_received']} | "
+                           f"{r['placed']} |")
         out.append("")
     return "\n".join(out)
+
+
+def check(results):
+    """#322's acceptance; returns the failures"""
+    failures = []
+    for name, data in results.items():
+        c = data["census"]
+        kernel_first = [k for k, _ in c["pinned_first"]]
+        kernel_last = [k for k, _ in c["pinned"]]
+        if kernel_first != kernel_last:
+            failures.append(f"{name}: pinned kernel threads per CPU changed {kernel_first} -> {kernel_last}")
+        for w in data["windows"]:
+            if not w["window"].endswith("cpuload"):
+                continue
+            for r in w["cpus"]:
+                if r["state"] == "online" and (r["measured_busy_pct"] or 0) < CHECK_BUSY:
+                    failures.append(f"{name}, {w['window']}: CPU {r['cpu']} busy {r['measured_busy_pct']} %")
+    return failures
 
 
 def main():
@@ -267,6 +292,7 @@ def main():
     ap.add_argument("iso", type=Path)
     ap.add_argument("disk", type=Path)
     ap.add_argument("--out", type=Path, default=Path("smp-baseline"))
+    ap.add_argument("--check", action="store_true", help="fail unless #322's acceptance holds")
     args = ap.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     counts = [int(os.environ["KOS_QEMU_CPUS"])] if "KOS_QEMU_CPUS" in os.environ else [1, 2, 4]
@@ -284,6 +310,13 @@ def main():
     (args.out / "smp-baseline.json").write_text(json.dumps(results, indent=2) + "\n")
     (args.out / "smp-baseline.md").write_text(markdown(results) + "\n")
     print(markdown(results))
+    if args.check:
+        failures = check(results)
+        for f in failures:
+            print("SMP placement check FAILED: " + f, flush=True)
+        if failures:
+            sys.exit(1)
+        print("SMP placement check: PASS", flush=True)
 
 
 if __name__ == "__main__":

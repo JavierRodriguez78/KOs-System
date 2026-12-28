@@ -353,9 +353,9 @@ void Pump(Scheduler& scheduler, uint32_t browser) {
         (void)scheduler.GetChildIdentity(browser, context.uid, context.gid);
         const auto size = (uint32_t)((uintptr_t)kos_webrender_user_end - (uintptr_t)kos_webrender_user_begin);
         if (elf.Prepare(kos_webrender_user_begin, size, 1, args) == kos::lib::UserElfResult::Ok)
-            // CPU 0 today. Its syscalls are only this channel's IPC, sleep and
-            // uptime, all safe on any CPU: the first candidate for placement (#322)
-            child = elf.Start("webrender", false, affinity::kCpu0, &context);
+            // Its syscalls are only this channel's IPC, sleep and uptime, all
+            // safe on any CPU: placed at start on the least loaded CPU (#322)
+            child = elf.Start("webrender", false, affinity::kPlaceAtStart, &context);
     }
     char line[96];
     kos::sys::snprintf(line, sizeof(line), "web: renderer 0x%x for document %u%s\n",

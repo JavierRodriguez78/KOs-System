@@ -89,15 +89,19 @@ takes the difference of two readings.
 | `wake_local`, `wake_remote` | Threads this CPU made ready (woke, resumed) that may run on it, or must run elsewhere |
 | `ipi_sent`, `ipi_received` | Wake-up IPIs (vector `0x41`) |
 | `affinity_moves`, `handovers` | Threads that left the CPU for their affinity (kernel services moving to CPU 0), and free threads CPU 0 handed to an idle CPU |
+| `placed` | Threads placed on this CPU (#322): free threads that were created or woke up, and Ring 3 programs placed at start (see [Placement](#placement)) |
 | `pinned_kernel`, `pinned_program`, `running`, `free_*` | A census at the reading: live threads only this CPU may run (kernel threads; threads of programs, with their own address space), what the CPU runs, and threads any CPU may run |
 
 `tools/smp_baseline.py ISO SEED` boots with 1, 2 and 4 vCPUs, in text mode
 and on the desktop, and measures windows from the recorder's readings,
 without typing during them: idle; `cpuload N` (one Ring 3 process per
-CPU, which the kernel pins round-robin); `smpbench` (one Ring 3 worker per
+CPU, each placed at start since #322; pinned round-robin before);
+`smpbench` (one Ring 3 worker per
 CPU); a `kcc-user` compile; and one CPU-bound program started like every
 `/bin` program (`run-kcc-user`) for 10 s. `smpbench` and the compile last
 less than a second, so they are measured over the readings around them.
+With `--check` it fails unless every online CPU is busy in the `cpuload`
+windows and no CPU's count of pinned kernel threads changed (#322).
 
 ### Baseline (2026-12-27, QEMU TCG)
 
@@ -157,6 +161,22 @@ What it shows:
 
 These are the starting points of #321 (which pinned threads must stay
 pinned) and #322 (placing new and woken threads on idle CPUs).
+
+### After placement (#322, 2026-12-28, QEMU TCG, 4 vCPU)
+
+`smp_baseline.py --check` passes with 1 and 4 vCPUs, text mode and
+desktop: in the `cpuload` windows every CPU is 100 % busy (measured), one
+worker per CPU (the fourth on CPU 0 once CPUs 1–3 each hold one), and the
+pinned kernel threads per CPU are the same at the first and last reading
+(5 on CPU 0 in text mode, 7 on the desktop, none elsewhere).
+
+- **Free kernel threads go to idle CPUs, with an IPI.** Idle, CPUs 1–3
+  were placed 8–36 threads in 9 s (`cpu-adaptive`, `cpu-experience`,
+  `cpu-learn` waking up), and each placement arrived as a wake-up IPI
+  (`ipi_received` equal to `placed`) instead of waiting for a tick.
+- **Unchanged until #324:** one CPU-bound `/bin` program and a `kcc-user`
+  compile still fill CPU 0 while 3.5 and 2.5 threads wait for it: they and
+  the threads waiting are pinned to CPU 0.
 
 ## Program interface (`lib/libc/proc.h`)
 
@@ -219,6 +239,7 @@ with interrupts disabled. Each CPU has its own current thread.
 - CPU 0 leaves threads that may run anywhere to the other CPUs: while one
   of them is idle, CPU 0 does not pick such a thread, and if it is running
   one (back from a kernel service) it hands it over at its next tick.
+- Free threads that are created or wake up are placed (#322, below).
 - A thread whose affinity no longer allows the CPU it is on yields
   (`Scheduler::SetCurrentAffinity`). Once off its stack (`FinishSwitch`),
   the CPU that should take it gets a wake-up IPI (vector `0x41`) instead of
@@ -236,6 +257,43 @@ with interrupts disabled. Each CPU has its own current thread.
   tick, and `FinishSwitch` completes the request.
 - Busy and idle ticks are counted per CPU (`PerCpu::busy_ticks`,
   `idle_ticks`) for `top`, `kos_cpu_stats` and the desktop CPU meter.
+
+### Placement
+
+#322, `process/placement.hpp` (checked on the host by
+`tools/tests/smp_placement_test.cpp`). When a thread free to run on any CPU
+is created or wakes up (`AddToReadyQueue`, any state but a preempted
+thread going back), the scheduler counts each online CPU's load under its
+lock: 1 if it runs something other than its idle thread, plus the ready
+threads that will run there (pinned to it or placed on it). Then:
+
+1. An idle CPU: the one the thread last ran on if it is idle (warm
+   cache), else the lowest-numbered idle CPU other than CPU 0. CPU 0 gets
+   every legacy IRQ and the CPU 0 services, so it is chosen only when no
+   other CPU is idle.
+2. Otherwise the least loaded CPU (ties: CPU 1 first, CPU 0 last), but
+   the CPU it last ran on while that one's load is at most one more.
+
+The thread remembers that CPU (`placed_cpu`) while it is ready, and the
+CPU gets a wake-up IPI if it will take it (idle, or running a less
+important thread), instead of waiting for its next tick. That covers the
+wake-ups CPU 0's tick makes for sleeping threads. The same IPI goes to the
+CPU of a pinned thread that wakes up. While the chosen CPU is about to
+take the thread the others leave it; if that CPU is busy any CPU may run
+it, as before. A preempted thread going back gets no place: moving ready
+threads between busy CPUs is #323.
+
+Pinned threads are never moved. A Ring 3 program stays on one CPU (#107),
+so for it placement happens once: `UserElf::Start` with
+`affinity::kPlaceAtStart` pins it to the CPU placement chooses then. As
+the choice is for life, the load counted is not the moment's but the live
+Ring 3 threads already pinned to each CPU (the creating program not
+counted): a CPU 0 service that is ready for a millisecond would otherwise
+send the fourth of four workers to CPU 1 and leave CPU 0 idle. Same rule
+for ties: CPU 1 first, CPU 0 last. Only programs whose syscalls are all
+safe on any CPU are started that way: the `cpuload` workers and the
+browser's renderer (`kernel/docs/smp-affinity.md`). Every other `/bin`
+program stays on CPU 0 until #324.
 
 ### Interrupts
 

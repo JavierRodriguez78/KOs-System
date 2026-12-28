@@ -77,6 +77,7 @@ HOST = (
     ("g++", "c++17", "e1000_stats_test.cpp", "e1000-stats", ()),
     ("g++", "c++17", "cpustat_test.cpp", "cpustat", ("-DKOS_TELEMETRY_HOST",)),
     ("cc", "c11", "sched_stats_test.c", "sched-stats", ()),
+    ("g++", "c++17", "smp_placement_test.cpp", "smp-placement", ()),
     ("cc", "c11", "cpuload_command_test.c", "cpuload", ()),
 )
 UNITS = (

@@ -68,6 +68,7 @@ static inline int kos_sched_stats_render(const kos_sched_stats_t* s,kos_cpu_emit
         cpu_field(&k," ipi_received=",c->ipi_received);
         cpu_field(&k," affinity_moves=",c->affinity_moves);
         cpu_field(&k," handovers=",c->handovers);
+        cpu_field(&k," placed=",c->placed);
         cpu_field(&k," pinned_kernel=",c->pinned_kernel);
         cpu_field(&k," pinned_program=",c->pinned_program);
         cpu_cat(&k," running=");cpu_cat(&k,running);

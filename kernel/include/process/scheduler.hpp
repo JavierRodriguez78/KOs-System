@@ -106,6 +106,7 @@ namespace kos {
                 uint32_t ready_samples = 0, ready_eligible = 0, ready_pinned = 0, stranded = 0;
                 uint32_t wake_local = 0, wake_remote = 0, ipi_received = 0;
                 uint32_t affinity_moves = 0, handovers = 0;
+                uint32_t placed = 0;   // ready threads placed on this CPU (#322)
             };
             CpuCounters cpu_counters[kos::arch::x86::smp::kMaxCpus]{};
             // At a tick: count the ready threads this CPU may and may not run
@@ -120,9 +121,23 @@ namespace kos {
             // CPU 0 runs every kernel thread: threads free to run anywhere
             // go to another CPU first if one is idle. Returns that CPU, or -1.
             int32_t IdleOtherCpu(uint32_t cpu) const;
+            // A thread placed on CPU 0 (no other CPU was idle) is CPU 0's.
             bool LeaveForOtherCpu(const Thread* t, uint32_t cpu) const {
-                return cpu == 0 && t->cpu_affinity < 0 && t->priority != PRIORITY_IDLE && IdleOtherCpu(cpu) >= 0;
+                return cpu == 0 && t->cpu_affinity < 0 && t->placed_cpu != 0 &&
+                       t->priority != PRIORITY_IDLE && IdleOtherCpu(cpu) >= 0;
             }
+            // Placement (#322, process/placement.hpp). A free ready thread
+            // placed on another CPU is left to it while that CPU is about to
+            // take it: idle, or running a less important thread (it got the
+            // wake-up IPI). Otherwise any CPU may run it, as before.
+            bool LeaveForPlacedCpu(const Thread* t, uint32_t cpu) const;
+            // Whether `cpu` will switch to `t` on a wake-up IPI
+            bool WouldTake(uint32_t cpu, const Thread* t) const;
+            // Choose the CPU for `t`; `creator` (the thread asking) is not
+            // counted. A ready thread goes by the loads now; one pinned
+            // for life (`for_life`, Ring 3 at start) by the live Ring 3
+            // threads pinned to each CPU. Lock held.
+            int32_t PlaceLocked(const Thread* t, const Thread* creator, bool for_life) const;
             uint32_t Lock();                // spinlock + interrupts off; returns EFLAGS
             void Unlock(uint32_t flags);
             void UnlockKeepIrqOff();
@@ -160,7 +175,8 @@ namespace kos {
             // start=false leaves the task SUSPENDED (ResumeTask starts it).
             Thread* CreateTask(void* entry_point, uint32_t stack_size, ThreadPriority priority,
                            const char* name, void* user_arg, int32_t affinity, bool start = true);
-            // Kernel-only bootstrap; pinned to a single online CPU. On
+            // Kernel-only bootstrap; pinned to a single online CPU, or to the
+            // one placement chooses now if `cpu` is affinity::kPlaceAtStart. On
             // success takes the caller's sole reference to an inactive
             // isolated directory. On failure it remains caller-owned.
             uint32_t CreateUserTask(uint32_t pd, uint32_t ip, uint32_t user_top, const char* name,
