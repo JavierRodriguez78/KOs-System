@@ -333,3 +333,29 @@ rejected. Three host parser regressions and targeted graphical reruns
 at 1 and 4 vCPU passed, with all original visual, access and resource
 assertions unchanged. Text and foreign-access scenarios passed at
 both CPU counts on the integrated tree.
+
+## Backend integration diagnostics (#311)
+
+The verified Ring 3 `gpuinfo` report now includes a nominal 1x1 gfx3d
+selection probe using the actual library selector, without opening a
+context. It reports automatic, software and mandatory hardware modes,
+the automatic selection reason, device name, maximum target side and
+capability bits. A ready virtual renderer is labelled VirGL, not native
+physical hardware. The probe is advisory for new contexts; a larger
+target, a failed open or device loss may still change the result.
+Existing resource and work counters continue to describe VirtIO only.
+
+AMD (1002) and NVIDIA (10de) entries in the cached PCI inventory are
+labelled inventory-only with the driver not started and native counters
+unavailable. The vendor ID does not imply a supported model, a working
+GPU backend or verified dedicated memory. No native driver is registered,
+and no register, firmware, DMA, VRAM address or user grant is added.
+The ABI and existing CPU/VBE and VirGL paths remain unchanged.
+
+This is preparatory integration, not the native acceptance of #311.
+Each manufacturer independently needs physical scene, owner/context,
+fence/readback, loss/recovery and bounded memory evidence (#306, #310)
+before its driver can be exposed through the existing gfx3d contract.
+Actual backend selection and lifetime must be tied to the same validated
+device, not inferred from PCI enumeration. Native scanout remains out of
+scope until independently demonstrated.

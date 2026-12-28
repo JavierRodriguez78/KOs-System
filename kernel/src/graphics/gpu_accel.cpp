@@ -133,6 +133,12 @@ void DescribePciInventory(void (*sink)(void*,const char*),void* ctx) {
             unsigned(d.bus),unsigned(d.slot),unsigned(d.function),unsigned(d.vendor),
             unsigned(d.device),unsigned(d.subsystem_vendor),unsigned(d.subsystem_device),unsigned(d.revision));
         sink(ctx,line);
+        if (d.vendor == 0x1002u || d.vendor == 0x10deu) {
+            kos::sys::snprintf(line,sizeof line,
+                "gpuinfo: native %s inventory-only; driver not started; native counters unavailable",
+                d.vendor == 0x1002u ? "AMD" : "NVIDIA");
+            sink(ctx,line);
+        }
         kos::sys::snprintf(line,sizeof line,"gpuinfo: BARs: %s %s %s %s %s %s; extents unknown",
             native::BarDescription(d.bars[0]),native::BarDescription(d.bars[1]),
             native::BarDescription(d.bars[2]),native::BarDescription(d.bars[3]),
