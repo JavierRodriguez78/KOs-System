@@ -223,7 +223,7 @@ uint32_t Scheduler::CreateUserTask(uint32_t pd, uint32_t ip, uint32_t user_top,
     // Placement at start (#322): pinned for life to the CPU chosen now; the
     // parent creating it is not counted as load
     if (place) {
-        const int32_t chosen = PlaceLocked(task, parent, true);
+        const int32_t chosen = PlaceLocked(task, parent, PlaceFor::kLife);
         cpu = chosen < 0 ? 0u : (uint32_t)chosen;
         task->cpu_affinity = static_cast<int8_t>(cpu);
         ++cpu_counters[cpu].placed;
@@ -278,7 +278,7 @@ void Scheduler::AddToReadyQueue(Thread* task) {
     int32_t target = -1;
     if (was != TASK_RUNNING && smp::g_percpu_ready && smp::OnlineCount() > 1) {
         if (task->cpu_affinity < 0) {
-            target = PlaceLocked(task, nullptr, false);
+            target = PlaceLocked(task, nullptr, PlaceFor::kWake);
             task->placed_cpu = (int8_t)target;
             if (target >= 0) ++cpu_counters[target].placed;
         } else target = task->cpu_affinity;
@@ -310,13 +310,13 @@ bool Scheduler::LeaveForPlacedCpu(const Thread* t, uint32_t cpu) const {
            WouldTake((uint32_t)t->placed_cpu, t);
 }
 
-int32_t Scheduler::PlaceLocked(const Thread* t, const Thread* creator, bool for_life) const {
+int32_t Scheduler::PlaceLocked(const Thread* t, const Thread* creator, PlaceFor why) const {
     uint32_t load[placement::kMaxCpus] = {};
     uint32_t online = 0;
     const uint32_t n = smp::OnlineCount();
     for (uint32_t cpu = 0; cpu < n && cpu < placement::kMaxCpus; ++cpu)
         if (smp::g_cpus[cpu].online) online |= 1u << cpu;
-    if (for_life) {
+    if (why == PlaceFor::kLife) {
         // A Ring 3 program keeps the CPU for its whole life: what runs or
         // waits this instant says little (a CPU 0 service that is ready for
         // a millisecond). Count the live Ring 3 threads pinned to each CPU.
@@ -337,7 +337,9 @@ int32_t Scheduler::PlaceLocked(const Thread* t, const Thread* creator, bool for_
             const int32_t home = r->cpu_affinity >= 0 ? r->cpu_affinity : r->placed_cpu;
             if (home >= 0 && (uint32_t)home < placement::kMaxCpus) ++load[home];
         }
-    return placement::ChooseCpu(load, online, t->has_run ? (int32_t)t->last_cpu : placement::kNoLastCpu);
+    const int32_t last = t->has_run ? (int32_t)t->last_cpu : placement::kNoLastCpu;
+    return why == PlaceFor::kRequeue ? placement::ChooseCpuToRequeue(load, online, last)
+                                     : placement::ChooseCpu(load, online, last);
 }
 
 // Best queued task this CPU may run now (FIFO within a priority).
@@ -348,11 +350,19 @@ Thread* Scheduler::PeekHighestPriorityTask(Thread* exclude, uint32_t cpu) const 
     if (exclude && exclude->background && current_task[cpu] == exclude && running) --running;
     const bool throttled = !bg_budget.AllowsMore(smp::OnlineCount(), running);
     for (int priority = 0; priority < 5; priority++) {
+        // Within a priority, this CPU's own threads first (pinned to it,
+        // placed on it, or placed nowhere), FIFO; a free thread placed on a
+        // busy CPU only if there is none: taking it then is the rebalancing
+        // of ready threads (#323). A running thread is never taken.
+        Thread* other = nullptr;
         for (Thread* t = ready_queues[priority]; t; t = t->next) {
             if (t->background && throttled) continue;          // background budget spent (#78)
-            if (t != exclude && !t->on_cpu && CanRunOn(t, cpu) && !LeaveForOtherCpu(t, cpu) &&
-                !LeaveForPlacedCpu(t, cpu)) return t;
+            if (t == exclude || t->on_cpu || !CanRunOn(t, cpu) || LeaveForOtherCpu(t, cpu) ||
+                LeaveForPlacedCpu(t, cpu)) continue;
+            if (t->cpu_affinity >= 0 || t->placed_cpu < 0 || (uint32_t)t->placed_cpu == cpu) return t;
+            if (!other) other = t;
         }
+        if (other) return other;
     }
     return nullptr;
 }
@@ -481,15 +491,32 @@ void Scheduler::UnlinkFromAll(Thread* task) {
 }
 
 void Scheduler::ProcessSleepingTasks() {
+    // Threads due at the same tick are placed in two rounds (#323): first
+    // those that go back to their own CPU, then the others. Placed one by
+    // one in list order, the second of two threads sharing a CPU would take
+    // a CPU whose own thread wakes later in the list, and that one would
+    // move in turn: every thread migrating at every wake-up.
+    Thread* later = nullptr;
+    Thread** later_tail = &later;
     Thread** cur = &sleeping_tasks;
     while (*cur) {
         Thread* task = *cur;
         if ((int32_t)(current_tick - task->sleep_until) >= 0) {
             *cur = task->next;
-            AddToReadyQueue(task);
+            if (task->cpu_affinity < 0 && task->has_run && smp::g_percpu_ready && smp::OnlineCount() > 1 &&
+                PlaceLocked(task, nullptr, PlaceFor::kWake) != (int32_t)task->last_cpu) {
+                task->next = nullptr;
+                *later_tail = task;
+                later_tail = &task->next;
+            } else AddToReadyQueue(task);
         } else {
             cur = &task->next;
         }
+    }
+    while (later) {
+        Thread* task = later;
+        later = task->next;
+        AddToReadyQueue(task);
     }
 }
 
@@ -642,16 +669,27 @@ void Scheduler::FinishSwitch() {
     t->on_cpu = 0;
     // Now that others may take it: tell the CPU that should, so it does not
     // wait for its next tick (a thread moving to CPU 0 for a kernel service,
-    // or a free thread CPU 0 hands to an idle CPU).
+    // or a free thread placed on another CPU).
     int32_t wake = -1;
     if (t->state == TASK_READY) {
         const uint32_t cpu = c.index;
         if (t->cpu_affinity >= 0 && (uint32_t)t->cpu_affinity != cpu) {
             wake = t->cpu_affinity;
             ++cpu_counters[cpu].affinity_moves;
-        } else if (t->cpu_affinity < 0 && cpu == 0) {
-            wake = IdleOtherCpu(cpu);
-            if (wake >= 0) ++cpu_counters[cpu].handovers;
+        } else if (t->cpu_affinity < 0 && smp::OnlineCount() > 1) {
+            // Preempted at the end of its slice (no place yet): it stays
+            // here unless another CPU is less loaded (#323). One woken while
+            // still on this stack was placed then, but its CPU could not
+            // take it yet: tell it again.
+            if (t->placed_cpu < 0) {
+                t->placed_cpu = (int8_t)PlaceLocked(t, nullptr, PlaceFor::kRequeue);
+                if (t->placed_cpu >= 0 && (uint32_t)t->placed_cpu != cpu) {
+                    ++cpu_counters[cpu].handovers;
+                    ++cpu_counters[t->placed_cpu].placed;
+                }
+            }
+            if (t->placed_cpu >= 0 && (uint32_t)t->placed_cpu != cpu && WouldTake((uint32_t)t->placed_cpu, t))
+                wake = t->placed_cpu;
         }
     }
     Unlock(f);
@@ -1995,6 +2033,16 @@ void Scheduler::TerminateCurrentTask() {
 void Scheduler::BlockCurrentTask() {
     if (!CanSwitchNow()) return;
     uint32_t f = Lock();
+    GetCurrentTask()->state = TASK_BLOCKED;
+    UnlockKeepIrqOff();
+    RaiseSwitch();
+    irq_restore(f);
+}
+
+void Scheduler::BlockCurrentTaskUnless(const volatile uint32_t* word, uint32_t value) {
+    if (!CanSwitchNow()) return;
+    uint32_t f = Lock();
+    if (*word == value) { Unlock(f); return; }
     GetCurrentTask()->state = TASK_BLOCKED;
     UnlockKeepIrqOff();
     RaiseSwitch();

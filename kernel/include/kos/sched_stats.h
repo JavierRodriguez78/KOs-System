@@ -36,7 +36,7 @@ typedef struct kos_sched_core {
     uint32_t wake_remote;             /* threads this CPU made ready that must run elsewhere */
     uint32_t ipi_sent, ipi_received;  /* wake-up IPIs (vector 0x41) */
     uint32_t affinity_moves;          /* threads that left it for their affinity (kernel services: CPU 0) */
-    uint32_t handovers;               /* free threads CPU 0 handed to an idle CPU */
+    uint32_t handovers;               /* free threads preempted here, placed on a less loaded CPU (#323) */
     uint32_t pinned_kernel;           /* now: live kernel threads only this CPU may run (idle thread not counted) */
     uint32_t pinned_program;          /* now: same, threads of programs (own address space) */
     uint32_t running;                 /* now: KOS_SCHED_RUN_* */
