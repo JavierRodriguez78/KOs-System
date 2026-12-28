@@ -2576,6 +2576,10 @@ add_custom_target(ring3-gpu-bin-test
     COMMAND ${KOS_HOST_COMPILE} c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/virtio/test_native_dma.cpp
             -o ${CMAKE_BINARY_DIR}/native_dma_test
     COMMAND ${CMAKE_BINARY_DIR}/native_dma_test
+    COMMAND ${KOS_HOST_COMPILE} c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/virtio/test_native_queue.cpp
+            -o ${CMAKE_BINARY_DIR}/native_queue_test
+    COMMAND ${CMAKE_BINARY_DIR}/native_queue_test
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/tests/gpu_serial_sync_test.py"
     COMMAND ${KOS_HOST_COMPILE} "${CMAKE_C_COMPILER}" -std=c11 -Wall -Wextra -Werror -I "${KOS_INCLUDE_DIR}" "${KOS_ROOT_DIR}/../tools/tests/gpu_bin_test.c" -o "${CMAKE_CURRENT_BINARY_DIR}/gpu-bin-command-test"
     COMMAND "${CMAKE_CURRENT_BINARY_DIR}/gpu-bin-command-test"
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_gpu_bin_test.py" "${ISO_OUT}" "${KOS_SEED}"

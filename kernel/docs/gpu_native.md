@@ -237,3 +237,96 @@ passed all six existing GPU binary scenarios (text, foreign access denial
 and graphical CPU fallback, each at 1 and 4 vCPU), with resources returning
 to their initial counts. An independent i386 freestanding compilation
 of the broker also succeeded. No physical GPU DMA was attempted.
+
+## Asynchronous native GPU queue and fences (#302)
+
+This is the next preparatory step after #301. It is not a hardware
+submission queue and does not change the existing VirGL implementation.
+The kernel-internal `drivers/gpu/native_queue.hpp` contract accepts only
+typed copy/clear recipes: at most four operations and 256 KiB per batch,
+with checked offsets, length and distinct source/destination handles.
+It does not accept arbitrary command words, raw DMA addresses, shaders
+or user packets. The preparatory RAM contract in #301 is still not
+connected to a live platform adapter. A future memory authority must
+atomically resolve and retain **all** actual buffer leases, validate
+owner lifetime, access direction, exact logical size and absence of
+forbidden aliases, synchronize, and issue an opaque permit. The
+simulator checks this contract; there is no production authority or
+backend and no new system call.
+
+The queue is fixed-size (eight jobs total, two per owner including
+uncollected results). Each accepted job has a unique nonzero,
+monotonically increasing fence, never reused across a reset. Submit,
+inspect, cancel and take-result are separate; an owner cannot inspect,
+cancel or collect another owner's fence. A scheduled Tick uses a
+trusted monotonic clock and a bounded number of operations: at most
+four completion events, at most eight nonblocking abort steps and
+one FIFO submission, with immediate return on backend busy. The
+production manager must serialize all operations in process context
+with interrupts enabled; IRQ handlers may only wake that worker.
+Callbacks themselves must be bounded and nonblocking. Nothing waits
+for a fence while interrupts are disabled. The host simulator advances
+an independent UI heartbeat even during a saturated queue; this is a
+bounded-work contract test, not a measured native desktop latency.
+For real hardware, coordinate input/frame-budget measurement with the
+existing #276 work without coupling to the VirGL implementation. The existing
+[latency harness](../../tools/gpu_async_latency.py) fixes the virtual-
+GPU comparison limits before measurement (input p95 increase ≤5 ms,
+frame time ≤1.25×). Adapt the methodology to the chosen native
+backend, alternate workload order and collect a new hardware baseline;
+these native limits have not been tested or claimed here.
+
+A job may be queued, running, aborting, quarantined or terminal; every
+request has a finite deadline (at most 60 seconds). A queued timeout or
+cancel is safe to release immediately. For running work a timeout or
+cancel requests nonblocking abort; a completion after that point
+does not convert the result back to success. Only a completion with
+matching fence and confirmed quiescence, a positively stopped abort
+or a positively stopped reset allows the retained buffer permit to be
+released. Duplicate, unknown, premature and old fences do not release
+any unrelated work. Owner exit closes new admission, drops queued and
+terminal work and cancels in-flight work, with leases retained until
+there is proof that the device cannot access them.
+
+Loss of isolation or invalid authority before submission denies the
+work; loss while running initiates abort. If abort fails or exceeds
+the one-second grace period, a device-loss event arrives, or submission
+returns uncertain device loss, admission stops and all possibly
+submitted work is quarantined. No retained permit is reused or freed
+on uncertain stop. Recovery is an explicit single nonblocking reset
+step; pending/failed resets retain quarantine, and confirmed
+quiescence releases buffers with a device-lost result. A new job
+still needs independently verified authority, not merely a successful
+reset. The queue/manager must outlive all such leases. No PCI bus
+mastering, MMIO write, physical GPU work or firmware is enabled.
+
+The host simulator is part of the existing `ring3-gpu-bin-test` CI
+target under ASan/UBSan. It checks malformed/oversized recipes, actual
+buffer bounds and direction, foreign owners, per-owner/global queue
+capacity, FIFO, bounded polling and UI heartbeat, busy/rejected
+submission, stale and late fences, timeout/cancel, failed abort,
+owner exit, loss of authority/device, uncertain submission, pending
+and failed reset, quarantine, and safe reuse. It tracks retained
+permits and asserts that none is released while simulated device work
+is still in flight. #302 remains open until the production #300/#301
+authority and native backend can meet the same obligations; no
+simulator outcome establishes physical GPU acceleration.
+
+Local reference validation (28 December 2026): normal ISO/FAT32 build,
+i386 freestanding compilation, native PCI/DMA/queue host simulators and
+GPU command/compute tests passed. The complete GPU binary target ran
+six QEMU TCG scenarios (text, foreign access denial and graphical CPU
+fallback at 1 and 4 vCPU), all passed and returned GPU resource counts
+to baseline. These guest tests cover existing paths, not native
+submission hardware. No physical GPU execution was attempted.
+
+Integration after #571 and #570: normal build and host simulators
+passed again. The first attempt of the existing 4-vCPU graphics probe
+missed the actual success marker when a concurrent `UI: window closed`
+log record split `gputri: closed cleanly`. The test now accepts only
+the complete Ring 3 success record, optionally reconstructing the
+single observed UI interruption; incomplete and error records remain
+rejected. Three host parser regressions and targeted graphical reruns
+at 1 and 4 vCPU passed, with all original visual, access and resource
+assertions unchanged. Text and foreign-access scenarios passed at
+both CPU counts on the integrated tree.
