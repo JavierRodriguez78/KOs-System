@@ -102,6 +102,26 @@ namespace {
     }
 }
 
+// Syscalls a migratable program (#324) may make on any CPU: what they touch
+// is guarded by a spinlock (the scheduler's, uaccess on the current CPU) or
+// is per CPU. Every other one is served on CPU 0: the terminals, FAT32/ATA,
+// the window manager, audio and the network stack protect their data by
+// disabling interrupts, which does not stop another CPU.
+bool RunsOnAnyCpu(uint32_t version, uint32_t op) {
+    if (version != KOS_SC_ABI_VERSION) return true;     // refused before any work
+    switch (op) {
+        case KOS_SC_GET_ABI_INFO: case KOS_SC_YIELD: case KOS_SC_SLEEP_TICKS: case KOS_SC_EXIT:
+        case KOS_SC_UPTIME: case KOS_SC_CONSOLE_WRITE: case KOS_SC_CPU_LOAD_STEP:
+        case KOS_SC_SCHED_STATS: case KOS_SC_PROCESS_INFO: case KOS_SC_SELF_IDENTITY:
+        case KOS_SC_PROCESS_LIST:
+        case KOS_SC_WEB_RENDER_REPLY: case KOS_SC_WEB_IPC_OPEN: case KOS_SC_WEB_IPC_SEND:
+        case KOS_SC_WEB_IPC_RECV: case KOS_SC_WEB_IPC_FRAME:
+            return true;
+        default:
+            return false;
+    }
+}
+
 uint32_t DispatchUserSyscall(uint32_t esp) {
     auto& frame = *reinterpret_cast<InterruptFrame*>(esp);
     auto* scheduler = process::g_scheduler;
@@ -111,6 +131,20 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
     }
     const auto version = frame.eax >> 16;
     const auto op = frame.eax & 0xFFFFu;
+    // A CPU 0 service asked for on another CPU: nothing is done here. The
+    // frame goes back to the int instruction and the thread moves to CPU 0,
+    // where the same syscall runs from the start. Only for migratable
+    // threads; one pinned here by its creator is served here as before.
+    if (smp::CurrentCpu() != 0 && !RunsOnAnyCpu(version, op)) {
+        uint8_t insn[2];
+        if (frame.eip >= 2 &&
+            uaccess::CopyFromUser(insn, sizeof(insn), frame.eip - 2, sizeof(insn)) == uaccess::Result::Ok &&
+            insn[0] == 0xCD && insn[1] == KOS_SC_VECTOR) {
+            frame.eip -= 2;
+            if (const auto next = scheduler->OnUserCpu0Syscall(esp)) return next;
+            frame.eip += 2;
+        }
+    }
     const bool no_args = (frame.ebx | frame.ecx | frame.edx) == 0;
     int32_t result;
     if (version == 0 && op == KOS_SC_DISCOVER)

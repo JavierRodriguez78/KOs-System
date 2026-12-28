@@ -1671,10 +1671,12 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
             return failure("Account administration: permission denied\n");
         context.account_admin_op=session_control?(su?KOS_ACCOUNT_SU:KOS_ACCOUNT_LOGOUT):(add?KOS_ACCOUNT_ADD:KOS_ACCOUNT_PASSWD);
     }
-    // Every /bin program: protected file I/O is CPU 0 only (user_file_io.cpp)
-    // and a Ring 3 thread cannot move mid-syscall (#107); #324 decides more
+    // Every /bin program and kcc-user: placed at start, then free to move
+    // between CPUs at user mode boundaries (#324). A syscall that only CPU 0
+    // serves (files, terminals, windows, network...) made on another CPU
+    // moves it back to CPU 0 first (RunsOnAnyCpu, user_syscall.cpp).
     const auto child = program.Start(bundled ? argv[0] : (build ? "kcc-user" : "kcc-program"), true,
-                                     kos::process::affinity::kCpu0, &context);
+                                     kos::process::affinity::kMigrate, &context);
     if (!child) return failure("Ring 3: could not start the isolated process\n");
     char captured[kos::process::kUserConsoleCapacity + 1];
     kos::process::ChildStatus done{};

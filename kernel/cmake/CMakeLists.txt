@@ -2197,6 +2197,13 @@ if(KOS_SMP_BALANCE_TEST)
         DEPENDS iso
         USES_TERMINAL
         VERBATIM)
+    # #326: the kernel-thread part of the regression matrix, 3 runs per CPU count
+    add_custom_target(smp-matrix
+        COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/smp_matrix.py" "${ISO_OUT}" --kernel-only
+                --out "${CMAKE_BINARY_DIR}/smp-matrix"
+        DEPENDS iso
+        USES_TERMINAL
+        VERBATIM)
 endif()
 
 if(KOS_RING3_SMP_TEST)

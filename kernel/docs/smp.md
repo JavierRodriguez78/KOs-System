@@ -180,6 +180,99 @@ pinned kernel threads per CPU are the same at the first and last reading
   compile still fill CPU 0 while 3.5 and 2.5 threads wait for it: they and
   the threads waiting are pinned to CPU 0.
 
+## Regression matrix
+
+#326. `tools/smp_matrix.py PROBE_ISO ISO SEED` runs both parts with 1, 2
+and 4 vCPUs (or `KOS_QEMU_CPUS`) and writes `smp-matrix.json` and
+`smp-matrix.md`; `make smp-matrix` (in a `-DKOS_SMP_BALANCE_TEST=ON` build)
+runs the first part alone.
+
+- **Kernel threads**, the probe below (`tools/tests/smp_balance_probe.hpp`),
+  3 boots per CPU count: independent loads (`steady`), explicit affinity
+  (`pinned`), wake-ups (`burst`, `ring`, `latency`), priorities
+  (`priority`), interactive latency (`latency`) and recovery at exit
+  (`exit`).
+- **Ring 3**: `tools/smp_baseline.py`'s windows (idle, `cpuload`,
+  `smpbench`, `kcc-user`, one CPU-bound program) in text mode and on the
+  desktop, and its placement check.
+
+### Thresholds
+
+Fixed before measuring. Per run (`tools/smp_balance_test.py`):
+
+| Phase | Check |
+| --- | --- |
+| every phase | no unit lost (no thread ran on two CPUs at once), every thread ended, every thread made progress |
+| `burst`, `steady`, `pinned`, `latency` | the least served thread got at least a quarter of the most served; with more than one CPU, every CPU made progress |
+| `pinned` | a pinned thread never ran on another CPU (`strays=0`) |
+| `priority` | `PRIORITY_HIGH` threads did at least 4 times the work of `PRIORITY_NORMAL` ones, and every normal thread ran |
+| `latency` | at least 100 wake-ups; none took more than 20 ms (two ticks) from `UnblockTask` to running |
+| `exit` | no probe thread alive; CPUs 1 and up at least 90 % idle in the second after |
+| migrations | per thread and second at most 4 (`burst`, `pinned`, `latency`), 2 (`steady`), 10 (`priority`); in `ring`, at most 0.1 per pass of the token |
+
+Across the runs (medians, `tools/smp_matrix.py`): `steady` work with N CPUs
+at least 0.6 × N times the work with one; at least 0.75 times the
+reference's (`tools/smp_matrix_reference.json`, written with
+`--write-reference`); wake-up p95 at most 5 ms and at most max(2 × the
+reference's, the reference's + 0.5 ms).
+
+A check that fails with 1 vCPU too is reported as such: one CPU cannot
+show that SMP fails.
+
+Two thresholds changed after the first runs, both for the measurement,
+not the kernel: the ring's migrations were bounded per thread and second
+(#323's 25, set with 4 vCPUs), which with 2 threads per CPU follows how
+fast the token goes round; they are bounded per pass instead. And the p95
+was a per-run limit of 2 ms: under QEMU TCG a wake-up on another CPU is an
+IPI to another host thread, and one run's p95 went from 0.1 to 3 ms with
+the host's other load (a trace of the slow wake-ups showed the target CPU
+running a `PRIORITY_NORMAL` spinner, as expected, and the IPI sent: the
+wait was the host's). Per run only the maximum is checked, which a
+wake-up left for a tick would exceed.
+
+### Results (2026-12-28, QEMU TCG, 8-core host)
+
+Kernel threads, medians of 3 runs, all 9 runs passing:
+
+| vCPU | `steady` work (4 s) | Migrations per thread·s, `burst` / `steady` | HIGH : NORMAL work | Wake-up p50 / p95 / max | Idle after (CPUs 1+) |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 21 809 | 0 / 0 | 40 | 16 µs / 43 µs / 2.2 ms | — |
+| 2 | 54 104 | 0.81 / 0 | 15 | 99 µs / 1.3 ms / 9.9 ms | 100 % |
+| 4 | 95 452 | 2.19 / 1.06 | 14 | 89 µs / 2.1 ms / 11.1 ms | 100 % |
+
+`pinned`: no unit of a pinned thread on another CPU in any run. With
+1 vCPU `steady` also shares CPU 0 with the system's threads, so 2 and 4
+vCPUs do more than 2 and 4 times its work.
+
+Ring 3, compared with the [baseline](#baseline-2026-12-27-qemu-tcg) (4
+vCPU, text mode; the placement check passes at every count):
+
+| Window | Baseline (#320) | Now |
+| --- | --- | --- |
+| `cpuload` | every CPU 100 % (round-robin affinity) | every CPU 100 %, one worker per CPU, placed |
+| one CPU-bound program | CPU 0 98.5 %, CPUs 1–3 0.3–0.5 %, 3.5 threads waiting for CPU 0 | CPU 1 97.8 %, CPU 0 3.2 %, none waiting on CPU 0 |
+| desktop `cpuload` | every CPU 100 % | every CPU 100 % |
+
+The program migrates (#324) and its CPU 0 services move to CPU 0 for the
+syscall alone ([below](#cpu-0-services-the-syscall-moves-first)); CPU 0
+keeps the system's threads.
+
+### Limitations
+
+- QEMU TCG only: the physical test of #326 waits for a test PC. Throughput
+  varies ±15 % with the host's load; compare runs on a quiet host (`docker
+  pause` other emulators) and several of them.
+- CPU 0 remains the CPU of the kernel's single-CPU services (terminals,
+  FAT32/ATA, window manager and composition, audio, network). Work that is
+  mostly those services cannot spread: `cube3d --software` now renders off
+  CPU 0 (53 → 4 ms a frame) but its frame rate stays bound by the
+  desktop's composition on CPU 0.
+- Ring 3 migration (#324) is opt-in: `cpuload`, the renderer and every
+  `/bin` program use it; programs started otherwise stay on their CPU.
+- `smp_baseline.py`'s windows are text-mode scripted sessions; interactive
+  latency is measured for kernel threads only (the probe), not for input
+  events through the desktop.
+
 ## Program interface (`lib/libc/proc.h`)
 
 ```c
@@ -261,6 +354,18 @@ with interrupts disabled. Each CPU has its own current thread.
   tick, and `FinishSwitch` completes the request.
 - Busy and idle ticks are counted per CPU (`PerCpu::busy_ticks`,
   `idle_ticks`) for `top`, `kos_cpu_stats` and the desktop CPU meter.
+- Priorities are strict, with slices so that lower ones still run: a
+  thread's slice (20, 15, 10, 5 and 3 ticks from `PRIORITY_CRITICAL` to
+  `PRIORITY_IDLE`) is spent only while it runs. A preempted thread keeps
+  what is left; one that waited (blocked, slept, created) starts a whole
+  one. Switched out with its slice spent, a thread is marked
+  `slice_spent` and comes after every other ready thread, whatever their
+  priority, until a less important thread has run on its CPU
+  (`Scheduler::TakeTurnLocked`) or nothing else is ready. Before #326 the
+  slice was refilled at every resume: on CPU 0, whose services wake at
+  every tick and preempt whatever runs, a busy `PRIORITY_HIGH` thread never
+  reached the end of its slice, and the `PRIORITY_NORMAL` threads there did
+  not run at all (the regression matrix found it: 0 units in 4 s).
 
 ### Placement
 
@@ -331,15 +436,17 @@ block).
 
 `-DKOS_SMP_BALANCE_TEST=ON` builds `tools/tests/smp_balance_probe.hpp`
 into the boot; `make smp-balance-test` (`tools/smp_balance_test.py ISO
-[--runs N] [--json FILE]`) boots it with 1 and 4 vCPUs. Each phase runs
+[--runs N] [--json FILE]`) boots it with 1, 2 and 4 vCPUs. Each phase runs
 2 × CPUs free kernel threads for 4 s: `burst` (a short computation, then
 sleep one tick), `ring` (a token passed round the threads, each blocked
-until it holds it) and `steady` (computation only). The checks: no unit
-lost from a thread's own non-atomic counter against an atomic total (a
-thread run on two CPUs at once loses some), every thread ended, none
-starved (in `burst` and `steady` the least served got at least a quarter
-of the most), every CPU made progress, and migrations per thread and
-second at most 4 (`burst`), 25 (`ring`) and 2 (`steady`).
+until it holds it) and `steady` (computation only); #326 added `pinned`,
+`priority`, `latency` and the `exit` line. #323's checks: no unit lost
+from a thread's own non-atomic counter against an atomic total (a thread
+run on two CPUs at once loses some), every thread ended, none starved (in
+`burst` and `steady` the least served got at least a quarter of the most),
+every CPU made progress, and migrations per thread and second at most 4
+(`burst`), 25 (`ring`) and 2 (`steady`). The current thresholds are in
+[Regression matrix](#regression-matrix).
 
 4 vCPUs, QEMU TCG, three runs each, 2026-12-28 (migrations in 4 s, 8
 threads; work varies ±15 % from run to run with the host's load):
@@ -398,15 +505,64 @@ keeps every invariant #107 relies on:
   already assumed it. The scheduler's ticks (`SLEEP_TICKS`, `cpuload`'s
   deadline) are global.
 - Excluded: explicit affinities (`SetTaskAffinity` still refuses to change
-  a Ring 3 thread's CPU), and every program that uses a CPU 0 service.
+  a Ring 3 thread's CPU).
 
-What it does not do: move the ordinary `/bin` programs off CPU 0. They are
-pinned there because the file system, the network and the terminals are
-CPU 0 services (`kernel/docs/smp-affinity.md`), not for lack of a way to
-move them; that needs those services made safe on any CPU, or a route to
-them, first. A program joins when its syscalls are known to be safe on any
-CPU: the `cpuload` workers (load step, sleep, exit) and the browser's
-renderer (its channel's IPC, sleep, uptime) do.
+#### CPU 0 services: the syscall moves first
+
+The file system, the terminals, the window manager, audio and the network
+are CPU 0 services (`kernel/docs/smp-affinity.md`). A migratable program
+still uses them: `RunsOnAnyCpu` (`user_syscall.cpp`) lists the syscalls
+that are safe on any CPU, and any other syscall made on another CPU is not
+run there:
+
+1. Nothing is done yet, so the user frame is exactly what the program
+   left. `DispatchUserSyscall` checks that the two bytes before `eip` are
+   `int 0x83` and moves `eip` back onto them.
+2. `OnUserCpu0Syscall` sets `Thread::wants_cpu0` and switches to another
+   thread (on a CPU other than 0 there is always at least its idle
+   thread). `SwitchTo` saves a user context and, because of the flag, pins
+   the thread to CPU 0 instead of freeing it. `FinishSwitch` wakes CPU 0
+   and counts an `affinity_moves`.
+3. On CPU 0 the thread executes `int 0x83` again with the same registers,
+   and the syscall runs from the start. `NoteRunLocked` clears the flag.
+   The thread is now an ordinary migratable thread on CPU 0. Its next
+   switch from user mode frees it, and #323's rule moves it to a less
+   loaded CPU.
+
+So a program computes on any CPU and goes back to CPU 0 for each CPU 0
+service, at the cost of one switch for each such syscall made elsewhere.
+The syscalls safe on any CPU are:
+
+- the ABI query, `YIELD`, `SLEEP_TICKS`, `EXIT`, `UPTIME` and
+  `CPU_LOAD_STEP`;
+- `CONSOLE_WRITE`, which writes to the scheduler's capture under its lock;
+- `SCHED_STATS`, `PROCESS_INFO`, `SELF_IDENTITY` and `PROCESS_LIST`, which
+  read under the scheduler's lock;
+- the browser channel's IPC.
+
+A thread pinned off CPU 0 by its creator (`smpbench` workers, `runuser`
+probes) is not moved: as before, it gets the service's own answer there.
+
+Every `/bin` program and `kcc-user` starts with `kMigrate`
+(`run_isolated_program`), and so do the `cpuload` workers and the browser's
+renderer.
+
+Measured with `tools/smp_cube3d_spread.py` (2026-12-28, QEMU TCG, desktop):
+two `cube3d 320 240 --software --bench 20` at once, each in its own
+terminal tab.
+
+| | CPU 0 | CPU 1 | Render per frame | fps |
+|---|---|---|---|---|
+| 4 vCPU, before | 100 % | 0 % | 53 / 29 ms | 10 / 17 |
+| 4 vCPU, after | 100 % | 3 % | 4 / 4 ms | 13 / 16 |
+| 1 vCPU | 100 % | — | 45 / 28 ms | 11 / 18 |
+
+The drawing leaves CPU 0: render time per frame falls by a factor of 7 to
+13. The frame rate barely moves, because the rest of each frame is
+`GFX_PRESENT` and the desktop's composition in `kernel-main`
+(`PRIORITY_CRITICAL`), and both stay on CPU 0, which is still saturated. A
+cube's own drawing at 320×240 is small. The next gain is the desktop's
+composition, not the program.
 
 #### The probe
 
@@ -505,3 +661,6 @@ code (`app_ifconfig`). A `static_assert` keeps it within that space.
 | `application/smpbench.c` | Parallel prime counting benchmark |
 | `include/kos/sched_stats.h`, `sched_stats_format.h` | Scheduler counters per CPU (#320) and their `cpustat sched` lines |
 | `tools/smp_baseline.py` | The measurement above, at 1, 2 and 4 vCPUs |
+| `tools/smp_matrix.py`, `smp_matrix_reference.json` | The regression matrix (#326) and its reference |
+| `tools/tests/smp_balance_probe.hpp`, `tools/smp_balance_test.py` | The kernel-thread probe and its per-run checks |
+| `tools/smp_cube3d_spread.py` | Two software `cube3d` on the desktop: where the drawing runs |

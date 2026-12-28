@@ -1,0 +1,35 @@
+{
+  "1": {
+    "steady_work": 21809,
+    "pinned_work": 21563,
+    "burst_migrations_per_thread_s": 0.0,
+    "steady_migrations_per_thread_s": 0.0,
+    "priority_ratio": 39.72281776416539,
+    "latency_p50_us": 16,
+    "latency_p95_us": 43,
+    "latency_max_us": 2169,
+    "exit_idle_min": 100
+  },
+  "2": {
+    "steady_work": 54104,
+    "pinned_work": 52584,
+    "burst_migrations_per_thread_s": 0.81,
+    "steady_migrations_per_thread_s": 0.0,
+    "priority_ratio": 15.143195266272189,
+    "latency_p50_us": 99,
+    "latency_p95_us": 1323,
+    "latency_max_us": 9891,
+    "exit_idle_min": 100
+  },
+  "4": {
+    "steady_work": 95452,
+    "pinned_work": 99042,
+    "burst_migrations_per_thread_s": 2.19,
+    "steady_migrations_per_thread_s": 1.06,
+    "priority_ratio": 13.985759493670885,
+    "latency_p50_us": 89,
+    "latency_p95_us": 2120,
+    "latency_max_us": 11066,
+    "exit_idle_min": 100
+  }
+}

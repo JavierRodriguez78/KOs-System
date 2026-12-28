@@ -59,7 +59,7 @@ program starts.
 
 | Started by | CPU | Reason |
 | --- | --- | --- |
-| Every `/bin` program (`run_isolated_program`), `kcc-user`, the browser | `kCpu0` | Protected file I/O, ping, DNS, MAC and `NET_INFO` refuse to run off CPU 0, and a Ring 3 thread cannot move in the middle of a syscall. Needs #324 |
+| Every `/bin` program (`run_isolated_program`), `kcc-user`, the browser | `kMigrate` | Computes on any CPU. A syscall only CPU 0 serves (files, terminals, windows, audio, network) made elsewhere is rewound and the thread moves to CPU 0 first: [smp.md](smp.md#cpu-0-services-the-syscall-moves-first) |
 | The browser's renderer (`web_render_channel.cpp`) | `kMigrate` (#324): placed at start, then free to move; `kPlaceAtStart` in #322 | Its only syscalls are its channel's IPC, sleep and uptime, all safe on any CPU |
 | The renderer's lab variant (`KOS_WEB_RENDERER_LAB`) | `kCpu0` | A test build; kept as it was measured |
 | `cpuload` workers | `kMigrate` (#324): placed at start, then free to move at user-mode boundaries; `kPlaceAtStart` in #322; worker *i* on CPU *i* mod *n* before | Its only syscalls are the load step, sleep and exit |
