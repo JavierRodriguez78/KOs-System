@@ -277,6 +277,12 @@ void Scheduler::AddToReadyQueue(Thread* task) {
     // CPU process/placement.hpp chooses; a preempted one going back has no
     // place, so any CPU takes it as before (rebalancing is #323).
     task->placed_cpu = -1;
+    // One that waited (blocked, slept, created, resumed) starts a whole new
+    // slice; only a preempted one keeps the rest of its own (#326)
+    if (was != TASK_RUNNING && was != TASK_READY) {
+        task->time_slice = 0;
+        task->slice_spent = false;
+    }
     int32_t target = -1;
     if (was != TASK_RUNNING && smp::g_percpu_ready && smp::OnlineCount() > 1) {
         if (task->cpu_affinity < 0) {
@@ -344,13 +350,15 @@ int32_t Scheduler::PlaceLocked(const Thread* t, const Thread* creator, PlaceFor 
                                      : placement::ChooseCpu(load, online, last);
 }
 
-// Best queued task this CPU may run now (FIFO within a priority).
+// Best queued task this CPU may run now (FIFO within a priority). A thread
+// whose slice was spent comes last, whatever its priority (#326).
 Thread* Scheduler::PeekHighestPriorityTask(Thread* exclude, uint32_t cpu) const {
     // Background tasks only while the quota's budget has room (#78). The
     // current task is leaving if it is the one excluded: its CPU is free.
     uint32_t running = RunningBackground();
     if (exclude && exclude->background && current_task[cpu] == exclude && running) --running;
     const bool throttled = !bg_budget.AllowsMore(smp::OnlineCount(), running);
+    Thread* spent = nullptr;
     for (int priority = 0; priority < 5; priority++) {
         // Within a priority, this CPU's own threads first (pinned to it,
         // placed on it, or placed nowhere), FIFO; a free thread placed on a
@@ -361,12 +369,17 @@ Thread* Scheduler::PeekHighestPriorityTask(Thread* exclude, uint32_t cpu) const 
             if (t->background && throttled) continue;          // background budget spent (#78)
             if (t == exclude || t->on_cpu || !CanRunOn(t, cpu) || LeaveForOtherCpu(t, cpu) ||
                 LeaveForPlacedCpu(t, cpu)) continue;
+            if (t->slice_spent) {                               // behind every other ready thread (#326)
+                if (!spent) spent = t;
+                continue;
+            }
+            if (t == smp::g_cpus[cpu].idle && spent) return spent;   // even a spent thread before idling
             if (t->cpu_affinity >= 0 || t->placed_cpu < 0 || (uint32_t)t->placed_cpu == cpu) return t;
             if (!other) other = t;
         }
         if (other) return other;
     }
-    return nullptr;
+    return spent;
 }
 
 int32_t Scheduler::IdleOtherCpu(uint32_t cpu) const {
@@ -532,6 +545,19 @@ void Scheduler::SetSliceFor(Thread* task) {
     }
 }
 
+void Scheduler::TakeTurnLocked(Thread* next, uint32_t cpu) {
+    // Refilled only when spent: refilled at every resume, a busy thread
+    // that CPU 0's services preempt hundreds of times a second never
+    // reached the end of its slice, and less important threads on that CPU
+    // never ran (found by the regression matrix, #326).
+    if (next->time_slice == 0) SetSliceFor(next);
+    if (!next->slice_spent && next != smp::g_cpus[cpu].idle)
+        for (int priority = 0; priority < (int)next->priority && priority < 5; priority++)
+            for (Thread* t = ready_queues[priority]; t; t = t->next)
+                if (t->slice_spent && t->last_cpu == cpu) t->slice_spent = false;
+    next->slice_spent = false;
+}
+
 // The address space of `t` is loaded by the interrupt stub once it leaves the
 // current thread's stack (see PerCpu::pending_cr3).
 static void PrepareSpace(uint32_t cpu, Thread* t) {
@@ -581,8 +607,13 @@ uint32_t Scheduler::SwitchTo(Thread* next, uint32_t esp, uint32_t cpu) {
         }
         // Still on prev's stack until the stub switches: FinishSwitch() lets
         // other CPUs have it (and reaps or stops it) once we are off it.
-        if (prev->state == TASK_RUNNING && !prev->kill_pending && !prev->suspend_pending)
+        if (prev->state == TASK_RUNNING && !prev->kill_pending && !prev->suspend_pending) {
+            // Its slice is spent: the turn goes to less important threads
+            // once, even if a more important one (a CPU 0 service woken by
+            // the tick) takes the CPU first (#326)
+            prev->slice_spent = prev->time_slice == 0 && prev != smp::g_cpus[cpu].idle;
             AddToReadyQueue(prev);
+        }
         smp::g_cpus[cpu].release = prev;
     }
     auto& counters = cpu_counters[cpu];
@@ -596,7 +627,7 @@ uint32_t Scheduler::SwitchTo(Thread* next, uint32_t esp, uint32_t cpu) {
     smp::SetEntryThread(next);
     next->state = TASK_RUNNING;
     next->on_cpu = 1;
-    SetSliceFor(next);
+    TakeTurnLocked(next, cpu);
     smp::SyncTlb(smp::g_cpus[cpu]);
     PrepareSpace(cpu, next);
     LoadFpu(next);
@@ -844,7 +875,7 @@ uint32_t Scheduler::OnYieldInterrupt(uint32_t esp) {
                     smp::SetEntryThread(n);
                     n->state = TASK_RUNNING;
                     n->on_cpu = 1;
-                    SetSliceFor(n);
+                    TakeTurnLocked(n, cpu);
                     smp::SyncTlb(smp::g_cpus[cpu]);
                     PrepareSpace(cpu, n);
                     LoadFpu(n);

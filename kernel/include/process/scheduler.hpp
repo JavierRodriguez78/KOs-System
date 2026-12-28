@@ -168,6 +168,11 @@ namespace kos {
             void RunReaper();
             void ProcessSleepingTasks();
             void SetSliceFor(Thread* task);
+            // `next` starts running on `cpu`: it keeps what is left of its
+            // slice (a spent one is refilled), and if it is less important
+            // than ready threads whose slice was spent there, those have
+            // given their turn (#326). Lock held.
+            void TakeTurnLocked(Thread* next, uint32_t cpu);
             uint32_t SwitchTo(Thread* next, uint32_t esp, uint32_t cpu);
             void RaiseSwitch();             // Software interrupt -> OnYieldInterrupt
             bool CanSwitchNow() const;

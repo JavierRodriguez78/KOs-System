@@ -100,6 +100,10 @@ namespace kos {
             // for CPU 0 and runs the syscall there (cleared when it runs on
             // CPU 0)
             bool wants_cpu0 = false;
+            // Switched out with its slice spent (#326): it goes behind every
+            // other ready thread until a less important one has run on its
+            // CPU, or until nothing else is ready (Scheduler::TakeTurnLocked)
+            bool slice_spent = false;
             uint16_t migrations = 0;        // runs on another CPU than the last one
             uint16_t cpu_mask = 0;          // CPUs it has run on (bit per CPU)
             
