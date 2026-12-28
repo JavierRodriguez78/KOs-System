@@ -359,3 +359,47 @@ before its driver can be exposed through the existing gfx3d contract.
 Actual backend selection and lifetime must be tied to the same validated
 device, not inferred from PCI enumeration. Native scanout remains out of
 scope until independently demonstrated.
+
+## Firmware RAM exclusion in the actual kernel (#300 follow-up)
+
+The real i386 physical allocator now consumes the bootloader's memory
+map, based on the [Multiboot1 specification](https://www.gnu.org/software/grub/manual/multiboot/multiboot.html)
+and [Multiboot2 specification](https://www.gnu.org/software/grub/manual/multiboot2/multiboot.html).
+Previously PMM treated the entire legacy size as contiguous RAM. The
+bounded parser reads MB1 variable-size records or MB2 aligned tags,
+checks lengths, arithmetic and record count, and copies the entries at
+boot. An advertised malformed map stops boot rather than allocating
+unknown memory. If no map is supplied, legacy RAM-limit behavior is
+retained for compatibility but native MMIO is explicitly unavailable.
+
+The allocator's existing address-space cap remains unchanged. Within
+that cap only complete pages described as available RAM are eligible,
+and any overlapping nonavailable region wins, independent of record
+order. Gaps, low BIOS memory, kernel image, boot info/map/module
+ranges and the firmware framebuffer are excluded. The immutable
+eligibility bitmap prevents FreeFrame from returning reserved pages
+to the free pool. The boot probes check low/kernel frame rejection,
+normal allocation/release and actual firmware-RAM membership.
+This does not widen physical addresses, change the kernel heap ABI,
+change any PCI register or enable DMA.
+
+The verified Ring 3 gpuinfo command reports whether a firmware RAM map
+exists and counts assigned, addressable memory BAR **base pages** that
+overlap firmware RAM. A missing map or high BAR is unknown; no overlap
+is not an extent, not proof of MMIO ownership, and not a mapping grant.
+The conflict test also refuses invalid ranges and regards overlapping
+available/reserved descriptions as RAM conflicts. It does not expose
+physical addresses or firmware contents. No live GPU is read or
+initialized.
+
+Host regression exercises MB1/MB2 parsing, holes, partial and
+overlapping records, invalid lengths/strides, missing/duplicate/end
+tags, modules and 32-bit physical bounds. The normal GPU binary probe
+requires an actual GRUB map in both text and graphical boots; the
+paging probe additionally exercises the actual PMM. This advances
+#300 from a mapping contract to a real prerequisite in the allocator.
+The next step still requires a trusted PCI extent authority, a checked
+exclusive kernel mapping API and bounded cross-CPU TLB invalidation;
+existing generic map/unmap calls must not silently overwrite PTEs or
+free live aliases. Only an authorized recoverable physical bench can
+complete the native acceptance.

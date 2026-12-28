@@ -18,6 +18,15 @@ static void RunRing3PagingTest() {
         if (!test) { Logger::LogKV("ring3-paging failure", message); ok = false; }
     };
     check(Paging::WriteProtectionEnabled(), "CR0.WP after legacy table init");
+    check(PMM::FirmwareMapAvailable(), "GRUB firmware map captured");
+    PMM::FreeFrame(0x1000u);  // permanently reserved low frame, never release
+    PMM::FreeFrame(kernel_text);
+    check(PMM::FreeFrames()==baseline,"reserved frames cannot be returned");
+    const auto frame=PMM::AllocFrame();
+    check(frame && PMM::FirmwareRamOverlap(frame,PAGE_SIZE),"allocated frame is firmware RAM");
+    if (frame) PMM::FreeFrame(frame);
+    check(PMM::FreeFrames()==baseline,"normal frame remains reusable");
+
     for (int32_t budget = 0; budget < 2; ++budget) {
         AddressSpace::TestFailAllocAfter(budget);
         const auto pd = AddressSpace::CreateUser();

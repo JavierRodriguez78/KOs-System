@@ -1,6 +1,8 @@
 #include <memory/pmm.hpp>
 #include <console/logger.hpp>
 #include <common/panic.hpp>
+#include <memory/boot_memory_map.hpp>
+#include <graphics/framebuffer.hpp>
 
 using namespace kos::common;
 using namespace kos::console;
@@ -23,6 +25,8 @@ static uint32_t* g_bitmap = nullptr;
 // Reserve space for a reasonably large bitmap (1,048,576 frames -> 1,048,576 bits -> 131,072 bytes -> 32,768 uint32)
 // We'll put a fixed array in BSS and use only what we need.
 static uint32_t s_bitmap_storage[32768];
+static uint32_t s_eligible[32768]; // immutable: FreeFrame cannot release a reserved page
+static boot_map::Map s_firmware_map;
 
 // Frames below 16 MiB are identity-mapped in every address space (the kernel
 // image lives there too): they are kept for page directories and tables, which
@@ -52,10 +56,12 @@ static inline bool bget(uint32_t idx) { return (g_bitmap[idx >> 5] >> (idx & 31)
 
 uint32_t PMM::TotalFrames() { return g_frameCap; }
 uint32_t PMM::FreeFrames() { return g_freeFrames; }
+bool PMM::FirmwareMapAvailable() { return s_firmware_map.valid; }
+bool PMM::FirmwareRamOverlap(uint64_t base,uint64_t bytes) { return s_firmware_map.RamOverlap(base,bytes); }
 
 void PMM::Init(uint32_t memLowerKB, uint32_t memUpperKB,
                phys_addr_t kernelStart, phys_addr_t kernelEnd,
-               const void* multibootInfo)
+               const void* multibootInfo, uint32_t multibootMagic)
 {
     // memLowerKB: conventional memory below 1MiB
     // memUpperKB: amount of memory above 1MiB in KiB reported by Multiboot v1 (not accurate for > 4GiB)
@@ -66,35 +72,84 @@ void PMM::Init(uint32_t memLowerKB, uint32_t memUpperKB,
     }
     if (totalBytes < (1ull << 20)) totalBytes = (1ull << 20); // at least 1MiB
 
-    g_totalFrames = (uint32_t)(totalBytes / PAGE_SIZE);
-    if (g_totalFrames > MAX_FRAMES) g_totalFrames = MAX_FRAMES;
+    // Keep the existing conservative capacity policy (including the old
+    // MB2 128 MiB cap) for this change; the map removes holes, not expands RAM.
+    const uint64_t frames=totalBytes/PAGE_SIZE;
+    g_totalFrames=frames>MAX_FRAMES?MAX_FRAMES:uint32_t(frames);
     g_frameCap = g_totalFrames;
-
     g_bitmap = s_bitmap_storage;
-    g_bitmapWords = ((g_frameCap + 31) / 32);
-    // clear bitmap: 0 = free
-    for (uint32_t i = 0; i < g_bitmapWords; ++i) g_bitmap[i] = 0;
-    if (g_bitmapWords && (g_frameCap & 31u)) {
-        g_bitmap[g_bitmapWords - 1] = ~((1u << (g_frameCap & 31u)) - 1u);
+    g_bitmapWords = (g_frameCap + 31u) / 32u;
+
+    // GRUB supplies physical pointers before paging is enabled. Validate
+    // bounds and copy the descriptors; no reliance on bootloader memory later.
+    using namespace boot_map;
+    Status status=Status::Missing;
+    uint64_t info_bytes=0,map_addr=0,map_bytes=0,mods_addr=0,mods_bytes=0;
+    const auto* info=static_cast<const uint8_t*>(multibootInfo);
+    const uint64_t info_addr=reinterpret_cast<kos::common::uintptr_t>(info);
+    const auto span=[](uint64_t addr,uint64_t size){
+        return addr && size && addr<Limit && size<=Limit-addr;
+    };
+    s_firmware_map.Clear();
+    if (info && multibootMagic==0x2BADB002u) {
+        if (!span(info_addr,116)) kos::kernel::Panic("PMM: invalid Multiboot1 info range");
+        info_bytes=116;
+        const uint32_t flags=U32(info);
+        if (flags&(1u<<6)) {
+            map_bytes=U32(info+44);map_addr=U32(info+48);
+            status=span(map_addr,map_bytes)&&map_bytes<=MaxBytes
+                ?s_firmware_map.ParseV1(reinterpret_cast<const uint8_t*>(uint32_t(map_addr)),uint32_t(map_bytes))
+                :Status::Invalid;
+        }
+        if (flags&(1u<<3)) {
+            const uint32_t count=U32(info+20);
+            mods_addr=U32(info+24);mods_bytes=uint64_t(count)*16;
+            if (count>256 || (count && !span(mods_addr,mods_bytes)))
+                kos::kernel::Panic("PMM: invalid Multiboot1 modules");
+            if (count) {
+                const auto* mods=reinterpret_cast<const uint8_t*>(uint32_t(mods_addr));
+                for (uint32_t i=0;i<count;++i) {
+                    const uint32_t start=U32(mods+i*16),end=U32(mods+i*16+4);
+                    if (end<start || !s_firmware_map.Add(start,uint64_t(end)-start,2))
+                        kos::kernel::Panic("PMM: invalid Multiboot1 module range");
+                }
+            }
+        }
+    } else if (info && multibootMagic==0x36d76289u) {
+        if (!span(info_addr,8) || (info_addr&7u)) kos::kernel::Panic("PMM: invalid Multiboot2 info range");
+        info_bytes=U32(info);
+        status=span(info_addr,info_bytes)&&info_bytes<=MaxBytes
+            ?s_firmware_map.ParseV2(info,uint32_t(info_bytes)):Status::Invalid;
     }
-
-    // Reserve entire region below 1MB (0x100000) for BIOS/IVT/VGA/ROM
-    // This includes 0x00000-0x9FFFF (conventional memory used by BIOS)
-    // and 0xA0000-0xFFFFF (VGA memory, BIOS ROM, etc.)
-    uint32_t reserveFrames = (0x100000u >> PAGE_SIZE_SHIFT);  // 256 frames = 1MB
-    for (uint32_t f = 0; f < reserveFrames; ++f) {
-        bset(f);
+    if (status==Status::Invalid) kos::kernel::Panic("PMM: invalid advertised firmware memory map");
+    if (status==Status::Valid) {
+        Eligibility(s_firmware_map,s_eligible,g_frameCap);
+        Logger::Log("PMM: firmware memory map accepted");
+    } else {
+        // Legacy compatibility only. This is NOT a native MMIO authority.
+        for (uint32_t w=0;w<g_bitmapWords;++w) s_eligible[w]=~0u;
+        if (g_bitmapWords && (g_frameCap&31u))
+            s_eligible[g_bitmapWords-1]=(1u<<(g_frameCap&31u))-1u;
+        for (uint32_t i=0;i<s_firmware_map.count;++i) {
+            const auto& r=s_firmware_map.entries[i];
+            if (r.type!=1) Paint(s_eligible,g_frameCap,r.first,r.end,false);
+        }
+        Logger::Log("PMM: firmware memory map unavailable; legacy RAM limit");
     }
-
-    // Reserve kernel region
-    uint32_t kstartF = (uint32_t)(kernelStart / PAGE_SIZE);
-    uint32_t kendF = (uint32_t)((kernelEnd + PAGE_SIZE - 1) / PAGE_SIZE);
-    if (kendF > g_frameCap) kendF = g_frameCap;
-    for (uint32_t f = kstartF; f < kendF; ++f) bset(f);
-
-    // Optionally, we could parse Multiboot memory map to free/reserve specific regions.
-    // For now, assume everything from 1MiB..totalBytes is free except kernel.
-    // This ensures we only allocate frames from actual RAM above 1MB.
+    const auto reserve=[&](uint64_t base,uint64_t length) {
+        if (length && base<Limit && length<=~uint64_t(0)-base)
+            Paint(s_eligible,g_frameCap,base,base+length,false);
+    };
+    reserve(0,0x100000u);
+    reserve(kernelStart,uint64_t(kernelEnd)-kernelStart);
+    reserve(info_addr,info_bytes);
+    reserve(map_addr,map_bytes);
+    reserve(mods_addr,mods_bytes);
+    if (kos::gfx::IsAvailable()) {
+        const auto& fb=kos::gfx::GetInfo();
+        reserve(fb.addr,uint64_t(fb.pitch)*fb.height);
+    }
+    for (uint32_t w=0;w<g_bitmapWords;++w) g_bitmap[w]=~s_eligible[w];
 
     // Count free frames
     uint32_t used = 0;
@@ -129,7 +184,7 @@ void PMM::markRangeFree(phys_addr_t start, phys_addr_t end)
     uint32_t s = (uint32_t)(start / PAGE_SIZE);
     uint32_t e = (uint32_t)((end + PAGE_SIZE - 1) / PAGE_SIZE);
     if (e > g_frameCap) e = g_frameCap;
-    for (uint32_t f = s; f < e; ++f) if (bget(f)) { bclr(f); ++g_freeFrames; }
+    for (uint32_t f = s; f < e; ++f) if ((s_eligible[f>>5]&(1u<<(f&31u))) && bget(f)) { bclr(f); ++g_freeFrames; }
 }
 
 // First free frame in bitmap words [from, to), or 0.
@@ -187,7 +242,7 @@ void PMM::FreeFrame(phys_addr_t addr)
     KASSERT(((uint32_t)addr & (PAGE_SIZE - 1)) == 0);
     uint32_t f = (uint32_t)(addr / PAGE_SIZE);
     PmmGuard g;
-    if (f < g_frameCap && bget(f)) { bclr(f); ++g_freeFrames; }
+    if (f < g_frameCap && (s_eligible[f>>5]&(1u<<(f&31u))) && bget(f)) { bclr(f); ++g_freeFrames; }
 }
 
 

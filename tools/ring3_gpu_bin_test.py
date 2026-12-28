@@ -124,6 +124,8 @@ int main(int argc,char** argv) {
             assert "native MMIO/DMA not initialized" in report and "extents unknown" in report,report
             assert "gfx3d probe=1x1 auto=CPU software=CPU hardware=unavailable" in report,report
             assert "gfx3d auto reason=no 3D device" in report,report
+            assert "PMM: firmware memory map accepted" in log(),log()
+            assert "firmware RAM map available; not BAR extent authority" in report,report
             text_cmd("gputri","needs the graphical desktop")
             text_cmd("gpucompute","gpucompute: done backend=CPU closed=1 (Ring 3)")
             text_cmd("gpucompute --size 999","gpucompute: usage")
@@ -200,6 +202,8 @@ int main(int argc,char** argv) {
             reason=("3D device ready" if self.mode=="virgl" else
                     "device only displays (no 3D)" if self.mode=="display" else "no 3D device")
             assert "gfx3d auto reason="+reason in report,report
+            assert "PMM: firmware memory map accepted" in log(),log()
+            assert "firmware RAM map available; not BAR extent authority" in report,report
             wait(ready,"GPU inventory prompt returned")
             return m[1],int(m[2]),int(m[3]),int(m[4])
         if self.mode=="kcc":

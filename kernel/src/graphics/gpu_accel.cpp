@@ -5,6 +5,7 @@
 #include <console/logger.hpp>
 #include <drivers/gpu/vmsvga.hpp>
 #include <drivers/gpu/native_pci.hpp>
+#include <memory/pmm.hpp>
 #include <lib/stdio.hpp>
 #include <drivers/gpu/virtio_display.hpp>
 
@@ -127,6 +128,9 @@ void DescribePciInventory(void (*sink)(void*,const char*),void* ctx) {
     kos::sys::snprintf(line,sizeof line,"gpuinfo: PCI display inventory: %u device(s)%s (read-only; native MMIO/DMA not initialized)",
         g_inventory_count,g_inventory_truncated?"+":"");
     sink(ctx,line);
+    sink(ctx,kos::memory::PMM::FirmwareMapAvailable()
+        ? "gpuinfo: firmware RAM map available; not BAR extent authority"
+        : "gpuinfo: firmware RAM map unavailable; native mapping denied");
     for(unsigned n=0;n<g_inventory_count;++n) {
         const auto& d=g_inventory[n];
         kos::sys::snprintf(line,sizeof line,"gpuinfo: pci %x:%x.%u id=%x:%x subsystem=%x:%x rev=%x",
@@ -143,6 +147,19 @@ void DescribePciInventory(void (*sink)(void*,const char*),void* ctx) {
             native::BarDescription(d.bars[0]),native::BarDescription(d.bars[1]),
             native::BarDescription(d.bars[2]),native::BarDescription(d.bars[3]),
             native::BarDescription(d.bars[4]),native::BarDescription(d.bars[5]));
+        sink(ctx,line);
+        unsigned checked=0,conflicts=0,unknown=0;
+        for (const auto& bar:d.bars) {
+            if ((bar.kind!=native::BarKind::Mem32 && bar.kind!=native::BarKind::Mem64) || !bar.base) continue;
+            if (!kos::memory::PMM::FirmwareMapAvailable() || bar.base>=0x100000000ull) {
+                ++unknown; continue;
+            }
+            ++checked;
+            if (kos::memory::PMM::FirmwareRamOverlap(bar.base&~uint64_t(4095),4096)) ++conflicts;
+        }
+        kos::sys::snprintf(line,sizeof line,
+            "gpuinfo: BAR base pages checked=%u RAM-overlap=%u unknown=%u (not full extents)",
+            checked,conflicts,unknown);
         sink(ctx,line);
     }
 }

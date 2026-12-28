@@ -2628,6 +2628,9 @@ add_custom_target(ring3-gpu-bin-test
     COMMAND ${KOS_HOST_COMPILE} c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/virtio/test_native_pci.cpp
             -o ${CMAKE_BINARY_DIR}/native_pci_test
     COMMAND ${CMAKE_BINARY_DIR}/native_pci_test
+    COMMAND ${KOS_HOST_COMPILE} c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/virtio/test_boot_memory_map.cpp
+            -o ${CMAKE_BINARY_DIR}/boot_memory_map_test
+    COMMAND ${CMAKE_BINARY_DIR}/boot_memory_map_test
     COMMAND ${KOS_HOST_COMPILE} c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/virtio/test_native_dma.cpp
             -o ${CMAKE_BINARY_DIR}/native_dma_test
     COMMAND ${CMAKE_BINARY_DIR}/native_dma_test
