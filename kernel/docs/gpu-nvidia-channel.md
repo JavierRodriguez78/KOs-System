@@ -38,3 +38,6 @@ The tests exercise the common contracts, not actual TU116 behavior. Host
 bytes, fences and recovery are synthetic. Physical completion, exact
 GPU-produced bytes, channel isolation, reset and recovery at boot must
 still be demonstrated on the candidate. Keep #309 open until then.
+
+The next [#310 scene comparison preparation](gpu-nvidia-scene.md) uses
+CPU reference images only; it does not unblock native rendering.
