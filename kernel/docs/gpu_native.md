@@ -85,9 +85,11 @@ Any one of these:
   publishes the programming manuals, the chip shares the system's memory,
   and the firmware needed to draw is small. This is the most practical
   first native target.
-- **An AMD card.** The register documentation and the open drivers
-  (amdgpu, radeonsi) are public. It needs AMD's firmware too, but no
-  signed-firmware handshake like NVIDIA's ACR.
+- **An AMD card.** Public AMDGPU/Mesa references describe the
+  supported hardware blocks. Firmware requirements depend on the exact
+  ASIC/IP revisions; on applicable generations the PSP validates firmware
+  signatures. Do not assume a signature-free initialization path. See
+  [Radeon selection and prerequisites (#303)](gpu-amd-selection.md).
 - **This card through the GSP**, using NVIDIA's open modules as the
   reference for the RPC protocol, and Mesa for the shaders. This is a
   project of its own, with its own issues: first the card answering and
