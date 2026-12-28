@@ -6,7 +6,8 @@ CPU. #54 asked which physical card a native driver should target, and how
 it would start, reach memory and get commands. This page is that study.
 Its conclusion: **the card is blocked for 3D, and KOs keeps the CPU
 renderer when booted natively.** #55 (a first scene on the card) waits on
-that.
+that. See [the TU116 read-only identification plan (#307)](gpu-nvidia-tu116.md)
+for the current physical validation gate.
 
 ## The machine
 
