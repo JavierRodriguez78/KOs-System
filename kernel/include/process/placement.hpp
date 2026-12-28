@@ -58,6 +58,25 @@ constexpr kos::common::int32_t ChooseCpu(const kos::common::uint32_t* load,
     return load[last_cpu] <= load[best] + 1 ? last_cpu : best;
 }
 
+// A thread preempted at the end of its slice, ready again (#323): it stays
+// on `last_cpu` unless another CPU is strictly less loaded (its own load not
+// counted). After a move the loads are level, so it does not bounce back.
+// Same order on ties: CPU 1 first, CPU 0 last.
+constexpr kos::common::int32_t ChooseCpuToRequeue(const kos::common::uint32_t* load,
+                                                  kos::common::uint32_t online,
+                                                  kos::common::int32_t last_cpu) {
+    kos::common::int32_t best = -1;
+    for (kos::common::uint32_t i = 1; i <= kMaxCpus; ++i) {
+        const kos::common::uint32_t cpu = i % kMaxCpus;
+        if (!(online & (1u << cpu))) continue;
+        if (best < 0 || load[cpu] < load[best]) best = (kos::common::int32_t)cpu;
+    }
+    if (best < 0) return -1;
+    if (last_cpu < 0 || last_cpu >= (kos::common::int32_t)kMaxCpus || !(online & (1u << last_cpu)))
+        return best;
+    return load[best] < load[last_cpu] ? best : last_cpu;
+}
+
 }  // namespace placement
 }  // namespace process
 }  // namespace kos

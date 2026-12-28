@@ -364,6 +364,11 @@ if(KOS_RING3_ELF_TEST)
     target_include_directories(kernel_objs PRIVATE "${ELF_TEST_SRC}")
     target_sources(kernel_objs PRIVATE "${ELF_EMBED_SOURCE}")
 endif()
+option(KOS_SMP_BALANCE_TEST "Enable the SMP placement and rebalancing probe (#323)" OFF)
+if(KOS_SMP_BALANCE_TEST)
+    target_compile_definitions(kernel_objs PRIVATE KOS_SMP_BALANCE_TEST)
+    target_include_directories(kernel_objs PRIVATE "${KOS_ROOT_DIR}/../tools/tests")
+endif()
 option(KOS_RING3_SMP_TEST "Enable the Ring 3 SMP scheduling probe" OFF)
 if(KOS_RING3_SMP_TEST)
     target_compile_definitions(kernel_objs PRIVATE KOS_RING3_SMP_TEST)
@@ -2149,6 +2154,14 @@ endif()
 if(KOS_RING3_ELF_TEST)
     add_custom_target(ring3-elf-test
         COMMAND python3 "${KOS_ROOT_DIR}/../tools/ring3_paging_test.py" "${ISO_OUT}" --elf
+        DEPENDS iso
+        USES_TERMINAL
+        VERBATIM)
+endif()
+
+if(KOS_SMP_BALANCE_TEST)
+    add_custom_target(smp-balance-test
+        COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/smp_balance_test.py" "${ISO_OUT}"
         DEPENDS iso
         USES_TERMINAL
         VERBATIM)

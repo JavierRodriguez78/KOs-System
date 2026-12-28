@@ -134,10 +134,13 @@ namespace kos {
             // Whether `cpu` will switch to `t` on a wake-up IPI
             bool WouldTake(uint32_t cpu, const Thread* t) const;
             // Choose the CPU for `t`; `creator` (the thread asking) is not
-            // counted. A ready thread goes by the loads now; one pinned
-            // for life (`for_life`, Ring 3 at start) by the live Ring 3
-            // threads pinned to each CPU. Lock held.
-            int32_t PlaceLocked(const Thread* t, const Thread* creator, bool for_life) const;
+            // counted. kWake: created or woken, by the loads now
+            // (placement::ChooseCpu). kRequeue: preempted, stays unless
+            // another CPU is less loaded (ChooseCpuToRequeue, #323). kLife:
+            // pinned for life (Ring 3 at start), by the live Ring 3 threads
+            // pinned to each CPU. Lock held.
+            enum class PlaceFor { kWake, kRequeue, kLife };
+            int32_t PlaceLocked(const Thread* t, const Thread* creator, PlaceFor why) const;
             uint32_t Lock();                // spinlock + interrupts off; returns EFLAGS
             void Unlock(uint32_t flags);
             void UnlockKeepIrqOff();
@@ -189,6 +192,10 @@ namespace kos {
             void Yield();                   // Voluntarily give up CPU
             void TerminateCurrentTask();
             void BlockCurrentTask();
+            // Block unless *word == value, checked under the scheduler's
+            // lock: a waker that stores `value` and then calls UnblockTask
+            // cannot be missed (#323)
+            void BlockCurrentTaskUnless(const volatile uint32_t* word, uint32_t value);
             void UnblockTask(uint32_t task_id);
 
             // Advanced thread control

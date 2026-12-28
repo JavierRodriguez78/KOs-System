@@ -88,7 +88,7 @@ takes the difference of two readings.
 | `stranded` | At the idle ticks: ready threads this CPU may not run, that is, work waiting for another CPU while this one has nothing to do |
 | `wake_local`, `wake_remote` | Threads this CPU made ready (woke, resumed) that may run on it, or must run elsewhere |
 | `ipi_sent`, `ipi_received` | Wake-up IPIs (vector `0x41`) |
-| `affinity_moves`, `handovers` | Threads that left the CPU for their affinity (kernel services moving to CPU 0), and free threads CPU 0 handed to an idle CPU |
+| `affinity_moves`, `handovers` | Threads that left the CPU for their affinity (kernel services moving to CPU 0), and free threads preempted on this CPU that were placed on a less loaded one (#323; before, free threads CPU 0 handed to an idle CPU) |
 | `placed` | Threads placed on this CPU (#322): free threads that were created or woke up, and Ring 3 programs placed at start (see [Placement](#placement)) |
 | `pinned_kernel`, `pinned_program`, `running`, `free_*` | A census at the reading: live threads only this CPU may run (kernel threads; threads of programs, with their own address space), what the CPU runs, and threads any CPU may run |
 
@@ -237,9 +237,11 @@ with interrupts disabled. Each CPU has its own current thread.
 - A CPU picks the best ready thread that its affinity allows (`cpu_affinity`
   is the CPU index or -1 for any).
 - CPU 0 leaves threads that may run anywhere to the other CPUs: while one
-  of them is idle, CPU 0 does not pick such a thread, and if it is running
-  one (back from a kernel service) it hands it over at its next tick.
-- Free threads that are created or wake up are placed (#322, below).
+  of them is idle, CPU 0 does not pick such a thread (unless it was placed
+  on CPU 0), and if it is running one (back from a kernel service) it
+  hands it over at its next tick.
+- Free threads that are created, wake up or are preempted are placed
+  (#322, #323, below).
 - A thread whose affinity no longer allows the CPU it is on yields
   (`Scheduler::SetCurrentAffinity`). Once off its stack (`FinishSwitch`),
   the CPU that should take it gets a wake-up IPI (vector `0x41`) instead of
@@ -280,8 +282,74 @@ important thread), instead of waiting for its next tick. That covers the
 wake-ups CPU 0's tick makes for sleeping threads. The same IPI goes to the
 CPU of a pinned thread that wakes up. While the chosen CPU is about to
 take the thread the others leave it; if that CPU is busy any CPU may run
-it, as before. A preempted thread going back gets no place: moving ready
-threads between busy CPUs is #323.
+it.
+
+### Rebalancing ready threads
+
+#323. There is still one set of ready queues: what was wrong was which
+thread a CPU picks and who is told, not the queue. Measured with the probe
+below, 4 vCPUs and 8 free threads, before: a thread that sleeps a tick
+between short bursts moved to another CPU at about 60 % of its wake-ups,
+and threads computing without pause at about 7 slices a second, all with
+the work done and no thread starved.
+
+- **Preempted threads.** At the end of its slice a free thread goes back
+  to the queue with no place, and the CPU it leaves places it once off its
+  stack (`FinishSwitch`): it stays there unless another CPU is strictly
+  less loaded (`placement::ChooseCpuToRequeue`, its own load not counted),
+  and that CPU gets the wake-up IPI if it will take it. After a move the
+  loads are level, so it does not bounce back. A rebalancing happens at
+  most once per slice and thread. Before, any CPU took it, and only CPU 0
+  told an idle CPU.
+- **Which thread a CPU picks.** Within a priority, a CPU takes its own
+  threads first, FIFO: pinned to it, placed on it, or placed nowhere. A
+  free thread placed on a CPU that is busy with something at least as
+  important is taken by another CPU only when that one has nothing of its
+  own at that priority: that is the rebalancing of ready work, done by a
+  CPU that would otherwise idle or run less important work. Priorities
+  come first as before; a running thread is never taken.
+- **Wake-ups at one tick.** CPU 0's tick wakes the sleeping threads that
+  are due in two rounds: first those whose placement is their last CPU,
+  then the others. One by one in list order, the second of two threads
+  that share a CPU took the CPU of a thread later in the list, which then
+  moved too.
+- **Woken on its own stack.** A thread woken while its CPU is still
+  switching off it was placed, but its CPU could not take it yet:
+  `FinishSwitch` sends that CPU the IPI again.
+- Excluded: pinned threads, running threads (`on_cpu`), and threads with
+  a kill or suspend pending (`FinishSwitch` handles those first).
+
+`BlockCurrentTaskUnless(word, value)` blocks the current thread unless
+`*word == value`, checked under the scheduler's lock, so a waker that
+stores the value and then calls `UnblockTask` cannot be missed (with
+`BlockCurrentTask` it can, if the wake comes between the check and the
+block).
+
+#### The probe
+
+`-DKOS_SMP_BALANCE_TEST=ON` builds `tools/tests/smp_balance_probe.hpp`
+into the boot; `make smp-balance-test` (`tools/smp_balance_test.py ISO
+[--runs N] [--json FILE]`) boots it with 1 and 4 vCPUs. Each phase runs
+2 × CPUs free kernel threads for 4 s: `burst` (a short computation, then
+sleep one tick), `ring` (a token passed round the threads, each blocked
+until it holds it) and `steady` (computation only). The checks: no unit
+lost from a thread's own non-atomic counter against an atomic total (a
+thread run on two CPUs at once loses some), every thread ended, none
+starved (in `burst` and `steady` the least served got at least a quarter
+of the most), every CPU made progress, and migrations per thread and
+second at most 4 (`burst`), 25 (`ring`) and 2 (`steady`).
+
+4 vCPUs, QEMU TCG, three runs each, 2026-12-28 (migrations in 4 s, 8
+threads; work varies ±15 % from run to run with the host's load):
+
+| Phase | Before: migrations | After: migrations | Least / most served |
+| --- | --- | --- | --- |
+| burst | 1921–1965 | 36–61 | 400 / 400 both |
+| ring | 60–97 | 63–212 | equal both (the ring serves in turn) |
+| steady | 241–245 | 2–8 | 0.73–0.83 before, 0.79–0.94 after |
+
+No unit lost and no thread stuck in any run, before or after; with 1 vCPU
+nothing migrates.
 
 Pinned threads are never moved. A Ring 3 program stays on one CPU (#107),
 so for it placement happens once: `UserElf::Start` with
