@@ -13,7 +13,12 @@ int cz_bench(cz_screen* s, cz_game* g) {
         const uint32_t t0 = kos_uptime_us();
         if (r == KOS_GFX_OK) r = kos_g3d_present(&s->ctx, s->window);
         present += kos_uptime_us() - t0;
-        if (r != KOS_GFX_OK) { printf("ceniza: bench: error %d\n", r); return 1; }
+        if (r != KOS_GFX_OK) {
+            if (r == KOS_GFX_E_DEVICE_LOST) s->device_lost = 1;
+            printf("ceniza: bench: error %d\n", r);
+            return 1;
+        }
+        ++s->presented;
         total += st.total_us;
         draw += st.draw_us;
         quads += st.world_quads + st.thing_quads + st.hud_quads;

@@ -7,13 +7,14 @@
 //   kcc-user --project -o /home/users/<UID>/ceniza.uelf ./ceniza.c
 //   run-kcc-user /home/users/<UID>/ceniza.uelf
 //
-//   ceniza                  320x240, the largest window of a Ring 3 program
-//   ceniza WIDTH HEIGHT     another size, from 160x120 to 320x240
+//   ceniza                  up to 640x480, bounded by the desktop work area
+//   ceniza WIDTH HEIGHT     another size, from 160x120 to 640x480
 //   --software, --hardware  only the CPU draws, or only the GPU. Without
 //                           them: the GPU when there is one, else the CPU
 //   --nosound, --nomusic    no sound at all, or no music
 //   -m FILE                 play another map (see game/level.h)
 //   --bench                 draw 200 frames from the start and print the times
+//   --log FILE              append a frame summary (only if explicitly requested)
 //
 // Keys (while the window has the focus):
 //   W S, Up Down       forward, back        A D          step aside

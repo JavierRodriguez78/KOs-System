@@ -1236,6 +1236,10 @@ foreach(demo IN ITEMS gfxtest gfxdemo cube3d)
     set(DEMO_EXTRA)
     set(DEMO_DEPS)
     if(demo STREQUAL "cube3d")
+        # Same protected syscall adapter as gputri and gpuscene. Without
+        # it backend.c's weak g3d_system_device() always returns NULL.
+        target_sources(cube3d_isolated PRIVATE ${KOS_ROOT_DIR}/libgfx3d/user_device.c)
+        target_compile_definitions(cube3d_isolated PRIVATE KOS_G3D_RING3_NATIVE)
         set(DEMO_EXTRA $<TARGET_OBJECTS:gfx3d>)
         set(DEMO_DEPS gfx3d ${DEMO_EXTRA})
     elseif(demo STREQUAL "gfxdemo")
@@ -1616,8 +1620,21 @@ add_custom_target(ceniza_tests
             ${CENIZA_MODULES} ${GFX3D_SOURCES}
             -lm -o ${CMAKE_BINARY_DIR}/ceniza_test
     COMMAND ${CMAKE_BINARY_DIR}/ceniza_test
+    COMMAND ${KOS_HOST_COMPILE} cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all
+            -I${KOS_ROOT_DIR}/tests/gfx3d/host -I${KOS_INCLUDE_DIR} -I${KOS_ROOT_DIR}/libgfx3d
+            -I${CENIZA_DIR}
+            ${KOS_ROOT_DIR}/tests/ceniza/test_screen.c
+            ${CENIZA_DIR}/app/options.c ${CENIZA_DIR}/app/screen.c ${CENIZA_DIR}/gfx/atlas.c
+            ${GFX3D_SOURCES}
+            -lm -o ${CMAKE_BINARY_DIR}/ceniza_screen_test
+    COMMAND ${CMAKE_BINARY_DIR}/ceniza_screen_test
     COMMENT "Building and running the ceniza host tests"
     VERBATIM)
+# Actual KCC compile and gameplay; optional VirGL profiles are invoked with
+# tools/ring3_ceniza_gpu_test.py ISO SEED virgl scanout on a suitable GL host.
+add_custom_target(ring3-ceniza-test
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_ceniza_gpu_test.py" "${ISO_OUT}" "${KOS_SEED}" cpu
+    DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 # Time zones of the desktop's clocks (kernel/docs/date_time.md)
 add_custom_target(time_tests
     COMMAND ${KOS_HOST_COMPILE} c++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all
@@ -2596,7 +2613,11 @@ add_custom_target(ring3-gpu-scene-test
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_gpu_scene_test.py" "${ISO_OUT}" "${KOS_SEED}"
     DEPENDS iso diskimg USES_TERMINAL
     VERBATIM)
+add_custom_target(ring3-cube3d-test
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_cube3d_test.py" "${ISO_OUT}" "${KOS_SEED}"
+    DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 add_custom_target(ring3-gpu-bin-test
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/tests/cube3d_link_test.py" "${CMAKE_NM}" "${CMAKE_CURRENT_BINARY_DIR}/cube3d-user.elf"
     COMMAND ${KOS_HOST_COMPILE} c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/virtio/test_nvidia_tu116_probe.cpp
             -o ${CMAKE_BINARY_DIR}/nvidia_tu116_probe_test
     COMMAND ${CMAKE_BINARY_DIR}/nvidia_tu116_probe_test

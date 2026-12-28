@@ -557,17 +557,25 @@ texel (6 with exact division, 112 with the texel bound).
 
 ## Demo: `cube3d`
 
-`kernel/application/cube3d.c` is an ELF32 program built with gcc that links
-the library (`add_app(cube3d GFX3D)`). It renders a textured cube in
-perspective and shows it with `kos_g3d_present`: it never touches the
-framebuffer. On the desktop, from a terminal:
+`kernel/application/cube3d.c` builds an ELF32 demo for the protected
+shell and a separate explicit legacy executable. The protected demo links
+`libgfx3d/user_device.c`, presenting through validated Ring 3 system calls,
+like `gputri` and `gpuscene`. It renders a textured cube in perspective and
+shows it with `kos_g3d_present`: it never touches the framebuffer.
+On the protected desktop, from a terminal:
 
 ```text
-root@kos:/# cube3d               # 320x240 window
-root@kos:/# cube3d 640 480       # any size from 64x64 to 640x480
-root@kos:/# cube3d --copy        # a 3D device's pixels copied back after each draw
-root@kos:/# cube3d 640 480 --bench 20 --log /home/gpu.txt
+root@kos:/# cube3d               # 320x240, auto: VirGL if ready, otherwise CPU
+root@kos:/# cube3d --hardware    # requires a ready 3D device
+root@kos:/# cube3d --software    # force CPU
+root@kos:/# cube3d 320 240 --bench 20 --log /home/users/0/gpu.txt
 ```
+
+The protected demo currently accepts dimensions from 64x64 to 320x240.
+It uses one device-owned frame or a presentation-time copy, not a readback
+after every individual draw. `--copy` therefore uses CPU in protected auto
+mode and fails in forced hardware mode. The explicit legacy demo retains
+its older 640x480 limit and per-draw readback option.
 
 `--bench SECONDS` spins on its own and quits after 2 s of warm-up plus that
 many seconds. `--log FILE` adds one line with the renderer and the times

@@ -70,7 +70,7 @@ static int cz_play(void) {
             }
         }
         if (quit) break;
-        if (r < 0) { printf("ceniza: event error %d\n", r); break; }
+        if (r < 0) { printf("ceniza: event error %d\n", r); failed = 1; break; }
 
         const uint32_t now = kos_uptime_ms();
         const float dt = (float)(now - last) / 1000.0f;
@@ -91,7 +91,9 @@ static int cz_play(void) {
         cz_sound_pump();
         const int32_t drawn = cz_render_frame(&g_screen.ctx, &g_game, &g_screen.atlas, &view, 0);
         cz_sound_pump();
-        if (cz_screen_show(&g_screen, drawn) != KOS_GFX_OK) { failed = 1; break; }
+        const int32_t shown = cz_screen_show(&g_screen, drawn);
+        if (shown == CZ_SCREEN_RETRY) continue;
+        if (shown != KOS_GFX_OK) { failed = 1; break; }
         ++frames;
         ++all_frames;
         if (now - fps_start >= 1000) {
@@ -122,5 +124,18 @@ int cz_run(int argc, char** argv) {
     const int code = o.bench ? cz_bench(&g_screen, &g_game) : cz_play();
     cz_sound_stop();
     cz_screen_close(&g_screen);
+    if (o.log) {
+        char line[128];
+        const int n = snprintf(line, sizeof line, "ceniza size=%ux%u renderer=%s frames=%u lost=%u code=%d\n",
+                               g_screen.width, g_screen.height, g_screen.renderer, g_screen.presented,
+                               g_screen.device_lost, code);
+        FILE* file = n > 0 && (uint32_t)n < sizeof line ? fopen(o.log, "a") : (FILE*)0;
+        int written = file && fwrite(line, 1, (uint32_t)n, file) == (uint32_t)n;
+        if (file) fclose(file);
+        if (!written) {
+            printf("ceniza: cannot write summary to %s\n", o.log);
+            return 1;
+        }
+    }
     return code;
 }

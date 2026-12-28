@@ -344,9 +344,14 @@ int main(void) {
                 break;
             }
             kos_printf("cube3d: 3D device lost, the CPU draws from now on\n");
-            draw_frame(w, h);
+            fr = draw_frame(w, h);
             t1 = kos_uptime_us();
-            kos_g3d_present(&g_ctx, win);
+            if (fr == KOS_GFX_OK) fr = kos_g3d_present(&g_ctx, win);
+        }
+        if (fr != KOS_GFX_OK) {
+            kos_printf("cube3d: frame failed (error %d)\n", fr);
+            lost = 1;
+            break;
         }
         present_us += kos_uptime_us() - t1;
         render_us += t1 - t0;
