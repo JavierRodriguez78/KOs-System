@@ -14,7 +14,9 @@ Its sources and its project are in `/home/examples/ceniza`
 ([`disk/home/examples/ceniza`](../../disk/home/examples/ceniza)). Open
 `ceniza.kcc` in the IDE and press **F9**: `kcc-user` compiles the game and
 the 3D renderer from source (about half a minute in QEMU), writes
-`/home/users/<UID>/ceniza.uelf` and runs it. From a terminal:
+`/home/users/<UID>/ceniza.uelf` and runs it. After updating the sources or libgfx3d, recompile with F9 or the
+commands below: an existing `ceniza.uelf` is not automatically replaced.
+From a terminal:
 
 ```
 cd /home/examples/ceniza
@@ -23,13 +25,19 @@ run-kcc-user /home/users/0/ceniza.uelf [OPTIONS]
 ```
 
 ```
-(no options)             320x240, the largest window of a Ring 3 program
-WIDTH HEIGHT             another size, from 160x120 to 320x240
+(no options)             up to 640x480, bounded by the desktop work area
+WIDTH HEIGHT             another size, from 160x120 to 640x480
 --software, --hardware   only the CPU draws, or only the GPU
 --nosound                no sound (--nomusic: effects without music)
 -m /home/mapa.txt        another map
 --bench                  draw 200 frames and print where the time goes
+--log FILE               append size, renderer, presented frames, lost flag and exit code
 ```
+
+The default opens a bounded maximized client (up to 640×480); the renderer uses the
+actual dimensions from the desktop's first resize event. Explicit sizes up to
+320×240 keep a normal window; larger ones use the same bounded maximized path.
+If the default large window cannot open, the game retries the original 320×240.
 
 It draws with the GPU when KOs has one that works (a virtio-gpu with VirGL:
 `make docker-run`, or QEMU with `-vga none -device virtio-vga-gl`), and with
@@ -37,6 +45,21 @@ the CPU otherwise; it prints which and why when it starts, and the title
 screen shows it. See [who draws](#who-draws). In QEMU the game is silent unless the machine has a
 sound card: configure with `-DKOS_AUDIO=pa` (or `pipewire`, `alsa`, `sdl`);
 without one it prints `ceniza: no sound card: playing in silence`.
+
+The protected 3D service caps each target at 640×480 (separate from the 2D
+ordinary-window size), retaining the two-context and existing system-wide
+GPU/window memory budgets. An optional log is written only through the user's
+normal file API, at the explicit path. A frame counts only after successful
+presentation; loss of the device is recorded even if automatic mode resumes
+on the CPU.
+
+For development, `cmake --build build --target ceniza_tests` runs the host
+sanitizer tests; `ring3-ceniza-test` compiles the game inside a disposable
+protected QEMU guest and verifies the default CPU fallback and explicit
+renderer/size choices. On a VirGL-capable host, the optional test
+`python3 tools/ring3_ceniza_gpu_test.py ISO SEED cpu virgl scanout` also
+exercises GPU copy-back and direct presentation with the same KCC-produced
+ELF. The reported host renderer name does not itself prove physical GPU use.
 
 ## Playing
 

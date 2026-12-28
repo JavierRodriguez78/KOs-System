@@ -249,8 +249,10 @@ Lo usa la copia de libgfx3d que kcc-user compila con el programa
   vértices, índices, una textura y una matriz. El kernel copia cada
   descriptor y comprueba todos los tamaños, índices y rangos de memoria
   antes de usarlos, aunque libgfx3d ya lo haya hecho.
-- Hasta dos contextos por proceso, de 320 × 240 como máximo, y ocho en todo
-  el sistema. Un handle ajeno, cerrado o de un dispositivo perdido da -5. El
+- Hasta dos contextos por proceso, de 640 × 480 como máximo, y ocho en todo
+  el sistema. El tamaño máximo de G3D_QUERY limita el ancho; G3D_OPEN
+  también comprueba el límite de altura de 480. Los tamaños superiores a
+  320 × 240 usan el ABI de ventana maximizada y sus cuotas de memoria. Un handle ajeno, cerrado o de un dispositivo perdido da -5. El
   recolector los libera al terminar, fallar o cancelar la tarea.
 - A diferencia de las demás, CLEAR, DRAW y PRESENT esperan a la GPU, con las
   IRQ locales enmascaradas y los límites de tiempo del controlador.

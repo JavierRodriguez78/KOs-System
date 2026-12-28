@@ -54,6 +54,10 @@ typedef int32_t kos_fx;                       /* 16.16: 0x00010000 is 1.0 */
 /* ---- Limits ------------------------------------------------------------- */
 
 #define KOS_G3D_MAX_SIZE      1024u    /* colour target width and height */
+/* Bounded Ring 3 targets for the protected 3D service. Large windows use
+   the existing maximized graphics ABI; these do not raise 2D window quotas. */
+#define KOS_USER_G3D_MAX_WIDTH   640u
+#define KOS_USER_G3D_MAX_HEIGHT  480u
 #define KOS_G3D_MAX_TEXTURE   1024u    /* texture width and height */
 #define KOS_G3D_MAX_VERTICES  65535u   /* vertices per draw call */
 

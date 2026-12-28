@@ -13,6 +13,7 @@ typedef struct cz_screen {
     kos_gfx_window_t window;
     uint32_t width, height;
     const char* renderer;       // "GPU" or "CPU"
+    uint32_t presented, device_lost;
     kos_g3d_texture_t atlas;    // painted by cz_screen_open
 } cz_screen;
 
@@ -21,8 +22,9 @@ int cz_screen_open(cz_screen* s, const cz_options* o);
 void cz_screen_close(cz_screen* s);
 
 // Shows the frame drawn in s->ctx. `drawn` is what cz_render_frame returned.
-// KOS_GFX_OK: also when the GPU was lost and the CPU goes on from the next
-// frame. Anything else (printed): the game cannot go on
+#define CZ_SCREEN_RETRY 1  // automatic GPU loss; no frame was presented
+// KOS_GFX_OK: frame presented. CZ_SCREEN_RETRY: CPU renders from the next
+// frame. Negative (printed): the game cannot go on
 int32_t cz_screen_show(cz_screen* s, int32_t drawn);
 
 #endif

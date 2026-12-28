@@ -45,7 +45,7 @@ bool PowerOfTwo(uint32_t n) { return n && n <= KOS_G3D_MAX_TEXTURE && !(n & (n -
 int32_t Query(uint32_t out) {
     g3d_device_status_t st{};
     dev::Get()->query(&st);
-    if (st.max_size > KOS_USER_GFX_WIDTH) st.max_size = KOS_USER_GFX_WIDTH;     // as its windows
+    if (st.max_size > KOS_USER_G3D_MAX_WIDTH) st.max_size = KOS_USER_G3D_MAX_WIDTH; // width ceiling; Open also checks height
     return u::CopyToUser(out, &st, sizeof(st), sizeof(st)) == u::Result::Ok ? KOS_SC_OK : KOS_SC_E_ADDRESS;
 }
 
@@ -54,7 +54,7 @@ int32_t Open(uint32_t address) {
     if (!Read(o, address)) return KOS_SC_E_ADDRESS;
     const kos_g3d_target_t& t = o.target;
     if (o.struct_size != sizeof(o) || (o.flags & ~G3D_OPEN_DEPTH) || !t.width || !t.height ||
-        t.width > KOS_USER_GFX_WIDTH || t.height > KOS_USER_GFX_HEIGHT || t.stride != t.width * 4u ||
+        t.width > KOS_USER_G3D_MAX_WIDTH || t.height > KOS_USER_G3D_MAX_HEIGHT || t.stride != t.width * 4u ||
         ((uint32_t)t.pixels & 3u)) return KOS_SC_E_ARGUMENT;
     if (u::CheckSpan((uint32_t)t.pixels, t.stride * t.height, true) != u::Result::Ok ||
         u::CheckWritable(address, sizeof(o)) != u::Result::Ok) return KOS_SC_E_ADDRESS;

@@ -193,10 +193,17 @@ compactas, máximos de 320×240 y dos ventanas por proceso. El compositor
 se encarga del foco y de liberar ventanas al terminar su propietario.
 
 `cube3d` conserva las opciones y controles habituales dentro de estos
-límites. Renderiza en buffers privados con `libgfx3d` por CPU; pedir
-`--hardware` falla sin cambiar de backend. No se asigna al proceso acceso
-al framebuffer global, MMIO o DMA. Los binarios `.elf` clásicos conservan
-su comportamiento en modo explícito LEGACY.
+límites. Enlaza el adaptador protegido `libgfx3d/user_device.c`, igual
+que `gputri` y `gpuscene`: en modo automático usa VirGL si está listo,
+`--software` fuerza CPU y `--hardware` exige un dispositivo 3D válido.
+Sin dispositivo, el automático vuelve a CPU y el forzado falla.
+El adaptador no admite read-back por cada draw (`--copy`): el modo
+automático vuelve a CPU y el forzado falla explícitamente. Si el dispositivo
+no lleva el escritorio, la presentación normal copia un frame por vez;
+con scanout VirGL usa una superficie del dispositivo.
+No se asigna al proceso acceso al framebuffer global, MMIO o DMA.
+Los binarios `.elf` clásicos conservan su comportamiento en modo explícito
+LEGACY.
 
 `ventana.kcc` y `cubo.kcc` en `/home/examples` compilan y ejecutan mediante
 F9 en el IDE gráfico protegido; también se pueden compilar con `kcc-user`
