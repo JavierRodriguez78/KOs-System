@@ -319,3 +319,14 @@ six QEMU TCG scenarios (text, foreign access denial and graphical CPU
 fallback at 1 and 4 vCPU), all passed and returned GPU resource counts
 to baseline. These guest tests cover existing paths, not native
 submission hardware. No physical GPU execution was attempted.
+
+Integration after #571 and #570: normal build and host simulators
+passed again. The first attempt of the existing 4-vCPU graphics probe
+missed the actual success marker when a concurrent `UI: window closed`
+log record split `gputri: closed cleanly`. The test now accepts only
+the complete Ring 3 success record, optionally reconstructing the
+single observed UI interruption; incomplete and error records remain
+rejected. Three host parser regressions and targeted graphical reruns
+at 1 and 4 vCPU passed, with all original visual, access and resource
+assertions unchanged. Text and foreign-access scenarios passed at
+both CPU counts on the integrated tree.

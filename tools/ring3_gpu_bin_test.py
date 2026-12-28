@@ -9,6 +9,27 @@ from shell_scrollback_test import (run, glyph_text_origin, FG, ROOT_PROMPT, TAB_
     focused_terminal_input, submit_terminal_command)
 
 
+_TRIANGLE_CLOSED = re.compile(r"gputri: closed cleanly frames=[0-9]+ \(Ring 3\)")
+_WINDOW_CLOSED = "UI: window closed"
+
+
+def triangle_closed(log):
+    """Require the complete success record; tolerate only the observed UI interleave."""
+    # A logger on another CPU may append its complete UI notification in
+    # the middle of the gputri printf. Keep all other records/line breaks
+    # intact; never concatenate arbitrary fragments or accept an unfinished
+    # line, a stopped-with-error record or a UI notification alone.
+    lines=log.split("\n")
+    for i,line in enumerate(lines[:-1]):
+        if _TRIANGLE_CLOSED.fullmatch(line):
+            return True
+        if line.endswith(_WINDOW_CLOSED) and i+1<len(lines)-1:
+            prefix=line[:-len(_WINDOW_CLOSED)]
+            if prefix and _TRIANGLE_CLOSED.fullmatch(prefix+lines[i+1]):
+                return True
+    return False
+
+
 def compute_gui(shot,type_text,key,log,first):
     for cmd in ("gpucompute","gpucompute memory","gpucompute model","gpucompute posted"):
         at=len(log())
@@ -148,7 +169,7 @@ int main(int argc,char** argv) {
                 prompt_text="root@kos:/home/examples# "
                 path_cols=tuple(range(len("root@kos:/home/"),len("root@kos:/home/examples")))
                 wait(ready,"GPU terminal examples prompt")
-            if marker:wait(lambda:marker in log()[at:],line,timeout)
+            if marker:wait(lambda:marker(log()[at:]) if callable(marker) else marker in log()[at:],line,timeout)
             return at
         def color(rgb,count=10):
             w,_,p=shot();needle=bytes.fromhex(rgb)*count;at=p.find(needle)
@@ -210,11 +231,11 @@ int main(int argc,char** argv) {
         assert color("36c8f2"),"other process changed the first triangle"
         during=inventory()
         if self.mode=="virgl":assert during[1]>before[1] and during[2]>before[2],(before,during)
-        gui_cmd("gputri "+("--hardware" if self.mode=="virgl" else "--software")+" --seconds 3","gputri: closed cleanly",45)
+        gui_cmd("gputri "+("--hardware" if self.mode=="virgl" else "--software")+" --seconds 3",triangle_closed,45)
         assert color("36c8f2"),"first triangle disappeared when second exited"
         px,py=wait(lambda:color("36c8f2"),"first triangle")
         click(px+5,py+1);at=len(log());key("esc")
-        wait(lambda:"gputri: closed cleanly" in log()[at:],"first triangle closed")
+        wait(lambda:triangle_closed(log()[at:]),"first triangle closed")
         wait(lambda:not color("36c8f2"),"clean window removal")
         # Return to second tab (or click the terminal) before collecting resources.
         click(tx+TAB_WIDTH+16,ty-10)
