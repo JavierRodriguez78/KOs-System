@@ -2586,6 +2586,7 @@ add_custom_target(ring3-gpu-bin-test
     COMMAND ${KOS_HOST_COMPILE} c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/virtio/test_nvidia_tu116_probe.cpp
             -o ${CMAKE_BINARY_DIR}/nvidia_tu116_probe_test
     COMMAND ${CMAKE_BINARY_DIR}/nvidia_tu116_probe_test
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/tests/nvidia_gsp_preflight_test.py"
     COMMAND ${KOS_HOST_COMPILE} c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/virtio/test_native_pci.cpp
             -o ${CMAKE_BINARY_DIR}/native_pci_test
     COMMAND ${CMAKE_BINARY_DIR}/native_pci_test

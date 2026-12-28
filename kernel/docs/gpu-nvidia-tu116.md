@@ -95,7 +95,8 @@ independent diagnostic output before loading any firmware. Do not copy
 Linux kernel modules or use proprietary user-space binaries as a KOs
 driver. No blob has been downloaded or selected here, and the GSP
 implementation (#308) remains blocked by native resource/identity and
-firmware validation.
+firmware validation. See [the #308 offline GSP provenance preflight](gpu-nvidia-gsp.md)
+for a pinned, non-executable reference catalog and the remaining gates.
 
 The #307 acceptance criterion is a real native read with unchanged
 console and no DMA/work. A synthetic decoder pass cannot satisfy it.
