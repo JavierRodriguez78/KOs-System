@@ -166,3 +166,74 @@ disposable images, not the physical disk. Native KOs boot and safe
 physical MMIO reads have **not** been demonstrated; #300 remains
 partially validated until these checks can be run on a safe physical
 test installation.
+
+## DMA and GPU buffers: preparatory contract (#301)
+
+Native DMA remains **disabled**. The PCI inventory and MMIO planning of
+#300 are not evidence of an isolated DMA requester. KOs i386 currently
+has no verified IOMMU domain allocator/platform adapter. GPU virtual
+address translation alone cannot establish that the PCI requester is
+unable to access unrelated host physical memory. Do not enable bus
+mastering, use an identity mapping, access GPU registers or allocate
+native VRAM on the strength of the simulation.
+
+The new kernel-internal `drivers/gpu/native_dma.hpp` contract keeps
+physical pinned RAM, bus-visible spans and device memory (VRAM) distinct.
+It can only allocate fresh, zeroed, exclusive kernel-owned RAM through a
+trusted adapter. It accepts a unique owner lifetime rather than a PID,
+opaque non-recycled buffer handles and typed device access direction.
+It initially limits each lease to 1 MiB, each owner to 4 MiB, all owners
+to 16 MiB and the broker to 16 leases; allocations are charged on
+4 KiB boundaries, while the usable length excludes the rounding padding.
+These are conservative development limits, not GPU capacity claims.
+The current non-PAE i386 physical allocator must stay below 4 GiB; bus
+addresses are independently constrained by the verified requester/domain
+limit, with no truncation or assumption that bus = physical.
+
+Admission requires an isolated, verified domain whose bus master is
+disabled. Each kernel address lookup/synchronization rechecks that
+preparatory authority. Requests for stale or other-owner handles are
+denied, and synchronization is constrained to the logical buffer bytes.
+The backend must implement correct cache maintenance/coherency and
+access direction; no user-supplied physical pointers or direct MMIO are
+accepted. A failed atomic map rolls back its pin. On release the adapter
+must prove no in-flight access, remove the translation and complete the
+required invalidation **before** scrub/unpin. A failed removal or
+coherency check quarantines the lease, retaining its quota and RAM;
+it is not usable or silently recycled. Revocation of an owner retires
+the domain and invalidates every owned lease. Reset of the broker
+attempts each case independently; the platform reset must additionally
+prevent new admission and retire unused domains as well. If quiescence
+cannot be proven, retain the quarantine rather than freeing memory.
+Owner lifetime values must never be reused.
+
+The adapter contract is deliberately not a hardware implementation:
+it requires a reviewed platform allocator with exclusive physical
+reservations and no forbidden aliases, requester/group isolation, IOVA
+allocation, invalidation and a fail-closed domain retirement primitive.
+On hardware without independently proven isolation do not submit
+untrusted work. The broker must be serialized by a future GPU manager,
+cannot be called from interrupts, and must outlive all leases (including
+quarantines). Queue/fence integration and safe device-loss recovery
+belong to #302, after #300 resource authority and #301 isolation have
+been physically validated. No production adapter, firmware, new
+syscall, Ring 3 DMA access or driver entry point has been introduced.
+
+The native DMA host simulator runs in the existing
+`ring3-gpu-bin-test` CI target, under ASan/UBSan, and covers invalid
+size/access/address, unverified/active requester rejection, high physical
+RAM versus a separately allowed high bus address, stale/foreign owners,
+logical sync bounds, separate quotas and slot exhaustion, atomic-map
+rollback, domain loss, failed unmap and failed retirement, retained
+quarantine and recovery/reuse. It demonstrates the policy and
+transaction semantics, **not** real IOMMU enforcement. #301 remains open
+for platform-specific isolation and physical evidence; CPU/VBE and
+existing virtio paths are unchanged.
+
+Local reference validation (28 December 2026): the normal ISO and FAT32
+seed build succeeded; the complete existing GPU binary target ran both
+native host simulators and the GPU command tests successfully. QEMU TCG
+passed all six existing GPU binary scenarios (text, foreign access denial
+and graphical CPU fallback, each at 1 and 4 vCPU), with resources returning
+to their initial counts. An independent i386 freestanding compilation
+of the broker also succeeded. No physical GPU DMA was attempted.
