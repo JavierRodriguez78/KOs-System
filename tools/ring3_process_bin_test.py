@@ -102,7 +102,7 @@ class Probe:
                 command(path, f"Own Ring 3 {label} | UID {uid} | count 1")
                 if not self.graphical:
                     pattern = (r"^([0-9a-f]+) " if name == "threads" else r"^") + \
-                              r"(2\d{9}) " + str(uid) + r" (\d+) running (\d+) " + name + r"$"
+                              r"(2\d{9}) " + str(uid) + r" (\d+) (?:any|mig|\d+) running (\d+) " + name + r"$"
                     match = re.search(pattern, screen(), re.M)
                     assert match, screen()
                     if name == "threads":
@@ -117,7 +117,7 @@ class Probe:
                 command(name + " invalid", f"Usage: {name}")
         if self.mode not in ("missing", "foreign") and not self.graphical:
             command("top -n 1", "Own Ring 3 processes | sample 1")
-            assert re.search(r"\n2\d{9} +(?:--|\d+) +\d+ +running +top\n", screen()), screen()
+            assert re.search(r"\n2\d{9} +(?:--|\d+) +\d+ +(?:any|mig|\d+) +running +top\n", screen()), screen()
 
 if __name__ == "__main__":
     iso, seed = [Path(p).resolve(strict=True) for p in sys.argv[1:]]

@@ -405,7 +405,7 @@ def run(iso, seed, cpus, io=False, net=False, adapter=False, isolated_elf=None, 
                             assert "KOs top | Ring 3" not in screen()
                             command("top -n 2 -d 1")
                             visible("Own Ring 3 processes | sample 2")
-                            wait(lambda: re.search(r"\n2\d{9} +\d+ +\d+ +running +top\n",
+                            wait(lambda: re.search(r"\n2\d{9} +\d+ +\d+ +(?:any|mig|\d+) +running +top\n",
                                                    screen().rsplit("sample 2", 1)[-1]),
                                  "numeric CPU delta for the isolated process", 12)
                             command("process_monitor_app -n 1")
