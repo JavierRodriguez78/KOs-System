@@ -122,6 +122,8 @@ int main(int argc,char** argv) {
             report=text_cmd("/bin/gpuinfo.uelf","inventory complete (Ring 3)")
             assert re.search(r"PCI display inventory: [1-9]\d* device", report),report
             assert "native MMIO/DMA not initialized" in report and "extents unknown" in report,report
+            assert "gfx3d probe=1x1 auto=CPU software=CPU hardware=unavailable" in report,report
+            assert "gfx3d auto reason=no 3D device" in report,report
             text_cmd("gputri","needs the graphical desktop")
             text_cmd("gpucompute","gpucompute: done backend=CPU closed=1 (Ring 3)")
             text_cmd("gpucompute --size 999","gpucompute: usage")
@@ -190,7 +192,14 @@ int main(int argc,char** argv) {
             m=re.search(r"gpuinfo: state=(\S+) contexts=(\d+) resources=(\d+) resource_kib=(\d+)",log()[off:])
             assert m,log()[off:]
             assert re.search(r"PCI display inventory: [1-9]\d* device", log()[off:]),log()[off:]
-            assert "native MMIO/DMA not initialized" in log()[off:],log()[off:]
+            report=log()[off:]
+            assert "native MMIO/DMA not initialized" in report,report
+            expected_modes=("auto=VirGL software=CPU hardware=VirGL" if self.mode=="virgl"
+                            else "auto=CPU software=CPU hardware=unavailable")
+            assert "gfx3d probe=1x1 "+expected_modes in report,report
+            reason=("3D device ready" if self.mode=="virgl" else
+                    "device only displays (no 3D)" if self.mode=="display" else "no 3D device")
+            assert "gfx3d auto reason="+reason in report,report
             wait(ready,"GPU inventory prompt returned")
             return m[1],int(m[2]),int(m[3]),int(m[4])
         if self.mode=="kcc":

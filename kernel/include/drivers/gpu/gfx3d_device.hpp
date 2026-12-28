@@ -15,6 +15,9 @@ const g3d_device* Get();
 // Offers it to the kernel's copy of libgfx3d and logs what programs will
 // use. Once, after the virtio-gpu driver started (or did not)
 void Install();
+// Same selector as libgfx3d, evaluated for a nominal 1x1 target.
+// Diagnostic only: no context creation, device commands or native access.
+void DescribeSelection(void (*sink)(void*, const char*), void* ctx);
 // For isolated programs (lib/user_gfx3d.cpp): the contexts the calling
 // program has open, and whether a handle is one of them and still works
 enum class Own { None, Lost, Ok };

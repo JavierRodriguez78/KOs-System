@@ -202,6 +202,28 @@ uint32_t FrontLocked(uint32_t handle) { return g_table.Front(handle); }
 
 Frames GetFrames() { return g_frames; }
 
+void DescribeSelection(void (*sink)(void*, const char*), void* ctx) {
+    g3d_device_status_t st{};
+    Query(&st);
+    const kos_g3d_target_t probe = { nullptr, 1, 1, 4 };
+    uint32_t auto_reason = 0, software_reason = 0, hardware_reason = 0;
+    const auto automatic = g3d_select(KOS_G3D_MODE_AUTO, &st, G3D_DEVICE_INTERFACE, &probe, &auto_reason);
+    const auto software = g3d_select(KOS_G3D_MODE_SOFTWARE, &st, G3D_DEVICE_INTERFACE, &probe, &software_reason);
+    const auto hardware = g3d_select(KOS_G3D_MODE_HARDWARE, &st, G3D_DEVICE_INTERFACE, &probe, &hardware_reason);
+    const auto name = [](uint32_t selected) {
+        return selected == KOS_G3D_BACKEND_DEVICE ? "VirGL" :
+               selected == KOS_G3D_BACKEND_CPU ? "CPU" : "unavailable";
+    };
+    char line[180];
+    kos::sys::snprintf(line, sizeof line, "gpuinfo: gfx3d probe=1x1 auto=%s software=%s hardware=%s",
+                       name(automatic), name(software), name(hardware));
+    sink(ctx, line);
+    kos::sys::snprintf(line, sizeof line, "gpuinfo: gfx3d auto reason=%s; device=%s max_side=%u caps=%x",
+                       kos_g3d_reason_text(auto_reason), st.name[0] ? st.name : "none",
+                       st.max_size, st.caps);
+    sink(ctx, line);
+}
+
 void Install() {
     g3d_set_device(&g_device);
     g3d_device_status_t st;
