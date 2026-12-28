@@ -110,8 +110,9 @@ root, fixed catalog and denial through the real CLI with absent firmware.
   console is available, or any of the preceding conditions is missing,
   stop. Do not claim GSP alive because a simulator or digest test passed.
 
-#308 remains open. #309 channel/transfer and #310 rendering are dependent
-on real GSP and isolated DMA acceptance. CPU and VirGL stay unchanged.
+#308 remains open. [#309 channel/transfer preparation](gpu-nvidia-channel.md)
+and #310 rendering are dependent on real GSP and isolated DMA acceptance.
+CPU and VirGL stay unchanged.
 
 ## Local evidence (28 December 2026)
 
