@@ -224,7 +224,7 @@ extern "C" void kernelMain(const void* multiboot_structure, uint32_t multiboot_m
     uint32_t memLowerKB = mb.MemLowerKB(), memUpperKB = mb.MemUpperKB();
 
     // Initialize core subsystems (PMM, paging, heap, scheduler, pipe manager, thread manager)
-    kos::kernel::InitCore(&interrupts, memLowerKB, memUpperKB, &kernel_start, &kernel_end, multiboot_structure);
+    kos::kernel::InitCore(&interrupts, memLowerKB, memUpperKB, &kernel_start, &kernel_end, multiboot_structure, multiboot_magic);
     boot.Advance(BootStage::MemoryInit);
 
     // Ensure kernel mouse handlers are constructed before we create the MouseDriver

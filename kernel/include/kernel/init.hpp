@@ -18,6 +18,6 @@ namespace kos {
         void InitCore(arch::x86::hardware::interrupts::InterruptManager* interrupts,
               kos::common::uint32_t memLowerKB, kos::common::uint32_t memUpperKB,
               const void* kernel_start, const void* kernel_end,
-              const void* multiboot_structure);
+              const void* multiboot_structure, kos::common::uint32_t multiboot_magic);
     }
 }

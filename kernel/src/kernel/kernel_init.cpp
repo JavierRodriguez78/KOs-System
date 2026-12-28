@@ -29,11 +29,11 @@ namespace kos {
         void InitCore(arch::x86::hardware::interrupts::InterruptManager* interrupts,
               uint32_t memLowerKB, uint32_t memUpperKB,
               const void* kernel_start, const void* kernel_end,
-              const void* multiboot_structure)
+              const void* multiboot_structure, uint32_t multiboot_magic)
         {
             Logger::LogStatus("Initializing core subsystems (PMM/Paging/Heap)", true);
 
-            kos::memory::PMM::Init(memLowerKB, memUpperKB, (phys_addr_t)kernel_start, (phys_addr_t)kernel_end, multiboot_structure);
+            kos::memory::PMM::Init(memLowerKB, memUpperKB, (phys_addr_t)kernel_start, (phys_addr_t)kernel_end, multiboot_structure, multiboot_magic);
             Logger::LogStatus("PMM initialized", true);
 
             kos::memory::Paging::Init((phys_addr_t)kernel_start, (phys_addr_t)kernel_end);

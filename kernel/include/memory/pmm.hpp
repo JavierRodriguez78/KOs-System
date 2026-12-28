@@ -13,11 +13,15 @@ namespace kos {
         class PMM {
             public:
     
-                // Initialize allocator with total memory size in bytes and the memory map from multiboot (optional)
-                // If mmap is null or not used, we assume a contiguous region [1MiB, totalBytes)
+                // Initialize the allocator with the boot memory limit and MB1/MB2 map.
+                // Absent map retains legacy compatibility, never MMIO authority.
                 static void Init(uint32_t memLowerKB, uint32_t memUpperKB,
                      phys_addr_t kernelStart, phys_addr_t kernelEnd,
-                     const void* multibootInfo /*opaque, v1*/);
+                     const void* multibootInfo, uint32_t multibootMagic);
+                // Negative result is only exclusion of firmware-described RAM;
+                // never evidence of PCI resource ownership or BAR extent.
+                static bool FirmwareMapAvailable();
+                static bool FirmwareRamOverlap(uint64_t base, uint64_t bytes);
 
                 // Allocate one 4KiB frame; returns physical address or 0 on failure
                 static phys_addr_t AllocFrame();
