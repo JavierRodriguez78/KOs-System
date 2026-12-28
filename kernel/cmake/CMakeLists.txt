@@ -2642,6 +2642,7 @@ add_custom_target(ring3-cpumodel-test
     DEPENDS iso diskimg
     VERBATIM)
 add_custom_target(ring3-cpuload-test
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/tests/cpuload_windows_test.py"
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_cpuload_test.py" "${ISO_OUT}" "${KOS_SEED}"
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 

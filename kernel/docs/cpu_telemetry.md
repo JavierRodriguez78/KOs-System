@@ -101,9 +101,9 @@ time.
   which the sampler empties once a second. Neither side waits for the
   other.
 - **`cpuload THREADS SECONDS [BURST] [fg]`** launches verified Ring 3 workers
-  from `/bin/cpuload.uelf`, each pinned round-robin to an online CPU at normal
-  priority, and returns to the shell. The kernel grants only the fixed workload
-  role, not the ability to create arbitrary threads. At most 16 load workers
+  from `/bin/cpuload.uelf`, each placed on an online CPU at normal priority
+  and free to migrate at user-mode boundaries (#324), and returns to the
+  shell. The kernel grants only the fixed workload role, not the ability to create arbitrary threads. At most 16 load workers
   globally; 1–3600 seconds, burst 0–600 seconds. Invalid arguments are rejected.
   The default is background (subject to `cpuquota`); `fg` means quota-exempt,
   not a blocking terminal command. Each repeats 20,000 integer steps and a
@@ -132,6 +132,8 @@ must still fit in the size it is aligned to (`nm -S`).
 
 `ring3-cpuload-test` validates the installed worker, argument bounds, UID scope,
 second-tab progress, memory reclamation, cancellation and natural expiry on 1/4 vCPU.
+It also requires actual background ticks on every online CPU over six distinct
+telemetry windows, rather than one worker per core in a single process listing.
 
 ```sh
 cmake --build build --target cpu-telemetry-test        # 2 vCPU; --cpus N for others

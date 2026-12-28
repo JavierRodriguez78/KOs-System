@@ -7,6 +7,31 @@ from account_test_helpers import switch_account
 from context_menu_test import wait
 from shell_scrollback_test import FG,glyph_text_origin,run
 from ring3_net_gui_tabs import ProgressTabs
+from ring3_cpustat_bin_test import completed_serial_lines,snapshot_rows
+
+def check_load_windows(aggregates,cores,cpus,count):
+    """Check distinct measured windows, not the last CPU reported by ps."""
+    assert len(aggregates)==count and len(cores)==count*cpus,(aggregates,cores)
+    seqs=[int(row["seq"]) for row in aggregates]
+    assert seqs==list(range(seqs[0],seqs[0]+count)),seqs
+    background=[0]*cpus
+    units=0
+    for row in aggregates:
+        assert int(row["cpus"])==cpus,row
+        group=[c for c in cores if c["seq"]==row["seq"]]
+        assert len(group)==cpus and {int(c["cpu"]) for c in group}==set(range(cpus)),group
+        assert all(c["state"]=="online" for c in group),group
+        valid=[c for c in group if "busy" in c]
+        assert sum(int(c["busy"])+int(c["idle"]) for c in valid)==int(row["ticks"]), (row,group)
+        assert sum(int(c["bg"]) for c in valid)==int(row["bg_ticks"]),(row,group)
+        units+=int(row["bg_units"])
+        for c in valid:
+            bg,busy,idle=int(c["bg"]),int(c["busy"]),int(c["idle"])
+            assert 0<=bg<=busy and idle>=0 and busy+idle>0,c
+            background[int(c["cpu"])]+=bg
+    assert units>0,aggregates
+    assert all(ticks>0 for ticks in background),background
+    return background
 
 class Probe:
     def __init__(self,mode,graphical=False):
@@ -92,19 +117,27 @@ int main(void) {
             def count(n,uid=0):cmd("ps",f"Own Ring 3 processes | UID {uid} | count {n}")
             count(1);before=memory()
             cmd(f"/bin/cpuload.uelf {cpus} 90",f"cpuload: {cpus} background threads for 90 s")
-            # One worker per CPU. They may move between CPUs (#324): `ps`
-            # itself runs on CPU 0 and can catch one in the middle of a move
-            for attempt in range(3):
-                count(cpus+1)
-                rows=re.findall(r"^2\d{9} 0 (\d+) (?:ready|running|waiting|sleeping) (\d+) cpuload$",screen(),re.M)
-                assert len(rows)==cpus and all(int(c)<cpus for c,_ in rows),screen()
-                if {int(c) for c,_ in rows}==set(range(cpus)):break
-                time.sleep(1)
-            else:raise AssertionError(screen())
+            # #324 workers may migrate at user boundaries. A ps snapshot
+            # shows current/last placement, not CPU utilization over time.
+            count(cpus+1)
+            snapshot=screen()
+            rows=re.findall(r"^(2\d{9}) 0 (\d+) (?:ready|running|waiting|sleeping) (\d+) cpuload$",snapshot,re.M)
+            assert len(rows)==cpus and len({pid for pid,_,_ in rows})==cpus,snapshot
+            assert all(0<=int(c)<cpus for _,c,_ in rows),snapshot
             during=memory();assert during<before,(before,during)
-            time.sleep(2);offset=len(self.serial.read_text(errors="replace"))
-            cmd("cpustat 1","cpustat:")
-            rows=self.serial.read_text(errors="replace")[offset:];assert re.search(r"bg_units=[1-9]\d*",rows),rows
+            # Only cpuload marks background threads. All cores must actually
+            # execute background work in the bounded history, with coherent
+            # aggregate/core counters and positive work units. No fixed
+            # assignment is required and a missing/idle core still fails.
+            samples=6
+            time.sleep(samples+1)
+            offset=len(completed_serial_lines(self.serial))
+            cmd(f"cpustat {samples}","cpustat:")
+            aggregates,cores=wait(lambda:snapshot_rows(
+                completed_serial_lines(self.serial),offset,samples,cpus),
+                "complete load telemetry",20)
+            background=check_load_windows(aggregates,cores,cpus,samples)
+            print(f"CPU load background ticks by core: {background}",flush=True)
             cmd("cpuload stop",f"stopped {cpus} Ring 3 workers")
             time.sleep(1.3);count(1);after=memory();assert after>=before-4,(before,during,after)
             cmd("cpuload 1 100 fg","1 foreground threads for 100 s");count(2)

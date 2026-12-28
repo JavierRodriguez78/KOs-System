@@ -119,8 +119,10 @@ free again afterwards. Their computation stays on any CPU.
 
 ## Checked
 
-- Explicit affinities unchanged: `ring3_cpuload_test.py` (one worker per
-  CPU), `ring3-smpbench-test`, `ring3-runuser-test` (probes on the last
-  CPU) and `ring3-smp-test` (#107: CR3, TLB and lifecycle on several
-  CPUs).
+- Explicit affinities unchanged: `ring3-smpbench-test`,
+  `ring3-runuser-test` (probes on the last CPU) and `ring3-smp-test`
+  (#107: CR3, TLB and lifecycle on several CPUs).
+- Migratable workers: `ring3_cpuload_test.py` checks worker count and
+  actual background execution on every CPU over a bounded telemetry
+  window, not a fixed placement in one process listing.
 - No placement changed: `smp_baseline.py` gives the same census.
