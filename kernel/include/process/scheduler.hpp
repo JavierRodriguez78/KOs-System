@@ -89,6 +89,7 @@ namespace kos {
                 bool web_render_request = false; // the browser asked for a new renderer (web_ipc::Pump)
                 kos_gpu_compute_reply_t gpu_compute_reply{};
                 uint32_t output_size = 0, exit_ticks = 0;
+                uint32_t exit_migrations = 0, exit_cpu_mask = 0;   // #324
                 uint32_t end_tick = 0;   // PIT tick from which it could run no more (0: still could)
                 char output[kUserConsoleCapacity]{};
                 UserFaultStatus fault{};
@@ -145,6 +146,9 @@ namespace kos {
             void Unlock(uint32_t flags);
             void UnlockKeepIrqOff();
             uint32_t Preempt(uint32_t cpu, uint32_t esp);
+            // `t` starts running on `cpu`: last CPU, migrations, and the
+            // pin of a migratable Ring 3 thread (#324). Lock held.
+            void NoteRunLocked(Thread* t, uint32_t cpu);
             bool RemoveFromReadyQueues(Thread* task);
             bool RemoveFromSleeping(Thread* task);
             void UnlinkFromAll(Thread* task);
@@ -241,7 +245,8 @@ namespace kos {
             uint32_t OnUserExit(uint32_t esp, uint8_t code);
             bool TakeUserExit(uint32_t child, uint8_t& code, char* output,
                               uint32_t capacity, uint32_t& written, uint8_t* cpu = nullptr,
-                              uint32_t* ticks = nullptr);
+                              uint32_t* ticks = nullptr, uint32_t* migrations = nullptr,
+                              uint32_t* cpu_mask = nullptr);
             ChildWait WaitUser(uint32_t child, uint32_t timeout_ticks, char* output,
                                uint32_t capacity, ChildStatus& status,
                                UserOutputSink sink = nullptr, void* sink_ctx = nullptr,

@@ -364,6 +364,12 @@ if(KOS_RING3_ELF_TEST)
     target_include_directories(kernel_objs PRIVATE "${ELF_TEST_SRC}")
     target_sources(kernel_objs PRIVATE "${ELF_EMBED_SOURCE}")
 endif()
+option(KOS_RING3_MIGRATE_TEST "Enable the Ring 3 migration probe (#324)" OFF)
+if(KOS_RING3_MIGRATE_TEST)
+    target_compile_definitions(kernel_objs PRIVATE KOS_RING3_MIGRATE_TEST)
+    target_include_directories(kernel_objs PRIVATE "${KOS_ROOT_DIR}/../tools/tests")
+    target_sources(kernel_objs PRIVATE "${KOS_ROOT_DIR}/../tools/tests/ring3_migrate_probe.S")
+endif()
 option(KOS_SMP_BALANCE_TEST "Enable the SMP placement and rebalancing probe (#323)" OFF)
 if(KOS_SMP_BALANCE_TEST)
     target_compile_definitions(kernel_objs PRIVATE KOS_SMP_BALANCE_TEST)
@@ -2159,6 +2165,14 @@ if(KOS_RING3_ELF_TEST)
         VERBATIM)
 endif()
 
+if(KOS_RING3_MIGRATE_TEST)
+    add_custom_target(ring3-migrate-test
+        COMMAND python3 "${KOS_ROOT_DIR}/../tools/ring3_paging_test.py" "${ISO_OUT}" --migrate
+        DEPENDS iso
+        USES_TERMINAL
+        VERBATIM)
+endif()
+
 if(KOS_SMP_BALANCE_TEST)
     add_custom_target(smp-balance-test
         COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/smp_balance_test.py" "${ISO_OUT}"
@@ -2628,6 +2642,7 @@ add_custom_target(ring3-cpumodel-test
     DEPENDS iso diskimg
     VERBATIM)
 add_custom_target(ring3-cpuload-test
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/tests/cpuload_windows_test.py"
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_cpuload_test.py" "${ISO_OUT}" "${KOS_SEED}"
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 

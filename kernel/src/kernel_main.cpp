@@ -15,6 +15,9 @@
 #ifdef KOS_SMP_BALANCE_TEST
 #include "smp_balance_probe.hpp"
 #endif
+#ifdef KOS_RING3_MIGRATE_TEST
+#include "ring3_migrate_probe.hpp"
+#endif
 #ifdef KOS_RING3_ELF_TEST
 #include "ring3_elf_probe.hpp"
 #endif
@@ -294,6 +297,9 @@ extern "C" void kernelMain(const void* multiboot_structure, uint32_t multiboot_m
 #endif
 #ifdef KOS_SMP_BALANCE_TEST
     smp_balance_probe::RunAll();
+#endif
+#ifdef KOS_RING3_MIGRATE_TEST
+    RunRing3MigrateProbe();
 #endif
 #ifdef KOS_RING3_PROCESS_TEST
     RunRing3ProcessProbe();

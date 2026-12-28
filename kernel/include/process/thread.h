@@ -90,6 +90,13 @@ namespace kos {
             // last_cpu means nothing)
             int8_t placed_cpu = -1;
             bool has_run = false;
+            // Ring 3 migration (#324), opt-in (affinity::kMigrate): pinned
+            // to the CPU it runs on while it runs; at a switch it stays
+            // pinned there if its saved context is in the kernel (inside a
+            // syscall), and is free for any CPU if it is in user mode.
+            bool migratable = false;
+            uint16_t migrations = 0;        // runs on another CPU than the last one
+            uint16_t cpu_mask = 0;          // CPUs it has run on (bit per CPU)
             
             // Constructors
             Thread();
