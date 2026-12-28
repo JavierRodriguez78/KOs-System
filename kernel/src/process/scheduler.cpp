@@ -1,4 +1,5 @@
 #include <process/affinity.hpp>
+#include <process/placement.hpp>
 #include <kos/user_ipinfo.h>
 #include <arch/x86/hardware/interrupts/interrupt_frame.hpp>
 #include <arch/x86/memory/tss.hpp>
@@ -132,7 +133,8 @@ Thread* Scheduler::CreateTask(void* entry_point, uint32_t stack_size, ThreadPrio
 uint32_t Scheduler::CreateUserTask(uint32_t pd, uint32_t ip, uint32_t user_top,
                                   const char* name, bool grant_console, uint32_t cpu,
                                   const UserProcessContext* context) {
-    if (!smp::g_percpu_ready || cpu >= smp::OnlineCount() || !smp::g_cpus[cpu].online ||
+    const bool place = cpu == affinity::kPlaceAtStart;
+    if (!smp::g_percpu_ready || (!place && (cpu >= smp::OnlineCount() || !smp::g_cpus[cpu].online)) ||
         !Paging::WriteProtectionEnabled())
         return 0;
     UserProcessContext inherited{};
@@ -184,7 +186,7 @@ uint32_t Scheduler::CreateUserTask(uint32_t pd, uint32_t ip, uint32_t user_top,
         return 0;
     }
     task->SetName(name);
-    task->cpu_affinity = static_cast<int8_t>(cpu);
+    if (!place) task->cpu_affinity = static_cast<int8_t>(cpu);
     auto& c = task->context;
     c.eip = ip;
     c.esp = user_top;
@@ -218,6 +220,14 @@ uint32_t Scheduler::CreateUserTask(uint32_t pd, uint32_t ip, uint32_t user_top,
     }
     task->page_dir = pd;
     task->background = inherited.load_duration && inherited.load_background;
+    // Placement at start (#322): pinned for life to the CPU chosen now; the
+    // parent creating it is not counted as load
+    if (place) {
+        const int32_t chosen = PlaceLocked(task, parent, true);
+        cpu = chosen < 0 ? 0u : (uint32_t)chosen;
+        task->cpu_affinity = static_cast<int8_t>(cpu);
+        ++cpu_counters[cpu].placed;
+    }
     slot->parent = parent->task_id;
     slot->child = task->task_id;
     slot->console = grant_console;
@@ -241,6 +251,7 @@ void Scheduler::AdoptCurrentContext(Thread* boot_thread, uint32_t cpu) {
     boot_thread->state = TASK_RUNNING;
     boot_thread->next = nullptr;
     boot_thread->on_cpu = 1;
+    boot_thread->has_run = true;
     boot_thread->last_cpu = (uint8_t)cpu;
     boot_thread->all_next = all_tasks;
     all_tasks = boot_thread;
@@ -260,6 +271,18 @@ void Scheduler::AddToReadyQueue(Thread* task) {
         if (CanRunOn(task, cpu)) ++cpu_counters[cpu].wake_local;
         else ++cpu_counters[cpu].wake_remote;
     }
+    // Placement (#322). A free thread that is created or wakes up gets the
+    // CPU process/placement.hpp chooses; a preempted one going back has no
+    // place, so any CPU takes it as before (rebalancing is #323).
+    task->placed_cpu = -1;
+    int32_t target = -1;
+    if (was != TASK_RUNNING && smp::g_percpu_ready && smp::OnlineCount() > 1) {
+        if (task->cpu_affinity < 0) {
+            target = PlaceLocked(task, nullptr, false);
+            task->placed_cpu = (int8_t)target;
+            if (target >= 0) ++cpu_counters[target].placed;
+        } else target = task->cpu_affinity;
+    }
     task->state = TASK_READY;
     task->next = nullptr;
     int priority = (int)task->priority;
@@ -270,6 +293,51 @@ void Scheduler::AddToReadyQueue(Thread* task) {
         ready_queue_tails[priority]->next = task;
         ready_queue_tails[priority] = task;
     }
+    // Tell that CPU now if it will take the thread, instead of leaving it to
+    // its next tick (a wake-up made by CPU 0's tick, a thread created
+    // elsewhere). SendWake skips this CPU; the IPI waits for the lock.
+    if (target >= 0 && WouldTake((uint32_t)target, task)) smp::SendWake((uint32_t)target);
+}
+
+bool Scheduler::WouldTake(uint32_t cpu, const Thread* t) const {
+    if (cpu >= smp::OnlineCount() || !smp::g_cpus[cpu].online) return false;
+    const Thread* cur = current_task[cpu];
+    return !cur || cur == smp::g_cpus[cpu].idle || (int)t->priority < (int)cur->priority;
+}
+
+bool Scheduler::LeaveForPlacedCpu(const Thread* t, uint32_t cpu) const {
+    return t->cpu_affinity < 0 && t->placed_cpu >= 0 && (uint32_t)t->placed_cpu != cpu &&
+           WouldTake((uint32_t)t->placed_cpu, t);
+}
+
+int32_t Scheduler::PlaceLocked(const Thread* t, const Thread* creator, bool for_life) const {
+    uint32_t load[placement::kMaxCpus] = {};
+    uint32_t online = 0;
+    const uint32_t n = smp::OnlineCount();
+    for (uint32_t cpu = 0; cpu < n && cpu < placement::kMaxCpus; ++cpu)
+        if (smp::g_cpus[cpu].online) online |= 1u << cpu;
+    if (for_life) {
+        // A Ring 3 program keeps the CPU for its whole life: what runs or
+        // waits this instant says little (a CPU 0 service that is ready for
+        // a millisecond). Count the live Ring 3 threads pinned to each CPU.
+        for (const Thread* r = all_tasks; r; r = r->all_next)
+            if (r != t && r != creator && r->state != TASK_TERMINATED && user_context(r) &&
+                r->cpu_affinity >= 0 && (uint32_t)r->cpu_affinity < placement::kMaxCpus)
+                ++load[r->cpu_affinity];
+        return placement::ChooseCpu(load, online, placement::kNoLastCpu);
+    }
+    for (uint32_t cpu = 0; cpu < n && cpu < placement::kMaxCpus; ++cpu) {
+        if (!smp::g_cpus[cpu].online) continue;
+        const Thread* cur = current_task[cpu];
+        if (cur && cur != smp::g_cpus[cpu].idle && cur != creator && cur != t) load[cpu] = 1;
+    }
+    for (int priority = 0; priority < 5; priority++)
+        for (const Thread* r = ready_queues[priority]; r; r = r->next) {
+            if (r == t || r == creator || r->priority == PRIORITY_IDLE) continue;
+            const int32_t home = r->cpu_affinity >= 0 ? r->cpu_affinity : r->placed_cpu;
+            if (home >= 0 && (uint32_t)home < placement::kMaxCpus) ++load[home];
+        }
+    return placement::ChooseCpu(load, online, t->has_run ? (int32_t)t->last_cpu : placement::kNoLastCpu);
 }
 
 // Best queued task this CPU may run now (FIFO within a priority).
@@ -282,7 +350,8 @@ Thread* Scheduler::PeekHighestPriorityTask(Thread* exclude, uint32_t cpu) const 
     for (int priority = 0; priority < 5; priority++) {
         for (Thread* t = ready_queues[priority]; t; t = t->next) {
             if (t->background && throttled) continue;          // background budget spent (#78)
-            if (t != exclude && !t->on_cpu && CanRunOn(t, cpu) && !LeaveForOtherCpu(t, cpu)) return t;
+            if (t != exclude && !t->on_cpu && CanRunOn(t, cpu) && !LeaveForOtherCpu(t, cpu) &&
+                !LeaveForPlacedCpu(t, cpu)) return t;
         }
     }
     return nullptr;
@@ -346,6 +415,7 @@ void Scheduler::ReadSchedStats(kos_sched_stats& out) {
         o.wake_local = k.wake_local; o.wake_remote = k.wake_remote;
         o.ipi_sent = smp::g_idle_clock[cpu].ipi_sent; o.ipi_received = k.ipi_received;
         o.affinity_moves = k.affinity_moves; o.handovers = k.handovers;
+        o.placed = k.placed;
         const Thread* t = current_task[cpu];
         if (!t || t == c.idle) o.running = KOS_SCHED_RUN_IDLE;
         else if (t->cpu_affinity >= 0)
@@ -489,6 +559,7 @@ uint32_t Scheduler::SwitchTo(Thread* next, uint32_t esp, uint32_t cpu) {
     smp::SetEntryThread(next);
     next->state = TASK_RUNNING;
     next->on_cpu = 1;
+    next->has_run = true;
     next->last_cpu = (uint8_t)cpu;
     SetSliceFor(next);
     smp::SyncTlb(smp::g_cpus[cpu]);
@@ -501,7 +572,9 @@ bool Scheduler::StartReaper() {
     // Bootstrap before exposing any user task to the shell.
     if (reaper_tid) return true;
     // Frees stacks and address spaces; FinishSwitch on any CPU queues them.
-    // Kept on CPU 0 until #322 checks the teardown paths off it.
+    // Stays on CPU 0 (checked in #322): a program's teardown calls the
+    // window manager, audio and the network stack (ping, DNS, TCP
+    // mailboxes), all CPU 0 services.
     auto* task = CreateTask((void*)&Scheduler::ReaperEntry, 16384, PRIORITY_HIGH,
                             "process-reaper", nullptr, affinity::kCpu0, false);
     if (!task) return false;
@@ -710,6 +783,7 @@ uint32_t Scheduler::OnYieldInterrupt(uint32_t esp) {
                     smp::SetEntryThread(n);
                     n->state = TASK_RUNNING;
                     n->on_cpu = 1;
+                    n->has_run = true;
                     n->last_cpu = (uint8_t)cpu;
                     SetSliceFor(n);
                     smp::SyncTlb(smp::g_cpus[cpu]);

@@ -1062,7 +1062,9 @@ static int32_t run_cpu_load(const kos::lib::system_bin::Entry& entry,int32_t arg
     context.load_start=scheduler->GetCurrentTick();
     uint32_t ids[KOS_CPULOAD_MAX_WORKERS]{},started=0;
     for (;started<options.workers;++started) {
-        ids[started]=workers[started].Start("cpuload",false,started%cpus,&context);
+        // Placed at start (#322): its only syscalls (load step, sleep, exit)
+        // are safe on any CPU, so each worker goes to the least loaded one
+        ids[started]=workers[started].Start("cpuload",false,kos::process::affinity::kPlaceAtStart,&context);
         if (!ids[started]) break;
     }
     if (started!=options.workers) {

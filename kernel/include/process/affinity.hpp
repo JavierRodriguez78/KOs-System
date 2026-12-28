@@ -20,7 +20,10 @@
 //    with an explicit CPU by the kernel command that starts them.
 //
 // Ring 3 threads are always pinned to one CPU (#107: uaccess copies rely on
-// it), so for them "automatic" can only mean choosing that CPU at start.
+// it), so for them "automatic" can only mean choosing that CPU at start:
+// kPlaceAtStart (#322), for programs whose syscalls are all safe on any CPU
+// (kernel/docs/smp-affinity.md lists them). The thread keeps that CPU for
+// its whole life.
 
 #include <common/types.hpp>
 
@@ -30,6 +33,8 @@ namespace affinity {
 
 constexpr kos::common::int32_t kAny = -1;
 constexpr kos::common::int32_t kCpu0 = 0;
+// UserElf::Start / Scheduler::CreateUserTask: least loaded CPU at start
+constexpr kos::common::uint32_t kPlaceAtStart = 0xFFFFFFFFu;
 
 }  // namespace affinity
 }  // namespace process

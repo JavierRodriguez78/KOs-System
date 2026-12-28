@@ -85,6 +85,11 @@ namespace kos {
             // Background work: what a background CPU quota may limit (#77).
             // Set only by the kernel before the task first runs (cpuload).
             bool background = false;
+            // Placement (#322): the CPU a free thread waits for while ready
+            // (-1: none, any CPU takes it), and whether it ran yet (else its
+            // last_cpu means nothing)
+            int8_t placed_cpu = -1;
+            bool has_run = false;
             
             // Constructors
             Thread();
