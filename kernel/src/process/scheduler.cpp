@@ -575,7 +575,9 @@ uint32_t Scheduler::SwitchTo(Thread* next, uint32_t esp, uint32_t cpu) {
             // has all its state here and in its directory: any CPU may
             // resume it. Inside a syscall (a kernel frame on its entry
             // stack, kernel code that may hold this CPU's data) it stays.
-            if (prev->migratable) prev->cpu_affinity = user_context(prev) ? (int8_t)-1 : (int8_t)cpu;
+            // One that asked for a CPU 0 service waits for CPU 0.
+            if (prev->migratable)
+                prev->cpu_affinity = prev->wants_cpu0 ? (int8_t)0 : user_context(prev) ? (int8_t)-1 : (int8_t)cpu;
         }
         // Still on prev's stack until the stub switches: FinishSwitch() lets
         // other CPUs have it (and reaps or stops it) once we are off it.
@@ -612,6 +614,7 @@ void Scheduler::NoteRunLocked(Thread* t, uint32_t cpu) {
     // Pinned while it runs: uaccess, the syscall frame checks and the
     // entry stack in this CPU's TSS all expect the CPU it is on
     if (t->migratable) t->cpu_affinity = (int8_t)cpu;
+    if (cpu == 0) t->wants_cpu0 = false;
 }
 
 bool Scheduler::StartReaper() {
@@ -892,6 +895,24 @@ uint32_t Scheduler::OnUserFault(uint32_t esp, uint32_t vector, uint32_t error, u
     // normal switch defers retirement until execution is on the new stack.
     UnlockKeepIrqOff();
     return OnYieldInterrupt(esp);
+}
+
+uint32_t Scheduler::OnUserCpu0Syscall(uint32_t esp) {
+    const auto cpu = smp::CurrentCpu();
+    if (cpu == 0 || !IsCurrentUserFrame(esp)) return 0;
+    const auto flags = Lock();
+    Thread* cur = current_task[cpu];
+    // Another CPU always has its idle thread to run meanwhile
+    Thread* next = cur && cur->migratable ? PeekHighestPriorityTask(cur, cpu) : nullptr;
+    if (!next) { Unlock(flags); return 0; }
+    cur->wants_cpu0 = true;
+    RemoveFromReadyQueues(next);
+    // Still RUNNING: SwitchTo queues it pinned to CPU 0 (user context, all
+    // its state in the frame), FinishSwitch wakes CPU 0 and counts it in
+    // affinity_moves
+    const auto resume = SwitchTo(next, esp, cpu);
+    Unlock(flags);
+    return resume;
 }
 
 uint32_t Scheduler::OnUserSleep(uint32_t esp, uint32_t ticks) {

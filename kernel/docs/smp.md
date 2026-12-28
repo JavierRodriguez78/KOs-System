@@ -398,15 +398,64 @@ keeps every invariant #107 relies on:
   already assumed it. The scheduler's ticks (`SLEEP_TICKS`, `cpuload`'s
   deadline) are global.
 - Excluded: explicit affinities (`SetTaskAffinity` still refuses to change
-  a Ring 3 thread's CPU), and every program that uses a CPU 0 service.
+  a Ring 3 thread's CPU).
 
-What it does not do: move the ordinary `/bin` programs off CPU 0. They are
-pinned there because the file system, the network and the terminals are
-CPU 0 services (`kernel/docs/smp-affinity.md`), not for lack of a way to
-move them; that needs those services made safe on any CPU, or a route to
-them, first. A program joins when its syscalls are known to be safe on any
-CPU: the `cpuload` workers (load step, sleep, exit) and the browser's
-renderer (its channel's IPC, sleep, uptime) do.
+#### CPU 0 services: the syscall moves first
+
+The file system, the terminals, the window manager, audio and the network
+are CPU 0 services (`kernel/docs/smp-affinity.md`). A migratable program
+still uses them: `RunsOnAnyCpu` (`user_syscall.cpp`) lists the syscalls
+that are safe on any CPU, and any other syscall made on another CPU is not
+run there:
+
+1. Nothing is done yet, so the user frame is exactly what the program
+   left. `DispatchUserSyscall` checks that the two bytes before `eip` are
+   `int 0x83` and moves `eip` back onto them.
+2. `OnUserCpu0Syscall` sets `Thread::wants_cpu0` and switches to another
+   thread (on a CPU other than 0 there is always at least its idle
+   thread). `SwitchTo` saves a user context and, because of the flag, pins
+   the thread to CPU 0 instead of freeing it. `FinishSwitch` wakes CPU 0
+   and counts an `affinity_moves`.
+3. On CPU 0 the thread executes `int 0x83` again with the same registers,
+   and the syscall runs from the start. `NoteRunLocked` clears the flag.
+   The thread is now an ordinary migratable thread on CPU 0. Its next
+   switch from user mode frees it, and #323's rule moves it to a less
+   loaded CPU.
+
+So a program computes on any CPU and goes back to CPU 0 for each CPU 0
+service, at the cost of one switch for each such syscall made elsewhere.
+The syscalls safe on any CPU are:
+
+- the ABI query, `YIELD`, `SLEEP_TICKS`, `EXIT`, `UPTIME` and
+  `CPU_LOAD_STEP`;
+- `CONSOLE_WRITE`, which writes to the scheduler's capture under its lock;
+- `SCHED_STATS`, `PROCESS_INFO`, `SELF_IDENTITY` and `PROCESS_LIST`, which
+  read under the scheduler's lock;
+- the browser channel's IPC.
+
+A thread pinned off CPU 0 by its creator (`smpbench` workers, `runuser`
+probes) is not moved: as before, it gets the service's own answer there.
+
+Every `/bin` program and `kcc-user` starts with `kMigrate`
+(`run_isolated_program`), and so do the `cpuload` workers and the browser's
+renderer.
+
+Measured with `tools/smp_cube3d_spread.py` (2026-12-28, QEMU TCG, desktop):
+two `cube3d 320 240 --software --bench 20` at once, each in its own
+terminal tab.
+
+| | CPU 0 | CPU 1 | Render per frame | fps |
+|---|---|---|---|---|
+| 4 vCPU, before | 100 % | 0 % | 53 / 29 ms | 10 / 17 |
+| 4 vCPU, after | 100 % | 3 % | 4 / 4 ms | 13 / 16 |
+| 1 vCPU | 100 % | — | 45 / 28 ms | 11 / 18 |
+
+The drawing leaves CPU 0: render time per frame falls by a factor of 7 to
+13. The frame rate barely moves, because the rest of each frame is
+`GFX_PRESENT` and the desktop's composition in `kernel-main`
+(`PRIORITY_CRITICAL`), and both stay on CPU 0, which is still saturated. A
+cube's own drawing at 320×240 is small. The next gain is the desktop's
+composition, not the program.
 
 #### The probe
 
@@ -505,3 +554,4 @@ code (`app_ifconfig`). A `static_assert` keeps it within that space.
 | `application/smpbench.c` | Parallel prime counting benchmark |
 | `include/kos/sched_stats.h`, `sched_stats_format.h` | Scheduler counters per CPU (#320) and their `cpustat sched` lines |
 | `tools/smp_baseline.py` | The measurement above, at 1, 2 and 4 vCPUs |
+| `tools/smp_cube3d_spread.py` | Two software `cube3d` on the desktop: where the drawing runs |

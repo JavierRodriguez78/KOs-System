@@ -233,6 +233,10 @@ namespace kos {
             uint32_t OnCpuTimerTick(uint32_t esp);   // other CPUs (local APIC timer)
             uint32_t OnYieldInterrupt(uint32_t esp);
             uint32_t OnUserSleep(uint32_t esp, uint32_t ticks);
+            // A migratable thread's syscall that only CPU 0 may serve, made
+            // on another CPU, its frame already rewound to the int: switch
+            // it out for CPU 0. 0 when it is not migratable or on CPU 0.
+            uint32_t OnUserCpu0Syscall(uint32_t esp);
             bool GetOwnedProcessSnapshot(kos_user_monitor_info_t& info);
             bool GetTopPanelTarget(int32_t& terminal, uint32_t& window, uint32_t& parent_id);
             bool IsCurrentUserFrame(uint32_t esp) const;
