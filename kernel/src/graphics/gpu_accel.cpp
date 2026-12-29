@@ -5,6 +5,7 @@
 #include <console/logger.hpp>
 #include <drivers/gpu/vmsvga.hpp>
 #include <drivers/gpu/native_pci.hpp>
+#include <drivers/gpu/native_iommu_store.hpp>
 #include <memory/pmm.hpp>
 #include <lib/stdio.hpp>
 #include <drivers/gpu/virtio_display.hpp>
@@ -131,6 +132,10 @@ void DescribePciInventory(void (*sink)(void*,const char*),void* ctx) {
     sink(ctx,kos::memory::PMM::FirmwareMapAvailable()
         ? "gpuinfo: firmware RAM map available; not BAR extent authority"
         : "gpuinfo: firmware RAM map unavailable; native mapping denied");
+    const auto& iommu=kos::drivers::gpu::iommu_firmware::Information();
+    kos::sys::snprintf(line,sizeof line,"gpuinfo: IOMMU %s DMAR=%u IVRS=%u; native DMA disabled",
+        kos::drivers::gpu::iommu_firmware::Name(iommu.state),unsigned(iommu.intel_units),unsigned(iommu.amd_units));
+    sink(ctx,line);
     for(unsigned n=0;n<g_inventory_count;++n) {
         const auto& d=g_inventory[n];
         kos::sys::snprintf(line,sizeof line,"gpuinfo: pci %x:%x.%u id=%x:%x subsystem=%x:%x rev=%x",

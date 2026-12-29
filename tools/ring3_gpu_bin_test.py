@@ -90,6 +90,12 @@ int main(int argc,char** argv) {
     def exercise(self,shot,qmp,type_text,key):
         try:
             self._exercise(shot,qmp,type_text,key)
+            report=self.serial.read_text(errors="replace")
+            # Boot capture and protected gpuinfo must agree on denial. A
+            # missing/inaccessible table is not absence of IOMMU hardware.
+            assert "IOMMU firmware:" in report and "DMA disabled (not isolation authority)" in report,report
+            if self.mode!="foreign":
+                assert re.search(r"gpuinfo: IOMMU [^\n]+ DMAR=\d+ IVRS=\d+; native DMA disabled",report),report
         except RuntimeError:
             if self.mode not in ("text","foreign"):
                 evidence = Path(os.environ.get("KOS_CI_EVIDENCE_DIR", str(self.serial.parent)))

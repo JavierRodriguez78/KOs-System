@@ -1,3 +1,4 @@
+#include <drivers/gpu/native_iommu_store.hpp>
 #include <hwinfo/smbios_store.hpp>
 #include <kernel/init.hpp>
 #include <common/types.hpp>
@@ -48,6 +49,7 @@ namespace kos {
             kos::arch::x86::smp::Detect();
             // Copy the SMBIOS table while only CPU 0 runs (#328).
             kos::hwinfo::CaptureSmbios(multiboot_structure, multiboot_magic);
+            kos::drivers::gpu::iommu_firmware::Capture(multiboot_structure, multiboot_magic);
 
             // Initialize scheduler and timer for preemptive multitasking
             kos::process::g_scheduler = new kos::process::Scheduler();

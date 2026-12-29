@@ -2663,6 +2663,12 @@ add_custom_target(ring3-gpu-scene-test
 add_custom_target(ring3-cube3d-test
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_cube3d_test.py" "${ISO_OUT}" "${KOS_SEED}"
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+add_custom_target(native-iommu-firmware-test
+    COMMAND ${KOS_HOST_COMPILE} c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/virtio/test_native_iommu_firmware.cpp
+            -o ${CMAKE_BINARY_DIR}/native_iommu_firmware_fixture
+    COMMAND ${CMAKE_BINARY_DIR}/native_iommu_firmware_fixture
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/native_iommu_qemu_test.py" "${CMAKE_BINARY_DIR}/native_iommu_firmware_fixture"
+    USES_TERMINAL VERBATIM)
 add_custom_target(ring3-gpu-bin-test
     # The kernel is present in both local builds and verified CI consumers.
     # Check the embedded ELF actually shipped, not an intermediate build file.
@@ -2680,6 +2686,9 @@ add_custom_target(ring3-gpu-bin-test
     COMMAND ${KOS_HOST_COMPILE} c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/virtio/test_native_dma.cpp
             -o ${CMAKE_BINARY_DIR}/native_dma_test
     COMMAND ${CMAKE_BINARY_DIR}/native_dma_test
+    COMMAND ${KOS_HOST_COMPILE} c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/virtio/test_native_iommu_firmware.cpp
+            -o ${CMAKE_BINARY_DIR}/native_iommu_firmware_test
+    COMMAND ${CMAKE_BINARY_DIR}/native_iommu_firmware_test
     COMMAND ${KOS_HOST_COMPILE} c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/virtio/test_native_queue.cpp
             -o ${CMAKE_BINARY_DIR}/native_queue_test
     COMMAND ${CMAKE_BINARY_DIR}/native_queue_test

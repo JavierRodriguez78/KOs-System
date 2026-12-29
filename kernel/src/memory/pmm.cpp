@@ -58,6 +58,7 @@ uint32_t PMM::TotalFrames() { return g_frameCap; }
 uint32_t PMM::FreeFrames() { return g_freeFrames; }
 bool PMM::FirmwareMapAvailable() { return s_firmware_map.valid; }
 bool PMM::FirmwareRamOverlap(uint64_t base,uint64_t bytes) { return s_firmware_map.RamOverlap(base,bytes); }
+bool PMM::FirmwareAcpiRange(uint64_t base,uint64_t bytes) { return s_firmware_map.AcpiRange(base,bytes); }
 
 void PMM::Init(uint32_t memLowerKB, uint32_t memUpperKB,
                phys_addr_t kernelStart, phys_addr_t kernelEnd,
