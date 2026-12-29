@@ -26,6 +26,8 @@ namespace kos {
             FAT32(BlockDevice* dev);
             virtual ~FAT32();
             virtual bool Mount();
+            // First sector of the mounted volume (0: whole disk); for the disk inventory.
+            uint32_t VolumeStart() const { return volumeStartLBA; }
             virtual void ListRoot(); // print short names to TTY
             virtual void DebugInfo(); // print cached BPB/layout values
             virtual void ListDir(const int8_t* path) override;

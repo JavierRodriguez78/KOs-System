@@ -185,3 +185,79 @@ Firmware: SeaBIOS 1.16.3-debian-1.16.3-2 (2014-04-01); UEFI support not advertis
   type 0 without strings or extension bytes on `qemu32,hypervisor=off`
   (everything "not reported", virtualization "no evidence"). A UEFI boot
   cannot be tested in QEMU until there is an EFI image (#382).
+
+## Disks through the available drivers (#332)
+
+`kos::hwinfo::DiskInventory()` (`kernel/include/hwinfo/disk_inventory.hpp`,
+pure; `kernel/src/hwinfo/disk_store.cpp`) keeps three separate lists: disks,
+their partitions, and volumes. The boot disk scan (`kernel_fs.cpp`) fills it
+once, after the first filesystem is mounted.
+
+### What is read, and how
+
+The only storage driver is ATA PIO on the legacy IDE ports (four positions,
+`ata0-master` … `ata1-slave`). It already sent IDENTIFY DEVICE to find disks;
+it now keeps the 256 words instead of discarding them. Positions after the
+mounted disk, which the mount scan never reached, get the same IDENTIFY.
+For each ATA disk, sector 0 is read once (READ SECTORS). Those are the only
+commands: nothing is mounted to enumerate, and nothing is written.
+
+| Field | Source |
+|---|---|
+| model, firmware, serial | IDENTIFY words 27–46, 23–26, 10–19 (byte-swapped, trimmed; control bytes become `?`) |
+| capacity | words 100–103 when 48-bit addressing is valid (word 83), else words 60–61 |
+| logical / physical sector size | word 106 (+ words 117–118 for long logical sectors) |
+| removable media | word 0 bit 7 |
+| integrity | word 255 checksum, when present; a bad one is shown |
+
+### Partitions and volumes
+
+Sector 0 is classed as blank, no partition table, MBR (up to four primary
+entries with type, start, size, bootable, and a flag when one extends past
+the end of the disk), GPT (protective MBR found; GPT entries are not
+decoded yet), a FAT boot sector on the whole disk, or unrecognised (55AA but
+invalid boot flags). Extended partitions are listed, not followed.
+
+The mounted volume (FAT32 or FAT16) is tied to its disk and, by start
+sector, to its partition, or marked "whole disk".
+
+### Limitations are shown, not hidden
+
+- An ATAPI device (the CD-ROM) aborts IDENTIFY DEVICE with the packet
+  signature: it is listed as a packet device the driver does not identify.
+- A device that answers without valid IDENTIFY data is listed as such.
+- Disks larger than 2^28 sectors are marked: the driver addresses 28 bits.
+- PCI storage controllers no driver reads, taken from the PCI inventory
+  (#331): AHCI, NVMe, SCSI / virtio-blk, RAID, SAS, and IDE controllers with
+  both channels in native mode. Each gets a "Storage" line saying its disks
+  are not identified.
+
+### Privacy
+
+Serial numbers are kept in the inventory for the Ring 3 view (#333) but
+never logged: the log says "serial reported" or "serial not reported".
+
+### Boot log
+
+```
+Disk ata0-master (ATA PIO): KOS-TEST-DISK-A, firmware 1.2a, serial reported, 128.0 MiB (262144 sectors of 512 B), LBA48; no partition table, FAT volume on the whole disk
+Disk ata0-slave partition 1: FAT32 (type 0c), start 2048, 65536 sectors (32.0 MiB), bootable
+Disk ata1-master (ATA PIO): packet device (ATAPI, e.g. optical); the ATA PIO driver does not identify it
+Volume: FAT32 on ata0-master (whole disk), mounted
+Storage 00:03.0 SATA controller (AHCI) [8086:2922]: no driver reads it; disks behind it are not identified
+```
+
+With no device on the ATA ports: `Disk: no device answered on the ATA ports`.
+
+### Tests
+
+- Host (`hwinfo_tests`, `kernel/tests/hwinfo/test_disk_inventory.cpp`,
+  ASan/UBSan, also in CI): IDENTIFY decoding (LBA28, LBA48, 512e, 4Kn,
+  checksum, non-ATA blocks, odd strings), sector 0 schemes, inventory limits,
+  volume matching, controller rules and text.
+- QEMU (`hwinfo-disk-test`, `tools/hwinfo_disk_test.py ISO SEED`), three
+  boots from the IDE CD-ROM: two disks with test model/serial/firmware (the
+  seed, and an MBR disk with three partitions, one past the end) plus AHCI,
+  NVMe and virtio-blk controllers; a blank disk without a filesystem; no
+  hard disk at all. Every boot completes, the unmounted disks are byte for
+  byte unchanged, and no test serial number appears in the log.

@@ -57,6 +57,8 @@ void ATADriver::SelectDrive() {
 }
 
 bool ATADriver::Identify() {
+    identified = false;
+    packetSignature = false;
     // Select drive
     SelectDrive();
     // Clear LBA regs and sector count
@@ -71,10 +73,15 @@ bool ATADriver::Identify() {
     for (int32_t i = 0; i < ATA_IDENTIFY_TIMEOUT; ++i) {
         uint8_t s = commandPort.Read();
         if (s == 0x00) return false; // no device
-        if (s & ATA_STATUS_ERR) return false;  // ERR => not ATA
+        if (s & ATA_STATUS_ERR) {             // ERR => not ATA
+            // An ATAPI device aborts IDENTIFY DEVICE and leaves its signature.
+            packetSignature = s != 0xFF && lbaMidPort.Read() == 0x14 && lbaHighPort.Read() == 0xEB;
+            return false;
+        }
         if (!(s & ATA_STATUS_BSY) && (s & ATA_STATUS_DRQ)) {
-            // DRQ ready: read 256 words to drain IDENTIFY data
-            for (int w = 0; w < ATA_WORDS_PER_SECTOR; ++w) (void)dataPort.Read();
+            // DRQ ready: keep the 256 IDENTIFY words for the disk inventory
+            for (int w = 0; w < ATA_WORDS_PER_SECTOR; ++w) identifyWords[w] = dataPort.Read();
+            identified = true;
             return true;
         }
     }

@@ -550,6 +550,117 @@ independent assigned-extent authority and no production mapping caller.
 No GPU registers, BAR probing writes, bus mastering, firmware or DMA
 are enabled by this step.
 
+### Read-only PCI Enhanced Allocation evidence (#300)
+
+The conventional PCI capability walker now collects the optional
+Enhanced Allocation (EA, capability 0x14) descriptor from the cached
+type-0 display inventory. PCI-SIG describes EA as an optional way for
+functions to describe fixed resource ranges
+([EA ECN](https://pcisig.com/PCIConventional/ECN/Base/EnhancedAllocationforMemoryandIOResources)).
+Field semantics are cross-checked against the public PCI register
+definitions and [Linux PCI implementation](https://kernel.googlesource.com/pub/scm/linux/kernel/git/stable/linux/+/refs/heads/linux-6.18.y/drivers/pci/pci.c);
+KOs uses its own bounded parser, not Linux driver code.
+
+The walker reads aligned DWORDs only in the 256-byte conventional
+configuration space, bounds the list by physical offsets, detects
+cycles/duplicate capabilities and rejects oversized/truncated entries,
+reserved bits, duplicate BAR equivalents and overlapping BAR
+declarations on the same endpoint. It never writes BARs or the
+command register. The candidate gate requires enabled, fixed
+(non-writable), primary non-prefetch memory with an exact matching
+assigned type-0 BAR, a page-sized or larger power-of-two extent,
+alignment and the entire extent below 4 GiB. Unknown or invalid
+properties are not interpreted as memory authority. The diagnostic
+reports absence, malformed lists, candidate count and BAR0 disposition
+plus firmware-RAM exclusion on full candidate extents; no raw MMIO
+address or new user privilege is exposed. Device identity is checked
+again after parsing.
+
+**EA is not the independent platform authority.** Most legacy or
+modern devices need not implement it; PCI bus addresses need not be
+CPU physical addresses. An EA declaration, a matching BAR and a
+non-RAM extent do not establish host-bridge translation, forwarding,
+exclusive resource ownership or exclusion of aliases from other
+functions. The new evidence type cannot issue a verified Resource;
+all callers remain denied native mapping without a separately
+validated platform allocator/routing authority. Resizable BAR sizes
+alone are also insufficient. No PCI configuration data writes, native
+register reads, DMA, firmware or mode changes are performed.
+
+Local hardware-independent evidence (29 December 2026): host ASan/UBSan
+positive and negative fixtures cover 32/64-bit declarations, an
+unordered conventional list, a full 48-header chain, cycles/duplicate
+EA/duplicate BARs, truncated and overlapping entries, field overflow,
+unsupported/writable/disabled entries and denial of a mapping without
+verified authority. In a real QEMU display-only VirtIO scenario the
+emulated display function exposes six conventional capabilities but
+no EA; the other display function exposes none. gpuinfo explicitly
+reports both as `PCI EA=absent` and `not authority`, with zero
+candidates, and CPU-rendered Ring 3 window lifecycle/foreign-handle
+denial pass without any resource leak. No NVIDIA/AMD physical EA
+presence has been established.
+The normal GPU binary matrix also passed 6/6 in QEMU TCG at 1 and
+4 vCPU (text, foreign denial and graphics), with host PCI, DMA, queue,
+scene and command regressions passing. Including display-only, this
+is 7/7 local guest scenarios.
+
+### Conventional PCI bridge forwarding evidence (#300)
+
+The read-only display walk now also captures positive-decode type-1 PCI
+bridges (up to 64) using aligned conventional configuration registers:
+primary/secondary/subordinate bus numbers, memory command, bridge reset
+state, and the 32-bit non-prefetchable / 32- or 64-bit prefetchable
+base/limit pairs. The register layout can be cross-checked against the
+[Linux v6.18 PCI register definitions](https://github.com/torvalds/linux/blob/v6.18/include/uapi/linux/pci_regs.h),
+type-1 header. Base/limit windows are inclusive, 1 MiB-granular bus
+addresses; no BAR sizing or device-register writes are performed.
+
+The bounded evidence table rejects incomplete/truncated capture, mismatched
+type/primary bus, duplicate BDF/secondary bus, backward numbering,
+subordinate ranges protruding from their parent, and overlapping unrelated
+bus ranges. It checks every upstream forwarding window, command memory
+enable, overflow, the i386 4 GiB limit and contradictory enabled windows
+on non-path bridges. No inference is made from disabled windows, subtractive
+decode, legacy VGA forwarding, unknown roots, missing ancestors or an
+inconsistent snapshot. Neither a route through bus 0 nor a covered interval
+is a proof of CPU address translation, device ownership, BAR size,
+host-bridge aperture, isolation or absence of all aliases.
+
+`gpuinfo` reports cached route state, hop count and the BAR0 base-page
+classification; no raw addresses or new user ABI. Evaluation occurs once
+after boot enumeration. The existing bounded report may mark additional
+diagnostics truncated on systems with many display controllers. The host contract accepts an entire proposed
+interval for checking, but the live inventory reports only the known base
+page; an independently authorized extent remains required. A forwarding
+match never sets `Resource.verified` or authorizes MMIO/DMA. Nonzero PCI
+roots and firmware host resources require independent platform evidence.
+
+Host checks run in the existing `ring3-gpu-bin-test` target. The optional
+`native-pci-bridge-test` target uses a real QEMU standard PCI bridge with a
+secondary display controller behind it, at 1 and 4 vCPU, isolated scratch
+disk. It checks root vs routed evidence and preserves normal protected text
+GPU commands; it is not native physical GPU validation.
+
+Local validation (29 December 2026 on base 05e710aa): normal i386 ISO
+and FAT32 build passed; bridge host tests passed with ASan/UBSan and
+again in the integrated target. The six normal Ring 3 GPU scenarios
+(text, foreign ELF denial, graphics at 1/4 vCPU) passed, as did the
+two real emulated-bridge text scenarios. On both virtual CPU counts
+the root display reports `root-unverified` and the secondary display
+behind bus 1 reports `routed hops=1 BAR0-page=covered; not authority`.
+No physical hardware configuration change or activation was performed.
+
+Combined validation after integrating both evidence paths and main
+`99126b61` (29 December 2026): normal ISO/FAT32 built; both PCI host
+tests passed ASan/UBSan and the integrated host suite. Five normal GPU
+scenarios passed on the first attempt; the 4-vCPU graphics case timed
+out while waiting for the first triangle window to close during a
+concurrent build. Its isolated rerun passed, without changing code,
+timeouts or acceptance criteria. Both secondary PCI bridge scenarios
+(1/4 vCPU) and the display-only EA scenario (1 vCPU) also passed:
+9/9 distinct guest scenarios. These are QEMU tests, not evidence of
+physical MMIO authority or native DMA isolation.
+
 ### IOMMU firmware discovery, not isolation (#301)
 
 Native DMA remains disabled. At boot, on the BSP before scheduling starts,

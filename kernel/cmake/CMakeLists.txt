@@ -1667,7 +1667,10 @@ add_custom_target(hwinfo_tests
     COMMAND ${KOS_HOST_COMPILE} c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/hwinfo/test_smbios_firmware.cpp
             -o ${CMAKE_BINARY_DIR}/smbios_firmware_test
     COMMAND ${CMAKE_BINARY_DIR}/smbios_firmware_test
-    COMMENT "Building and running the SMBIOS host tests"
+    COMMAND ${KOS_HOST_COMPILE} c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/hwinfo/test_disk_inventory.cpp
+            -o ${CMAKE_BINARY_DIR}/disk_inventory_test
+    COMMAND ${CMAKE_BINARY_DIR}/disk_inventory_test
+    COMMENT "Building and running the hardware inventory host tests"
     VERBATIM)
 add_custom_target(net_tests
     COMMAND ${KOS_HOST_COMPILE} c++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all
@@ -2320,6 +2323,9 @@ add_custom_target(ring3-help-test
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_help_test.py" "${ISO_OUT}" "${KOS_SEED}"
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 
+add_custom_target(hwinfo-disk-test
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/hwinfo_disk_test.py" "${ISO_OUT}" "${KOS_SEED}"
+    DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 add_custom_target(hwinfo-pci-test
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/hwinfo_pci_test.py" "${ISO_OUT}"
     DEPENDS iso USES_TERMINAL VERBATIM)
@@ -2680,6 +2686,9 @@ add_custom_target(ring3-gpu-bin-test
     COMMAND ${KOS_HOST_COMPILE} c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/virtio/test_native_pci.cpp
             -o ${CMAKE_BINARY_DIR}/native_pci_test
     COMMAND ${CMAKE_BINARY_DIR}/native_pci_test
+    COMMAND ${KOS_HOST_COMPILE} c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/virtio/test_native_pci_bridge.cpp
+            -o ${CMAKE_BINARY_DIR}/native_pci_bridge_test
+    COMMAND ${CMAKE_BINARY_DIR}/native_pci_bridge_test
     COMMAND ${KOS_HOST_COMPILE} c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/virtio/test_boot_memory_map.cpp
             -o ${CMAKE_BINARY_DIR}/boot_memory_map_test
     COMMAND ${CMAKE_BINARY_DIR}/boot_memory_map_test
@@ -2706,6 +2715,11 @@ add_custom_target(ring3-gpu-bin-test
     COMMAND "${CMAKE_CURRENT_BINARY_DIR}/gpu-compute-command-test"
     DEPENDS iso diskimg USES_TERMINAL
     VERBATIM)
+# Optional actual secondary-bus fixture; host bridge contract runs in the
+# normal GPU binary matrix without adding a separate CI image profile.
+add_custom_target(native-pci-bridge-test
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/native_pci_bridge_test.py" "${ISO_OUT}" "${KOS_SEED}"
+    DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 add_custom_target(ring3-presentation-bin-test
     COMMAND ${KOS_HOST_COMPILE} "${CMAKE_C_COMPILER}" -std=c11 -Wall -Wextra -Werror -I "${KOS_INCLUDE_DIR}" "${KOS_ROOT_DIR}/../tools/tests/graphics_control_test.c" -o "${CMAKE_CURRENT_BINARY_DIR}/graphics-control-test"
     COMMAND "${CMAKE_CURRENT_BINARY_DIR}/graphics-control-test"
