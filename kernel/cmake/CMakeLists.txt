@@ -1667,7 +1667,10 @@ add_custom_target(hwinfo_tests
     COMMAND ${KOS_HOST_COMPILE} c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/hwinfo/test_smbios_firmware.cpp
             -o ${CMAKE_BINARY_DIR}/smbios_firmware_test
     COMMAND ${CMAKE_BINARY_DIR}/smbios_firmware_test
-    COMMENT "Building and running the SMBIOS host tests"
+    COMMAND ${KOS_HOST_COMPILE} c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/hwinfo/test_disk_inventory.cpp
+            -o ${CMAKE_BINARY_DIR}/disk_inventory_test
+    COMMAND ${CMAKE_BINARY_DIR}/disk_inventory_test
+    COMMENT "Building and running the hardware inventory host tests"
     VERBATIM)
 add_custom_target(net_tests
     COMMAND ${KOS_HOST_COMPILE} c++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all
@@ -2320,6 +2323,9 @@ add_custom_target(ring3-help-test
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_help_test.py" "${ISO_OUT}" "${KOS_SEED}"
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 
+add_custom_target(hwinfo-disk-test
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/hwinfo_disk_test.py" "${ISO_OUT}" "${KOS_SEED}"
+    DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 add_custom_target(hwinfo-pci-test
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/hwinfo_pci_test.py" "${ISO_OUT}"
     DEPENDS iso USES_TERMINAL VERBATIM)

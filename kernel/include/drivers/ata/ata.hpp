@@ -60,6 +60,13 @@ namespace kos {
                      */
                     bool Identify();
 
+                    // The last IDENTIFY DEVICE answer (256 words), or nullptr
+                    // when the last Identify() got none. Read-only use (#332).
+                    const uint16_t* IdentifyData() const { return identified ? identifyWords : nullptr; }
+                    // True when the last Identify() was aborted with the ATAPI
+                    // signature (LBA mid/high 14h/EBh): a packet device.
+                    bool PacketDevice() const { return packetSignature; }
+
                     /**
                      * @brief Reads sectors from the disk in PIO mode (READ SECTORS 0x20).
                      * @param lba Initial LBA address.
@@ -95,6 +102,9 @@ namespace kos {
 
                     uint16_t ioBase;
                     Drive driveSel;
+                    uint16_t identifyWords[256] = {};
+                    bool identified = false;
+                    bool packetSignature = false;
 
                     void SelectDrive();
                     bool WaitForCommandSlot(bool selecting=false);
