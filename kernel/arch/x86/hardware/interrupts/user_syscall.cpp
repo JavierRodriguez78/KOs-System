@@ -14,6 +14,8 @@
 #include <drivers/net/e1000/e1000_poll.h>
 #include <kos/user_dns.h>
 #include <kos/user_system.h>
+#include <kos/hw_inventory.h>
+#include <hwinfo/inventory_store.hpp>
 #include <kernel/trusted_utc.hpp>
 #include <kernel/seed_entropy.hpp>
 #ifdef KOS_ENTROPY_TEST
@@ -741,6 +743,26 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
                 }
                 result = uaccess::CopyToUser(frame.ebx, &info, sizeof(info), sizeof(info)) ==
                          uaccess::Result::Ok ? KOS_SC_OK : KOS_SC_E_ADDRESS;
+                break;
+            }
+            case KOS_SC_HW_INVENTORY: {
+                // One record in, the same record out (#333). Whether identifiers
+                // may be copied is decided here from the calling process: UID 0
+                // and an explicit KOS_HW_WANT_IDENTIFIERS, never the request alone.
+                if (frame.ecx != sizeof(kos_hw_record_t) || frame.edx) { result = KOS_SC_E_ARGUMENT; break; }
+                kos_hw_record_t record;
+                if (uaccess::CopyFromUser(&record, sizeof(record), frame.ebx, sizeof(record)) != uaccess::Result::Ok) {
+                    result = KOS_SC_E_ADDRESS; break;
+                }
+                kos_user_identity_t identity{};
+                const bool administrator = scheduler->GetCurrentUserIdentity(identity) && identity.uid == 0;
+                result = kos::hwinfo::QueryInventory(record, administrator);
+                if (result == KOS_SC_OK &&
+                    uaccess::CopyToUser(frame.ebx, &record, sizeof(record), sizeof(record)) != uaccess::Result::Ok)
+                    result = KOS_SC_E_ADDRESS;
+                // The stack copy may hold identifiers: clear it before returning.
+                volatile uint8_t* wipe = reinterpret_cast<volatile uint8_t*>(&record);
+                for (uint32_t i = 0; i < sizeof(record); ++i) wipe[i] = 0;
                 break;
             }
             case KOS_SC_ENTROPY:

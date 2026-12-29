@@ -475,6 +475,9 @@ The runtime provides:
 - `<kos/gfx.h>`: a window of up to 320x240 with keys and mouse
   ([graphics API](gfx_api.md));
 - `<kos/audio.h>`: an S16LE stereo 48 kHz stream ([audio API](audio_api.md));
+- `<kos/hw_inventory.h>`: the read-only hardware inventory, one record per
+  call ([inventory](hwinfo-inventory.md)); serial numbers and UUIDs only
+  for root with an explicit request;
 - `<kos/gfx3d.h>`: the [3D renderer](gfx3d.md). `kcc-user` carries the
   sources of libgfx3d and compiles them with any program that includes it,
   so it draws on the CPU, in the program's own memory. With

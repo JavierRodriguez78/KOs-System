@@ -341,6 +341,15 @@ contadores de memoria. Las consultas no tienen parámetros para elegir
 un puerto o registro ni vuelven a escanear el bus; no exponen direcciones
 BAR, MMIO, imágenes de configuración ni líneas de interrupción.
 
+HW_INVENTORY (113, `kos/hw_inventory.h`) es el inventario unificado y
+versionado (#333): un registro fijo de 544 bytes por llamada (resumen,
+equipo, placa, chasis, memoria, firmware, PCI, discos, volúmenes y
+controladoras sin driver), con el origen y el estado de cada dato. Los
+números de serie, etiquetas de inventario y UUID solo se copian si el
+proceso que llama tiene UID 0 *y* pide `KOS_HW_WANT_IDENTIFIERS`; el kernel
+lo decide a partir del proceso, no de la petición. Detalle en
+[hwinfo-inventory.md](hwinfo-inventory.md).
+
 ## Monitor de procesos de usuario
 
 La copia de PROCESS_LIST se captura bajo el bloqueo del planificador y se
