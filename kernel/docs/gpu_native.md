@@ -660,3 +660,66 @@ timeouts or acceptance criteria. Both secondary PCI bridge scenarios
 (1/4 vCPU) and the display-only EA scenario (1 vCPU) also passed:
 9/9 distinct guest scenarios. These are QEMU tests, not evidence of
 physical MMIO authority or native DMA isolation.
+
+### IOMMU firmware discovery, not isolation (#301)
+
+Native DMA remains disabled. At boot, on the BSP before scheduling starts,
+KOs now examines the ACPI RSDP supplied in the Multiboot2 handoff (tags
+14/15), validates the RSDT/XSDT and copies only ACPI DMAR/IVRS evidence.
+Multiboot1 or no ACPI handoff is reported as unavailable; it does not mean
+the machine lacks an IOMMU. The formats are described in the
+[ACPI specification, section 5](https://uefi.org/specs/ACPI/6.6/05_ACPI_Software_Programming_Model.html),
+[Intel VT-d architecture specification, chapter 8](https://cdrdv2-public.intel.com/831418/vt-directed-io-spec.pdf)
+and [AMD IOMMU specification, section 5.2](https://www.amd.com/content/dam/amd/en/documents/processor-tech-docs/specifications/48882_IOMMU.pdf).
+The implementation is original and parses copied bytes, never AML.
+
+The bounded reader requires the complete requested byte range to lie
+inside an explicitly described ACPI reclaimable/NVS firmware region,
+with no contradictory map entry. Unknown reserved holes, available RAM,
+addresses above 4 GiB, aliases and unverified mappings are refused.
+Boot-only temporary supervisor mappings are removed after the copy;
+the address of a declared IOMMU register block is never dereferenced.
+No BIOS scan, PCI configuration changes, firmware AML evaluation, bus
+mastering, translation-table setup or IOMMU register writes are performed.
+
+The parser checks checksums and table bounds, limits the root to 128
+entries and each table to 64 KiB, rejects duplicate root pointers and
+duplicate DMAR/IVRS tables, validates record framing, counts Intel DRHD
+units and RMRR declarations, and counts AMD IVHD/IVMD block envelopes.
+Intel device scope lengths and PCI path pairs are bounded; AMD device
+entries, aliases and scope semantics are intentionally not interpreted.
+Unknown records remain uninterpreted. A refused entry makes discovery
+incomplete, not a claim of absent hardware. The evidence is diagnostic
+only: even a valid table cannot prove requester routing, a usable
+remapping unit, exclusive ownership, reserved-memory policy or verified
+isolation. Neither the parser nor its boot adapter constructs a DMA domain.
+The serial boot summary and protected `gpuinfo` report the state and
+advertised unit counts without exposing physical addresses. Current
+DMA broker admission remains unchanged, fail closed without independently
+verified platform isolation.
+
+The host sanitizer test covers old and new loader handoffs, valid DMAR
+and IVRS fixtures, absent tables, malformed tags/checksums/record sizes,
+duplicate pointers, inaccessible and above-4GiB pointers, explicit ACPI
+range admission and conflicting ranges. It verifies all reads through
+the bounded table reader and that no declared unit MMIO address is read.
+The existing GPU binary matrix also exercises the protected diagnostic
+and checks that it reports native DMA disabled at boot and in Ring 3.
+
+Local evidence (29 December 2026): ASan/UBSan host test passed. The
+optional `native-iommu-firmware-test` target additionally boots two
+isolated QEMU q35 BIOS fixtures (no disks and no networking), with
+`intel-iommu` and `amd-iommu`. It snapshots only the generated ACPI
+table bytes from virtual guest RAM and decodes them with the same
+host parser. Both real emulated firmware tables passed: DMAR one
+Intel unit and IVRS one AMD unit; no remapping register access. Normal
+KOs ISO/FAT32 and all six protected GPU regression cases (text, foreign
+denial and graphics at 1/4 vCPU) passed. The observed legacy text
+boot reports missing ACPI handoff; the graphical Multiboot2 boot
+reports an inaccessible root table rather than guessing that its
+reserved memory is safe to read. Both stay fail closed. These normal
+boots do not establish native IOMMU availability or active isolation;
+the positive QEMU table test is explicitly a host snapshot.
+The added serial and protected `gpuinfo` diagnostic assertions were
+also exercised in targeted runs (graphics 1 vCPU and text 4 vCPU),
+both passed without changing the existing timeout or resource limits.

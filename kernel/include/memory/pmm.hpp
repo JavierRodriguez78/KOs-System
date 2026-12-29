@@ -22,6 +22,7 @@ namespace kos {
                 // never evidence of PCI resource ownership or BAR extent.
                 static bool FirmwareMapAvailable();
                 static bool FirmwareRamOverlap(uint64_t base, uint64_t bytes);
+                static bool FirmwareAcpiRange(uint64_t base, uint64_t bytes);
 
                 // Allocate one 4KiB frame; returns physical address or 0 on failure
                 static phys_addr_t AllocFrame();

@@ -79,6 +79,21 @@ struct Map {
         }
         return Status::Invalid;
     }
+    // Firmware ACPI tables may only be copied from explicitly described
+    // ACPI reclaimable/NVS memory. An untyped reserved hole is not RAM,
+    // and overlap with any other type denies the entire read.
+    bool AcpiRange(uint64_t first,uint64_t size) const {
+        if (!valid || !size || first>=Limit || size>Limit-first) return false;
+        const uint64_t end=first+size;
+        bool covered=false;
+        for (uint32_t i=0;i<count;++i) {
+            const auto& r=entries[i];
+            if (r.first>=end || first>=r.end) continue;
+            if (r.type!=3 && r.type!=4) return false;
+            if (r.first<=first && end<=r.end) covered=true;
+        }
+        return covered;
+    }
     // Conservative physical conflict test. Overlap with any RAM entry
     // (even if also reserved) must prevent treating a range as MMIO.
     bool RamOverlap(uint64_t first,uint64_t size) const {
