@@ -26,6 +26,8 @@ namespace kos {
                 FAT16(BlockDevice* dev, uint32_t startLBA = 0);
                 virtual ~FAT16() {}
                 virtual bool Mount();
+                // First sector of the mounted volume (0: whole disk); for the disk inventory.
+                uint32_t VolumeStart() const { return volumeStartLBA; }
                 virtual void ListRoot();
                 virtual void ListDir(const int8_t* path) override;
                 virtual bool DirExists(const int8_t* path) override;
