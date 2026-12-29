@@ -724,6 +724,45 @@ The added serial and protected `gpuinfo` diagnostic assertions were
 also exercised in targeted runs (graphics 1 vCPU and text 4 vCPU),
 both passed without changing the existing timeout or resource limits.
 
+### Intel DMAR requester and reserved-memory evidence (#301)
+
+Retain one bounded, validated DMAR table snapshot during the existing
+boot-only ACPI discovery; firmware pointers are never retained. After the
+read-only PCI display/bridge inventory, evaluate each cached display
+requester against the copied declarations. This is segment-zero only,
+following the [Intel VT-d specification, chapter 8](https://cdrdv2-public.intel.com/831418/vt-directed-io-spec.pdf):
+endpoint scopes follow the device/function path across captured secondary
+buses; sub-hierarchy scopes cover downstream endpoints. Explicit matching
+DRHDs precede a unique INCLUDE_PCI_ALL unit. Duplicate descriptions,
+multiple matching explicit units or multiple catch-all units are
+ambiguous; incomplete topology, unresolved paths, unsupported scopes or
+malformed records do not produce a match. The existing conventional
+PCI inventory cannot establish alternate roots or nonzero segments.
+
+For matching RMRR declarations, count aligned inclusive reserved regions
+and separately count regions extending outside the i386 address limit.
+No range is mapped, exposed to Ring 3 or presumed to be legitimate RAM
+or safe to identity-map. The cached protected gpuinfo line reports only
+requester disposition and counts, including unavailable or unsupported.
+AMD IVRS device-entry and alias resolution is described separately below.
+Even a unique explicit or catch-all match does not establish actual
+requester-ID aliases, PCIe ACS, firmware ownership, protected page tables,
+IOMMU state or a DMA isolation group. No register reads/writes, device
+activation, bus mastering, new user ABI or DMA permits are introduced.
+
+Host tests cover exact and mismatched functions, nested bridges,
+sub-hierarchy, include-all priority, duplicate units, nonzero segments,
+RMRR matches and nonmatches, above-4GiB declarations, unknown paths,
+bad topology, checksum failures and incomplete or mixed firmware.
+
+Local validation on #599 head cf226039 (29 December 2026): host
+ASan/UBSan and normal i386 ISO/FAT32 passed. All six protected GPU
+regressions passed (text, foreign denial and graphics at 1/4 vCPU);
+protected gpuinfo requester diagnostics were asserted. Both emulated
+Intel/AMD firmware table snapshots and both standard PCI bridge fixtures
+(1/4 vCPU) passed: 10/10 guest scenarios. Positive routing classifications
+are synthetic host topology fixtures, not a native GPU or IOMMU domain.
+
 ### AMD IVRS requester and reserved-memory evidence (#301)
 
 Retain one bounded IVRS snapshot from the same boot-only discovery

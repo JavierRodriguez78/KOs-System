@@ -136,7 +136,7 @@ boot log gets one summary line with models and sizes only:
 SMBIOS: system QEMU / Standard PC (i440FX + PIIX, 1996); 0 board(s); chassis Other; memory devices 1: 1 installed (0 soldered), 0 empty, 0 unknown, 256 MiB
 ```
 
-Ring 3 access with redaction and authorization is #333.
+Ring 3 access with redaction and authorization: [hwinfo-inventory.md](hwinfo-inventory.md) (#333).
 
 ### Tests
 
@@ -234,7 +234,7 @@ sector, to its partition, or marked "whole disk".
 
 ### Privacy
 
-Serial numbers are kept in the inventory for the Ring 3 view (#333) but
+Serial numbers are kept in the inventory for the [Ring 3 view](hwinfo-inventory.md) (#333) but
 never logged: the log says "serial reported" or "serial not reported".
 
 ### Boot log

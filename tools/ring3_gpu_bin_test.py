@@ -96,6 +96,7 @@ int main(int argc,char** argv) {
             assert "IOMMU firmware:" in report and "DMA disabled (not isolation authority)" in report,report
             if self.mode!="foreign":
                 assert re.search(r"gpuinfo: IOMMU [^\n]+ DMAR=\d+ IVRS=\d+; native DMA disabled",report),report
+                assert re.search(r"gpuinfo: IOMMU requester=[a-z-]+ RMRR=\d+ above4G=\d+; not authority",report),report
                 assert re.search(r"gpuinfo: AMD IVRS requester=[a-z-]+ IVMD=\d+ above4G=\d+ aliases-in=\d+; not authority",report),report
         except RuntimeError:
             if self.mode not in ("text","foreign"):

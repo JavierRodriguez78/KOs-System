@@ -15,6 +15,7 @@ struct Result {
     uint16_t amd_units = 0, amd_reserved = 0, unsupported = 0;
     bool dmar = false, ivrs = false, xsdt = false;
 };
+struct DmarSnapshot { uint32_t length=0; uint8_t bytes[MaxTable]{}; };
 struct IvrsSnapshot { uint32_t length=0; uint8_t bytes[MaxTable]{}; };
 struct Reader {
     virtual bool Read(uint64_t address, uint8_t* out, uint32_t length) = 0;
@@ -131,7 +132,8 @@ inline bool Ivrs(const uint8_t* p,uint32_t n,Result& r) {
 }
 // Validate copied root and target tables. Read only headers for unrelated
 // tables. Failure to inspect any entry prevents a claim of absence.
-inline Result Discover(Reader& mem,Rsdp rsdp,uint8_t* scratch,uint32_t cap,IvrsSnapshot* ivrs=nullptr) {
+inline Result Discover(Reader& mem,Rsdp rsdp,uint8_t* scratch,uint32_t cap,DmarSnapshot* dmar=nullptr,IvrsSnapshot* ivrs=nullptr) {
+    if(dmar) dmar->length=0;
     if(ivrs) ivrs->length=0;
     Result r{}; r.state=rsdp.state; r.xsdt=rsdp.xsdt;
     if(rsdp.state!=State::Advertised) return r;
@@ -168,6 +170,10 @@ inline Result Discover(Reader& mem,Rsdp rsdp,uint8_t* scratch,uint32_t cap,IvrsS
             r.state=State::Invalid;return r;
         }
         (intel?r.dmar:r.ivrs)=true;
+        if(intel && dmar) {
+            for(uint32_t j=0;j<size;++j) dmar->bytes[j]=scratch[j];
+            dmar->length=size;
+        }
         if(amd && ivrs) {
             for(uint32_t j=0;j<size;++j) ivrs->bytes[j]=scratch[j];
             ivrs->length=size;

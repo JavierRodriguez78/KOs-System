@@ -1082,7 +1082,7 @@ set(KOS_KCC_USER_FILES_OBJ "${CMAKE_CURRENT_BINARY_DIR}/kcc-user-files.o")
 # libgfx3d sources (kcc_urt_files.S lists them)
 set(KOS_KCC_USER_CARRIED
     "${KOS_ROOT_DIR}/application/kcc_urt.c" "${KOS_INCLUDE_DIR}/kos/user_syscall.h" "${KOS_INCLUDE_DIR}/kos/e1000_stats.h" "${KOS_INCLUDE_DIR}/kos/cpu_sample.h"
-    "${KOS_INCLUDE_DIR}/kos/gfx.h" "${KOS_INCLUDE_DIR}/kos/audio.h" "${KOS_INCLUDE_DIR}/kos/gfx3d.h"
+    "${KOS_INCLUDE_DIR}/kos/hw_inventory.h" "${KOS_INCLUDE_DIR}/kos/gfx.h" "${KOS_INCLUDE_DIR}/kos/audio.h" "${KOS_INCLUDE_DIR}/kos/gfx3d.h"
     "${KOS_ROOT_DIR}/libgfx3d/raster.c" "${KOS_ROOT_DIR}/libgfx3d/context.c" "${KOS_ROOT_DIR}/libgfx3d/math.c"
     "${KOS_ROOT_DIR}/libgfx3d/draw.c" "${KOS_ROOT_DIR}/libgfx3d/backend.c"
     "${KOS_ROOT_DIR}/libgfx3d/g3d_internal.h" "${KOS_ROOT_DIR}/libgfx3d/g3d_device.h"
@@ -1656,7 +1656,8 @@ add_custom_target(time_tests
     COMMAND ${CMAKE_BINARY_DIR}/time_zone_test
     COMMENT "Building and running the time zone host tests"
     VERBATIM)
-# Host tests of SMBIOS discovery (#328), decoding (#329) and firmware (#330).
+# Host tests of SMBIOS discovery (#328), decoding (#329), firmware (#330), disks (#332)
+# the Ring 3 view with its redaction (#333) and System Info's Hardware tab with the clipboard (#334).
 add_custom_target(hwinfo_tests
     COMMAND ${KOS_HOST_COMPILE} c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/hwinfo/test_smbios.cpp
             -o ${CMAKE_BINARY_DIR}/smbios_test
@@ -1670,6 +1671,12 @@ add_custom_target(hwinfo_tests
     COMMAND ${KOS_HOST_COMPILE} c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/hwinfo/test_disk_inventory.cpp
             -o ${CMAKE_BINARY_DIR}/disk_inventory_test
     COMMAND ${CMAKE_BINARY_DIR}/disk_inventory_test
+    COMMAND ${KOS_HOST_COMPILE} c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/hwinfo/test_inventory_view.cpp
+            -o ${CMAKE_BINARY_DIR}/inventory_view_test
+    COMMAND ${CMAKE_BINARY_DIR}/inventory_view_test
+    COMMAND ${KOS_HOST_COMPILE} c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/hwinfo/test_hardware_tab.cpp
+            -o ${CMAKE_BINARY_DIR}/hardware_tab_test
+    COMMAND ${CMAKE_BINARY_DIR}/hardware_tab_test
     COMMENT "Building and running the hardware inventory host tests"
     VERBATIM)
 add_custom_target(net_tests
@@ -2325,6 +2332,15 @@ add_custom_target(ring3-help-test
 
 add_custom_target(hwinfo-disk-test
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/hwinfo_disk_test.py" "${ISO_OUT}" "${KOS_SEED}"
+    DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+# Ring 3 inventory with redaction: root with and without the explicit request,
+# the ordinary account denied (#333)
+add_custom_target(hwinfo-inventory-test
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/hwinfo_inventory_test.py" "${ISO_OUT}" "${KOS_SEED}"
+    DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+# System Info's Hardware tab on the desktop: views, hidden identifiers, copy and paste (#334)
+add_custom_target(hwinfo-tab-test
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/hwinfo_tab_test.py" "${ISO_OUT}" "${KOS_SEED}"
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 add_custom_target(hwinfo-pci-test
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/hwinfo_pci_test.py" "${ISO_OUT}"

@@ -140,6 +140,9 @@
 #define KOS_SC_ACCOUNT_ADMIN     111
 /* Scheduler counters per CPU, read only (#320, kos/sched_stats.h) */
 #define KOS_SC_SCHED_STATS       112
+/* Hardware inventory record (#333, kos/hw_inventory.h): identifiers only to
+   UID 0 with an explicit request, decided by the kernel. */
+#define KOS_SC_HW_INVENTORY      113
 #define KOS_SC_IDENTITY_NAME      32
 #define KOS_SC_IDENTITY_SIZE      44
 

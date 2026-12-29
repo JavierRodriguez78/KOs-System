@@ -9,6 +9,7 @@ using kos::memory::PMM;
 using kos::memory::Paging;
 namespace {
 Result result{};
+DmarSnapshot dmar{};
 IvrsSnapshot ivrs{};
 uint8_t scratch[MaxTable];
 // Boot CPU only: never replace an existing mapping. The entire requested
@@ -47,6 +48,7 @@ bool BootMapped(uint64_t addr,uint32_t bytes) {
 }
 void Capture(const void* boot,uint32_t magic) {
     result={};
+    dmar.length=0;
     ivrs.length=0;
     const uint64_t addr=reinterpret_cast<uintptr_t>(boot);
     if(magic==0x36d76289u && BootMapped(addr,8)) {
@@ -54,7 +56,7 @@ void Capture(const void* boot,uint32_t magic) {
         const uint32_t length=U32(bytes);
         if(length<=MaxBytes && BootMapped(addr,length)) {
             AcpiReader reader;
-            result=Discover(reader,Handoff(bytes,length),scratch,sizeof scratch,&ivrs);
+            result=Discover(reader,Handoff(bytes,length),scratch,sizeof scratch,&dmar,&ivrs);
         } else result.state=State::Invalid;
     }
     char line[180];
@@ -64,5 +66,6 @@ void Capture(const void* boot,uint32_t magic) {
     kos::console::Logger::Log(line);
 }
 const Result& Information() {return result;}
+const DmarSnapshot& IntelSnapshot() {return dmar;}
 const IvrsSnapshot& AmdSnapshot() {return ivrs;}
 }
