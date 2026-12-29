@@ -14,6 +14,33 @@ constexpr uint32_t kPage = 4096;
 
 uint8_t s_table[smbios::kMaxTable];
 smbios::Result s_result;
+smbios::Inventory s_inventory;
+
+const char* Value(const smbios::Text& t) {
+    return t.state == smbios::Field::Reported ? t.value : smbios::FieldName(t.state);
+}
+
+// One summary line: models and sizes only, never serials, asset tags or UUIDs.
+void LogInventory() {
+    const auto& inv = s_inventory;
+    uint32_t installed = 0, empty = 0, unknown = 0, soldered = 0;
+    for (uint32_t i = 0; i < inv.memory; ++i) {
+        const auto& m = inv.slot[i];
+        if (m.slot == smbios::Slot::Installed) { ++installed; soldered += m.soldered; }
+        else if (m.slot == smbios::Slot::Empty) ++empty;
+        else ++unknown;
+    }
+    const char* chassis = inv.chassis_count ? smbios::ChassisTypeName(inv.chassis[0].type) : nullptr;
+    char line[200];
+    kos::sys::snprintf(line, sizeof line,
+        "SMBIOS: system %s / %s; %u board(s); chassis %s; memory devices %u: %u installed (%u soldered), %u empty, %u unknown, %u MiB",
+        inv.has_system ? Value(inv.system.manufacturer) : "not reported",
+        inv.has_system ? Value(inv.system.product) : "not reported",
+        unsigned(inv.boards), chassis ? chassis : "not reported", unsigned(inv.memory),
+        unsigned(installed), unsigned(soldered), unsigned(empty), unsigned(unknown),
+        unsigned(inv.installed_kib / 1024));
+    kos::console::Logger::Log(line);
+}
 
 // Reads physical memory through the identity map. Pages above the boot
 // identity map are mapped Present-only (read-only, supervisor) for the
@@ -73,9 +100,16 @@ void CaptureSmbios(const void* multiboot_info, uint32_t multiboot_magic) {
                  smbios::FirmwareName(r.firmware), smbios::SourceName(r.source));
     }
     kos::console::Logger::Log(line);
+    if (r.status == smbios::Status::Valid) {
+        smbios::Decode(s_table, r.length, r.major, r.minor, s_inventory);
+        LogInventory();
+    }
 }
 
 const smbios::Result& SmbiosResult() { return s_result; }
+const smbios::Inventory* SmbiosInventory() {
+    return s_result.status == smbios::Status::Valid ? &s_inventory : nullptr;
+}
 const uint8_t* SmbiosTable() { return s_result.status == smbios::Status::Valid ? s_table : nullptr; }
 
 }  // namespace kos::hwinfo

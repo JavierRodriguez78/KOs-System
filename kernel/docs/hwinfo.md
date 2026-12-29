@@ -89,3 +89,63 @@ memory through a `Reader`, so the same code runs in the host tests.
   (`tools/hwinfo_smbios_test.py ISO`). SeaBIOS with `smbios-entry-point-type`
   32 and 64, 128 MiB and 1 GiB, 1 and 4 vCPUs, and 4 KiB of OEM strings that
   move the table above 64 MiB. Each boot must log a valid table and complete.
+
+## Decoding the table (#329)
+
+`kernel/include/hwinfo/smbios_decode.hpp` turns the copy into an
+`Inventory`; the kernel decodes it right after the capture
+(`kos::hwinfo::SmbiosInventory()`). SPD (the memory modules' own EEPROM) is
+not read: only what the firmware reports.
+
+| Type | Fields |
+|---|---|
+| 1 System | manufacturer, product, version, serial, UUID, SKU, family |
+| 2 Baseboard (up to 4) | manufacturer, product, version, serial, asset tag, location in chassis, board type |
+| 3 Chassis (up to 2) | manufacturer, type and lock, version, serial, asset tag, SKU (after the contained elements) |
+| 17 Memory device (up to 32) | slot state, size, locator, bank, form factor, type, type detail, speed and configured speed (extended 3.3 speeds too), data width, manufacturer, serial, asset tag, part number, soldered |
+
+Items beyond those limits are counted in `dropped`, not decoded.
+
+### Every field says what it is
+
+| State | When |
+|---|---|
+| reported | a real value |
+| placeholder | a vendor filler: "To Be Filled By O.E.M.", "Default string", "System Serial Number", "0123456789", "00000000", "None", "N/A"… (compared without case, spaces, dots or dashes) |
+| not reported | string index 0, an index past the string set, a field newer than the structure's SMBIOS version, or an "Unknown" code |
+| not applicable | the field cannot exist: an empty slot has no manufacturer, serial, asset tag, part number or speed |
+
+Memory slots are **installed** (size known), **empty** (size 0) or
+**unknown** (size 0xFFFF). Sizes follow the KiB granularity bit and the
+extended size (0x7FFF). Chip, row of chips, TSOP and die form factors are
+counted as **soldered** RAM.
+
+### UUID byte order
+
+From SMBIOS 2.6 the first three UUID fields are stored little-endian; older
+tables store them in network order. `ReadUuid` uses the table's version, so
+the same 16 bytes print as `00112233-4455-…` under 2.6+ and `33221100-5544-…`
+under 2.5. All 00 (absent) and all FF (not set) are "not reported".
+
+### Privacy
+
+Serial numbers, asset tags and the UUID are decoded but never logged. The
+boot log gets one summary line with models and sizes only:
+
+```
+SMBIOS: system QEMU / Standard PC (i440FX + PIIX, 1996); 0 board(s); chassis Other; memory devices 1: 1 installed (0 soldered), 0 empty, 0 unknown, 256 MiB
+```
+
+Ring 3 access with redaction and authorization is #333.
+
+### Tests
+
+- Host (`hwinfo_tests`, `kernel/tests/hwinfo/test_smbios_decode.cpp`):
+  UUID order across versions, absent UUIDs, SMBIOS 2.0/2.1 short structures,
+  placeholder and dangling strings, several boards, chassis SKU, installed,
+  empty, unknown, soldered, KiB-granular and extended-size modules,
+  extended speeds, capacity limits and re-decoding.
+- QEMU (`hwinfo-smbios-test`): QEMU's defaults, and types 1–3 set with
+  `-smbios` plus three type 17 structures injected with `-smbios file=` (a
+  DIMM, an empty slot and soldered LPDDR4). The summary must match and no
+  serial or asset tag may appear in the log.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""SMBIOS discovery in QEMU (#328).
+"""SMBIOS discovery (#328) and decoding (#329) in QEMU.
 
 Boots the normal ISO under SeaBIOS with both entry point types (32-bit "_SM_"
 and 64-bit "_SM3_"), 128 MiB and 1 GiB of RAM,
@@ -8,8 +8,14 @@ strings (type 11) move it to the top of RAM, above the kernel's 64 MiB
 identity map, so the copy goes through temporary read-only mappings. Each
 boot must log a valid table with an end-of-table marker and still complete.
 
+Decoding: QEMU's defaults, then types 1, 2 and 3 set with -smbios and three
+memory devices injected as binary structures (-smbios file=): a DIMM, an
+empty slot and soldered LPDDR4. The summary line must match, and no serial
+number or asset tag may reach the log.
+
 usage: hwinfo_smbios_test.py ISO
 """
+import struct
 from pathlib import Path
 import re
 import subprocess
@@ -28,6 +34,55 @@ CASES = (
     ("32", 1024, 4, []),
     ("64", 1024, 4, OEM),
     ("32", 1024, 1, OEM),
+)
+
+
+SUMMARY = re.compile(r"SMBIOS: system [^\n]*")
+# Identifiers set in the decode case that must never reach the log, by field.
+# A failure names the field only: the test must not log the value it guards.
+PRIVATE_FIELDS = {
+    "system serial": "KOSSERIAL-1",
+    "board serial": "KOSBOARD-SN",
+    "chassis serial": "KOSCHASSIS-SN",
+    "asset tag": "KOSASSET",
+    "memory serial": "KOSDIMM-SN",
+}
+
+
+def memory_device(handle: int, size_mb: int, form: int, kind: int, speed: int, strings) -> bytes:
+    """A type 17 structure (SMBIOS 3.2 layout, 0x28 bytes)."""
+    body = struct.pack("<HHHHHBBBBBHHBBBBBIHHHH",
+                       0x1000, 0xFFFE, 64 if size_mb else 0xFFFF, 64 if size_mb else 0xFFFF,
+                       size_mb, form, 0, 1, 2, kind, 0x80 if size_mb else 0, speed,
+                       3 if size_mb else 0, 4 if size_mb else 0, 5 if size_mb else 0, 6 if size_mb else 0,
+                       1 if size_mb else 0, 0, speed, 1200, 1200, 1200)
+    head = struct.pack("<BBH", 17, 4 + len(body), handle)
+    return head + body + b"".join(s.encode() + b"\0" for s in strings) + b"\0"
+
+
+def decode_args(directory: Path):
+    blobs = (
+        memory_device(0x1100, 1024, 0x09, 0x1A, 3200, ("DIMM 0", "BANK 0", "Kingston", "KOSDIMM-SN", "KOSASSET", "KVR32N22S8/8")),
+        memory_device(0x1101, 0, 0x09, 0x02, 0, ("DIMM 1", "BANK 1")),
+        memory_device(0x1102, 2048, 0x0B, 0x1E, 4267, ("Soldered", "BANK 2", "Samsung", "00000000", "None", "K4U6E3S4AA")),
+    )
+    args = ["-smbios", "type=1,manufacturer=KOs Lab,product=Probe One,version=1.2,serial=KOSSERIAL-1,"
+                       "uuid=00112233-4455-6677-8899-aabbccddeeff,sku=KOS-SKU,family=Probes",
+            "-smbios", "type=2,manufacturer=KOs Boards,product=KB-1,version=r2,serial=KOSBOARD-SN,asset=KOSASSET",
+            "-smbios", "type=3,manufacturer=KOs Cases,version=None,serial=KOSCHASSIS-SN,asset=KOSASSET"]
+    for i, blob in enumerate(blobs):
+        path = directory / f"type17-{i}.bin"
+        path.write_bytes(blob)
+        args += ["-smbios", f"file={path}"]
+    return args
+
+
+DECODE = (
+    # extra args builder, expected summary
+    (lambda _d: [], "SMBIOS: system QEMU / Standard PC (i440FX + PIIX, 1996); 0 board(s); chassis Other; "
+                    "memory devices 1: 1 installed (0 soldered), 0 empty, 0 unknown, 256 MiB"),
+    (decode_args, "SMBIOS: system KOs Lab / Probe One; 1 board(s); chassis Other; "
+                  "memory devices 3: 2 installed (1 soldered), 1 empty, 0 unknown, 3072 MiB"),
 )
 
 
@@ -76,7 +131,19 @@ def main() -> int:
             print(f"SMBIOS {label}: FAIL (expected a table above 64 MiB: {found[0]})")
             return 1
         print(f"SMBIOS {label}: PASS ({found[0][8:]}; table {'above' if table >= 64 << 20 else 'below'} 64 MiB)")
-    print("SMBIOS discovery in QEMU: PASS")
+    for build, expected in DECODE:
+        with tempfile.TemporaryDirectory(prefix="kos-smbios-blobs-") as directory:
+            extra = build(Path(directory))
+            log = boot(iso, "64", 256, 1, extra)
+        found = SUMMARY.search(log)
+        leaked = [field for field, value in PRIVATE_FIELDS.items() if value in log]
+        label = "QEMU defaults" if not extra else "set types 1-3, injected DIMM/empty/soldered"
+        if not found or found[0] != expected or leaked or "BOOT STAGE: Complete" not in log:
+            print(f"SMBIOS decode, {label}: FAIL ({found[0] if found else 'no summary'}"
+                  f"{'; in the log: ' + ', '.join(leaked) if leaked else ''})")
+            return 1
+        print(f"SMBIOS decode, {label}: PASS ({found[0][8:]})")
+    print("SMBIOS discovery and decoding in QEMU: PASS")
     return 0
 
 
