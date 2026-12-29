@@ -15,6 +15,47 @@ constexpr uint32_t kPage = 4096;
 uint8_t s_table[smbios::kMaxTable];
 smbios::Result s_result;
 smbios::Inventory s_inventory;
+smbios::FirmwareInfo s_firmware;
+
+const char* Value(const smbios::Text& t);
+
+smbios::Hypervisor ReadHypervisor() {
+    smbios::Hypervisor hv;
+    uint32_t a, b, c, d;
+    asm volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(1u), "c"(0u));
+    hv.present = (c & (1u << 31)) != 0;
+    if (!hv.present) return hv;
+    asm volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(0x40000000u), "c"(0u));
+    const uint32_t regs[3] = {b, c, d};
+    for (int i = 0; i < 12; ++i) hv.signature[i] = char(regs[i / 4] >> (8 * (i % 4)));
+    hv.signature[12] = 0;
+    return hv;
+}
+
+// Firmware line: vendor, version and date are not identifiers, so they are logged.
+void LogFirmware() {
+    const auto& f = s_firmware;
+    const auto& b = f.bios;
+    char line[240];
+    char virt[64];
+    if (f.virt == smbios::Virtual::Yes)
+        kos::sys::snprintf(virt, sizeof virt, "yes (%s%s%s)", f.evidence_cpuid ? "CPUID " : "",
+                           f.evidence_cpuid ? f.hypervisor : "", f.evidence_smbios ? (f.evidence_cpuid ? ", SMBIOS flag" : "SMBIOS flag") : "");
+    else
+        kos::sys::snprintf(virt, sizeof virt, "no evidence");
+    if (b.present)
+        kos::sys::snprintf(line, sizeof line,
+            "Firmware: %s %s (%s); UEFI support %s; boot mode %s; Secure Boot %s; virtual machine %s",
+            Value(b.vendor), Value(b.version), b.date_iso[0] ? b.date_iso : Value(b.date),
+            b.uefi_supported == smbios::Field::Reported ? "advertised"
+                : b.uefi_supported == smbios::Field::NotApplicable ? "not advertised" : "not reported",
+            smbios::BootModeName(f.boot), smbios::SecureBootName(f.secure_boot), virt);
+    else
+        kos::sys::snprintf(line, sizeof line,
+            "Firmware: no SMBIOS type 0; boot mode %s; Secure Boot %s; virtual machine %s",
+            smbios::BootModeName(f.boot), smbios::SecureBootName(f.secure_boot), virt);
+    kos::console::Logger::Log(line);
+}
 
 const char* Value(const smbios::Text& t) {
     return t.state == smbios::Field::Reported ? t.value : smbios::FieldName(t.state);
@@ -104,9 +145,14 @@ void CaptureSmbios(const void* multiboot_info, uint32_t multiboot_magic) {
         smbios::Decode(s_table, r.length, r.major, r.minor, s_inventory);
         LogInventory();
     }
+    const bool valid = r.status == smbios::Status::Valid;
+    smbios::DecodeFirmware(valid ? s_table : nullptr, valid ? r.length : 0, boot, multiboot_magic,
+                           ReadHypervisor(), s_firmware);
+    LogFirmware();
 }
 
 const smbios::Result& SmbiosResult() { return s_result; }
+const smbios::FirmwareInfo& FirmwareInformation() { return s_firmware; }
 const smbios::Inventory* SmbiosInventory() {
     return s_result.status == smbios::Status::Valid ? &s_inventory : nullptr;
 }

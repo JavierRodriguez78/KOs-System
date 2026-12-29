@@ -1644,7 +1644,7 @@ add_custom_target(time_tests
     COMMAND ${CMAKE_BINARY_DIR}/time_zone_test
     COMMENT "Building and running the time zone host tests"
     VERBATIM)
-# Host tests of SMBIOS discovery (#328) and decoding (#329), synthetic data.
+# Host tests of SMBIOS discovery (#328), decoding (#329) and firmware (#330).
 add_custom_target(hwinfo_tests
     COMMAND ${KOS_HOST_COMPILE} c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/hwinfo/test_smbios.cpp
             -o ${CMAKE_BINARY_DIR}/smbios_test
@@ -1652,6 +1652,9 @@ add_custom_target(hwinfo_tests
     COMMAND ${KOS_HOST_COMPILE} c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/hwinfo/test_smbios_decode.cpp
             -o ${CMAKE_BINARY_DIR}/smbios_decode_test
     COMMAND ${CMAKE_BINARY_DIR}/smbios_decode_test
+    COMMAND ${KOS_HOST_COMPILE} c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/hwinfo/test_smbios_firmware.cpp
+            -o ${CMAKE_BINARY_DIR}/smbios_firmware_test
+    COMMAND ${CMAKE_BINARY_DIR}/smbios_firmware_test
     COMMENT "Building and running the SMBIOS host tests"
     VERBATIM)
 add_custom_target(net_tests

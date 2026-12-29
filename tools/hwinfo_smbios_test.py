@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""SMBIOS discovery (#328) and decoding (#329) in QEMU.
+"""SMBIOS discovery (#328), decoding (#329) and firmware (#330) in QEMU.
 
 Boots the normal ISO under SeaBIOS with both entry point types (32-bit "_SM_"
 and 64-bit "_SM3_"), 128 MiB and 1 GiB of RAM,
@@ -12,6 +12,11 @@ Decoding: QEMU's defaults, then types 1, 2 and 3 set with -smbios and three
 memory devices injected as binary structures (-smbios file=): a DIMM, an
 empty slot and soldered LPDDR4. The summary line must match, and no serial
 number or asset tag may reach the log.
+
+Firmware: SeaBIOS's own type 0 under the default (hypervisor) CPU; a type 0 that advertises UEFI on a BIOS
+boot plus a CPUID hypervisor (the boot mode must stay BIOS); and a type 0
+with no strings or extension bytes on a CPU without the hypervisor bit (no
+metadata, and "no evidence" rather than "physical").
 
 usage: hwinfo_smbios_test.py ISO
 """
@@ -78,6 +83,33 @@ DECODE = (
 )
 
 
+FIRMWARE_LINE = re.compile(r"Firmware: [^\n]*")
+BIOS_BOOT = "boot mode BIOS (Multiboot2, no EFI tags); Secure Boot not applicable"
+
+
+def bare_type0(directory: Path):
+    # SMBIOS 2.0 layout (0x12 bytes): every string index 0, no extension bytes.
+    blob = struct.pack("<BBHBBHBBQ", 0, 0x12, 0x0000, 0, 0, 0xE800, 0, 0x0F, 0x08) + b"\0\0"
+    path = directory / "type0.bin"
+    path.write_bytes(blob)
+    return ["-smbios", f"file={path}"]
+
+
+FIRMWARE = (
+    ("SeaBIOS defaults", lambda _d: [],
+     re.compile(r"Firmware: SeaBIOS \S+ \(2014-04-01\); UEFI support not advertised; "
+                + re.escape(BIOS_BOOT) + r"; virtual machine yes \(CPUID QEMU \(TCG\)\)$")),
+    ("UEFI advertised on a BIOS boot, CPUID hypervisor",
+     lambda _d: ["-smbios", "type=0,vendor=KOs Firmware,version=9.9,date=12/31/2026,uefi=on",
+                 "-cpu", "max,hypervisor=on"],
+     re.compile(re.escape("Firmware: KOs Firmware 9.9 (2026-12-31); UEFI support advertised; " + BIOS_BOOT
+                          + "; virtual machine yes (CPUID QEMU (TCG), SMBIOS flag)") + "$")),
+    ("no firmware metadata, no hypervisor bit", lambda d: bare_type0(d) + ["-cpu", "qemu32,hypervisor=off"],
+     re.compile(re.escape("Firmware: not reported not reported (not reported); UEFI support not reported; "
+                          + BIOS_BOOT + "; virtual machine no evidence") + "$")),
+)
+
+
 def boot(iso: Path, eps: str, mem: int, cpus: int, extra) -> str:
     with tempfile.TemporaryDirectory(prefix="kos-smbios-") as directory:
         serial = Path(directory) / "serial.log"
@@ -135,7 +167,16 @@ def main() -> int:
                   f"{'; leaked ' + ', '.join(leaked) if leaked else ''})")
             return 1
         print(f"SMBIOS decode, {label}: PASS ({found[0][8:]})")
-    print("SMBIOS discovery and decoding in QEMU: PASS")
+    for label, build, expected in FIRMWARE:
+        with tempfile.TemporaryDirectory(prefix="kos-smbios-fw-") as directory:
+            log = boot(iso, "32", 256, 1, build(Path(directory)))
+        found = FIRMWARE_LINE.search(log)
+        line = found[0].rstrip() if found else ""
+        if not expected.match(line) or "BOOT STAGE: Complete" not in log:
+            print(f"Firmware, {label}: FAIL ({line or 'no Firmware line'})")
+            return 1
+        print(f"Firmware, {label}: PASS ({line[10:]})")
+    print("SMBIOS discovery, decoding and firmware in QEMU: PASS")
     return 0
 
 
