@@ -54,7 +54,7 @@ inline bool ValidBatch(const Batch& b) {
 // before submission. Release drops references, not unverified physical
 // mappings; completion/abort/reset must prove DMA quiescence first.
 // CloseOwner prevents new admission without releasing any in-flight permit.
-// No production authority exists; this is exclusively a host simulation.
+// No production authority exists; host/guest test fixtures use simulation.
 class Authority {
 public:
     virtual bool Acquire(Owner,const Batch&,Retained&)=0;

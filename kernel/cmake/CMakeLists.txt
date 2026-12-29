@@ -309,6 +309,11 @@ if(KOS_VFAT_READ_TEST)
     target_compile_definitions(kernel_objs PRIVATE KOS_VFAT_READ_TEST)
     target_include_directories(kernel_objs PRIVATE "${KOS_ROOT_DIR}/../tools/tests")
 endif()
+option(KOS_NATIVE_QUEUE_DESKTOP_TEST "Enable isolated simulated native GPU desktop queue probe" OFF)
+if(KOS_NATIVE_QUEUE_DESKTOP_TEST)
+    target_compile_definitions(kernel_objs PRIVATE KOS_NATIVE_QUEUE_DESKTOP_TEST)
+    target_include_directories(kernel_objs PRIVATE "${KOS_ROOT_DIR}/../tools/tests")
+endif()
 option(KOS_RING3_PAGING_TEST "Enable the Ring 3 paging probe" OFF)
 if(KOS_RING3_PAGING_TEST)
     target_compile_definitions(kernel_objs PRIVATE KOS_RING3_PAGING_TEST)
@@ -2630,6 +2635,12 @@ add_custom_target(ring3-sleep-yield-test
 add_custom_target(ring3-net-diag-bin-test
     COMMAND python3 "${KOS_ROOT_DIR}/../tools/ring3_net_diag_bin_test.py" "${ISO_OUT}" "${KOS_SEED}"
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+
+if(KOS_NATIVE_QUEUE_DESKTOP_TEST)
+    add_custom_target(native-queue-desktop-test
+        COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/native_queue_desktop_test.py" "${ISO_OUT}" "${KOS_SEED}"
+        DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+endif()
 
 add_custom_target(ring3-gpu-scene-test
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_gpu_scene_test.py" "${ISO_OUT}" "${KOS_SEED}"

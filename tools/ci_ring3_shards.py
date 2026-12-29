@@ -31,6 +31,7 @@ TARGETS = {
         ("normal", "ring3-ping-test", 4),
         ("normal", "ring3-traceroute-test", 7),
         ("ring3-probes", "ring3-process-test", 4),
+        ("ring3-probes", "native-queue-desktop-test", 4),
     ),
     "ide": (
         ("normal", "ring3-user-io-test", 6),

@@ -53,6 +53,9 @@
 #include <drivers/gpu/gfx3d_device.hpp>
 #include <ui/theme.hpp>
 #include <kos/context_menu.h>
+#ifdef KOS_NATIVE_QUEUE_DESKTOP_TEST
+#include "native_queue_desktop_probe.hpp"
+#endif
 using namespace kos::services;
 
 namespace kos { namespace services {
@@ -1787,6 +1790,28 @@ void WindowManager::Tick() {
     static bool s_prev_left = false;
     s_context_mouse_tick = s_context_menu.open || s_context_left;
     s_context_keyboard_tick = s_context_menu.open;
+#ifdef KOS_NATIVE_QUEUE_DESKTOP_TEST
+    if (!s_login_active && kos::gfx::Terminal::IsActive()) {
+        // The shared probe image also serves unrelated tests. Admission
+        // requires a marker injected only into this scenario's scratch disk.
+        static bool checked = false, enabled = false;
+        if (!checked) {
+            checked = true;
+            uint8_t bytes[9]{};
+            const int32_t n = kos::fs::g_fs_ptr ? kos::fs::g_fs_ptr->ReadFile(
+                reinterpret_cast<const int8_t*>("/etc/GPUQ302.TST"), bytes, sizeof(bytes)) : -1;
+            constexpr char token[] = "QUEUE302";
+            enabled = n == sizeof(token)-1;
+            for (unsigned i=0; enabled && i<sizeof(token)-1; ++i)
+                enabled = bytes[i] == static_cast<uint8_t>(token[i]);
+        }
+        if (enabled) {
+            static kos::tests::queue_desktop::Probe probe;
+            probe.Step(kos::process::telemetry::NowUs()/1000u, kos::ui::GetWindowCount(),
+                       ::kos::g_kbd_events, kos::gfx::Terminal::ContentVersion());
+        }
+    }
+#endif
     // Process a visible menu before snapshot-based window dragging/taskbar
     // clicks so a consumed click cannot also activate something underneath.
     DispatchQueuedInputEvents();
