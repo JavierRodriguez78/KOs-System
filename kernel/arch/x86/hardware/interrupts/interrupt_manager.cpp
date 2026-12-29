@@ -42,6 +42,7 @@ extern "C" {
     void irq_0x31();
     void vec_0x40();
     void vec_0x41();
+    void vec_0x42();
     void vec_0x83();
 #ifdef KOS_RING3_UACCESS_TEST
     void vec_0x82();
@@ -138,6 +139,7 @@ InterruptManager::InterruptManager(uint16_t hardwareInterruptOffset, GlobalDescr
     SetInterruptDescriptorTableEntry(kos::arch::x86::smp::kLapicTimerVector, CodeSegment, &vec_0x40, 0, IDT_INTERRUPT_GATE);
     // Wake-up IPI between processors (a thread waits for the target CPU).
     SetInterruptDescriptorTableEntry(kos::arch::x86::smp::kWakeVector, CodeSegment, &vec_0x41, 0, IDT_INTERRUPT_GATE);
+    SetInterruptDescriptorTableEntry(kos::arch::x86::smp::kMmioTlbVector, CodeSegment, &vec_0x42, 0, IDT_INTERRUPT_GATE);
     static_assert(KOS_SC_VECTOR == 0x83, "interruptstubs.s must match the syscall vector");
     SetInterruptDescriptorTableEntry(KOS_SC_VECTOR, CodeSegment, &vec_0x83, 3, IDT_INTERRUPT_GATE);
 #ifdef KOS_RING3_UACCESS_TEST
@@ -314,6 +316,12 @@ uint32_t InterruptManager::DoHandleInterrupt(uint8_t interrupt, uint32_t esp)
     const bool isHwIrq = isLapicTimer ||
         (hardwareInterruptOffset <= interrupt && interrupt < hardwareInterruptOffset + IRQ_COUNT);
     if (isHwIrq) kos::arch::x86::smp::NoteHardwareInterrupt();   // ends a timed halt (#320)
+    if (interrupt == kos::arch::x86::smp::kMmioTlbVector) {
+        kos::arch::x86::smp::NoteHardwareInterrupt();
+        kos::arch::x86::smp::HandleMmioTlbIpi();
+        kos::arch::x86::smp::LapicEoi();
+        return esp; // not a scheduler wake, no scheduler or paging locks
+    }
     if (interrupt == KOS_SC_VECTOR) return DispatchUserSyscall(esp);
     const auto& frame = *reinterpret_cast<const InterruptFrame*>(esp);
 #ifdef KOS_RING3_UACCESS_TEST

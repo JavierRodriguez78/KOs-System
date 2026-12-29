@@ -449,3 +449,30 @@ probe verifies the window is sealed at 1 and 4 CPUs. These are real
 kernel page tables, not simulated PTEs, but not a physical GPU access.
 No production caller currently supplies verified PCI extent authority;
 no actual register read, firmware, DMA or GPU initialization occurs.
+
+
+### Acknowledged MMIO-window TLB invalidation
+
+A dedicated DPL0 local-APIC vector (0x42) now invalidates an aligned
+subrange of the reserved 64 KiB MMIO window on every online CPU.
+The BSP must call it from an interrupt-enabled thread, without scheduler,
+paging or device locks, after startup has brought every detected CPU
+online. It publishes an immutable range and a monotonic request epoch;
+each remote interrupt performs the actual INVLPG instructions and
+release-publishes its own epoch. The BSP verifies all target epochs
+with acquire loads, without scheduling or waiting on a lock. A bounded
+ICR wait refuses to overwrite a busy APIC ICR. A bounded acknowledgment
+wait reports the responding CPU mask, and any delivery failure or
+timeout permanently denies further requests until reboot (late IPIs
+cannot authorize freeing or reusing the resource). The one-CPU path
+performs the same local invalidation without a remote APIC.
+
+The SMP boot probe uses the empty, sealed MMIO window, not real GPU
+memory: it exercises actual IPI/INVLPG/acknowledgment on 1 and 4 CPUs,
+rejects invalid ranges and IRQ-off callers, and on 4 CPUs suppresses
+one acknowledgment to verify bounded failure and permanent refusal.
+This is a synchronization primitive only. The boot mapper remains
+sealed, and no runtime resource authority, resource lifetime or
+quarantine manager, active PTE remapping, device access or DMA is
+enabled. Future runtime mapping must keep resources pinned and clients
+excluded until successful invalidation; failure must retain them.
