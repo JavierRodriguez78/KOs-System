@@ -417,6 +417,8 @@ root@kos:/# ps            # scheduler view: running, ready and sleeping tasks
 root@kos:/# threads       # every thread with its state and priority
 ```
 
+The [BIN migration audit](kernel/docs/bin-audit.md) classifies all 55 original names and 37 historical apps, and checks exact ELF32/i386 seed bytes against immutable kernel images. The default profile installs 51 protected utilities; aliases share their canonical image, while shell operations stay in the shell. Explicit LEGACY mode is separate. CI and the Docker build audit the seed; the QEMU catalog regression covers text and GUI on 1/4 vCPU. A persistent disk must be updated offline from the matching trusted seed without overwriting user data.
+
 In protected mode, run migrated commands by name and your own isolated programs with `run-kcc-user` (installed as `/bin/run-kcc-user.uelf`). The demo `runuser` is installed as `/bin/runuser.uelf`. An unrecognized command does not fall back to an old `/bin/*.elf`. Legacy app packaging and development are documented in the [KCC guide](kernel/docs/kcc.md).
 
 ### Network diagnostics

@@ -13,8 +13,9 @@ import time
 sys.dont_write_bytecode = True
 from account_test_helpers import create_account, switch_account
 from context_menu_test import wait
-from shell_scrollback_test import (FG, ROOT_PROMPT, glyph_text_origin, run,
+from shell_scrollback_test import (FG, ROOT_PROMPT, GLYPHS, glyph_text_origin, run,
     focused_terminal_input, submit_terminal_command)
+from bin_audit import ORIGINAL, expected_help
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -66,6 +67,76 @@ def verify_catalog():
     if missing:
         raise RuntimeError(f"Commands from the shell or registry lack help: {sorted(missing)}")
     print(f"Help catalog: PASS ({len(rows)} command sheets)", flush=True)
+
+
+def audit_catalog_pages(screen, shot, key, graphical=False, first_tab=None, disabled=False):
+    """Check every actual status, including exact alias spellings and exceptions.
+
+    On the desktop compare complete glyph cells, including the first character
+    (its first pixel alone is clipped by the terminal border). A suffix-only
+    match could mistake ls for ps. Pages overlap by one row.
+    """
+    states = expected_help(graphical, disabled)
+    expected = {f"{name} - {state}" for name, state in states.items()}
+    seen = set()
+    if graphical:
+        left, top = first_tab[0]-1, first_tab[1]+2
+        # Compare foreground masks against the rendered cells without relying
+        # on the precise composited background color.
+        masks = {line: tuple(bytes(bool(GLYPHS[ord(ch)-32][ry//2] & (1 << bit))
+                                   for ch in line for bit in range(8))
+                             for ry in range(16)) for line in expected}
+        def page():
+            width, height, rgb = shot()
+            result = set()
+            for row in range(25):
+                y = top + row*16
+                if y+16 > height:
+                    break
+                # Predecode foreground flags once per row of the screenshot.
+                pixels = []
+                for r in range(16):
+                    pos = (width*(y+r)+left)*3
+                    data = rgb[pos:pos+80*8*3]
+                    pixels.append(bytes(data[i:i+3] == FG for i in range(0,len(data),3)))
+                for line, mask in masks.items():
+                    n = len(mask[0])
+                    # Check a meaningful raster row first, then all rows.
+                    if pixels[4][1:n] != mask[4][1:] or pixels[10][1:n] != mask[10][1:]:
+                        continue
+                    if all(pixels[r][1:n] == mask[r][1:] and not any(pixels[r][n:n+8])
+                           for r in range(16)):
+                        result.add(line)
+            return result
+        ready = lambda: focused_terminal_input(shot(), first_tab, 0, "")
+    else:
+        def page():
+            return expected.intersection(screen().splitlines())
+        ready = lambda: ROOT_PROMPT.rstrip() in screen().splitlines()
+
+    wait(ready, "live prompt after full help catalog", 25)
+    current = page()
+    if not current:
+        raise RuntimeError("empty rendered catalog page")
+    seen.update(current)
+    pages = 0
+    while seen != expected and pages < 8:
+        previous = current
+        key("pgup")
+        current = wait(lambda: (result if (result := page()) and result != previous else None),
+                       "previous catalog page", 15)
+        seen.update(current)
+        pages += 1
+    if seen != expected:
+        raise RuntimeError(f"catalog mismatches: {sorted(expected-seen)}")
+    for _ in range(pages):
+        key("pgdn")
+    wait(ready, "returned to live catalog prompt", 25)
+    for name in sorted(ORIGINAL):
+        print(f"BIN HELP {name}: {states[name]} PASS")
+    print(f"BIN HELP AUDIT PASS: {len(seen)} exact rows, "
+          f"{'GUI' if graphical else 'text'}, {'disabled' if disabled else 'normal'}, "
+          f"{os.environ.get('KOS_QEMU_CPUS','2')} vCPU", flush=True)
 
 
 class Probe:
@@ -182,6 +253,7 @@ class Probe:
         detail("help yield", "Instalado /bin (Ring 3)")
         wait(lambda: regular("yield | /bin/yield.uelf"), "both yield entry points documented")
         detail("/bin/help.uelf --list", "ield - Instalado /bin (Ring 3)")
+        audit_catalog_pages(screen, shot, key, self.graphical, first_tab if self.graphical else None)
         command("help nonexistent")
         wait(lambda: regular("comando no incluido"), "unknown command error")
         # Canonical names and aliases execute the same command in both consoles.
@@ -260,6 +332,8 @@ class StatusProbe:
         if self.mode == "disabled":
             command("help portcheck", "Estado: Deshabilitado en esta imagen")
             command("/bin/help.uelf browser", "Estado: Instalado /bin (Ring 3)")
+            command("help --list", "yield - Instalado /bin (Ring 3)")
+            audit_catalog_pages(screen, _shot, key, disabled=True)
         elif self.mode == "rights":
             command("help portcheck", "Estado: Instalado /bin (Ring 3)")
             create_account(lambda line: (type_text(line), key("ret")), screen, 'helpcheck', 'labpass')
