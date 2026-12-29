@@ -723,3 +723,52 @@ the positive QEMU table test is explicitly a host snapshot.
 The added serial and protected `gpuinfo` diagnostic assertions were
 also exercised in targeted runs (graphics 1 vCPU and text 4 vCPU),
 both passed without changing the existing timeout or resource limits.
+
+### AMD IVRS requester and reserved-memory evidence (#301)
+
+Retain one bounded IVRS snapshot from the same boot-only discovery
+path, independently of DMAR. Segment-zero display requester IDs come
+from the read-only, cached PCI BDF and its validated bridge topology.
+The original parser uses the public
+[AMD IOMMU specification 48882, section 5.2](https://www.amd.com/content/dam/amd/en/documents/processor-tech-docs/specifications/48882_IOMMU.pdf)
+and checks field layouts against the
+[Linux v6.18 ACPI definitions](https://github.com/torvalds/linux/blob/v6.18/include/acpi/actbl2.h).
+It does not reuse Linux driver code.
+
+Decode bounded IVHD 0x10/0x11/0x40 blocks and fixed-size select, range,
+all-device, extended select/range and alias entries. Explicit coverage
+takes precedence over a unique all-device declaration. An alias is
+reported only if its declared target has a direct/all match in the
+same unit; chains, self-aliases, duplicate unit representations,
+overlapping matches, malformed ranges and unknown entry formats
+remain incomplete or ambiguous. Special interrupt-device identities
+matching the same requester are ambiguous. The incoming-alias count
+is the number of matching alias declarations, not the number of
+devices or a proven isolation group. Alternate PCI segments and
+ACPI HID identities are not resolved.
+
+For IVMD blocks of types 0x20/0x21/0x22, count aligned, non-overflowing
+declared regions matching the requester or its declared alias,
+including regions outside the i386 address limit. No address, alias
+ID or DTE is exposed to Ring 3, and no firmware memory is mapped
+because of an IVMD declaration. The protected gpuinfo line reports
+only disposition and counts. No remapping registers, device tables,
+page tables, enable bits or bus-master state are accessed or changed.
+Firmware evidence is not DMA isolation authority.
+
+Host ASan/UBSan tests cover direct and ranged entries, alias and
+alias range, incoming alias declarations, cross-unit and chained
+aliases, competing units, duplicate formats, malformed entries,
+unsupported types, nonzero segments, IVMD matches and nonmatches,
+zero length/overflow/above-4GiB ranges and incomplete topology.
+The QEMU BIOS fixture correlates the actual injected VGA's virtual
+PCI BDF returned by QMP with the copied IVRS bytes: it reports an
+explicit requester match and zero IVMD declarations, without
+touching device registers or enabling DMA. This is emulated
+firmware evidence, not physical AMD compatibility.
+
+Local validation (29 December 2026 on #599 head cf226039): normal
+ISO/FAT32, host ASan/UBSan, all six protected GPU regressions (1/4
+vCPU with the AMD diagnostic asserted), both Intel/AMD ACPI snapshots
+and both bridge fixtures passed: 10/10 guest scenarios. The AMD
+snapshot additionally matched the real emulated VGA requester.

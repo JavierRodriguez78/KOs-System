@@ -1,4 +1,6 @@
 #include <drivers/gpu/native_iommu_firmware.hpp>
+#include "test_native_iommu_amd_requester.hpp"
+#include <cstdlib>
 #include <cassert>
 #include <cstdio>
 #include <cstring>
@@ -61,7 +63,7 @@ Memory fixture(bool x,bool intel,bool amd) {
 }
 }
 int main(int argc,char** argv) {
-    if(argc==3) {
+    if(argc==4) {
         // Read a bounded snapshot of tables supplied by an isolated QEMU
         // BIOS. The host runner never supplies remapping-register memory.
         std::ifstream in(argv[1],std::ios::binary);
@@ -79,16 +81,27 @@ int main(int argc,char** argv) {
             m.spans.push_back({address,v});
         }
         uint8_t buffer[MaxTable];
-        const auto out=Discover(m,r,buffer,sizeof buffer);
+        IvrsSnapshot saved{};
+        const auto out=Discover(m,r,buffer,sizeof buffer,&saved);
         std::printf("QEMU %s ACPI: %s DMAR=%u IVRS=%u, not isolation authority\n",
             argv[2],Name(out.state),unsigned(out.intel_units),unsigned(out.amd_units));
         bool intel=std::strcmp(argv[2],"intel")==0, amd=std::strcmp(argv[2],"amd")==0;
         assert(out.state==State::Advertised);
         assert((intel && out.dmar && out.intel_units && !out.ivrs) ||
                (amd && out.ivrs && out.amd_units && !out.dmar));
+        if(amd) {
+            assert(saved.length>=48 && Sum0(saved.bytes,saved.length));
+            const auto rid=std::strtoul(argv[3],nullptr,10);assert(rid<=0xffff && !(rid>>8));
+            kos::drivers::gpu::native_pci::Device d{};d.slot=uint8_t((rid>>3)&31);d.function=uint8_t(rid&7);
+            const auto match=AmdRequester(out,saved,{},d);
+            std::printf("QEMU AMD VGA requester: %s IVMD=%u; not authority\n",
+                AmdRequesterName(match.state),unsigned(match.reserved));
+            assert(match.state==AmdRequesterState::Explicit || match.state==AmdRequesterState::All);
+        } else assert(!saved.length);
         return 0;
     }
     assert(argc==1);
+    ivrs_tests::Run();
     uint8_t scratch[MaxTable];
     auto old=handoff(rsdp(false),false), newer=handoff(rsdp(true),true);
     assert(Handoff(old.data(),old.size()).root==0x1000);
