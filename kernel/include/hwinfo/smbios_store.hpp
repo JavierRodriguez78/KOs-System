@@ -1,5 +1,5 @@
 #pragma once
-#include <hwinfo/smbios_decode.hpp>
+#include <hwinfo/smbios_firmware.hpp>
 
 // The kernel's copy of the SMBIOS table (#328), captured once at boot before
 // the other CPUs start. Later readers (#329 onwards) use only this copy.
@@ -17,5 +17,8 @@ const uint8_t* SmbiosTable();
 // or nullptr unless the table is valid. Holds serials and UUIDs: callers
 // outside the kernel go through the authorized inventory (#333).
 const smbios::Inventory* SmbiosInventory();
+// Firmware (type 0), boot mode from the loader, Secure Boot and virtualization
+// evidence (#330). Always set after CaptureSmbios, even without a table.
+const smbios::FirmwareInfo& FirmwareInformation();
 
 }  // namespace kos::hwinfo

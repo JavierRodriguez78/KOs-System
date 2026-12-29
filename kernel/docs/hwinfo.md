@@ -149,3 +149,39 @@ Ring 3 access with redaction and authorization is #333.
   `-smbios` plus three type 17 structures injected with `-smbios file=` (a
   DIMM, an empty slot and soldered LPDDR4). The summary must match and no
   serial or asset tag may appear in the log.
+
+## Firmware, boot mode, Secure Boot and virtualization (#330)
+
+`kernel/include/hwinfo/smbios_firmware.hpp` builds a `FirmwareInfo` from
+three separate sources and never lets one stand in for another
+(`kos::hwinfo::FirmwareInformation()`). Nothing is written to firmware.
+
+| Item | Source | Values |
+|---|---|---|
+| Firmware vendor, version, release date, ROM size, release and EC numbers | SMBIOS type 0 | as reported; the date also as YYYY-MM-DD when it parses (`MM/DD/YYYY`, or `MM/DD/YY` = 19YY) |
+| UEFI support | type 0 characteristics, extension byte 2 bit 3 | advertised / not advertised / not reported. A **capability** of the board, not how this boot happened |
+| Boot mode | the boot loader: Multiboot2 EFI tags (11, 12, 18) | BIOS (Multiboot2, no EFI tags) / UEFI / not verified (Multiboot1 has no firmware signal) |
+| Secure Boot | boot mode | not applicable under BIOS; **not available** under UEFI (the `SecureBoot` variable needs EFI runtime services, which this i386 kernel does not call); not verified otherwise. Never inferred from the board |
+| Virtual machine | CPUID.1:ECX[31] with the 0x40000000 signature, or type 0's "system is a virtual machine" flag | yes (and which evidence) / **no evidence**. Without evidence it never says "physical" |
+
+Without an SMBIOS table (or without type 0) the boot mode, Secure Boot and
+virtualization are still reported; the firmware fields are "not reported".
+
+Boot log:
+
+```
+Firmware: SeaBIOS 1.16.3-debian-1.16.3-2 (2014-04-01); UEFI support not advertised; boot mode BIOS (Multiboot2, no EFI tags); Secure Boot not applicable; virtual machine yes (CPUID QEMU (TCG))
+```
+
+### Tests
+
+- Host (`hwinfo_tests`, `kernel/tests/hwinfo/test_smbios_firmware.cpp`):
+  type 0 fields across versions (2.0 without extension bytes, extended ROM
+  size), placeholder and unparsable values, release dates, boot mode from
+  the loader even when the board advertises the opposite, Multiboot1, no
+  table, Secure Boot states, CPUID and SMBIOS evidence, unknown signatures.
+- QEMU (`hwinfo-smbios-test`): SeaBIOS's own type 0; a type 0 advertising
+  UEFI on a BIOS boot with a CPUID hypervisor (boot mode stays BIOS); and a
+  type 0 without strings or extension bytes on `qemu32,hypervisor=off`
+  (everything "not reported", virtualization "no evidence"). A UEFI boot
+  cannot be tested in QEMU until there is an EFI image (#382).
