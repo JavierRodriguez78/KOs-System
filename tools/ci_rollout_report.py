@@ -31,7 +31,7 @@ CONCLUSIONS = {"success","failure","cancelled","timed_out","skipped","neutral","
 MAX_RUNS = 60
 CACHE_JOBS = ({"prepare-images / Build immutable ISO and FAT32 profiles", "lan / normal-image",
                "lan / normal-console", "lan / help-without-portcheck", "http / laboratory", "tls / laboratory",
-               "renderer / isolated-renderer", "renderer / page-fetch"}
+               "renderer / isolated-renderer", "renderer / page-fetch", "renderer / budgets"}
               | {f"Ring 3 shard ({c} vCPU, {s})" for c in CPUS for s in SHARDS}
               | {f"net / Network ({g}, 1 and 4 vCPU)" for g in GROUPS})
 

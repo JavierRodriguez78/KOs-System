@@ -157,6 +157,322 @@ omitting tests. A nightly and manual main run, a verified four-job
 Markdown-only PR, controlled cache cohorts, branch-protection and
 artifact rechecks remain necessary before final acceptance.
 
+## Updated hosted evidence (27 December)
+
+The existing read-only collector was run against five finished first-attempt
+Ring 3 workflows, including both actual scheduled nightlies and the original
+Markdown-only PR. The same-run NET artifact and coverage gate, both CPU
+checks and the nightly numeric artifact were inspected rather than inferred
+from workflow success. All graph logs were available to the collector **after**
+each run completed. The runner image in all five samples was
+`ubuntu-24.04@20261129.29.1`.
+
+| Event / run | Graph wall min | Graph runner min | C++ cache restore | Verified |
+|---|---:|---:|---|---|
+| #527 Markdown PR / [51866188438](https://github.com/JavierRodriguez78/KOs-System/actions/runs/51866188438) | 0.40 | 0.33 | not applicable | docs, 4 jobs |
+| Main nightly 26 Dec / [51884240468](https://github.com/JavierRodriguez78/KOs-System/actions/runs/51884240468) | 23.38 | 209.40 | mixed | full, 59/59 |
+| #545 PR / [52014431302](https://github.com/JavierRodriguez78/KOs-System/actions/runs/52014431302) | 51.20 | 249.40 | warm | full, 59/59 |
+| Main after #545 / [52026314957](https://github.com/JavierRodriguez78/KOs-System/actions/runs/52026314957) | 49.72 | 258.03 | mixed | full, 59/59 |
+| Main nightly 27 Dec / [52044779499](https://github.com/JavierRodriguez78/KOs-System/actions/runs/52044779499) | 27.62 | 255.38 | warm | full, 59/59 |
+
+Graph figures exclude the additional nightly reporting job. Whole-run
+nightly times are 23.70 and 27.80 min, respectively. All full runs had
+29 compiler-cache restore/statistics profiles and complete graph logs;
+all four had 387 MB in completed APT fetch markers. No cancelled jobs
+were recorded in these five runs. The Markdown-only PR's other
+CodeQL checks are separate from the four light Ring 3 jobs.
+
+The main push and 27 December nightly share exactly the tested tree
+`276ceb1cc28af5ab093c2a2a3ed408e54fa869c5`, runner image and full coverage.
+The push was **mixed** (7,183 hits / 5,991 misses), the nightly **warm**
+(12,375 hits / 799 misses). Their 49.72 versus 27.62 min wall times are
+observations, not a cold/warm causal experiment. The #545 PR tested a
+different tree (`9f804e1c5097af8e932af4baf7e0ccc4a4fd5d16`).
+There is still no qualifying group of three comparable cold/warm
+observations, and no completed workflow_dispatch on main. Do not
+evict shared caches or pretend that mixed is cold to satisfy the gate.
+
+The last substantive runtime job in the 27 December main push and nightly
+was the 4-vCPU compute shard: 15.82 and 15.75 min elapsed, but it started
+33.60 and 11.65 min after workflow creation, respectively. The #545 PR's
+compute shard started at 26.35 min and took 15.95 min; the coverage gate
+then finished later. This suggests runner availability/dependency and
+shard scheduling as a residual latency bottleneck, not a 22-minute
+compiler-speed improvement. The 27 December nightly's LAN normal-image
+job also took 24.82 min. Study shard order/balance, start offsets and
+available concurrency before proposing changes; do not reduce coverage
+or raise deadlines to claim success. Only one of the four sampled full
+runs is within 25 minutes, so the target cannot be marked met.
+
+The actual nightly report from 27 December verified coverage and 59/59
+with no regression alert, but its in-workflow log collection returned
+**0 available logs**; the older nightly had the same telemetry limitation.
+These are unknown cache counters, not evidence of zero downloads or
+misses. The completed-run read-only collector could retrieve all graph
+logs from both runs. Until nightly telemetry is demonstrated with logs,
+use the latter for quantitative cache analysis; do not claim that the
+nightly artifact alone measures cache hit rates.
+
+The actual main branch protection still requires exactly the two
+original Ring 3 isolation contexts (GitHub Actions app 15368,
+strict=false); the collector also found no extra required rules.
+A targeted read-only audit of the 27 December nightly downloaded its
+image and APT artifacts. The image archive contains precisely three
+expected profiles, four payloads plus manifest each; all twelve payload
+SHA-256 hashes and the exact run/revision/attempt identity match.
+The APT archive contains exactly 22 manifested Debian archives, with
+allowlisted names and all hashes matching. The manifest check does not
+replace signed APT repository authentication. The numeric snapshot was
+screened for common credential patterns; cache keys/paths were reviewed,
+but actual compiler-cache archive contents and arbitrary embedded
+secrets have not been comprehensively audited.
+
+To reproduce this historical (29-profile) numeric evidence before
+log/artifact expiry, use an isolated checkout of **720bd68**. Its auditor
+does not require the two jobs added in the later graph:
+
+```sh
+python3 tools/ci_rollout_report.py collect \
+  --repo JavierRodriguez78/KOs-System --output /tmp/ci-2026-12-27.json \
+  51866188438 51884240468 52014431302 52026314957 52044779499
+python3 tools/ci_rollout_report.py report /tmp/ci-2026-12-27.json --require-final
+```
+
+The expected result remains **PENDING**, not acceptance. The next
+measurement is an approved manual full main execution once active
+CI jobs finish. Preserve its exact revision, runner image and cache
+restore evidence, and compare only against genuinely matching trees.
+If a cold comparable history is unavailable, record that blocker;
+do not clear caches or misclassify the sample. No OS source, workflow,
+branch rule or shared cache is changed by this audit.
+
+## Current 31-profile graph after Default LAN split (27 December)
+
+The completed PR #550 [run 52108814427](https://github.com/JavierRodriguez78/KOs-System/actions/runs/52108814427)
+is the first verified **cold** compiler-cache observation for the expanded
+graph. The collector verified all 31 cache profiles and 38/38 graph logs,
+NET 59/59, both Ring 3 receipts, the full gate, no failures or cancellations,
+and the two original branch contexts. Its tested merge revision
+`3e98926f7fb529a4af61b5adeec04b466c37940d` has exactly the same Git tree,
+`f307189e44dceb79b29b451f8818a6def2334e52`, as the merged main revision
+`008abd17997dea65bf888027743723693aa22fc1`. All graph jobs used
+`ubuntu-24.04@20261129.29.1`.
+
+| Event / run | Graph wall min | Graph runner min | Compiler cache restore | Compiler hits/misses | Graph logs |
+|---|---:|---:|---|---:|---:|
+| #550 PR / [52108814427](https://github.com/JavierRodriguez78/KOs-System/actions/runs/52108814427) | 27.70 | 262.75 | cold (31/31) | 1,348 / 12,632 | 38/38 |
+
+The cold label describes **restore** results, not zero hits within a job.
+Completed APT fetch markers account for 412.8 MB (32 logs; mixed APT cache).
+Do not conflate this with cache archive transfer bytes, or compare the
+31-profile graph's cost causally against the prior 29-profile graph.
+
+The two normal LAN jobs started together and finished in 16m32s
+(network/browser) and 11m04s (console); their combined runner time is
+27m36s, while their parallel wall time is 16m32s. This removes the
+former cumulative 26-minute deadline from the combined suites; the
+measurement does not establish a causal reduction in total CI cost.
+The 4-vCPU compute job ran 16m13s but started 10m55s after workflow
+creation; 4-vCPU diagnostics ran 13m27s and started 13m59s after creation.
+Their starts followed the completion of earlier shards by two and three
+seconds respectively. The time bound of 25 minutes was exceeded by
+2m42s; shard ordering, the eight-way matrix limit and hosted runner
+availability are the next measured candidates, not a reason to reduce
+coverage. Do not change parallelism until warm observations distinguish
+the effects and the runner capacity/cost trade-off is reviewed.
+
+The cold-run image artifact (17975913141, 36.64 MB compressed) and
+APT artifact (17975363119, 18.32 MB) were also inspected read-only.
+The image contains exactly three profile manifests and the twelve
+expected payloads; every size and SHA-256 matches and the revision,
+run and attempt match this PR. The APT archive contains exactly 22
+manifested .deb files, each matching the size and SHA-256, with the
+same runner image. Targeted credential-pattern scans of the numeric
+snapshot and both sets of manifest text returned no matches. This is
+not an inspection of all possible secrets inside compiler-cache
+archives or arbitrary binary content, and does not replace signed
+APT validation. The reviewed cache/checkout permissions remain unchanged.
+
+On the exact merged tree, the CI host regression suite passed 145
+Python cases (5 real-ccache cases skipped because the local executable
+was unavailable) and 11/11 dependency shell scenarios. No actionlint
+binary was available locally. The rollout validator correctly reports
+PENDING with old and current graph snapshots combined.
+
+The main push and #551 PR were still in progress at the time of this
+entry. The next controlled sample should be an explicitly authorized
+manual full execution on exactly `008abd1` after existing runs finish;
+a second warm observation may be obtained via another approved manual
+run or the next nightly on the same tree. Do not merge unrelated changes
+into main between comparable observations without recording a new tree.
+Run only as necessary to reach a qualifying cohort, never evict existing
+cache entries or invent a warm result. Scheduled and manual regressions
+must be demonstrated on the current graph, independently of whether a
+particular scheduled run belongs to the controlled cohort.
+
+Reproduce this graph's cold observation with the current auditor:
+
+```sh
+python3 tools/ci_rollout_report.py collect \
+  --repo JavierRodriguez78/KOs-System --output /tmp/ci-550-cold.json 52108814427
+python3 tools/ci_rollout_report.py report /tmp/ci-550-cold.json --require-final
+```
+
+The expected result is still **PENDING**. No production workflow or
+cache has been changed by this read-only audit.
+
+### Main push and new controlled tree after #551
+
+Two additional completed first-attempt runs on the current graph were
+collected. Both verified all 31 cache profiles, all 38 graph logs, the
+two original required contexts, 59/59 NET and both CPU receipts, with
+no failures or cancellations and runner image `ubuntu-24.04@20261129.29.1`.
+
+| Event / run | Graph wall min | Graph runner min | Compiler cache restore | Compiler hits/misses |
+|---|---:|---:|---|---:|
+| Main after #550 / [52113709964](https://github.com/JavierRodriguez78/KOs-System/actions/runs/52113709964) | 32.82 | 261.93 | cold (31/31) | 1,358 / 12,622 |
+| #551 PR / [52113919063](https://github.com/JavierRodriguez78/KOs-System/actions/runs/52113919063) | 35.52 | 264.60 | cold (31/31) | 1,341 / 12,707 |
+
+The #550 PR and its main push are two cold samples for the original
+tree, not a cold/warm comparison. Main after #550 took 5.12 min longer
+despite 0.82 fewer runner minutes: 4-vCPU diagnostics started 18m37s
+after run creation and took 13m54s. #551's 4-vCPU compute job started
+19m05s after creation and took 16m08s. The overlapping main/PR runs
+illustrate runner availability and shard start offsets, not a proven
+slowdown in compilation or the LAN split.
+
+#551 was merged before the manual dispatch. The new main revision
+`38259d22f53ea5808820c215465ac33f10dd829a` has the exact tested tree
+`c6b090d5ade644001b1447c995b7e3a1d3d0497e` of the #551 PR merge
+revision `90fbceac7415dcc6b2569bcf6e6a2832feefd5ec`. Thus the #551
+PR is the verified cold sample for the new tree. Its main push
+[52118537636](https://github.com/JavierRodriguez78/KOs-System/actions/runs/52118537636)
+subsequently failed in `lan / normal-console` (help screen-clear
+synchronization). The authorized manual dispatch was paused; no manual
+run was launched. #552 fixed the help fixture, and its main push
+succeeded on a new tree. That change, the subsequent browser merge and
+the priority reorder prevent pairing the previous cold sample with a
+later warm sample. Do not claim readiness from this cold observation
+alone.
+
+### Browser graph expansion and shard-priority observations (27 December)
+
+#554 added two required renderer jobs, offline regressions and guest
+CPU/memory/latency budgets. The budget job restores one additional
+compiler-cache profile. The final audit now explicitly requires both
+jobs and all **32** compiler-cache profiles, so a report missing either
+new job cannot be regarded as current-graph evidence. The standalone
+scheduled public-HTTPS smoke workflow is informational and is not part
+of the mandatory isolated PR graph; do not trigger it as a substitute
+for the isolated main validation.
+
+Three completed, first-attempt successful runs were collected with
+the corresponding graph auditors (31 profiles for #555 PR and #552 main;
+32 for #554). Each used `ubuntu-24.04@20261129.29.1`, both required
+contexts, full coverage, actual same-run NET 59/59, no cancelled jobs,
+and complete executed-job logs. The branch-protection contexts are
+unchanged.
+
+| Event / run | Graph jobs | Wall min | Runner min | Completed APT MB | C++ cache restore |
+|---|---:|---:|---:|---:|---:|
+| #554 PR / [52150741108](https://github.com/JavierRodriguez78/KOs-System/actions/runs/52150741108) | 40 | 39.3 | 269.4 | 425.7 | cold (32/32) |
+| #555 PR / [52151931802](https://github.com/JavierRodriguez78/KOs-System/actions/runs/52151931802) | 38 | 43.8 | 263.2 | 412.8 | cold (31/31) |
+| Main after #552 / [52151989393](https://github.com/JavierRodriguez78/KOs-System/actions/runs/52151989393) | 38 | 43.8 | 266.3 | 412.8 | cold (31/31) |
+
+The elapsed span from first shard start to last shard finish was 35.82,
+32.45 and 34.38 minutes respectively. On the priority-ordered #555 PR
+the process shards started first (335 and 388 seconds after workflow
+creation), while the two short jobs started last (1,628 and 1,673 seconds).
+The relative start order of other jobs varied; runner scheduling is not
+guaranteed. The 112–153 second model in [ci-shard-order.md](ci-shard-order.md)
+is an offline estimate, not the measured end-to-end benefit. #555 PR and
+#552 main tested different trees; #554 additionally changed test coverage.
+No causal performance or cost claim is justified from these samples.
+The 15–25 minute wall-time target remains unverified.
+
+The #555 main merge `d2afc1a` (tested Git tree
+`16c01b3ed502102ff8b38cb4b5192228d4534120`) includes both browser
+changes and priority ordering. Its main run
+[52157433732](https://github.com/JavierRodriguez78/KOs-System/actions/runs/52157433732)
+was queued at this observation, along with #554 main and #556 PR.
+The #555 PR tested the older 31-profile tree, so its cold sample is
+not comparable to the new merge. Wait for current main evidence.
+A qualifying manual full main run and a scheduled full current-graph
+run, genuinely matching cold/warm samples, and final security review
+remain outstanding.
+
+The expanded audit's host tests now reject missing, failed, cancelled
+or skipped renderer regression or budget jobs; it also requires the
+budget cache profile. Old successful snapshots retain historical
+verdicts but cannot satisfy the new graph's final gate. The audit-only
+change does not alter runtime suites or branch policy. The final
+report should continue to say PENDING until all evidence is present.
+
+### Verified main, manual and scheduled runs (28 December)
+
+The read-only auditor recovered complete first-attempt logs, exact tested
+Git trees, all 40 mandatory jobs, 32/32 compiler-cache profiles, same-run
+NET 59/59 and unchanged branch protection. Both actual scheduled and
+manual main runs also have a verified numeric nightly artifact (41 jobs
+overall, including the reporter). All successful rows use the same
+runner image, `ubuntu-24.04@20261129.29.1`; none was cancelled.
+APT fetch volume is 425.7 MB per full run (33 jobs), with mixed APT cache.
+The graph wall/runner time excludes the extra nightly reporter; total
+workflow time includes it.
+
+| Event / run | Tested tree (prefix) | C++ cache | Graph wall min | Graph runner min | Total wall min | Hits / misses |
+|---|---|---|---:|---:|---:|---:|
+| Main push [52164640726](https://github.com/JavierRodriguez78/KOs-System/actions/runs/52164640726) | 03c4abc291b9 | cold | 29.87 | 274.00 | 29.87 | 1384 / 13036 |
+| Manual main [52170198344](https://github.com/JavierRodriguez78/KOs-System/actions/runs/52170198344) | 03c4abc291b9 | warm | 47.33 | 264.08 | 49.47 | 13812 / 608 |
+| README PR [52173191684](https://github.com/JavierRodriguez78/KOs-System/actions/runs/52173191684) | 1e187d12a496 | warm | 40.62 | 267.65 | 40.62 | 13813 / 607 |
+| Main push [52178578282](https://github.com/JavierRodriguez78/KOs-System/actions/runs/52178578282) | eef92cfae45b | mixed | 32.05 | 270.77 | 32.05 | 5989 / 8431 |
+| Scheduled main [52210119620](https://github.com/JavierRodriguez78/KOs-System/actions/runs/52210119620) | eef92cfae45b | warm | 25.60 | 270.73 | 26.03 | 13780 / 640 |
+
+The explicit manual dispatch on `e00254e` and its matching main push
+form **two** same-tree observations, not the required three. Warm compiler
+hits rose from 9.6% to 95.8%, with 9.92 fewer graph runner minutes (3.6%),
+but graph wall time increased substantially; this is observational, not
+a causal estimate of cache or ordering savings. The current main nightly
+is near the 25-minute objective, not within it. The README PR ran the
+full graph because new PNG assets do not satisfy the conservative docs
+classifier. Its tested tree differs from the later merged main. The
+older true documentation-only PR [51866188438](https://github.com/JavierRodriguez78/KOs-System/actions/runs/51866188438)
+ran four light jobs in 0.40 minutes; do not infer full coverage from it.
+The two samples from the later tree are mixed/warm, not a cold/warm
+comparison. There are **zero qualifying controlled cohorts**.
+
+Keep the fail-closed observations in the ledger, not in successful
+comparisons:
+
+- Main [52161944898](https://github.com/JavierRodriguez78/KOs-System/actions/runs/52161944898)
+  failed renderer / budgets ([job 161296837091](https://github.com/JavierRodriguez78/KOs-System/actions/runs/52161944898/job/161296837091)).
+  The closed-document metric was interrupted by a UI log line, then the
+  assertion waiting for the complete metric timed out. The evidence
+  does not establish a budget violation. The coverage and both required
+  checks failed; NET still reported 59/59.
+- Main [52178543058](https://github.com/JavierRodriguez78/KOs-System/actions/runs/52178543058)
+  failed image preparation ([job 161350466640](https://github.com/JavierRodriguez78/KOs-System/actions/runs/52178543058/job/161350466640)):
+  two bounded dependency download/update attempts returned 124, followed
+  by `KOS_APT_FAILURE phase=infrastructure dependency_download_exhausted`.
+  All ten Ring 3 shard consumers and the coverage/required bridges failed
+  closed. This is not a successful short run, nor evidence of a source
+  compile defect. Subsequent push and scheduled full runs succeeded.
+  No retry, threshold weakening or deletion of either historical failure.
+
+Reproduce the numeric report (read-only; no workflow dispatch):
+
+```sh
+python3 -B tools/ci_rollout_report.py collect --repo JavierRodriguez78/KOs-System --output latest.json 52164640726 52170198344 52178578282 52210119620
+python3 -B tools/ci_rollout_report.py collect --repo JavierRodriguez78/KOs-System --output prs-and-failures.json 52173191684 51866188438 52161944898 52178543058
+python3 -B tools/ci_rollout_report.py report latest.json prs-and-failures.json --require-final
+```
+
+The expected result is PENDING (nonzero): full PR, main, documentation-only,
+scheduled and manual evidence are now verified, but a qualifying
+same-tree/runner cache comparison, full security/rollback review and
+maintainer acceptance remain outstanding. New manual runs or cache setting
+changes require separate approval. Neither #466 nor #456 should close.
+
 ## Coverage, reproducible final measurements
 
 1. After #463/#464 land, verify the full #464 PR: selection full,
@@ -206,8 +522,8 @@ artifact rechecks remain necessary before final acceptance.
    job attempts, records runner-image versions only from exact bounded
    log markers, and reads the actual required contexts. It separates
    whole-run cost from the test graph excluding the additional nightly
-   report job. Cache cohorts require evidence for all 31 current
-   compiler-cache profiles (including LAN console and page-fetch),
+   report job. Cache cohorts require evidence for all 32 current
+   compiler-cache profiles (including LAN console, page-fetch and WEB budgets),
    complete current test-graph logs/runner versions,
    successful first attempt, matching tree, and both cold and warm
    restoration results; mixed or missing data is not a controlled sample.
@@ -348,14 +664,14 @@ Rollback, **without weakening required checks**:
 | Required evidence | Status |
 |---|---|
 | Baseline and intermediate measurements reproducible | Verified (historical six-workflow graph) |
-| Branch context read-only snapshot | Verified 24–25 Dec; recheck after merge |
-| Full #464/#465/#466 hosted PR / NET 59/59 / both CPUs | All three PRs passed; #465 and #466 also merged; same-run gate and NET logs verified |
-| Actual docs-only PR with four light jobs | Pending separately approved PR |
-| Main full and first actual scheduled/manual regression | Main after #466 passed; actual scheduled and manual runs still pending |
-| Three comparable cold+warm full observations | Pending measured runs |
+| Branch context read-only snapshot | Verified 27 Dec after #550 merge, same two required contexts |
+| Full #464/#465/#466 hosted PR / NET 59/59 / both CPUs | Verified #560 PR: current 40-job graph, both CPUs, NET 59/59 |
+| Actual docs-only PR with four light jobs | Verified #527, run 51866188438 (0.40 min) |
+| Main full and first actual scheduled/manual regression | Verified main push 52164640726; manual 52170198344 and scheduled 52210119620 with nightly artifacts |
+| Three comparable cold+warm full observations | Pending: same-tree e00254e cold/warm pair only, zero qualifying ≥3-observation cohorts |
 | Negative control and fail-closed local receipts/gate | Local regression and actual failed #494 aggregate verified; controlled injection pending approval |
-| Actual final graph ≤25 min and runner-cost reduction | Eight new successes: 23.37–58.02 min; median 25.19 min, four within target; controlled comparison pending |
-| Final supply-chain / artifact review | Local configuration audited; verify actual final artifacts |
+| Actual final graph ≤25 min and runner-cost reduction | Not met: graph 25.60–47.33 min in latest successes; 264.08–274.00 runner min; no cancellations, two failures retained |
+| Final supply-chain / artifact review | Required contexts unchanged; actual nightly image/APT artifact names, identity and hashes verified; compiler cache content/secret review pending |
 | Maintainer accepts optimized deployment | Pending |
 
 Keep #466 and epic #456 open until evidence is complete. If the time goal

@@ -90,10 +90,29 @@ class Rollout(unittest.TestCase):
         self.assertIn("name: ci-evidence-lan-console",console)
         self.assertIn("lan / normal-console",audit.CACHE_JOBS)
         self.assertIn("renderer / page-fetch",audit.CACHE_JOBS)
-        self.assertEqual(len(audit.CACHE_JOBS),31)
+        self.assertEqual(len(audit.CACHE_JOBS),32)
         rows=jobs(audit.expected_jobs(True))
         self.assertFalse(audit.classify_unified(RUN,[j for j in rows
                         if j["name"]!="lan / normal-console"],"full",True))
+
+    def test_renderer_new_jobs_and_budget_cache_are_required(self):
+        workflow = (ROOT/".github/workflows/web-renderer.yml").read_text()
+        regressions = workflow.split("  regressions:",1)[1].split("  budgets:",1)[0]
+        budgets = workflow.split("  budgets:",1)[1].split("  isolated-renderer:",1)[0]
+        self.assertIn("web_host_suite.py", regressions)
+        self.assertIn("web_deps_check.py", regressions)
+        self.assertIn("sudo unshare --net", regressions)
+        self.assertIn("browser_budget_test.py", budgets)
+        self.assertIn("profile: web-budgets", budgets)
+        self.assertIn("renderer / budgets", audit.CACHE_JOBS)
+        self.assertNotIn("renderer / regressions", audit.CACHE_JOBS)
+        rows=jobs(audit.expected_jobs(True))
+        for name in ("renderer / regressions","renderer / budgets"):
+            self.assertIn(name,audit.expected_jobs(True))
+            self.assertFalse(audit.classify_unified(RUN,[j for j in rows if j["name"]!=name],"full",True))
+            for status in ("failure","cancelled","skipped"):
+                edited=[dict(j,conclusion=status) if j["name"]==name else j for j in rows]
+                self.assertFalse(audit.classify_unified(RUN,edited,"full",True))
 
     def test_docs_requires_four_real_jobs_and_pr(self):
         rows=jobs(audit.LIGHT)

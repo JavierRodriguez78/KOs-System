@@ -21,6 +21,7 @@ COPY . .
 # Out-of-source build; the iso and diskimg targets also compile the /bin apps.
 RUN cmake -S /src -B /build -G "Unix Makefiles" -DKOS_TRUSTED_VM_ENTROPY=ON \
     && cmake --build /build --target iso diskimg -j"$(nproc)" \
+    && python3 -B tools/bin_audit.py --kernel /build/mykernel.bin --seed /build/images/kos-seed.img \
     && mkdir -p /out \
     && cp /build/mykernel.iso /out/mykernel.iso \
     && cp /build/images/kos-seed.img /out/disk.img
