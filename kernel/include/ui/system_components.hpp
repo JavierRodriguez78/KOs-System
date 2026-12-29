@@ -5,6 +5,7 @@
 #include <kos/context_menu.h>
 #include <fs/filesystem.hpp>
 #include <graphics/compositor.hpp>
+#include <hwinfo/hardware_tab.hpp>
 
 namespace kos { namespace ui {
 
@@ -172,6 +173,7 @@ private:
 
     enum class HardwareTab : uint8_t {
         Overview = 0,
+        Hardware,       // the inventory (#334): computer, board, BIOS/UEFI, memory, disks, PCI
         CPU,
         Graphics,
         Memory,
@@ -198,6 +200,21 @@ private:
     kos::gfx::Rect pci_next_btn_ = {0, 0, 0, 0};
     bool pci_btns_visible_ = false;
     uint32_t refresh_ticks_ = 0;    // uptime ms of last snapshot (0 = never)
+
+    // Hardware tab (#334). Identifiers are shown only after an administrator
+    // presses Reveal IDs, for kRevealMs at most, and never survive a change
+    // of view or tab.
+    static constexpr uint32_t kRevealMs = 60000u;
+    static constexpr uint32_t kHwActions = 5u;   // Copy summary, Reveal/Hide, Copy IDs, previous, next
+    kos::hwinfo::tab::Lines hw_lines_{};
+    kos::hwinfo::tab::View hw_view_ = kos::hwinfo::tab::View::System;
+    uint32_t hw_page_ = 0;
+    uint32_t hw_rows_ = 1;          // rows per page at the last render
+    bool hw_reveal_ = false;
+    uint32_t hw_reveal_at_ = 0;
+    char hw_status_[96]{};
+    kos::gfx::Rect hw_view_btn_[kos::hwinfo::tab::kViews]{};
+    kos::gfx::Rect hw_action_btn_[kHwActions]{};
 
     static const char* kTabTitles[kHwTabs];
     uint32_t PciCfgRead(uint8_t bus, uint8_t device, uint8_t function, uint8_t offset) const;
@@ -228,6 +245,11 @@ private:
                       uint32_t& tabX, uint32_t& tabY, uint32_t& tabW) const;
     bool HandleTabClick(int mx, int my);
     bool HandlePciPagerClick(int mx, int my);
+    void BuildHardware();
+    void RenderHardware(uint32_t x, uint32_t y, uint32_t w, uint32_t h);
+    bool HandleHardwareClick(int mx, int my);
+    void HardwareAction(uint32_t action);
+    void HideIdentifiers();
 };
 
 /**

@@ -106,7 +106,9 @@ latter only.
   administrator), `CALLER_ADMIN` (an explicit request would be granted: a
   GUI may offer "show serial numbers" only then).
 - Text views and exports (#334, #335) are built from these records, so they
-  inherit the decision: there is no second path to the identifiers.
+  inherit the decision: there is no second path to the identifiers. System
+  Info's [Hardware tab](hwinfo-system-info.md) reads them in the kernel with
+  the session user's UID, under the same rule.
 - The kernel never logs identifiers: the boot log says "serial reported" at
   most. The syscall logs nothing, and it clears its stack copy of the record
   before returning. Shared diagnostics must use the default view.
