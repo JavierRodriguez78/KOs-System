@@ -1,5 +1,5 @@
 #pragma once
-#include <hwinfo/smbios.hpp>
+#include <hwinfo/smbios_decode.hpp>
 
 // The kernel's copy of the SMBIOS table (#328), captured once at boot before
 // the other CPUs start. Later readers (#329 onwards) use only this copy.
@@ -13,5 +13,9 @@ void CaptureSmbios(const void* multiboot_info, uint32_t multiboot_magic);
 const smbios::Result& SmbiosResult();
 // The copied table (SmbiosResult().length bytes), or nullptr unless valid.
 const uint8_t* SmbiosTable();
+// System, boards, chassis and memory devices decoded from the copy (#329),
+// or nullptr unless the table is valid. Holds serials and UUIDs: callers
+// outside the kernel go through the authorized inventory (#333).
+const smbios::Inventory* SmbiosInventory();
 
 }  // namespace kos::hwinfo
