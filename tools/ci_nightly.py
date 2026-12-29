@@ -74,7 +74,8 @@ def expected_jobs(reuse):
             "net / NET matrix evidence", "lan / normal-image", "lan / normal-console",
             "lan / help-without-portcheck", "http / laboratory",
             "tls / laboratory", "renderer / isolated-renderer",
-            "renderer / javascript-engine", "renderer / page-fetch"}
+            "renderer / javascript-engine", "renderer / page-fetch",
+            "renderer / regressions", "renderer / budgets"}
     base.update(f"Ring 3 shard ({cpu} vCPU, {group})"
                 for cpu in (1, 4) for group in SHARDS)
     base.update(f"net / Network ({group}, 1 and 4 vCPU)" for group in GROUPS)

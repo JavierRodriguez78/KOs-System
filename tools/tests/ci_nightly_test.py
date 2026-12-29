@@ -91,10 +91,14 @@ class Nightly(unittest.TestCase):
 
     def test_new_renderer_suites_required(self):
         rows = jobs()
-        for name in ("renderer / javascript-engine", "renderer / page-fetch"):
+        for name in ("renderer / javascript-engine", "renderer / page-fetch",
+                     "renderer / regressions", "renderer / budgets"):
             self.assertIn(name, {j["name"] for j in rows})
             self.assertFalse(nightly.verdict([j for j in rows if j["name"] != name],
                                              1,True,True,True)[0])
+            for status in ("failure", "cancelled", "skipped"):
+                changed = [dict(j, conclusion=status) if j["name"] == name else j for j in rows]
+                self.assertFalse(nightly.verdict(changed,1,True,True,True)[0])
 
     def test_new_unknown_failed_job_blocks(self):
         rows=jobs()+[{"id":999,"name":"New required test","run_attempt":1,
