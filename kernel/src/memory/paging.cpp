@@ -62,11 +62,29 @@ namespace {
         uint32_t first,pages,token;
     };
     BootMmioLease s_boot_mmio{};
+    using RuntimeState=Paging::RuntimeMmioState;
+    struct RuntimeLease {
+        BootMmioLease range;
+        uint32_t byte_offset,bytes;
+        uint32_t pins[Paging::RuntimeMmioMaxPins];
+        RuntimeState state;
+    };
+    RuntimeLease s_runtime{};
+    uint32_t s_runtime_pin_sequence=0; // never recycled, even after close
+    bool runtime_context() {
+        namespace smp=kos::arch::x86::smp;
+        uint32_t flags;
+        asm volatile("pushfl; popl %0" : "=r"(flags) :: "memory");
+        return (flags&0x200u) && smp::g_percpu_ready &&
+               smp::CurrentCpu()==0 && !smp::This().irq_depth;
+    }
     bool in_boot_mmio_pde(uint32_t va) {
         return va>=Paging::BootMmioBase && va<Paging::BootMmioBase+0x400000u;
     }
     bool boot_mmio_physical(uint32_t pa) {
-        return s_boot_mmio.token && uint64_t(pa)>=s_boot_mmio.base && uint64_t(pa)<s_boot_mmio.end;
+        return (s_boot_mmio.token && uint64_t(pa)>=s_boot_mmio.base && uint64_t(pa)<s_boot_mmio.end) ||
+            (s_runtime.state!=RuntimeState::Idle && uint64_t(pa)>=s_runtime.range.base &&
+             uint64_t(pa)<s_runtime.range.end);
     }
 
     volatile uint32_t g_pagingLock = 0;
@@ -450,6 +468,161 @@ bool Paging::SealBootMmio() {
     if (s_boot_mmio.token) return false;
     s_boot_mmio_sealed=true;
     return true;
+}
+
+// Runtime MMIO. All state and PTE changes use the paging lock, but no
+// IPI wait occurs while holding it. The entire resource is reserved
+// before installing any PTE and remains reserved through revocation or
+// permanent quarantine. A token is only exposed after a successful
+// all-CPU invalidation, never after merely writing a PTE.
+namespace {
+bool runtime_resource_ok(uint64_t base,uint64_t size,uint32_t first,uint32_t pages,
+                         uint32_t offset,uint32_t bytes) {
+    constexpr uint64_t limit=0x100000000ull;
+    if (!base || size<PAGE_SIZE || (size&(size-1)) || (base&(size-1)) ||
+        base>=limit || size>limit-base || (first&(PAGE_SIZE-1)) ||
+        !pages || pages>Paging::BootMmioCapacity/PAGE_SIZE ||
+        offset>=PAGE_SIZE || !bytes || uint64_t(offset)+bytes>uint64_t(pages)*PAGE_SIZE ||
+        uint64_t(offset)+bytes<=uint64_t(pages-1)*PAGE_SIZE) return false;
+    const uint64_t end=base+size;
+    if (uint64_t(first)<base || uint64_t(first)+uint64_t(pages)*PAGE_SIZE>end ||
+        PMM::FirmwareRamOverlap(base,size)) return false;
+    if (kos::gfx::IsAvailable()) {
+        const auto& fb=kos::gfx::GetInfo();
+        const uint64_t len=uint64_t(fb.pitch)*fb.height;
+        if (!len || len>~uint64_t(0)-fb.addr || (base<fb.addr+len && fb.addr<end)) return false;
+    }
+    return true;
+}
+
+bool directory_has_no_alias(const PageDirectoryEntry* dir,uint64_t base,uint64_t end,
+                            bool kernel) {
+    // All registered directories must share the permanent supervisor PDE.
+    const uint32_t window=dir[pde_index(Paging::BootMmioBase)].value;
+    if (!(window&Paging::Present) || (window&(Paging::User|kLargePage)) ||
+        table_for(window)!=s_boot_mmio_table) return false;
+    for (uint32_t i=0;i<1024;++i) {
+        const uint32_t pde=dir[i].value;
+        if (!(pde&Paging::Present)) continue;
+        const auto* table=table_for(pde);
+        if (!table || !(pde&kPageMask) || (pde&kPageMask)>=64u*1024u*1024u) return false;
+        // Already inspected the same physical table in the kernel directory.
+        if (!kernel && table==table_for(g_pageDirectory[i].value)) continue;
+        for (uint32_t j=0;j<1024;++j) {
+            const uint32_t entry=table[j].value;
+            if ((entry&Paging::Present) && uint64_t(entry&kPageMask)>=base &&
+                uint64_t(entry&kPageMask)<end) return false;
+        }
+    }
+    return true;
+}
+
+void clear_runtime_ptes() {
+    for (uint32_t i=0;i<s_runtime.range.pages;++i) {
+        const uint32_t expected=(s_runtime.range.first+i*PAGE_SIZE)|
+            Paging::Present|Paging::WriteThrough|Paging::CacheDisable;
+        if ((s_boot_mmio_table[i].value&~Paging::Accessed)!=expected)
+            kos::kernel::Panic("Runtime MMIO lease page changed");
+    }
+    for (uint32_t i=0;i<s_runtime.range.pages;++i) {
+        s_boot_mmio_table[i].value=0;
+        invlpg(reinterpret_cast<void*>(Paging::BootMmioBase+i*PAGE_SIZE));
+    }
+}
+} // namespace
+
+uint32_t Paging::OpenRuntimeMmio(uint64_t base,uint64_t size,uint32_t first,uint32_t pages,
+                                 uint32_t offset,uint32_t bytes) {
+    namespace smp=kos::arch::x86::smp;
+    if (!runtime_context() || !smp::CanInvalidateMmioWindow()) return 0;
+    uint32_t token=0;
+    {
+        PagingGuard guard;
+        if (!s_paging_on || !WriteProtectionEnabled() || !s_boot_mmio_table ||
+            !s_boot_mmio_sealed || s_boot_mmio.token || s_runtime.state!=RuntimeState::Idle ||
+            s_boot_mmio_sequence==0xffffffffu ||
+            !runtime_resource_ok(base,size,first,pages,offset,bytes)) return 0;
+        const uint64_t end=base+size;
+        if (!directory_has_no_alias(g_pageDirectory,base,end,true)) return 0;
+        for (const auto& space:s_spaces) {
+            if (!space.pd) continue;
+            if (space.pd>=64u*1024u*1024u ||
+                !directory_has_no_alias(reinterpret_cast<const PageDirectoryEntry*>(space.pd),base,end,false))
+                return 0;
+        }
+        for (uint32_t i=0;i<1024;++i) if (s_boot_mmio_table[i].value) return 0;
+        token=++s_boot_mmio_sequence;
+        s_runtime={{base,end,first,pages,token},offset,bytes,{},RuntimeState::Installing};
+        for (uint32_t i=0;i<pages;++i) {
+            s_boot_mmio_table[i].value=(first+i*PAGE_SIZE)|Present|WriteThrough|CacheDisable;
+            invlpg(reinterpret_cast<void*>(BootMmioBase+i*PAGE_SIZE));
+        }
+    }
+    const auto result=smp::InvalidateMmioWindow(BootMmioBase,pages);
+    {
+        PagingGuard guard;
+        KASSERT(s_runtime.state==RuntimeState::Installing && s_runtime.range.token==token);
+        if (result.status!=smp::MmioTlbStatus::Complete) {
+            clear_runtime_ptes();
+            s_runtime.state=RuntimeState::Quarantined;
+            return 0; // no client token was ever published; retain reservation
+        }
+        s_runtime.state=RuntimeState::Active;
+    }
+    return token;
+}
+
+Paging::RuntimeMmioPin Paging::PinRuntimeMmio(uint32_t token,uint32_t offset,uint32_t bytes) {
+    if (!runtime_context()) return {};
+    PagingGuard guard;
+    if (s_runtime.state!=RuntimeState::Active || !token || token!=s_runtime.range.token ||
+        !bytes || offset>=s_runtime.bytes || bytes>s_runtime.bytes-offset ||
+        s_runtime_pin_sequence==0xffffffffu) return {};
+    for (auto& pin:s_runtime.pins) {
+        if (pin) continue;
+        pin=++s_runtime_pin_sequence;
+        return {pin,BootMmioBase+s_runtime.byte_offset+offset};
+    }
+    return {};
+}
+
+bool Paging::UnpinRuntimeMmio(uint32_t token,uint32_t ticket) {
+    if (!runtime_context()) return false;
+    PagingGuard guard;
+    if (s_runtime.state!=RuntimeState::Active || !token || token!=s_runtime.range.token || !ticket)
+        return false;
+    for (auto& pin:s_runtime.pins) if (pin==ticket) {pin=0;return true;}
+    return false;
+}
+
+bool Paging::CloseRuntimeMmio(uint32_t token) {
+    namespace smp=kos::arch::x86::smp;
+    if (!runtime_context()) return false;
+    uint32_t pages;
+    {
+        PagingGuard guard;
+        if (!token || token!=s_runtime.range.token || s_runtime.state!=RuntimeState::Active) return false;
+        for (auto pin:s_runtime.pins) if (pin) return false;
+        s_runtime.state=RuntimeState::Revoking;
+        pages=s_runtime.range.pages;
+        clear_runtime_ptes();
+    }
+    const auto result=smp::InvalidateMmioWindow(BootMmioBase,pages);
+    {
+        PagingGuard guard;
+        KASSERT(s_runtime.state==RuntimeState::Revoking && s_runtime.range.token==token);
+        if (result.status!=smp::MmioTlbStatus::Complete) {
+            s_runtime.state=RuntimeState::Quarantined;
+            return false; // no accessible PTE or new permit, but stale remote translation may exist
+        }
+        s_runtime={};
+    }
+    return true;
+}
+
+Paging::RuntimeMmioState Paging::GetRuntimeMmioState() {
+    PagingGuard guard;
+    return s_runtime.state;
 }
 
 // ---- AddressSpace

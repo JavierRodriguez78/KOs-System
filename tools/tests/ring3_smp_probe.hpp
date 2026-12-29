@@ -5,6 +5,7 @@
 #include <memory/paging.hpp>
 #include <memory/heap.hpp>
 #include <memory/pmm.hpp>
+#include <drivers/gpu/native_mmio.hpp>
 #include <process/scheduler.hpp>
 
 extern "C" const uint8_t kos_ring3_smp_begin[], kos_ring3_smp_end[];
@@ -15,7 +16,7 @@ static void RunRing3SmpProbe() {
     using namespace kos::process;
     auto& scheduler = *g_scheduler;
     const auto cpus = smp::OnlineCount();
-    KASSERT(cpus == smp::DetectedCount() && (cpus == 1 || cpus == 4));
+    KASSERT(cpus == smp::DetectedCount() && (cpus == 1 || cpus == 2 || cpus == 4));
     KASSERT(!Paging::OpenBootMmio(0xd6000000u,0x10000,0xd6000000u,1));
     KASSERT(!Paging::GetFlags(Paging::BootMmioBase));
     kos::console::Logger::Log("boot-mmio: sealed before SMP; runtime admission denied PASS");
@@ -43,6 +44,89 @@ static void RunRing3SmpProbe() {
         last = result.epoch;
     }
     kos::console::Logger::Log("mmio-tlb: bounded range + all online CPU epoch acknowledgments PASS");
+    // Real shared page tables after SMP is online. No read or write to the
+    // synthetic physical extent; only the mapping and lifetime are exercised.
+    using namespace kos::drivers::gpu::native_pci;
+    using State=Paging::RuntimeMmioState;
+    constexpr uint32_t pa=0xd6000000u,alias=0xd6bff000u;
+    constexpr uint32_t mmioFlags=Paging::Present|Paging::WriteThrough|Paging::CacheDisable;
+    const Bar bar{BarKind::Mem32,pa,false};
+    const Resource resource{pa,0x10000,true};
+    uint32_t lease=0,other=0;
+    KASSERT(Paging::GetRuntimeMmioState()==State::Idle);
+    asm volatile("pushfl; popl %0; cli" : "=r"(flags) :: "memory");
+    KASSERT(!Paging::OpenRuntimeMmio(pa,resource.size,pa,1,0,4));
+    asm volatile("pushl %0; popfl" :: "r"(flags) : "memory", "cc");
+    Resource unknown=resource;unknown.verified=false;
+    KASSERT(OpenRuntimeMapping(bar,unknown,0,4,lease)==Result::NoExtent && !lease);
+    Bar prefetch=bar;prefetch.prefetchable=true;
+    KASSERT(OpenRuntimeMapping(prefetch,resource,0,4,lease)==Result::BadBar && !lease);
+    const auto ram=PMM::AllocFrame();
+    KASSERT(ram && !Paging::OpenRuntimeMmio(ram,PAGE_SIZE,ram,1,0,4));
+    PMM::FreeFrame(ram);
+    KASSERT(!Paging::OpenRuntimeMmio(pa,resource.size,pa,2,0,4)); // excess pages
+    KASSERT(!Paging::GetFlags(alias));
+    Paging::MapPage(alias,pa+0x8000,mmioFlags);
+    KASSERT(Paging::GetPhys(alias)==pa+0x8000);
+    KASSERT(OpenRuntimeMapping(bar,resource,0x1ffe,4,lease)==Result::Busy);
+    Paging::UnmapPage(alias);
+    // A private legacy program table can also have a non-RAM mapping.
+    // Switch CR3 with IRQs off, never touch the fake target.
+    const auto legacy=AddressSpace::Create();
+    KASSERT(legacy);
+    uint32_t savedCr3;
+    asm volatile("pushfl; popl %0; cli; mov %%cr3,%1" : "=r"(flags),"=r"(savedCr3) :: "memory");
+    AddressSpace::Activate(legacy);
+    Paging::MapPage(AddressSpace::kProgramBase,pa+0x9000,mmioFlags);
+    KASSERT(Paging::GetPhys(AddressSpace::kProgramBase)==pa+0x9000);
+    AddressSpace::Activate(savedCr3);
+    asm volatile("pushl %0; popfl" :: "r"(flags) : "memory", "cc");
+    KASSERT(OpenRuntimeMapping(bar,resource,0x1ffe,4,lease)==Result::Busy);
+    asm volatile("pushfl; popl %0; cli" : "=r"(flags) :: "memory");
+    AddressSpace::Activate(legacy);
+    Paging::UnmapPage(AddressSpace::kProgramBase);
+    AddressSpace::Activate(savedCr3);
+    asm volatile("pushl %0; popfl" :: "r"(flags) : "memory", "cc");
+    AddressSpace::Release(legacy);
+    const auto pd=AddressSpace::CreateUser();
+    KASSERT(pd && !AddressSpace::EffectiveFlags(pd,va));
+    KASSERT(OpenRuntimeMapping(bar,resource,0x1ffe,4,lease)==Result::Ok && lease);
+    KASSERT(Paging::GetRuntimeMmioState()==State::Active &&
+            Paging::GetPhys(va)==pa+0x1000 && Paging::GetPhys(va+PAGE_SIZE)==pa+0x2000 &&
+            Paging::GetFlags(va)==mmioFlags && !Paging::GetFlags(va+2*PAGE_SIZE) &&
+            AddressSpace::EffectiveFlags(pd,va)==Paging::Present);
+    // A newly created isolated space shares the same supervisor-only PDE.
+    const auto newPd=AddressSpace::CreateUser();
+    KASSERT(newPd && AddressSpace::EffectiveFlags(newPd,va)==Paging::Present);
+    KASSERT(OpenRuntimeMapping(bar,resource,0,4,other)==Result::Busy && !other);
+    KASSERT(!Paging::PinRuntimeMmio(lease,3,2).ticket && !Paging::PinRuntimeMmio(lease,0,0).ticket);
+    Paging::RuntimeMmioPin pins[Paging::RuntimeMmioMaxPins]{};
+    for (auto& pin:pins) {
+        pin=Paging::PinRuntimeMmio(lease,0,4);
+        KASSERT(pin.ticket && pin.address==va+0xffe);
+    }
+    KASSERT(!Paging::PinRuntimeMmio(lease,0,4).ticket && !Paging::CloseRuntimeMmio(lease));
+    Paging::MapPage(va,pa+0x9000,Paging::Present|Paging::RW|Paging::User);
+    Paging::RemapPageFlags(va,Paging::Present|Paging::RW|Paging::User);
+    Paging::UnmapPage(va);
+    Paging::MapPage(alias,pa+0x8000,mmioFlags);
+    KASSERT(Paging::GetPhys(va)==pa+0x1000 && Paging::GetFlags(va)==mmioFlags && !Paging::GetFlags(alias));
+    for (auto& pin:pins) KASSERT(Paging::UnpinRuntimeMmio(lease,pin.ticket));
+    KASSERT(!Paging::UnpinRuntimeMmio(lease,pins[0].ticket));
+    const auto stale=lease;
+    KASSERT(Paging::CloseRuntimeMmio(lease) && Paging::GetRuntimeMmioState()==State::Idle &&
+            !Paging::GetFlags(va) && !AddressSpace::EffectiveFlags(pd,va) &&
+            !AddressSpace::EffectiveFlags(newPd,va));
+    lease=0;
+    KASSERT(OpenRuntimeMapping(bar,resource,0,4,lease)==Result::Ok && lease!=stale);
+    KASSERT(!Paging::CloseRuntimeMmio(stale) && !Paging::PinRuntimeMmio(stale,0,4).ticket);
+    const auto fresh=Paging::PinRuntimeMmio(lease,0,4);
+    KASSERT(fresh.ticket && fresh.ticket!=pins[0].ticket &&
+            !Paging::UnpinRuntimeMmio(lease,pins[0].ticket) &&
+            Paging::UnpinRuntimeMmio(lease,fresh.ticket));
+    KASSERT(Paging::CloseRuntimeMmio(lease));
+    AddressSpace::Release(newPd);AddressSpace::Release(pd);
+    kos::console::Logger::Log("runtime-mmio: real shared PTE + private alias exclusion + bounded pins + revoke PASS");
     const auto spaces = AddressSpace::Count();
     constexpr uint32_t code = AddressSpace::kProgramBase;
     constexpr uint32_t data = code + PAGE_SIZE;
@@ -106,13 +190,28 @@ static void RunRing3SmpProbe() {
         KASSERT(Heap::Used() == heap_used_after_warmup);
     }
     if (cpus > 1) {
-        smp::SuppressMmioTlbAckForProbe(1);
-        const auto failed = smp::InvalidateMmioWindow(va, 1);
-        KASSERT(failed.status == Tlb::Timeout && failed.epoch > last &&
-                failed.expected == expected && !(failed.acknowledged & 2u) &&
-                (failed.acknowledged & 1u));
+        lease=0;
+        // Two-CPU optional local run tests acquisition failure before any
+        // token can escape; standard four-CPU run tests failed revocation.
+        if (cpus==2) {
+            smp::SuppressMmioTlbAckForProbe(1);
+            KASSERT(OpenRuntimeMapping(bar,resource,0,4,lease)==Result::Busy && !lease);
+        } else {
+            KASSERT(OpenRuntimeMapping(bar,resource,0,4,lease)==Result::Ok && lease);
+            smp::SuppressMmioTlbAckForProbe(1);
+            KASSERT(!Paging::CloseRuntimeMmio(lease));
+        }
+        const auto failed=smp::LastMmioTlbResultForProbe();
+        KASSERT(failed.status==Tlb::Timeout && failed.epoch>last &&
+                failed.expected==expected && failed.acknowledged==(expected&~2u));
+        KASSERT(Paging::GetRuntimeMmioState()==State::Quarantined);
         smp::SuppressMmioTlbAckForProbe(smp::kMaxCpus);
         KASSERT(smp::InvalidateMmioWindow(va, 1).status == Tlb::Poisoned);
+        KASSERT(!Paging::GetFlags(va) && !Paging::PinRuntimeMmio(lease,0,4).ticket &&
+                !Paging::CloseRuntimeMmio(lease) && OpenRuntimeMapping(bar,resource,0,4,other)==Result::Busy);
+        Paging::MapPage(alias,pa+0x8000,mmioFlags);
+        KASSERT(!Paging::GetFlags(alias)); // entire resource remains reserved
+        kos::console::Logger::Log("runtime-mmio: lost ack keeps resource quarantined + no new pins or aliases PASS");
         kos::console::Logger::Log("mmio-tlb: missing remote ack timeout + permanent refusal PASS");
     }
     kos::console::Logger::Log("ring3-smp: pinned tasks + LAPIC/x87 + reuse + exits PASS");
