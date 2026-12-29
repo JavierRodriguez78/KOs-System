@@ -4,7 +4,9 @@
 #include <arch/x86/hardware/pci/peripheral_component_inter_constants.hpp>
 #include <console/logger.hpp>
 #include <drivers/gpu/vmsvga.hpp>
+#include <drivers/gpu/native_pci_bridge.hpp>
 #include <drivers/gpu/native_pci.hpp>
+#include <drivers/gpu/native_pci_ea.hpp>
 #include <memory/pmm.hpp>
 #include <lib/stdio.hpp>
 #include <drivers/gpu/virtio_display.hpp>
@@ -21,8 +23,13 @@ const char* g_backend_name = "cpu-fallback";
 bool g_enabled = true;
 bool g_hw_cursor = false;
 namespace native = kos::drivers::gpu::native_pci;
+native::BridgeTable g_bridges{};
 constexpr unsigned kDisplayLimit=8;
 native::Device g_inventory[kDisplayLimit]{};
+native::EaEvidence g_ea[kDisplayLimit]{};
+
+struct BridgeEvidence { native::RouteState route; uint8_t depth; const char* bar0; };
+BridgeEvidence g_bridge_evidence[kDisplayLimit]{};
 unsigned g_inventory_count=0;
 bool g_inventory_truncated=false;
 
@@ -69,13 +76,23 @@ void ProbePCI() {
                     if (fn == 0) break;
                     continue;
                 }
+                if (d.class_id==6u && d.subclass_id==4u) {
+                    native::Bridge bridge{};
+                    const auto read_bridge=[&](uint32_t off){return pci.Read(bus,dev,fn,off);};
+                    if(native::CaptureBridge(read_bridge,uint8_t(bus),uint8_t(dev),uint8_t(fn),bridge))
+                        g_bridges.Add(bridge);
+                    else g_bridges.Reject();
+                }
                 if (d.class_id != 3u) continue;
                 native::Device snapshot{};
                 const auto read=[&](uint32_t offset){return pci.Read(bus,dev,fn,offset);};
                 if (!native::Capture(read,uint8_t(bus),uint8_t(dev),uint8_t(fn),snapshot))
                     continue;
-                if(g_inventory_count<kDisplayLimit) g_inventory[g_inventory_count++]=snapshot;
-                else g_inventory_truncated=true;
+                if(g_inventory_count<kDisplayLimit) {
+                    g_inventory[g_inventory_count]=snapshot;
+                    g_ea[g_inventory_count]=native::CaptureEa(read,snapshot);
+                    ++g_inventory_count;
+                } else g_inventory_truncated=true;
                 if (!IsDisplayClass(d.class_id, d.subclass_id)) continue;
 
                 GpuDeviceInfo cand = {};
@@ -105,6 +122,19 @@ void ProbePCI() {
                 }
             }
         }
+    }
+
+    // Evaluate the complete bounded snapshot once, before publishing the
+    // cached diagnostic. No configuration traffic or repeated topology
+    // traversal occurs on the user-mode gpuinfo path.
+    for(unsigned n=0;n<g_inventory_count;++n) {
+        const auto& d=g_inventory[n];
+        const auto route=g_bridges.Route(d.bus);
+        const auto& bar0=d.bars[0];
+        const char* forwarding="none";
+        if((bar0.kind==native::BarKind::Mem32 || bar0.kind==native::BarKind::Mem64) && bar0.base)
+            forwarding=native::ForwardDescription(g_bridges.Forward(d.bus,bar0.base&~uint64_t(4095),4096,bar0.prefetchable));
+        g_bridge_evidence[n]={route.state,route.depth,forwarding};
     }
 
     if (bestScore >= 0) {
@@ -137,6 +167,11 @@ void DescribePciInventory(void (*sink)(void*,const char*),void* ctx) {
             unsigned(d.bus),unsigned(d.slot),unsigned(d.function),unsigned(d.vendor),
             unsigned(d.device),unsigned(d.subsystem_vendor),unsigned(d.subsystem_device),unsigned(d.revision));
         sink(ctx,line);
+        const auto& bridge=g_bridge_evidence[n];
+        kos::sys::snprintf(line,sizeof line,
+            "gpuinfo: PCI route=%s hops=%u BAR0-page=%s; not authority",
+            native::RouteDescription(bridge.route),unsigned(bridge.depth),bridge.bar0);
+        sink(ctx,line);
         if (d.vendor == 0x1002u || d.vendor == 0x10deu) {
             kos::sys::snprintf(line,sizeof line,
                 "gpuinfo: native %s inventory-only; driver not started; native counters unavailable",
@@ -147,6 +182,18 @@ void DescribePciInventory(void (*sink)(void*,const char*),void* ctx) {
             native::BarDescription(d.bars[0]),native::BarDescription(d.bars[1]),
             native::BarDescription(d.bars[2]),native::BarDescription(d.bars[3]),
             native::BarDescription(d.bars[4]),native::BarDescription(d.bars[5]));
+        sink(ctx,line);
+        const auto& ea=g_ea[n];
+        unsigned candidates=0,ea_conflicts=0,ea_unknown=0;
+        for(const auto& item:ea.bars) if(item.state==native::EaBarState::Candidate) {
+            ++candidates;
+            if (!kos::memory::PMM::FirmwareMapAvailable()) ++ea_unknown;
+            else if (kos::memory::PMM::FirmwareRamOverlap(item.base,item.size)) ++ea_conflicts;
+        }
+        kos::sys::snprintf(line,sizeof line,
+            "gpuinfo: PCI EA=%s caps=%u entries=%u BAR0=%s candidates=%u RAM-overlap=%u unknown=%u; not authority",
+            native::EaDescription(ea.state),unsigned(ea.capabilities),unsigned(ea.entries),
+            native::EaBarDescription(ea.bars[0].state),candidates,ea_conflicts,ea_unknown);
         sink(ctx,line);
         unsigned checked=0,conflicts=0,unknown=0;
         for (const auto& bar:d.bars) {

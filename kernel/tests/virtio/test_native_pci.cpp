@@ -1,4 +1,5 @@
 #include <drivers/gpu/native_pci.hpp>
+#include <drivers/gpu/native_pci_ea.hpp>
 #include <cassert>
 #include <cstdio>
 #include <cstring>
@@ -33,7 +34,117 @@ struct Fake final : PageMapper {
     }
 };
 
+// Synthetic type-0 config space. The callback refuses unaligned or extended
+// reads; only registered DWORDs can be touched. No bus or device writes.
+struct EaCfg {
+    uint32_t regs[64]{};
+    unsigned reads=0;
+    uint32_t operator()(uint32_t off) {
+        assert(!(off&3u) && off<256); ++reads; return regs[off/4];
+    }
+    void Put(unsigned off,uint32_t value){assert(off%4==0 && off<256); regs[off/4]=value;}
+};
+static EaCfg SingleEa(uint32_t header=0x80000002u,uint32_t base=0xf0000000u,
+                      uint32_t max=0x000ffffcu,unsigned count=1) {
+    EaCfg c{}; c.Put(0,0x218210de); c.Put(4,0x00100002u); c.Put(0x34,0x40);
+    c.Put(0x40,0x14u|(count<<16)); c.Put(0x44,header); c.Put(0x48,base); c.Put(0x4c,max);
+    return c;
+}
+static void TestEa() {
+    Device d{}; d.vendor=0x10de; d.device=0x2182; d.memory_enabled=true;
+    d.bars[0]={BarKind::Mem32,0xf0000000u,false};
+    d.bars[1]={BarKind::Mem64,0x80000000u,false};
+    d.bars[2]={BarKind::Continuation,0,false};
+    d.bars[3]={BarKind::Mem32,0xe0000000u,true};
+    auto parse=[&](EaCfg& c){ return CaptureEa([&](uint32_t off){return c(off);},d); };
+    auto bad=[&](EaCfg c) {
+        auto r=parse(c); assert(r.state==EaState::Malformed);
+        for(auto b:r.bars) assert(b.state==EaBarState::NoEntry && !b.base && !b.size);
+        assert(c.reads<=66);
+    };
+    {
+        EaCfg c{}; c.Put(0,0x218210de);
+        auto r=parse(c);assert(r.state==EaState::Absent && c.reads==2);
+        c=SingleEa();c.Put(0x40,0x05u);r=parse(c);
+        assert(r.state==EaState::Absent && r.capabilities==1);
+        c=SingleEa(0x80000002u,0xf0000000u,0xffffcu,0);r=parse(c);
+        assert(r.state==EaState::NoEntries && r.capabilities==1);
+    }
+    {
+        auto c=SingleEa(); auto r=parse(c);
+        assert(r.state==EaState::Declared && r.entries==1 && r.capabilities==1);
+        assert(r.bars[0].state==EaBarState::Candidate &&
+               r.bars[0].base==0xf0000000u && r.bars[0].size==0x100000u);
+        // A declared extent is explicitly not a trusted platform Resource.
+        PagePlan p{};
+        assert(PlanWindow(d.bars[0],{r.bars[0].base,r.bars[0].size,false},
+                          0,4,0x16000000,4096,p)==Result::NoExtent);
+        // Valid linked list may not be sorted by offset.
+        c.Put(0x34,0x80);c.Put(0x80,0x4005);r=parse(c);
+        assert(r.state==EaState::Declared && r.capabilities==2 &&
+               r.bars[0].state==EaBarState::Candidate);
+    }
+    {
+        auto c=SingleEa(0x80000013u,0x80000002u,0x001ffffcu);
+        c.Put(0x50,0); auto r=parse(c);
+        assert(r.bars[1].state==EaBarState::Candidate && r.bars[1].size==0x200000u);
+        c.Put(0x50,1); d.bars[1].base=0x180000000ull; r=parse(c);
+        assert(r.bars[1].state==EaBarState::Above4G);
+        d.bars[1].base=0x80000000u;
+        // Upper words follow the two low fields (not interleaved).
+        c=SingleEa(0x80000014u,0x80000002u,0x001ffffeu);
+        c.Put(0x50,0);c.Put(0x54,0);r=parse(c);
+        assert(r.bars[1].state==EaBarState::Candidate && r.bars[1].size==0x200000u);
+    }
+    for(auto header:{0x00000002u,0xc0000002u,0x80000102u,0x80000032u}) {
+        auto c=SingleEa(header);auto r=parse(c);
+        assert(r.state==EaState::Declared);
+        const auto expected=header==0x00000002u?EaBarState::Disabled:
+            header==0xc0000002u?EaBarState::Writable:EaBarState::Unsupported;
+        assert(r.bars[(header>>4)&15].state==expected);
+    }
+    {
+        auto c=SingleEa(0x80000002u,0xe0000000u);
+        assert(parse(c).bars[0].state==EaBarState::Mismatch);
+        c=SingleEa(0x80000002u,0xf0000000u,0x00001000u);
+        assert(parse(c).bars[0].state==EaBarState::BadRange);
+        c=SingleEa(0x80000002u,0xf0000000u,0x00000ffcu);
+        assert(parse(c).bars[0].state==EaBarState::Candidate);
+    }
+    for(unsigned pointer:{0u,0x3cu,0x41u,0xffu}) {
+        auto c=SingleEa();c.Put(0x34,pointer);bad(c);
+    }
+    {
+        auto c=SingleEa();c.Put(0x40,0x00014014u);bad(c); // cycle
+        c=SingleEa();c.Put(0x40,0x00018014u);c.Put(0x80,0x14);bad(c); // duplicate EA
+        c=SingleEa();c.Put(0x40,0x00014814u);c.Put(0x48,0x05);bad(c); // another cap inside EA
+        c=SingleEa();c.Put(0x34,0xfcu);c.Put(0xfc,0x00010014u);bad(c); // truncated
+        c=SingleEa(0x80000001u);bad(c); // enabled entry too short
+        c=SingleEa(0x80000002u,0xf0000002u);bad(c); // missing high DWORD
+        c=SingleEa(0x80000003u,0xf0000000u);bad(c); // unexpected extra DWORD
+        c=SingleEa(0x80000002u,0xf0000001u);bad(c); // reserved field bit
+        c=SingleEa(0x80000002u,0xf0000000u,0xffffdu);bad(c);
+        c=SingleEa(0x80000014u,0xfffffffEu,0x00000ffeu);
+        c.Put(0x50,0xffffffffu);c.Put(0x54,0);bad(c); // base+span overflow
+        c=SingleEa(0x80000003u,0xf0000000u,0xfffffffeu);c.Put(0x50,0xffffffffu);bad(c); // size overflow
+        c=SingleEa(0x80000002u,0xf0000000u,0xffffcu,2);
+        c.Put(0x50,0x80000002u);c.Put(0x54,0xf0000000u);c.Put(0x58,0xffffcu);bad(c); // duplicate BAR
+        c=SingleEa(0x80000002u,0xf0000000u,0xffffcu,2);
+        c.Put(0x50,0x80000012u);c.Put(0x54,0xf0000000u);c.Put(0x58,0xffffcu);bad(c); // endpoint overlap
+        c=SingleEa(0x80000002u,0xf0000000u,0xffffcu,63);bad(c); // truncated list
+        c=SingleEa();c.Put(0,0xffffffff);bad(c); // inaccessible or changed device
+    }
+    {
+        // Full conventional chain traversal bounded to 48 headers.
+        EaCfg c{};c.Put(0,0x218210de);c.Put(4,1u<<20);c.Put(0x34,0x40);
+        for(unsigned p=0x40;p<0x100;p+=4) c.Put(p,5u|((p==0xfc?0u:p+4)<<8));
+        auto r=parse(c);assert(r.state==EaState::Absent && r.capabilities==48 && c.reads==51);
+    }
+    std::puts("native PCI EA: bounded list, fixed declarations, overflow/overlap refusal and no extent authority PASS");
+}
+
 int main() {
+    TestEa();
     Cfg cfg{};
     cfg.regs[0]=0x218210de;
     cfg.regs[1]=0x6;
