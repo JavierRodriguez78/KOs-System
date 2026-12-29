@@ -649,3 +649,14 @@ two real emulated-bridge text scenarios. On both virtual CPU counts
 the root display reports `root-unverified` and the secondary display
 behind bus 1 reports `routed hops=1 BAR0-page=covered; not authority`.
 No physical hardware configuration change or activation was performed.
+
+Combined validation after integrating both evidence paths and main
+`99126b61` (29 December 2026): normal ISO/FAT32 built; both PCI host
+tests passed ASan/UBSan and the integrated host suite. Five normal GPU
+scenarios passed on the first attempt; the 4-vCPU graphics case timed
+out while waiting for the first triangle window to close during a
+concurrent build. Its isolated rerun passed, without changing code,
+timeouts or acceptance criteria. Both secondary PCI bridge scenarios
+(1/4 vCPU) and the display-only EA scenario (1 vCPU) also passed:
+9/9 distinct guest scenarios. These are QEMU tests, not evidence of
+physical MMIO authority or native DMA isolation.
