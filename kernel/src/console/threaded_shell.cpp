@@ -9,6 +9,7 @@
 #endif
 #include <drivers/gpu/virtio_gpu.hpp>
 #include <graphics/terminal.hpp>
+#include <ui/clipboard.hpp>
 #include <process/thread_manager.hpp>
 #include <console/shell.hpp>
 #include <process/thread_manager.hpp>
@@ -584,6 +585,21 @@ void ThreadedShell::OnKeyPressed(char key) {
             input_buffer[input_buffer_pos] = '\0';
             TTY::Write("\b \b"); // Erase character on screen
         }
+#ifndef KOS_BUILD_APPS
+    } else if (key == 0x16) {
+        // Ctrl+V (Ctrl+Shift+V gives the same code): the desktop clipboard,
+        // as one line. Never Enter: the user still decides to run it.
+        char raw[SHELL_BUFFER_SIZE], text[SHELL_BUFFER_SIZE];
+        const uint32_t n = kos::ui::clipboard::Paste(raw, sizeof raw);
+        const uint32_t k = kos::ui::clipboard::ForLine(raw, n, text, SHELL_BUFFER_SIZE - input_buffer_pos);
+        for (uint32_t i = 0; i < sizeof raw; ++i) raw[i] = 0;
+        if (!k || lineOverflow) return;
+        History().StopBrowsing();
+        for (uint32_t i = 0; i < k; ++i) input_buffer[input_buffer_pos++] = text[i];
+        input_buffer[input_buffer_pos] = '\0';
+        TTY::Write(text);
+        for (uint32_t i = 0; i < k; ++i) text[i] = 0;
+#endif
     } else if (!lineOverflow && key >= 32 && key <= 126) {
         if (input_buffer_pos == SHELL_BUFFER_SIZE - 1) { lineOverflow = true; return; }
         History().StopBrowsing();

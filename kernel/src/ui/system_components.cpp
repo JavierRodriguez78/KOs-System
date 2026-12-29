@@ -36,6 +36,8 @@
 #include <net/netstack.hpp>
 #include <net/interface.hpp>
 #include <net/nic.hpp>
+#include <hwinfo/inventory_store.hpp>
+#include <ui/clipboard.hpp>
 
 namespace kos { namespace ui {
 
@@ -689,7 +691,7 @@ bool NetworkHudComponent::OnInputEvent(const input::InputEvent& event) {
 // ============================================================================
 
 const char* HardwareInfoComponent::kTabTitles[kHwTabs] = {
-    "Overview", "CPU", "Graphics", "Memory", "Storage", "Network", "Audio", "PCI", "Controllers"
+    "Overview", "Hardware", "CPU", "Graphics", "Memory", "Storage", "Network", "Audio", "PCI", "Controllers"
 };
 
 static void HwBufPutHexFixed(char* out, uint32_t outSize, uint32_t& p, uint32_t v, uint32_t digits) {
@@ -1137,6 +1139,9 @@ void HardwareInfoComponent::BuildLinesForTab(HardwareTab tab) {
             FormatAudioOverview(buf, sizeof(buf));
             AppendKV("Audio", buf);
             break;
+        case HardwareTab::Hardware:
+            BuildHardware();
+            break;
         case HardwareTab::CPU:
             AppendLine("CPU Information");
             AppendKV("Model", snapshot_.cpuBrand);
@@ -1232,7 +1237,7 @@ bool HardwareInfoComponent::HandleTabClick(int mx, int my) {
     if (ux < tabX || ux >= tabX + tabW * kHwTabs || uy < tabY || uy >= tabY + kHwTabStripH) return false;
     uint32_t idx = (ux - tabX) / tabW;
     if (idx >= kHwTabs) return false;
-    if (static_cast<HardwareTab>(idx) != active_tab_) pci_page_ = 0;
+    if (static_cast<HardwareTab>(idx) != active_tab_) { pci_page_ = 0; HideIdentifiers(); }
     active_tab_ = static_cast<HardwareTab>(idx);
     BuildLinesForTab(active_tab_);
     return true;
@@ -1264,6 +1269,11 @@ void HardwareInfoComponent::Render() {
     // something changes, so frame counts no longer measure time.
     {
         const uint32_t nowMs = kos::services::ServiceManager::UptimeMs();
+        if (hw_reveal_ && nowMs - hw_reveal_at_ >= kRevealMs) {
+            HideIdentifiers();
+            kos::sys::snprintf(hw_status_, sizeof hw_status_, "Identifiers hidden again after 60 s");
+            refresh_ticks_ = 0;
+        }
         if (refresh_ticks_ == 0u || nowMs == 0u || (nowMs - refresh_ticks_) >= 1500u) {
             RefreshSnapshot();
             BuildLinesForTab(active_tab_);
@@ -1311,6 +1321,10 @@ void HardwareInfoComponent::Render() {
     pci_btns_visible_ = false;
     pci_prev_btn_ = {0, 0, 0, 0};
     pci_next_btn_ = {0, 0, 0, 0};
+    if (active_tab_ == HardwareTab::Hardware) {
+        RenderHardware(panelX, panelY, panelW, panelH);
+        return;
+    }
     if (active_tab_ == HardwareTab::PCI) {
         uint32_t btnW = 54u, btnH = 12u;
         uint32_t by = (panelY + panelH > btnH + 3u) ? (panelY + panelH - btnH - 3u) : panelY;
@@ -1357,6 +1371,9 @@ bool HardwareInfoComponent::OnInputEvent(const input::InputEvent& event) {
     if (event.type == input::EventType::MousePress && event.mouse_data.changed_button == 1u) {
         bool handled = HandleTabClick(event.mouse_data.x, event.mouse_data.y);
         handled = HandlePciPagerClick(event.mouse_data.x, event.mouse_data.y) || handled;
+        if (!handled && active_tab_ == HardwareTab::Hardware)
+            handled = HandleHardwareClick(event.mouse_data.x, event.mouse_data.y);
+        if (handled) InvalidateContent();
         return handled;
     }
     return false;
@@ -1367,6 +1384,190 @@ void HardwareInfoComponent::OnWindowResized(uint32_t width, uint32_t height) {
     (void)height;
     refresh_ticks_ = 0;
     InvalidateContent();
+}
+
+// ---- Hardware tab (#334) ----------------------------------------------------
+
+namespace {
+namespace hwtab = kos::hwinfo::tab;
+
+bool SessionIsAdministrator() {
+    const auto* users = kos::services::GetUserService();
+    return users && users->CurrentUser() && users->IsSuperuser();
+}
+
+// The same records and the same rule as KOS_SC_HW_INVENTORY: identifiers only
+// for the administrator, and only when the record asks for them.
+int32_t SessionQuery(kos_hw_record_t& record, void*) {
+    return kos::hwinfo::QueryInventory(record, SessionIsAdministrator());
+}
+
+// Text for the clipboard; wiped after each copy (it may hold identifiers).
+char s_hw_copy[kos::ui::clipboard::kCapacity];
+
+void WipeCopy() {
+    volatile char* p = s_hw_copy;
+    for (uint32_t i = 0; i < sizeof s_hw_copy; ++i) p[i] = 0;
+}
+}  // namespace
+
+void HardwareInfoComponent::HideIdentifiers() {
+    hw_reveal_ = false;
+    hw_reveal_at_ = 0;
+}
+
+void HardwareInfoComponent::BuildHardware() {
+    hwtab::Build(SessionQuery, nullptr, hw_view_, hw_reveal_, hw_lines_);
+    // Leave no identifier behind once they are hidden again.
+    if (!hw_reveal_)
+        for (uint32_t i = hw_lines_.count; i < hwtab::kLines; ++i) hw_lines_.text[i][0] = 0;
+}
+
+void HardwareInfoComponent::HardwareAction(uint32_t action) {
+    const uint32_t pages = hw_rows_ ? (hw_lines_.count + hw_rows_ - 1u) / hw_rows_ : 1u;
+    switch (action) {
+    case 0: {   // Copy summary: never asks for identifiers
+        const uint32_t n = hwtab::Summary(SessionQuery, nullptr, s_hw_copy, sizeof s_hw_copy);
+        const bool ok = kos::ui::clipboard::Copy(s_hw_copy, n, false);
+        WipeCopy();
+        kos::sys::snprintf(hw_status_, sizeof hw_status_, ok
+            ? (n + 1u >= sizeof s_hw_copy ? "Summary copied (cut at 4 KiB); Ctrl+V pastes it in a terminal"
+                                         : "Summary copied, without identifiers; Ctrl+V pastes it in a terminal")
+            : "Nothing copied: no user is logged in");
+        break;
+    }
+    case 1:     // Reveal / Hide
+        if (hw_reveal_) {
+            HideIdentifiers();
+            kos::sys::snprintf(hw_status_, sizeof hw_status_, "Identifiers hidden");
+        } else if (!SessionIsAdministrator()) {
+            kos::sys::snprintf(hw_status_, sizeof hw_status_, "Only an administrator can reveal identifiers");
+        } else {
+            hw_reveal_ = true;
+            hw_reveal_at_ = kos::services::ServiceManager::UptimeMs();
+            kos::sys::snprintf(hw_status_, sizeof hw_status_, "Identifiers shown for 60 s");
+        }
+        BuildHardware();
+        break;
+    case 2: {   // Copy IDs: only while revealed, and the kernel decides again
+        if (!hw_reveal_) {
+            kos::sys::snprintf(hw_status_, sizeof hw_status_, "Reveal the identifiers first");
+            break;
+        }
+        const uint32_t n = hwtab::Identifiers(SessionQuery, nullptr, s_hw_copy, sizeof s_hw_copy);
+        const bool ok = n && kos::ui::clipboard::Copy(s_hw_copy, n, true);
+        WipeCopy();
+        kos::sys::snprintf(hw_status_, sizeof hw_status_, ok
+            ? "Identifiers copied; the clipboard forgets them after 60 s"
+            : (SessionIsAdministrator() ? "No identifier reported to copy"
+                                        : "Only an administrator can copy identifiers"));
+        break;
+    }
+    case 3: if (hw_page_) --hw_page_; break;
+    case 4: if (hw_page_ + 1u < pages) ++hw_page_; break;
+    }
+}
+
+bool HardwareInfoComponent::HandleHardwareClick(int mx, int my) {
+    uint32_t hitWin = 0;
+    kos::ui::HitRegion hitRegion = kos::ui::HitRegion::None;
+    if (!kos::ui::HitTestDetailed(mx, my, hitWin, hitRegion) || hitWin != GetWindowId()) return false;
+    const uint32_t ux = static_cast<uint32_t>(mx), uy = static_cast<uint32_t>(my);
+    auto in = [&](const kos::gfx::Rect& r) { return r.w && ux >= r.x && ux < r.x + r.w && uy >= r.y && uy < r.y + r.h; };
+    for (uint32_t v = 0; v < hwtab::kViews; ++v) {
+        if (!in(hw_view_btn_[v])) continue;
+        if (hwtab::View(v) != hw_view_) {
+            hw_view_ = hwtab::View(v);
+            hw_page_ = 0;
+            HideIdentifiers();
+            hw_status_[0] = 0;
+            BuildHardware();
+        }
+        return true;
+    }
+    for (uint32_t a = 0; a < kHwActions; ++a)
+        if (in(hw_action_btn_[a])) { HardwareAction(a); return true; }
+    return false;
+}
+
+void HardwareInfoComponent::RenderHardware(uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
+    constexpr uint32_t kShadow = 0xFF0A0E15u;
+    constexpr uint32_t kBtnH = 12u, kRowH = 10u;
+    for (auto& r : hw_view_btn_) r = {0, 0, 0, 0};
+    for (auto& r : hw_action_btn_) r = {0, 0, 0, 0};
+    if (w < 120u || h < 3u * kBtnH + 24u) return;
+
+    auto button = [&](kos::gfx::Rect& r, uint32_t bx, uint32_t by, uint32_t bw, const char* label, bool active, bool enabled) {
+        r = {bx, by, bw, kBtnH};
+        kos::gfx::Compositor::FillRect(bx, by, bw, kBtnH, active ? theme::kTaskBtnFocused : theme::kSurfaceRaised);
+        uint32_t len = 0; while (label[len]) ++len;
+        const uint32_t cols = bw > 4u ? (bw - 4u) / 8u : 0u;
+        const uint32_t shown = len < cols ? len : cols;
+        DrawText8x8ShadowedN(bx + (bw > shown * 8u ? (bw - shown * 8u) / 2u : 2u), by + 2u, label, shown,
+                             enabled ? (active ? 0xFFFFFFFFu : theme::kTextPrimary) : theme::kTextSecondary, kShadow);
+    };
+
+    // Views
+    const uint32_t inner = w - 12u;
+    const uint32_t vw = inner / hwtab::kViews;
+    for (uint32_t v = 0; v < hwtab::kViews; ++v)
+        button(hw_view_btn_[v], x + 6u + v * vw, y + 4u, vw > 2u ? vw - 2u : vw,
+               hwtab::ViewName(hwtab::View(v)), hwtab::View(v) == hw_view_, true);
+
+    // Footer: actions and the status line
+    const uint32_t footY = y + h - kBtnH - 4u;
+    const uint32_t statusY = footY - 11u;
+    const bool admin = SessionIsAdministrator();
+    const char* labels[kHwActions] = {"Copy summary", hw_reveal_ ? "Hide IDs" : "Reveal IDs", "Copy IDs", "<", ">"};
+    const uint32_t widths[kHwActions] = {108u, 84u, 76u, 20u, 20u};
+    uint32_t bx = x + 6u;
+    for (uint32_t a = 0; a < kHwActions; ++a) {
+        if (bx + widths[a] > x + w - 6u) break;
+        const bool enabled = a == 1 ? (admin || hw_reveal_) : a == 2 ? (admin && hw_reveal_) : true;
+        button(hw_action_btn_[a], bx, footY, widths[a], labels[a], a == 1 && hw_reveal_, enabled);
+        bx += widths[a] + 4u;
+    }
+
+    // Lines, a page at a time
+    const uint32_t top = y + 4u + kBtnH + 6u;
+    const uint32_t rows = statusY > top + kRowH ? (statusY - top) / kRowH : 1u;
+    hw_rows_ = rows ? rows : 1u;
+    const uint32_t pages = (hw_lines_.count + hw_rows_ - 1u) / hw_rows_;
+    if (hw_page_ && hw_page_ >= pages) hw_page_ = pages ? pages - 1u : 0u;
+    const uint32_t textX = x + 6u;
+    const uint32_t valueX = x + (w > 300u ? w / 4u + 20u : 110u);
+    const uint32_t maxLabel = valueX > textX + 8u ? (valueX - textX - 8u) / 8u : 0u;
+    const uint32_t maxValue = x + w > valueX + 8u ? (x + w - valueX - 8u) / 8u : 0u;
+    const uint32_t maxLine = w > 12u ? (w - 12u) / 8u : 0u;
+    for (uint32_t row = 0; row < hw_rows_; ++row) {
+        const uint32_t i = hw_page_ * hw_rows_ + row;
+        if (i >= hw_lines_.count) break;
+        const char* text = hw_lines_.text[i];
+        const char* split = nullptr;
+        for (const char* p = text; *p; ++p) if (*p == '\t') { split = p; break; }
+        const uint32_t ry = top + row * kRowH;
+        if (!split) {   // a heading
+            DrawText8x8ShadowedN(textX, ry, text, maxLine, theme::kAccent, kShadow);
+            continue;
+        }
+        uint32_t labelLen = static_cast<uint32_t>(split - text);
+        uint32_t valueLen = 0; while (split[1 + valueLen]) ++valueLen;
+        auto starts = [&](const char* k) { uint32_t j = 0; while (k[j] && text[j] == k[j]) ++j; return !k[j]; };
+        const bool status = starts("Status\t") || starts("Source\t") || starts("Identifiers\t");
+        DrawText8x8ShadowedN(textX, ry, text, labelLen < maxLabel ? labelLen : maxLabel, theme::kTextSecondary, kShadow);
+        DrawText8x8ShadowedN(valueX, ry, split + 1, valueLen < maxValue ? valueLen : maxValue,
+                             status ? theme::kTextSecondary : theme::kTextPrimary, kShadow);
+    }
+
+    char status[128];
+    if (hw_status_[0]) kos::sys::snprintf(status, sizeof status, "%s", hw_status_);
+    else status[0] = 0;
+    char page[24];
+    kos::sys::snprintf(page, sizeof page, "page %u/%u", hw_page_ + 1u, pages ? pages : 1u);
+    uint32_t pageCols = 0; while (page[pageCols]) ++pageCols;
+    const uint32_t statusCols = maxLine > pageCols + 2u ? maxLine - pageCols - 2u : 0u;
+    DrawText8x8ShadowedN(textX, statusY, status, statusCols, theme::kTextSecondary, kShadow);
+    if (maxLine > pageCols) DrawText8x8ShadowedN(x + w - 6u - pageCols * 8u, statusY, page, pageCols, theme::kTextSecondary, kShadow);
 }
 
 // ============================================================================

@@ -117,6 +117,16 @@ def main():
         raise SystemExit("Mbed TLS archive SHA256 mismatch")
     with tempfile.TemporaryDirectory(prefix="kos-tls-host-") as d:
         out=Path(d)
+        # Exercise the actual i386 UTC adapter with scripted syscall responses.
+        # Freestanding link, no libc/multilib runtime or real KOs syscalls.
+        utc=out/"utc-retry"
+        host_compile(os.environ.get("CC","gcc"),"-m32","-std=c11","-Wall","-Wextra","-Werror",
+            "-ffreestanding","-fno-pie","-fno-stack-protector","-nostdlib","-static","-no-pie",
+            "-D__kcc__","-I",ROOT/"kernel/include","-I",ROOT/"kernel/user",
+            "-include",ROOT/"tools/tests/web_utc_retry_syscall.h",
+            ROOT/"kernel/user/web_utc.c",ROOT/"tools/tests/web_utc_retry_test.c","-o",utc)
+        run(utc)
+        print("Trusted UTC: transient sample retry, permanent denial and bounded waits PASS",flush=True)
         # Exact upstream archive verified before extracting. No external network.
         with tarfile.open(archive) as tf:
             tf.extractall(out,filter="data")
