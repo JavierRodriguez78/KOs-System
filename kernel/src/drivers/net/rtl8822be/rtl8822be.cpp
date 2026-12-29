@@ -1,4 +1,5 @@
 #include <drivers/net/rtl8822be/rtl8822be.hpp>
+#include <hwinfo/pci_store.hpp>
 #include <console/logger.hpp>
 #include <lib/stdio.hpp>
 #include <arch/x86/hardware/pci/peripheral_component_intercontroller.hpp>
@@ -22,6 +23,7 @@ bool Rtl8822beDriver::probe_once() {
                 uint16_t device = (uint16_t)((id >> 16) & 0xFFFF);
                 if (vendor == 0x10EC && (device == 0xB822 || device == 0xB828)) {
                     vendor_ = vendor; device_ = device; found_ = true;
+                    kos::hwinfo::BindPciDriver(uint8_t(bus), uint8_t(dev), uint8_t(fn), "rtl8822be", kos::hwinfo::pci::DriverState::Detected);
                     Logger::LogKV("RTL8822BE: detected at", "bus/dev/fn");
                     // Log raw tuple values as strings
                     char buf[16];

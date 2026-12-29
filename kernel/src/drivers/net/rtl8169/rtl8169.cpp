@@ -1,5 +1,6 @@
 #include <drivers/net/rtl8169/rtl8169.hpp>
 #include <drivers/net/rtl8169/rtl8169_consts.hpp>
+#include <hwinfo/pci_store.hpp>
 #include <console/logger.hpp>
 #include <arch/x86/hardware/pci/peripheral_component_intercontroller.hpp>
 #include <arch/x86/hardware/pci/peripheral_component_inter_connect_device_descriptor.hpp>
@@ -39,6 +40,8 @@ bool Rtl8169Driver::probe_once() {
                     // BAR0 base I/O port is at config offset 0x10 for many Realtek NICs; MMIO variants also exist
                     uint32_t bar0 = pci.Read(bus, dev, fn, PCI_BAR0_OFFSET);
                     io_base_ = (bar0 & PCI_BAR_IO_MASK);
+                    // A scaffold: it recognises the chip but does not run it (#331).
+                    kos::hwinfo::BindPciDriver(uint8_t(bus), uint8_t(dev), uint8_t(fn), "rtl8169", kos::hwinfo::pci::DriverState::Detected);
                     found_ = true;
                     return true;
                 }

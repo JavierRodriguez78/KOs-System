@@ -1,4 +1,5 @@
 #include <console/logger.hpp>
+#include <hwinfo/pci_store.hpp>
 #include <arch/x86/hardware/cpu/smp.hpp>
 #include "peripheral_component_intercontroller.hpp"
 #include <arch/x86/hardware/pci/peripheral_component_inter_constants.hpp>
@@ -111,6 +112,22 @@ void PeripheralComponentIntercontroller::SelectDrivers(DriverManager* driveManag
                         dev.interface_id, dev.revision, 0
                     };
                 } else boot_pci_truncated = true;
+                {
+                    // Inventory (#331): identity plus, for type 0 functions,
+                    // the subsystem register. No BAR or device register.
+                    kos::hwinfo::pci::Device inv;
+                    inv.bus = uint8_t(bus); inv.slot = uint8_t(device); inv.function = uint8_t(function);
+                    inv.vendor = dev.vendor_id; inv.device = dev.device_id;
+                    inv.class_id = dev.class_id; inv.subclass = dev.subclass_id;
+                    inv.prog_if = dev.interface_id; inv.revision = dev.revision;
+                    if ((Read(bus, device, function, PCI_HEADER_TYPE_OFFSET) & 0x7Fu) == 0) {
+                        const uint32_t sub = Read(bus, device, function, 0x2C);
+                        inv.has_subsystem = true;
+                        inv.subsystem_vendor = uint16_t(sub);
+                        inv.subsystem_device = uint16_t(sub >> 16);
+                    }
+                    kos::hwinfo::NotePciDevice(inv);
+                }
 
                 Logger::SetDebugEnabled(false);
                 if (Logger::IsDebugEnabled()) {

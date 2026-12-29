@@ -64,6 +64,8 @@ jobs:
           python3 -B tools/ci_phase.py build host-compile --limit 1m -- python3 -B tools/ci_compile.py gcc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -I kernel/user tools/tests/ipinfo_view_test.c kernel/user/ipinfo_view.c -o "$RUNNER_TEMP/ipinfo-view"
           python3 -B tools/ci_phase.py test host-test --limit 1m -- "$RUNNER_TEMP/ipinfo-view"
           python3 -B tools/ci_phase.py test host-test --limit 1m -- python3 -B tools/tests/terminal_input_sync_test.py
+          python3 -B tools/ci_phase.py build host-compile --limit 1m -- python3 -B tools/ci_compile.py g++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I kernel/include kernel/tests/hwinfo/test_pci_inventory.cpp -o "$RUNNER_TEMP/pci-inventory-test"
+          python3 -B tools/ci_phase.py test host-test --limit 1m -- "$RUNNER_TEMP/pci-inventory-test"
       - name: Normal build, isolated LAN and offline browser
         run: |
           sudo unshare --net bash -ec '
