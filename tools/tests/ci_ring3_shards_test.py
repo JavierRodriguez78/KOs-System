@@ -49,6 +49,7 @@ def baseline(cpus):
 
     result.add(("normal", "ring3-whoami-test"))
     result.add(("normal", "ring3-account-admin-test"))
+    result.update({("normal", "ring3-clear-test"), ("normal", "ring3-sshd-catalog-test")})
     result.update({("ring3-probes", "ring3-process-test"),
                    ("ring3-probes", "ring3-kcc-graphics-test"),
                    ("ring3-media", "ring3-media-test")})

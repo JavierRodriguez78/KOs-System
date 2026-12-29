@@ -20,6 +20,8 @@ SHARDS = ("policy", "ide", "process", "compute", "diagnostics")
 TARGETS = {
     "policy": (
         ("normal", "ring3-policy-test", 4),
+        ("normal", "ring3-clear-test", 4),
+        ("normal", "ring3-sshd-catalog-test", 4),
         ("normal", "ring3-net-test", 4),
         ("normal", "ring3-monitor-test", 3),
         ("normal", "ring3-memtest-test", 3),
