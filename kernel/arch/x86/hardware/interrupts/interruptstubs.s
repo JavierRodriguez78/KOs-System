@@ -95,6 +95,7 @@ HandleInterruptRequest 0x0F
 HandleInterruptRequest 0x31
 HandleVector 0x40
 HandleVector 0x41
+HandleVector 0x42
 
 # No IDT entry points here unless the fault-injection probe is enabled.
 HandleVector 0x81

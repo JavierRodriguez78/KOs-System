@@ -19,6 +19,30 @@ static void RunRing3SmpProbe() {
     KASSERT(!Paging::OpenBootMmio(0xd6000000u,0x10000,0xd6000000u,1));
     KASSERT(!Paging::GetFlags(Paging::BootMmioBase));
     kos::console::Logger::Log("boot-mmio: sealed before SMP; runtime admission denied PASS");
+    // The sealed PDE stays empty: INVLPG is safe on nonpresent pages and
+    // never reads a GPU or creates a mapping. Each CPU acknowledges only
+    // after executing every INVLPG in the exact requested range.
+    using Tlb = smp::MmioTlbStatus;
+    constexpr uint32_t va = Paging::BootMmioBase;
+    KASSERT(smp::InvalidateMmioWindow(va, 0).status == Tlb::Invalid);
+    KASSERT(smp::InvalidateMmioWindow(va+1, 1).status == Tlb::Invalid);
+    KASSERT(smp::InvalidateMmioWindow(va-4096, 1).status == Tlb::Invalid);
+    KASSERT(smp::InvalidateMmioWindow(va+0xf000, 2).status == Tlb::Invalid);
+    KASSERT(smp::InvalidateMmioWindow(0xfffff000u, 2).status == Tlb::Invalid);
+    uint32_t flags;
+    asm volatile("pushfl; popl %0; cli" : "=r"(flags) :: "memory");
+    KASSERT(smp::InvalidateMmioWindow(va, 1).status == Tlb::Unavailable);
+    asm volatile("pushl %0; popfl" :: "r"(flags) : "memory", "cc");
+    const uint32_t expected = (1u << cpus) - 1u;
+    uint32_t last = 0;
+    const uint32_t ranges[] = {1u, 16u, 2u};
+    for (uint32_t pages : ranges) {
+        const auto result = smp::InvalidateMmioWindow(va, pages);
+        KASSERT(result.status == Tlb::Complete && result.epoch > last &&
+                result.expected == expected && result.acknowledged == expected);
+        last = result.epoch;
+    }
+    kos::console::Logger::Log("mmio-tlb: bounded range + all online CPU epoch acknowledgments PASS");
     const auto spaces = AddressSpace::Count();
     constexpr uint32_t code = AddressSpace::kProgramBase;
     constexpr uint32_t data = code + PAGE_SIZE;
@@ -80,6 +104,16 @@ static void RunRing3SmpProbe() {
         kos::console::Logger::Log(trace);
         KASSERT(free_now + heap_pages == free_after_warmup);
         KASSERT(Heap::Used() == heap_used_after_warmup);
+    }
+    if (cpus > 1) {
+        smp::SuppressMmioTlbAckForProbe(1);
+        const auto failed = smp::InvalidateMmioWindow(va, 1);
+        KASSERT(failed.status == Tlb::Timeout && failed.epoch > last &&
+                failed.expected == expected && !(failed.acknowledged & 2u) &&
+                (failed.acknowledged & 1u));
+        smp::SuppressMmioTlbAckForProbe(smp::kMaxCpus);
+        KASSERT(smp::InvalidateMmioWindow(va, 1).status == Tlb::Poisoned);
+        kos::console::Logger::Log("mmio-tlb: missing remote ack timeout + permanent refusal PASS");
     }
     kos::console::Logger::Log("ring3-smp: pinned tasks + LAPIC/x87 + reuse + exits PASS");
 }

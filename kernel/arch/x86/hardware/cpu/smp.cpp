@@ -69,6 +69,18 @@ uint32_t s_lapic_phys = 0;
 volatile uint32_t* s_lapic = nullptr;
 uint32_t s_timer_count = 0;           // LAPIC timer count for one 10 ms tick
 volatile uint32_t s_online = 1;
+// One BSP-only request; online membership is fixed after successful startup.
+// Per-CPU epochs (not recycled bit flags) disambiguate delayed/duplicate IPIs.
+bool s_mmio_tlb_ready = false;
+bool s_mmio_tlb_poisoned = false;
+uint32_t s_mmio_tlb_sequence = 0;
+uint32_t s_mmio_first = 0, s_mmio_pages = 0, s_mmio_targets = 0;
+volatile uint32_t s_mmio_epoch = 0;
+volatile uint32_t s_mmio_ack[kMaxCpus]{};
+#ifdef KOS_RING3_SMP_TEST
+volatile uint32_t s_mmio_probe_suppress = kMaxCpus;
+#endif
+constexpr uint32_t kMmioAckPolls = 5000000u;
 uint16_t s_gs_base_selector = 0;      // selector of g_cpus[0]'s segment
 constexpr uint16_t kFirstTssIndex = xtss::kFirstGsIndex + kMaxCpus;
 uint64_t s_gdt[kFirstTssIndex + kMaxCpus] __attribute__((aligned(8)));
@@ -200,9 +212,12 @@ void wait_ticks(uint32_t ticks) {
     while ((int32_t)(g_scheduler->GetCurrentTick() - until) < 0) asm volatile("sti; hlt" ::: "memory");
 }
 
-void wait_icr_idle() {
-    for (uint32_t i = 0; i < 1000000u && (lapic_read(LAPIC_ICR_LO) & (1u << 12)); ++i)
+bool wait_icr_idle() {
+    for (uint32_t i = 0; i < 1000000u; ++i) {
+        if (!(lapic_read(LAPIC_ICR_LO) & (1u << 12))) return true;
         asm volatile("pause");
+    }
+    return false;
 }
 
 void send_ipi(uint32_t apic_id, uint32_t low) {
@@ -225,6 +240,98 @@ void SendWake(uint32_t cpu) {
     send_ipi(g_cpus[cpu].apic_id, 0x4000u | kWakeVector);     // fixed delivery, assert
     asm volatile("pushl %0; popfl" :: "r"(flags) : "memory", "cc");
 }
+
+namespace {
+void invalidate_mmio_pages(uint32_t first, uint32_t pages) {
+    for (uint32_t i = 0; i < pages; ++i)
+        asm volatile("invlpg (%0)" :: "r"(first + i * PAGE_SIZE) : "memory");
+}
+
+uint32_t mmio_ack_mask(uint32_t epoch, uint32_t targets) {
+    uint32_t mask = 0;
+    for (uint32_t i = 0; i < kMaxCpus; ++i)
+        if ((targets & (1u << i)) &&
+            __atomic_load_n(&s_mmio_ack[i], __ATOMIC_ACQUIRE) == epoch)
+            mask |= 1u << i;
+    return mask;
+}
+} // namespace
+
+void HandleMmioTlbIpi() {
+    if (!g_percpu_ready) return;
+    const uint32_t cpu = CurrentCpu();
+    const uint32_t epoch = __atomic_load_n(&s_mmio_epoch, __ATOMIC_ACQUIRE);
+    if (!epoch || cpu >= kMaxCpus || cpu == 0 ||
+        __atomic_load_n(&s_mmio_ack[cpu], __ATOMIC_RELAXED) == epoch) return;
+    if (!(s_mmio_targets & (1u << cpu))) return;
+#ifdef KOS_RING3_SMP_TEST
+    if (__atomic_load_n(&s_mmio_probe_suppress, __ATOMIC_RELAXED) == cpu) return;
+#endif
+    invalidate_mmio_pages(s_mmio_first, s_mmio_pages);
+    __atomic_store_n(&s_mmio_ack[cpu], epoch, __ATOMIC_RELEASE);
+}
+
+MmioTlbResult InvalidateMmioWindow(uint32_t first, uint32_t pages) {
+    constexpr uint32_t base = Paging::BootMmioBase;
+    constexpr uint32_t bytes = Paging::BootMmioCapacity;
+    if ((first & (PAGE_SIZE - 1)) || first < base || first >= base + bytes ||
+        !pages || pages > (base + bytes - first) / PAGE_SIZE)
+        return {MmioTlbStatus::Invalid, 0, 0, 0};
+
+    uint32_t flags;
+    asm volatile("pushfl; popl %0; cli" : "=r"(flags) :: "memory");
+    // Requests must not originate from an IRQ, AP, or an IRQ-off critical
+    // section. No locks may be held by the caller when invoking this API.
+    MmioTlbResult result{MmioTlbStatus::Unavailable, 0, 0, 0};
+    if ((flags & 0x200u) && g_percpu_ready && CurrentCpu() == 0 &&
+        !This().irq_depth && s_mmio_tlb_ready) {
+        if (s_mmio_tlb_poisoned || s_mmio_tlb_sequence == 0xffffffffu) {
+            result.status = MmioTlbStatus::Poisoned;
+        } else {
+            const uint32_t count = OnlineCount();
+            // The readiness gate requires every detected CPU to have started.
+            // There is no hotplug, hence no new CPU can join this target set.
+            const uint32_t targets = (1u << count) - 1u;
+            const uint32_t epoch = ++s_mmio_tlb_sequence;
+            s_mmio_first = first;
+            s_mmio_pages = pages;
+            s_mmio_targets = targets;
+            __atomic_store_n(&s_mmio_epoch, epoch, __ATOMIC_RELEASE);
+            invalidate_mmio_pages(first, pages);
+            __atomic_store_n(&s_mmio_ack[0], epoch, __ATOMIC_RELEASE);
+            bool delivered = true;
+            for (uint32_t cpu = 1; cpu < count; ++cpu) {
+                // With IF=0 the BSP owns its local ICR pair. A busy ICR is an
+                // error, not permission to overwrite a pending interrupt.
+                if (!s_lapic || !wait_icr_idle()) { delivered = false; break; }
+                lapic_write(LAPIC_ICR_HI, g_cpus[cpu].apic_id << 24);
+                lapic_write(LAPIC_ICR_LO, 0x4000u | kMmioTlbVector);
+                if (!wait_icr_idle()) { delivered = false; break; }
+            }
+            uint32_t ack = mmio_ack_mask(epoch, targets);
+            if (delivered) {
+                for (uint32_t i = 0; i < kMmioAckPolls && ack != targets; ++i) {
+                    asm volatile("pause" ::: "memory");
+                    ack = mmio_ack_mask(epoch, targets);
+                }
+            }
+            result = { !delivered ? MmioTlbStatus::DeliveryFailed :
+                        ack == targets ? MmioTlbStatus::Complete : MmioTlbStatus::Timeout,
+                        epoch, targets, ack };
+            // Do not overwrite or reuse an outstanding request on failure.
+            // Late IPIs may finish it, but only reboot can restore admission.
+            if (result.status != MmioTlbStatus::Complete) s_mmio_tlb_poisoned = true;
+        }
+    }
+    asm volatile("pushl %0; popfl" :: "r"(flags) : "memory", "cc");
+    return result;
+}
+
+#ifdef KOS_RING3_SMP_TEST
+void SuppressMmioTlbAckForProbe(uint32_t cpu) {
+    __atomic_store_n(&s_mmio_probe_suppress, cpu, __ATOMIC_RELAXED);
+}
+#endif
 
 namespace {
 
@@ -394,7 +501,7 @@ void StartAps() {
     RunRing3TssProbe(0, kFirstTssIndex << 3, s_tss[0]);
 #endif
 
-    if (s_detected < 2) return;
+    if (s_detected < 2) { s_mmio_tlb_ready = true; return; }
 
     // Local APIC of the BSP (needed to send the start-up IPIs).
     for (uint32_t off = 0; off < 0x1000; off += 0x1000)
@@ -430,6 +537,7 @@ void StartAps() {
         online = cpu + 1;
         s_online = online;
     }
+    s_mmio_tlb_ready = online == s_detected;
     char msg[80];
     kos::sys::snprintf(msg, sizeof(msg), "SMP: %u of %u CPUs online (LAPIC timer %u counts/tick)",
                        online, s_detected, s_timer_count);

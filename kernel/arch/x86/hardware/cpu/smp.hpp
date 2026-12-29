@@ -25,6 +25,7 @@ namespace smp {
     constexpr uint32_t kMaxCpus = 16;
     constexpr uint8_t  kLapicTimerVector = 0x40;   // AP scheduler tick
     constexpr uint8_t  kWakeVector       = 0x41;   // IPI: a thread is waiting for this CPU
+    constexpr uint8_t  kMmioTlbVector    = 0x42;   // IPI: acknowledge a shared MMIO TLB invalidation
     constexpr uint8_t  kSpuriousVector   = 0xFF;
     constexpr uint32_t kTickHz = 100;              // same rate as the PIT tick
 
@@ -92,6 +93,25 @@ namespace smp {
     // Interrupts `cpu` (if online and not the caller) so that it looks at the
     // ready queues now instead of at its next tick.
     void SendWake(uint32_t cpu);
+
+    // Invalidate only the kernel's reserved MMIO window (up to 16 pages).
+    // BSP thread context after SMP startup, IF=1, no paging/scheduler/device
+    // locks held. The caller must publish the PTE changes first and keep the
+    // resource reserved and inaccessible to clients until Complete. This is
+    // a synchronization primitive, not a mapper or permission to access MMIO.
+    enum class MmioTlbStatus : uint8_t {
+        Complete, Invalid, Unavailable, Poisoned, DeliveryFailed, Timeout
+    };
+    struct MmioTlbResult {
+        MmioTlbStatus status;
+        uint32_t epoch, expected, acknowledged;
+    };
+    MmioTlbResult InvalidateMmioWindow(uint32_t first, uint32_t pages);
+    // Dedicated DPL0 ISR; no scheduler, paging, allocation or logging locks.
+    void HandleMmioTlbIpi();
+#ifdef KOS_RING3_SMP_TEST
+    void SuppressMmioTlbAckForProbe(uint32_t cpu);
+#endif
 
     // ---- Measurement (#320): halted time and wake-up IPIs per CPU --------
     // Time in the idle loop's HLT, in TSC cycles, from the instruction to
