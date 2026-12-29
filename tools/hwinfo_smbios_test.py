@@ -43,7 +43,15 @@ CASES = (
 
 
 SUMMARY = re.compile(r"SMBIOS: system [^\n]*")
-SECRETS = ("KOSSERIAL-1", "KOSBOARD-SN", "KOSCHASSIS-SN", "KOSASSET", "KOSDIMM-SN")
+# Identifiers set in the decode case that must never reach the log, by field.
+# A failure names the field only: the test must not log the value it guards.
+PRIVATE_FIELDS = {
+    "system serial": "KOSSERIAL-1",
+    "board serial": "KOSBOARD-SN",
+    "chassis serial": "KOSCHASSIS-SN",
+    "asset tag": "KOSASSET",
+    "memory serial": "KOSDIMM-SN",
+}
 
 
 def memory_device(handle: int, size_mb: int, form: int, kind: int, speed: int, strings) -> bytes:
@@ -160,11 +168,11 @@ def main() -> int:
             extra = build(Path(directory))
             log = boot(iso, "64", 256, 1, extra)
         found = SUMMARY.search(log)
-        leaked = [s for s in SECRETS if s in log]
+        leaked = [field for field, value in PRIVATE_FIELDS.items() if value in log]
         label = "QEMU defaults" if not extra else "set types 1-3, injected DIMM/empty/soldered"
         if not found or found[0] != expected or leaked or "BOOT STAGE: Complete" not in log:
             print(f"SMBIOS decode, {label}: FAIL ({found[0] if found else 'no summary'}"
-                  f"{'; leaked ' + ', '.join(leaked) if leaked else ''})")
+                  f"{'; in the log: ' + ', '.join(leaked) if leaked else ''})")
             return 1
         print(f"SMBIOS decode, {label}: PASS ({found[0][8:]})")
     for label, build, expected in FIRMWARE:
