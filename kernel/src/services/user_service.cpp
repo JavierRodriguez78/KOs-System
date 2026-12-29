@@ -1,5 +1,6 @@
 #include <services/user_service.hpp>
 #include <ui/input.hpp>
+#include <ui/clipboard.hpp>
 #include <process/pipe.hpp>
 #include <process/message_queue.hpp>
 #include <lib/string.hpp>
@@ -215,6 +216,7 @@ bool UserService::Authenticate(const int8_t* name, const int8_t* password) {
 bool UserService::Login(const int8_t* name, const int8_t* password) {
     if (!Authenticate(name, password)) return false;
     m_current_index = IndexOf(name);
+    kos::ui::clipboard::Clear();   // a new session never sees the last one's copy
     if (m_current_index>=0) {
         kos::ui::BeginMouseSession(m_users[m_current_index].uid);
         if(kos::process::g_pipe_manager)kos::process::g_pipe_manager->BeginProtectedSession(m_users[m_current_index].uid);
@@ -225,6 +227,7 @@ bool UserService::Login(const int8_t* name, const int8_t* password) {
 
 void UserService::Logout() {
     kos::ui::EndMouseSession();
+    kos::ui::clipboard::Clear();
     if(kos::process::g_pipe_manager)kos::process::g_pipe_manager->BeginProtectedSession(0xffffffffu);
     if(kos::process::g_message_queue_manager)kos::process::g_message_queue_manager->BeginProtectedSession(0xffffffffu);
     m_current_index = -1;
