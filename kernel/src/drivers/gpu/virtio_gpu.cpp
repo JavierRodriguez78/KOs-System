@@ -2,6 +2,7 @@
 // resources, transfers and fences (#47), drawing (#48). See
 // include/drivers/gpu/virtio_gpu.hpp and kernel/docs/virtio_gpu.md.
 
+#include <hwinfo/pci_store.hpp>
 #include <drivers/gpu/virtio_gpu.hpp>
 #include <drivers/gpu/model_gpu.hpp>
 #include <drivers/gpu/gfx3d_device.hpp>
@@ -289,6 +290,8 @@ void GiveUp(PeripheralComponentIntercontroller* pci, const char* why) {
     if (pci) SetCommand(*pci, false);
     g_info.stage = Stage::Failed;
     g_info.why = why;
+    kos::hwinfo::BindPciDriver(uint8_t(g_info.bus), uint8_t(g_info.device), uint8_t(g_info.function),
+                               "virtio-gpu", kos::hwinfo::pci::DriverState::Failed);
     Logger::LogKV("virtio-gpu: not used", why);
 }
 
@@ -725,6 +728,8 @@ void Start() {
     g_dev.DriverOk();
     if (g_dev.Status() & vio::status::DEVICE_NEEDS_RESET) { GiveUp(&pci, "the device needs a reset"); return; }
     g_info.stage = Stage::Ready;
+    kos::hwinfo::BindPciDriver(uint8_t(g_info.bus), uint8_t(g_info.device), uint8_t(g_info.function),
+                               "virtio-gpu", kos::hwinfo::pci::DriverState::Active);
 
     // The simple query: the display information
     CtrlHeader q = {};

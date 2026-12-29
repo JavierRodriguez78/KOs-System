@@ -3,6 +3,7 @@
 // hw/display/vmware_vga.c, which implements the subset used here:
 // UPDATE, RECT_FILL, RECT_COPY, DEFINE_CURSOR and the cursor-bypass registers.
 
+#include <hwinfo/pci_store.hpp>
 #include <drivers/gpu/vmsvga.hpp>
 
 #include <arch/x86/hardware/pci/peripheral_component_intercontroller.hpp>
@@ -245,6 +246,8 @@ bool Initialize(const kos::gfx::gpu::GpuDeviceInfo& dev, uint32_t width, uint32_
     g_state.height = height;
     g_state.cursor_defined = false;
     g_state.ready = true;
+    kos::hwinfo::BindPciDriver(uint8_t(dev.bus), uint8_t(dev.device), uint8_t(dev.function), "vmsvga",
+                               kos::hwinfo::pci::DriverState::Active);
 
     kos::console::Logger::Log("VMSVGA: SVGA mode enabled");
     kos::console::Logger::LogKV("VMSVGA rect-fill", (g_state.caps & kCapRectFill) ? "yes" : "no");

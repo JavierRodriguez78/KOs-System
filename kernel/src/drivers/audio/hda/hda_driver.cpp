@@ -1,6 +1,7 @@
 // Intel HDA controller: detection and reset (#29), codec commands and
 // topology (#30). See kernel/docs/audio_hda.md.
 
+#include <hwinfo/pci_store.hpp>
 #include <drivers/audio/hda/hda_driver.hpp>
 #include <arch/x86/hardware/pci/peripheral_component_intercontroller.hpp>
 #include <memory/paging.hpp>
@@ -260,6 +261,8 @@ void HdaDriver::Activate() {
     }
     const uint16_t b = g_info.bus, d = g_info.device, f = g_info.function;
     Logger::Log("hda: HD Audio controller found");
+    // Failed until the controller is ready below (#331).
+    kos::hwinfo::BindPciDriver(uint8_t(b), uint8_t(d), uint8_t(f), "hda", kos::hwinfo::pci::DriverState::Failed);
     LogHex("hda.vendor", g_info.vendor_id, 4);
     LogHex("hda.device", g_info.device_id, 4);
     char loc[16], bb[12], db[12];
@@ -309,6 +312,7 @@ void HdaDriver::Activate() {
         return;
     }
     g_info.ready = true;
+    kos::hwinfo::BindPciDriver(uint8_t(b), uint8_t(d), uint8_t(f), "hda", kos::hwinfo::pci::DriverState::Active);
     char t[48];
     kos::sys::snprintf(t, sizeof t, "enter %u us, leave %u us, total %u us", r.enter_us, r.leave_us, r.total_us);
     Logger::LogKV("hda.reset", t);

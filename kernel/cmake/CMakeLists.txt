@@ -1642,6 +1642,13 @@ add_custom_target(ring3-ceniza-test
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_ceniza_gpu_test.py" "${ISO_OUT}" "${KOS_SEED}" cpu
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 # Time zones of the desktop's clocks (kernel/docs/date_time.md)
+# Host tests of the PCI inventory of GPU, network and audio devices (#331).
+add_custom_target(pci_inventory_tests
+    COMMAND ${KOS_HOST_COMPILE} c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/hwinfo/test_pci_inventory.cpp
+            -o ${CMAKE_BINARY_DIR}/pci_inventory_test
+    COMMAND ${CMAKE_BINARY_DIR}/pci_inventory_test
+    COMMENT "Building and running the PCI inventory host tests"
+    VERBATIM)
 add_custom_target(time_tests
     COMMAND ${KOS_HOST_COMPILE} c++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all
             -I${KOS_INCLUDE_DIR} ${KOS_ROOT_DIR}/tests/time/test_time_zone.cpp ${KOS_SRC_DIR}/kernel/time_zone.cpp
@@ -2312,6 +2319,10 @@ add_custom_target(ring3-browser-budget-test
 add_custom_target(ring3-help-test
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_help_test.py" "${ISO_OUT}" "${KOS_SEED}"
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+
+add_custom_target(hwinfo-pci-test
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/hwinfo_pci_test.py" "${ISO_OUT}"
+    DEPENDS iso USES_TERMINAL VERBATIM)
 
 add_custom_target(ring3-kcurses-top-test
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_kcurses_top_test.py" "${ISO_OUT}" "${KOS_SEED}"

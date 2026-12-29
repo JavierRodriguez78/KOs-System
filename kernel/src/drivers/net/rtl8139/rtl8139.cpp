@@ -1,5 +1,6 @@
 #include <drivers/net/rtl8139/rtl8139.hpp>
 #include <drivers/net/rtl8139/rtl8139_consts.hpp>
+#include <hwinfo/pci_store.hpp>
 #include <console/logger.hpp>
 #include <arch/x86/hardware/pci/peripheral_component_intercontroller.hpp>
 #include <arch/x86/hardware/pci/peripheral_component_inter_connect_device_descriptor.hpp>
@@ -33,6 +34,8 @@ bool Rtl8139Driver::probe_once() {
                     // BAR0 base I/O port is at config offset 0x10
                     uint32_t bar0 = pci.Read(bus, dev, fn, PCI_BAR0_OFFSET);
                     io_base_ = (bar0 & PCI_BAR_IO_MASK); // I/O space: lower bits indicate type
+                    // A scaffold: it recognises the chip but does not run it (#331).
+                    kos::hwinfo::BindPciDriver(uint8_t(bus), uint8_t(dev), uint8_t(fn), "rtl8139", kos::hwinfo::pci::DriverState::Detected);
                     found_ = true;
                     return true;
                 }
