@@ -1644,6 +1644,13 @@ add_custom_target(time_tests
     COMMAND ${CMAKE_BINARY_DIR}/time_zone_test
     COMMENT "Building and running the time zone host tests"
     VERBATIM)
+# Host tests of SMBIOS discovery (#328) against synthetic firmware memory.
+add_custom_target(hwinfo_tests
+    COMMAND ${KOS_HOST_COMPILE} c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/hwinfo/test_smbios.cpp
+            -o ${CMAKE_BINARY_DIR}/smbios_test
+    COMMAND ${CMAKE_BINARY_DIR}/smbios_test
+    COMMENT "Building and running the SMBIOS host tests"
+    VERBATIM)
 add_custom_target(net_tests
     COMMAND ${KOS_HOST_COMPILE} c++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all
             -I${KOS_INCLUDE_DIR} ${KOS_ROOT_DIR}/tests/net/test_dns_message.cpp ${KOS_SRC_DIR}/net/dns_message.cpp
@@ -2353,6 +2360,10 @@ add_custom_target(ring3-account-admin-test
 add_custom_target(ring3-whoami-test
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_whoami_test.py" "${ISO_OUT}" "${KOS_SEED}"
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+
+add_custom_target(hwinfo-smbios-test
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/hwinfo_smbios_test.py" "${ISO_OUT}"
+    DEPENDS iso USES_TERMINAL VERBATIM)
 
 add_custom_target(ring3-sshd-catalog-test
     COMMAND python3 "${KOS_ROOT_DIR}/../tools/ring3_runuser_test.py" "${ISO_OUT}" "${KOS_SEED}"
