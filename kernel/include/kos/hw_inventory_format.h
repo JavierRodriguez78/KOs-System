@@ -72,6 +72,31 @@ static inline void kos_hw_put_sectors(kos_hw_out_t* o, unsigned lo, unsigned hi,
     kos_hw_put_kib(o, (rlo >> 1) | (rhi << 31), rhi >> 1);
 }
 
+/* Where a record's data came from (KOS_HW_FROM_* bits), as a list */
+static inline const char* kos_hw_source_name(unsigned bit) {
+    switch (bit) {
+    case KOS_HW_FROM_SMBIOS: return "SMBIOS";
+    case KOS_HW_FROM_LOADER: return "boot loader";
+    case KOS_HW_FROM_CPUID: return "CPUID";
+    case KOS_HW_FROM_PCI: return "PCI configuration";
+    case KOS_HW_FROM_DRIVER: return "drivers";
+    case KOS_HW_FROM_ATA: return "ATA IDENTIFY";
+    case KOS_HW_FROM_SECTOR0: return "partition table";
+    case KOS_HW_FROM_MOUNT: return "file system";
+    }
+    return 0;
+}
+static inline void kos_hw_put_sources(kos_hw_out_t* o, unsigned sources) {
+    unsigned bit, first = 1;
+    for (bit = 1; bit <= KOS_HW_FROM_MOUNT; bit <<= 1) {
+        if (!(sources & bit)) continue;
+        if (!first) kos_hw_put(o, ", ");
+        kos_hw_put(o, kos_hw_source_name(bit));
+        first = 0;
+    }
+    if (first) kos_hw_put(o, "none");
+}
+
 /* ---- names (kept equal to the kernel's, checked by a host test) */
 
 static inline const char* kos_hw_chassis_type(unsigned t) {
@@ -377,4 +402,72 @@ static inline int kos_hw_format(const kos_hw_record_t* r, kos_hw_emit_fn emit, v
 
 #undef KOS_HW__FIELD
 #undef KOS_HW__EMIT
+/* ---- views: the groups of sections System Info and lshw show */
+
+enum {
+    KOS_HW_VIEW_COMPUTER, KOS_HW_VIEW_BOARD, KOS_HW_VIEW_FIRMWARE,
+    KOS_HW_VIEW_MEMORY, KOS_HW_VIEW_DISKS, KOS_HW_VIEW_PCI, KOS_HW_VIEWS
+};
+
+/* The view's title, and its key for lshw -s and JSON */
+static inline const char* kos_hw_view_name(unsigned v) {
+    static const char* const k[KOS_HW_VIEWS] = {"Computer", "Board", "BIOS/UEFI", "Memory", "Disks", "PCI"};
+    return v < KOS_HW_VIEWS ? k[v] : "?";
+}
+static inline const char* kos_hw_view_key(unsigned v) {
+    static const char* const k[KOS_HW_VIEWS] = {"computer", "board", "firmware", "memory", "disks", "pci"};
+    return v < KOS_HW_VIEWS ? k[v] : "?";
+}
+/* A section's key for JSON */
+static inline const char* kos_hw_section_key(unsigned s) {
+    static const char* const k[KOS_HW_SECTIONS] = {
+        "summary", "system", "board", "chassis", "memory", "firmware", "pci", "disks", "volumes",
+        "storage_controllers",
+    };
+    return s < KOS_HW_SECTIONS ? k[s] : "?";
+}
+
+/* The sections of a view, in order; `ids` says whether a section has
+   identifiers to ask for. Returns how many (at most 3). */
+static inline unsigned kos_hw_view_sections(unsigned v, unsigned section[3], unsigned char ids[3]) {
+    switch (v) {
+    case KOS_HW_VIEW_COMPUTER:
+        section[0] = KOS_HW_SYSTEM; ids[0] = 1; section[1] = KOS_HW_CHASSIS; ids[1] = 1; return 2;
+    case KOS_HW_VIEW_BOARD: section[0] = KOS_HW_BOARD; ids[0] = 1; return 1;
+    case KOS_HW_VIEW_FIRMWARE: section[0] = KOS_HW_FIRMWARE; ids[0] = 0; return 1;
+    case KOS_HW_VIEW_MEMORY: section[0] = KOS_HW_MEMORY; ids[0] = 1; return 1;
+    case KOS_HW_VIEW_DISKS:
+        section[0] = KOS_HW_DISK; ids[0] = 1; section[1] = KOS_HW_VOLUME; ids[1] = 0;
+        section[2] = KOS_HW_STORAGE_GAP; ids[2] = 0; return 3;
+    case KOS_HW_VIEW_PCI: section[0] = KOS_HW_PCI; ids[0] = 0; return 1;
+    }
+    return 0;
+}
+
+/* A section with no records that needs no explanation (nothing mounted,
+   nothing left unread) */
+static inline int kos_hw_quiet_when_empty(unsigned section) {
+    return section == KOS_HW_VOLUME || section == KOS_HW_STORAGE_GAP;
+}
+
+/* Why a section with records is incomplete, or 0 */
+static inline const char* kos_hw_section_status(unsigned state, unsigned partial, unsigned section) {
+    if (state == KOS_HW_SECTION_TRUNCATED) return "more items than the inventory keeps";
+    if (partial && section == KOS_HW_FIRMWARE) return "partial: see the fields marked not verified";
+    if (partial) return "partial: a source answered only in part";
+    return 0;
+}
+
+/* Prepares `r` to ask for one record */
+static inline void kos_hw_request(kos_hw_record_t* r, unsigned section, unsigned index, int ids) {
+    unsigned char* p = (unsigned char*)r;
+    unsigned i;
+    for (i = 0; i < sizeof *r; ++i) p[i] = 0;
+    r->size = sizeof *r;
+    r->version = KOS_HW_INVENTORY_VERSION;
+    r->section = section;
+    r->index = index;
+    r->flags = ids ? KOS_HW_WANT_IDENTIFIERS : 0;
+}
+
 #endif

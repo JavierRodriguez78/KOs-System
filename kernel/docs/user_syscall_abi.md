@@ -340,6 +340,8 @@ lshw y hardware_info_app usan el inventario PCI de arranque, de hasta 96 entrada
 contadores de memoria. Las consultas no tienen parámetros para elegir
 un puerto o registro ni vuelven a escanear el bus; no exponen direcciones
 BAR, MMIO, imágenes de configuración ni líneas de interrupción.
+Desde #335, lshw añade además las vistas de HW_INVENTORY (ver
+[hwinfo-lshw.md](hwinfo-lshw.md)); hardware_info_app y lscpu no cambian.
 
 HW_INVENTORY (113, `kos/hw_inventory.h`) es el inventario unificado y
 versionado (#333): un registro fijo de 544 bytes por llamada (resumen,

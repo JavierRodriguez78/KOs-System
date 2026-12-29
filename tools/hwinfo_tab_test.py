@@ -26,6 +26,7 @@ import time
 sys.dont_write_bytecode = True
 from context_menu_test import picture, wait
 from shell_scrollback_test import glyph_text_origin
+from kos_keys import events
 
 W, H = 1280, 800
 SERIAL = "KOSTAB3340"
@@ -213,11 +214,31 @@ def run(iso: Path, seed: Path, work: Path, shots: Path | None) -> None:
                 press("Board", VALUE)
                 seen("TBB-334")
                 assert not find(BOARD_SERIAL), "a change of view kept the identifiers revealed"
+
+                # lshw (#335) in the desktop terminal: the same views, the serial for root on request
+                def type_line(line):
+                    for ch in line:
+                        q("send-key", keys=events(ch), **{"hold-time": 40})
+                        time.sleep(0.08)
+                    key("ret")
+                    time.sleep(1)
+
+                click(*SHELL_BUTTON)
+                time.sleep(1.5)
+                type_line("clear")
+                type_line("lshw")
+                seen("Board: KOs Test Labs TBB-334", TERM, "lshw overview in the terminal", step=2, anywhere=True)
+                assert not find(SERIAL, TERM, 2, True), "plain lshw showed a serial number"
+                shot("lshw")
+                type_line("clear")
+                type_line("lshw -s computer --serials")
+                seen(f"Serial number: {SERIAL}", TERM, "lshw --serials as root", step=2, anywhere=True)
+                shot("lshw-serials")
                 shot("hidden-after-view-change")
 
                 leaked = [s for s in SECRETS if s in log()]
                 assert not leaked, f"{len(leaked)} identifier(s) in the serial log"
-                print("Hardware tab: views, hidden identifiers, summary copy and paste, reveal/copy/hide: PASS",
+                print("Hardware tab: views, hidden identifiers, summary copy and paste, reveal/copy/hide, lshw in the terminal: PASS",
                       flush=True)
         finally:
             vm.kill()
