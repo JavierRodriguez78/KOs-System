@@ -1,0 +1,133 @@
+#include <drivers/gpu/native_pci_bridge.hpp>
+#include <cassert>
+#include <cstdio>
+
+using namespace kos::drivers::gpu::native_pci;
+struct Cfg {
+    uint32_t regs[16]{};
+    unsigned touched=0, reads=0;
+    uint32_t operator()(uint32_t off) {
+        assert(!(off&3u) && off<sizeof regs);
+        ++reads; touched|=1u<<(off/4);
+        return regs[off/4];
+    }
+    void Put(unsigned off,uint32_t v){assert(!(off&3u) && off<sizeof regs);regs[off/4]=v;}
+};
+static Cfg Config(uint8_t primary=0,uint8_t secondary=1,uint8_t subordinate=4) {
+    Cfg c{};
+    c.Put(0,0x00011b36);c.Put(4,2);c.Put(8,0x06040000);
+    c.Put(0x0c,0x00010000);
+    c.Put(0x18,uint32_t(primary)|(uint32_t(secondary)<<8)|(uint32_t(subordinate)<<16));
+    // f0000000..f0ffffff non-prefetch, e0000000..e0ffffff prefetch
+    c.Put(0x20,0xf0f0f000);c.Put(0x24,0xe0f0e000);
+    return c;
+}
+static Bridge Capture(Cfg c,uint8_t bus=0,uint8_t slot=1) {
+    Bridge b{};
+    assert(CaptureBridge([&](uint32_t off){return c(off);},bus,slot,0,b));
+    assert(c.reads<=18);
+    return b;
+}
+static void Rejected(Cfg c,uint8_t bus=0) {
+    Bridge b{};b.secondary=255;
+    assert(!CaptureBridge([&](uint32_t off){return c(off);},bus,1,0,b));
+    assert(!b.secondary && !b.memory.last && !b.prefetch.last);
+}
+int main() {
+    // Exact inclusive boundaries and type fields, no size probing.
+    const auto mem=DecodeBridgeMemory(0xf0f0f000);
+    assert(mem.state==WindowState::Declared && mem.first==0xf0000000 && mem.last==0xf0ffffff);
+    assert(DecodeBridgeMemory(0x0000fff0).state==WindowState::Disabled);
+    assert(DecodeBridgeMemory(0xf0f0f001).state==WindowState::Invalid);
+    const auto pref=DecodeBridgePrefetch(0xe0f1e001,2,2);
+    assert(pref.state==WindowState::Declared && pref.first==0x2e0000000ull && pref.last==0x2e0ffffffull);
+    const auto max=DecodeBridgePrefetch(0xfff1fff1,0xffffffff,0xffffffff);
+    assert(max.state==WindowState::Declared && max.last==~uint64_t(0));
+    assert(DecodeBridgePrefetch(0xe0f1e000,0,0).state==WindowState::Invalid);
+    assert(DecodeBridgePrefetch(0xe0f2e002,0,0).state==WindowState::Invalid);
+    assert(DecodeBridgePrefetch(0xe0f0e000,~0u,~0u).first==0xe0000000);
+    {
+        Cfg c=Config();Bridge b{};
+        assert(CaptureBridge([&](uint32_t off){return c(off);},0,1,0,b));
+        assert(!(c.touched&(1u<<(0x28/4))) && !(c.touched&(1u<<(0x2c/4))));
+        assert(b.secondary==1 && b.subordinate==4 && b.memory_enabled);
+        c=Config();c.Put(0x24,0xe0f1e001);c.Put(0x28,2);c.Put(0x2c,2);
+        b=Capture(c);assert(b.prefetch.first==0x2e0000000ull);
+    }
+    {
+        auto c=Config();c.Put(0,0xffffffff);Rejected(c);
+        c=Config();c.Put(8,0x06040100);Rejected(c); // subtractive
+        c=Config();c.Put(8,0x03000000);Rejected(c);
+        c=Config();c.Put(0x0c,0x00000000);Rejected(c);
+        c=Config(2,1,4);Rejected(c,2); // backward/cyclic
+        c=Config(0,2,1);Rejected(c);
+        c=Config(0,0,0);Rejected(c);
+        c=Config();Rejected(c,1); // incorrect primary
+        c=Config();c.Put(0x3c,0x00400000);Rejected(c);
+        c=Config();c.Put(0x20,0xf0f0f001);Rejected(c);
+        c=Config();c.Put(0x24,0xe0f1e000);Rejected(c);
+        c=Config();Bridge b{};unsigned id_reads=0;
+        assert(!CaptureBridge([&](uint32_t off){
+            if(off==0 && ++id_reads==2) return 0xffffffffu;
+            return c(off);
+        },0,1,0,b));
+        assert(!b.secondary);
+        c=Config();unsigned mem_reads=0;
+        assert(!CaptureBridge([&](uint32_t off) {
+            if(off==0x20 && ++mem_reads==2) return 0u;
+            return c(off);
+        },0,1,0,b));
+        assert(!b.secondary);
+    }
+    Bridge a=Capture(Config());
+    Bridge b=Capture(Config(1,2,3),1);
+    auto cfg_c=Config(0,5,6);cfg_c.Put(0x20,0xd0f0d000);cfg_c.Put(0x24,0xc0f0c000);
+    Bridge c=Capture(cfg_c,0,2);
+    BridgeTable t{};
+    assert(t.Route(0).state==RouteState::RootUnverified);
+    assert(t.Route(1).state==RouteState::MissingParent);
+    assert(t.Forward(0,0xf0000000,4096,false)==ForwardState::RootUnverified);
+    t.Add(b);t.Add(a);t.Add(c); // enumeration order must not matter
+    auto r=t.Route(2);
+    assert(r.state==RouteState::Routed && r.depth==2 && t.entries[r.indices[0]].secondary==2);
+    assert(t.Route(5).depth==1);
+    // range that is within an ancestor interval but not on an enumerated bus
+    assert(t.Route(3).state==RouteState::MissingParent);
+    assert(t.Forward(2,0xf0000000,0x1000000,false)==ForwardState::Covered);
+    assert(t.Forward(2,0xe0000000,0x1000000,true)==ForwardState::Covered);
+    assert(t.Forward(2,0xf0ffffff,1,false)==ForwardState::Covered);
+    assert(t.Forward(2,0xf0ffffff,2,false)==ForwardState::OutsideWindow);
+    assert(t.Forward(2,0xe0000000,4096,false)==ForwardState::OutsideWindow);
+    assert(t.Forward(2,0,4096,false)==ForwardState::BadRange);
+    assert(t.Forward(2,0xf0000000,0,false)==ForwardState::BadRange);
+    assert(t.Forward(2,~uint64_t(0),2,false)==ForwardState::BadRange);
+    assert(t.Forward(2,0xffffffff,2,false)==ForwardState::Above4G);
+    {
+        auto x=t;x.entries[0].memory.last=0xf00fffff;
+        assert(x.Forward(2,0xf0000000,0x200000,false)==ForwardState::OutsideWindow);
+        x=t;x.entries[1].memory_enabled=false;
+        assert(x.Forward(2,0xf0000000,4096,false)==ForwardState::Disabled);
+        x=t;x.entries[2].memory=a.memory;
+        assert(x.Forward(2,0xf0000000,4096,false)==ForwardState::ConflictingWindow);
+        x=t;x.entries[2].prefetch=a.memory;
+        assert(x.Forward(2,0xf0000000,4096,false)==ForwardState::ConflictingWindow);
+        x=t;x.entries[0].prefetch={};
+        assert(x.Forward(2,0xe0000000,4096,true)==ForwardState::Disabled);
+        x=t;x.Add(Capture(Config(0,2,4),0,3));
+        assert(x.Route(2).state==RouteState::Ambiguous);
+        x=t;x.Add(Capture(Config(0,4,7),0,3));
+        assert(x.Route(2).state==RouteState::Ambiguous); // overlapping siblings
+        x=t;x.entries[0].subordinate=5;
+        assert(x.Route(2).state==RouteState::Ambiguous); // protruding descendant
+        x={};x.Add(b);assert(x.Route(2).state==RouteState::MissingParent);
+        x=t;x.Add(a);assert(x.Route(2).state==RouteState::Ambiguous); // duplicate BDF
+        x=t;x.Reject();assert(x.Route(2).state==RouteState::Incomplete);
+        x={};for(unsigned i=0;i<BridgeLimit+1;++i)x.Add(a);
+        assert(x.count==BridgeLimit && x.Route(2).state==RouteState::Incomplete);
+    }
+    // Even a full forwarding match is not BAR extent or host authority.
+    PagePlan plan{};
+    assert(PlanWindow({BarKind::Mem32,0xf0000000,false},{0xf0000000,0x1000000,false},
+                      0,4,0x16000000,4096,plan)==Result::NoExtent);
+    std::puts("native PCI bridges: inclusive memory windows, bounded ancestry, ambiguous/incomplete denial, not authority PASS");
+}
