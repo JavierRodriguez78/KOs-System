@@ -58,6 +58,8 @@ jobs:
           python3 -B tools/ci_phase.py build host-compile --limit 1m -- python3 -B tools/ci_compile.py g++ -std=c++17 -Wall -Wextra -Werror -I kernel/include tools/tests/system_bin_manifest_test.cpp -o "$RUNNER_TEMP/system-bin-manifest"
           python3 -B tools/ci_phase.py test host-test --limit 1m -- "$RUNNER_TEMP/system-bin-manifest"
           python3 -B tools/ci_phase.py test host-test --limit 2m -- python3 -B tools/tests/system_bin_seed_test.py
+          python3 -B tools/ci_phase.py build host-compile --limit 1m -- python3 -B tools/ci_compile.py g++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I kernel/include kernel/tests/hwinfo/test_smbios.cpp -o "$RUNNER_TEMP/smbios-test"
+          python3 -B tools/ci_phase.py test host-test --limit 1m -- "$RUNNER_TEMP/smbios-test"
           python3 -B tools/ci_phase.py test host-test --limit 1m -- python3 -B tools/tests/browser_offline_sync_test.py
           python3 -B tools/ci_phase.py build host-compile --limit 1m -- python3 -B tools/ci_compile.py gcc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -I kernel/user tools/tests/ipinfo_view_test.c kernel/user/ipinfo_view.c -o "$RUNNER_TEMP/ipinfo-view"
           python3 -B tools/ci_phase.py test host-test --limit 1m -- "$RUNNER_TEMP/ipinfo-view"

@@ -1,3 +1,4 @@
+#include <hwinfo/smbios_store.hpp>
 #include <kernel/init.hpp>
 #include <common/types.hpp>
 #include <memory/pmm.hpp>
@@ -45,6 +46,8 @@ namespace kos {
             // Count the processors now (ACPI tables may be overwritten later);
             // they are started once multitasking runs.
             kos::arch::x86::smp::Detect();
+            // Copy the SMBIOS table while only CPU 0 runs (#328).
+            kos::hwinfo::CaptureSmbios(multiboot_structure, multiboot_magic);
 
             // Initialize scheduler and timer for preemptive multitasking
             kos::process::g_scheduler = new kos::process::Scheduler();
