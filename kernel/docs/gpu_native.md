@@ -515,3 +515,57 @@ at the fake MMIO addresses. Production GPU drivers still have no
 independent assigned-extent authority and no production mapping caller.
 No GPU registers, BAR probing writes, bus mastering, firmware or DMA
 are enabled by this step.
+
+### Read-only PCI Enhanced Allocation evidence (#300)
+
+The conventional PCI capability walker now collects the optional
+Enhanced Allocation (EA, capability 0x14) descriptor from the cached
+type-0 display inventory. PCI-SIG describes EA as an optional way for
+functions to describe fixed resource ranges
+([EA ECN](https://pcisig.com/PCIConventional/ECN/Base/EnhancedAllocationforMemoryandIOResources)).
+Field semantics are cross-checked against the public PCI register
+definitions and [Linux PCI implementation](https://kernel.googlesource.com/pub/scm/linux/kernel/git/stable/linux/+/refs/heads/linux-6.18.y/drivers/pci/pci.c);
+KOs uses its own bounded parser, not Linux driver code.
+
+The walker reads aligned DWORDs only in the 256-byte conventional
+configuration space, bounds the list by physical offsets, detects
+cycles/duplicate capabilities and rejects oversized/truncated entries,
+reserved bits, duplicate BAR equivalents and overlapping BAR
+declarations on the same endpoint. It never writes BARs or the
+command register. The candidate gate requires enabled, fixed
+(non-writable), primary non-prefetch memory with an exact matching
+assigned type-0 BAR, a page-sized or larger power-of-two extent,
+alignment and the entire extent below 4 GiB. Unknown or invalid
+properties are not interpreted as memory authority. The diagnostic
+reports absence, malformed lists, candidate count and BAR0 disposition
+plus firmware-RAM exclusion on full candidate extents; no raw MMIO
+address or new user privilege is exposed. Device identity is checked
+again after parsing.
+
+**EA is not the independent platform authority.** Most legacy or
+modern devices need not implement it; PCI bus addresses need not be
+CPU physical addresses. An EA declaration, a matching BAR and a
+non-RAM extent do not establish host-bridge translation, forwarding,
+exclusive resource ownership or exclusion of aliases from other
+functions. The new evidence type cannot issue a verified Resource;
+all callers remain denied native mapping without a separately
+validated platform allocator/routing authority. Resizable BAR sizes
+alone are also insufficient. No PCI configuration data writes, native
+register reads, DMA, firmware or mode changes are performed.
+
+Local hardware-independent evidence (29 December 2026): host ASan/UBSan
+positive and negative fixtures cover 32/64-bit declarations, an
+unordered conventional list, a full 48-header chain, cycles/duplicate
+EA/duplicate BARs, truncated and overlapping entries, field overflow,
+unsupported/writable/disabled entries and denial of a mapping without
+verified authority. In a real QEMU display-only VirtIO scenario the
+emulated display function exposes six conventional capabilities but
+no EA; the other display function exposes none. gpuinfo explicitly
+reports both as `PCI EA=absent` and `not authority`, with zero
+candidates, and CPU-rendered Ring 3 window lifecycle/foreign-handle
+denial pass without any resource leak. No NVIDIA/AMD physical EA
+presence has been established.
+The normal GPU binary matrix also passed 6/6 in QEMU TCG at 1 and
+4 vCPU (text, foreign denial and graphics), with host PCI, DMA, queue,
+scene and command regressions passing. Including display-only, this
+is 7/7 local guest scenarios.

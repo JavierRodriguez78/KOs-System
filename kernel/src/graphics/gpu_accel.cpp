@@ -5,6 +5,7 @@
 #include <console/logger.hpp>
 #include <drivers/gpu/vmsvga.hpp>
 #include <drivers/gpu/native_pci.hpp>
+#include <drivers/gpu/native_pci_ea.hpp>
 #include <memory/pmm.hpp>
 #include <lib/stdio.hpp>
 #include <drivers/gpu/virtio_display.hpp>
@@ -23,6 +24,7 @@ bool g_hw_cursor = false;
 namespace native = kos::drivers::gpu::native_pci;
 constexpr unsigned kDisplayLimit=8;
 native::Device g_inventory[kDisplayLimit]{};
+native::EaEvidence g_ea[kDisplayLimit]{};
 unsigned g_inventory_count=0;
 bool g_inventory_truncated=false;
 
@@ -74,8 +76,11 @@ void ProbePCI() {
                 const auto read=[&](uint32_t offset){return pci.Read(bus,dev,fn,offset);};
                 if (!native::Capture(read,uint8_t(bus),uint8_t(dev),uint8_t(fn),snapshot))
                     continue;
-                if(g_inventory_count<kDisplayLimit) g_inventory[g_inventory_count++]=snapshot;
-                else g_inventory_truncated=true;
+                if(g_inventory_count<kDisplayLimit) {
+                    g_inventory[g_inventory_count]=snapshot;
+                    g_ea[g_inventory_count]=native::CaptureEa(read,snapshot);
+                    ++g_inventory_count;
+                } else g_inventory_truncated=true;
                 if (!IsDisplayClass(d.class_id, d.subclass_id)) continue;
 
                 GpuDeviceInfo cand = {};
@@ -147,6 +152,18 @@ void DescribePciInventory(void (*sink)(void*,const char*),void* ctx) {
             native::BarDescription(d.bars[0]),native::BarDescription(d.bars[1]),
             native::BarDescription(d.bars[2]),native::BarDescription(d.bars[3]),
             native::BarDescription(d.bars[4]),native::BarDescription(d.bars[5]));
+        sink(ctx,line);
+        const auto& ea=g_ea[n];
+        unsigned candidates=0,ea_conflicts=0,ea_unknown=0;
+        for(const auto& item:ea.bars) if(item.state==native::EaBarState::Candidate) {
+            ++candidates;
+            if (!kos::memory::PMM::FirmwareMapAvailable()) ++ea_unknown;
+            else if (kos::memory::PMM::FirmwareRamOverlap(item.base,item.size)) ++ea_conflicts;
+        }
+        kos::sys::snprintf(line,sizeof line,
+            "gpuinfo: PCI EA=%s caps=%u entries=%u BAR0=%s candidates=%u RAM-overlap=%u unknown=%u; not authority",
+            native::EaDescription(ea.state),unsigned(ea.capabilities),unsigned(ea.entries),
+            native::EaBarDescription(ea.bars[0].state),candidates,ea_conflicts,ea_unknown);
         sink(ctx,line);
         unsigned checked=0,conflicts=0,unknown=0;
         for (const auto& bar:d.bars) {
