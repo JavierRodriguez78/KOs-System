@@ -42,7 +42,7 @@ def run(iso: Path, cpus: int, mode: str, seed=None) -> None:
                                 "ring3-smp: pinned tasks + LAPIC/x87 + reuse + exits PASS",
                             )) and all(f"ring3-tss: CPU {i:02} PASS" in log for i in range(cpus))
                     elif mode == "--smp":
-                        probe = "ring3-smp: pinned tasks + LAPIC/x87 + reuse + exits PASS" in log
+                        probe = "ring3-smp: pinned tasks + LAPIC/x87 + reuse + exits PASS" in log and "boot-mmio: sealed before SMP; runtime admission denied PASS" in log
                     elif mode == "--migrate":
                         probe = "ring3-migrate: moves at user boundaries + x87 + uaccess + kills + reuse PASS" in log
                         if probe:
@@ -67,7 +67,7 @@ def run(iso: Path, cpus: int, mode: str, seed=None) -> None:
                     elif mode == "--tss":
                         probe = all(f"ring3-tss: CPU {i:02} PASS" in log for i in range(cpus))
                     else:
-                        probe = "ring3-paging: PASS" in log
+                        probe = "ring3-paging: PASS" in log and "boot-mmio: real PTE, exclusivity, stale token, revoke PASS" in log
                     if smp_online and probe and "BOOT STAGE: Complete" in log:
                         kind = f"ring3-{mode[2:]}" if mode else "ring3-paging"
                         print(f"{kind}: PASS ({cpus} vCPU, completed boot)")
