@@ -311,9 +311,43 @@ submission, stale and late fences, timeout/cancel, failed abort,
 owner exit, loss of authority/device, uncertain submission, pending
 and failed reset, quarantine, and safe reuse. It tracks retained
 permits and asserts that none is released while simulated device work
-is still in flight. #302 remains open until the production #300/#301
-authority and native backend can meet the same obligations; no
-simulator outcome establishes physical GPU acceleration.
+is still in flight.
+
+The #302 simulated-backend acceptance now also has an actual KOs
+graphical service-loop fixture. Build with
+`-DKOS_NATIVE_QUEUE_DESKTOP_TEST=ON` and run the
+`native-queue-desktop-test` target (1 and 4 vCPU). The shared
+`ring3-probes` CI profile uses the same target; the scenario inserts
+an exact `QUEUE302` marker in `/etc/GPUQ302.TST` on its disposable
+FAT32 disk. Other probe boots do not admit the test; production builds
+compile out the fixture and the normal image guard rejects its symbols.
+The real desktop's serialized scheduled Tick steps the same Queue
+with a synthetic bounded authority/backend, checking IF and IRQ depth,
+a maximum of four completion events, one submission and eight abort
+steps per Tick. Eight jobs stay queued with backend Busy while a
+protected Ring 3 CPU-rendered triangle opens, disappears and reappears
+on keyboard input, and closes; QMP verifies the actual window and
+pixels, then checks the terminal accepts gpuinfo after recovery.
+Separate service ticks test delayed completion, pending/confirmed
+abort, device loss with retained quarantine, pending/confirmed reset,
+and a completion after a real kernel-clock deadline. All permits are
+released only on proven simulated quiescence. It does not expose
+a syscall, use PCI/MMIO, allocate DMA memory, or mutate physical GPU
+state. It is not a native hardware performance measurement.
+
+Local validation (29 December 2026): private fixture 2/2 (1 and
+4 vCPU), then the exact shared `ring3-probes` CI profile with the
+scratch marker 2/2; KCC graphical probe without marker passed.
+The normal-image symbol guard passed, the normal GPU binary matrix
+passed 6/6 at 1/4 vCPU and existing host regressions passed.
+CI shard/image receipt unit tests passed 12+17 cases. These are local
+results, not a claim about a new hosted run.
+
+This is the simulated acceptance of #302. A production memory
+authority and hardware submission manager must satisfy the same
+obligations in #301, #305 and #309, based on the verified #300
+resource authority. Do not treat simulator completion as native
+GPU acceleration or as permission to enable bus mastering.
 
 Local reference validation (28 December 2026): normal ISO/FAT32 build,
 i386 freestanding compilation, native PCI/DMA/queue host simulators and

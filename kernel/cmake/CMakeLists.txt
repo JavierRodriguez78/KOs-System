@@ -309,6 +309,11 @@ if(KOS_VFAT_READ_TEST)
     target_compile_definitions(kernel_objs PRIVATE KOS_VFAT_READ_TEST)
     target_include_directories(kernel_objs PRIVATE "${KOS_ROOT_DIR}/../tools/tests")
 endif()
+option(KOS_NATIVE_QUEUE_DESKTOP_TEST "Enable isolated simulated native GPU desktop queue probe" OFF)
+if(KOS_NATIVE_QUEUE_DESKTOP_TEST)
+    target_compile_definitions(kernel_objs PRIVATE KOS_NATIVE_QUEUE_DESKTOP_TEST)
+    target_include_directories(kernel_objs PRIVATE "${KOS_ROOT_DIR}/../tools/tests")
+endif()
 option(KOS_RING3_PAGING_TEST "Enable the Ring 3 paging probe" OFF)
 if(KOS_RING3_PAGING_TEST)
     target_compile_definitions(kernel_objs PRIVATE KOS_RING3_PAGING_TEST)
@@ -1637,12 +1642,32 @@ add_custom_target(ring3-ceniza-test
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_ceniza_gpu_test.py" "${ISO_OUT}" "${KOS_SEED}" cpu
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 # Time zones of the desktop's clocks (kernel/docs/date_time.md)
+# Host tests of the PCI inventory of GPU, network and audio devices (#331).
+add_custom_target(pci_inventory_tests
+    COMMAND ${KOS_HOST_COMPILE} c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/hwinfo/test_pci_inventory.cpp
+            -o ${CMAKE_BINARY_DIR}/pci_inventory_test
+    COMMAND ${CMAKE_BINARY_DIR}/pci_inventory_test
+    COMMENT "Building and running the PCI inventory host tests"
+    VERBATIM)
 add_custom_target(time_tests
     COMMAND ${KOS_HOST_COMPILE} c++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all
             -I${KOS_INCLUDE_DIR} ${KOS_ROOT_DIR}/tests/time/test_time_zone.cpp ${KOS_SRC_DIR}/kernel/time_zone.cpp
             -o ${CMAKE_BINARY_DIR}/time_zone_test
     COMMAND ${CMAKE_BINARY_DIR}/time_zone_test
     COMMENT "Building and running the time zone host tests"
+    VERBATIM)
+# Host tests of SMBIOS discovery (#328), decoding (#329) and firmware (#330).
+add_custom_target(hwinfo_tests
+    COMMAND ${KOS_HOST_COMPILE} c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/hwinfo/test_smbios.cpp
+            -o ${CMAKE_BINARY_DIR}/smbios_test
+    COMMAND ${CMAKE_BINARY_DIR}/smbios_test
+    COMMAND ${KOS_HOST_COMPILE} c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/hwinfo/test_smbios_decode.cpp
+            -o ${CMAKE_BINARY_DIR}/smbios_decode_test
+    COMMAND ${CMAKE_BINARY_DIR}/smbios_decode_test
+    COMMAND ${KOS_HOST_COMPILE} c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/hwinfo/test_smbios_firmware.cpp
+            -o ${CMAKE_BINARY_DIR}/smbios_firmware_test
+    COMMAND ${CMAKE_BINARY_DIR}/smbios_firmware_test
+    COMMENT "Building and running the SMBIOS host tests"
     VERBATIM)
 add_custom_target(net_tests
     COMMAND ${KOS_HOST_COMPILE} c++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all
@@ -2295,6 +2320,10 @@ add_custom_target(ring3-help-test
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_help_test.py" "${ISO_OUT}" "${KOS_SEED}"
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 
+add_custom_target(hwinfo-pci-test
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/hwinfo_pci_test.py" "${ISO_OUT}"
+    DEPENDS iso USES_TERMINAL VERBATIM)
+
 add_custom_target(ring3-kcurses-top-test
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_kcurses_top_test.py" "${ISO_OUT}" "${KOS_SEED}"
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
@@ -2353,6 +2382,10 @@ add_custom_target(ring3-account-admin-test
 add_custom_target(ring3-whoami-test
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_whoami_test.py" "${ISO_OUT}" "${KOS_SEED}"
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+
+add_custom_target(hwinfo-smbios-test
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/hwinfo_smbios_test.py" "${ISO_OUT}"
+    DEPENDS iso USES_TERMINAL VERBATIM)
 
 add_custom_target(ring3-sshd-catalog-test
     COMMAND python3 "${KOS_ROOT_DIR}/../tools/ring3_runuser_test.py" "${ISO_OUT}" "${KOS_SEED}"
@@ -2616,6 +2649,12 @@ add_custom_target(ring3-sleep-yield-test
 add_custom_target(ring3-net-diag-bin-test
     COMMAND python3 "${KOS_ROOT_DIR}/../tools/ring3_net_diag_bin_test.py" "${ISO_OUT}" "${KOS_SEED}"
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+
+if(KOS_NATIVE_QUEUE_DESKTOP_TEST)
+    add_custom_target(native-queue-desktop-test
+        COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/native_queue_desktop_test.py" "${ISO_OUT}" "${KOS_SEED}"
+        DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+endif()
 
 add_custom_target(ring3-gpu-scene-test
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_gpu_scene_test.py" "${ISO_OUT}" "${KOS_SEED}"

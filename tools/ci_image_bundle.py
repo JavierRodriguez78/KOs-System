@@ -19,7 +19,7 @@ PROFILES = {
     "normal": {},
     "ring3-probes": dict.fromkeys(("KOS_RING3_PAGING_TEST", "KOS_RING3_TSS_TEST",
                                   "KOS_RING3_SMP_TEST", "KOS_RING3_PROCESS_TEST",
-                                  "KOS_RING3_KCC_TEST"), "ON"),
+                                  "KOS_RING3_KCC_TEST", "KOS_NATIVE_QUEUE_DESKTOP_TEST"), "ON"),
     "ring3-media": {"KOS_RING3_MEDIA_TEST": "ON"},
 }
 # The policy test also injects the original compiled ELF fixture.

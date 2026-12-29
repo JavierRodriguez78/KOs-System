@@ -9,6 +9,7 @@
 #include <lib/stdio.hpp>
 #include <lib/string.hpp>
 #include <process/timer.hpp>
+#include <hwinfo/pci_store.hpp>
 
 using namespace kos::console;
 using namespace kos::arch::x86::hardware::pci;
@@ -673,8 +674,14 @@ void E1000Driver::service() {
         }
     }
     switch (event) {
-    case Event::Down: Logger::Log("e1000: link down"); break;
-    case Event::Up: Logger::Log("e1000: link up"); break;
+    case Event::Down:
+        Logger::Log("e1000: link down");
+        kos::hwinfo::SetPciLink(uint8_t(bus_), uint8_t(dev_), uint8_t(fn_), false);
+        break;
+    case Event::Up:
+        Logger::Log("e1000: link up");
+        kos::hwinfo::SetPciLink(uint8_t(bus_), uint8_t(dev_), uint8_t(fn_), true);
+        break;
     case Event::Stall: Logger::Log("e1000: TX watchdog quiescing DMA"); break;
     case Event::Reset: {
         const auto h = health();
@@ -684,7 +691,11 @@ void E1000Driver::service() {
         Logger::LogKV("e1000: DMA recovery complete", report);
         break;
     }
-    case Event::Failed: Logger::Log("e1000: DMA recovery failed, adapter disabled"); break;
+    case Event::Failed:
+        Logger::Log("e1000: DMA recovery failed, adapter disabled");
+        kos::hwinfo::BindPciDriver(uint8_t(bus_), uint8_t(dev_), uint8_t(fn_), "e1000",
+                                   kos::hwinfo::pci::DriverState::Failed);
+        break;
     default: break;
     }
 }
@@ -816,8 +827,13 @@ void E1000Driver::Activate() {
             });
             Logger::Log("e1000: TX function registered successfully");
             Logger::Log("e1000: driver activated with TX/RX rings");
+            kos::hwinfo::BindPciDriver(uint8_t(bus_), uint8_t(dev_), uint8_t(fn_), "e1000",
+                                       kos::hwinfo::pci::DriverState::Active);
+            kos::hwinfo::SetPciLink(uint8_t(bus_), uint8_t(dev_), uint8_t(fn_), health_.online);
         } else {
             Logger::Log("e1000: hardware initialization failed");
+            kos::hwinfo::BindPciDriver(uint8_t(bus_), uint8_t(dev_), uint8_t(fn_), "e1000",
+                                       kos::hwinfo::pci::DriverState::Failed);
             mmio_base_ = nullptr;
         }
     } else {

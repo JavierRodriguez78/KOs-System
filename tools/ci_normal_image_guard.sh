@@ -12,7 +12,7 @@ if [[ -z "$symbols" ]]; then
     echo "Cannot verify a kernel without symbols" >&2
     exit 1
 fi
-if grep -E 'kos_media_user_begin|kos_ring3_elf_begin' <<<"$symbols"; then
+if grep -E 'kos_media_user_begin|kos_ring3_elf_begin|queue_desktop' <<<"$symbols"; then
     echo "Test-only images must not be embedded in the normal ISO" >&2
     exit 1
 else

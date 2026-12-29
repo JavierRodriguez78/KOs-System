@@ -1,3 +1,4 @@
+#include <hwinfo/pci_store.hpp>
 #include <kernel/drivers.hpp>
 #include <drivers/driver.hpp>
 #include <drivers/keyboard/keyboard.hpp>
@@ -87,6 +88,8 @@ namespace kos {
             PCIController.SelectDrivers(&drvManager);
             Logger::Log("Initializing Hardware, Stage 2");
             drvManager.ActivateAll();
+            // GPU, network and audio functions with their drivers (#331).
+            kos::hwinfo::LogPciInventory();
             Logger::LogStatus("Hardware initialized Stage 2", true);
             Logger::Log("Initializing Hardware, Stage 3");
             interrupts->Activate();
