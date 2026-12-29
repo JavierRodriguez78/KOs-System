@@ -2,6 +2,7 @@
 #include <memory/uaccess.hpp>
 #include <process/scheduler.hpp>
 #include <memory/pmm.hpp>
+#include <graphics/framebuffer.hpp>
 #include <console/logger.hpp>
 #include <common/panic.hpp>
 #include <arch/x86/hardware/cpu/smp.hpp>
@@ -50,6 +51,23 @@ namespace {
     Space s_spaces[kMaxSpaces];
     volatile uint32_t s_spaceCount = 0;
     bool s_paging_on = false;
+
+    // Reserve an entire PDE for the single, boot-only 64 KiB lease. Its
+    // permanent table is created before paging is enabled for other users.
+    PageTableEntry* s_boot_mmio_table=nullptr;
+    bool s_boot_mmio_sealed=false;
+    uint32_t s_boot_mmio_sequence=0;
+    struct BootMmioLease {
+        uint64_t base,end;
+        uint32_t first,pages,token;
+    };
+    BootMmioLease s_boot_mmio{};
+    bool in_boot_mmio_pde(uint32_t va) {
+        return va>=Paging::BootMmioBase && va<Paging::BootMmioBase+0x400000u;
+    }
+    bool boot_mmio_physical(uint32_t pa) {
+        return s_boot_mmio.token && uint64_t(pa)>=s_boot_mmio.base && uint64_t(pa)<s_boot_mmio.end;
+    }
 
     volatile uint32_t g_pagingLock = 0;
 #if defined(KOS_RING3_PAGING_TEST) || defined(KOS_RING3_ELF_TEST)
@@ -200,6 +218,7 @@ void Paging::MapPage(virt_addr_t vaddr, phys_addr_t paddr, uint32_t flags)
     // Invariants: physical address must be aligned
     KASSERT(((uint32_t)paddr & (PAGE_SIZE - 1)) == 0);
     PagingGuard g;
+    if (in_boot_mmio_pde(va) || boot_mmio_physical(paddr)) return;
     uint32_t pdi = pde_index(va);
     PageTableEntry* pt = ensureTable(va, true, (flags & User) != 0);
     if (!pt) return;
@@ -218,6 +237,7 @@ void Paging::MapPage(virt_addr_t vaddr, phys_addr_t paddr, uint32_t flags)
 void Paging::UnmapPage(virt_addr_t vaddr)
 {
     PagingGuard g;
+    if (in_boot_mmio_pde(vaddr)) return;
     if (is_private(pde_index(vaddr))) {
         const Space* active = find_space(read_cr3());
         if (active && active->isolated) return;
@@ -277,6 +297,7 @@ void Paging::MapRange(virt_addr_t vaddr, phys_addr_t paddr, uint32_t size, uint3
 void Paging::RemapPageFlags(virt_addr_t vaddr, uint32_t flags)
 {
     PagingGuard g;
+    if (in_boot_mmio_pde(vaddr)) return;
     if (is_private(pde_index(vaddr))) {
         const Space* active = find_space(read_cr3());
         if (active && active->isolated) return;
@@ -321,6 +342,8 @@ void Paging::Init(phys_addr_t kernelStart, phys_addr_t kernelEnd)
         MapPage(addr, addr, Present | RW);
     }
 
+    // Permanent supervisor-only table for the boot window, not a device map.
+    s_boot_mmio_table=ensureTable(BootMmioBase,true);
     // Ensure kernel range is mapped (it already is, due to identity maps)
     // Load CR3 with PD physical address
     load_cr3((uint32_t)pdPhys);
@@ -358,6 +381,77 @@ bool Paging::WriteProtectionEnabled() {
     return (read_cr0() & kCr0Wp) != 0;
 }
 
+// Boot MMIO: this phase deliberately excludes APs and private address spaces.
+// Every page-table operation is serialized with the actual paging lock. The
+// active resource cannot get a new generic alias before the lease closes.
+// Future runtime support needs acknowledged cross-CPU TLB invalidation.
+uint32_t Paging::OpenBootMmio(uint64_t base,uint64_t size,uint32_t first,uint32_t pages) {
+    PagingGuard guard;
+    namespace smp=kos::arch::x86::smp;
+    constexpr uint64_t limit=0x100000000ull;
+    if (!s_paging_on || !WriteProtectionEnabled() || !s_boot_mmio_table ||
+        s_boot_mmio_sealed || smp::g_percpu_ready || s_spaceCount || s_boot_mmio.token ||
+        s_boot_mmio_sequence==0xffffffffu) return 0;
+    if (!base || size<PAGE_SIZE || (size&(size-1)) || (base&(size-1)) ||
+        base>=limit || size>limit-base || (first&(PAGE_SIZE-1)) ||
+        !pages || pages>BootMmioCapacity/PAGE_SIZE) return 0;
+    const uint64_t end=base+size, mapped_end=uint64_t(first)+uint64_t(pages)*PAGE_SIZE;
+    if (uint64_t(first)<base || mapped_end>end ||
+        PMM::FirmwareRamOverlap(base,size)) return 0;
+    if (kos::gfx::IsAvailable()) {
+        const auto& fb=kos::gfx::GetInfo();
+        const uint64_t len=uint64_t(fb.pitch)*fb.height;
+        if (!len || len>~uint64_t(0)-fb.addr || (base<fb.addr+len && fb.addr<end)) return 0;
+    }
+    // Reject any alias of ANY page of the certified extent. No program
+    // directories exist yet, and generic mappings cannot race this walk.
+    for (uint32_t pdi=0;pdi<1024;++pdi) {
+        const uint32_t pde=g_pageDirectory[pdi].value;
+        if (!(pde&Present)) continue;
+        const auto* table=table_for(pde);
+        if (!table || (pde&kPageMask)>=64u*1024u*1024u) return 0;
+        for (uint32_t i=0;i<1024;++i) {
+            const uint32_t entry=table[i].value;
+            if ((entry&Present) && uint64_t(entry&kPageMask)>=base &&
+                uint64_t(entry&kPageMask)<end) return 0;
+        }
+    }
+    // Entire dedicated table must be empty; never overwrite a PTE.
+    for (uint32_t i=0;i<1024;++i) if (s_boot_mmio_table[i].value) return 0;
+    const uint32_t token=++s_boot_mmio_sequence;
+    s_boot_mmio={base,end,first,pages,token};
+    for (uint32_t i=0;i<pages;++i) {
+        s_boot_mmio_table[i].value=(first+i*PAGE_SIZE)|Present|WriteThrough|CacheDisable;
+        invlpg(reinterpret_cast<void*>(BootMmioBase+i*PAGE_SIZE));
+    }
+    return token;
+}
+
+bool Paging::CloseBootMmio(uint32_t token) {
+    PagingGuard guard;
+    if (!token || token!=s_boot_mmio.token || s_boot_mmio_sealed ||
+        kos::arch::x86::smp::g_percpu_ready) return false;
+    for (uint32_t i=0;i<s_boot_mmio.pages;++i) {
+        const uint32_t expected=(s_boot_mmio.first+i*PAGE_SIZE)|Present|WriteThrough|CacheDisable;
+        // A CPU may set Accessed on a read. Never clear a foreign entry.
+        if ((s_boot_mmio_table[i].value&~Accessed)!=expected)
+            kos::kernel::Panic("Boot MMIO lease page changed");
+    }
+    for (uint32_t i=0;i<s_boot_mmio.pages;++i) {
+        s_boot_mmio_table[i].value=0;
+        invlpg(reinterpret_cast<void*>(BootMmioBase+i*PAGE_SIZE));
+    }
+    s_boot_mmio={};
+    return true;
+}
+
+bool Paging::SealBootMmio() {
+    PagingGuard guard;
+    if (s_boot_mmio.token) return false;
+    s_boot_mmio_sealed=true;
+    return true;
+}
+
 // ---- AddressSpace
 
 uint32_t AddressSpace::KernelDirectory() { return (uint32_t)g_pageDirectory; }
@@ -374,6 +468,10 @@ uint32_t AddressSpace::Create() {
         return 0;
     }
     PagingGuard g;
+    if (s_boot_mmio.token) {
+        PMM::FreeFrame(pd);PMM::FreeFrame(pt0);PMM::FreeFrame(api);
+        return 0;
+    }
     Space* slot = nullptr;
     for (uint32_t i = 0; i < kMaxSpaces; ++i) if (!s_spaces[i].pd) { slot = &s_spaces[i]; break; }
     if (!slot) {
@@ -400,6 +498,7 @@ uint32_t AddressSpace::Create() {
 uint32_t AddressSpace::CreateUser() {
     if (!s_paging_on || !Paging::WriteProtectionEnabled()) return 0;
     PagingGuard guard;
+    if (s_boot_mmio.token) return 0;
     Space* slot = nullptr;
     for (auto& space : s_spaces) if (!space.pd) { slot = &space; break; }
     if (!slot) return 0;

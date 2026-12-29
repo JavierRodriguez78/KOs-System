@@ -403,3 +403,49 @@ exclusive kernel mapping API and bounded cross-CPU TLB invalidation;
 existing generic map/unmap calls must not silently overwrite PTEs or
 free live aliases. Only an authorized recoverable physical bench can
 complete the native acceptance.
+
+## Real exclusive boot MMIO window (#300 follow-up)
+
+The i386 paging implementation now reserves a dedicated supervisor
+page table in the 0x15400000 PDE, with one maximum 64 KiB boot-only
+lease. The checked kernel adapter in `drivers/gpu/native_mmio.hpp`
+uses the existing BAR extent/offset planner and the actual
+`Paging::OpenBootMmio` implementation, not a simulator. It requires a
+separately verified resource extent, non-prefetchable memory BAR,
+firmware RAM exclusion for the **whole** extent, no overlap with the
+firmware framebuffer, no alias in any present kernel page table, and
+an empty dedicated page table. It rejects address wrap, high resources,
+unknown RAM provenance, private address spaces and duplicate leases.
+
+Successful acquisition installs only the planned pages, with Present,
+PCD and PWT, no RW/User bits, and requires CR0.WP. A monotonically
+increasing token identifies the lease. Generic map/remap/unmap cannot
+change the reserved virtual PDE, and generic mappings cannot create
+aliases of any part of the leased resource. Other address spaces
+cannot be created while the lease is active. Release first checks that
+all expected PTEs still belong to the lease, then removes only those
+pages and invalidates their local TLB entries. The permanent page
+table is retained (no freeing of page table memory under a live alias).
+
+This first implementation is deliberately **before SMP only**.
+`StartAps` seals the window permanently before installing per-CPU
+segments or starting an AP, and refuses to proceed if a lease is still
+active. New leases on the BSP after that point are also refused, even
+on a one-CPU machine. Therefore no AP can have cached a stale MMIO
+translation; there is no reliance on the existing lazy TLB generation
+mechanism for revocation. A runtime mapper will still require bounded,
+acknowledged cross-CPU TLB invalidation and a lifetime protocol before
+it can safely support live drivers. This code does not implement that
+runtime protocol.
+
+The actual page-table boot probe uses a synthetic non-RAM high
+physical range on the disposable QEMU guest. It never dereferences
+a mapped address. It checks refusal for unknown/prefetchable BARs,
+RAM overlap, an alias elsewhere in the full extent, simultaneous
+acquisition and address-space creation. It tests a two-page lease,
+actual PTE flags/effective permissions, protected generic operations,
+stale tokens, exact unmap and unchanged frame count; the SMP
+probe verifies the window is sealed at 1 and 4 CPUs. These are real
+kernel page tables, not simulated PTEs, but not a physical GPU access.
+No production caller currently supplies verified PCI extent authority;
+no actual register read, firmware, DMA or GPU initialization occurs.

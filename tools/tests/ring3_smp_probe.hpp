@@ -16,6 +16,9 @@ static void RunRing3SmpProbe() {
     auto& scheduler = *g_scheduler;
     const auto cpus = smp::OnlineCount();
     KASSERT(cpus == smp::DetectedCount() && (cpus == 1 || cpus == 4));
+    KASSERT(!Paging::OpenBootMmio(0xd6000000u,0x10000,0xd6000000u,1));
+    KASSERT(!Paging::GetFlags(Paging::BootMmioBase));
+    kos::console::Logger::Log("boot-mmio: sealed before SMP; runtime admission denied PASS");
     const auto spaces = AddressSpace::Count();
     constexpr uint32_t code = AddressSpace::kProgramBase;
     constexpr uint32_t data = code + PAGE_SIZE;

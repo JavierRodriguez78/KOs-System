@@ -2,8 +2,69 @@
 #include <memory/paging.hpp>
 #include <memory/pmm.hpp>
 #include <console/logger.hpp>
+#include <common/panic.hpp>
+#include <drivers/gpu/native_mmio.hpp>
 
+// Test real PTEs in a disposable QEMU boot, never load/store a byte
+// at the synthetic MMIO address, and never query physical GPU hardware.
+static void RunBootMmioProbe() {
+    using namespace kos::memory;
+    using namespace kos::drivers::gpu::native_pci;
+    constexpr uint32_t va=Paging::BootMmioBase,pa=0xd6000000u,alias=0xd6bff000u;
+    constexpr uint32_t flags=Paging::Present|Paging::CacheDisable|Paging::WriteThrough;
+    const Bar bar{BarKind::Mem32,pa,false};
+    const Resource resource{pa,0x10000,true};
+    KASSERT(PMM::FirmwareMapAvailable() && !PMM::FirmwareRamOverlap(pa,resource.size));
+    KASSERT(!Paging::GetFlags(va) && !Paging::GetFlags(alias));
+    BootMapping mapping,other;
+    Resource unknown=resource; unknown.verified=false;
+    KASSERT(mapping.Open(bar,unknown,0,4)==Result::NoExtent);
+    Bar prefetch=bar;prefetch.prefetchable=true;
+    KASSERT(mapping.Open(prefetch,resource,0,4)==Result::BadBar);
+    const auto ram=PMM::AllocFrame();
+    KASSERT(ram);
+    KASSERT(!Paging::OpenBootMmio(ram,PAGE_SIZE,ram,1));
+    PMM::FreeFrame(ram);
+    // An alias outside the requested window but within the complete extent
+    // must block the lease. No actual register access.
+    Paging::MapPage(alias,pa+0x8000,flags);
+    KASSERT(Paging::GetPhys(alias)==pa+0x8000);
+    KASSERT(mapping.Open(bar,resource,0x1ffe,4)==Result::Busy);
+    Paging::UnmapPage(alias);
+    KASSERT(!Paging::GetFlags(alias));
+    const auto baseline=PMM::FreeFrames();
+    // Cross a page boundary. Only those two kernel PTEs may appear.
+    KASSERT(mapping.Open(bar,resource,0x1ffe,4)==Result::Ok);
+    KASSERT(mapping.Plan() && mapping.Plan()->pages==2 &&
+            mapping.Plan()->byte_offset==0xffe && mapping.Plan()->physical_page==pa+0x1000);
+    KASSERT(Paging::GetPhys(va)==pa+0x1000 && Paging::GetPhys(va+PAGE_SIZE)==pa+0x2000);
+    KASSERT(Paging::GetFlags(va)==flags && Paging::GetFlags(va+PAGE_SIZE)==flags &&
+            !Paging::GetFlags(va+2*PAGE_SIZE));
+    KASSERT(AddressSpace::EffectiveFlags(0,va)==Paging::Present);
+    KASSERT(other.Open(bar,resource,0,4)==Result::Busy);
+    KASSERT(!AddressSpace::CreateUser() && !AddressSpace::Create());
+    KASSERT(PMM::FreeFrames()==baseline);
+    KASSERT(!Paging::SealBootMmio()); // must close before AP startup
+    // Generic mapping, remapping and unmapping cannot touch this window,
+    // nor create an alias to another page of the active resource.
+    Paging::MapPage(va,pa+0x9000,Paging::Present|Paging::RW|Paging::User);
+    Paging::RemapPageFlags(va,Paging::Present|Paging::RW|Paging::User);
+    Paging::UnmapPage(va);
+    Paging::MapPage(alias,pa+0x8000,flags);
+    KASSERT(Paging::GetPhys(va)==pa+0x1000 && Paging::GetFlags(va)==flags &&
+            !Paging::GetFlags(alias));
+    KASSERT(mapping.Reset() && !Paging::GetFlags(va) && !Paging::GetFlags(va+PAGE_SIZE));
+    const auto token1=Paging::OpenBootMmio(pa,resource.size,pa,1);
+    KASSERT(token1 && Paging::CloseBootMmio(token1));
+    const auto token2=Paging::OpenBootMmio(pa,resource.size,pa,1);
+    KASSERT(token2 && token2!=token1 && !Paging::CloseBootMmio(token1) &&
+            Paging::GetPhys(va)==pa);
+    KASSERT(Paging::CloseBootMmio(token2) && !Paging::GetFlags(va) &&
+            PMM::FreeFrames()==baseline);
+    kos::console::Logger::Log("boot-mmio: real PTE, exclusivity, stale token, revoke PASS");
+}
 static void RunRing3PagingTest() {
+    RunBootMmioProbe();
     using namespace kos::memory;
     using kos::console::Logger;
     constexpr uint32_t P = Paging::Present, W = Paging::RW, U = Paging::User;
@@ -40,6 +101,11 @@ static void RunRing3PagingTest() {
     const auto legacy = AddressSpace::Create();
     check(a && b && legacy, "create two isolated spaces and one legacy");
     if (a && b && legacy) {
+        {
+            using namespace kos::drivers::gpu::native_pci;
+            BootMapping m;
+            KASSERT(m.Open({BarKind::Mem32,0xd6000000u,false},{0xd6000000u,0x10000,true},0,4)==Result::Busy);
+        }
         check(AddressSpace::EffectiveFlags(a, 0) == 0 &&
               AddressSpace::EffectiveFlags(a, 0x7F000u) == 0, "null and legacy API unmapped");
         check(AddressSpace::TestPhysicalAddress(legacy, 0x7F000u) != 0, "legacy API preserved");

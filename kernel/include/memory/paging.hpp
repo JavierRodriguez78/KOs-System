@@ -25,6 +25,16 @@ namespace kos {
                 static void EnableWriteProtection();
                 static bool WriteProtectionEnabled();
 
+                // Exclusive, read-only, uncached boot MMIO window. Caller
+                // must independently establish the full PCI resource extent.
+                // No data access here; no admission after the SMP seal.
+                static constexpr uint32_t BootMmioBase=0x15400000u;
+                static constexpr uint32_t BootMmioCapacity=65536u;
+                static uint32_t OpenBootMmio(uint64_t resource_base,uint64_t resource_size,
+                    uint32_t first_page,uint32_t pages);
+                static bool CloseBootMmio(uint32_t token);
+                static bool SealBootMmio();
+
             // Convenience helpers
             static void MapRange(virt_addr_t vaddr, phys_addr_t paddr, uint32_t size, uint32_t flags);
             static void RemapPageFlags(virt_addr_t vaddr, uint32_t flags);
