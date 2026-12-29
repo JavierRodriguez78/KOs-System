@@ -515,3 +515,49 @@ at the fake MMIO addresses. Production GPU drivers still have no
 independent assigned-extent authority and no production mapping caller.
 No GPU registers, BAR probing writes, bus mastering, firmware or DMA
 are enabled by this step.
+
+### Conventional PCI bridge forwarding evidence (#300)
+
+The read-only display walk now also captures positive-decode type-1 PCI
+bridges (up to 64) using aligned conventional configuration registers:
+primary/secondary/subordinate bus numbers, memory command, bridge reset
+state, and the 32-bit non-prefetchable / 32- or 64-bit prefetchable
+base/limit pairs. The register layout can be cross-checked against the
+[Linux v6.18 PCI register definitions](https://github.com/torvalds/linux/blob/v6.18/include/uapi/linux/pci_regs.h),
+type-1 header. Base/limit windows are inclusive, 1 MiB-granular bus
+addresses; no BAR sizing or device-register writes are performed.
+
+The bounded evidence table rejects incomplete/truncated capture, mismatched
+type/primary bus, duplicate BDF/secondary bus, backward numbering,
+subordinate ranges protruding from their parent, and overlapping unrelated
+bus ranges. It checks every upstream forwarding window, command memory
+enable, overflow, the i386 4 GiB limit and contradictory enabled windows
+on non-path bridges. No inference is made from disabled windows, subtractive
+decode, legacy VGA forwarding, unknown roots, missing ancestors or an
+inconsistent snapshot. Neither a route through bus 0 nor a covered interval
+is a proof of CPU address translation, device ownership, BAR size,
+host-bridge aperture, isolation or absence of all aliases.
+
+`gpuinfo` reports cached route state, hop count and the BAR0 base-page
+classification; no raw addresses or new user ABI. Evaluation occurs once
+after boot enumeration. The existing bounded report may mark additional
+diagnostics truncated on systems with many display controllers. The host contract accepts an entire proposed
+interval for checking, but the live inventory reports only the known base
+page; an independently authorized extent remains required. A forwarding
+match never sets `Resource.verified` or authorizes MMIO/DMA. Nonzero PCI
+roots and firmware host resources require independent platform evidence.
+
+Host checks run in the existing `ring3-gpu-bin-test` target. The optional
+`native-pci-bridge-test` target uses a real QEMU standard PCI bridge with a
+secondary display controller behind it, at 1 and 4 vCPU, isolated scratch
+disk. It checks root vs routed evidence and preserves normal protected text
+GPU commands; it is not native physical GPU validation.
+
+Local validation (29 December 2026 on base 05e710aa): normal i386 ISO
+and FAT32 build passed; bridge host tests passed with ASan/UBSan and
+again in the integrated target. The six normal Ring 3 GPU scenarios
+(text, foreign ELF denial, graphics at 1/4 vCPU) passed, as did the
+two real emulated-bridge text scenarios. On both virtual CPU counts
+the root display reports `root-unverified` and the secondary display
+behind bus 1 reports `routed hops=1 BAR0-page=covered; not authority`.
+No physical hardware configuration change or activation was performed.
