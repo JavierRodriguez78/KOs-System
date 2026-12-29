@@ -1,3 +1,4 @@
+#include <common/panic.hpp>
 #include <arch/x86/memory/tss.hpp>
 #ifdef KOS_RING3_TSS_TEST
 #include "ring3_tss_probe.hpp"
@@ -381,6 +382,8 @@ void Detect() {
 }
 
 void StartAps() {
+    // All boot-only mappings must be gone before another CPU can cache them.
+    if (!Paging::SealBootMmio()) kos::kernel::Panic("Boot MMIO lease still active before SMP");
     // Per-CPU segments: CurrentCpu() reads %gs:0 from here on.
     install_percpu_gdt();
     g_cpus[0].online = 1;
