@@ -35,6 +35,23 @@ namespace kos {
                 static bool CloseBootMmio(uint32_t token);
                 static bool SealBootMmio();
 
+                // Runtime, kernel-only, read-only window. Same permanent
+                // supervisor PDE, distinct state after boot seal. Caller:
+                // BSP thread, interrupts enabled, no locks; independently
+                // certified full resource extent, no device reprogramming.
+                // Open returns a lease only after all CPU acknowledgments.
+                enum class RuntimeMmioState : uint8_t { Idle, Installing, Active, Revoking, Quarantined };
+                struct RuntimeMmioPin { uint32_t ticket, address; };
+                static constexpr uint32_t RuntimeMmioMaxPins=8;
+                static uint32_t OpenRuntimeMmio(uint64_t resource_base,uint64_t resource_size,
+                    uint32_t first_page,uint32_t pages,uint32_t byte_offset,uint32_t bytes);
+                // Borrow only the requested bytes; each pin must be returned
+                // exactly once after the last access. No pointer may outlive it.
+                static RuntimeMmioPin PinRuntimeMmio(uint32_t lease,uint32_t offset,uint32_t bytes);
+                static bool UnpinRuntimeMmio(uint32_t lease,uint32_t ticket);
+                static bool CloseRuntimeMmio(uint32_t lease);
+                static RuntimeMmioState GetRuntimeMmioState();
+
             // Convenience helpers
             static void MapRange(virt_addr_t vaddr, phys_addr_t paddr, uint32_t size, uint32_t flags);
             static void RemapPageFlags(virt_addr_t vaddr, uint32_t flags);

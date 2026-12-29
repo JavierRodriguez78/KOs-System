@@ -79,6 +79,7 @@ volatile uint32_t s_mmio_epoch = 0;
 volatile uint32_t s_mmio_ack[kMaxCpus]{};
 #ifdef KOS_RING3_SMP_TEST
 volatile uint32_t s_mmio_probe_suppress = kMaxCpus;
+MmioTlbResult s_mmio_last_probe_result{};
 #endif
 constexpr uint32_t kMmioAckPolls = 5000000u;
 uint16_t s_gs_base_selector = 0;      // selector of g_cpus[0]'s segment
@@ -271,6 +272,14 @@ void HandleMmioTlbIpi() {
     __atomic_store_n(&s_mmio_ack[cpu], epoch, __ATOMIC_RELEASE);
 }
 
+bool CanInvalidateMmioWindow() {
+    uint32_t flags;
+    asm volatile("pushfl; popl %0" : "=r"(flags) :: "memory");
+    return (flags & 0x200u) && g_percpu_ready && CurrentCpu() == 0 &&
+           !This().irq_depth && s_mmio_tlb_ready && !s_mmio_tlb_poisoned &&
+           s_mmio_tlb_sequence != 0xffffffffu;
+}
+
 MmioTlbResult InvalidateMmioWindow(uint32_t first, uint32_t pages) {
     constexpr uint32_t base = Paging::BootMmioBase;
     constexpr uint32_t bytes = Paging::BootMmioCapacity;
@@ -323,11 +332,15 @@ MmioTlbResult InvalidateMmioWindow(uint32_t first, uint32_t pages) {
             if (result.status != MmioTlbStatus::Complete) s_mmio_tlb_poisoned = true;
         }
     }
+#ifdef KOS_RING3_SMP_TEST
+    s_mmio_last_probe_result=result;
+#endif
     asm volatile("pushl %0; popfl" :: "r"(flags) : "memory", "cc");
     return result;
 }
 
 #ifdef KOS_RING3_SMP_TEST
+MmioTlbResult LastMmioTlbResultForProbe() { return s_mmio_last_probe_result; }
 void SuppressMmioTlbAckForProbe(uint32_t cpu) {
     __atomic_store_n(&s_mmio_probe_suppress, cpu, __ATOMIC_RELAXED);
 }

@@ -42,7 +42,15 @@ def run(iso: Path, cpus: int, mode: str, seed=None) -> None:
                                 "ring3-smp: pinned tasks + LAPIC/x87 + reuse + exits PASS",
                             )) and all(f"ring3-tss: CPU {i:02} PASS" in log for i in range(cpus))
                     elif mode == "--smp":
-                        probe = "ring3-smp: pinned tasks + LAPIC/x87 + reuse + exits PASS" in log and "boot-mmio: sealed before SMP; runtime admission denied PASS" in log and "mmio-tlb: bounded range + all online CPU epoch acknowledgments PASS" in log and (cpus == 1 or "mmio-tlb: missing remote ack timeout + permanent refusal PASS" in log)
+                        probe = all(marker in log for marker in (
+                            "ring3-smp: pinned tasks + LAPIC/x87 + reuse + exits PASS",
+                            "boot-mmio: sealed before SMP; runtime admission denied PASS",
+                            "mmio-tlb: bounded range + all online CPU epoch acknowledgments PASS",
+                            "runtime-mmio: real shared PTE + private alias exclusion + bounded pins + revoke PASS",
+                        )) and (cpus == 1 or all(marker in log for marker in (
+                            "mmio-tlb: missing remote ack timeout + permanent refusal PASS",
+                            "runtime-mmio: lost ack keeps resource quarantined + no new pins or aliases PASS",
+                        )))
                     elif mode == "--migrate":
                         probe = "ring3-migrate: moves at user boundaries + x87 + uaccess + kills + reuse PASS" in log
                         if probe:

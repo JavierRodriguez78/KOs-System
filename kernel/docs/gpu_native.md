@@ -471,8 +471,47 @@ The SMP boot probe uses the empty, sealed MMIO window, not real GPU
 memory: it exercises actual IPI/INVLPG/acknowledgment on 1 and 4 CPUs,
 rejects invalid ranges and IRQ-off callers, and on 4 CPUs suppresses
 one acknowledgment to verify bounded failure and permanent refusal.
-This is a synchronization primitive only. The boot mapper remains
-sealed, and no runtime resource authority, resource lifetime or
-quarantine manager, active PTE remapping, device access or DMA is
-enabled. Future runtime mapping must keep resources pinned and clients
-excluded until successful invalidation; failure must retain them.
+The IPI mechanism is a synchronization primitive only; the boot mapper
+remains sealed. The runtime lease below composes it with resource
+lifetime and quarantine handling. Device access and DMA remain disabled;
+resources must stay reserved and clients excluded until successful
+invalidation, and failure must retain the resource.
+
+
+### Runtime window lease and quarantine
+
+The boot API remains permanently sealed after startup. A separate
+kernel-only runtime lease now reserves the same permanent supervisor
+page table, using the acknowledged TLB protocol above. It admits only
+an independently certified, non-prefetchable resource within the
+i386 address limit, with firmware-RAM/framebuffer exclusion and no
+aliases in the kernel or *any* registered private page directory.
+Every registered directory must share the reserved supervisor PDE;
+a new isolated directory inherits it without user access. Generic
+mapping, remapping and unmapping cannot change this PDE or introduce
+another mapping of the entire reserved physical resource.
+
+Acquisition reserves the complete extent, installs exact read-only
+PCD/PWT PTEs and releases the paging lock before waiting for remote
+acknowledgments. It exposes a monotonic lease token only after success.
+Up to eight unique explicit pin tickets permit only the requested byte
+subranges, not padding or the rest of the BAR. A trusted BSP caller must
+return a ticket after its final access and never retain the address
+after unpinning. Close refuses while any ticket is outstanding;
+otherwise it clears only its PTEs, obtains all-CPU acknowledgment and
+releases the extent. On acquisition or revocation synchronization failure
+it clears its PTEs, invalidates locally and permanently quarantines the
+whole extent; even delayed acknowledgments cannot make it reusable.
+No new lease, ticket or generic alias can reach a quarantined extent.
+
+The SMP probe creates and removes real runtime PTEs at a synthetic
+non-RAM range, checks existing and newly created protected directories,
+private alias denial, byte bounds, pin exhaustion, stale tickets,
+revocation and reuse. On four CPUs it withholds an acknowledgment
+during close; an additional two-CPU probe (KOS_QEMU_CPUS=2) withholds one
+during acquisition before any token escapes. Both verify the exact
+acknowledgment mask, the cleared PTEs and retained physical quarantine. No byte is read or written
+at the fake MMIO addresses. Production GPU drivers still have no
+independent assigned-extent authority and no production mapping caller.
+No GPU registers, BAR probing writes, bus mastering, firmware or DMA
+are enabled by this step.

@@ -106,11 +106,13 @@ namespace smp {
         MmioTlbStatus status;
         uint32_t epoch, expected, acknowledged;
     };
+    bool CanInvalidateMmioWindow();
     MmioTlbResult InvalidateMmioWindow(uint32_t first, uint32_t pages);
     // Dedicated DPL0 ISR; no scheduler, paging, allocation or logging locks.
     void HandleMmioTlbIpi();
 #ifdef KOS_RING3_SMP_TEST
     void SuppressMmioTlbAckForProbe(uint32_t cpu);
+    MmioTlbResult LastMmioTlbResultForProbe();
 #endif
 
     // ---- Measurement (#320): halted time and wake-up IPIs per CPU --------
