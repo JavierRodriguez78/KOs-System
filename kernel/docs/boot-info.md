@@ -18,7 +18,7 @@ checks `Compatible()` before reading a record it did not build.
 |---|---|
 | `loader`, `source`, `status` | Multiboot1/2 (UEFI later); firmware map, basic fields only, or none; valid / partial / missing / invalid |
 | `raw[]` | ranges as given plus the kernel's reservations, unordered, may overlap (≤ 128) |
-| `map[]` | the normalized map (≤ 257) |
+| `map[]` | the normalized map (≤ 765: 255 pieces, each usable one split in up to 3 by whole pages) |
 | `module[]` | start, end and name of each boot module (≤ 16) |
 | `framebuffer` | address (64-bit), pitch, width, height, bpp, kind |
 | `acpi` | the loader's RSDP copy (Multiboot2 tags 14/15), revision, RSDT/XSDT addresses (not validated here) |
