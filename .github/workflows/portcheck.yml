@@ -72,6 +72,8 @@ jobs:
           python3 -B tools/ci_phase.py test host-test --limit 1m -- "$RUNNER_TEMP/hardware-tab-test"
           python3 -B tools/ci_phase.py build host-compile --limit 1m -- python3 -B tools/ci_compile.py g++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I kernel/include kernel/tests/hwinfo/test_lshw_report.cpp -o "$RUNNER_TEMP/lshw-report-test"
           python3 -B tools/ci_phase.py test host-test --limit 1m -- "$RUNNER_TEMP/lshw-report-test"
+          python3 -B tools/ci_phase.py build host-compile --limit 1m -- python3 -B tools/ci_compile.py g++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I kernel/include kernel/tests/hwinfo/test_inventory_matrix.cpp -o "$RUNNER_TEMP/inventory-matrix-test"
+          python3 -B tools/ci_phase.py test host-test --limit 1m -- "$RUNNER_TEMP/inventory-matrix-test"
           python3 -B tools/ci_phase.py build host-compile --limit 1m -- python3 -B tools/ci_compile.py g++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I kernel/include kernel/tests/boot/test_boot_info.cpp -o "$RUNNER_TEMP/boot-info-test"
           python3 -B tools/ci_phase.py test host-test --limit 2m -- "$RUNNER_TEMP/boot-info-test"
           python3 -B tools/ci_phase.py test host-test --limit 1m -- python3 -B tools/tests/browser_offline_sync_test.py

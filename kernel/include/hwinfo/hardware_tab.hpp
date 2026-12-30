@@ -85,7 +85,7 @@ inline void Build(QueryFn q, void* ctx, View v, bool reveal, Lines& out) {
     char scratch[96];
     for (uint32_t k = 0; k < n; ++k) {
         const uint32_t id = sec[k].id, count = summary.count[id];
-        if (n > 1 && (count || id == KOS_HW_DISK || id == KOS_HW_SYSTEM)) Put(out, kos_hw_section_name(id), nullptr);
+        if (n > 1 && (count || !kos_hw_quiet_when_empty(id))) Put(out, kos_hw_section_name(id), nullptr);
         if (!count) {
             if (kos_hw_quiet_when_empty(id)) continue;   // nothing to explain
             Put(out, "Status", kos_hw_absent(&summary, id));
