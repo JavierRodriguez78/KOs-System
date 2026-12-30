@@ -1313,6 +1313,20 @@ endforeach()
 
 # KOs presentation programs: deterministic bounded raster derived from the
 # existing logo asset; no kernel framebuffer address or global drawing API.
+# Preserve all original pixels without embedding the 4-byte printable
+# encoding in the kernel's scarce shared low-memory region.
+set(KOS_KERNEL_LOGO "${CMAKE_CURRENT_BINARY_DIR}/kernel_logo_generated.h")
+add_custom_command(OUTPUT "${KOS_KERNEL_LOGO}"
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/presentation_logo.py"
+        "${KOS_INCLUDE_DIR}/common/logo.h" "${KOS_KERNEL_LOGO}" --kernel
+    DEPENDS "${KOS_INCLUDE_DIR}/common/logo.h" "${KOS_ROOT_DIR}/../tools/presentation_logo.py"
+    VERBATIM)
+add_custom_target(kernel-logo DEPENDS "${KOS_KERNEL_LOGO}")
+add_dependencies(kernel_objs kernel-logo)
+set_source_files_properties("${KOS_SRC_DIR}/console/logo.cpp" PROPERTIES
+    OBJECT_DEPENDS "${KOS_KERNEL_LOGO}")
+target_include_directories(kernel_objs PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+
 set(KOS_PRESENT_LOGO "${CMAKE_CURRENT_BINARY_DIR}/presentation_logo_generated.h")
 add_custom_command(OUTPUT "${KOS_PRESENT_LOGO}"
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/presentation_logo.py"
@@ -1699,6 +1713,14 @@ add_custom_target(hwinfo_tests
             -o ${CMAKE_BINARY_DIR}/inventory_matrix_test
     COMMAND ${CMAKE_BINARY_DIR}/inventory_matrix_test
     COMMENT "Building and running the hardware inventory host tests"
+    VERBATIM)
+# The boot information contract (#381): Multiboot1/2, incomplete, overlapping
+# and >4 GiB maps, overflow, malformed blocks, the early frame allocator
+add_custom_target(boot_info_tests
+    COMMAND ${KOS_HOST_COMPILE} c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/boot/test_boot_info.cpp
+            -o ${CMAKE_BINARY_DIR}/boot_info_test
+    COMMAND ${CMAKE_BINARY_DIR}/boot_info_test
+    COMMENT "Building and running the boot information host tests"
     VERBATIM)
 add_custom_target(net_tests
     COMMAND ${KOS_HOST_COMPILE} c++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all

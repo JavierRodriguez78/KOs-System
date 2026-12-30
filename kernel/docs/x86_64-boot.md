@@ -29,7 +29,7 @@ entry in **32-bit protected mode**, paging off, `EAX = 0x36d76289`,
    `.bss`), enables CR4.PAE, loads CR3, sets EFER.LME, then CR0.PG; loads a
    GDT with a 64-bit code segment (0x08) and data (0x10) and far jumps.
 5. **64-bit stage**: reloads the data segments, takes a 16-byte aligned
-   16 KiB stack and calls `kos_x86_64_main(magic, info)`.
+   64 KiB stack and calls `kos_x86_64_main(magic, info)`.
 
 `kernel64.c` installs **diagnostic traps** for the 32 CPU exceptions
 (`boot/traps.S`: vector, error code, RIP, CS, RSP, and CR2 for #PF on COM1,
@@ -49,12 +49,18 @@ Only then it prints the marker, with the registers:
 KOS64: boot stage 32-bit
 KOS64: stage 64-bit entered
 KOS64: long mode verified: EFER 0x500 CR0 0x80000011 CR4 0x20 CS 0x8
-KOS64: Multiboot2 information at 0x10bd50, 936 bytes, 10 tags; command line ""
+KOS64: boot information v1: Multiboot2, firmware map, status valid; 12 ranges, usable 5118 MiB, highest usable end 0x180000000
+KOS64: map 0x0-0xb8000 low memory
+…
+KOS64: map 0x100000000-0x180000000 usable
+KOS64: early frames: 256 taken below 1 GiB, 0x112000-0x212000, none reserved
+KOS64: command line ""
 KOS64: kernel ready (long mode); halting
 ```
 
 A failed check prints `KOS64: error: …` and `KOS64: halted`. The memory
-map, modules, framebuffer and ACPI are read in #381; interrupts, the timer
+map, modules, framebuffer and ACPI are then read through the boot
+information contract ([boot-info.md](boot-info.md), #381); interrupts, the timer
 and the full IDT in #384; the higher-half layout in #383.
 
 ## Test
@@ -70,6 +76,7 @@ triple fault ends QEMU and fails the case:
 | `kos64.selftest=ud2` | `exception 6 (#UD invalid opcode)` with a RIP inside the kernel, halted |
 | `kos64.selftest=pf` | `exception 14 (#PF page fault)` with `CR2 0x40000000` (past the 1 GiB map), halted |
 | `-cpu qemu32` | `this CPU has no long mode (x86-64); use the i386 build`, no 64-bit stage |
+| 5 GiB, two GRUB modules | the boot information of #381: usable RAM above 4 GiB, kernel and modules reserved, sorted map |
 
 GRUB's own messages also go to COM1 (`grub.cfg`), so a loader error shows in
 the same log. The i386 build is untouched by this step and keeps booting
