@@ -6,6 +6,8 @@
 #   cmake -S . -B build-x86_64 -DKOS_ARCH=x86_64
 #   cmake --build build-x86_64              # kernel ELF64: build-x86_64/x86_64/kos-x86_64.elf
 #   cmake --build build-x86_64 --target check-arch
+#   cmake --build build-x86_64 --target iso          # BIOS GRUB test ISO (#380)
+#   cmake --build build-x86_64 --target boot-test    # boots it in QEMU x86-64
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 17)
@@ -29,6 +31,7 @@ set(KOS_X64_COMMON_SOURCES
 )
 set(KOS_X64_ARCH_SOURCES
     ${KOS_X64_DIR}/boot/entry.S
+    ${KOS_X64_DIR}/boot/traps.S
     ${KOS_X64_DIR}/kernel64.c
 )
 
@@ -53,10 +56,40 @@ add_custom_target(check-arch
             --class ${KOS_ARCH_ELF_CLASS} --machine "${KOS_ARCH_ELF_MACHINE}" ${KOS_X64_KERNEL}
     DEPENDS kernel64 VERBATIM)
 
+# BIOS GRUB test ISO (#380): Multiboot2 into the 32-bit stage of entry.S.
+# The UEFI image is #382.
+set(KOS_X64_ISO_DIR "${KOS_X64_OUT}/isodir")
+set(KOS_X64_ISO "${KOS_X64_OUT}/kos-x86_64-bios.iso")
+set(KOS64_CMDLINE "")
+configure_file("${KOS_X64_DIR}/boot/grub.cfg" "${KOS_X64_OUT}/grub.cfg" @ONLY)
+find_program(KOS_GRUB_MKRESCUE grub-mkrescue)
+if(KOS_GRUB_MKRESCUE)
+    add_custom_command(
+        OUTPUT ${KOS_X64_ISO}
+        COMMAND ${CMAKE_COMMAND} -E rm -rf ${KOS_X64_ISO_DIR}
+        COMMAND ${CMAKE_COMMAND} -E make_directory ${KOS_X64_ISO_DIR}/boot/grub
+        COMMAND ${CMAKE_COMMAND} -E copy ${KOS_X64_KERNEL} ${KOS_X64_ISO_DIR}/boot/kos-x86_64.elf
+        COMMAND ${CMAKE_COMMAND} -E copy ${KOS_X64_OUT}/grub.cfg ${KOS_X64_ISO_DIR}/boot/grub/grub.cfg
+        COMMAND ${KOS_GRUB_MKRESCUE} --output=${KOS_X64_ISO} ${KOS_X64_ISO_DIR}
+        DEPENDS kernel64 ${KOS_X64_KERNEL} ${KOS_X64_OUT}/grub.cfg
+        COMMENT "Building the x86-64 BIOS test ISO"
+        VERBATIM)
+    add_custom_target(iso DEPENDS ${KOS_X64_ISO})
+else()
+    add_custom_target(iso
+        COMMAND ${CMAKE_COMMAND} -E echo "grub-mkrescue not found (Debian/Ubuntu: grub-pc-bin xorriso)"
+        COMMAND ${CMAKE_COMMAND} -E false VERBATIM)
+endif()
+
+# Boots the kernel in QEMU x86-64: long mode verified, exceptions diagnosed,
+# a CPU without long mode refused, several boots in a row (#380)
+add_custom_target(boot-test
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/x64_boot_test.py" ${KOS_X64_KERNEL}
+    DEPENDS kernel64 USES_TERMINAL VERBATIM)
+
 # Targets of the i386 build that x86-64 does not have yet: a clear message
 # instead of "no rule to make target".
-foreach(pair "iso:#382 (EFI image) and #380 (boot path)" "diskimg:#389 (base applications)"
-             "kcc:#389 (SDK and KCC)")
+foreach(pair "diskimg:#389 (base applications)" "kcc:#389 (SDK and KCC)")
     string(REPLACE ":" ";" pair "${pair}")
     list(GET pair 0 name)
     list(GET pair 1 issue)
