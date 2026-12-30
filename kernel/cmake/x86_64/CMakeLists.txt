@@ -33,11 +33,13 @@ set(KOS_X64_ARCH_SOURCES
     ${KOS_X64_DIR}/boot/entry.S
     ${KOS_X64_DIR}/boot/traps.S
     ${KOS_X64_DIR}/kernel64.c
+    ${KOS_X64_DIR}/boot_info64.cpp
 )
 
 add_library(kernel64_objs OBJECT ${KOS_X64_ARCH_SOURCES} ${KOS_X64_COMMON_SOURCES})
 target_compile_options(kernel64_objs PRIVATE
     $<$<COMPILE_LANGUAGE:C,CXX>:${KOS_ARCH_C_FLAG_LIST} ${KOS_X64_FREESTANDING} -Wall -Wextra>
+    $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions -fno-rtti -fno-use-cxa-atexit -fno-threadsafe-statics>
     $<$<COMPILE_LANGUAGE:ASM>:${KOS_ARCH_ASM_FLAGS}>)
 
 set(KOS_X64_KERNEL "${KOS_X64_OUT}/kos-x86_64.elf")
@@ -80,6 +82,14 @@ else()
         COMMAND ${CMAKE_COMMAND} -E echo "grub-mkrescue not found (Debian/Ubuntu: grub-pc-bin xorriso)"
         COMMAND ${CMAKE_COMMAND} -E false VERBATIM)
 endif()
+
+# The boot information contract's host tests (#381), shared with i386
+add_custom_target(boot_info_tests
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ci_compile.py" c++ -std=c++17 -O1 -g -Wall -Wextra -Werror
+            -fsanitize=address,undefined -fno-sanitize-recover=all -I${KOS_INCLUDE_DIR}
+            ${KOS_ROOT_DIR}/tests/boot/test_boot_info.cpp -o ${CMAKE_BINARY_DIR}/boot_info_test
+    COMMAND ${CMAKE_BINARY_DIR}/boot_info_test
+    VERBATIM)
 
 # Boots the kernel in QEMU x86-64: long mode verified, exceptions diagnosed,
 # a CPU without long mode refused, several boots in a row (#380)

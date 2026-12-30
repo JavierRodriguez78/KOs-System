@@ -11,7 +11,9 @@ selects a self-test) and boots it in qemu-system-x86_64, serial on a file:
   #UD, #PF     an exception after the marker is diagnosed (vector, RIP, CR2)
                instead of a triple fault;
   no LM        a 32-bit CPU (qemu32) is refused with a message, before any
-               switch to long mode.
+               switch to long mode;
+  5 GiB + mods the boot information contract (#381): RAM above 4 GiB kept in
+               the map, two GRUB modules reserved, early frames all usable.
 
 QEMU runs with -no-reboot, so a triple fault ends it early and fails the case.
 
@@ -33,21 +35,28 @@ set timeout=0
 set default=0
 menuentry "KOs x86-64 test" {{
     multiboot2 /boot/kos-x86_64.elf {cmdline}
-    boot
+{modules}    boot
 }}
 """
 STAGE32 = "KOS64: boot stage 32-bit"
 STAGE64 = "KOS64: stage 64-bit entered"
 VERIFIED = re.compile(r"KOS64: long mode verified: EFER (0x[0-9a-f]+) CR0 (0x[0-9a-f]+) CR4 (0x[0-9a-f]+) CS 0x8")
 READY = "KOS64: kernel ready (long mode); halting"
+BOOT_INFO = re.compile(r"KOS64: boot information v1: Multiboot2, firmware map, status valid; (\d+) ranges, usable (\d+) MiB")
+MAP = re.compile(r"KOS64: map (0x[0-9a-f]+)-(0x[0-9a-f]+) ([a-zA-Z0-9 ]+)")
+FRAMES = "taken below 1 GiB"
 HALTED = "KOS64: halted"
 
 
-def make_iso(kernel: Path, cmdline: str, work: Path) -> Path:
-    root = work / f"iso-{abs(hash(cmdline))}"
+def make_iso(kernel: Path, cmdline: str, work: Path, modules=()) -> Path:
+    root = work / f"iso-{abs(hash((cmdline, tuple(modules))))}"
     (root / "boot" / "grub").mkdir(parents=True)
     shutil.copy(kernel, root / "boot" / "kos-x86_64.elf")
-    (root / "boot" / "grub" / "grub.cfg").write_text(GRUB_CFG.format(cmdline=cmdline))
+    lines = ""
+    for name, size in modules:
+        (root / "boot" / name).write_bytes(bytes(range(256)) * (size // 256))
+        lines += f"    module2 /boot/{name} {name}\n"
+    (root / "boot" / "grub" / "grub.cfg").write_text(GRUB_CFG.format(cmdline=cmdline, modules=lines))
     iso = work / f"{root.name}.iso"
     subprocess.run(["grub-mkrescue", f"--output={iso}", str(root)], check=True,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -94,6 +103,8 @@ def long_mode(text: str) -> None:
     assert cr0 & (1 << 31) and cr0 & 1, f"CR0 {cr0:#x}: PG/PE not set"
     assert cr4 & (1 << 5), f"CR4 {cr4:#x}: PAE not set"
     assert "KOS64: error:" not in text, f"an error line:\n{text[-800:]}"
+    assert BOOT_INFO.search(text), f"no valid boot information line\n{text[-800:]}"
+    assert FRAMES in text and ", none reserved" in text, f"early frames not checked\n{text[-800:]}"
 
 
 def main() -> int:
@@ -138,6 +149,27 @@ def main() -> int:
         ordered(text, STAGE32, "KOS64: error: this CPU has no long mode (x86-64); use the i386 build", HALTED)
         assert STAGE64 not in text, "a CPU without long mode reached the 64-bit stage"
         print("CPU without long mode: refused with a message: PASS", flush=True)
+
+        mods = [("first.mod", 12288), ("second.mod", 70000)]
+        text = boot(make_iso(kernel, "", work, mods), log, mem=5 * 1024)
+        long_mode(text)
+        ordered(text, READY)
+        ranges = [(int(a, 16), int(b, 16), t.strip()) for a, b, t in MAP.findall(text)]
+        assert any(t == "usable" and a >= 1 << 32 for a, b, t in ranges), f"no usable RAM above 4 GiB:\n{text}"
+        assert any(t == "kernel" and a == 0x100000 for a, b, t in ranges), "the kernel image is not reserved"
+        for name, size in mods:
+            m = re.search(r"KOS64: module (0x[0-9a-f]+)-(0x[0-9a-f]+) \"" + re.escape(name) + '"', text)
+            assert m, f"module {name} not listed:\n{text}"
+            first, end = int(m.group(1), 16), int(m.group(2), 16)
+            assert end - first == size // 256 * 256, f"module {name}: {end - first} bytes"
+            # adjacent modules merge into one "module" range: check coverage
+            assert any(t == "module" and a <= first and end <= b for a, b, t in ranges), f"{name} not reserved:\n{text}"
+        for (a, b, _), (c, d, _) in zip(ranges, ranges[1:]):
+            assert b <= c, f"map not sorted and disjoint at {b:#x} / {c:#x}"
+        usable_mib = int(BOOT_INFO.search(text).group(2))
+        assert usable_mib > 4 * 1024, f"only {usable_mib} MiB usable with 5 GiB"
+        print(f"5 GiB and 2 modules: RAM above 4 GiB kept, modules and kernel reserved, {usable_mib} MiB usable: PASS",
+              flush=True)
 
     print("x86-64 boot in QEMU: PASS")
     return 0

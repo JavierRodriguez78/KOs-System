@@ -3,6 +3,8 @@
 #include <common/panic.hpp>
 #include <memory/boot_memory_map.hpp>
 #include <graphics/framebuffer.hpp>
+#include <boot/boot_info.hpp>
+#include <lib/stdio.hpp>
 
 using namespace kos::common;
 using namespace kos::console;
@@ -27,6 +29,43 @@ static uint32_t* g_bitmap = nullptr;
 static uint32_t s_bitmap_storage[32768];
 static uint32_t s_eligible[32768]; // immutable: FreeFrame cannot release a reserved page
 static boot_map::Map s_firmware_map;
+// The boot information contract (#381), built from the same Multiboot block.
+static kos::boot::BootInfo s_boot_info;
+
+namespace {
+// PMM::Init runs before paging: physical memory below 4 GiB reads directly.
+struct UnpagedMemory : kos::boot::Memory {
+    const uint8_t* View(uint64_t phys, uint32_t len) override {
+        if (phys >= boot_map::Limit || len > boot_map::Limit - phys) return nullptr;
+        return reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(phys));
+    }
+    bool Read(uint64_t phys, void* out, uint32_t len) override {
+        const uint8_t* v = View(phys, len);
+        if (!v) return false;
+        for (uint32_t i = 0; i < len; ++i) static_cast<uint8_t*>(out)[i] = v[i];
+        return true;
+    }
+};
+
+// Cross-check with the contract: a frame it reserves (kernel, modules,
+// boot information, framebuffer, firmware types, the first MiB) must not be
+// eligible here. Any such frame is withdrawn and counted. Gaps are left to
+// the existing policy (the legacy path without a firmware map uses them).
+uint32_t WithdrawContractReserved(uint32_t* eligible, uint32_t cap) {
+    using namespace kos::boot;
+    uint32_t withdrawn = 0;
+    for (uint32_t i = 0; i < s_boot_info.map_count; ++i) {
+        const Range& r = s_boot_info.map[i];
+        if (r.type == Type::Usable || r.first >= uint64_t(cap) * PAGE_SIZE) continue;
+        const uint32_t lo = uint32_t(r.first / PAGE_SIZE);
+        const uint64_t hi64 = (r.end + PAGE_SIZE - 1) / PAGE_SIZE;
+        const uint32_t hi = hi64 > cap ? cap : uint32_t(hi64);
+        for (uint32_t f = lo; f < hi; ++f)
+            if (eligible[f >> 5] & (1u << (f & 31u))) { eligible[f >> 5] &= ~(1u << (f & 31u)); ++withdrawn; }
+    }
+    return withdrawn;
+}
+}  // namespace
 
 // Frames below 16 MiB are identity-mapped in every address space (the kernel
 // image lives there too): they are kept for page directories and tables, which
@@ -149,6 +188,22 @@ void PMM::Init(uint32_t memLowerKB, uint32_t memUpperKB,
     if (kos::gfx::IsAvailable()) {
         const auto& fb=kos::gfx::GetInfo();
         reserve(fb.addr,uint64_t(fb.pitch)*fb.height);
+    }
+    {
+        UnpagedMemory mem;
+        kos::boot::Build(mem, multibootMagic, info_addr, kos::boot::Image{kernelStart, kernelEnd}, s_boot_info);
+        const uint32_t withdrawn = WithdrawContractReserved(s_eligible, g_frameCap);
+        uint64_t high = 0;
+        for (uint32_t i = 0; i < s_boot_info.map_count; ++i) {
+            const auto& r = s_boot_info.map[i];
+            if (r.type == kos::boot::Type::Usable && r.end > Limit) high += r.end - (r.first > Limit ? r.first : Limit);
+        }
+        char line[160];
+        kos::sys::snprintf(line, sizeof line, "PMM: boot information v%u %s, %u ranges, usable %u MiB (%u MiB above 4 GiB, not addressed by i386); %u reserved frames withdrawn",
+                           unsigned(s_boot_info.version), kos::boot::StatusName(s_boot_info.status),
+                           unsigned(s_boot_info.map_count), unsigned(s_boot_info.UsableBytes() >> 20),
+                           unsigned(high >> 20), unsigned(withdrawn));
+        Logger::Log(line);
     }
     for (uint32_t w=0;w<g_bitmapWords;++w) g_bitmap[w]=~s_eligible[w];
 

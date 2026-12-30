@@ -3,8 +3,8 @@
  * entry.S has switched to long mode. This checks that it really is running
  * there (EFER.LMA, paging, PAE, the 64-bit code segment) and that .bss is
  * zero, installs diagnostic traps for the CPU exceptions,
- * then prints the "long mode verified" marker and halts. Drivers, the memory
- * map (#381) and interrupts (#384) come later.
+ * prints the "long mode verified" marker, reads the boot information
+ * through the contract of #381 and halts. Interrupts (#384) come later.
  *
  * Command line (Multiboot2 tag 1), for the boot test only:
  *   kos64.selftest=ud2   raise #UD after the marker
@@ -113,25 +113,10 @@ static void install_traps(void) {
     __asm__ volatile("lidt %0" : : "m"(p));
 }
 
-/* ---- Multiboot2 information (only what this step needs; #381 reads the rest) */
+/* ---- boot information: kernel/include/boot/boot_info.hpp (#381), in boot_info64.cpp */
 
-struct mb2_tag { uint32_t type, size; };
+const char* kos64_boot_info(uint32_t magic, uint32_t info);
 
-static const char* boot_cmdline(uint32_t info, uint32_t* total, uint32_t* tags) {
-    const uint8_t* base = (const uint8_t*)(uintptr_t)info;
-    *total = *(const uint32_t*)base;
-    *tags = 0;
-    const char* cmdline = "";
-    /* Walk at most the advertised size; every tag is 8-byte aligned. */
-    for (uint32_t off = 8; off + sizeof(struct mb2_tag) <= *total;) {
-        const struct mb2_tag* t = (const struct mb2_tag*)(base + off);
-        if (t->type == 0 || t->size < sizeof *t || t->size > *total - off) break;
-        ++*tags;
-        if (t->type == 1) cmdline = (const char*)(t + 1);
-        off += (t->size + 7u) & ~7u;
-    }
-    return cmdline;
-}
 static int has_word(const char* s, const char* w) {
     const size_t n = strlen(w);
     for (const char* p = s; *p; ++p)
@@ -162,8 +147,6 @@ void kos_x86_64_main(uint32_t magic, uint32_t info) {
     ok &= check("not started by a Multiboot2 loader", magic == MB2_BOOT_MAGIC);
     if (!ok) { kos64_puts("KOS64: halted\n"); return; }
 
-    uint32_t total = 0, tags = 0;
-    const char* cmdline = boot_cmdline(info, &total, &tags);
     kos64_puts("KOS64: long mode verified: EFER ");
     kos64_put_hex(efer);
     kos64_puts(" CR0 ");
@@ -172,13 +155,11 @@ void kos_x86_64_main(uint32_t magic, uint32_t info) {
     kos64_put_hex(cr4);
     kos64_puts(" CS ");
     kos64_put_hex(cs);
-    kos64_puts("\nKOS64: Multiboot2 information at ");
-    kos64_put_hex(info);
-    kos64_puts(", ");
-    kos64_put_dec(total);
-    kos64_puts(" bytes, ");
-    kos64_put_dec(tags);
-    kos64_puts(" tags; command line \"");
+    kos64_puts("\n");
+
+    const char* cmdline = kos64_boot_info(magic, info);
+    if (!cmdline) { kos64_puts("KOS64: halted\n"); return; }
+    kos64_puts("KOS64: command line \"");
     kos64_puts(cmdline);
     kos64_puts("\"\n");
 

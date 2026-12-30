@@ -1697,6 +1697,14 @@ add_custom_target(hwinfo_tests
     COMMAND ${CMAKE_BINARY_DIR}/lshw_report_test
     COMMENT "Building and running the hardware inventory host tests"
     VERBATIM)
+# The boot information contract (#381): Multiboot1/2, incomplete, overlapping
+# and >4 GiB maps, overflow, malformed blocks, the early frame allocator
+add_custom_target(boot_info_tests
+    COMMAND ${KOS_HOST_COMPILE} c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/boot/test_boot_info.cpp
+            -o ${CMAKE_BINARY_DIR}/boot_info_test
+    COMMAND ${CMAKE_BINARY_DIR}/boot_info_test
+    COMMENT "Building and running the boot information host tests"
+    VERBATIM)
 add_custom_target(net_tests
     COMMAND ${KOS_HOST_COMPILE} c++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all
             -I${KOS_INCLUDE_DIR} ${KOS_ROOT_DIR}/tests/net/test_dns_message.cpp ${KOS_SRC_DIR}/net/dns_message.cpp
