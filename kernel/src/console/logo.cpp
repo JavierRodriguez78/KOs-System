@@ -1,6 +1,6 @@
 #include <console/logo.hpp>
 #include <console/tty.hpp>
-#include <common/logo.h>
+#include "kernel_logo_generated.h"
 #include <graphics/framebuffer.hpp>
 #include <process/scheduler.hpp>
 #include <drivers/vga/vga.hpp>
@@ -16,17 +16,14 @@ using namespace kos::drivers::vga;
 namespace kos { 
     namespace console {
 
-        // Direct decode helper at (sx,sy) without advancing a data pointer
+        // A lossless RGB palette frees low physical RAM for page tables.
+        // Generated indices are bounded at build time; lookup needs no heap.
         static inline void DecodePixelAt(uint32_t sx, uint32_t sy, uint8_t out[3]) {
-            // Each pixel uses 4 bytes in header_data
-            const char* p = KOS_LOGO_DATA + 4u * (sy * (uint32_t)KOS_LOGO_WIDTH + sx);
-            int32_t a = (int32_t)p[0] - 33;
-            int32_t b = (int32_t)p[1] - 33;
-            int32_t c = (int32_t)p[2] - 33;
-            int32_t d = (int32_t)p[3] - 33;
-            out[0] = (uint8_t)(((a << 2) | ((b >> 4) & 0x3)) & 0xFF);
-            out[1] = (uint8_t)(((((b) & 0xF) << 4) | ((c >> 2) & 0xF)) & 0xFF);
-            out[2] = (uint8_t)(((((c) & 0x3) << 6) | (d & 0x3F)) & 0xFF);
+            const uint32_t color = kos_kernel_logo_palette[
+                kos_kernel_logo_indices[sy * KOS_LOGO_WIDTH + sx]];
+            out[0] = (uint8_t)(color >> 16);
+            out[1] = (uint8_t)(color >> 8);
+            out[2] = (uint8_t)color;
         }
 
         // The logo as text cells. Each cell holds 2 x 2 sub-pixels in a
@@ -105,7 +102,7 @@ namespace kos {
         // lines the logo has no row for (neofetch's layout)
         void PrintLogoCells(uint32_t cols, int32_t percent, LogoSideLine beside = nullptr,
                             uint32_t beside_lines = 0, void* ctx = nullptr) {
-            if (!KOS_LOGO_DATA || KOS_LOGO_WIDTH == 0 || KOS_LOGO_HEIGHT == 0) return;
+            if (KOS_LOGO_WIDTH == 0 || KOS_LOGO_HEIGHT == 0) return;
             bool quarters = false, tall = true;
             uint32_t width = 80;
 #ifndef KOS_BUILD_APPS

@@ -64,6 +64,12 @@ SECTIONS
     /* Kernel end after BSS */
     kernel_end = .;
 
+    /* Ring 3's private region begins at 16 MiB. Keep a minimum 1 MiB
+       of addressable space below it for shared supervisor frames.
+       A larger kernel needs a deliberate paging redesign, not an
+       accidental overlap with the program region or kernel heap. */
+    ASSERT(kernel_end <= 0x00F00000, "i386 kernel consumes the shared low-memory frame budget")
+
     /DISCARD/ :
     {
         *(.fini_array*)
