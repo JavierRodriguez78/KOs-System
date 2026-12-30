@@ -9,7 +9,7 @@
 //   0x0000000000001000  user half: programs' own pages only
 //   0x00007FFFFFFFF000  last low page: never mapped (guard before the hole)
 //   0x0000800000000000  non-canonical hole: any access is #GP
-//   0xFFFF800000000000  direct map: physical RAM at a fixed offset, RW, NX
+//   0xFFFF800000000000  direct map: physical RAM at a fixed offset, NX; kernel text/rodata R
 //   0xFFFFC00000000000  MMIO window: explicit device regions, uncached, NX
 //   0xFFFFE00000000000  kernel stacks, each above an unmapped guard page
 //   0xFFFFFFFF80000000  kernel image (-2 GiB, -mcmodel=kernel)
@@ -73,7 +73,7 @@ enum : uint32_t {
 
 enum class Error : uint8_t {
     Ok, NonCanonical, Misaligned, WrongHalf, OutOfRegion, Mapped, NoMemory, WriteExecute,
-    UserNeedsOwnedFrame, NotMapped, Huge, NotReadable, IsRam,
+    UserNeedsOwnedFrame, NotMapped, Huge, NotReadable, IsRam, SharedKernel, ReadOnlyPhysical,
 };
 inline const char* ErrorName(Error e) {
     switch (e) {
@@ -90,6 +90,8 @@ inline const char* ErrorName(Error e) {
     case Error::Huge: return "inside a 2 MiB page";
     case Error::NotReadable: return "no read permission";
     case Error::IsRam: return "RAM, not a device";
+    case Error::SharedKernel: return "shared kernel mappings are read-only to this space";
+    case Error::ReadOnlyPhysical: return "physical kernel image is read-only";
     }
     return "?";
 }
@@ -144,6 +146,41 @@ public:
     uint64_t Tables() const { return tables_; }
     uint64_t OwnedFrames() const { return owned_; }
 
+    // Register the immutable physical image before creating any mappings.
+    // The range covers text and rodata, including padding between sections.
+    Error ReserveKernelImageReadOnly(uint64_t first, uint64_t bytes) {
+        if (!root_ || shared_kernel_ || tables_ != 1 || ro_end_) return Error::Mapped;
+        if (!bytes || ((first | bytes) & (kPage - 1))) return Error::Misaligned;
+        if (first > kAddr || bytes - kPage > kAddr - first) return Error::OutOfRegion;
+        ro_first_ = first;
+        ro_end_ = first + bytes;
+        return Error::Ok;
+    }
+
+    // Split a RAM interval at the immutable image boundaries; a large leaf
+    // may never span both writable RAM and a read-only image page.
+    Error MapDirectRam(uint64_t pa, uint64_t bytes) {
+        const uint64_t limit = kDirectMapEnd - kDirectMap;
+        if (!bytes || ((pa | bytes) & (kPage - 1))) return Error::Misaligned;
+        if (pa >= limit || bytes > limit - pa) return Error::OutOfRegion;
+        const uint64_t end = pa + bytes;
+        uint64_t pos = pa;
+        while (pos < end) {
+            uint64_t next = end;
+            const bool read_only = ro_end_ && pos >= ro_first_ && pos < ro_end_;
+            if (read_only && ro_end_ < next) next = ro_end_;
+            else if (ro_end_ && pos < ro_first_ && ro_first_ < next) next = ro_first_;
+            const uint32_t prot = kRead | kGlobal | (read_only ? 0u : uint32_t(kWrite));
+            const Error e = Map(kDirectMap + pos, pos, next - pos, prot, true);
+            if (e != Error::Ok) {
+                if (pos > pa) Rollback(kDirectMap + pa, pos - pa);
+                return e;
+            }
+            pos = next;
+        }
+        return Error::Ok;
+    }
+
     // Supervisor mapping of given frames (kernel half only): the image, the
     // direct map, MMIO. large: 2 MiB leaves where va, pa and length allow.
     Error Map(uint64_t va, uint64_t pa, uint64_t bytes, uint32_t prot, bool large = false) {
@@ -151,15 +188,17 @@ public:
         Error e = CheckRange(va, bytes);
         if (e != Error::Ok) return e;
         if (pa & (kPage - 1)) return Error::Misaligned;
-        if (pa > kAddr || bytes - 1 > kAddr - pa) return Error::OutOfRegion;
+        if (pa > kAddr || bytes - kPage > kAddr - pa) return Error::OutOfRegion;
         if (InUserHalf(va)) return Error::WrongHalf;
+        if (shared_kernel_) return Error::SharedKernel;
+        if ((prot & kWrite) && ReadOnlyPhysical(pa, bytes)) return Error::ReadOnlyPhysical;
         if ((e = CheckProt(prot)) != Error::Ok) return e;
         uint64_t done = 0;
         while (done < bytes) {
             const uint64_t v = va + done, a = pa + done;
             const bool big = large && !(v & (kLarge - 1)) && !(a & (kLarge - 1)) && bytes - done >= kLarge;
             e = SetLeaf(v, a, Bits(prot, false) | (big ? kPs : 0), big ? 1 : 0);
-            if (e != Error::Ok) { Rollback(va, done); return e; }
+            if (e != Error::Ok) { Rollback(va, done); Prune(v, kPage); return e; }
             done += big ? kLarge : kPage;
         }
         return Error::Ok;
@@ -172,6 +211,7 @@ public:
         if (e != Error::Ok) return e;
         const bool user = prot & kUser;
         if (user != InUserHalf(va)) return Error::WrongHalf;
+        if (!user && shared_kernel_) return Error::SharedKernel;
         if (user && (va < kUserFirst || va + bytes > kUserEnd)) return Error::OutOfRegion;
         if ((e = CheckProt(prot)) != Error::Ok) return e;
         for (uint64_t done = 0; done < bytes; done += kPage) {
@@ -179,7 +219,7 @@ public:
             if (!f) { Rollback(va, done); return Error::NoMemory; }
             Zero(f);
             e = SetLeaf(va + done, f, Bits(prot, user) | kOwned, 0);
-            if (e != Error::Ok) { frames_.Free(f); Rollback(va, done); return e; }
+            if (e != Error::Ok) { frames_.Free(f); Rollback(va, done); Prune(va + done, kPage); return e; }
             ++owned_;
         }
         return Error::Ok;
@@ -190,16 +230,17 @@ public:
     Error Unmap(uint64_t va, uint64_t bytes) {
         Error e = CheckRange(va, bytes);
         if (e != Error::Ok) return e;
+        if (shared_kernel_ && !InUserHalf(va)) return Error::SharedKernel;
+        // Preflight the complete span before dropping anything.
         for (uint64_t done = 0; done < bytes;) {
             uint64_t* slot = nullptr;
             int level = 0;
             if (!Leaf(va + done, slot, level)) return Error::NotMapped;
             const uint64_t size = level ? kLarge : kPage;
             if (((va + done) & (size - 1)) || bytes - done < size) return Error::Huge;
-            Drop(slot);
             done += size;
         }
-        Prune(va, bytes);
+        Rollback(va, bytes);
         return Error::Ok;
     }
 
@@ -236,11 +277,17 @@ public:
 
     // A program's space: the kernel half's top-level entries of `kernel`,
     // so both use the same (supervisor-only) tables.
-    void ShareKernelHalf(const Space& kernel) {
+    Error ShareKernelHalf(const Space& kernel) {
+        if (!root_ || !kernel.root_ || &kernel == this || shared_kernel_ || kernel.shared_kernel_ ||
+            &phys_ != &kernel.phys_) return Error::SharedKernel;
         uint64_t* mine = phys_.Table(root_);
         const uint64_t* theirs = phys_.Table(kernel.root_);
+        for (uint32_t i = 256; i < kEntries; ++i) if (mine[i]) return Error::Mapped;
         for (uint32_t i = 256; i < kEntries; ++i) mine[i] = theirs[i];
+        ro_first_ = kernel.ro_first_;
+        ro_end_ = kernel.ro_end_;
         shared_kernel_ = true;
+        return Error::Ok;
     }
     // Every table of its own and every owned frame go back; shared kernel
     // tables stay. The space is empty afterwards.
@@ -255,6 +302,7 @@ public:
         frames_.Free(root_);
         --tables_;
         root_ = 0;
+        ro_first_ = ro_end_ = 0;
         shared_kernel_ = false;
     }
 
@@ -278,7 +326,11 @@ private:
     Features feat_;
     uint64_t root_ = 0, tables_ = 0, owned_ = 0;
     bool shared_kernel_ = false;
+    uint64_t ro_first_ = 0, ro_end_ = 0;
 
+    bool ReadOnlyPhysical(uint64_t pa, uint64_t bytes) const {
+        return ro_end_ && pa < ro_end_ && (pa >= ro_first_ || bytes > ro_first_ - pa);
+    }
     static Error CheckProt(uint32_t prot) {
         if (!(prot & kRead)) return Error::NotReadable;
         if ((prot & kWrite) && (prot & kExec)) return Error::WriteExecute;
@@ -411,7 +463,13 @@ private:
             const bool exec = !(feat_.nx && x);
             if (w && exec && feat_.nx) Bad(r, va, "writable and executable");   // without NX nothing can be
             if (e & kPs) ++r.large_pages;
-            if (upper) { ++r.kernel_pages; continue; }
+            if (upper) {
+                const uint64_t size = level == 1 ? kLarge : kPage;
+                if (w && ReadOnlyPhysical(e & kAddr & ~(size - 1), size))
+                    Bad(r, va, "writable alias of read-only physical kernel image");
+                ++r.kernel_pages;
+                continue;
+            }
             ++r.user_pages;
             if (va < kUserFirst) Bad(r, va, "page 0 mapped");
             else if (va >= kUserEnd) Bad(r, va, "last low page mapped");

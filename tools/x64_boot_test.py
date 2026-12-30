@@ -129,6 +129,10 @@ def vm_checked(text: str) -> int:
     assert "low half empty" in text, f"the kernel's address space was not loaded\n{text[-1500:]}"
     assert "audit of the kernel space:" in text and ", 0 user pages, 0 violations" in text, f"audit\n{text[-1500:]}"
     assert "as before it: no leaks" in text, f"the program's frames did not all come back\n{text[-1500:]}"
+    for alias in ("text", "rodata"):
+        prefix = f"KOS64: vm probe Ring 0 writes kernel {alias} direct alias (WP): #PF error 0x3 CR2 "
+        assert any(line.startswith(prefix) and line.endswith(": PASS") for line in text.splitlines()), \
+            f"kernel {alias} physical alias was not tested\n{text[-1500:]}"
     m = VM_PASSED.search(text)
     assert m, f"no 'all probes passed' line\n{text[-1500:]}"
     return int(m.group(1))

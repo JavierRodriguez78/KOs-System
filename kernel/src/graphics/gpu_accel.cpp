@@ -7,6 +7,7 @@
 #include <drivers/gpu/native_pci_bridge.hpp>
 #include <drivers/gpu/native_pci.hpp>
 #include <drivers/gpu/native_pci_ea.hpp>
+#include <drivers/gpu/native_pci_conflicts.hpp>
 #include <drivers/gpu/native_iommu_store.hpp>
 #include <drivers/gpu/native_iommu_requester.hpp>
 #include <drivers/gpu/native_iommu_amd_requester.hpp>
@@ -28,13 +29,16 @@ bool g_hw_cursor = false;
 namespace native = kos::drivers::gpu::native_pci;
 namespace iommu_fw = kos::drivers::gpu::iommu_firmware;
 namespace iommu_amd = kos::drivers::gpu::iommu_firmware;
+namespace mcfg = kos::drivers::gpu::native_mcfg;
 native::BridgeTable g_bridges{};
+native::EndpointTable g_endpoints{};
 constexpr unsigned kDisplayLimit=8;
 native::Device g_inventory[kDisplayLimit]{};
 native::EaEvidence g_ea[kDisplayLimit]{};
 
 struct BridgeEvidence { native::RouteState route; uint8_t depth; const char* bar0; };
 BridgeEvidence g_bridge_evidence[kDisplayLimit]{};
+native::ConflictEvidence g_conflicts[kDisplayLimit]{};
 iommu_fw::RequesterEvidence g_requester[kDisplayLimit]{};
 iommu_amd::AmdRequesterEvidence g_amd_requester[kDisplayLimit]{};
 unsigned g_inventory_count=0;
@@ -90,9 +94,20 @@ void ProbePCI() {
                         g_bridges.Add(bridge);
                     else g_bridges.Reject();
                 }
+                const auto read=[&](uint32_t offset){return pci.Read(bus,dev,fn,offset);};
+                // Record peer type-0 declarations once at boot. An
+                // incomplete snapshot cannot establish resource authority.
+                if(g_endpoints.count>=native::EndpointLimit) g_endpoints.Reject();
+                else {
+                    native::Device peer{};
+                    const auto state=native::CaptureEndpoint(read,uint8_t(bus),uint8_t(dev),uint8_t(fn),peer);
+                    if(state==native::EndpointState::Captured)
+                        g_endpoints.Add(peer,native::CaptureEa(read,peer));
+                    else if(state==native::EndpointState::OtherHeader) g_endpoints.OtherHeader();
+                    else g_endpoints.Reject();
+                }
                 if (d.class_id != 3u) continue;
                 native::Device snapshot{};
-                const auto read=[&](uint32_t offset){return pci.Read(bus,dev,fn,offset);};
                 if (!native::Capture(read,uint8_t(bus),uint8_t(dev),uint8_t(fn),snapshot))
                     continue;
                 if(g_inventory_count<kDisplayLimit) {
@@ -142,6 +157,7 @@ void ProbePCI() {
         if((bar0.kind==native::BarKind::Mem32 || bar0.kind==native::BarKind::Mem64) && bar0.base)
             forwarding=native::ForwardDescription(g_bridges.Forward(d.bus,bar0.base&~uint64_t(4095),4096,bar0.prefetchable));
         g_bridge_evidence[n]={route.state,route.depth,forwarding};
+        g_conflicts[n]=g_endpoints.Inspect(d,g_ea[n]);
         g_requester[n]=iommu_fw::Requester(iommu_fw::Information(),iommu_fw::IntelSnapshot(),g_bridges,d);
         g_amd_requester[n]=iommu_amd::AmdRequester(iommu_amd::Information(),iommu_amd::AmdSnapshot(),g_bridges,d);
     }
@@ -174,11 +190,28 @@ void DescribePciInventory(void (*sink)(void*,const char*),void* ctx) {
     kos::sys::snprintf(line,sizeof line,"gpuinfo: IOMMU %s DMAR=%u IVRS=%u; native DMA disabled",
         kos::drivers::gpu::iommu_firmware::Name(iommu.state),unsigned(iommu.intel_units),unsigned(iommu.amd_units));
     sink(ctx,line);
+    const auto& ecam=kos::drivers::gpu::iommu_firmware::McfgInformation();
+    unsigned ecam_ram=0,ecam_unknown=0;
+    for(unsigned i=0;i<ecam.count;++i) {
+        const auto& a=ecam.entries[i];
+        if(!kos::memory::PMM::FirmwareMapAvailable() || a.end>0x100000000ull) ++ecam_unknown;
+        else if(kos::memory::PMM::FirmwareRamOverlap(a.first,a.end-a.first)) ++ecam_ram;
+    }
+    kos::sys::snprintf(line,sizeof line,
+        "gpuinfo: PCI MCFG=%s allocations=%u RAM-overlap=%u unknown=%u; ECAM not mapped",
+        kos::drivers::gpu::iommu_firmware::Name(ecam.state),ecam.count,ecam_ram,ecam_unknown);
+    sink(ctx,line);
     for(unsigned n=0;n<g_inventory_count;++n) {
         const auto& d=g_inventory[n];
         kos::sys::snprintf(line,sizeof line,"gpuinfo: pci %x:%x.%u id=%x:%x subsystem=%x:%x rev=%x",
             unsigned(d.bus),unsigned(d.slot),unsigned(d.function),unsigned(d.vendor),
             unsigned(d.device),unsigned(d.subsystem_vendor),unsigned(d.subsystem_device),unsigned(d.revision));
+        sink(ctx,line);
+        const auto& collision=g_conflicts[n];
+        kos::sys::snprintf(line,sizeof line,
+            "gpuinfo: PCI BAR conflicts peers=%u pairs=%u same-page=%u EA-hit=%u unknown=%u other-headers=%u type0=%s; not authority",
+            collision.peer_functions,collision.compared,collision.same_page,collision.ea_hit,collision.unknown,
+            g_endpoints.other_headers,collision.incomplete?"incomplete":"bounded");
         sink(ctx,line);
         const auto& bridge=g_bridge_evidence[n];
         kos::sys::snprintf(line,sizeof line,
@@ -206,9 +239,10 @@ void DescribePciInventory(void (*sink)(void*,const char*),void* ctx) {
             native::BarDescription(d.bars[4]),native::BarDescription(d.bars[5]));
         sink(ctx,line);
         const auto& ea=g_ea[n];
-        unsigned candidates=0,ea_conflicts=0,ea_unknown=0;
+        unsigned candidates=0,ea_conflicts=0,ea_unknown=0,ea_ecam=0;
         for(const auto& item:ea.bars) if(item.state==native::EaBarState::Candidate) {
             ++candidates;
+            if(ecam.Overlap(item.base,item.size)==mcfg::OverlapState::Overlap) ++ea_ecam;
             if (!kos::memory::PMM::FirmwareMapAvailable()) ++ea_unknown;
             else if (kos::memory::PMM::FirmwareRamOverlap(item.base,item.size)) ++ea_conflicts;
         }
@@ -217,9 +251,10 @@ void DescribePciInventory(void (*sink)(void*,const char*),void* ctx) {
             native::EaDescription(ea.state),unsigned(ea.capabilities),unsigned(ea.entries),
             native::EaBarDescription(ea.bars[0].state),candidates,ea_conflicts,ea_unknown);
         sink(ctx,line);
-        unsigned checked=0,conflicts=0,unknown=0;
+        unsigned checked=0,conflicts=0,unknown=0,ecam_pages=0;
         for (const auto& bar:d.bars) {
             if ((bar.kind!=native::BarKind::Mem32 && bar.kind!=native::BarKind::Mem64) || !bar.base) continue;
+            if(ecam.Overlap(bar.base&~uint64_t(4095),4096)==mcfg::OverlapState::Overlap) ++ecam_pages;
             if (!kos::memory::PMM::FirmwareMapAvailable() || bar.base>=0x100000000ull) {
                 ++unknown; continue;
             }
@@ -229,6 +264,10 @@ void DescribePciInventory(void (*sink)(void*,const char*),void* ctx) {
         kos::sys::snprintf(line,sizeof line,
             "gpuinfo: BAR base pages checked=%u RAM-overlap=%u unknown=%u (not full extents)",
             checked,conflicts,unknown);
+        sink(ctx,line);
+        kos::sys::snprintf(line,sizeof line,
+            "gpuinfo: segment0 ECAM bus=%s BAR-page-overlap=%u EA-extent-overlap=%u; not authority",
+            mcfg::BusName(ecam.Bus(0,d.bus)),ecam_pages,ea_ecam);
         sink(ctx,line);
     }
 }

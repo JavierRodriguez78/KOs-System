@@ -121,11 +121,51 @@ static void kernel_maps() {
     printf("kernel half: image permissions, direct map 2 MiB/4 KiB, refusals, uncached: PASS\n");
 }
 
+static void physical_aliases() {
+    Arena a(4096);
+    v::Space s(a, a, nx_on());
+    assert(s.Create() == Error::Ok);
+    const U64 first = 0x1ff000, end = 0x202000;
+    assert(s.ReserveKernelImageReadOnly(first, end - first) == Error::Ok);
+    assert(s.ReserveKernelImageReadOnly(0x400000, 0x1000) == Error::Mapped);
+    assert(s.Map(K + first, first, 0x1000, v::kRead | v::kExec) == Error::Ok);
+    assert(s.Map(K + first + 0x1000, first + 0x1000, 0x2000, v::kRead) == Error::Ok);
+    // Even a large leaf crossing a protected page is rejected before mutation.
+    const auto initial = a.live.size();
+    assert(s.Map(v::kDirectMap, 0, v::kLarge, v::kRead | v::kWrite, true) == Error::ReadOnlyPhysical);
+    assert(s.Map(v::kMmioBase, first, 0x1000, v::kRead | v::kWrite) == Error::ReadOnlyPhysical);
+    assert(a.live.size() == initial && !s.Query(v::kDirectMap).present);
+    assert(s.MapDirectRam(0, 0x800000) == Error::Ok);
+    for (U64 pa : {first - 0x1000, first, first + 0x1000, end - 0x1000, end, U64(0x400000)}) {
+        const auto w = s.Query(v::kDirectMap + pa);
+        assert(w.present && w.pa == pa && !w.exec && !w.user);
+        assert(w.write == (pa < first || pa >= end));
+    }
+    assert(s.Query(v::kDirectMap + 0x400000).size == v::kLarge);
+    // A corrupted direct-map alias is found by audit, even though its NX bit is set.
+    U64 table = s.Root();
+    const U64 va = v::kDirectMap + first;
+    for (int level = 3; level > 0; --level) table = a.Table(table)[v::Index(va, level)] & v::kAddr;
+    U64& slot = a.Table(table)[v::Index(va, 0)];
+    assert(!s.Audit(attributed, &a).bad);
+    slot |= v::kW;
+    assert(!strcmp(s.Audit(attributed, &a).why, "writable alias of read-only physical kernel image"));
+    slot &= ~v::kW;
+    s.Destroy();
+    assert(a.live.empty());
+    printf("immutable kernel image: physical aliases, large-page boundaries and audit: PASS\n");
+}
+
 static void without_nx() {
     Arena a(64);
     v::Features f;   // no NX: data is executable and the walk says so
     v::Space s(a, a, f);
     assert(s.Create() == Error::Ok);
+    assert(s.ReserveKernelImageReadOnly(0x100000, 0x1000) == Error::Ok);
+    assert(s.Map(K + 0x100000, 0x100000, 0x1000, v::kRead | v::kExec) == Error::Ok);
+    assert(s.Map(v::kDirectMap + 0x100000, 0x100000, 0x1000, v::kRead | v::kWrite) == Error::ReadOnlyPhysical);
+    assert(s.MapDirectRam(0x100000, 0x2000) == Error::Ok);
+    assert(!s.Query(v::kDirectMap + 0x100000).write && s.Query(v::kDirectMap + 0x100000).exec);
     assert(s.Map(K + 0x104000, 0x104000, 0x1000, v::kRead | v::kWrite) == Error::Ok);
     const v::Walk w = s.Query(K + 0x104000);
     assert(w.exec && !(w.leaf & v::kNx) && !w.global);
@@ -139,13 +179,23 @@ static void user_spaces() {
     Arena a(4096);
     v::Space k(a, a, nx_on());
     assert(k.Create() == Error::Ok);
+    assert(k.ReserveKernelImageReadOnly(0x100000, 0x2000) == Error::Ok);
     assert(k.Map(K + 0x100000, 0x100000, 0x2000, v::kRead | v::kExec) == Error::Ok);
-    assert(k.Map(v::kDirectMap, 0, 0x400000, v::kRead | v::kWrite, true) == Error::Ok);
+    assert(k.MapDirectRam(0, 0x400000) == Error::Ok);
     const U64 kernel_frames = a.live.size();
 
     v::Space p(a, a, nx_on());
     assert(p.Create() == Error::Ok);
-    p.ShareKernelHalf(k);
+    assert(p.ShareKernelHalf(k) == Error::Ok);
+    const auto shared_frames = a.live.size();
+    const auto shared_tables = p.Tables();
+    assert(p.Unmap(K + 0x100000, 0x1000) == Error::SharedKernel);
+    assert(p.Map(K + 0x102000, 0x102000, 0x1000, v::kRead) == Error::SharedKernel);
+    assert(p.MapFresh(v::kStackBase, 0x1000, v::kRead | v::kWrite) == Error::SharedKernel);
+    assert(p.MapDirectRam(0x800000, 0x1000) == Error::SharedKernel);
+    assert(p.ShareKernelHalf(k) == Error::SharedKernel);
+    assert(a.live.size() == shared_frames && p.Tables() == shared_tables);
+    assert(k.Query(K + 0x100000).present && !k.Query(K + 0x102000).present);
     assert(p.MapFresh(0x400000, 0x2000, v::kRead | v::kExec | v::kUser) == Error::Ok);
     assert(p.MapFresh(0x600000, 0x3000, v::kRead | v::kWrite | v::kUser) == Error::Ok);
     v::Walk c = p.Query(0x400000), d = p.Query(0x602000), kk = p.Query(K + 0x100000), dm = p.Query(v::kDirectMap + 0x1000);
@@ -203,6 +253,43 @@ static void user_spaces() {
     k.Destroy();
     assert(a.live.empty());
     printf("user spaces: own frames only, kernel half shared supervisor-only, audit, no leaks: PASS\n");
+}
+
+static void cross_boundary_rollback() {
+    constexpr U64 edge = 0x7ffffff000ull;
+    for (size_t budget = 0; budget < 8; ++budget) {
+        Arena a(64);
+        v::Space s(a, a, nx_on());
+        assert(s.Create() == Error::Ok);
+        a.Limit(budget);
+        const auto result = s.MapFresh(edge, 8192, v::kRead | v::kUser);
+        if (result == Error::Ok) assert(s.Unmap(edge, 8192) == Error::Ok);
+        else assert(result == Error::NoMemory);
+        assert(a.live.size() == 1 && s.Tables() == 1 && s.OwnedFrames() == 0);
+        assert(!s.Query(edge).present && !s.Query(edge + 4096).present);
+        s.Destroy();
+        assert(a.live.empty());
+    }
+    for (size_t budget = 0; budget < 6; ++budget) {
+        Arena a(64);
+        v::Space s(a, a, nx_on());
+        assert(s.Create() == Error::Ok);
+        a.Limit(budget);
+        const U64 high_edge = v::kDirectMap + edge;
+        assert(s.Map(high_edge, 0x100000, 8192, v::kRead) == Error::NoMemory);
+        assert(a.live.size() == 1 && s.Tables() == 1 && !s.Query(high_edge).present);
+        s.Destroy();
+        assert(a.live.empty());
+    }
+    Arena a(64);
+    v::Space s(a, a, nx_on());
+    assert(s.Create() == Error::Ok);
+    assert(s.MapFresh(edge, 4096, v::kRead | v::kUser) == Error::Ok);
+    assert(s.Unmap(edge, 8192) == Error::NotMapped);
+    assert(s.Query(edge).present && s.OwnedFrames() == 1);
+    s.Destroy();
+    assert(a.live.empty());
+    printf("cross-PML4 allocation failure and atomic unmap: PASS\n");
 }
 
 static void rollback() {
@@ -316,9 +403,11 @@ static void fuzz() {
 int main() {
     canonical();
     kernel_maps();
+    physical_aliases();
     without_nx();
     user_spaces();
     rollback();
+    cross_boundary_rollback();
     mmio_and_stacks();
     fuzz();
     printf("x86-64 virtual memory: all tests passed\n");

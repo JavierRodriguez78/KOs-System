@@ -811,3 +811,95 @@ ISO/FAT32, host ASan/UBSan, all six protected GPU regressions (1/4
 vCPU with the AMD diagnostic asserted), both Intel/AMD ACPI snapshots
 and both bridge fixtures passed: 10/10 guest scenarios. The AMD
 snapshot additionally matched the real emulated VGA requester.
+
+### ACPI MCFG / ECAM exclusions (#300)
+
+The existing boot-only ACPI reader now separately discovers MCFG. The
+decoder uses the public
+[PCI-SIG multiple-base-address ECN](https://pcisig.com/PCIFirmware/ECN/Firmware/EnablingMultipleBaseAddressesperPCISegmentGroup)
+and the [Linux PCI host bridge documentation](https://docs.kernel.org/PCI/acpi-info.html)
+to distinguish the bus-zero-relative ECAM base from each inclusive bus
+range. It validates the root checksum, bounded unique table pointers,
+MCFG checksum, revision, reserved fields, length, at most 64 allocation
+records, 1 MiB alignment, checked physical arithmetic and both
+segment/bus and physical overlap. Inaccessible entries are incomplete
+evidence rather than an absent MCFG. If an otherwise valid MCFG is
+available but another root entry is inaccessible, its known apertures
+still exclude overlapping MMIO, but absence of overlap is unknown.
+
+The cached gpuinfo output reports table state, number of allocations,
+firmware RAM overlap for known below-4GiB apertures, segment-zero bus
+coverage, BAR-base-page and full EA-candidate overlap counts, without
+raw addresses. The actual boot and runtime MMIO lease gates reject
+an overlap anywhere within a proposed resource extent, even outside
+the mapped page. Disposable paging/SMP probe images alone contain a
+separate synthetic ECAM exclusion to verify actual no-PTE/no-lease
+behavior; it is not shown as discovered firmware and no physical byte
+is accessed. The normal image contains no synthetic exclusion.
+
+MCFG reserves configuration space, not endpoint BARs; a listed bus,
+a non-overlapping range or a non-RAM aperture do not establish host
+bridge translation, `_CRS` apertures, exclusive BAR ownership, DMA
+isolation or permission to access hardware. No ECAM mapping or
+configuration access is added. No AML or nonzero-segment enumeration.
+
+Local verification (2026-12-30, base `5f7fc531`): host ASan/UBSan
+MCFG and IOMMU parser tests passed; the ordinary ISO and FAT32 built.
+Six protected GPU text/foreign/graphics cases, both QEMU firmware
+snapshots, both PCI bridge cases, two paging boots and two SMP boots
+passed (14 guest/snapshot cases, 1/4 vCPU where applicable). The
+paging/SMP runners require the full-extent conflict-denied markers;
+the fixture cannot grant a mapping. The physical GPU acceptance
+remains pending; revalidate after integrating later main changes.
+
+Integrated validation on 30 December 2026: merged the Intel and AMD
+requester changes and current main c35bd602; host ASan/UBSan and all
+14 guest/snapshot cases passed. After integrating the architecture
+profiles (main 0794ca30, #609), both normal and probe images were
+reconfigured with KOS_ARCH=i386 and check-arch verified ELF32 Intel
+80386 kernel and user executable. Kernel binaries were byte-identical
+to the preceding run (normal SHA-256 63bfe6cd..., probes ec16a515...).
+The FAT32 image was regenerated; all 14 cases were repeated and passed:
+six protected GPU cases, two ACPI firmware snapshots, two PCI bridge
+fixtures, and paging/SMP at one and four vCPUs. The AMD fixture checks
+the actual virtual VGA requester; the ECAM probe asserts the real
+boot/runtime exclusion gates. No native physical MMIO or DMA is enabled.
+
+### Cross-function BAR conflict evidence (#300)
+
+The existing segment-zero PCI boot scan now records a bounded table of
+up to 128 stable conventional type-0 endpoint snapshots (including
+network and audio peers). Capture reads aligned configuration DWORDs
+and rejects changed identity, command, header or BARs. It never writes
+all-ones sizing probes or device registers. Other header types are
+counted, not treated as endpoint BARs; failed or truncated capture and
+malformed EA are reported as incomplete. Fixed EA declarations are
+accepted as *evidence* only, with their range arithmetic checked again.
+
+For each display function, the cached protected gpuinfo diagnostic
+counts peer functions, memory BAR pairs, same-base-page candidates,
+EA extent hits, and pairs with unknown extent. A hit includes either
+observed base lying in the other's declared EA span. A 64-bit BAR
+continuation is never a separate address. Decode-disabled assigned
+BARs are included as potential resource conflicts, not active decode.
+No raw addresses are exported. There is deliberately no "exclusive"
+or "clear" result: ordinary BARs lack sizes, ROM/bridge/VF resources
+and host bridge translation are not established by this snapshot.
+This is negative/diagnostic evidence only, not a trusted platform
+allocator and not a new MMIO or DMA authorization path.
+
+Local verification (2026-12-30, base `fa02b075`): host ASan/UBSan
+passed the type-0 stable capture, different-function base page and EA
+overlap, unknown-size, duplicate/truncation and overflow cases. Normal
+ISO/FAT32 built; six protected GPU text/foreign/graphics cases and
+both PCI bridge fixture cases passed at 1 and 4 vCPU (8/8). The
+protected reports asserted the presence of the bounded conflict
+diagnostic and continued to deny native authority. This is virtual
+evidence only; no physical BAR extent or translation has been certified.
+
+Revalidation (2026-12-30, merged base `a8b7889e`, after #612):
+host ASan/UBSan, ISO/FAT32 and ELF32 architecture check passed.
+Protected GPU text/foreign/graphics (6/6), PCI bridge fixtures (2/2)
+and CPUload regression matrix (9/9, including 16 workers at four vCPU)
+all passed under QEMU TCG. The native authority boundary remains
+unchanged; no physical resource acceptance is claimed.
