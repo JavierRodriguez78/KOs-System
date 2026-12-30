@@ -6,6 +6,7 @@
 // same answer as #330's hwinfo::smbios::ReadBoot) and the EFI map cross-check.
 #include <boot/boot_info.hpp>
 #include <hwinfo/smbios.hpp>
+#include <algorithm>
 #include <cassert>
 #include <cstdio>
 #include <cstring>
@@ -17,7 +18,7 @@
 using kos::boot::BootInfo; using kos::boot::Build; using kos::boot::Compatible; using kos::boot::EarlyFrames;
 using kos::boot::Image; using kos::boot::Loader; using kos::boot::MapSource; using kos::boot::Memory;
 using kos::boot::Range; using kos::boot::Status; using kos::boot::Type; using kos::boot::Firmware;
-using kos::boot::kMaxModules; using kos::boot::kMaxRaw; using kos::boot::kPage;
+using kos::boot::kMaxModules; using kos::boot::kMaxRaw; using kos::boot::kPage; using kos::boot::kMaxMap;
 using Phys64 = kos::common::uint64_t;
 using Len32 = kos::common::uint32_t;
 using Bytes = std::vector<uint8_t>;
@@ -156,15 +157,24 @@ static void invariants(const BootInfo& b) {
             // a partial usable page becomes reserved, never something else
             assert(t == Type::Usable || t == Type::Reserved);
             if (t == Type::Reserved) {
+                // reserved only if the page is not wholly usable RAM: some
+                // byte of it is not usable or not covered at all
                 const uint64_t page = p - p % kPage;
-                bool whole = true;
-                for (uint64_t q : {page, page + kPage - 1}) {
-                    uint8_t bq = 0; bool cq = false;
-                    for (uint32_t i = 0; i < b.raw_count; ++i)
-                        if (b.raw[i].first <= q && q < b.raw[i].end) { cq = true; bq = std::max(bq, uint8_t(b.raw[i].type)); }
-                    whole &= cq && Type(bq) == Type::Usable;
+                bool whole = page <= ~uint64_t(0) - kPage;
+                std::vector<std::pair<uint64_t, uint64_t>> usable;
+                for (uint32_t i = 0; whole && i < b.raw_count; ++i) {
+                    const Range& r = b.raw[i];
+                    if (r.end <= page || r.first >= page + kPage) continue;
+                    if (r.type != Type::Usable) whole = false;
+                    else usable.push_back({std::max<uint64_t>(r.first, page), std::min<uint64_t>(r.end, page + kPage)});
                 }
-                assert(!whole || page > ~uint64_t(0) - kPage);
+                if (whole) {
+                    std::sort(usable.begin(), usable.end());
+                    uint64_t at = page;
+                    for (const auto& [f, e] : usable) { if (f > at) break; at = std::max(at, e); }
+                    whole = at == page + kPage;
+                }
+                assert(!whole);
             }
         } else {
             assert(t == Type(best));
@@ -342,6 +352,54 @@ static void capacity() {
     printf("more ranges and modules than kept: counted, status partial: PASS\n");
 }
 
+// Review of #612: (1) a 2.0 RSDP wins whatever the tag order; (2) the
+// normalized map holds every piece whole pages make, past the old 257;
+// (3) Build() starts from a clean record without a stack temporary.
+static void review_612() {
+    BootInfo& a = *build(Mb2().mmap({{0x100000, 0x1000000, 1}}).rsdp(true).rsdp(false).done());
+    assert(a.acpi.revision == 2 && a.acpi.xsdt == 0x7FE2000 && a.acpi.rsdp_bytes == 36);
+    BootInfo& a2 = *build(Mb2().mmap({{0x100000, 0x1000000, 1}}).rsdp(false).rsdp(true).done());
+    assert(a2.acpi.revision == 2 && a2.acpi.xsdt == 0x7FE2000);
+    BootInfo& a1 = *build(Mb2().mmap({{0x100000, 0x1000000, 1}}).rsdp(false).done());
+    assert(a1.acpi.revision == 1 && a1.acpi.xsdt == 0 && a1.acpi.rsdt == 0x7FE1234);
+
+    // One usable range with 120 small unaligned ACPI NVS holes: each usable
+    // piece between them loses a partial page at both ends
+    std::vector<E> es{{0x300000, 0x8000000, 1}};
+    for (uint32_t k = 0; k < 120; ++k) es.push_back({0x300800ull + k * 0x100000ull, 0x800, 4});
+    BootInfo& b = *build(Mb2().mmap(es).done());
+    assert(b.status == Status::Valid && !b.dropped_ranges && !b.rejected_ranges);
+    assert(b.map_count > 257 && b.map_count <= kMaxMap);
+    const uint32_t many = b.map_count;
+    for (uint32_t k = 0; k < 120; ++k) {
+        bool found = false;
+        assert(type_at(b, 0x300800ull + k * 0x100000ull, &found) == Type::AcpiNvs && found);
+    }
+    assert(type_at(b, 0x8000000 + 0x300000 - 0x1000) == Type::Usable);   // the end of RAM is still there
+    invariants(b);
+    drain(b, ~uint64_t(0));
+    // The worst case: 127 one-byte holes in unaligned usable RAM, every
+    // piece split in three; still within kMaxMap and nothing dropped
+    std::vector<E> worst{{0x100001, 0x10000000, 1}};
+    for (uint32_t k = 0; k < kMaxRaw - 1; ++k) worst.push_back({0x200800ull + k * 0x100000ull, 1, 4});
+    BootInfo& c = *build(Mb2().mmap(worst).done());
+    assert(c.raw_count <= kMaxRaw && c.map_count <= kMaxMap && c.map_count > 257);
+    for (uint32_t k = 0; k < kMaxRaw - 4; ++k) {        // the kernel's own reservations take a few raw slots
+        bool found = false;
+        const Type t = type_at(c, 0x200800ull + k * 0x100000ull, &found);
+        assert(found && t != Type::Usable);
+    }
+    invariants(c);
+
+    // A record full of old data comes back clean
+    BootInfo& d = *build(Mb2().done(), 0x12345678);
+    assert(d.status == Status::Missing && d.loader == Loader::None && d.source == MapSource::None);
+    for (uint32_t i = 0; i < d.map_count; ++i)   // only the kernel's own reservations, nothing of the last map
+        assert(d.map[i].type != Type::AcpiNvs && d.map[i].type != Type::Usable);
+    assert(d.version == kos::boot::kVersion && d.size == sizeof(BootInfo) && d.acpi.revision == 0 && !d.cmdline[0]);
+    printf("review #612: RSDP 2.0 wins in either order, %u-range map kept whole, clean reset: PASS\n", many);
+}
+
 static void multiboot1() {
     // The information block at 0x9000, map at 0x9400, modules at 0x9800
     Bytes info(116, 0);
@@ -478,6 +536,7 @@ int main() {
     multiboot1();
     uefi_grub();
     firmware_signal_matches_hwinfo();
+    review_612();
     fuzz();
     printf("boot information: all tests passed\n");
     return 0;

@@ -282,7 +282,7 @@ kos_boot_pd:        .skip 4096
     .section .bss
     .balign 16
 kos_boot_stack:
-    .skip 65536                     /* Build()/Normalize() use ~15 KiB of temporaries */
+    .skip 65536                     /* boot information and the early checks run on it */
     .global kos_boot_stack_top
 kos_boot_stack_top:
 
