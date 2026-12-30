@@ -1,0 +1,557 @@
+// The x86-64 kernel's own address space (#383), built with the rules of
+// kernel/include/memory/vm64.hpp, then checked on the CPU itself.
+//
+// 1. Features from CPUID: NX (EFER.NXE), PGE, SMEP, SMAP; only what the CPU
+//    has is used or claimed.
+// 2. A fresh space: the image page by page (text RX, rodata R, data/bss RW
+//    NX), the direct map of RAM (2 MiB pages where aligned), the MMIO
+//    regions (local APIC, framebuffer), kernel stacks above guard pages.
+//    The low half stays empty: no identity map, no page 0.
+// 3. Audit, then CR3: the boot tables and the identity map are gone. CR0.WP
+//    on, so the kernel cannot write its own read-only pages either.
+// 4. GDT with Ring 3 segments and a TSS (RSP0, IST1 for #PF and #DF, so a
+//    stack overflow into a guard is reported, not a triple fault).
+// 5. Probes: each access that must fault is made under kos64_probe and the
+//    fault checked (vector, error code, CR2), from Ring 0 and from a Ring 3
+//    program in its own space; then the program's space is destroyed and
+//    every frame must be back.
+#include <boot/boot_info.hpp>
+#include <memory/vm64.hpp>
+
+extern "C" {
+#include "serial64.h"
+}
+
+namespace vm = kos::vm64;
+using kos::boot::BootInfo;
+using kos::boot::Type;
+using u64 = kos::common::uint64_t;
+using u32 = kos::common::uint32_t;
+using u16 = kos::common::uint16_t;
+using u8 = kos::common::uint8_t;
+
+const BootInfo& kos64_boot_record();
+
+extern "C" {
+extern char kos_text_start[], kos_text_end[], kos_rodata_start[], kos_rodata_end[], kos_data_start[], kernel_end[];
+struct kos64_fault { u64 vector, error, cr2, rip, cs; };
+extern kos64_fault kos64_last_fault;
+int kos64_probe(void (*fn)(void*), void* arg);
+void kos64_enter_user(u64 rip, u64 rsp, u64 rdi, u64 rsi);
+void kos64_call_on_stack(u64 top, void (*fn)(void*), void* arg);
+extern char kos64_user_blob[], kos64_user_blob_end[], kos64_user_read[], kos64_user_write[], kos64_user_jump[];
+void kos64_idt_ist(int vector, int ist);
+void kos64_after_vm(const char* cmdline);
+}
+
+void* operator new(unsigned long, void* p) noexcept { return p; }
+
+namespace {
+
+constexpr u64 kKernelVma = vm::kKernelBase;
+constexpr u64 kEarlyLimit = 1ull << 30;   // frames come from the boot identity map's reach
+
+// ---- CPU
+
+inline void cpuid(u32 leaf, u32 sub, u32& a, u32& b, u32& c, u32& d) {
+    __asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(leaf), "c"(sub));
+}
+inline u64 rdmsr(u32 msr) {
+    u32 lo, hi;
+    __asm__ volatile("rdmsr" : "=a"(lo), "=d"(hi) : "c"(msr));
+    return (u64(hi) << 32) | lo;
+}
+inline void wrmsr(u32 msr, u64 v) { __asm__ volatile("wrmsr" : : "c"(msr), "a"(u32(v)), "d"(u32(v >> 32))); }
+inline u64 cr0() { u64 v; __asm__ volatile("mov %%cr0, %0" : "=r"(v)); return v; }
+inline u64 cr3() { u64 v; __asm__ volatile("mov %%cr3, %0" : "=r"(v)); return v; }
+inline u64 cr4() { u64 v; __asm__ volatile("mov %%cr4, %0" : "=r"(v)); return v; }
+inline void set_cr0(u64 v) { __asm__ volatile("mov %0, %%cr0" : : "r"(v) : "memory"); }
+inline void set_cr3(u64 v) { __asm__ volatile("mov %0, %%cr3" : : "r"(v) : "memory"); }
+inline void set_cr4(u64 v) { __asm__ volatile("mov %0, %%cr4" : : "r"(v) : "memory"); }
+
+void puts(const char* s) { kos64_puts(s); }
+void hex(u64 v) { kos64_put_hex(v); }
+void dec(u64 v) { kos64_put_dec(v); }
+
+// ---- frames: the boot allocator, plus a free list kept in the freed frames
+
+struct FramePool final : vm::Frames, vm::Phys {
+    kos::boot::EarlyFrames early;
+    u64 offset = 0;          // 0: identity (boot tables); kDirectMap after the switch
+    u64 free_head = 0, in_use = 0;
+    u64* Table(u64 pa) override { return reinterpret_cast<u64*>(pa + offset); }
+    u64 Alloc() override {
+        u64 pa = free_head;
+        if (pa) free_head = *Table(pa);
+        else pa = early.Alloc();
+        if (pa) ++in_use;
+        return pa;
+    }
+    void Free(u64 pa) override {
+        *Table(pa) = free_head;
+        free_head = pa;
+        --in_use;
+    }
+};
+
+// Storage without constructors at boot (no global constructors run here)
+alignas(16) u8 g_pool_mem[sizeof(FramePool)];
+alignas(16) u8 g_space_mem[sizeof(vm::Space)];
+alignas(16) u8 g_mmio_mem[sizeof(vm::MmioWindow)];
+FramePool* g_pool;
+vm::Space* g_kernel;
+vm::MmioWindow* g_mmio;
+vm::Features g_feat;
+
+// ---- the boot map
+
+bool IsRamType(Type t) {
+    switch (t) {
+    case Type::Usable: case Type::AcpiReclaimable: case Type::AcpiNvs: case Type::LowMemory:
+    case Type::BootInfo: case Type::Module: case Type::Kernel: return true;
+    default: return false;
+    }
+}
+bool TouchesRam(void*, u64 first, u64 end) {
+    const BootInfo& b = kos64_boot_record();
+    for (u32 i = 0; i < b.map_count; ++i)
+        if (IsRamType(b.map[i].type) && b.map[i].first < end && first < b.map[i].end) return true;
+    return false;
+}
+// A user page's frame must be usable RAM handed out by the pool.
+bool Attributed(void*, u64 pa) {
+    const BootInfo& b = kos64_boot_record();
+    for (u32 i = 0; i < b.map_count; ++i)
+        if (b.map[i].type == Type::Usable && b.map[i].first <= pa && pa + vm::kPage <= b.map[i].end) return pa < kEarlyLimit;
+    return false;
+}
+
+bool Check(const char* what, vm::Error e) {
+    if (e == vm::Error::Ok) return true;
+    puts("KOS64: error: vm: ");
+    puts(what);
+    puts(": ");
+    puts(vm::ErrorName(e));
+    puts("\n");
+    return false;
+}
+
+bool MapImage() {
+    const u64 t0 = u64(kos_text_start) & ~(vm::kPage - 1), t1 = (u64(kos_text_end) + vm::kPage - 1) & ~(vm::kPage - 1);
+    const u64 r0 = u64(kos_rodata_start), r1 = (u64(kos_rodata_end) + vm::kPage - 1) & ~(vm::kPage - 1);
+    const u64 d0 = u64(kos_data_start), d1 = u64(kernel_end);
+    if (!Check("immutable physical image", g_kernel->ReserveKernelImageReadOnly(t0 - kKernelVma, r1 - t0))) return false;
+    if (!Check("kernel text", g_kernel->Map(t0, t0 - kKernelVma, t1 - t0, vm::kRead | vm::kExec | vm::kGlobal))) return false;
+    if (r1 > r0 && !Check("kernel rodata", g_kernel->Map(r0, r0 - kKernelVma, r1 - r0, vm::kRead | vm::kGlobal))) return false;
+    if (!Check("kernel data", g_kernel->Map(d0, d0 - kKernelVma, d1 - d0, vm::kRead | vm::kWrite | vm::kGlobal))) return false;
+    puts("KOS64: vm: kernel image ");
+    hex(t0);
+    puts("-");
+    hex(d1);
+    puts(": text RX, rodata R, data RW");
+    puts(g_feat.nx ? " NX\n" : " (no NX on this CPU: data executable)\n");
+    return true;
+}
+
+// RAM ranges, rounded out to pages and merged, at kDirectMap + physical.
+bool MapDirect() {
+    const BootInfo& b = kos64_boot_record();
+    u64 first = 0, end = 0, bytes = 0, ranges = 0;
+    auto flush = [&]() -> bool {
+        if (end <= first) return true;
+        if (end > vm::kDirectMapEnd - vm::kDirectMap) return Check("direct map", vm::Error::OutOfRegion);
+        if (!Check("direct map", g_kernel->MapDirectRam(first, end - first)))
+            return false;
+        bytes += end - first;
+        ++ranges;
+        return true;
+    };
+    for (u32 i = 0; i < b.map_count; ++i) {
+        if (!IsRamType(b.map[i].type)) continue;
+        const u64 f = b.map[i].first & ~(vm::kPage - 1), e = (b.map[i].end + vm::kPage - 1) & ~(vm::kPage - 1);
+        if (f <= end && end) { if (e > end) end = e; continue; }   // touches the previous one: merge
+        if (!flush()) return false;
+        first = f;
+        end = e;
+    }
+    if (!flush()) return false;
+    puts("KOS64: vm: direct map ");
+    hex(vm::kDirectMap);
+    puts(": ");
+    dec(ranges);
+    puts(" RAM ranges, ");
+    dec(bytes >> 20);
+    puts(g_feat.nx ? " MiB, RW NX (kernel text/rodata R)\n" : " MiB, RW (kernel text/rodata R; no NX)\n");
+    return true;
+}
+
+u64 g_lapic = 0, g_fb = 0;
+
+bool MapDevices() {
+    const BootInfo& b = kos64_boot_record();
+    u32 a, bx, c, d;
+    cpuid(1, 0, a, bx, c, d);
+    if (d & (1u << 9)) {
+        const u64 base = rdmsr(0x1B) & 0x000FFFFFFFFFF000ull;
+        if (!Check("local APIC", g_mmio->Map("local APIC", base, 0x1000, TouchesRam, nullptr, g_lapic))) return false;
+    }
+    if (b.framebuffer.present && b.framebuffer.kind == 1 && b.framebuffer.Bytes()) {
+        const vm::Error e = g_mmio->Map("framebuffer", b.framebuffer.address, b.framebuffer.Bytes(), TouchesRam, nullptr, g_fb);
+        if (!Check("framebuffer", e)) return false;
+    }
+    for (u32 i = 0; i < g_mmio->Count(); ++i) {
+        const vm::MmioRegion& r = (*g_mmio)[i];
+        puts("KOS64: vm: mmio \"");
+        puts(r.name);
+        puts("\" ");
+        hex(r.pa);
+        puts(" -> ");
+        hex(r.va);
+        puts(" (");
+        dec((r.bytes + 1023) >> 10);
+        puts(g_feat.nx ? " KiB, uncached, supervisor, NX)\n" : " KiB, uncached, supervisor)\n");
+    }
+    return true;
+}
+
+// ---- GDT and TSS
+
+struct __attribute__((packed)) Tss {
+    u32 reserved0;
+    u64 rsp[3];
+    u64 reserved1;
+    u64 ist[7];
+    u64 reserved2;
+    u16 reserved3, iomap;
+};
+static_assert(sizeof(Tss) == 104, "TSS layout");
+
+alignas(16) Tss g_tss;
+alignas(16) u64 g_gdt[7];
+struct __attribute__((packed)) DescPtr { u16 limit; u64 base; };
+
+void LoadGdt(u64 rsp0, u64 ist1) {
+    g_tss.rsp[0] = rsp0;
+    g_tss.ist[0] = ist1;
+    g_tss.iomap = sizeof(Tss);   // no I/O bitmap: Ring 3 has no port access
+    g_gdt[0] = 0;
+    g_gdt[1] = 0x00AF9A000000FFFFull;   // 0x08 kernel code 64
+    g_gdt[2] = 0x00CF92000000FFFFull;   // 0x10 kernel data
+    g_gdt[3] = 0x00CFF2000000FFFFull;   // 0x18 user data (0x1b)
+    g_gdt[4] = 0x00AFFA000000FFFFull;   // 0x20 user code 64 (0x23)
+    const u64 base = u64(&g_tss), limit = sizeof(Tss) - 1;
+    g_gdt[5] = (limit & 0xFFFF) | ((base & 0xFFFFFF) << 16) | (0x89ull << 40) | (((base >> 24) & 0xFF) << 56);
+    g_gdt[6] = base >> 32;              // 0x28 TSS, 16 bytes
+    const DescPtr p{sizeof g_gdt - 1, u64(g_gdt)};
+    __asm__ volatile(
+        "lgdt %0\n"
+        "pushq $0x08\n"
+        "leaq 1f(%%rip), %%rax\n"
+        "pushq %%rax\n"
+        "lretq\n"
+        "1: movw $0x10, %%ax\n"
+        "movw %%ax, %%ds\n movw %%ax, %%es\n movw %%ax, %%ss\n"
+        "movw $0x28, %%ax\n ltr %%ax\n"
+        : : "m"(p) : "rax", "memory");
+    kos64_idt_ist(14, 1);   // #PF: a kernel stack overflow hits a guard
+    kos64_idt_ist(8, 1);    // #DF
+}
+
+// ---- probes
+
+struct Probe {
+    const char* name;
+    void (*fn)(void*);
+    void* arg;
+};
+u32 g_failed = 0, g_passed = 0;
+
+void Report(const char* name, bool ok, const char* detail = nullptr) {
+    puts("KOS64: vm probe ");
+    puts(name);
+    puts(": ");
+    if (detail) puts(detail);
+    else {
+        const kos64_fault& f = kos64_last_fault;
+        puts(f.vector == 14 ? "#PF" : f.vector == 13 ? "#GP" : f.vector == 6 ? "#UD" : "vector ");
+        if (f.vector != 14 && f.vector != 13 && f.vector != 6) dec(f.vector);
+        puts(" error ");
+        hex(f.error);
+        if (f.vector == 14) { puts(" CR2 "); hex(f.cr2); }
+        puts((f.cs & 3) ? " (Ring 3)" : " (Ring 0)");
+    }
+    puts(ok ? ": PASS\n" : ": FAIL\n");
+    if (ok) ++g_passed;
+    else ++g_failed;
+}
+
+// Expect a fault: vector, error code (or ~0 for any), CR2 (or ~0 for any)
+void Expect(const char* name, void (*fn)(void*), void* arg, u64 vector, u64 error, u64 cr2, u64 ring = 0) {
+    kos64_last_fault = kos64_fault{~0ull, 0, 0, 0, 0};
+    const int faulted = kos64_probe(fn, arg);
+    if (!faulted) { Report(name, false, "no fault"); return; }
+    const kos64_fault& f = kos64_last_fault;
+    Report(name, f.vector == vector && (error == ~0ull || f.error == error) && (cr2 == ~0ull || f.cr2 == cr2) &&
+                     (f.cs & 3) == ring);
+}
+
+u64 Read(u64 va) { u64 v; __asm__ volatile("movq (%1), %0" : "=r"(v) : "r"(va) : "memory"); return v; }
+void ReadAt(void* p) { (void)Read(u64(p)); }
+void WriteAt(void* p) { __asm__ volatile("movb $0x90, (%0)" : : "r"(p) : "memory"); }
+void CallAt(void* p) { reinterpret_cast<void (*)()>(p)(); }
+
+u8 g_ret_in_data[16] = {0xC3};                     // a "ret" in .data
+const u64 g_rodata_word __attribute__((used)) = 0x4B4F5336;
+
+u64 g_guard = 0;
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Winfinite-recursion"
+__attribute__((noinline)) u64 Deep(u64 n) {
+    volatile u8 pad[256];
+    pad[0] = u8(n);
+    return Deep(n + 1) + pad[0];
+}
+#pragma GCC diagnostic pop
+void Overflow(void*) { (void)Deep(0); }
+void ExecOnStack(void*) {
+    volatile u8 code[16] = {0xC3};
+    CallAt(const_cast<u8*>(code));
+}
+
+// Ring 3: one program, its own space, the kernel half shared supervisor-only
+constexpr u64 kUserCode = 0x400000, kUserData = 0x600000, kUserStack = 0x7FF000;
+struct UserTry { u64 entry, target; };
+void RunUser(void* p) {
+    const UserTry* t = static_cast<const UserTry*>(p);
+    kos64_enter_user(t->entry, kUserStack + vm::kPage - 16, t->target, kUserData);
+}
+
+void UserProbes(u64 kernel_root) {
+    FramePool& pool = *g_pool;
+    const u64 before = pool.in_use;
+    alignas(16) u8 mem[sizeof(vm::Space)];
+    vm::Space& u = *new (mem) vm::Space(pool, pool, g_feat);
+    bool ok = Check("user space", u.Create());
+    if (ok) {
+        ok = Check("share kernel half", u.ShareKernelHalf(*g_kernel)) &&
+             Check("user code", u.MapFresh(kUserCode, vm::kPage, vm::kRead | vm::kExec | vm::kUser)) &&
+             Check("user data", u.MapFresh(kUserData, vm::kPage, vm::kRead | vm::kWrite | vm::kUser)) &&
+             Check("user stack", u.MapFresh(kUserStack, vm::kPage, vm::kRead | vm::kWrite | vm::kUser));
+    }
+    if (!ok) { u.Destroy(); ++g_failed; return; }
+    // The program's code, written through the direct map (never through
+    // its user address: SMAP would rightly refuse that)
+    u8* code = reinterpret_cast<u8*>(vm::kDirectMap + u.Query(kUserCode).pa);
+    for (const char* s = kos64_user_blob; s < kos64_user_blob_end; ++s) *code++ = u8(*s);
+    volatile u64* counter = reinterpret_cast<volatile u64*>(vm::kDirectMap + u.Query(kUserData).pa);
+    const vm::Space::Report rep = u.Audit(Attributed, nullptr);
+    puts("KOS64: vm: user space: ");
+    dec(rep.user_pages);
+    puts(" pages of its own, kernel half shared; audit ");
+    dec(rep.bad);
+    puts(" violations\n");
+    if (rep.bad) ++g_failed;
+
+    auto at = [](const char* entry) { return kUserCode + u64(entry - kos64_user_blob); };
+    const u64 rd = at(kos64_user_read), wr = at(kos64_user_write), jmp = at(kos64_user_jump);
+    set_cr3(u.Root());
+    UserTry t{rd, u64(kos_text_start)};
+    Expect("Ring 3 reads kernel text", RunUser, &t, 14, 0x5, u64(kos_text_start), 3);
+    t = UserTry{rd, 0};
+    Expect("Ring 3 reads page 0", RunUser, &t, 14, 0x4, 0, 3);
+    t = UserTry{rd, vm::kDirectMap + 0x100000};
+    Expect("Ring 3 reads the direct map", RunUser, &t, 14, 0x5, vm::kDirectMap + 0x100000, 3);
+    if (g_lapic) {
+        t = UserTry{rd, g_lapic};
+        Expect("Ring 3 reads MMIO (local APIC)", RunUser, &t, 14, 0x5, g_lapic, 3);
+    }
+    // The CPU raises #GP. QEMU 8.2's TCG walks the tables instead (PML4 slot
+    // 256, supervisor) and raises #PF with that CR2: no access either way.
+    t = UserTry{rd, 0x0000800000000000ull};
+    kos64_last_fault = kos64_fault{~0ull, 0, 0, 0, 0};
+    {
+        const int hit = kos64_probe(RunUser, &t);
+        const kos64_fault& f = kos64_last_fault;
+        const bool gp = f.vector == 13 && f.error == 0, tcg = f.vector == 14 && f.cr2 == 0x0000800000000000ull && (f.error & 4);
+        Report("Ring 3 non-canonical read", hit && (f.cs & 3) == 3 && (gp || tcg),
+               gp ? nullptr : tcg ? "#PF with the non-canonical CR2 (QEMU TCG; the CPU raises #GP)" : nullptr);
+    }
+    t = UserTry{wr, kUserCode};
+    Expect("Ring 3 writes its own code (RX)", RunUser, &t, 14, 0x7, kUserCode, 3);
+    t = UserTry{jmp, u64(kos_text_start)};
+    // the I/D bit is reported only with NX or SMEP on
+    Expect("Ring 3 jumps into kernel text", RunUser, &t, 14, (g_feat.nx || g_feat.smep) ? 0x15 : 0x5, u64(kos_text_start), 3);
+    t = UserTry{jmp, kUserData};
+    if (g_feat.nx) Expect("Ring 3 executes its data (NX)", RunUser, &t, 14, 0x15, kUserData, 3);
+    const u64 tries = g_lapic ? 8 : 7;
+    Report("Ring 3 uses its own pages", *counter == tries - (g_feat.nx ? 0 : 1), *counter ? "data page counter matches" : "counter 0");
+
+    // Ring 0 against user pages: SMAP / SMEP, only when the CPU has them
+    if (g_feat.smap) {
+        Expect("Ring 0 reads a user page (SMAP)", ReadAt, reinterpret_cast<void*>(kUserData), 14, 0x1, kUserData);
+    } else {
+        puts("KOS64: vm probe Ring 0 reads a user page: SMAP not on this CPU, not claimed\n");
+    }
+    if (g_feat.smep) {
+        Expect("Ring 0 executes a user page (SMEP)", CallAt, reinterpret_cast<void*>(kUserCode), 14, 0x11, kUserCode);
+    } else {
+        puts("KOS64: vm probe Ring 0 executes a user page: SMEP not on this CPU, not claimed\n");
+    }
+    set_cr3(kernel_root);
+
+    u.Destroy();
+    puts("KOS64: vm: user space destroyed: frames in use ");
+    dec(pool.in_use);
+    puts(pool.in_use == before ? ", as before it: no leaks\n" : ", not as before it: leaked\n");
+    if (pool.in_use != before) ++g_failed;
+}
+
+void Probes(u64 kernel_root) {
+    Expect("Ring 0 reads page 0", ReadAt, nullptr, 14, 0x0, 0);
+    Expect("Ring 0 reads the old identity map", ReadAt, reinterpret_cast<void*>(0x100000), 14, 0x0, 0x100000);
+    Expect("Ring 0 writes kernel text (WP)", WriteAt, reinterpret_cast<void*>(kos_text_start), 14, 0x3, u64(kos_text_start));
+    Expect("Ring 0 writes kernel rodata (WP)", WriteAt, const_cast<u64*>(&g_rodata_word), 14, 0x3, u64(&g_rodata_word));
+    const u64 text_alias = vm::kDirectMap + u64(kos_text_start) - kKernelVma;
+    const u64 rodata_alias = vm::kDirectMap + u64(&g_rodata_word) - kKernelVma;
+    Expect("Ring 0 writes kernel text direct alias (WP)", WriteAt, reinterpret_cast<void*>(text_alias), 14, 0x3, text_alias);
+    Expect("Ring 0 writes kernel rodata direct alias (WP)", WriteAt, reinterpret_cast<void*>(rodata_alias), 14, 0x3, rodata_alias);
+    if (g_feat.nx) {
+        Expect("Ring 0 executes kernel data (NX)", CallAt, g_ret_in_data, 14, 0x11, u64(g_ret_in_data));
+        Expect("Ring 0 executes its stack (NX)", ExecOnStack, nullptr, 14, 0x11, ~0ull);
+        Expect("Ring 0 executes the direct map (NX)", CallAt, reinterpret_cast<void*>(vm::kDirectMap + u64(g_ret_in_data) - kKernelVma),
+               14, 0x11, vm::kDirectMap + u64(g_ret_in_data) - kKernelVma);
+    } else {
+        Report("Ring 0 executes kernel data", kos64_probe(CallAt, g_ret_in_data) == 0, "no NX on this CPU: it runs, as reported");
+    }
+    Expect("Ring 0 non-canonical read", ReadAt, reinterpret_cast<void*>(0x0000800000000000ull), 13, 0, ~0ull);
+    Expect("Ring 0 reads the MMIO window's guard", ReadAt, reinterpret_cast<void*>(vm::kMmioBase + 0x1000), 14, 0x0, vm::kMmioBase + 0x1000);
+    kos64_last_fault = kos64_fault{~0ull, 0, 0, 0, 0};
+    const int hit = kos64_probe(Overflow, nullptr);
+    const kos64_fault& f = kos64_last_fault;
+    Report("kernel stack overflow hits its guard", hit && f.vector == 14 && f.cr2 >= g_guard && f.cr2 < g_guard + vm::kPage);
+
+    if (g_lapic) {
+        const u32 version = *reinterpret_cast<volatile u32*>(g_lapic + 0x30);
+        puts("KOS64: vm: local APIC version ");
+        hex(version & 0xFF);
+        puts(", ");
+        dec(((version >> 16) & 0xFF) + 1);
+        puts(" LVT entries (read through the MMIO window)\n");
+    }
+    if (g_fb) {
+        const BootInfo& b = kos64_boot_record();
+        volatile u32* px = reinterpret_cast<volatile u32*>(g_fb);
+        const u32 rows = b.framebuffer.height < 8 ? b.framebuffer.height : 8;
+        for (u32 y = 0; y < rows; ++y)
+            for (u32 x = 0; x < b.framebuffer.width; ++x)
+                px[y * (b.framebuffer.pitch / 4) + x] = 0x00204080u + (x & 0xFF);
+        const bool back = px[0] == 0x00204080u && px[b.framebuffer.width - 1] == 0x00204080u + ((b.framebuffer.width - 1) & 0xFF);
+        Report("framebuffer drawn and read back", back, back ? "8 rows through the MMIO window" : "wrong pixels");
+    }
+    UserProbes(kernel_root);
+}
+
+struct Continue { const char* cmdline; u64 root; };
+
+void OnNewStack(void* p) {
+    const Continue* c = static_cast<const Continue*>(p);
+    Probes(c->root);
+    if (g_failed) {
+        puts("KOS64: error: vm: ");
+        dec(g_failed);
+        puts(" probes failed\n");
+        return;
+    }
+    puts("KOS64: vm: all ");
+    dec(g_passed);
+    puts(" probes passed\n");
+    kos64_after_vm(c->cmdline);
+}
+
+}  // namespace
+
+extern "C" void kos64_vm_start(const char* cmdline) {
+    u32 a, b, c, d;
+    cpuid(0x80000001, 0, a, b, c, d);
+    g_feat.nx = d & (1u << 20);
+    cpuid(1, 0, a, b, c, d);
+    g_feat.global = d & (1u << 13);
+    cpuid(0, 0, a, b, c, d);
+    if (a >= 7) {
+        cpuid(7, 0, a, b, c, d);
+        g_feat.smep = b & (1u << 7);
+        g_feat.smap = b & (1u << 20);
+    }
+    if (g_feat.nx) wrmsr(0xC0000080, rdmsr(0xC0000080) | (1ull << 11));   // EFER.NXE: before any NX bit
+    puts("KOS64: vm: NX ");
+    puts(g_feat.nx ? "yes" : "no");
+    puts(", global pages ");
+    puts(g_feat.global ? "yes" : "no");
+    puts(", SMEP ");
+    puts(g_feat.smep ? "yes" : "no");
+    puts(", SMAP ");
+    puts(g_feat.smap ? "yes" : "no");
+    puts("\n");
+
+    g_pool = new (g_pool_mem) FramePool();
+    g_pool->early.Init(kos64_boot_record(), kEarlyLimit);
+    g_kernel = new (g_space_mem) vm::Space(*g_pool, *g_pool, g_feat);
+    g_mmio = new (g_mmio_mem) vm::MmioWindow(*g_kernel);
+    if (!Check("kernel space", g_kernel->Create()) || !MapImage() || !MapDirect() || !MapDevices()) return;
+
+    vm::StackArea stacks(*g_kernel);
+    u64 ist_guard = 0, entry_guard = 0;
+    const u64 top = stacks.Alloc(8, &g_guard), ist1 = stacks.Alloc(4, &ist_guard), rsp0 = stacks.Alloc(4, &entry_guard);
+    if (!top || !ist1 || !rsp0) { Check("kernel stacks", vm::Error::NoMemory); return; }
+    puts("KOS64: vm: stacks above guard pages: kernel ");
+    hex(top);
+    puts(" (guard ");
+    hex(g_guard);
+    puts("), IST1 ");
+    hex(ist1);
+    puts(", Ring 0 entry ");
+    hex(rsp0);
+    puts("\n");
+
+    const vm::Space::Report rep = g_kernel->Audit(Attributed, nullptr);
+    puts("KOS64: vm: audit of the kernel space: ");
+    dec(rep.kernel_pages);
+    puts(" kernel leaves (");
+    dec(rep.large_pages);
+    puts(" of 2 MiB), ");
+    dec(rep.user_pages);
+    puts(" user pages, ");
+    dec(rep.bad);
+    puts(" violations\n");
+    if (rep.bad || rep.user_pages) {
+        puts("KOS64: error: vm: the kernel space breaks a rule at ");
+        hex(rep.first_bad);
+        puts(": ");
+        puts(rep.why ? rep.why : "user pages present");
+        puts("\n");
+        return;
+    }
+
+    const u64 old = cr3();
+    set_cr0(cr0() | (1ull << 16));                           // WP: read-only means read-only in Ring 0 too
+    set_cr3(g_kernel->Root());
+    g_pool->offset = vm::kDirectMap;                         // the boot identity map is gone
+    u64 flags = cr4();
+    if (g_feat.global) flags |= 1ull << 7;                   // PGE
+    if (g_feat.smep) flags |= 1ull << 20;
+    if (g_feat.smap) flags |= 1ull << 21;
+    set_cr4(flags);
+    LoadGdt(rsp0, ist1);
+    puts("KOS64: vm: address space loaded: CR3 ");
+    hex(g_kernel->Root());
+    puts(" (boot tables at ");
+    hex(old & vm::kAddr);
+    puts(" dropped), low half empty, ");
+    dec(g_kernel->Tables());
+    puts(" page tables, ");
+    dec(g_pool->in_use);
+    puts(" frames in use\n");
+
+    Continue cont{cmdline, g_kernel->Root()};
+    kos64_call_on_stack(top, OnNewStack, &cont);
+}

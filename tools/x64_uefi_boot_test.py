@@ -15,6 +15,9 @@ with OVMF (no CSM) from pflash, the disk as the only drive, serial on a file:
   BIOS          the same disk under SeaBIOS never reaches the kernel: it has
                 no BIOS boot code, so a pass above came through UEFI.
 
+Each UEFI boot also runs the virtual memory probes of #383 and draws on the
+GOP framebuffer through the kernel's MMIO window.
+
 Secure Boot is not claimed: the image is unsigned and the OVMF build used
 has no enrolled keys; the kernel reports it as not verified.
 
@@ -109,8 +112,19 @@ def uefi_boot(text: str) -> str:
     assert fb and int(fb.group(2)) >= 640 and int(fb.group(4)) == 32, f"no GOP framebuffer\n{text[-1200:]}"
     assert ACPI.search(text), f"no ACPI RSDP 2.0 from the loader\n{text[-1200:]}"
     assert ", none reserved" in text, f"early frames not checked\n{text[-1200:]}"
+    # #383: the kernel's own space, every probe, and the GOP framebuffer
+    # drawn through the MMIO window
+    assert ": FAIL" not in text and "low half empty" in text, f"vm\n{text[-1500:]}"
+    assert "KOS64: vm probe framebuffer drawn and read back: 8 rows through the MMIO window: PASS" in text, \
+        f"framebuffer not drawn\n{text[-1500:]}"
+    for alias in ("text", "rodata"):
+        prefix = f"KOS64: vm probe Ring 0 writes kernel {alias} direct alias (WP): #PF error 0x3 CR2 "
+        assert any(line.startswith(prefix) and line.endswith(": PASS") for line in text.splitlines()), \
+            f"kernel {alias} physical alias was not tested\n{text[-1500:]}"
+    probes = re.search(r"KOS64: vm: all (\d+) probes passed", text)
+    assert probes, f"vm probes did not all pass\n{text[-1500:]}"
     return (f"{info.group(2)} MiB usable, EFI map {fw.group(2)} descriptors, "
-            f"framebuffer {fb.group(2)}x{fb.group(3)}")
+            f"framebuffer {fb.group(2)}x{fb.group(3)} drawn, {probes.group(1)} vm probes")
 
 
 def main() -> int:

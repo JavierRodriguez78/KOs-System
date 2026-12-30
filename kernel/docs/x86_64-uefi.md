@@ -105,8 +105,8 @@ same blocks.
   build used has no enrolled keys, and the kernel does not read the
   `SecureBoot` variable (Boot Services are gone, runtime services are not
   used). It reports `not verified`, as #330 does.
-- The framebuffer is reported, not drawn on: GOP places it above the 1 GiB
-  identity map (0x80000000 in QEMU). Mapping it is the virtual memory of #383.
+- The framebuffer is mapped in the kernel's MMIO window and drawn on since
+  #383 ([x86_64-vm.md](x86_64-vm.md)).
 - The boot information must lie in the first 1 GiB (GRUB puts it low; checked
   with 256 MiB and 2 GiB).
 - Only x86-64 UEFI (`BOOTX64.EFI`); no 32-bit UEFI (`BOOTIA32.EFI`).
