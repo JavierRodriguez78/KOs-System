@@ -24,6 +24,7 @@ constexpr uint8_t kIrqBase = 0x20, kIrqCount = 16;
 constexpr uint8_t kPitVector = kIrqBase + 0;
 constexpr uint8_t kLapicTimerVector = 0x40;
 constexpr uint8_t kSpuriousVector = 0xFF;
+constexpr uint8_t kSyscallVector = 0x83;    // the only gate Ring 3 may use (#385)
 constexpr uint32_t kTickHz = 100;
 constexpr uint32_t kPitHz = 1193182;
 
@@ -41,7 +42,7 @@ inline bool HasErrorCode(uint32_t v) {
     return v == 8 || (v >= 10 && v <= 14) || v == 17 || v == 21 || v == 29 || v == 30;
 }
 
-enum class Route : uint8_t { Irq, LapicTimer, Spurious, UserFault, KernelFault, Fatal, Unexpected };
+enum class Route : uint8_t { Irq, LapicTimer, Spurious, UserFault, KernelFault, Fatal, Unexpected, Syscall };
 
 // Exceptions a program can cause by itself (i386: IsTaskException)
 inline bool IsTaskException(uint64_t v) {
@@ -63,6 +64,7 @@ inline Route Classify(uint64_t vector, uint64_t cs) {
     if (vector >= kIrqBase && vector < kIrqBase + kIrqCount) return Route::Irq;
     if (vector == kLapicTimerVector) return Route::LapicTimer;
     if (vector == kSpuriousVector) return Route::Spurious;
+    if (vector == kSyscallVector && (cs & 3) == 3) return Route::Syscall;   // from Ring 0: a bug
     return Route::Unexpected;
 }
 inline const char* RouteName(Route r) {
@@ -74,6 +76,7 @@ inline const char* RouteName(Route r) {
     case Route::KernelFault: return "kernel fault";
     case Route::Fatal: return "fatal";
     case Route::Unexpected: return "unexpected";
+    case Route::Syscall: return "system call";
     }
     return "?";
 }

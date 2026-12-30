@@ -71,6 +71,8 @@ const char* kos64_boot_info(uint32_t magic, uint32_t info);
 /* vm64.cpp: the kernel's address space; calls back kos64_after_vm on the
  * new, guarded stack. Returns only on failure. */
 void kos64_vm_start(const char* cmdline);
+/* process64.cpp (#385): init and every process it starts, to the last one */
+int kos64_processes_run(const char* cmdline);
 
 static int has_word(const char* s, const char* w) {
     const size_t n = strlen(w);
@@ -137,6 +139,10 @@ void kos64_after_vm(const char* cmdline) {
         uint64_t v;   /* the low half is empty once the kernel's space is loaded */
         __asm__ volatile("movq (%1), %0" : "=r"(v) : "r"(0x40000000ull) : "memory");
         (void)v;
+    }
+    if (!kos64_processes_run(cmdline)) {
+        kos64_puts("KOS64: halted\n");
+        for (;;) __asm__ volatile("cli; hlt");
     }
     kos64_puts("KOS64: kernel ready (long mode); halting\n");
     for (;;) __asm__ volatile("sti; hlt");   /* idle: the clock keeps running */

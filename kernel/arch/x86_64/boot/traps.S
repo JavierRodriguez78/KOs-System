@@ -3,10 +3,11 @@
  * Every stub leaves the same frame (kos::x64irq::Frame): the 15 general
  * registers, vector, error code (0 when the CPU pushes none), then the CPU's
  * RIP, CS, RFLAGS, RSP, SS. kos64_interrupt (interrupts64.cpp) routes it:
- * IRQ, timer, a Ring 3 fault (ends the program) or a kernel fault (panic,
- * never returns). It may rewrite the CPU part of the frame (a probe or a
- * user program ending resumes in the kernel), so the return is always
- * through the frame: registers back, iretq.
+ * IRQ, timer, a system call, a Ring 3 fault (ends the program) or a kernel
+ * fault (panic, never returns). It may rewrite the CPU part of the frame (a
+ * probe or a user program ending resumes in the kernel) and it returns the
+ * frame to resume, another process's after a switch (#385), so the return
+ * is always through a frame: registers back, iretq.
  */
     .section .text
     .code64
@@ -51,12 +52,12 @@ kos64_isr_common:
     pushq %r13
     pushq %r14
     pushq %r15
-    cld
+    pushq $0x2                      /* RFLAGS = 2: DF off, and AC off: Ring 3 may */
+    popfq                           /* set AC, which would turn SMAP off in here */
     movq %rsp, %rdi                 /* Frame* */
-    movq %rsp, %rbx                 /* callee-saved: the frame across the call */
     andq $-16, %rsp                 /* the C handler expects an aligned stack */
     call kos64_interrupt
-    movq %rbx, %rsp
+    movq %rax, %rsp                 /* the frame to resume: this one or another (#385) */
     popq %r15
     popq %r14
     popq %r13

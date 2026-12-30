@@ -15,8 +15,9 @@ with OVMF (no CSM) from pflash, the disk as the only drive, serial on a file:
   BIOS          the same disk under SeaBIOS never reaches the kernel: it has
                 no BIOS boot code, so a pass above came through UEFI.
 
-Each UEFI boot also runs the virtual memory probes of #383 and draws on the
-GOP framebuffer through the kernel's MMIO window.
+Each UEFI boot also runs the virtual memory probes of #383, draws on the
+GOP framebuffer through the kernel's MMIO window, and runs init and its
+processes in Ring 3 (#385).
 
 Secure Boot is not claimed: the image is unsigned and the OVMF build used
 has no enrolled keys; the kernel reports it as not verified.
@@ -125,8 +126,18 @@ def uefi_boot(text: str) -> str:
             "KOS64: user program: 10 timer interrupts taken in Ring 3",
             "KOS64: user program ended by its fault: space destroyed, every frame back",
             "KOS64: timer: still advancing after the program")
+    # #385: init and its children in Ring 3, every check, all reaped (a
+    # self-test panic before them ends the boot earlier)
+    if "KOS64: self-test:" not in text:
+        processes_ran(text)
     return (f"{info.group(2)} MiB usable, EFI map {fw.group(2)} descriptors, "
             f"framebuffer {fb.group(2)}x{fb.group(3)} drawn, {probes.group(1)} vm probes")
+
+
+def processes_ran(text: str) -> None:
+    ordered(text, "init: pid 1 in Ring 3, x86-64 ABI version 1", "init: 38 checks passed, 0 failed",
+            "KOS64: processes: init ended: exit code 0")
+    assert "as before: no leaks" in text.split("KOS64: processes: init ended")[1], f"processes\n{text[-1500:]}"
 
 
 def main() -> int:

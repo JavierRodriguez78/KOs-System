@@ -45,7 +45,8 @@ static void routes() {
     assert(users == sizeof task / sizeof *task);
     for (unsigned v = 0x20; v < 0x30; ++v) assert(x::Classify(v, k) == Route::Irq && x::Classify(v, u) == Route::Irq);
     assert(x::Classify(0x40, u) == Route::LapicTimer && x::Classify(0xFF, k) == Route::Spurious);
-    assert(x::Classify(0x30, k) == Route::Unexpected && x::Classify(0x83, u) == Route::Unexpected);
+    assert(x::Classify(0x30, k) == Route::Unexpected && x::Classify(0x80, u) == Route::Unexpected);
+    assert(x::Classify(0x83, u) == Route::Syscall && x::Classify(0x83, k) == Route::Unexpected);   // #385
     // only the ring bits count
     assert(x::Classify(14, 0x1b) == Route::UserFault && x::Classify(14, 0x10) == Route::KernelFault);
     printf("routes: Ring 3 task faults apart, Ring 0 faults and NMI/#DF/#MC to panic: PASS\n");

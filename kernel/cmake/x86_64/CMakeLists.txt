@@ -38,7 +38,35 @@ set(KOS_X64_ARCH_SOURCES
     ${KOS_X64_DIR}/boot_info64.cpp
     ${KOS_X64_DIR}/vm64.cpp
     ${KOS_X64_DIR}/interrupts64.cpp
+    ${KOS_X64_DIR}/process64.cpp
+    ${KOS_X64_DIR}/user/user_image.S
 )
+
+# The built-in Ring 3 image (#385): selftest64.c for Ring 3 (SSE allowed in
+# the CPU, never used by the compiler: -mgeneral-regs-only), linked at
+# 0x400000 by user64.ld, flattened, then included by user/user_image.S.
+set(KOS_X64_USER_OUT "${KOS_X64_OUT}/user")
+set(KOS_X64_USER_BIN "${KOS_X64_USER_OUT}/selftest64.bin")
+find_program(KOS_OBJCOPY NAMES objcopy ${CMAKE_OBJCOPY})
+set(KOS_X64_USER_CFLAGS -m64 -O2 -std=gnu11 -ffreestanding -fno-builtin -nostdlib -fno-pic -fno-pie
+    -fno-stack-protector -fno-asynchronous-unwind-tables -mno-red-zone -mgeneral-regs-only
+    -Wall -Wextra -Werror -I${KOS_INCLUDE_DIR})
+set(KOS_X64_USER_SRC "${KOS_X64_DIR}/user/selftest64.c")
+set(KOS_X64_USER_LD "${KOS_X64_DIR}/user/user64.ld")
+add_custom_command(
+    OUTPUT ${KOS_X64_USER_BIN}
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${KOS_X64_USER_OUT}
+    COMMAND ${CMAKE_C_COMPILER} ${KOS_X64_USER_CFLAGS} -c ${KOS_X64_USER_SRC} -o ${KOS_X64_USER_OUT}/selftest64.o
+    COMMAND "${CMAKE_LINKER}" -m elf_x86_64 -nostdlib -static --build-id=none -z max-page-size=0x1000
+            -T ${KOS_X64_USER_LD} -o ${KOS_X64_USER_OUT}/selftest64.elf ${KOS_X64_USER_OUT}/selftest64.o
+    COMMAND ${KOS_OBJCOPY} -O binary ${KOS_X64_USER_OUT}/selftest64.elf ${KOS_X64_USER_BIN}
+    DEPENDS ${KOS_X64_USER_SRC} ${KOS_X64_USER_LD} ${KOS_INCLUDE_DIR}/kos/user_syscall64.h
+            ${KOS_INCLUDE_DIR}/kos/user_image64.h
+    COMMENT "Building the x86-64 Ring 3 self-test image"
+    VERBATIM)
+set_source_files_properties(${KOS_X64_DIR}/user/user_image.S PROPERTIES
+    OBJECT_DEPENDS ${KOS_X64_USER_BIN}
+    COMPILE_OPTIONS "-Wa,-I,${KOS_X64_USER_OUT}")
 
 add_library(kernel64_objs OBJECT ${KOS_X64_ARCH_SOURCES} ${KOS_X64_COMMON_SOURCES})
 target_compile_options(kernel64_objs PRIVATE
@@ -141,6 +169,15 @@ add_custom_target(interrupts64_tests
             -fsanitize=address,undefined -fno-sanitize-recover=all -I${KOS_INCLUDE_DIR}
             ${KOS_ROOT_DIR}/tests/interrupts/test_x64_interrupts.cpp -o ${CMAKE_BINARY_DIR}/interrupts64_test
     COMMAND ${CMAKE_BINARY_DIR}/interrupts64_test
+    VERBATIM)
+
+# The process decisions' host tests (#385): table, Ring 3 frames, user
+# copies, the syscall ABI
+add_custom_target(process64_tests
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ci_compile.py" c++ -std=c++17 -O1 -g -Wall -Wextra -Werror
+            -fsanitize=address,undefined -fno-sanitize-recover=all -I${KOS_INCLUDE_DIR}
+            ${KOS_ROOT_DIR}/tests/process/test_x64_process.cpp -o ${CMAKE_BINARY_DIR}/process64_test
+    COMMAND ${CMAKE_BINARY_DIR}/process64_test
     VERBATIM)
 
 # Boots the kernel in QEMU x86-64: long mode verified, exceptions diagnosed,
