@@ -1660,7 +1660,7 @@ add_custom_target(time_tests
     VERBATIM)
 # Host tests of SMBIOS discovery (#328), decoding (#329), firmware (#330), disks (#332)
 # the Ring 3 view with its redaction (#333), System Info's Hardware tab with the clipboard (#334)
-# and lshw's text and JSON (#335).
+# and lshw's text and JSON (#335); the coherence matrix of all of them (#336).
 add_custom_target(hwinfo_tests
     COMMAND ${KOS_HOST_COMPILE} c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/hwinfo/test_smbios.cpp
             -o ${CMAKE_BINARY_DIR}/smbios_test
@@ -1683,6 +1683,9 @@ add_custom_target(hwinfo_tests
     COMMAND ${KOS_HOST_COMPILE} c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/hwinfo/test_lshw_report.cpp
             -o ${CMAKE_BINARY_DIR}/lshw_report_test
     COMMAND ${CMAKE_BINARY_DIR}/lshw_report_test
+    COMMAND ${KOS_HOST_COMPILE} c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/hwinfo/test_inventory_matrix.cpp
+            -o ${CMAKE_BINARY_DIR}/inventory_matrix_test
+    COMMAND ${CMAKE_BINARY_DIR}/inventory_matrix_test
     COMMENT "Building and running the hardware inventory host tests"
     VERBATIM)
 add_custom_target(net_tests
@@ -2355,6 +2358,11 @@ add_custom_target(hwinfo-tab-test
 add_custom_target(hwinfo-pci-test
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/hwinfo_pci_test.py" "${ISO_OUT}"
     DEPENDS iso USES_TERMINAL VERBATIM)
+# The whole hardware inventory validation matrix: host tests and every QEMU
+# scenario above, one report in build/hwinfo-matrix (#336)
+add_custom_target(hwinfo-matrix
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/hwinfo_matrix.py" --build "${CMAKE_BINARY_DIR}"
+    DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 
 add_custom_target(ring3-kcurses-top-test
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_kcurses_top_test.py" "${ISO_OUT}" "${KOS_SEED}"
