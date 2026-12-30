@@ -896,3 +896,10 @@ both PCI bridge fixture cases passed at 1 and 4 vCPU (8/8). The
 protected reports asserted the presence of the bounded conflict
 diagnostic and continued to deny native authority. This is virtual
 evidence only; no physical BAR extent or translation has been certified.
+
+Revalidation (2026-12-30, merged base `a8b7889e`, after #612):
+host ASan/UBSan, ISO/FAT32 and ELF32 architecture check passed.
+Protected GPU text/foreign/graphics (6/6), PCI bridge fixtures (2/2)
+and CPUload regression matrix (9/9, including 16 workers at four vCPU)
+all passed under QEMU TCG. The native authority boundary remains
+unchanged; no physical resource acceptance is claimed.
