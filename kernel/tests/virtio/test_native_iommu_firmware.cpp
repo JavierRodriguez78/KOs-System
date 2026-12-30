@@ -1,10 +1,15 @@
 #include <drivers/gpu/native_iommu_firmware.hpp>
+#include <drivers/gpu/native_iommu_requester.hpp>
+#include "test_native_iommu_amd_requester.hpp"
+#include <cstdlib>
 #include "test_native_pci_mcfg.hpp"
 #include <cassert>
 #include <cstdio>
 #include <cstring>
 #include <vector>
 #include <fstream>
+#include <algorithm>
+#include <initializer_list>
 namespace iommu = kos::drivers::gpu::iommu_firmware;
 using namespace iommu;
 namespace {
@@ -60,9 +65,74 @@ Memory fixture(bool x,bool intel,bool amd) {
     }
     fix(root,9,root.size());m.spans.push_back({0x1000,root});return m;
 }
+std::vector<uint8_t> drhd(uint64_t addr,bool all,uint16_t segment,std::vector<uint8_t> scope={}) {
+    std::vector<uint8_t> v(16+scope.size());put(v,2,v.size(),2);
+    v[4]=all?1:0;put(v,6,segment,2);put(v,8,addr,8);
+    std::copy(scope.begin(),scope.end(),v.begin()+16);return v;
+}
+std::vector<uint8_t> rmrr(uint64_t first,uint64_t last,std::vector<uint8_t> scope) {
+    std::vector<uint8_t> v(24+scope.size());put(v,0,1,2);put(v,2,v.size(),2);
+    put(v,8,first,8);put(v,16,last,8);
+    std::copy(scope.begin(),scope.end(),v.begin()+24);return v;
+}
+std::vector<uint8_t> scope(uint8_t kind,uint8_t bus,std::vector<uint8_t> path) {
+    std::vector<uint8_t> v(6+path.size());v[0]=kind;v[1]=uint8_t(v.size());v[5]=bus;
+    std::copy(path.begin(),path.end(),v.begin()+6);return v;
+}
+void requester_tests() {
+    namespace pci=kos::drivers::gpu::native_pci;
+    pci::BridgeTable bridges;
+    bridges.Add({0,5,0,1,2,true,{},{}});
+    bridges.Add({1,3,0,2,2,true,{},{}});
+    pci::Device d{};d.bus=2;d.slot=4;d.function=1;
+    const auto exact=scope(1,0,{5,0,3,0,4,1});
+    const auto other=scope(1,0,{5,0,3,0,4,0});
+    const auto subtree=scope(2,0,{5,0});
+    const auto unknown=scope(1,0,{8,0,4,1});
+    auto explicit_unit=drhd(0xfed90000,false,0,exact);
+    auto fallback=drhd(0xfed91000,true,0);
+    auto reserved=rmrr(0x200000,0x20ffff,exact);
+    auto wide=rmrr(0x100000000ull,0x100000fffULL,subtree);
+    DmarSnapshot snap{};
+    Result result{};result.state=State::Advertised;result.dmar=true;
+    auto inspect=[&](std::initializer_list<std::vector<uint8_t>> records,const pci::BridgeTable& topology) {
+        auto t=table("DMAR",48);t[36]=47;
+        for(const auto& record:records) t.insert(t.end(),record.begin(),record.end());
+        put(t,4,t.size(),4);fix(t,9,t.size());
+        snap.length=t.size();std::memcpy(snap.bytes,t.data(),t.size());
+        return Requester(result,snap,topology,d);
+    };
+    auto r=inspect({fallback,explicit_unit,reserved,wide},bridges);
+    assert(r.state==RequesterState::Explicit && r.reserved==2 && r.above4g==1);
+    r=inspect({drhd(0xfed90000,false,0,subtree)},bridges);
+    assert(r.state==RequesterState::Explicit && !r.reserved);
+    r=inspect({drhd(0xfed90000,false,0,other),fallback,reserved},bridges);
+    assert(r.state==RequesterState::IncludeAll && r.reserved==1);
+    r=inspect({drhd(0xfed90000,false,0,other)},bridges);
+    assert(r.state==RequesterState::Unassigned);
+    r=inspect({explicit_unit,drhd(0xfed91000,false,0,subtree)},bridges);
+    assert(r.state==RequesterState::Ambiguous);
+    assert(inspect({fallback,drhd(0xfed92000,true,0)},bridges).state==RequesterState::Ambiguous);
+    assert(inspect({explicit_unit,explicit_unit},bridges).state==RequesterState::Ambiguous);
+    assert(inspect({fallback,drhd(0xfed90000,false,0,unknown)},bridges).state==RequesterState::Incomplete);
+    assert(inspect({drhd(0xfed92000,true,1),explicit_unit},bridges).state==RequesterState::Explicit);
+    assert(inspect({drhd(0xfed93000,true,1)},bridges).state==RequesterState::Unassigned);
+    assert(inspect({fallback,rmrr(0x200001,0x20ffff,exact)},bridges).state==RequesterState::Incomplete);
+    assert(inspect({drhd(0xfed92000,true,0,exact)},bridges).state==RequesterState::Incomplete);
+    assert(inspect({fallback,rmrr(0x200000,0x20ffff,other)},bridges).reserved==0);
+    auto bad=bridges;bad.Reject();
+    assert(inspect({fallback},bad).state==RequesterState::Incomplete);
+    bad=bridges;bad.Add({0,6,0,1,2,true,{},{}});
+    assert(inspect({fallback},bad).state==RequesterState::Incomplete);
+    r=inspect({explicit_unit},bridges);assert(r.state==RequesterState::Explicit);
+    snap.bytes[9]^=1;assert(Requester(result,snap,bridges,d).state==RequesterState::Incomplete);
+    result.ivrs=true;assert(Requester(result,snap,bridges,d).state==RequesterState::Unsupported);
+    result.state=State::Incomplete;assert(Requester(result,snap,bridges,d).state==RequesterState::Unavailable);
+    std::puts("DMAR requester: endpoint, nested bridge, include-all precedence, RMRR, ambiguous/incomplete routing PASS");
+}
 }
 int main(int argc,char** argv) {
-    if(argc==3) {
+    if(argc==4) {
         // Read a bounded snapshot of tables supplied by an isolated QEMU
         // BIOS. The host runner never supplies remapping-register memory.
         std::ifstream in(argv[1],std::ios::binary);
@@ -80,13 +150,25 @@ int main(int argc,char** argv) {
             m.spans.push_back({address,v});
         }
         uint8_t buffer[MaxTable];
-        const auto out=Discover(m,r,buffer,sizeof buffer);
+        DmarSnapshot saved_dmar{};
+        IvrsSnapshot saved_ivrs{};
+        const auto out=Discover(m,r,buffer,sizeof buffer,&saved_dmar,&saved_ivrs);
         std::printf("QEMU %s ACPI: %s DMAR=%u IVRS=%u, not isolation authority\n",
             argv[2],Name(out.state),unsigned(out.intel_units),unsigned(out.amd_units));
         bool intel=std::strcmp(argv[2],"intel")==0, amd=std::strcmp(argv[2],"amd")==0;
         assert(out.state==State::Advertised);
+        assert((intel && saved_dmar.length>=48 && Sum0(saved_dmar.bytes,saved_dmar.length)) || (amd && !saved_dmar.length));
         assert((intel && out.dmar && out.intel_units && !out.ivrs) ||
                (amd && out.ivrs && out.amd_units && !out.dmar));
+        if(amd) {
+            assert(saved_ivrs.length>=48 && Sum0(saved_ivrs.bytes,saved_ivrs.length));
+            const auto rid=std::strtoul(argv[3],nullptr,10);assert(rid<=0xffff && !(rid>>8));
+            kos::drivers::gpu::native_pci::Device d{};d.slot=uint8_t((rid>>3)&31);d.function=uint8_t(rid&7);
+            const auto match=AmdRequester(out,saved_ivrs,{},d);
+            std::printf("QEMU AMD VGA requester: %s IVMD=%u; not authority\n",
+                AmdRequesterName(match.state),unsigned(match.reserved));
+            assert(match.state==AmdRequesterState::Explicit || match.state==AmdRequesterState::All);
+        } else assert(!saved_ivrs.length);
         const auto ecam=kos::drivers::gpu::native_mcfg::Discover(m,r,buffer,sizeof buffer);
         assert(ecam.state==State::Advertised && ecam.count>=1);
         assert(ecam.Bus(0,0)==kos::drivers::gpu::native_mcfg::BusState::Listed);
@@ -97,6 +179,8 @@ int main(int argc,char** argv) {
         return 0;
     }
     assert(argc==1);
+    requester_tests();
+    ivrs_tests::Run();
     mcfg_tests::Run();
     uint8_t scratch[MaxTable];
     auto old=handoff(rsdp(false),false), newer=handoff(rsdp(true),true);
@@ -108,12 +192,14 @@ int main(int argc,char** argv) {
     assert(Handoff(malformed.data(),malformed.size()).state==State::Invalid);
     auto r=Handoff(newer.data(),newer.size());
     auto m=fixture(true,true,false);
-    auto info=Discover(m,r,scratch,sizeof scratch);
+    DmarSnapshot snap{};
+    auto info=Discover(m,r,scratch,sizeof scratch,&snap);
+    assert(snap.length==64 && Sum0(snap.bytes,snap.length));
     assert(info.state==State::Advertised && info.dmar && info.intel_units==1 && !info.ivrs);
     m=fixture(false,false,true);
     info=Discover(m,Handoff(old.data(),old.size()),scratch,sizeof scratch);
     assert(info.state==State::Advertised && info.ivrs && info.amd_units==1 && !info.dmar);
-    m=fixture(true,false,false);assert(Discover(m,r,scratch,sizeof scratch).state==State::Absent);
+    m=fixture(true,false,false);assert(Discover(m,r,scratch,sizeof scratch,&snap).state==State::Absent && !snap.length);
     m=fixture(true,true,false);m.spans.erase(m.spans.begin());
     assert(Discover(m,r,scratch,sizeof scratch).state==State::Incomplete);
     m=fixture(true,true,false);m.spans[0].data[55]^=1;

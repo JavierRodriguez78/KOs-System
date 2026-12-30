@@ -8,6 +8,8 @@
 #include <drivers/gpu/native_pci.hpp>
 #include <drivers/gpu/native_pci_ea.hpp>
 #include <drivers/gpu/native_iommu_store.hpp>
+#include <drivers/gpu/native_iommu_requester.hpp>
+#include <drivers/gpu/native_iommu_amd_requester.hpp>
 #include <memory/pmm.hpp>
 #include <lib/stdio.hpp>
 #include <drivers/gpu/virtio_display.hpp>
@@ -24,6 +26,8 @@ const char* g_backend_name = "cpu-fallback";
 bool g_enabled = true;
 bool g_hw_cursor = false;
 namespace native = kos::drivers::gpu::native_pci;
+namespace iommu_fw = kos::drivers::gpu::iommu_firmware;
+namespace iommu_amd = kos::drivers::gpu::iommu_firmware;
 namespace mcfg = kos::drivers::gpu::native_mcfg;
 native::BridgeTable g_bridges{};
 constexpr unsigned kDisplayLimit=8;
@@ -32,6 +36,8 @@ native::EaEvidence g_ea[kDisplayLimit]{};
 
 struct BridgeEvidence { native::RouteState route; uint8_t depth; const char* bar0; };
 BridgeEvidence g_bridge_evidence[kDisplayLimit]{};
+iommu_fw::RequesterEvidence g_requester[kDisplayLimit]{};
+iommu_amd::AmdRequesterEvidence g_amd_requester[kDisplayLimit]{};
 unsigned g_inventory_count=0;
 bool g_inventory_truncated=false;
 
@@ -137,6 +143,8 @@ void ProbePCI() {
         if((bar0.kind==native::BarKind::Mem32 || bar0.kind==native::BarKind::Mem64) && bar0.base)
             forwarding=native::ForwardDescription(g_bridges.Forward(d.bus,bar0.base&~uint64_t(4095),4096,bar0.prefetchable));
         g_bridge_evidence[n]={route.state,route.depth,forwarding};
+        g_requester[n]=iommu_fw::Requester(iommu_fw::Information(),iommu_fw::IntelSnapshot(),g_bridges,d);
+        g_amd_requester[n]=iommu_amd::AmdRequester(iommu_amd::Information(),iommu_amd::AmdSnapshot(),g_bridges,d);
     }
 
     if (bestScore >= 0) {
@@ -188,6 +196,15 @@ void DescribePciInventory(void (*sink)(void*,const char*),void* ctx) {
         kos::sys::snprintf(line,sizeof line,
             "gpuinfo: PCI route=%s hops=%u BAR0-page=%s; not authority",
             native::RouteDescription(bridge.route),unsigned(bridge.depth),bridge.bar0);
+        sink(ctx,line);
+        const auto& requester=g_requester[n];
+        kos::sys::snprintf(line,sizeof line,"gpuinfo: IOMMU requester=%s RMRR=%u above4G=%u; not authority",
+            iommu_fw::RequesterName(requester.state),unsigned(requester.reserved),unsigned(requester.above4g));
+        sink(ctx,line);
+        const auto& amd_requester=g_amd_requester[n];
+        kos::sys::snprintf(line,sizeof line,"gpuinfo: AMD IVRS requester=%s IVMD=%u above4G=%u aliases-in=%u; not authority",
+            iommu_amd::AmdRequesterName(amd_requester.state),unsigned(amd_requester.reserved),
+            unsigned(amd_requester.above4g),unsigned(amd_requester.incoming_aliases));
         sink(ctx,line);
         if (d.vendor == 0x1002u || d.vendor == 0x10deu) {
             kos::sys::snprintf(line,sizeof line,

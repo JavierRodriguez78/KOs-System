@@ -4,6 +4,8 @@
 namespace kos::drivers::gpu::iommu_firmware {
 void Capture(const void* boot, uint32_t magic);
 const Result& Information();
+const DmarSnapshot& IntelSnapshot();
+const IvrsSnapshot& AmdSnapshot();
 const native_mcfg::Evidence& McfgInformation();
 bool McfgBlocksMmio(uint64_t base,uint64_t size);
 }

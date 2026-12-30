@@ -56,3 +56,30 @@ references, skew, revocation on rollback, failed samples and expiration.
 QEMU starts disposable protected boots with a fixed RTC, independently
 checks trusted UTC, missing configuration, invalid/stale calendar and
 a one-hour skew, and checks that monotonic deadlines still work.
+
+### Transient sample recovery (PR #601)
+
+A bounded retry in the Ring 3 certificate-clock adapter handles a
+temporarily unavailable RTC sample or busy sampler. It requests up to
+three fresh samples after one scheduler tick each, and only accepts a
+new, well-formed trusted interval. Failed sleep, malformed ABI responses,
+persistent unavailability, unconfigured clocks, rollback/skew and
+expired references remain fail-closed. No cached clock, tolerance
+increase, certificate-validation bypass or change to TLS cancellation
+acceptance is introduced.
+
+The freestanding i386 host regression in
+`tools/tests/web_utc_retry_test.c` exercises the production adapter with
+scripted syscall responses (15 cases), including an invalid sample
+followed by a valid one; the pre-change adapter fails that case.
+`tools/web_tls_host_test.py` runs this regression before the existing
+TLS matrix. The original cancel scenario passed in isolated QEMU
+reproductions on both the exact CI base and PR tree (1 and 4 vCPU);
+the injected transient sample reproduces a plausible failure mechanism,
+not proof of the particular RTC event in the hosted CI log.
+
+Local verification: all 15 scripted UTC tests, the existing UTC policy
+host test and all nine TLS host cases passed. The protected i386 probe
+was rebuilt with the pinned Mbed TLS archive; default TLS QEMU matrix
+14/14 and protected UTC QEMU matrix 8/8 passed at 1 and 4 vCPU against
+the #601 CI-equivalent tree.

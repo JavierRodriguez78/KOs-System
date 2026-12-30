@@ -410,7 +410,7 @@ void Shell::ExecuteCommand(const int8_t* command) {
     tty.Write("  hdainfo        - Safe PCM output inventory (Ring 3)\n");
     tty.Write("  hdatone [hz ms]- PCM test tone; Esc/q stops (Ring 3)\n");
     tty.Write("  mousedbg       - Read-only mouse diagnostics\n");
-        tty.Write("  lshw           - Hardware info: CPU, memory, display, network, audio, PCI\n");
+        tty.Write("  lshw           - Hardware info: CPU, memory, PCI, inventory views (lshw -h)\n");
     tty.Write("  reboot --confirm   - Reboot (root only)\n");
     tty.Write("  shutdown --confirm - Power off (root only)\n");
         

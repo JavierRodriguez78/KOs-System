@@ -4,6 +4,8 @@
 #include <kos/user_syscall.h>
 #include "diagnostic_io.h"
 #include "cpu_view.h"
+#include <kos/hw_inventory.h>
+#include "lshw_report.h"
 
 static volatile uint32_t demo_revision = 1; // keep a separate writable PT_LOAD
 
@@ -342,13 +344,115 @@ static const char* pci_category(uint8_t cls) {
     }
 }
 
+static int classic_hardware(int list_devices);
+
+static int32_t lshw_kernel_query(kos_hw_record_t* record, void* ctx) {
+    (void)ctx;
+    return kos_hw_query(record);
+}
+static int lshw_console(void* ctx, const char* bytes, unsigned n) {
+    (void)ctx;
+    while (n) {
+        const uint32_t part = n < KOS_SC_MAX_WRITE ? n : KOS_SC_MAX_WRITE;
+        if (call(KOS_SC_CONSOLE_WRITE, KOS_SC_STDOUT, (uint32_t)bytes, part) != (int32_t)part) return 0;
+        bytes += part;
+        n -= part;
+    }
+    return 1;
+}
+
+static const char lshw_usage[] =
+    "Usage: lshw [-s SECTIONS] [--json] [--serials] [-h]\n"
+    "Shows the CPU, memory and boot PCI list, then a line per view of the\n"
+    "hardware inventory (the views of System Info's Hardware tab).\n"
+    "  -s, --section LIST  these in detail, comma separated: cpu, computer,\n"
+    "                      board, firmware, memory, disks, pci, all\n"
+    "  --json              the inventory views as one JSON object (all of\n"
+    "                      them unless -s chooses; cpu is text only)\n"
+    "  --serials           also ask for serial numbers, UUIDs and asset tags;\n"
+    "                      the kernel gives them to root only (exit 3 if not)\n"
+    "  -h, --help          this help\n"
+    "Serial numbers and UUIDs are hidden unless --serials is given by root.\n"
+    "Exit: 0 ok, 1 inventory unavailable, 2 usage error, 3 serials withheld.\n";
+
+static int starts_with(const char* s, const char* prefix) {
+    while (*prefix && *s == *prefix) { ++s; ++prefix; }
+    return !*prefix;
+}
+
+static int lshw_command(int argc, char** argv) {
+    unsigned views = LSHW_ALL_VIEWS;
+    int cpu = 1, json = 0, serials = 0, chosen = 0;
+    for (int i = 1; i < argc; ++i) {
+        const char* a = argv[i];
+        const char* list = 0;
+        if (eq(a, "-h") || eq(a, "--help")) return emit(lshw_usage) ? 0 : 1;
+        if (eq(a, "--json")) { json = 1; continue; }
+        if (eq(a, "--serials")) { serials = 1; continue; }
+        if (eq(a, "-s") || eq(a, "--section")) {
+            if (i + 1 >= argc) { emit("lshw: "); emit(a); emit(" needs a list of sections (try lshw -h)\n"); return LSHW_EXIT_USAGE; }
+            list = argv[++i];
+        } else if (starts_with(a, "--section=")) {
+            list = a + 10;
+        } else {
+            emit("lshw: unknown option '"); emit(a); emit("' (try lshw -h)\n");
+            return LSHW_EXIT_USAGE;
+        }
+        const char* bad = 0;
+        unsigned more;
+        int more_cpu;
+        if (!lshw_parse_sections(list, &more, &more_cpu, &bad)) {
+            if (!bad) { emit("lshw: empty list of sections (try lshw -h)\n"); return LSHW_EXIT_USAGE; }
+            char word[24];
+            uint32_t n = 0;
+            while (bad[n] && bad[n] != ',' && n + 1 < sizeof word) { word[n] = bad[n]; ++n; }
+            word[n] = 0;
+            emit("lshw: unknown section '"); emit(word);
+            emit("': use cpu, computer, board, firmware, memory, disks, pci or all\n");
+            return LSHW_EXIT_USAGE;
+        }
+        if (!chosen) { views = 0; cpu = 0; chosen = 1; }
+        views |= more;
+        cpu |= more_cpu;
+    }
+    if (json && chosen && cpu && views != LSHW_ALL_VIEWS) {
+        emit("lshw: --json covers the inventory views; cpu is text only\n");
+        return LSHW_EXIT_USAGE;
+    }
+    if (!json && cpu) {
+        const int code = classic_hardware(1);
+        if (code) return code;
+    }
+    if (!views) return 0;
+    // Plain lshw prints a line per view; a choice of sections or --serials, the details
+    const int detail = chosen || serials;
+    if (!json && !detail && !emit("\n")) return 1;
+    lshw_report_t rep;
+    rep.query = lshw_kernel_query;
+    rep.ctx = 0;
+    rep.views = views;
+    rep.serials = serials;
+    rep.result = 0;
+    rep.error = 0;
+    static lshw_out_t out;
+    lshw_out_init(&out, lshw_console, 0);
+    const int code = json ? lshw_json(&rep, &out) : detail ? lshw_text(&rep, &out) : lshw_overview(&rep, &out);
+    return out.failed ? 1 : code;
+}
+
 static int hardware_command(int argc, char** argv, int list_devices) {
+    if (list_devices && eq(argv[0], "lshw")) return lshw_command(argc, argv);
     if (argc != 1) {
         const int help = argc == 2 && (eq(argv[1], "-h") || eq(argv[1], "--help"));
-        const char* usage = eq(argv[0], "hardware_info_app") ? "Usage: hardware_info_app [-h]\n" :
-                            list_devices ? "Usage: lshw [-h]\n" : "Usage: lscpu [-h]\n";
+        const char* usage = list_devices ? "Usage: hardware_info_app [-h]\n" : "Usage: lscpu [-h]\n";
         return emit(usage) && help ? 0 : 1;
     }
+    return classic_hardware(list_devices);
+}
+
+// CPU, physical memory and the boot PCI list: lscpu, hardware_info_app and
+// the first part of lshw, unchanged.
+static int classic_hardware(int list_devices) {
     kos_user_hardware_info_t hw;
     if (snapshot(KOS_SC_HARDWARE_INFO, &hw, sizeof(hw)) != KOS_SC_OK ||
         hw.size != sizeof(hw) || !hw.online_cpus || hw.pci_count > KOS_USER_PCI_LIMIT) {

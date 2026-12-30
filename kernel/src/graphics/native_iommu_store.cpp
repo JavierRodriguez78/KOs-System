@@ -9,6 +9,8 @@ using kos::memory::PMM;
 using kos::memory::Paging;
 namespace {
 Result result{};
+DmarSnapshot dmar{};
+IvrsSnapshot ivrs{};
 native_mcfg::Evidence mcfg{};
 uint8_t scratch[MaxTable];
 // Boot CPU only: never replace an existing mapping. The entire requested
@@ -47,6 +49,8 @@ bool BootMapped(uint64_t addr,uint32_t bytes) {
 }
 void Capture(const void* boot,uint32_t magic) {
     result={};
+    dmar.length=0;
+    ivrs.length=0;
     mcfg={};
     const uint64_t addr=reinterpret_cast<uintptr_t>(boot);
     if(magic==0x36d76289u && BootMapped(addr,8)) {
@@ -55,7 +59,7 @@ void Capture(const void* boot,uint32_t magic) {
         if(length<=MaxBytes && BootMapped(addr,length)) {
             AcpiReader reader;
             const auto root=Handoff(bytes,length);
-            result=Discover(reader,root,scratch,sizeof scratch);
+            result=Discover(reader,root,scratch,sizeof scratch,&dmar,&ivrs);
             mcfg=native_mcfg::Discover(reader,root,scratch,sizeof scratch);
         } else {result.state=State::Invalid;mcfg.state=State::Invalid;}
     }
@@ -69,6 +73,8 @@ void Capture(const void* boot,uint32_t magic) {
     kos::console::Logger::Log(line);
 }
 const Result& Information() {return result;}
+const DmarSnapshot& IntelSnapshot() {return dmar;}
+const IvrsSnapshot& AmdSnapshot() {return ivrs;}
 const native_mcfg::Evidence& McfgInformation() {return mcfg;}
 bool McfgBlocksMmio(uint64_t base,uint64_t size) {
     if(mcfg.Overlap(base,size)==native_mcfg::OverlapState::Overlap) return true;

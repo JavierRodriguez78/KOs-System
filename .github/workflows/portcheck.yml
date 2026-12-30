@@ -68,6 +68,12 @@ jobs:
           python3 -B tools/ci_phase.py test host-test --limit 1m -- "$RUNNER_TEMP/smbios-firmware-test"
           python3 -B tools/ci_phase.py build host-compile --limit 1m -- python3 -B tools/ci_compile.py g++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I kernel/include kernel/tests/hwinfo/test_inventory_view.cpp -o "$RUNNER_TEMP/inventory-view-test"
           python3 -B tools/ci_phase.py test host-test --limit 1m -- "$RUNNER_TEMP/inventory-view-test"
+          python3 -B tools/ci_phase.py build host-compile --limit 1m -- python3 -B tools/ci_compile.py g++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I kernel/include kernel/tests/hwinfo/test_hardware_tab.cpp -o "$RUNNER_TEMP/hardware-tab-test"
+          python3 -B tools/ci_phase.py test host-test --limit 1m -- "$RUNNER_TEMP/hardware-tab-test"
+          python3 -B tools/ci_phase.py build host-compile --limit 1m -- python3 -B tools/ci_compile.py g++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I kernel/include kernel/tests/hwinfo/test_lshw_report.cpp -o "$RUNNER_TEMP/lshw-report-test"
+          python3 -B tools/ci_phase.py test host-test --limit 1m -- "$RUNNER_TEMP/lshw-report-test"
+          python3 -B tools/ci_phase.py build host-compile --limit 1m -- python3 -B tools/ci_compile.py g++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I kernel/include kernel/tests/hwinfo/test_inventory_matrix.cpp -o "$RUNNER_TEMP/inventory-matrix-test"
+          python3 -B tools/ci_phase.py test host-test --limit 1m -- "$RUNNER_TEMP/inventory-matrix-test"
           python3 -B tools/ci_phase.py test host-test --limit 1m -- python3 -B tools/tests/browser_offline_sync_test.py
           python3 -B tools/ci_phase.py build host-compile --limit 1m -- python3 -B tools/ci_compile.py gcc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -I kernel/user tools/tests/ipinfo_view_test.c kernel/user/ipinfo_view.c -o "$RUNNER_TEMP/ipinfo-view"
           python3 -B tools/ci_phase.py test host-test --limit 1m -- "$RUNNER_TEMP/ipinfo-view"

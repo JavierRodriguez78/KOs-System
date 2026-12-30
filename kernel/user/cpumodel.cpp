@@ -1,6 +1,7 @@
 #include <kos/cpustat_format.h>
 #include <process/cpu_model_check.hpp>
 #include <process/cpu_model_file_check.hpp>
+#include "cpumodel_file_retry.hpp"
 
 namespace cm = kos::process::cpumodel;
 namespace tm = kos::process::telemetry;
@@ -23,6 +24,11 @@ extern "C" void* memcpy(void* dst, const void* src, unsigned n) {
 }
 static int32_t call(uint32_t op,uint32_t a=0,uint32_t b=0,uint32_t c=0) {
     return kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION,op),a,b,c);
+}
+static int32_t read_only(cpumodel_io::RetryBudget& budget,uint32_t op,uint32_t a,uint32_t b,uint32_t c=0) {
+    return cpumodel_io::ReadOnlyCall(budget,op,a,b,c,
+        [](uint32_t operation,uint32_t x,uint32_t y,uint32_t z){return call(operation,x,y,z);},
+        [](){return call(KOS_SC_SLEEP_TICKS,1);});
 }
 static int emit(const char* p,unsigned n,void*) {
     while(n) {
@@ -77,6 +83,7 @@ static int selfcheck() {
 struct DiskModel {
     int32_t fd;
     uint32_t size;
+    cpumodel_io::RetryBudget* budget;
     uint32_t base=0, filled=0;
     uint8_t bytes[KOS_SC_READ_AT_BYTES];
 };
@@ -88,13 +95,13 @@ static int32_t read_model(void* ctx,uint32_t offset,uint8_t* out,uint32_t len) {
     while(done<len) {
         const uint32_t at=offset+done;
         if(!d.filled||at<d.base||at-d.base>=d.filled) {
-            d.base=at;
+            d.filled=0;
             uint32_t n=d.size-at;
             if(n>KOS_SC_READ_AT_BYTES)n=KOS_SC_READ_AT_BYTES;
             kos_user_read_at_t req{at,(uint32_t)d.bytes,n,0};
-            const int32_t rc=call(KOS_SC_FILE_READ_AT,d.fd,(uint32_t)&req,sizeof(req));
+            const int32_t rc=read_only(*d.budget,KOS_SC_FILE_READ_AT,d.fd,(uint32_t)&req,sizeof(req));
             if(rc!=(int32_t)n||req.file_size!=d.size)return -1;
-            d.filled=n;
+            d.base=at;d.filled=n;
         }
         uint32_t n=d.filled-(at-d.base);
         if(n>len-done)n=len-done;
@@ -106,12 +113,13 @@ static int file(const char* path) {
     unsigned n=0;
     for(;n<128&&path[n];++n)if((unsigned char)path[n]<32||path[n]==127)return say("cpumodel: invalid path",1);
     if(path[0]!='/'||n==128)return say("cpumodel: file needs an absolute path, as /models/net.mdl",1);
-    int32_t fd=call(KOS_SC_FILE_OPEN,(uint32_t)path,KOS_SC_OPEN_READ);
+    cpumodel_io::RetryBudget budget{};
+    int32_t fd=read_only(budget,KOS_SC_FILE_OPEN,(uint32_t)path,KOS_SC_OPEN_READ);
     kos_user_read_at_t req{0,0,0,0};
     cm::Status st=cm::Status::ReadError;
     cm::FileHeader h{};cm::Net net{};
-    if(fd>=0&&call(KOS_SC_FILE_READ_AT,fd,(uint32_t)&req,sizeof(req))==0) {
-        DiskModel disk{};disk.fd=fd;disk.size=req.file_size;
+    if(fd>=0&&read_only(budget,KOS_SC_FILE_READ_AT,fd,(uint32_t)&req,sizeof(req))==0) {
+        DiskModel disk{};disk.fd=fd;disk.size=req.file_size;disk.budget=&budget;
         cm::Source src{&disk,read_model,req.file_size};
         st=cm::ReadHeader(src,h);
         if(st==cm::Status::Ok) {

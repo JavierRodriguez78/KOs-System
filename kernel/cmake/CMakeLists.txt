@@ -491,6 +491,8 @@ add_custom_command(OUTPUT "${KOS_USER_HELLO_ELF}"
             "${KOS_USER_SMPBENCH_OBJECT}" "${KOS_USER_STRING_OBJECT}"
     DEPENDS "${KOS_ROOT_DIR}/user/crt0.S" "${KOS_ROOT_DIR}/user/hello.c"
             "${KOS_ROOT_DIR}/user/diagnostic_io.h"
+            "${KOS_ROOT_DIR}/user/lshw_report.h" "${KOS_INCLUDE_DIR}/kos/hw_inventory.h"
+            "${KOS_INCLUDE_DIR}/kos/hw_inventory_format.h"
             "${KOS_INCLUDE_DIR}/kos/kcurses.h"
             "${KOS_ROOT_DIR}/user/top_panel.inc" "${KOS_INCLUDE_DIR}/lib/libc/keys.h"
             "${KOS_ROOT_DIR}/user/cpu_view.h" "${KOS_INCLUDE_DIR}/kos/sched_stats.h"
@@ -1039,7 +1041,7 @@ add_custom_command(OUTPUT "${KOS_USER_CPUMODEL_ELF}"
     COMMAND ${CMAKE_CXX_COMPILER_LAUNCHER} "${CMAKE_CXX_COMPILER}" -m32 -march=i386 -std=c++17 -O2 -ffreestanding -fno-builtin -fno-pie -fno-pic -fno-stack-protector -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-asynchronous-unwind-tables -Wall -Wextra -Werror -I "${KOS_INCLUDE_DIR}" -c "${KOS_ROOT_DIR}/user/cpumodel.cpp" -o "${CMAKE_CURRENT_BINARY_DIR}/cpumodel-user.o"
     ${KOS_MODEL_COMMANDS}
     COMMAND "${CMAKE_LINKER}" -m elf_i386 -z max-page-size=0x1000 --build-id=none -T "${KOS_ROOT_DIR}/user/user_i386.ld" -o "${KOS_USER_CPUMODEL_ELF}" "${CMAKE_CURRENT_BINARY_DIR}/cpumodel-crt0.o" "${CMAKE_CURRENT_BINARY_DIR}/cpumodel-user.o" ${KOS_MODEL_OBJECTS}
-    DEPENDS "${KOS_ROOT_DIR}/user/cpumodel.cpp" "${KOS_ROOT_DIR}/user/crt0.S" "${KOS_ROOT_DIR}/user/user_i386.ld" "${KOS_INCLUDE_DIR}/kos/cpu_sample.h" "${KOS_INCLUDE_DIR}/kos/cpustat_format.h" "${KOS_INCLUDE_DIR}/kos/user_syscall.h" "${KOS_INCLUDE_DIR}/process/cpu_model_testdata.hpp" "${KOS_INCLUDE_DIR}/process/cpu_telemetry.hpp" ${KOS_MODEL_DEPS}
+    DEPENDS "${KOS_ROOT_DIR}/user/cpumodel.cpp" "${KOS_ROOT_DIR}/user/cpumodel_file_retry.hpp" "${KOS_ROOT_DIR}/user/crt0.S" "${KOS_ROOT_DIR}/user/user_i386.ld" "${KOS_INCLUDE_DIR}/kos/cpu_sample.h" "${KOS_INCLUDE_DIR}/kos/cpustat_format.h" "${KOS_INCLUDE_DIR}/kos/user_syscall.h" "${KOS_INCLUDE_DIR}/process/cpu_model_testdata.hpp" "${KOS_INCLUDE_DIR}/process/cpu_telemetry.hpp" ${KOS_MODEL_DEPS}
     VERBATIM)
 configure_file("${KOS_ROOT_DIR}/user/cpumodel_embedded.S.in" "${KOS_USER_CPUMODEL_EMBED}" @ONLY)
 set_source_files_properties("${KOS_USER_CPUMODEL_EMBED}" PROPERTIES OBJECT_DEPENDS "${KOS_USER_CPUMODEL_ELF}")
@@ -1657,7 +1659,8 @@ add_custom_target(time_tests
     COMMENT "Building and running the time zone host tests"
     VERBATIM)
 # Host tests of SMBIOS discovery (#328), decoding (#329), firmware (#330), disks (#332)
-# and the Ring 3 view with its redaction (#333).
+# the Ring 3 view with its redaction (#333), System Info's Hardware tab with the clipboard (#334)
+# and lshw's text and JSON (#335); the coherence matrix of all of them (#336).
 add_custom_target(hwinfo_tests
     COMMAND ${KOS_HOST_COMPILE} c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/hwinfo/test_smbios.cpp
             -o ${CMAKE_BINARY_DIR}/smbios_test
@@ -1674,6 +1677,15 @@ add_custom_target(hwinfo_tests
     COMMAND ${KOS_HOST_COMPILE} c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/hwinfo/test_inventory_view.cpp
             -o ${CMAKE_BINARY_DIR}/inventory_view_test
     COMMAND ${CMAKE_BINARY_DIR}/inventory_view_test
+    COMMAND ${KOS_HOST_COMPILE} c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/hwinfo/test_hardware_tab.cpp
+            -o ${CMAKE_BINARY_DIR}/hardware_tab_test
+    COMMAND ${CMAKE_BINARY_DIR}/hardware_tab_test
+    COMMAND ${KOS_HOST_COMPILE} c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/hwinfo/test_lshw_report.cpp
+            -o ${CMAKE_BINARY_DIR}/lshw_report_test
+    COMMAND ${CMAKE_BINARY_DIR}/lshw_report_test
+    COMMAND ${KOS_HOST_COMPILE} c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/hwinfo/test_inventory_matrix.cpp
+            -o ${CMAKE_BINARY_DIR}/inventory_matrix_test
+    COMMAND ${CMAKE_BINARY_DIR}/inventory_matrix_test
     COMMENT "Building and running the hardware inventory host tests"
     VERBATIM)
 add_custom_target(net_tests
@@ -2335,9 +2347,22 @@ add_custom_target(hwinfo-disk-test
 add_custom_target(hwinfo-inventory-test
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/hwinfo_inventory_test.py" "${ISO_OUT}" "${KOS_SEED}"
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+# lshw with the hardware inventory in the text console: views, JSON, root-only serials (#335)
+add_custom_target(hwinfo-lshw-test
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/hwinfo_lshw_test.py" "${ISO_OUT}" "${KOS_SEED}"
+    DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+# System Info's Hardware tab on the desktop: views, hidden identifiers, copy and paste (#334)
+add_custom_target(hwinfo-tab-test
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/hwinfo_tab_test.py" "${ISO_OUT}" "${KOS_SEED}"
+    DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 add_custom_target(hwinfo-pci-test
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/hwinfo_pci_test.py" "${ISO_OUT}"
     DEPENDS iso USES_TERMINAL VERBATIM)
+# The whole hardware inventory validation matrix: host tests and every QEMU
+# scenario above, one report in build/hwinfo-matrix (#336)
+add_custom_target(hwinfo-matrix
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/hwinfo_matrix.py" --build "${CMAKE_BINARY_DIR}"
+    DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 
 add_custom_target(ring3-kcurses-top-test
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_kcurses_top_test.py" "${ISO_OUT}" "${KOS_SEED}"
@@ -2865,6 +2890,8 @@ add_custom_target(cpu-adaptive-active-test
 
 # Model files of variable size in QEMU: self-check and loading from disk (kernel/docs/cpu_model_file.md)
 add_custom_target(cpu-model-file-test
+    COMMAND ${KOS_HOST_COMPILE} c++ -std=c++17 -Wall -Wextra -Werror -I "${KOS_INCLUDE_DIR}" -I "${KOS_ROOT_DIR}/user" "${KOS_ROOT_DIR}/../tools/tests/cpu_model_retry_test.cpp" -o "${CMAKE_BINARY_DIR}/cpu_model_retry_test"
+    COMMAND "${CMAKE_BINARY_DIR}/cpu_model_retry_test"
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/tests/cpu_serial_sync_test.py"
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/cpu_model_file_test.py" "${ISO_OUT}" "${KOS_SEED}"
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)

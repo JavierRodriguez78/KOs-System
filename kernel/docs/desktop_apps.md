@@ -104,7 +104,7 @@ Music Player (`player.desktop`) uses `Terminal=false`.
 | `builtin:files` | File Browser |
 | `builtin:ide` | the IDE (see kcc.md) |
 | `builtin:processes` | System Process Monitor |
-| `builtin:hardware` | System Hardware Info |
+| `builtin:hardware` | System Hardware Info ([Hardware tab](hwinfo-system-info.md)) |
 | `builtin:player` | Launch Music Player as an isolated app, without a new terminal |
 
 Existing protected installations with `Exec=/bin/player.elf` are mapped
