@@ -47,7 +47,7 @@ KOS_HELP_ENTRY("logo32", "Consola", "Ring 3; ventana privada o texto", "Muestra 
 KOS_HELP_ENTRY("logout", "Usuarios", "Ring 3; consola de texto", "Cierra la sesion actual y vuelve al inicio de sesion.", "logout", "logout", SHELL_TEXT)
 KOS_HELP_ENTRY("ls", "Archivos", "Ring 3; lectura", "Ejecuta /bin/ls.uelf. -l muestra detalles y -a incluye elementos ocultos.", "ls [-l] [-a] [--] [directorio]", "ls -l /home/examples", AUTO)
 KOS_HELP_ENTRY("lscpu", "Sistema", "Ring 3; lectura", "Muestra arquitectura, CPU y nucleos detectados.", "lscpu [-h]", "lscpu", AUTO)
-KOS_HELP_ENTRY("lshw", "Sistema", "Ring 3; lectura", "Muestra CPU, memoria, video, audio, red e inventario PCI.", "lshw [-h]", "lshw", AUTO)
+KOS_HELP_ENTRY("lshw", "Sistema", "Ring 3; lectura", "Muestra CPU, memoria, PCI y el inventario de hardware (equipo, placa, BIOS/UEFI, memoria, discos, PCI); -s detalla vistas, --json, --serials solo root.", "lshw [-s VISTAS] [--json] [--serials] [-h]", "lshw -s firmware", AUTO)
 KOS_HELP_ENTRY("mac", "Red", "Lectura en Ring 3; cambios requieren root", "Muestra MAC activa y original. random y restore cambian el estado de la interfaz.", "mac [status|random|restore]", "mac status", SHELL_BOTH)
 KOS_HELP_ENTRY("memtest", "Sistema", "Ring 3", "Ejecuta una prueba de patrones en un area acotada de memoria propia.", "memtest [--help]", "memtest", AUTO)
 KOS_HELP_ENTRY("mkdir", "Archivos", "Ring 3; carpeta autorizada", "Crea directorios; -p crea tambien los padres necesarios.", "mkdir [-p] [--] <directorio> [directorio...]", "mkdir -p proyectos/demo", AUTO)

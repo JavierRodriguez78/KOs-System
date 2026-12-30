@@ -110,7 +110,9 @@ bloqueado. El target ring3-smpbench-test comprueba ambas configuraciones.
 ## Probar el informe de hardware
 
 En la terminal protegida, lscpu muestra CPU y hardware_info_app o lshw
-añaden memoria e inventario PCI de arranque. En el escritorio, Hardware
+añaden memoria e inventario PCI de arranque; lshw sigue con una línea por
+vista del inventario de hardware y admite `-s`, `--json` y `--serials`
+([hwinfo-lshw.md](hwinfo-lshw.md)). En el escritorio, Hardware
 Report abre el mismo comando aislado en una terminal. Hardware Info
 sigue siendo la vista integrada del escritorio, no un ELF externo.
 El informe no hace un nuevo escaneo, ni muestra direcciones de hardware.

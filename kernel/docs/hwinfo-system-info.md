@@ -21,7 +21,7 @@ The tab is part of the kernel, so it does not make the syscall. It calls the
 function behind it, `kos::hwinfo::QueryInventory`, with the same records and
 the same rule: identifiers only for the administrator (the desktop session's
 user is UID 0) and only when a record asks for them. The text comes from
-`kos/hw_inventory_format.h`, which `lshw` (#335) will use too. The tab's
+`kos/hw_inventory_format.h`, which [`lshw`](hwinfo-lshw.md) (#335) uses too. The tab's
 logic (`hwinfo/hardware_tab.hpp`) is pure and tested on the host.
 
 ## Every view has data, a reason or an access state

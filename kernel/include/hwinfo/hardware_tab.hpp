@@ -11,13 +11,12 @@ namespace kos::hwinfo::tab {
 // returns a KOS_SC_* code, as KOS_SC_HW_INVENTORY does.
 using QueryFn = int32_t (*)(kos_hw_record_t& record, void* ctx);
 
+// The views of kos/hw_inventory_format.h, in the same order
 enum class View : uint8_t { System, Board, Firmware, Memory, Disks, Pci, Count };
 constexpr uint32_t kViews = uint32_t(View::Count);
+static_assert(kViews == KOS_HW_VIEWS && uint32_t(View::Pci) == KOS_HW_VIEW_PCI, "views");
 
-inline const char* ViewName(View v) {
-    static const char* const k[kViews] = {"Computer", "Board", "BIOS/UEFI", "Memory", "Disks", "PCI"};
-    return uint32_t(v) < kViews ? k[uint32_t(v)] : "?";
-}
+inline const char* ViewName(View v) { return kos_hw_view_name(uint32_t(v)); }
 
 constexpr uint32_t kLines = 160, kWidth = 112;
 struct Lines {
@@ -40,32 +39,14 @@ inline int EmitLine(void* ctx, const char* label, const char* value) {
 }
 
 inline int32_t Ask(QueryFn q, void* ctx, kos_hw_record_t& r, uint32_t section, uint32_t index, bool ids) {
-    uint8_t* p = reinterpret_cast<uint8_t*>(&r);
-    for (uint32_t i = 0; i < sizeof r; ++i) p[i] = 0;
-    r.size = sizeof r;
-    r.version = KOS_HW_INVENTORY_VERSION;
-    r.section = section;
-    r.index = index;
-    r.flags = ids ? KOS_HW_WANT_IDENTIFIERS : 0;
+    kos_hw_request(&r, section, index, ids);
     return q(r, ctx);
 }
 
 inline void Sources(uint32_t s, char* out, uint32_t cap) {
-    static const struct { uint32_t bit; const char* name; } k[] = {
-        {KOS_HW_FROM_SMBIOS, "SMBIOS"}, {KOS_HW_FROM_LOADER, "boot loader"}, {KOS_HW_FROM_CPUID, "CPUID"},
-        {KOS_HW_FROM_PCI, "PCI configuration"}, {KOS_HW_FROM_DRIVER, "drivers"}, {KOS_HW_FROM_ATA, "ATA IDENTIFY"},
-        {KOS_HW_FROM_SECTOR0, "partition table"}, {KOS_HW_FROM_MOUNT, "file system"},
-    };
     kos_hw_out_t o;
     kos_hw_out_init(&o, out, cap);
-    bool first = true;
-    for (const auto& e : k) {
-        if (!(s & e.bit)) continue;
-        if (!first) kos_hw_put(&o, ", ");
-        kos_hw_put(&o, e.name);
-        first = false;
-    }
-    if (first) kos_hw_put(&o, "none");
+    kos_hw_put_sources(&o, s);
 }
 
 // What the user may do about identifiers, as one line; none when the
@@ -81,16 +62,11 @@ inline const char* Access(bool any, bool revealed, uint32_t result) {
 struct Section { uint32_t id; bool ids; };
 
 inline uint32_t SectionsOf(View v, Section (&s)[3]) {
-    switch (v) {
-    case View::System: s[0] = {KOS_HW_SYSTEM, true}; s[1] = {KOS_HW_CHASSIS, true}; return 2;
-    case View::Board: s[0] = {KOS_HW_BOARD, true}; return 1;
-    case View::Firmware: s[0] = {KOS_HW_FIRMWARE, false}; return 1;
-    case View::Memory: s[0] = {KOS_HW_MEMORY, true}; return 1;
-    case View::Disks: s[0] = {KOS_HW_DISK, true}; s[1] = {KOS_HW_VOLUME, false}; s[2] = {KOS_HW_STORAGE_GAP, false};
-        return 3;
-    case View::Pci: s[0] = {KOS_HW_PCI, false}; return 1;
-    default: return 0;
-    }
+    unsigned id[3];
+    unsigned char ids[3];
+    const uint32_t n = kos_hw_view_sections(uint32_t(v), id, ids);
+    for (uint32_t i = 0; i < n; ++i) s[i] = {id[i], ids[i] != 0};
+    return n;
 }
 
 // The lines of one view. `reveal` asks for identifiers; the query decides.
@@ -111,7 +87,7 @@ inline void Build(QueryFn q, void* ctx, View v, bool reveal, Lines& out) {
         const uint32_t id = sec[k].id, count = summary.count[id];
         if (n > 1 && (count || id == KOS_HW_DISK || id == KOS_HW_SYSTEM)) Put(out, kos_hw_section_name(id), nullptr);
         if (!count) {
-            if (id == KOS_HW_VOLUME || id == KOS_HW_STORAGE_GAP) continue;   // nothing to explain
+            if (kos_hw_quiet_when_empty(id)) continue;   // nothing to explain
             Put(out, "Status", kos_hw_absent(&summary, id));
             continue;
         }
@@ -128,9 +104,7 @@ inline void Build(QueryFn q, void* ctx, View v, bool reveal, Lines& out) {
         }
         Sources(sources, scratch, sizeof scratch);
         Put(out, "Source", scratch);
-        if (summary.state[id] == KOS_HW_SECTION_TRUNCATED) Put(out, "Status", "more items than the inventory keeps");
-        else if (partial && id == KOS_HW_FIRMWARE) Put(out, "Status", "partial: see the fields marked not verified");
-        else if (partial) Put(out, "Status", "partial: a source answered only in part");
+        if (const char* st = kos_hw_section_status(summary.state[id], partial, id)) Put(out, "Status", st);
         if (const char* a = Access(sec[k].ids, reveal, result)) Put(out, "Identifiers", a);
     }
 }
@@ -175,7 +149,7 @@ inline uint32_t Summary(QueryFn q, void* ctx, char* out, uint32_t cap) {
         for (uint32_t k = 0; k < n; ++k) {
             const uint32_t id = sec[k].id, count = summary.count[id];
             if (!count) {
-                if (id != KOS_HW_VOLUME && id != KOS_HW_STORAGE_GAP) { EmitSummary(&t, "Status", kos_hw_absent(&summary, id)); }
+                if (!kos_hw_quiet_when_empty(id)) EmitSummary(&t, "Status", kos_hw_absent(&summary, id));
                 continue;
             }
             for (uint32_t i = 0; i < count; ++i)
