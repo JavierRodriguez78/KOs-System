@@ -1,0 +1,147 @@
+#!/usr/bin/env python3
+"""The x86-64 kernel boots to long mode in QEMU (#380).
+
+Builds a BIOS GRUB ISO around the kernel for each case (the command line
+selects a self-test) and boots it in qemu-system-x86_64, serial on a file:
+
+  boot x3      1 vCPU, 256 MiB, three boots in a row: the 32-bit stage, the
+               64-bit stage and the "long mode verified" marker with EFER.LMA,
+               paging and PAE set and the 64-bit code segment, then "ready";
+  2 vCPU       the same with 2 vCPUs and 2 GiB;
+  #UD, #PF     an exception after the marker is diagnosed (vector, RIP, CR2)
+               instead of a triple fault;
+  no LM        a 32-bit CPU (qemu32) is refused with a message, before any
+               switch to long mode.
+
+QEMU runs with -no-reboot, so a triple fault ends it early and fails the case.
+
+usage: x64_boot_test.py KERNEL_ELF
+"""
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+GRUB_CFG = """serial --unit=0 --speed=115200
+terminal_input serial console
+terminal_output serial console
+set timeout=0
+set default=0
+menuentry "KOs x86-64 test" {{
+    multiboot2 /boot/kos-x86_64.elf {cmdline}
+    boot
+}}
+"""
+STAGE32 = "KOS64: boot stage 32-bit"
+STAGE64 = "KOS64: stage 64-bit entered"
+VERIFIED = re.compile(r"KOS64: long mode verified: EFER (0x[0-9a-f]+) CR0 (0x[0-9a-f]+) CR4 (0x[0-9a-f]+) CS 0x8")
+READY = "KOS64: kernel ready (long mode); halting"
+HALTED = "KOS64: halted"
+
+
+def make_iso(kernel: Path, cmdline: str, work: Path) -> Path:
+    root = work / f"iso-{abs(hash(cmdline))}"
+    (root / "boot" / "grub").mkdir(parents=True)
+    shutil.copy(kernel, root / "boot" / "kos-x86_64.elf")
+    (root / "boot" / "grub" / "grub.cfg").write_text(GRUB_CFG.format(cmdline=cmdline))
+    iso = work / f"{root.name}.iso"
+    subprocess.run(["grub-mkrescue", f"--output={iso}", str(root)], check=True,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return iso
+
+
+def boot(iso: Path, log: Path, cpu: str = "qemu64", smp: int = 1, mem: int = 256, limit: float = 60) -> str:
+    log.unlink(missing_ok=True)
+    cmd = ["qemu-system-x86_64", "-accel", "tcg", "-cpu", cpu, "-smp", str(smp), "-m", str(mem),
+           "-boot", "d", "-cdrom", str(iso), "-display", "none", "-monitor", "none",
+           "-serial", f"file:{log}", "-no-reboot"]
+    vm = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    end = time.monotonic() + limit
+    text = ""
+    try:
+        while time.monotonic() < end:
+            text = log.read_bytes().decode(errors="replace") if log.exists() else ""
+            if READY in text or HALTED in text:
+                time.sleep(0.3)                    # the rest of the line
+                return log.read_bytes().decode(errors="replace")
+            if vm.poll() is not None:
+                raise AssertionError(f"QEMU ended (triple fault or reset?) before a final line:\n{text[-600:]}")
+            time.sleep(0.2)
+        raise AssertionError(f"no final line in {limit:.0f} s:\n{text[-600:]}")
+    finally:
+        vm.kill()
+        vm.wait()
+
+
+def ordered(text: str, *needles: str) -> None:
+    pos = 0
+    for n in needles:
+        i = text.find(n, pos)
+        assert i >= 0, f"missing (or out of order): {n!r}\n{text[-800:]}"
+        pos = i + len(n)
+
+
+def long_mode(text: str) -> None:
+    ordered(text, STAGE32, STAGE64)
+    m = VERIFIED.search(text)
+    assert m, f"no 'long mode verified' marker\n{text[-800:]}"
+    efer, cr0, cr4 = (int(x, 16) for x in m.groups())
+    assert efer & (1 << 10) and efer & (1 << 8), f"EFER {efer:#x}: LMA/LME not set"
+    assert cr0 & (1 << 31) and cr0 & 1, f"CR0 {cr0:#x}: PG/PE not set"
+    assert cr4 & (1 << 5), f"CR4 {cr4:#x}: PAE not set"
+    assert "KOS64: error:" not in text, f"an error line:\n{text[-800:]}"
+
+
+def main() -> int:
+    if len(sys.argv) != 2:
+        print(__doc__)
+        return 2
+    kernel = Path(sys.argv[1]).resolve(strict=True)
+    for tool in ("qemu-system-x86_64", "grub-mkrescue"):
+        if not shutil.which(tool):
+            print(f"{tool} not found (Debian/Ubuntu: qemu-system-x86 grub-pc-bin xorriso)")
+            return 2
+    with tempfile.TemporaryDirectory(prefix="kos-x64-boot-") as raw:
+        work = Path(raw)
+        log = work / "serial.log"
+        plain = make_iso(kernel, "", work)
+
+        for n in range(1, 4):
+            text = boot(plain, log)
+            long_mode(text)
+            ordered(text, READY)
+            print(f"boot {n}/3 (1 vCPU): long mode verified, ready: PASS", flush=True)
+
+        text = boot(plain, log, smp=2, mem=2048)
+        long_mode(text)
+        ordered(text, READY)
+        print("boot with 2 vCPU, 2 GiB: PASS", flush=True)
+
+        text = boot(make_iso(kernel, "kos64.selftest=ud2", work), log)
+        long_mode(text)
+        ordered(text, "KOS64: self-test: invalid opcode", "KOS64: exception 6 (#UD invalid opcode)", HALTED)
+        rip = int(re.search(r"exception 6 .* at RIP (0x[0-9a-f]+)", text).group(1), 16)
+        assert 0x100000 <= rip < 0x200000, f"#UD RIP {rip:#x} is not in the kernel"
+        assert READY not in text, "the kernel went on after #UD"
+        print("#UD after the marker: diagnosed and halted: PASS", flush=True)
+
+        text = boot(make_iso(kernel, "kos64.selftest=pf", work), log)
+        long_mode(text)
+        ordered(text, "KOS64: self-test: page fault", "KOS64: exception 14 (#PF page fault)", "CR2 0x40000000", HALTED)
+        print("#PF past the 1 GiB map: diagnosed with CR2 and halted: PASS", flush=True)
+
+        text = boot(plain, log, cpu="qemu32")
+        ordered(text, STAGE32, "KOS64: error: this CPU has no long mode (x86-64); use the i386 build", HALTED)
+        assert STAGE64 not in text, "a CPU without long mode reached the 64-bit stage"
+        print("CPU without long mode: refused with a message: PASS", flush=True)
+
+    print("x86-64 boot in QEMU: PASS")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
