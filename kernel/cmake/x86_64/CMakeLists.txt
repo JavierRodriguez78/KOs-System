@@ -8,6 +8,8 @@
 #   cmake --build build-x86_64 --target check-arch
 #   cmake --build build-x86_64 --target iso          # BIOS GRUB test ISO (#380)
 #   cmake --build build-x86_64 --target boot-test    # boots it in QEMU x86-64
+#   cmake --build build-x86_64 --target efi-image    # UEFI disk image, GPT + ESP (#382)
+#   cmake --build build-x86_64 --target uefi-boot-test   # boots it in OVMF
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 17)
@@ -59,7 +61,6 @@ add_custom_target(check-arch
     DEPENDS kernel64 VERBATIM)
 
 # BIOS GRUB test ISO (#380): Multiboot2 into the 32-bit stage of entry.S.
-# The UEFI image is #382.
 set(KOS_X64_ISO_DIR "${KOS_X64_OUT}/isodir")
 set(KOS_X64_ISO "${KOS_X64_OUT}/kos-x86_64-bios.iso")
 set(KOS64_CMDLINE "")
@@ -82,6 +83,32 @@ else()
         COMMAND ${CMAKE_COMMAND} -E echo "grub-mkrescue not found (Debian/Ubuntu: grub-pc-bin xorriso)"
         COMMAND ${CMAKE_COMMAND} -E false VERBATIM)
 endif()
+
+# UEFI disk image (#382): GPT with a FAT32 ESP, EFI/BOOT/BOOTX64.EFI = GRUB
+# x86_64-efi, which loads the same Multiboot2 kernel and ends Boot Services.
+# Reproducible and built without root (tools/x64_efi_image.py).
+set(KOS_GRUB_EFI_DIR "/usr/lib/grub/x86_64-efi" CACHE PATH "GRUB x86_64-efi modules (Debian/Ubuntu: grub-efi-amd64-bin)")
+set(KOS_X64_EFI_IMG "${KOS_X64_OUT}/kos-x86_64-uefi.img")
+configure_file("${KOS_X64_DIR}/boot/grub-efi.cfg" "${KOS_X64_OUT}/grub-efi.cfg" @ONLY)
+add_custom_command(
+    OUTPUT ${KOS_X64_EFI_IMG}
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/x64_efi_image.py" --kernel ${KOS_X64_KERNEL}
+            --grub-dir ${KOS_GRUB_EFI_DIR} --config ${KOS_X64_OUT}/grub-efi.cfg --output ${KOS_X64_EFI_IMG}
+    DEPENDS kernel64 ${KOS_X64_KERNEL} ${KOS_X64_OUT}/grub-efi.cfg "${KOS_ROOT_DIR}/../tools/x64_efi_image.py"
+    COMMENT "Building the x86-64 UEFI disk image"
+    VERBATIM)
+add_custom_target(efi-image DEPENDS ${KOS_X64_EFI_IMG})
+
+# OVMF without CSM (Debian/Ubuntu: ovmf). The 4M build first (Ubuntu 24.04),
+# then the older 2M names.
+find_file(KOS_OVMF_CODE NAMES OVMF_CODE_4M.fd OVMF_CODE.fd PATHS /usr/share/OVMF /usr/share/ovmf /usr/share/edk2/ovmf
+          NO_DEFAULT_PATH DOC "OVMF firmware code (no Secure Boot keys)")
+find_file(KOS_OVMF_VARS NAMES OVMF_VARS_4M.fd OVMF_VARS.fd PATHS /usr/share/OVMF /usr/share/ovmf /usr/share/edk2/ovmf
+          NO_DEFAULT_PATH DOC "OVMF NVRAM template matching KOS_OVMF_CODE")
+add_custom_target(uefi-boot-test
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/x64_uefi_boot_test.py" ${KOS_X64_KERNEL} ${KOS_GRUB_EFI_DIR}
+            "${KOS_X64_DIR}/boot/grub-efi.cfg" ${KOS_OVMF_CODE} ${KOS_OVMF_VARS}
+    DEPENDS kernel64 USES_TERMINAL VERBATIM)
 
 # The boot information contract's host tests (#381), shared with i386
 add_custom_target(boot_info_tests

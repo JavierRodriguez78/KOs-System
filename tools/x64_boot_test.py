@@ -15,6 +15,9 @@ selects a self-test) and boots it in qemu-system-x86_64, serial on a file:
   5 GiB + mods the boot information contract (#381): RAM above 4 GiB kept in
                the map, two GRUB modules reserved, early frames all usable.
 
+Every boot must also report firmware BIOS (no EFI tags, #330); the UEFI
+image is tested by x64_uefi_boot_test.py (#382).
+
 QEMU runs with -no-reboot, so a triple fault ends it early and fails the case.
 
 usage: x64_boot_test.py KERNEL_ELF
@@ -33,6 +36,7 @@ terminal_input serial console
 terminal_output serial console
 set timeout=0
 set default=0
+set gfxpayload=text
 menuentry "KOs x86-64 test" {{
     multiboot2 /boot/kos-x86_64.elf {cmdline}
 {modules}    boot
@@ -105,6 +109,7 @@ def long_mode(text: str) -> None:
     assert "KOS64: error:" not in text, f"an error line:\n{text[-800:]}"
     assert BOOT_INFO.search(text), f"no valid boot information line\n{text[-800:]}"
     assert FRAMES in text and ", none reserved" in text, f"early frames not checked\n{text[-800:]}"
+    assert "KOS64: firmware BIOS; Secure Boot not applicable" in text, f"no BIOS firmware signal\n{text[-800:]}"
 
 
 def main() -> int:

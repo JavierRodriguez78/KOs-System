@@ -4,8 +4,11 @@
 // The boot information contract (#381, tracker #378): what any loader told
 // the kernel, in one versioned, bounded and architecture-neutral record.
 //
-// - Filled from Multiboot1 or Multiboot2 (the BIOS/GRUB boot that exists
-//   today); a UEFI loader (#382) fills the same record.
+// - Filled from Multiboot1 or Multiboot2. The UEFI boot (#382) is GRUB
+//   x86_64-efi with Multiboot2: the same parser, plus the EFI tags. GRUB ends
+//   Boot Services and its map (tag 6) is the final one; the firmware's own
+//   map (tag 17) is kept as a cross-check, and the firmware signal follows
+//   #330 (an EFI system table or kept Boot Services means UEFI).
 // - Every address and length is 64-bit and kept as given. A range whose end
 //   would overflow 2^64 is rejected and counted, never truncated or wrapped;
 //   regions above 4 GiB are kept, and a consumer that cannot address them
@@ -77,6 +80,19 @@ struct Framebuffer {
     uint64_t Bytes() const { return uint64_t(pitch) * height; }
 };
 
+// How the firmware started the loader: the loader's signal, never what the
+// board advertises (#330). Multiboot1 carries none.
+enum class Firmware : uint8_t { Unknown, Bios, Uefi };
+
+struct Efi {
+    uint64_t system_table = 0;     // tag 11 (32-bit) or 12 (64-bit); 0 when absent
+    bool efi64 = false;
+    bool boot_services = false;    // tag 18: the loader left Boot Services running
+    bool map_given = false;        // tag 17: the firmware's map at ExitBootServices
+    uint32_t map_descriptors = 0;
+    uint64_t map_free_bytes = 0;   // loader, boot services and conventional memory
+};
+
 struct Acpi {
     uint8_t revision = 0;          // 0: none given; 1: RSDP 1.0 (tag 14); 2: 2.0+ (tag 15)
     uint8_t rsdp[36] = {};         // the loader's copy of the RSDP
@@ -100,6 +116,8 @@ struct BootInfo {
     uint32_t module_count = 0;
     Framebuffer framebuffer;
     Acpi acpi;
+    Firmware firmware = Firmware::Unknown;
+    Efi efi;
     char cmdline[kCmdline] = {};
     char loader_name[kModuleName] = {};
     uint64_t info_first = 0, info_end = 0;   // the loader's block, reserved
@@ -185,7 +203,7 @@ struct Memory {
 // Multiboot2: the whole block is checked before any tag is trusted.
 inline Status ParseMultiboot2(const uint8_t* d, uint32_t bytes, BootInfo& b) {
     if (bytes < 16 || bytes > kMaxInfoBytes || (bytes & 7u) || Rd32(d) != bytes) return Status::Invalid;
-    bool end_seen = false, map_seen = false, meminfo = false;
+    bool end_seen = false, map_seen = false, meminfo = false, uefi = false;
     for (uint32_t at = 8; at < bytes;) {
         if (bytes - at < 8) return Status::Invalid;
         const uint32_t type = Rd32(d + at), size = Rd32(d + at + 4);
@@ -236,12 +254,47 @@ inline Status ParseMultiboot2(const uint8_t* d, uint32_t bytes, BootInfo& b) {
             }
             break;
         }
-        default: break;   // tags this contract does not carry (EFI handles: #382)
+        case 11:
+            if (size < 12) return Status::Invalid;
+            if (!b.efi.efi64) b.efi.system_table = Rd32(t + 8);   // a 64-bit table wins
+            uefi = true;
+            break;
+        case 12:
+            if (size < 16) return Status::Invalid;
+            b.efi.system_table = Rd64(t + 8);
+            b.efi.efi64 = true;
+            uefi = true;
+            break;
+        case 17: {
+            // Evidence only, so a descriptor layout this code does not know
+            // leaves the map unread instead of failing the boot.
+            if (size < 16 || b.efi.map_given) return Status::Invalid;
+            const uint32_t stride = Rd32(t + 8);
+            if (stride < 40) break;
+            b.efi.map_given = true;
+            for (uint32_t n = 16; n + stride <= size; n += stride) {
+                ++b.efi.map_descriptors;
+                const uint32_t type = Rd32(t + n);
+                const uint64_t pages = Rd64(t + n + 24);
+                // EfiLoaderCode/Data, EfiBootServicesCode/Data, EfiConventionalMemory
+                if (((type >= 1 && type <= 4) || type == 7) && pages <= (~uint64_t(0) >> 12)) {
+                    const uint64_t add = pages << 12;   // saturates: evidence, never wraps
+                    b.efi.map_free_bytes = add > ~uint64_t(0) - b.efi.map_free_bytes ? ~uint64_t(0) : b.efi.map_free_bytes + add;
+                }
+            }
+            break;
+        }
+        case 18:
+            b.efi.boot_services = true;
+            uefi = true;
+            break;
+        default: break;   // tags this contract does not carry
         }
         if (end_seen) break;
         at += next;
     }
     if (!end_seen) return Status::Invalid;
+    b.firmware = uefi ? Firmware::Uefi : Firmware::Bios;
     b.source = map_seen ? MapSource::Firmware : meminfo ? MapSource::BasicMemInfo : MapSource::None;
     return Status::Valid;
 }
@@ -467,6 +520,14 @@ inline const char* StatusName(Status s) {
     case Status::Partial: return "partial";
     case Status::Missing: return "missing";
     case Status::Invalid: return "invalid";
+    }
+    return "?";
+}
+inline const char* FirmwareName(Firmware f) {
+    switch (f) {
+    case Firmware::Bios: return "BIOS";
+    case Firmware::Uefi: return "UEFI";
+    case Firmware::Unknown: return "not signalled";
     }
     return "?";
 }

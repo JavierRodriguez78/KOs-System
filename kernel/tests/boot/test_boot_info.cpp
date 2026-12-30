@@ -2,7 +2,10 @@
 // Multiboot1/2 parsing, incomplete, overlapping and unordered maps, regions
 // above 4 GiB, overflowing ranges, malformed blocks, the normalized map's
 // invariants and an allocator that never hands out reserved memory.
+// UEFI through GRUB x86_64-efi (#382): EFI tags, the firmware signal (the
+// same answer as #330's hwinfo::smbios::ReadBoot) and the EFI map cross-check.
 #include <boot/boot_info.hpp>
+#include <hwinfo/smbios.hpp>
 #include <cassert>
 #include <cstdio>
 #include <cstring>
@@ -13,7 +16,7 @@
 // Only the contract's names: kos::common's integer types would clash with <cstdint>.
 using kos::boot::BootInfo; using kos::boot::Build; using kos::boot::Compatible; using kos::boot::EarlyFrames;
 using kos::boot::Image; using kos::boot::Loader; using kos::boot::MapSource; using kos::boot::Memory;
-using kos::boot::Range; using kos::boot::Status; using kos::boot::Type;
+using kos::boot::Range; using kos::boot::Status; using kos::boot::Type; using kos::boot::Firmware;
 using kos::boot::kMaxModules; using kos::boot::kMaxRaw; using kos::boot::kPage;
 using Phys64 = kos::common::uint64_t;
 using Len32 = kos::common::uint32_t;
@@ -79,6 +82,23 @@ struct Mb2 {
         u8(b, 0); for (int i = 0; i < 6; ++i) u8(b, 'K'); u8(b, v2 ? 2 : 0);
         u32(b, 0x7FE1234);                                        // RSDT
         if (v2) { u32(b, 36); u64(b, 0x7FE2000); u8(b, 0); u8(b, 0); u8(b, 0); u8(b, 0); }
+        end_tag(at); return *this;
+    }
+    Mb2& efi_table(uint64_t st, bool is64) {
+        const size_t at = begin(is64 ? 12 : 11);
+        if (is64) u64(b, st); else u32(b, uint32_t(st));
+        end_tag(at); return *this;
+    }
+    Mb2& efi_boot_services() { const size_t at = begin(18); end_tag(at); return *this; }
+    struct D { uint32_t type; uint64_t phys, pages; };
+    Mb2& efi_mmap(const std::vector<D>& ds, uint32_t stride = 48) {
+        const size_t at = begin(17);
+        u32(b, stride); u32(b, 1);
+        for (const D& d : ds) {
+            const size_t start = b.size();
+            u32(b, d.type); u32(b, 0); u64(b, d.phys); u64(b, 0); u64(b, d.pages); u64(b, 0xF);
+            while (b.size() - start < stride) u8(b, 0);
+        }
         end_tag(at); return *this;
     }
     Bytes done() { pad8(b); u32(b, 0); u32(b, 8); put32(b, 0, uint32_t(b.size())); return b; }
@@ -380,6 +400,74 @@ static void fuzz() {
     printf("random maps: invariants and allocator on %u maps: PASS\n", maps);
 }
 
+// GRUB x86_64-efi: tag 6 (from the EFI map), tag 12, tag 17, RSDP 2.0, GOP
+static void uefi_grub() {
+    const Bytes blk = Mb2().cmdline("").mmap({
+            {0, 0xA0000, 1}, {0x100000, 0x700000, 1}, {0x800000, 0x8000, 4},
+            {0x808000, 0xF000000, 1}, {0xF808000, 0x400000, 3}})
+        .efi_table(0xF6E0018, true)
+        .efi_mmap({{7, 0, 0xA0}, {2, 0x100000, 0x700}, {10, 0x800000, 8}, {4, 0x808000, 0x8000},
+                   {7, 0x8808000, 0x7000}, {9, 0xF808000, 0x400}})
+        .rsdp(true).framebuffer(0x80000000, 1280 * 4, 1280, 800).done();
+    BootInfo& b = *build(blk);
+    assert(b.status == Status::Valid && b.loader == Loader::Multiboot2 && b.source == MapSource::Firmware);
+    assert(b.firmware == Firmware::Uefi);
+    assert(b.efi.system_table == 0xF6E0018 && b.efi.efi64 && !b.efi.boot_services);
+    assert(b.efi.map_given && b.efi.map_descriptors == 6);
+    // free per UEFI: conventional + loader data + boot services data
+    assert(b.efi.map_free_bytes == (0xA0ull + 0x700 + 0x8000 + 0x7000) * 4096);
+    assert(b.efi.map_free_bytes == 0xA0000ull + 0x700000 + 0xF000000);   // == tag 6's usable RAM
+    assert(b.framebuffer.present && b.framebuffer.width == 1280);
+    assert(type_at(b, 0x80000000) == Type::Framebuffer);
+    assert(b.acpi.revision == 2 && b.acpi.xsdt == 0x7FE2000);
+    invariants(b);
+    printf("UEFI via GRUB: firmware signal, EFI system table, EFI map cross-check, GOP: PASS\n");
+
+    // 32-bit table: kept unless a 64-bit one is also given (in either order)
+    BootInfo& c = *build(Mb2().mmap({{0x100000, 0x1000000, 1}}).efi_table(0x7F000, false).done());
+    assert(c.firmware == Firmware::Uefi && c.efi.system_table == 0x7F000 && !c.efi.efi64);
+    BootInfo& d = *build(Mb2().mmap({{0x100000, 0x1000000, 1}}).efi_table(0x9F000000ull, true).efi_table(0x7F000, false).done());
+    assert(d.efi.system_table == 0x9F000000ull && d.efi.efi64);
+    // Boot Services left running (tag 18): flagged, so the kernel can refuse
+    BootInfo& e = *build(Mb2().mmap({{0x100000, 0x1000000, 1}}).efi_boot_services().done());
+    assert(e.firmware == Firmware::Uefi && e.efi.boot_services && !e.efi.system_table);
+    // BIOS GRUB: no EFI tags; Multiboot1: no signal at all
+    BootInfo& f = *build(Mb2().mmap({{0x100000, 0x1000000, 1}}).done());
+    assert(f.firmware == Firmware::Bios && !f.efi.map_given && !f.efi.system_table);
+    // An unknown descriptor layout leaves the EFI map unread, the boot valid;
+    // a truncated tag 12 or two tag 17s make the block invalid
+    BootInfo& g = *build(Mb2().mmap({{0x100000, 0x1000000, 1}}).efi_mmap({{7, 0, 1}}, 24).done());
+    assert(g.status == Status::Valid && !g.efi.map_given && g.firmware == Firmware::Bios);
+    { Mb2 m; m.mmap({{0x100000, 0x1000000, 1}}); const size_t at = m.begin(12); u32(m.b, 1); m.end_tag(at);
+      assert(build(m.done())->status == Status::Invalid); }
+    assert(build(Mb2().efi_mmap({{7, 0, 1}}).efi_mmap({{7, 0, 1}}).done())->status == Status::Invalid);
+    // A descriptor count that would overflow bytes is not summed
+    BootInfo& h = *build(Mb2().mmap({{0x100000, 0x1000000, 1}}).efi_mmap({{7, 0, ~0ull}, {7, 0, 2}}).done());
+    assert(h.efi.map_descriptors == 2 && h.efi.map_free_bytes == 2 * 4096);
+    printf("EFI tags: 32/64-bit table, kept Boot Services, BIOS, odd layouts, malformed: PASS\n");
+}
+
+// #330 reads the same signal straight from the block: both must agree.
+static void firmware_signal_matches_hwinfo() {
+    namespace sm = kos::hwinfo::smbios;
+    const std::vector<Bytes> blocks = {
+        Mb2().mmap({{0x100000, 0x1000000, 1}}).done(),
+        Mb2().mmap({{0x100000, 0x1000000, 1}}).efi_table(0x7F000, false).done(),
+        Mb2().mmap({{0x100000, 0x1000000, 1}}).efi_table(0xF6E0018, true).efi_mmap({{7, 0, 1}}).done(),
+        Mb2().mmap({{0x100000, 0x1000000, 1}}).efi_boot_services().done(),
+        Mb2().mmap({{0x100000, 0x1000000, 1}}).efi_mmap({{7, 0, 1}}).rsdp(true).done(),
+    };
+    for (const Bytes& blk : blocks) {
+        const BootInfo& b = *build(blk);
+        const sm::BootInfo h = sm::ReadBoot(blk.data(), 0x36d76289u);
+        assert((b.firmware == Firmware::Uefi) == (h.firmware == sm::Firmware::Uefi));
+        assert((b.firmware == Firmware::Bios) == (h.firmware == sm::Firmware::Bios));
+        assert(b.efi.system_table == h.efi_system_table && b.efi.efi64 == h.efi64);
+    }
+    assert(build(Mb2().done(), 0x2BADB002u)->firmware == Firmware::Unknown);   // no Multiboot1 signal
+    printf("firmware signal: the contract and hwinfo (#330) agree on %zu blocks: PASS\n", blocks.size());
+}
+
 int main() {
     qemu_like();
     overlapping_unordered();
@@ -388,6 +476,8 @@ int main() {
     malformed();
     capacity();
     multiboot1();
+    uefi_grub();
+    firmware_signal_matches_hwinfo();
     fuzz();
     printf("boot information: all tests passed\n");
     return 0;

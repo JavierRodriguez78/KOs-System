@@ -2,8 +2,9 @@
 
 Third step of the x86-64 port (tracker #378). One versioned record says what
 the loader told the kernel; both kernels build it from the boot they already
-have (BIOS GRUB, Multiboot1 or Multiboot2), and a UEFI loader (#382) will
-fill the same record.
+have (BIOS GRUB, Multiboot1 or Multiboot2). The UEFI boot (#382) is GRUB
+x86_64-efi with Multiboot2, so it fills the same record through the same
+parser ([x86_64-uefi.md](x86_64-uefi.md)).
 
 Code: `kernel/include/boot/boot_info.hpp` (pure, header only). Tests:
 `kernel/tests/boot/test_boot_info.cpp` (target `boot_info_tests` in both
@@ -16,7 +17,9 @@ checks `Compatible()` before reading a record it did not build.
 
 | Field | Content |
 |---|---|
-| `loader`, `source`, `status` | Multiboot1/2 (UEFI later); firmware map, basic fields only, or none; valid / partial / missing / invalid |
+| `loader`, `source`, `status` | Multiboot1/2; firmware map, basic fields only, or none; valid / partial / missing / invalid |
+| `firmware` | the loader's signal, as #330 reads it: UEFI when Multiboot2 carries an EFI system table (tags 11/12) or kept Boot Services (18), BIOS otherwise; Multiboot1: not signalled |
+| `efi` | EFI system table (32/64-bit), `boot_services` (tag 18: still running), the firmware's own map (tag 17): descriptors and free bytes (loader, boot services, conventional) |
 | `raw[]` | ranges as given plus the kernel's reservations, unordered, may overlap (≤ 128) |
 | `map[]` | the normalized map (≤ 257) |
 | `module[]` | start, end and name of each boot module (≤ 16) |

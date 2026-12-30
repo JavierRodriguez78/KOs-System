@@ -55,6 +55,11 @@ grub_ok() {
     [[ -r /usr/lib/grub/i386-pc/modinfo.sh ]] &&
     grub-mkrescue --version >/dev/null
 }
+# x86-64 UEFI image and its OVMF boot test (#382)
+efi_ok() {
+    [[ -r /usr/lib/grub/x86_64-efi/modinfo.sh && -r /usr/lib/grub/x86_64-efi/multiboot2.mod ]] &&
+    [[ -r /usr/share/OVMF/OVMF_CODE_4M.fd || -r /usr/share/OVMF/OVMF_CODE.fd ]]
+}
 fat_ok() { have mformat mcopy mmd mdel mdir mtype mattrib; }
 dosfat_ok() { have mkfs.fat fsck.fat; }
 qemu_ok() { have qemu-system-i386 && qemu-system-i386 --version >/dev/null; }
@@ -90,6 +95,7 @@ select_packages() {
     if [[ "${KOS_CI_CCACHE:-0}" == 1 ]]; then need ccache_ok ccache; fi
     need cmake_ok cmake
     need grub_ok grub-common grub-pc-bin
+    need efi_ok grub-efi-amd64-bin ovmf
     if ! have xorriso || ! xorriso -version >/dev/null 2>&1; then packages+=(xorriso); fi
     need fat_ok mtools
     need dosfat_ok dosfstools
@@ -105,7 +111,7 @@ select_packages() {
 
 verify_tools() {
     local probe
-    for probe in compiler_ok freestanding_ok cmake_ok grub_ok fat_ok dosfat_ok qemu_ok python_ok; do
+    for probe in compiler_ok freestanding_ok cmake_ok grub_ok efi_ok fat_ok dosfat_ok qemu_ok python_ok; do
         if ! "$probe" >/dev/null 2>&1; then
             printf 'KOS_APT_FAILURE phase=verify probe=%s\n' "$probe" >&2
             return 1
