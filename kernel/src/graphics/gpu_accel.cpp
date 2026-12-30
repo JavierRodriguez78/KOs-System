@@ -7,6 +7,7 @@
 #include <drivers/gpu/native_pci_bridge.hpp>
 #include <drivers/gpu/native_pci.hpp>
 #include <drivers/gpu/native_pci_ea.hpp>
+#include <drivers/gpu/native_pci_conflicts.hpp>
 #include <drivers/gpu/native_iommu_store.hpp>
 #include <drivers/gpu/native_iommu_requester.hpp>
 #include <drivers/gpu/native_iommu_amd_requester.hpp>
@@ -30,12 +31,14 @@ namespace iommu_fw = kos::drivers::gpu::iommu_firmware;
 namespace iommu_amd = kos::drivers::gpu::iommu_firmware;
 namespace mcfg = kos::drivers::gpu::native_mcfg;
 native::BridgeTable g_bridges{};
+native::EndpointTable g_endpoints{};
 constexpr unsigned kDisplayLimit=8;
 native::Device g_inventory[kDisplayLimit]{};
 native::EaEvidence g_ea[kDisplayLimit]{};
 
 struct BridgeEvidence { native::RouteState route; uint8_t depth; const char* bar0; };
 BridgeEvidence g_bridge_evidence[kDisplayLimit]{};
+native::ConflictEvidence g_conflicts[kDisplayLimit]{};
 iommu_fw::RequesterEvidence g_requester[kDisplayLimit]{};
 iommu_amd::AmdRequesterEvidence g_amd_requester[kDisplayLimit]{};
 unsigned g_inventory_count=0;
@@ -91,9 +94,20 @@ void ProbePCI() {
                         g_bridges.Add(bridge);
                     else g_bridges.Reject();
                 }
+                const auto read=[&](uint32_t offset){return pci.Read(bus,dev,fn,offset);};
+                // Record peer type-0 declarations once at boot. An
+                // incomplete snapshot cannot establish resource authority.
+                if(g_endpoints.count>=native::EndpointLimit) g_endpoints.Reject();
+                else {
+                    native::Device peer{};
+                    const auto state=native::CaptureEndpoint(read,uint8_t(bus),uint8_t(dev),uint8_t(fn),peer);
+                    if(state==native::EndpointState::Captured)
+                        g_endpoints.Add(peer,native::CaptureEa(read,peer));
+                    else if(state==native::EndpointState::OtherHeader) g_endpoints.OtherHeader();
+                    else g_endpoints.Reject();
+                }
                 if (d.class_id != 3u) continue;
                 native::Device snapshot{};
-                const auto read=[&](uint32_t offset){return pci.Read(bus,dev,fn,offset);};
                 if (!native::Capture(read,uint8_t(bus),uint8_t(dev),uint8_t(fn),snapshot))
                     continue;
                 if(g_inventory_count<kDisplayLimit) {
@@ -143,6 +157,7 @@ void ProbePCI() {
         if((bar0.kind==native::BarKind::Mem32 || bar0.kind==native::BarKind::Mem64) && bar0.base)
             forwarding=native::ForwardDescription(g_bridges.Forward(d.bus,bar0.base&~uint64_t(4095),4096,bar0.prefetchable));
         g_bridge_evidence[n]={route.state,route.depth,forwarding};
+        g_conflicts[n]=g_endpoints.Inspect(d,g_ea[n]);
         g_requester[n]=iommu_fw::Requester(iommu_fw::Information(),iommu_fw::IntelSnapshot(),g_bridges,d);
         g_amd_requester[n]=iommu_amd::AmdRequester(iommu_amd::Information(),iommu_amd::AmdSnapshot(),g_bridges,d);
     }
@@ -191,6 +206,12 @@ void DescribePciInventory(void (*sink)(void*,const char*),void* ctx) {
         kos::sys::snprintf(line,sizeof line,"gpuinfo: pci %x:%x.%u id=%x:%x subsystem=%x:%x rev=%x",
             unsigned(d.bus),unsigned(d.slot),unsigned(d.function),unsigned(d.vendor),
             unsigned(d.device),unsigned(d.subsystem_vendor),unsigned(d.subsystem_device),unsigned(d.revision));
+        sink(ctx,line);
+        const auto& collision=g_conflicts[n];
+        kos::sys::snprintf(line,sizeof line,
+            "gpuinfo: PCI BAR conflicts peers=%u pairs=%u same-page=%u EA-hit=%u unknown=%u other-headers=%u type0=%s; not authority",
+            collision.peer_functions,collision.compared,collision.same_page,collision.ea_hit,collision.unknown,
+            g_endpoints.other_headers,collision.incomplete?"incomplete":"bounded");
         sink(ctx,line);
         const auto& bridge=g_bridge_evidence[n];
         kos::sys::snprintf(line,sizeof line,
