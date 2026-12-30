@@ -96,6 +96,8 @@ int main(int argc,char** argv) {
             assert "IOMMU firmware:" in report and "DMA disabled (not isolation authority)" in report,report
             if self.mode!="foreign":
                 assert re.search(r"gpuinfo: IOMMU [^\n]+ DMAR=\d+ IVRS=\d+; native DMA disabled",report),report
+                assert re.search(r"gpuinfo: PCI MCFG=[^\n]+ allocations=\d+ RAM-overlap=\d+ unknown=\d+; ECAM not mapped",report),report
+                assert re.search(r"gpuinfo: segment0 ECAM bus=[a-zA-Z0-9-]+ BAR-page-overlap=\d+ EA-extent-overlap=\d+; not authority",report),report
         except RuntimeError:
             if self.mode not in ("text","foreign"):
                 evidence = Path(os.environ.get("KOS_CI_EVIDENCE_DIR", str(self.serial.parent)))

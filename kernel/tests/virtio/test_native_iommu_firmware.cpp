@@ -1,4 +1,5 @@
 #include <drivers/gpu/native_iommu_firmware.hpp>
+#include "test_native_pci_mcfg.hpp"
 #include <cassert>
 #include <cstdio>
 #include <cstring>
@@ -86,9 +87,17 @@ int main(int argc,char** argv) {
         assert(out.state==State::Advertised);
         assert((intel && out.dmar && out.intel_units && !out.ivrs) ||
                (amd && out.ivrs && out.amd_units && !out.dmar));
+        const auto ecam=kos::drivers::gpu::native_mcfg::Discover(m,r,buffer,sizeof buffer);
+        assert(ecam.state==State::Advertised && ecam.count>=1);
+        assert(ecam.Bus(0,0)==kos::drivers::gpu::native_mcfg::BusState::Listed);
+        const auto& a=ecam.entries[0];
+        assert(ecam.Overlap(a.first,4096)==kos::drivers::gpu::native_mcfg::OverlapState::Overlap);
+        std::printf("QEMU %s MCFG: %u allocations, segment 0 bus 0 listed, ECAM overlap detected, not mapped\n",
+            argv[2],ecam.count);
         return 0;
     }
     assert(argc==1);
+    mcfg_tests::Run();
     uint8_t scratch[MaxTable];
     auto old=handoff(rsdp(false),false), newer=handoff(rsdp(true),true);
     assert(Handoff(old.data(),old.size()).root==0x1000);

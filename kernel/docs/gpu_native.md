@@ -723,3 +723,43 @@ the positive QEMU table test is explicitly a host snapshot.
 The added serial and protected `gpuinfo` diagnostic assertions were
 also exercised in targeted runs (graphics 1 vCPU and text 4 vCPU),
 both passed without changing the existing timeout or resource limits.
+
+### ACPI MCFG / ECAM exclusions (#300)
+
+The existing boot-only ACPI reader now separately discovers MCFG. The
+decoder uses the public
+[PCI-SIG multiple-base-address ECN](https://pcisig.com/PCIFirmware/ECN/Firmware/EnablingMultipleBaseAddressesperPCISegmentGroup)
+and the [Linux PCI host bridge documentation](https://docs.kernel.org/PCI/acpi-info.html)
+to distinguish the bus-zero-relative ECAM base from each inclusive bus
+range. It validates the root checksum, bounded unique table pointers,
+MCFG checksum, revision, reserved fields, length, at most 64 allocation
+records, 1 MiB alignment, checked physical arithmetic and both
+segment/bus and physical overlap. Inaccessible entries are incomplete
+evidence rather than an absent MCFG. If an otherwise valid MCFG is
+available but another root entry is inaccessible, its known apertures
+still exclude overlapping MMIO, but absence of overlap is unknown.
+
+The cached gpuinfo output reports table state, number of allocations,
+firmware RAM overlap for known below-4GiB apertures, segment-zero bus
+coverage, BAR-base-page and full EA-candidate overlap counts, without
+raw addresses. The actual boot and runtime MMIO lease gates reject
+an overlap anywhere within a proposed resource extent, even outside
+the mapped page. Disposable paging/SMP probe images alone contain a
+separate synthetic ECAM exclusion to verify actual no-PTE/no-lease
+behavior; it is not shown as discovered firmware and no physical byte
+is accessed. The normal image contains no synthetic exclusion.
+
+MCFG reserves configuration space, not endpoint BARs; a listed bus,
+a non-overlapping range or a non-RAM aperture do not establish host
+bridge translation, `_CRS` apertures, exclusive BAR ownership, DMA
+isolation or permission to access hardware. No ECAM mapping or
+configuration access is added. No AML or nonzero-segment enumeration.
+
+Local verification (2026-12-30, base `5f7fc531`): host ASan/UBSan
+MCFG and IOMMU parser tests passed; the ordinary ISO and FAT32 built.
+Six protected GPU text/foreign/graphics cases, both QEMU firmware
+snapshots, both PCI bridge cases, two paging boots and two SMP boots
+passed (14 guest/snapshot cases, 1/4 vCPU where applicable). The
+paging/SMP runners require the full-extent conflict-denied markers;
+the fixture cannot grant a mapping. The physical GPU acceptance
+remains pending; revalidate after integrating later main changes.
