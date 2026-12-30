@@ -17,15 +17,19 @@ include_directories(
     ${KOS_ROOT_DIR} # Allow includes like <arch/x86/...>
 )
 
-# Global compile flags mirroring the Makefile
-set(COMMON_32_FLAGS "-m32 -march=i386 -mno-sse -mno-mmx -mno-sse2")
+# Global compile flags mirroring the Makefile. The CPU flags come from the
+# architecture profile (kernel/cmake/arch/i386.cmake, #379).
+if(NOT KOS_ARCH STREQUAL "i386")
+    message(FATAL_ERROR "kernel/cmake is the i386 build; configure KOS_ARCH=${KOS_ARCH} from the top directory")
+endif()
+set(COMMON_32_FLAGS "${KOS_ARCH_C_FLAGS}")
 set(COMMON_NOSTDLIB_FLAGS "-nostdlib -ffreestanding -fno-builtin -fno-stack-protector")
 set(CXX_NO_CXXRTTI_EXC "-fno-rtti -fno-exceptions -fno-use-cxa-atexit -fno-leading-underscore -Wno-write-strings")
 
 set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} ${COMMON_32_FLAGS} ${COMMON_NOSTDLIB_FLAGS}")
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${COMMON_32_FLAGS} ${COMMON_NOSTDLIB_FLAGS} ${CXX_NO_CXXRTTI_EXC}")
 # Use -m32 (not --32) so gcc/cc assembles 32-bit
-set(CMAKE_ASM_FLAGS "${CMAKE_ASM_FLAGS} -m32")
+set(CMAKE_ASM_FLAGS "${CMAKE_ASM_FLAGS} ${KOS_ARCH_ASM_FLAGS}")
 
 # Apply launchers to direct compiler invocations as well as native targets.
 # CI's separate build directories (normal, probes, ABI, NET profiles) also
@@ -120,7 +124,8 @@ add_library(kernel_objs OBJECT
     ${KOS_ROOT_DIR}/src/lib/libc/string.c
     ${KOS_ROOT_DIR}/src/libc/stdio.c
 )
-target_compile_options(kernel_objs PRIVATE -m32 -march=i386 -mno-sse -mno-mmx -mno-sse2)
+separate_arguments(KOS_ARCH_C_FLAG_LIST UNIX_COMMAND "${KOS_ARCH_C_FLAGS}")
+target_compile_options(kernel_objs PRIVATE ${KOS_ARCH_C_FLAG_LIST})
 target_compile_definitions(kernel_objs PRIVATE KOS_INPUT_DEBUG=$<IF:$<BOOL:${KOS_INPUT_DEBUG}>,1,0>)
 option(KOS_ENTROPY_TEST "Build a separate, deterministic QEMU-only entropy syscall" OFF)
 if(KOS_ENTROPY_TEST)
@@ -1151,15 +1156,22 @@ add_custom_command(
     OUTPUT ${KERNEL_BIN}
     # libgfx3d is linked in too: the syscall table offers it to programs that
     # cannot link it themselves (kcc programs)
-    COMMAND ld -melf_i386 -T ${KOS_ROOT_DIR}/linker.ld -o ${KERNEL_BIN} $<TARGET_OBJECTS:kernel_objs> $<TARGET_OBJECTS:gfx3d>
+    COMMAND ld -m${KOS_ARCH_LD_EMULATION} -T ${KOS_ARCH_LDSCRIPT} -o ${KERNEL_BIN} $<TARGET_OBJECTS:kernel_objs> $<TARGET_OBJECTS:gfx3d>
     # Depend on the object files themselves (not only the target) so the
     # kernel is relinked whenever any source file is recompiled.
-    DEPENDS kernel_objs $<TARGET_OBJECTS:kernel_objs> gfx3d $<TARGET_OBJECTS:gfx3d> ${KOS_ROOT_DIR}/linker.ld
+    DEPENDS kernel_objs $<TARGET_OBJECTS:kernel_objs> gfx3d $<TARGET_OBJECTS:gfx3d> ${KOS_ARCH_LDSCRIPT}
     VERBATIM
     COMMAND_EXPAND_LISTS
 )
 
 add_custom_target(kernel_bin ALL DEPENDS ${KERNEL_BIN})
+
+# The kernel and a Ring 3 program are i386 ELF32 (#379; the x86_64 profile
+# has its own check-arch for its ELF64 kernel)
+add_custom_target(check-arch
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/check_elf_arch.py"
+            --class ${KOS_ARCH_ELF_CLASS} --machine "${KOS_ARCH_ELF_MACHINE}" ${KERNEL_BIN} "${KOS_USER_HELLO_ELF}"
+    DEPENDS kernel_bin "${KOS_USER_HELLO_ELF}" VERBATIM)
 
 # Also drop a copy next to sources for convenience
 add_custom_command(TARGET kernel_bin POST_BUILD

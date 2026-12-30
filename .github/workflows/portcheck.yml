@@ -82,6 +82,10 @@ jobs:
           python3 -B tools/ci_phase.py test host-test --limit 1m -- "$RUNNER_TEMP/pci-inventory-test"
           python3 -B tools/ci_phase.py build host-compile --limit 1m -- python3 -B tools/ci_compile.py g++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I kernel/include kernel/tests/hwinfo/test_disk_inventory.cpp -o "$RUNNER_TEMP/disk-inventory-test"
           python3 -B tools/ci_phase.py test host-test --limit 1m -- "$RUNNER_TEMP/disk-inventory-test"
+      - name: x86-64 build profile
+        run: |
+          python3 -B tools/ci_phase.py configure cmake --limit 2m -- cmake -S . -B "$RUNNER_TEMP/kos-x86_64" -DKOS_ARCH=x86_64
+          python3 -B tools/ci_phase.py build x86_64-kernel --limit 2m -- cmake --build "$RUNNER_TEMP/kos-x86_64" --target check-arch
       - name: Normal build, isolated LAN and offline browser
         run: |
           sudo unshare --net bash -ec '
