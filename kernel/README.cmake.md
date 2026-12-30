@@ -17,6 +17,19 @@ Artifacts:
 - `mykernel.bin` (also copied to source dir)
 - apps in `disk/bin/*.elf`
 
+## Architectures
+
+One build directory builds one architecture: `-DKOS_ARCH=i386` (the default,
+everything above) or `-DKOS_ARCH=x86_64` (the port of tracker #378, a kernel
+ELF64 only for now):
+
+```
+cmake -S . -B build-x86_64 -DKOS_ARCH=x86_64
+cmake --build build-x86_64 --target check-arch
+```
+
+See [docs/arch-profiles.md](docs/arch-profiles.md).
+
 ## Create ISO
 ```
 cmake --build . --target iso
@@ -64,8 +77,8 @@ cmake --build build --target docs
 
 ## Notes
 - Linking is done directly with `ld` to respect the custom script `linker.ld`.
-- ASM files are assembled in 32-bit mode.
-- If your host toolchain prefixes (e.g., `i686-elf-`), adjust commands in `CMakeLists.txt` accordingly.
+- ASM files are assembled in the profile's mode (`-m32` for i386).
+- A prefixed cross toolchain (e.g. `x86_64-elf-`) is chosen with `-DCMAKE_C_COMPILER`, `-DCMAKE_CXX_COMPILER` and `-DCMAKE_LINKER`.
 
 ## Graphical terminal
 
