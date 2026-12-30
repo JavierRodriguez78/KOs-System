@@ -171,6 +171,44 @@ extern "C" const char* kos64_boot_info(kos::common::uint32_t magic, kos::common:
         kos64_puts("not given by the loader\n");
     }
 
+    // Firmware (#382): the loader's signal, as #330 reads it. GRUB ends Boot
+    // Services, so its map is final; the firmware's own map must agree on
+    // how much RAM is free.
+    kos64_puts("KOS64: firmware ");
+    kos64_puts(FirmwareName(g_boot.firmware));
+    if (g_boot.firmware == Firmware::Uefi) {
+        if (g_boot.efi.system_table) {
+            kos64_puts(g_boot.efi.efi64 ? ", EFI64 system table " : ", EFI32 system table ");
+            kos64_put_hex(g_boot.efi.system_table);
+        }
+        kos64_puts(g_boot.efi.boot_services ? ", boot services still running" : ", boot services ended by the loader");
+        if (g_boot.efi.map_given) {
+            kos64_puts(", EFI map ");
+            kos64_put_dec(g_boot.efi.map_descriptors);
+            kos64_puts(" descriptors, ");
+            kos64_put_dec(g_boot.efi.map_free_bytes >> 10);
+            kos64_puts(" KiB free");
+        }
+    }
+    // As #330: no Secure Boot under BIOS; under UEFI its state is not read here.
+    kos64_puts(g_boot.firmware == Firmware::Uefi ? "; Secure Boot not verified\n"
+               : g_boot.firmware == Firmware::Bios ? "; Secure Boot not applicable\n" : "\n");
+    if (g_boot.efi.boot_services) {
+        // Boot Services memory would show as usable while the firmware owns it.
+        kos64_puts("KOS64: error: the loader left UEFI Boot Services running; this kernel needs them ended\n");
+        return nullptr;
+    }
+    if (g_boot.efi.map_given) {
+        kos::common::uint64_t loader_free = 0;   // tag 6's usable RAM, before the kernel's reservations
+        for (kos::common::uint32_t i = 0; i < g_boot.raw_count; ++i)
+            if (g_boot.raw[i].type == Type::Usable) loader_free += g_boot.raw[i].Bytes();
+        kos64_puts("KOS64: final map: loader ");
+        kos64_put_dec(loader_free >> 10);
+        kos64_puts(" KiB usable, EFI map ");
+        kos64_put_dec(g_boot.efi.map_free_bytes >> 10);
+        kos64_puts(loader_free == g_boot.efi.map_free_bytes ? " KiB free: consistent\n" : " KiB free: different\n");
+    }
+
     if (g_boot.status == Status::Invalid || g_boot.status == Status::Missing) {
         kos64_puts("KOS64: error: no usable memory information (");
         kos64_puts(StatusName(g_boot.status));

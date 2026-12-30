@@ -11,6 +11,9 @@
  *   4. (64-bit) reloads the data segments, sets a 16-byte aligned stack and
  *      calls kos_x86_64_main(magic, info).
  * The memory map, modules and framebuffer are read later (#381).
+ *
+ * The same entry serves BIOS and UEFI (#382): GRUB x86_64-efi ends Boot
+ * Services and enters here in the same 32-bit state as the BIOS GRUB.
  */
     .set MB2_MAGIC,        0xE85250D6
     .set MB2_ARCH_I386,    0
@@ -26,6 +29,15 @@ mb2_header:
     .long MB2_ARCH_I386
     .long mb2_header_end - mb2_header
     .long -(MB2_MAGIC + MB2_ARCH_I386 + (mb2_header_end - mb2_header))
+    /* Framebuffer request (#382), optional, no preferred mode: under UEFI
+     * GRUB keeps the GOP mode (gfxpayload=keep) and passes it as tag 8, so
+     * the kernel has a screen without the classic BIOS. The BIOS config sets
+     * gfxpayload=text: VGA text stays, for the 32-bit stage's error line. */
+    .balign 8
+    .short 5, 1                     /* type 5, flags: optional */
+    .long 20
+    .long 0, 0, 0                   /* width, height, depth: any */
+    .balign 8
     .short 0, 0                     /* end tag */
     .long 8
 mb2_header_end:

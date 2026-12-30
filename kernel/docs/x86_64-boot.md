@@ -84,7 +84,8 @@ the same log. The i386 build is untouched by this step and keeps booting
 
 ## Limits
 
-- BIOS GRUB only (`i386-pc`); UEFI is #382.
+- This page is the BIOS path (`i386-pc`). The same kernel boots from a UEFI
+  disk image too: [x86_64-uefi.md](x86_64-uefi.md) (#382).
 - Only the first 1 GiB is mapped; the boot information is assumed there (GRUB
   places it just above the kernel).
 - The other vCPUs stay halted by the firmware: SMP is #387.
