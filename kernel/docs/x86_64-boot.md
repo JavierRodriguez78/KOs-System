@@ -29,7 +29,7 @@ entry in **32-bit protected mode**, paging off, `EAX = 0x36d76289`,
    `.bss`), enables CR4.PAE, loads CR3, sets EFER.LME, then CR0.PG; loads a
    GDT with a 64-bit code segment (0x08) and data (0x10) and far jumps.
 5. **64-bit stage**: reloads the data segments, takes a 16-byte aligned
-   16 KiB stack and calls `kos_x86_64_main(magic, info)`.
+   64 KiB stack and calls `kos_x86_64_main(magic, info)`.
 
 `kernel64.c` installs **diagnostic traps** for the 32 CPU exceptions
 (`boot/traps.S`: vector, error code, RIP, CS, RSP, and CR2 for #PF on COM1,
