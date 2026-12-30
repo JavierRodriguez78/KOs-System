@@ -147,7 +147,7 @@ static inline int lshw_text(lshw_report_t* rep, lshw_out_t* o) {
         lshw_puts(o, " ==\n");
         for (k = 0; k < n; ++k) {
             const unsigned id = sec[k], count = summary.count[id];
-            if (n > 1 && (count || id == KOS_HW_DISK || id == KOS_HW_SYSTEM)) {
+            if (n > 1 && (count || !kos_hw_quiet_when_empty(id))) {
                 lshw_puts(o, kos_hw_section_name(id));
                 lshw_putc(o, '\n');
             }
