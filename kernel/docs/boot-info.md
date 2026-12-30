@@ -21,7 +21,7 @@ checks `Compatible()` before reading a record it did not build.
 | `firmware` | the loader's signal, as #330 reads it: UEFI when Multiboot2 carries an EFI system table (tags 11/12) or kept Boot Services (18), BIOS otherwise; Multiboot1: not signalled |
 | `efi` | EFI system table (32/64-bit), `boot_services` (tag 18: still running), the firmware's own map (tag 17): descriptors and free bytes (loader, boot services, conventional) |
 | `raw[]` | ranges as given plus the kernel's reservations, unordered, may overlap (≤ 128) |
-| `map[]` | the normalized map (≤ 257) |
+| `map[]` | the normalized map (≤ 765: 255 pieces, each usable one split in up to 3 by whole pages) |
 | `module[]` | start, end and name of each boot module (≤ 16) |
 | `framebuffer` | address (64-bit), pitch, width, height, bpp, kind |
 | `acpi` | the loader's RSDP copy (Multiboot2 tags 14/15), revision, RSDT/XSDT addresses (not validated here) |

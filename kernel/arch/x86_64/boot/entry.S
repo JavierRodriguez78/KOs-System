@@ -254,7 +254,7 @@ kos_boot_pdpt: .skip 4096
 kos_boot_pd:   .skip 4096
     .balign 16
 kos_boot_stack:
-    .skip 16384
+    .skip 65536                     /* boot information and the early checks run on it */
     .global kos_boot_stack_top
 kos_boot_stack_top:
 

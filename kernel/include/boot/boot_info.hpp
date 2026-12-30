@@ -26,7 +26,8 @@ using namespace kos::common;
 constexpr uint32_t kVersion = 1;
 constexpr uint32_t kPage = 4096;
 constexpr uint32_t kMaxRaw = 128;          // regions as the loader gave them, plus reservations
-constexpr uint32_t kMaxMap = 2 * kMaxRaw + 1;   // the normalized map can never need more
+constexpr uint32_t kMaxPieces = 2 * kMaxRaw - 1;   // 2 * kMaxRaw boundaries cut at most this many ranges
+constexpr uint32_t kMaxMap = 3 * kMaxPieces;       // whole pages split a usable range in up to 3: never more
 constexpr uint32_t kMaxModules = 16;
 constexpr uint32_t kCmdline = 256;
 constexpr uint32_t kModuleName = 64;
@@ -245,7 +246,7 @@ inline Status ParseMultiboot2(const uint8_t* d, uint32_t bytes, BootInfo& b) {
             break;
         case 14: case 15: {
             const uint32_t n = size - 8 < sizeof b.acpi.rsdp ? size - 8 : uint32_t(sizeof b.acpi.rsdp);
-            if (type == 14 || b.acpi.revision < 2) {     // a 2.0 copy wins over a 1.0 one
+            if (type == 15 || b.acpi.revision < 2) {     // a 2.0 copy wins over a 1.0 one, in either order
                 for (uint32_t i = 0; i < n; ++i) b.acpi.rsdp[i] = t[8 + i];
                 b.acpi.rsdp_bytes = n;
                 b.acpi.revision = type == 14 ? 1 : 2;
@@ -391,29 +392,55 @@ inline void Normalize(BootInfo& b) {
             b.map[b.map_count++] = Range{lo, hi, t};
     }
     // Whole pages only: shave partial pages of usable ranges into Reserved.
-    Range out[kMaxMap];
-    uint32_t m = 0;
-    auto put = [&](uint64_t lo, uint64_t hi, Type t) {
-        if (lo >= hi) return;
-        if (m && out[m - 1].type == t && out[m - 1].end == lo) { out[m - 1].end = hi; return; }
-        if (m < kMaxMap) out[m++] = Range{lo, hi, t};
-    };
-    for (uint32_t i = 0; i < b.map_count; ++i) {
-        const Range& r = b.map[i];
-        if (r.type != Type::Usable) { put(r.first, r.end, r.type); continue; }
+    // In place (no scratch copy on the boot stack): expand from the back,
+    // each range into its 1-3 pieces, then merge neighbours going forward.
+    auto split = [](const Range& r, Range* piece) -> uint32_t {
+        if (r.type != Type::Usable) { piece[0] = r; return 1; }
         // Round the start up without overflowing: the last partial page of
         // the address space can never start a whole page.
         const uint64_t rem = r.first % kPage;
         const bool fits = !rem || r.first <= ~uint64_t(0) - (kPage - rem);
         const uint64_t lo = rem ? r.first + (kPage - rem) : r.first;
         const uint64_t hi = r.end - r.end % kPage;
-        if (!fits || lo >= hi) { put(r.first, r.end, Type::Reserved); continue; }
-        put(r.first, lo, Type::Reserved);
-        put(lo, hi, Type::Usable);
-        put(hi, r.end, Type::Reserved);
+        if (!fits || lo >= hi) { piece[0] = Range{r.first, r.end, Type::Reserved}; return 1; }
+        uint32_t n = 0;
+        if (r.first < lo) piece[n++] = Range{r.first, lo, Type::Reserved};
+        piece[n++] = Range{lo, hi, Type::Usable};
+        if (hi < r.end) piece[n++] = Range{hi, r.end, Type::Reserved};
+        return n;
+    };
+    uint32_t total = 0;
+    for (uint32_t i = 0; i < b.map_count; ++i) {
+        Range piece[3];
+        total += split(b.map[i], piece);
     }
-    for (uint32_t i = 0; i < m; ++i) b.map[i] = out[i];
+    // total <= 3 * map_count <= kMaxMap. Writing range i's pieces from the
+    // back never reaches below index i: ranges 0..i-1 still need a slot each.
+    uint32_t w = total;
+    for (uint32_t i = b.map_count; i-- > 0;) {
+        Range piece[3];
+        const uint32_t n = split(b.map[i], piece);
+        for (uint32_t k = n; k-- > 0;) b.map[--w] = piece[k];
+    }
+    uint32_t m = 0;
+    for (uint32_t k = 0; k < total; ++k) {
+        if (m && b.map[m - 1].type == b.map[k].type && b.map[m - 1].end == b.map[k].first) b.map[m - 1].end = b.map[k].end;
+        else b.map[m++] = b.map[k];
+    }
     b.map_count = m;
+}
+
+// Back to an empty record in place: `b = BootInfo{}` built a temporary of
+// the record's size on the stack, more than the x86-64 boot stack had.
+inline void Reset(BootInfo& b) {
+    volatile uint8_t* p = reinterpret_cast<volatile uint8_t*>(&b);
+    for (uint32_t i = 0; i < sizeof(BootInfo); ++i) p[i] = 0;
+    b.version = kVersion;
+    b.size = sizeof(BootInfo);
+    b.loader = Loader::None;
+    b.status = Status::Missing;
+    b.source = MapSource::None;
+    b.firmware = Firmware::Unknown;
 }
 
 struct Image { uint64_t first, end; };   // the kernel image, from the linker
@@ -421,7 +448,7 @@ struct Image { uint64_t first, end; };   // the kernel image, from the linker
 // The whole step: parse, reserve what the kernel knows, normalize.
 // `info` is the loader's block (physical == the address the kernel reads).
 inline void Build(Memory& mem, uint32_t magic, uint64_t info, Image kernel, BootInfo& b) {
-    b = BootInfo{};
+    Reset(b);
     Status st = Status::Missing;
     if (magic == 0x36d76289u) {
         b.loader = Loader::Multiboot2;
