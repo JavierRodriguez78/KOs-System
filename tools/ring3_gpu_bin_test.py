@@ -130,6 +130,7 @@ int main(int argc,char** argv) {
             assert re.search(r"PCI display inventory: [1-9]\d* device", report),report
             assert "native MMIO/DMA not initialized" in report and "extents unknown" in report,report
             assert re.search(r"gpuinfo: PCI EA=(absent|empty|declared|malformed) caps=\d+ entries=\d+ BAR0=\S+ candidates=\d+ RAM-overlap=\d+ unknown=\d+; not authority",report),report
+            assert re.search(r"gpuinfo: PCI BAR conflicts peers=[1-9]\d* pairs=\d+ same-page=\d+ EA-hit=\d+ unknown=\d+ other-headers=\d+ type0=(bounded|incomplete); not authority",report),report
             assert "gfx3d probe=1x1 auto=CPU software=CPU hardware=unavailable" in report,report
             assert "gfx3d auto reason=no 3D device" in report,report
             assert "PMM: firmware memory map accepted" in log(),log()
@@ -205,6 +206,7 @@ int main(int argc,char** argv) {
             report=log()[off:]
             assert "native MMIO/DMA not initialized" in report,report
             assert re.search(r"gpuinfo: PCI EA=(absent|empty|declared|malformed) caps=\d+ entries=\d+ BAR0=\S+ candidates=\d+ RAM-overlap=\d+ unknown=\d+; not authority",report),report
+            assert re.search(r"gpuinfo: PCI BAR conflicts peers=[1-9]\d* pairs=\d+ same-page=\d+ EA-hit=\d+ unknown=\d+ other-headers=\d+ type0=(bounded|incomplete); not authority",report),report
             expected_modes=("auto=VirGL software=CPU hardware=VirGL" if self.mode=="virgl"
                             else "auto=CPU software=CPU hardware=unavailable")
             assert "gfx3d probe=1x1 "+expected_modes in report,report

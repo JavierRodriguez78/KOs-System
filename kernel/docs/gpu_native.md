@@ -762,3 +762,35 @@ protected gpuinfo requester diagnostics were asserted. Both emulated
 Intel/AMD firmware table snapshots and both standard PCI bridge fixtures
 (1/4 vCPU) passed: 10/10 guest scenarios. Positive routing classifications
 are synthetic host topology fixtures, not a native GPU or IOMMU domain.
+
+### Cross-function BAR conflict evidence (#300)
+
+The existing segment-zero PCI boot scan now records a bounded table of
+up to 128 stable conventional type-0 endpoint snapshots (including
+network and audio peers). Capture reads aligned configuration DWORDs
+and rejects changed identity, command, header or BARs. It never writes
+all-ones sizing probes or device registers. Other header types are
+counted, not treated as endpoint BARs; failed or truncated capture and
+malformed EA are reported as incomplete. Fixed EA declarations are
+accepted as *evidence* only, with their range arithmetic checked again.
+
+For each display function, the cached protected gpuinfo diagnostic
+counts peer functions, memory BAR pairs, same-base-page candidates,
+EA extent hits, and pairs with unknown extent. A hit includes either
+observed base lying in the other's declared EA span. A 64-bit BAR
+continuation is never a separate address. Decode-disabled assigned
+BARs are included as potential resource conflicts, not active decode.
+No raw addresses are exported. There is deliberately no "exclusive"
+or "clear" result: ordinary BARs lack sizes, ROM/bridge/VF resources
+and host bridge translation are not established by this snapshot.
+This is negative/diagnostic evidence only, not a trusted platform
+allocator and not a new MMIO or DMA authorization path.
+
+Local verification (2026-12-30, base `fa02b075`): host ASan/UBSan
+passed the type-0 stable capture, different-function base page and EA
+overlap, unknown-size, duplicate/truncation and overflow cases. Normal
+ISO/FAT32 built; six protected GPU text/foreign/graphics cases and
+both PCI bridge fixture cases passed at 1 and 4 vCPU (8/8). The
+protected reports asserted the presence of the bounded conflict
+diagnostic and continued to deny native authority. This is virtual
+evidence only; no physical BAR extent or translation has been certified.
