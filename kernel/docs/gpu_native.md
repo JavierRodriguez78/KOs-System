@@ -851,3 +851,16 @@ passed (14 guest/snapshot cases, 1/4 vCPU where applicable). The
 paging/SMP runners require the full-extent conflict-denied markers;
 the fixture cannot grant a mapping. The physical GPU acceptance
 remains pending; revalidate after integrating later main changes.
+
+Integrated validation on 30 December 2026: merged the Intel and AMD
+requester changes and current main c35bd602; host ASan/UBSan and all
+14 guest/snapshot cases passed. After integrating the architecture
+profiles (main 0794ca30, #609), both normal and probe images were
+reconfigured with KOS_ARCH=i386 and check-arch verified ELF32 Intel
+80386 kernel and user executable. Kernel binaries were byte-identical
+to the preceding run (normal SHA-256 63bfe6cd..., probes ec16a515...).
+The FAT32 image was regenerated; all 14 cases were repeated and passed:
+six protected GPU cases, two ACPI firmware snapshots, two PCI bridge
+fixtures, and paging/SMP at one and four vCPUs. The AMD fixture checks
+the actual virtual VGA requester; the ECAM probe asserts the real
+boot/runtime exclusion gates. No native physical MMIO or DMA is enabled.
