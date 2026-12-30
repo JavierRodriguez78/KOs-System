@@ -1,5 +1,8 @@
 #include <drivers/gpu/native_iommu_firmware.hpp>
 #include <drivers/gpu/native_iommu_requester.hpp>
+#include "test_native_iommu_amd_requester.hpp"
+#include <cstdlib>
+#include "test_native_pci_mcfg.hpp"
 #include <cassert>
 #include <cstdio>
 #include <cstring>
@@ -129,7 +132,7 @@ void requester_tests() {
 }
 }
 int main(int argc,char** argv) {
-    if(argc==3) {
+    if(argc==4) {
         // Read a bounded snapshot of tables supplied by an isolated QEMU
         // BIOS. The host runner never supplies remapping-register memory.
         std::ifstream in(argv[1],std::ios::binary);
@@ -147,19 +150,38 @@ int main(int argc,char** argv) {
             m.spans.push_back({address,v});
         }
         uint8_t buffer[MaxTable];
-        DmarSnapshot saved{};
-        const auto out=Discover(m,r,buffer,sizeof buffer,&saved);
+        DmarSnapshot saved_dmar{};
+        IvrsSnapshot saved_ivrs{};
+        const auto out=Discover(m,r,buffer,sizeof buffer,&saved_dmar,&saved_ivrs);
         std::printf("QEMU %s ACPI: %s DMAR=%u IVRS=%u, not isolation authority\n",
             argv[2],Name(out.state),unsigned(out.intel_units),unsigned(out.amd_units));
         bool intel=std::strcmp(argv[2],"intel")==0, amd=std::strcmp(argv[2],"amd")==0;
         assert(out.state==State::Advertised);
-        assert((intel && saved.length>=48 && Sum0(saved.bytes,saved.length)) || (amd && !saved.length));
+        assert((intel && saved_dmar.length>=48 && Sum0(saved_dmar.bytes,saved_dmar.length)) || (amd && !saved_dmar.length));
         assert((intel && out.dmar && out.intel_units && !out.ivrs) ||
                (amd && out.ivrs && out.amd_units && !out.dmar));
+        if(amd) {
+            assert(saved_ivrs.length>=48 && Sum0(saved_ivrs.bytes,saved_ivrs.length));
+            const auto rid=std::strtoul(argv[3],nullptr,10);assert(rid<=0xffff && !(rid>>8));
+            kos::drivers::gpu::native_pci::Device d{};d.slot=uint8_t((rid>>3)&31);d.function=uint8_t(rid&7);
+            const auto match=AmdRequester(out,saved_ivrs,{},d);
+            std::printf("QEMU AMD VGA requester: %s IVMD=%u; not authority\n",
+                AmdRequesterName(match.state),unsigned(match.reserved));
+            assert(match.state==AmdRequesterState::Explicit || match.state==AmdRequesterState::All);
+        } else assert(!saved_ivrs.length);
+        const auto ecam=kos::drivers::gpu::native_mcfg::Discover(m,r,buffer,sizeof buffer);
+        assert(ecam.state==State::Advertised && ecam.count>=1);
+        assert(ecam.Bus(0,0)==kos::drivers::gpu::native_mcfg::BusState::Listed);
+        const auto& a=ecam.entries[0];
+        assert(ecam.Overlap(a.first,4096)==kos::drivers::gpu::native_mcfg::OverlapState::Overlap);
+        std::printf("QEMU %s MCFG: %u allocations, segment 0 bus 0 listed, ECAM overlap detected, not mapped\n",
+            argv[2],ecam.count);
         return 0;
     }
     assert(argc==1);
     requester_tests();
+    ivrs_tests::Run();
+    mcfg_tests::Run();
     uint8_t scratch[MaxTable];
     auto old=handoff(rsdp(false),false), newer=handoff(rsdp(true),true);
     assert(Handoff(old.data(),old.size()).root==0x1000);

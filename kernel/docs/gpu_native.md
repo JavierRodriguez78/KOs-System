@@ -744,7 +744,7 @@ and separately count regions extending outside the i386 address limit.
 No range is mapped, exposed to Ring 3 or presumed to be legitimate RAM
 or safe to identity-map. The cached protected gpuinfo line reports only
 requester disposition and counts, including unavailable or unsupported.
-AMD IVRS device-entry and alias resolution is explicitly unsupported.
+AMD IVRS device-entry and alias resolution is described separately below.
 Even a unique explicit or catch-all match does not establish actual
 requester-ID aliases, PCIe ACS, firmware ownership, protected page tables,
 IOMMU state or a DMA isolation group. No register reads/writes, device
@@ -762,6 +762,108 @@ protected gpuinfo requester diagnostics were asserted. Both emulated
 Intel/AMD firmware table snapshots and both standard PCI bridge fixtures
 (1/4 vCPU) passed: 10/10 guest scenarios. Positive routing classifications
 are synthetic host topology fixtures, not a native GPU or IOMMU domain.
+
+### AMD IVRS requester and reserved-memory evidence (#301)
+
+Retain one bounded IVRS snapshot from the same boot-only discovery
+path, independently of DMAR. Segment-zero display requester IDs come
+from the read-only, cached PCI BDF and its validated bridge topology.
+The original parser uses the public
+[AMD IOMMU specification 48882, section 5.2](https://www.amd.com/content/dam/amd/en/documents/processor-tech-docs/specifications/48882_IOMMU.pdf)
+and checks field layouts against the
+[Linux v6.18 ACPI definitions](https://github.com/torvalds/linux/blob/v6.18/include/acpi/actbl2.h).
+It does not reuse Linux driver code.
+
+Decode bounded IVHD 0x10/0x11/0x40 blocks and fixed-size select, range,
+all-device, extended select/range and alias entries. Explicit coverage
+takes precedence over a unique all-device declaration. An alias is
+reported only if its declared target has a direct/all match in the
+same unit; chains, self-aliases, duplicate unit representations,
+overlapping matches, malformed ranges and unknown entry formats
+remain incomplete or ambiguous. Special interrupt-device identities
+matching the same requester are ambiguous. The incoming-alias count
+is the number of matching alias declarations, not the number of
+devices or a proven isolation group. Alternate PCI segments and
+ACPI HID identities are not resolved.
+
+For IVMD blocks of types 0x20/0x21/0x22, count aligned, non-overflowing
+declared regions matching the requester or its declared alias,
+including regions outside the i386 address limit. No address, alias
+ID or DTE is exposed to Ring 3, and no firmware memory is mapped
+because of an IVMD declaration. The protected gpuinfo line reports
+only disposition and counts. No remapping registers, device tables,
+page tables, enable bits or bus-master state are accessed or changed.
+Firmware evidence is not DMA isolation authority.
+
+Host ASan/UBSan tests cover direct and ranged entries, alias and
+alias range, incoming alias declarations, cross-unit and chained
+aliases, competing units, duplicate formats, malformed entries,
+unsupported types, nonzero segments, IVMD matches and nonmatches,
+zero length/overflow/above-4GiB ranges and incomplete topology.
+The QEMU BIOS fixture correlates the actual injected VGA's virtual
+PCI BDF returned by QMP with the copied IVRS bytes: it reports an
+explicit requester match and zero IVMD declarations, without
+touching device registers or enabling DMA. This is emulated
+firmware evidence, not physical AMD compatibility.
+
+Local validation (29 December 2026 on #599 head cf226039): normal
+ISO/FAT32, host ASan/UBSan, all six protected GPU regressions (1/4
+vCPU with the AMD diagnostic asserted), both Intel/AMD ACPI snapshots
+and both bridge fixtures passed: 10/10 guest scenarios. The AMD
+snapshot additionally matched the real emulated VGA requester.
+
+### ACPI MCFG / ECAM exclusions (#300)
+
+The existing boot-only ACPI reader now separately discovers MCFG. The
+decoder uses the public
+[PCI-SIG multiple-base-address ECN](https://pcisig.com/PCIFirmware/ECN/Firmware/EnablingMultipleBaseAddressesperPCISegmentGroup)
+and the [Linux PCI host bridge documentation](https://docs.kernel.org/PCI/acpi-info.html)
+to distinguish the bus-zero-relative ECAM base from each inclusive bus
+range. It validates the root checksum, bounded unique table pointers,
+MCFG checksum, revision, reserved fields, length, at most 64 allocation
+records, 1 MiB alignment, checked physical arithmetic and both
+segment/bus and physical overlap. Inaccessible entries are incomplete
+evidence rather than an absent MCFG. If an otherwise valid MCFG is
+available but another root entry is inaccessible, its known apertures
+still exclude overlapping MMIO, but absence of overlap is unknown.
+
+The cached gpuinfo output reports table state, number of allocations,
+firmware RAM overlap for known below-4GiB apertures, segment-zero bus
+coverage, BAR-base-page and full EA-candidate overlap counts, without
+raw addresses. The actual boot and runtime MMIO lease gates reject
+an overlap anywhere within a proposed resource extent, even outside
+the mapped page. Disposable paging/SMP probe images alone contain a
+separate synthetic ECAM exclusion to verify actual no-PTE/no-lease
+behavior; it is not shown as discovered firmware and no physical byte
+is accessed. The normal image contains no synthetic exclusion.
+
+MCFG reserves configuration space, not endpoint BARs; a listed bus,
+a non-overlapping range or a non-RAM aperture do not establish host
+bridge translation, `_CRS` apertures, exclusive BAR ownership, DMA
+isolation or permission to access hardware. No ECAM mapping or
+configuration access is added. No AML or nonzero-segment enumeration.
+
+Local verification (2026-12-30, base `5f7fc531`): host ASan/UBSan
+MCFG and IOMMU parser tests passed; the ordinary ISO and FAT32 built.
+Six protected GPU text/foreign/graphics cases, both QEMU firmware
+snapshots, both PCI bridge cases, two paging boots and two SMP boots
+passed (14 guest/snapshot cases, 1/4 vCPU where applicable). The
+paging/SMP runners require the full-extent conflict-denied markers;
+the fixture cannot grant a mapping. The physical GPU acceptance
+remains pending; revalidate after integrating later main changes.
+
+Integrated validation on 30 December 2026: merged the Intel and AMD
+requester changes and current main c35bd602; host ASan/UBSan and all
+14 guest/snapshot cases passed. After integrating the architecture
+profiles (main 0794ca30, #609), both normal and probe images were
+reconfigured with KOS_ARCH=i386 and check-arch verified ELF32 Intel
+80386 kernel and user executable. Kernel binaries were byte-identical
+to the preceding run (normal SHA-256 63bfe6cd..., probes ec16a515...).
+The FAT32 image was regenerated; all 14 cases were repeated and passed:
+six protected GPU cases, two ACPI firmware snapshots, two PCI bridge
+fixtures, and paging/SMP at one and four vCPUs. The AMD fixture checks
+the actual virtual VGA requester; the ECAM probe asserts the real
+boot/runtime exclusion gates. No native physical MMIO or DMA is enabled.
 
 ### Cross-function BAR conflict evidence (#300)
 

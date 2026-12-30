@@ -10,6 +10,8 @@ using kos::memory::Paging;
 namespace {
 Result result{};
 DmarSnapshot dmar{};
+IvrsSnapshot ivrs{};
+native_mcfg::Evidence mcfg{};
 uint8_t scratch[MaxTable];
 // Boot CPU only: never replace an existing mapping. The entire requested
 // copy must lie in an explicit ACPI reclaimable/NVS firmware region.
@@ -48,21 +50,42 @@ bool BootMapped(uint64_t addr,uint32_t bytes) {
 void Capture(const void* boot,uint32_t magic) {
     result={};
     dmar.length=0;
+    ivrs.length=0;
+    mcfg={};
     const uint64_t addr=reinterpret_cast<uintptr_t>(boot);
     if(magic==0x36d76289u && BootMapped(addr,8)) {
         const auto* bytes=static_cast<const uint8_t*>(boot);
         const uint32_t length=U32(bytes);
         if(length<=MaxBytes && BootMapped(addr,length)) {
             AcpiReader reader;
-            result=Discover(reader,Handoff(bytes,length),scratch,sizeof scratch,&dmar);
-        } else result.state=State::Invalid;
+            const auto root=Handoff(bytes,length);
+            result=Discover(reader,root,scratch,sizeof scratch,&dmar,&ivrs);
+            mcfg=native_mcfg::Discover(reader,root,scratch,sizeof scratch);
+        } else {result.state=State::Invalid;mcfg.state=State::Invalid;}
     }
     char line[180];
     kos::sys::snprintf(line,sizeof line,
         "IOMMU firmware: %s; DMAR units=%u IVRS units=%u; DMA disabled (not isolation authority)",
         Name(result.state),unsigned(result.intel_units),unsigned(result.amd_units));
     kos::console::Logger::Log(line);
+    kos::sys::snprintf(line,sizeof line,
+        "PCI MCFG: %s; allocations=%u; ECAM not mapped",Name(mcfg.state),mcfg.count);
+    kos::console::Logger::Log(line);
 }
 const Result& Information() {return result;}
 const DmarSnapshot& IntelSnapshot() {return dmar;}
+const IvrsSnapshot& AmdSnapshot() {return ivrs;}
+const native_mcfg::Evidence& McfgInformation() {return mcfg;}
+bool McfgBlocksMmio(uint64_t base,uint64_t size) {
+    if(mcfg.Overlap(base,size)==native_mcfg::OverlapState::Overlap) return true;
+#if defined(KOS_RING3_PAGING_TEST) || defined(KOS_RING3_SMP_TEST)
+    // Disposable probe images only: declared non-RAM synthetic aperture.
+    // Exercise the same overlap predicate and actual lease gate without
+    // publishing this fixture as discovered firmware or touching its bytes.
+    static constexpr native_mcfg::Evidence probe{
+        State::Advertised,1,{{0xd7000000ull,0xd7100000ull,0xfffe,0,0}}};
+    if(probe.Overlap(base,size)==native_mcfg::OverlapState::Overlap) return true;
+#endif
+    return false;
+}
 }

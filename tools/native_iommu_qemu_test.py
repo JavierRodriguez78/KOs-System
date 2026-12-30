@@ -85,7 +85,7 @@ def capture(binary, vendor):
                     for off in range(36, length, step):
                         addr = int.from_bytes(rt[off:off+step], "little")
                         hdr = read(addr, 36)
-                        if hdr[:4] in (b"DMAR", b"IVRS"):
+                        if hdr[:4] in (b"DMAR", b"IVRS", b"MCFG"):
                             n = struct.unpack_from("<I", hdr, 4)[0]
                             assert 48 <= n <= MAX_TABLE
                             hdr = read(addr, n)
@@ -97,7 +97,15 @@ def capture(binary, vendor):
                         for addr, payload in spans:
                             f.write(struct.pack("<QI", addr, len(payload)))
                             f.write(payload)
-                    subprocess.run([str(binary), str(dump), vendor], check=True)
+                    # Query only virtual PCI inventory, tying the declared requester
+                    # to the injected VGA rather than assuming a slot number.
+                    buses = q("query-pci")
+                    vgas = [d for bus in buses for d in bus["devices"]
+                            if d["class_info"]["class"] == 0x300]
+                    assert len(vgas) == 1 and vgas[0]["bus"] == 0
+                    d = vgas[0]
+                    rid = (d["bus"] << 8) | (d["slot"] << 3) | d["function"]
+                    subprocess.run([str(binary), str(dump), vendor, str(rid)], check=True)
         finally:
             if vm.poll() is None:
                 vm.terminate()

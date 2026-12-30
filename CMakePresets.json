@@ -27,6 +27,23 @@
       "cacheVariables": {
         "KOS_INPUT_DEBUG": "OFF"
       }
+    },
+    {
+      "name": "i386",
+      "displayName": "i386 (the default architecture)",
+      "inherits": "base",
+      "cacheVariables": {
+        "KOS_ARCH": "i386"
+      }
+    },
+    {
+      "name": "x86_64",
+      "displayName": "x86-64 (port in progress, #378)",
+      "inherits": "base",
+      "binaryDir": "$env{HOME}/.cache/kos-system/build-x86_64",
+      "cacheVariables": {
+        "KOS_ARCH": "x86_64"
+      }
     }
   ],
   "buildPresets": [
@@ -57,6 +74,15 @@
       "configurePreset": "debug-input-off",
       "targets": [
         "iso"
+      ],
+      "jobs": 0
+    },
+    {
+      "name": "x86_64-kernel",
+      "displayName": "Build the x86-64 kernel and check its ELF class",
+      "configurePreset": "x86_64",
+      "targets": [
+        "check-arch"
       ],
       "jobs": 0
     }

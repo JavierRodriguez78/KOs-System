@@ -2,6 +2,7 @@
 
 Tracker #327: a read-only hardware inventory with one source for System Info
 and `lshw`. This page grows with each step; it starts with SMBIOS discovery.
+How the whole series is validated, and what is not: [hwinfo-validation.md](hwinfo-validation.md) (#336).
 
 ## SMBIOS tables (#328)
 

@@ -47,6 +47,7 @@ def run(iso: Path, cpus: int, mode: str, seed=None) -> None:
                             "boot-mmio: sealed before SMP; runtime admission denied PASS",
                             "mmio-tlb: bounded range + all online CPU epoch acknowledgments PASS",
                             "runtime-mmio: real shared PTE + private alias exclusion + bounded pins + revoke PASS",
+                            "runtime-mmio: ECAM full-extent conflict denied PASS",
                         )) and (cpus == 1 or all(marker in log for marker in (
                             "mmio-tlb: missing remote ack timeout + permanent refusal PASS",
                             "runtime-mmio: lost ack keeps resource quarantined + no new pins or aliases PASS",
@@ -75,7 +76,7 @@ def run(iso: Path, cpus: int, mode: str, seed=None) -> None:
                     elif mode == "--tss":
                         probe = all(f"ring3-tss: CPU {i:02} PASS" in log for i in range(cpus))
                     else:
-                        probe = "ring3-paging: PASS" in log and "boot-mmio: real PTE, exclusivity, stale token, revoke PASS" in log
+                        probe = "ring3-paging: PASS" in log and "boot-mmio: real PTE, exclusivity, stale token, revoke PASS" in log and "boot-mmio: ECAM full-extent conflict denied PASS" in log
                     if smp_online and probe and "BOOT STAGE: Complete" in log:
                         kind = f"ring3-{mode[2:]}" if mode else "ring3-paging"
                         print(f"{kind}: PASS ({cpus} vCPU, completed boot)")
