@@ -4,11 +4,13 @@
  * there (EFER.LMA, paging, PAE, the 64-bit code segment) and that .bss is
  * zero, installs diagnostic traps for the CPU exceptions,
  * prints the "long mode verified" marker, reads the boot information
- * through the contract of #381 and halts. Interrupts (#384) come later.
+ * through the contract of #381, builds the kernel's own address space and
+ * checks its protections (vm64.cpp, #383), and halts. Interrupts (#384)
+ * come later.
  *
  * Command line (Multiboot2 tag 1), for the boot test only:
  *   kos64.selftest=ud2   raise #UD after the marker
- *   kos64.selftest=pf    touch an unmapped address (#PF) after the marker
+ *   kos64.selftest=pf    touch an unmapped low address (#PF) after the marker
  */
 #include <stdint.h>
 #include <lib/libc/string.h>
@@ -70,7 +72,28 @@ static const char* const kExceptionNames[32] = {
     "#HV hypervisor injection", "#VC VMM communication", "#SX security", "reserved",
 };
 
-void kos64_trap(const struct kos64_trap_frame* f) {
+/* An armed probe (traps.S, #383) gets the fault recorded and resumes. */
+extern volatile uint32_t kos64_probe_armed;
+extern uint64_t kos64_probe_rsp;
+extern char kos64_probe_resume[];
+struct kos64_fault { uint64_t vector, error, cr2, rip, cs; };
+struct kos64_fault kos64_last_fault;
+
+int kos64_trap(struct kos64_trap_frame* f) {
+    if (kos64_probe_armed) {
+        kos64_probe_armed = 0;
+        kos64_last_fault.vector = f->vector;
+        kos64_last_fault.error = f->error;
+        kos64_last_fault.cr2 = f->vector == 14 ? read_cr2() : 0;
+        kos64_last_fault.rip = f->rip;
+        kos64_last_fault.cs = f->cs;
+        f->rip = (uint64_t)(uintptr_t)kos64_probe_resume;
+        f->cs = 0x08;
+        f->rflags = 0x2;
+        f->rsp = kos64_probe_rsp;
+        f->ss = 0x10;
+        return 1;
+    }
     kos64_puts("KOS64: exception ");
     kos64_put_dec(f->vector);
     kos64_puts(" (");
@@ -85,6 +108,7 @@ void kos64_trap(const struct kos64_trap_frame* f) {
     kos64_put_hex(f->rsp);
     if (f->vector == 14) { kos64_puts(" CR2 "); kos64_put_hex(read_cr2()); }
     kos64_puts("\nKOS64: halted\n");
+    return 0;
 }
 
 struct idt_gate {
@@ -113,9 +137,15 @@ static void install_traps(void) {
     __asm__ volatile("lidt %0" : : "m"(p));
 }
 
+/* vm64.cpp: a vector on its own stack (TSS IST n), once the TSS is loaded */
+void kos64_idt_ist(int vector, int ist) { g_idt[vector].ist = (uint8_t)ist; }
+
 /* ---- boot information: kernel/include/boot/boot_info.hpp (#381), in boot_info64.cpp */
 
 const char* kos64_boot_info(uint32_t magic, uint32_t info);
+/* vm64.cpp: the kernel's address space; calls back kos64_after_vm on the
+ * new, guarded stack. Returns only on failure. */
+void kos64_vm_start(const char* cmdline);
 
 static int has_word(const char* s, const char* w) {
     const size_t n = strlen(w);
@@ -159,6 +189,12 @@ void kos_x86_64_main(uint32_t magic, uint32_t info) {
 
     const char* cmdline = kos64_boot_info(magic, info);
     if (!cmdline) { kos64_puts("KOS64: halted\n"); return; }
+    kos64_vm_start(cmdline);
+    kos64_puts("KOS64: halted\n");
+}
+
+/* In the kernel's own address space, on its guarded stack */
+void kos64_after_vm(const char* cmdline) {
     kos64_puts("KOS64: command line \"");
     kos64_puts(cmdline);
     kos64_puts("\"\n");
@@ -169,7 +205,9 @@ void kos_x86_64_main(uint32_t magic, uint32_t info) {
     }
     if (has_word(cmdline, "kos64.selftest=pf")) {
         kos64_puts("KOS64: self-test: page fault\n");
-        (void)*(volatile uint64_t*)(uintptr_t)0x40000000ull;   /* first byte past the 1 GiB map */
+        uint64_t v;   /* the low half is empty once the kernel's space is loaded */
+        __asm__ volatile("movq (%1), %0" : "=r"(v) : "r"(0x40000000ull) : "memory");
+        (void)v;
     }
     kos64_puts("KOS64: kernel ready (long mode); halting\n");
 }

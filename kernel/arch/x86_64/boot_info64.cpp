@@ -12,7 +12,8 @@ extern "C" {
 
 using namespace kos::boot;
 
-extern "C" char kernel_start[], kernel_end[];
+// The image's physical extent (linker.ld): it runs at KERNEL_VMA + these.
+extern "C" char kos_image_phys_start[], kos_image_phys_end[];
 
 // Freestanding C++ runtime pieces the contract's virtual Memory needs.
 extern "C" void __cxa_pure_virtual() {
@@ -24,8 +25,8 @@ void operator delete(void*, unsigned long) noexcept {}
 
 namespace {
 
-// The boot code identity maps the first 1 GiB: that is all this kernel
-// can read or hand out until the virtual memory of #383.
+// The boot code identity maps the first 1 GiB: the information is read
+// there, before vm64.cpp loads the kernel's own address space.
 constexpr kos::common::uint64_t kMapped = 1ull << 30;
 
 struct IdentityMemory : Memory {
@@ -86,7 +87,7 @@ bool CheckFrames(unsigned count) {
                 return false;
             }
         }
-        if (pa < reinterpret_cast<kos::common::uintptr_t>(kernel_end) && reinterpret_cast<kos::common::uintptr_t>(kernel_start) < pa + kPage) {
+        if (pa < reinterpret_cast<kos::common::uintptr_t>(kos_image_phys_end) && reinterpret_cast<kos::common::uintptr_t>(kos_image_phys_start) < pa + kPage) {
             kos64_puts("KOS64: error: early frame inside the kernel image\n");
             return false;
         }
@@ -110,11 +111,14 @@ bool CheckFrames(unsigned count) {
 
 }  // namespace
 
+// The record, for the virtual memory setup (vm64.cpp)
+const BootInfo& kos64_boot_record() { return g_boot; }
+
 // Returns the command line, or null when the boot must stop.
 extern "C" const char* kos64_boot_info(kos::common::uint32_t magic, kos::common::uint32_t info) {
     IdentityMemory mem;
     Build(mem, magic, info,
-          Image{reinterpret_cast<kos::common::uintptr_t>(kernel_start), reinterpret_cast<kos::common::uintptr_t>(kernel_end)}, g_boot);
+          Image{reinterpret_cast<kos::common::uintptr_t>(kos_image_phys_start), reinterpret_cast<kos::common::uintptr_t>(kos_image_phys_end)}, g_boot);
     kos64_puts("KOS64: boot information v");
     kos64_put_dec(g_boot.version);
     kos64_puts(": ");

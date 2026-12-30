@@ -36,6 +36,7 @@ set(KOS_X64_ARCH_SOURCES
     ${KOS_X64_DIR}/boot/traps.S
     ${KOS_X64_DIR}/kernel64.c
     ${KOS_X64_DIR}/boot_info64.cpp
+    ${KOS_X64_DIR}/vm64.cpp
 )
 
 add_library(kernel64_objs OBJECT ${KOS_X64_ARCH_SOURCES} ${KOS_X64_COMMON_SOURCES})
@@ -44,11 +45,18 @@ target_compile_options(kernel64_objs PRIVATE
     $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions -fno-rtti -fno-use-cxa-atexit -fno-threadsafe-statics>
     $<$<COMPILE_LANGUAGE:ASM>:${KOS_ARCH_ASM_FLAGS}>)
 
+# The low .boot segment is RWX on purpose: it runs before paging and is not
+# mapped afterwards (#383). Silence binutils >= 2.39's warning for it.
+execute_process(COMMAND "${CMAKE_LINKER}" --help OUTPUT_VARIABLE KOS_X64_LD_HELP ERROR_QUIET)
+set(KOS_X64_LD_NO_RWX_WARNING "")
+if(KOS_X64_LD_HELP MATCHES "no-warn-rwx-segments")
+    set(KOS_X64_LD_NO_RWX_WARNING --no-warn-rwx-segments)
+endif()
 set(KOS_X64_KERNEL "${KOS_X64_OUT}/kos-x86_64.elf")
 add_custom_command(
     OUTPUT ${KOS_X64_KERNEL}
     COMMAND ${CMAKE_COMMAND} -E make_directory ${KOS_X64_OUT}
-    COMMAND "${CMAKE_LINKER}" -m ${KOS_ARCH_LD_EMULATION} -z max-page-size=0x1000 --build-id=none -nostdlib
+    COMMAND "${CMAKE_LINKER}" -m ${KOS_ARCH_LD_EMULATION} -z max-page-size=0x1000 --build-id=none -nostdlib ${KOS_X64_LD_NO_RWX_WARNING}
             -T ${KOS_ARCH_LDSCRIPT} -o ${KOS_X64_KERNEL} $<TARGET_OBJECTS:kernel64_objs>
     DEPENDS kernel64_objs $<TARGET_OBJECTS:kernel64_objs> ${KOS_ARCH_LDSCRIPT}
     COMMENT "Linking the x86-64 kernel"
@@ -116,6 +124,14 @@ add_custom_target(boot_info_tests
             -fsanitize=address,undefined -fno-sanitize-recover=all -I${KOS_INCLUDE_DIR}
             ${KOS_ROOT_DIR}/tests/boot/test_boot_info.cpp -o ${CMAKE_BINARY_DIR}/boot_info_test
     COMMAND ${CMAKE_BINARY_DIR}/boot_info_test
+    VERBATIM)
+
+# The virtual memory rules' host tests (#383)
+add_custom_target(vm64_tests
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ci_compile.py" c++ -std=c++17 -O1 -g -Wall -Wextra -Werror
+            -fsanitize=address,undefined -fno-sanitize-recover=all -I${KOS_INCLUDE_DIR}
+            ${KOS_ROOT_DIR}/tests/memory/test_vm64.cpp -o ${CMAKE_BINARY_DIR}/vm64_test
+    COMMAND ${CMAKE_BINARY_DIR}/vm64_test
     VERBATIM)
 
 # Boots the kernel in QEMU x86-64: long mode verified, exceptions diagnosed,

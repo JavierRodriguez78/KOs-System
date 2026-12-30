@@ -18,6 +18,13 @@ selects a self-test) and boots it in qemu-system-x86_64, serial on a file:
 Every boot must also report firmware BIOS (no EFI tags, #330); the UEFI
 image is tested by x64_uefi_boot_test.py (#382).
 
+Virtual memory (#383): every boot builds the kernel's own address space and
+runs its probes (page 0, the dropped identity map, WP on text/rodata, NX,
+non-canonical, MMIO guard, stack guard, a Ring 3 program against the kernel,
+no leaked frame); all must pass. Two more CPUs:
+  SMEP+SMAP    qemu64,+smep,+smap: Ring 0 cannot read or run user pages;
+  no NX        qemu64,-nx: no NX bit written, data reported executable.
+
 QEMU runs with -no-reboot, so a triple fault ends it early and fails the case.
 
 usage: x64_boot_test.py KERNEL_ELF
@@ -49,6 +56,9 @@ READY = "KOS64: kernel ready (long mode); halting"
 BOOT_INFO = re.compile(r"KOS64: boot information v1: Multiboot2, firmware map, status valid; (\d+) ranges, usable (\d+) MiB")
 MAP = re.compile(r"KOS64: map (0x[0-9a-f]+)-(0x[0-9a-f]+) ([a-zA-Z0-9 ]+)")
 FRAMES = "taken below 1 GiB"
+VM_PASSED = re.compile(r"KOS64: vm: all (\d+) probes passed")
+DIRECT = re.compile(r"KOS64: vm: direct map 0xffff800000000000: (\d+) RAM ranges, (\d+) MiB")
+KERNEL_HIGH = (0xFFFFFFFF80100000, 0xFFFFFFFF80200000)
 HALTED = "KOS64: halted"
 
 
@@ -110,6 +120,18 @@ def long_mode(text: str) -> None:
     assert BOOT_INFO.search(text), f"no valid boot information line\n{text[-800:]}"
     assert FRAMES in text and ", none reserved" in text, f"early frames not checked\n{text[-800:]}"
     assert "KOS64: firmware BIOS; Secure Boot not applicable" in text, f"no BIOS firmware signal\n{text[-800:]}"
+    vm_checked(text)
+
+
+def vm_checked(text: str) -> int:
+    """The kernel's address space was loaded and every probe passed."""
+    assert ": FAIL" not in text, f"a vm probe failed:\n{text[-1500:]}"
+    assert "low half empty" in text, f"the kernel's address space was not loaded\n{text[-1500:]}"
+    assert "audit of the kernel space:" in text and ", 0 user pages, 0 violations" in text, f"audit\n{text[-1500:]}"
+    assert "as before it: no leaks" in text, f"the program's frames did not all come back\n{text[-1500:]}"
+    m = VM_PASSED.search(text)
+    assert m, f"no 'all probes passed' line\n{text[-1500:]}"
+    return int(m.group(1))
 
 
 def main() -> int:
@@ -141,14 +163,28 @@ def main() -> int:
         long_mode(text)
         ordered(text, "KOS64: self-test: invalid opcode", "KOS64: exception 6 (#UD invalid opcode)", HALTED)
         rip = int(re.search(r"exception 6 .* at RIP (0x[0-9a-f]+)", text).group(1), 16)
-        assert 0x100000 <= rip < 0x200000, f"#UD RIP {rip:#x} is not in the kernel"
+        assert KERNEL_HIGH[0] <= rip < KERNEL_HIGH[1], f"#UD RIP {rip:#x} is not in the (higher-half) kernel"
         assert READY not in text, "the kernel went on after #UD"
         print("#UD after the marker: diagnosed and halted: PASS", flush=True)
 
         text = boot(make_iso(kernel, "kos64.selftest=pf", work), log)
         long_mode(text)
         ordered(text, "KOS64: self-test: page fault", "KOS64: exception 14 (#PF page fault)", "CR2 0x40000000", HALTED)
-        print("#PF past the 1 GiB map: diagnosed with CR2 and halted: PASS", flush=True)
+        print("#PF in the empty low half: diagnosed with CR2 and halted: PASS", flush=True)
+
+        text = boot(plain, log, cpu="qemu64,+smep,+smap")
+        long_mode(text)
+        ordered(text, "KOS64: vm: NX yes, global pages yes, SMEP yes, SMAP yes",
+                "KOS64: vm probe Ring 0 reads a user page (SMAP): #PF error 0x1 CR2 0x600000 (Ring 0): PASS",
+                "KOS64: vm probe Ring 0 executes a user page (SMEP): #PF error 0x11 CR2 0x400000 (Ring 0): PASS", READY)
+        print(f"SMEP+SMAP CPU: Ring 0 kept off user pages, {vm_checked(text)} probes: PASS", flush=True)
+
+        text = boot(plain, log, cpu="qemu64,-nx")
+        long_mode(text)
+        ordered(text, "KOS64: vm: NX no", "data RW (no NX on this CPU: data executable)",
+                "Ring 0 executes kernel data: no NX on this CPU: it runs, as reported: PASS", READY)
+        assert "(NX)" not in text, "an NX probe ran on a CPU without NX"
+        print(f"CPU without NX: not claimed, {vm_checked(text)} probes: PASS", flush=True)
 
         text = boot(plain, log, cpu="qemu32")
         ordered(text, STAGE32, "KOS64: error: this CPU has no long mode (x86-64); use the i386 build", HALTED)
@@ -173,6 +209,8 @@ def main() -> int:
             assert b <= c, f"map not sorted and disjoint at {b:#x} / {c:#x}"
         usable_mib = int(BOOT_INFO.search(text).group(2))
         assert usable_mib > 4 * 1024, f"only {usable_mib} MiB usable with 5 GiB"
+        direct = DIRECT.search(text)
+        assert direct and int(direct.group(2)) > 4 * 1024, f"the direct map does not reach above 4 GiB\n{text[-1500:]}"
         print(f"5 GiB and 2 modules: RAM above 4 GiB kept, modules and kernel reserved, {usable_mib} MiB usable: PASS",
               flush=True)
 
