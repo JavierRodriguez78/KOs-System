@@ -454,3 +454,14 @@ help distinguishes these internal aliases from installed Ring 3 aliases.
 The new seed no longer builds or installs hello.elf, clear.elf or ls.elf.
 Bare retired filenames and exact normalized /bin legacy paths are rejected
 even in explicit LEGACY mode. Private files do not become system commands.
+
+## System log viewer
+
+`/bin/logs.uelf` (`logs`, or the desktop's System Logs entry) has the
+LogRead role, bound to its own image and name. After verification it gets
+the same root-only read grant as `ls` and `cat`, so it can read
+`/var/log/system.log` and `system.old`; other users see "access denied".
+Without `--text`, `--summary` or `--help`, a foreground launch also gets the
+console's keys, the kcurses panel in a text console, and no time limit while
+its window or panel is open; captured output keeps the normal limit. See
+[logs](logs.md).

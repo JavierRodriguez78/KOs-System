@@ -8,6 +8,9 @@
 #   cmake --build build-x86_64 --target check-arch
 #   cmake --build build-x86_64 --target iso          # BIOS GRUB test ISO (#380)
 #   cmake --build build-x86_64 --target boot-test    # boots it in QEMU x86-64
+#   cmake --build build-x86_64 --target efi-image    # UEFI disk image, GPT + ESP (#382)
+#   cmake --build build-x86_64 --target uefi-boot-test   # boots it in OVMF
+#   cmake --build build-x86_64 --target elf64_tests      # ELF64 checks, built programs too (#386)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 17)
@@ -33,18 +36,102 @@ set(KOS_X64_ARCH_SOURCES
     ${KOS_X64_DIR}/boot/entry.S
     ${KOS_X64_DIR}/boot/traps.S
     ${KOS_X64_DIR}/kernel64.c
+    ${KOS_X64_DIR}/boot_info64.cpp
+    ${KOS_X64_DIR}/vm64.cpp
+    ${KOS_X64_DIR}/interrupts64.cpp
+    ${KOS_X64_DIR}/process64.cpp
+    ${KOS_X64_DIR}/user/user_image.S
 )
+
+# The built-in Ring 3 programs (#385, #386): static ELF64 executables for
+# Ring 3 (SSE allowed in the CPU, never used by the compiler:
+# -mgeneral-regs-only), linked at 0x400000 by the SDK's sdk/elf64.ld, then
+# included as files by user/user_image.S and checked by the loader.
+#   selftest64.elf  init and its programs (its own entry point, no crt0)
+#   hello64.elf, crash64.elf  SDK programs: sdk/crt0.S + sdk/libkos64.c
+#   i386_fixture.elf  an ELF32 the loader must refuse by name
+set(KOS_X64_USER_OUT "${KOS_X64_OUT}/user")
+set(KOS_X64_SDK_DIR "${KOS_X64_DIR}/user/sdk")
+set(KOS_X64_USER_LD "${KOS_X64_SDK_DIR}/elf64.ld")
+find_program(KOS_OBJCOPY NAMES objcopy ${CMAKE_OBJCOPY})
+set(KOS_X64_USER_CFLAGS -m64 -O2 -std=gnu11 -ffreestanding -fno-builtin -nostdlib -fno-pic -fno-pie
+    -fno-stack-protector -fno-asynchronous-unwind-tables -mno-red-zone -mgeneral-regs-only
+    -Wall -Wextra -Werror -I${KOS_INCLUDE_DIR})
+set(KOS_X64_USER_LDFLAGS -m elf_x86_64 -nostdlib -static --build-id=none -z max-page-size=0x1000
+    -z noexecstack -T ${KOS_X64_USER_LD})
+set(KOS_X64_USER_HEADERS ${KOS_INCLUDE_DIR}/kos/user_syscall64.h ${KOS_INCLUDE_DIR}/kos/user_image64.h
+    ${KOS_INCLUDE_DIR}/kos/libkos64.h ${KOS_INCLUDE_DIR}/kos/user_sdk64.h)
+set(KOS_X64_USER_ELFS)
+
+add_custom_command(
+    OUTPUT ${KOS_X64_USER_OUT}/selftest64.elf
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${KOS_X64_USER_OUT}
+    COMMAND ${CMAKE_C_COMPILER} ${KOS_X64_USER_CFLAGS} -c ${KOS_X64_DIR}/user/selftest64.c -o ${KOS_X64_USER_OUT}/selftest64.o
+    COMMAND "${CMAKE_LINKER}" ${KOS_X64_USER_LDFLAGS} -e kos64_user_start -o ${KOS_X64_USER_OUT}/selftest64.elf
+            ${KOS_X64_USER_OUT}/selftest64.o
+    DEPENDS ${KOS_X64_DIR}/user/selftest64.c ${KOS_X64_USER_LD} ${KOS_X64_USER_HEADERS}
+    COMMENT "Building the x86-64 Ring 3 self-test (ELF64)"
+    VERBATIM)
+list(APPEND KOS_X64_USER_ELFS ${KOS_X64_USER_OUT}/selftest64.elf)
+
+# The SDK's objects, shared by every SDK program
+add_custom_command(
+    OUTPUT ${KOS_X64_USER_OUT}/crt0.o ${KOS_X64_USER_OUT}/libkos64.a
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${KOS_X64_USER_OUT}
+    COMMAND ${CMAKE_C_COMPILER} ${KOS_X64_USER_CFLAGS} -c ${KOS_X64_SDK_DIR}/crt0.S -o ${KOS_X64_USER_OUT}/crt0.o
+    COMMAND ${CMAKE_C_COMPILER} ${KOS_X64_USER_CFLAGS} -c ${KOS_X64_SDK_DIR}/libkos64.c -o ${KOS_X64_USER_OUT}/libkos64.o
+    COMMAND "${CMAKE_AR}" rcs ${KOS_X64_USER_OUT}/libkos64.a ${KOS_X64_USER_OUT}/libkos64.o
+    DEPENDS ${KOS_X64_SDK_DIR}/crt0.S ${KOS_X64_SDK_DIR}/libkos64.c ${KOS_X64_USER_HEADERS}
+    COMMENT "Building the x86-64 Ring 3 SDK (crt0, libkos64)"
+    VERBATIM)
+add_custom_target(user-sdk64 DEPENDS ${KOS_X64_USER_OUT}/crt0.o ${KOS_X64_USER_OUT}/libkos64.a)
+foreach(program hello64 crash64 elf64_hello elf64_fault)
+    add_custom_command(
+        OUTPUT ${KOS_X64_USER_OUT}/${program}.elf
+        COMMAND ${CMAKE_C_COMPILER} ${KOS_X64_USER_CFLAGS} -c ${KOS_X64_DIR}/user/${program}.c -o ${KOS_X64_USER_OUT}/${program}.o
+        COMMAND "${CMAKE_LINKER}" ${KOS_X64_USER_LDFLAGS} -o ${KOS_X64_USER_OUT}/${program}.elf
+                ${KOS_X64_USER_OUT}/crt0.o ${KOS_X64_USER_OUT}/${program}.o ${KOS_X64_USER_OUT}/libkos64.a
+        DEPENDS ${KOS_X64_DIR}/user/${program}.c ${KOS_X64_USER_OUT}/crt0.o ${KOS_X64_USER_OUT}/libkos64.a
+                ${KOS_X64_USER_LD} ${KOS_X64_USER_HEADERS}
+        COMMENT "Building the x86-64 SDK program ${program} (ELF64)"
+        VERBATIM)
+    list(APPEND KOS_X64_USER_ELFS ${KOS_X64_USER_OUT}/${program}.elf)
+endforeach()
+
+add_custom_command(
+    OUTPUT ${KOS_X64_USER_OUT}/i386_fixture.elf
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${KOS_X64_USER_OUT}
+    COMMAND ${CMAKE_C_COMPILER} -m32 -c ${KOS_X64_DIR}/user/i386_fixture.S -o ${KOS_X64_USER_OUT}/i386_fixture.o
+    COMMAND "${CMAKE_LINKER}" -m elf_i386 -nostdlib -static --build-id=none -Ttext=0x400000
+            -o ${KOS_X64_USER_OUT}/i386_fixture.elf ${KOS_X64_USER_OUT}/i386_fixture.o
+    DEPENDS ${KOS_X64_DIR}/user/i386_fixture.S
+    COMMENT "Building an ELF32 i386 file the x86-64 loader must refuse"
+    VERBATIM)
+list(APPEND KOS_X64_USER_ELFS ${KOS_X64_USER_OUT}/i386_fixture.elf)
+
+add_custom_target(user-elf64-fixtures DEPENDS ${KOS_X64_USER_ELFS})
+set_source_files_properties(${KOS_X64_DIR}/user/user_image.S PROPERTIES
+    OBJECT_DEPENDS "${KOS_X64_USER_ELFS}"
+    COMPILE_OPTIONS "-Wa,-I,${KOS_X64_USER_OUT}")
 
 add_library(kernel64_objs OBJECT ${KOS_X64_ARCH_SOURCES} ${KOS_X64_COMMON_SOURCES})
 target_compile_options(kernel64_objs PRIVATE
     $<$<COMPILE_LANGUAGE:C,CXX>:${KOS_ARCH_C_FLAG_LIST} ${KOS_X64_FREESTANDING} -Wall -Wextra>
+    $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions -fno-rtti -fno-use-cxa-atexit -fno-threadsafe-statics>
     $<$<COMPILE_LANGUAGE:ASM>:${KOS_ARCH_ASM_FLAGS}>)
 
+# The low .boot segment is RWX on purpose: it runs before paging and is not
+# mapped afterwards (#383). Silence binutils >= 2.39's warning for it.
+execute_process(COMMAND "${CMAKE_LINKER}" --help OUTPUT_VARIABLE KOS_X64_LD_HELP ERROR_QUIET)
+set(KOS_X64_LD_NO_RWX_WARNING "")
+if(KOS_X64_LD_HELP MATCHES "no-warn-rwx-segments")
+    set(KOS_X64_LD_NO_RWX_WARNING --no-warn-rwx-segments)
+endif()
 set(KOS_X64_KERNEL "${KOS_X64_OUT}/kos-x86_64.elf")
 add_custom_command(
     OUTPUT ${KOS_X64_KERNEL}
     COMMAND ${CMAKE_COMMAND} -E make_directory ${KOS_X64_OUT}
-    COMMAND "${CMAKE_LINKER}" -m ${KOS_ARCH_LD_EMULATION} -z max-page-size=0x1000 --build-id=none -nostdlib
+    COMMAND "${CMAKE_LINKER}" -m ${KOS_ARCH_LD_EMULATION} -z max-page-size=0x1000 --build-id=none -nostdlib ${KOS_X64_LD_NO_RWX_WARNING}
             -T ${KOS_ARCH_LDSCRIPT} -o ${KOS_X64_KERNEL} $<TARGET_OBJECTS:kernel64_objs>
     DEPENDS kernel64_objs $<TARGET_OBJECTS:kernel64_objs> ${KOS_ARCH_LDSCRIPT}
     COMMENT "Linking the x86-64 kernel"
@@ -57,7 +144,6 @@ add_custom_target(check-arch
     DEPENDS kernel64 VERBATIM)
 
 # BIOS GRUB test ISO (#380): Multiboot2 into the 32-bit stage of entry.S.
-# The UEFI image is #382.
 set(KOS_X64_ISO_DIR "${KOS_X64_OUT}/isodir")
 set(KOS_X64_ISO "${KOS_X64_OUT}/kos-x86_64-bios.iso")
 set(KOS64_CMDLINE "")
@@ -80,6 +166,83 @@ else()
         COMMAND ${CMAKE_COMMAND} -E echo "grub-mkrescue not found (Debian/Ubuntu: grub-pc-bin xorriso)"
         COMMAND ${CMAKE_COMMAND} -E false VERBATIM)
 endif()
+
+# UEFI disk image (#382): GPT with a FAT32 ESP, EFI/BOOT/BOOTX64.EFI = GRUB
+# x86_64-efi, which loads the same Multiboot2 kernel and ends Boot Services.
+# Reproducible and built without root (tools/x64_efi_image.py).
+set(KOS_GRUB_EFI_DIR "/usr/lib/grub/x86_64-efi" CACHE PATH "GRUB x86_64-efi modules (Debian/Ubuntu: grub-efi-amd64-bin)")
+set(KOS_X64_EFI_IMG "${KOS_X64_OUT}/kos-x86_64-uefi.img")
+configure_file("${KOS_X64_DIR}/boot/grub-efi.cfg" "${KOS_X64_OUT}/grub-efi.cfg" @ONLY)
+add_custom_command(
+    OUTPUT ${KOS_X64_EFI_IMG}
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/x64_efi_image.py" --kernel ${KOS_X64_KERNEL}
+            --grub-dir ${KOS_GRUB_EFI_DIR} --config ${KOS_X64_OUT}/grub-efi.cfg --output ${KOS_X64_EFI_IMG}
+    DEPENDS kernel64 ${KOS_X64_KERNEL} ${KOS_X64_OUT}/grub-efi.cfg "${KOS_ROOT_DIR}/../tools/x64_efi_image.py"
+    COMMENT "Building the x86-64 UEFI disk image"
+    VERBATIM)
+add_custom_target(efi-image DEPENDS ${KOS_X64_EFI_IMG})
+
+# OVMF without CSM (Debian/Ubuntu: ovmf). The 4M build first (Ubuntu 24.04),
+# then the older 2M names.
+find_file(KOS_OVMF_CODE NAMES OVMF_CODE_4M.fd OVMF_CODE.fd PATHS /usr/share/OVMF /usr/share/ovmf /usr/share/edk2/ovmf
+          NO_DEFAULT_PATH DOC "OVMF firmware code (no Secure Boot keys)")
+find_file(KOS_OVMF_VARS NAMES OVMF_VARS_4M.fd OVMF_VARS.fd PATHS /usr/share/OVMF /usr/share/ovmf /usr/share/edk2/ovmf
+          NO_DEFAULT_PATH DOC "OVMF NVRAM template matching KOS_OVMF_CODE")
+add_custom_target(uefi-boot-test
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/x64_uefi_boot_test.py" ${KOS_X64_KERNEL} ${KOS_GRUB_EFI_DIR}
+            "${KOS_X64_DIR}/boot/grub-efi.cfg" ${KOS_OVMF_CODE} ${KOS_OVMF_VARS}
+    DEPENDS kernel64 USES_TERMINAL VERBATIM)
+
+# The boot information contract's host tests (#381), shared with i386
+add_custom_target(boot_info_tests
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ci_compile.py" c++ -std=c++17 -O1 -g -Wall -Wextra -Werror
+            -fsanitize=address,undefined -fno-sanitize-recover=all -I${KOS_INCLUDE_DIR}
+            ${KOS_ROOT_DIR}/tests/boot/test_boot_info.cpp -o ${CMAKE_BINARY_DIR}/boot_info_test
+    COMMAND ${CMAKE_BINARY_DIR}/boot_info_test
+    VERBATIM)
+
+# The virtual memory rules' host tests (#383)
+add_custom_target(vm64_tests
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ci_compile.py" c++ -std=c++17 -O1 -g -Wall -Wextra -Werror
+            -fsanitize=address,undefined -fno-sanitize-recover=all -I${KOS_INCLUDE_DIR}
+            ${KOS_ROOT_DIR}/tests/memory/test_vm64.cpp -o ${CMAKE_BINARY_DIR}/vm64_test
+    COMMAND ${CMAKE_BINARY_DIR}/vm64_test
+    VERBATIM)
+
+# The interrupt decisions' host tests (#384)
+add_custom_target(interrupts64_tests
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ci_compile.py" c++ -std=c++17 -O1 -g -Wall -Wextra -Werror
+            -fsanitize=address,undefined -fno-sanitize-recover=all -I${KOS_INCLUDE_DIR}
+            ${KOS_ROOT_DIR}/tests/interrupts/test_x64_interrupts.cpp -o ${CMAKE_BINARY_DIR}/interrupts64_test
+    COMMAND ${CMAKE_BINARY_DIR}/interrupts64_test
+    VERBATIM)
+
+# The ELF64 checks' host tests (#386): built files, every refusal,
+# truncation at every length, random corruption; the real built programs too
+add_custom_target(elf64_tests
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ci_compile.py" c++ -std=c++17 -O1 -g -Wall -Wextra -Werror
+            -fsanitize=address,undefined -fno-sanitize-recover=all -I${KOS_INCLUDE_DIR}
+            ${KOS_ROOT_DIR}/tests/process/test_elf64.cpp -o ${CMAKE_BINARY_DIR}/elf64_test
+    COMMAND ${CMAKE_BINARY_DIR}/elf64_test ${KOS_X64_USER_ELFS}
+    DEPENDS ${KOS_X64_USER_ELFS}
+    VERBATIM)
+
+# Transactional mapping tests retained from #640.
+add_custom_target(elf64_loader_tests
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ci_compile.py" c++ -std=c++17 -O1 -g -Wall -Wextra -Werror
+            -fsanitize=address,undefined -fno-sanitize-recover=all -I${KOS_INCLUDE_DIR}
+            ${KOS_ROOT_DIR}/tests/process/test_elf64_loader.cpp -o ${CMAKE_BINARY_DIR}/elf64_loader_test
+    COMMAND ${CMAKE_BINARY_DIR}/elf64_loader_test
+    VERBATIM)
+
+# The process decisions' host tests (#385): table, Ring 3 frames, user
+# copies, the syscall ABI
+add_custom_target(process64_tests
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ci_compile.py" c++ -std=c++17 -O1 -g -Wall -Wextra -Werror
+            -fsanitize=address,undefined -fno-sanitize-recover=all -I${KOS_INCLUDE_DIR}
+            ${KOS_ROOT_DIR}/tests/process/test_x64_process.cpp -o ${CMAKE_BINARY_DIR}/process64_test
+    COMMAND ${CMAKE_BINARY_DIR}/process64_test
+    VERBATIM)
 
 # Boots the kernel in QEMU x86-64: long mode verified, exceptions diagnosed,
 # a CPU without long mode refused, several boots in a row (#380)

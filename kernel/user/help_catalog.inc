@@ -45,6 +45,7 @@ KOS_HELP_ENTRY("kill", "Procesos", "Ring 3; propietario o root", "Termina un pro
 KOS_HELP_ENTRY("logo", "Consola", "Ring 3; ambas consolas", "Muestra el logotipo de KOs en texto.", "logo", "logo", SHELL_BOTH)
 KOS_HELP_ENTRY("logo32", "Consola", "Ring 3; ventana privada o texto", "Muestra el logotipo en una ventana propia. Esc cierra.", "logo32", "logo32", SHELL_BOTH)
 KOS_HELP_ENTRY("logout", "Usuarios", "Ring 3; consola de texto", "Cierra la sesion actual y vuelve al inicio de sesion.", "logout", "logout", SHELL_TEXT)
+KOS_HELP_ENTRY("logs", "Sistema", "Ring 3; root; ventana o panel", "Muestra /var/log/system.log por nivel, tipo y arranque, con busqueda. --text y --summary escriben texto.", "logs [--text|--summary] [-l nivel] [-t tipo] [-g texto] [-b N|last] [--old]", "logs -l warn -b last", AUTO)
 KOS_HELP_ENTRY("ls", "Archivos", "Ring 3; lectura", "Ejecuta /bin/ls.uelf. -l muestra detalles y -a incluye elementos ocultos.", "ls [-l] [-a] [--] [directorio]", "ls -l /home/examples", AUTO)
 KOS_HELP_ENTRY("lscpu", "Sistema", "Ring 3; lectura", "Muestra arquitectura, CPU y nucleos detectados.", "lscpu [-h]", "lscpu", AUTO)
 KOS_HELP_ENTRY("lshw", "Sistema", "Ring 3; lectura", "Muestra CPU, memoria, PCI y el inventario de hardware (equipo, placa, BIOS/UEFI, memoria, discos, PCI); -s detalla vistas, --json, --serials solo root.", "lshw [-s VISTAS] [--json] [--serials] [-h]", "lshw -s firmware", AUTO)

@@ -21,7 +21,7 @@ constexpr uint8_t kCorner[] = {6, 4, 3, 2, 1, 1};
 constexpr int32_t kCornerRows = sizeof(kCorner);
 
 enum class Picture : uint8_t {
-    Letter, Terminal, Files, Ide, Processes, Top, Hardware, Report, Player, Browser, Clock
+    Letter, Terminal, Files, Ide, Processes, Top, Hardware, Report, Player, Browser, Clock, Logs
 };
 
 struct PictureName { const char* name; Picture picture; };
@@ -29,7 +29,7 @@ constexpr PictureName kPictures[] = {
     {"terminal", Picture::Terminal}, {"files", Picture::Files},       {"ide", Picture::Ide},
     {"process", Picture::Processes}, {"top", Picture::Top},           {"hardware", Picture::Hardware},
     {"report", Picture::Report},     {"player", Picture::Player},     {"browser", Picture::Browser},
-    {"clock", Picture::Clock},
+    {"clock", Picture::Clock},       {"logs", Picture::Logs},
 };
 
 constexpr int32_t kDragStart = 4;        // pixels the pointer moves before an icon follows it
@@ -215,6 +215,15 @@ void Draw(Picture picture, char letter, uint32_t* pixels) {
             p.Line(18, 18, 18, 10, 2, 0xFF1E293Bu);
             p.Line(18, 18, 24, 21, 2, 0xFF1E293Bu);
             p.Ellipse(18, 18, 2, 2, 0xFFDC2626u);
+            break;
+        case Picture::Logs:
+            // Lines of a log, each with its level's colour
+            p.Background(0xFF334155u, 0xFF0F172Au);
+            for (int32_t i = 0; i < 5; ++i) {
+                const uint32_t level = i == 1 ? 0xFFF87171u : i == 3 ? 0xFFFACC15u : 0xFF38BDF8u;
+                p.Rect(8, 8 + i * 5, 3, 3, level);
+                p.Rect(13, 8 + i * 5, i & 1 ? 11 : 15, 3, 0xFFCBD5E1u);
+            }
             break;
         case Picture::Letter: {
             p.Background(0xFF6B7A90u, 0xFF3F4A5Cu);

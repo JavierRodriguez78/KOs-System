@@ -4,6 +4,7 @@
 #include <console/logger.hpp>
 #include <common/panic.hpp>
 #include <drivers/gpu/native_mmio.hpp>
+#include <drivers/gpu/native_iommu_store.hpp>
 
 // Test real PTEs in a disposable QEMU boot, never load/store a byte
 // at the synthetic MMIO address, and never query physical GPU hardware.
@@ -16,6 +17,13 @@ static void RunBootMmioProbe() {
     const Resource resource{pa,0x10000,true};
     KASSERT(PMM::FirmwareMapAvailable() && !PMM::FirmwareRamOverlap(pa,resource.size));
     KASSERT(!Paging::GetFlags(va) && !Paging::GetFlags(alias));
+    // ECAM fixture overlaps the resource tail, NOT the requested page.
+    KASSERT(!PMM::FirmwareRamOverlap(pa,0x02000000u));
+    KASSERT(kos::drivers::gpu::iommu_firmware::McfgBlocksMmio(pa,0x02000000u) &&
+            !kos::drivers::gpu::iommu_firmware::McfgBlocksMmio(pa,PAGE_SIZE));
+    KASSERT(!Paging::OpenBootMmio(pa,0x02000000u,pa,1) && !Paging::GetFlags(va));
+    KASSERT(!Paging::OpenBootMmio(0xd7000000u,PAGE_SIZE,0xd7000000u,1));
+    kos::console::Logger::Log("boot-mmio: ECAM full-extent conflict denied PASS");
     BootMapping mapping,other;
     Resource unknown=resource; unknown.verified=false;
     KASSERT(mapping.Open(bar,unknown,0,4)==Result::NoExtent);

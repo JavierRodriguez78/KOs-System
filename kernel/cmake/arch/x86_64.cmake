@@ -1,8 +1,7 @@
-# The x86-64 profile (#379, tracker #378). Kernel code model: -mcmodel=kernel
-# needs the kernel in the top 2 GiB; until the higher-half layout of #380 and
-# #383 it is linked low, so the small model is used. No red zone (interrupts
-# would overwrite it) and no SSE/MMX in the kernel, as on i386.
-set(KOS_ARCH_C_FLAGS "-m64 -march=x86-64 -mno-red-zone -mno-mmx -mno-sse -mno-sse2 -mno-80387 -fno-pic -fno-pie")
+# The x86-64 profile (#379, tracker #378). The kernel runs in the top 2 GiB
+# (#383): -mcmodel=kernel. No red zone (interrupts would overwrite it) and no
+# SSE/MMX in the kernel, as on i386.
+set(KOS_ARCH_C_FLAGS "-m64 -march=x86-64 -mcmodel=kernel -mno-red-zone -mno-mmx -mno-sse -mno-sse2 -mno-80387 -fno-pic -fno-pie")
 set(KOS_ARCH_ASM_FLAGS "-m64")
 set(KOS_ARCH_LD_EMULATION "elf_x86_64")
 set(KOS_ARCH_LDSCRIPT "${CMAKE_CURRENT_LIST_DIR}/../../arch/x86_64/linker.ld")

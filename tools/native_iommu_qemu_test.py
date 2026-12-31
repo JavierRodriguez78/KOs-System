@@ -86,7 +86,7 @@ def capture(binary, vendor):
                     for off in range(36, length, step):
                         addr = int.from_bytes(rt[off:off+step], "little")
                         hdr = read(addr, 36)
-                        if hdr[:4] in (b"DMAR", b"IVRS", b"FACP", b"SSDT"):
+                        if hdr[:4] in (b"DMAR", b"IVRS", b"MCFG", b"FACP", b"SSDT"):
                             n = struct.unpack_from("<I", hdr, 4)[0]
                             assert 36 <= n <= MAX_TABLE
                             hdr = read(addr, n)

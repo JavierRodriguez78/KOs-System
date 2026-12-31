@@ -3,6 +3,7 @@
 #include <drivers/gpu/native_iommu_requester.hpp>
 #include "test_native_iommu_amd_requester.hpp"
 #include <cstdlib>
+#include "test_native_pci_mcfg.hpp"
 #include <cassert>
 #include <cstdio>
 #include <cstring>
@@ -253,6 +254,13 @@ int main(int argc,char** argv) {
                 AmdRequesterName(match.state),unsigned(match.reserved));
             assert(match.state==AmdRequesterState::Explicit || match.state==AmdRequesterState::All);
         } else assert(!saved_ivrs.length);
+        const auto ecam=kos::drivers::gpu::native_mcfg::Discover(m,r,buffer,sizeof buffer);
+        assert(ecam.state==State::Advertised && ecam.count>=1);
+        assert(ecam.Bus(0,0)==kos::drivers::gpu::native_mcfg::BusState::Listed);
+        const auto& a=ecam.entries[0];
+        assert(ecam.Overlap(a.first,4096)==kos::drivers::gpu::native_mcfg::OverlapState::Overlap);
+        std::printf("QEMU %s MCFG: %u allocations, segment 0 bus 0 listed, ECAM overlap detected, not mapped\n",
+            argv[2],ecam.count);
         defs::Snapshot definitions{};
         const auto de=defs::DiscoverDefinitions(m,r,buffer,sizeof buffer,&definitions);
         assert(de.state==State::Advertised && de.fadt && de.dsdt_bytes>Header && definitions.complete);
@@ -266,6 +274,7 @@ int main(int argc,char** argv) {
     definition_tests();
     requester_tests();
     ivrs_tests::Run();
+    mcfg_tests::Run();
     uint8_t scratch[MaxTable];
     auto old=handoff(rsdp(false),false), newer=handoff(rsdp(true),true);
     assert(Handoff(old.data(),old.size()).root==0x1000);

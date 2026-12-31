@@ -22,6 +22,15 @@ constexpr Entry WrongLs{"other", "/bin/other.uelf", "", "", 1, Capability::Direc
 static_assert(!ValidManifest(&WrongLs, 1));
 constexpr Entry WrongRead{"ls", "/bin/ls.uelf", "dir", "", 1, Capability::DirectoryRead, Image::HelloUser, Format::Elf32I386, true};
 static_assert(!ValidManifest(&WrongRead, 1));
+static_assert(Resolve("logs", false).entry->capability == Capability::LogRead);
+static_assert(Resolve("/BIN/LOGS.UELF", true).entry == Resolve("LOGS", false).entry);
+static_assert(Resolve("/home/users/0/logs.uelf", true).match == Match::Missing);
+constexpr Entry WrongLogs{"other", "/bin/other.uelf", "", "", 1, Capability::LogRead, Image::Logs, Format::Elf32I386, true};
+static_assert(!ValidManifest(&WrongLogs, 1));
+constexpr Entry WrongLogImage{"logs", "/bin/logs.uelf", "", "", 1, Capability::LogRead, Image::Ls, Format::Elf32I386, true};
+static_assert(!ValidManifest(&WrongLogImage, 1));
+constexpr Entry LogsWithoutRead{"logs", "/bin/logs.uelf", "", "", 1, Capability::None, Image::Logs, Format::Elf32I386, true};
+static_assert(!ValidManifest(&LogsWithoutRead, 1));
 
 constexpr Entry One{"one", "/bin/one.uelf", "alias", "", 1, Capability::None, Image::HelloUser, Format::Elf32I386, true};
 constexpr Entry Two{"two", "/bin/two.uelf", "alias", "", 2, Capability::None, Image::HelloUser, Format::Elf32I386, true};

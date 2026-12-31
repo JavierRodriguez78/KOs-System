@@ -106,7 +106,7 @@ def inventory():
             "missing or duplicated focused coverage")
     for target in GROUPS:
         require(f"add_custom_target({target}" in cmake, "missing functional target: " + target)
-    require(set(routes) == (ORIGINAL | LEGACY | {"ipinfo", "./archivo.uelf"}) - {"init"},
+    require(set(routes) == (ORIGINAL | LEGACY | {"ipinfo", "logs", "./archivo.uelf"}) - {"init"},
             "help baseline mismatch; explicitly review new or removed commands")
     require(set(apps) == LEGACY - RETIRED and len(apps) == len(set(apps)), "legacy seed inventory changed")
     require(len({name[:8].casefold() for name in apps}) == len(apps), "8.3 legacy collision")
@@ -115,7 +115,7 @@ def inventory():
     registered = set(re.findall(r'Register\(\(const int8_t\*\)"([\w.-]+)"', registry))
     require(names & registered <= {"rxsnap"}, "unexpected protected name in builtin registry")
     require({"clear", "hello"} <= registered, "shell alias target not registered")
-    require(names == (ORIGINAL - set(SHELL_ALIASES) - EXCLUDED) | {"ls", "ipinfo"},
+    require(names == (ORIGINAL - set(SHELL_ALIASES) - EXCLUDED) | {"ls", "ipinfo", "logs"},
             "migration inventory incomplete")
     require(set(refs) >= {entry.image for entry in manifest.values()}, "missing immutable image reference")
     require(set(aliases) == {"dir", "kcurses_demo", "kcursers_demo"}, "unexpected installed aliases")
@@ -140,7 +140,7 @@ def expected_help(graphical=False, disabled=False, root=True):
                 state = "Deshabilitado en esta imagen"
             elif graphical and entry.capability == "SessionControl":
                 state = "Solo otra consola"
-            elif not root and entry.capability == "RootTcpDiagnostic":
+            elif not root and entry.capability in ("RootTcpDiagnostic", "LogRead"):
                 state = "Requiere root"
             else:
                 state = "Alias /bin (Ring 3)" if name in aliases else "Instalado /bin (Ring 3)"
@@ -268,8 +268,8 @@ def report():
     manifest, aliases, routes, apps, _, embedded = inventory()
     lines = ["# BIN migration audit (#438)", "",
              "Baseline 67fc264: 55 names without a dedicated executable and 37 packaged legacy apps.",
-             "Normal/Docker: 51 verified ELF32/i386 system images, 34 historical ELF files; 50 verified images",
-             "when the portcheck profile is disabled. ipinfo is a later addition, not one of the original 55.",
+             "Normal/Docker: 52 verified ELF32/i386 system images, 34 historical ELF files; 51 verified images",
+             "when the portcheck profile is disabled. ipinfo and logs are later additions, not among the original 55.",
              "The following is a reproducible classification and test contract, not a claim that every",
              "functional suite has passed in the current hosted run. The merge gate must pass separately.", "",
              "## Original 55 names", "", "| Command | Result / canonical path | Kernel role | Functional regression |",
@@ -310,7 +310,7 @@ def report():
               "  installed ELF byte with its own immutable reference in the actual kernel ELF.",
               "  The negative audit rejects foreign images, duplicate alias files, missing images",
               "  and truncated VFAT names on a disposable disk copy.",
-              "- The help regression checks all 93 catalog rows in normal text and GUI on 1/4 vCPU,",
+              "- The help regression checks all 94 catalog rows in normal text and GUI on 1/4 vCPU,",
               "  and disabled-profile text on 1/4 vCPU; it logs a result per original name.",
               "  Existing per-command suites exercise CPL3, permissions, negative",
               "  grants and cleanup; availability alone is not functional or CPL3 evidence.",

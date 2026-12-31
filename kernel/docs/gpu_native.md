@@ -812,6 +812,213 @@ vCPU with the AMD diagnostic asserted), both Intel/AMD ACPI snapshots
 and both bridge fixtures passed: 10/10 guest scenarios. The AMD
 snapshot additionally matched the real emulated VGA requester.
 
+### Root bridge resource-template translation evidence (#300)
+
+The new bounded decoder consumes a resource-template buffer from an
+already identified PCI root bridge. It does not evaluate AML, discover
+a root in DSDT/SSDT, or infer root ownership from byte patterns. It follows
+the [ACPI 6.6 device configuration resource descriptors](https://uefi.org/specs/ACPI/6.6/06_Device_Configuration.html)
+(section 6.4.3.5) and supports a deliberately small subset: fixed,
+positive-decode Word/DWord/QWord address descriptors, exact range lengths,
+zero granularity, nonnegative translation offsets that fit the descriptor
+width, one bus-number range matching the declared root bus, and ordinary
+untranslated port-I/O ranges. The parser validates the end tag and checksum
+when supplied, bounds the complete template and descriptor/window counts,
+and rejects malformed lengths, arithmetic overflow and missing termination.
+Unknown descriptors, translated/sparse I/O, dependent resources, optional
+ResourceSource, and extended-address attributes are incomplete rather than
+guessed. Legacy producer/consumer fields cannot establish forwarding
+authority; any consumed/uncertain range is excluded. No cache or access
+policy is set from the descriptor.
+
+Memory windows record separate inclusive secondary-bus and primary CPU
+ranges, read/write and prefetch attributes. Bus overlap, CPU aliasing or
+multiple bus ranges make the template ambiguous. Queries require coverage
+of the full range in a single window, compatible attributes and explicit
+segment/root identity and address limit; never join windows or truncate high
+addresses. For the existing segment-zero/bus-zero conventional inventory,
+a second query composes this evidence with all forwarding/ancestry checks
+in the existing PCI bridge table, still enforcing its i386 address limit.
+No result converts to verified MMIO authority; a future trusted AML or
+firmware resource provider must identify the root and return its actual
+_CRS, and separate arbitration, RAM/ECAM exclusions and ownership must
+be proven before native mapping. Neither a real resource provider nor
+native DMA/MMIO is activated here.
+
+Host coverage in the existing native PCI bridge test includes Word/DWord/
+QWord framing, translated and above-4GiB ranges, precise bounds, root/bus
+mismatch, cache/access attributes, fragmented windows, overlapping bus or
+CPU ranges, malformed/checksummed/truncated templates, capacity limits,
+unsupported descriptors and 10,000 deterministic malformed-input cases.
+The composed route test covers a nested bridge, direct root bus, missing
+parent, competing sibling, partial root/window coverage and wrong segment.
+ASan/UBSan and freestanding header syntax checks with -m32/-m64 passed
+against main 0794ca30 on 30 December 2026. All positive resource templates
+are synthetic host fixtures, not a physical or emulated AML evaluation.
+
+The normal i386 ISO/FAT32 build and check-arch passed (ELF32 Intel
+80386 kernel and user executable). The integrated host parser tests,
+six protected GPU regressions and two actual virtual PCI bridge
+scenarios passed (8/8 at one and four vCPUs). The bridge fixture
+continues to report root authority unverified; the parser is exercised
+with explicit host templates, not claimed as live firmware discovery.
+
+Revalidation (31 December 2026, merged main `75aa4c98`):
+ASan/UBSan root resource and bridge host tests, -m32/-m64 freestanding
+header syntax, i386 ISO/FAT32 and ELF32 check, six protected GPU QEMU
+scenarios and both bridge fixture scenarios (8/8, 1/4 vCPU) all passed.
+The root remains unverified and native authority denied in QEMU.
+### DMA domain incarnation and retained-work revocation (#301)
+
+Each verified domain must carry a nonzero, never-reused incarnation for its
+owner lifetime. Resetting or rebinding the same PCI requester creates a
+different incarnation, even when readiness and address limits are unchanged.
+The broker records the original incarnation with every pin/translation,
+checks all leases of the same owner before publishing addresses or
+synchronizing, and rechecks around adapter operations. A lost, replaced or
+narrowed domain quarantines all of that owner's leases; unrelated owners'
+leases are not invalidated. A new domain cannot inherit old mappings or
+handles. Removal receives the original incarnation and must prove
+quiescence and invalidation before scrubbing and unpinning; if it cannot,
+the pin stays charged. Retirement covers all incarnations of the lifetime.
+The future kernel adapter must enforce these checks atomically with the
+operation and serialize domain changes, submissions and address use.
+
+The host-only channel composition also binds retained queue permits to
+the domain incarnation and revalidates the buffers. Queued stale work is
+denied before submission. Running stale work aborts, never reports a
+successful fence, and retains memory until positive quiescence. The
+queue revalidates the permit also after a matching completion, so a
+domain change discovered inside Poll cannot publish success. A positive
+completion still proves quiescence and safely permits releasing the
+retained reference; quarantined leases remain charged until safe removal.
+
+Host ASan/UBSan tests cover zero incarnation, replacement before allocation,
+after pin, after map and during synchronization, old-epoch removal,
+unrelated owners, narrowing the bus limit, revoked lifetimes, and queued
+and running retained work. DMA, queue and channel host test executables
+passed against main 4e66b51f on 30 December 2026. Both headers passed
+freestanding syntax checks with -m32 and -m64. This is not a functioning
+x64 kernel or a real hardware domain: the i386 physical RAM limit remains
+4 GiB; no hardware page-table programming, PCI bus mastering, native DMA,
+or new Ring 3 privileges are introduced.
+
+The normal i386 ISO/FAT32 image built successfully. All six protected
+GPU binary regressions passed (text, foreign denial and graphics at
+1/4 vCPU), including the host DMA/channel/queue tests and both Intel and
+AMD requester firmware tests in the same target. No native physical
+GPU or DMA was enabled by these tests.
+
+Revalidation (31 December 2026, merged main ffb1da04): 3/3 ASan/UBSan
+host executables, both freestanding header profiles, i386 ISO/FAT32
+and ELF32 architecture check, and 6/6 protected QEMU GPU scenarios
+(1/4 vCPU) passed. The bounded scalar CPU compute check passed as well.
+Native DMA remains disabled.
+
+Review correction (31 December 2026): a synthetic authority transition during
+Poll previously returned Complete even after revocation. The host regression
+now returns Failed, with the retained permit released only after the backend's
+positive completion proof; no native DMA has been enabled. On main
+9b83b12c, three ASan/UBSan host suites, freestanding -m32/-m64 headers,
+i386 ISO/FAT32 and ELF32 check, protected GPU 6/6 and presentation 8/8
+(1/4 vCPU) passed. The graphical fixture no longer sends an extra Enter
+during startup and requires the exact ordinary-user prompt, tab and cursor
+in one frame. After integrating main dcbcc34c (including the journal
+change and #635), rebuilt i386 and passed presentation text once and
+gui-user twice at 4 vCPU. No timeouts or permission checks were weakened.
+
+### ACPI MCFG / ECAM exclusions (#300)
+
+The existing boot-only ACPI reader now separately discovers MCFG. The
+decoder uses the public
+[PCI-SIG multiple-base-address ECN](https://pcisig.com/PCIFirmware/ECN/Firmware/EnablingMultipleBaseAddressesperPCISegmentGroup)
+and the [Linux PCI host bridge documentation](https://docs.kernel.org/PCI/acpi-info.html)
+to distinguish the bus-zero-relative ECAM base from each inclusive bus
+range. It validates the root checksum, bounded unique table pointers,
+MCFG checksum, revision, reserved fields, length, at most 64 allocation
+records, 1 MiB alignment, checked physical arithmetic and both
+segment/bus and physical overlap. Inaccessible entries are incomplete
+evidence rather than an absent MCFG. If an otherwise valid MCFG is
+available but another root entry is inaccessible, its known apertures
+still exclude overlapping MMIO, but absence of overlap is unknown.
+
+The cached gpuinfo output reports table state, number of allocations,
+firmware RAM overlap for known below-4GiB apertures, segment-zero bus
+coverage, BAR-base-page and full EA-candidate overlap counts, without
+raw addresses. The actual boot and runtime MMIO lease gates reject
+an overlap anywhere within a proposed resource extent, even outside
+the mapped page. Disposable paging/SMP probe images alone contain a
+separate synthetic ECAM exclusion to verify actual no-PTE/no-lease
+behavior; it is not shown as discovered firmware and no physical byte
+is accessed. The normal image contains no synthetic exclusion.
+
+MCFG reserves configuration space, not endpoint BARs; a listed bus,
+a non-overlapping range or a non-RAM aperture do not establish host
+bridge translation, `_CRS` apertures, exclusive BAR ownership, DMA
+isolation or permission to access hardware. No ECAM mapping or
+configuration access is added. No AML or nonzero-segment enumeration.
+
+Local verification (2026-12-30, base `5f7fc531`): host ASan/UBSan
+MCFG and IOMMU parser tests passed; the ordinary ISO and FAT32 built.
+Six protected GPU text/foreign/graphics cases, both QEMU firmware
+snapshots, both PCI bridge cases, two paging boots and two SMP boots
+passed (14 guest/snapshot cases, 1/4 vCPU where applicable). The
+paging/SMP runners require the full-extent conflict-denied markers;
+the fixture cannot grant a mapping. The physical GPU acceptance
+remains pending; revalidate after integrating later main changes.
+
+Integrated validation on 30 December 2026: merged the Intel and AMD
+requester changes and current main c35bd602; host ASan/UBSan and all
+14 guest/snapshot cases passed. After integrating the architecture
+profiles (main 0794ca30, #609), both normal and probe images were
+reconfigured with KOS_ARCH=i386 and check-arch verified ELF32 Intel
+80386 kernel and user executable. Kernel binaries were byte-identical
+to the preceding run (normal SHA-256 63bfe6cd..., probes ec16a515...).
+The FAT32 image was regenerated; all 14 cases were repeated and passed:
+six protected GPU cases, two ACPI firmware snapshots, two PCI bridge
+fixtures, and paging/SMP at one and four vCPUs. The AMD fixture checks
+the actual virtual VGA requester; the ECAM probe asserts the real
+boot/runtime exclusion gates. No native physical MMIO or DMA is enabled.
+
+### Cross-function BAR conflict evidence (#300)
+
+The existing segment-zero PCI boot scan now records a bounded table of
+up to 128 stable conventional type-0 endpoint snapshots (including
+network and audio peers). Capture reads aligned configuration DWORDs
+and rejects changed identity, command, header or BARs. It never writes
+all-ones sizing probes or device registers. Other header types are
+counted, not treated as endpoint BARs; failed or truncated capture and
+malformed EA are reported as incomplete. Fixed EA declarations are
+accepted as *evidence* only, with their range arithmetic checked again.
+
+For each display function, the cached protected gpuinfo diagnostic
+counts peer functions, memory BAR pairs, same-base-page candidates,
+EA extent hits, and pairs with unknown extent. A hit includes either
+observed base lying in the other's declared EA span. A 64-bit BAR
+continuation is never a separate address. Decode-disabled assigned
+BARs are included as potential resource conflicts, not active decode.
+No raw addresses are exported. There is deliberately no "exclusive"
+or "clear" result: ordinary BARs lack sizes, ROM/bridge/VF resources
+and host bridge translation are not established by this snapshot.
+This is negative/diagnostic evidence only, not a trusted platform
+allocator and not a new MMIO or DMA authorization path.
+
+Local verification (2026-12-30, base `fa02b075`): host ASan/UBSan
+passed the type-0 stable capture, different-function base page and EA
+overlap, unknown-size, duplicate/truncation and overflow cases. Normal
+ISO/FAT32 built; six protected GPU text/foreign/graphics cases and
+both PCI bridge fixture cases passed at 1 and 4 vCPU (8/8). The
+protected reports asserted the presence of the bounded conflict
+diagnostic and continued to deny native authority. This is virtual
+evidence only; no physical BAR extent or translation has been certified.
+
+Revalidation (2026-12-30, merged base `a8b7889e`, after #612):
+host ASan/UBSan, ISO/FAT32 and ELF32 architecture check passed.
+Protected GPU text/foreign/graphics (6/6), PCI bridge fixtures (2/2)
+and CPUload regression matrix (9/9, including 16 workers at four vCPU)
+all passed under QEMU TCG. The native authority boundary remains
+unchanged; no physical resource acceptance is claimed.
+
 ### Bounded ACPI definition-block capture for the root resource provider (#300)
 
 The boot-only ACPI reader now separately inventories the FADT and its DSDT

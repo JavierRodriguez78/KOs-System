@@ -1,153 +1,174 @@
-#include "services/journal_service.hpp"
-#include "lib/string.hpp"
-#include <lib/socket.hpp>
-
+#include <services/journal_service.hpp>
+#include <services/service_manager.hpp>
+#include <arch/x86/hardware/rtc/rtc.hpp>
+#include <fs/filesystem.hpp>
+#include <lib/serial.hpp>
 
 using namespace kos::services;
-using namespace kos::lib;
+namespace smp = kos::arch::x86::smp;
 
-#define JOURNAL_SOCKET_PATH "/run/systemd/journal/socket"
-#define LOG_BUFFER_SIZE 100
-#define LOG_ENTRY_SIZE 100
+namespace {
 
-// Remove duplicate constructor
-#include <fs/filesystem.hpp>
+// The mounted filesystem (LockedFilesystem), null until one is mounted
+kos::fs::Filesystem* mounted_fs() { return kos::fs::g_fs_ptr; }
 
-// Helper at global scope to access the filesystem pointer defined in kernel.cpp
-namespace kos {
-namespace services {
-extern kos::fs::Filesystem* get_fs();
+uint32_t put_str(char* out, uint32_t at, uint32_t cap, const char* s) {
+    while (s && *s && at < cap) out[at++] = *s++;
+    return at;
 }
-}
-JournalService::JournalService() : logCount(0), journalSocket(nullptr), logFileFd(-1), logSeq(0) { fsReady = false; pendingFlush = false; }
 
-JournalService::~JournalService() {
-    Stop();
-    if (journalSocket) {
-        delete journalSocket;
-        journalSocket = nullptr;
-    }
-    if (logFileFd >= 0) {
-        // Close log file (pseudo code, replace with your FS API)
-        // fs_close(logFileFd);
-        logFileFd = -1;
-    }
+// Decimal, right-aligned in `width` with `fill`
+uint32_t put_uint(char* out, uint32_t at, uint32_t cap, uint32_t v, int width, char fill) {
+    char rev[10];
+    int n = 0;
+    do { rev[n++] = char('0' + v % 10); v /= 10; } while (v && n < 10);
+    for (int pad = width - n; pad > 0 && at < cap; --pad) out[at++] = fill;
+    while (n && at < cap) out[at++] = rev[--n];
+    return at;
 }
+
+} // namespace
+
+JournalService::JournalService() {}
+
+JournalService::~JournalService() { Stop(); }
 
 bool JournalService::Start() {
-    if (journalSocket) { journalSocket->closeSocket(); delete journalSocket; journalSocket = nullptr; }
-    journalSocket = new kos::lib::Socket(kos::lib::SocketDomain::UNIX, kos::lib::SocketType::DGRAM, kos::lib::SocketProtocol::DEFAULT);
-    bool ok = journalSocket->connect("/run/systemd/journal/socket");
-    // If FS is available, set ready and create dirs
-    fsReady = (kos::services::get_fs() != nullptr);
-    if (fsReady) {
-        ensureLogDir();
-        openLogFile();
-        if (pendingFlush) { Flush(); pendingFlush = false; }
-    } else {
-        pendingFlush = true;
-    }
     log("JournalService started");
-    return ok;
+    if (!mounted_fs()) {
+        // Lines stay in the ring; Tick() writes them once a disk is mounted
+        kos::lib::serial_write("JournalService: no filesystem yet, buffering\n");
+        return true;
+    }
+    Flush();
+    return !writeFailed;
 }
 
-void JournalService::Stop() {
-    if (journalSocket) {
-        journalSocket->closeSocket();
-        delete journalSocket;
-        journalSocket = nullptr;
-    }
-    if (logFileFd >= 0) {
-        // Close log file (pseudo code, replace with your FS API)
-        // fs_close(logFileFd);
-        logFileFd = -1;
-    }
+void JournalService::Stop() { Flush(); }
+
+void JournalService::Tick() {
+    // In text mode the timer ISR runs TickAll() too: the disk is no place for
+    // an interrupt handler, so leave the lines for a tick from a thread
+    if (smp::This().irq_depth) return;
+    Flush();
 }
 
 void JournalService::log(const char* message) {
     if (!message) return;
-    if (logCount < LOG_BUFFER_SIZE) {
-        kos::lib::String::strncpy((int8_t*)logBuffer[logCount], (const int8_t*)message, LOG_ENTRY_SIZE - 1);
-        logBuffer[logCount][LOG_ENTRY_SIZE - 1] = 0;
-        ++logCount;
+    const uint32_t ms = ServiceManager::UptimeMs();
+    const uint32_t f = smp::SpinLockIrqSave(ringLock);
+    Entry& e = ring[ringHead];
+    e.ms = ms;
+    int i = 0;
+    for (; message[i] && i < kEntryBytes - 1; ++i) {
+        const char c = message[i];
+        e.text[i] = (c == '\n' || c == '\r') ? ' ' : c;   // one record per line
     }
-    sendToSocket(message);
-    persistLog(message);
+    e.text[i] = 0;
+    ringHead = (ringHead + 1) % kRingEntries;
+    if (ringCount < (uint32_t)kRingEntries) ++ringCount;
+    else ++dropped;                                       // overwrote the oldest
+    smp::SpinUnlockIrqRestore(ringLock, f);
+}
+
+// Move the ring's lines into `batch` as text; returns its length
+uint32_t JournalService::takeBatch() {
+    const uint32_t cap = sizeof(batch);
+    uint32_t at = 0;
+    const uint32_t f = smp::SpinLockIrqSave(ringLock);
+    if (dropped) {
+        at = put_str(batch, at, cap, "--- journal: ");
+        at = put_uint(batch, at, cap, dropped, 0, ' ');
+        at = put_str(batch, at, cap, " lines lost (ring full) ---\n");
+        dropped = 0;
+    }
+    uint32_t idx = (ringHead + kRingEntries - ringCount) % kRingEntries;
+    for (; ringCount; --ringCount, idx = (idx + 1) % kRingEntries) {
+        const Entry& e = ring[idx];
+        // "[    12.345] text\n", like dmesg
+        at = put_str(batch, at, cap, "[");
+        at = put_uint(batch, at, cap, e.ms / 1000, 6, ' ');
+        at = put_str(batch, at, cap, ".");
+        at = put_uint(batch, at, cap, e.ms % 1000, 3, '0');
+        at = put_str(batch, at, cap, "] ");
+        at = put_str(batch, at, cap, e.text);
+        at = put_str(batch, at, cap, "\n");
+    }
+    smp::SpinUnlockIrqRestore(ringLock, f);
+    return at;
+}
+
+bool JournalService::ensureLogFile() {
+    auto* fs = mounted_fs();
+    if (!fs) return false;
+    if (!dirReady) {
+        if (!fs->DirExists((const int8_t*)kLogDir)) fs->Mkdir((const int8_t*)kLogDir, 1);
+        dirReady = fs->DirExists((const int8_t*)kLogDir);
+        if (!dirReady) return false;
+        // Where an earlier boot left off, for rotation
+        uint8_t dummy = 0;
+        uint32_t size = 0;
+        fileBytes = fs->ReadAt((const int8_t*)kLogPath, 0, &dummy, 0, &size) >= 0 ? size : 0;
+    }
+    if (fileBytes >= kRotateBytes) Rotate();
+    return true;
+}
+
+void JournalService::writeBootHeader() {
+    using namespace kos::arch::x86::hardware::rtc;
+    DateTime dt{};
+    RTC::Read(dt);
+    char line[64];
+    uint32_t at = put_str(line, 0, sizeof(line), "--- KOs boot ");
+    at = put_uint(line, at, sizeof(line), dt.year, 4, '0');
+    at = put_str(line, at, sizeof(line), "-");
+    at = put_uint(line, at, sizeof(line), dt.month, 2, '0');
+    at = put_str(line, at, sizeof(line), "-");
+    at = put_uint(line, at, sizeof(line), dt.day, 2, '0');
+    at = put_str(line, at, sizeof(line), " ");
+    at = put_uint(line, at, sizeof(line), dt.hour, 2, '0');
+    at = put_str(line, at, sizeof(line), ":");
+    at = put_uint(line, at, sizeof(line), dt.minute, 2, '0');
+    at = put_str(line, at, sizeof(line), ":");
+    at = put_uint(line, at, sizeof(line), dt.second, 2, '0');
+    at = put_str(line, at, sizeof(line), " (RTC) ---\n");
+    if (mounted_fs()->WriteFile((const int8_t*)kLogPath, (const uint8_t*)line, at) >= 0) {
+        fileBytes += at;
+        headerWritten = true;
+    }
 }
 
 void JournalService::Flush() {
-    for (int i = 0; i < logCount; ++i) {
-        persistLog(logBuffer[i]);
+    if (writeFailed || !mounted_fs()) return;
+    // Start() (boot thread) and Tick() (service thread) may meet here
+    if (__sync_lock_test_and_set(&flushing, 1u)) return;
+    if (ensureLogFile()) {
+        if (!headerWritten) writeBootHeader();
+        const uint32_t n = takeBatch();
+        // WriteFile appends (FAT32); WriteFileMode(..., false) would replace
+        if (n && mounted_fs()->WriteFile((const int8_t*)kLogPath, (const uint8_t*)batch, n) < 0) {
+            writeFailed = true;   // read-only or full disk: stop trying
+        } else {
+            fileBytes += n;
+        }
+    } else {
+        writeFailed = true;
     }
+    __sync_lock_release(&flushing);
+    // Serial only: the Logger would queue this line again
+    if (writeFailed) kos::lib::serial_write("JournalService: cannot write /var/log/system.log\n");
 }
 
 void JournalService::Rotate() {
-    // Simple rotation: append sequence number into rotated file name
-    ++logSeq;
-    char rotated[64];
-    // /var/log/system.log.N
-    const char* base = "/var/log/system.log";
-    int bi=0; for (; base[bi] && bi < (int)sizeof(rotated)-1; ++bi) rotated[bi] = base[bi];
-    rotated[bi++]='.';
-    // convert seq to decimal
-    uint32_t n = logSeq; char rev[16]; int ri=0; if(n==0){rev[ri++]='0';} while(n && ri<16){ rev[ri++]=char('0'+(n%10)); n/=10; }
-    while(ri) rotated[bi++] = rev[--ri];
-    rotated[bi]=0;
-    // For simplicity, we just write a rotation marker line to new file and continue writing there
-    openLogFile(); // reopen (placeholder; current fs API doesn't maintain file descriptors)
-    writeRaw("--- log rotated ---");
-}
-
-// setupSocket and closeSocket are now handled by the Socket class
-
-void JournalService::sendToSocket(const char* message) {
-    if (!journalSocket || journalSocket->getFd() < 0) return;
-        if (journalSocket)
-            journalSocket->send(message, kos::lib::String::strlen(message));
-}
-
-void JournalService::readFromSocket() {
-    if (!journalSocket || journalSocket->getFd() < 0) return;
-    char buf[LOG_ENTRY_SIZE];
-    // If recv is not implemented, use a stub or available method
-    // int bytes = journalSocket->recv(buf, LOG_ENTRY_SIZE - 1);
-    // For now, simulate no data read:
-    int bytes = 0;
-    // If you have a Filesystem or other API to read from socket, use it here
-    if (bytes > 0) {
-        buf[bytes] = '\0';
-        persistLog(buf);
-    }
-}
-
-void JournalService::persistLog(const char* message) {
-    if (!message) return;
-    if (kos::services::get_fs()) {
-        fsReady = true;
-        ensureLogDir();
-        writeRaw(message);
+    auto* fs = mounted_fs();
+    if (!fs) return;
+    fs->Remove((const int8_t*)kOldPath);
+    if (fs->Rename((const int8_t*)kLogPath, (const int8_t*)kOldPath) == 0) {
+        fileBytes = 0;
     } else {
-        pendingFlush = true;
+        // Cannot keep a copy: start over rather than grow without end
+        fs->WriteFileMode((const int8_t*)kLogPath, (const uint8_t*)"", 0, false);
+        fileBytes = 0;
     }
-}
-
-void JournalService::ensureLogDir() {
-    auto fs = get_fs(); if (!fs) return;
-    // Minimal: attempt to create /var and /var/log (ignore failures)
-    fs->Mkdir((const int8_t*)"/var", 1);
-    fs->Mkdir((const int8_t*)"/var/log", 1);
-}
-
-void JournalService::openLogFile() {
-    // Placeholder: Filesystem lacks open/append; we emulate by appending via WriteFile writes.
-}
-
-void JournalService::writeRaw(const char* line) {
-    auto fs = get_fs(); if (!fs) return;
-    fs->WriteFile((const int8_t*)"/var/log/system.log", (const uint8_t*)line, kos::lib::String::strlen(line));
-    fs->WriteFile((const int8_t*)"/var/log/system.log", (const uint8_t*)"\n", 1);
-}
-
-void JournalService::Tick() {
-    readFromSocket();
+    headerWritten = false;
 }

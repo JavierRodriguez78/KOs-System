@@ -101,10 +101,16 @@ with tempfile.TemporaryDirectory(prefix="system-bin-host-") as raw:
     assert manifest["ls"].alias == "dir"
     assert manifest["ls"].capability == "DirectoryRead" and manifest["ls"].image == "Ls"
     assert not set(("dir", "clear", "cls", "hello", "neofetch")).intersection(manifest)
+    assert manifest["logs"].path == "/bin/logs.uelf" and manifest["logs"].alias == ""
+    assert manifest["logs"].capability == "LogRead" and manifest["logs"].image == "Logs"
     bad = temp / "manifest.inc"
     bad.write_text('KOS_SYSTEM_BIN("other", "/bin/other.uelf", "", "", 1, DirectoryRead, Ls, AlwaysEnabled)\n')
     reject(lambda: load_manifest(bad))
     bad.write_text('KOS_SYSTEM_BIN("ls", "/bin/ls.uelf", "dir", "", 1, DirectoryRead, HelloUser, AlwaysEnabled)\n')
+    reject(lambda: load_manifest(bad))
+    bad.write_text('KOS_SYSTEM_BIN("other", "/bin/other.uelf", "", "", 1, LogRead, Logs, AlwaysEnabled)\n')
+    reject(lambda: load_manifest(bad))
+    bad.write_text('KOS_SYSTEM_BIN("logs", "/bin/logs.uelf", "", "", 1, None, Logs, AlwaysEnabled)\n')
     reject(lambda: load_manifest(bad))
     bad.write_text('KOS_SYSTEM_BIN("other", "/bin/other.uelf", "", "", 1, MouseAdmin, Mousespace, AlwaysEnabled)\n')
     reject(lambda: load_manifest(bad))

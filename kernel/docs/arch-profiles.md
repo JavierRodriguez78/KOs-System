@@ -11,7 +11,7 @@ tree with two native builds; x86-64 is added, i386 is not replaced.
 | Preset | `--preset i386` | `--preset x86_64` (build preset `x86_64-kernel`) |
 | Kernel | `build/mykernel.bin` | `build-x86_64/x86_64/kos-x86_64.elf` |
 | ELF | ELF32, Intel 80386 | ELF64, Advanced Micro Devices X86-64 |
-| Targets | all of today's (`iso`, `diskimg`, tests…) | `kernel64` (default), `check-arch`, `iso` (BIOS test ISO), `boot-test` |
+| Targets | all of today's (`iso`, `diskimg`, tests…) | `kernel64` (default), `check-arch`, `iso` (BIOS test ISO), `boot-test`, `efi-image` (UEFI disk), `uefi-boot-test`, `vm64_tests`, `interrupts64_tests`, `process64_tests` |
 
 `cmake --build DIR --target check-arch` checks with `readelf -h` (or the ELF
 header itself when readelf is missing) that the profile's artefacts have the
@@ -34,8 +34,9 @@ x86-64 the kernel.
 The i386 build takes its global flags, its kernel flags, its linker
 emulation and its linker script from the profile; the commands it runs are
 the same as before. Its Ring 3 programs keep their own `-m32` and
-`user/user_i386.ld`: they are i386 programs whatever the kernel, until the
-x86-64 SDK (#386, #389).
+`user/user_i386.ld`: they are i386 programs whatever the kernel. The x86-64
+programs have their own SDK (#386, [x86_64-elf.md](x86_64-elf.md)); the
+base applications move to it with #389.
 
 The x86-64 kernel has no red zone (an interrupt would overwrite it) and, as
 on i386, no SSE or x87 in kernel code. It is linked at 1 MiB with the small
@@ -70,7 +71,7 @@ A cross toolchain is chosen as usual:
 (`serial64.h`) and the linker script. The kernel links common code (the
 kernel's `lib/libc/string.c`, built unchanged for both architectures). It
 boots to long mode from a BIOS GRUB ([x86_64-boot.md](x86_64-boot.md), #380);
-the UEFI image is #382. Targets the x86-64 build does not have yet
+and from a UEFI disk image in OVMF ([x86_64-uefi.md](x86_64-uefi.md), #382), then runs in its own higher-half address space ([x86_64-vm.md](x86_64-vm.md), #383) with interrupts and a clock ([x86_64-interrupts.md](x86_64-interrupts.md), #384), and runs Ring 3 processes through a versioned syscall ABI ([x86_64-processes.md](x86_64-processes.md), #385). Targets the x86-64 build does not have yet
 (`diskimg`, `kcc`) say which issue brings them.
 
 Out of scope here, as in #378: ARM, ELF32 programs on the x86-64 kernel.

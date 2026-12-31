@@ -1,3 +1,4 @@
+#include <drivers/gpu/native_iommu_store.hpp>
 #include <memory/paging.hpp>
 #include <memory/uaccess.hpp>
 #include <process/scheduler.hpp>
@@ -415,7 +416,8 @@ uint32_t Paging::OpenBootMmio(uint64_t base,uint64_t size,uint32_t first,uint32_
         !pages || pages>BootMmioCapacity/PAGE_SIZE) return 0;
     const uint64_t end=base+size, mapped_end=uint64_t(first)+uint64_t(pages)*PAGE_SIZE;
     if (uint64_t(first)<base || mapped_end>end ||
-        PMM::FirmwareRamOverlap(base,size)) return 0;
+        PMM::FirmwareRamOverlap(base,size) ||
+        kos::drivers::gpu::iommu_firmware::McfgBlocksMmio(base,size)) return 0;
     if (kos::gfx::IsAvailable()) {
         const auto& fb=kos::gfx::GetInfo();
         const uint64_t len=uint64_t(fb.pitch)*fb.height;
@@ -486,7 +488,8 @@ bool runtime_resource_ok(uint64_t base,uint64_t size,uint32_t first,uint32_t pag
         uint64_t(offset)+bytes<=uint64_t(pages-1)*PAGE_SIZE) return false;
     const uint64_t end=base+size;
     if (uint64_t(first)<base || uint64_t(first)+uint64_t(pages)*PAGE_SIZE>end ||
-        PMM::FirmwareRamOverlap(base,size)) return false;
+        PMM::FirmwareRamOverlap(base,size) ||
+        kos::drivers::gpu::iommu_firmware::McfgBlocksMmio(base,size)) return false;
     if (kos::gfx::IsAvailable()) {
         const auto& fb=kos::gfx::GetInfo();
         const uint64_t len=uint64_t(fb.pitch)*fb.height;
