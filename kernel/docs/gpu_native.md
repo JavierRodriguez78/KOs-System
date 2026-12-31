@@ -1093,6 +1093,36 @@ Revalidation after integrating main 11b02878 (#644 and x64 SMP #643):
 ASan/UBSan, both QEMU firmware captures and freestanding m32/m64 syntax
 passed again. The new decoder remains host-only.
 
+### Boot-only PCI root resource cross-check (#300)
+
+The literal namespace profile is now inspected once during the ACPI boot
+capture into caller-owned bounded storage, not a large kernel stack object.
+Any failure clears every root record. The protected gpuinfo snapshot reports
+only root state/count and per-display summary counts. A candidate entire EA
+extent is cross-checked against the explicit segment-zero bus-zero root,
+positive-decoding bridge path (including subordinate bus range and overlapping
+active downstream windows for a root-bus endpoint), translated CPU extent,
+MCFG/ECAM and firmware RAM exclusions, and bounded BAR conflict evidence,
+including same-function BARs. Unknown, contradictory, malformed or unsupported
+evidence cannot be counted as consistent. Missing root declarations are
+reported as root-unknown; unknown extents remain unknown rather than being
+replaced by one BAR page. No physical addresses or AML bytes are exported.
+Even consistent evidence is not authority: the reserved framebuffer, ROM,
+VF, host assignments and actual exclusivity still require independent proof.
+The cross-check returns diagnostic counts only; no mapping, DMA, new privilege
+or changes to the existing lease gate. General AML and nonzero-segment/root
+enumeration remain unsupported.
+
+Local verification (31 December 2026, #646 head 084543d3): ASan/UBSan,
+freestanding header syntax -m32/-m64, positive synthetic translated range,
+bridge/ECAM/RAM/peer/extent negative cases, existing firmware parsers and
+10,000 malformed AML inputs passed. Normal ISO/FAT32 i386 and check-arch
+ELF32 passed; two QEMU firmware captures Intel/AMD and all six protected
+GPU regressions (text, foreign denial and graphics at 1/4 vCPU) passed.
+The Ring3 diagnostics assert zero consistent BARs and report root-unknown
+when normal QEMU firmware has no supported static root profile. No physical
+resource acceptance is claimed.
+
 ### Requester-specific DMA reservation evidence (#301)
 
 The read-only firmware model now builds a private, bounded union of the
@@ -1126,3 +1156,8 @@ zero usable records. AMD VGA selected the declared unit and no IVMD ranges;
 that remains declaration evidence only. Both QEMU captures, i386 ISO/FAT32
 and ELF32 check, and six protected GPU text/foreign/graphics regressions at
 1/4 vCPU passed (8/8 scenarios). Physical validation remains pending.
+
+Revalidation after integrating #647 (main ac7d8a48): host ASan/UBSan, both
+freestanding header architectures, i386 ISO/FAT32 and ELF32 check, both
+firmware snapshots and all six protected GPU regressions passed again
+(8/8 QEMU). Both PCI root and DMA reservation diagnostics were asserted.

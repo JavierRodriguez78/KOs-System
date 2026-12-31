@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include "test_native_pci_mcfg.hpp"
 #include "test_native_static_root.hpp"
+#include "test_native_root_cross.hpp"
 #include "test_native_dma_reservations.hpp"
 #include <cassert>
 #include <cstdio>
@@ -292,6 +293,7 @@ int main(int argc,char** argv) {
     }
     assert(argc==1);
     static_root_tests::Run();
+    root_cross_tests::Run();
     dma_reservation_tests::Run();
     definition_tests();
     requester_tests();
