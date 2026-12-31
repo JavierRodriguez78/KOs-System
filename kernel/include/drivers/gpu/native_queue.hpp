@@ -51,7 +51,8 @@ inline bool ValidBatch(const Batch& b) {
 // owner lifetimes, read/write rights and aliasing, synchronizes for device,
 // retains every referenced lease and returns a nonzero unique permit. On
 // false nothing is retained. Valid rechecks live domain and permit just
-// before submission. Release drops references, not unverified physical
+// before submission, while running, and again before publishing success
+// from a positive completion. Release drops references, not unverified physical
 // mappings; completion/abort/reset must prove DMA quiescence first.
 // CloseOwner prevents new admission without releasing any in-flight permit.
 // No production authority exists; host/guest test fixtures use simulation.
@@ -248,8 +249,14 @@ public:
             }
             auto* j=Active(e.fence);
             if (!j) continue;
-            Finish(*j,j->state==State::Aborting ? j->abort_result :
-                   e.kind==EventKind::Complete ? State::Complete : State::Failed);
+            // Poll can discover a changed domain during the callback.
+            // A matching completion proves quiescence, but does not restore
+            // the revoked authorization. Revalidate before publishing success;
+            // it is now safe to release the permit even when validation fails.
+            const State result = j->state==State::Aborting ? j->abort_result :
+                e.kind==EventKind::Complete && authority_.Valid(j->owner,j->permit)
+                    ? State::Complete : State::Failed;
+            Finish(*j,result);
         }
         // At most MaxJobs abort attempts, no wait. A failed abort or
         // expired grace period quarantines all outstanding work.

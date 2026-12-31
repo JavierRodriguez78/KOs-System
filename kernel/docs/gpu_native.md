@@ -812,6 +812,65 @@ vCPU with the AMD diagnostic asserted), both Intel/AMD ACPI snapshots
 and both bridge fixtures passed: 10/10 guest scenarios. The AMD
 snapshot additionally matched the real emulated VGA requester.
 
+### DMA domain incarnation and retained-work revocation (#301)
+
+Each verified domain must carry a nonzero, never-reused incarnation for its
+owner lifetime. Resetting or rebinding the same PCI requester creates a
+different incarnation, even when readiness and address limits are unchanged.
+The broker records the original incarnation with every pin/translation,
+checks all leases of the same owner before publishing addresses or
+synchronizing, and rechecks around adapter operations. A lost, replaced or
+narrowed domain quarantines all of that owner's leases; unrelated owners'
+leases are not invalidated. A new domain cannot inherit old mappings or
+handles. Removal receives the original incarnation and must prove
+quiescence and invalidation before scrubbing and unpinning; if it cannot,
+the pin stays charged. Retirement covers all incarnations of the lifetime.
+The future kernel adapter must enforce these checks atomically with the
+operation and serialize domain changes, submissions and address use.
+
+The host-only channel composition also binds retained queue permits to
+the domain incarnation and revalidates the buffers. Queued stale work is
+denied before submission. Running stale work aborts, never reports a
+successful fence, and retains memory until positive quiescence. The
+queue revalidates the permit also after a matching completion, so a
+domain change discovered inside Poll cannot publish success. A positive
+completion still proves quiescence and safely permits releasing the
+retained reference; quarantined leases remain charged until safe removal.
+
+Host ASan/UBSan tests cover zero incarnation, replacement before allocation,
+after pin, after map and during synchronization, old-epoch removal,
+unrelated owners, narrowing the bus limit, revoked lifetimes, and queued
+and running retained work. DMA, queue and channel host test executables
+passed against main 4e66b51f on 30 December 2026. Both headers passed
+freestanding syntax checks with -m32 and -m64. This is not a functioning
+x64 kernel or a real hardware domain: the i386 physical RAM limit remains
+4 GiB; no hardware page-table programming, PCI bus mastering, native DMA,
+or new Ring 3 privileges are introduced.
+
+The normal i386 ISO/FAT32 image built successfully. All six protected
+GPU binary regressions passed (text, foreign denial and graphics at
+1/4 vCPU), including the host DMA/channel/queue tests and both Intel and
+AMD requester firmware tests in the same target. No native physical
+GPU or DMA was enabled by these tests.
+
+Revalidation (31 December 2026, merged main ffb1da04): 3/3 ASan/UBSan
+host executables, both freestanding header profiles, i386 ISO/FAT32
+and ELF32 architecture check, and 6/6 protected QEMU GPU scenarios
+(1/4 vCPU) passed. The bounded scalar CPU compute check passed as well.
+Native DMA remains disabled.
+
+Review correction (31 December 2026): a synthetic authority transition during
+Poll previously returned Complete even after revocation. The host regression
+now returns Failed, with the retained permit released only after the backend's
+positive completion proof; no native DMA has been enabled. On main
+9b83b12c, three ASan/UBSan host suites, freestanding -m32/-m64 headers,
+i386 ISO/FAT32 and ELF32 check, protected GPU 6/6 and presentation 8/8
+(1/4 vCPU) passed. The graphical fixture no longer sends an extra Enter
+during startup and requires the exact ordinary-user prompt, tab and cursor
+in one frame. After integrating main dcbcc34c (including the journal
+change and #635), rebuilt i386 and passed presentation text once and
+gui-user twice at 4 vCPU. No timeouts or permission checks were weakened.
+
 ### ACPI MCFG / ECAM exclusions (#300)
 
 The existing boot-only ACPI reader now separately discovers MCFG. The
