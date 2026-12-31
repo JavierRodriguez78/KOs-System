@@ -1088,3 +1088,7 @@ passed. Freestanding header syntax passed for i386 and x86_64. Both isolated
 QEMU firmware captures (Intel and AMD) preserved their existing diagnostics
 and rejected the unsupported namespace with zero roots. No new runtime or
 physical validation is claimed.
+
+Revalidation after integrating main 11b02878 (#644 and x64 SMP #643):
+ASan/UBSan, both QEMU firmware captures and freestanding m32/m64 syntax
+passed again. The new decoder remains host-only.
