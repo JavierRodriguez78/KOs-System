@@ -33,7 +33,7 @@ static_assert(KOS64_SC_ABI_INFO_SIZE == KOS_SC_ABI_INFO_SIZE && KOS64_SC_MAX_COP
 static_assert(KOS64_SC_E_HANDLE == KOS_SC_E_HANDLE && KOS64_SC_E_MEMORY == KOS_SC_E_MEMORY, "errors");
 static_assert(KOS64_SC_E_ADDRESS == KOS_SC_E_ADDRESS && KOS64_SC_E_ARGUMENT == KOS_SC_E_ARGUMENT, "errors");
 static_assert(KOS64_SC_E_CAPACITY == KOS_SC_E_CAPACITY && KOS64_SC_E_OPERATION == KOS_SC_E_OPERATION, "errors");
-static_assert(KOS64_SC_E_VERSION == KOS_SC_E_VERSION, "errors");
+static_assert(KOS64_SC_E_VERSION == KOS_SC_E_VERSION && KOS64_SC_E_FORMAT == KOS_SC_E_FORMAT, "errors");
 
 static p::End exited(unsigned code) { p::End e; e.how = KOS64_END_EXITED; e.code = code; return e; }
 

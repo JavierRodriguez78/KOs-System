@@ -1,18 +1,29 @@
 #ifndef KOS_USER_IMAGE64_H
 #define KOS_USER_IMAGE64_H
 
-/* The built-in x86-64 Ring 3 image (#385): a flat binary loaded at
- * KOS64_IMAGE_BASE, header first. The kernel checks every field before it
- * maps anything; a process gets private copies of all its pages. Loading
- * ELF files from a disk comes with #386. */
+/* The built-in x86-64 Ring 3 programs (#385, #386): static ELF64
+ * executables included in the kernel (kernel/arch/x86_64/user/), checked by
+ * kernel/include/process/elf64.hpp every time a process is made from one.
+ * Segments may lie from KOS64_IMAGE_FIRST up to the stack's guard page,
+ * KOS64_IMAGE_MAX bytes of pages in all. The SDK links at KOS64_IMAGE_BASE. */
+#define KOS64_IMAGE_FIRST    0x10000ull
 #define KOS64_IMAGE_BASE     0x400000ull
-#define KOS64_IMAGE_MAGIC    0x5536344Bu     /* "K64U" */
-#define KOS64_IMAGE_VERSION  1u
-#define KOS64_IMAGE_MAX      (1024u * 1024u) /* text + data + bss */
+#define KOS64_IMAGE_MAX      (4u * 1024u * 1024u)
 
 /* The stack: 16 pages under KOS64_STACK_TOP, an unmapped page below them */
 #define KOS64_STACK_TOP      0x00007FFFFFFF0000ull
 #define KOS64_STACK_PAGES    16u
+
+/* SPAWN's program number (RDI): below KOS64_SPAWN_ELF, a program of the
+ * self-test image (its entry gets RDI = program, RSI = the argument);
+ * KOS64_SPAWN_ELF + n, built-in ELF image n (RDI = 0, RSI = the argument). */
+#define KOS64_SPAWN_ELF      0x100u
+#define KOS64_ELF_SELFTEST   0   /* selftest64.c: init and the programs below */
+#define KOS64_ELF_HELLO      1   /* hello64.c (the SDK): writes a line, exits with 42 */
+#define KOS64_ELF_CRASH      2   /* crash64.c (the SDK): writes a line, then reads page 0 */
+#define KOS64_ELF_I386       3   /* an ELF32 i386 program: always refused (E_FORMAT) */
+#define KOS64_ELF_IMAGES     4
+#define KOS64_HELLO_CODE     42
 
 /* Programs of the self-test image (RDI at entry; RSI = the spawn argument) */
 #define KOS64_PROG_INIT      0   /* the test driver, pid 1 */
@@ -37,16 +48,4 @@
 #define KOS64_FAULT_RETURN_FLAGS 10   /* NT set by user before return */
 #define KOS64_FAULTS              11
 
-#ifndef __ASSEMBLER__
-typedef struct kos64_image_header {
-    __UINT32_TYPE__ magic;
-    __UINT32_TYPE__ version;
-    __UINT64_TYPE__ entry;       /* in the text */
-    __UINT64_TYPE__ text_end;    /* page aligned: text and rodata below, RX */
-    __UINT64_TYPE__ data_end;    /* the file ends here */
-    __UINT64_TYPE__ bss_end;     /* zeroed up to here, RW */
-    __UINT32_TYPE__ programs;    /* valid values of RDI */
-    __UINT32_TYPE__ reserved;
-} kos64_image_header_t;
-#endif
 #endif

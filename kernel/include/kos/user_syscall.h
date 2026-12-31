@@ -164,6 +164,7 @@
 
 #define KOS_SC_OK                0
 #define KOS_SC_E_CONTEXT        (-1)
+#define KOS_SC_E_FORMAT         (-8)   /* not a program it can run (ENOEXEC; x86-64 SPAWN, #386) */
 #define KOS_SC_E_HANDLE         (-9)
 #define KOS_SC_E_NOT_FOUND      (-2)
 #define KOS_SC_E_IO             (-5)

@@ -34,8 +34,9 @@ x86-64 the kernel.
 The i386 build takes its global flags, its kernel flags, its linker
 emulation and its linker script from the profile; the commands it runs are
 the same as before. Its Ring 3 programs keep their own `-m32` and
-`user/user_i386.ld`: they are i386 programs whatever the kernel, until the
-x86-64 SDK (#386, #389).
+`user/user_i386.ld`: they are i386 programs whatever the kernel. The x86-64
+programs have their own SDK (#386, [x86_64-elf.md](x86_64-elf.md)); the
+base applications move to it with #389.
 
 The x86-64 kernel has no red zone (an interrupt would overwrite it) and, as
 on i386, no SSE or x87 in kernel code. It is linked at 1 MiB with the small

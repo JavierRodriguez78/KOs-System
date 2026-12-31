@@ -1,8 +1,12 @@
 // x86-64 Ring 3 processes (#385), with the decisions of
-// kernel/include/process/x64_process.hpp.
+// kernel/include/process/x64_process.hpp; made from ELF64 files (#386).
 //
-// - Each process: its own address space (private copies of the built-in
-//   image, kos/user_image64.h, and a stack above an unmapped guard page),
+// - Programs: static ELF64 executables built into the kernel
+//   (kos/user_image64.h). Every process is made from a file checked by
+//   kernel/include/process/elf64.hpp just before: a refused file maps
+//   nothing and SPAWN answers E_FORMAT.
+// - Each process: its own address space (private copies of its ELF
+//   segments, with their permissions, and a stack above an unmapped guard page),
 //   its own kernel stack (RSP0, above a guard page), and its own 512-byte
 //   FXSAVE area. A new process starts from the reset FPU/SSE state.
 // - Context switch: every entry from Ring 3 leaves its frame at the top of
@@ -24,6 +28,7 @@
 #include <interrupts/x64_interrupts.hpp>
 #include <kos/user_image64.h>
 #include <memory/vm64.hpp>
+#include <process/elf64.hpp>
 #include <process/x64_process.hpp>
 
 extern "C" {
@@ -34,6 +39,7 @@ namespace vm = kos::vm64;
 namespace x = kos::x64irq;
 namespace px = kos::x64proc;
 namespace ua = kos::uaccess64;
+namespace elf = kos::elf64;
 using u64 = kos::common::uint64_t;
 using i64 = kos::common::int64_t;
 using u32 = kos::common::uint32_t;
@@ -50,7 +56,8 @@ void kos64_set_rsp0(u64 top);
 void* operator new(unsigned long, void* p) noexcept;
 
 extern "C" {
-extern const u8 kos64_user_image[], kos64_user_image_end[];
+extern const u8 kos64_elf_selftest[], kos64_elf_selftest_end[], kos64_elf_hello[], kos64_elf_hello_end[];
+extern const u8 kos64_elf_crash[], kos64_elf_crash_end[], kos64_elf_i386[], kos64_elf_i386_end[];
 }
 
 namespace {
@@ -87,8 +94,7 @@ int g_current = -1;                   // the running process's slot; -1: the ker
 x::Frame* g_idle_frame;
 u64 g_kernel_root;
 volatile u64 g_ticks;
-u64 g_created, g_switches, g_preemptions, g_syscalls, g_faults;
-const kos64_image_header_t* g_image;
+u64 g_created, g_switches, g_preemptions, g_syscalls, g_faults, g_refused;
 px::End g_init_end;
 volatile int g_init_done;
 int g_selftest_ring0_frame;           // kos64.selftest=ring0-frame
@@ -116,39 +122,42 @@ bool FpuInit() {
     return true;
 }
 
-// ---- the image
+// ---- ELF images
 
-bool ImageValid(const kos64_image_header_t* h, u64 size) {
-    if (size < sizeof *h || h->magic != KOS64_IMAGE_MAGIC || h->version != KOS64_IMAGE_VERSION) return false;
-    const u64 base = KOS64_IMAGE_BASE;
-    if (h->text_end <= base || (h->text_end & (vm::kPage - 1))) return false;
-    if (h->entry < base || h->entry >= h->text_end) return false;
-    if (h->data_end < h->text_end || h->bss_end < h->data_end) return false;
-    if (h->bss_end - base > KOS64_IMAGE_MAX) return false;
-    if (h->data_end - base != size) return false;
-    return h->programs > 0;
-}
+struct Image {
+    const char* name;
+    const u8* begin;
+    const u8* end;
+};
 
-u64 PageUp(u64 v) { return (v + vm::kPage - 1) & ~(vm::kPage - 1); }
+// In KOS64_ELF_* order
+const Image kImages[KOS64_ELF_IMAGES] = {
+    {"selftest64.elf", kos64_elf_selftest, kos64_elf_selftest_end},
+    {"hello64.elf", kos64_elf_hello, kos64_elf_hello_end},
+    {"crash64.elf", kos64_elf_crash, kos64_elf_crash_end},
+    {"i386_fixture.elf", kos64_elf_i386, kos64_elf_i386_end},
+};
 
-// Private copies of the image in `s`: text RX, data and bss RW (NX), the
-// stack RW with nothing mapped below it. Zeroed frames, so bss is zero.
-bool MapImage(vm::Space& s) {
-    const kos64_image_header_t& h = *g_image;
-    const u64 base = KOS64_IMAGE_BASE, data = h.text_end, end = PageUp(h.bss_end);
-    const u64 stack = KOS64_STACK_TOP - KOS64_STACK_PAGES * vm::kPage;
-    if (s.MapFresh(base, data - base, vm::kRead | vm::kExec | vm::kUser) != vm::Error::Ok) return false;
-    if (end > data && s.MapFresh(data, end - data, vm::kRead | vm::kWrite | vm::kUser) != vm::Error::Ok) return false;
-    if (s.MapFresh(stack, KOS64_STACK_PAGES * vm::kPage, vm::kRead | vm::kWrite | vm::kUser) != vm::Error::Ok)
-        return false;
-    vm::Phys& phys = kos64_phys();
-    const u64 bytes = u64(kos64_user_image_end - kos64_user_image);
-    for (u64 off = 0; off < bytes; off += vm::kPage) {
-        u8* page = reinterpret_cast<u8*>(phys.Table(s.Query(base + off).pa));
-        const u64 n = bytes - off < vm::kPage ? bytes - off : vm::kPage;
-        for (u64 i = 0; i < n; ++i) page[i] = kos64_user_image[off + i];
+// Private copies of the checked file's segments in `s`, each with its own
+// permissions (W^X: elf64 refuses a segment with both), zeroed past the
+// file bytes (bss); then the stack, RW, with nothing mapped below it.
+bool MapElf(vm::Space& s, const elf::Plan& plan, const u8* file) {
+    for (u32 i = 0; i < plan.count; ++i) {
+        const elf::Segment& g = plan.segment[i];
+        const u32 prot = vm::kRead | vm::kUser | (g.write ? u32(vm::kWrite) : 0u) | (g.exec ? u32(vm::kExec) : 0u);
+        if (s.MapFresh(g.first, g.end - g.first, prot) != vm::Error::Ok) return false;
+        vm::Phys& phys = kos64_phys();
+        for (u64 done = 0; done < g.filesz;) {
+            const u64 va = g.vaddr + done, in = va & (vm::kPage - 1);
+            u8* page = reinterpret_cast<u8*>(phys.Table(s.Query(va - in).pa));
+            u64 n = vm::kPage - in;
+            if (n > g.filesz - done) n = g.filesz - done;
+            for (u64 k = 0; k < n; ++k) page[in + k] = file[g.offset + done + k];
+            done += n;
+        }
     }
-    return true;
+    const u64 stack = KOS64_STACK_TOP - KOS64_STACK_PAGES * vm::kPage;
+    return s.MapFresh(stack, KOS64_STACK_PAGES * vm::kPage, vm::kRead | vm::kWrite | vm::kUser) == vm::Error::Ok;
 }
 
 // ---- switching
@@ -294,10 +303,21 @@ struct Calls final : px::Env {
     void Exit(u32) override {}         // the caller ends the process (EndCurrent)
 };
 
-// A new process from program `program` of the image, child of `parent`:
-// its pid, or E_ARGUMENT / E_CAPACITY / E_MEMORY.
-i64 Create(u32 parent, u64 program, u64 arg) {
-    if (program >= g_image->programs) return KOS64_SC_E_ARGUMENT;
+// A process from an ELF64 file, child of `parent`, started with RDI = rdi
+// and RSI = arg: its pid, or E_FORMAT (the file is refused: nothing was
+// mapped), E_CAPACITY, E_MEMORY.
+i64 CreateFrom(u32 parent, const u8* file, u64 size, const char* name, u64 rdi, u64 arg) {
+    elf::Plan plan;
+    const elf::Error why = elf::Check(file, size, plan);
+    if (why != elf::Error::Ok) {
+        ++g_refused;
+        puts("KOS64: elf: ");
+        puts(name);
+        puts(": refused: ");
+        puts(elf::ErrorText(why));
+        puts("\n");
+        return KOS64_SC_E_FORMAT;
+    }
     const int slot = g_table->Create(parent);
     if (slot < 0) return KOS64_SC_E_CAPACITY;
     Proc& p = g_procs[slot];
@@ -305,7 +325,7 @@ i64 Create(u32 parent, u64 program, u64 arg) {
     bool ok = p.space->Create() == vm::Error::Ok;
     if (ok) {
         ok = p.space->ShareKernelHalf(kos64_kernel_space()) == vm::Error::Ok &&
-             MapImage(*p.space);
+             MapElf(*p.space, plan, file);
     }
     if (!ok) {
         p.space->Destroy();
@@ -316,18 +336,33 @@ i64 Create(u32 parent, u64 program, u64 arg) {
     x::Frame* f = reinterpret_cast<x::Frame*>(p.kstack - sizeof(x::Frame));
     u64* w = reinterpret_cast<u64*>(f);
     for (u32 i = 0; i < sizeof(x::Frame) / 8; ++i) w[i] = 0;
-    f->rip = g_image->entry;
+    f->rip = plan.entry;
     f->cs = px::kUserCs;
     f->rflags = px::kInitialFlags;
     f->rsp = KOS64_STACK_TOP;
     f->ss = px::kUserSs;
-    f->rdi = program;
+    f->rdi = rdi;
     f->rsi = arg;
     p.frame = f;
-    p.program = program;
+    p.program = rdi;
     for (int i = 0; i < 512; ++i) p.fx[i] = g_fx_reset[i];
     ++g_created;
     return i64(g_table->Pid(slot));
+}
+
+// SPAWN's program number (kos/user_image64.h): a program of the self-test
+// image, or KOS64_SPAWN_ELF + n for built-in ELF image n (not the self-test
+// image itself: its programs are reached by number).
+i64 Create(u32 parent, u64 program, u64 arg) {
+    if (program < KOS64_PROGRAMS) {
+        const Image& im = kImages[KOS64_ELF_SELFTEST];
+        return CreateFrom(parent, im.begin, u64(im.end - im.begin), im.name, program, arg);
+    }
+    if (program < KOS64_SPAWN_ELF || program - KOS64_SPAWN_ELF >= KOS64_ELF_IMAGES ||
+        program == KOS64_SPAWN_ELF + KOS64_ELF_SELFTEST)
+        return KOS64_SC_E_ARGUMENT;
+    const Image& im = kImages[program - KOS64_SPAWN_ELF];
+    return CreateFrom(parent, im.begin, u64(im.end - im.begin), im.name, 0, arg);
 }
 
 i64 Calls::Spawn(u64 program, u64 arg) { return Create(g_table->Pid(slot), program, arg); }
@@ -426,13 +461,133 @@ bool HasWord(const char* s, const char* w) {
     }
     return false;
 }
+
+// Each built-in file as the loader sees it: the self-test image and the SDK
+// programs accepted, with their segments; the ELF32 refused by name.
+bool ReportImages() {
+    bool ok = true;
+    for (u32 i = 0; i < KOS64_ELF_IMAGES; ++i) {
+        const Image& im = kImages[i];
+        elf::Plan plan;
+        const elf::Error e = elf::Check(im.begin, u64(im.end - im.begin), plan);
+        puts("KOS64: elf: ");
+        puts(im.name);
+        puts(": ");
+        dec(u64(im.end - im.begin));
+        puts(" bytes, ");
+        if (e != elf::Error::Ok) {
+            puts("refused: ");
+            puts(elf::ErrorText(e));
+        } else {
+            puts("entry ");
+            hex(plan.entry);
+            puts(", ");
+            dec(plan.count);
+            puts(" segments:");
+            for (u32 k = 0; k < plan.count; ++k) {
+                const elf::Segment& g = plan.segment[k];
+                puts(" ");
+                hex(g.first);
+                puts("-");
+                hex(g.end);
+                puts(g.exec ? " RX" : g.write ? " RW" : " R");
+            }
+        }
+        puts("\n");
+        const bool expected = i == KOS64_ELF_I386 ? e == elf::Error::Elf32 : e == elf::Error::Ok;
+        if (!expected) {
+            puts("KOS64: error: elf: ");
+            puts(im.name);
+            puts(i == KOS64_ELF_I386 ? " was not refused as ELF32\n" : " is not a valid program\n");
+            ok = false;
+        }
+    }
+    return ok;
+}
+
+// The loader against broken copies of hello64.elf, through the path SPAWN
+// takes: every one refused for its own reason, no frame taken, no slot used.
+alignas(8) u8 g_mutant[64 * 1024];
+
+u64 Le(const u8* p, u32 n) {
+    u64 v = 0;
+    for (u32 i = n; i-- > 0;) v = (v << 8) | p[i];
+    return v;
+}
+void PutLe(u8* p, u64 v, u32 n) {
+    for (u32 i = 0; i < n; ++i, v >>= 8) p[i] = u8(v);
+}
+// The program header of the PT_LOAD (or other type) with these flags
+u8* Phdr(u32 type, u32 flags) {
+    const u64 phoff = Le(g_mutant + 32, 8), phnum = Le(g_mutant + 56, 2);
+    for (u64 i = 0; i < phnum; ++i) {
+        u8* ph = g_mutant + phoff + i * elf::kPhdrSize;
+        if (Le(ph, 4) == type && (flags == ~0u || Le(ph + 4, 4) == flags)) return ph;
+    }
+    return nullptr;
+}
+
+bool ProbeLoader() {
+    const Image& im = kImages[KOS64_ELF_HELLO];
+    const u64 size = u64(im.end - im.begin);
+    if (size > sizeof g_mutant) { puts("KOS64: error: elf probe: hello64.elf too large\n"); return false; }
+    struct Case { const char* what; elf::Error want; };
+    static const Case cases[] = {
+        {"truncated inside its last segment", elf::Error::SegmentOutOfFile},
+        {"truncated inside its program headers", elf::Error::HeadersOutOfFile},
+        {"its class byte made ELF32", elf::Error::Elf32},
+        {"its data segment moved onto its code's page", elf::Error::Overlap},
+        {"its code moved to a kernel address", elf::Error::OutOfWindow},
+        {"its data made executable", elf::Error::WriteExecute},
+        {"its stack note made PT_INTERP", elf::Error::Interpreter},
+        {"its entry moved past its code", elf::Error::BadEntry},
+    };
+    const u64 frames = kos64_frames_in_use();
+    const u32 live = g_table->Live();
+    bool ok = true;
+    for (u32 c = 0; c < sizeof cases / sizeof cases[0]; ++c) {
+        for (u64 i = 0; i < size; ++i) g_mutant[i] = im.begin[i];
+        u64 n = size;
+        u8* text = Phdr(elf::PT_LOAD, elf::PF_R | elf::PF_X);
+        u8* data = Phdr(elf::PT_LOAD, elf::PF_R | elf::PF_W);
+        if (!text || !data) { puts("KOS64: error: elf probe: hello64.elf has no text or data segment\n"); return false; }
+        switch (c) {
+        case 0: n = Le(data + 8, 8) + Le(data + 32, 8) - 1; break;
+        case 1: n = Le(g_mutant + 32, 8) + elf::kPhdrSize + 8; break;
+        case 2: g_mutant[4] = 1; break;
+        case 3: PutLe(data + 16, (Le(text + 16, 8) & ~(elf::kPage - 1)) + (Le(data + 8, 8) & (elf::kPage - 1)), 8); break;
+        case 4: PutLe(text + 16, 0xFFFFFFFF80000000ull + (Le(text + 8, 8) & (elf::kPage - 1)), 8); break;
+        case 5: PutLe(data + 4, elf::PF_R | elf::PF_W | elf::PF_X, 4); break;
+        case 6: {
+            u8* stack = Phdr(elf::PT_GNU_STACK, ~0u);
+            if (!stack) { puts("KOS64: error: elf probe: hello64.elf has no PT_GNU_STACK\n"); return false; }
+            PutLe(stack, elf::PT_INTERP, 4);
+            break;
+        }
+        case 7: PutLe(g_mutant + 24, Le(text + 16, 8) + Le(text + 32, 8), 8); break;
+        }
+        elf::Plan plan;
+        const elf::Error got = elf::Check(g_mutant, n, plan);
+        const u64 refused = g_refused;
+        const i64 r = CreateFrom(0, g_mutant, n, "hello64.elf (broken copy)", 0, 0);
+        const bool pass = got == cases[c].want && r == KOS64_SC_E_FORMAT && g_refused == refused + 1 &&
+                          kos64_frames_in_use() == frames && g_table->Live() == live;
+        puts("KOS64: elf probe: hello64.elf ");
+        puts(cases[c].what);
+        puts(": ");
+        puts(elf::ErrorText(got));
+        puts(pass ? ", nothing mapped: PASS\n" : ": FAIL\n");
+        ok = ok && pass;
+    }
+    g_refused = 0;           // the run's count is SPAWN's alone
+    if (!ok) puts("KOS64: error: elf probe: the loader accepted or mishandled a broken file\n");
+    return ok;
+}
+
 }  // namespace
 
 extern "C" int kos64_processes_run(const char* cmdline) {
     g_selftest_ring0_frame = HasWord(cmdline, "kos64.selftest=ring0-frame");
-    g_image = reinterpret_cast<const kos64_image_header_t*>(kos64_user_image);
-    const u64 size = u64(kos64_user_image_end - kos64_user_image);
-    if (!ImageValid(g_image, size)) { puts("KOS64: error: processes: the built-in image is not valid\n"); return 0; }
     if (!FpuInit()) { puts("KOS64: error: processes: no FXSAVE/SSE\n"); return 0; }
     for (u32 i = 0; i < px::kMaxProcesses; ++i) {
         g_procs[i].kstack = kos64_stack_alloc(kKernelStackPages);
@@ -445,19 +600,14 @@ extern "C" int kos64_processes_run(const char* cmdline) {
     puts(" slots, kernel stacks of ");
     dec(kKernelStackPages * 4);
     puts(" KiB above guard pages; syscall gate 0x83 (DPL 3); FPU/SSE saved per process (FXSAVE), CR4.OSFXSR on\n");
-    puts("KOS64: processes: image at ");
-    hex(KOS64_IMAGE_BASE);
-    puts(": text ");
-    dec((g_image->text_end - KOS64_IMAGE_BASE) >> 10);
-    puts(" KiB RX, data+bss ");
-    dec((PageUp(g_image->bss_end) - g_image->text_end) >> 10);
-    puts(" KiB RW NX, stack ");
+    if (!ReportImages() || !ProbeLoader()) return 0;
+    puts("KOS64: processes: stack ");
     dec(KOS64_STACK_PAGES * 4);
-    puts(" KiB under ");
+    puts(" KiB RW NX under ");
     hex(KOS64_STACK_TOP);
-    puts(", ");
-    dec(g_image->programs);
-    puts(" programs\n");
+    puts(", a guard page below; ");
+    dec(KOS64_PROGRAMS);
+    puts(" programs in the self-test image\n");
 
     const u64 frames_before = kos64_frames_in_use();
     const i64 init = Create(0, KOS64_PROG_INIT, 0);
@@ -480,6 +630,8 @@ extern "C" int kos64_processes_run(const char* cmdline) {
     puts(" created, ");
     dec(g_faults);
     puts(" ended by faults, ");
+    dec(g_refused);
+    puts(g_refused == 1 ? " ELF file refused, " : " ELF files refused, ");
     dec(g_syscalls);
     puts(" system calls, ");
     dec(g_switches);

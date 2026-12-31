@@ -82,6 +82,8 @@ jobs:
           python3 -B tools/ci_phase.py test host-test --limit 1m -- "$RUNNER_TEMP/interrupts64-test"
           python3 -B tools/ci_phase.py build host-compile --limit 1m -- python3 -B tools/ci_compile.py g++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I kernel/include kernel/tests/process/test_x64_process.cpp -o "$RUNNER_TEMP/process64-test"
           python3 -B tools/ci_phase.py test host-test --limit 1m -- "$RUNNER_TEMP/process64-test"
+          python3 -B tools/ci_phase.py build host-compile --limit 1m -- python3 -B tools/ci_compile.py g++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I kernel/include kernel/tests/process/test_elf64.cpp -o "$RUNNER_TEMP/elf64-test"
+          python3 -B tools/ci_phase.py test host-test --limit 1m -- "$RUNNER_TEMP/elf64-test"
           python3 -B tools/ci_phase.py test host-test --limit 1m -- python3 -B tools/tests/browser_offline_sync_test.py
           python3 -B tools/ci_phase.py build host-compile --limit 1m -- python3 -B tools/ci_compile.py gcc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -I kernel/user tools/tests/ipinfo_view_test.c kernel/user/ipinfo_view.c -o "$RUNNER_TEMP/ipinfo-view"
           python3 -B tools/ci_phase.py test host-test --limit 1m -- "$RUNNER_TEMP/ipinfo-view"
@@ -90,10 +92,11 @@ jobs:
           python3 -B tools/ci_phase.py test host-test --limit 1m -- "$RUNNER_TEMP/pci-inventory-test"
           python3 -B tools/ci_phase.py build host-compile --limit 1m -- python3 -B tools/ci_compile.py g++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I kernel/include kernel/tests/hwinfo/test_disk_inventory.cpp -o "$RUNNER_TEMP/disk-inventory-test"
           python3 -B tools/ci_phase.py test host-test --limit 1m -- "$RUNNER_TEMP/disk-inventory-test"
-      - name: x86-64 build profile, long-mode boot (BIOS) and UEFI boot (OVMF)
+      - name: x86-64 build profile, ELF64 programs, long-mode boot (BIOS) and UEFI boot (OVMF)
         run: |
           python3 -B tools/ci_phase.py configure cmake --limit 2m -- cmake -S . -B "$RUNNER_TEMP/kos-x86_64" -DKOS_ARCH=x86_64
           python3 -B tools/ci_phase.py build x86_64-kernel --limit 2m -- cmake --build "$RUNNER_TEMP/kos-x86_64" --target check-arch
+          python3 -B tools/ci_phase.py test x86_64-elf --limit 2m -- cmake --build "$RUNNER_TEMP/kos-x86_64" --target elf64_tests
           python3 -B tools/ci_phase.py boot x86_64-long-mode --limit 4m -- cmake --build "$RUNNER_TEMP/kos-x86_64" --target boot-test
           python3 -B tools/ci_phase.py boot x86_64-uefi --limit 4m -- cmake --build "$RUNNER_TEMP/kos-x86_64" --target uefi-boot-test
       - name: Normal build, isolated LAN and offline browser
