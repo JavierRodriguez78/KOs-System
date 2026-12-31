@@ -398,6 +398,7 @@ void Shell::ExecuteCommand(const int8_t* command) {
     tty.Write("  clear          - Clear the text screen\n");
     tty.Write("  cls            - Alias for clear\n");
         tty.Write("  ls / dir       - List files via /bin/ls.uelf (Ring 3)\n");
+        tty.Write("  logs           - Browse, classify and search /var/log (root)\n");
         tty.Write("  hello / neofetch - The KOs logo and system details\n");
         tty.Write("  logo           - Show KOS logo in text mode\n");
         tty.Write("  logo32         - Show KOs logo in its own window\n");

@@ -1,0 +1,13 @@
+[Desktop Entry]
+Name=System Logs
+Comment=Browse, classify and search /var/log
+Exec=/bin/logs.uelf
+Icon=logs.png
+Type=Application
+Terminal=true
+Categories=System;
+
+X-KOS-Position=Center
+X-KOS-Autostart=false
+X-KOS-Category=System
+X-KOS-Priority=32
