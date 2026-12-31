@@ -37,6 +37,7 @@ set(KOS_X64_ARCH_SOURCES
     ${KOS_X64_DIR}/kernel64.c
     ${KOS_X64_DIR}/boot_info64.cpp
     ${KOS_X64_DIR}/vm64.cpp
+    ${KOS_X64_DIR}/interrupts64.cpp
 )
 
 add_library(kernel64_objs OBJECT ${KOS_X64_ARCH_SOURCES} ${KOS_X64_COMMON_SOURCES})
@@ -132,6 +133,14 @@ add_custom_target(vm64_tests
             -fsanitize=address,undefined -fno-sanitize-recover=all -I${KOS_INCLUDE_DIR}
             ${KOS_ROOT_DIR}/tests/memory/test_vm64.cpp -o ${CMAKE_BINARY_DIR}/vm64_test
     COMMAND ${CMAKE_BINARY_DIR}/vm64_test
+    VERBATIM)
+
+# The interrupt decisions' host tests (#384)
+add_custom_target(interrupts64_tests
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ci_compile.py" c++ -std=c++17 -O1 -g -Wall -Wextra -Werror
+            -fsanitize=address,undefined -fno-sanitize-recover=all -I${KOS_INCLUDE_DIR}
+            ${KOS_ROOT_DIR}/tests/interrupts/test_x64_interrupts.cpp -o ${CMAKE_BINARY_DIR}/interrupts64_test
+    COMMAND ${CMAKE_BINARY_DIR}/interrupts64_test
     VERBATIM)
 
 # Boots the kernel in QEMU x86-64: long mode verified, exceptions diagnosed,
