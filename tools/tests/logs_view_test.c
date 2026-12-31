@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "logs_view.h"
+#include "../../kernel/include/kos/logs_launch.h"
 
 static int failures;
 #define CHECK(cond) do { if (!(cond)) { printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); ++failures; } } while (0)
@@ -32,6 +33,80 @@ static const logs_entry* find_text(const logs_book* b, const char* text) {
     for (uint32_t i = 0; i < b->count; ++i)
         if (b->entries[i].text_length == n && memcmp(b->entries[i].text, text, n) == 0) return &b->entries[i];
     return NULL;
+}
+
+typedef struct fixture {
+    const char* text;
+    uint32_t size;
+    unsigned reads;
+    unsigned fault; // 1: error, 2: short, 3: shrink, 4: append, 5: zero
+} fixture;
+
+static int32_t fake_read(void* opaque, uint32_t offset, char* dst,
+                         uint32_t len, uint32_t* file_size) {
+    fixture* f = opaque;
+    *file_size = f->size;
+    if (!len) return 0;
+    ++f->reads;
+    if (f->reads == 2) {
+        if (f->fault == 1) return -11;
+        if (f->fault == 2) --len;
+        if (f->fault == 3) --*file_size;
+        if (f->fault == 4) ++*file_size;
+        if (f->fault == 5) len = 0;
+    }
+    memcpy(dst, f->text + offset, len);
+    return (int32_t)len;
+}
+
+static void snapshot_tests(void) {
+    char active[] = "previous log";
+    char scratch[32];
+    logs_entry entries[8];
+    logs_book b = {0};
+    b.entries = entries; b.capacity = 8;
+    logs_parse(&b, active, sizeof(active) - 1);
+    const char* log = "first\nsecond\nlast\n";
+    fixture f = {log, (uint32_t)strlen(log), 0, 0};
+    for (unsigned fault = 1; fault <= 5; ++fault) {
+        f.reads = 0; f.fault = fault;
+        uint32_t skip = 99, len = 99;
+        const int32_t r = logs_read_tail(fake_read, &f, scratch, sizeof scratch, 6, &skip, &len);
+        if (fault == 4) {
+            CHECK(r == 0 && skip == 0 && len == f.size && !memcmp(scratch, log, len));
+        } else {
+            CHECK(r == (fault == 1 ? -11 : LOGS_READ_INCOMPLETE));
+            CHECK(skip == 99 && len == 99);
+        }
+        CHECK(b.count == 1 && b.entries[0].text == active && !strcmp(active, "previous log"));
+    }
+    f.fault = 0; f.reads = 0;
+    uint32_t skip = 0, len = 0;
+    CHECK(logs_read_tail(fake_read, &f, scratch, 10, 4, &skip, &len) == 0);
+    CHECK(len == 5 && !memcmp(scratch + skip, "last\n", len));
+    f.size = 0;
+    CHECK(logs_read_tail(fake_read, &f, scratch, sizeof scratch, 4, &skip, &len) == 0 && len == 0);
+}
+
+static void launch_tests(void) {
+    const char* normal[] = {"logs", "--old"};
+    const char* search[] = {"logs", "-g", "--text"};
+    const char* summary[] = {"logs", "-g", "--help", "--summary"};
+    const char* text[] = {"logs", "--text"};
+    CHECK(kos_logs_wants_view(2, normal));
+    CHECK(kos_logs_wants_view(3, search));
+    CHECK(!kos_logs_wants_view(4, summary));
+    CHECK(!kos_logs_wants_view(2, text));
+    CHECK(kos_logs_view_allowed(3, search, 1, 0));
+    CHECK(!kos_logs_view_allowed(3, search, 1, 1));
+    CHECK(!kos_logs_view_allowed(3, search, 0, 0));
+    CHECK(!kos_logs_view_allowed(2, text, 1, 0));
+    const char* full[] = {"logs", "-g", "x", "-l", "error", "-b", "all", "-t",
+                          "Files", "-g", "FAIL", "-b", "last", "-l", "warn", "--old"};
+    const char* plain[16];
+    kos_logs_plain_args(16, full, plain);
+    CHECK(kos_logs_arg_eq(plain[0], KOS_LOGS_PLAIN_ARGV0));
+    for (unsigned i = 1; i < 16; ++i) CHECK(plain[i] == full[i]);
 }
 
 int main(void) {
@@ -103,6 +178,9 @@ int main(void) {
     CHECK(logs_select(&book, &f, sel, 64) == 0);
     CHECK(logs_select(&book, &f, sel, 0) == 0);
 
+    snapshot_tests();
+    launch_tests();
+
     /* Counts */
     uint32_t counts[LOGS_TYPES][LOGS_LEVELS];
     logs_count(&book, 0, counts);
@@ -110,6 +188,16 @@ int main(void) {
     CHECK(counts[LOGS_TYPE_KERNEL][LOGS_INFO] == 3);
     logs_count(&book, 2, counts);
     CHECK(counts[LOGS_TYPE_KERNEL][LOGS_INFO] == 1 && counts[LOGS_TYPE_FILES][LOGS_ERROR] == 1);
+
+    logs_filter_clear(&f);
+    f.type = LOGS_TYPE_FILES;
+    f.min_level = LOGS_ERROR;
+    strcpy(f.search, "FAIL");
+    CHECK(logs_count_filtered(&book, &f, counts) == 1);
+    CHECK(counts[LOGS_TYPE_FILES][LOGS_ERROR] == 1);
+    CHECK(counts[LOGS_TYPE_FILES][LOGS_INFO] == 0 && counts[LOGS_TYPE_SERVICES][LOGS_ERROR] == 0);
+    f.boot = 1;
+    CHECK(logs_count_filtered(&book, &f, counts) == 0);
 
     /* Names */
     CHECK(logs_level_parse("warn") == LOGS_WARN && logs_level_parse("ERR") == LOGS_ERROR);

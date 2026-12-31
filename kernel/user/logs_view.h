@@ -60,6 +60,19 @@ void logs_filter_clear(logs_filter* f);
 int logs_match(const logs_entry* e, const logs_filter* f);
 /* The indices of the entries that match, in order; returns how many */
 uint32_t logs_select(const logs_book* book, const logs_filter* f, uint32_t* out, uint32_t capacity);
+/* Filtered counts and number of matching entries (including boot markers). */
+uint32_t logs_count_filtered(const logs_book* book, const logs_filter* filter,
+                             uint32_t counts[LOGS_TYPES][LOGS_LEVELS]);
+
+/* Read a bounded tail into scratch, never the active book. The callback
+   reports the file size and bytes read for each offset; a negative status
+   propagates, a short read/shrink returns LOGS_READ_INCOMPLETE. */
+enum { LOGS_READ_INCOMPLETE = -5 };
+typedef int32_t (*logs_read_fn)(void* reader, uint32_t offset, char* dst,
+                                uint32_t len, uint32_t* file_size);
+int32_t logs_read_tail(logs_read_fn read, void* reader, char* scratch,
+                       uint32_t capacity, uint32_t chunk, uint32_t* skip, uint32_t* length);
+
 /* Entries per type and level, of one boot (0: all), whatever the other filters */
 void logs_count(const logs_book* book, uint16_t boot, uint32_t counts[LOGS_TYPES][LOGS_LEVELS]);
 

@@ -8,43 +8,43 @@
 #include "gfx_demo_runtime.h"
 #include "file_diagnostic.h"
 #include "logs_screen.h"
+#include <kos/logs_launch.h>
 
 enum { DATA_MAX = 400u * 1024u, ENTRY_MAX = 12000u, CHUNK = KOS_SC_READ_AT_BYTES };
 
-static char data[DATA_MAX];
+static char data[2][DATA_MAX];
+static unsigned active_data;
 static logs_entry entries[ENTRY_MAX];
 static uint32_t selection[ENTRY_MAX];
 static logs_book book;
 
 static const char* path_of(int old) { return old ? "/var/log/system.old" : "/var/log/system.log"; }
 
-/* Reads the log (its last DATA_MAX bytes) into the book. Returns 0 or a
-   KOS_SC_E_* status; the book is untouched when the file cannot be opened. */
+/* Stage the snapshot in the inactive buffer. All book pointers keep referring
+   to the previous buffer until the full bounded read has succeeded. */
+static int32_t read_at(void* reader, uint32_t offset, char* dst,
+                       uint32_t len, uint32_t* file_size) {
+    const uint32_t h = *(const uint32_t*)reader;
+    kos_user_read_at_t req = {offset, (uint32_t)dst, len, 0};
+    const int32_t r = call(KOS_SC_FILE_READ_AT, h, (uint32_t)&req, sizeof req);
+    if (r >= 0) *file_size = req.file_size;
+    return r;
+}
+
+_Static_assert(LOGS_READ_INCOMPLETE == KOS_SC_E_IO, "read status ABI");
 static int32_t load(int old) {
-    const int32_t h = call(KOS_SC_FILE_OPEN, (uint32_t)path_of(old), KOS_SC_OPEN_READ, 0);
-    if (h < 0) return h;
-    kos_user_read_at_t req = {0, (uint32_t)data, 0, 0};
-    int32_t r = call(KOS_SC_FILE_READ_AT, (uint32_t)h, (uint32_t)&req, sizeof req);
-    const uint32_t size = req.file_size;
-    uint32_t start = size > DATA_MAX ? size - DATA_MAX : 0, done = 0;
-    while (r >= 0 && start + done < size) {
-        const uint32_t left = size - start - done;
-        req.offset = start + done;
-        req.buffer = (uint32_t)(data + done);
-        req.len = left < CHUNK ? left : CHUNK;
-        req.file_size = 0;
-        r = call(KOS_SC_FILE_READ_AT, (uint32_t)h, (uint32_t)&req, sizeof req);
-        if (r <= 0) break;
-        done += (uint32_t)r;
-    }
-    (void)call(KOS_SC_FILE_CLOSE, (uint32_t)h, 0, 0);
-    if (r < 0 && !done) return r;
-    /* Started in the middle of a line: begin at the next one */
-    uint32_t skip = 0;
-    if (start) while (skip < done && data[skip++] != '\n') {}
+    const int32_t opened = call(KOS_SC_FILE_OPEN, (uint32_t)path_of(old), KOS_SC_OPEN_READ, 0);
+    if (opened < 0) return opened;
+    uint32_t h = (uint32_t)opened, skip = 0, len = 0;
+    const unsigned staging = active_data ^ 1u;
+    const int32_t r = logs_read_tail(read_at, &h, data[staging], DATA_MAX, CHUNK, &skip, &len);
+    const int32_t closed = call(KOS_SC_FILE_CLOSE, h, 0, 0);
+    if (r < 0) return r;
+    if (closed < 0) return closed;
     book.entries = entries;
     book.capacity = ENTRY_MAX;
-    logs_parse(&book, data + skip, done - skip);
+    logs_parse(&book, data[staging] + skip, len);
+    active_data = staging;
     return 0;
 }
 
@@ -107,9 +107,9 @@ static int print_lines(const logs_filter* f) {
 
 static int print_summary(const logs_filter* f, int old) {
     uint32_t counts[LOGS_TYPES][LOGS_LEVELS], total[LOGS_LEVELS] = {0, 0, 0};
-    logs_count(&book, f->boot, counts);
+    const uint32_t matched = logs_count_filtered(&book, f, counts);
     char t[16];
-    emit(path_of(old)); emit(": "); emit(number(book.count, t)); emit(" entries, ");
+    emit(path_of(old)); emit(": "); emit(number(matched, t)); emit(" entries, ");
     emit(number(book.boots, t)); emit(book.boots == 1 ? " boot" : " boots");
     if (f->boot) { emit("; boot "); emit(number(f->boot, t)); emit(" "); emit_boot_date(f->boot); }
     emit("\nType        Errors   Warns    Info   Total\n");
@@ -139,7 +139,7 @@ static int bad(const char* what, const char* value) {
 }
 
 static int run(int argc, const char* const* argv) {
-    int plain = 0, summary = 0, old = 0;
+    int plain = eq(argv[0], KOS_LOGS_PLAIN_ARGV0), summary = 0, old = 0;
     const char* boot = 0;
     logs_filter f;
     logs_filter_clear(&f);

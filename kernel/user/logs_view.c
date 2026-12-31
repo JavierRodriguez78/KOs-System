@@ -255,12 +255,52 @@ uint32_t logs_select(const logs_book* book, const logs_filter* f, uint32_t* out,
     return n;
 }
 
-void logs_count(const logs_book* book, uint16_t boot, uint32_t counts[LOGS_TYPES][LOGS_LEVELS]) {
+uint32_t logs_count_filtered(const logs_book* book, const logs_filter* filter,
+                             uint32_t counts[LOGS_TYPES][LOGS_LEVELS]) {
+    uint32_t total = 0;
     for (unsigned t = 0; t < LOGS_TYPES; ++t)
         for (unsigned l = 0; l < LOGS_LEVELS; ++l) counts[t][l] = 0;
     for (uint32_t i = 0; i < book->count; ++i) {
         const logs_entry* e = &book->entries[i];
-        if (boot && e->boot != boot) continue;
-        if (e->type < LOGS_TYPES && e->level < LOGS_LEVELS) ++counts[e->type][e->level];
+        if (!logs_match(e, filter)) continue;
+        if (e->type < LOGS_TYPES && e->level < LOGS_LEVELS) {
+            ++counts[e->type][e->level];
+            ++total;
+        }
     }
+    return total;
+}
+
+void logs_count(const logs_book* book, uint16_t boot, uint32_t counts[LOGS_TYPES][LOGS_LEVELS]) {
+    logs_filter filter;
+    logs_filter_clear(&filter);
+    filter.boot = boot;
+    (void)logs_count_filtered(book, &filter, counts);
+}
+
+int32_t logs_read_tail(logs_read_fn read, void* reader, char* scratch,
+                       uint32_t capacity, uint32_t chunk, uint32_t* skip, uint32_t* length) {
+    if (!capacity || !chunk) return LOGS_READ_INCOMPLETE;
+    uint32_t size = 0;
+    int32_t r = read(reader, 0, scratch, 0, &size);
+    if (r < 0) return r;
+    if (r != 0) return LOGS_READ_INCOMPLETE;
+    const uint32_t start = size > capacity ? size - capacity : 0;
+    const uint32_t needed = size - start;
+    uint32_t done = 0;
+    while (done < needed) {
+        const uint32_t remaining = needed - done;
+        const uint32_t n = remaining < chunk ? remaining : chunk;
+        uint32_t observed = 0;
+        r = read(reader, start + done, scratch + done, n, &observed);
+        if (r < 0) return r;
+        // An append after the initial size is fine; a shorter snapshot is not.
+        if ((uint32_t)r != n || observed < size) return LOGS_READ_INCOMPLETE;
+        done += n;
+    }
+    uint32_t first = 0;
+    if (start) while (first < done && scratch[first++] != '\n') {}
+    *skip = first;
+    *length = done - first;
+    return 0;
 }

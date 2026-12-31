@@ -343,6 +343,14 @@ void ThreadedShell::RunCommandLine() {
     }
 #ifndef KOS_BUILD_APPS
     if (kos::kernel::power::HandleConsole(argc, argv, !queued_command)) return;
+    // The System Logs desktop entry explicitly requests an interactive
+    // window in its new terminal. QueueCommand is used by UI launchers;
+    // do not promote other queued commands or programmatic RunCommand calls.
+    if (queued_command && argc == 1 && kos::gfx::IsAvailable() &&
+        kos::lib::system_bin::Equal(command, "/bin/logs.uelf")) {
+        (void)kos::sys::RunIsolatedCommand(argc, argv, nullptr, 0, nullptr, true);
+        return;
+    }
 #endif
     // Bare yield acts on this terminal's own shell thread. Explicit
     // /bin/yield.uelf is a separate, unprivileged Ring 3 child.

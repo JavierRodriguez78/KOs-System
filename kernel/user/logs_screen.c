@@ -714,7 +714,7 @@ static void window_click(int32_t px, int32_t py) {
 }
 
 /* Events waiting for the window; 1 when it must be drawn again */
-static int window_events(void) {
+static int window_events(int ready) {
     int redraw = 0;
     for (unsigned i = 0; i < 32 && !quit; ++i) {
         kos_gfx_event_t ev;
@@ -724,6 +724,13 @@ static int window_events(void) {
         if (ev.type == KOS_GFX_EVENT_RESIZE) {
             const uint32_t w = KOS_GFX_RESIZE_W(ev), h = KOS_GFX_RESIZE_H(ev);
             if (w >= 480 && h >= 300 && w <= WIN_W && h <= WIN_H) { width = w; height = h; redraw = 1; }
+        } else if (!ready) {
+            // Before the book, selection and hit rectangles exist, only
+            // resize and close/cancel are meaningful.
+            if (ev.type == KOS_GFX_EVENT_KEY_DOWN &&
+                (ev.key == KOS_GFX_KEY_ESCAPE ||
+                 (ev.key == 'c' && (ev.modifiers & KOS_GFX_MOD_CTRL)) ||
+                 ev.text == 'q' || ev.text == 'Q')) { quit = 1; return 0; }
         } else if (ev.type == KOS_GFX_EVENT_MOUSE_WHEEL) {
             for (int k = 0; k < 3; ++k) act(KOS_GFX_WHEEL(ev) > 0 ? ACT_UP : ACT_DOWN, 0);
             redraw = 1;
@@ -761,6 +768,8 @@ static int window_events(void) {
 
 enum logs_screen_mode logs_screen_open(void) {
     mode = LOGS_SCREEN_PLAIN;
+    quit = 0;
+    width = height = 0;
     const int32_t features = kos_user_media_features();
     if (features >= 0 && (features & KOS_USER_MEDIA_GFX)) {
         const kos_gfx_window_desc_t desc = {sizeof(desc), KOS_GFX_ABI_VERSION, WIN_W, WIN_H,
@@ -769,12 +778,13 @@ enum logs_screen_mode logs_screen_open(void) {
         if (h <= 0) return mode;
         window = (uint32_t)h;
         /* A maximized window's size comes as its first event */
-        for (unsigned i = 0; i < 200 && !width; ++i) {
-            (void)window_events();
-            if (!width) (void)ping_sleep(1);
+        for (unsigned i = 0; i < 200 && !width && !quit; ++i) {
+            (void)window_events(0);
+            if (!width && !quit && !ping_sleep(1)) break;
         }
+        // A close during startup is not a request for plain-text output.
+        if (quit) return mode = LOGS_SCREEN_WINDOW;
         if (!width) { (void)kos_user_gfx_close(window); window = 0; return mode; }
-        quit = 0;
         return mode = LOGS_SCREEN_WINDOW;
     }
     kos_top_panel_info_t q;
@@ -784,7 +794,7 @@ enum logs_screen_mode logs_screen_open(void) {
 
 void logs_screen_run(logs_book* b, uint32_t* sel, uint32_t capacity,
                      const logs_filter* initial, int old, logs_reload_fn fn) {
-    if (mode == LOGS_SCREEN_PLAIN) return;
+    if (mode == LOGS_SCREEN_PLAIN || quit) return;
     book = b;
     selection = sel;
     selection_capacity = capacity;
@@ -798,7 +808,7 @@ void logs_screen_run(logs_book* b, uint32_t* sel, uint32_t capacity,
     summary_cursor = (unsigned)(filter.type + 1);
     if (mode == LOGS_SCREEN_WINDOW) window_draw(); else panel_draw();
     while (!quit) {
-        const int redraw = mode == LOGS_SCREEN_WINDOW ? window_events() : panel_keys();
+        const int redraw = mode == LOGS_SCREEN_WINDOW ? window_events(1) : panel_keys();
         if (quit) break;
         if (redraw) { if (mode == LOGS_SCREEN_WINDOW) window_draw(); else panel_draw(); }
         if (!ping_sleep(1)) break;

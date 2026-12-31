@@ -48,7 +48,7 @@ guesses from the text, not something the kernel records.
 | A terminal on the graphical desktop, or the System Logs entry | Its own window (maximized) |
 | A text console | A kcurses panel |
 | `--text`, captured output, or no panel | Plain lines |
-| `--summary` | Entries per type and level, as text |
+| `--summary` | Matching entries per type and level, as text |
 
 The window and the panel show the same thing: a title with the file and the
 count, the filters, the list (time, level, type, message; the text found is
@@ -81,7 +81,12 @@ logs [--text|--summary] [-l info|warn|error] [-t TYPE] [-g TEXT] [-b N|last|all]
 
 `-l` keeps that level and worse; `-t` takes a type's name or its start
 (`net`, `desk`); `-g` finds text, case ignored; `-b` a boot. The filters
-also start the window or the panel with them set.
+also start the window or the panel with them set. The plain summary counts
+only matching entries; the interactive summary remains an overview of the
+selected boot. Reload stages a bounded read and leaves the previous view
+unchanged on an I/O failure, a short read or a file that shrinks during the read.
+Captured or non-foreground invocations use plain output; the explicit System
+Logs desktop launcher requests the interactive view.
 
 Only root can read `/var/log` (the LogRead role, [system-bin](system-bin.md)).
 

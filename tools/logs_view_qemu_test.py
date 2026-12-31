@@ -21,9 +21,10 @@ import argparse
 import subprocess
 import sys
 import tempfile
+import time
 sys.dont_write_bytecode = True
 from shell_scrollback_test import (run, glyph_text_origin, TAB_ACCENT, TAB_WIDTH,
-                                   focused_terminal_input, submit_terminal_command, vga_text)
+                                   focused_terminal_input, submit_terminal_command, vga_text, TextProcessSession)
 from context_menu_test import wait
 
 OLD_LOG = (
@@ -71,6 +72,7 @@ class TextScenario:
             type_text(line)
             key("ret")
 
+        session = TextProcessSession(screen, type_text, key)
         command("logs")
         visible("KOs logs | /var/log/system.log")
         visible("Q quit")
@@ -125,6 +127,22 @@ class TextScenario:
         command("/bin/logs.uelf --summary --old")
         visible("/var/log/system.old: 6 entries, 2 boots")
         wait(lambda: screen().rstrip().endswith("root@kos:/#"), "prompt after the path", 20)
+        command("clear")
+        command("logs --summary --old -t files -g FAIL -l error")
+        visible("/var/log/system.old: 1 entries, 2 boots")
+        wait(lambda: screen().rstrip().endswith("root@kos:/#"), "filtered summary prompt", 20)
+        allrow = next(row for row in screen().splitlines() if row.strip().startswith("All "))
+        assert allrow.split() == ["All", "1", "0", "0", "1"], screen()
+        # The grant is only for root and a verified executable.
+        command("clear")
+        wait(lambda: screen().splitlines()[0] == "root@kos:/#" and
+             not any(screen().splitlines()[1:]), "fresh root prompt", 20)
+        session.row = 0
+        session.switch_to_user()
+        for line in ("logs --text --old", "/bin/logs.uelf --summary --old", "logs --text"):
+            session.command(line, "the system log is for root")
+            assert "vfat-write: FAIL" not in screen() and "DHCP lease" not in screen()
+
 
 
 class GraphicalScenario:
@@ -181,6 +199,34 @@ class GraphicalScenario:
         key("q")
         wait(lambda: not shown("Q or Esc closes", "8aa0b8"), "closed logs window", 15)
         wait(lambda: focused_terminal_input(shot(), first, 0, ""), "restored terminal", 20)
+        # Reopen, exercise an immediate key and cancel. Even if the first
+        # resize and key arrive together, the viewer must return cleanly.
+        submit_terminal_command(shot, type_text, key, first, 0, "logs --old")
+        key("l")
+        wait(lambda: shown("Q or Esc closes", "8aa0b8"), "reopened viewer", 20)
+        key("ctrl", "c")
+        wait(lambda: not shown("Q or Esc closes", "8aa0b8"), "cancelled viewer", 15)
+        wait(lambda: focused_terminal_input(shot(), first, 0, ""), "restored terminal after cancel", 20)
+        submit_terminal_command(shot, type_text, key, first, 0, "logs --text --old -t files")
+        wait(lambda: focused_terminal_input(shot(), first, 0, ""), "plain graphical command completed", 25)
+        assert not shown("Q or Esc closes", "8aa0b8")
+        # System Logs is an explicit interactive desktop launch, not an
+        # arbitrary background/captured invocation.
+        w, h, _ = shot()
+        qmp("input-send-event", events=[
+            {"type": "abs", "data": {"axis": "x", "value": round(38 * 32767 / (w - 1))}},
+            {"type": "abs", "data": {"axis": "y", "value": round((h - 11) * 32767 / (h - 1))}}])
+        time.sleep(0.15)
+        for down in (True, False):
+            qmp("input-send-event", events=[{"type": "btn", "data": {"button": "left", "down": down}}])
+            time.sleep(0.15)
+        time.sleep(1.0)
+        type_text("system logs")
+        key("ret")
+        wait(lambda: shown("Q or Esc closes", "8aa0b8"), "System Logs desktop launcher", 30)
+        key("q")
+        wait(lambda: not shown("Q or Esc closes", "8aa0b8"), "desktop-launched viewer closed", 15)
+
 
 
 def main():

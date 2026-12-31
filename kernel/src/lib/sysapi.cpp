@@ -28,6 +28,7 @@
 #include <process/cpu_adaptive_service.hpp>
 #include <process/cpu_admin_control.hpp>
 #include <kos/help_status.h>
+#include <kos/logs_launch.h>
 #include <lib/user_exec_request.hpp>
 #include <console/runuser.hpp>
 #include <console/shell.hpp>
@@ -1288,12 +1289,8 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     // --help and captured output print and keep the time limit.
     const bool log_read = system_bin && system_bin->image == kos::lib::system_bin::Image::Logs &&
         system_bin->capability == kos::lib::system_bin::Capability::LogRead;
-    bool log_plain = false;
-    for (int32_t i = 1; log_read && i < argc; ++i)
-        if (kos::lib::String::strcmp(argv[i], "--text") == 0 || kos::lib::String::strcmp(argv[i], "--summary") == 0 ||
-            kos::lib::String::strcmp(argv[i], "-s") == 0 || kos::lib::String::strcmp(argv[i], "-h") == 0 ||
-            kos::lib::String::strcmp(argv[i], "--help") == 0) log_plain = true;
-    const bool log_view = log_read && !log_plain && foreground && !out && !capacity;
+    const bool log_view = log_read &&
+        kos_logs_view_allowed(argc, argv, foreground, out || capacity);
     context.grant_admin_file_read = embedded_applet && user->uid == 0 && is_read_applet(argv[0]);
     if (!normalize_abs_path(cwd, "/", context.cwd, sizeof(context.cwd)))
         return failure("Ring 3: working directory does not fit\n");
@@ -1576,6 +1573,12 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     kos::lib::UserElfResult prepared;
     if (help) {
         prepared = program.Prepare(verified.raw, verified.bytes, help_argc, help_argv);
+        kos::memory::Heap::Free(verified.raw);
+        verified.raw = nullptr;
+    } else if (system_bin && log_read && !log_view) {
+        const char* plain_argv[kos::lib::command_line::MaxArgs];
+        kos_logs_plain_args(argc, argv, plain_argv);
+        prepared = program.Prepare(verified.raw, verified.bytes, argc, plain_argv);
         kos::memory::Heap::Free(verified.raw);
         verified.raw = nullptr;
     } else if (system_bin) {
