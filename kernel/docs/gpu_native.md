@@ -859,6 +859,18 @@ and ELF32 architecture check, and 6/6 protected QEMU GPU scenarios
 (1/4 vCPU) passed. The bounded scalar CPU compute check passed as well.
 Native DMA remains disabled.
 
+Review correction (31 December 2026): a synthetic authority transition during
+Poll previously returned Complete even after revocation. The host regression
+now returns Failed, with the retained permit released only after the backend's
+positive completion proof; no native DMA has been enabled. On main
+9b83b12c, three ASan/UBSan host suites, freestanding -m32/-m64 headers,
+i386 ISO/FAT32 and ELF32 check, protected GPU 6/6 and presentation 8/8
+(1/4 vCPU) passed. The graphical fixture no longer sends an extra Enter
+during startup and requires the exact ordinary-user prompt, tab and cursor
+in one frame. After integrating main dcbcc34c (including the journal
+change and #635), rebuilt i386 and passed presentation text once and
+gui-user twice at 4 vCPU. No timeouts or permission checks were weakened.
+
 ### ACPI MCFG / ECAM exclusions (#300)
 
 The existing boot-only ACPI reader now separately discovers MCFG. The
