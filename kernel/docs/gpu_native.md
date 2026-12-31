@@ -848,6 +848,13 @@ GPU binary regressions passed (text, foreign denial and graphics at
 1/4 vCPU), including the host DMA/channel/queue tests and both Intel and
 AMD requester firmware tests in the same target. No native physical
 GPU or DMA was enabled by these tests.
+
+Revalidation (31 December 2026, merged main ffb1da04): 3/3 ASan/UBSan
+host executables, both freestanding header profiles, i386 ISO/FAT32
+and ELF32 architecture check, and 6/6 protected QEMU GPU scenarios
+(1/4 vCPU) passed. The bounded scalar CPU compute check passed as well.
+Native DMA remains disabled.
+
 ### ACPI MCFG / ECAM exclusions (#300)
 
 The existing boot-only ACPI reader now separately discovers MCFG. The
