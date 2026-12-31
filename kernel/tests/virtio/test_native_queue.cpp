@@ -8,7 +8,7 @@ struct Sim final : Authority, Backend {
     struct Permit { Owner owner; bool retained, in_flight; Fence fence; };
     Permit permits[128]{};
     bool closed[32]{};
-    bool valid=true;
+    bool valid=true, invalidate_on_completion=false;
     uint64_t next=0;
     unsigned acquired=0,released=0,submits=0,polls=0,aborts=0,resets=0,closed_count=0;
     Submission submit=Submission::Accepted;
@@ -65,6 +65,7 @@ struct Sim final : Authority, Backend {
         if(events.empty())return {EventKind::None,{}};
         auto e=events.front();events.pop_front();
         if(e.kind==EventKind::Complete||e.kind==EventKind::Failed)Quiesce(e.fence);
+        if(e.kind==EventKind::Complete && invalidate_on_completion)valid=false;
         return e;
     }
     Stop Abort(Fence f) override {
@@ -153,6 +154,19 @@ int main() {
         assert(q.Enqueue(a,Copy(a),3,100,h)==Result::Ok&&h.value>g.value);
         sim.submit=Submission::Rejected;assert(q.Tick(4)==Result::Ok);
         assert(q.Take(a,h,done)==Result::Ok&&done==State::Failed&&sim.released==3);
+    }
+    {
+        // A backend may discover replacement/revocation while polling.
+        // The positive completion is enough to release the retained lease,
+        // never enough to report success for its now-invalid permit.
+        Sim sim;Queue q(sim,sim);
+        assert(q.Enqueue(a,Copy(a),0,100,f)==Result::Ok&&q.Tick(1)==Result::Ok);
+        assert(q.Inspect(a,f)==State::Running&&sim.valid&&sim.released==0);
+        sim.invalidate_on_completion=true;
+        sim.Signal(f);
+        assert(q.Tick(2)==Result::Ok&&!sim.valid);
+        assert(q.Take(a,f,done)==Result::Ok&&done==State::Failed);
+        assert(sim.released==1&&sim.aborts==0&&!q.Occupied());
     }
     {
         Sim sim;Queue q(sim,sim);

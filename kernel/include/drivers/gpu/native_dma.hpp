@@ -20,6 +20,9 @@ struct DeviceMemory { uint64_t token, offset, bytes; }; // VRAM is not pinned ho
 struct Domain {
     bool verified, isolated, bus_master_disabled;
     uint64_t bus_limit; // inclusive, trusted platform/device address limit
+    // Nonzero identity of this translation context for this owner lifetime.
+    // Never reuse it, including after reset or rebinding the same requester.
+    uint64_t incarnation;
 };
 enum class Access : uint8_t { DeviceRead, DeviceWrite, Bidirectional };
 enum class Sync : uint8_t { ForDevice, ForCpu };
@@ -42,20 +45,26 @@ inline bool ValidAccess(Access a) {
 // fallback, no aliases to kernel/device/framebuffer/other owners. PinZeroed
 // returns fresh, exclusively leased, zeroed RAM; a false return acquires
 // nothing. Map is atomic on false and returns a separate bus address on
-// success. The platform must enforce access rights and synchronization.
-// Remove must prove no in-flight access, remove the translation, and complete
-// invalidation before reporting success. On false, do NOT release backing RAM.
+// success. Map and Synchronize must check the supplied incarnation against
+// the current domain atomically with the operation; a retired or replaced
+// context cannot authorize a new operation. Operations and context changes
+// are serialized by the GPU manager, including the use of returned bus spans.
+// Remove targets the ORIGINAL incarnation (not the currently bound one).
+// It must prove no in-flight access, remove that translation, and complete
+// invalidation before reporting success; a vanished context is only removable
+// if its retirement/invalidation can be proven. On false, do NOT release backing RAM.
 // RetireDomain fails closed (blocks new submissions/mappings even on failure),
-// quiesces all device access to this owner and cannot reactivate that lifetime.
+// quiesces all device access to this owner across ALL its incarnations and
+// cannot reactivate that lifetime.
 // Never enable PCI bus mastering through this interface.
 class Adapter {
 public:
     virtual Domain CheckDomain(Owner) = 0;
     virtual bool PinZeroed(Owner, uint32_t rounded, PinnedRam&) = 0;
-    virtual bool Map(Owner, const PinnedRam&, Access, BusSpan&) = 0;
-    virtual bool Synchronize(Owner, const PinnedRam&, Access, Sync, uint32_t offset,
-                             uint32_t bytes) = 0;
-    virtual bool Remove(Owner, const PinnedRam&, const BusSpan&) = 0;
+    virtual bool Map(Owner, uint64_t incarnation, const PinnedRam&, Access, BusSpan&) = 0;
+    virtual bool Synchronize(Owner, uint64_t incarnation, const PinnedRam&, Access, Sync,
+                             uint32_t offset, uint32_t bytes) = 0;
+    virtual bool Remove(Owner, uint64_t incarnation, const PinnedRam&, const BusSpan&) = 0;
     virtual void ScrubAndUnpin(Owner, const PinnedRam&) = 0;
     virtual bool RetireDomain(Owner) = 0;
 protected:
@@ -72,6 +81,7 @@ class Broker {
         State state;
         Owner owner;
         Handle handle;
+        uint64_t incarnation;
         PinnedRam ram;
         BusSpan bus;
         Access access;
@@ -92,22 +102,35 @@ class Broker {
     }
     static bool DomainReady(const Domain& d) {
         return d.verified && d.isolated && d.bus_master_disabled &&
-               d.bus_limit >= PageSize * 2 - 1;
+               d.incarnation && d.bus_limit >= PageSize * 2 - 1;
     }
-    bool StillAuthorized(Lease& l) {
-        const Domain d = adapter_.CheckDomain(l.owner);
-        if (!DomainReady(d) || !ValidSpan(l.bus.base, l.rounded, d.bus_limit)) {
-            l.state = State::Quarantine;
-            return false;
+    void QuarantineOwner(Owner owner) {
+        for (auto& l : leases_)
+            if (l.state != State::Free && Same(l.owner, owner))
+                l.state = State::Quarantine;
+    }
+    bool ValidateOwner(Owner owner, const Domain& d) {
+        bool valid = DomainReady(d);
+        for (const auto& l : leases_) {
+            if (l.state == State::Free || !Same(l.owner, owner)) continue;
+            if (l.incarnation != d.incarnation ||
+                (l.mapped && !ValidSpan(l.bus.base, l.rounded, d.bus_limit)))
+                valid = false;
         }
-        return true;
+        // A replaced or no longer admissible domain invalidates every lease
+        // belonging to that owner, not merely the handle used to notice it.
+        if (!valid) QuarantineOwner(owner);
+        return valid;
+    }
+    bool StillAuthorized(const Lease& l) {
+        return ValidateOwner(l.owner, adapter_.CheckDomain(l.owner));
     }
     Result Dispose(Lease& l) {
         // Revoke public/internal usability before any potentially failing operation.
         l.state = State::Quarantine;
         // A broken adapter without a release token cannot safely free RAM.
         if (!l.ram.token) return Result::Quarantined;
-        if (l.mapped && !adapter_.Remove(l.owner, l.ram, l.bus))
+        if (l.mapped && !adapter_.Remove(l.owner, l.incarnation, l.ram, l.bus))
             return Result::Quarantined;
         adapter_.ScrubAndUnpin(l.owner, l.ram);
         l = {};
@@ -140,17 +163,27 @@ public:
             if (l.state == State::Free && !slot) slot = &l;
         }
         const Domain d = adapter_.CheckDomain(owner);
-        if (!DomainReady(d)) return Result::NoIsolation;
+        if (!ValidateOwner(owner, d))
+            return Charged(owner) ? Result::Quarantined : Result::NoIsolation;
         if (rounded > OwnerQuota - Charged(owner) ||
             rounded > GlobalQuota - TotalCharged()) return Result::Quota;
         if (!slot || generation_ == ~uint64_t(0)) return Result::Busy;
 
         PinnedRam ram{};
-        if (!adapter_.PinZeroed(owner, rounded, ram)) return Result::PinFailed;
+        if (!adapter_.PinZeroed(owner, rounded, ram)) {
+            return ValidateOwner(owner, adapter_.CheckDomain(owner))
+                ? Result::PinFailed : Result::Quarantined;
+        }
         // A successful pin owns a backing lease even if the adapter reports
         // an invalid range. Only the adapter may release its own pin.
-        *slot = {State::Pinned, owner, {++generation_}, ram, {}, access,
+        *slot = {State::Pinned, owner, {++generation_}, d.incarnation, ram, {}, access,
                  rounded, bytes, false};
+        // The pin operation may fail to preserve the admitted context.
+        // No translation is attempted unless it remains the same incarnation.
+        if (!StillAuthorized(*slot)) {
+            Dispose(*slot);
+            return Result::Quarantined;
+        }
         // Non-PAE i386 cannot safely represent high physical RAM. Bus addresses
         // have their own independently verified width and may differ from RAM.
         if (!ram.token || ram.physical.bytes != rounded ||
@@ -158,15 +191,22 @@ public:
             return Dispose(*slot) == Result::Ok ? Result::Address : Result::Quarantined;
         }
         BusSpan bus{};
-        if (!adapter_.Map(owner, ram, access, bus)) {
-            Dispose(*slot);
-            return Result::MapFailed;
+        if (!adapter_.Map(owner, d.incarnation, ram, access, bus)) {
+            const bool valid = StillAuthorized(*slot);
+            const auto disposed = Dispose(*slot);
+            return valid && disposed == Result::Ok ? Result::MapFailed : Result::Quarantined;
         }
         slot->bus = bus;
         slot->mapped = true;
         if (bus.bytes != rounded || !ValidSpan(bus.base, rounded, d.bus_limit)) {
-            return Dispose(*slot) == Result::Ok ? Result::Address : Result::Quarantined;
+            const auto disposed = Dispose(*slot);
+            // Revalidate the other leases even when this returned range is bad.
+            const bool valid = ValidateOwner(owner, adapter_.CheckDomain(owner));
+            return valid && disposed == Result::Ok ? Result::Address : Result::Quarantined;
         }
+        // A replaced domain after a successful Map must not publish a handle.
+        // Retain the old incarnation and pin until proven removal.
+        if (!StillAuthorized(*slot)) return Result::Quarantined;
         slot->state = State::Mapped;
         out = slot->handle;
         return Result::Ok;
@@ -187,7 +227,10 @@ public:
         if ((target != Sync::ForDevice && target != Sync::ForCpu) || !bytes ||
             offset >= l->requested || bytes > l->requested - offset)
             return Result::Invalid;
-        if (!adapter_.Synchronize(owner, l->ram, l->access, target, offset, bytes)) {
+        const bool synced = adapter_.Synchronize(owner, l->incarnation, l->ram,
+                                                  l->access, target, offset, bytes);
+        if (!StillAuthorized(*l)) return Result::Quarantined;
+        if (!synced) {
             l->state = State::Quarantine;
             return Result::SyncFailed;
         }

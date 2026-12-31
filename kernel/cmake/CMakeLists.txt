@@ -65,8 +65,10 @@ list(REMOVE_ITEM KERNEL_CPP_SOURCES
     ${KOS_SRC_DIR}/lib/libc/stdint.cpp
 )
 
-# Exclude app-only C-ABI journaling shim from kernel (kernel provides its own C symbol)
+# Exclude the app-only journaling stubs from the kernel: services/service_manager.cpp
+# defines the real LogToJournal* (both the kos::console and the C names)
 list(REMOVE_ITEM KERNEL_CPP_SOURCES
+    ${KOS_SRC_DIR}/console/log_to_journal.cpp
     ${KOS_SRC_DIR}/console/log_to_journal_c.cpp
 )
 
@@ -1313,6 +1315,20 @@ endforeach()
 
 # KOs presentation programs: deterministic bounded raster derived from the
 # existing logo asset; no kernel framebuffer address or global drawing API.
+# Preserve all original pixels without embedding the 4-byte printable
+# encoding in the kernel's scarce shared low-memory region.
+set(KOS_KERNEL_LOGO "${CMAKE_CURRENT_BINARY_DIR}/kernel_logo_generated.h")
+add_custom_command(OUTPUT "${KOS_KERNEL_LOGO}"
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/presentation_logo.py"
+        "${KOS_INCLUDE_DIR}/common/logo.h" "${KOS_KERNEL_LOGO}" --kernel
+    DEPENDS "${KOS_INCLUDE_DIR}/common/logo.h" "${KOS_ROOT_DIR}/../tools/presentation_logo.py"
+    VERBATIM)
+add_custom_target(kernel-logo DEPENDS "${KOS_KERNEL_LOGO}")
+add_dependencies(kernel_objs kernel-logo)
+set_source_files_properties("${KOS_SRC_DIR}/console/logo.cpp" PROPERTIES
+    OBJECT_DEPENDS "${KOS_KERNEL_LOGO}")
+target_include_directories(kernel_objs PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+
 set(KOS_PRESENT_LOGO "${CMAKE_CURRENT_BINARY_DIR}/presentation_logo_generated.h")
 add_custom_command(OUTPUT "${KOS_PRESENT_LOGO}"
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/presentation_logo.py"
@@ -1320,8 +1336,13 @@ add_custom_command(OUTPUT "${KOS_PRESENT_LOGO}"
     DEPENDS "${KOS_INCLUDE_DIR}/common/logo.h" "${KOS_ROOT_DIR}/../tools/presentation_logo.py"
     VERBATIM)
 add_custom_target(presentation-logo DEPENDS "${KOS_PRESENT_LOGO}")
-foreach(demo IN ITEMS gfxinfo logo logo32 gfxinit gfxclear cursor mousedbg mousespace pipes mkpipe rmpipe mqueues mkmq rmmq mqsend mqrecv whoami adduser passwd su logout ls)
+foreach(demo IN ITEMS gfxinfo logo logo32 gfxinit gfxclear cursor mousedbg mousespace pipes mkpipe rmpipe mqueues mkmq rmmq mqsend mqrecv whoami adduser passwd su logout ls logs)
     add_library(${demo}_isolated OBJECT ${KOS_ROOT_DIR}/user/${demo}.c)
+    if(demo STREQUAL "logs")
+        # The log viewer: entries and filters, its window/panel, the window's font
+        target_sources(${demo}_isolated PRIVATE ${KOS_ROOT_DIR}/user/logs_view.c
+            ${KOS_ROOT_DIR}/user/logs_screen.c ${KOS_SRC_DIR}/graphics/font8x8_basic.cpp)
+    endif()
     target_include_directories(${demo}_isolated PRIVATE ${KOS_INCLUDE_DIR} ${CMAKE_CURRENT_BINARY_DIR})
     target_compile_options(${demo}_isolated PRIVATE ${KOS_GFX_DEMO_CFLAGS} -Wall -Wextra -Werror)
     target_compile_definitions(${demo}_isolated PRIVATE main=kos_demo_main)
@@ -1699,6 +1720,14 @@ add_custom_target(hwinfo_tests
             -o ${CMAKE_BINARY_DIR}/inventory_matrix_test
     COMMAND ${CMAKE_BINARY_DIR}/inventory_matrix_test
     COMMENT "Building and running the hardware inventory host tests"
+    VERBATIM)
+# The boot information contract (#381): Multiboot1/2, incomplete, overlapping
+# and >4 GiB maps, overflow, malformed blocks, the early frame allocator
+add_custom_target(boot_info_tests
+    COMMAND ${KOS_HOST_COMPILE} c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/boot/test_boot_info.cpp
+            -o ${CMAKE_BINARY_DIR}/boot_info_test
+    COMMAND ${CMAKE_BINARY_DIR}/boot_info_test
+    COMMENT "Building and running the boot information host tests"
     VERBATIM)
 add_custom_target(net_tests
     COMMAND ${KOS_HOST_COMPILE} c++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all
@@ -2438,6 +2467,15 @@ add_custom_target(ring3-whoami-test
 add_custom_target(hwinfo-smbios-test
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/hwinfo_smbios_test.py" "${ISO_OUT}"
     DEPENDS iso USES_TERMINAL VERBATIM)
+
+# logs: the system log in its own window (graphical) and a kcurses panel (text)
+add_custom_target(ring3-logs-view-test
+    COMMAND ${KOS_HOST_COMPILE} "${CMAKE_C_COMPILER}" -std=c11 -Wall -Wextra -Werror -I "${KOS_ROOT_DIR}/user"
+            "${KOS_ROOT_DIR}/../tools/tests/logs_view_test.c" "${KOS_ROOT_DIR}/user/logs_view.c"
+            -o "${CMAKE_CURRENT_BINARY_DIR}/logs-view-test"
+    COMMAND "${CMAKE_CURRENT_BINARY_DIR}/logs-view-test"
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/logs_view_qemu_test.py" "${ISO_OUT}" "${KOS_SEED}"
+    DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 
 add_custom_target(ring3-sshd-catalog-test
     COMMAND python3 "${KOS_ROOT_DIR}/../tools/ring3_runuser_test.py" "${ISO_OUT}" "${KOS_SEED}"

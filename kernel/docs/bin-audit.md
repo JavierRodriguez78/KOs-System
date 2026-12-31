@@ -1,8 +1,8 @@
 # BIN migration audit (#438)
 
 Baseline 67fc264: 55 names without a dedicated executable and 37 packaged legacy apps.
-Normal/Docker: 51 verified ELF32/i386 system images, 34 historical ELF files; 50 verified images
-when the portcheck profile is disabled. ipinfo is a later addition, not one of the original 55.
+Normal/Docker: 52 verified ELF32/i386 system images, 34 historical ELF files; 51 verified images
+when the portcheck profile is disabled. ipinfo and logs are later additions, not among the original 55.
 The following is a reproducible classification and test contract, not a claim that every
 functional suite has passed in the current hosted run. The merge gate must pass separately.
 
@@ -119,7 +119,7 @@ and the SSH stub are unchanged. No additional paths or capabilities are granted 
   installed ELF byte with its own immutable reference in the actual kernel ELF.
   The negative audit rejects foreign images, duplicate alias files, missing images
   and truncated VFAT names on a disposable disk copy.
-- The help regression checks all 93 catalog rows in normal text and GUI on 1/4 vCPU,
+- The help regression checks all 94 catalog rows in normal text and GUI on 1/4 vCPU,
   and disabled-profile text on 1/4 vCPU; it logs a result per original name.
   Existing per-command suites exercise CPL3, permissions, negative
   grants and cleanup; availability alone is not functional or CPL3 evidence.

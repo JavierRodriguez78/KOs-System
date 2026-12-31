@@ -4,11 +4,18 @@
 using namespace kos::drivers::gpu::native_dma;
 
 struct Fake final : Adapter {
-    struct Entry { uint64_t token; Owner owner; bool pinned, mapped; BusSpan bus; };
+    struct Entry { uint64_t token; Owner owner; bool pinned, mapped; BusSpan bus; uint64_t incarnation; };
     Entry entries[64]{};
     uint64_t next = 0, retired[32]{};
     unsigned nr = 0, pins = 0, maps = 0, removes = 0, unpins = 0, syncs = 0, retires = 0;
-    Domain domain{true, true, true, 0xffffffffull};
+    Domain domain{true, true, true, 0xffffffffull, 1};
+    uint64_t alternate_incarnation=0, alternate_owner=0, last_removed=0;
+    bool switch_on_pin=false, switch_on_map=false, switch_on_sync=false;
+    void Replace(Owner o) {
+        const auto old=CheckDomain(o).incarnation;
+        assert(old && old!=~uint64_t(0));
+        alternate_owner=o.lifetime; alternate_incarnation=old+1;
+    }
     bool fail_pin=false, fail_map=false, fail_remove=false, fail_sync=false, fail_retire=false;
     uint64_t fail_retire_owner=0;
     bool bad_physical=false, bad_bus=false, high_physical=false, high_bus=false;
@@ -17,14 +24,18 @@ struct Fake final : Adapter {
         return false;
     }
     Domain CheckDomain(Owner o) override {
-        return IsRetired(o) ? Domain{} : domain;
+        if (IsRetired(o)) return {};
+        auto d=domain;
+        if (alternate_owner==o.lifetime) d.incarnation=alternate_incarnation;
+        return d;
     }
     bool PinZeroed(Owner o,uint32_t bytes,PinnedRam& p) override {
         if(fail_pin)return false;
         assert(next<64 && !IsRetired(o)); ++pins;
-        Entry& e=entries[next]; e={++next,o,true,false,{}};
+        Entry& e=entries[next]; e={++next,o,true,false,{},0};
         p={e.token,{high_physical?0x100000000ull:bad_physical?0x1001ull:
             0x100000ull+e.token*MaxBuffer,bytes}};
+        if(switch_on_pin) Replace(o);
         return true;
     }
     Entry& Get(Owner o,const PinnedRam& p) {
@@ -33,20 +44,28 @@ struct Fake final : Adapter {
         assert(e.pinned && e.owner.lifetime==o.lifetime);
         return e;
     }
-    bool Map(Owner o,const PinnedRam& p,Access a,BusSpan& out) override {
+    bool Map(Owner o,uint64_t incarnation,const PinnedRam& p,Access a,BusSpan& out) override {
         auto& e=Get(o,p); assert(!e.mapped && ValidAccess(a));
+        assert(incarnation && incarnation==CheckDomain(o).incarnation);
         if(fail_map)return false;
-        ++maps; e.mapped=true;
+        ++maps; e.mapped=true; e.incarnation=incarnation;
         e.bus={high_bus?0x100000000ull:bad_bus?0xfffff001ull:
             0x80000000ull+p.token*MaxBuffer,p.physical.bytes};
-        out=e.bus; return true;
+        out=e.bus;
+        if(switch_on_map) Replace(o);
+        return true;
     }
-    bool Synchronize(Owner o,const PinnedRam& p,Access,Sync,uint32_t off,uint32_t bytes) override {
+    bool Synchronize(Owner o,uint64_t incarnation,const PinnedRam& p,Access,Sync,uint32_t off,uint32_t bytes) override {
         auto& e=Get(o,p); assert(e.mapped && bytes && off+bytes<=p.physical.bytes);
-        ++syncs; return !fail_sync;
+        assert(incarnation==e.incarnation && incarnation==CheckDomain(o).incarnation);
+        ++syncs;
+        if(switch_on_sync) Replace(o);
+        return !fail_sync;
     }
-    bool Remove(Owner o,const PinnedRam& p,const BusSpan& b) override {
+    bool Remove(Owner o,uint64_t incarnation,const PinnedRam& p,const BusSpan& b) override {
         auto& e=Get(o,p);assert(e.mapped&&b.base==e.bus.base&&b.bytes==e.bus.bytes);
+        assert(incarnation && incarnation==e.incarnation);
+        last_removed=incarnation;
         ++removes;if(fail_remove)return false;
         e.mapped=false;return true;
     }
@@ -87,6 +106,9 @@ int main() {
         assert(broker.Allocate(a,1,rw,h)==Result::NoIsolation);
         assert(!f.pins&&!f.maps&&!broker.TotalCharged()&&!h.value);
         f.domain.bus_limit=0xffffffffull;
+        f.domain.incarnation=0;
+        assert(broker.Allocate(a,1,rw,h)==Result::NoIsolation && !f.pins);
+        f.domain.incarnation=1;
         assert(broker.Allocate(a,PageSize+1,rw,h)==Result::Ok);
         assert(broker.Charged(a)==2*PageSize && broker.Charged(b)==0);
         assert(broker.BusForKernel(a,h,span)==Result::Ok&&span.bytes==PageSize+1);
@@ -202,5 +224,58 @@ int main() {
         assert(broker.BusForKernel(b,k,span)==Result::Quarantined);
         assert(broker.Release(b,k)==Result::Ok&&f.unpins==2);
     }
-    std::puts("native GPU DMA contract: bounds, isolation, quotas, revocation and quarantine PASS");
+    // Domain replacement with unchanged readiness and bus width is not proof
+    // of continuity; no old handle or synchronization may reach the new domain.
+    {
+        Fake f; Broker broker(f);
+        Handle peer{}, other{};
+        assert(broker.Allocate(a,1,rw,h)==Result::Ok);
+        assert(broker.Allocate(a,1,rw,peer)==Result::Ok);
+        assert(broker.Allocate(b,1,rw,other)==Result::Ok);
+        f.Replace(a);
+        assert(broker.Allocate(a,1,rw,k)==Result::Quarantined && !k.value && f.pins==3);
+        assert(broker.BusForKernel(a,h,span)==Result::Quarantined&&!span.base);
+        assert(broker.Synchronize(a,peer,Sync::ForDevice,0,1)==Result::Quarantined&&!f.syncs);
+        assert(broker.BusForKernel(b,other,span)==Result::Ok);
+        f.fail_remove=true;
+        assert(broker.Release(a,h)==Result::Quarantined && f.last_removed==1 && !f.unpins);
+        f.fail_remove=false;
+        assert(broker.RevokeOwner(a)==Result::Ok && f.last_removed==1 && f.unpins==2);
+        assert(broker.Allocate(a,1,rw,k)==Result::NoIsolation); // cannot reuse lifetime
+        assert(broker.Release(b,other)==Result::Ok && !broker.TotalCharged());
+    }
+    {
+        Fake f; Broker broker(f);
+        f.switch_on_pin=true;
+        assert(broker.Allocate(a,1,rw,h)==Result::Quarantined);
+        assert(!f.maps&&!h.value&&f.unpins==1&&!broker.TotalCharged());
+    }
+    {
+        Fake f; Broker broker(f);
+        f.switch_on_map=true;
+        assert(broker.Allocate(a,1,rw,h)==Result::Quarantined);
+        assert(f.maps==1&&!h.value&&!f.unpins&&broker.Charged(a)==PageSize);
+        assert(broker.Allocate(a,1,rw,k)==Result::Quarantined&&!k.value);
+        assert(broker.RevokeOwner(a)==Result::Ok && f.last_removed==1 && f.unpins==1);
+    }
+    {
+        Fake f; Broker broker(f);
+        assert(broker.Allocate(a,1,rw,h)==Result::Ok);
+        assert(broker.Allocate(a,1,rw,k)==Result::Ok);
+        f.switch_on_sync=true;
+        assert(broker.Synchronize(a,h,Sync::ForDevice,0,1)==Result::Quarantined);
+        assert(broker.BusForKernel(a,k,span)==Result::Quarantined&&!span.base);
+        assert(broker.Synchronize(a,k,Sync::ForCpu,0,1)==Result::Quarantined&&f.syncs==1);
+        assert(broker.RevokeOwner(a)==Result::Ok&&f.unpins==2&&f.last_removed==1);
+    }
+    {
+        Fake f; Broker broker(f);
+        f.domain.bus_limit=0x1ffffffffull; f.high_bus=true;
+        assert(broker.Allocate(a,1,rw,h)==Result::Ok);
+        f.domain.bus_limit=0xffffffffull; f.high_bus=false;
+        assert(broker.Allocate(a,1,rw,k)==Result::Quarantined&&!k.value);
+        assert(broker.BusForKernel(a,h,span)==Result::Quarantined);
+        assert(broker.RevokeOwner(a)==Result::Ok && !broker.TotalCharged());
+    }
+    std::puts("native GPU DMA contract: bounds, isolation, quotas, revocation, incarnation and quarantine PASS");
 }
