@@ -1,3 +1,4 @@
+#include "test_native_pci_root_resource.hpp"
 #include <drivers/gpu/native_pci_bridge.hpp>
 #include <cassert>
 #include <cstdio>
@@ -34,6 +35,7 @@ static void Rejected(Cfg c,uint8_t bus=0) {
     assert(!b.secondary && !b.memory.last && !b.prefetch.last);
 }
 int main() {
+    root_resource_tests::Run();
     // Exact inclusive boundaries and type fields, no size probing.
     const auto mem=DecodeBridgeMemory(0xf0f0f000);
     assert(mem.state==WindowState::Declared && mem.first==0xf0000000 && mem.last==0xf0ffffff);
@@ -124,6 +126,37 @@ int main() {
         x=t;x.Reject();assert(x.Route(2).state==RouteState::Incomplete);
         x={};for(unsigned i=0;i<BridgeLimit+1;++i)x.Add(a);
         assert(x.count==BridgeLimit && x.Route(2).state==RouteState::Incomplete);
+    }
+    // Compose an independently supplied root resource template with the
+    // real bridge-table checks, without promoting either to authority.
+    {
+        namespace rr=root_resource_tests;
+        namespace root=kos::drivers::gpu::native_root;
+        auto bytes=rr::Bus(0,7);
+        rr::Add(bytes,4,0,1,0xf0000000,0xf0ffffff,0x1000000);
+        rr::Add(bytes,4,0,7,0xe0000000,0xe0ffffff,0x1000000,0x10000000);
+        // This translated prefetch range overlaps the first window in CPU space.
+        auto aperture=rr::Read(bytes);
+        assert(aperture.state==root::State::Ambiguous);
+        root::Span translated{};
+        assert(root::TranslateRouted(aperture,t,{0,0},2,0xe0000000,4096,true,true,0xffffffff,translated)==root::Match::Unknown);
+        bytes=rr::Bus(0,7);
+        rr::Add(bytes,4,0,1,0xf0000000,0xf0ffffff,0x1000000);
+        rr::Add(bytes,4,0,7,0xe0000000,0xe0ffffff,0x1000000,0x01000000);
+        aperture=rr::Read(bytes);
+        assert(root::TranslateRouted(aperture,t,{0,0},2,0xe0000000,0x1000000,true,true,0xffffffff,translated)==root::Match::Candidate);
+        assert(translated.first==0xe1000000&&translated.last==0xe1ffffff);
+        assert(root::TranslateRouted(aperture,t,{0,0},0,0xf0000000,4096,false,true,0xffffffff,translated)==root::Match::Candidate);
+        assert(root::TranslateRouted(aperture,t,{0,0},3,0xf0000000,4096,false,true,0xffffffff,translated)==root::Match::RouteDenied);
+        assert(root::TranslateRouted(aperture,t,{0,0},2,0xf0ffffff,2,false,true,0xffffffff,translated)==root::Match::RouteDenied);
+        auto conflict=t;conflict.entries[2].memory=a.memory;
+        assert(root::TranslateRouted(aperture,conflict,{0,0},2,0xf0000000,4096,false,true,0xffffffff,translated)==root::Match::RouteDenied);
+        assert(!translated.first&&!translated.last);
+        assert(root::TranslateRouted(aperture,t,{1,0},2,0xf0000000,4096,false,true,0xffffffff,translated)==root::Match::WrongRoot);
+        bytes=rr::Bus(0,1);rr::Add(bytes,4,0,1,0xf0000000,0xf0ffffff,0x1000000);
+        assert(root::TranslateRouted(rr::Read(bytes),t,{0,0},2,0xf0000000,4096,false,true,0xffffffff,translated)==root::Match::WrongRoot);
+        bytes=rr::Bus(0,7);rr::Add(bytes,4,0,1,0xf0000000,0xf0000fff,4096);
+        assert(root::TranslateRouted(rr::Read(bytes),t,{0,0},2,0xf0000000,8192,false,true,0xffffffff,translated)==root::Match::Outside);
     }
     // Even a full forwarding match is not BAR extent or host authority.
     PagePlan plan{};

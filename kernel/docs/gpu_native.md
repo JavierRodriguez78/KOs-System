@@ -812,6 +812,62 @@ vCPU with the AMD diagnostic asserted), both Intel/AMD ACPI snapshots
 and both bridge fixtures passed: 10/10 guest scenarios. The AMD
 snapshot additionally matched the real emulated VGA requester.
 
+### Root bridge resource-template translation evidence (#300)
+
+The new bounded decoder consumes a resource-template buffer from an
+already identified PCI root bridge. It does not evaluate AML, discover
+a root in DSDT/SSDT, or infer root ownership from byte patterns. It follows
+the [ACPI 6.6 device configuration resource descriptors](https://uefi.org/specs/ACPI/6.6/06_Device_Configuration.html)
+(section 6.4.3.5) and supports a deliberately small subset: fixed,
+positive-decode Word/DWord/QWord address descriptors, exact range lengths,
+zero granularity, nonnegative translation offsets that fit the descriptor
+width, one bus-number range matching the declared root bus, and ordinary
+untranslated port-I/O ranges. The parser validates the end tag and checksum
+when supplied, bounds the complete template and descriptor/window counts,
+and rejects malformed lengths, arithmetic overflow and missing termination.
+Unknown descriptors, translated/sparse I/O, dependent resources, optional
+ResourceSource, and extended-address attributes are incomplete rather than
+guessed. Legacy producer/consumer fields cannot establish forwarding
+authority; any consumed/uncertain range is excluded. No cache or access
+policy is set from the descriptor.
+
+Memory windows record separate inclusive secondary-bus and primary CPU
+ranges, read/write and prefetch attributes. Bus overlap, CPU aliasing or
+multiple bus ranges make the template ambiguous. Queries require coverage
+of the full range in a single window, compatible attributes and explicit
+segment/root identity and address limit; never join windows or truncate high
+addresses. For the existing segment-zero/bus-zero conventional inventory,
+a second query composes this evidence with all forwarding/ancestry checks
+in the existing PCI bridge table, still enforcing its i386 address limit.
+No result converts to verified MMIO authority; a future trusted AML or
+firmware resource provider must identify the root and return its actual
+_CRS, and separate arbitration, RAM/ECAM exclusions and ownership must
+be proven before native mapping. Neither a real resource provider nor
+native DMA/MMIO is activated here.
+
+Host coverage in the existing native PCI bridge test includes Word/DWord/
+QWord framing, translated and above-4GiB ranges, precise bounds, root/bus
+mismatch, cache/access attributes, fragmented windows, overlapping bus or
+CPU ranges, malformed/checksummed/truncated templates, capacity limits,
+unsupported descriptors and 10,000 deterministic malformed-input cases.
+The composed route test covers a nested bridge, direct root bus, missing
+parent, competing sibling, partial root/window coverage and wrong segment.
+ASan/UBSan and freestanding header syntax checks with -m32/-m64 passed
+against main 0794ca30 on 30 December 2026. All positive resource templates
+are synthetic host fixtures, not a physical or emulated AML evaluation.
+
+The normal i386 ISO/FAT32 build and check-arch passed (ELF32 Intel
+80386 kernel and user executable). The integrated host parser tests,
+six protected GPU regressions and two actual virtual PCI bridge
+scenarios passed (8/8 at one and four vCPUs). The bridge fixture
+continues to report root authority unverified; the parser is exercised
+with explicit host templates, not claimed as live firmware discovery.
+
+Revalidation (31 December 2026, merged main `75aa4c98`):
+ASan/UBSan root resource and bridge host tests, -m32/-m64 freestanding
+header syntax, i386 ISO/FAT32 and ELF32 check, six protected GPU QEMU
+scenarios and both bridge fixture scenarios (8/8, 1/4 vCPU) all passed.
+The root remains unverified and native authority denied in QEMU.
 ### DMA domain incarnation and retained-work revocation (#301)
 
 Each verified domain must carry a nonzero, never-reused incarnation for its
