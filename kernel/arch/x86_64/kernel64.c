@@ -5,12 +5,14 @@
  * zero, installs diagnostic traps for the CPU exceptions,
  * prints the "long mode verified" marker, reads the boot information
  * through the contract of #381, builds the kernel's own address space and
- * checks its protections (vm64.cpp, #383), and halts. Interrupts (#384)
- * come later.
+ * checks its protections (vm64.cpp, #383), starts interrupts and the clock
+ * (interrupts64.cpp, #384) and halts.
  *
  * Command line (Multiboot2 tag 1), for the boot test only:
  *   kos64.selftest=ud2   raise #UD after the marker
  *   kos64.selftest=pf    touch an unmapped low address (#PF) after the marker
+ *   kos64.selftest=kfault-in-program   a kernel fault in the timer handler
+ *                        while a Ring 3 program runs: still a kernel panic
  */
 #include <stdint.h>
 #include <lib/libc/string.h>
@@ -57,88 +59,11 @@ static inline uint64_t read_cr2(void) { uint64_t v; __asm__ volatile("mov %%cr2,
 static inline uint64_t read_cr4(void) { uint64_t v; __asm__ volatile("mov %%cr4, %0" : "=r"(v)); return v; }
 static inline uint16_t read_cs(void) { uint16_t v; __asm__ volatile("mov %%cs, %0" : "=r"(v)); return v; }
 
-/* ---- diagnostic traps */
+/* ---- interrupts: interrupts64.cpp (#384) */
 
-struct kos64_trap_frame {
-    uint64_t vector, error, rip, cs, rflags, rsp, ss;
-};
-
-static const char* const kExceptionNames[32] = {
-    "#DE divide error", "#DB debug", "NMI", "#BP breakpoint", "#OF overflow", "#BR bound range",
-    "#UD invalid opcode", "#NM no FPU", "#DF double fault", "coprocessor overrun", "#TS invalid TSS",
-    "#NP segment not present", "#SS stack fault", "#GP general protection", "#PF page fault", "reserved",
-    "#MF x87 error", "#AC alignment check", "#MC machine check", "#XM SIMD error", "#VE virtualization",
-    "#CP control protection", "reserved", "reserved", "reserved", "reserved", "reserved", "reserved",
-    "#HV hypervisor injection", "#VC VMM communication", "#SX security", "reserved",
-};
-
-/* An armed probe (traps.S, #383) gets the fault recorded and resumes. */
-extern volatile uint32_t kos64_probe_armed;
-extern uint64_t kos64_probe_rsp;
-extern char kos64_probe_resume[];
-struct kos64_fault { uint64_t vector, error, cr2, rip, cs; };
-struct kos64_fault kos64_last_fault;
-
-int kos64_trap(struct kos64_trap_frame* f) {
-    if (kos64_probe_armed) {
-        kos64_probe_armed = 0;
-        kos64_last_fault.vector = f->vector;
-        kos64_last_fault.error = f->error;
-        kos64_last_fault.cr2 = f->vector == 14 ? read_cr2() : 0;
-        kos64_last_fault.rip = f->rip;
-        kos64_last_fault.cs = f->cs;
-        f->rip = (uint64_t)(uintptr_t)kos64_probe_resume;
-        f->cs = 0x08;
-        f->rflags = 0x2;
-        f->rsp = kos64_probe_rsp;
-        f->ss = 0x10;
-        return 1;
-    }
-    kos64_puts("KOS64: exception ");
-    kos64_put_dec(f->vector);
-    kos64_puts(" (");
-    kos64_puts(f->vector < 32 ? kExceptionNames[f->vector] : "?");
-    kos64_puts(") error ");
-    kos64_put_hex(f->error);
-    kos64_puts(" at RIP ");
-    kos64_put_hex(f->rip);
-    kos64_puts(" CS ");
-    kos64_put_hex(f->cs);
-    kos64_puts(" RSP ");
-    kos64_put_hex(f->rsp);
-    if (f->vector == 14) { kos64_puts(" CR2 "); kos64_put_hex(read_cr2()); }
-    kos64_puts("\nKOS64: halted\n");
-    return 0;
-}
-
-struct idt_gate {
-    uint16_t offset_low, selector;
-    uint8_t ist, type_attr;
-    uint16_t offset_mid;
-    uint32_t offset_high, zero;
-} __attribute__((packed));
-struct idt_pointer { uint16_t limit; uint64_t base; } __attribute__((packed));
-
-extern const uint64_t kos64_trap_stubs[32];
-static struct idt_gate g_idt[32] __attribute__((aligned(16)));
-
-static void install_traps(void) {
-    for (int v = 0; v < 32; ++v) {
-        const uint64_t a = kos64_trap_stubs[v];
-        g_idt[v].offset_low = (uint16_t)a;
-        g_idt[v].selector = 0x08;
-        g_idt[v].ist = 0;
-        g_idt[v].type_attr = 0x8E;   /* present, ring 0, 64-bit interrupt gate */
-        g_idt[v].offset_mid = (uint16_t)(a >> 16);
-        g_idt[v].offset_high = (uint32_t)(a >> 32);
-        g_idt[v].zero = 0;
-    }
-    const struct idt_pointer p = {sizeof g_idt - 1, (uint64_t)(uintptr_t)g_idt};
-    __asm__ volatile("lidt %0" : : "m"(p));
-}
-
-/* vm64.cpp: a vector on its own stack (TSS IST n), once the TSS is loaded */
-void kos64_idt_ist(int vector, int ist) { g_idt[vector].ist = (uint8_t)ist; }
+void kos64_idt_install(void);
+/* Timers, then a Ring 3 program with interrupts on; false on failure */
+int kos64_interrupts_start(const char* cmdline);
 
 /* ---- boot information: kernel/include/boot/boot_info.hpp (#381), in boot_info64.cpp */
 
@@ -164,7 +89,7 @@ static int check(const char* what, int ok) {
 
 void kos_x86_64_main(uint32_t magic, uint32_t info) {
     kos64_puts("KOS64: stage 64-bit entered\n");
-    install_traps();
+    kos64_idt_install();
 
     const uint64_t efer = rdmsr(0xC0000080), cr0 = read_cr0(), cr4 = read_cr4();
     const uint16_t cs = read_cs();
@@ -195,6 +120,10 @@ void kos_x86_64_main(uint32_t magic, uint32_t info) {
 
 /* In the kernel's own address space, on its guarded stack */
 void kos64_after_vm(const char* cmdline) {
+    if (!kos64_interrupts_start(cmdline)) {
+        kos64_puts("KOS64: halted\n");
+        for (;;) __asm__ volatile("cli; hlt");
+    }
     kos64_puts("KOS64: command line \"");
     kos64_puts(cmdline);
     kos64_puts("\"\n");
@@ -210,4 +139,5 @@ void kos64_after_vm(const char* cmdline) {
         (void)v;
     }
     kos64_puts("KOS64: kernel ready (long mode); halting\n");
+    for (;;) __asm__ volatile("sti; hlt");   /* idle: the clock keeps running */
 }

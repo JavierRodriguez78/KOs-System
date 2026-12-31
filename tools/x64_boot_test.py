@@ -25,6 +25,14 @@ no leaked frame); all must pass. Two more CPUs:
   SMEP+SMAP    qemu64,+smep,+smap: Ring 0 cannot read or run user pages;
   no NX        qemu64,-nx: no NX bit written, data reported executable.
 
+Interrupts and the clock (#384): every boot starts the PIT (100 Hz) and the
+local APIC timer, both must count the same 50 ticks; a Ring 3 program takes
+10 timer interrupts and ends by its own fault (the user route), the kernel
+goes on and the clock keeps advancing. The self-tests are kernel panics
+with a register dump: #UD (twice: the same diagnosis), #PF, and a kernel
+fault in the timer handler while a program runs (still a panic, never the
+user route).
+
 QEMU runs with -no-reboot, so a triple fault ends it early and fails the case.
 
 usage: x64_boot_test.py KERNEL_ELF
@@ -121,6 +129,38 @@ def long_mode(text: str) -> None:
     assert FRAMES in text and ", none reserved" in text, f"early frames not checked\n{text[-800:]}"
     assert "KOS64: firmware BIOS; Secure Boot not applicable" in text, f"no BIOS firmware signal\n{text[-800:]}"
     vm_checked(text)
+    interrupts_checked(text)
+
+
+PANIC = re.compile(r"KOS64: kernel panic: kernel fault: (.*)")
+
+
+def interrupts_checked(text: str) -> None:
+    """The clock runs and the user-fault route ended the program."""
+    ordered(text, "KOS64: interrupts: IDT 256 vectors (DPL 0), IST1 #PF, IST2 #DF, IST3 NMI, IST4 #MC",
+            "KOS64: timer: PIT 99.998 Hz (divisor 11932) on vector 0x20; local APIC timer ",
+            "KOS64: timer: 50 PIT ticks (500 ms), local APIC timer ")
+    assert re.search(r"local APIC timer (4[5-9]|5[0-5]) ticks: agree", text), f"clocks\n{text[-1500:]}"
+    if "self-test: kernel fault in the timer handler" in text:
+        return                                  # that boot ends in a panic during the program
+    ordered(text, "KOS64: user fault: #PF page fault (vector 14): page not present, read, Ring 3 at 0x0; RIP 0x4000",
+            "(Ring 3): program terminated, the kernel goes on",
+            "KOS64: user program: 10 timer interrupts taken in Ring 3",
+            "KOS64: user program ended by its fault: space destroyed, every frame back",
+            "KOS64: timer: still advancing after the program (")
+    assert re.search(r"still advancing after the program \(1[0-2] ticks\); spurious: 0 8259, 0 APIC; unexpected vectors: 0",
+                     text), f"clock after the program\n{text[-1500:]}"
+
+
+def panic_block(text: str) -> list:
+    """The panic's diagnosis and register dump, for comparing two boots."""
+    start = text.find("KOS64: kernel panic:")
+    assert start >= 0, f"no kernel panic\n{text[-1500:]}"
+    block = text[start:text.find(HALTED, start)].strip().splitlines()
+    assert len(block) >= 7, f"short register dump:\n{block}"
+    for reg in ("RAX", "RSI", "R8", "R12", "RIP", "CR0"):
+        assert any(f" {reg} 0x" in line for line in block), f"no {reg} in the dump:\n{block}"
+    return [line.strip() for line in block]
 
 
 def vm_checked(text: str) -> int:
@@ -163,18 +203,46 @@ def main() -> int:
         ordered(text, READY)
         print("boot with 2 vCPU, 2 GiB: PASS", flush=True)
 
-        text = boot(make_iso(kernel, "kos64.selftest=ud2", work), log)
-        long_mode(text)
-        ordered(text, "KOS64: self-test: invalid opcode", "KOS64: exception 6 (#UD invalid opcode)", HALTED)
-        rip = int(re.search(r"exception 6 .* at RIP (0x[0-9a-f]+)", text).group(1), 16)
-        assert KERNEL_HIGH[0] <= rip < KERNEL_HIGH[1], f"#UD RIP {rip:#x} is not in the (higher-half) kernel"
-        assert READY not in text, "the kernel went on after #UD"
-        print("#UD after the marker: diagnosed and halted: PASS", flush=True)
+        ud_iso = make_iso(kernel, "kos64.selftest=ud2", work)
+        dumps = []
+        for _ in range(2):
+            text = boot(ud_iso, log)
+            long_mode(text)
+            ordered(text, "KOS64: self-test: invalid opcode",
+                    "KOS64: kernel panic: kernel fault: #UD invalid opcode (vector 6): error code 0x0; RIP ", HALTED)
+            rip = int(re.search(r"#UD invalid opcode \(vector 6\): error code 0x0; RIP (0x[0-9a-f]+) \(Ring 0\)", text).group(1), 16)
+            assert KERNEL_HIGH[0] <= rip < KERNEL_HIGH[1], f"#UD RIP {rip:#x} is not in the (higher-half) kernel"
+            assert READY not in text, "the kernel went on after #UD"
+            dumps.append(panic_block(text))
+        assert dumps[0][0] == dumps[1][0], f"the diagnosis differs between boots:\n{dumps[0][0]}\n{dumps[1][0]}"
+        rip_line = [l for l in dumps[0] if " RIP 0x" in l]
+        assert rip_line == [l for l in dumps[1] if " RIP 0x" in l], "RIP/CS/RFLAGS/SS differ between boots"
+        print("#UD in the kernel: panic with registers, the same diagnosis on two boots: PASS", flush=True)
 
         text = boot(make_iso(kernel, "kos64.selftest=pf", work), log)
         long_mode(text)
-        ordered(text, "KOS64: self-test: page fault", "KOS64: exception 14 (#PF page fault)", "CR2 0x40000000", HALTED)
-        print("#PF in the empty low half: diagnosed with CR2 and halted: PASS", flush=True)
+        ordered(text, "KOS64: self-test: page fault",
+                "KOS64: kernel panic: kernel fault: #PF page fault (vector 14): page not present, read, Ring 0 at 0x40000000",
+                HALTED)
+        panic_block(text)
+        print("#PF in the empty low half: kernel panic with CR2 and registers: PASS", flush=True)
+
+        text = boot(make_iso(kernel, "kos64.selftest=kfault-in-program", work), log)
+        long_mode(text)
+        ordered(text, "KOS64: self-test: kernel fault in the timer handler while a Ring 3 program runs",
+                "KOS64: kernel panic: kernel fault: #PF page fault (vector 14): page not present, read, Ring 0 at 0x0",
+                "(a Ring 3 program was running: not its fault, the kernel stops)", HALTED)
+        assert "KOS64: user fault:" not in text, "a kernel fault went down the user route"
+        panic_block(text)
+        print("kernel fault while a Ring 3 program runs: kernel panic, not the user route: PASS", flush=True)
+
+        text = boot(make_iso(kernel, "kos64.selftest=nmi-in-probe", work), log)
+        long_mode(text)
+        ordered(text, "KOS64: self-test: NMI vector with an armed probe",
+                "KOS64: kernel panic: fatal: NMI (vector 2)", HALTED)
+        assert READY not in text and "fatal probe resumed" not in text
+        panic_block(text)
+        print("NMI vector with armed probe: fatal, never resumed: PASS", flush=True)
 
         text = boot(plain, log, cpu="qemu64,+smep,+smap")
         long_mode(text)

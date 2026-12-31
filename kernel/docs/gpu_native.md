@@ -831,7 +831,11 @@ operation and serialize domain changes, submissions and address use.
 The host-only channel composition also binds retained queue permits to
 the domain incarnation and revalidates the buffers. Queued stale work is
 denied before submission. Running stale work aborts, never reports a
-successful fence, and retains memory until a positive stop.
+successful fence, and retains memory until positive quiescence. The
+queue revalidates the permit also after a matching completion, so a
+domain change discovered inside Poll cannot publish success. A positive
+completion still proves quiescence and safely permits releasing the
+retained reference; quarantined leases remain charged until safe removal.
 
 Host ASan/UBSan tests cover zero incarnation, replacement before allocation,
 after pin, after map and during synchronization, old-epoch removal,

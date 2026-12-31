@@ -37,7 +37,7 @@ extern char kos_text_start[], kos_text_end[], kos_rodata_start[], kos_rodata_end
 struct kos64_fault { u64 vector, error, cr2, rip, cs; };
 extern kos64_fault kos64_last_fault;
 int kos64_probe(void (*fn)(void*), void* arg);
-void kos64_enter_user(u64 rip, u64 rsp, u64 rdi, u64 rsi);
+void kos64_enter_user(u64 rip, u64 rsp, u64 rdi, u64 rsi, u64 rflags);
 void kos64_call_on_stack(u64 top, void (*fn)(void*), void* arg);
 extern char kos64_user_blob[], kos64_user_blob_end[], kos64_user_read[], kos64_user_write[], kos64_user_jump[];
 void kos64_idt_ist(int vector, int ist);
@@ -230,9 +230,11 @@ alignas(16) Tss g_tss;
 alignas(16) u64 g_gdt[7];
 struct __attribute__((packed)) DescPtr { u16 limit; u64 base; };
 
-void LoadGdt(u64 rsp0, u64 ist1) {
+// ist[n-1]: IST n. 1 #PF (a kernel stack overflow hits a guard), 2 #DF,
+// 3 NMI, 4 #MC: each on a stack of its own, whatever stack was in use.
+void LoadGdt(u64 rsp0, const u64 (&ist)[4]) {
     g_tss.rsp[0] = rsp0;
-    g_tss.ist[0] = ist1;
+    for (int i = 0; i < 4; ++i) g_tss.ist[i] = ist[i];
     g_tss.iomap = sizeof(Tss);   // no I/O bitmap: Ring 3 has no port access
     g_gdt[0] = 0;
     g_gdt[1] = 0x00AF9A000000FFFFull;   // 0x08 kernel code 64
@@ -253,8 +255,10 @@ void LoadGdt(u64 rsp0, u64 ist1) {
         "movw %%ax, %%ds\n movw %%ax, %%es\n movw %%ax, %%ss\n"
         "movw $0x28, %%ax\n ltr %%ax\n"
         : : "m"(p) : "rax", "memory");
-    kos64_idt_ist(14, 1);   // #PF: a kernel stack overflow hits a guard
-    kos64_idt_ist(8, 1);    // #DF
+    kos64_idt_ist(14, 1);
+    kos64_idt_ist(8, 2);
+    kos64_idt_ist(2, 3);
+    kos64_idt_ist(18, 4);
 }
 
 // ---- probes
@@ -323,27 +327,55 @@ constexpr u64 kUserCode = 0x400000, kUserData = 0x600000, kUserStack = 0x7FF000;
 struct UserTry { u64 entry, target; };
 void RunUser(void* p) {
     const UserTry* t = static_cast<const UserTry*>(p);
-    kos64_enter_user(t->entry, kUserStack + vm::kPage - 16, t->target, kUserData);
+    kos64_enter_user(t->entry, kUserStack + vm::kPage - 16, t->target, kUserData, 0x2);
 }
 
-void UserProbes(u64 kernel_root) {
+// One program at a time (the probes here, the interrupt test of #384)
+alignas(16) u8 g_user_mem[sizeof(vm::Space)];
+vm::Space* g_user;
+u64 g_user_frames_before;
+
+}  // namespace
+
+// A program's space: the probe code (traps.S) at kUserCode (RX), a data page
+// (RW) and a stack page, the kernel half shared. Null on failure.
+extern "C" volatile u64* kos64_user_create(u64* root) {
     FramePool& pool = *g_pool;
-    const u64 before = pool.in_use;
-    alignas(16) u8 mem[sizeof(vm::Space)];
-    vm::Space& u = *new (mem) vm::Space(pool, pool, g_feat);
-    bool ok = Check("user space", u.Create());
+    g_user_frames_before = pool.in_use;
+    g_user = new (g_user_mem) vm::Space(pool, pool, g_feat);
+    bool ok = Check("user space", g_user->Create());
     if (ok) {
-        ok = Check("share kernel half", u.ShareKernelHalf(*g_kernel)) &&
-             Check("user code", u.MapFresh(kUserCode, vm::kPage, vm::kRead | vm::kExec | vm::kUser)) &&
-             Check("user data", u.MapFresh(kUserData, vm::kPage, vm::kRead | vm::kWrite | vm::kUser)) &&
-             Check("user stack", u.MapFresh(kUserStack, vm::kPage, vm::kRead | vm::kWrite | vm::kUser));
+        ok = Check("share kernel half", g_user->ShareKernelHalf(*g_kernel)) &&
+             Check("user code", g_user->MapFresh(kUserCode, vm::kPage, vm::kRead | vm::kExec | vm::kUser)) &&
+             Check("user data", g_user->MapFresh(kUserData, vm::kPage, vm::kRead | vm::kWrite | vm::kUser)) &&
+             Check("user stack", g_user->MapFresh(kUserStack, vm::kPage, vm::kRead | vm::kWrite | vm::kUser));
     }
-    if (!ok) { u.Destroy(); ++g_failed; return; }
+    if (!ok) { g_user->Destroy(); return nullptr; }
     // The program's code, written through the direct map (never through
     // its user address: SMAP would rightly refuse that)
-    u8* code = reinterpret_cast<u8*>(vm::kDirectMap + u.Query(kUserCode).pa);
+    u8* code = reinterpret_cast<u8*>(vm::kDirectMap + g_user->Query(kUserCode).pa);
     for (const char* s = kos64_user_blob; s < kos64_user_blob_end; ++s) *code++ = u8(*s);
-    volatile u64* counter = reinterpret_cast<volatile u64*>(vm::kDirectMap + u.Query(kUserData).pa);
+    *root = g_user->Root();
+    return reinterpret_cast<volatile u64*>(vm::kDirectMap + g_user->Query(kUserData).pa);
+}
+// The program's address of a probe entry (kos64_user_read...)
+extern "C" u64 kos64_user_entry(const char* entry) { return kUserCode + u64(entry - kos64_user_blob); }
+extern "C" u64 kos64_user_data(void) { return kUserData; }
+extern "C" u64 kos64_user_stack_top(void) { return kUserStack + vm::kPage - 16; }
+// Frees the program's space; true when every frame came back.
+extern "C" int kos64_user_destroy(void) {
+    g_user->Destroy();
+    return g_pool->in_use == g_user_frames_before;
+}
+extern "C" u64 kos64_lapic_va(void) { return g_lapic; }
+
+namespace {
+
+void UserProbes(u64 kernel_root) {
+    u64 root = 0;
+    volatile u64* counter = kos64_user_create(&root);
+    if (!counter) { ++g_failed; return; }
+    vm::Space& u = *g_user;
     const vm::Space::Report rep = u.Audit(Attributed, nullptr);
     puts("KOS64: vm: user space: ");
     dec(rep.user_pages);
@@ -352,9 +384,9 @@ void UserProbes(u64 kernel_root) {
     puts(" violations\n");
     if (rep.bad) ++g_failed;
 
-    auto at = [](const char* entry) { return kUserCode + u64(entry - kos64_user_blob); };
-    const u64 rd = at(kos64_user_read), wr = at(kos64_user_write), jmp = at(kos64_user_jump);
-    set_cr3(u.Root());
+    const u64 rd = kos64_user_entry(kos64_user_read), wr = kos64_user_entry(kos64_user_write),
+              jmp = kos64_user_entry(kos64_user_jump);
+    set_cr3(root);
     UserTry t{rd, u64(kos_text_start)};
     Expect("Ring 3 reads kernel text", RunUser, &t, 14, 0x5, u64(kos_text_start), 3);
     t = UserTry{rd, 0};
@@ -399,11 +431,11 @@ void UserProbes(u64 kernel_root) {
     }
     set_cr3(kernel_root);
 
-    u.Destroy();
+    const bool clean = kos64_user_destroy();
     puts("KOS64: vm: user space destroyed: frames in use ");
-    dec(pool.in_use);
-    puts(pool.in_use == before ? ", as before it: no leaks\n" : ", not as before it: leaked\n");
-    if (pool.in_use != before) ++g_failed;
+    dec(g_pool->in_use);
+    puts(clean ? ", as before it: no leaks\n" : ", not as before it: leaked\n");
+    if (!clean) ++g_failed;
 }
 
 void Probes(u64 kernel_root) {
@@ -500,15 +532,22 @@ extern "C" void kos64_vm_start(const char* cmdline) {
     if (!Check("kernel space", g_kernel->Create()) || !MapImage() || !MapDirect() || !MapDevices()) return;
 
     vm::StackArea stacks(*g_kernel);
-    u64 ist_guard = 0, entry_guard = 0;
-    const u64 top = stacks.Alloc(8, &g_guard), ist1 = stacks.Alloc(4, &ist_guard), rsp0 = stacks.Alloc(4, &entry_guard);
-    if (!top || !ist1 || !rsp0) { Check("kernel stacks", vm::Error::NoMemory); return; }
+    const u64 top = stacks.Alloc(8, &g_guard), rsp0 = stacks.Alloc(4);
+    const u64 ist[4] = {stacks.Alloc(4), stacks.Alloc(4), stacks.Alloc(2), stacks.Alloc(2)};
+    const u64 ist1 = ist[0];
+    if (!top || !rsp0 || !ist[0] || !ist[1] || !ist[2] || !ist[3]) { Check("kernel stacks", vm::Error::NoMemory); return; }
     puts("KOS64: vm: stacks above guard pages: kernel ");
     hex(top);
     puts(" (guard ");
     hex(g_guard);
     puts("), IST1 ");
     hex(ist1);
+    puts(", IST2-4 (#DF, NMI, #MC) ");
+    hex(ist[1]);
+    puts(" ");
+    hex(ist[2]);
+    puts(" ");
+    hex(ist[3]);
     puts(", Ring 0 entry ");
     hex(rsp0);
     puts("\n");
@@ -541,7 +580,7 @@ extern "C" void kos64_vm_start(const char* cmdline) {
     if (g_feat.smep) flags |= 1ull << 20;
     if (g_feat.smap) flags |= 1ull << 21;
     set_cr4(flags);
-    LoadGdt(rsp0, ist1);
+    LoadGdt(rsp0, ist);
     puts("KOS64: vm: address space loaded: CR3 ");
     hex(g_kernel->Root());
     puts(" (boot tables at ");

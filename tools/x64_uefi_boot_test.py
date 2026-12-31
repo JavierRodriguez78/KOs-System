@@ -123,6 +123,12 @@ def uefi_boot(text: str) -> str:
             f"kernel {alias} physical alias was not tested\n{text[-1500:]}"
     probes = re.search(r"KOS64: vm: all (\d+) probes passed", text)
     assert probes, f"vm probes did not all pass\n{text[-1500:]}"
+    # #384: both clocks, and a Ring 3 program ended by the user-fault route
+    assert re.search(r"local APIC timer (4[5-9]|5[0-5]) ticks: agree", text), f"clocks\n{text[-1500:]}"
+    ordered(text, "(Ring 3): program terminated, the kernel goes on",
+            "KOS64: user program: 10 timer interrupts taken in Ring 3",
+            "KOS64: user program ended by its fault: space destroyed, every frame back",
+            "KOS64: timer: still advancing after the program")
     return (f"{info.group(2)} MiB usable, EFI map {fw.group(2)} descriptors, "
             f"framebuffer {fb.group(2)}x{fb.group(3)} drawn, {probes.group(1)} vm probes")
 
@@ -163,9 +169,17 @@ def main() -> int:
 
         text = boot(build_image(kernel, grub_dir, cfg, "kos64.selftest=ud2", work / "ud.img"), log, ovmf)
         uefi_boot(text)
-        ordered(text, "KOS64: self-test: invalid opcode", "KOS64: exception 6 (#UD invalid opcode)", HALTED)
+        ordered(text, "KOS64: self-test: invalid opcode",
+                "KOS64: kernel panic: kernel fault: #UD invalid opcode (vector 6)", HALTED)
         assert READY not in text, "the kernel went on after #UD"
         print("#UD under UEFI: diagnosed and halted: PASS", flush=True)
+
+        text = boot(build_image(kernel, grub_dir, cfg, "kos64.selftest=nmi-in-probe", work / "nmi.img"), log, ovmf)
+        uefi_boot(text)
+        ordered(text, "KOS64: self-test: NMI vector with an armed probe",
+                "KOS64: kernel panic: fatal: NMI (vector 2)", HALTED)
+        assert READY not in text and "fatal probe resumed" not in text
+        print("NMI vector with armed probe under UEFI: fatal, never resumed: PASS", flush=True)
 
         text = boot(img, log, None, limit=15, expect_end=False)
         assert STAGE32 not in text and "KOS64" not in text, f"the disk booted under SeaBIOS:\n{text[-600:]}"
