@@ -95,7 +95,11 @@ int main(int argc,char** argv) {
             # missing/inaccessible table is not absence of IOMMU hardware.
             assert "IOMMU firmware:" in report and "DMA disabled (not isolation authority)" in report,report
             assert "ACPI definitions:" in report and "AML not executed" in report,report
+            assert re.search(r"PCI static roots: (unavailable|unsupported|invalid|ambiguous); roots=0; not authority",report),report
             if self.mode!="foreign":
+                assert re.search(r"gpuinfo: PCI static roots=(unavailable|unsupported|invalid|ambiguous) roots=0; not authority",report),report
+                rows=re.findall(r"gpuinfo: PCI root cross-check memory=(\d+) root-unknown=(\d+) extent-unknown=(\d+) denied=(\d+) consistent=(\d+); not authority",report)
+                assert rows and all(int(total)==int(unknown) and int(extent)==int(denied)==int(consistent)==0 for total,unknown,extent,denied,consistent in rows),report
                 assert re.search(r"gpuinfo: ACPI definitions=[^\n]+ FADT=\d+ DSDT-bytes=\d+ SSDT=\d+; AML not executed",report),report
                 assert re.search(r"gpuinfo: IOMMU [^\n]+ DMAR=\d+ IVRS=\d+; native DMA disabled",report),report
                 assert re.search(r"gpuinfo: IOMMU requester=[a-z-]+ RMRR=\d+ above4G=\d+; not authority",report),report

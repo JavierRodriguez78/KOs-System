@@ -150,26 +150,46 @@ inline State Block(Cursor c,Evidence& e) {
     }
     return State::Declared;
 }
-inline Evidence Failure(State s) { Evidence r{};r.state=s;return r; }
-inline Evidence Inspect(const defs::Snapshot& snapshot) {
-    if(!snapshot.complete)return Failure(State::Unavailable);
-    if(!snapshot.count||snapshot.count>defs::MaxBlocks||snapshot.used>defs::MaxDefinitionBytes)
-        return Failure(State::Invalid);
-    Evidence result{};
+inline void Reset(Evidence& e,State s=State::Unavailable) {
+    e.state=s;e.count=0;
+    for(auto& entry:e.entries)entry=Entry{};
+}
+inline const char* Name(State s) {
+    switch(s) {
+        case State::Unavailable:return "unavailable";
+        case State::Invalid:return "invalid";
+        case State::Unsupported:return "unsupported";
+        case State::Ambiguous:return "ambiguous";
+        case State::Declared:return "declared";
+    }
+    return "invalid";
+}
+// Caller supplies storage rather than putting an eight-root table on a
+// kernel stack. Clear all entries on entry and every failed parse.
+inline void InspectInto(const defs::Snapshot& snapshot,Evidence& result) {
+    Reset(result);
+    if(!snapshot.complete)return;
+    if(!snapshot.count||snapshot.count>defs::MaxBlocks||snapshot.used>defs::MaxDefinitionBytes) {
+        Reset(result,State::Invalid);return;
+    }
     uint32_t pos=0;
     for(unsigned i=0;i<snapshot.count;++i) {
         const auto& b=snapshot.blocks[i];
         if(b.offset!=pos||b.length<acpi::Header||b.length>acpi::MaxTable||
-           b.length>snapshot.used-pos||b.dsdt!=(i==0))return Failure(State::Invalid);
+           b.length>snapshot.used-pos||b.dsdt!=(i==0)) {Reset(result,State::Invalid);return;}
         const uint8_t* data=snapshot.bytes+pos;
         if(!acpi::Same(data,i?"SSDT":"DSDT",4)||acpi::U32(data+4)!=b.length||
-           !acpi::Sum0(data,b.length))return Failure(State::Invalid);
+           !acpi::Sum0(data,b.length)) {Reset(result,State::Invalid);return;}
         auto st=Block({data+acpi::Header,b.length-acpi::Header},result);
-        if(st!=State::Declared)return Failure(st);
+        if(st!=State::Declared) {Reset(result,st);return;}
         pos+=b.length;
     }
-    if(pos!=snapshot.used)return Failure(State::Invalid);
-    if(!result.count)return Failure(State::Unsupported);
-    result.state=State::Declared;return result;
+    if(pos!=snapshot.used){Reset(result,State::Invalid);return;}
+    if(!result.count){Reset(result,State::Unsupported);return;}
+    result.state=State::Declared;
+}
+// Host convenience; runtime uses caller-owned storage above.
+inline Evidence Inspect(const defs::Snapshot& snapshot) {
+    Evidence result{};InspectInto(snapshot,result);return result;
 }
 }
