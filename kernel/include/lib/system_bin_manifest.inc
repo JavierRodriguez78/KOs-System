@@ -54,3 +54,4 @@ KOS_SYSTEM_BIN("passwd", "/bin/passwd.uelf", "", "", 1, AccountAdmin, Passwd, Al
 KOS_SYSTEM_BIN("su", "/bin/su.uelf", "", "", 1, SessionControl, Su, AlwaysEnabled)
 KOS_SYSTEM_BIN("logout", "/bin/logout.uelf", "", "", 1, SessionControl, Logout, AlwaysEnabled)
 KOS_SYSTEM_BIN("ls", "/bin/ls.uelf", "dir", "", 1, DirectoryRead, Ls, AlwaysEnabled)
+KOS_SYSTEM_BIN("logs", "/bin/logs.uelf", "", "", 1, LogRead, Logs, AlwaysEnabled)

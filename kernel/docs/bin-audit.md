@@ -1,8 +1,8 @@
 # BIN migration audit (#438)
 
 Baseline 67fc264: 55 names without a dedicated executable and 37 packaged legacy apps.
-Normal/Docker: 51 verified ELF32/i386 system images, 34 historical ELF files; 50 verified images
-when the portcheck profile is disabled. ipinfo is a later addition, not one of the original 55.
+Normal/Docker: 52 verified ELF32/i386 system images, 34 historical ELF files; 51 verified images
+when the portcheck profile is disabled. ipinfo and logs are later additions, not among the original 55.
 The following is a reproducible classification and test contract, not a claim that every
 functional suite has passed in the current hosted run. The merge gate must pass separately.
 

@@ -1336,8 +1336,13 @@ add_custom_command(OUTPUT "${KOS_PRESENT_LOGO}"
     DEPENDS "${KOS_INCLUDE_DIR}/common/logo.h" "${KOS_ROOT_DIR}/../tools/presentation_logo.py"
     VERBATIM)
 add_custom_target(presentation-logo DEPENDS "${KOS_PRESENT_LOGO}")
-foreach(demo IN ITEMS gfxinfo logo logo32 gfxinit gfxclear cursor mousedbg mousespace pipes mkpipe rmpipe mqueues mkmq rmmq mqsend mqrecv whoami adduser passwd su logout ls)
+foreach(demo IN ITEMS gfxinfo logo logo32 gfxinit gfxclear cursor mousedbg mousespace pipes mkpipe rmpipe mqueues mkmq rmmq mqsend mqrecv whoami adduser passwd su logout ls logs)
     add_library(${demo}_isolated OBJECT ${KOS_ROOT_DIR}/user/${demo}.c)
+    if(demo STREQUAL "logs")
+        # The log viewer: entries and filters, its window/panel, the window's font
+        target_sources(${demo}_isolated PRIVATE ${KOS_ROOT_DIR}/user/logs_view.c
+            ${KOS_ROOT_DIR}/user/logs_screen.c ${KOS_SRC_DIR}/graphics/font8x8_basic.cpp)
+    endif()
     target_include_directories(${demo}_isolated PRIVATE ${KOS_INCLUDE_DIR} ${CMAKE_CURRENT_BINARY_DIR})
     target_compile_options(${demo}_isolated PRIVATE ${KOS_GFX_DEMO_CFLAGS} -Wall -Wextra -Werror)
     target_compile_definitions(${demo}_isolated PRIVATE main=kos_demo_main)
@@ -2462,6 +2467,15 @@ add_custom_target(ring3-whoami-test
 add_custom_target(hwinfo-smbios-test
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/hwinfo_smbios_test.py" "${ISO_OUT}"
     DEPENDS iso USES_TERMINAL VERBATIM)
+
+# logs: the system log in its own window (graphical) and a kcurses panel (text)
+add_custom_target(ring3-logs-view-test
+    COMMAND ${KOS_HOST_COMPILE} "${CMAKE_C_COMPILER}" -std=c11 -Wall -Wextra -Werror -I "${KOS_ROOT_DIR}/user"
+            "${KOS_ROOT_DIR}/../tools/tests/logs_view_test.c" "${KOS_ROOT_DIR}/user/logs_view.c"
+            -o "${CMAKE_CURRENT_BINARY_DIR}/logs-view-test"
+    COMMAND "${CMAKE_CURRENT_BINARY_DIR}/logs-view-test"
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/logs_view_qemu_test.py" "${ISO_OUT}" "${KOS_SEED}"
+    DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 
 add_custom_target(ring3-sshd-catalog-test
     COMMAND python3 "${KOS_ROOT_DIR}/../tools/ring3_runuser_test.py" "${ISO_OUT}" "${KOS_SEED}"

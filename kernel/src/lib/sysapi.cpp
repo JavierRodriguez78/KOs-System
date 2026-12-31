@@ -876,6 +876,7 @@ extern "C" const uint8_t kos_gfxinit_user_begin[], kos_gfxinit_user_end[], kos_g
 extern "C" const uint8_t kos_gpuinfo_user_begin[], kos_gpuinfo_user_end[], kos_gputri_user_begin[], kos_gputri_user_end[], kos_gpuscene_user_begin[], kos_gpuscene_user_end[], kos_gpucompute_user_begin[], kos_gpucompute_user_end[];
 
 extern "C" const uint8_t kos_ls_user_begin[], kos_ls_user_end[];
+extern "C" const uint8_t kos_logs_user_begin[], kos_logs_user_end[];
 extern "C" const uint8_t kos_whoami_user_begin[], kos_whoami_user_end[], kos_adduser_user_begin[], kos_adduser_user_end[], kos_passwd_user_begin[], kos_passwd_user_end[], kos_su_user_begin[], kos_su_user_end[], kos_logout_user_begin[], kos_logout_user_end[];
 extern "C" const uint8_t kos_pipes_user_begin[], kos_pipes_user_end[], kos_mkpipe_user_begin[], kos_mkpipe_user_end[], kos_rmpipe_user_begin[], kos_rmpipe_user_end[];
 extern "C" const uint8_t kos_mqueues_user_begin[], kos_mqueues_user_end[], kos_mkmq_user_begin[], kos_mkmq_user_end[], kos_rmmq_user_begin[], kos_rmmq_user_end[];
@@ -986,6 +987,7 @@ static char read_system_image(const kos::lib::system_bin::Entry& entry,
         case bin::Image::Mqsend: reference = kos_mqsend_user_begin; end = kos_mqsend_user_end; break;
         case bin::Image::Mqrecv: reference = kos_mqrecv_user_begin; end = kos_mqrecv_user_end; break;
         case bin::Image::Ls: reference = kos_ls_user_begin; end = kos_ls_user_end; break;
+        case bin::Image::Logs: reference = kos_logs_user_begin; end = kos_logs_user_end; break;
         case bin::Image::Whoami: reference = kos_whoami_user_begin; end = kos_whoami_user_end; break;
         case bin::Image::Adduser: reference = kos_adduser_user_begin; end = kos_adduser_user_end; break;
         case bin::Image::Passwd: reference = kos_passwd_user_begin; end = kos_passwd_user_end; break;
@@ -1281,6 +1283,17 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     const bool embedded_applet = bundled && !system_bin;
     const bool directory_read = system_bin && system_bin->image == kos::lib::system_bin::Image::Ls &&
         system_bin->capability == kos::lib::system_bin::Capability::DirectoryRead;
+    // logs (kernel/docs/logs.md): reads /var/log as root. Its window or
+    // kcurses panel stays until the user closes it; --text, --summary,
+    // --help and captured output print and keep the time limit.
+    const bool log_read = system_bin && system_bin->image == kos::lib::system_bin::Image::Logs &&
+        system_bin->capability == kos::lib::system_bin::Capability::LogRead;
+    bool log_plain = false;
+    for (int32_t i = 1; log_read && i < argc; ++i)
+        if (kos::lib::String::strcmp(argv[i], "--text") == 0 || kos::lib::String::strcmp(argv[i], "--summary") == 0 ||
+            kos::lib::String::strcmp(argv[i], "-s") == 0 || kos::lib::String::strcmp(argv[i], "-h") == 0 ||
+            kos::lib::String::strcmp(argv[i], "--help") == 0) log_plain = true;
+    const bool log_view = log_read && !log_plain && foreground && !out && !capacity;
     context.grant_admin_file_read = embedded_applet && user->uid == 0 && is_read_applet(argv[0]);
     if (!normalize_abs_path(cwd, "/", context.cwd, sizeof(context.cwd)))
         return failure("Ring 3: working directory does not fit\n");
@@ -1328,16 +1341,17 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     // Only the foreground shell lends its terminal to a user program.
     // IDE builds and callers capturing output retain their non-interactive ABI.
     const bool interactive = foreground && !build && (!bundled || curses || hdatone || mqrecv || account_admin || (help && argc == 1) || (media_app && media_app->keyboard)) && !(out && capacity);
-    context.stream_stdout = interactive || (bundled && (media_app || hdatone || mqrecv || account_admin || browser || help || directory_read || is_file_applet(argv[0]) || monitor || ping || trace || ipinfo || portcheck || cpustat || cpumodel || cpuadmin || gpuinfo || private_graphics || gpucompute ||
+    context.stream_stdout = interactive || (bundled && (media_app || hdatone || mqrecv || account_admin || browser || help || directory_read || log_read || is_file_applet(argv[0]) || monitor || ping || trace || ipinfo || portcheck || cpustat || cpumodel || cpuadmin || gpuinfo || private_graphics || gpucompute ||
         kos::lib::String::strcmp(argv[0], "lshw") == 0 ||
         kos::lib::String::strcmp(argv[0], "hardware_info_app") == 0));
-    context.grant_stdin = (interactive && !curses && !help) || ((monitor || ping || trace || portcheck || ipinfo) && !(out && capacity));
+    context.grant_stdin = (interactive && !curses && !help) || ((monitor || ping || trace || portcheck || ipinfo) && !(out && capacity)) || log_view;
     context.grant_mq_escape = mqrecv && context.grant_stdin;
 #ifndef KOS_BUILD_APPS
     // Desktop launchers queue the installed applet into a dedicated shell.
     // Captured output and unattached GUI contexts cannot draw a panel.
     // ipinfo's report panel (a text console); on the desktop it opens a window
-    context.grant_top_panel = (monitor || ((portcheck || ipinfo) && !kos::gfx::IsAvailable())) &&
+    // logs: the same panel in a text console, a window on the desktop
+    context.grant_top_panel = (monitor || ((portcheck || ipinfo || log_view) && !kos::gfx::IsAvailable())) &&
         context.grant_stdin && (context.terminal >= 0 || (foreground && !kos::gfx::IsAvailable()));
 #endif
     char path[KOS_SC_CWD_CAPACITY];
@@ -1421,6 +1435,8 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     // Same root-only read policy as the former embedded ls. Only the verified
     // directory listing image gets this read-only grant.
     if (directory_read && user->uid == 0) context.grant_admin_file_read = true;
+    // The system log is root's to read, as with cat; only this verified image
+    if (log_read && user->uid == 0) context.grant_admin_file_read = true;
 
     // Same root-only read policy as cat; the image has already been verified.
     if (cpumodel && user->uid == 0 && argc == 3 && kos::lib::String::strcmp(argv[1], "file") == 0)
@@ -1745,7 +1761,7 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     // A build may take a while (a big program in QEMU); a program of the
     // user runs until it ends, its window closes or Ctrl+C in its terminal
     // stops it. Bundled applets keep their limits.
-    const uint32_t limit = mqrecv ? 3500u : hdatone ? 7000u : gpucompute ? 6000u : cpumodel ? 9000u : cpustat ? (cpu_options_ok && cpu_options.mode == KOS_CPUSTAT_STREAM ? cpu_options.value*100u+1000u : 9000u) : sleeping ? (KOS_SLEEP_MAX_MS / 10u + 500u) : build ? 100u * 300u : (!bundled || interactive || media_app || browser || private_graphics || (portcheck && foreground && !out && !capacity) || ipinfo_view || context.grant_top_panel) ? 0x7FFFFFFFu : monitor ? 3400u : trace ? 4600u : 1800u;
+    const uint32_t limit = mqrecv ? 3500u : hdatone ? 7000u : gpucompute ? 6000u : cpumodel ? 9000u : cpustat ? (cpu_options_ok && cpu_options.mode == KOS_CPUSTAT_STREAM ? cpu_options.value*100u+1000u : 9000u) : sleeping ? (KOS_SLEEP_MAX_MS / 10u + 500u) : build ? 100u * 300u : (!bundled || interactive || media_app || browser || private_graphics || (portcheck && foreground && !out && !capacity) || ipinfo_view || log_view || context.grant_top_panel) ? 0x7FFFFFFFu : monitor ? 3400u : trace ? 4600u : 1800u;
     struct SecretRequest {
         kos_account_request_t value{};
         ~SecretRequest(){kos_account_wipe(&value,sizeof(value));}
@@ -2164,7 +2180,7 @@ int32_t kos::sys::RunIsolatedCommand(int32_t argc, const int8_t* const* argv,
                 installed.entry->capability != bin::Capability::ProcessControl &&
                 installed.entry->image != bin::Image::Sleep && installed.entry->image != bin::Image::Yield &&
                 installed.entry->image != bin::Image::Netstats && installed.entry->image != bin::Image::Rxsnap &&
-                installed.entry->image != bin::Image::Cpustat && installed.entry->image != bin::Image::Cpuload && installed.entry->image != bin::Image::Cpumodel && installed.entry->capability != bin::Capability::CpuAdmin && installed.entry->image != bin::Image::Gpuinfo && installed.entry->image != bin::Image::Gputri && installed.entry->image != bin::Image::Gpuscene && installed.entry->image != bin::Image::Gpucompute && installed.entry->image != bin::Image::Gfxinfo && installed.entry->image != bin::Image::Logo && installed.entry->image != bin::Image::LogoWindow && installed.entry->image != bin::Image::Gfxinit && installed.entry->image != bin::Image::Gfxclear && installed.entry->image != bin::Image::Cursor && installed.entry->image != bin::Image::Mousedbg && installed.entry->image != bin::Image::Mousespace && installed.entry->image != bin::Image::HdaInfo && installed.entry->image != bin::Image::HdaTone && installed.entry->image != bin::Image::Pipes && installed.entry->image != bin::Image::Mkpipe && installed.entry->image != bin::Image::Rmpipe && installed.entry->image != bin::Image::Mqueues && installed.entry->image != bin::Image::Mkmq && installed.entry->image != bin::Image::Rmmq && installed.entry->image != bin::Image::Mqsend && installed.entry->image != bin::Image::Mqrecv && installed.entry->image != bin::Image::Whoami && installed.entry->image != bin::Image::Ls && installed.entry->capability != bin::Capability::AccountAdmin && installed.entry->capability != bin::Capability::SessionControl)) {
+                installed.entry->image != bin::Image::Cpustat && installed.entry->image != bin::Image::Cpuload && installed.entry->image != bin::Image::Cpumodel && installed.entry->capability != bin::Capability::CpuAdmin && installed.entry->image != bin::Image::Gpuinfo && installed.entry->image != bin::Image::Gputri && installed.entry->image != bin::Image::Gpuscene && installed.entry->image != bin::Image::Gpucompute && installed.entry->image != bin::Image::Gfxinfo && installed.entry->image != bin::Image::Logo && installed.entry->image != bin::Image::LogoWindow && installed.entry->image != bin::Image::Gfxinit && installed.entry->image != bin::Image::Gfxclear && installed.entry->image != bin::Image::Cursor && installed.entry->image != bin::Image::Mousedbg && installed.entry->image != bin::Image::Mousespace && installed.entry->image != bin::Image::HdaInfo && installed.entry->image != bin::Image::HdaTone && installed.entry->image != bin::Image::Pipes && installed.entry->image != bin::Image::Mkpipe && installed.entry->image != bin::Image::Rmpipe && installed.entry->image != bin::Image::Mqueues && installed.entry->image != bin::Image::Mkmq && installed.entry->image != bin::Image::Rmmq && installed.entry->image != bin::Image::Mqsend && installed.entry->image != bin::Image::Mqrecv && installed.entry->image != bin::Image::Whoami && installed.entry->image != bin::Image::Ls && installed.entry->image != bin::Image::Logs && installed.entry->capability != bin::Capability::AccountAdmin && installed.entry->capability != bin::Capability::SessionControl)) {
             constexpr char msg[] = "System /bin: ambiguous or unavailable protected command\n";
             if (code) *code = 1;
             if (out && capacity) {
