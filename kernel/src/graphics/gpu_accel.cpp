@@ -8,6 +8,7 @@
 #include <drivers/gpu/native_pci.hpp>
 #include <drivers/gpu/native_pci_ea.hpp>
 #include <drivers/gpu/native_pci_conflicts.hpp>
+#include <drivers/gpu/native_root_check.hpp>
 #include <drivers/gpu/native_iommu_store.hpp>
 #include <drivers/gpu/native_iommu_requester.hpp>
 #include <drivers/gpu/native_iommu_amd_requester.hpp>
@@ -30,6 +31,7 @@ namespace native = kos::drivers::gpu::native_pci;
 namespace iommu_fw = kos::drivers::gpu::iommu_firmware;
 namespace iommu_amd = kos::drivers::gpu::iommu_firmware;
 namespace mcfg = kos::drivers::gpu::native_mcfg;
+namespace root_check = kos::drivers::gpu::native_root_check;
 native::BridgeTable g_bridges{};
 native::EndpointTable g_endpoints{};
 constexpr unsigned kDisplayLimit=8;
@@ -39,6 +41,7 @@ native::EaEvidence g_ea[kDisplayLimit]{};
 struct BridgeEvidence { native::RouteState route; uint8_t depth; const char* bar0; };
 BridgeEvidence g_bridge_evidence[kDisplayLimit]{};
 native::ConflictEvidence g_conflicts[kDisplayLimit]{};
+root_check::Summary g_root_checks[kDisplayLimit]{};
 iommu_fw::RequesterEvidence g_requester[kDisplayLimit]{};
 iommu_amd::AmdRequesterEvidence g_amd_requester[kDisplayLimit]{};
 unsigned g_inventory_count=0;
@@ -158,6 +161,9 @@ void ProbePCI() {
             forwarding=native::ForwardDescription(g_bridges.Forward(d.bus,bar0.base&~uint64_t(4095),4096,bar0.prefetchable));
         g_bridge_evidence[n]={route.state,route.depth,forwarding};
         g_conflicts[n]=g_endpoints.Inspect(d,g_ea[n]);
+        g_root_checks[n]=root_check::Inspect(iommu_fw::StaticRootInformation(),g_bridges,d,
+            g_ea[n],g_conflicts[n],iommu_fw::McfgInformation(),kos::memory::PMM::FirmwareMapAvailable(),
+            [](uint64_t base,uint64_t size){return kos::memory::PMM::FirmwareRamOverlap(base,size);});
         g_requester[n]=iommu_fw::Requester(iommu_fw::Information(),iommu_fw::IntelSnapshot(),g_bridges,d);
         g_amd_requester[n]=iommu_amd::AmdRequester(iommu_amd::Information(),iommu_amd::AmdSnapshot(),g_bridges,d);
     }
@@ -207,6 +213,10 @@ void DescribePciInventory(void (*sink)(void*,const char*),void* ctx) {
         kos::drivers::gpu::native_acpi_def::DefinitionState(defs.state),unsigned(defs.fadt),
         unsigned(defs.dsdt_bytes),unsigned(defs.ssdt_count));
     sink(ctx,line);
+    const auto& roots=iommu_fw::StaticRootInformation();
+    kos::sys::snprintf(line,sizeof line,"gpuinfo: PCI static roots=%s roots=%u; not authority",
+        kos::drivers::gpu::native_static_root::Name(roots.state),roots.count);
+    sink(ctx,line);
     for(unsigned n=0;n<g_inventory_count;++n) {
         const auto& d=g_inventory[n];
         kos::sys::snprintf(line,sizeof line,"gpuinfo: pci %x:%x.%u id=%x:%x subsystem=%x:%x rev=%x",
@@ -218,6 +228,11 @@ void DescribePciInventory(void (*sink)(void*,const char*),void* ctx) {
             "gpuinfo: PCI BAR conflicts peers=%u pairs=%u same-page=%u EA-hit=%u unknown=%u other-headers=%u type0=%s; not authority",
             collision.peer_functions,collision.compared,collision.same_page,collision.ea_hit,collision.unknown,
             g_endpoints.other_headers,collision.incomplete?"incomplete":"bounded");
+        sink(ctx,line);
+        const auto& root_status=g_root_checks[n];
+        kos::sys::snprintf(line,sizeof line,
+            "gpuinfo: PCI root cross-check memory=%u root-unknown=%u extent-unknown=%u denied=%u consistent=%u; not authority",
+            root_status.memory,root_status.root_unknown,root_status.extent_unknown,root_status.denied,root_status.consistent);
         sink(ctx,line);
         const auto& bridge=g_bridge_evidence[n];
         kos::sys::snprintf(line,sizeof line,

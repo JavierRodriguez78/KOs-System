@@ -14,6 +14,7 @@ IvrsSnapshot ivrs{};
 native_mcfg::Evidence mcfg{};
 native_acpi_def::Evidence definitions{};
 native_acpi_def::Snapshot definition_bytes{};
+native_static_root::Evidence static_roots{};
 uint8_t scratch[MaxTable];
 // Boot CPU only: never replace an existing mapping. The entire requested
 // copy must lie in an explicit ACPI reclaimable/NVS firmware region.
@@ -68,6 +69,7 @@ void Capture(const void* boot,uint32_t magic) {
             definitions=native_acpi_def::DiscoverDefinitions(reader,root,scratch,sizeof scratch,&definition_bytes);
         } else {result.state=State::Invalid;mcfg.state=State::Invalid;definitions.state=State::Invalid;}
     }
+    native_static_root::InspectInto(definition_bytes,static_roots);
     char line[180];
     kos::sys::snprintf(line,sizeof line,
         "IOMMU firmware: %s; DMAR units=%u IVRS units=%u; DMA disabled (not isolation authority)",
@@ -80,6 +82,10 @@ void Capture(const void* boot,uint32_t magic) {
         "ACPI definitions: %s; FADT=%u DSDT-bytes=%u SSDT=%u; AML not executed",
         native_acpi_def::DefinitionState(definitions.state),unsigned(definitions.fadt),
         unsigned(definitions.dsdt_bytes),unsigned(definitions.ssdt_count));
+    kos::console::Logger::Log(line);
+    kos::sys::snprintf(line,sizeof line,
+        "PCI static roots: %s; roots=%u; not authority",
+        native_static_root::Name(static_roots.state),static_roots.count);
     kos::console::Logger::Log(line);
 }
 const Result& Information() {return result;}
@@ -100,4 +106,5 @@ bool McfgBlocksMmio(uint64_t base,uint64_t size) {
 }
 const native_acpi_def::Evidence& DefinitionInformation() {return definitions;}
 const native_acpi_def::Snapshot& DefinitionSnapshot() {return definition_bytes;}
+const native_static_root::Evidence& StaticRootInformation() {return static_roots;}
 }
