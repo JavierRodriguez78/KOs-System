@@ -94,7 +94,9 @@ int main(int argc,char** argv) {
             # Boot capture and protected gpuinfo must agree on denial. A
             # missing/inaccessible table is not absence of IOMMU hardware.
             assert "IOMMU firmware:" in report and "DMA disabled (not isolation authority)" in report,report
+            assert "ACPI definitions:" in report and "AML not executed" in report,report
             if self.mode!="foreign":
+                assert re.search(r"gpuinfo: ACPI definitions=[^\n]+ FADT=\d+ DSDT-bytes=\d+ SSDT=\d+; AML not executed",report),report
                 assert re.search(r"gpuinfo: IOMMU [^\n]+ DMAR=\d+ IVRS=\d+; native DMA disabled",report),report
                 assert re.search(r"gpuinfo: IOMMU requester=[a-z-]+ RMRR=\d+ above4G=\d+; not authority",report),report
                 assert re.search(r"gpuinfo: AMD IVRS requester=[a-z-]+ IVMD=\d+ above4G=\d+ aliases-in=\d+; not authority",report),report

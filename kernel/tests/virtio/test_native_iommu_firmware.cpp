@@ -1,3 +1,4 @@
+#include <drivers/gpu/native_acpi_definitions.hpp>
 #include <drivers/gpu/native_iommu_firmware.hpp>
 #include <drivers/gpu/native_iommu_requester.hpp>
 #include "test_native_iommu_amd_requester.hpp"
@@ -129,6 +130,90 @@ void requester_tests() {
     result.state=State::Incomplete;assert(Requester(result,snap,bridges,d).state==RequesterState::Unavailable);
     std::puts("DMAR requester: endpoint, nested bridge, include-all precedence, RMRR, ambiguous/incomplete routing PASS");
 }
+
+namespace defs=kos::drivers::gpu::native_acpi_def;
+Memory definition_fixture(bool x,bool ext,unsigned ssdts=2) {
+    Memory m;
+    auto root=table(x?"XSDT":"RSDT",36+(1+ssdts)*(x?8:4));
+    const unsigned step=x?8:4;
+    auto fadt=table("FACP",ext?244:116);
+    if(ext) {
+        fadt[8]=3;
+        // An unusable legacy pointer MUST NOT be dereferenced when X_DSDT is set.
+        put(fadt,40,0xfed80000,4);
+        put(fadt,140,0x10000,8);
+    } else put(fadt,40,0x10000,4);
+    fix(fadt,9,fadt.size());
+    auto dsdt=table("DSDT",64);dsdt[8]=2;dsdt[40]=0x42;fix(dsdt,9,dsdt.size());
+    // Put SSDTs before and after the FADT to prove root order is retained
+    // but the DSDT is always the first block in the snapshot.
+    put(root,36+(ssdts?step:0),0x2000,step);
+    unsigned root_index=0;
+    for(unsigned i=0;i<ssdts;++i) {
+        if(i==1)++root_index;
+        const uint64_t address=0x20000+i*0x1000;
+        put(root,36+root_index++*step,address,step);
+        auto ssdt=table("SSDT",48);ssdt[40]=uint8_t(i+1);fix(ssdt,9,ssdt.size());
+        m.spans.push_back({address,ssdt});
+    }
+    fix(root,9,root.size());
+    m.spans.push_back({0x1000,root});m.spans.push_back({0x2000,fadt});
+    m.spans.push_back({0x10000,dsdt});
+    return m;
+}
+std::vector<uint8_t>& At(Memory& m,uint64_t address) {
+    for(auto& e:m.spans)if(e.addr==address)return e.data;
+    assert(false);return m.spans[0].data;
+}
+void definition_tests() {
+    uint8_t scratch[MaxTable];
+    defs::Snapshot snap{};
+    const auto x=ParseRsdp(rsdp(true).data(),36,true);
+    const auto old=ParseRsdp(rsdp(false).data(),20,false);
+    auto m=definition_fixture(true,true);
+    auto e=defs::DiscoverDefinitions(m,x,scratch,sizeof scratch,&snap);
+    assert(e.state==State::Advertised&&e.extended_pointer&&e.fadt&&e.dsdt_bytes==64&&e.ssdt_count==2&&e.ssdt_bytes==96);
+    assert(snap.complete&&snap.used==160&&snap.count==3);
+    assert(snap.blocks[0].dsdt&&snap.blocks[0].offset==0&&snap.blocks[0].length==64&&snap.bytes[40]==0x42);
+    assert(!snap.blocks[1].dsdt&&snap.blocks[1].offset==64&&snap.bytes[64+40]==1);
+    assert(!snap.blocks[2].dsdt&&snap.blocks[2].offset==112&&snap.bytes[112+40]==2);
+    m=definition_fixture(false,false,0);
+    e=defs::DiscoverDefinitions(m,old,scratch,sizeof scratch,&snap);
+    assert(e.state==State::Advertised&&!e.extended_pointer&&snap.complete&&snap.count==1&&snap.used==64);
+    auto denied=[&](State expected,Rsdp rp={State::Advertised,0x1000,true}) {
+        auto y=defs::DiscoverDefinitions(m,rp,scratch,sizeof scratch,&snap);
+        assert(y.state==expected&&!snap.complete&&!snap.count&&!snap.used);
+    };
+    m=fixture(true,false,false);denied(State::Absent);
+    m=definition_fixture(true,true);At(m,0x2000)[9]^=1;denied(State::Invalid);
+    m=definition_fixture(true,true);At(m,0x10000)[9]^=1;denied(State::Invalid);
+    m=definition_fixture(true,true);At(m,0x21000)[9]^=1;denied(State::Invalid);
+    m=definition_fixture(true,true);At(m,0x1000)[9]^=1;denied(State::Invalid);
+    m=definition_fixture(true,true);auto& root=At(m,0x1000);
+    put(root,36+16,0x2000,8);fix(root,9,root.size());denied(State::Invalid);
+    m=definition_fixture(true,true);auto& f=At(m,0x2000);
+    put(f,140,0x100000000ull,8);put(f,40,0x10000,4);fix(f,9,f.size());denied(State::Incomplete);
+    m=definition_fixture(true,true);put(At(m,0x2000),140,0x2000,8);fix(At(m,0x2000),9,At(m,0x2000).size());denied(State::Invalid);
+    m=definition_fixture(true,true);put(At(m,0x2000),140,0x1000,8);fix(At(m,0x2000),9,At(m,0x2000).size());denied(State::Invalid);
+    m=definition_fixture(true,true);put(At(m,0x2000),140,0x20000,8);fix(At(m,0x2000),9,At(m,0x2000).size());denied(State::Invalid);
+    m=definition_fixture(true,true);At(m,0x21000).resize(36);denied(State::Incomplete);
+    m=definition_fixture(true,true);At(m,0x10000).resize(36);denied(State::Incomplete);
+    m=definition_fixture(true,true);At(m,0x2000)=table("FACP",116);At(m,0x2000)[8]=3;fix(At(m,0x2000),9,116);denied(State::Invalid);
+    m=definition_fixture(true,true);At(m,0x2000)=table("FACP",44);denied(State::Invalid);
+    m=definition_fixture(true,true);At(m,0x10000)=table("APIC",64);denied(State::Invalid);
+    m=definition_fixture(true,true);At(m,0x20000)=table("DSDT",48);denied(State::Invalid);
+    m=definition_fixture(true,true);At(m,0x20000)=table("FACP",116);denied(State::Invalid);
+    m=definition_fixture(true,true,defs::MaxBlocks);denied(State::Incomplete);
+    // Capacity limit with nonoverlapping extents.
+    m=definition_fixture(true,true);
+    put(At(m,0x1000),36,0x30000,8);put(At(m,0x1000),52,0x50000,8);fix(At(m,0x1000),9,At(m,0x1000).size());
+    for(auto& v:m.spans)if(v.addr==0x20000){v.addr=0x30000;v.data=table("SSDT",MaxTable);}
+    else if(v.addr==0x21000){v.addr=0x50000;v.data=table("SSDT",MaxTable);}
+    denied(State::Incomplete);
+    m=definition_fixture(true,true);e=defs::DiscoverDefinitions(m,x,scratch,sizeof scratch,&snap);assert(snap.complete);
+    denied(State::Missing,{});denied(State::Invalid,{State::Invalid});
+    std::puts("ACPI definitions: FADT, DSDT/SSDT order, extended pointer, bounds, alias denial and all-or-nothing snapshot PASS (AML not executed)");
+}
 }
 int main(int argc,char** argv) {
     if(argc==4) {
@@ -142,7 +227,7 @@ int main(int argc,char** argv) {
         for(uint32_t count=0;;++count) {
             uint8_t entry[12];in.read(reinterpret_cast<char*>(entry),12);
             if(in.gcount()==0 && in.eof()) break;
-            assert(in && count<MaxTables+1);
+            assert(in && count<MaxTables+2);
             const uint64_t address=U64(entry);const uint32_t size=U32(entry+8);
             assert(size && size<=MaxTable && address<m.ceiling && size<=m.ceiling-address);
             std::vector<uint8_t> v(size);in.read(reinterpret_cast<char*>(v.data()),size);assert(in);
@@ -168,9 +253,17 @@ int main(int argc,char** argv) {
                 AmdRequesterName(match.state),unsigned(match.reserved));
             assert(match.state==AmdRequesterState::Explicit || match.state==AmdRequesterState::All);
         } else assert(!saved_ivrs.length);
+        defs::Snapshot definitions{};
+        const auto de=defs::DiscoverDefinitions(m,r,buffer,sizeof buffer,&definitions);
+        assert(de.state==State::Advertised && de.fadt && de.dsdt_bytes>Header && definitions.complete);
+        assert(definitions.count==1+de.ssdt_count && definitions.used==de.dsdt_bytes+de.ssdt_bytes);
+        assert(definitions.blocks[0].dsdt && Same(definitions.bytes,"DSDT",4));
+        std::printf("QEMU %s ACPI definitions: DSDT=%u SSDT=%u; validated envelopes, AML not executed\n",
+             argv[2],unsigned(de.dsdt_bytes),unsigned(de.ssdt_count));
         return 0;
     }
     assert(argc==1);
+    definition_tests();
     requester_tests();
     ivrs_tests::Run();
     uint8_t scratch[MaxTable];

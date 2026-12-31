@@ -174,6 +174,12 @@ void DescribePciInventory(void (*sink)(void*,const char*),void* ctx) {
     kos::sys::snprintf(line,sizeof line,"gpuinfo: IOMMU %s DMAR=%u IVRS=%u; native DMA disabled",
         kos::drivers::gpu::iommu_firmware::Name(iommu.state),unsigned(iommu.intel_units),unsigned(iommu.amd_units));
     sink(ctx,line);
+    const auto& defs=iommu_fw::DefinitionInformation();
+    kos::sys::snprintf(line,sizeof line,
+        "gpuinfo: ACPI definitions=%s FADT=%u DSDT-bytes=%u SSDT=%u; AML not executed",
+        kos::drivers::gpu::native_acpi_def::DefinitionState(defs.state),unsigned(defs.fadt),
+        unsigned(defs.dsdt_bytes),unsigned(defs.ssdt_count));
+    sink(ctx,line);
     for(unsigned n=0;n<g_inventory_count;++n) {
         const auto& d=g_inventory[n];
         kos::sys::snprintf(line,sizeof line,"gpuinfo: pci %x:%x.%u id=%x:%x subsystem=%x:%x rev=%x",
