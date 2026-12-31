@@ -106,21 +106,26 @@ changed to match. When no process is ready, the kernel's idle loop
 | `EXIT`, a fault | the process ends; the next ready process (or idle) runs |
 
 Before any process resumes, its frame must pass `SafeUserFrame`: CS 0x23,
-SS 0x1B, IF on, IOPL 0, no NT/VM, RIP and RSP in the user half. Otherwise
-the kernel stops. There is no Ring 0 fallback, and the self-test
-`kos64.selftest=ring0-frame` checks it.
+SS 0x1B, IF on, IOPL 0, no NT/VM, RIP and RSP in the user half. A corrupted
+saved frame or kernel stack stops the kernel. A live Ring 3 frame with
+invalid flags (e.g. NT), RIP or RSP instead ends only that process (#GP or
+#SS in WAIT, no selector/CR2). The check runs before a syscall is dispatched
+or a timer can schedule the frame, and before other interrupts return. No Ring 0 fallback; `kos64.selftest=ring0-frame` checks it.
+Address-space creation also checks the shared kernel-half result before
+mapping the image, rolling back a failed allocation.
 
 ## The self-test
 
-init (pid 1) runs 38 checks in Ring 3 and prints one `init: …: PASS` line
+init (pid 1) runs 42 checks in Ring 3 and prints one `init: …: PASS` line
 for each:
 
 - the ABI, with every kind of bad argument;
 - registers, DF and IF kept across a system call;
 - private data and bss;
-- seven faults: kernel memory, `cli`, `int $0x80`, an I/O port, writing its
-  own code, `ud2`, below the stack. Each one ends the child with vector,
-  error code and CR2, and the kernel goes on;
+- eleven faults: kernel memory, `cli`, `int $0x80`, an I/O port, writing its
+  own code, `ud2`, below the stack, invalid user stacks on direct syscall,
+  yield and interrupt return, and invalid return flags. Each ends only the
+  child; WAIT reports the vector, error and CR2 (zero for synthetic faults);
 - SSE/x87 state across yields and preemption, two processes at once;
 - results that do not depend on the switches;
 - WAIT for any child;
@@ -148,3 +153,13 @@ Checked by mutation: without FXSAVE/FXRSTOR the two FPU checks fail.
 - No user memory allocation, signals or kill.
 - `int $0x83` only: SYSCALL/SYSRET can come later behind the same register
   contract.
+
+## Review revalidation (31 December 2026)
+
+Integrated main 9b83b12c (merged #634). Host process, interrupt, VM and
+BootInfo suites passed with ASan/UBSan; ELF64 check, BIOS and OVMF boot
+matrices passed with 42 init checks and 11 child faults, preserving the
+Ring 0 frame and fatal armed-probe regressions. The normal i386 ISO/FAT32
+and ELF32 check passed, along with cpuload (9/9) and presentation
+(8/8) scenarios at 1/4 vCPU. The earlier hosted cpuload timeout did not
+recur locally; no i386 behavior or CI requirements were weakened.

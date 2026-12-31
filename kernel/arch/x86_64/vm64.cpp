@@ -142,6 +142,7 @@ bool MapImage() {
     const u64 t0 = u64(kos_text_start) & ~(vm::kPage - 1), t1 = (u64(kos_text_end) + vm::kPage - 1) & ~(vm::kPage - 1);
     const u64 r0 = u64(kos_rodata_start), r1 = (u64(kos_rodata_end) + vm::kPage - 1) & ~(vm::kPage - 1);
     const u64 d0 = u64(kos_data_start), d1 = u64(kernel_end);
+    if (!Check("immutable physical image", g_kernel->ReserveKernelImageReadOnly(t0 - kKernelVma, r1 - t0))) return false;
     if (!Check("kernel text", g_kernel->Map(t0, t0 - kKernelVma, t1 - t0, vm::kRead | vm::kExec | vm::kGlobal))) return false;
     if (r1 > r0 && !Check("kernel rodata", g_kernel->Map(r0, r0 - kKernelVma, r1 - r0, vm::kRead | vm::kGlobal))) return false;
     if (!Check("kernel data", g_kernel->Map(d0, d0 - kKernelVma, d1 - d0, vm::kRead | vm::kWrite | vm::kGlobal))) return false;
@@ -161,7 +162,7 @@ bool MapDirect() {
     auto flush = [&]() -> bool {
         if (end <= first) return true;
         if (end > vm::kDirectMapEnd - vm::kDirectMap) return Check("direct map", vm::Error::OutOfRegion);
-        if (!Check("direct map", g_kernel->Map(vm::kDirectMap + first, first, end - first, vm::kRead | vm::kWrite | vm::kGlobal, true)))
+        if (!Check("direct map", g_kernel->MapDirectRam(first, end - first)))
             return false;
         bytes += end - first;
         ++ranges;
@@ -182,7 +183,7 @@ bool MapDirect() {
     dec(ranges);
     puts(" RAM ranges, ");
     dec(bytes >> 20);
-    puts(" MiB, RW NX\n");
+    puts(g_feat.nx ? " MiB, RW NX (kernel text/rodata R)\n" : " MiB, RW (kernel text/rodata R; no NX)\n");
     return true;
 }
 
@@ -346,8 +347,8 @@ extern "C" volatile u64* kos64_user_create(u64* root) {
     g_user = new (g_user_mem) vm::Space(pool, pool, g_feat);
     bool ok = Check("user space", g_user->Create());
     if (ok) {
-        g_user->ShareKernelHalf(*g_kernel);
-        ok = Check("user code", g_user->MapFresh(kUserCode, vm::kPage, vm::kRead | vm::kExec | vm::kUser)) &&
+        ok = Check("share kernel half", g_user->ShareKernelHalf(*g_kernel)) &&
+             Check("user code", g_user->MapFresh(kUserCode, vm::kPage, vm::kRead | vm::kExec | vm::kUser)) &&
              Check("user data", g_user->MapFresh(kUserData, vm::kPage, vm::kRead | vm::kWrite | vm::kUser)) &&
              Check("user stack", g_user->MapFresh(kUserStack, vm::kPage, vm::kRead | vm::kWrite | vm::kUser));
     }
@@ -453,6 +454,10 @@ void Probes(u64 kernel_root) {
     Expect("Ring 0 reads the old identity map", ReadAt, reinterpret_cast<void*>(0x100000), 14, 0x0, 0x100000);
     Expect("Ring 0 writes kernel text (WP)", WriteAt, reinterpret_cast<void*>(kos_text_start), 14, 0x3, u64(kos_text_start));
     Expect("Ring 0 writes kernel rodata (WP)", WriteAt, const_cast<u64*>(&g_rodata_word), 14, 0x3, u64(&g_rodata_word));
+    const u64 text_alias = vm::kDirectMap + u64(kos_text_start) - kKernelVma;
+    const u64 rodata_alias = vm::kDirectMap + u64(&g_rodata_word) - kKernelVma;
+    Expect("Ring 0 writes kernel text direct alias (WP)", WriteAt, reinterpret_cast<void*>(text_alias), 14, 0x3, text_alias);
+    Expect("Ring 0 writes kernel rodata direct alias (WP)", WriteAt, reinterpret_cast<void*>(rodata_alias), 14, 0x3, rodata_alias);
     if (g_feat.nx) {
         Expect("Ring 0 executes kernel data (NX)", CallAt, g_ret_in_data, 14, 0x11, u64(g_ret_in_data));
         Expect("Ring 0 executes its stack (NX)", ExecOnStack, nullptr, 14, 0x11, ~0ull);

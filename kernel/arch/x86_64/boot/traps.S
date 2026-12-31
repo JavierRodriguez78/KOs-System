@@ -111,6 +111,7 @@ kos64_probe:
     pushq %r13
     pushq %r14
     pushq %r15
+    subq $8, %rsp                   /* SysV: align before calling fn */
     movq %rsp, kos64_probe_rsp(%rip)
     movl $1, kos64_probe_armed(%rip)
     movq %rdi, %rax
@@ -121,7 +122,8 @@ kos64_probe:
     jmp 2f
 kos64_probe_resume:
     movl $1, %eax
-2:  popq %r15
+2:  addq $8, %rsp
+    popq %r15
     popq %r14
     popq %r13
     popq %r12

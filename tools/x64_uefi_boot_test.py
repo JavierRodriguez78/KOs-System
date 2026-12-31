@@ -118,6 +118,10 @@ def uefi_boot(text: str) -> str:
     assert ": FAIL" not in text and "low half empty" in text, f"vm\n{text[-1500:]}"
     assert "KOS64: vm probe framebuffer drawn and read back: 8 rows through the MMIO window: PASS" in text, \
         f"framebuffer not drawn\n{text[-1500:]}"
+    for alias in ("text", "rodata"):
+        prefix = f"KOS64: vm probe Ring 0 writes kernel {alias} direct alias (WP): #PF error 0x3 CR2 "
+        assert any(line.startswith(prefix) and line.endswith(": PASS") for line in text.splitlines()), \
+            f"kernel {alias} physical alias was not tested\n{text[-1500:]}"
     probes = re.search(r"KOS64: vm: all (\d+) probes passed", text)
     assert probes, f"vm probes did not all pass\n{text[-1500:]}"
     # #384: both clocks, and a Ring 3 program ended by the user-fault route
@@ -135,8 +139,10 @@ def uefi_boot(text: str) -> str:
 
 
 def processes_ran(text: str) -> None:
-    ordered(text, "init: pid 1 in Ring 3, x86-64 ABI version 1", "init: 38 checks passed, 0 failed",
+    ordered(text, "init: pid 1 in Ring 3, x86-64 ABI version 1", "init: 42 checks passed, 0 failed",
             "KOS64: processes: init ended: exit code 0")
+    assert text.count("invalid user return address: #SS: ended, the kernel goes on") == 3
+    assert text.count("invalid user return control: #GP: ended, the kernel goes on") == 1
     assert "as before: no leaks" in text.split("KOS64: processes: init ended")[1], f"processes\n{text[-1500:]}"
 
 
@@ -180,6 +186,13 @@ def main() -> int:
                 "KOS64: kernel panic: kernel fault: #UD invalid opcode (vector 6)", HALTED)
         assert READY not in text, "the kernel went on after #UD"
         print("#UD under UEFI: diagnosed and halted: PASS", flush=True)
+
+        text = boot(build_image(kernel, grub_dir, cfg, "kos64.selftest=nmi-in-probe", work / "nmi.img"), log, ovmf)
+        uefi_boot(text)
+        ordered(text, "KOS64: self-test: NMI vector with an armed probe",
+                "KOS64: kernel panic: fatal: NMI (vector 2)", HALTED)
+        assert READY not in text and "fatal probe resumed" not in text
+        print("NMI vector with armed probe under UEFI: fatal, never resumed: PASS", flush=True)
 
         text = boot(img, log, None, limit=15, expect_end=False)
         assert STAGE32 not in text and "KOS64" not in text, f"the disk booted under SeaBIOS:\n{text[-600:]}"

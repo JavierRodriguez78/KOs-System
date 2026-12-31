@@ -1,0 +1,124 @@
+#pragma once
+#include <drivers/gpu/native_pci_ea.hpp>
+
+namespace kos::drivers::gpu::native_pci {
+
+// Conventional segment-zero type-0 endpoints only. No BAR sizing writes,
+// hotplug, VF/ROM/bridge BAR claims, or translation to physical addresses.
+enum class EndpointState : uint8_t { Captured, OtherHeader, Unstable };
+template<class Read32>
+EndpointState CaptureEndpoint(Read32 read,uint8_t bus,uint8_t slot,uint8_t fn,Device& out) {
+    out={};
+    if(slot>=32 || fn>=8) return EndpointState::Unstable;
+    const uint32_t id=read(0), header=read(0x0c);
+    if(!(id&0xffffu) || (id&0xffffu)==0xffffu || header==0xffffffffu)
+        return EndpointState::Unstable;
+    if(((header>>16)&0x7fu)!=0u) return EndpointState::OtherHeader;
+    const uint32_t cls=read(8), command=read(4), sub=read(0x2c);
+    if(cls==0xffffffffu || command==0xffffffffu || sub==0xffffffffu)
+        return EndpointState::Unstable;
+    uint32_t raw[6];
+    for(unsigned i=0;i<6;++i) raw[i]=read(0x10+4*i);
+    for(unsigned i=0;i<6;++i) if(raw[i]!=read(0x10+4*i)) return EndpointState::Unstable;
+    if(read(0)!=id || ((read(0x0c)^header)&0x00ff0000u) ||
+       read(8)!=cls || ((read(4)^command)&0xffffu) || read(0x2c)!=sub)
+        return EndpointState::Unstable;
+    Device d{};
+    d.vendor=uint16_t(id); d.device=uint16_t(id>>16);
+    d.subsystem_vendor=uint16_t(sub); d.subsystem_device=uint16_t(sub>>16);
+    d.bus=bus; d.slot=slot; d.function=fn; d.revision=uint8_t(cls);
+    d.subclass=uint8_t(cls>>16); d.interface_id=uint8_t(cls>>8);
+    d.memory_enabled=(command&2u)!=0; d.bus_master=(command&4u)!=0;
+    DecodeBars(raw,d.bars);
+    out=d;
+    return EndpointState::Captured;
+}
+
+inline bool SameFunction(const Device& a,const Device& b) {
+    return a.bus==b.bus && a.slot==b.slot && a.function==b.function;
+}
+inline bool MemoryBase(const Bar& b) {
+    return b.base && (b.kind==BarKind::Mem32 || b.kind==BarKind::Mem64);
+}
+
+// EA declarations are merely bounds evidence. A zero span means unknown,
+// never that the resource is one byte (or one page) wide.
+inline uint64_t DeclaredSize(const Bar& bar,const EaBar& ea) {
+    if(!MemoryBase(bar) || ea.base!=bar.base ||
+       (ea.state!=EaBarState::Candidate && ea.state!=EaBarState::Above4G))
+        return 0;
+    const uint64_t size=ea.size;
+    if(size<PageSize || (size&(size-1)) || (bar.base&(size-1)) ||
+       bar.base>~uint64_t(0)-(size-1)) return 0;
+    return size;
+}
+inline bool Contains(uint64_t base,uint64_t size,uint64_t point) {
+    return size && point>=base && point-base<size;
+}
+
+constexpr unsigned EndpointLimit=128;
+struct ConflictEvidence {
+    unsigned peer_functions=0, compared=0, same_page=0, ea_hit=0, unknown=0;
+    bool incomplete=false;
+};
+struct EndpointTable {
+    struct Entry { Device device; EaEvidence ea; };
+    Entry entries[EndpointLimit]{};
+    unsigned count=0, other_headers=0;
+    bool incomplete=false;
+
+    void Reject(){incomplete=true;}
+    void OtherHeader(){if(other_headers<65536u) ++other_headers; else incomplete=true;}
+    void Add(const Device& d,const EaEvidence& ea) {
+        if(count>=EndpointLimit || !d.vendor || d.vendor==0xffffu || d.slot>=32 || d.function>=8) {
+            incomplete=true;return;
+        }
+        for(unsigned i=0;i<count;++i)
+            if(SameFunction(d,entries[i].device)) {incomplete=true;return;}
+        if(ea.state==EaState::Malformed) incomplete=true;
+        for(const auto& bar:d.bars)
+            if(bar.kind==BarKind::Invalid || bar.kind==BarKind::LegacyBelow1M) incomplete=true;
+        entries[count++]={d,ea};
+    }
+
+    ConflictEvidence Inspect(const Device& target,const EaEvidence& ea) const {
+        ConflictEvidence r{};
+        r.incomplete=incomplete;
+        bool found=false;
+        for(unsigned i=0;i<count;++i) {
+            const auto& peer=entries[i];
+            if(SameFunction(target,peer.device)) {
+                found=true;
+                if(target.vendor!=peer.device.vendor || target.device!=peer.device.device ||
+                   target.memory_enabled!=peer.device.memory_enabled) r.incomplete=true;
+                for(unsigned j=0;j<6;++j) {
+                    const auto& a=target.bars[j]; const auto& b=peer.device.bars[j];
+                    if(a.kind!=b.kind || a.base!=b.base || a.prefetchable!=b.prefetchable ||
+                       DeclaredSize(a,ea.bars[j])!=DeclaredSize(b,peer.ea.bars[j])) r.incomplete=true;
+                }
+                continue;
+            }
+            ++r.peer_functions;
+            for(unsigned a=0;a<6;++a) {
+                const auto& x=target.bars[a];
+                if(!MemoryBase(x)) continue;
+                const auto xs=DeclaredSize(x,ea.bars[a]);
+                for(unsigned b=0;b<6;++b) {
+                    const auto& y=peer.device.bars[b];
+                    if(!MemoryBase(y)) continue;
+                    const auto ys=DeclaredSize(y,peer.ea.bars[b]);
+                    ++r.compared;
+                    if((x.base&~uint64_t(PageSize-1))==(y.base&~uint64_t(PageSize-1))) ++r.same_page;
+                    // If both extents are known, overlapping intervals imply
+                    // one contains the other's beginning. Otherwise only an
+                    // observed base inside a declared extent is evidence.
+                    if(Contains(x.base,xs,y.base) || Contains(y.base,ys,x.base)) ++r.ea_hit;
+                    if(!xs || !ys) ++r.unknown;
+                }
+            }
+        }
+        if(!found || ea.state==EaState::Malformed) r.incomplete=true;
+        return r;
+    }
+};
+}

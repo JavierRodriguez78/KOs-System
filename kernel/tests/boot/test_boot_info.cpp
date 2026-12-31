@@ -499,6 +499,11 @@ static void uefi_grub() {
     { Mb2 m; m.mmap({{0x100000, 0x1000000, 1}}); const size_t at = m.begin(12); u32(m.b, 1); m.end_tag(at);
       assert(build(m.done())->status == Status::Invalid); }
     assert(build(Mb2().efi_mmap({{7, 0, 1}}).efi_mmap({{7, 0, 1}}).done())->status == Status::Invalid);
+    // A malicious stride must not wrap, and partial descriptors are invalid.
+    { Mb2 m; m.mmap({{0x100000, 0x1000000, 1}}); const size_t at = m.begin(17); u32(m.b, 0xfffffff0u); u32(m.b, 1); m.end_tag(at);
+      assert(build(m.done())->status == Status::Invalid); }
+    { Mb2 m; m.mmap({{0x100000, 0x1000000, 1}}); const size_t at = m.begin(17); u32(m.b, 48); u32(m.b, 1); u64(m.b, 7); m.end_tag(at);
+      assert(build(m.done())->status == Status::Invalid); }
     // A descriptor count that would overflow bytes is not summed
     BootInfo& h = *build(Mb2().mmap({{0x100000, 0x1000000, 1}}).efi_mmap({{7, 0, ~0ull}, {7, 0, 2}}).done());
     assert(h.efi.map_descriptors == 2 && h.efi.map_free_bytes == 2 * 4096);

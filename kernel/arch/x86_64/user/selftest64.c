@@ -229,6 +229,24 @@ static i64 fault(u64 which) {
     case KOS64_FAULT_UD2: __asm__ volatile("ud2"); break;
     case KOS64_FAULT_STACK_GUARD:
         return *(volatile u64*)(KOS64_STACK_TOP - (KOS64_STACK_PAGES + 1) * 4096ull + 64);
+    case KOS64_FAULT_RETURN_STACK:
+        __asm__ volatile("movabs $0x0000800000000000, %%rsp; int $0x83; ud2"
+                         : : "a"((u64)KOS64_SC_ENCODE(KOS64_SC_ABI_VERSION, KOS64_SC_UPTIME)),
+                             "D"(0ull), "S"(0ull), "d"(0ull) : "memory");
+        __builtin_unreachable();
+    case KOS64_FAULT_YIELD_STACK:
+        __asm__ volatile("movabs $0xffff800000000000, %%rsp; int $0x83; ud2"
+                         : : "a"((u64)KOS64_SC_ENCODE(KOS64_SC_ABI_VERSION, KOS64_SC_YIELD)),
+                             "D"(0ull), "S"(0ull), "d"(0ull) : "memory");
+        __builtin_unreachable();
+    case KOS64_FAULT_TICK_STACK:
+        __asm__ volatile("movabs $0xffff800000000000, %%rsp; 1: pause; jmp 1b" ::: "memory");
+        __builtin_unreachable();
+    case KOS64_FAULT_RETURN_FLAGS:
+        __asm__ volatile("pushfq; orq $0x4000, (%%rsp); popfq; int $0x83; ud2"
+                         : : "a"((u64)KOS64_SC_ENCODE(KOS64_SC_ABI_VERSION, KOS64_SC_UPTIME)),
+                             "D"(0ull), "S"(0ull), "d"(0ull) : "cc", "memory");
+        __builtin_unreachable();
     }
     return 200;                      /* it should never get here */
 }
@@ -326,13 +344,15 @@ static u64 lcg(u64 seed, int yields) {
 static const char* const kFaultName[KOS64_FAULTS] = {
     "reads kernel memory", "runs cli", "uses int $0x80", "reads I/O port 0x60",
     "writes its own code", "runs ud2", "reads below its stack",
+    "has an invalid syscall return stack", "has an invalid yielding stack",
+    "has an invalid interrupt return stack", "has invalid return flags",
 };
-static const u32 kFaultVector[KOS64_FAULTS] = {14, 13, 13, 13, 14, 6, 14};
-static const u32 kFaultError[KOS64_FAULTS] = {0x5, 0, 0x402, 0, 0x7, 0, 0x4};
+static const u32 kFaultVector[KOS64_FAULTS] = {14, 13, 13, 13, 14, 6, 14, 12, 12, 12, 13};
+static const u32 kFaultError[KOS64_FAULTS] = {0x5, 0, 0x402, 0, 0x7, 0, 0x4, 0, 0, 0, 0};
 
 static void faults(void) {
     const u64 guard = KOS64_STACK_TOP - (KOS64_STACK_PAGES + 1) * 4096ull + 64;
-    const u64 cr2[KOS64_FAULTS] = {0xFFFF800000100000ull, 0, 0, 0, KOS64_IMAGE_BASE, 0, guard};
+    const u64 cr2[KOS64_FAULTS] = {0xFFFF800000100000ull, 0, 0, 0, KOS64_IMAGE_BASE, 0, guard, 0, 0, 0, 0};
     for (u32 k = 0; k < KOS64_FAULTS; ++k) {
         kos64_wait_t w = {0, 0, 0, 0, 0};
         const i64 pid = spawn(KOS64_PROG_FAULT, k);

@@ -192,7 +192,15 @@ static void frame_rule() {
     assert(p::UserFlags(0xFFFFFFFFFFFFFFFFull) == (p::kUserFlags | 0x202));
     assert(!(p::UserFlags(~0ull) & (p::kFlagIopl | p::kFlagNt | p::kFlagVm | p::kFlagRf)));
     assert(p::SafeUserFrame(0x400000, 0x23, p::UserFlags(~0ull), 0x7FFFF0, 0x1B));
-    printf("frame: only Ring 3 frames with IF on and IOPL 0 resume a process: PASS\n");
+    assert(p::SafeUserControl(0x23, 0x202, 0x1B));
+    assert(!p::SafeUserControl(0x08, 0x202, 0x10));
+    assert(!p::SafeUserControl(0x23, 0x3202, 0x1B));
+    assert(p::UserReturnAddressFault(0x400000, 0x7FFFF0) == 0);
+    assert(p::UserReturnAddressFault(v::kLowEnd, 0x7FFFF0) == 13);
+    assert(p::UserReturnAddressFault(0x400000, v::kLowEnd) == 12);
+    assert(p::UserReturnAddressFault(0x400000, 0xFFFF800000000000ull) == 12);
+    assert(p::UserReturnAddressFault(0x400000, 0x0000800000000000ull) == 12);
+    printf("frame: only Ring 3 frames with IF on and IOPL 0 resume a process; user addresses fault separately: PASS\n");
 }
 
 // ---- user copies on real page tables

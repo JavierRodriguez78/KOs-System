@@ -7,8 +7,9 @@
 //   sleep, round-robin choice of the next ready process. A child whose
 //   parent is gone is reaped by the kernel when it ends.
 // - The frame a process resumes with must be a Ring 3 frame: user code and
-//   stack selectors, IF on, IOPL 0, user-half RIP and RSP. Anything else is
-//   a kernel bug and stops the kernel: there is no Ring 0 fallback.
+//   stack selectors, IF on, IOPL 0, user-half RIP and RSP. An invalid saved
+//   frame must never run; live invalid user state is
+//   reported as a task fault, with no Ring 0 fallback.
 // - Dispatch(): the syscall ABI of kos/user_syscall64.h. Every argument is
 //   checked here; what touches the machine goes through Env.
 //
@@ -208,11 +209,21 @@ constexpr uint64_t kInitialFlags = 0x202;   // IF and the reserved bit 1
 
 inline uint64_t UserFlags(uint64_t f) { return (f & kUserFlags) | kInitialFlags; }
 
-inline bool SafeUserFrame(uint64_t rip, uint64_t cs, uint64_t rflags, uint64_t rsp, uint64_t ss) {
+// Split live user return validation into control state and addresses.
+// User code can supply invalid flags (e.g. NT) or addresses, neither of
+// which may be allowed to reach IRET. Saved frames remain an invariant.
+inline bool SafeUserControl(uint64_t cs, uint64_t rflags, uint64_t ss) {
     if (cs != kUserCs || ss != kUserSs) return false;
     if (!(rflags & kFlagIf) || (rflags & (kFlagIopl | kFlagNt | kFlagVm | kFlagVif | kFlagVip))) return false;
-    if (!(rflags & 0x2)) return false;
-    return rip < vm64::kLowEnd && rsp < vm64::kLowEnd;
+    return (rflags & 0x2) != 0;
+}
+inline uint32_t UserReturnAddressFault(uint64_t rip, uint64_t rsp) {
+    if (rip >= vm64::kLowEnd) return 13; // synthetic #GP, no selector
+    if (rsp >= vm64::kLowEnd) return 12; // synthetic #SS, no selector
+    return 0;
+}
+inline bool SafeUserFrame(uint64_t rip, uint64_t cs, uint64_t rflags, uint64_t rsp, uint64_t ss) {
+    return SafeUserControl(cs, rflags, ss) && UserReturnAddressFault(rip, rsp) == 0;
 }
 
 // ---- the syscall ABI

@@ -5,7 +5,7 @@ import re
 import sys
 from pathlib import Path
 
-def generate(source):
+def decode_source(source):
     text = source.read_text(encoding="ascii")
     w = int(re.search(r"KOS_LOGO_WIDTH = (\d+);", text)[1])
     h = int(re.search(r"KOS_LOGO_HEIGHT = (\d+);", text)[1])
@@ -20,6 +20,10 @@ def generate(source):
     for i in range(w*h):
         a,b,c,d = (x-33 for x in data[i*4:i*4+4])
         rgb[i*3:i*3+3] = bytes(((a<<2)|(b>>4), ((b&15)<<4)|(c>>2), ((c&3)<<6)|d))
+    return w, h, rgb
+
+def generate(source):
+    w, h, rgb = decode_source(source)
     bg = sum(rgb[:3])
     x0,y0,x1,y1 = w,h,0,0
     for y in range(0,h,2):
@@ -63,5 +67,33 @@ def generate(source):
     out.extend(['    "KOs SYSTEM\\n";',''])
     return '\n'.join(out)
 
+def generate_kernel(source):
+    """Emit a lossless, O(1)-lookup RGB palette, without runtime allocations."""
+    w, h, rgb = decode_source(source)
+    palette = {}
+    indices = []
+    for i in range(0, len(rgb), 3):
+        color = (rgb[i] << 16) | (rgb[i+1] << 8) | rgb[i+2]
+        if color not in palette:
+            if len(palette) == 65536:
+                raise ValueError("kernel logo exceeds 16-bit lossless palette capacity")
+            palette[color] = len(palette)
+        indices.append(palette[color])
+    out = ["/* Generated losslessly from common/logo.h; do not edit. */",
+           f"static constexpr uint32_t KOS_LOGO_WIDTH = {w}u;",
+           f"static constexpr uint32_t KOS_LOGO_HEIGHT = {h}u;",
+           "static constexpr uint32_t kos_kernel_logo_palette[] = {"]
+    colors = list(palette)
+    for i in range(0, len(colors), 12):
+        out.append(",".join(f"0x{v:06x}u" for v in colors[i:i+12]) + ",")
+    out.extend(["};", "static constexpr uint16_t kos_kernel_logo_indices[] = {"])
+    for i in range(0, len(indices), 24):
+        out.append(",".join(str(v) for v in indices[i:i+24]) + ",")
+    out.extend(["};", ""])
+    return "\n".join(out)
+
 if __name__ == "__main__":
-    Path(sys.argv[2]).write_text(generate(Path(sys.argv[1])), encoding="ascii")
+    if len(sys.argv) not in (3, 4) or (len(sys.argv) == 4 and sys.argv[3] != "--kernel"):
+        raise SystemExit("usage: presentation_logo.py <source> <output> [--kernel]")
+    generator = generate_kernel if len(sys.argv) == 4 else generate
+    Path(sys.argv[2]).write_text(generator(Path(sys.argv[1])), encoding="ascii")

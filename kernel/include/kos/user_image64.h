@@ -31,7 +31,11 @@
 #define KOS64_FAULT_WRITE_CODE    4   /* #PF: its own code is read-only */
 #define KOS64_FAULT_UD2           5   /* #UD */
 #define KOS64_FAULT_STACK_GUARD   6   /* #PF: below its stack */
-#define KOS64_FAULTS              7
+#define KOS64_FAULT_RETURN_STACK  7   /* invalid user RSP on direct syscall return */
+#define KOS64_FAULT_YIELD_STACK   8   /* invalid user RSP on a yielding syscall */
+#define KOS64_FAULT_TICK_STACK    9   /* invalid user RSP on asynchronous interrupt */
+#define KOS64_FAULT_RETURN_FLAGS 10   /* NT set by user before return */
+#define KOS64_FAULTS              11
 
 #ifndef __ASSEMBLER__
 typedef struct kos64_image_header {

@@ -272,8 +272,10 @@ inline Status ParseMultiboot2(const uint8_t* d, uint32_t bytes, BootInfo& b) {
             if (size < 16 || b.efi.map_given) return Status::Invalid;
             const uint32_t stride = Rd32(t + 8);
             if (stride < 40) break;
+            // Validate complete descriptors before reading; addition can wrap.
+            if (stride > kMaxInfoBytes || (size - 16) % stride) return Status::Invalid;
             b.efi.map_given = true;
-            for (uint32_t n = 16; n + stride <= size; n += stride) {
+            for (uint32_t n = 16; stride <= size - n; n += stride) {
                 ++b.efi.map_descriptors;
                 const uint32_t type = Rd32(t + n);
                 const uint64_t pages = Rd64(t + n + 24);

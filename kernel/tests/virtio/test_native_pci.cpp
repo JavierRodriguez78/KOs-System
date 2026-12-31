@@ -1,5 +1,6 @@
 #include <drivers/gpu/native_pci.hpp>
 #include <drivers/gpu/native_pci_ea.hpp>
+#include <drivers/gpu/native_pci_conflicts.hpp>
 #include <cassert>
 #include <cstdio>
 #include <cstring>
@@ -143,8 +144,69 @@ static void TestEa() {
     std::puts("native PCI EA: bounded list, fixed declarations, overflow/overlap refusal and no extent authority PASS");
 }
 
+static void TestEndpointConflicts() {
+    // Network-class endpoint, not a display. No writes or extended reads.
+    EaCfg cfg{};cfg.Put(0,0x100e8086);cfg.Put(4,2);cfg.Put(8,0x02000001);
+    cfg.Put(0x10,0xf0000080u);cfg.Put(0x14,0x40000004u);cfg.Put(0x18,2);
+    Device peer{};
+    auto read=[&](uint32_t off){return cfg(off);};
+    assert(CaptureEndpoint(read,0,3,1,peer)==EndpointState::Captured);
+    assert(peer.vendor==0x8086 && peer.device==0x100e && peer.slot==3 && peer.function==1);
+    assert(peer.bars[0].base==0xf0000080u && peer.bars[1].base==0x240000000ull);
+    assert(peer.bars[2].kind==BarKind::Continuation && cfg.reads<=24);
+    cfg.Put(0x0c,0x00010000u);cfg.reads=0;
+    assert(CaptureEndpoint(read,0,3,1,peer)==EndpointState::OtherHeader && cfg.reads==2 && !peer.vendor);
+    cfg.Put(0x0c,0);
+    unsigned reads=0;
+    assert(CaptureEndpoint([&](uint32_t off){
+        if(off==0x10 && ++reads==2) return 0xf0001080u;
+        return cfg(off);
+    },0,3,1,peer)==EndpointState::Unstable && !peer.vendor);
+    assert(CaptureEndpoint(read,0,3,1,peer)==EndpointState::Captured);
+
+    Device gpu{};gpu.vendor=0x10de;gpu.device=0x2182;gpu.slot=2;gpu.memory_enabled=true;
+    gpu.bars[0]={BarKind::Mem32,0xf0000000u,false};
+    gpu.bars[1]={BarKind::Mem64,0x240000000ull,false};
+    EaEvidence gpu_ea{};
+    gpu_ea.bars[0]={EaBarState::Candidate,0xf0000000u,0x200000u};
+    gpu_ea.bars[1]={EaBarState::Above4G,0x240000000ull,0x2000u};
+    EaEvidence peer_ea{};
+    // Even memory-decode disabled addresses can be conflicting assignments;
+    // no claim of actual concurrent decode is made.
+    peer.memory_enabled=false;
+    EndpointTable table{};
+    table.Add(gpu,gpu_ea);table.Add(peer,peer_ea);table.OtherHeader();
+    auto r=table.Inspect(gpu,gpu_ea);
+    assert(!r.incomplete && r.peer_functions==1 && r.compared==4 &&
+           r.same_page==2 && r.ea_hit==2 && r.unknown==4);
+    // Peer EA declaration overlapping the target's base despite different pages.
+    Device lower{};lower.vendor=0x1234;lower.device=1;lower.slot=4;
+    lower.bars[0]={BarKind::Mem32,0xe0000000u,false};
+    EaEvidence lower_ea{};lower_ea.bars[0]={EaBarState::Candidate,0xe0000000u,0x20000000u};
+    table.Add(lower,lower_ea);
+    r=table.Inspect(gpu,gpu_ea);
+    assert(r.peer_functions==2 && r.compared==6 && r.same_page==2 && r.ea_hit==3 && r.unknown==4);
+    // Adjacent boundary: no overlap, no alias conclusion (unknown other sizes).
+    assert(!Contains(0xfffff000u,0x1000u,0x100000000ull));
+    assert(!Contains(0x1000u,0,0x1000u));
+    assert(DeclaredSize(gpu.bars[1],{EaBarState::Candidate,0x240000000ull,~uint64_t(0)})==0);
+    assert(DeclaredSize(gpu.bars[0],{EaBarState::Candidate,0xf0001000u,0x1000})==0);
+    Device inconsistent=gpu;inconsistent.bars[0].base+=0x1000;
+    assert(table.Inspect(inconsistent,gpu_ea).incomplete);
+    table.Add(peer,peer_ea);assert(table.Inspect(gpu,gpu_ea).incomplete && table.count==3);
+    EndpointTable overflow{};
+    for(unsigned i=0;i<EndpointLimit;++i) {
+        Device d{};d.vendor=1;d.device=1;d.bus=uint8_t(i+1);
+        overflow.Add(d,{});
+    }
+    assert(overflow.count==EndpointLimit && !overflow.incomplete);
+    overflow.Add(gpu,gpu_ea);assert(overflow.incomplete && overflow.count==EndpointLimit);
+    std::puts("native PCI peer conflicts: stable type0, page/EA evidence, unknown extents and bounds PASS");
+}
+
 int main() {
     TestEa();
+    TestEndpointConflicts();
     Cfg cfg{};
     cfg.regs[0]=0x218210de;
     cfg.regs[1]=0x6;

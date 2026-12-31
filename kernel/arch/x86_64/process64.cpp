@@ -19,7 +19,8 @@
 //   and CR2) and the kernel goes on. Its space is freed at once; the slot
 //   stays a zombie until the parent waits.
 // - Before any process resumes, its frame must be a Ring 3 frame
-//   (SafeUserFrame): otherwise the kernel stops. No Ring 0 fallback.
+//   (SafeUserFrame): a corrupted saved frame stops the kernel; invalid
+//   live Ring 3 state ends only the process. No Ring 0 fallback.
 #include <interrupts/x64_interrupts.hpp>
 #include <kos/user_image64.h>
 #include <memory/vm64.hpp>
@@ -237,6 +238,32 @@ x::Frame* EndCurrent(const px::End& end) {
     return Resume(g_table->PickNext(me));
 }
 
+// Validate the real, live user frame before saving it for a switch or
+// returning directly. A hardware frame from an active Ring 3 process can
+// contain invalid user addresses or flags (e.g. NT set with POPFQ). End
+// only that process. An unexpected kernel frame/stack is still fatal.
+// The synthetic fault is reported to WAIT, with no error selector or CR2.
+x::Frame* RejectInvalidUserFrame(x::Frame* f) {
+    if (!g_active || g_current < 0) return nullptr;
+    if (!f->FromUser())
+        Stop("a process has a Ring 0 return frame; no Ring 0 fallback", f);
+    Save(f);
+    const bool control = px::SafeUserControl(f->cs, f->rflags, f->ss);
+    const u32 vector = control ? px::UserReturnAddressFault(f->rip, f->rsp) : 13;
+    if (!vector) return nullptr;
+    ++g_faults;
+    puts("KOS64: process ");
+    dec(g_table->Pid(g_current));
+    puts(control ? ": user fault: invalid user return address: " :
+                   ": user fault: invalid user return control: ");
+    puts(vector == 12 ? "#SS" : "#GP");
+    puts(": ended, the kernel goes on\n");
+    px::End end;
+    end.how = KOS64_END_FAULTED;
+    end.code = vector;
+    return EndCurrent(end);
+}
+
 // ---- system calls
 
 struct Calls final : px::Env {
@@ -277,8 +304,8 @@ i64 Create(u32 parent, u64 program, u64 arg) {
     p.space = new (p.space_mem) vm::Space(kos64_frames(), kos64_phys(), kos64_features());
     bool ok = p.space->Create() == vm::Error::Ok;
     if (ok) {
-        p.space->ShareKernelHalf(kos64_kernel_space());
-        ok = MapImage(*p.space);
+        ok = p.space->ShareKernelHalf(kos64_kernel_space()) == vm::Error::Ok &&
+             MapImage(*p.space);
     }
     if (!ok) {
         p.space->Destroy();
@@ -315,7 +342,7 @@ extern "C" x::Frame* kos64_proc_syscall(x::Frame* f) {
         return f;
     }
     ++g_syscalls;
-    Save(f);
+    if (x::Frame* next = RejectInvalidUserFrame(f)) return next;
     Calls env;
     env.slot = g_current;
     env.frame = f;
@@ -346,12 +373,20 @@ extern "C" x::Frame* kos64_proc_tick(x::Frame* f) {
     ++g_ticks;
     if (!g_active) return f;
     if (!f->FromUser() && g_current >= 0) Stop("a tick in Ring 0 while a process runs", f);
+    if (x::Frame* next = RejectInvalidUserFrame(f)) return next;
     int woken[px::kMaxProcesses];
     g_table->Wake(g_ticks, woken, px::kMaxProcesses);
     const int next = g_table->PickNext(g_current);
     if (next < 0) return f;
     if (g_current >= 0) ++g_preemptions;
     return Switch(f);
+}
+
+// Other IRQs and unexpected vectors may also return directly to Ring 3.
+// The dispatcher calls this only after acknowledging hardware interrupts.
+extern "C" x::Frame* kos64_proc_guard_return(x::Frame* f) {
+    if (x::Frame* next = RejectInvalidUserFrame(f)) return next;
+    return f;
 }
 
 // A Ring 3 fault while a process runs ends that process; null when no

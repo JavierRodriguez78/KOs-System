@@ -47,6 +47,14 @@ static void routes() {
     assert(x::Classify(0x40, u) == Route::LapicTimer && x::Classify(0xFF, k) == Route::Spurious);
     assert(x::Classify(0x30, k) == Route::Unexpected && x::Classify(0x80, u) == Route::Unexpected);
     assert(x::Classify(0x83, u) == Route::Syscall && x::Classify(0x83, k) == Route::Unexpected);   // #385
+    // The dispatcher may recover armed probes only for nonfatal exceptions.
+    for (unsigned v = 0; v < 256; ++v) {
+        for (auto cs : {k, u}) {
+            const bool recover = v < 32 && v != 2 && v != 8 && v != 18;
+            assert(x::RecoverProbe(true, v, cs) == recover);
+            assert(!x::RecoverProbe(false, v, cs));
+        }
+    }
     // only the ring bits count
     assert(x::Classify(14, 0x1b) == Route::UserFault && x::Classify(14, 0x10) == Route::KernelFault);
     printf("routes: Ring 3 task faults apart, Ring 0 faults and NMI/#DF/#MC to panic: PASS\n");
