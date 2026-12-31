@@ -11,6 +11,7 @@
 #include <drivers/gpu/native_iommu_store.hpp>
 #include <drivers/gpu/native_iommu_requester.hpp>
 #include <drivers/gpu/native_iommu_amd_requester.hpp>
+#include <drivers/gpu/native_dma_reservations.hpp>
 #include <memory/pmm.hpp>
 #include <lib/stdio.hpp>
 #include <drivers/gpu/virtio_display.hpp>
@@ -30,6 +31,7 @@ namespace native = kos::drivers::gpu::native_pci;
 namespace iommu_fw = kos::drivers::gpu::iommu_firmware;
 namespace iommu_amd = kos::drivers::gpu::iommu_firmware;
 namespace mcfg = kos::drivers::gpu::native_mcfg;
+namespace reservations = kos::drivers::gpu::native_dma_reservations;
 native::BridgeTable g_bridges{};
 native::EndpointTable g_endpoints{};
 constexpr unsigned kDisplayLimit=8;
@@ -41,6 +43,8 @@ BridgeEvidence g_bridge_evidence[kDisplayLimit]{};
 native::ConflictEvidence g_conflicts[kDisplayLimit]{};
 iommu_fw::RequesterEvidence g_requester[kDisplayLimit]{};
 iommu_amd::AmdRequesterEvidence g_amd_requester[kDisplayLimit]{};
+struct ReservationSummary { reservations::State state; unsigned records,ranges; };
+ReservationSummary g_reservations[kDisplayLimit]{};
 unsigned g_inventory_count=0;
 bool g_inventory_truncated=false;
 
@@ -160,6 +164,9 @@ void ProbePCI() {
         g_conflicts[n]=g_endpoints.Inspect(d,g_ea[n]);
         g_requester[n]=iommu_fw::Requester(iommu_fw::Information(),iommu_fw::IntelSnapshot(),g_bridges,d);
         g_amd_requester[n]=iommu_amd::AmdRequester(iommu_amd::Information(),iommu_amd::AmdSnapshot(),g_bridges,d);
+        const auto reserved=reservations::Inspect(iommu_fw::Information(),iommu_fw::IntelSnapshot(),
+                              iommu_fw::AmdSnapshot(),g_bridges,d);
+        g_reservations[n]={reserved.state,reserved.records,reserved.count};
     }
 
     if (bestScore >= 0) {
@@ -232,6 +239,11 @@ void DescribePciInventory(void (*sink)(void*,const char*),void* ctx) {
         kos::sys::snprintf(line,sizeof line,"gpuinfo: AMD IVRS requester=%s IVMD=%u above4G=%u aliases-in=%u; not authority",
             iommu_amd::AmdRequesterName(amd_requester.state),unsigned(amd_requester.reserved),
             unsigned(amd_requester.above4g),unsigned(amd_requester.incoming_aliases));
+        sink(ctx,line);
+        const auto& reserved=g_reservations[n];
+        kos::sys::snprintf(line,sizeof line,
+            "gpuinfo: DMA reservations=%s records=%u ranges=%u; not authority",
+            reservations::Name(reserved.state),reserved.records,reserved.ranges);
         sink(ctx,line);
         if (d.vendor == 0x1002u || d.vendor == 0x10deu) {
             kos::sys::snprintf(line,sizeof line,
