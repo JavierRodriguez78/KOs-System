@@ -4,6 +4,7 @@
 #include "test_native_iommu_amd_requester.hpp"
 #include <cstdlib>
 #include "test_native_pci_mcfg.hpp"
+#include "test_native_static_root.hpp"
 #include <cassert>
 #include <cstdio>
 #include <cstring>
@@ -268,9 +269,13 @@ int main(int argc,char** argv) {
         assert(definitions.blocks[0].dsdt && Same(definitions.bytes,"DSDT",4));
         std::printf("QEMU %s ACPI definitions: DSDT=%u SSDT=%u; validated envelopes, AML not executed\n",
              argv[2],unsigned(de.dsdt_bytes),unsigned(de.ssdt_count));
+        const auto roots=static_root_tests::sr::Inspect(definitions);
+        assert(roots.state==static_root_tests::sr::State::Unsupported && roots.count==0);
+        std::printf("QEMU %s static AML profile: unsupported, no root candidates; AML not executed\n",argv[2]);
         return 0;
     }
     assert(argc==1);
+    static_root_tests::Run();
     definition_tests();
     requester_tests();
     ivrs_tests::Run();
