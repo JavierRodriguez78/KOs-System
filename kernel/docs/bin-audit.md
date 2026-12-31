@@ -119,7 +119,7 @@ and the SSH stub are unchanged. No additional paths or capabilities are granted 
   installed ELF byte with its own immutable reference in the actual kernel ELF.
   The negative audit rejects foreign images, duplicate alias files, missing images
   and truncated VFAT names on a disposable disk copy.
-- The help regression checks all 93 catalog rows in normal text and GUI on 1/4 vCPU,
+- The help regression checks all 94 catalog rows in normal text and GUI on 1/4 vCPU,
   and disabled-profile text on 1/4 vCPU; it logs a result per original name.
   Existing per-command suites exercise CPL3, permissions, negative
   grants and cleanup; availability alone is not functional or CPL3 evidence.

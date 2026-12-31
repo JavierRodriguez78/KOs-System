@@ -1123,7 +1123,8 @@ static void build_help_snapshot(char* snapshot, uint32_t uid, bool graphical) {
             state = states[index];
             if (state == KOS_HELP_INSTALLED) {
                 if (e.capability == bin::Capability::SessionControl && graphical) state = KOS_HELP_OTHER_CONSOLE;
-                else if (e.capability == bin::Capability::RootTcpDiagnostic && uid != 0) state = KOS_HELP_ROOT;
+                else if (uid != 0 && (e.capability == bin::Capability::RootTcpDiagnostic ||
+                                       e.capability == bin::Capability::LogRead)) state = KOS_HELP_ROOT;
                 else if (!bin::Equal(row.name, e.name)) state = KOS_HELP_ALIAS;
             }
         } else if (installed.match == bin::Match::Missing) {
