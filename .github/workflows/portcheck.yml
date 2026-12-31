@@ -87,6 +87,8 @@ jobs:
           python3 -B tools/ci_phase.py test host-test --limit 1m -- python3 -B tools/tests/browser_offline_sync_test.py
           python3 -B tools/ci_phase.py build host-compile --limit 1m -- python3 -B tools/ci_compile.py gcc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -I kernel/user tools/tests/ipinfo_view_test.c kernel/user/ipinfo_view.c -o "$RUNNER_TEMP/ipinfo-view"
           python3 -B tools/ci_phase.py test host-test --limit 1m -- "$RUNNER_TEMP/ipinfo-view"
+          python3 -B tools/ci_phase.py build host-compile --limit 1m -- python3 -B tools/ci_compile.py gcc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -I kernel/user tools/tests/logs_view_test.c kernel/user/logs_view.c -o "$RUNNER_TEMP/logs-view"
+          python3 -B tools/ci_phase.py test host-test --limit 1m -- "$RUNNER_TEMP/logs-view"
           python3 -B tools/ci_phase.py test host-test --limit 1m -- python3 -B tools/tests/terminal_input_sync_test.py
           python3 -B tools/ci_phase.py build host-compile --limit 1m -- python3 -B tools/ci_compile.py g++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I kernel/include kernel/tests/hwinfo/test_pci_inventory.cpp -o "$RUNNER_TEMP/pci-inventory-test"
           python3 -B tools/ci_phase.py test host-test --limit 1m -- "$RUNNER_TEMP/pci-inventory-test"
@@ -131,7 +133,7 @@ jobs:
     needs: prepare-dependencies
     if: ${{ always() && !cancelled() }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 32
+    timeout-minutes: 37
     steps:
       - uses: actions/checkout@v4
         with:
@@ -139,7 +141,7 @@ jobs:
       - name: Start CI phase budget
         run: |
           echo "KOS_CI_EVIDENCE_DIR=$RUNNER_TEMP/kos-ci-evidence" >> "$GITHUB_ENV"
-          echo "KOS_CI_JOB_DEADLINE=$(($(date +%s)+1680))" >> "$GITHUB_ENV"
+          echo "KOS_CI_JOB_DEADLINE=$(($(date +%s)+1980))" >> "$GITHUB_ENV"
       - name: Require prepared dependencies
         if: inputs.shared_dependencies != true && needs.prepare-dependencies.result != 'success'
         run: |
@@ -165,6 +167,7 @@ jobs:
               python3 -B tools/ci_phase.py build lan-console --limit 4m -- cmake --build \"\$1/kos-lan-console\" --parallel 4 --target iso diskimg
               python3 -B tools/ci_phase.py test host-test --limit 2m -- python3 -B tools/bin_audit.py --negative-probes --kernel \"\$1/kos-lan-console/mykernel.bin\" --seed \"\$1/kos-lan-console/images/kos-seed.img\"
               python3 -B tools/ci_phase.py build_test lan-console --limit 18m -- cmake --build \"\$1/kos-lan-console\" --parallel 4 --target ring3-kcurses-top-test ring3-help-test
+              python3 -B tools/ci_phase.py test logs_view_qemu_test --limit 5m -- python3 -B tools/logs_view_qemu_test.py \"\$1/kos-lan-console/mykernel.iso\" \"\$1/kos-lan-console/images/kos-seed.img\"
             " _ "$3" "$4"
           ' _ "$(id -u)" "$(id -g)" "$RUNNER_TEMP" "$KOS_CI_JOB_DEADLINE"
       - name: Compiler cache statistics on failure

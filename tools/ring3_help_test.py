@@ -336,13 +336,30 @@ class StatusProbe:
             audit_catalog_pages(screen, _shot, key, disabled=True)
         elif self.mode == "rights":
             command("help portcheck", "Estado: Instalado /bin (Ring 3)")
+            command("help logs", "Estado: Instalado /bin (Ring 3)")
             create_account(lambda line: (type_text(line), key("ret")), screen, 'helpcheck', 'labpass')
             switch_account(lambda line:(type_text(line),key("ret")),screen,"helpcheck","labpass")
             wait(lambda: "helpcheck@kos:" in screen(), "standard authenticated user", 20)
             time.sleep(0.5)
-            type_text("help portcheck")
-            key("ret")
-            wait(lambda: "Estado: Requiere root" in screen(), "non-root sees denied root route", 20)
+            # Clear before each command: a previous root-only status is not
+            # evidence that the newly requested entry has the same state.
+            for line, name in (("help portcheck", "portcheck"), ("help logs", "logs"),
+                               ("/bin/help.uelf logs", "logs")):
+                type_text("clear")
+                key("ret")
+                def fresh():
+                    rows = screen().splitlines()
+                    return bool(rows and re.fullmatch(r"helpcheck@kos:.*\$", rows[0])
+                                and not any(row.strip() for row in rows[1:]))
+                wait(fresh, "fresh non-root prompt", 20)
+                type_text(line)
+                key("ret")
+                def denied():
+                    rows = screen().splitlines()
+                    return (any(row.startswith(name + " [") for row in rows)
+                            and "Estado: Requiere root" in rows
+                            and re.fullmatch(r"helpcheck@kos:.*\$", screen().rstrip().splitlines()[-1]))
+                wait(denied, f"non-root help {name} via {line}", 20)
         elif self.mode == "other-files":
             command("help kcurses", "Estado: No instalado o ilegible")
             command("/bin/help.uelf kcurses_demo", "Estado: No instalado o ilegible")
