@@ -55,6 +55,7 @@ u64 kos64_lapic_va(void);
 u32 kos64_cpu_index(void);
 u32 kos64_cpus_online(void);
 void kos64_kernel_enter(void);
+void kos64_input_irq(void);
 void kos64_smp_stop_others(void);
 extern volatile u32 kos64_smp_halting;
 x::Frame* kos64_proc_ap_tick(x::Frame* f);
@@ -191,6 +192,7 @@ void Irq(x::Frame* f) {
             }
         }
     }
+    if (irq == 1 || irq == 12) kos64_input_irq();   // PS/2 bytes, queued (#388)
     if (irq >= 8) outb(0xA0, 0x20);
     outb(0x20, 0x20);
 }

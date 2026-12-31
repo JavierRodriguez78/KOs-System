@@ -449,6 +449,29 @@ extern "C" u64 kos64_firmware_map(u64 pa, u64 bytes) {
     maps[count++] = {first, end, va};
     return va + (pa - first);
 }
+// A device's registers (#388): [pa, pa + bytes) of a PCI BAR into the MMIO
+// window, uncached, never over RAM; anywhere in the physical address space
+// (a 64-bit BAR above 4 GiB too). Its virtual address, 0 when refused.
+extern "C" u64 kos64_mmio_map(const char* name, u64 pa, u64 bytes) {
+    u64 va = 0;
+    const vm::Error e = g_mmio->Map(name, pa, bytes, TouchesRam, nullptr, va);
+    if (e != vm::Error::Ok) {
+        puts("KOS64: vm: mmio \"");
+        puts(name);
+        puts("\" ");
+        hex(pa);
+        puts(" refused: ");
+        puts(vm::ErrorName(e));
+        puts("\n");
+        return 0;
+    }
+    return va;
+}
+// The GOP framebuffer's address in the MMIO window, 0 without one
+extern "C" u64 kos64_fb_va(void) { return g_fb; }
+// Kernel frames for device memory (#388); the direct map reaches them
+extern "C" u64 kos64_frame_alloc(void) { return g_pool->Alloc(); }
+extern "C" void kos64_frame_free(u64 pa) { g_pool->Free(pa); }
 // True when [first, end) is RAM of the boot map, all of it (direct map)
 extern "C" int kos64_in_direct_map(u64 first, u64 end) {
     const BootInfo& b = kos64_boot_record();

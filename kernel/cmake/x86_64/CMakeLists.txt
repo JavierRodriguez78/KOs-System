@@ -12,6 +12,8 @@
 #   cmake --build build-x86_64 --target uefi-boot-test   # boots it in OVMF
 #   cmake --build build-x86_64 --target elf64_tests      # ELF64 checks, built programs too (#386)
 #   cmake --build build-x86_64 --target smp64_tests      # ACPI/MADT and the AP start plan (#387)
+#   cmake --build build-x86_64 --target drivers64_tests  # PCI, DMA, PS/2, virtio-blk, desktop (#388)
+#   cmake --build build-x86_64 --target desktop-test     # drivers and desktop under OVMF (#388)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 17)
@@ -32,6 +34,8 @@ set(KOS_X64_FREESTANDING -ffreestanding -nostdlib -fno-builtin -fno-stack-protec
 # each later step (#380-#389) adds what it ports.
 set(KOS_X64_COMMON_SOURCES
     ${KOS_SRC_DIR}/lib/libc/string.c
+    ${KOS_SRC_DIR}/drivers/virtio/virtio_pci.cpp
+    ${KOS_SRC_DIR}/graphics/font8x8_basic.cpp
 )
 set(KOS_X64_ARCH_SOURCES
     ${KOS_X64_DIR}/boot/entry.S
@@ -42,6 +46,7 @@ set(KOS_X64_ARCH_SOURCES
     ${KOS_X64_DIR}/interrupts64.cpp
     ${KOS_X64_DIR}/process64.cpp
     ${KOS_X64_DIR}/smp64.cpp
+    ${KOS_X64_DIR}/drivers64.cpp
     ${KOS_X64_DIR}/boot/ap_trampoline.S
     ${KOS_X64_DIR}/user/user_image.S
 )
@@ -196,6 +201,14 @@ add_custom_target(uefi-boot-test
             "${KOS_X64_DIR}/boot/grub-efi.cfg" ${KOS_OVMF_CODE} ${KOS_OVMF_VARS}
     DEPENDS kernel64 USES_TERMINAL VERBATIM)
 
+# The base drivers and the first desktop under OVMF (#388): PCI, virtio-blk
+# test disks (only their scratch sector written), PS/2 keyboard and mouse
+# through QMP, the GOP desktop checked by screendump
+add_custom_target(desktop-test
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/x64_desktop_test.py" ${KOS_X64_KERNEL} ${KOS_GRUB_EFI_DIR}
+            "${KOS_X64_DIR}/boot/grub-efi.cfg" ${KOS_OVMF_CODE} ${KOS_OVMF_VARS}
+    DEPENDS kernel64 USES_TERMINAL VERBATIM)
+
 # The boot information contract's host tests (#381), shared with i386
 add_custom_target(boot_info_tests
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ci_compile.py" c++ -std=c++17 -O1 -g -Wall -Wextra -Werror
@@ -254,6 +267,17 @@ add_custom_target(smp64_tests
             -fsanitize=address,undefined -fno-sanitize-recover=all -I${KOS_INCLUDE_DIR}
             ${KOS_ROOT_DIR}/tests/smp/test_x64_smp.cpp -o ${CMAKE_BINARY_DIR}/smp64_test
     COMMAND ${CMAKE_BINARY_DIR}/smp64_test
+    VERBATIM)
+
+# The base drivers' host tests (#388): PCI BARs (64-bit, above 4 GiB, never
+# probing a display controller), DMA masks, PS/2 streams, virtio-blk and the
+# test disk's write rule, the desktop drawn into a pixel buffer
+add_custom_target(drivers64_tests
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ci_compile.py" c++ -std=c++17 -O1 -g -Wall -Wextra -Werror
+            -fsanitize=address,undefined -fno-sanitize-recover=all -I${KOS_INCLUDE_DIR}
+            ${KOS_ROOT_DIR}/tests/drivers/test_x64_drivers.cpp ${KOS_SRC_DIR}/graphics/font8x8_basic.cpp
+            -o ${CMAKE_BINARY_DIR}/drivers64_test
+    COMMAND ${CMAKE_BINARY_DIR}/drivers64_test
     VERBATIM)
 
 # Boots the kernel in QEMU x86-64: long mode verified, exceptions diagnosed,

@@ -282,11 +282,23 @@ def elf_checked(text: str) -> None:
             "init: spawn of an ELF32 (i386) image: E_FORMAT, nothing runs: PASS")
 
 
+def drivers_checked(text: str) -> None:
+    """#388 under SeaBIOS: PCI, PS/2 and the desktop on GRUB's VBE framebuffer.
+    (Storage and input are driven by tools/x64_desktop_test.py under OVMF.)"""
+    ordered(text, "KOS64: pci: the firmware's framebuffer ", "its BARs never probed",
+            "KOS64: blk: 0 virtio disks, 0 reads, 0 writes",
+            "KOS64: ps2: i8042 keyboard (IRQ 1, acknowledged) and mouse (IRQ 12, acknowledged) enabled",
+            "KOS64: desktop: drawn on the BIOS VBE framebuffer ", "read back: PASS", READY)
+    assert re.search(r"KOS64: pci: \d+ functions, \d+ 64-bit memory BARs \(\d+ above 4 GiB\), 0 unusable BARs", text), \
+        f"PCI\n{text[-2000:]}"
+
+
 def ready(text: str, cpus: int = 1) -> list:
     """A boot that ran to the end: every CPU, processes, then ready."""
     smp_checked(text, cpus)
     init = processes_checked(text)
     ordered(text, "KOS64: processes: init ended: exit code 0", READY)
+    drivers_checked(text)
     return init
 
 
