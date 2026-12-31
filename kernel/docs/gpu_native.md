@@ -862,6 +862,12 @@ six protected GPU regressions and two actual virtual PCI bridge
 scenarios passed (8/8 at one and four vCPUs). The bridge fixture
 continues to report root authority unverified; the parser is exercised
 with explicit host templates, not claimed as live firmware discovery.
+
+Revalidation (31 December 2026, merged main `75aa4c98`):
+ASan/UBSan root resource and bridge host tests, -m32/-m64 freestanding
+header syntax, i386 ISO/FAT32 and ELF32 check, six protected GPU QEMU
+scenarios and both bridge fixture scenarios (8/8, 1/4 vCPU) all passed.
+The root remains unverified and native authority denied in QEMU.
 ### DMA domain incarnation and retained-work revocation (#301)
 
 Each verified domain must carry a nonzero, never-reused incarnation for its
