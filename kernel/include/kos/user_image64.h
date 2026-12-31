@@ -22,7 +22,11 @@
 #define KOS64_PROG_SLEEP     4   /* sleeps RSI ticks, exits with RSI */
 #define KOS64_PROG_COUNT     5   /* a computation full of yields: same result every time */
 #define KOS64_PROG_ORPHAN    6   /* spawns a sleeper and exits without waiting */
-#define KOS64_PROGRAMS       7
+#define KOS64_BUILTIN_PROGRAMS 7
+/* Registered static ELF64 fixtures, loaded in their own address spaces. */
+#define KOS64_PROG_ELF_HELLO  7
+#define KOS64_PROG_ELF_FAULT  8
+#define KOS64_PROGRAMS       9
 
 #define KOS64_FAULT_KERNEL_READ   0   /* #PF: a kernel address */
 #define KOS64_FAULT_CLI           1   /* #GP: a privileged instruction */

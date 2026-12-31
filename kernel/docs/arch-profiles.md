@@ -70,7 +70,7 @@ A cross toolchain is chosen as usual:
 (`serial64.h`) and the linker script. The kernel links common code (the
 kernel's `lib/libc/string.c`, built unchanged for both architectures). It
 boots to long mode from a BIOS GRUB ([x86_64-boot.md](x86_64-boot.md), #380);
-and from a UEFI disk image in OVMF ([x86_64-uefi.md](x86_64-uefi.md), #382), then runs in its own higher-half address space ([x86_64-vm.md](x86_64-vm.md), #383) with interrupts and a clock ([x86_64-interrupts.md](x86_64-interrupts.md), #384), and runs Ring 3 processes through a versioned syscall ABI ([x86_64-processes.md](x86_64-processes.md), #385). Targets the x86-64 build does not have yet
+and from a UEFI disk image in OVMF ([x86_64-uefi.md](x86_64-uefi.md), #382), then runs in its own higher-half address space ([x86_64-vm.md](x86_64-vm.md), #383) with interrupts and a clock ([x86_64-interrupts.md](x86_64-interrupts.md), #384), and runs Ring 3 processes through a versioned syscall ABI ([x86_64-processes.md](x86_64-processes.md), #385). Registered native static ELF64 images and the minimal SDK are now available ([x86_64-elf-loader.md](x86_64-elf-loader.md), #386). Targets the x86-64 build does not have yet
 (`diskimg`, `kcc`) say which issue brings them.
 
 Out of scope here, as in #378: ARM, ELF32 programs on the x86-64 kernel.

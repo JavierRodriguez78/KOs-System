@@ -139,10 +139,11 @@ def uefi_boot(text: str) -> str:
 
 
 def processes_ran(text: str) -> None:
-    ordered(text, "init: pid 1 in Ring 3, x86-64 ABI version 1", "init: 42 checks passed, 0 failed",
+    ordered(text, "init: pid 1 in Ring 3, x86-64 ABI version 1", "init: 45 checks passed, 0 failed",
             "KOS64: processes: init ended: exit code 0")
     assert text.count("invalid user return address: #SS: ended, the kernel goes on") == 3
     assert text.count("invalid user return control: #GP: ended, the kernel goes on") == 1
+    assert text.count("ELF64 SDK: static program OK") == 2, "ELF64 program output missing"
     assert "as before: no leaks" in text.split("KOS64: processes: init ended")[1], f"processes\n{text[-1500:]}"
 
 

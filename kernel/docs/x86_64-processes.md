@@ -71,7 +71,7 @@ inside the kernel.
 - **Image.** Programs come from a built-in flat image (`selftest64.c`,
   linked at 0x400000, `.incbin` into the kernel). Its header gives the entry
   point and where text, data and bss end, and the kernel checks every field.
-  Loading ELF files is #386.
+  Registered static ELF64 files are loaded by #386; see [x86_64-elf-loader.md](x86_64-elf-loader.md).
 - **Address space.** Each process gets private copies of every page:
   - text RX;
   - data and bss RW and NX;
@@ -116,7 +116,7 @@ mapping the image, rolling back a failed allocation.
 
 ## The self-test
 
-init (pid 1) runs 42 checks in Ring 3 and prints one `init: …: PASS` line
+With the ELF64 follow-up (#386), init (pid 1) runs 45 checks in Ring 3 and prints one `init: …: PASS` line
 for each:
 
 - the ABI, with every kind of bad argument;
@@ -130,7 +130,8 @@ for each:
 - results that do not depend on the switches;
 - WAIT for any child;
 - the full table;
-- an orphan.
+- an orphan;
+- three registered ELF64 process checks (success, fault, subsequent clean process).
 
 Then the kernel checks that init exited with 0, that every process was
 reaped and that every frame came back.
@@ -149,7 +150,7 @@ Checked by mutation: without FXSAVE/FXRSTOR the two FPU checks fail.
 ## Limits
 
 - One CPU: per-CPU state and IPIs come with #387.
-- No ELF loader and no file system: the programs are built in (#386).
+- No arbitrary disk-file launch or filesystem yet: registered static ELF64 fixtures are loaded by #386.
 - No user memory allocation, signals or kill.
 - `int $0x83` only: SYSCALL/SYSRET can come later behind the same register
   contract.

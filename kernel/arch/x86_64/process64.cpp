@@ -25,6 +25,7 @@
 #include <kos/user_image64.h>
 #include <memory/vm64.hpp>
 #include <process/x64_process.hpp>
+#include <process/elf64_loader.hpp>
 
 extern "C" {
 #include "serial64.h"
@@ -51,6 +52,8 @@ void* operator new(unsigned long, void* p) noexcept;
 
 extern "C" {
 extern const u8 kos64_user_image[], kos64_user_image_end[];
+extern const u8 kos64_elf_hello[], kos64_elf_hello_end[];
+extern const u8 kos64_elf_fault[], kos64_elf_fault_end[];
 }
 
 namespace {
@@ -126,21 +129,26 @@ bool ImageValid(const kos64_image_header_t* h, u64 size) {
     if (h->data_end < h->text_end || h->bss_end < h->data_end) return false;
     if (h->bss_end - base > KOS64_IMAGE_MAX) return false;
     if (h->data_end - base != size) return false;
-    return h->programs > 0;
+    return h->programs == KOS64_BUILTIN_PROGRAMS;
 }
 
 u64 PageUp(u64 v) { return (v + vm::kPage - 1) & ~(vm::kPage - 1); }
 
-// Private copies of the image in `s`: text RX, data and bss RW (NX), the
-// stack RW with nothing mapped below it. Zeroed frames, so bss is zero.
+constexpr u64 kUserStackBase = KOS64_STACK_TOP - KOS64_STACK_PAGES * vm::kPage;
+constexpr u64 kImageLimit = kUserStackBase - vm::kPage;
+bool MapUserStack(vm::Space& s) {
+    return s.MapFresh(kUserStackBase,KOS64_STACK_PAGES*vm::kPage,
+                      vm::kRead|vm::kWrite|vm::kUser) == vm::Error::Ok;
+}
+
+// Private copies of the built-in flat image: text RX, data and bss RW
+// (NX), the stack RW with an unmapped guard. Zeroed frames.
 bool MapImage(vm::Space& s) {
     const kos64_image_header_t& h = *g_image;
     const u64 base = KOS64_IMAGE_BASE, data = h.text_end, end = PageUp(h.bss_end);
-    const u64 stack = KOS64_STACK_TOP - KOS64_STACK_PAGES * vm::kPage;
     if (s.MapFresh(base, data - base, vm::kRead | vm::kExec | vm::kUser) != vm::Error::Ok) return false;
     if (end > data && s.MapFresh(data, end - data, vm::kRead | vm::kWrite | vm::kUser) != vm::Error::Ok) return false;
-    if (s.MapFresh(stack, KOS64_STACK_PAGES * vm::kPage, vm::kRead | vm::kWrite | vm::kUser) != vm::Error::Ok)
-        return false;
+    if (!MapUserStack(s)) return false;
     vm::Phys& phys = kos64_phys();
     const u64 bytes = u64(kos64_user_image_end - kos64_user_image);
     for (u64 off = 0; off < bytes; off += vm::kPage) {
@@ -297,15 +305,41 @@ struct Calls final : px::Env {
 // A new process from program `program` of the image, child of `parent`:
 // its pid, or E_ARGUMENT / E_CAPACITY / E_MEMORY.
 i64 Create(u32 parent, u64 program, u64 arg) {
-    if (program >= g_image->programs) return KOS64_SC_E_ARGUMENT;
+    const bool builtin = program < g_image->programs;
+    const u8* file = nullptr;
+    u64 file_size = 0;
+    u64 entry = g_image->entry;
+    if (!builtin) {
+        switch (program) {
+        case KOS64_PROG_ELF_HELLO:
+            file = kos64_elf_hello;
+            file_size = u64(kos64_elf_hello_end-kos64_elf_hello);
+            break;
+        case KOS64_PROG_ELF_FAULT:
+            file = kos64_elf_fault;
+            file_size = u64(kos64_elf_fault_end-kos64_elf_fault);
+            break;
+        default: return KOS64_SC_E_ARGUMENT;
+        }
+        // Reject malformed/foreign ELF before consuming a process slot.
+        // The loader receives immutable kernel-owned file bytes; no file
+        // system or arbitrary user-supplied executable input yet.
+        kos::elf64::Plan plan{};
+        if (kos::elf64::Parse(file,file_size,kImageLimit,plan) != kos::elf64::Result::Ok)
+            return KOS64_SC_E_ARGUMENT;
+    }
     const int slot = g_table->Create(parent);
     if (slot < 0) return KOS64_SC_E_CAPACITY;
     Proc& p = g_procs[slot];
     p.space = new (p.space_mem) vm::Space(kos64_frames(), kos64_phys(), kos64_features());
     bool ok = p.space->Create() == vm::Error::Ok;
     if (ok) {
-        ok = p.space->ShareKernelHalf(kos64_kernel_space()) == vm::Error::Ok &&
-             MapImage(*p.space);
+        ok = p.space->ShareKernelHalf(kos64_kernel_space()) == vm::Error::Ok;
+        if (ok) {
+            if (builtin) ok = MapImage(*p.space);
+            else ok = kos::elf64::Install(file,file_size,kImageLimit,*p.space,kos64_phys(),entry)
+                        == kos::elf64::Result::Ok && MapUserStack(*p.space);
+        }
     }
     if (!ok) {
         p.space->Destroy();
@@ -316,7 +350,7 @@ i64 Create(u32 parent, u64 program, u64 arg) {
     x::Frame* f = reinterpret_cast<x::Frame*>(p.kstack - sizeof(x::Frame));
     u64* w = reinterpret_cast<u64*>(f);
     for (u32 i = 0; i < sizeof(x::Frame) / 8; ++i) w[i] = 0;
-    f->rip = g_image->entry;
+    f->rip = entry;
     f->cs = px::kUserCs;
     f->rflags = px::kInitialFlags;
     f->rsp = KOS64_STACK_TOP;

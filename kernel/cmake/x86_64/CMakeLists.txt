@@ -64,8 +64,40 @@ add_custom_command(
             ${KOS_INCLUDE_DIR}/kos/user_image64.h
     COMMENT "Building the x86-64 Ring 3 self-test image"
     VERBATIM)
+# Static ELF64 SDK (#386): CRT + library and independent ELF images.
+# Embed complete files as immutable fixtures; the runtime parses PT_LOAD.
+set(KOS_X64_CRT "${KOS_X64_USER_OUT}/crt0_elf64.o")
+set(KOS_X64_SDK "${KOS_X64_USER_OUT}/libkos64.a")
+set(KOS_X64_ELF_LD "${KOS_X64_DIR}/user/elf64_user.ld")
+set(KOS_X64_ELF_HELLO "${KOS_X64_USER_OUT}/elf64_hello.elf")
+set(KOS_X64_ELF_FAULT "${KOS_X64_USER_OUT}/elf64_fault.elf")
+add_custom_command(
+    OUTPUT ${KOS_X64_CRT} ${KOS_X64_SDK}
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${KOS_X64_USER_OUT}
+    COMMAND ${CMAKE_C_COMPILER} -m64 -c "${KOS_X64_DIR}/user/crt0_elf64.S" -o ${KOS_X64_CRT}
+    COMMAND ${CMAKE_C_COMPILER} ${KOS_X64_USER_CFLAGS} -c "${KOS_X64_DIR}/user/sdk64.c" -o "${KOS_X64_USER_OUT}/sdk64.o"
+    COMMAND "${CMAKE_AR}" rcs ${KOS_X64_SDK} "${KOS_X64_USER_OUT}/sdk64.o"
+    DEPENDS "${KOS_X64_DIR}/user/crt0_elf64.S" "${KOS_X64_DIR}/user/sdk64.c"
+            "${KOS_INCLUDE_DIR}/kos/user_sdk64.h" "${KOS_INCLUDE_DIR}/kos/user_syscall64.h"
+    COMMENT "Building native ELF64 user SDK"
+    VERBATIM)
+add_custom_target(user-sdk64 DEPENDS ${KOS_X64_CRT} ${KOS_X64_SDK})
+foreach(example elf64_hello elf64_fault)
+    add_custom_command(
+        OUTPUT "${KOS_X64_USER_OUT}/${example}.elf"
+        COMMAND ${CMAKE_C_COMPILER} ${KOS_X64_USER_CFLAGS} -c "${KOS_X64_DIR}/user/${example}.c" -o "${KOS_X64_USER_OUT}/${example}.o"
+        COMMAND "${CMAKE_LINKER}" -m elf_x86_64 -nostdlib -static --build-id=none -z max-page-size=0x1000
+                -T ${KOS_X64_ELF_LD} -o "${KOS_X64_USER_OUT}/${example}.elf"
+                ${KOS_X64_CRT} "${KOS_X64_USER_OUT}/${example}.o" ${KOS_X64_SDK}
+        DEPENDS "${KOS_X64_DIR}/user/${example}.c" ${KOS_X64_CRT} ${KOS_X64_SDK}
+                ${KOS_X64_ELF_LD} "${KOS_INCLUDE_DIR}/kos/user_sdk64.h"
+                "${KOS_INCLUDE_DIR}/kos/user_syscall64.h"
+        COMMENT "Building static Ring 3 ELF64 ${example}"
+        VERBATIM)
+endforeach()
+add_custom_target(user-elf64-fixtures DEPENDS ${KOS_X64_ELF_HELLO} ${KOS_X64_ELF_FAULT})
 set_source_files_properties(${KOS_X64_DIR}/user/user_image.S PROPERTIES
-    OBJECT_DEPENDS ${KOS_X64_USER_BIN}
+    OBJECT_DEPENDS "${KOS_X64_USER_BIN};${KOS_X64_ELF_HELLO};${KOS_X64_ELF_FAULT}"
     COMPILE_OPTIONS "-Wa,-I,${KOS_X64_USER_OUT}")
 
 add_library(kernel64_objs OBJECT ${KOS_X64_ARCH_SOURCES} ${KOS_X64_COMMON_SOURCES})
@@ -95,6 +127,7 @@ add_custom_target(kernel64 ALL DEPENDS ${KOS_X64_KERNEL})
 add_custom_target(check-arch
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/check_elf_arch.py"
             --class ${KOS_ARCH_ELF_CLASS} --machine "${KOS_ARCH_ELF_MACHINE}" ${KOS_X64_KERNEL}
+            ${KOS_X64_ELF_HELLO} ${KOS_X64_ELF_FAULT}
     DEPENDS kernel64 VERBATIM)
 
 # BIOS GRUB test ISO (#380): Multiboot2 into the 32-bit stage of entry.S.
@@ -178,6 +211,14 @@ add_custom_target(process64_tests
             -fsanitize=address,undefined -fno-sanitize-recover=all -I${KOS_INCLUDE_DIR}
             ${KOS_ROOT_DIR}/tests/process/test_x64_process.cpp -o ${CMAKE_BINARY_DIR}/process64_test
     COMMAND ${CMAKE_BINARY_DIR}/process64_test
+    VERBATIM)
+
+# Static ELF64 validation and mapping (#386)
+add_custom_target(elf64_loader_tests
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ci_compile.py" c++ -std=c++17 -O1 -g -Wall -Wextra -Werror
+            -fsanitize=address,undefined -fno-sanitize-recover=all -I${KOS_INCLUDE_DIR}
+            ${KOS_ROOT_DIR}/tests/process/test_elf64_loader.cpp -o ${CMAKE_BINARY_DIR}/elf64_loader_test
+    COMMAND ${CMAKE_BINARY_DIR}/elf64_loader_test
     VERBATIM)
 
 # Boots the kernel in QEMU x86-64: long mode verified, exceptions diagnosed,
