@@ -17,12 +17,14 @@
 //    every frame must be back.
 #include <boot/boot_info.hpp>
 #include <memory/vm64.hpp>
+#include <smp/x64_smp.hpp>
 
 extern "C" {
 #include "serial64.h"
 }
 
 namespace vm = kos::vm64;
+namespace smp = kos::x64smp;
 using kos::boot::BootInfo;
 using kos::boot::Type;
 using u64 = kos::common::uint64_t;
@@ -42,6 +44,7 @@ void kos64_call_on_stack(u64 top, void (*fn)(void*), void* arg);
 extern char kos64_user_blob[], kos64_user_blob_end[], kos64_user_read[], kos64_user_write[], kos64_user_jump[];
 void kos64_idt_ist(int vector, int ist);
 void kos64_after_vm(const char* cmdline);
+u32 kos64_cpu_index(void);
 }
 
 void* operator new(unsigned long, void* p) noexcept { return p; }
@@ -228,25 +231,24 @@ struct __attribute__((packed)) Tss {
 };
 static_assert(sizeof(Tss) == 104, "TSS layout");
 
-alignas(16) Tss g_tss;
-alignas(16) u64 g_gdt[7];
+// One GDT for every CPU (#387): the four segments, then a TSS descriptor
+// per CPU (kernel/include/smp/x64_smp.hpp); each CPU has its own TSS, so its
+// own RSP0 and IST stacks. STR tells a CPU which one it is.
+alignas(16) Tss g_tss[smp::kMaxCpus];
+alignas(16) u64 g_gdt[smp::kGdtEntries];
 struct __attribute__((packed)) DescPtr { u16 limit; u64 base; };
 
-// ist[n-1]: IST n. 1 #PF (a kernel stack overflow hits a guard), 2 #DF,
-// 3 NMI, 4 #MC: each on a stack of its own, whatever stack was in use.
-void LoadGdt(u64 rsp0, const u64 (&ist)[4]) {
-    g_tss.rsp[0] = rsp0;
-    for (int i = 0; i < 4; ++i) g_tss.ist[i] = ist[i];
-    g_tss.iomap = sizeof(Tss);   // no I/O bitmap: Ring 3 has no port access
-    g_gdt[0] = 0;
-    g_gdt[1] = 0x00AF9A000000FFFFull;   // 0x08 kernel code 64
-    g_gdt[2] = 0x00CF92000000FFFFull;   // 0x10 kernel data
-    g_gdt[3] = 0x00CFF2000000FFFFull;   // 0x18 user data (0x1b)
-    g_gdt[4] = 0x00AFFA000000FFFFull;   // 0x20 user code 64 (0x23)
-    const u64 base = u64(&g_tss), limit = sizeof(Tss) - 1;
-    g_gdt[5] = (limit & 0xFFFF) | ((base & 0xFFFFFF) << 16) | (0x89ull << 40) | (((base >> 24) & 0xFF) << 56);
-    g_gdt[6] = base >> 32;              // 0x28 TSS, 16 bytes
+void TssDescriptor(u32 cpu) {
+    const u64 base = u64(&g_tss[cpu]), limit = sizeof(Tss) - 1;
+    const u32 at = smp::TssSelector(cpu) / 8;
+    g_gdt[at] = (limit & 0xFFFF) | ((base & 0xFFFFFF) << 16) | (0x89ull << 40) | (((base >> 24) & 0xFF) << 56);
+    g_gdt[at + 1] = base >> 32;
+}
+
+// lgdt, the segments reloaded, ltr: this CPU's own TSS
+void LoadTables(u32 cpu) {
     const DescPtr p{sizeof g_gdt - 1, u64(g_gdt)};
+    const u16 tr = u16(smp::TssSelector(cpu));
     __asm__ volatile(
         "lgdt %0\n"
         "pushq $0x08\n"
@@ -255,8 +257,28 @@ void LoadGdt(u64 rsp0, const u64 (&ist)[4]) {
         "lretq\n"
         "1: movw $0x10, %%ax\n"
         "movw %%ax, %%ds\n movw %%ax, %%es\n movw %%ax, %%ss\n"
-        "movw $0x28, %%ax\n ltr %%ax\n"
-        : : "m"(p) : "rax", "memory");
+        "ltr %1\n"
+        : : "m"(p), "r"(tr) : "rax", "memory");
+}
+
+void FillTss(u32 cpu, u64 rsp0, const u64 (&ist)[4]) {
+    Tss& t = g_tss[cpu];
+    t.rsp[0] = rsp0;
+    for (int i = 0; i < 4; ++i) t.ist[i] = ist[i];
+    t.iomap = sizeof(Tss);   // no I/O bitmap: Ring 3 has no port access
+    TssDescriptor(cpu);
+}
+
+// ist[n-1]: IST n. 1 #PF (a kernel stack overflow hits a guard), 2 #DF,
+// 3 NMI, 4 #MC: each on a stack of its own, whatever stack was in use.
+void LoadGdt(u64 rsp0, const u64 (&ist)[4]) {
+    g_gdt[0] = 0;
+    g_gdt[1] = 0x00AF9A000000FFFFull;   // 0x08 kernel code 64
+    g_gdt[2] = 0x00CF92000000FFFFull;   // 0x10 kernel data
+    g_gdt[3] = 0x00CFF2000000FFFFull;   // 0x18 user data (0x1b)
+    g_gdt[4] = 0x00AFFA000000FFFFull;   // 0x20 user code 64 (0x23)
+    FillTss(0, rsp0, ist);              // 0x28 the BSP's TSS, 16 bytes
+    LoadTables(0);
     kos64_idt_ist(14, 1);
     kos64_idt_ist(8, 2);
     kos64_idt_ist(2, 3);
@@ -378,7 +400,67 @@ const vm::Space& kos64_kernel_space() { return *g_kernel; }
 vm::Features kos64_features() { return g_feat; }
 u64 kos64_frames_in_use() { return g_pool->in_use; }
 u64 kos64_stack_alloc(u64 pages) { return g_stacks->Alloc(pages); }
-void kos64_set_rsp0(u64 top) { g_tss.rsp[0] = top; }
+extern "C" u32 kos64_cpu_index(void) {
+    u16 tr;
+    __asm__ volatile("str %0" : "=r"(tr));
+    return smp::CpuOfTr(tr);
+}
+void kos64_set_rsp0(u64 top) { g_tss[kos64_cpu_index()].rsp[0] = top; }
+
+// An AP's stacks (#387), all above guard pages: its idle stack (returned),
+// a Ring 0 entry stack and its four IST stacks, in its own TSS. Before it is
+// started: the kernel half only gains mappings, so no CPU holds a stale one.
+u64 kos64_cpu_prepare(u32 cpu) {
+    if (!cpu || cpu >= smp::kMaxCpus) return 0;
+    vm::StackArea& stacks = *g_stacks;
+    const u64 top = stacks.Alloc(8), rsp0 = stacks.Alloc(4);
+    const u64 ist[4] = {stacks.Alloc(4), stacks.Alloc(4), stacks.Alloc(2), stacks.Alloc(2)};
+    if (!top || !rsp0 || !ist[0] || !ist[1] || !ist[2] || !ist[3]) return 0;
+    FillTss(cpu, rsp0, ist);
+    return top;
+}
+// On the AP itself: the shared GDT, its own TSS
+extern "C" void kos64_cpu_load(u32 cpu) { LoadTables(cpu); }
+
+// ACPI tables outside RAM (#387): SeaBIOS keeps them in a "reserved" range,
+// so they are not in the direct map. The whole range of the boot map that
+// holds [pa, pa + bytes) goes into the MMIO window once (at most 1 MiB);
+// RAM is refused (it is read through the direct map). The virtual address
+// of pa, 0 when it cannot be mapped.
+extern "C" u64 kos64_firmware_map(u64 pa, u64 bytes) {
+    const BootInfo& b = kos64_boot_record();
+    if (!bytes || pa + bytes < pa) return 0;
+    static struct { u64 first, end, va; } maps[4];
+    static u32 count;
+    for (u32 i = 0; i < count; ++i)
+        if (maps[i].first <= pa && pa + bytes <= maps[i].end) return maps[i].va + (pa - maps[i].first);
+    u64 first = pa & ~(vm::kPage - 1), end = (pa + bytes + vm::kPage - 1) & ~(vm::kPage - 1);
+    for (u32 i = 0; i < b.map_count; ++i) {
+        const kos::boot::Range& r = b.map[i];
+        if (r.first <= pa && pa + bytes <= r.end && !IsRamType(r.type) && r.end - r.first <= (1ull << 20)) {
+            first = r.first & ~(vm::kPage - 1);
+            end = (r.end + vm::kPage - 1) & ~(vm::kPage - 1);
+            break;
+        }
+    }
+    if (count == 4 || end - first > (1ull << 20)) return 0;
+    u64 va = 0;
+    if (g_mmio->Map("ACPI tables", first, end - first, TouchesRam, nullptr, va) != vm::Error::Ok) return 0;
+    maps[count++] = {first, end, va};
+    return va + (pa - first);
+}
+// True when [first, end) is RAM of the boot map, all of it (direct map)
+extern "C" int kos64_in_direct_map(u64 first, u64 end) {
+    const BootInfo& b = kos64_boot_record();
+    u64 at = first;
+    for (u32 i = 0; i < b.map_count && at < end; ++i) {
+        const kos::boot::Range& r = b.map[i];
+        if (r.end <= at) continue;
+        if (r.first > at || !IsRamType(r.type)) return 0;
+        at = r.end;
+    }
+    return at >= end;
+}
 
 namespace {
 

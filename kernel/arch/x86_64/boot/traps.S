@@ -58,6 +58,10 @@ kos64_isr_common:
     andq $-16, %rsp                 /* the C handler expects an aligned stack */
     call kos64_interrupt
     movq %rax, %rsp                 /* the frame to resume: this one or another (#385) */
+    movq %rsp, %rbx                 /* (every register comes back from the frame below) */
+    andq $-16, %rsp
+    call kos64_kernel_leave         /* #387: the lock goes only once off the stack it was taken */
+    movq %rbx, %rsp                 /* on: another CPU may resume that context now */
     popq %r15
     popq %r14
     popq %r13
