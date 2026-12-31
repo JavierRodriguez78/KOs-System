@@ -30,29 +30,41 @@ static JournalService* g_journal_service = nullptr;
 // Accessor for JournalService
 JournalService* GetJournalService() { return g_journal_service; }
 
-// Logger forwarding functions for journald-like logging
-extern "C" void LogToJournal(const char* message) {
-    if (g_journal_service && ServiceManager::IsEnabled("JOURNAL")) {
+// Logger forwarding (console/logger.hpp calls the kos::console names; the
+// application objects link console/log_to_journal.cpp's empty ones instead)
+namespace kos { namespace console {
+void LogToJournal(const char* message) {
+    if (message && g_journal_service && ServiceManager::IsEnabled("JOURNAL")) {
         g_journal_service->log(message);
     }
 }
-extern "C" void LogToJournalKV(const char* key, const char* value) {
+void LogToJournalKV(const char* key, const char* value) {
     if (g_journal_service && ServiceManager::IsEnabled("JOURNAL")) {
         char buf[256];
-    String::strncpy((int8_t*)buf, (const int8_t*)key, 128);
-    String::strcat((char*)buf, ": ");
-    String::strcat((char*)buf, (const char*)value);
+        String::strncpy((int8_t*)buf, (const int8_t*)(key ? key : ""), 128);
+        buf[128] = 0;
+        String::strcat((char*)buf, ": ");
+        String::strncpy((int8_t*)buf + String::strlen((const int8_t*)buf),
+                        (const int8_t*)(value ? value : "(null)"), 100);
+        buf[255] = 0;
         g_journal_service->log(buf);
     }
 }
-extern "C" void LogToJournalStatus(const char* msg, bool ok) {
+void LogToJournalStatus(const char* msg, bool ok) {
     if (g_journal_service && ServiceManager::IsEnabled("JOURNAL")) {
         char buf[256];
-    String::strncpy((int8_t*)buf, (const int8_t*)msg, 220);
-    String::strcat((char*)buf, ok ? " [OK]" : " [FAIL]");
+        String::strncpy((int8_t*)buf, (const int8_t*)(msg ? msg : ""), 220);
+        buf[220] = 0;
+        String::strcat((char*)buf, ok ? " [OK]" : " [FAIL]");
         g_journal_service->log(buf);
     }
 }
+}} // namespace kos::console
+
+// The C names, for C code (application/app_log.h) built into the kernel
+extern "C" void LogToJournal(const char* message) { kos::console::LogToJournal(message); }
+extern "C" void LogToJournalKV(const char* key, const char* value) { kos::console::LogToJournalKV(key, value); }
+extern "C" void LogToJournalStatus(const char* msg, bool ok) { kos::console::LogToJournalStatus(msg, ok); }
 
 // Helper at global scope to access the filesystem pointer defined in kernel.cpp
 Filesystem* get_fs() {
