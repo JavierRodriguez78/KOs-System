@@ -17,7 +17,7 @@ with OVMF (no CSM) from pflash, the disk as the only drive, serial on a file:
 
 Each UEFI boot also runs the virtual memory probes of #383, draws on the
 GOP framebuffer through the kernel's MMIO window, and runs init and its
-processes in Ring 3 (#385).
+processes in Ring 3 (#385), made from ELF64 files (#386).
 
 Secure Boot is not claimed: the image is unsigned and the OVMF build used
 has no enrolled keys; the kernel reports it as not verified.
@@ -139,11 +139,16 @@ def uefi_boot(text: str) -> str:
 
 
 def processes_ran(text: str) -> None:
-    ordered(text, "init: pid 1 in Ring 3, x86-64 ABI version 1", "init: 45 checks passed, 0 failed",
-            "KOS64: processes: init ended: exit code 0")
+    ordered(text, "KOS64: elf: i386_fixture.elf: 4", "init: pid 1 in Ring 3, x86-64 ABI version 1",
+            "init: an SDK program (hello64, its own ELF64) writes and exits with 42: PASS",
+            "init: an SDK program that reads page 0 ends by #PF (error 0x4, CR2 0x0), alone: PASS",
+            "init: ELF64 SDK program writes and exits 37: PASS",
+            "init: ELF64 program fault ends only its own process: PASS",
+            "init: ELF64 process after fault has clean BSS and exits 37: PASS",
+            "init: 50 checks passed, 0 failed", "KOS64: processes: init ended: exit code 0")
+    assert text.count("nothing mapped: PASS") == 8, f"ELF loader probes\n{text[-3000:]}"
     assert text.count("invalid user return address: #SS: ended, the kernel goes on") == 3
     assert text.count("invalid user return control: #GP: ended, the kernel goes on") == 1
-    assert text.count("ELF64 SDK: static program OK") == 2, "ELF64 program output missing"
     assert "as before: no leaks" in text.split("KOS64: processes: init ended")[1], f"processes\n{text[-1500:]}"
 
 

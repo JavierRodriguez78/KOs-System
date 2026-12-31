@@ -35,12 +35,20 @@ user route).
 
 Processes (#385): every boot that gets that far runs init (pid 1, Ring 3)
 and what it starts from the built-in image: every init check must pass
-(the ABI with bad arguments, private memory, twelve faults ended by the
+(the ABI with bad arguments, private memory, eleven faults ended by the
 kernel with their diagnosis, SSE/x87 state across preemption, wait, the
 table's capacity, an orphan), init must exit with 0, every process be
 reaped and every frame come back. init's output must be the same on every
 boot (the context switches are repeatable in what they compute). One more
 self-test: init's frame made Ring 0 must stop the kernel, never run.
+
+ELF64 programs (#386): every process is made from a static ELF64 file.
+Every boot reports the built-in files (the self-test image and the SDK's
+hello64 and crash64 accepted with their segments, the ELF32 fixture refused
+by name), refuses eight broken copies of hello64.elf through the SPAWN
+path without taking a frame, and init checks that hello64 exits with 42,
+that crash64 ends by #PF alone while a computation beside it is unharmed,
+and that the ELF32 and unknown images are refused.
 
 QEMU runs with -no-reboot, so a triple fault ends it early and fails the case.
 
@@ -161,26 +169,63 @@ def interrupts_checked(text: str) -> None:
                      text), f"clock after the program\n{text[-1500:]}"
 
 
-PROCS_END = re.compile(r"KOS64: processes: (\d+) created, 12 ended by faults, \d+ system calls, \d+ context switches "
+PROCS_END = re.compile(r"KOS64: processes: (\d+) created, 13 ended by faults, 1 ELF file refused, \d+ system calls, \d+ context switches "
                        r"\((\d+) preemptions\); all reaped; frames in use \d+, as before: no leaks")
 
 
 def processes_checked(text: str) -> list:
     """init and its children ran and ended cleanly; returns init's lines."""
     ordered(text, "KOS64: processes: 16 slots, kernel stacks of 16 KiB above guard pages; syscall gate 0x83 (DPL 3)",
-            "KOS64: processes: image at 0x400000: text ", "init: pid 1 in Ring 3, x86-64 ABI version 1",
-            "init: 45 checks passed, 0 failed", "KOS64: processes: init ended: exit code 0")
+            "KOS64: elf: selftest64.elf: ", "KOS64: processes: stack 64 KiB RW NX under 0x7fffffff0000",
+            "init: pid 1 in Ring 3, x86-64 ABI version 1",
+            "init: 50 checks passed, 0 failed", "KOS64: processes: init ended: exit code 0")
+    elf_checked(text)
     init = [l.strip() for l in text.splitlines() if l.startswith("init: ")]
     assert not [l for l in init if l.endswith(": FAIL")], f"init checks failed:\n{text[-3000:]}"
-    assert len(init) == 47, f"{len(init)} init lines:\n" + "\n".join(init)
+    assert len(init) == 52, f"{len(init)} init lines:\n" + "\n".join(init)
     faults = re.findall(r"KOS64: process \d+: user fault: .*: ended, the kernel goes on", text)
-    assert len(faults) == 12, f"{len(faults)} processes ended by faults:\n{text[-3000:]}"
+    assert len(faults) == 13, f"{len(faults)} processes ended by faults:\n{text[-3000:]}"
     assert sum("invalid user return address: #SS" in f for f in faults) == 3
     assert sum("invalid user return control: #GP" in f for f in faults) == 1
-    assert text.count("ELF64 SDK: static program OK") == 2, "ELF64 program output missing"
     m = PROCS_END.search(text)
-    assert m and int(m.group(1)) == 40 and int(m.group(2)) > 0, f"processes did not end cleanly\n{text[-1500:]}"
+    assert m and int(m.group(1)) == 43 and int(m.group(2)) > 0, f"processes did not end cleanly\n{text[-1500:]}"
     return init
+
+
+ELF_LINE = re.compile(r"KOS64: elf: (\S+): (\d+) bytes, (.*)")
+ELF_SEGMENT = re.compile(r" (0x[0-9a-f]+)-(0x[0-9a-f]+) (RX|RW|R)\b")
+ELF_PROBES = ("truncated inside its last segment", "truncated inside its program headers",
+              "its class byte made ELF32", "its data segment moved onto its code's page",
+              "its code moved to a kernel address", "its data made executable",
+              "its stack note made PT_INTERP", "its entry moved past its code")
+
+
+def elf_checked(text: str) -> None:
+    """The built-in ELF files as the loader saw them, and its probes (#386)."""
+    files = {m.group(1): m.group(3).rstrip() for m in ELF_LINE.finditer(text)}
+    assert set(files) == {"selftest64.elf", "hello64.elf", "crash64.elf", "i386_fixture.elf", "elf64_hello.elf", "elf64_fault.elf"}, f"ELF files: {files}"
+    assert files["i386_fixture.elf"] == "refused: an ELF32 (i386) program: x86-64 runs ELF64 only", files
+    for name in ("selftest64.elf", "hello64.elf", "crash64.elf"):
+        line = files[name]
+        assert line.startswith("entry 0x4"), f"{name}: {line}"
+        segs = [(int(a, 16), int(b, 16), p) for a, b, p in ELF_SEGMENT.findall(line)]
+        assert segs and segs[0][0] == 0x400000 and segs[0][2] == "RX", f"{name}: {line}"
+        assert all(a < b and not (a | b) & 0xFFF for a, b, _ in segs), f"{name}: {line}"
+        assert all(b <= c for (_, b, _), (c, _, _) in zip(segs, segs[1:])), f"{name}: overlapping segments: {line}"
+        assert name == "crash64.elf" or any(p == "RW" for _, _, p in segs), f"{name}: no data segment: {line}"
+    for what in ELF_PROBES:
+        assert re.search(r"KOS64: elf probe: hello64\.elf " + re.escape(what) + r": .*, nothing mapped: PASS", text), \
+            f"loader probe {what!r} did not pass\n{text[-3000:]}"
+    ordered(text, "hello64: an ELF64 program in Ring 3, argument 5, data 12",
+            "init: an SDK program (hello64, its own ELF64) writes and exits with 42: PASS",
+            "crash64: reading page 0 now",
+            "user fault: #PF page fault (vector 14): page not present, read, Ring 3 at 0x0; RIP 0x4",
+            "init: a process running beside it is not affected (same result as computed alone): PASS",
+            "init: ELF64 SDK program writes and exits 37: PASS",
+            "init: ELF64 program fault ends only its own process: PASS",
+            "init: ELF64 process after fault has clean BSS and exits 37: PASS",
+            "KOS64: elf: i386_fixture.elf: refused: an ELF32 (i386) program",
+            "init: spawn of an ELF32 (i386) image: E_FORMAT, nothing runs: PASS")
 
 
 def ready(text: str) -> list:

@@ -8,11 +8,12 @@ only through a versioned syscall ABI.
 | Part | Where |
 |---|---|
 | The ABI (registers, operations, records) | `kernel/include/kos/user_syscall64.h` |
-| The built-in image's format and programs | `kernel/include/kos/user_image64.h` |
+| The built-in programs, the program window | `kernel/include/kos/user_image64.h` |
+| ELF64 files and the SDK (#386) | [x86_64-elf.md](x86_64-elf.md) |
 | Decisions: process table, Ring 3 frame rule, `Dispatch()` | `kernel/include/process/x64_process.hpp` |
 | Bounded copies of user memory | `kernel/include/memory/uaccess64.hpp` |
 | Machine side: spaces, switching, hooks | `kernel/arch/x86_64/process64.cpp` |
-| Ring 3 self-test programs | `kernel/arch/x86_64/user/selftest64.c`, `user64.ld` |
+| Ring 3 self-test programs | `kernel/arch/x86_64/user/selftest64.c` (an ELF64, #386) |
 | Host tests | `kernel/tests/process/test_x64_process.cpp` (`process64_tests`, CI) |
 
 ## The ABI (version 1)
@@ -38,7 +39,7 @@ number answers `E_OPERATION`.
 | `EXIT` 4 | RDI 0–255 | does not return |
 | `SLEEP_TICKS` 32 | RDI 1–100 | 0, after that many 10 ms ticks |
 | `UPTIME` 36 | all 0, or RDI u64 buffer, RSI = 8 | ms; or 0 with µs written |
-| `SPAWN` 114 | RDI program, RSI argument | the child's pid |
+| `SPAWN` 114 | RDI program (below 0x100: a self-test program; 0x100 + n: built-in ELF image n), RSI argument | the child's pid |
 | `WAIT` 115 | RDI pid (0: any child), RSI record, RDX = 24 | the child's pid; record: pid, how (exited / faulted), code (exit code / vector), CPU error code, CR2 |
 
 Bad arguments get an error, never a fault in the kernel:
@@ -50,6 +51,7 @@ Bad arguments get an error, never a fault in the kernel:
 | `E_HANDLE` | console handle other than 1; WAIT with no such child |
 | `E_VERSION` / `E_OPERATION` | unknown version / unknown operation |
 | `E_CAPACITY` / `E_MEMORY` | the table is full / out of frames |
+| `E_FORMAT` | SPAWN: the ELF file was refused (#386); nothing was mapped |
 
 ### User memory
 
@@ -68,13 +70,13 @@ inside the kernel.
 
 ## Processes
 
-- **Image.** Programs come from a built-in flat image (`selftest64.c`,
-  linked at 0x400000, `.incbin` into the kernel). Its header gives the entry
-  point and where text, data and bss end, and the kernel checks every field.
-  Registered static ELF64 files are loaded by #386; see [x86_64-elf-loader.md](x86_64-elf-loader.md).
+- **Image.** Every process is made from a static ELF64 file built into the
+  kernel (`.incbin`), checked each time before anything is mapped
+  ([x86_64-elf.md](x86_64-elf.md), #386). The self-test image holds init
+  and its programs; the SDK's `hello64` and `crash64` are files of their own.
 - **Address space.** Each process gets private copies of every page:
-  - text RX;
-  - data and bss RW and NX;
+  - each ELF segment with its own permissions: code RX, read-only data R
+    and NX, data and bss RW and NX (never W+X);
   - a 64 KiB stack under `0x7fffffff0000`, with an unmapped page below it;
   - the kernel half shared, supervisor-only.
 - **Kernel stack.** 16 KiB above a guard page, one per slot, allocated once.
@@ -116,7 +118,7 @@ mapping the image, rolling back a failed allocation.
 
 ## The self-test
 
-With the ELF64 follow-up (#386), init (pid 1) runs 45 checks in Ring 3 and prints one `init: …: PASS` line
+init (pid 1) runs 50 checks in Ring 3 and prints one `init: …: PASS` line
 for each:
 
 - the ABI, with every kind of bad argument;
@@ -130,8 +132,10 @@ for each:
 - results that do not depend on the switches;
 - WAIT for any child;
 - the full table;
-- an orphan;
-- three registered ELF64 process checks (success, fault, subsequent clean process).
+- ELF64 programs (#386): `hello64` exits with 42, `crash64` ends by #PF
+  while a computation beside it gets its own result, an ELF32 and unknown
+  images are refused;
+- an orphan.
 
 Then the kernel checks that init exited with 0, that every process was
 reaped and that every frame came back.
@@ -150,7 +154,8 @@ Checked by mutation: without FXSAVE/FXRSTOR the two FPU checks fail.
 ## Limits
 
 - One CPU: per-CPU state and IPIs come with #387.
-- No arbitrary disk-file launch or filesystem yet: registered static ELF64 fixtures are loaded by #386.
+- No file system: the ELF files are built into the kernel (#386 loads
+  them; files from a disk come with #389).
 - No user memory allocation, signals or kill.
 - `int $0x83` only: SYSCALL/SYSRET can come later behind the same register
   contract.

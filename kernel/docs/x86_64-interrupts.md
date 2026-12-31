@@ -111,4 +111,4 @@ vector 2 using a software interrupt (not a physical NMI).
 - One CPU: per-CPU TSS/IST, IPIs and the APs' timers are #387.
 - The 8259 for IRQs; the I/O APIC and MSI come with the drivers that need
   them. The TSC is not used.
-- The Ring 3 program is the probe program of #383, not a loaded ELF (#386).
+- The Ring 3 program is the probe program of #383, not a loaded ELF (ELF64 programs: #386, x86_64-elf.md).

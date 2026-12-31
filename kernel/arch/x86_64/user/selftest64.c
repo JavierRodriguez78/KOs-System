@@ -1,6 +1,9 @@
-/* The built-in x86-64 Ring 3 self-test image (#385): several programs in one
- * flat image (kos/user_image64.h), each started with RDI = program and
- * RSI = argument. Only system calls (kos/user_syscall64.h) reach the kernel.
+/* The built-in x86-64 Ring 3 self-test image (#385, #386): several programs
+ * in one static ELF64 executable (kos/user_image64.h), each started with
+ * RDI = program and RSI = argument. Only system calls (kos/user_syscall64.h)
+ * reach the kernel. Linked by sdk/elf64.ld with its own entry point
+ * (kos64_user_start: the FPU state is saved before anything else runs), not
+ * the SDK's crt0.
  *
  * Built with -mgeneral-regs-only: the compiler never uses SSE/x87 here, so
  * the FPU test's asm blocks own those registers entirely.
@@ -17,14 +20,7 @@ typedef __UINT32_TYPE__ u32;
 typedef __UINT64_TYPE__ u64;
 typedef __INT64_TYPE__ i64;
 
-extern char kos64_text_end[], kos64_data_end[], kos64_bss_end[];
 void kos64_user_start(void);
-
-__attribute__((section(".text.header"), used))
-const kos64_image_header_t kos64_image_header = {
-    KOS64_IMAGE_MAGIC, KOS64_IMAGE_VERSION, (u64)kos64_user_start,
-    (u64)kos64_text_end, (u64)kos64_data_end, (u64)kos64_bss_end, KOS64_BUILTIN_PROGRAMS, 0,
-};
 
 /* The FPU/SSE state found at entry, saved before any other instruction */
 u32 kos64_fresh_mxcsr;
@@ -35,7 +31,7 @@ u8 kos64_fresh_env[28];
 i64 kos64_main(u64 program, u64 arg);
 
 __asm__(
-    ".text\n"
+    ".section .text.start, \"ax\"\n"
     ".global kos64_user_start\n"
     "kos64_user_start:\n"
     "    stmxcsr kos64_fresh_mxcsr(%rip)\n"
@@ -374,6 +370,42 @@ static void faults(void) {
     }
 }
 
+/* Programs of their own ELF64 files, built with the SDK (#386) */
+static void elf_programs(void) {
+    kos64_wait_t w = {0, 0, 0, 0, 0};
+    i64 pid = spawn(KOS64_SPAWN_ELF + KOS64_ELF_HELLO, 5);
+    check("an SDK program (hello64, its own ELF64) writes and exits with 42",
+          pid > 1 && wait_for((u64)pid, &w) == pid && w.how == KOS64_END_EXITED && w.code == KOS64_HELLO_CODE);
+
+    /* a crashing ELF program ends alone: a computation running beside it
+     * gets its own result */
+    const i64 count = spawn(KOS64_PROG_COUNT, 4);
+    const i64 crash = spawn(KOS64_SPAWN_ELF + KOS64_ELF_CRASH, 0);
+    kos64_wait_t wc = {0, 0, 0, 0, 0}, wn = {0, 0, 0, 0, 0};
+    const int crashed = crash > 0 && wait_for((u64)crash, &wc) == crash && wc.how == KOS64_END_FAULTED &&
+                        wc.code == 14 && wc.error == 0x4 && wc.address == 0;
+    check("an SDK program that reads page 0 ends by #PF (error 0x4, CR2 0x0), alone", crashed);
+    check("a process running beside it is not affected (same result as computed alone)",
+          count > 0 && wait_for((u64)count, &wn) == count && wn.how == KOS64_END_EXITED && wn.code == lcg(4, 0));
+
+    // The previously merged #640 ABI remains available via IDs 7/8.
+    pid = spawn(KOS64_PROG_ELF_HELLO, 37);
+    check("ELF64 SDK program writes and exits 37",
+          pid > 0 && wait_for((u64)pid, &w) == pid && w.how == KOS64_END_EXITED && w.code == 37);
+    pid = spawn(KOS64_PROG_ELF_FAULT, 0);
+    check("ELF64 program fault ends only its own process",
+          pid > 0 && wait_for((u64)pid, &w) == pid && w.how == KOS64_END_FAULTED && w.code == 6);
+    pid = spawn(KOS64_PROG_ELF_HELLO, 37);
+    check("ELF64 process after fault has clean BSS and exits 37",
+          pid > 0 && wait_for((u64)pid, &w) == pid && w.how == KOS64_END_EXITED && w.code == 37);
+    check("spawn of an ELF32 (i386) image: E_FORMAT, nothing runs",
+          spawn(KOS64_SPAWN_ELF + KOS64_ELF_I386, 0) == KOS64_SC_E_FORMAT && wait_for(0, &w) == KOS64_SC_E_HANDLE);
+    check("spawn of an unknown ELF image, or of the self-test image by number: E_ARGUMENT",
+          spawn(KOS64_SPAWN_ELF + KOS64_ELF_IMAGES, 0) == KOS64_SC_E_ARGUMENT &&
+              spawn(KOS64_SPAWN_ELF + KOS64_ELF_SELFTEST, 0) == KOS64_SC_E_ARGUMENT &&
+              spawn(KOS64_SPAWN_ELF - 1, 0) == KOS64_SC_E_ARGUMENT);
+}
+
 static void processes(void) {
     kos64_wait_t w = {0, 0, 0, 0, 0};
 
@@ -435,17 +467,7 @@ static void processes(void) {
     l.b[l.n] = 0;
     check(l.b, spawned == 15 && last == KOS64_SC_E_CAPACITY && reaped == 15);
 
-    /* Independent, static ELF64 program with CRT and SDK (#386). */
-    pid = spawn(KOS64_PROG_ELF_HELLO, 37);
-    check("ELF64 SDK program writes and exits 37",
-          pid > 0 && wait_for((u64)pid, &w) == pid && w.how == KOS64_END_EXITED && w.code == 37);
-    pid = spawn(KOS64_PROG_ELF_FAULT, 0);
-    check("ELF64 program fault ends only its own process",
-          pid > 0 && wait_for((u64)pid, &w) == pid && w.how == KOS64_END_FAULTED && w.code == 6);
-    /* A subsequent ELF64 process starts with fresh data/BSS after the fault. */
-    pid = spawn(KOS64_PROG_ELF_HELLO, 37);
-    check("ELF64 process after fault has clean BSS and exits 37",
-          pid > 0 && wait_for((u64)pid, &w) == pid && w.how == KOS64_END_EXITED && w.code == 37);
+    elf_programs();
 
     /* an orphan: its parent ends first; the kernel reaps it */
     pid = spawn(KOS64_PROG_ORPHAN, 0);

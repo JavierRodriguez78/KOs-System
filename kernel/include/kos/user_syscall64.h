@@ -32,7 +32,7 @@
 #define KOS64_SC_EXIT           4   /* RDI code 0-255; never returns */
 #define KOS64_SC_SLEEP_TICKS   32   /* RDI ticks 1-100 (10 ms each) */
 #define KOS64_SC_UPTIME        36   /* all 0: ms in RAX; or RDI u64 buffer, RSI = 8: microseconds */
-#define KOS64_SC_SPAWN        114   /* RDI program, RSI argument: the child's pid */
+#define KOS64_SC_SPAWN        114   /* RDI program (kos/user_image64.h), RSI argument: the child's pid */
 #define KOS64_SC_WAIT         115   /* RDI pid (0 = any child), RSI record, RDX = 24: the pid */
 
 #define KOS64_SC_STDOUT         1
@@ -46,6 +46,7 @@
 #define KOS64_END_FAULTED       2   /* code = the exception vector, address = CR2 for #PF */
 
 #define KOS64_SC_OK             0
+#define KOS64_SC_E_FORMAT      (-8)    /* SPAWN: the ELF image was refused (ENOEXEC) */
 #define KOS64_SC_E_HANDLE      (-9)    /* WAIT: no such child */
 #define KOS64_SC_E_MEMORY      (-12)
 #define KOS64_SC_E_ADDRESS     (-14)
