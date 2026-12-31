@@ -147,6 +147,8 @@
    built-in program and wait for a child. The i386 kernel answers E_OPERATION. */
 #define KOS_SC_SPAWN             114
 #define KOS_SC_WAIT              115
+/* 116: x86-64 CPU_INFO (#387): number reserved; not served by the i386 kernel yet */
+#define KOS_SC_CPU_INFO          116
 #define KOS_SC_IDENTITY_NAME      32
 #define KOS_SC_IDENTITY_SIZE      44
 

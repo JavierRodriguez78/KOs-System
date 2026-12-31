@@ -11,7 +11,7 @@ tree with two native builds; x86-64 is added, i386 is not replaced.
 | Preset | `--preset i386` | `--preset x86_64` (build preset `x86_64-kernel`) |
 | Kernel | `build/mykernel.bin` | `build-x86_64/x86_64/kos-x86_64.elf` |
 | ELF | ELF32, Intel 80386 | ELF64, Advanced Micro Devices X86-64 |
-| Targets | all of today's (`iso`, `diskimg`, tests…) | `kernel64` (default), `check-arch`, `iso` (BIOS test ISO), `boot-test`, `efi-image` (UEFI disk), `uefi-boot-test`, `vm64_tests`, `interrupts64_tests`, `process64_tests` |
+| Targets | all of today's (`iso`, `diskimg`, tests…) | `kernel64` (default), `check-arch`, `iso` (BIOS test ISO), `boot-test`, `efi-image` (UEFI disk), `uefi-boot-test`, `vm64_tests`, `interrupts64_tests`, `process64_tests`, `elf64_tests`, `smp64_tests` |
 
 `cmake --build DIR --target check-arch` checks with `readelf -h` (or the ELF
 header itself when readelf is missing) that the profile's artefacts have the

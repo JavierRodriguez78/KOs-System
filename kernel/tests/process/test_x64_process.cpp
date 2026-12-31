@@ -28,6 +28,7 @@ static_assert(KOS64_SC_DISCOVER == KOS_SC_DISCOVER && KOS64_SC_GET_ABI_INFO == K
 static_assert(KOS64_SC_YIELD == KOS_SC_YIELD && KOS64_SC_CONSOLE_WRITE == KOS_SC_CONSOLE_WRITE, "ops");
 static_assert(KOS64_SC_EXIT == KOS_SC_EXIT && KOS64_SC_SLEEP_TICKS == KOS_SC_SLEEP_TICKS, "ops");
 static_assert(KOS64_SC_UPTIME == KOS_SC_UPTIME && KOS64_SC_SPAWN == KOS_SC_SPAWN && KOS64_SC_WAIT == KOS_SC_WAIT, "ops");
+static_assert(KOS64_SC_CPU_INFO == KOS_SC_CPU_INFO, "CPU_INFO (#387): one number in both ABIs");
 static_assert(KOS64_SC_STDOUT == KOS_SC_STDOUT && KOS64_SC_MAX_WRITE == KOS_SC_MAX_WRITE, "console");
 static_assert(KOS64_SC_ABI_INFO_SIZE == KOS_SC_ABI_INFO_SIZE && KOS64_SC_MAX_COPY == 4096, "abi info");
 static_assert(KOS64_SC_E_HANDLE == KOS_SC_E_HANDLE && KOS64_SC_E_MEMORY == KOS_SC_E_MEMORY, "errors");
@@ -290,6 +291,7 @@ struct FakeEnv : p::Env {
     ua::Result CheckOut(U64 user, U64 bytes) override { return ua::CheckPages(u.user, user, bytes, true); }
     void Console(const char* text, unsigned bytes) override { console.append(text, bytes); }
     U64 UptimeUs() override { return 1234567; }
+    I64 CpuInfo() override { return (4 << 16) | 2; }
     I64 Spawn(U64 program, U64 arg) override { spawned.push_back({program, arg}); return spawn_result; }
     WaitResult Wait(unsigned, U64, p::Reaped& out) override { out = reaped; return wait_result; }
     void Sleep(U64 ticks) override { slept = ticks; }
@@ -354,6 +356,10 @@ static void abi() {
     assert(ua::CopyFromUser(e.u.arena, e.u.user, &us, 8, 0x600300, 8) == ua::Result::Ok && us == 1234567);
     assert(call(e, KOS64_SC_UPTIME, 0x600300, 4) == KOS64_SC_E_ARGUMENT && call(e, KOS64_SC_UPTIME, 0, 8) == KOS64_SC_E_ARGUMENT);
     assert(call(e, KOS64_SC_UPTIME, 0x400000, 8) == KOS64_SC_E_ADDRESS);
+    // CPU_INFO (#387): no arguments, the kernel's answer as it is
+    assert(call(e, KOS64_SC_CPU_INFO) == ((4 << 16) | 2));
+    assert(call(e, KOS64_SC_CPU_INFO, 1) == KOS64_SC_E_ARGUMENT && call(e, KOS64_SC_CPU_INFO, 0, 1) == KOS64_SC_E_ARGUMENT &&
+           call(e, KOS64_SC_CPU_INFO, 0, 0, 1) == KOS64_SC_E_ARGUMENT);
 
     // spawn: arguments passed on, the kernel's answer returned
     assert(call(e, KOS64_SC_SPAWN, 3, 77) == 42 && e.spawned.back() == std::make_pair(U64(3), U64(77)));

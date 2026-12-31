@@ -38,7 +38,8 @@
 #define KOS64_BUILTIN_PROGRAMS 7
 #define KOS64_PROG_ELF_HELLO  7
 #define KOS64_PROG_ELF_FAULT  8
-#define KOS64_PROGRAMS       9
+#define KOS64_PROG_SMP        9   /* self-test image (#387): keeps a page of its own while CPUs share the work */
+#define KOS64_PROGRAMS       10
 
 #define KOS64_FAULT_KERNEL_READ   0   /* #PF: a kernel address */
 #define KOS64_FAULT_CLI           1   /* #GP: a privileged instruction */

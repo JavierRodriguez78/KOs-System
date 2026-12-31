@@ -6,7 +6,7 @@ EFI/BOOT/BOOTX64.EFI = GRUB x86_64-efi) and boots it in qemu-system-x86_64
 with OVMF (no CSM) from pflash, the disk as the only drive, serial on a file:
 
   reproducible  the image built twice is byte for byte the same;
-  q35 x2        256 MiB, two boots: the kernel's marker, firmware UEFI from
+  q35 x2        256 MiB, two boots (1 vCPU, then 4): the kernel's marker, firmware UEFI from
                 the loader (EFI64 system table, Boot Services ended by GRUB),
                 the final map consistent with the firmware's EFI map, the ACPI
                 RSDP and the GOP framebuffer, early frames all usable;
@@ -17,7 +17,10 @@ with OVMF (no CSM) from pflash, the disk as the only drive, serial on a file:
 
 Each UEFI boot also runs the virtual memory probes of #383, draws on the
 GOP framebuffer through the kernel's MMIO window, and runs init and its
-processes in Ring 3 (#385), made from ELF64 files (#386).
+processes in Ring 3 (#385), made from ELF64 files (#386). Several CPUs
+(#387): the MADT comes through the RSDP 2.0's XSDT; with 2 and 4 vCPUs each
+AP must report itself online, its timer running, and every CPU must run
+Ring 3 processes, as many at once as CPUs.
 
 Secure Boot is not claimed: the image is unsigned and the OVMF build used
 has no enrolled keys; the kernel reports it as not verified.
@@ -96,7 +99,23 @@ def ordered(text: str, *needles: str) -> None:
         pos = i + len(n)
 
 
-def uefi_boot(text: str) -> str:
+def smp_ran(text: str, cpus: int) -> None:
+    """#387: through the XSDT, every AP online and every CPU used"""
+    listed = "1 processor listed" if cpus == 1 else f"{cpus} processors listed"
+    assert re.search(r"KOS64: smp: ACPI XSDT 0x[0-9a-f]+ \(\d+ tables\), MADT 0x[0-9a-f]+ \(\d+ bytes\): " + listed, text), \
+        f"MADT through the XSDT\n{text[-2000:]}"
+    if cpus > 1:
+        for i in range(1, cpus):
+            assert re.search(rf"KOS64: smp: CPU {i} \(APIC {i}\): INIT and STARTUP sent, reached the trampoline, .*"
+                             rf"APIC id {i} read back from its own local APIC, its timer started: online", text), \
+                f"CPU {i} not online\n{text[-2000:]}"
+        assert f"KOS64: smp: {cpus} CPUs online ({cpus - 1} of {cpus - 1} started), {cpus} with their own clock running" in text
+    most = "1 process" if cpus == 1 else f"{cpus} processes"
+    assert f"KOS64: smp: {cpus} of {cpus} CPUs ran Ring 3 processes; at most {most} in Ring 3 at once" in text, \
+        f"not every CPU ran processes\n{text[-2000:]}"
+
+
+def uefi_boot(text: str, cpus: int = 1) -> str:
     """Checks a whole UEFI boot; returns a one-line summary."""
     ordered(text, STAGE32, "KOS64: stage 64-bit entered")
     m = VERIFIED.search(text)
@@ -133,6 +152,7 @@ def uefi_boot(text: str) -> str:
     # #385: init and its children in Ring 3, every check, all reaped (a
     # self-test panic before them ends the boot earlier)
     if "KOS64: self-test:" not in text:
+        smp_ran(text, cpus)
         processes_ran(text)
     return (f"{info.group(2)} MiB usable, EFI map {fw.group(2)} descriptors, "
             f"framebuffer {fb.group(2)}x{fb.group(3)} drawn, {probes.group(1)} vm probes")
@@ -145,7 +165,9 @@ def processes_ran(text: str) -> None:
             "init: ELF64 SDK program writes and exits 37: PASS",
             "init: ELF64 program fault ends only its own process: PASS",
             "init: ELF64 process after fault has clean BSS and exits 37: PASS",
-            "init: 50 checks passed, 0 failed", "KOS64: processes: init ended: exit code 0")
+            "init: eight processes at once: Ring 3 work seen from Ring 3 on every CPU online: PASS",
+            "init: each kept its own page at the same address while the others wrote theirs: PASS",
+            "init: 53 checks passed, 0 failed", "KOS64: processes: init ended: exit code 0")
     assert text.count("nothing mapped: PASS") == 8, f"ELF loader probes\n{text[-3000:]}"
     assert text.count("invalid user return address: #SS: ended, the kernel goes on") == 3
     assert text.count("invalid user return control: #GP: ended, the kernel goes on") == 1
@@ -177,14 +199,14 @@ def main() -> int:
         assert img.read_bytes()[:440] == bytes(440), "the protective MBR has boot code"
         print(f"image: GPT + FAT32 ESP, reproducible (sha256 {digest[:16]}...), no BIOS boot code: PASS", flush=True)
 
-        for n in (1, 2):
-            text = boot(img, log, ovmf)
+        for n, cpus in ((1, 1), (2, 4)):
+            text = boot(img, log, ovmf, smp=cpus)
             ordered(text, READY)
-            print(f"OVMF q35 boot {n}/2: {uefi_boot(text)}: PASS", flush=True)
+            print(f"OVMF q35 boot {n}/2, {cpus} vCPU: {uefi_boot(text, cpus)}: PASS", flush=True)
 
         text = boot(img, log, ovmf, machine="pc", smp=2, mem=2048)
         ordered(text, READY)
-        print(f"OVMF pc, 2 vCPU, 2 GiB: {uefi_boot(text)}: PASS", flush=True)
+        print(f"OVMF pc, 2 vCPU, 2 GiB: {uefi_boot(text, 2)}: PASS", flush=True)
 
         text = boot(build_image(kernel, grub_dir, cfg, "kos64.selftest=ud2", work / "ud.img"), log, ovmf)
         uefi_boot(text)

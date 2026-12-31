@@ -14,6 +14,10 @@
 //   frame from kos64_interrupt: CR3, TSS.RSP0 and the FPU state follow.
 //   The kernel's own idle loop (kos64_processes_run) is the context that
 //   runs when no process is ready.
+// - Several CPUs (#387, smp64.cpp): one table, every CPU picks from it;
+//   the running slot, the idle frame and the counters are per CPU, one
+//   lock keeps one CPU at a time in here, and each AP's local APIC tick
+//   schedules that AP as the PIT tick schedules the BSP.
 // - Preemption on every PIT tick (10 ms) when another process is ready;
 //   YIELD, SLEEP, WAIT and EXIT switch at once.
 // - System calls (int $0x83, the only gate Ring 3 may use) go through
@@ -30,6 +34,7 @@
 #include <memory/vm64.hpp>
 #include <process/elf64_loader.hpp>
 #include <process/x64_process.hpp>
+#include <smp/x64_smp.hpp>
 
 extern "C" {
 #include "serial64.h"
@@ -54,8 +59,16 @@ u64 kos64_frames_in_use();
 u64 kos64_stack_alloc(u64 pages);
 void kos64_set_rsp0(u64 top);
 void* operator new(unsigned long, void* p) noexcept;
+namespace sm = kos::x64smp;
 
 extern "C" {
+// smp64.cpp (#387)
+u32 kos64_cpu_index(void);
+u32 kos64_cpus_online(void);
+u32 kos64_cpu_apic(u32 cpu);
+void kos64_kernel_lock(void);
+void kos64_kernel_unlock(void);
+void kos64_smp_stop_others(void);
 extern const u8 kos64_elf_selftest[], kos64_elf_selftest_end[], kos64_elf_hello[], kos64_elf_hello_end[];
 extern const u8 kos64_elf_crash[], kos64_elf_crash_end[], kos64_elf_i386[], kos64_elf_i386_end[];
 extern const u8 kos64_elf_legacy_hello[], kos64_elf_legacy_hello_end[], kos64_elf_legacy_fault[], kos64_elf_legacy_fault_end[];
@@ -91,8 +104,16 @@ alignas(16) u8 g_fx_reset[512];       // the reset FPU/SSE state every process s
 Proc g_procs[px::kMaxProcesses];
 px::Table* g_table;
 volatile int g_active;                // processes are running: the hooks below act
-int g_current = -1;                   // the running process's slot; -1: the kernel's idle loop
-x::Frame* g_idle_frame;
+// Per CPU (#387): the slot it runs (-1: its idle loop), where its idle loop
+// resumes, and what it did
+int g_cur[sm::kMaxCpus];             // set to -1 before g_active (no constructors run here)
+x::Frame* g_idle[sm::kMaxCpus];
+struct CpuStats { u64 resumed, user_ticks, syscalls, faults; };
+CpuStats g_stats[sm::kMaxCpus];
+u32 g_running, g_most_running;        // processes in Ring 3 on some CPU now, and the most at once
+inline int& Current() { return g_cur[kos64_cpu_index()]; }
+inline x::Frame*& IdleFrame() { return g_idle[kos64_cpu_index()]; }
+inline CpuStats& Stats() { return g_stats[kos64_cpu_index()]; }
 u64 g_kernel_root;
 volatile u64 g_ticks;
 u64 g_created, g_switches, g_preemptions, g_syscalls, g_faults, g_refused;
@@ -144,6 +165,7 @@ const Image kImages[KOS64_ELF_IMAGES] = {
 // ---- switching
 
 [[noreturn]] void Stop(const char* why, const x::Frame* f) {
+    kos64_smp_stop_others();
     puts("KOS64: kernel panic: ");
     puts(why);
     if (f) {
@@ -164,8 +186,8 @@ const Image kImages[KOS64_ELF_IMAGES] = {
 
 // Where the running context resumes, saved before any switch
 void Save(x::Frame* f) {
-    if (g_current < 0) { g_idle_frame = f; return; }
-    Proc& p = g_procs[g_current];
+    if (Current() < 0) { IdleFrame() = f; return; }
+    Proc& p = g_procs[Current()];
     // From Ring 3 the CPU switched to RSP0: the frame sits at its top
     if (reinterpret_cast<u64>(f) + sizeof(x::Frame) != p.kstack) Stop("a process's frame is not on its kernel stack", f);
     p.frame = f;
@@ -174,13 +196,16 @@ void Save(x::Frame* f) {
 // Resume `next` (a slot, or -1 for the idle loop) after the running context
 // was saved (or ended).
 x::Frame* Resume(int next) {
-    const int prev = g_current;
+    const int prev = Current();
     if (prev >= 0 && prev != next && g_procs[prev].space) fxsave(g_procs[prev].fx);
     if (next != prev) ++g_switches;
+    if (prev >= 0 && next < 0) --g_running;
+    if (prev < 0 && next >= 0) ++g_running;
+    if (g_running > g_most_running) g_most_running = g_running;
     if (next < 0) {
         set_cr3(g_kernel_root);
-        g_current = -1;
-        return g_idle_frame;
+        Current() = -1;
+        return IdleFrame();
     }
     Proc& p = g_procs[next];
     const x::Frame* f = p.frame;
@@ -192,15 +217,16 @@ x::Frame* Resume(int next) {
         fxrstor(p.fx);
     }
     g_table->SetRunning(next);
-    g_current = next;
+    if (next != prev) ++Stats().resumed;
+    Current() = next;
     return p.frame;
 }
 
 // The running process gives the CPU away (it stays ready)
 x::Frame* Switch(x::Frame* f) {
     Save(f);
-    if (g_current >= 0 && g_table->StateOf(g_current) == px::State::Running) g_table->SetReady(g_current);
-    return Resume(g_table->PickNext(g_current));
+    if (Current() >= 0 && g_table->StateOf(Current()) == px::State::Running) g_table->SetReady(Current());
+    return Resume(g_table->PickNext(Current()));
 }
 
 // A WAIT that blocked gets its child: the record into the waiter's own
@@ -215,14 +241,15 @@ void CompleteWait(const px::Reaped& r) {
 // The running process ends: its space goes now (off its CR3 first), its
 // slot becomes a zombie or free, a waiting parent gets the result.
 x::Frame* EndCurrent(const px::End& end) {
-    const int me = g_current;
+    const int me = Current();
     Proc& p = g_procs[me];
     set_cr3(g_kernel_root);
     p.space->Destroy();
     p.space = nullptr;
     p.frame = nullptr;
     if (g_table->Pid(me) == 1) { g_init_end = end; g_init_done = 1; }
-    g_current = -1;                    // nothing to save: its frame is gone
+    Current() = -1;                    // nothing to save: its frame is gone
+    --g_running;
     const px::Reaped r = g_table->Exit(me, end);
     if (r.waiter >= 0) CompleteWait(r);
     return Resume(g_table->PickNext(me));
@@ -234,7 +261,7 @@ x::Frame* EndCurrent(const px::End& end) {
 // only that process. An unexpected kernel frame/stack is still fatal.
 // The synthetic fault is reported to WAIT, with no error selector or CR2.
 x::Frame* RejectInvalidUserFrame(x::Frame* f) {
-    if (!g_active || g_current < 0) return nullptr;
+    if (!g_active || Current() < 0) return nullptr;
     if (!f->FromUser())
         Stop("a process has a Ring 0 return frame; no Ring 0 fallback", f);
     Save(f);
@@ -242,8 +269,9 @@ x::Frame* RejectInvalidUserFrame(x::Frame* f) {
     const u32 vector = control ? px::UserReturnAddressFault(f->rip, f->rsp) : 13;
     if (!vector) return nullptr;
     ++g_faults;
+    ++Stats().faults;
     puts("KOS64: process ");
-    dec(g_table->Pid(g_current));
+    dec(g_table->Pid(Current()));
     puts(control ? ": user fault: invalid user return address: " :
                    ": user fault: invalid user return control: ");
     puts(vector == 12 ? "#SS" : "#GP");
@@ -275,6 +303,7 @@ struct Calls final : px::Env {
         }
     }
     u64 UptimeUs() override { return g_ticks * 10000; }
+    i64 CpuInfo() override { return i64(u64(kos64_cpus_online()) << 16 | kos64_cpu_index()); }
     i64 Spawn(u64 program, u64 arg) override;
     px::WaitResult Wait(u32 pid, u64 record, px::Reaped& out) override {
         g_procs[slot].wait_record = record;
@@ -337,7 +366,7 @@ i64 CreateFrom(u32 parent, const u8* file, u64 size, const char* name, u64 rdi, 
 // image, or KOS64_SPAWN_ELF + n for built-in ELF image n (not the self-test
 // image itself: its programs are reached by number).
 i64 Create(u32 parent, u64 program, u64 arg) {
-    if (program < KOS64_BUILTIN_PROGRAMS) {
+    if (program < KOS64_BUILTIN_PROGRAMS || program == KOS64_PROG_SMP) {
         const Image& im = kImages[KOS64_ELF_SELFTEST];
         return CreateFrom(parent, im.begin, u64(im.end - im.begin), im.name, program, arg);
     }
@@ -362,14 +391,15 @@ i64 Calls::Spawn(u64 program, u64 arg) { return Create(g_table->Pid(slot), progr
 // ---- hooks for kos64_interrupt (interrupts64.cpp)
 
 extern "C" x::Frame* kos64_proc_syscall(x::Frame* f) {
-    if (!g_active || g_current < 0) {
+    if (!g_active || Current() < 0) {
         f->rax = u64(i64(KOS64_SC_E_OPERATION));
         return f;
     }
     ++g_syscalls;
+    ++Stats().syscalls;
     if (x::Frame* next = RejectInvalidUserFrame(f)) return next;
     Calls env;
-    env.slot = g_current;
+    env.slot = Current();
     env.frame = f;
     const px::Outcome o = px::Dispatch(env, px::Call{f->rax, f->rdi, f->rsi, f->rdx});
     switch (o.next) {
@@ -381,7 +411,7 @@ extern "C" x::Frame* kos64_proc_syscall(x::Frame* f) {
         return Switch(f);
     case px::Next::Blocked:
         f->rax = u64(o.value);          // SLEEP: 0; WAIT: written when a child ends
-        return Resume(g_table->PickNext(g_current));
+        return Resume(g_table->PickNext(Current()));
     case px::Next::Exit: {
         px::End end;
         end.how = KOS64_END_EXITED;
@@ -394,17 +424,33 @@ extern "C" x::Frame* kos64_proc_syscall(x::Frame* f) {
 
 // One PIT tick (after its EOI): sleepers due wake; the running process is
 // preempted when another one is ready, the idle loop left when any is.
+namespace {
+// A clock tick on this CPU: the running process is preempted when another
+// one is ready, the idle loop left when any is.
+x::Frame* Preempt(x::Frame* f) {
+    if (!f->FromUser() && Current() >= 0) Stop("a tick in Ring 0 while a process runs", f);
+    if (f->FromUser()) ++Stats().user_ticks;
+    if (x::Frame* next = RejectInvalidUserFrame(f)) return next;
+    const int next = g_table->PickNext(Current());
+    if (next < 0) return f;
+    if (Current() >= 0) ++g_preemptions;
+    return Switch(f);
+}
+}  // namespace
+
+// The BSP's PIT tick: the clock of SLEEP and UPTIME, then as any CPU's
 extern "C" x::Frame* kos64_proc_tick(x::Frame* f) {
     ++g_ticks;
     if (!g_active) return f;
-    if (!f->FromUser() && g_current >= 0) Stop("a tick in Ring 0 while a process runs", f);
-    if (x::Frame* next = RejectInvalidUserFrame(f)) return next;
     int woken[px::kMaxProcesses];
     g_table->Wake(g_ticks, woken, px::kMaxProcesses);
-    const int next = g_table->PickNext(g_current);
-    if (next < 0) return f;
-    if (g_current >= 0) ++g_preemptions;
-    return Switch(f);
+    return Preempt(f);
+}
+
+// An AP's local APIC timer tick (#387): it schedules that CPU
+extern "C" x::Frame* kos64_proc_ap_tick(x::Frame* f) {
+    if (!g_active) return f;
+    return Preempt(f);
 }
 
 // Other IRQs and unexpected vectors may also return directly to Ring 3.
@@ -417,13 +463,14 @@ extern "C" x::Frame* kos64_proc_guard_return(x::Frame* f) {
 // A Ring 3 fault while a process runs ends that process; null when no
 // process is running (the caller decides).
 extern "C" x::Frame* kos64_proc_fault(x::Frame* f, u64 fault_cr2) {
-    if (!g_active || g_current < 0) return nullptr;
+    if (!g_active || Current() < 0) return nullptr;
     ++g_faults;
+    ++Stats().faults;
     char line[200];
     x::Text t(line, sizeof line);
     x::DescribeFault(t, *f, fault_cr2);
     puts("KOS64: process ");
-    dec(g_table->Pid(g_current));
+    dec(g_table->Pid(Current()));
     puts(": user fault: ");
     puts(line);
     puts(": ended, the kernel goes on\n");
@@ -435,7 +482,7 @@ extern "C" x::Frame* kos64_proc_fault(x::Frame* f, u64 fault_cr2) {
     return EndCurrent(end);
 }
 
-extern "C" u64 kos64_proc_current_pid(void) { return g_active && g_current >= 0 ? g_table->Pid(g_current) : 0; }
+extern "C" u64 kos64_proc_current_pid(void) { return g_active && Current() >= 0 ? g_table->Pid(Current()) : 0; }
 
 // ---- the run: init (pid 1) and everything it starts, to the last process
 
@@ -607,9 +654,23 @@ extern "C" int kos64_processes_run(const char* cmdline) {
         g_procs[0].frame->cs = 0x08;
         g_procs[0].frame->ss = 0x10;
     }
+    for (u32 i = 0; i < sm::kMaxCpus; ++i) {
+        g_stats[i] = CpuStats{};
+        g_cur[i] = -1;
+    }
+    g_running = g_most_running = 0;
+    kos64_kernel_lock();
     g_active = 1;
-    while (g_table->Live()) __asm__ volatile("sti; hlt" ::: "memory");   // the idle loop
+    // The BSP's idle loop: every CPU runs processes until none is left
+    for (;;) {
+        const u32 live = g_table->Live();
+        if (!live) break;
+        kos64_kernel_unlock();
+        __asm__ volatile("sti; hlt" ::: "memory");
+        kos64_kernel_lock();
+    }
     g_active = 0;
+    kos64_kernel_unlock();
 
     const u64 frames_after = kos64_frames_in_use();
     puts("KOS64: processes: init ended: ");
@@ -630,8 +691,36 @@ extern "C" int kos64_processes_run(const char* cmdline) {
     puts(" preemptions); all reaped; frames in use ");
     dec(frames_after);
     puts(frames_after == frames_before ? ", as before: no leaks\n" : ", not as before: leaked\n");
+    // What every CPU did (#387): Ring 3 work seen on each, not only detected
+    const u32 online = kos64_cpus_online();
+    u32 worked = 0;
+    for (u32 i = 0; i < online; ++i) {
+        const CpuStats& st = g_stats[i];
+        puts("KOS64: smp: CPU ");
+        dec(i);
+        puts(" (APIC ");
+        dec(kos64_cpu_apic(i));
+        puts("): ");
+        dec(st.resumed);
+        puts(" processes resumed, ");
+        dec(st.user_ticks);
+        puts(" clock ticks in Ring 3, ");
+        dec(st.syscalls);
+        puts(" system calls, ");
+        dec(st.faults);
+        puts(" faults ended\n");
+        worked += st.resumed > 0 && st.user_ticks > 0;
+    }
+    puts("KOS64: smp: ");
+    dec(worked);
+    puts(" of ");
+    dec(online);
+    puts(" CPUs ran Ring 3 processes; at most ");
+    dec(g_most_running);
+    puts(g_most_running == 1 ? " process in Ring 3 at once\n" : " processes in Ring 3 at once\n");
+    if (worked != online) puts("KOS64: error: smp: a CPU online ran no process\n");
     const bool ok = g_init_done && g_init_end.how == KOS64_END_EXITED && g_init_end.code == 0 &&
-                    frames_after == frames_before && g_preemptions > 0;
+                    frames_after == frames_before && g_preemptions > 0 && worked == online;
     if (!ok) puts("KOS64: error: processes: the run did not end cleanly\n");
     return ok;
 }

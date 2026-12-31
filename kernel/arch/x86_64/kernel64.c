@@ -6,13 +6,17 @@
  * prints the "long mode verified" marker, reads the boot information
  * through the contract of #381, builds the kernel's own address space and
  * checks its protections (vm64.cpp, #383), starts interrupts and the clock
- * (interrupts64.cpp, #384) and halts.
+ * (interrupts64.cpp, #384), starts the other processors (smp64.cpp, #387),
+ * runs the Ring 3 processes on all of them (process64.cpp, #385) and halts.
  *
  * Command line (Multiboot2 tag 1), for the boot test only:
  *   kos64.selftest=ud2   raise #UD after the marker
  *   kos64.selftest=pf    touch an unmapped low address (#PF) after the marker
  *   kos64.selftest=kfault-in-program   a kernel fault in the timer handler
  *                        while a Ring 3 program runs: still a kernel panic
+ *   kos64.selftest=kfault-on-ap   the same in the last AP's timer handler
+ *                        while processes run on every CPU (#387): a panic
+ *                        on that CPU, the others stopped by an NMI
  */
 #include <stdint.h>
 #include <lib/libc/string.h>
@@ -71,6 +75,9 @@ const char* kos64_boot_info(uint32_t magic, uint32_t info);
 /* vm64.cpp: the kernel's address space; calls back kos64_after_vm on the
  * new, guarded stack. Returns only on failure. */
 void kos64_vm_start(const char* cmdline);
+/* smp64.cpp (#387): the other processors from ACPI, started and checked;
+ * 0 when the kernel must stop */
+int kos64_smp_start(const char* cmdline);
 /* process64.cpp (#385): init and every process it starts, to the last one */
 int kos64_processes_run(const char* cmdline);
 
@@ -139,6 +146,10 @@ void kos64_after_vm(const char* cmdline) {
         uint64_t v;   /* the low half is empty once the kernel's space is loaded */
         __asm__ volatile("movq (%1), %0" : "=r"(v) : "r"(0x40000000ull) : "memory");
         (void)v;
+    }
+    if (!kos64_smp_start(cmdline)) {
+        kos64_puts("KOS64: halted\n");
+        for (;;) __asm__ volatile("cli; hlt");
     }
     if (!kos64_processes_run(cmdline)) {
         kos64_puts("KOS64: halted\n");

@@ -11,6 +11,7 @@
 #   cmake --build build-x86_64 --target efi-image    # UEFI disk image, GPT + ESP (#382)
 #   cmake --build build-x86_64 --target uefi-boot-test   # boots it in OVMF
 #   cmake --build build-x86_64 --target elf64_tests      # ELF64 checks, built programs too (#386)
+#   cmake --build build-x86_64 --target smp64_tests      # ACPI/MADT and the AP start plan (#387)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 17)
@@ -40,6 +41,8 @@ set(KOS_X64_ARCH_SOURCES
     ${KOS_X64_DIR}/vm64.cpp
     ${KOS_X64_DIR}/interrupts64.cpp
     ${KOS_X64_DIR}/process64.cpp
+    ${KOS_X64_DIR}/smp64.cpp
+    ${KOS_X64_DIR}/boot/ap_trampoline.S
     ${KOS_X64_DIR}/user/user_image.S
 )
 
@@ -242,6 +245,15 @@ add_custom_target(process64_tests
             -fsanitize=address,undefined -fno-sanitize-recover=all -I${KOS_INCLUDE_DIR}
             ${KOS_ROOT_DIR}/tests/process/test_x64_process.cpp -o ${CMAKE_BINARY_DIR}/process64_test
     COMMAND ${CMAKE_BINARY_DIR}/process64_test
+    VERBATIM)
+
+# The multiprocessor decisions' host tests (#387): ACPI/MADT discovery and
+# every refusal, the start plan, the trampoline page, random corruption
+add_custom_target(smp64_tests
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ci_compile.py" c++ -std=c++17 -O1 -g -Wall -Wextra -Werror
+            -fsanitize=address,undefined -fno-sanitize-recover=all -I${KOS_INCLUDE_DIR}
+            ${KOS_ROOT_DIR}/tests/smp/test_x64_smp.cpp -o ${CMAKE_BINARY_DIR}/smp64_test
+    COMMAND ${CMAKE_BINARY_DIR}/smp64_test
     VERBATIM)
 
 # Boots the kernel in QEMU x86-64: long mode verified, exceptions diagnosed,

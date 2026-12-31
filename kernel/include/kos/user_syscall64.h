@@ -34,6 +34,7 @@
 #define KOS64_SC_UPTIME        36   /* all 0: ms in RAX; or RDI u64 buffer, RSI = 8: microseconds */
 #define KOS64_SC_SPAWN        114   /* RDI program (kos/user_image64.h), RSI argument: the child's pid */
 #define KOS64_SC_WAIT         115   /* RDI pid (0 = any child), RSI record, RDX = 24: the pid */
+#define KOS64_SC_CPU_INFO     116   /* all 0: (CPUs online << 16) | the CPU running the caller (#387) */
 
 #define KOS64_SC_STDOUT         1
 #define KOS64_SC_MAX_WRITE    128
