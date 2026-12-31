@@ -7,7 +7,8 @@
  * through the contract of #381, builds the kernel's own address space and
  * checks its protections (vm64.cpp, #383), starts interrupts and the clock
  * (interrupts64.cpp, #384), starts the other processors (smp64.cpp, #387),
- * runs the Ring 3 processes on all of them (process64.cpp, #385) and halts.
+ * runs the Ring 3 processes on all of them (process64.cpp, #385), starts the
+ * base drivers and the desktop (drivers64.cpp, #388) and idles in hlt.
  *
  * Command line (Multiboot2 tag 1), for the boot test only:
  *   kos64.selftest=ud2   raise #UD after the marker
@@ -80,6 +81,8 @@ void kos64_vm_start(const char* cmdline);
 int kos64_smp_start(const char* cmdline);
 /* process64.cpp (#385): init and every process it starts, to the last one */
 int kos64_processes_run(const char* cmdline);
+void kos64_drivers_start(const char* cmdline);
+void kos64_desktop_loop(void);
 
 static int has_word(const char* s, const char* w) {
     const size_t n = strlen(w);
@@ -155,6 +158,7 @@ void kos64_after_vm(const char* cmdline) {
         kos64_puts("KOS64: halted\n");
         for (;;) __asm__ volatile("cli; hlt");
     }
+    kos64_drivers_start(cmdline);
     kos64_puts("KOS64: kernel ready (long mode); halting\n");
-    for (;;) __asm__ volatile("sti; hlt");   /* idle: the clock keeps running */
+    kos64_desktop_loop();   /* idle: hlt between interrupts, input to the desktop */
 }
