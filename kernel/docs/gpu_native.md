@@ -1061,3 +1061,30 @@ All six protected GPU regressions (text, foreign denial and graphics
 at one and four vCPUs), including boot and protected gpuinfo definition
 diagnostics, and both QEMU ACPI snapshot fixtures passed: 8/8 scenarios.
 No native physical capability is activated by these tests.
+
+### Static AML root evidence profile (#300)
+
+The host-only decoder consumes the complete private ACPI definition snapshot
+and recognizes a deliberately narrow literal subset of [AML grammar](https://uefi.org/specs/ACPI/6.5/20_AML_Specification.html):
+absolute Scope(\\_SB_), direct Device declarations, and static Name objects
+for _HID (PNP0A03/PNP0A08), explicit _SEG, _BBN and literal _CRS Buffer.
+Package lengths, every definition envelope, namespace names, integer bounds
+and exact buffer lengths are checked. The existing resource-template decoder
+validates the resulting _CRS. The entire DSDT and SSDT set must fit this
+profile; a single unknown term, alias, method, operation region, unresolved
+reference, malformed object, duplicate declaration, overlapping segment bus
+range or overlapping CPU aperture invalidates the usable result. No byte
+signature scanning, zero-fill, inferred defaults, AML execution or partial
+candidate list. Up to eight root declarations. This deliberately does not
+handle general firmware namespaces (including QEMU's normal AML); unsupported
+is a valid fail-closed result. No runtime driver integration, trusted resource
+authority, MMIO or DMA is added.
+
+Local verification (31 December 2026, base #644 f81322bf): host
+ASan/UBSan positive literal declarations and translation, duplicate/bus/CPU
+conflict rejection, unsupported names/methods/regions, truncated snapshots,
+10,000 malformed AML inputs and the existing ACPI/MCFG/DMAR/IVRS tests
+passed. Freestanding header syntax passed for i386 and x86_64. Both isolated
+QEMU firmware captures (Intel and AMD) preserved their existing diagnostics
+and rejected the unsupported namespace with zero roots. No new runtime or
+physical validation is claimed.
