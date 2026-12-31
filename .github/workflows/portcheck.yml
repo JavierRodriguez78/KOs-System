@@ -82,6 +82,8 @@ jobs:
           python3 -B tools/ci_phase.py test host-test --limit 1m -- "$RUNNER_TEMP/interrupts64-test"
           python3 -B tools/ci_phase.py build host-compile --limit 1m -- python3 -B tools/ci_compile.py g++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I kernel/include kernel/tests/process/test_x64_process.cpp -o "$RUNNER_TEMP/process64-test"
           python3 -B tools/ci_phase.py test host-test --limit 1m -- "$RUNNER_TEMP/process64-test"
+          python3 -B tools/ci_phase.py build host-compile --limit 1m -- python3 -B tools/ci_compile.py g++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I kernel/include kernel/tests/process/test_elf64_loader.cpp -o "$RUNNER_TEMP/elf64-loader-test"
+          python3 -B tools/ci_phase.py test host-test --limit 1m -- "$RUNNER_TEMP/elf64-loader-test"
           python3 -B tools/ci_phase.py build host-compile --limit 1m -- python3 -B tools/ci_compile.py g++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I kernel/include kernel/tests/process/test_elf64.cpp -o "$RUNNER_TEMP/elf64-test"
           python3 -B tools/ci_phase.py test host-test --limit 1m -- "$RUNNER_TEMP/elf64-test"
           python3 -B tools/ci_phase.py test host-test --limit 1m -- python3 -B tools/tests/browser_offline_sync_test.py

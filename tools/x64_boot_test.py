@@ -169,7 +169,7 @@ def interrupts_checked(text: str) -> None:
                      text), f"clock after the program\n{text[-1500:]}"
 
 
-PROCS_END = re.compile(r"KOS64: processes: (\d+) created, 12 ended by faults, 1 ELF file refused, \d+ system calls, \d+ context switches "
+PROCS_END = re.compile(r"KOS64: processes: (\d+) created, 13 ended by faults, 1 ELF file refused, \d+ system calls, \d+ context switches "
                        r"\((\d+) preemptions\); all reaped; frames in use \d+, as before: no leaks")
 
 
@@ -178,17 +178,17 @@ def processes_checked(text: str) -> list:
     ordered(text, "KOS64: processes: 16 slots, kernel stacks of 16 KiB above guard pages; syscall gate 0x83 (DPL 3)",
             "KOS64: elf: selftest64.elf: ", "KOS64: processes: stack 64 KiB RW NX under 0x7fffffff0000",
             "init: pid 1 in Ring 3, x86-64 ABI version 1",
-            "init: 47 checks passed, 0 failed", "KOS64: processes: init ended: exit code 0")
+            "init: 50 checks passed, 0 failed", "KOS64: processes: init ended: exit code 0")
     elf_checked(text)
     init = [l.strip() for l in text.splitlines() if l.startswith("init: ")]
     assert not [l for l in init if l.endswith(": FAIL")], f"init checks failed:\n{text[-3000:]}"
-    assert len(init) == 49, f"{len(init)} init lines:\n" + "\n".join(init)
+    assert len(init) == 52, f"{len(init)} init lines:\n" + "\n".join(init)
     faults = re.findall(r"KOS64: process \d+: user fault: .*: ended, the kernel goes on", text)
-    assert len(faults) == 12, f"{len(faults)} processes ended by faults:\n{text[-3000:]}"
+    assert len(faults) == 13, f"{len(faults)} processes ended by faults:\n{text[-3000:]}"
     assert sum("invalid user return address: #SS" in f for f in faults) == 3
     assert sum("invalid user return control: #GP" in f for f in faults) == 1
     m = PROCS_END.search(text)
-    assert m and int(m.group(1)) == 40 and int(m.group(2)) > 0, f"processes did not end cleanly\n{text[-1500:]}"
+    assert m and int(m.group(1)) == 43 and int(m.group(2)) > 0, f"processes did not end cleanly\n{text[-1500:]}"
     return init
 
 
@@ -203,7 +203,7 @@ ELF_PROBES = ("truncated inside its last segment", "truncated inside its program
 def elf_checked(text: str) -> None:
     """The built-in ELF files as the loader saw them, and its probes (#386)."""
     files = {m.group(1): m.group(3).rstrip() for m in ELF_LINE.finditer(text)}
-    assert set(files) == {"selftest64.elf", "hello64.elf", "crash64.elf", "i386_fixture.elf"}, f"ELF files: {files}"
+    assert set(files) == {"selftest64.elf", "hello64.elf", "crash64.elf", "i386_fixture.elf", "elf64_hello.elf", "elf64_fault.elf"}, f"ELF files: {files}"
     assert files["i386_fixture.elf"] == "refused: an ELF32 (i386) program: x86-64 runs ELF64 only", files
     for name in ("selftest64.elf", "hello64.elf", "crash64.elf"):
         line = files[name]
@@ -221,6 +221,9 @@ def elf_checked(text: str) -> None:
             "crash64: reading page 0 now",
             "user fault: #PF page fault (vector 14): page not present, read, Ring 3 at 0x0; RIP 0x4",
             "init: a process running beside it is not affected (same result as computed alone): PASS",
+            "init: ELF64 SDK program writes and exits 37: PASS",
+            "init: ELF64 program fault ends only its own process: PASS",
+            "init: ELF64 process after fault has clean BSS and exits 37: PASS",
             "KOS64: elf: i386_fixture.elf: refused: an ELF32 (i386) program",
             "init: spawn of an ELF32 (i386) image: E_FORMAT, nothing runs: PASS")
 

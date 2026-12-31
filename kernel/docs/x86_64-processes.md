@@ -118,7 +118,7 @@ mapping the image, rolling back a failed allocation.
 
 ## The self-test
 
-init (pid 1) runs 47 checks in Ring 3 and prints one `init: …: PASS` line
+init (pid 1) runs 50 checks in Ring 3 and prints one `init: …: PASS` line
 for each:
 
 - the ABI, with every kind of bad argument;

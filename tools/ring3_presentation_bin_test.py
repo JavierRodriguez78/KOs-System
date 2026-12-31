@@ -25,6 +25,10 @@ def check_close_log_parser():
         assert not closed_cleanly(f"{app}: closed cleanly",app)
         assert not closed_cleanly(marker[:2]+"unexpected error\n"+marker[2:],app)
 class Probe:
+    # The graphical checks require a live focused prompt. Do not send an
+    # extra Enter while the desktop and shell are still starting.
+    skip_boot_enter = True
+
     def __init__(self,mode):
         self.mode=mode
         if mode=="gui-user":self.graphical_login_keys=("down","tab",*"user","ret")
@@ -127,8 +131,9 @@ int main(int argc,char** argv){
             cmd("mousedbg","Raw byte dumps disabled")
             cmd("mousespace auto","graphical desktop unavailable")
             return
-        def color(rgb,count=10):
-            w,_,p=shot();needle=bytes.fromhex(rgb)*count;at=p.find(needle)
+        def color(rgb,count=10,frame=None):
+            w,_,p=shot() if frame is None else frame
+            needle=bytes.fromhex(rgb)*count;at=p.find(needle)
             while at>=0:
                 if at%3==0:return at//3%w,at//3//w
                 at=p.find(needle,at+1)
@@ -156,7 +161,28 @@ int main(int argc,char** argv){
                 raise
         if self.mode=="gui-user":
             prompt="user@kos:/$ "
-            wait(lambda:focused_terminal_input(shot(),first,0,"",prompt=prompt),"ordinary user login",30)
+            # A tab discovered during desktop startup may move before focus
+            # settles. Require the exact ordinary-user prompt, tab and live
+            # cursor in the same frame; never issue a command before that.
+            def ready():
+                frame=shot()
+                tab=color("5eead4",115,frame)
+                return tab if tab and focused_terminal_input(frame,tab,0,"",prompt=prompt) else None
+            try:
+                first=wait(ready,"ordinary user login",30)
+            except RuntimeError:
+                evidence=os.environ.get("KOS_PRESENT_TEST_DEBUG")
+                if not evidence and os.environ.get("KOS_CI_EVIDENCE_DIR"):
+                    evidence=str(Path(os.environ["KOS_CI_EVIDENCE_DIR"])/f"presentation-gui-user-{os.environ.get('KOS_QEMU_CPUS','unknown')}.ppm")
+                if evidence:
+                    try:
+                        w,h,p=shot()
+                        path=Path(evidence)
+                        path.parent.mkdir(parents=True,exist_ok=True)
+                        path.write_bytes(f"P6\n{w} {h}\n255\n".encode()+p)
+                    except OSError as err:
+                        print(f"Could not preserve ordinary-user login screenshot: {err}",flush=True)
+                raise
             submit_terminal_command(shot,type_text,key,first,0,"cursor crosshair --confirm",prompt=prompt)
             wait(lambda:glyph_text_origin(shot(),"ccess denied",FG),"ordinary user cursor denied",30)
             submit_terminal_command(shot,type_text,key,first,0,"cursor",prompt=prompt)

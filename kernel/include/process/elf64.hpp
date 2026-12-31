@@ -35,16 +35,17 @@ using kos::common::uint32_t;
 using kos::common::uint64_t;
 
 constexpr uint64_t kPage = 4096;
-constexpr uint32_t kMaxSegments = 8;           // PT_LOAD entries
+constexpr uint32_t kMaxSegments = 16;           // PT_LOAD entries
 constexpr uint32_t kMaxHeaders = 32;           // program header entries
 // The program window: from 64 KiB (no low page ever mapped, so null and
 // small offsets from it fault) to the stack's guard page
 constexpr uint64_t kWindowFirst = KOS64_IMAGE_FIRST;
 constexpr uint64_t kWindowEnd = KOS64_STACK_TOP - (KOS64_STACK_PAGES + 1ull) * kPage;
 constexpr uint64_t kMaxPages = KOS64_IMAGE_MAX / kPage;
+constexpr uint64_t kMaxFileBytes = 2 * 1024 * 1024;
 
 constexpr uint32_t kHeaderSize = 64, kPhdrSize = 56;
-constexpr uint32_t PT_LOAD = 1, PT_DYNAMIC = 2, PT_INTERP = 3, PT_SHLIB = 5, PT_TLS = 7;
+constexpr uint32_t PT_NULL = 0, PT_LOAD = 1, PT_DYNAMIC = 2, PT_INTERP = 3, PT_SHLIB = 5, PT_TLS = 7;
 constexpr uint32_t PT_GNU_STACK = 0x6474E551;
 constexpr uint32_t PF_X = 1, PF_W = 2, PF_R = 4;
 constexpr uint16_t ET_EXEC = 2, ET_DYN = 3, EM_386 = 3, EM_X86_64 = 62;
@@ -57,6 +58,8 @@ enum class Error : uint8_t {
     BadClass,
     NotLittleEndian,
     BadVersion,
+    BadAbi,
+    BadFlags,
     NotExecutable,      // ET_REL, ET_CORE...
     Pie,                // ET_DYN
     NotX86_64,
@@ -77,6 +80,7 @@ enum class Error : uint8_t {
     Overlap,            // two segments in one page
     TooLarge,           // more than kMaxPages
     BadEntry,           // not in the file bytes of an executable segment
+    Mapping,            // validated image could not be installed
 };
 
 inline const char* ErrorText(Error e) {
@@ -88,6 +92,8 @@ inline const char* ErrorText(Error e) {
     case Error::BadClass: return "unknown ELF class";
     case Error::NotLittleEndian: return "not little endian";
     case Error::BadVersion: return "unknown ELF version";
+    case Error::BadAbi: return "unsupported ELF ABI or machine flags";
+    case Error::BadFlags: return "unsupported load or stack permissions";
     case Error::NotExecutable: return "not an executable";
     case Error::Pie: return "a position-independent executable (ET_DYN): static ET_EXEC only";
     case Error::NotX86_64: return "not for x86-64";
@@ -96,18 +102,19 @@ inline const char* ErrorText(Error e) {
     case Error::TooManyHeaders: return "too many program headers";
     case Error::Interpreter: return "needs a dynamic interpreter (PT_INTERP): static programs only";
     case Error::Dynamic: return "dynamic linking (PT_DYNAMIC): static programs only";
-    case Error::Unsupported: return "unsupported segment (PT_TLS or PT_SHLIB)";
+    case Error::Unsupported: return "unsupported program header";
     case Error::ExecutableStack: return "asks for an executable stack";
     case Error::NoSegments: return "no loadable segment";
     case Error::TooManySegments: return "too many loadable segments";
     case Error::FileOverMemory: return "a segment with more file bytes than memory";
     case Error::SegmentOutOfFile: return "a segment past the end of the file (truncated?)";
-    case Error::Misaligned: return "a segment's offset and address differ within the page";
+    case Error::Misaligned: return "invalid or incongruent load alignment";
     case Error::OutOfWindow: return "a segment outside the program window";
     case Error::WriteExecute: return "a segment both writable and executable";
     case Error::Overlap: return "two segments in the same page";
     case Error::TooLarge: return "larger than the image limit";
     case Error::BadEntry: return "the entry point is not in executable file bytes";
+    case Error::Mapping: return "unable to install private mappings";
     }
     return "?";
 }
@@ -138,7 +145,7 @@ inline uint64_t PageDown(uint64_t v) { return v & ~(kPage - 1); }
 }  // namespace detail
 
 // Checks `file` (`size` bytes) and, if it is accepted, fills `out`. On an
-// error `out` is not meaningful.
+// error `out` is empty: no partial plan may be consumed.
 inline Error Check(const uint8_t* file, uint64_t size, Plan& out) {
     using detail::Le;
     out = Plan{};
@@ -146,6 +153,7 @@ inline Error Check(const uint8_t* file, uint64_t size, Plan& out) {
     if (file[0] != 0x7F || file[1] != 'E' || file[2] != 'L' || file[3] != 'F') return Error::BadMagic;
     if (size > 4 && file[4] == 1) return Error::Elf32;     // by name, even when short
     if (size < kHeaderSize) return Error::TooSmall;
+    if (size > kMaxFileBytes) return Error::TooLarge;
     if (file[4] != 2) return Error::BadClass;
     if (file[5] != 1) return Error::NotLittleEndian;
     if (file[6] != 1 || Le(file + 20, 4) != 1) return Error::BadVersion;
@@ -153,12 +161,16 @@ inline Error Check(const uint8_t* file, uint64_t size, Plan& out) {
     if (type == ET_DYN) return Error::Pie;
     if (type != ET_EXEC) return Error::NotExecutable;
     if (Le(file + 18, 2) != EM_X86_64) return Error::NotX86_64;
+    if (file[7] != 0 || file[8] != 0 || Le(file + 48, 4) != 0) return Error::BadAbi;
     const uint64_t entry = Le(file + 24, 8), phoff = Le(file + 32, 8);
     const uint32_t ehsize = uint32_t(Le(file + 52, 2)), phentsize = uint32_t(Le(file + 54, 2));
     const uint32_t phnum = uint32_t(Le(file + 56, 2));
     if (ehsize != kHeaderSize || phentsize != kPhdrSize) return Error::BadHeaderSize;
     if (phnum > kMaxHeaders) return Error::TooManyHeaders;
     if (phoff > size || uint64_t(phnum) * kPhdrSize > size - phoff) return Error::HeadersOutOfFile;
+    if (phoff < kHeaderSize || (phoff & 7)) return Error::BadHeaderSize;
+    Plan plan{};
+    bool stack_seen = false;
 
     for (uint32_t i = 0; i < phnum; ++i) {
         const uint8_t* ph = file + phoff + uint64_t(i) * kPhdrSize;
@@ -166,17 +178,27 @@ inline Error Check(const uint8_t* file, uint64_t size, Plan& out) {
         if (ptype == PT_INTERP) return Error::Interpreter;
         if (ptype == PT_DYNAMIC) return Error::Dynamic;
         if (ptype == PT_TLS || ptype == PT_SHLIB) return Error::Unsupported;
-        if (ptype == PT_GNU_STACK && (flags & PF_X)) return Error::ExecutableStack;
-        if (ptype != PT_LOAD) continue;              // PT_NOTE, PT_PHDR, PT_GNU_*: nothing to map
+        if (ptype == PT_NULL) continue;
         const uint64_t offset = Le(ph + 8, 8), vaddr = Le(ph + 16, 8);
-        const uint64_t filesz = Le(ph + 32, 8), memsz = Le(ph + 40, 8);
-        if (!memsz) continue;                        // maps nothing
-        if (out.count == kMaxSegments) return Error::TooManySegments;
+        const uint64_t filesz = Le(ph + 32, 8), memsz = Le(ph + 40, 8), align = Le(ph + 48, 8);
+        if (ptype == PT_GNU_STACK) {
+            if (flags & PF_X) return Error::ExecutableStack;
+            if (stack_seen || flags != (PF_R | PF_W) || filesz || memsz) return Error::BadFlags;
+            stack_seen = true;
+            continue;
+        }
+        if (ptype != PT_LOAD) return Error::Unsupported;
         if (filesz > memsz) return Error::FileOverMemory;
         if (offset > size || filesz > size - offset) return Error::SegmentOutOfFile;
-        if ((offset & (kPage - 1)) != (vaddr & (kPage - 1))) return Error::Misaligned;
-        if (vaddr < kWindowFirst || vaddr >= kWindowEnd || memsz > kWindowEnd - vaddr) return Error::OutOfWindow;
         if ((flags & PF_W) && (flags & PF_X)) return Error::WriteExecute;
+        if ((flags & ~(PF_R | PF_W | PF_X)) || !(flags & PF_R)) return Error::BadFlags;
+        if (align < kPage || align > 2 * 1024 * 1024 || (align & (align - 1))) return Error::Misaligned;
+        // The linker emits a truly empty PT_LOAD for absent sections. It
+        // maps nothing; never skip a nonempty file range with memsz == 0.
+        if (!memsz) continue;
+        if (plan.count == kMaxSegments) return Error::TooManySegments;
+        if ((offset & (align - 1)) != (vaddr & (align - 1))) return Error::Misaligned;
+        if (vaddr < kWindowFirst || vaddr >= kWindowEnd || memsz > kWindowEnd - vaddr) return Error::OutOfWindow;
         Segment s;
         s.first = detail::PageDown(vaddr);
         s.end = detail::PageDown(vaddr + memsz + kPage - 1);   // no overflow: below kWindowEnd
@@ -186,26 +208,27 @@ inline Error Check(const uint8_t* file, uint64_t size, Plan& out) {
         s.write = flags & PF_W;
         s.exec = flags & PF_X;
         // sorted insert; any shared page is an overlap
-        uint32_t at = out.count;
-        while (at > 0 && out.segment[at - 1].first > s.first) {
-            out.segment[at] = out.segment[at - 1];
+        uint32_t at = plan.count;
+        while (at > 0 && plan.segment[at - 1].first > s.first) {
+            plan.segment[at] = plan.segment[at - 1];
             --at;
         }
-        out.segment[at] = s;
-        ++out.count;
-        if (at > 0 && out.segment[at - 1].end > s.first) return Error::Overlap;
-        if (at + 1 < out.count && s.end > out.segment[at + 1].first) return Error::Overlap;
-        out.pages += (s.end - s.first) / kPage;
-        if (out.pages > kMaxPages) return Error::TooLarge;
+        plan.segment[at] = s;
+        ++plan.count;
+        if (at > 0 && plan.segment[at - 1].end > s.first) return Error::Overlap;
+        if (at + 1 < plan.count && s.end > plan.segment[at + 1].first) return Error::Overlap;
+        plan.pages += (s.end - s.first) / kPage;
+        if (plan.pages > kMaxPages) return Error::TooLarge;
     }
-    if (!out.count) return Error::NoSegments;
+    if (!plan.count) return Error::NoSegments;
     bool entry_ok = false;
-    for (uint32_t i = 0; i < out.count; ++i) {
-        const Segment& s = out.segment[i];
+    for (uint32_t i = 0; i < plan.count; ++i) {
+        const Segment& s = plan.segment[i];
         if (s.exec && entry >= s.vaddr && entry - s.vaddr < s.filesz) entry_ok = true;
     }
     if (!entry_ok) return Error::BadEntry;
-    out.entry = entry;
+    plan.entry = entry;
+    out = plan;
     return Error::Ok;
 }
 

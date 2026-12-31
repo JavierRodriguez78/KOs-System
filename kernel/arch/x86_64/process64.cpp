@@ -28,7 +28,7 @@
 #include <interrupts/x64_interrupts.hpp>
 #include <kos/user_image64.h>
 #include <memory/vm64.hpp>
-#include <process/elf64.hpp>
+#include <process/elf64_loader.hpp>
 #include <process/x64_process.hpp>
 
 extern "C" {
@@ -58,6 +58,7 @@ void* operator new(unsigned long, void* p) noexcept;
 extern "C" {
 extern const u8 kos64_elf_selftest[], kos64_elf_selftest_end[], kos64_elf_hello[], kos64_elf_hello_end[];
 extern const u8 kos64_elf_crash[], kos64_elf_crash_end[], kos64_elf_i386[], kos64_elf_i386_end[];
+extern const u8 kos64_elf_legacy_hello[], kos64_elf_legacy_hello_end[], kos64_elf_legacy_fault[], kos64_elf_legacy_fault_end[];
 }
 
 namespace {
@@ -136,29 +137,9 @@ const Image kImages[KOS64_ELF_IMAGES] = {
     {"hello64.elf", kos64_elf_hello, kos64_elf_hello_end},
     {"crash64.elf", kos64_elf_crash, kos64_elf_crash_end},
     {"i386_fixture.elf", kos64_elf_i386, kos64_elf_i386_end},
+    {"elf64_hello.elf", kos64_elf_legacy_hello, kos64_elf_legacy_hello_end},
+    {"elf64_fault.elf", kos64_elf_legacy_fault, kos64_elf_legacy_fault_end},
 };
-
-// Private copies of the checked file's segments in `s`, each with its own
-// permissions (W^X: elf64 refuses a segment with both), zeroed past the
-// file bytes (bss); then the stack, RW, with nothing mapped below it.
-bool MapElf(vm::Space& s, const elf::Plan& plan, const u8* file) {
-    for (u32 i = 0; i < plan.count; ++i) {
-        const elf::Segment& g = plan.segment[i];
-        const u32 prot = vm::kRead | vm::kUser | (g.write ? u32(vm::kWrite) : 0u) | (g.exec ? u32(vm::kExec) : 0u);
-        if (s.MapFresh(g.first, g.end - g.first, prot) != vm::Error::Ok) return false;
-        vm::Phys& phys = kos64_phys();
-        for (u64 done = 0; done < g.filesz;) {
-            const u64 va = g.vaddr + done, in = va & (vm::kPage - 1);
-            u8* page = reinterpret_cast<u8*>(phys.Table(s.Query(va - in).pa));
-            u64 n = vm::kPage - in;
-            if (n > g.filesz - done) n = g.filesz - done;
-            for (u64 k = 0; k < n; ++k) page[in + k] = file[g.offset + done + k];
-            done += n;
-        }
-    }
-    const u64 stack = KOS64_STACK_TOP - KOS64_STACK_PAGES * vm::kPage;
-    return s.MapFresh(stack, KOS64_STACK_PAGES * vm::kPage, vm::kRead | vm::kWrite | vm::kUser) == vm::Error::Ok;
-}
 
 // ---- switching
 
@@ -322,10 +303,12 @@ i64 CreateFrom(u32 parent, const u8* file, u64 size, const char* name, u64 rdi, 
     if (slot < 0) return KOS64_SC_E_CAPACITY;
     Proc& p = g_procs[slot];
     p.space = new (p.space_mem) vm::Space(kos64_frames(), kos64_phys(), kos64_features());
+    u64 entry = 0;
     bool ok = p.space->Create() == vm::Error::Ok;
     if (ok) {
         ok = p.space->ShareKernelHalf(kos64_kernel_space()) == vm::Error::Ok &&
-             MapElf(*p.space, plan, file);
+             elf::Install(file, size, *p.space, kos64_phys(), entry) == elf::Error::Ok &&
+             entry == plan.entry;
     }
     if (!ok) {
         p.space->Destroy();
@@ -336,7 +319,7 @@ i64 CreateFrom(u32 parent, const u8* file, u64 size, const char* name, u64 rdi, 
     x::Frame* f = reinterpret_cast<x::Frame*>(p.kstack - sizeof(x::Frame));
     u64* w = reinterpret_cast<u64*>(f);
     for (u32 i = 0; i < sizeof(x::Frame) / 8; ++i) w[i] = 0;
-    f->rip = plan.entry;
+    f->rip = entry;
     f->cs = px::kUserCs;
     f->rflags = px::kInitialFlags;
     f->rsp = KOS64_STACK_TOP;
@@ -354,8 +337,15 @@ i64 CreateFrom(u32 parent, const u8* file, u64 size, const char* name, u64 rdi, 
 // image, or KOS64_SPAWN_ELF + n for built-in ELF image n (not the self-test
 // image itself: its programs are reached by number).
 i64 Create(u32 parent, u64 program, u64 arg) {
-    if (program < KOS64_PROGRAMS) {
+    if (program < KOS64_BUILTIN_PROGRAMS) {
         const Image& im = kImages[KOS64_ELF_SELFTEST];
+        return CreateFrom(parent, im.begin, u64(im.end - im.begin), im.name, program, arg);
+    }
+    // Keep the SPAWN IDs already integrated by #640, including exit
+    // semantics and their original RDI value; the new high IDs are separate.
+    if (program == KOS64_PROG_ELF_HELLO || program == KOS64_PROG_ELF_FAULT) {
+        const Image& im = kImages[program == KOS64_PROG_ELF_HELLO ?
+                                  KOS64_ELF_LEGACY_HELLO : KOS64_ELF_LEGACY_FAULT];
         return CreateFrom(parent, im.begin, u64(im.end - im.begin), im.name, program, arg);
     }
     if (program < KOS64_SPAWN_ELF || program - KOS64_SPAWN_ELF >= KOS64_ELF_IMAGES ||
@@ -606,7 +596,7 @@ extern "C" int kos64_processes_run(const char* cmdline) {
     puts(" KiB RW NX under ");
     hex(KOS64_STACK_TOP);
     puts(", a guard page below; ");
-    dec(KOS64_PROGRAMS);
+    dec(KOS64_BUILTIN_PROGRAMS);
     puts(" programs in the self-test image\n");
 
     const u64 frames_before = kos64_frames_in_use();

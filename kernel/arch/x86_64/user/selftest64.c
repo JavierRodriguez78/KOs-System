@@ -388,6 +388,16 @@ static void elf_programs(void) {
     check("a process running beside it is not affected (same result as computed alone)",
           count > 0 && wait_for((u64)count, &wn) == count && wn.how == KOS64_END_EXITED && wn.code == lcg(4, 0));
 
+    // The previously merged #640 ABI remains available via IDs 7/8.
+    pid = spawn(KOS64_PROG_ELF_HELLO, 37);
+    check("ELF64 SDK program writes and exits 37",
+          pid > 0 && wait_for((u64)pid, &w) == pid && w.how == KOS64_END_EXITED && w.code == 37);
+    pid = spawn(KOS64_PROG_ELF_FAULT, 0);
+    check("ELF64 program fault ends only its own process",
+          pid > 0 && wait_for((u64)pid, &w) == pid && w.how == KOS64_END_FAULTED && w.code == 6);
+    pid = spawn(KOS64_PROG_ELF_HELLO, 37);
+    check("ELF64 process after fault has clean BSS and exits 37",
+          pid > 0 && wait_for((u64)pid, &w) == pid && w.how == KOS64_END_EXITED && w.code == 37);
     check("spawn of an ELF32 (i386) image: E_FORMAT, nothing runs",
           spawn(KOS64_SPAWN_ELF + KOS64_ELF_I386, 0) == KOS64_SC_E_FORMAT && wait_for(0, &w) == KOS64_SC_E_HANDLE);
     check("spawn of an unknown ELF image, or of the self-test image by number: E_ARGUMENT",

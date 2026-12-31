@@ -142,7 +142,10 @@ def processes_ran(text: str) -> None:
     ordered(text, "KOS64: elf: i386_fixture.elf: 4", "init: pid 1 in Ring 3, x86-64 ABI version 1",
             "init: an SDK program (hello64, its own ELF64) writes and exits with 42: PASS",
             "init: an SDK program that reads page 0 ends by #PF (error 0x4, CR2 0x0), alone: PASS",
-            "init: 47 checks passed, 0 failed", "KOS64: processes: init ended: exit code 0")
+            "init: ELF64 SDK program writes and exits 37: PASS",
+            "init: ELF64 program fault ends only its own process: PASS",
+            "init: ELF64 process after fault has clean BSS and exits 37: PASS",
+            "init: 50 checks passed, 0 failed", "KOS64: processes: init ended: exit code 0")
     assert text.count("nothing mapped: PASS") == 8, f"ELF loader probes\n{text[-3000:]}"
     assert text.count("invalid user return address: #SS: ended, the kernel goes on") == 3
     assert text.count("invalid user return control: #GP: ended, the kernel goes on") == 1

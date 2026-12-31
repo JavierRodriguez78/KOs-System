@@ -23,4 +23,14 @@ kos64_elf_i386:
     .incbin "i386_fixture.elf"
 kos64_elf_i386_end:
 
+    .global kos64_elf_legacy_hello, kos64_elf_legacy_hello_end
+    .global kos64_elf_legacy_fault, kos64_elf_legacy_fault_end
+    .balign 8
+kos64_elf_legacy_hello:
+    .incbin "elf64_hello.elf"
+kos64_elf_legacy_hello_end:
+    .balign 8
+kos64_elf_legacy_fault:
+    .incbin "elf64_fault.elf"
+kos64_elf_legacy_fault_end:
     .section .note.GNU-stack, "", @progbits

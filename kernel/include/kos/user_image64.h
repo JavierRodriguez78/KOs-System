@@ -22,7 +22,9 @@
 #define KOS64_ELF_HELLO      1   /* hello64.c (the SDK): writes a line, exits with 42 */
 #define KOS64_ELF_CRASH      2   /* crash64.c (the SDK): writes a line, then reads page 0 */
 #define KOS64_ELF_I386       3   /* an ELF32 i386 program: always refused (E_FORMAT) */
-#define KOS64_ELF_IMAGES     4
+#define KOS64_ELF_LEGACY_HELLO 4 /* compatible #640 fixture */
+#define KOS64_ELF_LEGACY_FAULT 5 /* compatible #640 fixture */
+#define KOS64_ELF_IMAGES     6
 #define KOS64_HELLO_CODE     42
 
 /* Programs of the self-test image (RDI at entry; RSI = the spawn argument) */
@@ -33,7 +35,10 @@
 #define KOS64_PROG_SLEEP     4   /* sleeps RSI ticks, exits with RSI */
 #define KOS64_PROG_COUNT     5   /* a computation full of yields: same result every time */
 #define KOS64_PROG_ORPHAN    6   /* spawns a sleeper and exits without waiting */
-#define KOS64_PROGRAMS       7
+#define KOS64_BUILTIN_PROGRAMS 7
+#define KOS64_PROG_ELF_HELLO  7
+#define KOS64_PROG_ELF_FAULT  8
+#define KOS64_PROGRAMS       9
 
 #define KOS64_FAULT_KERNEL_READ   0   /* #PF: a kernel address */
 #define KOS64_FAULT_CLI           1   /* #GP: a privileged instruction */

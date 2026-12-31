@@ -60,7 +60,7 @@ set(KOS_X64_USER_CFLAGS -m64 -O2 -std=gnu11 -ffreestanding -fno-builtin -nostdli
 set(KOS_X64_USER_LDFLAGS -m elf_x86_64 -nostdlib -static --build-id=none -z max-page-size=0x1000
     -z noexecstack -T ${KOS_X64_USER_LD})
 set(KOS_X64_USER_HEADERS ${KOS_INCLUDE_DIR}/kos/user_syscall64.h ${KOS_INCLUDE_DIR}/kos/user_image64.h
-    ${KOS_INCLUDE_DIR}/kos/libkos64.h)
+    ${KOS_INCLUDE_DIR}/kos/libkos64.h ${KOS_INCLUDE_DIR}/kos/user_sdk64.h)
 set(KOS_X64_USER_ELFS)
 
 add_custom_command(
@@ -76,20 +76,22 @@ list(APPEND KOS_X64_USER_ELFS ${KOS_X64_USER_OUT}/selftest64.elf)
 
 # The SDK's objects, shared by every SDK program
 add_custom_command(
-    OUTPUT ${KOS_X64_USER_OUT}/crt0.o ${KOS_X64_USER_OUT}/libkos64.o
+    OUTPUT ${KOS_X64_USER_OUT}/crt0.o ${KOS_X64_USER_OUT}/libkos64.a
     COMMAND ${CMAKE_COMMAND} -E make_directory ${KOS_X64_USER_OUT}
     COMMAND ${CMAKE_C_COMPILER} ${KOS_X64_USER_CFLAGS} -c ${KOS_X64_SDK_DIR}/crt0.S -o ${KOS_X64_USER_OUT}/crt0.o
     COMMAND ${CMAKE_C_COMPILER} ${KOS_X64_USER_CFLAGS} -c ${KOS_X64_SDK_DIR}/libkos64.c -o ${KOS_X64_USER_OUT}/libkos64.o
+    COMMAND "${CMAKE_AR}" rcs ${KOS_X64_USER_OUT}/libkos64.a ${KOS_X64_USER_OUT}/libkos64.o
     DEPENDS ${KOS_X64_SDK_DIR}/crt0.S ${KOS_X64_SDK_DIR}/libkos64.c ${KOS_X64_USER_HEADERS}
     COMMENT "Building the x86-64 Ring 3 SDK (crt0, libkos64)"
     VERBATIM)
-foreach(program hello64 crash64)
+add_custom_target(user-sdk64 DEPENDS ${KOS_X64_USER_OUT}/crt0.o ${KOS_X64_USER_OUT}/libkos64.a)
+foreach(program hello64 crash64 elf64_hello elf64_fault)
     add_custom_command(
         OUTPUT ${KOS_X64_USER_OUT}/${program}.elf
         COMMAND ${CMAKE_C_COMPILER} ${KOS_X64_USER_CFLAGS} -c ${KOS_X64_DIR}/user/${program}.c -o ${KOS_X64_USER_OUT}/${program}.o
         COMMAND "${CMAKE_LINKER}" ${KOS_X64_USER_LDFLAGS} -o ${KOS_X64_USER_OUT}/${program}.elf
-                ${KOS_X64_USER_OUT}/crt0.o ${KOS_X64_USER_OUT}/${program}.o ${KOS_X64_USER_OUT}/libkos64.o
-        DEPENDS ${KOS_X64_DIR}/user/${program}.c ${KOS_X64_USER_OUT}/crt0.o ${KOS_X64_USER_OUT}/libkos64.o
+                ${KOS_X64_USER_OUT}/crt0.o ${KOS_X64_USER_OUT}/${program}.o ${KOS_X64_USER_OUT}/libkos64.a
+        DEPENDS ${KOS_X64_DIR}/user/${program}.c ${KOS_X64_USER_OUT}/crt0.o ${KOS_X64_USER_OUT}/libkos64.a
                 ${KOS_X64_USER_LD} ${KOS_X64_USER_HEADERS}
         COMMENT "Building the x86-64 SDK program ${program} (ELF64)"
         VERBATIM)
@@ -107,6 +109,7 @@ add_custom_command(
     VERBATIM)
 list(APPEND KOS_X64_USER_ELFS ${KOS_X64_USER_OUT}/i386_fixture.elf)
 
+add_custom_target(user-elf64-fixtures DEPENDS ${KOS_X64_USER_ELFS})
 set_source_files_properties(${KOS_X64_DIR}/user/user_image.S PROPERTIES
     OBJECT_DEPENDS "${KOS_X64_USER_ELFS}"
     COMPILE_OPTIONS "-Wa,-I,${KOS_X64_USER_OUT}")
@@ -222,6 +225,14 @@ add_custom_target(elf64_tests
             ${KOS_ROOT_DIR}/tests/process/test_elf64.cpp -o ${CMAKE_BINARY_DIR}/elf64_test
     COMMAND ${CMAKE_BINARY_DIR}/elf64_test ${KOS_X64_USER_ELFS}
     DEPENDS ${KOS_X64_USER_ELFS}
+    VERBATIM)
+
+# Transactional mapping tests retained from #640.
+add_custom_target(elf64_loader_tests
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ci_compile.py" c++ -std=c++17 -O1 -g -Wall -Wextra -Werror
+            -fsanitize=address,undefined -fno-sanitize-recover=all -I${KOS_INCLUDE_DIR}
+            ${KOS_ROOT_DIR}/tests/process/test_elf64_loader.cpp -o ${CMAKE_BINARY_DIR}/elf64_loader_test
+    COMMAND ${CMAKE_BINARY_DIR}/elf64_loader_test
     VERBATIM)
 
 # The process decisions' host tests (#385): table, Ring 3 frames, user

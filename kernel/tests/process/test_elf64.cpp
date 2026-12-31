@@ -122,10 +122,10 @@ void Valid() {
     auto segs = Typical();
     std::swap(segs[0], segs[2]);
     assert(Check(Make(segs, kEntry), &p) == E::Ok && p.segment[0].first == kBase && p.segment[2].write);
-    // a longer file is fine; empty segments (memsz 0) and notes map nothing
+    // a longer file is fine; empty segments (memsz 0) and PT_NULL map nothing
     segs = Typical();
-    segs.push_back({e::PT_LOAD, e::PF_R | e::PF_W | e::PF_X, 0, 0, 0, 0});
-    segs.push_back({4 /* PT_NOTE */, e::PF_R, 0, 0, 0, 0});
+    segs.push_back({e::PT_LOAD, e::PF_R, 0, 0, 0, 0});
+    segs.push_back({e::PT_NULL, e::PF_R, 0, 0, 0, 0});
     assert(Check(Make(segs, kEntry, 0x8000), &p) == E::Ok && p.count == 3);
     // a non-executable stack note is fine; no note at all too
     segs = Typical();
@@ -185,7 +185,7 @@ void Types() {
     assert(with({e::PT_SHLIB, e::PF_R, 0, 0, 0, 0}) == E::Unsupported);
     assert(with({e::PT_GNU_STACK, e::PF_R | e::PF_W | e::PF_X, 0, 0, 0, 0}) == E::ExecutableStack);
     std::vector<Seg> nine;
-    for (U64 i = 0; i < 9; ++i) nine.push_back({e::PT_LOAD, e::PF_R | e::PF_X, i * e::kPage, kBase + i * e::kPage, 16, 16});
+    for (U64 i = 0; i < e::kMaxSegments + 1; ++i) nine.push_back({e::PT_LOAD, e::PF_R | e::PF_X, i * e::kPage, kBase + i * e::kPage, 16, 16});
     assert(Check(Make(nine, kBase)) == E::TooManySegments);
     nine.pop_back();
     assert(Check(Make(nine, kBase)) == E::Ok);
@@ -218,6 +218,15 @@ void Segments() {
     assert(one({e::PT_LOAD, e::PF_R | e::PF_W | e::PF_X, 0, kBase, 0x100, 0x100}) == E::WriteExecute);
     assert(one({e::PT_LOAD, e::PF_W | e::PF_X, 0, kBase, 0x100, 0x100}) == E::WriteExecute);
     assert(one({e::PT_LOAD, rx, 0, kBase, 0x100, e::kMaxPages * e::kPage + 1}) == E::TooLarge);
+    assert(one({e::PT_LOAD, rx, 0, kBase, 0x100, 0}) == E::FileOverMemory);
+    assert(one({e::PT_LOAD, e::PF_W, 0, kBase, 0x100, 0x100}) == E::BadFlags);
+    for (U64 align : {3ull, 0x800000ull}) {
+        auto b = Make(Typical(), kEntry);
+        Put(b, e::kHeaderSize + 48, align, 8);
+        e::Plan p{};
+        p.count = 1;
+        assert(Check(b, &p) == E::Misaligned && !p.count && !p.entry);
+    }
     std::puts("elf64: file over memory, out of the file, misaligned, out of the window, W+X, too large: PASS");
 }
 

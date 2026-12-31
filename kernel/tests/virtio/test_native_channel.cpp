@@ -16,13 +16,15 @@ struct Lab final : dma::Adapter, nq::Authority, nq::Backend {
         dma::Access access{};
         uint32_t logical=0;
         bool mapped=false,pinned=false;
+        uint64_t incarnation=0;
         unsigned char cpu[dma::PageSize]{},device[dma::PageSize]{};
     };
     Buffer buffers[4]{};
     dma::Broker broker{*this};
     unsigned allocated=0;
     bool closed[3]{},isolated=true,complete=false,lost=false,stop=false;
-    uint64_t serial=0;
+    uint64_t serial=0, retained_incarnation=0;
+    uint64_t incarnations[3]{0,1,1};
     nq::Retained permit{};
     dma::Owner retained_owner{};
     nq::Fence active{};
@@ -31,7 +33,8 @@ struct Lab final : dma::Adapter, nq::Authority, nq::Backend {
 
     static bool Same(dma::Owner a,dma::Owner b) {return a.lifetime==b.lifetime;}
     dma::Domain CheckDomain(dma::Owner o) override {
-        return {o.lifetime>0 && o.lifetime<3 && !closed[o.lifetime], isolated, true,0xffffffffull};
+        if(!o.lifetime || o.lifetime>=3 || closed[o.lifetime])return {};
+        return {true, isolated, true,0xffffffffull,incarnations[o.lifetime]};
     }
     Buffer& Pin(dma::Owner o,const dma::PinnedRam& p) {
         assert(p.token && p.token<=allocated);
@@ -42,19 +45,21 @@ struct Lab final : dma::Adapter, nq::Authority, nq::Backend {
         auto& b=buffers[allocated];b={};b.owner=o;b.pinned=true;
         p={++allocated,{0x100000ull+allocated*dma::PageSize,n}};return true;
     }
-    bool Map(dma::Owner o,const dma::PinnedRam& p,dma::Access a,dma::BusSpan& out) override {
-        auto& b=Pin(o,p);b.access=a;b.mapped=true;
+    bool Map(dma::Owner o,uint64_t incarnation,const dma::PinnedRam& p,dma::Access a,dma::BusSpan& out) override {
+        auto& b=Pin(o,p);assert(incarnation==CheckDomain(o).incarnation && incarnation);
+        b.access=a;b.mapped=true;b.incarnation=incarnation;
         out={0x80000000ull+p.token*dma::PageSize,p.physical.bytes};return true;
     }
-    bool Synchronize(dma::Owner o,const dma::PinnedRam& p,dma::Access,dma::Sync dir,
+    bool Synchronize(dma::Owner o,uint64_t incarnation,const dma::PinnedRam& p,dma::Access,dma::Sync dir,
                      uint32_t off,uint32_t n) override {
         auto& b=Pin(o,p);assert(b.mapped&&n<=dma::PageSize-off);
+        assert(incarnation==b.incarnation&&incarnation==CheckDomain(o).incarnation);
         if(dir==dma::Sync::ForDevice)std::memcpy(b.device+off,b.cpu+off,n);
         else std::memcpy(b.cpu+off,b.device+off,n);
         ++syncs;return true;
     }
-    bool Remove(dma::Owner o,const dma::PinnedRam& p,const dma::BusSpan&) override {
-        auto& b=Pin(o,p);
+    bool Remove(dma::Owner o,uint64_t incarnation,const dma::PinnedRam& p,const dma::BusSpan&) override {
+        auto& b=Pin(o,p);assert(incarnation==b.incarnation);
         if(permit.token && Same(o,retained_owner))return false;
         assert(b.mapped);b.mapped=false;return true;
     }
@@ -94,15 +99,23 @@ struct Lab final : dma::Adapter, nq::Authority, nq::Backend {
             dma::Sync::ForDevice,c.source_offset,c.bytes)!=dma::Result::Ok)return false;
         if(broker.Synchronize(o,c.destination,dma::Sync::ForDevice,
             c.destination_offset,c.bytes)!=dma::Result::Ok)return false;
-        recipe=b;retained_owner=o;permit={++serial};out=permit;return true;
+        recipe=b;retained_owner=o;retained_incarnation=CheckDomain(o).incarnation;
+        permit={++serial};out=permit;return true;
     }
     bool Valid(dma::Owner o,nq::Retained r) override {
-        return isolated&&o.lifetime<3&&!closed[o.lifetime]&&r.token&&
-            r.token==permit.token&&Same(o,retained_owner);
+        if(!r.token || r.token!=permit.token || !Same(o,retained_owner))return false;
+        const auto d=CheckDomain(o);
+        const auto& c=recipe.commands[0];
+        // Rechecking the actual leases also quarantines them on domain change.
+        if(!Check(o,c.destination,c.destination_offset,c.bytes,false) ||
+           (c.operation==nq::Operation::Copy &&
+            !Check(o,c.source,c.source_offset,c.bytes,true)))return false;
+        return d.verified&&d.isolated&&d.bus_master_disabled&&
+            d.incarnation&&d.incarnation==retained_incarnation;
     }
     void Release(dma::Owner o,nq::Retained r) override {
         assert(Same(o,retained_owner)&&r.token==permit.token&&!active.value);
-        permit={};recipe={};retained_owner={};
+        permit={};recipe={};retained_owner={};retained_incarnation=0;
     }
     void CloseOwner(dma::Owner o) override {closed[o.lifetime]=true;}
     nq::Submission Submit(dma::Owner o,nq::Fence f,const nq::Batch& b,nq::Retained r) override {
@@ -213,4 +226,33 @@ int main(){
         assert(lab.broker.Allocate(a,100,dma::Access::DeviceRead,fresh)==dma::Result::NoIsolation&&!fresh.value);
         std::puts("PASS isolation denial, device loss, owner exit and deferred cleanup");
     }
+    {
+        // Rebinding a requester after enqueue must not submit the old recipe.
+        Lab lab;nq::Queue q(lab,lab);
+        auto src=lab.Allocate(a,100,dma::Access::DeviceRead),dst=lab.Allocate(a,100,dma::Access::DeviceWrite);
+        nq::Fence f{};nq::State state{};
+        assert(q.Enqueue(a,Copy(src,dst),0,100,f)==nq::Result::Ok);
+        ++lab.incarnations[a.lifetime]; // same owner, domain address limit and readiness
+        assert(q.Tick(1)==nq::Result::Ok&&q.Take(a,f,state)==nq::Result::Ok&&state==nq::State::Failed);
+        assert(!lab.active.value&&!lab.writes&&!lab.permit.token);
+        assert(q.Enqueue(a,Copy(src,dst),1,100,f)==nq::Result::Denied);
+        assert(lab.broker.RevokeOwner(a)==dma::Result::Ok&&lab.unpins==2);
+    }
+    {
+        // An in-flight job holds its old generation until positive stop.
+        Lab lab;nq::Queue q(lab,lab);
+        auto src=lab.Allocate(a,100,dma::Access::DeviceRead),dst=lab.Allocate(a,100,dma::Access::DeviceWrite);
+        nq::Fence f{};nq::State state{};dma::BusSpan span{};
+        assert(q.Enqueue(a,Copy(src,dst),0,100,f)==nq::Result::Ok&&q.Tick(1)==nq::Result::Ok);
+        ++lab.incarnations[a.lifetime];
+        assert(q.Tick(2)==nq::Result::Ok&&q.Inspect(a,f)==nq::State::Aborting);
+        assert(lab.broker.BusForKernel(a,dst,span)==dma::Result::Quarantined&&!span.base);
+        assert(lab.broker.RevokeOwner(a)==dma::Result::Quarantined&&!lab.unpins);
+        lab.stop=true;
+        assert(q.Tick(3)==nq::Result::Ok&&q.Take(a,f,state)==nq::Result::Ok&&state==nq::State::Failed);
+        assert(!lab.writes&&!lab.permit.token&&lab.unpins==0);
+        assert(lab.broker.RevokeOwner(a)==dma::Result::Ok&&lab.unpins==2);
+        assert(!lab.broker.TotalCharged());
+    }
+    std::puts("PASS stale queued and running domain incarnations denied; old pins retained until stop");
 }

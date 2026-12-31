@@ -2,6 +2,7 @@
  * kos/user_syscall64.h and the few helpers a freestanding program needs.
  * See kos/libkos64.h. */
 #include <kos/libkos64.h>
+#include <kos/user_sdk64.h>
 
 static kos_i64 sc(kos_u64 op, kos_u64 a, kos_u64 b, kos_u64 c) {
     return kos64_syscall3(KOS64_SC_ENCODE(KOS64_SC_ABI_VERSION, op), a, b, c);
@@ -28,6 +29,12 @@ void kos_exit(int code) {
 }
 
 kos_i64 kos_yield(void) { return sc(KOS64_SC_YIELD, 0, 0, 0); }
+
+/* Existing SDK entry points from #640 retain their single-call ABI. */
+kos_i64 kos64_write(const void* data, kos_u64 bytes) {
+    return sc(KOS64_SC_CONSOLE_WRITE, KOS64_SC_STDOUT, (kos_u64)data, bytes);
+}
+kos_i64 kos64_yield(void) { return kos_yield(); }
 kos_i64 kos_sleep_ticks(kos_u64 ticks) { return sc(KOS64_SC_SLEEP_TICKS, ticks, 0, 0); }
 kos_i64 kos_uptime_ms(void) { return sc(KOS64_SC_UPTIME, 0, 0, 0); }
 kos_i64 kos_spawn(kos_u64 program, kos_u64 arg) { return sc(KOS64_SC_SPAWN, program, arg, 0); }
