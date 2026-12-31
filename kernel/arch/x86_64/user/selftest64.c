@@ -23,7 +23,7 @@ void kos64_user_start(void);
 __attribute__((section(".text.header"), used))
 const kos64_image_header_t kos64_image_header = {
     KOS64_IMAGE_MAGIC, KOS64_IMAGE_VERSION, (u64)kos64_user_start,
-    (u64)kos64_text_end, (u64)kos64_data_end, (u64)kos64_bss_end, KOS64_PROGRAMS, 0,
+    (u64)kos64_text_end, (u64)kos64_data_end, (u64)kos64_bss_end, KOS64_BUILTIN_PROGRAMS, 0,
 };
 
 /* The FPU/SSE state found at entry, saved before any other instruction */
@@ -434,6 +434,18 @@ static void processes(void) {
     put(&l, " reaped");
     l.b[l.n] = 0;
     check(l.b, spawned == 15 && last == KOS64_SC_E_CAPACITY && reaped == 15);
+
+    /* Independent, static ELF64 program with CRT and SDK (#386). */
+    pid = spawn(KOS64_PROG_ELF_HELLO, 37);
+    check("ELF64 SDK program writes and exits 37",
+          pid > 0 && wait_for((u64)pid, &w) == pid && w.how == KOS64_END_EXITED && w.code == 37);
+    pid = spawn(KOS64_PROG_ELF_FAULT, 0);
+    check("ELF64 program fault ends only its own process",
+          pid > 0 && wait_for((u64)pid, &w) == pid && w.how == KOS64_END_FAULTED && w.code == 6);
+    /* A subsequent ELF64 process starts with fresh data/BSS after the fault. */
+    pid = spawn(KOS64_PROG_ELF_HELLO, 37);
+    check("ELF64 process after fault has clean BSS and exits 37",
+          pid > 0 && wait_for((u64)pid, &w) == pid && w.how == KOS64_END_EXITED && w.code == 37);
 
     /* an orphan: its parent ends first; the kernel reaps it */
     pid = spawn(KOS64_PROG_ORPHAN, 0);

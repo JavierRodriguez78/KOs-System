@@ -35,7 +35,7 @@ user route).
 
 Processes (#385): every boot that gets that far runs init (pid 1, Ring 3)
 and what it starts from the built-in image: every init check must pass
-(the ABI with bad arguments, private memory, eleven faults ended by the
+(the ABI with bad arguments, private memory, twelve faults ended by the
 kernel with their diagnosis, SSE/x87 state across preemption, wait, the
 table's capacity, an orphan), init must exit with 0, every process be
 reaped and every frame come back. init's output must be the same on every
@@ -161,7 +161,7 @@ def interrupts_checked(text: str) -> None:
                      text), f"clock after the program\n{text[-1500:]}"
 
 
-PROCS_END = re.compile(r"KOS64: processes: (\d+) created, 11 ended by faults, \d+ system calls, \d+ context switches "
+PROCS_END = re.compile(r"KOS64: processes: (\d+) created, 12 ended by faults, \d+ system calls, \d+ context switches "
                        r"\((\d+) preemptions\); all reaped; frames in use \d+, as before: no leaks")
 
 
@@ -169,16 +169,17 @@ def processes_checked(text: str) -> list:
     """init and its children ran and ended cleanly; returns init's lines."""
     ordered(text, "KOS64: processes: 16 slots, kernel stacks of 16 KiB above guard pages; syscall gate 0x83 (DPL 3)",
             "KOS64: processes: image at 0x400000: text ", "init: pid 1 in Ring 3, x86-64 ABI version 1",
-            "init: 42 checks passed, 0 failed", "KOS64: processes: init ended: exit code 0")
+            "init: 45 checks passed, 0 failed", "KOS64: processes: init ended: exit code 0")
     init = [l.strip() for l in text.splitlines() if l.startswith("init: ")]
     assert not [l for l in init if l.endswith(": FAIL")], f"init checks failed:\n{text[-3000:]}"
-    assert len(init) == 44, f"{len(init)} init lines:\n" + "\n".join(init)
+    assert len(init) == 47, f"{len(init)} init lines:\n" + "\n".join(init)
     faults = re.findall(r"KOS64: process \d+: user fault: .*: ended, the kernel goes on", text)
-    assert len(faults) == 11, f"{len(faults)} processes ended by faults:\n{text[-3000:]}"
+    assert len(faults) == 12, f"{len(faults)} processes ended by faults:\n{text[-3000:]}"
     assert sum("invalid user return address: #SS" in f for f in faults) == 3
     assert sum("invalid user return control: #GP" in f for f in faults) == 1
+    assert text.count("ELF64 SDK: static program OK") == 2, "ELF64 program output missing"
     m = PROCS_END.search(text)
-    assert m and int(m.group(1)) == 37 and int(m.group(2)) > 0, f"processes did not end cleanly\n{text[-1500:]}"
+    assert m and int(m.group(1)) == 40 and int(m.group(2)) > 0, f"processes did not end cleanly\n{text[-1500:]}"
     return init
 
 
