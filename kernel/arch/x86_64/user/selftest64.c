@@ -171,6 +171,10 @@ static void abi_checks(void) {
     check("unknown ABI version: E_VERSION", kos64_syscall3(KOS64_SC_ENCODE(2u, KOS64_SC_YIELD), 0, 0, 0) == KOS64_SC_E_VERSION);
     check("unknown operation: E_OPERATION", sc(999, 0, 0, 0) == KOS64_SC_E_OPERATION);
     check("yield with an argument: E_ARGUMENT", sc(KOS64_SC_YIELD, 1, 0, 0) == KOS64_SC_E_ARGUMENT);
+    check("CPU_INFO: a CPU among those online; with an argument: E_ARGUMENT",
+          sc(KOS64_SC_CPU_INFO, 0, 0, 0) >> 16 >= 1 &&
+              (sc(KOS64_SC_CPU_INFO, 0, 0, 0) & 0xFFFF) < (sc(KOS64_SC_CPU_INFO, 0, 0, 0) >> 16) &&
+              sc(KOS64_SC_CPU_INFO, 1, 0, 0) == KOS64_SC_E_ARGUMENT);
     static const char text[] = "0123456789";
     check("console write of a kernel address: E_ADDRESS",
           sc(KOS64_SC_CONSOLE_WRITE, 1, 0xFFFFFFFF80000000ull, 8) == KOS64_SC_E_ADDRESS);
@@ -335,6 +339,56 @@ static u64 lcg(u64 seed, int yields) {
     return (acc >> 56) & 0xFF;
 }
 
+/* Several CPUs (#387): a worker keeps a page of its own, at the same
+ * address in every worker, filled with its own values, and checks it each
+ * round while the others write theirs, perhaps at the same moment on
+ * another CPU. It notes every CPU it is seen running on (CPU_INFO). Exit
+ * code: bits 0-6 those CPUs, bit 7 its page was ever wrong. */
+u64 kos64_smp_page[512] __attribute__((aligned(4096)));
+
+static u64 smp_value(u64 k, u64 i) { return ((k + 1) * 0x9E3779B97F4A7C15ull) ^ (i * 0x100000001ull); }
+
+static i64 smp_worker(u64 k) {
+    u64 seen = 0;
+    int wrong = 0;
+    for (u64 i = 0; i < 512; ++i) kos64_smp_page[i] = smp_value(k, i);
+    const i64 t0 = sc(KOS64_SC_UPTIME, 0, 0, 0);
+    for (;;) {
+        const i64 info = sc(KOS64_SC_CPU_INFO, 0, 0, 0);
+        if (info < 0) return 0xFF;
+        if ((info & 0xFFFF) < 7) seen |= 1ull << (info & 0xFFFF);
+        for (u64 i = 0; i < 512; ++i) {
+            if (kos64_smp_page[i] != smp_value(k, i)) wrong = 1;
+            kos64_smp_page[i] = smp_value(k, i);
+        }
+        if (sc(KOS64_SC_UPTIME, 0, 0, 0) - t0 >= 300) break;   /* 300 ms of work */
+    }
+    return (i64)(seen | (wrong ? 0x80u : 0u));
+}
+
+#define SMP_WORKERS 8
+
+static void smp_checks(void) {
+    const i64 info = sc(KOS64_SC_CPU_INFO, 0, 0, 0);
+    const u64 online = info > 0 ? (u64)info >> 16 : 0;
+    i64 pid[SMP_WORKERS];
+    for (u32 k = 0; k < SMP_WORKERS; ++k) pid[k] = spawn(KOS64_PROG_SMP, k);
+    u64 seen = 0;
+    int all = online > 0, intact = 1;
+    for (u32 k = 0; k < SMP_WORKERS; ++k) {
+        kos64_wait_t w = {0, 0, 0, 0, 0};
+        if (pid[k] <= 0 || wait_for((u64)pid[k], &w) != pid[k] || w.how != KOS64_END_EXITED || w.code == 0xFF) {
+            all = 0;
+            continue;
+        }
+        seen |= w.code & 0x7Fu;
+        if (w.code & 0x80u) intact = 0;
+    }
+    const u64 want = online >= 7 ? 0x7Fu : (1ull << online) - 1;
+    check("eight processes at once: Ring 3 work seen from Ring 3 on every CPU online", all && seen == want);
+    check("each kept its own page at the same address while the others wrote theirs", all && intact);
+}
+
 /* ---- init */
 
 static const char* const kFaultName[KOS64_FAULTS] = {
@@ -468,6 +522,7 @@ static void processes(void) {
     check(l.b, spawned == 15 && last == KOS64_SC_E_CAPACITY && reaped == 15);
 
     elf_programs();
+    smp_checks();
 
     /* an orphan: its parent ends first; the kernel reaps it */
     pid = spawn(KOS64_PROG_ORPHAN, 0);
@@ -503,6 +558,7 @@ i64 kos64_main(u64 program, u64 arg) {
         return (i64)(arg & 0xFF);
     case KOS64_PROG_COUNT: return (i64)lcg(arg, 1);
     case KOS64_PROG_ORPHAN: return spawn(KOS64_PROG_SLEEP, 20) > 0 ? 0 : 1;
+    case KOS64_PROG_SMP: return smp_worker(arg);
     }
     return 255;
 }

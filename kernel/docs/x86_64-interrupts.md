@@ -108,7 +108,11 @@ vector 2 using a software interrupt (not a physical NMI).
 
 ## Limits
 
-- One CPU: per-CPU TSS/IST, IPIs and the APs' timers are #387.
+- Several CPUs (#387, [x86_64-smp.md](x86_64-smp.md)): one IDT for all,
+  a TSS with its own IST stacks per CPU, each AP's local APIC timer
+  periodic on vector 0x40 at the BSP's calibration (it schedules that AP),
+  every entry under the kernel lock, and a panic stops the other CPUs with
+  an NMI. The 8259 and the PIT stay with the BSP.
 - The 8259 for IRQs; the I/O APIC and MSI come with the drivers that need
   them. The TSC is not used.
 - The Ring 3 program is the probe program of #383, not a loaded ELF (ELF64 programs: #386, x86_64-elf.md).

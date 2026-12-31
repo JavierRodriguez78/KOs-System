@@ -41,6 +41,7 @@ number answers `E_OPERATION`.
 | `UPTIME` 36 | all 0, or RDI u64 buffer, RSI = 8 | ms; or 0 with µs written |
 | `SPAWN` 114 | RDI program (below 0x100: a self-test program; 0x100 + n: built-in ELF image n), RSI argument | the child's pid |
 | `WAIT` 115 | RDI pid (0: any child), RSI record, RDX = 24 | the child's pid; record: pid, how (exited / faulted), code (exit code / vector), CPU error code, CR2 |
+| `CPU_INFO` 116 (#387) | all 0 | `(CPUs online << 16) \| the CPU running the caller`; the number is reserved in the i386 header too |
 
 Bad arguments get an error, never a fault in the kernel:
 
@@ -97,12 +98,20 @@ Every entry from Ring 3 leaves its frame at the top of the process's kernel
 stack (RSP0). `kos64_interrupt` returns the frame to resume, and `traps.S`
 loads RSP from it, pops the registers and does `iretq`. A switch is
 returning another process's frame, with CR3, TSS.RSP0 and the FPU state
-changed to match. When no process is ready, the kernel's idle loop
-(`kos64_processes_run`, `sti; hlt`) runs: it is just one more saved context.
+changed to match. When no process is ready, the CPU's idle loop runs (`kos64_processes_run`
+on the BSP, `kos64_ap_main` on an AP, `sti; hlt`): it is just one more saved
+context, one per CPU.
+
+With several CPUs (#387, [x86_64-smp.md](x86_64-smp.md)) every CPU runs
+processes from the same table: the running slot, the idle frame and the
+counters are per CPU, the TSS (so RSP0) is per CPU, and one lock keeps one
+CPU at a time in the kernel. A process may resume on any CPU; its FPU state
+is saved before the lock is released.
 
 | Trigger | Effect |
 |---|---|
-| PIT tick (10 ms) | sleepers wake; the running process is preempted if another one is ready |
+| PIT tick (10 ms, the BSP) | sleepers wake; the running process is preempted if another one is ready |
+| local APIC timer tick (10 ms, each AP) | the same on that AP (#387) |
 | `YIELD` | the next ready process runs |
 | `SLEEP`, a blocking `WAIT` | the process waits; the next ready process (or idle) runs |
 | `EXIT`, a fault | the process ends; the next ready process (or idle) runs |
@@ -118,7 +127,7 @@ mapping the image, rolling back a failed allocation.
 
 ## The self-test
 
-init (pid 1) runs 50 checks in Ring 3 and prints one `init: …: PASS` line
+init (pid 1) runs 53 checks in Ring 3 and prints one `init: …: PASS` line
 for each:
 
 - the ABI, with every kind of bad argument;
@@ -135,6 +144,8 @@ for each:
 - ELF64 programs (#386): `hello64` exits with 42, `crash64` ends by #PF
   while a computation beside it gets its own result, an ELF32 and unknown
   images are refused;
+- several CPUs (#387): CPU_INFO, and eight workers at once that see Ring 3
+  run on every CPU online while each keeps its own page;
 - an orphan.
 
 Then the kernel checks that init exited with 0, that every process was
@@ -145,6 +156,7 @@ reaped and that every frame came back.
 - init's output is the same on every boot: the switches change nothing
   that is computed;
 - with SMEP+SMAP, without NX and with 5 GiB of memory;
+- with 1, 2 and 4 vCPUs, init's output the same (#387);
 - the ring0-frame self-test stops the kernel.
 
 `uefi-boot-test` runs the same programs under OVMF.
@@ -153,7 +165,8 @@ Checked by mutation: without FXSAVE/FXRSTOR the two FPU checks fail.
 
 ## Limits
 
-- One CPU: per-CPU state and IPIs come with #387.
+- One lock for the whole kernel (#387): Ring 3 runs in parallel, the
+  kernel does not. No IPI wakes an idle AP: it looks at its next tick.
 - No file system: the ELF files are built into the kernel (#386 loads
   them; files from a disk come with #389).
 - No user memory allocation, signals or kill.

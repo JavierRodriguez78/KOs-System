@@ -248,6 +248,8 @@ struct Env {
     virtual uaccess64::Result CheckOut(uint64_t user, uint64_t bytes) = 0;
     virtual void Console(const char* text, uint32_t bytes) = 0;
     virtual uint64_t UptimeUs() = 0;
+    // CPU_INFO (#387): (CPUs online << 16) | the CPU the caller runs on
+    virtual int64_t CpuInfo() = 0;
     // A child from built-in program `program`: its pid, or a KOS64_SC_E_*
     virtual int64_t Spawn(uint64_t program, uint64_t arg) = 0;
     // WAIT: Reaped (out filled), NoChild, or Blocked (the kernel completes it)
@@ -311,6 +313,8 @@ inline Outcome Dispatch(Env& env, const Call& c) {
         const uaccess64::Result r = env.CopyOut(c.rdi, &us, sizeof us);
         return ret(r == uaccess64::Result::Ok ? KOS64_SC_OK : AddressError(r));
     }
+    case KOS64_SC_CPU_INFO:
+        return ret(no_args ? env.CpuInfo() : KOS64_SC_E_ARGUMENT);
     case KOS64_SC_SPAWN:
         if (c.rdx) return ret(KOS64_SC_E_ARGUMENT);
         return ret(env.Spawn(c.rdi, c.rsi));

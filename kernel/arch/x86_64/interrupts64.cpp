@@ -17,6 +17,7 @@
 //   times, then faults: the user route ends it, its frames come back, and
 //   the clock keeps going.
 #include <interrupts/x64_interrupts.hpp>
+#include <smp/x64_smp.hpp>
 
 extern "C" {
 #include "serial64.h"
@@ -50,6 +51,13 @@ u64 kos64_user_data(void);
 u64 kos64_user_stack_top(void);
 int kos64_user_destroy(void);
 u64 kos64_lapic_va(void);
+// smp64.cpp (#387)
+u32 kos64_cpu_index(void);
+u32 kos64_cpus_online(void);
+void kos64_kernel_enter(void);
+void kos64_smp_stop_others(void);
+extern volatile u32 kos64_smp_halting;
+x::Frame* kos64_proc_ap_tick(x::Frame* f);
 }
 
 namespace {
@@ -81,10 +89,14 @@ alignas(16) Gate g_idt[x::kVectors];
 // ---- state
 
 volatile u64 g_pit_ticks, g_lapic_ticks, g_apic_spurious, g_pic_spurious, g_unexpected;
+volatile u64 g_lapic_ticks_of[kos::x64smp::kMaxCpus];   // per CPU (#387); g_lapic_ticks is the BSP's
+u32 g_lapic_per_tick;                       // the calibration, for the APs' timers
 volatile u64 g_ring3_ticks;                 // PIT ticks that interrupted Ring 3
 volatile u64* g_user_counter;               // the running program's data page (kernel view)
 volatile int g_user_running;                // a program runs: its faults end it
 volatile int g_kfault_selftest;             // kos64.selftest=kfault-in-program
+volatile int g_ap_fault_selftest;           // kos64.selftest=kfault-on-ap (#387)
+u64 g_ap_fault_ticks;
 u64 g_resume_rflags = 0x2;                  // IF on once the clock runs
 u64 g_lapic;                                // its MMIO window address, 0 without one
 
@@ -115,6 +127,7 @@ void Reg(const char* name, u64 v) {
 }
 
 [[noreturn]] void Panic(const x::Frame* f, x::Route route, u64 fault_cr2) {
+    kos64_smp_stop_others();   // the other CPUs halt (NMI) before anything is printed
     char line[200];
     x::Text t(line, sizeof line);
     x::DescribeFault(t, *f, fault_cr2);
@@ -123,6 +136,13 @@ void Reg(const char* name, u64 v) {
     puts(": ");
     puts(line);
     puts("\n");
+    if (kos64_cpus_online() > 1) {
+        puts("KOS64:   (on CPU ");
+        dec(kos64_cpu_index());
+        puts(" of ");
+        dec(kos64_cpus_online());
+        puts(" online; the others are stopped)\n");
+    }
     if (g_user_running) puts("KOS64:   (a Ring 3 program was running: not its fault, the kernel stops)\n");
     if (const u64 pid = kos64_proc_current_pid()) {
         puts("KOS64:   (process ");
@@ -180,7 +200,13 @@ void Irq(x::Frame* f) {
 // Returns the frame to resume: `f`, or another context's (#385: a process
 // switch). traps.S restores the registers from it and iretq's.
 extern "C" x::Frame* kos64_interrupt(x::Frame* f) {
+    // Another CPU panicked and stops this one (#387): no lock, no output
+    if (f->vector == 2 && kos64_smp_halting)
+        for (;;) __asm__ volatile("cli; hlt");
     const u64 fault_cr2 = f->vector == 14 ? cr2() : 0;
+    // One CPU at a time in the kernel (#387); traps.S leaves it once on the
+    // stack it resumes from (kos64_kernel_leave)
+    kos64_kernel_enter();
     if (x::RecoverProbe(kos64_probe_armed != 0, f->vector, f->cs)) {   // nonfatal probe: recorded, resumed
         kos64_probe_armed = 0;
         Record(f, fault_cr2);
@@ -192,10 +218,25 @@ extern "C" x::Frame* kos64_interrupt(x::Frame* f) {
     case x::Route::Irq:
         Irq(f);
         return f->vector == x::kPitVector ? kos64_proc_tick(f) : kos64_proc_guard_return(f);
-    case x::Route::LapicTimer:
-        ++g_lapic_ticks;
+    case x::Route::LapicTimer: {
+        const u32 cpu = kos64_cpu_index();
+        ++g_lapic_ticks_of[cpu];
         lapic_write(kLapicEoi, 0);
-        return kos64_proc_guard_return(f);
+        if (cpu == 0) {                  // the BSP: the PIT schedules it
+            ++g_lapic_ticks;
+            return kos64_proc_guard_return(f);
+        }
+        // The last AP's timer handler faults while a process runs on it:
+        // a kernel panic on that CPU, every other one stopped
+        if (g_ap_fault_selftest && cpu + 1 == kos64_cpus_online() && f->FromUser() && kos64_proc_current_pid() &&
+            ++g_ap_fault_ticks == 20) {
+            puts("KOS64: self-test: kernel fault in an AP's timer handler while processes run\n");
+            u64 v;
+            __asm__ volatile("movq (%1), %0" : "=r"(v) : "r"(u64(0)) : "memory");
+            (void)v;
+        }
+        return kos64_proc_ap_tick(f);    // an AP: its own timer schedules it
+    }
     case x::Route::Spurious:
         ++g_apic_spurious;   // no EOI for the APIC's spurious vector
         return kos64_proc_guard_return(f);
@@ -241,6 +282,11 @@ extern "C" void kos64_idt_install(void) {
     __asm__ volatile("lidt %0" : : "m"(p));
 }
 extern "C" void kos64_idt_ist(int vector, int ist) { g_idt[vector].ist = u8(ist); }
+// An AP (#387): the same IDT
+extern "C" void kos64_idt_load(void) {
+    const IdtPointer p{sizeof g_idt - 1, u64(g_idt)};
+    __asm__ volatile("lidt %0" : : "m"(p));
+}
 
 namespace {
 
@@ -289,6 +335,37 @@ u32 LapicCalibrate() {
     return x::LapicCountPerTickFromPit(0xFFFFFFFFu, left, x::kCalibrationPitCounts, x::kTickHz);
 }
 
+}  // namespace
+
+// For smp64.cpp (#387)
+extern "C" u64 kos64_pit_ticks(void) { return g_pit_ticks; }
+extern "C" u64 kos64_lapic_ticks_of(u32 cpu) { return cpu < kos::x64smp::kMaxCpus ? g_lapic_ticks_of[cpu] : 0; }
+// Waits n PIT ticks with interrupts on (outside the kernel lock)
+extern "C" void kos64_wait_ticks(u64 n) { WaitTicks(n); }
+// An AP's own local APIC: enabled, its timer periodic at the BSP's rate on
+// the same vector. Its id, read back from its own register.
+extern "C" u32 kos64_lapic_ap_start(void) {
+    lapic_write(kLapicSvr, 0x100u | x::kSpuriousVector);
+    lapic_write(kLapicTpr, 0);
+    lapic_write(kLapicTimerDiv, 0x3);
+    lapic_write(kLapicLvtTimer, 0x20000u | x::kLapicTimerVector);
+    lapic_write(kLapicTimerInit, g_lapic_per_tick);
+    return lapic_read(0x20) >> 24;
+}
+extern "C" u32 kos64_lapic_id(void) { return g_lapic ? lapic_read(0x20) >> 24 : 0; }
+// The local APIC's ICR (xAPIC): waits until the previous IPI was sent
+extern "C" int kos64_lapic_ipi(u32 dest, u32 low) {
+    for (u64 spin = 0; lapic_read(kos::x64smp::kIcrLow) & kos::x64smp::kIcrPending; ++spin)
+        if (spin > 10000000ull) return 0;
+    lapic_write(kos::x64smp::kIcrHigh, dest);
+    lapic_write(kos::x64smp::kIcrLow, low);
+    for (u64 spin = 0; lapic_read(kos::x64smp::kIcrLow) & kos::x64smp::kIcrPending; ++spin)
+        if (spin > 10000000ull) return 0;
+    return 1;
+}
+
+namespace {
+
 // Exercise the vector-2 dispatch with a software interrupt, not a physical NMI.
 void ProbeNmi(void*) { __asm__ volatile("int $2" ::: "memory"); }
 
@@ -315,6 +392,7 @@ bool HasWord(const char* s, const char* w) {
 
 extern "C" int kos64_interrupts_start(const char* cmdline) {
     g_kfault_selftest = HasWord(cmdline, "kos64.selftest=kfault-in-program");
+    g_ap_fault_selftest = HasWord(cmdline, "kos64.selftest=kfault-on-ap");
     g_lapic = kos64_lapic_va();
     const u32 divisor = x::PitDivisor(x::kTickHz);
     PicInit();
@@ -335,6 +413,7 @@ extern "C" int kos64_interrupts_start(const char* cmdline) {
         if (!per_tick) { puts("KOS64: error: local APIC timer calibration failed\n"); return 0; }
         lapic_write(kLapicLvtTimer, 0x20000u | x::kLapicTimerVector);   // periodic
         lapic_write(kLapicTimerInit, per_tick);
+        g_lapic_per_tick = per_tick;
     }
     puts("KOS64: timer: PIT ");
     dec(x::PitActualMilliHz(divisor) / 1000);
