@@ -45,7 +45,8 @@ static void routes() {
     assert(users == sizeof task / sizeof *task);
     for (unsigned v = 0x20; v < 0x30; ++v) assert(x::Classify(v, k) == Route::Irq && x::Classify(v, u) == Route::Irq);
     assert(x::Classify(0x40, u) == Route::LapicTimer && x::Classify(0xFF, k) == Route::Spurious);
-    assert(x::Classify(0x30, k) == Route::Unexpected && x::Classify(0x83, u) == Route::Unexpected);
+    assert(x::Classify(0x30, k) == Route::Unexpected && x::Classify(0x80, u) == Route::Unexpected);
+    assert(x::Classify(0x83, u) == Route::Syscall && x::Classify(0x83, k) == Route::Unexpected);   // #385
     // The dispatcher may recover armed probes only for nonfatal exceptions.
     for (unsigned v = 0; v < 256; ++v) {
         for (auto cs : {k, u}) {

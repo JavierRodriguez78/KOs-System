@@ -2,7 +2,8 @@
 // kernel/include/interrupts/x64_interrupts.hpp.
 //
 // - IDT: 256 gates to the stubs of traps.S, DPL 0 (an `int n` from Ring 3 is
-//   a #GP); IST stacks for #PF, #DF, NMI and #MC (vm64.cpp sets them).
+//   a #GP) except the system call gate 0x83 (DPL 3, #385); IST stacks for
+//   #PF, #DF, NMI and #MC (vm64.cpp sets them).
 // - kos64_interrupt: an armed nonfatal probe (#383) is recorded and resumed; then by
 //   route: IRQ (8259, EOI; spurious IRQ 7/15 detected), local APIC timer,
 //   APIC spurious, a Ring 3 fault (the running program ends, the kernel goes
@@ -37,6 +38,12 @@ kos64_fault kos64_last_fault;
 int kos64_probe(void (*fn)(void*), void* arg);
 void kos64_enter_user(u64 rip, u64 rsp, u64 rdi, u64 rsi, u64 rflags);
 extern char kos64_user_spin[];
+// process64.cpp (#385)
+x::Frame* kos64_proc_syscall(x::Frame* f);
+x::Frame* kos64_proc_tick(x::Frame* f);
+x::Frame* kos64_proc_guard_return(x::Frame* f);
+x::Frame* kos64_proc_fault(x::Frame* f, u64 fault_cr2);
+u64 kos64_proc_current_pid(void);
 volatile u64* kos64_user_create(u64* root);
 u64 kos64_user_entry(const char* entry);
 u64 kos64_user_data(void);
@@ -117,6 +124,11 @@ void Reg(const char* name, u64 v) {
     puts(line);
     puts("\n");
     if (g_user_running) puts("KOS64:   (a Ring 3 program was running: not its fault, the kernel stops)\n");
+    if (const u64 pid = kos64_proc_current_pid()) {
+        puts("KOS64:   (process ");
+        dec(pid);
+        puts(" was running: not its fault, the kernel stops)\n");
+    }
     puts("KOS64:  ");
     Reg("RAX", f->rax); Reg("RBX", f->rbx); Reg("RCX", f->rcx); Reg("RDX", f->rdx);
     puts("\nKOS64:  ");
@@ -165,26 +177,30 @@ void Irq(x::Frame* f) {
 
 }  // namespace
 
-extern "C" void kos64_interrupt(x::Frame* f) {
+// Returns the frame to resume: `f`, or another context's (#385: a process
+// switch). traps.S restores the registers from it and iretq's.
+extern "C" x::Frame* kos64_interrupt(x::Frame* f) {
     const u64 fault_cr2 = f->vector == 14 ? cr2() : 0;
     if (x::RecoverProbe(kos64_probe_armed != 0, f->vector, f->cs)) {   // nonfatal probe: recorded, resumed
         kos64_probe_armed = 0;
         Record(f, fault_cr2);
         Resume(f);
-        return;
+        return f;
     }
     const x::Route route = x::Classify(f->vector, f->cs);
     switch (route) {
     case x::Route::Irq:
         Irq(f);
-        return;
+        return f->vector == x::kPitVector ? kos64_proc_tick(f) : kos64_proc_guard_return(f);
     case x::Route::LapicTimer:
         ++g_lapic_ticks;
         lapic_write(kLapicEoi, 0);
-        return;
+        return kos64_proc_guard_return(f);
     case x::Route::Spurious:
         ++g_apic_spurious;   // no EOI for the APIC's spurious vector
-        return;
+        return kos64_proc_guard_return(f);
+    case x::Route::Syscall:
+        return kos64_proc_syscall(f);
     case x::Route::UserFault:
         if (g_user_running) {
             char line[200];
@@ -197,8 +213,9 @@ extern "C" void kos64_interrupt(x::Frame* f) {
             g_user_counter = nullptr;
             Record(f, fault_cr2);
             Resume(f);
-            return;
+            return f;
         }
+        if (x::Frame* next = kos64_proc_fault(f, fault_cr2)) return next;   // a process ends
         Panic(f, x::Route::KernelFault, fault_cr2);   // Ring 3 with no program: the kernel's own bug
     case x::Route::KernelFault:
     case x::Route::Fatal:
@@ -209,8 +226,9 @@ extern "C" void kos64_interrupt(x::Frame* f) {
             dec(f->vector);
             puts(f->FromUser() ? " from Ring 3\n" : " from Ring 0\n");
         }
-        return;
+        return kos64_proc_guard_return(f);
     }
+    return kos64_proc_guard_return(f);
 }
 
 extern "C" void kos64_idt_install(void) {
@@ -218,6 +236,7 @@ extern "C" void kos64_idt_install(void) {
         const u64 a = kos64_isr_table[v];
         g_idt[v] = Gate{u16(a), 0x08, 0, 0x8E, u16(a >> 16), u32(a >> 32), 0};   // present, DPL 0, interrupt gate
     }
+    g_idt[x::kSyscallVector].type_attr = 0xEE;   // DPL 3: the one gate Ring 3 may use (#385)
     const IdtPointer p{sizeof g_idt - 1, u64(g_idt)};
     __asm__ volatile("lidt %0" : : "m"(p));
 }

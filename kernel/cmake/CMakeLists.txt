@@ -65,8 +65,10 @@ list(REMOVE_ITEM KERNEL_CPP_SOURCES
     ${KOS_SRC_DIR}/lib/libc/stdint.cpp
 )
 
-# Exclude app-only C-ABI journaling shim from kernel (kernel provides its own C symbol)
+# Exclude the app-only journaling stubs from the kernel: services/service_manager.cpp
+# defines the real LogToJournal* (both the kos::console and the C names)
 list(REMOVE_ITEM KERNEL_CPP_SOURCES
+    ${KOS_SRC_DIR}/console/log_to_journal.cpp
     ${KOS_SRC_DIR}/console/log_to_journal_c.cpp
 )
 

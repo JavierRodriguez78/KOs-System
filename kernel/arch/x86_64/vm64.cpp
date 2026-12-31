@@ -98,7 +98,9 @@ struct FramePool final : vm::Frames, vm::Phys {
 alignas(16) u8 g_pool_mem[sizeof(FramePool)];
 alignas(16) u8 g_space_mem[sizeof(vm::Space)];
 alignas(16) u8 g_mmio_mem[sizeof(vm::MmioWindow)];
+alignas(16) u8 g_stacks_mem[sizeof(vm::StackArea)];
 FramePool* g_pool;
+vm::StackArea* g_stacks;
 vm::Space* g_kernel;
 vm::MmioWindow* g_mmio;
 vm::Features g_feat;
@@ -369,6 +371,15 @@ extern "C" int kos64_user_destroy(void) {
 }
 extern "C" u64 kos64_lapic_va(void) { return g_lapic; }
 
+// For the processes (#385): frames, the kernel space, kernel stacks, RSP0
+vm::Frames& kos64_frames() { return *g_pool; }
+vm::Phys& kos64_phys() { return *g_pool; }
+const vm::Space& kos64_kernel_space() { return *g_kernel; }
+vm::Features kos64_features() { return g_feat; }
+u64 kos64_frames_in_use() { return g_pool->in_use; }
+u64 kos64_stack_alloc(u64 pages) { return g_stacks->Alloc(pages); }
+void kos64_set_rsp0(u64 top) { g_tss.rsp[0] = top; }
+
 namespace {
 
 void UserProbes(u64 kernel_root) {
@@ -531,7 +542,8 @@ extern "C" void kos64_vm_start(const char* cmdline) {
     g_mmio = new (g_mmio_mem) vm::MmioWindow(*g_kernel);
     if (!Check("kernel space", g_kernel->Create()) || !MapImage() || !MapDirect() || !MapDevices()) return;
 
-    vm::StackArea stacks(*g_kernel);
+    g_stacks = new (g_stacks_mem) vm::StackArea(*g_kernel);
+    vm::StackArea& stacks = *g_stacks;
     const u64 top = stacks.Alloc(8, &g_guard), rsp0 = stacks.Alloc(4);
     const u64 ist[4] = {stacks.Alloc(4), stacks.Alloc(4), stacks.Alloc(2), stacks.Alloc(2)};
     const u64 ist1 = ist[0];
