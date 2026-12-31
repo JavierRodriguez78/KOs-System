@@ -33,6 +33,15 @@ with a register dump: #UD (twice: the same diagnosis), #PF, and a kernel
 fault in the timer handler while a program runs (still a panic, never the
 user route).
 
+Processes (#385): every boot that gets that far runs init (pid 1, Ring 3)
+and what it starts from the built-in image: every init check must pass
+(the ABI with bad arguments, private memory, eleven faults ended by the
+kernel with their diagnosis, SSE/x87 state across preemption, wait, the
+table's capacity, an orphan), init must exit with 0, every process be
+reaped and every frame come back. init's output must be the same on every
+boot (the context switches are repeatable in what they compute). One more
+self-test: init's frame made Ring 0 must stop the kernel, never run.
+
 QEMU runs with -no-reboot, so a triple fault ends it early and fails the case.
 
 usage: x64_boot_test.py KERNEL_ELF
@@ -152,6 +161,34 @@ def interrupts_checked(text: str) -> None:
                      text), f"clock after the program\n{text[-1500:]}"
 
 
+PROCS_END = re.compile(r"KOS64: processes: (\d+) created, 11 ended by faults, \d+ system calls, \d+ context switches "
+                       r"\((\d+) preemptions\); all reaped; frames in use \d+, as before: no leaks")
+
+
+def processes_checked(text: str) -> list:
+    """init and its children ran and ended cleanly; returns init's lines."""
+    ordered(text, "KOS64: processes: 16 slots, kernel stacks of 16 KiB above guard pages; syscall gate 0x83 (DPL 3)",
+            "KOS64: processes: image at 0x400000: text ", "init: pid 1 in Ring 3, x86-64 ABI version 1",
+            "init: 42 checks passed, 0 failed", "KOS64: processes: init ended: exit code 0")
+    init = [l.strip() for l in text.splitlines() if l.startswith("init: ")]
+    assert not [l for l in init if l.endswith(": FAIL")], f"init checks failed:\n{text[-3000:]}"
+    assert len(init) == 44, f"{len(init)} init lines:\n" + "\n".join(init)
+    faults = re.findall(r"KOS64: process \d+: user fault: .*: ended, the kernel goes on", text)
+    assert len(faults) == 11, f"{len(faults)} processes ended by faults:\n{text[-3000:]}"
+    assert sum("invalid user return address: #SS" in f for f in faults) == 3
+    assert sum("invalid user return control: #GP" in f for f in faults) == 1
+    m = PROCS_END.search(text)
+    assert m and int(m.group(1)) == 37 and int(m.group(2)) > 0, f"processes did not end cleanly\n{text[-1500:]}"
+    return init
+
+
+def ready(text: str) -> list:
+    """A boot that ran to the end: processes, then ready."""
+    init = processes_checked(text)
+    ordered(text, "KOS64: processes: init ended: exit code 0", READY)
+    return init
+
+
 def panic_block(text: str) -> list:
     """The panic's diagnosis and register dump, for comparing two boots."""
     start = text.find("KOS64: kernel panic:")
@@ -192,15 +229,20 @@ def main() -> int:
         log = work / "serial.log"
         plain = make_iso(kernel, "", work)
 
+        runs = []
         for n in range(1, 4):
             text = boot(plain, log)
             long_mode(text)
-            ordered(text, READY)
-            print(f"boot {n}/3 (1 vCPU): long mode verified, ready: PASS", flush=True)
+            runs.append(ready(text))
+            print(f"boot {n}/3 (1 vCPU): long mode verified, {len(runs[-1]) - 2} init checks in Ring 3, ready: PASS",
+                  flush=True)
+        assert runs[0] == runs[1] == runs[2], "init's output differs between boots:\n" + "\n".join(
+            f"{a!r} / {b!r}" for a, b in zip(runs[0], runs[1]) if a != b)
+        print("processes: init's output is the same on three boots: PASS", flush=True)
 
         text = boot(plain, log, smp=2, mem=2048)
         long_mode(text)
-        ordered(text, READY)
+        assert ready(text) == runs[0], "init's output differs with 2 vCPU and 2 GiB"
         print("boot with 2 vCPU, 2 GiB: PASS", flush=True)
 
         ud_iso = make_iso(kernel, "kos64.selftest=ud2", work)
@@ -236,6 +278,14 @@ def main() -> int:
         panic_block(text)
         print("kernel fault while a Ring 3 program runs: kernel panic, not the user route: PASS", flush=True)
 
+        text = boot(make_iso(kernel, "kos64.selftest=ring0-frame", work), log)
+        long_mode(text)
+        ordered(text, "KOS64: self-test: init's first frame changed to Ring 0",
+                "KOS64: kernel panic: a process would resume with a frame that is not Ring 3; no Ring 0 fallback: "
+                "RIP 0x40", " CS 0x8 ", HALTED)
+        assert "init: pid 1" not in text and READY not in text, "a Ring 0 frame ran"
+        print("a process frame made Ring 0: the kernel stops, the program never runs: PASS", flush=True)
+
         text = boot(make_iso(kernel, "kos64.selftest=nmi-in-probe", work), log)
         long_mode(text)
         ordered(text, "KOS64: self-test: NMI vector with an armed probe",
@@ -248,13 +298,15 @@ def main() -> int:
         long_mode(text)
         ordered(text, "KOS64: vm: NX yes, global pages yes, SMEP yes, SMAP yes",
                 "KOS64: vm probe Ring 0 reads a user page (SMAP): #PF error 0x1 CR2 0x600000 (Ring 0): PASS",
-                "KOS64: vm probe Ring 0 executes a user page (SMEP): #PF error 0x11 CR2 0x400000 (Ring 0): PASS", READY)
+                "KOS64: vm probe Ring 0 executes a user page (SMEP): #PF error 0x11 CR2 0x400000 (Ring 0): PASS")
+        assert ready(text) == runs[0], "init's output differs with SMEP and SMAP"
         print(f"SMEP+SMAP CPU: Ring 0 kept off user pages, {vm_checked(text)} probes: PASS", flush=True)
 
         text = boot(plain, log, cpu="qemu64,-nx")
         long_mode(text)
         ordered(text, "KOS64: vm: NX no", "data RW (no NX on this CPU: data executable)",
-                "Ring 0 executes kernel data: no NX on this CPU: it runs, as reported: PASS", READY)
+                "Ring 0 executes kernel data: no NX on this CPU: it runs, as reported: PASS")
+        assert ready(text) == runs[0], "init's output differs without NX"
         assert "(NX)" not in text, "an NX probe ran on a CPU without NX"
         print(f"CPU without NX: not claimed, {vm_checked(text)} probes: PASS", flush=True)
 
@@ -266,7 +318,7 @@ def main() -> int:
         mods = [("first.mod", 12288), ("second.mod", 70000)]
         text = boot(make_iso(kernel, "", work, mods), log, mem=5 * 1024)
         long_mode(text)
-        ordered(text, READY)
+        ready(text)
         ranges = [(int(a, 16), int(b, 16), t.strip()) for a, b, t in MAP.findall(text)]
         assert any(t == "usable" and a >= 1 << 32 for a, b, t in ranges), f"no usable RAM above 4 GiB:\n{text}"
         assert any(t == "kernel" and a == 0x100000 for a, b, t in ranges), "the kernel image is not reserved"

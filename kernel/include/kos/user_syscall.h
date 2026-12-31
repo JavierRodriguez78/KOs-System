@@ -143,6 +143,10 @@
 /* Hardware inventory record (#333, kos/hw_inventory.h): identifiers only to
    UID 0 with an explicit request, decided by the kernel. */
 #define KOS_SC_HW_INVENTORY      113
+/* x86-64 only so far (#385, kos/user_syscall64.h): create a process from a
+   built-in program and wait for a child. The i386 kernel answers E_OPERATION. */
+#define KOS_SC_SPAWN             114
+#define KOS_SC_WAIT              115
 #define KOS_SC_IDENTITY_NAME      32
 #define KOS_SC_IDENTITY_SIZE      44
 
