@@ -17,15 +17,19 @@ include_directories(
     ${KOS_ROOT_DIR} # Allow includes like <arch/x86/...>
 )
 
-# Global compile flags mirroring the Makefile
-set(COMMON_32_FLAGS "-m32 -march=i386 -mno-sse -mno-mmx -mno-sse2")
+# Global compile flags mirroring the Makefile. The CPU flags come from the
+# architecture profile (kernel/cmake/arch/i386.cmake, #379).
+if(NOT KOS_ARCH STREQUAL "i386")
+    message(FATAL_ERROR "kernel/cmake is the i386 build; configure KOS_ARCH=${KOS_ARCH} from the top directory")
+endif()
+set(COMMON_32_FLAGS "${KOS_ARCH_C_FLAGS}")
 set(COMMON_NOSTDLIB_FLAGS "-nostdlib -ffreestanding -fno-builtin -fno-stack-protector")
 set(CXX_NO_CXXRTTI_EXC "-fno-rtti -fno-exceptions -fno-use-cxa-atexit -fno-leading-underscore -Wno-write-strings")
 
 set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} ${COMMON_32_FLAGS} ${COMMON_NOSTDLIB_FLAGS}")
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${COMMON_32_FLAGS} ${COMMON_NOSTDLIB_FLAGS} ${CXX_NO_CXXRTTI_EXC}")
 # Use -m32 (not --32) so gcc/cc assembles 32-bit
-set(CMAKE_ASM_FLAGS "${CMAKE_ASM_FLAGS} -m32")
+set(CMAKE_ASM_FLAGS "${CMAKE_ASM_FLAGS} ${KOS_ARCH_ASM_FLAGS}")
 
 # Apply launchers to direct compiler invocations as well as native targets.
 # CI's separate build directories (normal, probes, ABI, NET profiles) also
@@ -120,7 +124,8 @@ add_library(kernel_objs OBJECT
     ${KOS_ROOT_DIR}/src/lib/libc/string.c
     ${KOS_ROOT_DIR}/src/libc/stdio.c
 )
-target_compile_options(kernel_objs PRIVATE -m32 -march=i386 -mno-sse -mno-mmx -mno-sse2)
+separate_arguments(KOS_ARCH_C_FLAG_LIST UNIX_COMMAND "${KOS_ARCH_C_FLAGS}")
+target_compile_options(kernel_objs PRIVATE ${KOS_ARCH_C_FLAG_LIST})
 target_compile_definitions(kernel_objs PRIVATE KOS_INPUT_DEBUG=$<IF:$<BOOL:${KOS_INPUT_DEBUG}>,1,0>)
 option(KOS_ENTROPY_TEST "Build a separate, deterministic QEMU-only entropy syscall" OFF)
 if(KOS_ENTROPY_TEST)
@@ -1041,7 +1046,7 @@ add_custom_command(OUTPUT "${KOS_USER_CPUMODEL_ELF}"
     COMMAND ${CMAKE_CXX_COMPILER_LAUNCHER} "${CMAKE_CXX_COMPILER}" -m32 -march=i386 -std=c++17 -O2 -ffreestanding -fno-builtin -fno-pie -fno-pic -fno-stack-protector -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-asynchronous-unwind-tables -Wall -Wextra -Werror -I "${KOS_INCLUDE_DIR}" -c "${KOS_ROOT_DIR}/user/cpumodel.cpp" -o "${CMAKE_CURRENT_BINARY_DIR}/cpumodel-user.o"
     ${KOS_MODEL_COMMANDS}
     COMMAND "${CMAKE_LINKER}" -m elf_i386 -z max-page-size=0x1000 --build-id=none -T "${KOS_ROOT_DIR}/user/user_i386.ld" -o "${KOS_USER_CPUMODEL_ELF}" "${CMAKE_CURRENT_BINARY_DIR}/cpumodel-crt0.o" "${CMAKE_CURRENT_BINARY_DIR}/cpumodel-user.o" ${KOS_MODEL_OBJECTS}
-    DEPENDS "${KOS_ROOT_DIR}/user/cpumodel.cpp" "${KOS_ROOT_DIR}/user/crt0.S" "${KOS_ROOT_DIR}/user/user_i386.ld" "${KOS_INCLUDE_DIR}/kos/cpu_sample.h" "${KOS_INCLUDE_DIR}/kos/cpustat_format.h" "${KOS_INCLUDE_DIR}/kos/user_syscall.h" "${KOS_INCLUDE_DIR}/process/cpu_model_testdata.hpp" "${KOS_INCLUDE_DIR}/process/cpu_telemetry.hpp" ${KOS_MODEL_DEPS}
+    DEPENDS "${KOS_ROOT_DIR}/user/cpumodel.cpp" "${KOS_ROOT_DIR}/user/cpumodel_file_retry.hpp" "${KOS_ROOT_DIR}/user/crt0.S" "${KOS_ROOT_DIR}/user/user_i386.ld" "${KOS_INCLUDE_DIR}/kos/cpu_sample.h" "${KOS_INCLUDE_DIR}/kos/cpustat_format.h" "${KOS_INCLUDE_DIR}/kos/user_syscall.h" "${KOS_INCLUDE_DIR}/process/cpu_model_testdata.hpp" "${KOS_INCLUDE_DIR}/process/cpu_telemetry.hpp" ${KOS_MODEL_DEPS}
     VERBATIM)
 configure_file("${KOS_ROOT_DIR}/user/cpumodel_embedded.S.in" "${KOS_USER_CPUMODEL_EMBED}" @ONLY)
 set_source_files_properties("${KOS_USER_CPUMODEL_EMBED}" PROPERTIES OBJECT_DEPENDS "${KOS_USER_CPUMODEL_ELF}")
@@ -1151,15 +1156,22 @@ add_custom_command(
     OUTPUT ${KERNEL_BIN}
     # libgfx3d is linked in too: the syscall table offers it to programs that
     # cannot link it themselves (kcc programs)
-    COMMAND ld -melf_i386 -T ${KOS_ROOT_DIR}/linker.ld -o ${KERNEL_BIN} $<TARGET_OBJECTS:kernel_objs> $<TARGET_OBJECTS:gfx3d>
+    COMMAND ld -m${KOS_ARCH_LD_EMULATION} -T ${KOS_ARCH_LDSCRIPT} -o ${KERNEL_BIN} $<TARGET_OBJECTS:kernel_objs> $<TARGET_OBJECTS:gfx3d>
     # Depend on the object files themselves (not only the target) so the
     # kernel is relinked whenever any source file is recompiled.
-    DEPENDS kernel_objs $<TARGET_OBJECTS:kernel_objs> gfx3d $<TARGET_OBJECTS:gfx3d> ${KOS_ROOT_DIR}/linker.ld
+    DEPENDS kernel_objs $<TARGET_OBJECTS:kernel_objs> gfx3d $<TARGET_OBJECTS:gfx3d> ${KOS_ARCH_LDSCRIPT}
     VERBATIM
     COMMAND_EXPAND_LISTS
 )
 
 add_custom_target(kernel_bin ALL DEPENDS ${KERNEL_BIN})
+
+# The kernel and a Ring 3 program are i386 ELF32 (#379; the x86_64 profile
+# has its own check-arch for its ELF64 kernel)
+add_custom_target(check-arch
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/check_elf_arch.py"
+            --class ${KOS_ARCH_ELF_CLASS} --machine "${KOS_ARCH_ELF_MACHINE}" ${KERNEL_BIN} "${KOS_USER_HELLO_ELF}"
+    DEPENDS kernel_bin "${KOS_USER_HELLO_ELF}" VERBATIM)
 
 # Also drop a copy next to sources for convenience
 add_custom_command(TARGET kernel_bin POST_BUILD
@@ -1301,6 +1313,20 @@ endforeach()
 
 # KOs presentation programs: deterministic bounded raster derived from the
 # existing logo asset; no kernel framebuffer address or global drawing API.
+# Preserve all original pixels without embedding the 4-byte printable
+# encoding in the kernel's scarce shared low-memory region.
+set(KOS_KERNEL_LOGO "${CMAKE_CURRENT_BINARY_DIR}/kernel_logo_generated.h")
+add_custom_command(OUTPUT "${KOS_KERNEL_LOGO}"
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/presentation_logo.py"
+        "${KOS_INCLUDE_DIR}/common/logo.h" "${KOS_KERNEL_LOGO}" --kernel
+    DEPENDS "${KOS_INCLUDE_DIR}/common/logo.h" "${KOS_ROOT_DIR}/../tools/presentation_logo.py"
+    VERBATIM)
+add_custom_target(kernel-logo DEPENDS "${KOS_KERNEL_LOGO}")
+add_dependencies(kernel_objs kernel-logo)
+set_source_files_properties("${KOS_SRC_DIR}/console/logo.cpp" PROPERTIES
+    OBJECT_DEPENDS "${KOS_KERNEL_LOGO}")
+target_include_directories(kernel_objs PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+
 set(KOS_PRESENT_LOGO "${CMAKE_CURRENT_BINARY_DIR}/presentation_logo_generated.h")
 add_custom_command(OUTPUT "${KOS_PRESENT_LOGO}"
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/presentation_logo.py"
@@ -1660,7 +1686,7 @@ add_custom_target(time_tests
     VERBATIM)
 # Host tests of SMBIOS discovery (#328), decoding (#329), firmware (#330), disks (#332)
 # the Ring 3 view with its redaction (#333), System Info's Hardware tab with the clipboard (#334)
-# and lshw's text and JSON (#335).
+# and lshw's text and JSON (#335); the coherence matrix of all of them (#336).
 add_custom_target(hwinfo_tests
     COMMAND ${KOS_HOST_COMPILE} c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/hwinfo/test_smbios.cpp
             -o ${CMAKE_BINARY_DIR}/smbios_test
@@ -1683,7 +1709,18 @@ add_custom_target(hwinfo_tests
     COMMAND ${KOS_HOST_COMPILE} c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/hwinfo/test_lshw_report.cpp
             -o ${CMAKE_BINARY_DIR}/lshw_report_test
     COMMAND ${CMAKE_BINARY_DIR}/lshw_report_test
+    COMMAND ${KOS_HOST_COMPILE} c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/hwinfo/test_inventory_matrix.cpp
+            -o ${CMAKE_BINARY_DIR}/inventory_matrix_test
+    COMMAND ${CMAKE_BINARY_DIR}/inventory_matrix_test
     COMMENT "Building and running the hardware inventory host tests"
+    VERBATIM)
+# The boot information contract (#381): Multiboot1/2, incomplete, overlapping
+# and >4 GiB maps, overflow, malformed blocks, the early frame allocator
+add_custom_target(boot_info_tests
+    COMMAND ${KOS_HOST_COMPILE} c++ ${HDA_TEST_FLAGS} ${KOS_ROOT_DIR}/tests/boot/test_boot_info.cpp
+            -o ${CMAKE_BINARY_DIR}/boot_info_test
+    COMMAND ${CMAKE_BINARY_DIR}/boot_info_test
+    COMMENT "Building and running the boot information host tests"
     VERBATIM)
 add_custom_target(net_tests
     COMMAND ${KOS_HOST_COMPILE} c++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all
@@ -2355,6 +2392,11 @@ add_custom_target(hwinfo-tab-test
 add_custom_target(hwinfo-pci-test
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/hwinfo_pci_test.py" "${ISO_OUT}"
     DEPENDS iso USES_TERMINAL VERBATIM)
+# The whole hardware inventory validation matrix: host tests and every QEMU
+# scenario above, one report in build/hwinfo-matrix (#336)
+add_custom_target(hwinfo-matrix
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/hwinfo_matrix.py" --build "${CMAKE_BINARY_DIR}"
+    DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 
 add_custom_target(ring3-kcurses-top-test
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_kcurses_top_test.py" "${ISO_OUT}" "${KOS_SEED}"
@@ -2882,6 +2924,8 @@ add_custom_target(cpu-adaptive-active-test
 
 # Model files of variable size in QEMU: self-check and loading from disk (kernel/docs/cpu_model_file.md)
 add_custom_target(cpu-model-file-test
+    COMMAND ${KOS_HOST_COMPILE} c++ -std=c++17 -Wall -Wextra -Werror -I "${KOS_INCLUDE_DIR}" -I "${KOS_ROOT_DIR}/user" "${KOS_ROOT_DIR}/../tools/tests/cpu_model_retry_test.cpp" -o "${CMAKE_BINARY_DIR}/cpu_model_retry_test"
+    COMMAND "${CMAKE_BINARY_DIR}/cpu_model_retry_test"
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/tests/cpu_serial_sync_test.py"
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/cpu_model_file_test.py" "${ISO_OUT}" "${KOS_SEED}"
     DEPENDS iso diskimg USES_TERMINAL VERBATIM)
