@@ -169,6 +169,10 @@ def vm_checked(text: str) -> int:
     assert "low half empty" in text, f"the kernel's address space was not loaded\n{text[-1500:]}"
     assert "audit of the kernel space:" in text and ", 0 user pages, 0 violations" in text, f"audit\n{text[-1500:]}"
     assert "as before it: no leaks" in text, f"the program's frames did not all come back\n{text[-1500:]}"
+    for alias in ("text", "rodata"):
+        prefix = f"KOS64: vm probe Ring 0 writes kernel {alias} direct alias (WP): #PF error 0x3 CR2 "
+        assert any(line.startswith(prefix) and line.endswith(": PASS") for line in text.splitlines()), \
+            f"kernel {alias} physical alias was not tested\n{text[-1500:]}"
     m = VM_PASSED.search(text)
     assert m, f"no 'all probes passed' line\n{text[-1500:]}"
     return int(m.group(1))
@@ -231,6 +235,14 @@ def main() -> int:
         assert "KOS64: user fault:" not in text, "a kernel fault went down the user route"
         panic_block(text)
         print("kernel fault while a Ring 3 program runs: kernel panic, not the user route: PASS", flush=True)
+
+        text = boot(make_iso(kernel, "kos64.selftest=nmi-in-probe", work), log)
+        long_mode(text)
+        ordered(text, "KOS64: self-test: NMI vector with an armed probe",
+                "KOS64: kernel panic: fatal: NMI (vector 2)", HALTED)
+        assert READY not in text and "fatal probe resumed" not in text
+        panic_block(text)
+        print("NMI vector with armed probe: fatal, never resumed: PASS", flush=True)
 
         text = boot(plain, log, cpu="qemu64,+smep,+smap")
         long_mode(text)

@@ -73,8 +73,10 @@ KOS64: halted
 bit, protection key; #GP/#TS/#NP/#SS as a selector (GDT/LDT/IDT, index,
 external).
 
-The VM probes of #383 still come first: with a probe armed, an exception
-is recorded and the probe resumes.
+The VM probes of #383 recover nonfatal exceptions only: with a probe armed,
+those exceptions are recorded and the probe resumes. NMI, #DF and #MC
+always panic, even with an armed probe. The BIOS and UEFI self-tests exercise
+vector 2 using a software interrupt (not a physical NMI).
 
 ## The clock
 

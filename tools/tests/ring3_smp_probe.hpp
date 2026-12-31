@@ -6,6 +6,7 @@
 #include <memory/heap.hpp>
 #include <memory/pmm.hpp>
 #include <drivers/gpu/native_mmio.hpp>
+#include <drivers/gpu/native_iommu_store.hpp>
 #include <process/scheduler.hpp>
 
 extern "C" const uint8_t kos_ring3_smp_begin[], kos_ring3_smp_end[];
@@ -54,6 +55,14 @@ static void RunRing3SmpProbe() {
     const Resource resource{pa,0x10000,true};
     uint32_t lease=0,other=0;
     KASSERT(Paging::GetRuntimeMmioState()==State::Idle);
+    // The overlap is with the entire resource, not just the mapped page.
+    KASSERT(!PMM::FirmwareRamOverlap(pa,0x02000000u));
+    KASSERT(kos::drivers::gpu::iommu_firmware::McfgBlocksMmio(pa,0x02000000u) &&
+            !kos::drivers::gpu::iommu_firmware::McfgBlocksMmio(pa,PAGE_SIZE));
+    KASSERT(!Paging::OpenRuntimeMmio(pa,0x02000000u,pa,1,0,4) && !Paging::GetFlags(va));
+    KASSERT(!Paging::OpenRuntimeMmio(0xd7000000u,PAGE_SIZE,0xd7000000u,1,0,4));
+    KASSERT(Paging::GetRuntimeMmioState()==State::Idle);
+    kos::console::Logger::Log("runtime-mmio: ECAM full-extent conflict denied PASS");
     asm volatile("pushfl; popl %0; cli" : "=r"(flags) :: "memory");
     KASSERT(!Paging::OpenRuntimeMmio(pa,resource.size,pa,1,0,4));
     asm volatile("pushl %0; popfl" :: "r"(flags) : "memory", "cc");

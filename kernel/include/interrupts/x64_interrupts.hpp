@@ -65,6 +65,11 @@ inline Route Classify(uint64_t vector, uint64_t cs) {
     if (vector == kSpuriousVector) return Route::Spurious;
     return Route::Unexpected;
 }
+// A diagnostic probe never overrides an unrecoverable exception. IRQs and
+// other interrupts must still reach their normal dispatcher.
+inline bool RecoverProbe(bool armed, uint64_t vector, uint64_t cs) {
+    return armed && vector < 32 && Classify(vector, cs) != Route::Fatal;
+}
 inline const char* RouteName(Route r) {
     switch (r) {
     case Route::Irq: return "IRQ";

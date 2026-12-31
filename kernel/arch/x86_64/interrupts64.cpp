@@ -3,7 +3,7 @@
 //
 // - IDT: 256 gates to the stubs of traps.S, DPL 0 (an `int n` from Ring 3 is
 //   a #GP); IST stacks for #PF, #DF, NMI and #MC (vm64.cpp sets them).
-// - kos64_interrupt: an armed probe (#383) is recorded and resumed; then by
+// - kos64_interrupt: an armed nonfatal probe (#383) is recorded and resumed; then by
 //   route: IRQ (8259, EOI; spurious IRQ 7/15 detected), local APIC timer,
 //   APIC spurious, a Ring 3 fault (the running program ends, the kernel goes
 //   on), a kernel fault or NMI/#DF/#MC (panic: diagnosis and registers on
@@ -167,7 +167,7 @@ void Irq(x::Frame* f) {
 
 extern "C" void kos64_interrupt(x::Frame* f) {
     const u64 fault_cr2 = f->vector == 14 ? cr2() : 0;
-    if (f->vector < 32 && kos64_probe_armed) {   // a probe (#383): recorded, resumed
+    if (x::RecoverProbe(kos64_probe_armed != 0, f->vector, f->cs)) {   // nonfatal probe: recorded, resumed
         kos64_probe_armed = 0;
         Record(f, fault_cr2);
         Resume(f);
@@ -262,12 +262,16 @@ u32 LapicCalibrate() {
     lapic_write(kLapicTimerInit, 0xFFFFFFFFu);
     u64 spins = 0;
     while (!(inb(0x61) & 0x20) && ++spins < 100000000ull) {}   // OUT2 goes high at 0
+    const bool elapsed = (inb(0x61) & 0x20) != 0;
     const u32 left = lapic_read(kLapicTimerCur);
     lapic_write(kLapicTimerInit, 0);
     outb(0x61, p61);
-    if (!(inb(0x61) & 0x20) && spins >= 100000000ull) return 0;
+    if (!elapsed) return 0;
     return x::LapicCountPerTickFromPit(0xFFFFFFFFu, left, x::kCalibrationPitCounts, x::kTickHz);
 }
+
+// Exercise the vector-2 dispatch with a software interrupt, not a physical NMI.
+void ProbeNmi(void*) { __asm__ volatile("int $2" ::: "memory"); }
 
 void RunProgram(void* p) {
     const u64 entry = *static_cast<const u64*>(p);
@@ -374,12 +378,12 @@ extern "C" int kos64_interrupts_start(const char* cmdline) {
     puts(" timer interrupts taken in Ring 3 (");
     dec(g_pit_ticks - before);
     puts(" ticks in all)\n");
+    const bool clean = kos64_user_destroy();
     const bool by_fault = ended && f.vector == 14 && f.error == 0x4 && f.cr2 == 0 && (f.cs & 3) == 3;
     if (!by_fault || g_ring3_ticks < 10) {
         puts("KOS64: error: the program did not end by its own fault after 10 ticks\n");
         return 0;
     }
-    const bool clean = kos64_user_destroy();
     puts(clean ? "KOS64: user program ended by its fault: space destroyed, every frame back\n"
                : "KOS64: error: the program's frames did not all come back\n");
     if (!clean) return 0;
@@ -395,5 +399,11 @@ extern "C" int kos64_interrupts_start(const char* cmdline) {
     puts(" APIC; unexpected vectors: ");
     dec(g_unexpected);
     puts("\n");
+    if (HasWord(cmdline, "kos64.selftest=nmi-in-probe")) {
+        puts("KOS64: self-test: NMI vector with an armed probe\n");
+        (void)kos64_probe(ProbeNmi, nullptr);
+        puts("KOS64: error: fatal probe resumed\n");
+        return 0;
+    }
     return 1;
 }

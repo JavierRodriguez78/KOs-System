@@ -1313,6 +1313,20 @@ endforeach()
 
 # KOs presentation programs: deterministic bounded raster derived from the
 # existing logo asset; no kernel framebuffer address or global drawing API.
+# Preserve all original pixels without embedding the 4-byte printable
+# encoding in the kernel's scarce shared low-memory region.
+set(KOS_KERNEL_LOGO "${CMAKE_CURRENT_BINARY_DIR}/kernel_logo_generated.h")
+add_custom_command(OUTPUT "${KOS_KERNEL_LOGO}"
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/presentation_logo.py"
+        "${KOS_INCLUDE_DIR}/common/logo.h" "${KOS_KERNEL_LOGO}" --kernel
+    DEPENDS "${KOS_INCLUDE_DIR}/common/logo.h" "${KOS_ROOT_DIR}/../tools/presentation_logo.py"
+    VERBATIM)
+add_custom_target(kernel-logo DEPENDS "${KOS_KERNEL_LOGO}")
+add_dependencies(kernel_objs kernel-logo)
+set_source_files_properties("${KOS_SRC_DIR}/console/logo.cpp" PROPERTIES
+    OBJECT_DEPENDS "${KOS_KERNEL_LOGO}")
+target_include_directories(kernel_objs PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+
 set(KOS_PRESENT_LOGO "${CMAKE_CURRENT_BINARY_DIR}/presentation_logo_generated.h")
 add_custom_command(OUTPUT "${KOS_PRESENT_LOGO}"
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/presentation_logo.py"
