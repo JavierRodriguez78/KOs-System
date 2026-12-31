@@ -12,6 +12,8 @@ Result result{};
 DmarSnapshot dmar{};
 IvrsSnapshot ivrs{};
 native_mcfg::Evidence mcfg{};
+native_acpi_def::Evidence definitions{};
+native_acpi_def::Snapshot definition_bytes{};
 uint8_t scratch[MaxTable];
 // Boot CPU only: never replace an existing mapping. The entire requested
 // copy must lie in an explicit ACPI reclaimable/NVS firmware region.
@@ -52,6 +54,8 @@ void Capture(const void* boot,uint32_t magic) {
     dmar.length=0;
     ivrs.length=0;
     mcfg={};
+    definitions={};
+    definition_bytes.Reset();
     const uint64_t addr=reinterpret_cast<uintptr_t>(boot);
     if(magic==0x36d76289u && BootMapped(addr,8)) {
         const auto* bytes=static_cast<const uint8_t*>(boot);
@@ -61,7 +65,8 @@ void Capture(const void* boot,uint32_t magic) {
             const auto root=Handoff(bytes,length);
             result=Discover(reader,root,scratch,sizeof scratch,&dmar,&ivrs);
             mcfg=native_mcfg::Discover(reader,root,scratch,sizeof scratch);
-        } else {result.state=State::Invalid;mcfg.state=State::Invalid;}
+            definitions=native_acpi_def::DiscoverDefinitions(reader,root,scratch,sizeof scratch,&definition_bytes);
+        } else {result.state=State::Invalid;mcfg.state=State::Invalid;definitions.state=State::Invalid;}
     }
     char line[180];
     kos::sys::snprintf(line,sizeof line,
@@ -70,6 +75,11 @@ void Capture(const void* boot,uint32_t magic) {
     kos::console::Logger::Log(line);
     kos::sys::snprintf(line,sizeof line,
         "PCI MCFG: %s; allocations=%u; ECAM not mapped",Name(mcfg.state),mcfg.count);
+    kos::console::Logger::Log(line);
+    kos::sys::snprintf(line,sizeof line,
+        "ACPI definitions: %s; FADT=%u DSDT-bytes=%u SSDT=%u; AML not executed",
+        native_acpi_def::DefinitionState(definitions.state),unsigned(definitions.fadt),
+        unsigned(definitions.dsdt_bytes),unsigned(definitions.ssdt_count));
     kos::console::Logger::Log(line);
 }
 const Result& Information() {return result;}
@@ -88,4 +98,6 @@ bool McfgBlocksMmio(uint64_t base,uint64_t size) {
 #endif
     return false;
 }
+const native_acpi_def::Evidence& DefinitionInformation() {return definitions;}
+const native_acpi_def::Snapshot& DefinitionSnapshot() {return definition_bytes;}
 }

@@ -1018,3 +1018,46 @@ Protected GPU text/foreign/graphics (6/6), PCI bridge fixtures (2/2)
 and CPUload regression matrix (9/9, including 16 workers at four vCPU)
 all passed under QEMU TCG. The native authority boundary remains
 unchanged; no physical resource acceptance is claimed.
+
+### Bounded ACPI definition-block capture for the root resource provider (#300)
+
+The boot-only ACPI reader now separately inventories the FADT and its DSDT
+and SSDTs in root-table order, using the [ACPI 6.6 system description
+tables](https://uefi.org/specs/ACPI/6.6/05_ACPI_Software_Programming_Model.html)
+(section 5.2, FADT/definition blocks). It validates the complete RSDT/XSDT,
+unique root pointers, table-header extents and nonoverlap including
+unrelated headers; unreadable entries make the chain incomplete. It
+requires one checksum-valid FADT, selects nonzero X_DSDT over DSDT when
+present, and never falls back to the legacy address after an inaccessible
+extended pointer. A DSDT cannot be a root entry or overlap the root or
+any other table. Only FADT, DSDT and SSDT bodies are copied/validated by
+this decoder; no FACS, GAS/register, or AML reference is followed.
+
+The DSDT and SSDT envelopes are checksum checked with the existing
+firmware-only Reader, at most 64 KiB per table, 16 definition blocks and
+128 KiB total. The private kernel snapshot contains byte offsets and
+lengths, DSDT first then SSDTs in firmware root order, not retained table
+pointers. Its complete flag, usable length and count are cleared on
+every incomplete/invalid capture; no partial definition set is offered.
+The boot log and protected gpuinfo expose aggregate lengths/counts and
+state only, not locations, table bytes or privileged access. A missing
+handoff, inaccessible root, oversized table, or incomplete chain is
+diagnostic, not permission to guess resources. AML is never interpreted
+or executed; _CRS/_SEG/_BBN provenance, an actual namespace/resource
+provider and independent aperture/exclusivity authority remain pending.
+No ECAM, native MMIO, bus mastering or DMA is enabled.
+
+Host ASan/UBSan tests cover both legacy and extended FADT pointers,
+root ordering, snapshots reset on failure, checksums, malformed lengths,
+inaccessible/above-4-GiB pointers, aliasing, duplicate FADT, and count/byte
+caps. Both real isolated QEMU q35 BIOS snapshots passed using the same
+decoder: Intel DSDT 8269 bytes, AMD DSDT 8286 bytes, no SSDTs advertised
+in either fixture; DMAR/IVRS requester evidence preserved. These are
+virtual firmware envelopes, not live KOs AML interpretation. Local base
+9f6a561e (30 December 2026).
+
+The i386 ISO/FAT32 build and check-arch verified ELF32 Intel 80386.
+All six protected GPU regressions (text, foreign denial and graphics
+at one and four vCPUs), including boot and protected gpuinfo definition
+diagnostics, and both QEMU ACPI snapshot fixtures passed: 8/8 scenarios.
+No native physical capability is activated by these tests.

@@ -82,15 +82,29 @@ def capture(binary, vendor):
                     rt = read(root, length)
                     assert sum(rt) % 256 == 0
                     spans = [(root, rt)]
+                    dsdt = None
                     for off in range(36, length, step):
                         addr = int.from_bytes(rt[off:off+step], "little")
                         hdr = read(addr, 36)
-                        if hdr[:4] in (b"DMAR", b"IVRS", b"MCFG"):
+                        if hdr[:4] in (b"DMAR", b"IVRS", b"MCFG", b"FACP", b"SSDT"):
                             n = struct.unpack_from("<I", hdr, 4)[0]
-                            assert 48 <= n <= MAX_TABLE
+                            assert 36 <= n <= MAX_TABLE
                             hdr = read(addr, n)
                             assert sum(hdr) % 256 == 0
+                        if hdr[:4] == b"FACP":
+                            assert dsdt is None and len(hdr) >= 116
+                            legacy = struct.unpack_from("<I", hdr, 40)[0]
+                            extended = struct.unpack_from("<Q", hdr, 140)[0] if hdr[8] >= 2 and len(hdr) >= 148 else 0
+                            dsdt = extended or legacy
+                            assert dsdt
                         spans.append((addr, hdr))
+                    assert dsdt and all(addr != dsdt for addr, _ in spans)
+                    dh = read(dsdt, 36)
+                    dn = struct.unpack_from("<I", dh, 4)[0]
+                    assert dh[:4] == b"DSDT" and 36 < dn <= MAX_TABLE
+                    payload = read(dsdt, dn)
+                    assert sum(payload) % 256 == 0
+                    spans.append((dsdt, payload))
                     dump = base / "snapshot.bin"
                     with dump.open("wb") as f:
                         f.write(rsdp)
