@@ -50,6 +50,7 @@ set(KOS_X64_ARCH_SOURCES
     ${KOS_X64_DIR}/process64.cpp
     ${KOS_X64_DIR}/smp64.cpp
     ${KOS_X64_DIR}/drivers64.cpp
+    ${KOS_X64_DIR}/firmware64.cpp
     ${KOS_X64_DIR}/boot/ap_trampoline.S
     ${KOS_X64_DIR}/user/user_image.S
 )

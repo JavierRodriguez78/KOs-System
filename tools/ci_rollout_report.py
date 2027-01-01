@@ -29,6 +29,8 @@ VERSION = re.compile(r"Version: ([0-9]{8}(?:\.[0-9]{1,6}){1,3})")
 CONCLUSIONS = {"success","failure","cancelled","timed_out","skipped","neutral","action_required",
                "startup_failure","stale","unknown"}
 MAX_RUNS = 60
+FULL_GATE = ("All six runtime suites succeeded; validating Ring 3 receipts next.",
+             "All seven runtime suites succeeded; validating Ring 3 receipts and the architecture matrix next.")
 CACHE_JOBS = ({"prepare-images / Build immutable ISO and FAT32 profiles", "lan / normal-image",
                "lan / normal-console", "lan / help-without-portcheck", "http / laboratory", "tls / laboratory",
                "renderer / isolated-renderer", "renderer / page-fetch", "renderer / budgets"}
@@ -55,7 +57,8 @@ def gate_mode(raw):
     rows = lines(raw)
     docs = any(line.startswith("Documentation-only: ") and line.endswith("; all runtime suites not applicable.")
                for line in rows)
-    full = "All six runtime suites succeeded; validating Ring 3 receipts next." in rows
+    # Six suites before the x86-64 matrix (#390), seven with it
+    full = any(line in rows for line in FULL_GATE)
     receipts = all(f"**Ring 3 isolation ({cpu} vCPU): PASS — {len(SHARDS)}/{len(SHARDS)} required shards**"
                    in rows for cpu in CPUS)
     if full and receipts and not docs:

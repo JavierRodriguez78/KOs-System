@@ -5,7 +5,7 @@
 **A hobby operating system for 32-bit x86, written from scratch in C++17 and assembly.**
 
 ![Language](https://img.shields.io/badge/language-C%2B%2B17%20%2B%20ASM-blue)
-![Architecture](https://img.shields.io/badge/arch-x86%20(i386)-informational)
+![Architecture](https://img.shields.io/badge/arch-i386%20%7C%20x86--64%20(QEMU)-informational)
 ![Boot](https://img.shields.io/badge/boot-Multiboot%201%20%2F%202-success)
 ![Runs on](https://img.shields.io/badge/runs%20on-QEMU%20%7C%20Docker-orange)
 ![License](https://img.shields.io/badge/license-BSD--3--Clause-lightgrey)
@@ -19,8 +19,9 @@
 KOs-System is a hobby OS with its own kernel, drivers and graphical desktop.
 It boots in QEMU and lets you explore a FAT32 disk, work in independent
 terminal tabs, listen to WAV and Ogg Vorbis, and write, build and run C
-programs inside the guest. The current target is **32-bit x86**; this is a
-learning project, not a production OS.
+programs inside the guest. The main target is **32-bit x86**; a native
+[x86-64 port](#architectures-i386-and-x86-64) boots in QEMU alongside it.
+This is a learning project, not a production OS.
 
 **Current status (27 December 2026):** protected Ring 3 is the default.
 The Intel e1000/IPv4/TCP offline integration matrix has passed all 13
@@ -57,6 +58,37 @@ The text console also provides a trusted `ide` frontend that uses
 scripts still need an explicit **LEGACY** boot entry. Protected mode does
 not fall back to Ring 0 when a program fails. Legacy mode is only for
 trusted binaries and is not an isolation boundary.
+
+### Architectures: i386 and x86-64
+
+The full system (desktop, browser, network, audio, IDE and KCC) is the
+**i386** build. The **x86-64** build is a separate native port (tracker
+[#378](https://github.com/JavierRodriguez78/KOs-System/issues/378)), not a
+replacement. It boots from BIOS and from UEFI, runs isolated ELF64 Ring 3
+processes on several CPUs, and draws a first desktop. From its disk's data
+partition it runs a shell, the file commands and a graphical program.
+
+| Architecture | Firmware | vCPU | Compiles | Boots | Ring 3 | Drivers + desktop | Shell, files, window |
+|---|---|---:|---|---|---|---|---|
+| i386 | BIOS (SeaBIOS) | 1, 4 | yes | yes | yes | yes (i386 desktop) | yes |
+| x86-64 | BIOS (SeaBIOS), test ISO | 1, 2, 4 | yes | yes | yes | not tested | n/a |
+| x86-64 | UEFI (OVMF) | 1, 2, 4 | yes | yes | yes | yes (1, 4 vCPU) | yes (1, 4 vCPU) |
+
+These are **QEMU results only** (TCG, SeaBIOS and OVMF). The CI checks
+every cell on each change and publishes the serial logs and firmware
+versions ([architecture matrix](kernel/docs/arch-matrix.md)).
+
+What is *not* claimed:
+- physical hardware (no PC has been tested with the x86-64 kernel);
+- Secure Boot (the UEFI image is not signed);
+- ARM;
+- an installer.
+
+The x86-64 build does not yet have the i386 desktop, browser, network,
+audio, IDE or KCC. KCC emits i386 code only; an x86-64 backend is a
+separate target
+([what runs on x86-64](kernel/docs/x86_64-apps.md#host-ide-and-what-the-x86-64-build-does-not-run),
+[build profiles](kernel/docs/arch-profiles.md)).
 
 See [the Ring 3 design](kernel/docs/ring3.md),
 [the syscall ABI](kernel/docs/user_syscall_abi.md) and
@@ -627,6 +659,12 @@ distinguishes actual wall time, queue delay, runner minutes, source tree,
 runner version and cold/warm cache state. [#466](https://github.com/JavierRodriguez78/KOs-System/issues/466)
 remains open until the controlled comparisons and validation are complete.
 
+The [x86-64 matrix](.github/workflows/arch-x86_64.yml) is a required suite too. It
+compiles the x86-64 profile and boots it under SeaBIOS and OVMF with 1, 2
+and 4 vCPUs. It checks boot, Ring 3, drivers, the desktop and the
+reference programs as separate cells. The coverage job joins it with the
+i386 shard receipts into one [architecture matrix](kernel/docs/arch-matrix.md).
+
 ## Roadmap
 
 - [x] Multiboot 1/2 boot through GRUB
@@ -663,7 +701,8 @@ remains open until the controlled comparisons and validation are complete.
 - [x] Native CPU model observation, local experience/training and shadow evaluation, variable model files, and virtual GPU/CPU inference selection
 - [ ] KVM and physical e1000 validation ([#236](https://github.com/JavierRodriguez78/KOs-System/issues/236)); the NET tracker [#229](https://github.com/JavierRodriguez78/KOs-System/issues/229) stays open for this work
 - [x] Native i386 browser: KOs Browser 0.1 reads HTTPS pages with embedded styles and scripts in an isolated renderer ([release and compatibility](kernel/docs/browser-mvp.md), [architecture](kernel/docs/browser-architecture.md), [#151](https://github.com/JavierRodriguez78/KOs-System/issues/151))
-- [ ] Native x86-64 kernel and UEFI boot (separate from the current i386 build; [#378](https://github.com/JavierRodriguez78/KOs-System/issues/378))
+- [x] Native x86-64 kernel: BIOS and UEFI boot, ELF64 Ring 3, SMP, base drivers, a first desktop and the base programs, in QEMU (separate from the i386 build; [#378](https://github.com/JavierRodriguez78/KOs-System/issues/378), [matrix](kernel/docs/arch-matrix.md))
+- [ ] x86-64: the i386 desktop, network, audio and an x86-64 KCC backend; physical hardware
 - [x] Read-only GPU PCI inventory and host-tested bounded MMIO planning ([#556](https://github.com/JavierRodriguez78/KOs-System/pull/556); physical mapping validation remains open in #300)
 - [ ] Native AMD/NVIDIA GPU drivers ([#299](https://github.com/JavierRodriguez78/KOs-System/issues/299)); no physical model is validated. The [physical validation matrix (#312)](kernel/docs/gpu-physical-validation.md) distinguishes inventory, host simulation, VirGL, passthrough and native evidence.
 - [x] Baseline measurements of CPU 0 affinity and per-core scheduler telemetry ([#320](https://github.com/JavierRodriguez78/KOs-System/issues/320))

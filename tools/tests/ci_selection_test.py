@@ -174,7 +174,7 @@ class MergeTests(unittest.TestCase):
 
 class PolicyTests(unittest.TestCase):
     def test_path_catalog_transitive_and_unknown(self):
-        # No partial runtime plan: every non-doc path runs all six suites.
+        # No partial runtime plan: every non-doc path runs all seven suites.
         full = ["kernel/src/foo.cpp", "kernel/user/app.c", "kernel/include/kos/user_syscall.h",
                 "kernel/arch/x86/boot.asm", "kernel/cmake/CMakeLists.txt", "Makefile",
                 "tools/disk_image.py", "tools/system_bin.py", "tools/tests/example_test.py",
@@ -184,7 +184,7 @@ class PolicyTests(unittest.TestCase):
         for path in full:
             with self.subTest(path=path):
                 self.assertIsNone(plan.DOC.fullmatch(path))
-        self.assertEqual(plan.SUITES, ("ring3","net","lan","http","tls","renderer"))
+        self.assertEqual(plan.SUITES, ("ring3","net","lan","http","tls","renderer","x86_64"))
 
     def test_result_gate_fail_closed(self):
         for mode in ("full", "docs"):
@@ -217,7 +217,7 @@ class PolicyTests(unittest.TestCase):
         self.assertIn("needs: coverage\n    if: ${{ always() }}", primary)
         self.assertIn("name: Ring 3 isolation (${{ matrix.cpus }} vCPU)", primary)
         # Reusable workflows have no independent PR or push path exclusions.
-        for file in ("net-integration","portcheck","web-http","web-tls","web-renderer"):
+        for file in ("net-integration","portcheck","web-http","web-tls","web-renderer","arch-x86_64"):
             text = (root/(file+".yml")).read_text()
             trigger = text.split("on:\n",1)[1].split("permissions:",1)[0]
             self.assertIn("workflow_call:", trigger)
@@ -227,7 +227,7 @@ class PolicyTests(unittest.TestCase):
             self.assertNotIn("push:", trigger)
             self.assertEqual(primary.count("uses: ./.github/workflows/"+file+".yml"), 1)
         self.assertEqual(primary.count("uses: ./.github/workflows/ci-prepare-deps.yml"), 1)
-        self.assertEqual(primary.count("shared_dependencies: true"), 4)
+        self.assertEqual(primary.count("shared_dependencies: true"), 5)
 
 
 if __name__ == "__main__":

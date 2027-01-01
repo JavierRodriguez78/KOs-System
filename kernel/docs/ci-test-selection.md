@@ -32,18 +32,18 @@ HTTP, TLS, renderer). A PR into main may be **docs** only when:
 | Change | Plan |
 |---|---|
 | Markdown addition/edit in those three locations only | Docs |
-| Kernel or architecture source, userland, ABI/syscalls | All six |
-| CMake, Makefile, build flags, third-party dependencies | All six |
-| Tests, seeding or other scripts, disk contents | All six |
-| CI workflow, classifier, any unknown path | All six |
-| Renamed/deleted document, mode or type change | All six |
-| Mixed docs and any code/unknown path | All six |
-| Missing/malformed diff, wrong checkout/parents, non-PR event | All six |
+| Kernel or architecture source, userland, ABI/syscalls | All seven |
+| CMake, Makefile, build flags, third-party dependencies | All seven |
+| Tests, seeding or other scripts, disk contents | All seven |
+| CI workflow, classifier, any unknown path | All seven |
+| Renamed/deleted document, mode or type change | All seven |
+| Mixed docs and any code/unknown path | All seven |
+| Missing/malformed diff, wrong checkout/parents, non-PR event | All seven |
 
 If a future build starts consuming Markdown as a runtime input, update
 this allowlist before relying on the lightweight plan.
 
-There are no automatic GitHub `paths:` filters for the six suites.
+There are no automatic GitHub `paths:` filters for the seven suites (the x86-64 matrix of #390 is the seventh).
 The previous HTTP/TLS/renderer/LAN lists missed transitive dependencies
 such as common ABI, shell and disk-seed changes. Pushes to main and manual
 dispatches explicitly run the full relevant suite(s). A docs-only PR
