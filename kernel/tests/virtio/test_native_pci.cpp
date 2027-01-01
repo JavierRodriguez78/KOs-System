@@ -57,15 +57,23 @@ static void TestEa() {
     d.bars[1]={BarKind::Mem64,0x80000000u,false};
     d.bars[2]={BarKind::Continuation,0,false};
     d.bars[3]={BarKind::Mem32,0xe0000000u,true};
-    auto parse=[&](EaCfg& c){ return CaptureEa([&](uint32_t off){return c(off);},d); };
+    d.rom=DecodeRom(0);
+    auto prepare=[&](EaCfg& c) {
+        c.Put(4,c.regs[1]|2u);
+        c.Put(0x10,0xf0000000u);
+        c.Put(0x14,uint32_t(d.bars[1].base)|4u);
+        c.Put(0x18,uint32_t(d.bars[1].base>>32));
+        c.Put(0x1c,0xe0000008u);
+    };
+    auto parse=[&](EaCfg& c){ prepare(c);return CaptureEa([&](uint32_t off){return c(off);},d); };
     auto bad=[&](EaCfg c) {
         auto r=parse(c); assert(r.state==EaState::Malformed);
         for(auto b:r.bars) assert(b.state==EaBarState::NoEntry && !b.base && !b.size);
-        assert(c.reads<=66);
+        assert(c.reads<=128);
     };
     {
         EaCfg c{}; c.Put(0,0x218210de);
-        auto r=parse(c);assert(r.state==EaState::Absent && c.reads==2);
+        auto r=parse(c);assert(r.state==EaState::Absent && c.reads==24);
         c=SingleEa();c.Put(0x40,0x05u);r=parse(c);
         assert(r.state==EaState::Absent && r.capabilities==1);
         c=SingleEa(0x80000002u,0xf0000000u,0xffffcu,0);r=parse(c);
@@ -139,7 +147,41 @@ static void TestEa() {
         // Full conventional chain traversal bounded to 48 headers.
         EaCfg c{};c.Put(0,0x218210de);c.Put(4,1u<<20);c.Put(0x34,0x40);
         for(unsigned p=0x40;p<0x100;p+=4) c.Put(p,5u|((p==0xfc?0u:p+4)<<8));
-        auto r=parse(c);assert(r.state==EaState::Absent && r.capabilities==48 && c.reads==51);
+        auto r=parse(c);assert(r.state==EaState::Absent && r.capabilities==48 && c.reads==122);
+    }
+    {
+        auto check=[&](EaCfg c,unsigned offset,uint32_t delta,bool unstable=true) {
+            prepare(c);
+            unsigned reads=0;
+            auto r=CaptureEa([&](uint32_t off){
+                auto value=c(off);
+                if(off==offset && ++reads==2) value^=delta;
+                return value;
+            },d);
+            assert(reads==2 && c.reads<=128);
+            if(unstable) {
+                assert(r.state==EaState::Malformed && !r.entries && !r.capabilities);
+                for(auto b:r.bars) assert(b.state==EaBarState::NoEntry && !b.base && !b.size);
+            } else assert(r.state==EaState::Declared && r.bars[0].state==EaBarState::Candidate);
+        };
+        // Relevant identity, BAR, pointer, capability and EA payload changes.
+        for(unsigned offset:{0u,4u,8u,0x0cu,0x10u,0x14u,0x18u,0x1cu,0x20u,
+                             0x24u,0x2cu,0x30u,0x34u,0x40u,0x44u,0x48u,0x4cu})
+            check(SingleEa(),offset,offset==0x0c?0x10000u:offset==4?4u:1u);
+        check(SingleEa(),4,1u<<20);
+        check(SingleEa(),0x40,1u<<16);
+        // Unrelated volatile PCI status and other capability payload ignored.
+        check(SingleEa(),4,1u<<31,false);
+        auto chain=SingleEa(); chain.Put(0x34,0x80);chain.Put(0x80,0x4005u);
+        check(chain,0x80,1u<<24,false);
+        check(chain,0x80,1u<<8);
+        // No-cap and empty-EA early exits must also verify stability.
+        EaCfg absent{};absent.Put(0,0x218210de);
+        check(absent,4,1u<<20);
+        check(SingleEa(0x80000002u,0xf0000000u,0xffffcu,0),0x40,1u<<16);
+        // A BAR changed between inventory and the first EA read is stale.
+        auto c=SingleEa();prepare(c);c.Put(0x10,0xf0100000u);
+        assert(CaptureEa([&](uint32_t off){return c(off);},d).state==EaState::Malformed);
     }
     std::puts("native PCI EA: bounded list, fixed declarations, overflow/overlap refusal and no extent authority PASS");
 }

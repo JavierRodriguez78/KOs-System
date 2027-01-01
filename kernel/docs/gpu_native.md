@@ -1251,6 +1251,18 @@ Intel/AMD firmware captures passed (10/10 QEMU scenarios). No physical
 ACS, isolation domain, PCI ownership or DMA acceptance is claimed.
 
 
+### PCI Enhanced Allocation capture stability (#300)
+
+The conventional EA reader cross-checks its type-0 identity, command flags,
+subsystem, BAR encodings and ROM against the previously captured endpoint.
+It caches only DWORDs consumed in the bounded capability walk and compares
+the relevant fields in a second read, including absent and empty lists.
+Unstable identity, BARs, capability pointers/headers, EA entry fields or
+extents clear all evidence as malformed. Unrelated volatile PCI status and
+non-EA capability payload are not compared. No extended config access or
+configuration writes are introduced. This is boot-time consistency evidence,
+not an atomic capture, hotplug lifetime, resource authority or DMA permission.
+
 ### Conventional PCI expansion ROM evidence (#300)
 
 The existing bounded type-0 snapshots also record the programmed expansion

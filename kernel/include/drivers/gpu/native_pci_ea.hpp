@@ -50,17 +50,17 @@ inline const char* EaBarDescription(EaBarState s) {
 // Aligned pointers, no cycles, no repeated EA, no entry crossing another
 // capability header or the end of conventional configuration space.
 template<class Read32>
-EaEvidence CaptureEa(Read32 read,const Device& device) {
+EaEvidence DecodeEa(Read32 read,const Device& device) {
     EaEvidence out{};
     auto malformed=[](){ EaEvidence v{}; v.state=EaState::Malformed; return v; };
     if (!device.vendor || device.vendor==0xffffu || device.slot>=32u ||
         device.function>=8u) return malformed();
     const uint32_t identity=uint32_t(device.vendor)|(uint32_t(device.device)<<16);
     if(read(0)!=identity) return malformed();
-    const uint32_t status=read(0x04);
+    const uint32_t status=read(0x04,0x0010ffffu);
     if(status==0xffffffffu) return malformed();
     if(!(status&(1u<<20))) return out; // status capabilities-list bit
-    unsigned offset=read(0x34)&0xffu, ea=0;
+    unsigned offset=read(0x34,0xffu)&0xffu, ea=0;
     uint64_t visited=0;
     uint32_t ea_header=0;
     if(!offset) return malformed();
@@ -69,13 +69,13 @@ EaEvidence CaptureEa(Read32 read,const Device& device) {
         const uint64_t bit=uint64_t(1)<<(offset/4);
         if(visited&bit) return malformed();
         visited|=bit;
-        const uint32_t header=read(offset);
+        const uint32_t header=read(offset,0xffffu);
         const unsigned id=header&0xffu;
         if(header==0xffffffffu || id==0xffu) return malformed();
         ++out.capabilities;
         if(id==0x14u) {
             if(ea) return malformed();
-            ea=offset; ea_header=header;
+            ea=offset; ea_header=read(offset,0x003fffffu);
         }
         offset=(header>>8)&0xffu;
     }
@@ -151,4 +151,51 @@ EaEvidence CaptureEa(Read32 read,const Device& device) {
     out.state=EaState::Declared;
     return out;
 }
+
+// Cache only the conventional DWORDs actually consumed, then compare them
+// again, including absent/empty lists. Non-EA capability payload and volatile
+// PCI status bits are not evidence. Compare the BARs and endpoint identity
+// against the independently captured inventory before interpreting EA.
+// This is bounded boot-time consistency evidence, not an atomic snapshot,
+// hotplug lifetime proof, or platform resource authority.
+template<class Read32>
+EaEvidence CaptureEa(Read32 read,const Device& device) {
+    auto malformed=[](){ EaEvidence v{}; v.state=EaState::Malformed; return v; };
+    uint32_t values[64]{}, masks[64]{};
+    auto sample=[&](unsigned offset,uint32_t mask=0xffffffffu) {
+        const unsigned i=offset/4;
+        if(!masks[i]) values[i]=read(offset);
+        masks[i]|=mask;
+        return values[i];
+    };
+    const uint32_t id=sample(0), command=sample(4,0x0010ffffu);
+    const uint32_t cls=sample(8), header=sample(0x0c,0x00ff0000u);
+    const uint32_t sub=sample(0x2c);
+    if(id!=(uint32_t(device.vendor)|(uint32_t(device.device)<<16)) ||
+       command==0xffffffffu || cls==0xffffffffu || header==0xffffffffu ||
+       sub==0xffffffffu || ((header>>16)&0x7fu)!=0 ||
+       (cls&0xffffffu)!=(uint32_t(device.revision)|(uint32_t(device.interface_id)<<8)|
+                         (uint32_t(device.subclass)<<16)) ||
+       sub!=(uint32_t(device.subsystem_vendor)|(uint32_t(device.subsystem_device)<<16)) ||
+       bool(command&2u)!=device.memory_enabled || bool(command&4u)!=device.bus_master)
+        return malformed();
+    uint32_t raw[6];
+    for(unsigned i=0;i<6;++i) raw[i]=sample(0x10+4*i);
+    Bar bars[6]{};
+    DecodeBars(raw,bars);
+    for(unsigned i=0;i<6;++i)
+        if(bars[i].kind!=device.bars[i].kind || bars[i].base!=device.bars[i].base ||
+           bars[i].prefetchable!=device.bars[i].prefetchable) return malformed();
+    if(!SameRom(DecodeRom(sample(0x30)),device.rom)) return malformed();
+    auto result=DecodeEa(sample,device);
+    if(result.state==EaState::Malformed) return result;
+    for(unsigned i=0;i<64;++i) {
+        if(!masks[i]) continue;
+        const uint32_t now=read(4*i);
+        if(now==0xffffffffu && values[i]!=now) return malformed();
+        if((now^values[i])&masks[i]) return malformed();
+    }
+    return result;
+}
+
 }
