@@ -1,15 +1,24 @@
-# Web server engine and configuration (#614)
+# Web server engine, configuration and handlers (#614, #628)
 
 The native web server (epic [#613](https://github.com/JavierRodriguez78/KOs-System/issues/613))
 is one engine that the Ring 3 service, the `webserver` command (#622) and its
-window (#623) share. This part defines that engine, its configuration and its
-contract with the platform. It does not listen on the network, parse HTTP or
-serve files yet. Those come in #615 to #618, on top of this contract.
+window (#623) share. This part defines that engine, its configuration, its
+contract with the platform (#614) and the handler contract with its router
+(#628). It does not listen on the network or parse HTTP yet. Those come in
+#615, #616 and #618, on top of these contracts.
+
+Every file below builds unchanged as i386 Ring 3 (ELF32) and x86-64 Ring 3
+(ELF64). The build check compiles and checks both on every run.
 
 | File | What it is |
 | --- | --- |
 | `kernel/user/webserver/ws_config.{h,c}` | configuration model: defaults, rules, text file, IPC record |
 | `kernel/user/webserver/ws_engine.{h,c}` | engine: states, handler registry, start/stop, status record |
+| `kernel/user/webserver/ws_handler.h` | handler contract (`WS_HANDLER_API` 1) |
+| `kernel/user/webserver/ws_request.{h,c}` | normalized request handed to handlers, route match |
+| `kernel/user/webserver/ws_router.{h,c}` | route selection by prefix and extension |
+| `kernel/user/webserver/ws_exchange.{h,c}` | response transport: checks, exact length, deadline, cancel |
+| `kernel/user/webserver/ws_static.{h,c}` | first handler: HTML/CSS files from the content root |
 | `kernel/tests/webserver/test_ws_engine.c` | host tests with fake adapters |
 | `tools/webserver_build_check.py` | builds the engine for i386 and x86-64 Ring 3 and checks its symbols |
 
@@ -65,6 +74,7 @@ header_timeout_ms = 10000
 send_timeout_ms = 30000
 file_bytes_max = 4194304
 handlers = static
+route = / static .html,.htm,.css
 ```
 
 Keys that are not given keep their defaults. These are refused, and the
@@ -90,6 +100,7 @@ configuration.
 | `http`/`https` | `on` or `off`. A root is required when either is on. |
 | limits | `max_connections` 1 to 16, `buffer_bytes` 1024 to 16384, `request_line_max` 64 to 8192 (and ≤ `header_bytes_max`), `header_bytes_max` 512 to 16384, `header_count_max` 1 to 64, `header_timeout_ms` 100 to 60000, `send_timeout_ms` 100 to 300000, `file_bytes_max` 1 to 64 MiB. Besides these ranges, `max_connections × (buffer_bytes + header_bytes_max)` must fit in 256 KiB. |
 | `handlers` | 1 to 8 comma-separated ids of 1 to 15 characters from `a-z 0-9 -`, with no duplicates. Every id must also be registered in the engine. Otherwise `ws_engine_set_config` refuses the configuration. The default is `static` (HTML/CSS). |
+| `route` | `PREFIX HANDLER .ext[,.ext…]`, and the key may be repeated, up to 8 routes. The prefix is `/` or a canonical folder with the root's character rules. The handler must be enabled in `handlers`. There are 1 to 4 extensions, each a dot and 1 to 8 of `a-z 0-9`: lowercase only, so `.PHP` and `.php` cannot differ. The same prefix, with case ignored as on FAT, may not list one extension twice. Giving any `route` line replaces the default route `/ static .html,.htm,.css`. |
 
 ## IPC records
 
@@ -99,9 +110,10 @@ the source. There are no pointers and no host word size in them, so i386 and
 x86-64 produce and accept the same bytes. The tests check a golden checksum
 of the default record.
 
-- Configuration: `"KWSC"`, version 1, 344 bytes. Strings are NUL-padded with
-  zeros after the NUL, unused handler slots are zero and there is one
-  reserved zero byte. Decoding refuses any other bytes and validates the
+- Configuration: `"KWSC"`, version 1, 1316 bytes, including 8 route slots of
+  121 bytes each. Strings are NUL-padded with zeros after the NUL, unused
+  handler, route and extension slots are zero, and the 4 reserved bytes are
+  zero. Decoding refuses any other bytes and validates the
   result. So each configuration has exactly one encoding. The tests flip
   every bit of a record: each changed record is either refused, with the
   output unchanged, or accepted and re-encoded to exactly the same bytes.
@@ -131,14 +143,82 @@ without a valid handle, the engine treats it as a fault (`WS_E_ADAPTER`).
 | `stop_requested` | no | the process was asked to stop. `ws_engine_poll` then stops |
 | `arena`, `arena_size` | yes | per-connection buffers, cleared on start and stop |
 
-Handlers register by id with `WS_HANDLER_API` = 1. A different API version,
-a duplicate, an invalid id, more than 8 handlers, or registering while
-running is refused. #628 extends the handler contract (request, response,
-routes and extensions), but the engine's states stay the same.
+## Handlers and routes (#628)
+
+Handling a request has four separate parts:
+
+1. The **parser** (#616) checks framing, headers and limits. It then fills a
+   `ws_request`: the method (GET or HEAD), the path decoded once, the raw
+   query, and up to 16 parameters. Handlers never see raw header bytes.
+   Every field is bounded, and parameters are 16-bit offsets into the
+   query, not pointers. So the same record can later be passed to a Ring 3
+   worker (#629) on either architecture.
+2. The **router** (`ws_route_request`) first checks that the path is
+   canonical. It refuses empty, `.` or `..` segments, hidden names, `\`,
+   `%` (a second decoding), `:`, `* ? " < > |`, control bytes, a segment
+   ending in `.` or a space (FAT drops those), and 8.3 aliases such as
+   `INDEX~1.HTM`. A path ending in `/` stands for its `index.html`. Among
+   the routes whose prefix covers the path at a segment boundary (case
+   ignored), the longest prefix that lists the path's extension wins.
+   - Some prefix covers the path but no route lists its extension: **403**.
+     This is how `.php` is refused when no PHP route is active. It is never
+     served as a file.
+   - No prefix covers the path: **404**.
+3. The **handler** produces the body. Handlers are registered by the service
+   in code (`ws_engine_register_handler`). There is no loading of
+   `.so`/DLL files.
+   - Each handler declares `WS_HANDLER_API` (1), an id, its kind, the
+     extensions it accepts, and the operations `open`, `read`, `cancel` and
+     `close`.
+   - A route may only send a handler extensions it declared. Otherwise
+     `ws_engine_set_config` refuses the configuration (`route`).
+   - **Static** handlers get the file adapter and the read-only root handle.
+     They can never declare a code extension (`ws_is_code_extension`:
+     `.php`, `.phtml`, `.phar`, `.cgi`, `.pl`, `.py`, `.asp`, `.jsp`,
+     `.shtml`, executables and so on).
+   - **Dynamic** handlers get no file adapter, no root, no network and no
+     TLS keys.
+4. The **exchange** (`ws_exchange_*`) is the response transport.
+   - Before any byte leaves, it checks what the handler announced
+     (`ws_response_head`): a known type, one its kind may send (static:
+     HTML or CSS; dynamic: also plain text), zero flags, and a length
+     within `file_bytes_max`. Otherwise the result is **500**.
+   - It then pulls exactly that many bytes, in reads no larger than what
+     is left, under a `send_timeout_ms` deadline. A handler that ends
+     short, returns more than it was asked for, fails, or misses the
+     deadline is cancelled and closed. The connection is then closed,
+     never padded.
+   - HEAD opens and closes the job without reading.
+   - `ws_exchange_cancel` cancels, and calling it again does nothing.
+
+`ws_http_status` maps results to statuses:
+
+| Status | Results |
+| --- | --- |
+| 200 | OK |
+| 400 | invalid |
+| 403 | forbidden, limit |
+| 404 | not found |
+| 405 | method |
+| 414 | too long |
+| 503 | again, full, timeout, not running |
+| 500 | anything else |
+
+The first handler is `ws_static`. It is a static handler with id `static`
+and extensions `.html`, `.htm` and `.css`. It labels their content
+`text/html` or `text/css` and opens the routed path below the root through
+the root handle. It streams in bounded reads, with 16 jobs at most; a 17th
+gets 503. Files over `file_bytes_max` get 403. A file that shrinks while it
+is being read makes the exchange fail. #617 hardens this module: decoding,
+UTF-8, concurrent changes and the full matrix of refused paths.
+
+A second handler needs no change in the core. It is registered and routed
+like the first. The tests show this with a simulated dynamic handler on
+`/app` for `.sim` and `.php`.
 
 ## What the tests cover
 
-`test_ws_engine.c` (about 28 000 checks, built with ASan and UBSan) covers:
+`test_ws_engine.c` (37 122 checks, built with ASan and UBSan) covers:
 
 - the defaults and the sample file;
 - text round trips and about 60 rejected lines: unknown keys, duplicates,
@@ -155,7 +235,17 @@ routes and extensions), but the engine's states stay the same.
 - rollback when a port is busy, the credentials are missing, the root does
   not open, an adapter returns a bad handle or the arena is too small, and
   when a close fails;
-- the exposure passed to `listen`, arena clearing and the status record.
+- the exposure passed to `listen`, arena clearing and the status record;
+- routes in text and IPC form, and 18 refused route lines;
+- requests and their parameters;
+- about 40 router cases, 24 of them refused paths;
+- route binding: an undeclared extension, an absent handler, and the same
+  configuration accepted once the second handler is registered;
+- static exchanges: bytes equal, HEAD, 403, 404, too large, a file that
+  shrinks, cancel, deadline, all jobs busy, not running;
+- dynamic exchanges with 9 misbehaving handler modes and the handler's own
+  refusals mapped to statuses. Every job a handler opens is closed exactly
+  once.
 
 The fakes count open handles, and every path checks that none are left.
 

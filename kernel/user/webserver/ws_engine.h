@@ -17,18 +17,12 @@
 #ifndef KOS_WS_ENGINE_H
 #define KOS_WS_ENGINE_H
 
-#include "ws_config.h"
+#include "ws_handler.h"
 
 /* Version of the adapter table below. A platform built for another version
  * is refused by ws_engine_init. */
 #define WS_PLATFORM_ABI 1u
-/* Version of the handler contract (#628 grows the handler table). */
-#define WS_HANDLER_API 1u
-
 enum { WS_HANDLERS_MAX = 8 };
-
-typedef int32_t ws_handle;          /* >= 0 valid, from an adapter */
-#define WS_NO_HANDLE (-1)
 
 enum ws_state { WS_STATE_STOPPED = 0, WS_STATE_RUNNING = 1 };
 
@@ -94,12 +88,6 @@ typedef struct ws_platform {
     uint32_t arena_size;
 } ws_platform;
 
-/* A handler the engine may route to. #628 adds the request/response table. */
-typedef struct ws_handler_info {
-    uint16_t api;                           /* WS_HANDLER_API */
-    char id[WS_HANDLER_ID_MAX + 1];         /* as named in the configuration */
-} ws_handler_info;
-
 typedef struct ws_engine {
     uint8_t state;                  /* enum ws_state */
     uint8_t last_field;             /* enum ws_field of last_error */
@@ -109,7 +97,8 @@ typedef struct ws_engine {
     ws_platform platform;
     ws_handle root, credentials, http_listener, https_listener;
     uint32_t handler_count;
-    ws_handler_info handlers[WS_HANDLERS_MAX];
+    ws_handler handlers[WS_HANDLERS_MAX];   /* registered by the service (ws_handler.h) */
+    uint8_t route_handler[WS_ROUTES_MAX];   /* registry index of each configured route */
     uint64_t started_ms;
     uint32_t starts, failed_starts, stops;
     uint32_t connections;           /* open connections (#618) */
@@ -137,12 +126,18 @@ typedef struct ws_status {
 int32_t ws_engine_init(ws_engine* e, const ws_platform* platform);
 
 /* Registers a handler while STOPPED: WS_E_VERSION for another API,
- * WS_E_DUPLICATE for an id already there, WS_E_FULL past WS_HANDLERS_MAX. */
-int32_t ws_engine_register_handler(ws_engine* e, const ws_handler_info* handler);
+ * WS_E_DUPLICATE for an id already there, WS_E_FULL past WS_HANDLERS_MAX,
+ * WS_E_HANDLER for a bad id, kind, extension list or missing operation, and
+ * for a static handler that claims a code extension. */
+int32_t ws_engine_register_handler(ws_engine* e, const ws_handler* handler);
+
+/* The resources one handler may use (ws_handler.h). */
+void ws_engine_handler_env(const ws_engine* e, uint8_t handler, ws_handler_env* env);
 
 /* Replaces the configuration while STOPPED (WS_E_STATE while running; live
- * reload is #621). Invalid or naming unregistered handlers: refused, the last
- * valid configuration stays. */
+ * reload is #621). Invalid, naming unregistered handlers, or routing an
+ * extension its handler did not declare: refused, the last valid
+ * configuration stays. */
 int32_t ws_engine_set_config(ws_engine* e, const ws_config* c, ws_diag* diag);
 int32_t ws_engine_load_text(ws_engine* e, const char* text, size_t length, ws_diag* diag);
 

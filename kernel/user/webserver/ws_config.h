@@ -33,7 +33,11 @@ enum {
     WS_CONFIG_HANDLERS = 8,     /* handler ids one configuration can enable */
     WS_CONFIG_TEXT_MAX = 4096,  /* bytes of configuration text accepted */
     WS_CONFIG_LINE_MAX = 255,   /* bytes of one line */
-    WS_COMPONENT_MAX = 63       /* bytes of one path component */
+    WS_COMPONENT_MAX = 63,      /* bytes of one path component */
+    WS_ROUTES_MAX = 8,          /* routes one configuration can hold */
+    WS_ROUTE_PREFIX_MAX = 63,   /* characters of a route prefix */
+    WS_ROUTE_EXTS = 4,          /* extensions one route can list */
+    WS_EXT_MAX = 9              /* characters of an extension, dot included (".html") */
 };
 
 /* Results. Zero is success; every failure is negative and stable, so the
@@ -60,7 +64,12 @@ enum ws_result {
     WS_E_NOTHING = -18,     /* start with neither HTTP nor HTTPS enabled */
     WS_E_NO_ROOT = -19,     /* start without a content root */
     WS_E_FULL = -20,        /* fixed table full */
-    WS_E_AGAIN = -21        /* adapter: would block, try later */
+    WS_E_AGAIN = -21,       /* adapter: would block, try later */
+    WS_E_NOT_FOUND = -22,   /* no such file or route (404) */
+    WS_E_FORBIDDEN = -23,   /* type not served or path refused (403) */
+    WS_E_METHOD = -24,      /* method not allowed (405) */
+    WS_E_CANCELLED = -25,   /* exchange cancelled */
+    WS_E_TIMEOUT = -26      /* deadline passed */
 };
 
 enum ws_expose { WS_EXPOSE_LOOPBACK = 0, WS_EXPOSE_LAN = 1, WS_EXPOSE_ALL = 2 };
@@ -72,7 +81,7 @@ enum ws_field {
     WS_F_CERTIFICATE, WS_F_PRIVILEGED, WS_F_MAX_CONNECTIONS, WS_F_BUFFER,
     WS_F_REQUEST_LINE, WS_F_HEADER_BYTES, WS_F_HEADER_COUNT,
     WS_F_HEADER_TIMEOUT, WS_F_SEND_TIMEOUT, WS_F_FILE_BYTES, WS_F_HANDLERS,
-    WS_F_COUNT
+    WS_F_ROUTE, WS_F_COUNT
 };
 
 /* Limits: [min, default, max]. Conservative defaults for KOs's budget;
@@ -109,6 +118,17 @@ enum ws_field {
 #define WS_LOOPBACK_ADDR 0x7F000001u   /* 127.0.0.1, host order */
 #define WS_TLS_13 0x0304u              /* the only minimum accepted */
 
+/* A route sends requests under `prefix` whose extension is listed to one
+ * enabled handler (#628). Text form: "route = /prefix handler .ext,.ext".
+ * The longest matching prefix that lists the extension wins; any other
+ * extension is refused (403), so source files are never sent as content. */
+typedef struct ws_route {
+    char prefix[WS_ROUTE_PREFIX_MAX + 1];      /* "/" or canonical "/a/b" */
+    char handler[WS_HANDLER_ID_MAX + 1];       /* one of ws_config.handlers */
+    uint8_t ext_count;
+    char ext[WS_ROUTE_EXTS][WS_EXT_MAX + 1];   /* ".html": dot, 1-8 of a-z 0-9 */
+} ws_route;
+
 typedef struct ws_config {
     uint32_t version;                  /* WS_CONFIG_VERSION */
     char root[WS_ROOT_MAX + 1];        /* "" = not set */
@@ -131,6 +151,8 @@ typedef struct ws_config {
     uint32_t file_bytes_max;
     uint8_t handler_count;
     char handlers[WS_CONFIG_HANDLERS][WS_HANDLER_ID_MAX + 1];
+    uint8_t route_count;
+    ws_route routes[WS_ROUTES_MAX];
 } ws_config;
 
 /* Where a rejection comes from: the result, the setting, and for text the
@@ -142,7 +164,8 @@ typedef struct ws_diag {
 } ws_diag;
 
 /* Defaults: STOPPED-safe. No root, HTTP and HTTPS off, 127.0.0.1,
- * ports 8080/8443, TLS 1.3, handler "static" (HTML/CSS). */
+ * ports 8080/8443, TLS 1.3, handler "static" (HTML/CSS) on the single
+ * route "/ static .html,.htm,.css". */
 void ws_config_defaults(ws_config* c);
 
 /* Checks every rule. Returns WS_OK or the first failure (diag may be NULL). */
@@ -158,7 +181,7 @@ int32_t ws_config_parse(const char* text, size_t length, ws_config* out, ws_diag
 int32_t ws_config_format(const ws_config* c, char* out, size_t cap);
 
 /* Fixed IPC record: magic "KWSC", u16 version, u16 size, then the fields. */
-#define WS_CONFIG_WIRE_SIZE 344u
+#define WS_CONFIG_WIRE_SIZE 1316u
 int32_t ws_config_encode(const ws_config* c, uint8_t out[WS_CONFIG_WIRE_SIZE]);
 /* Decodes and validates; on failure *out is left unchanged. */
 int32_t ws_config_decode(const uint8_t* in, size_t length, ws_config* out, ws_diag* diag);
@@ -168,5 +191,10 @@ uint32_t ws_config_memory(const ws_config* c);
 
 const char* ws_result_name(int32_t code);
 const char* ws_field_name(uint8_t field);
+
+/* The extensions of server-side code. A handler of kind static may never
+ * claim them (ws_engine_register_handler), so a file of this kind is either
+ * run by a dynamic handler the administrator routed to, or refused. */
+int ws_is_code_extension(const char* ext);
 
 #endif

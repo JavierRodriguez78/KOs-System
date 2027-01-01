@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Build check for the web server engine (#614, kernel/docs/webserver-engine.md).
 
-Compiles kernel/user/webserver/ws_config.c and ws_engine.c with the flags of
-each Ring 3 profile (i386 ELF32 and x86-64 ELF64), links each pair into one
-relocatable object and checks that:
+Compiles every kernel/user/webserver/*.c (configuration, engine, request,
+router, exchange, static handler) with the flags of each Ring 3 profile
+(i386 ELF32 and x86-64 ELF64), links them into one relocatable object per
+profile and checks that:
   - the object has the expected ELF class and machine;
   - nothing outside the engine is referenced except the compiler's memory
     helpers (memcpy/memset/memmove/memcmp), so the engine makes no system
@@ -26,7 +27,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "kernel" / "user" / "webserver"
 TEST = ROOT / "kernel" / "tests" / "webserver" / "test_ws_engine.c"
-SOURCES = ["ws_config.c", "ws_engine.c"]
+SOURCES = sorted(p.name for p in SRC.glob("*.c"))   # every engine part: config, engine, request, router, exchange, static
 ALLOWED = {"memcpy", "memset", "memmove", "memcmp"}
 
 COMMON = ["-O2", "-std=gnu11", "-ffreestanding", "-fno-builtin", "-fno-pic", "-fno-pie",
