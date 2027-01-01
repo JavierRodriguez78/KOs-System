@@ -6,10 +6,11 @@ static inline int print(const char* line) {
     uint32_t len = 0;
     while (line[len]) ++len;
     return kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, KOS_SC_CONSOLE_WRITE),
-                            KOS_SC_STDOUT, (uint32_t)line, len) == (int32_t)len;
+                            KOS_SC_STDOUT, (uintptr_t)line, len) == (int32_t)len;
 }
 
-static inline int32_t call(uint32_t op, uint32_t a, uint32_t b, uint32_t c) {
+// Pointer-sized arguments (#389): the same source builds for i386 and x86-64
+static inline int32_t call(uint32_t op, uintptr_t a, uintptr_t b, uintptr_t c) {
     for (uint32_t attempt = 0; attempt < 120000; ++attempt) {
         const int32_t status = kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, op), a, b, c);
         if (status != KOS_SC_E_AGAIN) return status;
@@ -44,7 +45,7 @@ static inline int show_ip(const char* label, uint32_t address) {
 static inline int emit(const char* text) {
     for (uint32_t left = length(text); left;) {
         const uint32_t n = left < KOS_SC_MAX_WRITE ? left : KOS_SC_MAX_WRITE;
-        if (call(KOS_SC_CONSOLE_WRITE, KOS_SC_STDOUT, (uint32_t)text, n) != (int32_t)n)
+        if (call(KOS_SC_CONSOLE_WRITE, KOS_SC_STDOUT, (uintptr_t)text, n) != (int32_t)n)
             return 0;
         text += n;
         left -= n;

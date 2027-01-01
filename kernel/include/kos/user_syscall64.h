@@ -36,6 +36,31 @@
 #define KOS64_SC_WAIT         115   /* RDI pid (0 = any child), RSI record, RDX = 24: the pid */
 #define KOS64_SC_CPU_INFO     116   /* all 0: (CPUs online << 16) | the CPU running the caller (#387) */
 
+/* #389: the session's programs (kernel/docs/x86_64-apps.md). The records and
+ * limits are those of kos/user_syscall.h, the same bytes on both ABIs
+ * (kos_user_dirent_t, kos_user_process_info_t, kos_user_exec_request_t),
+ * except the gfx records with a pointer (kos/gfx.h: the surface is 32 bytes). */
+#define KOS64_SC_PROCESS_INFO   5   /* RDI record, RSI = 148: pid, parent, uid, gid, cwd */
+#define KOS64_SC_CONSOLE_READ   6   /* RDI = STDIN (2): a character of the typed line, E_AGAIN when none */
+#define KOS64_SC_FILE_OPEN      7   /* RDI path, RSI KOS_SC_OPEN_*: a handle */
+#define KOS64_SC_FILE_READ      8   /* RDI handle, RSI buffer, RDX bytes <= 256 */
+#define KOS64_SC_FILE_WRITE     9   /* RDI handle, RSI buffer, RDX bytes <= 256: appended */
+#define KOS64_SC_FILE_CLOSE    10
+#define KOS64_SC_FILE_LIST     11   /* RDI directory handle, RSI dirent, RDX = 776: 1, or 0 at the end */
+#define KOS64_SC_GFX_OPEN      13   /* RDI kos_gfx_window_desc_t, RSI = 72: the window */
+#define KOS64_SC_GFX_PRESENT   14   /* RDI window, RSI kos_gfx_surface_t, RDX = 32 */
+#define KOS64_SC_GFX_EVENT     15   /* RDI window, RSI kos_gfx_event_t, RDX = 32: 1, or 0 when none */
+#define KOS64_SC_GFX_CLOSE     16
+#define KOS64_SC_FILE_MKDIR    24   /* RDI path, RSI 0 or KOS_SC_MKDIR_PARENTS */
+#define KOS64_SC_FILE_RENAME   25   /* RDI from, RSI to (never replaces) */
+#define KOS64_SC_FILE_REMOVE   26   /* RDI path (not a directory) */
+#define KOS64_SC_CHDIR        117   /* RDI path */
+#define KOS64_SC_EXEC         118   /* RDI kos_user_exec_request_t, RSI = 264: the child's pid */
+#define KOS64_SC_STDIN          2
+#define KOS64_SC_GFX_SURFACE_SIZE 32
+#define KOS64_SC_GFX_EVENT_SIZE   32
+#define KOS64_SC_GFX_DESC_SIZE    72
+
 #define KOS64_SC_STDOUT         1
 #define KOS64_SC_MAX_WRITE    128
 #define KOS64_SC_SLEEP_MAX    100
@@ -47,6 +72,14 @@
 #define KOS64_END_FAULTED       2   /* code = the exception vector, address = CR2 for #PF */
 
 #define KOS64_SC_OK             0
+#define KOS64_SC_E_NOT_FOUND   (-2)
+#define KOS64_SC_E_IO          (-5)
+#define KOS64_SC_E_AGAIN       (-11)   /* CONSOLE_READ: nothing typed yet; try again */
+#define KOS64_SC_E_ACCESS      (-13)
+#define KOS64_SC_E_EXISTS      (-17)
+#define KOS64_SC_E_UNAVAILABLE (-19)   /* no volume, no desktop */
+#define KOS64_SC_E_IS_DIR      (-21)
+#define KOS64_SC_E_TOO_LONG    (-36)
 #define KOS64_SC_E_FORMAT      (-8)    /* SPAWN: the ELF image was refused (ENOEXEC) */
 #define KOS64_SC_E_HANDLE      (-9)    /* WAIT: no such child */
 #define KOS64_SC_E_MEMORY      (-12)

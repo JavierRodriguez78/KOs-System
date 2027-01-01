@@ -17,11 +17,11 @@ static int list_directory(int argc, const char* const* argv) {
     }
     if (argc - i > 1) { emit(usage); return 1; }
     const char* path = i < argc ? argv[i] : ".";
-    const int32_t h = call(KOS_SC_FILE_OPEN, (uint32_t)path, KOS_SC_OPEN_DIRECTORY, 0);
+    const int32_t h = call(KOS_SC_FILE_OPEN, (uintptr_t)path, KOS_SC_OPEN_DIRECTORY, 0);
     if (h < 0) return file_problem("ls", path, h);
     kos_user_dirent_t e;
     int32_t n;
-    while ((n = call(KOS_SC_FILE_LIST, h, (uint32_t)&e, sizeof(e))) > 0) {
+    while ((n = call(KOS_SC_FILE_LIST, (uintptr_t)h, (uintptr_t)&e, sizeof(e))) > 0) {
         if (!all && ((e.flags & KOS_SC_DIRENT_HIDDEN) || e.name[0] == '.')) continue;
         const int directory = (e.flags & KOS_SC_DIRENT_DIR) != 0;
         if ((detailed && (!emit(directory ? "dir  " : "file ") ||

@@ -20,8 +20,7 @@ extern "C" void __cxa_pure_virtual() {
     kos64_puts("KOS64: error: pure virtual call\nKOS64: halted\n");
     for (;;) __asm__ volatile("cli; hlt");
 }
-void operator delete(void*) noexcept {}
-void operator delete(void*, unsigned long) noexcept {}
+// operator new and delete: the kernel heap (compat64.cpp, #389)
 
 namespace {
 

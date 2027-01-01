@@ -248,6 +248,25 @@ KOS_GFX__CHECK(sizeof(kos_gfx_event_t) == 32, "kos_gfx_event_t layout changed");
 #undef KOS_GFX__CHECK
 #endif
 
+/* ---- Layout checks (x86-64 ELF64, #389) ----------------------------------
+   The same fields; only the surface grows, its pixels pointer being 8 bytes
+   at offset 24 (kos/user_syscall64.h: KOS64_SC_GFX_SURFACE_SIZE). */
+
+#if defined(__x86_64__) && !defined(__cplusplus) && defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+#define KOS_GFX__CHECK64(c, m) _Static_assert(c, m)
+#elif defined(__x86_64__) && defined(__cplusplus) && __cplusplus >= 201103L
+#define KOS_GFX__CHECK64(c, m) static_assert(c, m)
+#endif
+
+#ifdef KOS_GFX__CHECK64
+KOS_GFX__CHECK64(sizeof(kos_gfx_window_t) == 4, "kos_gfx_window_t must be 4 bytes");
+KOS_GFX__CHECK64(sizeof(kos_gfx_window_desc_t) == 72, "kos_gfx_window_desc_t layout changed");
+KOS_GFX__CHECK64(sizeof(kos_gfx_surface_t) == 32, "kos_gfx_surface_t (x86-64) layout changed");
+KOS_GFX__CHECK64(__builtin_offsetof(kos_gfx_surface_t, pixels) == 24, "kos_gfx_surface_t (x86-64) pixels offset");
+KOS_GFX__CHECK64(sizeof(kos_gfx_event_t) == 32, "kos_gfx_event_t layout changed");
+#undef KOS_GFX__CHECK64
+#endif
+
 #ifdef __cplusplus
 }
 #endif

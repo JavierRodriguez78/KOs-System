@@ -149,6 +149,13 @@
 #define KOS_SC_WAIT              115
 /* 116: x86-64 CPU_INFO (#387): number reserved; not served by the i386 kernel yet */
 #define KOS_SC_CPU_INFO          116
+/* x86-64 only so far (#389, kos/user_syscall64.h). CHDIR: RDI path; the
+   process's working directory (PROCESS_INFO's cwd) becomes that directory.
+   EXEC: RDI a kos_user_exec_request_t whose argv[0] is a program file on the
+   volume (relative to cwd), RSI = its size (264); the child's pid, then WAIT.
+   The i386 kernel answers E_OPERATION. */
+#define KOS_SC_CHDIR             117
+#define KOS_SC_EXEC              118
 #define KOS_SC_IDENTITY_NAME      32
 #define KOS_SC_IDENTITY_SIZE      44
 
@@ -251,14 +258,30 @@ _Static_assert(sizeof(kos_user_abi_info_t) == KOS_SC_ABI_INFO_SIZE, "Ring 3 ABI 
 _Static_assert(sizeof(kos_user_process_info_t) == KOS_SC_PROCESS_INFO_SIZE, "Ring 3 process info layout");
 #endif
 
+/* Arguments are pointer-sized (#389): a user address passes whole on both
+   ABIs; never cast a pointer to uint32_t for a call. */
 #if defined(__i386__) && !defined(__kcc__)
 #define KOS_SC_STRINGIFY_I(value) #value
 #define KOS_SC_STRINGIFY(value) KOS_SC_STRINGIFY_I(value)
-static inline int32_t kos_user_syscall3(uint32_t selector, uint32_t arg0,
-                                       uint32_t arg1, uint32_t arg2) {
+static inline int32_t kos_user_syscall3(uint32_t selector, uintptr_t arg0,
+                                       uintptr_t arg1, uintptr_t arg2) {
     __asm__ volatile ("int $" KOS_SC_STRINGIFY(KOS_SC_VECTOR)
                       : "+a"(selector) : "b"(arg0), "c"(arg1), "d"(arg2) : "memory", "cc");
     return (int32_t)selector;
+}
+#undef KOS_SC_STRINGIFY
+#undef KOS_SC_STRINGIFY_I
+#elif defined(__x86_64__) && !defined(__kcc__) && !defined(KOS64_KERNEL)
+/* The x86-64 ABI (kos/user_syscall64.h): RAX selector, RDI RSI RDX; the
+   64-bit result, whose errors fit the 32 bits returned here */
+#define KOS_SC_STRINGIFY_I(value) #value
+#define KOS_SC_STRINGIFY(value) KOS_SC_STRINGIFY_I(value)
+static inline int32_t kos_user_syscall3(uint32_t selector, uintptr_t arg0,
+                                       uintptr_t arg1, uintptr_t arg2) {
+    uint64_t rax = selector;
+    __asm__ volatile ("int $" KOS_SC_STRINGIFY(KOS_SC_VECTOR)
+                      : "+a"(rax) : "D"(arg0), "S"(arg1), "d"(arg2) : "memory", "cc");
+    return (int32_t)(int64_t)rax;
 }
 #undef KOS_SC_STRINGIFY
 #undef KOS_SC_STRINGIFY_I

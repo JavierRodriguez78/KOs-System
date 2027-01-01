@@ -45,6 +45,7 @@ extern char kos64_user_blob[], kos64_user_blob_end[], kos64_user_read[], kos64_u
 void kos64_idt_ist(int vector, int ist);
 void kos64_after_vm(const char* cmdline);
 u32 kos64_cpu_index(void);
+u64 kos64_heap_grow(u64 bytes);
 }
 
 void* operator new(unsigned long, void* p) noexcept { return p; }
@@ -449,6 +450,40 @@ extern "C" u64 kos64_firmware_map(u64 pa, u64 bytes) {
     maps[count++] = {first, end, va};
     return va + (pa - first);
 }
+// A device's registers (#388): [pa, pa + bytes) of a PCI BAR into the MMIO
+// window, uncached, never over RAM; anywhere in the physical address space
+// (a 64-bit BAR above 4 GiB too). Its virtual address, 0 when refused.
+extern "C" u64 kos64_mmio_map(const char* name, u64 pa, u64 bytes) {
+    u64 va = 0;
+    const vm::Error e = g_mmio->Map(name, pa, bytes, TouchesRam, nullptr, va);
+    if (e != vm::Error::Ok) {
+        puts("KOS64: vm: mmio \"");
+        puts(name);
+        puts("\" ");
+        hex(pa);
+        puts(" refused: ");
+        puts(vm::ErrorName(e));
+        puts("\n");
+        return 0;
+    }
+    return va;
+}
+// The kernel heap (#389): fresh frames, RW, NX, appended at its top. The
+// old top (the new memory's first byte), 0 when the region or RAM is full.
+u64 g_heap_top = vm::kHeapBase;
+extern "C" u64 kos64_heap_grow(u64 bytes) {
+    bytes = (bytes + vm::kPage - 1) & ~(vm::kPage - 1);
+    if (!bytes || bytes > vm::kHeapEnd - g_heap_top) return 0;
+    if (g_kernel->MapFresh(g_heap_top, bytes, vm::kRead | vm::kWrite) != vm::Error::Ok) return 0;
+    const u64 old = g_heap_top;
+    g_heap_top += bytes;
+    return old;
+}
+// The GOP framebuffer's address in the MMIO window, 0 without one
+extern "C" u64 kos64_fb_va(void) { return g_fb; }
+// Kernel frames for device memory (#388); the direct map reaches them
+extern "C" u64 kos64_frame_alloc(void) { return g_pool->Alloc(); }
+extern "C" void kos64_frame_free(u64 pa) { g_pool->Free(pa); }
 // True when [first, end) is RAM of the boot map, all of it (direct map)
 extern "C" int kos64_in_direct_map(u64 first, u64 end) {
     const BootInfo& b = kos64_boot_record();
@@ -645,6 +680,11 @@ extern "C" void kos64_vm_start(const char* cmdline) {
     puts(", Ring 0 entry ");
     hex(rsp0);
     puts("\n");
+
+    // The kernel heap's first page (#389): its page-table branch exists
+    // before any process space copies the kernel half, so later growth is
+    // seen by every space
+    if (!kos64_heap_grow(vm::kPage)) { Check("kernel heap", vm::Error::NoMemory); return; }
 
     const vm::Space::Report rep = g_kernel->Audit(Attributed, nullptr);
     puts("KOS64: vm: audit of the kernel space: ");

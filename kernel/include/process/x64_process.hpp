@@ -92,6 +92,7 @@ public:
     }
     const Slot& operator[](int slot) const { return s_[slot]; }
     uint32_t Pid(int slot) const { return s_[slot].pid; }
+    uint32_t Parent(int slot) const { return s_[slot].parent; }
     State StateOf(int slot) const { return s_[slot].state; }
     void SetRunning(int slot) { s_[slot].state = State::Running; }
     void SetReady(int slot) { s_[slot].state = State::Ready; }
@@ -256,6 +257,13 @@ struct Env {
     virtual WaitResult Wait(uint32_t pid, uint64_t record, Reaped& out) = 0;
     virtual void Sleep(uint64_t ticks) = 0;
     virtual void Exit(uint32_t code) = 0;
+    // The session's operations (#389: files, console input, gfx, EXEC...),
+    // served outside this file; version and selector already checked
+    virtual Outcome More(uint32_t op, const Call& c) {
+        (void)op;
+        (void)c;
+        return Outcome{Next::Return, KOS64_SC_E_OPERATION};
+    }
     virtual ~Env() = default;
 };
 
@@ -337,7 +345,7 @@ inline Outcome Dispatch(Env& env, const Call& c) {
         return ret(KOS64_SC_E_OPERATION);
     }
     default:
-        return ret(KOS64_SC_E_OPERATION);
+        return env.More(op, c);
     }
 }
 
