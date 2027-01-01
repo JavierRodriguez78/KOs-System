@@ -393,6 +393,12 @@ add_custom_target(webserver_tests
             ${KOS_ROOT_DIR}/tests/webserver/test_ws_kos_net.c ${KOS_ROOT_DIR}/user/webserver/platform/ws_kos_net.c
             -o ${CMAKE_BINARY_DIR}/webserver_kos_net_test
     COMMAND ${CMAKE_BINARY_DIR}/webserver_kos_net_test
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ci_compile.py" cc -std=c11 -O1 -g -Wall -Wextra -Werror
+            -fsanitize=address,undefined -fno-sanitize-recover=all -I${KOS_INCLUDE_DIR} -I${KOS_ROOT_DIR}/user/webserver
+            ${KOS_ROOT_DIR}/tests/webserver/test_ws_kos_fs.c ${KOS_ROOT_DIR}/user/webserver/platform/ws_kos_fs.c
+            ${KOS_ROOT_DIR}/user/webserver/platform/ws_kos_net.c ${KOS_WEBSERVER_SOURCES}
+            -o ${CMAKE_BINARY_DIR}/webserver_kos_fs_test
+    COMMAND ${CMAKE_BINARY_DIR}/webserver_kos_fs_test
     # HTTP/1.1 parser and responses (#616), fuzz with a fixed seed
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ci_compile.py" cc -std=c11 -O1 -g -Wall -Wextra -Werror
             -fsanitize=address,undefined -fno-sanitize-recover=all -I${KOS_ROOT_DIR}/user/webserver

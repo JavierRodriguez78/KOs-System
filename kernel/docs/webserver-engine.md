@@ -20,6 +20,7 @@ Every file below builds unchanged as i386 Ring 3 (ELF32) and x86-64 Ring 3
 | `kernel/user/webserver/ws_router.{h,c}` | route selection by prefix and extension |
 | `kernel/user/webserver/ws_exchange.{h,c}` | response transport: checks, exact length, deadline, cancel |
 | `kernel/user/webserver/ws_static.{h,c}` | first handler: HTML/CSS files from the content root |
+| `kernel/user/webserver/platform/ws_kos_{net,fs}.{h,c}` | KOs adapters: sockets (#615) and the read-only web root (#617) |
 | `kernel/user/webserver/ws_http.{h,c}` | HTTP/1.1 server parser (GET/HEAD) and response heads (#616) |
 | `kernel/tests/webserver/test_ws_http.c` | parser and response tests, reproducible fuzz |
 | `kernel/tests/webserver/test_ws_engine.c` | host tests with fake adapters |
@@ -213,8 +214,11 @@ and extensions `.html`, `.htm` and `.css`. It labels their content
 `text/html` or `text/css` and opens the routed path below the root through
 the root handle. It streams in bounded reads, with 16 jobs at most; a 17th
 gets 503. Files over `file_bytes_max` get 403. A file that shrinks while it
-is being read makes the exchange fail. #617 hardens this module: decoding,
-UTF-8, concurrent changes and the full matrix of refused paths.
+is being read makes the exchange fail. On KOs it opens files through the
+kernel's read-only web root (#617): exact names, served types only, and
+reads that fail once the file changed. See
+[webserver-static](webserver-static.md), which also describes
+`webserver serve`.
 
 A second handler needs no change in the core. It is registered and routed
 like the first. The tests show this with a simulated dynamic handler on

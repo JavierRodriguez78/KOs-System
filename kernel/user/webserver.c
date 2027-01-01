@@ -14,11 +14,19 @@
  *       loopback checks of the listener: a busy port, a refused address,
  *       two exchanges, end of stream, a cancelled accept and a rebind.
  *
- * The HTTP service itself (#616-#618) and its start/stop/status commands
- * (#622) grow from here. */
+ *   webserver serve [ROOT] [loopback|lan|all] [PORT]
+ *       the read-only HTTP service (#617, kernel/docs/webserver-static.md):
+ *       .html/.htm/.css from ROOT (default /home/users/<uid>/www), one
+ *       connection at a time, until Ctrl+C.
+ *
+ * Concurrent connections (#618) and the start/stop/status commands (#622)
+ * grow from here. */
 #include "gfx_demo_runtime.h"
 #include <kos/user_net.h>
-#include "webserver/platform/ws_kos_net.h"
+#include <kos/user_system.h>
+#include "webserver/platform/ws_kos_fs.h"
+#include "webserver/ws_http.h"
+#include "webserver/ws_static.h"
 
 static int32_t sys_listen(uint32_t a, uint32_t p) {
     return kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, KOS_SC_TCP_LISTEN_IPV4), p, a, 0);
@@ -35,7 +43,22 @@ static const ws_kos_sys kos_sys = {
     sys_listen, sys_connect, sys_accept, sys_read, sys_write, sys_poll, sys_close, sys_cancel, sys_sleep
 };
 
-static ws_kos_net net;
+static int32_t call3(uint32_t op, uint32_t a, uint32_t b, uint32_t c) {
+    return kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, op), a, b, c);
+}
+static int32_t fs_open(const char* path, uint32_t mode, uint32_t root) {
+    return call3(KOS_SC_FILE_OPEN, (uint32_t)(uintptr_t)path, mode, root);
+}
+static int32_t fs_read_at(uint32_t h, uint32_t offset, void* buf, uint32_t len, uint32_t* size) {
+    kos_user_read_at_t req = { offset, (uint32_t)(uintptr_t)buf, len, 0 };
+    const int32_t r = call3(KOS_SC_FILE_READ_AT, h, (uint32_t)(uintptr_t)&req, sizeof req);
+    if (r >= 0) *size = req.file_size;
+    return r;
+}
+static int32_t fs_close(uint32_t h) { return call3(KOS_SC_FILE_CLOSE, h, 0, 0); }
+static const ws_kos_fs_sys kos_fs_sys = { fs_open, fs_read_at, fs_close };
+
+static ws_kos_platform plat;
 enum { MAX_CLIENTS = 4, LINE_MAX = 200, IDLE_MS = 60000, CLIENT_MS = 10000 };
 
 static int eq(const char* a, const char* b) {
@@ -77,7 +100,7 @@ static int32_t send_all(ws_handle h, const char* text, uint32_t len) {
     uint32_t done = 0;
     for (int tries = 0; done < len && tries < 200; ++tries) {
         uint32_t sent = 0;
-        const int32_t r = ws_kos_net_ops.send(&net, h, text + done, len - done, &sent);
+        const int32_t r = ws_kos_net_ops.send(&plat.net, h, text + done, len - done, &sent);
         if (r == WS_E_AGAIN) { kos_sleep_ms(10); continue; }
         if (r != WS_OK) return r;
         done += sent;
@@ -107,16 +130,16 @@ static uint32_t format_reply(char* out, uint32_t cap, uint32_t number, const cha
 static int serve(client* c) {
     for (;;) {
         uint32_t got = 0;
-        const int32_t r = ws_kos_net_ops.recv(&net, c->h, c->line + c->used, LINE_MAX - 1 - c->used, &got);
+        const int32_t r = ws_kos_net_ops.recv(&plat.net, c->h, c->line + c->used, LINE_MAX - 1 - c->used, &got);
         if (r == WS_E_AGAIN) {
             if (kos_uptime_ms() - c->started < CLIENT_MS) return 0;
             kos_printf("webserver: connection %u timed out\n", c->number);
-            (void)ws_kos_net_ops.close(&net, c->h);
+            (void)ws_kos_net_ops.close(&plat.net, c->h);
             return 1;
         }
         if (r != WS_OK) {
             kos_printf("webserver: connection %u: %s\n", c->number, error_text(r));
-            (void)ws_kos_net_ops.close(&net, c->h);
+            (void)ws_kos_net_ops.close(&plat.net, c->h);
             return 1;
         }
         c->used += got;
@@ -129,7 +152,7 @@ static int serve(client* c) {
         char reply[LINE_MAX + 24];
         const uint32_t n = format_reply(reply, sizeof(reply), c->number, c->line, len);
         const int32_t sent = send_all(c->h, reply, n);
-        (void)ws_kos_net_ops.close(&net, c->h);
+        (void)ws_kos_net_ops.close(&plat.net, c->h);
         if (sent == WS_OK) kos_printf("webserver: connection %u answered (%u bytes in)\n", c->number, len);
         else kos_printf("webserver: connection %u: %s\n", c->number, error_text(sent));
         return 1;
@@ -163,7 +186,7 @@ static int run_listen(int argc, const char* const* argv) {
         address = 0;
     }
     ws_handle listener;
-    const int32_t opened = ws_kos_net_ops.listen(&net, address, (uint16_t)port, MAX_CLIENTS, &listener);
+    const int32_t opened = ws_kos_net_ops.listen(&plat.net, address, (uint16_t)port, MAX_CLIENTS, &listener);
     if (opened != WS_OK) {
         kos_printf("webserver: cannot listen on ");
         print_ip(address);
@@ -185,7 +208,7 @@ static int run_listen(int argc, const char* const* argv) {
         int progress = 0;
         if (accepted < count) {
             ws_handle h;
-            const int32_t r = ws_kos_net_ops.accept(&net, listener, &h, 0, 0);
+            const int32_t r = ws_kos_net_ops.accept(&plat.net, listener, &h, 0, 0);
             if (r == WS_OK) {
                 for (uint32_t k = 0; k < MAX_CLIENTS; ++k) {
                     if (clients[k].h >= 0) continue;
@@ -218,8 +241,8 @@ static int run_listen(int argc, const char* const* argv) {
         else kos_sleep_ms(10);
     }
     for (uint32_t k = 0; k < MAX_CLIENTS; ++k)
-        if (clients[k].h >= 0) (void)ws_kos_net_ops.close(&net, clients[k].h);
-    (void)ws_kos_net_ops.close(&net, listener);
+        if (clients[k].h >= 0) (void)ws_kos_net_ops.close(&plat.net, clients[k].h);
+    (void)ws_kos_net_ops.close(&plat.net, listener);
     kos_printf("webserver: stopped, listener closed (%u answered)\n", finished);
     return status;
 }
@@ -234,7 +257,7 @@ static void expect(int ok, const char* what) {
 static int32_t accept_within(ws_handle listener, ws_handle* out, uint32_t ms) {
     const uint32_t start = kos_uptime_ms();
     for (;;) {
-        const int32_t r = ws_kos_net_ops.accept(&net, listener, out, 0, 0);
+        const int32_t r = ws_kos_net_ops.accept(&plat.net, listener, out, 0, 0);
         if (r != WS_E_AGAIN || kos_uptime_ms() - start >= ms) return r;
         kos_sleep_ms(10);
     }
@@ -243,7 +266,7 @@ static int32_t accept_within(ws_handle listener, ws_handle* out, uint32_t ms) {
 static int32_t recv_within(ws_handle h, char* buf, uint32_t cap, uint32_t* got, uint32_t ms) {
     const uint32_t start = kos_uptime_ms();
     for (;;) {
-        const int32_t r = ws_kos_net_ops.recv(&net, h, buf, cap, got);
+        const int32_t r = ws_kos_net_ops.recv(&plat.net, h, buf, cap, got);
         if (r != WS_E_AGAIN || kos_uptime_ms() - start >= ms) return r;
         kos_sleep_ms(10);
     }
@@ -257,7 +280,7 @@ static int exchange(ws_handle listener, uint16_t port, const char* word) {
     /* One outgoing stream per process: the last one may still be closing */
     int32_t r = WS_E_FULL;
     for (int tries = 0; tries < 50 && r == WS_E_FULL; ++tries) {
-        r = ws_kos_connect(&net, 0x7f000001u, port, &client_end);
+        r = ws_kos_connect(&plat.net, 0x7f000001u, port, &client_end);
         if (r == WS_E_FULL) kos_sleep_ms(20);
     }
     if (r != WS_OK) return 0;
@@ -268,9 +291,9 @@ static int exchange(ws_handle listener, uint16_t port, const char* word) {
     ok = ok && send_all(server_end, "R", 1) == WS_OK;
     ok = ok && recv_within(client_end, buf, sizeof(buf), &got, 3000) == WS_OK && got == 1 && buf[0] == 'R';
     /* The client ends with FIN; the server end reads the end of stream */
-    ok = ok && ws_kos_net_ops.close(&net, client_end) == WS_OK;
+    ok = ok && ws_kos_net_ops.close(&plat.net, client_end) == WS_OK;
     ok = ok && recv_within(server_end, buf, sizeof(buf), &got, 3000) == WS_OK && got == 0;
-    (void)ws_kos_net_ops.close(&net, server_end);
+    (void)ws_kos_net_ops.close(&plat.net, server_end);
     return ok;
 }
 
@@ -282,36 +305,218 @@ static int run_selftest(int argc, const char* const* argv) {
     }
     const uint16_t p = (uint16_t)port;
     ws_handle listener, other, stray;
-    int32_t r = ws_kos_net_ops.listen(&net, 0x7f000001u, p, MAX_CLIENTS, &listener);
+    int32_t r = ws_kos_net_ops.listen(&plat.net, 0x7f000001u, p, MAX_CLIENTS, &listener);
     expect(r == WS_OK, "listen on 127.0.0.1");
     if (r != WS_OK) {
         kos_printf("webserver selftest: %s\n", error_text(r));
         return 1;
     }
-    expect(ws_kos_net_ops.listen(&net, 0x7f000001u, p, MAX_CLIENTS, &other) == WS_E_IN_USE,
+    expect(ws_kos_net_ops.listen(&plat.net, 0x7f000001u, p, MAX_CLIENTS, &other) == WS_E_IN_USE,
            "a second listener is refused while the first is open");
-    expect(ws_kos_connect(&net, 0x0a000202u, p, &stray) == WS_E_DENIED,
+    expect(ws_kos_connect(&plat.net, 0x0a000202u, p, &stray) == WS_E_DENIED,
            "connect outside 127.0.0.1 is refused");
-    expect(ws_kos_connect(&net, 0x7f000001u, (uint16_t)(p == 65535u ? p - 1u : p + 1u), &stray) != WS_OK,
+    expect(ws_kos_connect(&plat.net, 0x7f000001u, (uint16_t)(p == 65535u ? p - 1u : p + 1u), &stray) != WS_OK,
            "connect to a port nobody listens on fails");
     expect(exchange(listener, p, "Q1"), "first exchange, then end of stream");
     expect(exchange(listener, p, "Q2"), "second exchange on the same listener");
     /* No client: the accept stays queued; closing the listener revokes it */
     ws_handle none;
     expect(accept_within(listener, &none, 300) == WS_E_AGAIN, "accept waits while nobody connects");
-    expect(ws_kos_net_ops.close(&net, listener) == WS_OK, "close the listener with an accept queued");
-    expect(ws_kos_connect(&net, 0x7f000001u, p, &stray) != WS_OK, "nothing listens after close");
+    expect(ws_kos_net_ops.close(&plat.net, listener) == WS_OK, "close the listener with an accept queued");
+    expect(ws_kos_connect(&plat.net, 0x7f000001u, p, &stray) != WS_OK, "nothing listens after close");
     /* The worker may still be tearing the old listener down */
     r = WS_E_AGAIN;
     for (int tries = 0; tries < 50 && r != WS_OK; ++tries) {
-        r = ws_kos_net_ops.listen(&net, 0x7f000001u, p, MAX_CLIENTS, &listener);
+        r = ws_kos_net_ops.listen(&plat.net, 0x7f000001u, p, MAX_CLIENTS, &listener);
         if (r != WS_OK) kos_sleep_ms(20);
     }
     expect(r == WS_OK, "rebind the same port");
     expect(r == WS_OK && exchange(listener, p, "Q3"), "exchange after rebind");
-    if (r == WS_OK) (void)ws_kos_net_ops.close(&net, listener);
+    if (r == WS_OK) (void)ws_kos_net_ops.close(&plat.net, listener);
     kos_printf("webserver selftest: %s\n", checks_failed ? "FAIL" : "PASS");
     return checks_failed ? 1 : 0;
+}
+
+
+/* ---- webserver serve: the HTTP service (#617) ----
+ * One connection at a time (concurrency and limits per connection: #618):
+ * the HTTP parser (#616) reads the request, the engine routes it to the
+ * static module (.html/.htm/.css from the content root), and the response
+ * goes back with Connection: close. Files come only through the kernel's
+ * read-only web root (ws_kos_fs). Runs until Ctrl+C. */
+
+static uint64_t clock_ms(void* ctx) { (void)ctx; return kos_uptime_ms(); }
+static int32_t clock_utc(void* ctx, int64_t* out) {
+    (void)ctx;
+    kos_user_utc_info_t utc;
+    if (call3(KOS_SC_TRUSTED_UTC, (uint32_t)(uintptr_t)&utc, sizeof utc, 0) != KOS_SC_OK ||
+        utc.status != KOS_UTC_TRUSTED)
+        return WS_E_ADAPTER;        /* no trusted time: no Date header */
+    *out = (int64_t)utc.unix_seconds;
+    return WS_OK;
+}
+static int32_t entropy_fill(void* ctx, void* buf, uint32_t length) {
+    (void)ctx;
+    uint8_t* b = (uint8_t*)buf;
+    while (length) {
+        const uint32_t n = length < KOS_SC_ENTROPY_MAX ? length : KOS_SC_ENTROPY_MAX;
+        if (call3(KOS_SC_ENTROPY, (uint32_t)(uintptr_t)b, n, 0) != KOS_SC_OK) return WS_E_ADAPTER;
+        b += n;
+        length -= n;
+    }
+    return WS_OK;
+}
+static const ws_clock_ops kos_clock = { clock_ms, clock_utc };
+static const ws_entropy_ops kos_entropy = { entropy_fill };
+
+/* SERVE_IDLE_MS: the pause whenever nothing is ready. Polling without it
+ * keeps this process always runnable, and a kernel service that has used
+ * up its time slice (the network worker busy waiting for a DNS answer)
+ * then gets the CPU only rarely: on one CPU no packet arrives for minutes. */
+enum { SERVE_CONNECTIONS = 2, SERVE_IO = 1024, SERVE_IDLE_MS = 10 };
+static ws_engine engine;
+static ws_static_state static_state;
+static uint8_t arena[SERVE_CONNECTIONS * (WS_BUFFER_DEF + WS_HEADER_BYTES_DEF)];
+static ws_http_parser parser;
+static ws_request request;
+static ws_exchange xchg;   /* the current request's response */
+static char response[WS_HTTP_ERROR_MAX];
+static uint8_t io[SERVE_IO];
+
+static int32_t lan_address(uint32_t* out) {
+    kos_user_net_info_t info = {0};
+    info.size = sizeof(info);
+    if (call3(KOS_SC_NET_INFO, (uint32_t)(uintptr_t)&info, sizeof(info), 0) != KOS_SC_OK || !info.ip)
+        return WS_E_ADDRESS;
+    *out = info.ip;
+    return WS_OK;
+}
+
+/* One request on one connection; returns the status sent (0: none). */
+static uint32_t serve_connection(ws_handle conn, uint64_t* body) {
+    ws_http_limits limits;
+    ws_http_limits_from(&engine.config, &limits);
+    ws_http_begin(&parser, &limits, 0);
+    const uint32_t started = kos_uptime_ms();
+    int32_t r = WS_E_AGAIN;
+    while (r == WS_E_AGAIN) {
+        uint32_t got = 0;
+        const int32_t n = ws_kos_net_ops.recv(&plat.net, conn, io, sizeof io, &got);
+        if (n == WS_E_AGAIN) {
+            if (kos_uptime_ms() - started >= engine.config.header_timeout_ms) r = ws_http_expire(&parser);
+            else kos_sleep_ms(SERVE_IDLE_MS);
+            continue;
+        }
+        if (n != WS_OK) return 0;                       /* the client is gone */
+        if (got == 0) { r = ws_http_end_of_input(&parser); break; }
+        uint32_t used = 0;
+        r = ws_http_feed(&parser, io, got, &used);     /* bytes past the request are dropped */
+    }
+    int64_t utc = 0;
+    const int has_date = clock_utc(0, &utc) == WS_OK;
+    int32_t head;
+    uint32_t status;
+    if (r == WS_OK) r = ws_http_request(&parser, &request);
+    if (r == WS_OK) {
+        ws_exchange_begin(&engine, &request, &xchg);
+        head = ws_http_exchange_head(&xchg, has_date, utc, response, sizeof response);
+        status = xchg.result == WS_OK ? 200u : ws_http_status(xchg.result);
+    } else {
+        status = ws_http_request_status(r);
+        if (!status) return 0;                          /* nothing was asked */
+        head = ws_http_write_error((uint16_t)status, parser.method, has_date, utc, response, sizeof response);
+        xchg.state = WS_X_IDLE;
+    }
+    if (head <= 0 || send_all(conn, response, (uint32_t)head) != WS_OK) {
+        ws_exchange_cancel(&engine, &xchg);
+        return status;
+    }
+    /* the body: exactly the announced length, or the connection ends short */
+    while (xchg.state == WS_X_STREAMING) {
+        uint32_t got = 0;
+        r = ws_exchange_read(&engine, &xchg, io, sizeof io, &got);
+        if (r == WS_E_AGAIN) { kos_sleep_ms(SERVE_IDLE_MS); continue; }
+        if (r != WS_OK || !got) break;
+        if (send_all(conn, (const char*)io, got) != WS_OK) { ws_exchange_cancel(&engine, &xchg); break; }
+        *body += got;
+    }
+    return status;
+}
+
+static int run_serve(int argc, const char* const* argv) {
+    char root[WS_ROOT_MAX + 1] = "";
+    uint32_t scope = WS_EXPOSE_LOOPBACK, port = 8080;
+    for (int i = 2; i < argc; ++i) {
+        if (argv[i][0] == '/' && !root[0]) {
+            uint32_t n = 0;
+            while (argv[i][n] && n < WS_ROOT_MAX) { root[n] = argv[i][n]; ++n; }
+            if (argv[i][n]) { kos_printf("webserver: the content root is too long\n"); return 1; }
+            root[n] = 0;
+        } else if (eq(argv[i], "loopback") || eq(argv[i], "lan") || eq(argv[i], "all")) {
+            scope = eq(argv[i], "lan") ? WS_EXPOSE_LAN : eq(argv[i], "all") ? WS_EXPOSE_ALL : WS_EXPOSE_LOOPBACK;
+        } else if (!parse_u32(argv[i], 65535u, &port) || !port) {
+            kos_printf("Usage: webserver serve [ROOT] [loopback|lan|all] [PORT]\n");
+            return 1;
+        }
+    }
+    kos_user_process_info_t me;
+    if (call3(KOS_SC_PROCESS_INFO, (uint32_t)(uintptr_t)&me, sizeof me, 0) != KOS_SC_OK) return 1;
+    if (!root[0]) snprintf(root, sizeof root, "/home/users/%u/www", me.uid);
+    uint32_t address = WS_LOOPBACK_ADDR;
+    if (scope == WS_EXPOSE_LAN && lan_address(&address) != WS_OK) {
+        kos_printf("webserver: no IPv4 address on the network interface\n");
+        return 1;
+    }
+    if (scope == WS_EXPOSE_ALL) address = 0;
+    static char text[512];
+    snprintf(text, sizeof text,
+             "format = kos-webserver 1\nroot = %s\nlisten = %u.%u.%u.%u\nexpose = %s\n"
+             "http = on\nhttp_port = %u\nprivileged_ports = %s\nmax_connections = %u\n",
+             root, address >> 24, (address >> 16) & 255u, (address >> 8) & 255u, address & 255u,
+             scope == WS_EXPOSE_LAN ? "lan" : scope == WS_EXPOSE_ALL ? "all" : "loopback",
+             port, port < 1024 ? "allow" : "deny", (unsigned)SERVE_CONNECTIONS);
+    const ws_platform platform = { WS_PLATFORM_ABI, &plat, &ws_kos_net_ops, &ws_kos_fs_ops,
+                                   &kos_clock, &kos_entropy, 0, 0, 0, arena, sizeof arena };
+    ws_handler handler;
+    ws_static_handler(&handler, &static_state);
+    ws_diag diag = { 0, 0, 0 };
+    int32_t r = ws_engine_init(&engine, &platform);
+    if (r == WS_OK) r = ws_engine_register_handler(&engine, &handler);
+    if (r == WS_OK) r = ws_engine_load_text(&engine, text, strlen(text), &diag);
+    if (r != WS_OK) {
+        kos_printf("webserver: configuration refused: %s (%s)\n", ws_result_name(r), ws_field_name(diag.field));
+        return 1;
+    }
+    r = ws_engine_start(&engine);
+    if (r != WS_OK) {
+        kos_printf("webserver: cannot serve %s: %s (%s)\n", root,
+                   r == WS_E_NOT_FOUND ? "no such folder" : r == WS_E_FORBIDDEN ? "that folder may not be published" :
+                   error_text(r), ws_field_name(engine.last_field));
+        return 1;
+    }
+    kos_printf("webserver: serving %s on http://", root);
+    print_ip(address);
+    kos_printf(":%u/ (%s), read only; Ctrl+C stops\n", port,
+               scope == WS_EXPOSE_LAN ? "lan" : scope == WS_EXPOSE_ALL ? "all" : "loopback");
+    if (scope != WS_EXPOSE_LOOPBACK)
+        kos_printf("webserver: warning: this site is reachable from the local network\n");
+    for (uint32_t number = 1;; ) {
+        ws_handle conn;
+        uint32_t peer = 0;
+        uint16_t peer_port = 0;
+        r = ws_kos_net_ops.accept(&plat.net, engine.http_listener, &conn, &peer, &peer_port);
+        if (r == WS_E_AGAIN) { kos_sleep_ms(SERVE_IDLE_MS); continue; }
+        if (r != WS_OK) {
+            kos_printf("webserver: listener stopped: %s\n", error_text(r));
+            break;
+        }
+        uint64_t body = 0;
+        const uint32_t status = serve_connection(conn, &body);
+        (void)ws_kos_net_ops.close(&plat.net, conn);
+        if (status) kos_printf("webserver: request %u: %u, %u body bytes\n", number++, status, (uint32_t)body);
+    }
+    ws_engine_stop(&engine);
+    return 1;
 }
 
 int main(void) {
@@ -322,11 +527,15 @@ int main(void) {
         argv[i] = (const char*)kos_argv(i);
         if (!argv[i]) return 1;
     }
-    ws_kos_net_init(&net, &kos_sys);
+    ws_kos_net_init(&plat.net, &kos_sys);
+    ws_kos_fs_init(&plat.fs, &kos_fs_sys);
     if (argc >= 2 && eq(argv[1], "listen")) return run_listen(argc, argv);
     if (argc >= 2 && eq(argv[1], "selftest")) return run_selftest(argc, argv);
-    kos_printf("Usage: webserver listen [loopback|lan|all] [PORT] [COUNT 1-4]\n"
+    if (argc >= 2 && eq(argv[1], "serve")) return run_serve(argc, argv);
+    kos_printf("Usage: webserver serve [ROOT] [loopback|lan|all] [PORT]\n"
+               "       webserver listen [loopback|lan|all] [PORT] [COUNT 1-4]\n"
                "       webserver selftest [PORT]\n"
-               "Reference listener of the web server (#615); the HTTP service comes next.\n");
+               "serve publishes ROOT (default /home/users/<uid>/www) read only:\n"
+               ".html, .htm and .css, over HTTP/1.1, until Ctrl+C.\n");
     return argc >= 2 && (eq(argv[1], "--help") || eq(argv[1], "-h")) ? 0 : 1;
 }

@@ -472,5 +472,8 @@ its window or panel is open; captured output keeps the normal limit. See
 image and name, and is built where the portcheck profile is. After
 verification it gets the kernel's TcpWebServer TCP grant, from any user:
 127.0.0.1 for everyone, the LAN address, 0.0.0.0 and ports 80/443 for root
-only. `listen` and `selftest` in the foreground have no time limit and stop
-with Ctrl+C. See [tcp-server-listen](tcp-server-listen.md).
+only. `serve` publishes a read-only site: .html, .htm and .css from a folder
+in the caller's home or /srv, through the kernel's web root calls
+([webserver-static](webserver-static.md)). `serve`, `listen` and `selftest`
+in the foreground have no time limit and stop with Ctrl+C. See
+[tcp-server-listen](tcp-server-listen.md).

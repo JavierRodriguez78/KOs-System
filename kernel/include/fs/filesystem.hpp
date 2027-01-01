@@ -29,6 +29,7 @@ namespace kos {
             uint8_t attr;
             bool isDir;
             bool hasLongName;
+            uint32_t firstCluster;  // identity of the entry's data (0: none or unknown)
         };
         using DirEnumCallbackV2 = bool (*)(const DirEntryV2*, void*);
 

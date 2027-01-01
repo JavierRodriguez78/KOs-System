@@ -1372,8 +1372,13 @@ endforeach()
 if(KOS_USER_PORTCHECK)
     # webserver (#615): the TcpWebServer role's verified image, on the
     # engine's KOs socket adapter; only where the kernel has that listener
+    # The engine (config, router, exchange, HTTP, static module) and its
+    # KOs adapters: sockets (#615) and the read-only web root (#617)
+    file(GLOB KOS_WEBSERVER_ENGINE_SOURCES CONFIGURE_DEPENDS "${KOS_ROOT_DIR}/user/webserver/*.c")
     add_library(webserver_isolated OBJECT ${KOS_ROOT_DIR}/user/webserver.c
-        ${KOS_ROOT_DIR}/user/webserver/platform/ws_kos_net.c)
+        ${KOS_WEBSERVER_ENGINE_SOURCES}
+        ${KOS_ROOT_DIR}/user/webserver/platform/ws_kos_net.c
+        ${KOS_ROOT_DIR}/user/webserver/platform/ws_kos_fs.c)
     target_include_directories(webserver_isolated PRIVATE ${KOS_INCLUDE_DIR})
     target_compile_options(webserver_isolated PRIVATE ${KOS_GFX_DEMO_CFLAGS} -std=gnu11 -Wall -Wextra -Werror)
     target_compile_definitions(webserver_isolated PRIVATE main=kos_demo_main)
@@ -1788,6 +1793,12 @@ add_custom_target(webserver_tests
             ${KOS_ROOT_DIR}/tests/webserver/test_ws_kos_net.c ${KOS_ROOT_DIR}/user/webserver/platform/ws_kos_net.c
             -o ${CMAKE_BINARY_DIR}/webserver_kos_net_test
     COMMAND ${CMAKE_BINARY_DIR}/webserver_kos_net_test
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ci_compile.py" cc -std=c11 -O1 -g -Wall -Wextra -Werror
+            -fsanitize=address,undefined -fno-sanitize-recover=all -I${KOS_INCLUDE_DIR} -I${KOS_ROOT_DIR}/user/webserver
+            ${KOS_ROOT_DIR}/tests/webserver/test_ws_kos_fs.c ${KOS_ROOT_DIR}/user/webserver/platform/ws_kos_fs.c
+            ${KOS_ROOT_DIR}/user/webserver/platform/ws_kos_net.c ${KOS_WEBSERVER_SOURCES}
+            -o ${CMAKE_BINARY_DIR}/webserver_kos_fs_test
+    COMMAND ${CMAKE_BINARY_DIR}/webserver_kos_fs_test
     # HTTP/1.1 parser and responses (#616), fuzz with a fixed seed
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ci_compile.py" cc -std=c11 -O1 -g -Wall -Wextra -Werror
             -fsanitize=address,undefined -fno-sanitize-recover=all -I${KOS_ROOT_DIR}/user/webserver
@@ -2587,6 +2598,14 @@ if(KOS_USER_PORTCHECK)
                 "${KOS_ROOT_DIR}/../tools/tests/tcp_server_policy_test.cpp" -o "${CMAKE_CURRENT_BINARY_DIR}/tcp-server-policy-test"
         COMMAND "${CMAKE_CURRENT_BINARY_DIR}/tcp-server-policy-test"
         COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/webserver_listen_qemu_test.py" "${ISO_OUT}" "${KOS_SEED}"
+        DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+    # The read-only static site (#617): root rules on the host, then the
+    # site byte for byte, every refused path and 0 disk changes in QEMU
+    add_custom_target(webserver-static-test
+        COMMAND ${KOS_HOST_COMPILE} "${CMAKE_CXX_COMPILER}" -std=c++17 -Wall -Wextra -Werror -I "${KOS_INCLUDE_DIR}"
+                "${KOS_ROOT_DIR}/../tools/tests/web_root_policy_test.cpp" -o "${CMAKE_CURRENT_BINARY_DIR}/web-root-policy-test"
+        COMMAND "${CMAKE_CURRENT_BINARY_DIR}/web-root-policy-test"
+        COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/webserver_static_qemu_test.py" "${ISO_OUT}" "${KOS_SEED}"
         DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 elseif(KOS_USER_NET_WEB)
     add_custom_target(ring3-net-web-test

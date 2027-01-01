@@ -94,8 +94,9 @@ a fake kernel.
 
 ## The reference server
 
-`webserver` is, for now, the reference server of this listener. The HTTP
-service grows from it (#616–#618, #622):
+`webserver listen` and `selftest` test this listener. `webserver serve`
+is the read-only HTTP service built on it ([webserver-static](webserver-static.md),
+#617); #618 and #622 continue it:
 
     webserver listen [loopback|lan|all] [PORT] [COUNT]
     webserver selftest [PORT]

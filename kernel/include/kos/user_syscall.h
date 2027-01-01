@@ -48,6 +48,13 @@
 #define KOS_SC_OPEN_READ        0
 #define KOS_SC_OPEN_APPEND      1
 #define KOS_SC_OPEN_DIRECTORY   2
+/* Web server role only (#617, kernel/docs/webserver-static.md): a read-only
+   content root (absolute path: a folder inside the caller's home or /srv),
+   then files relative to it: FILE_OPEN(rel, OPEN_WEB_FILE, root handle).
+   Names must match exactly (no 8.3 alias, no other case), .html/.htm/.css
+   only, nothing hidden; FILE_READ_AT fails (E_IO) once the file changed. */
+#define KOS_SC_OPEN_WEB_ROOT    3
+#define KOS_SC_OPEN_WEB_FILE    4
 #define KOS_SC_IO_BYTES       256
 #define KOS_SC_HANDLE_LIMIT     8
 #define KOS_SC_PATH_CAPACITY  512

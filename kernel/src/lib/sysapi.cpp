@@ -1320,7 +1320,8 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     const bool webserver = system_bin &&
         system_bin->capability == kos::lib::system_bin::Capability::TcpServer;
     const bool webserver_serving = webserver && foreground && !out && !capacity && argc >= 2 &&
-        (kos::lib::String::strcmp(argv[1], "listen") == 0 || kos::lib::String::strcmp(argv[1], "selftest") == 0);
+        (kos::lib::String::strcmp(argv[1], "listen") == 0 || kos::lib::String::strcmp(argv[1], "selftest") == 0 ||
+         kos::lib::String::strcmp(argv[1], "serve") == 0);
     // The offline browser uses the ordinary per-process graphics ABI.
     // Its manifest grants no file, network, terminal input or other role.
     const bool browser = system_bin && system_bin->image == kos::lib::system_bin::Image::Browser;
