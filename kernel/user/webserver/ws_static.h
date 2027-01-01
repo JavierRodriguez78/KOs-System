@@ -1,8 +1,10 @@
 /* The static HTML/CSS handler, the first module of the handler contract
  * (#628). It maps the routed path to a file below the content root through
  * the read-only root handle, labels .html/.htm as HTML and .css as CSS, and
- * streams the file in bounded reads. #617 hardens it (decoding, UTF-8,
- * concurrent changes and the full set of refused paths). */
+ * streams the file in bounded reads. On KOs the file adapter opens files
+ * through the kernel's read-only web root (#617): exact names, served
+ * types only, and reads that fail once the file changed
+ * (kernel/docs/webserver-static.md). */
 #ifndef KOS_WS_STATIC_H
 #define KOS_WS_STATIC_H
 

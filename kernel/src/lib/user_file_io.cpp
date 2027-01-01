@@ -1,5 +1,6 @@
 #include <lib/user_file_io.hpp>
 #include <lib/user_elf.hpp>
+#include <lib/web_root_policy.hpp>
 #include <arch/x86/hardware/cpu/smp.hpp>
 #include <kos/user_syscall.h>
 #include <fs/filesystem.hpp>
@@ -17,6 +18,8 @@ constexpr uint32_t kMaxAppendFile = 64 * 1024;
 struct Handle {
     uint32_t id, mode, position;
     char path[KOS_SC_PATH_CAPACITY];
+    // OPEN_WEB_FILE: the entry checked at open; every read checks it again
+    uint32_t web_first, web_size;
 };
 struct Table { Handle slots[KOS_SC_HANDLE_LIMIT]; };
 
@@ -122,10 +125,90 @@ int32_t StatLeaf(fs::Filesystem& disk, const char* path, Search& found) {
     return status < 0 ? KOS_SC_E_NOT_FOUND : KOS_SC_OK;
 }
 
+// Web content (#617): walk an absolute path one component at a time with
+// exact names (web_root_policy.hpp). Every component must be the single
+// entry FAT's resolver would also take, and usable; the last one a
+// directory or a regular file as wanted. So the file later read by path is
+// the entry checked here, and an 8.3 alias, another letter case, a hidden
+// or system entry, or an ambiguous name never is.
+struct WebEntry {
+    uint32_t first, size;
+    bool directory;
+};
+int32_t WebWalk(fs::Filesystem& disk, const char* path, bool want_directory, WebEntry& out) {
+    char parent[KOS_SC_PATH_CAPACITY];
+    parent[0] = '/';
+    parent[1] = 0;
+    uint32_t plen = 1, components = 0;
+    for (const char* p = path; *p;) {
+        if (*p == '/') { ++p; continue; }
+        const char* part = p;
+        while (*p && *p != '/') ++p;
+        const auto len = uint32_t(p - part);
+        bool last = true;
+        for (const char* q = p; *q; ++q) if (*q != '/') { last = false; break; }
+        struct Match {
+            const char* part;
+            uint32_t len, loose;
+            bool exact;
+            uint8_t attr;
+            WebEntry entry;
+        } m{part, len, 0, false, 0, {}};
+        const auto listed = disk.EnumDirV2(parent, [](const fs::DirEntryV2* e, void* raw) {
+            auto& m = *static_cast<Match*>(raw);
+            const web_root::Entry entry{reinterpret_cast<const char*>(e->name),
+                                        reinterpret_cast<const char*>(e->shortName), e->hasLongName};
+            if (!web_root::LooseMatch(entry, m.part, m.len)) return true;
+            ++m.loose;
+            if (web_root::ExactMatch(entry, m.part, m.len)) {
+                m.exact = true;
+                m.attr = e->attr;
+                m.entry = {e->firstCluster, e->size, e->isDir};
+            }
+            return true;
+        }, &m);
+        if (listed < 0 || !m.loose) return KOS_SC_E_NOT_FOUND;
+        // Another spelling of a different name (alias, case): not this file
+        if (!m.exact) return KOS_SC_E_NOT_FOUND;
+        if (m.loose != 1) return KOS_SC_E_ACCESS;           // ambiguous
+        if (!web_root::EntryUsable(m.attr, last ? want_directory : true))
+            return (m.attr & web_root::RefusedAttributes) ? KOS_SC_E_ACCESS
+                 : (last && !want_directory) ? KOS_SC_E_IS_DIR : KOS_SC_E_NOT_FOUND;
+        if (plen + (plen > 1) + len >= sizeof(parent)) return KOS_SC_E_TOO_LONG;
+        if (plen > 1) parent[plen++] = '/';
+        for (uint32_t i = 0; i < len; ++i) parent[plen++] = part[i];
+        parent[plen] = 0;
+        out = m.entry;
+        ++components;
+    }
+    return components ? KOS_SC_OK : KOS_SC_E_ACCESS;
+}
+
 int32_t Operate(fs::Filesystem& disk, void* opaque) {
     if (!disk.SupportsUserFileIo()) return KOS_SC_E_UNSUPPORTED;
     auto& io = *static_cast<Io*>(opaque);
     const auto& h = io.handle;
+    if (h.mode == KOS_SC_OPEN_WEB_ROOT || h.mode == KOS_SC_OPEN_WEB_FILE) {
+        const bool root = h.mode == KOS_SC_OPEN_WEB_ROOT;
+        WebEntry entry{};
+        const auto walked = WebWalk(disk, h.path, root, entry);
+        if (io.op == KOS_SC_FILE_OPEN) {
+            if (walked < 0) return walked;
+            io.handle.web_first = entry.first;
+            io.handle.web_size = entry.size;
+            return KOS_SC_OK;
+        }
+        if (!io.read_at || root) return KOS_SC_E_HANDLE;
+        // Same entry, same size, or a predictable failure: never bytes of
+        // another file or a file that is being rewritten
+        if (walked < 0 || entry.first != h.web_first || entry.size != h.web_size) return KOS_SC_E_IO;
+        auto& at = *io.read_at;
+        uint32_t size = 0;
+        const auto r = disk.ReadAt(h.path, at.offset, io.bytes, at.len, &size);
+        if (r < 0 || uint32_t(r) > at.len || size != h.web_size) return KOS_SC_E_IO;
+        at.file_size = size;
+        return r;
+    }
     if (h.mode == KOS_SC_OPEN_DIRECTORY) {
         if (io.op == KOS_SC_FILE_OPEN)
             return disk.DirExists(h.path) ? KOS_SC_OK : KOS_SC_E_NOT_FOUND;
@@ -357,6 +440,75 @@ static int32_t MutateUserFile(process::Scheduler& scheduler, bool rename, uint32
     }, &req, result) ? result : KOS_SC_E_AGAIN;
 }
 
+// Stores a new handle in the task's table (allocated on first use).
+static int32_t StoreHandle(process::Thread& task, Table*& table, Handle& candidate) {
+    if (!table) {
+        table = static_cast<Table*>(memory::Heap::Alloc(sizeof(Table)));
+        if (!table) return KOS_SC_E_CAPACITY;
+        for (auto& h : table->slots) h = {};
+        task.user_file_table = table;
+    }
+    for (auto& slot : table->slots) if (!slot.id) {
+        candidate.id = AllocateId();
+        if (!candidate.id) return KOS_SC_E_CAPACITY;
+        slot = candidate;
+        return int32_t(slot.id);
+    }
+    return KOS_SC_E_CAPACITY;
+}
+
+// OPEN_WEB_ROOT: a = absolute path, c = 0. OPEN_WEB_FILE: a = path relative
+// to the root, c = the root's handle. Only the web server role.
+static int32_t OpenWebContent(process::Scheduler& scheduler, process::Thread& task, Table*& table,
+                              uint32_t a, uint32_t mode, uint32_t c) {
+#ifdef KOS_USER_TCP_SERVER
+    if (scheduler.GetUserNetworkGrant(KOS_SC_TCP_LISTEN_IPV4).peer !=
+        process::UserProcessContext::TcpWebServer) return KOS_SC_E_ACCESS;
+#else
+    (void)scheduler; (void)task; (void)table; (void)a; (void)mode; (void)c;
+    return KOS_SC_E_ACCESS;
+#endif
+#ifdef KOS_USER_TCP_SERVER
+    char raw[KOS_SC_PATH_CAPACITY];
+    uint32_t len = 0;
+    const auto copied = uaccess::CopyStringFromUser(raw, sizeof(raw), a, len);
+    if (copied == uaccess::Result::Unterminated) return KOS_SC_E_TOO_LONG;
+    if (copied != uaccess::Result::Ok) return KOS_SC_E_ADDRESS;
+    kos_user_process_info_t info{};
+    if (!scheduler.GetCurrentUserProcessInfo(info)) return KOS_SC_E_CONTEXT;
+    Handle candidate{};
+    candidate.mode = mode;
+    if (mode == KOS_SC_OPEN_WEB_ROOT) {
+        // Written canonically already: absolute, no ".", "..", "//" or a
+        // trailing '/', inside the caller's home or /srv
+        if (c || !len || len >= sizeof(candidate.path) || !web_root::RootAllowed(raw, info.uid))
+            return c || !len ? KOS_SC_E_ARGUMENT : KOS_SC_E_ACCESS;
+        for (uint32_t i = 0; i <= len; ++i) candidate.path[i] = raw[i];
+    } else {
+        const Handle* root = nullptr;
+        if (table)
+            for (const auto& slot : table->slots)
+                if (slot.id && slot.id == c && slot.mode == KOS_SC_OPEN_WEB_ROOT) root = &slot;
+        if (!root) return KOS_SC_E_HANDLE;
+        if (!web_root::RelativeOk(raw, len)) return KOS_SC_E_ACCESS;
+        uint32_t n = 0;
+        while (root->path[n]) { candidate.path[n] = root->path[n]; ++n; }
+        if (n + 1 + len >= sizeof(candidate.path)) return KOS_SC_E_TOO_LONG;
+        candidate.path[n++] = '/';
+        for (uint32_t i = 0; i <= len; ++i) candidate.path[n + i] = raw[i];
+    }
+    if (table) {
+        bool free = false;
+        for (const auto& h : table->slots) if (!h.id) free = true;
+        if (!free) return KOS_SC_E_CAPACITY;
+    }
+    Io open{KOS_SC_FILE_OPEN, candidate};
+    const auto status = Run(open);
+    if (status < 0) return status;
+    return StoreHandle(task, table, candidate);
+#endif
+}
+
 int32_t DispatchUserFileIo(uint32_t op, uint32_t a, uint32_t b, uint32_t c) {
     // Current ATA/FAT services are CPU0-only. Do not migrate a CPL3 frame
     // mid-syscall; the launcher pins the file-enabled pilot to CPU0.
@@ -368,6 +520,8 @@ int32_t DispatchUserFileIo(uint32_t op, uint32_t a, uint32_t b, uint32_t c) {
     if (op == KOS_SC_FILE_RENAME || op == KOS_SC_FILE_REMOVE)
         return MutateUserFile(scheduler, op == KOS_SC_FILE_RENAME, a, b, c);
     auto* table = static_cast<Table*>(task->user_file_table);
+    if (op == KOS_SC_FILE_OPEN && (b == KOS_SC_OPEN_WEB_ROOT || b == KOS_SC_OPEN_WEB_FILE))
+        return OpenWebContent(scheduler, *task, table, a, b, c);
     if (op == KOS_SC_FILE_OPEN) {
         if (b > KOS_SC_OPEN_DIRECTORY || c) return KOS_SC_E_ARGUMENT;
         char raw[KOS_SC_PATH_CAPACITY];
@@ -439,7 +593,7 @@ int32_t DispatchUserFileIo(uint32_t op, uint32_t a, uint32_t b, uint32_t c) {
     if (op == KOS_SC_FILE_READ_AT) {
         static_assert(sizeof(kos_user_read_at_t) == KOS_SC_READ_AT_SIZE);
         static_assert(KOS_SC_READ_AT_BYTES <= uaccess::kMaxCopy);
-        if (h->mode != KOS_SC_OPEN_READ) return KOS_SC_E_HANDLE;
+        if (h->mode != KOS_SC_OPEN_READ && h->mode != KOS_SC_OPEN_WEB_FILE) return KOS_SC_E_HANDLE;
         kos_user_read_at_t req{};
         if (c != sizeof(req)) return KOS_SC_E_ARGUMENT;
         if (uaccess::CopyFromUser(&req, sizeof(req), b, sizeof(req)) != uaccess::Result::Ok ||

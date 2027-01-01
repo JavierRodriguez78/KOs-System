@@ -1057,6 +1057,7 @@ int32_t FAT32::WalkDirectory(uint32_t dir, EntryVisitor visit, void* context) {
                 entry.size = ReadLe32(e + 28);
                 const uint32_t first = ((uint32_t(e[20]) | (uint32_t(e[21]) << 8)) << 16) |
                                        (uint32_t(e[26]) | (uint32_t(e[27]) << 8));
+                entry.firstCluster = first & 0x0fffffffu;
                 ++count;
                 if (!visit(entry, {first & 0x0fffffffu, lba+s, uint16_t(i),
                                    uint16_t(e[22] | (uint16_t(e[23]) << 8)),
