@@ -633,7 +633,13 @@ type/primary bus, duplicate BDF/secondary bus, backward numbering,
 subordinate ranges protruding from their parent, and overlapping unrelated
 bus ranges. It checks every upstream forwarding window, command memory
 enable, overflow, the i386 4 GiB limit and contradictory enabled windows
-on non-path bridges. No inference is made from disabled windows, subtractive
+on non-path bridges, including every bridge for a root-bus requester.
+If the requested interval also intersects the opposite (prefetch or
+non-prefetch) memory window on a path bridge, coverage is refused rather
+than inferring decode precedence. The same check applies to BAR0-page
+diagnostics and whole BAR/root translation; root-unverified is never
+reported as a successful translation through conflicting active windows.
+No inference is made from disabled windows, subtractive
 decode, legacy VGA forwarding, unknown roots, missing ancestors or an
 inconsistent snapshot. Neither a route through bus 0 nor a covered interval
 is a proof of CPU address translation, device ownership, BAR size,
