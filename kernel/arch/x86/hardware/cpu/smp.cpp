@@ -449,7 +449,7 @@ bool start_ap(uint32_t cpu) {
     for (int t = 0; t < 80 && !c.online; ++t) wait_ticks(1);
     if (!c.online) {
         c.idle = nullptr;
-        ThreadFactory::DestroyThread(idle);
+        delete idle;
         return false;
     }
     if (g_thread_manager)
