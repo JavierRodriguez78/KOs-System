@@ -35,6 +35,13 @@ namespace kos::process {
                 return op == KOS_SC_DNS_START || op == KOS_SC_DNS_TAKE || op == KOS_SC_DNS_CLOSE ||
                     op == KOS_SC_TCP_CONNECT_IPV4 || op == KOS_SC_TCP_POLL || op == KOS_SC_TCP_READ ||
                     op == KOS_SC_TCP_WRITE || op == KOS_SC_TCP_CANCEL || op == KOS_SC_TCP_CLOSE;
+            // The web server (#615): listen, accept and its streams, plus a
+            // loopback connect to its own listener (OpenServerConnect); the
+            // kernel checks the address, port and user of each listen
+            if (peer == UserProcessContext::TcpWebServer)
+                return op == KOS_SC_TCP_LISTEN_IPV4 || op == KOS_SC_TCP_ACCEPT ||
+                    op == KOS_SC_TCP_CONNECT_IPV4 || op == KOS_SC_TCP_POLL || op == KOS_SC_TCP_READ ||
+                    op == KOS_SC_TCP_WRITE || op == KOS_SC_TCP_CANCEL || op == KOS_SC_TCP_CLOSE;
             if (peer != UserProcessContext::TcpPortcheck) return false;
             return op == KOS_SC_TCP_CONNECT_IPV4 || op == KOS_SC_TCP_POLL ||
                 op == KOS_SC_TCP_READ || op == KOS_SC_TCP_CANCEL || op == KOS_SC_TCP_CLOSE;
@@ -90,7 +97,7 @@ namespace kos::process {
             ((profile == UserTcpProfile::LocalApplication || profile == UserTcpProfile::PrivateServerApplication ||
             profile == UserTcpProfile::PrivateClientApplication || profile == UserTcpProfile::PrivateCombinedApplication ||
             (profile == UserTcpProfile::PortcheckApplication && peer != UserProcessContext::TcpIpinfo &&
-             peer != UserProcessContext::TcpBrowser)) && uid != 0) ||
+             peer != UserProcessContext::TcpBrowser && peer != UserProcessContext::TcpWebServer)) && uid != 0) ||
             !AllowsUserNetworkOp(op, dns, profile, peer)) return {};
         return {task_id | kIsolatedPidBit, uid, peer};
     }

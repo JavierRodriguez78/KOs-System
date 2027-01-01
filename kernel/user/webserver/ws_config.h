@@ -18,10 +18,12 @@
 #ifndef KOS_WS_CONFIG_H
 #define KOS_WS_CONFIG_H
 
+/* A KOs program includes the kernel's lib/libc/stdint.h first (it comes
+ * with kos/user_syscall.h), which also gives size_t */
 #ifndef LIBC__STDINT_H
 #include <stdint.h>
-#endif
 #include <stddef.h>
+#endif
 
 #define WS_CONFIG_FORMAT_NAME "kos-webserver"
 #define WS_CONFIG_VERSION 1u
@@ -69,7 +71,10 @@ enum ws_result {
     WS_E_FORBIDDEN = -23,   /* type not served or path refused (403) */
     WS_E_METHOD = -24,      /* method not allowed (405) */
     WS_E_CANCELLED = -25,   /* exchange cancelled */
-    WS_E_TIMEOUT = -26      /* deadline passed */
+    WS_E_TIMEOUT = -26,     /* deadline passed */
+    WS_E_IN_USE = -27,      /* net: that address and port already listen */
+    WS_E_DENIED = -28,      /* net: the system refused (role, scope, port or user) */
+    WS_E_IO = -29           /* net: connection failed, reset or lost its interface */
 };
 
 enum ws_expose { WS_EXPOSE_LOOPBACK = 0, WS_EXPOSE_LAN = 1, WS_EXPOSE_ALL = 2 };

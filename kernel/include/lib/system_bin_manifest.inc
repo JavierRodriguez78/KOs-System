@@ -55,3 +55,4 @@ KOS_SYSTEM_BIN("su", "/bin/su.uelf", "", "", 1, SessionControl, Su, AlwaysEnable
 KOS_SYSTEM_BIN("logout", "/bin/logout.uelf", "", "", 1, SessionControl, Logout, AlwaysEnabled)
 KOS_SYSTEM_BIN("ls", "/bin/ls.uelf", "dir", "", 1, DirectoryRead, Ls, AlwaysEnabled)
 KOS_SYSTEM_BIN("logs", "/bin/logs.uelf", "", "", 1, LogRead, Logs, AlwaysEnabled)
+KOS_SYSTEM_BIN("webserver", "/bin/webserver.uelf", "", "", 1, TcpServer, Webserver, PortcheckEnabled)

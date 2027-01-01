@@ -6,36 +6,48 @@ namespace kos::net {
 // require external serialization. Only copied bytes, never user pointers or
 // PCB addresses, cross this boundary. A worker must release the lock while
 // servicing a Job and acknowledge Abort only after disposing of its PCB.
-class UserTcpMailbox {
+enum class UserTcpOp : uint8_t { Connect, Read, Write, Close, Abort, Listen, Accept };
+inline constexpr unsigned UserTcpMaxBytes = 512;
+struct UserTcpCommand {
+    UserTcpOp op{};
+    uint32_t ipv4{};
+    uint16_t port{}, count{}, timeout_ms{};
+    // Set only by the kernel's ipinfo launcher (tcp_ipv4::WhoisExchange):
+    // a Connect checked against the WHOIS policy. Syscalls never set it.
+    bool kernel_whois{};
+    // Set only for the ipinfo applet's RDAP (OpenMailboxIpinfo), after
+    // the kernel checked the server against its launcher's choice
+    bool ipinfo_rdap{};
+    // Set only for KOs Browser's streams (OpenMailboxBrowser): the
+    // BrowserEndpoint policy, ports 80 and 443 of public addresses
+    bool browser{};
+    // Listen only: 0.0.0.0 (every interface) is a valid address here
+    bool any_address{};
+    uint8_t bytes[UserTcpMaxBytes]{};
+};
+struct UserTcpJob {
+    unsigned slot{};
+    uint32_t handle{}, ticket{};
+    UserTcpCommand command{};
+};
+struct UserTcpReply {
+    int32_t result{};
+    uint16_t count{};
+    uint8_t bytes[UserTcpMaxBytes]{};
+};
+
+// Streams: physical stream slots shared by outgoing and accepted streams.
+// The listener has a separate, single slot after them.
+template <unsigned Streams>
+class BasicUserTcpMailbox {
 public:
-    static constexpr unsigned StreamSlots = 2, Slots = StreamSlots + 1, MaxBytes = 512;
+    static_assert(Streams >= 1, "at least one stream slot");
+    static constexpr unsigned StreamSlots = Streams, Slots = StreamSlots + 1, MaxBytes = UserTcpMaxBytes;
     static constexpr uint16_t MinReadTimeoutMs = 100, MaxReadTimeoutMs = 5000;
-    enum class Op : uint8_t { Connect, Read, Write, Close, Abort, Listen, Accept };
-    struct Command {
-        Op op{};
-        uint32_t ipv4{};
-        uint16_t port{}, count{}, timeout_ms{};
-        // Set only by the kernel's ipinfo launcher (tcp_ipv4::WhoisExchange):
-        // a Connect checked against the WHOIS policy. Syscalls never set it.
-        bool kernel_whois{};
-        // Set only for the ipinfo applet's RDAP (OpenMailboxIpinfo), after
-        // the kernel checked the server against its launcher's choice
-        bool ipinfo_rdap{};
-        // Set only for KOs Browser's streams (OpenMailboxBrowser): the
-        // BrowserEndpoint policy, ports 80 and 443 of public addresses
-        bool browser{};
-        uint8_t bytes[MaxBytes]{};
-    };
-    struct Job {
-        unsigned slot{};
-        uint32_t handle{}, ticket{};
-        Command command{};
-    };
-    struct Reply {
-        int32_t result{};
-        uint16_t count{};
-        uint8_t bytes[MaxBytes]{};
-    };
+    using Op = UserTcpOp;
+    using Command = UserTcpCommand;
+    using Job = UserTcpJob;
+    using Reply = UserTcpReply;
 
     enum class ListenerOpen { Open, Busy, Draining, Capacity, Invalid };
     struct ListenerResult {
@@ -54,16 +66,27 @@ public:
     }
 
     // Owner is a nonzero process-instance ID from the kernel. Outgoing
-    // connect remains one per owner; accepted streams share the same two
-    // physical stream slots. The listener has a separate, single slot.
+    // connect remains one per owner; accepted streams share the same
+    // physical stream slots and do not count as that owner's connect.
     uint32_t open(uint32_t owner, const Command& command, uint32_t uid = 0xffffffffu) {
         if (command.op == Op::Listen) return open_listener(owner, command, uid).handle;
         if (!owner || command.op != Op::Connect || !valid(command) || !can_issue()) return 0;
         for (unsigned i = 0; i < StreamSlots; ++i)
-            if (entries_[i].owner == owner) return 0;
+            if (entries_[i].owner == owner && entries_[i].outgoing) return 0;
         for (unsigned i = 0; i < StreamSlots; ++i)
-            if (entries_[i].state == State::Free) return start(entries_[i], owner, command, uid);
+            if (entries_[i].state == State::Free) {
+                entries_[i].outgoing = true;
+                return start(entries_[i], owner, command, uid);
+            }
         return 0;
+    }
+
+    // Stream slots in use, or reserved for an unread accept result
+    unsigned owner_streams(uint32_t owner) const {
+        unsigned count = 0;
+        for (unsigned i = 0; i < StreamSlots; ++i)
+            if (owner && entries_[i].owner == owner && entries_[i].state != State::Free) ++count;
+        return count;
     }
 
     bool submit(uint32_t owner, uint32_t handle, const Command& command) {
@@ -92,6 +115,7 @@ public:
             if (child.state != State::Free) continue;
             child.owner = listener.owner;
             child.uid = listener.uid;
+            child.outgoing = false;
             child.handle = ++sequence_;
             child.ticket = child.handle;
             child.state = State::Reserved;
@@ -217,6 +241,7 @@ private:
     struct Entry {
         State state{};
         uint32_t owner{}, handle{}, ticket{}, uid{0xffffffffu};
+        bool outgoing{};   // opened by Connect, not by an accept
         Command command{};
         Reply reply{};
     };
@@ -225,7 +250,7 @@ private:
     bool can_issue() const { return sequence_ < 0x7fffffffu; }
     static bool valid(const Command& c) {
         switch (c.op) {
-        case Op::Connect: return c.ipv4 && c.port && !c.count &&
+        case Op::Connect: return c.ipv4 && c.port && !c.any_address && !c.count &&
                                  c.timeout_ms >= 100 && c.timeout_ms <= 5000;
         case Op::Read:
             return !c.ipv4 && !c.port && c.count && c.count <= MaxBytes &&
@@ -233,7 +258,7 @@ private:
                                       c.timeout_ms <= MaxReadTimeoutMs));
         case Op::Write:
             return !c.ipv4 && !c.port && !c.timeout_ms && c.count && c.count <= MaxBytes;
-        case Op::Listen: return c.ipv4 && c.port && !c.count && !c.timeout_ms;
+        case Op::Listen: return (c.any_address ? !c.ipv4 : c.ipv4 != 0) && c.port && !c.count && !c.timeout_ms;
         case Op::Accept: return !c.ipv4 && !c.port && !c.count &&
                                 c.timeout_ms >= 100 && c.timeout_ms <= 5000;
         case Op::Close: return !c.ipv4 && !c.port && !c.timeout_ms && !c.count;
@@ -277,4 +302,5 @@ private:
         e.state = State::AbortPending;
     }
 };
+using UserTcpMailbox = BasicUserTcpMailbox<2>;
 }

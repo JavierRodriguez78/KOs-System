@@ -18,7 +18,8 @@
 #define LWIP_IGMP 0
 #define LWIP_ARP 0
 #define LWIP_ETHERNET 0
-#ifdef KOS_RING3_LOOPBACK_TEST
+// The web server (#615) listens on 127.0.0.1 in the normal image too.
+#if defined(KOS_RING3_LOOPBACK_TEST) || defined(KOS_USER_TCP_SERVER)
 #define LWIP_NETIF_LOOPBACK 1
 #define LWIP_HAVE_LOOPIF 1
 #define LWIP_SINGLE_NETIF 0
@@ -43,11 +44,27 @@
 #define IP_OPTIONS_ALLOWED 0
 
 #define MEM_ALIGNMENT 4
+#ifdef KOS_USER_TCP_SERVER
+// The server's four streams (tcp_server::StreamSlots: accepted and loopback
+// client ends) beside the browser's and Portcheck's two, and their
+// TIME_WAIT PCBs; loopback segments come from the heap.
+#define MEM_SIZE (48 * 1024)
+#define MEMP_NUM_TCP_PCB 10
+#define MEMP_NUM_TCP_SEG 32
+#define PBUF_POOL_SIZE 16
+#else
 #define MEM_SIZE (24 * 1024)
 #define MEMP_NUM_TCP_PCB 4
-#define MEMP_NUM_TCP_PCB_LISTEN 2
 #define MEMP_NUM_TCP_SEG 16
 #define PBUF_POOL_SIZE 8
+#endif
+#define MEMP_NUM_TCP_PCB_LISTEN 2
+#ifdef KOS_USER_TCP_SERVER
+// The server's listener sets SOF_REUSEADDR: a restart may bind its port
+// while connections it closed first wait in TIME_WAIT (2 MSL). lwIP still
+// refuses a second listener on the same address and port.
+#define SO_REUSE 1
+#endif
 #define PBUF_POOL_BUFSIZE 1536
 #define TCP_MSS 1460
 #define TCP_WND (2 * TCP_MSS)

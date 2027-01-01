@@ -44,7 +44,9 @@ leaves the child reserved for a retry; process exit reclaims both handles.
 The provisional Ring 3 ABI uses LISTEN_IPV4 (89: port/0/0) and ACCEPT
 (90: listener/timeout in ms/0). The worker rejects other ports and only a
 process with the existing listener grant may call either operation.
-The normal image returns E_OPERATION without creating a socket.
+The normal image gives these selectors to the web server role only
+([tcp-server-listen](tcp-server-listen.md), #615); any other process gets
+E_ACCESS without creating a socket.
 A second LISTEN returns E_EXISTS while that endpoint is reserved or listening.
 E_AGAIN means the worker is still tearing down the cancelled listener; callers
 may wait and retry instead of treating it as a new bind. E_UNAVAILABLE indicates

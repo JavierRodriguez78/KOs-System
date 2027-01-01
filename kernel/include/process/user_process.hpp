@@ -66,6 +66,8 @@ namespace kos::process {
 #endif
         static constexpr uint8_t TcpFixtureListener = 3, TcpFixtureLocalClient = 4;
         static constexpr uint8_t TcpLocalServer = 5, TcpLocalClient = 6, TcpPrivateServer = 7, TcpPrivateClient = 8, TcpPortcheck = 9, TcpIpinfo = 10, TcpBrowser = 11;
+        // The verified web server image (#615): its own listener and streams
+        static constexpr uint8_t TcpWebServer = 12;
         uint32_t control_pid = 0; // Exact verified /bin control target; never inherited.
         uint8_t control_operation = 0;
         bool grant_exec_request = false; // Verified launcher only: one deferred private exec.

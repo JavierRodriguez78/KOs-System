@@ -846,6 +846,7 @@ namespace kos { namespace sys {
 extern "C" const uint8_t kos_hello_user_begin[], kos_hello_user_end[];
 #ifdef KOS_USER_PORTCHECK
 extern "C" const uint8_t kos_portcheck_user_begin[], kos_portcheck_user_end[];
+extern "C" const uint8_t kos_webserver_user_begin[], kos_webserver_user_end[];
 #endif
 extern "C" const uint8_t kos_traceroute_user_begin[], kos_traceroute_user_end[];
 extern "C" const uint8_t kos_ipinfo_user_begin[], kos_ipinfo_user_end[];
@@ -948,6 +949,11 @@ static char read_system_image(const kos::lib::system_bin::Entry& entry,
         case bin::Image::Portcheck:
 #ifdef KOS_USER_PORTCHECK
             reference = kos_portcheck_user_begin; end = kos_portcheck_user_end;
+#endif
+            break;
+        case bin::Image::Webserver:
+#ifdef KOS_USER_PORTCHECK
+            reference = kos_webserver_user_begin; end = kos_webserver_user_end;
 #endif
             break;
         case bin::Image::HelloUser: reference = kos_hello_user_begin; end = kos_hello_user_end; break;
@@ -1309,6 +1315,12 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
         system_bin->capability == kos::lib::system_bin::Capability::TraceDiagnostic;
     const bool portcheck = system_bin &&
         system_bin->capability == kos::lib::system_bin::Capability::RootTcpDiagnostic;
+    // webserver (#615, kernel/docs/tcp-server-listen.md): the TcpWebServer
+    // role, its listener serving until it is done or Ctrl+C stops it
+    const bool webserver = system_bin &&
+        system_bin->capability == kos::lib::system_bin::Capability::TcpServer;
+    const bool webserver_serving = webserver && foreground && !out && !capacity && argc >= 2 &&
+        (kos::lib::String::strcmp(argv[1], "listen") == 0 || kos::lib::String::strcmp(argv[1], "selftest") == 0);
     // The offline browser uses the ordinary per-process graphics ABI.
     // Its manifest grants no file, network, terminal input or other role.
     const bool browser = system_bin && system_bin->image == kos::lib::system_bin::Image::Browser;
@@ -1339,7 +1351,7 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     // Only the foreground shell lends its terminal to a user program.
     // IDE builds and callers capturing output retain their non-interactive ABI.
     const bool interactive = foreground && !build && (!bundled || curses || hdatone || mqrecv || account_admin || (help && argc == 1) || (media_app && media_app->keyboard)) && !(out && capacity);
-    context.stream_stdout = interactive || (bundled && (media_app || hdatone || mqrecv || account_admin || browser || help || directory_read || log_read || is_file_applet(argv[0]) || monitor || ping || trace || ipinfo || portcheck || cpustat || cpumodel || cpuadmin || gpuinfo || private_graphics || gpucompute ||
+    context.stream_stdout = interactive || (bundled && (media_app || hdatone || mqrecv || account_admin || browser || help || directory_read || log_read || is_file_applet(argv[0]) || monitor || ping || trace || ipinfo || portcheck || webserver || cpustat || cpumodel || cpuadmin || gpuinfo || private_graphics || gpucompute ||
         kos::lib::String::strcmp(argv[0], "lshw") == 0 ||
         kos::lib::String::strcmp(argv[0], "hardware_info_app") == 0));
     context.grant_stdin = (interactive && !curses && !help) || ((monitor || ping || trace || portcheck || ipinfo) && !(out && capacity)) || log_view;
@@ -1632,7 +1644,7 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     // A foreground sleeper borrows cancellation only, not terminal input.
     // WaitUser blocks until exit/reaping or the bounded deadline, without
     // polling screen output on every tick.
-    context.grant_cancel = (sleeping || cpustat || cpumodel || cpuadmin || private_graphics || gpucompute) && foreground && !out && !capacity;
+    context.grant_cancel = (sleeping || cpustat || cpumodel || cpuadmin || private_graphics || gpucompute || webserver) && foreground && !out && !capacity;
     if (cpu_options_ok && cpu_options.mode == KOS_CPUSTAT_RECORD && foreground && !out && !capacity &&
         user->uid == 0) {
         context.grant_cpu_record = true;
@@ -1665,6 +1677,12 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     if (system_bin && system_bin->image == kos::lib::system_bin::Image::Browser &&
         !kos::kernel::LegacyExecutionEnabled())
         context.tcp_fixture_peer = kos::process::UserProcessContext::TcpBrowser;
+    // The web server (#615): the verified image only, from any user. The
+    // kernel still decides each listen by address, port and UID
+    // (tcp_server::AuthorizeListen): loopback for everyone, LAN, every
+    // interface and ports 80/443 for root. The grant ends with the process.
+    if (webserver && !kos::kernel::LegacyExecutionEnabled())
+        context.tcp_fixture_peer = kos::process::UserProcessContext::TcpWebServer;
 #endif
 #ifndef KOS_BUILD_APPS
     if (trace_host && context.terminal >= 0 && !(out && capacity) && (destination_ip >> 24) > 0 &&
@@ -1765,7 +1783,7 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     // A build may take a while (a big program in QEMU); a program of the
     // user runs until it ends, its window closes or Ctrl+C in its terminal
     // stops it. Bundled applets keep their limits.
-    const uint32_t limit = mqrecv ? 3500u : hdatone ? 7000u : gpucompute ? 6000u : cpumodel ? 9000u : cpustat ? (cpu_options_ok && cpu_options.mode == KOS_CPUSTAT_STREAM ? cpu_options.value*100u+1000u : 9000u) : sleeping ? (KOS_SLEEP_MAX_MS / 10u + 500u) : build ? 100u * 300u : (!bundled || interactive || media_app || browser || private_graphics || (portcheck && foreground && !out && !capacity) || ipinfo_view || log_view || context.grant_top_panel) ? 0x7FFFFFFFu : monitor ? 3400u : trace ? 4600u : 1800u;
+    const uint32_t limit = mqrecv ? 3500u : hdatone ? 7000u : gpucompute ? 6000u : cpumodel ? 9000u : cpustat ? (cpu_options_ok && cpu_options.mode == KOS_CPUSTAT_STREAM ? cpu_options.value*100u+1000u : 9000u) : sleeping ? (KOS_SLEEP_MAX_MS / 10u + 500u) : build ? 100u * 300u : (!bundled || interactive || media_app || browser || private_graphics || (portcheck && foreground && !out && !capacity) || webserver_serving || ipinfo_view || log_view || context.grant_top_panel) ? 0x7FFFFFFFu : monitor ? 3400u : trace ? 4600u : 1800u;
     struct SecretRequest {
         kos_account_request_t value{};
         ~SecretRequest(){kos_account_wipe(&value,sizeof(value));}
@@ -2184,7 +2202,7 @@ int32_t kos::sys::RunIsolatedCommand(int32_t argc, const int8_t* const* argv,
                 installed.entry->capability != bin::Capability::ProcessControl &&
                 installed.entry->image != bin::Image::Sleep && installed.entry->image != bin::Image::Yield &&
                 installed.entry->image != bin::Image::Netstats && installed.entry->image != bin::Image::Rxsnap &&
-                installed.entry->image != bin::Image::Cpustat && installed.entry->image != bin::Image::Cpuload && installed.entry->image != bin::Image::Cpumodel && installed.entry->capability != bin::Capability::CpuAdmin && installed.entry->image != bin::Image::Gpuinfo && installed.entry->image != bin::Image::Gputri && installed.entry->image != bin::Image::Gpuscene && installed.entry->image != bin::Image::Gpucompute && installed.entry->image != bin::Image::Gfxinfo && installed.entry->image != bin::Image::Logo && installed.entry->image != bin::Image::LogoWindow && installed.entry->image != bin::Image::Gfxinit && installed.entry->image != bin::Image::Gfxclear && installed.entry->image != bin::Image::Cursor && installed.entry->image != bin::Image::Mousedbg && installed.entry->image != bin::Image::Mousespace && installed.entry->image != bin::Image::HdaInfo && installed.entry->image != bin::Image::HdaTone && installed.entry->image != bin::Image::Pipes && installed.entry->image != bin::Image::Mkpipe && installed.entry->image != bin::Image::Rmpipe && installed.entry->image != bin::Image::Mqueues && installed.entry->image != bin::Image::Mkmq && installed.entry->image != bin::Image::Rmmq && installed.entry->image != bin::Image::Mqsend && installed.entry->image != bin::Image::Mqrecv && installed.entry->image != bin::Image::Whoami && installed.entry->image != bin::Image::Ls && installed.entry->image != bin::Image::Logs && installed.entry->capability != bin::Capability::AccountAdmin && installed.entry->capability != bin::Capability::SessionControl)) {
+                installed.entry->image != bin::Image::Cpustat && installed.entry->image != bin::Image::Cpuload && installed.entry->image != bin::Image::Cpumodel && installed.entry->capability != bin::Capability::CpuAdmin && installed.entry->image != bin::Image::Gpuinfo && installed.entry->image != bin::Image::Gputri && installed.entry->image != bin::Image::Gpuscene && installed.entry->image != bin::Image::Gpucompute && installed.entry->image != bin::Image::Gfxinfo && installed.entry->image != bin::Image::Logo && installed.entry->image != bin::Image::LogoWindow && installed.entry->image != bin::Image::Gfxinit && installed.entry->image != bin::Image::Gfxclear && installed.entry->image != bin::Image::Cursor && installed.entry->image != bin::Image::Mousedbg && installed.entry->image != bin::Image::Mousespace && installed.entry->image != bin::Image::HdaInfo && installed.entry->image != bin::Image::HdaTone && installed.entry->image != bin::Image::Pipes && installed.entry->image != bin::Image::Mkpipe && installed.entry->image != bin::Image::Rmpipe && installed.entry->image != bin::Image::Mqueues && installed.entry->image != bin::Image::Mkmq && installed.entry->image != bin::Image::Rmmq && installed.entry->image != bin::Image::Mqsend && installed.entry->image != bin::Image::Mqrecv && installed.entry->image != bin::Image::Whoami && installed.entry->image != bin::Image::Ls && installed.entry->image != bin::Image::Logs && installed.entry->image != bin::Image::Webserver && installed.entry->capability != bin::Capability::AccountAdmin && installed.entry->capability != bin::Capability::SessionControl)) {
             constexpr char msg[] = "System /bin: ambiguous or unavailable protected command\n";
             if (code) *code = 1;
             if (out && capacity) {

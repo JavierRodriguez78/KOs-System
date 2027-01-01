@@ -1717,10 +1717,28 @@ int main(int argc, char** argv) {
             KOS_SC_E_OPERATION &&
 #endif
 #ifndef KOS_RING3_PASSIVE_TEST
+            /* The normal image listens for the web server role only (#615) */
             kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, KOS_SC_TCP_LISTEN_IPV4),
-                              19010, 0, 0) == KOS_SC_E_OPERATION &&
+                              19010, 0, 0) ==
+#ifdef KOS_USER_PORTCHECK
+            KOS_SC_E_ACCESS &&
+#else
+            KOS_SC_E_OPERATION &&
+#endif
+            kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, KOS_SC_TCP_LISTEN_IPV4),
+                              8080, 0x7f000001u, 0) ==
+#ifdef KOS_USER_PORTCHECK
+            KOS_SC_E_ACCESS &&
+#else
+            KOS_SC_E_OPERATION &&
+#endif
             kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, KOS_SC_TCP_ACCEPT),
-                              1, 300, 0) == KOS_SC_E_OPERATION &&
+                              1, 300, 0) ==
+#ifdef KOS_USER_PORTCHECK
+            KOS_SC_E_ACCESS &&
+#else
+            KOS_SC_E_OPERATION &&
+#endif
 #endif
             emit("TCP connect disabled PASS\n") ? 0 : 199;
 #endif

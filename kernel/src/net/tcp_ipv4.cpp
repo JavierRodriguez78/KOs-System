@@ -22,6 +22,9 @@
 #include <kernel/seed_entropy.hpp>
 #endif
 #endif
+#ifdef KOS_USER_TCP_SERVER
+#include <net/tcp_server_policy.hpp>
+#endif
 #include <process/thread_manager.hpp>
 #include <process/scheduler.hpp>
 #include <process/timer.hpp>
@@ -52,13 +55,48 @@ void clear_private_isn() {
     kos::kernel::entropy::Wipe(&private_isn, sizeof(private_isn));
     private_isn_ready = false;
 }
+#ifdef KOS_USER_TCP_SERVER
+// Passive connections (#615): lwIP takes the ISN inside tcp_listen_input,
+// while the worker delivers a SYN, where nothing can be collected first. The
+// worker keeps seeded words ready while a server listener is open, and
+// delivers a SYN only while at least one is (the loop interface only while
+// the reserve is full: one poll carries at most LWIP_LOOPBACK_MAX_PBUFS).
+constexpr unsigned passive_isn_capacity = 8;
+uint32_t passive_isn[passive_isn_capacity]{};
+unsigned passive_isn_count{};
+bool refill_passive_isn() {
+    while (passive_isn_count < passive_isn_capacity) {
+        uint32_t word{};
+        const auto seeded = kos::kernel::entropy::ReadSeed(reinterpret_cast<uint8_t*>(&word), sizeof(word));
+        if (seeded == KOS_SC_OK) passive_isn[passive_isn_count++] = word;
+        kos::kernel::entropy::Wipe(&word, sizeof(word));
+        if (seeded != KOS_SC_OK) return false;
+    }
+    return true;
+}
+void clear_passive_isn() {
+    kos::kernel::entropy::Wipe(passive_isn, sizeof(passive_isn));
+    passive_isn_count = 0;
+}
+#endif
 #endif
 }
 #ifdef KOS_USER_NET_PRIVATE
 extern "C" unsigned int kos_lwip_private_isn() {
     // Unexpected call means a broken single-worker/client-only invariant.
     // Do not return a predictable sequence number.
-    if (!private_isn_ready) __builtin_trap();
+    if (!private_isn_ready) {
+#ifdef KOS_USER_TCP_SERVER
+        // A SYN to the server's listener: the worker delivered it only
+        // because a seeded word was ready
+        if (passive_isn_count) {
+            const uint32_t value = passive_isn[--passive_isn_count];
+            kos::kernel::entropy::Wipe(&passive_isn[passive_isn_count], sizeof(uint32_t));
+            return value;
+        }
+#endif
+        __builtin_trap();
+    }
     const uint32_t value = private_isn;
     clear_private_isn();
     return value;
@@ -99,6 +137,12 @@ bool requested;
 uint32_t last_tick;
 uint32_t fraction;
 constexpr uint32_t arp_retry_ms = 250;
+uint32_t host_word(const ip4_addr_t& ip) { return lwip_ntohl(ip4_addr_get_u32(&ip)); }
+ip4_addr_t net_word(uint32_t ip) {
+    ip4_addr_t address;
+    ip4_addr_set_u32(&address, lwip_htonl(ip));
+    return address;
+}
 
 // A client is owned exclusively by the TCP worker. No PCB or mutable
 // buffer is visible to an application; #164 will broker its own handles.
@@ -176,7 +220,7 @@ struct Client {
     }
 
     bool connect(const ip_addr_t& peer, uint16_t port) {
-#ifdef KOS_RING3_LOOPBACK_TEST
+#if defined(KOS_RING3_LOOPBACK_TEST) || defined(KOS_USER_TCP_SERVER)
         const bool local = ip4_addr_isloopback(ip_2_ip4(&peer));
 #else
         constexpr bool local = false;
@@ -332,10 +376,12 @@ struct MailDiagnostic { uint32_t handle; kos_user_tcp_row_t row; };
 MailDiagnostic mailbox_snapshot[Mailbox::Slots]{};
 #endif
 
-void finish_mail(const Mailbox::Job& job, const Mailbox::Reply& reply) {
+template <class Box>
+void finish_in(Box& box, const UserTcpJob& job, const UserTcpReply& reply) {
     MailboxGuard guard;
-    (void)mailbox.finish(job, reply); // cancellation may invalidate a completion
+    (void)box.finish(job, reply); // cancellation may invalidate a completion
 }
+void finish_mail(const Mailbox::Job& job, const Mailbox::Reply& reply) { finish_in(mailbox, job, reply); }
 
 #ifdef KOS_TCP_PASSIVE_TEST
 #ifdef KOS_RING3_LOOPBACK_TEST
@@ -728,6 +774,298 @@ Mailbox::Reply read_mail_stream(Client& client, uint16_t count) {
     return reply;
 }
 
+// One stream slot of a mailbox: its queued operation, a pending read and a
+// pending connect. `allow_connect` is the mailbox's endpoint policy; it
+// also fills in the lwIP peer address.
+template <class Box, class ConnectPolicy>
+void service_stream(Box& box, MailSocket& socket, unsigned i, ConnectPolicy&& allow_connect) {
+    auto& client = socket.client;
+    UserTcpJob job{};
+    bool have_job;
+    {
+        MailboxGuard guard;
+        have_job = box.take(i, job);
+    }
+    // Every lwIP call below runs only in the worker and without mailbox_lock.
+    if (have_job) {
+        UserTcpReply reply{};
+        const auto& c = job.command;
+        switch (c.op) {
+        case MailOp::Abort:
+#if defined(KOS_TCP_SS_TEST) && defined(KOS_RING3_TCP_TEST)
+            socket.diagnostic_handle = 0;
+#endif
+            client.cancel();
+            socket.connecting = false;
+            socket.pending_connect = {};
+            socket.pending_read = {};
+            break;
+        case MailOp::Connect: {
+#if defined(KOS_TCP_SS_TEST) && defined(KOS_RING3_TCP_TEST)
+            socket.diagnostic_handle = job.handle;
+#endif
+            ip_addr_t peer;
+            const bool allowed = allow_connect(c, peer);
+            if (allowed && client.connect(peer, c.port)) {
+                socket.pending_connect = job;
+                socket.connecting = true;
+                return;
+            }
+            reply.result = KOS_SC_E_UNAVAILABLE;
+            break;
+        }
+        case MailOp::Read:
+            reply = read_mail_stream(client, c.count);
+            if (reply.result == KOS_SC_E_AGAIN && c.timeout_ms) {
+                socket.pending_read = job;
+                socket.read_started_ms = tcp_now_ms;
+                return;
+            }
+            break;
+        case MailOp::Write:
+            reply.result = client.write(c.bytes, c.count);
+            if (!reply.result)
+                reply.result = client.state == Client::State::Connected
+                    ? KOS_SC_E_AGAIN : KOS_SC_E_IO;
+            break;
+        case MailOp::Listen: case MailOp::Accept:
+            reply.result = KOS_SC_E_OPERATION;
+            break;
+        case MailOp::Close:
+            reply.result = client.close() ? KOS_SC_OK :
+                client.state == Client::State::Error ? KOS_SC_E_IO : KOS_SC_E_AGAIN;
+            break;
+        }
+        finish_in(box, job, reply);
+    }
+    if (socket.pending_read.handle) {
+        const auto& read = socket.pending_read;
+        UserTcpReply reply{};
+        // Check expiry before consuming later data; a timeout leaves the
+        // stream open and those bytes available to the next read.
+        if (tcp_now_ms - socket.read_started_ms >= read.command.timeout_ms)
+            reply.result = KOS_SC_E_TIMEOUT;
+        else
+            reply = read_mail_stream(client, read.command.count);
+        if (reply.result != KOS_SC_E_AGAIN) {
+            finish_in(box, read, reply);
+            socket.pending_read = {};
+        }
+    }
+    if (!socket.connecting) return;
+    const auto& connect = socket.pending_connect;
+    UserTcpReply reply{};
+    if (client.state == Client::State::Connecting) {
+        if (tcp_now_ms - client.started_ms < connect.command.timeout_ms) return;
+        client.cancel();
+        reply.result = KOS_SC_E_TIMEOUT;
+    } else if (client.state != Client::State::Connected) {
+#ifdef KOS_USER_PORTCHECK
+        reply.result = client.refused ? KOS_SC_E_CONNREFUSED : KOS_SC_E_IO;
+        client.cancel();
+#else
+        client.cancel();
+        reply.result = KOS_SC_E_IO;
+#endif
+    }
+    finish_in(box, connect, reply);
+    socket.pending_connect = {};
+    socket.connecting = false;
+}
+
+#ifdef KOS_USER_TCP_SERVER
+// The web server's listener (#615): the verified image with the
+// TcpWebServer role, in the normal image. Its own mailbox, so the server's
+// streams never take the browser's or Portcheck's slots; the same lock.
+namespace server_policy = kos::net::tcp_server;
+using ServerMailbox = BasicUserTcpMailbox<server_policy::StreamSlots>;
+ServerMailbox server_mailbox;
+MailSocket server_sockets[ServerMailbox::StreamSlots];
+struct ServerListener {
+    tcp_pcb* pcb{};
+    server_policy::Scope scope{};
+    uint16_t port{};
+    UserTcpJob accept{};
+    uint32_t accept_since{};
+};
+ServerListener server_listener;
+// The port of the last LAN/all listener, for the packet filter: its
+// accepted streams may finish after the listener closes. Zero until one
+// opens; cleared when the interface changes.
+uint16_t server_lan_port{};
+// Established connections waiting for ACCEPT. lwIP keeps their early data
+// (the receive window bounds it) until the worker adopts them.
+struct ServerWaiting {
+    tcp_pcb* pcb{};
+    uint32_t since{};
+    bool eof{};
+};
+ServerWaiting server_waiting[server_policy::Backlog];
+
+void drop_server_waiting(ServerWaiting& waiting, bool reset) {
+    auto* pcb = waiting.pcb;
+    waiting = {};
+    if (!pcb) return;
+    tcp_arg(pcb, nullptr);
+    tcp_recv(pcb, nullptr);
+    tcp_err(pcb, nullptr);
+    if (reset) tcp_abort(pcb);
+    else tcp_abandon(pcb, 0);
+}
+
+void stop_server_listener(int32_t reason) {
+    if (server_listener.pcb) {
+        (void)tcp_close(server_listener.pcb); // LISTEN has no queued sends.
+        server_listener.pcb = nullptr;
+    }
+    // A withdrawn interface must not send RST from a reassigned address.
+    for (auto& waiting : server_waiting) drop_server_waiting(waiting, reason != KOS_SC_E_IO);
+    if (server_listener.accept.handle) finish_in(server_mailbox, server_listener.accept, {reason});
+    server_listener = {};
+}
+
+void server_waiting_error(void* arg, err_t) {
+    *static_cast<ServerWaiting*>(arg) = {}; // lwIP already freed the PCB.
+}
+
+err_t server_waiting_receive(void* arg, tcp_pcb*, pbuf* data, err_t) {
+    // ERR_MEM leaves the pbuf with lwIP, which retries once adopted.
+    if (data) return ERR_MEM;
+    static_cast<ServerWaiting*>(arg)->eof = true;
+    return ERR_OK;
+}
+
+err_t accept_server(void*, tcp_pcb* pcb, err_t err) {
+    if (!pcb) return ERR_VAL;
+    if (err == ERR_OK && server_listener.pcb && IP_IS_V4(&pcb->remote_ip) &&
+        server_policy::PeerAllowed(server_listener.scope, host_word(*ip_2_ip4(&pcb->remote_ip)),
+                                   link.ip, link.mask)) {
+        for (auto& waiting : server_waiting) {
+            if (waiting.pcb) continue;
+            waiting = {pcb, tcp_now_ms, false};
+            tcp_arg(pcb, &waiting);
+            tcp_recv(pcb, server_waiting_receive);
+            tcp_err(pcb, server_waiting_error);
+            return ERR_OK;
+        }
+    }
+    // Backlog full, or a peer outside the listener's scope
+    tcp_abort(pcb);
+    return ERR_ABRT;
+}
+
+int32_t open_server_listener(const UserTcpCommand& c) {
+    if (server_listener.pcb) return KOS_SC_E_EXISTS;
+    // Check again against the live interface: it may have changed since
+    // the syscall side authorized the request.
+    server_policy::Scope scope{};
+    const uint32_t address = c.any_address ? server_policy::AnyAddress : c.ipv4;
+    const auto allowed = server_policy::AuthorizeListen(address, c.port, 0, link.ip, scope);
+    if (allowed != KOS_SC_OK) return allowed;
+    // Every accepted connection needs a seeded initial sequence number
+    if (!refill_passive_isn()) return KOS_SC_E_UNAVAILABLE;
+    auto* pcb = tcp_new_ip_type(IPADDR_TYPE_V4);
+    if (!pcb) return KOS_SC_E_MEMORY;
+    ip_addr_t bind_ip;
+    IP_ADDR4(&bind_ip, address >> 24, (address >> 16) & 255, (address >> 8) & 255, address & 255);
+    // A restart binds again while the connections this listener closed
+    // first finish their TIME_WAIT; accepted PCBs inherit the option
+    ip_set_option(pcb, SOF_REUSEADDR);
+    const auto bound = tcp_bind(pcb, &bind_ip, c.port);
+    if (bound != ERR_OK) {
+        tcp_abort(pcb);
+        return bound == ERR_USE ? KOS_SC_E_EXISTS : KOS_SC_E_IO;
+    }
+    err_t error;
+    auto* listening = tcp_listen_with_backlog_and_err(pcb, server_policy::Backlog, &error);
+    if (!listening) {
+        tcp_abort(pcb);
+        return error == ERR_MEM ? KOS_SC_E_MEMORY : error == ERR_USE ? KOS_SC_E_EXISTS : KOS_SC_E_IO;
+    }
+    tcp_accept(listening, accept_server);
+    server_listener.pcb = listening;
+    server_listener.scope = scope;
+    server_listener.port = c.port;
+    if (scope != server_policy::Scope::Loopback) server_lan_port = c.port;
+    return KOS_SC_OK;
+}
+
+void adopt_server_waiting() {
+    if (!server_listener.accept.handle) return;
+    // The oldest waiting connection first
+    ServerWaiting* next = nullptr;
+    for (auto& waiting : server_waiting)
+        if (waiting.pcb && (!next || int32_t(waiting.since - next->since) < 0)) next = &waiting;
+    if (!next) return;
+    unsigned slot = 0;
+    uint32_t handle = 0;
+    bool accepted;
+    {
+        MailboxGuard guard;
+        accepted = server_mailbox.finish_accept(server_listener.accept, slot, handle);
+    }
+    if (!accepted) return; // no free stream slot: the connection keeps waiting
+    auto& stream = server_sockets[slot].client;
+    stream.pcb = next->pcb;
+    stream.used = 0;
+    stream.state = next->eof ? Client::State::Eof : Client::State::Connected;
+    *next = {};
+    server_listener.accept = {};
+    stream.callbacks(true);
+    if (stream.pcb->refused_data) (void)tcp_process_refused_data(stream.pcb);
+}
+
+void service_server_mailbox() {
+    for (auto& waiting : server_waiting)
+        if (waiting.pcb && tcp_now_ms - waiting.since >= server_policy::BacklogTimeoutMs)
+            drop_server_waiting(waiting, true);
+    auto& accept = server_listener.accept;
+    if (accept.handle && tcp_now_ms - server_listener.accept_since >= accept.command.timeout_ms) {
+        finish_in(server_mailbox, accept, {KOS_SC_E_TIMEOUT});
+        accept = {};
+    }
+    UserTcpJob job{};
+    bool have_job;
+    {
+        MailboxGuard guard;
+        have_job = server_mailbox.take(ServerMailbox::StreamSlots, job);
+    }
+    if (have_job) {
+        UserTcpReply reply{};
+        const auto& c = job.command;
+        bool pending = false;
+        switch (c.op) {
+        case MailOp::Listen:
+            reply.result = open_server_listener(c);
+            break;
+        case MailOp::Accept:
+            if (server_listener.pcb) {
+                accept = job;
+                server_listener.accept_since = tcp_now_ms;
+                pending = true;
+            } else {
+                reply.result = KOS_SC_E_UNAVAILABLE;
+            }
+            break;
+        case MailOp::Close: case MailOp::Abort:
+            stop_server_listener(KOS_SC_E_CANCELLED);
+            break;
+        default:
+            reply.result = KOS_SC_E_OPERATION;
+            break;
+        }
+        if (!pending) finish_in(server_mailbox, job, reply);
+    }
+    adopt_server_waiting();
+    for (unsigned i = 0; i < ServerMailbox::StreamSlots; ++i)
+        service_stream(server_mailbox, server_sockets[i], i, [](const UserTcpCommand& c, ip_addr_t& peer) {
+            IP_ADDR4(&peer, 127, 0, 0, 1);
+            return server_policy::ConnectAllowed(c.ipv4, c.port, server_listener.pcb != nullptr,
+                                                 server_listener.scope, server_listener.port);
+        });
+}
+#endif
+
 void service_mailboxes() {
 #ifdef KOS_TCP_PASSIVE_TEST
     if (passive_waiting.pcb && tcp_now_ms - passive_waiting.since >= passive_backlog_timeout_ms) {
@@ -779,126 +1117,39 @@ void service_mailboxes() {
     }
     adopt_passive_waiting();
 #endif
-    for (unsigned i = 0; i < Mailbox::StreamSlots; ++i) {
-        auto& socket = sockets[i];
-        auto& client = socket.client;
-        Mailbox::Job job{};
-        bool have_job;
-        {
-            MailboxGuard guard;
-            have_job = mailbox.take(i, job);
-        }
-        // Every lwIP call below runs only in the worker and without mailbox_lock.
-        if (have_job) {
-            Mailbox::Reply reply{};
-            const auto& c = job.command;
-            switch (c.op) {
-            case MailOp::Abort:
-#if defined(KOS_TCP_SS_TEST) && defined(KOS_RING3_TCP_TEST)
-                socket.diagnostic_handle = 0;
-#endif
-                client.cancel();
-                socket.connecting = false;
-                socket.pending_connect = {};
-                socket.pending_read = {};
-                break;
-            case MailOp::Connect: {
-#if defined(KOS_TCP_SS_TEST) && defined(KOS_RING3_TCP_TEST)
-                socket.diagnostic_handle = job.handle;
-#endif
-                ip_addr_t peer;
+    for (unsigned i = 0; i < Mailbox::StreamSlots; ++i)
+        service_stream(mailbox, sockets[i], i, [](const Mailbox::Command& c, ip_addr_t& peer) {
 #ifdef KOS_RING3_LOOPBACK_PAIR_TEST
-                IP_ADDR4(&peer, 127, 0, 0, 1);
-                const bool allowed = c.ipv4 == passive_peer && c.port == passive_port;
+            IP_ADDR4(&peer, 127, 0, 0, 1);
+            const bool allowed = c.ipv4 == passive_peer && c.port == passive_port;
 #elif defined(KOS_USER_NET_WEB)
-                IP_ADDR4(&peer, c.ipv4 >> 24, (c.ipv4 >> 16) & 255,
-                         (c.ipv4 >> 8) & 255, c.ipv4 & 255);
+            IP_ADDR4(&peer, c.ipv4 >> 24, (c.ipv4 >> 16) & 255,
+                     (c.ipv4 >> 8) & 255, c.ipv4 & 255);
 #ifdef KOS_USER_PORTCHECK
-                const bool allowed = c.kernel_whois
-                    ? WhoisEndpoint(c.ipv4, c.port, link.ip, link.mask, link.gateway)
-                    : c.ipinfo_rdap ? RdapEndpoint(c.ipv4, c.port, link.ip, link.mask, link.gateway)
-                    : c.browser ? BrowserEndpoint(c.ipv4, c.port, link.ip, link.mask, link.gateway)
-                    : ProfileEndpoint(c.ipv4, c.port, link.ip, link.mask, link.gateway);
+            const bool allowed = c.kernel_whois
+                ? WhoisEndpoint(c.ipv4, c.port, link.ip, link.mask, link.gateway)
+                : c.ipinfo_rdap ? RdapEndpoint(c.ipv4, c.port, link.ip, link.mask, link.gateway)
+                : c.browser ? BrowserEndpoint(c.ipv4, c.port, link.ip, link.mask, link.gateway)
+                : ProfileEndpoint(c.ipv4, c.port, link.ip, link.mask, link.gateway);
 #else
-                const bool allowed = !c.kernel_whois && !c.ipinfo_rdap && !c.browser &&
-                    ProfileEndpoint(c.ipv4, c.port, link.ip, link.mask, link.gateway);
+            const bool allowed = !c.kernel_whois && !c.ipinfo_rdap && !c.browser &&
+                ProfileEndpoint(c.ipv4, c.port, link.ip, link.mask, link.gateway);
 #endif
 #else
-                IP_ADDR4(&peer, 10, 0, 2, 100);
+            IP_ADDR4(&peer, 10, 0, 2, 100);
 #ifdef KOS_USER_TCP_CLIENT
-                const bool allowed = PrivateClientEndpoint(c.ipv4, c.port) &&
-                    PrivateClientLink(link.ip, link.mask, link.gateway);
+            const bool allowed = PrivateClientEndpoint(c.ipv4, c.port) &&
+                PrivateClientLink(link.ip, link.mask, link.gateway);
 #else
-                const bool allowed = c.ipv4 == mailbox_ip && c.port >= mailbox_port &&
-                    c.port <= mailbox_timeout_port;
+            const bool allowed = c.ipv4 == mailbox_ip && c.port >= mailbox_port &&
+                c.port <= mailbox_timeout_port;
 #endif
 #endif
-                if (allowed && client.connect(peer, c.port)) {
-                    socket.pending_connect = job;
-                    socket.connecting = true;
-                    continue;
-                }
-                reply.result = KOS_SC_E_UNAVAILABLE;
-                break;
-            }
-            case MailOp::Read:
-                reply = read_mail_stream(client, c.count);
-                if (reply.result == KOS_SC_E_AGAIN && c.timeout_ms) {
-                    socket.pending_read = job;
-                    socket.read_started_ms = tcp_now_ms;
-                    continue;
-                }
-                break;
-            case MailOp::Write:
-                reply.result = client.write(c.bytes, c.count);
-                if (!reply.result)
-                    reply.result = client.state == Client::State::Connected
-                        ? KOS_SC_E_AGAIN : KOS_SC_E_IO;
-                break;
-            case MailOp::Listen: case MailOp::Accept:
-                reply.result = KOS_SC_E_OPERATION;
-                break;
-            case MailOp::Close:
-                reply.result = client.close() ? KOS_SC_OK :
-                    client.state == Client::State::Error ? KOS_SC_E_IO : KOS_SC_E_AGAIN;
-                break;
-            }
-            finish_mail(job, reply);
-        }
-        if (socket.pending_read.handle) {
-            const auto& read = socket.pending_read;
-            Mailbox::Reply reply{};
-            // Check expiry before consuming later data; a timeout leaves the
-            // stream open and those bytes available to the next read.
-            if (tcp_now_ms - socket.read_started_ms >= read.command.timeout_ms)
-                reply.result = KOS_SC_E_TIMEOUT;
-            else
-                reply = read_mail_stream(client, read.command.count);
-            if (reply.result != KOS_SC_E_AGAIN) {
-                finish_mail(read, reply);
-                socket.pending_read = {};
-            }
-        }
-        if (!socket.connecting) continue;
-        const auto& connect = socket.pending_connect;
-        Mailbox::Reply reply{};
-        if (client.state == Client::State::Connecting) {
-            if (tcp_now_ms - client.started_ms < connect.command.timeout_ms) continue;
-            client.cancel();
-            reply.result = KOS_SC_E_TIMEOUT;
-        } else if (client.state != Client::State::Connected) {
-#ifdef KOS_USER_PORTCHECK
-            reply.result = client.refused ? KOS_SC_E_CONNREFUSED : KOS_SC_E_IO;
-            client.cancel();
-#else
-            client.cancel();
-            reply.result = KOS_SC_E_IO;
+            return allowed;
+        });
+#ifdef KOS_USER_TCP_SERVER
+    service_server_mailbox();
 #endif
-        }
-        finish_mail(connect, reply);
-        socket.pending_connect = {};
-        socket.connecting = false;
-    }
 }
 
 #if !defined(KOS_RING3_TCP_TEST) && !defined(KOS_TCP_PASSIVE_TEST)
@@ -1000,13 +1251,6 @@ void service_mailbox_fixture() {
 }
 #endif
 #endif
-
-uint32_t host_word(const ip4_addr_t& ip) { return lwip_ntohl(ip4_addr_get_u32(&ip)); }
-ip4_addr_t net_word(uint32_t ip) {
-    ip4_addr_t address;
-    ip4_addr_set_u32(&address, lwip_htonl(ip));
-    return address;
-}
 
 #if defined(KOS_TCP_SS_TEST) && defined(KOS_RING3_TCP_TEST)
 void publish_mailbox_inventory() {
@@ -1232,8 +1476,15 @@ err_t output(netif*, pbuf* p, const ip4_addr_t* dest) {
     if (dst != passive_peer || packet[0] != 0x45 || packet[9] != 6 ||
         ((unsigned(packet[20]) << 8) | packet[21]) != passive_port) return ERR_RTE;
 #elif defined(KOS_USER_NET_WEB)
-    if (dst != ClientWord(packet + 16) ||
-        !ProfilePacket(packet, p->tot_len, link.ip, link.mask, link.gateway, true)) return ERR_RTE;
+    if (dst != ClientWord(packet + 16)) return ERR_RTE;
+#ifdef KOS_USER_TCP_SERVER
+    // The web server's connections to subnet peers (#615)
+    if (!ProfilePacket(packet, p->tot_len, link.ip, link.mask, link.gateway, true) &&
+        !kos::net::tcp_server::ServerPacket(packet, p->tot_len, link.ip, link.mask, server_lan_port, true))
+        return ERR_RTE;
+#else
+    if (!ProfilePacket(packet, p->tot_len, link.ip, link.mask, link.gateway, true)) return ERR_RTE;
+#endif
 #elif defined(KOS_USER_TCP_CLIENT)
     if (dst != mailbox_ip || !PrivateClientLink(link.ip, link.mask, link.gateway) ||
         !PrivateClientPacket(packet, p->tot_len, link.ip, true)) return ERR_RTE;
@@ -1331,9 +1582,31 @@ void update_link() {
 #ifdef KOS_TCP_PASSIVE_TEST
     stop_passive(KOS_SC_E_IO);
 #endif
+#ifdef KOS_USER_TCP_SERVER
+    // A listener on the old address goes; one on 127.0.0.1 stays, and so do
+    // the connections of the loop interface, which no address change affects
+    if (server_listener.pcb && server_listener.scope != kos::net::tcp_server::Scope::Loopback)
+        stop_server_listener(KOS_SC_E_IO);
+    server_lan_port = 0;
+    auto abandon_remote = [](tcp_pcb* const& list) {
+        for (bool again = true; again;) {
+            again = false;
+            for (auto* pcb = list; pcb; pcb = pcb->next)
+                if (!ip4_addr_isloopback(ip_2_ip4(&pcb->local_ip))) {
+                    tcp_abandon(pcb, 0);  // unlinks it; walk the list again
+                    again = true;
+                    break;
+                }
+        }
+    };
+    abandon_remote(tcp_active_pcbs);
+    abandon_remote(tcp_tw_pcbs);
+    abandon_remote(tcp_bound_pcbs);
+#else
     while (tcp_active_pcbs) tcp_abandon(tcp_active_pcbs, 0);
     while (tcp_tw_pcbs) tcp_abandon(tcp_tw_pcbs, 0);
     while (tcp_bound_pcbs) tcp_abandon(tcp_bound_pcbs, 0);
+#endif
     netif_set_down(&iface);
     link = current;
     requested = false;
@@ -1374,10 +1647,25 @@ bool dequeue(Packet& packet) {
 void deliver(const Packet& packet) {
     if (packet.generation != link.generation || !link.ip) return;
 #ifdef KOS_USER_NET_WEB
-    if (!ProfilePacket(packet.bytes, packet.len, link.ip, link.mask, link.gateway, false)) return;
+    const auto* b = packet.bytes;
+#ifdef KOS_USER_TCP_SERVER
+    // The web server (#615): a subnet peer's packet to the LAN/all
+    // listener's port. A new connection needs that listener open and a
+    // seeded ISN ready (kos_lwip_private_isn); the rest of the connection
+    // must match a live PCB below, like every other packet.
+    const bool server = kos::net::tcp_server::ServerPacket(b, packet.len, link.ip, link.mask,
+                                                           server_lan_port, false);
+    const bool opening = server && kos::net::tcp_server::OpeningSegment(b, packet.len);
+    if (opening && (!server_listener.pcb || server_listener.port != server_lan_port ||
+                    server_listener.scope == kos::net::tcp_server::Scope::Loopback ||
+                    !passive_isn_count)) return;
+    if (!server && !ProfilePacket(b, packet.len, link.ip, link.mask, link.gateway, false)) return;
+#else
+    constexpr bool opening = false;
+    if (!ProfilePacket(b, packet.len, link.ip, link.mask, link.gateway, false)) return;
+#endif
     // Do not feed unsolicited packets to lwIP (which would emit a reset).
     // Only the worker owns these lists; TIME_WAIT still needs to finish.
-    const auto* b = packet.bytes;
     auto matches = [b](const tcp_pcb* pcb) {
         for (; pcb; pcb = pcb->next) {
             if (host_word(*ip_2_ip4(&pcb->local_ip)) == ClientWord(b + 16) &&
@@ -1387,7 +1675,7 @@ void deliver(const Packet& packet) {
         }
         return false;
     };
-    if (!matches(tcp_active_pcbs) && !matches(tcp_tw_pcbs)) return;
+    if (!opening && !matches(tcp_active_pcbs) && !matches(tcp_tw_pcbs)) return;
 #elif defined(KOS_USER_TCP_CLIENT)
     if (!PrivateClientLink(link.ip, link.mask, link.gateway) ||
         (!tcp_active_pcbs && !tcp_tw_pcbs) ||
@@ -1733,6 +2021,14 @@ void worker() {
         service_input();
 #ifdef KOS_RING3_LOOPBACK_TEST
         netif_poll_all();
+#elif defined(KOS_USER_TCP_SERVER)
+        if (server_listener.pcb) {
+            (void)refill_passive_isn();
+            if (passive_isn_count == passive_isn_capacity) netif_poll_all();
+        } else {
+            if (passive_isn_count) clear_passive_isn();
+            netif_poll_all();
+        }
 #endif
         sys_check_timeouts();
 #ifdef KOS_TCP_SERVER_TEST
@@ -2000,6 +2296,59 @@ int32_t OpenMailboxListener(uint32_t owner, uint32_t uid, uint32_t port) {
     return KOS_SC_E_OPERATION;
 }
 #endif
+#ifdef KOS_USER_TCP_SERVER
+int32_t OpenServerListener(uint32_t owner, uint32_t uid, uint32_t address, uint32_t port) {
+    server_policy::Scope scope{};
+    const auto allowed = server_policy::AuthorizeListen(address, port, uid, ReadLink().ip, scope);
+    if (allowed != KOS_SC_OK) return allowed;
+    UserTcpCommand cmd{};
+    cmd.op = MailOp::Listen;
+    cmd.ipv4 = address;
+    cmd.any_address = address == server_policy::AnyAddress;
+    cmd.port = uint16_t(port);
+    MailboxGuard guard;
+    const auto request = server_mailbox.open_listener(owner, cmd, uid);
+    switch (request.status) {
+    case ServerMailbox::ListenerOpen::Open: return int32_t(request.handle);
+    case ServerMailbox::ListenerOpen::Busy: return KOS_SC_E_EXISTS;
+    case ServerMailbox::ListenerOpen::Draining: return KOS_SC_E_AGAIN;
+    case ServerMailbox::ListenerOpen::Capacity: return KOS_SC_E_CAPACITY;
+    case ServerMailbox::ListenerOpen::Invalid: return KOS_SC_E_ARGUMENT;
+    }
+    return KOS_SC_E_OPERATION;
+}
+int32_t OpenServerConnect(uint32_t owner, uint32_t address, uint32_t port, uint32_t timeout_ms,
+                          uint32_t uid) {
+    if (!port || port > 65535u || timeout_ms < 100u || timeout_ms > 5000u) return KOS_SC_E_ARGUMENT;
+    // The worker checks the live listener again (ConnectAllowed)
+    if (address != server_policy::LoopbackAddress) return KOS_SC_E_ACCESS;
+    UserTcpCommand cmd{};
+    cmd.op = MailOp::Connect;
+    cmd.ipv4 = address;
+    cmd.port = uint16_t(port);
+    cmd.timeout_ms = uint16_t(timeout_ms);
+    MailboxGuard guard;
+    const auto handle = server_mailbox.open(owner, cmd, uid);
+    return handle ? int32_t(handle) : KOS_SC_E_CAPACITY;
+}
+bool SubmitServer(uint32_t owner, uint32_t handle, const UserTcpCommand& cmd) {
+    MailboxGuard guard;
+    return server_mailbox.submit(owner, handle, cmd);
+}
+int32_t PollServer(uint32_t owner, uint32_t handle, UserTcpReply& reply, uint32_t& ticket) {
+    MailboxGuard guard;
+    if (!server_mailbox.owns(owner, handle)) return KOS_SC_E_HANDLE;
+    return server_mailbox.peek(owner, handle, reply, ticket) ? KOS_SC_OK : KOS_SC_E_AGAIN;
+}
+bool AcknowledgeServer(uint32_t owner, uint32_t handle, uint32_t ticket) {
+    MailboxGuard guard;
+    return server_mailbox.acknowledge(owner, handle, ticket);
+}
+bool CancelServer(uint32_t owner, uint32_t handle) {
+    MailboxGuard guard;
+    return server_mailbox.cancel(owner, handle);
+}
+#endif
 bool SubmitMailbox(uint32_t owner, uint32_t handle, const Mailbox::Command& cmd) {
     MailboxGuard guard;
     return mailbox.submit(owner, handle, cmd);
@@ -2026,6 +2375,9 @@ bool CancelMailbox(uint32_t owner, uint32_t handle) {
 void ReleaseMailboxOwner(uint32_t owner) {
     MailboxGuard guard;
     mailbox.owner_exited(owner);
+#ifdef KOS_USER_TCP_SERVER
+    server_mailbox.owner_exited(owner);
+#endif
 }
 #endif
 

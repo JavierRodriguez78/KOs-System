@@ -251,6 +251,9 @@ if(KOS_USER_PORTCHECK)
     # The browser uses the same DNS implementation as the application
     # profiles below, with the separate TcpBrowser grant.
     target_compile_definitions(kernel_objs PRIVATE KOS_USER_PORTCHECK)
+    # The web server's listener (#615): only the verified image with the
+    # TcpWebServer role, in its own mailbox (kernel/docs/tcp-server-listen.md)
+    target_compile_definitions(kernel_objs PRIVATE KOS_USER_TCP_SERVER)
 endif()
 if(KOS_USER_NET_WEB)
     if(KOS_USER_NET_PRIVATE)
@@ -1366,6 +1369,32 @@ foreach(demo IN ITEMS gfxinfo logo logo32 gfxinit gfxclear cursor mousedbg mouse
     list(APPEND KOS_DISK_SYSTEM_BIN_DEPS "${KOS_DEMO_ELF}")
 endforeach()
 
+if(KOS_USER_PORTCHECK)
+    # webserver (#615): the TcpWebServer role's verified image, on the
+    # engine's KOs socket adapter; only where the kernel has that listener
+    add_library(webserver_isolated OBJECT ${KOS_ROOT_DIR}/user/webserver.c
+        ${KOS_ROOT_DIR}/user/webserver/platform/ws_kos_net.c)
+    target_include_directories(webserver_isolated PRIVATE ${KOS_INCLUDE_DIR})
+    target_compile_options(webserver_isolated PRIVATE ${KOS_GFX_DEMO_CFLAGS} -std=gnu11 -Wall -Wextra -Werror)
+    target_compile_definitions(webserver_isolated PRIVATE main=kos_demo_main)
+    set(KOS_DEMO_ELF "${CMAKE_CURRENT_BINARY_DIR}/webserver.uelf")
+    set(KOS_DEMO_EMBED "${CMAKE_CURRENT_BINARY_DIR}/webserver-user-embedded.S")
+    set(demo webserver)
+    add_custom_command(OUTPUT "${KOS_DEMO_ELF}"
+        COMMAND "${CMAKE_LINKER}" -m elf_i386 -z max-page-size=0x1000 --build-id=none
+            -T "${KOS_ROOT_DIR}/user/user_i386.ld" -o "${KOS_DEMO_ELF}"
+            $<TARGET_OBJECTS:webserver_isolated> $<TARGET_OBJECTS:gfx_demo_runtime>
+        DEPENDS webserver_isolated gfx_demo_runtime
+            $<TARGET_OBJECTS:webserver_isolated> $<TARGET_OBJECTS:gfx_demo_runtime>
+            "${KOS_ROOT_DIR}/user/user_i386.ld"
+        COMMAND_EXPAND_LISTS VERBATIM)
+    configure_file("${KOS_ROOT_DIR}/user/gfx_demo_embedded.S.in" "${KOS_DEMO_EMBED}" @ONLY)
+    set_source_files_properties("${KOS_DEMO_EMBED}" PROPERTIES OBJECT_DEPENDS "${KOS_DEMO_ELF}")
+    target_sources(kernel_objs PRIVATE "${KOS_DEMO_EMBED}")
+    list(APPEND KOS_DISK_SYSTEM_BIN_ARGS --system-bin webserver "${KOS_DEMO_ELF}")
+    list(APPEND KOS_DISK_SYSTEM_BIN_DEPS "${KOS_DEMO_ELF}")
+endif()
+
 # Protected offline browser; reuse the graphical syscall runtime, never the legacy table.
 add_library(browser_image_decoder OBJECT ${KOS_ROOT_DIR}/user/web_image.c)
 target_include_directories(browser_image_decoder PRIVATE
@@ -1743,7 +1772,7 @@ add_custom_target(net_tests
             --check ${KOS_SRC_DIR}/net/rdap_bootstrap.inc
     COMMENT "Building and running the DNS message, ipinfo and RDAP host tests"
     VERBATIM)
-# The web server engine (#614, #628): configuration, routes and handlers,
+# The web server engine (#614, #628, #615): configuration, routes and handlers,
 # engine states and exchanges with fake adapters (host), and the Ring 3
 # builds for i386 and x86-64 with no system calls or outside symbols (tools/webserver_build_check.py)
 file(GLOB KOS_WEBSERVER_SOURCES CONFIGURE_DEPENDS "${KOS_ROOT_DIR}/user/webserver/*.c")
@@ -1753,6 +1782,12 @@ add_custom_target(webserver_tests
             ${KOS_ROOT_DIR}/tests/webserver/test_ws_engine.c ${KOS_WEBSERVER_SOURCES}
             -o ${CMAKE_BINARY_DIR}/webserver_engine_test
     COMMAND ${CMAKE_BINARY_DIR}/webserver_engine_test
+    # The KOs socket adapter (#615) against a fake kernel
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ci_compile.py" cc -std=c11 -O1 -g -Wall -Wextra -Werror
+            -fsanitize=address,undefined -fno-sanitize-recover=all -I${KOS_INCLUDE_DIR} -I${KOS_ROOT_DIR}/user/webserver
+            ${KOS_ROOT_DIR}/tests/webserver/test_ws_kos_net.c ${KOS_ROOT_DIR}/user/webserver/platform/ws_kos_net.c
+            -o ${CMAKE_BINARY_DIR}/webserver_kos_net_test
+    COMMAND ${CMAKE_BINARY_DIR}/webserver_kos_net_test
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/webserver_build_check.py"
     COMMENT "Building and running the web server engine host tests and build check"
     VERBATIM)
@@ -2538,6 +2573,14 @@ endif()
 if(KOS_USER_PORTCHECK)
     add_custom_target(portcheck-test
         COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/portcheck_qemu_test.py" "${ISO_OUT}" "${KOS_SEED}"
+        DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+    # The web server's listener (#615): policy and server mailbox on the
+    # host, then loopback, two LAN clients, Ctrl+C and user limits in QEMU
+    add_custom_target(webserver-listen-test
+        COMMAND ${KOS_HOST_COMPILE} "${CMAKE_CXX_COMPILER}" -std=c++17 -Wall -Wextra -Werror -I "${KOS_INCLUDE_DIR}"
+                "${KOS_ROOT_DIR}/../tools/tests/tcp_server_policy_test.cpp" -o "${CMAKE_CURRENT_BINARY_DIR}/tcp-server-policy-test"
+        COMMAND "${CMAKE_CURRENT_BINARY_DIR}/tcp-server-policy-test"
+        COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/webserver_listen_qemu_test.py" "${ISO_OUT}" "${KOS_SEED}"
         DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 elseif(KOS_USER_NET_WEB)
     add_custom_target(ring3-net-web-test

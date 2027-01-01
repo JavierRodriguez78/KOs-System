@@ -43,7 +43,7 @@ def load_manifest(path=MANIFEST):
             raise ValueError(f"Ambiguous system /bin manifest: {name}")
         # A new capability/image must be implemented in the kernel and seed
         # validation explicitly, rather than silently accepting a new string.
-        if capability not in {"None", "RootTcpDiagnostic", "TraceDiagnostic", "ForegroundConsole", "ProjectCompiler", "RunUserDemo", "PrivateExec", "ProcessControl", "CpuTelemetry", "CpuLoad", "CpuAdmin", "GpuInventory", "GpuCompute", "Ipinfo", "CursorAdmin", "MouseAdmin", "AccountAdmin", "SessionControl", "DirectoryRead", "LogRead"} or image not in {"HelloUser", "Portcheck", "Traceroute", "Browser", "KCurses", "Help", "KccUser", "RunKcc", "Ps", "Threads", "Kill", "Suspend", "Resume", "Sleep", "Yield", "Netstats", "Rxsnap", "Cpustat", "Cpuload", "Cpumodel", "Cpuquota", "Cpuadapt", "Gpuinfo", "Gputri", "Gpuscene", "Gpucompute", "Ipinfo", "Gfxinfo", "Logo", "LogoWindow", "Gfxinit", "Gfxclear", "Cursor", "Mousedbg", "Mousespace", "HdaInfo", "HdaTone", "Pipes", "Mkpipe", "Rmpipe", "Mqueues", "Mkmq", "Rmmq", "Mqsend", "Mqrecv", "Whoami", "Adduser", "Passwd", "Su", "Logout", "Ls", "Logs"} \
+        if capability not in {"None", "RootTcpDiagnostic", "TraceDiagnostic", "ForegroundConsole", "ProjectCompiler", "RunUserDemo", "PrivateExec", "ProcessControl", "CpuTelemetry", "CpuLoad", "CpuAdmin", "GpuInventory", "GpuCompute", "Ipinfo", "CursorAdmin", "MouseAdmin", "AccountAdmin", "SessionControl", "DirectoryRead", "LogRead", "TcpServer"} or image not in {"HelloUser", "Portcheck", "Traceroute", "Browser", "KCurses", "Help", "KccUser", "RunKcc", "Ps", "Threads", "Kill", "Suspend", "Resume", "Sleep", "Yield", "Netstats", "Rxsnap", "Cpustat", "Cpuload", "Cpumodel", "Cpuquota", "Cpuadapt", "Gpuinfo", "Gputri", "Gpuscene", "Gpucompute", "Ipinfo", "Gfxinfo", "Logo", "LogoWindow", "Gfxinit", "Gfxclear", "Cursor", "Mousedbg", "Mousespace", "HdaInfo", "HdaTone", "Pipes", "Mkpipe", "Rmpipe", "Mqueues", "Mkmq", "Rmmq", "Mqsend", "Mqrecv", "Whoami", "Adduser", "Passwd", "Su", "Logout", "Ls", "Logs", "Webserver"} \
                 or enabled not in {"PortcheckEnabled", "AlwaysEnabled"}:
             raise ValueError(f"Unknown system /bin policy: {name}")
         if ((capability == "RootTcpDiagnostic") != (image == "Portcheck")
@@ -53,6 +53,8 @@ def load_manifest(path=MANIFEST):
                 or (capability == "DirectoryRead" and name != "ls")
                 or (capability == "LogRead") != (image == "Logs")
                 or (capability == "LogRead" and name != "logs")
+                or (capability == "TcpServer") != (image == "Webserver")
+                or (capability == "TcpServer" and name != "webserver")
                 or (capability == "PrivateExec") != (image == "RunKcc")
                 or (capability == "CpuTelemetry") != (image == "Cpustat")
                 or (capability == "CpuLoad") != (image == "Cpuload")

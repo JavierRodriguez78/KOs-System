@@ -20,7 +20,11 @@
    listen; poll for bind completion. ACCEPT uses EBX=listener, ECX=deadline
    (100-5000 ms), EDX=0; a successful poll returns the new stream handle.
    Both operations require the listener grant and are off unless explicitly
-   enabled by the kernel build. */
+   enabled by the kernel build.
+   Web server role (#615, normal image, kernel/docs/tcp-server-listen.md):
+   LISTEN_IPV4 takes EBX=port, ECX=IPv4 address (127.0.0.1, the interface's
+   address or 0 for every interface), EDX=0; the kernel authorizes each
+   request by address, port and user. */
 typedef struct kos_user_tcp_result {
     int32_t result;
     uint32_t count;

@@ -21,13 +21,16 @@ class BinAuditTests(unittest.TestCase):
 
     def test_inventory(self):
         manifest, aliases, routes, apps, refs, _ = audit.inventory()
-        self.assertEqual(len(manifest), 52)
+        self.assertEqual(len(manifest), 53)
         self.assertEqual(len(apps), 34)
-        self.assertEqual(len(routes), 94)
+        self.assertEqual(len(routes), 95)
         self.assertEqual(len(aliases), 3)
         self.assertEqual(manifest["logs"].path, "/bin/logs.uelf")
         self.assertEqual(manifest["logs"].capability, "LogRead")
         self.assertEqual(routes["logs"], "AUTO")
+        self.assertEqual(manifest["webserver"].path, "/bin/webserver.uelf")
+        self.assertEqual(manifest["webserver"].capability, "TcpServer")
+        self.assertEqual(manifest["webserver"].enabled, "PortcheckEnabled")
         self.assertEqual(len({entry.image for entry in manifest.values()}), len(manifest))
         self.assertTrue(all(entry.image in refs for entry in manifest.values()))
         self.assertEqual(set(audit.TESTS), audit.ORIGINAL)
@@ -37,13 +40,16 @@ class BinAuditTests(unittest.TestCase):
             for disabled in (False, True):
                 for root in (False, True):
                     state = audit.expected_help(gui, disabled, root)
-                    self.assertEqual(len(state), 94)
+                    self.assertEqual(len(state), 95)
                     self.assertEqual(state["dir"], "Alias /bin (Ring 3)")
                     self.assertEqual(state["cls"], "Alias interno de consola")
                     self.assertEqual(state["su"], "Solo otra consola" if gui else "Instalado /bin (Ring 3)")
                     self.assertEqual(state["sshd"], "No implementado (aviso)")
                     self.assertEqual(state["logs"],
                         "Instalado /bin (Ring 3)" if root else "Requiere root")
+                    # Any user may run it; the kernel decides each listen by UID
+                    self.assertEqual(state["webserver"],
+                        "Deshabilitado en esta imagen" if disabled else "Instalado /bin (Ring 3)")
                     self.assertEqual(state["portcheck"],
                         "Deshabilitado en esta imagen" if disabled else
                         "Requiere root" if not root else "Instalado /bin (Ring 3)")
