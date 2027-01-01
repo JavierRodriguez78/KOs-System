@@ -31,6 +31,17 @@ constexpr Entry WrongLogImage{"logs", "/bin/logs.uelf", "", "", 1, Capability::L
 static_assert(!ValidManifest(&WrongLogImage, 1));
 constexpr Entry LogsWithoutRead{"logs", "/bin/logs.uelf", "", "", 1, Capability::None, Image::Logs, Format::Elf32I386, true};
 static_assert(!ValidManifest(&LogsWithoutRead, 1));
+// The web server's listener role (#615) belongs to the webserver image only
+constexpr Entry WrongServer{"other", "/bin/other.uelf", "", "", 1, Capability::TcpServer, Image::Webserver, Format::Elf32I386, true};
+static_assert(!ValidManifest(&WrongServer, 1));
+constexpr Entry ServerOtherImage{"webserver", "/bin/webserver.uelf", "", "", 1, Capability::TcpServer, Image::Ls, Format::Elf32I386, true};
+static_assert(!ValidManifest(&ServerOtherImage, 1));
+constexpr Entry ServerWithoutRole{"webserver", "/bin/webserver.uelf", "", "", 1, Capability::None, Image::Webserver, Format::Elf32I386, true};
+static_assert(!ValidManifest(&ServerWithoutRole, 1));
+#ifdef KOS_USER_PORTCHECK
+static_assert(Resolve("webserver", false).entry->capability == Capability::TcpServer);
+static_assert(Resolve("/BIN/WEBSERVER.UELF", true).entry == Resolve("WEBSERVER", false).entry);
+#endif
 
 constexpr Entry One{"one", "/bin/one.uelf", "alias", "", 1, Capability::None, Image::HelloUser, Format::Elf32I386, true};
 constexpr Entry Two{"two", "/bin/two.uelf", "alias", "", 2, Capability::None, Image::HelloUser, Format::Elf32I386, true};

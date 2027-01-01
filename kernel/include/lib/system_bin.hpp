@@ -1,8 +1,8 @@
 #pragma once
 
 namespace kos::lib::system_bin {
-    enum class Capability { None, RootTcpDiagnostic, TraceDiagnostic, ForegroundConsole, ProjectCompiler, RunUserDemo, PrivateExec, ProcessControl, CpuTelemetry, CpuLoad, CpuAdmin, GpuInventory, GpuCompute, Ipinfo, CursorAdmin, MouseAdmin, AccountAdmin, SessionControl, DirectoryRead, LogRead };
-    enum class Image { HelloUser, Portcheck, Traceroute, Browser, KCurses, Help, KccUser, RunKcc, Ps, Threads, Kill, Suspend, Resume, Sleep, Yield, Netstats, Rxsnap, Cpustat, Cpuload, Cpumodel, Cpuquota, Cpuadapt, Gpuinfo, Gputri, Gpuscene, Gpucompute, Ipinfo, Gfxinfo, Logo, LogoWindow, Gfxinit, Gfxclear, Cursor, Mousedbg, Mousespace, HdaInfo, HdaTone, Pipes, Mkpipe, Rmpipe, Mqueues, Mkmq, Rmmq, Mqsend, Mqrecv, Whoami, Adduser, Passwd, Su, Logout, Ls, Logs };
+    enum class Capability { None, RootTcpDiagnostic, TraceDiagnostic, ForegroundConsole, ProjectCompiler, RunUserDemo, PrivateExec, ProcessControl, CpuTelemetry, CpuLoad, CpuAdmin, GpuInventory, GpuCompute, Ipinfo, CursorAdmin, MouseAdmin, AccountAdmin, SessionControl, DirectoryRead, LogRead, TcpServer };
+    enum class Image { HelloUser, Portcheck, Traceroute, Browser, KCurses, Help, KccUser, RunKcc, Ps, Threads, Kill, Suspend, Resume, Sleep, Yield, Netstats, Rxsnap, Cpustat, Cpuload, Cpumodel, Cpuquota, Cpuadapt, Gpuinfo, Gputri, Gpuscene, Gpucompute, Ipinfo, Gfxinfo, Logo, LogoWindow, Gfxinit, Gfxclear, Cursor, Mousedbg, Mousespace, HdaInfo, HdaTone, Pipes, Mkpipe, Rmpipe, Mqueues, Mkmq, Rmmq, Mqsend, Mqrecv, Whoami, Adduser, Passwd, Su, Logout, Ls, Logs, Webserver };
     enum class Format { Elf32I386 };
 
     struct Entry {
@@ -67,6 +67,8 @@ namespace kos::lib::system_bin {
                 (e.capability == Capability::DirectoryRead && !Equal(e.name, "ls")) ||
                 ((e.capability == Capability::LogRead) != (e.image == Image::Logs)) ||
                 (e.capability == Capability::LogRead && !Equal(e.name, "logs")) ||
+                ((e.capability == Capability::TcpServer) != (e.image == Image::Webserver)) ||
+                (e.capability == Capability::TcpServer && !Equal(e.name, "webserver")) ||
                 (e.capability == Capability::RootTcpDiagnostic && !Equal(e.name, "portcheck")) ||
                 (e.capability == Capability::RunUserDemo && e.image != Image::HelloUser) ||
                 ((e.capability == Capability::PrivateExec) != (e.image == Image::RunKcc)) ||

@@ -62,6 +62,19 @@ inline constexpr uint16_t FixturePassivePort = 19010;
 // Positive pending handle, or a signed KOS_SC_E_* result.
 int32_t OpenMailboxListener(uint32_t owner, uint32_t uid, uint32_t port);
 #endif
+#ifdef KOS_USER_TCP_SERVER
+// The web server role (#615), in its own mailbox. LISTEN: 127.0.0.1, the
+// interface's address or 0.0.0.0 (tcp_server::AuthorizeListen decides by
+// UID); positive pending handle or a KOS_SC_E_* result. CONNECT: only
+// 127.0.0.1 and the port of the role's own live listener.
+int32_t OpenServerListener(uint32_t owner, uint32_t uid, uint32_t address, uint32_t port);
+int32_t OpenServerConnect(uint32_t owner, uint32_t address, uint32_t port, uint32_t timeout_ms,
+                          uint32_t uid);
+bool SubmitServer(uint32_t owner, uint32_t handle, const UserTcpCommand& command);
+int32_t PollServer(uint32_t owner, uint32_t handle, UserTcpReply& reply, uint32_t& ticket);
+bool AcknowledgeServer(uint32_t owner, uint32_t handle, uint32_t ticket);
+bool CancelServer(uint32_t owner, uint32_t handle);
+#endif
 bool SubmitMailbox(uint32_t owner, uint32_t handle, const UserTcpMailbox::Command& command);
 bool PeekMailbox(uint32_t owner, uint32_t handle, UserTcpMailbox::Reply& reply, uint32_t& ticket);
 #ifdef KOS_RING3_TCP_TEST

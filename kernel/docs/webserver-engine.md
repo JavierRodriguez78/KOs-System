@@ -134,7 +134,7 @@ without a valid handle, the engine treats it as a fault (`WS_E_ADAPTER`).
 
 | Table | Required | Used for |
 | --- | --- | --- |
-| `net`: listen, accept, recv, send, close | yes | listeners and connections (#615, #618). Non-blocking: `WS_E_AGAIN` |
+| `net`: listen, accept, recv, send, close | yes | listeners and connections (#615, #618). Non-blocking: `WS_E_AGAIN`. On KOs: `platform/ws_kos_net.c` ([tcp-server-listen](tcp-server-listen.md)) |
 | `fs`: open_root, open, size, read, close | yes | read-only root handle, files inside it only, 64-bit sizes (#617) |
 | `clock`: monotonic_ms, utc_seconds | yes | deadlines, uptime, Date headers (#160) |
 | `entropy`: fill | yes | TLS and identifiers (#153) |

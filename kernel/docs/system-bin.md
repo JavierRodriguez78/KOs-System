@@ -465,3 +465,12 @@ Without `--text`, `--summary` or `--help`, a foreground launch also gets the
 console's keys, the kcurses panel in a text console, and no time limit while
 its window or panel is open; captured output keeps the normal limit. See
 [logs](logs.md).
+
+## Web server
+
+`/bin/webserver.uelf` (`webserver`) has the TcpServer role, bound to its own
+image and name, and is built where the portcheck profile is. After
+verification it gets the kernel's TcpWebServer TCP grant, from any user:
+127.0.0.1 for everyone, the LAN address, 0.0.0.0 and ports 80/443 for root
+only. `listen` and `selftest` in the foreground have no time limit and stop
+with Ctrl+C. See [tcp-server-listen](tcp-server-listen.md).

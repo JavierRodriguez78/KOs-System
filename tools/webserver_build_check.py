@@ -10,6 +10,10 @@ profile and checks that:
     helpers (memcpy/memset/memmove/memcmp), so the engine makes no system
     calls and pulls in no UI, libc or platform code;
   - no software interrupt instruction (the KOs syscall gates) is inside.
+The platform adapters in kernel/user/webserver/platform (the KOs sockets,
+#615) build for both profiles too, linked with the engine: they reach the
+system only through the function table their program gives them, so the
+same rules hold for engine and adapters together.
 Then, when the host can link 32-bit programs, it also runs the host tests as
 a 32-bit binary; otherwise it says that this part was skipped.
 
@@ -28,6 +32,7 @@ ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "kernel" / "user" / "webserver"
 TEST = ROOT / "kernel" / "tests" / "webserver" / "test_ws_engine.c"
 SOURCES = sorted(p.name for p in SRC.glob("*.c"))   # every engine part: config, engine, request, router, exchange, static
+PLATFORM = sorted("platform/" + p.name for p in (SRC / "platform").glob("*.c"))   # KOs sockets (#615)
 ALLOWED = {"memcpy", "memset", "memmove", "memcmp"}
 
 COMMON = ["-O2", "-std=gnu11", "-ffreestanding", "-fno-builtin", "-fno-pic", "-fno-pie",
@@ -54,15 +59,15 @@ def elf_ident(path):
     return data[4], int.from_bytes(data[18:20], "little")
 
 
-def check_profile(name, prof, cc, out):
+def check_profile(name, prof, cc, out, sources=SOURCES, part="engine"):
     objs = []
-    for src in SOURCES:
-        obj = out / f"{name}-{src[:-2]}.o"
+    for src in sources:
+        obj = out / f"{name}-{src[:-2].replace('/', '-')}.o"
         r = run([cc, *prof["cflags"], "-c", str(SRC / src), "-o", str(obj)])
         if r.returncode:
             return [f"{name}: {src} does not build:\n{r.stderr.strip()}"]
         objs.append(str(obj))
-    merged = out / f"{name}-engine.o"
+    merged = out / f"{name}-{part}.o"
     r = run(["ld", "-m", prof["ld"], "-r", "-o", str(merged), *objs])
     if r.returncode:
         return [f"{name}: partial link failed:\n{r.stderr.strip()}"]
@@ -74,14 +79,14 @@ def check_profile(name, prof, cc, out):
     undefined = sorted({line.split()[-1] for line in r.stdout.splitlines() if line.strip()})
     extra = [s for s in undefined if s not in ALLOWED]
     if r.returncode or extra:
-        errors.append(f"{name}: engine references outside symbols: {', '.join(extra) or r.stderr.strip()}")
+        errors.append(f"{name}: {part} references outside symbols: {', '.join(extra) or r.stderr.strip()}")
     r = run(["objdump", "-d", str(merged)])
     traps = [l.strip() for l in r.stdout.splitlines() if re.search(r"\s(int|syscall|sysenter)\b", l)]
     if r.returncode or traps:
-        errors.append(f"{name}: system call instructions inside the engine: {traps[:3]}")
+        errors.append(f"{name}: system call instructions inside the {part}: {traps[:3]}")
     if not errors:
         size = merged.stat().st_size
-        print(f"{name}: OK (ELF{32 if klass == 1 else 64}, {size} bytes, "
+        print(f"{name} {part}: OK (ELF{32 if klass == 1 else 64}, {size} bytes, "
               f"external: {', '.join(undefined) or 'none'})")
     return errors
 
@@ -120,6 +125,8 @@ def main():
     errors = []
     for name, prof in PROFILES.items():
         errors += check_profile(name, prof, cc, out)
+        if PLATFORM:
+            errors += check_profile(name, prof, cc, out, SOURCES + PLATFORM, "engine+platform")
     errors += host32_tests(cc, out)
     for e in errors:
         print("FAIL " + e)

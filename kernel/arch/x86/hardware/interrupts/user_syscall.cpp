@@ -53,6 +53,71 @@ namespace kos::arch::x86::hardware::interrupts {
 namespace {
     namespace uaccess = kos::memory::uaccess;
 
+#ifdef KOS_USER_TCP_SERVER
+    // The web server role (#615): every TCP selector goes to its own mailbox
+    // (tcp_ipv4::OpenServerListener and the rest). Same argument rules as
+    // the other roles; LISTEN takes EBX=port, ECX=IPv4 address (127.0.0.1,
+    // the interface's address or 0.0.0.0), EDX=0.
+    int32_t ServerTcp(uint32_t op, uint32_t ebx, uint32_t ecx, uint32_t edx,
+                      const process::UserNetworkGrant& grant) {
+        namespace tcp = kos::net::tcp_ipv4;
+        using Mailbox = kos::net::UserTcpMailbox;
+        const auto owner = grant.owner;
+        switch (op) {
+        case KOS_SC_TCP_LISTEN_IPV4:
+            if (edx) return KOS_SC_E_ARGUMENT;
+            return tcp::OpenServerListener(owner, grant.uid, ecx, ebx);
+        case KOS_SC_TCP_CONNECT_IPV4:
+            return tcp::OpenServerConnect(owner, ebx, ecx, edx, grant.uid);
+        case KOS_SC_TCP_ACCEPT: {
+            if (ecx < 100 || ecx > 5000 || edx) return KOS_SC_E_ARGUMENT;
+            kos::net::UserTcpCommand cmd{};
+            cmd.op = kos::net::UserTcpOp::Accept;
+            cmd.timeout_ms = uint16_t(ecx);
+            return tcp::SubmitServer(owner, ebx, cmd) ? KOS_SC_OK : KOS_SC_E_HANDLE;
+        }
+        case KOS_SC_TCP_POLL: {
+            if (edx != sizeof(kos_user_tcp_result_t)) return KOS_SC_E_ARGUMENT;
+            kos::net::UserTcpReply reply{};
+            uint32_t ticket{};
+            const auto polled = tcp::PollServer(owner, ebx, reply, ticket);
+            if (polled != KOS_SC_OK) return polled;
+            kos_user_tcp_result_t out{};
+            out.result = reply.result;
+            out.count = reply.count;
+            for (uint32_t i = 0; i < out.count; ++i) out.bytes[i] = reply.bytes[i];
+            if (uaccess::CopyToUser(ecx, &out, sizeof(out), sizeof(out)) != uaccess::Result::Ok)
+                return KOS_SC_E_ADDRESS;
+            return tcp::AcknowledgeServer(owner, ebx, ticket) ? KOS_SC_OK : KOS_SC_E_CANCELLED;
+        }
+        case KOS_SC_TCP_CANCEL:
+            if (ecx || edx) return KOS_SC_E_ARGUMENT;
+            return tcp::CancelServer(owner, ebx) ? KOS_SC_OK : KOS_SC_E_HANDLE;
+        case KOS_SC_TCP_CLOSE: {
+            if (ecx || edx) return KOS_SC_E_ARGUMENT;
+            kos::net::UserTcpCommand cmd{};
+            cmd.op = kos::net::UserTcpOp::Close;
+            return tcp::SubmitServer(owner, ebx, cmd) ? KOS_SC_OK : KOS_SC_E_HANDLE;
+        }
+        case KOS_SC_TCP_READ: case KOS_SC_TCP_WRITE: {
+            const bool read = op == KOS_SC_TCP_READ;
+            if (!edx || edx > KOS_USER_TCP_MAX_BYTES ||
+                (read && ecx && (ecx < Mailbox::MinReadTimeoutMs || ecx > Mailbox::MaxReadTimeoutMs)))
+                return KOS_SC_E_ARGUMENT;
+            kos::net::UserTcpCommand cmd{};
+            cmd.op = read ? kos::net::UserTcpOp::Read : kos::net::UserTcpOp::Write;
+            cmd.count = uint16_t(edx);
+            if (read) cmd.timeout_ms = uint16_t(ecx);
+            else if (uaccess::CopyFromUser(cmd.bytes, sizeof(cmd.bytes), ecx, cmd.count) != uaccess::Result::Ok)
+                return KOS_SC_E_ADDRESS;
+            return tcp::SubmitServer(owner, ebx, cmd) ? KOS_SC_OK : KOS_SC_E_HANDLE;
+        }
+        default:
+            return KOS_SC_E_OPERATION;
+        }
+    }
+#endif
+
     int32_t WriteConsole(process::Scheduler& scheduler, uint32_t handle,
                          uint32_t user_text, uint32_t count) {
         if (handle != KOS_SC_STDOUT) return KOS_SC_E_HANDLE;
@@ -358,6 +423,12 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
             case KOS_SC_TCP_CONNECT_IPV4: {
                 const auto grant = scheduler->GetUserNetworkGrant(op);
                 if (!grant.owner) { result = KOS_SC_E_ACCESS; break; }
+#ifdef KOS_USER_TCP_SERVER
+                if (grant.peer == kos::process::UserProcessContext::TcpWebServer) {
+                    result = ServerTcp(op, frame.ebx, frame.ecx, frame.edx, grant);
+                    break;
+                }
+#endif
 #ifdef KOS_USER_TCP_CLIENT
 #ifdef KOS_USER_PORTCHECK
                 // ipinfo (#444, #445): only an address its launcher chose, port 443
@@ -380,6 +451,15 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
                 result = kos::net::tcp_ipv4::OpenMailboxLoopback(grant.owner, frame.ebx, frame.ecx,
                                                                frame.edx, grant.uid);
 #endif
+                break;
+            }
+#endif
+#if defined(KOS_USER_TCP_SERVER) && !defined(KOS_RING3_PASSIVE_TEST)
+            // Only the web server role listens in the normal image (#615)
+            case KOS_SC_TCP_LISTEN_IPV4: case KOS_SC_TCP_ACCEPT: {
+                const auto grant = scheduler->GetUserNetworkGrant(op);
+                result = grant.owner && grant.peer == kos::process::UserProcessContext::TcpWebServer
+                    ? ServerTcp(op, frame.ebx, frame.ecx, frame.edx, grant) : KOS_SC_E_ACCESS;
                 break;
             }
 #endif
@@ -406,6 +486,12 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
                 const auto grant = scheduler->GetUserNetworkGrant(op);
                 const auto owner = grant.owner;
                 if (!owner) { result = KOS_SC_E_ACCESS; break; }
+#ifdef KOS_USER_TCP_SERVER
+                if (grant.peer == kos::process::UserProcessContext::TcpWebServer) {
+                    result = ServerTcp(op, frame.ebx, frame.ecx, frame.edx, grant);
+                    break;
+                }
+#endif
 #ifdef KOS_USER_PORTCHECK
                 if (op == KOS_SC_TCP_READ && frame.edx > 96u &&
                     grant.peer != kos::process::UserProcessContext::TcpIpinfo &&
