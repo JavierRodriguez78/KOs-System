@@ -43,7 +43,7 @@ int32_t ws_exchange_read(ws_engine* e, ws_exchange* x, void* buf, uint32_t cap, 
 /* Cancels a streaming exchange (client gone, server stopping). Idempotent. */
 void ws_exchange_cancel(ws_engine* e, ws_exchange* x);
 
-/* HTTP status for a result: 200, 400, 403, 404, 405, 414, 500, 503. */
+/* HTTP status for a result: 200, 400, 403, 404, 405, 414, 431, 500, 503. */
 uint16_t ws_http_status(int32_t result);
 
 #endif

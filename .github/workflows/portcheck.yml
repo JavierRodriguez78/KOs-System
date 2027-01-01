@@ -97,6 +97,8 @@ jobs:
           python3 -B tools/ci_phase.py test host-test --limit 1m -- "$RUNNER_TEMP/logs-view"
           python3 -B tools/ci_phase.py build host-compile --limit 1m -- python3 -B tools/ci_compile.py gcc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I kernel/user/webserver kernel/tests/webserver/test_ws_engine.c kernel/user/webserver/*.c -o "$RUNNER_TEMP/webserver-engine"
           python3 -B tools/ci_phase.py test host-test --limit 1m -- "$RUNNER_TEMP/webserver-engine"
+          python3 -B tools/ci_phase.py build host-compile --limit 1m -- python3 -B tools/ci_compile.py gcc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I kernel/user/webserver kernel/tests/webserver/test_ws_http.c kernel/user/webserver/*.c -o "$RUNNER_TEMP/webserver-http"
+          python3 -B tools/ci_phase.py test host-test --limit 2m -- "$RUNNER_TEMP/webserver-http"
           python3 -B tools/ci_phase.py build host-compile --limit 1m -- python3 -B tools/ci_compile.py gcc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I kernel/include -I kernel/user/webserver kernel/tests/webserver/test_ws_kos_net.c kernel/user/webserver/platform/ws_kos_net.c -o "$RUNNER_TEMP/webserver-kos-net"
           python3 -B tools/ci_phase.py test host-test --limit 1m -- "$RUNNER_TEMP/webserver-kos-net"
           python3 -B tools/ci_phase.py test host-test --limit 1m -- python3 -B tools/webserver_build_check.py

@@ -15,6 +15,7 @@ uint16_t ws_http_status(int32_t result) {
     case WS_E_NOT_FOUND: return 404;
     case WS_E_METHOD: return 405;
     case WS_E_TOO_LONG: return 414;
+    case WS_E_HEADERS: return 431;
     case WS_E_AGAIN: case WS_E_FULL: case WS_E_TIMEOUT: case WS_E_STATE: return 503;
     default: return 500;
     }

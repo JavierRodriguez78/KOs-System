@@ -334,6 +334,7 @@ const char* ws_result_name(int32_t code) {
         "tls", "limit", "handler", "too long", "state", "adapter", "memory",
         "version", "nothing enabled", "no root", "table full", "again",
         "not found", "forbidden", "method not allowed", "cancelled", "timeout",
+        "in use", "denied", "i/o", "headers too large",
     };
     const int32_t i = -code;
     return (i >= 0 && i < (int32_t)(sizeof names / sizeof names[0])) ? names[i] : "unknown";
