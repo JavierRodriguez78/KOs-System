@@ -27,7 +27,7 @@ static Cfg Config(uint8_t primary=0,uint8_t secondary=1,uint8_t subordinate=4) {
 static Bridge Capture(Cfg c,uint8_t bus=0,uint8_t slot=1) {
     Bridge b{};
     assert(CaptureBridge([&](uint32_t off){return c(off);},bus,slot,0,b));
-    assert(c.reads<=18);
+    assert(c.reads<=26);
     return b;
 }
 static void Rejected(Cfg c,uint8_t bus=0) {
@@ -84,6 +84,65 @@ int main() {
         },0,1,0,b));
         assert(!b.secondary);
     }
+    // Type-1 resource declarations are distinct from windows and bus numbers.
+    {
+        auto cfg=Config();
+        cfg.Put(0x10,0x80000004);cfg.Put(0x14,0x00000002);cfg.Put(0x38,0x81234001);
+        auto b=Capture(cfg);
+        assert(b.resources.stable&&b.resources.bars[0].kind==BarKind::Mem64&&
+               b.resources.bars[0].base==0x280000000ull&&b.resources.bars[1].kind==BarKind::Continuation);
+        assert(b.resources.rom.base==0x81234000&&b.resources.rom.state==RomState::Enabled);
+        assert(b.secondary==1&&b.subordinate==4);
+        cfg.Put(0x10,0);cfg.Put(0x14,0x80000004);cfg.Put(0x38,0x81234000);
+        b=Capture(cfg);
+        assert(b.resources.bars[1].kind==BarKind::Invalid&&b.resources.rom.state==RomState::Disabled);
+        cfg.Put(0x14,0xffffffff);cfg.Put(0x38,0x81234002);
+        b=Capture(cfg);
+        assert(b.resources.bars[1].kind==BarKind::Invalid&&b.resources.rom.state==RomState::Unknown);
+        cfg=Config();unsigned reads=0;
+        assert(CaptureBridge([&](uint32_t off) {
+            if(off==0x38&&++reads==2)return 0x80000000u;
+            return cfg(off);
+        },0,1,0,b));
+        assert(!b.resources.stable&&b.secondary==1);
+        for(unsigned offset:{0x10u,0x14u,0x38u}) {
+            unsigned count=0;
+            assert(CaptureBridge([&](uint32_t off) {
+                if(off==offset&&++count==2)return 0x80000000u;
+                return cfg(off);
+            },0,1,0,b));
+            assert(!b.resources.stable);
+        }
+        unsigned classes=0;
+        assert(!CaptureBridge([&](uint32_t off) {
+            if(off==8&&++classes==2)return 0x06040100u;
+            return cfg(off);
+        },0,1,0,b));
+        assert(!b.secondary&&!b.resources.stable);
+    }
+    {
+        Device target{};target.bars[0]={BarKind::Mem32,0x80000000,false};
+        EaEvidence ea{};ea.bars[0]={EaBarState::Candidate,0x80000000,0x10000};
+        BridgeTable t{};auto b=Capture(Config());
+        t.Add(b);
+        auto observe=[&](){return InspectBridgeResources(t,1,target,ea);};
+        auto r=observe();assert(!r.incomplete&&!r.unresolved&&!r.hits);
+        t.entries[0].resources=DecodeBridgeResources(0x80008000,0x90000000,0x80000801);
+        r=observe();assert(!r.incomplete&&r.bar_assigned==2&&r.rom_assigned==1&&
+                           r.rom_enabled==1&&r.unresolved==3&&r.hits==2);
+        t.entries[0].memory_enabled=false; // decode off does not remove claims
+        r=observe();assert(r.unresolved==3&&r.hits==2);
+        t.entries[0].resources=DecodeBridgeResources(0x90000001,0,0x90000800);
+        r=observe();assert(!r.bar_assigned&&r.rom_assigned==1&&!r.rom_enabled&&r.unresolved==1&&!r.hits);
+        t.entries[0].resources=DecodeBridgeResources(0xffffffff,4,0xffffffff);
+        r=observe();assert(r.unresolved==3&&!r.hits);
+        t.entries[0].resources={};r=observe();assert(r.incomplete&&!r.hits);
+        assert(InspectBridgeResources(t,0,target,ea).incomplete);
+        assert(InspectBridgeResources(t,2,target,ea).incomplete);
+        t.count=BridgeLimit+1;assert(observe().incomplete);
+        t=BridgeTable{};assert(InspectBridgeResources(t,1,target,ea).incomplete);
+        std::puts("native PCI type1 resource declarations: BAR/ROM bases, malformed/unstable denial and no extent authority PASS");
+    }
     Bridge a=Capture(Config());
     Bridge b=Capture(Config(1,2,3),1);
     auto cfg_c=Config(0,5,6);cfg_c.Put(0x20,0xd0f0d000);cfg_c.Put(0x24,0xc0f0c000);
@@ -124,10 +183,10 @@ int main() {
         assert(x.Route(2).state==RouteState::Ambiguous); // overlapping siblings
         x=t;x.entries[0].subordinate=5;
         assert(x.Route(2).state==RouteState::Ambiguous); // protruding descendant
-        x={};x.Add(b);assert(x.Route(2).state==RouteState::MissingParent);
+        x=BridgeTable{};x.Add(b);assert(x.Route(2).state==RouteState::MissingParent);
         x=t;x.Add(a);assert(x.Route(2).state==RouteState::Ambiguous); // duplicate BDF
         x=t;x.Reject();assert(x.Route(2).state==RouteState::Incomplete);
-        x={};for(unsigned i=0;i<BridgeLimit+1;++i)x.Add(a);
+        x=BridgeTable{};for(unsigned i=0;i<BridgeLimit+1;++i)x.Add(a);
         assert(x.count==BridgeLimit && x.Route(2).state==RouteState::Incomplete);
     }
     // Compose an independently supplied root resource template with the

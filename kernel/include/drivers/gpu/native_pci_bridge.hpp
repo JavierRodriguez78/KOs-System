@@ -33,10 +33,28 @@ inline BridgeWindow DecodeBridgePrefetch(uint32_t raw,uint32_t base_hi,uint32_t 
     return {WindowState::Declared,first,last};
 }
 
+// Conventional type-1 BAR0/BAR1 and expansion ROM at 0x38, not
+// forwarding windows. No extent probing or writes are permitted.
+struct BridgeResources {
+    bool stable=false;
+    Bar bars[2]{};
+    Rom rom{};
+};
+inline BridgeResources DecodeBridgeResources(uint32_t lo,uint32_t hi,uint32_t rom) {
+    const uint32_t raw[6]={lo,hi,0,0,0,0};
+    Bar decoded[6]{};DecodeBars(raw,decoded);
+    // A 64-bit BAR in the last slot would consume the bus-number
+    // register, not a BAR. Never decode or use that register as its high half.
+    if(decoded[1].kind==BarKind::Mem64)decoded[1]={BarKind::Invalid,0,false};
+    BridgeResources r{};r.stable=true;r.bars[0]=decoded[0];r.bars[1]=decoded[1];
+    r.rom=DecodeRom(rom);return r;
+}
+
 struct Bridge {
     uint8_t bus, slot, function, secondary, subordinate;
     bool memory_enabled;
     BridgeWindow memory, prefetch;
+    BridgeResources resources{};
 };
 
 template<class Read32>
@@ -61,11 +79,15 @@ bool CaptureBridge(Read32 read,uint8_t bus,uint8_t slot,uint8_t fn,Bridge& out) 
     const uint32_t base_hi=wide?read(0x28):0, limit_hi=wide?read(0x2c):0;
     const auto pref=DecodeBridgePrefetch(prefetch,base_hi,limit_hi);
     if (mem.state==WindowState::Invalid || pref.state==WindowState::Invalid) return false;
-    // Refuse inconsistent snapshots; this is not a live reservation.
-    if (read(0)!=id || read(0x18)!=buses || read(4)!=command ||
+    const uint32_t bar0=read(0x10),bar1=read(0x14),rom=read(0x38);
+    const bool resources_stable=read(0x10)==bar0 && read(0x14)==bar1 && read(0x38)==rom;
+    // Refuse inconsistent topology/identity snapshots; this is not a live reservation.
+    if (read(0)!=id || read(8)!=cls || ((read(0x0c)^header)&0x00ff0000u) ||
+        read(0x18)!=buses || read(4)!=command ||
         read(0x3c)!=control || read(0x20)!=memory || read(0x24)!=prefetch ||
         (wide && (read(0x28)!=base_hi || read(0x2c)!=limit_hi))) return false;
     out={bus,slot,fn,secondary,subordinate,(command&2u)!=0,mem,pref};
+    if(resources_stable)out.resources=DecodeBridgeResources(bar0,bar1,rom);
     return true;
 }
 
@@ -85,6 +107,7 @@ struct BridgeTable {
     Bridge entries[BridgeLimit]{};
     unsigned count=0;
     bool incomplete=false;
+    constexpr BridgeTable() {}
     void Add(const Bridge& b) {
         if (count>=BridgeLimit || b.slot>=32 || b.function>=8 ||
             b.secondary<=b.bus || b.subordinate<b.secondary ||

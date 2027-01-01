@@ -123,6 +123,11 @@ int main(int argc,char** argv) {
                 for assigned,enabled,unknown,hits in roms:
                     assigned,enabled,unknown,hits=map(int,(assigned,enabled,unknown,hits))
                     assert enabled<=assigned<=unknown<=128 and hits<=6*assigned,report
+                bridge_resources=re.findall(r"gpuinfo: PCI type1 resources BARs=(\d+) ROMs=(\d+) ROM-enabled=(\d+) unresolved=(\d+) BAR-hit=(\d+) state=(incomplete|bounded); extents unknown; not authority",report)
+                assert len(bridge_resources)==len(roms),report
+                for bars,rom,enabled,unknown,hits,state in bridge_resources:
+                    bars,rom,enabled,unknown,hits=map(int,(bars,rom,enabled,unknown,hits))
+                    assert enabled<=rom<=64 and bars<=128 and bars+rom<=unknown<=192 and hits<=6*(bars+rom),report
                 assert re.search(r"gpuinfo: boot resource exclusions=(declared|unknown); not authority",report),report
                 assert re.search(r"gpuinfo: PCI boot resource cross-check unknown=0 overlap=0; not authority",report),report
                 assert re.search(r"gpuinfo: PCI static roots=(unavailable|unsupported|invalid|ambiguous) roots=0; not authority",report),report
