@@ -24,6 +24,20 @@ inline const char* AmdRequesterName(AmdRequesterState s) {
     return "incomplete";
 }
 constexpr unsigned MaxDeviceEntries=1024;
+// Revalidate every source of a shared requester, or report incomplete.
+// Count source RIDs, not alias records: one range can cover 64K IDs.
+// The cap also bounds repeated firmware scans; never sample a large cohort.
+constexpr unsigned MaxAliasSources=16;
+struct AmdIncoming {
+    uint16_t ids[MaxAliasSources]{};
+    unsigned count=0;
+    bool exceeded=false;
+    void Add(uint16_t lo,uint16_t hi) {
+        const unsigned n=unsigned(hi)-unsigned(lo)+1;
+        if(exceeded || n>MaxAliasSources-count) {exceeded=true;return;}
+        for(unsigned id=lo;id<=hi;++id)ids[count++]=uint16_t(id);
+    }
+};
 struct AmdUnitMatch {
     unsigned matches=0, all=0, incoming=0;
     uint16_t alias=0;
@@ -31,13 +45,17 @@ struct AmdUnitMatch {
 };
 // Decode only fixed-length entries with known semantics. Unknown entry
 // types, unpaired ranges or unsupported reserved fields prevent a claim.
-inline bool AmdUnit(const uint8_t* v,uint32_t n,uint32_t header,uint16_t target,AmdUnitMatch& out) {
+inline bool AmdUnit(const uint8_t* v,uint32_t n,uint32_t header,uint16_t target,AmdUnitMatch& out,
+                    AmdIncoming* sources=nullptr) {
     bool pending=false, range_alias=false;
     uint16_t first=0, to=0;
     unsigned entries=0;
     const auto record=[&](uint16_t lo,uint16_t hi,bool alias,uint16_t used) {
         if(alias && used>=lo && used<=hi) return false; // self/cyclic declaration
-        if(alias && used==target) ++out.incoming;
+        if(alias && used==target) {
+            ++out.incoming;
+            if(sources)sources->Add(lo,hi);
+        }
         if(target>=lo && target<=hi) {
             ++out.matches;
             out.aliased=alias;
@@ -86,7 +104,7 @@ struct AmdRoute {
     uint32_t offset=0;
     uint16_t alias=0, incoming=0;
 };
-inline AmdRoute AmdFind(const uint8_t* p,uint32_t n,uint16_t target) {
+inline AmdRoute AmdFind(const uint8_t* p,uint32_t n,uint16_t target,AmdIncoming* sources=nullptr) {
     AmdRoute r{}, all{};
     unsigned explicit_units=0,all_units=0,incoming=0;
     for(uint32_t at=48;at<n;) {
@@ -102,7 +120,7 @@ inline AmdRoute AmdFind(const uint8_t* p,uint32_t n,uint16_t target) {
                         return {AmdRequesterState::Ambiguous};
                 }
                 AmdUnitMatch m{};
-                if(!AmdUnit(v,len,v[0]==0x10?24:40,target,m))
+                if(!AmdUnit(v,len,v[0]==0x10?24:40,target,m,sources))
                     return {AmdRequesterState::Incomplete};
                 if(m.special || m.matches>1) return {AmdRequesterState::Ambiguous};
                 incoming+=m.incoming;
@@ -120,6 +138,25 @@ inline AmdRoute AmdFind(const uint8_t* p,uint32_t n,uint16_t target) {
     r.incoming=uint16_t(incoming);
     return r;
 }
+// Snapshot is validated by AmdRequester before these lookups.
+// A declaration to the destination alone is not enough: each source must
+// have one direct, same-unit alias route and must not itself be a target.
+inline AmdRequesterState AmdValidateIncoming(const uint8_t* p,uint32_t n,
+                                            uint16_t target,const AmdRoute& route,
+                                            const AmdIncoming& sources) {
+    using R=AmdRequesterState;
+    if(sources.exceeded)return R::Incomplete;
+    if(!route.incoming)return sources.count?R::Incomplete:route.state;
+    if(!sources.count||(route.state!=R::Explicit&&route.state!=R::All)||!route.offset)
+        return R::Incomplete;
+    for(unsigned i=0;i<sources.count;++i) {
+        const auto source=AmdFind(p,n,sources.ids[i]);
+        if(source.state==R::Ambiguous)return R::Ambiguous;
+        if(source.state!=R::Alias||source.alias!=target||source.incoming)return R::Incomplete;
+        if(source.offset!=route.offset)return R::Ambiguous;
+    }
+    return route.state;
+}
 inline AmdRequesterEvidence AmdRequester(const Result& result,const IvrsSnapshot& snap,
                                          const native_pci::BridgeTable& bridges,
                                          const native_pci::Device& d) {
@@ -134,15 +171,22 @@ inline AmdRequesterEvidence AmdRequester(const Result& result,const IvrsSnapshot
     if(route.state!=native_pci::RouteState::RootUnverified && route.state!=native_pci::RouteState::Routed)
         return {AmdRequesterState::Incomplete};
     const uint16_t target=uint16_t(uint16_t(d.bus)<<8 | uint16_t(d.slot)<<3 | d.function);
-    const auto r=AmdFind(p,n,target);
-    if(r.state==AmdRequesterState::Ambiguous || r.state==AmdRequesterState::Incomplete) return {r.state};
-    if(r.state==AmdRequesterState::Alias) {
-        const auto dest=AmdFind(p,n,r.alias);
-        // Only a directly declared target in the same unit can be reported.
-        // Chains, unknown targets, and cross-unit aliases are not resolved.
-        if(dest.state!=AmdRequesterState::Explicit && dest.state!=AmdRequesterState::All)
-            return {AmdRequesterState::Incomplete};
-        if(dest.offset!=r.offset) return {AmdRequesterState::Ambiguous};
+    using R=AmdRequesterState;
+    AmdIncoming sources{};
+    const auto r=AmdFind(p,n,target,&sources);
+    if(r.state==R::Ambiguous || r.state==R::Incomplete) return {r.state};
+    const auto validated=AmdValidateIncoming(p,n,target,r,sources);
+    if(validated==R::Ambiguous||validated==R::Incomplete)return {validated};
+    if(r.state==R::Alias) {
+        AmdIncoming cohort{};
+        const auto dest=AmdFind(p,n,r.alias,&cohort);
+        // Resolve only direct aliases within one unit. Validate the entire
+        // bounded cohort even when querying one of its source requesters.
+        if(dest.state==R::Ambiguous)return {R::Ambiguous};
+        if(dest.state!=R::Explicit && dest.state!=R::All)return {R::Incomplete};
+        if(dest.offset!=r.offset)return {R::Ambiguous};
+        const auto checked_cohort=AmdValidateIncoming(p,n,r.alias,dest,cohort);
+        if(checked_cohort==R::Ambiguous||checked_cohort==R::Incomplete)return {checked_cohort};
     }
     AmdRequesterEvidence e{r.state,0,0,r.incoming};
     for(uint32_t at=48;at<n;) {
