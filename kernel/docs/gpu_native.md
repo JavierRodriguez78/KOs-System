@@ -1192,3 +1192,41 @@ snapshots and six protected GPU text/foreign/graphics regressions at
 1/4 vCPU passed (8/8 QEMU). The QEMU static AML profile remains
 unsupported with zero consistent BARs; the additional diagnostic is
 asserted without treating that as physical acceptance.
+
+
+### Conventional PCI peer topology evidence (#301)
+
+Use only the already captured, bounded segment-zero type-0 endpoint and
+positive-decode bridge tables. For a display function, cross-check its
+stable inventory identity (including command flags), then classify all
+other observed functions into mutually exclusive same-slot, same-bus,
+common-bridge or other-path counts. A shared-path count identifies an
+observed peer relationship, not an IOMMU group; shared-master is the count
+of those peers whose boot snapshot reports the bus-master command bit
+already set. No command bit is changed. Missing or unstable identities,
+duplicate BDFs, unsupported headers, overflowing/truncated inventories,
+contradictory bridge/endpoint records or unresolved routes clear the
+entire result. Other-path and zero observed peers never establish
+isolation. Root-bus relationships, ARI, SR-IOV, root complex routing and
+PCIe extended ACS controls remain unverified.
+
+Protected gpuinfo caches and reports aggregate counts only, explicitly
+labelled ACS unverified and not isolation authority. No peer identities,
+addresses, ECAM reads, config writes, IOMMU domain programming or native
+DMA are added; the existing DMA/MMIO gate is unchanged.
+
+Host coverage: sibling functions, same bus, nested/sibling bridge routes,
+separate root paths, boot bus-master flags, exact target identity,
+unknown, duplicate, inconsistent and out-of-range records, max-capacity
+and overflow denial. The actual QEMU secondary VGA plus a PCI test
+device on the same downstream bus exercises the positive shared-peer
+path without assigning either device to a user process.
+
+
+Local validation (1 January 2027, main 053d0bf4): host PCI bridge/peer and
+IOMMU firmware suites with ASan/UBSan, freestanding m32/m64 header syntax,
+normal i386 ISO/FAT32 and ELF32 check passed. The two secondary-bus QEMU
+fixtures passed at 1/4 vCPU with an actual peer on the VGA's downstream
+bus, and all six protected GPU text/foreign/graphics regressions and two
+Intel/AMD firmware captures passed (10/10 QEMU scenarios). No physical
+ACS, isolation domain, PCI ownership or DMA acceptance is claimed.
