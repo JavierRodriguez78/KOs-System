@@ -75,7 +75,8 @@ def expected_jobs(reuse):
             "lan / help-without-portcheck", "http / laboratory",
             "tls / laboratory", "renderer / isolated-renderer",
             "renderer / javascript-engine", "renderer / page-fetch",
-            "renderer / regressions", "renderer / budgets"}
+            "renderer / regressions", "renderer / budgets",
+            "x86_64 / x86-64 (BIOS test ISO and UEFI, 1 and 4 vCPU)"}
     base.update(f"Ring 3 shard ({cpu} vCPU, {group})"
                 for cpu in (1, 4) for group in SHARDS)
     base.update(f"net / Network ({group}, 1 and 4 vCPU)" for group in GROUPS)

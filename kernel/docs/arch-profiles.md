@@ -72,6 +72,6 @@ A cross toolchain is chosen as usual:
 kernel's `lib/libc/string.c`, built unchanged for both architectures). It
 boots to long mode from a BIOS GRUB ([x86_64-boot.md](x86_64-boot.md), #380);
 and from a UEFI disk image in OVMF ([x86_64-uefi.md](x86_64-uefi.md), #382), then runs in its own higher-half address space ([x86_64-vm.md](x86_64-vm.md), #383) with interrupts and a clock ([x86_64-interrupts.md](x86_64-interrupts.md), #384), and runs Ring 3 processes through a versioned syscall ABI ([x86_64-processes.md](x86_64-processes.md), #385). Its base drivers (PCI with 64-bit BARs, virtio-blk with per-device DMA masks, PS/2 input) and a first desktop on the firmware's framebuffer are in [x86_64-drivers.md](x86_64-drivers.md) (#388). From the UEFI image's KOS64DATA partition it runs a shell, the file commands and a Ring 3 window, all ELF64 built from the i386 sources ([x86_64-apps.md](x86_64-apps.md), #389). The targets the x86-64 build does not have (`diskimg`, `kcc`: KCC emits i386 only)
-say why when called.
+say why when called. The CI checks both profiles level by level (compiles, boots, Ring 3, desktop, apps) per firmware and vCPU count: [arch-matrix.md](arch-matrix.md) (#390).
 
 Out of scope here, as in #378: ARM, ELF32 programs on the x86-64 kernel.

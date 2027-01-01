@@ -210,10 +210,17 @@ jobs:
     with:
       shared_dependencies: true
 
+  x86_64:
+    needs: [selection, prepare-dependencies]
+    if: needs.selection.outputs.mode != 'docs'
+    uses: ./.github/workflows/arch-x86_64.yml
+    with:
+      shared_dependencies: true
+
   coverage:
     # Always present, even for documentation-only PRs.
     name: CI coverage
-    needs: [selection, prepare-dependencies, prepare-images, shards, net, lan, http, tls, renderer]
+    needs: [selection, prepare-dependencies, prepare-images, shards, net, lan, http, tls, renderer, x86_64]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 8
@@ -244,6 +251,20 @@ jobs:
         run: |
           set -euo pipefail
           python3 -B tools/ci_ring3_shards.py verify-all --directory "$RUNNER_TEMP/kos-ring3-results" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Download the x86-64 matrix records
+        if: needs.selection.outputs.mode == 'full'
+        timeout-minutes: 3
+        uses: actions/download-artifact@v4
+        with:
+          name: arch-matrix-x86_64
+          path: ${{ runner.temp }}/arch-matrix-x86_64
+      - name: Architecture matrix (i386 and x86-64)
+        if: needs.selection.outputs.mode == 'full'
+        run: |
+          set -euo pipefail
+          python3 -B tools/arch_matrix.py report --records "$RUNNER_TEMP/arch-matrix-x86_64/x86_64.jsonl" \
+            --host "$RUNNER_TEMP/arch-matrix-x86_64/host.json" --i386-receipts "$RUNNER_TEMP/kos-ring3-results" \
+            --require i386 x86_64 --json "$RUNNER_TEMP/arch-matrix.json" | tee -a "$GITHUB_STEP_SUMMARY"
 
   isolation:
     # Preserve both existing required check names. Neither can pass when

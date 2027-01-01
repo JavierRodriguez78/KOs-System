@@ -8,9 +8,9 @@ import subprocess
 import sys
 import time
 
-SUITES = ("ring3", "net", "lan", "http", "tls", "renderer")
+SUITES = ("ring3", "net", "lan", "http", "tls", "renderer", "x86_64")
 JOBS = ("prepare-dependencies", "prepare-images", "shards",
-        "net", "lan", "http", "tls", "renderer")
+        "net", "lan", "http", "tls", "renderer", "x86_64")
 SHA = re.compile(r"[0-9a-f]{40}")
 DOC = re.compile(r"(?:Readme\.md|(?:docs|kernel/docs)/[A-Za-z0-9][A-Za-z0-9_.-]*\.md)")
 REGULAR = b"100644"
@@ -119,7 +119,7 @@ def main():
                 raise ValueError("documentation evidence no longer valid")
             print("Documentation-only: " + reason + "; all runtime suites not applicable.")
         else:
-            print("All six runtime suites succeeded; validating Ring 3 receipts next.")
+            print("All seven runtime suites succeeded; validating Ring 3 receipts and the architecture matrix next.")
     except (KeyError, TypeError, ValueError) as error:
         print(f"CI coverage rejected: {error}", file=sys.stderr)
         return 1

@@ -1,0 +1,101 @@
+name: x86-64 architecture matrix
+
+# The x86-64 half of the architecture matrix (#390). The levels are kept
+# apart: compiles, boots, runs Ring 3, drivers + desktop, reference apps.
+# They are run on BIOS (the test ISO, SeaBIOS) and UEFI (OVMF), with 1 and
+# 4 vCPUs. Every QEMU run uses an ephemeral image (a temporary copy or
+# snapshot=on). Its serial log and the firmware the kernel saw are
+# published. The i386 half comes from the Ring 3 shards; ring3.yml's
+# coverage job joins both into one table (tools/arch_matrix.py).
+
+on:
+  workflow_call:
+    inputs:
+      shared_dependencies:
+        type: boolean
+        default: false
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: arch-x86_64-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.run_attempt == 1 }}
+
+jobs:
+  prepare-dependencies:
+    if: inputs.shared_dependencies != true
+    uses: ./.github/workflows/ci-prepare-deps.yml
+
+  x86_64:
+    name: x86-64 (BIOS test ISO and UEFI, 1 and 4 vCPU)
+    needs: prepare-dependencies
+    if: ${{ always() && !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Start CI phase budget
+        run: |
+          echo "KOS_CI_EVIDENCE_DIR=$RUNNER_TEMP/kos-ci-evidence" >> "$GITHUB_ENV"
+          echo "KOS_CI_JOB_DEADLINE=$(($(date +%s)+2520))" >> "$GITHUB_ENV"
+          echo "KOS_ARCH_MATRIX=$RUNNER_TEMP/arch-matrix/x86_64.jsonl" >> "$GITHUB_ENV"
+          echo "KOS_SERIAL_EVIDENCE_DIR=$RUNNER_TEMP/arch-matrix/serial" >> "$GITHUB_ENV"
+      - name: Require prepared dependencies
+        if: inputs.shared_dependencies != true && needs.prepare-dependencies.result != 'success'
+        run: |
+          echo "::error::Dependency preparation failed; tests cannot run"
+          exit 1
+      - uses: ./.github/actions/qemu-deps
+        timeout-minutes: 12
+        with:
+          artifact: kos-apt-base
+      - name: Compile (kernel, ELF64 programs, BIOS test ISO, UEFI image with KOS64DATA)
+        run: |
+          B="$RUNNER_TEMP/kos-x86_64"
+          python3 -B tools/ci_phase.py configure cmake --limit 2m -- cmake -S . -B "$B" -DKOS_ARCH=x86_64
+          python3 -B tools/ci_phase.py build x86_64-bios --limit 4m -- python3 -B tools/arch_matrix.py run --arch x86_64 --firmware bios --level compile --detail "kernel ELF64 checked, BIOS test ISO" -- cmake --build "$B" --target check-arch iso
+          python3 -B tools/ci_phase.py build x86_64-uefi --limit 4m -- python3 -B tools/arch_matrix.py run --arch x86_64 --firmware uefi --level compile --detail "UEFI image: ESP + KOS64DATA with 7 ELF64 programs" -- cmake --build "$B" --target efi-image
+      - name: Host tests of the x86-64 pure parts
+        run: |
+          B="$RUNNER_TEMP/kos-x86_64"
+          for t in elf64 smp64 drivers64 heap64 files64; do
+            python3 -B tools/ci_phase.py test "x86_64-$t" --limit 3m -- cmake --build "$B" --target "${t}_tests"
+          done
+      - name: Boot and Ring 3, BIOS test ISO (1, 2, 4 vCPU; diagnosed faults)
+        run: python3 -B tools/ci_phase.py boot x86_64-long-mode --limit 9m -- python3 -B tools/arch_matrix.py run --arch x86_64 --firmware bios --level boot --level ring3 -- cmake --build "$RUNNER_TEMP/kos-x86_64" --target boot-test
+      - name: Boot and Ring 3, UEFI (OVMF q35 1 and 4 vCPU, pc 2 vCPU)
+        if: ${{ !cancelled() }}
+        run: python3 -B tools/ci_phase.py boot x86_64-uefi --limit 6m -- python3 -B tools/arch_matrix.py run --arch x86_64 --firmware uefi --level boot --level ring3 -- cmake --build "$RUNNER_TEMP/kos-x86_64" --target uefi-boot-test
+      - name: Drivers and desktop, UEFI (q35 4 vCPU, pc 1 vCPU)
+        if: ${{ !cancelled() }}
+        run: python3 -B tools/ci_phase.py boot x86_64-desktop --limit 5m -- python3 -B tools/arch_matrix.py run --arch x86_64 --firmware uefi --level desktop -- cmake --build "$RUNNER_TEMP/kos-x86_64" --target desktop-test
+      - name: Shell, files and a Ring 3 window, UEFI (q35 4 vCPU, pc 1 vCPU)
+        if: ${{ !cancelled() }}
+        run: python3 -B tools/ci_phase.py boot x86_64-apps --limit 9m -- python3 -B tools/arch_matrix.py run --arch x86_64 --firmware uefi --level apps -- cmake --build "$RUNNER_TEMP/kos-x86_64" --target apps-test
+      - name: x86-64 matrix
+        if: ${{ always() }}
+        run: |
+          set -o pipefail
+          python3 -B tools/arch_matrix.py host --output "$RUNNER_TEMP/arch-matrix/host.json"
+          python3 -B tools/arch_matrix.py report --records "$KOS_ARCH_MATRIX" --host "$RUNNER_TEMP/arch-matrix/host.json" \
+            --require x86_64 | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Publish the matrix records and serial logs
+        if: ${{ always() }}
+        timeout-minutes: 3
+        uses: actions/upload-artifact@v4
+        with:
+          name: arch-matrix-x86_64
+          path: ${{ runner.temp }}/arch-matrix
+          if-no-files-found: warn
+          retention-days: 14
+          overwrite: true
+      - name: Publish CI phase evidence
+        if: always()
+        timeout-minutes: 3
+        uses: ./.github/actions/ci-evidence
+        with:
+          name: ci-evidence-x86_64

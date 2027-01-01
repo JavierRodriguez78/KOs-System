@@ -56,6 +56,9 @@ class Rollout(unittest.TestCase):
 
     def test_full_docs_and_partial_gate(self):
         self.assertEqual(audit.gate_mode(FULL),"full")
+        seven=FULL.replace("All six runtime suites succeeded; validating Ring 3 receipts next.",
+                           "All seven runtime suites succeeded; validating Ring 3 receipts and the architecture matrix next.")
+        self.assertEqual(audit.gate_mode(seven),"full")
         self.assertEqual(audit.gate_mode(DOCS),"docs")
         self.assertEqual(audit.gate_mode(FULL.splitlines()[0]),"unknown")
         self.assertEqual(audit.gate_mode(FULL+"\n"+DOCS),"unknown")

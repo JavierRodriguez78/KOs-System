@@ -38,6 +38,9 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 TOOLS = Path(__file__).resolve().parent
+sys.path.insert(0, str(TOOLS))
+import arch_matrix  # noqa: E402  (CI evidence, #390)
+BOOTS = [0]
 STAGE32 = "KOS64: boot stage 32-bit"
 VERIFIED = re.compile(r"KOS64: long mode verified: EFER (0x[0-9a-f]+) CR0 (0x[0-9a-f]+) CR4 (0x[0-9a-f]+) CS 0x8")
 READY = "KOS64: kernel ready (long mode); halting"
@@ -61,6 +64,15 @@ def build_image(kernel: Path, grub_dir: Path, cfg_template: Path, cmdline: str, 
 
 def boot(img: Path, log: Path, firmware, machine="q35", smp=1, mem=256, limit=90.0, expect_end=True) -> str:
     """firmware: (code, vars template) for OVMF, or None for QEMU's SeaBIOS."""
+    try:
+        return _boot(img, log, firmware, machine, smp, mem, limit, expect_end)
+    finally:
+        BOOTS[0] += 1
+        arch_matrix.keep_serial(log, f"x86_64-{'uefi' if firmware else 'seabios'}-{BOOTS[0]:02d}-{machine}-"
+                                     f"{smp}cpu-{mem}m-{img.stem}")
+
+
+def _boot(img: Path, log: Path, firmware, machine, smp, mem, limit, expect_end) -> str:
     log.unlink(missing_ok=True)
     cmd = ["qemu-system-x86_64", "-accel", "tcg", "-cpu", "qemu64", "-machine", machine, "-smp", str(smp),
            "-m", str(mem), "-display", "none", "-monitor", "none", "-serial", f"file:{log}", "-no-reboot",
@@ -202,11 +214,17 @@ def main() -> int:
         for n, cpus in ((1, 1), (2, 4)):
             text = boot(img, log, ovmf, smp=cpus)
             ordered(text, READY)
-            print(f"OVMF q35 boot {n}/2, {cpus} vCPU: {uefi_boot(text, cpus)}: PASS", flush=True)
+            summary = uefi_boot(text, cpus)
+            print(f"OVMF q35 boot {n}/2, {cpus} vCPU: {summary}: PASS", flush=True)
+            arch_matrix.record("x86_64", "uefi", cpus, "boot", True, f"q35: {summary}")
+            arch_matrix.record("x86_64", "uefi", cpus, "ring3", True, "init: 53 checks, all reaped, no leaks")
 
         text = boot(img, log, ovmf, machine="pc", smp=2, mem=2048)
         ordered(text, READY)
-        print(f"OVMF pc, 2 vCPU, 2 GiB: {uefi_boot(text, 2)}: PASS", flush=True)
+        summary = uefi_boot(text, 2)
+        print(f"OVMF pc, 2 vCPU, 2 GiB: {summary}: PASS", flush=True)
+        arch_matrix.record("x86_64", "uefi", 2, "boot", True, f"pc, 2 GiB: {summary}")
+        arch_matrix.record("x86_64", "uefi", 2, "ring3", True, "init: 53 checks, all reaped, no leaks")
 
         text = boot(build_image(kernel, grub_dir, cfg, "kos64.selftest=ud2", work / "ud.img"), log, ovmf)
         uefi_boot(text)

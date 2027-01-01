@@ -44,6 +44,7 @@ sys.dont_write_bytecode = True
 TOOLS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TOOLS))
 from x64_uefi_boot_test import build_image  # noqa: E402
+import arch_matrix  # noqa: E402  (CI evidence, #390)
 
 SECTOR = 512
 BAR, TITLE_ACTIVE, TITLE_INACTIVE = 0x151C26, 0x3A6EA5, 0x505A66
@@ -66,7 +67,8 @@ def test_disk(path: Path, writable: bool) -> None:
 
 class Vm:
     def __init__(self, work: Path, boot_img: Path, disks, ovmf, machine: str, smp: int, snapshot: bool = True,
-                 memory: str = "256"):
+                 memory: str = "256", name: str = ""):
+        self.name = name or f"x86_64-uefi-desktop-{machine}-{smp}cpu"
         self.serial, self.qmp = work / "serial.log", work / "qmp.sock"
         for p in (self.serial, self.qmp):
             p.unlink(missing_ok=True)
@@ -165,6 +167,7 @@ class Vm:
         except subprocess.TimeoutExpired:
             self.vm.kill()
             self.vm.wait()
+        arch_matrix.keep_serial(self.serial, self.name)      # CI evidence (#390)
 
 
 def count(at, x0, y0, x1, y1, color) -> int:
@@ -297,7 +300,9 @@ def main() -> int:
         work = Path(raw)
         img = build_image(kernel, grub_dir, cfg, "", work / "boot.img")
         for machine, smp, full in (("q35", 4, True), ("pc", 1, False)):
-            print(f"OVMF {machine}, {smp} vCPU: {run(work, img, (code, nvars), machine, smp, full)}: PASS", flush=True)
+            summary = run(work, img, (code, nvars), machine, smp, full)
+            print(f"OVMF {machine}, {smp} vCPU: {summary}: PASS", flush=True)
+            arch_matrix.record("x86_64", "uefi", smp, "desktop", True, f"{machine}: {summary}"[:200])
     print("x86-64 base drivers and desktop under OVMF: PASS")
     return 0
 
