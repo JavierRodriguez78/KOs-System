@@ -53,17 +53,6 @@ State Check(const sr::Evidence& roots,const pci::BridgeTable& bridges,
     for(unsigned i=0;i<route.depth;++i)
         if(bridges.entries[route.indices[i]].subordinate>selected->last_bus)
             return State::RouteDenied;
-    // On bus 0, Forward reports RootUnverified before checking branch
-    // windows; an active downstream window overlapping a root BAR is still
-    // a contradiction. Never ignore that window solely for root devices.
-    if(d.bus==0)for(unsigned i=0;i<bridges.count;++i) {
-        const auto& bridge=bridges.entries[i];
-        if(!bridge.memory_enabled)continue;
-        const pci::BridgeWindow windows[]={bridge.memory,bridge.prefetch};
-        for(const auto& w:windows)
-            if(w.state==pci::WindowState::Declared&&root::Overlaps({bar.base,bar.base+size-1},{w.first,w.last}))
-                return State::RouteDenied;
-    }
     root::Span translated{};
     const auto match=root::TranslateRouted(*selected,bridges,{0,0},d.bus,bar.base,size,
                                             bar.prefetchable,false,0xffffffffull,translated);

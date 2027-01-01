@@ -48,6 +48,8 @@ inline void Run() {
     assert(check()==c::State::PeerUnknown);
     bridges.entries[0].resources={};assert(check()==c::State::PeerUnknown);
     bridges.entries[0].resources=b.resources;assert(check()==c::State::Consistent);
+    bridges.entries[0].prefetch=b.memory;assert(check()==c::State::RouteDenied);
+    bridges.entries[0].prefetch={};assert(check()==c::State::Consistent);
     bridges.entries[0].subordinate=16;assert(check()==c::State::RouteDenied);
     bridges.entries[0].subordinate=2;dev.bus=0;assert(check()==c::State::RouteDenied);bridges=pci::BridgeTable{};peers.other_headers=0;
     peers.other_headers=1;assert(check()==c::State::PeerUnknown);peers.other_headers=0;

@@ -191,8 +191,11 @@ struct BridgeTable {
         const uint64_t last=first+size-1;
         if(last>0xffffffffull) return ForwardState::Above4G;
         const auto route=Route(bus);
-        if(route.state==RouteState::RootUnverified) return ForwardState::RootUnverified;
-        if(route.state!=RouteState::Routed) return ForwardState::Unknown;
+        if(route.state!=RouteState::Routed && route.state!=RouteState::RootUnverified)
+            return ForwardState::Unknown;
+        const auto intersects=[&](const BridgeWindow& w) {
+            return w.state==WindowState::Declared && first<=w.last && w.first<=last;
+        };
         for(unsigned i=0;i<route.depth;++i) {
             const auto& b=entries[route.indices[i]];
             const auto& window=prefetchable?b.prefetch:b.memory;
@@ -201,10 +204,15 @@ struct BridgeTable {
                 return ForwardState::Disabled;
             if(window.state!=WindowState::Declared) return ForwardState::Unknown;
             if(first<window.first || last>window.last) return ForwardState::OutsideWindow;
+            // Do not assume precedence if two independently programmed
+            // memory windows on the same bridge both claim the interval.
+            const auto& other=prefetchable?b.memory:b.prefetch;
+            if(intersects(other))return ForwardState::ConflictingWindow;
         }
         // A non-path bridge that advertises an overlapping active window
         // is contradictory forwarding evidence, even on a different bus.
-        // This is NOT a global endpoint BAR/resource alias check.
+        // For bus zero every bridge is off path; a root endpoint is not
+        // exempt. This is NOT a global endpoint BAR/resource alias check.
         for(unsigned j=0;j<count;++j) {
             bool on_path=false;
             for(unsigned i=0;i<route.depth;++i) if(route.indices[i]==j) on_path=true;
@@ -212,10 +220,9 @@ struct BridgeTable {
             if(on_path || !b.memory_enabled) continue;
             const BridgeWindow windows[]={b.memory,b.prefetch};
             for(const auto& w:windows)
-                if(w.state==WindowState::Declared && first<=w.last && w.first<=last)
-                    return ForwardState::ConflictingWindow;
+                if(intersects(w))return ForwardState::ConflictingWindow;
         }
-        return ForwardState::Covered;
+        return route.state==RouteState::RootUnverified?ForwardState::RootUnverified:ForwardState::Covered;
     }
 };
 

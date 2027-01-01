@@ -175,8 +175,26 @@ int main() {
         assert(x.Forward(2,0xf0000000,4096,false)==ForwardState::ConflictingWindow);
         x=t;x.entries[2].prefetch=a.memory;
         assert(x.Forward(2,0xf0000000,4096,false)==ForwardState::ConflictingWindow);
+        // Memory/prefetch competing on the same path, including partial
+        // overlap at the inclusive last byte and the second ancestor.
+        x=t;x.entries[0].prefetch=a.memory;
+        assert(x.Forward(2,0xf0000000,4096,false)==ForwardState::ConflictingWindow);
+        x=t;x.entries[1].memory=a.prefetch;
+        assert(x.Forward(2,0xe0000000,4096,true)==ForwardState::ConflictingWindow);
+        x=t;x.entries[1].prefetch={WindowState::Declared,0xf0001000,0xf00fffff};
+        assert(x.Forward(2,0xf0000000,4096,false)==ForwardState::Covered);
+        assert(x.Forward(2,0xf0000000,4097,false)==ForwardState::ConflictingWindow);
         x=t;x.entries[0].prefetch={};
         assert(x.Forward(2,0xe0000000,4096,true)==ForwardState::Disabled);
+        // Root-bus address must not bypass enabled downstream windows.
+        assert(t.Forward(0,0xf0000000,4096,false)==ForwardState::ConflictingWindow);
+        assert(t.Forward(0,0xe0000000,4096,true)==ForwardState::ConflictingWindow);
+        assert(t.Forward(0,0xaffff000,4096,false)==ForwardState::RootUnverified);
+        assert(t.Forward(0,0xefffffff,2,false)==ForwardState::ConflictingWindow);
+        x=t;x.entries[0].memory_enabled=x.entries[1].memory_enabled=false;
+        assert(x.Forward(0,0xf0000000,4096,false)==ForwardState::RootUnverified);
+        x=t;x.Reject();
+        assert(x.Forward(0,0xaffff000,4096,false)==ForwardState::Unknown);
         x=t;x.Add(Capture(Config(0,2,4),0,3));
         assert(x.Route(2).state==RouteState::Ambiguous);
         x=t;x.Add(Capture(Config(0,4,7),0,3));
@@ -208,7 +226,13 @@ int main() {
         aperture=rr::Read(bytes);
         assert(root::TranslateRouted(aperture,t,{0,0},2,0xe0000000,0x1000000,true,true,0xffffffff,translated)==root::Match::Candidate);
         assert(translated.first==0xe1000000&&translated.last==0xe1ffffff);
-        assert(root::TranslateRouted(aperture,t,{0,0},0,0xf0000000,4096,false,true,0xffffffff,translated)==root::Match::Candidate);
+        assert(root::TranslateRouted(aperture,t,{0,0},0,0xf0000000,4096,false,true,0xffffffff,translated)==root::Match::RouteDenied);
+        assert(!translated.first&&!translated.last);
+        auto root_only=t;root_only.entries[0].memory_enabled=root_only.entries[1].memory_enabled=false;
+        assert(root::TranslateRouted(aperture,root_only,{0,0},0,0xf0000000,4096,false,true,0xffffffff,translated)==root::Match::Candidate);
+        auto competing=t;competing.entries[0].memory=b.prefetch;
+        assert(root::TranslateRouted(aperture,competing,{0,0},2,0xe0000000,4096,true,true,0xffffffff,translated)==root::Match::RouteDenied);
+        assert(!translated.first&&!translated.last);
         assert(root::TranslateRouted(aperture,t,{0,0},3,0xf0000000,4096,false,true,0xffffffff,translated)==root::Match::RouteDenied);
         assert(root::TranslateRouted(aperture,t,{0,0},2,0xf0ffffff,2,false,true,0xffffffff,translated)==root::Match::RouteDenied);
         auto conflict=t;conflict.entries[2].memory=a.memory;
