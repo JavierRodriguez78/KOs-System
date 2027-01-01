@@ -143,7 +143,7 @@ Failed jobs can be retried using GitHub Actions' rerun failed jobs, without
 rerunning successful suites. Inspect structured reason and partial log first;
 no automatic QEMU/assertion rerun is introduced. If a preparation artifact
 expired, the safe matching-cache/clean fallback from #459 applies.
-On full hosted validation, expect both required Ring 3 checks, all six
+On full hosted validation, expect both required Ring 3 checks, all seven
 workflows and NET 59/59. Hard cancellation may prevent a report from
 running, which is not an approval.
 

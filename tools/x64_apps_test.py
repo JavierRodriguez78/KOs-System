@@ -3,9 +3,9 @@
 window, from the image's KOS64DATA partition.
 
 Boots a copy of the UEFI image (tools/x64_efi_image.py --data-dir: GPT, ESP,
-KOS64DATA with /bin, /home, /tmp) in qemu-system-x86_64 with OVMF, q35, 4
-vCPUs, QMP on a socket, and types into the desktop's terminal (QMP
-send-key, a US keyboard):
+KOS64DATA with /bin, /home, /tmp) in qemu-system-x86_64 with OVMF, twice
+(q35 with 4 vCPUs, pc with 1), QMP on a socket, and types into the
+desktop's terminal (QMP send-key, a US keyboard):
 
   the shell       /bin/sh.elf, started by the kernel from the disk: pwd, cd,
                   help, a command that does not exist, exit (the kernel starts
@@ -39,6 +39,7 @@ TOOLS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TOOLS))
 from kos_keys import keys  # noqa: E402
 from x64_desktop_test import Vm  # noqa: E402
+import arch_matrix  # noqa: E402  (CI evidence, #390)
 
 SECTOR = 512
 GREEN, ORANGE, TITLE_ACTIVE = 0x20C040, 0xFF8020, 0x3A6EA5
@@ -159,7 +160,7 @@ def gfx(s: Session, vm: Vm) -> str:
     return f"gfxdemo window {m.group(2)}: drawn, square moved by a held arrow, closed by Esc and by its close box"
 
 
-def run(work: Path, image: Path, ovmf) -> str:
+def run(work: Path, image: Path, ovmf, machine: str = "q35", smp: int = 4) -> str:
     img = work / "disk.img"
     shutil.copyfile(image, img)
     before = img.read_bytes()
@@ -168,7 +169,8 @@ def run(work: Path, image: Path, ovmf) -> str:
     assert len(data) == 1, f"the image has no KOS64DATA partition: {parts}"
     first, last = data[0][1], data[0][2]
 
-    vm = Vm(work, img, [], ovmf, "q35", 4, snapshot=False, memory="512")
+    vm = Vm(work, img, [], ovmf, machine, smp, snapshot=False, memory="512",
+            name=f"x86_64-uefi-apps-{machine}-{smp}cpu")
     try:
         text = vm.wait("KOS64: session: shell started (pid", 180)
         assert "KOS64: error:" not in text and ": FAIL" not in text, f"an error line\n{text[-3000:]}"
@@ -263,8 +265,11 @@ def main() -> int:
         if not shutil.which(tool):
             print(f"{tool} not found (Debian/Ubuntu: qemu-system-x86, mtools, dosfstools)")
             return 2
-    with tempfile.TemporaryDirectory(prefix="kos-x64-apps-") as raw:
-        print(f"OVMF q35, 4 vCPU: {run(Path(raw), image, (code, nvars))}: PASS", flush=True)
+    for machine, smp in (("q35", 4), ("pc", 1)):
+        with tempfile.TemporaryDirectory(prefix="kos-x64-apps-") as raw:
+            summary = run(Path(raw), image, (code, nvars), machine, smp)
+        print(f"OVMF {machine}, {smp} vCPU: {summary}: PASS", flush=True)
+        arch_matrix.record("x86_64", "uefi", smp, "apps", True, f"{machine}: {summary}"[:200])
     print("x86-64 session (shell, files, a Ring 3 window) under OVMF: PASS")
     return 0
 

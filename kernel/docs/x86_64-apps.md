@@ -165,8 +165,8 @@ them, so its programs are unchanged.
     lost to the background;
   - `GfxKey` codes and modifiers;
   - every step compared with a full redraw.
-- **`apps-test`** (`tools/x64_apps_test.py`) under OVMF, q35, 4 vCPUs. It
-  types into the terminal through QMP:
+- **`apps-test`** (`tools/x64_apps_test.py`) under OVMF, twice: q35 with 4
+  vCPUs and pc with 1. It types into the terminal through QMP:
   - the shell's built-ins, an unknown command, and `ls` of `/` and `/bin`;
   - `cat`, `mkdir`, `echo >` and `>>`, `mv`, `rm` and `mkdir -p`;
   - writes refused in `/bin` and `/`, and the error messages;

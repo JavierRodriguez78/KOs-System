@@ -75,6 +75,8 @@ import time
 from pathlib import Path
 
 sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import arch_matrix  # noqa: E402  (CI evidence, #390)
 GRUB_CFG = """serial --unit=0 --speed=115200
 terminal_input serial console
 terminal_output serial console
@@ -114,7 +116,18 @@ def make_iso(kernel: Path, cmdline: str, work: Path, modules=()) -> Path:
     return iso
 
 
+BOOTS = [0]
+
+
 def boot(iso: Path, log: Path, cpu: str = "qemu64", smp: int = 1, mem: int = 256, limit: float = 60) -> str:
+    try:
+        return _boot(iso, log, cpu, smp, mem, limit)
+    finally:
+        BOOTS[0] += 1
+        arch_matrix.keep_serial(log, f"x86_64-bios-{BOOTS[0]:02d}-{smp}cpu-{mem}m-{cpu.split(',')[0]}")
+
+
+def _boot(iso: Path, log: Path, cpu: str, smp: int, mem: int, limit: float) -> str:
     log.unlink(missing_ok=True)
     cmd = ["qemu-system-x86_64", "-accel", "tcg", "-cpu", cpu, "-smp", str(smp), "-m", str(mem),
            "-boot", "d", "-cdrom", str(iso), "-display", "none", "-monitor", "none",
@@ -353,6 +366,8 @@ def main() -> int:
             runs.append(ready(text))
             print(f"boot {n}/3 (1 vCPU): long mode verified, {len(runs[-1]) - 2} init checks in Ring 3, ready: PASS",
                   flush=True)
+        arch_matrix.record("x86_64", "bios", 1, "boot", True, "long mode, ready line, 3 boots")
+        arch_matrix.record("x86_64", "bios", 1, "ring3", True, f"{len(runs[0]) - 2} init checks, the same on 3 boots")
         assert runs[0] == runs[1] == runs[2], "init's output differs between boots:\n" + "\n".join(
             f"{a!r} / {b!r}" for a, b in zip(runs[0], runs[1]) if a != b)
         print("processes: init's output is the same on three boots: PASS", flush=True)
@@ -361,6 +376,8 @@ def main() -> int:
         long_mode(text)
         assert ready(text, 2) == runs[0], "init's output differs with 2 vCPU and 2 GiB"
         print("boot with 2 vCPU, 2 GiB: both CPUs online and running Ring 3 processes at once: PASS", flush=True)
+        arch_matrix.record("x86_64", "bios", 2, "boot", True, "2 GiB")
+        arch_matrix.record("x86_64", "bios", 2, "ring3", True, "init checks as with 1 vCPU, 2 processes at once")
 
         for n in range(1, 3):
             text = boot(plain, log, smp=4)
@@ -368,6 +385,8 @@ def main() -> int:
             assert ready(text, 4) == runs[0], "init's output differs with 4 vCPU"
             print(f"boot {n}/2 with 4 vCPU: 3 APs started stage by stage, their clocks running, Ring 3 work on all 4, "
                   f"4 processes at once, init's output as with 1 vCPU: PASS", flush=True)
+        arch_matrix.record("x86_64", "bios", 4, "boot", True, "3 APs started, 2 boots")
+        arch_matrix.record("x86_64", "bios", 4, "ring3", True, "init checks on all 4 CPUs, 4 processes at once")
 
         text = boot(make_iso(kernel, "kos64.selftest=kfault-on-ap", work), log, smp=4)
         long_mode(text)
