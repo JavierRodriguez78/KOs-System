@@ -93,6 +93,9 @@ jobs:
           python3 -B tools/ci_phase.py test host-test --limit 1m -- "$RUNNER_TEMP/ipinfo-view"
           python3 -B tools/ci_phase.py build host-compile --limit 1m -- python3 -B tools/ci_compile.py gcc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -I kernel/user tools/tests/logs_view_test.c kernel/user/logs_view.c -o "$RUNNER_TEMP/logs-view"
           python3 -B tools/ci_phase.py test host-test --limit 1m -- "$RUNNER_TEMP/logs-view"
+          python3 -B tools/ci_phase.py build host-compile --limit 1m -- python3 -B tools/ci_compile.py gcc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I kernel/user/webserver kernel/tests/webserver/test_ws_engine.c kernel/user/webserver/ws_config.c kernel/user/webserver/ws_engine.c -o "$RUNNER_TEMP/webserver-engine"
+          python3 -B tools/ci_phase.py test host-test --limit 1m -- "$RUNNER_TEMP/webserver-engine"
+          python3 -B tools/ci_phase.py test host-test --limit 1m -- python3 -B tools/webserver_build_check.py
           python3 -B tools/ci_phase.py test host-test --limit 1m -- python3 -B tools/tests/terminal_input_sync_test.py
           python3 -B tools/ci_phase.py build host-compile --limit 1m -- python3 -B tools/ci_compile.py g++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I kernel/include kernel/tests/hwinfo/test_pci_inventory.cpp -o "$RUNNER_TEMP/pci-inventory-test"
           python3 -B tools/ci_phase.py test host-test --limit 1m -- "$RUNNER_TEMP/pci-inventory-test"
