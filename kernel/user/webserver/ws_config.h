@@ -74,7 +74,8 @@ enum ws_result {
     WS_E_TIMEOUT = -26,     /* deadline passed */
     WS_E_IN_USE = -27,      /* net: that address and port already listen */
     WS_E_DENIED = -28,      /* net: the system refused (role, scope, port or user) */
-    WS_E_IO = -29           /* net: connection failed, reset or lost its interface */
+    WS_E_IO = -29,          /* net: connection failed, reset or lost its interface */
+    WS_E_HEADERS = -30      /* request header section over its limits (431) */
 };
 
 enum ws_expose { WS_EXPOSE_LOOPBACK = 0, WS_EXPOSE_LAN = 1, WS_EXPOSE_ALL = 2 };

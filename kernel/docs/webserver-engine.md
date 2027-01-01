@@ -1,11 +1,12 @@
-# Web server engine, configuration and handlers (#614, #628)
+# Web server engine, configuration, handlers and HTTP (#614, #628, #616)
 
 The native web server (epic [#613](https://github.com/JavierRodriguez78/KOs-System/issues/613))
 is one engine that the Ring 3 service, the `webserver` command (#622) and its
 window (#623) share. This part defines that engine, its configuration, its
-contract with the platform (#614) and the handler contract with its router
-(#628). It does not listen on the network or parse HTTP yet. Those come in
-#615, #616 and #618, on top of these contracts.
+contract with the platform (#614), the handler contract with its router
+(#628) and the HTTP/1.1 parser and responses (#616). Listening is #615
+([tcp-server-listen](tcp-server-listen.md)); serving connections with all
+of these is #618.
 
 Every file below builds unchanged as i386 Ring 3 (ELF32) and x86-64 Ring 3
 (ELF64). The build check compiles and checks both on every run.
@@ -19,6 +20,8 @@ Every file below builds unchanged as i386 Ring 3 (ELF32) and x86-64 Ring 3
 | `kernel/user/webserver/ws_router.{h,c}` | route selection by prefix and extension |
 | `kernel/user/webserver/ws_exchange.{h,c}` | response transport: checks, exact length, deadline, cancel |
 | `kernel/user/webserver/ws_static.{h,c}` | first handler: HTML/CSS files from the content root |
+| `kernel/user/webserver/ws_http.{h,c}` | HTTP/1.1 server parser (GET/HEAD) and response heads (#616) |
+| `kernel/tests/webserver/test_ws_http.c` | parser and response tests, reproducible fuzz |
 | `kernel/tests/webserver/test_ws_engine.c` | host tests with fake adapters |
 | `tools/webserver_build_check.py` | builds the engine for i386 and x86-64 Ring 3 and checks its symbols |
 
@@ -201,6 +204,7 @@ Handling a request has four separate parts:
 | 404 | not found |
 | 405 | method |
 | 414 | too long |
+| 431 | headers too large |
 | 503 | again, full, timeout, not running |
 | 500 | anything else |
 
@@ -215,6 +219,86 @@ UTF-8, concurrent changes and the full matrix of refused paths.
 A second handler needs no change in the core. It is registered and routed
 like the first. The tests show this with a simulated dynamic handler on
 `/app` for `.sim` and `.php`.
+
+## HTTP/1.1 parser and responses (#616)
+
+`ws_http` is the server side of HTTP/1.1 ([RFC 9110](https://www.rfc-editor.org/rfc/rfc9110.html),
+[RFC 9112](https://www.rfc-editor.org/rfc/rfc9112.html)). It reads one request per connection,
+read only. It shares no code with the browser's HTTP client.
+
+- **Incremental.** `ws_http_feed` takes whatever bytes arrived, even one at
+  a time, and returns `WS_E_AGAIN` until the request is complete. Each
+  error is decided at the first byte that causes it, so the result and the
+  bytes consumed do not depend on how the request was split into packets.
+  The parser holds about 2.4 KiB per connection and never allocates.
+- **Request line.** `method SP origin-form SP HTTP/1.x CRLF`, with one
+  space only. One empty line before it is ignored (RFC 9112 2.2).
+  - GET and HEAD are served. Any other valid method is **405** with
+    `Allow: GET, HEAD`, and its headers and body are never read.
+    Methods are case sensitive.
+  - The target must start with `/`. There is no absolute-form (proxies),
+    no `*`, no authority-form and no fragment. The path bytes are
+    RFC 3986 `pchar`, and it is percent-decoded once. A decoded `/`, NUL or
+    control byte is **400**, so a path has one meaning only. The router
+    then refuses `%`, dot segments and the rest. The query stays encoded.
+  - HTTP/1.0 and 1.x are accepted. Any other version is **400**.
+- **Headers.** CRLF only: a bare CR or LF is **400**, never a new header
+  (CRLF injection). Obsolete folding and a space before `:` are **400**.
+  Values are visible ASCII, UTF-8 bytes, spaces and tabs. Exactly one
+  valid `Host` is required, also for HTTP/1.0. `Upgrade`, `Expect` and
+  `Connection` options are ignored.
+- **No body, no ambiguity.** `Transfer-Encoding` is **400**.
+  `Content-Length` is accepted once and only as 0. A second one, a list, a
+  sign or a non-zero value is **400**. So the request ends with its header
+  section. Bytes after it (pipelining, smuggling attempts) are not read:
+  the response closes the connection.
+- **Limits** come from the configuration (`ws_http_limits_from`):
+  - The request line is bounded by `request_line_max`, CRLF excluded. A
+    target that leaves no room for ` HTTP/1.1` is **414**; a limit met
+    in the method is **400**.
+  - The decoded path (1024 bytes) and the raw query (1024) are bounded;
+    past either limit, or past 16 query parameters, the result is **414**.
+  - The header section is bounded by `header_bytes_max` bytes (final CRLF
+    included) and `header_count_max` lines: **431**.
+  - The Host value takes at most 255 characters.
+  - The parser counts the bytes consumed, the request-line bytes, the
+    header bytes and the header lines, so #618 can measure them.
+- **Time.** `ws_http_expire` is for the `header_timeout_ms` deadline: **408**.
+  `ws_http_end_of_input` handles a client that closes: with nothing sent
+  there is no response; a partial request is **400**.
+- **Responses.** `ws_http_write_head` writes the 200 head: `Date` (when the
+  clock gives UTC), the type, the exact `Content-Length` and
+  `Connection: close`. It then adds the security headers
+  `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN` and
+  `Referrer-Policy: no-referrer`. HEAD gets the same head without a body.
+  - `ws_http_write_error` writes 400, 403, 404, 405, 408, 414, 431, 500 or
+    503. The body is fixed `text/plain` such as `404 Not Found`, plus
+    `Cache-Control: no-store` and `Content-Security-Policy: default-src
+    'none'`.
+  - No response contains client text, a server version or a secret.
+  - `ws_http_exchange_head` picks one or the other for an exchange.
+  - The writer uses 32-bit arithmetic only, because i386 Ring 3 has no
+    libgcc.
+
+`test_ws_http.c` (with ASan and UBSan) covers:
+
+- normal GET and HEAD, parameters and the secure flag;
+- every split point and byte-by-byte feeding of valid and invalid
+  requests;
+- pipelining and smuggling: the bytes after the request are not read;
+- Host missing, repeated, empty, too long or malformed;
+- 14 ambiguous Content-Length and Transfer-Encoding forms;
+- 40 malformed request lines and headers;
+- CRLF injection through CR, LF, NUL, folding and encoded paths;
+- eleven other methods and the HTTP/2 preface;
+- every limit, at its value and one past it;
+- decoding once, end of input and timeout;
+- exact response bytes, IMF dates against the host's `gmtime`, and
+  exchanges;
+- 200 000 fuzz rounds with a fixed seed. The seed is printed, and the
+  test takes another one as its argument. Each round mutates a valid
+  request or uses random noise, and checks that the outcome does not
+  depend on splitting and that an accepted request is sound.
 
 ## What the tests cover
 
