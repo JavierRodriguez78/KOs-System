@@ -8,6 +8,7 @@
 #include <drivers/gpu/native_pci.hpp>
 #include <drivers/gpu/native_pci_ea.hpp>
 #include <drivers/gpu/native_pci_conflicts.hpp>
+#include <drivers/gpu/native_pci_peers.hpp>
 #include <drivers/gpu/native_root_check.hpp>
 #include <drivers/gpu/native_iommu_store.hpp>
 #include <drivers/gpu/native_iommu_requester.hpp>
@@ -43,6 +44,7 @@ native::EaEvidence g_ea[kDisplayLimit]{};
 struct BridgeEvidence { native::RouteState route; uint8_t depth; const char* bar0; };
 BridgeEvidence g_bridge_evidence[kDisplayLimit]{};
 native::ConflictEvidence g_conflicts[kDisplayLimit]{};
+native::PeerEvidence g_peers[kDisplayLimit]{};
 root_check::Summary g_root_checks[kDisplayLimit]{};
 iommu_fw::RequesterEvidence g_requester[kDisplayLimit]{};
 iommu_amd::AmdRequesterEvidence g_amd_requester[kDisplayLimit]{};
@@ -167,6 +169,7 @@ void ProbePCI() {
             forwarding=native::ForwardDescription(g_bridges.Forward(d.bus,bar0.base&~uint64_t(4095),4096,bar0.prefetchable));
         g_bridge_evidence[n]={route.state,route.depth,forwarding};
         g_conflicts[n]=g_endpoints.Inspect(d,g_ea[n]);
+        g_peers[n]=native::InspectPeers(g_endpoints,g_bridges,d);
         g_root_checks[n]=root_check::Inspect(iommu_fw::StaticRootInformation(),g_bridges,d,
             g_ea[n],g_conflicts[n],iommu_fw::McfgInformation(),kos::memory::PMM::FirmwareMapAvailable(),
             [](uint64_t base,uint64_t size){return kos::memory::PMM::FirmwareRamOverlap(base,size);},
@@ -255,6 +258,12 @@ void DescribePciInventory(void (*sink)(void*,const char*),void* ctx) {
         kos::sys::snprintf(line,sizeof line,
             "gpuinfo: PCI route=%s hops=%u BAR0-page=%s; not authority",
             native::RouteDescription(bridge.route),unsigned(bridge.depth),bridge.bar0);
+        sink(ctx,line);
+        const auto& peers=g_peers[n];
+        kos::sys::snprintf(line,sizeof line,
+            "gpuinfo: PCI DMA peers=%s functions=%u same-slot=%u same-bus=%u common-bridge=%u other-path=%u shared-master=%u; ACS unverified; not isolation authority",
+            native::PeerName(peers.state),peers.functions,peers.same_slot,peers.same_bus,
+            peers.common_bridge,peers.other_path,peers.shared_master);
         sink(ctx,line);
         const auto& requester=g_requester[n];
         kos::sys::snprintf(line,sizeof line,"gpuinfo: IOMMU requester=%s RMRR=%u above4G=%u; not authority",

@@ -1,4 +1,5 @@
 #include "test_native_pci_root_resource.hpp"
+#include "test_native_pci_peers.hpp"
 #include <drivers/gpu/native_pci_bridge.hpp>
 #include <cassert>
 #include <cstdio>
@@ -36,6 +37,8 @@ static void Rejected(Cfg c,uint8_t bus=0) {
 }
 int main() {
     root_resource_tests::Run();
+    peer_tests::Run();
+    std::puts("native PCI peers: shared paths and incomplete denial; ACS unverified PASS");
     // Exact inclusive boundaries and type fields, no size probing.
     const auto mem=DecodeBridgeMemory(0xf0f0f000);
     assert(mem.state==WindowState::Declared && mem.first==0xf0000000 && mem.last==0xf0ffffff);

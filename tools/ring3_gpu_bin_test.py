@@ -97,6 +97,15 @@ int main(int argc,char** argv) {
             assert "ACPI definitions:" in report and "AML not executed" in report,report
             assert re.search(r"PCI static roots: (unavailable|unsupported|invalid|ambiguous); roots=0; not authority",report),report
             if self.mode!="foreign":
+                peers=re.findall(r"gpuinfo: PCI DMA peers=(incomplete|shared-path|no-shared-path-observed) functions=(\d+) same-slot=(\d+) same-bus=(\d+) common-bridge=(\d+) other-path=(\d+) shared-master=(\d+); ACS unverified; not isolation authority",report)
+                assert peers,report
+                for state,total,slot,bus,bridge,other,master in peers:
+                    total,slot,bus,bridge,other,master=map(int,(total,slot,bus,bridge,other,master))
+                    shared=slot+bus+bridge
+                    assert total==shared+other and master<=shared and total<128,report
+                    assert (state=="incomplete" and total==0 or
+                            state=="shared-path" and shared>0 or
+                            state=="no-shared-path-observed" and shared==0),report
                 assert re.search(r"gpuinfo: boot resource exclusions=(declared|unknown); not authority",report),report
                 assert re.search(r"gpuinfo: PCI boot resource cross-check unknown=0 overlap=0; not authority",report),report
                 assert re.search(r"gpuinfo: PCI static roots=(unavailable|unsupported|invalid|ambiguous) roots=0; not authority",report),report

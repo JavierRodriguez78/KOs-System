@@ -13,14 +13,17 @@ class BridgeProbe(Probe):
 
     def qemu_args(self, _):
         return ["-device", "pci-bridge,id=gpubus,chassis_nr=1",
-                "-device", "secondary-vga,bus=gpubus"]
+                "-device", "secondary-vga,bus=gpubus",
+                "-device", "pci-testdev,bus=gpubus"]
 
     def exercise(self, shot, qmp, type_text, key):
         super().exercise(shot, qmp, type_text, key)
         report = self.serial.read_text(errors="replace")
         assert "PCI route=root-unverified hops=0" in report, report
         assert re.search(r"PCI route=routed hops=1 BAR0-page=covered; not authority", report), report
-        print("PCI bridge fixture: root unverified, subordinate BAR0 page covered, native authority denied PASS", flush=True)
+        assert re.search(r"PCI route=routed hops=1 BAR0-page=covered; not authority\n"
+                         r"gpuinfo: PCI DMA peers=shared-path functions=\d+ same-slot=\d+ same-bus=[1-9]\d* common-bridge=\d+ other-path=\d+ shared-master=\d+; ACS unverified; not isolation authority",report),report
+        print("PCI bridge fixture: root unverified, subordinate BAR0 page covered, shared peer path, ACS unverified PASS", flush=True)
 
 if __name__ == "__main__":
     iso, seed = [Path(p).resolve(strict=True) for p in sys.argv[1:3]]
