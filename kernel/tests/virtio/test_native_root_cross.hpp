@@ -61,6 +61,9 @@ inline void Run() {
     peers.ea_hit=1;assert(check()==c::State::PeerConflict);peers.ea_hit=0;
     peers.incomplete=true;assert(check()==c::State::PeerUnknown);peers.incomplete=false;
     peers.unknown=1;assert(check()==c::State::PeerUnknown);peers.unknown=0;
+    peers.rom_unknown=1;assert(check()==c::State::PeerUnknown);
+    peers.rom_hits=1;assert(check()==c::State::PeerConflict);
+    peers.rom_hits=0;peers.rom_unknown=0;
     dev.bars[2]={pci::BarKind::Mem32,0x80000000,false};
     assert(check()==c::State::PeerConflict);
     dev.bars[2].base=0xa0000000;assert(check()==c::State::PeerUnknown);

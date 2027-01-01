@@ -204,7 +204,58 @@ static void TestEndpointConflicts() {
     std::puts("native PCI peer conflicts: stable type0, page/EA evidence, unknown extents and bounds PASS");
 }
 
+static void TestRomEvidence() {
+    assert(DecodeRom(0).state==RomState::NoBase);
+    assert(DecodeRom(1).state==RomState::Unknown);
+    assert(DecodeRom(0xffffffffu).state==RomState::Unknown);
+    for(unsigned i=1;i<=10;++i) assert(DecodeRom(0xe0000000u|(1u<<i)).state==RomState::Unknown);
+    assert(DecodeRom(0xfffff800u).state==RomState::Disabled);
+    assert(DecodeRom(0xfffff801u).base==0xfffff800u);
+    EaCfg cfg{};cfg.Put(0,0x218210de);cfg.Put(8,0x03000000);
+    cfg.Put(0x10,0x80000000);cfg.Put(0x30,0x80001801);
+    Device gpu{},peer{};
+    auto read=[&](uint32_t off){return cfg(off);};
+    assert(Capture(read,0,2,0,gpu) && gpu.rom.state==RomState::Enabled &&
+           gpu.rom.base==0x80001800);
+    assert(CaptureEndpoint(read,0,2,0,peer)==EndpointState::Captured && SameRom(gpu.rom,peer.rom));
+    unsigned rom_reads=0;
+    auto unstable=[&](uint32_t off){
+        if(off==0x30 && ++rom_reads==2) return 0x80002800u;
+        return cfg(off);
+    };
+    Device d{};
+    assert(CaptureEndpoint(unstable,0,2,0,d)==EndpointState::Unstable && !d.vendor);
+    rom_reads=0;
+    assert(Capture(unstable,0,2,0,d) && d.rom.state==RomState::Unknown);
+    gpu.rom=DecodeRom(0);
+    EaEvidence ea{};ea.state=EaState::Declared;
+    ea.bars[0]={EaBarState::Candidate,0x80000000,0x2000};
+    peer=gpu;peer.slot=3;peer.rom=DecodeRom(0x80001800u);
+    EndpointTable t{};t.Add(gpu,ea);t.Add(peer,{});
+    auto r=t.Inspect(gpu,ea);
+    assert(!r.incomplete && r.rom_assigned==1 && !r.rom_enabled &&
+           r.rom_unknown==1 && r.rom_hits==1);
+    // Exact endpoint boundary: still unresolved, not a confirmed hit.
+    t.entries[1].device.rom=DecodeRom(0x80002001u);
+    r=t.Inspect(gpu,ea);
+    assert(r.rom_assigned==1 && r.rom_enabled==1 && r.rom_unknown==1 && !r.rom_hits);
+    // Own ROM counts too, including a base on the same page of unknown BAR.
+    gpu.rom=DecodeRom(0x80000800);t.entries[0].device.rom=gpu.rom;
+    t.entries[0].ea={};
+    r=t.Inspect(gpu,{});
+    assert(!r.incomplete && r.rom_hits==1 && r.rom_unknown==2);
+    t.entries[0].ea=ea;
+    t.entries[0].device.rom=DecodeRom(0);
+    assert(t.Inspect(gpu,ea).incomplete);
+    t.entries[1].device.rom=DecodeRom(0xffffffffu);
+    gpu.rom=DecodeRom(0);r=t.Inspect(gpu,ea);
+    assert(!r.incomplete && r.rom_unknown==1 && !r.rom_assigned && !r.rom_hits);
+    t.entries[1].device.rom=DecodeRom(0);r=t.Inspect(gpu,ea);
+    assert(!r.incomplete && !r.rom_unknown && !r.rom_hits);
+    std::puts("native PCI type0 ROM: stable base/enable, unresolved extents, own/peer conflict evidence PASS");
+}
 int main() {
+    TestRomEvidence();
     TestEa();
     TestEndpointConflicts();
     Cfg cfg{};
@@ -220,7 +271,7 @@ int main() {
     cfg.regs[11]=0x8556103c;
     Device d{};
     assert(Capture([&](uint32_t o){return cfg(o);},9,2,1,d));
-    assert(cfg.reads==11 && d.vendor==0x10de && d.device==0x2182);
+    assert(cfg.reads==13 && d.vendor==0x10de && d.device==0x2182);
     assert(d.subsystem_vendor==0x103c && d.subsystem_device==0x8556 && d.revision==0xa1);
     assert(d.bus==9 && d.slot==2 && d.function==1 && d.memory_enabled && d.bus_master);
     assert(d.bars[0].kind==BarKind::Mem32 && d.bars[0].base==0xf0000000);

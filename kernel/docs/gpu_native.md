@@ -1230,3 +1230,33 @@ fixtures passed at 1/4 vCPU with an actual peer on the VGA's downstream
 bus, and all six protected GPU text/foreign/graphics regressions and two
 Intel/AMD firmware captures passed (10/10 QEMU scenarios). No physical
 ACS, isolation domain, PCI ownership or DMA acceptance is claimed.
+
+
+### Conventional PCI expansion ROM evidence (#300)
+
+The existing bounded type-0 snapshots also record the programmed expansion
+ROM bus base and enable bit from aligned config offset 0x30, with repeated
+read consistency checks. All-ones, reserved bits and enable without a base
+yield unknown; zero means no programmed base observed, not proof of ROM
+absence. A nonzero base is unresolved even when the ROM enable bit is clear.
+The existing own/peer BAR cross-check counts a ROM base on the same page
+or inside a declared target BAR as conflicting evidence and denies a
+consistent result for any unresolved ROM claim. It never assumes a size
+or treats a disabled decoder as available allocation space.
+
+Only aggregate assigned, enabled, unresolved and BAR-hit counts appear in
+protected gpuinfo. No ROM size probe, ROM enable, ROM content mapping,
+configuration write, new Ring 3 authority, MMIO/DMA permission, VF or
+type-1 ROM claim is added. A clear type-0 snapshot remains diagnostic only.
+
+
+Local validation (1 January 2027, main b0fb6341): PCI, bridge, IOMMU/root
+and synthetic TU116 host suites passed with ASan/UBSan, including the
+ROM-enable bit, malformed/unstable registers, same page and declared-span
+hits, exact boundary, unknown extent and root-check denial. Both m32/m64
+freestanding headers, normal i386 ISO/FAT32 and ELF32 check passed. The
+QEMU secondary VGA plus PCI test-device fixture passed with 1 and 4 vCPU;
+the observed default firmware snapshot included an assigned, disabled ROM
+and correctly retained an unresolved claim. All six protected GPU
+regressions and both Intel/AMD firmware captures passed (10/10 QEMU).
+No physical ROM resource or native device acceptance is claimed.
