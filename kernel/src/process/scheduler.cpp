@@ -93,7 +93,7 @@ Scheduler::~Scheduler() {
     Thread* t = all_tasks;
     while (t) {
         Thread* n = t->all_next;
-        ThreadFactory::DestroyThread(t);
+        delete t;
         t = n;
     }
     if (timer_handler) delete timer_handler;
