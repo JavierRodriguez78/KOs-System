@@ -4,6 +4,7 @@
 #include <memory/boot_memory_map.hpp>
 #include <graphics/framebuffer.hpp>
 #include <boot/boot_info.hpp>
+#include <boot/boot_exclusions.hpp>
 #include <lib/stdio.hpp>
 
 using namespace kos::common;
@@ -98,6 +99,20 @@ uint32_t PMM::FreeFrames() { return g_freeFrames; }
 bool PMM::FirmwareMapAvailable() { return s_firmware_map.valid; }
 bool PMM::FirmwareRamOverlap(uint64_t base,uint64_t bytes) { return s_firmware_map.RamOverlap(base,bytes); }
 bool PMM::FirmwareAcpiRange(uint64_t base,uint64_t bytes) { return s_firmware_map.AcpiRange(base,bytes); }
+namespace {
+kos::boot::Framebuffer ActiveBootFramebuffer() {
+    if(!kos::gfx::IsAvailable()) return {};
+    const auto& f=kos::gfx::GetInfo();
+    return {true,f.addr,f.pitch,f.width,f.height,f.bpp,f.type};
+}
+}
+bool PMM::BootResourceExclusionsAvailable() {
+    return kos::boot::BootExclusionsComplete(s_boot_info,ActiveBootFramebuffer());
+}
+kos::boot::Exclusion PMM::BootResourceOverlap(uint64_t base,uint64_t bytes) {
+    return kos::boot::BootResourceCheck(s_boot_info,ActiveBootFramebuffer(),base,bytes);
+}
+
 
 void PMM::Init(uint32_t memLowerKB, uint32_t memUpperKB,
                phys_addr_t kernelStart, phys_addr_t kernelEnd,

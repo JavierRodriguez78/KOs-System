@@ -50,6 +50,7 @@ struct ReservationSummary { reservations::State state; unsigned records,ranges; 
 ReservationSummary g_reservations[kDisplayLimit]{};
 unsigned g_inventory_count=0;
 bool g_inventory_truncated=false;
+bool g_boot_exclusions_available=false;
 
 static inline bool IsDisplayClass(uint8_t class_id, uint8_t subclass_id) {
     if (class_id != 0x03u) return false;
@@ -156,6 +157,7 @@ void ProbePCI() {
     // Evaluate the complete bounded snapshot once, before publishing the
     // cached diagnostic. No configuration traffic or repeated topology
     // traversal occurs on the user-mode gpuinfo path.
+    g_boot_exclusions_available=kos::memory::PMM::BootResourceExclusionsAvailable();
     for(unsigned n=0;n<g_inventory_count;++n) {
         const auto& d=g_inventory[n];
         const auto route=g_bridges.Route(d.bus);
@@ -167,7 +169,8 @@ void ProbePCI() {
         g_conflicts[n]=g_endpoints.Inspect(d,g_ea[n]);
         g_root_checks[n]=root_check::Inspect(iommu_fw::StaticRootInformation(),g_bridges,d,
             g_ea[n],g_conflicts[n],iommu_fw::McfgInformation(),kos::memory::PMM::FirmwareMapAvailable(),
-            [](uint64_t base,uint64_t size){return kos::memory::PMM::FirmwareRamOverlap(base,size);});
+            [](uint64_t base,uint64_t size){return kos::memory::PMM::FirmwareRamOverlap(base,size);},
+            [](uint64_t base,uint64_t size){return kos::memory::PMM::BootResourceOverlap(base,size);});
         g_requester[n]=iommu_fw::Requester(iommu_fw::Information(),iommu_fw::IntelSnapshot(),g_bridges,d);
         g_amd_requester[n]=iommu_amd::AmdRequester(iommu_amd::Information(),iommu_amd::AmdSnapshot(),g_bridges,d);
         const auto reserved=reservations::Inspect(iommu_fw::Information(),iommu_fw::IntelSnapshot(),
@@ -199,6 +202,9 @@ void DescribePciInventory(void (*sink)(void*,const char*),void* ctx) {
     sink(ctx,kos::memory::PMM::FirmwareMapAvailable()
         ? "gpuinfo: firmware RAM map available; not BAR extent authority"
         : "gpuinfo: firmware RAM map unavailable; native mapping denied");
+    sink(ctx,g_boot_exclusions_available
+        ? "gpuinfo: boot resource exclusions=declared; not authority"
+        : "gpuinfo: boot resource exclusions=unknown; not authority");
     const auto& iommu=kos::drivers::gpu::iommu_firmware::Information();
     kos::sys::snprintf(line,sizeof line,"gpuinfo: IOMMU %s DMAR=%u IVRS=%u; native DMA disabled",
         kos::drivers::gpu::iommu_firmware::Name(iommu.state),unsigned(iommu.intel_units),unsigned(iommu.amd_units));
@@ -240,6 +246,10 @@ void DescribePciInventory(void (*sink)(void*,const char*),void* ctx) {
         kos::sys::snprintf(line,sizeof line,
             "gpuinfo: PCI root cross-check memory=%u root-unknown=%u extent-unknown=%u denied=%u consistent=%u; not authority",
             root_status.memory,root_status.root_unknown,root_status.extent_unknown,root_status.denied,root_status.consistent);
+        sink(ctx,line);
+        kos::sys::snprintf(line,sizeof line,
+            "gpuinfo: PCI boot resource cross-check unknown=%u overlap=%u; not authority",
+            root_status.boot_unknown,root_status.boot_overlap);
         sink(ctx,line);
         const auto& bridge=g_bridge_evidence[n];
         kos::sys::snprintf(line,sizeof line,

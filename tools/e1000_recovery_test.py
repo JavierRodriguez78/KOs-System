@@ -19,6 +19,42 @@ PEER = bytes.fromhex("020000000001")
 TYPE = bytes.fromhex("88b7")  # local experimental EtherType, test build only
 
 
+# Only the complete boot CPU-model diagnostic observed in the CI failure may
+# interrupt an e1000 link marker. Do not join arbitrary serial lines.
+_CPU_BOOT_LOG = ("CPU model weights (boot): the test weights "
+                 "(learned file: no-model, previous: no-model)")
+
+
+def link_event_count(log, state):
+    marker = f"e1000: link {state}"
+    count = log.count(marker)
+    lines = log.split("\n")
+    for first, second in zip(lines[:-2], lines[1:-1]):
+        if first.endswith(_CPU_BOOT_LOG):
+            prefix = first[:-len(_CPU_BOOT_LOG)]
+            if prefix and second and prefix + second == marker:
+                count += 1
+    return count
+
+
+def test_link_event_count():
+    for state in ("down", "up"):
+        marker = f"e1000: link {state}"
+        assert link_event_count(marker + "\n", state) == 1
+        for split in range(1, len(marker)):
+            interrupted = marker[:split] + _CPU_BOOT_LOG + "\n" + marker[split:] + "\n"
+            assert link_event_count(interrupted, state) == 1
+            assert link_event_count(marker + "\n" + interrupted, state) == 2
+            assert link_event_count(interrupted[:-1], state) == 0
+            assert link_event_count(interrupted.replace(_CPU_BOOT_LOG, "unrelated log"), state) == 0
+            assert link_event_count(interrupted.replace("\n", "\n\n", 1), state) == 0
+        assert link_event_count(marker[:-1] + "\n", state) == 0
+        assert link_event_count(_CPU_BOOT_LOG + "\n" + marker[1:] + "\n", state) == 0
+        other = "up" if state == "down" else "down"
+        assert link_event_count(f"e1000: link {other}\n", state) == 0
+    print("e1000 serial link markers: PASS (complete, interrupted and negative cases)")
+
+
 class Monitor:
     def __init__(self, path):
         self.socket = socket.socket(socket.AF_UNIX)
@@ -132,7 +168,7 @@ def run(iso, seed, cpus, dhcp=False):
                 if dhcp:
                     wait_until(lambda: "NetworkManager: DHCP lease from" in log(), "first DHCP lease")
                     monitor.link(False)
-                    wait_until(lambda: "e1000: link down" in log(), "lost link")
+                    wait_until(lambda: link_event_count(log(), "down") > 0, "lost link")
                     monitor.link(True)
                     wait_until(lambda: log().count("NetworkManager: DHCP lease from") >= 2,
                                "fresh DHCP lease after link up")
@@ -146,9 +182,9 @@ def run(iso, seed, cpus, dhcp=False):
                 for seq in range(32, 36):
                     peer.transmit(seq)
                 monitor.link(False)
-                wait_until(lambda: "e1000: link down" in log(), "lost link")
+                wait_until(lambda: link_event_count(log(), "down") > 0, "lost link")
                 monitor.link(True)
-                wait_until(lambda: "e1000: link up" in log(), "restored link")
+                wait_until(lambda: link_event_count(log(), "up") > 0, "restored link")
                 arp_ip = bytes((10, 0, 2, 77))
                 peer.recv(lambda f: f[12:14] == b"\x08\x06" and f[28:32] == arp_ip
                           and f[38:42] == arp_ip)
@@ -158,7 +194,7 @@ def run(iso, seed, cpus, dhcp=False):
                     peer.transmit(0x7f)
                     wait_until(lambda: log().count("e1000: DMA recovery complete") >= attempt,
                                f"watchdog reset {attempt}", 20)
-                    wait_until(lambda: log().count("e1000: link up") >= attempt + 1,
+                    wait_until(lambda: link_event_count(log(), "up") >= attempt + 1,
                                f"link after watchdog reset {attempt}", 20)
                     m = re.search(rf"resets={attempt} canceled=(\d+)", log())
                     total = int(m.group(1)) if m else 0
@@ -183,6 +219,9 @@ def run(iso, seed, cpus, dhcp=False):
 
 
 if __name__ == "__main__":
+    test_link_event_count()
+    if sys.argv[1:] == ["--self-test"]:
+        raise SystemExit(0)
     iso, seed = [Path(p).resolve(strict=True) for p in sys.argv[1:]]
     run(iso, seed, 1)
     run(iso, seed, 4)

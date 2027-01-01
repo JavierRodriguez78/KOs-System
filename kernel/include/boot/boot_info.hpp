@@ -238,7 +238,7 @@ inline Status ParseMultiboot2(const uint8_t* d, uint32_t bytes, BootInfo& b) {
             break;
         }
         case 8:
-            if (size < 30) return Status::Invalid;
+            if (size < 32 || b.framebuffer.present) return Status::Invalid;
             b.framebuffer.present = true;
             b.framebuffer.address = Rd64(t + 8);
             b.framebuffer.pitch = Rd32(t + 16); b.framebuffer.width = Rd32(t + 20); b.framebuffer.height = Rd32(t + 24);

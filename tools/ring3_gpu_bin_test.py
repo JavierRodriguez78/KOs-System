@@ -97,6 +97,8 @@ int main(int argc,char** argv) {
             assert "ACPI definitions:" in report and "AML not executed" in report,report
             assert re.search(r"PCI static roots: (unavailable|unsupported|invalid|ambiguous); roots=0; not authority",report),report
             if self.mode!="foreign":
+                assert re.search(r"gpuinfo: boot resource exclusions=(declared|unknown); not authority",report),report
+                assert re.search(r"gpuinfo: PCI boot resource cross-check unknown=0 overlap=0; not authority",report),report
                 assert re.search(r"gpuinfo: PCI static roots=(unavailable|unsupported|invalid|ambiguous) roots=0; not authority",report),report
                 rows=re.findall(r"gpuinfo: PCI root cross-check memory=(\d+) root-unknown=(\d+) extent-unknown=(\d+) denied=(\d+) consistent=(\d+); not authority",report)
                 assert rows and all(int(total)==int(unknown) and int(extent)==int(denied)==int(consistent)==0 for total,unknown,extent,denied,consistent in rows),report
