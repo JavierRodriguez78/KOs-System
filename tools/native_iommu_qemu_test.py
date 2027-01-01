@@ -19,6 +19,7 @@ def capture(binary, vendor):
         sockpath, data = base / "qmp.sock", base / "table"
         cmd = ["qemu-system-i386", "-accel", "tcg", "-machine", "q35",
                "-m", "128", "-smp", "1", "-nodefaults", "-device", "VGA",
+               "-device", "pci-testdev,id=peercheck",
                "-device", f"{vendor}-iommu", "-display", "none", "-nic", "none",
                "-monitor", "none", "-serial", "none", "-qmp",
                f"unix:{sockpath},server=on,wait=off", "-no-reboot"]
@@ -119,7 +120,13 @@ def capture(binary, vendor):
                     assert len(vgas) == 1 and vgas[0]["bus"] == 0
                     d = vgas[0]
                     rid = (d["bus"] << 8) | (d["slot"] << 3) | d["function"]
-                    subprocess.run([str(binary), str(dump), vendor, str(rid)], check=True)
+                    peers = [p for bus in buses for p in bus["devices"]
+                             if p.get("qdev_id") == "peercheck"]
+                    assert len(peers) == 1 and peers[0]["bus"] == 0
+                    p = peers[0]
+                    peer_rid = (p["bus"] << 8) | (p["slot"] << 3) | p["function"]
+                    assert peer_rid != rid
+                    subprocess.run([str(binary), str(dump), vendor, str(rid), str(peer_rid)], check=True)
         finally:
             if vm.poll() is None:
                 vm.terminate()

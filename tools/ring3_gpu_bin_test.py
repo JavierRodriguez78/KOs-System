@@ -106,6 +106,18 @@ int main(int argc,char** argv) {
                     assert (state=="incomplete" and total==0 or
                             state=="shared-path" and shared>0 or
                             state=="no-shared-path-observed" and shared==0),report
+                units=re.findall(r"gpuinfo: DMA peer units=(unavailable|incomplete|budget-exceeded|compared) target=([a-z-]+) peers=(\d+) same=(\d+) different=(\d+) alias-affected=(\d+) unknown=(\d+); not isolation authority",report)
+                assert len(units)==len(peers),report
+                for unit, topology in zip(units, peers):
+                    state,target,total,same,different,alias,unknown=unit
+                    total,same,different,alias,unknown=map(int,(total,same,different,alias,unknown))
+                    assert total==sum(map(int,topology[2:5]))==same+different+alias+unknown,report
+                    if state=="compared":
+                        assert target=="declared" and not alias and not unknown and total<=16,report
+                    elif state=="budget-exceeded":
+                        assert total>16 and unknown==total,report
+                    elif target!="declared":
+                        assert unknown==total and not same and not different and not alias,report
                 roms=re.findall(r"gpuinfo: PCI type0 ROM assigned=(\d+) enabled=(\d+) unresolved=(\d+) BAR-hit=(\d+); extents unknown; not authority",report)
                 assert roms,report
                 for assigned,enabled,unknown,hits in roms:

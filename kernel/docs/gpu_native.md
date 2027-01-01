@@ -1260,3 +1260,19 @@ the observed default firmware snapshot included an assigned, disabled ROM
 and correctly retained an unresolved claim. All six protected GPU
 regressions and both Intel/AMD firmware captures passed (10/10 QEMU).
 No physical ROM resource or native device acceptance is claimed.
+
+### Conventional shared-path requester unit comparison (#301)
+
+At boot, compare the selected validated DMAR/IVRS unit of a display
+function with that of type-0 peers in its slot, bus or common downstream
+bridge, using the existing reservation evidence (private snapshot offsets,
+never register addresses). The diagnostic counts same/different declared
+units, alias-affected peers and unknown peers. An alias-affected peer may
+have an incoming alias; this does not assert an alias with the GPU.
+Incomplete topology, unavailable or ambiguous declarations, aliases on the
+target, and more than 16 shared-path peers prevent a complete comparison.
+The cap rejects the entire comparison rather than sampling. A successful
+comparison is only firmware evidence: neither same nor different units
+prove PCIe ACS, effective requester routing, a DMA isolation group or
+authorization to pin, map, submit or enable bus mastering. No additional PCI
+configuration access or physical DMA is performed.

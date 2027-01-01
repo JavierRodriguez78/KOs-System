@@ -7,6 +7,7 @@
 #include "test_native_static_root.hpp"
 #include "test_native_root_cross.hpp"
 #include "test_native_dma_reservations.hpp"
+#include "test_native_dma_peer_units.hpp"
 #include <cassert>
 #include <cstdio>
 #include <cstring>
@@ -220,7 +221,7 @@ void definition_tests() {
 }
 }
 int main(int argc,char** argv) {
-    if(argc==4) {
+    if(argc==4 || argc==5) {
         // Read a bounded snapshot of tables supplied by an isolated QEMU
         // BIOS. The host runner never supplies remapping-register memory.
         std::ifstream in(argv[1],std::ios::binary);
@@ -286,6 +287,23 @@ int main(int argc,char** argv) {
         }
         std::printf("QEMU %s DMA requester reservations: %s, %u records, %u normalized ranges; not authority\n",
             argv[2],reservations::Name(exclusions.state),exclusions.records,exclusions.count);
+        if(argc==5) {
+            const auto peer_rid=std::strtoul(argv[4],nullptr,10);
+            assert(peer_rid<=0xffff && !(peer_rid>>8) && peer_rid!=rid);
+            // Two endpoints identified by QMP, deliberately a pair fixture,
+            // not a claim that the entire virtual PCI inventory is complete.
+            namespace units=kos::drivers::gpu::native_dma_peer_units;
+            target.vendor=0x1234;target.device=0x1111;
+            const auto peer=peer_tests::DeviceAt(0,uint8_t((peer_rid>>3)&31),uint8_t(peer_rid&7));
+            units::pci::EndpointTable pair{};pair.Add(target,{});pair.Add(peer,{});
+            const auto comparison=units::Inspect(out,saved_dmar,saved_ivrs,pair,{},target);
+            if(intel)dma_peer_unit_tests::Check(comparison,units::State::Incomplete,
+                                               reservations::State::Incomplete,1,0,0,0,1);
+            else dma_peer_unit_tests::Check(comparison,units::State::Compared,
+                                           reservations::State::Declared,1,1,0,0,0);
+            std::printf("QEMU %s two-requester unit comparison: %s same=%u unknown=%u; not isolation authority\n",
+                        argv[2],units::Name(comparison.state),comparison.same,comparison.unknown);
+        }
         const auto roots=static_root_tests::sr::Inspect(definitions);
         assert(roots.state==static_root_tests::sr::State::Unsupported && roots.count==0);
         std::printf("QEMU %s static AML profile: unsupported, no root candidates; AML not executed\n",argv[2]);
@@ -295,6 +313,7 @@ int main(int argc,char** argv) {
     static_root_tests::Run();
     root_cross_tests::Run();
     dma_reservation_tests::Run();
+    dma_peer_unit_tests::Run();
     definition_tests();
     requester_tests();
     ivrs_tests::Run();

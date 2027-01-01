@@ -14,6 +14,7 @@
 #include <drivers/gpu/native_iommu_requester.hpp>
 #include <drivers/gpu/native_iommu_amd_requester.hpp>
 #include <drivers/gpu/native_dma_reservations.hpp>
+#include <drivers/gpu/native_dma_peer_units.hpp>
 #include <memory/pmm.hpp>
 #include <lib/stdio.hpp>
 #include <drivers/gpu/virtio_display.hpp>
@@ -35,6 +36,7 @@ namespace iommu_amd = kos::drivers::gpu::iommu_firmware;
 namespace mcfg = kos::drivers::gpu::native_mcfg;
 namespace root_check = kos::drivers::gpu::native_root_check;
 namespace reservations = kos::drivers::gpu::native_dma_reservations;
+namespace peer_units = kos::drivers::gpu::native_dma_peer_units;
 native::BridgeTable g_bridges{};
 native::EndpointTable g_endpoints{};
 constexpr unsigned kDisplayLimit=8;
@@ -45,6 +47,7 @@ struct BridgeEvidence { native::RouteState route; uint8_t depth; const char* bar
 BridgeEvidence g_bridge_evidence[kDisplayLimit]{};
 native::ConflictEvidence g_conflicts[kDisplayLimit]{};
 native::PeerEvidence g_peers[kDisplayLimit]{};
+peer_units::Evidence g_peer_units[kDisplayLimit]{};
 root_check::Summary g_root_checks[kDisplayLimit]{};
 iommu_fw::RequesterEvidence g_requester[kDisplayLimit]{};
 iommu_amd::AmdRequesterEvidence g_amd_requester[kDisplayLimit]{};
@@ -179,6 +182,8 @@ void ProbePCI() {
         const auto reserved=reservations::Inspect(iommu_fw::Information(),iommu_fw::IntelSnapshot(),
                               iommu_fw::AmdSnapshot(),g_bridges,d);
         g_reservations[n]={reserved.state,reserved.records,reserved.count};
+        g_peer_units[n]=peer_units::Inspect(iommu_fw::Information(),iommu_fw::IntelSnapshot(),
+                             iommu_fw::AmdSnapshot(),g_endpoints,g_bridges,d);
     }
 
     if (bestScore >= 0) {
@@ -282,6 +287,12 @@ void DescribePciInventory(void (*sink)(void*,const char*),void* ctx) {
         kos::sys::snprintf(line,sizeof line,
             "gpuinfo: DMA reservations=%s records=%u ranges=%u; not authority",
             reservations::Name(reserved.state),reserved.records,reserved.ranges);
+        sink(ctx,line);
+        const auto& units=g_peer_units[n];
+        kos::sys::snprintf(line,sizeof line,
+            "gpuinfo: DMA peer units=%s target=%s peers=%u same=%u different=%u alias-affected=%u unknown=%u; not isolation authority",
+            peer_units::Name(units.state),reservations::Name(units.target),units.peers,
+            units.same,units.different,units.alias_affected,units.unknown);
         sink(ctx,line);
         if (d.vendor == 0x1002u || d.vendor == 0x10deu) {
             kos::sys::snprintf(line,sizeof line,
