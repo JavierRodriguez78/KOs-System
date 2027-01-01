@@ -12,22 +12,27 @@
 //   any physical address), its queue and requests in DMA pages checked
 //   against the device's own mask (64 bits: VIRTIO_F_VERSION_1). Each disk
 //   is read; only a KOs test disk (blk64.hpp) is written, and only its
-//   scratch sector. A real disk is never written.
+//   scratch sector, or the KOs data partition of a disk's GPT (gpt64.hpp,
+//   #389), and only inside it. Anything else is never written.
+//   Device timeouts count TSC time (calibrated on the PIT): a syscall runs
+//   with interrupts off, so the clock does not tick in it.
 // - Input: the i8042, keyboard (IRQ 1) and mouse (IRQ 12) through the 8259
-//   on the BSP; the IRQ handler only queues the bytes (kos64_input_irq).
+//   on the BSP; the IRQ handler decodes the bytes and hands them to the
+//   desktop, under the kernel lock (kos64_input_irq).
 // - Desktop: on the firmware's framebuffer (32 bpp RGB: UEFI GOP, or VBE
-//   set by GRUB under BIOS), x64_desktop.hpp: a bar, a
-//   terminal window with the drivers' report, a pointer. Keys type into its
-//   input line, Enter runs the line (help, pci, disks, cpus, or an echo), a
-//   click focuses the window or not. Everything it does is also written to
-//   the serial line, for tools/x64_desktop_test.py.
+//   set by GRUB under BIOS), x64_desktop.hpp: a bar, the terminal window
+//   with the drivers' report, application windows (session64.cpp), a
+//   pointer. Typed lines go to the shell when one runs (#389), else to the
+//   kernel's own commands (help, pci, disks, cpus, clear, or an echo). A
+//   click focuses a window, or nothing on the background. What it does is
+//   also written to the serial line, for tools/x64_desktop_test.py.
 //
-// The desktop loop is the BSP's idle loop: it sleeps in hlt between
-// interrupts. Without a 32-bit RGB framebuffer (EGA text) there is no desktop.
+// Without a 32-bit RGB framebuffer (EGA text) there is no desktop.
 #include <boot/boot_info.hpp>
 #include <drivers/virtio/virtio_pci.hpp>
 #include <drivers/x64/blk64.hpp>
 #include <drivers/x64/dma64.hpp>
+#include <drivers/x64/gpt64.hpp>
 #include <drivers/x64/pci64.hpp>
 #include <drivers/x64/ps2_64.hpp>
 #include <graphics/x64_desktop.hpp>
@@ -41,6 +46,7 @@ namespace pci = kos::x64drv::pci;
 namespace dma = kos::x64drv::dma;
 namespace ps2 = kos::x64drv::ps2;
 namespace blk = kos::x64drv::blk;
+namespace gpt = kos::x64drv::gpt;
 namespace vio = kos::drivers::virtio;
 namespace gx = kos::x64gfx;
 using kos::boot::BootInfo;
@@ -62,6 +68,7 @@ u64 kos64_pit_ticks(void);
 u32 kos64_cpus_online(void);
 void kos64_kernel_lock(void);
 void kos64_kernel_unlock(void);
+int kos64_session_reads_console(void);
 }
 
 namespace {
@@ -80,7 +87,7 @@ inline u32 inl(u16 port) {
 // ---- text for the window
 
 struct Line {
-    char s[gx::Desktop::kCols] = {};
+    char s[gx::Desktop::kMaxCols] = {};
     u32 n = 0;
     Line& Add(const char* t) {
         while (*t && n + 1 < sizeof s) s[n++] = *t++;
@@ -221,6 +228,39 @@ void PciScan() {
     Report(l);
 }
 
+// ---- time: the TSC, calibrated on the PIT
+
+inline u64 rdtsc() {
+    u32 lo, hi;
+    __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
+    return u64(hi) << 32 | lo;
+}
+u64 g_tsc_per_us;      // 0 until calibrated: the PIT's 10 ms ticks meanwhile
+u64 g_tsc_base;
+
+void CalibrateTsc() {
+    const u64 t0 = kos64_pit_ticks();
+    while (kos64_pit_ticks() == t0) __asm__ volatile("pause");
+    const u64 a = rdtsc(), start = kos64_pit_ticks();
+    while (kos64_pit_ticks() < start + 5) __asm__ volatile("pause");
+    const u64 per_us = (rdtsc() - a) / 50000;
+    g_tsc_base = a - (start * 10000) * (per_us ? per_us : 1);
+    g_tsc_per_us = per_us ? per_us : 1;
+    puts("KOS64: time: TSC ");
+    dec(g_tsc_per_us);
+    puts(" MHz, measured over 5 PIT ticks: device timeouts count it, interrupts on or off\n");
+}
+
+}  // namespace
+
+// Microseconds since boot: the TSC once calibrated, else the PIT
+extern "C" u64 kos64_now_us(void) {
+    if (!g_tsc_per_us) return kos64_pit_ticks() * 10000;
+    return (rdtsc() - g_tsc_base) / g_tsc_per_us;
+}
+
+namespace {
+
 // ---- virtio-blk
 
 struct FuncConfig final : vio::ConfigSpace {
@@ -239,7 +279,7 @@ struct MmioIo final : vio::RegisterIo {
     void Write8(vio::Area a, u32 o, u8 v) override { if (Ok(a, o, 1)) *At(a, o) = v; }
     void Write16(vio::Area a, u32 o, u16 v) override { if (Ok(a, o, 2)) *reinterpret_cast<volatile u16*>(At(a, o)) = v; }
     void Write32(vio::Area a, u32 o, u32 v) override { if (Ok(a, o, 4)) *reinterpret_cast<volatile u32*>(At(a, o)) = v; }
-    u32 NowUs() override { return u32(kos64_pit_ticks() * 10000u); }   // the 100 Hz clock
+    u32 NowUs() override { return u32(kos64_now_us()); }   // wraps: the transport uses differences
     void Relax() override { __asm__ volatile("pause" ::: "memory"); }
 };
 
@@ -269,6 +309,7 @@ struct Disk {
     vio::Virtqueue q;
     blk::Geometry g;
     blk::TestDisk t;
+    gpt::Partition data;      // its KOs data partition (#389): writable inside it
     u64 mask = 0;
     u64 queue_pa = 0, req_pa = 0, data_pa = 0;   // the request: header at 0, status at 16
     u32 reads = 0, writes = 0, refused = 0;
@@ -282,7 +323,8 @@ u32 g_disks;
 // write is made only when the test disk's rule allows it, else refused.
 bool Request(Disk& d, u32 type, u64 sector, u32 count) {
     if (!blk::InRange(d.g, sector, count)) return false;
-    if (type == blk::kOut && !blk::MayWrite(d.t, d.g, sector, count)) {
+    if (type == blk::kOut && !blk::MayWrite(d.t, d.g, sector, count) &&
+        !(gpt::Inside(d.data, sector, count) && !d.g.read_only)) {
         ++d.refused;
         return false;
     }
@@ -434,6 +476,58 @@ bool StartDisk(Disk& d) {
     return true;
 }
 
+// The GPT of a disk with a protective MBR: its KOs data partition (the
+// KOs data type and the name KOS64DATA), the one place it may write
+bool FindDataPartition(Disk& d) {
+    const u8* s = Direct(d.data_pa);
+    if (!(s[510] == 0x55 && s[511] == 0xAA && s[450] == 0xEE)) return false;
+    if (!Request(d, blk::kIn, 1, 1)) return false;
+    gpt::Header h;
+    gpt::Error e = gpt::ParseHeader(Direct(d.data_pa), d.g.sectors, h);
+    if (e == gpt::Error::Ok && h.ArraySectors() > 64) e = gpt::Error::BadArray;
+    if (e != gpt::Error::Ok) {
+        puts("KOS64: blk: ");
+        Bdf(*d.f);
+        puts(": GPT refused: ");
+        puts(gpt::ErrorText(e));
+        puts("\n");
+        return false;
+    }
+    static u8 array[64 * gpt::kSector];
+    for (u64 at = 0; at < h.ArraySectors(); at += 8) {
+        const u32 n = u32(h.ArraySectors() - at < 8 ? h.ArraySectors() - at : 8);
+        if (!Request(d, blk::kIn, h.array_lba + at, n)) return false;
+        for (u32 i = 0; i < n * gpt::kSector; ++i) array[at * gpt::kSector + i] = Direct(d.data_pa)[i];
+    }
+    gpt::Partition p;
+    e = gpt::FindPartition(h, array, gpt::kDataType, gpt::kDataName, p);
+    puts("KOS64: blk: ");
+    Bdf(*d.f);
+    if (e != gpt::Error::Ok || !p.found) {
+        puts(e != gpt::Error::Ok ? ": GPT partition array refused: " : ": GPT, no KOs data partition: only read\n");
+        if (e != gpt::Error::Ok) {
+            puts(gpt::ErrorText(e));
+            puts("\n");
+        }
+        return false;
+    }
+    if (d.g.read_only) {
+        puts(": KOs data partition on a read-only disk: only read\n");
+        return false;
+    }
+    d.data = p;
+    puts(": GPT, KOs data partition ");
+    dec(p.index + 1);
+    puts(" \"KOS64DATA\": sectors ");
+    dec(p.first);
+    puts("-");
+    dec(p.last);
+    puts(" (");
+    dec(p.Sectors() / 2048);
+    puts(" MiB): writable inside it only\n");
+    return true;
+}
+
 void CheckDisk(Disk& d) {
     Line l;
     Bdf(l.Add("Disk "), *d.f).Add(": ").Dec(d.g.sectors / 2048).Add(" MiB");
@@ -443,8 +537,13 @@ void CheckDisk(Disk& d) {
         return;
     }
     d.t = blk::ParseTestDisk(Direct(d.data_pa), d.g.sectors);
+    if (!d.t.valid && FindDataPartition(d)) {
+        Report(l.Add(", GPT: KOS64DATA ").Dec(d.data.Sectors() / 2048).Add(" MiB writable"));
+        return;
+    }
     if (!d.t.valid) {
         // Not ours: only read. Say what it holds, as a hint for the reader
+        Request(d, blk::kIn, 0, 1);
         const u8* s = Direct(d.data_pa);
         const bool mbr = s[510] == 0x55 && s[511] == 0xAA;
         puts("KOS64: blk: ");
@@ -538,7 +637,13 @@ void Disks() {
     dec(reads);
     puts(" reads, ");
     dec(written);
-    puts(" writes (test disks' scratch sectors only)\n");
+    puts(" writes (test disks' scratch sectors and KOs data partitions only)\n");
+}
+
+Disk* DataDisk() {
+    for (u32 i = 0; i < g_disks; ++i)
+        if (g_disk[i]->data.found) return g_disk[i];
+    return nullptr;
 }
 
 // ---- PS/2
@@ -560,13 +665,6 @@ int Answer() { return WaitOut() ? kos64_inb(kData) : -1; }
 void Flush() {
     for (int i = 0; i < 64 && (kos64_inb(kStatus) & 1); ++i) (void)kos64_inb(kData);
 }
-
-// Bytes from the IRQ handler: bit 8 set for the mouse
-constexpr u32 kRing = 512;
-volatile u16 g_ring[kRing];
-volatile u32 g_head, g_tail;
-volatile u32 g_lost;
-bool g_ps2;
 
 bool Ps2Start() {
     if (kos64_inb(kStatus) == 0xFF) {
@@ -619,8 +717,15 @@ alignas(16) u8 g_desk_mem[sizeof(gx::Desktop)];
 gx::Desktop* g_desk;
 gx::Canvas g_canvas;
 
+void Write(const char* t) {
+    u32 n = 0;
+    while (t[n]) ++n;
+    if (g_desk) g_desk->Write(g_canvas, t, n);
+}
+
 void Say(const char* t) {
-    g_desk->AddLine(t);
+    Write(t);
+    Write("\n");
     puts("KOS64: desktop: answer \"");
     puts(t);
     puts("\"\n");
@@ -631,12 +736,8 @@ bool Same(const char* a, const char* b) {
     return !*a && !*b;
 }
 
+// The kernel's own commands, while no shell reads the terminal
 void Run(const char* line) {
-    puts("KOS64: desktop: line \"");
-    puts(line);
-    puts("\"\n");
-    Line echo;
-    g_desk->AddLine(echo.Add("> ").Add(line).s);
     if (Same(line, "help")) {
         Say("commands: help, pci, disks, cpus, clear");
     } else if (Same(line, "pci")) {
@@ -650,7 +751,8 @@ void Run(const char* line) {
         for (u32 i = 0; i < g_disks; ++i) {
             const Disk& d = *g_disk[i];
             Line l;
-            Bdf(l, *d.f).Add(" ").Dec(d.g.sectors).Add(" sectors, ").Add(d.t.valid ? "test disk" : "read-only");
+            Bdf(l, *d.f).Add(" ").Dec(d.g.sectors).Add(" sectors, ");
+            l.Add(d.t.valid ? "test disk" : d.data.found ? "data partition" : "read-only");
             l.Add(", ").Dec(d.reads).Add(" reads, ").Dec(d.writes).Add(" writes");
             Say(l.s);
         }
@@ -659,11 +761,12 @@ void Run(const char* line) {
         Line l;
         Say(l.Dec(kos64_cpus_online()).Add(" CPUs online").s);
     } else if (Same(line, "clear")) {
-        g_desk->Clear();
+        for (u32 i = 0; i < g_desk->Rows(); ++i) Write("\n");
     } else if (line[0]) {
         Line l;
         Say(l.Add("echo: ").Add(line).s);
     }
+    if (!kos64_session_reads_console()) Write("> ");
 }
 
 void Desktop() {
@@ -677,22 +780,26 @@ void Desktop() {
     g_canvas.stride = b.framebuffer.pitch / 4;
     g_canvas.w = i32(b.framebuffer.width);
     g_canvas.h = i32(b.framebuffer.height);
-    g_desk = new (g_desk_mem) gx::Desktop();
-    g_desk->Init(g_canvas.w, g_canvas.h, "Terminal");
+    gx::Desktop* desk = new (g_desk_mem) gx::Desktop();
+    desk->Init(g_canvas.w, g_canvas.h, "Terminal");
     const bool uefi = b.firmware == kos::boot::Firmware::Uefi;
-    g_desk->SetBarRight(uefi ? "x86-64  -  UEFI GOP framebuffer" : "x86-64  -  BIOS VBE framebuffer");
-    g_desk->AddLine("KOs x86-64: first desktop (#388)");
-    for (u32 i = 0; i < g_reports; ++i) g_desk->AddLine(g_report[i].s);
+    desk->SetBarRight(uefi ? "x86-64  -  UEFI GOP framebuffer" : "x86-64  -  BIOS VBE framebuffer");
+    g_desk = desk;
+    Write("KOs x86-64 desktop (#388, #389)\n");
+    for (u32 i = 0; i < g_reports; ++i) {
+        Write(g_report[i].s);
+        Write("\n");
+    }
     {
         Line l;
-        g_desk->AddLine(l.Dec(kos64_cpus_online()).Add(" CPUs online. Type 'help' and Enter.").s);
+        Write(l.Dec(kos64_cpus_online()).Add(" CPUs online.\n").s);
     }
-    g_desk->DrawAll(g_canvas);
+    desk->DrawAll(g_canvas);
     // Read back: the bar, the window's title, the pointer
-    const gx::Rect w = g_desk->Window();
+    const gx::Rect w = desk->Window();
     const bool drawn = g_canvas.Get(g_canvas.w - 1, 2) == gx::color::kBar &&
                        g_canvas.Get(w.x + w.w - 3, w.y + 2) == gx::color::kTitleActive &&
-                       g_canvas.Get(g_desk->X(), g_desk->Y()) == gx::color::kPointerEdge;
+                       g_canvas.Get(desk->X(), desk->Y()) == gx::color::kPointerEdge;
     puts(uefi ? "KOS64: desktop: drawn on the UEFI GOP framebuffer " : "KOS64: desktop: drawn on the BIOS VBE framebuffer ");
     dec(b.framebuffer.width);
     puts("x");
@@ -708,9 +815,9 @@ void Desktop() {
     puts(", ");
     dec(u64(w.y));
     puts("), pointer at (");
-    dec(u64(g_desk->X()));
+    dec(u64(desk->X()));
     puts(", ");
-    dec(u64(g_desk->Y()));
+    dec(u64(desk->Y()));
     puts("), read back: ");
     puts(drawn ? "PASS\n" : "FAIL\n");
 }
@@ -718,91 +825,125 @@ void Desktop() {
 ps2::Keyboard g_kbd;
 ps2::Mouse g_mouse;
 u8 g_buttons;
+bool g_moved;
 
-void Handle(u16 v, bool& moved, bool& typed) {
+u32 NowMs() { return u32(kos64_now_us() / 1000); }
+
+// One byte from the i8042 (bit 8: the mouse), under the kernel lock
+void Handle(u16 v) {
     if (v & 0x100) {
         const ps2::Move m = g_mouse.Feed(u8(v));
-        if (!m.valid) return;
-        if (g_desk && (m.dx || m.dy)) {
-            g_desk->MoveBy(g_canvas, m.dx, m.dy);
-            moved = true;
+        if (!m.valid || !g_desk) return;
+        if (m.dx || m.dy) {
+            g_desk->MoveBy(g_canvas, m.dx, m.dy, NowMs());
+            g_moved = true;
         }
-        const bool down = (m.buttons & 1) && !(g_buttons & 1);
-        g_buttons = m.buttons;
-        if (down && g_desk) {
-            g_desk->Click(g_canvas);
-            puts("KOS64: desktop: click at (");
-            dec(u64(g_desk->X()));
-            puts(", ");
-            dec(u64(g_desk->Y()));
-            puts("): window ");
-            puts(g_desk->Active() ? "active\n" : "inactive\n");
+        if (m.buttons != g_buttons) {
+            const bool down = (m.buttons & 1) && !(g_buttons & 1);
+            g_buttons = m.buttons;
+            g_desk->Buttons(g_canvas, m.buttons, NowMs());
+            if (down) {
+                puts("KOS64: desktop: click at (");
+                dec(u64(g_desk->X()));
+                puts(", ");
+                dec(u64(g_desk->Y()));
+                puts("): ");
+                const int top = g_desk->Top();
+                puts(!g_desk->Focused() ? "window inactive\n" : top == 0 ? "window active\n" : "application window active\n");
+            }
         }
         return;
     }
     const ps2::Key k = g_kbd.Feed(u8(v));
-    if (!k.valid || !k.pressed || !k.ch) return;
-    puts("KOS64: desktop: key ");
-    hex(k.code);
-    puts("\n");
-    if (!g_desk) return;
-    char line[gx::Desktop::kCols];
-    if (g_desk->Key(k.ch, line)) Run(line);
-    typed = true;
+    if (!k.valid || !g_desk) return;
+    if (k.pressed && k.ch && !kos64_session_reads_console()) {   // the shell's keys stay off the log
+        puts("KOS64: desktop: key ");
+        hex(k.code);
+        puts("\n");
+    }
+    const bool to_terminal = g_desk->TerminalActive();
+    const bool line = g_desk->Key(g_canvas, ps2::GfxKey(k), k.ch, k.pressed, g_kbd.Mods(), NowMs());
+    if (!line || !to_terminal) return;
+    // Enter: the shell reads the line (CONSOLE_READ); without one, the kernel
+    if (kos64_session_reads_console()) {
+        puts("KOS64: desktop: line typed for the shell\n");
+        return;
+    }
+    char text[gx::Desktop::kLineMax];
+    if (g_desk->TakeLine(text, sizeof text) < 0) return;
+    puts("KOS64: desktop: line \"");
+    puts(text);
+    puts("\"\n");
+    Run(text);
 }
+
+bool g_ps2;
 
 }  // namespace
 
-// IRQ 1 and IRQ 12 (interrupts64.cpp, before the EOI): the bytes waiting,
-// queued; the desktop loop decodes them
+gx::Desktop* kos64_desktop() { return g_desk; }
+gx::Canvas& kos64_canvas() { return g_canvas; }
+
+// The data partition (session64.cpp): its size in sectors, 0 without one
+extern "C" u64 kos64_data_sectors(void) {
+    const Disk* d = DataDisk();
+    return d ? d->data.Sectors() : 0;
+}
+
+// `count` sectors at `lba` of the data partition, through the disk's data
+// page 8 at a time: 0, or -1 (outside it, or the device failed)
+extern "C" int kos64_data_io(int write, u64 lba, u32 count, u8* buf) {
+    Disk* d = DataDisk();
+    if (!d || !count || lba >= d->data.Sectors() || count > d->data.Sectors() - lba) return -1;
+    for (u32 done = 0; done < count;) {
+        const u32 n = count - done < 8 ? count - done : 8;
+        u8* page = Direct(d->data_pa);
+        if (write)
+            for (u32 i = 0; i < n * blk::kSector; ++i) page[i] = buf[done * blk::kSector + i];
+        if (!Request(*d, write ? blk::kOut : blk::kIn, d->data.first + lba + done, n)) return -1;
+        if (!write)
+            for (u32 i = 0; i < n * blk::kSector; ++i) buf[done * blk::kSector + i] = page[i];
+        done += n;
+    }
+    return 0;
+}
+
+// IRQ 1 and IRQ 12 (interrupts64.cpp, under the kernel lock, before the
+// EOI): the bytes waiting, decoded and handed to the desktop
 extern "C" void kos64_input_irq(void) {
+    g_moved = false;
     for (int i = 0; i < 16; ++i) {
         const u8 st = kos64_inb(kStatus);
         if (!(st & 1)) break;
         const u8 b = kos64_inb(kData);
-        if (!g_ps2) continue;
-        const u32 next = (g_head + 1) % kRing;
-        if (next == g_tail) { ++g_lost; continue; }
-        g_ring[g_head] = u16(b | ((st & 0x20) ? 0x100 : 0));
-        g_head = next;
+        if (g_ps2) Handle(u16(b | ((st & 0x20) ? 0x100 : 0)));
+    }
+    if (g_moved && g_desk) {
+        puts("KOS64: desktop: pointer at (");
+        dec(u64(g_desk->X()));
+        puts(", ");
+        dec(u64(g_desk->Y()));
+        puts(")\n");
     }
 }
 
-// Before "kernel ready": PCI, the disks, the input devices, the desktop
+// Before "kernel ready": the clock, PCI, the disks, the desktop, then the
+// input devices (their IRQs find the desktop drawn)
 extern "C" void kos64_drivers_start(const char* cmdline) {
     (void)cmdline;
-    __asm__ volatile("sti");     // the clock times the devices
+    __asm__ volatile("sti");     // the PIT calibrates the TSC
+    CalibrateTsc();
     PciScan();
     Disks();
-    g_ps2 = Ps2Start();
     Desktop();
+    __asm__ volatile("cli");
+    g_ps2 = Ps2Start();
+    __asm__ volatile("sti");
+    if (g_desk) puts("KOS64: desktop: waiting for the keyboard and the mouse\n");
 }
 
-// The BSP's idle loop from here on: input to the desktop, hlt between
-extern "C" void kos64_desktop_loop(void) {
-    if (g_desk) puts("KOS64: desktop: waiting for the keyboard and the mouse\n");
-    for (;;) {
-        u16 batch[64];
-        u32 n = 0;
-        __asm__ volatile("cli" ::: "memory");
-        while (g_tail != g_head && n < 64) {
-            batch[n++] = g_ring[g_tail];
-            g_tail = (g_tail + 1) % kRing;
-        }
-        if (!n) {
-            __asm__ volatile("sti; hlt" ::: "memory");   // an interrupt wakes it
-            continue;
-        }
-        __asm__ volatile("sti" ::: "memory");
-        bool moved = false, typed = false;
-        for (u32 i = 0; i < n; ++i) Handle(batch[i], moved, typed);
-        if (typed && g_desk) g_desk->Refresh(g_canvas);
-        if (moved && g_tail == g_head) {
-            puts("KOS64: desktop: pointer at (");
-            dec(u64(g_desk->X()));
-            puts(", ");
-            dec(u64(g_desk->Y()));
-            puts(")\n");
-        }
-    }
+// Before the session's first prompt: the kernel's own prompt, when it
+// keeps the terminal
+extern "C" void kos64_desktop_ready(void) {
+    if (g_desk && !kos64_session_reads_console()) Write("Type 'help' and Enter.\n> ");
 }

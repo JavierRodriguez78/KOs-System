@@ -5,6 +5,11 @@ have run, the BSP starts the base drivers (`kernel/arch/x86_64/drivers64.cpp`)
 and then shows a desktop on the firmware's framebuffer. Its idle loop
 becomes the desktop's event loop.
 
+Since #389 the terminal belongs to the shell `/bin/sh.elf` when the boot disk
+has a KOS64DATA partition, application windows open over it, and the input
+IRQ feeds the desktop directly: see [x86_64-apps.md](x86_64-apps.md). The
+kernel monitor below answers when no shell runs (as in `desktop-test`).
+
 ```
 cmake --build build-x86_64 --target drivers64_tests   # host tests of the pure parts
 cmake --build build-x86_64 --target desktop-test      # OVMF: disks, keys, mouse, screen
@@ -84,14 +89,15 @@ qemu-system-x86_64 -machine q35 -smp 4 -m 256 -serial stdio \
   - then IRQ 1 and IRQ 12 are enabled, and unmasked in the 8259 on the BSP
     together with the cascade.
 - The IRQ handler (`kos64_input_irq`, from `interrupts64.cpp` before the EOI)
-  only queues the bytes, with bit 8 set for the mouse (status bit 5). The
-  desktop loop decodes them.
+  decodes the bytes under the kernel lock (bit 5 of the status says the
+  mouse) and hands keys, moves and buttons to the desktop (#389; before, a
+  ring buffer and the idle loop).
 - Keyboard:
   - set-1 make and break codes, E0 prefixes, Pause swallowed whole;
   - Shift, Caps Lock and Ctrl;
   - characters come from the US key positions. Letters and digits are where
-    they are on the ES layout too; the shared layouts come with the common
-    drivers in #389.
+    they are on the ES layout too; the shared layouts are not
+    ported yet (#389 kept US: [x86_64-apps.md](x86_64-apps.md)).
 - Mouse:
   - 3-byte packets; a byte without bit 3 starts no packet, so the stream
     resynchronizes;

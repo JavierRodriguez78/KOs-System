@@ -6,6 +6,7 @@
 // and the desktop drawn into a pixel buffer.
 #include <drivers/x64/blk64.hpp>
 #include <drivers/x64/dma64.hpp>
+#include <drivers/x64/gpt64.hpp>
 #include <drivers/x64/pci64.hpp>
 #include <drivers/x64/ps2_64.hpp>
 #include <graphics/x64_desktop.hpp>
@@ -22,6 +23,7 @@ namespace pci = kos::x64drv::pci;
 namespace dma = kos::x64drv::dma;
 namespace ps2 = kos::x64drv::ps2;
 namespace blk = kos::x64drv::blk;
+namespace gpt = kos::x64drv::gpt;
 namespace gx = kos::x64gfx;
 using U8 = kos::common::uint8_t;
 using U32 = kos::common::uint32_t;
@@ -286,7 +288,29 @@ void ps2_streams() {
     ps2::Keyboard rk;
     for (int i = 0; i < 300000; ++i) (void)rk.Feed(U8(rng()));
     assert(ps2::Clamp(-5, 0, 9) == 0 && ps2::Clamp(12, 0, 9) == 9 && ps2::Clamp(4, 0, 9) == 4);
-    printf("ps2: set-1 keys with Shift/Caps/Ctrl/E0/Pause, mouse packets with signs, resync and overflow: PASS\n");
+    // #389: the codes application windows get (kos/gfx.h), and the modifiers
+    {
+        ps2::Keyboard k;
+        auto code = [&](std::initializer_list<int> bytes) {
+            ps2::Key last;
+            for (int b : bytes) last = k.Feed(U8(b));
+            return ps2::GfxKey(last);
+        };
+        assert(code({0x1E}) == 'a' && code({0x9E}) == 'a' && "a key up keeps its code");
+        assert(code({0x2A}) == 0x110 && k.Mods() == 1);
+        assert(code({0x1E}) == 'a' && "shifted: still the key's unshifted character");
+        assert(code({0xAA}) == 0x110 && k.Mods() == 0);
+        assert(code({0x02}) == '1' && code({0x0C}) == '-' && code({0x39}) == 0x20);
+        assert(code({0x01}) == 0x1B && code({0x1C}) == 0x0D && code({0x0E}) == 0x08 && code({0x0F}) == 0x09);
+        assert(code({0xE0, 0x48}) == 0x100 && code({0xE0, 0x50}) == 0x101 && code({0xE0, 0x4B}) == 0x102 &&
+               code({0xE0, 0x4D}) == 0x103 && code({0xE0, 0x53}) == 0x109 && code({0xE0, 0x1C}) == 0x0D);
+        assert(code({0x3B}) == 0x120 && code({0x44}) == 0x129 && code({0x57}) == 0x12A && code({0x58}) == 0x12B);
+        assert(code({0x1D}) == 0x111 && k.Mods() == 2 && code({0x38}) == 0x112 && k.Mods() == 6);
+        assert(code({0x9D}) == 0x111 && code({0xB8}) == 0x112 && k.Mods() == 0);
+        assert(code({0x3A}) == 0 && "Caps Lock: no code of its own");
+    }
+    printf("ps2: set-1 keys with Shift/Caps/Ctrl/E0/Pause, mouse packets with signs, resync and overflow, "
+           "gfx key codes and modifiers: PASS\n");
 }
 
 // ---- virtio-blk and the test disk
@@ -353,6 +377,109 @@ void blk_rules() {
     printf("blk: configuration, ranges, the test disk header and its one writable sector: PASS\n");
 }
 
+// ---- GPT and the KOs data partition
+
+struct GptDisk {
+    std::vector<U8> d;
+    U64 sectors;
+    explicit GptDisk(U64 n) : d(n * 512, 0), sectors(n) {}
+    U8* S(U64 lba) { return d.data() + lba * 512; }
+    static void Put32(U8* p, U32 v) { for (int i = 0; i < 4; ++i) p[i] = U8(v >> (8 * i)); }
+    static void Put64(U8* p, U64 v) { for (int i = 0; i < 8; ++i) p[i] = U8(v >> (8 * i)); }
+    void Entry(U32 i, const U8* type, U64 first, U64 last, const char* name) {
+        U8* e = S(2) + i * 128;
+        memcpy(e, type, 16);
+        e[16] = U8(i + 1);
+        Put64(e + 32, first);
+        Put64(e + 40, last);
+        for (U32 k = 0; name[k]; ++k) e[56 + 2 * k] = U8(name[k]);
+    }
+    void Seal(U32 entries = 128) {
+        U8* h = S(1);
+        memcpy(h, "EFI PART", 8);
+        Put32(h + 8, 0x00010000);
+        Put32(h + 12, 92);
+        Put32(h + 16, 0);
+        Put64(h + 24, 1);
+        Put64(h + 32, sectors - 1);
+        Put64(h + 40, 34);
+        Put64(h + 48, sectors - 34);
+        Put64(h + 72, 2);
+        Put32(h + 80, entries);
+        Put32(h + 84, 128);
+        Put32(h + 88, gpt::Crc32(S(2), U64(entries) * 128));
+        Put32(h + 16, gpt::Crc32(h, 92));
+    }
+    gpt::Error Find(gpt::Partition& p, const U8* type = gpt::kDataType, const char* name = gpt::kDataName) {
+        gpt::Header h;
+        const gpt::Error e = gpt::ParseHeader(S(1), sectors, h);
+        if (e != gpt::Error::Ok) return e;
+        return gpt::FindPartition(h, S(h.array_lba), type, name, p);
+    }
+};
+
+void gpt_rules() {
+    assert(gpt::Crc32(reinterpret_cast<const U8*>("123456789"), 9) == 0xCBF43926u);
+    GptDisk g(8192);
+    g.Entry(0, gpt::kEspType, 2048, 4095, "EFI system partition");
+    g.Entry(1, gpt::kDataType, 4096, 8000, "KOS64DATA");
+    g.Seal();
+    gpt::Partition p;
+    assert(g.Find(p) == gpt::Error::Ok && p.found && p.index == 1 && p.first == 4096 && p.last == 8000);
+    assert(gpt::Inside(p, 4096, 1) && gpt::Inside(p, 8000, 1) && gpt::Inside(p, 7993, 8));
+    assert(!gpt::Inside(p, 4095, 1) && !gpt::Inside(p, 8001, 1) && !gpt::Inside(p, 7999, 8) && !gpt::Inside(p, 0, 1));
+    assert(!gpt::Inside(p, 5000, 0) && !gpt::Inside(p, ~0ull, 2));
+    gpt::Partition esp;
+    assert(g.Find(esp, gpt::kEspType, nullptr) == gpt::Error::Ok && esp.found && esp.first == 2048);
+    // every header byte the CRC covers, changed: never a data partition
+    for (int i = 0; i < 92; ++i) {
+        GptDisk m = g;
+        m.S(1)[i] ^= 0x41;
+        gpt::Partition q;
+        const gpt::Error e = m.Find(q);
+        assert(e != gpt::Error::Ok || !q.found || (q.first == 4096 && q.last == 8000));
+        if (i >= 16 && i < 20) assert(e == gpt::Error::HeaderCrc);
+    }
+    // the array changed: its CRC
+    { GptDisk m = g; m.S(2)[128 + 40] ^= 1; gpt::Partition q; assert(m.Find(q) == gpt::Error::ArrayCrc && !q.found); }
+    // the name, the type, the range: each must match
+    auto with = [](const U8* type, U64 first, U64 last, const char* name) {
+        GptDisk m(8192);
+        m.Entry(0, type, first, last, name);
+        m.Seal();
+        gpt::Partition q;
+        assert(m.Find(q) == gpt::Error::Ok);
+        return q.found;
+    };
+    assert(with(gpt::kDataType, 4096, 8000, "KOS64DATA"));
+    assert(!with(gpt::kDataType, 4096, 8000, "KOS64DAT"));
+    assert(!with(gpt::kDataType, 4096, 8000, "KOS64DATA2"));
+    assert(!with(gpt::kEspType, 4096, 8000, "KOS64DATA"));
+    assert(!with(gpt::kDataType, 20, 8000, "KOS64DATA"));          // before the usable area
+    assert(!with(gpt::kDataType, 4096, 8190, "KOS64DATA"));        // past it
+    assert(!with(gpt::kDataType, 5000, 4096, "KOS64DATA"));        // reversed
+    // no GPT at all (an MBR disk, a blank one); a header claiming more disk than there is
+    GptDisk blank(8192);
+    assert(blank.Find(p) == gpt::Error::NoSignature);
+    GptDisk small = g;
+    small.sectors = 4000;
+    assert(small.Find(p) == gpt::Error::BadArea);
+    // random headers: never a partition outside the disk
+    std::mt19937 rng(3890);
+    for (int round = 0; round < 20000; ++round) {
+        GptDisk m = g;
+        for (int k = 0; k < 3; ++k) m.S(1)[rng() % 92] = U8(rng());
+        if (rng() & 1) {
+            U8* h = m.S(1);
+            GptDisk::Put32(h + 16, 0);
+            GptDisk::Put32(h + 16, gpt::Crc32(h, 92));           // a forged CRC: the bounds still hold
+        }
+        gpt::Partition q;
+        if (m.Find(q) == gpt::Error::Ok && q.found) assert(q.last < m.sectors && q.first >= 2 && q.first <= q.last);
+    }
+    printf("gpt: header and array CRC32, KOs data partition by type, name and range, refusals: PASS\n");
+}
+
 // ---- the desktop
 
 struct Screen {
@@ -371,72 +498,240 @@ struct Screen {
     }
 };
 
+// What was drawn step by step must be what one full redraw draws
+// (both without the pointer); the screen itself is left alone
+void SameAsRedraw(const Screen& s, const gx::Desktop& d, const char* when) {
+    static gx::Desktop a, b;
+    a = d;
+    b = d;
+    Screen inc(s.w, s.h, int(s.c.stride));
+    inc.px = s.px;
+    inc.c.px = inc.px.data();
+    a.Hide(inc.c);
+    Screen fresh(s.w, s.h, int(s.c.stride));
+    b.Hide(fresh.c);
+    b.DrawAll(fresh.c);
+    b.Hide(fresh.c);
+    for (int y = 0; y < s.h; ++y)
+        for (int x = 0; x < s.w; ++x)
+            if (inc.c.Get(x, y) != fresh.c.Get(x, y)) {
+                printf("differs from a full redraw %s at (%d, %d): %06x vs %06x\n", when, x, y, inc.c.Get(x, y), fresh.c.Get(x, y));
+                assert(false);
+            }
+}
+
+std::string RowOf(const gx::Desktop& d, U32 r) {
+    char t[gx::Desktop::kMaxCols + 1];
+    d.RowText(r, t);
+    std::string out(t);
+    while (!out.empty() && out.back() == ' ') out.pop_back();
+    return out;
+}
+
 void desktop() {
     Screen s(1280, 800, 1280 + 32);   // a pitch wider than the screen
     static gx::Desktop d;
     d.Init(s.w, s.h, "Terminal");
-    d.AddLine("KOs x86-64 desktop");
     d.DrawAll(s.c);
-    // nothing outside the visible width written; everything inside written
     for (int y = 0; y < s.h; ++y) {
         for (int x = s.w; x < s.w + 32; ++x) assert(s.px[size_t(y) * (s.w + 32) + x] == 0xDEADBEEF);
         for (int x = 0; x < s.w; ++x) assert(s.c.Get(x, y) != 0xDEADBEEF);
     }
     const gx::Rect win = d.Window();
     assert(win.x > 0 && win.y > gx::Desktop::kBarH && win.x + win.w < s.w && win.y + win.h < s.h);
-    assert(s.c.Get(s.w - 1, 5) == gx::color::kBar && s.c.Get(2, gx::Desktop::kBarH + 2) != gx::color::kBar);
-    assert(s.c.Get(2, s.h - 1) == gx::color::kBackBottom);
+    assert(s.c.Get(s.w - 1, 5) == gx::color::kBar && s.c.Get(2, s.h - 1) == gx::color::kBackBottom);
     assert(s.c.Get(win.x + win.w - 3, win.y + 2) == gx::color::kTitleActive);
-    assert(s.Count(gx::Rect{win.x, win.y, win.w, gx::Desktop::kTitleH}, gx::color::kTitleText) > 100);
-    assert(s.Count(d.Body(), gx::color::kText) > 200);
-    // the pointer, centred, white with a black edge
-    assert(d.X() == 640 && d.Y() == 400);
-    assert(s.c.Get(641, 402) == gx::color::kPointer && s.c.Get(640, 400) == gx::color::kPointerEdge);
+    assert(d.X() == 640 && d.Y() == 400 && s.c.Get(641, 402) == gx::color::kPointer && s.c.Get(640, 400) == gx::color::kPointerEdge);
+    assert(d.Cols() >= 40 && d.Rows() >= 12);
 
-    // typing: the input row changes, Enter hands the line over and empties it
-    const gx::Rect in = d.InputRow();
-    const U32 before = s.Count(in, gx::color::kInput);
-    char line[gx::Desktop::kCols];
-    for (char c : std::string("hello")) assert(!d.Key(c, line));
-    d.Refresh(s.c);
-    const U32 typed = s.Count(in, gx::color::kInput);
-    assert(typed > before + 50 && std::string(d.Input()) == "hello");
-    assert(!d.Key('\b', line) && std::string(d.Input()) == "hell");
-    assert(d.Key('\n', line) && std::string(line) == "hell" && std::string(d.Input()).empty());
-    d.Refresh(s.c);
-    assert(s.Count(in, gx::color::kInput) < typed);
-    // an input line never longer than the row
-    for (int i = 0; i < 300; ++i) d.Key('x', line);
-    assert(strlen(d.Input()) + 3 == d.Cols());
-    d.Key('\n', line);
-    // more lines than rows: the newest shown
-    for (int i = 0; i < 100; ++i) d.AddLine("line");
-    d.Refresh(s.c);
+    // the terminal: output, wrapping, \b, scrolling
+    d.Write(s.c, "hello\nworld", 11);
+    assert(RowOf(d, 0) == "hello" && RowOf(d, 1) == "world" && d.CursorX() == 5 && d.CursorY() == 1);
+    assert(s.Count(d.TerminalText(), gx::color::kText) > 200);
+    d.Write(s.c, "\b\bLD\n", 5);
+    assert(RowOf(d, 1) == "worLD");
+    std::string longline(d.Cols() + 3, 'x');
+    d.Write(s.c, longline.data(), U32(longline.size()));
+    assert(RowOf(d, 2) == std::string(d.Cols(), 'x') && RowOf(d, 3) == "xxx");
+    SameAsRedraw(s, d, "after output");
+    for (U32 i = 0; i < d.Rows() + 5; ++i) d.Write(s.c, "line\n", 5);
+    assert(RowOf(d, d.Rows() - 2) == "line" && d.CursorY() == d.Rows() - 1);
+    d.Write(s.c, "\x01\x7f", 2);
+    assert(RowOf(d, d.Rows() - 1) == "??");
+    d.Write(s.c, "\n", 1);
+    SameAsRedraw(s, d, "after scrolling");
 
-    // the pointer: save-under restores exactly what was there
+    // the line: echo, Backspace, Ctrl+C, Enter, the queue
+    char line[256];
+    assert(d.TakeLine(line, sizeof line) == -1);
+    for (char ch : std::string("lx")) assert(!d.Type(s.c, ch));
+    assert(!d.Type(s.c, '\b') && !d.Type(s.c, 's'));
+    assert(RowOf(d, d.CursorY()) == "ls");
+    assert(d.Type(s.c, '\n') && d.TakeLine(line, sizeof line) == 2 && std::string(line) == "ls");
+    assert(!d.Type(s.c, '\b') && "nothing to erase: the prompt is safe");
+    d.Type(s.c, 'z');
+    d.Type(s.c, 3);
+    d.Type(s.c, '\n');
+    assert(d.TakeLine(line, sizeof line) == 0 && "Ctrl+C dropped the line");
+    for (int k = 0; k < 6; ++k) { d.Type(s.c, char('a' + k)); d.Type(s.c, '\n'); }
+    int got = 0;
+    while (d.TakeLine(line, sizeof line) >= 0) ++got;
+    assert(got == int(gx::Desktop::kLines) && "at most kLines wait");
+    for (int k = 0; k < 400; ++k) d.Type(s.c, 'q');
+    d.Type(s.c, '\n');
+    assert(d.TakeLine(line, sizeof line) == int(gx::Desktop::kLineMax) - 1);
+    assert(d.TakeLine(line, 4) == -1);
+    d.Type(s.c, 'a'); d.Type(s.c, 'b'); d.Type(s.c, 'c'); d.Type(s.c, '\n');
+    assert(d.TakeLine(line, 3) == 2 && std::string(line) == "ab");
+    SameAsRedraw(s, d, "after typing");
+
+    // the pointer leaves no trace; clamped
     std::vector<U32> snap = s.px;
-    d.MoveBy(s.c, 100, 50);
-    assert(d.X() == 740 && d.Y() == 450);
-    d.MoveBy(s.c, -100, -50);
+    d.MoveBy(s.c, 100, 50, 0);
+    d.MoveBy(s.c, -100, -50, 0);
     assert(s.px == snap && "the pointer left a trace");
-    d.MoveBy(s.c, -5000, -5000);
+    d.MoveBy(s.c, -5000, -5000, 0);
     assert(d.X() == 0 && d.Y() == 0);
-    d.MoveBy(s.c, 5000, 5000);
+    d.MoveBy(s.c, 5000, 5000, 0);
     assert(d.X() == s.w - 1 && d.Y() == s.h - 1);
-    // a click outside the window: inactive title; inside: active again
-    d.MoveBy(s.c, -(s.w - 1) + 5, -(s.h - 1) + 40);
-    assert(d.Click(s.c) && !d.Active());
-    assert(s.c.Get(win.x + win.w - 3, win.y + 2) == gx::color::kTitleInactive);
-    assert(!d.Click(s.c));
-    d.MoveBy(s.c, win.x + 20 - d.X(), win.y + 60 - d.Y());
-    assert(d.Click(s.c) && d.Active() && s.c.Get(win.x + win.w - 3, win.y + 2) == gx::color::kTitleActive);
-    // a small screen: still inside
+
+    // a click on the background: no focus, keys go nowhere; a click on the terminal: back
+    d.MoveBy(s.c, 20 - d.X(), win.y + win.h + 40 - d.Y(), 0);
+    d.Buttons(s.c, 1, 0);
+    d.Buttons(s.c, 0, 0);
+    assert(!d.TerminalActive() && !d.Focused() && s.c.Get(win.x + win.w - 3, win.y + 2) == gx::color::kTitleInactive);
+    assert(!d.Key(s.c, 'x', 'x', true, 0, 0) && !d.Key(s.c, '\n', '\n', true, 0, 0) && d.TakeLine(line, sizeof line) == -1);
+    SameAsRedraw(s, d, "after a click on the background");
+    d.MoveBy(s.c, win.x + 100 - d.X(), win.y + 100 - d.Y(), 0);
+    d.Buttons(s.c, 1, 0);
+    d.Buttons(s.c, 0, 0);
+    assert(d.TerminalActive() && s.c.Get(win.x + win.w - 3, win.y + 2) == gx::color::kTitleActive);
+    assert(d.Clicks() == 2);
+
+    // application windows
+    static U32 buf1[300 * 200], buf2[200 * 100], buf3[64 * 64];
+    assert(d.Open(s.c, 7, 0, 10, "x", buf1, 0) == gx::err::kInvalid);
+    assert(d.Open(s.c, 7, 2000, 10, "x", buf1, 0) == gx::err::kInvalid);
+    assert(d.Open(s.c, 0, 10, 10, "x", buf1, 0) == gx::err::kInvalid);
+    const int h1 = d.Open(s.c, 7, 300, 200, "Paint", buf1, 1);
+    assert(h1 > 0 && d.Top() == 1 && !d.TerminalActive());
+    const gx::Rect cl1 = d.AppClient(7, U32(h1));
+    assert(cl1.w == 300 && cl1.h == 200 && s.c.Get(cl1.x + 5, cl1.y + 5) == 0);
+    gx::Event e;
+    assert(d.NextEvent(7, U32(h1), e) == 1 && e.type == gx::ev::kFocusIn && e.window == U32(h1));
+    assert(d.NextEvent(7, U32(h1), e) == 0);
+    assert(d.NextEvent(8, U32(h1), e) == gx::err::kHandle && "another process's window");
+    assert(!d.Find(8, U32(h1)) && d.Presented(s.c, 8, U32(h1)) == gx::err::kHandle);
+    for (U32 i = 0; i < 300 * 200; ++i) buf1[i] = 0x00FF8800 | 0xFF000000u;
+    assert(d.Presented(s.c, 7, U32(h1)) == 0);
+    assert(s.c.Get(cl1.x + 150, cl1.y + 100) == 0x00FF8800 && "top byte ignored");
+    SameAsRedraw(s, d, "after a present");
+    // keys go to the top window as events; the terminal's line is untouched
+    assert(!d.Key(s.c, 'a', 'a', true, 0, 5) && !d.Key(s.c, 'a', 0, false, 0, 6));
+    assert(d.NextEvent(7, 0, e) == 1 && e.type == gx::ev::kKeyDown && e.key == 'a' && e.text == 'a' && e.time_ms == 5);
+    assert(d.NextEvent(7, 0, e) == 1 && e.type == gx::ev::kKeyUp && e.text == 0);
+    assert(d.TakeLine(line, sizeof line) == -1);
+    // the mouse: a press in the client area, moves merged, release, capture
+    d.MoveBy(s.c, cl1.x + 10 - d.X(), cl1.y + 20 - d.Y(), 7);
+    d.Buttons(s.c, 1, 8);
+    d.MoveBy(s.c, 3, 0, 9);
+    d.MoveBy(s.c, 3, 0, 10);
+    d.MoveBy(s.c, -1000, 0, 11);                   // held outside: still this window's
+    d.Buttons(s.c, 0, 12);
+    std::vector<gx::Event> evs;
+    while (d.NextEvent(7, U32(h1), e) == 1) evs.push_back(e);
+    assert(evs.size() >= 3);
+    size_t k0 = 0;
+    while (k0 < evs.size() && evs[k0].type == gx::ev::kMouseMove) ++k0;   // the approach
+    assert(evs[k0].type == gx::ev::kMouseDown && evs[k0].key == 10 && evs[k0].text == 20 && evs[k0].flags == 1);
+    assert(evs[k0 + 1].type == gx::ev::kMouseMove && evs.back().type == gx::ev::kMouseUp);
+    assert(evs.size() - k0 == 3 && "the moves were merged");
+    assert(int32_t(evs.back().key) < 0 && "released outside: negative x");
+    // a second window, overlapping: on top; then the terminal raised by a click
+    const int h2 = d.Open(s.c, 9, 200, 100, "Other", buf2, 20);
+    assert(h2 > 0 && h2 != h1 && d.Top() == 2);
+    assert(d.NextEvent(7, U32(h1), e) == 1 && e.type == gx::ev::kFocusOut);
+    for (U32 i = 0; i < 200 * 100; ++i) buf2[i] = 0x000088FF;
+    d.Presented(s.c, 9, U32(h2));
+    for (U32 i = 0; i < 300 * 200; ++i) buf1[i] = 0x0000FF00;
+    d.Presented(s.c, 7, U32(h1));                  // covered: redrawn under the other
+    SameAsRedraw(s, d, "after a covered present");
+    const gx::Rect f2 = d.AppFrame(9, U32(h2));
+    assert(cl1.Overlaps(f2) && s.c.Get(d.AppClient(9, U32(h2)).x + 5, d.AppClient(9, U32(h2)).y + 5) == 0x000088FF);
+    d.Write(s.c, "under\n", 6);                    // the terminal below both
+    SameAsRedraw(s, d, "after output under windows");
+    d.MoveBy(s.c, win.x + win.w - 20 - d.X(), win.y + win.h - 20 - d.Y(), 21);
+    d.Buttons(s.c, 1, 22);
+    d.Buttons(s.c, 0, 23);
+    assert(d.TerminalActive() && s.c.Get(win.x + win.w - 3, win.y + 2) == gx::color::kTitleActive);
+    assert(d.Key(s.c, 'k', 'k', true, 0, 24) == false && d.Type(s.c, '\n') && d.TakeLine(line, sizeof line) == 1);
+    SameAsRedraw(s, d, "after raising the terminal");
+    // the close box: a CLOSE event, the window stays until closed
+    const gx::Rect box = d.AppCloseBox(7, U32(h1));
+    d.MoveBy(s.c, box.x + 5 - d.X(), box.y + 5 - d.Y(), 30);
+    d.Buttons(s.c, 1, 31);
+    d.Buttons(s.c, 0, 32);
+    bool closing = false;
+    while (d.NextEvent(7, U32(h1), e) == 1) closing |= e.type == gx::ev::kClose;
+    assert(closing && d.Top() == 1);
+    assert(d.Close(s.c, 8, U32(h1)) == nullptr && "not its owner");
+    assert(d.Close(s.c, 7, U32(h1)) == buf1 && !d.Find(7, U32(h1)));
+    assert(d.NextEvent(7, U32(h1), e) == gx::err::kHandle && d.Presented(s.c, 7, U32(h1)) == gx::err::kHandle);
+    SameAsRedraw(s, d, "after a close");
+    // limits, and every window of an owner closed when it ends
+    const int a1 = d.Open(s.c, 11, 64, 64, "a", buf3, 40);
+    const int a2 = d.Open(s.c, 11, 64, 64, "b", buf3, 41);
+    const int a3 = d.Open(s.c, 11, 64, 64, "c", buf3, 42);
+    assert(a1 > 0 && a2 > 0 && a3 > 0 && d.OpenWindows() == 4);
+    assert(d.Open(s.c, 12, 64, 64, "d", buf3, 43) == gx::err::kLimit);
+    U32* freed[4];
+    assert(d.CloseAll(s.c, 11, freed, 4) == 3 && d.OpenWindows() == 1);
+    assert(d.CloseAll(s.c, 9, freed, 4) == 1 && freed[0] == buf2 && d.OpenWindows() == 0);
+    assert(d.TerminalActive());
+    SameAsRedraw(s, d, "after closing all");
+    // a click on the background with an application window on top: it loses the focus, keys go nowhere
+    {
+        const int hf = d.Open(s.c, 21, 64, 64, "focus", buf3, 60);
+        while (d.NextEvent(21, U32(hf), e) == 1) {}
+        const gx::Rect fr = d.AppFrame(21, U32(hf));
+        d.MoveBy(s.c, s.w - 5 - d.X(), s.h - 5 - d.Y(), 61);
+        d.Buttons(s.c, 1, 62);
+        d.Buttons(s.c, 0, 63);
+        assert(d.NextEvent(21, U32(hf), e) == 1 && e.type == gx::ev::kFocusOut);
+        assert(s.c.Get(fr.x + 5, fr.y + 2) == gx::color::kTitleInactive);
+        d.Key(s.c, 'x', 'x', true, 0, 64);
+        assert(d.NextEvent(21, U32(hf), e) == 0 && "no keys without the focus");
+        d.MoveBy(s.c, fr.x + 10 - d.X(), fr.y + 40 - d.Y(), 65);
+        d.Buttons(s.c, 1, 66);
+        d.Buttons(s.c, 0, 67);
+        bool in = false;
+        while (d.NextEvent(21, U32(hf), e) == 1) in |= e.type == gx::ev::kFocusIn;
+        assert(in && s.c.Get(fr.x + 5, fr.y + 2) == gx::color::kTitleActive);
+        SameAsRedraw(s, d, "after the focus came back");
+        d.CloseAll(s.c, 21, freed, 4);
+    }
+    // a full queue: key downs counted, an OVERFLOW event first
+    const int q = d.Open(s.c, 13, 64, 64, "q", buf3, 50);
+    for (int k = 0; k < 100; ++k) d.Key(s.c, 'x', 'x', true, 0, 51);
+    U32 downs = 0;
+    while (d.NextEvent(13, U32(q), e) == 1) downs += e.type == gx::ev::kKeyDown;
+    d.Key(s.c, 'x', 'x', true, 0, 52);           // the next push reports what was dropped
+    assert(d.NextEvent(13, U32(q), e) == 1 && e.type == gx::ev::kOverflow && downs + e.count == 100);
+    assert(d.NextEvent(13, U32(q), e) == 1 && e.type == gx::ev::kKeyDown);
+    d.CloseAll(s.c, 13, freed, 4);
+
+    // a small screen: everything inside
     Screen small(640, 480, 640);
-    static gx::Desktop e;
-    e.Init(640, 480, "Terminal");
-    e.DrawAll(small.c);
-    assert(e.Rows() >= 4 && e.Cols() >= 20 && e.Window().x + e.Window().w <= 640);
-    printf("desktop: drawn within the pitch, window, text, typing, Enter, pointer save-under, clamping, focus: PASS\n");
+    static gx::Desktop sm;
+    sm.Init(640, 480, "Terminal");
+    sm.DrawAll(small.c);
+    assert(sm.Rows() >= 8 && sm.Cols() >= 20 && sm.Window().x + sm.Window().w <= 640);
+    static U32 big[1024 * 720];
+    const int hb = sm.Open(small.c, 1, 1024, 720, "big", big, 0);
+    assert(hb > 0 && sm.AppFrame(1, U32(hb)).x == 0);
+    SameAsRedraw(small, sm, "a window larger than the screen");
+    printf("desktop: terminal (output, scroll, line editing, queue), app windows (present, events, stacking, close box, "
+           "limits), pointer save-under, every step equal to a full redraw: PASS\n");
 }
 
 int main() {
@@ -444,6 +739,7 @@ int main() {
     dma_masks();
     ps2_streams();
     blk_rules();
+    gpt_rules();
     desktop();
     printf("x86-64 base drivers: all tests passed\n");
     return 0;

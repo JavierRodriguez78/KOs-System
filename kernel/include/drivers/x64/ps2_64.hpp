@@ -68,6 +68,7 @@ public:
         case 0x2A: lshift_ = k.pressed; return k;
         case 0x36: rshift_ = k.pressed; return k;
         case 0x1D: ctrl_ = k.pressed; return k;
+        case 0x38: alt_ = k.pressed; return k;
         case 0x3A: if (k.pressed && !k.extended) caps_ = !caps_; return k;
         default: break;
         }
@@ -84,11 +85,53 @@ public:
         return k;
     }
     bool Shift() const { return lshift_ || rshift_; }
+    // kos/gfx.h's KOS_GFX_MOD_* bits
+    uint32_t Mods() const { return (Shift() ? 1u : 0u) | (ctrl_ ? 2u : 0u) | (alt_ ? 4u : 0u); }
     bool Caps() const { return caps_; }
 private:
-    bool e0_ = false, lshift_ = false, rshift_ = false, ctrl_ = false, caps_ = false;
+    bool e0_ = false, lshift_ = false, rshift_ = false, ctrl_ = false, alt_ = false, caps_ = false;
     uint8_t skip_ = 0;
 };
+
+// A key's code for application windows (kos/gfx.h, #389): KOS_GFX_KEY_*
+// for keys without a character, else the ASCII of its unshifted character
+// on a US keyboard (the key's position); 0 when it has none
+inline uint32_t GfxKey(const Key& k) {
+    if (k.extended) {
+        switch (k.code) {
+        case 0x48: return 0x100;   // up
+        case 0x50: return 0x101;   // down
+        case 0x4B: return 0x102;   // left
+        case 0x4D: return 0x103;   // right
+        case 0x47: return 0x104;   // home
+        case 0x4F: return 0x105;   // end
+        case 0x49: return 0x106;   // page up
+        case 0x51: return 0x107;   // page down
+        case 0x52: return 0x108;   // insert
+        case 0x53: return 0x109;   // delete
+        case 0x1C: return 0x00D;   // keypad Enter
+        case 0x35: return '/';
+        case 0x1D: return 0x111;   // right Ctrl
+        case 0x38: return 0x112;   // AltGr
+        }
+        return 0;
+    }
+    switch (k.code) {
+    case 0x01: return 0x01B;
+    case 0x0E: return 0x008;
+    case 0x0F: return 0x009;
+    case 0x1C: return 0x00D;
+    case 0x39: return 0x020;
+    case 0x2A: case 0x36: return 0x110;
+    case 0x1D: return 0x111;
+    case 0x38: return 0x112;
+    case 0x57: return 0x12A;       // F11
+    case 0x58: return 0x12B;       // F12
+    }
+    if (k.code >= 0x3B && k.code <= 0x44) return 0x120u + (k.code - 0x3Bu);   // F1-F10
+    const char c = UsChar(k.code, false);
+    return c > 32 && c < 127 ? uint32_t(uint8_t(c)) : 0;
+}
 
 struct Move {
     bool valid = false;

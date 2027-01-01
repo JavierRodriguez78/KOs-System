@@ -187,7 +187,7 @@ PROCS_END = re.compile(r"KOS64: processes: (\d+) created, 13 ended by faults, 1 
 
 def processes_checked(text: str) -> list:
     """init and its children ran and ended cleanly; returns init's lines."""
-    ordered(text, "KOS64: processes: 16 slots, kernel stacks of 16 KiB above guard pages; syscall gate 0x83 (DPL 3)",
+    ordered(text, "KOS64: processes: 16 slots, kernel stacks of 32 KiB above guard pages; syscall gate 0x83 (DPL 3)",
             "KOS64: elf: selftest64.elf: ", "KOS64: processes: stack 64 KiB RW NX under 0x7fffffff0000",
             "init: pid 1 in Ring 3, x86-64 ABI version 1",
             "init: 53 checks passed, 0 failed", "KOS64: processes: init ended: exit code 0")
@@ -283,12 +283,16 @@ def elf_checked(text: str) -> None:
 
 
 def drivers_checked(text: str) -> None:
-    """#388 under SeaBIOS: PCI, PS/2 and the desktop on GRUB's VBE framebuffer.
-    (Storage and input are driven by tools/x64_desktop_test.py under OVMF.)"""
-    ordered(text, "KOS64: pci: the firmware's framebuffer ", "its BARs never probed",
+    """#388 under SeaBIOS: PCI, PS/2 and the desktop on GRUB's VBE framebuffer;
+    #389: the TSC clock, no data partition (no disk), the kernel's terminal.
+    (Storage, input and the session are driven by tools/x64_desktop_test.py
+    and tools/x64_apps_test.py under OVMF.)"""
+    ordered(text, "KOS64: time: TSC ", " MHz, measured over 5 PIT ticks",
+            "KOS64: pci: the firmware's framebuffer ", "its BARs never probed",
             "KOS64: blk: 0 virtio disks, 0 reads, 0 writes",
+            "KOS64: desktop: drawn on the BIOS VBE framebuffer ", "read back: PASS",
             "KOS64: ps2: i8042 keyboard (IRQ 1, acknowledged) and mouse (IRQ 12, acknowledged) enabled",
-            "KOS64: desktop: drawn on the BIOS VBE framebuffer ", "read back: PASS", READY)
+            "KOS64: session: no KOs data partition: no programs from the disk; the terminal is the kernel's", READY)
     assert re.search(r"KOS64: pci: \d+ functions, \d+ 64-bit memory BARs \(\d+ above 4 GiB\), 0 unusable BARs", text), \
         f"PCI\n{text[-2000:]}"
 

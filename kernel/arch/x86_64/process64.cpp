@@ -60,6 +60,8 @@ u64 kos64_stack_alloc(u64 pages);
 void kos64_set_rsp0(u64 top);
 void* operator new(unsigned long, void* p) noexcept;
 namespace sm = kos::x64smp;
+// session64.cpp (#389): the operations Dispatch() does not serve
+px::Outcome kos64_session_call(int slot, u32 pid, u32 parent, const vm::Space& space, u32 op, const px::Call& c);
 
 extern "C" {
 // smp64.cpp (#387)
@@ -69,6 +71,10 @@ u32 kos64_cpu_apic(u32 cpu);
 void kos64_kernel_lock(void);
 void kos64_kernel_unlock(void);
 void kos64_smp_stop_others(void);
+// session64.cpp (#389)
+void kos64_session_ended(u32 pid);
+void kos64_session_console(const char* text, u32 bytes);
+void kos64_session_tick(void);
 extern const u8 kos64_elf_selftest[], kos64_elf_selftest_end[], kos64_elf_hello[], kos64_elf_hello_end[];
 extern const u8 kos64_elf_crash[], kos64_elf_crash_end[], kos64_elf_i386[], kos64_elf_i386_end[];
 extern const u8 kos64_elf_legacy_hello[], kos64_elf_legacy_hello_end[], kos64_elf_legacy_fault[], kos64_elf_legacy_fault_end[];
@@ -87,7 +93,9 @@ void puts(const char* s) { kos64_puts(s); }
 void hex(u64 v) { kos64_put_hex(v); }
 void dec(u64 v) { kos64_put_dec(v); }
 
-constexpr u64 kKernelStackPages = 4;
+// 32 KiB: the session's calls (#389) go through the FAT32 driver and EXEC's
+// ELF checks, deeper than the calls of #385-#387
+constexpr u64 kKernelStackPages = 8;
 
 struct alignas(16) Proc {
     u8 fx[512];                       // FXSAVE area (16-byte aligned)
@@ -244,6 +252,7 @@ x::Frame* EndCurrent(const px::End& end) {
     const int me = Current();
     Proc& p = g_procs[me];
     set_cr3(g_kernel_root);
+    kos64_session_ended(g_table->Pid(me));   // its files and windows (#389)
     p.space->Destroy();
     p.space = nullptr;
     p.frame = nullptr;
@@ -301,6 +310,7 @@ struct Calls final : px::Env {
             c[0] = (text[i] == '\n' || (text[i] >= 0x20 && text[i] < 0x7F)) ? text[i] : '?';
             kos64_puts(c);
         }
+        kos64_session_console(text, bytes);   // and the desktop's terminal (#389)
     }
     u64 UptimeUs() override { return g_ticks * 10000; }
     i64 CpuInfo() override { return i64(u64(kos64_cpus_online()) << 16 | kos64_cpu_index()); }
@@ -311,6 +321,9 @@ struct Calls final : px::Env {
     }
     void Sleep(u64 ticks) override { g_table->Sleep(slot, g_ticks + ticks); }
     void Exit(u32) override {}         // the caller ends the process (EndCurrent)
+    px::Outcome More(u32 op, const px::Call& c) override {
+        return kos64_session_call(slot, g_table->Pid(slot), g_table->Parent(slot), Space(), op, c);
+    }
 };
 
 // A process from an ELF64 file, child of `parent`, started with RDI = rdi
@@ -387,6 +400,56 @@ i64 Create(u32 parent, u64 program, u64 arg) {
 i64 Calls::Spawn(u64 program, u64 arg) { return Create(g_table->Pid(slot), program, arg); }
 
 }  // namespace
+
+// EXEC (#389, session64.cpp): a process from a program file, child of
+// `parent` (0: the kernel's), started as main(argc, argv): `args` holds
+// argc NUL-terminated strings (bytes in all), copied to the top of its
+// stack with the argv pointers below them; RDI = argc, RSI = argv.
+// Its pid, or E_FORMAT, E_CAPACITY, E_MEMORY.
+i64 kos64_proc_exec(u32 parent, const u8* file, u64 size, const char* name, const char* args, u32 bytes, u32 argc) {
+    if (argc == 0 || argc > 16 || bytes == 0 || bytes > 1024) return KOS64_SC_E_ARGUMENT;
+    const i64 pid = CreateFrom(parent, file, size, name, 0, 0);
+    if (pid < 0) return pid;
+    const int slot = g_table->Find(u32(pid));
+    Proc& p = g_procs[slot];
+    const u64 strings = (KOS64_STACK_TOP - bytes) & ~15ull;
+    u64 ptrs[17];
+    u32 at = 0;
+    for (u32 i = 0; i < argc; ++i) {
+        ptrs[i] = strings + at;
+        while (at < bytes && args[at]) ++at;
+        ++at;                                   // past its NUL
+    }
+    ptrs[argc] = 0;
+    const u64 table = (strings - (argc + 1) * 8) & ~15ull;
+    if (at != bytes || ua::CopyToUser(kos64_phys(), *p.space, strings, args, bytes) != ua::Result::Ok ||
+        ua::CopyToUser(kos64_phys(), *p.space, table, ptrs, (argc + 1) * 8) != ua::Result::Ok) {
+        p.space->Destroy();
+        p.space = nullptr;
+        g_table->Discard(slot);
+        return KOS64_SC_E_ARGUMENT;
+    }
+    p.frame->rsp = table;
+    p.frame->rdi = argc;
+    p.frame->rsi = table;
+    return pid;
+}
+
+// After the self-tests and "kernel ready" (#389): processes run for good.
+// The BSP's idle loop; at each wake the session looks after its shell.
+extern "C" void kos64_processes_session(void) {
+    kos64_kernel_lock();
+    g_active = 1;
+    for (;;) {
+        kos64_session_tick();
+        kos64_kernel_unlock();
+        __asm__ volatile("sti; hlt" ::: "memory");
+        kos64_kernel_lock();
+    }
+}
+
+// What the session shows of a process
+u32 kos64_proc_live(void) { return g_active ? g_table->Live() : 0; }
 
 // ---- hooks for kos64_interrupt (interrupts64.cpp)
 

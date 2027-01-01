@@ -15,6 +15,21 @@ using namespace kos::lib;
 static TTY tty;
 namespace kos { namespace sys { uint32_t CurrentListFlags(); } }
 
+// Whole clusters are read through a scratch buffer. The i386 kernel keeps
+// it at a fixed physical address it maps one to one; the x86-64 kernel has
+// no such mapping (its low half belongs to processes), so it is a buffer of
+// its own there (#389). Clusters larger than the buffer are refused.
+namespace {
+#if defined(__x86_64__)
+constexpr uint32_t kClusterScratchBytes = 64 * 1024;
+alignas(16) uint8_t g_cluster_scratch[kClusterScratchBytes];
+inline uint8_t* ClusterScratch() { return g_cluster_scratch; }
+#else
+constexpr uint32_t kClusterScratchBytes = 64 * 1024;
+inline uint8_t* ClusterScratch() { return (uint8_t*)0x30000; }
+#endif
+}
+
 static inline void RecordDiskReadBytes(int32_t n) {
     if (n <= 0 || !kos::process::g_thread_manager) return;
     uint32_t tid = kos::process::ThreadManagerAPI::GetCurrentThreadId();
@@ -1317,7 +1332,8 @@ int32_t FAT32::ReadFile(const int8_t* path, uint8_t* outBuf, uint32_t maxLen) {
     uint8_t* dst = outBuf;
     uint32_t cluster = entryCl;
     uint32_t bytesPerCluster = bpb.bytesPerSector * bpb.sectorsPerCluster;
-    uint8_t* clBuf = (uint8_t*)0x30000; // scratch
+    uint8_t* clBuf = ClusterScratch();
+    if (!clBuf || bytesPerCluster > kClusterScratchBytes) return -1;
     while (cluster >= 2 && cluster < 0x0FFFFFF8 && bytesRead < toRead) {
         if (!ReadCluster(cluster, clBuf)) break;
         uint32_t chunk = bytesPerCluster;
@@ -1356,7 +1372,8 @@ int32_t FAT32::ReadAt(const int8_t* path, uint32_t offset, uint8_t* outBuf, uint
         ++at;
     }
 
-    uint8_t* clBuf = (uint8_t*)0x30000; // scratch
+    uint8_t* clBuf = ClusterScratch();
+    if (!clBuf || bytesPerCluster > kClusterScratchBytes) return -1;
     uint32_t done = 0, inCluster = offset % bytesPerCluster;
     for (;;) {
         if (!ReadCluster(cluster, clBuf)) break;

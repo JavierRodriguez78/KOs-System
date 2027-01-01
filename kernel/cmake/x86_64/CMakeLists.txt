@@ -14,6 +14,9 @@
 #   cmake --build build-x86_64 --target smp64_tests      # ACPI/MADT and the AP start plan (#387)
 #   cmake --build build-x86_64 --target drivers64_tests  # PCI, DMA, PS/2, virtio-blk, desktop (#388)
 #   cmake --build build-x86_64 --target desktop-test     # drivers and desktop under OVMF (#388)
+#   cmake --build build-x86_64 --target heap64_tests     # the kernel heap's allocator (#389)
+#   cmake --build build-x86_64 --target files64_tests    # the file service over the real FAT32 driver (#389)
+#   cmake --build build-x86_64 --target apps-test        # shell, files, a Ring 3 window under OVMF (#389)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 17)
@@ -116,10 +119,78 @@ add_custom_command(
     COMMENT "Building an ELF32 i386 file the x86-64 loader must refuse"
     VERBATIM)
 list(APPEND KOS_X64_USER_ELFS ${KOS_X64_USER_OUT}/i386_fixture.elf)
+# What user/user_image.S includes in the kernel (the session's programs are not)
+set(KOS_X64_USER_ELFS_BUILTIN ${KOS_X64_USER_ELFS})
+
+# The session's programs (#389): on the data partition's /bin, started by
+# EXEC with argc/argv (sdk/crt0_main.S). The same freestanding runtime the
+# i386 Ring 3 demos use (user/gfx_demo_runtime.c, libc stdio and string,
+# the 8x8 font), now free of i386 pointer sizes; ls and gfxdemo are the
+# i386 programs' own sources, the others new portable sources.
+set(KOS_X64_APP_OUT "${KOS_X64_USER_OUT}/apps")
+set(KOS_X64_APP_CFLAGS ${KOS_X64_USER_CFLAGS} -Wno-misleading-indentation)
+set(KOS_X64_APP_RUNTIME_SRCS
+    ${KOS_X64_SDK_DIR}/crt0_main.S
+    ${KOS_ROOT_DIR}/user/gfx_demo_runtime.c
+    ${KOS_SRC_DIR}/libc/stdio.c
+    ${KOS_SRC_DIR}/lib/libc/string.c
+    ${KOS_SRC_DIR}/graphics/font8x8_basic.cpp)
+add_custom_command(
+    OUTPUT ${KOS_X64_APP_OUT}/crt0_main.o ${KOS_X64_APP_OUT}/libapp64.a
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${KOS_X64_APP_OUT}
+    COMMAND ${CMAKE_C_COMPILER} ${KOS_X64_APP_CFLAGS} -c ${KOS_X64_SDK_DIR}/crt0_main.S -o ${KOS_X64_APP_OUT}/crt0_main.o
+    COMMAND ${CMAKE_C_COMPILER} ${KOS_X64_APP_CFLAGS} -c ${KOS_ROOT_DIR}/user/gfx_demo_runtime.c -o ${KOS_X64_APP_OUT}/runtime.o
+    COMMAND ${CMAKE_C_COMPILER} ${KOS_X64_APP_CFLAGS} -c ${KOS_SRC_DIR}/libc/stdio.c -o ${KOS_X64_APP_OUT}/stdio.o
+    COMMAND ${CMAKE_C_COMPILER} ${KOS_X64_APP_CFLAGS} -c ${KOS_SRC_DIR}/lib/libc/string.c -o ${KOS_X64_APP_OUT}/string.o
+    COMMAND ${CMAKE_CXX_COMPILER} -m64 -O2 -ffreestanding -fno-builtin -fno-pic -fno-pie -fno-exceptions -fno-rtti
+            -fno-asynchronous-unwind-tables -mno-red-zone -mgeneral-regs-only -I${KOS_INCLUDE_DIR}
+            -c ${KOS_SRC_DIR}/graphics/font8x8_basic.cpp -o ${KOS_X64_APP_OUT}/font.o
+    COMMAND ${CMAKE_COMMAND} -E rm -f ${KOS_X64_APP_OUT}/libapp64.a
+    COMMAND "${CMAKE_AR}" rcs ${KOS_X64_APP_OUT}/libapp64.a ${KOS_X64_APP_OUT}/runtime.o ${KOS_X64_APP_OUT}/stdio.o
+            ${KOS_X64_APP_OUT}/string.o ${KOS_X64_APP_OUT}/font.o
+    DEPENDS ${KOS_X64_APP_RUNTIME_SRCS} ${KOS_X64_USER_HEADERS} ${KOS_INCLUDE_DIR}/kos/user_syscall.h
+            ${KOS_INCLUDE_DIR}/kos/user_media.h ${KOS_INCLUDE_DIR}/kos/gfx.h ${KOS_ROOT_DIR}/user/gfx_demo_runtime.h
+    COMMENT "Building the x86-64 session's runtime (crt0_main, gfx_demo_runtime, libc)"
+    VERBATIM)
+set(KOS_X64_APPS)
+foreach(pair "sh:arch/x86_64/user/apps/sh.c" "ls:user/ls.c" "cat:arch/x86_64/user/apps/cat.c"
+             "mkdir:arch/x86_64/user/apps/mkdir.c" "rm:arch/x86_64/user/apps/rm.c" "mv:arch/x86_64/user/apps/mv.c"
+             "gfxdemo:application/gfxdemo.c")
+    string(REPLACE ":" ";" pair "${pair}")
+    list(GET pair 0 app)
+    list(GET pair 1 src)
+    add_custom_command(
+        OUTPUT ${KOS_X64_APP_OUT}/${app}.elf
+        COMMAND ${CMAKE_C_COMPILER} ${KOS_X64_APP_CFLAGS} -DKOS_RING3_GRAPHICS_DEMO -Dmain=kos_demo_main
+                -c ${KOS_ROOT_DIR}/${src} -o ${KOS_X64_APP_OUT}/${app}.o
+        COMMAND "${CMAKE_LINKER}" ${KOS_X64_USER_LDFLAGS} -o ${KOS_X64_APP_OUT}/${app}.elf
+                ${KOS_X64_APP_OUT}/crt0_main.o ${KOS_X64_APP_OUT}/${app}.o ${KOS_X64_APP_OUT}/libapp64.a
+        DEPENDS ${KOS_ROOT_DIR}/${src} ${KOS_X64_APP_OUT}/crt0_main.o ${KOS_X64_APP_OUT}/libapp64.a ${KOS_X64_USER_LD}
+                ${KOS_ROOT_DIR}/user/diagnostic_io.h ${KOS_ROOT_DIR}/user/file_diagnostic.h
+        COMMENT "Building the x86-64 session program ${app} (ELF64)"
+        VERBATIM)
+    list(APPEND KOS_X64_APPS ${KOS_X64_APP_OUT}/${app}.elf)
+endforeach()
+
+# The data partition's tree: /bin (the programs), /home (a readme), /tmp
+set(KOS_X64_DATA_DIR "${KOS_X64_OUT}/data")
+set(KOS_X64_DATA_STAMP "${KOS_X64_OUT}/data.stamp")
+add_custom_command(
+    OUTPUT ${KOS_X64_DATA_STAMP}
+    COMMAND ${CMAKE_COMMAND} -E rm -rf ${KOS_X64_DATA_DIR}
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${KOS_X64_DATA_DIR}/bin ${KOS_X64_DATA_DIR}/home ${KOS_X64_DATA_DIR}/tmp
+    COMMAND ${CMAKE_COMMAND} -E copy ${KOS_X64_APPS} ${KOS_X64_DATA_DIR}/bin
+    COMMAND ${CMAKE_COMMAND} -E copy ${KOS_X64_DIR}/user/data/home/readme.txt ${KOS_X64_DATA_DIR}/home/readme.txt
+    COMMAND ${CMAKE_COMMAND} -E touch ${KOS_X64_DATA_STAMP}
+    DEPENDS ${KOS_X64_APPS} ${KOS_X64_DIR}/user/data/home/readme.txt
+    COMMENT "Staging the x86-64 data partition's tree"
+    VERBATIM)
+add_custom_target(apps64 DEPENDS ${KOS_X64_DATA_STAMP})
+list(APPEND KOS_X64_USER_ELFS ${KOS_X64_APPS})
 
 add_custom_target(user-elf64-fixtures DEPENDS ${KOS_X64_USER_ELFS})
 set_source_files_properties(${KOS_X64_DIR}/user/user_image.S PROPERTIES
-    OBJECT_DEPENDS "${KOS_X64_USER_ELFS}"
+    OBJECT_DEPENDS "${KOS_X64_USER_ELFS_BUILTIN}"
     COMPILE_OPTIONS "-Wa,-I,${KOS_X64_USER_OUT}")
 
 add_library(kernel64_objs OBJECT ${KOS_X64_ARCH_SOURCES} ${KOS_X64_COMMON_SOURCES})
@@ -127,6 +198,21 @@ target_compile_options(kernel64_objs PRIVATE
     $<$<COMPILE_LANGUAGE:C,CXX>:${KOS_ARCH_C_FLAG_LIST} ${KOS_X64_FREESTANDING} -Wall -Wextra>
     $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions -fno-rtti -fno-use-cxa-atexit -fno-threadsafe-statics>
     $<$<COMPILE_LANGUAGE:ASM>:${KOS_ARCH_ASM_FLAGS}>)
+
+# The session (#389): the common FAT32 driver and what it includes by path,
+# with the x86-64 stand-ins of arch/x86_64/compat/ first on the include path
+# (the i386 TTY, logger, heap, thread manager are not part of this kernel)
+add_library(kernel64_fs_objs OBJECT
+    ${KOS_SRC_DIR}/fs/fat32.cpp
+    ${KOS_SRC_DIR}/lib/string.cpp
+    ${KOS_SRC_DIR}/drivers/driver.cpp
+    ${KOS_X64_DIR}/compat64.cpp
+    ${KOS_X64_DIR}/session64.cpp)
+target_include_directories(kernel64_fs_objs BEFORE PRIVATE ${KOS_X64_DIR}/compat ${KOS_X64_DIR})
+target_compile_options(kernel64_fs_objs PRIVATE
+    ${KOS_ARCH_C_FLAG_LIST} ${KOS_X64_FREESTANDING} -Wall -Wextra
+    -fno-exceptions -fno-rtti -fno-use-cxa-atexit -fno-threadsafe-statics)
+set_source_files_properties(${KOS_SRC_DIR}/fs/fat32.cpp PROPERTIES COMPILE_OPTIONS "-Wno-unused-but-set-variable")
 
 # The low .boot segment is RWX on purpose: it runs before paging and is not
 # mapped afterwards (#383). Silence binutils >= 2.39's warning for it.
@@ -140,8 +226,9 @@ add_custom_command(
     OUTPUT ${KOS_X64_KERNEL}
     COMMAND ${CMAKE_COMMAND} -E make_directory ${KOS_X64_OUT}
     COMMAND "${CMAKE_LINKER}" -m ${KOS_ARCH_LD_EMULATION} -z max-page-size=0x1000 --build-id=none -nostdlib ${KOS_X64_LD_NO_RWX_WARNING}
-            -T ${KOS_ARCH_LDSCRIPT} -o ${KOS_X64_KERNEL} $<TARGET_OBJECTS:kernel64_objs>
-    DEPENDS kernel64_objs $<TARGET_OBJECTS:kernel64_objs> ${KOS_ARCH_LDSCRIPT}
+            -T ${KOS_ARCH_LDSCRIPT} -o ${KOS_X64_KERNEL} $<TARGET_OBJECTS:kernel64_objs> $<TARGET_OBJECTS:kernel64_fs_objs>
+    DEPENDS kernel64_objs kernel64_fs_objs $<TARGET_OBJECTS:kernel64_objs> $<TARGET_OBJECTS:kernel64_fs_objs>
+            ${KOS_ARCH_LDSCRIPT}
     COMMENT "Linking the x86-64 kernel"
     VERBATIM COMMAND_EXPAND_LISTS)
 add_custom_target(kernel64 ALL DEPENDS ${KOS_X64_KERNEL})
@@ -185,8 +272,10 @@ add_custom_command(
     OUTPUT ${KOS_X64_EFI_IMG}
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/x64_efi_image.py" --kernel ${KOS_X64_KERNEL}
             --grub-dir ${KOS_GRUB_EFI_DIR} --config ${KOS_X64_OUT}/grub-efi.cfg --output ${KOS_X64_EFI_IMG}
+            --data-dir ${KOS_X64_DATA_DIR}
     DEPENDS kernel64 ${KOS_X64_KERNEL} ${KOS_X64_OUT}/grub-efi.cfg "${KOS_ROOT_DIR}/../tools/x64_efi_image.py"
-    COMMENT "Building the x86-64 UEFI disk image"
+            ${KOS_X64_DATA_STAMP}
+    COMMENT "Building the x86-64 UEFI disk image (ESP + KOS64DATA)"
     VERBATIM)
 add_custom_target(efi-image DEPENDS ${KOS_X64_EFI_IMG})
 
@@ -208,6 +297,12 @@ add_custom_target(desktop-test
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/x64_desktop_test.py" ${KOS_X64_KERNEL} ${KOS_GRUB_EFI_DIR}
             "${KOS_X64_DIR}/boot/grub-efi.cfg" ${KOS_OVMF_CODE} ${KOS_OVMF_VARS}
     DEPENDS kernel64 USES_TERMINAL VERBATIM)
+
+# The session under OVMF (#389): the shell and file commands from the
+# image's KOS64DATA partition, a Ring 3 window, the disk checked afterwards
+add_custom_target(apps-test
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/x64_apps_test.py" ${KOS_X64_EFI_IMG} ${KOS_OVMF_CODE} ${KOS_OVMF_VARS}
+    DEPENDS efi-image USES_TERMINAL VERBATIM)
 
 # The boot information contract's host tests (#381), shared with i386
 add_custom_target(boot_info_tests
@@ -280,20 +375,41 @@ add_custom_target(drivers64_tests
     COMMAND ${CMAKE_BINARY_DIR}/drivers64_test
     VERBATIM)
 
+# The kernel heap's allocator (#389): first fit, merging, growth, refused
+# frees, 200000 random operations with their contents checked
+add_custom_target(heap64_tests
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ci_compile.py" c++ -std=c++17 -O1 -g -Wall -Wextra -Werror
+            -fsanitize=address,undefined -fno-sanitize-recover=all -I${KOS_INCLUDE_DIR}
+            ${KOS_ROOT_DIR}/tests/memory/test_heap64.cpp -o ${CMAKE_BINARY_DIR}/heap64_test
+    COMMAND ${CMAKE_BINARY_DIR}/heap64_test
+    VERBATIM)
+
+# The session's file service (#389) over the common FAT32 driver, built with
+# the x86-64 compat headers, on a volume made by mkfs.fat and mtools
+add_custom_target(files64_tests
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ci_compile.py" c++ -std=c++17 -O1 -g -Wall -Wextra -Werror
+            -Wno-unused-but-set-variable -fsanitize=address,undefined -fno-sanitize-recover=all
+            -I${KOS_X64_DIR}/compat -I${KOS_INCLUDE_DIR}
+            ${KOS_ROOT_DIR}/tests/process/test_x64_files.cpp ${KOS_SRC_DIR}/fs/fat32.cpp ${KOS_SRC_DIR}/lib/string.cpp
+            ${KOS_SRC_DIR}/drivers/driver.cpp -o ${CMAKE_BINARY_DIR}/files64_test
+    COMMAND ${CMAKE_BINARY_DIR}/files64_test
+    VERBATIM)
+
 # Boots the kernel in QEMU x86-64: long mode verified, exceptions diagnosed,
 # a CPU without long mode refused, several boots in a row (#380)
 add_custom_target(boot-test
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/x64_boot_test.py" ${KOS_X64_KERNEL}
     DEPENDS kernel64 USES_TERMINAL VERBATIM)
 
-# Targets of the i386 build that x86-64 does not have yet: a clear message
-# instead of "no rule to make target".
-foreach(pair "diskimg:#389 (base applications)" "kcc:#389 (SDK and KCC)")
-    string(REPLACE ":" ";" pair "${pair}")
-    list(GET pair 0 name)
-    list(GET pair 1 issue)
-    add_custom_target(${name}
-        COMMAND ${CMAKE_COMMAND} -E echo "'${name}' is not part of the x86_64 profile yet: see ${issue}."
-        COMMAND ${CMAKE_COMMAND} -E false
-        VERBATIM)
-endforeach()
+# Targets of the i386 build that x86-64 does not have: a clear message
+# instead of "no rule to make target" (kernel/docs/x86_64-apps.md).
+add_custom_target(diskimg
+    COMMAND ${CMAKE_COMMAND} -E echo "'diskimg' (the i386 FAT32 disk) is not part of the x86_64 profile: its disk is the"
+    COMMAND ${CMAKE_COMMAND} -E echo "efi-image target (GPT: ESP + KOS64DATA with /bin, /home, /tmp), see kernel/docs/x86_64-apps.md."
+    COMMAND ${CMAKE_COMMAND} -E false
+    VERBATIM)
+add_custom_target(kcc
+    COMMAND ${CMAKE_COMMAND} -E echo "'kcc' emits i386 code only (ELF32, the i386 Ring 3 ABI): it is not built for x86_64."
+    COMMAND ${CMAKE_COMMAND} -E echo "An x86-64 backend is a separate target still to do; see kernel/docs/x86_64-apps.md."
+    COMMAND ${CMAKE_COMMAND} -E false
+    VERBATIM)

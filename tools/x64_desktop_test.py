@@ -65,16 +65,17 @@ def test_disk(path: Path, writable: bool) -> None:
 
 
 class Vm:
-    def __init__(self, work: Path, boot_img: Path, disks, ovmf, machine: str, smp: int):
+    def __init__(self, work: Path, boot_img: Path, disks, ovmf, machine: str, smp: int, snapshot: bool = True,
+                 memory: str = "256"):
         self.serial, self.qmp = work / "serial.log", work / "qmp.sock"
         for p in (self.serial, self.qmp):
             p.unlink(missing_ok=True)
         nvram = work / "vars.fd"
         shutil.copyfile(ovmf[1], nvram)
         cmd = ["qemu-system-x86_64", "-accel", "tcg", "-cpu", "qemu64", "-machine", machine, "-smp", str(smp),
-               "-m", "256", "-display", "none", "-monitor", "none", "-serial", f"file:{self.serial}", "-no-reboot",
+               "-m", memory, "-display", "none", "-monitor", "none", "-serial", f"file:{self.serial}", "-no-reboot",
                "-qmp", f"unix:{self.qmp},server=on,wait=off",
-               "-drive", f"file={boot_img},format=raw,if=virtio,snapshot=on",
+               "-drive", f"file={boot_img},format=raw,if=virtio" + (",snapshot=on" if snapshot else ""),
                "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={ovmf[0]}",
                "-drive", f"if=pflash,format=raw,unit=1,file={nvram}"]
         for d in disks:
@@ -199,7 +200,7 @@ def run(work: Path, boot_img: Path, ovmf, machine: str, smp: int, full: bool) ->
         assert "KOS64: blk: the test disk does not allow writes: only read" in text
         nonce = NONCE.search(text)
         assert nonce, f"scratch sector\n{text[-3000:]}"
-        assert "KOS64: blk: 4 virtio disks, " in text and ", 1 writes (test disks' scratch sectors only)" in text
+        assert "KOS64: blk: 4 virtio disks, " in text and ", 1 writes (test disks' scratch sectors and KOs data partitions only)" in text
         assert "KOS64: ps2: i8042 keyboard (IRQ 1, acknowledged) and mouse (IRQ 12, acknowledged) enabled" in text
         m = DRAWN.search(text)
         assert m, f"desktop\n{text[-2000:]}"

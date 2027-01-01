@@ -82,7 +82,9 @@ int kos64_smp_start(const char* cmdline);
 /* process64.cpp (#385): init and every process it starts, to the last one */
 int kos64_processes_run(const char* cmdline);
 void kos64_drivers_start(const char* cmdline);
-void kos64_desktop_loop(void);
+void kos64_session_start(const char* cmdline);
+void kos64_desktop_ready(void);
+void kos64_processes_session(void);
 
 static int has_word(const char* s, const char* w) {
     const size_t n = strlen(w);
@@ -159,6 +161,8 @@ void kos64_after_vm(const char* cmdline) {
         for (;;) __asm__ volatile("cli; hlt");
     }
     kos64_drivers_start(cmdline);
+    kos64_session_start(cmdline);   /* the data partition, if any (#389) */
     kos64_puts("KOS64: kernel ready (long mode); halting\n");
-    kos64_desktop_loop();   /* idle: hlt between interrupts, input to the desktop */
+    kos64_desktop_ready();
+    kos64_processes_session();   /* idle: hlt between interrupts; the shell runs from the disk */
 }

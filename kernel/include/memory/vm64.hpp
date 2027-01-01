@@ -53,6 +53,7 @@ constexpr uint64_t kLowEnd = 0x0000800000000000ull;
 constexpr uint64_t kKernelHalf = 0xFFFF800000000000ull;
 constexpr uint64_t kDirectMap = 0xFFFF800000000000ull, kDirectMapEnd = 0xFFFFC00000000000ull;
 constexpr uint64_t kMmioBase = 0xFFFFC00000000000ull, kMmioEnd = 0xFFFFC08000000000ull;
+constexpr uint64_t kHeapBase = 0xFFFFD00000000000ull, kHeapEnd = 0xFFFFD01000000000ull;   // kernel heap (#389)
 constexpr uint64_t kStackBase = 0xFFFFE00000000000ull, kStackEnd = 0xFFFFE08000000000ull;
 constexpr uint64_t kKernelBase = 0xFFFFFFFF80000000ull;
 
