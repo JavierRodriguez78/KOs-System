@@ -2,6 +2,7 @@
  * See ws_config.h and kernel/docs/webserver-engine.md. Freestanding: no libc,
  * no system calls, no allocation. */
 #include "ws_config.h"
+#include "ws_handler.h"
 
 /* ---- small byte helpers (no libc in Ring 3 builds of this file) ---- */
 
@@ -65,6 +66,13 @@ void ws_config_defaults(ws_config* c) {
     c->file_bytes_max = WS_FILE_BYTES_DEF;
     c->handler_count = 1;
     ws_copy(c->handlers[0], "static", 7);
+    c->route_count = 1;
+    ws_copy(c->routes[0].prefix, "/", 2);
+    ws_copy(c->routes[0].handler, "static", 7);
+    c->routes[0].ext_count = 3;
+    ws_copy(c->routes[0].ext[0], ".html", 6);
+    ws_copy(c->routes[0].ext[1], ".htm", 5);
+    ws_copy(c->routes[0].ext[2], ".css", 5);
 }
 
 /* ---- rules ---- */
@@ -119,6 +127,92 @@ static int ws_name_char(char c) {
 
 static int ws_handler_char(char c) {
     return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-';
+}
+
+/* ".ext": a dot and 1 to 8 of a-z 0-9. Lowercase only, so ".PHP" and ".php"
+ * can never be two different things in a configuration. */
+static int ws_ext_ok(const char* e, size_t cap) {
+    const size_t n = ws_strnlen(e, cap);
+    if (n < 2 || n > WS_EXT_MAX || e[0] != '.') return 0;
+    for (size_t i = 1; i < n; ++i)
+        if (!((e[i] >= 'a' && e[i] <= 'z') || (e[i] >= '0' && e[i] <= '9'))) return 0;
+    return 1;
+}
+
+int ws_extension_valid(const char* ext) { return ext && ws_ext_ok(ext, WS_EXT_MAX + 1); }
+
+int ws_is_code_extension(const char* ext) {
+    static const char* const code[] = {
+        ".php", ".php3", ".php4", ".php5", ".php7", ".php8", ".phtml", ".pht", ".phps", ".phar",
+        ".inc", ".cgi", ".fcgi", ".pl", ".pm", ".py", ".pyc", ".rb", ".sh", ".bash", ".lua",
+        ".asp", ".aspx", ".ashx", ".jsp", ".jspx", ".cfm", ".shtml", ".shtm", ".ssi",
+        ".elf", ".uelf", ".exe", ".dll", ".so", ".bat", ".cmd",
+    };
+    if (!ext) return 0;
+    const size_t n = ws_strnlen(ext, WS_EXT_MAX + 1);
+    for (size_t i = 0; i < sizeof code / sizeof code[0]; ++i) {
+        size_t k = 0;
+        while (k < n && code[i][k] && ws_lower(ext[k]) == code[i][k]) ++k;
+        if (k == n && code[i][k] == 0) return 1;
+    }
+    return 0;
+}
+
+/* "/" or "/a/b": components of 1-63 plain characters, none starting with a
+ * dot, no trailing slash. Compared without case (FAT32 names). */
+static int ws_prefix_ok(const char* p, size_t cap) {
+    const size_t n = ws_strnlen(p, cap);
+    if (n == 0 || n > WS_ROUTE_PREFIX_MAX || p[0] != '/') return 0;
+    if (n == 1) return 1;
+    if (p[n - 1] == '/') return 0;
+    size_t i = 1;
+    while (i < n) {
+        const size_t start = i;
+        while (i < n && p[i] != '/') {
+            if (!ws_component_char(p[i])) return 0;
+            ++i;
+        }
+        if (i == start || i - start > WS_COMPONENT_MAX || p[start] == '.') return 0;
+        ++i;
+    }
+    return 1;
+}
+
+static int ws_same_nocase(const char* a, const char* b, size_t cap) {
+    for (size_t i = 0; i < cap; ++i) {
+        if (ws_lower(a[i]) != ws_lower(b[i])) return 0;
+        if (!a[i]) return 1;
+    }
+    return 1;
+}
+
+static int32_t ws_routes_check(const ws_config* c) {
+    if (c->route_count == 0 || c->route_count > WS_ROUTES_MAX) return WS_E_HANDLER;
+    for (size_t i = 0; i < c->route_count; ++i) {
+        const ws_route* r = &c->routes[i];
+        if (!ws_prefix_ok(r->prefix, sizeof r->prefix)) return WS_E_INVALID;
+        const size_t hn = ws_strnlen(r->handler, sizeof r->handler);
+        if (hn == 0 || hn == sizeof r->handler) return WS_E_HANDLER;
+        int enabled = 0;
+        for (size_t h = 0; h < c->handler_count; ++h)
+            if (ws_span_is(r->handler, hn, c->handlers[h])) enabled = 1;
+        if (!enabled) return WS_E_HANDLER;      /* a route to a handler that is not enabled */
+        if (r->ext_count == 0 || r->ext_count > WS_ROUTE_EXTS) return WS_E_INVALID;
+        for (size_t k = 0; k < r->ext_count; ++k) {
+            if (!ws_ext_ok(r->ext[k], sizeof r->ext[k])) return WS_E_INVALID;
+            for (size_t j = 0; j < k; ++j)
+                if (ws_same_nocase(r->ext[j], r->ext[k], sizeof r->ext[k])) return WS_E_DUPLICATE;
+        }
+        /* same prefix and a shared extension: two answers for one request */
+        for (size_t j = 0; j < i; ++j) {
+            const ws_route* o = &c->routes[j];
+            if (!ws_same_nocase(o->prefix, r->prefix, sizeof r->prefix)) continue;
+            for (size_t k = 0; k < r->ext_count; ++k)
+                for (size_t m = 0; m < o->ext_count; ++m)
+                    if (ws_same_nocase(o->ext[m], r->ext[k], sizeof r->ext[k])) return WS_E_DUPLICATE;
+        }
+    }
+    return WS_OK;
 }
 
 static int32_t ws_address_check(uint32_t a, uint8_t expose) {
@@ -210,6 +304,8 @@ int32_t ws_config_validate(const ws_config* c, ws_diag* d) {
             if (ws_span_is(c->handlers[i], hn, c->handlers[j]))
                 return ws_diag_set(d, WS_E_DUPLICATE, WS_F_HANDLERS, 0);
     }
+    r = ws_routes_check(c);
+    if (r) return ws_diag_set(d, r, WS_F_ROUTE, 0);
     return ws_diag_set(d, WS_OK, WS_F_NONE, 0);
 }
 
@@ -224,7 +320,7 @@ static const char* const ws_keys[WS_F_COUNT] = {
     [WS_F_REQUEST_LINE] = "request_line_max", [WS_F_HEADER_BYTES] = "header_bytes_max",
     [WS_F_HEADER_COUNT] = "header_count_max", [WS_F_HEADER_TIMEOUT] = "header_timeout_ms",
     [WS_F_SEND_TIMEOUT] = "send_timeout_ms", [WS_F_FILE_BYTES] = "file_bytes_max",
-    [WS_F_HANDLERS] = "handlers",
+    [WS_F_HANDLERS] = "handlers", [WS_F_ROUTE] = "route",
 };
 
 const char* ws_field_name(uint8_t field) {
@@ -237,6 +333,7 @@ const char* ws_result_name(int32_t code) {
         "root not allowed", "address not usable", "exposure mismatch", "port",
         "tls", "limit", "handler", "too long", "state", "adapter", "memory",
         "version", "nothing enabled", "no root", "table full", "again",
+        "not found", "forbidden", "method not allowed", "cancelled", "timeout",
     };
     const int32_t i = -code;
     return (i >= 0 && i < (int32_t)(sizeof names / sizeof names[0])) ? names[i] : "unknown";
@@ -313,6 +410,38 @@ static int32_t ws_parse_handlers(const char* v, size_t n, ws_config* c) {
     return WS_OK;   /* characters and duplicates: ws_config_validate */
 }
 
+/* "PREFIX HANDLER .ext[,.ext...]": fields separated by spaces; rules in
+ * ws_routes_check */
+static int32_t ws_parse_route(const char* v, size_t n, ws_config* c) {
+    if (c->route_count == WS_ROUTES_MAX) return WS_E_FULL;
+    ws_route r;
+    ws_zero(&r, sizeof r);
+    size_t i = 0, start = 0;
+    while (i < n && v[i] != ' ') ++i;
+    if (i == start) return WS_E_INVALID;
+    if (i - start > WS_ROUTE_PREFIX_MAX) return WS_E_TOO_LONG;
+    ws_copy(r.prefix, v + start, i - start);
+    while (i < n && v[i] == ' ') ++i;
+    start = i;
+    while (i < n && v[i] != ' ') ++i;
+    if (i == start || i - start > WS_HANDLER_ID_MAX) return WS_E_HANDLER;
+    ws_copy(r.handler, v + start, i - start);
+    while (i < n && v[i] == ' ') ++i;
+    if (i == n) return WS_E_INVALID;
+    for (;;) {
+        start = i;
+        while (i < n && v[i] != ',' && v[i] != ' ') ++i;
+        if (i == start || i - start > WS_EXT_MAX) return WS_E_INVALID;
+        if (r.ext_count == WS_ROUTE_EXTS) return WS_E_INVALID;
+        ws_copy(r.ext[r.ext_count++], v + start, i - start);
+        if (i == n) break;
+        if (v[i] != ',') return WS_E_INVALID;
+        ++i;
+    }
+    ws_copy(&c->routes[c->route_count++], &r, sizeof r);
+    return WS_OK;
+}
+
 static int32_t ws_parse_value(ws_config* c, uint8_t field, const char* v, size_t n) {
     switch (field) {
     case WS_F_ROOT:
@@ -350,6 +479,7 @@ static int32_t ws_parse_value(ws_config* c, uint8_t field, const char* v, size_t
     case WS_F_SEND_TIMEOUT: return ws_parse_u32(v, n, &c->send_timeout_ms);
     case WS_F_FILE_BYTES: return ws_parse_u32(v, n, &c->file_bytes_max);
     case WS_F_HANDLERS: return ws_parse_handlers(v, n, c);
+    case WS_F_ROUTE: return ws_parse_route(v, n, c);
     default: return WS_E_KEY;
     }
 }
@@ -414,7 +544,11 @@ int32_t ws_config_parse(const char* text, size_t length, ws_config* out, ws_diag
             continue;
         }
         if (field == WS_F_NONE) return ws_diag_set(d, WS_E_KEY, WS_F_NONE, line);
-        if (seen & (1u << field)) return ws_diag_set(d, WS_E_DUPLICATE, field, line);
+        if (field == WS_F_ROUTE) {
+            if (!(seen & (1u << field))) c.route_count = 0;   /* routes given: no default route */
+        } else if (seen & (1u << field)) {
+            return ws_diag_set(d, WS_E_DUPLICATE, field, line);
+        }
         seen |= 1u << field;
         int32_t r = ws_parse_value(&c, field, val, vlen);
         if (r) return ws_diag_set(d, r, field, line);
@@ -497,6 +631,19 @@ int32_t ws_config_format(const ws_config* c, char* out, size_t cap) {
         ws_puts(&w, c->handlers[i]);
     }
     ws_puts(&w, "\n");
+    for (uint8_t i = 0; i < c->route_count; ++i) {
+        const ws_route* r = &c->routes[i];
+        ws_key(&w, WS_F_ROUTE, 0);
+        ws_puts(&w, r->prefix);
+        ws_puts(&w, " ");
+        ws_puts(&w, r->handler);
+        ws_puts(&w, " ");
+        for (uint8_t k = 0; k < r->ext_count; ++k) {
+            if (k) ws_puts(&w, ",");
+            ws_puts(&w, r->ext[k]);
+        }
+        ws_puts(&w, "\n");
+    }
     if (w.full) return WS_E_TOO_LONG;
     out[w.n] = 0;
     return (int32_t)w.n;
@@ -516,15 +663,22 @@ int32_t ws_config_format(const ws_config* c, char* out, size_t cap) {
  *            header count, header timeout, send timeout, file bytes (u32 each)
  * 214     1  handler count
  * 215   128  8 handler ids of 16 bytes, NUL padded
- * 343     1  reserved, 0
+ * 343     1  route count
+ * 344   968  8 routes of 121 bytes: prefix 64, handler id 16, extension
+ *            count 1, 4 extensions of 10 (all NUL padded; unused routes zero)
+ * 1312    4  reserved, 0
  */
 enum {
     WO_ROOT = 8, WO_ADDR = 136, WO_EXPOSE = 140, WO_HTTP = 141, WO_HTTPS = 142, WO_PRIV = 143,
     WO_HTTP_PORT = 144, WO_HTTPS_PORT = 146, WO_TLS = 148, WO_CERT = 150, WO_LIMITS = 182,
-    WO_HCOUNT = 214, WO_HANDLERS = 215, WO_RESERVED = 343
+    WO_HCOUNT = 214, WO_HANDLERS = 215, WO_RCOUNT = 343, WO_ROUTES = 344, WO_RESERVED = 1312,
+    WR_PREFIX = 0, WR_HANDLER = 64, WR_EXT_COUNT = 80, WR_EXTS = 81, WR_SIZE = 121
 };
-_Static_assert(WO_RESERVED + 1 == WS_CONFIG_WIRE_SIZE, "IPC record layout");
-_Static_assert(WO_HANDLERS + WS_CONFIG_HANDLERS * (WS_HANDLER_ID_MAX + 1) == WO_RESERVED, "handler block");
+_Static_assert(WO_RESERVED + 4 == WS_CONFIG_WIRE_SIZE, "IPC record layout");
+_Static_assert(WO_HANDLERS + WS_CONFIG_HANDLERS * (WS_HANDLER_ID_MAX + 1) == WO_RCOUNT, "handler block");
+_Static_assert(WO_ROUTES + WS_ROUTES_MAX * WR_SIZE == WO_RESERVED, "route block");
+_Static_assert(WR_HANDLER == WS_ROUTE_PREFIX_MAX + 1 && WR_EXT_COUNT == WR_HANDLER + WS_HANDLER_ID_MAX + 1 &&
+               WR_SIZE == WR_EXTS + WS_ROUTE_EXTS * (WS_EXT_MAX + 1), "route slot");
 _Static_assert(WO_ROOT + WS_ROOT_MAX + 1 == WO_ADDR && WO_CERT + WS_NAME_MAX + 1 == WO_LIMITS, "strings");
 
 static void ws_le16(uint8_t* p, uint16_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
@@ -578,6 +732,16 @@ int32_t ws_config_encode(const ws_config* c, uint8_t out[WS_CONFIG_WIRE_SIZE]) {
     out[WO_HCOUNT] = c->handler_count;
     for (uint8_t i = 0; i < c->handler_count; ++i)
         ws_wr_string(out + WO_HANDLERS + (WS_HANDLER_ID_MAX + 1) * i, c->handlers[i], WS_HANDLER_ID_MAX + 1);
+    out[WO_RCOUNT] = c->route_count;
+    for (uint8_t i = 0; i < c->route_count; ++i) {
+        uint8_t* slot = out + WO_ROUTES + WR_SIZE * i;
+        const ws_route* r = &c->routes[i];
+        ws_wr_string(slot + WR_PREFIX, r->prefix, WS_ROUTE_PREFIX_MAX + 1);
+        ws_wr_string(slot + WR_HANDLER, r->handler, WS_HANDLER_ID_MAX + 1);
+        slot[WR_EXT_COUNT] = r->ext_count;
+        for (uint8_t k = 0; k < r->ext_count; ++k)
+            ws_wr_string(slot + WR_EXTS + (WS_EXT_MAX + 1) * k, r->ext[k], WS_EXT_MAX + 1);
+    }
     return WS_OK;
 }
 
@@ -588,7 +752,8 @@ int32_t ws_config_decode(const uint8_t* in, size_t length, ws_config* out, ws_di
     if (ws_rd16(in + 4) != WS_CONFIG_VERSION) return ws_diag_set(d, WS_E_VERSION, WS_F_FORMAT, 0);
     if (ws_rd16(in + 6) != WS_CONFIG_WIRE_SIZE || length != WS_CONFIG_WIRE_SIZE)
         return ws_diag_set(d, WS_E_FORMAT, WS_F_FORMAT, 0);
-    if (in[WO_RESERVED]) return ws_diag_set(d, WS_E_FORMAT, WS_F_FORMAT, 0);
+    for (size_t i = WO_RESERVED; i < WS_CONFIG_WIRE_SIZE; ++i)
+        if (in[i]) return ws_diag_set(d, WS_E_FORMAT, WS_F_FORMAT, 0);
     ws_config c;
     ws_zero(&c, sizeof c);
     c.version = WS_CONFIG_VERSION;
@@ -618,6 +783,31 @@ int32_t ws_config_decode(const uint8_t* in, size_t length, ws_config* out, ws_di
         } else {
             for (size_t k = 0; k < WS_HANDLER_ID_MAX + 1u; ++k)
                 if (slot[k]) return ws_diag_set(d, WS_E_FORMAT, WS_F_HANDLERS, 0);
+        }
+    }
+    c.route_count = in[WO_RCOUNT];
+    if (c.route_count > WS_ROUTES_MAX) return ws_diag_set(d, WS_E_HANDLER, WS_F_ROUTE, 0);
+    for (uint8_t i = 0; i < WS_ROUTES_MAX; ++i) {
+        const uint8_t* slot = in + WO_ROUTES + WR_SIZE * i;
+        if (i >= c.route_count) {
+            for (size_t k = 0; k < WR_SIZE; ++k)
+                if (slot[k]) return ws_diag_set(d, WS_E_FORMAT, WS_F_ROUTE, 0);
+            continue;
+        }
+        ws_route* rt = &c.routes[i];
+        if (!ws_rd_string(rt->prefix, slot + WR_PREFIX, WS_ROUTE_PREFIX_MAX + 1) ||
+            !ws_rd_string(rt->handler, slot + WR_HANDLER, WS_HANDLER_ID_MAX + 1))
+            return ws_diag_set(d, WS_E_INVALID, WS_F_ROUTE, 0);
+        rt->ext_count = slot[WR_EXT_COUNT];
+        if (rt->ext_count > WS_ROUTE_EXTS) return ws_diag_set(d, WS_E_INVALID, WS_F_ROUTE, 0);
+        for (uint8_t k = 0; k < WS_ROUTE_EXTS; ++k) {
+            const uint8_t* e = slot + WR_EXTS + (WS_EXT_MAX + 1) * k;
+            if (k < rt->ext_count) {
+                if (!ws_rd_string(rt->ext[k], e, WS_EXT_MAX + 1)) return ws_diag_set(d, WS_E_INVALID, WS_F_ROUTE, 0);
+            } else {
+                for (size_t b = 0; b < WS_EXT_MAX + 1u; ++b)
+                    if (e[b]) return ws_diag_set(d, WS_E_FORMAT, WS_F_ROUTE, 0);
+            }
         }
     }
     int32_t r = ws_config_validate(&c, d);

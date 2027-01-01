@@ -56,34 +56,75 @@ int32_t ws_engine_init(ws_engine* e, const ws_platform* p) {
     return WS_OK;
 }
 
-static const ws_handler_info* ws_find_handler(const ws_engine* e, const char* id) {
+static int ws_find_handler(const ws_engine* e, const char* id) {
     for (uint32_t i = 0; i < e->handler_count; ++i)
-        if (ws_e_same(e->handlers[i].id, id, WS_HANDLER_ID_MAX + 1)) return &e->handlers[i];
-    return 0;
+        if (ws_e_same(e->handlers[i].id, id, WS_HANDLER_ID_MAX + 1)) return (int)i;
+    return -1;
 }
 
-int32_t ws_engine_register_handler(ws_engine* e, const ws_handler_info* h) {
+static int ws_id_char(char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-'; }
+
+int32_t ws_engine_register_handler(ws_engine* e, const ws_handler* h) {
     if (!e || !h) return WS_E_INVALID;
     if (e->state != WS_STATE_STOPPED) return WS_E_STATE;
     if (h->api != WS_HANDLER_API) return WS_E_VERSION;
     const size_t n = ws_e_len(h->id, sizeof h->id);
     if (n == 0 || n == sizeof h->id) return WS_E_HANDLER;
-    for (size_t i = 0; i < n; ++i) {
-        const char c = h->id[i];
-        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-')) return WS_E_HANDLER;
+    for (size_t i = 0; i < n; ++i)
+        if (!ws_id_char(h->id[i])) return WS_E_HANDLER;
+    if (h->kind != WS_HANDLER_STATIC && h->kind != WS_HANDLER_DYNAMIC) return WS_E_HANDLER;
+    if (!h->ops || !h->ops->open || !h->ops->read || !h->ops->cancel || !h->ops->close) return WS_E_HANDLER;
+    if (h->ext_count == 0 || h->ext_count > WS_HANDLER_EXTS) return WS_E_HANDLER;
+    for (uint8_t k = 0; k < h->ext_count; ++k) {
+        if (!ws_extension_valid(h->ext[k])) return WS_E_HANDLER;
+        for (uint8_t j = 0; j < k; ++j)
+            if (ws_e_same(h->ext[j], h->ext[k], WS_EXT_MAX + 1)) return WS_E_HANDLER;
+        /* a static handler would send the file itself: never for code */
+        if (h->kind == WS_HANDLER_STATIC && ws_is_code_extension(h->ext[k])) return WS_E_HANDLER;
     }
-    if (ws_find_handler(e, h->id)) return WS_E_DUPLICATE;
+    if (ws_find_handler(e, h->id) >= 0) return WS_E_DUPLICATE;
     if (e->handler_count == WS_HANDLERS_MAX) return WS_E_FULL;
-    ws_handler_info* slot = &e->handlers[e->handler_count++];
+    ws_handler* slot = &e->handlers[e->handler_count++];
     ws_e_zero(slot, sizeof *slot);
     slot->api = h->api;
+    slot->kind = h->kind;
+    slot->ext_count = h->ext_count;
     ws_e_copy(slot->id, h->id, n);
+    for (uint8_t k = 0; k < h->ext_count; ++k)
+        ws_e_copy(slot->ext[k], h->ext[k], ws_e_len(h->ext[k], WS_EXT_MAX + 1));
+    slot->ops = h->ops;
+    slot->ctx = h->ctx;
     return WS_OK;
 }
 
-static int32_t ws_handlers_present(const ws_engine* e, const ws_config* c) {
+void ws_engine_handler_env(const ws_engine* e, uint8_t handler, ws_handler_env* env) {
+    ws_e_zero(env, sizeof *env);
+    env->platform_ctx = e->platform.ctx;
+    env->root = WS_NO_HANDLE;
+    env->file_bytes_max = e->config.file_bytes_max;
+    if (handler < e->handler_count && e->handlers[handler].kind == WS_HANDLER_STATIC) {
+        env->fs = e->platform.fs;
+        env->root = e->root;
+    }
+}
+
+/* Every enabled handler registered, and every route's extensions declared
+ * by its handler. Fills the route -> registry map. */
+static int32_t ws_bind(const ws_engine* e, const ws_config* c, uint8_t map[WS_ROUTES_MAX], uint8_t* field) {
     for (uint8_t i = 0; i < c->handler_count; ++i)
-        if (!ws_find_handler(e, c->handlers[i])) return WS_E_HANDLER;
+        if (ws_find_handler(e, c->handlers[i]) < 0) { *field = WS_F_HANDLERS; return WS_E_HANDLER; }
+    for (uint8_t i = 0; i < c->route_count; ++i) {
+        const ws_route* r = &c->routes[i];
+        const int h = ws_find_handler(e, r->handler);
+        if (h < 0) { *field = WS_F_ROUTE; return WS_E_HANDLER; }
+        for (uint8_t k = 0; k < r->ext_count; ++k) {
+            int declared = 0;
+            for (uint8_t j = 0; j < e->handlers[h].ext_count; ++j)
+                if (ws_e_same(e->handlers[h].ext[j], r->ext[k], WS_EXT_MAX + 1)) declared = 1;
+            if (!declared) { *field = WS_F_ROUTE; return WS_E_HANDLER; }
+        }
+        map[i] = (uint8_t)h;
+    }
     return WS_OK;
 }
 
@@ -95,12 +136,14 @@ int32_t ws_engine_set_config(ws_engine* e, const ws_config* c, ws_diag* d) {
     }
     int32_t r = ws_config_validate(c, d);
     if (r) return r;
-    r = ws_handlers_present(e, c);
+    uint8_t map[WS_ROUTES_MAX] = { 0 }, field = WS_F_NONE;
+    r = ws_bind(e, c, map, &field);
     if (r) {
-        if (d) { d->code = r; d->field = WS_F_HANDLERS; d->line = 0; }
+        if (d) { d->code = r; d->field = field; d->line = 0; }
         return r;
     }
     e->config = *c;
+    ws_e_copy(e->route_handler, map, sizeof map);
     ++e->generation;
     return WS_OK;
 }
@@ -166,7 +209,10 @@ int32_t ws_engine_start(ws_engine* e) {
     const ws_platform* p = &e->platform;
     if (!c->http_enabled && !c->https_enabled) return ws_fail(e, WS_E_NOTHING, WS_F_HTTP);
     if (!c->root[0]) return ws_fail(e, WS_E_NO_ROOT, WS_F_ROOT);
-    if (ws_handlers_present(e, c)) return ws_fail(e, WS_E_HANDLER, WS_F_HANDLERS);
+    uint8_t map[WS_ROUTES_MAX] = { 0 }, field = WS_F_NONE;
+    const int32_t bound = ws_bind(e, c, map, &field);
+    if (bound) return ws_fail(e, bound, field);
+    ws_e_copy(e->route_handler, map, sizeof map);
     if (c->https_enabled && !p->tls) return ws_fail(e, WS_E_TLS, WS_F_HTTPS);
     if (p->arena_size < ws_config_memory(c)) return ws_fail(e, WS_E_MEMORY, WS_F_MAX_CONNECTIONS);
 

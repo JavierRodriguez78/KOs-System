@@ -377,14 +377,15 @@ add_custom_target(drivers64_tests
     COMMAND ${CMAKE_BINARY_DIR}/drivers64_test
     VERBATIM)
 
-# The web server engine (#614): configuration model, text and IPC records,
-# engine states with fake adapters (host), and the Ring 3 builds for i386 and
-# x86-64 with no system calls or outside symbols (tools/webserver_build_check.py)
+# The web server engine (#614, #628): configuration, routes and handlers,
+# engine states and exchanges with fake adapters (host), and the Ring 3
+# builds for i386 and x86-64 with no system calls or outside symbols (tools/webserver_build_check.py)
+file(GLOB KOS_WEBSERVER_SOURCES CONFIGURE_DEPENDS "${KOS_ROOT_DIR}/user/webserver/*.c")
 add_custom_target(webserver_tests
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ci_compile.py" cc -std=c11 -O1 -g -Wall -Wextra -Werror
             -fsanitize=address,undefined -fno-sanitize-recover=all -I${KOS_ROOT_DIR}/user/webserver
-            ${KOS_ROOT_DIR}/tests/webserver/test_ws_engine.c ${KOS_ROOT_DIR}/user/webserver/ws_config.c
-            ${KOS_ROOT_DIR}/user/webserver/ws_engine.c -o ${CMAKE_BINARY_DIR}/webserver_engine_test
+            ${KOS_ROOT_DIR}/tests/webserver/test_ws_engine.c ${KOS_WEBSERVER_SOURCES}
+            -o ${CMAKE_BINARY_DIR}/webserver_engine_test
     COMMAND ${CMAKE_BINARY_DIR}/webserver_engine_test
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/webserver_build_check.py"
     COMMENT "Building and running the web server engine host tests and build check"
