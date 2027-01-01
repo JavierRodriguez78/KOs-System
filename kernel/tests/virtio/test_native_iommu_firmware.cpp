@@ -6,6 +6,7 @@
 #include "test_native_pci_mcfg.hpp"
 #include "test_native_static_root.hpp"
 #include "test_native_root_cross.hpp"
+#include "test_native_dma_reservations.hpp"
 #include <cassert>
 #include <cstdio>
 #include <cstring>
@@ -270,6 +271,21 @@ int main(int argc,char** argv) {
         assert(definitions.blocks[0].dsdt && Same(definitions.bytes,"DSDT",4));
         std::printf("QEMU %s ACPI definitions: DSDT=%u SSDT=%u; validated envelopes, AML not executed\n",
              argv[2],unsigned(de.dsdt_bytes),unsigned(de.ssdt_count));
+        const auto rid=std::strtoul(argv[3],nullptr,10);assert(rid<=0xffff && !(rid>>8));
+        kos::drivers::gpu::native_pci::Device target{};target.slot=uint8_t((rid>>3)&31);target.function=uint8_t(rid&7);
+        namespace reservations=kos::drivers::gpu::native_dma_reservations;
+        const auto exclusions=reservations::Inspect(out,saved_dmar,saved_ivrs,{},target);
+        if(intel) {
+            // QEMU supplies an IOAPIC scope with non-PCI bus 255.
+            // That unresolved special requester cannot supply complete
+            // segment-zero reservation evidence. Do not ignore it.
+            dma_reservation_tests::Denied(exclusions,reservations::State::Incomplete);
+        } else {
+            assert(exclusions.state==reservations::State::Declared);
+            assert(exclusions.requester==rid && exclusions.unit_offset>=48);
+        }
+        std::printf("QEMU %s DMA requester reservations: %s, %u records, %u normalized ranges; not authority\n",
+            argv[2],reservations::Name(exclusions.state),exclusions.records,exclusions.count);
         const auto roots=static_root_tests::sr::Inspect(definitions);
         assert(roots.state==static_root_tests::sr::State::Unsupported && roots.count==0);
         std::printf("QEMU %s static AML profile: unsupported, no root candidates; AML not executed\n",argv[2]);
@@ -278,6 +294,7 @@ int main(int argc,char** argv) {
     assert(argc==1);
     static_root_tests::Run();
     root_cross_tests::Run();
+    dma_reservation_tests::Run();
     definition_tests();
     requester_tests();
     ivrs_tests::Run();

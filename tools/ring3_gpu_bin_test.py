@@ -103,6 +103,8 @@ int main(int argc,char** argv) {
                 assert re.search(r"gpuinfo: ACPI definitions=[^\n]+ FADT=\d+ DSDT-bytes=\d+ SSDT=\d+; AML not executed",report),report
                 assert re.search(r"gpuinfo: IOMMU [^\n]+ DMAR=\d+ IVRS=\d+; native DMA disabled",report),report
                 assert re.search(r"gpuinfo: IOMMU requester=[a-z-]+ RMRR=\d+ above4G=\d+; not authority",report),report
+                exclusions=re.findall(r"gpuinfo: DMA reservations=(unavailable|unsupported|incomplete|ambiguous|unassigned|shared|declared) records=(\d+) ranges=(\d+); not authority",report)
+                assert exclusions and all(int(ranges)<=int(records) and (state=="declared" or int(records)==int(ranges)==0) for state,records,ranges in exclusions),report
                 assert re.search(r"gpuinfo: AMD IVRS requester=[a-z-]+ IVMD=\d+ above4G=\d+ aliases-in=\d+; not authority",report),report
                 assert re.search(r"gpuinfo: PCI MCFG=[^\n]+ allocations=\d+ RAM-overlap=\d+ unknown=\d+; ECAM not mapped",report),report
                 assert re.search(r"gpuinfo: segment0 ECAM bus=[a-zA-Z0-9-]+ BAR-page-overlap=\d+ EA-extent-overlap=\d+; not authority",report),report

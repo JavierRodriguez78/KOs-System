@@ -2849,6 +2849,7 @@ endif()
 
 if(KOS_RING3_MEDIA_TEST)
     add_custom_target(ring3-media-test
+        COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/tests/media_serial_sync_test.py"
         COMMAND python3 "${KOS_ROOT_DIR}/../tools/ring3_media_test.py" "${ISO_OUT}" "${KOS_SEED}"
         DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 endif()

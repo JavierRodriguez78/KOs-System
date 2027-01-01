@@ -1122,3 +1122,42 @@ GPU regressions (text, foreign denial and graphics at 1/4 vCPU) passed.
 The Ring3 diagnostics assert zero consistent BARs and report root-unknown
 when normal QEMU firmware has no supported static root profile. No physical
 resource acceptance is claimed.
+
+### Requester-specific DMA reservation evidence (#301)
+
+The read-only firmware model now builds a private, bounded union of the
+applicable Intel RMRR and AMD IVMD ranges for an unambiguous segment-zero
+PCI requester. It reuses the fully validated DMAR/IVRS scope/route parser,
+records the exact selected remapping unit as an offset into the checked
+snapshot (not an MMIO pointer), and normalizes page-aligned inclusive
+ranges, merging adjacent and overlapping records without wrap. At most
+64 disjoint ranges; any unresolved, malformed, unsupported, ambiguous,
+unassigned or overflowing declaration clears the result. AMD outgoing and
+incoming aliases are reported as shared, not isolated; unimplemented DMAR
+records do not yield a complete exclusion list. All applicable IVMD memory
+flags are treated conservatively as exclusions, not permission to map.
+
+The preparatory contract checks the entire physical and bus spans separately
+against that union, including the 64-bit endpoint and width limits; unknown
+or overlapping evidence is distinct from no declared overlap. This is not a
+verified domain, ACS/peer isolation proof, rights evaluation, IOMMU mapping,
+Pin/Map adapter, DMA or bus mastering permission. In particular, a zero-range
+result is not permission. Boot PCI inventory caches the state and counts
+only for protected gpuinfo; no unit offset, addresses, DMA or MMIO exposed.
+
+Local validation (31 December 2026, main 663fe092): host ASan/UBSan,
+exact unit selection, merged/adjacent ranges and page edges, 64-range cap,
+physical and bus overlap, incomplete/shared/unsupported denial, 1,000
+normalized-union cases against an independent bitmap, existing firmware and
+DMA contracts, and m32/m64 freestanding header syntax passed. The real
+isolated QEMU Intel DMAR included an IOAPIC scope with bus 255, so the
+requester reservation profile correctly refused incomplete evidence with
+zero usable records. AMD VGA selected the declared unit and no IVMD ranges;
+that remains declaration evidence only. Both QEMU captures, i386 ISO/FAT32
+and ELF32 check, and six protected GPU text/foreign/graphics regressions at
+1/4 vCPU passed (8/8 scenarios). Physical validation remains pending.
+
+Revalidation after integrating #647 (main ac7d8a48): host ASan/UBSan, both
+freestanding header architectures, i386 ISO/FAT32 and ELF32 check, both
+firmware snapshots and all six protected GPU regressions passed again
+(8/8 QEMU). Both PCI root and DMA reservation diagnostics were asserted.

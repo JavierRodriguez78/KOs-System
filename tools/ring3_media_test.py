@@ -18,6 +18,26 @@ from context_menu_test import picture, pixel, wait
 
 TOP, BOTTOM = bytes.fromhex("22c195"), bytes.fromhex("aa34da")
 
+_KEYBOARD_PCM_OK = "ring3-media: keyboard event and PCM ok"
+_WINDOW_CLOSED = "UI: window closed"
+
+
+def keyboard_pcm_ok(log):
+    """Require the full success line, including the observed SMP interruption."""
+    # The window manager may log a complete close notification in the middle
+    # of the user's console write. Allow precisely that one interruption;
+    # do not join other lines or accept a partial success marker.
+    lines = log.split("\n")
+    for i, line in enumerate(lines[:-1]):
+        if line == _KEYBOARD_PCM_OK:
+            return True
+        if line.endswith(_WINDOW_CLOSED) and i + 1 < len(lines) - 1:
+            prefix = line[:-len(_WINDOW_CLOSED)]
+            suffix = lines[i + 1]
+            if prefix and suffix and prefix + suffix == _KEYBOARD_PCM_OK:
+                return True
+    return False
+
 
 def frame_location(frame):
     width, height, rgb = frame
@@ -113,7 +133,7 @@ def run(iso, seed, work, cpus):
                     wait(lambda: frame_location(screen()), "both user-drawn bands", 10)
                     key("m")
                     wait(lambda: reached("ring3-media: PASS"), "media probe and cleanup", 35)
-                    if "ring3-media: keyboard event and PCM ok" not in log() or \
+                    if not keyboard_pcm_ok(log()) or \
                        "ring3-media: user exception 6 reaped" not in log():
                         raise RuntimeError("Missing event or faulted process checks")
                     wait(lambda: not frame_location(screen()), "user windows disappear", 10)
