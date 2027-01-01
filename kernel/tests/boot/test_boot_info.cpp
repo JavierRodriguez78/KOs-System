@@ -5,6 +5,7 @@
 // UEFI through GRUB x86_64-efi (#382): EFI tags, the firmware signal (the
 // same answer as #330's hwinfo::smbios::ReadBoot) and the EFI map cross-check.
 #include <boot/boot_info.hpp>
+#include <boot/boot_exclusions.hpp>
 #include <hwinfo/smbios.hpp>
 #include <algorithm>
 #include <cassert>
@@ -531,7 +532,46 @@ static void firmware_signal_matches_hwinfo() {
     printf("firmware signal: the contract and hwinfo (#330) agree on %zu blocks: PASS\n", blocks.size());
 }
 
+static void boot_resource_exclusions() {
+    namespace boot=kos::boot;
+    using X=boot::Exclusion;
+    auto bytes=Mb2().mmap({{0x100000,0x1000000,1},{0x80000000,0x1000000,2},
+                          {0x90000001,0x400,3},{0x91000000,0x1000,4},{0x92000000,0x1000,5}})
+        .module(0x600000,0x602000,"module").framebuffer(0x80001003,4096,1024,2).done();
+    auto& b=*build(bytes);
+    assert(boot::BootExclusionsComplete(b));
+    auto check=[&](Phys64 first,Phys64 size){return boot::BootResourceCheck(b,{},first,size);};
+    assert(check(0x80000000,4096)==X::Clear); // generic Reserved is not ownership
+    assert(check(0x80001000,1)==X::Overlap); // adjacent bytes on framebuffer page
+    assert(check(0x80003003,1)==X::Overlap); // trailing partial page
+    assert(check(0x80004000,4096)==X::Clear);
+    assert(check(0,1)==X::Overlap && check(kKernel.first,1)==X::Overlap);
+    assert(check(kInfo,1)==X::Overlap && check(0x600000,1)==X::Overlap);
+    assert(check(0x90000000,1)==X::Overlap && check(0x91000000,1)==X::Overlap &&
+           check(0x92000000,1)==X::Overlap);
+    assert(check(0x80004000,0)==X::Unknown && check(~Phys64(0),1)==X::Unknown);
+    assert(boot::BootResourceCheck(b,b.framebuffer,0x80000000,4096)==X::Clear);
+    auto active=b.framebuffer;active.address+=4096;
+    assert(boot::BootResourceCheck(b,active,0x80000000,4096)==X::Unknown);
+    b.framebuffer.pitch=1;assert(check(0x80000000,4096)==X::Unknown);
+    build(bytes);b.status=Status::Partial;assert(check(0x80000000,4096)==X::Unknown);
+    build(bytes);b.raw_count=kMaxRaw+1;assert(check(0x80000000,4096)==X::Unknown);
+    build(bytes);b.efi.boot_services=true;assert(check(0x80000000,4096)==X::Unknown);
+    build(bytes);++b.dropped_ranges;assert(check(0x80000000,4096)==X::Unknown);
+    build(bytes);b.module[0].first++;assert(check(0x80000000,4096)==X::Unknown);
+    build(bytes);b.framebuffer.present=false;assert(check(0x80000000,4096)==X::Unknown);
+    build(Mb2().mmap({{0x100000,0x1000000,1}}).framebuffer(0x100000001ull,4096,1024,2).done());
+    assert(check(0x100000000ull,1)==X::Overlap && check(0x100003000ull,1)==X::Clear);
+    build(Mb2().mmap({{0x100000,0x1000000,1}}).framebuffer(~Phys64(0)-1024,4096,1024,2).done());
+    assert(check(0x80000000,4096)==X::Unknown);
+    build(Mb2().mmap({{0x100000,0x1000000,1}}).framebuffer(0x80001000,4096,1024,2)
+         .framebuffer(0x90001000,4096,1024,2).done());
+    assert(b.status==Status::Invalid && check(0x80000000,4096)==X::Unknown);
+    printf("boot resource exclusions: protected ranges, framebuffer page edges, malformed/incomplete denial, >4GiB PASS (not authority)\n");
+}
+
 int main() {
+    boot_resource_exclusions();
     qemu_like();
     overlapping_unordered();
     unaligned_and_overflow();

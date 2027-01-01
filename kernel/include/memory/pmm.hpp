@@ -5,6 +5,8 @@
 #include <common/types.hpp>
 #include <memory/memory.hpp>
 
+namespace kos::boot { enum class Exclusion : kos::common::uint8_t; }
+
 namespace kos { 
     namespace memory {
 
@@ -23,6 +25,9 @@ namespace kos {
                 static bool FirmwareMapAvailable();
                 static bool FirmwareRamOverlap(uint64_t base, uint64_t bytes);
                 static bool FirmwareAcpiRange(uint64_t base, uint64_t bytes);
+                // Boot-owned physical exclusions only; not PCI granting authority.
+                static bool BootResourceExclusionsAvailable();
+                static kos::boot::Exclusion BootResourceOverlap(uint64_t base,uint64_t bytes);
 
                 // Allocate one 4KiB frame; returns physical address or 0 on failure
                 static phys_addr_t AllocFrame();

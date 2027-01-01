@@ -2,6 +2,7 @@
 #include <drivers/gpu/native_static_root.hpp>
 #include <drivers/gpu/native_pci_conflicts.hpp>
 #include <drivers/gpu/native_pci_mcfg.hpp>
+#include <boot/boot_exclusions.hpp>
 
 namespace kos::drivers::gpu::native_root_check {
 namespace sr=kos::drivers::gpu::native_static_root;
@@ -13,18 +14,19 @@ using namespace kos::common;
 enum class State:uint8_t {
     NotMemory, RootUnknown, ExtentUnknown, Disabled, RouteDenied,
     TranslationDenied, EcamUnknown, EcamOverlap, RamUnknown, RamOverlap,
-    PeerUnknown, PeerConflict, Consistent
+    BootUnknown, BootOverlap, PeerUnknown, PeerConflict, Consistent
 };
-struct Summary { unsigned memory=0, root_unknown=0, extent_unknown=0, denied=0, consistent=0; };
+struct Summary { unsigned memory=0, root_unknown=0, extent_unknown=0, denied=0, consistent=0;
+    unsigned boot_unknown=0, boot_overlap=0; };
 
 // Compare independent, read-only declarations. Even Consistent is not
 // allocation authority: there is no Resource conversion, lease or address
 // returned, and ROM/VF/host assignments/firmware ownership remain unknown.
-template<class RamOverlap>
+template<class RamOverlap,class BootOverlap>
 State Check(const sr::Evidence& roots,const pci::BridgeTable& bridges,
             const pci::Device& d,const pci::EaEvidence& ea,
             const pci::ConflictEvidence& peers,const mcfg::Evidence& ecam,
-            bool ram_known,RamOverlap ram_overlap,unsigned index) {
+            bool ram_known,RamOverlap ram_overlap,BootOverlap boot_overlap,unsigned index) {
     if(index>=6)return State::NotMemory;
     const auto& bar=d.bars[index];
     if(!pci::MemoryBase(bar))return State::NotMemory;
@@ -75,6 +77,9 @@ State Check(const sr::Evidence& roots,const pci::BridgeTable& bridges,
         return State::EcamUnknown;
     if(!ram_known)return State::RamUnknown;
     if(ram_overlap(translated.first,size))return State::RamOverlap;
+    const auto boot=boot_overlap(translated.first,size);
+    if(boot==kos::boot::Exclusion::Overlap)return State::BootOverlap;
+    if(boot!=kos::boot::Exclusion::Clear)return State::BootUnknown;
     if(peers.same_page||peers.ea_hit)return State::PeerConflict;
     // Cross-function inspection does not compare the device's own BARs.
     bool own_unknown=false;
@@ -87,20 +92,24 @@ State Check(const sr::Evidence& roots,const pci::BridgeTable& bridges,
     if(peers.incomplete||peers.unknown||own_unknown)return State::PeerUnknown;
     return State::Consistent;
 }
-template<class RamOverlap>
+template<class RamOverlap,class BootOverlap>
 Summary Inspect(const sr::Evidence& roots,const pci::BridgeTable& bridges,
                 const pci::Device& d,const pci::EaEvidence& ea,
                 const pci::ConflictEvidence& peers,const mcfg::Evidence& ecam,
-                bool ram_known,RamOverlap overlap) {
+                bool ram_known,RamOverlap overlap,BootOverlap boot_overlap) {
     Summary s{};
     for(unsigned i=0;i<6;++i) {
-        auto state=Check(roots,bridges,d,ea,peers,ecam,ram_known,overlap,i);
+        auto state=Check(roots,bridges,d,ea,peers,ecam,ram_known,overlap,boot_overlap,i);
         if(state==State::NotMemory)continue;
         ++s.memory;
         if(state==State::RootUnknown)++s.root_unknown;
         else if(state==State::ExtentUnknown)++s.extent_unknown;
         else if(state==State::Consistent)++s.consistent;
-        else ++s.denied;
+        else {
+            ++s.denied;
+            if(state==State::BootUnknown)++s.boot_unknown;
+            if(state==State::BootOverlap)++s.boot_overlap;
+        }
     }
     return s;
 }

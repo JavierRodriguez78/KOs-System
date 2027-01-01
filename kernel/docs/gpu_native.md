@@ -1161,3 +1161,34 @@ Revalidation after integrating #647 (main ac7d8a48): host ASan/UBSan, both
 freestanding header architectures, i386 ISO/FAT32 and ELF32 check, both
 firmware snapshots and all six protected GPU regressions passed again
 (8/8 QEMU). Both PCI root and DMA reservation diagnostics were asserted.
+
+### Boot-owned resource exclusions in PCI cross-check (#300)
+
+An independent, read-only predicate reuses the bounded, copied `BootInfo`
+from PMM. It checks the entire translated host-physical BAR and all pages
+it touches against original typed boot records (low memory, loader
+information, kernel, modules, framebuffer, ACPI reclaimable/NVS and bad
+memory). Raw records preserve overlaps that normalization can otherwise
+hide. Generic firmware Reserved ranges are not treated as either proof
+of ownership or permission; usable RAM and ECAM remain separate checks.
+The framebuffer extent uses checked 64-bit pitch, height and pixel
+geometry and must match its boot reservation and the active boot
+renderer when available. Duplicate Multiboot2 framebuffer tags, missing
+or partial boot information, inconsistent geometry, dropped ranges,
+unmatched modules and kept EFI boot services cannot yield a clear
+result. An absent framebuffer declaration is unknown, not proof of
+absence. Boot-owned overlap and unknown evidence deny consistency; both
+are counted in the cached protected gpuinfo report. No address or boot
+record is exported to Ring 3, no change to lease gates or MMIO/DMA
+permission, and no new hardware access.
+
+Local validation (1 January 2027, main 8553a1fb): boot information and
+native IOMMU/root host suites with ASan/UBSan, protected-range and
+framebuffer page edges, translated host span, malformed/duplicate and
+incomplete evidence, above-4-GiB and overflow cases passed. Existing 400
+random boot maps and firmware parser tests also passed. Freestanding
+m32/m64 headers, ISO/FAT32 i386, ELF32 check, both Intel/AMD firmware
+snapshots and six protected GPU text/foreign/graphics regressions at
+1/4 vCPU passed (8/8 QEMU). The QEMU static AML profile remains
+unsupported with zero consistent BARs; the additional diagnostic is
+asserted without treating that as physical acceptance.
