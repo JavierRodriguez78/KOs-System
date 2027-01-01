@@ -245,6 +245,10 @@ void DescribePciInventory(void (*sink)(void*,const char*),void* ctx) {
             collision.peer_functions,collision.compared,collision.same_page,collision.ea_hit,collision.unknown,
             g_endpoints.other_headers,collision.incomplete?"incomplete":"bounded");
         sink(ctx,line);
+        kos::sys::snprintf(line,sizeof line,
+            "gpuinfo: PCI type0 ROM assigned=%u enabled=%u unresolved=%u BAR-hit=%u; extents unknown; not authority",
+            collision.rom_assigned,collision.rom_enabled,collision.rom_unknown,collision.rom_hits);
+        sink(ctx,line);
         const auto& root_status=g_root_checks[n];
         kos::sys::snprintf(line,sizeof line,
             "gpuinfo: PCI root cross-check memory=%u root-unknown=%u extent-unknown=%u denied=%u consistent=%u; not authority",

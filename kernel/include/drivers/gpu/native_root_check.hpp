@@ -21,7 +21,7 @@ struct Summary { unsigned memory=0, root_unknown=0, extent_unknown=0, denied=0, 
 
 // Compare independent, read-only declarations. Even Consistent is not
 // allocation authority: there is no Resource conversion, lease or address
-// returned, and ROM/VF/host assignments/firmware ownership remain unknown.
+// returned; ROM extents, VF/bridge BARs, host assignments and firmware ownership remain unknown.
 template<class RamOverlap,class BootOverlap>
 State Check(const sr::Evidence& roots,const pci::BridgeTable& bridges,
             const pci::Device& d,const pci::EaEvidence& ea,
@@ -80,7 +80,7 @@ State Check(const sr::Evidence& roots,const pci::BridgeTable& bridges,
     const auto boot=boot_overlap(translated.first,size);
     if(boot==kos::boot::Exclusion::Overlap)return State::BootOverlap;
     if(boot!=kos::boot::Exclusion::Clear)return State::BootUnknown;
-    if(peers.same_page||peers.ea_hit)return State::PeerConflict;
+    if(peers.same_page||peers.ea_hit||peers.rom_hits)return State::PeerConflict;
     // Cross-function inspection does not compare the device's own BARs.
     bool own_unknown=false;
     for(unsigned i=0;i<6;++i)if(i!=index&&pci::MemoryBase(d.bars[i])) {
@@ -89,7 +89,7 @@ State Check(const sr::Evidence& roots,const pci::BridgeTable& bridges,
             return State::PeerConflict;
         if(!n)own_unknown=true;
     }
-    if(peers.incomplete||peers.unknown||own_unknown)return State::PeerUnknown;
+    if(peers.incomplete||peers.unknown||peers.rom_unknown||own_unknown)return State::PeerUnknown;
     return State::Consistent;
 }
 template<class RamOverlap,class BootOverlap>

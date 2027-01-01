@@ -12,11 +12,26 @@ struct Bar {
     uint64_t base;
     bool prefetchable;
 };
+// Expansion ROM BAR at conventional type-0 offset 0x30. This records
+// only the programmed bus base and ROM-enable bit, never size or contents.
+enum class RomState : uint8_t { Unknown, NoBase, Disabled, Enabled };
+struct Rom { RomState state=RomState::Unknown; uint32_t base=0; };
+inline Rom DecodeRom(uint32_t raw) {
+    // All ones, reserved bits and enable without a base are not evidence.
+    if(raw==0xffffffffu || (raw&0x7feu)) return {};
+    const uint32_t base=raw&0xfffff800u;
+    if(!base) return raw==0?Rom{RomState::NoBase,0}:Rom{};
+    return {(raw&1u)?RomState::Enabled:RomState::Disabled,base};
+}
+inline bool SameRom(const Rom& a,const Rom& b) {
+    return a.state==b.state && a.base==b.base;
+}
 struct Device {
     uint16_t vendor, device, subsystem_vendor, subsystem_device;
     uint8_t bus, slot, function, revision, subclass, interface_id;
     bool memory_enabled, bus_master;
     Bar bars[6];
+    Rom rom;
 };
 
 inline void DecodeBars(const uint32_t (&raw)[6], Bar (&out)[6]) {
@@ -67,6 +82,8 @@ bool Capture(Read32 read, uint8_t bus, uint8_t slot, uint8_t function, Device& o
     uint32_t raw[6];
     for (unsigned i=0;i<6;++i) raw[i]=read(0x10+4*i);
     DecodeBars(raw,d.bars);
+    const uint32_t rom=read(0x30);
+    d.rom=read(0x30)==rom?DecodeRom(rom):Rom{};
     output=d;
     return true;
 }

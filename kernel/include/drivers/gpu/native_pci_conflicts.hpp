@@ -4,7 +4,7 @@
 namespace kos::drivers::gpu::native_pci {
 
 // Conventional segment-zero type-0 endpoints only. No BAR sizing writes,
-// hotplug, VF/ROM/bridge BAR claims, or translation to physical addresses.
+// hotplug, VF/bridge BAR claims, ROM sizing or translation to physical addresses.
 enum class EndpointState : uint8_t { Captured, OtherHeader, Unstable };
 template<class Read32>
 EndpointState CaptureEndpoint(Read32 read,uint8_t bus,uint8_t slot,uint8_t fn,Device& out) {
@@ -19,7 +19,9 @@ EndpointState CaptureEndpoint(Read32 read,uint8_t bus,uint8_t slot,uint8_t fn,De
         return EndpointState::Unstable;
     uint32_t raw[6];
     for(unsigned i=0;i<6;++i) raw[i]=read(0x10+4*i);
+    const uint32_t rom=read(0x30);
     for(unsigned i=0;i<6;++i) if(raw[i]!=read(0x10+4*i)) return EndpointState::Unstable;
+    if(read(0x30)!=rom) return EndpointState::Unstable;
     if(read(0)!=id || ((read(0x0c)^header)&0x00ff0000u) ||
        read(8)!=cls || ((read(4)^command)&0xffffu) || read(0x2c)!=sub)
         return EndpointState::Unstable;
@@ -30,6 +32,7 @@ EndpointState CaptureEndpoint(Read32 read,uint8_t bus,uint8_t slot,uint8_t fn,De
     d.subclass=uint8_t(cls>>16); d.interface_id=uint8_t(cls>>8);
     d.memory_enabled=(command&2u)!=0; d.bus_master=(command&4u)!=0;
     DecodeBars(raw,d.bars);
+    d.rom=DecodeRom(rom);
     out=d;
     return EndpointState::Captured;
 }
@@ -59,8 +62,28 @@ inline bool Contains(uint64_t base,uint64_t size,uint64_t point) {
 constexpr unsigned EndpointLimit=128;
 struct ConflictEvidence {
     unsigned peer_functions=0, compared=0, same_page=0, ea_hit=0, unknown=0;
+    // ROM claims remain unresolved even with a programmed base: no size
+    // probing and no assumption that a disabled ROM is unassigned.
+    unsigned rom_assigned=0, rom_enabled=0, rom_unknown=0, rom_hits=0;
     bool incomplete=false;
 };
+inline void ObserveRom(const Rom& rom,const Device& target,const EaEvidence& ea,
+                       ConflictEvidence& r) {
+    if(rom.state==RomState::NoBase && !rom.base) return;
+    ++r.rom_unknown;
+    if((rom.state!=RomState::Disabled && rom.state!=RomState::Enabled) ||
+       !rom.base || (rom.base&0x7ffu)) return;
+    ++r.rom_assigned;
+    if(rom.state==RomState::Enabled) ++r.rom_enabled;
+    for(unsigned i=0;i<6;++i) {
+        const auto& bar=target.bars[i];
+        if(!MemoryBase(bar)) continue;
+        // An observed ROM base on the same page or within a declared
+        // target BAR is conflicting evidence, not proof of actual decode.
+        if((bar.base&~uint64_t(PageSize-1))==(uint64_t(rom.base)&~uint64_t(PageSize-1)) ||
+           Contains(bar.base,DeclaredSize(bar,ea.bars[i]),rom.base)) ++r.rom_hits;
+    }
+}
 struct EndpointTable {
     struct Entry { Device device; EaEvidence ea; };
     Entry entries[EndpointLimit]{};
@@ -87,10 +110,12 @@ struct EndpointTable {
         bool found=false;
         for(unsigned i=0;i<count;++i) {
             const auto& peer=entries[i];
+            ObserveRom(peer.device.rom,target,ea,r);
             if(SameFunction(target,peer.device)) {
                 found=true;
                 if(target.vendor!=peer.device.vendor || target.device!=peer.device.device ||
-                   target.memory_enabled!=peer.device.memory_enabled) r.incomplete=true;
+                   target.memory_enabled!=peer.device.memory_enabled ||
+                   !SameRom(target.rom,peer.device.rom)) r.incomplete=true;
                 for(unsigned j=0;j<6;++j) {
                     const auto& a=target.bars[j]; const auto& b=peer.device.bars[j];
                     if(a.kind!=b.kind || a.base!=b.base || a.prefetchable!=b.prefetchable ||
