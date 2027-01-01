@@ -1743,6 +1743,18 @@ add_custom_target(net_tests
             --check ${KOS_SRC_DIR}/net/rdap_bootstrap.inc
     COMMENT "Building and running the DNS message, ipinfo and RDAP host tests"
     VERBATIM)
+# The web server engine (#614): configuration model, text and IPC records,
+# engine states with fake adapters (host), and the Ring 3 builds for i386 and
+# x86-64 with no system calls or outside symbols (tools/webserver_build_check.py)
+add_custom_target(webserver_tests
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ci_compile.py" cc -std=c11 -O1 -g -Wall -Wextra -Werror
+            -fsanitize=address,undefined -fno-sanitize-recover=all -I${KOS_ROOT_DIR}/user/webserver
+            ${KOS_ROOT_DIR}/tests/webserver/test_ws_engine.c ${KOS_ROOT_DIR}/user/webserver/ws_config.c
+            ${KOS_ROOT_DIR}/user/webserver/ws_engine.c -o ${CMAKE_BINARY_DIR}/webserver_engine_test
+    COMMAND ${CMAKE_BINARY_DIR}/webserver_engine_test
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/webserver_build_check.py"
+    COMMENT "Building and running the web server engine host tests and build check"
+    VERBATIM)
 add_custom_target(wav_tests
     COMMAND ${KOS_HOST_COMPILE} cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all
             ${KOS_ROOT_DIR}/tests/wav/test_wav_parse.c -o ${CMAKE_BINARY_DIR}/wav_test_parse

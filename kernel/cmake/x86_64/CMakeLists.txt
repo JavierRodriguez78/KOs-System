@@ -17,6 +17,7 @@
 #   cmake --build build-x86_64 --target heap64_tests     # the kernel heap's allocator (#389)
 #   cmake --build build-x86_64 --target files64_tests    # the file service over the real FAT32 driver (#389)
 #   cmake --build build-x86_64 --target apps-test        # shell, files, a Ring 3 window under OVMF (#389)
+#   cmake --build build-x86_64 --target webserver_tests  # web server engine, host + Ring 3 builds (#614)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 17)
@@ -373,6 +374,19 @@ add_custom_target(drivers64_tests
             ${KOS_ROOT_DIR}/tests/drivers/test_x64_drivers.cpp ${KOS_SRC_DIR}/graphics/font8x8_basic.cpp
             -o ${CMAKE_BINARY_DIR}/drivers64_test
     COMMAND ${CMAKE_BINARY_DIR}/drivers64_test
+    VERBATIM)
+
+# The web server engine (#614): configuration model, text and IPC records,
+# engine states with fake adapters (host), and the Ring 3 builds for i386 and
+# x86-64 with no system calls or outside symbols (tools/webserver_build_check.py)
+add_custom_target(webserver_tests
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ci_compile.py" cc -std=c11 -O1 -g -Wall -Wextra -Werror
+            -fsanitize=address,undefined -fno-sanitize-recover=all -I${KOS_ROOT_DIR}/user/webserver
+            ${KOS_ROOT_DIR}/tests/webserver/test_ws_engine.c ${KOS_ROOT_DIR}/user/webserver/ws_config.c
+            ${KOS_ROOT_DIR}/user/webserver/ws_engine.c -o ${CMAKE_BINARY_DIR}/webserver_engine_test
+    COMMAND ${CMAKE_BINARY_DIR}/webserver_engine_test
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/webserver_build_check.py"
+    COMMENT "Building and running the web server engine host tests and build check"
     VERBATIM)
 
 # The kernel heap's allocator (#389): first fit, merging, growth, refused
