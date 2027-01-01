@@ -35,9 +35,22 @@ inline void Run() {
     dev.memory_enabled=false;assert(check()==c::State::Disabled);dev.memory_enabled=true;
     dev.bus=1;assert(check()==c::State::RouteDenied);
     pci::Bridge b{0,1,0,1,2,true,{pci::WindowState::Declared,0x80000000,0x80000fff},{}};
-    bridges.Add(b);assert(check()==c::State::Consistent);
+    b.resources=pci::DecodeBridgeResources(0,0,0);
+    bridges.Add(b);peers.other_headers=1;assert(check()==c::State::Consistent);
+    peers.other_headers=2;assert(check()==c::State::PeerUnknown);peers.other_headers=1;
+    bridges.entries[0].resources=pci::DecodeBridgeResources(0x80000000,0,0);
+    assert(check()==c::State::PeerConflict);
+    bridges.entries[0].resources=pci::DecodeBridgeResources(0x90000000,0,0);
+    assert(check()==c::State::PeerUnknown);
+    bridges.entries[0].resources=pci::DecodeBridgeResources(0,0,0x80000800);
+    assert(check()==c::State::PeerConflict);
+    bridges.entries[0].resources=pci::DecodeBridgeResources(0,0,0x90000800);
+    assert(check()==c::State::PeerUnknown);
+    bridges.entries[0].resources={};assert(check()==c::State::PeerUnknown);
+    bridges.entries[0].resources=b.resources;assert(check()==c::State::Consistent);
     bridges.entries[0].subordinate=16;assert(check()==c::State::RouteDenied);
-    bridges.entries[0].subordinate=2;dev.bus=0;assert(check()==c::State::RouteDenied);bridges={};
+    bridges.entries[0].subordinate=2;dev.bus=0;assert(check()==c::State::RouteDenied);bridges=pci::BridgeTable{};peers.other_headers=0;
+    peers.other_headers=1;assert(check()==c::State::PeerUnknown);peers.other_headers=0;
     // Reject a conflict on the translated *host* address, even when the
     // bus address does not overlap RAM/ECAM.
     auto bytes=root_resource_tests::Bus(0,15);

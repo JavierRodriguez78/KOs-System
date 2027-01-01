@@ -1,5 +1,6 @@
 #pragma once
 #include <drivers/gpu/native_pci_ea.hpp>
+#include <drivers/gpu/native_pci_bridge.hpp>
 
 namespace kos::drivers::gpu::native_pci {
 
@@ -65,6 +66,7 @@ struct ConflictEvidence {
     // ROM claims remain unresolved even with a programmed base: no size
     // probing and no assumption that a disabled ROM is unassigned.
     unsigned rom_assigned=0, rom_enabled=0, rom_unknown=0, rom_hits=0;
+    unsigned other_headers=0;
     bool incomplete=false;
 };
 inline void ObserveRom(const Rom& rom,const Device& target,const EaEvidence& ea,
@@ -83,6 +85,52 @@ inline void ObserveRom(const Rom& rom,const Device& target,const EaEvidence& ea,
         if((bar.base&~uint64_t(PageSize-1))==(uint64_t(rom.base)&~uint64_t(PageSize-1)) ||
            Contains(bar.base,DeclaredSize(bar,ea.bars[i]),rom.base)) ++r.rom_hits;
     }
+}
+// Every programmed bridge BAR/ROM base is unresolved even when memory
+// decode or ROM enable is off. Unknown headers are not silently ignored.
+// A hit is an observed base sharing a page or within a declared target
+// extent (not proof of actual decode). No bridge BAR span is inferred.
+struct BridgeResourceEvidence {
+    unsigned bar_assigned=0,rom_assigned=0,rom_enabled=0,unresolved=0,hits=0;
+    bool incomplete=false;
+};
+inline void BridgeBaseHit(uint64_t base,const Device& target,const EaEvidence& ea,
+                         BridgeResourceEvidence& r) {
+    for(unsigned i=0;i<6;++i) {
+        const auto& bar=target.bars[i];
+        if(!MemoryBase(bar))continue;
+        if((base&~uint64_t(PageSize-1))==(bar.base&~uint64_t(PageSize-1)) ||
+           Contains(bar.base,DeclaredSize(bar,ea.bars[i]),base))++r.hits;
+    }
+}
+inline BridgeResourceEvidence InspectBridgeResources(const BridgeTable& bridges,unsigned other_headers,
+                                                      const Device& target,const EaEvidence& ea) {
+    BridgeResourceEvidence r{};
+    if(bridges.count>BridgeLimit||bridges.Topology()!=RouteState::RootUnverified) {
+        r.incomplete=true;return r;
+    }
+    if(other_headers!=bridges.count)r.incomplete=true;
+    for(unsigned i=0;i<bridges.count;++i) {
+        const auto& b=bridges.entries[i].resources;
+        if(!b.stable){r.incomplete=true;continue;}
+        for(const auto& bar:b.bars) {
+            if(bar.kind==BarKind::Invalid||bar.kind==BarKind::LegacyBelow1M) {
+                ++r.unresolved;continue;
+            }
+            if(MemoryBase(bar)) {
+                ++r.bar_assigned;++r.unresolved;BridgeBaseHit(bar.base,target,ea,r);
+            }
+        }
+        const auto& rom=b.rom;
+        if(rom.state==RomState::NoBase&&!rom.base)continue;
+        ++r.unresolved;
+        if((rom.state!=RomState::Disabled&&rom.state!=RomState::Enabled)||
+           !rom.base||(rom.base&0x7ffu))continue;
+        ++r.rom_assigned;
+        if(rom.state==RomState::Enabled)++r.rom_enabled;
+        BridgeBaseHit(rom.base,target,ea,r);
+    }
+    return r;
 }
 struct EndpointTable {
     struct Entry { Device device; EaEvidence ea; };
@@ -107,6 +155,7 @@ struct EndpointTable {
     ConflictEvidence Inspect(const Device& target,const EaEvidence& ea) const {
         ConflictEvidence r{};
         r.incomplete=incomplete;
+        r.other_headers=other_headers;
         bool found=false;
         for(unsigned i=0;i<count;++i) {
             const auto& peer=entries[i];

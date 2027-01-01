@@ -46,6 +46,7 @@ native::EaEvidence g_ea[kDisplayLimit]{};
 struct BridgeEvidence { native::RouteState route; uint8_t depth; const char* bar0; };
 BridgeEvidence g_bridge_evidence[kDisplayLimit]{};
 native::ConflictEvidence g_conflicts[kDisplayLimit]{};
+native::BridgeResourceEvidence g_bridge_resources[kDisplayLimit]{};
 native::PeerEvidence g_peers[kDisplayLimit]{};
 peer_units::Evidence g_peer_units[kDisplayLimit]{};
 root_check::Summary g_root_checks[kDisplayLimit]{};
@@ -172,6 +173,7 @@ void ProbePCI() {
             forwarding=native::ForwardDescription(g_bridges.Forward(d.bus,bar0.base&~uint64_t(4095),4096,bar0.prefetchable));
         g_bridge_evidence[n]={route.state,route.depth,forwarding};
         g_conflicts[n]=g_endpoints.Inspect(d,g_ea[n]);
+        g_bridge_resources[n]=native::InspectBridgeResources(g_bridges,g_endpoints.other_headers,d,g_ea[n]);
         g_peers[n]=native::InspectPeers(g_endpoints,g_bridges,d);
         g_root_checks[n]=root_check::Inspect(iommu_fw::StaticRootInformation(),g_bridges,d,
             g_ea[n],g_conflicts[n],iommu_fw::McfgInformation(),kos::memory::PMM::FirmwareMapAvailable(),
@@ -262,6 +264,12 @@ void DescribePciInventory(void (*sink)(void*,const char*),void* ctx) {
         kos::sys::snprintf(line,sizeof line,
             "gpuinfo: PCI boot resource cross-check unknown=%u overlap=%u; not authority",
             root_status.boot_unknown,root_status.boot_overlap);
+        sink(ctx,line);
+        const auto& bridge_resources=g_bridge_resources[n];
+        kos::sys::snprintf(line,sizeof line,
+            "gpuinfo: PCI type1 resources BARs=%u ROMs=%u ROM-enabled=%u unresolved=%u BAR-hit=%u state=%s; extents unknown; not authority",
+            bridge_resources.bar_assigned,bridge_resources.rom_assigned,bridge_resources.rom_enabled,
+            bridge_resources.unresolved,bridge_resources.hits,bridge_resources.incomplete?"incomplete":"bounded");
         sink(ctx,line);
         const auto& bridge=g_bridge_evidence[n];
         kos::sys::snprintf(line,sizeof line,

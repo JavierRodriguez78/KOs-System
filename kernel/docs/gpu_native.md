@@ -9,6 +9,19 @@ renderer when booted natively.** #55 (a first scene on the card) waits on
 that. See [the TU116 read-only identification plan (#307)](gpu-nvidia-tu116.md)
 for the current physical validation gate.
 
+## Conventional type-1 bridge BAR and ROM exclusions (#300)
+
+The read-only bridge inventory captures conventional BAR0/BAR1 and expansion
+ROM BAR (0x38) twice, separately from forwarding windows and bus numbers.
+No BAR sizing writes, ROM contents, new mappings or resource authority:
+even a stable programmed base with command/ROM decode off has unknown
+extent. A 64-bit BAR starting in BAR1, invalid/legacy encodings, unstable
+reads, incomplete bridge topology and uncovered non-type-0 headers cannot
+supply complete evidence. Same-page or base-within-declared-display-BAR
+hits deny root consistency. Other programmed resources remain unresolved,
+not absent. Protected gpuinfo reports aggregate counts only; PCIe VF
+resources and physical ownership still need separate validation.
+
 ## The machine
 
 | | |

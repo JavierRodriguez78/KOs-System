@@ -23,6 +23,9 @@ class BridgeProbe(Probe):
         assert re.search(r"PCI route=routed hops=1 BAR0-page=covered; not authority", report), report
         assert re.search(r"PCI route=routed hops=1 BAR0-page=covered; not authority\n"
                          r"gpuinfo: PCI DMA peers=shared-path functions=\d+ same-slot=\d+ same-bus=[1-9]\d* common-bridge=\d+ other-path=\d+ shared-master=\d+; ACS unverified; not isolation authority",report),report
+        # Full boot inventory includes the injected type-1 header; the
+        # fixture verifies that the new report is present without inferring extents.
+        assert re.search(r"gpuinfo: PCI type1 resources BARs=\d+ ROMs=\d+ ROM-enabled=\d+ unresolved=\d+ BAR-hit=\d+ state=bounded; extents unknown; not authority",report),report
         print("PCI bridge fixture: root unverified, subordinate BAR0 page covered, shared peer path, ACS unverified PASS", flush=True)
 
 if __name__ == "__main__":
