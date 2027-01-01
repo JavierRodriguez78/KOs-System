@@ -87,6 +87,7 @@ class Broker {
         Access access;
         uint32_t rounded, requested;
         bool mapped;
+        bool retirement_required;
     };
     Adapter& adapter_;
     Lease leases_[MaxLeases]{};
@@ -109,6 +110,27 @@ class Broker {
             if (l.state != State::Free && Same(l.owner, owner))
                 l.state = State::Quarantine;
     }
+    // Distinct owners may legitimately reuse a numerical IOVA in isolated
+    // domains; compare only translations of the same owner/incarnation.
+    // Use full rounded bus spans, not user-visible logical lengths.
+    bool ConflictingBus(const Lease& slot, bool span_valid) const {
+        for (const auto& l : leases_) {
+            if (&l == &slot || l.state == State::Free || !l.mapped ||
+                !Same(l.owner, slot.owner) || l.incarnation != slot.incarnation) continue;
+            // A successful Map with malformed extent cannot rule out aliasing.
+            if (!span_valid || l.bus.bytes != l.rounded ||
+                !ValidSpan(l.bus.base, l.rounded, ~uint64_t(0))) return true;
+            const auto a=slot.bus.base, b=l.bus.base;
+            if (a<=b ? b-a<slot.rounded : a-b<l.rounded) return true;
+        }
+        return false;
+    }
+    void RequireOwnerRetirement(Owner owner) {
+        QuarantineOwner(owner);
+        for (auto& l : leases_)
+            if (l.state != State::Free && Same(l.owner, owner))
+                l.retirement_required = true;
+    }
     bool ValidateOwner(Owner owner, const Domain& d) {
         bool valid = DomainReady(d);
         for (const auto& l : leases_) {
@@ -128,8 +150,10 @@ class Broker {
     Result Dispose(Lease& l) {
         // Revoke public/internal usability before any potentially failing operation.
         l.state = State::Quarantine;
-        // A broken adapter without a release token cannot safely free RAM.
-        if (!l.ram.token) return Result::Quarantined;
+        // Once the adapter has reported conflicting translations, removing
+        // either mapping individually cannot prove the other is unaffected.
+        // Wait for explicit retirement of the owner's entire domain.
+        if (l.retirement_required || !l.ram.token) return Result::Quarantined;
         if (l.mapped && !adapter_.Remove(l.owner, l.incarnation, l.ram, l.bus))
             return Result::Quarantined;
         adapter_.ScrubAndUnpin(l.owner, l.ram);
@@ -177,7 +201,7 @@ public:
         // A successful pin owns a backing lease even if the adapter reports
         // an invalid range. Only the adapter may release its own pin.
         *slot = {State::Pinned, owner, {++generation_}, d.incarnation, ram, {}, access,
-                 rounded, bytes, false};
+                 rounded, bytes, false, false};
         // The pin operation may fail to preserve the admitted context.
         // No translation is attempted unless it remains the same incarnation.
         if (!StillAuthorized(*slot)) {
@@ -198,7 +222,12 @@ public:
         }
         slot->bus = bus;
         slot->mapped = true;
-        if (bus.bytes != rounded || !ValidSpan(bus.base, rounded, d.bus_limit)) {
+        const bool span_valid = bus.bytes == rounded && ValidSpan(bus.base, rounded, d.bus_limit);
+        if (ConflictingBus(*slot, span_valid)) {
+            RequireOwnerRetirement(owner);
+            return Result::Quarantined;
+        }
+        if (!span_valid) {
             const auto disposed = Dispose(*slot);
             // Revalidate the other leases even when this returned range is bad.
             const bool valid = ValidateOwner(owner, adapter_.CheckDomain(owner));
@@ -246,9 +275,13 @@ public:
             if (l.state != State::Free && Same(l.owner, owner)) l.state = State::Quarantine;
         if (!adapter_.RetireDomain(owner)) return Result::Quarantined;
         Result result = Result::Ok;
-        for (auto& l : leases_)
-            if (l.state != State::Free && Same(l.owner, owner) && Dispose(l) != Result::Ok)
-                result = Result::Quarantined;
+        for (auto& l : leases_) {
+            if (l.state == State::Free || !Same(l.owner, owner)) continue;
+            // Retirement has proven quiescence across every incarnation.
+            // Remove still has to confirm invalidation of the original map.
+            l.retirement_required = false;
+            if (Dispose(l) != Result::Ok) result = Result::Quarantined;
+        }
         return result;
     }
     // Revoke leases, not unused platform domains; the platform reset must
