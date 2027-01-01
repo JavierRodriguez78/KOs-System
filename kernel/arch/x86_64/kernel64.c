@@ -85,6 +85,7 @@ void kos64_drivers_start(const char* cmdline);
 void kos64_session_start(const char* cmdline);
 void kos64_desktop_ready(void);
 void kos64_processes_session(void);
+void kos64_firmware_report(void);
 
 static int has_word(const char* s, const char* w) {
     const size_t n = strlen(w);
@@ -141,6 +142,7 @@ void kos64_after_vm(const char* cmdline) {
     kos64_puts("KOS64: command line \"");
     kos64_puts(cmdline);
     kos64_puts("\"\n");
+    kos64_firmware_report();   /* which firmware this run is evidence for (#390) */
 
     if (has_word(cmdline, "kos64.selftest=ud2")) {
         kos64_puts("KOS64: self-test: invalid opcode\n");
