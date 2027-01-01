@@ -1313,3 +1313,19 @@ declarations, not IDs.
 Even a consistent cohort is shared, not isolated: reservation evidence
 does not authorize DMA for it. No hardware configuration, native DMA,
 or proof of ACS/physical requester routing is added.
+
+
+### DMA bus-span exclusivity on admission (#301)
+
+The preparatory broker compares successful mappings within the same owner
+lifetime and domain incarnation using the whole rounded IOVA spans.
+An overlap or a malformed successful mapping beside older mappings makes
+the entire owner's translation suspect: no new handle, queue permit or
+synchronization may use those leases. Individual release cannot remove or
+scrub them until the adapter has positively retired the whole owner
+domain. Each original mapping must still prove removal/invalidation before
+unpinning; a failed retirement or removal retains the charge. Adjacent
+ranges and numeric IOVA reuse by genuinely isolated owners remain valid.
+This defense does not establish physical RAM exclusivity or validate real
+IOMMU page tables; those remain adapter obligations. Host simulator only,
+with no native DMA or bus mastering enabled.

@@ -17,7 +17,7 @@ struct Fake final : Adapter {
         alternate_owner=o.lifetime; alternate_incarnation=old+1;
     }
     bool fail_pin=false, fail_map=false, fail_remove=false, fail_sync=false, fail_retire=false;
-    uint64_t fail_retire_owner=0;
+    uint64_t fail_retire_owner=0, forced_bus=0;
     bool bad_physical=false, bad_bus=false, high_physical=false, high_bus=false;
     bool IsRetired(Owner o) const {
         for (unsigned i=0;i<nr;++i) if (retired[i]==o.lifetime) return true;
@@ -49,7 +49,7 @@ struct Fake final : Adapter {
         assert(incarnation && incarnation==CheckDomain(o).incarnation);
         if(fail_map)return false;
         ++maps; e.mapped=true; e.incarnation=incarnation;
-        e.bus={high_bus?0x100000000ull:bad_bus?0xfffff001ull:
+        e.bus={forced_bus?forced_bus:high_bus?0x100000000ull:bad_bus?0xfffff001ull:
             0x80000000ull+p.token*MaxBuffer,p.physical.bytes};
         out=e.bus;
         if(switch_on_map) Replace(o);
@@ -277,5 +277,71 @@ int main() {
         assert(broker.BusForKernel(a,h,span)==Result::Quarantined);
         assert(broker.RevokeOwner(a)==Result::Ok && !broker.TotalCharged());
     }
-    std::puts("native GPU DMA contract: bounds, isolation, quotas, revocation, incarnation and quarantine PASS");
+    // Two mappings in one translation context cannot occupy overlapping
+    // whole pages, even if neither logical payload reaches the overlap.
+    {
+        Fake f; Broker broker(f);
+        Handle adjacent{}, other{};
+        f.forced_bus=0x80000000;
+        assert(broker.Allocate(a,PageSize+1,rw,h)==Result::Ok);
+        f.forced_bus=0x80002000;
+        assert(broker.Allocate(a,1,rw,adjacent)==Result::Ok); // adjacent is valid
+        f.forced_bus=0x80001000;
+        assert(broker.Allocate(b,1,rw,other)==Result::Ok); // independent IOVA
+        assert(broker.Allocate(a,1,rw,k)==Result::Quarantined&&!k.value);
+        assert(f.maps==4 && !f.removes && !f.unpins);
+        assert(broker.Charged(a)==4*PageSize && broker.Charged(b)==PageSize);
+        assert(broker.BusForKernel(a,h,span)==Result::Quarantined&&!span.base);
+        assert(broker.Synchronize(a,adjacent,Sync::ForDevice,0,1)==Result::Quarantined);
+        assert(!f.syncs);
+        assert(broker.Release(a,h)==Result::Quarantined&&!f.removes&&!f.unpins);
+        assert(broker.Release(a,adjacent)==Result::Quarantined&&!f.removes&&!f.unpins);
+        assert(broker.Allocate(a,1,rw,k)==Result::Quarantined&&f.pins==4);
+        assert(broker.BusForKernel(b,other,span)==Result::Ok&&span.base==0x80001000);
+        f.fail_retire=true;
+        assert(broker.RevokeOwner(a)==Result::Quarantined&&!f.removes&&!f.unpins);
+        assert(broker.Release(a,h)==Result::Quarantined&&!f.removes);
+        f.fail_retire=false;f.fail_remove=true;
+        assert(broker.RevokeOwner(a)==Result::Quarantined&&f.removes==3&&!f.unpins);
+        assert(broker.Charged(a)==4*PageSize);
+        f.fail_remove=false;
+        assert(broker.RevokeOwner(a)==Result::Ok&&f.unpins==3&&!broker.Charged(a));
+        assert(broker.Allocate(a,1,rw,k)==Result::NoIsolation);
+        assert(broker.Release(b,other)==Result::Ok&&!broker.TotalCharged());
+    }
+    // Inclusive high address and exact duplicate, without wraparound.
+    {
+        Fake f; Broker broker(f);
+        f.domain.bus_limit=~uint64_t(0);
+        f.forced_bus=0xffffffffffffe000ull;
+        assert(broker.Allocate(a,1,rw,h)==Result::Ok);
+        f.forced_bus=0xfffffffffffff000ull;
+        assert(broker.Allocate(a,1,rw,k)==Result::Ok);
+        Handle denied{};
+        assert(broker.Allocate(a,1,rw,denied)==Result::Quarantined&&!denied.value&&!f.unpins);
+        assert(broker.RevokeAll()==Result::Ok&&f.unpins==3&&!broker.TotalCharged());
+    }
+    // A malformed successful map with older mappings is ambiguous, not
+    // safely removable on its own. A different owner remains usable.
+    {
+        Fake f; Broker broker(f);
+        assert(broker.Allocate(a,1,rw,h)==Result::Ok);
+        assert(broker.Allocate(b,1,rw,k)==Result::Ok);
+        f.bad_bus=true;
+        Handle denied{};
+        assert(broker.Allocate(a,1,rw,denied)==Result::Quarantined&&!denied.value);
+        assert(broker.Release(a,h)==Result::Quarantined&&!f.removes&&!f.unpins);
+        assert(broker.BusForKernel(b,k,span)==Result::Ok);
+        assert(broker.RevokeOwner(a)==Result::Ok&&f.unpins==2);
+        assert(broker.Release(b,k)==Result::Ok&&!broker.TotalCharged());
+    }
+    // Same address can be reused after a proven normal removal.
+    {
+        Fake f; Broker broker(f);f.forced_bus=0x80000000;
+        assert(broker.Allocate(a,1,rw,h)==Result::Ok);
+        assert(broker.Release(a,h)==Result::Ok);
+        assert(broker.Allocate(a,1,rw,k)==Result::Ok&&h.value!=k.value);
+        assert(broker.Release(a,k)==Result::Ok);
+    }
+    std::puts("native GPU DMA contract: bounds, isolation, quotas, revocation, incarnation, bus exclusivity and quarantine PASS");
 }

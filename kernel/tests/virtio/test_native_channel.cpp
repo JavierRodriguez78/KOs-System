@@ -23,7 +23,7 @@ struct Lab final : dma::Adapter, nq::Authority, nq::Backend {
     dma::Broker broker{*this};
     unsigned allocated=0;
     bool closed[3]{},isolated=true,complete=false,lost=false,stop=false;
-    uint64_t serial=0, retained_incarnation=0;
+    uint64_t serial=0, retained_incarnation=0, forced_bus=0;
     uint64_t incarnations[3]{0,1,1};
     nq::Retained permit{};
     dma::Owner retained_owner{};
@@ -48,7 +48,7 @@ struct Lab final : dma::Adapter, nq::Authority, nq::Backend {
     bool Map(dma::Owner o,uint64_t incarnation,const dma::PinnedRam& p,dma::Access a,dma::BusSpan& out) override {
         auto& b=Pin(o,p);assert(incarnation==CheckDomain(o).incarnation && incarnation);
         b.access=a;b.mapped=true;b.incarnation=incarnation;
-        out={0x80000000ull+p.token*dma::PageSize,p.physical.bytes};return true;
+        out={forced_bus?forced_bus:0x80000000ull+p.token*dma::PageSize,p.physical.bytes};return true;
     }
     bool Synchronize(dma::Owner o,uint64_t incarnation,const dma::PinnedRam& p,dma::Access,dma::Sync dir,
                      uint32_t off,uint32_t n) override {
@@ -255,4 +255,28 @@ int main(){
         assert(!lab.broker.TotalCharged());
     }
     std::puts("PASS stale queued and running domain incarnations denied; old pins retained until stop");
+    for(unsigned running=0;running<2;++running) {
+        Lab lab;nq::Queue q(lab,lab);
+        auto src=lab.Allocate(a,100,dma::Access::DeviceRead),dst=lab.Allocate(a,100,dma::Access::DeviceWrite);
+        nq::Fence f{};nq::State state{};dma::BusSpan span{};dma::Handle denied{};
+        assert(q.Enqueue(a,Copy(src,dst),0,100,f)==nq::Result::Ok);
+        if(running)assert(q.Tick(1)==nq::Result::Ok&&q.Inspect(a,f)==nq::State::Running);
+        // Adapter reports the already mapped destination address for a new
+        // lease. Never publish it or let a cached queue permit stay valid.
+        assert(lab.broker.BusForKernel(a,dst,span)==dma::Result::Ok);
+        lab.forced_bus=span.base;
+        assert(lab.broker.Allocate(a,1,dma::Access::DeviceWrite,denied)==dma::Result::Quarantined&&!denied.value);
+        assert(lab.broker.TotalCharged()==3*dma::PageSize);
+        assert(lab.broker.Release(a,src)==dma::Result::Quarantined&&!lab.unpins);
+        assert(q.Tick(2)==nq::Result::Ok);
+        if(running) {
+            assert(q.Inspect(a,f)==nq::State::Aborting);
+            assert(lab.broker.RevokeOwner(a)==dma::Result::Quarantined&&!lab.unpins);
+            lab.stop=true;assert(q.Tick(3)==nq::Result::Ok);
+        }
+        assert(q.Take(a,f,state)==nq::Result::Ok&&state==nq::State::Failed);
+        assert(!lab.active.value&&!lab.writes&&!lab.permit.token&&!lab.unpins);
+        assert(lab.broker.RevokeOwner(a)==dma::Result::Ok&&lab.unpins==3&&!lab.broker.TotalCharged());
+    }
+    std::puts("PASS overlapping bus spans revoke queued/running permits; complete owner retirement required");
 }
