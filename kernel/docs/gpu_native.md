@@ -1289,3 +1289,21 @@ comparison is only firmware evidence: neither same nor different units
 prove PCIe ACS, effective requester routing, a DMA isolation group or
 authorization to pin, map, submit or enable bus mastering. No additional PCI
 configuration access or physical DMA is performed.
+
+### AMD IVRS alias cohort cross-check (#301)
+
+Each incoming alias declaration is checked in both directions against the
+same validated segment-zero IVRS snapshot. For a direct shared requester
+we re-resolve every source ID (including every ID in an alias range);
+its source must have a unique direct alias declaration to the destination
+in the same IVHD unit. A source that is itself a destination, an
+unassigned destination, conflicting or cross-unit routing, or ambiguous
+source matching refuses the evidence. Querying the source also checks its
+destination's complete cohort. A maximum of 16 source IDs bounds the
+additional lookups; larger cohorts are incomplete, never sampled.
+This checks declarations only, not whether the source functions exist in
+the PCI inventory. The existing aliases-in count remains a count of
+declarations, not IDs.
+Even a consistent cohort is shared, not isolated: reservation evidence
+does not authorize DMA for it. No hardware configuration, native DMA,
+or proof of ACS/physical requester routing is added.

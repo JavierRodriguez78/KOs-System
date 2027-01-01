@@ -60,6 +60,45 @@ inline void Run() {
     assert(r.state==AmdRequesterState::Alias);
     r=inspect({Unit(0x10,0x10,0,0xfed80000,{select,Entry(0x42,rid-1,rid)})},topology);
     assert(r.state==AmdRequesterState::Explicit && r.incoming_aliases==1);
+    // Incoming aliases must be valid in both directions. Counts remain
+    // declaration counts, not source-ID counts or isolation evidence.
+    const auto remote=Unit(0x10,0x20,0,0xfed90000,{Entry(0x42,rid-1,rid)});
+    assert(inspect({u,remote},topology).state==AmdRequesterState::Ambiguous);
+    assert(inspect({remote},topology).state==AmdRequesterState::Incomplete);
+    const auto conflicting=Unit(0x10,0x20,0,0xfed90000,{other});
+    assert(inspect({Unit(0x10,0x10,0,0xfed80000,{select,Entry(0x42,rid-1,rid)}),
+                    conflicting},topology).state==AmdRequesterState::Ambiguous);
+    assert(inspect({Unit(0x10,0x10,0,0xfed80000,
+                    {select,Entry(0x42,rid-1,rid),Entry(0x42,rid-2,rid-1)})},
+                    topology).state==AmdRequesterState::Incomplete);
+    assert(inspect({Unit(0x10,0x10,0,0xfed80000,
+                    {select,Entry(0x43,0x100,rid),Entry(4,0x10f)})},
+                    topology).incoming_aliases==1);
+    assert(inspect({Unit(0x10,0x10,0,0xfed80000,
+                    {select,Entry(0x43,0x100,rid),Entry(4,0x110)})},
+                    topology).state==AmdRequesterState::Incomplete);
+    assert(inspect({Unit(0x10,0x10,0,0xfed80000,
+                    {select,Entry(0x43,0xfff0,rid),Entry(4,0xffff)})},
+                    topology).incoming_aliases==1);
+    // A partially overlapping range also makes the source ambiguous.
+    assert(inspect({Unit(0x10,0x10,0,0xfed80000,
+                    {select,Entry(0x43,0x100,rid),Entry(4,0x107),
+                     Entry(0x43,0x104,rid),Entry(4,0x10b)})},
+                    topology).state==AmdRequesterState::Ambiguous);
+    assert(inspect({Unit(0x10,0x10,0,0xfed80000,
+                    {Entry(0x42,rid,alias),Entry(0x42,alias,rid)})},
+                    topology).state==AmdRequesterState::Incomplete);
+    r=inspect({Unit(0x10,0x10,0,0xfed80000,
+                    {all,Entry(0x42,rid-1,rid)})},topology);
+    assert(r.state==AmdRequesterState::All && r.incoming_aliases==1);
+    // Query a source whose destination also has a contradictory source.
+    assert(inspect({Unit(0x10,0x10,0,0xfed80000,{Entry(0x42,rid,alias),Entry(2,alias)}),
+                    Unit(0x10,0x20,0,0xfed90000,{Entry(0x42,rid-1,alias)})},
+                    topology).state==AmdRequesterState::Ambiguous);
+    assert(inspect({Unit(0x10,0x10,0,0xfed80000,
+                    {Entry(0x42,rid,alias),Entry(2,alias),
+                     Entry(0x43,0x100,alias),Entry(4,0x10f)})},
+                    topology).state==AmdRequesterState::Incomplete);
     assert(inspect({Unit(0x10,0x10,0,0xfed80000,{Entry(0x42,rid,alias)}),
                     Unit(0x10,0x20,0,0xfed90000,{Entry(2,alias)})},topology).state==AmdRequesterState::Ambiguous);
     assert(inspect({Unit(0x10,0x10,0,0xfed80000,{Entry(0x42,rid,alias),Entry(0x42,alias,0x130),Entry(2,0x130)})},topology).state==AmdRequesterState::Incomplete);
@@ -81,6 +120,6 @@ inline void Run() {
     snap.bytes[9]^=1;assert(AmdRequester(result,snap,topology,d).state==AmdRequesterState::Incomplete);
     result.dmar=true;assert(AmdRequester(result,snap,topology,d).state==AmdRequesterState::Unsupported);
     result.state=State::Incomplete;assert(AmdRequester(result,snap,topology,d).state==AmdRequesterState::Unavailable);
-    std::puts("AMD IVRS requester: select, range, alias, shared IDs, IVMD, ambiguous/incomplete evidence PASS");
+    std::puts("AMD IVRS requester: select, range, alias, bounded incoming cohorts, shared IDs, IVMD, ambiguous/incomplete evidence PASS");
 }
 }
