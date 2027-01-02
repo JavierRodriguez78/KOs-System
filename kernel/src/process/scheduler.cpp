@@ -1579,6 +1579,25 @@ bool Scheduler::CanAdminReadFiles() {
     return granted;
 }
 
+bool Scheduler::GetCertGrant(uint8_t& grant, char (&name)[20]) {
+    const auto flags = Lock();
+    const auto* task = GetCurrentTask();
+    bool found = false;
+    if (task && user_context(task)) {
+        for (const auto& item : user_completions) {
+            if (item.child != task->task_id) continue;
+            if (!item.cancelled && !item.faulted && item.context.uid == 0 && item.context.cert_grant) {
+                grant = item.context.cert_grant;
+                for (uint32_t i = 0; i < sizeof name; ++i) name[i] = item.context.cert_name[i];
+                found = true;
+            }
+            break;
+        }
+    }
+    Unlock(flags);
+    return found;
+}
+
 bool Scheduler::IsCurrentWebRenderer() {
     const auto flags = Lock();
     const auto* task = GetCurrentTask();

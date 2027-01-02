@@ -37,6 +37,8 @@
 #ifdef KOS_RING3_KCC_TEST
 #include <lib/serial.hpp>
 #endif
+#include <lib/cert_store_syscall.hpp>
+#include <kos/cert_store.h>
 #include <lib/string.hpp>
 #include <memory/pmm.hpp>
 #include <memory/heap.hpp>
@@ -439,6 +441,43 @@ extern "C" void sys_listdir_ex(const int8_t* path, uint32_t flags) {
     g_list_flags = 0;
 }
 
+// What `webserver` may do in the certificate store (#620): parsed from the
+// command line the administrator typed, the same way the program reads it
+static void webserver_cert_grant(int32_t argc, const char* const* argv,
+                                 kos::process::UserProcessContext& context) {
+    using C = kos::process::UserProcessContext;
+    auto is = [&](int32_t i, const char* word) {
+        return i < argc && kos::lib::String::strcmp(argv[i], word) == 0;
+    };
+    auto take = [&](const char* name, uint8_t grant) {
+        uint32_t n = 0;
+        while (name[n] && n < sizeof(context.cert_name) - 1) { context.cert_name[n] = char(name[n]); ++n; }
+        if (name[n]) return;
+        context.cert_name[n] = 0;
+        if (!kos_cert_name_ok(context.cert_name)) { context.cert_name[0] = 0; return; }
+        context.cert_grant = grant;
+    };
+    if (is(1, "cert")) {
+        if (is(2, "import") && argc == 6) take(argv[3], C::CertImport);
+        else if (is(2, "remove") && argc == 4) take(argv[3], C::CertRemove);
+        else if (is(2, "list") && argc == 3) context.cert_grant = C::CertList;
+        return;
+    }
+    if (!is(1, "serve")) return;
+    bool https = false;
+    const char* name = "server";
+    for (int32_t i = 2; i < argc; ++i) {
+        if (is(i, "--https")) https = true;
+        else if (is(i, "--cert") && i + 1 < argc) name = argv[++i];
+    }
+    if (https) take(name, C::CertLoad);
+}
+
+// The certificate store (#620) is the kernel's alone, as /etc/users.cfg is
+static bool cert_store_path(const int8_t* abs) {
+    return kos::lib::IsCertStorePath(reinterpret_cast<const char*>(abs));
+}
+
 // Read a file into buffer; returns bytes read or -1
 extern "C" int32_t sys_readfile(const int8_t* path, uint8_t* outBuf, uint32_t maxLen) {
     if (!kos::fs::g_fs_ptr || !outBuf || maxLen == 0) return -1;
@@ -447,6 +486,7 @@ extern "C" int32_t sys_readfile(const int8_t* path, uint8_t* outBuf, uint32_t ma
     const int8_t* cwd = table()->cwd ? table()->cwd : (const int8_t*)"/";
     const int8_t* in = (path && path[0]) ? path : (const int8_t*)"/";
     if (!normalize_abs_path(in, cwd, absBuf, (int)sizeof(absBuf))) return kos::sys::kPathTooLong;
+    if (cert_store_path(absBuf)) return -1;
     return kos::fs::g_fs_ptr->ReadFile(absBuf, outBuf, maxLen);
 }
 
@@ -456,6 +496,7 @@ extern "C" int32_t sys_readfile_at(const int8_t* path, uint32_t offset, uint8_t*
     int8_t absBuf[160];
     const int8_t* cwd = table()->cwd ? table()->cwd : (const int8_t*)"/";
     if (!normalize_abs_path(path, cwd, absBuf, (int)sizeof(absBuf))) return -1;
+    if (cert_store_path(absBuf)) return -1;
     return kos::fs::g_fs_ptr->ReadAt(absBuf, offset, buf, len, size);
 }
 
@@ -505,6 +546,7 @@ extern "C" int32_t sys_mkdir(const int8_t* path, int32_t parents) {
         const int8_t* cwd = table()->cwd ? table()->cwd : (const int8_t*)"/";
         const int8_t* in = path && path[0] ? path : (const int8_t*)"/";
         if (!normalize_abs_path(in, cwd, absBuf, (int)sizeof(absBuf))) return kos::sys::kPathTooLong;
+        if (cert_store_path(absBuf)) return -2;
     return kos::fs::g_fs_ptr->Mkdir(absBuf, parents);
     }
     TTY::Write((const int8_t*)"mkdir: no filesystem mounted\n");
@@ -533,6 +575,7 @@ extern "C" int32_t sys_rename(const int8_t* src, const int8_t* dst) {
     if (!normalize_abs_path(src, cwd, absSrc, (int)sizeof(absSrc))) return kos::sys::kPathTooLong;
     if (!normalize_abs_path(dst, cwd, absDst, (int)sizeof(absDst))) return kos::sys::kPathTooLong;
     if (kos::sys::IsProtectedPath(absSrc) || kos::sys::IsProtectedPath(absDst)) return -2;
+    if (cert_store_path(absSrc) || cert_store_path(absDst)) return -2;
     return kos::fs::g_fs_ptr->Rename(absSrc, absDst);
 }
 
@@ -594,6 +637,7 @@ extern "C" int32_t sys_enumdir(const int8_t* path, int32_t (*callback)(const voi
     const int8_t* cwd = table()->cwd ? table()->cwd : (const int8_t*)"/";
     const int8_t* use = path && path[0] ? path : cwd;
     if (!normalize_abs_path(use, cwd, absBuf, (int)sizeof(absBuf))) return -1;
+    if (cert_store_path(absBuf)) return -1;
     
     EnumdirCallbackData cbData = { callback, userdata };
     return kos::fs::g_fs_ptr->EnumDir(absBuf, enumdir_adapter, &cbData);
@@ -694,7 +738,7 @@ extern "C" int32_t sys_writefile(const int8_t* path, const uint8_t* data, uint32
     int8_t absBuf[160];
     const int8_t* cwd = table()->cwd ? table()->cwd : (const int8_t*)"/";
     if (!normalize_abs_path(path, cwd, absBuf, (int)sizeof(absBuf))) return -1;
-    if (kos::sys::IsProtectedPath(absBuf)) return -2;
+    if (kos::sys::IsProtectedPath(absBuf) || cert_store_path(absBuf)) return -2;
     return kos::fs::g_fs_ptr->WriteFileMode(absBuf,data,len,append != 0);
 }
 
@@ -703,7 +747,7 @@ extern "C" int32_t sys_remove(const int8_t* path) {
     int8_t absBuf[160];
     const int8_t* cwd = table()->cwd ? table()->cwd : (const int8_t*)"/";
     if (!normalize_abs_path(path, cwd, absBuf, (int)sizeof(absBuf))) return kos::sys::kPathTooLong;
-    if (kos::sys::IsProtectedPath(absBuf)) return -2;
+    if (kos::sys::IsProtectedPath(absBuf) || cert_store_path(absBuf)) return -2;
     const int32_t r = kos::fs::g_fs_ptr->Remove(absBuf);
     return r == -2 ? -3 : r;
 }
@@ -1321,7 +1365,7 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
         system_bin->capability == kos::lib::system_bin::Capability::TcpServer;
     const bool webserver_serving = webserver && foreground && !out && !capacity && argc >= 2 &&
         (kos::lib::String::strcmp(argv[1], "listen") == 0 || kos::lib::String::strcmp(argv[1], "selftest") == 0 ||
-         kos::lib::String::strcmp(argv[1], "serve") == 0);
+         kos::lib::String::strcmp(argv[1], "serve") == 0 || kos::lib::String::strcmp(argv[1], "cert") == 0);
     // The offline browser uses the ordinary per-process graphics ABI.
     // Its manifest grants no file, network, terminal input or other role.
     const bool browser = system_bin && system_bin->image == kos::lib::system_bin::Image::Browser;
@@ -1685,6 +1729,12 @@ static int32_t run_isolated_program(bool build, bool direct, int32_t argc, const
     if (webserver && !kos::kernel::LegacyExecutionEnabled())
         context.tcp_fixture_peer = kos::process::UserProcessContext::TcpWebServer;
 #endif
+    // The certificate store (#620, kos/cert_store.h): root, typing the
+    // command in the foreground, gets exactly the store operation the
+    // command names, for that one name. The program decides nothing here.
+    if (webserver && foreground && !out && !capacity && user->uid == 0 &&
+        !kos::kernel::LegacyExecutionEnabled())
+        webserver_cert_grant(argc, argv, context);
 #ifndef KOS_BUILD_APPS
     if (trace_host && context.terminal >= 0 && !(out && capacity) && (destination_ip >> 24) > 0 &&
         (destination_ip >> 24) < 224) {

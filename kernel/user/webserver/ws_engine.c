@@ -257,6 +257,27 @@ int32_t ws_engine_start(ws_engine* e) {
     return WS_OK;
 }
 
+int32_t ws_engine_reload_credentials(ws_engine* e) {
+    if (!e) return WS_E_INVALID;
+    if (e->state != WS_STATE_RUNNING || !e->config.https_enabled || e->credentials == WS_NO_HANDLE)
+        return WS_E_STATE;
+    const ws_config* c = &e->config;
+    const ws_platform* p = &e->platform;
+    ws_handle h = WS_NO_HANDLE;
+    int32_t r = p->tls->open_credentials(p->ctx, c->certificate,
+                                         (uint32_t)ws_e_len(c->certificate, sizeof c->certificate), &h);
+    r = ws_checked(r, h);
+    if (r) {
+        ws_event(e, WS_LOG_WARN, r, "new certificate refused; the old one stays");
+        return r;
+    }
+    const ws_handle old = e->credentials;
+    e->credentials = h;
+    r = p->tls->close(p->ctx, old);
+    ws_event(e, WS_LOG_INFO, WS_OK, "certificate reloaded");
+    return r > 0 ? WS_E_ADAPTER : r;
+}
+
 int32_t ws_engine_stop(ws_engine* e) {
     if (!e) return WS_E_INVALID;
     if (e->state == WS_STATE_STOPPED) return WS_OK;

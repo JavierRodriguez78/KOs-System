@@ -10,8 +10,10 @@ webserver serve [ROOT] [loopback|lan|all] [PORT] [--https [--cert NAME]] [--stop
 ```
 
 - **PORT** defaults to 8443 with `--https`.
-- **NAME** defaults to `server`. Until the protected store (#620), the
-  credentials are laboratory files (see [Credentials](#credentials)).
+- **NAME** defaults to `server`: a credential of the protected certificate
+  store, which root fills with `webserver cert import`
+  ([webserver-certstore](webserver-certstore.md), #620). So HTTPS is
+  root's.
 - **One protocol per run.** The kernel has a single server listener
   (`tcp_ipv4.cpp`, one LAN port in the packet filter), so a run serves HTTP
   or HTTPS, not both at once. The engine and `ws_server` already take turns
@@ -98,21 +100,20 @@ tests.
 
 ## Credentials
 
-`--cert NAME` reads `NAME.crt` and `NAME.key` from the caller's own
-`/home/users/<uid>/tls-lab/`:
-
-- **The chain** (`NAME.crt`), PEM or DER: the leaf first, each certificate
-  issued by the next.
-- **The key** (`NAME.key`), PEM or DER, unencrypted.
-
-The adapter parses both and checks them before anything listens:
+`--cert NAME` takes NAME from the protected certificate store
+([webserver-certstore](webserver-certstore.md)). Only the kernel reads the
+store, and only for this program, when root typed this command. The adapter
+checks the credential before anything listens:
 
 | refused when | message |
 | --- | --- |
-| no such files | no such certificate or key |
+| the store has no such name | no such certificate in the store |
+| not root, or legacy execution mode | the certificate store is for root, typing the command in a terminal |
 | the chain does not parse | the certificate chain does not parse |
 | the leaf is a CA, lacks digitalSignature, or its EKU excludes serverAuth | the certificate is not for a TLS server |
+| the leaf names no host in subjectAltName | the certificate names no host |
 | a certificate is not issued by the next one | the chain is not in order |
+| with trusted UTC: expired, or not yet valid | a certificate of the chain has expired |
 | the key does not parse or is encrypted | the private key does not parse (or is encrypted) |
 | RSA under 2048 bits, a curve TLS 1.3 cannot use | the key type or size is not accepted |
 | the key is not the leaf's | the private key does not match the certificate |
@@ -123,24 +124,15 @@ listener opens. HTTP does not start in its place.
 
 Where the key bytes go:
 
-- the adapter wipes the file buffers once they are parsed;
+- the program's buffer and the adapter's buffers are wiped once the key is
+  parsed;
 - the key then lives only in its PSA slot in the TLS heap, freed with the
-  credentials at stop;
+  credentials;
 - it is never printed, never in argv, never in a response.
 
-The folder cannot be published: `webserver serve` refuses `tls-lab` or
-anything inside it as the content root. The static module would not serve
-`.crt` or `.key` anyway.
-
-**This is a laboratory source, and the server says so when it starts.**
-
-- The files are ordinary VFAT files. The kernel lets only their owner's
-  programs open them (`Allowed` in `user_file_io.cpp`), but that is not a
-  protected store: anything that reads the disk reads them.
-- The store with explicit authorization, atomic replacement, expiry checks
-  and key isolation is #620. It replaces this source.
-- Neither source is in the distributed image: the credentials are made by
-  the administrator (or by the tests, ephemeral).
+A certificate replaced in the store while the server runs is taken for new
+connections; a replacement that fails the checks leaves the current one
+([webserver-certstore](webserver-certstore.md#serving-and-reload)).
 
 ## What a client sees
 
@@ -198,8 +190,9 @@ webserver: released TLS: 0 sessions, 0 credentials still open
 - **`tools/webserver_tls_qemu_test.py`** (target `webserver-tls-test`; CI:
   lan-console). It runs in QEMU with 1 and 4 vCPU. The credentials are
   ephemeral, made by OpenSSL for `kos.test` and 127.0.0.1. It checks:
-  - refusals at start: missing, mismatched and malformed credentials, and
-    publishing the key folder;
+  - the credential imported into the store, and a name the store does not
+    have refused at start (the store's own cases are in
+    `webserver_certstore_qemu_test.py`);
   - Python, OpenSSL and curl verify TLS 1.3, and every file matches a
     reference server;
   - three 512 KiB downloads at once;

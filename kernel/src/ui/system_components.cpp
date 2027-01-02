@@ -7,6 +7,7 @@
 #include <ui/file_browser_names.hpp>
 #include <services/user_home_path.hpp>
 #include <services/user_service.hpp>
+#include <lib/cert_store_syscall.hpp>
 #include <lib/sysapi.hpp>
 #include <memory/heap.hpp>
 #ifdef KOS_VFAT_READ_TEST
@@ -1648,6 +1649,10 @@ bool FileBrowserComponent::EnumDirCallback(const kos::fs::DirEntryV2* entry, voi
     auto& self = *static_cast<FileBrowserComponent*>(userdata);
     if (!entry || (entry->attr & 8u) || fbname::Equal(entry->name, ".") ||
         fbname::Equal(entry->name, "..")) return true;
+    // The certificate store (#620) is not shown, so nothing here reaches it
+    char path[sizeof(self.current_path_)];
+    if (!fbname::Join(self.current_path_, reinterpret_cast<const char*>(entry->name), path, sizeof(path)) ||
+        kos::lib::IsCertStorePath(path)) return true;
     if (self.entry_count_ == kMaxEntries) { self.has_more_ = true; return false; }
     self.entries_[self.entry_count_++] = *entry;
     return true;
@@ -1795,6 +1800,7 @@ void FileBrowserComponent::OpenEntry(uint32_t index) {
         status_ = shell && shell->QueueCommand(bundled) ? "Opening program" : "Could not open the terminal";
     } else if (kos::ui::ide::IsEditableFile(entry.name)) {
         if (!kos::ui::ide::CanOpenPath(path)) { status_ = "Path too long for IDE"; return; }
+        if (kos::lib::IsCertStorePath(path)) { status_ = "Protected file"; return; }
         uint8_t byte = 0;
         if (!fs || fs->ReadFile(path, &byte, 1) < 0) { status_ = "File no longer available"; return; }
         kos::ui::ide::Open(path);
@@ -1814,7 +1820,8 @@ void FileBrowserComponent::RefreshEntries() {
     if (fs && !entries_)
         entries_ = static_cast<kos::fs::DirEntryV2*>(
             kos::memory::Heap::Alloc(sizeof(kos::fs::DirEntryV2) * kMaxEntries));
-    list_error_ = fs && (!entries_ || fs->EnumDirV2(current_path_, EnumDirCallback, this) < 0);
+    list_error_ = fs && (!entries_ || kos::lib::IsCertStorePath(current_path_) ||
+                         fs->EnumDirV2(current_path_, EnumDirCallback, this) < 0);
     if (list_error_) entry_count_ = 0;
     needs_refresh_ = false;
     if (reveal_[0]) {

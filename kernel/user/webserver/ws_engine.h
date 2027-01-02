@@ -170,6 +170,14 @@ int32_t ws_engine_load_text(ws_engine* e, const char* text, size_t length, ws_di
 /* Opens the root, credentials and enabled listeners. All or nothing. */
 int32_t ws_engine_start(ws_engine* e);
 
+/* Opens the configured certificate again while RUNNING with HTTPS (#620:
+ * the store's record was replaced). On success new connections use the new
+ * credentials and the old handle is closed (the adapter keeps them for the
+ * sessions still using them). On failure nothing changes: the old
+ * credentials stay in use and the failure is returned. WS_E_STATE when the
+ * engine is not running HTTPS. */
+int32_t ws_engine_reload_credentials(ws_engine* e);
+
 /* Closes every listener and handle and returns to STOPPED. Stopping a
  * stopped engine is WS_OK. Returns the first close failure, if any, but
  * always ends STOPPED with nothing held. */

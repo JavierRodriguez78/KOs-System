@@ -36,6 +36,7 @@
 #include <net/nic.hpp>
 #include <memory/uaccess.hpp>
 #include <lib/user_file_io.hpp>
+#include <lib/cert_store_syscall.hpp>
 #include <lib/user_media.hpp>
 #include <kos/graphics_control.h>
 #include <ui/cursor.hpp>
@@ -268,6 +269,9 @@ uint32_t DispatchUserSyscall(uint32_t esp) {
             }
             case KOS_SC_BUILD_PUBLISH:
                 result = kos::lib::PublishUserBuild(frame.ebx, frame.ecx, frame.edx);
+                break;
+            case KOS_SC_CERT_STORE:
+                result = kos::lib::DispatchCertStore(frame.ebx, frame.ecx, frame.edx);
                 break;
             case KOS_SC_FILE_OPEN: case KOS_SC_FILE_READ: case KOS_SC_FILE_WRITE:
             case KOS_SC_FILE_READ_AT:

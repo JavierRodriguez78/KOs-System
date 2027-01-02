@@ -9,6 +9,7 @@
 // the folder of the source, so they can read the keyboard and print.
 
 #include <ui/ide_component.hpp>
+#include <lib/cert_store_syscall.hpp>
 #include <ui/kcc_project.hpp>
 #include <ui/kcc_scaffold.hpp>
 #include <kos/context_menu.h>
@@ -691,6 +692,8 @@ void load_project(const char* path) {
 
 void load_path(const char* path) {
     if (slen(path) >= sizeof(g_path)) { say("File path is too long", kErrText); return; }
+    // The certificate store (#620) is the kernel's alone
+    if (kos::lib::IsCertStorePath(path)) { say("Protected file", kErrText); return; }
     if (kcc_project::IsManifestPath(path)) { load_project(path); return; }
     g_project.path[0] = 0;
     ++g_project_session;

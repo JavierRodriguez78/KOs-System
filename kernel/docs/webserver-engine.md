@@ -358,6 +358,12 @@ one.
   complete response the server sends close_notify (at most 1 s), then
   closes; after a cut it does not. Counters: handshakes completed,
   connections without TLS. Details in [webserver-tls](webserver-tls.md).
+- **Certificate reload (#620).** `ws_engine_reload_credentials` opens the
+  configured certificate again while running. On success new connections
+  use it and the old handle is closed (the adapter keeps it for the
+  sessions still on it); on failure nothing changes. The web server calls
+  it when the store's record is replaced
+  ([webserver-certstore](webserver-certstore.md)).
 
 ### The KOs side
 

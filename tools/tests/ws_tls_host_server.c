@@ -174,6 +174,23 @@ static void on_done(void* ctx, const ws_conn_result* r) {
 }
 
 static void on_signal(int s) { (void)s; stop_flag = 1; }
+static volatile sig_atomic_t reload_flag;
+static void on_reload(int s) { (void)s; reload_flag = 1; }
+
+/* The certificates' clock: WS_TLS_UNTRUSTED (no trusted time: dates not
+ * checked), WS_TLS_NOW=SECONDS (a fixed time), else the host's */
+static int32_t h_utc(void* ctx, int64_t* out) {
+    (void)ctx;
+    if (getenv("WS_TLS_UNTRUSTED")) return WS_E_ADAPTER;
+    const char* now = getenv("WS_TLS_NOW");
+    *out = now ? (int64_t)strtoll(now, 0, 10) : (int64_t)time(0);
+    return WS_OK;
+}
+static void print_info(const char* what) {
+    const ws_kos_tls_info* i = ws_kos_tls_last_info();
+    printf("%s names=%s until=%s trusted=%u\n", what, i->names, i->not_after_date, i->time_trusted);
+    fflush(stdout);
+}
 
 static ws_engine engine;
 static ws_static_state static_state;
@@ -190,11 +207,12 @@ int main(int argc, char** argv) {
     signal(SIGTERM, on_signal);
     signal(SIGINT, on_signal);
     signal(SIGPIPE, SIG_IGN);
+    signal(SIGUSR1, on_reload);
     static const ws_net_ops net = { n_listen, n_accept, n_recv, n_send, n_close };
     static const ws_fs_ops fs = { f_open_root, f_open, f_size, f_read, f_close };
     static const ws_clock_ops clock_ops = { c_mono, c_utc };
     static const ws_entropy_ops entropy = { e_fill };
-    const ws_kos_tls_source source = { load, 0 };
+    const ws_kos_tls_source source = { load, h_utc, 0 };
     ws_kos_tls_setup(&net, 0, &source);
     const ws_platform p = { WS_PLATFORM_ABI, 0, &net, &fs, &clock_ops, &entropy, &ws_kos_tls_ops, 0,
                             stop_req, arena, sizeof arena };
@@ -217,11 +235,23 @@ int main(int argc, char** argv) {
     }
     r = ws_server_start(&server, &engine, on_done, 0);
     if (r != WS_OK) { printf("REFUSED server %s\n", ws_result_name(r)); return 2; }
+    print_info("INFO");
     printf("READY %u\n", port);
     fflush(stdout);
     server.accept_limit = stop_after;
     while (ws_server_running(&server)) {
         if (stop_after && server.stats.accepted >= stop_after && !server.stats.open) break;
+        /* the credentials were replaced (#620): new connections get the new ones */
+        if (reload_flag) {
+            reload_flag = 0;
+            const int32_t rr = ws_engine_reload_credentials(&engine);
+            if (rr == WS_OK) print_info("RELOAD OK");
+            else {
+                printf("RELOAD REFUSED %s; credentials=%u\n", ws_kos_tls_reason_text(ws_kos_tls_reason()),
+                       ws_kos_tls_credentials_open());
+                fflush(stdout);
+            }
+        }
         if (!ws_server_poll(&server)) usleep(1000);
     }
     const ws_server_stats st = server.stats;

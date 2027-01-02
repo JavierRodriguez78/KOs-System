@@ -163,6 +163,9 @@
    The i386 kernel answers E_OPERATION. */
 #define KOS_SC_CHDIR             117
 #define KOS_SC_EXEC              118
+/* The protected TLS certificate store (#620): /bin/webserver.uelf only,
+   for what its trusted launch authorized. kos/cert_store.h */
+#define KOS_SC_CERT_STORE        119
 #define KOS_SC_IDENTITY_NAME      32
 #define KOS_SC_IDENTITY_SIZE      44
 
