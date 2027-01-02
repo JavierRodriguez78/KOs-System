@@ -1,5 +1,7 @@
-/* Host test of the connection service (#618, ws_server.c): the real engine,
- * parser, router and static handler, with fake sockets and files. Clients
+/* Host test of the connection service (#618, #619; ws_server.c): the real
+ * engine, parser, router and static handler, with fake sockets, files and
+ * TLS sessions (the handshake scripted: steps, refusal, stall; application
+ * bytes pass through unchanged, so responses compare with the files). Clients
  * are scripted: how their request arrives (in pieces, late, never), how
  * fast they take the response (all, a few bytes, nothing), whether they
  * leave or reset. Every response is checked byte for byte against the
@@ -37,6 +39,9 @@ typedef struct client {
     int reset_after;                /* > 0: the send after this many bytes fails */
     uint8_t* out;
     uint32_t out_len;
+    /* HTTPS (#619): arrives on the HTTPS listener; its handshake needs
+     * hs_need calls, or fails, or never ends */
+    int secure, hs_need, hs_calls, hs_fail, hs_stall, handshaken, session_open, notify;
 } client;
 
 typedef struct fake {
@@ -44,9 +49,11 @@ typedef struct fake {
     int stop;
     client c[CLIENTS];
     int queue[CLIENTS], queued;     /* clients waiting for accept, in order */
-    int listener_open, root_open, files_open, peak_files;
+    int listener_open, root_open, files_open, peak_files;   /* listener_open: 1 HTTP, 2 HTTPS */
     int accepts;                    /* accept calls */
     int32_t accept_error;
+    int creds_open, sessions_open, session_fail;
+    int order[CLIENTS], taken;      /* secure flag of each accepted client, in order */
 } fake;
 static fake F;
 
@@ -56,22 +63,28 @@ static client* by_handle(ws_handle h) {
     return 0;
 }
 
+/* the HTTP listener is 1000 (port 8080), the HTTPS one 1001 (8443) */
 static int32_t n_listen(void* ctx, uint32_t a, uint16_t p, uint32_t b, ws_handle* out) {
-    (void)ctx; (void)a; (void)p; (void)b;
-    if (F.listener_open) return WS_E_IN_USE;
-    F.listener_open = 1;
-    *out = 1000;
+    (void)ctx; (void)a; (void)b;
+    const int bit = p == 8443 ? 2 : 1;
+    if (F.listener_open & bit) return WS_E_IN_USE;
+    F.listener_open |= bit;
+    *out = p == 8443 ? 1001 : 1000;
     return WS_OK;
 }
 static ws_handle next_handle = 1;
 static int32_t n_accept(void* ctx, ws_handle l, ws_handle* out, uint32_t* a, uint16_t* p) {
     (void)ctx; (void)a; (void)p;
     ++F.accepts;
-    if (l != 1000 || !F.listener_open) return WS_E_INVALID;
+    const int bit = l == 1001 ? 2 : l == 1000 ? 1 : 0;
+    if (!bit || !(F.listener_open & bit)) return WS_E_INVALID;
     if (F.accept_error) return F.accept_error;
-    if (!F.queued) return WS_E_AGAIN;
-    client* c = &F.c[F.queue[0]];
-    memmove(F.queue, F.queue + 1, sizeof(int) * (size_t)--F.queued);
+    int k = 0;
+    while (k < F.queued && F.c[F.queue[k]].secure != (bit == 2)) ++k;
+    if (k == F.queued) return WS_E_AGAIN;
+    client* c = &F.c[F.queue[k]];
+    memmove(F.queue + k, F.queue + k + 1, sizeof(int) * (size_t)(--F.queued - k));
+    F.order[F.taken++] = c->secure;
     c->accepted = 1;
     c->h = next_handle++;
     *out = c->h;
@@ -110,10 +123,82 @@ static int32_t n_send(void* ctx, ws_handle h, const void* buf, uint32_t len, uin
 }
 static int32_t n_close(void* ctx, ws_handle h) {
     (void)ctx;
-    if (h == 1000) { CHECK(F.listener_open); F.listener_open = 0; return WS_OK; }
+    if (h == 1000 || h == 1001) {
+        const int bit = h == 1001 ? 2 : 1;
+        CHECK(F.listener_open & bit);
+        F.listener_open &= ~bit;
+        return WS_OK;
+    }
     client* c = by_handle(h);
     if (!c) return WS_E_INVALID;
+    CHECK(!c->session_open);                /* the session is freed before its socket closes */
     c->closed = 1;
+    return WS_OK;
+}
+
+/* ---- TLS: sessions are 5000 + the socket ---- */
+static int32_t t_cred(void* ctx, const char* n, uint32_t len, ws_handle* out) {
+    (void)ctx;
+    CHECK(len == 3 && !memcmp(n, "lab", 3));
+    ++F.creds_open;
+    *out = 4000;
+    return WS_OK;
+}
+static int32_t t_cred_close(void* ctx, ws_handle h) {
+    (void)ctx;
+    CHECK_EQ(h, 4000);
+    CHECK_EQ(F.sessions_open, 0);           /* no session outlives the credentials */
+    --F.creds_open;
+    return WS_OK;
+}
+static client* by_session(ws_handle s) {
+    client* c = by_handle(s - 5000);
+    return c && c->session_open ? c : 0;
+}
+static int32_t t_open(void* ctx, ws_handle cred, ws_handle sock, ws_handle* out) {
+    (void)ctx;
+    client* c = by_handle(sock);
+    CHECK(cred == 4000 && c && c->secure && !c->session_open);
+    if (!c) return WS_E_INVALID;
+    if (F.session_fail) return WS_E_MEMORY;
+    c->session_open = 1;
+    ++F.sessions_open;
+    *out = sock + 5000;
+    return WS_OK;
+}
+static int32_t t_handshake(void* ctx, ws_handle s) {
+    (void)ctx;
+    client* c = by_session(s);
+    if (!c || c->handshaken) return WS_E_INVALID;
+    if (c->hs_fail) return WS_E_TLS;
+    if (c->hs_stall || ++c->hs_calls < c->hs_need) return WS_E_AGAIN;
+    c->handshaken = 1;
+    return WS_OK;
+}
+static int32_t t_recv(void* ctx, ws_handle s, void* b, uint32_t cap, uint32_t* got) {
+    client* c = by_session(s);
+    CHECK(c && c->handshaken);
+    return c ? n_recv(ctx, c->h, b, cap, got) : WS_E_INVALID;
+}
+static int32_t t_send(void* ctx, ws_handle s, const void* b, uint32_t len, uint32_t* sent) {
+    client* c = by_session(s);
+    CHECK(c && c->handshaken);
+    return c ? n_send(ctx, c->h, b, len, sent) : WS_E_INVALID;
+}
+static int32_t t_shutdown(void* ctx, ws_handle s) {
+    (void)ctx;
+    client* c = by_session(s);
+    CHECK(c && c->handshaken);
+    if (!c) return WS_E_INVALID;
+    return ++c->notify == 1 ? WS_E_AGAIN : WS_OK;   /* the alert goes out on the second call */
+}
+static int32_t t_close(void* ctx, ws_handle s) {
+    (void)ctx;
+    client* c = by_session(s);
+    CHECK(c != 0);
+    if (!c) return WS_E_INVALID;
+    c->session_open = 0;
+    --F.sessions_open;
     return WS_OK;
 }
 static int32_t f_open_root(void* ctx, const char* p, uint32_t n, ws_handle* out) {
@@ -178,22 +263,25 @@ static const ws_net_ops net_ops = { n_listen, n_accept, n_recv, n_send, n_close 
 static const ws_fs_ops fs_ops = { f_open_root, f_open, f_size, f_read, f_close };
 static const ws_clock_ops clock_ops = { c_mono, c_utc };
 static const ws_entropy_ops entropy_ops = { e_fill };
+static const ws_tls_ops tls_ops = { t_cred, t_cred_close, t_open, t_handshake, t_recv, t_send, t_shutdown, t_close };
 static uint8_t arena[WS_MEMORY_BUDGET];
 
 static ws_engine engine;
 static ws_static_state static_state;
 static ws_server server;
-static int done_count, done_by_end[6];
+static int done_count, done_by_end[7];
 static ws_conn_result last_done;
 
 static void on_done(void* ctx, const ws_conn_result* r) {
     (void)ctx;
     ++done_count;
-    if (r->end < 6) ++done_by_end[r->end];
+    if (r->end < 7) ++done_by_end[r->end];
     last_done = *r;
 }
 
-static void fresh(uint32_t max_connections, const char* extra) {
+enum { PLAIN = 1, SECURE = 2 };    /* which listeners fresh_with opens */
+
+static void fresh_with(uint32_t max_connections, int sides, const char* extra) {
     for (int i = 0; i < CLIENTS; ++i) free(F.c[i].out);
     memset(&F, 0, sizeof F);
     memset(file_of, 0, sizeof file_of);
@@ -201,7 +289,7 @@ static void fresh(uint32_t max_connections, const char* extra) {
     done_count = 0;
     memset(done_by_end, 0, sizeof done_by_end);
     const ws_platform p = { WS_PLATFORM_ABI, &F, &net_ops, &fs_ops, &clock_ops, &entropy_ops,
-                            0, 0, stop_req, arena, sizeof arena };
+                            &tls_ops, 0, stop_req, arena, sizeof arena };
     ws_handler h;
     memset(&static_state, 0, sizeof static_state);
     ws_static_handler(&h, &static_state);
@@ -209,11 +297,17 @@ static void fresh(uint32_t max_connections, const char* extra) {
     CHECK_EQ(ws_engine_register_handler(&engine, &h), WS_OK);
     char text[512];
     snprintf(text, sizeof text, "format = kos-webserver 1\nroot = /srv/www\nlisten = 127.0.0.1\n"
-             "http = on\nhttp_port = 8080\nmax_connections = %u\n%s", max_connections, extra ? extra : "");
+             "http = %s\nhttp_port = 8080\nhttps = %s\nhttps_port = 8443\ncertificate = lab\n"
+             "max_connections = %u\n%s", sides & PLAIN ? "on" : "off", sides & SECURE ? "on" : "off",
+             max_connections, extra ? extra : "");
     ws_diag d;
     CHECK_EQ(ws_engine_load_text(&engine, text, strlen(text), &d), WS_OK);
     CHECK_EQ(ws_engine_start(&engine), WS_OK);
     CHECK_EQ(ws_server_start(&server, &engine, on_done, 0), WS_OK);
+}
+
+static void fresh(uint32_t max_connections, const char* extra) {
+    fresh_with(max_connections, PLAIN, extra);
 }
 
 static int connect_client(const char* request, uint32_t rx_chunk, uint32_t tx_cap) {
@@ -277,6 +371,7 @@ static int status_of(int idx) {
 
 static void nothing_left(void) {
     CHECK_EQ(F.files_open, 0);
+    CHECK_EQ(F.sessions_open, 0);
     CHECK_EQ(server.stats.open, 0);
     CHECK_EQ(engine.connections, 0);
     for (int i = 0; i < CLIENTS; ++i)
@@ -317,6 +412,7 @@ static void test_one_request(void) {
     int a = connect_client(GET_INDEX, 1000, 100000);
     CHECK(run_until_closed(a, 20));
     CHECK(served_exactly(a, 0));
+    CHECK_EQ(server.request.secure, 0);
     CHECK(strstr((char*)F.c[a].out, "Content-Type: text/html; charset=utf-8\r\n") != 0);
     CHECK(strstr((char*)F.c[a].out, "Connection: close\r\n") != 0);
     CHECK_EQ(done_count, 1);
@@ -541,6 +637,120 @@ static void test_accept_limit(void) {
     nothing_left();
 }
 
+/* HTTPS (#619): handshake first, then the same request and response through
+ * the session, close_notify after a complete response; a refused, stalled
+ * or impossible session ends with nothing sent at all */
+static int connect_secure(const char* request, uint32_t rx_chunk, uint32_t tx_cap, int hs_need) {
+    const int i = connect_client(request, rx_chunk, tx_cap);
+    F.c[i].secure = 1;
+    F.c[i].hs_need = hs_need;
+    return i;
+}
+
+static void test_https(void) {
+    fresh_with(3, SECURE, "header_timeout_ms = 2000\n");
+    CHECK_EQ(F.listener_open, 2);           /* only the HTTPS listener */
+    CHECK_EQ(F.creds_open, 1);
+    int a = connect_secure(GET_INDEX, 1000, 100000, 4);
+    CHECK(run_until_closed(a, 50));
+    CHECK(served_exactly(a, 0));
+    CHECK_EQ(F.c[a].hs_calls, 4);
+    CHECK_EQ(F.c[a].notify, 2);             /* close_notify, once more until it went out */
+    CHECK_EQ(last_done.end, WS_END_DONE);
+    CHECK_EQ(last_done.secure, 1);
+    CHECK_EQ(server.request.secure, 1);     /* the handler hears the request came over TLS */
+    CHECK_EQ(server.stats.tls_handshakes, 1);
+
+    /* a big file to a slow reader, exact */
+    int big = connect_secure(GET_BIG, 64, 700, 2);
+    CHECK(run_until_closed(big, 20000));
+    CHECK(served_exactly(big, 2));
+
+    /* refused handshake (another version, garbage): closed, nothing sent */
+    int bad = connect_secure(GET_INDEX, 1000, 1000, 1);
+    F.c[bad].hs_fail = 1;
+    CHECK(run_until_closed(bad, 10));
+    CHECK_EQ(F.c[bad].out_len, 0);
+    CHECK_EQ(last_done.end, WS_END_TLS);
+    CHECK_EQ(last_done.result, WS_E_TLS);
+    CHECK_EQ(last_done.status, 0);
+
+    /* a handshake that never ends: closed at the request's deadline, no 408 */
+    int slow = connect_secure(GET_INDEX, 1000, 1000, 1);
+    F.c[slow].hs_stall = 1;
+    turns(150);
+    CHECK(!F.c[slow].closed);
+    CHECK(run_until_closed(slow, 80));
+    CHECK_EQ(F.c[slow].out_len, 0);
+    CHECK_EQ(last_done.end, WS_END_TLS);
+    CHECK_EQ(last_done.result, WS_E_TIMEOUT);
+
+    /* no session can be set up: the socket is closed at once */
+    F.session_fail = 1;
+    int none = connect_secure(GET_INDEX, 1000, 1000, 1);
+    CHECK(run_until_closed(none, 5));
+    CHECK_EQ(F.c[none].out_len, 0);
+    CHECK_EQ(last_done.result, WS_E_MEMORY);
+    F.session_fail = 0;
+    CHECK_EQ(server.stats.tls_refused, 3);
+
+    /* a request that never comes after the handshake: 408 over TLS */
+    int quiet = connect_secure("", 0, 1000, 1);
+    CHECK(run_until_closed(quiet, 300));
+    CHECK_EQ(status_of(quiet), 408);
+    CHECK(F.c[quiet].handshaken);
+
+    /* a client that stops reading: cut, no close_notify after a cut */
+    int stall = connect_secure(GET_BIG, 1000, 512, 1);
+    turns(10);
+    F.c[stall].tx_cap = 0;
+    CHECK(run_until_closed(stall, 5000));
+    CHECK_EQ(last_done.end, WS_END_TIMEOUT);
+    CHECK_EQ(F.c[stall].notify, 0);
+    nothing_left();
+
+    /* the pool full: the busy slot completes the handshake, then 503 */
+    fresh_with(1, SECURE, 0);
+    int hold = connect_secure(GET_BIG, 1000, 128, 1);
+    turns(4);
+    int busy = connect_secure(GET_INDEX, 1000, 1000, 3);
+    CHECK(run_until_closed(busy, 50));
+    CHECK_EQ(status_of(busy), 503);
+    CHECK(F.c[busy].handshaken);
+    CHECK(run_until_closed(hold, 20000));
+    CHECK(served_exactly(hold, 2));
+    nothing_left();
+
+    /* stop mid-handshake and mid-transfer: sessions freed, then credentials */
+    fresh_with(3, SECURE, 0);
+    int x = connect_secure(GET_BIG, 1000, 256, 1);
+    int y = connect_secure(GET_INDEX, 1000, 1000, 1);
+    F.c[y].hs_stall = 1;
+    turns(8);
+    CHECK_EQ(F.sessions_open, 2);
+    F.stop = 1;
+    CHECK_EQ(ws_server_poll(&server), 0);
+    CHECK(F.c[x].closed && F.c[y].closed);
+    CHECK_EQ(F.sessions_open, 0);
+    CHECK_EQ(F.creds_open, 0);
+    CHECK_EQ(F.listener_open, 0);
+    nothing_left();
+
+    /* both listeners open: they take turns */
+    fresh_with(4, PLAIN | SECURE, 0);
+    int ids[8];
+    for (int i = 0; i < 8; ++i) ids[i] = i < 4 ? connect_client(GET_INDEX, 1000, 100000)
+                                               : connect_secure(GET_INDEX, 1000, 100000, 1);
+    for (int i = 0; i < 8; ++i) CHECK(run_until_closed(ids[i], 200));
+    for (int i = 0; i < 8; ++i) CHECK(served_exactly(ids[i], 0));
+    CHECK_EQ(F.taken, 8);
+    for (int i = 0; i + 1 < F.taken && i < 6; ++i) CHECK(F.order[i] != F.order[i + 1]);
+    CHECK_EQ(server.stats.tls_handshakes, 4);
+    ws_server_stop(&server);
+    nothing_left();
+    CHECK_EQ(F.creds_open, 0);
+}
+
 /* random clients, pieces and speeds; every response exact, nothing left */
 static void test_random(unsigned seed) {
     srand(seed);
@@ -589,6 +799,7 @@ int main(int argc, char** argv) {
     test_slow_and_gone();
     test_stop();
     test_accept_limit();
+    test_https();
     test_random(seed);
     for (int i = 0; i < CLIENTS; ++i) free(F.c[i].out);
     for (int i = 0; i < FILES; ++i) free(file_data[i]);

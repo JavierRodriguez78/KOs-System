@@ -592,6 +592,23 @@ add_custom_command(OUTPUT "${KOS_TLS_LIB}"
             "${KOS_ROOT_DIR}/user/tls_libc/stdio.h" "${KOS_ROOT_DIR}/user/tls_libc/limits.h"
     COMMENT "Building the bundled Mbed TLS (freestanding i386)"
     VERBATIM)
+# The web server's TLS 1.3 server profile (#619, kernel/docs/webserver-tls.md):
+# the same pinned archive in a library of its own, so the client profile
+# above (ipinfo, the browser) keeps the server role compiled out
+set(KOS_TLS_SERVER_DIR "${CMAKE_CURRENT_BINARY_DIR}/kostls-server")
+set(KOS_TLS_SERVER_LIB "${KOS_TLS_SERVER_DIR}/libkostls.a")
+execute_process(COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/kos_tls_lib.py" --print-flags "${KOS_TLS_SERVER_DIR}"
+                        --profile server --cc "${CMAKE_C_COMPILER}"
+                OUTPUT_VARIABLE KOS_TLS_SERVER_CFLAGS OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+add_custom_command(OUTPUT "${KOS_TLS_SERVER_LIB}"
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/kos_tls_lib.py" "${KOS_TLS_ARCHIVE}" "${KOS_TLS_SERVER_DIR}"
+            --profile server --cc "${CMAKE_C_COMPILER}"
+    DEPENDS "${KOS_TLS_ARCHIVE}" "${KOS_ROOT_DIR}/../tools/kos_tls_lib.py"
+            "${KOS_ROOT_DIR}/user/web_tls_server_config.h" "${KOS_ROOT_DIR}/user/web_tls_psa_config.h"
+            "${KOS_ROOT_DIR}/user/tls_libc/string.h" "${KOS_ROOT_DIR}/user/tls_libc/stdlib.h"
+            "${KOS_ROOT_DIR}/user/tls_libc/stdio.h" "${KOS_ROOT_DIR}/user/tls_libc/limits.h"
+    COMMENT "Building the bundled Mbed TLS, server profile (freestanding i386)"
+    VERBATIM)
 set(KOS_USER_CA_KCA "${CMAKE_CURRENT_BINARY_DIR}/ipinfo-roots.kca")
 set(KOS_USER_CA_SOURCE "${KOS_ROOT_DIR}/vendor/mozilla-nss/certdata.txt")
 add_custom_command(OUTPUT "${KOS_USER_CA_KCA}"
@@ -1382,15 +1399,38 @@ if(KOS_USER_PORTCHECK)
     target_include_directories(webserver_isolated PRIVATE ${KOS_INCLUDE_DIR})
     target_compile_options(webserver_isolated PRIVATE ${KOS_GFX_DEMO_CFLAGS} -std=gnu11 -Wall -Wextra -Werror)
     target_compile_definitions(webserver_isolated PRIVATE main=kos_demo_main)
+    # HTTPS (#619): the TLS adapter and KOs's entropy driver, compiled as
+    # the server profile of Mbed TLS is, linked with that library
+    set(KOS_WEBSERVER_TLS_OBJ_DIR "${CMAKE_CURRENT_BINARY_DIR}/webserver-tls-obj")
+    set(KOS_WEBSERVER_TLS_SOURCES webserver/tls/ws_kos_tls.c web_tls_entropy.c web_tls_libc.c web_entropy.c
+        tls_compiler_rt.c)
+    set(KOS_WEBSERVER_TLS_OBJS)
+    file(GLOB KOS_WEBSERVER_ENGINE_HEADERS CONFIGURE_DEPENDS "${KOS_ROOT_DIR}/user/webserver/*.h")
+    foreach(src IN LISTS KOS_WEBSERVER_TLS_SOURCES)
+        get_filename_component(stem "${src}" NAME_WE)
+        set(obj "${KOS_WEBSERVER_TLS_OBJ_DIR}/${stem}.o")
+        add_custom_command(OUTPUT "${obj}"
+            COMMAND "${CMAKE_COMMAND}" -E make_directory "${KOS_WEBSERVER_TLS_OBJ_DIR}"
+            COMMAND ${CMAKE_C_COMPILER_LAUNCHER} "${CMAKE_C_COMPILER}" ${KOS_TLS_SERVER_CFLAGS} -O2 -Wall -Wextra -Werror
+                    -I "${KOS_INCLUDE_DIR}" -I "${KOS_ROOT_DIR}/user" -c "${KOS_ROOT_DIR}/user/${src}" -o "${obj}"
+            DEPENDS "${KOS_ROOT_DIR}/user/${src}" "${KOS_TLS_SERVER_LIB}" ${KOS_WEBSERVER_ENGINE_HEADERS}
+                    "${KOS_ROOT_DIR}/user/webserver/tls/ws_kos_tls.h" "${KOS_ROOT_DIR}/user/web_entropy.h"
+                    "${KOS_INCLUDE_DIR}/kos/user_syscall.h"
+            VERBATIM)
+        list(APPEND KOS_WEBSERVER_TLS_OBJS "${obj}")
+    endforeach()
     set(KOS_DEMO_ELF "${CMAKE_CURRENT_BINARY_DIR}/webserver.uelf")
     set(KOS_DEMO_EMBED "${CMAKE_CURRENT_BINARY_DIR}/webserver-user-embedded.S")
     set(demo webserver)
     add_custom_command(OUTPUT "${KOS_DEMO_ELF}"
-        COMMAND "${CMAKE_LINKER}" -m elf_i386 -z max-page-size=0x1000 --build-id=none
+        COMMAND "${CMAKE_LINKER}" -m elf_i386 --gc-sections -z max-page-size=0x1000 --build-id=none
             -T "${KOS_ROOT_DIR}/user/user_i386.ld" -o "${KOS_DEMO_ELF}"
-            $<TARGET_OBJECTS:webserver_isolated> $<TARGET_OBJECTS:gfx_demo_runtime>
+            $<TARGET_OBJECTS:gfx_demo_runtime> $<TARGET_OBJECTS:webserver_isolated>
+            ${KOS_WEBSERVER_TLS_OBJS} --start-group "${KOS_TLS_SERVER_LIB}" --end-group
+        COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/kos_tls_lib.py" --check-elf "${KOS_DEMO_ELF}" "${KOS_TLS_SERVER_DIR}"
         DEPENDS webserver_isolated gfx_demo_runtime
             $<TARGET_OBJECTS:webserver_isolated> $<TARGET_OBJECTS:gfx_demo_runtime>
+            ${KOS_WEBSERVER_TLS_OBJS} "${KOS_TLS_SERVER_LIB}"
             "${KOS_ROOT_DIR}/user/user_i386.ld"
         COMMAND_EXPAND_LISTS VERBATIM)
     configure_file("${KOS_ROOT_DIR}/user/gfx_demo_embedded.S.in" "${KOS_DEMO_EMBED}" @ONLY)
@@ -2618,6 +2658,15 @@ if(KOS_USER_PORTCHECK)
     add_custom_target(webserver-async-test
         COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/webserver_async_qemu_test.py" "${ISO_OUT}" "${KOS_SEED}"
         DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+    # HTTPS (#619): TLS 1.3 with laboratory credentials against OpenSSL, curl
+    # and Python's ssl in QEMU; the host test builds Mbed TLS natively with
+    # the server profile and adds the cases QEMU cannot give (no entropy...)
+    add_custom_target(webserver-tls-test
+        COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/webserver_tls_qemu_test.py" "${ISO_OUT}" "${KOS_SEED}"
+        DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+    add_custom_target(webserver-tls-host-test
+        COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/webserver_tls_host_test.py" "${KOS_TLS_ARCHIVE}"
+        USES_TERMINAL VERBATIM)
 elseif(KOS_USER_NET_WEB)
     add_custom_target(ring3-net-web-test
         COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_net_app_test.py" "${ISO_OUT}" "${KOS_SEED}" --web

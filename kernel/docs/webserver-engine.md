@@ -1,4 +1,4 @@
-# Web server engine, configuration, handlers, HTTP and connections (#614, #628, #616, #618)
+# Web server engine, configuration, handlers, HTTP and connections (#614, #628, #616, #618, #619)
 
 The native web server (epic [#613](https://github.com/JavierRodriguez78/KOs-System/issues/613))
 is one engine that the Ring 3 service, the `webserver` command (#622) and its
@@ -134,7 +134,8 @@ numbers, so the service, the command and the window report the same values.
 
 ## Platform adapters
 
-`ws_platform` (version `WS_PLATFORM_ABI` = 1) gives the engine typed
+`ws_platform` (version `WS_PLATFORM_ABI` = 2 since #619 added the TLS
+sessions) gives the engine typed
 function tables and one `ctx` pointer. Every resource is an opaque
 `int32_t` handle that an adapter returns. If an adapter reports success
 without a valid handle, the engine treats it as a fault (`WS_E_ADAPTER`).
@@ -145,7 +146,7 @@ without a valid handle, the engine treats it as a fault (`WS_E_ADAPTER`).
 | `fs`: open_root, open, size, read, close | yes | read-only root handle, files inside it only, 64-bit sizes (#617) |
 | `clock`: monotonic_ms, utc_seconds | yes | deadlines, uptime, Date headers (#160) |
 | `entropy`: fill | yes | TLS and identifiers (#153) |
-| `tls`: open_credentials, close | no | certificate and key by store name. The engine never sees key bytes (#619, #620) |
+| `tls`: open_credentials, close, session_open, handshake, recv, send, shutdown, session_close | no | certificate and key by name (the engine never sees key bytes), and the server side of TLS 1.3 on an accepted socket, non-blocking (#619, [webserver-tls](webserver-tls.md)). Without it HTTPS cannot start |
 | `log`: event | no | fixed engine messages, never client data |
 | `stop_requested` | no | the process was asked to stop. `ws_engine_poll` then stops |
 | `arena`, `arena_size` | yes | per-connection buffers, cleared on start and stop |
@@ -348,6 +349,15 @@ one.
   bytes and time.
 - `accept_limit` stops accepting after that many connections. The ones
   already accepted finish (`webserver serve --stop-after N`).
+- **HTTPS (#619).** With both listeners open they take turns. A
+  connection from the HTTPS listener gets a TLS session and first
+  completes its handshake, within the request's own `header_timeout_ms`
+  (the busy slot's 2 s start after it). A refused, timed-out or impossible
+  handshake is closed with no answer at all (`WS_END_TLS`): there is no
+  channel to answer on, and nothing is ever sent in clear there. After a
+  complete response the server sends close_notify (at most 1 s), then
+  closes; after a cut it does not. Counters: handshakes completed,
+  connections without TLS. Details in [webserver-tls](webserver-tls.md).
 
 ### The KOs side
 
@@ -379,7 +389,7 @@ performance matrix (#626), not for the server.
 
 ## What the tests cover
 
-`test_ws_engine.c` (37 137 checks, built with ASan and UBSan) covers:
+`test_ws_engine.c` (37 139 checks, built with ASan and UBSan) covers:
 
 - the defaults and the sample file;
 - text round trips and about 60 rejected lines: unknown keys, duplicates,
@@ -410,8 +420,9 @@ performance matrix (#626), not for the server.
 
 The fakes count open handles, and every path checks that none are left.
 
-`test_ws_server.c` (about 400 checks, ASan and UBSan) runs the real engine,
-parser, router and static module with scripted clients. It covers:
+`test_ws_server.c` (about 6 800 checks, most of them in the fake TLS
+adapter's calls; ASan and UBSan) runs the real engine, parser, router and
+static module with scripted clients. It covers:
 
 - refused starts (engine stopped, arena too small), an idle turn that
   reports no progress;
@@ -424,6 +435,9 @@ parser, router and static module with scripted clients. It covers:
   rate limit, a reset mid-body; the server serves normally afterwards;
 - a stop with transfers in flight, a restart, a failing listener;
 - `accept_limit`;
+- HTTPS (#619) with a scripted TLS adapter: handshake steps, refusal,
+  stall, no session, close_notify, the busy slot, a stop mid-handshake,
+  both listeners taking turns ([webserver-tls](webserver-tls.md#tests));
 - 40 random clients (the seed is printed, and the test takes another one
   as its argument): every response exact or 503.
 

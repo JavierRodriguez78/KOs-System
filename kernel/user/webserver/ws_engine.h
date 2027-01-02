@@ -21,7 +21,7 @@
 
 /* Version of the adapter table below. A platform built for another version
  * is refused by ws_engine_init. */
-#define WS_PLATFORM_ABI 1u
+#define WS_PLATFORM_ABI 2u
 enum { WS_HANDLERS_MAX = 8 };
 
 enum ws_state { WS_STATE_STOPPED = 0, WS_STATE_RUNNING = 1 };
@@ -64,12 +64,35 @@ typedef struct ws_entropy_ops {
     int32_t (*fill)(void* ctx, void* buf, uint32_t length);
 } ws_entropy_ops;
 
-/* TLS credentials (#619/#620): a handle to a certificate and key kept in the
- * protected store, by name. The engine never sees key bytes. Optional: with
- * no TLS adapter HTTPS cannot start. */
+/* TLS (#619/#620). Optional: with no TLS adapter HTTPS cannot start.
+ *
+ * Credentials: a handle to a certificate chain and its key, by name. The
+ * adapter loads and checks them; the engine never sees key bytes. A start
+ * whose credentials fail (no entropy, malformed, key not matching) stops
+ * before any listener opens, so nothing is served in clear instead.
+ *
+ * Sessions: the server side of TLS 1.3 over a socket accepted from the
+ * HTTPS listener. The adapter does the socket I/O itself through the net
+ * adapter; all calls are non-blocking (WS_E_AGAIN: call again later).
+ *  - session_open: a session for `sock` (WS_E_FULL / WS_E_MEMORY when none
+ *    can be set up: the caller closes the socket);
+ *  - handshake: WS_OK once TLS 1.3 is negotiated; WS_E_TLS when the client
+ *    is refused (another version, malformed, alert), WS_E_IO when it left;
+ *  - recv/send: as the net adapter's, in application data; recv gives
+ *    *got = 0 at the client's close_notify or end of stream; after
+ *    WS_E_AGAIN send is called again with the same bytes;
+ *  - shutdown: sends close_notify, WS_OK once it has gone out;
+ *  - session_close: frees the session (no close_notify); the caller then
+ *    closes the socket. */
 typedef struct ws_tls_ops {
     int32_t (*open_credentials)(void* ctx, const char* name, uint32_t length, ws_handle* out);
     int32_t (*close)(void* ctx, ws_handle h);
+    int32_t (*session_open)(void* ctx, ws_handle credentials, ws_handle sock, ws_handle* out);
+    int32_t (*handshake)(void* ctx, ws_handle session);
+    int32_t (*recv)(void* ctx, ws_handle session, void* buf, uint32_t cap, uint32_t* got);
+    int32_t (*send)(void* ctx, ws_handle session, const void* buf, uint32_t len, uint32_t* sent);
+    int32_t (*shutdown)(void* ctx, ws_handle session);
+    int32_t (*session_close)(void* ctx, ws_handle session);
 } ws_tls_ops;
 
 /* Events. Messages are fixed engine text, never client data. Optional. */

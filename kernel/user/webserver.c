@@ -14,11 +14,13 @@
  *       loopback checks of the listener: a busy port, a refused address,
  *       two exchanges, end of stream, a cancelled accept and a rebind.
  *
- *   webserver serve [ROOT] [loopback|lan|all] [PORT] [--stop-after N]
+ *   webserver serve [ROOT] [loopback|lan|all] [PORT] [--https [--cert NAME]] [--stop-after N]
  *       the read-only HTTP service (#617, kernel/docs/webserver-static.md):
  *       .html/.htm/.css from ROOT (default /home/users/<uid>/www), several
  *       connections at once with bounded buffers and deadlines (#618,
- *       ws_server.h), until Ctrl+C or N finished connections.
+ *       ws_server.h), until Ctrl+C or N finished connections. --https
+ *       serves over TLS 1.3 instead (#619, kernel/docs/webserver-tls.md;
+ *       port 8443 by default) with the laboratory credentials NAME.
  *
  * The start/stop/status commands (#622) grow from here. */
 #include "gfx_demo_runtime.h"
@@ -28,6 +30,7 @@
 #include "webserver/ws_http.h"
 #include "webserver/ws_server.h"
 #include "webserver/ws_static.h"
+#include "webserver/tls/ws_kos_tls.h"
 
 static int32_t sys_listen(uint32_t a, uint32_t p) {
     return kos_user_syscall3(KOS_SC_ENCODE(KOS_SC_ABI_VERSION, KOS_SC_TCP_LISTEN_IPV4), p, a, 0);
@@ -89,6 +92,8 @@ static const char* error_text(int32_t e) {
     case WS_E_IO: return "connection failed or reset";
     case WS_E_INVALID: return "invalid request";
     case WS_E_ADAPTER: return "TCP listening is not available in this system image";
+    case WS_E_TLS: return "TLS refused";
+    case WS_E_MEMORY: return "out of memory";
     default: return "failed";
     }
 }
@@ -410,6 +415,57 @@ static int32_t lan_address(uint32_t* out) {
     return WS_OK;
 }
 
+/* ---- HTTPS (#619): laboratory credentials ----
+ * Until the protected certificate store (#620), `--https --cert NAME` reads
+ * NAME.crt (the chain, PEM or DER, leaf first) and NAME.key from the
+ * caller's own TLS_LAB folder: outside every publishable root, readable by
+ * that user's programs only, and said so when the server starts. The key
+ * bytes go straight to the TLS adapter, which parses and wipes them; they
+ * are never printed. */
+#define TLS_LAB "tls-lab"
+static uint32_t lab_uid;
+
+static int32_t lab_read(const char* name, const char* ext, uint8_t* buf, uint32_t cap, uint32_t* len) {
+    char path[96];
+    snprintf(path, sizeof path, "/home/users/%u/" TLS_LAB "/%s.%s", lab_uid, name, ext);
+    int32_t fd = KOS_SC_E_AGAIN;
+    for (int tries = 0; tries < 64 && fd == KOS_SC_E_AGAIN; ++tries) {
+        fd = call3(KOS_SC_FILE_OPEN, (uint32_t)(uintptr_t)path, KOS_SC_OPEN_READ, 0);
+        if (fd == KOS_SC_E_AGAIN) kos_sleep_ms(1);
+    }
+    if (fd < 0) return fd == KOS_SC_E_NOT_FOUND ? WS_E_NOT_FOUND : WS_E_FORBIDDEN;
+    uint32_t n = 0;
+    int32_t r = WS_OK;
+    for (int idle = 0; idle < 64;) {
+        const uint32_t want = cap - n < KOS_SC_IO_BYTES ? cap - n : KOS_SC_IO_BYTES;
+        if (!want) { r = WS_E_TOO_LONG; break; }
+        const int32_t got = call3(KOS_SC_FILE_READ, (uint32_t)fd, (uint32_t)(uintptr_t)(buf + n), want);
+        if (got == KOS_SC_E_AGAIN) { ++idle; kos_sleep_ms(1); continue; }
+        if (got < 0) { r = WS_E_IO; break; }
+        if (got == 0) break;
+        n += (uint32_t)got;
+    }
+    (void)call3(KOS_SC_FILE_CLOSE, (uint32_t)fd, 0, 0);
+    *len = n;
+    return r;
+}
+static int32_t lab_load(void* ctx, const char* name, uint8_t* cert, uint32_t cert_cap, uint32_t* cert_len,
+                        uint8_t* key, uint32_t key_cap, uint32_t* key_len) {
+    (void)ctx;
+    int32_t r = lab_read(name, "crt", cert, cert_cap, cert_len);
+    if (r == WS_OK) r = lab_read(name, "key", key, key_cap, key_len);
+    return r;
+}
+
+static const char* end_reason(const ws_conn_result* r) {
+    switch (r->result) {
+    case WS_E_TIMEOUT: return "handshake too slow";
+    case WS_E_IO: return "the client left";
+    case WS_E_FULL: case WS_E_MEMORY: return "no TLS session free";
+    default: return "refused: not TLS 1.3, or malformed";
+    }
+}
+
 static void on_done(void* ctx, const ws_conn_result* r) {
     (void)ctx;
     switch (r->end) {
@@ -424,6 +480,9 @@ static void on_done(void* ctx, const ws_conn_result* r) {
         break;                      /* nothing was asked */
     case WS_END_STOPPED:
         kos_printf("webserver: connection %u: stopped after %u body bytes\n", r->number, (uint32_t)r->body);
+        break;
+    case WS_END_TLS:
+        kos_printf("webserver: connection %u: no TLS (%s)\n", r->number, end_reason(r));
         break;
     default:
         kos_printf("webserver: connection %u: %u cut short (%s) after %u body bytes\n", r->number, r->status,
@@ -447,9 +506,12 @@ static uint32_t jobs_open(void) {
     return n;
 }
 
+#define SERVE_USAGE "Usage: webserver serve [ROOT] [loopback|lan|all] [PORT] [--https [--cert NAME]] [--stop-after N]\n"
+
 static int run_serve(int argc, const char* const* argv) {
     char root[WS_ROOT_MAX + 1] = "";
-    uint32_t scope = WS_EXPOSE_LOOPBACK, port = 8080, stop_after = 0;
+    char cert[WS_NAME_MAX + 1] = "server";
+    uint32_t scope = WS_EXPOSE_LOOPBACK, port = 0, stop_after = 0, https = 0;
     for (int i = 2; i < argc; ++i) {
         if (argv[i][0] == '/' && !root[0]) {
             uint32_t n = 0;
@@ -461,14 +523,36 @@ static int run_serve(int argc, const char* const* argv) {
         } else if (eq(argv[i], "--stop-after") && i + 1 < argc && parse_u32(argv[i + 1], 1000000u, &stop_after) &&
                    stop_after) {
             ++i;
+        } else if (eq(argv[i], "--https")) {
+            https = 1;
+        } else if (eq(argv[i], "--cert") && i + 1 < argc) {
+            /* the configuration checks the name: letters, digits, - and _ */
+            uint32_t n = 0;
+            while (argv[i + 1][n] && n < WS_NAME_MAX) { cert[n] = argv[i + 1][n]; ++n; }
+            if (argv[i + 1][n]) { kos_printf("webserver: the certificate name is too long\n"); return 1; }
+            cert[n] = 0;
+            ++i;
         } else if (!parse_u32(argv[i], 65535u, &port) || !port) {
-            kos_printf("Usage: webserver serve [ROOT] [loopback|lan|all] [PORT] [--stop-after N]\n");
+            kos_printf(SERVE_USAGE);
             return 1;
         }
     }
+    if (!port) port = https ? 8443 : 8080;
     kos_user_process_info_t me;
     if (call3(KOS_SC_PROCESS_INFO, (uint32_t)(uintptr_t)&me, sizeof me, 0) != KOS_SC_OK) return 1;
     if (!root[0]) snprintf(root, sizeof root, "/home/users/%u/www", me.uid);
+    lab_uid = me.uid;
+    if (https) {
+        /* never publish the credentials' own folder */
+        char lab[48];
+        const int n = snprintf(lab, sizeof lab, "/home/users/%u/" TLS_LAB, me.uid);
+        int same = 1;
+        for (int k = 0; k < n && same; ++k) same = root[k] == lab[k];
+        if (same && (root[n] == 0 || root[n] == '/')) {
+            kos_printf("webserver: %s holds TLS keys and may not be published\n", lab);
+            return 1;
+        }
+    }
     uint32_t address = WS_LOOPBACK_ADDR;
     if (scope == WS_EXPOSE_LAN && lan_address(&address) != WS_OK) {
         kos_printf("webserver: no IPv4 address on the network interface\n");
@@ -479,12 +563,17 @@ static int run_serve(int argc, const char* const* argv) {
     static char text[512];
     snprintf(text, sizeof text,
              "format = kos-webserver 1\nroot = %s\nlisten = %u.%u.%u.%u\nexpose = %s\n"
-             "http = on\nhttp_port = %u\nprivileged_ports = %s\nmax_connections = %u\n",
+             "http = %s\nhttps = %s\n%s = %u\ncertificate = %s\nprivileged_ports = %s\nmax_connections = %u\n",
              root, address >> 24, (address >> 16) & 255u, (address >> 8) & 255u, address & 255u,
              scope == WS_EXPOSE_LAN ? "lan" : scope == WS_EXPOSE_ALL ? "all" : "loopback",
-             port, port < 1024 ? "allow" : "deny", (unsigned)SERVE_CONNECTIONS);
+             https ? "off" : "on", https ? "on" : "off", https ? "https_port" : "http_port", port,
+             cert, port < 1024 ? "allow" : "deny", (unsigned)SERVE_CONNECTIONS);
+    /* one listener at a time in the kernel (tcp_server): HTTP or HTTPS */
+    const ws_kos_tls_source lab = { lab_load, 0 };
+    if (https) (void)ws_kos_tls_setup(&ws_kos_net_ops, &plat.net, &lab);
     const ws_platform platform = { WS_PLATFORM_ABI, &plat, &ws_kos_net_ops, &ws_kos_fs_ops,
-                                   &kos_clock, &kos_entropy, 0, 0, 0, arena, sizeof arena };
+                                   &kos_clock, &kos_entropy, https ? &ws_kos_tls_ops : 0, 0, 0,
+                                   arena, sizeof arena };
     ws_handler handler;
     ws_static_handler(&handler, &static_state);
     ws_diag diag = { 0, 0, 0 };
@@ -496,6 +585,14 @@ static int run_serve(int argc, const char* const* argv) {
         return 1;
     }
     r = ws_engine_start(&engine);
+    if (r != WS_OK && engine.last_field == WS_F_CERTIFICATE) {
+        kos_printf("webserver: no HTTPS with certificate %s:\nwebserver: %s\n", cert,
+                   ws_kos_tls_reason_text(ws_kos_tls_reason()));
+        if (ws_kos_tls_reason() == WS_KOS_TLS_NO_CREDENTIALS)
+            kos_printf("webserver: they go in /home/users/%u/" TLS_LAB "/%s.crt and .key\n", me.uid, cert);
+        kos_printf("webserver: nothing is served\n");
+        return 1;
+    }
     if (r != WS_OK) {
         kos_printf("webserver: cannot serve %s: %s (%s)\n", root,
                    r == WS_E_NOT_FOUND ? "no such folder" : r == WS_E_FORBIDDEN ? "that folder may not be published" :
@@ -508,11 +605,14 @@ static int run_serve(int argc, const char* const* argv) {
         ws_engine_stop(&engine);
         return 1;
     }
-    kos_printf("webserver: serving %s on http://", root);
+    kos_printf("webserver: serving %s on %s://", root, https ? "https" : "http");
     print_ip(address);
     kos_printf(":%u/ (%s), read only, %u connections at once; Ctrl+C stops\n", port,
                scope == WS_EXPOSE_LAN ? "lan" : scope == WS_EXPOSE_ALL ? "all" : "loopback",
                (unsigned)SERVE_CONNECTIONS);
+    if (https)
+        kos_printf("webserver: TLS 1.3 only, certificate %s\n"
+                   "webserver: laboratory credentials: a plain file, not a protected store\n", cert);
     if (scope != WS_EXPOSE_LOOPBACK)
         kos_printf("webserver: warning: this site is reachable from the local network\n");
     /* how much of the time the loop slept: the CPU left to everything else */
@@ -537,19 +637,23 @@ static int run_serve(int argc, const char* const* argv) {
                "%u timeouts, %u left early, peak %u open, %u body bytes\n",
                st.accepted, st.responses, st.status_2xx, st.status_4xx, st.status_5xx, st.busy,
                st.timeouts, st.gone, st.peak, (uint32_t)st.body_bytes);
+    if (https)
+        kos_printf("webserver: TLS: %u handshakes, %u connections without TLS\n", st.tls_handshakes, st.tls_refused);
     const uint32_t wall = kos_uptime_ms() - since;
     /* 32-bit arithmetic only: i386 Ring 3 has no 64-bit division */
     kos_printf("webserver: loop asleep %u%% of %u s\n", wall >= 100u ? asleep / (wall / 100u) : 100u,
                wall / 1000u);
     const uint32_t sockets = sockets_open(), jobs = jobs_open();
+    const uint32_t sessions = ws_kos_tls_sessions_open(), creds = ws_kos_tls_credentials_open();
     kos_printf("webserver: released: %u sockets, %u files, %u jobs still open\n", sockets, files_open, jobs);
-    return sockets || files_open || jobs || server.accept_failed ? 1 : 0;
+    if (https) kos_printf("webserver: released TLS: %u sessions, %u credentials still open\n", sessions, creds);
+    return sockets || files_open || jobs || sessions || creds || server.accept_failed ? 1 : 0;
 }
 
 int main(void) {
     const int argc = kos_argc();
-    const char* argv[8];
-    if (argc < 1 || argc > 8) return 1;
+    const char* argv[12];
+    if (argc < 1 || argc > 12) return 1;
     for (int i = 0; i < argc; ++i) {
         argv[i] = (const char*)kos_argv(i);
         if (!argv[i]) return 1;
@@ -559,10 +663,12 @@ int main(void) {
     if (argc >= 2 && eq(argv[1], "listen")) return run_listen(argc, argv);
     if (argc >= 2 && eq(argv[1], "selftest")) return run_selftest(argc, argv);
     if (argc >= 2 && eq(argv[1], "serve")) return run_serve(argc, argv);
-    kos_printf("Usage: webserver serve [ROOT] [loopback|lan|all] [PORT] [--stop-after N]\n"
+    kos_printf(SERVE_USAGE
                "       webserver listen [loopback|lan|all] [PORT] [COUNT 1-4]\n"
                "       webserver selftest [PORT]\n"
                "serve publishes ROOT (default /home/users/<uid>/www) read only:\n"
-               ".html, .htm and .css, over HTTP/1.1, until Ctrl+C (or N connections).\n");
+               ".html, .htm and .css, over HTTP/1.1, until Ctrl+C (or N connections).\n"
+               "--https: over TLS 1.3 only (port 8443), certificate NAME (default server)\n"
+               "from /home/users/<uid>/" TLS_LAB "/NAME.crt and NAME.key (laboratory, until #620).\n");
     return argc >= 2 && (eq(argv[1], "--help") || eq(argv[1], "-h")) ? 0 : 1;
 }

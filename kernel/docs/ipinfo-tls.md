@@ -152,7 +152,9 @@ maintenance of the 4.x series could end in **April 2027** unless successors
 take over; TF-PSA-Crypto is expected to continue. KOs ships it in the normal
 image for ipinfo anyway (a decision of 2026-12-25), with this exposure kept
 small: one client, TLS 1.3 only, to the registries' servers alone, in an
-unprivileged process. Before April 2027, check the maintenance status and the
+unprivileged process. Since #619 the web server also uses the same release as
+a TLS 1.3 server (its own profile and library, [webserver-tls](webserver-tls.md)):
+an advisory for the TLS 1.3 server side concerns it too. Before April 2027, check the maintenance status and the
 [security advisories](https://mbed-tls.readthedocs.io/en/latest/security-advisories/);
 replace the release (`kernel/vendor/mbedtls/UPSTREAM.md`) or the library if
 it is no longer maintained.
