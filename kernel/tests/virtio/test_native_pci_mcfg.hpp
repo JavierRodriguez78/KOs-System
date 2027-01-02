@@ -30,11 +30,19 @@ inline Blob Mcfg(std::initializer_list<Blob> entries) {
 }
 struct Reader:acpi::Reader {
     Blob root,mcfg,other;
-    unsigned reads=0;
+    unsigned reads=0, root_reads=0, mcfg_reads=0, other_reads=0;
+    uint64_t change_address=0, fail_address=0;
+    unsigned change_on=0, fail_on=0;
+    Blob changed;
     bool Read(uint64_t addr,uint8_t* out,uint32_t len) override {
         ++reads;assert(addr<0x100000 && len<=0x100000-addr); // no ECAM reads
         const Blob* b=addr==0x1000?&root:addr==0x2000?&mcfg:addr==0x3000?&other:nullptr;
-        if(!b || len>b->size()) return false;
+        if(!b)return false;
+        unsigned& calls=addr==0x1000?root_reads:addr==0x2000?mcfg_reads:other_reads;
+        ++calls;
+        if(addr==fail_address && calls>=fail_on)return false;
+        if(addr==change_address && calls>=change_on)b=&changed;
+        if(len>b->size())return false;
         std::memcpy(out,b->data(),len);return true;
     }
 };
@@ -95,6 +103,65 @@ inline void Run() {
     reader=Fixture(true,t,{0x2000});reader.root[9]^=1;
     assert(mcfg::Discover(reader,{State::Advertised,0x1000,true},scratch,sizeof scratch).state==State::Invalid);
     assert(mcfg::Discover(reader,{State::Advertised,0x100000000ull,true},scratch,sizeof scratch).state==State::Inaccessible);
+    // A non-MCFG sibling's full extent cannot overlap another declared
+    // sibling header, even when that sibling is inaccessible.
+    for(bool reverse:{false,true}) {
+        reader=reverse?Fixture(true,t,{0x2000,0x4000,0x3000}):
+                       Fixture(true,t,{0x2000,0x3000,0x4000});
+        Put(reader.other,4,0x1100,4);
+        e=mcfg::Discover(reader,{State::Advertised,0x1000,true},scratch,sizeof scratch);
+        assert(e.state==State::Invalid && !e.count && reader.mcfg_reads==1);
+    }
+    reader=Fixture(true,t,{0x2000,0x3000});Put(reader.other,4,35,4);
+    e=mcfg::Discover(reader,{State::Advertised,0x1000,true},scratch,sizeof scratch);
+    assert(e.state==State::Invalid && !e.count && reader.mcfg_reads==1);
+    // Initial root header changes before the first full root read.
+    reader=Fixture(true,t,{0x2000,0x3000});
+    reader.changed=reader.root;reader.changed[10]=1;Fix(reader.changed);
+    reader.change_address=0x1000;reader.change_on=2;
+    e=mcfg::Discover(reader,{State::Advertised,0x1000,true},scratch,sizeof scratch);
+    assert(e.state==State::Invalid && !e.count && !reader.mcfg_reads);
+    // A valid-checksum MCFG body with changed header metadata is not the
+    // table observed in the directory.
+    reader=Fixture(true,t,{0x2000,0x3000});
+    reader.changed=t;reader.changed[10]=1;Fix(reader.changed);
+    reader.change_address=0x2000;reader.change_on=2;
+    e=mcfg::Discover(reader,{State::Advertised,0x1000,true},scratch,sizeof scratch);
+    assert(e.state==State::Invalid && !e.count);
+    // Root reorder preserves the checksum but must not be accepted.
+    reader=Fixture(true,t,{0x2000,0x3000});
+    reader.changed=Fixture(true,t,{0x3000,0x2000}).root;
+    reader.change_address=0x1000;reader.change_on=3;
+    e=mcfg::Discover(reader,{State::Advertised,0x1000,true},scratch,sizeof scratch);
+    assert(e.state==State::Invalid && e.count==2);
+    assert(e.Bus(0,32)==BusState::Unknown &&
+           e.Overlap(0xe2000000,4096)==OverlapState::Overlap &&
+           e.Overlap(0xe4000000,4096)==OverlapState::Unknown);
+    // An unrelated sibling changes signature or extent during the capture.
+    for(bool change_signature:{false,true}) {
+        reader=Fixture(true,t,{0x2000,0x3000});
+        reader.changed=change_signature?Table("APIC",36):Table("FACP",48);
+        reader.change_address=0x3000;reader.change_on=2;
+        e=mcfg::Discover(reader,{State::Advertised,0x1000,true},scratch,sizeof scratch);
+        assert(e.state==State::Invalid && e.count==2 &&
+                e.Bus(0,32)==BusState::Unknown);
+    }
+    for(uint64_t address:{0x1000ull,0x2000ull,0x3000ull}) {
+        reader=Fixture(true,t,{0x2000,0x3000});
+        reader.fail_address=address;reader.fail_on=address==0x3000?2:3;
+        e=mcfg::Discover(reader,{State::Advertised,0x1000,true},scratch,sizeof scratch);
+        assert(e.state==State::Incomplete && e.count==2 &&
+               e.Overlap(0xe2000000,4096)==OverlapState::Overlap);
+    }
+    // A late failure cannot turn a changing or inaccessible directory into
+    // a trustworthy absence of MCFG.
+    reader=Fixture(false,t,{0x3000});
+    reader.fail_address=0x3000;reader.fail_on=2;
+    e=mcfg::Discover(reader,{State::Advertised,0x1000,false},scratch,sizeof scratch);
+    assert(e.state==State::Incomplete && !e.count);
+    reader=Fixture(false,t,{0x3000});
+    e=mcfg::Discover(reader,{State::Advertised,0x1000,false},scratch,sizeof scratch);
+    assert(e.state==State::Absent && !e.count && reader.reads==5);
     std::puts("PCI MCFG: bounded root, bus-zero offsets, overlaps, above-4GiB, malformed and incomplete evidence PASS");
 }
 }

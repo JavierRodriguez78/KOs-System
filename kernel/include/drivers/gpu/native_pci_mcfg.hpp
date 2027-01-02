@@ -91,36 +91,102 @@ inline Evidence Discover(acpi::Reader& mem,acpi::Rsdp rsdp,uint8_t* scratch,uint
     if(!acpi::Same(scratch,rsdp.xsdt?"XSDT":"RSDT",4) || len<acpi::Header || len>cap ||
         (len-acpi::Header)%step || (len-acpi::Header)/step>acpi::MaxTables ||
         !acpi::Span(rsdp.root,len)) {e.state=State::Invalid;return e;}
+    uint8_t root_header[acpi::Header]{};
+    for(unsigned i=0;i<acpi::Header;++i)root_header[i]=scratch[i];
+    const auto same_root=[&]() {
+        for(unsigned i=0;i<acpi::Header;++i)
+            if(scratch[i]!=root_header[i])return false;
+        return acpi::Sum0(scratch,len);
+    };
     if(!mem.Read(rsdp.root,scratch,len)) {e.state=State::Inaccessible;return e;}
-    if(!acpi::Same(scratch,rsdp.xsdt?"XSDT":"RSDT",4) || U32(scratch+4)!=len || !acpi::Sum0(scratch,len)) {
-        e.state=State::Invalid;return e;
-    }
-    uint64_t pointers[acpi::MaxTables]{};
+    if(!same_root()) {e.state=State::Invalid;return e;}
+    struct Child {
+        uint64_t address;
+        uint32_t size, signature;
+        uint16_t revision_checksum;
+        bool readable;
+    };
+    Child children[acpi::MaxTables]{};
     const uint32_t count=(len-acpi::Header)/step;
-    for(uint32_t i=0;i<count;++i) {
+    const auto pointer=[&](uint32_t i) {
         const auto* p=scratch+acpi::Header+i*step;
-        pointers[i]=step==8?U64(p):U32(p);
-        if(!pointers[i] || (pointers[i]>=rsdp.root && pointers[i]<rsdp.root+len))
-            {e.state=State::Invalid;return e;}
-        for(uint32_t j=0;j<i;++j) if(pointers[i]==pointers[j]) {e.state=State::Invalid;return e;}
-    }
-    bool incomplete=false,seen=false;
+        return step==8?U64(p):U32(p);
+    };
+    const auto overlap=[](uint64_t a,uint32_t an,uint64_t b,uint32_t bn) {
+        // Only callers with checked physical spans use this predicate.
+        return a<b+bn && b<a+an;
+    };
+    const auto header_matches=[&](const Child& c) {
+        return U32(scratch)==c.signature && U32(scratch+4)==c.size &&
+               U16(scratch+8)==c.revision_checksum;
+    };
+    const auto invalid=[&]() {
+        e.state=State::Invalid;
+        // Already decoded apertures remain conservative exclusions only.
+        // No invalid directory may report a listed bus or a clear range.
+        return e;
+    };
     for(uint32_t i=0;i<count;++i) {
-        const uint64_t addr=pointers[i];
-        if(!acpi::Span(addr,acpi::Header) || (addr<rsdp.root+len && rsdp.root<addr+acpi::Header) ||
-           !mem.Read(addr,scratch,acpi::Header)) {incomplete=true;continue;}
-        if(!acpi::Same(scratch,"MCFG",4)) continue;
-        if(seen) {e.count=0;e.state=State::Invalid;return e;}
-        seen=true;
-        const uint32_t size=U32(scratch+4);
-        if(size<60 || size>44+MaxAllocations*16 || size>cap || !acpi::Span(addr,size) ||
-           (addr<rsdp.root+len && rsdp.root<addr+size)) {e.count=0;e.state=State::Invalid;return e;}
-        for(uint32_t j=0;j<count;++j) if(i!=j && pointers[j]>=addr && pointers[j]<addr+size)
-            {e.count=0;e.state=State::Invalid;return e;}
-        if(!mem.Read(addr,scratch,size)) {incomplete=true;continue;}
-        if(!Decode(scratch,size,e)) return e;
+        auto& c=children[i];
+        c.address=pointer(i);
+        if(!c.address || (c.address>=rsdp.root && c.address<rsdp.root+len))
+            return invalid();
+        for(uint32_t j=0;j<i;++j)if(c.address==children[j].address)return invalid();
     }
-    e.state=incomplete?State::Incomplete:seen?State::Advertised:State::Absent;
+    bool incomplete=false;
+    int target=-1;
+    // Validate every accessible sibling header before trusting any MCFG
+    // body. Even a table with an unrelated signature can overlap it.
+    for(uint32_t i=0;i<count;++i) {
+        auto& c=children[i];
+        if(!acpi::Span(c.address,acpi::Header)) {incomplete=true;continue;}
+        if(overlap(c.address,acpi::Header,rsdp.root,len))return invalid();
+        for(uint32_t j=0;j<i;++j) {
+            const auto& d=children[j];
+            if(d.readable && overlap(c.address,acpi::Header,d.address,d.size))
+                return invalid();
+        }
+        if(!mem.Read(c.address,scratch,acpi::Header)) {incomplete=true;continue;}
+        c.signature=U32(scratch);c.size=U32(scratch+4);
+        c.revision_checksum=U16(scratch+8);
+        if(c.size<acpi::Header || !acpi::Span(c.address,c.size) ||
+           overlap(c.address,c.size,rsdp.root,len))return invalid();
+        c.readable=true;
+        // Also reject overlap with any declared sibling header, even if
+        // inaccessible, before a later body read could cross that pointer.
+        for(uint32_t j=0;j<count;++j) {
+            const auto& d=children[j];
+            if(i==j)continue;
+            if(acpi::Span(d.address,acpi::Header) &&
+               overlap(c.address,c.size,d.address,d.readable?d.size:acpi::Header))
+                return invalid();
+        }
+        if(acpi::Same(scratch,"MCFG",4)) {
+            if(target>=0 || c.size<60 || c.size>44+MaxAllocations*16 || c.size>cap)
+                return invalid();
+            target=int(i);
+        }
+    }
+    if(target>=0) {
+        const auto& c=children[target];
+        if(!mem.Read(c.address,scratch,c.size))incomplete=true;
+        else if(!header_matches(c))return invalid();
+        else if(!Decode(scratch,c.size,e))return e;
+    }
+    // A second observation checks accessible sibling identity/extent and
+    // the complete ordered root directory. It is not an atomic capture.
+    for(uint32_t i=0;i<count;++i) {
+        const auto& c=children[i];
+        if(!c.readable)continue;
+        if(!mem.Read(c.address,scratch,acpi::Header))incomplete=true;
+        else if(!header_matches(c))return invalid();
+    }
+    if(!mem.Read(rsdp.root,scratch,len))incomplete=true;
+    else {
+        if(!same_root())return invalid();
+        for(uint32_t i=0;i<count;++i)if(pointer(i)!=children[i].address)return invalid();
+    }
+    e.state=incomplete?State::Incomplete:target>=0?State::Advertised:State::Absent;
     return e;
 }
 }

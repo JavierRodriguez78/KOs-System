@@ -1419,3 +1419,21 @@ snapshot lengths are cleared and no absence or target evidence is
 accepted. Child payloads other than DMAR/IVRS are never read; neither
 DMAR/IVRS body is reread. This is bounded sampled consistency rather than
 atomicity, body immutability or physical DMA isolation authorization.
+
+
+### ACPI MCFG directory consistency (#300)
+
+The MCFG discovery path checks the root header against its full read and
+validates each accessible sibling's declared physical extent against the
+root, other extents and every representable sibling header before reading
+the MCFG payload. Duplicate targets or overlapping declarations are
+invalid. A second observation of accessible child signatures, lengths,
+revision/checksum fields and the entire ordered root directory rejects
+observed changes (including a checksum-preserving pointer reorder).
+Inaccessible entries remain incomplete, including on the second pass;
+neither invalid nor incomplete evidence can establish bus coverage or
+absence of overlap. Already decoded, checksum-validated ECAM apertures
+remain conservative conflict exclusions if a later check fails, never
+positive resource authority. No unrelated table payload or ECAM byte
+is read; this bounded boot sample does not establish an atomic snapshot,
+hotplug safety or native MMIO/DMA permission.
