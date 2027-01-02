@@ -46,10 +46,11 @@
 #define MEM_ALIGNMENT 4
 #ifdef KOS_USER_TCP_SERVER
 // The server's four streams (tcp_server::StreamSlots: accepted and loopback
-// client ends) beside the browser's and Portcheck's two, and their
-// TIME_WAIT PCBs; loopback segments come from the heap.
+// client ends) and its four connections waiting for ACCEPT (Backlog)
+// beside the browser's and Portcheck's two, and their TIME_WAIT PCBs
+// (lwIP reuses the oldest of those first); loopback segments come from the heap.
 #define MEM_SIZE (48 * 1024)
-#define MEMP_NUM_TCP_PCB 10
+#define MEMP_NUM_TCP_PCB 12
 #define MEMP_NUM_TCP_SEG 32
 #define PBUF_POOL_SIZE 16
 #else

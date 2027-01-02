@@ -29,7 +29,10 @@ enum ws_state { WS_STATE_STOPPED = 0, WS_STATE_RUNNING = 1 };
 enum ws_log_level { WS_LOG_INFO = 0, WS_LOG_WARN = 1, WS_LOG_ERROR = 2 };
 
 /* Sockets (#615). Non-blocking: WS_E_AGAIN when nothing is ready.
- * Addresses are IPv4 in host order. recv sets *got = 0 at end of stream. */
+ * Addresses are IPv4 in host order. recv sets *got = 0 at end of stream.
+ * send may take fewer bytes than given; after WS_E_AGAIN the caller calls
+ * again with the same bytes (an adapter may have handed them over already
+ * and only be waiting to report how many were taken). */
 typedef struct ws_net_ops {
     int32_t (*listen)(void* ctx, uint32_t addr, uint16_t port, uint32_t backlog, ws_handle* out);
     int32_t (*accept)(void* ctx, ws_handle listener, ws_handle* out, uint32_t* peer_addr, uint16_t* peer_port);

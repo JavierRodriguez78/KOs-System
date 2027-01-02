@@ -11,7 +11,7 @@ server epic (#613). It puts together:
 - a new kernel interface for the content root, described below.
 
 ```
-webserver serve [ROOT] [loopback|lan|all] [PORT]
+webserver serve [ROOT] [loopback|lan|all] [PORT] [--stop-after N]
 ```
 
 - **ROOT** defaults to `/home/users/<uid>/www`. It may be a folder inside
@@ -20,10 +20,12 @@ webserver serve [ROOT] [loopback|lan|all] [PORT]
   only and print a warning.
 - **PORT** defaults to 8080.
 
-The server answers one connection at a time, and the next one waits in the
-listener's backlog; concurrency and per-connection limits are #618.
+The server answers three connections at once, and a fourth gets 503 while
+they are busy (#618, the connection service in
+[webserver-engine](webserver-engine.md#connection-service-618)).
 Ctrl+C stops it, and the kernel then releases the listener and every file
-handle.
+handle. `--stop-after N` instead stops it cleanly after N connections and
+reports that no socket, file or job is left open.
 
 Whenever nothing is ready (no connection, no bytes yet), the loop sleeps
 10 ms before it asks again. Polling without a pause kept the process

@@ -101,6 +101,8 @@ jobs:
           python3 -B tools/ci_phase.py test host-test --limit 1m -- "$RUNNER_TEMP/webserver-engine"
           python3 -B tools/ci_phase.py build host-compile --limit 1m -- python3 -B tools/ci_compile.py gcc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I kernel/user/webserver kernel/tests/webserver/test_ws_http.c kernel/user/webserver/*.c -o "$RUNNER_TEMP/webserver-http"
           python3 -B tools/ci_phase.py test host-test --limit 2m -- "$RUNNER_TEMP/webserver-http"
+          python3 -B tools/ci_phase.py build host-compile --limit 1m -- python3 -B tools/ci_compile.py gcc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I kernel/user/webserver kernel/tests/webserver/test_ws_server.c kernel/user/webserver/*.c -o "$RUNNER_TEMP/webserver-server"
+          python3 -B tools/ci_phase.py test host-test --limit 1m -- "$RUNNER_TEMP/webserver-server"
           python3 -B tools/ci_phase.py build host-compile --limit 1m -- python3 -B tools/ci_compile.py gcc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I kernel/include -I kernel/user/webserver kernel/tests/webserver/test_ws_kos_net.c kernel/user/webserver/platform/ws_kos_net.c -o "$RUNNER_TEMP/webserver-kos-net"
           python3 -B tools/ci_phase.py test host-test --limit 1m -- "$RUNNER_TEMP/webserver-kos-net"
           python3 -B tools/ci_phase.py build host-compile --limit 1m -- python3 -B tools/ci_compile.py gcc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I kernel/include -I kernel/user/webserver kernel/tests/webserver/test_ws_kos_fs.c kernel/user/webserver/platform/ws_kos_fs.c kernel/user/webserver/platform/ws_kos_net.c kernel/user/webserver/*.c -o "$RUNNER_TEMP/webserver-kos-fs"
@@ -181,6 +183,7 @@ jobs:
               python3 -B tools/ci_phase.py test logs_view_qemu_test --limit 5m -- python3 -B tools/logs_view_qemu_test.py \"\$1/kos-lan-console/mykernel.iso\" \"\$1/kos-lan-console/images/kos-seed.img\"
               python3 -B tools/ci_phase.py test webserver_listen_qemu_test --limit 8m -- python3 -B tools/webserver_listen_qemu_test.py \"\$1/kos-lan-console/mykernel.iso\" \"\$1/kos-lan-console/images/kos-seed.img\"
               python3 -B tools/ci_phase.py test webserver_static_qemu_test --limit 9m -- python3 -B tools/webserver_static_qemu_test.py \"\$1/kos-lan-console/mykernel.iso\" \"\$1/kos-lan-console/images/kos-seed.img\"
+              python3 -B tools/ci_phase.py test webserver_async_qemu_test --limit 14m -- python3 -B tools/webserver_async_qemu_test.py \"\$1/kos-lan-console/mykernel.iso\" \"\$1/kos-lan-console/images/kos-seed.img\"
             " _ "$3" "$4"
           ' _ "$(id -u)" "$(id -g)" "$RUNNER_TEMP" "$KOS_CI_JOB_DEADLINE"
       - name: Compiler cache statistics on failure

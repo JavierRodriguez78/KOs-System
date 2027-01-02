@@ -120,7 +120,7 @@ int32_t ws_http_write_head(uint8_t content_type, uint64_t content_length,
 
 /* A complete error response: head plus a fixed text/plain body such as
  * "404 Not Found\n" (no body for HEAD; same Content-Length). 405 carries
- * Allow: GET, HEAD. WS_E_INVALID for a status this server does not send. */
+ * Allow: GET, HEAD; 503 carries Retry-After: 1. WS_E_INVALID for a status this server does not send. */
 int32_t ws_http_write_error(uint16_t status, uint8_t method,
                             int has_date, int64_t utc, char* out, size_t cap);
 

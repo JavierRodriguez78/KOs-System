@@ -143,6 +143,15 @@ static int32_t recv_now(ws_kos_net* n, ws_handle s, void* b, uint32_t cap, uint3
     return WS_E_AGAIN;
 }
 
+/* Send with the engine's loop: the same bytes again until not WS_E_AGAIN */
+static int32_t send_now(ws_kos_net* n, ws_handle s, const void* b, uint32_t len, uint32_t* sent) {
+    for (int i = 0; i < 50; ++i) {
+        int32_t r = ws_kos_net_ops.send(n, s, b, len, sent);
+        if (r != WS_E_AGAIN) return r;
+    }
+    return WS_E_AGAIN;
+}
+
 static void test_errors(void) {
     CHECK_EQ(ws_kos_error(5), 5);
     CHECK_EQ(ws_kos_error(KOS_SC_OK), WS_OK);
@@ -227,7 +236,7 @@ static void test_accept_recv_send(void) {
     CHECK_EQ(ws_kos_net_ops.recv(&n, b, buf, sizeof(buf), &got), WS_E_AGAIN);
     memcpy(fk[kb].in + 4, " /x", 3); fk[kb].in_len = 7;
     fk[kb].delay = 0;
-    CHECK_EQ(ws_kos_net_ops.send(&n, b, "HTTP/1.1 200 OK\r\n", 17, &sent), WS_OK);
+    CHECK_EQ(send_now(&n, b, "HTTP/1.1 200 OK\r\n", 17, &sent), WS_OK);
     CHECK_EQ(sent, 17);
     CHECK(fk[kb].out_len == 17 && !memcmp(fk[kb].out, "HTTP/1.1 200 OK\r\n", 17));
     CHECK_EQ(recv_now(&n, b, buf, sizeof(buf), &got), WS_OK);
@@ -237,11 +246,35 @@ static void test_accept_recv_send(void) {
     static uint8_t big[1500];
     memset(big, 'x', sizeof(big));
     fk[ka].write_cap = 100;
-    CHECK_EQ(ws_kos_net_ops.send(&n, a, big, sizeof(big), &sent), WS_OK);
+    CHECK_EQ(send_now(&n, a, big, sizeof(big), &sent), WS_OK);
     CHECK_EQ(sent, 100);
     fk[ka].write_cap = 0;
-    CHECK_EQ(ws_kos_net_ops.send(&n, a, big, sizeof(big), &sent), WS_OK);
+    /* a send queues the write and returns at once; no waiting (#618) */
+    const uint32_t slept_before = slept;
+    CHECK_EQ(ws_kos_net_ops.send(&n, a, big, sizeof(big), &sent), WS_E_AGAIN);
+    CHECK_EQ(sent, 0);
+    CHECK_EQ(fk[ka].op, OP_WRITE);
+    CHECK_EQ(fk[ka].out_len, 100 + KOS_USER_TCP_MAX_BYTES);      /* copied once, at submit */
+    /* meanwhile a recv on that stream waits, and queues nothing */
+    CHECK_EQ(ws_kos_net_ops.recv(&n, a, buf, sizeof(buf), &got), WS_E_AGAIN);
+    CHECK_EQ(fk[ka].op, OP_WRITE);
+    CHECK_EQ(send_now(&n, a, big, sizeof(big), &sent), WS_OK);
     CHECK_EQ(sent, KOS_USER_TCP_MAX_BYTES);
+    CHECK_EQ(fk[ka].out_len, 100 + KOS_USER_TCP_MAX_BYTES);      /* not written twice */
+    CHECK_EQ(slept, slept_before);
+    /* the kernel's send buffer is full: WS_E_AGAIN, the next call writes again */
+    fk[ka].write_cap = 0;
+    CHECK_EQ(ws_kos_net_ops.send(&n, a, "abc", 3, &sent), WS_E_AGAIN);
+    fk[ka].result = KOS_SC_E_AGAIN;
+    fk[ka].out_len -= 3;
+    fk[ka].delay = 0;
+    CHECK_EQ(ws_kos_net_ops.send(&n, a, "abc", 3, &sent), WS_E_AGAIN);     /* the answer: full */
+    CHECK_EQ(fk[ka].op, OP_NONE);
+    CHECK_EQ(ws_kos_net_ops.send(&n, a, "abc", 3, &sent), WS_E_AGAIN);     /* queued again */
+    CHECK_EQ(fk[ka].op, OP_WRITE);
+    CHECK_EQ(send_now(&n, a, "abc", 3, &sent), WS_OK);
+    CHECK_EQ(sent, 3);
+    CHECK(!memcmp(fk[ka].out + fk[ka].out_len - 3, "abc", 3));
     /* End of stream, then an orderly close (FIN) */
     fk[ka].peer_fin = 1;
     CHECK_EQ(recv_now(&n, a, buf, sizeof(buf), &got), WS_OK);
@@ -255,6 +288,14 @@ static void test_accept_recv_send(void) {
     CHECK_EQ(ws_kos_net_ops.recv(&n, b, buf, sizeof(buf), &got), WS_E_AGAIN);
     CHECK_EQ(ws_kos_net_ops.close(&n, b), WS_OK);
     CHECK(fk[kb].cancelled);
+    /* Closed with a write still waiting for its answer: revoked */
+    pending_connections = 1;
+    ws_handle w;
+    CHECK_EQ(accept_now(&n, l, &w), WS_OK);
+    const int32_t kw = n.conns[w].kernel;
+    CHECK_EQ(ws_kos_net_ops.send(&n, w, "x", 1, &sent), WS_E_AGAIN);
+    CHECK_EQ(ws_kos_net_ops.close(&n, w), WS_OK);
+    CHECK(fk[kw].cancelled && !fk[kw].closed);
     /* Handles of the wrong kind or closed */
     CHECK_EQ(ws_kos_net_ops.recv(&n, l, buf, sizeof(buf), &got), WS_E_INVALID);
     CHECK_EQ(ws_kos_net_ops.accept(&n, a, &b, 0, 0), WS_E_INVALID);

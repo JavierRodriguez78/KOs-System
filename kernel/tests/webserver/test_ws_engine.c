@@ -594,7 +594,7 @@ static void engine_ready(ws_engine* e, fake* f, int with_tls) {
 /* ---- a simulated dynamic handler: generated text, behaviour on demand ---- */
 
 enum sim_mode { SIM_OK, SIM_OPEN_FAILS, SIM_BAD_TYPE, SIM_BAD_FLAGS, SIM_TOO_BIG, SIM_OVERFLOW,
-                SIM_SHORT, SIM_AGAIN_FIRST, SIM_READ_FAILS, SIM_NO_JOB, SIM_HUGE_GOT };
+                SIM_SHORT, SIM_AGAIN_FIRST, SIM_READ_FAILS, SIM_NO_JOB, SIM_HUGE_GOT, SIM_STALL };
 
 typedef struct sim {
     int mode;
@@ -632,6 +632,8 @@ static int32_t sim_read(void* ctx, const ws_handler_env* env, ws_handle job, voi
     *got = 0;
     CHECK_EQ(job, 7);
     if (s->mode == SIM_AGAIN_FIRST && !s->again_done) { s->again_done = 1; return WS_E_AGAIN; }
+    if (s->mode == SIM_STALL && s->pos > 0) return WS_E_AGAIN;
+    if (s->mode == SIM_STALL) { memcpy(buf, s->body, 1); s->pos = 1; *got = 1; return WS_OK; }
     if (s->mode == SIM_READ_FAILS && s->pos > 0) return WS_E_ADAPTER;
     const uint32_t len = (uint32_t)strlen(s->body);
     uint32_t k = len - s->pos < cap ? len - s->pos : cap;
@@ -1261,10 +1263,14 @@ static void test_exchange_static(void) {
     ws_exchange_cancel(&e, &x);
     CHECK_EQ(ws_exchange_read(&e, &x, out, 4, &got), WS_E_CANCELLED);
 
-    /* deadline */
+    /* the deadline is the handler's: time spent between reads (a slow
+     * client) is not a handler stall, and a file keeps streaming */
     CHECK_EQ(begin(&e, &x, WS_METHOD_GET, "/css/site.css", NULL), WS_OK);
     f.now += WS_SEND_TIMEOUT_DEF + 1;
-    CHECK_EQ(ws_exchange_read(&e, &x, out, 4, &got), WS_E_TIMEOUT);
+    CHECK_EQ(ws_exchange_read(&e, &x, out, 4, &got), WS_OK);
+    CHECK_EQ(got, 4);
+    f.now += WS_SEND_TIMEOUT_DEF * 3;
+    CHECK_EQ(drain(&e, &x, out, sizeof out, 64, &len), WS_OK);
     CHECK_EQ(ws_http_status(WS_E_TIMEOUT), 503);
     CHECK_EQ(f.open, base);
 
@@ -1334,6 +1340,24 @@ static void test_exchange_dynamic(void) {
             const uint16_t st = ws_http_status(cases[i].begin_result ? cases[i].begin_result : cases[i].read_result);
             CHECK_EQ(st, 500);
         }
+    }
+    /* a handler that stops producing: WS_E_AGAIN until send_timeout_ms
+     * after it first had nothing, then the exchange fails and is cancelled */
+    {
+        sim_state.mode = SIM_STALL;
+        const int cancels = sim_state.cancels, closes = sim_state.closes;
+        CHECK_EQ(begin(&e, &x, WS_METHOD_GET, "/app/t.sim", NULL), WS_OK);
+        uint32_t n = 0;
+        CHECK_EQ(ws_exchange_read(&e, &x, out, 8, &n), WS_OK);
+        CHECK_EQ(n, 1);
+        CHECK_EQ(ws_exchange_read(&e, &x, out, 8, &n), WS_E_AGAIN);
+        f.now += WS_SEND_TIMEOUT_DEF;
+        CHECK_EQ(ws_exchange_read(&e, &x, out, 8, &n), WS_E_AGAIN);   /* not past it yet */
+        f.now += 1;
+        CHECK_EQ(ws_exchange_read(&e, &x, out, 8, &n), WS_E_TIMEOUT);
+        CHECK_EQ(x.state, WS_X_FAILED);
+        CHECK_EQ(sim_state.cancels - cancels, 1);
+        CHECK_EQ(sim_state.closes - closes, 1);
     }
     sim_state.open_jobs = 0;
 

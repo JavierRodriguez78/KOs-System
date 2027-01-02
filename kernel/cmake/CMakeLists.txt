@@ -1805,6 +1805,12 @@ add_custom_target(webserver_tests
             ${KOS_ROOT_DIR}/tests/webserver/test_ws_http.c ${KOS_WEBSERVER_SOURCES}
             -o ${CMAKE_BINARY_DIR}/webserver_http_test
     COMMAND ${CMAKE_BINARY_DIR}/webserver_http_test
+    # The connection service (#618): pool, deadlines, 503, slow and gone clients, stop
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ci_compile.py" cc -std=c11 -O1 -g -Wall -Wextra -Werror
+            -fsanitize=address,undefined -fno-sanitize-recover=all -I${KOS_ROOT_DIR}/user/webserver
+            ${KOS_ROOT_DIR}/tests/webserver/test_ws_server.c ${KOS_WEBSERVER_SOURCES}
+            -o ${CMAKE_BINARY_DIR}/webserver_server_test
+    COMMAND ${CMAKE_BINARY_DIR}/webserver_server_test
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/webserver_build_check.py"
     COMMENT "Building and running the web server engine host tests and build check"
     VERBATIM)
@@ -2606,6 +2612,11 @@ if(KOS_USER_PORTCHECK)
                 "${KOS_ROOT_DIR}/../tools/tests/web_root_policy_test.cpp" -o "${CMAKE_CURRENT_BINARY_DIR}/web-root-policy-test"
         COMMAND "${CMAKE_CURRENT_BINARY_DIR}/web-root-policy-test"
         COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/webserver_static_qemu_test.py" "${ISO_OUT}" "${KOS_SEED}"
+        DEPENDS iso diskimg USES_TERMINAL VERBATIM)
+    # The connection service (#618): concurrent downloads against a reference
+    # server, 503 when full, deadlines, resets, Ctrl+C and a clean stop in QEMU
+    add_custom_target(webserver-async-test
+        COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/webserver_async_qemu_test.py" "${ISO_OUT}" "${KOS_SEED}"
         DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 elseif(KOS_USER_NET_WEB)
     add_custom_target(ring3-net-web-test

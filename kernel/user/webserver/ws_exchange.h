@@ -23,7 +23,8 @@ typedef struct ws_exchange {
     int32_t result;             /* why it failed or was cancelled */
     ws_handle job;
     uint64_t sent;              /* body bytes given so far */
-    uint64_t deadline_ms;       /* monotonic; send_timeout_ms after the open */
+    uint64_t deadline_ms;       /* monotonic; while the handler has no bytes ready:
+                                 * send_timeout_ms after it first said so, 0 otherwise */
     ws_response_head head;      /* checked metadata, valid from STREAMING/DONE */
     ws_route_match match;
 } ws_exchange;
@@ -35,9 +36,12 @@ int32_t ws_exchange_begin(ws_engine* e, const ws_request* req, ws_exchange* x);
 
 /* The next body bytes, at most cap. WS_OK with *got = 0 once the body is
  * complete; WS_E_AGAIN when the handler has none yet. A handler that sends
- * more or fewer bytes than announced, fails, or misses the deadline ends the
- * exchange (FAILED, job cancelled and closed) and its result is returned:
- * the connection must then be closed, never padded. */
+ * more or fewer bytes than announced, fails, or keeps answering WS_E_AGAIN
+ * for longer than send_timeout_ms ends the exchange (FAILED, job cancelled
+ * and closed) and its result is returned: the connection must then be
+ * closed, never padded. The deadline measures the handler only: time the
+ * connection spends waiting for a slow client between reads is the
+ * connection's own limit (ws_server.h), so a large file is not cut short. */
 int32_t ws_exchange_read(ws_engine* e, ws_exchange* x, void* buf, uint32_t cap, uint32_t* got);
 
 /* Cancels a streaming exchange (client gone, server stopping). Idempotent. */
