@@ -15,6 +15,7 @@
 #include <fstream>
 #include <algorithm>
 #include <initializer_list>
+#include <functional>
 namespace iommu = kos::drivers::gpu::iommu_firmware;
 using namespace iommu;
 namespace {
@@ -82,13 +83,26 @@ void append_header(Memory& m,bool x,uint64_t address,uint32_t extent,bool access
         m.spans.insert(m.spans.begin(),{address,bytes});
     }
 }
+// Deterministic mutations at a specified read, never actual MMIO.
+struct ChangingReader final:Reader {
+    Memory& source;
+    uint64_t address;
+    uint32_t length,when,seen=0;
+    std::function<void()> change;
+    ChangingReader(Memory& m,uint64_t a,uint32_t n,uint32_t nth,std::function<void()> f)
+        :source(m),address(a),length(n),when(nth),change(f){}
+    bool Read(uint64_t a,uint8_t* out,uint32_t n) override {
+        if(a==address&&n==length&&++seen==when)change();
+        return source.Read(a,out,n);
+    }
+};
 void iommu_directory_tests() {
     uint8_t scratch[MaxTable];
     DmarSnapshot intel{};
     IvrsSnapshot amd{};
     for(bool x:{false,true}) {
         const Rsdp root{State::Advertised,0x1000,x};
-        auto expect=[&](Memory& m,State state) {
+        auto expect=[&](Reader& m,State state) {
             // Previous valid snapshots may not survive a failed/incomplete scan.
             intel.length=64;amd.length=72;
             const auto r=Discover(m,root,scratch,sizeof scratch,&intel,&amd);
@@ -155,8 +169,67 @@ void iommu_directory_tests() {
             fix(rt,9,rt.size());
             expect(m,State::Invalid);
         }
+        {
+            // A valid-checksum root whose directory order changes must fail;
+            // both target bodies have valid original headers and checksums.
+            auto m=fixture(x,true,true);
+            ChangingReader reordered(m,0x2000,64,1,[&](){
+                auto& rt=m.spans.back().data;const unsigned step=x?8:4;
+                for(unsigned i=0;i<step;++i)std::swap(rt[36+i],rt[36+step+i]);
+                fix(rt,9,rt.size());
+            });
+            expect(reordered,State::Invalid);
+            // The first short header and subsequent full root must agree.
+            m=fixture(x,true,false);
+            ChangingReader changed_root(m,0x1000,uint32_t(m.spans.back().data.size()),1,[&](){
+                auto& rt=m.spans.back().data;rt[10]^=1;fix(rt,9,rt.size());
+            });
+            expect(changed_root,State::Invalid);
+            // A disappearing final root read is incomplete, not absence.
+            m=fixture(x,true,false);
+            ChangingReader missing_root(m,0x1000,uint32_t(m.spans.back().data.size()),2,[&](){
+                m.spans.pop_back();
+            });
+            expect(missing_root,State::Incomplete);
+        }
+        {
+            auto m=fixture(x,true,false);
+            append_header(m,x,0x3000,Header);
+            ChangingReader unrelated(m,0x2000,64,1,[&](){
+                m.spans[0].data[0]='X'; // extent unchanged, signature differs
+            });
+            expect(unrelated,State::Invalid);
+            m=fixture(x,true,false);
+            append_header(m,x,0x3000,Header);
+            ChangingReader resized(m,0x2000,64,1,[&](){put(m.spans[0].data,4,0x100,4);});
+            expect(resized,State::Invalid);
+            // Target changes between header and body, still valid checksum.
+            m=fixture(x,true,false);
+            ChangingReader changed_target(m,0x2000,64,1,[&](){
+                auto& t=m.spans[0].data;t[37]^=1;fix(t,9,t.size());
+            });
+            expect(changed_target,State::Invalid);
+            // A late unavailable target header invalidates both snapshots.
+            m=fixture(x,true,true);
+            ChangingReader missing_child(m,0x2000,Header,2,[&](){
+                m.spans.erase(m.spans.begin());
+            });
+            expect(missing_child,State::Incomplete);
+        }
+        {
+            // No-target root must also pass its final exact directory read.
+            auto m=fixture(x,false,false);
+            append_header(m,x,0x3000,Header);
+            ChangingReader missing(m,0x3000,Header,2,[&](){
+                m.spans.erase(m.spans.begin());
+            });
+            expect(missing,State::Incomplete);
+            m=fixture(x,false,false);append_header(m,x,0x3000,Header);
+            const auto stable=expect(m,State::Absent);
+            assert(stable.tables==1 && m.reads==5);
+        }
     }
-    std::puts("IOMMU ACPI directory: full child extent checks, header-only unrelated reads, all-or-nothing snapshots PASS");
+    std::puts("IOMMU ACPI directory: full child extents, stable root and relevant child headers, all-or-nothing snapshots PASS");
 }
 std::vector<uint8_t> drhd(uint64_t addr,bool all,uint16_t segment,std::vector<uint8_t> scope={}) {
     std::vector<uint8_t> v(16+scope.size());put(v,2,v.size(),2);

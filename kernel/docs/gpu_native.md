@@ -1403,3 +1403,19 @@ endpoint evidence incomplete; matching independent counts is not proof
 of correspondence. No type-specific registers are read for unsupported
 headers; no configuration writes, new resource authority, active
 remapping, native DMA or hotplug guarantees are introduced.
+
+
+### IOMMU ACPI directory sampled stability (#301)
+
+The full RSDT/XSDT header must match the initial short read. After
+validating the directory and capturing targets, re-read each child
+header and compare signature, length, revision and checksum byte, then
+re-read the root and compare its complete header, checksum and ordered
+child addresses. The second sample rejects even a reordered directory
+with a correct checksum and changes to unrelated header evidence.
+A target body must also agree with its saved relevant header fields.
+Unavailable final reads are incomplete; mismatches are invalid. Both
+snapshot lengths are cleared and no absence or target evidence is
+accepted. Child payloads other than DMAR/IVRS are never read; neither
+DMAR/IVRS body is reread. This is bounded sampled consistency rather than
+atomicity, body immutability or physical DMA isolation authorization.
