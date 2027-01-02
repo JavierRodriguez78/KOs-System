@@ -217,7 +217,7 @@ uint32_t Scheduler::CreateUserTask(uint32_t pd, uint32_t ip, uint32_t user_top,
     if (!parent || !slot || !valid_cancel || (inherited.load_duration &&
         (user_context(parent) || loads>=KOS_CPULOAD_MAX_WORKERS)) || !AddressSpace::ClaimUserStart(pd, ip, user_top)) {
         Unlock(flags);
-        ThreadFactory::DestroyThread(task);
+        delete task;
         return 0;
     }
     task->page_dir = pd;
