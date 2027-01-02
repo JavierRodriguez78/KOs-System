@@ -84,6 +84,30 @@ int main() {
         },0,1,0,b));
         assert(!b.secondary);
     }
+    // Classify a stable non-type-0 header and bind the bridge to that
+    // exact BDF/vendor-device/header identity; an equal count is not enough.
+    {
+        auto cfg=Config();
+        auto read=[&](uint32_t off){return cfg(off);};
+        Device d{};OtherHeaderIdentity other{};Bridge b{};
+        assert(CaptureEndpoint(read,0,1,0,d,&other)==EndpointState::OtherHeader);
+        assert(other.id==0x00011b36 && other.header==1 && !d.vendor);
+        assert(CaptureBridge(read,0,1,0,b,&other) && b.secondary==1);
+        assert(!CaptureBridge(read,0,2,0,b,&other) && !b.secondary);
+        assert(!CaptureBridge(read,0,1,1,b,&other) && !b.secondary);
+        cfg.Put(0,0x00021b36);
+        assert(!CaptureBridge(read,0,1,0,b,&other) && !b.secondary);
+        cfg=Config();cfg.Put(0x0c,0x00810000);
+        assert(!CaptureBridge(read,0,1,0,b,&other) && !b.secondary);
+        cfg=Config();cfg.Put(0x0c,0x00020000);
+        assert(CaptureEndpoint(read,0,1,0,d,&other)==EndpointState::OtherHeader);
+        const auto before=cfg.reads;
+        assert(!CaptureBridge(read,0,1,0,b,&other) && !b.secondary && cfg.reads==before);
+        // Type-0 endpoint never supplies a non-type-0 identity.
+        cfg=Config();cfg.Put(0x0c,0);
+        assert(CaptureEndpoint(read,0,1,0,d,&other)==EndpointState::Captured && !other.id);
+        assert(!CaptureBridge(read,0,1,0,b,&other) && !b.secondary);
+    }
     // Type-1 resource declarations are distinct from windows and bus numbers.
     {
         auto cfg=Config();
