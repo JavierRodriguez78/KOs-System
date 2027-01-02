@@ -43,8 +43,10 @@ inline bool ValidAccess(Access a) {
 // Adapter obligations: enforce exclusive ownership, translated requester
 // isolation (IOMMU or independently validated equivalent), no identity
 // fallback, no aliases to kernel/device/framebuffer/other owners. PinZeroed
-// returns fresh, exclusively leased, zeroed RAM; a false return acquires
-// nothing. Map is atomic on false and returns a separate bus address on
+// returns fresh, exclusively leased, zeroed RAM with a globally unique
+// nonzero token among outstanding pins; a false return acquires nothing.
+// A physical-pin contract violation may have already corrupted ownership;
+// the current adapter has no reconciliation or duplicate-pin recovery API. Map is atomic on false and returns a separate bus address on
 // success. Map and Synchronize must check the supplied incarnation against
 // the current domain atomically with the operation; a retired or replaced
 // context cannot authorize a new operation. Operations and context changes
@@ -92,6 +94,7 @@ class Broker {
     Adapter& adapter_;
     Lease leases_[MaxLeases]{};
     uint64_t generation_ = 0;
+    bool pin_ownership_lost_ = false;
 
     static bool Same(Owner a, Owner b) { return a.lifetime == b.lifetime; }
     Lease* Find(Owner owner, Handle h) {
@@ -109,6 +112,34 @@ class Broker {
         for (auto& l : leases_)
             if (l.state != State::Free && Same(l.owner, owner))
                 l.state = State::Quarantine;
+    }
+    // Physical RAM, unlike IOVA, must be exclusive across ALL owners and
+    // incarnations, including quarantined pins. A token must also identify a
+    // single outstanding backing lease. Check before any Map or disposal.
+    static bool PhysicalKnown(const Lease& l) {
+        return l.ram.token && l.ram.physical.bytes == l.rounded &&
+               ValidSpan(l.ram.physical.base, l.rounded, ~uint64_t(0));
+    }
+    bool ConflictingPin(const Lease& slot) const {
+        if (!slot.ram.token) return true;
+        for (const auto& l : leases_) {
+            if (&l == &slot || l.state == State::Free) continue;
+            if (slot.ram.token == l.ram.token ||
+                !PhysicalKnown(slot) || !PhysicalKnown(l)) return true;
+            const auto a=slot.ram.physical.base, b=l.ram.physical.base;
+            if (a<=b ? b-a<slot.rounded : a-b<l.rounded) return true;
+        }
+        return false;
+    }
+    void LosePinOwnership() {
+        // The adapter may already have zeroed another owner's RAM. Even
+        // positive domain retirement cannot disambiguate duplicate tokens
+        // or pins. Fail closed permanently for this broker, retain charges
+        // and backing leases, and let the manager retire all domains.
+        // No recovery/scrub is safe under the current adapter contract.
+        pin_ownership_lost_ = true;
+        for (auto& l : leases_)
+            if (l.state != State::Free) l.state = State::Quarantine;
     }
     // Distinct owners may legitimately reuse a numerical IOVA in isolated
     // domains; compare only translations of the same owner/incarnation.
@@ -153,7 +184,8 @@ class Broker {
         // Once the adapter has reported conflicting translations, removing
         // either mapping individually cannot prove the other is unaffected.
         // Wait for explicit retirement of the owner's entire domain.
-        if (l.retirement_required || !l.ram.token) return Result::Quarantined;
+        if (pin_ownership_lost_ || l.retirement_required || !l.ram.token)
+            return Result::Quarantined;
         if (l.mapped && !adapter_.Remove(l.owner, l.incarnation, l.ram, l.bus))
             return Result::Quarantined;
         adapter_.ScrubAndUnpin(l.owner, l.ram);
@@ -179,6 +211,7 @@ public:
         out = {};
         if (!owner.lifetime || !bytes || bytes > MaxBuffer || !ValidAccess(access))
             return Result::Invalid;
+        if (pin_ownership_lost_) return Result::Quarantined;
         const uint32_t rounded = (bytes + PageSize - 1) & ~(PageSize - 1);
         Lease* slot = nullptr;
         for (auto& l : leases_) {
@@ -202,6 +235,10 @@ public:
         // an invalid range. Only the adapter may release its own pin.
         *slot = {State::Pinned, owner, {++generation_}, d.incarnation, ram, {}, access,
                  rounded, bytes, false, false};
+        if (ConflictingPin(*slot)) {
+            LosePinOwnership();
+            return Result::Quarantined;
+        }
         // The pin operation may fail to preserve the admitted context.
         // No translation is attempted unless it remains the same incarnation.
         if (!StillAuthorized(*slot)) {

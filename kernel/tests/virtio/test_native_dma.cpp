@@ -17,7 +17,8 @@ struct Fake final : Adapter {
         alternate_owner=o.lifetime; alternate_incarnation=old+1;
     }
     bool fail_pin=false, fail_map=false, fail_remove=false, fail_sync=false, fail_retire=false;
-    uint64_t fail_retire_owner=0, forced_bus=0;
+    uint64_t fail_retire_owner=0, forced_bus=0, forced_physical=0, forced_token=0;
+    bool missing_token=false, bad_physical_size=false;
     bool bad_physical=false, bad_bus=false, high_physical=false, high_bus=false;
     bool IsRetired(Owner o) const {
         for (unsigned i=0;i<nr;++i) if (retired[i]==o.lifetime) return true;
@@ -35,6 +36,10 @@ struct Fake final : Adapter {
         Entry& e=entries[next]; e={++next,o,true,false,{},0};
         p={e.token,{high_physical?0x100000000ull:bad_physical?0x1001ull:
             0x100000ull+e.token*MaxBuffer,bytes}};
+        if(forced_physical) p.physical.base=forced_physical;
+        if(forced_token) p.token=forced_token;
+        if(missing_token) p.token=0;
+        if(bad_physical_size) p.physical.bytes-=1;
         if(switch_on_pin) Replace(o);
         return true;
     }
@@ -343,5 +348,63 @@ int main() {
         assert(broker.Allocate(a,1,rw,k)==Result::Ok&&h.value!=k.value);
         assert(broker.Release(a,k)==Result::Ok);
     }
-    std::puts("native GPU DMA contract: bounds, isolation, quotas, revocation, incarnation, bus exclusivity and quarantine PASS");
+    // Even translated IOVAs in independent domains cannot share backing RAM.
+    // Once ownership is ambiguous, retirement alone cannot prove which
+    // successful pin may be scrubbed; the broker retains all outstanding pins.
+    for(unsigned scenario=0;scenario<7;++scenario) {
+        Fake f; Broker broker(f);
+        constexpr uint64_t base=0x200000ull;
+        f.forced_physical=base;
+        assert(broker.Allocate(a,PageSize+1,rw,h)==Result::Ok);
+        f.forced_physical=base+2*PageSize;
+        assert(broker.Allocate(b,1,rw,k)==Result::Ok); // adjacent, not aliased
+        if(scenario==0)f.forced_physical=base+PageSize; // partial rounded overlap
+        if(scenario==1)f.forced_physical=base; // exact base, another domain
+        if(scenario==2){f.forced_physical=base+3*PageSize;f.forced_token=1;}
+        if(scenario==3){f.forced_physical=base+3*PageSize;f.missing_token=true;}
+        if(scenario==4)f.forced_physical=base+1; // malformed physical span
+        if(scenario==5){f.forced_physical=base+3*PageSize;f.bad_physical_size=true;}
+        if(scenario==6){f.forced_physical=base;f.switch_on_pin=true;}
+        Handle denied{};
+        assert(broker.Allocate(scenario==0?a:c,1,rw,denied)==Result::Quarantined&&!denied.value);
+        assert(f.pins==3&&f.maps==2&&!f.removes&&!f.unpins);
+        assert(broker.TotalCharged()==4*PageSize);
+        assert(broker.BusForKernel(a,h,span)==Result::Quarantined&&!span.base);
+        assert(broker.BusForKernel(b,k,span)==Result::Quarantined&&!span.base);
+        assert(broker.Synchronize(b,k,Sync::ForDevice,0,1)==Result::Quarantined&&!f.syncs);
+        assert(broker.Release(a,h)==Result::Quarantined&&!f.unpins&&!f.removes);
+        assert(broker.Allocate({4},1,rw,denied)==Result::Quarantined&&f.pins==3);
+        f.fail_retire=true;
+        assert(broker.RevokeAll()==Result::Quarantined&&!f.removes&&!f.unpins);
+        f.fail_retire=false;
+        assert(broker.RevokeAll()==Result::Quarantined&&!f.removes&&!f.unpins);
+        assert(broker.TotalCharged()==4*PageSize);
+        assert(broker.Allocate({5},1,rw,denied)==Result::Quarantined&&!denied.value&&f.pins==3);
+    }
+    // A prior quarantined lease still owns physical backing; no reuse until
+    // the adapter has positively removed and scrubbed the original pin.
+    {
+        Fake f;Broker broker(f);f.forced_physical=0xfffff000ull;
+        assert(broker.Allocate(a,1,rw,h)==Result::Ok);
+        f.fail_remove=true;
+        assert(broker.Release(a,h)==Result::Quarantined&&!f.unpins);
+        assert(broker.Allocate(b,1,rw,k)==Result::Quarantined&&!k.value&&f.maps==1);
+        f.fail_remove=false;
+        assert(broker.RevokeAll()==Result::Quarantined&&!f.unpins&&f.removes==1);
+        assert(broker.TotalCharged()==2*PageSize);
+    }
+    {
+        Fake f;Broker broker(f);f.forced_physical=0xfffff000ull;
+        assert(broker.Allocate(a,1,rw,h)==Result::Ok);
+        assert(broker.Release(a,h)==Result::Ok);
+        assert(broker.Allocate(b,1,rw,k)==Result::Ok && k.value!=h.value);
+        assert(broker.Release(b,k)==Result::Ok&&!broker.TotalCharged()&&f.unpins==2);
+    }
+    {
+        Fake f;Broker broker(f);f.missing_token=true;
+        assert(broker.Allocate(a,1,rw,h)==Result::Quarantined&&!h.value&&!f.maps);
+        assert(broker.Allocate(b,1,rw,k)==Result::Quarantined&&f.pins==1);
+        assert(broker.RevokeAll()==Result::Quarantined&&!f.unpins&&broker.TotalCharged()==PageSize);
+    }
+    std::puts("native GPU DMA contract: bounds, isolation, quotas, revocation, incarnation, bus/physical exclusivity and quarantine PASS");
 }
