@@ -150,15 +150,26 @@ inline Result Discover(Reader& mem,Rsdp rsdp,uint8_t* scratch,uint32_t cap,DmarS
     if(rsdp.state!=State::Advertised) return r;
     if(!scratch || cap<Header || !Span(rsdp.root,Header) ||
        !mem.Read(rsdp.root,scratch,Header)) return finish(State::Inaccessible);
+    uint8_t root_header[Header]{};
+    for(uint32_t i=0;i<Header;++i)root_header[i]=scratch[i];
+    const auto same_root_header=[&]() {
+        for(uint32_t i=0;i<Header;++i)if(scratch[i]!=root_header[i])return false;
+        return true;
+    };
     const uint32_t len=U32(scratch+4),step=rsdp.xsdt?8:4;
     if(!Same(scratch,rsdp.xsdt?"XSDT":"RSDT",4) || len<Header || len>cap ||
         (len-Header)%step || (len-Header)/step>MaxTables || !Span(rsdp.root,len))
         return finish(State::Invalid);
     if(!mem.Read(rsdp.root,scratch,len)) return finish(State::Inaccessible);
-    if(!Same(scratch,rsdp.xsdt?"XSDT":"RSDT",4) || U32(scratch+4)!=len || !Sum0(scratch,len))
-        return finish(State::Invalid);
+    if(!same_root_header() || !Sum0(scratch,len))return finish(State::Invalid);
     enum class Kind:uint8_t { Other,Intel,Amd };
-    struct Table { uint64_t address;uint32_t size;Kind kind; };
+    // Keep only the relevant child header fields, not another table-sized
+    // stack buffer. Header checks do not read unrelated payloads.
+    struct Table { uint64_t address;uint32_t size,signature;uint16_t revision_checksum;Kind kind; };
+    const auto same_header=[&](const Table& t) {
+        return U32(scratch)==t.signature && U32(scratch+4)==t.size &&
+               U16(scratch+8)==t.revision_checksum;
+    };
     Table tables[MaxTables]{};
     const uint32_t count=(len-Header)/step;
     const auto overlap=[](uint64_t a,uint32_t an,uint64_t b,uint32_t bn) {
@@ -184,7 +195,8 @@ inline Result Discover(Reader& mem,Rsdp rsdp,uint8_t* scratch,uint32_t cap,DmarS
                 return finish(State::Invalid);
         if(!mem.Read(t.address,scratch,Header))return finish(State::Incomplete);
         ++r.tables;
-        t.size=U32(scratch+4);
+        t.size=U32(scratch+4);t.signature=U32(scratch);
+        t.revision_checksum=U16(scratch+8);
         if(t.size<Header || !Span(t.address,t.size) ||
            overlap(t.address,t.size,rsdp.root,len))return finish(State::Invalid);
         for(uint32_t j=0;j<i;++j)
@@ -203,8 +215,7 @@ inline Result Discover(Reader& mem,Rsdp rsdp,uint8_t* scratch,uint32_t cap,DmarS
         if(t.kind==Kind::Other)continue;
         const bool intel=t.kind==Kind::Intel;
         if(!mem.Read(t.address,scratch,t.size))return finish(State::Incomplete);
-        if(!Same(scratch,intel?"DMAR":"IVRS",4) || U32(scratch+4)!=t.size ||
-           !Sum0(scratch,t.size) || !(intel?Dmar(scratch,t.size,r):Ivrs(scratch,t.size,r)))
+        if(!same_header(t) || !Sum0(scratch,t.size) || !(intel?Dmar(scratch,t.size,r):Ivrs(scratch,t.size,r)))
             return finish(State::Invalid);
         (intel?r.dmar:r.ivrs)=true;
         if(intel && dmar) {
@@ -215,6 +226,22 @@ inline Result Discover(Reader& mem,Rsdp rsdp,uint8_t* scratch,uint32_t cap,DmarS
             for(uint32_t j=0;j<t.size;++j)ivrs->bytes[j]=scratch[j];
             ivrs->length=t.size;
         }
+    }
+    // No target or absence is reported until the directory and all child
+    // signatures/extents/revision/checksum bytes still match. This catches
+    // a valid-checksum pointer reorder and changes even to unrelated headers.
+    // It is sampled consistency evidence, not an atomic firmware snapshot:
+    // no unrelated body or remapping MMIO read, no target body reread.
+    for(uint32_t i=0;i<count;++i) {
+        const auto& t=tables[i];
+        if(!mem.Read(t.address,scratch,Header))return finish(State::Incomplete);
+        if(!same_header(t))return finish(State::Invalid);
+    }
+    if(!mem.Read(rsdp.root,scratch,len))return finish(State::Incomplete);
+    if(!same_root_header()||!Sum0(scratch,len))return finish(State::Invalid);
+    for(uint32_t i=0;i<count;++i) {
+        const uint64_t address=step==8?U64(scratch+Header+i*step):U32(scratch+Header+i*step);
+        if(address!=tables[i].address)return finish(State::Invalid);
     }
     return finish(r.dmar||r.ivrs?State::Advertised:State::Absent);
 }
