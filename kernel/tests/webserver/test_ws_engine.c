@@ -557,6 +557,18 @@ static int32_t f_cred(void* ctx, const char* name, uint32_t len, ws_handle* out)
     return fake_new(f, KIND_CRED, out);
 }
 static int32_t f_cred_close(void* ctx, ws_handle h) { return fake_close_kind(ctx, h, KIND_CRED); }
+/* Sessions: the engine itself only checks they are all there (ws_server
+ * drives them, kernel/tests/webserver/test_ws_server.c) */
+static int32_t f_sess_open(void* ctx, ws_handle c, ws_handle s, ws_handle* out) {
+    (void)ctx; (void)c; (void)s; *out = 0; return WS_OK;
+}
+static int32_t f_sess(void* ctx, ws_handle s) { (void)ctx; (void)s; return WS_OK; }
+static int32_t f_sess_recv(void* ctx, ws_handle s, void* b, uint32_t cap, uint32_t* got) {
+    (void)ctx; (void)s; (void)b; (void)cap; *got = 0; return WS_OK;
+}
+static int32_t f_sess_send(void* ctx, ws_handle s, const void* b, uint32_t len, uint32_t* sent) {
+    (void)ctx; (void)s; (void)b; *sent = len; return WS_OK;
+}
 static void f_event(void* ctx, uint8_t level, int32_t code, const char* msg) {
     (void)level; (void)code;
     ++((fake*)ctx)->events;
@@ -568,7 +580,7 @@ static const ws_net_ops net_ops = { f_listen, f_accept, f_recv, f_send, f_net_cl
 static const ws_fs_ops fs_ops = { f_open_root, f_open, f_size, f_read, f_fs_close };
 static const ws_clock_ops clock_ops = { f_mono, f_utc };
 static const ws_entropy_ops entropy_ops = { f_fill };
-static const ws_tls_ops tls_ops = { f_cred, f_cred_close };
+static const ws_tls_ops tls_ops = { f_cred, f_cred_close, f_sess_open, f_sess, f_sess_recv, f_sess_send, f_sess, f_sess };
 static const ws_log_ops log_ops = { f_event };
 
 static uint8_t arena[WS_MEMORY_BUDGET];
@@ -674,7 +686,7 @@ static void test_engine_init(void) {
     fake f;
     memset(&f, 0, sizeof f);
     ws_platform p = platform_for(&f, 1);
-    p.abi = 2;
+    p.abi = WS_PLATFORM_ABI - 1u;          /* a platform of the old table (before #619) */
     CHECK_EQ(ws_engine_init(&e, &p), WS_E_VERSION);
     p = platform_for(&f, 1);
     ws_net_ops partial = net_ops;
@@ -685,9 +697,15 @@ static void test_engine_init(void) {
     p.entropy = NULL;
     CHECK_EQ(ws_engine_init(&e, &p), WS_E_ADAPTER);
     p = platform_for(&f, 1);
-    ws_tls_ops half = { f_cred, NULL };
+    ws_tls_ops half = { f_cred, NULL, f_sess_open, f_sess, f_sess_recv, f_sess_send, f_sess, f_sess };
     p.tls = &half;
     CHECK_EQ(ws_engine_init(&e, &p), WS_E_ADAPTER);
+    ws_tls_ops no_session = tls_ops;         /* #619: every session operation too */
+    no_session.shutdown = NULL;
+    p.tls = &no_session;
+    CHECK_EQ(ws_engine_init(&e, &p), WS_E_ADAPTER);
+    p = platform_for(&f, 1);
+    CHECK_EQ(ws_engine_init(&e, &p), WS_OK);
     p = platform_for(&f, 1);
     p.arena = NULL;
     CHECK_EQ(ws_engine_init(&e, &p), WS_E_INVALID);

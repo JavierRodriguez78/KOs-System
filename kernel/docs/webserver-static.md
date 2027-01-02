@@ -11,14 +11,17 @@ server epic (#613). It puts together:
 - a new kernel interface for the content root, described below.
 
 ```
-webserver serve [ROOT] [loopback|lan|all] [PORT] [--stop-after N]
+webserver serve [ROOT] [loopback|lan|all] [PORT] [--https [--cert NAME]] [--stop-after N]
 ```
 
 - **ROOT** defaults to `/home/users/<uid>/www`. It may be a folder inside
   the caller's own home or inside `/srv`.
 - **Scope** defaults to loopback (127.0.0.1); lan and all are for root
   only and print a warning.
-- **PORT** defaults to 8080.
+- **PORT** defaults to 8080 (8443 with `--https`).
+- **--https** serves over TLS 1.3 instead of HTTP, with the certificate
+  NAME (default `server`). See [webserver-tls](webserver-tls.md) (#619).
+  The kernel has one server listener, so a run is HTTP or HTTPS.
 
 The server answers three connections at once, and a fourth gets 503 while
 they are busy (#618, the connection service in

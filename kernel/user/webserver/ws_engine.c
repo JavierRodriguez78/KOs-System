@@ -46,7 +46,9 @@ int32_t ws_engine_init(ws_engine* e, const ws_platform* p) {
         !p->clock || !p->clock->monotonic_ms || !p->clock->utc_seconds ||
         !p->entropy || !p->entropy->fill)
         return WS_E_ADAPTER;
-    if (p->tls && (!p->tls->open_credentials || !p->tls->close)) return WS_E_ADAPTER;
+    if (p->tls && (!p->tls->open_credentials || !p->tls->close || !p->tls->session_open ||
+                   !p->tls->handshake || !p->tls->recv || !p->tls->send || !p->tls->shutdown ||
+                   !p->tls->session_close)) return WS_E_ADAPTER;
     if (!p->arena && p->arena_size) return WS_E_INVALID;
     ws_e_zero(e, sizeof *e);
     e->platform = *p;
