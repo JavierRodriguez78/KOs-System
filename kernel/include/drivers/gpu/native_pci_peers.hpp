@@ -22,10 +22,7 @@ inline const char* PeerName(PeerState state) {
     return "incomplete";
 }
 inline bool PeerIdentity(const Device& a,const Device& b) {
-    return SameFunction(a,b)&&a.vendor==b.vendor&&a.device==b.device&&
-        a.subsystem_vendor==b.subsystem_vendor&&a.subsystem_device==b.subsystem_device&&
-        a.revision==b.revision&&a.subclass==b.subclass&&a.interface_id==b.interface_id&&
-        a.memory_enabled==b.memory_enabled&&a.bus_master==b.bus_master;
+    return SameEndpointIdentity(a,b);
 }
 inline bool PeerValid(const Device& d) {
     return d.vendor&&d.vendor!=0xffffu&&d.slot<32&&d.function<8;

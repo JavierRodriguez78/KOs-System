@@ -61,6 +61,7 @@ inline void Run() {
     auto mismatch=gpu;mismatch.bus_master=true;Incomplete(InspectPeers(endpoints,bridges,mismatch));
     mismatch=gpu;mismatch.subsystem_device=2;Incomplete(InspectPeers(endpoints,bridges,mismatch));
     mismatch=gpu;mismatch.revision=9;Incomplete(InspectPeers(endpoints,bridges,mismatch));
+    mismatch=gpu;mismatch.base_class=3;Incomplete(InspectPeers(endpoints,bridges,mismatch));
     mismatch=gpu;mismatch.function=7;Incomplete(InspectPeers(endpoints,bridges,mismatch));
     auto broken=bridges;broken.Reject();Incomplete(InspectPeers(endpoints,broken,gpu));
     broken=bridges;broken.entries[3].secondary=2;Incomplete(InspectPeers(endpoints,broken,gpu));

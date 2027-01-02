@@ -1374,3 +1374,18 @@ reopens. This intentionally fails closed in the host simulator. It cannot
 undo a bad adapter's prior zeroing, does not verify ownership against RAM
 outside the broker, and adds no real allocator, hardware DMA, IOMMU
 programming or new user authority.
+
+
+### Full endpoint identity consistency (#300)
+
+The display and peer type-0 snapshots retain the complete PCI class tuple
+(base class, subclass, interface and revision). The display capture now
+rechecks identity, subsystem, command, header type and every BAR encoding
+in bounded conventional configuration reads. Unrelated volatile PCI status
+is ignored, but an inaccessible command/header read cannot pass a masked
+comparison. An unstable ROM remains diagnostic unknown. The EA reader and
+resource-conflict and shared-path peer diagnostics cross-check the full
+identity rather than treating a matching vendor/device and BDF as sufficient.
+Mismatch yields malformed/incomplete evidence, not resource consistency.
+No extra configuration writes, extended access, new authority, hardware
+DMA or hotplug guarantees are introduced.
