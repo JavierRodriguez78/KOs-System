@@ -178,12 +178,12 @@ uint32_t Scheduler::CreateUserTask(uint32_t pd, uint32_t ip, uint32_t user_top,
     if (!task) return 0;
     task->reclaim_storage = true;
     if (!task->PrepareEntryStack()) {
-        ThreadFactory::DestroyThread(task);
+        delete task;
         return 0;
     }
     task->task_id = AllocateTaskId();
     if (!task->task_id || (task->task_id & kIsolatedPidBit)) {
-        ThreadFactory::DestroyThread(task);
+        delete task;
         return 0;
     }
     task->SetName(name);
