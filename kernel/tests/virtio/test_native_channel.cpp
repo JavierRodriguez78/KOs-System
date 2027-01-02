@@ -23,7 +23,7 @@ struct Lab final : dma::Adapter, nq::Authority, nq::Backend {
     dma::Broker broker{*this};
     unsigned allocated=0;
     bool closed[3]{},isolated=true,complete=false,lost=false,stop=false;
-    uint64_t serial=0, retained_incarnation=0, forced_bus=0;
+    uint64_t serial=0, retained_incarnation=0, forced_bus=0, forced_physical=0;
     uint64_t incarnations[3]{0,1,1};
     nq::Retained permit{};
     dma::Owner retained_owner{};
@@ -43,7 +43,7 @@ struct Lab final : dma::Adapter, nq::Authority, nq::Backend {
     bool PinZeroed(dma::Owner o,uint32_t n,dma::PinnedRam& p) override {
         if(allocated==4 || n!=dma::PageSize)return false;
         auto& b=buffers[allocated];b={};b.owner=o;b.pinned=true;
-        p={++allocated,{0x100000ull+allocated*dma::PageSize,n}};return true;
+        p={++allocated,{forced_physical?forced_physical:0x100000ull+allocated*dma::PageSize,n}};return true;
     }
     bool Map(dma::Owner o,uint64_t incarnation,const dma::PinnedRam& p,dma::Access a,dma::BusSpan& out) override {
         auto& b=Pin(o,p);assert(incarnation==CheckDomain(o).incarnation && incarnation);
@@ -279,4 +279,30 @@ int main(){
         assert(lab.broker.RevokeOwner(a)==dma::Result::Ok&&lab.unpins==3&&!lab.broker.TotalCharged());
     }
     std::puts("PASS overlapping bus spans revoke queued/running permits; complete owner retirement required");
+    for(unsigned running=0;running<2;++running) {
+        Lab lab;nq::Queue q(lab,lab);
+        auto src=lab.Allocate(a,100,dma::Access::DeviceRead),dst=lab.Allocate(a,100,dma::Access::DeviceWrite);
+        nq::Fence f{};nq::State state{};dma::Handle denied{};
+        assert(q.Enqueue(a,Copy(src,dst),0,100,f)==nq::Result::Ok);
+        if(running)assert(q.Tick(1)==nq::Result::Ok&&q.Inspect(a,f)==nq::State::Running);
+        // A different owner receives the source's physical page, despite
+        // having a different IOVA and isolated domain. No Map or permit.
+        lab.forced_physical=0x100000ull+dma::PageSize;
+        assert(lab.broker.Allocate(b,1,dma::Access::DeviceWrite,denied)==dma::Result::Quarantined&&!denied.value);
+        assert(lab.broker.TotalCharged()==3*dma::PageSize&&!lab.buffers[2].mapped);
+        assert(lab.broker.Release(a,src)==dma::Result::Quarantined&&!lab.unpins);
+        assert(q.Tick(2)==nq::Result::Ok);
+        if(running) {
+            assert(q.Inspect(a,f)==nq::State::Aborting);
+            assert(lab.broker.RevokeOwner(a)==dma::Result::Quarantined&&!lab.unpins);
+            lab.stop=true;assert(q.Tick(3)==nq::Result::Ok);
+        }
+        assert(q.Take(a,f,state)==nq::Result::Ok&&state==nq::State::Failed);
+        assert(!lab.active.value&&!lab.writes&&!lab.permit.token&&!lab.unpins);
+        assert(lab.broker.RevokeAll()==dma::Result::Quarantined&&!lab.unpins);
+        assert(lab.broker.TotalCharged()==3*dma::PageSize);
+        assert(lab.broker.Allocate(b,1,dma::Access::DeviceWrite,denied)==dma::Result::Quarantined);
+    }
+    std::puts("PASS physical pin overlap revokes cross-owner queued/running permits and retains ambiguous backing");
+
 }

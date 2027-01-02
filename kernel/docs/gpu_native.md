@@ -1341,3 +1341,23 @@ ranges and numeric IOVA reuse by genuinely isolated owners remain valid.
 This defense does not establish physical RAM exclusivity or validate real
 IOMMU page tables; those remain adapter obligations. Host simulator only,
 with no native DMA or bus mastering enabled.
+
+
+### Native DMA backing RAM exclusivity (#301)
+
+IOVA isolation does not establish physical RAM exclusivity. Before any
+mapping or disposal, the host broker checks a successful pin's token
+and whole rounded physical range against every outstanding pin, including
+all other owners, incarnations and quarantined leases. Adjacent ranges
+and reuse after proven removal and scrub are allowed; duplicate live tokens,
+overlapping ranges, missing tokens or ambiguous physical descriptors with
+other live pins are not. A contract violation latches global quarantine
+before any new mapping, invalidates queue permits across owners and refuses
+further admission. Even successful domain retirement cannot prove how
+to scrub or unpin ambiguous physical ownership. Retain every backing lease
+and charge; the manager can request retirement of all domains, but this
+adapter has no recovery/reconciliation contract, so the broker never
+reopens. This intentionally fails closed in the host simulator. It cannot
+undo a bad adapter's prior zeroing, does not verify ownership against RAM
+outside the broker, and adds no real allocator, hardware DMA, IOMMU
+programming or new user authority.
