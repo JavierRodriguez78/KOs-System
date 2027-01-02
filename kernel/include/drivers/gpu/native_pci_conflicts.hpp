@@ -23,14 +23,17 @@ EndpointState CaptureEndpoint(Read32 read,uint8_t bus,uint8_t slot,uint8_t fn,De
     const uint32_t rom=read(0x30);
     for(unsigned i=0;i<6;++i) if(raw[i]!=read(0x10+4*i)) return EndpointState::Unstable;
     if(read(0x30)!=rom) return EndpointState::Unstable;
-    if(read(0)!=id || ((read(0x0c)^header)&0x00ff0000u) ||
-       read(8)!=cls || ((read(4)^command)&0xffffu) || read(0x2c)!=sub)
+    const uint32_t again_header=read(0x0c), again_command=read(4);
+    if(again_header==0xffffffffu || again_command==0xffffffffu ||
+       read(0)!=id || ((again_header^header)&0x00ff0000u) ||
+       read(8)!=cls || ((again_command^command)&0xffffu) || read(0x2c)!=sub)
         return EndpointState::Unstable;
     Device d{};
     d.vendor=uint16_t(id); d.device=uint16_t(id>>16);
     d.subsystem_vendor=uint16_t(sub); d.subsystem_device=uint16_t(sub>>16);
     d.bus=bus; d.slot=slot; d.function=fn; d.revision=uint8_t(cls);
     d.subclass=uint8_t(cls>>16); d.interface_id=uint8_t(cls>>8);
+    d.base_class=uint8_t(cls>>24);
     d.memory_enabled=(command&2u)!=0; d.bus_master=(command&4u)!=0;
     DecodeBars(raw,d.bars);
     d.rom=DecodeRom(rom);
@@ -40,6 +43,15 @@ EndpointState CaptureEndpoint(Read32 read,uint8_t bus,uint8_t slot,uint8_t fn,De
 
 inline bool SameFunction(const Device& a,const Device& b) {
     return a.bus==b.bus && a.slot==b.slot && a.function==b.function;
+}
+// Shared by conflict and requester-peer diagnostics. An identical BDF
+// or vendor/device pair alone cannot establish consistent capture identity.
+inline bool SameEndpointIdentity(const Device& a,const Device& b) {
+    return SameFunction(a,b)&&a.vendor==b.vendor&&a.device==b.device&&
+        a.subsystem_vendor==b.subsystem_vendor&&a.subsystem_device==b.subsystem_device&&
+        a.revision==b.revision&&a.base_class==b.base_class&&a.subclass==b.subclass&&
+        a.interface_id==b.interface_id&&a.memory_enabled==b.memory_enabled&&
+        a.bus_master==b.bus_master;
 }
 inline bool MemoryBase(const Bar& b) {
     return b.base && (b.kind==BarKind::Mem32 || b.kind==BarKind::Mem64);
@@ -156,14 +168,14 @@ struct EndpointTable {
         ConflictEvidence r{};
         r.incomplete=incomplete;
         r.other_headers=other_headers;
+        if(count>EndpointLimit){r.incomplete=true;return r;}
         bool found=false;
         for(unsigned i=0;i<count;++i) {
             const auto& peer=entries[i];
             ObserveRom(peer.device.rom,target,ea,r);
             if(SameFunction(target,peer.device)) {
                 found=true;
-                if(target.vendor!=peer.device.vendor || target.device!=peer.device.device ||
-                   target.memory_enabled!=peer.device.memory_enabled ||
+                if(!SameEndpointIdentity(target,peer.device) ||
                    !SameRom(target.rom,peer.device.rom)) r.incomplete=true;
                 for(unsigned j=0;j<6;++j) {
                     const auto& a=target.bars[j]; const auto& b=peer.device.bars[j];

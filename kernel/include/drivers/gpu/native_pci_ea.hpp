@@ -174,8 +174,8 @@ EaEvidence CaptureEa(Read32 read,const Device& device) {
     if(id!=(uint32_t(device.vendor)|(uint32_t(device.device)<<16)) ||
        command==0xffffffffu || cls==0xffffffffu || header==0xffffffffu ||
        sub==0xffffffffu || ((header>>16)&0x7fu)!=0 ||
-       (cls&0xffffffu)!=(uint32_t(device.revision)|(uint32_t(device.interface_id)<<8)|
-                         (uint32_t(device.subclass)<<16)) ||
+       cls!=(uint32_t(device.revision)|(uint32_t(device.interface_id)<<8)|
+             (uint32_t(device.subclass)<<16)|(uint32_t(device.base_class)<<24)) ||
        sub!=(uint32_t(device.subsystem_vendor)|(uint32_t(device.subsystem_device)<<16)) ||
        bool(command&2u)!=device.memory_enabled || bool(command&4u)!=device.bus_master)
         return malformed();

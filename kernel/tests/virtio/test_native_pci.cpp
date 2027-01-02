@@ -182,6 +182,12 @@ static void TestEa() {
         // A BAR changed between inventory and the first EA read is stale.
         auto c=SingleEa();prepare(c);c.Put(0x10,0xf0100000u);
         assert(CaptureEa([&](uint32_t off){return c(off);},d).state==EaState::Malformed);
+        // Same BDF/vendor/device, but base class alone changed.
+        c=SingleEa();prepare(c);c.Put(8,0x03000000u);
+        assert(CaptureEa([&](uint32_t off){return c(off);},d).state==EaState::Malformed);
+        d.base_class=3;
+        assert(CaptureEa([&](uint32_t off){return c(off);},d).state==EaState::Declared);
+        d.base_class=0;
     }
     std::puts("native PCI EA: bounded list, fixed declarations, overflow/overlap refusal and no extent authority PASS");
 }
@@ -193,7 +199,8 @@ static void TestEndpointConflicts() {
     Device peer{};
     auto read=[&](uint32_t off){return cfg(off);};
     assert(CaptureEndpoint(read,0,3,1,peer)==EndpointState::Captured);
-    assert(peer.vendor==0x8086 && peer.device==0x100e && peer.slot==3 && peer.function==1);
+    assert(peer.vendor==0x8086 && peer.device==0x100e && peer.slot==3 && peer.function==1 &&
+           peer.base_class==2);
     assert(peer.bars[0].base==0xf0000080u && peer.bars[1].base==0x240000000ull);
     assert(peer.bars[2].kind==BarKind::Continuation && cfg.reads<=24);
     cfg.Put(0x0c,0x00010000u);cfg.reads=0;
@@ -235,6 +242,16 @@ static void TestEndpointConflicts() {
     assert(DeclaredSize(gpu.bars[0],{EaBarState::Candidate,0xf0001000u,0x1000})==0);
     Device inconsistent=gpu;inconsistent.bars[0].base+=0x1000;
     assert(table.Inspect(inconsistent,gpu_ea).incomplete);
+    inconsistent=gpu;inconsistent.base_class=3;
+    assert(table.Inspect(inconsistent,gpu_ea).incomplete);
+    inconsistent=gpu;inconsistent.revision=1;assert(table.Inspect(inconsistent,gpu_ea).incomplete);
+    inconsistent=gpu;inconsistent.subclass=1;assert(table.Inspect(inconsistent,gpu_ea).incomplete);
+    inconsistent=gpu;inconsistent.interface_id=1;assert(table.Inspect(inconsistent,gpu_ea).incomplete);
+    inconsistent=gpu;inconsistent.subsystem_vendor=1;assert(table.Inspect(inconsistent,gpu_ea).incomplete);
+    inconsistent=gpu;inconsistent.subsystem_device=1;assert(table.Inspect(inconsistent,gpu_ea).incomplete);
+    inconsistent=gpu;inconsistent.bus_master=true;assert(table.Inspect(inconsistent,gpu_ea).incomplete);
+    auto malformed=table;malformed.count=EndpointLimit+1;
+    assert(malformed.Inspect(gpu,gpu_ea).incomplete);
     table.Add(peer,peer_ea);assert(table.Inspect(gpu,gpu_ea).incomplete && table.count==3);
     EndpointTable overflow{};
     for(unsigned i=0;i<EndpointLimit;++i) {
@@ -313,7 +330,31 @@ int main() {
     cfg.regs[11]=0x8556103c;
     Device d{};
     assert(Capture([&](uint32_t o){return cfg(o);},9,2,1,d));
-    assert(cfg.reads==13 && d.vendor==0x10de && d.device==0x2182);
+    assert(cfg.reads==24 && d.vendor==0x10de && d.device==0x2182 && d.base_class==3);
+    {
+        const auto stable=cfg;
+        for(unsigned offset:{0u,4u,8u,0x0cu,0x10u,0x14u,0x18u,0x1cu,0x20u,0x24u,0x2cu}) {
+            auto c=stable;unsigned seen=0;Device stale{};
+            const uint32_t mask=offset==0x0c?0x10000u:offset==8?0x01000000u:1u;
+            assert(!Capture([&](uint32_t off){
+                auto v=c(off);return off==offset&&++seen==2?v^mask:v;
+            },9,2,1,stale));
+            assert(!stale.vendor);
+        }
+        auto c=stable;unsigned seen=0;Device unchanged{};
+        assert(Capture([&](uint32_t off){
+            auto v=c(off);return off==4&&++seen==2?v^0x80000000u:v;
+        },9,2,1,unchanged)&&unchanged.base_class==3);
+        // A second inaccessible command read must not be masked as stable.
+        c=stable;c.regs[1]=0xffffu;seen=0;
+        assert(!Capture([&](uint32_t off){
+            auto v=c(off);return off==4&&++seen==2?0xffffffffu:v;
+        },9,2,1,unchanged)&&!unchanged.vendor);
+        c=stable;c.regs[1]=0xffffu;seen=0;
+        assert(CaptureEndpoint([&](uint32_t off){
+            auto v=c(off);return off==4&&++seen==2?0xffffffffu:v;
+        },9,2,1,unchanged)==EndpointState::Unstable&&!unchanged.vendor);
+    }
     assert(d.subsystem_vendor==0x103c && d.subsystem_device==0x8556 && d.revision==0xa1);
     assert(d.bus==9 && d.slot==2 && d.function==1 && d.memory_enabled && d.bus_master);
     assert(d.bars[0].kind==BarKind::Mem32 && d.bars[0].base==0xf0000000);

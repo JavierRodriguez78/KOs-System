@@ -28,7 +28,7 @@ inline bool SameRom(const Rom& a,const Rom& b) {
 }
 struct Device {
     uint16_t vendor, device, subsystem_vendor, subsystem_device;
-    uint8_t bus, slot, function, revision, subclass, interface_id;
+    uint8_t bus, slot, function, revision, subclass, interface_id, base_class;
     bool memory_enabled, bus_master;
     Bar bars[6];
     Rom rom;
@@ -71,12 +71,16 @@ bool Capture(Read32 read, uint8_t bus, uint8_t slot, uint8_t function, Device& o
     const uint32_t id=read(0x00);
     if (!(id&0xffffu) || (id&0xffffu)==0xffffu) return false;
     const uint32_t cls=read(0x08);
-    if ((cls>>24)!=3u || ((read(0x0c)>>16)&0x7fu)!=0u) return false;
+    if ((cls>>24)!=3u) return false;
+    const uint32_t header=read(0x0c);
+    if (((header>>16)&0x7fu)!=0u) return false;
     Device d{};
     d.vendor=uint16_t(id); d.device=uint16_t(id>>16);
     d.bus=bus; d.slot=slot; d.function=function;
     d.revision=uint8_t(cls); d.interface_id=uint8_t(cls>>8); d.subclass=uint8_t(cls>>16);
+    d.base_class=uint8_t(cls>>24);
     const uint32_t subsystem=read(0x2c), command=read(0x04);
+    if (subsystem==0xffffffffu || command==0xffffffffu) return false;
     d.subsystem_vendor=uint16_t(subsystem); d.subsystem_device=uint16_t(subsystem>>16);
     d.memory_enabled=(command&2u)!=0; d.bus_master=(command&4u)!=0;
     uint32_t raw[6];
@@ -84,6 +88,15 @@ bool Capture(Read32 read, uint8_t bus, uint8_t slot, uint8_t function, Device& o
     DecodeBars(raw,d.bars);
     const uint32_t rom=read(0x30);
     d.rom=read(0x30)==rom?DecodeRom(rom):Rom{};
+    // Match the independently captured endpoint: refuse changed BARs,
+    // identity and command, but not unrelated volatile PCI status bits.
+    // Unknown ROM stays diagnostic only and denies resource consistency.
+    for (unsigned i=0;i<6;++i) if(raw[i]!=read(0x10+4*i)) return false;
+    const uint32_t again_header=read(0x0c), again_command=read(4);
+    if (again_header==0xffffffffu || again_command==0xffffffffu ||
+        ((again_header^header)&0x00ff0000u) ||
+        ((again_command^command)&0xffffu) || read(0)!=id ||
+        read(8)!=cls || read(0x2c)!=subsystem) return false;
     output=d;
     return true;
 }
