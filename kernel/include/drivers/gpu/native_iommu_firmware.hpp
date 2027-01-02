@@ -130,56 +130,93 @@ inline bool Ivrs(const uint8_t* p,uint32_t n,Result& r) {
     }
     return r.amd_units!=0;
 }
-// Validate copied root and target tables. Read only headers for unrelated
-// tables. Failure to inspect any entry prevents a claim of absence.
+// Validate the full root-table directory before copying either target.
+// Read only headers for unrelated tables, but validate their declared
+// extents as well: another table must not alias a target or the root.
+// Snapshots are all-or-nothing on invalid/incomplete evidence. Never
+// follow addresses inside a remapping table or read any remapping MMIO.
 inline Result Discover(Reader& mem,Rsdp rsdp,uint8_t* scratch,uint32_t cap,DmarSnapshot* dmar=nullptr,IvrsSnapshot* ivrs=nullptr) {
     if(dmar) dmar->length=0;
     if(ivrs) ivrs->length=0;
     Result r{}; r.state=rsdp.state; r.xsdt=rsdp.xsdt;
+    auto finish=[&](State state) {
+        r.state=state;
+        if(state!=State::Advertised) {
+            if(dmar)dmar->length=0;
+            if(ivrs)ivrs->length=0;
+        }
+        return r;
+    };
     if(rsdp.state!=State::Advertised) return r;
     if(!scratch || cap<Header || !Span(rsdp.root,Header) ||
-       !mem.Read(rsdp.root,scratch,Header)) {r.state=State::Inaccessible;return r;}
+       !mem.Read(rsdp.root,scratch,Header)) return finish(State::Inaccessible);
     const uint32_t len=U32(scratch+4),step=rsdp.xsdt?8:4;
     if(!Same(scratch,rsdp.xsdt?"XSDT":"RSDT",4) || len<Header || len>cap ||
-        (len-Header)%step || (len-Header)/step>MaxTables || !Span(rsdp.root,len)) {
-        r.state=State::Invalid;return r;
-    }
-    if(!mem.Read(rsdp.root,scratch,len)) {r.state=State::Inaccessible;return r;}
-    if(!Same(scratch,rsdp.xsdt?"XSDT":"RSDT",4) || U32(scratch+4)!=len || !Sum0(scratch,len)) {
-        r.state=State::Invalid;return r;
-    }
-    uint64_t ptr[MaxTables]{}; const uint32_t count=(len-Header)/step;
-    bool incomplete=false;
+        (len-Header)%step || (len-Header)/step>MaxTables || !Span(rsdp.root,len))
+        return finish(State::Invalid);
+    if(!mem.Read(rsdp.root,scratch,len)) return finish(State::Inaccessible);
+    if(!Same(scratch,rsdp.xsdt?"XSDT":"RSDT",4) || U32(scratch+4)!=len || !Sum0(scratch,len))
+        return finish(State::Invalid);
+    enum class Kind:uint8_t { Other,Intel,Amd };
+    struct Table { uint64_t address;uint32_t size;Kind kind; };
+    Table tables[MaxTables]{};
+    const uint32_t count=(len-Header)/step;
+    const auto overlap=[](uint64_t a,uint32_t an,uint64_t b,uint32_t bn) {
+        // Both spans have passed Span(), so exclusive endpoints cannot wrap.
+        return a<b+bn && b<a+an;
+    };
     for(uint32_t i=0;i<count;++i) {
-        ptr[i]=step==8?U64(scratch+Header+i*step):U32(scratch+Header+i*step);
-        if(!ptr[i] || (ptr[i]>=rsdp.root && ptr[i]<rsdp.root+len)) {r.state=State::Invalid;return r;}
-        for(uint32_t j=0;j<i;++j) if(ptr[j]==ptr[i]) {r.state=State::Invalid;return r;}
+        auto& t=tables[i];
+        t.address=step==8?U64(scratch+Header+i*step):U32(scratch+Header+i*step);
+        if(!t.address || (t.address>=rsdp.root && t.address<rsdp.root+len))
+            return finish(State::Invalid);
+        for(uint32_t j=0;j<i;++j)
+            if(tables[j].address==t.address)return finish(State::Invalid);
     }
+    bool intel_seen=false,amd_seen=false;
     for(uint32_t i=0;i<count;++i) {
-        const auto addr=ptr[i];
-        if(!Span(addr,Header) || (addr<rsdp.root+len && rsdp.root<addr+Header) || !mem.Read(addr,scratch,Header)) {incomplete=true;continue;}
+        auto& t=tables[i];
+        if(!Span(t.address,Header))return finish(State::Incomplete);
+        if(overlap(t.address,Header,rsdp.root,len))return finish(State::Invalid);
+        // Reject a header inside an already declared extent before reading.
+        for(uint32_t j=0;j<i;++j)
+            if(overlap(t.address,Header,tables[j].address,tables[j].size))
+                return finish(State::Invalid);
+        if(!mem.Read(t.address,scratch,Header))return finish(State::Incomplete);
         ++r.tables;
-        const bool intel=Same(scratch,"DMAR",4),amd=Same(scratch,"IVRS",4);
-        if(!intel&&!amd) continue;
-        if((intel&&r.dmar)||(amd&&r.ivrs)) {r.state=State::Invalid;return r;}
-        const uint32_t size=U32(scratch+4);
-        if(size<48 || size>MaxTable || size>cap || !Span(addr,size) || (addr<rsdp.root+len && rsdp.root<addr+size)) {r.state=State::Invalid;return r;}
-        if(!mem.Read(addr,scratch,size)) {incomplete=true;continue;}
-        if(!Same(scratch,intel?"DMAR":"IVRS",4) || U32(scratch+4)!=size ||
-            !Sum0(scratch,size) || !(intel?Dmar(scratch,size,r):Ivrs(scratch,size,r))) {
-            r.state=State::Invalid;return r;
+        t.size=U32(scratch+4);
+        if(t.size<Header || !Span(t.address,t.size) ||
+           overlap(t.address,t.size,rsdp.root,len))return finish(State::Invalid);
+        for(uint32_t j=0;j<i;++j)
+            if(overlap(t.address,t.size,tables[j].address,tables[j].size))
+                return finish(State::Invalid);
+        t.kind=Same(scratch,"DMAR",4)?Kind::Intel:Same(scratch,"IVRS",4)?Kind::Amd:Kind::Other;
+        if(t.kind!=Kind::Other) {
+            bool& seen=t.kind==Kind::Intel?intel_seen:amd_seen;
+            if(seen || t.size<48 || t.size>MaxTable || t.size>cap)
+                return finish(State::Invalid);
+            seen=true;
         }
+    }
+    for(uint32_t i=0;i<count;++i) {
+        const auto& t=tables[i];
+        if(t.kind==Kind::Other)continue;
+        const bool intel=t.kind==Kind::Intel;
+        if(!mem.Read(t.address,scratch,t.size))return finish(State::Incomplete);
+        if(!Same(scratch,intel?"DMAR":"IVRS",4) || U32(scratch+4)!=t.size ||
+           !Sum0(scratch,t.size) || !(intel?Dmar(scratch,t.size,r):Ivrs(scratch,t.size,r)))
+            return finish(State::Invalid);
         (intel?r.dmar:r.ivrs)=true;
         if(intel && dmar) {
-            for(uint32_t j=0;j<size;++j) dmar->bytes[j]=scratch[j];
-            dmar->length=size;
+            for(uint32_t j=0;j<t.size;++j)dmar->bytes[j]=scratch[j];
+            dmar->length=t.size;
         }
-        if(amd && ivrs) {
-            for(uint32_t j=0;j<size;++j) ivrs->bytes[j]=scratch[j];
-            ivrs->length=size;
+        if(!intel && ivrs) {
+            for(uint32_t j=0;j<t.size;++j)ivrs->bytes[j]=scratch[j];
+            ivrs->length=t.size;
         }
     }
-    r.state=incomplete?State::Incomplete:r.dmar||r.ivrs?State::Advertised:State::Absent;
-    return r;
+    return finish(r.dmar||r.ivrs?State::Advertised:State::Absent);
 }
+
 }
