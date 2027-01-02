@@ -1,12 +1,12 @@
-# Web server engine, configuration, handlers and HTTP (#614, #628, #616)
+# Web server engine, configuration, handlers, HTTP and connections (#614, #628, #616, #618)
 
 The native web server (epic [#613](https://github.com/JavierRodriguez78/KOs-System/issues/613))
 is one engine that the Ring 3 service, the `webserver` command (#622) and its
 window (#623) share. This part defines that engine, its configuration, its
 contract with the platform (#614), the handler contract with its router
-(#628) and the HTTP/1.1 parser and responses (#616). Listening is #615
-([tcp-server-listen](tcp-server-listen.md)); serving connections with all
-of these is #618.
+(#628), the HTTP/1.1 parser and responses (#616) and the connection
+service that serves them (#618). Listening is #615
+([tcp-server-listen](tcp-server-listen.md)).
 
 Every file below builds unchanged as i386 Ring 3 (ELF32) and x86-64 Ring 3
 (ELF64). The build check compiles and checks both on every run.
@@ -22,6 +22,9 @@ Every file below builds unchanged as i386 Ring 3 (ELF32) and x86-64 Ring 3
 | `kernel/user/webserver/ws_static.{h,c}` | first handler: HTML/CSS files from the content root |
 | `kernel/user/webserver/platform/ws_kos_{net,fs}.{h,c}` | KOs adapters: sockets (#615) and the read-only web root (#617) |
 | `kernel/user/webserver/ws_http.{h,c}` | HTTP/1.1 server parser (GET/HEAD) and response heads (#616) |
+| `kernel/user/webserver/ws_server.{h,c}` | connection service: pool, deadlines, 503, streaming, stop (#618) |
+| `kernel/tests/webserver/test_ws_server.c` | connection service with scripted clients |
+| `tools/webserver_async_qemu_test.py` | the service in QEMU, against a reference server |
 | `kernel/tests/webserver/test_ws_http.c` | parser and response tests, reproducible fuzz |
 | `kernel/tests/webserver/test_ws_engine.c` | host tests with fake adapters |
 | `tools/webserver_build_check.py` | builds the engine for i386 and x86-64 Ring 3 and checks its symbols |
@@ -188,10 +191,12 @@ Handling a request has four separate parts:
      HTML or CSS; dynamic: also plain text), zero flags, and a length
      within `file_bytes_max`. Otherwise the result is **500**.
    - It then pulls exactly that many bytes, in reads no larger than what
-     is left, under a `send_timeout_ms` deadline. A handler that ends
-     short, returns more than it was asked for, fails, or misses the
-     deadline is cancelled and closed. The connection is then closed,
-     never padded.
+     is left. A handler that ends short, returns more than it was asked
+     for, fails, or keeps answering `WS_E_AGAIN` for longer than
+     `send_timeout_ms` is cancelled and closed. The connection is then
+     closed, never padded. That deadline measures the handler only: time
+     spent waiting for a slow client between reads is the connection's
+     limit (below), so a large file is not cut short.
    - HEAD opens and closes the job without reading.
    - `ws_exchange_cancel` cancels, and calling it again does nothing.
 
@@ -304,9 +309,77 @@ read only. It shares no code with the browser's HTTP client.
   request or uses random noise, and checks that the outcome does not
   depend on splitting and that an accepted request is sound.
 
+## Connection service (#618)
+
+`ws_server` turns a running engine into the HTTP service. It holds a fixed
+pool of connections. Each has its parser, its exchange and one buffer of
+`buffer_bytes` from the engine's arena. It does no allocation and no system
+call, and it never waits: every socket call is the adapter's non-blocking
+one.
+
+- **One turn** (`ws_server_poll`) honours a stop request, accepts at most
+  one connection, then visits every connection from a rotating start,
+  each for at most four steps (a recv, a send or a handler read). It
+  returns how many steps made progress. With 0, the caller sleeps: a
+  Ring 3 loop that never sleeps starves the kernel's network worker
+  ([webserver-static](webserver-static.md)).
+- **Reading.** Bytes go to the incremental parser as they come. The
+  request has `header_timeout_ms` (**408**). A client that leaves without
+  asking anything is closed with no response.
+- **Sending.** The head first, then the body one buffer at a time: read
+  from the handler, then written, maybe in several partial writes, before
+  the next read. So memory does not grow with file size, and exactly
+  Content-Length bytes leave. A response is cut (closed, never padded)
+  when the client takes no byte and the handler gives none for
+  `send_timeout_ms`, or when it lasts longer than `send_timeout_ms` plus
+  1 s per 8 KiB of body (a client slower than 8 KiB/s), or when the
+  client resets.
+- **Full.** With every pool connection busy, one more slot reads the next
+  request (for at most 2 s) and answers **503** with `Retry-After: 1`.
+  With that slot busy too, new connections wait in the kernel's backlog.
+  So never more than `max_connections` + 1 sockets are open.
+- **Stop.** `ws_server_stop` cancels every exchange, closes every socket
+  and stops the engine (listeners, root, credentials). A listener that
+  fails stops new accepts, and the open connections finish.
+- **Counters** (`ws_server_stats`): accepted, responses by class, busy,
+  timeouts, clients gone, handler failures, open and peak, body bytes. A
+  callback hears about every finished connection: number, status, the
+  reason (the parser's or the exchange's result), how it ended, body
+  bytes and time.
+- `accept_limit` stops accepting after that many connections. The ones
+  already accepted finish (`webserver serve --stop-after N`).
+
+### The KOs side
+
+The kernel gives the web server role four stream slots
+([tcp-server-listen](tcp-server-listen.md)), so `webserver serve` runs a
+pool of 3 plus the 503 slot. The arena is 3 × (4 KiB + 4 KiB), and the
+whole `ws_server` is 64 000 bytes of static memory, sized for 16
+connections. The adapter's `send` no longer waits. It hands up to 512
+bytes to the TCP worker (the kernel copies them) and returns `WS_E_AGAIN`.
+The call after the worker's answer reports how many bytes were taken. So
+the writes of all connections go out in the same worker round. `close`
+still waits for the worker's answer to send its FIN (one round, about
+10 ms, once per connection). While a turn has nothing to do, the loop sleeps 2 ms with connections open and
+10 ms without.
+
+Measured in QEMU (TCG, the test below, 2027-01-02):
+
+| | 1 vCPU | 4 vCPUs |
+| --- | --- | --- |
+| one 512 KiB download alone | 42 KiB/s | 48 KiB/s |
+| three at once, in all | 30 KiB/s | 39 KiB/s |
+| loop asleep during 30 mixed connections | 67 % | 72 % |
+
+Three clients are served at once, but together they go no faster than one.
+So the ceiling is below the server: the kernel's TCP path, with at most
+512 bytes per mailbox write, one write per stream per worker round (10 ms,
+on a 100 Hz timer), and lwIP's 2 × MSS send buffer. That is for the
+performance matrix (#626), not for the server.
+
 ## What the tests cover
 
-`test_ws_engine.c` (37 122 checks, built with ASan and UBSan) covers:
+`test_ws_engine.c` (37 137 checks, built with ASan and UBSan) covers:
 
 - the defaults and the sample file;
 - text round trips and about 60 rejected lines: unknown keys, duplicates,
@@ -336,6 +409,39 @@ read only. It shares no code with the browser's HTTP client.
   once.
 
 The fakes count open handles, and every path checks that none are left.
+
+`test_ws_server.c` (about 400 checks, ASan and UBSan) runs the real engine,
+parser, router and static module with scripted clients. It covers:
+
+- refused starts (engine stopped, arena too small), an idle turn that
+  reports no progress;
+- one request byte for byte, HEAD, an empty file, 404, 403 and 405;
+- three slow clients at once, each moving every two turns (fairness);
+- 503 with `Retry-After` when full, a silent client in the busy slot,
+  clients that wait and are then served;
+- 408 for silence and half a request, a client that leaves, 400, 431;
+- a stalled reader cut at `send_timeout_ms`, a too slow reader cut by the
+  rate limit, a reset mid-body; the server serves normally afterwards;
+- a stop with transfers in flight, a restart, a failing listener;
+- `accept_limit`;
+- 40 random clients (the seed is printed, and the test takes another one
+  as its argument): every response exact or 503.
+
+Every case checks that no socket, file or job is left open. The stall,
+rate and no-cancel cases were confirmed by breaking the code on purpose:
+the test then fails.
+
+`tools/webserver_async_qemu_test.py` (target `webserver-async-test`, 1 and
+4 vCPUs) runs `webserver serve` in QEMU. Every file must be the same as
+Python's `http.server` sends from the same folder, fetched with urllib. It
+also checks one large download alone and three at once (exact and
+overlapping), 503 at once when full, half-request holders that reset or
+get 408, silence (408), a reset mid-download, Ctrl+C mid-transfer (each
+client has a prefix of the file), and 30 mixed connections with
+`--stop-after` ending with 0 sockets, files and jobs open. Finally the
+port that Ctrl+C stopped serves again. A client that stops reading
+cannot be tested there: QEMU's user network takes the whole response
+into the host socket's growing send buffer.
 
 On hosts that can link 32-bit programs, `webserver_build_check.py` also runs
 these tests as a 32-bit binary. The CI runner cannot, so there 32-bit is

@@ -9,11 +9,14 @@
  *
  * The kernel queues every operation on a handle and answers it through
  * POLL, one operation at a time per handle. The adapter turns that into the
- * engine's non-blocking calls: accept and recv leave one operation in
- * flight and return WS_E_AGAIN until it answers; listen, send and close wait
- * a bounded time for their answer (the TCP worker serves each within one
- * 10 ms round). Handles given to the engine are small table indexes, never
- * the kernel's handles. */
+ * engine's non-blocking calls: accept, recv and send leave one operation in
+ * flight and return WS_E_AGAIN until it answers (#618: a send hands up to
+ * KOS_USER_TCP_MAX_BYTES to the kernel, which copies them, and the call
+ * after the answer reports how many it took, so the caller passes the same
+ * bytes again after WS_E_AGAIN); listen and close wait a bounded time for
+ * their answer (the TCP worker serves each within one 10 ms round).
+ * Handles given to the engine are small table indexes, never the kernel's
+ * handles. */
 #ifndef KOS_WS_KOS_NET_H
 #define KOS_WS_KOS_NET_H
 
@@ -42,12 +45,13 @@ enum {
 };
 
 enum ws_kos_kind { WS_KOS_FREE = 0, WS_KOS_LISTENER = 1, WS_KOS_STREAM = 2 };
-enum ws_kos_flight { WS_KOS_IDLE = 0, WS_KOS_READING = 1, WS_KOS_ACCEPTING = 2 };
+enum ws_kos_flight { WS_KOS_IDLE = 0, WS_KOS_READING = 1, WS_KOS_ACCEPTING = 2, WS_KOS_WRITING = 3 };
 
 typedef struct ws_kos_conn {
     int32_t kernel;                 /* the kernel's handle, > 0 while used */
     uint8_t kind, flight, eof;
     uint16_t have, offset;          /* bytes read ahead and not yet given */
+    uint16_t writing;               /* bytes of the queued write */
     uint8_t buf[KOS_USER_TCP_MAX_BYTES];
 } ws_kos_conn;
 

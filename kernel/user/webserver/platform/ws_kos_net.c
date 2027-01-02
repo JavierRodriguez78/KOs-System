@@ -42,7 +42,7 @@ static void ws_kos_take(ws_kos_net* net, int32_t slot, int32_t kernel, uint8_t k
     c->kind = kind;
     c->flight = WS_KOS_IDLE;
     c->eof = 0;
-    c->have = c->offset = 0;
+    c->have = c->offset = c->writing = 0;
 }
 
 static void ws_kos_free(ws_kos_conn* c) {
@@ -50,7 +50,7 @@ static void ws_kos_free(ws_kos_conn* c) {
     c->kind = WS_KOS_FREE;
     c->flight = WS_KOS_IDLE;
     c->eof = 0;
-    c->have = c->offset = 0;
+    c->have = c->offset = c->writing = 0;
 }
 
 /* The answer to the handle's queued operation, waiting up to WS_KOS_WAIT_MS:
@@ -137,6 +137,7 @@ static int32_t ws_kos_recv(void* ctx, ws_handle conn, void* buf, uint32_t cap, u
     ws_kos_conn* c = ws_kos_at(net, conn, WS_KOS_STREAM);
     if (!c || !buf || !cap || !got) return WS_E_INVALID;
     *got = 0;
+    if (c->flight == WS_KOS_WRITING) return WS_E_AGAIN;    /* a send is waiting for its answer */
     const int32_t settled = ws_kos_settle(net, c);
     if (settled == KOS_SC_E_AGAIN) return WS_E_AGAIN;
     if (settled != KOS_SC_OK) return ws_kos_error(settled);
@@ -165,6 +166,20 @@ static int32_t ws_kos_send(void* ctx, ws_handle conn, const void* buf, uint32_t 
     ws_kos_conn* c = ws_kos_at(net, conn, WS_KOS_STREAM);
     if (!c || !buf || !len || !sent) return WS_E_INVALID;
     *sent = 0;
+    if (c->flight == WS_KOS_WRITING) {
+        /* The answer to the write queued by an earlier call, whose bytes
+         * the kernel copied then: these are the same bytes again */
+        const int32_t polled = net->sys->poll((uint32_t)c->kernel, &net->reply);
+        if (polled == KOS_SC_E_AGAIN) return WS_E_AGAIN;
+        c->flight = WS_KOS_IDLE;
+        if (polled != KOS_SC_OK) return ws_kos_error(polled);
+        const int32_t r = net->reply.result;
+        if (r == KOS_SC_E_AGAIN) return WS_E_AGAIN;     /* send buffer full: the next call retries */
+        if (r <= 0) return ws_kos_error(r ? r : KOS_SC_E_IO);
+        if ((uint32_t)r > c->writing || (uint32_t)r > len) return WS_E_IO;
+        *sent = (uint32_t)r;
+        return WS_OK;
+    }
     /* One operation per handle: a queued read answers first (its bytes
      * stay for the next recv) */
     const int32_t settled = ws_kos_settle(net, c);
@@ -173,13 +188,11 @@ static int32_t ws_kos_send(void* ctx, ws_handle conn, const void* buf, uint32_t 
     const uint32_t n = len < KOS_USER_TCP_MAX_BYTES ? len : KOS_USER_TCP_MAX_BYTES;
     const int32_t submitted = net->sys->write((uint32_t)c->kernel, buf, n);
     if (submitted != KOS_SC_OK) return ws_kos_error(submitted);
-    const int32_t polled = ws_kos_wait(net, c->kernel);
-    if (polled != KOS_SC_OK) return ws_kos_error(polled);
-    const int32_t r = net->reply.result;
-    if (r == KOS_SC_E_AGAIN) return WS_E_AGAIN;     /* send buffer full: retry */
-    if (r <= 0) return ws_kos_error(r ? r : KOS_SC_E_IO);
-    *sent = (uint32_t)r;
-    return WS_OK;
+    /* Queued, not waited for: the TCP worker answers in its next round,
+     * and meanwhile the caller serves its other connections */
+    c->flight = WS_KOS_WRITING;
+    c->writing = (uint16_t)n;
+    return WS_E_AGAIN;
 }
 
 static int32_t ws_kos_close(void* ctx, ws_handle h) {

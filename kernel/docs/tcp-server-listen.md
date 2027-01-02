@@ -62,9 +62,12 @@ a fake kernel.
   takes the browser's or Portcheck's two slots, and they never take its.
   Handles belong to their process. Another process, even with the same UID,
   gets `E_HANDLE`.
-- **Backlog.** At most two established connections wait for ACCEPT, for up
-  to 3 s each. More are reset. lwIP's receive window bounds the early data
-  of a waiting connection.
+- **Backlog.** At most four established connections (as many as the stream
+  slots) wait for ACCEPT, for up to 3 s each. More are reset. lwIP completes
+  every handshake that arrives in one worker round before the server can
+  take any, so a burst of clients must fit here (#618; with two, the third
+  of three clients arriving together was reset). lwIP's receive window
+  bounds the early data of a waiting connection.
 - **Peers.** A LAN or all listener accepts only hosts on the interface's own
   subnet, gateway included (a hypervisor forward or a LAN client). It never
   accepts routed Internet addresses, broadcast or the network address. A

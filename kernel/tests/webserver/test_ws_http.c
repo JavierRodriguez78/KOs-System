@@ -519,6 +519,7 @@ static void test_write(void) {
         snprintf(body, sizeof body, "\r\n\r\n%u %s\n", statuses[i], ws_http_reason(statuses[i]));
         CHECK(strstr(out, body) != NULL);
         if (statuses[i] != 405) CHECK(!strstr(out, "Allow:"));
+        CHECK((strstr(out, "Retry-After: 1\r\n") != NULL) == (statuses[i] == 503));
     }
     CHECK_EQ(ws_http_write_error(200, 0, 0, 0, out, sizeof out), WS_E_INVALID);
     CHECK_EQ(ws_http_write_error(418, 0, 0, 0, out, sizeof out), WS_E_INVALID);

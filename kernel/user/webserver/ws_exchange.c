@@ -78,7 +78,7 @@ int32_t ws_exchange_begin(ws_engine* e, const ws_request* req, ws_exchange* x) {
         x->state = WS_X_DONE;
         return WS_OK;
     }
-    x->deadline_ms = e->platform.clock->monotonic_ms(e->platform.ctx) + e->config.send_timeout_ms;
+    x->deadline_ms = 0;
     x->state = WS_X_STREAMING;
     return WS_OK;
 }
@@ -89,8 +89,6 @@ int32_t ws_exchange_read(ws_engine* e, ws_exchange* x, void* buf, uint32_t cap, 
     if (x->state == WS_X_DONE) return WS_OK;
     if (x->state != WS_X_STREAMING) return x->result ? x->result : WS_E_STATE;
     if (!buf || cap == 0) return WS_E_INVALID;
-    if (e->platform.clock->monotonic_ms(e->platform.ctx) > x->deadline_ms)
-        return ws_x_fail(e, x, WS_E_TIMEOUT, WS_X_FAILED);
 
     const uint64_t left = x->head.content_length - x->sent;
     const uint32_t want = left < cap ? (uint32_t)left : cap;
@@ -99,7 +97,13 @@ int32_t ws_exchange_read(ws_engine* e, ws_exchange* x, void* buf, uint32_t cap, 
     ws_engine_handler_env(e, x->handler, &env);
     uint32_t n = 0;
     const int32_t r = h->ops->read(h->ctx, &env, x->job, buf, want, &n);
-    if (r == WS_E_AGAIN) return WS_E_AGAIN;
+    if (r == WS_E_AGAIN) {
+        const uint64_t now = e->platform.clock->monotonic_ms(e->platform.ctx);
+        if (!x->deadline_ms) x->deadline_ms = now + e->config.send_timeout_ms;
+        else if (now > x->deadline_ms) return ws_x_fail(e, x, WS_E_TIMEOUT, WS_X_FAILED);
+        return WS_E_AGAIN;
+    }
+    x->deadline_ms = 0;
     if (r) return ws_x_fail(e, x, r > 0 ? WS_E_ADAPTER : r, WS_X_FAILED);
     if (n > want) return ws_x_fail(e, x, WS_E_HANDLER, WS_X_FAILED);     /* more than asked */
     if (n == 0) return ws_x_fail(e, x, WS_E_HANDLER, WS_X_FAILED);       /* ended short */

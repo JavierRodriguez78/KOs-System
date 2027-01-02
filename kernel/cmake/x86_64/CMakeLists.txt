@@ -405,6 +405,12 @@ add_custom_target(webserver_tests
             ${KOS_ROOT_DIR}/tests/webserver/test_ws_http.c ${KOS_WEBSERVER_SOURCES}
             -o ${CMAKE_BINARY_DIR}/webserver_http_test
     COMMAND ${CMAKE_BINARY_DIR}/webserver_http_test
+    # The connection service (#618): pool, deadlines, 503, slow and gone clients, stop
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ci_compile.py" cc -std=c11 -O1 -g -Wall -Wextra -Werror
+            -fsanitize=address,undefined -fno-sanitize-recover=all -I${KOS_ROOT_DIR}/user/webserver
+            ${KOS_ROOT_DIR}/tests/webserver/test_ws_server.c ${KOS_WEBSERVER_SOURCES}
+            -o ${CMAKE_BINARY_DIR}/webserver_server_test
+    COMMAND ${CMAKE_BINARY_DIR}/webserver_server_test
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/webserver_build_check.py"
     COMMENT "Building and running the web server engine host tests and build check"
     VERBATIM)

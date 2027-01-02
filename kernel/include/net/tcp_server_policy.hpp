@@ -12,8 +12,11 @@ namespace kos::net::tcp_server {
 
 inline constexpr uint32_t LoopbackAddress = 0x7f000001u;
 inline constexpr uint32_t AnyAddress = 0;
-// Accepted connections waiting for ACCEPT, and their lifetime
-inline constexpr unsigned Backlog = 2;
+// Accepted connections waiting for ACCEPT, and their lifetime. As many as
+// the stream slots (#618): lwIP completes every handshake of a worker round
+// before the server can take any, so a burst of clients arriving together
+// must fit here or the last ones are reset
+inline constexpr unsigned Backlog = 4;
 inline constexpr uint32_t BacklogTimeoutMs = 3000;
 // Stream slots of the server's own mailbox: accepted and loopback client
 // streams together, separate from the browser's and Portcheck's

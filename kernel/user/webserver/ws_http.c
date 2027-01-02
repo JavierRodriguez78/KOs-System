@@ -524,6 +524,7 @@ int32_t ws_http_write_error(uint16_t status, uint8_t method,
     ws_put_u64(&o, body);
     ws_put(&o, "\r\n");
     if (status == 405) ws_put(&o, "Allow: GET, HEAD\r\n");
+    if (status == 503) ws_put(&o, "Retry-After: 1\r\n");     /* busy: a short wait helps */
     ws_put(&o, "Cache-Control: no-store\r\n"
                "Content-Security-Policy: default-src 'none'\r\n");
     ws_common_headers(&o);
