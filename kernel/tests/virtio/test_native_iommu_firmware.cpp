@@ -70,6 +70,94 @@ Memory fixture(bool x,bool intel,bool amd) {
     }
     fix(root,9,root.size());m.spans.push_back({0x1000,root});return m;
 }
+// Add a header-only unrelated table to the existing root. Its declared
+// extent (not how many bytes the synthetic reader stores) is what matters.
+void append_header(Memory& m,bool x,uint64_t address,uint32_t extent,bool accessible=true) {
+    auto& root=m.spans.back().data;
+    const unsigned step=x?8:4;
+    const auto old=root.size();root.resize(old+step);
+    put(root,old,address,step);put(root,4,root.size(),4);fix(root,9,root.size());
+    if(accessible) {
+        auto bytes=table("TEST",Header);put(bytes,4,extent,4);
+        m.spans.insert(m.spans.begin(),{address,bytes});
+    }
+}
+void iommu_directory_tests() {
+    uint8_t scratch[MaxTable];
+    DmarSnapshot intel{};
+    IvrsSnapshot amd{};
+    for(bool x:{false,true}) {
+        const Rsdp root{State::Advertised,0x1000,x};
+        auto expect=[&](Memory& m,State state) {
+            // Previous valid snapshots may not survive a failed/incomplete scan.
+            intel.length=64;amd.length=72;
+            const auto r=Discover(m,root,scratch,sizeof scratch,&intel,&amd);
+            assert(r.state==state);
+            if(state!=State::Advertised)assert(!intel.length&&!amd.length);
+            return r;
+        };
+        {
+            auto m=fixture(x,true,false);
+            append_header(m,x,0x2040,Header); // exact adjacency
+            auto r=expect(m,State::Advertised);
+            assert(r.tables==2&&intel.length==64&&!amd.length);
+            // No read of an unrelated body, even if its length exceeds the
+            // stored header; only bounded numeric extent validation.
+            m=fixture(x,true,false);
+            append_header(m,x,0x3000,0x1000);
+            r=expect(m,State::Advertised);
+            assert(r.tables==2&&intel.length==64);
+        }
+        {
+            auto m=fixture(x,true,false);
+            append_header(m,x,0x2020,Header); // child begins within DMAR
+            expect(m,State::Invalid);
+            m=fixture(x,true,false);
+            append_header(m,x,0x1f00,0x140); // earlier child extends into DMAR
+            expect(m,State::Invalid);
+            m=fixture(x,true,false);
+            append_header(m,x,0x3000,0x1000);
+            append_header(m,x,0x3500,Header); // two unrelated children alias
+            expect(m,State::Invalid);
+        }
+        {
+            auto m=fixture(x,true,false);
+            append_header(m,x,0xf00,0x140); // extent reaches root
+            expect(m,State::Invalid);
+            m=fixture(x,true,false);
+            append_header(m,x,0x3000,Header-1);
+            expect(m,State::Invalid);
+            m=fixture(x,true,false);
+            append_header(m,x,0x3000,0xffffffffu);
+            expect(m,State::Invalid);
+            m=fixture(x,true,false);
+            append_header(m,x,0x3000,Header,false);
+            expect(m,State::Incomplete);
+        }
+        {
+            auto m=fixture(x,true,true);
+            auto r=expect(m,State::Advertised);
+            assert(r.dmar&&r.ivrs&&intel.length==64&&amd.length==72);
+            // Second target header valid but its full body is inaccessible.
+            m.spans[1].data.resize(Header);
+            expect(m,State::Incomplete);
+            m=fixture(x,true,true);
+            m.spans[1].data[55]^=1; // second body checksum invalid
+            expect(m,State::Invalid);
+        }
+        {
+            // Validate root order independence for extent collisions.
+            auto m=fixture(x,false,true);
+            append_header(m,x,0x2f00,0x200);
+            auto& rt=m.spans.back().data;
+            const unsigned step=x?8:4;
+            for(unsigned k=0;k<step;++k)std::swap(rt[36+k],rt[36+step+k]);
+            fix(rt,9,rt.size());
+            expect(m,State::Invalid);
+        }
+    }
+    std::puts("IOMMU ACPI directory: full child extent checks, header-only unrelated reads, all-or-nothing snapshots PASS");
+}
 std::vector<uint8_t> drhd(uint64_t addr,bool all,uint16_t segment,std::vector<uint8_t> scope={}) {
     std::vector<uint8_t> v(16+scope.size());put(v,2,v.size(),2);
     v[4]=all?1:0;put(v,6,segment,2);put(v,8,addr,8);
@@ -315,6 +403,7 @@ int main(int argc,char** argv) {
     dma_reservation_tests::Run();
     dma_peer_unit_tests::Run();
     definition_tests();
+    iommu_directory_tests();
     requester_tests();
     ivrs_tests::Run();
     mcfg_tests::Run();

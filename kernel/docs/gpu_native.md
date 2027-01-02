@@ -1213,6 +1213,19 @@ unsupported with zero consistent BARs; the additional diagnostic is
 asserted without treating that as physical acceptance.
 
 
+### IOMMU ACPI root-directory consistency (#301)
+
+DMAR/IVRS capture first validates the bounded RSDT/XSDT directory and
+declared extents of every child table, including unrelated headers.
+Reject child/root overlap, child/child overlap, invalid lengths or duplicate
+target tables before copying any remapping body. A missing child header
+or target body leaves incomplete evidence; a changed target signature,
+length or checksum is invalid. Both saved snapshot lengths are cleared
+on any invalid or incomplete result, even if an earlier target was copied.
+Unrelated table payloads are not read and no pointer inside a remapping
+table is followed. This is boot-time firmware consistency, not a proof of
+physical isolation or authorization to access the remapping registers.
+
 ### Conventional PCI peer topology evidence (#301)
 
 Use only the already captured, bounded segment-zero type-0 endpoint and
