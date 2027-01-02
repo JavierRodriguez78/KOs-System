@@ -101,24 +101,25 @@ void ProbePCI() {
                     if (fn == 0) break;
                     continue;
                 }
-                if (d.class_id==6u && d.subclass_id==4u) {
-                    native::Bridge bridge{};
-                    const auto read_bridge=[&](uint32_t off){return pci.Read(bus,dev,fn,off);};
-                    if(native::CaptureBridge(read_bridge,uint8_t(bus),uint8_t(dev),uint8_t(fn),bridge))
-                        g_bridges.Add(bridge);
-                    else g_bridges.Reject();
-                }
                 const auto read=[&](uint32_t offset){return pci.Read(bus,dev,fn,offset);};
-                // Record peer type-0 declarations once at boot. An
-                // incomplete snapshot cannot establish resource authority.
-                if(g_endpoints.count>=native::EndpointLimit) g_endpoints.Reject();
-                else {
+                // Classify each BDF once into the endpoint or non-type-0
+                // inventory. Only that same stable non-type-0 identity can
+                // yield a bridge; matching independent counts is insufficient.
+                if(g_endpoints.count>=native::EndpointLimit) {
+                    g_endpoints.Reject();g_bridges.Reject();
+                } else {
                     native::Device peer{};
-                    const auto state=native::CaptureEndpoint(read,uint8_t(bus),uint8_t(dev),uint8_t(fn),peer);
+                    native::OtherHeaderIdentity other{};
+                    const auto state=native::CaptureEndpoint(read,uint8_t(bus),uint8_t(dev),uint8_t(fn),peer,&other);
                     if(state==native::EndpointState::Captured)
                         g_endpoints.Add(peer,native::CaptureEa(read,peer));
-                    else if(state==native::EndpointState::OtherHeader) g_endpoints.OtherHeader();
-                    else g_endpoints.Reject();
+                    else if(state==native::EndpointState::OtherHeader) {
+                        g_endpoints.OtherHeader();
+                        native::Bridge bridge{};
+                        if(native::CaptureBridge(read,uint8_t(bus),uint8_t(dev),uint8_t(fn),bridge,&other))
+                            g_bridges.Add(bridge);
+                        else { g_bridges.Reject();g_endpoints.Reject(); }
+                    } else { g_endpoints.Reject();g_bridges.Reject(); }
                 }
                 if (d.class_id != 3u) continue;
                 native::Device snapshot{};

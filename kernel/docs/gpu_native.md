@@ -1389,3 +1389,17 @@ identity rather than treating a matching vendor/device and BDF as sufficient.
 Mismatch yields malformed/incomplete evidence, not resource consistency.
 No extra configuration writes, extended access, new authority, hardware
 DMA or hotplug guarantees are introduced.
+
+
+### Bind bridge inventory to the classified PCI function (#300)
+
+A non-type-0 function is now classified by a repeated conventional ID and
+header byte read. Each observed BDF enters exactly one classification path
+at boot: a captured type-0 endpoint, or a non-type-0 header. The latter
+can produce one positive-decode type-1 bridge only if its independently
+rechecked vendor/device, BDF and full header byte agree. Unsupported
+headers, changing identities or truncated inventories mark bridge and
+endpoint evidence incomplete; matching independent counts is not proof
+of correspondence. No type-specific registers are read for unsupported
+headers; no configuration writes, new resource authority, active
+remapping, native DMA or hotplug guarantees are introduced.

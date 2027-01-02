@@ -204,7 +204,19 @@ static void TestEndpointConflicts() {
     assert(peer.bars[0].base==0xf0000080u && peer.bars[1].base==0x240000000ull);
     assert(peer.bars[2].kind==BarKind::Continuation && cfg.reads<=24);
     cfg.Put(0x0c,0x00010000u);cfg.reads=0;
-    assert(CaptureEndpoint(read,0,3,1,peer)==EndpointState::OtherHeader && cfg.reads==2 && !peer.vendor);
+    OtherHeaderIdentity other{};
+    assert(CaptureEndpoint(read,0,3,1,peer,&other)==EndpointState::OtherHeader &&
+           cfg.reads==4 && !peer.vendor && other.id==0x100e8086 && other.bus==0 &&
+           other.slot==3 && other.function==1 && other.header==1);
+    // Only identity and header type were read. Do not trust a changed header.
+    unsigned seen=0;
+    assert(CaptureEndpoint([&](uint32_t off){
+        auto v=cfg(off);return off==0x0c&&++seen==2?v^0x10000u:v;
+    },0,3,1,peer,&other)==EndpointState::Unstable && !other.id && !peer.vendor);
+    seen=0;
+    assert(CaptureEndpoint([&](uint32_t off){
+        auto v=cfg(off);return off==0&&++seen==2?v^0x10000u:v;
+    },0,3,1,peer,&other)==EndpointState::Unstable && !other.id && !peer.vendor);
     cfg.Put(0x0c,0);
     unsigned reads=0;
     assert(CaptureEndpoint([&](uint32_t off){

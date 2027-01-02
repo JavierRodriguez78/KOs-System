@@ -8,13 +8,23 @@ namespace kos::drivers::gpu::native_pci {
 // hotplug, VF/bridge BAR claims, ROM sizing or translation to physical addresses.
 enum class EndpointState : uint8_t { Captured, OtherHeader, Unstable };
 template<class Read32>
-EndpointState CaptureEndpoint(Read32 read,uint8_t bus,uint8_t slot,uint8_t fn,Device& out) {
+EndpointState CaptureEndpoint(Read32 read,uint8_t bus,uint8_t slot,uint8_t fn,Device& out,
+                              OtherHeaderIdentity* other=nullptr) {
     out={};
+    if(other)*other={};
     if(slot>=32 || fn>=8) return EndpointState::Unstable;
     const uint32_t id=read(0), header=read(0x0c);
     if(!(id&0xffffu) || (id&0xffffu)==0xffffu || header==0xffffffffu)
         return EndpointState::Unstable;
-    if(((header>>16)&0x7fu)!=0u) return EndpointState::OtherHeader;
+    if(((header>>16)&0x7fu)!=0u) {
+        // Non-type-0 classification must itself be stable. Do not read
+        // BARs or type-specific registers belonging to an unknown header.
+        const uint32_t again_id=read(0), again_header=read(0x0c);
+        if(again_id!=id || again_header==0xffffffffu ||
+           ((again_header^header)&0x00ff0000u)) return EndpointState::Unstable;
+        if(other)*other={id,bus,slot,fn,uint8_t(header>>16)};
+        return EndpointState::OtherHeader;
+    }
     const uint32_t cls=read(8), command=read(4), sub=read(0x2c);
     if(cls==0xffffffffu || command==0xffffffffu || sub==0xffffffffu)
         return EndpointState::Unstable;

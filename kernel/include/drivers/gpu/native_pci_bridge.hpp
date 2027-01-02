@@ -57,13 +57,26 @@ struct Bridge {
     BridgeResources resources{};
 };
 
+// Identity observed while classifying a non-type-0 function. This binds
+// the later type-1 capture to the same BDF rather than a count of headers.
+struct OtherHeaderIdentity {
+    uint32_t id=0;
+    uint8_t bus=0,slot=0,function=0,header=0;
+};
+
 template<class Read32>
-bool CaptureBridge(Read32 read,uint8_t bus,uint8_t slot,uint8_t fn,Bridge& out) {
+bool CaptureBridge(Read32 read,uint8_t bus,uint8_t slot,uint8_t fn,Bridge& out,
+                   const OtherHeaderIdentity* expected=nullptr) {
     out={};
     if (slot>=32 || fn>=8) return false;
+    if (expected && (expected->bus!=bus || expected->slot!=slot ||
+                     expected->function!=fn || (expected->header&0x7fu)!=1u))
+        return false;
     const uint32_t id=read(0);
     if (!(id&0xffffu) || (id&0xffffu)==0xffffu) return false;
     const uint32_t cls=read(8), header=read(0x0c);
+    if(expected && (id!=expected->id || uint8_t(header>>16)!=expected->header))
+        return false;
     // Only positive-decode PCI/PCIe bridges; subtractive forwarding,
     // host bridges, CardBus and other headers need different authority.
     if ((cls>>8)!=0x060400u || ((header>>16)&0x7fu)!=1u) return false;
