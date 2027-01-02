@@ -20,7 +20,9 @@ webserver serve [ROOT] [loopback|lan|all] [PORT] [--https [--cert NAME]] [--stop
   only and print a warning.
 - **PORT** defaults to 8080 (8443 with `--https`).
 - **--https** serves over TLS 1.3 instead of HTTP, with the certificate
-  NAME (default `server`). See [webserver-tls](webserver-tls.md) (#619).
+  NAME (default `server`) of the protected store, which root fills with
+  `webserver cert import`. See [webserver-tls](webserver-tls.md) (#619)
+  and [webserver-certstore](webserver-certstore.md) (#620).
   The kernel has one server listener, so a run is HTTP or HTTPS.
 
 The server answers three connections at once, and a fourth gets 503 while

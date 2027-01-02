@@ -3,14 +3,14 @@
 
 Boots the normal image like webserver_async_qemu_test.py (a site in
 /home/users/0/www, an isolated e1000 link, host forwards to the guest's
-ports 8443 and 8444) with ephemeral laboratory credentials made here by
-OpenSSL: a root, and a server certificate for kos.test and 127.0.0.1 with
-its EC P-256 key in /home/users/0/tls-lab (lab.crt, lab.key), plus broken
-sets. As root in the text console:
+ports 8443 and 8444) with ephemeral credentials made here by OpenSSL: a
+laboratory root, and a server certificate for kos.test and 127.0.0.1 with
+its EC P-256 key, in /home/users/0/import. As root in the text console:
 
-  - refused at start, nothing listening and nothing served in clear: no
-    such credentials, a key that does not match, a certificate that does
-    not parse, and publishing the credentials' own folder;
+  - `webserver cert import lab ...` puts them in the protected certificate
+    store (#620; webserver_certstore_qemu_test.py tests the store itself);
+  - refused at start, nothing listening and nothing served in clear: a
+    certificate the store does not have;
   - `webserver serve lan --https --cert lab`: Python's ssl, OpenSSL and
     curl negotiate TLS 1.3 and verify the chain and the name against the
     laboratory root; every file byte for byte the same as a reference
@@ -27,8 +27,8 @@ sets. As root in the text console:
     after the guest powers off the site is unchanged.
 
 Not here (tools/webserver_tls_host_test.py covers them): no entropy (TCP
-itself needs it in this image), more broken credential sets, and a client
-that stops reading (QEMU's user network buffers the whole response).
+itself needs it in this image), broken credential sets, and a client that
+stops reading (QEMU's user network buffers the whole response).
 
 Usage: webserver_tls_qemu_test.py ISO SEED   (KOS_QEMU_CPUS: 1 and 4 by default)
 """
@@ -58,7 +58,7 @@ SITE = {
     "styles.css": b"body { color: #123; }\n",
     "big.html": static.page("big", BIG),
 }
-LAB_DIR = "::/home/users/0/tls-lab"
+IMPORT_DIR = "::/home/users/0/import"
 NAME = "kos.test"
 
 
@@ -198,7 +198,7 @@ class Scenario(static.Scenario):
         config.write_text("ifname=eth0\nmode=static\nip=10.0.2.15\nmask=255.255.255.0\n"
                           "gateway=10.0.2.2\ndns=10.0.2.3\n", encoding="ascii")
         subprocess.run(["mcopy", "-o", "-i", str(disk), str(config), "::/etc/network.cfg"], check=True)
-        for d in ("::/home/users", "::/home/users/0", static.SITE_DIR, LAB_DIR):
+        for d in ("::/home/users", "::/home/users/0", static.SITE_DIR, IMPORT_DIR):
             subprocess.run(["mmd", "-D", "s", "-i", str(disk), d], capture_output=True)
         self.site = temp / "reference-site"
         self.site.mkdir()
@@ -211,7 +211,7 @@ class Scenario(static.Scenario):
         self.ca, files = make_credentials(creds)
         self.secrets = key_secrets((creds / "lab.key").read_bytes())
         for name, path in files.items():
-            subprocess.run(["mcopy", "-o", "-i", str(disk), str(path), f"{LAB_DIR}/{name}"], check=True)
+            subprocess.run(["mcopy", "-o", "-i", str(disk), str(path), f"{IMPORT_DIR}/{name}"], check=True)
         self.before = self.snapshot()
 
     def requests(self, screen, command, prompt_ready, expect, fresh, run_and_expect, key):
@@ -232,15 +232,14 @@ class Scenario(static.Scenario):
 
     def serve(self, ref_port, screen, command, prompt_ready, expect, fresh, run_and_expect, key):
         port = self.host_port
-        # 1. refused at start: nothing listens, nothing in clear
-        for cert, reason in (("missing", "no such certificate or key"),
-                             ("mismatch", "does not match the certificate"),
-                             ("garbage", "does not parse")):
-            run_and_expect(f"webserver serve lan --https --cert {cert}", "nothing is served", 60)
-            assert reason in screen(), screen()
-            assert nothing_answers(port), f"something answers after the {cert} refusal"
-        run_and_expect("webserver serve /home/users/0/tls-lab lan --https --cert lab", "may not be published")
-        self.results.append("refused at start: missing, mismatched, malformed credentials, the key folder")
+        # 1. into the protected store; a name it does not have is refused
+        run_and_expect("webserver cert import lab /home/users/0/import/lab.crt /home/users/0/import/lab.key",
+                       "imported lab into the protected store", 90)
+        self.seen.append(screen().encode())
+        run_and_expect("webserver serve lan --https --cert missing", "nothing is served", 60)
+        assert "no such certificate in the store" in screen(), screen()
+        assert nothing_answers(port), "something answers after the refusal"
+        self.results.append("imported into the store; a missing certificate refused at start")
 
         # 2. serving: three clients, the same bytes as the reference server
         fresh()

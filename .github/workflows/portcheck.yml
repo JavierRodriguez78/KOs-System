@@ -185,6 +185,7 @@ jobs:
               python3 -B tools/ci_phase.py test webserver_static_qemu_test --limit 9m -- python3 -B tools/webserver_static_qemu_test.py \"\$1/kos-lan-console/mykernel.iso\" \"\$1/kos-lan-console/images/kos-seed.img\"
               python3 -B tools/ci_phase.py test webserver_async_qemu_test --limit 14m -- python3 -B tools/webserver_async_qemu_test.py \"\$1/kos-lan-console/mykernel.iso\" \"\$1/kos-lan-console/images/kos-seed.img\"
               python3 -B tools/ci_phase.py test webserver_tls_qemu_test --limit 14m -- python3 -B tools/webserver_tls_qemu_test.py \"\$1/kos-lan-console/mykernel.iso\" \"\$1/kos-lan-console/images/kos-seed.img\"
+              python3 -B tools/ci_phase.py test webserver_certstore_qemu_test --limit 20m -- python3 -B tools/webserver_certstore_qemu_test.py \"\$1/kos-lan-console/mykernel.iso\" \"\$1/kos-lan-console/images/kos-seed.img\"
             " _ "$3" "$4"
           ' _ "$(id -u)" "$(id -g)" "$RUNNER_TEMP" "$KOS_CI_JOB_DEADLINE"
       - name: Compiler cache statistics on failure

@@ -1,6 +1,7 @@
 #include <lib/user_file_io.hpp>
 #include <lib/user_elf.hpp>
 #include <lib/web_root_policy.hpp>
+#include <lib/cert_store_syscall.hpp>
 #include <arch/x86/hardware/cpu/smp.hpp>
 #include <kos/user_syscall.h>
 #include <fs/filesystem.hpp>
@@ -536,6 +537,8 @@ int32_t DispatchUserFileIo(uint32_t op, uint32_t a, uint32_t b, uint32_t c) {
         candidate.mode = b;
         if (!Normalize(raw, info.cwd, candidate.path)) return KOS_SC_E_ARGUMENT;
         if (Within(candidate.path, "/etc/users.cfg")) return KOS_SC_E_ACCESS;
+        // The certificate store (#620): the kernel's own, root included
+        if (IsCertStorePath(candidate.path)) return KOS_SC_E_ACCESS;
         if (!Allowed(candidate.path, info.uid, b)) {
             const bool read_only = b == KOS_SC_OPEN_READ || b == KOS_SC_OPEN_DIRECTORY;
             if (!read_only || info.uid != 0 || !scheduler.CanAdminReadFiles())

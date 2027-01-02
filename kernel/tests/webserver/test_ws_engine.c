@@ -892,6 +892,29 @@ static void test_https_and_rollback(void) {
     CHECK_EQ(ws_engine_stop(&e), WS_OK);
     CHECK_EQ(f.open, 0);
 
+    /* certificate reload (#620): a new handle on success, the old one kept on failure */
+    engine_ready(&e, &f, 1);
+    load(&e, both);
+    CHECK_EQ(ws_engine_reload_credentials(&e), WS_E_STATE);      /* not running */
+    CHECK_EQ(ws_engine_start(&e), WS_OK);
+    const ws_handle first_cred = e.credentials;
+    f.cred_fails = 1;
+    CHECK_EQ(ws_engine_reload_credentials(&e), WS_E_TLS);
+    CHECK_EQ(e.credentials, first_cred);
+    CHECK_EQ(f.open, 4);
+    CHECK_EQ(e.state, WS_STATE_RUNNING);
+    f.cred_fails = 0;
+    CHECK_EQ(ws_engine_reload_credentials(&e), WS_OK);
+    CHECK(e.credentials != first_cred && e.credentials != WS_NO_HANDLE);
+    CHECK_EQ(f.open, 4);                                         /* the old handle closed */
+    CHECK_EQ(ws_engine_stop(&e), WS_OK);
+    CHECK_EQ(f.open, 0);
+    CHECK_EQ(ws_engine_reload_credentials(NULL), WS_E_INVALID);
+    load(&e, "format = kos-webserver 1\nroot = /srv/site\nhttp = on\n");
+    CHECK_EQ(ws_engine_start(&e), WS_OK);
+    CHECK_EQ(ws_engine_reload_credentials(&e), WS_E_STATE);      /* no HTTPS */
+    ws_engine_stop(&e);
+
     /* HTTPS port taken: the HTTP listener, credentials and root are closed */
     engine_ready(&e, &f, 1);
     load(&e, both);

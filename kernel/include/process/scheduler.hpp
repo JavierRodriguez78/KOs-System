@@ -275,6 +275,8 @@ namespace kos {
             int32_t SubmitUserExec(const kos_user_exec_request_t& request);
             bool GetUserBuildTarget(char (&target)[KOS_SC_CWD_CAPACITY], uint32_t& uid);
             bool CanAdminReadFiles();
+            // The certificate store grant of the current Ring 3 process (#620)
+            bool GetCertGrant(uint8_t& grant, char (&name)[20]);
             bool IsCurrentWebRenderer();
             // KOs Browser and its renderers (process/web_render_channel.hpp)
             WebIpcRole GetWebIpcRole(uint32_t& self, uint32_t& generation, uint32_t& channel);

@@ -1851,6 +1851,12 @@ add_custom_target(webserver_tests
             ${KOS_ROOT_DIR}/tests/webserver/test_ws_server.c ${KOS_WEBSERVER_SOURCES}
             -o ${CMAKE_BINARY_DIR}/webserver_server_test
     COMMAND ${CMAKE_BINARY_DIR}/webserver_server_test
+    # The kernel's certificate store (#620): replacement, rollback, crash recovery
+    COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ci_compile.py" c++ -std=c++17 -O1 -g -Wall -Wextra -Werror
+            -fsanitize=address,undefined -fno-sanitize-recover=all -I${KOS_ROOT_DIR}/tests/gfx3d/host -I${KOS_INCLUDE_DIR}
+            ${KOS_ROOT_DIR}/tests/webserver/test_cert_store.cpp ${KOS_ROOT_DIR}/src/lib/cert_store_core.cpp
+            -o ${CMAKE_BINARY_DIR}/webserver_cert_store_test
+    COMMAND ${CMAKE_BINARY_DIR}/webserver_cert_store_test
     COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/webserver_build_check.py"
     COMMENT "Building and running the web server engine host tests and build check"
     VERBATIM)
@@ -2667,6 +2673,10 @@ if(KOS_USER_PORTCHECK)
     add_custom_target(webserver-tls-host-test
         COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/webserver_tls_host_test.py" "${KOS_TLS_ARCHIVE}"
         USES_TERMINAL VERBATIM)
+    # The protected certificate store (#620): import, refusals, access, replacement, reload
+    add_custom_target(webserver-certstore-test
+        COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/webserver_certstore_qemu_test.py" "${ISO_OUT}" "${KOS_SEED}"
+        DEPENDS iso diskimg USES_TERMINAL VERBATIM)
 elseif(KOS_USER_NET_WEB)
     add_custom_target(ring3-net-web-test
         COMMAND python3 -B "${KOS_ROOT_DIR}/../tools/ring3_net_app_test.py" "${ISO_OUT}" "${KOS_SEED}" --web

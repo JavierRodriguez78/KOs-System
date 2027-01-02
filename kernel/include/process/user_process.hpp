@@ -48,6 +48,11 @@ namespace kos::process {
         uint32_t trace_ip = 0;     // Bound to the address resolved by the launcher.
         uint32_t trace_map = 0; // Kernel-owned presentation token; never supplied by Ring 3.
         bool grant_admin_file_read = false; // Trusted root applets only; never permits writes.
+        // The certificate store (#620, kos/cert_store.h): what the verified
+        // web server's trusted launch, by root, asked for, and for which name
+        uint8_t cert_grant = 0;
+        char cert_name[20]{};
+        static constexpr uint8_t CertImport = 1, CertRemove = 2, CertList = 3, CertLoad = 4;
         bool grant_mac_status = false;
         // ipinfo: the report its launcher made (kos/user_ipinfo.h); it lives
         // until the launcher has waited for the child. Never from Ring 3.

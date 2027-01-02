@@ -25,6 +25,7 @@ from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import os
 from pathlib import Path
+import signal
 import socket
 import ssl
 import subprocess
@@ -99,6 +100,14 @@ def make_pki(d):
     leaf("rsa", ["rsa:2048"])
     leaf("weak", ["rsa:1024"])
     leaf("other", ["ec", "-pkeyopt", "ec_paramgen_curve:prime256v1"])
+    # a server certificate that names no host (no subjectAltName): #620
+    bare = d / "bare.ext"
+    bare.write_text("basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\n"
+                    "extendedKeyUsage=serverAuth\n")
+    openssl("x509", "-req", "-in", d / "other.csr", "-CA", ca, "-CAkey", ca_key, "-CAcreateserial",
+            "-days", "1", "-sha256", "-extfile", bare, "-out", d / "nonames.leaf")
+    (d / "nonames.crt").write_bytes((d / "nonames.leaf").read_bytes() + ca.read_bytes())
+    (d / "nonames.key").write_bytes((d / "other.key").read_bytes())
     # broken sets
     (d / "mismatch.crt").write_bytes((d / "ec.crt").read_bytes())
     (d / "mismatch.key").write_bytes((d / "other.key").read_bytes())
@@ -141,6 +150,10 @@ class Server:
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                   env={**os.environ, **(env or {})})
         self.first = self.p.stdout.readline().strip()
+        self.info = None
+        if self.first.startswith("INFO "):          # the certificate's names and date, then READY
+            self.info = self.first
+            self.first = self.p.stdout.readline().strip()
         self.lines = []
         self.reader = threading.Thread(target=self._read, daemon=True)
         self.reader.start()
@@ -190,7 +203,7 @@ def refused_at_start(exe, site, creds, name, reason, env=None):
     assert srv.first.endswith("listening 0"), srv.first
     with socket.socket() as s:                  # nothing listens
         assert s.connect_ex(("127.0.0.1", srv.port)) != 0
-    print(f"refused at start ({name}): {srv.first.split(' ', 2)[2]}", flush=True)
+    print(f"refused at start ({name}): {srv.first[len('REFUSED '):]}", flush=True)
 
 
 def closed_without_answer(sock, budget):
@@ -226,6 +239,8 @@ def main():
         # -- the good EC server
         srv = Server(exe, site, creds, "ec")
         assert srv.first == f"READY {srv.port}", srv.first
+        assert srv.info.startswith("INFO names=localhost, 127.0.0.1 until=20") and srv.info.endswith("trusted=1"), srv.info
+        print(f"certificate: {srv.info[5:]}", flush=True)
         port = srv.port
         for name, data in files.items():
             head, body, cipher = fetch(port, ca, name)
@@ -345,13 +360,94 @@ def main():
         refused_at_start(exe, site, creds, "garbage", "does not parse")
         refused_at_start(exe, site, creds, "badkey", "private key does not parse")
         refused_at_start(exe, site, creds, "locked", "private key does not parse")
-        refused_at_start(exe, site, creds, "nokey", "no such certificate or key")
-        refused_at_start(exe, site, creds, "missing", "no such certificate or key")
+        refused_at_start(exe, site, creds, "nokey", "no such certificate")
+        refused_at_start(exe, site, creds, "missing", "no such certificate")
         refused_at_start(exe, site, creds, "cacert", "not for a TLS server")
         refused_at_start(exe, site, creds, "order", "not in order")
         refused_at_start(exe, site, creds, "weak", "not accepted")
         refused_at_start(exe, site, creds, "ec", "no trusted entropy", {"WS_TLS_NO_ENTROPY": "1"})
+        # #620: names and validity (the leaves last a day, the root two)
+        refused_at_start(exe, site, creds, "nonames", "names no host")
+        now = int(time.time())
+        refused_at_start(exe, site, creds, "ec", "has expired", {"WS_TLS_NOW": str(now + 3 * 86400)})
+        refused_at_start(exe, site, creds, "ec", "not valid yet", {"WS_TLS_NOW": str(now - 10 * 86400)})
+        srv = Server(exe, site, creds, "ec", {"WS_TLS_UNTRUSTED": "1", "WS_TLS_NOW": str(now + 3 * 86400)})
+        assert srv.first == f"READY {srv.port}" and srv.info.endswith("trusted=0"), (srv.first, srv.info)
+        assert fetch(srv.port, ca, "index.html")[1] == files["index.html"]
+        srv.stop()
+        print("without trusted time: served, dates not checked (the program warns)", flush=True)
+        reload_test(exe, site, creds, ca, files)
         print("webserver TLS host test: PASS", flush=True)
+
+
+def peer_cert(port, ca):
+    with socket.create_connection(("127.0.0.1", port), timeout=30) as raw:
+        with context(ca).wrap_socket(raw, server_hostname="localhost") as s:
+            return s.getpeercert(binary_form=True)
+
+
+def pem_leaf_der(path):
+    text = path.read_text()
+    first = text[:text.index("-----END CERTIFICATE-----") + 25]
+    return ssl.PEM_cert_to_DER_cert(first)
+
+
+def reload_test(exe, site, creds, ca, files):
+    """#620: the credentials replaced while serving. New connections get the
+    new certificate, a download in flight finishes on the old one, and a
+    refused replacement leaves the current certificate in use."""
+    live = creds / "live"
+    def put(name):
+        for ext in ("crt", "key"):
+            (creds / f"live.{ext}").write_bytes((creds / f"{name}.{ext}").read_bytes())
+    put("ec")
+    srv = Server(exe, site, creds, "live")
+    assert srv.first == f"READY {srv.port}", srv.first
+    port = srv.port
+    assert peer_cert(port, ca) == pem_leaf_der(creds / "ec.crt")
+    # a slow download holds a session on the first certificate
+    raw = socket.socket()
+    raw.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+    raw.settimeout(10)
+    raw.connect(("127.0.0.1", port))
+    slow = context(ca).wrap_socket(raw, server_hostname="localhost")
+    assert slow.getpeercert(binary_form=True) == pem_leaf_der(creds / "ec.crt")
+    slow.sendall(b"GET /big.html HTTP/1.1\r\nHost: localhost\r\n\r\n")
+    data = slow.recv(1000)
+    def wait_line(prefix):
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            hits = [x for x in srv.lines if x.startswith(prefix)]
+            if hits:
+                srv.lines.remove(hits[0])
+                return hits[0]
+            time.sleep(0.05)
+        raise AssertionError((prefix, srv.lines))
+    put("other")
+    srv.p.send_signal(signal.SIGUSR1)
+    line = wait_line("RELOAD")
+    assert line.startswith("RELOAD OK names=localhost"), line
+    assert peer_cert(port, ca) == pem_leaf_der(creds / "other.crt")
+    # the old session keeps its certificate and finishes exactly
+    while True:
+        part = slow.recv(65536)
+        if not part:
+            break
+        data += part
+    slow.close()
+    assert data.partition(b"\r\n\r\n")[2] == files["big.html"], len(data)
+    # a replacement that does not pass the checks: the current one stays
+    put("mismatch")
+    srv.p.send_signal(signal.SIGUSR1)
+    line = wait_line("RELOAD")
+    assert line.startswith("RELOAD REFUSED the private key does not match") and line.endswith("credentials=1"), line
+    assert peer_cert(port, ca) == pem_leaf_der(creds / "other.crt")
+    assert fetch(port, ca, "index.html")[1] == files["index.html"]
+    stats = srv.stop()
+    assert stats["sessions"] == "0" and stats["credentials"] == "0" and stats["sockets"] == "0", stats
+    print("reload while serving: new connections get the new certificate, a download in flight "
+          "finishes on the old one; a refused one leaves the current one; 0 sessions, credentials left",
+          flush=True)
 
 
 if __name__ == "__main__":
